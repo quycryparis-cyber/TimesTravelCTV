@@ -985,9 +985,20 @@ export function renderCtvCorner(host, {
 
     if (activeTab === 'orders') {
       const ordList = Array.isArray(bookings) ? bookings : [];
+      const ordCfg = loyaltyDetail?.config || DEFAULT_LOYALTY_CONFIG;
+      const ordPointValue = Number(ordCfg.pointValueVnd || 1000);
+      const ordWebRate = Math.max(1, Number(ordCfg.webPointsPerRoomNight) || 5);
+      const ordLegacyWebRate = Math.max(1, Number(ordCfg.legacyWebPointsPerRoomNight) || 2);
+      const ordOutsideRate = Math.max(1, Number(ordCfg.outsideWebPointsPerRoomNight) || 1);
+      const ordEffIso = /^\d{4}-\d{2}-\d{2}/.test(String(ordCfg.webPointsEffectiveFrom || ordCfg.effectiveFrom || ''))
+        ? String(ordCfg.webPointsEffectiveFrom || ordCfg.effectiveFrom).slice(0, 10)
+        : '2027-01-01';
+      const ordEffVi = viDate(ordEffIso);
+      const ordSamplePts = 2 * 3 * ordWebRate;
+
       panel.append(el('h3', `Đơn hàng của tôi (${ordList.length})`));
       if (!ordList.length) {
-        panel.append(el('p', 'Bạn chưa có đơn hàng nào gửi qua hệ thống. Bấm "Chốt đơn & gửi Sales" tại bảng giá khách sạn để tạo đơn và tích điểm (2 điểm / đêm phòng cho đơn đặt qua Web; 1 điểm / đêm phòng cho đơn đặt ngoài Web — chỉ tính phòng khách sạn/villa).', 'p4note'));
+        panel.append(el('p', `Bạn chưa có đơn hàng nào gửi qua hệ thống. Bấm "Chốt đơn & gửi Sales" tại bảng giá khách sạn để tạo đơn và tích điểm (${ordWebRate} điểm / đêm phòng từ ${ordEffVi}, mức cũ ${ordLegacyWebRate} điểm / đêm phòng trước ${ordEffVi} cho đơn đặt qua Web; ${ordOutsideRate} điểm / đêm phòng cho đơn đặt ngoài Web — chỉ tính phòng khách sạn/villa; 1 điểm = ${formatVndDot(ordPointValue)}, ví dụ 2 phòng × 3 đêm = ${ordSamplePts} điểm).`, 'p4note'));
         return;
       }
       for (const ord of ordList) {
@@ -998,8 +1009,24 @@ export function renderCtvCorner(host, {
           el('span', ord.status || 'Mới nhận', 'tt-status-chip')
         );
         card.append(headRow);
+        const rn = Math.max(0, Number(ord.quotedRoomNights || ord.verifiedRoomNights || 0));
+        let ptsHint = '';
+        if (Number(ord.loyaltyCreditedPoints) > 0) {
+          ptsHint = `Đã tích +${Math.round(Number(ord.loyaltyCreditedPoints))} điểm`;
+        } else if (rn > 0) {
+          const chRaw = String(ord.sourceChannel || '').trim().toLowerCase();
+          const isOutside = chRaw === 'outside_web' || chRaw === 'zalo' || chRaw === 'offline' || chRaw === 'manual';
+          const bkIso = String(ord.bookingDate || ord.bookedDate || ord.createdAt || '').slice(0, 10);
+          const estRate = Number(ord.loyaltyPointsPerRoomNightSnapshot) > 0
+            ? Math.round(Number(ord.loyaltyPointsPerRoomNightSnapshot))
+            : (isOutside
+              ? ordOutsideRate
+              : (/^\d{4}-\d{2}-\d{2}$/.test(bkIso) && bkIso < ordEffIso ? ordLegacyWebRate : ordWebRate));
+          ptsHint = `Dự kiến +${rn * estRate} điểm (${estRate} điểm/đêm)`;
+        }
         const meta = [
           ord.quotedRoomNights ? `${ord.quotedRoomNights} đêm phòng` : '',
+          ptsHint,
           ord.paymentReconciled ? 'Đã đối soát thu đủ' : '',
           ord.assignedSalesName ? `Sales: ${ord.assignedSalesName}` : '',
           ord.createdAt ? viDate(String(ord.createdAt).slice(0, 10)) : ''
@@ -1015,6 +1042,13 @@ export function renderCtvCorner(host, {
       const summary = loyaltyDetail?.summary || loyaltyDetail?.rewards || loyaltyDetail || {};
       const cfg = loyaltyDetail?.config || DEFAULT_LOYALTY_CONFIG;
       const pointValue = Number(cfg.pointValueVnd || 1000);
+      const webPointsRate = Math.max(1, Number(cfg.webPointsPerRoomNight || summary.webPointsPerRoomNight) || 5);
+      const legacyWebPointsRate = Math.max(1, Number(cfg.legacyWebPointsPerRoomNight || summary.legacyWebPointsPerRoomNight) || 2);
+      const outsideWebPointsRate = Math.max(1, Number(cfg.outsideWebPointsPerRoomNight || summary.outsideWebPointsPerRoomNight) || 1);
+      const effRaw = String(cfg.webPointsEffectiveFrom || summary.webPointsEffectiveFrom || cfg.effectiveFrom || '').trim();
+      const webEffIso = /^\d{4}-\d{2}-\d{2}/.test(effRaw) ? effRaw.slice(0, 10) : '2027-01-01';
+      const webEffVi = viDate(webEffIso);
+      const sampleWebPts = 2 * 3 * webPointsRate;
       const usablePoints = Math.max(0, Number(summary.usablePoints ?? 0));
       const tierPoints = Math.max(0, Number(summary.tierPoints ?? usablePoints));
       const pointDebt = Math.max(0, Number(summary.pointDebt ?? 0));
@@ -1041,7 +1075,7 @@ export function renderCtvCorner(host, {
       walletCard.setAttribute('data-ctv-loyalty-wallet', '1');
       walletCard.append(
         el('div', `${tierInfo.label} · ${usablePoints} điểm khả dụng`, 'tt-loyalty-wallet-head'),
-        el('p', `Giá trị quy đổi: ${formatVndDot(usablePoints * pointValue)} (1 điểm = ${formatVndDot(pointValue)} · Tích 2 điểm / đêm phòng cho đơn đặt qua Web và 1 điểm / đêm phòng cho đơn đặt ngoài Web — chỉ tính phòng khách sạn/villa sau khi hoàn tất & đối soát thu đủ).`, 'p4note'),
+        el('p', `Giá trị quy đổi: ${formatVndDot(usablePoints * pointValue)} (1 điểm = ${formatVndDot(pointValue)} · Tích ${webPointsRate} điểm / đêm phòng cho đơn đặt qua Web từ ${webEffVi}, đơn trước ${webEffVi} giữ mức ${legacyWebPointsRate} điểm / đêm phòng không hồi tố, và ${outsideWebPointsRate} điểm / đêm phòng cho đơn đặt ngoài Web — chỉ tính phòng khách sạn/villa sau khi hoàn tất & đối soát thu đủ).`, 'p4note'),
         el('p', `Điểm xét hạng: ${tierPoints} điểm (${tierRuleText || 'Hạng Bạc: 0 điểm'}).`, 'p4note')
       );
       const pointsGuideBox = el('div', undefined, 'tt-loyalty-points-guide');
@@ -1050,8 +1084,9 @@ export function renderCtvCorner(host, {
       const pointsGuideTitle = el('strong', 'Quy tắc tích điểm CTV');
       const pointsGuideList = el('ul', undefined, 'tt-policy-list');
       pointsGuideList.append(
-        el('li', 'Đơn đặt qua Web: 2 điểm / đêm phòng (chỉ tính phòng khách sạn/villa).'),
-        el('li', 'Đơn đặt ngoài Web: 1 điểm / đêm phòng (chỉ tính phòng khách sạn/villa).'),
+        el('li', `Đơn đặt qua Web từ ${webEffVi}: ${webPointsRate} điểm / đêm phòng (chỉ tính phòng khách sạn/villa; ví dụ 2 phòng × 3 đêm = ${sampleWebPts} điểm = ${formatVndDot(sampleWebPts * pointValue)}).`),
+        el('li', `Đơn đặt qua Web trước ${webEffVi}: áp mức cũ ${legacyWebPointsRate} điểm / đêm phòng (bất biến, không hồi tố).`),
+        el('li', `Đơn đặt ngoài Web: ${outsideWebPointsRate} điểm / đêm phòng (chỉ tính phòng khách sạn/villa).`),
         el('li', `Quy đổi giá trị tham chiếu: 1 điểm = ${formatVndDot(pointValue)}.`)
       );
       pointsGuideBox.append(pointsGuideTitle, pointsGuideList);

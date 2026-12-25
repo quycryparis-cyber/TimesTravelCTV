@@ -46,9 +46,12 @@ import {
   isOrderPaidEnoughAfterVoucher,
   computeSalesPayoutClosure,
   computeCtvPointsForOrder,
+  resolveCtvPointRateForOrder,
+  resolveOrderReversalPoints,
   evaluateLoyaltyAntiFraudQ1ToQ7,
   evaluateVoucherCancelReturn
 } from '../_lib/loyaltyCore.js';
+import { resolveStrictLoyaltyRbac } from '../_lib/personaAllowlist.js';
 import {
   OPS_COLLECTIONS,
   normalizeCanonicalStaffId,
@@ -73,7 +76,14 @@ export function normalizeFounderStaffCode(code) {
 
 export const DEFAULT_LOYALTY_CONFIG = Object.freeze({
   pointsPerRoomNight: 1,
-  pointValueVnd: 1000,
+  webPointsPerRoomNight: CTV_POINTS_CHANNEL_RATES.WEB_POINTS_PER_ROOM_NIGHT,
+  legacyWebPointsPerRoomNight: CTV_POINTS_CHANNEL_RATES.LEGACY_WEB_POINTS_PER_ROOM_NIGHT,
+  outsideWebPointsPerRoomNight: CTV_POINTS_CHANNEL_RATES.OUTSIDE_WEB_POINTS_PER_ROOM_NIGHT,
+  webPointsEffectiveFrom: CTV_POINTS_CHANNEL_RATES.DEFAULT_WEB_5PTS_EFFECTIVE_FROM,
+  effectiveFrom: CTV_POINTS_CHANNEL_RATES.DEFAULT_WEB_5PTS_EFFECTIVE_FROM,
+  policyVersion: 2,
+  policyHistory: Object.freeze([]),
+  pointValueVnd: CTV_POINTS_CHANNEL_RATES.POINT_VALUE_VND,
   tiers: Object.freeze([
     Object.freeze({ key: 'SILVER', label: 'Hạng Bạc', minPoints: 0 }),
     Object.freeze({ key: 'GOLD', label: 'Hạng Vàng', minPoints: 100 }),
@@ -110,7 +120,26 @@ function sleep(ms) {
 export function normalizeLoyaltyConfig(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const pointsPerRoomNight = Number(src.pointsPerRoomNight) > 0 ? Number(src.pointsPerRoomNight) : DEFAULT_LOYALTY_CONFIG.pointsPerRoomNight;
+  const webPointsPerRoomNight = Number(src.webPointsPerRoomNight) > 0
+    ? Math.round(Number(src.webPointsPerRoomNight))
+    : DEFAULT_LOYALTY_CONFIG.webPointsPerRoomNight;
+  const legacyWebPointsPerRoomNight = Number(src.legacyWebPointsPerRoomNight) > 0
+    ? Math.round(Number(src.legacyWebPointsPerRoomNight))
+    : DEFAULT_LOYALTY_CONFIG.legacyWebPointsPerRoomNight;
+  const outsideWebPointsPerRoomNight = Number(src.outsideWebPointsPerRoomNight) > 0
+    ? Math.round(Number(src.outsideWebPointsPerRoomNight))
+    : DEFAULT_LOYALTY_CONFIG.outsideWebPointsPerRoomNight;
   const pointValueVnd = Number(src.pointValueVnd) > 0 ? Number(src.pointValueVnd) : DEFAULT_LOYALTY_CONFIG.pointValueVnd;
+  const rawEff = String(src.webPointsEffectiveFrom || src.effectiveFrom || '').trim();
+  const webPointsEffectiveFrom = /^\d{4}-\d{2}-\d{2}/.test(rawEff)
+    ? rawEff.slice(0, 10)
+    : DEFAULT_LOYALTY_CONFIG.webPointsEffectiveFrom;
+  const policyVersion = Number(src.policyVersion) > 0
+    ? Math.floor(Number(src.policyVersion))
+    : DEFAULT_LOYALTY_CONFIG.policyVersion;
+  const policyHistory = Array.isArray(src.policyHistory)
+    ? src.policyHistory.filter((entry) => entry && typeof entry === 'object').slice(-50)
+    : [];
 
   let tiers = DEFAULT_LOYALTY_CONFIG.tiers.map((t) => ({ ...t }));
   if (Array.isArray(src.tiers) && src.tiers.length) {
@@ -137,10 +166,16 @@ export function normalizeLoyaltyConfig(raw) {
 
   return {
     pointsPerRoomNight,
+    webPointsPerRoomNight,
+    legacyWebPointsPerRoomNight,
+    outsideWebPointsPerRoomNight,
+    webPointsEffectiveFrom,
+    effectiveFrom: webPointsEffectiveFrom,
+    policyVersion,
+    policyHistory,
     pointValueVnd,
     tiers,
     configVersion: Math.max(0, Math.floor(Number(src.configVersion) || 0)),
-    effectiveFrom: /^\d{4}-\d{2}-\d{2}/.test(String(src.effectiveFrom || '')) ? String(src.effectiveFrom).slice(0, 10) : '',
     salesMilestones: {
       ctv_activated: normMilestone('ctv_activated'),
       first_completed_order: normMilestone('first_completed_order'),
@@ -226,6 +261,11 @@ function buildRewardsSummary(rewardsDoc, config) {
     usableValueVnd: usablePoints * cfg.pointValueVnd,
     pointValueVnd: cfg.pointValueVnd,
     pointsPerRoomNight: cfg.pointsPerRoomNight,
+    webPointsPerRoomNight: cfg.webPointsPerRoomNight,
+    legacyWebPointsPerRoomNight: cfg.legacyWebPointsPerRoomNight,
+    outsideWebPointsPerRoomNight: cfg.outsideWebPointsPerRoomNight,
+    webPointsEffectiveFrom: cfg.webPointsEffectiveFrom,
+    policyVersion: cfg.policyVersion,
     tierKey: tier.key,
     tierLabel: tier.label,
     nextTier: tier.nextTier,
@@ -486,6 +526,9 @@ async function resolveActor(verified, fsBase, saToken, fetcher) {
     isSuperAdmin: false,
     isAdmin,
     staffRole,
+    accountingSubrole: String(adminDoc?.accountingSubrole || '').trim(),
+    branch: String(adminDoc?.branch || ''),
+    branchCode: String(adminDoc?.branchCode || ''),
     canApproveCtv,
     canReconcileOrders,
     adminDoc
@@ -495,15 +538,33 @@ async function resolveActor(verified, fsBase, saToken, fetcher) {
 /* ===== v6.8.13 (#5 & #9): Pending/Mature engine, RBAC 3 tiers, Loyalty Board helpers ===== */
 const LOOKUP_COLLECTION = 'ops_lookup_index';
 const OPS_ORDERS_COLLECTION = 'ops_orders';
+const LOYALTY_CONFIG_OPS_PATH = 'ops_system_config/loyalty_config';
 const LOYALTY_PENDING_KIND = 'loyalty_pending';
 const LOYALTY_ADJUSTMENT_KIND = 'loyalty_adjustment';
 export const MAX_MATURE_BATCH_PER_CALL = 10;
 const GAS_WEBHOOK_MAX_SKEW_SEC = 300;
 const BOARD_MAX_ROWS = 200;
 
-const FOUNDER_ADMIN_ROLES = new Set(['founder', 'super_admin', 'admin', 'owner']);
-const MANAGER_ROLES = new Set(['manager', 'ops_manager', 'agm', 'director', 'team_lead']);
-const ALL_BRANCH_ROLES = new Set(['agm', 'director']);
+function mergeLoyaltyConfigDocs(portalCfgDoc, opsSysCfgDoc) {
+  const p = portalCfgDoc && typeof portalCfgDoc === 'object' ? portalCfgDoc : {};
+  const o = opsSysCfgDoc && typeof opsSysCfgDoc === 'object' ? opsSysCfgDoc : {};
+  return normalizeLoyaltyConfig({ ...p, ...o });
+}
+
+function normalizeOrderForRate(order = {}, fallbackBookingDate = '') {
+  const o = order && typeof order === 'object' ? order : {};
+  return {
+    ...o,
+    bookingDate: o.bookingDate || o.bookedDate || fallbackBookingDate || o.createdAt || ''
+  };
+}
+
+function resolveChannelForRate(order = {}, explicitChannel = '') {
+  const raw = String(explicitChannel || order?.sourceChannel || order?.bookingChannel || order?.channel || '').trim().toLowerCase();
+  if (raw === 'web' || raw === 'ctv_web' || raw === 'portal_web') return 'web';
+  if (raw === 'zalo' || raw === 'outside_web' || raw === 'offline' || raw === 'manual' || raw === 'sales_manual') return 'outside_web';
+  return order?.sourceCtvRequestId || order?.ctvWebVerified === true ? 'web' : 'outside_web';
+}
 
 /**
  * Read-through, write-coalescing tx proxy: loyaltyCore helpers may touch the same document more than once
@@ -567,68 +628,21 @@ function foldText(raw) {
 }
 
 /**
- * RBAC 3 tiers for the Loyalty board: sales (self scope) -> manager (branch scope) -> founder_admin (all).
- * Accountants may VIEW everything (read-only). Pilot persona header (SuperAdmin only) can down-scope the view.
+ * Shared strict Loyalty RBAC resolver (v6.9.3 T23-M03B + [3.1]):
+ * Delegates to single-source-of-truth `resolveStrictLoyaltyRbac` in personaAllowlist.js
+ * covering all 7 Personas including `accountant_tax` and `accountant_payment`, keeping Sales strictly `scope: 'self'`
+ * while exposing read-only promo catalog access (`canReadPublishedPromos: true`, `canManagePromos: false`).
  */
 export function resolveLoyaltyRbac(actor, personaRaw = '') {
-  const staffRole = String(actor?.staffRole || '').trim().toLowerCase();
-  let role = 'none';
-  let readOnly = false;
-  if (actor?.isSuperAdmin || FOUNDER_ADMIN_ROLES.has(staffRole)) role = 'founder_admin';
-  else if (MANAGER_ROLES.has(staffRole)) role = 'manager';
-  else if (staffRole === 'accountant' || staffRole === 'ops_accountant') role = 'accountant';
-  else if (actor?.isAdmin) role = 'sales';
-
-  const persona = String(personaRaw || '').trim().toLowerCase();
-  if (persona && actor?.isSuperAdmin) {
-    if (persona === 'sales') role = 'sales';
-    else if (persona === 'manager') role = 'manager';
-    else if (persona === 'accountant') { role = 'accountant'; readOnly = true; }
-    else if (persona === 'founder') { role = 'founder_admin'; readOnly = true; }
-    else if (persona === 'ctv') role = 'none';
-    else if (persona === 'operator' || persona === 'product') role = 'sales';
-  }
-
-  const adminDoc = actor?.adminDoc && typeof actor.adminDoc === 'object' ? actor.adminDoc : {};
-  const branchKeys = new Set(
-    [adminDoc.branch, adminDoc.branchCode, adminDoc.office]
-      .map((b) => foldText(b))
-      .filter(Boolean)
-  );
-  const allBranches = role === 'founder_admin'
-    || role === 'accountant'
-    || ALL_BRANCH_ROLES.has(staffRole)
-    || adminDoc.canViewAllBranches === true
-    || adminDoc.permissions?.ops_view_all_branches === true;
-  const scope = role === 'founder_admin' || role === 'accountant' || (role === 'manager' && allBranches)
-    ? 'all'
-    : (role === 'manager' ? 'branch' : (role === 'sales' ? 'self' : 'none'));
-
-  const labels = {
-    founder_admin: 'Founder / Admin',
-    manager: 'Quản lý chi nhánh',
-    accountant: 'Kế toán (chỉ xem)',
-    sales: 'Sales',
-    none: 'Không có quyền'
-  };
-  return {
-    role,
-    label: labels[role] || labels.none,
-    scope,
-    readOnly,
-    branchKeys,
-    email: String(actor?.email || '').toLowerCase(),
-    canView: role !== 'none',
-    canPropose: !readOnly && (role === 'manager' || role === 'founder_admin'),
-    canApprove: !readOnly && role === 'founder_admin',
-    canReassignPreLock: !readOnly && (role === 'sales' || role === 'manager' || role === 'founder_admin'),
-    canReassignPostLock: !readOnly && role === 'founder_admin',
-    canSaveConfig: !readOnly && role === 'founder_admin'
-  };
+  return resolveStrictLoyaltyRbac(actor, personaRaw);
 }
 
 function orderSalesEmails(order) {
-  return [order?.salesEmail, order?.assignedSalesEmail, order?.claimedBySalesEmail, order?.createdByEmail, order?.referredBySalesEmail]
+  const primary = [order?.salesEmail, order?.assignedSalesEmail, order?.claimedBySalesEmail, order?.createdByEmail]
+    .map((e) => String(e || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (primary.length > 0) return primary;
+  return [order?.referredBySalesEmail]
     .map((e) => String(e || '').trim().toLowerCase())
     .filter(Boolean);
 }
@@ -648,9 +662,12 @@ function isOrderInRbacScope(order, rbac) {
 function isAccountInRbacScope(account, rbac) {
   if (!rbac?.canView) return false;
   if (rbac.scope === 'all') return true;
-  const emails = [account?.assignedSalesEmail, account?.referredBySalesEmail, account?.beneficiarySalesEmail]
-    .map((e) => String(e || '').trim().toLowerCase())
-    .filter(Boolean);
+  const assigned = String(account?.assignedSalesEmail || '').trim().toLowerCase();
+  const emails = assigned
+    ? [assigned]
+    : [account?.referredBySalesEmail, account?.beneficiarySalesEmail]
+        .map((e) => String(e || '').trim().toLowerCase())
+        .filter(Boolean);
   if (rbac.scope === 'self') return emails.includes(rbac.email);
   if (rbac.scope === 'branch') {
     const keys = [account?.branchCode, account?.branch].map((b) => foldText(b)).filter(Boolean);
@@ -763,14 +780,33 @@ async function matureOnePendingItem({ env, saToken, fetcher, item, tiers, actorE
       const ordName = opsFsDocName(env, OPS_ORDERS_COLLECTION, orderCode);
       const ordSnap = (await tx.batchGet([ordName])).get(ordName);
       if (ordSnap?.exists) {
-        tx.set(OPS_ORDERS_COLLECTION, orderCode, {
+        const ordData = ordSnap.data || {};
+        const maturedNights = Math.max(0, Math.floor(Number(snap.data.roomNights) || 0));
+        const maturedRate = Math.max(
+          1,
+          Math.round(Number(snap.data.loyaltyPointsPerRoomNightSnapshot || snap.data.pointsPerRoomNight || ordData.loyaltyPointsPerRoomNightSnapshot) || 1)
+        );
+        const maturedPolicyVer = Math.max(
+          1,
+          Math.floor(Number(snap.data.loyaltyPolicyVersion || ordData.loyaltyPolicyVersion) || 1)
+        );
+        const maturedPoints = Math.max(
+          0,
+          Math.round(Number(res.credited?.[0]?.pointsAwarded || snap.data.pendingPoints || (maturedNights * maturedRate)))
+        );
+        const maturePatch = {
           loyaltySyncState: 'CREDITED',
           loyaltyAwaitCheckout: false,
           loyaltyPendingPoints: 0,
-          creditedRoomNights: Math.max(0, Math.floor(Number(snap.data.roomNights) || 0)),
+          creditedRoomNights: maturedNights,
+          loyaltyPolicyVersion: maturedPolicyVer,
+          loyaltyPointsPerRoomNightSnapshot: maturedRate,
+          loyaltyCreditedPoints: maturedPoints,
+          loyaltyLastEntryId: res.credited?.[0]?.entryId || ordData.loyaltyLastEntryId || '',
           loyaltyCreditedAt: nowIso,
           updatedAt: nowIso
-        }, { updateMask: ['loyaltySyncState', 'loyaltyAwaitCheckout', 'loyaltyPendingPoints', 'creditedRoomNights', 'loyaltyCreditedAt', 'updatedAt'] });
+        };
+        tx.set(OPS_ORDERS_COLLECTION, orderCode, maturePatch, { updateMask: Object.keys(maturePatch) });
       }
     }
     tx.flush();
@@ -871,7 +907,7 @@ function appendLoyaltyAuditInTx(tx, { actor, action, entityId, dataEnv, detail }
  * Move an order's loyalty (queued pending OR already credited) from its current CTV to a new CTV inside one tx.
  * Throws 409 ORDER_LOYALTY_BUSY when the order is in grace/adjustment states (must be resolved in /api/ops-reconcile first).
  */
-async function applyOrderCtvReassignInTx(tx, env, { order, newCtvUid, newAccount, actor, reason, dataEnv, tiers, pointsPerRoomNight, nowIso }) {
+async function applyOrderCtvReassignInTx(tx, env, { order, newCtvUid, newAccount, actor, reason, dataEnv, tiers, pointsPerRoomNight, config = null, nowMs = Date.now(), nowIso }) {
   const orderCode = String(order.orderCode || '').trim().toUpperCase();
   const oldUid = hasVerifiedCtvUid(order.ctvUid) ? cleanDocId(order.ctvUid) : '';
   const state = String(order.loyaltySyncState || 'NONE').toUpperCase();
@@ -881,6 +917,15 @@ async function applyOrderCtvReassignInTx(tx, env, { order, newCtvUid, newAccount
   const key = cleanDocId(order.canonicalLoyaltyKey || order.sourceCtvRequestId || orderCode);
   const envTag = dataEnv === 'pilot' ? 'pilot' : 'live';
   const moved = { mode: 'ORDER_ONLY', points: 0 };
+  const resolvedRateInfo = config
+    ? resolveCtvPointRateForOrder({
+        order: normalizeOrderForRate(order),
+        config,
+        sourceChannel: resolveChannelForRate(order),
+        nowMs
+      })
+    : null;
+  const effectiveRate = resolvedRateInfo?.ratePerNight || Math.max(1, Number(pointsPerRoomNight) || 1);
 
   if (oldUid && oldUid !== newCtvUid) {
     if (state === 'PENDING_CREDIT' && order.loyaltyAwaitCheckout === true) {
@@ -923,16 +968,16 @@ async function applyOrderCtvReassignInTx(tx, env, { order, newCtvUid, newAccount
         const seqBase = Number(String(Date.now()).slice(-9));
         await adjustCtvLoyaltyDeltaInTx(tx, env, {
           ctvUid: oldUid, orderCode, sourceCtvRequestId: order.sourceCtvRequestId || '', adjSeq: seqBase,
-          deltaNights: -nights, pointsPerRoomNight, tiers,
+          deltaNights: -nights, pointsPerRoomNight: effectiveRate, tiers,
           reason: `Gắn lại ID CTV: ${reason}`, actorEmail: actor.email, dataEnv: envTag, allowPilotIsolated: envTag === 'pilot'
         });
         await adjustCtvLoyaltyDeltaInTx(tx, env, {
           ctvUid: newCtvUid, orderCode, sourceCtvRequestId: order.sourceCtvRequestId || '', adjSeq: seqBase,
-          deltaNights: nights, pointsPerRoomNight, tiers,
+          deltaNights: nights, pointsPerRoomNight: effectiveRate, tiers,
           reason: `Nhận điểm do gắn lại ID CTV: ${reason}`, actorEmail: actor.email, dataEnv: envTag, allowPilotIsolated: envTag === 'pilot'
         });
         moved.mode = 'CREDITED_MOVED';
-        moved.points = Math.round(nights * pointsPerRoomNight);
+        moved.points = Math.round(nights * effectiveRate);
       }
     }
   }
@@ -1199,8 +1244,11 @@ export async function onRequestPost(context) {
     const gasNowMs = Number(context.nowMs || Date.now());
     let gasConfig = normalizeLoyaltyConfig(DEFAULT_LOYALTY_CONFIG);
     try {
-      const cfgSnap = await fsGetDoc(gasFsBase, 'portal_loyalty_config/default', gasSaToken, fetcher);
-      gasConfig = normalizeLoyaltyConfig(cfgSnap?.data);
+      const [portalCfgSnap, opsCfgSnap] = await Promise.all([
+        fsGetDoc(gasFsBase, 'portal_loyalty_config/default', gasSaToken, fetcher).catch(() => null),
+        fsGetDoc(gasFsBase, LOYALTY_CONFIG_OPS_PATH, gasSaToken, fetcher).catch(() => null)
+      ]);
+      gasConfig = mergeLoyaltyConfigDocs(portalCfgSnap?.data, opsCfgSnap?.data);
     } catch { /* default config */ }
     const gasEnvRaw = String(body.dataEnv || 'live').trim().toLowerCase();
     const pendingAll = await fsQueryEquals(
@@ -1277,11 +1325,21 @@ export async function onRequestPost(context) {
   }
 
   const actor = await resolveActor(verified, fsBase, saToken, fetcher);
+  const personaHeader = String(request.headers.get('X-TT-Pilot-Persona') || '').trim();
+  const rbac = resolveLoyaltyRbac(actor, personaHeader);
+  const isPersonaReadOnly = Boolean(rbac.readOnly && rbac.personaActive);
+  const denyReadOnlyPersona = () => jsonResponse(
+    { ok: false, error: 'PERSONA_PREVIEW_READ_ONLY', message: 'Chế độ xem thử vai trò chỉ cho phép xem, không trao quyền ghi.' },
+    403
+  );
 
   const readConfig = async () => {
     try {
-      const snap = await fsGetDoc(fsBase, 'portal_loyalty_config/default', saToken, fetcher);
-      return normalizeLoyaltyConfig(snap?.data);
+      const [portalSnap, opsSnap] = await Promise.all([
+        fsGetDoc(fsBase, 'portal_loyalty_config/default', saToken, fetcher).catch(() => null),
+        fsGetDoc(fsBase, LOYALTY_CONFIG_OPS_PATH, saToken, fetcher).catch(() => null)
+      ]);
+      return mergeLoyaltyConfigDocs(portalSnap?.data, opsSnap?.data);
     } catch {
       return normalizeLoyaltyConfig(DEFAULT_LOYALTY_CONFIG);
     }
@@ -1322,12 +1380,21 @@ export async function onRequestPost(context) {
 
   /* ===== 2. ctv_detail ===== */
   if (rawAction === 'ctv_detail') {
+    const requestingOther = Boolean(actor.isAdmin && body.uid && cleanDocId(body.uid) !== actor.uid);
+    if (requestingOther && !rbac.canView) {
+      return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403);
+    }
     const targetUid = actor.isAdmin && body.uid ? cleanDocId(body.uid) : actor.uid;
     const [rwSnap, accSnap, config] = await Promise.all([
       fsGetDoc(fsBase, `portal_ctv_rewards/${encodeURIComponent(targetUid)}`, saToken, fetcher).catch(() => null),
       fsGetDoc(fsBase, `portal_ctv_accounts/${encodeURIComponent(targetUid)}`, saToken, fetcher).catch(() => null),
       readConfig()
     ]);
+    if (requestingOther && (rbac.scope === 'self' || rbac.scope === 'branch')) {
+      if (!accSnap?.data || !isAccountInRbacScope(accSnap.data, rbac)) {
+        return jsonResponse({ ok: false, error: 'OUT_OF_SCOPE' }, 403);
+      }
+    }
     let rewardsDoc = rwSnap?.data || null;
     let pendingItems = [];
     if (rewardsDoc && Number(rewardsDoc.pendingPoints) > 0) {
@@ -1429,7 +1496,7 @@ export async function onRequestPost(context) {
 
   /* ===== 4. admin_overview ===== */
   if (rawAction === 'admin_overview') {
-    if (!actor.isAdmin) {
+    if (!actor.isAdmin || !rbac.canView) {
       return jsonResponse({ ok: false, error: 'ADMIN_REQUIRED' }, 403);
     }
     const includeRoleplayTest = body.includeRoleplayTest === true;
@@ -1441,34 +1508,65 @@ export async function onRequestPost(context) {
       fsListCollection(fsBase, 'portal_sales_rewards', saToken, fetcher, 300)
     ]);
 
-    const isSalesScoped = !actor.isSuperAdmin && actor.staffRole === 'sales';
-    const matchesSalesScope = (doc) => {
-      if (!isSalesScoped) return true;
-      const e = actor.email;
-      return String(doc.assignedSalesEmail || '').toLowerCase() === e
-        || String(doc.referredBySalesEmail || '').toLowerCase() === e
-        || String(doc.beneficiarySalesEmail || '').toLowerCase() === e;
-    };
+    const isSalesScoped = rbac.scope === 'self';
+    const isBranchScoped = rbac.scope === 'branch';
 
     let excludedRoleplayCount = 0;
-    const filterList = (items) => {
-      const out = [];
-      for (const item of items) {
-        const doc = { id: item.id, ...item.data };
-        if (!includeRoleplayTest && isRoleplayTestRecord(doc)) {
-          excludedRoleplayCount++;
-          continue;
-        }
-        if (!matchesSalesScope(doc)) continue;
-        out.push(doc);
+    const accounts = [];
+    for (const item of rawAccounts) {
+      const doc = { id: item.id, ...item.data };
+      if (!includeRoleplayTest && isRoleplayTestRecord(doc)) {
+        excludedRoleplayCount++;
+        continue;
       }
-      return out;
-    };
+      if ((isSalesScoped || isBranchScoped) && !isAccountInRbacScope(doc, rbac)) continue;
+      accounts.push(doc);
+    }
 
-    const accounts = filterList(rawAccounts);
-    const rewards = filterList(rawRewards);
-    const orders = filterList(rawOrders);
-    const salesRewards = filterList(rawSalesRewards);
+    const allowedCtvUids = new Set(
+      accounts.map((a) => cleanDocId(a.uid || a.id)).filter(Boolean)
+    );
+
+    const rewards = [];
+    for (const item of rawRewards) {
+      const doc = { id: item.id, ...item.data };
+      if (!includeRoleplayTest && isRoleplayTestRecord(doc)) {
+        excludedRoleplayCount++;
+        continue;
+      }
+      if (isSalesScoped || isBranchScoped) {
+        const rwUid = cleanDocId(stripPilotPrefix(doc.uid || doc.ctvUid || doc.id));
+        if (!allowedCtvUids.has(rwUid)) continue;
+      }
+      rewards.push(doc);
+    }
+
+    const orders = [];
+    for (const item of rawOrders) {
+      const doc = { id: item.id, ...item.data };
+      if (!includeRoleplayTest && isRoleplayTestRecord(doc)) {
+        excludedRoleplayCount++;
+        continue;
+      }
+      if ((isSalesScoped || isBranchScoped) && !isOrderInRbacScope(doc, rbac)) continue;
+      orders.push(doc);
+    }
+
+    const salesRewards = [];
+    for (const item of rawSalesRewards) {
+      const doc = { id: item.id, ...item.data };
+      if (!includeRoleplayTest && isRoleplayTestRecord(doc)) {
+        excludedRoleplayCount++;
+        continue;
+      }
+      if (isSalesScoped) {
+        const beneficiary = String(doc.beneficiarySalesEmail || doc.salesEmail || doc.assignedSalesEmail || doc.referredBySalesEmail || '').trim().toLowerCase();
+        if (beneficiary !== rbac.email) continue;
+      } else if (isBranchScoped && !isAccountInRbacScope(doc, rbac)) {
+        continue;
+      }
+      salesRewards.push(doc);
+    }
 
     let totalRevenueVnd = 0;
     let completedOrders = 0;
@@ -1499,6 +1597,20 @@ export async function onRequestPost(context) {
 
     return jsonResponse({
       ok: true,
+      actorRole: rbac.role,
+      actorRoleLabel: rbac.label,
+      scope: rbac.scope,
+      readOnly: rbac.readOnly,
+      permissions: {
+        canView: rbac.canView,
+        canViewAdminBoards: rbac.canViewAdminBoards,
+        canReadPublishedPromos: rbac.canReadPublishedPromos,
+        canManagePromos: rbac.canManagePromos,
+        canPropose: rbac.canPropose,
+        canApprove: rbac.canApprove,
+        canMaturePending: rbac.canMaturePending,
+        canSaveConfig: rbac.canSaveConfig
+      },
       config,
       includeRoleplayTest,
       excludedRoleplayCount,
@@ -1524,7 +1636,15 @@ export async function onRequestPost(context) {
 
   /* ===== 5. approve_ctv_account / reassign_ctv_sales / update_ctv_account ===== */
   if (rawAction === 'approve_ctv_account' || rawAction === 'reassign_ctv_sales' || rawAction === 'update_ctv_account') {
-    if (!actor.isSuperAdmin && !actor.canApproveCtv && !(rawAction === 'reassign_ctv_sales' && actor.isAdmin)) {
+    if (isPersonaReadOnly) return denyReadOnlyPersona();
+    if (rbac.role === 'accountant_restricted' || rbac.role === 'none' || rbac.role === 'sales') {
+      return jsonResponse({ ok: false, error: 'FORBIDDEN_APPROVE_CTV' }, 403);
+    }
+    if (rawAction === 'approve_ctv_account' || rawAction === 'update_ctv_account') {
+      if (!rbac.canApprove && !actor.canApproveCtv) {
+        return jsonResponse({ ok: false, error: 'FORBIDDEN_APPROVE_CTV' }, 403);
+      }
+    } else if (!actor.isSuperAdmin && !actor.canApproveCtv && !rbac.canPropose) {
       return jsonResponse({ ok: false, error: 'FORBIDDEN_APPROVE_CTV' }, 403);
     }
     const targetUid = cleanDocId(body.uid || body.ctvUid);
@@ -1709,7 +1829,12 @@ export async function onRequestPost(context) {
 
   /* ===== 6. reconcile_and_credit (ACID beginTransaction -> batchGet -> commit) ===== */
   if (rawAction === 'reconcile_and_credit') {
-    if (!actor.isSuperAdmin && !actor.canReconcileOrders) {
+    if (isPersonaReadOnly) return denyReadOnlyPersona();
+    if (
+      rbac.role === 'sales'
+      || rbac.role === 'accountant_restricted'
+      || (!actor.isSuperAdmin && !actor.canReconcileOrders)
+    ) {
       return jsonResponse(
         { ok: false, error: 'FORBIDDEN_RECONCILE', message: 'Chỉ SuperAdmin hoặc Kế toán được phân quyền mới được đối soát cộng điểm.' },
         403
@@ -1734,10 +1859,11 @@ export async function onRequestPost(context) {
           const ledgerPath = `portal_loyalty_ledger/${ledgerId}`;
           const configPath = 'portal_loyalty_config/default';
 
-          const snap1 = await batchGet([orderPath, ledgerPath, configPath]);
+          const snap1 = await batchGet([orderPath, ledgerPath, configPath, LOYALTY_CONFIG_OPS_PATH]);
           const orderSnap = snap1.get(orderPath);
           const ledgerSnap = snap1.get(ledgerPath);
           const configSnap = snap1.get(configPath);
+          const opsConfigSnap = snap1.get(LOYALTY_CONFIG_OPS_PATH);
 
           if (!orderSnap?.exists || !orderSnap.data) {
             return { abort: true, response: jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404) };
@@ -1867,19 +1993,43 @@ export async function onRequestPost(context) {
             };
           }
 
-          const config = normalizeLoyaltyConfig(configSnap?.data);
+          const config = mergeLoyaltyConfigDocs(configSnap?.data, opsConfigSnap?.data);
           const channelItems = Array.isArray(body.items) ? body.items : (Array.isArray(order.items) ? order.items : null);
           const explicitChannelRaw = body.sourceChannel || order.sourceChannel || '';
-          const useChannelAware = Boolean(channelItems || explicitChannelRaw || body.useChannelRates === true || order.useChannelRates === true);
+          const useChannelAware = Boolean(
+            channelItems
+            || explicitChannelRaw
+            || order.sourceCtvRequestId
+            || order.loyaltyPointsPerRoomNightSnapshot
+            || body.useChannelRates === true
+            || order.useChannelRates === true
+          );
+          const orderForRate = normalizeOrderForRate(order, body.bookingDate || body.bookedDate || '');
+          const resolvedChannelForRate = explicitChannelRaw
+            ? resolveChannelForRate(orderForRate, explicitChannelRaw)
+            : (channelItems ? 'web' : resolveChannelForRate(orderForRate));
+          const rateInfo = resolveCtvPointRateForOrder({
+            order: orderForRate,
+            config,
+            sourceChannel: resolvedChannelForRate,
+            items: channelItems,
+            nowMs
+          });
 
           let verifiedRoomNights = 0;
           let effectiveRate = config.pointsPerRoomNight;
           let effectiveSourceChannel = 'legacy';
+          let effectivePolicyVersion = rateInfo.policyVersion;
 
           if (channelItems) {
-            const ctvCalc = computeCtvPointsForOrder(channelItems, explicitChannelRaw || 'web');
+            const ctvCalc = computeCtvPointsForOrder(channelItems, resolvedChannelForRate, {
+              order: orderForRate,
+              config,
+              nowMs
+            });
             verifiedRoomNights = ctvCalc.roomNights;
             effectiveRate = Number(body.pointsPerRoomNight) > 0 ? Number(body.pointsPerRoomNight) : ctvCalc.ratePerNight;
+            effectivePolicyVersion = ctvCalc.policyVersion;
             effectiveSourceChannel = ctvCalc.sourceChannel;
           } else {
             // Compute verifiedRoomNights = rooms x nights
@@ -1903,11 +2053,10 @@ export async function onRequestPost(context) {
               verifiedRoomNights = Math.floor(Number(order.roomsCount)) * Math.floor(Number(order.nightsCount));
             }
             if (useChannelAware) {
-              const isWebCh = String(explicitChannelRaw || 'web').trim().toLowerCase() === 'web';
-              effectiveSourceChannel = isWebCh ? 'web' : 'outside_web';
+              effectiveSourceChannel = rateInfo.sourceChannel;
               effectiveRate = Number(body.pointsPerRoomNight) > 0
                 ? Number(body.pointsPerRoomNight)
-                : (isWebCh ? CTV_POINTS_CHANNEL_RATES.WEB_POINTS_PER_ROOM_NIGHT : CTV_POINTS_CHANNEL_RATES.OUTSIDE_WEB_POINTS_PER_ROOM_NIGHT);
+                : rateInfo.ratePerNight;
             }
           }
 
@@ -1954,6 +2103,10 @@ export async function onRequestPost(context) {
             ctvEmail,
             verifiedRoomNights,
             pointsPerRoomNight: effectiveRate,
+            loyaltyPolicyVersion: effectivePolicyVersion,
+            loyaltyPointsPerRoomNightSnapshot: effectiveRate,
+            loyaltyCreditedPoints: earnedPoints,
+            pointsDelta: earnedPoints,
             sourceChannel: effectiveSourceChannel,
             earnedPoints,
             earnedValueVnd: earnedPoints * CTV_POINTS_CHANNEL_RATES.POINT_VALUE_VND,
@@ -2047,8 +2200,12 @@ export async function onRequestPost(context) {
             reconciledBy: actor.email,
             reconciledAt: nowIso,
             verifiedRoomNights,
+            loyaltyPolicyVersion: effectivePolicyVersion,
+            loyaltyPointsPerRoomNightSnapshot: effectiveRate,
+            loyaltyCreditedPoints: earnedPoints,
             loyaltyPointsCredited: earnedPoints,
             loyaltyLedgerId: ledgerId,
+            loyaltyLastEntryId: ledgerId,
             loyaltyReversed: false,
             isTestCtvAdmin,
             updatedAt: nowIso
@@ -2155,6 +2312,10 @@ export async function onRequestPost(context) {
               ctvUid,
               verifiedRoomNights,
               ratePerNight: effectiveRate,
+              policyVersion: effectivePolicyVersion,
+              loyaltyPolicyVersion: effectivePolicyVersion,
+              loyaltyPointsPerRoomNightSnapshot: effectiveRate,
+              loyaltyCreditedPoints: earnedPoints,
               sourceChannel: effectiveSourceChannel,
               earnedPoints,
               earnedValueVnd: earnedPoints * CTV_POINTS_CHANNEL_RATES.POINT_VALUE_VND,
@@ -2181,7 +2342,12 @@ export async function onRequestPost(context) {
 
   /* ===== 7. reverse_order_loyalty / reverse_order ===== */
   if (rawAction === 'reverse_order_loyalty' || rawAction === 'reverse_order') {
-    if (!actor.isSuperAdmin && !actor.canReconcileOrders) {
+    if (isPersonaReadOnly) return denyReadOnlyPersona();
+    if (
+      rbac.role === 'sales'
+      || rbac.role === 'accountant_restricted'
+      || (!actor.isSuperAdmin && !actor.canReconcileOrders)
+    ) {
       return jsonResponse({ ok: false, error: 'FORBIDDEN_REVERSAL' }, 403);
     }
     const orderId = cleanDocId(body.orderId);
@@ -2205,11 +2371,12 @@ export async function onRequestPost(context) {
           const revPath = `portal_loyalty_ledger/${revLedgerId}`;
           const configPath = 'portal_loyalty_config/default';
 
-          const snap1 = await batchGet([orderPath, creditPath, revPath, configPath]);
+          const snap1 = await batchGet([orderPath, creditPath, revPath, configPath, LOYALTY_CONFIG_OPS_PATH]);
           const orderSnap = snap1.get(orderPath);
           const creditSnap = snap1.get(creditPath);
           const revSnap = snap1.get(revPath);
           const configSnap = snap1.get(configPath);
+          const opsConfigSnap = snap1.get(LOYALTY_CONFIG_OPS_PATH);
 
           if (!creditSnap?.exists || !creditSnap.data) {
             return { abort: true, response: jsonResponse({ ok: false, error: 'CREDIT_LEDGER_NOT_FOUND' }, 404) };
@@ -2243,10 +2410,16 @@ export async function onRequestPost(context) {
           const rewardsSnap = snap2.get(rewardsPath);
           const salesOrdSnap = snap2.get(salesOrdPath);
 
-          const config = normalizeLoyaltyConfig(configSnap?.data);
+          const config = mergeLoyaltyConfigDocs(configSnap?.data, opsConfigSnap?.data);
           const rewards = rewardsSnap?.exists && rewardsSnap.data ? rewardsSnap.data : {};
 
-          const reversedPoints = Math.max(0, Number(creditDoc.earnedPoints || 0));
+          const revInfo = resolveOrderReversalPoints({
+            order: normalizeOrderForRate(order),
+            ledgerDoc: { ...creditDoc, pointsDelta: creditDoc.pointsDelta ?? creditDoc.earnedPoints },
+            config,
+            creditedNights: Math.max(0, Number(creditDoc.verifiedRoomNights || order.verifiedRoomNights || 0))
+          });
+          const reversedPoints = Math.max(0, Number(revInfo.pointsToReverse || 0));
           const curUsable = Math.max(0, Number(rewards.usablePoints || 0));
           const curTierPts = Math.max(0, Number(rewards.tierPoints || 0));
           const curDebt = Math.max(0, Number(rewards.pointDebt || 0));
@@ -2395,45 +2568,91 @@ export async function onRequestPost(context) {
 
   /* ===== 8. save_loyalty_config / save_config ===== */
   if (rawAction === 'save_loyalty_config' || rawAction === 'save_config') {
-    const cfgRbac = resolveLoyaltyRbac(actor, request.headers.get('X-TT-Pilot-Persona') || '');
-    if (cfgRbac.role !== 'founder_admin') {
+    if (rbac.readOnly) {
+      return denyReadOnlyPersona();
+    }
+    if (rbac.role !== 'founder_admin' || !rbac.canSaveConfig) {
       return jsonResponse({ ok: false, error: 'FOUNDER_ADMIN_ONLY', message: 'Chỉ Founder/Admin được lưu cấu hình hạng.' }, 403);
     }
-    if (cfgRbac.readOnly) {
-      return jsonResponse({ ok: false, error: 'PERSONA_PREVIEW_READ_ONLY' }, 403);
-    }
-    const normalized = normalizeLoyaltyConfig(body.config || body);
+    const prevCfg = await readConfig();
+    const rawPatch = (body.config && typeof body.config === 'object') ? body.config : body;
+    const rawEffective = String(
+      rawPatch.webPointsEffectiveFrom
+      || rawPatch.effectiveFrom
+      || body.webPointsEffectiveFrom
+      || body.effectiveFrom
+      || prevCfg.webPointsEffectiveFrom
+      || DEFAULT_LOYALTY_CONFIG.webPointsEffectiveFrom
+    ).trim();
+    const effectiveFrom = /^\d{4}-\d{2}-\d{2}/.test(rawEffective)
+      ? rawEffective.slice(0, 10)
+      : DEFAULT_LOYALTY_CONFIG.webPointsEffectiveFrom;
+    const normalized = normalizeLoyaltyConfig({
+      ...prevCfg,
+      ...rawPatch,
+      webPointsEffectiveFrom: effectiveFrom,
+      effectiveFrom
+    });
     if (!validateTiersForSave(normalized.tiers)) {
       return jsonResponse({ ok: false, error: 'INVALID_TIER_THRESHOLDS', message: 'Ngưỡng điểm các hạng đã cấu hình phải tăng dần và lớn hơn 0.' }, 400);
     }
-    const prevCfg = await readConfig();
     const nextVersion = Math.max(0, Number(prevCfg.configVersion) || 0) + 1;
-    const rawEffective = String((body.config && body.config.effectiveFrom) || body.effectiveFrom || '').trim();
-    const effectiveFrom = /^\d{4}-\d{2}-\d{2}$/.test(rawEffective) ? rawEffective : getVnTodayIso(nowMs);
-    const versioned = { ...normalized, configVersion: nextVersion, effectiveFrom };
+    const prevPolicyVer = Math.max(2, Number(prevCfg.policyVersion) || 2);
+    const policyFieldsChanged = normalized.webPointsPerRoomNight !== prevCfg.webPointsPerRoomNight
+      || normalized.legacyWebPointsPerRoomNight !== prevCfg.legacyWebPointsPerRoomNight
+      || normalized.outsideWebPointsPerRoomNight !== prevCfg.outsideWebPointsPerRoomNight
+      || normalized.webPointsEffectiveFrom !== prevCfg.webPointsEffectiveFrom;
+    const nextPolicyVersion = policyFieldsChanged ? prevPolicyVer + 1 : prevPolicyVer;
+    const nextPolicyHistory = [
+      ...(Array.isArray(prevCfg.policyHistory) ? prevCfg.policyHistory : []),
+      {
+        policyVersion: nextPolicyVersion,
+        configVersion: nextVersion,
+        webPointsPerRoomNight: normalized.webPointsPerRoomNight,
+        legacyWebPointsPerRoomNight: normalized.legacyWebPointsPerRoomNight,
+        outsideWebPointsPerRoomNight: normalized.outsideWebPointsPerRoomNight,
+        webPointsEffectiveFrom: effectiveFrom,
+        effectiveFrom,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      }
+    ].slice(-50);
+    const versioned = {
+      ...normalized,
+      configVersion: nextVersion,
+      policyVersion: nextPolicyVersion,
+      webPointsEffectiveFrom: effectiveFrom,
+      effectiveFrom,
+      policyHistory: nextPolicyHistory
+    };
     const payload = {
       ...versioned,
       updatedBy: actor.email,
       updatedAt: nowIso
     };
-    const res = await fsPatchDoc(fsBase, 'portal_loyalty_config/default', payload, saToken, fetcher, { merge: false });
-    if (!res.ok) return jsonResponse({ ok: false, error: 'CONFIG_WRITE_FAILED' }, 502);
+    const [portalRes, opsSysRes] = await Promise.all([
+      fsPatchDoc(fsBase, 'portal_loyalty_config/default', payload, saToken, fetcher, { merge: false }),
+      fsPatchDoc(fsBase, LOYALTY_CONFIG_OPS_PATH, payload, saToken, fetcher, { merge: false })
+    ]);
+    if (!portalRes.ok || !opsSysRes.ok) return jsonResponse({ ok: false, error: 'CONFIG_WRITE_FAILED' }, 502);
     // Immutable version archive: past orders keep the config version they were closed under (non-retroactive).
     await fsPatchDoc(fsBase, `portal_loyalty_config/v${nextVersion}`, payload, saToken, fetcher, { merge: false }).catch(() => null);
-    return jsonResponse({ ok: true, config: versioned, configVersion: nextVersion, effectiveFrom });
+    return jsonResponse({
+      ok: true,
+      config: versioned,
+      configVersion: nextVersion,
+      policyVersion: nextPolicyVersion,
+      webPointsEffectiveFrom: effectiveFrom,
+      effectiveFrom
+    });
   }
 
-  /* ===== 8b. v6.8.13 (#5/#9): drain_matured_loyalty (Manager/Admin manual "Chot diem den han") ===== */
-  const personaHdr = request.headers.get('X-TT-Pilot-Persona') || '';
-  const rbac = resolveLoyaltyRbac(actor, personaHdr);
-  const denyReadOnlyPersona = () => jsonResponse(
-    { ok: false, error: 'PERSONA_PREVIEW_READ_ONLY', message: 'Chế độ xem thử vai trò chỉ cho phép xem, không trao quyền ghi.' },
-    403
-  );
-
-  if (rawAction === 'drain_matured_loyalty') {
-    if (!rbac.canView) return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403);
-    if (rbac.readOnly) return denyReadOnlyPersona();
+  /* ===== 8b. v6.8.13 (#5/#9): drain_matured_loyalty / mature_pending (Founder/Admin ONLY; Sales 403) ===== */
+  if (rawAction === 'drain_matured_loyalty' || rawAction === 'mature_pending') {
+    if (isPersonaReadOnly) return denyReadOnlyPersona();
+    if (!rbac.canMaturePending) {
+      return jsonResponse({ ok: false, error: 'FORBIDDEN_MATURE_PENDING', message: 'Chỉ Founder/Admin được chốt điểm đến hạn.' }, 403);
+    }
     const dataEnv = resolveLoyaltyDataEnv(body.dataEnv);
     const config = await readConfig();
     const pendingAll = await fsQueryEquals(
@@ -2459,10 +2678,10 @@ export async function onRequestPost(context) {
     const dataEnv = resolveLoyaltyDataEnv(body.dataEnv);
     const config = await readConfig();
 
-    // Lazy-Mature (best-effort, 0 dong, never fails the read)
+    // Lazy-Mature (best-effort, 0 dong, never fails the read; only authorized mature roles)
     let lookupDocs = await fsListCollection(fsBase, LOOKUP_COLLECTION, saToken, fetcher, 300).catch(() => []);
     let lazy = { matured: 0, remaining: 0, errors: [] };
-    if (!rbac.readOnly) {
+    if (rbac.canMaturePending) {
       try {
         const duePending = lookupDocs.filter((it) => it.data?.kind === LOYALTY_PENDING_KIND
           && it.data?.status === 'PENDING_CHECKOUT'
@@ -2492,7 +2711,7 @@ export async function onRequestPost(context) {
     const qFold = foldText(body.q);
     const periodF = /^\d{4}-\d{2}$/.test(String(body.period || '').trim()) ? String(body.period).trim() : '';
     const tierKeyF = String(body.tierKey || '').trim().toUpperCase();
-    const salesEmailF = String(body.salesEmail || '').trim().toLowerCase();
+    const salesEmailF = rbac.scope === 'self' ? '' : String(body.salesEmail || '').trim().toLowerCase();
     const channelF = ['web', 'zalo'].includes(String(body.sourceChannel || '').trim().toLowerCase())
       ? String(body.sourceChannel).trim().toLowerCase()
       : '';
@@ -2681,8 +2900,13 @@ export async function onRequestPost(context) {
       actorRoleLabel: rbac.label,
       scope: rbac.scope,
       permissions: {
+        canView: rbac.canView,
+        canViewAdminBoards: rbac.canViewAdminBoards,
+        canReadPublishedPromos: rbac.canReadPublishedPromos,
+        canManagePromos: rbac.canManagePromos,
         canPropose: rbac.canPropose,
         canApprove: rbac.canApprove,
+        canMaturePending: rbac.canMaturePending,
         canReassignPreLock: rbac.canReassignPreLock,
         canReassignPostLock: rbac.canReassignPostLock,
         canSaveConfig: rbac.canSaveConfig,
@@ -2718,6 +2942,20 @@ export async function onRequestPost(context) {
     const orderCode = cleanDocId(body.orderCode).toUpperCase();
     const newCtvUid = cleanDocId(body.newCtvUid);
     const config = await readConfig();
+    let targetOrderDoc = null;
+    if (orderCode) {
+      const ordSnapForRate = await fsGetDoc(fsBase, `${OPS_ORDERS_COLLECTION}/${encodeURIComponent(orderCode)}`, saToken, fetcher).catch(() => null);
+      if (ordSnapForRate?.data) targetOrderDoc = ordSnapForRate.data;
+    }
+    const proposalRateInfo = resolveCtvPointRateForOrder({
+      order: normalizeOrderForRate(targetOrderDoc || {}, body.bookingDate || body.bookedDate || ''),
+      config,
+      sourceChannel: resolveChannelForRate(targetOrderDoc || {}, body.sourceChannel || ''),
+      nowMs
+    });
+    const proposalPointsRate = Number(body.pointsPerRoomNight) > 0
+      ? Math.round(Number(body.pointsPerRoomNight))
+      : (targetOrderDoc || body.sourceChannel ? proposalRateInfo.ratePerNight : config.pointsPerRoomNight);
     let deltaNights = 0;
     let deltaPoints = 0;
     if (type === 'POINTS') {
@@ -2726,15 +2964,15 @@ export async function onRequestPost(context) {
         deltaNights = Math.trunc(Number(body.deltaNights));
       } else {
         const dp = Number(body.deltaPoints);
-        if (!Number.isFinite(dp) || dp % config.pointsPerRoomNight !== 0) {
+        if (!Number.isFinite(dp) || dp % proposalPointsRate !== 0) {
           return jsonResponse({ ok: false, error: 'INVALID_DELTA', message: 'Số điểm điều chỉnh phải là bội số của điểm/đêm phòng.' }, 400);
         }
-        deltaNights = Math.trunc(dp / config.pointsPerRoomNight);
+        deltaNights = Math.trunc(dp / proposalPointsRate);
       }
       if (!Number.isFinite(deltaNights) || deltaNights === 0 || Math.abs(deltaNights) > 10000) {
         return jsonResponse({ ok: false, error: 'INVALID_DELTA', message: 'Số đêm/điểm điều chỉnh phải khác 0 và không vượt 10.000.' }, 400);
       }
-      deltaPoints = deltaNights * config.pointsPerRoomNight;
+      deltaPoints = deltaNights * proposalPointsRate;
     } else if (!orderCode || !newCtvUid || !hasVerifiedCtvUid(newCtvUid)) {
       return jsonResponse({ ok: false, error: 'MISSING_ORDER_OR_NEW_CTV', message: 'Cần mã đơn và ID CTV mới để đề xuất gắn lại.' }, 400);
     }
@@ -2743,8 +2981,7 @@ export async function onRequestPost(context) {
     if (rbac.scope !== 'all') {
       let inScope = false;
       if (orderCode) {
-        const ordSnap = await fsGetDoc(fsBase, `${OPS_ORDERS_COLLECTION}/${encodeURIComponent(orderCode)}`, saToken, fetcher).catch(() => null);
-        inScope = Boolean(ordSnap?.data && isOrderInRbacScope(ordSnap.data, rbac));
+        inScope = Boolean(targetOrderDoc && isOrderInRbacScope(targetOrderDoc, rbac));
       } else if (ctvUid) {
         const accSnap = await fsGetDoc(fsBase, `portal_ctv_accounts/${encodeURIComponent(ctvUid)}`, saToken, fetcher).catch(() => null);
         inScope = Boolean(accSnap?.data && isAccountInRbacScope(accSnap.data, rbac));
@@ -2769,7 +3006,9 @@ export async function onRequestPost(context) {
       orderCode,
       deltaNights,
       deltaPoints,
-      pointsPerRoomNight: config.pointsPerRoomNight,
+      pointsPerRoomNight: proposalPointsRate,
+      loyaltyPolicyVersion: proposalRateInfo.policyVersion,
+      loyaltyPointsPerRoomNightSnapshot: proposalPointsRate,
       adjSeq: Number(String(nowMs).slice(-9)),
       reason,
       proposedBy: actor.email,
@@ -2837,16 +3076,32 @@ export async function onRequestPost(context) {
             dataEnv: envTag,
             tiers: config.tiers,
             pointsPerRoomNight: config.pointsPerRoomNight,
+            config,
+            nowMs,
             nowIso
           });
         } else {
           const orderCode = p.orderCode || `MANUAL_${proposalId}`;
+          let adjOrderDoc = null;
+          if (p.orderCode && !String(p.orderCode).startsWith('MANUAL_')) {
+            const ordNameAdj = opsFsDocName(env, OPS_ORDERS_COLLECTION, p.orderCode);
+            adjOrderDoc = (await tx.batchGet([ordNameAdj])).get(ordNameAdj)?.data || null;
+          }
+          const adjRateInfo = resolveCtvPointRateForOrder({
+            order: normalizeOrderForRate(adjOrderDoc || {}),
+            config,
+            sourceChannel: resolveChannelForRate(adjOrderDoc || {}),
+            nowMs
+          });
+          const effectiveAdjRate = Number(p.loyaltyPointsPerRoomNightSnapshot || p.pointsPerRoomNight) > 0
+            ? Math.round(Number(p.loyaltyPointsPerRoomNightSnapshot || p.pointsPerRoomNight))
+            : (adjOrderDoc ? adjRateInfo.ratePerNight : config.pointsPerRoomNight);
           const adj = await adjustCtvLoyaltyDeltaInTx(tx, env, {
             ctvUid: p.ctvUid,
             orderCode,
             adjSeq: Number(p.adjSeq) || Number(String(nowMs).slice(-9)),
             deltaNights: Number(p.deltaNights) || 0,
-            pointsPerRoomNight: Number(p.pointsPerRoomNight) || config.pointsPerRoomNight,
+            pointsPerRoomNight: effectiveAdjRate,
             tiers: config.tiers,
             reason: `Điều chỉnh được duyệt: ${p.reason}`,
             actorEmail: actor.email,
@@ -2927,6 +3182,8 @@ export async function onRequestPost(context) {
           dataEnv: envTag,
           tiers: config.tiers,
           pointsPerRoomNight: config.pointsPerRoomNight,
+          config,
+          nowMs,
           nowIso
         });
         appendLoyaltyAuditInTx(tx, {
@@ -2945,7 +3202,8 @@ export async function onRequestPost(context) {
 
   /* ===== 9. approve_sales_reward ===== */
   if (rawAction === 'approve_sales_reward') {
-    if (!actor.isSuperAdmin) {
+    if (isPersonaReadOnly) return denyReadOnlyPersona();
+    if (rbac.role !== 'founder_admin' || !rbac.canApprove) {
       return jsonResponse({ ok: false, error: 'SUPER_ADMIN_REQUIRED' }, 403);
     }
     const rewardId = cleanDocId(body.rewardId);
@@ -2995,7 +3253,7 @@ export async function onRequestPost(context) {
     || rawAction === 'mint_roleplay_token'
     || rawAction === 'roleplay_ctv_admin'
   ) {
-    if (!actor.isSuperAdmin) {
+    if (rbac.personaActive || rbac.role !== 'founder_admin' || rbac.readOnly) {
       return jsonResponse({ ok: false, error: 'SUPER_ADMIN_REQUIRED' }, 403);
     }
 
@@ -3139,10 +3397,12 @@ export async function onRequestPost(context) {
 
   /* ===== 11. credit_sales_points ===== */
   if (rawAction === 'credit_sales_points') {
-    if (!actor.isAdmin && !actor.isSuperAdmin && !actor.canReconcileOrders) {
+    if (isPersonaReadOnly) return denyReadOnlyPersona();
+    const canCreditSales = rbac.role === 'founder_admin'
+      || (rbac.role === 'accountant' && !rbac.personaActive);
+    if (!canCreditSales) {
       return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403);
     }
-    if (rbac.readOnly) return denyReadOnlyPersona();
 
     const staffId = normalizeCanonicalStaffId(body.staffId);
     if (!staffId) {
@@ -3470,12 +3730,11 @@ export async function onRequestPost(context) {
 
   /* ===== 12. reverse_sales_points (Next-Period Reversal — NEVER mutates closed/locked period) ===== */
   if (rawAction === 'reverse_sales_points') {
-    const canReverseSales = actor.isSuperAdmin
-      || actor.canReconcileOrders
-      || rbac.role === 'founder_admin'
+    if (isPersonaReadOnly) return denyReadOnlyPersona();
+    const canReverseSales = rbac.role === 'founder_admin'
       || rbac.role === 'manager'
-      || rbac.role === 'accountant';
-    if (!canReverseSales || rbac.readOnly) {
+      || (rbac.role === 'accountant' && !rbac.personaActive);
+    if (!canReverseSales) {
       return jsonResponse({ ok: false, error: 'FORBIDDEN_SALES_REVERSAL' }, 403);
     }
 
@@ -3631,7 +3890,7 @@ export async function onRequestPost(context) {
 
   /* ===== 13. sales_points_dashboard ===== */
   if (rawAction === 'sales_points_dashboard') {
-    if (!rbac.canView && !actor.isAdmin) {
+    if (!rbac.canView) {
       return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403);
     }
     const ownStaffId = normalizeCanonicalStaffId(actor.adminDoc?.staffId || actor.adminDoc?.internalId || '');
@@ -3699,9 +3958,7 @@ export async function onRequestPost(context) {
 
   /* ===== 14. accountant_sales_points_board ===== */
   if (rawAction === 'accountant_sales_points_board') {
-    const canViewBoard = actor.isSuperAdmin
-      || actor.canReconcileOrders
-      || rbac.role === 'founder_admin'
+    const canViewBoard = rbac.role === 'founder_admin'
       || rbac.role === 'manager'
       || rbac.role === 'accountant';
     if (!canViewBoard) {
@@ -3780,11 +4037,10 @@ export async function onRequestPost(context) {
 
   /* ===== 15. close_sales_points_payout (Accountant 100k multiple closure + carry-over + lock) ===== */
   if (rawAction === 'close_sales_points_payout') {
-    const canClosePayout = actor.isSuperAdmin
-      || actor.canReconcileOrders
-      || rbac.role === 'founder_admin'
-      || rbac.role === 'accountant';
-    if (!canClosePayout || rbac.readOnly) {
+    if (isPersonaReadOnly) return denyReadOnlyPersona();
+    const canClosePayout = rbac.role === 'founder_admin'
+      || (rbac.role === 'accountant' && !rbac.personaActive);
+    if (!canClosePayout) {
       return jsonResponse({ ok: false, error: 'ACCOUNTANT_OR_ADMIN_REQUIRED' }, 403);
     }
 
@@ -3998,12 +4254,9 @@ export async function onRequestPost(context) {
 
   /* ===== 16B. disburse_100ctv_milestone (Accountant disbursement AFTER Manager/Founder approval) ===== */
   if (rawAction === 'disburse_100ctv_milestone') {
-    const canDisburse = !rbac.readOnly && (
-      actor.isSuperAdmin
-      || actor.canReconcileOrders
-      || rbac.role === 'founder_admin'
-      || rbac.role === 'accountant'
-    );
+    if (isPersonaReadOnly) return denyReadOnlyPersona();
+    const canDisburse = rbac.role === 'founder_admin'
+      || (rbac.role === 'accountant' && !rbac.personaActive);
     if (!canDisburse) {
       return jsonResponse(
         { ok: false, error: 'ACCOUNTANT_OR_ADMIN_REQUIRED', message: 'Chỉ Kế toán hoặc Founder được xác nhận chi thưởng mốc 100 CTV.' },
@@ -4080,7 +4333,7 @@ export async function onRequestPost(context) {
    * Batch 3 (v6.8.30 — The 19 #16): 2-Source Voucher Engine, 24h Hold & Campaigns
    * ============================================================================ */
 
-  /* ===== 17. get_voucher_campaigns (Default OFF 100%) ===== */
+  /* ===== 17. get_voucher_campaigns (Default OFF 100%; Sales & all staff READ-ONLY per [3.1]) ===== */
   if (rawAction === 'get_voucher_campaigns') {
     const [welcomeSnap, redeemSnap] = await Promise.all([
       fsGetDoc(fsBase, `${OPS_COLLECTIONS.VOUCHER_CAMPAIGNS}/${VOUCHER_PROGRAM_DEFAULTS.WELCOME.id}`, saToken, fetcher).catch(() => null),
@@ -4088,8 +4341,14 @@ export async function onRequestPost(context) {
     ]);
     const welcome = normalizeVoucherCampaignDoc('WELCOME', welcomeSnap?.data);
     const pointRedeem = normalizeVoucherCampaignDoc('POINT_REDEEM', redeemSnap?.data);
+    const canManagePromos = rbac.canManagePromos === true;
     return jsonResponse({
       ok: true,
+      readOnly: !canManagePromos,
+      permissions: {
+        canReadPublishedPromos: actor.isAdmin ? rbac.canReadPublishedPromos : true,
+        canManagePromos
+      },
       campaigns: {
         WELCOME: welcome,
         POINT_REDEEM: pointRedeem
@@ -4100,7 +4359,7 @@ export async function onRequestPost(context) {
 
   /* ===== 18. save_voucher_campaign (Founder/Admin only; bumps policyVersion; 0 retroactive mutation) ===== */
   if (rawAction === 'save_voucher_campaign') {
-    if (rbac.role !== 'founder_admin' || rbac.readOnly) {
+    if (!rbac.canManagePromos || rbac.role !== 'founder_admin' || rbac.readOnly) {
       return jsonResponse({ ok: false, error: 'FOUNDER_ADMIN_ONLY' }, 403);
     }
     const rawSrc = String(body.sourceType || body.campaign?.sourceType || '').trim().toUpperCase();
@@ -4709,7 +4968,10 @@ export async function onRequestPost(context) {
 
   /* ===== 22. release_expired_voucher_holds (Auto-release >24h ONLY if !orderCreated && !depositPaid) ===== */
   if (rawAction === 'release_expired_voucher_holds') {
-    if (!actor.isAdmin && !actor.isSuperAdmin && !actor.canReconcileOrders) {
+    if (isPersonaReadOnly) return denyReadOnlyPersona();
+    const canReleaseHolds = rbac.role === 'founder_admin'
+      || (rbac.role === 'accountant' && !rbac.personaActive);
+    if (!canReleaseHolds) {
       return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403);
     }
     const targetCode = cleanDocId(String(body.voucherCode || '').trim().toUpperCase());
@@ -4945,7 +5207,10 @@ export async function onRequestPost(context) {
 
   /* ===== 24. return_voucher_on_cancel (Uses evaluateVoucherCancelReturn: exact code back or EXPIRED, 0 extra pts) ===== */
   if (rawAction === 'return_voucher_on_cancel') {
-    if ((!actor.isAdmin && !actor.isSuperAdmin && !actor.canReconcileOrders) || rbac.readOnly) {
+    if (isPersonaReadOnly) return denyReadOnlyPersona();
+    const canReturnVoucher = rbac.role === 'founder_admin'
+      || (rbac.role === 'accountant' && !rbac.personaActive);
+    if (!canReturnVoucher) {
       return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403);
     }
     const voucherCode = cleanDocId(String(body.voucherCode || '').trim().toUpperCase());
@@ -5030,9 +5295,25 @@ export async function onRequestPost(context) {
 
   /* ===== 25. list_ctv_vouchers ===== */
   if (rawAction === 'list_ctv_vouchers') {
+    if (actor.isAdmin && !rbac.canView) {
+      return jsonResponse({ ok: false, error: 'FORBIDDEN' }, 403);
+    }
     const targetCtvUid = actor.isAdmin && body.ctvUid !== undefined
       ? cleanDocId(body.ctvUid)
       : (actor.isAdmin && body.all === true ? '' : actor.uid);
+    let allowedVoucherCtvUids = null;
+    if (actor.isAdmin && (rbac.scope === 'self' || rbac.scope === 'branch')) {
+      const rawAccs = await fsListCollection(fsBase, 'portal_ctv_accounts', saToken, fetcher, 300);
+      allowedVoucherCtvUids = new Set(
+        rawAccs
+          .filter((a) => isAccountInRbacScope({ id: a.id, ...a.data }, rbac))
+          .map((a) => cleanDocId(a.data?.uid || a.id))
+          .filter(Boolean)
+      );
+      if (targetCtvUid && !allowedVoucherCtvUids.has(targetCtvUid)) {
+        return jsonResponse({ ok: false, error: 'OUT_OF_SCOPE' }, 403);
+      }
+    }
     const allVcs = await fsListCollection(fsBase, OPS_COLLECTIONS.CTV_VOUCHERS, saToken, fetcher, 300);
     const vouchers = allVcs
       .map((r) => {
@@ -5043,7 +5324,10 @@ export async function onRequestPost(context) {
           : String(d.status || 'AVAILABLE');
         return { id: r.id, ...d, effectiveStatus };
       })
-      .filter((v) => !targetCtvUid || v.ctvUid === targetCtvUid)
+      .filter((v) => {
+        if (allowedVoucherCtvUids && !allowedVoucherCtvUids.has(cleanDocId(v.ctvUid))) return false;
+        return !targetCtvUid || v.ctvUid === targetCtvUid;
+      })
       .sort((a, b) => String(b.issuedAt || '').localeCompare(String(a.issuedAt || '')));
 
     const counts = {

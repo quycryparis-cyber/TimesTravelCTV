@@ -478,17 +478,20 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
       const res = await client.getOpsLoyaltyBoard(buildFilterPayload());
       if (destroyed) return;
       state.board = res || null;
+      const loadedRoles = resolveOpsRoles(state.board);
       if (res?.salesPointsBoard) {
         state.salesPointsBoard = res.salesPointsBoard;
-      } else if (typeof client?.getAccountantSalesPointsBoard === 'function') {
-        const spRes = await client.getAccountantSalesPointsBoard({ dataEnv: state.filters.dataEnv, period: state.filters.period }).catch(() => null);
-        if (!destroyed && spRes) state.salesPointsBoard = spRes;
-      } else if (typeof client?._request === 'function') {
-        const spRes = await client._request('/api/loyalty-ledger', {
-          method: 'POST',
-          body: { action: 'accountant_sales_points_board', dataEnv: state.filters.dataEnv, period: state.filters.period }
-        }).catch(() => null);
-        if (!destroyed && spRes?.ok !== false && spRes) state.salesPointsBoard = spRes;
+      } else if (!loadedRoles.isSales && !loadedRoles.isAccountantRestricted) {
+        if (typeof client?.getAccountantSalesPointsBoard === 'function') {
+          const spRes = await client.getAccountantSalesPointsBoard({ dataEnv: state.filters.dataEnv, period: state.filters.period }).catch(() => null);
+          if (!destroyed && spRes) state.salesPointsBoard = spRes;
+        } else if (typeof client?._request === 'function') {
+          const spRes = await client._request('/api/loyalty-ledger', {
+            method: 'POST',
+            body: { action: 'accountant_sales_points_board', dataEnv: state.filters.dataEnv, period: state.filters.period }
+          }).catch(() => null);
+          if (!destroyed && spRes?.ok !== false && spRes) state.salesPointsBoard = spRes;
+        }
       }
       if (res?.voucherCampaigns) {
         state.voucherCampaigns = mergeOpsVoucherCampaigns(res.voucherCampaigns);
@@ -642,11 +645,15 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
 
   function renderFilters(board) {
     const f = state.filters;
+    const roles = resolveOpsRoles(board);
+    const hideSalesFilter = roles.isSales || board?.scope === 'self';
     const tiers = Array.isArray(board?.config?.tiers) ? board.config.tiers : [];
     const salesSet = new Set();
-    for (const o of (board?.orders || [])) if (o.salesEmail) salesSet.add(o.salesEmail);
-    for (const c of (board?.ctvs || [])) if (c.assignedSalesEmail) salesSet.add(c.assignedSalesEmail);
-    if (f.salesEmail) salesSet.add(f.salesEmail);
+    if (!hideSalesFilter) {
+      for (const o of (board?.orders || [])) if (o.salesEmail) salesSet.add(o.salesEmail);
+      for (const c of (board?.ctvs || [])) if (c.assignedSalesEmail) salesSet.add(c.assignedSalesEmail);
+      if (f.salesEmail) salesSet.add(f.salesEmail);
+    }
 
     const qInput = h('input', { class: 'ops-loy-input', type: 'search', placeholder: 'ID CTV, tên hoặc số điện thoại', value: f.q, 'data-loy-filter': 'q' });
     qInput.addEventListener('input', () => { f.q = qInput.value; scheduleReload(); });
@@ -657,11 +664,6 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
       tiers.map((t) => h('option', { value: t.key, text: t.configured === false ? `${t.label} (Chưa cấu hình)` : t.label })));
     tierSel.value = f.tierKey;
     tierSel.addEventListener('change', () => { f.tierKey = tierSel.value; loadBoard(); });
-    const salesSel = h('select', { class: 'ops-loy-select', 'data-loy-filter': 'salesEmail' },
-      h('option', { value: '', text: 'Mọi Sales' }),
-      Array.from(salesSet).sort().map((e) => h('option', { value: e, text: e })));
-    salesSel.value = f.salesEmail;
-    salesSel.addEventListener('change', () => { f.salesEmail = salesSel.value; loadBoard(); });
     const chanSel = h('select', { class: 'ops-loy-select', 'data-loy-filter': 'sourceChannel' },
       h('option', { value: '', text: 'Web + Zalo' }),
       h('option', { value: 'web', text: 'Web' }),
@@ -676,12 +678,21 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     const fields = [
       fieldBlock('Tìm ID / tên / SĐT', qInput),
       fieldBlock('Kỳ (tháng check-out)', periodInput),
-      fieldBlock('Hạng', tierSel),
-      fieldBlock('Sales phụ trách', salesSel),
+      fieldBlock('Hạng', tierSel)
+    ];
+    if (!hideSalesFilter) {
+      const salesSel = h('select', { class: 'ops-loy-select', 'data-loy-filter': 'salesEmail' },
+        h('option', { value: '', text: 'Mọi Sales' }),
+        Array.from(salesSet).sort().map((e) => h('option', { value: e, text: e })));
+      salesSel.value = f.salesEmail;
+      salesSel.addEventListener('change', () => { f.salesEmail = salesSel.value; loadBoard(); });
+      fields.push(fieldBlock('Sales phụ trách', salesSel));
+    }
+    fields.push(
       fieldBlock('Nguồn', chanSel),
       fieldBlock('Trạng thái', statusSel)
-    ];
-    if (board?.actorRole === 'founder_admin') {
+    );
+    if (board?.actorRole === 'founder_admin' && !roles.isSales) {
       const envSel = h('select', { class: 'ops-loy-select', 'data-loy-filter': 'dataEnv' },
         h('option', { value: 'live', text: 'Dữ liệu chạy thật' }),
         h('option', { value: 'pilot', text: 'Dữ liệu Pilot (cô lập)' }));
@@ -816,8 +827,79 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     const perms = board?.permissions || {};
     const tiers = Array.isArray(cfg.tiers) ? cfg.tiers : [];
     const canEdit = perms.canSaveConfig === true;
+    const webRateDefault = Math.max(1, Number(cfg.webPointsPerRoomNight) || 5);
+    const legacyWebRateDefault = Math.max(1, Number(cfg.legacyWebPointsPerRoomNight) || 2);
+    const outsideRateDefault = Math.max(1, Number(cfg.outsideWebPointsPerRoomNight) || 1);
+    const pointValueVnd = Math.max(1, Number(cfg.pointValueVnd) || 1000);
+    const effDefault = /^\d{4}-\d{2}-\d{2}/.test(String(cfg.webPointsEffectiveFrom || cfg.effectiveFrom || ''))
+      ? String(cfg.webPointsEffectiveFrom || cfg.effectiveFrom).slice(0, 10)
+      : '2027-01-01';
+    const policyVersion = Math.max(1, Number(cfg.policyVersion) || 2);
+
     const wrap = h('div', { class: 'ops-loy-card', 'data-loy-config': '1' });
-    wrap.appendChild(h('p', { class: 'ops-loy-sub', text: `Phiên bản cấu hình hiện tại: v${fmtNum(cfg.configVersion || 0)}${cfg.effectiveFrom ? ` · hiệu lực từ ${fmtDateVi(cfg.effectiveFrom)}` : ''}. Mỗi lần lưu tạo phiên bản mới, không hồi tố các đơn đã chốt.` }));
+    wrap.appendChild(h('p', {
+      class: 'ops-loy-sub',
+      text: `Phiên bản chính sách: v${fmtNum(policyVersion)} (cấu hình v${fmtNum(cfg.configVersion || 0)}) · hiệu lực mức Web mới từ ${fmtDateVi(effDefault)}. Mỗi lần lưu tạo phiên bản mới, bất biến 100% và không hồi tố các đơn đã đặt trước ngày hiệu lực (kể cả khi hủy đơn).`
+    }));
+
+    const webRateInput = h('input', {
+      class: 'ops-loy-input',
+      type: 'number',
+      min: '1',
+      step: '1',
+      value: String(webRateDefault),
+      disabled: !canEdit,
+      'data-loy-cfg': 'webPointsPerRoomNight'
+    });
+    const legacyWebRateInput = h('input', {
+      class: 'ops-loy-input',
+      type: 'number',
+      min: '1',
+      step: '1',
+      value: String(legacyWebRateDefault),
+      disabled: !canEdit,
+      'data-loy-cfg': 'legacyWebPointsPerRoomNight'
+    });
+    const outsideRateInput = h('input', {
+      class: 'ops-loy-input',
+      type: 'number',
+      min: '1',
+      step: '1',
+      value: String(outsideRateDefault),
+      disabled: !canEdit,
+      'data-loy-cfg': 'outsideWebPointsPerRoomNight'
+    });
+    const effInput = h('input', {
+      class: 'ops-loy-input',
+      type: 'date',
+      value: effDefault,
+      disabled: !canEdit,
+      'data-loy-cfg': 'webPointsEffectiveFrom'
+    });
+
+    const previewBox = h('div', { class: 'ops-loy-banner', 'data-loy-cfg-preview': '1' });
+    const updatePreview = () => {
+      const wRate = Math.max(1, Math.round(Number(webRateInput.value) || webRateDefault));
+      const lRate = Math.max(1, Math.round(Number(legacyWebRateInput.value) || legacyWebRateDefault));
+      const oRate = Math.max(1, Math.round(Number(outsideRateInput.value) || outsideRateDefault));
+      const effIso = /^\d{4}-\d{2}-\d{2}$/.test(String(effInput.value || '')) ? effInput.value : effDefault;
+      const samplePts = 2 * 3 * wRate;
+      previewBox.textContent = `Quy chế tích điểm: Đặt qua Web từ ${fmtDateVi(effIso)} = ${wRate} điểm / đêm phòng (ví dụ 2 phòng × 3 đêm = ${samplePts} điểm = ${fmtVndDot(samplePts * pointValueVnd)}); đặt qua Web trước ${fmtDateVi(effIso)} giữ mức cũ ${lRate} điểm / đêm phòng (không hồi tố); đặt ngoài Web = ${oRate} điểm / đêm phòng; 1 điểm = ${fmtVndDot(pointValueVnd)}.`;
+    };
+    updatePreview();
+    for (const inp of [webRateInput, legacyWebRateInput, outsideRateInput, effInput]) {
+      inp.addEventListener('input', updatePreview);
+      inp.addEventListener('change', updatePreview);
+    }
+
+    wrap.appendChild(h('div', { class: 'ops-loy-filters', style: 'margin:10px 0' },
+      fieldBlock('Điểm / đêm phòng (Đặt qua Web)', webRateInput),
+      fieldBlock('Ngày hiệu lực mức 5 điểm/đêm Web', effInput),
+      fieldBlock('Mức Web cũ trước ngày hiệu lực (không hồi tố)', legacyWebRateInput),
+      fieldBlock('Điểm / đêm phòng (Ngoài Web / Zalo)', outsideRateInput)
+    ));
+    wrap.appendChild(previewBox);
+
     const rowsHost = h('div', { class: 'ops-loy-cfg-grid' });
     const tierInputs = new Map();
     for (const t of tiers) {
@@ -837,8 +919,8 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
         fieldBlock('Ngưỡng điểm xét hạng tối thiểu', minInput), stateLabel));
     }
     wrap.appendChild(rowsHost);
-    const effInput = h('input', { class: 'ops-loy-input', type: 'date', value: '', disabled: !canEdit });
-    const saveBtn = h('button', { type: 'button', class: 'ops-loy-btn is-primary', text: 'Lưu phiên bản cấu hình mới', disabled: !canEdit || state.saving });
+
+    const saveBtn = h('button', { type: 'button', class: 'ops-loy-btn is-primary', 'data-loy-action': 'save_config', text: 'Lưu phiên bản cấu hình mới', disabled: !canEdit || state.saving });
     saveBtn.addEventListener('click', async () => {
       const nextTiers = tiers.map((t) => {
         const ref = tierInputs.get(t.key);
@@ -849,19 +931,24 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
           configured: t.key === 'SILVER' ? true : ref.cfgChk.checked
         };
       });
+      const nextEff = /^\d{4}-\d{2}-\d{2}$/.test(String(effInput.value || '')) ? effInput.value : effDefault;
       state.saving = true;
       saveBtn.disabled = true;
       try {
         await client.saveOpsLoyaltyConfig({
           config: {
             pointsPerRoomNight: cfg.pointsPerRoomNight,
-            pointValueVnd: cfg.pointValueVnd,
+            webPointsPerRoomNight: Math.max(1, Math.round(Number(webRateInput.value) || webRateDefault)),
+            legacyWebPointsPerRoomNight: Math.max(1, Math.round(Number(legacyWebRateInput.value) || legacyWebRateDefault)),
+            outsideWebPointsPerRoomNight: Math.max(1, Math.round(Number(outsideRateInput.value) || outsideRateDefault)),
+            webPointsEffectiveFrom: nextEff,
+            effectiveFrom: nextEff,
+            pointValueVnd,
             salesMilestones: cfg.salesMilestones,
-            tiers: nextTiers,
-            ...(effInput.value ? { effectiveFrom: effInput.value } : {})
+            tiers: nextTiers
           }
         });
-        toast('Đã lưu phiên bản cấu hình hạng mới (không hồi tố đơn đã chốt).', 'success');
+        toast('Đã lưu phiên bản cấu hình điểm & hạng mới (không hồi tố đơn đã chốt).', 'success');
         state.saving = false;
         await loadBoard();
       } catch (err) {
@@ -871,9 +958,9 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
       }
     });
     if (canEdit) {
-      wrap.appendChild(h('div', { class: 'ops-loy-filters' }, fieldBlock('Hiệu lực từ ngày (tùy chọn)', effInput), h('div', { class: 'ops-loy-field' }, h('label', { text: ' ' }), saveBtn)));
+      wrap.appendChild(h('div', { class: 'ops-loy-chips' }, saveBtn));
     } else {
-      wrap.appendChild(h('p', { class: 'ops-loy-perm', text: 'Chỉ Founder/Admin được lưu cấu hình ngưỡng hạng. Bạn có thể xem ngưỡng đang áp dụng ở trên.' }));
+      wrap.appendChild(h('p', { class: 'ops-loy-perm', text: 'Chỉ Founder/Admin được lưu cấu hình điểm & ngưỡng hạng. Bạn có thể xem quy chế đang áp dụng ở trên.' }));
     }
     return wrap;
   }
@@ -881,16 +968,42 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
   function resolveOpsRoles(board) {
     const actorRole = String(board?.actorRole || ctx.actor?.staffRole || '').trim().toLowerCase();
     const perms = board?.permissions || {};
-    const isFounderOrAdmin = actorRole === 'founder_admin' || actorRole === 'super_admin' || perms.canSaveConfig === true || ctx.actor?.isSuperAdmin === true;
-    const isManager = actorRole === 'manager' || actorRole === 'team_lead' || ctx.actor?.isManager === true;
-    const isAccountant = ['accountant', 'ops_accountant', 'payment_accountant'].includes(actorRole) || ctx.actor?.isAccountant === true;
+    const isAccountantRestricted = actorRole === 'accountant_restricted'
+      || actorRole === 'accountant_tax'
+      || actorRole === 'accountant_payment'
+      || ctx.actor?.isTaxAccountant === true
+      || ctx.actor?.isPaymentAccountant === true;
+    const isSalesExplicit = actorRole === 'sales' || actorRole === 'operator' || actorRole === 'product' || board?.scope === 'self';
+    const isFounderOrAdmin = !isSalesExplicit && !isAccountantRestricted && (
+      actorRole === 'founder_admin'
+      || actorRole === 'super_admin'
+      || perms.canSaveConfig === true
+      || (ctx.actor?.isSuperAdmin === true && !actorRole)
+    );
+    const isManager = !isSalesExplicit && !isAccountantRestricted && (
+      actorRole === 'manager' || actorRole === 'team_lead' || ctx.actor?.isManager === true
+    );
+    const isAccountant = !isSalesExplicit && !isAccountantRestricted && (
+      ['accountant', 'ops_accountant', 'accountant_general'].includes(actorRole) || ctx.actor?.isAccountant === true
+    );
+    const isSales = !isFounderOrAdmin && !isManager && !isAccountant && !isAccountantRestricted && isSalesExplicit;
+    const isReadOnlyPersona = perms.readOnlyPersona === true;
     return {
       isFounderOrAdmin,
       isManager,
       isAccountant,
-      canCloseSalesPayout: Boolean(perms.canCloseSalesPayout ?? (isAccountant || isFounderOrAdmin)),
-      canApproveMilestone: Boolean(perms.canApproveMilestone ?? (isManager || isFounderOrAdmin)),
-      canEditOffers: Boolean(perms.canSaveConfig ?? isFounderOrAdmin)
+      isAccountantRestricted,
+      isSales,
+      canMaturePending: Boolean(
+        !isSales
+        && !isAccountantRestricted
+        && !isReadOnlyPersona
+        && (perms.canMaturePending ?? isFounderOrAdmin)
+      ),
+      canCloseSalesPayout: Boolean(!isSales && !isAccountantRestricted && (perms.canCloseSalesPayout ?? (isAccountant || isFounderOrAdmin))),
+      canApproveMilestone: Boolean(!isSales && !isAccountantRestricted && (perms.canApproveMilestone ?? (isManager || isFounderOrAdmin))),
+      canReadPublishedPromos: Boolean(perms.canReadPublishedPromos ?? true),
+      canEditOffers: Boolean(!isSales && !isAccountantRestricted && !isReadOnlyPersona && (perms.canManagePromos ?? perms.canSaveConfig ?? isFounderOrAdmin))
     };
   }
 
@@ -1199,10 +1312,15 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     const nowMs = typeof ctx.nowMs === 'number' ? ctx.nowMs : Date.now();
     const wrap = h('div', { class: 'ops-loy-page', 'data-ops-offers-editor': '1' });
 
-    wrap.appendChild(h('div', { class: 'ops-loy-banner' },
-      h('strong', { text: 'Admin > Kho ưu đãi & 3 Mẫu Deal Hot (Cấu hình động — mặc định TẮT 100%) · ' }),
-      h('span', { class: 'ops-loy-pill is-warn', text: 'Không hồi tố voucher thật đã phát' }),
-      h('div', { class: 'ops-loy-muted', text: 'Chỉnh sửa tiêu đề, banner Desktop/Mobile, giá trị, điều kiện, phạm vi, hạn dùng, quỹ suất, ngân sách không cần sửa code. Chi phí hạch toán vào Chi phí Marketing.' })
+    wrap.appendChild(h('div', { class: 'ops-loy-banner', ...(canEdit ? {} : { 'data-offers-readonly': '1' }) },
+      h('strong', { text: canEdit ? 'Admin > Kho ưu đãi & 3 Mẫu Deal Hot (Cấu hình động — mặc định TẮT 100%) · ' : 'Chương trình ưu đãi & Kho voucher CTV (Chế độ chỉ đọc — Tư vấn CTV) · ' }),
+      h('span', { class: 'ops-loy-pill is-warn', text: canEdit ? 'Không hồi tố voucher thật đã phát' : 'Chỉ xem — Chỉ Founder/Admin được chỉnh sửa' }),
+      h('div', {
+        class: 'ops-loy-muted',
+        text: canEdit
+          ? 'Chỉnh sửa tiêu đề, banner Desktop/Mobile, giá trị, điều kiện, phạm vi, hạn dùng, quỹ suất, ngân sách không cần sửa code. Chi phí hạch toán vào Chi phí Marketing.'
+          : 'Bạn đang xem danh sách chương trình ưu đãi / voucher đã công bố ở chế độ chỉ đọc để tư vấn CTV.'
+      })
     ));
 
     const makeInput = (type, value, attrs = {}, onChange) => {
@@ -1265,7 +1383,7 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
         fieldBlock('Banner Mobile URL', makeInput('text', wCamp.bannerMobileUrl || '', { 'data-campaign-banner-mobile': 'WELCOME' }, (v) => { wCamp.bannerMobileUrl = v; }))
       ),
       fieldBlock('Điều kiện áp dụng', wCond),
-      h('div', { class: 'ops-loy-chips' }, wSaveBtn, h('span', { class: 'ops-loy-muted', text: 'Không hồi tố voucher thật đã phát · Hạch toán Chi phí Marketing' }))
+      h('div', { class: 'ops-loy-chips' }, canEdit ? wSaveBtn : null, h('span', { class: 'ops-loy-muted', text: 'Không hồi tố voucher thật đã phát · Hạch toán Chi phí Marketing' }))
     ));
 
     // 2. Voucher Đổi điểm
@@ -1323,7 +1441,7 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
         fieldBlock('Banner Mobile URL', makeInput('text', rCamp.bannerMobileUrl || '', { 'data-campaign-banner-mobile': 'POINT_REDEEM' }, (v) => { rCamp.bannerMobileUrl = v; }))
       ),
       rTiersGrid,
-      h('div', { class: 'ops-loy-chips' }, rSaveBtn, h('span', { class: 'ops-loy-muted', text: 'Khóa đổi khi CTV đang nợ điểm (Q7) · Ngân sách tách biệt' }))
+      h('div', { class: 'ops-loy-chips' }, canEdit ? rSaveBtn : null, h('span', { class: 'ops-loy-muted', text: 'Khóa đổi khi CTV đang nợ điểm (Q7) · Ngân sách tách biệt' }))
     ));
 
     // 3. Ba mẫu Deal Hot (mặc định TẮT + Pre-Publish Validator warning)
@@ -1410,7 +1528,7 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
           fieldBlock('Ngân sách (VNĐ)', makeInput('number', String(prog.budgetVnd ?? 0), { 'data-deal-budget': prog.id }, (v) => { prog.budgetVnd = v; }))
         ),
         prodNode,
-        h('div', { class: 'ops-loy-chips' }, dSaveBtn)
+        canEdit ? h('div', { class: 'ops-loy-chips' }, dSaveBtn) : null
       ));
     }
 
@@ -1432,11 +1550,13 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     if (destroyed) return;
     root.innerHTML = '';
     const board = state.board;
+    const roles = resolveOpsRoles(board);
     const role = board?.actorRoleLabel || '';
     const scopeText = SCOPE_TEXT[board?.scope] || '';
 
-    const drainBtn = h('button', { type: 'button', class: 'ops-loy-btn', 'data-loy-action': 'drain', text: 'Chốt điểm đến hạn' });
-    drainBtn.addEventListener('click', runDrain);
+    const drainBtn = roles.canMaturePending
+      ? h('button', { type: 'button', class: 'ops-loy-btn', 'data-loy-action': 'drain', text: 'Chốt điểm đến hạn', onclick: runDrain })
+      : null;
     const refreshBtn = h('button', { type: 'button', class: 'ops-loy-btn is-primary', text: state.loading ? 'Đang tải...' : 'Làm mới', disabled: state.loading });
     refreshBtn.addEventListener('click', () => loadBoard());
 
@@ -1454,14 +1574,23 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     root.appendChild(renderKpis(board));
     root.appendChild(renderFilters(board));
 
-    const tabs = [
-      ['ctv', 'Bảng điểm CTV'],
-      ['sales_points', 'Điểm thưởng Sales'],
-      ['orders', 'Lịch sử theo đơn'],
-      ['proposals', 'Đề xuất điều chỉnh'],
-      ['offers', 'Kho ưu đãi & Deal Hot'],
-      ['config', 'Cấu hình hạng']
-    ];
+    const tabs = roles.isSales
+      ? [
+          ['ctv', 'Bảng điểm CTV'],
+          ['orders', 'Lịch sử theo đơn'],
+          ['offers', 'Kho ưu đãi & Deal Hot']
+        ]
+      : [
+          ['ctv', 'Bảng điểm CTV'],
+          ['sales_points', 'Điểm thưởng Sales'],
+          ['orders', 'Lịch sử theo đơn'],
+          ['proposals', 'Đề xuất điều chỉnh'],
+          ['offers', 'Kho ưu đãi & Deal Hot'],
+          ['config', 'Cấu hình hạng']
+        ];
+    const allowedTabKeys = new Set(tabs.map(([k]) => k));
+    if (!allowedTabKeys.has(state.tab)) state.tab = 'ctv';
+
     root.appendChild(h('div', { class: 'ops-loy-tabs', role: 'tablist' }, tabs.map(([key, label]) => {
       const b = h('button', { type: 'button', role: 'tab', 'data-loy-tab': key, class: `ops-loy-tab${state.tab === key ? ' is-active' : ''}`, 'aria-selected': String(state.tab === key), text: label });
       b.addEventListener('click', () => { state.tab = key; render(); });

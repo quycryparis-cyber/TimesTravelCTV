@@ -86,15 +86,20 @@ import {
 import {
   DEFAULT_TIERS,
   SALES_POINTS_RULES,
+  CTV_POINTS_CHANNEL_RATES,
   cleanLoyaltyDocId,
   buildCanonicalLoyaltyKey,
+  buildCreditEntryId,
+  buildPilotIsolatedDocId,
   creditCtvLoyaltyBatchForSingleCtvInTx,
   reverseCtvLoyaltyInTx,
   adjustCtvLoyaltyDeltaInTx,
   queuePendingLoyaltyInTx,
   maturePendingLoyaltyInTx,
   isOrderCheckedOutVn,
-  computeEligibleHotelRoomNights
+  computeEligibleHotelRoomNights,
+  resolveCtvPointRateForOrder,
+  resolveOrderReversalPoints
 } from '../_lib/loyaltyCore.js';
 
 const MAX_IMPORT_TX_PER_CALL = 100;
@@ -649,11 +654,96 @@ function collectOrderIndexDocNames(env, orders = []) {
 }
 
 async function loadLoyaltyConfig(env, saToken, fetcher) {
-  const snap = await fsGetDoc(env, saToken, 'portal_loyalty_config', 'default', fetcher).catch(() => null);
-  const d = snap?.data || {};
+  const [portalSnap, opsCfgSnap] = await Promise.all([
+    fsGetDoc(env, saToken, 'portal_loyalty_config', 'default', fetcher).catch(() => null),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'loyalty_config', fetcher).catch(() => null)
+  ]);
+  const d = { ...(portalSnap?.data || {}), ...(opsCfgSnap?.data || {}) };
   const pointsPerRoomNight = Number(d.pointsPerRoomNight) > 0 ? Number(d.pointsPerRoomNight) : 1;
+  const webPointsPerRoomNight = Number(d.webPointsPerRoomNight) > 0
+    ? Math.round(Number(d.webPointsPerRoomNight))
+    : CTV_POINTS_CHANNEL_RATES.WEB_POINTS_PER_ROOM_NIGHT;
+  const legacyWebPointsPerRoomNight = Number(d.legacyWebPointsPerRoomNight) > 0
+    ? Math.round(Number(d.legacyWebPointsPerRoomNight))
+    : CTV_POINTS_CHANNEL_RATES.LEGACY_WEB_POINTS_PER_ROOM_NIGHT;
+  const outsideWebPointsPerRoomNight = Number(d.outsideWebPointsPerRoomNight) > 0
+    ? Math.round(Number(d.outsideWebPointsPerRoomNight))
+    : CTV_POINTS_CHANNEL_RATES.OUTSIDE_WEB_POINTS_PER_ROOM_NIGHT;
+  const rawEff = String(d.webPointsEffectiveFrom || d.effectiveFrom || '').trim();
+  const webPointsEffectiveFrom = /^\d{4}-\d{2}-\d{2}/.test(rawEff)
+    ? rawEff.slice(0, 10)
+    : CTV_POINTS_CHANNEL_RATES.DEFAULT_WEB_5PTS_EFFECTIVE_FROM;
+  const policyVersion = Number(d.policyVersion) > 0 ? Math.floor(Number(d.policyVersion)) : 2;
   const tiers = Array.isArray(d.tiers) && d.tiers.length ? d.tiers : DEFAULT_TIERS;
-  return { pointsPerRoomNight, tiers };
+  return {
+    pointsPerRoomNight,
+    webPointsPerRoomNight,
+    legacyWebPointsPerRoomNight,
+    outsideWebPointsPerRoomNight,
+    webPointsEffectiveFrom,
+    effectiveFrom: webPointsEffectiveFrom,
+    policyVersion,
+    tiers
+  };
+}
+
+function resolveOpsOrderLoyaltyRate(order = {}, loyaltyCfg = {}, nowMs = Date.now()) {
+  const normalizedOrder = {
+    ...order,
+    bookingDate: order?.bookingDate || order?.bookedDate || order?.createdAt || ''
+  };
+  const ch = resolveOrderLoyaltyChannel(order);
+  const rateChannel = ch === 'web' ? 'web' : 'outside_web';
+  return resolveCtvPointRateForOrder({
+    order: normalizedOrder,
+    config: loyaltyCfg,
+    sourceChannel: rateChannel,
+    items: Array.isArray(order?.items) ? order.items : null,
+    nowMs
+  });
+}
+
+async function resolveExactReversalPointsInTx(tx, env, { order = {}, orderEnv = 'live', curCycle = 1, creditedNights = 0, loyaltyCfg = {} } = {}) {
+  const normalizedOrder = {
+    ...order,
+    bookingDate: order?.bookingDate || order?.bookedDate || order?.createdAt || ''
+  };
+  if (Number(normalizedOrder.loyaltyCreditedPoints) > 0) {
+    return resolveOrderReversalPoints({
+      order: normalizedOrder,
+      ledgerDoc: null,
+      config: loyaltyCfg,
+      creditedNights
+    });
+  }
+  const key = normalizedOrder.canonicalLoyaltyKey || buildCanonicalLoyaltyKey(normalizedOrder.sourceCtvRequestId, normalizedOrder.orderCode);
+  const candidateIds = [];
+  const lastId = cleanLoyaltyDocId(normalizedOrder.loyaltyLastEntryId || '');
+  if (lastId) candidateIds.push(lastId);
+  const fallbackId = buildPilotIsolatedDocId(buildCreditEntryId(key, curCycle), orderEnv);
+  if (fallbackId && !candidateIds.includes(fallbackId)) candidateIds.push(fallbackId);
+
+  let ledgerDoc = null;
+  if (candidateIds.length > 0) {
+    const docNames = candidateIds.map((id) => fsDocName(env, 'portal_loyalty_ledger', id));
+    const ledgerMap = await tx.batchGet(docNames);
+    for (const dn of docNames) {
+      const snap = ledgerMap.get(dn);
+      if (snap?.exists && snap.data) {
+        ledgerDoc = {
+          ...snap.data,
+          pointsDelta: snap.data.pointsDelta ?? snap.data.earnedPoints
+        };
+        break;
+      }
+    }
+  }
+  return resolveOrderReversalPoints({
+    order: normalizedOrder,
+    ledgerDoc,
+    config: loyaltyCfg,
+    creditedNights
+  });
 }
 
 function isEligibleCtvUid(rawUid) {
@@ -1401,7 +1491,7 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
     const updatedOrders = [];
 
     // v6.8.13 (#5): split by check-out gate. Orders w/o a valid check-out date keep the legacy immediate-credit path.
-    const nowMs = Date.now();
+    const nowMs = Date.parse(nowIso) || Date.now();
     const queueOrders = [];
     const matureOrders = [];
     const creditNowOrders = [];
@@ -1418,6 +1508,7 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
     // 1) Not yet checked out -> pendingPoints only (0 usablePoints), isolated by pilot__ prefix on Pilot.
     for (const o of queueOrders) {
       const rn = getOrderRoomNights(o);
+      const rateInfo = resolveOpsOrderLoyaltyRate(o, loyaltyCfg, nowMs);
       const q = await queuePendingLoyaltyInTx(tx, env, {
         ctvUid,
         ctvShortCode: o.ctvShortCode || '',
@@ -1425,7 +1516,7 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
         sourceCtvRequestId: o.sourceCtvRequestId || '',
         checkOut: o.checkOut,
         roomNights: rn,
-        pointsPerRoomNight: loyaltyCfg.pointsPerRoomNight,
+        pointsPerRoomNight: rateInfo.ratePerNight,
         loyaltyCycle: Math.max(1, Math.floor(Number(o.loyaltyCycle) || 1)),
         sourceChannel: resolveOrderLoyaltyChannel(o),
         salesEmail: o.salesEmail || o.assignedSalesEmail || '',
@@ -1434,20 +1525,41 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
         dataEnv: targetEnv,
         allowPilotIsolated: isPilotRun
       });
+      if (q.pendingIndexId && !q.alreadyCredited) {
+        tx.set(
+          OPS_COLLECTIONS.LOOKUP_INDEX,
+          q.pendingIndexId,
+          {
+            loyaltyPolicyVersion: rateInfo.policyVersion,
+            loyaltyPointsPerRoomNightSnapshot: rateInfo.ratePerNight
+          },
+          { updateMask: ['loyaltyPolicyVersion', 'loyaltyPointsPerRoomNightSnapshot'] }
+        );
+      }
+      const pendingPts = q.pendingPoints || Math.round(rn * rateInfo.ratePerNight);
       const nextOrder = {
         ...o,
         loyaltyCycle: Math.max(1, Math.floor(Number(o.loyaltyCycle) || 1)),
         canonicalLoyaltyKey: o.canonicalLoyaltyKey || buildCanonicalLoyaltyKey(o.sourceCtvRequestId, o.orderCode),
+        loyaltyPolicyVersion: rateInfo.policyVersion,
+        loyaltyPointsPerRoomNightSnapshot: rateInfo.ratePerNight,
         ...(q.alreadyCredited
-          ? { loyaltySyncState: OPS_LOYALTY_STATES.CREDITED, creditedRoomNights: rn, loyaltyAwaitCheckout: false }
-          : { loyaltyAwaitCheckout: true, loyaltyPendingPoints: q.pendingPoints || 0, loyaltyPendingQueuedAt: nowIso })
+          ? {
+              loyaltySyncState: OPS_LOYALTY_STATES.CREDITED,
+              creditedRoomNights: rn,
+              loyaltyCreditedPoints: Math.round(rn * rateInfo.ratePerNight),
+              loyaltyAwaitCheckout: false
+            }
+          : { loyaltyAwaitCheckout: true, loyaltyPendingPoints: pendingPts, loyaltyPendingQueuedAt: nowIso })
       };
       const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
       updatedOrders.push(synced);
       queuedOrders.push({
         orderCode: o.orderCode,
         roomNights: rn,
-        pendingPoints: q.pendingPoints || 0,
+        ratePerNight: rateInfo.ratePerNight,
+        policyVersion: rateInfo.policyVersion,
+        pendingPoints: pendingPts,
         checkOut: String(o.checkOut || '').slice(0, 10),
         pendingIndexId: q.pendingIndexId || '',
         alreadyCredited: Boolean(q.alreadyCredited)
@@ -1472,14 +1584,33 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
         },
         tiers: loyaltyCfg.tiers,
         actorEmail: actor.email,
+        nowMs,
         allowPilotIsolated: isPilotRun
       });
       if (mat.reason) continue;
       const rn = getOrderRoomNights(o);
+      const fallbackRate = resolveOpsOrderLoyaltyRate(o, loyaltyCfg, nowMs);
+      const maturedNights = Math.max(0, Math.floor(Number(pendSnap.data.roomNights) || rn));
+      const maturedRate = Math.max(
+        1,
+        Math.round(Number(pendSnap.data.loyaltyPointsPerRoomNightSnapshot || pendSnap.data.pointsPerRoomNight || o.loyaltyPointsPerRoomNightSnapshot) || fallbackRate.ratePerNight)
+      );
+      const maturedPolicyVer = Math.max(
+        1,
+        Math.floor(Number(pendSnap.data.loyaltyPolicyVersion || o.loyaltyPolicyVersion) || fallbackRate.policyVersion)
+      );
+      const maturedPoints = Math.max(
+        0,
+        Math.round(Number(mat.credited?.[0]?.pointsAwarded || pendSnap.data.pendingPoints || (maturedNights * maturedRate)))
+      );
       const nextOrder = {
         ...o,
         loyaltySyncState: OPS_LOYALTY_STATES.CREDITED,
-        creditedRoomNights: Math.max(0, Math.floor(Number(pendSnap.data.roomNights) || rn)),
+        creditedRoomNights: maturedNights,
+        loyaltyPolicyVersion: maturedPolicyVer,
+        loyaltyPointsPerRoomNightSnapshot: maturedRate,
+        loyaltyCreditedPoints: maturedPoints,
+        loyaltyLastEntryId: mat.credited?.[0]?.entryId || o.loyaltyLastEntryId || '',
         loyaltyAwaitCheckout: false,
         loyaltyCycle: Math.max(1, Math.floor(Number(o.loyaltyCycle) || 1)),
         canonicalLoyaltyKey: key,
@@ -1487,36 +1618,66 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
       };
       const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
       updatedOrders.push(synced);
-      creditedOrders.push(mat.credited?.[0] || { orderCode: o.orderCode, roomNights: rn, idempotent: true, maturedFromPending: true });
+      creditedOrders.push(mat.credited?.[0] || {
+        orderCode: o.orderCode,
+        roomNights: maturedNights,
+        ratePerNight: maturedRate,
+        pointsAwarded: maturedPoints,
+        idempotent: true,
+        maturedFromPending: true
+      });
     }
 
     // 3) Immediate credit (checked out, or no check-out date on legacy orders).
+    // Group by bookingDate-anchored rate so mixed 2026 (2đ) / 2027 (5đ) / outside-web (1đ) orders each receive their exact rate.
     if (stillCreditNow.length > 0) {
-      const creditRes = await creditCtvLoyaltyBatchForSingleCtvInTx(tx, env, {
-        ctvUid,
-        orders: stillCreditNow.map((o) => ({
-          orderCode: o.orderCode,
-          sourceCtvRequestId: o.sourceCtvRequestId || '',
-          loyaltyCycle: Math.max(1, Math.floor(Number(o.loyaltyCycle) || 1)),
-          roomNights: getOrderRoomNights(o),
-          sourceChannel: resolveOrderLoyaltyChannel(o),
-          ctvShortCode: o.ctvShortCode || ''
-        })),
-        pointsPerRoomNight: loyaltyCfg.pointsPerRoomNight,
-        tiers: loyaltyCfg.tiers,
-        actorEmail: actor.email,
-        dataEnv: targetEnv,
-        allowPilotIsolated: isPilotRun
-      });
+      const rateByCode = new Map();
+      const groupsByRate = new Map();
+      for (const o of stillCreditNow) {
+        const rateInfo = resolveOpsOrderLoyaltyRate(o, loyaltyCfg, nowMs);
+        rateByCode.set(o.orderCode, rateInfo);
+        if (!groupsByRate.has(rateInfo.ratePerNight)) groupsByRate.set(rateInfo.ratePerNight, []);
+        groupsByRate.get(rateInfo.ratePerNight).push(o);
+      }
 
-      const creditedByCode = new Map((creditRes.credited || []).map((c) => [c.orderCode, c]));
+      const creditedByCode = new Map();
+      for (const [ratePerNight, rateOrders] of groupsByRate.entries()) {
+        const creditRes = await creditCtvLoyaltyBatchForSingleCtvInTx(tx, env, {
+          ctvUid,
+          orders: rateOrders.map((o) => ({
+            orderCode: o.orderCode,
+            sourceCtvRequestId: o.sourceCtvRequestId || '',
+            loyaltyCycle: Math.max(1, Math.floor(Number(o.loyaltyCycle) || 1)),
+            roomNights: getOrderRoomNights(o),
+            sourceChannel: resolveOrderLoyaltyChannel(o),
+            ctvShortCode: o.ctvShortCode || ''
+          })),
+          pointsPerRoomNight: ratePerNight,
+          tiers: loyaltyCfg.tiers,
+          actorEmail: actor.email,
+          dataEnv: targetEnv,
+          allowPilotIsolated: isPilotRun
+        });
+        for (const c of (creditRes.credited || [])) {
+          creditedByCode.set(c.orderCode, c);
+        }
+      }
+
       for (const o of stillCreditNow) {
         const rn = getOrderRoomNights(o);
+        const rateInfo = rateByCode.get(o.orderCode) || resolveOpsOrderLoyaltyRate(o, loyaltyCfg, nowMs);
         const rec = creditedByCode.get(o.orderCode);
+        const awardedPoints = Math.max(
+          0,
+          Math.round(Number(rec?.pointsAwarded ?? o.loyaltyCreditedPoints ?? (rn * rateInfo.ratePerNight)))
+        );
         const nextOrder = {
           ...o,
           loyaltySyncState: OPS_LOYALTY_STATES.CREDITED,
           creditedRoomNights: rn,
+          loyaltyPolicyVersion: rateInfo.policyVersion,
+          loyaltyPointsPerRoomNightSnapshot: rateInfo.ratePerNight,
+          loyaltyCreditedPoints: awardedPoints,
           loyaltyCycle: Math.max(1, Math.floor(Number(o.loyaltyCycle) || 1)),
           canonicalLoyaltyKey: o.canonicalLoyaltyKey || buildCanonicalLoyaltyKey(o.sourceCtvRequestId, o.orderCode),
           loyaltyCreditedAt: nowIso,
@@ -1525,9 +1686,9 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
         const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
         updatedOrders.push(synced);
         if (rec) {
-          creditedOrders.push(rec);
+          creditedOrders.push({ ...rec, ratePerNight: rateInfo.ratePerNight, policyVersion: rateInfo.policyVersion });
         } else {
-          creditedOrders.push({ orderCode: o.orderCode, roomNights: rn, idempotent: true });
+          creditedOrders.push({ orderCode: o.orderCode, roomNights: rn, ratePerNight: rateInfo.ratePerNight, pointsAwarded: awardedPoints, idempotent: true });
         }
       }
     }
@@ -1537,6 +1698,7 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
       const creditedRn = Math.max(0, Math.floor(Number(o.creditedRoomNights) || 0));
       const deltaNights = rn - creditedRn;
       if (deltaNights === 0) continue;
+      const rateInfo = resolveOpsOrderLoyaltyRate(o, loyaltyCfg, nowMs);
       const nextAdjSeq = Math.max(0, Math.floor(Number(o.loyaltyAdjSeq) || 0)) + 1;
       const adjRes = await adjustCtvLoyaltyDeltaInTx(tx, env, {
         ctvUid,
@@ -1544,7 +1706,7 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
         sourceCtvRequestId: o.sourceCtvRequestId || '',
         adjSeq: nextAdjSeq,
         deltaNights,
-        pointsPerRoomNight: loyaltyCfg.pointsPerRoomNight,
+        pointsPerRoomNight: rateInfo.ratePerNight,
         tiers: loyaltyCfg.tiers,
         reason: 'Dieu chinh so dem phong sau doi soat',
         actorEmail: actor.email,
@@ -1552,10 +1714,17 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
         allowPilotIsolated: isPilotRun
       });
 
+      const prevCreditedPts = Number(o.loyaltyCreditedPoints) > 0
+        ? Math.round(Number(o.loyaltyCreditedPoints))
+        : Math.round(creditedRn * rateInfo.ratePerNight);
+      const nextCreditedPts = Math.max(0, prevCreditedPts + Math.round(deltaNights * rateInfo.ratePerNight));
       const nextOrder = {
         ...o,
         loyaltySyncState: OPS_LOYALTY_STATES.CREDITED,
         creditedRoomNights: rn,
+        loyaltyPolicyVersion: rateInfo.policyVersion,
+        loyaltyPointsPerRoomNightSnapshot: rateInfo.ratePerNight,
+        loyaltyCreditedPoints: nextCreditedPts,
         loyaltyAdjSeq: nextAdjSeq,
         loyaltyCreditedAt: nowIso,
         loyaltyLastEntryId: adjRes?.entryId || o.loyaltyLastEntryId || ''
@@ -1565,6 +1734,8 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
       adjustedOrders.push({
         orderCode: o.orderCode,
         deltaNights,
+        ratePerNight: rateInfo.ratePerNight,
+        policyVersion: rateInfo.policyVersion,
         entryId: adjRes?.entryId || '',
         adjusted: Boolean(adjRes?.adjusted)
       });
@@ -4043,7 +4214,7 @@ async function handleDrainPendingLoyalty(env, saToken, actor, config, body, nowI
     }, 200, corsHeaders);
   }
 
-  const drainNowMs = Date.now();
+  const drainNowMs = Date.parse(nowIso) || Date.now();
   const isDrainable = (o) => {
     if ((o.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv || !isEligibleCtvUid(o.ctvUid)) return false;
     if (targetEnv === 'pilot' && !isPilotIsolatedLoyaltyAllowed(o, config)) return false;
@@ -4280,10 +4451,17 @@ async function handleReverseAllocation(env, saToken, actor, body, nowMs, nowIso,
           } else {
             const curCycle = Math.max(1, Math.floor(Number(nextOrder.loyaltyCycle) || 1));
             const creditedNights = Math.max(0, Math.floor(Number(nextOrder.creditedRoomNights ?? getOrderRoomNights(nextOrder)) || 0));
-            const pointsToReverse = Math.round(creditedNights * loyaltyCfg.pointsPerRoomNight);
+            const revInfo = await resolveExactReversalPointsInTx(tx, env, {
+              order: nextOrder,
+              orderEnv,
+              curCycle,
+              creditedNights,
+              loyaltyCfg
+            });
+            const pointsToReverse = revInfo.pointsToReverse;
 
             if (orderEnv === 'live' && isEligibleCtvUid(nextOrder.ctvUid)) {
-              loyaltyReversal = await reverseCtvLoyaltyInTx(tx, env, {
+              const revRes = await reverseCtvLoyaltyInTx(tx, env, {
                 ctvUid: nextOrder.ctvUid,
                 orderCode: nextOrder.orderCode,
                 sourceCtvRequestId: nextOrder.sourceCtvRequestId || '',
@@ -4295,12 +4473,14 @@ async function handleReverseAllocation(env, saToken, actor, body, nowMs, nowIso,
                 actorEmail: actor.email,
                 dataEnv: 'live'
               });
+              loyaltyReversal = { ...revRes, pointsReversed: pointsToReverse, reversalSource: revInfo.source };
             } else {
-              loyaltyReversal = { mode: REVERSAL_MODES.REVERSE_NOW, pilotFirewallSkipped: orderEnv === 'pilot' };
+              loyaltyReversal = { mode: REVERSAL_MODES.REVERSE_NOW, pointsReversed: pointsToReverse, reversalSource: revInfo.source, pilotFirewallSkipped: orderEnv === 'pilot' };
             }
             nextOrder.loyaltyCycle = curCycle + 1;
             nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.NONE;
             nextOrder.creditedRoomNights = 0;
+            nextOrder.loyaltyCreditedPoints = 0;
             nextOrder.graceUntilEpochSec = 0;
           }
         } else if (curState === OPS_LOYALTY_STATES.PENDING_CREDIT) {
@@ -4401,10 +4581,17 @@ async function handleResolveGraceOrder(env, saToken, actor, body, nowIso, fetche
     if (decision === 'REVERSE_NOW') {
       const curCycle = Math.max(1, Math.floor(Number(nextOrder.loyaltyCycle) || 1));
       const creditedNights = Math.max(0, Math.floor(Number(nextOrder.creditedRoomNights ?? getOrderRoomNights(nextOrder)) || 0));
-      const pointsToReverse = Math.round(creditedNights * loyaltyCfg.pointsPerRoomNight);
+      const revInfo = await resolveExactReversalPointsInTx(tx, env, {
+        order: nextOrder,
+        orderEnv,
+        curCycle,
+        creditedNights,
+        loyaltyCfg
+      });
+      const pointsToReverse = revInfo.pointsToReverse;
 
       if (orderEnv === 'live' && isEligibleCtvUid(nextOrder.ctvUid)) {
-        loyaltyReversal = await reverseCtvLoyaltyInTx(tx, env, {
+        const revRes = await reverseCtvLoyaltyInTx(tx, env, {
           ctvUid: nextOrder.ctvUid,
           orderCode: nextOrder.orderCode,
           sourceCtvRequestId: nextOrder.sourceCtvRequestId || '',
@@ -4416,13 +4603,15 @@ async function handleResolveGraceOrder(env, saToken, actor, body, nowIso, fetche
           actorEmail: actor.email,
           dataEnv: 'live'
         });
+        loyaltyReversal = { ...revRes, pointsReversed: pointsToReverse, reversalSource: revInfo.source };
       } else {
-        loyaltyReversal = { decision: 'REVERSE_NOW', pilotFirewallSkipped: orderEnv === 'pilot' };
+        loyaltyReversal = { decision: 'REVERSE_NOW', pointsReversed: pointsToReverse, reversalSource: revInfo.source, pilotFirewallSkipped: orderEnv === 'pilot' };
       }
 
       nextOrder.loyaltyCycle = curCycle + 1;
       nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.NONE;
       nextOrder.creditedRoomNights = 0;
+      nextOrder.loyaltyCreditedPoints = 0;
       nextOrder.graceUntilEpochSec = 0;
     } else {
       nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.CREDITED;
