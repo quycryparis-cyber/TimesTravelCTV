@@ -7,6 +7,7 @@
  *   - Hard Order Lock enforcement (409 ORDER_LOCKED)
  *   - Atomic counter increments with 3x retry on 409 ABORTED
  */
+import { buildStrictPersonaActor, computeRealActorTechnicalAdmin } from './personaAllowlist.js';
 import {
   verifyFirebaseIdTokenEdge,
   assertNotLoginLockedEdge,
@@ -601,12 +602,20 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     canAdminSoftDelete: Boolean(isSuperAdmin || staffRole === 'admin' || staffRole === 'founder' || perms.canAdminSoftDelete === true),
     canViewStaff,
     canViewStaffSensitive,
+    canPilotTestVatIssue: false,
+    canViewTechnicalAdmin: computeRealActorTechnicalAdmin({
+      isSuperAdmin,
+      staffRole,
+      isRealAccountantStaff,
+      isPersonaPreview: false
+    }),
     pilotPersonaActive: '',
     permissions: perms
   };
 
-  // v6.8.5 / v6.8.6 (#7, #28): Lazy Config Read for X-TT-Pilot-Persona (0 extra subrequests for normal traffic; hard-disabled on Live).
-  // STRICT READ-ONLY GUARD: Persona preview for 'accountant' or 'founder' NEVER grants mutation/write privileges!
+  // v6.8.5 / v6.8.6 (#7, #28) & v6.9.3 (T23-M03, T23-M08, T23-M16):
+  // Lazy Config Read for X-TT-Pilot-Persona (0 extra subrequests for normal traffic; hard-disabled on Live).
+  // STRICT NON-SPREAD ALLOWLIST: Persona preview NEVER inherits SuperAdmin flags or permissions!
   const rawPersona = readPilotPersonaHeader(request);
   if (rawPersona) {
     if (!isSuperAdmin) {
@@ -622,179 +631,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     if (rawPersona === 'ctv') {
       return { ok: false, status: 403, error: 'OPS_FORBIDDEN', pilotPersonaActive: 'ctv' };
     }
-    if (rawPersona === 'accountant') {
-      actor = {
-        ...actor,
-        staffRole: 'ops_accountant',
-        accountingSubrole: 'accountant_general',
-        isGeneralAccountant: true,
-        isTaxAccountant: false,
-        isPaymentAccountant: false,
-        isSuperAdmin: false,
-        isFounderViewer: false,
-        isManager: false,
-        isAccountant: true,
-        isStrictAccountant: false,
-        isPersonaPreview: true,
-        isPersonaReadOnly: true,
-        canMutateFinanceVouchers: false,
-        canResolveAccountingEditRequest: false,
-        canSeeActualPaid: true,
-        canViewProfitAndCommission: true,
-        canViewNetCost: true,
-        canIssueVat: false,
-        canExecutePayment: false,
-        canApproveAdvance: false,
-        canUseAiGmail: false,
-        canViewAllBranches: true,
-        canViewFinancialColumns: true,
-        canLockOrder: false,
-        canApproveCommission: false,
-        canDeleteOrder: false,
-        pilotPersonaActive: 'accountant'
-      };
-    } else if (rawPersona === 'accountant_tax') {
-      actor = {
-        ...actor,
-        staffRole: 'accountant_tax',
-        accountingSubrole: 'accountant_tax',
-        isGeneralAccountant: false,
-        isTaxAccountant: true,
-        isPaymentAccountant: false,
-        isSuperAdmin: false,
-        isFounderViewer: false,
-        isManager: false,
-        isAccountant: true,
-        isStrictAccountant: false,
-        isPersonaPreview: true,
-        isPersonaReadOnly: true,
-        canMutateFinanceVouchers: false,
-        canResolveAccountingEditRequest: false,
-        canSeeActualPaid: false,
-        canViewProfitAndCommission: false,
-        canViewNetCost: false,
-        canIssueVat: false,
-        canExecutePayment: false,
-        canApproveAdvance: false,
-        canUseAiGmail: false,
-        canViewAllBranches: true,
-        canViewFinancialColumns: false,
-        canLockOrder: false,
-        canApproveCommission: false,
-        canDeleteOrder: false,
-        pilotPersonaActive: 'accountant_tax'
-      };
-    } else if (rawPersona === 'accountant_payment') {
-      actor = {
-        ...actor,
-        staffRole: 'accountant_payment',
-        accountingSubrole: 'accountant_payment',
-        isGeneralAccountant: false,
-        isTaxAccountant: false,
-        isPaymentAccountant: true,
-        isSuperAdmin: false,
-        isFounderViewer: false,
-        isManager: false,
-        isAccountant: true,
-        isStrictAccountant: false,
-        isPersonaPreview: true,
-        isPersonaReadOnly: true,
-        canMutateFinanceVouchers: false,
-        canResolveAccountingEditRequest: false,
-        canSeeActualPaid: true,
-        canViewProfitAndCommission: false,
-        canViewNetCost: false,
-        canIssueVat: false,
-        canExecutePayment: false,
-        canApproveAdvance: false,
-        canUseAiGmail: false,
-        canViewAllBranches: true,
-        canViewFinancialColumns: false,
-        canLockOrder: false,
-        canApproveCommission: false,
-        canDeleteOrder: false,
-        pilotPersonaActive: 'accountant_payment'
-      };
-    } else if (rawPersona === 'founder') {
-      actor = {
-        ...actor,
-        staffRole: 'founder',
-        isSuperAdmin: false,
-        isFounderViewer: true,
-        isStrictAccountant: false,
-        isPersonaPreview: true,
-        isPersonaReadOnly: true,
-        canMutateFinanceVouchers: false,
-        canResolveAccountingEditRequest: false,
-        canSeeActualPaid: true,
-        canViewAllBranches: true,
-        canViewFinancialColumns: true,
-        canLockOrder: false,
-        canApproveCommission: false,
-        canDeleteOrder: false,
-        pilotPersonaActive: 'founder'
-      };
-    } else if (rawPersona === 'manager') {
-      actor = {
-        ...actor,
-        staffRole: 'manager',
-        isSuperAdmin: false,
-        isFounderViewer: false,
-        isManager: true,
-        isAccountant: false,
-        isStrictAccountant: false,
-        isPersonaPreview: true,
-        canMutateFinanceVouchers: false,
-        canResolveAccountingEditRequest: false,
-        canSeeActualPaid: true,
-        canViewAllBranches: false,
-        canViewFinancialColumns: true,
-        canDeleteOrder: false,
-        pilotPersonaActive: 'manager'
-      };
-    } else if (rawPersona === 'sales') {
-      actor = {
-        ...actor,
-        staffRole: 'sales',
-        isSuperAdmin: false,
-        isFounderViewer: false,
-        isManager: false,
-        isAccountant: false,
-        isStrictAccountant: false,
-        isPersonaPreview: true,
-        canMutateFinanceVouchers: false,
-        canResolveAccountingEditRequest: false,
-        canSeeActualPaid: false,
-        isProduct: false,
-        isOperator: false,
-        canViewAllBranches: false,
-        canViewFinancialColumns: false,
-        canLockOrder: false,
-        canApproveCommission: false,
-        canDeleteOrder: false,
-        pilotPersonaActive: 'sales'
-      };
-    } else if (rawPersona === 'operator' || rawPersona === 'product') {
-      actor = {
-        ...actor,
-        staffRole: rawPersona,
-        isSuperAdmin: false,
-        isFounderViewer: false,
-        isManager: false,
-        isAccountant: false,
-        isStrictAccountant: false,
-        isPersonaPreview: true,
-        canMutateFinanceVouchers: false,
-        canResolveAccountingEditRequest: false,
-        canSeeActualPaid: false,
-        isProduct: rawPersona === 'product',
-        isOperator: rawPersona === 'operator',
-        canViewAllBranches: rawPersona === 'operator',
-        canViewFinancialColumns: false,
-        canDeleteOrder: false,
-        pilotPersonaActive: rawPersona
-      };
-    }
+    actor = buildStrictPersonaActor(actor, rawPersona, { activeDataEnv: sysCfg.activeDataEnv });
   }
 
   return {

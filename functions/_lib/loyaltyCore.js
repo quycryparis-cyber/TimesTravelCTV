@@ -642,10 +642,138 @@ export const SALES_POINTS_RULES = Object.freeze({
 });
 
 export const CTV_POINTS_CHANNEL_RATES = Object.freeze({
-  WEB_POINTS_PER_ROOM_NIGHT: 2,
+  WEB_POINTS_PER_ROOM_NIGHT: 5,
+  LEGACY_WEB_POINTS_PER_ROOM_NIGHT: 2,
   OUTSIDE_WEB_POINTS_PER_ROOM_NIGHT: 1,
-  POINT_VALUE_VND: 1000
+  POINT_VALUE_VND: 1000,
+  DEFAULT_WEB_5PTS_EFFECTIVE_FROM: '2027-01-01'
 });
+
+function normalizeLoyaltyIsoDate(raw) {
+  const s = String(raw || '').trim();
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+  return m ? m[1] : '';
+}
+
+function isOrderWebChannel(order = {}, sourceChannel = '') {
+  const explicit = String(sourceChannel || order?.sourceChannel || order?.bookingChannel || '').trim().toLowerCase();
+  if (explicit === 'web' || explicit === 'ctv_web' || explicit === 'portal_web') return true;
+  if (explicit === 'outside_web' || explicit === 'offline' || explicit === 'manual' || explicit === 'sales_manual') return false;
+  return Boolean(order?.sourceCtvRequestId || order?.ctvWebVerified === true);
+}
+
+/**
+ * T23-M02 ([2.1] & [2.2]): Pure zero-retroactivity CTV point-rate resolver.
+ * - Priority 1: Always honors frozen `order.loyaltyPointsPerRoomNightSnapshot` (never recomputes).
+ * - Priority 2: Outside-web channel always uses `outsideWebPointsPerRoomNight` (default 1).
+ * - Priority 3: Web channel compares `order.bookingDate` (fallback `createdAt`) against `effectiveFrom`
+ *   (default `2027-01-01`): orders booked BEFORE `effectiveFrom` strictly keep legacy 2 pts/night;
+ *   orders booked ON/AFTER `effectiveFrom` receive 5 pts/night (configurable by Founder for future policies).
+ */
+export function resolveCtvPointRateForOrder({ order = {}, config = {}, sourceChannel = '', items = null, nowMs = null, previewActivePolicy = false } = {}) {
+  const isWeb = isOrderWebChannel(order, sourceChannel);
+  const channel = isWeb ? 'web' : 'outside_web';
+  const effectiveFrom = normalizeLoyaltyIsoDate(
+    config?.webPointsEffectiveFrom || config?.effectiveFrom
+  ) || CTV_POINTS_CHANNEL_RATES.DEFAULT_WEB_5PTS_EFFECTIVE_FROM;
+
+  const snapRate = Number(order?.loyaltyPointsPerRoomNightSnapshot);
+  if (Number.isFinite(snapRate) && snapRate > 0) {
+    return {
+      ratePerNight: Math.round(snapRate),
+      policyVersion: Math.max(1, Number(order?.loyaltyPolicyVersion) || 1),
+      sourceChannel: channel,
+      isWeb,
+      effectiveFrom,
+      source: 'order_snapshot'
+    };
+  }
+
+  const outsideRate = Math.max(
+    1,
+    Math.round(Number(config?.outsideWebPointsPerRoomNight) || CTV_POINTS_CHANNEL_RATES.OUTSIDE_WEB_POINTS_PER_ROOM_NIGHT)
+  );
+  if (!isWeb) {
+    return {
+      ratePerNight: outsideRate,
+      policyVersion: Math.max(1, Number(config?.policyVersion) || 2),
+      sourceChannel: 'outside_web',
+      isWeb: false,
+      effectiveFrom,
+      source: 'outside_web_rate'
+    };
+  }
+
+  let bookingDateIso = normalizeLoyaltyIsoDate(order?.bookingDate)
+    || normalizeLoyaltyIsoDate(order?.createdAt);
+  if (!bookingDateIso && previewActivePolicy !== true) {
+    if (Number.isFinite(Number(nowMs)) && Number(nowMs) > 0) {
+      bookingDateIso = getVnTodayIso(Number(nowMs));
+    } else {
+      const candidateItems = Array.isArray(items) ? items : (Array.isArray(order?.items) ? order.items : []);
+      const checkIns = candidateItems
+        .map((it) => normalizeLoyaltyIsoDate(it?.checkIn))
+        .filter(Boolean)
+        .sort();
+      if (checkIns.length > 0) bookingDateIso = checkIns[0];
+    }
+  }
+  const legacyWebRate = Math.max(
+    1,
+    Math.round(Number(config?.legacyWebPointsPerRoomNight) || CTV_POINTS_CHANNEL_RATES.LEGACY_WEB_POINTS_PER_ROOM_NIGHT)
+  );
+  const activeWebRate = Math.max(
+    1,
+    Math.round(Number(config?.webPointsPerRoomNight) || CTV_POINTS_CHANNEL_RATES.WEB_POINTS_PER_ROOM_NIGHT)
+  );
+
+  if (previewActivePolicy !== true && bookingDateIso && bookingDateIso < effectiveFrom) {
+    return {
+      ratePerNight: legacyWebRate,
+      policyVersion: 1,
+      sourceChannel: 'web',
+      isWeb: true,
+      effectiveFrom,
+      bookingDate: bookingDateIso,
+      source: 'legacy_before_effective_from'
+    };
+  }
+
+  return {
+    ratePerNight: activeWebRate,
+    policyVersion: Math.max(2, Number(config?.policyVersion) || 2),
+    sourceChannel: 'web',
+    isWeb: true,
+    effectiveFrom,
+    bookingDate: bookingDateIso,
+    source: 'active_web_policy'
+  };
+}
+
+/**
+ * T23-M02 ([2.2]): Exact reversal points on cancel/refund — NEVER multiplies legacy orders by future 5-pt rate.
+ * Priority: order.loyaltyCreditedPoints -> |ledgerDoc.pointsDelta| -> creditedNights * bookingDate-anchored rate.
+ */
+export function resolveOrderReversalPoints({ order = {}, ledgerDoc = null, config = {}, creditedNights = 0 } = {}) {
+  const directCredited = Number(order?.loyaltyCreditedPoints);
+  if (Number.isFinite(directCredited) && directCredited > 0) {
+    return { pointsToReverse: Math.round(directCredited), source: 'order_credited_points' };
+  }
+  const ledgerDelta = Math.abs(Number(ledgerDoc?.pointsDelta || ledgerDoc?.points || 0));
+  if (Number.isFinite(ledgerDelta) && ledgerDelta > 0) {
+    return { pointsToReverse: Math.round(ledgerDelta), source: 'ledger_doc_delta' };
+  }
+  const nights = Math.max(0, Number(creditedNights || order?.creditedRoomNights || 0) || 0);
+  if (nights <= 0) {
+    return { pointsToReverse: 0, source: 'zero_nights' };
+  }
+  const rateInfo = resolveCtvPointRateForOrder({ order, config });
+  return {
+    pointsToReverse: Math.round(nights * rateInfo.ratePerNight),
+    ratePerNight: rateInfo.ratePerNight,
+    source: `fallback_${rateInfo.source}`
+  };
+}
 
 export const VOUCHER_PROGRAM_DEFAULTS = Object.freeze({
   WELCOME: Object.freeze({
@@ -781,20 +909,28 @@ export function computeSalesPayoutClosure(availablePoints = 0) {
 }
 
 /**
- * CTV points calculator (#3): Hotel/Villa room-nights only; Web = 2 pts/night, Outside Web = 1 pt/night.
+ * CTV points calculator (v6.9.3 T23-M02): Hotel/Villa room-nights only.
+ * Web = 5 pts/night (from effectiveFrom 2027-01-01; legacy pre-effectiveFrom = 2 pts/night), Outside Web = 1 pt/night.
  */
-export function computeCtvPointsForOrder(items = [], sourceChannel = 'web') {
+export function computeCtvPointsForOrder(items = [], sourceChannel = 'web', opts = {}) {
   const roomNights = computeEligibleHotelRoomNights(items);
-  const isWeb = String(sourceChannel || '').trim().toLowerCase() === 'web';
-  const rate = isWeb
-    ? CTV_POINTS_CHANNEL_RATES.WEB_POINTS_PER_ROOM_NIGHT
-    : CTV_POINTS_CHANNEL_RATES.OUTSIDE_WEB_POINTS_PER_ROOM_NIGHT;
+  const rateInfo = resolveCtvPointRateForOrder({
+    order: opts?.order || {},
+    config: opts?.config || {},
+    sourceChannel,
+    items,
+    nowMs: opts?.nowMs,
+    previewActivePolicy: opts?.previewActivePolicy === true
+  });
+  const rate = rateInfo.ratePerNight;
   return {
     roomNights,
     ratePerNight: rate,
+    policyVersion: rateInfo.policyVersion,
+    effectiveFrom: rateInfo.effectiveFrom,
     points: roomNights * rate,
     valueVnd: roomNights * rate * CTV_POINTS_CHANNEL_RATES.POINT_VALUE_VND,
-    sourceChannel: isWeb ? 'web' : 'outside_web'
+    sourceChannel: rateInfo.sourceChannel
   };
 }
 

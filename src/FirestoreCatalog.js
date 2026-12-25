@@ -3,6 +3,65 @@
 export const CANONICAL_PORTAL_ORIGIN = 'https://ctv.timestravel.vn';
 export const CANONICAL_COMPANY_WEBSITE = 'https://timestravel.vn';
 
+/* T23-M18 (v6.9.3): Canonical Landtour deduplication by ID — keeps the cleanest curated record
+ * (e.g. 'ĐN – BÀ NÀ HILLS' with structured 5 price groups) over corrupted/scraped duplicates sharing `lt-53e9fce8a4ed`,
+ * while preserving any missing cover/itinerary images or links so 0 assets are lost. */
+const LANDTOUR_PLACEHOLDER_PERIOD_RE = /^cập nhật từ google sheet$/i;
+const LANDTOUR_GARBLED_TITLE_RE = /khách\s+việt\s+nam[\s\S]*khách\s+quốc\s+tế|trẻ\s+em\s+việt\s+nam[\s\S]*trẻ\s+em\s+quốc\s+tế/i;
+
+function scoreLandtourCandidate(item) {
+  if (!item || typeof item !== 'object') return -1e9;
+  let score = 0;
+  const title = String(item.title || item.name || '').trim();
+  const validPeriod = String(item.validPeriod || item.validity || '').trim();
+  if (title && !LANDTOUR_GARBLED_TITLE_RE.test(title) && title.length <= 95) score += 40;
+  else if (LANDTOUR_GARBLED_TITLE_RE.test(title)) score -= 80;
+  if (validPeriod && !LANDTOUR_PLACEHOLDER_PERIOD_RE.test(validPeriod)) score += 25;
+  else if (LANDTOUR_PLACEHOLDER_PERIOD_RE.test(validPeriod)) score -= 20;
+  if (item.curated === true || String(item.source || '').toLowerCase() === 'web_admin') score += 20;
+  const rows = Array.isArray(item.prices) ? item.prices : (Array.isArray(item.priceGroups) ? item.priceGroups : []);
+  if (rows.length >= 2) score += 15;
+  if (String(item.coverImage || item.imageUrl || '').trim()) score += 10;
+  if (Array.isArray(item.itineraryImages) && item.itineraryImages.length > 0) score += 10;
+  const ts = Date.parse(String(item.validPeriodUpdatedAt || item.updatedAt || '')) || 0;
+  if (ts > 0) score += Math.min(12, Math.floor(ts / 1e11) % 12);
+  return score;
+}
+
+export function dedupeLandtoursById(list = []) {
+  if (!Array.isArray(list)) return [];
+  const byId = new Map();
+  const orderedKeys = [];
+  let anonIdx = 0;
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rawId = String(raw.id || raw.tourId || '').trim();
+    const key = rawId ? rawId.toLowerCase() : `__anon_${anonIdx++}`;
+    if (!byId.has(key)) {
+      byId.set(key, { ...raw });
+      orderedKeys.push(key);
+      continue;
+    }
+    const cur = byId.get(key);
+    const curScore = scoreLandtourCandidate(cur);
+    const nextScore = scoreLandtourCandidate(raw);
+    const curTs = Date.parse(String(cur.validPeriodUpdatedAt || cur.updatedAt || '')) || 0;
+    const nextTs = Date.parse(String(raw.validPeriodUpdatedAt || raw.updatedAt || '')) || 0;
+    const pickNext = nextScore > curScore || (nextScore === curScore && nextTs >= curTs);
+    const winner = pickNext ? { ...raw } : { ...cur };
+    const loser = pickNext ? cur : raw;
+    if (!winner.coverImage && loser.coverImage) winner.coverImage = loser.coverImage;
+    if (!winner.imageUrl && loser.imageUrl) winner.imageUrl = loser.imageUrl;
+    if ((!Array.isArray(winner.itineraryImages) || !winner.itineraryImages.length) && Array.isArray(loser.itineraryImages) && loser.itineraryImages.length) {
+      winner.itineraryImages = [...loser.itineraryImages];
+    }
+    if (!winner.itineraryUrl && loser.itineraryUrl) winner.itineraryUrl = loser.itineraryUrl;
+    if (!winner.driveUrl && loser.driveUrl) winner.driveUrl = loser.driveUrl;
+    byId.set(key, winner);
+  }
+  return orderedKeys.map((k) => byId.get(k));
+}
+
 export const DEFAULT_COMPANY_DIRECTORY = Object.freeze({
   companyName: 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM',
   slogan: 'Times Travel – Giá tốt nhất, hỗ trợ nhanh, cập nhật sản phẩm liên tục',
@@ -1747,14 +1806,15 @@ export class FirestoreCatalog {
       baseDesign.history = Array.isArray(baseDesign.history) ? baseDesign.history : [];
       baseDesign.historyIndex = Array.isArray(baseDesign.historyIndex) ? baseDesign.historyIndex : [];
       baseDesign.designRev = Number(baseDesign.designRev || 1);
+      const dedupedEdgeLandtours = dedupeLandtoursById(Array.isArray(edgeBundle.landtours) ? edgeBundle.landtours : []);
       const bundle = {
         design: baseDesign,
         deals: Array.isArray(edgeBundle.deals) ? edgeBundle.deals : [],
         inventory: Array.isArray(edgeBundle.inventory) ? edgeBundle.inventory : [],
-        landtours: Array.isArray(edgeBundle.landtours) ? edgeBundle.landtours : [],
+        landtours: dedupedEdgeLandtours,
         tickets: Array.isArray(edgeBundle.tickets) && edgeBundle.tickets.length ? edgeBundle.tickets : [...DEFAULT_TICKETS],
         incentives: edgeBundle.incentives && typeof edgeBundle.incentives === 'object' ? { ...DEFAULT_INCENTIVES, ...edgeBundle.incentives } : { ...DEFAULT_INCENTIVES },
-        flights: Array.isArray(edgeBundle.landtours) ? edgeBundle.landtours : [],
+        flights: dedupedEdgeLandtours,
         directory: sanitizeCompanyDirectory((edgeBundle.directory && Array.isArray(edgeBundle.directory.staff) && edgeBundle.directory.staff.length) ? edgeBundle.directory : DEFAULT_COMPANY_DIRECTORY),
         _edgeAllotment: { sync: edgeBundle.allotmentSync || uniStamp?.allotmentSync || null, visibility: edgeBundle.allotmentVisibility || uniStamp?.allotmentVisibility || null }
       };
@@ -1799,14 +1859,15 @@ export class FirestoreCatalog {
     baseDesign.history = Array.isArray(baseDesign.history) ? baseDesign.history : [];
     baseDesign.historyIndex = Array.isArray(baseDesign.historyIndex) ? baseDesign.historyIndex : [];
     baseDesign.designRev = Number(baseDesign.designRev || 1);
+    const dedupedLandtours = dedupeLandtoursById(Array.isArray(landtours) ? landtours : []);
     const bundle = {
       design: baseDesign,
       deals: Array.isArray(deals) ? deals : [],
       inventory: Array.isArray(inventory) ? inventory : [],
-      landtours: Array.isArray(landtours) ? landtours : [],
+      landtours: dedupedLandtours,
       tickets: Array.isArray(tickets) && tickets.length ? tickets : [...DEFAULT_TICKETS],
       incentives: incentives && typeof incentives === 'object' ? { ...DEFAULT_INCENTIVES, ...incentives } : { ...DEFAULT_INCENTIVES },
-      flights: Array.isArray(landtours) ? landtours : [],
+      flights: dedupedLandtours,
       directory: sanitizeCompanyDirectory((directory && Array.isArray(directory.staff) && directory.staff.length) ? directory : DEFAULT_COMPANY_DIRECTORY)
     };
     if (idbCache && stamp?.publicHash) {
@@ -2312,10 +2373,10 @@ export class FirestoreCatalog {
   }
 
   async saveLandtours(landtours, idToken) {
-    const now = new Date().toISOString();
-    await this._patchDoc('portal_public/landtours_index', { updatedAt: now, json: JSON.stringify(landtours) }, idToken);
+    const clean = dedupeLandtoursById(landtours);
+    await this._patchDoc('portal_public/landtours_index', { updatedAt: new Date().toISOString(), json: JSON.stringify(clean) }, idToken);
     await this.bumpPublicStamp(idToken, 'landtours');
-    return landtours;
+    return clean;
   }
 
   async saveFlights(items, idToken) {
