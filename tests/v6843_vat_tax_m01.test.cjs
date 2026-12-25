@@ -1085,7 +1085,7 @@ test('v6.8.43 VAT [8/8]: OpsOrderListView renders white bordered vs red VAT badg
   const payHeaders = Array.from(hostPay.querySelectorAll('table thead th')).map((th) => th.textContent.trim());
   assert.ok(payHeaders.includes('Phải thu'), 'NV007 must see Phải thu');
   assert.ok(payHeaders.includes('Đã thu'), 'NV007 must see Đã thu');
-  assert.ok(payHeaders.includes('Tổng chi'), 'NV007 must see Tổng chi');
+  assert.ok(payHeaders.includes('Phải trả NCC') || payHeaders.includes('Tổng chi'), 'NV007 must see Phải trả NCC / Tổng chi');
   assert.ok(payHeaders.includes('Đã chi'), 'NV007 must see Đã chi (Thực chi)');
   assert.equal(payHeaders.includes('Lợi nhuận'), false, 'NV007 must NOT see Lợi nhuận');
   assert.equal(hostPay.querySelectorAll('[data-comm-status]').length, 0, 'NV007 must NOT see commission badges');

@@ -3027,7 +3027,7 @@ export function computeMonthlyTieredCommission({
       retentionPct: null,
       retentionAmount: null,
       netPayout: null,
-      kpiPct: Number.isFinite(Number(kpiPct)) ? Number(kpiPct) : null
+      kpiPct: (kpiPct !== null && kpiPct !== undefined && kpiPct !== '' && Number.isFinite(Number(kpiPct))) ? Number(kpiPct) : null
     };
   }
 
@@ -3051,7 +3051,7 @@ export function computeMonthlyTieredCommission({
       retentionPct: null,
       retentionAmount: null,
       netPayout: null,
-      kpiPct: Number.isFinite(Number(kpiPct)) ? Number(kpiPct) : null
+      kpiPct: (kpiPct !== null && kpiPct !== undefined && kpiPct !== '' && Number.isFinite(Number(kpiPct))) ? Number(kpiPct) : null
     };
   }
 
@@ -3088,9 +3088,11 @@ export function computeMonthlyTieredCommission({
 
   const cleanBonus = Math.max(0, Math.round(Number(bonusVnd) || 0));
   const cleanPenalty = Math.max(0, Math.round(Number(penaltyVnd) || 0));
-  const effectiveRetentionPct = Number.isFinite(Number(retentionPct))
+  const hasExplicitRetention = retentionPct !== null && retentionPct !== undefined && retentionPct !== '' && Number.isFinite(Number(retentionPct));
+  const hasPolicyRetention = policy?.retentionPct !== null && policy?.retentionPct !== undefined && policy?.retentionPct !== '' && Number.isFinite(Number(policy.retentionPct));
+  const effectiveRetentionPct = hasExplicitRetention
     ? Math.max(0, Math.min(100, Number(retentionPct)))
-    : (Number.isFinite(Number(policy?.retentionPct))
+    : (hasPolicyRetention
       ? Math.max(0, Math.min(100, Number(policy.retentionPct)))
       : 0);
 
@@ -3117,7 +3119,7 @@ export function computeMonthlyTieredCommission({
     retentionPct: effectiveRetentionPct,
     retentionAmount,
     netPayout,
-    kpiPct: Number.isFinite(Number(kpiPct)) ? Number(kpiPct) : null
+    kpiPct: (kpiPct !== null && kpiPct !== undefined && kpiPct !== '' && Number.isFinite(Number(kpiPct))) ? Number(kpiPct) : null
   };
 }
 

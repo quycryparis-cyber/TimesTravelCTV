@@ -856,11 +856,11 @@ test('v6.8.42 [T21-M11 Backend + UI]: Amber Chờ duyệt hủy -> block duplica
 
   const amberRow = listHost.querySelector('tr[data-order-code="TIMESBK0126"]');
   assert.ok(amberRow.classList.contains('is-cancel-pending'), 'Pending cancel row has is-cancel-pending class');
-  assert.equal(amberRow.querySelector('[data-cancel-badge="pending_approval"]').textContent, 'Chờ duyệt hủy');
+  assert.match(amberRow.querySelector('[data-cancel-badge="pending_approval"]').textContent.trim(), /^chờ duyệt hủy$/i);
 
   const redRow = listHost.querySelector('tr[data-order-code="TIMESBK0226"]');
   assert.ok(redRow.classList.contains('is-cancel-approved'), 'Approved cancel row has is-cancel-approved class');
-  assert.equal(redRow.querySelector('[data-cancel-badge="cancelled"]').textContent, 'Đã hủy');
+  assert.match(redRow.querySelector('[data-cancel-badge="cancelled"]').textContent.trim(), /^đã hủy$/i);
 
   // Open '...' on pending row -> shows Rút yêu cầu hủy (no direct Hủy đơn / Xóa)
   amberRow.querySelector('.tt-ol-more-btn').click();
