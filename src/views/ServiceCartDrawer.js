@@ -13,7 +13,9 @@
 
 import {
   getSharedServiceCart,
-  computeCartTotals
+  computeCartTotals,
+  evaluateCartLineDateStatus,
+  isCartLineCheckoutBlocked
 } from '../utils/ServiceCartStore.js';
 import {
   openSharedBookingRequestModal,
@@ -51,6 +53,9 @@ export function resolveServiceCartScopeKey(user = null) {
 }
 
 export function formatCartLinePriceDisplay(line) {
+  if (isCartLineCheckoutBlocked(line)) {
+    return String(line?.priceStatusLabel || 'Cần kiểm lại ngày');
+  }
   if (!line || !line.priceConfirmed || !Number.isFinite(Number(line.totalVnd)) || Number(line.totalVnd) <= 0) {
     return String(line?.priceStatusLabel || 'Cần Sales kiểm');
   }
@@ -59,10 +64,11 @@ export function formatCartLinePriceDisplay(line) {
 
 export function formatCartLineDates(line) {
   if (!line) return '';
-  if (line.checkIn && line.checkOut) {
-    return `${line.checkIn} - ${line.checkOut}${line.nights > 0 ? ` (${line.nights} đêm)` : ''}`;
+  const start = line.useDate || line.checkIn || '';
+  if (start && line.checkOut) {
+    return `${start} - ${line.checkOut}${line.nights > 0 ? ` (${line.nights} đêm)` : ''}`;
   }
-  if (line.checkIn) return line.checkIn;
+  if (start) return start;
   return '';
 }
 
@@ -329,6 +335,58 @@ const SERVICE_CART_CSS = `
   flex-direction: column;
   gap: 6px;
 }
+.tt-scart-item.is-blocked {
+  border-color: #F87171;
+  background: #FEF2F2;
+}
+.tt-scart-date-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+.tt-scart-date-lbl {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #214037;
+  white-space: nowrap;
+}
+.tt-scart-date-input {
+  min-height: 30px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid #C6D7CF;
+  background: #FFFFFF;
+  color: #162621;
+  font: inherit;
+  font-size: 0.8rem;
+}
+.tt-scart-date-input.is-invalid {
+  border-color: #DC2626;
+  background: #FFF5F5;
+  color: #991B1B;
+}
+.tt-scart-date-alert {
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid #FCA5A5;
+  background: #FEE2E2;
+  color: #991B1B;
+  font-size: 0.78rem;
+  font-weight: 650;
+  line-height: 1.38;
+}
+.tt-scart-blocked-banner {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #FCA5A5;
+  background: #FEF2F2;
+  color: #991B1B;
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.38;
+}
 .tt-scart-item-top {
   display: flex;
   align-items: flex-start;
@@ -371,6 +429,9 @@ const SERVICE_CART_CSS = `
 }
 .tt-scart-item-price.is-pending {
   color: #9A4A2E;
+}
+.tt-scart-item-price.is-blocked {
+  color: #B91C1C;
 }
 .tt-scart-item-acts {
   display: flex;
@@ -501,6 +562,7 @@ export function openServiceCartDrawer({
   scopeKey = '',
   initialView = 'quick',
   modalOptions = {},
+  checkDateStatus = null,
   onSendSelected = null,
   onContinueBrowsing = null,
   onClose = null,
@@ -559,6 +621,23 @@ export function openServiceCartDrawer({
     const selectedLines = currentView === 'full' ? snap.selectedLines : snap.lines;
     if (!selectedLines.length) {
       statusMessage = 'Vui lòng chọn ít nhất 1 dịch vụ để gửi yêu cầu.';
+      render();
+      return null;
+    }
+    const blockedLines = selectedLines.filter((ln) => {
+      if (isCartLineCheckoutBlocked(ln)) return true;
+      if (typeof checkDateStatus === 'function' && (ln.useDate || ln.checkIn)) {
+        const ev = evaluateCartLineDateStatus(ln, {
+          useDate: ln.useDate || ln.checkIn,
+          checkDateStatus,
+          requireValidPrice: true
+        });
+        if (ev.blocked) return true;
+      }
+      return false;
+    });
+    if (blockedLines.length > 0) {
+      statusMessage = `Không thể chốt/gửi Sales: có ${blockedLines.length} mục đang hết hạn, Stop Sales hoặc thiếu giá (0đ). Vui lòng đổi ngày sử dụng hợp lệ, bỏ chọn hoặc xóa mục bị cảnh báo đỏ.`;
       render();
       return null;
     }
@@ -686,9 +765,12 @@ export function openServiceCartDrawer({
       listWrap.appendChild(mk('div', 'Giỏ dịch vụ đang trống. Hãy chọn Khách sạn, Combo, Landtour, Vé vui chơi hoặc Quỹ phòng để thêm vào giỏ.', 'tt-scart-empty'));
     } else {
       for (const line of snap.lines) {
-        const card = mk('article', undefined, 'tt-scart-item');
+        const isBlocked = isCartLineCheckoutBlocked(line);
+        const card = mk('article', undefined, `tt-scart-item${isBlocked ? ' is-blocked' : ''}`);
         card.setAttribute('data-cart-line-id', line.cartLineId);
         card.setAttribute('data-cart-service-type', line.serviceType);
+        card.setAttribute('data-cart-line-blocked', isBlocked ? '1' : '0');
+        card.setAttribute('data-cart-date-status', String(line.dateCheckStatus || 'ok'));
 
         const top = mk('div', undefined, 'tt-scart-item-top');
         const left = mk('div', undefined, 'tt-scart-item-main');
@@ -720,14 +802,44 @@ export function openServiceCartDrawer({
         if (line.notes) info.appendChild(mk('div', `Ghi chú: ${line.notes}`, 'tt-scart-item-meta'));
         left.appendChild(info);
 
-        const priceEl = mk(
-          'div',
-          formatCartLinePriceDisplay(line),
-          `tt-scart-item-price${line.priceConfirmed ? '' : ' is-pending'}`
-        );
+        const priceCls = isBlocked
+          ? 'tt-scart-item-price is-blocked'
+          : `tt-scart-item-price${line.priceConfirmed ? '' : ' is-pending'}`;
+        const priceEl = mk('div', formatCartLinePriceDisplay(line), priceCls);
         priceEl.setAttribute('data-cart-line-price', line.cartLineId);
         top.append(left, priceEl);
         card.appendChild(top);
+
+        // Per-line independent useDate editor with automatic price/validity/stop-sale revalidation
+        const dateRow = mk('div', undefined, 'tt-scart-date-row');
+        const dateLbl = mk('label', 'Ngày sử dụng:', 'tt-scart-date-lbl');
+        const dateIn = doc.createElement('input');
+        dateIn.type = 'date';
+        dateIn.className = `tt-scart-date-input${isBlocked ? ' is-invalid' : ''}`;
+        dateIn.value = String(line.useDate || line.checkIn || '').slice(0, 10);
+        dateIn.setAttribute('aria-label', `Ngày sử dụng ${line.productName}`);
+        dateIn.setAttribute('data-cart-line-date', line.cartLineId);
+        dateIn.onchange = () => {
+          const nextDate = String(dateIn.value || '').trim();
+          store.updateLineUseDate(line.cartLineId, nextDate, {
+            checkDateStatus: typeof checkDateStatus === 'function' ? checkDateStatus : null
+          });
+          statusMessage = '';
+          broadcastCartUpdated(store.getSnapshot());
+        };
+        dateRow.append(dateLbl, dateIn);
+        card.appendChild(dateRow);
+
+        if (isBlocked) {
+          const alertBox = mk(
+            'div',
+            line.dateCheckMessage || 'Dòng dịch vụ hết hạn, rơi Stop Sales hoặc thiếu giá (0đ) — không thể chốt theo giá cũ. Vui lòng đổi ngày hoặc xóa.',
+            'tt-scart-date-alert'
+          );
+          alertBox.setAttribute('role', 'alert');
+          alertBox.setAttribute('data-cart-date-alert', line.cartLineId);
+          card.appendChild(alertBox);
+        }
 
         // Quick edit / remove actions per line
         const actRow = mk('div', undefined, 'tt-scart-item-acts');
@@ -790,7 +902,9 @@ export function openServiceCartDrawer({
 
     // Footer
     const foot = mk('div', undefined, 'tt-scart-foot');
+    const activeLines = isFull ? snap.selectedLines : snap.lines;
     const activeTotals = isFull ? snap.selectedTotals : snap.totals;
+    const blockedActiveCount = activeLines.filter(isCartLineCheckoutBlocked).length;
     const totRow = mk('div', undefined, 'tt-scart-totals-row');
     const totLabel = isFull
       ? `Đã chọn ${activeTotals.lineCount} mục:`
@@ -802,6 +916,17 @@ export function openServiceCartDrawer({
         : (activeTotals.confirmedCount > 0 ? formatVndCart(activeTotals.confirmedSumVnd) : 'Cần Sales kiểm'));
     totRow.append(mk('span', totLabel), mk('strong', totVal));
     foot.appendChild(totRow);
+
+    if (blockedActiveCount > 0) {
+      const blkBanner = mk(
+        'div',
+        `Đã khóa chốt: có ${blockedActiveCount} mục hết hạn, Stop Sales hoặc giá 0đ/thiếu giá. Vui lòng đổi ngày hợp lệ, bỏ chọn hoặc xóa mục bị cảnh báo đỏ.`,
+        'tt-scart-blocked-banner'
+      );
+      blkBanner.setAttribute('role', 'alert');
+      blkBanner.setAttribute('data-cart-blocked-banner', '1');
+      foot.appendChild(blkBanner);
+    }
 
     if (statusMessage) {
       foot.appendChild(mk('div', statusMessage, 'tt-scart-status'));
@@ -831,7 +956,8 @@ export function openServiceCartDrawer({
       const sendBtn = mk('button', 'Gửi yêu cầu các mục đã chọn', 'tt-scart-btn tt-scart-btn--primary');
       sendBtn.type = 'button';
       sendBtn.setAttribute('data-cart-submit-selected', '1');
-      sendBtn.disabled = snap.selectedLines.length === 0;
+      sendBtn.disabled = snap.selectedLines.length === 0 || blockedActiveCount > 0;
+      if (blockedActiveCount > 0) sendBtn.setAttribute('data-cart-submit-locked', '1');
       sendBtn.onclick = () => { triggerSendSelected(); };
 
       footActs.append(continueBtn, sendBtn);
@@ -866,6 +992,7 @@ export function mountServiceCartHeaderButton({
   cart = null,
   scopeKey = '',
   modalOptions = {},
+  checkDateStatus = null,
   onOpenDrawer = null,
   onSendSelected = null
 } = {}) {
@@ -927,6 +1054,9 @@ export function mountServiceCartHeaderButton({
   if (typeof onSendSelected === 'function') {
     cartBtn.__ttCartOnSendSelected = onSendSelected;
   }
+  if (typeof checkDateStatus === 'function') {
+    cartBtn.__ttCartCheckDateStatus = checkDateStatus;
+  }
 
   cartBtn.onclick = () => {
     const activeOpenDrawer = cartBtn.__ttCartOnOpenDrawer || onOpenDrawer;
@@ -938,6 +1068,7 @@ export function mountServiceCartHeaderButton({
       cart: store,
       initialView: 'quick',
       modalOptions: cartBtn.__ttCartModalOpts || modalOptions || {},
+      checkDateStatus: cartBtn.__ttCartCheckDateStatus || checkDateStatus,
       onSendSelected: cartBtn.__ttCartOnSendSelected || onSendSelected
     });
   };
@@ -963,6 +1094,7 @@ export function mountServiceCartSubtotalBar({
   cart = null,
   scopeKey = '',
   modalOptions = {},
+  checkDateStatus = null,
   onOpenDrawer = null,
   onSendSelected = null
 } = {}) {
@@ -1009,6 +1141,7 @@ export function mountServiceCartSubtotalBar({
         cart: store,
         initialView: 'full',
         modalOptions,
+        checkDateStatus,
         onSendSelected
       });
     };

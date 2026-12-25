@@ -66,8 +66,583 @@ import {
   findPhotoMetaEntry,
   getPhotoSlotStandard
 } from '../utils/HotelPhotoStandards.js';
+import {
+  getCompanyHotline,
+  getCompanyZaloGroups,
+  getCompanyZaloOa,
+  buildZaloGroupsCompactMarkup,
+  buildZaloOaLinkMarkup
+} from '../utils/CompanyContactsConfig.js';
+import {
+  openHotelCompareModal,
+  buildHotelCompareMatrix,
+  detectHotelMarketScope,
+  matchesHotelMarketFilter,
+  HOTEL_COMPARE_MIN,
+  HOTEL_COMPARE_MAX
+} from './HotelCompareModal.js';
 
 export const MOBILE_HOME_HOTEL_LIMIT = 5;
+export const COMBO_HANDOFF_STORAGE_KEY = 'tt_combo_handoff_v694';
+
+export {
+  detectHotelMarketScope,
+  matchesHotelMarketFilter,
+  openHotelCompareModal,
+  buildHotelCompareMatrix
+};
+
+const HUB_V694_STYLE_ID = 'tt-hub-v694-styles';
+const HUB_V694_CSS = `
+.tt-hub-contact-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 12px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: #FAF8F3;
+  border: 1px solid #E5DFD3;
+  font-size: 0.8rem;
+  line-height: 1.25;
+  flex-wrap: nowrap;
+  overflow: visible;
+  box-sizing: border-box;
+}
+.tt-hub-contact-left,
+.tt-hub-contact-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.tt-hub-hotline-link {
+  color: #114B3C;
+  font-weight: 800;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.tt-company-strip-inner {
+  flex-wrap: nowrap;
+  overflow: visible;
+}
+.tt-cs-zalo-oa,
+.tt-zalo-oa-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  min-height: 24px;
+  border-radius: 999px;
+  border: 1px solid #0B66C3;
+  background: #EFF6FF;
+  color: #0B57A4;
+  font-size: 0.74rem;
+  font-weight: 750;
+  text-decoration: none;
+  white-space: nowrap;
+  line-height: 1.15;
+}
+.tt-cs-zalo-oa:hover,
+.tt-zalo-oa-btn:hover {
+  background: #DBEAFE;
+  text-decoration: none;
+}
+.tt-hub-zalo-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.tt-zalo-groups-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.tt-zalo-group-link {
+  color: #114B3C;
+  font-weight: 700;
+  font-size: 0.76rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.tt-zalo-group-link:hover {
+  text-decoration: underline;
+}
+.tt-zalo-sep {
+  color: #94A3B8;
+  font-size: 0.72rem;
+}
+.tt-zalo-groups-toggle-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  min-height: 24px;
+  border-radius: 999px;
+  border: 1px solid #BFD2C8;
+  background: #FFFFFF;
+  color: #114B3C;
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+@media (max-width: 768px) {
+  .tt-hub-zalo-wrap .tt-zalo-groups-toggle-btn {
+    display: inline-flex;
+  }
+  .tt-hub-zalo-wrap .tt-zalo-groups-inline {
+    display: none;
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: 980;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: #FFFFFF;
+    border: 1px solid #CBD9D2;
+    box-shadow: 0 10px 24px rgba(15, 36, 30, 0.18);
+  }
+  .tt-hub-zalo-wrap.is-open .tt-zalo-groups-inline {
+    display: flex;
+  }
+  .tt-hub-zalo-wrap .tt-zalo-sep {
+    display: none;
+  }
+}
+.tt-tkv2-search-date-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-end;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.tt-tkv2-search-col {
+  flex: 1.6 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.tt-tkv2-date-col {
+  flex: 1 1 0;
+  min-width: 124px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.tt-tkv2-top-date-lbl {
+  font-size: 0.76rem;
+  font-weight: 750;
+  color: #163A32;
+  white-space: nowrap;
+}
+.tt-req-star {
+  color: #DC2626;
+  font-weight: 800;
+}
+.tt-tkv2-top-date-input {
+  width: 100%;
+  min-height: 38px;
+  box-sizing: border-box;
+}
+.tt-tkv2-date-input.is-missing-date {
+  border-color: #DC2626 !important;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.22);
+  background: #FEF2F2;
+}
+.tt-tkv2-date-remind {
+  margin: 4px 0 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid #FCA5A5;
+  background: #FEF2F2;
+  color: #991B1B;
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+.tt-tkv2-markup-step {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  border: 1px solid #C6D7CF;
+  background: #FFFFFF;
+  color: #133C31;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+.tt-tkv2-root.has-sticky-bar {
+  padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+}
+.tt-ticket-sticky-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 950;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+  background: #114B3C;
+  color: #FAF8F3;
+  box-shadow: 0 -8px 24px rgba(17, 75, 60, 0.26);
+  box-sizing: border-box;
+}
+.tt-market-filter-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.tt-market-pill {
+  min-height: 30px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid #CBD9D2;
+  background: #FFFFFF;
+  color: #214037;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.tt-market-pill.active {
+  background: #114B3C;
+  border-color: #114B3C;
+  color: #FFFFFF;
+}
+.tt-compare-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: #EDF5F1;
+  border: 1px solid #BDD4C9;
+  font-size: 0.79rem;
+  color: #114B3C;
+}
+.tt-compare-bar-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tt-card-compare-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid #BDD4C9;
+  background: #FFFFFF;
+  color: #114B3C;
+  font-size: 0.68rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tt-card-compare-btn.is-selected {
+  background: #114B3C;
+  border-color: #114B3C;
+  color: #FFFFFF;
+}
+`;
+
+export function ensureHubV694Styles(doc = globalThis.document) {
+  if (!doc || !doc.head || doc.getElementById(HUB_V694_STYLE_ID)) return;
+  const st = doc.createElement('style');
+  st.id = HUB_V694_STYLE_ID;
+  st.textContent = HUB_V694_CSS;
+  doc.head.appendChild(st);
+}
+
+function parseTrustedContactMarkup(doc, htmlStr) {
+  const holder = doc.createElement('span');
+  holder.innerHTML = String(htmlStr || '');
+  return holder.firstElementChild || null;
+}
+
+function buildHubZaloGroupsWidget(doc, directory = null, isMobile = false) {
+  const groups = getCompanyZaloGroups(directory);
+  const wrap = doc.createElement('span');
+  wrap.className = 'tt-hub-zalo-wrap';
+  wrap.setAttribute('data-tt-hub-zalo-wrap', '1');
+  wrap.setAttribute('data-tt-zalo-groups-count', String(groups.length));
+
+  const toggleBtn = doc.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'tt-zalo-groups-toggle-btn';
+  toggleBtn.setAttribute('data-tt-zalo-groups-toggle', '1');
+  toggleBtn.setAttribute('aria-expanded', 'false');
+  toggleBtn.textContent = `Nhóm Zalo (${groups.length})`;
+  toggleBtn.onclick = (ev) => {
+    ev.stopPropagation();
+    const nextOpen = !wrap.classList.contains('is-open');
+    wrap.classList.toggle('is-open', nextOpen);
+    toggleBtn.setAttribute('aria-expanded', String(nextOpen));
+  };
+
+  const inlineNode = parseTrustedContactMarkup(
+    doc,
+    buildZaloGroupsCompactMarkup(directory, { className: 'tt-zalo-groups-inline' })
+  );
+  if (isMobile) wrap.setAttribute('data-mobile-compact', '1');
+  wrap.append(toggleBtn);
+  if (inlineNode) wrap.append(inlineNode);
+  return wrap;
+}
+
+/**
+ * T23-M15 + [15.1] & T23-M17 + [17.1]:
+ * Syncs the Hub top contact strip (#tt-company-strip) to display all 3 Zalo CTV groups
+ * ("Nhóm Zalo 1 | Nhóm Zalo 2 | Nhóm Zalo 3") and the HTTPS "Zalo OA" button beside Hotline
+ * without increasing header height, adding extra rows, or causing horizontal overflow.
+ */
+export function syncHubHeaderContactStrip({
+  doc = globalThis.document,
+  directory = null,
+  isMobile = false
+} = {}) {
+  if (!doc) return null;
+  ensureHubV694Styles(doc);
+  const groups = getCompanyZaloGroups(directory);
+  const oa = getCompanyZaloOa(directory);
+  const hotline = getCompanyHotline(directory);
+  const strip = doc.getElementById?.('tt-company-strip') || null;
+  if (!strip) {
+    return { hydrated: false, groups, oa, hotline, strip: null };
+  }
+
+  const inner = strip.querySelector?.('.tt-company-strip-inner') || strip;
+
+  // 1. Mount / sync "Zalo OA" button right beside Hotline
+  const hotlineLink = doc.getElementById?.('tt-cs-hotline') || inner.querySelector?.('a[href^="tel:"]') || null;
+  const existingOa = inner.querySelector?.('[data-tt-zalo-oa="1"]') || null;
+  const oaNode = parseTrustedContactMarkup(
+    doc,
+    buildZaloOaLinkMarkup(directory, { className: 'tt-cs-zalo-oa tt-zalo-oa-btn', label: oa.label })
+  );
+  if (existingOa) {
+    existingOa.href = oa.url;
+    existingOa.textContent = oa.label;
+  } else if (oaNode) {
+    if (hotlineLink && hotlineLink.parentElement) {
+      hotlineLink.insertAdjacentElement?.('afterend', oaNode) || hotlineLink.parentElement.appendChild(oaNode);
+    } else {
+      inner.insertBefore(oaNode, inner.firstChild || null);
+    }
+  }
+
+  // 2. Mount / sync all 3 Zalo groups ("Nhóm Zalo 1 | Nhóm Zalo 2 | Nhóm Zalo 3") + narrow toggle
+  const oldWrap = inner.querySelector?.('[data-tt-hub-zalo-wrap="1"]') || null;
+  const nextWrap = buildHubZaloGroupsWidget(doc, directory, isMobile);
+  const legacyZalo = doc.getElementById?.('tt-cs-zalo') || null;
+  if (oldWrap) {
+    oldWrap.replaceWith(nextWrap);
+  } else if (legacyZalo && legacyZalo.parentNode) {
+    legacyZalo.hidden = true;
+    legacyZalo.setAttribute('aria-hidden', 'true');
+    legacyZalo.parentNode.insertBefore(nextWrap, legacyZalo.nextSibling);
+  } else {
+    const dirBtn = doc.getElementById?.('tt-cs-dir-open') || null;
+    if (dirBtn && dirBtn.parentNode === inner) {
+      inner.insertBefore(nextWrap, dirBtn);
+    } else {
+      inner.appendChild(nextWrap);
+    }
+  }
+
+  return {
+    hydrated: true,
+    groups,
+    oa,
+    hotline,
+    strip,
+    zaloOaEl: inner.querySelector?.('[data-tt-zalo-oa="1"]') || null,
+    zaloWrapEl: inner.querySelector?.('[data-tt-hub-zalo-wrap="1"]') || null
+  };
+}
+
+export function renderHubContactStripElement({
+  doc = globalThis.document,
+  directory = null,
+  isMobile = false
+} = {}) {
+  ensureHubV694Styles(doc);
+  const hotline = getCompanyHotline(directory);
+  const oa = getCompanyZaloOa(directory);
+  const bar = doc.createElement('div');
+  bar.className = 'tt-hub-contact-strip';
+  bar.setAttribute('data-tt-hub-contact-strip', '1');
+  bar.setAttribute('aria-label', 'Thanh liên hệ Times Travel');
+
+  const left = doc.createElement('div');
+  left.className = 'tt-hub-contact-left';
+  const hlLbl = doc.createElement('strong');
+  hlLbl.textContent = 'Hotline:';
+  const hlLink = doc.createElement('a');
+  hlLink.className = 'tt-hub-hotline-link';
+  hlLink.href = hotline.href;
+  hlLink.textContent = hotline.display;
+  hlLink.setAttribute('data-tt-hub-hotline', '1');
+  left.append(hlLbl, hlLink);
+
+  const oaNode = parseTrustedContactMarkup(
+    doc,
+    buildZaloOaLinkMarkup(directory, { className: 'tt-cs-zalo-oa tt-zalo-oa-btn', label: oa.label })
+  );
+  if (oaNode) left.append(oaNode);
+
+  const right = doc.createElement('div');
+  right.className = 'tt-hub-contact-right';
+  right.append(buildHubZaloGroupsWidget(doc, directory, isMobile));
+
+  bar.append(left, right);
+  return bar;
+}
+
+function parseAgesList(raw) {
+  if (Array.isArray(raw)) {
+    return raw
+      .map((x) => (typeof x === 'object' && x !== null ? Number(x.age) : Number(x)))
+      .filter((n) => Number.isFinite(n) && n >= 0 && n <= 17)
+      .map((n) => Math.floor(n));
+  }
+  const s = String(raw || '').trim();
+  if (!s) return [];
+  return s
+    .split(/[,;\s/|]+/)
+    .map((tok) => Number(tok.replace(/[^\d]/g, '')))
+    .filter((n) => Number.isFinite(n) && n >= 0 && n <= 17)
+    .map((n) => Math.floor(n));
+}
+
+/**
+ * T23-M11.04: Builds a full Stay-to-Combo handoff payload from explicit stayContext,
+ * current hotel/detail, and fallback DOM Stay inputs (#ci/#co/#units/#adults/#kids/#age-fields).
+ */
+export function buildComboHandoffPayload({
+  hotel = null,
+  detail = null,
+  stayContext = null,
+  doc = globalThis.document,
+  markup = 0
+} = {}) {
+  const ctx = (stayContext && typeof stayContext === 'object') ? stayContext : {};
+  const h = (hotel && typeof hotel === 'object') ? hotel : {};
+  const d = (detail && typeof detail === 'object') ? detail : null;
+
+  const readVal = (ids) => {
+    if (!doc || typeof doc.getElementById !== 'function') return '';
+    for (const id of ids) {
+      const node = doc.getElementById(id);
+      if (node && String(node.value || '').trim()) return String(node.value).trim();
+    }
+    return '';
+  };
+
+  const domAgeInputs = doc?.querySelectorAll
+    ? [...doc.querySelectorAll('#age-fields input, [data-stay-child-age]')]
+      .map((inp) => String(inp.value || '').trim())
+      .filter(Boolean)
+    : [];
+  const domAgesStr = domAgeInputs.length ? domAgeInputs.join(', ') : readVal(['p4-ages']);
+
+  const hotelId = String(ctx.hotelId || h.id || d?.id || '').trim();
+  const hotelName = String(
+    ctx.hotelName || d?.fullHotelName || h.fullHotelName || h.hotelName || d?.hotelName || ''
+  ).trim();
+  const province = String(ctx.province || h.province || d?.province || '').trim();
+  const fromDate = String(ctx.fromDate || ctx.checkIn || readVal(['ci', 'p4-from']) || '').trim().slice(0, 10);
+  const toDate = String(ctx.toDate || ctx.checkOut || readVal(['co', 'p4-to']) || '').trim().slice(0, 10);
+  const roomsNum = Math.max(1, Math.floor(Number(ctx.rooms ?? ctx.roomCount ?? (readVal(['units', 'p4-rooms']) || 1)) || 1));
+  const adultsNum = Math.max(1, Math.floor(Number(ctx.adults ?? (readVal(['adults', 'p4-adults']) || 2)) || 2));
+  const childAges = parseAgesList(ctx.childAges ?? ctx.childrenAges ?? ctx.childAgesRaw ?? domAgesStr);
+  const rawChildren = ctx.children ?? ctx.kids ?? readVal(['kids']);
+  const parsedChildren = rawChildren !== '' && rawChildren !== undefined && rawChildren !== null
+    ? Math.max(0, Math.floor(Number(rawChildren) || 0))
+    : childAges.filter((a) => a >= 2).length;
+  const rawInfants = ctx.infants ?? readVal(['infants']);
+  const parsedInfants = rawInfants !== '' && rawInfants !== undefined && rawInfants !== null
+    ? Math.max(0, Math.floor(Number(rawInfants) || 0))
+    : childAges.filter((a) => a < 2).length;
+  const market = String(ctx.market || readVal(['market', 'p4-market']) || 'domestic').trim() || 'domestic';
+  const roomName = String(ctx.roomName || '').trim();
+
+  return {
+    version: 'v6.9.4',
+    source: 'benchmark_hub',
+    hotelId,
+    hotelName,
+    province,
+    fromDate,
+    toDate,
+    rooms: roomsNum,
+    roomCount: roomsNum,
+    adults: adultsNum,
+    children: Math.max(parsedChildren, childAges.length > 0 && parsedInfants === 0 ? childAges.length : parsedChildren),
+    infants: parsedInfants,
+    childAges,
+    childAgesRaw: childAges.join(', '),
+    roomName,
+    market,
+    markup: Math.max(0, Math.round(Number(ctx.markup ?? markup ?? 0) || 0)),
+    createdAt: new Date().toISOString()
+  };
+}
+
+export function saveComboHandoffPayload(payload, { storage = null, win = globalThis.window } = {}) {
+  if (!payload || typeof payload !== 'object') return null;
+  const targetStorage = storage
+    || (win && win.sessionStorage ? win.sessionStorage : null)
+    || (typeof globalThis !== 'undefined' && globalThis.sessionStorage ? globalThis.sessionStorage : null);
+  try {
+    if (targetStorage && typeof targetStorage.setItem === 'function') {
+      targetStorage.setItem(COMBO_HANDOFF_STORAGE_KEY, JSON.stringify(payload));
+    }
+  } catch (_) {}
+  try {
+    if (win && typeof win.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      win.dispatchEvent(new CustomEvent('tt-combo-handoff', { detail: payload }));
+    }
+  } catch (_) {}
+  return payload;
+}
+
+export function readComboHandoffPayload({ storage = null, win = globalThis.window } = {}) {
+  const targetStorage = storage
+    || (win && win.sessionStorage ? win.sessionStorage : null)
+    || (typeof globalThis !== 'undefined' && globalThis.sessionStorage ? globalThis.sessionStorage : null);
+  try {
+    if (!targetStorage || typeof targetStorage.getItem !== 'function') return null;
+    const raw = targetStorage.getItem(COMBO_HANDOFF_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === 'object') ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 const ISO_DAY_RX = /^\d{4}-\d{2}-\d{2}$/;
 const UNIFIED_PRICE_LIMIT = 500000000;
@@ -134,6 +709,7 @@ export function syncCtvHeaderLoyaltyAndMobileBar({
   if (headerBar) {
     mountServiceCartHeaderButton({ doc, container: headerBar });
   }
+  syncHubHeaderContactStrip({ doc, directory: null, isMobile });
 
   // 2. Mobile compact header bar: shorten contact label to 'Liên hệ (23)' + right-aligned Tier+Points pill on same row
   let mobileContactBtn = doc.getElementById?.('tt-cs-dir-open') || null;
@@ -640,9 +1216,10 @@ export function classifyHeroSlideTriAn(slideObj) {
   return TRI_AN_SLIDE_RX.test(hay);
 }
 
-export function computeVisibleHotels(hotels = [], { isMobile = false, showAll = false, tab = 'hotels', q = '', province = '', voucherCatalogHotels = null, todayIso = '' } = {}) {
+export function computeVisibleHotels(hotels = [], { isMobile = false, showAll = false, tab = 'hotels', q = '', province = '', market = 'all', voucherCatalogHotels = null, todayIso = '' } = {}) {
   const arr = Array.isArray(hotels) ? hotels : [];
-  const hasFilter = Boolean(String(q || '').trim() || String(province || '').trim());
+  const hasMarketFilter = Boolean(market && market !== 'all');
+  const hasFilter = Boolean(String(q || '').trim() || String(province || '').trim() || hasMarketFilter);
   const shouldCap = Boolean(isMobile && !showAll && tab === 'hotels' && !hasFilter && arr.length > MOBILE_HOME_HOTEL_LIMIT);
   if (shouldCap && Array.isArray(voucherCatalogHotels)) {
     // Mục 13: Mobile Trang chủ ưu tiên tối đa 5 KS khác nhau thuộc nhóm Voucher/Commit đang hiệu lực (không bù từ ngoài nhóm/hết hạn)
@@ -1021,6 +1598,9 @@ export function createBenchmarkHub(host, opts) {
     landtourFilter: 'all', // all | landtour | package
     q: '',
     province: '',
+    market: 'all', // all | domestic | inbound
+    compareIds: [],
+    stayContext: null,
     selectedId: null,
     selectedItemKind: null, // hotel | inv | landtour
     detailView: 'rates', // rates | album
@@ -1302,11 +1882,93 @@ export function createBenchmarkHub(host, opts) {
       detailView: state.detailView,
       q: state.q,
       province: state.province,
+      market: state.market,
+      compareIds: [...state.compareIds],
       selectedTitle: resolveSelectedTitle(),
       allotmentLoading: !allotmentLoaded,
       counts: computeNavCounts()
     });
   };
+
+  function resolveActiveStayContext(extra = null) {
+    const fromOpt = typeof opts.getStayContext === 'function' ? opts.getStayContext() : opts.stayContext;
+    return {
+      ...(fromOpt && typeof fromOpt === 'object' ? fromOpt : {}),
+      ...(state.stayContext && typeof state.stayContext === 'object' ? state.stayContext : {}),
+      ...(extra && typeof extra === 'object' ? extra : {})
+    };
+  }
+
+  function dispatchComboHandoff({ hotel = null, detail = null, stayContextOverride = null, openTarget = 'combo' } = {}) {
+    const targetHotel = hotel || (state.selectedId && state.selectedItemKind === 'hotel'
+      ? state.hotels.find((x) => x.id === state.selectedId) || null
+      : null);
+    const targetDetail = detail || (targetHotel ? state.detailCache.get(targetHotel.id) || null : null);
+    const payload = buildComboHandoffPayload({
+      hotel: targetHotel,
+      detail: targetDetail,
+      stayContext: resolveActiveStayContext(stayContextOverride),
+      doc: document,
+      markup: state.markup
+    });
+    saveComboHandoffPayload(payload, { win: globalThis.window });
+    if (openTarget === 'combo') {
+      if (typeof opts.onOpenCombo === 'function') {
+        opts.onOpenCombo(payload);
+      } else if (typeof opts.onOpenClientQuote === 'function' && targetHotel) {
+        opts.onOpenClientQuote({
+          hotel: { ...targetHotel, fullHotelName: targetDetail?.fullHotelName || targetHotel.fullHotelName || targetHotel.hotelName },
+          detail: targetDetail,
+          mediaDoc: state.mediaCache.get(targetHotel.id) || null,
+          markup: state.markup,
+          initialMode: 'combo',
+          initial: payload,
+          stayContext: payload
+        });
+      } else if (typeof opts.onGoStay === 'function') {
+        opts.onGoStay(targetHotel?.id || '', payload);
+      }
+    }
+    return payload;
+  }
+
+  function toggleCompareHotel(hotelId) {
+    const id = String(hotelId || '').trim();
+    if (!id) return { selected: false, ids: [...state.compareIds], limitReached: false };
+    if (state.compareIds.includes(id)) {
+      state.compareIds = state.compareIds.filter((x) => x !== id);
+      emitStateChange();
+      return { selected: false, ids: [...state.compareIds], limitReached: false };
+    }
+    if (state.compareIds.length >= HOTEL_COMPARE_MAX) {
+      return { selected: false, ids: [...state.compareIds], limitReached: true };
+    }
+    state.compareIds = [...state.compareIds, id];
+    emitStateChange();
+    return { selected: true, ids: [...state.compareIds], limitReached: false };
+  }
+
+  function openHubCompareModal(explicitIds = null) {
+    const ids = Array.isArray(explicitIds) && explicitIds.length
+      ? explicitIds
+      : [...state.compareIds];
+    return openHotelCompareModal({
+      doc: document,
+      window: globalThis.window,
+      hotels: state.hotels.map((h) => ({
+        ...h,
+        detail: state.detailCache.get(h.id) || h.detail || null
+      })),
+      selectedIds: ids,
+      stayContext: resolveActiveStayContext(),
+      onSelectHotel: (id) => selectHotel(id),
+      onChangeSelection: (nextIds) => {
+        state.compareIds = Array.isArray(nextIds) ? nextIds.slice(0, HOTEL_COMPARE_MAX) : [];
+        emitStateChange();
+        draw();
+      }
+    });
+  }
 
   function getFilteredHotels() {
     if (['inventory', 'landtours', 'tickets', 'flights_link'].includes(state.tab)) return [];
@@ -1314,6 +1976,9 @@ export function createBenchmarkHub(host, opts) {
     const sourceList = state.tab === 'voucher' ? getAllVoucherCatalogHotels() : state.hotels;
     const out = sourceList.filter(h => {
       if (state.province && h.province !== state.province) return false;
+      if (state.market && state.market !== 'all' && !matchesHotelMarketFilter(h, state.market, state.detailCache.get(h.id))) {
+        return false;
+      }
       if (qk && !normalize([h.hotelName, h.province, h.address].filter(Boolean).join(' ')).includes(qk)) return false;
       return true;
     });
@@ -2289,6 +2954,7 @@ export function createBenchmarkHub(host, opts) {
   let ticketMarkup = 0;
   let ticketQuery = '';
   let ticketDestination = '';
+  let ticketGlobalUseDate = '';
   const ticketCart = new Map();
   const ticketParkUseDate = new Map();
   const ticketMirrorRowsCache = new Map();
@@ -2457,13 +3123,101 @@ export function createBenchmarkHub(host, opts) {
       mirrorDoc: mirrorDoc || state.ticketMirrorCache.get(tk.id) || null
     });
 
-    // Search + Destination Filter + Markup Bar (shown immediately on entry)
+    // Search + Ngày sử dụng * on the SAME horizontal row (Desktop & Mobile) + Destination Filter + Markup Bar
+    ensureHubV694Styles(document);
     const tkToolbar = el('div', undefined, 'tt-tkv2-toolbar p4input');
+    const tkTopRow = el('div', undefined, 'tt-tkv2-search-date-row');
+    tkTopRow.setAttribute('data-tt-tkv2-search-date-row', '1');
+    tkTopRow.style.display = 'flex';
+    tkTopRow.style.flexWrap = 'nowrap';
+    tkTopRow.style.alignItems = 'flex-end';
+    tkTopRow.style.gap = '8px';
+
+    const tkSearchCol = el('div', undefined, 'tt-tkv2-search-col');
+    tkSearchCol.style.flex = '1.6 1 0';
+    tkSearchCol.style.minWidth = '0';
     const tkSearchIn = el('input', undefined, 'tt-tkv2-search tt-ticket-search');
     tkSearchIn.type = 'search';
-    tkSearchIn.placeholder = 'Tìm tên khu vui chơi, cáp treo hoặc điểm đến (vd: Fansipan, Bà Nà, Phú Quốc)…';
-    tkSearchIn.setAttribute('aria-label', 'Tìm kiếm vé vui chơi');
+    tkSearchIn.placeholder = 'Tìm tên khu vui chơi / vé cáp treo…';
+    tkSearchIn.setAttribute('aria-label', 'Tìm tên khu vui chơi / vé cáp treo');
     tkSearchIn.value = ticketQuery || state.q || '';
+    tkSearchCol.append(tkSearchIn);
+
+    const tkDateCol = el('div', undefined, 'tt-tkv2-date-col');
+    tkDateCol.setAttribute('data-tt-tkv2-top-date-field', '1');
+    tkDateCol.style.flex = '1 1 0';
+    tkDateCol.style.minWidth = '124px';
+    const tkDateLbl = el('label', undefined, 'tt-tkv2-top-date-lbl');
+    tkDateLbl.setAttribute('for', 'tt-tkv2-global-use-date');
+    tkDateLbl.append(document.createTextNode('Ngày sử dụng '), el('span', '*', 'tt-req-star'));
+    const tkGlobalDateIn = el('input', undefined, 'tt-tkv2-date-input tt-tkv2-top-date-input');
+    tkGlobalDateIn.type = 'date';
+    tkGlobalDateIn.id = 'tt-tkv2-global-use-date';
+    tkGlobalDateIn.setAttribute('data-tt-tkv2-global-use-date', '1');
+    tkGlobalDateIn.setAttribute('data-ticket-use-date', '1');
+    tkGlobalDateIn.setAttribute('aria-label', 'Ngày sử dụng');
+    // Chốt [5.1]: KHÔNG mặc định ngày hôm nay — bỏ trống khi chưa chọn
+    tkGlobalDateIn.value = ticketGlobalUseDate || '';
+    tkDateCol.append(tkDateLbl, tkGlobalDateIn);
+    tkTopRow.append(tkSearchCol, tkDateCol);
+
+    const dateRemindEl = el('p', '', 'tt-tkv2-date-remind');
+    dateRemindEl.setAttribute('data-tt-tkv2-date-remind', '1');
+    dateRemindEl.setAttribute('role', 'alert');
+    dateRemindEl.hidden = true;
+
+    const clearTicketDateRemind = () => {
+      dateRemindEl.hidden = true;
+      dateRemindEl.textContent = '';
+      tkGlobalDateIn.classList.remove('is-missing-date');
+      tkGlobalDateIn.removeAttribute('aria-invalid');
+    };
+
+    const syncGlobalTicketDate = (nextDateRaw) => {
+      const nextDate = String(nextDateRaw || '').trim();
+      ticketGlobalUseDate = nextDate;
+      if (tkGlobalDateIn.value !== nextDate) tkGlobalDateIn.value = nextDate;
+      for (const item of ticketCart.values()) {
+        item.useDate = nextDate;
+        if (item.parkId) ticketParkUseDate.set(item.parkId, nextDate);
+      }
+      if (ticketSelectedId) ticketParkUseDate.set(ticketSelectedId, nextDate);
+      for (const parkDateIn of sec.querySelectorAll('[data-tt-tkv2-use-date]')) {
+        if (parkDateIn.value !== nextDate) parkDateIn.value = nextDate;
+      }
+      if (nextDate) clearTicketDateRemind();
+      renderCartBar();
+    };
+    tkGlobalDateIn.onchange = () => syncGlobalTicketDate(tkGlobalDateIn.value);
+    tkGlobalDateIn.oninput = () => syncGlobalTicketDate(tkGlobalDateIn.value);
+
+    const hasResolvedTicketUseDate = () => {
+      if (String(ticketGlobalUseDate || '').trim()) return true;
+      const items = [...ticketCart.values()].filter((x) => x && x.qty > 0);
+      if (!items.length) return false;
+      return items.every((item) => Boolean(String(item.useDate || ticketParkUseDate.get(item.parkId) || '').trim()));
+    };
+
+    const requireTicketUseDateOrFocus = () => {
+      if (hasResolvedTicketUseDate()) return true;
+      // Chốt [5.1]: Giữ nguyên 100% số lượng vé, không tự điền hôm nay, cuộn mượt + focus + showPicker + nhắc gọn
+      dateRemindEl.textContent = 'Vui lòng chọn Ngày sử dụng * để tiếp tục (toàn bộ số lượng vé đã chọn vẫn được giữ nguyên).';
+      dateRemindEl.hidden = false;
+      tkGlobalDateIn.classList.add('is-missing-date');
+      tkGlobalDateIn.setAttribute('aria-invalid', 'true');
+      try {
+        tkGlobalDateIn.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      } catch (_) {}
+      try {
+        tkGlobalDateIn.focus?.({ preventScroll: true });
+      } catch (_) {
+        try { tkGlobalDateIn.focus?.(); } catch (__) {}
+      }
+      try {
+        if (typeof tkGlobalDateIn.showPicker === 'function') tkGlobalDateIn.showPicker();
+      } catch (_) {}
+      return false;
+    };
 
     const destBar = el('div', undefined, 'tt-tkv2-dest-bar');
     destBar.setAttribute('data-tt-tkv2-dest-bar', '1');
@@ -2489,7 +3243,28 @@ export function createBenchmarkHub(host, opts) {
 
     const mkBar = el('div', undefined, 'tt-markup-bar tt-markup-compact tt-tkv2-markup');
     const mkRow = el('div', undefined, 'tt-markup-row');
-    mkRow.append(el('span', 'Cộng lãi CTV (chỉ cộng giá CTV):', 'tt-markup-lbl'));
+    const mkLblEl = el('span', 'Cộng lãi:', 'tt-markup-lbl');
+    mkLblEl.setAttribute('data-tt-ticket-markup-label', '1');
+    mkRow.append(mkLblEl);
+    const stepTicketMarkup = (direction) => {
+      const presets = MARKUP_PRESETS_TICKET;
+      const cur = Math.max(0, Number(ticketMarkup || 0));
+      let next = cur;
+      if (direction > 0) {
+        const higher = presets.find((p) => p > cur);
+        next = higher !== undefined ? higher : cur + 20000;
+      } else {
+        const lower = [...presets].reverse().find((p) => p < cur);
+        next = lower !== undefined ? lower : 0;
+      }
+      tkCmi.setValue(next, { silent: false });
+    };
+    const mkDecBtn = btn('−', () => stepTicketMarkup(-1), 'tt-tkv2-markup-step');
+    mkDecBtn.setAttribute('aria-label', 'Giảm mức cộng lãi');
+    mkDecBtn.setAttribute('data-tt-tk-markup-dec', '1');
+    const mkIncBtn = btn('+', () => stepTicketMarkup(1), 'tt-tkv2-markup-step');
+    mkIncBtn.setAttribute('aria-label', 'Tăng mức cộng lãi');
+    mkIncBtn.setAttribute('data-tt-tk-markup-inc', '1');
     const tkCmiHost = el('div', undefined, 'tt-markup-cmi-host');
     const tkCmi = mountCurrencyMarkupInput(tkCmiHost, {
       value: ticketMarkup || 0,
@@ -2503,10 +3278,10 @@ export function createBenchmarkHub(host, opts) {
       }
     });
     detachImg.push(() => tkCmi.destroy());
-    mkRow.append(tkCmiHost, el('span', '/vé', 'tt-markup-unit'));
+    mkRow.append(mkDecBtn, tkCmiHost, mkIncBtn, el('span', '/vé', 'tt-markup-unit'));
     mkBar.append(mkRow);
 
-    tkToolbar.append(tkSearchIn, destBar, mkBar);
+    tkToolbar.append(tkTopRow, dateRemindEl, destBar, mkBar);
     sec.append(tkToolbar);
 
     const filterSummary = el('p', '', 'p4note tt-ticket-filter-summary');
@@ -2654,13 +3429,16 @@ export function createBenchmarkHub(host, opts) {
         const dateIn = el('input', undefined, 'tt-tkv2-date-input');
         dateIn.type = 'date';
         dateIn.setAttribute('data-tt-tkv2-use-date', String(tk.id || ''));
-        dateIn.value = ticketParkUseDate.get(tk.id) || '';
+        dateIn.value = ticketParkUseDate.get(tk.id) || ticketGlobalUseDate || '';
         dateIn.onchange = () => {
           const nextDate = String(dateIn.value || '').trim();
           ticketParkUseDate.set(tk.id, nextDate);
+          ticketGlobalUseDate = nextDate;
+          if (tkGlobalDateIn.value !== nextDate) tkGlobalDateIn.value = nextDate;
           for (const item of ticketCart.values()) {
-            if (item.parkId === tk.id) item.useDate = nextDate;
+            if (item.parkId === tk.id || !item.useDate) item.useDate = nextDate;
           }
+          if (nextDate) clearTicketDateRemind();
           renderCartBar();
         };
         dateWrap.append(dateLbl, dateIn);
@@ -2765,7 +3543,7 @@ export function createBenchmarkHub(host, opts) {
                 publicPrice: pubVal,
                 priceStatus: eff.priceStatus,
                 requiresUseDate: rowNeedsDate,
-                useDate: ticketParkUseDate.get(tk.id) || '',
+                useDate: ticketParkUseDate.get(tk.id) || ticketGlobalUseDate || '',
                 qty: nextQty,
                 note: prev?.note || ''
               });
@@ -2877,7 +3655,7 @@ export function createBenchmarkHub(host, opts) {
       }
 
       // The 19 (#18 P1): Always provide a dedicated Ngày sử dụng vé picker inside Ticket Preview
-      const curUseDate = summary.lines.find((l) => l.useDate)?.useDate || '';
+      const curUseDate = summary.lines.find((l) => l.useDate)?.useDate || ticketGlobalUseDate || '';
       const prevDateWrap = el('div', undefined, 'tt-tkv2-date-wrap tt-tkv2-prev-date-wrap');
       const prevDateLbl = el('label', 'Ngày sử dụng vé:', 'tt-tkv2-date-lbl');
       const prevDateIn = el('input', undefined, 'tt-tkv2-date-input');
@@ -2887,6 +3665,8 @@ export function createBenchmarkHub(host, opts) {
       prevDateIn.value = curUseDate;
       prevDateIn.onchange = () => {
         const nextDate = String(prevDateIn.value || '').trim();
+        ticketGlobalUseDate = nextDate;
+        if (tkGlobalDateIn.value !== nextDate) tkGlobalDateIn.value = nextDate;
         for (const item of ticketCart.values()) {
           item.useDate = nextDate;
           if (item.parkId) ticketParkUseDate.set(item.parkId, nextDate);
@@ -3078,13 +3858,19 @@ export function createBenchmarkHub(host, opts) {
         if (!freshSummary.lines.length) return;
         const scopeKey = resolveServiceCartScopeKey(getEffectiveUser());
         for (const ln of freshSummary.lines) {
+          const parkObj = normalizedTickets.find((t) => t.id === ln.parkId) || null;
+          const effDate = String(ln.useDate || ticketGlobalUseDate || '').trim();
           const hasPrice = Boolean(ln.priceStatus !== 'FREE' && ln.lineTotal !== null && ln.lineTotal > 0);
           addServiceToSharedCart({
             serviceType: 'ticket',
             productId: ln.parkId || '',
             productName: `${ln.parkTitle} — ${ln.label}`,
             roomOrVariant: ln.group || '',
-            checkIn: ln.useDate || '',
+            useDate: effDate,
+            checkIn: effDate,
+            validFrom: parkObj?.validFrom || '',
+            validTo: parkObj?.validTo || '',
+            stopSaleDates: parkObj?.stopSaleDates || [],
             qty: ln.qty,
             paxSummary: `${ln.qty} vé`,
             unitPriceVnd: hasPrice && ln.unitCtvPrice ? Math.round(ln.unitCtvPrice) : null,
@@ -3109,12 +3895,27 @@ export function createBenchmarkHub(host, opts) {
 
     const renderCartBar = () => {
       cartBarHost.replaceChildren();
-      if (ticketShowPreview) return;
+      if (ticketShowPreview) {
+        sec.classList.remove('has-sticky-bar');
+        return;
+      }
       const summary = computeTicketCartSummary([...ticketCart.values()], { markup: ticketMarkup });
-      if (summary.totalQty <= 0) return;
+      if (summary.totalQty <= 0) {
+        sec.classList.remove('has-sticky-bar');
+        return;
+      }
 
-      const bar = el('div', undefined, 'tt-tkv2-cart-bar');
+      sec.classList.add('has-sticky-bar');
+      const bar = el('div', undefined, 'tt-tkv2-cart-bar tt-ticket-sticky-bar');
       bar.setAttribute('data-tt-tkv2-cart-bar', '1');
+      bar.setAttribute('data-ticket-sticky-bar', '1');
+      bar.style.position = 'fixed';
+      bar.style.left = '0';
+      bar.style.right = '0';
+      bar.style.bottom = '0';
+      bar.style.zIndex = '950';
+      bar.style.paddingBottom = 'calc(10px + env(safe-area-inset-bottom, 0px))';
+
       const leftInfo = el('div', undefined, 'tt-tkv2-cart-info');
       leftInfo.append(
         el('span', `Đã chọn ${summary.totalQty} vé · ${summary.summaryLabel}`, 'tt-tkv2-cart-lbl'),
@@ -3123,16 +3924,23 @@ export function createBenchmarkHub(host, opts) {
           : (summary.hasPriced ? formatVndDot(summary.confirmedTotal) : 'Chờ Sales xác nhận'), 'tt-tkv2-cart-total')
       );
       const addTkBarCartBtn = btn('Thêm giỏ hàng', () => {
+        if (!requireTicketUseDateOrFocus()) return;
         const freshSummary = computeTicketCartSummary([...ticketCart.values()], { markup: ticketMarkup });
         const scopeKey = resolveServiceCartScopeKey(getEffectiveUser());
         for (const ln of freshSummary.lines) {
+          const parkObj = normalizedTickets.find((t) => t.id === ln.parkId) || null;
+          const effDate = String(ln.useDate || ticketGlobalUseDate || '').trim();
           const hasPrice = Boolean(ln.priceStatus !== 'FREE' && ln.lineTotal !== null && ln.lineTotal > 0);
           addServiceToSharedCart({
             serviceType: 'ticket',
             productId: ln.parkId || '',
             productName: `${ln.parkTitle} — ${ln.label}`,
             roomOrVariant: ln.group || '',
-            checkIn: ln.useDate || '',
+            useDate: effDate,
+            checkIn: effDate,
+            validFrom: parkObj?.validFrom || '',
+            validTo: parkObj?.validTo || '',
+            stopSaleDates: parkObj?.stopSaleDates || [],
             qty: ln.qty,
             paxSummary: `${ln.qty} vé`,
             unitPriceVnd: hasPrice && ln.unitCtvPrice ? Math.round(ln.unitCtvPrice) : null,
@@ -3147,6 +3955,7 @@ export function createBenchmarkHub(host, opts) {
       }, 'action soft tt-add-to-cart-btn');
       addTkBarCartBtn.setAttribute('data-tt-add-to-cart', 'ticket');
       const previewBtn = btn('Xem trước & Hỏi Sales', () => {
+        if (!requireTicketUseDateOrFocus()) return;
         ticketShowPreview = true;
         renderV2Content();
       }, 'action p4primary tt-tkv2-open-preview');
@@ -4738,6 +5547,8 @@ export function createBenchmarkHub(host, opts) {
         productId: String(lt.id || ''),
         productName: lt.title || 'Landtour',
         roomOrVariant: lt.departure || '',
+        validFrom: lt.validFrom || '',
+        validTo: lt.validTo || '',
         qty: 1,
         paxSummary: '1 khách',
         unitPriceVnd: minP,
@@ -5045,14 +5856,22 @@ export function createBenchmarkHub(host, opts) {
     const actionsRow = el('div', undefined, 'tt-quick-actions tt-quick-compact tt-hotel-actions-row');
     actionsRow.setAttribute('data-hotel-actions-row', '1');
     const btnClientQuote = btn('Tra kỳ nghỉ & Tạo báo giá', () => {
+      const det = state.detailCache.get(hotel.id);
+      const handoff = dispatchComboHandoff({ hotel, detail: det, openTarget: 'stay' });
       opts.onOpenClientQuote?.({
-        hotel: { ...hotel, fullHotelName: state.detailCache.get(hotel.id)?.fullHotelName || hotel.fullHotelName || hotel.hotelName },
-        detail: state.detailCache.get(hotel.id),
+        hotel: { ...hotel, fullHotelName: det?.fullHotelName || hotel.fullHotelName || hotel.hotelName },
+        detail: det,
         mediaDoc: state.mediaCache.get(hotel.id) || null,
-        markup: state.markup
+        markup: state.markup,
+        stayContext: handoff
       });
     }, 'action p4primary tt-desktop-quote-btn');
     tagSlot(btnClientQuote, 'quote-cta');
+    const btnOpenCombo = btn('Tính Combo', () => {
+      const det = state.detailCache.get(hotel.id);
+      dispatchComboHandoff({ hotel, detail: det, openTarget: 'combo' });
+    }, 'action soft tt-btn-combo-handoff');
+    btnOpenCombo.setAttribute('data-tt-open-combo', '1');
     const hotelFundBadges = resolveHotelFundBadges(hotel);
     const isCommitOrVoucherHotel = state.tab === 'voucher'
       || hotelFundBadges.some((b) => b.key === 'commit' || b.key === 'voucher');
@@ -5073,8 +5892,18 @@ export function createBenchmarkHub(host, opts) {
     const closeMore = () => { moreDet.open = false; };
     const btnMultiStay = btn('So sánh nhiều khách sạn theo ngày', () => {
       closeMore();
-      opts.onGoStay(hotel.id);
+      const det = state.detailCache.get(hotel.id);
+      dispatchComboHandoff({ hotel, detail: det, openTarget: 'stay' });
+      opts.onGoStay?.(hotel.id);
     }, 'tt-more-item');
+    const btnCompareHotel = btn('So sánh 2–3 khách sạn', () => {
+      closeMore();
+      if (!state.compareIds.includes(hotel.id) && state.compareIds.length < HOTEL_COMPARE_MAX) {
+        state.compareIds = [...state.compareIds, hotel.id];
+      }
+      openHubCompareModal();
+    }, 'tt-more-item');
+    btnCompareHotel.setAttribute('data-tt-detail-compare', '1');
     const btnFb = btn('Đăng bài Facebook', () => {
       closeMore();
       const det = state.detailCache.get(hotel.id);
@@ -5098,7 +5927,7 @@ export function createBenchmarkHub(host, opts) {
       closeMore();
       opts.onOpenSupport?.({ typeId: 'better_price', hotel });
     }, 'tt-more-item');
-    moreMenu.append(btnShot, btnFb, btnMultiStay, btnCond, btnLink, btnSupport);
+    moreMenu.append(btnShot, btnFb, btnCompareHotel, btnMultiStay, btnCond, btnLink, btnSupport);
     if (opts.canEditHotel?.()) {
       moreMenu.append(btn('Sửa giá & Thời gian đặt', () => {
         closeMore();
@@ -5138,7 +5967,7 @@ export function createBenchmarkHub(host, opts) {
     favBtn.onclick = handleToggleFavorite;
     favHeartBtn.onclick = handleToggleFavorite;
 
-    actionsRow.append(btnClientQuote, btnAsk, moreDet, favHeartBtn);
+    actionsRow.append(btnClientQuote, btnOpenCombo, btnAsk, moreDet, favHeartBtn);
     card.append(actionsRow, shotStat);
 
     const innerTabBar = el('div', undefined, 'tt-detail-tabs');
@@ -5155,12 +5984,17 @@ export function createBenchmarkHub(host, opts) {
     mobLeft.append(el('small', initialEval?.status === 'ACTIVE' ? 'Giá CTV từ' : 'Giá phòng'), mobPriceStrong);
     mobBar.append(
       mobLeft,
-      btn('Tra kỳ nghỉ & Tạo báo giá', () => opts.onOpenClientQuote?.({
-        hotel: { ...hotel, fullHotelName: state.detailCache.get(hotel.id)?.fullHotelName || hotel.fullHotelName || hotel.hotelName },
-        detail: state.detailCache.get(hotel.id),
-        mediaDoc: state.mediaCache.get(hotel.id) || null,
-        markup: state.markup
-      }), 'action p4primary')
+      btn('Tra kỳ nghỉ & Tạo báo giá', () => {
+        const det = state.detailCache.get(hotel.id);
+        const handoff = dispatchComboHandoff({ hotel, detail: det, openTarget: 'stay' });
+        opts.onOpenClientQuote?.({
+          hotel: { ...hotel, fullHotelName: det?.fullHotelName || hotel.fullHotelName || hotel.hotelName },
+          detail: det,
+          mediaDoc: state.mediaCache.get(hotel.id) || null,
+          markup: state.markup,
+          stayContext: handoff
+        });
+      }, 'action p4primary')
     );
     tagSlot(mobBar.lastElementChild, 'mob-quote-cta');
     card.append(mobBar);
@@ -6589,7 +7423,13 @@ export function createBenchmarkHub(host, opts) {
     }
 
     const allExportTables = [];
-    const progs = (full.programs || []).filter(p => p && publicText(p.title) && p.expired !== true);
+    const rawProgs = (full.programs || []).filter(p => p && publicText(p.title) && p.expired !== true);
+    const progs = (state.market && state.market !== 'all')
+      ? (() => {
+        const matched = rawProgs.filter((p) => matchesHotelMarketFilter(p, state.market));
+        return matched.length ? matched : rawProgs;
+      })()
+      : rawProgs;
     if (!progs.length) {
       const emptyRow = el('div', 'Chưa có bảng giá số tự động. Vui lòng bấm "Hỏi phòng Sale" để nhận báo giá mới nhất.', 'tt-sheet-empty');
       sheetFrame.append(emptyRow);
@@ -6973,8 +7813,25 @@ export function createBenchmarkHub(host, opts) {
     if (prevLeft) lastLeftScrollTop = prevLeft.scrollTop;
     preparePaneClear(host);
     host.replaceChildren();
+    ensureHubV694Styles(document);
 
     emitStateChange();
+
+    // T23-M15 + [15.1] & T23-M17 + [17.1]: Sync #tt-company-strip (3 Zalo groups + Zalo OA beside Hotline)
+    // or mount a compact single-row contact bar when running standalone without #tt-company-strip.
+    const hubDirectory = state.siteContent?.companyDirectory || opts.companyDirectory || null;
+    const contactSync = syncHubHeaderContactStrip({
+      doc: document,
+      directory: hubDirectory,
+      isMobile: isHubMobileViewport()
+    });
+    if (!contactSync?.hydrated) {
+      host.append(renderHubContactStripElement({
+        doc: document,
+        directory: hubDirectory,
+        isMobile: isHubMobileViewport()
+      }));
+    }
 
     // Mount compact Service Cart icon button in portal header next to Bell icon + slim subtotal bar
     const effUser = getEffectiveUser();
@@ -7068,6 +7925,39 @@ export function createBenchmarkHub(host, opts) {
       tagSlot(searchIn, 'search-input');
       tagSlot(provSel, 'province-select');
       bar.append(searchIn, provSel);
+      if (state.tab !== 'landtours' && state.tab !== 'inventory') {
+        const marketBar = el('div', undefined, 'tt-market-filter-bar');
+        marketBar.setAttribute('role', 'group');
+        marketBar.setAttribute('aria-label', 'Lọc thị trường áp dụng');
+        marketBar.setAttribute('data-market-filter-bar', '1');
+        const marketChoices = [
+          { key: 'all', label: 'Tất cả' },
+          { key: 'domestic', label: 'Nội địa' },
+          { key: 'inbound', label: 'Inbound' }
+        ];
+        const renderMarketButtons = () => {
+          marketBar.replaceChildren();
+          for (const mc of marketChoices) {
+            const active = (state.market || 'all') === mc.key;
+            const mBtn = btn(mc.label, () => {
+              state.market = mc.key;
+              renderMarketButtons();
+              renderLeftList();
+              if (state.selectedId && state.selectedItemKind === 'hotel') {
+                const openH = state.hotels.find((x) => x.id === state.selectedId);
+                if (openH) renderHotelDetail(right, openH);
+              }
+              emitStateChange();
+              opts.onFilterChange?.({ q: state.q, province: state.province, market: state.market });
+            }, `tt-market-pill${active ? ' active' : ''}`);
+            mBtn.setAttribute('data-market-filter', mc.key);
+            mBtn.setAttribute('aria-pressed', String(active));
+            marketBar.append(mBtn);
+          }
+        };
+        renderMarketButtons();
+        bar.append(marketBar);
+      }
       host.append(bar);
       hydratePaneOverrides(bar, 'left-list', { notifyZones: false });
     }
@@ -7153,9 +8043,35 @@ export function createBenchmarkHub(host, opts) {
         tab: state.tab,
         q: state.q,
         province: state.province,
+        market: state.market,
         voucherCatalogHotels: activeVoucherCatalogForMobileHome,
         todayIso
       });
+      if (state.tab !== 'landtours' && state.tab !== 'inventory' && state.compareIds.length > 0) {
+        const cmpBar = el('div', undefined, 'tt-compare-bar');
+        cmpBar.setAttribute('data-tt-compare-bar', '1');
+        const cmpNames = state.compareIds
+          .map((cid) => state.hotels.find((x) => x.id === cid)?.hotelName || cid)
+          .join(' · ');
+        const cmpInfo = el('div', `So sánh (${state.compareIds.length}/${HOTEL_COMPARE_MAX}): ${cmpNames}`, 'tt-compare-bar-info');
+        const cmpActs = el('div', undefined, 'tt-compare-bar-acts');
+        const clearCmpBtn = btn('Bỏ chọn', () => {
+          state.compareIds = [];
+          emitStateChange();
+          renderLeftList();
+        }, 'action soft');
+        clearCmpBtn.setAttribute('data-tt-compare-clear', '1');
+        const openCmpBtn = btn(
+          state.compareIds.length >= HOTEL_COMPARE_MIN ? `So sánh ngay (${state.compareIds.length})` : 'Chọn thêm 1 KS',
+          () => openHubCompareModal(),
+          'action p4primary'
+        );
+        openCmpBtn.disabled = state.compareIds.length < HOTEL_COMPARE_MIN;
+        openCmpBtn.setAttribute('data-tt-open-compare', '1');
+        cmpActs.append(clearCmpBtn, openCmpBtn);
+        cmpBar.append(cmpInfo, cmpActs);
+        left.append(cmpBar);
+      }
       if (state.tab !== 'landtours' && state.tab !== 'inventory') {
         const metaTxt = isMobileCapped
           ? `Hiển thị ${displayHotels.length} / ${totalHotelsCount} khách sạn đầu tiên`
@@ -7250,6 +8166,19 @@ export function createBenchmarkHub(host, opts) {
         heartMini.setAttribute('aria-label', likedCard ? 'Bỏ yêu thích' : 'Yêu thích khách sạn');
         heartMini.onclick = (ev) => { ev.stopPropagation(); opts.onToggleFavorite?.(h); };
         priceCol.append(heartMini);
+
+        const inCompare = state.compareIds.includes(h.id);
+        const cmpMini = el('span', inCompare ? 'Đã so sánh' : 'So sánh', `tt-card-compare-btn${inCompare ? ' is-selected' : ''}`);
+        cmpMini.setAttribute('role', 'button');
+        cmpMini.setAttribute('data-tt-compare-toggle', h.id);
+        cmpMini.setAttribute('aria-pressed', String(inCompare));
+        cmpMini.setAttribute('aria-label', inCompare ? `Bỏ so sánh ${h.hotelName}` : `Chọn so sánh ${h.hotelName}`);
+        cmpMini.onclick = (ev) => {
+          ev.stopPropagation();
+          toggleCompareHotel(h.id);
+          renderLeftList();
+        };
+        priceCol.append(cmpMini);
 
         card.append(thumb, info, priceCol);
         card.onclick = () => selectHotel(h.id);
@@ -7380,7 +8309,26 @@ export function createBenchmarkHub(host, opts) {
       state.detailView = 'rates';
       draw();
     },
-    goHome() { lastLeftScrollTop = 0; state.selectedId = null; state.selectedItemKind = null; ticketSelectedId = null; state.tab = 'hotels'; state.q = ''; state.province = ''; state.mobileShowAllHotels = false; state.markup = 0; state.customMarkup = ''; state.detailView = 'rates'; draw(); },
+    goHome() { lastLeftScrollTop = 0; state.selectedId = null; state.selectedItemKind = null; ticketSelectedId = null; state.tab = 'hotels'; state.q = ''; state.province = ''; state.market = 'all'; state.mobileShowAllHotels = false; state.markup = 0; state.customMarkup = ''; state.detailView = 'rates'; draw(); },
+    setMarketFilter(market) {
+      const m = String(market || 'all').trim().toLowerCase();
+      state.market = ['all', 'domestic', 'inbound'].includes(m) ? m : 'all';
+      draw();
+    },
+    setStayContext(ctx) {
+      state.stayContext = (ctx && typeof ctx === 'object') ? { ...ctx } : null;
+    },
+    openComboWithContext(overrideCtx = null) {
+      return dispatchComboHandoff({ stayContextOverride: overrideCtx, openTarget: 'combo' });
+    },
+    toggleCompareHotel(hotelId) {
+      const res = toggleCompareHotel(hotelId);
+      draw();
+      return res;
+    },
+    openCompareModal(ids = null) {
+      return openHubCompareModal(ids);
+    },
     renderZoneLocal(zoneId, zonesData) {
       const target = host.querySelector(`[data-tt-zone="${zoneId}"]`);
       if (!target) return false;
@@ -7430,6 +8378,7 @@ export function createBenchmarkHub(host, opts) {
       if (snap.hubTab && validTabs.includes(snap.hubTab)) state.tab = snap.hubTab;
       if (typeof snap.q === 'string') state.q = snap.q;
       if (typeof snap.province === 'string') state.province = snap.province;
+      if (typeof snap.market === 'string' && ['all', 'domestic', 'inbound'].includes(snap.market)) state.market = snap.market;
       if (snap.detailView === 'album' || snap.detailView === 'rates') state.detailView = snap.detailView;
       if (snap.ticketSelectedId && (state.siteContent.tickets || []).some(x => x && x.active !== false && x.id === snap.ticketSelectedId)) {
         state.tab = 'tickets';
@@ -7465,7 +8414,7 @@ export function createBenchmarkHub(host, opts) {
       }
       draw();
     },
-    getState() { return { tab: state.tab, selectedId: state.selectedId, selectedItemKind: state.selectedItemKind, ticketSelectedId, detailView: state.detailView, q: state.q, province: state.province }; },
+    getState() { return { tab: state.tab, selectedId: state.selectedId, selectedItemKind: state.selectedItemKind, ticketSelectedId, detailView: state.detailView, q: state.q, province: state.province, market: state.market, compareIds: [...state.compareIds] }; },
     clearCache() { state.detailCache.clear(); state.mediaCache.clear(); state.ticketMirrorCache.clear(); },
     redraw: draw
   };
