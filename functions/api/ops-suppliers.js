@@ -2508,11 +2508,14 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
         next.emailStatus = 'Đã xác minh';
         next.emailVerifiedBy = actor.email;
         next.emailVerifiedAt = nowIso;
+        next.emailVerifiedManual = true;
+        next.emailImportSource = 'manual';
       } else {
         next.emailVerified = false;
         next.emailVerifiedStatus = next.bookingEmail ? 'Chờ xác minh' : 'Chưa có email';
         next.emailStatus = next.emailVerifiedStatus;
         next.emailVerifiedBy = '';
+        next.emailVerifiedManual = false;
         next.emailVerifiedAt = '';
       }
     }
@@ -7977,12 +7980,19 @@ async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetc
     });
     if (!sheetRes || !sheetRes.ok) {
       const errDetail = sheetRes ? await sheetRes.text().catch(() => '') : 'NO_RESPONSE';
+      const saEmailHint = String(env?.FB_SA_CLIENT_EMAIL || '').trim();
+      const statusNum = sheetRes?.status || 0;
+      const permNote = (statusNum === 403 || statusNum === 404) && saEmailHint
+        ? ` Hãy chia sẻ quyền Chỉnh sửa (Editor) File Nguồn hàng (${sheetId}) cho Service Account: ${saEmailHint}.`
+        : '';
       return jsonResponse(
         {
           ok: false,
           error: 'SHEETS_READ_FAILED',
-          upstreamStatus: sheetRes?.status || 0,
-          message: `Không thể đọc tab ${SUPPLIER_EMAIL_SYNC_TAB} từ Google Sheets (HTTP ${sheetRes?.status || 0}).`,
+          upstreamStatus: statusNum,
+          serviceAccountEmail: saEmailHint || undefined,
+          sheetId,
+          message: `Không thể đọc tab ${SUPPLIER_EMAIL_SYNC_TAB} từ Google Sheets (HTTP ${statusNum}).${permNote}`,
           detail: errDetail.slice(0, 240)
         },
         502,
@@ -8009,7 +8019,9 @@ async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetc
   const ambiguousEntries = [];
   const warnings = [];
   const writebackCodes = [];
+  const preservedManualVerifiedCodes = [];
   const matchedByCounts = { supplier_code: 0, facility_id: 0, unique_ttks_id: 0 };
+  const forceOverwriteManualVerified = body?.forceOverwriteManualVerified === true;
   const nowIso = new Date().toISOString();
 
   for (const row of parsedRows) {
@@ -8069,6 +8081,24 @@ async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetc
       });
     }
 
+    const existingVerifiedEmail = doc.emailVerified === true ? normalizeEmail(doc.bookingEmail) : '';
+    const existingImportSource = String(doc.emailImportSource || '').trim().toLowerCase();
+    const isExistingManuallyVerified = Boolean(
+      existingVerifiedEmail && (
+        doc.emailVerifiedManual === true
+        || existingImportSource === 'manual'
+        || (Boolean(doc.emailVerifiedBy) && existingImportSource !== 'sync_supplier_emails_from_sheet')
+      )
+    );
+    const preserveManualVerified = Boolean(
+      !forceOverwriteManualVerified
+      && existingVerifiedEmail
+      && (isExistingManuallyVerified || !emailVerified)
+    );
+    if (preserveManualVerified) {
+      preservedManualVerifiedCodes.push(canonicalCode);
+    }
+
     matchedMap.set(canonicalCode, {
       rowNumber: row.rowNumber,
       supplierCode: canonicalCode,
@@ -8077,11 +8107,14 @@ async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetc
       matchedBy: match.matchedBy,
       facilityId: finalFacilityId,
       ttksId: finalTtksId,
-      bookingEmail: validTo,
-      bookingCcEmails: ccList,
-      emailVerified,
-      emailVerifiedStatus,
-      emailStatus: emailVerifiedStatus
+      bookingEmail: preserveManualVerified ? existingVerifiedEmail : validTo,
+      bookingCcEmails: preserveManualVerified
+        ? (Array.isArray(doc.bookingCcEmails) ? doc.bookingCcEmails : [])
+        : ccList,
+      emailVerified: preserveManualVerified ? true : emailVerified,
+      emailVerifiedStatus: preserveManualVerified ? (doc.emailVerifiedStatus || 'Đã xác minh') : emailVerifiedStatus,
+      emailStatus: preserveManualVerified ? (doc.emailStatus || 'Đã xác minh') : emailVerifiedStatus,
+      preserveManualVerified
     });
   }
 
@@ -8120,6 +8153,8 @@ async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetc
       matchedCount: matched.length,
       writtenCount: 0,
       verifiedCount,
+      preservedManualVerifiedCount: preservedManualVerifiedCodes.length,
+      preservedManualVerifiedCodes: preservedManualVerifiedCodes.slice(0, 100),
       ambiguousCount: ambiguousEntries.length,
       warningCount: warnings.length,
       warnings: warnings.slice(0, 200),
@@ -8137,6 +8172,22 @@ async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetc
     const chunk = matched.slice(i, i + INTEGRATED_CHUNK_SIZE);
     await runFirestoreTransaction(env, saToken, async (tx) => {
       for (const item of chunk) {
+        if (item.preserveManualVerified) {
+          tx.set(OPS_COLLECTIONS.SUPPLIERS, item.supplierCode, {
+            ttksId: item.ttksId,
+            facilityId: item.facilityId,
+            updatedBy: actor.email || 'admin',
+            updatedAt: nowIso
+          }, {
+            updateMask: [
+              'ttksId',
+              'facilityId',
+              'updatedBy',
+              'updatedAt'
+            ]
+          });
+          continue;
+        }
         tx.set(OPS_COLLECTIONS.SUPPLIERS, item.supplierCode, {
           bookingEmail: item.bookingEmail,
           bookingCcEmails: item.bookingCcEmails,
@@ -8266,6 +8317,8 @@ async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetc
     matchedCount: matched.length,
     writtenCount,
     verifiedCount,
+    preservedManualVerifiedCount: preservedManualVerifiedCodes.length,
+    preservedManualVerifiedCodes: preservedManualVerifiedCodes.slice(0, 100),
     ambiguousCount: ambiguousEntries.length,
     warningCount: warnings.length,
     warnings: warnings.slice(0, 200),
