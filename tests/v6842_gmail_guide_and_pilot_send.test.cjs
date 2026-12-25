@@ -217,12 +217,14 @@ test('v6.8.42 [1/4] Backend get_mail_connection_status: safe status with 0 secre
     return { status: res.status, text, body: JSON.parse(text) };
   };
 
-  // 1. Connected user with testing warning — 0 secret leak
+  // 1. Connected Sales user with testing warning — T23-M16 strips technical oauthConfigured/emailReadiness, 0 secret leak
   const rConnected = await callStatus(sales1Jwt);
   assert.equal(rConnected.status, 200);
   assert.equal(rConnected.body.ok, true);
   assert.equal(rConnected.body.connected, true);
-  assert.equal(rConnected.body.oauthConfigured, true);
+  assert.equal(rConnected.body.canSendEmailNow, false);
+  assert.equal(rConnected.body.oauthConfigured, undefined);
+  assert.equal(rConnected.body.emailReadiness, undefined);
   assert.equal(rConnected.body.requiredDomain, '@timestravel.vn');
   assert.equal(rConnected.body.primaryMailbox.companyEmail, 'sales1@timestravel.vn');
   assert.equal(rConnected.body.tokenHealth.isTestingModeWarning, true);
@@ -231,6 +233,11 @@ test('v6.8.42 [1/4] Backend get_mail_connection_status: safe status with 0 secre
     'Google Workspace Internal (0đ phí, vĩnh viễn không hết hạn 7 ngày)'
   );
   assert.equal(rConnected.body.canConnect, true);
+
+  // 1b. Real Founder (canViewTechnicalAdmin=true) retains oauthConfigured & emailReadiness
+  const rFounder = await callStatus(adminJwt);
+  assert.equal(rFounder.status, 200);
+  assert.equal(rFounder.body.oauthConfigured, true);
 
   for (const secret of [
     'encryptedTokens',

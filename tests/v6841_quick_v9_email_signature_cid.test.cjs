@@ -644,10 +644,12 @@ test('v6.8.41 [5/6] UI DOM: OpsQuickOrderView v9 (3 tabs, inline pax, + Thêm d�
     assert.ok(qHost.querySelector('[data-pax-inline="true"]'));
     assert.equal(qHost.querySelector('[data-child-ages-box="true"]').hidden, true);
 
-    // Click "+ Thêm dòng giường" -> summary updates to "2 phòng · 1 giường phụ"
-    qHost.querySelector('[data-quick-action="add-bed-row"]').click();
+    // T23-M07 [7.1]: At qty=1, "+ Thêm loại giường" is disabled & clicking does NOT add a 2nd room
+    const addBedBtn = qHost.querySelector('[data-quick-action="add-bed-row"]');
+    assert.equal(addBedBtn.disabled, true);
+    addBedBtn.click();
     await sleep(20);
-    assert.equal(qHost.querySelector('[data-room-bed-summary="true"]').textContent, '2 phòng · 1 giường phụ');
+    assert.equal(qHost.querySelector('[data-room-bed-summary="true"]').textContent, '1 phòng · 1 giường phụ');
 
     // Save WITHOUT guest name & WITHOUT price -> succeeds with guestRepName: '', totalReceivable: null, bookingIntent: 'room_inquiry'
     qHost.querySelector('[data-action="save-only"]').click();

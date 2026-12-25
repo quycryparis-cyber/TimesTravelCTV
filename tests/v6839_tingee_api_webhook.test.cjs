@@ -294,6 +294,16 @@ test('Rule #2, #3, #4, #6: /api/tingee-payment blocks CTV (403), validates >0 & 
       active: true,
       canAccessOps: true
     },
+    'portal_admins/founder@timestravel.vn': {
+      email: 'founder@timestravel.vn',
+      name: 'Founder',
+      role: 'super_admin',
+      staffRole: 'super_admin',
+      isSuperAdmin: true,
+      staffId: 'NV000',
+      active: true,
+      canAccessOps: true
+    },
     'ctv_accounts/u-ctv-1': {
       uid: 'u-ctv-1',
       email: 'ctv1@gmail.com',
@@ -315,6 +325,7 @@ test('Rule #2, #3, #4, #6: /api/tingee-payment blocks CTV (403), validates >0 & 
     }
   });
   const salesTok = env.__signJwt('sales1@timestravel.vn', 'u-sales-1');
+  const founderTok = env.__signJwt('founder@timestravel.vn', 'u-founder-1');
   const ctvTok = env.__signJwt('ctv1@gmail.com', 'u-ctv-1');
 
   // 1) CTV MUST get 403 TINGEE_QR_CTV_FORBIDDEN
@@ -395,13 +406,24 @@ test('Rule #2, #3, #4, #6: /api/tingee-payment blocks CTV (403), validates >0 & 
   assert.equal(liveRes.status, 503);
   assert.equal((await liveRes.json()).error, 'TINGEE_NOT_CONFIGURED_ON_LIVE');
 
-  // 6) config_status returns webhookUrl + 6-item UAT checklist + tingeeAutoReceiptLiveEnabled: false
-  const cfgReq = new Request('https://ctv.timestravel.vn/api/tingee-payment', {
+  // 6) T23-M16: config_status blocks Sales (403 TECHNICAL_ADMIN_FORBIDDEN) & returns full 6-item checklist for real Founder
+  const salesCfgReq = new Request('https://ctv.timestravel.vn/api/tingee-payment', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${salesTok}` },
     body: JSON.stringify({ action: 'config_status' })
   });
-  const cfgJson = await (await paymentApi.onRequestPost({ request: cfgReq, env, fetcher: harness.fetcher, nowMs })).json();
+  const salesCfgRes = await paymentApi.onRequestPost({ request: salesCfgReq, env, fetcher: harness.fetcher, nowMs });
+  assert.equal(salesCfgRes.status, 403);
+  assert.equal((await salesCfgRes.json()).error, 'TECHNICAL_ADMIN_FORBIDDEN');
+
+  const cfgReq = new Request('https://ctv.timestravel.vn/api/tingee-payment', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${founderTok}` },
+    body: JSON.stringify({ action: 'config_status' })
+  });
+  const cfgRes = await paymentApi.onRequestPost({ request: cfgReq, env, fetcher: harness.fetcher, nowMs });
+  assert.equal(cfgRes.status, 200);
+  const cfgJson = await cfgRes.json();
   assert.equal(cfgJson.webhookUrl, 'https://ctv.timestravel.vn/api/tingee-webhook');
   assert.equal(cfgJson.tingeeAutoReceiptLiveEnabled, false);
   assert.equal(cfgJson.uatChecklist.length, 6);
