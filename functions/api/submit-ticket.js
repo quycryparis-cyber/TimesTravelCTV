@@ -59,7 +59,8 @@ import {
   resolveSupportSlaAndOwner
 } from '../_lib/opsPolicyGuards.js';
 
-const MAX_TICKET_BYTES = 24576;
+const MAX_TICKET_BYTES = 8192;
+const MAX_CART_TICKET_BYTES = 24576;
 
 function sanitizeCartLinesArray(rawLines) {
   if (!Array.isArray(rawLines)) return [];
@@ -379,8 +380,8 @@ export async function onRequestPost(context) {
   const corsHeaders = buildCorsHeaders(origin);
 
   const rawText = await request.text();
-  if (rawText.length > MAX_TICKET_BYTES) {
-    return jsonResponse({ ok: false, error: 'TICKET_TOO_LARGE', maxBytes: MAX_TICKET_BYTES }, 413, corsHeaders);
+  if (rawText.length > MAX_CART_TICKET_BYTES) {
+    return jsonResponse({ ok: false, error: 'TICKET_TOO_LARGE', maxBytes: MAX_CART_TICKET_BYTES }, 413, corsHeaders);
   }
 
   let body;
@@ -388,6 +389,10 @@ export async function onRequestPost(context) {
     body = JSON.parse(rawText);
   } catch {
     return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
+  }
+  const hasCartLinesPayload = Array.isArray(body?.cartLines) && body.cartLines.length > 0;
+  if (!hasCartLinesPayload && rawText.length > MAX_TICKET_BYTES) {
+    return jsonResponse({ ok: false, error: 'TICKET_TOO_LARGE', maxBytes: MAX_TICKET_BYTES }, 413, corsHeaders);
   }
 
   const action = String(body?.action || '').trim().toLowerCase();

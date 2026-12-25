@@ -7390,7 +7390,7 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   display:inline-flex;
   align-items:center;
 }
-@media (max-width:768px){
+@media (max-width:767px){
   .tt-support-home-card.tt-support-home-v2{
     padding:12px 13px;
   }

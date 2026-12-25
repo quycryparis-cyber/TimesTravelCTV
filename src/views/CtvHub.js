@@ -684,10 +684,27 @@ export function renderCtvDirectRequestForm(host, {
     statusEl.textContent = 'Đang gửi yêu cầu tới Sales...';
     try {
       let res = null;
-      if (typeof onSubmitBooking === 'function') res = await onSubmitBooking(payload);
-      else if (typeof onAskSales === 'function') res = await onAskSales(payload);
-      if (res && res.ok === false) throw new Error(res.message || res.error || 'SUBMIT_FAILED');
-      const finalId = res?.requestId || reqId;
+      if (typeof onSubmitBooking === 'function') {
+        res = await onSubmitBooking(payload);
+      } else {
+        const token = typeof user?.getToken === 'function' ? String(await user.getToken() || '').trim() : '';
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const httpRes = await fetch('/api/submit-ticket', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload)
+        });
+        const json = await httpRes.json().catch(() => null);
+        if (!httpRes.ok || !json || json.ok !== true) {
+          throw new Error(json?.message || json?.error || `HTTP_${httpRes.status}`);
+        }
+        res = json;
+      }
+      if (!res || res.ok !== true) {
+        throw new Error(res?.message || res?.error || 'SUBMIT_FAILED');
+      }
+      const finalId = res.requestId || reqId;
       statusEl.textContent = `Đã gửi yêu cầu thành công tới ${sm.name} · Mã yêu cầu: ${finalId}.`;
       bodyTa.value = '';
       guestIn.value = '';

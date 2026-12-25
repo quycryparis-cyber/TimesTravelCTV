@@ -1347,6 +1347,34 @@ if($('tt-hdr-noti-mark-all')){
   }catch(_){}
  };
 }
+if($('tt-hdr-noti-clear-all')){
+ $('tt-hdr-noti-clear-all').onclick=async()=>{
+  const ok=typeof window.confirm==='function'?window.confirm('Xóa tất cả thông báo của bạn?'):true;
+  if(!ok)return;
+  const btn=$('tt-hdr-noti-clear-all');
+  if(btn)btn.disabled=true;
+  try{
+   const tok=await fbUserState.getToken();
+   if(!tok)throw new Error('AUTH_REQUIRED');
+   const headers={'Content-Type':'application/json',Authorization:`Bearer ${tok}`};
+   const res=await fetch('/api/ops-comments',{
+    method:'POST',
+    headers,
+    body:JSON.stringify({action:'clear_all_notifications',scope:isCtvOrPilotCtvNotiMode()?'ctv':'portal'})
+   });
+   const json=await res.json().catch(()=>null);
+   if(!res.ok||!json?.ok)throw new Error(json?.message||json?.error||'CLEAR_FAILED');
+   ctvLoyaltyState.unreadCount=0;
+   ctvLoyaltyState.recentNotifications=[];
+   opsNotiState={items:[],unreadCount:0};
+   renderCtvHeaderBar();
+  }catch(err){
+   try{const listEl=$('tt-hdr-noti-list');if(listEl)listEl.prepend(node('p',err?.message||'Chưa xóa được thông báo. Vui lòng thử lại.','p4note'));}catch(_){}
+  }finally{
+   if(btn)btn.disabled=false;
+  }
+ };
+}
 function renderContactList(filter=''){
  const box=$('tt-contact-list');if(!box)return;
  destroyContactSortables();

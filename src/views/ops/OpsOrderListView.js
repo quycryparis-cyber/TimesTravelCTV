@@ -1866,11 +1866,12 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       saveNotesBtn.disabled = true;
       saveNotesBtn.textContent = 'Đang lưu & đồng bộ...';
       try {
+        const mirrorFmt = (roleFlags.isSalesOnly || !roleFlags.canSeeActualPaid) ? 'sales_14' : 'kieu_giang_23';
         const res2 = await client.exportMyOrdersMonthly({
           mode: 'gsheet',
-          format: 'kieu_giang_23',
+          format: mirrorFmt,
           ym: targetYm,
-          manualNotesPatch
+          ...(mirrorFmt === 'sales_14' ? {} : { manualNotesPatch })
         });
         ctx.onToast?.(
           isPreviewOnly

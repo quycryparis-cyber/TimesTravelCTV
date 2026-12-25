@@ -6525,9 +6525,12 @@ export function createBenchmarkHub(host, opts) {
       ctvEmail: String(effUser?.email || '').trim(),
       ctvName: String(effUser?.displayName || effUser?.name || '').trim(),
       ctvPhone: String(effUser?.phone || effUser?.ctvPhone || '').trim(),
-      onSubmit: typeof opts.onSubmitBooking === 'function'
-        ? opts.onSubmitBooking
-        : (typeof opts.onAskSales === 'function' ? opts.onAskSales : undefined)
+      getAuthToken: async () => {
+        if (typeof opts.getToken === 'function') return String(await opts.getToken() || '');
+        if (typeof effUser?.getToken === 'function') return String(await effUser.getToken() || '');
+        return '';
+      },
+      onSubmit: typeof opts.onSubmitBooking === 'function' ? opts.onSubmitBooking : undefined
     };
     const hdrBar = document.getElementById?.('tt-ctv-header-bar') || null;
     if (hdrBar) {

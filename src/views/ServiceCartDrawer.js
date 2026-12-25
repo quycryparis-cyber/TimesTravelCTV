@@ -917,16 +917,28 @@ export function mountServiceCartHeaderButton({
     cartBtn.setAttribute('data-cart-count', String(cnt));
   };
 
+  const hasIncomingModalOpts = modalOptions && typeof modalOptions === 'object' && Object.keys(modalOptions).length > 0;
+  if (hasIncomingModalOpts) {
+    cartBtn.__ttCartModalOpts = modalOptions;
+  }
+  if (typeof onOpenDrawer === 'function') {
+    cartBtn.__ttCartOnOpenDrawer = onOpenDrawer;
+  }
+  if (typeof onSendSelected === 'function') {
+    cartBtn.__ttCartOnSendSelected = onSendSelected;
+  }
+
   cartBtn.onclick = () => {
-    if (typeof onOpenDrawer === 'function') {
-      return onOpenDrawer({ cart: store, initialView: 'quick' });
+    const activeOpenDrawer = cartBtn.__ttCartOnOpenDrawer || onOpenDrawer;
+    if (typeof activeOpenDrawer === 'function') {
+      return activeOpenDrawer({ cart: store, initialView: 'quick' });
     }
     return openServiceCartDrawer({
       doc,
       cart: store,
       initialView: 'quick',
-      modalOptions,
-      onSendSelected
+      modalOptions: cartBtn.__ttCartModalOpts || modalOptions || {},
+      onSendSelected: cartBtn.__ttCartOnSendSelected || onSendSelected
     });
   };
 
