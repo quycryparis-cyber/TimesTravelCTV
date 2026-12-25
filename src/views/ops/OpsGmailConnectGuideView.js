@@ -1096,7 +1096,74 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
   }
   modeCard.append(modeHead, modeGrid);
 
-  // ==================== SECTION 4: TROUBLESHOOTING FAQ ACCORDION ====================
+  // ==================== SECTION 4: EASY OPERATIONS PLAYBOOK (ZALO OTP & TINGEE VIETQR) ====================
+  const opsGuideCard = doc.createElement('section');
+  opsGuideCard.className = 'ops-gmail-guide-card';
+  opsGuideCard.setAttribute('data-gmail-section', 'zalo-tingee-playbook');
+
+  const opsGuideHead = doc.createElement('div');
+  opsGuideHead.className = 'ops-gmail-guide-title-row';
+  opsGuideHead.appendChild(createGuideIconSvg(doc, 'check'));
+  const opsGuideTitle = doc.createElement('h2');
+  opsGuideTitle.className = 'ops-gmail-guide-section-title';
+  opsGuideTitle.textContent = '4. Sổ tay Vận hành Nhanh Zalo OTP & Tingee VietQR (Admin & Founder)';
+  opsGuideHead.appendChild(opsGuideTitle);
+
+  const opsGuideGrid = doc.createElement('div');
+  opsGuideGrid.className = 'ops-gmail-guide-compare';
+
+  const PLAYBOOK_CARDS = [
+    {
+      key: 'zalo-otp',
+      badge: 'ZALO OA · ZNS OTP',
+      title: 'Quản lý Zalo OA & Mã OTP CTV (App ID 3056119660362701399)',
+      points: [
+        'Hàng ngày KHÔNG cần thao tác tay: Web tự làm mới Access Token OA v4 định kỳ và tự chặn spam OTP (tối đa 3 lần/15 phút/SĐT, 5 lần/IP).',
+        'Khi cần nạp tiền tin ZNS hoặc tạo/sửa mẫu OTP: mở account.zalo.cloud (Zalo Cloud Account — ZCA) chọn OA TIMES TRAVEL (1876348467505639140).',
+        'Khi đổi Mẫu ZNS hoặc gia hạn App: cập nhật đúng 1 biến ZALO_OTP_TEMPLATE_ID (hoặc ZALO_APP_SECRET) trên Cloudflare Pages -> bấm Làm mới nghiệm thu 3 cổng ở trên để kiểm xanh.',
+        'Founder (Chị Linh) chỉ cần theo dõi số dư gói ZCA trên Zalo Cloud; không cần đụng kỹ thuật hay cấp lại quyền hàng tháng.'
+      ]
+    },
+    {
+      key: 'tingee-qr',
+      badge: 'TINGEE VIETQR M24',
+      title: 'Quản lý Tingee QR động & Tự động lập Phiếu thu (MB 9991995119999)',
+      points: [
+        'Luồng Sales hàng ngày (1 chạm): Ở Báo giá / Đơn hàng, bật nút "Tạo mã VietQR động" -> gửi khách. Đổi số tiền cọc thì Web tự hủy QR cũ, sinh QR mới không đổi Tổng phải thu.',
+        'Luồng Kế toán & Tự động lập Phiếu thu: Khách quét đúng số tiền & nội dung -> Tingee bắn Webhook về Web -> tự lập Phiếu thu (PT), tự cộng +1 điểm QR/đơn gốc khi đủ 100%. Chuyển thiếu/thừa/sai nội dung tự về hàng chờ Chờ đối soát (PTC), 0 trùng phiếu.',
+        'Founder (Chị Linh) toàn quyền bật/tắt công tắc "Tự động lập Phiếu thu Live" tại mục Kế toán -> Cài đặt Tài chính (mặc định TẮT an toàn cho tới khi test giao dịch thật 10.000đ).',
+        'Kiểm tra số dư Token Tingee & lịch sử Webhook tại baas.tingee.vn (Merchant CÔNG TY TNHH TIMES TRAVEL VIỆT NAM · Cơ sở 350433).'
+      ]
+    }
+  ];
+
+  for (const cardDef of PLAYBOOK_CARDS) {
+    const card = doc.createElement('article');
+    card.className = 'ops-gmail-guide-tier is-recommended';
+    card.setAttribute('data-ops-playbook', cardDef.key);
+
+    const badge = doc.createElement('span');
+    badge.className = 'ops-gmail-guide-pill is-ok';
+    badge.textContent = cardDef.badge;
+
+    const h3 = doc.createElement('h3');
+    h3.className = 'ops-gmail-guide-tier-title';
+    h3.textContent = cardDef.title;
+
+    const ul = doc.createElement('ul');
+    ul.className = 'ops-gmail-guide-tier-list';
+    for (const pt of cardDef.points) {
+      const li = doc.createElement('li');
+      li.textContent = pt;
+      ul.appendChild(li);
+    }
+
+    card.append(badge, h3, ul);
+    opsGuideGrid.appendChild(card);
+  }
+  opsGuideCard.append(opsGuideHead, opsGuideGrid);
+
+  // ==================== SECTION 5: TROUBLESHOOTING FAQ ACCORDION ====================
   const faqCard = doc.createElement('section');
   faqCard.className = 'ops-gmail-guide-card';
   faqCard.setAttribute('data-gmail-section', 'faq');
@@ -1106,7 +1173,7 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
   faqHead.appendChild(createGuideIconSvg(doc, 'warn'));
   const faqTitle = doc.createElement('h2');
   faqTitle.className = 'ops-gmail-guide-section-title';
-  faqTitle.textContent = '4. Xử lý lỗi thường gặp';
+  faqTitle.textContent = '5. Xử lý lỗi thường gặp';
   faqHead.appendChild(faqTitle);
 
   const faqWrap = doc.createElement('div');
@@ -1128,7 +1195,7 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
   }
   faqCard.append(faqHead, faqWrap);
 
-  wrap.append(header, feedbackBox, statusCard, acceptanceSection, stepsCard, modeCard, faqCard);
+  wrap.append(header, feedbackBox, statusCard, acceptanceSection, opsGuideCard, stepsCard, modeCard, faqCard);
   container.appendChild(wrap);
 
   loadAcceptanceCenter(false);

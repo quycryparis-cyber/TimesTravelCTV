@@ -140,7 +140,51 @@ export function renderOpsLoadMoreButton({
   const nextCount = Math.min(remainingCount, Math.max(20, Math.floor(Number(batchSize) || PROGRESSIVE_BATCH_SIZE)));
   btn.textContent = `Tải thêm ${nextCount} ${unitLabel} (còn ${remainingCount})`;
   btn.addEventListener('click', () => {
-    if (typeof onLoadMore === 'function') onLoadMore();
+    if (typeof onLoadMore !== 'function') return;
+    const win = d.defaultView || globalThis.window || null;
+    const savedX = win ? (win.scrollX ?? win.pageXOffset ?? 0) : 0;
+    const savedY = win ? (win.scrollY ?? win.pageYOffset ?? 0) : 0;
+    const scrollEl = d.scrollingElement || d.documentElement || null;
+    const savedDocTop = scrollEl ? Number(scrollEl.scrollTop || 0) : 0;
+    const savedAncestors = [];
+    let cur = wrap.parentElement;
+    while (cur && cur !== d.body && cur !== d.documentElement) {
+      if (Number(cur.scrollTop || 0) > 0 || Number(cur.scrollLeft || 0) > 0) {
+        savedAncestors.push({ el: cur, top: cur.scrollTop, left: cur.scrollLeft });
+      }
+      cur = cur.parentElement;
+    }
+    try { if (typeof btn.blur === 'function') btn.blur(); } catch (_) {}
+
+    onLoadMore();
+
+    const restoreScroll = () => {
+      for (const a of savedAncestors) {
+        try {
+          a.el.scrollTop = a.top;
+          a.el.scrollLeft = a.left;
+        } catch (_) {}
+      }
+      if (win && typeof win.scrollTo === 'function') {
+        try {
+          win.scrollTo({ left: savedX, top: Math.max(savedY, savedDocTop), behavior: 'instant' });
+        } catch (_) {
+          try { win.scrollTo(savedX, Math.max(savedY, savedDocTop)); } catch (__) {}
+        }
+      } else if (scrollEl) {
+        try { scrollEl.scrollTop = Math.max(savedY, savedDocTop); } catch (_) {}
+      }
+    };
+
+    restoreScroll();
+    if (win && typeof win.requestAnimationFrame === 'function') {
+      win.requestAnimationFrame(() => {
+        restoreScroll();
+        if (typeof win.setTimeout === 'function') {
+          win.setTimeout(restoreScroll, 0);
+        }
+      });
+    }
   });
   wrap.appendChild(btn);
   return wrap;

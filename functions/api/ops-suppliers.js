@@ -21,6 +21,7 @@ import {
   isAllowedOrigin,
   isForbiddenTargetSheetId,
   normalizeVnPhone,
+  timingSafeEqualStr,
   jsonResponse
 } from '../_lib/edgeAuth.js';
 import {
@@ -9870,15 +9871,47 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
   }
 
-  const auth = await resolveOpsActor(request, env, fetcher);
-  if (!auth.ok) {
-    const headers = auth.clearCookieHeader
-      ? { ...corsHeaders, 'Set-Cookie': auth.clearCookieHeader }
-      : corsHeaders;
-    return jsonResponse({ ok: false, error: auth.error, message: auth.message }, auth.status, headers);
+  const action = String(body?.action || '').trim().toLowerCase();
+
+  // Trusted Google Apps Script Bridge authentication (X-TT-Bridge-Secret) for real-time onEdit/onChange Email NCC sync
+  const bridgeSecretHdr = String(request.headers.get('X-TT-Bridge-Secret') || request.headers.get('x-tt-bridge-secret') || '').trim();
+  const expectedBridgeSecret = String(env?.TT_BRIDGE_HMAC_SECRET || env?.R2_BRIDGE_SECRET || '').trim();
+  const isBridgeEmailSync = Boolean(
+    action === 'sync_supplier_emails_from_sheet'
+    && bridgeSecretHdr
+    && expectedBridgeSecret
+    && timingSafeEqualStr(bridgeSecretHdr, expectedBridgeSecret)
+  );
+
+  let auth;
+  if (isBridgeEmailSync) {
+    let saToken;
+    try {
+      saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+    } catch {
+      return jsonResponse({ ok: false, error: 'EDGE_SA_NOT_CONFIGURED' }, 503, corsHeaders);
+    }
+    auth = {
+      ok: true,
+      saToken,
+      actor: {
+        uid: 'system:sheet_bridge',
+        email: 'system:sheet_bridge',
+        name: 'Google Sheet Auto-Sync Bridge',
+        staffRole: 'super_admin',
+        isSuperAdmin: true
+      }
+    };
+  } else {
+    auth = await resolveOpsActor(request, env, fetcher);
+    if (!auth.ok) {
+      const headers = auth.clearCookieHeader
+        ? { ...corsHeaders, 'Set-Cookie': auth.clearCookieHeader }
+        : corsHeaders;
+      return jsonResponse({ ok: false, error: auth.error, message: auth.message }, auth.status, headers);
+    }
   }
 
-  const action = String(body?.action || '').trim().toLowerCase();
   try {
     await assertNoForbiddenPriceSheet(body);
 

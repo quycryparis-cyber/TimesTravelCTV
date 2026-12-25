@@ -4984,7 +4984,9 @@ export function createBenchmarkHub(host, opts) {
       fr.onerror = () => reject(Error('READ_FAIL'));
       fr.onload = () => {
         const rawUrl = String(fr.result || '');
-        if (!file.type.startsWith('image/') || rawUrl.length <= 1400000) { resolve(rawUrl); return; }
+        const mimeLower = String(file.type || '').toLowerCase();
+        if (!mimeLower.startsWith('image/') || mimeLower === 'image/gif') { resolve(rawUrl); return; }
+        if (mimeLower === 'image/webp' && rawUrl.length <= 1400000) { resolve(rawUrl); return; }
         const img = new Image();
         img.onload = () => {
           const maxDim = 1600;
@@ -4993,7 +4995,12 @@ export function createBenchmarkHub(host, opts) {
           cv.width = Math.max(1, Math.round(img.width * sc));
           cv.height = Math.max(1, Math.round(img.height * sc));
           cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-          resolve(cv.toDataURL('image/jpeg', 0.86));
+          const webpUrl = cv.toDataURL('image/webp', 0.84);
+          if (webpUrl && webpUrl.startsWith('data:image/webp')) {
+            resolve(webpUrl);
+          } else {
+            resolve(cv.toDataURL('image/jpeg', 0.86));
+          }
         };
         img.onerror = () => resolve(rawUrl);
         img.src = rawUrl;
