@@ -67,7 +67,8 @@ import {
   isCtvRequestVisibleToSales,
   isOrderHasCodeUnreturned,
   stampImmutableBookingDate,
-  computeOrderCodeReturnState
+  computeOrderCodeReturnState,
+  sanitizeOrderPayloadForActor
 } from '../_lib/opsPolicyGuards.js';
 import {
   ACCOUNT_GROUP_BITS,
@@ -243,6 +244,10 @@ function isBranchScopedManager(actor) {
     && !actor.canViewAllBranches
     && !actor.isOperator
   );
+}
+
+function sanitizeOrderForActor(order, actor) {
+  return sanitizeOrderPayloadForActor(stripActualPaidForActor(order, actor), actor);
 }
 
 function canActorViewOrder(actor, order, opts = {}) {
@@ -1664,7 +1669,7 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
       }
       return true;
     })
-    .map((o) => stripActualPaidForActor(o, actor));
+    .map((o) => sanitizeOrderForActor(o, actor));
 
   orders.sort((a, b) => (b.updatedAtEpoch || 0) - (a.updatedAtEpoch || 0) || b.orderCode.localeCompare(a.orderCode));
 
@@ -1710,13 +1715,14 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
     loadOrderItemsFromSnap(env, saToken, rawOrder, fetcher, null),
     staffDirectoryPromise
   ]);
-  const order = stripActualPaidForActor(hydrateOrderStaffFields(rawOrder, staffDirectory), actor);
-  const uncReminders = computeUncReminders(order, items);
+  const order = sanitizeOrderForActor(hydrateOrderStaffFields(rawOrder, staffDirectory), actor);
+  const safeItems = sanitizeOrderPayloadForActor(items, actor);
+  const uncReminders = computeUncReminders(order, safeItems);
 
   return jsonResponse({
     ok: true,
     order,
-    items,
+    items: safeItems,
     uncReminders
   }, 200, corsHeaders);
 }
@@ -1818,8 +1824,8 @@ async function handleLookupOrderOrQuote(env, saToken, actor, body, config, fetch
           quoteCode,
           orderCode: linkedOrderCode,
           existingOrderCode: linkedOrderCode,
-          order: stripActualPaidForActor(targetOrder, actor),
-          items
+          order: sanitizeOrderForActor(targetOrder, actor),
+          items: sanitizeOrderPayloadForActor(items, actor)
         },
         200,
         corsHeaders
@@ -1845,8 +1851,8 @@ async function handleLookupOrderOrQuote(env, saToken, actor, body, config, fetch
         alreadyOrdered: false,
         orderCode,
         quoteCode: quoteCode || String(existingOrder.sourceQuoteCode || ''),
-        order: stripActualPaidForActor(existingOrder, actor),
-        items
+        order: sanitizeOrderForActor(existingOrder, actor),
+        items: sanitizeOrderPayloadForActor(items, actor)
       },
       200,
       corsHeaders
@@ -1868,7 +1874,7 @@ async function handleLookupOrderOrQuote(env, saToken, actor, body, config, fetch
         alreadyOrdered: false,
         quoteCode,
         orderCode: '',
-        quote: {
+        quote: sanitizeOrderPayloadForActor({
           quoteCode,
           shareToken: String(quoteIdx.shareToken || ''),
           quoteVersion: quoteIdx.quoteVersion || quoteDoc?.version || 1,
@@ -1882,7 +1888,7 @@ async function handleLookupOrderOrQuote(env, saToken, actor, body, config, fetch
           ctvProfileCode: quoteIdx.ctvProfileCode || quoteDoc?.internalMeta?.ctvProfileCode || '',
           snapshot: quoteDoc?.snapshot || null,
           internalMeta: quoteDoc?.internalMeta || null
-        }
+        }, actor)
       },
       200,
       corsHeaders

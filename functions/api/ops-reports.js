@@ -56,7 +56,10 @@ import {
   formatSupplierCodesDisplay
 } from '../_lib/opsSchema.js';
 import { SALES_POINTS_RULES } from '../_lib/loyaltyCore.js';
-import { isOrderHasCodeUnreturned } from '../_lib/opsPolicyGuards.js';
+import {
+  isOrderHasCodeUnreturned,
+  assertAccountingSubroleAllowed
+} from '../_lib/opsPolicyGuards.js';
 import {
   resolveOpsActor,
   isPilotPersonaReadOnly,
@@ -81,6 +84,8 @@ import {
   resolveSalesExportRootFolderId
 } from '../_lib/opsFirestore.js';
 import {
+  ACCOUNTING_SUBROLES,
+  resolveAccountingSubrole,
   VOUCHER_TYPES,
   EXTENDED_VOUCHER_TYPES,
   VOUCHER_SCOPES,
@@ -6588,6 +6593,323 @@ async function handleSmartDashboard(env, saToken, actor, body, config, fetcher, 
   return jsonResponse(payload, 200, corsHeaders);
 }
 
+async function handleAccounting3RoleSummary(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const subrole = resolveAccountingSubrole(actor);
+  const staffRoleLower = String(actor?.staffRole || actor?.role || '').trim().toLowerCase();
+  const isFounderOrSuperAdmin = Boolean(
+    actor?.isSuperAdmin === true
+    || actor?.isFounderViewer === true
+    || actor?.isFounder === true
+    || staffRoleLower === 'founder'
+  );
+  if (!isFounderOrSuperAdmin && !subrole) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'ACCOUNTING_SUMMARY_FORBIDDEN',
+        message: 'Chỉ Founder, SuperAdmin và 3 vai trò Kế toán mới được xem báo cáo quản trị 3 tầng.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const viewTier = subrole === ACCOUNTING_SUBROLES.TAX
+    ? 'tax_vat_only'
+    : (subrole === ACCOUNTING_SUBROLES.PAYMENT ? 'payment_unc_only' : 'general_management');
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const period = parsePeriodFilter(body);
+
+  const [orderRows, voucherRows, invoiceRows] = await Promise.all([
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher, 4, 300),
+    viewTier === 'tax_vat_only'
+      ? Promise.resolve([])
+      : listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher, 4, 300),
+    viewTier === 'payment_unc_only'
+      ? Promise.resolve([])
+      : listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher, 3, 300).catch(() => [])
+  ]);
+
+  const branchOrderMap = new Map();
+  const makeUnitBucket = (meta) => {
+    const base = {
+      branchCode: meta.code,
+      label: meta.label,
+      isHq: meta.code === 'HQ',
+      ordersCount: 0,
+      totalReceivable: 0,
+      actualReceived: 0
+    };
+    if (viewTier === 'tax_vat_only') {
+      return {
+        ...base,
+        vatIssuedCount: 0,
+        vatPendingCount: 0,
+        vatTotalAmount: 0,
+        companyBankPaidNeedsVatCount: 0
+      };
+    }
+    if (viewTier === 'payment_unc_only') {
+      return {
+        ...base,
+        totalPayable: 0,
+        actualPaid: 0,
+        remainingPayable: 0,
+        paymentPendingCount: 0,
+        paymentTransferredCount: 0,
+        unsettledAdvancesCount: 0
+      };
+    }
+    return {
+      ...base,
+      totalNet: 0,
+      orderProfit: 0,
+      totalPayable: 0,
+      actualPaid: 0,
+      remainingPayable: 0,
+      cashInVnd: 0,
+      cashOutVnd: 0,
+      netCashFlowVnd: 0,
+      vatIssuedCount: 0,
+      vatPendingCount: 0
+    };
+  };
+
+  const unitsByCode = {};
+  for (const meta of CANONICAL_BRANCH_META) {
+    unitsByCode[meta.code] = makeUnitBucket(meta);
+  }
+
+  const resolveUnitCode = (rawBranch) => {
+    const code = formatCanonicalBranchCode(rawBranch || '');
+    return unitsByCode[code] ? code : 'HQ';
+  };
+
+  // Index invoice requests by orderCode for tax_vat_only & general_management
+  const issuedInvoiceOrders = new Set();
+  const pendingInvoiceOrders = new Set();
+  const invoiceAmountByOrder = new Map();
+  if (viewTier !== 'payment_unc_only') {
+    for (const row of invoiceRows) {
+      const inv = row?.data || {};
+      if ((inv.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      if (inv.isDeleted === true) continue;
+      const oc = String(inv.orderCode || '').trim().toUpperCase();
+      const st = String(inv.status || '').trim().toLowerCase();
+      if (!oc) continue;
+      if (st === 'issued') {
+        issuedInvoiceOrders.add(oc);
+        const amt = Math.max(0, Math.round(Number(inv.totalAmount ?? inv.amount) || 0));
+        invoiceAmountByOrder.set(oc, (invoiceAmountByOrder.get(oc) || 0) + amt);
+      } else if (st !== 'rejected' && st !== 'cancelled' && st !== 'voided') {
+        pendingInvoiceOrders.add(oc);
+      }
+    }
+  }
+
+  // 7-group breakdown strictly for general_management (Founder & NV005 ONLY)
+  const sevenGroupsMap = new Map();
+  const catToGroupId = new Map();
+  if (viewTier === 'general_management') {
+    for (const g of REPORT_2027_7GROUPS_5COLS_SPEC.groups) {
+      sevenGroupsMap.set(g.id, {
+        id: g.id,
+        order: g.order,
+        label: g.label,
+        byUnit: { HQ: 0, VPĐN: 0, VPHN: 0, VPPT: 0, ONLINE: 0, TOTAL: 0 }
+      });
+      for (const cid of g.categoryIds) {
+        catToGroupId.set(cid, g.id);
+      }
+    }
+  }
+
+  // Aggregate active orders
+  for (const row of orderRows) {
+    const d = row?.data || {};
+    const orderCode = String(d.orderCode || row.id || '').trim().toUpperCase();
+    if (!orderCode) continue;
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (isOrderExcludedFromReporting(d)) continue;
+    const refDate = toVnIsoDate(d.checkIn || d.bookedDate || d.createdAt || '');
+    if (!matchesPeriod(refDate, period)) continue;
+
+    const unitCode = resolveUnitCode(d.branchCode || d.branch || '');
+    branchOrderMap.set(orderCode, unitCode);
+    const bucket = unitsByCode[unitCode];
+
+    const tr = Math.max(0, Math.round(Number(d.totalReceivable) || 0));
+    const ar = Math.max(0, Math.round(Number(d.actualReceived) || 0));
+    bucket.ordersCount += 1;
+    bucket.totalReceivable += tr;
+    bucket.actualReceived += ar;
+
+    if (viewTier === 'tax_vat_only') {
+      if (issuedInvoiceOrders.has(orderCode)) {
+        bucket.vatIssuedCount += 1;
+        bucket.vatTotalAmount += invoiceAmountByOrder.get(orderCode) || tr;
+      } else if (pendingInvoiceOrders.has(orderCode) || d.vatRequired === true || d.needsVat === true) {
+        bucket.vatPendingCount += 1;
+      }
+      const isCompanyBankPaid = ar > 0 && (d.hasCompanyBankReceipt === true || resolveReportAccountGroupKey(d) === 'COMPANY_BANK');
+      if (isCompanyBankPaid && !issuedInvoiceOrders.has(orderCode)) {
+        bucket.companyBankPaidNeedsVatCount += 1;
+      }
+    } else if (viewTier === 'payment_unc_only') {
+      const tp = Math.max(0, Math.round(Number(d.totalPayable ?? d.totalNet) || 0));
+      const ap = Math.max(0, Math.round(Number(d.actualPaid) || 0));
+      bucket.totalPayable += tp;
+      bucket.actualPaid += ap;
+      bucket.remainingPayable += Math.max(0, tp - ap);
+    } else {
+      const tn = Math.max(0, Math.round(Number(d.totalNet ?? d.totalPayable) || 0));
+      const tp = Math.max(0, Math.round(Number(d.totalPayable ?? d.totalNet) || 0));
+      const ap = Math.max(0, Math.round(Number(d.actualPaid) || 0));
+      const gp = (Number(d.netMissingCount || 0) === 0 && d.orderProfit !== null && d.orderProfit !== undefined)
+        ? Math.round(Number(d.orderProfit) || 0)
+        : 0;
+      bucket.totalNet += tn;
+      bucket.orderProfit += gp;
+      bucket.totalPayable += tp;
+      bucket.actualPaid += ap;
+      bucket.remainingPayable += Math.max(0, tp - ap);
+      if (issuedInvoiceOrders.has(orderCode)) bucket.vatIssuedCount += 1;
+      else if (pendingInvoiceOrders.has(orderCode) || d.vatRequired === true || d.needsVat === true) bucket.vatPendingCount += 1;
+
+      const revGrp = sevenGroupsMap.get('REVENUE_AND_GROSS_PROFIT');
+      if (revGrp) {
+        revGrp.byUnit[unitCode] = (revGrp.byUnit[unitCode] || 0) + gp;
+        revGrp.byUnit.TOTAL += gp;
+      }
+    }
+  }
+
+  // Aggregate vouchers for payment_unc_only & general_management
+  if (viewTier !== 'tax_vat_only') {
+    for (const row of voucherRows) {
+      const v = row?.data || {};
+      if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      if (v.isDeleted === true || v.status === 'voided' || v.isCancelled === true) continue;
+      if (isFundTransferVoucher(v) || isPendingReceiptVoucher(v)) continue;
+      const refDate = toVnIsoDate(v.voucherDate || v.transferredAt || v.createdAt || '');
+      if (!matchesPeriod(refDate, period)) continue;
+
+      const oc = String(v.orderCode || '').trim().toUpperCase();
+      const unitCode = (oc && branchOrderMap.has(oc))
+        ? branchOrderMap.get(oc)
+        : resolveUnitCode(v.branchOffice || v.branchCode || v.branch || '');
+      const bucket = unitsByCode[unitCode];
+
+      if (viewTier === 'payment_unc_only') {
+        const st = String(v.paymentStatus || v.status || '').trim().toLowerCase();
+        const kind = String(v.recordType || v.kind || '').trim().toLowerCase();
+        const cat = String(v.category30 || v.businessCategory || '').trim().toUpperCase();
+        if (kind === 'advance_request' || kind === 'advance' || cat === 'TAM_UNG') {
+          if (st !== 'settled' && st !== 'closed' && st !== 'rejected' && v.settled !== true) {
+            bucket.unsettledAdvancesCount += 1;
+          }
+        } else if (st === 'transferred') {
+          bucket.paymentTransferredCount += 1;
+        } else if (st === 'pending' || st === 'approved' || st === 'waiting_transfer') {
+          bucket.paymentPendingCount += 1;
+        }
+      } else {
+        const amt = Math.max(0, Math.round(Number(v.amount) || 0));
+        if (amt <= 0) continue;
+        const vt = normalizeVoucherType(v.voucherType);
+        if (vt === VOUCHER_TYPES.RECEIPT) {
+          bucket.cashInVnd += amt;
+        } else if (vt === VOUCHER_TYPES.PAYMENT) {
+          bucket.cashOutVnd += amt;
+        }
+        bucket.netCashFlowVnd = bucket.cashInVnd - bucket.cashOutVnd;
+
+        const cat30Id = resolveCategory30IdForReport(v);
+        if (cat30Id && cat30Id !== 'QUY_DU_PHONG') {
+          const targetGrpId = catToGroupId.get(cat30Id);
+          const grp = targetGrpId ? sevenGroupsMap.get(targetGrpId) : null;
+          if (grp && targetGrpId !== 'REVENUE_AND_GROSS_PROFIT') {
+            grp.byUnit[unitCode] = (grp.byUnit[unitCode] || 0) + amt;
+            grp.byUnit.TOTAL += amt;
+          }
+        }
+      }
+    }
+  }
+
+  const hq = unitsByCode.HQ;
+  const branches = ['VPĐN', 'VPHN', 'VPPT', 'ONLINE'].map((code) => unitsByCode[code]);
+  const allUnits = [hq, ...branches];
+
+  const sumField = (key) => allUnits.reduce((s, u) => s + (Number(u[key]) || 0), 0);
+  let totals;
+  if (viewTier === 'tax_vat_only') {
+    totals = {
+      ordersCount: sumField('ordersCount'),
+      totalReceivable: sumField('totalReceivable'),
+      actualReceived: sumField('actualReceived'),
+      vatIssuedCount: sumField('vatIssuedCount'),
+      vatPendingCount: sumField('vatPendingCount'),
+      vatTotalAmount: sumField('vatTotalAmount'),
+      companyBankPaidNeedsVatCount: sumField('companyBankPaidNeedsVatCount')
+    };
+  } else if (viewTier === 'payment_unc_only') {
+    totals = {
+      ordersCount: sumField('ordersCount'),
+      totalReceivable: sumField('totalReceivable'),
+      actualReceived: sumField('actualReceived'),
+      totalPayable: sumField('totalPayable'),
+      actualPaid: sumField('actualPaid'),
+      remainingPayable: sumField('remainingPayable'),
+      paymentPendingCount: sumField('paymentPendingCount'),
+      paymentTransferredCount: sumField('paymentTransferredCount'),
+      unsettledAdvancesCount: sumField('unsettledAdvancesCount')
+    };
+  } else {
+    totals = {
+      ordersCount: sumField('ordersCount'),
+      totalReceivable: sumField('totalReceivable'),
+      actualReceived: sumField('actualReceived'),
+      totalNet: sumField('totalNet'),
+      orderProfit: sumField('orderProfit'),
+      totalPayable: sumField('totalPayable'),
+      actualPaid: sumField('actualPaid'),
+      remainingPayable: sumField('remainingPayable'),
+      cashInVnd: sumField('cashInVnd'),
+      cashOutVnd: sumField('cashOutVnd'),
+      netCashFlowVnd: sumField('cashInVnd') - sumField('cashOutVnd'),
+      vatIssuedCount: sumField('vatIssuedCount'),
+      vatPendingCount: sumField('vatPendingCount')
+    };
+  }
+
+  const responsePayload = {
+    ok: true,
+    dataEnv: targetEnv,
+    period,
+    viewTier,
+    accountingSubrole: subrole || (isFounderOrSuperAdmin ? 'founder_or_admin' : ''),
+    hq,
+    branches,
+    byBranch: unitsByCode,
+    totals
+  };
+
+  if (viewTier === 'general_management') {
+    responsePayload.cashflow = {
+      totalInVnd: totals.cashInVnd,
+      totalOutVnd: totals.cashOutVnd,
+      netCashFlowVnd: totals.netCashFlowVnd
+    };
+    responsePayload.sevenGroups = Array.from(sevenGroupsMap.values());
+  }
+
+  return jsonResponse(responsePayload, 200, corsHeaders);
+}
+
 /* ==================== ENTRYPOINT ==================== */
 
 export async function onRequestPost(context) {
@@ -6636,8 +6958,18 @@ export async function onRequestPost(context) {
   }
 
   const action = String(body?.action || '').trim().toLowerCase();
+
+  // v6.8.43 (3-Role Accounting Isolation): Block NV006 (Tax) & NV007 (Payment) from P&L / general finance / KPI / 7-group reports & exports
+  if (action !== 'accounting_3role_summary') {
+    const subroleDeny = assertAccountingSubroleAllowed(auth.actor, [ACCOUNTING_SUBROLES.GENERAL], corsHeaders);
+    if (subroleDeny) return subroleDeny;
+  }
+
   try {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+    if (action === 'accounting_3role_summary') {
+      return await handleAccounting3RoleSummary(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
     if (action === 'finance_dashboard') {
       return await handleFinanceDashboard(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }

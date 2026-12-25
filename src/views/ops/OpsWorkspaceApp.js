@@ -174,13 +174,70 @@ const MANAGEMENT_MENU_SPECS = Object.freeze([
   { route: 'gmail-connect', label: 'Kết nối Gmail & Hướng dẫn', group: 'Cài đặt cá nhân' }
 ]);
 
-const PILOT_PERSONA_SPECS = Object.freeze([
+export const PILOT_PERSONA_SPECS = Object.freeze([
   { value: '', label: 'Mặc định (Founder)' },
-  { value: 'accountant', label: 'Kế toán' },
+  { value: 'accountant', label: 'Kế toán Tổng hợp (NV005)' },
+  { value: 'accountant_tax', label: 'Kế toán Thuế (NV006)' },
+  { value: 'accountant_payment', label: 'Kế toán Thanh toán (NV007)' },
   { value: 'manager', label: 'Quản lý' },
   { value: 'sales', label: 'Sales' },
   { value: 'ctv', label: 'CTV' }
 ]);
+
+export function resolveUiAccountingSubrole(actor) {
+  if (!actor || typeof actor !== 'object') return '';
+  const explicit = String(actor.accountingSubrole || '').trim().toLowerCase();
+  if (explicit === 'accountant_tax' || explicit === 'accountant_payment' || explicit === 'accountant_general') {
+    return explicit;
+  }
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === 'accountant_tax') return 'accountant_tax';
+  if (persona === 'accountant_payment') return 'accountant_payment';
+  if (persona === 'accountant') return 'accountant_general';
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return '';
+
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+
+  if (
+    actor.isTaxAccountant === true
+    || role === 'accountant_tax'
+    || role === 'ops_vat_only'
+    || role === 'vat_accountant'
+    || staffId === 'NV006'
+    || perms.ops_vat_only === true
+    || perms.col_BK === true
+    || perms.vat_only === true
+  ) {
+    return 'accountant_tax';
+  }
+  if (
+    actor.isPaymentAccountant === true
+    || role === 'accountant_payment'
+    || role === 'ops_payment_only'
+    || role === 'payment_accountant'
+    || staffId === 'NV007'
+    || perms.ops_payment_only === true
+    || perms.col_BL === true
+    || perms.payment_only === true
+  ) {
+    return 'accountant_payment';
+  }
+  if (
+    actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
+    || actor.isAccountant === true
+    || role === 'accountant'
+    || role === 'ops_accountant'
+    || role === 'accountant_general'
+    || staffId === 'NV005'
+    || perms.ops_finance === true
+  ) {
+    return 'accountant_general';
+  }
+  return '';
+}
 
 const FINANCE_SUBTAB_SET = new Set(FINANCE_SUBTAB_SPECS.map((t) => t.key));
 const FINANCE_ROUTE_HIGHLIGHT_SET = new Set([
@@ -232,7 +289,15 @@ export function canCheckOverdueCtvRequests30m(actor) {
   if (!actor || typeof actor !== 'object') return false;
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   if (persona) {
-    if (persona === 'sales' || persona === 'ctv' || persona === 'accountant' || persona === 'product' || persona === 'operator') {
+    if (
+      persona === 'sales'
+      || persona === 'ctv'
+      || persona === 'accountant'
+      || persona === 'accountant_tax'
+      || persona === 'accountant_payment'
+      || persona === 'product'
+      || persona === 'operator'
+    ) {
       return false;
     }
     if (persona === 'manager' || persona === 'founder') {
@@ -257,9 +322,21 @@ export function canCheckOverdueCtvRequests30m(actor) {
  */
 export function canAccessDirectorDebtRoute(actor) {
   if (!actor || typeof actor !== 'object') return false;
+  const accSubrole = resolveUiAccountingSubrole(actor);
+  if (accSubrole === 'accountant_tax' || accSubrole === 'accountant_payment') {
+    return false;
+  }
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   if (persona) {
-    if (persona === 'sales' || persona === 'ctv' || persona === 'manager' || persona === 'product' || persona === 'operator') {
+    if (
+      persona === 'sales'
+      || persona === 'ctv'
+      || persona === 'manager'
+      || persona === 'product'
+      || persona === 'operator'
+      || persona === 'accountant_tax'
+      || persona === 'accountant_payment'
+    ) {
       return false;
     }
     if (persona === 'accountant' || persona === 'founder') {
@@ -397,8 +474,15 @@ export function resolveFinanceDeepLink(route, routeParams = {}) {
   return null;
 }
 
-function canAccessFinanceSubTab(subTab, actor) {
+export function canAccessFinanceSubTab(subTab, actor) {
   const k = String(subTab || '').toLowerCase();
+  const accSubrole = resolveUiAccountingSubrole(actor);
+  if (accSubrole === 'accountant_tax') {
+    return k === 'invoices' || k === 'vat';
+  }
+  if (accSubrole === 'accountant_payment') {
+    return k === 'vouchers' || k === 'congno' || k === 'debts';
+  }
   if (k === 'director_debt' || k === 'director-debt') {
     return canAccessDirectorDebtRoute(actor);
   }
@@ -410,9 +494,21 @@ function canAccessFinanceSubTab(subTab, actor) {
 
 export function canAccessKpiMenuRoute(actor) {
   if (!actor || typeof actor !== 'object') return false;
+  const accSubrole = resolveUiAccountingSubrole(actor);
+  if (accSubrole === 'accountant_tax' || accSubrole === 'accountant_payment' || accSubrole === 'accountant_general') {
+    return false;
+  }
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   if (persona) {
-    if (persona === 'accountant' || persona === 'sales' || persona === 'ctv' || persona === 'product' || persona === 'operator') {
+    if (
+      persona === 'accountant'
+      || persona === 'accountant_tax'
+      || persona === 'accountant_payment'
+      || persona === 'sales'
+      || persona === 'ctv'
+      || persona === 'product'
+      || persona === 'operator'
+    ) {
       return false;
     }
     if (persona === 'founder' || persona === 'manager') {
@@ -421,7 +517,7 @@ export function canAccessKpiMenuRoute(actor) {
   }
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   if (
-    (actor.isStrictAccountant === true || role === 'accountant' || role === 'ops_accountant' || role === 'payment_accountant' || role === 'internal_accountant' || role === 'sales' || role === 'ctv')
+    (actor.isStrictAccountant === true || role === 'accountant' || role === 'ops_accountant' || role === 'accountant_tax' || role === 'accountant_payment' || role === 'payment_accountant' || role === 'internal_accountant' || role === 'sales' || role === 'ctv')
     && actor.isSuperAdmin !== true
     && actor.isFounderViewer !== true
     && actor.isFounder !== true
@@ -440,10 +536,18 @@ export function canAccessKpiMenuRoute(actor) {
   );
 }
 
-function canAccessManagementRoute(route, actor) {
+export function canAccessManagementRoute(route, actor) {
   const r = String(route || '').toLowerCase();
   const persona = String(actor?.pilotPersonaActive || '').trim().toLowerCase();
   if (persona === 'ctv') return false;
+  const accSubrole = resolveUiAccountingSubrole(actor);
+  // 3-Role Accounting Isolation: ALL 3 accounting roles (NV005 / NV006 / NV007) have AI/Gmail hidden
+  if (r === 'gmail-connect' && (accSubrole || actor?.canUseAiGmail === false)) {
+    return false;
+  }
+  if (accSubrole === 'accountant_tax' || accSubrole === 'accountant_payment') {
+    return r === 'email-signature';
+  }
   if (r === 'allotment-rooming') {
     // v6.8.31: Quỹ Ôm & Rooming List accessible to internal staff on /KLV (Sales, Operator, Product, Manager, Accountant, Founder).
     return Boolean(
@@ -485,8 +589,24 @@ function canAccessManagementRoute(route, actor) {
   return false;
 }
 
-function canAccessOpsRoute(route, actor) {
+export function canAccessOpsRoute(route, actor) {
   const r = String(route || '').toLowerCase();
+  const accSubrole = resolveUiAccountingSubrole(actor);
+  if (accSubrole === 'accountant_tax') {
+    return r === 'orders' || r === 'order-detail' || r === 'finance' || r === 'invoices' || r === 'vat' || r === 'email-signature';
+  }
+  if (accSubrole === 'accountant_payment') {
+    return (
+      r === 'orders'
+      || r === 'order-detail'
+      || r === 'finance'
+      || r === 'vouchers'
+      || r === 'debts'
+      || r === 'congno'
+      || r === 'suppliers'
+      || r === 'email-signature'
+    );
+  }
   if (r === 'director_debt' || r === 'director-debt') {
     return canAccessDirectorDebtRoute(actor);
   }
@@ -518,6 +638,9 @@ const ROLE_LABELS = {
   team_lead: 'Trưởng nhóm',
   accountant: 'Kế toán',
   ops_accountant: 'Kế toán',
+  accountant_general: 'Kế toán Tổng hợp',
+  accountant_tax: 'Kế toán Thuế (VAT)',
+  accountant_payment: 'Kế toán Thanh toán (UNC)',
   product: 'Sản phẩm',
   ops_product: 'Sản phẩm',
   operator: 'Điều hành',
@@ -1876,8 +1999,12 @@ export async function openOpsWorkspace({
       showToast(`Chế độ xem thử Pilot: ${label}`, 'info');
       refreshOpsNotifications();
       refreshUnifiedCtvReqBadge();
-      const targetRoute = canAccessOpsRoute(currentRoute, effectiveActor) ? currentRoute : 'dashboard';
-      await navigate(targetRoute, {});
+      const accSub = resolveUiAccountingSubrole(effectiveActor);
+      const fallbackRoute = accSub === 'accountant_tax'
+        ? 'invoices'
+        : (accSub === 'accountant_payment' ? 'finance' : 'dashboard');
+      const targetRoute = canAccessOpsRoute(currentRoute, effectiveActor) ? currentRoute : fallbackRoute;
+      await navigate(targetRoute, accSub === 'accountant_payment' && targetRoute === 'finance' ? { subTab: 'vouchers' } : {});
     } catch (err) {
       if (isClosed) return;
       if (nextPersona === 'ctv' && err?.status === 403) {
@@ -2031,6 +2158,8 @@ export async function openOpsWorkspace({
     for (const [r, btn] of bottomNavBtns.entries()) {
       btn.hidden = !canAccessOpsRoute(r, effectiveActor);
     }
+    const accSubNav = resolveUiAccountingSubrole(effectiveActor);
+    ctvReqQuickBtn.hidden = accSubNav === 'accountant_tax' || accSubNav === 'accountant_payment';
 
     const cfg = bootstrapData?.config || {};
     const env = String(cfg.activeDataEnv || 'pilot').toLowerCase();
@@ -2386,6 +2515,15 @@ export async function openOpsWorkspace({
     syncBackButtonState();
     ensureBottomNavIntegrity();
     updateActiveNav(currentRoute);
+
+    if (currentRoute === 'finance') {
+      const accSub = resolveUiAccountingSubrole(effectiveActor);
+      if (accSub === 'accountant_tax' && !currentRouteParams.subTab && !currentRouteParams.section) {
+        currentRouteParams = { ...currentRouteParams, section: 'reconcile', subTab: 'vat' };
+      } else if (accSub === 'accountant_payment' && !currentRouteParams.subTab && !currentRouteParams.section) {
+        currentRouteParams = { ...currentRouteParams, section: 'vouchers', subTab: 'vouchers' };
+      }
+    }
 
     const financeDeepLink = resolveFinanceDeepLink(currentRoute, currentRouteParams);
     if (financeDeepLink?.requiresDirectorDebtRbac && !canAccessDirectorDebtRoute(effectiveActor)) {

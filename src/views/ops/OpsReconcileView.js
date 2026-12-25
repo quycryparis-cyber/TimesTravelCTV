@@ -47,8 +47,14 @@ export const RECONCILE_2027_UI_SPEC = Object.freeze({
   phuongLinhPasteRange: 'A2:U5000',
   companyConfirmCol: 'L',
   phuongLinhConfirmCol: 'W',
-  companySuggestCol: 'Q',
+  companySuggestCol: 'M',
   phuongLinhSuggestCol: 'X',
+  companyCategoryCol: 'N',
+  companyNoteCol: 'O',
+  phuongLinhCategoryCol: 'Y',
+  phuongLinhNoteCol: 'Z',
+  phuongLinhWebVoucherCodeCol: 'AC',
+  phuongLinhWebSyncStatusCol: 'AD',
   companyReasonCol: 'R',
   phuongLinhReasonCol: 'AA',
   emailScanEnabled: false,
@@ -74,9 +80,9 @@ export const RECONCILE_2027_V23_1_UI_SPEC = Object.freeze({
     isBankSource: false
   }),
   standardCols: Object.freeze({ confirm: 'L', suggest: 'M', category: 'N', note: 'O' }),
-  plCols: Object.freeze({ confirm: 'W', suggest: 'X', category: 'Y', note: 'Z' }),
+  plCols: Object.freeze({ confirm: 'W', suggest: 'X', category: 'Y', note: 'Z', webVoucherCode: 'AC', webSyncStatus: 'AD' }),
   sharedCols: Object.freeze({ reviewStatus: 'AF', allocControl: 'AG', directorParty: 'AI', reserveCode: 'AJ' }),
-  readonlySuggestCols: Object.freeze(['M', 'Q', 'X'])
+  readonlySuggestCols: Object.freeze(['M', 'X'])
 });
 
 export const RECONCILE_2027_CATEGORIES_30_UI = Object.freeze([
@@ -1018,6 +1024,14 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     loading: false
   };
   let periodAdjustments = [];
+  let preCloseChecklistState = {
+    loading: false,
+    loaded: false,
+    ym: todayIso().slice(0, 7),
+    data: null,
+    error: ''
+  };
+  let openingBalances2027Cache = null;
 
   // Công nợ tabs: 'RECEIVABLE' | 'PAYABLE'
   let debtTab = String(params?.debtTab || '').toUpperCase() === 'RECEIVABLE'
@@ -3307,7 +3321,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       doc,
       'div',
       'ops-help',
-      'Kích hoạt lập Phiếu thu: Chỉ ô vàng xác nhận L (TK Công ty) hoặc W (TK Phương Linh) mới tự lập/xuất Phiếu thu nguyên tử (cột gợi ý Q/X chỉ đọc). Hệ thống không tự gửi Phiếu thu cho khách và không tự tính VAT theo ngày tiền về.'
+      'Kích hoạt lập Phiếu thu: Chỉ ô vàng xác nhận L (TK Công ty/NTS/Khác) hoặc W (TK Phương Linh) mới tự lập/xuất Phiếu thu nguyên tử (cột gợi ý M/X chỉ đọc; TK PL ghi đồng bộ Web tại AC: Mã PT/PC Web và AD: Trạng thái đồng bộ). Hệ thống không tự gửi Phiếu thu cho khách và không tự tính VAT theo ngày tiền về.'
     );
     yellowNote.style.marginTop = '4px';
 
@@ -3317,15 +3331,330 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     colBadgeRow.style.marginTop = '8px';
     [
       { cls: 'is-lavender', text: 'TK Công ty/NTS/Khác: L (Xác nhận) · M (Gợi ý chỉ đọc) · N (30 Mục) · O (Ghi chú)' },
-      { cls: 'is-lavender', text: 'TK PL: W (Xác nhận) · X (Gợi ý chỉ đọc) · Y (30 Mục) · Z (Ghi chú)' },
+      { cls: 'is-lavender', text: 'TK PL: W (Xác nhận) · X (Gợi ý chỉ đọc) · Y (30 Mục) · Z (Ghi chú) · AC (Mã PT/PC Web) · AD (Trạng thái đồng bộ)' },
       { cls: 'is-mint', text: 'AF (Soát mã) · AG (Kiểm soát) · AI (GĐ) · AJ (Quỹ DP)' },
       { cls: 'is-mint', text: 'Xanh nhạt: Khớp & xuất phiếu' },
       { cls: 'is-peach', text: 'Đỏ: Lỗi / lệch / sai chiều' }
     ].forEach((b) => {
       colBadgeRow.appendChild(el(doc, 'span', `ops-fin-pill-tag ${b.cls}`, b.text));
     });
-    box.append(pasteNote, sourcesGuide, yellowNote, colBadgeRow);
+    const quickBar = el(doc, 'div', 'ops-fin-inline-flex');
+    quickBar.style.marginTop = '8px';
+    quickBar.style.flexWrap = 'wrap';
+    quickBar.style.gap = '6px';
+    const quickPreCloseBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Việc cần xử lý trước khóa kỳ');
+    quickPreCloseBtn.type = 'button';
+    quickPreCloseBtn.setAttribute('data-action', 'jump-pre-close-checklist');
+    quickPreCloseBtn.addEventListener('click', () => {
+      thuchiTab = 'RECONCILE_2027';
+      loadPeriodPreCloseChecklist(preCloseChecklistState.ym);
+    });
+    const quickOpeningBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Số dư đầu kỳ 2027');
+    quickOpeningBtn.type = 'button';
+    quickOpeningBtn.setAttribute('data-action', 'quick-open-opening-2027');
+    quickOpeningBtn.addEventListener('click', () => openOpeningBalances2027Drawer());
+    quickBar.append(quickPreCloseBtn, quickOpeningBtn);
+    box.append(pasteNote, sourcesGuide, yellowNote, colBadgeRow, quickBar);
     return box;
+  }
+
+  async function loadPeriodPreCloseChecklist(targetYm = preCloseChecklistState.ym) {
+    const cleanYm = /^\d{4}-\d{2}$/.test(String(targetYm || '').trim())
+      ? String(targetYm).trim()
+      : todayIso().slice(0, 7);
+    preCloseChecklistState = {
+      ...preCloseChecklistState,
+      ym: cleanYm,
+      loading: true,
+      error: ''
+    };
+    if (!destroyed) render();
+    try {
+      if (typeof ctx.client?.getPeriodPreCloseChecklist !== 'function') {
+        throw new Error('Chưa kết nối API kiểm tra Việc cần xử lý trước khóa kỳ.');
+      }
+      const res = await ctx.client.getPeriodPreCloseChecklist({ ym: cleanYm });
+      if (destroyed) return;
+      preCloseChecklistState = {
+        loading: false,
+        loaded: true,
+        ym: cleanYm,
+        data: res || null,
+        error: res?.ok === false ? (res?.message || res?.error || 'Không thể tải danh sách kiểm tra khóa kỳ.') : ''
+      };
+      if (res?.openingBalances2027 && typeof res.openingBalances2027 === 'object') {
+        openingBalances2027Cache = res.openingBalances2027;
+      }
+    } catch (err) {
+      if (destroyed) return;
+      preCloseChecklistState = {
+        ...preCloseChecklistState,
+        loading: false,
+        loaded: true,
+        error: err?.message || 'Không thể tải danh sách việc cần xử lý trước khóa kỳ.'
+      };
+    }
+    if (!destroyed) render();
+  }
+
+  function openOpeningBalances2027Drawer() {
+    closeModal();
+    const canSaveOpening = Boolean(
+      !isPersonaReadOnly
+      && (canMutate || ctx?.actor?.isSuperAdmin === true)
+    );
+    const existing = openingBalances2027Cache || preCloseChecklistState?.data?.openingBalances2027 || null;
+    const findBankBal = (grp) => {
+      const list = Array.isArray(existing?.bankAccounts) ? existing.bankAccounts : [];
+      const found = list.find((b) => String(b?.accountGroup || '').toUpperCase() === grp);
+      return found ? String(Math.round(Number(found.balanceVnd) || 0)) : '0';
+    };
+
+    const backdrop = el(doc, 'div', 'ops-modal-backdrop ops-fin-opening-2027-backdrop');
+    backdrop.setAttribute('data-opening-balances-2027-drawer', 'true');
+    activeModalBackdrop = backdrop;
+
+    const modal = el(doc, 'div', 'ops-modal ops-fin-opening-2027-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', 'Số dư đầu kỳ 2027');
+
+    const head = el(doc, 'div', 'ops-modal-head');
+    head.appendChild(el(doc, 'h3', 'ops-modal-title', 'Số dư đầu kỳ 2027 (Mốc đối chiếu 01/01/2027)'));
+    const xBtn = el(doc, 'button', 'ops-modal-close', '\u00d7');
+    xBtn.type = 'button';
+    xBtn.setAttribute('aria-label', 'Đóng');
+    xBtn.addEventListener('click', closeModal);
+    head.appendChild(xBtn);
+
+    const guardNote = el(
+      doc,
+      'div',
+      'ops-alert ops-alert-blue',
+      'Số dư đầu kỳ 2027 được lưu tại ops_system_config/opening_balances_2027 làm mốc đối chiếu đầu năm — KHÔNG tạo doanh thu ảo và KHÔNG tạo dòng tiền ảo năm 2027 (affects2027Revenue: false, affects2027Cashflow: false).'
+    );
+    guardNote.setAttribute('data-opening-2027-no-fake-flow-note', 'true');
+
+    const form = el(doc, 'form', 'ops-form-stack');
+    const makeNumField = (label, fieldKey, initVal) => {
+      const wrap = el(doc, 'label', 'ops-field');
+      wrap.appendChild(el(doc, 'span', 'ops-label', label));
+      const inp = doc.createElement('input');
+      inp.type = 'number';
+      inp.className = 'ops-input';
+      inp.value = String(initVal ?? '0');
+      inp.disabled = !canSaveOpening;
+      inp.setAttribute('data-field', fieldKey);
+      wrap.appendChild(inp);
+      return { wrap, inp };
+    };
+
+    const fAsOf = el(doc, 'label', 'ops-field');
+    fAsOf.appendChild(el(doc, 'span', 'ops-label', 'Ngày chốt số dư đầu kỳ'));
+    const asOfInp = doc.createElement('input');
+    asOfInp.type = 'date';
+    asOfInp.className = 'ops-input';
+    asOfInp.value = String(existing?.asOfDate || '2027-01-01').slice(0, 10);
+    asOfInp.disabled = !canSaveOpening;
+    asOfInp.setAttribute('data-field', 'opening-as-of-date');
+    fAsOf.appendChild(asOfInp);
+
+    const gBank = el(doc, 'div', 'ops-grid-2');
+    const fCty = makeNumField('Số dư đầu kỳ TK Công ty (VND)', 'opening-bank-company', findBankBal('COMPANY_BANK'));
+    const fPl = makeNumField('Số dư đầu kỳ TK PL (VND)', 'opening-bank-pl', findBankBal('PL_ACCOUNT'));
+    const fNts = makeNumField('Số dư đầu kỳ TK NTS (VND)', 'opening-bank-nts', findBankBal('NTS_ACCOUNT'));
+    const fOther = makeNumField('Số dư đầu kỳ Nguồn khác (VND)', 'opening-bank-other', findBankBal('OTHER_SOURCE'));
+    gBank.append(fCty.wrap, fPl.wrap, fNts.wrap, fOther.wrap);
+
+    const gArAp = el(doc, 'div', 'ops-grid-3');
+    const fRecv = makeNumField(
+      'Công nợ phải thu khách đầu kỳ (VND)',
+      'opening-customer-receivables',
+      String(Math.round(Number(existing?.totals?.customerReceivablesVnd) || 0))
+    );
+    const fPay = makeNumField(
+      'Công nợ phải trả NCC đầu kỳ (VND)',
+      'opening-supplier-payables',
+      String(Math.round(Number(existing?.totals?.supplierPayablesVnd) || 0))
+    );
+    const fCred = makeNumField(
+      'Khoản dư / Cấn trừ NCC đầu kỳ (VND)',
+      'opening-supplier-credits',
+      String(Math.round(Number(existing?.totals?.supplierCreditsVnd) || 0))
+    );
+    gArAp.append(fRecv.wrap, fPay.wrap, fCred.wrap);
+
+    const fNote = el(doc, 'label', 'ops-field');
+    fNote.appendChild(el(doc, 'span', 'ops-label', 'Ghi chú kiểm toán số dư đầu kỳ'));
+    const noteInp = doc.createElement('input');
+    noteInp.type = 'text';
+    noteInp.className = 'ops-input';
+    noteInp.value = String(existing?.note || '');
+    noteInp.placeholder = 'VD: Đã đối chiếu sao kê chốt ngày 31/12/2026';
+    noteInp.disabled = !canSaveOpening;
+    noteInp.setAttribute('data-field', 'opening-note');
+    fNote.appendChild(noteInp);
+
+    const errBox = el(doc, 'div', 'ops-alert ops-alert-red');
+    errBox.hidden = true;
+
+    const btnRow = el(doc, 'div', 'ops-fin-modal-actions');
+    const closeBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Đóng');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', closeModal);
+    btnRow.appendChild(closeBtn);
+
+    if (canSaveOpening) {
+      const saveBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Lưu số dư đầu kỳ 2027');
+      saveBtn.type = 'submit';
+      saveBtn.setAttribute('data-action', 'save-opening-balances-2027');
+      btnRow.appendChild(saveBtn);
+
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        errBox.hidden = true;
+        saveBtn.disabled = true;
+        try {
+          if (typeof ctx.client?.saveOpeningBalances2027 !== 'function') {
+            throw new Error('Chưa kết nối API lưu Số dư đầu kỳ 2027.');
+          }
+          const res = await ctx.client.saveOpeningBalances2027({
+            asOfDate: asOfInp.value || '2027-01-01',
+            bankAccounts: [
+              { accountGroup: 'COMPANY_BANK', accountName: 'TK Công ty', balanceVnd: Math.round(Number(fCty.inp.value) || 0) },
+              { accountGroup: 'PL_ACCOUNT', accountName: 'TK PL', balanceVnd: Math.round(Number(fPl.inp.value) || 0) },
+              { accountGroup: 'NTS_ACCOUNT', accountName: 'TK NTS', balanceVnd: Math.round(Number(fNts.inp.value) || 0) },
+              { accountGroup: 'OTHER_SOURCE', accountName: 'Nguồn khác', balanceVnd: Math.round(Number(fOther.inp.value) || 0) }
+            ],
+            customerReceivablesTotalVnd: Math.max(0, Math.round(Number(fRecv.inp.value) || 0)),
+            supplierPayablesTotalVnd: Math.max(0, Math.round(Number(fPay.inp.value) || 0)),
+            supplierCreditsTotalVnd: Math.max(0, Math.round(Number(fCred.inp.value) || 0)),
+            note: noteInp.value.trim()
+          });
+          openingBalances2027Cache = res?.openingBalances || null;
+          toast('Đã lưu Số dư đầu kỳ 2027 (không tạo doanh thu / dòng tiền ảo 2027).', 'success');
+          closeModal();
+          if (!destroyed) render();
+        } catch (err) {
+          errBox.textContent = err?.message || 'Lưu Số dư đầu kỳ 2027 thất bại.';
+          errBox.hidden = false;
+          saveBtn.disabled = false;
+        }
+      });
+    }
+
+    form.append(fAsOf, gBank, gArAp, fNote, errBox, btnRow);
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeModal();
+    });
+    modal.append(head, guardNote, form);
+    backdrop.appendChild(modal);
+    rootEl.appendChild(backdrop);
+  }
+
+  function buildPeriodPreCloseChecklistCard() {
+    const card = el(doc, 'section', 'ops-card');
+    card.setAttribute('data-period-pre-close-checklist', 'true');
+
+    const headRow = el(doc, 'div', 'ops-fin-m-card-top');
+    headRow.style.flexWrap = 'wrap';
+    headRow.style.gap = '8px';
+    const titleWrap = el(doc, 'div', '');
+    titleWrap.append(
+      el(doc, 'h2', 'ops-section-title', 'Việc cần xử lý trước khóa kỳ'),
+      el(doc, 'p', 'ops-help', 'Kiểm tra toàn bộ 6 hạng mục trước khi khóa sổ kỳ kế toán (chặn khóa kỳ nếu còn tồn đọng trọng yếu chưa có ngoại lệ duyệt).')
+    );
+
+    const ctrlRow = el(doc, 'div', 'ops-fin-inline-flex');
+    ctrlRow.style.flexWrap = 'wrap';
+    ctrlRow.style.gap = '6px';
+
+    const ymInp = doc.createElement('input');
+    ymInp.type = 'month';
+    ymInp.className = 'ops-input';
+    ymInp.style.width = 'auto';
+    ymInp.value = preCloseChecklistState.ym;
+    ymInp.setAttribute('data-field', 'pre-close-ym');
+    ymInp.addEventListener('change', () => {
+      preCloseChecklistState.ym = ymInp.value || todayIso().slice(0, 7);
+    });
+
+    const scanBtn = el(
+      doc,
+      'button',
+      'ops-btn ops-fin-btn-terracotta ops-btn-sm',
+      preCloseChecklistState.loading ? 'Đang kiểm tra...' : 'Kiểm tra trước khóa kỳ'
+    );
+    scanBtn.type = 'button';
+    scanBtn.disabled = preCloseChecklistState.loading;
+    scanBtn.setAttribute('data-action', 'run-pre-close-checklist');
+    scanBtn.addEventListener('click', () => loadPeriodPreCloseChecklist(ymInp.value));
+
+    const openingBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Số dư đầu kỳ 2027');
+    openingBtn.type = 'button';
+    openingBtn.setAttribute('data-action', 'open-opening-balances-2027');
+    openingBtn.addEventListener('click', () => openOpeningBalances2027Drawer());
+
+    ctrlRow.append(ymInp, scanBtn, openingBtn);
+    headRow.append(titleWrap, ctrlRow);
+    card.appendChild(headRow);
+
+    if (preCloseChecklistState.error) {
+      const errEl = el(doc, 'div', 'ops-alert ops-alert-red', preCloseChecklistState.error);
+      errEl.style.marginTop = '8px';
+      card.appendChild(errEl);
+    }
+
+    const data = preCloseChecklistState.data;
+    if (data && Array.isArray(data.items)) {
+      const canClose = data.canClosePeriod === true;
+      const blockersCount = Array.isArray(data.materialBlockers) ? data.materialBlockers.length : 0;
+      const statusBanner = el(
+        doc,
+        'div',
+        `ops-alert ${canClose ? 'ops-alert-blue' : 'ops-alert-red'}`,
+        canClose
+          ? `Kỳ ${data.ym}: Sẵn sàng khóa kỳ (0 mục trọng yếu tồn đọng).`
+          : `Kỳ ${data.ym}: Chặn khóa kỳ — còn ${blockersCount} hạng mục trọng yếu chưa xử lý.`
+      );
+      statusBanner.setAttribute('data-can-close-period', String(canClose));
+      statusBanner.style.margin = '8px 0';
+      card.appendChild(statusBanner);
+
+      const listWrap = el(doc, 'div', 'ops-form-stack');
+      for (const item of data.items) {
+        const row = el(doc, 'div', 'ops-fin-ledger-entry');
+        row.setAttribute('data-checklist-item', item.id);
+        const left = el(doc, 'div', '');
+        left.append(
+          el(doc, 'strong', '', item.label),
+          el(
+            doc,
+            'div',
+            'ops-help',
+            item.isBlocker
+              ? 'Mục trọng yếu — bắt buộc xử lý hoặc có ngoại lệ duyệt trước khi khóa kỳ.'
+              : (item.material ? 'Mục trọng yếu — đã sạch hoặc có ngoại lệ duyệt.' : 'Lưu ý theo dõi (không chặn cứng khóa kỳ).')
+          )
+        );
+        const badgeCls = item.isBlocker ? 'is-peach' : (item.count > 0 ? 'is-lavender' : 'is-mint');
+        const badgeTxt = item.isBlocker ? `Chặn khóa kỳ: ${item.count}` : `${item.count} mục`;
+        row.append(left, el(doc, 'span', `ops-fin-pill-tag ${badgeCls}`, badgeTxt));
+        listWrap.appendChild(row);
+      }
+      card.appendChild(listWrap);
+    } else {
+      card.appendChild(
+        el(
+          doc,
+          'div',
+          'ops-help',
+          'Bấm "Kiểm tra trước khóa kỳ" để quét tự động giao dịch sao kê chưa đối soát, lệnh đã chuyển chưa lên sao kê, tạm ứng quá hạn, cấn trừ NCC chờ duyệt, VAT đến hạn và đơn thiếu giá NET.'
+        )
+      );
+    }
+
+    return card;
   }
 
   async function loadServerPaginatedReconcile(targetPage = serverPageState.page) {
@@ -3771,7 +4100,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     tbl.setAttribute('data-reconcile-2027-table', 'true');
     const thead = doc.createElement('thead');
     const hr = doc.createElement('tr');
-    ['GD / Ngày', 'Nguồn & Chiều', 'Số tiền', 'Cột L/M/N/O · W/X/Y/Z', 'AF · AG · AI · AJ', 'Đồng bộ 2 chiều'].forEach((h) => {
+    ['GD / Ngày', 'Nguồn & Chiều', 'Số tiền', 'Cột L/M/N/O · W/X/Y/Z · AC/AD', 'AF · AG · AI · AJ', 'Đồng bộ 2 chiều'].forEach((h) => {
       hr.appendChild(el(doc, 'th', '', h));
     });
     thead.appendChild(hr);
@@ -3832,6 +4161,16 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           el(doc, 'span', 'ops-fin-pill-tag is-lavender', `${colSet.confirm}: ${row.confirmedCodeCell || row.orderCode || '—'}`),
           el(doc, 'span', 'ops-help', ` ${colSet.suggest}(chỉ đọc): ${row.suggestedCode || '—'} · ${colSet.category}: ${row.category30 || '—'} · ${colSet.note}: ${row.note || row.description || '—'}`)
         );
+        if (isPl) {
+          const plSyncBadge = el(
+            doc,
+            'div',
+            'ops-help',
+            `${colSet.webVoucherCode || 'AC'} (Mã PT/PC Web): ${row.webVoucherCode || row.voucherNo || '—'} · ${colSet.webSyncStatus || 'AD'} (Trạng thái đồng bộ): ${row.webSyncStatus || '—'}`
+          );
+          plSyncBadge.setAttribute('data-pl-ac-ad', txKey);
+          tdCols.appendChild(plSyncBadge);
+        }
 
         if (specialInfo) {
           const scBadge = el(
@@ -3984,6 +4323,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
               confirmedCodeCell: codeText,
               category30: row.category30 || '',
               note: row.note || '',
+              ...(isPl ? {
+                webVoucherCode: row.webVoucherCode || row.voucherNo || '',
+                webSyncStatus: row.webSyncStatus || 'Đã đồng bộ'
+              } : {}),
               directorParty: row.directorParty || '',
               reserveFundCode: row.reserveFundCode || ''
             });
@@ -4145,6 +4488,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     }
 
     rootWrap.appendChild(adjCard);
+    rootWrap.appendChild(buildPeriodPreCloseChecklistCard());
     return rootWrap;
   }
 
