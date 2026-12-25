@@ -59,7 +59,9 @@ import {
   getVnDateParts,
   formatVndOps,
   computeActiveOrderMetricsForReporting,
-  computeLockCommissionCombo
+  computeLockCommissionCombo,
+  normalizeSupplierCodesList,
+  formatSupplierCodesDisplay
 } from '../_lib/opsSchema.js';
 import {
   isCtvRequestVisibleToSales,
@@ -1103,9 +1105,49 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
   const { activeHotelCheckIns, cancelledHotelCheckIns } = extractHotelCheckInDatesFromItems(items);
   const checkIns = activeItems.map((it) => normalizeIsoDate(it.checkIn)).filter(Boolean).sort();
   const checkOuts = activeItems.map((it) => normalizeIsoDate(it.checkOut)).filter(Boolean).sort();
-  const supplierCodes = activeItems
-    .map((it) => sanitizeOpsText(it.supplierCodeRef || '', 24))
+  const serviceCodeSummaries = activeItems.map((it) => {
+    const codes = normalizeSupplierCodesList(
+      Array.isArray(it.supplierCodes) && it.supplierCodes.length > 0 ? it.supplierCodes : it.supplierCodeRef
+    );
+    const codeRef = formatSupplierCodesDisplay(codes);
+    const dismissedIds = Array.isArray(it.dismissedAiSuggestionIds) ? it.dismissedAiSuggestionIds : [];
+    const rawSug = it.emailCodeSuggestion && typeof it.emailCodeSuggestion === 'object' ? it.emailCodeSuggestion : null;
+    const sugId = sanitizeOpsText(rawSug?.sourceMessageId || rawSug?.suggestionId || rawSug?.emailId || '', 128);
+    const sugCode = normalizeSupplierCodesList(rawSug?.bestCode || it.suggestedSupplierCode || '')[0] || '';
+    const sugDismissed = Boolean(
+      String(rawSug?.status || it.supplierCodeSuggestionStatus || '').toLowerCase() === 'dismissed'
+      || (sugId && dismissedIds.includes(sugId))
+    );
+    const isManualSource = String(it.supplierCodeSource || '').trim().toLowerCase() === 'manual';
+    const aiSuggestion = (sugCode && !sugDismissed && !(isManualSource && codes.length > 0))
+      ? {
+        code: sugCode,
+        suggestionId: sugId || sugCode,
+        sourceMessageId: sugId
+      }
+      : null;
+    return {
+      itemId: it.itemId || '',
+      supplierName: sanitizeOpsText(it.supplierName || it.title || '', 100),
+      serviceType: String(it.serviceType || 'hotel').toLowerCase(),
+      checkIn: normalizeIsoDate(it.checkIn),
+      checkOut: normalizeIsoDate(it.checkOut),
+      itemStatus: String(it.itemStatus || OPS_ITEM_STATUSES.DRAFT_UNSENT),
+      supplierCodes: codes,
+      supplierCodeRef: codeRef,
+      supplierCodeSource: String(it.supplierCodeSource || ''),
+      codeReturnedToCtv: it.codeReturnedToCtv === true || it.codeReturnedToCustomer === true,
+      dismissedAiSuggestionIds: dismissedIds,
+      ...(aiSuggestion ? { aiSuggestion } : {})
+    };
+  });
+  const supplierCodes = serviceCodeSummaries
+    .map((s) => s.supplierCodeRef)
     .filter(Boolean);
+  const missingCodeCount = serviceCodeSummaries.filter((s) => !s.supplierCodeRef).length;
+  const supplierCodeStatus = serviceCodeSummaries.length > 0 && missingCodeCount === 0
+    ? 'ready'
+    : (supplierCodes.length > 0 ? 'partial' : 'pending');
 
   const status = deriveOrderStatusFromItems(
     {
@@ -1190,7 +1232,11 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
       primaryItem?.supplierName || primaryItem?.title || orderBase.primaryServiceName || '',
       120
     ),
-    primarySupplierCodeRef: sanitizeOpsText(supplierCodes[0] || '', 24),
+    primarySupplierCodeRef: sanitizeOpsText(supplierCodes[0] || '', 64),
+    supplierCodes: serviceCodeSummaries[0]?.supplierCodes || [],
+    supplierCodeStatus,
+    missingCodeCount,
+    serviceCodeSummaries,
     codedItemsCount: codeReturnState.codedItemsCount,
     unreturnedCodeItemsCount: codeReturnState.unreturnedCodeItemsCount,
     codeReturnedToCustomer: codeReturnState.codeReturnedToCustomer,
@@ -1350,7 +1396,7 @@ async function handleListOrders(env, saToken, actor, body, config, fetcher, cors
     ]);
     const combined = new Map([...firstMap.entries(), ...shardMap.entries()]);
     indexDocNames = [...activeNames, ...shardNames.slice(0, 40)];
-    return finishListFilter(combined, indexDocNames, actor, body, dataEnv, corsHeaders, staffDirectory);
+    return await finishListFilter(combined, indexDocNames, actor, body, dataEnv, corsHeaders, staffDirectory, { env, saToken, fetcher });
   }
 
   // Fast default path: 1 single batchGet reading 4 active bucket docs ({env}_active_0..3)
@@ -1361,10 +1407,63 @@ async function handleListOrders(env, saToken, actor, body, config, fetcher, cors
     fsBatchGetDocs(env, saToken, indexDocNames, null, fetcher),
     staffDirectoryPromise
   ]);
-  return finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHeaders, staffDirectory);
+  return await finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHeaders, staffDirectory, { env, saToken, fetcher });
 }
 
-function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHeaders, staffDirectory = null) {
+function isOrderMissingNetForList(o) {
+  if (!o || typeof o !== 'object') return false;
+  if (o.isDeleted === true) return false;
+  const st = String(o.status || '').trim().toLowerCase();
+  if (st === 'cancelled' || st === 'deleted') return false;
+  if (String(o.pricingStatus || '').trim().toUpperCase() === ORDER_PRICING_STATUSES.PENDING_PRICE) return false;
+  if (Array.isArray(o.items) && o.items.length > 0) {
+    const activeItems = o.items.filter((it) => {
+      if (!it || typeof it !== 'object') return false;
+      const itSt = String(it.itemStatus || it.status || '').trim().toLowerCase();
+      return itSt !== 'cancelled' && itSt !== 'deleted' && it.isDeleted !== true;
+    });
+    if (activeItems.length > 0) {
+      const anyMissing = activeItems.some((it) => {
+        if (Number(it.netMissingCount) > 0 || String(it.netStatus || '').trim().toLowerCase() === 'missing') return true;
+        const rawItemNet = it.itemNetTotal ?? it.lineNetTotal ?? it.netTotal;
+        if (rawItemNet === null || rawItemNet === undefined || String(rawItemNet).trim() === '') return true;
+        return !Number.isFinite(Number(rawItemNet)) || Number(rawItemNet) <= 0;
+      });
+      if (anyMissing) return true;
+    }
+  }
+  if (Number(o.netMissingCount || 0) > 0) return true;
+  if (o.hasCompleteNet === false) return true;
+  const rawNet = (o.totalNet !== undefined && o.totalNet !== null && String(o.totalNet).trim() !== '')
+    ? o.totalNet
+    : o.totalPayable;
+  const netMissingByVal = rawNet === undefined || rawNet === null || String(rawNet).trim() === '' || Number(rawNet) <= 0;
+  return netMissingByVal && (o.orderProfit === null || o.orderProfit === undefined);
+}
+
+function matchesTodoFilterForList(o, todoFilter) {
+  if (!todoFilter) return true;
+  if (o.isDeleted === true) return false;
+  const st = String(o.status || '').trim().toLowerCase();
+  if (st === 'cancelled' || st === 'deleted') return false;
+  if (todoFilter === 'has_code_unreturned') {
+    return isOrderHasCodeUnreturned(o);
+  }
+  if (todoFilter === 'waiting_code') {
+    const hasCode = Boolean(String(o.primarySupplierCodeRef || '').trim());
+    if (st === OPS_ITEM_STATUSES.DRAFT_UNSENT || st === OPS_ITEM_STATUSES.SEND_ERROR) return false;
+    return st === OPS_ITEM_STATUSES.WAITING_SUPPLIER || (!hasCode && st !== OPS_ITEM_STATUSES.COMPLETED);
+  }
+  if (todoFilter === 'unsent_orders') {
+    return st === OPS_ITEM_STATUSES.DRAFT_UNSENT || st === OPS_ITEM_STATUSES.SEND_ERROR;
+  }
+  if (todoFilter === 'missing_net') {
+    return isOrderMissingNetForList(o);
+  }
+  return true;
+}
+
+async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHeaders, staffDirectory = null, hydrateCtx = null) {
   const byCode = new Map();
   let indexDocsRead = 0;
 
@@ -1391,6 +1490,7 @@ function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHead
     ? body.status.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
     : (body?.status && String(body.status).toUpperCase() !== 'ALL' ? [String(body.status).trim().toLowerCase()] : []);
   const isFilteringCancelled = statusList.includes('cancelled');
+  const excludeCancelled = body?.excludeCancelled === true;
   const qRaw = String(body?.q || '').trim();
   const qFold = foldVi(qRaw);
   const qDigits = normalizeVnPhone(qRaw).replace(/\D/g, '');
@@ -1402,6 +1502,7 @@ function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHead
   const checkOutTo = normalizeIsoDate(body?.checkOutTo || '');
   const accountGroups = normalizeRequestedAccountGroups(body);
   const todoFilter = String(body?.todoFilter || '').trim().toLowerCase();
+  const netFilter = String(body?.netFilter || '').trim().toLowerCase();
   const salesEmailFilter = (actor.isSuperAdmin || actor.isAccountant || actor.isManager || actor.canViewAllBranches)
     ? normalizeEmail(body?.salesEmail || '')
     : '';
@@ -1418,14 +1519,50 @@ function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHead
     requestedAccountMask |= canSeePaid ? (bit | (bit << 3)) : bit;
   }
 
-  let orders = Array.from(byCode.values())
-    .map((o) => hydrateOrderStaffFields(o, staffDirectory))
+  let candidateOrders = Array.from(byCode.values()).map((o) => hydrateOrderStaffFields(o, staffDirectory));
+
+  // Optional 1-shot batch hydrate of live order metadata (cancelRequestStatus, serviceCodeSummaries, orderProfit, pricingStatus)
+  // Gracefully skipped for any orderCode not present in ops_orders (e.g. index-only unit tests).
+  if (hydrateCtx?.env && hydrateCtx?.saToken && candidateOrders.length > 0 && candidateOrders.length <= 250) {
+    try {
+      const docNames = candidateOrders.map((o) => fsDocName(hydrateCtx.env, OPS_COLLECTIONS.ORDERS, o.orderCode));
+      const fullMap = await fsBatchGetDocs(hydrateCtx.env, hydrateCtx.saToken, docNames, null, hydrateCtx.fetcher);
+      candidateOrders = candidateOrders.map((o) => {
+        const snap = fullMap.get(fsDocName(hydrateCtx.env, OPS_COLLECTIONS.ORDERS, o.orderCode));
+        if (!snap?.exists || !snap.data) return o;
+        const d = snap.data;
+        return {
+          ...o,
+          ...(d.cancelRequestStatus ? { cancelRequestStatus: d.cancelRequestStatus } : {}),
+          ...(d.hasPendingCancelRequest !== undefined ? { hasPendingCancelRequest: Boolean(d.hasPendingCancelRequest) } : {}),
+          ...(d.pendingCancelRequest ? { pendingCancelRequest: d.pendingCancelRequest } : {}),
+          ...(d.pricingStatus ? { pricingStatus: d.pricingStatus } : {}),
+          ...(d.orderProfit !== undefined ? { orderProfit: d.orderProfit } : {}),
+          ...(d.hasCompleteNet !== undefined ? { hasCompleteNet: Boolean(d.hasCompleteNet) } : {}),
+          ...(d.netMissingCount !== undefined ? { netMissingCount: Number(d.netMissingCount) || 0 } : {}),
+          ...(d.primarySupplierCodeRef !== undefined ? { primarySupplierCodeRef: String(d.primarySupplierCodeRef || '') } : {}),
+          ...(Array.isArray(d.supplierCodes) ? { supplierCodes: d.supplierCodes } : {}),
+          ...(d.supplierCodeStatus ? { supplierCodeStatus: d.supplierCodeStatus } : {}),
+          ...(d.missingCodeCount !== undefined ? { missingCodeCount: Number(d.missingCodeCount) || 0 } : {}),
+          ...(Array.isArray(d.serviceCodeSummaries) ? { serviceCodeSummaries: d.serviceCodeSummaries } : {}),
+          ...(d.codeReturnedToCustomer !== undefined ? { codeReturnedToCustomer: d.codeReturnedToCustomer === true } : {}),
+          ...(d.unreturnedCodeItemsCount !== undefined ? { unreturnedCodeItemsCount: Math.max(0, Number(d.unreturnedCodeItemsCount) || 0) } : {})
+        };
+      });
+    } catch {
+      // Non-fatal: continue with index data
+    }
+  }
+
+  let orders = candidateOrders
     .filter((o) => {
       if (!allowIncludeDeleted && (o.status === 'deleted' || o.isDeleted === true)) return false;
+      if (excludeCancelled && (o.status === 'cancelled' || o.status === 'deleted' || o.isDeleted === true)) return false;
       if (!canActorViewOrder(actor, o, { allowDeleted: allowIncludeDeleted, staffBranchByEmail })) return false;
       if (orderTypeFilter && o.orderType !== orderTypeFilter) return false;
       if (statusList.length > 0 && !statusList.includes(String(o.status || '').toLowerCase())) return false;
-      if (todoFilter === 'has_code_unreturned' && !isOrderHasCodeUnreturned(o)) return false;
+      if (todoFilter && !matchesTodoFilterForList(o, todoFilter)) return false;
+      if (netFilter === 'missing_net' && !isOrderMissingNetForList(o)) return false;
       if (salesEmailFilter && String(o.salesEmail || '').toLowerCase() !== salesEmailFilter) return false;
       if (branchFilter) {
         const ordBr = foldVi(String(o.branch || '').replace(/^VP\s+/i, ''));
@@ -2791,6 +2928,268 @@ async function handleUpsertItem(env, saToken, actor, body, fetcher, corsHeaders)
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
 }
 
+async function handleQuickSaveSupplierCode(env, saToken, actor, body, fetcher, corsHeaders) {
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  const requestedItemId = cleanOpsDocId(body?.itemId || '', 96);
+  if (!orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+
+  const dismissAiSuggestionId = sanitizeOpsText(body?.dismissAiSuggestionId || '', 128);
+  const explicitMode = String(body?.mode || '').trim().toLowerCase();
+  const isDismissOnly = Boolean(
+    (dismissAiSuggestionId || body?.dismissSuggestion === true || explicitMode === 'dismiss_suggestion')
+    && body?.supplierCodes === undefined
+    && body?.supplierCodeRef === undefined
+    && explicitMode !== 'accept_suggestion'
+  );
+  const rawSource = String(body?.source || (explicitMode === 'accept_suggestion' ? 'ai_accepted' : 'manual')).trim().toLowerCase();
+  const normalizedSource = (rawSource === 'ai_accepted' || rawSource === 'ai' || rawSource === 'ai_suggestion')
+    ? 'ai_accepted'
+    : 'manual';
+  const nowIso = new Date().toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const snapMap = await tx.batchGet([orderName]);
+    const existing = snapMap.get(orderName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+    const cur = { orderCode, ...existing.data };
+    // T21-M10: Allowed for assigned Sales EVEN on locked orders or orders missing NET (edits ONLY CODE fields — NEVER unlocks money/commission/dates!)
+    if (!canActorEditOrder(actor, { ...cur, isLocked: false })) {
+      throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
+    }
+    if (cur.isDeleted === true || String(cur.status || '').toLowerCase() === 'deleted') {
+      throw Object.assign(new Error('ORDER_DELETED'), { status: 409, code: 'ORDER_DELETED' });
+    }
+
+    const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
+    let idx = -1;
+    if (requestedItemId) {
+      idx = items.findIndex((it) => it.itemId === requestedItemId);
+      if (idx < 0) {
+        throw Object.assign(new Error('ITEM_NOT_FOUND'), { status: 404, code: 'ITEM_NOT_FOUND' });
+      }
+    } else {
+      const activeIdxs = items
+        .map((it, i) => ({ it, i }))
+        .filter(({ it }) => it && String(it.itemStatus || '').toLowerCase() !== OPS_ITEM_STATUSES.CANCELLED);
+      if (activeIdxs.length === 1) {
+        idx = activeIdxs[0].i;
+      } else if (activeIdxs.length > 1) {
+        throw Object.assign(
+          new Error('Đơn có nhiều dịch vụ — vui lòng chọn đúng dịch vụ cần cập nhật CODE.'),
+          { status: 400, code: 'ITEM_ID_REQUIRED' }
+        );
+      } else {
+        throw Object.assign(new Error('ITEM_NOT_FOUND'), { status: 404, code: 'ITEM_NOT_FOUND' });
+      }
+    }
+
+    const target = { ...items[idx] };
+    const previousCodes = normalizeSupplierCodesList(
+      Array.isArray(target.supplierCodes) && target.supplierCodes.length > 0
+        ? target.supplierCodes
+        : target.supplierCodeRef
+    );
+    const prevDismissed = Array.isArray(target.dismissedAiSuggestionIds)
+      ? target.dismissedAiSuggestionIds.map((x) => sanitizeOpsText(x, 128)).filter(Boolean)
+      : [];
+
+    const effectiveDismissId = dismissAiSuggestionId
+      || (body?.dismissSuggestion === true || explicitMode === 'dismiss_suggestion'
+        ? sanitizeOpsText(
+          target.emailCodeSuggestion?.sourceMessageId
+            || target.emailCodeSuggestion?.suggestionId
+            || target.emailCodeSuggestion?.emailId
+            || target.suggestedSupplierCode
+            || '',
+          128
+        )
+        : '');
+
+    if (effectiveDismissId || body?.dismissSuggestion === true || explicitMode === 'dismiss_suggestion') {
+      const nextDismissed = effectiveDismissId && !prevDismissed.includes(effectiveDismissId)
+        ? [...prevDismissed, effectiveDismissId]
+        : prevDismissed.slice();
+      target.dismissedAiSuggestionIds = nextDismissed;
+      target.suggestedSupplierCode = '';
+      target.supplierCodeSuggestionStatus = 'dismissed';
+      target.supplierCodeSuggestionReviewedBy = actor.email;
+      target.supplierCodeSuggestionReviewedAt = nowIso;
+      if (target.emailCodeSuggestion && typeof target.emailCodeSuggestion === 'object') {
+        target.emailCodeSuggestion = {
+          ...target.emailCodeSuggestion,
+          status: 'dismissed',
+          reviewedBy: actor.email,
+          reviewedAt: nowIso
+        };
+      }
+      target.updatedAt = nowIso;
+    }
+
+    let nextCodes = previousCodes.slice();
+    let appliedSource = String(target.supplierCodeSource || 'manual');
+
+    if (!isDismissOnly) {
+      const existingIsManual = String(target.supplierCodeSource || '').trim().toLowerCase() === 'manual';
+      if (normalizedSource === 'ai_accepted' && existingIsManual && previousCodes.length > 0) {
+        throw Object.assign(
+          new Error('CODE đã được Sales nhập hoặc sửa tay — gợi ý AI không được phép ghi đè.'),
+          { status: 409, code: 'MANUAL_CODE_PROTECTED' }
+        );
+      }
+
+      const suggestedFallback = (typeof target.emailCodeSuggestion === 'object' && target.emailCodeSuggestion?.bestCode)
+        || (typeof target.emailCodeSuggestion === 'string' ? target.emailCodeSuggestion : '')
+        || target.suggestedSupplierCode
+        || '';
+      const rawInput = body?.supplierCodes !== undefined
+        ? body.supplierCodes
+        : (body?.supplierCodeRef !== undefined
+          ? body.supplierCodeRef
+          : (explicitMode === 'accept_suggestion' ? suggestedFallback : ''));
+
+      const rawTextCheck = Array.isArray(rawInput)
+        ? rawInput.map((x) => String(x ?? '').trim()).filter(Boolean).join(',')
+        : String(rawInput ?? '').trim();
+
+      nextCodes = normalizeSupplierCodesList(rawInput);
+      if (rawTextCheck.length > 0 && nextCodes.length === 0) {
+        throw Object.assign(
+          new Error('Mã CODE không hợp lệ (không dùng mã nội bộ TIMESBK/TIMESDVL/TIMESTD).'),
+          { status: 400, code: 'INVALID_SUPPLIER_CODE' }
+        );
+      }
+
+      target.supplierCodes = nextCodes;
+      target.supplierCodeRef = formatSupplierCodesDisplay(nextCodes);
+      target.supplierCodeSource = normalizedSource;
+      target.supplierCodeUpdatedBy = actor.email;
+      target.supplierCodeUpdatedByName = actor.name || actor.email;
+      target.supplierCodeUpdatedAt = nowIso;
+      appliedSource = normalizedSource;
+
+      if (normalizedSource === 'ai_accepted') {
+        target.supplierCodeSuggestionStatus = 'accepted';
+        if (target.emailCodeSuggestion && typeof target.emailCodeSuggestion === 'object') {
+          target.emailCodeSuggestion = {
+            ...target.emailCodeSuggestion,
+            status: 'accepted',
+            reviewedBy: actor.email,
+            reviewedAt: nowIso
+          };
+        }
+      }
+
+      if (
+        nextCodes.length > 0
+        && target.itemStatus !== OPS_ITEM_STATUSES.CANCELLED
+        && target.itemStatus !== OPS_ITEM_STATUSES.COMPLETED
+      ) {
+        target.itemStatus = OPS_ITEM_STATUSES.CONFIRMED;
+      }
+      target.updatedAt = nowIso;
+    }
+
+    const historyEntry = {
+      historyId: `cdh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      previousCodes,
+      nextCodes,
+      previousCodeRef: formatSupplierCodesDisplay(previousCodes),
+      nextCodeRef: formatSupplierCodesDisplay(nextCodes),
+      actorEmail: actor.email,
+      actorName: actor.name || actor.email,
+      timestamp: nowIso,
+      source: isDismissOnly ? 'ai_dismissed' : appliedSource,
+      ...(effectiveDismissId ? { dismissedAiSuggestionId: effectiveDismissId } : {})
+    };
+    target.supplierCodeHistory = [
+      ...(Array.isArray(target.supplierCodeHistory) ? target.supplierCodeHistory : []),
+      historyEntry
+    ];
+
+    const nextItems = items.slice();
+    nextItems[idx] = target;
+
+    const { order: computedOrder, items: computedItems } = buildOrderWithSummary(
+      { ...cur, updatedBy: actor.email, updatedAt: nowIso },
+      nextItems
+    );
+
+    // Strictly preserve locked money/commission/dates when editing CODE on a locked order!
+    const safeOrder = cur.isLocked === true
+      ? {
+        ...computedOrder,
+        isLocked: true,
+        ...(cur.lockedAt ? { lockedAt: cur.lockedAt } : {}),
+        ...(cur.lockedBy ? { lockedBy: cur.lockedBy } : {}),
+        totalReceivable: cur.totalReceivable,
+        totalNet: cur.totalNet,
+        totalPayable: cur.totalPayable,
+        orderProfit: cur.orderProfit,
+        remainingReceivable: cur.remainingReceivable,
+        commissionStatus: cur.commissionStatus,
+        checkIn: cur.checkIn,
+        checkOut: cur.checkOut,
+        ...(cur.status === OPS_ITEM_STATUSES.COMPLETED || cur.status === OPS_ITEM_STATUSES.CANCELLED
+          ? { status: cur.status }
+          : {})
+      }
+      : computedOrder;
+
+    const savedItem = computedItems[idx] || target;
+    tx.set(OPS_COLLECTIONS.ORDER_ITEMS, savedItem.itemId, savedItem);
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, safeOrder, { isNew: false });
+
+    const autoDiffComment = !isDismissOnly
+      ? await appendAutoDiffCommentInTx(tx, env, {
+          actor,
+          prevOrder: cur,
+          nextOrder: finalOrder,
+          prevItems: items,
+          nextItems: computedItems,
+          affectedItemId: savedItem.itemId,
+          actionHint: 'quick_save_supplier_code',
+          nowIso
+        })
+      : null;
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'quick_save_supplier_code',
+      entityType: 'order_item',
+      entityId: savedItem.itemId,
+      dataEnv: finalOrder.dataEnv,
+      detail: {
+        orderCode,
+        itemId: savedItem.itemId,
+        previousCodes,
+        nextCodes,
+        previousCodeRef: formatSupplierCodesDisplay(previousCodes),
+        nextCodeRef: savedItem.supplierCodeRef || '',
+        source: isDismissOnly ? 'ai_dismissed' : appliedSource,
+        dismissedAiSuggestionId: effectiveDismissId,
+        wasLockedOrder: cur.isLocked === true,
+        timestamp: nowIso,
+        autoDiffCommentId: autoDiffComment?.commentId || ''
+      }
+    });
+
+    return {
+      order: stripActualPaidForActor(finalOrder, actor),
+      item: savedItem,
+      items: computedItems,
+      historyEntry,
+      autoDiffComment
+    };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+}
+
 async function handleSetSupplierCode(env, saToken, actor, body, fetcher, corsHeaders) {
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
   const itemId = cleanOpsDocId(body?.itemId || '', 96);
@@ -2821,6 +3220,18 @@ async function handleSetSupplierCode(env, saToken, actor, body, fetcher, corsHea
 
     const target = { ...items[idx] };
     if (mode === 'dismiss_suggestion') {
+      const dismissId = sanitizeOpsText(
+        body?.dismissAiSuggestionId
+          || target.emailCodeSuggestion?.sourceMessageId
+          || target.emailCodeSuggestion?.suggestionId
+          || target.suggestedSupplierCode
+          || '',
+        128
+      );
+      const prevDismissed = Array.isArray(target.dismissedAiSuggestionIds) ? target.dismissedAiSuggestionIds : [];
+      if (dismissId && !prevDismissed.includes(dismissId)) {
+        target.dismissedAiSuggestionIds = [...prevDismissed, dismissId];
+      }
       target.suggestedSupplierCode = '';
       if (target.emailCodeSuggestion && typeof target.emailCodeSuggestion === 'object') {
         target.emailCodeSuggestion = {
@@ -2841,11 +3252,13 @@ async function handleSetSupplierCode(env, saToken, actor, body, fetcher, corsHea
         || '';
       const rawCode = mode === 'accept_suggestion'
         ? (body?.supplierCodeRef || suggestedFallback)
-        : (body?.supplierCodeRef || '');
-      const cleanCode = sanitizeOpsText(rawCode, 40).toUpperCase();
+        : (body?.supplierCodes !== undefined ? body.supplierCodes : (body?.supplierCodeRef || ''));
+      const codesList = normalizeSupplierCodesList(rawCode);
+      const cleanCode = formatSupplierCodesDisplay(codesList) || sanitizeOpsText(rawCode, 40).toUpperCase();
       if (!cleanCode) {
         throw Object.assign(new Error('SUPPLIER_CODE_REQUIRED'), { status: 400, code: 'SUPPLIER_CODE_REQUIRED' });
       }
+      target.supplierCodes = codesList.length > 0 ? codesList : [cleanCode];
       target.supplierCodeRef = cleanCode;
       target.supplierCodeSource = mode === 'accept_suggestion' ? 'ai_accepted' : 'manual';
       target.supplierCodeUpdatedBy = actor.email;
@@ -3361,6 +3774,18 @@ async function handleRequestCancel(env, saToken, actor, body, fetcher, corsHeade
     }
     const cur = { orderCode, ...existing.data };
     assertActorCanEditAndNotLocked(actor, cur);
+    if (String(cur.status || '').trim().toLowerCase() === OPS_ITEM_STATUSES.CANCELLED) {
+      throw Object.assign(new Error('Đơn hàng đã được hủy trước đó.'), { status: 409, code: 'ALREADY_CANCELLED' });
+    }
+    if (
+      String(cur.cancelRequestStatus || '').trim().toLowerCase() === 'pending_approval'
+      || cur.hasPendingCancelRequest === true
+    ) {
+      throw Object.assign(
+        new Error('Đơn hàng này đang có yêu cầu hủy chờ Kế toán duyệt. Vui lòng chờ duyệt hoặc rút yêu cầu cũ trước.'),
+        { status: 409, code: 'CANCEL_REQUEST_ALREADY_PENDING' }
+      );
+    }
 
     const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
     for (const tid of requestedItemIds) {
@@ -3420,6 +3845,7 @@ async function handleRequestCancel(env, saToken, actor, body, fetcher, corsHeade
     const nextOrder = {
       ...cur,
       cancelRequestStatus: 'pending_approval',
+      cancelPreviousStatus: cur.status || OPS_ITEM_STATUSES.CONFIRMED,
       pendingCancelRequest: cancelRequest,
       cancelHistory: orderCancelHistory,
       hasPendingCancelRequest: true,
@@ -3462,6 +3888,106 @@ async function handleRequestCancel(env, saToken, actor, body, fetcher, corsHeade
     });
 
     return { order: stripActualPaidForActor(finalOrder, actor), item: updatedItem, items: nextItems, cancelRequest };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+}
+
+async function handleWithdrawCancel(env, saToken, actor, body, fetcher, corsHeaders) {
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  if (!orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+  const reason = sanitizeOpsText(body?.reason || 'Rút yêu cầu hủy', 600);
+  const nowIso = new Date().toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const snapMap = await tx.batchGet([orderName]);
+    const existing = snapMap.get(orderName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+    const cur = { orderCode, ...existing.data };
+    const canWithdraw = Boolean(
+      canActorEditOrder(actor, { ...cur, isLocked: false })
+      || actor.isManager === true
+      || actor.isSuperAdmin === true
+    );
+    if (!canWithdraw) {
+      throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
+    }
+    if (String(cur.status || '').trim().toLowerCase() === OPS_ITEM_STATUSES.CANCELLED) {
+      throw Object.assign(new Error('Đơn hàng đã được Kế toán duyệt hủy, không thể rút yêu cầu.'), { status: 409, code: 'ALREADY_CANCELLED' });
+    }
+    const curCancelStatus = String(cur.cancelRequestStatus || '').trim().toLowerCase();
+    if (curCancelStatus !== 'pending_approval' && cur.hasPendingCancelRequest !== true) {
+      throw Object.assign(new Error('Đơn hàng không có yêu cầu hủy đang chờ duyệt.'), { status: 400, code: 'NO_PENDING_CANCEL_REQUEST' });
+    }
+
+    const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
+    const withdrawRecord = {
+      requestId: `huy_wdr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      action: 'withdraw_cancel',
+      tag: '#HUY_WITHDRAWN',
+      reason,
+      withdrawnBy: actor.email,
+      withdrawnByName: actor.name || actor.email,
+      withdrawnAt: nowIso,
+      status: 'withdrawn'
+    };
+
+    const nextItems = items.map((it) => {
+      if (!it || (it.cancelRequested !== true && String(it.cancelRequestStatus || '').toLowerCase() !== 'pending_approval')) {
+        return it;
+      }
+      const updated = {
+        ...it,
+        cancelRequested: false,
+        cancelRequestStatus: 'withdrawn',
+        cancelWithdrawnAt: nowIso,
+        cancelWithdrawnBy: actor.email,
+        cancelHistory: [...(Array.isArray(it.cancelHistory) ? it.cancelHistory : []), withdrawRecord],
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.ORDER_ITEMS, updated.itemId, updated);
+      return updated;
+    });
+
+    const updatedOrderHistory = (Array.isArray(cur.cancelHistory) ? cur.cancelHistory : []).map((h) => {
+      if (h && (h.status === 'pending_approval' || h.status === 'pending_confirmation')) {
+        return { ...h, status: 'withdrawn', withdrawnBy: actor.email, withdrawnAt: nowIso, withdrawReason: reason };
+      }
+      return h;
+    });
+    updatedOrderHistory.push(withdrawRecord);
+
+    const restoredStatus = cur.cancelPreviousStatus || cur.status || OPS_ITEM_STATUSES.CONFIRMED;
+    const nextOrder = {
+      ...cur,
+      status: restoredStatus,
+      cancelRequestStatus: 'withdrawn',
+      hasPendingCancelRequest: false,
+      pendingCancelRequest: null,
+      cancelWithdrawnBy: actor.email,
+      cancelWithdrawnByName: actor.name || actor.email,
+      cancelWithdrawnAt: nowIso,
+      cancelHistory: updatedOrderHistory,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, nextOrder, { isNew: false });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'withdraw_cancel',
+      entityType: 'order',
+      entityId: orderCode,
+      dataEnv: finalOrder.dataEnv,
+      detail: { orderCode, restoredStatus, reason }
+    });
+
+    return { order: stripActualPaidForActor(finalOrder, actor), items: nextItems, withdrawRecord };
   }, { fetcher });
 
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
@@ -7180,8 +7706,11 @@ const ORDER_MUTATION_ACTIONS = new Set([
   'update_header',
   'upsert_item',
   'set_supplier_code',
+  'quick_save_supplier_code',
+  'update_supplier_code',
   'mark_code_returned',
   'request_cancel',
+  'withdraw_cancel',
   'confirm_cancel',
   'convert_ctv_request',
   'claim_ctv_request',
@@ -7260,6 +7789,9 @@ export async function onRequestPost(context) {
     if (action === 'set_supplier_code') {
       return await handleSetSupplierCode(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
+    if (action === 'quick_save_supplier_code' || action === 'update_supplier_code') {
+      return await handleQuickSaveSupplierCode(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
     if (action === 'mark_code_returned') {
       return await handleMarkCodeReturned(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
@@ -7271,6 +7803,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'request_cancel') {
       return await handleRequestCancel(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'withdraw_cancel') {
+      return await handleWithdrawCancel(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'reject_cancel') {
       return await handleRejectCancel(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

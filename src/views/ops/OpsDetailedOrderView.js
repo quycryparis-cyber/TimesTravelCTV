@@ -2208,7 +2208,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       || svc.tempSupplierName.trim()
       || (svc.serviceType === 'hotel' ? 'Chưa chọn khách sạn' : 'Chưa chọn nhà cung cấp');
     refs.titleEl.textContent = titleTxt;
-    refs.summaryEl.textContent = formatServiceSummaryLine(svc);
+    if (refs.summaryEl) refs.summaryEl.textContent = formatServiceSummaryLine(svc);
     const hasKids = Math.max(0, Math.floor(Number(svc.children) || 0)) > 0;
     if (!hasKids) {
       clearChildAgesIfZero(0, svc);
@@ -2218,19 +2218,25 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       refs.childAgeWrap.hidden = !hasKids;
     }
     if (typeof refs.syncChildAges === 'function') refs.syncChildAges();
-    refs.roomValEl.textContent = formatServiceRoomSummary(svc);
-    if (svc.surcharges.length > 0) {
-      refs.surchargeTagEl.textContent = `+ ${svc.surcharges.length} phụ thu`;
-      refs.surchargeTagEl.hidden = false;
-    } else {
-      refs.surchargeTagEl.hidden = true;
+    if (refs.roomValEl) refs.roomValEl.textContent = formatServiceRoomSummary(svc);
+    if (refs.surchargeTagEl) {
+      if (svc.surcharges.length > 0) {
+        refs.surchargeTagEl.textContent = `+ ${svc.surcharges.length} phụ thu`;
+        refs.surchargeTagEl.hidden = false;
+      } else {
+        refs.surchargeTagEl.hidden = true;
+      }
     }
-    refs.sellValEl.textContent = m.missingSellCount > 0
-      ? (m.loadingSellCount > 0 ? 'Đang tra giá' : 'Chưa có giá')
-      : formatVnd(m.sellTotal);
-    refs.sellValEl.classList.toggle('is-missing-net', m.missingSellCount > 0);
-    refs.netValEl.textContent = m.hasCompleteNet ? formatVnd(m.netTotal) : 'Chờ NET';
-    refs.netValEl.classList.toggle('is-missing-net', !m.hasCompleteNet);
+    if (refs.sellValEl) {
+      refs.sellValEl.textContent = m.missingSellCount > 0
+        ? (m.loadingSellCount > 0 ? 'Đang tra giá' : 'Chưa có giá')
+        : formatVnd(m.sellTotal);
+      refs.sellValEl.classList.toggle('is-missing-net', m.missingSellCount > 0);
+    }
+    if (refs.netValEl) {
+      refs.netValEl.textContent = m.hasCompleteNet ? formatVnd(m.netTotal) : 'Chờ NET';
+      refs.netValEl.classList.toggle('is-missing-net', !m.hasCompleteNet);
+    }
 
     // Update individual room/surcharge subtotal badges
     const isHotel = svc.serviceType === 'hotel';
@@ -2730,9 +2736,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
       cardHead.append(titleBtn, headBtns);
 
-      // 2. Summary row (childAgeWrap is placed right below paxGrid inside editor so iOS mobile never hides/clips it)
+      // 2. Collapsed compact summary row (T21-M07: shown ONLY when collapsed; redundant 4-column Hạng phòng / Giá bán / NET / CODE / + Thêm row removed completely above Loại dịch vụ)
       const summaryRow = doc.createElement('div');
       summaryRow.className = 'ops-do-svc-summary-row';
+      summaryRow.hidden = Boolean(svc.expanded);
 
       const summaryEl = doc.createElement('div');
       summaryEl.className = 'ops-do-svc-summary-txt';
@@ -2798,100 +2805,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       childAgeWrap.append(childAgeLbl, childAgeInput, childAgeOpt, childAgeHint);
       summaryRow.append(summaryEl);
 
-      // 3. 4-Column Metrics Row + "+ Thêm" menu (Mẫu A & Mẫu B)
-      const metricsDivider = doc.createElement('hr');
-      metricsDivider.className = 'ops-do-divider';
-
-      const metricsRow = doc.createElement('div');
-      metricsRow.className = 'ops-do-svc-metrics';
-
-      function makeMetricCell(label) {
-        const cell = doc.createElement('div');
-        cell.className = 'ops-do-metric-cell';
-        const l = doc.createElement('span');
-        l.className = 'ops-do-metric-lbl';
-        l.textContent = label;
-        const v = doc.createElement('strong');
-        v.className = 'ops-do-metric-val';
-        cell.append(l, v);
-        return { cell, v };
-      }
-
-      const mRoom = makeMetricCell('Hạng phòng');
-      const surchargeTagEl = doc.createElement('span');
-      surchargeTagEl.className = 'ops-do-metric-sub';
-      surchargeTagEl.hidden = true;
-      mRoom.cell.appendChild(surchargeTagEl);
-
-      const mSell = makeMetricCell('Giá bán');
-      const mNet = makeMetricCell('NET');
-      const mCode = makeMetricCell('CODE');
-      mCode.v.textContent = 'Chờ CODE';
-
-      // "+ Thêm" dropdown trigger & 2-item menu
-      const addMenuWrap = doc.createElement('div');
-      addMenuWrap.className = 'ops-do-add-menu-wrap';
-
-      const addMenuBtn = doc.createElement('button');
-      addMenuBtn.type = 'button';
-      addMenuBtn.className = 'ops-do-add-trigger';
-      addMenuBtn.setAttribute('data-action', 'toggle-add-menu');
-      addMenuBtn.setAttribute('aria-haspopup', 'menu');
-      const addMenuBtnTxt = doc.createElement('span');
-      addMenuBtnTxt.textContent = '+ Thêm';
-      addMenuBtn.append(addMenuBtnTxt, createChevronDownSvg(doc));
-
-      const addMenuPop = doc.createElement('div');
-      addMenuPop.className = 'ops-do-add-menu';
-      addMenuPop.setAttribute('role', 'menu');
-      addMenuPop.hidden = openAddMenuSvcUid !== svc.uid;
-
-      const addRoomMenuItem = doc.createElement('button');
-      addRoomMenuItem.type = 'button';
-      addRoomMenuItem.className = 'ops-do-add-menu-item';
-      addRoomMenuItem.setAttribute('role', 'menuitem');
-      addRoomMenuItem.setAttribute('data-action', 'add-room-line');
-      addRoomMenuItem.textContent = 'Thêm hạng phòng';
-      addRoomMenuItem.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        openAddMenuSvcUid = '';
-        svc.roomLines.push(createRoomLine({}));
-        svc.expanded = true;
-        resetSubmissionKey();
-        renderServices();
-        updateTotalsUi();
-      });
-
-      const addSurchargeMenuItem = doc.createElement('button');
-      addSurchargeMenuItem.type = 'button';
-      addSurchargeMenuItem.className = 'ops-do-add-menu-item';
-      addSurchargeMenuItem.setAttribute('role', 'menuitem');
-      addSurchargeMenuItem.setAttribute('data-action', 'add-surcharge');
-      addSurchargeMenuItem.textContent = 'Thêm phụ thu';
-      addSurchargeMenuItem.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        openAddMenuSvcUid = '';
-        svc.surcharges.push(createSurchargeLine({ nights: svc.serviceType === 'hotel' ? svc.nights : 1 }));
-        svc.expanded = true;
-        resetSubmissionKey();
-        renderServices();
-        updateTotalsUi();
-      });
-
-      addMenuPop.append(addRoomMenuItem, addSurchargeMenuItem);
-      addMenuBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const nextOpen = addMenuPop.hidden;
-        closeAllAddMenus();
-        if (nextOpen) {
-          openAddMenuSvcUid = svc.uid;
-          addMenuPop.hidden = false;
-        }
-      });
-      addMenuWrap.append(addMenuBtn, addMenuPop);
-
-      metricsRow.append(mRoom.cell, mSell.cell, mNet.cell, mCode.cell, addMenuWrap);
-
       const roomSubtotals = new Map();
       const surchargeSubtotals = new Map();
 
@@ -2901,16 +2814,11 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         childAgeWrap,
         syncChildAges: syncChildAgesUi,
         roomPriceUi: new Map(),
-        roomValEl: mRoom.v,
-        surchargeTagEl,
-        sellValEl: mSell.v,
-        netValEl: mNet.v,
-        addMenuEl: addMenuPop,
         roomSubtotals,
         surchargeSubtotals
       });
 
-      card.append(cardHead, summaryRow, metricsDivider, metricsRow);
+      card.append(cardHead, summaryRow);
 
       // 4. Inline Service Editor Panel (when expanded)
       if (svc.expanded) {
@@ -3141,6 +3049,32 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           ldTag.textContent = 'Đang tải hạng phòng...';
           roomsHeadRight.appendChild(ldTag);
         }
+
+        const addRoomInlineBtn = doc.createElement('button');
+        addRoomInlineBtn.type = 'button';
+        addRoomInlineBtn.className = 'ops-room-mode-btn';
+        addRoomInlineBtn.setAttribute('data-action', 'add-room-line');
+        addRoomInlineBtn.textContent = svc.serviceType === 'hotel' ? '+ Thêm hạng phòng' : '+ Thêm dòng dịch vụ';
+        addRoomInlineBtn.addEventListener('click', () => {
+          svc.roomLines.push(createRoomLine({}));
+          resetSubmissionKey();
+          renderServices();
+          updateTotalsUi();
+        });
+        roomsHeadRight.appendChild(addRoomInlineBtn);
+
+        const addSurchargeInlineBtn = doc.createElement('button');
+        addSurchargeInlineBtn.type = 'button';
+        addSurchargeInlineBtn.className = 'ops-room-mode-btn';
+        addSurchargeInlineBtn.setAttribute('data-action', 'add-surcharge');
+        addSurchargeInlineBtn.textContent = '+ Thêm phụ thu';
+        addSurchargeInlineBtn.addEventListener('click', () => {
+          svc.surcharges.push(createSurchargeLine({ nights: svc.serviceType === 'hotel' ? svc.nights : 1 }));
+          resetSubmissionKey();
+          renderServices();
+          updateTotalsUi();
+        });
+        roomsHeadRight.appendChild(addSurchargeInlineBtn);
 
         roomsHead.append(roomsTitle, roomsHeadRight);
         roomsSec.appendChild(roomsHead);

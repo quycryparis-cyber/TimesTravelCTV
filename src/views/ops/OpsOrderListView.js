@@ -19,6 +19,191 @@ import {
 
 export const OPS_ORDER_LIST_CONTRACT_VER = OPS_UI_CONTRACT_VER;
 
+// v6.8.42 (T21-M08, M10, M11): Local browser-safe mirrors of functions/_lib/opsSchema.js contracts
+export const SALES_EXPORT_14_COLUMNS = Object.freeze([
+  Object.freeze({ key: 'orderCode', header: 'Mã nội bộ', align: 'left', width: 16 }),
+  Object.freeze({ key: 'supplierSummary', header: 'Khách sạn/NCC', align: 'left', width: 26 }),
+  Object.freeze({ key: 'supplierCodeRef', header: 'CODE', align: 'left', width: 15 }),
+  Object.freeze({ key: 'guestRepName', header: 'Tên KH', align: 'left', width: 20 }),
+  Object.freeze({ key: 'checkIn', header: 'Check-in', align: 'center', width: 12, type: 'date' }),
+  Object.freeze({ key: 'checkOut', header: 'Check-out', align: 'center', width: 12, type: 'date' }),
+  Object.freeze({ key: 'totalReceivableVnd', header: 'Tổng thu', align: 'right', width: 14, type: 'number' }),
+  Object.freeze({ key: 'totalPayableVnd', header: 'Tổng chi', align: 'right', width: 14, type: 'number' }),
+  Object.freeze({ key: 'profitVnd', header: 'Lợi nhuận', align: 'right', width: 14, type: 'number' }),
+  Object.freeze({ key: 'estimatedCommissionDisplay', header: 'Hoa hồng dự kiến', align: 'right', width: 16 }),
+  Object.freeze({ key: 'remainingReceivableVnd', header: 'Còn nợ', align: 'right', width: 14, type: 'number' }),
+  Object.freeze({ key: 'buyerDisplayName', header: 'CTV/Đại lý/Khách lẻ', align: 'left', width: 22 }),
+  Object.freeze({ key: 'customerSource', header: 'Nguồn khách', align: 'left', width: 15 }),
+  Object.freeze({ key: 'bookingDate', header: 'Ngày đặt', align: 'center', width: 13, type: 'date' })
+]);
+
+export const SALES_EXPORT_FORBIDDEN_COLUMNS = Object.freeze([
+  'SĐT',
+  'Email',
+  'Nhóm khách',
+  'Nhóm/Thị trường',
+  'Ghi chú',
+  'Người tạo',
+  'Nhân viên Điều hành',
+  'Thực thu',
+  'Thực chi',
+  'Còn phải chi',
+  'Số lượng',
+  'Đêm phòng',
+  'Hạng phòng'
+]);
+
+export function normalizeSupplierCodesList(raw) {
+  const parts = Array.isArray(raw) ? raw : String(raw ?? '').split(/[\n,;]+/);
+  const out = [];
+  const seen = new Set();
+  for (const part of parts) {
+    const clean = String(part || '')
+      .replace(/^code\s*[:#-]\s*/i, '')
+      .trim()
+      .toUpperCase()
+      .slice(0, 64);
+    if (!clean || clean.length < 2) continue;
+    if (/^TIMES(?:BK|DVL|TD)\d{3,}$/i.test(clean)) continue;
+    if (seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+export function formatSupplierCodesDisplay(raw) {
+  return normalizeSupplierCodesList(raw).join(', ');
+}
+
+export function resolveOrderCancelDisplayState(order = {}) {
+  const status = String(order?.status || '').trim().toLowerCase();
+  const cancelReq = String(order?.cancelRequestStatus || '').trim().toLowerCase();
+  const items = Array.isArray(order?.items) ? order.items : [];
+  const activeItems = items.filter((it) => it && String(it.itemStatus || '').toLowerCase() !== 'cancelled');
+  const cancelledItems = items.filter((it) => it && String(it.itemStatus || '').toLowerCase() === 'cancelled');
+
+  if (status === 'cancelled' || (items.length > 0 && activeItems.length === 0 && cancelledItems.length > 0)) {
+    return {
+      tone: 'red',
+      rowClass: 'is-cancel-approved',
+      badgeLabel: 'Đã hủy',
+      isApprovedCancelled: true,
+      isPendingCancel: false,
+      isPartialCancelled: false
+    };
+  }
+  if (cancelReq === 'pending_approval' || cancelReq === 'pending' || order?.hasPendingCancelRequest === true) {
+    return {
+      tone: 'amber',
+      rowClass: 'is-cancel-pending',
+      badgeLabel: 'Chờ duyệt hủy',
+      isApprovedCancelled: false,
+      isPendingCancel: true,
+      isPartialCancelled: false
+    };
+  }
+  if (status === 'partially_cancelled' || (cancelledItems.length > 0 && activeItems.length > 0)) {
+    return {
+      tone: 'amber',
+      rowClass: 'is-cancel-partial',
+      badgeLabel: 'Hủy một phần',
+      isApprovedCancelled: false,
+      isPendingCancel: false,
+      isPartialCancelled: true
+    };
+  }
+  return {
+    tone: 'none',
+    rowClass: '',
+    badgeLabel: '',
+    isApprovedCancelled: false,
+    isPendingCancel: false,
+    isPartialCancelled: false
+  };
+}
+
+export function buildSalesExport14WorkbookSpec(rawRows = [], { tabName = 'EXPORT' } = {}) {
+  const rows = (Array.isArray(rawRows) ? rawRows : []).map((r = {}) => {
+    const hasMissingNet = Number(r.netMissingCount || 0) > 0
+      || r.hasCompleteNet === false
+      || r.hasMissingNet === true
+      || (r.orderProfit === null && r.profitVnd === null)
+      || r.estimatedCommissionDisplay === 'Chờ NET';
+    const isPendingPrice = String(r.pricingStatus || '').toUpperCase() === 'PENDING_PRICE'
+      || r.totalReceivable === null;
+    const totalReceivableVnd = isPendingPrice
+      ? ''
+      : Math.max(0, Math.round(Number(r.totalReceivableVnd ?? r.totalReceivable) || 0));
+    const totalPayableVnd = hasMissingNet
+      ? ''
+      : Math.max(0, Math.round(Number(r.totalPayableVnd ?? r.totalNet ?? r.totalPayable) || 0));
+    const rawProfit = r.profitVnd ?? r.orderProfit;
+    const profitVnd = (hasMissingNet || isPendingPrice || rawProfit === null || rawProfit === undefined || rawProfit === '')
+      ? ''
+      : Math.round(Number(rawProfit));
+    const rawComm = r.estimatedCommissionDisplay ?? r.estimatedCommissionVnd ?? r.commissionAmount;
+    let estimatedCommissionDisplay;
+    if (hasMissingNet) {
+      estimatedCommissionDisplay = 'Chờ NET';
+    } else if (isPendingPrice || rawComm === null || rawComm === undefined || rawComm === '') {
+      estimatedCommissionDisplay = 'Chờ đủ dữ liệu';
+    } else if (typeof rawComm === 'string' && !/^-?\d+(\.\d+)?$/.test(rawComm.trim())) {
+      estimatedCommissionDisplay = rawComm.trim();
+    } else {
+      const nComm = Number(rawComm);
+      estimatedCommissionDisplay = Number.isFinite(nComm) ? Math.round(nComm) : 'Chờ đủ dữ liệu';
+    }
+    const remainingReceivableVnd = isPendingPrice
+      ? ''
+      : Math.max(0, Math.round(Number(
+        r.remainingReceivableVnd
+          ?? r.remainingReceivable
+          ?? (Number(totalReceivableVnd || 0) - Number(r.actualReceived || 0))
+      ) || 0));
+    const buyerDisplayName = String(
+      r.buyerDisplayName || r.ctvName || r.agencyName || (r.customerType === 'RETAIL' ? 'Khách lẻ' : '') || 'Khách lẻ'
+    ).trim();
+    return {
+      orderCode: String(r.orderCode || '').trim(),
+      supplierSummary: String(r.supplierSummary || r.serviceName || r.serviceNames || r.primaryServiceName || '').trim(),
+      supplierCodeRef: String(r.supplierCodeRef || r.primarySupplierCodeRef || r.code || '').trim(),
+      guestRepName: String(r.guestRepName || r.guestName || '').trim(),
+      checkIn: String(r.checkIn || '').slice(0, 10),
+      checkOut: String(r.checkOut || '').slice(0, 10),
+      totalReceivableVnd,
+      totalPayableVnd,
+      profitVnd,
+      estimatedCommissionDisplay,
+      remainingReceivableVnd,
+      buyerDisplayName,
+      customerSource: String(r.customerSource || r.source || r.customerChannel || '').trim(),
+      bookingDate: String(r.bookingDate || r.bookedDate || '').slice(0, 10)
+    };
+  });
+
+  const sumRec = rows.reduce((s, r) => s + (typeof r.totalReceivableVnd === 'number' ? r.totalReceivableVnd : 0), 0);
+  const sumPay = rows.reduce((s, r) => s + (typeof r.totalPayableVnd === 'number' ? r.totalPayableVnd : 0), 0);
+  const sumProf = rows.reduce((s, r) => s + (typeof r.profitVnd === 'number' ? r.profitVnd : 0), 0);
+  const sumRem = rows.reduce((s, r) => s + (typeof r.remainingReceivableVnd === 'number' ? r.remainingReceivableVnd : 0), 0);
+  const lastRow = rows.length + 2;
+  const summaryTopRow = {
+    orderCode: `TỔNG (${rows.length} đơn)`,
+    totalReceivableVnd: rows.length > 0 ? { formula: `SUM(G3:G${lastRow})`, value: sumRec } : 0,
+    totalPayableVnd: rows.length > 0 ? { formula: `SUM(H3:H${lastRow})`, value: sumPay } : 0,
+    profitVnd: rows.length > 0 ? { formula: `SUM(I3:I${lastRow})`, value: sumProf } : 0,
+    remainingReceivableVnd: rows.length > 0 ? { formula: `SUM(K3:K${lastRow})`, value: sumRem } : 0
+  };
+
+  return {
+    tabName,
+    columns: SALES_EXPORT_14_COLUMNS.map((c) => ({ ...c })),
+    rows,
+    summaryTopRow
+  };
+}
+
 const ORDER_TABS = Object.freeze([
   { key: 'ALL', label: 'Tất cả' },
   { key: 'BOOKING', label: 'Booking' },
@@ -76,6 +261,8 @@ function createDefaultState() {
     q: '',
     status: '',
     todoFilter: '',
+    netFilter: '',
+    excludeCancelled: false,
     ctvCategory: 'all',
     bookedFrom: '',
     bookedTo: '',
@@ -555,6 +742,7 @@ function countActiveAdvancedFilters(state, roleFlags) {
   if (state.checkOutFrom || state.checkOutTo) n += 1;
   if (state.status) n += 1;
   if (state.todoFilter) n += 1;
+  if (state.netFilter) n += 1;
   if (roleFlags.canFilterBranch && state.branch) n += 1;
   if (roleFlags.canFilterSales && state.salesEmail) n += 1;
   if (Array.isArray(state.accountGroups) && state.accountGroups.length > 0) n += 1;
@@ -577,10 +765,44 @@ function isOrderHasCodeUnreturnedLocal(order) {
       const itSt = String(it.itemStatus || it.status || '').trim().toLowerCase();
       if (itSt === 'cancelled' || itSt === 'deleted') return false;
       const hasCode = Boolean(String(it.supplierCodeRef || '').trim());
-      return hasCode && it.codeReturnedToCtv !== true;
+      return hasCode && it.codeReturnedToCtv !== true && it.codeReturnedToCustomer !== true && it.codeDeliveredToCustomer !== true;
     });
   }
-  return Boolean(String(order.primarySupplierCodeRef || '').trim()) && order.codeReturnedToCustomer !== true;
+  return Boolean(String(order.primarySupplierCodeRef || '').trim())
+    && order.codeReturnedToCustomer !== true
+    && order.codeReturnedToCtv !== true
+    && order.codeDeliveredToCustomer !== true;
+}
+
+function isOrderMissingNetLocal(order) {
+  if (!order || typeof order !== 'object') return false;
+  if (order.isDeleted === true) return false;
+  const st = String(order.status || '').trim().toLowerCase();
+  if (st === 'cancelled' || st === 'deleted') return false;
+  if (order.pricingStatus === 'PENDING_PRICE' || order.isPendingPrice === true) return false;
+  if (Array.isArray(order.items) && order.items.length > 0) {
+    const activeItems = order.items.filter((it) => {
+      if (!it || typeof it !== 'object') return false;
+      const itSt = String(it.itemStatus || it.status || '').trim().toLowerCase();
+      return itSt !== 'cancelled' && itSt !== 'deleted' && it.isDeleted !== true;
+    });
+    if (activeItems.length > 0) {
+      const anyMissing = activeItems.some((it) => {
+        if (Number(it.netMissingCount) > 0 || String(it.netStatus || '').trim().toLowerCase() === 'missing') return true;
+        const rawItemNet = it.itemNetTotal ?? it.lineNetTotal ?? it.netTotal;
+        if (rawItemNet === null || rawItemNet === undefined || String(rawItemNet).trim() === '') return true;
+        return !Number.isFinite(Number(rawItemNet)) || Number(rawItemNet) <= 0;
+      });
+      if (anyMissing) return true;
+    }
+  }
+  if (Number(order.netMissingCount || 0) > 0) return true;
+  if (order.hasCompleteNet === false) return true;
+  const rawNet = (order.totalNet !== undefined && order.totalNet !== null && String(order.totalNet).trim() !== '')
+    ? order.totalNet
+    : order.totalPayable;
+  const netMissingByVal = rawNet === undefined || rawNet === null || String(rawNet).trim() === '' || Number(rawNet) <= 0;
+  return netMissingByVal && (order.orderProfit === null || order.orderProfit === undefined);
 }
 
 function filterOrdersLocally(orders, state, roleFlags = {}) {
@@ -605,6 +827,9 @@ function filterOrdersLocally(orders, state, roleFlags = {}) {
   const seenOrderCodes = new Set();
 
   return orders.filter((ord) => {
+    if (state.excludeCancelled === true && (ord.status === 'cancelled' || ord.status === 'deleted' || ord.isDeleted === true)) {
+      return false;
+    }
     if (state.orderType && state.orderType !== 'ALL' && ord.orderType !== state.orderType) {
       return false;
     }
@@ -612,6 +837,19 @@ function filterOrdersLocally(orders, state, roleFlags = {}) {
       return false;
     }
     if (state.todoFilter === 'has_code_unreturned' && !isOrderHasCodeUnreturnedLocal(ord)) {
+      return false;
+    }
+    if (state.todoFilter === 'waiting_code') {
+      const st = String(ord.status || '').trim().toLowerCase();
+      const hasCode = Boolean(String(ord.primarySupplierCodeRef || '').trim());
+      if (st === 'cancelled' || st === 'deleted' || st === 'draft_unsent' || st === 'send_error') return false;
+      if (!(st === 'waiting_supplier' || (!hasCode && st !== 'completed'))) return false;
+    }
+    if (state.todoFilter === 'unsent_orders') {
+      const st = String(ord.status || '').trim().toLowerCase();
+      if (st !== 'draft_unsent' && st !== 'send_error') return false;
+    }
+    if ((state.netFilter === 'missing_net' || state.todoFilter === 'missing_net') && !isOrderMissingNetLocal(ord)) {
       return false;
     }
     if (state.needFixOnly === true) {
@@ -823,20 +1061,73 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
   const state = getSharedState(ctx);
   if (params && typeof params === 'object') {
-    if (params.orderType && ORDER_TABS.some((t) => t.key === params.orderType)) {
-      state.orderType = params.orderType;
-    } else if (params.tab === 'ctv_requests') {
+    const hasDrilldownFilter = Boolean(
+      (typeof params.todoFilter === 'string' && params.todoFilter.trim())
+      || (typeof params.netFilter === 'string' && params.netFilter.trim())
+    );
+    const explicitTabLower = String(params.tab || '').trim().toLowerCase();
+    if (explicitTabLower === 'ctv_requests') {
       state.orderType = 'CTV_REQUESTS';
+    } else if (explicitTabLower === 'all' || hasDrilldownFilter) {
+      // T21-M14 & T21-M18A: Always reset stale tab (e.g. CTV_REQUESTS) back to ALL when drilling down from Dashboard
+      state.orderType = 'ALL';
+    } else if (params.orderType && ORDER_TABS.some((t) => t.key === params.orderType)) {
+      state.orderType = params.orderType;
     }
+
     if (typeof params.q === 'string') state.q = params.q;
-    if (typeof params.status === 'string') state.status = params.status;
+    if (typeof params.netFilter === 'string') {
+      state.netFilter = params.netFilter;
+      if (params.netFilter === 'missing_net') {
+        state.orderType = 'ALL';
+        state.status = '';
+        if (params.todoFilter === undefined) state.todoFilter = '';
+      }
+    } else if (hasDrilldownFilter || typeof params.status === 'string') {
+      state.netFilter = '';
+    }
+
     if (typeof params.todoFilter === 'string') {
       state.todoFilter = params.todoFilter;
-      if (params.todoFilter && params.status === undefined) {
-        state.status = '';
+      if (params.todoFilter) {
+        state.orderType = 'ALL';
+        if (params.todoFilter === 'has_code_unreturned') {
+          // NEVER map has_code_unreturned to status='confirmed'
+          state.status = '';
+        } else if (params.status === undefined) {
+          state.status = '';
+        }
       }
     } else if (typeof params.status === 'string' && params.todoFilter === undefined) {
       state.todoFilter = '';
+    }
+
+    if (typeof params.status === 'string') {
+      if (state.todoFilter === 'has_code_unreturned' || state.netFilter === 'missing_net') {
+        state.status = '';
+      } else {
+        state.status = params.status;
+      }
+    }
+
+    if (typeof params.excludeCancelled === 'boolean') {
+      state.excludeCancelled = params.excludeCancelled;
+    } else if (!hasDrilldownFilter && params.status === 'cancelled') {
+      state.excludeCancelled = false;
+    }
+    if (typeof params.branch === 'string' && roleFlags.canFilterBranch) {
+      state.branch = params.branch;
+    }
+    if (typeof params.salesEmail === 'string' && roleFlags.canFilterSales) {
+      state.salesEmail = params.salesEmail;
+    }
+    if (typeof params.dateFrom === 'string') {
+      state.dateFrom = params.dateFrom;
+      state.checkInFrom = params.dateFrom;
+    }
+    if (typeof params.dateTo === 'string') {
+      state.dateTo = params.dateTo;
+      state.checkInTo = params.dateTo;
     }
     if (typeof params.category === 'string') {
       state.ctvCategory = params.category || 'all';
@@ -883,6 +1174,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   let searchTimer = null;
   let destroyed = false;
   let openMenuEl = null;
+  let openQuickCodeEl = null;
   let activeModalEl = null;
   const busyCommCodes = new Set();
 
@@ -891,6 +1183,13 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       openMenuEl.parentNode.removeChild(openMenuEl);
     }
     openMenuEl = null;
+  }
+
+  function closeQuickCodePopover() {
+    if (openQuickCodeEl && openQuickCodeEl.parentNode) {
+      openQuickCodeEl.parentNode.removeChild(openQuickCodeEl);
+    }
+    openQuickCodeEl = null;
   }
 
   function lockBackgroundScroll(locked) {
@@ -913,10 +1212,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (openMenuEl && !openMenuEl.contains(ev.target)) {
       closeActionMenu();
     }
+    if (openQuickCodeEl && !openQuickCodeEl.contains(ev.target)) {
+      closeQuickCodePopover();
+    }
   };
   const handleGlobalKeyDown = (ev) => {
     if (ev.key === 'Escape') {
       closeActionMenu();
+      closeQuickCodePopover();
       closeInlineModal();
     }
   };
@@ -1366,6 +1669,60 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   exportSheetBtn.appendChild(createSvgIcon(doc, 'sheet'));
   exportSheetBtn.appendChild(el(doc, 'span', '', 'Lưu Google Trang tính'));
 
+  const exportStatusSlot = el(doc, 'div', 'tt-ol-export-status-slot');
+  exportStatusSlot.setAttribute('data-export-gsheet-status', 'true');
+  exportStatusSlot.hidden = true;
+
+  function renderExportGsheetStatus(resPayload, targetYm) {
+    exportStatusSlot.innerHTML = '';
+    if (!resPayload || typeof resPayload !== 'object') {
+      exportStatusSlot.hidden = true;
+      return;
+    }
+    const fallbackNames = buildFallbackExportNames(actor, targetYm);
+    const fileName = resPayload.fileName || fallbackNames.sheetBaseName;
+    const tabName = resPayload.tabName || fallbackNames.tabName;
+    const liveUrl = String(resPayload.tabUrl || resPayload.spreadsheetUrl || resPayload.url || '').trim();
+    const isLiveSheet = Boolean(
+      liveUrl
+      && resPayload.isPreviewOnly !== true
+      && resPayload.driver !== 'pilot_sheet_mirror'
+      && resPayload.mode !== 'pilot_mirror_preview'
+    );
+    exportStatusSlot.hidden = false;
+    exportStatusSlot.style.display = 'flex';
+    exportStatusSlot.style.flexWrap = 'wrap';
+    exportStatusSlot.style.alignItems = 'center';
+    exportStatusSlot.style.gap = '8px';
+    exportStatusSlot.style.marginTop = '6px';
+    exportStatusSlot.style.fontSize = '12.5px';
+    if (isLiveSheet) {
+      const a = doc.createElement('a');
+      a.href = liveUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.className = 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm';
+      a.setAttribute('data-action', 'open-live-gsheet');
+      a.textContent = 'Mở Google Trang tính';
+      exportStatusSlot.append(
+        a,
+        el(doc, 'span', '', `${fileName} · Tab: ${tabName}`)
+      );
+    } else {
+      const previewTag = el(
+        doc,
+        'span',
+        'tt-ol-badge',
+        `Xem trước Pilot (chưa ghi Drive thật) · ${fileName} · ${tabName}`
+      );
+      previewTag.setAttribute('data-pilot-preview-banner', 'true');
+      previewTag.style.background = '#FEF3C7';
+      previewTag.style.color = '#92400E';
+      previewTag.style.border = '1px solid #F59E0B';
+      exportStatusSlot.appendChild(previewTag);
+    }
+  }
+
   function openPilotSheetMirrorModal(resPayload, targetYm) {
     closeInlineModal();
     const spec = resPayload?.spec || {};
@@ -1374,13 +1731,15 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const fallbackNames = buildFallbackExportNames(actor, targetYm);
     const fileName = resPayload?.fileName || fallbackNames.sheetBaseName;
     const tabName = resPayload?.tabName || fallbackNames.tabName;
-    const sheetUrl = resPayload?.spreadsheetUrl || resPayload?.url || '';
+    const sheetUrl = String(resPayload?.tabUrl || resPayload?.spreadsheetUrl || resPayload?.url || '').trim();
     const isLiveSheet = Boolean(
-      resPayload?.driver === 'google_sheets_api'
-      && sheetUrl
+      sheetUrl
       && resPayload?.isPreviewOnly !== true
+      && resPayload?.driver !== 'pilot_sheet_mirror'
+      && resPayload?.mode !== 'pilot_mirror_preview'
     );
     const isPreviewOnly = !isLiveSheet;
+    const useSales14 = roleFlags.isSalesOnly || !roleFlags.canSeeActualPaid;
 
     const backdrop = el(doc, 'div', 'tt-ol-modal-backdrop is-mirror-sheet');
     backdrop.setAttribute('data-ops-export-modal', isPreviewOnly ? 'pilot_preview' : 'live_gsheet');
@@ -1407,7 +1766,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         doc,
         'div',
         'tt-ol-mirror-preview-banner',
-        'Chế độ Xem trước Pilot: Dữ liệu chỉ lưu trong bản xem trước Pilot Mirror (chưa tạo hay ghi file thật trên Google Drive). Mọi ghi chú tay ở Cột 13 (Note) được bảo toàn khi xuất lại.'
+        'Chế độ Xem trước Pilot: Dữ liệu chỉ lưu trong bản xem trước Pilot Mirror (chưa tạo hay ghi file thật trên Google Drive).'
       );
       previewNotice.setAttribute('data-pilot-preview-banner', 'true');
       mBody.appendChild(previewNotice);
@@ -1418,8 +1777,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       `Tab: ${tabName}`,
       `${rows.length} đơn`,
       `Bảo toàn ${Number(resPayload?.preservedManualNotesCount) || 0} ghi chú`,
-      spec.canSeeActualPaid === false
-        ? '23 cột A–W mẫu Kiều Giang (Sales: để trống Thực chi)'
+      useSales14
+        ? '14 cột chuẩn Sales (ẩn toàn bộ cột tài chính nội bộ)'
         : 'Đủ 23 cột A–W mẫu Kiều Giang'
     ];
     infoBox.textContent = noteParts.join(' · ');
@@ -1433,7 +1792,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       a.rel = 'noopener noreferrer';
       a.className = 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm';
       a.setAttribute('data-action', 'open-live-gsheet');
-      a.textContent = 'Mở Google Trang tính';
+      a.textContent = `Mở Google Trang tính (${fileName} · ${tabName})`;
       linkRow.appendChild(a);
       mBody.appendChild(linkRow);
     }
@@ -1548,8 +1907,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     state.exportMonth = ym;
     syncSharedState(ctx, state);
     exportXlsxBtn.disabled = true;
+    const isSalesExport14 = roleFlags.isSalesOnly || !roleFlags.canSeeActualPaid;
+    const requestedFormat = isSalesExport14 ? 'sales_14' : 'kieu_giang_23';
     try {
-      const res = await client.exportMyOrdersMonthly({ mode: 'xlsx_data', format: 'kieu_giang_23', ym });
+      const res = await client.exportMyOrdersMonthly({ mode: 'xlsx_data', format: requestedFormat, ym });
       const spec = res?.spec || {};
       const fallbackNames = buildFallbackExportNames(actor, ym);
       const {
@@ -1559,14 +1920,25 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         triggerXlsxDownload
       } = await import('../../utils/OpsXlsxBuilder.js');
       const tabName = res?.tabName || spec.tabName || fallbackNames.tabName;
-      const exportColumns = Array.isArray(spec.columns) && spec.columns.length === 23
-        ? spec.columns
-        : KIEU_GIANG_23_COLUMNS;
-      const exportRows = Array.isArray(spec.rows) ? spec.rows : [];
-      const hideActualPaid = spec.canSeeActualPaid === false || !roleFlags.canSeeActualPaid;
-      const summaryTopRow = (spec.summaryTopRow && typeof spec.summaryTopRow === 'object')
-        ? spec.summaryTopRow
-        : buildKieuGiang23SummaryRow(exportRows, { hideActualPaid });
+      const rawRows = Array.isArray(spec.rows) ? spec.rows : [];
+      let exportColumns;
+      let exportRows;
+      let summaryTopRow;
+      if (isSalesExport14) {
+        const sales14Spec = buildSalesExport14WorkbookSpec(rawRows, { tabName });
+        exportColumns = sales14Spec.columns;
+        exportRows = sales14Spec.rows;
+        summaryTopRow = sales14Spec.summaryTopRow;
+      } else {
+        exportColumns = Array.isArray(spec.columns) && spec.columns.length === 23
+          ? spec.columns
+          : KIEU_GIANG_23_COLUMNS;
+        exportRows = rawRows;
+        const hideActualPaid = spec.canSeeActualPaid === false || !roleFlags.canSeeActualPaid;
+        summaryTopRow = (spec.summaryTopRow && typeof spec.summaryTopRow === 'object')
+          ? spec.summaryTopRow
+          : buildKieuGiang23SummaryRow(exportRows, { hideActualPaid });
+      }
       const bytes = buildOpsWorkbookXlsx({
         sheets: [{
           name: tabName,
@@ -1577,12 +1949,17 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         canViewFinancialColumns: true,
         canViewNet: true,
         canViewCommission: true,
-        canViewActualPaid: true
+        canViewActualPaid: !isSalesExport14
       });
       const fileName = res?.xlsxFileName || res?.fileName || fallbackNames.xlsxFileName;
       triggerXlsxDownload(bytes, fileName);
       const count = exportRows.length;
-      ctx.onToast?.(`Đã xuất ${count} đơn (${tabName}) ra ${fileName} theo mẫu 23 cột A–W.`, 'success');
+      ctx.onToast?.(
+        isSalesExport14
+          ? `Đã xuất ${count} đơn (${tabName}) ra ${fileName} theo mẫu 14 cột chuẩn Sales.`
+          : `Đã xuất ${count} đơn (${tabName}) ra ${fileName} theo mẫu 23 cột A–W.`,
+        'success'
+      );
     } catch (err) {
       ctx.onToast?.(err?.message || 'Không thể xuất file Excel tháng này.', 'error');
     } finally {
@@ -1599,14 +1976,19 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     state.exportMonth = ym;
     syncSharedState(ctx, state);
     exportSheetBtn.disabled = true;
+    const isSalesExport14 = roleFlags.isSalesOnly || !roleFlags.canSeeActualPaid;
+    const requestedFormat = isSalesExport14 ? 'sales_14' : 'kieu_giang_23';
     try {
-      const res = await client.exportMyOrdersMonthly({ mode: 'gsheet', format: 'kieu_giang_23', ym });
+      const res = await client.exportMyOrdersMonthly({ mode: 'gsheet', format: requestedFormat, ym });
       if (destroyed) return;
+      const liveUrl = String(res?.tabUrl || res?.spreadsheetUrl || res?.url || '').trim();
       const isLiveSheet = Boolean(
-        res?.driver === 'google_sheets_api'
-        && (res?.spreadsheetUrl || res?.url)
+        liveUrl
         && res?.isPreviewOnly !== true
+        && res?.driver !== 'pilot_sheet_mirror'
+        && res?.mode !== 'pilot_mirror_preview'
       );
+      renderExportGsheetStatus(res, ym);
       if (isLiveSheet) {
         ctx.onToast?.(`Đã lưu Google Trang tính ${res.fileName || ''} (${res.tabName || ym}).`, 'success');
       } else {
@@ -1617,7 +1999,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       const errCode = String(err?.code || err?.error || '');
       if (errCode === 'EXPORT_DRIVE_FOLDER_NOT_CONFIGURED') {
         ctx.onToast?.(
-          err?.message || 'Chưa cấu hình OPS_SALES_EXPORT_ROOT_FOLDER_ID. Vui lòng nạp biến trên Cloudflare hoặc dùng Xuất Excel (.xlsx) 23 cột.',
+          err?.message || 'Chưa cấu hình OPS_SALES_EXPORT_ROOT_FOLDER_ID. Vui lòng nạp biến trên Cloudflare hoặc dùng Xuất Excel (.xlsx).',
           'warn'
         );
       } else {
@@ -1629,12 +2011,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   });
 
   exportActions.append(exportXlsxBtn, exportSheetBtn);
-  exportBar.append(exportMonthWrap, exportActions);
+  exportBar.append(exportMonthWrap, exportActions, exportStatusSlot);
   surface.appendChild(exportBar);
 
   function clearAllAdvancedFilters({ closePanel = false } = {}) {
     state.status = '';
     state.todoFilter = '';
+    state.netFilter = '';
+    state.excludeCancelled = false;
     state.bookedFrom = '';
     state.bookedTo = '';
     state.checkInFrom = '';
@@ -1728,12 +2112,25 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (state.todoFilter) {
       const todoLabel = state.todoFilter === 'has_code_unreturned'
         ? 'Có code chưa trả khách'
-        : `Việc cần làm: ${state.todoFilter}`;
+        : (state.todoFilter === 'waiting_code'
+          ? 'Chờ NCC trả CODE'
+          : (state.todoFilter === 'unsent_orders'
+            ? 'Chưa gửi NCC'
+            : `Việc cần làm: ${state.todoFilter}`));
       chips.push({
         key: 'todoFilter',
         label: todoLabel,
         clear: () => {
           state.todoFilter = '';
+        }
+      });
+    }
+    if (state.netFilter) {
+      chips.push({
+        key: 'netFilter',
+        label: state.netFilter === 'missing_net' ? 'Đơn thiếu giá NET' : `Lọc NET: ${state.netFilter}`,
+        clear: () => {
+          state.netFilter = '';
         }
       });
     }
@@ -2308,6 +2705,505 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     return actions;
   }
 
+  function resolveOrderServiceCodeEntries(order) {
+    const rawSummaries = Array.isArray(order?.serviceCodeSummaries) && order.serviceCodeSummaries.length > 0
+      ? order.serviceCodeSummaries
+      : (Array.isArray(order?.items) && order.items.length > 0
+        ? order.items.filter((it) => it && String(it.itemStatus || it.status || '').toLowerCase() !== 'cancelled')
+        : []);
+    if (rawSummaries.length > 0) {
+      return rawSummaries.map((s, idx) => {
+        const codes = normalizeSupplierCodesList(
+          Array.isArray(s.supplierCodes) && s.supplierCodes.length > 0 ? s.supplierCodes : s.supplierCodeRef
+        );
+        const dismissed = Array.isArray(s.dismissedAiSuggestionIds) ? s.dismissedAiSuggestionIds : [];
+        const rawSug = s.aiSuggestion || s.emailCodeSuggestion || null;
+        const sugCode = normalizeSupplierCodesList(
+          (rawSug && typeof rawSug === 'object' ? (rawSug.code || rawSug.bestCode) : rawSug) || s.suggestedSupplierCode || ''
+        )[0] || '';
+        const sugId = String(
+          (rawSug && typeof rawSug === 'object' ? (rawSug.suggestionId || rawSug.sourceMessageId || rawSug.emailId) : '') || sugCode || ''
+        ).trim();
+        const isManual = String(s.supplierCodeSource || '').toLowerCase() === 'manual';
+        const isDismissed = String(rawSug?.status || s.supplierCodeSuggestionStatus || '').toLowerCase() === 'dismissed'
+          || Boolean(sugId && dismissed.includes(sugId));
+        const aiSuggestion = (sugCode && !isDismissed && !(isManual && codes.length > 0))
+          ? { code: sugCode, suggestionId: sugId || sugCode }
+          : null;
+        return {
+          itemId: String(s.itemId || `${order.orderCode}_i${idx + 1}`),
+          supplierName: String(s.supplierName || s.title || order.primaryServiceName || `Dịch vụ ${idx + 1}`).trim(),
+          checkIn: String(s.checkIn || order.checkIn || '').slice(0, 10),
+          checkOut: String(s.checkOut || order.checkOut || '').slice(0, 10),
+          supplierCodes: codes,
+          supplierCodeRef: formatSupplierCodesDisplay(codes),
+          supplierCodeSource: String(s.supplierCodeSource || ''),
+          aiSuggestion
+        };
+      });
+    }
+    const singleCodes = normalizeSupplierCodesList(
+      Array.isArray(order?.supplierCodes) && order.supplierCodes.length > 0
+        ? order.supplierCodes
+        : order?.primarySupplierCodeRef
+    );
+    const topSugCode = normalizeSupplierCodesList(order?.aiSuggestedCode || order?.suggestedSupplierCode || '')[0] || '';
+    const topSugId = String(order?.aiSuggestionId || topSugCode || '').trim();
+    return [{
+      itemId: String(order?.primaryItemId || ''),
+      supplierName: String(order?.primaryServiceName || order?.orderName || 'Dịch vụ').trim(),
+      checkIn: String(order?.checkIn || '').slice(0, 10),
+      checkOut: String(order?.checkOut || '').slice(0, 10),
+      supplierCodes: singleCodes,
+      supplierCodeRef: formatSupplierCodesDisplay(singleCodes),
+      supplierCodeSource: String(order?.supplierCodeSource || ''),
+      aiSuggestion: topSugCode && singleCodes.length === 0 ? { code: topSugCode, suggestionId: topSugId } : null
+    }];
+  }
+
+  async function callQuickSaveCodeFromList(payload) {
+    if (client && typeof client.quickSaveSupplierCode === 'function') {
+      return client.quickSaveSupplierCode(payload);
+    }
+    if (client && typeof client.setItemSupplierCode === 'function') {
+      const mode = payload.dismissAiSuggestionId && payload.supplierCodes === undefined && payload.supplierCodeRef === undefined
+        ? 'dismiss_suggestion'
+        : (payload.source === 'ai_accepted' ? 'accept_suggestion' : 'manual');
+      return client.setItemSupplierCode(
+        payload.orderCode,
+        payload.itemId,
+        payload.supplierCodeRef ?? formatSupplierCodesDisplay(payload.supplierCodes),
+        { mode, source: payload.source || 'manual', supplierCodes: payload.supplierCodes, dismissAiSuggestionId: payload.dismissAiSuggestionId || '' }
+      );
+    }
+    throw new Error('OpsClient chưa hỗ trợ lưu CODE nhanh.');
+  }
+
+  function applyQuickCodeResultToLocalOrder(order, res, targetItemId, nextCodes, { dismissedId = '', source = 'manual' } = {}) {
+    if (res?.order && typeof res.order === 'object') {
+      Object.assign(order, normalizeOrderRow({ ...order, ...res.order }));
+      return;
+    }
+    const summaries = resolveOrderServiceCodeEntries(order);
+    const hit = summaries.find((s) => s.itemId === targetItemId) || summaries[0];
+    if (hit) {
+      if (Array.isArray(nextCodes)) {
+        hit.supplierCodes = nextCodes;
+        hit.supplierCodeRef = formatSupplierCodesDisplay(nextCodes);
+        hit.supplierCodeSource = source;
+      }
+      if (dismissedId) {
+        hit.aiSuggestion = null;
+      }
+    }
+    order.serviceCodeSummaries = summaries;
+    const firstCoded = summaries.find((s) => s.supplierCodeRef);
+    order.primarySupplierCodeRef = firstCoded ? firstCoded.supplierCodeRef : '';
+    order.supplierCodes = firstCoded ? firstCoded.supplierCodes : [];
+    order.missingCodeCount = summaries.filter((s) => !s.supplierCodeRef).length;
+    order.supplierCodeStatus = order.missingCodeCount === 0 && summaries.length > 0
+      ? 'ready'
+      : (order.primarySupplierCodeRef ? 'partial' : 'pending');
+  }
+
+  async function openQuickCodePopover(order, anchorEl, preselectedItemId = '') {
+    const sameOpen = openQuickCodeEl && openQuickCodeEl.getAttribute('data-quick-code-popover') === order.orderCode;
+    closeQuickCodePopover();
+    closeActionMenu();
+    if (sameOpen && !preselectedItemId) return;
+    if (roleFlags.isPersonaReadOnly || order.status === 'cancelled' || order.isDeleted) return;
+
+    const hostWrap = anchorEl?.parentElement;
+    if (!hostWrap) return;
+
+    let entries = resolveOrderServiceCodeEntries(order);
+    const isMultiOrder = entries.length > 1 || Number(order.itemCount) > 1;
+
+    const pop = el(doc, 'div', 'tt-ol-quick-code-popover');
+    pop.setAttribute('data-quick-code-popover', order.orderCode);
+    if (isMultiOrder) pop.setAttribute('data-quick-code-picker', order.orderCode);
+    pop.style.position = 'relative';
+    pop.style.marginTop = '6px';
+    pop.style.padding = '8px 10px';
+    pop.style.background = '#FFFFFF';
+    pop.style.border = '1px solid #CBD5E1';
+    pop.style.borderRadius = '10px';
+    pop.style.boxShadow = '0 8px 20px rgba(15, 23, 42, 0.14)';
+    pop.style.zIndex = '40';
+    pop.style.minWidth = '240px';
+    pop.addEventListener('click', (ev) => ev.stopPropagation());
+
+    hostWrap.appendChild(pop);
+    openQuickCodeEl = pop;
+
+    if (isMultiOrder && entries.length <= 1 && client && typeof client.getOrderDetail === 'function') {
+      pop.textContent = 'Đang tải danh sách dịch vụ...';
+      try {
+        const det = await client.getOrderDetail(order.orderCode);
+        if (destroyed || openQuickCodeEl !== pop) return;
+        const detItems = Array.isArray(det?.items) ? det.items : (Array.isArray(det?.order?.items) ? det.order.items : []);
+        if (detItems.length > 0) {
+          order.items = detItems;
+          entries = resolveOrderServiceCodeEntries(order);
+        }
+      } catch (_) {
+        if (destroyed || openQuickCodeEl !== pop) return;
+      }
+    }
+
+    let activeItemId = preselectedItemId || (entries.length === 1 ? entries[0].itemId : '');
+
+    const renderPopoverInner = () => {
+      pop.innerHTML = '';
+      if (entries.length > 1 && !activeItemId) {
+        const head = el(doc, 'div', '', 'Chọn dịch vụ để nhập CODE:');
+        head.style.fontSize = '12px';
+        head.style.fontWeight = '700';
+        head.style.marginBottom = '6px';
+        pop.appendChild(head);
+
+        for (const entry of entries) {
+          const itemBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm');
+          itemBtn.type = 'button';
+          itemBtn.setAttribute('data-action', 'quick-code-pick-service');
+          itemBtn.setAttribute('data-item-id', entry.itemId);
+          itemBtn.style.display = 'flex';
+          itemBtn.style.flexDirection = 'column';
+          itemBtn.style.alignItems = 'flex-start';
+          itemBtn.style.width = '100%';
+          itemBtn.style.marginBottom = '4px';
+          itemBtn.style.textAlign = 'left';
+          const dateTxt = formatDateDesktopRange(entry.checkIn, entry.checkOut);
+          itemBtn.append(
+            el(doc, 'strong', '', entry.supplierName),
+            el(doc, 'span', '', `${dateTxt} · ${entry.supplierCodeRef ? `CODE: ${entry.supplierCodeRef}` : 'Chờ CODE'}`)
+          );
+          itemBtn.addEventListener('click', () => {
+            activeItemId = entry.itemId;
+            renderPopoverInner();
+          });
+          pop.appendChild(itemBtn);
+        }
+        const closeRow = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', '\u00d7 Đóng');
+        closeRow.type = 'button';
+        closeRow.setAttribute('data-action', 'quick-code-cancel');
+        closeRow.addEventListener('click', closeQuickCodePopover);
+        pop.appendChild(closeRow);
+        return;
+      }
+
+      const target = entries.find((e) => e.itemId === activeItemId) || entries[0];
+      if (!target) return;
+
+      const hdr = el(doc, 'div', '');
+      hdr.style.display = 'flex';
+      hdr.style.justifyContent = 'space-between';
+      hdr.style.alignItems = 'center';
+      hdr.style.marginBottom = '6px';
+      hdr.style.fontSize = '12px';
+      hdr.style.fontWeight = '700';
+      hdr.appendChild(el(doc, 'span', '', entries.length > 1 ? `${target.supplierName}` : `Nhập CODE · ${order.orderCode}`));
+      if (entries.length > 1) {
+        const backPick = el(doc, 'button', 'tt-ol-link-btn', 'Đổi dịch vụ');
+        backPick.type = 'button';
+        backPick.addEventListener('click', () => {
+          activeItemId = '';
+          renderPopoverInner();
+        });
+        hdr.appendChild(backPick);
+      }
+      pop.appendChild(hdr);
+
+      if (target.aiSuggestion && target.aiSuggestion.code) {
+        const aiRow = el(doc, 'div', 'tt-ol-ai-code-pill');
+        aiRow.setAttribute('data-ai-code-pill', 'true');
+        aiRow.style.display = 'flex';
+        aiRow.style.alignItems = 'center';
+        aiRow.style.gap = '6px';
+        aiRow.style.marginBottom = '6px';
+        aiRow.style.padding = '3px 7px';
+        aiRow.style.borderRadius = '8px';
+        aiRow.style.background = '#E0F2FE';
+        aiRow.style.color = '#075985';
+        aiRow.style.fontSize = '12px';
+        aiRow.appendChild(el(doc, 'span', '', `AI gợi ý: ${target.aiSuggestion.code}`));
+
+        const accBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm');
+        accBtn.type = 'button';
+        accBtn.setAttribute('data-action', 'quick-code-accept-ai');
+        accBtn.setAttribute('aria-label', 'Nhận CODE AI gợi ý');
+        accBtn.appendChild(createSvgIcon(doc, 'check'));
+        accBtn.appendChild(el(doc, 'span', '', 'Nhận'));
+        accBtn.addEventListener('click', async () => {
+          accBtn.disabled = true;
+          try {
+            const res = await callQuickSaveCodeFromList({
+              orderCode: order.orderCode,
+              itemId: target.itemId,
+              supplierCodes: [target.aiSuggestion.code],
+              supplierCodeRef: target.aiSuggestion.code,
+              source: 'ai_accepted'
+            });
+            applyQuickCodeResultToLocalOrder(order, res, target.itemId, [target.aiSuggestion.code], { source: 'ai_accepted' });
+            closeQuickCodePopover();
+            ctx.onToast?.(`Đã lưu CODE AI gợi ý: ${target.aiSuggestion.code}.`, 'success');
+            renderResults();
+          } catch (err) {
+            ctx.onToast?.(err?.message || 'Không thể nhận CODE AI gợi ý.', 'error');
+            accBtn.disabled = false;
+          }
+        });
+
+        const disBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', '\u00d7');
+        disBtn.type = 'button';
+        disBtn.setAttribute('data-action', 'quick-code-dismiss-ai');
+        disBtn.setAttribute('aria-label', 'Bỏ qua CODE AI gợi ý');
+        disBtn.addEventListener('click', async () => {
+          disBtn.disabled = true;
+          try {
+            const res = await callQuickSaveCodeFromList({
+              orderCode: order.orderCode,
+              itemId: target.itemId,
+              dismissAiSuggestionId: target.aiSuggestion.suggestionId || target.aiSuggestion.code
+            });
+            applyQuickCodeResultToLocalOrder(order, res, target.itemId, null, {
+              dismissedId: target.aiSuggestion.suggestionId || target.aiSuggestion.code
+            });
+            target.aiSuggestion = null;
+            ctx.onToast?.('Đã bỏ qua gợi ý AI cho email này.', 'info');
+            renderPopoverInner();
+          } catch (err) {
+            ctx.onToast?.(err?.message || 'Không thể bỏ qua gợi ý AI.', 'error');
+            disBtn.disabled = false;
+          }
+        });
+
+        aiRow.append(accBtn, disBtn);
+        pop.appendChild(aiRow);
+      }
+
+      const inp = doc.createElement('input');
+      inp.type = 'text';
+      inp.className = 'tt-ol-input';
+      inp.setAttribute('data-field', 'quick-code-input');
+      inp.placeholder = 'Nhập CODE NCC (nhiều CODE cách dấu phẩy)';
+      inp.value = target.supplierCodeRef || '';
+      inp.style.width = '100%';
+      inp.style.marginBottom = '6px';
+      pop.appendChild(inp);
+
+      const btnRow = el(doc, 'div', '');
+      btnRow.style.display = 'flex';
+      btnRow.style.gap = '6px';
+
+      const saveBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm');
+      saveBtn.type = 'button';
+      saveBtn.setAttribute('data-action', 'quick-code-save');
+      saveBtn.appendChild(createSvgIcon(doc, 'check'));
+      saveBtn.appendChild(el(doc, 'span', '', 'Lưu'));
+      saveBtn.addEventListener('click', async () => {
+        const rawText = String(inp.value || '').trim();
+        if (!rawText && target.supplierCodeRef) {
+          const okClear = typeof globalThis?.confirm === 'function'
+            ? globalThis.confirm('Bạn có chắc muốn xóa CODE đã lưu của dịch vụ này?')
+            : true;
+          if (!okClear) return;
+        }
+        const codes = normalizeSupplierCodesList(rawText);
+        if (rawText && codes.length === 0) {
+          ctx.onToast?.('Mã nội bộ TIMESBK... không phải CODE NCC.', 'warn');
+          return;
+        }
+        saveBtn.disabled = true;
+        try {
+          const res = await callQuickSaveCodeFromList({
+            orderCode: order.orderCode,
+            itemId: target.itemId,
+            supplierCodes: codes,
+            supplierCodeRef: formatSupplierCodesDisplay(codes),
+            source: 'manual'
+          });
+          applyQuickCodeResultToLocalOrder(order, res, target.itemId, codes, { source: 'manual' });
+          closeQuickCodePopover();
+          ctx.onToast?.(codes.length ? `Đã lưu CODE: ${codes.join(', ')}.` : 'Đã xóa CODE dịch vụ.', 'success');
+          renderResults();
+        } catch (err) {
+          ctx.onToast?.(err?.message || 'Không thể lưu CODE.', 'error');
+          saveBtn.disabled = false;
+        }
+      });
+
+      const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', '\u00d7 Đóng');
+      cancelBtn.type = 'button';
+      cancelBtn.setAttribute('data-action', 'quick-code-cancel');
+      cancelBtn.addEventListener('click', closeQuickCodePopover);
+
+      btnRow.append(saveBtn, cancelBtn);
+      pop.appendChild(btnRow);
+    };
+
+    renderPopoverInner();
+  }
+
+  function buildQuickCodeControl(order) {
+    const wrap = el(doc, 'div', 'tt-ol-quick-code-wrap');
+    wrap.style.position = 'relative';
+    const entries = resolveOrderServiceCodeEntries(order);
+    const canEdit = !roleFlags.isPersonaReadOnly && order.status !== 'cancelled' && !order.isDeleted;
+
+    if (entries.length > 1) {
+      const codedCount = entries.filter((e) => Boolean(e.supplierCodeRef)).length;
+      const stackBtn = el(doc, 'button', `tt-ol-code-pill is-${codedCount === entries.length ? 'ready' : (codedCount > 0 ? 'partial' : 'pending')}`);
+      stackBtn.type = 'button';
+      stackBtn.setAttribute('data-action', 'quick-code-open');
+      stackBtn.setAttribute('data-order-code', order.orderCode);
+      stackBtn.disabled = !canEdit;
+      stackBtn.style.display = 'flex';
+      stackBtn.style.flexDirection = 'column';
+      stackBtn.style.alignItems = 'flex-start';
+      stackBtn.style.gap = '2px';
+      stackBtn.style.cursor = canEdit ? 'pointer' : 'default';
+      stackBtn.style.textAlign = 'left';
+
+      for (const entry of entries.slice(0, 3)) {
+        const line = el(
+          doc,
+          'span',
+          'tt-ol-code-stack-line',
+          `${entry.supplierName.slice(0, 22)}: ${entry.supplierCodeRef || 'Chờ CODE'}`
+        );
+        line.style.fontSize = '11.5px';
+        stackBtn.appendChild(line);
+      }
+      const prog = el(doc, 'span', 'tt-ol-code-progress', `${codedCount}/${entries.length} dịch vụ có CODE`);
+      prog.setAttribute('data-code-progress', `${codedCount}/${entries.length}`);
+      prog.style.fontSize = '10.5px';
+      prog.style.opacity = '0.8';
+      stackBtn.appendChild(prog);
+
+      if (canEdit) {
+        stackBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          openQuickCodePopover(order, stackBtn);
+        });
+      }
+      wrap.appendChild(stackBtn);
+      return wrap;
+    }
+
+    const codeInfo = resolveSupplierCodeDisplay(order);
+    const btn = el(doc, 'button', `tt-ol-code-pill is-${codeInfo.state}`);
+    btn.type = 'button';
+    btn.setAttribute('data-action', 'quick-code-open');
+    btn.setAttribute('data-order-code', order.orderCode);
+    btn.disabled = !canEdit;
+    btn.style.cursor = canEdit ? 'pointer' : 'default';
+    btn.textContent = codeInfo.text;
+    if (entries[0]?.aiSuggestion?.code && !entries[0]?.supplierCodeRef) {
+      const aiTag = el(doc, 'span', '', ` · AI gợi ý`);
+      aiTag.style.fontWeight = '700';
+      btn.appendChild(aiTag);
+    }
+    if (canEdit) {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openQuickCodePopover(order, btn);
+      });
+    }
+    wrap.appendChild(btn);
+    return wrap;
+  }
+
+  function openListRequestCancelModal(order) {
+    closeInlineModal();
+    closeActionMenu();
+    const backdrop = el(doc, 'div', 'tt-ol-modal-backdrop');
+    backdrop.setAttribute('data-modal', 'list-request-cancel');
+    const modal = el(doc, 'div', 'tt-ol-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+
+    const head = el(doc, 'div', 'tt-ol-modal-head');
+    head.appendChild(el(doc, 'h3', 'tt-ol-modal-title', `Yêu cầu hủy đơn · ${order.orderCode}`));
+    const closeBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Đóng');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', closeInlineModal);
+    head.appendChild(closeBtn);
+
+    const body = el(doc, 'div', 'tt-ol-modal-body');
+    body.appendChild(el(
+      doc,
+      'div',
+      'tt-ol-note-box',
+      'Yêu cầu hủy sẽ chuyển đơn sang trạng thái Chờ duyệt hủy (nền vàng cam) để Kế toán kiểm tra. Không xóa đơn và chưa trừ doanh thu/công nợ trước khi Kế toán duyệt.'
+    ));
+    const reasonLbl = el(doc, 'label', '', 'Lý do yêu cầu hủy *');
+    const reasonInp = doc.createElement('textarea');
+    reasonInp.className = 'tt-ol-input';
+    reasonInp.setAttribute('data-field', 'list-cancel-reason');
+    reasonInp.placeholder = 'Nhập lý do khách đổi/hủy lịch...';
+    reasonInp.style.width = '100%';
+    reasonInp.style.minHeight = '72px';
+    body.append(reasonLbl, reasonInp);
+
+    const foot = el(doc, 'div', 'tt-ol-modal-foot');
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Quay lại');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeInlineModal);
+    const submitBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Gửi yêu cầu hủy');
+    submitBtn.type = 'button';
+    submitBtn.setAttribute('data-action', 'confirm-list-request-cancel');
+    submitBtn.addEventListener('click', async () => {
+      const reason = reasonInp.value.trim();
+      if (!reason) {
+        ctx.onToast?.('Vui lòng nhập lý do yêu cầu hủy.', 'warn');
+        reasonInp.focus();
+        return;
+      }
+      submitBtn.disabled = true;
+      try {
+        if (typeof client?.requestCancelItem === 'function') {
+          await client.requestCancelItem(order.orderCode, '', reason);
+        } else {
+          throw new Error('OpsClient chưa hỗ trợ gửi yêu cầu hủy.');
+        }
+        order.cancelRequestStatus = 'pending_approval';
+        order.hasPendingCancelRequest = true;
+        closeInlineModal();
+        ctx.onToast?.(`Đã gửi yêu cầu hủy ${order.orderCode} — trạng thái Chờ duyệt hủy.`, 'success');
+        renderResults();
+      } catch (err) {
+        ctx.onToast?.(err?.message || 'Không thể gửi yêu cầu hủy.', 'error');
+        submitBtn.disabled = false;
+      }
+    });
+    foot.append(cancelBtn, submitBtn);
+    modal.append(head, body, foot);
+    backdrop.appendChild(modal);
+    const mountRoot = doc.getElementById('tt-ops-root') || hostEl;
+    mountRoot.appendChild(backdrop);
+    activeModalEl = backdrop;
+    lockBackgroundScroll(true);
+  }
+
+  async function handleListWithdrawCancel(order) {
+    closeActionMenu();
+    if (!client || typeof client.withdrawCancelRequest !== 'function') {
+      ctx.onToast?.('OpsClient chưa hỗ trợ rút yêu cầu hủy.', 'warn');
+      return;
+    }
+    try {
+      await client.withdrawCancelRequest(order.orderCode, 'Rút yêu cầu hủy');
+      if (destroyed) return;
+      order.cancelRequestStatus = 'withdrawn';
+      order.hasPendingCancelRequest = false;
+      ctx.onToast?.(`Đã rút yêu cầu hủy cho đơn ${order.orderCode}.`, 'success');
+      renderResults();
+    } catch (err) {
+      if (!destroyed) ctx.onToast?.(err?.message || 'Không thể rút yêu cầu hủy.', 'error');
+    }
+  }
+
   function openMorePopover(order, anchorBtn) {
     const alreadySame = openMenuEl && openMenuEl.getAttribute('data-menu-order') === order.orderCode;
     closeActionMenu();
@@ -2316,6 +3212,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const menu = el(doc, 'div', 'tt-ol-action-menu');
     menu.setAttribute('role', 'menu');
     menu.setAttribute('data-menu-order', order.orderCode);
+    const cancelDisplay = resolveOrderCancelDisplayState(order);
 
     // IMPORTANT: Never repeat "Mở chi tiết đơn" inside '...' menu (clicking orderCode already opens Detail)
     if (order.status !== 'cancelled' && !order.isDeleted) {
@@ -2335,6 +3232,25 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       finBtn.setAttribute('data-menu-action', 'finance-drawer');
       finBtn.addEventListener('click', () => openFinanceDrawer(order));
       menu.appendChild(finBtn);
+    }
+
+    // T21-M11: Cancel request / Withdraw cancel inside '...' (Sales NEVER sees direct "Hủy đơn" or "Xóa")
+    if (order.status !== 'cancelled' && !order.isDeleted && !roleFlags.isPersonaReadOnly) {
+      if (cancelDisplay.isPendingCancel) {
+        const wdrBtn = el(doc, 'button', 'tt-ol-action-item', 'Rút yêu cầu hủy');
+        wdrBtn.type = 'button';
+        wdrBtn.setAttribute('role', 'menuitem');
+        wdrBtn.setAttribute('data-menu-action', 'withdraw-cancel');
+        wdrBtn.addEventListener('click', () => handleListWithdrawCancel(order));
+        menu.appendChild(wdrBtn);
+      } else {
+        const reqCancelBtn = el(doc, 'button', 'tt-ol-action-item is-danger', 'Yêu cầu hủy');
+        reqCancelBtn.type = 'button';
+        reqCancelBtn.setAttribute('role', 'menuitem');
+        reqCancelBtn.setAttribute('data-menu-action', 'request-cancel');
+        reqCancelBtn.addEventListener('click', () => openListRequestCancelModal(order));
+        menu.appendChild(reqCancelBtn);
+      }
     }
 
     // #7.1: Soft-delete is NEVER shown inside the regular row action menu (Admin-only cleanup zone only).
@@ -2363,25 +3279,34 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
   function buildStatusBadge(status) {
     const meta = STATUS_META[status] || STATUS_META.draft_unsent;
-    const badge = el(doc, 'span', `tt-ol-badge ${meta.cls}`, meta.label);
-    if (status === 'cancelled' || status === 'partially_cancelled') {
-      badge.setAttribute('data-cancel-badge', status);
-      badge.style.background = '#FFE4E6';
+    const label = status === 'cancelled'
+      ? 'Đã hủy'
+      : (status === 'partially_cancelled' ? 'Hủy một phần' : meta.label);
+    const badge = el(doc, 'span', `tt-ol-badge ${meta.cls}`, label);
+    if (status === 'cancelled') {
+      badge.setAttribute('data-cancel-badge', 'cancelled');
+      badge.style.background = '#FEF2F2';
       badge.style.color = '#9F1239';
-      badge.style.border = '1px solid #FDA4AF';
+      badge.style.border = '1px solid #FCA5A5';
+      badge.style.fontWeight = '700';
+    } else if (status === 'partially_cancelled') {
+      badge.setAttribute('data-cancel-badge', 'partially_cancelled');
+      badge.style.background = '#FFFBEB';
+      badge.style.color = '#92400E';
+      badge.style.border = '1px solid #F59E0B';
       badge.style.fontWeight = '700';
     }
     return badge;
   }
 
   function buildCancelPendingBadge(order) {
-    if (order?.status === 'cancelled') return null;
-    if (String(order?.cancelRequestStatus || '').toLowerCase() !== 'pending_approval') return null;
-    const badge = el(doc, 'span', 'tt-ol-badge tt-ol-badge-cancel-pending', 'CHỜ DUYỆT HỦY');
+    const cancelDisplay = resolveOrderCancelDisplayState(order);
+    if (!cancelDisplay.isPendingCancel) return null;
+    const badge = el(doc, 'span', 'tt-ol-badge tt-ol-badge-cancel-pending', cancelDisplay.badgeLabel);
     badge.setAttribute('data-cancel-badge', 'pending_approval');
     badge.style.background = '#FEF3C7';
     badge.style.color = '#92400E';
-    badge.style.border = '1px solid #FCD34D';
+    badge.style.border = '1px solid #F59E0B';
     badge.style.fontWeight = '700';
     return badge;
   }
@@ -2574,11 +3499,19 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
   function buildMobileCard(order) {
     const meta = STATUS_META[order.status] || STATUS_META.draft_unsent;
+    const cancelDisplay = resolveOrderCancelDisplayState(order);
     const isCancelBorder = isOrderCancelledOrPartial(order);
-    const card = el(doc, 'article', `tt-ol-card ${meta.cls}${isCancelBorder ? ' tt-ops-card-cancelled' : ''}`);
+    const extraCancelCls = cancelDisplay.rowClass ? ` ${cancelDisplay.rowClass}` : '';
+    const card = el(doc, 'article', `tt-ol-card ${meta.cls}${isCancelBorder ? ' tt-ops-card-cancelled' : ''}${extraCancelCls}`);
     card.setAttribute('data-order-code', order.orderCode);
-    if (isCancelBorder) {
-      card.style.borderLeft = '3px solid #9f1239';
+    if (cancelDisplay.isApprovedCancelled) {
+      card.style.background = '#FEF2F2';
+      card.style.borderLeft = '3px solid #FCA5A5';
+    } else if (cancelDisplay.isPendingCancel) {
+      card.style.background = '#FFFBEB';
+      card.style.borderLeft = '3px solid #F59E0B';
+    } else if (cancelDisplay.isPartialCancelled) {
+      card.style.borderLeft = '3px solid #F59E0B';
     }
 
     // Row 1: Order Code + optional Quỹ ôm / Locked Icon (no badge when unlocked) + ... button
@@ -2640,10 +3573,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
     card.appendChild(dateLine);
 
-    // Row 5: Dedicated CODE line (NO room count on Mobile card — IMG_13)
-    const codeInfo = resolveSupplierCodeDisplay(order);
+    // Row 5: Dedicated clickable CODE control (T21-M10)
     const codeRow = el(doc, 'div', 'tt-ol-code-row-mobile');
-    codeRow.appendChild(el(doc, 'span', `tt-ol-code-status is-${codeInfo.state}`, codeInfo.text));
+    codeRow.appendChild(buildQuickCodeControl(order));
     const secondaryText = order.secondaryServiceLabel
       || (order.itemCount > 1 ? `+${order.itemCount - 1} dịch vụ` : '');
     if (secondaryText) {
@@ -2769,18 +3701,32 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
     const tbody = doc.createElement('tbody');
     for (const order of orders) {
+      const cancelDisplay = resolveOrderCancelDisplayState(order);
       const isCancelBorder = isOrderCancelledOrPartial(order);
       const tr = doc.createElement('tr');
       tr.setAttribute('data-order-code', order.orderCode);
       if (isCancelBorder) {
         tr.classList.add('tt-ops-card-cancelled');
-        tr.style.borderLeft = '3px solid #9f1239';
+      }
+      if (cancelDisplay.rowClass) {
+        tr.classList.add(cancelDisplay.rowClass);
+      }
+      if (cancelDisplay.isApprovedCancelled) {
+        tr.style.background = '#FEF2F2';
+        tr.style.borderLeft = '3px solid #FCA5A5';
+      } else if (cancelDisplay.isPendingCancel) {
+        tr.style.background = '#FFFBEB';
+        tr.style.borderLeft = '3px solid #F59E0B';
+      } else if (cancelDisplay.isPartialCancelled) {
+        tr.style.borderLeft = '3px solid #F59E0B';
       }
 
       // Col 1: Mã đơn / Dịch vụ / Khách
       const tdOrder = el(doc, 'td', 'is-order');
-      if (isCancelBorder) {
-        tdOrder.style.borderLeft = '3px solid #9f1239';
+      if (cancelDisplay.isApprovedCancelled) {
+        tdOrder.style.borderLeft = '3px solid #FCA5A5';
+      } else if (cancelDisplay.isPendingCancel || cancelDisplay.isPartialCancelled) {
+        tdOrder.style.borderLeft = '3px solid #F59E0B';
       }
       const box = el(doc, 'div', 'tt-ol-td-order');
       const codeRow = el(doc, 'div', 'tt-ol-td-code-row');
@@ -2800,10 +3746,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       tdOrder.appendChild(box);
       tr.appendChild(tdOrder);
 
-      // Col 2: Nhận - trả / CODE (T22-M01G: original fields only, orange missing badges)
+      // Col 2: Nhận - trả / CODE (T22-M01G + T21-M10 clickable quick CODE control)
       const tdStay = el(doc, 'td', 'is-stay');
       const stayRange = resolveHotelStayRange(order);
-      const codeInfo = resolveSupplierCodeDisplay(order);
       const stayBox = el(doc, 'div', 'tt-ol-td-stay');
       if (stayRange.checkIn || stayRange.checkOut || stayRange.serviceDate) {
         stayBox.appendChild(el(doc, 'div', 'tt-ol-td-date', formatDateDesktopRange(stayRange.checkIn || stayRange.serviceDate, stayRange.checkOut)));
@@ -2817,7 +3762,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         missBook.setAttribute('data-missing-date', 'booking');
         stayBox.appendChild(missBook);
       }
-      stayBox.appendChild(el(doc, 'span', `tt-ol-code-pill is-${codeInfo.state}`, codeInfo.text));
+      stayBox.appendChild(buildQuickCodeControl(order));
       tdStay.appendChild(stayBox);
       tr.appendChild(tdStay);
 
@@ -4410,6 +5355,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         orderType: state.orderType === 'ALL' ? '' : state.orderType,
         status: state.status,
         ...(state.todoFilter ? { todoFilter: state.todoFilter } : {}),
+        ...(state.netFilter ? { netFilter: state.netFilter } : {}),
+        ...(state.excludeCancelled ? { excludeCancelled: true } : {}),
         q: state.q.trim(),
         bookedFrom: state.bookedFrom || '',
         bookedTo: state.bookedTo || '',

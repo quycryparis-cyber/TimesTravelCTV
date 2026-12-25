@@ -885,6 +885,8 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
 
   function buildSmartDrilldownFilter(extra = {}) {
     const out = {
+      tab: 'all',
+      orderType: 'ALL',
       period: state.mode,
       excludeCancelled: true,
       ...extra
@@ -1991,7 +1993,11 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     state.myExportError = '';
     render();
     try {
-      const payload = { ym, mode: exportMode };
+      const payload = {
+        ym,
+        mode: exportMode,
+        format: canSeeActualPaid ? 'kieu_giang_23' : 'sales_14'
+      };
       if (manualNotesPatch && typeof manualNotesPatch === 'object' && Object.keys(manualNotesPatch).length > 0) {
         payload.manualNotesPatch = manualNotesPatch;
       }
@@ -2013,16 +2019,22 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
           canViewCommission: true,
           canViewActualPaid: allowActualPaid
         });
-        const fileName = res?.fileName || `BOOKING_${res?.staffId || actor.staffId || 'NV001'}_${ym.slice(0, 4)}_T${ym.slice(5, 7)}.xlsx`;
+        const fileName = res?.fileName || `TimesTravel_DonHang_${res?.staffId || actor.staffId || 'NV001'}_${ym.slice(0, 4)}_T${ym.slice(5, 7)}.xlsx`;
         triggerXlsxDownload(bytes, fileName);
         ctx.onToast?.(`Đã tải ${fileName} (${spec?.totals?.orderCount || 0} đơn trong tháng ${ym}).`, 'success');
       } else {
-        const driverText = res?.driver === 'pilot_sheet_mirror'
-          ? 'Bản gương Google Trang tính (Pilot)'
-          : 'Google Trang tính nội bộ';
+        const isLiveWrite = Boolean(
+          (res?.tabUrl || res?.spreadsheetUrl)
+          && res?.isPreviewOnly !== true
+          && res?.driver !== 'pilot_sheet_mirror'
+          && res?.mode !== 'pilot_mirror_preview'
+        );
+        const driverText = isLiveWrite
+          ? 'Google Trang tính (Live Drive)'
+          : 'Bản xem trước Pilot (chưa ghi Google Drive thật)';
         ctx.onToast?.(
           `Đã lưu ${res?.fileName || ''} · tab ${res?.tabName || ''} (${driverText}, bảo toàn ${Number(res?.preservedManualNotesCount) || 0} ghi chú tay).`,
-          'success'
+          isLiveWrite ? 'success' : 'info'
         );
       }
     } catch (err) {
@@ -2119,6 +2131,15 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       const box = el(doc, 'div', 'ops-dash-staff-summary');
       box.setAttribute('data-my-export-result', res.mode || 'xlsx_data');
 
+      const liveUrl = String(res.tabUrl || res.spreadsheetUrl || '').trim();
+      const isLiveVerifiedWrite = Boolean(
+        liveUrl
+        && res.isPreviewOnly !== true
+        && res.driver !== 'pilot_sheet_mirror'
+        && res.mode !== 'pilot_mirror_preview'
+      );
+      const isPilotPreview = !isLiveVerifiedWrite && (res.mode === 'gsheet' || res.mode === 'pilot_mirror_preview' || res.driver === 'pilot_sheet_mirror' || res.isPreviewOnly === true);
+
       const topLine = el(doc, 'div', 'ops-dash-card-head');
       topLine.appendChild(el(
         doc,
@@ -2126,17 +2147,28 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
         '',
         `${res.fileName || ''} \u00b7 Tab: ${res.tabName || ''}`
       ));
-      const badgeLabel = res.mode === 'gsheet'
-        ? (res.driver === 'pilot_sheet_mirror' ? 'Pilot Sheet Mirror (Nội bộ)' : 'Google Trang tính (Riêng tư)')
-        : 'Excel (.xlsx)';
-      topLine.appendChild(el(doc, 'span', 'ops-fin-badge is-green', badgeLabel));
+      const badgeLabel = res.mode === 'xlsx_data'
+        ? 'Excel (.xlsx)'
+        : (isLiveVerifiedWrite ? 'Google Trang tính (Live)' : 'Xem trước Pilot (chưa ghi Drive)');
+      topLine.appendChild(el(doc, 'span', `ops-fin-badge ${isPilotPreview ? 'is-amber' : 'is-green'}`, badgeLabel));
       box.appendChild(topLine);
+
+      if (isPilotPreview) {
+        const previewBanner = el(
+          doc,
+          'div',
+          'ops-dash-warn-chip',
+          'Bản xem trước Pilot: dữ liệu chỉ lưu tại Pilot Sheet Mirror nội bộ (chưa ghi vào Google Drive thật).'
+        );
+        previewBanner.setAttribute('data-pilot-preview-banner', 'true');
+        box.appendChild(previewBanner);
+      }
 
       const summaryLine = el(
         doc,
         'div',
         'ops-dash-cell-sub',
-        `${Number(tot.orderCount) || 0} đơn \u00b7 Tổng thu ${formatVnd(tot.totalReceivable || 0)} \u00b7 Thực thu ${formatVnd(tot.actualReceived || 0)} \u00b7 Lãi đủ NET ${formatVnd(tot.orderProfit || 0)}${res.mode === 'gsheet' ? ` \u00b7 Bảo toàn ${Number(res.preservedManualNotesCount) || 0} ghi chú riêng` : ''}`
+        `${Number(tot.orderCount) || 0} đơn \u00b7 Tổng thu ${formatVnd(tot.totalReceivable || 0)} \u00b7 Thực thu ${formatVnd(tot.actualReceived || 0)} \u00b7 Lãi đủ NET ${formatVnd(tot.orderProfit || 0)}${res.mode !== 'xlsx_data' ? ` \u00b7 Bảo toàn ${Number(res.preservedManualNotesCount) || 0} ghi chú riêng` : ''}`
       );
       box.appendChild(summaryLine);
 
@@ -2149,13 +2181,14 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
         ));
       }
 
-      if (res.spreadsheetUrl) {
+      if (isLiveVerifiedWrite) {
         const link = doc.createElement('a');
-        link.href = res.spreadsheetUrl;
+        link.href = liveUrl;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         link.className = 'ops-fin-link-btn';
-        link.textContent = 'Mở Google Trang tính nội bộ';
+        link.setAttribute('data-action', 'open-live-gsheet');
+        link.textContent = `Mở Google Trang tính (${res.fileName || 'File'} · ${res.tabName || ''})`;
         box.appendChild(link);
       }
 
@@ -2352,10 +2385,20 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       const sub = el(doc, 'div', 'ops-dash-todo-sub', item.sub);
       card.append(num, lbl, sub);
       card.addEventListener('click', () => {
+        const baseNav = buildSmartDrilldownFilter({
+          tab: 'all',
+          orderType: 'ALL',
+          status: '',
+          todoFilter: '',
+          netFilter: ''
+        });
         if (item.todoFilter) {
-          callNavigate('orders', { todoFilter: item.todoFilter, status: '' });
+          callNavigate('orders', { ...baseNav, todoFilter: item.todoFilter, status: '', netFilter: '' });
         } else {
-          callNavigate('orders', { status: item.status, todoFilter: '' });
+          const explicitTodo = item.key === 'unsent'
+            ? 'unsent_orders'
+            : (item.key === 'waiting' ? 'waiting_code' : '');
+          callNavigate('orders', { ...baseNav, status: item.status || '', todoFilter: explicitTodo, netFilter: '' });
         }
       });
       todoGrid.appendChild(card);
@@ -2530,9 +2573,16 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
             el(doc, 'strong', 'ops-dash-att-count', String(Number(item.count) || 0))
           );
           btn.addEventListener('click', () => {
+            const baseOrderNav = buildSmartDrilldownFilter({
+              tab: 'all',
+              orderType: 'ALL',
+              status: '',
+              todoFilter: '',
+              netFilter: ''
+            });
             const navParams = item.filterParams && typeof item.filterParams === 'object'
-              ? { ...buildSmartDrilldownFilter({}), ...item.filterParams }
-              : buildSmartDrilldownFilter({});
+              ? { ...baseOrderNav, ...item.filterParams, tab: 'all', orderType: 'ALL' }
+              : baseOrderNav;
             const isCommissionCard = item.key === 'pending_commission'
               || navParams.subTab === 'commissions'
               || /hoa hồng/i.test(String(item.label || ''));
@@ -2561,6 +2611,27 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
               navParams.tab = resolvedStatus;
               navParams.branchCode = resolvedBranch;
               navParams.branch = resolvedBranch;
+            } else {
+              // T21-M14 & T21-M18A: Always force clean tab/orderType/status reset so stale tab or status never leaks
+              navParams.tab = 'all';
+              navParams.orderType = 'ALL';
+              if (item.key === 'missing_net') {
+                navParams.netFilter = 'missing_net';
+                navParams.todoFilter = '';
+                navParams.status = '';
+              } else if (item.key === 'has_code_unreturned') {
+                navParams.todoFilter = 'has_code_unreturned';
+                navParams.netFilter = '';
+                navParams.status = '';
+              } else if (item.key === 'waiting_code') {
+                navParams.todoFilter = 'waiting_code';
+                navParams.netFilter = '';
+                navParams.status = 'waiting_supplier';
+              } else if (item.key === 'unsent_orders') {
+                navParams.todoFilter = 'unsent_orders';
+                navParams.netFilter = '';
+                navParams.status = 'draft_unsent';
+              }
             }
             callNavigate(item.targetRoute || 'orders', navParams);
           });
