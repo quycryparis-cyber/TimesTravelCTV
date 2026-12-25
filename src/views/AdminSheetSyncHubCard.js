@@ -27,9 +27,9 @@ export const SHEET_SYNC_REGISTRY_V6816 = Object.freeze([
     copyLabel: 'Copy tên 2 hàm',
     links: Object.freeze([
       Object.freeze({ label: 'Mở Google Sheet', url: 'https://docs.google.com/spreadsheets/d/1pTQ6C0h9Mu8ArtsCKVUXrcj1RSpCAEAiS4uOLeoHUHY/edit', style: 'primary' }),
-      Object.freeze({ label: 'Mở Apps Script (Dán code)', url: 'https://script.google.com/u/5/home/projects/1QtEJfUOPaJFXSOCdMM1weHbzPPGMpkPv75BuQvJtr_SIJxvl-xtzImO5/edit', style: 'accent' }),
-      Object.freeze({ label: 'Mở Triggers', url: 'https://script.google.com/u/5/home/projects/1QtEJfUOPaJFXSOCdMM1weHbzPPGMpkPv75BuQvJtr_SIJxvl-xtzImO5/triggers', style: 'soft' }),
-      Object.freeze({ label: 'Nhật ký chạy', url: 'https://script.google.com/u/5/home/projects/1QtEJfUOPaJFXSOCdMM1weHbzPPGMpkPv75BuQvJtr_SIJxvl-xtzImO5/executions', style: 'soft' })
+      Object.freeze({ label: 'Mở Apps Script (Dán code)', url: 'https://script.google.com/home/projects/1Nr65tXcMpkdVWT2nyUUGVBFdWTGNkZ0UlV5iBfQ4SQVwSm4IYTZA83h_/edit', style: 'accent' }),
+      Object.freeze({ label: 'Mở Triggers', url: 'https://script.google.com/home/projects/1Nr65tXcMpkdVWT2nyUUGVBFdWTGNkZ0UlV5iBfQ4SQVwSm4IYTZA83h_/triggers', style: 'soft' }),
+      Object.freeze({ label: 'Nhật ký chạy', url: 'https://script.google.com/home/projects/1Nr65tXcMpkdVWT2nyUUGVBFdWTGNkZ0UlV5iBfQ4SQVwSm4IYTZA83h_/executions', style: 'soft' })
     ])
   }),
   Object.freeze({

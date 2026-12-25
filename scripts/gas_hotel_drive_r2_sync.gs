@@ -62,12 +62,17 @@ function extractDriveFolderId_(rawUrl) {
 
 function ttDriveR2GetConfig_() {
   var props = PropertiesService.getScriptProperties();
-  var secret = String(props.getProperty('R2_BRIDGE_SECRET') || '').trim();
+  var secret = String(
+    props.getProperty('TT_BRIDGE_HMAC_SECRET')
+    || props.getProperty('R2_BRIDGE_SECRET')
+    || props.getProperty('TT_BRIDGE_SECRET')
+    || ''
+  ).trim();
   var baseUrl = String(props.getProperty('R2_API_BASE_URL') || TT_DRIVE_R2_CONFIG.DEFAULT_BASE_URL)
     .trim()
     .replace(/\/+$/, '');
   if (!secret) {
-    throw new Error('MISSING_SCRIPT_PROPERTY: R2_BRIDGE_SECRET');
+    throw new Error('MISSING_SCRIPT_PROPERTY: TT_BRIDGE_HMAC_SECRET or R2_BRIDGE_SECRET');
   }
   return { secret: secret, baseUrl: baseUrl };
 }

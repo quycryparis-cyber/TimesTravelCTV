@@ -37,7 +37,8 @@ var TT_NGUON_HANG_CFG = {
 function ttNguonHangGetConfig_() {
   var props = PropertiesService.getScriptProperties();
   var secret = String(
-    props.getProperty('TT_BRIDGE_SECRET')
+    props.getProperty('TT_BRIDGE_HMAC_SECRET')
+    || props.getProperty('TT_BRIDGE_SECRET')
     || props.getProperty('R2_BRIDGE_SECRET')
     || props.getProperty('BRIDGE_SECRET')
     || ''
@@ -46,7 +47,7 @@ function ttNguonHangGetConfig_() {
     .trim()
     .replace(/\/+$/, '');
   if (!secret) {
-    throw new Error('MISSING_SCRIPT_PROPERTY: TT_BRIDGE_SECRET (cần khớp TT_BRIDGE_HMAC_SECRET trên Cloudflare Pages)');
+    throw new Error('MISSING_SCRIPT_PROPERTY: TT_BRIDGE_HMAC_SECRET (cần khớp TT_BRIDGE_HMAC_SECRET trên Cloudflare Pages)');
   }
   return { secret: secret, baseUrl: baseUrl };
 }
