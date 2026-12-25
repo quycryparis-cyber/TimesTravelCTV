@@ -507,11 +507,12 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     || perms.ops_payment_only === true
     || perms.col_BL === true
   );
+  const isExplicitNonAccountantRole = ['manager', 'ops_manager', 'agm', 'director', 'founder', 'team_lead'].includes(staffRole);
   const isGeneralAccountant = !isSuperAdmin && !isTaxAccountant && !isPaymentAccountant && (
     staffRole === 'accountant'
     || staffRole === 'ops_accountant'
     || staffRole === 'accountant_general'
-    || staffIdUpper === 'NV005'
+    || (staffIdUpper === 'NV005' && !isExplicitNonAccountantRole)
     || perms.ops_finance === true
   );
   const accountingSubrole = isTaxAccountant

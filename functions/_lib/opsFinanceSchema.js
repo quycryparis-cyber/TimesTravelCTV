@@ -2439,6 +2439,7 @@ export function resolveAccountingSubrole(actor = null) {
   ) {
     return ACCOUNTING_SUBROLES.PAYMENT;
   }
+  const isExplicitNonAccountantRole = ['manager', 'ops_manager', 'agm', 'director', 'founder', 'team_lead'].includes(role);
   if (
     actor.isGeneralAccountant === true
     || actor.isStrictAccountant === true
@@ -2446,7 +2447,7 @@ export function resolveAccountingSubrole(actor = null) {
     || role === 'accountant'
     || role === 'ops_accountant'
     || role === 'accountant_general'
-    || staffId === 'NV005'
+    || (staffId === 'NV005' && !isExplicitNonAccountantRole)
     || perms.ops_finance === true
   ) {
     return ACCOUNTING_SUBROLES.GENERAL;

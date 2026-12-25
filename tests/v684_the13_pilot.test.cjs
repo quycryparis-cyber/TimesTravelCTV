@@ -391,7 +391,7 @@ test('v6.8.4 [#7, #8, #10, #11] Sales Dashboard zero-peer-leak, OpEx anti-double
     request: new Request('https://ctv.timestravel.vn/api/ops-invoices', {
       method: 'POST',
       headers: { Authorization: `Bearer ${salesJwt}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'request', orderCode: 'TIMESBK0126', companyName: 'Cty TNHH ABC', taxCode: '0100100100' })
+      body: JSON.stringify({ action: 'request', orderCode: 'TIMESBK0126', companyName: 'Cty TNHH ABC', taxCode: '0100100103' })
     }),
     env,
     fetcher: plat.fetcher
@@ -413,7 +413,7 @@ test('v6.8.4 [#7, #8, #10, #11] Sales Dashboard zero-peer-leak, OpEx anti-double
     request: new Request('https://ctv.timestravel.vn/api/ops-invoices', {
       method: 'POST',
       headers: { Authorization: `Bearer ${salesJwt}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'request', orderCode: 'TIMESBK0126', companyName: 'Cty Khac', taxCode: '0100100100' })
+      body: JSON.stringify({ action: 'request', orderCode: 'TIMESBK0126', companyName: 'Cty Khac', taxCode: '0100100103' })
     }),
     env,
     fetcher: plat.fetcher
