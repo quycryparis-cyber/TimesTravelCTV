@@ -604,50 +604,72 @@ export async function onRequestPost(context) {
     let publicHash = '';
     if (isFinalChunk) {
       if (vaultKey) {
-        const indexDoc = await fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/index`, saToken, fetcher).catch(() => null);
-        if (indexDoc && typeof indexDoc.itemsJson === 'string') {
+        const indexPath = `portal_vault/${encodeURIComponent(vaultKey)}/meta/index`;
+        for (let casTry = 0; casTry < 3; casTry++) {
+          const rawIdxRes = await fetcher(`${fsBase}/${indexPath}`, {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${saToken}` }
+          }).catch(() => null);
+          if (!rawIdxRes || !rawIdxRes.ok) break;
+          const rawIdxJson = await rawIdxRes.json().catch(() => null);
+          const updateTime = String(rawIdxJson?.updateTime || '');
+          const indexDoc = rawIdxJson ? parseFirestoreDoc(rawIdxJson) : null;
+          if (!indexDoc || typeof indexDoc.itemsJson !== 'string') break;
           let items = [];
           try { items = JSON.parse(indexDoc.itemsJson || '[]'); } catch { items = []; }
-          if (Array.isArray(items)) {
-            const target = items.find((it) => it && String(it.id || '') === hotelId);
-            if (target) {
-              const hiddenSet = new Set(Array.isArray(existingMedia?.hiddenIds) ? existingMedia.hiddenIds.map(String) : []);
-              const visibleDrive = mergedDrivePhotos.filter((p) => {
-                const pid = String(p?.id || '');
-                const did = String(p?.driveId || '');
-                return !hiddenSet.has(pid) && (!did || !hiddenSet.has(did));
-              });
-              const customCount = Array.isArray(existingMedia?.customUploads) ? existingMedia.customUploads.length : 0;
-              const totalVisible = visibleDrive.length + customCount;
-              target.albumCount = totalVisible;
-              target.ac = totalVisible;
-              target.hasAlbum = totalVisible > 0 || Boolean(effectiveSourceUrl);
-              target.ms = effectiveStatus;
+          // Zero-Wipe guard: never overwrite meta/index with an empty/corrupt list
+          if (!Array.isArray(items) || items.length === 0) break;
+          const target = items.find((it) => it && String(it.id || '') === hotelId);
+          if (!target) break;
 
-              const hasManualCoverOverride = Boolean(
-                existingMedia?.manualPhotoLock === true
-                || String(existingMedia?.coverId || '').trim()
-                || String(existingMedia?.cardThumbUrl || '').trim()
-                || (Array.isArray(existingMedia?.orderedUrls) && existingMedia.orderedUrls.length > 0)
-              );
-              if (!hasManualCoverOverride) {
-                const firstCustom = Array.isArray(existingMedia?.customUploads) && existingMedia.customUploads[0];
-                const firstCustomUrl = typeof firstCustom === 'string'
-                  ? firstCustom
-                  : String(firstCustom?.thumb || firstCustom?.url || '');
-                const autoThumb = firstCustomUrl || String(visibleDrive[0]?.thumb || visibleDrive[0]?.url || '');
-                if (autoThumb) target.thumbnail = autoThumb;
-              }
+          const hiddenSet = new Set(Array.isArray(existingMedia?.hiddenIds) ? existingMedia.hiddenIds.map(String) : []);
+          const visibleDrive = mergedDrivePhotos.filter((p) => {
+            const pid = String(p?.id || '');
+            const did = String(p?.driveId || '');
+            return !hiddenSet.has(pid) && (!did || !hiddenSet.has(did));
+          });
+          const customCount = Array.isArray(existingMedia?.customUploads) ? existingMedia.customUploads.length : 0;
+          const totalVisible = visibleDrive.length + customCount;
+          target.albumCount = totalVisible;
+          target.ac = totalVisible;
+          target.hasAlbum = totalVisible > 0 || Boolean(effectiveSourceUrl);
+          target.ms = effectiveStatus;
 
-              const rev = `r2-${Date.now()}`;
-              await fsPatchDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/index`, {
-                itemsJson: JSON.stringify(items),
-                revision: rev,
-                indexHash: rev,
-                updatedAt: nowIso
-              }, saToken, fetcher);
-              indexUpdated = true;
-            }
+          const hasManualCoverOverride = Boolean(
+            existingMedia?.manualPhotoLock === true
+            || String(existingMedia?.coverId || '').trim()
+            || String(existingMedia?.cardThumbUrl || '').trim()
+            || (Array.isArray(existingMedia?.orderedUrls) && existingMedia.orderedUrls.length > 0)
+          );
+          if (!hasManualCoverOverride) {
+            const firstCustom = Array.isArray(existingMedia?.customUploads) && existingMedia.customUploads[0];
+            const firstCustomUrl = typeof firstCustom === 'string'
+              ? firstCustom
+              : String(firstCustom?.thumb || firstCustom?.url || '');
+            const autoThumb = firstCustomUrl || String(visibleDrive[0]?.thumb || visibleDrive[0]?.url || '');
+            if (autoThumb) target.thumbnail = autoThumb;
+          }
+
+          const rev = `r2-${Date.now()}`;
+          const patchFields = {
+            itemsJson: JSON.stringify(items),
+            revision: rev,
+            indexHash: rev,
+            updatedAt: nowIso
+          };
+          const maskQs = Object.keys(patchFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+          const casQs = updateTime ? `&currentDocument.updateTime=${encodeURIComponent(updateTime)}` : '';
+          const casPatch = await fetcher(`${fsBase}/${indexPath}?${maskQs}${casQs}`, {
+            method: 'PATCH',
+            headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fields: toFsFields(patchFields) })
+          }).catch(() => null);
+          if (casPatch && casPatch.ok) {
+            indexUpdated = true;
+            break;
+          }
+          if (!casPatch || (casPatch.status !== 409 && casPatch.status !== 400 && casPatch.status !== 412)) {
+            break;
           }
         }
       }

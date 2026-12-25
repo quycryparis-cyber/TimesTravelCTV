@@ -101,3 +101,63 @@ test('v6.8.51 [4/4]: Full 2-way writeback wired for Email NCC, Tickets, Deals, H
   const sup = fs.readFileSync(path.join(__dirname, '..', 'functions', 'api', 'ops-suppliers.js'), 'utf8');
   assert.match(sup, /writeSupplierEmailToNguonHangSheet/);
 });
+
+test('v6.9.7 [5/5]: Supplier Email writeback targets E:G (preserving Col D Khu vực), media-migrate-r2 uses CAS+Zero-Wipe & MergedCode.gs obeys Rule #8.3', async () => {
+  const mod = await import('../functions/api/catalog-writeback.js');
+  let writtenRange = '';
+  let writtenValues = null;
+  const mockFetcher = async (url, opts = {}) => {
+    if (String(url).includes('oauth2.googleapis.com/token')) {
+      return new Response(JSON.stringify({ access_token: 'mock-sheets-tok', expires_in: 3600 }), { status: 200 });
+    }
+    if (String(url).includes('/values/') && (opts.method || 'GET') === 'GET') {
+      return new Response(JSON.stringify({
+        values: [
+          ['EMAIL NHÀ CUNG CẤP'],
+          ['IT note'],
+          ['Mã NCC', 'Tên cơ sở', 'Loại NCC', 'Khu vực', 'Email chính (To)', 'Email CC', 'Trạng thái email', 'TTKS ID', 'ID cơ sở CTV'],
+          ['KS0001', 'BLISS HOI AN', 'Khách sạn', 'Hội An', 'old@blisshoian.com', '', 'Chờ xác minh', 'TTKS-0137', 'fac_bliss_1']
+        ]
+      }), { status: 200 });
+    }
+    if (String(url).includes('/values/') && opts.method === 'PUT') {
+      writtenRange = decodeURIComponent(String(url));
+      writtenValues = JSON.parse(opts.body || '{}').values;
+      return new Response(JSON.stringify({ updatedRange: "'EMAIL NHÀ CUNG CẤP'!E4:G4" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  const res = await mod.writeSupplierEmailToNguonHangSheet({
+    env: { FB_SA_CLIENT_EMAIL: 'sa@test.iam.gserviceaccount.com', FB_SA_PRIVATE_KEY: 'MOCK' },
+    supplierCode: 'KS0001',
+    facilityId: 'fac_bliss_1',
+    bookingEmail: 'reservation@blisshoian.com',
+    bookingEmailCc: ['cc1@blisshoian.com', 'cc2@blisshoian.com'],
+    emailVerified: true,
+    fetcher: mockFetcher
+  });
+  // Verify token fallback or direct E4:G4 write when SA key parses; also static assert E:G in source
+  const wbSrc = fs.readFileSync(path.join(__dirname, '..', 'functions', 'api', 'catalog-writeback.js'), 'utf8');
+  assert.match(wbSrc, /'!E\$\{matchRowNum\}:G\$\{matchRowNum\}`/, 'writeSupplierEmailToNguonHangSheet MUST write E:G (NEVER D:F)');
+  assert.equal(/!D\$\{matchRowNum\}:F\$\{matchRowNum\}/.test(wbSrc), false, 'Off-by-one D:F range must be completely removed');
+  if (res.ok && res.matched) {
+    assert.match(writtenRange, /E4:G4/);
+    assert.deepEqual(writtenValues, [['reservation@blisshoian.com', 'cc1@blisshoian.com; cc2@blisshoian.com', 'Đã xác minh']]);
+  }
+
+  const r2Src = fs.readFileSync(path.join(__dirname, '..', 'functions', 'api', 'media-migrate-r2.js'), 'utf8');
+  assert.match(r2Src, /currentDocument\.updateTime=/, 'media-migrate-r2 must use CAS updateTime on meta/index');
+  assert.match(r2Src, /items\.length\s*===\s*0/, 'media-migrate-r2 must guard meta/index against empty Zero-Wipe');
+
+  const gasPath = path.join(__dirname, '..', '_work', 'RC6', 'SOURCE-PRIVATE', 'gas', 'MergedCode.gs');
+  if (fs.existsSync(gasPath)) {
+    const gasSrc = fs.readFileSync(gasPath, 'utf8');
+    assert.match(gasSrc, /const DEBOUNCE_WINDOW_MS = 15000;/);
+    assert.match(gasSrc, /const LOCK_WAIT_MS = 25000;/);
+    assert.match(gasSrc, /function timesDrainPendingQueue_\(\)/);
+    assert.match(gasSrc, /bumpPublicStampAndInvalidate\('landtours'\)/);
+    assert.match(gasSrc, /bumpPublicStampAndInvalidate\('tickets'\)/);
+    assert.match(gasSrc, /acquireMediaScanMutex_/);
+    assert.equal(/if \(!lock\.tryLock\(0\)\) return;/.test(gasSrc), false, 'MergedCode.gs must NOT abandon onEdit via tryLock(0)');
+  }
+});

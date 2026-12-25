@@ -470,7 +470,7 @@ async function replaceSheetTableRows({ sheetId, tabName, headers, rows, sheetsTo
 
 /**
  * Reusable direct Google Sheets REST API v4 writeback for Supplier booking email (To/CC/Status)
- * back to NGUON HANG TIMES TRAVEL -> tab "EMAIL NHÀ CUNG CẤP" (Columns D:F).
+ * back to NGUON HANG TIMES TRAVEL -> tab "EMAIL NHÀ CUNG CẤP" (Columns E:G; Col D is Khu vực).
  */
 export async function writeSupplierEmailToNguonHangSheet({
   env,
@@ -525,7 +525,7 @@ export async function writeSupplierEmailToNguonHangSheet({
     return { ok: true, matched: false, reason: 'SUPPLIER_ROW_NOT_FOUND_IN_SHEET' };
   }
 
-  const range = `'${escTab}'!D${matchRowNum}:F${matchRowNum}`;
+  const range = `'${escTab}'!E${matchRowNum}:G${matchRowNum}`;
   const putRes = await fetcher(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
     {
