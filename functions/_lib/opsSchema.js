@@ -1362,6 +1362,8 @@ export function encodeOrderIndexEntry(order = {}) {
   if (ctv) entry.ctv = ctv;
   const cd = sanitizeOpsText(order.primarySupplierCodeRef || '', 16);
   if (cd) entry.cd = cd;
+  const sc = sanitizeOpsText(order.primarySupplierCode || order.supplierCode || '', 16).toUpperCase();
+  if (sc) entry.sc = sc;
   if (ls !== 'N') entry.ls = ls;
   const at = sanitizeOpsText(order.allotmentTag || '', 14);
   if (at) entry.at = at;
@@ -1510,6 +1512,7 @@ export function decodeOrderIndexEntry(raw) {
     indexSchemaV685: fl.length >= 6 || Boolean(e.bd || e.hd || e.xd || e.am),
     totalRooms: Number(e.rm) || 0,
     primarySupplierCodeRef: e.cd || '',
+    primarySupplierCode: e.sc ? String(e.sc).toUpperCase() : '',
     totalReceivable: tr,
     actualReceived: ar,
     remainingReceivable: Math.max(0, tr - ar),
@@ -1546,6 +1549,35 @@ export function decodeOrderIndexEntry(raw) {
     loyaltySyncState: lsRev[e.ls] || 'NONE',
     allotmentTag: e.at || '',
     updatedAtEpoch: Number(e.u) || 0
+  };
+}
+
+/**
+ * v6.9.5 (T23-M10 & M11.09): Extract canonical supplierCode strictly from explicit codes (NEVER fuzzy-guess by name).
+ */
+export function resolveOrderPrimarySupplierCode(order = {}, items = []) {
+  const direct = sanitizeOpsText(order?.primarySupplierCode || order?.supplierCode || '', 24).toUpperCase();
+  if (direct && /^[A-Z]{2,6}\d{2,}$/.test(direct)) return direct;
+  if (Array.isArray(items)) {
+    for (const it of items) {
+      const code = sanitizeOpsText(it?.supplierCode || '', 24).toUpperCase();
+      if (code && /^[A-Z]{2,6}\d{2,}$/.test(code)) return code;
+    }
+  }
+  return direct;
+}
+
+/**
+ * v6.9.5 (T23-M11.09): Standardized email labels — "Email đặt phòng" for Hotel/Resort/Villa vs "Email đặt dịch vụ" for other services.
+ */
+export function getSupplierEmailFieldLabels(serviceType = '') {
+  const norm = String(serviceType || '').trim().toLowerCase();
+  const isHotel = !norm || /hotel|resort|villa|khach|khách|luu_tru|lưu trú|phong|phòng|stay|ks/.test(norm);
+  return {
+    isHotel,
+    toLabel: isHotel ? 'Email đặt phòng (To)' : 'Email đặt dịch vụ (To)',
+    ccLabel: isHotel ? 'Email đặt phòng (CC)' : 'Email đặt dịch vụ (CC)',
+    shortLabel: isHotel ? 'Email đặt phòng' : 'Email đặt dịch vụ'
   };
 }
 

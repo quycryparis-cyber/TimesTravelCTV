@@ -2943,3 +2943,224 @@ export const ACCOUNTING_PERIOD_CHECKLIST_ITEMS = Object.freeze([
   Object.freeze({ id: 'UNISSUED_VAT_DUE', label: 'Booking đã thu TK Công ty hoặc đến hạn xuất hóa đơn VAT', material: false }),
   Object.freeze({ id: 'MISSING_NET_ORDERS', label: 'Booking trong kỳ còn thiếu giá NET', material: true })
 ]);
+
+/**
+ * v6.9.5 (T23-M13 + [13.1]): Full progressive monthly tiered commission engine with catch-up delta.
+ * - NEVER silently defaults to 15/20/25% when no policy is configured -> returns INSUFFICIENT_DATA ("Chưa đủ dữ liệu").
+ * - Missing-NET orders are excluded from payout and flagged clearly ("Thiếu NET").
+ * - Full progressive catch-up: e.g. 99M (20% = 19.8M already credited) -> 100M (25% = 25M total) => catchUpDelta = +5.2M (0 double payout).
+ */
+export function computeMonthlyTieredCommission({
+  eligibleOrders = [],
+  policy = null,
+  previousPaidCommission = 0,
+  alreadyCreditedCommission = null,
+  kpiPct = null,
+  bonusVnd = 0,
+  penaltyVnd = 0,
+  retentionPct = null
+} = {}) {
+  const orders = Array.isArray(eligibleOrders) ? eligibleOrders : [];
+  const validOrders = [];
+  const missingNetOrders = [];
+
+  for (const ord of orders) {
+    if (!ord || typeof ord !== 'object') continue;
+    const isMissingNet = ord.missingNet === true
+      || Number(ord.netMissingCount) > 0
+      || ord.hasNet === false
+      || (ord.totalPayable === null || ord.totalPayable === undefined || ord.totalPayable === '');
+    if (isMissingNet) {
+      missingNetOrders.push({
+        orderCode: String(ord.orderCode || ''),
+        reason: 'MISSING_NET'
+      });
+      continue;
+    }
+    const baseProfit = Number.isFinite(Number(ord.baseProfit))
+      ? Math.round(Number(ord.baseProfit))
+      : Math.round((Number(ord.totalReceivable) || 0) - (Number(ord.totalPayable) || 0));
+    validOrders.push({
+      ...ord,
+      orderCode: String(ord.orderCode || ''),
+      baseProfit: Math.max(0, baseProfit)
+    });
+  }
+
+  const totalEligibleProfitVnd = validOrders.reduce((acc, o) => acc + o.baseProfit, 0);
+  const rawTiers = Array.isArray(policy?.profitTiers)
+    ? policy.profitTiers
+    : (Array.isArray(policy?.tiers) ? policy.tiers : []);
+  const tiers = rawTiers
+    .filter((t) => t && Number.isFinite(Number(t.ratePct)) && Number(t.ratePct) >= 0)
+    .map((t) => ({
+      label: sanitizeOpsText(t.label || '', 60),
+      minProfitVnd: Math.max(0, Math.round(Number(t.minProfitVnd) || 0)),
+      maxProfitVnd: (t.maxProfitVnd === null || t.maxProfitVnd === '' || t.maxProfitVnd === undefined)
+        ? null
+        : Math.max(0, Math.round(Number(t.maxProfitVnd) || 0)),
+      ratePct: Math.max(0, Math.min(100, Number(t.ratePct))),
+      customerSource: sanitizeOpsText(t.customerSource || 'all', 32)
+    }))
+    .sort((a, b) => a.minProfitVnd - b.minProfitVnd);
+
+  const hasFlatRate = policy && Number.isFinite(Number(policy.flatRatePct)) && Number(policy.flatRatePct) > 0;
+  const hasConfiguredPolicy = Boolean(policy && (tiers.length > 0 || hasFlatRate));
+
+  if (!hasConfiguredPolicy) {
+    return {
+      ok: false,
+      status: 'INSUFFICIENT_DATA',
+      statusLabel: 'Chưa đủ dữ liệu',
+      reason: 'MISSING_COMMISSION_POLICY',
+      totalEligibleProfitVnd,
+      validOrdersCount: validOrders.length,
+      missingNetCount: missingNetOrders.length,
+      missingNetOrders,
+      appliedTier: null,
+      appliedRatePct: null,
+      fullTierCommission: null,
+      alreadyCreditedCommission: Math.max(0, Math.round(Number(alreadyCreditedCommission ?? previousPaidCommission) || 0)),
+      catchUpDelta: null,
+      bonusVnd: Math.round(Number(bonusVnd) || 0),
+      penaltyVnd: Math.round(Number(penaltyVnd) || 0),
+      retentionPct: null,
+      retentionAmount: null,
+      netPayout: null,
+      kpiPct: Number.isFinite(Number(kpiPct)) ? Number(kpiPct) : null
+    };
+  }
+
+  if (validOrders.length === 0 && missingNetOrders.length > 0) {
+    return {
+      ok: false,
+      status: 'MISSING_NET',
+      statusLabel: 'Thiếu NET',
+      reason: 'ALL_ORDERS_MISSING_NET',
+      totalEligibleProfitVnd: 0,
+      validOrdersCount: 0,
+      missingNetCount: missingNetOrders.length,
+      missingNetOrders,
+      appliedTier: null,
+      appliedRatePct: null,
+      fullTierCommission: null,
+      alreadyCreditedCommission: Math.max(0, Math.round(Number(alreadyCreditedCommission ?? previousPaidCommission) || 0)),
+      catchUpDelta: null,
+      bonusVnd: Math.round(Number(bonusVnd) || 0),
+      penaltyVnd: Math.round(Number(penaltyVnd) || 0),
+      retentionPct: null,
+      retentionAmount: null,
+      netPayout: null,
+      kpiPct: Number.isFinite(Number(kpiPct)) ? Number(kpiPct) : null
+    };
+  }
+
+  // Full progressive tier resolution (luỹ tiến toàn phần theo tổng LN đủ ĐK trong tháng)
+  let appliedTier = null;
+  if (tiers.length > 0) {
+    for (const t of tiers) {
+      const aboveMin = totalEligibleProfitVnd >= t.minProfitVnd;
+      const belowMax = t.maxProfitVnd === null || totalEligibleProfitVnd <= t.maxProfitVnd;
+      if (aboveMin && belowMax) {
+        appliedTier = t;
+      } else if (aboveMin && t.maxProfitVnd === null) {
+        appliedTier = t;
+      }
+    }
+    if (!appliedTier && totalEligibleProfitVnd > 0) {
+      const eligibleLower = tiers.filter((t) => totalEligibleProfitVnd >= t.minProfitVnd);
+      appliedTier = eligibleLower.length > 0 ? eligibleLower[eligibleLower.length - 1] : tiers[0];
+    }
+  } else if (hasFlatRate) {
+    appliedTier = {
+      label: 'Tỷ lệ cố định',
+      minProfitVnd: 0,
+      maxProfitVnd: null,
+      ratePct: Number(policy.flatRatePct),
+      customerSource: 'all'
+    };
+  }
+
+  const appliedRatePct = appliedTier ? Number(appliedTier.ratePct) : 0;
+  const fullTierCommission = Math.round(totalEligibleProfitVnd * (appliedRatePct / 100));
+  const priorCredited = Math.max(0, Math.round(Number(alreadyCreditedCommission ?? previousPaidCommission) || 0));
+  const catchUpDelta = fullTierCommission - priorCredited;
+
+  const cleanBonus = Math.max(0, Math.round(Number(bonusVnd) || 0));
+  const cleanPenalty = Math.max(0, Math.round(Number(penaltyVnd) || 0));
+  const effectiveRetentionPct = Number.isFinite(Number(retentionPct))
+    ? Math.max(0, Math.min(100, Number(retentionPct)))
+    : (Number.isFinite(Number(policy?.retentionPct))
+      ? Math.max(0, Math.min(100, Number(policy.retentionPct)))
+      : 0);
+
+  const grossAfterBonusPenalty = Math.max(0, fullTierCommission + cleanBonus - cleanPenalty);
+  const retentionAmount = Math.round(grossAfterBonusPenalty * (effectiveRetentionPct / 100));
+  const netPayout = Math.max(0, grossAfterBonusPenalty - retentionAmount);
+
+  return {
+    ok: true,
+    status: missingNetOrders.length > 0 ? 'PARTIAL_MISSING_NET' : 'READY_TO_LOCK',
+    statusLabel: missingNetOrders.length > 0 ? 'Thiếu NET (1 phần)' : 'Chờ chốt',
+    reason: missingNetOrders.length > 0 ? 'SOME_ORDERS_MISSING_NET' : '',
+    totalEligibleProfitVnd,
+    validOrdersCount: validOrders.length,
+    missingNetCount: missingNetOrders.length,
+    missingNetOrders,
+    appliedTier,
+    appliedRatePct,
+    fullTierCommission,
+    alreadyCreditedCommission: priorCredited,
+    catchUpDelta,
+    bonusVnd: cleanBonus,
+    penaltyVnd: cleanPenalty,
+    retentionPct: effectiveRetentionPct,
+    retentionAmount,
+    netPayout,
+    kpiPct: Number.isFinite(Number(kpiPct)) ? Number(kpiPct) : null
+  };
+}
+
+/**
+ * v6.9.5 (T23-M13 [13.1]): Locked commission periods are STRICTLY IMMUTABLE (no retroactive edits).
+ * Any later cancellation, refund, or late-collection variance creates a PENDING_APPROVAL adjustment line
+ * awaiting General Accountant or Founder sign-off — NEVER auto-deducts or auto-creates payment vouchers.
+ */
+export function createLockedPeriodAdjustment({
+  periodKey = '',
+  staffId = '',
+  orderCode = '',
+  lockedSnapshot = null,
+  recomputedCommission = 0,
+  reason = '',
+  actorEmail = '',
+  nowIso = new Date().toISOString()
+} = {}) {
+  const cleanPeriod = String(periodKey || lockedSnapshot?.periodKey || '').trim().slice(0, 16);
+  const lockedComm = Math.round(Number(lockedSnapshot?.lockedCommission ?? lockedSnapshot?.fullTierCommission ?? 0) || 0);
+  const nextComm = Math.round(Number(recomputedCommission) || 0);
+  const deltaVnd = nextComm - lockedComm;
+  const cleanStaff = sanitizeOpsText(staffId || lockedSnapshot?.staffId || '', 24).toUpperCase();
+  const cleanOrder = sanitizeOpsText(orderCode || '', 40).toUpperCase();
+  const adjId = `adj_${cleanPeriod.replace(/[^0-9A-Za-z]/g, '') || 'period'}_${cleanStaff || 'STAFF'}_${cleanOrder || 'DELTA'}`;
+
+  return {
+    adjustmentId: adjId,
+    periodKey: cleanPeriod,
+    staffId: cleanStaff,
+    orderCode: cleanOrder,
+    lockedCommission: lockedComm,
+    recomputedCommission: nextComm,
+    deltaVnd,
+    direction: deltaVnd >= 0 ? 'CREDIT_PENDING' : 'DEDUCT_PENDING',
+    status: 'PENDING_APPROVAL',
+    statusLabel: 'Chờ Kế toán / Founder duyệt',
+    requiresApprovalBy: ['accountant_general', 'founder'],
+    autoDeducted: false,
+    autoPaid: false,
+    lockedPeriodUntouched: true,
+    reason: sanitizeOpsText(reason || 'Phát sinh chênh lệch sau khi kỳ hoa hồng đã chốt.', 300),
+    createdBy: sanitizeOpsText(actorEmail || '', 120),
+    createdAt: nowIso
+  };
+}
