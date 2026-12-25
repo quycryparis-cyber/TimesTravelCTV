@@ -1035,4 +1035,74 @@ export class OpsClient {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'sync_supplier_emails_from_sheet', ...p } });
   }
+
+  // v6.8.43 (Đợt 3/4 — 3-Role Accounting, VAT M01, Payment/COD/Advance M03, Supplier Credit M06, Reconcile M15/M15B)
+  listVatQueues(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-invoices', { method: 'POST', body: { action: 'list_vat_queues', ...f } });
+  }
+  exportVatExcel2Tabs(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-invoices', { method: 'POST', body: { action: 'export_vat_excel_2tabs', ...f } });
+  }
+  listPaymentHub(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'list_payment_hub', ...f } });
+  }
+  createPaymentRequest(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `payreq_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'create_payment_request', ...p, clientRequestId } });
+  }
+  markPaymentTransferred(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'mark_payment_transferred', ...p } });
+  }
+  createAdvanceRequest(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `adv_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'create_advance_request', ...p, clientRequestId } });
+  }
+  approveAdvanceRequest(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'approve_advance_request', ...p } });
+  }
+  settleAdvanceRequest(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'settle_advance_request', ...p } });
+  }
+  listSupplierCredits(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'list_supplier_credits', ...f } });
+  }
+  createSupplierCredit(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `scred_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'create_supplier_credit', ...p, clientRequestId } });
+  }
+  proposeSupplierCreditOffset(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `scoff_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'propose_supplier_credit_offset', ...p, clientRequestId } });
+  }
+  approveSupplierCreditOffset(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'approve_supplier_credit_offset', ...p } });
+  }
+  syncSupplierCreditsSheet2027(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'sync_supplier_credits_sheet_2027', ...p } });
+  }
+  getPeriodPreCloseChecklist(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'get_period_pre_close_checklist', ...f } });
+  }
+  saveOpeningBalances2027(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'save_opening_balances_2027', ...p } });
+  }
+  getAccounting3RoleSummary(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-reports', { method: 'POST', body: { action: 'accounting_3role_summary', ...f } });
+  }
 }

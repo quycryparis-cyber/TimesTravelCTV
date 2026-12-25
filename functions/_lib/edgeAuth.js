@@ -8,6 +8,8 @@ export const PILOT_PERSONA_HEADER = 'X-TT-Pilot-Persona';
 export const ALLOWED_PILOT_PERSONAS = Object.freeze([
   'founder',
   'accountant',
+  'accountant_tax',
+  'accountant_payment',
   'manager',
   'operator',
   'product',

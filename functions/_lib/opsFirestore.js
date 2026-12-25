@@ -490,11 +490,38 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
 
   const perms = { ...(rec?.permissions && typeof rec.permissions === 'object' ? rec.permissions : {}) };
   const staffRole = isSuperAdmin ? 'super_admin' : String(rec?.staffRole || rec?.role || 'sales').toLowerCase();
-  const isRealAccountantStaff = staffRole === 'accountant' || staffRole === 'ops_accountant' || perms.ops_finance === true;
+  const staffIdUpper = sanitizeOpsText(rec?.staffId || (isSuperAdmin ? 'NV001' : ''), 16).toUpperCase();
+  const isTaxAccountant = !isSuperAdmin && (
+    staffRole === 'accountant_tax'
+    || staffRole === 'ops_vat_only'
+    || staffRole === 'vat_accountant'
+    || staffIdUpper === 'NV006'
+    || perms.ops_vat_only === true
+    || perms.col_BK === true
+  );
+  const isPaymentAccountant = !isSuperAdmin && !isTaxAccountant && (
+    staffRole === 'accountant_payment'
+    || staffRole === 'ops_payment_only'
+    || staffRole === 'payment_accountant'
+    || staffIdUpper === 'NV007'
+    || perms.ops_payment_only === true
+    || perms.col_BL === true
+  );
+  const isGeneralAccountant = !isSuperAdmin && !isTaxAccountant && !isPaymentAccountant && (
+    staffRole === 'accountant'
+    || staffRole === 'ops_accountant'
+    || staffRole === 'accountant_general'
+    || staffIdUpper === 'NV005'
+    || perms.ops_finance === true
+  );
+  const accountingSubrole = isTaxAccountant
+    ? 'accountant_tax'
+    : (isPaymentAccountant ? 'accountant_payment' : (isGeneralAccountant ? 'accountant_general' : ''));
+  const isRealAccountantStaff = isGeneralAccountant || isTaxAccountant || isPaymentAccountant;
   const isFounderViewer = isSuperAdmin || (staffRole === 'founder' && !isRealAccountantStaff);
   const isManager = isSuperAdmin || ['manager', 'ops_manager', 'agm', 'director', 'founder', 'team_lead'].includes(staffRole);
   const isAccountant = isSuperAdmin || isRealAccountantStaff;
-  const isStrictAccountant = Boolean(isRealAccountantStaff && !isSuperAdmin);
+  const isStrictAccountant = Boolean(isGeneralAccountant && !isSuperAdmin);
   const isProduct = isSuperAdmin || staffRole === 'product' || staffRole === 'ops_product' || perms.ops_suppliers === true || perms.edit_hotel_sync === true;
   const isOperator = isSuperAdmin || staffRole === 'operator' || staffRole === 'ops_operator' || perms.manage_requests === true;
   const canAccessOps = isSuperAdmin || isManager || isAccountant || isProduct || isOperator || perms.ops_access === true || perms.ops_orders === true || Boolean(rec);
@@ -505,18 +532,27 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
 
   const branchRaw = sanitizeOpsText(rec?.branch || rec?.office || 'Đà Nẵng', 40);
   const branchCode = formatCanonicalBranchCode(rec?.branchCode || branchRaw) || 'VPĐN';
-  const canApproveCommission = isSuperAdmin || isAccountant || perms.ops_commissions === true;
-  const canDeleteOrder = isSuperAdmin || (isRealAccountantStaff && (perms.ops_commissions === true || perms.ops_delete_orders === true));
+  const canApproveCommission = isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && perms.ops_commissions === true);
+  const canDeleteOrder = isSuperAdmin || (isGeneralAccountant && (perms.ops_commissions === true || perms.ops_delete_orders === true));
   const canViewStaff = isSuperAdmin || perms.ops_staff_view === true || staffRole === 'founder';
   const canViewStaffSensitive = isSuperAdmin || perms.ops_staff_sensitive === true;
-  const canSeeActualPaid = Boolean(isSuperAdmin || isRealAccountantStaff || isManager);
+  const canSeeActualPaid = Boolean(isSuperAdmin || isGeneralAccountant || isPaymentAccountant || isManager);
+  const canViewProfitAndCommission = Boolean(!isTaxAccountant && !isPaymentAccountant && (isSuperAdmin || isGeneralAccountant || isManager || isFounderViewer || staffRole === 'sales'));
+  const canViewNetCost = Boolean(!isTaxAccountant && (isSuperAdmin || isGeneralAccountant || isManager || isFounderViewer || isOperator || isProduct || staffRole === 'sales'));
+  const canIssueVat = Boolean(isSuperAdmin || isTaxAccountant || isGeneralAccountant);
+  const canExecutePayment = Boolean(isSuperAdmin || isPaymentAccountant || isGeneralAccountant);
+  const canApproveAdvance = Boolean(isSuperAdmin || isFounderViewer || isGeneralAccountant);
 
   let actor = {
     uid: verified.uid,
     email,
     name: sanitizeOpsText(rec?.name || rec?.displayName || email.split('@')[0], 80),
-    staffId: sanitizeOpsText(rec?.staffId || (isSuperAdmin ? 'NV001' : ''), 16).toUpperCase(),
+    staffId: staffIdUpper,
     staffRole,
+    accountingSubrole,
+    isTaxAccountant,
+    isPaymentAccountant,
+    isGeneralAccountant,
     branch: branchRaw,
     branchCode,
     isSuperAdmin,
@@ -529,13 +565,18 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     canMutateFinanceVouchers: isStrictAccountant,
     canResolveAccountingEditRequest: isStrictAccountant,
     canSeeActualPaid,
+    canViewProfitAndCommission,
+    canViewNetCost,
+    canIssueVat,
+    canExecutePayment,
+    canApproveAdvance,
     isProduct,
     isOperator,
     canViewAllBranches: isSuperAdmin || isAccountant || staffRole === 'agm' || staffRole === 'director' || staffRole === 'founder',
-    canViewFinancialColumns: isSuperAdmin || isAccountant || isManager,
-    canLockOrder: isSuperAdmin || perms.canLockOrder === true || perms.ops_commissions === true || canApproveCommission,
+    canViewFinancialColumns: !isTaxAccountant && !isPaymentAccountant && (isSuperAdmin || isGeneralAccountant || isManager),
+    canLockOrder: isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && (perms.canLockOrder === true || perms.ops_commissions === true || canApproveCommission)),
     canApproveCommission,
-    canApproveCancel: isSuperAdmin || perms.canApproveCancel === true || isRealAccountantStaff,
+    canApproveCancel: isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && perms.canApproveCancel === true),
     canRequestCancel: isSuperAdmin || perms.canRequestCancel !== false,
     canSendSupplierEmail: Boolean(
       (isSuperAdmin || perms.canSendSupplierEmail === true || (perms.canSendSupplierEmail !== false && (isManager || isOperator || staffRole === 'sales')))
@@ -543,16 +584,16 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     ),
     canManageSuppliers: Boolean(isSuperAdmin || perms.canManageSuppliers === true || (isProduct && perms.canManageSuppliers !== false)),
     canUseAiGmail: Boolean(
-      perms.canUseAiGmail === false
+      (isRealAccountantStaff || perms.canUseAiGmail === false)
         ? false
         : (isSuperAdmin || perms.canUseAiGmail === true || staffRole === 'it' || staffRole === 'admin')
     ),
     canDisbursePayment: Boolean(
-      isLanAnhInternalAccountant(email)
+      isLanAnhInternalAccountant(email) || isTaxAccountant
         ? false
-        : (perms.canDisbursePayment === true || (isStrictAccountant && perms.canDisbursePayment !== false))
+        : (isPaymentAccountant || perms.canDisbursePayment === true || (isStrictAccountant && perms.canDisbursePayment !== false))
     ),
-    canCollectReconcile: Boolean(isSuperAdmin || perms.canCollectReconcile === true || isRealAccountantStaff),
+    canCollectReconcile: Boolean(isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && perms.canCollectReconcile === true)),
     isInternalAccountantNoDeposit: isLanAnhInternalAccountant({ email, title: rec?.title || rec?.position || '' }),
     canDeleteOrder,
     canAdminSoftDelete: Boolean(isSuperAdmin || perms.canAdminSoftDelete === true),
@@ -583,6 +624,10 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       actor = {
         ...actor,
         staffRole: 'ops_accountant',
+        accountingSubrole: 'accountant_general',
+        isGeneralAccountant: true,
+        isTaxAccountant: false,
+        isPaymentAccountant: false,
         isSuperAdmin: false,
         isFounderViewer: false,
         isManager: false,
@@ -593,12 +638,80 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         canMutateFinanceVouchers: false,
         canResolveAccountingEditRequest: false,
         canSeeActualPaid: true,
+        canViewProfitAndCommission: true,
+        canViewNetCost: true,
+        canIssueVat: false,
+        canExecutePayment: false,
+        canApproveAdvance: false,
+        canUseAiGmail: false,
         canViewAllBranches: true,
         canViewFinancialColumns: true,
         canLockOrder: false,
         canApproveCommission: false,
         canDeleteOrder: false,
         pilotPersonaActive: 'accountant'
+      };
+    } else if (rawPersona === 'accountant_tax') {
+      actor = {
+        ...actor,
+        staffRole: 'accountant_tax',
+        accountingSubrole: 'accountant_tax',
+        isGeneralAccountant: false,
+        isTaxAccountant: true,
+        isPaymentAccountant: false,
+        isSuperAdmin: false,
+        isFounderViewer: false,
+        isManager: false,
+        isAccountant: true,
+        isStrictAccountant: false,
+        isPersonaPreview: true,
+        isPersonaReadOnly: true,
+        canMutateFinanceVouchers: false,
+        canResolveAccountingEditRequest: false,
+        canSeeActualPaid: false,
+        canViewProfitAndCommission: false,
+        canViewNetCost: false,
+        canIssueVat: false,
+        canExecutePayment: false,
+        canApproveAdvance: false,
+        canUseAiGmail: false,
+        canViewAllBranches: true,
+        canViewFinancialColumns: false,
+        canLockOrder: false,
+        canApproveCommission: false,
+        canDeleteOrder: false,
+        pilotPersonaActive: 'accountant_tax'
+      };
+    } else if (rawPersona === 'accountant_payment') {
+      actor = {
+        ...actor,
+        staffRole: 'accountant_payment',
+        accountingSubrole: 'accountant_payment',
+        isGeneralAccountant: false,
+        isTaxAccountant: false,
+        isPaymentAccountant: true,
+        isSuperAdmin: false,
+        isFounderViewer: false,
+        isManager: false,
+        isAccountant: true,
+        isStrictAccountant: false,
+        isPersonaPreview: true,
+        isPersonaReadOnly: true,
+        canMutateFinanceVouchers: false,
+        canResolveAccountingEditRequest: false,
+        canSeeActualPaid: true,
+        canViewProfitAndCommission: false,
+        canViewNetCost: false,
+        canIssueVat: false,
+        canExecutePayment: false,
+        canApproveAdvance: false,
+        canUseAiGmail: false,
+        canViewAllBranches: true,
+        canViewFinancialColumns: false,
+        canLockOrder: false,
+        canApproveCommission: false,
+        canDeleteOrder: false,
+        pilotPersonaActive: 'accountant_payment'
       };
     } else if (rawPersona === 'founder') {
       actor = {
@@ -694,6 +807,8 @@ export function isPilotPersonaReadOnly(actor) {
     actor && (
       actor.isPersonaReadOnly === true
       || actor.pilotPersonaActive === 'accountant'
+      || actor.pilotPersonaActive === 'accountant_tax'
+      || actor.pilotPersonaActive === 'accountant_payment'
       || actor.pilotPersonaActive === 'founder'
     )
   );

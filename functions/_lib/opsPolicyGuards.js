@@ -16,6 +16,11 @@ import {
   readPilotPersonaHeader
 } from './edgeAuth.js';
 import {
+  ACCOUNTING_SUBROLES,
+  resolveAccountingSubrole,
+  stripRestrictedFieldsForAccountingSubrole
+} from './opsFinanceSchema.js';
+import {
   formatCanonicalBranchCode,
   isOrderHasCodeUnreturned,
   formatPublicStaffTitle,
@@ -881,7 +886,43 @@ export function assertSignatureImageWriteAuthorized(actor, targetStaffId, opts =
   };
 }
 
+/**
+ * 7. v6.8.43 (Wave 0): 3-Role Accounting Isolation Guards (NV005 General / NV006 Tax VAT / NV007 Payment UNC)
+ */
+export function assertAccountingSubroleAllowed(actor, allowedSubroles = [], corsHeaders = {}) {
+  if (!actor || typeof actor !== 'object') {
+    return new Response(
+      JSON.stringify({ ok: false, error: 'AUTH_REQUIRED', message: 'Vui lòng đăng nhập để tiếp tục.' }),
+      { status: 401, headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) } }
+    );
+  }
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return null;
+  const subrole = resolveAccountingSubrole(actor);
+  if (!subrole) return null; // Non-accounting role handled by endpoint's existing RBAC
+  const allowed = Array.isArray(allowedSubroles) ? allowedSubroles : [];
+  if (allowed.includes(subrole)) return null;
+  const roleLabel = subrole === ACCOUNTING_SUBROLES.TAX
+    ? 'Kế toán Thuế / Hóa đơn VAT (NV006)'
+    : (subrole === ACCOUNTING_SUBROLES.PAYMENT ? 'Kế toán Thanh toán / UNC (NV007)' : 'Kế toán Tổng hợp (NV005)');
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: 'ACCOUNTING_SUBROLE_FORBIDDEN',
+      accountingSubrole: subrole,
+      message: `Vai trò ${roleLabel} không có quyền truy cập chức năng hoặc dữ liệu này.`
+    }),
+    { status: 403, headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) } }
+  );
+}
+
+export function sanitizeOrderPayloadForActor(record, actor) {
+  return stripRestrictedFieldsForAccountingSubrole(record, actor);
+}
+
 export {
+  ACCOUNTING_SUBROLES,
+  resolveAccountingSubrole,
+  stripRestrictedFieldsForAccountingSubrole,
   isOrderHasCodeUnreturned,
   formatPublicStaffTitle,
   classifyDueStatusVn,

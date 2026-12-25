@@ -1720,7 +1720,10 @@ export const RECONCILE_2027_V23_1_MAPPING = Object.freeze({
       confirmCol: 'W',
       suggestCol: 'X',
       categoryCol: 'Y',
-      noteCol: 'Z'
+      noteCol: 'Z',
+      webVoucherCodeCol: 'AC',
+      webSyncStatusCol: 'AD',
+      acAdVerifiedEmpty20261225: true
     }),
     sharedRight: Object.freeze({
       reviewStatusCol: 'AF',
@@ -2380,3 +2383,562 @@ export function canExportOfficialReceiptPdf(raw) {
   }
   return false;
 }
+
+/* ============================================================================
+ * v6.8.43 (Đợt 3/4 — Wave 0 Accounting 3-Role Isolation, VAT M01,
+ * Payment/COD/Advance M03, Supplier Credit Offset M06 & M15B Controls)
+ * ============================================================================ */
+
+export const ACCOUNTING_SUBROLES = Object.freeze({
+  GENERAL: 'accountant_general',
+  TAX: 'accountant_tax',
+  PAYMENT: 'accountant_payment'
+});
+
+export function resolveAccountingSubrole(actor = null) {
+  if (!actor || typeof actor !== 'object') return '';
+  const explicit = String(actor.accountingSubrole || '').trim().toLowerCase();
+  if (
+    explicit === ACCOUNTING_SUBROLES.GENERAL
+    || explicit === ACCOUNTING_SUBROLES.TAX
+    || explicit === ACCOUNTING_SUBROLES.PAYMENT
+  ) {
+    return explicit;
+  }
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === ACCOUNTING_SUBROLES.TAX) return ACCOUNTING_SUBROLES.TAX;
+  if (persona === ACCOUNTING_SUBROLES.PAYMENT) return ACCOUNTING_SUBROLES.PAYMENT;
+  if (persona === 'accountant') return ACCOUNTING_SUBROLES.GENERAL;
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return '';
+
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+
+  if (
+    actor.isTaxAccountant === true
+    || role === 'accountant_tax'
+    || role === 'ops_vat_only'
+    || role === 'vat_accountant'
+    || staffId === 'NV006'
+    || perms.ops_vat_only === true
+    || perms.col_BK === true
+    || perms.vat_only === true
+  ) {
+    return ACCOUNTING_SUBROLES.TAX;
+  }
+  if (
+    actor.isPaymentAccountant === true
+    || role === 'accountant_payment'
+    || role === 'ops_payment_only'
+    || role === 'payment_accountant'
+    || staffId === 'NV007'
+    || perms.ops_payment_only === true
+    || perms.col_BL === true
+    || perms.payment_only === true
+  ) {
+    return ACCOUNTING_SUBROLES.PAYMENT;
+  }
+  if (
+    actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
+    || actor.isAccountant === true
+    || role === 'accountant'
+    || role === 'ops_accountant'
+    || role === 'accountant_general'
+    || staffId === 'NV005'
+    || perms.ops_finance === true
+  ) {
+    return ACCOUNTING_SUBROLES.GENERAL;
+  }
+  return '';
+}
+
+const TAX_ACCOUNTANT_RESTRICTED_KEYS = Object.freeze([
+  'totalNet',
+  'unitNet',
+  'netPrice',
+  'netPriceVnd',
+  'netTotal',
+  'netTotalVnd',
+  'netAmount',
+  'netMissingCount',
+  'netBreakdown',
+  'orderProfit',
+  'profitVnd',
+  'profit',
+  'grossProfit',
+  'accountingGrossProfit',
+  'commission',
+  'commissionAmount',
+  'commissionRatePct',
+  'salesCommissionAmount',
+  'companyRetainedAmount',
+  'totalPayable',
+  'actualPaid',
+  'remainingPayable',
+  'supplierFunds',
+  'directorDebt',
+  'reserveFunds',
+  'cashflow',
+  'netCashFlow',
+  'kpiRank',
+  'kpiTargetVnd',
+  'operatingExpenseTotal'
+]);
+
+const PAYMENT_ACCOUNTANT_RESTRICTED_KEYS = Object.freeze([
+  'orderProfit',
+  'profitVnd',
+  'profit',
+  'grossProfit',
+  'accountingGrossProfit',
+  'commission',
+  'commissionAmount',
+  'commissionRatePct',
+  'salesCommissionAmount',
+  'companyRetainedAmount',
+  'totalNet',
+  'unitNet',
+  'netPrice',
+  'netPriceVnd',
+  'netTotal',
+  'netTotalVnd',
+  'netAmount',
+  'netBreakdown',
+  'kpiRank',
+  'kpiTargetVnd'
+]);
+
+/**
+ * Hard-strip sensitive accounting fields by subrole:
+ *   - accountant_tax (NV006): NEVER sees NET, profit, commission, payable, supplier funds, director debt, reserve funds, cashflow
+ *   - accountant_payment (NV007): NEVER sees profit, commission, NET breakdown, KPI ranking (still sees totalReceivable, actualReceived, totalPayable, actualPaid, creditOffset, remainingPayable)
+ */
+export function stripRestrictedFieldsForAccountingSubrole(record, actor = null) {
+  if (!record || typeof record !== 'object') return record;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole !== ACCOUNTING_SUBROLES.TAX && subrole !== ACCOUNTING_SUBROLES.PAYMENT) {
+    return record;
+  }
+  const blockedKeys = subrole === ACCOUNTING_SUBROLES.TAX
+    ? TAX_ACCOUNTANT_RESTRICTED_KEYS
+    : PAYMENT_ACCOUNTANT_RESTRICTED_KEYS;
+
+  const stripOne = (obj) => {
+    if (!obj || typeof obj !== 'object') return obj;
+    if (Array.isArray(obj)) return obj.map((el) => stripOne(el));
+    const clone = { ...obj };
+    for (const key of blockedKeys) {
+      if (Object.prototype.hasOwnProperty.call(clone, key)) {
+        delete clone[key];
+      }
+    }
+    if (Array.isArray(clone.items)) {
+      clone.items = clone.items.map((it) => stripOne(it));
+    }
+    if (Array.isArray(clone.roomLines)) {
+      clone.roomLines = clone.roomLines.map((rl) => stripOne(rl));
+    }
+    if (clone.order && typeof clone.order === 'object') {
+      clone.order = stripOne(clone.order);
+    }
+    if (clone.summary && typeof clone.summary === 'object') {
+      clone.summary = stripOne(clone.summary);
+    }
+    return clone;
+  };
+
+  return stripOne(record);
+}
+
+/**
+ * Strict Vietnam Tax Code (MST) validator for T21-M01:
+ * - Accepts 10 digits (e.g. 0109123456) or 10-3 branch digits (e.g. 0109123456-001)
+ * - Rejects fake/all-identical digits (0000000000, 1111111111...), sequential placeholders (0123456789, 1234567890)
+ * - Verifies official Vietnam General Department of Taxation (GDT) weighted checksum on first 10 digits:
+ *     w = [31, 29, 23, 19, 17, 13, 7, 5, 3], d10 === 10 - (sum % 11)
+ */
+const FAKE_MST_SEQUENCES = new Set([
+  '0123456789',
+  '1234567890',
+  '9876543210',
+  '0987654321'
+]);
+
+export function validateVietnamTaxCodeStrict(rawMst) {
+  const normalized = String(rawMst ?? '').trim().replace(/\s+/g, '');
+  if (!normalized) {
+    return { ok: false, normalized: '', errorCode: 'EMPTY_TAX_CODE', message: 'Vui lòng nhập Mã số thuế.' };
+  }
+  const m = /^(\d{10})(?:-(\d{3}))?$/.exec(normalized);
+  if (!m) {
+    return {
+      ok: false,
+      normalized,
+      errorCode: 'INVALID_TAX_CODE_FORMAT',
+      message: 'Mã số thuế phải gồm 10 chữ số (hoặc 10 số + gạch ngang + 3 số chi nhánh, VD: 0101234567-001).'
+    };
+  }
+  const base10 = m[1];
+  const branch3 = m[2] || '';
+  if (/^(\d)\1{9}$/.test(base10) || FAKE_MST_SEQUENCES.has(base10)) {
+    return {
+      ok: false,
+      normalized,
+      errorCode: 'FAKE_TAX_CODE_REJECTED',
+      message: 'Mã số thuế không hợp lệ (mã giả/trùng ký tự như 0000000000 bị chặn cứng).'
+    };
+  }
+  if (branch3 && branch3 === '000') {
+    return {
+      ok: false,
+      normalized,
+      errorCode: 'INVALID_TAX_BRANCH_CODE',
+      message: 'Mã chi nhánh MST (-000) không hợp lệ.'
+    };
+  }
+  const weights = [31, 29, 23, 19, 17, 13, 7, 5, 3];
+  let sum = 0;
+  for (let i = 0; i < 9; i++) {
+    sum += Number(base10[i]) * weights[i];
+  }
+  const expectedDigit = 10 - (sum % 11);
+  const actualDigit = Number(base10[9]);
+  if (expectedDigit < 0 || expectedDigit > 9 || actualDigit !== expectedDigit) {
+    return {
+      ok: false,
+      normalized,
+      errorCode: 'INVALID_TAX_CODE_CHECKSUM',
+      message: 'Mã số thuế sai chữ số kiểm tra theo chuẩn Tổng cục Thuế Việt Nam.'
+    };
+  }
+  return {
+    ok: true,
+    normalized: branch3 ? `${base10}-${branch3}` : base10,
+    base10,
+    branch3,
+    errorCode: '',
+    message: ''
+  };
+}
+
+/**
+ * T21-M01: Exact 2-Tab VAT Excel Export Schema (ZERO Đã thu / NET / Lợi nhuận / Hoa hồng in Tab 1!)
+ */
+export const VAT_EXCEL_2TABS_SCHEMA = Object.freeze({
+  tab1: Object.freeze({
+    name: 'DANH SÁCH BOOKING',
+    columnCount: 14,
+    forbiddenKeys: Object.freeze(['actualReceived', 'totalNet', 'orderProfit', 'profitVnd', 'commission', 'actualPaid']),
+    columns: Object.freeze([
+      Object.freeze({ key: 'stt', header: 'STT', type: 'number', width: 6 }),
+      Object.freeze({ key: 'orderCode', header: 'Mã booking', type: 'string', width: 18 }),
+      Object.freeze({ key: 'bookedDate', header: 'Ngày tạo', type: 'date', width: 14 }),
+      Object.freeze({ key: 'checkIn', header: 'Check-in', type: 'date', width: 14 }),
+      Object.freeze({ key: 'checkOut', header: 'Check-out', type: 'date', width: 14 }),
+      Object.freeze({ key: 'serviceSummary', header: 'Dịch vụ / NCC', type: 'string', width: 30 }),
+      Object.freeze({ key: 'guestRepName', header: 'Khách đại diện', type: 'string', width: 22 }),
+      Object.freeze({ key: 'buyerName', header: 'Đơn vị mua hàng', type: 'string', width: 26 }),
+      Object.freeze({ key: 'taxCode', header: 'MST', type: 'string', width: 16 }),
+      Object.freeze({ key: 'totalReceivable', header: 'Tổng thu', type: 'number', width: 16 }),
+      Object.freeze({ key: 'vatStatusLabel', header: 'Trạng thái VAT', type: 'string', width: 18 }),
+      Object.freeze({ key: 'invoiceNumber', header: 'Số hóa đơn', type: 'string', width: 16 }),
+      Object.freeze({ key: 'payerAlert', header: 'Cảnh báo người CK', type: 'string', width: 24 }),
+      Object.freeze({ key: 'salesName', header: 'Nhân viên phụ trách', type: 'string', width: 20 })
+    ])
+  }),
+  tab2: Object.freeze({
+    name: 'CHI TIẾT XUẤT HÓA ĐƠN',
+    columnCount: 13,
+    columns: Object.freeze([
+      Object.freeze({ key: 'stt', header: 'STT', type: 'number', width: 6 }),
+      Object.freeze({ key: 'orderCode', header: 'Mã booking', type: 'string', width: 18 }),
+      Object.freeze({ key: 'companyName', header: 'Tên công ty xuất HĐ', type: 'string', width: 28 }),
+      Object.freeze({ key: 'taxCode', header: 'MST', type: 'string', width: 16 }),
+      Object.freeze({ key: 'companyAddress', header: 'Địa chỉ hóa đơn', type: 'string', width: 32 }),
+      Object.freeze({ key: 'receiverEmail', header: 'Email nhận HĐĐT', type: 'string', width: 24 }),
+      Object.freeze({ key: 'invoiceContent', header: 'Nội dung xuất hóa đơn', type: 'string', width: 32 }),
+      Object.freeze({ key: 'amountPreTax', header: 'Tiền trước thuế', type: 'number', width: 16 }),
+      Object.freeze({ key: 'vatRatePct', header: 'Thuế suất (%)', type: 'number', width: 12 }),
+      Object.freeze({ key: 'vatAmount', header: 'Tiền thuế VAT', type: 'number', width: 16 }),
+      Object.freeze({ key: 'totalAmount', header: 'Tổng cộng thanh toán', type: 'number', width: 18 }),
+      Object.freeze({ key: 'invoiceSymbol', header: 'Ký hiệu HĐ', type: 'string', width: 14 }),
+      Object.freeze({ key: 'invoiceNumber', header: 'Số hóa đơn', type: 'string', width: 16 })
+    ])
+  })
+});
+
+/**
+ * T21-M03: Real-date COD priority classifier in Vietnam timezone (UTC+7).
+ * Fixes bug where future-dated bookings (e.g. next month) were falsely tagged "Đến hạn".
+ */
+export function classifyCodPriorityBucketVn(dueDateIso, nowMs = Date.now()) {
+  const raw = String(dueDateIso || '').trim().slice(0, 10);
+  const dueParts = parseIsoDateParts(raw);
+  if (!dueParts) {
+    return { bucket: 'no_due', label: 'Chưa có hạn thanh toán', daysDiff: null, isDueOrOverdue: false };
+  }
+  const vnTodayIso = getVnDateParts(nowMs).isoDate;
+  const todayParts = parseIsoDateParts(vnTodayIso);
+  const daysDiff = Math.round((dueParts.ms - todayParts.ms) / 86400000);
+  if (daysDiff < 0) {
+    return { bucket: 'overdue', label: `Quá hạn ${Math.abs(daysDiff)} ngày`, daysDiff, isDueOrOverdue: true };
+  }
+  if (daysDiff === 0) {
+    return { bucket: 'today', label: 'Hôm nay', daysDiff: 0, isDueOrOverdue: true };
+  }
+  if (daysDiff <= 7) {
+    return { bucket: 'next_7_days', label: `Trong 7 ngày (còn ${daysDiff} ngày)`, daysDiff, isDueOrOverdue: false };
+  }
+  return { bucket: 'future', label: `Tương lai (còn ${daysDiff} ngày)`, daysDiff, isDueOrOverdue: false };
+}
+
+/**
+ * T21-M03: Strict "Đủ thu mới chi" gate unless backed by an approved Advance (Ứng tiền).
+ */
+export function evaluateSufficientReceiptForDisbursement({
+  totalReceivable = 0,
+  actualReceived = 0,
+  approvedAdvanceVnd = 0,
+  requestedPayVnd = 0,
+  creditOffsetVnd = 0
+} = {}) {
+  const tr = Math.max(0, Math.round(Number(totalReceivable) || 0));
+  const ar = Math.max(0, Math.round(Number(actualReceived) || 0));
+  const adv = Math.max(0, Math.round(Number(approvedAdvanceVnd) || 0));
+  const reqPay = Math.max(0, Math.round(Number(requestedPayVnd) || 0));
+  const offset = Math.max(0, Math.round(Number(creditOffsetVnd) || 0));
+  const netBankPayNeeded = Math.max(0, reqPay - offset);
+  const availableBacking = ar + adv;
+
+  if (netBankPayNeeded <= 0) {
+    return {
+      ok: true,
+      allowed: true,
+      fundedBy: offset > 0 ? 'credit_offset' : 'zero_payment',
+      netBankPayNeeded: 0,
+      availableBacking,
+      shortfallVnd: 0,
+      errorCode: '',
+      message: 'Khoản chi được cấn trừ hoàn toàn từ khoản dư NCC.'
+    };
+  }
+
+  // Must have customer receipt covering the requested disbursement (or approved advance explicitly covering the shortfall)
+  const hasFullCustomerReceipt = tr > 0 ? ar >= tr : ar >= netBankPayNeeded;
+  const coveredByReceiptOrAdvance = availableBacking >= netBankPayNeeded && (ar > 0 || adv > 0);
+  if (hasFullCustomerReceipt || coveredByReceiptOrAdvance) {
+    return {
+      ok: true,
+      allowed: true,
+      fundedBy: ar >= netBankPayNeeded ? 'customer_receipt' : 'approved_advance',
+      netBankPayNeeded,
+      availableBacking,
+      shortfallVnd: 0,
+      errorCode: '',
+      message: ar >= netBankPayNeeded
+        ? 'Đã đủ tiền khách thu — cho phép thực hiện thanh toán.'
+        : 'Được bảo lãnh chi bởi khoản Ứng tiền đã duyệt.'
+    };
+  }
+
+  const shortfallVnd = Math.max(0, netBankPayNeeded - availableBacking);
+  return {
+    ok: false,
+    allowed: false,
+    fundedBy: 'insufficient',
+    netBankPayNeeded,
+    availableBacking,
+    shortfallVnd,
+    errorCode: 'INSUFFICIENT_CUSTOMER_RECEIPT',
+    message: `Chưa đủ thực thu của khách (thiếu ${shortfallVnd.toLocaleString('vi-VN')}đ). Phải thu đủ hoặc lập & được duyệt Ứng tiền trước khi chuyển khoản.`
+  };
+}
+
+/**
+ * T21-M06: Supplier Credit / Offset Ledger (Cấn trừ NCC — CT000001)
+ */
+export const SUPPLIER_CREDIT_TYPES = Object.freeze([
+  'overpayment_cancel',
+  'deposit_retention',
+  'incentive',
+  'kickback'
+]);
+
+export const SUPPLIER_CREDIT_2027_SHEET_ID = '16EhguxB7H6duNHSt9_50t_wZXAKShW4Y7T5LCSupEtI';
+
+export const SUPPLIER_CREDIT_2027_SYNC_SPEC = Object.freeze({
+  sheetId: SUPPLIER_CREDIT_2027_SHEET_ID,
+  gid: '128990870',
+  readRange: 'A:I',
+  writeBackCols: Object.freeze({
+    used2027: 'J',
+    remaining: 'K',
+    webSyncStatus: 'L',
+    webCreditCode: 'M'
+  }),
+  preserveColE: true,
+  affects2027BankCashflow: false
+});
+
+export function formatSupplierCreditCode(seq) {
+  const n = Math.floor(Number(seq));
+  if (!Number.isFinite(n) || n < 1) return '';
+  return `CT${String(n).padStart(6, '0')}`;
+}
+
+export function computeSupplierCreditBalance({
+  openingVnd = 0,
+  additionsVnd = 0,
+  allocationsVnd = 0,
+  refundsVnd = 0,
+  adjustmentsVnd = 0
+} = {}) {
+  const opening = Math.max(0, Math.round(Number(openingVnd) || 0));
+  const additions = Math.max(0, Math.round(Number(additionsVnd) || 0));
+  const allocations = Math.max(0, Math.round(Number(allocationsVnd) || 0));
+  const refunds = Math.max(0, Math.round(Number(refundsVnd) || 0));
+  const adjustments = Math.round(Number(adjustmentsVnd) || 0);
+  const rawBalance = opening + additions + adjustments - allocations - refunds;
+  const remainingVnd = Math.max(0, rawBalance);
+  return {
+    openingVnd: opening,
+    additionsVnd: additions,
+    allocationsVnd: allocations,
+    refundsVnd: refunds,
+    adjustmentsVnd: adjustments,
+    remainingVnd,
+    isOverdrawn: rawBalance < 0,
+    overdrawnVnd: rawBalance < 0 ? Math.abs(rawBalance) : 0,
+    affectsBankCashflow: false
+  };
+}
+
+/**
+ * T21-M15B Controls (#1 Duplicate Payment, #2 Beneficiary Bank Changed, #3 Invoice Controls, #4 Pre-Close Checklist)
+ */
+export function detectDuplicatePaymentRequest(existingList = [], incoming = {}) {
+  const incOrder = String(incoming.orderCode || '').trim().toUpperCase();
+  const incItem = String(incoming.itemId || '').trim();
+  const incSupplier = String(incoming.supplierCode || '').trim().toUpperCase();
+  const incAmount = Math.max(0, Math.round(Number(incoming.amountVnd ?? incoming.amount) || 0));
+  if (!incOrder || incAmount <= 0) {
+    return { isDuplicate: false, matchedId: '', reason: '' };
+  }
+  const activeStatuses = new Set(['pending', 'approved', 'transferred', 'reconciled', 'confirmed']);
+  for (const row of (Array.isArray(existingList) ? existingList : [])) {
+    if (!row || row.isDeleted === true) continue;
+    const st = String(row.status || '').trim().toLowerCase();
+    if (!activeStatuses.has(st)) continue;
+    const rOrder = String(row.orderCode || '').trim().toUpperCase();
+    const rItem = String(row.itemId || '').trim();
+    const rSupplier = String(row.supplierCode || '').trim().toUpperCase();
+    const rAmount = Math.max(0, Math.round(Number(row.amountVnd ?? row.amount) || 0));
+    const sameTarget = rOrder === incOrder && (!incItem || !rItem || rItem === incItem) && (!incSupplier || !rSupplier || rSupplier === incSupplier);
+    if (sameTarget && rAmount === incAmount) {
+      return {
+        isDuplicate: true,
+        matchedId: String(row.id || row.voucherNo || row.requestId || ''),
+        matchedStatus: st,
+        errorCode: 'DUPLICATE_PAYMENT_REQUEST',
+        reason: `Đã tồn tại yêu cầu/phiếu chi trùng mã đơn ${incOrder} và số tiền ${incAmount.toLocaleString('vi-VN')}đ.`
+      };
+    }
+  }
+  return { isDuplicate: false, matchedId: '', reason: '' };
+}
+
+export function checkBeneficiaryBankChanged(approvedProfile = null, incomingBank = null) {
+  if (!approvedProfile || typeof approvedProfile !== 'object' || !incomingBank || typeof incomingBank !== 'object') {
+    return { changed: false, requiresVerify: false, changes: [] };
+  }
+  const norm = (s) => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
+  const normText = (s) => normalizeAsciiLookupKey(s || '');
+  const oldAcc = norm(approvedProfile.bankAccountNumber || approvedProfile.accountNumber || '');
+  const newAcc = norm(incomingBank.bankAccountNumber || incomingBank.accountNumber || '');
+  const oldBank = normText(approvedProfile.bankName || '');
+  const newBank = normText(incomingBank.bankName || '');
+  const oldHolder = normText(approvedProfile.bankAccountHolder || approvedProfile.accountHolder || '');
+  const newHolder = normText(incomingBank.bankAccountHolder || incomingBank.accountHolder || '');
+
+  const changes = [];
+  if (oldAcc && newAcc && oldAcc !== newAcc) {
+    changes.push({ field: 'bankAccountNumber', oldValue: approvedProfile.bankAccountNumber || approvedProfile.accountNumber, newValue: incomingBank.bankAccountNumber || incomingBank.accountNumber });
+  }
+  if (oldBank && newBank && oldBank !== newBank) {
+    changes.push({ field: 'bankName', oldValue: approvedProfile.bankName, newValue: incomingBank.bankName });
+  }
+  if (oldHolder && newHolder && oldHolder !== newHolder) {
+    changes.push({ field: 'bankAccountHolder', oldValue: approvedProfile.bankAccountHolder || approvedProfile.accountHolder, newValue: incomingBank.bankAccountHolder || incomingBank.accountHolder });
+  }
+  if (changes.length > 0) {
+    return {
+      changed: true,
+      requiresVerify: true,
+      errorCode: 'BENEFICIARY_BANK_CHANGED_VERIFY_REQUIRED',
+      changes,
+      message: 'Thông tin STK/Ngân hàng thụ hưởng NCC khác với hồ sơ đã duyệt — bắt buộc xác minh 2 bước trước khi chuyển tiền.'
+    };
+  }
+  return { changed: false, requiresVerify: false, changes: [] };
+}
+
+export function validateInvoiceIssueControls({
+  existingInvoices = [],
+  orderTotalReceivable = 0,
+  incomingInvoice = {}
+} = {}) {
+  const incNum = String(incomingInvoice.invoiceNumber || '').trim().toUpperCase();
+  const incSym = String(incomingInvoice.invoiceSymbol || '').trim().toUpperCase();
+  const incAmount = Math.max(0, Math.round(Number(incomingInvoice.totalAmount ?? incomingInvoice.amount) || 0));
+  const incId = String(incomingInvoice.id || incomingInvoice.invoiceId || '').trim();
+  const totalRec = Math.max(0, Math.round(Number(orderTotalReceivable) || 0));
+
+  let issuedTotalOther = 0;
+  for (const inv of (Array.isArray(existingInvoices) ? existingInvoices : [])) {
+    if (!inv || inv.status === 'rejected' || inv.status === 'cancelled' || inv.status === 'voided' || inv.isDeleted === true) continue;
+    const invId = String(inv.id || inv.invoiceId || '').trim();
+    if (incId && invId && invId === incId) continue;
+    const invNum = String(inv.invoiceNumber || '').trim().toUpperCase();
+    const invSym = String(inv.invoiceSymbol || '').trim().toUpperCase();
+    if (incNum && invNum && incNum === invNum && (!incSym || !invSym || incSym === invSym)) {
+      return {
+        ok: false,
+        errorCode: 'DUPLICATE_INVOICE_NUMBER',
+        message: `Số hóa đơn ${incSym ? `${incSym}-` : ''}${incNum} đã tồn tại trên hệ thống — chặn xuất trùng.`
+      };
+    }
+    if (inv.status === 'issued') {
+      issuedTotalOther += Math.max(0, Math.round(Number(inv.totalAmount ?? inv.amount) || 0));
+    }
+  }
+
+  if (totalRec > 0 && incAmount > 0 && (issuedTotalOther + incAmount) > totalRec) {
+    return {
+      ok: false,
+      errorCode: 'INVOICE_AMOUNT_EXCEEDS_ORDER_TOTAL',
+      issuedTotalOther,
+      incomingAmount: incAmount,
+      orderTotalReceivable: totalRec,
+      message: `Tổng giá trị hóa đơn (${(issuedTotalOther + incAmount).toLocaleString('vi-VN')}đ) vượt quá Tổng thu booking (${totalRec.toLocaleString('vi-VN')}đ).`
+    };
+  }
+
+  return {
+    ok: true,
+    errorCode: '',
+    issuedTotalOther,
+    incomingAmount: incAmount,
+    orderTotalReceivable: totalRec
+  };
+}
+
+export const ACCOUNTING_PERIOD_CHECKLIST_ITEMS = Object.freeze([
+  Object.freeze({ id: 'UNMATCHED_BANK_TX', label: 'Giao dịch sao kê chưa đối soát / chưa khớp mã đơn', material: true }),
+  Object.freeze({ id: 'PENDING_TRANSFERRED_NO_STMT', label: 'Lệnh đã chuyển khoản nhưng chưa lên sao kê', material: true }),
+  Object.freeze({ id: 'UNSETTLED_ADVANCES', label: 'Khoản Ứng tiền quá hạn chưa hoàn ứng / thanh toán bù trừ', material: true }),
+  Object.freeze({ id: 'PENDING_CREDIT_OFFSETS', label: 'Đề xuất Cấn trừ NCC chờ Kế toán tổng hợp duyệt', material: true }),
+  Object.freeze({ id: 'UNISSUED_VAT_DUE', label: 'Booking đã thu TK Công ty hoặc đến hạn xuất hóa đơn VAT', material: false }),
+  Object.freeze({ id: 'MISSING_NET_ORDERS', label: 'Booking trong kỳ còn thiếu giá NET', material: true })
+]);
