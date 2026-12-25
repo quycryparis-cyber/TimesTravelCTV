@@ -57,6 +57,7 @@ const COMMENT_MUTATION_ACTIONS = new Set([
   'update_edit_request',
   'mark_notifications_read',
   'mark_ctv_notifications_read',
+  'clear_all_notifications',
   'run_threshold_sweep',
   'evaluate_thresholds'
 ]);
@@ -341,6 +342,22 @@ export function isNotificationReadByActor(notif, actorEmail) {
     return true;
   }
   return Array.isArray(notif.readBy) && notif.readBy.includes(email);
+}
+
+export function isNotificationDismissedByActor(notif, actorEmail) {
+  if (!notif || typeof notif !== 'object') return true;
+  const email = String(actorEmail || '').trim().toLowerCase();
+  if (!email) return false;
+  if (notif.targetEmail && String(notif.targetEmail).toLowerCase() === email && notif.dismissed === true) {
+    return true;
+  }
+  if (Array.isArray(notif.dismissedByEmails) && notif.dismissedByEmails.includes(email)) {
+    return true;
+  }
+  if (notif.dismissedAtByEmail && typeof notif.dismissedAtByEmail === 'object' && Boolean(notif.dismissedAtByEmail[email])) {
+    return true;
+  }
+  return false;
 }
 
 async function handleListComments(env, saToken, actor, body, config, fetcher, corsHeaders) {
@@ -818,10 +835,12 @@ async function handleListNotifications(env, saToken, actor, body, config, fetche
   const matched = [];
   let unreadCount = 0;
 
+  const effectiveActorEmail = ctvEmail || actorEmail;
   for (const d of docs) {
     const n = { notificationId: d.id, ...d.data };
     if (!isNotificationTargetedToActor(n, actor, dataEnv, { audience: audienceMode, ctvEmail })) continue;
-    const read = isNotificationReadByActor(n, ctvEmail || actorEmail);
+    if (isNotificationDismissedByActor(n, effectiveActorEmail)) continue;
+    const read = isNotificationReadByActor(n, effectiveActorEmail);
     if (!read) unreadCount += 1;
     matched.push({
       ...n,
@@ -874,6 +893,7 @@ async function handleMarkNotificationsRead(env, saToken, actor, body, config, fe
   for (const d of docs) {
     const n = { notificationId: d.id, ...d.data };
     if (!isNotificationTargetedToActor(n, actor, dataEnv, { audience: audienceMode, ctvEmail })) continue;
+    if (isNotificationDismissedByActor(n, actorEmail)) continue;
     if (isNotificationReadByActor(n, actorEmail)) continue;
     totalUnreadBefore += 1;
     if (
@@ -910,6 +930,88 @@ async function handleMarkNotificationsRead(env, saToken, actor, body, config, fe
     audience: audienceMode,
     markedCount,
     unreadCount: Math.max(0, totalUnreadBefore - markedCount)
+  }, 200, corsHeaders);
+}
+
+async function handleClearAllNotifications(env, saToken, actor, body, config, fetcher, corsHeaders, opts = {}) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  const actorEmail = String(actor?.email || '').trim().toLowerCase();
+  if (!actorEmail) {
+    return jsonResponse({ ok: false, error: 'AUTH_REQUIRED', message: 'Không xác định được tài khoản người dùng.' }, 401, corsHeaders);
+  }
+  const dataEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const audienceMode = opts.forceCtvAudience === true
+    || String(body?.audience || '').trim().toLowerCase() === 'ctv'
+    || actor?.isCtv === true
+    ? 'ctv'
+    : 'internal';
+  const ctvEmail = audienceMode === 'ctv' ? actorEmail : '';
+  const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+  const clearedAt = new Date(nowMs).toISOString();
+
+  const docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher);
+  const toDismiss = [];
+  for (const d of docs) {
+    const n = { notificationId: d.id, ...d.data };
+    if (!isNotificationTargetedToActor(n, actor, dataEnv, { audience: audienceMode, ctvEmail })) continue;
+    if (isNotificationDismissedByActor(n, actorEmail)) continue;
+    const createdAt = String(n.createdAt || '');
+    if (createdAt && createdAt > clearedAt) continue;
+    toDismiss.push(n);
+  }
+
+  const chunkSize = 150;
+  let clearedCount = 0;
+  for (let i = 0; i < toDismiss.length; i += chunkSize) {
+    const chunk = toDismiss.slice(i, i + chunkSize);
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      for (const n of chunk) {
+        const readBy = Array.isArray(n.readBy) ? Array.from(new Set([...n.readBy, actorEmail])) : [actorEmail];
+        const dismissedByEmails = Array.isArray(n.dismissedByEmails)
+          ? Array.from(new Set([...n.dismissedByEmails, actorEmail]))
+          : [actorEmail];
+        const prevDismissedMap = n.dismissedAtByEmail && typeof n.dismissedAtByEmail === 'object'
+          ? n.dismissedAtByEmail
+          : {};
+        const dismissedAtByEmail = { ...prevDismissedMap, [actorEmail]: clearedAt };
+        const isPersonal = Boolean(n.targetEmail && String(n.targetEmail).toLowerCase() === actorEmail);
+        tx.set(OPS_COLLECTIONS.NOTIFICATIONS, n.notificationId, {
+          ...n,
+          readBy,
+          dismissedByEmails,
+          dismissedAtByEmail,
+          ...(isPersonal ? { isRead: true, dismissed: true, dismissedAt: clearedAt } : {})
+        });
+      }
+      if (i === 0) {
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'clear_all_notifications',
+          entityType: 'notifications',
+          entityId: cleanOpsDocId(`clear_${actorEmail}_${clearedAt.slice(0, 19)}`, 96),
+          dataEnv,
+          detail: {
+            actorEmail,
+            audience: audienceMode,
+            clearedCount: toDismiss.length,
+            clearedAt
+          }
+        });
+      }
+    }, { fetcher });
+    clearedCount += chunk.length;
+  }
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    audience: audienceMode,
+    clearedCount,
+    clearedAt,
+    unreadCount: 0
   }, 200, corsHeaders);
 }
 
@@ -1198,6 +1300,7 @@ export async function onRequestPost(context) {
   const isCtvSafeAction = (
     action === 'list_ctv_notifications'
     || action === 'mark_ctv_notifications_read'
+    || action === 'clear_all_notifications'
     || ((action === 'list_notifications' || action === 'mark_notifications_read') && String(body?.audience || '').trim().toLowerCase() === 'ctv')
   );
   // T21-M16A (P0): Hard-block 403 for ANY internal ops-comments action when X-TT-Pilot-Persona: ctv header is present
@@ -1270,6 +1373,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'mark_ctv_notifications_read') {
       return await handleMarkNotificationsRead(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, { forceCtvAudience: true });
+    }
+    if (action === 'clear_all_notifications') {
+      return await handleClearAllNotifications(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, { nowMs: context.nowMs });
     }
     if (action === 'run_threshold_sweep' || action === 'evaluate_thresholds') {
       return await handleRunThresholdSweep(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);

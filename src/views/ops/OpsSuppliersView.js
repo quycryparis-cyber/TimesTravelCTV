@@ -1185,6 +1185,20 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   );
   const canEdit = canManageSuppliers(actor);
   const canSync4TabSheet = canEdit && !isPersonaReadOnly;
+  const actorRoleLower = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const canSyncSupplierEmailsFromSheet = Boolean(
+    !isPersonaReadOnly
+    && actor.isCtv !== true
+    && actorRoleLower !== 'sales'
+    && actorRoleLower !== 'ctv'
+    && (
+      actor.isSuperAdmin === true
+      || actor.isFounder === true
+      || actor.isFounderViewer === true
+      || actor.isManager === true
+      || ['super_admin', 'founder', 'director', 'agm', 'manager', 'ops_manager'].includes(actorRoleLower)
+    )
+  );
   const canViewFundFinance = canAccessSupplierFundFinance(actor);
   const canMutateFundFinance = canViewFundFinance && !isPersonaReadOnly;
   const actorEmailLower = String(actor.email || '').trim().toLowerCase();
@@ -1449,6 +1463,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
   let prefixAuditState = { open: false, loading: false, error: '', data: null };
   let sync4TabState = { loading: false, mode: '', error: '', result: null };
+  let syncEmailSheetState = { loading: false, error: '', bannerText: '', result: null };
 
   async function copyPlainText(text, successMsg) {
     const clean = String(text || '');
@@ -1707,6 +1722,61 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
   }
 
+  async function runSyncSupplierEmailsFromSheet() {
+    if (syncEmailSheetState.loading) return;
+    if (!canSyncSupplierEmailsFromSheet) {
+      toast('Chỉ Founder / Quản trị / Quản lý mới có quyền đồng bộ Email NCC từ Sheet.', 'warning');
+      return;
+    }
+    if (!client || typeof client.syncSupplierEmailsFromSheet !== 'function') {
+      syncEmailSheetState = {
+        loading: false,
+        error: 'Chưa kết nối API đồng bộ Email NCC từ Sheet.',
+        bannerText: '',
+        result: null
+      };
+      render4TabSyncPanel();
+      return;
+    }
+    syncEmailSheetState = {
+      loading: true,
+      error: '',
+      bannerText: '',
+      result: syncEmailSheetState.result
+    };
+    render4TabSyncPanel();
+    try {
+      const res = await client.syncSupplierEmailsFromSheet({ dryRun: false });
+      if (destroyed) return;
+      const syncedCount = Number(res?.writtenCount ?? res?.matchedCount ?? 0);
+      const verifiedCount = Number(res?.verifiedCount ?? 0);
+      const ambiguousCount = Number(res?.ambiguousCount ?? 0);
+      const summary = `Đã đồng bộ ${syncedCount} NCC, ${verifiedCount} email đã xác minh, ${ambiguousCount} dòng chờ kiểm`;
+      syncEmailSheetState = {
+        loading: false,
+        error: '',
+        bannerText: summary,
+        result: res || { ok: true }
+      };
+      render4TabSyncPanel();
+      toast(summary, 'success');
+      if (typeof loadSuppliers === 'function') {
+        loadSuppliers().catch(() => null);
+      }
+    } catch (err) {
+      if (destroyed) return;
+      const msg = err?.message || 'Không thể đồng bộ Email NCC từ Sheet.';
+      syncEmailSheetState = {
+        loading: false,
+        error: msg,
+        bannerText: '',
+        result: null
+      };
+      render4TabSyncPanel();
+      toast(msg, 'error');
+    }
+  }
+
   function render4TabSyncPanel() {
     sync4TabSlot.innerHTML = '';
 
@@ -1748,6 +1818,19 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     sync4Btn.addEventListener('click', () => run4TabSyncAction(false));
 
     btnRow.append(preview4Btn, sync4Btn);
+    if (canSyncSupplierEmailsFromSheet) {
+      const syncEmailBtn = el(
+        doc,
+        'button',
+        'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm',
+        syncEmailSheetState.loading ? 'Đang đồng bộ Email NCC...' : 'Đồng bộ Email NCC từ Sheet'
+      );
+      syncEmailBtn.type = 'button';
+      syncEmailBtn.disabled = syncEmailSheetState.loading;
+      syncEmailBtn.setAttribute('data-action', 'sync-supplier-emails-sheet');
+      syncEmailBtn.addEventListener('click', () => runSyncSupplierEmailsFromSheet());
+      btnRow.appendChild(syncEmailBtn);
+    }
     topRow.appendChild(btnRow);
     sync4TabSlot.appendChild(topRow);
 
@@ -1797,6 +1880,20 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       );
       roNote.style.marginTop = '6px';
       sync4TabSlot.appendChild(roNote);
+    }
+
+    if (syncEmailSheetState.error) {
+      const emailErrEl = el(doc, 'div', 'tt-ol-note-box', syncEmailSheetState.error);
+      emailErrEl.setAttribute('data-sync-email-sheet-status', 'error');
+      emailErrEl.style.marginTop = '8px';
+      emailErrEl.style.color = '#B91C1C';
+      sync4TabSlot.appendChild(emailErrEl);
+    } else if (syncEmailSheetState.bannerText) {
+      const emailOkEl = el(doc, 'div', 'tt-ol-note-box', syncEmailSheetState.bannerText);
+      emailOkEl.setAttribute('data-sync-email-sheet-status', 'success');
+      emailOkEl.style.marginTop = '8px';
+      emailOkEl.style.color = '#065F46';
+      sync4TabSlot.appendChild(emailOkEl);
     }
 
     if (sync4TabState.error) {

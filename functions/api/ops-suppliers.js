@@ -1253,6 +1253,7 @@ export function parsePilotEmailRows(body = {}) {
  */
 export function parseIntegratedEmailRows(body = {}) {
   const out = [];
+  const rowOffset = Math.max(0, Math.floor(Number(body?.rowOffset) || 0));
   const pushRow = (rawObj, rowIndex) => {
     const code = cleanOpsDocId(String(rawObj.supplierCode || '').trim().toUpperCase(), 40).toUpperCase();
     const supplierName = sanitizeOpsText(rawObj.supplierName || '', 160);
@@ -1266,19 +1267,25 @@ export function parseIntegratedEmailRows(body = {}) {
     const ttksId = sanitizeOpsText(rawObj.ttksId || '', 64);
     const facilityId = cleanOpsDocId(rawObj.facilityId || '', 96);
 
-    if (!code && !supplierName && !rawTo && !rawCc && !facilityId) return;
+    if (!code && !supplierName && !rawTo && !rawCc && !facilityId && !ttksId) return;
     const codeFold = foldVi(code).replace(/[^a-z0-9]+/g, '');
+    const nameFold = foldVi(supplierName).replace(/[^a-z0-9]+/g, '');
     const emailFold = foldVi(rawTo);
     const statusFold = foldVi(emailVerifiedStatus);
     if (
-      (codeFold === 'mancc' || codeFold === 'suppliercode' || codeFold === 'macoso')
+      (
+        codeFold === 'mancc'
+        || codeFold === 'suppliercode'
+        || codeFold === 'macoso'
+        || (!code && (nameFold === 'tencoso' || nameFold === 'tenkhachsan' || nameFold === 'suppliername'))
+      )
       && (emailFold.includes('email') || statusFold.includes('trang thai') || !rawTo)
     ) {
       return;
     }
 
     out.push({
-      rowNumber: rowIndex + 1,
+      rowNumber: rowIndex + 1 + rowOffset,
       inputCode: code,
       supplierName,
       area,
@@ -1348,6 +1355,214 @@ export function parseIntegratedEmailRows(body = {}) {
     }, idx);
   });
   return out;
+}
+
+/**
+ * Build deterministic lookup maps for supplier email sync (T21-M18B):
+ *   - byCode: Col A canonical supplierCode & shortSupplierCode
+ *   - facilityOwnerById: Col I facilityId -> canonical supplierCode
+ *   - byUniqueTtksId: Col H ttksId -> canonical supplierCode ONLY when unique across ops_suppliers
+ * NEVER performs fuzzy name or email domain matching!
+ */
+export function buildSupplierEmailLookupMaps(supplierDocs = [], facilityDocs = []) {
+  const byCode = new Map();
+  const canonicalSuppliers = [];
+  for (const d of (Array.isArray(supplierDocs) ? supplierDocs : [])) {
+    if (!d || typeof d !== 'object') continue;
+    const rawData = d.data && typeof d.data === 'object' ? d.data : d;
+    const code = cleanOpsDocId(d.id || rawData.supplierCode || '', 40).toUpperCase();
+    if (!code) continue;
+    const record = { ...rawData, supplierCode: code };
+    byCode.set(code, record);
+    const shortCode = normalizeShortSupplierCode(rawData.shortSupplierCode);
+    if (shortCode && !byCode.has(shortCode)) byCode.set(shortCode, record);
+    if (record.isAliasRedirect !== true) {
+      canonicalSuppliers.push(record);
+    }
+  }
+
+  const facilityOwnerById = new Map();
+  for (const fd of (Array.isArray(facilityDocs) ? facilityDocs : [])) {
+    if (!fd || typeof fd !== 'object') continue;
+    const rawData = fd.data && typeof fd.data === 'object' ? fd.data : fd;
+    const fid = cleanOpsDocId(fd.id || rawData.facilityId || '', 96);
+    const owner = cleanOpsDocId(rawData.supplierCode || '', 40).toUpperCase();
+    if (fid && owner) facilityOwnerById.set(fid, owner);
+  }
+  for (const sup of canonicalSuppliers) {
+    const fid = cleanOpsDocId(sup.facilityId || '', 96);
+    if (fid && !facilityOwnerById.has(fid)) {
+      facilityOwnerById.set(fid, sup.supplierCode);
+    }
+    const catId = cleanOpsDocId(sup.catalogHotelId || '', 96);
+    if (catId && !facilityOwnerById.has(catId)) {
+      facilityOwnerById.set(catId, sup.supplierCode);
+    }
+  }
+
+  const ttksCounts = new Map();
+  const ttksOwnerCandidate = new Map();
+  for (const sup of canonicalSuppliers) {
+    const tk = sanitizeOpsText(sup.ttksId || '', 64).toUpperCase();
+    if (!tk) continue;
+    ttksCounts.set(tk, (ttksCounts.get(tk) || 0) + 1);
+    if (!ttksOwnerCandidate.has(tk)) ttksOwnerCandidate.set(tk, sup.supplierCode);
+  }
+  const byUniqueTtksId = new Map();
+  for (const [tk, count] of ttksCounts.entries()) {
+    if (count === 1) {
+      byUniqueTtksId.set(tk, ttksOwnerCandidate.get(tk));
+    }
+  }
+
+  return { byCode, facilityOwnerById, byUniqueTtksId };
+}
+
+/**
+ * Pure deterministic supplier matcher for EMAIL NHÀ CUNG CẤP (T21-M18B).
+ * Shared by ops-sheet-bridge.js and ops-suppliers.js.
+ * Priority when Col A (inputCode) is blank:
+ *   1. Col I facilityId via facilityOwnerById
+ *   2. Col H ttksId via byUniqueTtksId (ONLY if unique and no conflicting facilityId)
+ * Rejects Col I / Col H conflicts (FACILITY_TTKS_MISMATCH) and NEVER fuzzy-matches by name or domain.
+ */
+export function resolveSupplierEmailMatch({ row = {}, byCode = new Map(), facilityOwnerById = new Map(), byUniqueTtksId = new Map() } = {}) {
+  const resolveCanonicalDoc = (rawCode) => {
+    const code = cleanOpsDocId(rawCode || '', 40).toUpperCase();
+    if (!code) return null;
+    let doc = byCode.get(code) || null;
+    if (doc?.isAliasRedirect === true && doc.supersededByCode) {
+      const nextCode = cleanOpsDocId(doc.supersededByCode, 40).toUpperCase();
+      doc = byCode.get(nextCode) || null;
+    }
+    if (!doc || doc.isAliasRedirect === true) return null;
+    return doc;
+  };
+
+  const inputCode = cleanOpsDocId(row?.inputCode || '', 40).toUpperCase();
+  const rowFacId = cleanOpsDocId(row?.facilityId || '', 96);
+  const rowTtksId = sanitizeOpsText(row?.ttksId || '', 64).toUpperCase();
+
+  if (inputCode) {
+    const doc = resolveCanonicalDoc(inputCode);
+    if (!doc) {
+      return {
+        ok: false,
+        reason: 'UNKNOWN_SUPPLIER_CODE_NO_AUTOCREATE',
+        supplierCode: inputCode,
+        facilityId: rowFacId
+      };
+    }
+    const canonicalCode = doc.supplierCode;
+    const existingFacId = cleanOpsDocId(doc.facilityId || '', 96);
+    const isHotel = String(doc.serviceType || 'hotel').toLowerCase() === 'hotel';
+
+    if (rowFacId) {
+      const ownerRaw = facilityOwnerById.get(rowFacId) || '';
+      const ownerDoc = ownerRaw ? resolveCanonicalDoc(ownerRaw) : null;
+      const ownerCode = ownerDoc?.supplierCode || ownerRaw;
+      if ((existingFacId && existingFacId !== rowFacId) || (ownerCode && ownerCode !== canonicalCode)) {
+        return {
+          ok: false,
+          reason: 'FACILITY_ID_MISMATCH',
+          supplierCode: canonicalCode,
+          facilityId: rowFacId,
+          expectedFacilityId: existingFacId,
+          mappedSupplierCode: ownerCode || ''
+        };
+      }
+    } else if (existingFacId || isHotel) {
+      return {
+        ok: false,
+        reason: 'MISSING_FACILITY_ID_CROSSCHECK',
+        supplierCode: canonicalCode,
+        facilityId: '',
+        expectedFacilityId: existingFacId
+      };
+    }
+
+    if (rowTtksId) {
+      const ttksOwnerRaw = byUniqueTtksId.get(rowTtksId) || '';
+      const ttksDoc = ttksOwnerRaw ? resolveCanonicalDoc(ttksOwnerRaw) : null;
+      if (ttksDoc && ttksDoc.supplierCode !== canonicalCode) {
+        return {
+          ok: false,
+          reason: 'FACILITY_TTKS_MISMATCH',
+          supplierCode: canonicalCode,
+          facilityId: rowFacId,
+          ttksId: rowTtksId,
+          candidateIds: [canonicalCode, ttksDoc.supplierCode]
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      doc,
+      supplierCode: canonicalCode,
+      matchedBy: 'supplier_code',
+      needsColAWriteback: false
+    };
+  }
+
+  // Col A (inputCode) is BLANK -> deterministic Col I (facilityId) -> Col H (unique ttksId)
+  const facOwnerRaw = rowFacId ? (facilityOwnerById.get(rowFacId) || '') : '';
+  const ttksOwnerRaw = rowTtksId ? (byUniqueTtksId.get(rowTtksId) || '') : '';
+  const facDoc = facOwnerRaw ? resolveCanonicalDoc(facOwnerRaw) : null;
+  const ttksDoc = ttksOwnerRaw ? resolveCanonicalDoc(ttksOwnerRaw) : null;
+
+  if (rowFacId && rowTtksId && facDoc && ttksDoc && facDoc.supplierCode !== ttksDoc.supplierCode) {
+    return {
+      ok: false,
+      reason: 'FACILITY_TTKS_MISMATCH',
+      supplierCode: facDoc.supplierCode,
+      facilityId: rowFacId,
+      ttksId: rowTtksId,
+      candidateIds: [facDoc.supplierCode, ttksDoc.supplierCode]
+    };
+  }
+
+  if (facDoc) {
+    return {
+      ok: true,
+      doc: facDoc,
+      supplierCode: facDoc.supplierCode,
+      matchedBy: 'facility_id',
+      needsColAWriteback: true
+    };
+  }
+
+  if (ttksDoc) {
+    const existingFacId = cleanOpsDocId(ttksDoc.facilityId || '', 96);
+    if (rowFacId && existingFacId && existingFacId !== rowFacId) {
+      return {
+        ok: false,
+        reason: 'FACILITY_TTKS_MISMATCH',
+        supplierCode: ttksDoc.supplierCode,
+        facilityId: rowFacId,
+        expectedFacilityId: existingFacId,
+        ttksId: rowTtksId,
+        candidateIds: [ttksDoc.supplierCode]
+      };
+    }
+    return {
+      ok: true,
+      doc: ttksDoc,
+      supplierCode: ttksDoc.supplierCode,
+      matchedBy: 'unique_ttks_id',
+      needsColAWriteback: true
+    };
+  }
+
+  return {
+    ok: false,
+    reason: rowFacId
+      ? 'UNKNOWN_FACILITY_ID_NO_AUTOCREATE'
+      : (rowTtksId ? 'AMBIGUOUS_OR_UNKNOWN_TTKS_ID' : 'MISSING_SUPPLIER_CODE'),
+    supplierCode: '',
+    facilityId: rowFacId,
+    ttksId: rowTtksId
+  };
 }
 
 async function resolveCanonicalSupplierDoc(env, saToken, rawCode, fetcher) {
@@ -7665,6 +7880,391 @@ async function handlePreviewSupplierFundSheetSync(env, saToken, actor, body, fet
   return jsonResponse(preview, 200, corsHeaders);
 }
 
+function canSyncSupplierEmailsFromSheet(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isCtv === true) return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (role === 'ctv' || role === 'sales') return false;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounder === true
+    || actor.isFounderViewer === true
+    || actor.isManager === true
+    || ['super_admin', 'founder', 'director', 'agm', 'manager', 'ops_manager'].includes(role)
+  );
+}
+
+const SUPPLIER_EMAIL_SYNC_TAB = 'EMAIL NHÀ CUNG CẤP';
+const SUPPLIER_EMAIL_SYNC_RANGE = "'EMAIL NHÀ CUNG CẤP'!A4:I400";
+const SUPPLIER_EMAIL_CURSOR_DOC_ID = 'bridge_cursor_supplier_emails';
+
+async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetcher, corsHeaders) {
+  const dryRun = body?.dryRun === true;
+  if (!dryRun) {
+    const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+    if (roBlock) return roBlock;
+  }
+  if (!canSyncSupplierEmailsFromSheet(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'FORBIDDEN',
+        message: 'Chỉ Founder / Quản trị / Quản lý vận hành mới có quyền đồng bộ Email NCC từ Google Sheet.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const requestedSheetId = String(body?.sheetId || body?.spreadsheetId || body?.targetSheetId || '').trim();
+  if (requestedSheetId) {
+    assertNotForbiddenTemplateSheet(requestedSheetId, env);
+  }
+  const sysDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+  const configuredSheetId = resolveSupplierMasterSheetId(env, sysDoc?.data || {});
+  const sheetId = configuredSheetId || NGUON_HANG_4TABS_SYNC_SPEC.spreadsheetId;
+  if (requestedSheetId && requestedSheetId !== sheetId) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'UNAUTHORIZED_SHEET_ID',
+        message: 'Không được phép đọc từ bảng tính khác với SUPPLIER_MASTER_SHEET_ID đã cấu hình.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+  assertNotForbiddenTemplateSheet(sheetId, env);
+  if (await isForbiddenTargetSheetId(sheetId)) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN_PRICE_SHEET_ID', message: 'Cấm truy cập Sheet giá gốc.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  let rawSheetRows = Array.isArray(body?.rows) ? body.rows : null;
+  let sheetsAuthToken = '';
+  const hasInlineRows = Array.isArray(rawSheetRows);
+
+  if (!hasInlineRows) {
+    try {
+      sheetsAuthToken = (env?.FB_SA_CLIENT_EMAIL && env?.FB_SA_PRIVATE_KEY)
+        ? await getGoogleSheetsDriveSaToken(env, fetcher)
+        : saToken;
+    } catch {
+      try {
+        sheetsAuthToken = await getCachedGoogleSaAccessToken(env, SHEETS_READONLY_SCOPE, fetcher);
+      } catch {
+        sheetsAuthToken = saToken;
+      }
+    }
+    const readUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(SUPPLIER_EMAIL_SYNC_RANGE)}?valueRenderOption=UNFORMATTED_VALUE`;
+    const sheetRes = await fetcher(readUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${sheetsAuthToken}` }
+    });
+    if (!sheetRes || !sheetRes.ok) {
+      const errDetail = sheetRes ? await sheetRes.text().catch(() => '') : 'NO_RESPONSE';
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'SHEETS_READ_FAILED',
+          upstreamStatus: sheetRes?.status || 0,
+          message: `Không thể đọc tab ${SUPPLIER_EMAIL_SYNC_TAB} từ Google Sheets (HTTP ${sheetRes?.status || 0}).`,
+          detail: errDetail.slice(0, 240)
+        },
+        502,
+        corsHeaders
+      );
+    }
+    const sheetJson = await sheetRes.json().catch(() => ({}));
+    rawSheetRows = Array.isArray(sheetJson?.values) ? sheetJson.values : [];
+  }
+
+  const rowOffset = hasInlineRows ? Math.max(0, Math.floor(Number(body?.rowOffset ?? 3) || 0)) : 3;
+  const parsedRows = parseIntegratedEmailRows({ rows: rawSheetRows, rowOffset });
+
+  const [supplierDocs, facilityDocs, queueDoc, cursorDoc] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.FACILITIES, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher).catch(() => []),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID, fetcher).catch(() => null),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, SUPPLIER_EMAIL_CURSOR_DOC_ID, fetcher).catch(() => null)
+  ]);
+
+  const { byCode, facilityOwnerById, byUniqueTtksId } = buildSupplierEmailLookupMaps(supplierDocs, facilityDocs);
+
+  const matchedMap = new Map();
+  const ambiguousEntries = [];
+  const warnings = [];
+  const writebackCodes = [];
+  const matchedByCounts = { supplier_code: 0, facility_id: 0, unique_ttks_id: 0 };
+  const nowIso = new Date().toISOString();
+
+  for (const row of parsedRows) {
+    const match = resolveSupplierEmailMatch({ row, byCode, facilityOwnerById, byUniqueTtksId });
+    if (!match.ok || !match.doc) {
+      ambiguousEntries.push({
+        entryId: cleanOpsDocId(`amb_sync_mail_${match.supplierCode || row.inputCode || 'nocode'}_${row.facilityId || 'nofid'}_${row.rowNumber}`, 96),
+        rowNumber: row.rowNumber,
+        supplierCode: match.supplierCode || row.inputCode || '',
+        facilityId: row.facilityId || '',
+        ttksId: row.ttksId || '',
+        expectedFacilityId: match.expectedFacilityId || '',
+        candidateIds: Array.isArray(match.candidateIds) ? match.candidateIds : [],
+        facilityName: row.supplierName || match.supplierCode || `Row #${row.rowNumber}`,
+        reason: match.reason || 'UNMATCHED_SUPPLIER_EMAIL_ROW',
+        source: 'sync_supplier_emails_from_sheet',
+        status: 'pending',
+        createdAt: nowIso
+      });
+      continue;
+    }
+
+    const doc = match.doc;
+    const canonicalCode = doc.supplierCode;
+    const validTo = normalizeEmail(row.rawTo);
+    if (row.rawTo && !validTo) {
+      warnings.push({
+        rowNumber: row.rowNumber,
+        supplierCode: canonicalCode,
+        code: 'INVALID_TO_EMAIL',
+        value: row.rawTo
+      });
+    }
+    const { ccList, warnings: ccWarns } = normalizeSupplierCcList(row.rawCc, validTo);
+    for (const w of ccWarns) warnings.push({ rowNumber: row.rowNumber, supplierCode: canonicalCode, ...w });
+
+    const wantsVerified = isVerifiedStatusText(row.emailVerifiedStatus);
+    const emailVerified = Boolean(wantsVerified && validTo);
+    const emailVerifiedStatus = emailVerified
+      ? 'Đã xác minh'
+      : (row.emailVerifiedStatus && !wantsVerified ? row.emailVerifiedStatus : (validTo ? 'Chờ xác minh' : 'Chưa có email'));
+
+    const finalFacilityId = row.facilityId || cleanOpsDocId(doc.facilityId || '', 96);
+    const finalTtksId = row.ttksId || sanitizeOpsText(doc.ttksId || '', 64);
+
+    if (matchedByCounts[match.matchedBy] !== undefined) {
+      matchedByCounts[match.matchedBy] += 1;
+    }
+
+    if (match.needsColAWriteback) {
+      writebackCodes.push({
+        rowNumber: row.rowNumber,
+        supplierCode: canonicalCode,
+        shortSupplierCode: normalizeShortSupplierCode(doc.shortSupplierCode) || canonicalCode,
+        facilityId: finalFacilityId,
+        ttksId: finalTtksId
+      });
+    }
+
+    matchedMap.set(canonicalCode, {
+      rowNumber: row.rowNumber,
+      supplierCode: canonicalCode,
+      shortSupplierCode: normalizeShortSupplierCode(doc.shortSupplierCode) || canonicalCode,
+      supplierName: doc.name || row.supplierName || canonicalCode,
+      matchedBy: match.matchedBy,
+      facilityId: finalFacilityId,
+      ttksId: finalTtksId,
+      bookingEmail: validTo,
+      bookingCcEmails: ccList,
+      emailVerified,
+      emailVerifiedStatus,
+      emailStatus: emailVerifiedStatus
+    });
+  }
+
+  const matched = Array.from(matchedMap.values());
+  const verifiedCount = matched.filter((m) => m.emailVerified === true).length;
+
+  const previousRowCount = Math.max(
+    0,
+    Math.floor(Number(cursorDoc?.data?.previousRowCount ?? cursorDoc?.data?.lastValidRowCount ?? 0) || 0)
+  );
+  if (!dryRun && previousRowCount > 0 && matched.length < previousRowCount * 0.5 && body?.forceAllowShrink !== true) {
+    const dropPct = Math.round(((previousRowCount - matched.length) / previousRowCount) * 1000) / 10;
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'ABORT_SUSPECTED_WIPE',
+        previousRowCount,
+        incomingValidCount: matched.length,
+        dropPct,
+        message: `Chặn đồng bộ do số lượng NCC khớp giảm ${dropPct}% so với lần trước (${previousRowCount} -> ${matched.length}).`
+      },
+      409,
+      corsHeaders
+    );
+  }
+
+  if (dryRun) {
+    return jsonResponse({
+      ok: true,
+      action: 'sync_supplier_emails_from_sheet',
+      sheetId,
+      sourceTab: SUPPLIER_EMAIL_SYNC_TAB,
+      sourceRange: SUPPLIER_EMAIL_SYNC_RANGE,
+      dryRun: true,
+      totalParsed: parsedRows.length,
+      matchedCount: matched.length,
+      writtenCount: 0,
+      verifiedCount,
+      ambiguousCount: ambiguousEntries.length,
+      warningCount: warnings.length,
+      warnings: warnings.slice(0, 200),
+      writebackCodes,
+      writebackAppliedCount: 0,
+      writebackSkippedReason: '',
+      matchedByCounts,
+      previewRows: matched.slice(0, 50)
+    }, 200, corsHeaders);
+  }
+
+  // Write matched emails strictly to existing ops_suppliers docs (NEVER touches orders or Col J; preserves supplierCode/shortSupplierCode)
+  let writtenCount = 0;
+  for (let i = 0; i < matched.length; i += INTEGRATED_CHUNK_SIZE) {
+    const chunk = matched.slice(i, i + INTEGRATED_CHUNK_SIZE);
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      for (const item of chunk) {
+        tx.set(OPS_COLLECTIONS.SUPPLIERS, item.supplierCode, {
+          bookingEmail: item.bookingEmail,
+          bookingCcEmails: item.bookingCcEmails,
+          emailVerified: item.emailVerified,
+          emailVerifiedStatus: item.emailVerifiedStatus,
+          emailStatus: item.emailStatus,
+          ttksId: item.ttksId,
+          facilityId: item.facilityId,
+          emailImportSource: 'sync_supplier_emails_from_sheet',
+          updatedBy: actor.email || 'admin',
+          updatedAt: nowIso
+        }, {
+          updateMask: [
+            'bookingEmail',
+            'bookingCcEmails',
+            'emailVerified',
+            'emailVerifiedStatus',
+            'emailStatus',
+            'ttksId',
+            'facilityId',
+            'emailImportSource',
+            'updatedBy',
+            'updatedAt'
+          ]
+        });
+      }
+    }, { fetcher });
+    writtenCount += chunk.length;
+  }
+
+  // Persist ambiguous queue & cursor + audit log
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    if (ambiguousEntries.length > 0) {
+      const qName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID);
+      const snap = await tx.batchGet([qName]);
+      const prev = Array.isArray(snap.get(qName)?.data?.entries)
+        ? snap.get(qName).data.entries.slice()
+        : (Array.isArray(queueDoc?.data?.entries) ? queueDoc.data.entries.slice() : []);
+      const seen = new Set(prev.map((e) => e?.entryId).filter(Boolean));
+      let added = 0;
+      for (const a of ambiguousEntries) {
+        if (seen.has(a.entryId)) continue;
+        seen.add(a.entryId);
+        prev.push(a);
+        added += 1;
+      }
+      if (added > 0) {
+        tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID, { entries: prev, updatedAt: nowIso });
+      }
+    }
+    tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, SUPPLIER_EMAIL_CURSOR_DOC_ID, {
+      cursorId: SUPPLIER_EMAIL_CURSOR_DOC_ID,
+      domain: 'supplier_emails',
+      workbookId: sheetId,
+      previousRowCount: matched.length,
+      lastValidRowCount: matched.length,
+      lastSyncAt: nowIso,
+      updatedAt: nowIso
+    });
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'sync_supplier_emails_from_sheet',
+      entityType: 'supplier_email_sync',
+      entityId: sheetId,
+      dataEnv: 'shared',
+      detail: {
+        sheetId,
+        totalParsed: parsedRows.length,
+        writtenCount,
+        verifiedCount,
+        ambiguousCount: ambiguousEntries.length,
+        matchedByCounts
+      }
+    });
+  }, { fetcher });
+
+  // Optional safe Column A writeback ONLY for rows where Col A was blank (NEVER overwrites existing codes or touches Col J)
+  let writebackAppliedCount = 0;
+  let writebackSkippedReason = '';
+  if (body?.writebackColA === true && writebackCodes.length > 0) {
+    try {
+      const writeToken = sheetsAuthToken
+        || ((env?.FB_SA_CLIENT_EMAIL && env?.FB_SA_PRIVATE_KEY)
+          ? await getGoogleSheetsDriveSaToken(env, fetcher)
+          : saToken);
+      const escapedTab = SUPPLIER_EMAIL_SYNC_TAB.replace(/'/g, "''");
+      const dataPayload = writebackCodes
+        .filter((w) => Number.isInteger(w.rowNumber) && w.rowNumber >= 2)
+        .map((w) => ({
+          range: `'${escapedTab}'!A${w.rowNumber}`,
+          values: [[w.shortSupplierCode || w.supplierCode]]
+        }));
+      if (dataPayload.length > 0) {
+        const wbRes = await fetcher(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${writeToken}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              valueInputOption: 'RAW',
+              data: dataPayload
+            })
+          }
+        );
+        if (wbRes && wbRes.ok) {
+          writebackAppliedCount = dataPayload.length;
+        } else {
+          writebackSkippedReason = `SHEETS_WRITEBACK_HTTP_${wbRes?.status || 0}`;
+        }
+      }
+    } catch (err) {
+      writebackSkippedReason = err?.code || err?.message || 'SHEETS_WRITEBACK_SCOPE_MISSING';
+    }
+  }
+
+  return jsonResponse({
+    ok: true,
+    action: 'sync_supplier_emails_from_sheet',
+    sheetId,
+    sourceTab: SUPPLIER_EMAIL_SYNC_TAB,
+    sourceRange: SUPPLIER_EMAIL_SYNC_RANGE,
+    dryRun: false,
+    totalParsed: parsedRows.length,
+    matchedCount: matched.length,
+    writtenCount,
+    verifiedCount,
+    ambiguousCount: ambiguousEntries.length,
+    warningCount: warnings.length,
+    warnings: warnings.slice(0, 200),
+    writebackCodes,
+    writebackAppliedCount,
+    writebackSkippedReason,
+    matchedByCounts
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -7786,6 +8386,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'import_integrated_emails') {
       return await handleImportIntegratedEmails(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'sync_supplier_emails_from_sheet') {
+      return await handleSyncSupplierEmailsFromSheet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'get_commit_board') {
       return await handleGetCommitBoard(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

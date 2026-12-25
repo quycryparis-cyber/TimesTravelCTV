@@ -80,9 +80,11 @@ import {
 } from '../_lib/opsFirestore.js';
 import {
   buildNguonHangLiveSyncPayload,
+  buildSupplierEmailLookupMaps,
   buildUnpricedSuppliersSheetPayload,
   normalizeSupplierCcList,
-  parseIntegratedEmailRows
+  parseIntegratedEmailRows,
+  resolveSupplierEmailMatch
 } from './ops-suppliers.js';
 import {
   invalidateCatalogEdgeForVisibilitySync
@@ -422,46 +424,35 @@ async function saveBridgeCursorAndAudit({ env, saToken, cursorId, domain, workbo
 /* ==================== DOMAIN PROCESSORS (ALL <= 180 WRITES / TX) ==================== */
 
 async function processSupplierEmailsDomain({ env, saToken, body, workbookId, nonce, forceAllowShrink, fetcher }) {
-  const parsedRows = parseIntegratedEmailRows({ rows: body.rows });
+  const rowOffset = Math.max(0, Math.floor(Number(body?.rowOffset) || 0));
+  const parsedRows = parseIntegratedEmailRows({ rows: body.rows, rowOffset });
   const [supplierDocs, facilityDocs, queueDoc] = await Promise.all([
     fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher),
     fsDrainCollection(env, saToken, OPS_COLLECTIONS.FACILITIES, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher).catch(() => []),
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID, fetcher).catch(() => null)
   ]);
 
-  const byCode = new Map();
-  for (const d of (Array.isArray(supplierDocs) ? supplierDocs : [])) {
-    const code = cleanOpsDocId(d.id || d.data?.supplierCode || '', 40).toUpperCase();
-    const record = { supplierCode: code, ...(d.data || {}) };
-    if (code) byCode.set(code, record);
-    const shortCode = normalizeShortSupplierCode(d.data?.shortSupplierCode);
-    if (shortCode && !byCode.has(shortCode)) byCode.set(shortCode, record);
-  }
-  const facilityOwnerById = new Map();
-  for (const fd of (Array.isArray(facilityDocs) ? facilityDocs : [])) {
-    const fid = cleanOpsDocId(fd.id || fd.data?.facilityId || '', 96);
-    const owner = cleanOpsDocId(fd.data?.supplierCode || '', 40).toUpperCase();
-    if (fid && owner) facilityOwnerById.set(fid, owner);
-  }
-  for (const sup of byCode.values()) {
-    if (sup.isAliasRedirect === true) continue;
-    const fid = cleanOpsDocId(sup.facilityId || '', 96);
-    if (fid && !facilityOwnerById.has(fid)) facilityOwnerById.set(fid, sup.supplierCode);
-  }
+  const { byCode, facilityOwnerById, byUniqueTtksId } = buildSupplierEmailLookupMaps(supplierDocs, facilityDocs);
 
   const matched = [];
   const ambiguousEntries = [];
   const warnings = [];
+  const writebackCodes = [];
   const nowIso = new Date().toISOString();
 
   for (const row of parsedRows) {
-    if (!row.inputCode) {
+    const match = resolveSupplierEmailMatch({ row, byCode, facilityOwnerById, byUniqueTtksId });
+    if (!match.ok || !match.doc) {
       ambiguousEntries.push({
-        entryId: cleanOpsDocId(`amb_br_mail_nocode_${row.facilityId || 'nofid'}_${row.rowNumber}`, 96),
-        supplierCode: '',
-        facilityId: row.facilityId,
-        facilityName: row.supplierName || `Row #${row.rowNumber}`,
-        reason: 'MISSING_SUPPLIER_CODE',
+        entryId: cleanOpsDocId(`amb_br_mail_${match.supplierCode || row.inputCode || 'nocode'}_${row.facilityId || 'nofid'}_${row.rowNumber}`, 96),
+        rowNumber: row.rowNumber,
+        supplierCode: match.supplierCode || row.inputCode || '',
+        facilityId: row.facilityId || '',
+        ttksId: row.ttksId || '',
+        expectedFacilityId: match.expectedFacilityId || '',
+        candidateIds: Array.isArray(match.candidateIds) ? match.candidateIds : [],
+        facilityName: row.supplierName || match.supplierCode || `Row #${row.rowNumber}`,
+        reason: match.reason || 'MISSING_SUPPLIER_CODE',
         source: 'ops_sheet_bridge',
         status: 'pending',
         createdAt: nowIso
@@ -469,59 +460,10 @@ async function processSupplierEmailsDomain({ env, saToken, body, workbookId, non
       continue;
     }
 
-    let doc = byCode.get(row.inputCode);
-    if (doc?.isAliasRedirect === true && doc.supersededByCode) {
-      doc = byCode.get(cleanOpsDocId(doc.supersededByCode, 40).toUpperCase());
-    }
-    if (!doc || doc.isAliasRedirect === true) {
-      ambiguousEntries.push({
-        entryId: cleanOpsDocId(`amb_br_mail_${row.inputCode}_${row.rowNumber}`, 96),
-        supplierCode: row.inputCode,
-        facilityId: row.facilityId,
-        facilityName: row.supplierName || row.inputCode,
-        reason: 'UNKNOWN_SUPPLIER_CODE_NO_AUTOCREATE',
-        source: 'ops_sheet_bridge',
-        status: 'pending',
-        createdAt: nowIso
-      });
-      continue;
-    }
-
+    const doc = match.doc;
     const canonicalCode = doc.supplierCode;
     const existingFacId = cleanOpsDocId(doc.facilityId || '', 96);
     const rowFacId = row.facilityId;
-    const isHotel = String(doc.serviceType || 'hotel').toLowerCase() === 'hotel';
-
-    if (rowFacId) {
-      const owner = facilityOwnerById.get(rowFacId);
-      if ((existingFacId && existingFacId !== rowFacId) || (owner && owner !== canonicalCode)) {
-        ambiguousEntries.push({
-          entryId: cleanOpsDocId(`amb_br_mail_${canonicalCode}_${rowFacId}`, 96),
-          supplierCode: canonicalCode,
-          facilityId: rowFacId,
-          expectedFacilityId: existingFacId,
-          facilityName: doc.name || row.supplierName || canonicalCode,
-          reason: 'FACILITY_ID_MISMATCH',
-          source: 'ops_sheet_bridge',
-          status: 'pending',
-          createdAt: nowIso
-        });
-        continue;
-      }
-    } else if (existingFacId || isHotel) {
-      ambiguousEntries.push({
-        entryId: cleanOpsDocId(`amb_br_mail_${canonicalCode}_nofid`, 96),
-        supplierCode: canonicalCode,
-        facilityId: '',
-        expectedFacilityId: existingFacId,
-        facilityName: doc.name || row.supplierName || canonicalCode,
-        reason: 'MISSING_FACILITY_ID_CROSSCHECK',
-        source: 'ops_sheet_bridge',
-        status: 'pending',
-        createdAt: nowIso
-      });
-      continue;
-    }
 
     const validTo = normalizeEmail(row.rawTo);
     if (row.rawTo && !validTo) {
@@ -536,10 +478,23 @@ async function processSupplierEmailsDomain({ env, saToken, body, workbookId, non
       ? 'Đã xác minh'
       : (row.emailVerifiedStatus && !wantsVerified ? row.emailVerifiedStatus : (validTo ? 'Chờ xác minh' : 'Chưa có email'));
 
+    const finalFacId = rowFacId || existingFacId;
+    const finalTtksId = row.ttksId || doc.ttksId || '';
+
+    if (match.needsColAWriteback) {
+      writebackCodes.push({
+        rowNumber: row.rowNumber,
+        supplierCode: canonicalCode,
+        shortSupplierCode: normalizeShortSupplierCode(doc.shortSupplierCode) || canonicalCode,
+        facilityId: finalFacId,
+        ttksId: finalTtksId
+      });
+    }
+
     matched.push({
       supplierCode: canonicalCode,
-      facilityId: rowFacId || existingFacId,
-      ttksId: row.ttksId || doc.ttksId || '',
+      facilityId: finalFacId,
+      ttksId: finalTtksId,
       bookingEmail: validTo,
       bookingCcEmails: ccList,
       emailVerified,
@@ -640,9 +595,11 @@ async function processSupplierEmailsDomain({ env, saToken, body, workbookId, non
       sourceColumns: { To: 'E', CC: 'F', Status: 'G' },
       preserveNoDashCodes: true,
       writtenCount,
+      verifiedCount: matched.filter((m) => m.emailVerified === true).length,
       ambiguousCount: ambiguousEntries.length,
       warningCount: warnings.length,
       warnings: warnings.slice(0, 200),
+      writebackCodes,
       previousRowCount: wipeCheck.previousRowCount
     }
   };

@@ -50,7 +50,10 @@ import {
   COMMIT_POOL_CONTRIBUTION_MODES,
   COMMIT_POOL_SHEET_PLAN_B,
   SUPPLIER_FUND_RECORD_KINDS,
-  computeCommitPoolCashflowImpact
+  computeCommitPoolCashflowImpact,
+  SALES_EXPORT_14_COLUMNS,
+  SALES_EXPORT_FORBIDDEN_COLUMNS,
+  formatSupplierCodesDisplay
 } from '../_lib/opsSchema.js';
 import { SALES_POINTS_RULES } from '../_lib/loyaltyCore.js';
 import { isOrderHasCodeUnreturned } from '../_lib/opsPolicyGuards.js';
@@ -384,6 +387,39 @@ function addDaysIso(isoDate, deltaDays) {
 
 function isOrderInactive(order) {
   return isOrderExcludedFromReporting(order);
+}
+
+/**
+ * Shared canonical missing-NET predicate (T21-M14/M18A parity between ops-reports.js & ops-orders.js).
+ * Excludes cancelled/deleted orders; checks active items when provided.
+ */
+export function isOrderMissingNetForParity(order = {}, rawItems = null) {
+  if (!order || typeof order !== 'object') return false;
+  if (isOrderExcludedFromReporting(order)) return false;
+  if (Number(order.netMissingCount || 0) > 0) return true;
+  if (String(order.netStatus || '').trim().toLowerCase() === 'missing') return true;
+  const items = Array.isArray(rawItems) ? rawItems : (Array.isArray(order.items) ? order.items : []);
+  if (items.length > 0) {
+    const activeItems = items.filter((it) => {
+      if (!it || typeof it !== 'object') return false;
+      if (it.isCancelled === true || it.isDeleted === true) return false;
+      const itSt = String(it.itemStatus || it.status || '').trim().toLowerCase();
+      return itSt !== 'cancelled' && itSt !== 'deleted';
+    });
+    if (activeItems.length > 0) {
+      const anyItemMissing = activeItems.some((it) => {
+        if (Number(it.netMissingCount || 0) > 0) return true;
+        if (String(it.netStatus || '').trim().toLowerCase() === 'missing') return true;
+        if (it.unitNet === null) return true;
+        return false;
+      });
+      if (anyItemMissing) return true;
+    }
+  }
+  if (order.orderProfit === null) return true;
+  const rawNet = order.totalNet ?? order.totalPayable;
+  if (rawNet === null || rawNet === undefined || String(rawNet).trim() === '') return true;
+  return false;
 }
 
 function normalizeItemsForReporting(rawItems = []) {
@@ -2150,6 +2186,7 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     let unsentCount = 0;
     let waitingCodeCount = 0;
     let hasCodeUnreturnedCount = 0;
+    let missingNetCount = 0;
     let unpaidOrdersCount = 0;
     let totalRemainingReceivable = 0;
     let overdueOrdersCount = 0;
@@ -2166,6 +2203,9 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
       }
       if (isOrderHasCodeUnreturned(o)) {
         hasCodeUnreturnedCount += 1;
+      }
+      if (isOrderMissingNetForParity(o, dashItemsByOrder?.get(o.orderCode) || null)) {
+        missingNetCount += 1;
       }
 
       const tr = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
@@ -2308,7 +2348,8 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
       todoCounts: {
         unsentCount,
         waitingCodeCount,
-        hasCodeUnreturnedCount
+        hasCodeUnreturnedCount,
+        missingNetCount
       },
       myMetrics: {
         orderProfit: myCurrFin.orderProfitOperational,
@@ -2558,7 +2599,7 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
   let pendingDeleteRequestsCount = 0;
   let allUnresolvedLoyalty = 0;
   for (const o of scopedOrdersAll) {
-    if (Number(o.netMissingCount || 0) > 0 || o.orderProfit === null || o.orderProfit === undefined) {
+    if (isOrderMissingNetForParity(o, dashItemsByOrder?.get(o.orderCode) || null)) {
       missingNetCount += 1;
     }
     const tr = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
@@ -2599,11 +2640,11 @@ async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetch
     pendingDeleteRequestsCount,
     unresolvedLoyaltyCount: allUnresolvedLoyalty,
     items: [
-      { key: 'missing_net', label: 'Đơn thiếu giá NET', count: missingNetCount, tone: missingNetCount > 0 ? 'warn' : 'ok', targetRoute: 'orders', filterParams: {} },
-      { key: 'overdue_debt', label: 'Công nợ quá hạn check-in', count: overdueDebtCount, tone: overdueDebtCount > 0 ? 'danger' : 'ok', targetRoute: 'orders', filterParams: {} },
-      { key: 'waiting_code', label: 'Chờ NCC trả CODE', count: waitingCodeCount, tone: waitingCodeCount > 0 ? 'warn' : 'ok', targetRoute: 'orders', filterParams: { status: 'waiting_supplier' } },
-      { key: 'has_code_unreturned', label: 'Có code chưa trả khách', count: hasCodeUnreturnedCount, tone: hasCodeUnreturnedCount > 0 ? 'warn' : 'ok', targetRoute: 'orders', filterParams: { todoFilter: 'has_code_unreturned' } },
-      { key: 'unsent_orders', label: 'Đơn nháp chưa gửi / lỗi gửi', count: unsentOrdersCount, tone: unsentOrdersCount > 0 ? 'warn' : 'ok', targetRoute: 'orders', filterParams: { status: 'draft_unsent' } },
+      { key: 'missing_net', label: 'Đơn thiếu giá NET', count: missingNetCount, tone: missingNetCount > 0 ? 'warn' : 'ok', targetRoute: 'orders', filterParams: { netFilter: 'missing_net', excludeCancelled: true, ...(clampedBranchCode ? { branch: clampedBranchCode } : {}) } },
+      { key: 'overdue_debt', label: 'Công nợ quá hạn check-in', count: overdueDebtCount, tone: overdueDebtCount > 0 ? 'danger' : 'ok', targetRoute: 'orders', filterParams: { debtFilter: 'overdue_debt', excludeCancelled: true, ...(clampedBranchCode ? { branch: clampedBranchCode } : {}) } },
+      { key: 'waiting_code', label: 'Chờ NCC trả CODE', count: waitingCodeCount, tone: waitingCodeCount > 0 ? 'warn' : 'ok', targetRoute: 'orders', filterParams: { status: 'waiting_supplier', excludeCancelled: true, ...(clampedBranchCode ? { branch: clampedBranchCode } : {}) } },
+      { key: 'has_code_unreturned', label: 'Có code chưa trả khách', count: hasCodeUnreturnedCount, tone: hasCodeUnreturnedCount > 0 ? 'warn' : 'ok', targetRoute: 'orders', filterParams: { todoFilter: 'has_code_unreturned', excludeCancelled: true, ...(clampedBranchCode ? { branch: clampedBranchCode } : {}) } },
+      { key: 'unsent_orders', label: 'Đơn nháp chưa gửi / lỗi gửi', count: unsentOrdersCount, tone: unsentOrdersCount > 0 ? 'warn' : 'ok', targetRoute: 'orders', filterParams: { status: 'draft_unsent', excludeCancelled: true, ...(clampedBranchCode ? { branch: clampedBranchCode } : {}) } },
       { key: 'pending_commission', label: 'Chờ chốt hoa hồng', count: pendingCommissionCount, tone: pendingCommissionCount > 0 ? 'neutral' : 'ok', targetRoute: 'finance', filterParams: pendingCommissionFilterParams },
       { key: 'pending_delete', label: 'Yêu cầu xóa đơn chờ duyệt', count: pendingDeleteRequestsCount, tone: pendingDeleteRequestsCount > 0 ? 'danger' : 'ok', targetRoute: 'orders', filterParams: {} }
     ]
@@ -2867,6 +2908,259 @@ export function buildSalesYearExportFileName({ staffId = '', staffName = '', yea
   };
 }
 
+const SALES_14_NUMERIC_KEYS = new Set([
+  'totalReceivableVnd',
+  'totalPayableVnd',
+  'profitVnd',
+  'estimatedCommissionDisplay',
+  'remainingReceivableVnd'
+]);
+
+const SALES_14_DATE_KEYS = new Set([
+  'checkIn',
+  'checkOut',
+  'bookingDate'
+]);
+
+function escapeCsvCell(val) {
+  const s = String(val ?? '');
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+export function buildSalesExport14SheetValuesMatrix({ columns = SALES_EXPORT_14_COLUMNS, rows = [] } = {}) {
+  const cols = (Array.isArray(columns) && columns.length === SALES_EXPORT_14_COLUMNS.length
+    ? columns
+    : SALES_EXPORT_14_COLUMNS);
+  const headerValues = cols.map((col) => sanitizeExcelCellValue(col.header || col.key, 120));
+  const dataValues = (Array.isArray(rows) ? rows : []).map((row) => cols.map((col) => {
+    const rawVal = row?.[col.key];
+    if (rawVal === '' || rawVal === null || rawVal === undefined) return '';
+    if (SALES_14_NUMERIC_KEYS.has(col.key) && typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+      return Math.round(rawVal);
+    }
+    return sanitizeExcelCellValue(rawVal, 400);
+  }));
+  return [headerValues, ...dataValues];
+}
+
+export function buildSalesExport14Csv({ columns = SALES_EXPORT_14_COLUMNS, rows = [] } = {}) {
+  const matrix = buildSalesExport14SheetValuesMatrix({ columns, rows });
+  return matrix.map((rowArr) => rowArr.map(escapeCsvCell).join(',')).join('\r\n');
+}
+
+/**
+ * T21-M08: Canonical 14-column Sales/SEO Order Export model (JSON + Excel/CSV + Google Sheets values matrix).
+ * - Uses SALES_EXPORT_14_COLUMNS in exact order (14 cols).
+ * - HARD-STRIPS all 13 dropped columns (SĐT, Email, Nhóm khách, Nhóm/Thị trường, Ghi chú, Người tạo,
+ *   Nhân viên Điều hành, Thực thu, Thực chi, Còn phải chi, Số lượng, Đêm phòng, Hạng phòng) — ZERO blank/hidden/formula leak.
+ * - Single row per order (multi-room orders NEVER double-count totals).
+ * - CODE strictly in its own column (comma-separated if multiple CODEs, never concatenated with Mã nội bộ).
+ * - Hoa hồng dự kiến computed read-only from approved commission rule; missing NET/data -> 'Chờ NET' / 'Chờ đủ dữ liệu' (NEVER fake 0).
+ */
+export function buildSalesExport14Model(orders = [], {
+  year = '',
+  month = '',
+  ym = '',
+  itemsByOrder = new Map(),
+  financeLiveConfig = {}
+} = {}) {
+  const vnNow = getVnDateParts();
+  let yyyy = String(year || '').trim();
+  let mm = String(month || '').trim();
+  const hasExplicitYm = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(ym || '').trim());
+  const hasExplicitYearMonth = /^\d{4}$/.test(yyyy) && Number(mm) >= 1 && Number(mm) <= 12;
+
+  if (hasExplicitYm) {
+    yyyy = String(ym).trim().slice(0, 4);
+    mm = String(ym).trim().slice(5, 7);
+  } else if (hasExplicitYearMonth) {
+    mm = String(Number(mm)).padStart(2, '0');
+  } else {
+    yyyy = /^\d{4}$/.test(yyyy) ? yyyy : String(vnNow.yyyy);
+    const mNum = Number(mm);
+    mm = (Number.isInteger(mNum) && mNum >= 1 && mNum <= 12) ? String(mNum).padStart(2, '0') : String(vnNow.mm).padStart(2, '0');
+  }
+  const targetYm = `${yyyy}-${mm}`;
+  const tabName = `T${mm} EXPORT ${yyyy}`;
+  const filterByTargetYm = hasExplicitYm || hasExplicitYearMonth;
+
+  // Idempotent single-row deduplication per pure orderCode (multi-room orders NEVER double-count)
+  const dedupedMap = new Map();
+  for (const raw of (Array.isArray(orders) ? orders : [])) {
+    if (!raw || raw.isDeleted === true || raw.status === 'deleted') continue;
+    const pureCode = normalizePureOrderCode(raw.orderCode || raw.code || '');
+    if (!pureCode) continue;
+    const bookedIso = extractOrderBookedIsoVn({
+      bookedDate: raw.bookedDate || raw.bookingDate || '',
+      bookedAt: raw.bookedAt || '',
+      createdAt: raw.createdAt || ''
+    });
+    if (filterByTargetYm && bookedIso && bookedIso.slice(0, 7) !== targetYm) continue;
+    if (!dedupedMap.has(pureCode)) {
+      dedupedMap.set(pureCode, { ...raw, _pureCode: pureCode, _bookedIso: bookedIso });
+    }
+  }
+
+  const sortedOrders = Array.from(dedupedMap.values())
+    .sort((a, b) => a._pureCode.localeCompare(b._pureCode));
+
+  let sumReceivableVnd = 0;
+  let sumPayableVnd = 0;
+  let sumProfitVnd = 0;
+  let sumRemainingReceivableVnd = 0;
+  let sumCommissionReadyVnd = 0;
+  let missingNetOrdersCount = 0;
+  let pendingCommissionOrdersCount = 0;
+
+  const columns = SALES_EXPORT_14_COLUMNS.map((c) => ({
+    ...c,
+    type: SALES_14_NUMERIC_KEYS.has(c.key)
+      ? 'number'
+      : (SALES_14_DATE_KEYS.has(c.key) ? 'date' : 'string')
+  }));
+
+  const rows = sortedOrders.map((o) => {
+    const code = o._pureCode;
+    const orderItems = itemsByOrder instanceof Map
+      ? (itemsByOrder.get(code) || [])
+      : (Array.isArray(itemsByOrder?.[code]) ? itemsByOrder[code] : (Array.isArray(o.items) ? o.items : []));
+    const activeItems = orderItems.filter((it) => it && it.itemStatus !== 'cancelled' && it.status !== 'cancelled');
+
+    const supplierNames = Array.from(new Set(
+      activeItems
+        .map((it) => sanitizeOpsText(it.supplierName || it.serviceName || it.title || '', 100))
+        .filter(Boolean)
+    ));
+    const supplierSummary = supplierNames.length > 0
+      ? supplierNames.join(' · ')
+      : sanitizeOpsText(o.primaryServiceName || o.serviceName || o.orderTitle || '', 140);
+
+    const rawCodeCandidates = [];
+    for (const it of activeItems) {
+      if (Array.isArray(it.supplierCodes)) rawCodeCandidates.push(...it.supplierCodes);
+      if (it.supplierCodeRef) rawCodeCandidates.push(it.supplierCodeRef);
+    }
+    if (rawCodeCandidates.length === 0) {
+      if (Array.isArray(o.supplierCodes)) rawCodeCandidates.push(...o.supplierCodes);
+      if (o.primarySupplierCodeRef) rawCodeCandidates.push(o.primarySupplierCodeRef);
+      if (o.supplierCodeRef) rawCodeCandidates.push(o.supplierCodeRef);
+    }
+    const supplierCodeRef = formatSupplierCodesDisplay(rawCodeCandidates.join(','));
+
+    const guestRepName = sanitizeOpsText(o.guestRepName || o.guestName || '', 120);
+
+    const itemCheckIns = activeItems.map((it) => String(it.checkIn || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+    const itemCheckOuts = activeItems.map((it) => String(it.checkOut || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+    const checkIn = String(o.checkIn || '').slice(0, 10) || itemCheckIns[0] || '';
+    const checkOut = String(o.checkOut || '').slice(0, 10) || itemCheckOuts[itemCheckOuts.length - 1] || '';
+
+    const totalReceivableVnd = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
+    const actualReceivedInternal = Math.max(0, Math.round(Number(o.actualReceived) || 0));
+    const remainingReceivableVnd = Math.max(
+      0,
+      Math.round(Number(o.remainingReceivable ?? Math.max(0, totalReceivableVnd - actualReceivedInternal)) || 0)
+    );
+
+    const hasMissingNet = isOrderMissingNetForParity(o, orderItems);
+    const totalPayableVnd = hasMissingNet
+      ? 'Chờ NET'
+      : Math.max(0, Math.round(Number(o.totalPayable ?? o.totalNet) || 0));
+    const profitVnd = hasMissingNet
+      ? 'Chờ NET'
+      : Math.round(Number(o.orderProfit !== undefined && o.orderProfit !== null ? o.orderProfit : (totalReceivableVnd - Number(totalPayableVnd))) || 0);
+
+    let estimatedCommissionDisplay;
+    if (hasMissingNet) {
+      estimatedCommissionDisplay = 'Chờ NET';
+      pendingCommissionOrdersCount += 1;
+    } else if (!hasValidSellPrice(o)) {
+      estimatedCommissionDisplay = 'Chờ đủ dữ liệu';
+      pendingCommissionOrdersCount += 1;
+    } else {
+      const comm = computeCommissionForOrder(
+        { ...o, orderProfit: profitVnd, netMissingCount: 0 },
+        financeLiveConfig
+      );
+      if (comm.calcStatus === 'ready' && comm.salesCommissionAmount !== null) {
+        estimatedCommissionDisplay = comm.salesCommissionAmount;
+        sumCommissionReadyVnd += comm.salesCommissionAmount;
+      } else if (Array.isArray(comm.blockers) && comm.blockers.includes('ORDER_NET_INCOMPLETE')) {
+        estimatedCommissionDisplay = 'Chờ NET';
+        pendingCommissionOrdersCount += 1;
+      } else {
+        estimatedCommissionDisplay = 'Chờ đủ dữ liệu';
+        pendingCommissionOrdersCount += 1;
+      }
+    }
+
+    const buyerDisplayName = sanitizeOpsText(
+      o.buyerDisplayName || o.buyerName || o.ctvName || o.agencyName || o.guestRepName || o.guestName || 'Khách lẻ',
+      120
+    );
+    const customerSource = sanitizeOpsText(o.customerSource || o.source || o.leadSource || '', 80);
+    const bookingDate = o._bookedIso || String(o.bookingDate || o.bookedDate || '').slice(0, 10);
+
+    sumReceivableVnd += totalReceivableVnd;
+    sumRemainingReceivableVnd += remainingReceivableVnd;
+    if (hasMissingNet) {
+      missingNetOrdersCount += 1;
+    } else {
+      sumPayableVnd += Number(totalPayableVnd);
+      sumProfitVnd += Number(profitVnd);
+    }
+
+    // Strictly emit ONLY the 14 canonical keys (ZERO forbidden columns!)
+    return {
+      orderCode: code,
+      supplierSummary,
+      supplierCodeRef,
+      guestRepName,
+      checkIn,
+      checkOut,
+      totalReceivableVnd,
+      totalPayableVnd,
+      profitVnd,
+      estimatedCommissionDisplay,
+      remainingReceivableVnd,
+      buyerDisplayName,
+      customerSource,
+      bookingDate
+    };
+  });
+
+  const sheetValuesMatrix = buildSalesExport14SheetValuesMatrix({ columns, rows });
+  const csvPayload = buildSalesExport14Csv({ columns, rows });
+
+  return {
+    format: 'sales_14',
+    ym: targetYm,
+    year: yyyy,
+    month: mm,
+    tabName,
+    canSeeActualPaid: false,
+    columnCount: columns.length,
+    columns,
+    headers: columns.map((c) => c.header),
+    forbiddenColumnsStripped: [...SALES_EXPORT_FORBIDDEN_COLUMNS],
+    rows,
+    sheetValuesMatrix,
+    csvPayload,
+    missingNetOrdersCount,
+    pendingCommissionOrdersCount,
+    totals: {
+      orderCount: rows.length,
+      totalReceivableVnd: sumReceivableVnd,
+      totalPayableVnd: sumPayableVnd,
+      profitVnd: sumProfitVnd,
+      remainingReceivableVnd: sumRemainingReceivableVnd,
+      estimatedCommissionReadyVnd: sumCommissionReadyVnd
+    }
+  };
+}
+
 export function buildKieuGiang23SheetValuesMatrix({ columns = KIEU_GIANG_23_COLUMNS, summaryTopRow = {}, rows = [] } = {}) {
   const summaryValues = columns.map((col) => {
     const rawVal = summaryTopRow?.[col.key];
@@ -2947,7 +3241,9 @@ export function buildKieuGiang23ExportModel(orders = [], {
       createdAt: raw.createdAt || ''
     });
     if (filterByTargetYm && bookedIso && bookedIso.slice(0, 7) !== targetYm) continue;
-    dedupedMap.set(pureCode, { ...raw, _pureCode: pureCode, _bookedIso: bookedIso });
+    if (!dedupedMap.has(pureCode)) {
+      dedupedMap.set(pureCode, { ...raw, _pureCode: pureCode, _bookedIso: bookedIso });
+    }
   }
 
   const sortedOrders = Array.from(dedupedMap.values())
@@ -3179,6 +3475,8 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
   targetStaffEmail = '',
   targetSpreadsheetId = '',
   isKieuGiang23 = false,
+  isSales14 = false,
+  financeLiveConfig = {},
   staffProfileSnap,
   matchedOrders,
   itemsByOrder,
@@ -3261,7 +3559,7 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
 
       // Grant private per-Sales writer permission ONLY to this Sales's own email (0 anyoneWithLink, 0 peer Sales)
       const ownEmail = String(targetStaffEmail || '').trim().toLowerCase();
-      if (isKieuGiang23 && spreadsheetId && ownEmail && ownEmail.includes('@')) {
+      if ((isKieuGiang23 || isSales14) && spreadsheetId && ownEmail && ownEmail.includes('@')) {
         await fetcher(
           `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(spreadsheetId)}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
           {
@@ -3362,30 +3660,43 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
 
   // Merge existing sheet manual notes + explicit patch (preserves unpatched notes AND honors explicit '' deletes)
   const mergedNotes = { ...existingSheetNotes, ...manualNotesPatch };
-  const spec = isKieuGiang23
-    ? buildKieuGiang23ExportModel(matchedOrders, {
-      actor: exportActor,
+  const spec = isSales14
+    ? buildSalesExport14Model(matchedOrders, {
       ym,
       itemsByOrder,
-      existingManualNotesByOrderCode: mergedNotes
+      financeLiveConfig
     })
-    : buildMonthlyMyOrdersExportSpec({
-      orders: matchedOrders,
-      itemsByOrder,
-      actor: exportActor,
-      ym,
-      existingManualNotesByOrderCode: mergedNotes
-    });
+    : (isKieuGiang23
+      ? buildKieuGiang23ExportModel(matchedOrders, {
+        actor: exportActor,
+        ym,
+        itemsByOrder,
+        existingManualNotesByOrderCode: mergedNotes
+      })
+      : buildMonthlyMyOrdersExportSpec({
+        orders: matchedOrders,
+        itemsByOrder,
+        actor: exportActor,
+        ym,
+        existingManualNotesByOrderCode: mergedNotes
+      }));
 
-  const preservedManualNotesCount = spec.rows.reduce(
-    (cnt, r) => cnt + (String(r.note ?? r.manualPrivateNote ?? '').trim() ? 1 : 0),
-    0
-  );
+  const preservedManualNotesCount = isSales14
+    ? 0
+    : spec.rows.reduce(
+      (cnt, r) => cnt + (String(r.note ?? r.manualPrivateNote ?? '').trim() ? 1 : 0),
+      0
+    );
 
-  // 5. Build 2D values matrix (Row 1 = Summary Top Row, Row 2 = Headers, Row 3+ = Data Rows)
+  // 5. Build 2D values matrix
+  //    - sales_14: Row 1 = Exact 14 Headers, Row 2+ = 14-column Data Rows (ZERO dropped cols, RAW input)
+  //    - kieu_giang_23 / legacy: Row 1 = Summary Top Row, Row 2 = Headers, Row 3+ = Data Rows
   let valuesMatrix;
   let valueInputOption = 'RAW';
-  if (isKieuGiang23) {
+  if (isSales14) {
+    valuesMatrix = spec.sheetValuesMatrix;
+    valueInputOption = 'RAW';
+  } else if (isKieuGiang23) {
     valuesMatrix = spec.sheetValuesMatrix;
     valueInputOption = 'USER_ENTERED';
   } else {
@@ -3395,6 +3706,7 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
     valuesMatrix = [summaryValues, headerValues, ...dataValues];
   }
   const endColLetter = colIndexToSheetLetter(Math.max(0, spec.columns.length - 1));
+  const writtenRange = `'${tabName}'!A1:${endColLetter}${valuesMatrix.length}`;
 
   const writeRes = await fetcher(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
@@ -3405,7 +3717,7 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
         valueInputOption,
         data: [
           {
-            range: `'${tabName}'!A1:${endColLetter}${valuesMatrix.length}`,
+            range: writtenRange,
             majorDimension: 'ROWS',
             values: valuesMatrix
           }
@@ -3417,67 +3729,147 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
     throw Object.assign(new Error(`SHEETS_WRITE_FAILED_${writeRes.status}`), { status: 502, code: 'SHEETS_WRITE_FAILED' });
   }
 
-  // 6. Kiều Giang formatting: freeze 2 rows, R1-R2 colors, thin borders, wrapText, #,##0, dd/mm/yyyy & clear stale rows
+  // 5b. T21-M08 Live readback verification for sales_14 (never claims success without verifying written headers & rows)
+  let verifiedReadback = false;
+  let readbackRowCount = valuesMatrix.length;
+  if (isSales14) {
+    const verifyRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(writtenRange)}?valueRenderOption=UNFORMATTED_VALUE`,
+      { method: 'GET', headers: { Authorization: `Bearer ${googleToken}` } }
+    );
+    if (!verifyRes || !verifyRes.ok) {
+      throw Object.assign(
+        new Error(`SHEETS_READBACK_VERIFY_FAILED_${verifyRes?.status || 0}`),
+        { status: 502, code: 'SHEETS_READBACK_VERIFY_FAILED' }
+      );
+    }
+    const verifyJson = await verifyRes.json().catch(() => ({}));
+    const readValues = Array.isArray(verifyJson?.values) ? verifyJson.values : [];
+    const readHeaders = Array.isArray(readValues[0]) ? readValues[0].map((v) => String(v ?? '').trim()) : [];
+    const expectedHeaders = spec.headers;
+    const headersMatch = readHeaders.length === expectedHeaders.length
+      && expectedHeaders.every((h, idx) => readHeaders[idx] === h);
+    if (!headersMatch || readValues.length < valuesMatrix.length) {
+      throw Object.assign(
+        new Error('SHEETS_READBACK_HEADER_OR_ROW_MISMATCH'),
+        { status: 502, code: 'SHEETS_READBACK_VERIFY_FAILED' }
+      );
+    }
+    verifiedReadback = true;
+    readbackRowCount = readValues.length;
+  }
+
+  // 6. Sheet formatting & stale cell cleanup
   if (targetSheetId !== null && targetSheetId !== undefined) {
-    const rowEnd = Math.max(3, valuesMatrix.length);
+    const rowEnd = Math.max(isSales14 ? 2 : 3, valuesMatrix.length);
     const colEnd = spec.columns.length;
     const thinGrayBorder = { style: 'SOLID', width: 1, color: { red: 0.82, green: 0.835, blue: 0.859 } };
-    const formatRequests = [
-      {
-        updateSheetProperties: {
-          properties: { sheetId: targetSheetId, gridProperties: { frozenRowCount: 2 } },
-          fields: 'gridProperties.frozenRowCount'
+    const formatRequests = isSales14
+      ? [
+        {
+          updateSheetProperties: {
+            properties: { sheetId: targetSheetId, gridProperties: { frozenRowCount: 1 } },
+            fields: 'gridProperties.frozenRowCount'
+          }
+        },
+        {
+          repeatCell: {
+            range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colEnd },
+            cell: {
+              userEnteredFormat: {
+                backgroundColor: { red: 0.639, green: 0.086, blue: 0.294 },
+                textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } },
+                wrapStrategy: 'WRAP',
+                horizontalAlignment: 'CENTER',
+                verticalAlignment: 'MIDDLE'
+              }
+            },
+            fields: 'userEnteredFormat(backgroundColor,textFormat,wrapStrategy,horizontalAlignment,verticalAlignment)'
+          }
+        },
+        {
+          updateBorders: {
+            range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: rowEnd, startColumnIndex: 0, endColumnIndex: colEnd },
+            top: thinGrayBorder,
+            bottom: thinGrayBorder,
+            left: thinGrayBorder,
+            right: thinGrayBorder,
+            innerHorizontal: thinGrayBorder,
+            innerVertical: thinGrayBorder
+          }
+        },
+        // Hard-clear any legacy columns O..Z so dropped columns never linger on an existing tab
+        {
+          updateCells: {
+            range: {
+              sheetId: targetSheetId,
+              startRowIndex: 0,
+              endRowIndex: Math.max(rowEnd, previousTotalRows + 5),
+              startColumnIndex: colEnd,
+              endColumnIndex: 26
+            },
+            fields: 'userEnteredValue'
+          }
         }
-      },
-      {
-        repeatCell: {
-          range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colEnd },
-          cell: {
-            userEnteredFormat: {
-              backgroundColor: { red: 0.996, green: 0.953, blue: 0.78 },
-              textFormat: { bold: true, foregroundColor: { red: 0.067, green: 0.094, blue: 0.153 } },
-              wrapStrategy: 'WRAP',
-              verticalAlignment: 'MIDDLE'
-            }
-          },
-          fields: 'userEnteredFormat(backgroundColor,textFormat,wrapStrategy,verticalAlignment)'
+      ]
+      : [
+        {
+          updateSheetProperties: {
+            properties: { sheetId: targetSheetId, gridProperties: { frozenRowCount: 2 } },
+            fields: 'gridProperties.frozenRowCount'
+          }
+        },
+        {
+          repeatCell: {
+            range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colEnd },
+            cell: {
+              userEnteredFormat: {
+                backgroundColor: { red: 0.996, green: 0.953, blue: 0.78 },
+                textFormat: { bold: true, foregroundColor: { red: 0.067, green: 0.094, blue: 0.153 } },
+                wrapStrategy: 'WRAP',
+                verticalAlignment: 'MIDDLE'
+              }
+            },
+            fields: 'userEnteredFormat(backgroundColor,textFormat,wrapStrategy,verticalAlignment)'
+          }
+        },
+        {
+          repeatCell: {
+            range: { sheetId: targetSheetId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: colEnd },
+            cell: {
+              userEnteredFormat: {
+                backgroundColor: { red: 0.639, green: 0.086, blue: 0.294 },
+                textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } },
+                wrapStrategy: 'WRAP',
+                horizontalAlignment: 'CENTER',
+                verticalAlignment: 'MIDDLE'
+              }
+            },
+            fields: 'userEnteredFormat(backgroundColor,textFormat,wrapStrategy,horizontalAlignment,verticalAlignment)'
+          }
+        },
+        {
+          updateBorders: {
+            range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: rowEnd, startColumnIndex: 0, endColumnIndex: colEnd },
+            top: thinGrayBorder,
+            bottom: thinGrayBorder,
+            left: thinGrayBorder,
+            right: thinGrayBorder,
+            innerHorizontal: thinGrayBorder,
+            innerVertical: thinGrayBorder
+          }
         }
-      },
-      {
-        repeatCell: {
-          range: { sheetId: targetSheetId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: colEnd },
-          cell: {
-            userEnteredFormat: {
-              backgroundColor: { red: 0.639, green: 0.086, blue: 0.294 },
-              textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } },
-              wrapStrategy: 'WRAP',
-              horizontalAlignment: 'CENTER',
-              verticalAlignment: 'MIDDLE'
-            }
-          },
-          fields: 'userEnteredFormat(backgroundColor,textFormat,wrapStrategy,horizontalAlignment,verticalAlignment)'
-        }
-      },
-      {
-        updateBorders: {
-          range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: rowEnd, startColumnIndex: 0, endColumnIndex: colEnd },
-          top: thinGrayBorder,
-          bottom: thinGrayBorder,
-          left: thinGrayBorder,
-          right: thinGrayBorder,
-          innerHorizontal: thinGrayBorder,
-          innerVertical: thinGrayBorder
-        }
-      }
-    ];
+      ];
 
+    const numStartRow = isSales14 ? 1 : 0;
+    const dataStartRow = isSales14 ? 1 : 2;
     spec.columns.forEach((col, colIdx) => {
       if (col.type === 'number' || MONTHLY_CURRENCY_KEYS.has(col.key)) {
         formatRequests.push({
           repeatCell: {
             range: {
               sheetId: targetSheetId,
-              startRowIndex: 0,
+              startRowIndex: numStartRow,
               endRowIndex: rowEnd,
               startColumnIndex: colIdx,
               endColumnIndex: colIdx + 1
@@ -3496,7 +3888,7 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
           repeatCell: {
             range: {
               sheetId: targetSheetId,
-              startRowIndex: 2,
+              startRowIndex: dataStartRow,
               endRowIndex: rowEnd,
               startColumnIndex: colIdx,
               endColumnIndex: colIdx + 1
@@ -3515,7 +3907,7 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
           repeatCell: {
             range: {
               sheetId: targetSheetId,
-              startRowIndex: 2,
+              startRowIndex: dataStartRow,
               endRowIndex: rowEnd,
               startColumnIndex: colIdx,
               endColumnIndex: colIdx + 1
@@ -3557,7 +3949,12 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
     ).catch(() => null);
   }
 
-  // 7. Cache spreadsheetId onto ops_staff_profiles/{staffId}.monthlyExportSheets[yyyy] when profile exists
+  const tabUrl = (targetSheetId !== null && targetSheetId !== undefined && spreadsheetUrl)
+    ? `${spreadsheetUrl.replace(/#gid=\d+$/, '')}#gid=${targetSheetId}`
+    : spreadsheetUrl;
+  const persistedAt = new Date().toISOString();
+
+  // 7. Cache spreadsheetId & tabUrl onto ops_staff_profiles/{staffId} AND ops_system_config/sales_export_workbook_{staffId}_{yyyy}
   if (staffProfileSnap?.exists && effectiveStaffId) {
     const nextCache = {
       ...existingSheetsCache,
@@ -3565,7 +3962,10 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
         spreadsheetId,
         fileName: sheetBaseName,
         webViewLink: spreadsheetUrl,
-        updatedAt: new Date().toISOString()
+        tabUrl,
+        lastTabName: tabName,
+        sheetId: targetSheetId,
+        updatedAt: persistedAt
       }
     };
     await fsPatchDoc(
@@ -3578,11 +3978,33 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
       fetcher
     ).catch(() => null);
   }
+  if (isSales14 && effectiveStaffId) {
+    const workbookCfgDocId = cleanOpsDocId(`sales_export_workbook_${effectiveStaffId}_${yyyy}`, 96);
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, workbookCfgDocId, {
+        docId: workbookCfgDocId,
+        staffId: effectiveStaffId,
+        staffEmail: String(targetStaffEmail || '').trim().toLowerCase(),
+        year: yyyy,
+        fileName: sheetBaseName,
+        spreadsheetId,
+        spreadsheetUrl,
+        tabUrl,
+        lastTabName: tabName,
+        sheetId: targetSheetId,
+        updatedAt: persistedAt
+      });
+    }, { fetcher }).catch(() => null);
+  }
 
   return {
     driver: 'google_sheets_api',
     spreadsheetId,
     spreadsheetUrl,
+    tabUrl,
+    sheetId: targetSheetId,
+    verifiedReadback,
+    readbackRowCount,
     spec,
     preservedManualNotesCount
   };
@@ -3624,7 +4046,9 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
   const [yyyy, mm] = ym.split('-');
   const ymCompact = `${yyyy}${mm}`;
 
-  const isKieuGiang23 = String(body?.format || body?.template || '').trim().toLowerCase() === 'kieu_giang_23';
+  const reqFormat = String(body?.format || body?.template || '').trim().toLowerCase();
+  const isSales14 = reqFormat === 'sales_14' || reqFormat === 'sales14' || reqFormat === 't21_m08_14' || reqFormat === 'sales_export_14';
+  const isKieuGiang23 = !isSales14 && reqFormat === 'kieu_giang_23';
   const targetSpreadsheetId = sanitizeOpsText(body?.targetSpreadsheetId || body?.spreadsheetId || '', 120);
   if (targetSpreadsheetId) {
     assertNotForbiddenTemplateSheet(targetSpreadsheetId);
@@ -3665,7 +4089,7 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
   const effectiveStaffName = requestedStaffId
     ? (targetStaffProfile?.fullName || targetStaffProfile?.name || targetStaffProfile?.displayName || (requestedStaffId === actorStaffId ? actor?.name : '') || effectiveStaffId)
     : (targetStaffProfile?.fullName || targetStaffProfile?.name || targetStaffProfile?.displayName || actor?.name || effectiveStaffId);
-  const { sheetBaseName, xlsxFileName, tabName } = isKieuGiang23
+  const { sheetBaseName, xlsxFileName, tabName } = (isKieuGiang23 || isSales14)
     ? buildSalesYearExportFileName({
       staffId: effectiveStaffId,
       staffName: effectiveStaffName,
@@ -3844,26 +4268,32 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
 
   const exportActor = { ...actor, canSeeActualPaid: canActorSeeActualPaid(actor) };
 
-  // Mode 1: xlsx_data (returns spec for OpsXlsxBuilder with summaryTopRow & strict RBAC columns)
+  // Mode 1: xlsx_data (returns spec for OpsXlsxBuilder with strict RBAC columns)
   if (mode === 'xlsx_data') {
-    const spec = isKieuGiang23
-      ? buildKieuGiang23ExportModel(matchedOrders, {
-        actor: exportActor,
+    const spec = isSales14
+      ? buildSalesExport14Model(matchedOrders, {
         ym,
         itemsByOrder,
-        existingManualNotesByOrderCode: manualNotesPatch
+        financeLiveConfig: config.financeLiveConfig || {}
       })
-      : buildMonthlyMyOrdersExportSpec({
-        orders: matchedOrders,
-        itemsByOrder,
-        actor: exportActor,
-        ym,
-        existingManualNotesByOrderCode: manualNotesPatch
-      });
+      : (isKieuGiang23
+        ? buildKieuGiang23ExportModel(matchedOrders, {
+          actor: exportActor,
+          ym,
+          itemsByOrder,
+          existingManualNotesByOrderCode: manualNotesPatch
+        })
+        : buildMonthlyMyOrdersExportSpec({
+          orders: matchedOrders,
+          itemsByOrder,
+          actor: exportActor,
+          ym,
+          existingManualNotesByOrderCode: manualNotesPatch
+        }));
     return jsonResponse({
       ok: true,
       mode: 'xlsx_data',
-      format: isKieuGiang23 ? 'kieu_giang_23' : 'legacy_monthly',
+      format: isSales14 ? 'sales_14' : (isKieuGiang23 ? 'kieu_giang_23' : 'legacy_monthly'),
       dataEnv: targetEnv,
       ym,
       staffId: effectiveStaffId,
@@ -3912,6 +4342,8 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
         targetStaffEmail,
         targetSpreadsheetId,
         isKieuGiang23,
+        isSales14,
+        financeLiveConfig: config.financeLiveConfig || {},
         staffProfileSnap,
         matchedOrders,
         itemsByOrder,
@@ -3922,9 +4354,11 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
       return jsonResponse({
         ok: true,
         mode: 'gsheet',
-        format: isKieuGiang23 ? 'kieu_giang_23' : 'legacy_monthly',
+        format: isSales14 ? 'sales_14' : (isKieuGiang23 ? 'kieu_giang_23' : 'legacy_monthly'),
         driver: resA.driver,
         isPreviewOnly: false,
+        verifiedReadback: resA.verifiedReadback,
+        readbackRowCount: resA.readbackRowCount,
         dataEnv: targetEnv,
         ym,
         staffId: effectiveStaffId,
@@ -3933,6 +4367,8 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
         tabName,
         spreadsheetId: resA.spreadsheetId,
         spreadsheetUrl: resA.spreadsheetUrl,
+        tabUrl: resA.tabUrl,
+        sheetId: resA.sheetId,
         canSeeActualPaid: resA.spec.canSeeActualPaid,
         preservedManualNotesCount: resA.preservedManualNotesCount,
         spec: resA.spec
@@ -3971,31 +4407,39 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
     }
 
     const mergedNotes = { ...prevNotes, ...manualNotesPatch };
-    const spec = isKieuGiang23
-      ? buildKieuGiang23ExportModel(matchedOrders, {
-        actor: exportActor,
+    const spec = isSales14
+      ? buildSalesExport14Model(matchedOrders, {
         ym,
         itemsByOrder,
-        existingManualNotesByOrderCode: mergedNotes
+        financeLiveConfig: config.financeLiveConfig || {}
       })
-      : buildMonthlyMyOrdersExportSpec({
-        orders: matchedOrders,
-        itemsByOrder,
-        actor: exportActor,
-        ym,
-        existingManualNotesByOrderCode: mergedNotes
-      });
+      : (isKieuGiang23
+        ? buildKieuGiang23ExportModel(matchedOrders, {
+          actor: exportActor,
+          ym,
+          itemsByOrder,
+          existingManualNotesByOrderCode: mergedNotes
+        })
+        : buildMonthlyMyOrdersExportSpec({
+          orders: matchedOrders,
+          itemsByOrder,
+          actor: exportActor,
+          ym,
+          existingManualNotesByOrderCode: mergedNotes
+        }));
 
     const nextTabNotes = { ...mergedNotes };
     let preservedManualNotesCount = 0;
-    for (const r of spec.rows) {
-      const oc = String(r.orderCode || '').toUpperCase();
-      const note = sanitizeOpsText(r.note ?? r.manualPrivateNote ?? '', 300);
-      if (oc) {
-        if (note || Object.prototype.hasOwnProperty.call(mergedNotes, oc)) {
-          nextTabNotes[oc] = note;
+    if (!isSales14) {
+      for (const r of spec.rows) {
+        const oc = String(r.orderCode || '').toUpperCase();
+        const note = sanitizeOpsText(r.note ?? r.manualPrivateNote ?? '', 300);
+        if (oc) {
+          if (note || Object.prototype.hasOwnProperty.call(mergedNotes, oc)) {
+            nextTabNotes[oc] = note;
+          }
+          if (note) preservedManualNotesCount += 1;
         }
-        if (note) preservedManualNotesCount += 1;
       }
     }
 
@@ -4005,16 +4449,18 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
       [tabName]: {
         tabName,
         ym,
+        format: isSales14 ? 'sales_14' : (isKieuGiang23 ? 'kieu_giang_23' : 'legacy_monthly'),
         exportedAt: nowIso,
         exportedBy: actor.email,
         canSeeActualPaid: spec.canSeeActualPaid,
         columnCount: spec.columnCount,
         columns: spec.columns,
-        summaryTopRow: spec.summaryTopRow,
+        headers: spec.headers || spec.columns.map((c) => c.header),
+        ...(spec.summaryTopRow ? { summaryTopRow: spec.summaryTopRow } : {}),
         rows: spec.rows,
         totals: spec.totals,
         missingNetOrdersCount: spec.missingNetOrdersCount,
-        manualNotesByOrderCode: nextTabNotes
+        ...(isSales14 ? {} : { manualNotesByOrderCode: nextTabNotes })
       }
     };
 
@@ -4041,6 +4487,7 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
         detail: {
           ym,
           tabName,
+          format: isSales14 ? 'sales_14' : (isKieuGiang23 ? 'kieu_giang_23' : 'legacy_monthly'),
           ordersCount: spec.rows.length,
           canSeeActualPaid: spec.canSeeActualPaid,
           preservedManualNotesCount
@@ -4050,7 +4497,8 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
 
     return jsonResponse({
       ok: true,
-      mode: 'gsheet',
+      mode: isSales14 ? 'pilot_mirror_preview' : 'gsheet',
+      format: isSales14 ? 'sales_14' : (isKieuGiang23 ? 'kieu_giang_23' : 'legacy_monthly'),
       driver: 'pilot_sheet_mirror',
       isPreviewOnly: true,
       dataEnv: targetEnv,
@@ -6211,12 +6659,23 @@ export async function onRequestPost(context) {
     if (action === 'export_my_orders_monthly') {
       return await handleExportMyOrdersMonthly(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
+    if (action === 'export_sales_orders_14') {
+      return await handleExportMyOrdersMonthly(
+        env,
+        auth.saToken,
+        auth.actor,
+        { ...body, format: 'sales_14' },
+        config,
+        fetcher,
+        corsHeaders
+      );
+    }
     if (action === 'export_my_orders_google_sheet' || action === 'save_orders_to_google_sheet') {
       return await handleExportMyOrdersMonthly(
         env,
         auth.saToken,
         auth.actor,
-        { ...body, mode: 'gsheet', format: 'kieu_giang_23' },
+        { ...body, mode: 'gsheet', format: body?.format || 'kieu_giang_23' },
         config,
         fetcher,
         corsHeaders
