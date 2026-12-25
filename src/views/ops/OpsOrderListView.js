@@ -77,6 +77,43 @@ export function formatSupplierCodesDisplay(raw) {
   return normalizeSupplierCodesList(raw).join(', ');
 }
 
+export function resolveOrderVatBadgeState(order = {}) {
+  if (!order || typeof order !== 'object') {
+    return { visible: false, variant: '', className: '', label: '', title: '' };
+  }
+  const vatSt = String(order.vatStatus || order.invoiceStatus || '').trim().toLowerCase();
+  const invNo = String(order.invoiceNumber || '').trim();
+  const hasRealInvNo = Boolean(invNo && !/^[0\-\s._/]+$/.test(invNo));
+  if (vatSt === 'issued' && hasRealInvNo) {
+    return {
+      visible: true,
+      variant: 'issued',
+      className: 'ops-vat-badge ops-vat-badge--issued',
+      label: 'VAT',
+      title: `Đã xuất hóa đơn VAT · Số HĐ: ${invNo}`
+    };
+  }
+  const hasRequested = vatSt === 'requested'
+    || vatSt === 'verified'
+    || vatSt === 'pending'
+    || (vatSt === 'issued' && !hasRealInvNo)
+    || (
+      vatSt !== 'rejected'
+      && vatSt !== 'voided'
+      && (order.needsInvoice === true || Boolean(String(order.invoiceRequestId || '').trim()))
+    );
+  if (hasRequested) {
+    return {
+      visible: true,
+      variant: 'requested',
+      className: 'ops-vat-badge ops-vat-badge--requested',
+      label: 'VAT',
+      title: 'Đã yêu cầu hóa đơn VAT (chờ phát hành)'
+    };
+  }
+  return { visible: false, variant: '', className: '', label: '', title: '' };
+}
+
 export function resolveOrderCancelDisplayState(order = {}) {
   const status = String(order?.status || '').trim().toLowerCase();
   const cancelReq = String(order?.cancelRequestStatus || '').trim().toLowerCase();
@@ -634,6 +671,10 @@ function normalizeOrderRow(raw = {}) {
     activePendingPtcNos: Array.isArray(raw.activePendingPtcNos) ? raw.activePendingPtcNos : [],
     commissionStatus: String(raw.commissionStatus || 'pending').toLowerCase(),
     invoiceStatus: String(raw.invoiceStatus || '').toLowerCase(),
+    vatStatus: String(raw.vatStatus || raw.invoiceStatus || '').trim().toLowerCase(),
+    invoiceNumber: String(raw.invoiceNumber || '').trim(),
+    invoiceRequestId: String(raw.invoiceRequestId || '').trim(),
+    needsInvoice: raw.needsInvoice === true,
     deleteRequested: raw.deleteRequested === true,
     netMissingCount: Math.max(0, Number(raw.netMissingCount) || 0),
     allotmentTag: String(raw.allotmentTag || '').trim(),
@@ -934,17 +975,72 @@ function filterOrdersLocally(orders, state, roleFlags = {}) {
   });
 }
 
+function resolveOrderListAccountingSubrole(actor = {}) {
+  if (!actor || typeof actor !== 'object') return '';
+  const explicit = String(actor.accountingSubrole || '').trim().toLowerCase();
+  if (explicit === 'accountant_general' || explicit === 'accountant_tax' || explicit === 'accountant_payment') {
+    return explicit;
+  }
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === 'accountant_tax' || persona === 'accountant_payment') return persona;
+  if (persona === 'accountant') return 'accountant_general';
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return '';
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  if (
+    actor.isTaxAccountant === true
+    || role === 'accountant_tax'
+    || role === 'ops_vat_only'
+    || staffId === 'NV006'
+    || perms.ops_vat_only === true
+    || perms.col_BK === true
+  ) {
+    return 'accountant_tax';
+  }
+  if (
+    actor.isPaymentAccountant === true
+    || role === 'accountant_payment'
+    || role === 'ops_payment_only'
+    || staffId === 'NV007'
+    || perms.ops_payment_only === true
+    || perms.col_BL === true
+  ) {
+    return 'accountant_payment';
+  }
+  if (
+    actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
+    || actor.isAccountant === true
+    || role === 'accountant'
+    || role === 'ops_accountant'
+    || role === 'accountant_general'
+    || staffId === 'NV005'
+    || perms.ops_finance === true
+  ) {
+    return 'accountant_general';
+  }
+  return '';
+}
+
 function resolveRoleContext(actor = {}) {
   const isPersonaReadOnly = Boolean(
     actor.isPilotPersonaReadOnly === true
     || actor.isPersonaReadOnly === true
     || actor.pilotPersonaActive === 'accountant'
+    || actor.pilotPersonaActive === 'accountant_tax'
+    || actor.pilotPersonaActive === 'accountant_payment'
     || actor.pilotPersonaActive === 'founder'
   );
+  const accountingSubrole = resolveOrderListAccountingSubrole(actor);
+  const isTaxAccountant = accountingSubrole === 'accountant_tax';
+  const isPaymentAccountant = accountingSubrole === 'accountant_payment';
   const isSuperAdmin = !isPersonaReadOnly && actor.isSuperAdmin === true;
   const isAccountant = isSuperAdmin
     || actor.isAccountant === true
     || actor.permissions?.ops_finance === true
+    || isTaxAccountant
+    || isPaymentAccountant
     || actor.pilotPersonaActive === 'accountant';
   const isManager = isSuperAdmin
     || actor.isManager === true
@@ -961,19 +1057,25 @@ function resolveRoleContext(actor = {}) {
     && (
       isSuperAdmin
       || actor.isAccountant === true
+      || isTaxAccountant
+      || isPaymentAccountant
       || actor.pilotPersonaActive === 'accountant'
       || (actor.permissions?.ops_finance === true && !isManager)
     )
   );
   const roleKind = isSalesOnly ? 'sales' : (isAccountantRole ? 'accountant' : 'manager');
-  const canSeeActualPaid = (isSalesOnly || actor.canSeeActualPaid === false)
+  const canSeeActualPaid = (isSalesOnly || isTaxAccountant || actor.canSeeActualPaid === false)
     ? false
-    : Boolean(actor.canSeeActualPaid === true || isSuperAdmin || isAccountant || isManager);
+    : Boolean(actor.canSeeActualPaid === true || isPaymentAccountant || isSuperAdmin || isAccountant || isManager);
+  const showTotalPayableCol = !isTaxAccountant;
+  const showProfitCol = !isTaxAccountant && !isPaymentAccountant;
+  const showCommissionCol = !isTaxAccountant && !isPaymentAccountant;
+  const showNetIndicators = !isTaxAccountant && !isPaymentAccountant;
   const isAccountantOnly = Boolean(roleKind === 'accountant' && !isManager && !isSuperAdmin);
   const canShowActionMenu = Boolean(
     hasFinanceRights || isOperator || actor.permissions?.ops_finance === true || actor.permissions?.ops_vouchers === true
   );
-  const showCommissionButtons = roleKind === 'accountant';
+  const showCommissionButtons = roleKind === 'accountant' && showCommissionCol;
   const canApproveCommission = !isPersonaReadOnly && showCommissionButtons && Boolean(
     isSuperAdmin || actor.canApproveCommission === true || actor.isAccountant === true || actor.permissions?.ops_commissions === true
   );
@@ -991,6 +1093,12 @@ function resolveRoleContext(actor = {}) {
   if (roleKind === 'sales') {
     pageTitle = 'Đơn của tôi';
     pageSubtitle = 'Quản lý danh sách đơn hàng, trạng thái CODE và công nợ khách của bạn.';
+  } else if (isTaxAccountant) {
+    pageTitle = 'Danh sách đơn';
+    pageSubtitle = 'Kế toán Thuế (NV006) — Theo dõi tổng thu và tiến độ xuất hóa đơn VAT.';
+  } else if (isPaymentAccountant) {
+    pageTitle = 'Danh sách đơn';
+    pageSubtitle = 'Kế toán Thanh toán (NV007) — Theo dõi công nợ phải thu và thanh toán NCC.';
   } else if (roleKind === 'accountant') {
     pageTitle = 'Danh sách đơn';
     pageSubtitle = 'Theo dõi công nợ phải thu, chứng từ thu chi và duyệt chốt đơn.';
@@ -998,6 +1106,9 @@ function resolveRoleContext(actor = {}) {
 
   return {
     roleKind,
+    accountingSubrole,
+    isTaxAccountant,
+    isPaymentAccountant,
     isPersonaReadOnly,
     isSuperAdmin,
     isAccountant,
@@ -1008,6 +1119,10 @@ function resolveRoleContext(actor = {}) {
     canViewAllBranches,
     hasFinanceRights,
     canSeeActualPaid,
+    showTotalPayableCol,
+    showProfitCol,
+    showCommissionCol,
+    showNetIndicators,
     canShowActionMenu,
     showCommissionButtons,
     canApproveCommission,
@@ -1446,6 +1561,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   );
   root.setAttribute('data-ops-view', 'orders');
   root.setAttribute('data-ops-role', roleFlags.roleKind);
+  if (roleFlags.accountingSubrole) {
+    root.setAttribute('data-accounting-subrole', roleFlags.accountingSubrole);
+  }
   root.setAttribute('data-ops-contract', OPS_ORDER_LIST_CONTRACT_VER);
   hostEl.appendChild(root);
 
@@ -2652,8 +2770,35 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     return wrap;
   }
 
+  function buildVatBadge(order) {
+    const info = resolveOrderVatBadgeState(order);
+    if (!info.visible) return null;
+    const badge = el(doc, 'span', info.className, info.label);
+    badge.setAttribute('data-vat-badge', info.variant);
+    badge.title = info.title;
+    badge.style.display = 'inline-flex';
+    badge.style.alignItems = 'center';
+    badge.style.justifyContent = 'center';
+    badge.style.padding = '1px 6px';
+    badge.style.borderRadius = '4px';
+    badge.style.fontSize = '11px';
+    badge.style.fontWeight = '700';
+    badge.style.lineHeight = '1.3';
+    badge.style.letterSpacing = '0.02em';
+    if (info.variant === 'issued') {
+      badge.style.background = '#DC2626';
+      badge.style.color = '#FFFFFF';
+      badge.style.border = '1px solid #B91C1C';
+    } else {
+      badge.style.background = '#FFFFFF';
+      badge.style.color = '#B91C1C';
+      badge.style.border = '1.5px solid #DC2626';
+    }
+    return badge;
+  }
+
   function buildCommissionStatusBadge(order) {
-    if (order.status === 'cancelled' || order.isDeleted) return null;
+    if (!roleFlags.showCommissionCol || order.status === 'cancelled' || order.isDeleted) return null;
     const commSt = resolveCommissionStatus(order);
     const meta = COMMISSION_STATUS_META[commSt] || COMMISSION_STATUS_META.pending;
     const badge = el(doc, 'span', `tt-ol-comm-badge ${meta.cls}`, meta.label);
@@ -3606,8 +3751,12 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         isPendingPrice ? 'is-muted' : (order.remainingReceivable > 0 ? 'is-emphasis-navy' : 'is-bold')
       ));
       colRight.appendChild(buildMobileFinRow('Phải thu', recDisplayText, isPendingPrice ? 'is-muted' : ''));
-      colRight.appendChild(buildMobileFinRow('Tổng chi', formatVnd(order.totalPayable)));
-      colRight.appendChild(buildMobileFinRow('Lợi nhuận', profitText, (profitInfo.isMissing || profitInfo.isPendingPrice) ? 'is-muted' : ''));
+      if (roleFlags.showTotalPayableCol) {
+        colRight.appendChild(buildMobileFinRow('Tổng chi', formatVnd(order.totalPayable)));
+      }
+      if (roleFlags.showProfitCol) {
+        colRight.appendChild(buildMobileFinRow('Lợi nhuận', profitText, (profitInfo.isMissing || profitInfo.isPendingPrice) ? 'is-muted' : ''));
+      }
     } else if (roleFlags.roleKind === 'manager') {
       colLeft.appendChild(buildMobileFinRow('Đã thu', formatVnd(order.actualReceived)));
       colLeft.appendChild(buildMobileFinRow('Tổng chi', formatVnd(order.totalPayable)));
@@ -3638,6 +3787,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const footArea = el(doc, 'div', 'tt-ol-card-foot-area');
     const badgesRow = el(doc, 'div', 'tt-ol-card-badges');
     badgesRow.appendChild(buildStatusBadge(order.status));
+    const vatBadgeMob = buildVatBadge(order);
+    if (vatBadgeMob) badgesRow.appendChild(vatBadgeMob);
     if (isPendingPrice) {
       const ppBadge = el(doc, 'span', 'ops-pending-price-badge', 'Chờ giá bán');
       ppBadge.setAttribute('data-pricing-status', 'PENDING_PRICE');
@@ -3649,7 +3800,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (commBadge) badgesRow.appendChild(commBadge);
     const commentPill = buildCommentOrEditPill(order, { desktop: false });
     if (commentPill) badgesRow.appendChild(commentPill);
-    if (order.netMissingCount > 0) {
+    if (roleFlags.showNetIndicators && order.netMissingCount > 0) {
       const warnChip = el(doc, 'span', 'tt-ol-net-warn-chip', 'Thiếu NET');
       warnChip.title = 'Đơn còn thiếu chi phí NET';
       badgesRow.appendChild(warnChip);
@@ -3669,7 +3820,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
   function buildDesktopOrderTable(orders) {
     const showOfficeSalesCol = !roleFlags.isSalesOnly;
+    const showTotalPayableCol = roleFlags.showTotalPayableCol !== false;
     const showActualPaidCol = !roleFlags.isSalesOnly && roleFlags.canSeeActualPaid;
+    const showProfitCol = roleFlags.showProfitCol !== false;
     const highlightProfit = roleFlags.roleKind === 'manager';
     const highlightRemaining = roleFlags.roleKind === 'accountant' || roleFlags.roleKind === 'sales';
 
@@ -3686,9 +3839,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       { label: 'Phải thu', cls: 'is-num' },
       { label: 'Đã thu', cls: 'is-num' },
       { label: 'Còn phải thu', cls: 'is-num' },
-      { label: 'Tổng chi', cls: 'is-num' },
+      ...(showTotalPayableCol ? [{ label: 'Tổng chi', cls: 'is-num' }] : []),
       ...(showActualPaidCol ? [{ label: 'Đã chi', cls: 'is-num' }] : []),
-      { label: 'Lợi nhuận', cls: 'is-num' },
+      ...(showProfitCol ? [{ label: 'Lợi nhuận', cls: 'is-num' }] : []),
       { label: 'Trạng thái / Thao tác', cls: 'is-status-act' }
     ];
     for (const c of cols) {
@@ -3801,23 +3954,27 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         tr.appendChild(el(doc, 'td', remCls, formatNumberDot(order.remainingReceivable)));
       }
 
-      // Col 7: Tổng chi
-      tr.appendChild(el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.totalPayable)));
+      // Col 7: Tổng chi (hidden for NV006 Tax Accountant)
+      if (showTotalPayableCol) {
+        tr.appendChild(el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.totalPayable)));
+      }
 
-      // Col 8: Đã chi (hidden for Sales)
+      // Col 8: Đã chi (hidden for Sales & NV006 Tax Accountant; visible for NV007 Payment Accountant)
       if (showActualPaidCol) {
         tr.appendChild(el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.actualPaid || 0)));
       }
 
-      // Col 9: Lợi nhuận (highlighted bold burgundy for Manager)
-      const profitInfo = resolveOrderProfit(order);
-      const profitText = profitInfo.isPendingPrice
-        ? 'Chờ giá bán'
-        : (profitInfo.isMissing ? 'Chờ NET' : formatNumberDot(profitInfo.value));
-      const profitCls = (profitInfo.isMissing || profitInfo.isPendingPrice)
-        ? 'is-num tt-ol-num-muted'
-        : (highlightProfit ? 'is-num tt-ol-num-brand' : 'is-num tt-ol-num');
-      tr.appendChild(el(doc, 'td', profitCls, profitText));
+      // Col 9: Lợi nhuận (hidden for NV006 Tax & NV007 Payment; highlighted bold burgundy for Manager)
+      if (showProfitCol) {
+        const profitInfo = resolveOrderProfit(order);
+        const profitText = profitInfo.isPendingPrice
+          ? 'Chờ giá bán'
+          : (profitInfo.isMissing ? 'Chờ NET' : formatNumberDot(profitInfo.value));
+        const profitCls = (profitInfo.isMissing || profitInfo.isPendingPrice)
+          ? 'is-num tt-ol-num-muted'
+          : (highlightProfit ? 'is-num tt-ol-num-brand' : 'is-num tt-ol-num');
+        tr.appendChild(el(doc, 'td', profitCls, profitText));
+      }
 
       // Col 10: Trạng thái / Thao tác
       const tdAct = el(doc, 'td', 'is-status-act');
@@ -3826,6 +3983,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
       const badgeLine = el(doc, 'div', 'tt-ol-td-badge-row');
       badgeLine.appendChild(buildStatusBadge(order.status));
+      const vatBadgeDesk = buildVatBadge(order);
+      if (vatBadgeDesk) badgeLine.appendChild(vatBadgeDesk);
       if (isPendingPrice) {
         const ppBadge = el(doc, 'span', 'ops-pending-price-badge', 'Chờ giá bán');
         ppBadge.setAttribute('data-pricing-status', 'PENDING_PRICE');
@@ -3843,7 +4002,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       if (editReqBadge && commBadge) {
         badgeLine.appendChild(commBadge);
       }
-      if (order.netMissingCount > 0) {
+      if (roleFlags.showNetIndicators && order.netMissingCount > 0) {
         badgeLine.appendChild(el(doc, 'span', 'tt-ol-net-warn-chip', 'Thiếu NET'));
       }
       actMain.appendChild(badgeLine);
