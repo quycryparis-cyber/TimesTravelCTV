@@ -866,30 +866,34 @@ test('v6.8.43 [TC06] OpsWorkspaceApp exposes accountant_tax & accountant_payment
   const payActor = { staffId: 'NV007', staffRole: 'accountant_payment', isAccountant: true, isPaymentAccountant: true, email: 'nv007@timestravel.vn' };
   const genActor = { staffId: 'NV005', staffRole: 'ops_accountant', isAccountant: true, isGeneralAccountant: true, email: 'nv005@timestravel.vn' };
 
-  // NV006 Tax: ONLY Orders & Finance -> Hóa đơn VAT (NO Commissions, Reconcile, Reports, Suppliers, Dashboard, AI/Gmail)
+  // NV006 Tax (v6.9.6 T23-M01 img_04): 4-item nav (Dashboard VAT, Suppliers, Orders, Finance -> VAT); NO Quick-Order, Commissions, Reconcile, Reports, AI/Gmail
+  assert.equal(wsMod.canAccessOpsRoute('dashboard', taxActor), true);
+  assert.equal(wsMod.canAccessOpsRoute('suppliers', taxActor), true);
   assert.equal(wsMod.canAccessOpsRoute('orders', taxActor), true);
   assert.equal(wsMod.canAccessOpsRoute('finance', taxActor), true);
   assert.equal(wsMod.canAccessFinanceSubTab('invoices', taxActor), true);
-  assert.equal(wsMod.canAccessOpsRoute('dashboard', taxActor), false);
-  assert.equal(wsMod.canAccessOpsRoute('suppliers', taxActor), false);
+  assert.equal(wsMod.canAccessOpsRoute('quick-order', taxActor), false);
   assert.equal(wsMod.canAccessOpsRoute('commissions', taxActor), false);
   assert.equal(wsMod.canAccessOpsRoute('reconcile', taxActor), false);
   assert.equal(wsMod.canAccessOpsRoute('reports', taxActor), false);
   assert.equal(wsMod.canAccessManagementRoute('gmail-connect', taxActor), false);
 
-  // NV007 Payment: ONLY Orders, Finance -> Thanh toán & Suppliers -> Cấn trừ NCC (NO Commissions, Reconcile, Reports, VAT, AI/Gmail)
+  // NV007 Payment (v6.9.6 T23-M01 img_07-08): 4-item nav (Dashboard Payment, Suppliers, Orders, Finance -> Payment); NO Quick-Order, Commissions, Reconcile, Reports, VAT, AI/Gmail
+  assert.equal(wsMod.canAccessOpsRoute('dashboard', payActor), true);
   assert.equal(wsMod.canAccessOpsRoute('orders', payActor), true);
   assert.equal(wsMod.canAccessOpsRoute('finance', payActor), true);
   assert.equal(wsMod.canAccessOpsRoute('suppliers', payActor), true);
   assert.equal(wsMod.canAccessFinanceSubTab('vouchers', payActor), true);
-  assert.equal(wsMod.canAccessOpsRoute('dashboard', payActor), false);
+  assert.equal(wsMod.canAccessOpsRoute('quick-order', payActor), false);
   assert.equal(wsMod.canAccessOpsRoute('commissions', payActor), false);
   assert.equal(wsMod.canAccessOpsRoute('reconcile', payActor), false);
   assert.equal(wsMod.canAccessOpsRoute('reports', payActor), false);
   assert.equal(wsMod.canAccessFinanceSubTab('invoices', payActor), false);
   assert.equal(wsMod.canAccessManagementRoute('gmail-connect', payActor), false);
 
-  // NV005 General: keeps Reconcile, Commissions, Reports, VAT, but AI/Gmail hidden & KPI menu hidden
+  // NV005 General: keeps Dashboard, Reconcile, Commissions, Reports, VAT, 4-item nav (NO Quick-Order), AI/Gmail hidden & KPI menu hidden
+  assert.equal(wsMod.canAccessOpsRoute('dashboard', genActor), true);
+  assert.equal(wsMod.canAccessOpsRoute('quick-order', genActor), false);
   assert.equal(wsMod.canAccessOpsRoute('reconcile', genActor), true);
   assert.equal(wsMod.canAccessOpsRoute('commissions', genActor), true);
   assert.equal(wsMod.canAccessOpsRoute('reports', genActor), true);
