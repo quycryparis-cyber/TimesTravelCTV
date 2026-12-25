@@ -61,12 +61,10 @@ import {
   prefixForShortSupplierType,
   OPS_SERVICE_TYPES,
   SUPPLIER_TYPE_PREFIXES,
-  buildCommit2027ViewModel,
   isLegacyOrCanonicalSupplierCode,
   matchesSupplierFundGroupFilter,
   normalizeCatalogMatchName,
   normalizeCommit2027Category,
-  normalizeCommit2027Unit,
   normalizeFundGroupTokenV6820,
   normalizeSupplierFundGroupsV6820,
   parseNullableCommitNumber,
@@ -77,6 +75,11 @@ import {
   diffIsoNights,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
+import {
+  buildCommit2027EngineBoard,
+  loadCommit2027OrdersFromIndex,
+  normalizeCommit2027UnitStrict
+} from '../_lib/commit2027Engine.js';
 import {
   ACCOUNTING_SUBROLES,
   SUPPLIER_CREDIT_TYPES,
@@ -703,26 +706,24 @@ function normalizeRoomTypeNames(raw) {
 }
 
 function canManageSuppliers(actor) {
+  if (!actor || typeof actor !== 'object' || isPilotPersonaReadOnly(actor)) return false;
   const role = String(actor?.staffRole || actor?.role || '').trim().toLowerCase();
   return Boolean(
     actor?.isSuperAdmin
     || actor?.isAdmin
-    || actor?.isManager
     || actor?.isProduct
-    || ['super_admin', 'admin', 'founder', 'director', 'agm', 'manager', 'ops_manager', 'product', 'ops_product'].includes(role)
+    || ['super_admin', 'admin', 'founder', 'director', 'agm', 'product', 'ops_product'].includes(role)
   );
 }
 
 function canEditNoPriceNeeded(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
-  const role = String(actor.staffRole || '').toLowerCase();
+  const role = String(actor.staffRole || actor.role || '').toLowerCase();
   return Boolean(
     actor.isSuperAdmin
-    || actor.isManager
+    || actor.isAdmin
     || actor.isProduct
-    || role === 'founder'
-    || role === 'director'
-    || role === 'agm'
+    || ['super_admin', 'admin', 'founder', 'director', 'agm', 'product', 'ops_product'].includes(role)
   );
 }
 
@@ -1084,7 +1085,7 @@ export function buildUnpricedSuppliersSheetPayload({
 
 function canMapCommit2027Product(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
-  return Boolean(actor.isSuperAdmin || actor.isFounderViewer || actor.isManager || actor.isProduct);
+  return canManageSuppliers(actor);
 }
 
 function parseNullableDecimal(raw) {
@@ -1105,7 +1106,8 @@ function parseNullableDecimal(raw) {
 }
 
 function canUpdateSuppliers(actor) {
-  return Boolean(actor?.isSuperAdmin || actor?.isManager || actor?.isProduct || actor?.isOperator);
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  return Boolean(canManageSuppliers(actor) || actor?.isOperator);
 }
 
 function canApproveCommitContract(actor) {
@@ -2119,9 +2121,15 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     || body?.useShortCode === true
     || src?.useShortCode === true
   );
-  if (customCode && !isValidSupplierCodeV684(customCode) && !SHORT_SUPPLIER_CODE_RE.test(customCode)) {
+  const MANUAL_EXTENDED_SUPPLIER_CODE_RE = /^(?:KS|XE|VE|DV|MB|VMB|LT|KHAC|AG|KK|V|TOUR)\d{2,8}$/;
+  if (
+    customCode
+    && !isValidSupplierCodeV684(customCode)
+    && !SHORT_SUPPLIER_CODE_RE.test(customCode)
+    && !MANUAL_EXTENDED_SUPPLIER_CODE_RE.test(customCode)
+  ) {
     return jsonResponse(
-      { ok: false, error: 'INVALID_SUPPLIER_CODE', message: 'Ma NCC phai theo dinh dang KS/XE/VE/MB/LT/KHAC + toi thieu 3 chu so (VD: KS001 hoac KS0001).' },
+      { ok: false, error: 'INVALID_SUPPLIER_CODE', message: 'Ma NCC phai theo dinh dang hop le (VD: KS001, KS0001, DV001, XE001, LT001, VMB001, AG29).' },
       400,
       corsHeaders
     );
@@ -2202,7 +2210,10 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     }
   }
 
-  const rawIdemKey = cleanOpsDocId(body?.idempotencyKey || src?.idempotencyKey || '', 100);
+  const rawIdemKey = cleanOpsDocId(
+    body?.idempotencyKey || src?.idempotencyKey || body?.clientRequestId || src?.clientRequestId || '',
+    100
+  );
   const idemKey = rawIdemKey ? `sup_create_${rawIdemKey}` : '';
   const nowIso = new Date().toISOString();
 
@@ -2249,13 +2260,53 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
       }
     }
 
-    const supplierCode = customCode || await allocatePaddedCounterInTx(
-      tx,
-      env,
-      'shared',
-      prefix,
-      { minDigits: useShortCodeV6826 ? 3 : 4, defaultStart: 1, globalScope: true }
-    );
+    let supplierCode = customCode;
+    if (!supplierCode) {
+      const minDigits = useShortCodeV6826 ? 3 : 4;
+      const cleanPrefix = String(prefix || 'KHAC').trim().toUpperCase();
+      const counterId = `global_${cleanPrefix}`;
+      const counterDocName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterId);
+      const cMap = await tx.batchGet([counterDocName]);
+      const cExisting = cMap.get(counterDocName);
+      const curCounter = cExisting?.exists ? (cExisting.data || {}) : {};
+      const startNum = Math.max(1, Number(curCounter.startNumber) || 1);
+      const prevSeq = Number(curCounter.currentSeq);
+      const baseSeq = Number.isFinite(prevSeq) && prevSeq >= startNum ? prevSeq + 1 : startNum;
+
+      // Probe 20 sequential candidates in 1 tx.batchGet so we NEVER overwrite any existing supplier code
+      const candidates = [];
+      const candDocNames = [];
+      for (let offset = 0; offset < 20; offset += 1) {
+        const seq = baseSeq + offset;
+        const code = `${cleanPrefix}${String(seq).padStart(minDigits, '0')}`;
+        candidates.push({ seq, code });
+        candDocNames.push(fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, code));
+      }
+      const probeMap = await tx.batchGet(candDocNames);
+      let chosen = null;
+      for (let i = 0; i < candidates.length; i += 1) {
+        if (!probeMap.get(candDocNames[i])?.exists) {
+          chosen = candidates[i];
+          break;
+        }
+      }
+      if (!chosen) {
+        throw Object.assign(new Error('Khong the cap ma NCC duy nhat khong trung lap.'), {
+          status: 409,
+          code: 'SUPPLIER_CODE_EXHAUSTED'
+        });
+      }
+      supplierCode = chosen.code;
+      tx.set(OPS_COLLECTIONS.COUNTERS, counterId, {
+        counterId,
+        dataEnv: 'global',
+        prefix: cleanPrefix,
+        startNumber: startNum,
+        currentSeq: chosen.seq,
+        isLockedByAccountant: Boolean(curCounter.isLockedByAccountant),
+        updatedAt: nowIso
+      });
+    }
     const seqMatch = /([A-Z]+)(\d+)$/.exec(supplierCode);
     const derivedShortCode = normalizeShortSupplierCode(src?.shortSupplierCode)
       || (seqMatch ? formatShortSupplierCodeV6826(serviceType, Number(seqMatch[2])) : supplierCode);
@@ -2650,9 +2701,10 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     || patch.emailVerified !== undefined
   );
   if (touchedEmailFields) {
+    const supplierCode = updated.supplierCode || requestedCode;
     sheetWriteback = await writeSupplierEmailToNguonHangSheet({
       env,
-      supplierCode: updated.supplierCode || targetCode,
+      supplierCode,
       facilityId: updated.facilityId || updated.catalogHotelId || '',
       bookingEmail: updated.bookingEmail || '',
       bookingEmailCc: Array.isArray(updated.bookingCcEmails) ? updated.bookingCcEmails : [],
@@ -4193,8 +4245,9 @@ function parseCommit2027SheetsValueRanges(valueRanges = [], sheetId = COMMIT_202
     const contractStatus = sanitizeOpsText(r[7] || '', 80);
     const sourceLabel = sanitizeOpsText(r[8] || '', 80);
     const note = sanitizeOpsText(r[9] || '', 300);
-    const unit = normalizeCommit2027Unit(r[10] || '') || 'Đêm';
-    const category = normalizeCommit2027Category('', rawCommit, `${note} ${sourceLabel} ${unit}`, contractStatus);
+    const unitInfo = normalizeCommit2027UnitStrict(r[10] || '');
+    const unit = unitInfo.unit;
+    const category = normalizeCommit2027Category('', rawCommit, `${note} ${sourceLabel} ${unitInfo.rawUnit}`, contractStatus);
     const isTopAcc = category === 'top_acc';
 
     summaryRows.push({
@@ -4204,6 +4257,7 @@ function parseCommit2027SheetsValueRanges(valueRanges = [], sheetId = COMMIT_202
       tourkitCode,
       category,
       unit,
+      unitDisplay: unitInfo.unitDisplay,
       commitAmount: isTopAcc ? null : rawCommit,
       soldAmount,
       remainingAmount: isTopAcc ? null : remainingAmount,
@@ -4222,11 +4276,13 @@ function parseCommit2027SheetsValueRanges(valueRanges = [], sheetId = COMMIT_202
     for (let m = 1; m <= 12; m++) {
       monthsByStayDate[`T${m}`] = parseCommitSheetInt(r[2 + m]);
     }
+    const mUnitInfo = normalizeCommit2027UnitStrict(r[15] || '');
     monthlyRows.push({
       productCode,
       hotelName: sanitizeOpsText(r[1] || productCode, 160),
       soldYear: parseCommitSheetInt(r[2]),
-      unit: normalizeCommit2027Unit(r[15] || '') || 'Đêm',
+      unit: mUnitInfo.unit,
+      unitDisplay: mUnitInfo.unitDisplay,
       monthsByStayDate
     });
   }
@@ -4307,15 +4363,25 @@ async function refreshCommit2027SnapshotFromSheets({ env, saToken, existingSnaps
     });
     if (!res.ok) {
       const errCode = `SHEETS_HTTP_${res.status}`;
+      const errMsg = res.status === 403 || res.status === 404
+        ? `Thiếu quyền đọc file THEO DÕI COMMIT 2027 (${sheetId}); giữ nguyên bản chụp cũ (Zero-Wipe).`
+        : `Google Sheets API trả mã ${res.status}; giữ nguyên bản chụp cũ (Zero-Wipe).`;
       const errDoc = await recordCommit2027ReadThroughError({
         env,
         saToken,
         existingSnapshot,
         errorCode: errCode,
-        errorMessage: `Google Sheets API trả mã ${res.status}`,
+        errorMessage: errMsg,
         fetcher
       });
-      return { ok: false, errorCode: errCode, snapshot: errDoc };
+      return {
+        ok: false,
+        degraded: true,
+        zeroWipeProtected: Boolean(Array.isArray(existingSnapshot?.summaryRows) && existingSnapshot.summaryRows.length > 0),
+        errorCode: errCode,
+        errorMessage: errMsg,
+        snapshot: errDoc
+      };
     }
 
     const data = await res.json().catch(() => null);
@@ -4326,56 +4392,82 @@ async function refreshCommit2027SnapshotFromSheets({ env, saToken, existingSnaps
 
     // Zero-Wipe guard: never wipe an existing snapshot if upstream returns empty or drops > 50%
     if (parsed.summaryRows.length === 0) {
+      const errMsg = 'Tab Tổng hợp không có dòng dữ liệu hợp lệ; giữ nguyên bản chụp cũ.';
       const errDoc = await recordCommit2027ReadThroughError({
         env,
         saToken,
         existingSnapshot,
         errorCode: 'SHEETS_EMPTY_SUMMARY',
-        errorMessage: 'Tab Tổng hợp không có dòng dữ liệu hợp lệ; giữ nguyên bản chụp cũ.',
+        errorMessage: errMsg,
         fetcher
       });
-      return { ok: false, errorCode: 'SHEETS_EMPTY_SUMMARY', snapshot: errDoc };
+      return {
+        ok: false,
+        degraded: true,
+        zeroWipeProtected: prevCount > 0,
+        errorCode: 'SHEETS_EMPTY_SUMMARY',
+        errorMessage: errMsg,
+        snapshot: errDoc
+      };
     }
     if (prevCount > 0 && parsed.summaryRows.length < prevCount * 0.5 && !forceRefresh) {
+      const errMsg = `Số dòng giảm đột ngột (${prevCount} -> ${parsed.summaryRows.length}); giữ nguyên bản chụp cũ.`;
       const errDoc = await recordCommit2027ReadThroughError({
         env,
         saToken,
         existingSnapshot,
         errorCode: 'ZERO_WIPE_BLOCKED',
-        errorMessage: `Số dòng giảm đột ngột (${prevCount} -> ${parsed.summaryRows.length}); giữ nguyên bản chụp cũ.`,
+        errorMessage: errMsg,
         fetcher
       });
-      return { ok: false, errorCode: 'ZERO_WIPE_BLOCKED', snapshot: errDoc };
+      return {
+        ok: false,
+        degraded: true,
+        zeroWipeProtected: true,
+        errorCode: 'ZERO_WIPE_BLOCKED',
+        errorMessage: errMsg,
+        snapshot: errDoc
+      };
     }
 
     await runFirestoreTransaction(env, saToken, async (tx) => {
       tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_SNAPSHOT_DOC_ID, parsed);
     }, { fetcher });
 
-    return { ok: true, errorCode: '', snapshot: parsed };
+    return { ok: true, degraded: false, zeroWipeProtected: false, errorCode: '', errorMessage: '', snapshot: parsed };
   } catch (err) {
     const errCode = sanitizeOpsText(err?.code || 'SHEETS_READ_FAILED', 64);
+    const errMsg = err?.message || 'Không thể đọc Google Sheets Commit 2027';
     const errDoc = await recordCommit2027ReadThroughError({
       env,
       saToken,
       existingSnapshot,
       errorCode: errCode,
-      errorMessage: err?.message || 'Không thể đọc Google Sheets Commit 2027',
+      errorMessage: errMsg,
       fetcher
     });
-    return { ok: false, errorCode: errCode, snapshot: errDoc };
+    return {
+      ok: false,
+      degraded: true,
+      zeroWipeProtected: Boolean(Array.isArray(existingSnapshot?.summaryRows) && existingSnapshot.summaryRows.length > 0),
+      errorCode: errCode,
+      errorMessage: errMsg,
+      snapshot: errDoc
+    };
   }
 }
 
 /**
- * Commit / Voucher & Top ACC 2027 Board (Issue #21).
+ * Commit / Voucher & Top ACC 2027 Board (v6.9.5 D4 + [10.1] + [10.2]).
+ * Reads ops_order_index/{dataEnv}_manifest + 1 fsBatchGetDocs for all 2026-2027 shards (<= 17 subrequests, breaks maxDocs 1200).
+ * Falls back to bounded ops_order_items ONLY when manifest is absent (legacy test compatibility).
  */
 async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, corsHeaders, waitUntil = null) {
-  const [snapshotDoc, mappingsDoc, allSupplierDocs, allOrderItems, sysConfig, allCommitDocs] = await Promise.all([
+  const targetYear = Math.floor(Number(body?.year || body?.targetYear || 2027)) || 2027;
+  const [snapshotDoc, mappingsDoc, allSupplierDocs, sysConfig, allCommitDocs] = await Promise.all([
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_SNAPSHOT_DOC_ID, fetcher).catch(() => null),
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID, fetcher).catch(() => null),
     fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher),
-    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, { maxPages: 4, pageSize: 300, maxDocs: 1200 }, fetcher).catch(() => []),
     loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' })),
     fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIER_COMMITS, { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher).catch(() => [])
   ]);
@@ -4399,6 +4491,10 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
   const inErrorCooldown = !forceRefresh && lastErrorMs && Number.isFinite(lastErrorMs) && (nowMs - lastErrorMs) < COMMIT_2027_ERROR_COOLDOWN_MS;
 
   let readThroughStatus = hasExistingSnapshot ? 'cached' : 'not_synced';
+  let sheetDegraded = false;
+  let zeroWipeProtected = false;
+  let sheetErrorCode = activeSnapshot?.lastSyncErrorCode || '';
+  let sheetErrorMessage = activeSnapshot?.lastSyncErrorMessage || '';
   const shouldReadThrough = (forceRefresh || isStale) && !inErrorCooldown && body?.skipReadThrough !== true;
 
   if (shouldReadThrough) {
@@ -4424,10 +4520,25 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
       if (refreshed?.snapshot) {
         activeSnapshot = refreshed.snapshot;
       }
-      readThroughStatus = refreshed?.ok ? 'refreshed' : 'error';
+      if (refreshed?.ok) {
+        readThroughStatus = 'refreshed';
+        sheetDegraded = false;
+        sheetErrorCode = '';
+        sheetErrorMessage = '';
+      } else {
+        readThroughStatus = hasExistingSnapshot ? 'degraded' : 'error';
+        sheetDegraded = true;
+        zeroWipeProtected = Boolean(refreshed?.zeroWipeProtected || hasExistingSnapshot);
+        sheetErrorCode = refreshed?.errorCode || activeSnapshot?.lastSyncErrorCode || 'SHEETS_READ_FAILED';
+        sheetErrorMessage = refreshed?.errorMessage || activeSnapshot?.lastSyncErrorMessage || '';
+      }
     }
   } else if (inErrorCooldown) {
     readThroughStatus = 'cooldown';
+    if (activeSnapshot?.lastSyncErrorCode) {
+      sheetDegraded = true;
+      zeroWipeProtected = hasExistingSnapshot;
+    }
   }
 
   const suppliersByCode = {};
@@ -4455,42 +4566,49 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : (sysConfig?.activeDataEnv || 'pilot'));
 
-  // Only include non-cancelled, non-deleted hotel items WITH confirmed supplierCodeRef (CODE)
+  // Primary engine: ops_order_index/{dataEnv}_manifest + 1 fsBatchGetDocs for all 2026 & 2027 shards (<= 17 subrequests)
+  const webIndexAggregation = await loadCommit2027OrdersFromIndex({
+    env,
+    saToken,
+    dataEnv: targetDataEnv,
+    targetYear,
+    aliasToCanonical,
+    fetcher
+  });
+
+  // Fallback to ops_order_items ONLY when manifest does not exist (legacy tests without ops_order_index)
+  let allOrderItems = [];
   const liveConfirmedItems = [];
-  for (const d of (Array.isArray(allOrderItems) ? allOrderItems : [])) {
-    const it = d?.data || {};
-    if (it.isDeleted === true || it.itemStatus === 'cancelled') continue;
-    if (it.dataEnv && String(it.dataEnv) !== targetDataEnv) continue;
-    if (String(it.serviceType || 'hotel').toLowerCase() !== 'hotel') continue;
-    const codeRef = String(it.supplierCodeRef || '').trim();
-    if (!codeRef) continue; // Unconfirmed CODE NEVER deducts Commit
-    const rawSupCode = cleanOpsDocId(it.supplierCode || '', 40).toUpperCase();
-    const canonicalCode = aliasToCanonical.get(rawSupCode) || rawSupCode;
-    if (!canonicalCode) continue;
-    liveConfirmedItems.push({
-      ...it,
-      supplierCode: canonicalCode,
-      supplierCodeRef: codeRef
-    });
+  if (!webIndexAggregation.hasManifest) {
+    allOrderItems = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, { maxPages: 4, pageSize: 300, maxDocs: 1200 }, fetcher).catch(() => []);
+    for (const d of (Array.isArray(allOrderItems) ? allOrderItems : [])) {
+      const it = d?.data || {};
+      if (it.isDeleted === true || it.itemStatus === 'cancelled') continue;
+      if (it.dataEnv && String(it.dataEnv) !== targetDataEnv) continue;
+      if (String(it.serviceType || 'hotel').toLowerCase() !== 'hotel') continue;
+      const codeRef = String(it.supplierCodeRef || '').trim();
+      if (!codeRef) continue; // Unconfirmed CODE NEVER deducts Commit
+      const rawSupCode = cleanOpsDocId(it.supplierCode || '', 40).toUpperCase();
+      const canonicalCode = aliasToCanonical.get(rawSupCode) || rawSupCode;
+      if (!canonicalCode) continue;
+      liveConfirmedItems.push({
+        ...it,
+        supplierCode: canonicalCode,
+        supplierCodeRef: codeRef
+      });
+    }
   }
 
   const mappingsByProductCode = mappingsDoc?.data?.mappings && typeof mappingsDoc.data.mappings === 'object'
     ? mappingsDoc.data.mappings
     : (mappingsDoc?.data?.byProductCode && typeof mappingsDoc.data.byProductCode === 'object' ? mappingsDoc.data.byProductCode : {});
 
-  const vm = buildCommit2027ViewModel({
-    snapshot: activeSnapshot,
-    mappingsByProductCode,
-    suppliersByCode,
-    suppliersByFacilityId,
-    liveConfirmedItems,
-    actor
-  });
-
-  // v6.8.13 (#13): accumulate activeDeductionsByEnv[dataEnv] (email-confirmed / pending-attach) WITHOUT double counting
-  // anchors already counted through confirmed order items (itemId or commitDeduction.anchorId); cancelled/deleted items release.
+  // v6.8.13 (#13): accumulate activeDeductionsByEnv[dataEnv] WITHOUT double counting confirmed orders/items
   const coveredAnchors = new Set();
   const releasedAnchors = new Set();
+  for (const ord of (Array.isArray(webIndexAggregation?.confirmedOrders) ? webIndexAggregation.confirmedOrders : [])) {
+    if (ord?.orderCode) coveredAnchors.add(String(ord.orderCode));
+  }
   for (const d of (Array.isArray(allOrderItems) ? allOrderItems : [])) {
     const it = d?.data || {};
     const refs = [String(d?.id || it.itemId || ''), String(it.commitDeduction?.anchorId || '')].filter(Boolean);
@@ -4509,18 +4627,25 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     targetDataEnv,
     (anchorId) => coveredAnchors.has(anchorId) || releasedAnchors.has(anchorId)
   );
-  const applyDeductions = (list) => (Array.isArray(list) ? list : []).map((row) => {
-    const extra = row?.supplierCode ? (deductionSummary.bySupplier.get(row.supplierCode) || 0) : 0;
-    if (!extra) return row;
-    const isVoucher = String(row.unit || '').toLowerCase() === 'voucher';
-    return {
-      ...row,
-      commitDeductedQty: extra,
-      liveConfirmedCodeNights: isVoucher ? row.liveConfirmedCodeNights : (Number(row.liveConfirmedCodeNights) || 0) + extra,
-      liveConfirmedCodeVouchers: isVoucher ? extra : (row.liveConfirmedCodeVouchers || 0)
-    };
+
+  const vm = buildCommit2027EngineBoard({
+    snapshot: activeSnapshot,
+    mappingsByProductCode,
+    suppliersByCode,
+    suppliersByFacilityId,
+    aliasToCanonical,
+    webIndexAggregation,
+    legacyConfirmedItems: liveConfirmedItems,
+    deductionBySupplier: deductionSummary.bySupplier,
+    actor,
+    targetYear,
+    dataEnv: targetDataEnv,
+    env,
+    sheetDegraded,
+    sheetErrorCode,
+    sheetErrorMessage,
+    zeroWipeProtected
   });
-  vm.mappedItems = applyDeductions(vm.mappedItems);
   vm.commitDeductionEntries = deductionSummary.entries;
 
   return jsonResponse({
@@ -4528,7 +4653,7 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     ...vm,
     canMapProduct: canMapCommit2027Product(actor),
     readThroughStatus,
-    lastSyncErrorCode: activeSnapshot?.lastSyncErrorCode || '',
+    lastSyncErrorCode: sheetErrorCode || activeSnapshot?.lastSyncErrorCode || '',
     dataEnv: targetDataEnv
   }, 200, corsHeaders);
 }
@@ -7950,9 +8075,8 @@ function canSyncSupplierEmailsFromSheet(actor) {
     || actor.isAdmin === true
     || actor.isFounder === true
     || actor.isFounderViewer === true
-    || actor.isManager === true
     || actor.isProduct === true
-    || ['super_admin', 'admin', 'founder', 'director', 'agm', 'manager', 'ops_manager', 'product', 'ops_product'].includes(role)
+    || ['super_admin', 'admin', 'founder', 'director', 'agm', 'product', 'ops_product'].includes(role)
   );
 }
 
@@ -10022,7 +10146,7 @@ export async function onRequestPost(context) {
     if (action === 'seed_facilities') {
       return await handleSeedFacilities(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
-    if (action === 'create') {
+    if (action === 'create' || action === 'create_supplier') {
       return await handleCreateSupplier(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'update') {
