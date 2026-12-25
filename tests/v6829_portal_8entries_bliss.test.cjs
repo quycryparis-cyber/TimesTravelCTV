@@ -347,6 +347,11 @@ test('v6.8.29 [1/5] #9.1: All 8 CTV entry points route to openSharedBookingReque
   // Entry 6: ticket (BenchmarkHub.js including useDate Ngày sử dụng vé)
   hub.setTab('tickets');
   hubHost.querySelector('[data-tt-tkv2-add]').click();
+  const globalTkDate6 = hubHost.querySelector('[data-tt-tkv2-global-use-date="1"]');
+  if (globalTkDate6) {
+    globalTkDate6.value = '2027-02-20';
+    globalTkDate6.dispatchEvent(new dom.win.Event('change', { bubbles: true }));
+  }
   hubHost.querySelector('[data-tt-tkv2-open-preview="1"]').click();
   const tkDate = hubHost.querySelector('[data-tt-tkv2-preview-use-date="1"]');
   tkDate.value = '2027-02-20';

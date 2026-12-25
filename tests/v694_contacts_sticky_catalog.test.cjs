@@ -447,14 +447,14 @@ test('v6.9.4 [5/7] pilot5.js syncCompanyContactsUi renders 3 Zalo groups + Zalo 
   assert.equal(strip.querySelectorAll('a[data-tt-zalo-group]').length, 3);
 });
 
-test('v6.9.4 [6/7] catalog.html: 100% password inputs have .pw-wrap + SVG .pw-toggle, minlength=4 on access codes, click toggle works, ?v=v6.9.3 untouched', async (t) => {
+test('v6.9.4 [6/7] catalog.html: 100% password inputs have .pw-wrap + SVG .pw-toggle, minlength=4 on access codes, click toggle works & version parity with version.json', async (t) => {
   const html = readText('catalog.html');
-  assert.match(html, /portal\.css\?v=v6\.9\.3/);
-  assert.match(html, /prompt4\.css\?v=v6\.9\.3/);
-  assert.match(html, /pwa\.css\?v=v6\.9\.3/);
-  assert.match(html, /prompt4\.js\?v=v6\.9\.3/);
-  assert.match(html, /pwa\.js\?v=v6\.9\.3/);
-  assert.doesNotMatch(html, /\?v=v6\.9\.4/, 'catalog.html must NOT bump ?v=v6.9.3 in Wave 1');
+  const curVer = JSON.parse(readText('version.json')).version;
+  assert.ok(html.includes(`portal.css?v=v${curVer}`), `catalog.html must load portal.css?v=v${curVer}`);
+  assert.ok(html.includes(`prompt4.css?v=v${curVer}`), `catalog.html must load prompt4.css?v=v${curVer}`);
+  assert.ok(html.includes(`pwa.css?v=v${curVer}`), `catalog.html must load pwa.css?v=v${curVer}`);
+  assert.ok(html.includes(`prompt4.js?v=v${curVer}`), `catalog.html must load prompt4.js?v=v${curVer}`);
+  assert.ok(html.includes(`pwa.js?v=v${curVer}`), `catalog.html must load pwa.js?v=v${curVer}`);
 
   const { doc } = setupDom(t, html);
   const pwInputs = [...doc.querySelectorAll('input[type="password"]')];

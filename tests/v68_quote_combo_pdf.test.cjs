@@ -566,8 +566,8 @@ test('v6.8 INV-7 [5/6]: ComboQuoteView 1-screen — 6 presets (data-combo-add-se
     assert.ok(mealBadge && mealBadge.hidden === false && mealBadge.textContent === 'Chưa nhập');
     assert.equal(host.querySelector('[data-combo-copy-zalo="1"]').disabled, true);
 
-    // 6. Updated per The 15 #16 (v6.8.9): 1 horizontal row of 3 equal buttons, NO "Thêm" toggle/menu
-    assert.equal(host.querySelector('[data-combo-copy-zalo="1"]').textContent.trim(), 'Sao chép');
+    // 6. Updated per T23-M14 (v6.9.4): 1 horizontal row of 3 equal buttons ("Sao chép báo giá"), NO "Thêm" toggle/menu
+    assert.equal(host.querySelector('[data-combo-copy-zalo="1"]').textContent.trim(), 'Sao chép báo giá');
     assert.equal(host.querySelector('[data-combo-more-toggle="1"]'), null);
     assert.equal(host.querySelector('[data-combo-more-menu="1"]'), null);
     assert.ok(host.querySelector('[data-combo-share-link="1"]'));

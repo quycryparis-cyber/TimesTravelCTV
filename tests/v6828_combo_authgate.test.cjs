@@ -320,8 +320,8 @@ test('v6.8.28 [W1D-4] #18 P2 ([18.2]): Combo displays BG000xxx on preview identi
     // 2. Both Row 1 (preserved) and Row 2 (Chốt đơn & gửi Sales, Lưu báo giá, Xuất PDF) rendered
     const row1Labels = [...host.querySelectorAll('[data-combo-actions-row="1"] > button')].map((b) => b.textContent.trim());
     const row2Labels = [...host.querySelectorAll('[data-combo-actions-secondary="1"] > button')].map((b) => b.textContent.trim());
-    assert.deepEqual(row1Labels, ['Sao chép', 'Gửi link báo giá', 'Hỏi Sales']);
-    assert.deepEqual(row2Labels, ['Chốt đơn & gửi Sales', 'Lưu báo giá', 'Xuất PDF']);
+    assert.deepEqual(row1Labels, ['Sao chép báo giá', 'Gửi link báo giá', 'Hỏi Sales']);
+    assert.deepEqual(row2Labels, ['Chốt đơn & gửi Sales', 'Lưu báo giá', 'Xuất PDF', 'Thêm giỏ hàng']);
     assert.ok(host.querySelector('[data-combo-add-service="1"]'), 'Must preserve data-combo-add-service="1" contract');
 
     // 3. STATE 1: Copy + Share Link -> ONLY attaches BG000928; 0 savedQuotes, 0 Sales requests!

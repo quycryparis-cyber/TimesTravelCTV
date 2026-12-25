@@ -324,9 +324,14 @@ test('v6.8.42 [1/6] T21-M02: Cross-product Service Cart (Hotel, Combo no double-
   assert.ok(allotAddBtn, 'Allotment card must render Thêm giỏ hàng button');
   allotAddBtn.click();
 
-  // Ticket add-to-cart
+  // Ticket add-to-cart (T23-M05 [5.1]: Ngày sử dụng * is mandatory before adding ticket to cart)
   hub.setTab('tickets');
   hubHost.querySelector('[data-tt-tkv2-add]').click();
+  const tkDateInp = hubHost.querySelector('[data-tt-tkv2-global-use-date="1"]');
+  if (tkDateInp) {
+    tkDateInp.value = '2027-02-14';
+    tkDateInp.dispatchEvent(new dom.win.Event('change', { bubbles: true }));
+  }
   const tkAddBtn = hubHost.querySelector('[data-tt-add-to-cart="ticket"]');
   assert.ok(tkAddBtn, 'Tickets bar must render Thêm giỏ hàng button');
   tkAddBtn.click();

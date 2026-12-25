@@ -371,7 +371,7 @@ test('v6.8.9 [TC03] #14 & #16 Multi-room selection from Tra kỳ nghỉ -> Combo
     assert.equal(host.querySelector('[data-combo-more-toggle="1"]'), null, 'Must remove "Thêm" toggle completely');
     assert.equal(host.querySelector('[data-combo-more-menu="1"]'), null, 'Must remove expandable drawer completely');
     const btns = Array.from(actionsRow.querySelectorAll('button')).map((b) => b.textContent.trim());
-    assert.deepEqual(btns, ['Sao chép', 'Gửi link báo giá', 'Hỏi Sales']);
+    assert.deepEqual(btns, ['Sao chép báo giá', 'Gửi link báo giá', 'Hỏi Sales']);
 
     view.destroy();
   } finally {

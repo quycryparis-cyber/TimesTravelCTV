@@ -405,7 +405,12 @@ test('v6.8.41 [4/6] T21-M17: Column I merged multi-line notes -> inline "Chi ti�
   assert.match(copiedTexts[0], /Lưu ý riêng Bà Nà/);
   assert.match(copiedTexts[0], /https:\/\/ctv\.timestravel\.vn\/#tickets\/tk-bana/);
 
-  // Preview mode also displays detailNote and copies it
+  // Preview mode also displays detailNote and copies it (T23-M05 [5.1]: set mandatory Ngày sử dụng * first)
+  const globalTkDate41 = host.querySelector('[data-tt-tkv2-global-use-date="1"]');
+  if (globalTkDate41) {
+    globalTkDate41.value = '2027-02-18';
+    globalTkDate41.dispatchEvent(new dom.win.Event('change', { bubbles: true }));
+  }
   host.querySelector('[data-tt-tkv2-open-preview="1"]').click();
   const prevCopyBtn = host.querySelector('[data-tt-tkv2-copy-preview="1"]');
   assert.ok(prevCopyBtn);

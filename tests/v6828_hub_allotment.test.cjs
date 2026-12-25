@@ -446,6 +446,11 @@ test('v6.8.28 W1B [5/6]: Ticket Preview always exposes dedicated Ngày sử dụ
   });
   hub.setTab('tickets');
   host.querySelector('[data-tt-tkv2-add]').click();
+  const globalTkDate = host.querySelector('[data-tt-tkv2-global-use-date="1"]');
+  if (globalTkDate) {
+    globalTkDate.value = '2027-02-14';
+    globalTkDate.dispatchEvent(new dom.win.Event('change', { bubbles: true }));
+  }
   host.querySelector('[data-tt-tkv2-open-preview="1"]').click();
 
   const prevDate = host.querySelector('[data-tt-tkv2-preview-use-date="1"]');

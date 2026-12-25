@@ -362,7 +362,7 @@ test('v6.8.11 [TC05] #11 Shilla Monogram Combo Quote template identical across C
   assert.ok(copyTxt.includes('Giá combo: 5.500.000đ/người (2 người lớn)'));
   assert.ok(copyTxt.includes('Tổng: 11.000.000đ'));
   assert.ok(copyTxt.includes('Giá tạm tính. Phòng và chuyến bay sẽ được kiểm tra lại khi đặt.'));
-  assert.ok(copyTxt.includes('Tư vấn và đặt dịch vụ: 0988 123 456'));
+  assert.equal(/Tư vấn và đặt dịch vụ|0988\s*123\s*456|0969/i.test(copyTxt), false, 'T23-M14: Combo client text strips advisory line and phone numbers');
   assert.equal(copyTxt.includes('6.000.000'), false);
   assert.equal(copyTxt.includes('2.000.000'), false);
   assert.equal(/(?:^|[^\d.])500\.000/.test(copyTxt), false);
