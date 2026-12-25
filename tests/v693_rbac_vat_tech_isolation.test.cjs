@@ -1006,4 +1006,53 @@ test('v6.9.3 [5/5] T23-M16 + [16.1] 4-Surface Security Isolation: ctv-otp, ops-e
   assert.ok(founderHost.querySelector('[data-action="reset-pre2027-test-data"]'), 'Real Founder must see RESET 2027');
   cFounder();
   win.close();
+
+  // Surface 5 (Verifier P0 fix): ops-config.js enable_soft_launch_live & reset_pre_2027_test_data MUST strictly reject KT Tong Hop (NV005), generic admin, Sales, Manager & Founder Persona with 403
+  const opsConfigMod = await importEsm('functions', 'api', 'ops-config.js');
+  plat.setDoc('portal_admins/admin_generic@timestravel.vn', {
+    email: 'admin_generic@timestravel.vn',
+    staffId: 'NV099',
+    role: 'admin',
+    staffRole: 'admin',
+    active: true,
+    canAccessOps: true
+  });
+  const genericAdminJwt = await mintJwt(edgeAuth, { uid: 'u_gen_admin', email: 'admin_generic@timestravel.vn', role: 'admin' });
+  const softLaunchForbiddenCallers = [
+    ['KT Tong Hop NV005', accGenJwt, {}],
+    ['Generic role=admin', genericAdminJwt, {}],
+    ['Sales', salesJwt, {}],
+    ['Manager', mgrJwt, {}],
+    ['Founder Persona', founderJwt, { 'X-TT-Pilot-Persona': 'founder' }]
+  ];
+  for (const [label, tok, hdrs] of softLaunchForbiddenCallers) {
+    const rLive = await opsConfigMod.onRequestPost({
+      request: postJson('https://ctv.timestravel.vn/api/ops-config', tok, { action: 'enable_soft_launch_live' }, hdrs),
+      env: plat.env,
+      fetcher: plat.fetcher
+    });
+    assert.equal(rLive.status, 403, `enable_soft_launch_live must reject ${label} with 403`);
+
+    const rReset = await opsConfigMod.onRequestPost({
+      request: postJson('https://ctv.timestravel.vn/api/ops-config', tok, { action: 'reset_pre_2027_test_data', dryRun: true }, hdrs),
+      env: plat.env,
+      fetcher: plat.fetcher
+    });
+    assert.equal(rReset.status, 403, `reset_pre_2027_test_data must reject ${label} with 403`);
+  }
+
+  // Real Founder CAN call enable_soft_launch_live & reset_pre_2027_test_data (dryRun) -> 200
+  const rFounderLive = await opsConfigMod.onRequestPost({
+    request: postJson('https://ctv.timestravel.vn/api/ops-config', founderJwt, { action: 'enable_soft_launch_live', gmailSendMode: 'preview_only' }),
+    env: plat.env,
+    fetcher: plat.fetcher
+  });
+  assert.equal(rFounderLive.status, 200, 'Real Founder must succeed on enable_soft_launch_live');
+
+  const rFounderResetDry = await opsConfigMod.onRequestPost({
+    request: postJson('https://ctv.timestravel.vn/api/ops-config', founderJwt, { action: 'reset_pre_2027_test_data', dryRun: true }),
+    env: plat.env,
+    fetcher: plat.fetcher
+  });
+  assert.equal(rFounderResetDry.status, 200, 'Real Founder must succeed on reset_pre_2027_test_data dryRun');
 });

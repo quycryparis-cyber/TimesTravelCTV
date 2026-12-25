@@ -3664,16 +3664,10 @@ const PRE_2027_RESET_COLLECTIONS = Object.freeze([
 
 function canManageSoftLaunchLive(actor) {
   if (!actor || typeof actor !== 'object') return false;
-  if (actor.isPersonaReadOnly === true || actor.pilotPersonaActive) return false;
-  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
-  return Boolean(
-    actor.isSuperAdmin === true
-    || actor.isFounderViewer === true
-    || actor.isGeneralAccountant === true
-    || role === 'super_admin'
-    || role === 'admin'
-    || role === 'founder'
-  );
+  if (actor.isPersonaReadOnly === true || actor.isPersonaPreview === true || actor.pilotPersonaActive) return false;
+  // T23-M16 + [16.1]: LIVE toggle and RESET 2027 are strictly restricted to REAL Founder/SuperAdmin only
+  // (NEVER General Accountant NV005, generic role='admin', Sales, Manager, or any Pilot Persona).
+  return actor.canViewTechnicalAdmin === true;
 }
 
 async function handleEnableSoftLaunchLive(env, saToken, actor, body, fetcher, corsHeaders) {

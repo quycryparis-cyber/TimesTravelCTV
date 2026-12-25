@@ -207,6 +207,41 @@ export function buildStrictPersonaActor(baseIdentity = {}, rawPersona = '', { ac
 const LOYALTY_FOUNDER_ROLES = new Set(['founder', 'director', 'admin', 'super_admin', 'ceo']);
 const LOYALTY_MANAGER_ROLES = new Set(['manager', 'ops_manager', 'agm', 'team_lead', 'branch_manager']);
 const LOYALTY_ALL_BRANCH_ROLES = new Set(['founder', 'director', 'admin', 'super_admin', 'ceo', 'agm', 'accountant', 'ops_accountant', 'accountant_general']);
+const RESTRICTED_ACCOUNTING_ROLES = new Set([
+  'accountant_tax',
+  'ops_vat_only',
+  'vat_accountant',
+  'accountant_payment',
+  'ops_payment_only',
+  'payment_accountant'
+]);
+
+function isRestrictedAccountingActor(actor) {
+  if (!actor || typeof actor !== 'object' || actor.isSuperAdmin === true) return false;
+  const adminDoc = actor.adminDoc && typeof actor.adminDoc === 'object' ? actor.adminDoc : {};
+  const staffId = String(actor.staffId || adminDoc.staffId || '').trim().toUpperCase();
+  if (staffId === 'NV006' || staffId === 'NV007') return true;
+  if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return true;
+  const roleTokens = [
+    actor.staffRole,
+    actor.role,
+    actor.accountingSubrole,
+    adminDoc.staffRole,
+    adminDoc.role,
+    adminDoc.accountingSubrole
+  ].map((v) => String(v || '').trim().toLowerCase());
+  if (roleTokens.some((t) => RESTRICTED_ACCOUNTING_ROLES.has(t))) return true;
+  const perms = (actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : null)
+    || (adminDoc.permissions && typeof adminDoc.permissions === 'object' ? adminDoc.permissions : {});
+  return Boolean(
+    perms.ops_vat_only === true
+    || perms.col_BK === true
+    || perms.vat_only === true
+    || perms.ops_payment_only === true
+    || perms.col_BL === true
+    || perms.payment_only === true
+  );
+}
 
 function foldBranchToken(str) {
   return String(str || '')
@@ -229,16 +264,15 @@ export function resolveStrictLoyaltyRbac(actor, personaRaw = '') {
   let role = 'none';
   let readOnly = false;
 
-  if (actor?.isSuperAdmin || LOYALTY_FOUNDER_ROLES.has(staffRole)) {
+  if (actor?.isSuperAdmin === true) {
+    role = 'founder_admin';
+  } else if (isRestrictedAccountingActor(actor)) {
+    role = 'accountant_restricted';
+    readOnly = true;
+  } else if (LOYALTY_FOUNDER_ROLES.has(staffRole)) {
     role = 'founder_admin';
   } else if (LOYALTY_MANAGER_ROLES.has(staffRole)) {
     role = 'manager';
-  } else if (
-    staffRole === 'accountant_tax' || subrole === 'accountant_tax' || actor?.isTaxAccountant === true
-    || staffRole === 'accountant_payment' || subrole === 'accountant_payment' || actor?.isPaymentAccountant === true
-  ) {
-    role = 'accountant_restricted';
-    readOnly = true;
   } else if (
     staffRole === 'accountant' || staffRole === 'ops_accountant' || staffRole === 'accountant_general'
     || subrole === 'accountant_general' || actor?.isGeneralAccountant === true

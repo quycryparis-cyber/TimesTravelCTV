@@ -694,6 +694,38 @@ test('v6.9.3 TC03 (T23-M03B / [3.1]): Unified resolveLoyaltyRbac (7 Personas inc
   plat.setDoc('portal_admins/sales02@timestravel.vn', { email: 'sales02@timestravel.vn', staffId: 'NV002', staffRole: 'sales', active: true });
   plat.setDoc('portal_admins/nv006@timestravel.vn', { email: 'nv006@timestravel.vn', staffId: 'NV006', staffRole: 'accountant_tax', active: true });
   plat.setDoc('portal_admins/nv007@timestravel.vn', { email: 'nv007@timestravel.vn', staffId: 'NV007', staffRole: 'accountant_payment', active: true });
+  // Verifier P1 regression: real portal_admins docs with staffRole='accountant'/'admin' + NV006/NV007 or ops_vat_only/col_BL without accountingSubrole
+  plat.setDoc('portal_admins/nv006_legacy@timestravel.vn', {
+    email: 'nv006_legacy@timestravel.vn',
+    staffId: 'NV006',
+    staffRole: 'accountant',
+    permissions: { ops_vat_only: true },
+    active: true
+  });
+  plat.setDoc('portal_admins/nv007_alias@timestravel.vn', {
+    email: 'nv007_alias@timestravel.vn',
+    staffId: 'NV007',
+    role: 'admin',
+    staffRole: 'admin',
+    permissions: { col_BL: true },
+    active: true
+  });
+
+  const taxLegacyTok = await mintJwt(edgeAuth, pem, kid, { uid: 'u_tax_leg', email: 'nv006_legacy@timestravel.vn', role: 'accountant' });
+  const payAliasTok = await mintJwt(edgeAuth, pem, kid, { uid: 'u_pay_alias', email: 'nv007_alias@timestravel.vn', role: 'admin' });
+  for (const [lbl, t] of [['NV006 staffRole=accountant + ops_vat_only', taxLegacyTok], ['NV007 role=admin + col_BL', payAliasTok]]) {
+    const rBlocked = await ledgerMod.onRequestPost({
+      request: new Request('https://ctv.timestravel.vn/api/loyalty-ledger', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'admin_overview' })
+      }),
+      env,
+      fetcher: plat.fetcher,
+      nowMs: Date.UTC(2027, 0, 10, 5, 0, 0)
+    });
+    assert.equal(rBlocked.status, 403, `${lbl} MUST be classified accountant_restricted and get 403 on admin_overview`);
+  }
 
   plat.setDoc('portal_ctv_accounts/ctv_s1', {
     uid: 'ctv_s1', fullName: 'CTV Sales 1', approvalStatus: 'APPROVED',

@@ -693,11 +693,17 @@ export async function onRequestPost(context) {
     }
 
     const sheetSyncStatus = sheetWriteback?.ok === true ? 'synced' : 'pending_retry';
+    const extractedDates = [...String(validPeriod || '').matchAll(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b/g)]
+      .map((m) => `${m[3]}-${String(m[2]).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`)
+      .filter((iso) => isValidIsoCalendarDate(iso));
+    const derivedFrom = rawFrom || (extractedDates.length >= 2 ? extractedDates[0] : '');
+    const derivedTo = rawTo || (extractedDates.length >= 1 ? extractedDates[extractedDates.length - 1] : '');
+
     const updatedTour = {
       ...targetTour,
       validPeriod,
-      validFrom: rawFrom || targetTour.validFrom || '',
-      validTo: rawTo || targetTour.validTo || '',
+      validFrom: derivedFrom || (rawPeriod ? '' : (targetTour.validFrom || '')),
+      validTo: derivedTo || (rawPeriod ? '' : (targetTour.validTo || '')),
       validPeriodUpdatedBy: actorEmail,
       validPeriodUpdatedAt: nowIso,
       sheetSyncStatus,
