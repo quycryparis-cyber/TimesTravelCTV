@@ -456,13 +456,21 @@ export function syncHubHeaderContactStrip({
   // 2. Mount / sync all 3 Zalo groups ("Nhóm Zalo 1 | Nhóm Zalo 2 | Nhóm Zalo 3") + narrow toggle
   const oldWrap = inner.querySelector?.('[data-tt-hub-zalo-wrap="1"]') || null;
   const nextWrap = buildHubZaloGroupsWidget(doc, directory, isMobile);
+  const firstGroupLink = nextWrap.querySelector?.('a[data-tt-zalo-group="1"]') || nextWrap.querySelector?.('a') || null;
+  if (firstGroupLink) {
+    firstGroupLink.id = 'tt-cs-zalo';
+    firstGroupLink.setAttribute('data-tt-slot', 'strip-zalo');
+  }
   const legacyZalo = doc.getElementById?.('tt-cs-zalo') || null;
+  const legacyGroupContainer = (legacyZalo && legacyZalo.closest?.('[data-tt-zalo-groups]'))
+    || inner.querySelector?.('[data-tt-zalo-groups]')
+    || null;
   if (oldWrap) {
     oldWrap.replaceWith(nextWrap);
+  } else if (legacyGroupContainer && legacyGroupContainer.parentNode) {
+    legacyGroupContainer.replaceWith(nextWrap);
   } else if (legacyZalo && legacyZalo.parentNode) {
-    legacyZalo.hidden = true;
-    legacyZalo.setAttribute('aria-hidden', 'true');
-    legacyZalo.parentNode.insertBefore(nextWrap, legacyZalo.nextSibling);
+    legacyZalo.replaceWith(nextWrap);
   } else {
     const dirBtn = doc.getElementById?.('tt-cs-dir-open') || null;
     if (dirBtn && dirBtn.parentNode === inner) {
@@ -470,6 +478,10 @@ export function syncHubHeaderContactStrip({
     } else {
       inner.appendChild(nextWrap);
     }
+  }
+  // Dedup safety: remove any orphan [data-tt-zalo-groups] outside nextWrap inside #tt-company-strip
+  for (const extra of [...(inner.querySelectorAll?.('[data-tt-zalo-groups]') || [])]) {
+    if (!nextWrap.contains(extra)) extra.remove();
   }
 
   return {

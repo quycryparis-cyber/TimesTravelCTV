@@ -974,3 +974,159 @@ test('v6.9.4 [6/6] Hygiene: Zero Unicode Emoji and Zero External CDN across all 
     assert.equal(EXTERNAL_CDN_RE.test(src), false, `Disallowed External CDN URL found in ${rel}`);
   }
 });
+
+test('v6.9.4 [7/7] Verifier QA Regression: Support RBAC blocks Sales A respond/resolve/claim on Sales B ticket + Pilot overlay preserves replies/notes + Detail dropdowns call updateCtvRequestMeta', async (t) => {
+  const edgeAuth = await importEsm('functions', '_lib', 'edgeAuth.js');
+  const ordersMod = await importEsm('functions', 'api', 'ops-orders.js');
+  const { renderOpsCtvRequestsView } = await importEsm('src', 'views', 'ops', 'OpsCtvRequestsView.js');
+  edgeAuth.clearEdgeAuthCachesForTest();
+
+  const db = makeOccFirestore(edgeAuth, SHARED_RSA.pubJwk);
+  const env = makeEnv();
+  db.setDoc('ops_system_config/default', { activeDataEnv: 'pilot' });
+  db.setDoc('portal_admins/salesa@timestravel.vn', { email: 'salesa@timestravel.vn', name: 'Sales A', staffRole: 'sales', branchCode: 'VPĐN', active: true });
+  db.setDoc('portal_admins/salesb@timestravel.vn', { email: 'salesb@timestravel.vn', name: 'Sales B', staffRole: 'sales', branchCode: 'VPĐN', active: true });
+  db.setDoc('portal_admins/mgr@timestravel.vn', { email: 'mgr@timestravel.vn', name: 'Manager', staffRole: 'manager', branchCode: 'VPĐN', canViewAllBranches: true, active: true });
+
+  // Ticket assigned to Sales B via assignedOwnerEmail (not yet claimedByEmail)
+  db.setDoc('portal_support_requests/TT-SALESB-1', {
+    id: 'TT-SALESB-1',
+    requestId: 'TT-SALESB-1',
+    requestCode: 'TT-SALESB-1',
+    dataEnv: 'pilot',
+    isPilotTest: true,
+    requestType: 'urgent_support',
+    status: 'NEW',
+    assignedOwnerEmail: 'salesb@timestravel.vn',
+    assignedOwnerName: 'Sales B',
+    ctvEmail: 'ctv@gmail.com',
+    publicReplies: [],
+    internalNotes: [],
+    createdAt: '2026-12-25T08:00:00Z'
+  });
+
+  // Legacy portal_orders doc in Pilot mode to test overlay preservation (zero wipe!)
+  db.setDoc('portal_orders/PO_PILOT_OV_1', {
+    requestId: 'PO_PILOT_OV_1',
+    requestCode: 'YC000777',
+    requestKind: 'ROOM_INQUIRY',
+    status: 'Mới nhận',
+    hotelName: 'Bliss Hội An',
+    ctvEmail: 'ctv@gmail.com',
+    createdAt: '2026-12-25T08:00:00Z'
+  });
+
+  const salesATok = await mintJwt(edgeAuth, { uid: 'u-sa', email: 'salesa@timestravel.vn', name: 'Sales A', role: 'sales' });
+  const salesBTok = await mintJwt(edgeAuth, { uid: 'u-sb', email: 'salesb@timestravel.vn', name: 'Sales B', role: 'sales' });
+  const mgrTok = await mintJwt(edgeAuth, { uid: 'u-mgr', email: 'mgr@timestravel.vn', name: 'Manager', role: 'manager' });
+
+  const callAs = (tok, payload) => ordersMod.onRequestPost({
+    request: new Request('https://ctv.timestravel.vn/api/ops-orders', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+    env,
+    fetcher: db.fetcher
+  });
+
+  // A. Sales A MUST be blocked from claiming (409), responding (403) or resolving (403) Sales B's support ticket!
+  const claimHijack = await callAs(salesATok, { action: 'claim_support', requestId: 'TT-SALESB-1' });
+  assert.equal(claimHijack.status, 409, 'Sales A must get 409 ALREADY_CLAIMED_BY_SALES on Sales B assignedOwnerEmail');
+  const respondHijack = await callAs(salesATok, { action: 'respond_support', requestId: 'TT-SALESB-1', publicReply: 'hijack' });
+  assert.equal(respondHijack.status, 403, 'Sales A must get 403 FORBIDDEN on respond_support for Sales B ticket');
+  const resolveHijack = await callAs(salesATok, { action: 'resolve_support', requestId: 'TT-SALESB-1', publicReply: 'hijack close' });
+  assert.equal(resolveHijack.status, 403, 'Sales A must get 403 FORBIDDEN on resolve_support for Sales B ticket');
+  assert.equal(db.getDoc('portal_support_requests/TT-SALESB-1').publicReplies.length, 0, 'Hijack attempt must write zero replies');
+
+  // Sales B (owner) succeeds respond_support (200) & Manager succeeds resolve_support (200)
+  assert.equal((await callAs(salesBTok, { action: 'respond_support', requestId: 'TT-SALESB-1', publicReply: 'Sales B phan hoi hop le' })).status, 200);
+  assert.equal((await callAs(mgrTok, { action: 'resolve_support', requestId: 'TT-SALESB-1', publicReply: 'Manager chot' })).status, 200);
+
+  // B. Pilot portal_orders: claim_and_reply persists replies/notes in overlay AND update_ctv_request_meta NEVER wipes them!
+  const claimAndReply = await callAs(salesATok, {
+    action: 'claim_and_reply',
+    requestId: 'PO_PILOT_OV_1',
+    publicReply: 'Con phong gia tot',
+    internalNote: 'Gia net 2tr'
+  });
+  assert.equal(claimAndReply.status, 200);
+
+  const metaUpd = await callAs(mgrTok, {
+    action: 'update_ctv_request_meta',
+    requestId: 'PO_PILOT_OV_1',
+    status: 'Chờ khách chốt',
+    assignedSalesEmail: 'salesb@timestravel.vn',
+    assignedSalesName: 'Sales B'
+  });
+  assert.equal(metaUpd.status, 200);
+
+  const ovDoc = db.getDoc('ops_idempotency/req_reply__pilot__PO_PILOT_OV_1');
+  assert.ok(ovDoc, 'Pilot reply overlay doc must exist');
+  assert.equal(ovDoc.publicReplies.length, 1, 'update_ctv_request_meta MUST NOT wipe publicReplies');
+  assert.equal(ovDoc.publicReplies[0].body, 'Con phong gia tot');
+  assert.equal(ovDoc.internalNotes.length, 1, 'update_ctv_request_meta MUST NOT wipe internalNotes');
+  assert.equal(ovDoc.internalNotes[0].body, 'Gia net 2tr');
+  assert.equal(ovDoc.status, 'Chờ khách chốt');
+  assert.equal(ovDoc.assignedSalesEmail, 'salesb@timestravel.vn');
+
+  // C. OpsCtvRequestsView Detail dropdowns (detailStatus & detailAssignee) invoke updateCtvRequestMeta
+  await withDom(async (win, doc) => {
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    const metaCalls = [];
+    const handle = renderOpsCtvRequestsView(host, {
+      doc,
+      actor: { email: 'mgr@timestravel.vn', name: 'Manager', staffRole: 'manager', isManager: true },
+      initialRequestId: 'req_meta_1',
+      requests: [
+        {
+          requestId: 'req_meta_1',
+          requestCode: 'YC000901',
+          requestType: 'booking_inquiry',
+          hotelName: 'Bliss Hội An',
+          ctvName: 'CTV Minh',
+          assignedSalesEmail: 'salesa@timestravel.vn',
+          assignedSalesName: 'Sales A',
+          status: 'Đang xử lý',
+          createdAt: '2026-12-25T08:00:00Z'
+        },
+        {
+          requestId: 'req_meta_2',
+          requestCode: 'YC000902',
+          requestType: 'booking_inquiry',
+          hotelName: 'Shilla Monogram',
+          ctvName: 'CTV Lan',
+          assignedSalesEmail: 'salesb@timestravel.vn',
+          assignedSalesName: 'Sales B',
+          status: 'Đang xử lý',
+          createdAt: '2026-12-25T08:10:00Z'
+        }
+      ],
+      client: {
+        updateCtvRequestMeta: async (payload) => {
+          metaCalls.push(payload);
+          return { ok: true, ...payload };
+        }
+      }
+    });
+
+    const statusSel = host.querySelector('[data-field="detailStatus"]');
+    assert.ok(statusSel && !statusSel.disabled);
+    statusSel.value = 'Hoàn tất';
+    statusSel.dispatchEvent(new win.Event('change', { bubbles: true }));
+    await tick(20);
+    assert.equal(metaCalls.length, 1);
+    assert.equal(metaCalls[0].requestId, 'req_meta_1');
+    assert.equal(metaCalls[0].status, 'Hoàn tất');
+
+    const assigneeSel = host.querySelector('[data-field="detailAssignee"]');
+    assert.ok(assigneeSel && !assigneeSel.disabled);
+    assigneeSel.value = 'salesb@timestravel.vn';
+    assigneeSel.dispatchEvent(new win.Event('change', { bubbles: true }));
+    await tick(20);
+    assert.equal(metaCalls.length, 2);
+    assert.equal(metaCalls[1].assignedSalesEmail, 'salesb@timestravel.vn');
+    handle.destroy();
+  })(t);
+});

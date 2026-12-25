@@ -875,6 +875,13 @@ export class OpsClient {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-orders', { method: 'POST', body: { action: 'respond_ctv_request', requestId: payloadOrRequestId, ...p } });
   }
+  updateCtvRequestMeta(payloadOrRequestId = {}, payload = {}) {
+    if (payloadOrRequestId && typeof payloadOrRequestId === 'object') {
+      return this._request('/api/ops-orders', { method: 'POST', body: { action: 'update_ctv_request_meta', ...payloadOrRequestId } });
+    }
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'update_ctv_request_meta', requestId: payloadOrRequestId, ...p } });
+  }
   convertCtvRequestToBooking(payloadOrRequestId = {}, payload = {}) {
     if (payloadOrRequestId && typeof payloadOrRequestId === 'object') {
       return this._request('/api/ops-orders', { method: 'POST', body: { action: 'convert_ctv_request', ...payloadOrRequestId } });

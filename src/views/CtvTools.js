@@ -2160,17 +2160,27 @@ export function openClientQuoteModal({
   canManageProfit = undefined,
   initialBranding = null,
   onSaveBranding = null,
-  initial = {},
+  initial: rawInitial = {},
   initialTab = '',
+  initialMode = '',
+  stayContext = null,
   quoteShareOptions = null,
   onCopy,
   onSaveQuote,
   onAskSales
 }) {
+  const initial = {
+    ...(stayContext && typeof stayContext === 'object' ? stayContext : {}),
+    ...(rawInitial && typeof rawInitial === 'object' ? rawInitial : {})
+  };
   const dlg = document.getElementById('tt-quote-builder-modal');
   const body = document.getElementById('tt-quote-builder-body');
   const titleEl = document.getElementById('tt-quote-builder-title');
-  const startInCombo = initialTab === 'combo' || initial.mode === 'combo' || initial.tab === 'combo';
+  const startInCombo = initialTab === 'combo'
+    || initialMode === 'combo'
+    || initial.mode === 'combo'
+    || initial.tab === 'combo'
+    || initial.initialMode === 'combo';
   if (!dlg || !body || (!hotel && !startInCombo)) return;
 
   ensureComboViewStyles(document);
@@ -2312,10 +2322,10 @@ export function openClientQuoteModal({
     programFilter: 'ALL',
     selectedIndices: new Set(),
     expandedExtraGroups: new Set(),
-    fromDate: initial.fromDate || todayVnIso(0),
-    toDate: initial.toDate || todayVnIso(2),
+    fromDate: initial.fromDate || initial.checkIn || todayVnIso(0),
+    toDate: initial.toDate || initial.checkOut || todayVnIso(2),
     bookingDateIso: initial.bookingDateIso || todayVnIso(0),
-    rooms: Number(initial.rooms || 1),
+    rooms: Number(initial.rooms || initial.roomCount || 1),
     adults: Number(initial.adults || 2),
     children: Number(initial.children || 0),
     // UI-only text typed by CTV (ages and/or birthdates). NEVER copied into public outputs.
@@ -3947,7 +3957,7 @@ export function openClientQuoteModal({
         childAgesRaw: String(st.childAges || ''),
         roomCost: perRoomCtvCost,
         stayMarkupPerNight: Math.max(0, Number(st.markupPerNight) || 0),
-        inheritedFromStay: Boolean(inheritStay),
+        inheritedFromStay: Boolean(inheritStay || stayContext || initial.inheritedFromStay),
         ...(inheritedProfit ? { profit: inheritedProfit } : {}),
         ...(inheritStay && inheritedRoomOptions ? {
           selectedRoomOptions: inheritedRoomOptions,

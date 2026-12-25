@@ -3250,8 +3250,16 @@ function ensureBenchmarkHubInstance(){
    try{benchmarkHub?.clearCache?.();}catch(_){}
    await refresh({force:true});
   },
-  onOpenClientQuote:({hotel,detail,markup,mediaDoc})=>openClientQuoteModal({
-   hotel,detail,initial:{markupPerNight:markup||0},
+  onOpenClientQuote:({hotel,detail,markup,mediaDoc,initialMode='',initialTab='',initial=null,stayContext=null})=>openClientQuoteModal({
+   hotel,detail,
+   initialMode,
+   initialTab,
+   stayContext,
+   initial:{
+    ...(stayContext&&typeof stayContext==='object'?stayContext:{}),
+    ...(initial&&typeof initial==='object'?initial:{}),
+    markupPerNight:(initial&&initial.markupPerNight!==undefined?initial.markupPerNight:(markup||0))
+   },
    mediaDoc:mediaDoc||source?.mediaCache?.get?.(hotel.id)||null,
    loadMedia:()=>(typeof source?.media==='function'?source.media(hotel.id):null),
    onCopy:text=>copy(text),

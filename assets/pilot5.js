@@ -500,7 +500,7 @@ export function syncCompanyContactsUi(doc=globalThis.document,directory=DEFAULT_
     }
    }
    const oldStripZalo=d.getElementById('tt-cs-zalo');
-   if(oldStripZalo&&!strip.querySelector('[data-tt-zalo-groups="3"]')){
+   if(oldStripZalo&&!strip.querySelector('[data-tt-hub-zalo-wrap="1"]')&&!strip.querySelector('[data-tt-zalo-groups="3"]')){
     const inlineGroups=createPilotZaloGroupsInline(d,dir,{
      firstLinkId:'tt-cs-zalo',
      firstLinkSlot:'strip-zalo',

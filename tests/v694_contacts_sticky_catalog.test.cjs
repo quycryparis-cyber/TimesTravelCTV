@@ -552,3 +552,38 @@ test('v6.9.4 [7/7] CSS scoped rules, .tt-ve-fab bottom:30px preservation, and Hy
     }
   }
 });
+
+test('v6.9.4 [8/8] Verifier QA Regression: pilot5.syncCompanyContactsUi + BenchmarkHub.syncHubHeaderContactStrip NEVER duplicate Zalo links on real index.html & catalog.html in BOTH orders', async (t) => {
+  const pilot5 = await importEsm('assets', 'pilot5.js');
+  const hubMod = await importEsm('src', 'views', 'BenchmarkHub.js');
+
+  for (const htmlFile of ['index.html', 'catalog.html']) {
+    const htmlSrc = readText(htmlFile);
+    for (const order of ['pilot5-first', 'hub-first']) {
+      const { doc } = setupDom(t, htmlSrc);
+      if (order === 'pilot5-first') {
+        pilot5.syncCompanyContactsUi(doc);
+        hubMod.syncHubHeaderContactStrip({ doc, isMobile: false });
+        // Second pass (re-sync idempotency)
+        pilot5.syncCompanyContactsUi(doc);
+        hubMod.syncHubHeaderContactStrip({ doc, isMobile: false });
+      } else {
+        hubMod.syncHubHeaderContactStrip({ doc, isMobile: false });
+        pilot5.syncCompanyContactsUi(doc);
+        hubMod.syncHubHeaderContactStrip({ doc, isMobile: false });
+      }
+
+      const strip = doc.getElementById('tt-company-strip');
+      assert.ok(strip, `${htmlFile} (${order}) must have #tt-company-strip`);
+      const visibleGroups = [...strip.querySelectorAll('a[data-tt-zalo-group]')].filter((a) => !a.hidden && a.getAttribute('aria-hidden') !== 'true');
+      assert.equal(visibleGroups.length, 3, `${htmlFile} (${order}) must show strictly 3 Zalo group links, got ${visibleGroups.length}`);
+      assert.deepEqual(
+        visibleGroups.map((a) => a.textContent.trim()),
+        ['Nhóm Zalo 1', 'Nhóm Zalo 2', 'Nhóm Zalo 3']
+      );
+      const visibleOa = [...strip.querySelectorAll('[data-tt-zalo-oa="1"]')].filter((a) => !a.hidden);
+      assert.equal(visibleOa.length, 1, `${htmlFile} (${order}) must show strictly 1 Zalo OA link`);
+      assert.equal(strip.querySelectorAll('#tt-cs-zalo').length, 1, `${htmlFile} (${order}) must keep exactly 1 #tt-cs-zalo`);
+    }
+  }
+});

@@ -7627,22 +7627,20 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
 }
 
 .tt-ticket-sticky-bar{
-  position:sticky;
-  bottom:calc(8px + env(safe-area-inset-bottom, 0px));
-  z-index:24;
+  position:fixed;
+  left:0;
+  right:0;
+  bottom:0;
+  z-index:950;
   display:flex;
   align-items:center;
   justify-content:space-between;
   flex-wrap:wrap;
   gap:8px 12px;
-  padding:10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
-  margin-top:12px;
-  border:1px solid #D4E2DC;
-  border-radius:12px;
-  background:rgba(255,255,255,.97);
-  backdrop-filter:blur(8px);
-  -webkit-backdrop-filter:blur(8px);
-  box-shadow:0 8px 24px rgba(15,36,30,.14);
+  padding:10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+  background:#114B3C;
+  color:#FAF8F3;
+  box-shadow:0 -8px 24px rgba(17,75,60,.26);
   box-sizing:border-box;
 }
 @media (max-width:767px){

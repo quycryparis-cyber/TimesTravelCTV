@@ -651,3 +651,57 @@ test('v6.9.4 [5/5] T23-M11.10 & Hygiene: 1-1 BG000xxx traceability across Combo,
     }
   }
 });
+
+test('v6.9.4 [6/6] Verifier QA Regression: BenchmarkHub "Tính Combo" handoff via prompt4.js -> CtvTools.openClientQuoteModal opens directly on "Tính combo" tab & inherits hotel/dates/pax/childAges', async (t) => {
+  const env = makeDomEnv();
+  t.after(env.cleanup);
+
+  const { openClientQuoteModal } = await import(repoFileUrl('src', 'views', 'CtvTools.js'));
+  const { buildComboHandoffPayload } = await import(repoFileUrl('src', 'views', 'BenchmarkHub.js'));
+  const { hotel, detail } = makeSampleHotelDetail();
+
+  // 1. Verify assets/prompt4.js forwards initialMode, initialTab, stayContext & initial into openClientQuoteModal
+  const prompt4Src = fs.readFileSync(path.join(ROOT, 'assets', 'prompt4.js'), 'utf8');
+  assert.match(prompt4Src, /onOpenClientQuote:\s*\(\{[^}]*initialMode[^}]*stayContext[^}]*\}\)\s*=>\s*openClientQuoteModal\(\{[\s\S]*?initialMode,[\s\S]*?stayContext,/);
+
+  // 2. Build real BenchmarkHub handoff payload with hotel, dates, 2 rooms, 4 adults, 2 children (5, 9)
+  const payload = buildComboHandoffPayload({
+    hotel,
+    detail,
+    stayContext: {
+      fromDate: '2026-12-20',
+      toDate: '2026-12-23',
+      rooms: 2,
+      adults: 4,
+      children: 2,
+      childAges: [5, 9]
+    },
+    doc: env.doc,
+    markup: 250000
+  });
+
+  // 3. Open modal exactly as BenchmarkHub.js -> prompt4.js calls openClientQuoteModal
+  openClientQuoteModal({
+    hotel,
+    detail,
+    initialMode: 'combo',
+    stayContext: payload,
+    initial: { ...payload, markupPerNight: 250000 },
+    onCopy: async () => {}
+  });
+
+  const stayTabBtn = env.doc.querySelector('[data-quote-mode="stay"]');
+  const comboTabBtn = env.doc.querySelector('[data-quote-mode="combo"]');
+  const stayPane = env.doc.querySelector('.tt-qb-stay-pane');
+  const comboPane = env.doc.querySelector('.tt-qb-combo-pane');
+
+  assert.equal(comboTabBtn.classList.contains('is-active'), true, 'Must land directly on "Tính combo" tab');
+  assert.equal(stayTabBtn.classList.contains('is-active'), false);
+  assert.equal(comboPane.hidden, false, 'Combo pane must be visible');
+  assert.equal(stayPane.hidden, true, 'Stay pane must be hidden');
+  assert.match(comboPane.textContent, /Shilla Monogram|Deluxe Ocean View/);
+  const comboFromInput = comboPane.querySelector('input[type="date"]');
+  assert.ok(comboFromInput, 'Combo pane must mount date inputs');
+  const dateVals = [...comboPane.querySelectorAll('input[type="date"]')].map((el) => el.value);
+  assert.ok(dateVals.includes('2026-12-20') && dateVals.includes('2026-12-23'), `Combo dates must inherit stay dates, got ${JSON.stringify(dateVals)}`);
+});

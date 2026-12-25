@@ -527,6 +527,7 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     client: options.client || null,
     actor: options.actor || {},
     roleFlags: options.roleFlags || {},
+    staffList: Array.isArray(options.staffList) ? options.staffList : [],
     requests: Array.isArray(options.requests) ? options.requests.map(normalizeCtvRequestItem) : [],
     counts: options.counts || null,
     loading: Boolean(options.loading),
@@ -902,6 +903,64 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
       props.onToast?.(err?.message || 'Không thể tạo booking từ yêu cầu CTV.', 'error');
     } finally {
       convertingReqIds.delete(req.requestId);
+      if (!destroyed) renderCurrentMode();
+    }
+  }
+
+  async function handleUpdateMeta(req, metaPatch = {}) {
+    if (!req?.requestId || !props.client || isReadOnly() || busyReqIds.has(req.requestId)) return false;
+    const payload = { requestId: req.requestId, ...metaPatch };
+    const prevSnapshot = {
+      assignedSalesEmail: req.assignedSalesEmail,
+      assignedSalesName: req.assignedSalesName,
+      claimedByEmail: req.claimedByEmail,
+      claimedByName: req.claimedByName,
+      status: req.status,
+      isResolved: req.isResolved,
+      isActionable: req.isActionable
+    };
+    busyReqIds.add(req.requestId);
+    renderCurrentMode();
+    try {
+      let res = null;
+      if (typeof props.client.updateCtvRequestMeta === 'function') {
+        res = await props.client.updateCtvRequestMeta(payload);
+      } else if (typeof props.client._request === 'function') {
+        res = await props.client._request('/api/ops-orders', {
+          method: 'POST',
+          body: { action: 'update_ctv_request_meta', ...payload }
+        });
+      } else {
+        throw new Error('Chưa kết nối API cập nhật trạng thái/phân công yêu cầu CTV.');
+      }
+      if (destroyed) return false;
+      if (metaPatch.assignedSalesEmail !== undefined) {
+        const nextEmail = String(res?.assignedSalesEmail ?? metaPatch.assignedSalesEmail ?? '').trim().toLowerCase();
+        const nextName = String(res?.assignedSalesName ?? metaPatch.assignedSalesName ?? (nextEmail || 'Chưa phân công')).trim();
+        req.assignedSalesEmail = nextEmail;
+        req.assignedSalesName = nextName;
+        req.isUnassigned = !nextEmail && !req.claimedByEmail;
+      }
+      if (metaPatch.status !== undefined) {
+        const nextSt = String(res?.status || metaPatch.status || req.status).trim();
+        req.status = nextSt;
+        const done = /hoàn tất|hoàn thành|đã xử lý|resolved|done/i.test(nextSt);
+        req.isResolved = done;
+        req.isActionable = !done;
+      }
+      busyReqIds.delete(req.requestId);
+      renderCurrentMode();
+      props.onToast?.(`Đã cập nhật yêu cầu ${req.requestCode || req.requestId}.`, 'success');
+      await reloadAfterMutation();
+      return true;
+    } catch (err) {
+      Object.assign(req, prevSnapshot);
+      if (!destroyed) {
+        props.onToast?.(err?.message || 'Không thể cập nhật yêu cầu CTV.', 'error');
+      }
+      return false;
+    } finally {
+      busyReqIds.delete(req.requestId);
       if (!destroyed) renderCurrentMode();
     }
   }
@@ -1659,12 +1718,48 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     const sideOwnerSel = doc.createElement('select');
     sideOwnerSel.className = 'tt-ctvr-select';
     sideOwnerSel.setAttribute('data-field', 'detailAssignee');
+    const curOwnerEmail = String(req.claimedByEmail || req.assignedSalesEmail || '').trim().toLowerCase();
     const curOwnerLabel = getAssigneeDisplay(req);
-    const curOwnerOpt = doc.createElement('option');
-    curOwnerOpt.value = req.claimedByEmail || req.assignedSalesEmail || '';
-    curOwnerOpt.textContent = curOwnerLabel;
-    sideOwnerSel.appendChild(curOwnerOpt);
-    sideOwnerSel.disabled = isSalesOnlyActor() || isReadOnly();
+    const ownerOpts = [];
+    const seenOwners = new Set();
+    const pushOwnerOpt = (email, label) => {
+      const norm = String(email || '').trim().toLowerCase();
+      if (seenOwners.has(norm)) return;
+      seenOwners.add(norm);
+      ownerOpts.push({ value: norm, label: String(label || norm || 'Chưa phân công').trim() });
+    };
+    pushOwnerOpt(curOwnerEmail, curOwnerLabel);
+    if (!isSalesOnlyActor()) {
+      pushOwnerOpt('', 'Chưa phân công');
+      const actorEmail = String(props.actor?.email || '').trim().toLowerCase();
+      if (actorEmail) pushOwnerOpt(actorEmail, props.actor?.name || actorEmail);
+      for (const s of (Array.isArray(props.staffList) ? props.staffList : [])) {
+        const sEmail = String(s?.email || '').trim().toLowerCase();
+        if (sEmail) pushOwnerOpt(sEmail, s?.name || sEmail);
+      }
+      for (const r of props.requests) {
+        const rEmail = String(r.claimedByEmail || r.assignedSalesEmail || '').trim().toLowerCase();
+        if (rEmail) pushOwnerOpt(rEmail, getAssigneeDisplay(r));
+      }
+    }
+    for (const opt of ownerOpts) {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      sideOwnerSel.appendChild(o);
+    }
+    sideOwnerSel.value = curOwnerEmail;
+    sideOwnerSel.disabled = isSalesOnlyActor() || isReadOnly() || isBusy || isReplying;
+    sideOwnerSel.addEventListener('change', () => {
+      if (isSalesOnlyActor() || isReadOnly()) return;
+      const nextEmail = String(sideOwnerSel.value || '').trim().toLowerCase();
+      const selOpt = sideOwnerSel.options[sideOwnerSel.selectedIndex];
+      const nextName = selOpt ? String(selOpt.textContent || '').trim() : '';
+      handleUpdateMeta(req, {
+        assignedSalesEmail: nextEmail,
+        assignedSalesName: nextEmail ? nextName : 'Chưa phân công'
+      });
+    });
     ownerLbl.appendChild(sideOwnerSel);
     sidePanel.appendChild(ownerLbl);
 
@@ -1680,7 +1775,13 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
       sideStatusSel.appendChild(o);
     }
     sideStatusSel.value = stMeta.label;
-    sideStatusSel.disabled = isReadOnly();
+    sideStatusSel.disabled = isReadOnly() || isBusy || isReplying;
+    sideStatusSel.addEventListener('change', () => {
+      if (isReadOnly()) return;
+      const nextStatus = String(sideStatusSel.value || '').trim();
+      if (!nextStatus) return;
+      handleUpdateMeta(req, { status: nextStatus });
+    });
     statusLbl.appendChild(sideStatusSel);
     sidePanel.appendChild(statusLbl);
 

@@ -6108,15 +6108,20 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
     }
 
     const pilotLockDocName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, pilotLockDocId);
+    const pilotReplyDocId = buildPilotReplyOverlayDocId(requestId);
+    const pilotReplyDocName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, pilotReplyDocId);
     const convertLockDocName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, convertLockDocId);
     const lockReadNames = [convertLockDocName];
     if (dataEnv === 'pilot' && resolvedReq.sourceCollection === 'portal_orders') {
-      lockReadNames.push(pilotLockDocName);
+      lockReadNames.push(pilotLockDocName, pilotReplyDocName);
     }
     const lockMap = await tx.batchGet(lockReadNames);
     const convertLockData = lockMap.get(convertLockDocName)?.exists ? lockMap.get(convertLockDocName).data : null;
     const pilotLockData = (dataEnv === 'pilot' && resolvedReq.sourceCollection === 'portal_orders')
       ? (lockMap.get(pilotLockDocName)?.data || null)
+      : null;
+    const pilotReplyData = (dataEnv === 'pilot' && resolvedReq.sourceCollection === 'portal_orders')
+      ? (lockMap.get(pilotReplyDocName)?.data || null)
       : null;
 
     // Atomic duplicate-claim guard on BOTH Pilot and Live (prevents 2 Sales claiming/creating 2 TIMESBK codes)
@@ -6200,8 +6205,12 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
 
     // Claim-only / claim_and_reply mode: atomically assigns Sales & notifies CTV WITHOUT creating TIMESBK yet
     if (claimOnly) {
-      const publicReplies = Array.isArray(ctvReq.publicReplies) ? ctvReq.publicReplies.slice() : [];
-      const internalNotes = Array.isArray(ctvReq.internalNotes) ? ctvReq.internalNotes.slice() : [];
+      const publicReplies = Array.isArray(pilotReplyData?.publicReplies)
+        ? pilotReplyData.publicReplies.slice()
+        : (Array.isArray(ctvReq.publicReplies) ? ctvReq.publicReplies.slice() : []);
+      const internalNotes = Array.isArray(pilotReplyData?.internalNotes)
+        ? pilotReplyData.internalNotes.slice()
+        : (Array.isArray(ctvReq.internalNotes) ? ctvReq.internalNotes.slice() : []);
       let newReplyId = '';
       if (initialPublicReply) {
         newReplyId = `pub_${publicReplies.length + 1}`;
@@ -6290,6 +6299,7 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
         tx.set('portal_orders', requestId, livePatch, { updateMask: Object.keys(livePatch) });
       } else {
         tx.set(OPS_COLLECTIONS.IDEMPOTENCY, pilotLockDocId, {
+          ...(pilotLockData || {}),
           lockId: pilotLockDocId,
           requestId,
           dataEnv: 'pilot',
@@ -6303,9 +6313,40 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
           assignedSalesEmail: actor.email,
           assignedSalesName: actor.name || actor.email,
           status: nextStatus,
-          createdAt: nowIso,
+          createdAt: pilotLockData?.createdAt || nowIso,
           updatedAt: nowIso
         });
+        if (initialPublicReply || initialInternalNote || initialMarkDone || initialOutcome.outcome) {
+          tx.set(OPS_COLLECTIONS.IDEMPOTENCY, pilotReplyDocId, {
+            ...(pilotReplyData || {}),
+            overlayId: pilotReplyDocId,
+            requestId,
+            dataEnv: 'pilot',
+            action: isClaimAndReply ? 'claim_and_reply' : 'claim_ctv_request',
+            status: nextStatus,
+            markedDone: initialMarkDone || pilotReplyData?.markedDone === true,
+            publicReplies,
+            internalNotes,
+            ...(initialOutcome.outcome ? {
+              availabilityOutcome: initialOutcome.outcome,
+              ...(initialOutcome.inquiryResult ? {
+                inquiryResult: initialOutcome.inquiryResult,
+                inquiryResultLabel: initialOutcome.label,
+                inquiryRespondedBy: actor.email,
+                inquiryRespondedAt: nowIso
+              } : {})
+            } : {}),
+            ...(initialPublicReply ? {
+              latestReply: initialPublicReply,
+              latestReplyAt: nowIso,
+              firstRespondedAt: pilotReplyData?.firstRespondedAt || ctvReq.firstRespondedAt || nowIso,
+              lastRespondedAt: nowIso,
+              lastRespondedBy: actor.email
+            } : {}),
+            createdAt: pilotReplyData?.createdAt || nowIso,
+            updatedAt: nowIso
+          });
+        }
       }
 
       const ctvEmail = normalizeEmail(body?.ctvEmail || ctvReq.ctvEmail || '');
@@ -7759,12 +7800,25 @@ async function handleSupportTicketAction(env, saToken, actor, body, config, mode
     let claimedByEmail = normalizeEmail(cur.claimedByEmail || cur.claimedBySalesEmail || '');
     let claimedByName = sanitizeOpsText(cur.claimedByName || cur.claimedBySalesName || '', 80);
     let claimedAt = String(cur.claimedAt || '');
+    const assignedOwnerEmail = normalizeEmail(cur.assignedOwnerEmail || cur.assignedSalesEmail || '');
+    const existingOwner = claimedByEmail || assignedOwnerEmail;
+    const ownerTeam = String(cur.ownerTeam || '').trim().toLowerCase();
+    const canActSupport = Boolean(
+      actor.isSuperAdmin
+      || actor.isFounderViewer
+      || actor.isManager
+      || actor.isOperator
+      || actor.canViewAllBranches
+      || (ownerTeam === 'product' && actor.isProduct)
+      || (assignedOwnerEmail && assignedOwnerEmail === actor.email)
+      || (claimedByEmail && claimedByEmail === actor.email)
+      || (!existingOwner && ownerTeam !== 'product' && (actor.isSales || actor.isProduct))
+    );
     let ctvNotif = null;
 
     if (mode === 'claim') {
-      const existingOwner = claimedByEmail || normalizeEmail(cur.assignedSalesEmail || '');
       if (existingOwner && existingOwner !== actor.email) {
-        const ownerName = claimedByName || sanitizeOpsText(cur.assignedSalesName || existingOwner || 'Sales khác', 80);
+        const ownerName = claimedByName || sanitizeOpsText(cur.assignedOwnerName || cur.assignedSalesName || existingOwner || 'Sales khác', 80);
         throw Object.assign(
           new Error(`Yêu cầu đã được ${ownerName} tiếp nhận.`),
           {
@@ -7789,6 +7843,9 @@ async function handleSupportTicketAction(env, saToken, actor, body, config, mode
         nextStatusLabel = 'Đang xử lý';
       }
     } else if (mode === 'respond') {
+      if (!canActSupport) {
+        throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
+      }
       if (!claimedByEmail) {
         claimedByEmail = actor.email;
         claimedByName = actor.name || actor.email;
@@ -7840,6 +7897,9 @@ async function handleSupportTicketAction(env, saToken, actor, body, config, mode
         });
       }
     } else if (mode === 'resolve') {
+      if (!canActSupport) {
+        throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
+      }
       if (!claimedByEmail) {
         claimedByEmail = actor.email;
         claimedByName = actor.name || actor.email;
@@ -8229,7 +8289,11 @@ async function handleUpdateCtvRequestMeta(env, saToken, actor, body, config, fet
       tx.set('portal_orders', requestId, patch, { updateMask: Object.keys(patch) });
     } else {
       const pilotReplyDocId = buildPilotReplyOverlayDocId(requestId);
+      const ovName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, pilotReplyDocId);
+      const ovMap = await tx.batchGet([ovName]);
+      const existingOv = ovMap.get(ovName)?.exists ? ovMap.get(ovName).data : {};
       tx.set(OPS_COLLECTIONS.IDEMPOTENCY, pilotReplyDocId, {
+        ...existingOv,
         overlayId: pilotReplyDocId,
         requestId,
         dataEnv: 'pilot',
@@ -8273,6 +8337,7 @@ const ORDER_MUTATION_ACTIONS = new Set([
   'add_ctv_request_internal_note',
   'assign_ctv_request',
   'update_ctv_request_status',
+  'update_ctv_request_meta',
   'respond_ctv_inquiry',
   'check_overdue_ctv_requests_30m',
   'claim_support',
@@ -8396,7 +8461,7 @@ export async function onRequestPost(context) {
         internalOnlyMode: action === 'add_ctv_request_internal_note'
       });
     }
-    if (action === 'assign_ctv_request' || action === 'update_ctv_request_status') {
+    if (action === 'assign_ctv_request' || action === 'update_ctv_request_status' || action === 'update_ctv_request_meta') {
       return await handleUpdateCtvRequestMeta(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, nowMs);
     }
     if (action === 'respond_ctv_inquiry') {
