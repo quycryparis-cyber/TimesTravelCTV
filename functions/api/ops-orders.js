@@ -1251,6 +1251,10 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
       120
     ),
     primarySupplierCodeRef: sanitizeOpsText(supplierCodes[0] || '', 64),
+    primarySupplierCode: sanitizeOpsText(
+      primaryItem?.supplierCode || items.find((it) => it?.supplierCode)?.supplierCode || orderBase.primarySupplierCode || orderBase.supplierCode || '',
+      24
+    ).toUpperCase(),
     supplierCodes: serviceCodeSummaries[0]?.supplierCodes || [],
     supplierCodeStatus,
     missingCodeCount,

@@ -1120,4 +1120,35 @@ export class OpsClient {
     const f = filter && typeof filter === 'object' ? { ...filter } : {};
     return this._request('/api/ops-reports', { method: 'POST', body: { action: 'accounting_3role_summary', ...f } });
   }
+
+  // v6.9.5 (Thẻ 23 Đợt 3 — T23-M10 Commit 2027 & Create Supplier + T23-M13 Monthly Tiered Commissions)
+  createSupplier(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `sup_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'create_supplier', ...p, clientRequestId } });
+  }
+  getCommit2027Board(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'get_commit_2027_board', ...f } });
+  }
+  getMonthlyCommissionBoard(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'monthly_board', ...f } });
+  }
+  previewCommissionPolicy(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'preview_policy', ...p } });
+  }
+  lockCommissionPeriod(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'lock_period', ...p } });
+  }
+  listCommissionAdjustments(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'list_adjustments', ...f } });
+  }
+  reviewCommissionAdjustment(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'review_adjustment', ...p } });
+  }
 }
