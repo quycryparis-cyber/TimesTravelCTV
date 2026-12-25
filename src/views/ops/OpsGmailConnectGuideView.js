@@ -140,6 +140,152 @@ function formatDateTimeShort(iso) {
   return raw;
 }
 
+const STEP_STATUS_META = Object.freeze({
+  PASS: { text: 'ĐẠT', bg: '#ECFDF5', color: '#065F46', border: '#A7F3D0' },
+  BLOCKED: { text: 'CHẶN', bg: '#FEF2F2', color: '#991B1B', border: '#FECACA' },
+  PENDING: { text: 'CHỜ', bg: '#FFFBEB', color: '#92400E', border: '#FCD34D' }
+});
+
+function buildFallbackEmailReadiness(status = {}) {
+  const oauthConfigured = status?.oauthConfigured !== false;
+  const connected = Boolean(status?.connected);
+  const mailboxes = Array.isArray(status?.mailboxes) ? status.mailboxes : [];
+  const gmailSendMode = String(status?.gmailSendMode || 'preview_only');
+  const workspaceInternalConfigured = Boolean(
+    status?.emailReadiness?.workspaceInternalConfigured === true
+    || (connected && !status?.tokenHealth?.isTestingModeWarning && status?.tokenHealth?.isTestingModeWarning === false && gmailSendMode === 'live')
+  );
+  const steps = [
+    {
+      id: 'OAUTH_MASTER_KEY',
+      label: 'Khóa mã hóa AES-256-GCM (OPS_OAUTH_MASTER_KEY)',
+      status: oauthConfigured ? 'PASS' : 'BLOCKED',
+      detail: oauthConfigured ? 'Đã cấu hình khóa mã hóa OAuth.' : 'Thiếu OPS_OAUTH_MASTER_KEY trên Cloudflare Pages.'
+    },
+    {
+      id: 'OAUTH_CLIENT_CONFIG',
+      label: 'Thông số Google OAuth Client',
+      status: oauthConfigured ? 'PASS' : 'BLOCKED',
+      detail: oauthConfigured ? 'Đã cấu hình Client ID / Secret.' : 'Thiếu GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET.'
+    },
+    {
+      id: 'WORKSPACE_INTERNAL_AUDIENCE',
+      label: 'Chế độ Google Workspace Internal (0đ, vĩnh viễn)',
+      status: workspaceInternalConfigured ? 'PASS' : 'PENDING',
+      detail: workspaceInternalConfigured
+        ? 'Đã kích hoạt Google Workspace Internal.'
+        : 'Dự án GCP hiện ở External / No organization — cần tạo OAuth Client trong Google Workspace timestravel.vn ở chế độ Internal (0đ, vĩnh viễn)'
+    },
+    {
+      id: 'STAFF_MAILBOX_CONNECTED',
+      label: 'Hộp thư nhân viên @timestravel.vn đã kết nối',
+      status: connected ? 'PASS' : 'PENDING',
+      detail: connected ? `Đã kết nối ${mailboxes.length} hộp thư công ty @timestravel.vn.` : 'Nhân viên @timestravel.vn chưa bấm kết nối hộp thư'
+    },
+    {
+      id: 'GMAIL_LIVE_SEND_MODE',
+      label: 'Chế độ gửi email thật (Live)',
+      status: gmailSendMode === 'live' ? 'PASS' : 'PENDING',
+      detail: gmailSendMode === 'live'
+        ? 'Đã bật gửi thật (gmailSendMode = live).'
+        : `Đang tắt gửi thật (gmailSendMode = ${gmailSendMode})`
+    }
+  ];
+  const firstPending = steps.find((s) => s.status !== 'PASS');
+  const blockedAtStep = firstPending ? firstPending.id : 'NONE_READY';
+  return {
+    hasMasterKey: oauthConfigured,
+    hasOauthClient: oauthConfigured,
+    gmailSendMode,
+    requiredDomain: String(status?.requiredDomain || '@timestravel.vn'),
+    workspaceInternalConfigured,
+    connectedMailboxCount: mailboxes.length,
+    steps,
+    blockedAtStep,
+    nextActionVi: blockedAtStep === 'NONE_READY'
+      ? 'Cổng Gmail Internal @timestravel.vn đã sẵn sàng gửi thật.'
+      : 'Hoàn tất các bước còn chờ để kích hoạt gửi email thật vĩnh viễn 0đ.'
+  };
+}
+
+function createStepStatusBadge(doc, statusKey) {
+  const key = String(statusKey || 'PENDING').toUpperCase();
+  const meta = STEP_STATUS_META[key] || STEP_STATUS_META.PENDING;
+  const pill = doc.createElement('span');
+  pill.className = 'ops-gmail-guide-pill';
+  pill.setAttribute('data-step-status', key);
+  pill.style.background = meta.bg;
+  pill.style.color = meta.color;
+  pill.style.border = `1px solid ${meta.border}`;
+  pill.style.flexShrink = '0';
+  pill.textContent = meta.text;
+  return pill;
+}
+
+function createBlockedSummaryBadge(doc, blockedAtStep) {
+  const isReady = blockedAtStep === 'NONE_READY';
+  const badge = doc.createElement('span');
+  badge.className = `ops-gmail-guide-pill ${isReady ? 'is-ok' : 'is-warn'}`;
+  badge.setAttribute('data-blocked-at-step', String(blockedAtStep || 'UNKNOWN'));
+  badge.style.whiteSpace = 'normal';
+  badge.style.overflowWrap = 'anywhere';
+  badge.textContent = isReady ? 'Sẵn sàng Live (0 điểm chặn)' : `Đang dừng ở bước: ${blockedAtStep}`;
+  return badge;
+}
+
+function createAcceptanceStepsList(doc, steps = []) {
+  const list = doc.createElement('ul');
+  list.style.listStyle = 'none';
+  list.style.margin = '0';
+  list.style.padding = '0';
+  list.style.display = 'flex';
+  list.style.flexDirection = 'column';
+  list.style.gap = '7px';
+
+  for (const st of steps) {
+    const li = doc.createElement('li');
+    li.setAttribute('data-acceptance-step', String(st.id || ''));
+    li.style.display = 'flex';
+    li.style.alignItems = 'flex-start';
+    li.style.gap = '8px';
+    li.style.padding = '7px 8px';
+    li.style.borderRadius = '8px';
+    li.style.background = '#FAFAFB';
+    li.style.border = '1px solid var(--ops-border, #E8E2DA)';
+    li.style.minWidth = '0';
+
+    const statusKey = st.status || (st.done ? 'PASS' : 'PENDING');
+    li.appendChild(createStepStatusBadge(doc, statusKey));
+
+    const content = doc.createElement('div');
+    content.style.display = 'flex';
+    content.style.flexDirection = 'column';
+    content.style.gap = '2px';
+    content.style.minWidth = '0';
+    content.style.flex = '1';
+
+    const labelEl = doc.createElement('div');
+    labelEl.style.fontSize = '12.5px';
+    labelEl.style.fontWeight = '700';
+    labelEl.style.color = 'var(--ops-ink, #111827)';
+    labelEl.style.lineHeight = '1.4';
+    labelEl.style.overflowWrap = 'anywhere';
+    labelEl.textContent = String(st.label || st.title || st.id || '');
+
+    const detailEl = doc.createElement('div');
+    detailEl.style.fontSize = '12px';
+    detailEl.style.color = 'var(--ops-muted, #6B7280)';
+    detailEl.style.lineHeight = '1.45';
+    detailEl.style.overflowWrap = 'anywhere';
+    detailEl.textContent = String(st.detail || '');
+
+    content.append(labelEl, detailEl);
+    li.appendChild(content);
+    list.appendChild(li);
+  }
+  return list;
+}
+
 export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {}) {
   const doc = ctx?.doc || container?.ownerDocument || document;
   const win = ctx?.window || doc.defaultView || globalThis.window;
@@ -162,6 +308,8 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
 
   let destroyed = false;
   let loadSeq = 0;
+  let acceptanceSeq = 0;
+  let activeAbortCtrl = null;
   let currentStatus = null;
 
   const wrap = doc.createElement('div');
@@ -511,6 +659,273 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
     }
   }
 
+  // ==================== SECTION 1B: LIVE ACCEPTANCE READINESS CENTER (v6.8.44) ====================
+  const acceptanceSection = doc.createElement('section');
+  acceptanceSection.className = 'ops-gmail-guide-card';
+  acceptanceSection.setAttribute('data-ops-live-acceptance-center', 'v6844');
+
+  const acceptanceHead = doc.createElement('div');
+  acceptanceHead.className = 'ops-gmail-guide-section-head';
+  acceptanceHead.style.justifyContent = 'space-between';
+  acceptanceHead.style.flexWrap = 'wrap';
+
+  const acceptanceTitleWrap = doc.createElement('div');
+  acceptanceTitleWrap.className = 'ops-gmail-guide-title-row';
+  acceptanceTitleWrap.appendChild(createGuideIconSvg(doc, 'shield'));
+  const acceptanceTitle = doc.createElement('h2');
+  acceptanceTitle.className = 'ops-gmail-guide-section-title';
+  acceptanceTitle.textContent = 'Nghiệm thu Trạng thái Kết nối Live (Email · Zalo OTP · Tingee M24)';
+  acceptanceTitleWrap.appendChild(acceptanceTitle);
+
+  const acceptanceRefreshBtn = doc.createElement('button');
+  acceptanceRefreshBtn.type = 'button';
+  acceptanceRefreshBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+  acceptanceRefreshBtn.setAttribute('data-ops-acceptance-refresh', 'true');
+  acceptanceRefreshBtn.appendChild(createGuideIconSvg(doc, 'refresh'));
+  acceptanceRefreshBtn.appendChild(doc.createTextNode('Làm mới nghiệm thu 3 cổng'));
+
+  acceptanceHead.append(acceptanceTitleWrap, acceptanceRefreshBtn);
+
+  const acceptanceIntro = doc.createElement('p');
+  acceptanceIntro.className = 'ops-gmail-guide-muted';
+  acceptanceIntro.textContent = 'Bảng theo dõi tức thời các điều kiện mở cổng Live không rò rỉ khóa bí mật. Sau khi Quản trị viên cấp quyền trên Hub/Cloudflare, bấm làm mới để đối chiếu ngay.';
+
+  const acceptanceGrid = doc.createElement('div');
+  acceptanceGrid.className = 'ops-gmail-guide-compare';
+  acceptanceGrid.setAttribute('data-ops-acceptance-grid', 'true');
+
+  const gmailAcceptCard = doc.createElement('article');
+  gmailAcceptCard.className = 'ops-gmail-guide-tier';
+  gmailAcceptCard.setAttribute('data-acceptance-card', 'gmail');
+  gmailAcceptCard.innerHTML = '<div class="ops-gmail-guide-muted">Đang tải nghiệm thu Gmail Internal...</div>';
+
+  const zaloAcceptCard = doc.createElement('article');
+  zaloAcceptCard.className = 'ops-gmail-guide-tier';
+  zaloAcceptCard.setAttribute('data-acceptance-card', 'zalo');
+  zaloAcceptCard.innerHTML = '<div class="ops-gmail-guide-muted">Đang tải nghiệm thu Zalo OA / ZNS OTP...</div>';
+
+  const tingeeAcceptCard = doc.createElement('article');
+  tingeeAcceptCard.className = 'ops-gmail-guide-tier';
+  tingeeAcceptCard.setAttribute('data-acceptance-card', 'tingee');
+  tingeeAcceptCard.innerHTML = '<div class="ops-gmail-guide-muted">Đang tải nghiệm thu Tingee VietQR M24...</div>';
+
+  acceptanceGrid.append(gmailAcceptCard, zaloAcceptCard, tingeeAcceptCard);
+  acceptanceSection.append(acceptanceHead, acceptanceIntro, acceptanceGrid);
+
+  function appendNextActionBox(cardEl, text) {
+    if (!text) return;
+    const box = doc.createElement('div');
+    box.style.marginTop = '4px';
+    box.style.padding = '8px 10px';
+    box.style.borderRadius = '8px';
+    box.style.background = '#F8FAFC';
+    box.style.border = '1px solid #CBD5E1';
+    box.style.fontSize = '12.5px';
+    box.style.lineHeight = '1.45';
+    box.style.color = '#1E293B';
+    box.style.overflowWrap = 'anywhere';
+    const strong = doc.createElement('strong');
+    strong.textContent = 'Bước kế tiếp: ';
+    box.append(strong, doc.createTextNode(String(text)));
+    cardEl.appendChild(box);
+  }
+
+  function renderGmailAcceptanceCard(status, errorObj = null) {
+    gmailAcceptCard.innerHTML = '';
+    const titleEl = doc.createElement('h3');
+    titleEl.className = 'ops-gmail-guide-tier-title';
+    titleEl.textContent = 'Thẻ 1: Gmail Internal @timestravel.vn';
+    gmailAcceptCard.appendChild(titleEl);
+
+    if (errorObj) {
+      const errNote = doc.createElement('div');
+      errNote.className = 'ops-alert ops-alert-amber';
+      errNote.textContent = errorObj.status === 403
+        ? 'Không đủ quyền xem chi tiết cấu hình Gmail Internal (403).'
+        : `Chưa thể tải trạng thái Gmail Internal (${errorObj.message || 'ngoại tuyến'}).`;
+      gmailAcceptCard.appendChild(errNote);
+      return;
+    }
+
+    const readiness = status?.emailReadiness || buildFallbackEmailReadiness(status || {});
+    gmailAcceptCard.className = `ops-gmail-guide-tier${readiness.blockedAtStep === 'NONE_READY' ? ' is-recommended' : ''}`;
+
+    const badgeRow = doc.createElement('div');
+    badgeRow.style.display = 'flex';
+    badgeRow.style.flexWrap = 'wrap';
+    badgeRow.style.gap = '6px';
+    badgeRow.appendChild(createBlockedSummaryBadge(doc, readiness.blockedAtStep));
+    gmailAcceptCard.appendChild(badgeRow);
+
+    const meta = doc.createElement('p');
+    meta.className = 'ops-gmail-guide-muted';
+    meta.textContent = `Chế độ gửi: ${readiness.gmailSendMode || 'preview_only'} · Workspace Internal: ${readiness.workspaceInternalConfigured ? 'Đã bật' : 'Chưa bật'} · Hộp thư đã nối: ${Number(readiness.connectedMailboxCount || 0)}`;
+    gmailAcceptCard.appendChild(meta);
+
+    gmailAcceptCard.appendChild(createAcceptanceStepsList(doc, Array.isArray(readiness.steps) ? readiness.steps : []));
+    appendNextActionBox(gmailAcceptCard, readiness.nextActionVi);
+  }
+
+  function renderZaloAcceptanceCard(capData, errorObj = null) {
+    zaloAcceptCard.innerHTML = '';
+    const titleEl = doc.createElement('h3');
+    titleEl.className = 'ops-gmail-guide-tier-title';
+    titleEl.textContent = 'Thẻ 2: Zalo OA / ZNS OTP';
+    zaloAcceptCard.appendChild(titleEl);
+
+    if (errorObj || !capData) {
+      const errNote = doc.createElement('div');
+      errNote.className = 'ops-alert ops-alert-amber';
+      errNote.textContent = errorObj?.status === 403
+        ? 'Không đủ quyền truy vấn trạng thái Zalo OTP (403).'
+        : `Chưa thể tải trạng thái Zalo OA / ZNS OTP (${errorObj?.message || 'ngoại tuyến'}).`;
+      zaloAcceptCard.appendChild(errNote);
+      return;
+    }
+
+    const zr = capData.zaloReadiness || {};
+    zaloAcceptCard.className = `ops-gmail-guide-tier${zr.blockedAtStep === 'NONE_READY' ? ' is-recommended' : ''}`;
+
+    const pkgBadge = doc.createElement('div');
+    pkgBadge.className = 'ops-gmail-guide-pill is-ok';
+    pkgBadge.setAttribute('data-zalo-oa-package', 'true');
+    pkgBadge.style.whiteSpace = 'normal';
+    pkgBadge.style.overflowWrap = 'anywhere';
+    pkgBadge.textContent = String(zr.oaPackageLabel || 'Zalo OA Gói Tăng trưởng (25/12/2026 – 24/12/2027)');
+    zaloAcceptCard.appendChild(pkgBadge);
+
+    const badgeRow = doc.createElement('div');
+    badgeRow.style.display = 'flex';
+    badgeRow.style.flexWrap = 'wrap';
+    badgeRow.style.gap = '6px';
+    badgeRow.appendChild(createBlockedSummaryBadge(doc, zr.blockedAtStep || (capData.zalo ? 'NONE_READY' : 'ZALO_APP_CREDENTIALS')));
+    zaloAcceptCard.appendChild(badgeRow);
+
+    const meta = doc.createElement('p');
+    meta.className = 'ops-gmail-guide-muted';
+    meta.textContent = `Môi trường OTP: ${capData.dataEnv || 'pilot'} · Pilot Mode: ${zr.zaloPilotMode || 'off'} · Gửi ZNS thật: ${zr.liveDeliveryReady ? 'Sẵn sàng' : 'Đang tắt'}`;
+    zaloAcceptCard.appendChild(meta);
+
+    zaloAcceptCard.appendChild(createAcceptanceStepsList(doc, Array.isArray(zr.steps) ? zr.steps : []));
+    appendNextActionBox(zaloAcceptCard, zr.nextActionVi);
+  }
+
+  function renderTingeeAcceptanceCard(tingeeData, errorObj = null) {
+    tingeeAcceptCard.innerHTML = '';
+    const titleEl = doc.createElement('h3');
+    titleEl.className = 'ops-gmail-guide-tier-title';
+    titleEl.textContent = 'Thẻ 3: Tingee VietQR M24';
+    tingeeAcceptCard.appendChild(titleEl);
+
+    if (errorObj || !tingeeData) {
+      const errNote = doc.createElement('div');
+      errNote.className = 'ops-alert ops-alert-amber';
+      errNote.textContent = errorObj?.status === 403 || errorObj?.code === 'TINGEE_QR_CTV_FORBIDDEN'
+        ? 'Tài khoản hiện tại không có quyền xem cấu hình Tingee M24 (403).'
+        : `Chưa thể tải cấu hình Tingee VietQR M24 (${errorObj?.message || 'ngoại tuyến'}).`;
+      tingeeAcceptCard.appendChild(errNote);
+      return;
+    }
+
+    const checklist = Array.isArray(tingeeData.uatChecklist) ? tingeeData.uatChecklist : [];
+    const doneCount = checklist.filter((item) => item && item.done === true).length;
+    const allDone = checklist.length > 0 && doneCount === checklist.length;
+    tingeeAcceptCard.className = `ops-gmail-guide-tier${allDone ? ' is-recommended' : ''}`;
+
+    const badgeRow = doc.createElement('div');
+    badgeRow.style.display = 'flex';
+    badgeRow.style.flexWrap = 'wrap';
+    badgeRow.style.gap = '6px';
+
+    const envPill = doc.createElement('span');
+    envPill.className = `ops-gmail-guide-pill ${tingeeData.tingeeEnv === 'live' ? 'is-ok' : 'is-warn'}`;
+    envPill.setAttribute('data-tingee-env', String(tingeeData.tingeeEnv || 'uat'));
+    envPill.textContent = `Môi trường: ${String(tingeeData.tingeeEnv || 'uat').toUpperCase()}`;
+
+    const progPill = doc.createElement('span');
+    progPill.className = `ops-gmail-guide-pill ${allDone ? 'is-ok' : 'is-warn'}`;
+    progPill.setAttribute('data-tingee-checklist-progress', `${doneCount}/${checklist.length}`);
+    progPill.textContent = `Checklist UAT: ${doneCount}/${checklist.length} đạt`;
+
+    badgeRow.append(envPill, progPill);
+    tingeeAcceptCard.appendChild(badgeRow);
+
+    const metaList = doc.createElement('div');
+    metaList.className = 'ops-gmail-guide-muted';
+    metaList.style.display = 'flex';
+    metaList.style.flexDirection = 'column';
+    metaList.style.gap = '3px';
+
+    const credLine = doc.createElement('div');
+    credLine.textContent = `Credentials Tingee: ${tingeeData.hasCredentials ? 'Đã nạp' : 'Chưa nạp'} · Tự lập PT Live: ${tingeeData.tingeeAutoReceiptLiveEnabled ? 'Đang BẬT' : 'Đang TẮT an toàn'}`;
+    const whLine = doc.createElement('div');
+    whLine.style.overflowWrap = 'anywhere';
+    whLine.textContent = `Webhook URL: ${String(tingeeData.webhookUrl || 'https://ctv.timestravel.vn/api/tingee-webhook')}`;
+    metaList.append(credLine, whLine);
+    tingeeAcceptCard.appendChild(metaList);
+
+    const mappedSteps = checklist.map((item, idx) => ({
+      id: item.id || `CHK_${idx + 1}`,
+      label: item.title || item.id || `Tiêu chí ${idx + 1}`,
+      status: item.done ? 'PASS' : 'PENDING',
+      detail: item.detail || ''
+    }));
+    tingeeAcceptCard.appendChild(createAcceptanceStepsList(doc, mappedSteps));
+  }
+
+  function resolveAcceptanceFetcher() {
+    if (typeof ctx?.fetcher === 'function') return ctx.fetcher;
+    if (typeof ctx?.fetch === 'function') return ctx.fetch;
+    if (win && typeof win.fetch === 'function') return win.fetch.bind(win);
+    if (typeof fetch === 'function') return fetch;
+    return null;
+  }
+
+  async function fetchZaloCapabilities(signal) {
+    if (ctx?.client && typeof ctx.client.getZaloOtpCapabilities === 'function') {
+      return await ctx.client.getZaloOtpCapabilities();
+    }
+    const fetchFn = resolveAcceptanceFetcher();
+    if (!fetchFn) {
+      throw new Error('Trình duyệt không hỗ trợ fetch');
+    }
+    const res = await fetchFn('/api/ctv-otp?action=capabilities', {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      ...(signal ? { signal } : {})
+    });
+    if (!res || !res.ok) {
+      const err = new Error(`HTTP ${res?.status || 0}`);
+      err.status = Number(res?.status || 0);
+      throw err;
+    }
+    return await res.json();
+  }
+
+  async function fetchTingeeConfigStatus(signal) {
+    if (ctx?.client && typeof ctx.client.getTingeeConfigStatus === 'function') {
+      return await ctx.client.getTingeeConfigStatus();
+    }
+    const fetchFn = resolveAcceptanceFetcher();
+    if (!fetchFn) {
+      throw new Error('Trình duyệt không hỗ trợ fetch');
+    }
+    const res = await fetchFn('/api/tingee-payment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ action: 'config_status' }),
+      ...(signal ? { signal } : {})
+    });
+    const data = await res.json().catch(() => null);
+    if (!res || !res.ok) {
+      const err = new Error(data?.message || `HTTP ${res?.status || 0}`);
+      err.status = Number(res?.status || 0);
+      err.code = data?.error || '';
+      throw err;
+    }
+    return data;
+  }
+
   async function loadStatus(isManualRefresh = false) {
     const seq = ++loadSeq;
     if (isManualRefresh) feedbackBox.hidden = true;
@@ -527,6 +942,7 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
           primaryMailbox: bootBoxes[0] || null,
           oauthConfigured: true,
           requiredDomain: '@timestravel.vn',
+          gmailSendMode: String(ctx?.bootstrap?.config?.gmailSendMode || 'preview_only'),
           tokenHealth: {
             isTestingModeWarning: Boolean(bootBoxes[0]?.tokenHealthWarning),
             warningMessage: String(bootBoxes[0]?.tokenHealthMessage || ''),
@@ -535,14 +951,16 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
           canConnect: !isPersonaReadOnly
         };
       }
-      if (destroyed || seq !== loadSeq) return;
+      if (destroyed || seq !== loadSeq) return null;
       currentStatus = res;
       renderStatusSection(currentStatus);
+      renderGmailAcceptanceCard(currentStatus, null);
       if (isManualRefresh) {
         ctx.onToast?.('Đã cập nhật trạng thái hộp thư Gmail.', 'success');
       }
+      return currentStatus;
     } catch (err) {
-      if (destroyed || seq !== loadSeq) return;
+      if (destroyed || seq !== loadSeq) return null;
       statusBody.innerHTML = '';
       const errBox = doc.createElement('div');
       errBox.className = 'ops-alert ops-alert-red';
@@ -553,8 +971,52 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
       retryBtn.textContent = 'Thử lại';
       retryBtn.addEventListener('click', () => loadStatus(true));
       statusBody.append(errBox, retryBtn);
+      renderGmailAcceptanceCard(null, err);
+      return null;
     }
   }
+
+  async function loadAcceptanceCenter(isManualRefresh = false) {
+    const seq = ++acceptanceSeq;
+    if (activeAbortCtrl) {
+      try { activeAbortCtrl.abort(); } catch (_) { /* ignore */ }
+    }
+    const AbortCtor = win?.AbortController || globalThis.AbortController;
+    activeAbortCtrl = typeof AbortCtor === 'function' ? new AbortCtor() : null;
+    const signal = activeAbortCtrl ? activeAbortCtrl.signal : undefined;
+
+    acceptanceRefreshBtn.disabled = true;
+    try {
+      const [, zaloSettled, tingeeSettled] = await Promise.allSettled([
+        loadStatus(false),
+        fetchZaloCapabilities(signal),
+        fetchTingeeConfigStatus(signal)
+      ]);
+      if (destroyed || seq !== acceptanceSeq) return;
+
+      if (zaloSettled.status === 'fulfilled') {
+        renderZaloAcceptanceCard(zaloSettled.value, null);
+      } else {
+        renderZaloAcceptanceCard(null, zaloSettled.reason || new Error('Lỗi tải Zalo OTP'));
+      }
+
+      if (tingeeSettled.status === 'fulfilled') {
+        renderTingeeAcceptanceCard(tingeeSettled.value, null);
+      } else {
+        renderTingeeAcceptanceCard(null, tingeeSettled.reason || new Error('Lỗi tải Tingee M24'));
+      }
+
+      if (isManualRefresh) {
+        ctx.onToast?.('Đã làm mới trạng thái nghiệm thu 3 cổng (Email · Zalo OTP · Tingee M24).', 'success');
+      }
+    } finally {
+      if (!destroyed && seq === acceptanceSeq) {
+        acceptanceRefreshBtn.disabled = false;
+      }
+    }
+  }
+
+  acceptanceRefreshBtn.addEventListener('click', () => loadAcceptanceCenter(true));
 
   // ==================== SECTION 2: 4-STEP GUIDE ====================
   const stepsCard = doc.createElement('section');
@@ -666,13 +1128,17 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
   }
   faqCard.append(faqHead, faqWrap);
 
-  wrap.append(header, feedbackBox, statusCard, stepsCard, modeCard, faqCard);
+  wrap.append(header, feedbackBox, statusCard, acceptanceSection, stepsCard, modeCard, faqCard);
   container.appendChild(wrap);
 
-  loadStatus(false);
+  loadAcceptanceCenter(false);
 
   return () => {
     destroyed = true;
+    if (activeAbortCtrl) {
+      try { activeAbortCtrl.abort(); } catch (_) { /* ignore */ }
+      activeAbortCtrl = null;
+    }
   };
 }
 

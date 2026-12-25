@@ -992,6 +992,84 @@ async function sendViaGasEmail({ email, otpCode, fullName, nowSec, secret, env, 
   }
 }
 
+function buildZaloReadiness(env, zaloLive) {
+  const hasAppId = Boolean(String(env?.ZALO_APP_ID || '').trim());
+  const hasAppSecret = Boolean(String(env?.ZALO_APP_SECRET || '').trim());
+  const hasTemplateId = Boolean(String(env?.ZALO_OTP_TEMPLATE_ID || '').trim());
+  const hasAccessOrRefreshToken = Boolean(
+    String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim()
+    || String(env?.ZALO_ZNS_REFRESH_TOKEN || '').trim()
+  );
+  const zaloPilotMode = String(env?.ZALO_OTP_PILOT_MODE || env?.OTP_PILOT_MODE || '').trim().toLowerCase() || 'off';
+  const liveDeliveryReady = Boolean(zaloLive);
+
+  const steps = [
+    {
+      id: 'ZALO_OA_PACKAGE',
+      label: 'Gói Zalo OA Tăng trưởng',
+      status: 'PASS',
+      detail: 'Đã nâng cấp Gói Tăng trưởng 25/12/2026 – 24/12/2027'
+    },
+    {
+      id: 'ZALO_APP_CREDENTIALS',
+      label: 'Thông số ứng dụng Zalo App',
+      status: (hasAppId && hasAppSecret) ? 'PASS' : 'BLOCKED',
+      detail: (hasAppId && hasAppSecret)
+        ? 'Đã nạp đủ ZALO_APP_ID và ZALO_APP_SECRET trên Cloudflare Pages'
+        : 'Thiếu ZALO_APP_ID / ZALO_APP_SECRET trên Cloudflare Pages'
+    },
+    {
+      id: 'ZALO_OTP_TEMPLATE',
+      label: 'Mẫu ZNS OTP đã duyệt',
+      status: hasTemplateId ? 'PASS' : 'BLOCKED',
+      detail: hasTemplateId
+        ? 'Đã nạp ZALO_OTP_TEMPLATE_ID mẫu ZNS OTP đã duyệt'
+        : 'Thiếu ZALO_OTP_TEMPLATE_ID mẫu ZNS OTP đã duyệt'
+    },
+    {
+      id: 'ZALO_OAUTH_TOKEN',
+      label: 'Ủy quyền OAuth OA v4',
+      status: hasAccessOrRefreshToken ? 'PASS' : 'BLOCKED',
+      detail: hasAccessOrRefreshToken
+        ? 'Đã cấp ZALO_ZNS_ACCESS_TOKEN / REFRESH_TOKEN (tự xoay vòng token OA v4 trên KV)'
+        : 'Chưa ủy quyền OAuth OA v4 để cấp ZALO_ZNS_ACCESS_TOKEN / REFRESH_TOKEN'
+    },
+    {
+      id: 'ZALO_LIVE_DELIVERY',
+      label: 'Kích hoạt gửi ZNS OTP thật',
+      status: liveDeliveryReady ? 'PASS' : 'PENDING',
+      detail: liveDeliveryReady
+        ? 'Đã sẵn sàng gửi ZNS OTP thật trên hệ thống Live'
+        : 'Đang tắt gửi ZNS thật (Fail-Closed / Pilot) cho tới khi đủ bước 2–4'
+    }
+  ];
+
+  const firstPending = steps.find((s) => s.status !== 'PASS');
+  const blockedAtStep = firstPending ? firstPending.id : 'NONE_READY';
+
+  const nextActionMap = {
+    ZALO_APP_CREDENTIALS: 'Quản trị viên nạp ZALO_APP_ID và ZALO_APP_SECRET vào Cloudflare Pages Secrets để mở khóa bước kết nối Zalo OA.',
+    ZALO_OTP_TEMPLATE: 'Quản trị viên tạo/duyệt mẫu ZNS OTP trên Zalo Cloud và nạp ZALO_OTP_TEMPLATE_ID vào Cloudflare Pages Secrets.',
+    ZALO_OAUTH_TOKEN: 'Quản trị viên hoàn tất ủy quyền OAuth OA v4 và nạp ZALO_ZNS_REFRESH_TOKEN (hoặc ZALO_ZNS_ACCESS_TOKEN) vào Cloudflare Pages Secrets.',
+    ZALO_LIVE_DELIVERY: 'Hoàn tất cấu hình đầy đủ thông số Zalo ZNS trên Cloudflare Pages để kích hoạt gửi mã OTP thật trên Live.',
+    NONE_READY: 'Cổng Zalo OA / ZNS OTP đã đủ điều kiện và sẵn sàng gửi mã OTP thật cho CTV.'
+  };
+
+  return {
+    oaPackageActive: true,
+    oaPackageLabel: 'Zalo OA Gói Tăng trưởng (25/12/2026 – 24/12/2027)',
+    hasAppId,
+    hasAppSecret,
+    hasTemplateId,
+    hasAccessOrRefreshToken,
+    zaloPilotMode,
+    liveDeliveryReady,
+    steps,
+    blockedAtStep,
+    nextActionVi: nextActionMap[blockedAtStep] || nextActionMap.ZALO_LIVE_DELIVERY
+  };
+}
+
 export async function onRequestGet(context) {
   const { request, env } = context;
   const url = new URL(request.url);
@@ -1002,6 +1080,7 @@ export async function onRequestGet(context) {
   const dataEnv = resolveOtpDataEnv(request, env);
   const zaloLive = hasZaloLiveCredentials(env);
   const zaloPilotSim = isZaloPilotSimEnabled(request, env, 'zalo');
+  const zaloReadiness = buildZaloReadiness(env, zaloLive);
   return jsonResponse({
     ok: true,
     email: true,
@@ -1010,7 +1089,8 @@ export async function onRequestGet(context) {
     dataEnv,
     pilotSimBannedOnLive: dataEnv === 'live',
     challengeTtlSec: OTP_CHALLENGE_TTL_SEC,
-    cooldownSec: OTP_COOLDOWN_SEC
+    cooldownSec: OTP_COOLDOWN_SEC,
+    zaloReadiness
   });
 }
 
