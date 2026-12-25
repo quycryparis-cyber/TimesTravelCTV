@@ -129,9 +129,12 @@ const EMAIL_READ_ONLY_ACTIONS = new Set([
   'preview_customer_email',
   'get_email_signature',
   'get_last_sender_recipient',
+  'get_mail_connection_status',
   'get_thread',
   'list_pending_attach_threads'
 ]);
+
+const PERMANENT_GMAIL_MODE_RECOMMENDED = 'Google Workspace Internal (0đ phí, vĩnh viễn không hết hạn 7 ngày)';
 
 const SIGNATURE_EMBED_MARKER = '<!-- tt-sig-v1 -->';
 const SIGNATURE_MAX_IMAGE_BYTES = 300 * 1024;
@@ -964,6 +967,67 @@ async function handleGetLastSenderRecipient({ env, saToken, actor, config, body,
   });
 }
 
+function canActorConnectMailbox(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isPersonaReadOnly === true || actor.isPilotPersonaReadOnly === true) return false;
+  if (isCtvOrPilotCtvActor(actor)) return false;
+  if (actor.permissions?.ops_email_send === false) return false;
+  return Boolean(
+    actor.isSuperAdmin
+    || actor.isManager
+    || actor.isOperator
+    || actor.canSendSupplierEmail === true
+    || actor.permissions?.ai_email_connect === true
+    || actor.permissions?.ops_email_send === true
+    || String(actor.email || '').trim().toLowerCase().endsWith(COMPANY_DOMAIN)
+  );
+}
+
+async function handleGetMailConnectionStatus({ env, saToken, actor, config, fetcher, corsHeaders }) {
+  const authorizedMailboxes = await listAuthorizedMailboxes(env, saToken, actor, fetcher);
+  const mailboxes = authorizedMailboxes.map((cred) => ({
+    ...toSafeMailboxSummary(cred, actor),
+    connectedAt: String(cred.connectedAt || ''),
+    updatedAt: String(cred.updatedAt || '')
+  }));
+  const actorEmail = String(actor?.email || '').trim().toLowerCase();
+  const primaryMailbox = mailboxes.find((m) => m.mailboxScope === 'personal' && m.companyEmail === actorEmail)
+    || mailboxes[0]
+    || null;
+  const connected = mailboxes.length > 0;
+  const oauthConfigured = Boolean(
+    String(env?.GOOGLE_OAUTH_CLIENT_ID || '').trim()
+    && String(env?.GOOGLE_OAUTH_CLIENT_SECRET || '').trim()
+    && String(env?.OPS_OAUTH_MASTER_KEY || '').trim()
+  );
+  const warningMailbox = mailboxes.find((m) => m.tokenHealthWarning === true) || null;
+  const isTestingModeWarning = Boolean(primaryMailbox?.tokenHealthWarning || warningMailbox?.tokenHealthWarning);
+  const warningMessage = isTestingModeWarning
+    ? String(
+      primaryMailbox?.tokenHealthMessage
+      || warningMailbox?.tokenHealthMessage
+      || 'Ứng dụng Google OAuth đang ở chế độ Testing — kết nối Gmail có thể tự hết hạn sau 7 ngày. Hãy bấm "Gia hạn kết nối Gmail ngay" hoặc chuyển sang Google Workspace Internal để dùng vĩnh viễn 0đ phí.'
+    )
+    : '';
+  const canConnect = canActorConnectMailbox(actor);
+
+  return jsonResponse({
+    ok: true,
+    connected,
+    mailboxes,
+    primaryMailbox,
+    oauthConfigured,
+    requiredDomain: COMPANY_DOMAIN,
+    gmailSendMode: String(config?.gmailSendMode || 'preview_only'),
+    tokenHealth: {
+      isTestingModeWarning,
+      warningMessage,
+      permanentModeRecommended: PERMANENT_GMAIL_MODE_RECOMMENDED
+    },
+    canConnect
+  }, 200, corsHeaders);
+}
+
 async function handleSimulatePilotSend({ env, saToken, actor, config, body, fetcher, corsHeaders }) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (roBlock) return roBlock;
@@ -976,10 +1040,12 @@ async function handleSimulatePilotSend({ env, saToken, actor, config, body, fetc
   }
 
   let order = null;
+  let items = [];
   let targetItem = null;
   if (body.orderCode) {
     const loaded = await loadOrderAndItems(env, saToken, body.orderCode, body.itemId, fetcher);
     order = loaded.order;
+    items = Array.isArray(loaded.items) ? loaded.items : [];
     targetItem = loaded.targetItem;
     if (!order) return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404);
     const simStaffBranchByEmail = isBranchScopedManager(actor)
@@ -987,8 +1053,11 @@ async function handleSimulatePilotSend({ env, saToken, actor, config, body, fetc
       ? await loadStaffBranchByEmail(env, saToken, fetcher)
       : null;
     if (!canActorAccessOrder(actor, order, { staffBranchByEmail: simStaffBranchByEmail })) return jsonResponse({ ok: false, error: 'ORDER_ACCESS_DENIED' }, 403);
-    if (order.dataEnv === 'live') {
+    if (order.dataEnv && order.dataEnv !== 'pilot') {
       return jsonResponse({ ok: false, error: 'PILOT_ONLY_SIMULATION', message: 'Không được mô phỏng trên đơn Live.' }, 403);
+    }
+    if (body.itemId && !targetItem) {
+      return jsonResponse({ ok: false, error: 'ORDER_ITEM_NOT_FOUND' }, 404);
     }
     enforceOrderNotLocked(order);
   }
@@ -1016,6 +1085,9 @@ async function handleSimulatePilotSend({ env, saToken, actor, config, body, fetc
   const outboxId = buildOutboxId(order?.orderCode || canonicalCode || 'PILOT', targetItem?.itemId || 'sim', isSuccess ? 'sim_ok' : 'sim_err');
   const historyDocId = canonicalCode ? buildSenderHistoryDocId('pilot', actor.email, canonicalCode) : '';
 
+  let updatedItem = null;
+  let nextOrderStatus = order?.status || '';
+
   await runFirestoreTransaction(env, saToken, async (tx) => {
     tx.set(OPS_COLLECTIONS.OUTBOUND_OUTBOX, outboxId, {
       outboxId,
@@ -1035,6 +1107,28 @@ async function handleSimulatePilotSend({ env, saToken, actor, config, body, fetc
       createdAt: nowIso,
       updatedAt: nowIso
     });
+
+    // T21-M14: Atomically transition item to waiting_supplier + sync order & sharded index so Dashboard updates immediately (0 real Gmail sent)
+    if (isSuccess && order && targetItem) {
+      updatedItem = {
+        ...targetItem,
+        itemStatus: OPS_ITEM_STATUSES.WAITING_SUPPLIER,
+        emailSentAt: nowIso,
+        emailSentMode: 'pilot_sim',
+        lastSentAt: nowIso,
+        lastSentBy: actor.email,
+        lastDeliveryMode: 'PILOT_SIMULATED',
+        lastSendError: '',
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.ORDER_ITEMS, targetItem.itemId, updatedItem);
+      const hasTarget = items.some((it) => it.itemId === targetItem.itemId);
+      const nextItems = hasTarget
+        ? items.map((it) => (it.itemId === targetItem.itemId ? updatedItem : it))
+        : [...items, updatedItem];
+      nextOrderStatus = deriveOrderStatusFromItems(order, nextItems);
+      await syncOrderAndIndexInTx(tx, env, { ...order, status: nextOrderStatus, updatedAt: nowIso });
+    }
 
     // ONLY persist sender recipient history when outcome === 'success' AND supplierCode exists.
     // NEVER overwrite shared ops_suppliers directory!
@@ -1066,6 +1160,8 @@ async function handleSimulatePilotSend({ env, saToken, actor, config, body, fetc
         supplierCode: canonicalCode,
         outcome: isSuccess ? 'success' : 'error',
         savedHistory: Boolean(isSuccess && canonicalCode),
+        itemStatus: updatedItem?.itemStatus || targetItem?.itemStatus || '',
+        orderStatus: nextOrderStatus,
         to: toEmail,
         supplierCc
       }
@@ -1081,6 +1177,12 @@ async function handleSimulatePilotSend({ env, saToken, actor, config, body, fetc
     historyDocId: isSuccess ? historyDocId : '',
     dataEnv: 'pilot',
     mode: 'pilot_simulation',
+    orderCode: order?.orderCode || '',
+    itemId: targetItem?.itemId || '',
+    itemStatus: updatedItem?.itemStatus || targetItem?.itemStatus || '',
+    orderStatus: nextOrderStatus,
+    emailSentAt: updatedItem?.emailSentAt || '',
+    emailSentMode: updatedItem?.emailSentMode || '',
     supplierCode: canonicalCode,
     to: toEmail,
     supplierCc,
@@ -1088,7 +1190,7 @@ async function handleSimulatePilotSend({ env, saToken, actor, config, body, fetc
     mandatoryCc: [...OPS_DEFAULT_CC],
     outboxId,
     message: isSuccess
-      ? 'Mô phỏng gửi thành công (Pilot, 0 gửi Gmail thật). Đã lưu lịch sử người nhận riêng của bạn cho nút "Dùng email lần trước".'
+      ? 'Mô phỏng gửi thành công (Pilot, 0 gửi Gmail thật). Trạng thái đơn đã chuyển sang Chờ NCC và đã lưu lịch sử người nhận riêng cho nút "Dùng email lần trước".'
       : 'Mô phỏng gửi lỗi (Pilot, 0 gửi Gmail thật). Hệ thống KHÔNG lưu lịch sử người nhận cho lần gửi lỗi này.'
   });
 }
@@ -4172,11 +4274,7 @@ async function handleSendTestSignatureEmail({ env, saToken, actor, config, body,
 async function handleOAuthStart({ request, env, actor, body, corsHeaders }) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (roBlock) return roBlock;
-  const canConnect = actor.isSuperAdmin
-    || actor.isManager
-    || actor.permissions?.ai_email_connect === true
-    || actor.permissions?.ops_email_send === true;
-  if (!canConnect) {
+  if (!canActorConnectMailbox(actor)) {
     return jsonResponse({ ok: false, error: 'OAUTH_CONNECT_FORBIDDEN' }, 403);
   }
   const masterKey = requireOAuthMasterKey(env);
@@ -4293,6 +4391,7 @@ export async function onRequestPost(context) {
     if (action === 'upload_signature_image') return await handleUploadSignatureImage(ctx);
     if (action === 'send_test_signature_email') return await handleSendTestSignatureEmail(ctx);
     if (action === 'get_last_sender_recipient') return await handleGetLastSenderRecipient(ctx);
+    if (action === 'get_mail_connection_status') return await handleGetMailConnectionStatus(ctx);
     if (action === 'simulate_pilot_send') return await handleSimulatePilotSend(ctx);
     if (action === 'send_item_email') return await handleSendItemEmail(ctx);
     if (action === 'send_cancel_reply_all') return await handleSendCancelReplyAll(ctx);

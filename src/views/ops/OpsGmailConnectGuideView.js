@@ -1,0 +1,680 @@
+/**
+ * Times Travel CTV v6.8.42 — Gmail OAuth Connection Status & Step-by-Step Guide View
+ * Lazy-loaded from Menu -> Quan ly -> Cai dat ca nhan -> Ket noi Gmail & Huong dan (0 KB in CTV portal).
+ * STRICT RULES: ZERO Unicode Emoji, ZERO external CDN, mobile (390px) + desktop responsive.
+ */
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function createGuideIconSvg(doc, kind) {
+  const svg = doc.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('width', '18');
+  svg.setAttribute('height', '18');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'ops-gmail-guide-icon');
+
+  const addPath = (d) => {
+    const p = doc.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  };
+
+  if (kind === 'mail') {
+    addPath('M3 5.5A1.5 1.5 0 0 1 4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9z');
+    addPath('M3.5 5.5L10 10.5l6.5-5');
+  } else if (kind === 'check') {
+    addPath('M10 17.5a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15z');
+    addPath('M6.8 10.2l2.2 2.2 4.3-4.6');
+  } else if (kind === 'warn') {
+    addPath('M10 3.2L17.2 16H2.8L10 3.2z');
+    addPath('M10 8v3.6M10 14.1h.01');
+  } else if (kind === 'shield') {
+    addPath('M10 2.8l6 2.5v4.5c0 3.8-2.6 6.8-6 7.7-3.4-.9-6-3.9-6-7.7V5.3l6-2.5z');
+    addPath('M7.5 10.2l1.8 1.8 3.4-3.6');
+  } else if (kind === 'refresh') {
+    addPath('M16 10a6 6 0 1 1-1.8-4.3');
+    addPath('M16 4v3.2h-3.2');
+  } else if (kind === 'link') {
+    addPath('M8.5 11.5l3-3');
+    addPath('M7 13.5l-1.5 1.5a2.5 2.5 0 0 1-3.5-3.5L3.5 10');
+    addPath('M13 6.5l1.5-1.5a2.5 2.5 0 0 1 3.5 3.5L16.5 10');
+  } else if (kind === 'pen') {
+    addPath('M13.8 3.6l2.6 2.6-8.9 8.9-3.3.7.7-3.3 8.9-8.9z');
+  }
+  return svg;
+}
+
+const GUIDE_STEPS = Object.freeze([
+  {
+    num: 1,
+    title: 'Đăng nhập Khu làm việc (/KLV)',
+    desc: 'Đăng nhập Khu làm việc (/KLV) bằng tài khoản nhân sự đã được cấp quyền.'
+  },
+  {
+    num: 2,
+    title: 'Chọn đúng hộp thư @timestravel.vn',
+    desc: 'Bấm nút "Kết nối Gmail công ty ngay" và chọn đúng tài khoản hộp thư công ty @timestravel.vn.'
+  },
+  {
+    num: 3,
+    title: 'Cấp quyền gửi & đồng bộ phản hồi NCC',
+    desc: 'Cấp quyền gửi & đồng bộ phản hồi NCC trên màn hình Google (nếu thấy cảnh báo "Google chưa xác minh ứng dụng này" ở chế độ thử nghiệm -> bấm "Nâng cao" -> chọn "Đi tới ctv.timestravel.vn (không an toàn)" -> bấm "Tiếp tục").'
+  },
+  {
+    num: 4,
+    title: 'Kiểm tra lại trạng thái & bắt đầu gửi',
+    desc: 'Quay lại trang này bấm "Kiểm tra lại trạng thái" — từ lúc này mọi email đặt phòng & trả lời NCC sẽ gửi trực tiếp bằng chính hộp thư của bạn kèm chữ ký riêng (lưu trong mục Đã gửi Gmail, tự động CC 3 địa chỉ nội bộ theo quy định).'
+  }
+]);
+
+const MODE_COMPARISON_TIERS = Object.freeze([
+  {
+    key: 'workspace_internal',
+    badge: 'Khuyên dùng · 0đ phí & VĨNH VIỄN',
+    title: 'Google Workspace Internal',
+    recommended: true,
+    points: [
+      'Đặt Google Cloud OAuth App ở chế độ Internal trong tổ chức Google Workspace timestravel.vn.',
+      'Nhân viên @timestravel.vn kết nối 1 lần dùng mãi mãi — 0 hết hạn 7 ngày.',
+      '0 màn hình cảnh báo đỏ "Google chưa xác minh ứng dụng", 0 tốn phí kiểm định Google CASA.'
+    ]
+  },
+  {
+    key: 'external_testing',
+    badge: '0đ phí · Gia hạn 1 chạm mỗi 7 ngày',
+    title: 'External – Testing',
+    recommended: false,
+    points: [
+      'Dùng tạm khi chưa chuyển Workspace Internal hoặc dùng dự án Google Cloud ngoài tổ chức.',
+      'Tối đa 100 email Test Users; Google tự thu hồi token sau 7 ngày.',
+      'Khi hết hạn, nhân viên chỉ cần bấm lại nút "Gia hạn kết nối Gmail ngay" mất 10 giây.'
+    ]
+  },
+  {
+    key: 'security',
+    badge: 'An toàn & Minh bạch',
+    title: 'Bảo mật dữ liệu hộp thư',
+    recommended: false,
+    points: [
+      'Token OAuth được mã hóa AES-256-GCM phía máy chủ Cloudflare — tuyệt đối không lưu mật khẩu Gmail.',
+      'Hệ thống không bao giờ tự ý gửi thư khi nhân viên chưa bấm xác nhận gửi.',
+      'Mọi thư gửi đi đều lưu trong mục Đã gửi Gmail và tự động CC 3 địa chỉ nội bộ theo quy định.'
+    ]
+  }
+]);
+
+const FAQ_ITEMS = Object.freeze([
+  {
+    id: 'popup_blocked',
+    q: 'Trình duyệt chặn cửa sổ bật lên (Popup Blocked)',
+    a: 'Nếu trình duyệt chặn cửa sổ đăng nhập Google, hãy cho phép bật cửa sổ cho ctv.timestravel.vn ở thanh địa chỉ hoặc bấm vào liên kết "Mở trang đăng nhập Google trong tab mới" hiện ngay bên dưới nút kết nối.'
+  },
+  {
+    id: 'wrong_domain',
+    q: 'Chọn nhầm tài khoản @gmail.com thay vì @timestravel.vn',
+    a: 'Hệ thống chỉ chấp nhận hộp thư công ty đuôi @timestravel.vn để đảm bảo nhận diện thương hiệu và chống giả mạo (lỗi INVALID_COMPANY_MAILBOX). Hãy bấm kết nối lại và chọn đúng tài khoản @timestravel.vn của bạn.'
+  },
+  {
+    id: 'missing_refresh_token',
+    q: 'Gặp lỗi MISSING_REFRESH_TOKEN khi kết nối lại',
+    a: 'Lỗi xảy ra khi Google không cấp lại mã làm mới trong lần ủy quyền lại. Hãy mở myaccount.google.com/permissions, thu hồi quyền ứng dụng Times Travel cũ rồi quay lại bấm "Kết nối Gmail công ty ngay (1 chạm)" để cấp quyền sạch.'
+  },
+  {
+    id: 'expired_7_days',
+    q: 'Kết nối bị hết hạn sau 7 ngày (chế độ Testing)',
+    a: 'Nếu Google Cloud App đang để chế độ External – Testing, token tự hết hạn sau 7 ngày. Nhân viên chỉ cần bấm "Gia hạn kết nối Gmail ngay" (mất 10 giây), hoặc Quản trị viên chuyển OAuth Consent Screen sang chế độ Google Workspace Internal để dùng vĩnh viễn 0đ phí.'
+  }
+]);
+
+function formatDateTimeShort(iso) {
+  const raw = String(iso || '').trim();
+  if (!raw) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(raw);
+  if (m) return `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}`;
+  return raw;
+}
+
+export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {}) {
+  const doc = ctx?.doc || container?.ownerDocument || document;
+  const win = ctx?.window || doc.defaultView || globalThis.window;
+  if (!container) return () => {};
+  container.innerHTML = '';
+
+  const actor = ctx?.actor || ctx?.bootstrap?.actor || {};
+  const actorEmail = String(actor.email || '').trim().toLowerCase();
+  const isPersonaReadOnly = Boolean(
+    actor.isPilotPersonaReadOnly === true
+    || actor.isPersonaReadOnly === true
+    || actor.pilotPersonaActive === 'accountant'
+    || actor.pilotPersonaActive === 'founder'
+  );
+  const isCtvSession = Boolean(
+    actor.isCtv === true
+    || String(actor.staffRole || actor.role || '').toLowerCase() === 'ctv'
+    || String(actor.pilotPersonaActive || '').toLowerCase() === 'ctv'
+  );
+
+  let destroyed = false;
+  let loadSeq = 0;
+  let currentStatus = null;
+
+  const wrap = doc.createElement('div');
+  wrap.className = 'ops-gmail-guide-shell';
+  wrap.setAttribute('data-gmail-connect-guide-view', 'true');
+
+  // Header
+  const header = doc.createElement('div');
+  header.className = 'ops-gmail-guide-head';
+  const eyebrow = doc.createElement('p');
+  eyebrow.className = 'ops-eyebrow';
+  eyebrow.textContent = 'CÀI ĐẶT CÁ NHÂN / KẾT NỐI GMAIL';
+  const title = doc.createElement('h1');
+  title.className = 'ops-page-title';
+  title.textContent = 'Kết nối Gmail công ty & Hướng dẫn';
+  const subtitle = doc.createElement('p');
+  subtitle.className = 'ops-page-sub';
+  subtitle.textContent = 'Kết nối trực tiếp hộp thư @timestravel.vn để gửi booking và đồng bộ phản hồi nhà cung cấp ngay trong Khu làm việc.';
+  header.append(eyebrow, title, subtitle);
+
+  if (isCtvSession) {
+    const blocked = doc.createElement('div');
+    blocked.className = 'ops-alert ops-alert-red';
+    blocked.textContent = 'Tài khoản CTV không có quyền kết nối hộp thư công ty @timestravel.vn.';
+    wrap.append(header, blocked);
+    container.appendChild(wrap);
+    return () => { destroyed = true; };
+  }
+
+  // Feedback banner
+  const feedbackBox = doc.createElement('div');
+  feedbackBox.hidden = true;
+
+  function showFeedback(kind, msg, fallbackAuthUrl = '') {
+    feedbackBox.hidden = !msg;
+    feedbackBox.className = `ops-alert ops-alert-${kind}`;
+    feedbackBox.innerHTML = '';
+    if (!msg) return;
+    const txt = doc.createElement('div');
+    txt.textContent = msg;
+    feedbackBox.appendChild(txt);
+    if (fallbackAuthUrl) {
+      const linkRow = doc.createElement('div');
+      linkRow.style.marginTop = '8px';
+      const anchor = doc.createElement('a');
+      anchor.href = fallbackAuthUrl;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      anchor.className = 'ops-btn ops-btn-primary ops-btn-sm';
+      anchor.setAttribute('data-gmail-fallback-link', 'true');
+      anchor.textContent = 'Mở trang đăng nhập Google trong tab mới';
+      linkRow.appendChild(anchor);
+      feedbackBox.appendChild(linkRow);
+    }
+  }
+
+  // ==================== SECTION 1: LIVE CONNECTION STATUS ====================
+  const statusCard = doc.createElement('section');
+  statusCard.className = 'ops-gmail-guide-card';
+  statusCard.setAttribute('data-gmail-section', 'status');
+
+  const statusHead = doc.createElement('div');
+  statusHead.className = 'ops-gmail-guide-section-head';
+  const statusTitleWrap = doc.createElement('div');
+  statusTitleWrap.className = 'ops-gmail-guide-title-row';
+  statusTitleWrap.appendChild(createGuideIconSvg(doc, 'mail'));
+  const statusTitle = doc.createElement('h2');
+  statusTitle.className = 'ops-gmail-guide-section-title';
+  statusTitle.textContent = '1. Trạng thái hộp thư hiện tại';
+  statusTitleWrap.appendChild(statusTitle);
+  statusHead.appendChild(statusTitleWrap);
+
+  const statusBody = doc.createElement('div');
+  statusBody.className = 'ops-gmail-guide-status-body';
+  statusBody.setAttribute('data-gmail-status-body', 'true');
+  statusBody.innerHTML = '<div class="ops-loading-box">Đang kiểm tra trạng thái kết nối Gmail...</div>';
+
+  statusCard.append(statusHead, statusBody);
+
+  async function triggerOAuthConnect(btnEl) {
+    if (isPersonaReadOnly) {
+      showFeedback('amber', 'Chế độ xem thử vai trò (chỉ đọc) không thể thực hiện kết nối OAuth.');
+      return;
+    }
+    if (!ctx?.client || typeof ctx.client.startGmailOAuth !== 'function') {
+      showFeedback('red', 'Trình khách chưa hỗ trợ khởi tạo kết nối Gmail OAuth.');
+      return;
+    }
+    feedbackBox.hidden = true;
+    const prevLabel = btnEl.textContent;
+    btnEl.disabled = true;
+    btnEl.textContent = 'Đang mở trang đăng nhập Google...';
+    try {
+      const res = await ctx.client.startGmailOAuth({
+        mailboxScope: 'personal',
+        loginHint: actorEmail
+      });
+      if (destroyed) return;
+      const authUrl = String(res?.authorizeUrl || '').trim();
+      if (!authUrl) {
+        throw new Error('Máy chủ không trả về đường dẫn ủy quyền Google OAuth.');
+      }
+      let opened = null;
+      try {
+        if (win && typeof win.open === 'function') {
+          opened = win.open(authUrl, 'tt_gmail_oauth', 'width=560,height=720,noopener,noreferrer');
+        }
+      } catch (_) {
+        opened = null;
+      }
+      if (opened) {
+        showFeedback(
+          'blue',
+          'Đã mở cửa sổ đăng nhập Google. Sau khi chọn hộp thư @timestravel.vn và bấm Tiếp tục, hãy quay lại đây bấm "Kiểm tra lại trạng thái".',
+          authUrl
+        );
+      } else {
+        showFeedback(
+          'amber',
+          'Trình duyệt vừa chặn cửa sổ bật lên. Vui lòng bấm nút bên dưới để mở trang đăng nhập Google trong tab mới.',
+          authUrl
+        );
+      }
+      ctx.onToast?.('Đã tạo phiên kết nối Gmail công ty.', 'info');
+    } catch (err) {
+      if (destroyed) return;
+      const code = String(err?.code || '');
+      if (code === 'GOOGLE_OAUTH_NOT_CONFIGURED' || code === 'MISSING_OPS_OAUTH_MASTER_KEY') {
+        showFeedback('amber', 'Máy chủ chưa hoàn tất cấu hình biến môi trường Google OAuth. Vui lòng báo Quản trị viên hệ thống.');
+      } else if (code === 'OAUTH_CONNECT_FORBIDDEN') {
+        showFeedback('red', 'Tài khoản hiện tại chưa được cấp quyền kết nối hộp thư công ty.');
+      } else {
+        showFeedback('red', err?.message || 'Không thể khởi tạo kết nối Gmail OAuth.');
+      }
+    } finally {
+      if (!destroyed) {
+        btnEl.disabled = false;
+        btnEl.textContent = prevLabel;
+      }
+    }
+  }
+
+  async function triggerSendTestEmail(btnEl) {
+    if (isPersonaReadOnly) {
+      showFeedback('amber', 'Chế độ xem thử vai trò (chỉ đọc) không thể gửi thử email.');
+      return;
+    }
+    if (!ctx?.client || typeof ctx.client.sendTestSignatureEmail !== 'function') {
+      showFeedback('amber', 'Chức năng gửi thử email kiểm tra hiện chưa sẵn sàng.');
+      return;
+    }
+    feedbackBox.hidden = true;
+    const prevLabel = btnEl.textContent;
+    btnEl.disabled = true;
+    btnEl.textContent = 'Đang gửi thử email...';
+    try {
+      const res = await ctx.client.sendTestSignatureEmail({});
+      if (destroyed) return;
+      showFeedback('blue', res?.message || 'Đã gửi thử email kiểm tra thành công.');
+      ctx.onToast?.('Đã gửi thử email kiểm tra.', 'success');
+    } catch (err) {
+      if (!destroyed) {
+        showFeedback('red', err?.message || 'Không thể gửi thử email kiểm tra.');
+      }
+    } finally {
+      if (!destroyed) {
+        btnEl.disabled = false;
+        btnEl.textContent = prevLabel;
+      }
+    }
+  }
+
+  function renderStatusSection(status) {
+    statusBody.innerHTML = '';
+    const connected = Boolean(status?.connected);
+    const mailboxes = Array.isArray(status?.mailboxes) ? status.mailboxes : [];
+    const primary = status?.primaryMailbox || mailboxes[0] || null;
+    const primaryEmail = String(primary?.companyEmail || '').trim();
+    const isTestingWarning = Boolean(status?.tokenHealth?.isTestingModeWarning || primary?.tokenHealthWarning);
+    const warningMsg = String(status?.tokenHealth?.warningMessage || primary?.tokenHealthMessage || '').trim();
+    const permanentRec = String(
+      status?.tokenHealth?.permanentModeRecommended
+      || 'Google Workspace Internal (0đ phí, vĩnh viễn không hết hạn 7 ngày)'
+    );
+    const oauthConfigured = status?.oauthConfigured !== false;
+    const canConnect = !isPersonaReadOnly && status?.canConnect !== false;
+
+    const stateKey = !connected
+      ? 'not_connected'
+      : (isTestingWarning ? 'connected_testing' : 'connected_permanent');
+    statusBody.setAttribute('data-gmail-connection-state', stateKey);
+
+    const statusRow = doc.createElement('div');
+    statusRow.className = 'ops-gmail-guide-status-row';
+
+    const badge = doc.createElement('div');
+    badge.className = `ops-gmail-guide-badge ${
+      stateKey === 'connected_permanent'
+        ? 'is-connected'
+        : (stateKey === 'connected_testing' ? 'is-warning' : 'is-disconnected')
+    }`;
+    badge.setAttribute('data-gmail-status-badge', stateKey);
+
+    if (stateKey === 'connected_permanent') {
+      badge.appendChild(createGuideIconSvg(doc, 'check'));
+      const txt = doc.createElement('span');
+      txt.textContent = `Đã kết nối hộp thư ${primaryEmail} (Ổn định lâu dài)`;
+      badge.appendChild(txt);
+    } else if (stateKey === 'connected_testing') {
+      badge.appendChild(createGuideIconSvg(doc, 'warn'));
+      const txt = doc.createElement('span');
+      txt.textContent = `Đã kết nối ${primaryEmail} — Cảnh báo chế độ Testing (cần gia hạn mỗi 7 ngày)`;
+      badge.appendChild(txt);
+    } else {
+      badge.appendChild(createGuideIconSvg(doc, 'mail'));
+      const txt = doc.createElement('span');
+      txt.textContent = `Chưa kết nối hộp thư ${status?.requiredDomain || '@timestravel.vn'}`;
+      badge.appendChild(txt);
+    }
+    statusRow.appendChild(badge);
+    statusBody.appendChild(statusRow);
+
+    if (isPersonaReadOnly) {
+      const roNote = doc.createElement('div');
+      roNote.className = 'ops-alert ops-alert-amber';
+      roNote.textContent = 'Đang ở chế độ xem thử vai trò (chỉ đọc): bạn xem được trạng thái hộp thư và hướng dẫn, các nút kết nối OAuth và gửi thử được khóa an toàn.';
+      statusBody.appendChild(roNote);
+    }
+
+    if (!oauthConfigured) {
+      const cfgWarn = doc.createElement('div');
+      cfgWarn.className = 'ops-alert ops-alert-amber';
+      cfgWarn.textContent = 'Máy chủ chưa cấu hình đủ thông số Google OAuth (Client ID / Secret / Master Key). Hãy liên hệ Quản trị viên để kích hoạt.';
+      statusBody.appendChild(cfgWarn);
+    }
+
+    if (stateKey === 'connected_testing') {
+      const warnBox = doc.createElement('div');
+      warnBox.className = 'ops-alert ops-alert-amber';
+      warnBox.textContent = warningMsg
+        ? `${warningMsg} Khuyến nghị: ${permanentRec}.`
+        : `Ứng dụng Google OAuth đang ở chế độ Testing (tự thu hồi sau 7 ngày). Khuyến nghị chuyển sang ${permanentRec}.`;
+      statusBody.appendChild(warnBox);
+    } else if (stateKey === 'not_connected') {
+      const infoNote = doc.createElement('p');
+      infoNote.className = 'ops-gmail-guide-muted';
+      infoNote.textContent = `Kết nối hộp thư công ty ${status?.requiredDomain || '@timestravel.vn'} để gửi booking trực tiếp bằng chính email của bạn (tự động gắn chữ ký riêng và CC 3 địa chỉ nội bộ).`;
+      statusBody.appendChild(infoNote);
+    }
+
+    // Action Buttons
+    const actionsRow = doc.createElement('div');
+    actionsRow.className = 'ops-gmail-guide-actions';
+
+    if (stateKey === 'not_connected') {
+      const connectBtn = doc.createElement('button');
+      connectBtn.type = 'button';
+      connectBtn.className = 'ops-btn ops-btn-primary';
+      connectBtn.setAttribute('data-gmail-action', 'connect');
+      connectBtn.disabled = !canConnect || !oauthConfigured;
+      connectBtn.appendChild(createGuideIconSvg(doc, 'link'));
+      connectBtn.appendChild(doc.createTextNode('Kết nối Gmail công ty ngay (1 chạm)'));
+      connectBtn.addEventListener('click', () => triggerOAuthConnect(connectBtn));
+      actionsRow.appendChild(connectBtn);
+    } else if (stateKey === 'connected_testing') {
+      const renewBtn = doc.createElement('button');
+      renewBtn.type = 'button';
+      renewBtn.className = 'ops-btn ops-btn-primary';
+      renewBtn.setAttribute('data-gmail-action', 'renew');
+      renewBtn.disabled = !canConnect || !oauthConfigured;
+      renewBtn.appendChild(createGuideIconSvg(doc, 'refresh'));
+      renewBtn.appendChild(doc.createTextNode('Gia hạn kết nối Gmail ngay'));
+      renewBtn.addEventListener('click', () => triggerOAuthConnect(renewBtn));
+      actionsRow.appendChild(renewBtn);
+    } else {
+      const reconnectBtn = doc.createElement('button');
+      reconnectBtn.type = 'button';
+      reconnectBtn.className = 'ops-btn ops-btn-outline';
+      reconnectBtn.setAttribute('data-gmail-action', 'connect');
+      reconnectBtn.disabled = !canConnect || !oauthConfigured;
+      reconnectBtn.appendChild(createGuideIconSvg(doc, 'link'));
+      reconnectBtn.appendChild(doc.createTextNode('Kết nối thêm / Làm mới hộp thư'));
+      reconnectBtn.addEventListener('click', () => triggerOAuthConnect(reconnectBtn));
+      actionsRow.appendChild(reconnectBtn);
+    }
+
+    const refreshBtn = doc.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'ops-btn ops-btn-outline';
+    refreshBtn.setAttribute('data-gmail-action', 'refresh');
+    refreshBtn.appendChild(createGuideIconSvg(doc, 'refresh'));
+    refreshBtn.appendChild(doc.createTextNode('Kiểm tra lại trạng thái'));
+    refreshBtn.addEventListener('click', () => loadStatus(true));
+    actionsRow.appendChild(refreshBtn);
+
+    if (connected) {
+      const testBtn = doc.createElement('button');
+      testBtn.type = 'button';
+      testBtn.className = 'ops-btn ops-btn-outline';
+      testBtn.setAttribute('data-gmail-action', 'send-test');
+      testBtn.disabled = isPersonaReadOnly;
+      testBtn.appendChild(createGuideIconSvg(doc, 'mail'));
+      testBtn.appendChild(doc.createTextNode('Gửi thử email kiểm tra'));
+      testBtn.addEventListener('click', () => triggerSendTestEmail(testBtn));
+      actionsRow.appendChild(testBtn);
+    }
+
+    const sigLinkBtn = doc.createElement('button');
+    sigLinkBtn.type = 'button';
+    sigLinkBtn.className = 'ops-btn ops-btn-outline';
+    sigLinkBtn.setAttribute('data-gmail-action', 'open-signature');
+    sigLinkBtn.appendChild(createGuideIconSvg(doc, 'pen'));
+    sigLinkBtn.appendChild(doc.createTextNode('Mở cài đặt Chữ ký email'));
+    sigLinkBtn.addEventListener('click', () => {
+      if (typeof ctx.navigate === 'function') ctx.navigate('email-signature', {});
+    });
+    actionsRow.appendChild(sigLinkBtn);
+
+    statusBody.appendChild(actionsRow);
+
+    // Authorized mailboxes summary list when connected
+    if (mailboxes.length > 0) {
+      const listEl = doc.createElement('div');
+      listEl.className = 'ops-gmail-guide-mailbox-list';
+      listEl.setAttribute('data-gmail-mailbox-list', 'true');
+      for (const mb of mailboxes) {
+        const row = doc.createElement('div');
+        row.className = 'ops-gmail-guide-mailbox-item';
+        const left = doc.createElement('div');
+        left.className = 'ops-gmail-guide-mailbox-info';
+        const addr = doc.createElement('strong');
+        addr.textContent = mb.companyEmail;
+        const meta = doc.createElement('span');
+        meta.className = 'ops-gmail-guide-muted';
+        const scopeText = mb.mailboxScope === 'shared_desk' ? 'Hộp thư dùng chung' : 'Hộp thư cá nhân';
+        const timePart = mb.updatedAt ? ` · Cập nhật ${formatDateTimeShort(mb.updatedAt)}` : '';
+        meta.textContent = `${scopeText}${timePart}`;
+        left.append(addr, meta);
+
+        const healthTag = doc.createElement('span');
+        healthTag.className = `ops-gmail-guide-pill ${mb.tokenHealthWarning ? 'is-warn' : 'is-ok'}`;
+        healthTag.textContent = mb.tokenHealthWarning ? 'Testing (7 ngày)' : 'Ổn định';
+        row.append(left, healthTag);
+        listEl.appendChild(row);
+      }
+      statusBody.appendChild(listEl);
+    }
+  }
+
+  async function loadStatus(isManualRefresh = false) {
+    const seq = ++loadSeq;
+    if (isManualRefresh) feedbackBox.hidden = true;
+    try {
+      let res = null;
+      if (ctx?.client && typeof ctx.client.getMailConnectionStatus === 'function') {
+        res = await ctx.client.getMailConnectionStatus();
+      } else {
+        const bootBoxes = Array.isArray(ctx?.bootstrap?.allowedMailboxes) ? ctx.bootstrap.allowedMailboxes : [];
+        res = {
+          ok: true,
+          connected: bootBoxes.length > 0,
+          mailboxes: bootBoxes,
+          primaryMailbox: bootBoxes[0] || null,
+          oauthConfigured: true,
+          requiredDomain: '@timestravel.vn',
+          tokenHealth: {
+            isTestingModeWarning: Boolean(bootBoxes[0]?.tokenHealthWarning),
+            warningMessage: String(bootBoxes[0]?.tokenHealthMessage || ''),
+            permanentModeRecommended: 'Google Workspace Internal (0đ phí, vĩnh viễn không hết hạn 7 ngày)'
+          },
+          canConnect: !isPersonaReadOnly
+        };
+      }
+      if (destroyed || seq !== loadSeq) return;
+      currentStatus = res;
+      renderStatusSection(currentStatus);
+      if (isManualRefresh) {
+        ctx.onToast?.('Đã cập nhật trạng thái hộp thư Gmail.', 'success');
+      }
+    } catch (err) {
+      if (destroyed || seq !== loadSeq) return;
+      statusBody.innerHTML = '';
+      const errBox = doc.createElement('div');
+      errBox.className = 'ops-alert ops-alert-red';
+      errBox.textContent = `Không thể kiểm tra trạng thái Gmail: ${err?.message || 'Lỗi kết nối máy chủ'}`;
+      const retryBtn = doc.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      retryBtn.textContent = 'Thử lại';
+      retryBtn.addEventListener('click', () => loadStatus(true));
+      statusBody.append(errBox, retryBtn);
+    }
+  }
+
+  // ==================== SECTION 2: 4-STEP GUIDE ====================
+  const stepsCard = doc.createElement('section');
+  stepsCard.className = 'ops-gmail-guide-card';
+  stepsCard.setAttribute('data-gmail-section', 'steps');
+
+  const stepsHead = doc.createElement('div');
+  stepsHead.className = 'ops-gmail-guide-title-row';
+  stepsHead.appendChild(createGuideIconSvg(doc, 'link'));
+  const stepsTitle = doc.createElement('h2');
+  stepsTitle.className = 'ops-gmail-guide-section-title';
+  stepsTitle.textContent = '2. Hướng dẫn 4 bước kết nối API Gmail trực tiếp trên Web';
+  stepsHead.appendChild(stepsTitle);
+
+  const stepsGrid = doc.createElement('ol');
+  stepsGrid.className = 'ops-gmail-guide-steps';
+  for (const st of GUIDE_STEPS) {
+    const li = doc.createElement('li');
+    li.className = 'ops-gmail-guide-step';
+    li.setAttribute('data-guide-step', String(st.num));
+
+    const numBadge = doc.createElement('span');
+    numBadge.className = 'ops-gmail-guide-step-num';
+    numBadge.textContent = `Bước ${st.num}`;
+
+    const stTitle = doc.createElement('h3');
+    stTitle.className = 'ops-gmail-guide-step-title';
+    stTitle.textContent = st.title;
+
+    const stDesc = doc.createElement('p');
+    stDesc.className = 'ops-gmail-guide-step-desc';
+    stDesc.textContent = st.desc;
+
+    li.append(numBadge, stTitle, stDesc);
+    stepsGrid.appendChild(li);
+  }
+  stepsCard.append(stepsHead, stepsGrid);
+
+  // ==================== SECTION 3: 0đ FEE & PERMANENT EXPLANATION ====================
+  const modeCard = doc.createElement('section');
+  modeCard.className = 'ops-gmail-guide-card';
+  modeCard.setAttribute('data-gmail-section', 'permanent-mode');
+
+  const modeHead = doc.createElement('div');
+  modeHead.className = 'ops-gmail-guide-title-row';
+  modeHead.appendChild(createGuideIconSvg(doc, 'shield'));
+  const modeTitle = doc.createElement('h2');
+  modeTitle.className = 'ops-gmail-guide-section-title';
+  modeTitle.textContent = '3. Cơ chế "0đ phí & Vĩnh viễn" và Bảo mật hộp thư';
+  modeHead.appendChild(modeTitle);
+
+  const modeGrid = doc.createElement('div');
+  modeGrid.className = 'ops-gmail-guide-compare';
+  for (const tier of MODE_COMPARISON_TIERS) {
+    const card = doc.createElement('article');
+    card.className = `ops-gmail-guide-tier${tier.recommended ? ' is-recommended' : ''}`;
+    card.setAttribute('data-gmail-tier', tier.key);
+
+    const badge = doc.createElement('span');
+    badge.className = `ops-gmail-guide-pill${tier.recommended ? ' is-ok' : ''}`;
+    badge.textContent = tier.badge;
+
+    const h3 = doc.createElement('h3');
+    h3.className = 'ops-gmail-guide-tier-title';
+    h3.textContent = tier.title;
+
+    const ul = doc.createElement('ul');
+    ul.className = 'ops-gmail-guide-tier-list';
+    for (const pt of tier.points) {
+      const li = doc.createElement('li');
+      li.textContent = pt;
+      ul.appendChild(li);
+    }
+
+    card.append(badge, h3, ul);
+    modeGrid.appendChild(card);
+  }
+  modeCard.append(modeHead, modeGrid);
+
+  // ==================== SECTION 4: TROUBLESHOOTING FAQ ACCORDION ====================
+  const faqCard = doc.createElement('section');
+  faqCard.className = 'ops-gmail-guide-card';
+  faqCard.setAttribute('data-gmail-section', 'faq');
+
+  const faqHead = doc.createElement('div');
+  faqHead.className = 'ops-gmail-guide-title-row';
+  faqHead.appendChild(createGuideIconSvg(doc, 'warn'));
+  const faqTitle = doc.createElement('h2');
+  faqTitle.className = 'ops-gmail-guide-section-title';
+  faqTitle.textContent = '4. Xử lý lỗi thường gặp';
+  faqHead.appendChild(faqTitle);
+
+  const faqWrap = doc.createElement('div');
+  faqWrap.className = 'ops-gmail-guide-faq';
+  for (const item of FAQ_ITEMS) {
+    const details = doc.createElement('details');
+    details.className = 'ops-gmail-guide-faq-item';
+    details.setAttribute('data-gmail-faq', item.id);
+
+    const summary = doc.createElement('summary');
+    summary.textContent = item.q;
+
+    const body = doc.createElement('p');
+    body.className = 'ops-gmail-guide-faq-body';
+    body.textContent = item.a;
+
+    details.append(summary, body);
+    faqWrap.appendChild(details);
+  }
+  faqCard.append(faqHead, faqWrap);
+
+  wrap.append(header, feedbackBox, statusCard, stepsCard, modeCard, faqCard);
+  container.appendChild(wrap);
+
+  loadStatus(false);
+
+  return () => {
+    destroyed = true;
+  };
+}
+
+export const renderOpsGmailConnectGuideView = mountOpsGmailConnectGuideView;
+export default mountOpsGmailConnectGuideView;

@@ -483,10 +483,39 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         alertsWrap.appendChild(a);
       }
 
-      if (!mailboxes.length) {
+      const primaryMailbox = mailboxes.find((m) => m && typeof m === 'object' && m.mailboxScope === 'personal')
+        || (mailboxes[0] && typeof mailboxes[0] === 'object' ? mailboxes[0] : null);
+      const hasPrimaryTokenWarning = Boolean(primaryMailbox?.tokenHealthWarning === true);
+
+      if ((!mailboxes.length || hasPrimaryTokenWarning) && !isCtvSession) {
         const a = doc.createElement('div');
-        a.className = 'ops-alert ops-alert-amber';
-        a.innerHTML = '<strong>Tài khoản chưa gắn hộp thư @timestravel.vn được cấp quyền gửi:</strong> Bạn vẫn lưu và xem trước bình thường; để gửi thật cho nhà cung cấp cần chuyển Sales có hộp thư công ty được phân quyền.';
+        a.className = 'ops-alert ops-alert-amber ops-gmail-notice-strip';
+        a.setAttribute('data-gmail-connect-strip', 'true');
+        const msgWrap = doc.createElement('div');
+        msgWrap.className = 'ops-gmail-notice-strip-text';
+        const strongEl = doc.createElement('strong');
+        if (!mailboxes.length) {
+          strongEl.textContent = 'Tài khoản chưa kết nối hộp thư @timestravel.vn được cấp quyền gửi: ';
+          msgWrap.append(
+            strongEl,
+            doc.createTextNode('Bạn vẫn lưu và xem trước bình thường; hãy kết nối hộp thư công ty để gửi email trực tiếp cho nhà cung cấp.')
+          );
+        } else {
+          strongEl.textContent = `Hộp thư ${primaryMailbox.companyEmail || '@timestravel.vn'} đang ở chế độ Testing (cần gia hạn mỗi 7 ngày): `;
+          msgWrap.append(
+            strongEl,
+            doc.createTextNode('Hãy gia hạn kết nối ngay hoặc xem hướng dẫn chuyển sang Google Workspace Internal (0đ phí, vĩnh viễn).')
+          );
+        }
+        const guideBtn = doc.createElement('button');
+        guideBtn.type = 'button';
+        guideBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        guideBtn.setAttribute('data-action', 'open-gmail-connect-guide');
+        guideBtn.textContent = 'Hướng dẫn & Kết nối Gmail';
+        guideBtn.addEventListener('click', () => {
+          if (typeof ctx.navigate === 'function') ctx.navigate('gmail-connect', {});
+        });
+        a.append(msgWrap, guideBtn);
         alertsWrap.appendChild(a);
       }
 

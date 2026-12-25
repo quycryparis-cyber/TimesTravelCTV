@@ -3959,3 +3959,480 @@ body.tt-ops-modal-open,
   overflow: auto;
   margin-top: 8px;
 }
+
+/* ==================== v6.8.42: T21-M16G FIXED BELL FOOTER ==================== */
+#tt-ops-root .ops-noti-popover {
+  max-height: min(76vh, 480px);
+  overflow: hidden;
+}
+
+#tt-ops-root .ops-noti-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  margin-top: 2px;
+  border-top: 1px solid var(--ops-border, #E8E2DA);
+  background: var(--ops-card, #FFFFFF);
+}
+
+#tt-ops-root .ops-noti-clear-all {
+  border: 1px solid #FECACA;
+  background: #FEF2F2;
+  color: #B91C1C;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  margin-left: auto;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+#tt-ops-root .ops-noti-clear-all:hover:not(:disabled) {
+  background: #FEE2E2;
+  border-color: #F87171;
+}
+
+#tt-ops-root .ops-noti-clear-all:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ==================== v6.8.42: GMAIL CONNECT GUIDE VIEW & PREVIEW STRIP ==================== */
+#tt-ops-root .ops-gmail-notice-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+#tt-ops-root .ops-gmail-notice-strip-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#tt-ops-root .ops-gmail-guide-shell {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-sizing: border-box;
+}
+
+#tt-ops-root .ops-gmail-guide-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#tt-ops-root .ops-gmail-guide-card {
+  background: var(--ops-card, #FFFFFF);
+  border: 1px solid var(--ops-border, #E8E2DA);
+  border-radius: 14px;
+  box-shadow: var(--ops-shadow);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+#tt-ops-root .ops-gmail-guide-section-head,
+#tt-ops-root .ops-gmail-guide-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-gmail-guide-section-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--ops-ink, #111827);
+  line-height: 1.35;
+}
+
+#tt-ops-root .ops-gmail-guide-icon {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+}
+
+#tt-ops-root .ops-gmail-guide-status-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-gmail-guide-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-gmail-guide-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  border: 1px solid transparent;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+#tt-ops-root .ops-gmail-guide-badge.is-connected {
+  background: #ECFDF5;
+  border-color: #6EE7B7;
+  color: #065F46;
+}
+
+#tt-ops-root .ops-gmail-guide-badge.is-warning {
+  background: #FFFBEB;
+  border-color: #F59E0B;
+  color: #92400E;
+}
+
+#tt-ops-root .ops-gmail-guide-badge.is-disconnected {
+  background: #FEF2F2;
+  border-color: #FECACA;
+  color: #991B1B;
+}
+
+#tt-ops-root .ops-gmail-guide-muted {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ops-muted, #6B7280);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+#tt-ops-root .ops-gmail-guide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+#tt-ops-root .ops-gmail-guide-actions .ops-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-gmail-guide-mailbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ops-border, #E8E2DA);
+}
+
+#tt-ops-root .ops-gmail-guide-mailbox-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ops-border, #E8E2DA);
+  background: #FAFAFB;
+}
+
+#tt-ops-root .ops-gmail-guide-mailbox-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#tt-ops-root .ops-gmail-guide-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--ops-input, #F3F4F6);
+  color: var(--ops-ink-soft, #374151);
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-gmail-guide-pill.is-ok {
+  background: #ECFDF5;
+  color: #065F46;
+  border: 1px solid #A7F3D0;
+}
+
+#tt-ops-root .ops-gmail-guide-pill.is-warn {
+  background: #FFFBEB;
+  color: #B45309;
+  border: 1px solid #FCD34D;
+}
+
+#tt-ops-root .ops-gmail-guide-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+#tt-ops-root .ops-gmail-guide-step {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--ops-border, #E8E2DA);
+  background: #FAFAFB;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-gmail-guide-step-num {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--ops-brand-soft, #FDF2F6);
+  color: var(--ops-brand, #A3164B);
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+#tt-ops-root .ops-gmail-guide-step-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ops-ink, #111827);
+}
+
+#tt-ops-root .ops-gmail-guide-step-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ops-ink-soft, #374151);
+  overflow-wrap: anywhere;
+}
+
+#tt-ops-root .ops-gmail-guide-compare {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+#tt-ops-root .ops-gmail-guide-tier {
+  padding: 13px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--ops-border, #E8E2DA);
+  background: #FFFFFF;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-gmail-guide-tier.is-recommended {
+  background: #F0FDF4;
+  border-color: #86EFAC;
+}
+
+#tt-ops-root .ops-gmail-guide-tier-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--ops-ink, #111827);
+}
+
+#tt-ops-root .ops-gmail-guide-tier-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ops-ink-soft, #374151);
+}
+
+#tt-ops-root .ops-gmail-guide-faq {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-gmail-guide-faq-item {
+  border: 1px solid var(--ops-border, #E8E2DA);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: #FAFAFB;
+}
+
+#tt-ops-root .ops-gmail-guide-faq-item summary {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ops-ink, #111827);
+  cursor: pointer;
+  line-height: 1.45;
+}
+
+#tt-ops-root .ops-gmail-guide-faq-body {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ops-ink-soft, #374151);
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 768px) {
+  #tt-ops-root .ops-gmail-guide-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #tt-ops-root .ops-gmail-guide-compare {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 960px) {
+  #tt-ops-root .ops-gmail-guide-compare {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* ==================== v6.8.42: T21-M11 CANCEL REQUEST ROW TONES & BADGES ==================== */
+#tt-ops-root tr.is-cancel-pending,
+#tt-ops-root tr.is-cancel-pending td {
+  background: #FFFBEB;
+}
+
+#tt-ops-root tr.is-cancel-pending td:first-child {
+  box-shadow: inset 3px 0 0 #F59E0B;
+}
+
+#tt-ops-root .ops-order-card.is-cancel-pending {
+  background: #FFFBEB;
+  border-color: #F59E0B;
+}
+
+#tt-ops-root tr.is-cancel-approved,
+#tt-ops-root tr.is-cancel-approved td {
+  background: #FEF2F2;
+}
+
+#tt-ops-root tr.is-cancel-approved td:first-child {
+  box-shadow: inset 3px 0 0 #FCA5A5;
+}
+
+#tt-ops-root .ops-order-card.is-cancel-approved {
+  background: #FEF2F2;
+  border-color: #FCA5A5;
+}
+
+#tt-ops-root .ops-cancel-badge-amber {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #FFFBEB;
+  color: #B45309;
+  border: 1px solid #F59E0B;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-cancel-badge-red {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #FEF2F2;
+  color: #B91C1C;
+  border: 1px solid #FCA5A5;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+/* ==================== v6.8.42: T21-M10 INLINE QUICK CODE POPOVER ==================== */
+#tt-ops-root .ops-quick-code-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--ops-border-strong, #D6CEC4);
+  background: var(--ops-card, #FFFFFF);
+  color: var(--ops-brand, #A3164B);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+#tt-ops-root .ops-quick-code-btn:hover:not(:disabled) {
+  background: var(--ops-brand-soft, #FDF2F6);
+  border-color: var(--ops-brand, #A3164B);
+}
+
+#tt-ops-root .ops-quick-code-popover {
+  position: relative;
+  z-index: 40;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--ops-border-strong, #D6CEC4);
+  background: var(--ops-card, #FFFFFF);
+  box-shadow: var(--ops-shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(320px, calc(100vw - 32px));
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+#tt-ops-root .ops-ai-code-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #93C5FD;
+  background: #EFF6FF;
+  color: #1D4ED8;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+#tt-ops-root .ops-ai-code-chip:hover {
+  background: #DBEAFE;
+  border-color: #3B82F6;
+}

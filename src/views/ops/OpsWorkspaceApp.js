@@ -170,7 +170,8 @@ const MANAGEMENT_MENU_SPECS = Object.freeze([
   { route: 'go-live', label: 'Cài đặt & Go-Live' },
   { route: 'staff', label: 'Nhân viên' },
   { route: 'loyalty', label: 'Điểm & Hạng CTV' },
-  { route: 'email-signature', label: 'Chữ ký email', group: 'Cài đặt cá nhân' }
+  { route: 'email-signature', label: 'Chữ ký email', group: 'Cài đặt cá nhân' },
+  { route: 'gmail-connect', label: 'Kết nối Gmail & Hướng dẫn', group: 'Cài đặt cá nhân' }
 ]);
 
 const PILOT_PERSONA_SPECS = Object.freeze([
@@ -214,7 +215,8 @@ const ALL_OPS_ROUTES = new Set([
   'go-live',
   'loyalty',
   'allotment-rooming',
-  'email-signature'
+  'email-signature',
+  'gmail-connect'
 ]);
 
 export function formatUnifiedCtvReqBadgeCount(counts) {
@@ -458,8 +460,8 @@ function canAccessManagementRoute(route, actor) {
     // v6.8.13 (#9): menu visible to every internal staff actor; the API applies RBAC 3 tiers (Sales self / Manager branch / Founder-Admin all).
     return Boolean(actor?.email || actor?.isSuperAdmin || actor?.isFounderViewer || actor?.isManager || actor?.isAccountant);
   }
-  if (r === 'email-signature') {
-    // v6.8.41 (T22-M04): Cài đặt cá nhân -> Chữ ký email accessible to every authenticated internal staff member
+  if (r === 'email-signature' || r === 'gmail-connect') {
+    // v6.8.41 / v6.8.42: Cài đặt cá nhân -> Chữ ký email & Kết nối Gmail accessible to every authenticated internal staff member
     return Boolean(
       actor?.email
       || actor?.isSuperAdmin
@@ -781,6 +783,7 @@ function normalizeRoute(route) {
   if (r === 'director-debt') return 'director_debt';
   if (r === 'reserve-funds') return 'reserve_funds';
   if (r === 'email-signature' || r === 'email_signature' || r === 'chu-ky-email') return 'email-signature';
+  if (r === 'gmail-connect' || r === 'gmail_connect' || r === 'ket-noi-gmail' || r === 'gmail-guide') return 'gmail-connect';
   if (ALL_OPS_ROUTES.has(r)) return r;
   return 'dashboard';
 }
@@ -1198,7 +1201,7 @@ export async function openOpsWorkspace({
   notiBtn.appendChild(notiBadge);
 
   const notiPop = doc.createElement('div');
-  notiPop.className = 'ops-noti-pop';
+  notiPop.className = 'ops-noti-pop ops-noti-popover';
   notiPop.setAttribute('role', 'region');
   notiPop.setAttribute('aria-label', 'Danh sách thông báo nội bộ');
   notiPop.hidden = true;
@@ -1228,16 +1231,19 @@ export async function openOpsWorkspace({
   notiList.className = 'ops-noti-list';
 
   const notiFoot = doc.createElement('div');
-  notiFoot.className = 'ops-noti-foot';
-  notiFoot.style.display = 'flex';
-  notiFoot.style.justifyContent = 'center';
-  notiFoot.style.paddingTop = '8px';
+  notiFoot.className = 'ops-noti-foot ops-noti-footer';
+  notiFoot.setAttribute('data-ops-noti-footer', 'true');
   const notiViewAllBtn = doc.createElement('button');
   notiViewAllBtn.type = 'button';
   notiViewAllBtn.className = 'ops-noti-mark-all';
   notiViewAllBtn.setAttribute('data-ops-noti-view-all', 'true');
   notiViewAllBtn.textContent = 'Xem tất cả';
-  notiFoot.appendChild(notiViewAllBtn);
+  const notiClearAllBtn = doc.createElement('button');
+  notiClearAllBtn.type = 'button';
+  notiClearAllBtn.className = 'ops-noti-clear-all';
+  notiClearAllBtn.setAttribute('data-action', 'clear-all-notifications');
+  notiClearAllBtn.textContent = 'Xóa tất cả';
+  notiFoot.append(notiViewAllBtn, notiClearAllBtn);
 
   notiPop.append(notiHead, notiOverdueBanner, notiList, notiFoot);
   notiWrap.append(notiBtn, notiPop);
@@ -1450,11 +1456,16 @@ export async function openOpsWorkspace({
 
   function renderNotificationsUi() {
     const unread = Math.max(0, Number(notiState.unreadCount) || 0);
+    const isReadOnlyActor = Boolean(
+      effectiveActor?.isPilotPersonaReadOnly === true
+      || effectiveActor?.isPersonaReadOnly === true
+    );
     notiBadge.hidden = unread <= 0;
     notiBadge.textContent = unread > 99 ? '99+' : String(unread);
     notiMarkAllBtn.disabled = unread <= 0;
     notiViewAllBtn.textContent = notiShowAll ? 'Thu gọn' : 'Xem tất cả';
     notiViewAllBtn.hidden = notiState.items.length === 0;
+    notiClearAllBtn.disabled = notiState.items.length === 0 || isReadOnlyActor;
 
     notiList.innerHTML = '';
     if (!notiState.items.length) {
@@ -1675,6 +1686,48 @@ export async function openOpsWorkspace({
     }
   });
 
+  notiClearAllBtn.addEventListener('click', async (ev) => {
+    ev.stopPropagation();
+    if (isClosed) return;
+    if (effectiveActor?.isPilotPersonaReadOnly === true || effectiveActor?.isPersonaReadOnly === true) {
+      showToast('Chế độ xem thử vai trò (chỉ đọc) không thể xóa thông báo.', 'warn');
+      return;
+    }
+    const confirmFn = typeof ctx.confirmClearNotifications === 'function'
+      ? ctx.confirmClearNotifications
+      : (typeof globalThis?.window?.confirm === 'function'
+        ? (msg) => globalThis.window.confirm(msg)
+        : null);
+    if (confirmFn) {
+      const confirmed = Boolean(confirmFn('Xóa tất cả thông báo của bạn?'));
+      if (!confirmed) return;
+    }
+    notiClearAllBtn.disabled = true;
+    try {
+      if (typeof client.clearAllOpsNotifications !== 'function') {
+        throw new Error('Chức năng xóa tất cả thông báo chưa sẵn sàng.');
+      }
+      const res = await client.clearAllOpsNotifications({});
+      if (isClosed) return;
+      if (!res || res.ok !== true) {
+        throw new Error(res?.message || 'Không thể xóa danh sách thông báo.');
+      }
+      notiState = { items: [], unreadCount: 0 };
+      notiShowAll = false;
+      renderNotificationsUi();
+      broadcastNotificationsSync('ops_workspace');
+      showToast('Đã xóa tất cả thông báo của bạn.', 'success');
+    } catch (err) {
+      if (!isClosed) {
+        showToast(err?.message || 'Không thể xóa thông báo. Vui lòng thử lại.', 'error');
+      }
+    } finally {
+      if (!isClosed) {
+        renderNotificationsUi();
+      }
+    }
+  });
+
   manageBtn.addEventListener('click', (ev) => {
     ev.stopPropagation();
     const nextOpen = managePop.hidden;
@@ -1800,6 +1853,7 @@ export async function openOpsWorkspace({
       itemBtn.className = `ops-manage-item${currentRoute === spec.route ? ' is-active' : ''}`;
       itemBtn.setAttribute('data-nav-route', spec.route);
       itemBtn.setAttribute('data-manage-item', spec.route);
+      itemBtn.setAttribute('data-manage-route', spec.route);
       if (spec.route === 'staff') {
         itemBtn.setAttribute('data-ops-admin-staff', 'true');
       }
@@ -2523,6 +2577,28 @@ export async function openOpsWorkspace({
           fallback.className = 'ops-alert ops-alert-amber';
           fallback.setAttribute('data-email-signature-fallback', 'true');
           fallback.textContent = `Trình cài đặt Chữ ký email đang được đồng bộ (${sigErr?.message || 'module tạm thời chưa sẵn sàng'}).`;
+          viewHost.appendChild(fallback);
+          return;
+        }
+      } else if (currentRoute === 'gmail-connect') {
+        // v6.8.42: lazy dynamic import only (0 KB in CTV portal) for Gmail OAuth Connect & Guide
+        doc.body.classList?.remove?.('auth-locked');
+        try {
+          const mod = await import('./OpsGmailConnectGuideView.js');
+          if (seq !== routeSeq || isClosed) return;
+          const fn = mod?.mountOpsGmailConnectGuideView || mod?.renderOpsGmailConnectGuideView || mod?.default;
+          if (typeof fn === 'function') {
+            maybeCleanup = await fn(viewHost, ctx, routeParams);
+          } else {
+            throw new Error('GMAIL_CONNECT_GUIDE_VIEW_UNAVAILABLE');
+          }
+        } catch (gmailErr) {
+          if (seq !== routeSeq || isClosed) return;
+          viewHost.innerHTML = '';
+          const fallback = doc.createElement('div');
+          fallback.className = 'ops-alert ops-alert-amber';
+          fallback.setAttribute('data-gmail-connect-fallback', 'true');
+          fallback.textContent = `Trình hướng dẫn Kết nối Gmail đang được đồng bộ (${gmailErr?.message || 'module tạm thời chưa sẵn sàng'}).`;
           viewHost.appendChild(fallback);
           return;
         }
