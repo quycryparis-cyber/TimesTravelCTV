@@ -36,6 +36,7 @@ import {
   BOOKING_REQUEST_CHANNELS,
   CTV_REQUEST_CATEGORIES,
   buildBookingRequestIdempotencyId,
+  buildCtvRequestStandardText,
   buildDeterministicNotificationId,
   formatCtvBookingRequestCode,
   isYcRequestCode,
@@ -58,7 +59,37 @@ import {
   resolveSupportSlaAndOwner
 } from '../_lib/opsPolicyGuards.js';
 
-const MAX_TICKET_BYTES = 8192;
+const MAX_TICKET_BYTES = 24576;
+
+function sanitizeCartLinesArray(rawLines) {
+  if (!Array.isArray(rawLines)) return [];
+  const out = [];
+  for (const raw of rawLines.slice(0, 40)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const cleanObj = sanitizeSnapshotNoNet(raw);
+    const totalRaw = Number(cleanObj?.totalVnd);
+    const hasPrice = cleanObj?.priceConfirmed !== false && Number.isFinite(totalRaw) && totalRaw > 0;
+    out.push({
+      cartLineId: cleanOpsDocId(cleanObj?.cartLineId || '', 64),
+      serviceType: sanitizeOpsText(cleanObj?.serviceType || 'other', 32).toLowerCase(),
+      serviceLabel: sanitizeNfcNoNetText(cleanObj?.serviceLabel || 'Dịch vụ', 80),
+      productId: cleanOpsDocId(cleanObj?.productId || '', 96),
+      productName: sanitizeNfcNoNetText(cleanObj?.productName || 'Dịch vụ', 200),
+      roomOrVariant: sanitizeNfcNoNetText(cleanObj?.roomOrVariant || '', 200),
+      checkIn: sanitizeNfcNoNetText(cleanObj?.checkIn || '', 24),
+      checkOut: sanitizeNfcNoNetText(cleanObj?.checkOut || '', 24),
+      nights: Math.max(0, Math.min(90, Math.floor(Number(cleanObj?.nights) || 0))),
+      qty: Math.max(1, Math.min(99, Math.floor(Number(cleanObj?.qty) || 1))),
+      paxSummary: sanitizeNfcNoNetText(cleanObj?.paxSummary || '', 160),
+      totalVnd: hasPrice ? Math.round(totalRaw) : null,
+      priceConfirmed: hasPrice,
+      priceStatusLabel: hasPrice ? '' : sanitizeNfcNoNetText(cleanObj?.priceStatusLabel || 'Cần Sales kiểm', 80),
+      quoteCode: cleanOpsDocId(cleanObj?.quoteCode || '', 48).toUpperCase(),
+      notes: sanitizeNfcNoNetText(cleanObj?.notes || '', 400)
+    });
+  }
+  return out;
+}
 
 const NET_LINE_RE =
   /(?:^|[\s\-|*;(])(gi[aá]\s*net|net\s*(?:ncc|nh[aà]\s*cung\s*c[aấ]p|price|cost|rate|total|ph[oò]ng|g[oố]c|đ[oơ]n\s*v[iị])|unitnet|itemnettotal|linenettotal|totalnet|net_price|unit_net|item_net|gi[aá]\s*g[oố]c\s*ncc|gi[aá]\s*nh[aậ]p(?:\s*ncc)?|chi\s*ph[ií]\s*ncc|gi[aá]\s*v[oố]n\s*ncc|l[oợ]i\s*nhu[aậ]n\s*n[oộ]i\s*b[oộ]|\bnet\s*[:=]\s*[\d.,]+)/i;
@@ -720,7 +751,10 @@ export async function onRequestPost(context) {
       }
     }
 
-    const rawTypeId = String(body?.typeId || body?.supportType || body?.topic || 'other_support').trim();
+    const rawTypeInput = String(body?.typeId || body?.supportType || body?.topic || 'other_support').trim().toLowerCase();
+    const rawTypeId = rawTypeInput === 'best_price'
+      ? 'better_price'
+      : (rawTypeInput === 'web_bug' ? 'report_bug' : (rawTypeInput === 'other' ? 'other_support' : rawTypeInput));
     const slaPlan = resolveSupportSlaAndOwner(rawTypeId, ctvAssignedSales, nowMs);
     const requestCode = cleanOpsDocId(body?.requestCode || '', 24).toUpperCase().startsWith('TT-')
       ? cleanOpsDocId(body.requestCode, 24).toUpperCase()
@@ -911,9 +945,15 @@ export async function onRequestPost(context) {
     const ctvUid = cleanOpsDocId(body?.ctvUid || jwtPayload?.sub || '', 128);
     const ctvEmail = sanitizeOpsText(body?.ctvEmail || body?.email || jwtPayload?.email || '', 160).toLowerCase();
     const ctvName = sanitizeNfcNoNetText(body?.ctvName || contactName || ctvEmail, 100);
-    const rawBg = cleanOpsDocId(body?.quoteCode || '', 32).toUpperCase();
+    const rawBg = cleanOpsDocId(body?.quoteCode || body?.sourceQuoteCode || '', 32).toUpperCase();
     const quoteCode = /^BG\d{6,}$/.test(rawBg) ? rawBg : '';
+    const sourceQuoteCode = cleanOpsDocId(body?.sourceQuoteCode || quoteCode || '', 48).toUpperCase();
     const quoteVersion = Math.max(1, Math.floor(Number(body?.quoteVersion || 1) || 1));
+    const cartLines = sanitizeCartLinesArray(body?.cartLines);
+    const serviceCount = Math.max(
+      cartLines.length,
+      Math.min(40, Math.floor(Number(body?.serviceCount ?? (cartLines.length || (hotelName ? 1 : 0))) || 0))
+    );
 
     const providedClientId = cleanOpsDocId(body?.clientRequestId || body?.idempotencyKey || '', 80);
     const orderId = providedClientId || (
@@ -952,8 +992,20 @@ export async function onRequestPost(context) {
 
     const cleanSummary = sanitizeNfcNoNetText(body?.summary || body?.bodyText || notes || body?.quoteText || '', 2000);
     const cleanQuoteText = sanitizeNfcNoNetText(body?.quoteText || body?.bodyText || '', 3000);
+    const ctvCodeVal = sanitizeOpsText(body?.ctvCode || '', 32).toUpperCase();
 
     const routing = await resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher);
+    const rawStdText = sanitizeNfcNoNetText(body?.standardBodyText || '', 3500);
+    const standardBodyText = rawStdText || buildCtvRequestStandardText({
+      bodyText: cleanSummary || hotelName || 'Yêu cầu dịch vụ',
+      requestId: orderId,
+      ctvName: ctvName || contactName,
+      ctvCode: ctvCodeVal,
+      ctvPhone: phone,
+      salesLabel: routing.assignedSalesName || '',
+      guestName,
+      quoteCode: sourceQuoteCode || quoteCode
+    });
     const isInquiry = intent === 'ROOM_INQUIRY';
     const statusLabel = isInquiry ? 'Chờ kiểm phòng' : 'Mới nhận';
     const salesKey = routing.targetEmail || routing.targetRole || 'admin';
@@ -1005,7 +1057,11 @@ export async function onRequestPost(context) {
         channelsUsed,
         status: prevOrder?.status || statusLabel,
         quoteCode: quoteCode || prevOrder?.quoteCode || '',
+        sourceQuoteCode: sourceQuoteCode || prevOrder?.sourceQuoteCode || quoteCode || prevOrder?.quoteCode || '',
         quoteVersion,
+        cartLines: cartLines.length ? cartLines : (Array.isArray(prevOrder?.cartLines) ? prevOrder.cartLines : []),
+        serviceCount: serviceCount || Number(prevOrder?.serviceCount || 0) || (cartLines.length || 0),
+        standardBodyText: standardBodyText || prevOrder?.standardBodyText || '',
         orderCode: prevOrder?.orderCode || '',
         linkedOpsOrderCode: prevOrder?.linkedOpsOrderCode || '',
         linkedOrderCode: prevOrder?.linkedOrderCode || prevOrder?.linkedOpsOrderCode || '',
@@ -1226,6 +1282,10 @@ export async function onRequestPost(context) {
       channelsUsed,
       status: existingOrder?.status || statusLabel,
       quoteCode: quoteCode || existingOrder?.quoteCode || '',
+      sourceQuoteCode: sourceQuoteCode || existingOrder?.sourceQuoteCode || quoteCode || existingOrder?.quoteCode || '',
+      cartLines: cartLines.length ? cartLines : (Array.isArray(existingOrder?.cartLines) ? existingOrder.cartLines : []),
+      serviceCount: serviceCount || Number(existingOrder?.serviceCount || 0) || 0,
+      standardBodyText: standardBodyText || existingOrder?.standardBodyText || '',
       totalVnd,
       priceDisplay,
       manualEditDiverged,

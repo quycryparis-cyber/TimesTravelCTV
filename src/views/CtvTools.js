@@ -49,6 +49,10 @@ import {
   normalizeBookingTextNfc
 } from './SharedBookingRequestModal.js';
 import {
+  addServiceToSharedCart,
+  resolveServiceCartScopeKey
+} from './ServiceCartDrawer.js';
+import {
   parseChildAgesAndBirthdates,
   formatPublicChildAgesLabel,
   stripBirthdatePiiForPublic,
@@ -254,6 +258,13 @@ const QUOTE_MODAL_V68_CSS = `
   font-size: 0.86rem;
   font-weight: 600;
   order: 3;
+}
+.tt-quote-cta-cart {
+  grid-column: 1 / -1;
+  min-height: 40px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  order: 4;
 }
 .tt-qb-actions-v68 {
   display: grid;
@@ -3014,6 +3025,47 @@ export function openClientQuoteModal({
   shareLinkBtn.setAttribute('data-tt-share-quote-link', '1');
   shareLinkBtn.setAttribute('aria-label', 'Gửi link báo giá');
 
+  const addToCartBtn = btn('Thêm giỏ hàng', () => {
+    if (addToCartBtn.disabled) return;
+    const nightsCount = calcNights(st.fromDate, st.toDate);
+    if (nightsCount <= 0) {
+      statLine.textContent = 'Vui lòng chọn ngày trả phòng sau ngày nhận phòng trước khi thêm vào giỏ.';
+      return;
+    }
+    const ro = currentQuoteState?.ro || roomOptions[st.roomIdx] || roomOptions[0];
+    const vm = currentQuoteState?.vm || null;
+    const confirmedAmount = (vm?.showGrandTotal && Number.isSafeInteger(vm?.grandTotal) && vm.grandTotal > 0)
+      ? vm.grandTotal
+      : ((vm?.showRoomTotal && Number.isSafeInteger(vm?.roomTotal) && vm.roomTotal > 0) ? vm.roomTotal : null);
+    const hasConfirmedPrice = Boolean(confirmedAmount && !vm?.hasUnconfirmedMandatorySurcharge);
+    const scopeKey = resolveServiceCartScopeKey(authState?.user || authState || null);
+    const roomsCount = Math.max(1, Number(st.rooms) || 1);
+    const added = addServiceToSharedCart({
+      serviceType: 'hotel',
+      productId: hotel?.id || '',
+      productName: hotel?.fullHotelName || hotel?.hotelName || hotelLabel || 'Khách sạn',
+      programName: ro?.programDisplayTitle || ro?.program || '',
+      roomOrVariant: ro?.room || '',
+      checkIn: st.fromDate,
+      checkOut: st.toDate,
+      nights: nightsCount,
+      qty: roomsCount,
+      adults: st.adults,
+      children: st.children,
+      childAgesText: (st.childAgesPublic || []).join(', '),
+      paxSummary: `${roomsCount} phòng · ${st.adults} NL${st.children ? `, ${st.children} TE` : ''}`,
+      unitPriceVnd: hasConfirmedPrice ? Math.round(confirmedAmount / roomsCount) : null,
+      totalVnd: hasConfirmedPrice ? confirmedAmount : null,
+      priceConfirmed: hasConfirmedPrice,
+      priceStatusLabel: hasConfirmedPrice ? '' : 'Cần Sales kiểm',
+      quoteCode: quoteShareStateRef.quoteCode || '',
+      summaryText: previewArea.value || ''
+    }, { scopeKey });
+    statLine.textContent = `Đã thêm "${added.productName}" vào giỏ dịch vụ (${added.priceConfirmed ? money(added.totalVnd) : 'Cần Sales kiểm'}).`;
+  }, 'action soft tt-add-to-cart-btn tt-quote-cta-cart');
+  addToCartBtn.setAttribute('data-tt-add-to-cart', 'hotel');
+  addToCartBtn.setAttribute('aria-label', 'Thêm vào giỏ dịch vụ');
+
   // Mục 20.1 B: Explicit "Chốt đơn & gửi Sales" confirmation flow with roomsCount, nightsCount, quotedRoomNights, orderIntent
   const confirmPanel = el('div', undefined, 'tt-qb-confirm-panel');
   confirmPanel.setAttribute('data-tt-confirm-booking-panel', '1');
@@ -3265,6 +3317,7 @@ export function openClientQuoteModal({
       copyBtn.disabled = true;
       pdfBtn.disabled = true;
       shareLinkBtn.disabled = true;
+      addToCartBtn.disabled = true;
       confirmBookingBtn.disabled = true;
       confirmPanel.hidden = true;
       ctvLine.textContent = 'Chưa tính giá: Tuổi bé / Ngày sinh chưa hợp lệ.';
@@ -3291,6 +3344,7 @@ export function openClientQuoteModal({
     copyBtn.disabled = invalidDates;
     pdfBtn.disabled = invalidDates;
     shareLinkBtn.disabled = invalidDates;
+    addToCartBtn.disabled = invalidDates;
     confirmBookingBtn.disabled = invalidDates;
     const roProgDisplay = ro?.programDisplayTitle || ro?.program || '';
     roomProgSub.textContent = roProgDisplay ? `Chương trình: ${roProgDisplay}` : '';
@@ -3441,6 +3495,7 @@ export function openClientQuoteModal({
       copyBtn.disabled = true;
       pdfBtn.disabled = true;
       shareLinkBtn.disabled = true;
+      addToCartBtn.disabled = true;
       confirmBookingBtn.disabled = true;
       confirmPanel.hidden = true;
       surchargeLockBanner.replaceChildren();
@@ -3665,7 +3720,7 @@ export function openClientQuoteModal({
 
   const shareBar = el('div', undefined, 'tt-qb-share-bar');
   shareBar.setAttribute('data-tt-quote-share-bar', '1');
-  shareBar.append(shareLinkBtn);
+  shareBar.append(shareLinkBtn, addToCartBtn);
 
   ctaBar.append(actions, shareBar);
 

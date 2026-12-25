@@ -34,9 +34,38 @@ export const SUPPORT_STATUS_LABELS = Object.freeze({
   DONE: 'Hoàn tất'
 });
 
+export const SUPPORT_HOME_CARDS = Object.freeze([
+  Object.freeze({
+    id: 'add_price',
+    title: 'Bổ sung bảng giá',
+    subtitle: 'Bạn cần thêm giá khách sạn nào?',
+    icon: 'price',
+    accent: 'green',
+    ownerTeam: 'product'
+  }),
+  Object.freeze({
+    id: 'best_price',
+    title: 'Tìm giá tốt hơn',
+    subtitle: 'Gửi Times mức giá bạn mong muốn',
+    icon: 'target',
+    accent: 'terracotta',
+    ownerTeam: 'sales'
+  }),
+  Object.freeze({
+    id: 'other',
+    title: 'Góp ý & hỗ trợ',
+    subtitle: 'Chia sẻ điều bạn cần Times cải thiện',
+    icon: 'message',
+    accent: 'green',
+    ownerTeam: 'by_type',
+    subTypes: Object.freeze(['web_bug', 'other'])
+  })
+]);
+
 export function routeSupportOwner(typeId, ctvAssignedSales = '') {
-  const def = ALL_SUPPORT_TYPES.find(x => x.id === typeId) || SUPPORT_EXTRA_TYPES[3];
-  if (typeId === 'better_price' || typeId === 'check_room') {
+  const normId = String(typeId || '').trim().toLowerCase();
+  const def = ALL_SUPPORT_TYPES.find(x => x.id === normId) || SUPPORT_EXTRA_TYPES[3];
+  if (normId === 'best_price' || normId === 'better_price' || normId === 'check_room') {
     return {
       ownerTeam: ctvAssignedSales ? 'sales' : 'cskh_queue',
       ownerEmail: ctvAssignedSales || '',
@@ -44,16 +73,16 @@ export function routeSupportOwner(typeId, ctvAssignedSales = '') {
       ownerLabel: ctvAssignedSales ? 'Sales phụ trách' : 'Hàng chờ CSKH / Quản lý phân công'
     };
   }
-  if (typeId === 'add_price') {
+  if (normId === 'add_price') {
     return { ownerTeam: 'product', ownerEmail: '', salesOwnerEmail: ctvAssignedSales || '', ownerLabel: 'Phòng Sản phẩm' };
   }
-  if (typeId === 'feedback_web' || typeId === 'report_bug') {
+  if (normId === 'web_bug' || normId === 'feedback_web' || normId === 'report_bug') {
     return { ownerTeam: 'web_admin', ownerEmail: '', salesOwnerEmail: ctvAssignedSales || '', ownerLabel: 'Quản trị web / IT' };
   }
-  if (typeId === 'check_policy') {
+  if (normId === 'check_policy') {
     return { ownerTeam: 'sales_product', ownerEmail: ctvAssignedSales || '', salesOwnerEmail: ctvAssignedSales || '', ownerLabel: 'Sales phối hợp Phòng Sản phẩm' };
   }
-  return { ownerTeam: 'cskh', ownerEmail: '', salesOwnerEmail: ctvAssignedSales || '', ownerLabel: def.ownerLabel };
+  return { ownerTeam: 'cskh', ownerEmail: '', salesOwnerEmail: ctvAssignedSales || '', ownerLabel: def.ownerLabel || 'CSKH' };
 }
 
 export function makeIdempotencyKey(payload) {
@@ -164,19 +193,98 @@ export function openCtvCornerBookingRequest({
 
 export { buildSharedBookingRequestDraft };
 
-export function renderSupportHomeBlock(onOpen) {
-  const sec = el('section', undefined, 'tt-support-home-card');
+function createSupportCardSvg(kind) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '20');
+  svg.setAttribute('height', '20');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.9');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const add = (tag, attrs) => {
+    const n = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    svg.appendChild(n);
+  };
+  if (kind === 'price') {
+    add('path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' });
+    add('polyline', { points: '14 2 14 8 20 8' });
+    add('line', { x1: '12', y1: '18', x2: '12', y2: '12' });
+    add('line', { x1: '9', y1: '15', x2: '15', y2: '15' });
+  } else if (kind === 'target') {
+    add('circle', { cx: '12', cy: '12', r: '9' });
+    add('circle', { cx: '12', cy: '12', r: '5' });
+    add('circle', { cx: '12', cy: '12', r: '1.5' });
+  } else if (kind === 'arrow') {
+    add('line', { x1: '5', y1: '12', x2: '19', y2: '12' });
+    add('polyline', { points: '13 6 19 12 13 18' });
+  } else {
+    add('path', { d: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z' });
+  }
+  return svg;
+}
+
+export function renderSupportHomeBlock(onOpen, opts = {}) {
+  const options = opts && typeof opts === 'object' ? opts : {};
+  const sec = el('section', undefined, 'tt-support-home-card tt-support-home-v2');
+  sec.setAttribute('data-tt-support-home-v2', '1');
+
+  const head = el('div', undefined, 'tt-support-home-head');
   const copy = el('div', undefined, 'tt-support-home-copy');
   copy.append(
     el('h2', 'Muốn Times làm gì cho bạn?'),
-    el('p', 'Thiếu giá, cần giá tốt hơn hay có ý tưởng mới? Kể Times nghe nhé.')
+    el('p', 'Chọn nhanh nhu cầu bên dưới để Times xử lý đúng bộ phận phụ trách.')
   );
-  const chips = el('div', undefined, 'tt-support-home-chips');
-  for (const t of SUPPORT_PRIMARY_TYPES) {
-    chips.append(btn(t.label, () => onOpen({ typeId: t.id }), 'action soft'));
+
+  const myReqLink = el('button', 'Yêu cầu của tôi', 'tt-support-my-req-link');
+  myReqLink.type = 'button';
+  myReqLink.setAttribute('data-tt-support-my-requests', '1');
+  myReqLink.onclick = () => {
+    if (typeof options.onOpenMyRequests === 'function') {
+      options.onOpenMyRequests();
+    } else if (typeof location !== 'undefined') {
+      location.hash = '#ctv-requests';
+    }
+  };
+  head.append(copy, myReqLink);
+
+  const grid = el('div', undefined, 'tt-support-home-grid');
+  grid.setAttribute('data-tt-support-cards', '3');
+
+  for (const cardDef of SUPPORT_HOME_CARDS) {
+    const cardBtn = el('button', undefined, `tt-support-card tt-support-card--${cardDef.accent}`);
+    cardBtn.type = 'button';
+    cardBtn.setAttribute('data-tt-support-card', cardDef.id);
+    cardBtn.setAttribute('data-tt-support-route', cardDef.ownerTeam);
+
+    const iconBox = el('span', undefined, 'tt-support-card-ico');
+    iconBox.appendChild(createSupportCardSvg(cardDef.icon));
+
+    const textWrap = el('span', undefined, 'tt-support-card-text');
+    textWrap.append(
+      el('strong', cardDef.title, 'tt-support-card-title'),
+      el('span', cardDef.subtitle, 'tt-support-card-sub')
+    );
+
+    const chevron = el('span', undefined, 'tt-support-card-arrow');
+    chevron.appendChild(createSupportCardSvg('arrow'));
+
+    cardBtn.append(iconBox, textWrap, chevron);
+    cardBtn.onclick = () => {
+      if (cardDef.id === 'other') {
+        onOpen?.({ typeId: 'web_bug', showExtra: true });
+      } else {
+        onOpen?.({ typeId: cardDef.id });
+      }
+    };
+    grid.append(cardBtn);
   }
-  chips.append(btn('Hỗ trợ thêm', () => onOpen({ typeId: 'other_support', showExtra: true }), 'action soft'));
-  sec.append(copy, chips);
+
+  sec.append(head, grid);
   return sec;
 }
 
@@ -244,7 +352,14 @@ export function openSupportModal({
   if (!dlg || !body) return;
 
   body.replaceChildren();
-  let selectedType = initialType || 'add_price';
+  const normalizeInitialSupportType = (raw) => {
+    const t = String(raw || '').trim().toLowerCase();
+    if (t === 'best_price') return 'better_price';
+    if (t === 'web_bug') return 'report_bug';
+    if (t === 'other') return 'other_support';
+    return t || 'add_price';
+  };
+  let selectedType = normalizeInitialSupportType(initialType);
   let extraOpen = Boolean(showExtra || SUPPORT_EXTRA_TYPES.some(x => x.id === selectedType));
   let activeKey = null;
 

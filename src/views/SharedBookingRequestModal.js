@@ -49,6 +49,70 @@ export const MANUAL_EDIT_MISMATCH_WARNING =
 export const ZALO_HANDOFF_HONEST_STATUS =
   'Đã tạo mã yêu cầu trên Web & mở Zalo — vui lòng bấm Gửi trong Zalo';
 
+export const CTV_DIRECT_REQUEST_PLACEHOLDER =
+  'Dán nội dung yêu cầu của khách hoặc nhập yêu cầu...';
+
+export function buildCtvRequestStandardText({
+  bodyText = '',
+  requestId = '',
+  ctvName = '',
+  ctvCode = '',
+  ctvPhone = '',
+  salesLabel = '',
+  guestName = '',
+  quoteCode = '',
+  cartLines = null
+} = {}) {
+  const cleanBody = stripNetPriceLinesFromBookingText(bodyText || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/^Dear team Times Travel\s*\n+Mình cần request như sau:\s*\n*/i, '')
+    .replace(/\n*Trân trọng\.?\s*$/i, '')
+    .trim();
+
+  const headerAndBody = [
+    'Dear team Times Travel',
+    '',
+    'Mình cần request như sau:',
+    '',
+    cleanBody || '[Nội dung yêu cầu]',
+    '',
+    'Trân trọng.'
+  ].join('\n');
+
+  const metaLines = [];
+  if (requestId) metaLines.push(`- Mã yêu cầu: ${normalizeBookingTextNfc(requestId).trim().slice(0, 48)}`);
+  if (quoteCode) metaLines.push(`- Mã báo giá: ${normalizeBookingTextNfc(quoteCode).trim().toUpperCase().slice(0, 48)}`);
+  if (Array.isArray(cartLines) && cartLines.length > 0) {
+    metaLines.push(`- Số dịch vụ trong giỏ: ${cartLines.length} mục`);
+  }
+  if (ctvName || ctvCode) {
+    const label = [
+      normalizeBookingTextNfc(ctvName).trim().slice(0, 120),
+      ctvCode ? `(${normalizeBookingTextNfc(ctvCode).trim().slice(0, 32)})` : ''
+    ].filter(Boolean).join(' ');
+    metaLines.push(`- CTV/Đại lý: ${label}`);
+  }
+  if (ctvPhone) metaLines.push(`- SĐT liên hệ: ${normalizeBookingTextNfc(ctvPhone).trim().slice(0, 32)}`);
+  if (salesLabel) metaLines.push(`- Sales tiếp nhận: ${normalizeBookingTextNfc(salesLabel).trim().slice(0, 120)}`);
+  if (guestName) metaLines.push(`- Tên khách: ${normalizeBookingTextNfc(guestName).trim().slice(0, 120)}`);
+
+  if (metaLines.length === 0) return headerAndBody;
+  return `${headerAndBody}\n\n---\n${metaLines.join('\n')}`;
+}
+
+export function isEmptyOrGreetingOnlyRequestText(raw) {
+  const normalized = normalizeBookingTextNfc(raw || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/Dear\s+team\s+Times\s+Travel/gi, ' ')
+    .replace(/M[ìi]nh\s+c[ầa]n\s+request\s+nh[ưu]\s+sau\s*:?/gi, ' ')
+    .replace(/Tr[âa]n\s+tr[ọo]ng\.?/gi, ' ')
+    .replace(/\b(?:xin\s+ch[àa]o|ch[àa]o\s+(?:team|sales|em|anh|ch[ịi]|b[ạa]n)|hello|hi|dear\s+team|thanks?|c[ảa]m\s+[ơo]n(?:\s+(?:team|sales|em|anh|ch[ịi]|nhi[ềe]u))?)\b/gi, ' ')
+    .replace(/\[Nội dung yêu cầu\]/gi, ' ')
+    .replace(/[-–—_.,;:!?'"()[\]{}\s]+/g, '')
+    .trim();
+  return normalized.length < 2;
+}
+
 const ADMIN_QUEUE_VALUE = '__ADMIN_QUEUE__';
 const MODAL_STYLE_ID = 'tt-shared-booking-modal-styles';
 const MODAL_DOM_ID = 'tt-shared-booking-request-modal';
@@ -311,7 +375,8 @@ export function buildSharedBookingRequestDraft(input = {}) {
   const src = input && typeof input === 'object' ? input : {};
   const entryPoint = SHARED_BOOKING_ENTRY_POINTS.includes(src.entryPoint) ? src.entryPoint : 'hotel';
   const entryPointLabel = ENTRY_POINT_LABELS[entryPoint] || ENTRY_POINT_LABELS.hotel;
-  const quoteCode = normalizeBookingTextNfc(src.quoteCode || '').trim().toUpperCase();
+  const quoteCode = normalizeBookingTextNfc(src.quoteCode || src.sourceQuoteCode || '').trim().toUpperCase();
+  const cartLines = Array.isArray(src.cartLines) ? src.cartLines.filter(Boolean).map((l) => sanitizeBookingSnapshotNoNet(l)) : [];
   const productTitle = stripNetPriceLinesFromBookingText(src.productTitle || src.hotelName || src.title || '');
   const roomName = stripNetPriceLinesFromBookingText(src.roomName || '');
   const stayDatesRaw = normalizeBookingTextNfc(
@@ -336,35 +401,64 @@ export function buildSharedBookingRequestDraft(input = {}) {
   const totalVnd = Number.isFinite(rawTotal) && rawTotal > 0 ? Math.round(rawTotal) : null;
   const priceText = formatVndPrice(totalVnd);
 
-  const lines = [];
-  if (quoteCode) lines.push(`MÃ BÁO GIÁ: ${quoteCode}`);
-  lines.push(`Phân hệ: ${entryPointLabel}`);
-  if (productTitle) lines.push(`Sản phẩm: ${productTitle}`);
-  if (roomName && !productTitle.toLowerCase().includes(roomName.toLowerCase())) {
-    lines.push(`Hạng phòng / Dịch vụ: ${roomName}`);
-  }
-  if (stayDatesRaw) {
-    lines.push(`Thời gian: ${stayDatesRaw}`);
-  } else if (useDate) {
-    lines.push(`Ngày sử dụng: ${useDate}`);
-  }
-  if (pickupPoint) lines.push(`Điểm đón: ${pickupPoint}`);
-  if (priceGroup) lines.push(`Nhóm giá: ${priceGroup}`);
-  if (paxSummary) lines.push(`Số lượng: ${paxSummary}`);
-  if (guestName) lines.push(`Tên khách: ${guestName}`);
-  lines.push(`Tổng tiền dự kiến: ${priceText}`);
-  if (src.extraBody) {
-    const cleanExtra = stripNetPriceLinesFromBookingText(src.extraBody);
-    if (cleanExtra) lines.push(cleanExtra);
+  // T21-M16E: Direct request from Góc làm việc (ctv_corner) starts clean with NO "Phân hệ: Góc CTV" boilerplate
+  const isDirectCornerMode = Boolean(
+    src.directCornerMode === true
+    || (
+      entryPoint === 'ctv_corner'
+      && !quoteCode
+      && cartLines.length === 0
+      && (!productTitle || productTitle === 'Yêu cầu đặt dịch vụ từ Góc CTV')
+      && !stayDatesRaw
+      && !useDate
+      && !src.extraBody
+    )
+  );
+
+  let bodyText = '';
+  if (isDirectCornerMode) {
+    bodyText = '';
+  } else if (cartLines.length > 0 && src.extraBody) {
+    const cartLinesBlock = [];
+    if (quoteCode) cartLinesBlock.push(`MÃ BÁO GIÁ: ${quoteCode}`);
+    cartLinesBlock.push(stripNetPriceLinesFromBookingText(src.extraBody));
+    if (guestName) cartLinesBlock.push(`Tên khách: ${guestName}`);
+    bodyText = stripNetPriceLinesFromBookingText(cartLinesBlock.join('\n'));
+  } else {
+    const lines = [];
+    if (quoteCode) lines.push(`MÃ BÁO GIÁ: ${quoteCode}`);
+    if (entryPoint !== 'ctv_corner') {
+      lines.push(`Phân hệ: ${entryPointLabel}`);
+    }
+    if (productTitle) lines.push(`Sản phẩm: ${productTitle}`);
+    if (roomName && !productTitle.toLowerCase().includes(roomName.toLowerCase())) {
+      lines.push(`Hạng phòng / Dịch vụ: ${roomName}`);
+    }
+    if (stayDatesRaw) {
+      lines.push(`Thời gian: ${stayDatesRaw}`);
+    } else if (useDate) {
+      lines.push(`Ngày sử dụng: ${useDate}`);
+    }
+    if (pickupPoint) lines.push(`Điểm đón: ${pickupPoint}`);
+    if (priceGroup) lines.push(`Nhóm giá: ${priceGroup}`);
+    if (paxSummary) lines.push(`Số lượng: ${paxSummary}`);
+    if (guestName) lines.push(`Tên khách: ${guestName}`);
+    lines.push(`Tổng tiền dự kiến: ${priceText}`);
+    if (src.extraBody) {
+      const cleanExtra = stripNetPriceLinesFromBookingText(src.extraBody);
+      if (cleanExtra) lines.push(cleanExtra);
+    }
+    bodyText = stripNetPriceLinesFromBookingText(lines.join('\n'));
   }
 
-  const bodyText = stripNetPriceLinesFromBookingText(lines.join('\n'));
   const explicitReqId = String(src.clientRequestId || src.idempotencyKey || '').trim().replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 80);
   const requestId = explicitReqId || buildClientBookingRequestId({
     entryPoint,
     quoteCode,
     senderKey: src.ctvUid || src.ctvEmail || src.ctvPhone || src.phone || 'ctv',
-    itemKey: src.hotelPublicId || src.hotelId || productTitle || entryPoint,
+    itemKey: cartLines.length
+      ? cartLines.map((l) => l.cartLineId || l.productId || l.productName).join(',')
+      : (src.hotelPublicId || src.hotelId || productTitle || entryPoint),
     hourBucket: src.hourBucket || ''
   });
 
@@ -381,6 +475,8 @@ export function buildSharedBookingRequestDraft(input = {}) {
     priceGroup,
     totalVnd,
     priceText,
+    cartLines: cartLines.length ? cartLines : undefined,
+    serviceCount: cartLines.length || (productTitle ? 1 : 0),
     checkIn: src.checkIn || src.fromDate || '',
     checkOut: src.checkOut || src.toDate || '',
     roomsCount: Number(src.roomsCount || src.rooms || 0) || null,
@@ -392,7 +488,11 @@ export function buildSharedBookingRequestDraft(input = {}) {
   return {
     entryPoint,
     entryPointLabel,
+    directCornerMode: isDirectCornerMode,
     quoteCode,
+    sourceQuoteCode: quoteCode,
+    cartLines,
+    serviceCount: cartLines.length || (productTitle ? 1 : 0),
     productTitle,
     roomName,
     stayDates: stayDatesRaw,
@@ -760,6 +860,13 @@ export function openSharedBookingRequestModal(options = {}) {
     quoteBadge.textContent = `Báo giá: ${draft.quoteCode}`;
     badges.appendChild(quoteBadge);
   }
+  if (Array.isArray(draft.cartLines) && draft.cartLines.length > 0) {
+    const cartBadge = doc.createElement('span');
+    cartBadge.className = 'tt-sbm-badge';
+    cartBadge.dataset.ttSbm = 'cart-count-badge';
+    cartBadge.textContent = `${draft.cartLines.length} dịch vụ từ giỏ`;
+    badges.appendChild(cartBadge);
+  }
   headLeft.append(titleEl, badges);
 
   const closeBtn = doc.createElement('button');
@@ -801,10 +908,10 @@ export function openSharedBookingRequestModal(options = {}) {
     : 'Chưa gán Sales cố định — chọn Sales phụ trách hoặc Hàng chờ Quản trị.';
   salesField.appendChild(salesHint);
 
-  // Optional Guest Name
+  // Optional Guest Name (T21-M16E: exact 3 visible fields)
   const guestField = doc.createElement('label');
   guestField.className = 'tt-sbm-field';
-  guestField.textContent = 'Tên khách (không bắt buộc)';
+  guestField.textContent = 'Tên khách (tùy chọn)';
   const guestInput = doc.createElement('input');
   guestInput.type = 'text';
   guestInput.maxLength = 120;
@@ -814,7 +921,7 @@ export function openSharedBookingRequestModal(options = {}) {
   guestField.appendChild(guestInput);
   const guestHint = doc.createElement('p');
   guestHint.className = 'tt-sbm-hint';
-  guestHint.textContent = 'Tự động cập nhật vào nội dung yêu cầu bên dưới.';
+  guestHint.textContent = 'Tự động đính kèm vào yêu cầu gửi Sales.';
   guestField.appendChild(guestHint);
 
   topGrid.append(salesField, guestField);
@@ -822,10 +929,11 @@ export function openSharedBookingRequestModal(options = {}) {
   // Editable Mail-Style Textarea
   const textField = doc.createElement('label');
   textField.className = 'tt-sbm-field';
-  textField.textContent = 'Nội dung gửi Sales (có thể chỉnh sửa trước khi gửi)';
+  textField.textContent = 'Nội dung gửi Sales';
   const textarea = doc.createElement('textarea');
   textarea.dataset.ttSbm = 'body-textarea';
-  textarea.maxLength = 3000;
+  textarea.maxLength = 4000;
+  textarea.placeholder = CTV_DIRECT_REQUEST_PLACEHOLDER;
   textarea.value = state.bodyText;
   textField.appendChild(textarea);
 
@@ -888,6 +996,12 @@ export function openSharedBookingRequestModal(options = {}) {
   dialog.appendChild(shell);
 
   const updateMismatchUi = () => {
+    if (draft.directCornerMode) {
+      state.manualEditDiverged = false;
+      state.mismatchReasons = [];
+      warnBox.hidden = true;
+      return;
+    }
     const res = detectManualEditMismatch(textarea.value, draft.structuredSnapshot);
     state.manualEditDiverged = res.diverged;
     state.mismatchReasons = res.reasons;
@@ -916,13 +1030,30 @@ export function openSharedBookingRequestModal(options = {}) {
     return found ? { ...found, isAdminQueue: false } : { email: val, name: val, zaloPhone: '', phone: '', isAdminQueue: false };
   };
 
+  const buildStandardOutgoingText = (rawBody, salesRec, cleanGuest) => {
+    return buildCtvRequestStandardText({
+      bodyText: rawBody,
+      requestId: state.requestId,
+      ctvName: normalizeBookingTextNfc(opts.ctvName || opts.name || '').trim(),
+      ctvCode: String(opts.ctvCode || '').trim(),
+      ctvPhone: String(opts.phone || opts.ctvPhone || '').trim(),
+      salesLabel: salesRec?.name || '',
+      guestName: cleanGuest,
+      quoteCode: draft.quoteCode,
+      cartLines: draft.cartLines
+    });
+  };
+
   const buildPayloadForChannel = (channel) => {
     const cleanBody = stripNetPriceLinesFromBookingText(textarea.value);
     const salesRec = getSelectedSalesRecord();
     const cleanGuest = stripNetPriceLinesFromBookingText(guestInput.value).replace(/\r?\n/g, ' ').trim();
-    const mismatch = detectManualEditMismatch(cleanBody, draft.structuredSnapshot);
+    const mismatch = draft.directCornerMode
+      ? { diverged: false, reasons: [] }
+      : detectManualEditMismatch(cleanBody, draft.structuredSnapshot);
     state.manualEditDiverged = mismatch.diverged;
     state.mismatchReasons = mismatch.reasons;
+    const standardBodyText = buildStandardOutgoingText(cleanBody, salesRec, cleanGuest);
 
     return {
       intent: opts.intent || opts.requestKind || 'CONFIRM_BOOKING',
@@ -932,7 +1063,10 @@ export function openSharedBookingRequestModal(options = {}) {
       clientRequestId: state.requestId,
       idempotencyKey: state.idempotencyKey,
       quoteCode: draft.quoteCode,
+      sourceQuoteCode: draft.sourceQuoteCode || draft.quoteCode,
       quoteVersion: Number(opts.quoteVersion || 1) || 1,
+      cartLines: Array.isArray(draft.cartLines) ? draft.cartLines.map((l) => ({ ...l })) : [],
+      serviceCount: draft.cartLines?.length || (draft.productTitle ? 1 : 0),
       hotelId: String(opts.hotelId || opts.hotelPublicId || '').trim(),
       hotelPublicId: String(opts.hotelPublicId || opts.hotelId || '').trim(),
       hotelName: draft.productTitle,
@@ -951,6 +1085,7 @@ export function openSharedBookingRequestModal(options = {}) {
       guestName: cleanGuest,
       name: normalizeBookingTextNfc(opts.name || opts.ctvName || cleanGuest || '').trim(),
       ctvUid: String(opts.ctvUid || '').trim(),
+      ctvCode: String(opts.ctvCode || '').trim(),
       ctvEmail: String(opts.ctvEmail || '').trim(),
       ctvName: normalizeBookingTextNfc(opts.ctvName || opts.name || '').trim(),
       phone: String(opts.phone || opts.ctvPhone || '').trim(),
@@ -964,7 +1099,8 @@ export function openSharedBookingRequestModal(options = {}) {
       summary: cleanBody,
       notes: cleanBody,
       quoteText: cleanBody,
-      bodyText: cleanBody
+      bodyText: cleanBody,
+      standardBodyText
     };
   };
 
@@ -981,6 +1117,10 @@ export function openSharedBookingRequestModal(options = {}) {
 
   const submitChannel = async (channel) => {
     if (!SHARED_BOOKING_CHANNELS.includes(channel) || state.submitting) return null;
+    if (isEmptyOrGreetingOnlyRequestText(textarea.value)) {
+      showStatus('Vui lòng nhập nội dung yêu cầu cụ thể trước khi gửi Sales.', 'error');
+      return { ok: false, error: 'EMPTY_REQUEST_BODY' };
+    }
     state.submitting = true;
     setButtonsDisabled(true);
     updateMismatchUi();
@@ -995,6 +1135,9 @@ export function openSharedBookingRequestModal(options = {}) {
         result = customRes && typeof customRes === 'object'
           ? { ok: customRes.ok !== false, requestId: customRes.requestId || state.requestId, ...customRes }
           : { ok: true, requestId: state.requestId };
+        if (result.ok === false) {
+          throw new Error(result.message || result.error || 'Chưa lưu được yêu cầu trên máy chủ.');
+        }
       } else {
         const transport = typeof opts.transport === 'function' ? opts.transport : globalThis.fetch;
         if (typeof transport !== 'function') {
@@ -1042,7 +1185,8 @@ export function openSharedBookingRequestModal(options = {}) {
           );
         }
       } else if (channel === 'zalo') {
-        const copied = await copyTextSafe(payload.bodyText);
+        const zaloText = buildStandardOutgoingText(payload.bodyText, salesRec, payload.guestName);
+        const copied = await copyTextSafe(zaloText);
         const zaloUrl = buildZaloDeepLink(salesRec);
         if (typeof opts.openUrl === 'function') {
           opts.openUrl(zaloUrl);
@@ -1077,10 +1221,12 @@ export function openSharedBookingRequestModal(options = {}) {
 
   guestInput.addEventListener('input', () => {
     state.guestName = normalizeBookingTextNfc(guestInput.value).trim();
-    const synced = syncGuestNameInBookingText(textarea.value, state.guestName);
-    textarea.value = synced;
-    state.bodyText = synced;
-    updateMismatchUi();
+    if (!draft.directCornerMode) {
+      const synced = syncGuestNameInBookingText(textarea.value, state.guestName);
+      textarea.value = synced;
+      state.bodyText = synced;
+      updateMismatchUi();
+    }
   });
 
   textarea.addEventListener('input', () => {
@@ -1093,8 +1239,20 @@ export function openSharedBookingRequestModal(options = {}) {
   btnZalo.addEventListener('click', () => { submitChannel('zalo'); });
 
   copyBtn.addEventListener('click', async () => {
-    const ok = await copyTextSafe(textarea.value);
-    showStatus(ok ? 'Đã sao chép nội dung yêu cầu (đã lọc 100% giá NET).' : 'Không thể sao chép tự động — vui lòng bôi đen nội dung ở trên.', ok ? 'ok' : 'warn');
+    if (isEmptyOrGreetingOnlyRequestText(textarea.value)) {
+      showStatus('Vui lòng nhập nội dung yêu cầu trước khi sao chép.', 'warn');
+      return;
+    }
+    const salesRec = getSelectedSalesRecord();
+    const cleanGuest = stripNetPriceLinesFromBookingText(guestInput.value).replace(/\r?\n/g, ' ').trim();
+    const formatted = buildStandardOutgoingText(textarea.value, salesRec, cleanGuest);
+    const ok = await copyTextSafe(formatted);
+    showStatus(
+      ok
+        ? 'Đã sao chép nội dung chuẩn (chưa gửi hệ thống — bấm Gửi trên Web/Email/Zalo để ghi nhận yêu cầu).'
+        : 'Không thể sao chép tự động — vui lòng bôi đen nội dung ở trên.',
+      ok ? 'ok' : 'warn'
+    );
   });
 
   const close = () => {

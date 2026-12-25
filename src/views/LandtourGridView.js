@@ -22,6 +22,10 @@ import {
   normalizeBookingTextNfc
 } from './SharedBookingRequestModal.js';
 import { buildCanonicalProductUrl } from '../utils/ProductShareLinks.js';
+import {
+  addServiceToSharedCart,
+  resolveServiceCartScopeKey
+} from './ServiceCartDrawer.js';
 
 const BLOCKED_COVER_ROLES = new Set(['ctv', 'sales', 'accountant', 'viewer', 'guest', 'ctv_pilot', 'pilot_ctv']);
 const ALLOWED_COVER_ROLES = new Set(['admin', 'super_admin', 'product_staff', 'content_editor', 'founder']);
@@ -750,7 +754,43 @@ export function renderLandtourGridV2(container, items, opts = {}) {
 
     const cta = el('span', 'Xem tour →', 'tt-ltv2-cta');
     cta.setAttribute('data-tt-slot', 'card-cta');
-    secActs.append(copyLinkBtn, cta);
+
+    const addCartBtn = el('button', 'Thêm giỏ hàng', 'tt-ltv2-copy-btn tt-ltv2-cart-btn');
+    addCartBtn.type = 'button';
+    addCartBtn.setAttribute('data-tt-add-to-cart', 'landtour');
+    addCartBtn.setAttribute('data-tt-landtour-cart', item.id || item.tourKey || '1');
+    addCartBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      const firstGroup = Array.isArray(item.priceGroups) && item.priceGroups.length
+        ? item.priceGroups[0]
+        : null;
+      const firstPriceRow = Array.isArray(item.prices) && item.prices.length
+        ? item.prices[0]
+        : null;
+      const defaultGroupLabel = firstGroup?.label || firstPriceRow?.label || '';
+      const defaultUnitPrice = item.canBookDirect
+        ? (firstGroup?.minAgencyPrice || firstPriceRow?.agencyPrice || firstPriceRow?.retailPrice || item.minAgencyPrice || null)
+        : null;
+      const hasPrice = Boolean(item.canBookDirect && Number.isFinite(Number(defaultUnitPrice)) && Number(defaultUnitPrice) > 0);
+      const scopeKey = resolveServiceCartScopeKey(options.user || null);
+      addServiceToSharedCart({
+        serviceType: 'landtour',
+        productId: item.id || item.tourKey || '',
+        productName: item.title,
+        roomOrVariant: defaultGroupLabel || item.departure || '',
+        qty: 1,
+        paxSummary: '1 khách',
+        unitPriceVnd: hasPrice ? Math.round(Number(defaultUnitPrice)) : null,
+        totalVnd: hasPrice ? Math.round(Number(defaultUnitPrice)) : null,
+        priceConfirmed: hasPrice,
+        priceStatusLabel: hasPrice ? '' : 'Cần Sales kiểm'
+      }, { scopeKey, cart: options.serviceCart || null });
+      const prevTxt = addCartBtn.textContent;
+      addCartBtn.textContent = 'Đã thêm giỏ';
+      setTimeout(() => { addCartBtn.textContent = prevTxt; }, 1400);
+    };
+
+    secActs.append(copyLinkBtn, addCartBtn, cta);
 
     const bookLabel = item.canBookDirect === false ? 'Hỏi phòng Sale' : 'Đặt tour';
     const bookBtn = el('button', bookLabel, 'tt-ltv2-book-btn');

@@ -7271,3 +7271,223 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
     margin-left:.18rem;
   }
 }
+
+/* v6.8.42 T21-M05: Redesigned "Muốn Times làm gì cho bạn?" cream/ivory 3-card block */
+.tt-support-home-card.tt-support-home-v2{
+  background:#FAF8F3;
+  border:1px solid #E6DEC8;
+  border-radius:14px;
+  padding:16px 18px;
+  margin-bottom:14px;
+  box-sizing:border-box;
+  max-width:100%;
+  overflow-x:hidden;
+}
+.tt-support-home-head{
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:wrap;
+  margin-bottom:12px;
+}
+.tt-support-home-v2 .tt-support-home-copy h2{
+  margin:0 0 4px;
+  font-size:1.12rem;
+  font-weight:800;
+  color:#114B3C;
+}
+.tt-support-home-v2 .tt-support-home-copy p{
+  margin:0;
+  font-size:.87rem;
+  color:#4C625B;
+}
+.tt-support-my-req-link{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:6px 12px;
+  border-radius:999px;
+  border:1px solid #C86D51;
+  background:#FFFFFF;
+  color:#114B3C;
+  font:inherit;
+  font-size:.82rem;
+  font-weight:700;
+  cursor:pointer;
+  white-space:nowrap;
+}
+.tt-support-my-req-link:hover{
+  background:#114B3C;
+  border-color:#114B3C;
+  color:#FAF8F3;
+}
+.tt-support-home-grid{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:10px;
+}
+.tt-support-card{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  width:100%;
+  min-width:0;
+  padding:12px 13px;
+  border-radius:11px;
+  border:1px solid #E3DCCB;
+  background:#FFFFFF;
+  color:#14362C;
+  text-align:left;
+  cursor:pointer;
+  box-sizing:border-box;
+  transition:border-color .16s ease,box-shadow .16s ease,transform .16s ease;
+}
+.tt-support-card:hover{
+  border-color:#114B3C;
+  box-shadow:0 6px 18px rgba(17,75,60,0.09);
+  transform:translateY(-1px);
+}
+.tt-support-card--terracotta:hover{
+  border-color:#C86D51;
+}
+.tt-support-card-ico{
+  flex:0 0 36px;
+  width:36px;
+  height:36px;
+  border-radius:9px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  background:#EDF5F2;
+  color:#114B3C;
+}
+.tt-support-card--terracotta .tt-support-card-ico{
+  background:#FDF1EC;
+  color:#C86D51;
+}
+.tt-support-card-text{
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  min-width:0;
+  flex:1 1 auto;
+}
+.tt-support-card-title{
+  font-size:.9rem;
+  font-weight:750;
+  color:#114B3C;
+  line-height:1.25;
+}
+.tt-support-card-sub{
+  font-size:.79rem;
+  color:#516860;
+  line-height:1.35;
+}
+.tt-support-card-arrow{
+  flex:0 0 auto;
+  color:#C86D51;
+  display:inline-flex;
+  align-items:center;
+}
+@media (max-width:768px){
+  .tt-support-home-card.tt-support-home-v2{
+    padding:12px 13px;
+  }
+  .tt-support-home-grid{
+    grid-template-columns:1fr;
+    gap:8px;
+  }
+  .tt-support-card{
+    padding:10px 11px;
+  }
+}
+
+/* v6.8.42 T21-M16G: Sticky bottom footer for CTV & Sales notification bell popovers */
+.tt-noti-popover-shell{
+  display:flex;
+  flex-direction:column;
+  max-height:min(72vh,440px);
+  overflow:hidden;
+  padding:0;
+}
+.tt-noti-popover-head{
+  flex:0 0 auto;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:10px 12px;
+  border-bottom:1px solid #E2E8F0;
+  background:#FFFFFF;
+}
+.tt-noti-popover-list{
+  flex:1 1 auto;
+  overflow-y:auto;
+  padding:10px 12px;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.tt-noti-popover-footer{
+  position:sticky;
+  bottom:0;
+  flex:0 0 auto;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:9px 12px;
+  border-top:1px solid #E2E8F0;
+  background:#FAF8F3;
+}
+.tt-noti-clear-all-btn{
+  margin-left:auto;
+  color:#991B1B;
+  border-color:#FECACA;
+  background:#FEF2F2;
+  font-weight:700;
+}
+.tt-noti-clear-all-btn:disabled{
+  opacity:.5;
+  cursor:not-allowed;
+}
+
+/* v6.8.42 T21-M16E: Direct 3-input CTV request composer */
+.tt-ctv-direct-req-form{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  margin-bottom:12px;
+}
+.tt-ctv-direct-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:10px;
+}
+.tt-ctv-direct-field{
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+  font-size:.85rem;
+  font-weight:650;
+  color:#1E3A32;
+}
+.tt-ctv-direct-field input,
+.tt-ctv-direct-field select,
+.tt-ctv-direct-field textarea{
+  width:100%;
+  box-sizing:border-box;
+  border:1px solid #CBD5E1;
+  border-radius:9px;
+  padding:8px 10px;
+  font:inherit;
+  font-weight:400;
+  background:#FFFFFF;
+  color:#0F172A;
+}
+@media (max-width:600px){
+  .tt-ctv-direct-grid{
+    grid-template-columns:1fr;
+  }
+}

@@ -10,7 +10,11 @@ import { DEFAULT_LOYALTY_CONFIG, resolveCtvTier } from '../FirestoreCatalog.js';
 import { formatVndDot } from '../utils/CurrencyMarkupInput.js';
 import {
   openSharedBookingRequestModal,
-  normalizeBookingTextNfc
+  normalizeBookingTextNfc,
+  buildCtvRequestStandardText,
+  isEmptyOrGreetingOnlyRequestText,
+  buildClientBookingRequestId,
+  CTV_DIRECT_REQUEST_PLACEHOLDER
 } from './SharedBookingRequestModal.js';
 
 export const FAVORITE_COPY = Object.freeze({
@@ -507,6 +511,200 @@ const btn = (label, onClick, cls = 'action soft') => {
   return b;
 };
 
+export function renderCtvDirectRequestForm(host, {
+  user = {},
+  assignedSalesEmail = '',
+  activeSalesList = [],
+  onSubmitBooking = null,
+  onAskSales = null,
+  onCopy = null,
+  doc = null
+} = {}) {
+  if (!host) return null;
+  const d = doc || host.ownerDocument || globalThis.document;
+  const mk = (tag, text, cls) => {
+    const n = d.createElement(tag);
+    if (text !== undefined && text !== null) n.textContent = normalizeBookingTextNfc(text);
+    if (cls) n.className = cls;
+    return n;
+  };
+  const ADMIN_Q = '__ADMIN_QUEUE__';
+  const normAssigned = String(assignedSalesEmail || user?.assignedSalesEmail || '').trim().toLowerCase();
+  const rawSales = Array.isArray(activeSalesList) && activeSalesList.length
+    ? activeSalesList
+    : (Array.isArray(user?.activeSalesList) ? user.activeSalesList : []);
+  const salesOpts = [];
+  const seen = new Set();
+  for (const s of rawSales) {
+    if (!s) continue;
+    if (typeof s === 'object' && (s.active === false || s.departed === true)) continue;
+    const email = String(typeof s === 'string' ? s : (s.email || s.salesEmail || '')).trim().toLowerCase();
+    if (!email || !email.includes('@') || seen.has(email)) continue;
+    seen.add(email);
+    const name = normalizeBookingTextNfc(typeof s === 'string' ? email.split('@')[0] : (s.name || s.displayName || email.split('@')[0]));
+    salesOpts.push({ email, name, isDefault: email === normAssigned });
+  }
+  if (normAssigned && normAssigned.includes('@') && !seen.has(normAssigned)) {
+    salesOpts.unshift({ email: normAssigned, name: user?.assignedSalesName || normAssigned.split('@')[0], isDefault: true });
+  }
+
+  const form = mk('form', undefined, 'p4block tt-ctv-direct-req-form');
+  form.setAttribute('data-ctv-direct-request-form', '1');
+  form.appendChild(mk('h3', 'Gửi yêu cầu nhanh tới Sales'));
+
+  const grid = mk('div', undefined, 'tt-ctv-direct-grid');
+
+  // Input 1: Sales tiếp nhận
+  const salesLbl = mk('label', 'Sales tiếp nhận', 'tt-ctv-direct-field');
+  const salesSel = d.createElement('select');
+  salesSel.setAttribute('data-ctv-req-field', 'sales');
+  for (const s of salesOpts) {
+    const o = d.createElement('option');
+    o.value = s.email;
+    o.textContent = s.isDefault ? `${s.name} (Sales phụ trách)` : `${s.name} (${s.email})`;
+    salesSel.appendChild(o);
+  }
+  const qOpt = d.createElement('option');
+  qOpt.value = ADMIN_Q;
+  qOpt.textContent = 'Hàng chờ Quản trị';
+  salesSel.appendChild(qOpt);
+  salesSel.value = salesOpts.find((s) => s.isDefault)?.email || salesOpts[0]?.email || ADMIN_Q;
+  salesLbl.appendChild(salesSel);
+
+  // Input 2: Tên khách (tùy chọn)
+  const guestLbl = mk('label', 'Tên khách (tùy chọn)', 'tt-ctv-direct-field');
+  const guestIn = d.createElement('input');
+  guestIn.type = 'text';
+  guestIn.maxLength = 120;
+  guestIn.placeholder = 'VD: Anh Tuấn / Gia đình chị Lan';
+  guestIn.setAttribute('data-ctv-req-field', 'guest');
+  guestLbl.appendChild(guestIn);
+
+  grid.append(salesLbl, guestLbl);
+
+  // Input 3: Nội dung gửi Sales
+  const bodyLbl = mk('label', 'Nội dung gửi Sales', 'tt-ctv-direct-field tt-ctv-direct-field-wide');
+  const bodyTa = d.createElement('textarea');
+  bodyTa.rows = 5;
+  bodyTa.maxLength = 4000;
+  bodyTa.placeholder = CTV_DIRECT_REQUEST_PLACEHOLDER;
+  bodyTa.setAttribute('data-ctv-req-field', 'body');
+  bodyLbl.appendChild(bodyTa);
+
+  const statusEl = mk('p', '', 'p4note tt-ctv-direct-status');
+  statusEl.setAttribute('role', 'status');
+  statusEl.setAttribute('data-ctv-req-status', '1');
+
+  const actRow = mk('div', undefined, 'p4controls');
+  const submitBtn = mk('button', 'Gửi yêu cầu tới Sales', 'action p4primary');
+  submitBtn.type = 'submit';
+  submitBtn.setAttribute('data-ctv-req-submit', '1');
+  const copyBtn = mk('button', 'Sao chép mẫu chuẩn', 'action soft');
+  copyBtn.type = 'button';
+  copyBtn.setAttribute('data-ctv-req-copy', '1');
+  actRow.append(submitBtn, copyBtn);
+
+  let currentReqId = '';
+  let submitting = false;
+
+  const getSalesMeta = () => {
+    const val = salesSel.value;
+    if (!val || val === ADMIN_Q) return { email: '', name: 'Hàng chờ Quản trị', isAdminQueue: true };
+    const found = salesOpts.find((s) => s.email === val);
+    return { email: val, name: found?.name || val, isAdminQueue: false };
+  };
+
+  const buildStandardForCurrent = (reqId) => {
+    const sm = getSalesMeta();
+    return buildCtvRequestStandardText({
+      bodyText: bodyTa.value,
+      requestId: reqId,
+      ctvName: user?.displayName || user?.name || '',
+      ctvCode: user?.ctvCode || '',
+      ctvPhone: user?.phone || user?.ctvPhone || '',
+      salesLabel: sm.name,
+      guestName: guestIn.value.trim()
+    });
+  };
+
+  copyBtn.onclick = async () => {
+    if (isEmptyOrGreetingOnlyRequestText(bodyTa.value)) {
+      statusEl.textContent = 'Vui lòng nhập nội dung yêu cầu trước khi sao chép.';
+      return;
+    }
+    const formatted = buildStandardForCurrent(currentReqId);
+    if (typeof onCopy === 'function') {
+      onCopy(formatted);
+    } else {
+      try { await globalThis.navigator?.clipboard?.writeText?.(formatted); } catch (_) {}
+    }
+    // NEVER marks request as sent on Copy!
+    statusEl.textContent = 'Đã sao chép mẫu chuẩn (chưa gửi hệ thống — bấm "Gửi yêu cầu tới Sales" để ghi nhận).';
+  };
+
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (submitting) return;
+    if (isEmptyOrGreetingOnlyRequestText(bodyTa.value)) {
+      statusEl.textContent = 'Vui lòng nhập nội dung yêu cầu cụ thể trước khi gửi Sales.';
+      return;
+    }
+    const sm = getSalesMeta();
+    const rawBody = normalizeBookingTextNfc(bodyTa.value).trim();
+    const reqId = currentReqId || buildClientBookingRequestId({
+      entryPoint: 'ctv_corner',
+      senderKey: user?.uid || user?.email || 'ctv',
+      itemKey: rawBody.slice(0, 60)
+    });
+    currentReqId = reqId;
+    const standardBodyText = buildStandardForCurrent(reqId);
+    const payload = {
+      intent: 'CONFIRM_BOOKING',
+      requestKind: 'CONFIRM_BOOKING',
+      entryPoint: 'ctv_corner',
+      channel: 'web',
+      clientRequestId: reqId,
+      idempotencyKey: reqId,
+      assignedSalesEmail: sm.email,
+      assignedSalesName: sm.name,
+      routeToAdminQueue: sm.isAdminQueue,
+      guestName: normalizeBookingTextNfc(guestIn.value).trim(),
+      ctvUid: String(user?.uid || '').trim(),
+      ctvCode: String(user?.ctvCode || '').trim(),
+      ctvEmail: String(user?.email || '').trim(),
+      ctvName: normalizeBookingTextNfc(user?.displayName || user?.name || '').trim(),
+      phone: String(user?.phone || user?.ctvPhone || '').trim(),
+      bodyText: rawBody,
+      summary: rawBody,
+      notes: rawBody,
+      standardBodyText
+    };
+    submitting = true;
+    submitBtn.disabled = true;
+    statusEl.textContent = 'Đang gửi yêu cầu tới Sales...';
+    try {
+      let res = null;
+      if (typeof onSubmitBooking === 'function') res = await onSubmitBooking(payload);
+      else if (typeof onAskSales === 'function') res = await onAskSales(payload);
+      if (res && res.ok === false) throw new Error(res.message || res.error || 'SUBMIT_FAILED');
+      const finalId = res?.requestId || reqId;
+      statusEl.textContent = `Đã gửi yêu cầu thành công tới ${sm.name} · Mã yêu cầu: ${finalId}.`;
+      bodyTa.value = '';
+      guestIn.value = '';
+      currentReqId = '';
+    } catch (err) {
+      statusEl.textContent = err?.message || 'Chưa gửi được yêu cầu. Vui lòng thử lại.';
+    } finally {
+      submitting = false;
+      submitBtn.disabled = false;
+    }
+  };
+
+  form.append(grid, bodyLbl, actRow, statusEl);
+  host.appendChild(form);
+  return form;
+}
+
 export function renderCtvCorner(host, {
   store,
   hotels = [],
@@ -545,7 +743,8 @@ export function renderCtvCorner(host, {
     : openSharedBookingRequestModal;
 
   const triggerCtvCornerBooking = (ctx = {}) => {
-    const productTitle = normalizeBookingTextNfc(ctx.productTitle || 'Yêu cầu đặt dịch vụ từ Góc CTV');
+    const isDirect = ctx.directCornerMode === true;
+    const productTitle = isDirect ? '' : normalizeBookingTextNfc(ctx.productTitle || '');
     const stayDates = normalizeBookingTextNfc(ctx.stayDates || '');
     const paxSummary = normalizeBookingTextNfc(ctx.paxSummary || '');
     const quoteCode = String(ctx.quoteCode || '').trim();
@@ -565,11 +764,17 @@ export function renderCtvCorner(host, {
     };
     return modalOpener({
       entryPoint: 'ctv_corner',
+      directCornerMode: isDirect,
       quoteCode,
       productTitle,
       stayDates,
       paxSummary,
       totalVnd,
+      ctvUid: String(user?.uid || '').trim(),
+      ctvCode: String(user?.ctvCode || '').trim(),
+      ctvEmail: String(user?.email || '').trim(),
+      ctvName: normalizeBookingTextNfc(user?.displayName || user?.name || '').trim(),
+      ctvPhone: String(user?.phone || user?.ctvPhone || '').trim(),
       assignedSalesEmail: effectiveSalesEmail,
       activeSalesList: effectiveSalesList,
       extraBody,
@@ -603,7 +808,7 @@ export function renderCtvCorner(host, {
     const supportBtn = btn('Muốn Times làm gì cho bạn?', () => onOpenSupport?.({ typeId: 'add_price' }), 'action p4primary tt-hub-cta-full');
     supportBtn.setAttribute('data-ctv-hub-support-cta', '1');
     const ctvBookingBtn = btn('Gửi yêu cầu đặt dịch vụ', () => triggerCtvCornerBooking({
-      productTitle: 'Yêu cầu đặt dịch vụ từ Góc CTV'
+      directCornerMode: true
     }), 'action soft tt-ctv-hub-booking-cta');
     ctvBookingBtn.setAttribute('data-ctv-hub-booking-cta', '1');
     ctvBookingBtn.setAttribute('data-tt-booking-entry', 'ctv_corner');
@@ -722,6 +927,14 @@ export function renderCtvCorner(host, {
     }
 
     if (activeTab === 'requests') {
+      renderCtvDirectRequestForm(panel, {
+        user,
+        assignedSalesEmail: effectiveSalesEmail,
+        activeSalesList: effectiveSalesList,
+        onSubmitBooking,
+        onAskSales,
+        onCopy
+      });
       const merged = new Map();
       for (const r of [...(remoteRequests || []), ...(st.supportRequests || [])]) {
         if (!r) continue;

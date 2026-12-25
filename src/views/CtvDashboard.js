@@ -104,17 +104,26 @@ function renderCtvNotificationBell(host,data,actions){
  btn.append(createBellSvg(),el('span',' Thông báo'));
  const badge=el('span','0','tt-tab-badge');badge.setAttribute('data-ctv-noti-badge','true');badge.hidden=true;
  btn.append(' ',badge);
- const panel=el('section',undefined,'catalog-card');
+ const panel=el('section',undefined,'catalog-card tt-noti-popover-shell');
  panel.setAttribute('data-ctv-noti-panel','true');panel.hidden=true;
- const head=el('div',undefined,'p4controls');
+ const head=el('div',undefined,'p4controls tt-noti-popover-head');
  const headTitle=el('strong','Thông báo của tôi');
- const markAllBtn=action('Đánh dấu đã đọc tất cả',()=>{markRead({all:true});});
+ const markAllBtn=action('Đọc tất cả',()=>{markRead({all:true});});
  markAllBtn.setAttribute('data-ctv-noti-mark-all','true');
  head.append(headTitle,markAllBtn);
- const listHost=el('div',undefined,'tt-ctv-noti-list');
+ const listHost=el('div',undefined,'tt-ctv-noti-list tt-noti-popover-list');
+ const statusNote=el('p','','p4note tt-noti-clear-status');
+ statusNote.hidden=true;
+ const footer=el('div',undefined,'p4controls tt-noti-popover-footer');
+ footer.setAttribute('data-noti-fixed-footer','true');
  const viewAllBtn=action('Xem tất cả',()=>{showAll=!showAll;draw();});
  viewAllBtn.setAttribute('data-ctv-noti-view-all','true');
- panel.append(head,listHost,viewAllBtn);
+ const clearAllBtn=el('button','Xóa tất cả','action soft tt-noti-clear-all-btn');
+ clearAllBtn.type='button';
+ clearAllBtn.setAttribute('data-action','clear-all-notifications');
+ clearAllBtn.setAttribute('data-ctv-noti-clear-all','true');
+ footer.append(viewAllBtn,clearAllBtn);
+ panel.append(head,listHost,statusNote,footer);
  function broadcastSync(){
   try{
    if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function'){
@@ -124,6 +133,46 @@ function renderCtvNotificationBell(host,data,actions){
    }
   }catch(_){}
  }
+ async function handleClearAll(){
+  const confirmPrompt='Xóa tất cả thông báo của bạn?';
+  const confirmed=typeof actions?.confirmClearAll==='function'
+   ?Boolean(actions.confirmClearAll(confirmPrompt))
+   :(typeof window!=='undefined'&&typeof window.confirm==='function'?Boolean(window.confirm(confirmPrompt)):true);
+  if(!confirmed)return;
+  clearAllBtn.disabled=true;
+  statusNote.hidden=true;
+  try{
+   if(typeof actions?.clearAllNotifications==='function'){
+    const res=await actions.clearAllNotifications({action:'clear_all_notifications',audience:'ctv'});
+    if(res&&res.ok===false)throw new Error(res.message||res.error||'CLEAR_FAILED');
+   }else{
+    const transport=typeof actions?.transport==='function'?actions.transport:globalThis.fetch;
+    if(typeof transport!=='function')throw new Error('NO_TRANSPORT');
+    const headers={'Content-Type':'application/json'};
+    if(typeof actions?.getToken==='function'){
+     const tok=await actions.getToken().catch(()=>'');
+     if(tok)headers.Authorization=`Bearer ${tok}`;
+    }
+    const res=await transport(`${String(actions?.baseUrl||'').replace(/\/$/,'')}/api/ops-comments`,{
+     method:'POST',
+     headers,
+     body:JSON.stringify({action:'clear_all_notifications',audience:'ctv'})
+    });
+    const json=await res.json().catch(()=>null);
+    if(!res.ok||!json?.ok)throw new Error(json?.message||json?.error||`HTTP_${res.status}`);
+   }
+   items=[];
+   showAll=false;
+   draw();
+   broadcastSync();
+  }catch(err){
+   statusNote.hidden=false;
+   statusNote.textContent=err?.message||'Chưa xóa được thông báo. Vui lòng thử lại.';
+  }finally{
+   clearAllBtn.disabled=items.length===0;
+  }
+ }
+ clearAllBtn.onclick=()=>{handleClearAll();};
  function markRead(arg){
   const isAll=arg==='all'||(arg&&arg.all===true);
   const idSet=new Set(Array.isArray(arg)?arg:[]);
@@ -144,6 +193,7 @@ function renderCtvNotificationBell(host,data,actions){
   const unread=items.filter(x=>!x.read).length;
   badge.hidden=unread<=0;badge.textContent=unread>99?'99+':String(unread);
   markAllBtn.disabled=unread<=0;
+  clearAllBtn.disabled=items.length===0;
   viewAllBtn.hidden=items.length===0;viewAllBtn.textContent=showAll?'Thu gọn':'Xem tất cả';
   listHost.replaceChildren();
   if(!items.length){listHost.append(el('p','Chưa có thông báo mới.','p4note'));return;}

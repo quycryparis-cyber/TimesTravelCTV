@@ -818,6 +818,16 @@ section.tt-stay-card-v68 .tt-stay-card-cta .tt-stay-quote-btn{min-height:44px;wh
 .tt-pm-cardthumb-pk-item:hover{border-color:#133C31}
 .tt-pm-cardthumb-pk-item img{width:100%;height:100%;object-fit:cover;display:block}
 
+/* v6.8.42 T21-M02: Compact header cart icon + add-to-cart accents (zero 390px overflow) */
+.tt-hdr-cart-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap}
+.tt-add-to-cart-btn{border-color:#114B3C;color:#114B3C;background:#FAF8F3;font-weight:700}
+.tt-add-to-cart-btn:hover{background:#114B3C;color:#FAF8F3}
+.tt-ltv2-cart-btn{border-color:#114B3C;color:#114B3C}
+@media (max-width:420px){
+ .tt-ctv-header-bar{max-width:100%;overflow-x:hidden}
+ .tt-hdr-cart-btn{padding:.18rem .4rem;min-height:30px}
+}
+
 @media print{
  body.tt-printing-quote>*:not(.tt-quote-print-host){display:none!important}
  body.tt-printing-quote>.tt-quote-print-host{display:block!important;position:static;width:100%}

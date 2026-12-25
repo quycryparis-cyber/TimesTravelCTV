@@ -49,6 +49,10 @@ import {
   openSharedBookingRequestModal,
   normalizeBookingTextNfc
 } from './SharedBookingRequestModal.js';
+import {
+  addServiceToSharedCart,
+  resolveServiceCartScopeKey
+} from './ServiceCartDrawer.js';
 
 let cachedQuotePdfBuilderPromise = null;
 function loadQuotePdfBuilder() {
@@ -3928,13 +3932,56 @@ export function mountComboQuoteView(container, opts = {}) {
   const pdfBtn = mkBtn('Xuất PDF', () => openComboPdfExportModal(), 'action soft');
   pdfBtn.setAttribute('data-combo-export-pdf', '1');
 
+  const addToCartBtn = mkBtn('Thêm giỏ hàng', () => {
+    const nights = calcComboNights(state.fromDate, state.toDate);
+    if (nights <= 0) {
+      statusLine.textContent = 'Ngày trả phòng phải sau ngày nhận phòng trước khi thêm combo vào giỏ.';
+      return;
+    }
+    const sp = latestSanitizedPayload || {};
+    const counts = sp.counts || getPassengerCountsNow();
+    const roomsTotal = Math.max(1, getAllocatedRoomsTotal());
+    const hasConfirmedTotal = Boolean(
+      sp.canFinalizeClientQuote
+      && sp.roomCompareMode !== 'alternative'
+      && Number.isFinite(Number(sp.grandTotal))
+      && Number(sp.grandTotal) > 0
+    );
+    const totalVnd = hasConfirmedTotal ? Math.round(Number(sp.grandTotal)) : null;
+    const scopeKey = resolveServiceCartScopeKey(opts.authState?.user || opts.authState || null);
+    // Add ONE single combo bundle line — NEVER double-count room price separately!
+    const added = addServiceToSharedCart({
+      serviceType: 'combo',
+      productId: String(state.hotelId || currentHotel?.id || ''),
+      productName: String(sp.hotelName || state.hotelName || 'Combo nghỉ dưỡng'),
+      programName: String(sp.programDisplayTitle || sp.programTitle || 'Combo trọn gói'),
+      roomOrVariant: String(sp.roomsSummary || state.rooms[0]?.roomName || 'Combo trọn gói'),
+      checkIn: state.fromDate,
+      checkOut: state.toDate,
+      nights,
+      qty: roomsTotal,
+      adults: Math.max(0, Number(counts.adults || 0)),
+      children: Math.max(0, Number(counts.children || 0)),
+      infants: Math.max(0, Number(counts.infants || 0)),
+      paxSummary: `${Math.max(0, Number(counts.adults || 0))} NL${(Number(counts.children || 0) + Number(counts.infants || 0)) > 0 ? `, ${Number(counts.children || 0) + Number(counts.infants || 0)} TE` : ''} · ${roomsTotal} phòng`,
+      totalVnd,
+      priceConfirmed: hasConfirmedTotal,
+      priceStatusLabel: hasConfirmedTotal ? '' : 'Cần Sales kiểm',
+      quoteCode: isValidBgQuoteCode(shareStateRef.quoteCode) ? shareStateRef.quoteCode : '',
+      summaryText: previewArea.value || ''
+    }, { scopeKey });
+    statusLine.textContent = `Đã thêm Combo "${added.productName}" vào giỏ dịch vụ (${added.priceConfirmed ? formatVndDisplay(added.totalVnd) : 'Cần Sales kiểm'}).`;
+  }, 'action soft tt-add-to-cart-btn');
+  addToCartBtn.setAttribute('data-tt-add-to-cart', 'combo');
+  addToCartBtn.setAttribute('aria-label', 'Thêm combo vào giỏ dịch vụ');
+
   const actionsRow = mk('div', undefined, 'tt-combo-actions-3');
   actionsRow.setAttribute('data-combo-actions-row', '1');
   actionsRow.append(copyBtn, shareBtn, salesBtn);
 
   const actionsRowSecondary = mk('div', undefined, 'tt-combo-actions-3 tt-combo-actions-secondary');
   actionsRowSecondary.setAttribute('data-combo-actions-secondary', '1');
-  actionsRowSecondary.append(confirmBookingBtn, saveQuoteBtn, pdfBtn);
+  actionsRowSecondary.append(confirmBookingBtn, saveQuoteBtn, pdfBtn, addToCartBtn);
 
   resultCard.append(resultHead, alertBox, previewCard, previewField, actionsRow, actionsRowSecondary, confirmPanel, statusLine);
 

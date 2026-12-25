@@ -20,6 +20,13 @@ import {
   openSharedBookingRequestModal,
   normalizeBookingTextNfc
 } from './SharedBookingRequestModal.js';
+import { getSharedServiceCart } from '../utils/ServiceCartStore.js';
+import {
+  mountServiceCartHeaderButton,
+  mountServiceCartSubtotalBar,
+  addServiceToSharedCart,
+  resolveServiceCartScopeKey
+} from './ServiceCartDrawer.js';
 import { renderHomeBannerGrid, resolveBannerImage4Tier, FALLBACK_BANNER_IMAGES, canManageHomeBanners, ensureHomeBannerEditStyles, classifyHeroSlideHyatt, applyBannerFieldStyle } from './HomeBannerGrid.js';
 import { mountHotelSearchPicker, filterHotelsByQuery, resolveHotelRegionLabel } from '../utils/HotelSearchPicker.js';
 import { createZoneContainer, renderZoneInto } from '../utils/ZoneRenderer.js';
@@ -122,6 +129,12 @@ export function syncCtvHeaderLoyaltyAndMobileBar({
     if (typeof onOpenRewards === 'function') desktopPill.onclick = onOpenRewards;
   }
 
+  // Mount compact Service Cart icon + badge right next to Bell icon in portal header
+  const headerBar = doc.getElementById?.('tt-ctv-header-bar') || null;
+  if (headerBar) {
+    mountServiceCartHeaderButton({ doc, container: headerBar });
+  }
+
   // 2. Mobile compact header bar: shorten contact label to 'Liên hệ (23)' + right-aligned Tier+Points pill on same row
   let mobileContactBtn = doc.getElementById?.('tt-cs-dir-open') || null;
   let mobilePill = null;
@@ -214,6 +227,7 @@ export function renderCtvCompactHeaderBar({
   const rightGroup = doc.createElement('div');
   rightGroup.style.cssText = 'display:flex;align-items:center;gap:8px;margin-left:auto';
   rightGroup.append(bellBtn, pill);
+  mountServiceCartHeaderButton({ doc, container: rightGroup, anchorBefore: bellBtn });
   bar.append(rightGroup);
   return bar;
 }
@@ -1115,7 +1129,7 @@ export function createBenchmarkHub(host, opts) {
 
   let fallbackFsCatalog = null;
   const getHubCatalog = () => opts?.catalog || opts?.firestore || (fallbackFsCatalog ||= new FirestoreCatalog({ projectId: 'timestravelctv' }));
-  const getEffectiveUser = () => opts?.user || opts?.authState || sharedFirebaseUserState || null;
+  const getEffectiveUser = () => (typeof opts?.getUser === 'function' ? opts.getUser() : null) || opts?.user || opts?.authState || sharedFirebaseUserState || null;
   const getEffectiveToken = async () => {
     if (typeof opts?.getAdminToken === 'function') return opts.getAdminToken();
     const u = getEffectiveUser();
@@ -1724,9 +1738,11 @@ export function createBenchmarkHub(host, opts) {
 
     rightPane.append(renderDealsClusterSection());
 
-    // Compact "Muốn Times làm gì cho bạn?" block right on Home (PDF 3.1)
+    // Compact "Muốn Times làm gì cho bạn?" block right on Home (T21-M05)
     if (typeof opts.onOpenSupport === 'function') {
-      const supBlk = renderSupportHomeBlock(opts.onOpenSupport);
+      const supBlk = renderSupportHomeBlock(opts.onOpenSupport, {
+        onOpenMyRequests: () => opts.onOpenCtvHub?.('requests')
+      });
       if (supBlk) {
         tagSlot(supBlk, 'support-strip', 'home-support');
         tagSlot(supBlk.querySelector?.('h2, h3, strong'), 'support-title');
@@ -3055,9 +3071,34 @@ export function createBenchmarkHub(host, opts) {
         opts.onCopy?.(buildTicketInquiryMessage(freshSummary));
       }, 'action soft');
       copyPrevBtn.setAttribute('data-tt-tkv2-copy-preview', '1');
+      const addTkPrevCartBtn = btn('Thêm giỏ hàng', () => {
+        const freshSummary = computeTicketCartSummary([...ticketCart.values()], { markup: ticketMarkup });
+        if (!freshSummary.lines.length) return;
+        const scopeKey = resolveServiceCartScopeKey(getEffectiveUser());
+        for (const ln of freshSummary.lines) {
+          const hasPrice = Boolean(ln.priceStatus !== 'FREE' && ln.lineTotal !== null && ln.lineTotal > 0);
+          addServiceToSharedCart({
+            serviceType: 'ticket',
+            productId: ln.parkId || '',
+            productName: `${ln.parkTitle} — ${ln.label}`,
+            roomOrVariant: ln.group || '',
+            checkIn: ln.useDate || '',
+            qty: ln.qty,
+            paxSummary: `${ln.qty} vé`,
+            unitPriceVnd: hasPrice && ln.unitCtvPrice ? Math.round(ln.unitCtvPrice) : null,
+            totalVnd: hasPrice ? Math.round(ln.lineTotal) : null,
+            priceConfirmed: hasPrice,
+            priceStatusLabel: hasPrice ? '' : 'Cần Sales kiểm',
+            notes: ln.note || ''
+          }, { scopeKey });
+        }
+        statusMsg.textContent = `Đã thêm ${freshSummary.lines.length} loại vé vào giỏ dịch vụ chung.`;
+      }, 'action soft tt-add-to-cart-btn');
+      addTkPrevCartBtn.setAttribute('data-tt-add-to-cart', 'ticket');
       footActs.append(
         btn('Sửa vé', () => { ticketShowPreview = false; renderV2Content(); }, 'action soft'),
         copyPrevBtn,
+        addTkPrevCartBtn,
         submitBtn
       );
       prevWrap.append(footActs, statusMsg);
@@ -3079,12 +3120,38 @@ export function createBenchmarkHub(host, opts) {
           ? 'Chọn ngày sử dụng'
           : (summary.hasPriced ? formatVndDot(summary.confirmedTotal) : 'Chờ Sales xác nhận'), 'tt-tkv2-cart-total')
       );
+      const addTkBarCartBtn = btn('Thêm giỏ hàng', () => {
+        const freshSummary = computeTicketCartSummary([...ticketCart.values()], { markup: ticketMarkup });
+        const scopeKey = resolveServiceCartScopeKey(getEffectiveUser());
+        for (const ln of freshSummary.lines) {
+          const hasPrice = Boolean(ln.priceStatus !== 'FREE' && ln.lineTotal !== null && ln.lineTotal > 0);
+          addServiceToSharedCart({
+            serviceType: 'ticket',
+            productId: ln.parkId || '',
+            productName: `${ln.parkTitle} — ${ln.label}`,
+            roomOrVariant: ln.group || '',
+            checkIn: ln.useDate || '',
+            qty: ln.qty,
+            paxSummary: `${ln.qty} vé`,
+            unitPriceVnd: hasPrice && ln.unitCtvPrice ? Math.round(ln.unitCtvPrice) : null,
+            totalVnd: hasPrice ? Math.round(ln.lineTotal) : null,
+            priceConfirmed: hasPrice,
+            priceStatusLabel: hasPrice ? '' : 'Cần Sales kiểm',
+            notes: ln.note || ''
+          }, { scopeKey });
+        }
+        addTkBarCartBtn.textContent = 'Đã thêm giỏ';
+        setTimeout(() => { addTkBarCartBtn.textContent = 'Thêm giỏ hàng'; }, 1400);
+      }, 'action soft tt-add-to-cart-btn');
+      addTkBarCartBtn.setAttribute('data-tt-add-to-cart', 'ticket');
       const previewBtn = btn('Xem trước & Hỏi Sales', () => {
         ticketShowPreview = true;
         renderV2Content();
       }, 'action p4primary tt-tkv2-open-preview');
       previewBtn.setAttribute('data-tt-tkv2-open-preview', '1');
-      bar.append(leftInfo, previewBtn);
+      const barActs = el('div', undefined, 'p4controls');
+      barActs.append(addTkBarCartBtn, previewBtn);
+      bar.append(leftInfo, barActs);
       cartBarHost.append(bar);
     };
 
@@ -4037,8 +4104,37 @@ export function createBenchmarkHub(host, opts) {
             card.append(notesEditor);
           }
 
-          // Footer: CTV has ONLY 'Hỏi Sales' (no 'Xem quỹ' button!)
+          // Footer: CTV has 'Thêm giỏ hàng' + 'Hỏi Sales' (no 'Xem quỹ' button!)
           const footActs = el('div', undefined, 'p4controls tt-allot-foot-acts');
+          const addAllotCartBtn = btn('Thêm giỏ hàng', () => {
+            const availNights = (fund.nights || []).filter((n) => n.status === 'AVAILABLE');
+            const minPrice = availNights
+              .map((n) => Number(n.ctvPriceVnd || 0))
+              .filter((p) => Number.isFinite(p) && p > 0);
+            const unitPrice = minPrice.length ? Math.min(...minPrice) + allotmentFilter.markup : null;
+            const roomsQty = Math.max(1, Number(allotmentFilter.rooms || 1));
+            const totalPrice = unitPrice ? unitPrice * roomsQty : null;
+            const fundTitle = `${fund.hotelName || fund.fundName || 'Quỹ phòng sẵn'}${fund.occasionLabel ? ` · ${fund.occasionLabel}` : ''}`;
+            const scopeKey = resolveServiceCartScopeKey(getEffectiveUser());
+            addServiceToSharedCart({
+              serviceType: 'allotment',
+              productId: String(fund.hotelId || fund.fundId || ''),
+              productName: fundTitle,
+              roomOrVariant: fund.roomType || '',
+              checkIn: allotmentFilter.from || (availNights[0]?.date || ''),
+              checkOut: allotmentFilter.to || (availNights.length > 1 ? availNights[availNights.length - 1].date : ''),
+              qty: roomsQty,
+              paxSummary: `${roomsQty} phòng`,
+              unitPriceVnd: unitPrice,
+              totalVnd: totalPrice,
+              priceConfirmed: Boolean(totalPrice && totalPrice > 0),
+              priceStatusLabel: totalPrice ? '' : 'Cần Sales kiểm'
+            }, { scopeKey });
+            addAllotCartBtn.textContent = 'Đã thêm giỏ';
+            setTimeout(() => { addAllotCartBtn.textContent = 'Thêm giỏ hàng'; }, 1400);
+          }, 'action soft tt-add-to-cart-btn');
+          addAllotCartBtn.setAttribute('data-tt-add-to-cart', 'allotment');
+          addAllotCartBtn.setAttribute('data-tt-allot-add-cart', String(fund.fundId));
           const askBtn = tagSlot(btn('Hỏi Sales', () => {
             const availNights = (fund.nights || []).filter((n) => n.status === 'AVAILABLE');
             const stayStr = (allotmentFilter.from && allotmentFilter.to)
@@ -4068,7 +4164,7 @@ export function createBenchmarkHub(host, opts) {
           }, 'action p4primary'), 'card-ask');
           askBtn.setAttribute('data-tt-allot-ask-sales', String(fund.fundId));
           askBtn.setAttribute('data-tt-booking-entry', 'allotment');
-          footActs.append(askBtn);
+          footActs.append(addAllotCartBtn, askBtn);
           card.append(footActs);
 
           listWrap.append(card);
@@ -4336,10 +4432,30 @@ export function createBenchmarkHub(host, opts) {
       btnLtPdf,
       tagSlot(btn('Tạo bài gửi khách', () => openPostModal('Bài gửi khách · ' + lt.title, buildLandtourPostText(lt, state.markup)), 'action soft'), 'detail-post-btn')
     );
+    const ltAddCartBtn = btn('Thêm giỏ hàng', () => {
+      const prices = (lt.prices || []).map((p) => Number(p.agencyPrice || p.retailPrice || 0)).filter((n) => n > 0);
+      const minP = prices.length ? Math.min(...prices) + state.markup : null;
+      const scopeKey = resolveServiceCartScopeKey(getEffectiveUser());
+      addServiceToSharedCart({
+        serviceType: 'landtour',
+        productId: String(lt.id || ''),
+        productName: lt.title || 'Landtour',
+        roomOrVariant: lt.departure || '',
+        qty: 1,
+        paxSummary: '1 khách',
+        unitPriceVnd: minP,
+        totalVnd: minP,
+        priceConfirmed: Boolean(minP && minP > 0),
+        priceStatusLabel: minP ? '' : 'Cần Sales kiểm'
+      }, { scopeKey });
+      ltAddCartBtn.textContent = 'Đã thêm giỏ';
+      setTimeout(() => { ltAddCartBtn.textContent = 'Thêm giỏ hàng'; }, 1400);
+    }, 'action soft tt-add-to-cart-btn');
+    ltAddCartBtn.setAttribute('data-tt-add-to-cart', 'landtour');
     if (opts.canWriteContent?.()) {
       acts.append(tagSlot(btn('Sửa bài viết', () => opts.onOpenLandtourEditor?.(lt.id), 'action soft'), 'sec-admin-btn'));
     }
-    acts.append(ltAskBtn);
+    acts.append(ltAddCartBtn, ltAskBtn);
     card.append(acts, ltPdfStatus);
     card.append(renderMarkupBar('/khách', () => renderLandtourDetail(rightPane, lt)));
 
@@ -6394,6 +6510,40 @@ export function createBenchmarkHub(host, opts) {
     host.replaceChildren();
 
     emitStateChange();
+
+    // Mount compact Service Cart icon button in portal header next to Bell icon + slim subtotal bar
+    const effUser = getEffectiveUser();
+    const cartScopeKey = resolveServiceCartScopeKey(effUser);
+    const sharedCart = getSharedServiceCart(cartScopeKey);
+    const salesCtxForCart = resolveHubSalesContext();
+    const cartModalOpts = {
+      assignedSalesEmail: salesCtxForCart.assignedSalesEmail,
+      activeSalesList: salesCtxForCart.activeSalesList,
+      quoteCode: salesCtxForCart.quoteCode,
+      ctvUid: String(effUser?.uid || '').trim(),
+      ctvCode: String(effUser?.ctvCode || '').trim(),
+      ctvEmail: String(effUser?.email || '').trim(),
+      ctvName: String(effUser?.displayName || effUser?.name || '').trim(),
+      ctvPhone: String(effUser?.phone || effUser?.ctvPhone || '').trim(),
+      onSubmit: typeof opts.onSubmitBooking === 'function'
+        ? opts.onSubmitBooking
+        : (typeof opts.onAskSales === 'function' ? opts.onAskSales : undefined)
+    };
+    const hdrBar = document.getElementById?.('tt-ctv-header-bar') || null;
+    if (hdrBar) {
+      mountServiceCartHeaderButton({
+        doc: document,
+        container: hdrBar,
+        cart: sharedCart,
+        modalOptions: cartModalOpts
+      });
+    }
+    mountServiceCartSubtotalBar({
+      doc: document,
+      host,
+      cart: sharedCart,
+      modalOptions: cartModalOpts
+    });
 
     // 1. Unified Search + Destination Dropdown Bar (Single top navigation lives in #p4nav!)
     const bar = el('div', undefined, 'tt-bm-searchbar p4input');
