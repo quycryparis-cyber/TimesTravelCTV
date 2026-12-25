@@ -58,7 +58,7 @@ function containsDataUri(val, depth = 0) {
   return false;
 }
 
-function sanitizeUrlList(raw, maxLen = 80) {
+function sanitizeUrlList(raw, maxLen = 400) {
   if (!Array.isArray(raw)) return [];
   const out = [];
   const seen = new Set();
@@ -76,7 +76,7 @@ function sanitizeUrlList(raw, maxLen = 80) {
   return out;
 }
 
-function sanitizeStringList(raw, maxLen = 80) {
+function sanitizeStringList(raw, maxLen = 400) {
   if (!Array.isArray(raw)) return [];
   const out = [];
   const seen = new Set();
@@ -91,12 +91,12 @@ function sanitizeStringList(raw, maxLen = 80) {
   return out;
 }
 
-function sanitizePhotoMeta(raw) {
+function sanitizePhotoMeta(raw, maxLen = 400) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out = {};
   let count = 0;
   for (const [k, v] of Object.entries(raw)) {
-    if (count >= 80) break;
+    if (count >= maxLen) break;
     const key = String(k || '').trim().slice(0, 300);
     if (!key || !v || typeof v !== 'object' || Array.isArray(v)) continue;
     const clean = {};
@@ -105,6 +105,8 @@ function sanitizePhotoMeta(raw) {
     if (v.roomLabel !== undefined) clean.roomLabel = String(v.roomLabel || '').trim().slice(0, 120);
     if (v.roomLabelVerified !== undefined) clean.roomLabelVerified = Boolean(v.roomLabelVerified);
     if (v.tag !== undefined) clean.tag = String(v.tag || '').trim().slice(0, 60);
+    if (v.folderName !== undefined) clean.folderName = String(v.folderName || '').trim().slice(0, 100);
+    if (v.folderPath !== undefined) clean.folderPath = String(v.folderPath || '').trim().slice(0, 200);
     if (v.hidden !== undefined) clean.hidden = Boolean(v.hidden);
     if (v.hasPeople !== undefined) clean.hasPeople = Boolean(v.hasPeople);
     if (v.subjectType !== undefined) clean.subjectType = String(v.subjectType || '').trim().slice(0, 40);
@@ -299,11 +301,11 @@ export async function onRequestPost(context) {
   const nowIso = new Date(nowMs).toISOString();
   const mediaRev = String(body.mediaRev || `mrev-${nowMs}`);
 
-  const orderedUrls = body.orderedUrls !== undefined ? sanitizeUrlList(body.orderedUrls, 80) : undefined;
-  const pinnedOrder = body.pinnedOrder !== undefined ? sanitizeStringList(body.pinnedOrder, 80) : undefined;
-  const hiddenIds = body.hiddenIds !== undefined ? sanitizeStringList(body.hiddenIds, 80) : undefined;
-  const customUploads = body.customUploads !== undefined ? sanitizeUrlList(body.customUploads, 40) : undefined;
-  const photoMeta = body.photoMeta !== undefined ? sanitizePhotoMeta(body.photoMeta) : undefined;
+  const orderedUrls = body.orderedUrls !== undefined ? sanitizeUrlList(body.orderedUrls, 400) : undefined;
+  const pinnedOrder = body.pinnedOrder !== undefined ? sanitizeStringList(body.pinnedOrder, 400) : undefined;
+  const hiddenIds = body.hiddenIds !== undefined ? sanitizeStringList(body.hiddenIds, 400) : undefined;
+  const customUploads = body.customUploads !== undefined ? sanitizeUrlList(body.customUploads, 120) : undefined;
+  const photoMeta = body.photoMeta !== undefined ? sanitizePhotoMeta(body.photoMeta, 400) : undefined;
   const coverFit = body.coverFit !== undefined
     ? (['cover', 'contain'].includes(String(body.coverFit).trim().toLowerCase()) ? String(body.coverFit).trim().toLowerCase() : '')
     : undefined;
@@ -477,11 +479,11 @@ export async function onRequestPost(context) {
           spilledFromDesignAt: nowIso,
           updatedAt: nowIso
         };
-        if (Array.isArray(entry.orderedUrls)) spillPatch.orderedUrls = sanitizeUrlList(entry.orderedUrls, 80);
-        if (Array.isArray(entry.pinnedOrder)) spillPatch.pinnedOrder = sanitizeStringList(entry.pinnedOrder, 80);
-        if (Array.isArray(entry.hiddenIds)) spillPatch.hiddenIds = sanitizeStringList(entry.hiddenIds, 80);
-        if (Array.isArray(entry.customUploads)) spillPatch.customUploads = sanitizeUrlList(entry.customUploads, 40);
-        if (entry.photoMeta && typeof entry.photoMeta === 'object') spillPatch.photoMeta = sanitizePhotoMeta(entry.photoMeta);
+        if (Array.isArray(entry.orderedUrls)) spillPatch.orderedUrls = sanitizeUrlList(entry.orderedUrls, 400);
+        if (Array.isArray(entry.pinnedOrder)) spillPatch.pinnedOrder = sanitizeStringList(entry.pinnedOrder, 400);
+        if (Array.isArray(entry.hiddenIds)) spillPatch.hiddenIds = sanitizeStringList(entry.hiddenIds, 400);
+        if (Array.isArray(entry.customUploads)) spillPatch.customUploads = sanitizeUrlList(entry.customUploads, 120);
+        if (entry.photoMeta && typeof entry.photoMeta === 'object') spillPatch.photoMeta = sanitizePhotoMeta(entry.photoMeta, 400);
         if (entry.coverFit) spillPatch.coverFit = String(entry.coverFit).trim().slice(0, 20);
         if (entry.coverPosition) spillPatch.coverPosition = String(entry.coverPosition).trim().slice(0, 40);
         if (entry.coverId) spillPatch.coverId = String(entry.coverId).trim().slice(0, 120);
