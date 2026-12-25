@@ -4436,3 +4436,103 @@ body.tt-ops-modal-open,
   background: #DBEAFE;
   border-color: #3B82F6;
 }
+
+/* ==================== v6.9.6: T23-M01 IPHONE HEADER, 5/4 BOTTOM NAV & ROLE GUIDE ==================== */
+#tt-ops-root .ops-exit-lbl-mobile {
+  display: none;
+}
+
+#tt-ops-root .ops-bottom-nav.ops-bottom-nav-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+#tt-ops-root .ops-bottom-nav.ops-bottom-nav-5 {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+@media (max-width: 767px) {
+  #tt-ops-root .ops-topbar {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  #tt-ops-root .ops-topbar-left {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  /* Keep full "TIMES TRAVEL" visible without ellipsis cut-off on iPhone 390/430px */
+  #tt-ops-root .ops-brand-mark {
+    font-size: 14px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    color: #9F1239;
+    white-space: nowrap;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  /* Remove Yêu cầu CTV & duplicate left back button from mobile header (shortcut stays on role Dashboard) */
+  #tt-ops-root .ops-ctv-req-nav-btn,
+  #tt-ops-root .ops-topbar-back-btn,
+  #tt-ops-root .ops-overdue-30m-pill {
+    display: none !important;
+  }
+
+  #tt-ops-root .ops-manage-btn {
+    padding: 6px 10px;
+    border-radius: 10px;
+    background: #FDF4F0;
+    border-color: #EBD8CE;
+    color: #243147;
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+
+  #tt-ops-root .ops-manage-btn svg:first-child {
+    display: none;
+  }
+
+  /* Strictly ONE "< Quay lại" button on the right on iPhone */
+  #tt-ops-root .ops-exit-btn {
+    padding: 6px 10px;
+    border-radius: 10px;
+    font-size: 12.5px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  #tt-ops-root .ops-exit-btn .ops-exit-lbl-desktop {
+    display: none;
+  }
+
+  #tt-ops-root .ops-exit-btn .ops-exit-lbl-mobile {
+    display: inline;
+  }
+}
+
+#tt-ops-root .ops-guide-modal {
+  max-width: 520px;
+  background: #FFFFFF;
+  color: #243147;
+}
+
+#tt-ops-root .ops-guide-intro {
+  margin: 0 0 12px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: #475569;
+}
+
+#tt-ops-root .ops-guide-steps {
+  margin: 0 0 16px;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: #243147;
+}

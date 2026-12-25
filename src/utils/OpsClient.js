@@ -423,7 +423,6 @@ export class OpsClient {
   // Suppliers & Facilities (328 NCC)
   listSuppliers(filter = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'list', ...filter } }); }
   seedHotelSuppliers(facilities = []) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'seed_facilities', facilities } }); }
-  createSupplier(supplier) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'create', supplier } }); }
   updateSupplier(supplierCode, patch) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'update', supplierCode, patch } }); }
   resolveAmbiguousSync(entryId, supplierCode) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'resolve_ambiguous', entryId, supplierCode } }); }
 
@@ -499,7 +498,6 @@ export class OpsClient {
     return data?.product || data?.hotel || data?.data?.product || data?.data?.hotel || data?.data || data || null;
   }
   autoLinkCatalogHotels(opts = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'auto_link_catalog_hotels', ...opts } }); }
-  getCommit2027Board(opts = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'get_commit_2027_board', ...opts } }); }
   mapCommit2027Product(payload = {}) { return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'map_commit_2027_product', ...payload } }); }
   updateOrderHeader(orderCode, patch) { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'update_header', orderCode, patch } }); }
   upsertOrderItem(orderCode, item) { return this._request('/api/ops-orders', { method: 'POST', body: { action: 'upsert_item', orderCode, item } }); }
@@ -1150,5 +1148,11 @@ export class OpsClient {
   reviewCommissionAdjustment(payload = {}) {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-commissions', { method: 'POST', body: { action: 'review_adjustment', ...p } });
+  }
+
+  // v6.9.6 (Thẻ 23 Đợt 4 — T23-M01 Role-Gated 5-Role Dashboard)
+  getRoleDashboardV696(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-reports', { method: 'POST', body: { action: 'role_dashboard_v696', ...f } });
   }
 }

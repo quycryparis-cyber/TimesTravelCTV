@@ -112,12 +112,98 @@ async function createIsolatedPilotSampleRequest(env, client) {
 }
 
 const PRIMARY_NAV_SPECS = Object.freeze([
-  { route: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
-  { route: 'suppliers', label: 'Nhà cung cấp', icon: 'suppliers' },
-  { route: 'orders', label: 'Đơn hàng', icon: 'orders' },
-  { route: 'quick-order', label: 'Tạo nhanh', icon: 'quick-order', extraClass: 'is-add' },
-  { route: 'finance', label: 'Tài chính', icon: 'finance' }
+  { route: 'dashboard', label: 'Dashboard', mobileLabel: 'Dashboard', icon: 'dashboard' },
+  { route: 'suppliers', label: 'Nhà cung cấp', mobileLabel: 'NCC', icon: 'suppliers' },
+  { route: 'orders', label: 'Đơn hàng', mobileLabel: 'Đơn hàng', icon: 'orders' },
+  { route: 'quick-order', label: 'Tạo nhanh', mobileLabel: 'Tạo nhanh', icon: 'quick-order', extraClass: 'is-add' },
+  { route: 'finance', label: 'Tài chính', mobileLabel: 'Tài chính', icon: 'finance' }
 ]);
+
+// v6.9.6 (T23-M11.12): Role-tailored KLV Operations Guide (plain Vietnamese, 0 tech jargon, 0 secrets)
+export const OPS_ROLE_GUIDES_V696 = Object.freeze({
+  founder_manager: Object.freeze({
+    roleLabel: 'Founder & Quản lý',
+    intro: 'Theo dõi toàn cảnh tài chính, lợi nhuận theo chi nhánh, duyệt công việc tồn đọng và quản trị đội ngũ.',
+    steps: [
+      'Mở Dashboard để xem Tổng quan tài chính, Lợi nhuận dự kiến/thực tế, xu hướng theo tháng và Lịch dịch vụ.',
+      'Vào Đơn hàng -> tab Yêu cầu CTV để theo dõi yêu cầu quá 30 phút và phân công Sales kịp thời.',
+      'Vào Nhà cung cấp -> Theo dõi số đêm để đối chiếu tiến độ Commit 2027 giữa Web và Sheet.',
+      'Vào Tài chính -> Lương & hoa hồng để kiểm tra bảng hoa hồng tháng, duyệt điều chỉnh và chốt kỳ.'
+    ]
+  }),
+  sales: Object.freeze({
+    roleLabel: 'Sales / Kinh doanh',
+    intro: 'Tiếp nhận yêu cầu CTV, tạo đơn nhanh, theo dõi CODE, công nợ khách, KPI tháng và hoa hồng cá nhân.',
+    steps: [
+      'Mở Dashboard Sales để xem Kết quả kinh doanh cá nhân, Tiến độ KPI tháng, Lịch khởi hành và 4 thứ hạng riêng.',
+      'Nhấn Yêu cầu CTV để tiếp nhận (nhấn Nhận & phản hồi), trả lời nhanh tại dòng và chỉ Tạo booking khi khách chốt.',
+      'Dùng Tạo nhanh để lên đơn phòng/vé/tour, tách loại giường bằng nút + Thêm loại giường mà không tăng tổng phòng.',
+      'Theo dõi Hoa hồng của tôi tại Tài chính và tạo yêu cầu xuất Hóa đơn VAT trong chi tiết đơn hàng.'
+    ]
+  }),
+  accountant_tax: Object.freeze({
+    roleLabel: 'Kế toán Thuế (NV006)',
+    intro: 'Xác minh MST, phát hành hóa đơn đầu ra, theo dõi hóa đơn NCC đầu vào và xuất báo cáo thuế 2 tab.',
+    steps: [
+      'Mở Dashboard Kế toán Thuế với 4 lối tắt: Yêu cầu VAT, HĐ đầu ra, HĐ đầu vào và Báo cáo thuế.',
+      'Vào Yêu cầu VAT để kiểm tra MST, nội dung hóa đơn, số tiền đề nghị xuất và bấm Xác minh / Xuất HĐ hoặc Từ chối.',
+      'Theo dõi tiến độ Đầu ra đã có HĐ và các hồ sơ HĐ NCC chưa nhận để nhắc Sales/NCC bổ sung chứng từ.',
+      'Xuất file Excel thuế 2 tab (Đầu ra & Đầu vào) tại khu Hóa đơn VAT khi tổng hợp kỳ.'
+    ]
+  }),
+  accountant_general: Object.freeze({
+    roleLabel: 'Kế toán Tổng hợp (NV005)',
+    intro: 'Đối soát sao kê 4 nguồn tiền, kiểm tra công nợ tổng hợp, duyệt hoa hồng tháng và chốt kỳ kế toán.',
+    steps: [
+      'Mở Dashboard Kế toán Tổng hợp để rà Đối chiếu tài chính, Công nợ và danh sách Công việc cuối kỳ.',
+      'Vào Tài chính -> Đối soát để khớp Phiếu thu chờ, khoản chưa phân bổ, đơn thiếu NET và kiểm tra trước khi chốt kỳ.',
+      'Vào Nhà cung cấp -> Cấn trừ NCC để phê duyệt các đề xuất cấn trừ từ Kế toán Thanh toán.',
+      'Vào Tài chính -> Lương & hoa hồng để kiểm tra bảng 1 dòng/NV, duyệt điều chỉnh sau chốt và bấm Kiểm tra & chốt kỳ.'
+    ]
+  }),
+  accountant_payment: Object.freeze({
+    roleLabel: 'Kế toán Thanh toán (NV007)',
+    intro: 'Quản lý công nợ phải trả NCC, ưu tiên khoản đến hạn/quá hạn, lập phiếu chi/tạm ứng và cấn trừ NCC.',
+    steps: [
+      'Mở Dashboard Kế toán Thanh toán để nắm ngay các khoản Quá hạn, Đến hạn hôm nay và Sắp đến hạn (7 ngày).',
+      'Vào Đơn hàng xem cột Phải trả NCC, Đã chi, Còn phải trả và Hạn thanh toán để ưu tiên lệnh chi đúng hạn.',
+      'Đảm bảo nguyên tắc Đủ thu mới chi (hoặc có Tạm ứng / Cấn trừ NCC đã duyệt) trước khi xác nhận chuyển khoản.',
+      'Theo dõi Quỹ trả trước, Voucher NCC còn sử dụng và đề xuất Cấn trừ NCC gửi Kế toán Tổng hợp duyệt.'
+    ]
+  })
+});
+
+export function resolveRoleGuideKey(actor) {
+  const accSub = resolveUiAccountingSubrole(actor);
+  if (accSub === 'accountant_tax') return 'accountant_tax';
+  if (accSub === 'accountant_payment') return 'accountant_payment';
+  if (accSub === 'accountant_general') return 'accountant_general';
+  const persona = String(actor?.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === 'sales') return 'sales';
+  if (persona === 'founder' || persona === 'manager') return 'founder_manager';
+  const role = String(actor?.staffRole || actor?.role || '').trim().toLowerCase();
+  if (
+    (actor?.isSales === true || role === 'sales')
+    && actor?.isSuperAdmin !== true
+    && actor?.isFounderViewer !== true
+    && actor?.isManager !== true
+  ) {
+    return 'sales';
+  }
+  return 'founder_manager';
+}
+
+export function resolveHeaderRolePillLabel(actor) {
+  const accSub = resolveUiAccountingSubrole(actor);
+  if (accSub) return 'Kế toán';
+  const key = resolveRoleGuideKey(actor);
+  if (key === 'sales') return 'Sales';
+  return 'Quản lý';
+}
+
+export function resolveBottomNavVisibleRoutes(actor) {
+  return PRIMARY_NAV_SPECS.filter((item) => canAccessOpsRoute(item.route, actor)).map((item) => item.route);
+}
 
 // Finance sub-tabs & 4-zone deep-link alignment (v6.8.36 #21):
 // 4 zones in Finance Hub: Doi soat (+ Hoa don VAT), Cong no (+ Cong no Giam doc), Luong & hoa hong, Bao cao (+ Quy du phong, read-only)
@@ -602,11 +688,21 @@ export function canAccessOpsRoute(route, actor) {
   const r = String(route || '').toLowerCase();
   const accSubrole = resolveUiAccountingSubrole(actor);
   if (accSubrole === 'accountant_tax') {
-    return r === 'orders' || r === 'order-detail' || r === 'finance' || r === 'invoices' || r === 'vat' || r === 'email-signature';
+    return (
+      r === 'dashboard'
+      || r === 'suppliers'
+      || r === 'orders'
+      || r === 'order-detail'
+      || r === 'finance'
+      || r === 'invoices'
+      || r === 'vat'
+      || r === 'email-signature'
+    );
   }
   if (accSubrole === 'accountant_payment') {
     return (
-      r === 'orders'
+      r === 'dashboard'
+      || r === 'orders'
       || r === 'order-detail'
       || r === 'finance'
       || r === 'vouchers'
@@ -615,6 +711,9 @@ export function canAccessOpsRoute(route, actor) {
       || r === 'suppliers'
       || r === 'email-signature'
     );
+  }
+  if (accSubrole === 'accountant_general' && (r === 'quick-order' || r === 'create-order')) {
+    return false;
   }
   if (r === 'director_debt' || r === 'director-debt') {
     return canAccessDirectorDebtRoute(actor);
@@ -1436,8 +1535,12 @@ export async function openOpsWorkspace({
   exitBtn.setAttribute('data-ops-exit', 'true');
   exitBtn.appendChild(createNavIconSvg(doc, 'back'));
   const exitLbl = doc.createElement('span');
+  exitLbl.className = 'ops-exit-lbl-desktop';
   exitLbl.textContent = 'Về Cổng CTV';
-  exitBtn.appendChild(exitLbl);
+  const exitMobileLbl = doc.createElement('span');
+  exitMobileLbl.className = 'ops-exit-lbl-mobile';
+  exitMobileLbl.textContent = 'Quay lại';
+  exitBtn.append(exitLbl, exitMobileLbl);
   exitBtn.addEventListener('click', () => closeWorkspace());
 
   topbarRight.append(ctvReqQuickBtn, overdue30mBtn, notiWrap, manageWrap, actorChip, exitBtn);
@@ -1475,7 +1578,7 @@ export async function openOpsWorkspace({
     b.appendChild(createNavIconSvg(doc, item.icon));
     const lbl = doc.createElement('span');
     lbl.className = 'ops-bnav-lbl';
-    lbl.textContent = item.label;
+    lbl.textContent = item.mobileLabel || item.label;
     b.appendChild(lbl);
     b.addEventListener('click', () => navigate(item.route, {}));
     bottomNavBtns.set(item.route, b);
@@ -1978,11 +2081,66 @@ export async function openOpsWorkspace({
     return true;
   }
 
+  function openOpsRoleGuideModal() {
+    const existing = rootEl.querySelector('[data-ops-role-guide-modal="1"]');
+    if (existing) existing.remove();
+    const key = resolveRoleGuideKey(effectiveActor);
+    const guide = OPS_ROLE_GUIDES_V696[key] || OPS_ROLE_GUIDES_V696.founder_manager;
+    const backdrop = doc.createElement('div');
+    backdrop.className = 'ops-modal-backdrop';
+    backdrop.setAttribute('data-ops-role-guide-modal', '1');
+    const closeGuide = () => backdrop.remove();
+    backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) closeGuide(); });
+
+    const modal = doc.createElement('div');
+    modal.className = 'ops-modal ops-guide-modal';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-label', `Hướng dẫn Khu làm việc · ${guide.roleLabel}`);
+
+    const head = doc.createElement('div');
+    head.className = 'ops-modal-head';
+    const title = doc.createElement('h3');
+    title.className = 'ops-modal-title';
+    title.textContent = `Hướng dẫn Khu làm việc · ${guide.roleLabel}`;
+    const closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'ops-modal-close';
+    closeBtn.setAttribute('aria-label', 'Đóng');
+    closeBtn.textContent = '\u00d7';
+    closeBtn.addEventListener('click', closeGuide);
+    head.append(title, closeBtn);
+
+    const intro = doc.createElement('p');
+    intro.className = 'ops-guide-intro';
+    intro.textContent = guide.intro;
+
+    const list = doc.createElement('ol');
+    list.className = 'ops-guide-steps';
+    for (const stepText of guide.steps) {
+      const li = doc.createElement('li');
+      li.textContent = stepText;
+      list.appendChild(li);
+    }
+
+    const doneBtn = doc.createElement('button');
+    doneBtn.type = 'button';
+    doneBtn.className = 'ops-btn ops-btn-primary';
+    doneBtn.textContent = 'Đã hiểu';
+    doneBtn.addEventListener('click', closeGuide);
+
+    modal.append(head, intro, list, doneBtn);
+    backdrop.appendChild(modal);
+    rootEl.appendChild(backdrop);
+    return { close: closeGuide, roleKey: key, roleLabel: guide.roleLabel };
+  }
+
   function syncManagementMenu() {
     managePop.innerHTML = '';
+    manageLbl.textContent = resolveHeaderRolePillLabel(effectiveActor);
     const allowedItems = MANAGEMENT_MENU_SPECS.filter((spec) => canAccessManagementRoute(spec.route, effectiveActor));
-    manageWrap.hidden = allowedItems.length === 0;
-    if (!allowedItems.length) {
+    const isCtvPersona = String(effectiveActor?.pilotPersonaActive || '').trim().toLowerCase() === 'ctv';
+    manageWrap.hidden = isCtvPersona && allowedItems.length === 0;
+    if (manageWrap.hidden) {
       managePop.hidden = true;
       manageBtn.setAttribute('aria-expanded', 'false');
       return;
@@ -2013,6 +2171,22 @@ export async function openOpsWorkspace({
         navigate(spec.route, {});
       });
       managePop.appendChild(itemBtn);
+    }
+    if (!isCtvPersona) {
+      const guideGrp = doc.createElement('div');
+      guideGrp.className = 'ops-manage-group-lbl';
+      guideGrp.textContent = 'Trợ giúp theo vai trò';
+      const guideBtn = doc.createElement('button');
+      guideBtn.type = 'button';
+      guideBtn.setAttribute('role', 'menuitem');
+      guideBtn.className = 'ops-manage-item';
+      guideBtn.setAttribute('data-action', 'open-ops-role-guide');
+      guideBtn.textContent = 'Hướng dẫn Khu làm việc';
+      guideBtn.addEventListener('click', () => {
+        closeTopPopovers();
+        openOpsRoleGuideModal();
+      });
+      managePop.append(guideGrp, guideBtn);
     }
     manageBtn.classList.toggle('is-active', MANAGEMENT_ROUTE_SET.has(currentRoute));
   }
@@ -2212,14 +2386,20 @@ export async function openOpsWorkspace({
     syncPilotPersonaBar();
     ensureBottomNavIntegrity();
 
+    let visibleBottomCount = 0;
     for (const [r, btn] of desktopNavBtns.entries()) {
       btn.hidden = !canAccessOpsRoute(r, effectiveActor);
     }
     for (const [r, btn] of bottomNavBtns.entries()) {
-      btn.hidden = !canAccessOpsRoute(r, effectiveActor);
+      const allowed = canAccessOpsRoute(r, effectiveActor);
+      btn.hidden = !allowed;
+      if (allowed) visibleBottomCount += 1;
     }
+    bottomNav.classList.toggle('ops-bottom-nav-4', visibleBottomCount <= 4);
+    bottomNav.classList.toggle('ops-bottom-nav-5', visibleBottomCount >= 5);
+    bottomNav.setAttribute('data-bnav-count', String(visibleBottomCount));
     const accSubNav = resolveUiAccountingSubrole(effectiveActor);
-    ctvReqQuickBtn.hidden = accSubNav === 'accountant_tax' || accSubNav === 'accountant_payment';
+    ctvReqQuickBtn.hidden = Boolean(accSubNav);
 
     const cfg = bootstrapData?.config || {};
     const env = String(cfg.activeDataEnv || 'pilot').toLowerCase();
@@ -3022,6 +3202,7 @@ export async function openOpsWorkspace({
     onOpenDetailedOrder: (prefill = {}) => navigate('create-order', prefill),
     onHandoffToDetailed: (prefill = {}) => navigate('create-order', prefill),
     onOpenQuickOrder: (prefill = {}) => navigate('quick-order', prefill),
+    openRoleGuide: () => openOpsRoleGuideModal(),
     onOpenEmailPreview: (emailParams = {}) => navigate('email-preview', emailParams),
     onOpenFinanceDrawer: (orderSummary) => openFinanceDrawer(orderSummary),
     onExitToPortal: () => closeWorkspace(),

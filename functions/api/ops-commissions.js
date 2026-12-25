@@ -3099,8 +3099,8 @@ async function handlePreviewPolicy(env, saToken, actor, body, config, fetcher, c
 
   const rawPolicy = (body?.policy && typeof body.policy === 'object') ? body.policy : (body || {});
   const scopeCheckBody = {
-    staffId: body?.staffId || rawPolicy?.staffId || '',
-    salesEmail: body?.salesEmail || rawPolicy?.salesEmail || ''
+    staffId: body?.staffId || body?.staffCode || body?.targetStaffId || rawPolicy?.staffId || rawPolicy?.staffCode || '',
+    salesEmail: body?.salesEmail || body?.staffEmail || rawPolicy?.salesEmail || rawPolicy?.staffEmail || ''
   };
   const scopeBlock = assertSalesReadScopeOr403(actor, scopeCheckBody, corsHeaders, {
     ownStaffId,
@@ -3122,10 +3122,12 @@ async function handlePreviewPolicy(env, saToken, actor, body, config, fetcher, c
     eligibleOrders: sampleOrdersInput,
     policy: hasUsablePolicyFormula(normalized) ? normalized : null,
     alreadyCreditedCommission: Number(body?.alreadyCreditedCommission ?? body?.previousPaidCommission ?? 0) || 0,
-    kpiPct: body?.kpiPct !== undefined ? Number(body.kpiPct) : null,
+    kpiPct: (body?.kpiPct !== undefined && body?.kpiPct !== null && body?.kpiPct !== '') ? Number(body.kpiPct) : null,
     bonusVnd: Number(body?.bonusVnd || 0) || 0,
     penaltyVnd: Number(body?.penaltyVnd || 0) || 0,
-    retentionPct: body?.retentionPct !== undefined ? Number(body.retentionPct) : normalized.retentionPct
+    retentionPct: (body?.retentionPct !== undefined && body?.retentionPct !== null && body?.retentionPct !== '')
+      ? Number(body.retentionPct)
+      : normalized.retentionPct
   });
 
   // Dry-run ONLY — ZERO Firestore writes!
