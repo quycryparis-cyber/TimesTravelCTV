@@ -2943,7 +2943,7 @@ export async function onRequestPost(context) {
 
   const preAction = String(body?.action || '').trim().toLowerCase();
   const bridgeSecretHdr = String(request.headers.get('X-TT-Bridge-Secret') || '').trim();
-  const expectedBridgeSecret = String(env?.OPS_BRIDGE_HMAC_SECRET || env?.OPS_GAS_WEBHOOK_SECRET || '').trim();
+  const expectedBridgeSecret = String(env?.TT_BRIDGE_HMAC_SECRET || env?.OPS_BRIDGE_HMAC_SECRET || env?.OPS_GAS_WEBHOOK_SECRET || '').trim();
   if (preAction === 'sync_staff_branches_from_sheet' && bridgeSecretHdr && expectedBridgeSecret && timingSafeEqualStr(bridgeSecretHdr, expectedBridgeSecret)) {
     try {
       const saToken = await getSaToken(env, fetcher);
@@ -3110,13 +3110,12 @@ async function handleSyncStaffBranchesFromSheet(env, saToken, actor, body, fetch
     if (!m || !m.branchCode) continue;
     if (d.branchCode === m.branchCode && d.branch === m.branch) continue;
     await fsPatchDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, row.id, {
-      ...d,
       branch: m.branch,
       office: m.branch,
       branchCode: m.branchCode,
       branchSyncedFromSheetAt: nowIso,
       updatedAt: nowIso
-    }, null, fetcher);
+    }, ['branch', 'office', 'branchCode', 'branchSyncedFromSheetAt', 'updatedAt'], fetcher);
     updatedProfiles += 1;
   }
 
@@ -3126,12 +3125,11 @@ async function handleSyncStaffBranchesFromSheet(env, saToken, actor, body, fetch
     if (!m || !m.branchCode) continue;
     if (d.branchCode === m.branchCode && d.branch === m.branch) continue;
     await fsPatchDoc(env, saToken, 'portal_admins', row.id, {
-      ...d,
       branch: m.branch,
       office: m.branch,
       branchCode: m.branchCode,
       updatedAt: nowIso
-    }, null, fetcher);
+    }, ['branch', 'office', 'branchCode', 'updatedAt'], fetcher);
     updatedAdmins += 1;
   }
 
@@ -3150,10 +3148,9 @@ async function handleSyncStaffBranchesFromSheet(env, saToken, actor, body, fetch
         });
         if (dirty) {
           await fsPatchDoc(env, saToken, 'portal_public', 'directory', {
-            ...pubDirDoc.data,
             json: JSON.stringify(dirObj),
             updatedAt: nowIso
-          }, null, fetcher);
+          }, ['json', 'updatedAt'], fetcher);
         }
       }
     } catch { /* ignore malformed directory json */ }
