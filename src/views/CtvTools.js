@@ -37,13 +37,20 @@ import {
   openQuoteShareSheet,
   issueQuoteCode,
   injectQuoteCodeIntoText,
+  isValidBgQuoteCode,
   copyQuoteWithBgCode,
   createQuoteDraftFingerprint,
   createQuoteCodeIdempotencyKey,
   stripPhonesFromQuoteText,
-  OFFLINE_COPY_NOTICE
+  OFFLINE_COPY_NOTICE,
+  BG_CODE_TRACEABILITY_NOTE
 } from '../utils/QuoteShareClient.js';
-import { mountComboQuoteView, ensureComboViewStyles } from './ComboQuoteView.js';
+import {
+  mountComboQuoteView,
+  ensureComboViewStyles,
+  writeComboStayHandoff,
+  readComboStayHandoff
+} from './ComboQuoteView.js';
 import {
   openSharedBookingRequestModal,
   normalizeBookingTextNfc
@@ -212,6 +219,25 @@ const QUOTE_MODAL_V68_CSS = `
   width: 100%;
   margin: 0;
   box-sizing: border-box;
+}
+.tt-qb-bg-code-banner {
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: #EEF6F2;
+  border: 1px solid #C5DDD3;
+  color: #163A32;
+  font-size: 0.83rem;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tt-qb-bg-code-banner[hidden] {
+  display: none;
+}
+.tt-qb-bg-code-note {
+  font-size: 0.78rem;
+  font-weight: 400;
+  color: #355248;
 }
 .tt-qb-preview-field textarea {
   width: 100%;
@@ -2056,29 +2082,44 @@ export function mountInlineStayComboModeSwitch(quoteSection = null) {
     comboHost.hidden = !isCombo;
 
     if (isCombo && !comboInst) {
-      const qVal = doc.getElementById('query')?.value?.trim() || '';
-      const ciVal = doc.getElementById('ci')?.value || todayVnIso(1);
-      const coVal = doc.getElementById('co')?.value || todayVnIso(3);
-      const unitsVal = Number(doc.getElementById('units')?.value || 1);
-      const adultsVal = Number(doc.getElementById('adults')?.value || 2);
-      const kidsVal = Number(doc.getElementById('kids')?.value || 0);
+      const storedHandoff = readComboStayHandoff({ storage: doc?.defaultView?.sessionStorage || globalThis?.sessionStorage });
+      const qVal = doc.getElementById('query')?.value?.trim() || storedHandoff?.hotelName || '';
+      const ciVal = doc.getElementById('ci')?.value || storedHandoff?.fromDate || todayVnIso(1);
+      const coVal = doc.getElementById('co')?.value || storedHandoff?.toDate || todayVnIso(3);
+      const unitsVal = Number(doc.getElementById('units')?.value || storedHandoff?.roomCount || storedHandoff?.rooms || 1);
+      const adultsVal = Number(doc.getElementById('adults')?.value || storedHandoff?.adults || 2);
+      const kidsVal = Number(doc.getElementById('kids')?.value || storedHandoff?.children || 0);
+      const infantsEl = doc.getElementById('infants');
+      const infantsVal = Number(infantsEl?.value || storedHandoff?.infants || 0);
       // #4: one shared "Tuổi bé / Ngày sinh" text (accepts ages, birthdates or mixed); cleared when 0 kids.
       const ageInputs = kidsVal > 0
         ? Array.from(doc.querySelectorAll('#child-ages-shared, #age-fields input, #age-fields select'))
           .map((n) => String(n.value || '').trim())
           .filter((v) => v !== '')
         : [];
+      const childAgesJoined = ageInputs.length
+        ? ageInputs.join(', ')
+        : (kidsVal > 0 && storedHandoff?.childAges ? String(storedHandoff.childAges) : '');
+      const stayPayload = {
+        hotelId: storedHandoff?.hotelId || '',
+        hotelName: qVal,
+        fromDate: ciVal,
+        toDate: coVal,
+        rooms: unitsVal,
+        roomCount: unitsVal,
+        roomName: storedHandoff?.roomName || '',
+        adults: adultsVal,
+        children: kidsVal,
+        infants: infantsVal,
+        childAges: childAgesJoined,
+        childAgesRaw: childAgesJoined,
+        inheritedFromStay: Boolean(qVal || storedHandoff)
+      };
+      writeComboStayHandoff(stayPayload, doc?.defaultView?.sessionStorage || globalThis?.sessionStorage);
 
       comboInst = mountComboQuoteView(comboHost, {
-        initial: {
-          hotelName: qVal,
-          fromDate: ciVal,
-          toDate: coVal,
-          roomCount: unitsVal,
-          adults: adultsVal,
-          children: kidsVal,
-          childAges: ageInputs.join(', ')
-        },
+        stayContext: stayPayload,
+        initial: stayPayload,
         onSwitchToStay: () => switchMode('stay')
       });
     }
@@ -2674,6 +2715,15 @@ export function openClientQuoteModal({
   lClient.append(iClientPrice, iClientPriceErr);
   priceBox.append(ctvLine, markupField, lClient);
 
+  const stayBgCodeBanner = el('div', undefined, 'tt-qb-bg-code-banner');
+  stayBgCodeBanner.setAttribute('data-tt-stay-bg-code-banner', '1');
+  stayBgCodeBanner.hidden = true;
+  const stayBgCodeLabel = el('strong', '');
+  stayBgCodeLabel.setAttribute('data-tt-stay-bg-code', '1');
+  const stayBgCodeNote = el('span', BG_CODE_TRACEABILITY_NOTE, 'tt-qb-bg-code-note');
+  stayBgCodeNote.setAttribute('data-tt-stay-bg-note', '1');
+  stayBgCodeBanner.append(stayBgCodeLabel, stayBgCodeNote);
+
   const previewLabel = el('label', undefined, 'tt-qb-field-v68 tt-qb-preview-field');
   previewLabel.setAttribute('data-tt-quote-preview-wrap', '1');
   previewLabel.append(el('span', 'Nội dung báo giá gửi khách'));
@@ -2726,6 +2776,21 @@ export function openClientQuoteModal({
     pendingClientRequestId: ''
   };
   let inFlightCodeIssue = null;
+
+  const syncStayQuoteCodeBadge = (codeOverride = '') => {
+    const candidate = isValidBgQuoteCode(codeOverride)
+      ? String(codeOverride).trim().toUpperCase()
+      : (isValidBgQuoteCode(quoteShareStateRef.quoteCode) ? String(quoteShareStateRef.quoteCode).trim().toUpperCase() : '');
+    if (candidate) {
+      quoteShareStateRef.quoteCode = candidate;
+      stayBgCodeLabel.textContent = `Mã báo giá: ${candidate}`;
+      stayBgCodeNote.textContent = BG_CODE_TRACEABILITY_NOTE;
+      stayBgCodeBanner.hidden = false;
+    } else {
+      stayBgCodeLabel.textContent = '';
+      stayBgCodeBanner.hidden = true;
+    }
+  };
 
   const hasQuoteAuthOrTransport = () => {
     if (quoteShareOptions && (typeof quoteShareOptions.getToken === 'function' || typeof quoteShareOptions.transport === 'function')) {
@@ -2848,6 +2913,7 @@ export function openClientQuoteModal({
         if (res.shareToken) quoteShareStateRef.codeShareToken = res.shareToken;
         quoteShareStateRef.quoteVersion = res.quoteVersion || 1;
         quoteShareStateRef.issuedFingerprint = fp;
+        syncStayQuoteCodeBadge(res.quoteCode);
       }
       return res;
     }).finally(() => {
@@ -2871,6 +2937,7 @@ export function openClientQuoteModal({
     });
     if (codeRes?.ok && codeRes.quoteCode) {
       previewArea.value = finalText;
+      syncStayQuoteCodeBadge(codeRes.quoteCode);
       statLine.textContent = `Đã sao chép báo giá gửi khách (${codeRes.quoteCode} — đã ẩn giá CTV). Dán thẳng vào Zalo khách nhé.`;
     } else if (codeRes?.offline) {
       previewArea.value = finalText;
@@ -2902,6 +2969,7 @@ export function openClientQuoteModal({
         extraRoomModels: currentQuoteState.extraRoomModels,
         branding,
         paymentQr: activeQr,
+        quoteCode: quoteShareStateRef.quoteCode || '',
         doc: d
       }),
       exportFn: (branding) => exportStayQuotePdf({
@@ -2910,6 +2978,7 @@ export function openClientQuoteModal({
         extraRoomModels: currentQuoteState.extraRoomModels,
         branding,
         paymentQr: activeQr,
+        quoteCode: quoteShareStateRef.quoteCode || '',
         doc: document,
         onStatus: (msg) => { statLine.textContent = msg; }
       })
@@ -3099,8 +3168,11 @@ export function openClientQuoteModal({
       el('strong', 'Xác nhận chốt đơn & gửi yêu cầu về phòng Sales'),
       el(
         'div',
-        `${hotelLabel || 'Khách sạn'} · ${ro?.room || 'Hạng phòng'} · ${viDate(st.fromDate)} – ${viDate(st.toDate)} (${roomsCount} phòng × ${nightsCount} đêm = ${quotedRoomNights} đêm phòng) · Tổng dự kiến: ${totalHint}`
+        `${hotelLabel || 'Khách sạn'} · ${ro?.room || 'Hạng phòng'} · ${viDate(st.fromDate)} – ${viDate(st.toDate)} (${roomsCount} phòng × ${nightsCount} đêm = ${quotedRoomNights} đêm phòng) · Tổng dự kiến: ${totalHint}${isValidBgQuoteCode(quoteShareStateRef.quoteCode) ? ` · Mã BG: ${quoteShareStateRef.quoteCode}` : ''}`
       ),
+      ...(isValidBgQuoteCode(quoteShareStateRef.quoteCode)
+        ? [el('div', `Mã báo giá ${quoteShareStateRef.quoteCode}: ${BG_CODE_TRACEABILITY_NOTE}.`, 'p4note')]
+        : []),
       el('div', 'Chỉ khi bạn bấm "Xác nhận chốt đơn & gửi Sales", đơn mới được tạo và gửi tới Sales phụ trách.', 'p4note')
     );
 
@@ -3724,7 +3796,7 @@ export function openClientQuoteModal({
 
   ctaBar.append(actions, shareBar);
 
-  stayPane.append(progChipBar, grid, multiRoomWrap, priceBox, surchargeLockBanner, previewLabel, ctaBar, confirmPanel, statLine);
+  stayPane.append(progChipBar, grid, multiRoomWrap, priceBox, surchargeLockBanner, stayBgCodeBanner, previewLabel, ctaBar, confirmPanel, statLine);
   resolveChildAges({ autoPromoteAdults: true });
   syncRoomDropdownLabels();
   recalc(false);
@@ -3851,6 +3923,44 @@ export function openClientQuoteModal({
         }
       }
 
+      const comboInitialPayload = {
+        ...(initial.comboInitial || {}),
+        hotelId: hotel?.id || initial.hotelId || '',
+        hotelName: hotelLabel || initial.hotelName || '',
+        fromDate: st.fromDate,
+        toDate: st.toDate,
+        roomName: ro?.room || initial.roomName || 'Deluxe',
+        programTitle: ro?.programDisplayTitle || ro?.program || initial.programTitle || '',
+        programDisplayTitle: ro?.programDisplayTitle || ro?.program || initial.programTitle || '',
+        programId: ro?.programId || initial.programId || '',
+        market: ro?.market || initial.market || '',
+        marketCode: ro?.marketCode || initial.marketCode || '',
+        rawMarketLabel: ro?.rawMarketLabel || initial.rawMarketLabel || '',
+        marketLabel: ro?.marketLabel || initial.marketLabel || '',
+        rooms: Math.max(1, Number(st.rooms) || 1),
+        roomCount: Math.max(1, Number(st.rooms) || 1),
+        searchedRoomsCount: inheritStay ? Math.max(1, Number(st.rooms) || 1) : (initialSearchedRoomsCount ?? Math.max(1, Number(st.rooms) || 1)),
+        adults: st.adults,
+        children: st.children,
+        infants: Math.max(0, Math.floor(Number(initial.infants ?? initial.comboInitial?.infants ?? 0) || 0)),
+        childAges: st.childAges,
+        childAgesRaw: String(st.childAges || ''),
+        roomCost: perRoomCtvCost,
+        stayMarkupPerNight: Math.max(0, Number(st.markupPerNight) || 0),
+        inheritedFromStay: Boolean(inheritStay),
+        ...(inheritedProfit ? { profit: inheritedProfit } : {}),
+        ...(inheritStay && inheritedRoomOptions ? {
+          selectedRoomOptions: inheritedRoomOptions,
+          alternativeOptionsMode: inheritedAlternativeMode,
+          searchedRoomsCount: Math.max(1, Number(st.rooms) || 1)
+        } : {}),
+        ...(!inheritStay && initialSelectedRoomOptions ? { selectedRoomOptions: initialSelectedRoomOptions } : {}),
+        ...(!inheritStay && initialSearchedRoomsCount !== undefined ? { searchedRoomsCount: initialSearchedRoomsCount } : {})
+      };
+      if (inheritStay) {
+        writeComboStayHandoff(comboInitialPayload, document?.defaultView?.sessionStorage || globalThis?.sessionStorage);
+      }
+
       comboInstance = mountComboQuoteView(comboPane, {
         hotel,
         detail,
@@ -3865,37 +3975,7 @@ export function openClientQuoteModal({
         onSaveBranding,
         quoteShareOptions,
         policies: currentQuoteState?.policies,
-        initial: {
-          ...(initial.comboInitial || {}),
-          hotelId: hotel?.id || initial.hotelId || '',
-          hotelName: hotelLabel || initial.hotelName || '',
-          fromDate: st.fromDate,
-          toDate: st.toDate,
-          roomName: ro?.room || initial.roomName || 'Deluxe',
-          programTitle: ro?.programDisplayTitle || ro?.program || initial.programTitle || '',
-          programDisplayTitle: ro?.programDisplayTitle || ro?.program || initial.programTitle || '',
-          programId: ro?.programId || initial.programId || '',
-          market: ro?.market || initial.market || '',
-          marketCode: ro?.marketCode || initial.marketCode || '',
-          rawMarketLabel: ro?.rawMarketLabel || initial.rawMarketLabel || '',
-          marketLabel: ro?.marketLabel || initial.marketLabel || '',
-          roomCount: Math.max(1, Number(st.rooms) || 1),
-          searchedRoomsCount: inheritStay ? Math.max(1, Number(st.rooms) || 1) : (initialSearchedRoomsCount ?? Math.max(1, Number(st.rooms) || 1)),
-          adults: st.adults,
-          children: st.children,
-          childAges: st.childAges,
-          childAgesRaw: String(st.childAges || ''),
-          roomCost: perRoomCtvCost,
-          stayMarkupPerNight: Math.max(0, Number(st.markupPerNight) || 0),
-          ...(inheritedProfit ? { profit: inheritedProfit } : {}),
-          ...(inheritStay && inheritedRoomOptions ? {
-            selectedRoomOptions: inheritedRoomOptions,
-            alternativeOptionsMode: inheritedAlternativeMode,
-            searchedRoomsCount: Math.max(1, Number(st.rooms) || 1)
-          } : {}),
-          ...(!inheritStay && initialSelectedRoomOptions ? { selectedRoomOptions: initialSelectedRoomOptions } : {}),
-          ...(!inheritStay && initialSearchedRoomsCount !== undefined ? { searchedRoomsCount: initialSearchedRoomsCount } : {})
-        },
+        initial: comboInitialPayload,
         onCopy,
         onAskSales: async (salesPayload) => {
           await onAskSales?.(salesPayload);
@@ -3930,32 +4010,36 @@ export function buildFbPostText({ hotel, detail, templateId = 'luxury', markup =
   const priceLine = minP ? `chỉ từ ${money(minP)}/${unit}` : 'giá ưu đãi cực tốt theo ngày';
 
   const prog = (detail?.programs || []).find((p) => p && !isNonRoomProgram(p) && (p.includes?.length || p.prices?.length)) || detail?.programs?.[0];
-  const incs = (prog?.includes || []).map(lineText).filter(Boolean).slice(0, 4);
-  const childNotes = (prog?.children || []).map(lineText).filter(Boolean).slice(0, 2);
-  const fbGalaNotes = (prog?.surcharges || []).map(lineText).filter((s) => typeof PricingMod.isGalaMealSurcharge === 'function' && PricingMod.isGalaMealSurcharge(s)).slice(0, 2);
+  const cleanFbDetail = (s) => stripPhonesFromQuoteText(String(s || '').replace(/\*\*/g, '').trim());
+  const incs = (prog?.includes || []).map(lineText).map(cleanFbDetail).filter(Boolean).slice(0, 4);
+  const childNotes = (prog?.children || []).map(lineText).map(cleanFbDetail).filter(Boolean).slice(0, 2);
+  const fbGalaNotes = (prog?.surcharges || []).map(lineText).filter((s) => typeof PricingMod.isGalaMealSurcharge === 'function' && PricingMod.isGalaMealSurcharge(s)).map(cleanFbDetail).filter(Boolean).slice(0, 2);
   const rooms = (prog?.prices?.[0]?.rows || []).slice(0, 3).map((r) => {
     const nums = (r.rates || []).map((x) => x.amount).filter((a) => Number.isSafeInteger(a) && a > 0);
     const p = nums.length ? money(Math.min(...nums) + markup) : 'Liên hệ';
     return `- ${publicText(r.room)}: từ ${p}/${isVilla ? 'villa/đêm' : 'phòng/đêm'}`;
   });
   const galaBlock = fbGalaNotes.length ? `\nLưu ý bữa tối Gala (chưa cộng vào giá phòng):\n${fbGalaNotes.map((x) => `- ${x}`).join('\n')}` : '';
-  const sign = ctvSignature ? `\n${ctvSignature}` : '\nNhắn tin hoặc để lại bình luận để em giữ phòng đẹp và báo giá chi tiết theo ngày nhé.';
+  const sign = ctvSignature ? `\n${String(ctvSignature).replace(/\*\*/g, '').trim()}` : '\nNhắn tin hoặc để lại bình luận để em giữ phòng đẹp và báo giá chi tiết theo ngày nhé.';
+
+  const finalizePost = (parts) => parts.filter((x) => x !== null && x !== undefined && x !== '').join('\n').replace(/\n{3,}/g, '\n\n').trim();
 
   if (templateId === 'family') {
-    return [
-      `GỢI Ý NGHỈ DƯỠNG GIA ĐÌNH TẠI ${place.toUpperCase()}: ${name}`,
+    return finalizePost([
+      `Gợi ý nghỉ dưỡng gia đình tại ${place}: ${name}`,
       `Không gian ${stars} rộng rãi, phù hợp cho gia đình có trẻ nhỏ muốn đổi gió cuối tuần.`,
       '',
-      `Mức giá tham khảo ${priceLine}.`,
+      `Mức giá tham khảo: ${priceLine}.`,
       incs.length ? `\nQuyền lợi bao gồm:\n${incs.map((x) => `- ${x}`).join('\n')}` : '',
       childNotes.length ? `\nLưu ý cho bé:\n${childNotes.map((x) => `- ${x}`).join('\n')}` : '',
       galaBlock,
       sign
-    ].filter(Boolean).join('\n');
+    ]);
   }
   if (templateId === 'deal') {
-    return [
-      `DEAL HOT ${place.toUpperCase()} · ${name} (${priceLine.toUpperCase()})`,
+    return finalizePost([
+      `Deal cuối tuần ${place} · ${name}`,
+      `Giá ưu đãi ${priceLine}.`,
       '',
       rooms.length ? `Một số hạng phòng đang có giá đẹp:\n${rooms.join('\n')}` : `Giá đặt sớm ${priceLine}.`,
       incs.length ? `\nĐã bao gồm:\n${incs.slice(0, 3).map((x) => `- ${x}`).join('\n')}` : '',
@@ -3963,18 +4047,18 @@ export function buildFbPostText({ hotel, detail, templateId = 'luxury', markup =
       '',
       'Quỹ phòng đẹp cuối tuần có hạn, anh/chị nhắn sớm ngày đi để em kiểm quỹ và chốt giữ phòng ngay ạ.',
       sign
-    ].filter(Boolean).join('\n');
+    ]);
   }
   if (templateId === 'short') {
-    return [
+    return finalizePost([
       `${name} · ${place}`,
       `Giá đẹp ${priceLine}.`,
       incs.length ? `Bao gồm: ${incs.slice(0, 2).join('; ')}.` : '',
       galaBlock,
       sign
-    ].filter(Boolean).join('\n');
+    ]);
   }
-  return [
+  return finalizePost([
     `${name} — Điểm dừng chân tinh tế tại ${place}`,
     `Nếu anh/chị đang tìm một kỳ nghỉ ${stars} trọn vẹn, riêng tư và dịch vụ chuẩn chỉnh tại ${place}, ${name} là lựa chọn rất đáng trải nghiệm trong mùa này.`,
     '',
@@ -3983,7 +4067,7 @@ export function buildFbPostText({ hotel, detail, templateId = 'luxury', markup =
     rooms.length ? `\nHạng phòng nổi bật:\n${rooms.join('\n')}` : '',
     galaBlock,
     sign
-  ].filter(Boolean).join('\n');
+  ]);
 }
 
 export function openFbPostModal({ hotel, detail, photos = [], markup = 0, onCopy }) {

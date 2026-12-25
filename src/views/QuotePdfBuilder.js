@@ -12,7 +12,7 @@ import {
   formatComboHeaderDateRange,
   formatComboGroupPriceLine
 } from '../ComboEngine.js';
-import { stripPhonesFromQuoteText } from '../utils/QuoteShareClient.js';
+import { stripPhonesFromQuoteText, isValidBgQuoteCode } from '../utils/QuoteShareClient.js';
 
 const A4_WIDTH_PX = 794;
 const A4_HEIGHT_PX = 1123;
@@ -247,7 +247,7 @@ export const SCOPED_PDF_CSS = `
 }
 .tt-pdf-stay-val {
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: 600;
   color: #142620;
   overflow-wrap: anywhere;
 }
@@ -290,7 +290,7 @@ export const SCOPED_PDF_CSS = `
   overflow-wrap: anywhere;
 }
 .tt-pdf-cost-table tbody td.is-item {
-  font-weight: 700;
+  font-weight: 600;
   color: #142620;
 }
 .tt-pdf-cost-table tbody td.is-line-total {
@@ -351,11 +351,11 @@ export const SCOPED_PDF_CSS = `
   font-variant-numeric: tabular-nums;
 }
 .tt-pdf-combo-price-lbl {
-  font-weight: 700;
+  font-weight: 500;
   color: #142620;
 }
 .tt-pdf-combo-price-val {
-  font-weight: 800;
+  font-weight: 700;
   color: #163A32;
   white-space: nowrap;
 }
@@ -461,7 +461,7 @@ export const SCOPED_PDF_CSS = `
 .tt-pdf-combo-intro {
   margin: 0 0 4px;
   font-size: 12.2px;
-  font-weight: 700;
+  font-weight: 500;
   color: #163A32;
 }
 .tt-pdf-combo-contact {
@@ -823,7 +823,7 @@ export async function compressLogoImageFile(file, { maxSide = LOGO_MAX_SIDE_PX, 
 }
 
 export function scrubPdfPublicText(raw) {
-  const t = String(raw ?? '').trim();
+  const t = stripPhonesFromQuoteText(String(raw ?? '').trim());
   if (!t) return '';
   const normalized = normalizeMoneyDisplayText(
     t
@@ -831,7 +831,7 @@ export function scrubPdfPublicText(raw) {
       .replace(/\s{2,}/g, ' ')
       .trim()
   );
-  if (/(?:\bnett?\b|\bctv\b|giá\s*(?:vốn|nhập|ctv|đại\s*lý|ta|sỉ|gốc)|lãi\s*(?:ctv|dự\s*kiến|người\s*lớn|trẻ\s*em|em\s*bé)|cộng\s*lãi|nội\s*bộ|hoa\s*hồng|chứng\s*từ|\/spreadsheets\/|https?:|[\w.+-]+@[\w.-]+\.[a-z]{2,})/iu.test(normalized)) {
+  if (/(?:\bnett?\b|\bctv\b|giá\s*(?:vốn|nhập|ctv|đại\s*lý|ta|sỉ|gốc)|lãi\s*(?:ctv|dự\s*kiến|người\s*lớn|trẻ\s*em|em\s*bé)|cộng\s*lãi|nội\s*bộ|hoa\s*hồng|chứng\s*từ|\/spreadsheets\/|zalo\.me|zalo\s*oa|nhóm\s*zalo|https?:|[\w.+-]+@[\w.-]+\.[a-z]{2,})/iu.test(normalized)) {
     return '';
   }
   return normalized;
@@ -1015,6 +1015,7 @@ function buildCostTableNode(doc, columns, rows) {
 function buildPageShell(doc, {
   docKind,
   reportDateSlash,
+  quoteCode = '',
   eyebrowText,
   hotelTitle,
   hotelAddress,
@@ -1067,6 +1068,11 @@ function buildPageShell(doc, {
     mk('p', safeDocKind, 'tt-pdf-doc-kind'),
     mk('p', `Ngày báo giá: ${reportDateSlash}`, 'tt-pdf-doc-date')
   );
+  if (isValidBgQuoteCode(quoteCode)) {
+    const codeEl = mk('p', `Mã báo giá: ${String(quoteCode).trim().toUpperCase()}`, 'tt-pdf-doc-date');
+    codeEl.setAttribute('data-tt-pdf-quote-code', '1');
+    topRight.append(codeEl);
+  }
   top.append(topLeft, topRight);
   main.append(top);
 
@@ -1270,6 +1276,7 @@ export function buildStayQuotePdfDocument({
   senderPhone = '',
   branding = null,
   paymentQr = null,
+  quoteCode = '',
   createdAt = new Date(),
   doc = globalThis.document
 } = {}) {
@@ -1649,11 +1656,15 @@ export function buildStayQuotePdfDocument({
   const styleEl = mk('style', SCOPED_PDF_CSS, 'tt-pdf-scoped-css');
   wrapper.append(styleEl);
 
+  const resolvedStayQuoteCode = isValidBgQuoteCode(quoteCode)
+    ? String(quoteCode).trim().toUpperCase()
+    : (isValidBgQuoteCode(vm?.quoteCode) ? String(vm.quoteCode).trim().toUpperCase() : '');
   const totalPages = pageBlocksList.length;
   pageBlocksList.forEach((blocks, idx) => {
     const { page, main } = buildPageShell(doc, {
       docKind: 'BÁO GIÁ NGHỈ DƯỠNG',
       reportDateSlash,
+      quoteCode: resolvedStayQuoteCode,
       eyebrowText,
       hotelTitle: displayHotelName,
       hotelAddress,
@@ -1703,7 +1714,7 @@ export function buildComboQuotePdfDocument({
     : hotelTitle.toUpperCase();
   const docKind = p.isCombo ? 'BÁO GIÁ COMBO NGHỈ DƯỠNG' : 'BÁO GIÁ NGHỈ DƯỠNG';
 
-  const stripLocalTz = (s) => String(s || '').replace(/\s*\(\s*giờ\s+địa\s+phương\s*\)/giu, '').trim();
+  const stripLocalTz = (s) => String(s || '').replace(/\s*(?:\(\s*giờ\s+địa\s+phương\s*\)|[,;–\-]\s*giờ\s+địa\s+phương\b|\bgiờ\s+địa\s+phương\b)/giu, '').trim();
   const rawItinerary = Array.isArray(p.flightItineraryLines)
     ? p.flightItineraryLines.map((l) => sanitizeCustom(scrubPdfPublicText(stripLocalTz(l)))).filter(Boolean)
     : [];
@@ -1929,11 +1940,13 @@ export function buildComboQuotePdfDocument({
   wrapper.setAttribute('data-tt-pdf-brand-mode', b.mode);
   wrapper.append(mk('style', SCOPED_PDF_CSS, 'tt-pdf-scoped-css'));
 
+  const resolvedComboQuoteCode = isValidBgQuoteCode(p.quoteCode) ? String(p.quoteCode).trim().toUpperCase() : '';
   const totalPages = pageBlocksList.length;
   pageBlocksList.forEach((blocks, idx) => {
     const { page, main } = buildPageShell(doc, {
       docKind,
       reportDateSlash,
+      quoteCode: resolvedComboQuoteCode,
       eyebrowText: docKind,
       hotelTitle: heroHeadingText,
       hotelAddress: '',
@@ -2405,6 +2418,7 @@ export async function exportStayQuotePdf({
   senderPhone = '',
   branding = null,
   paymentQr = null,
+  quoteCode = '',
   filename = '',
   createdAt = new Date(),
   onStatus = null,
@@ -2420,6 +2434,7 @@ export async function exportStayQuotePdf({
     senderPhone,
     branding,
     paymentQr,
+    quoteCode,
     createdAt,
     doc
   });

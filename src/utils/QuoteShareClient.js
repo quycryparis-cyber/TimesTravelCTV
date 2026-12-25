@@ -8,6 +8,7 @@
  */
 
 export const OFFLINE_COPY_NOTICE = 'Đã sao chép nội dung sạch (chưa có mã BG do mất mạng — có mạng bấm lại để cấp mã)';
+export const BG_CODE_TRACEABILITY_NOTE = 'Mã báo giá này gắn trực tiếp khi tạo đơn để đối chiếu 1-1';
 
 async function createServerTingeeQrViaFetch({ amount, refCode, maxPayableAmount, replaceIntentId, touchpoint }, { getToken, transport, baseUrl }) {
   let token = '';
@@ -32,9 +33,11 @@ async function createServerTingeeQrViaFetch({ amount, refCode, maxPayableAmount,
   return res.json().catch(() => null);
 }
 
-const CLIENT_QUOTE_ADVISORY_LINE_RE = /^\s*(?:tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ|liên\s*hệ\s*tư\s*vấn|hotline\s*(?:\/|&)?\s*zalo|zalo\s*\/\s*hotline|điện\s*thoại\s*liên\s*hệ|sđt\s*liên\s*hệ)\s*[:：\-]/iu;
+const CLIENT_QUOTE_ADVISORY_LINE_RE = /^\s*(?:tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ|liên\s*hệ\s*tư\s*vấn|hotline\s*(?:\/|&)?\s*zalo|zalo\s*\/\s*hotline|điện\s*thoại\s*liên\s*hệ|sđt\s*liên\s*hệ|(?:liên\s*hệ\s*)?zalo\s*oa|nhóm\s*zalo(?:\s*\d+)?)\s*(?:[:：\-|]|$)/iu;
 const CLIENT_QUOTE_PHONE_INLINE_RE = /(?:\+?\s*84[\s.\-()]*(?:\(0\)[\s.\-]*)?[1-9](?:[\s.\-]*\d){7,9}|(?<![\d.,:/-])0[1-9](?:[\s.\-]*\d){8,9}(?![\dđ₫%])|(?<![\d.,:/-])1[89]00[\s.\-]*\d{4,6}(?![\dđ₫%]))/giu;
-const CLIENT_QUOTE_CONTACT_PREFIX_RE = /(?:hotline|zalo|sđt|đt|tel|phone|liên\s*hệ|tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ)\s*[:：\-]?\s*$/iu;
+const CLIENT_QUOTE_ZALO_LINK_INLINE_RE = /https?:\/\/(?:www\.)?zalo\.me\/\S+/giu;
+const CLIENT_QUOTE_LOCAL_TZ_INLINE_RE = /\s*(?:\(\s*giờ\s+địa\s+phương\s*\)|[,;–\-]\s*giờ\s+địa\s+phương\b|\bgiờ\s+địa\s+phương\b)/giu;
+const CLIENT_QUOTE_CONTACT_PREFIX_RE = /(?:hotline|zalo\s*oa|nhóm\s*zalo(?:\s*\d+)?|zalo|sđt|đt|tel|phone|liên\s*hệ|tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ)\s*[:：\-|]?\s*$/iu;
 
 export function stripPhonesFromQuoteText(raw) {
   const input = String(raw ?? '').replace(/\r\n/g, '\n');
@@ -42,15 +45,21 @@ export function stripPhonesFromQuoteText(raw) {
   const out = [];
   for (const rawLine of input.split('\n')) {
     if (CLIENT_QUOTE_ADVISORY_LINE_RE.test(rawLine)) continue;
-    let line = rawLine.replace(CLIENT_QUOTE_PHONE_INLINE_RE, ' ');
-    if (line !== rawLine) {
+    let line = rawLine
+      .replace(CLIENT_QUOTE_ZALO_LINK_INLINE_RE, ' ')
+      .replace(CLIENT_QUOTE_LOCAL_TZ_INLINE_RE, '')
+      .replace(CLIENT_QUOTE_PHONE_INLINE_RE, ' ');
+    const hadZaloOrPhone = line !== rawLine.replace(CLIENT_QUOTE_LOCAL_TZ_INLINE_RE, '');
+    if (hadZaloOrPhone) {
       line = line
-        .replace(/\b(?:hotline|zalo|sđt|điện\s*thoại|tel|phone|tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ)\s*[:：\-]?\s*(?:[·|•/\-]\s*)*/giu, '')
+        .replace(/\b(?:hotline|zalo\s*oa|nhóm\s*zalo(?:\s*\d+)?|zalo|sđt|điện\s*thoại|tel|phone|tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ)\s*[:：\-|]?\s*(?:[·|•/\-]\s*)*/giu, '')
         .replace(/\s*[·|•\-]\s*(?=$)/gu, '')
         .replace(/^\s*[·|•\-:/]+\s*/gu, '')
         .replace(/\s{2,}/g, ' ')
         .trim();
       if (!line || CLIENT_QUOTE_CONTACT_PREFIX_RE.test(line)) continue;
+    } else if (line !== rawLine) {
+      line = line.replace(/\s{2,}/g, ' ').trimEnd();
     }
     out.push(line);
   }
@@ -463,6 +472,11 @@ export function openQuoteShareSheet({
   statusBox.setAttribute('data-share-status', '1');
   statusBox.style.cssText = 'font-size:13px;margin-bottom:10px;';
 
+  const bgCodeBox = doc.createElement('div');
+  bgCodeBox.setAttribute('data-share-bg-code-banner', '1');
+  bgCodeBox.style.cssText = 'margin-bottom:10px;padding:8px 12px;border-radius:10px;background:#EEF6F2;border:1px solid #C5DDD3;color:#163A32;font-size:12.5px;display:flex;flex-direction:column;gap:2px;';
+  bgCodeBox.hidden = true;
+
   const salesQrHost = doc.createElement('div');
   salesQrHost.setAttribute('data-share-sales-qr-host', '1');
   let salesQrCtrl = null;
@@ -547,6 +561,21 @@ export function openQuoteShareSheet({
       const expTxt = formatViDateShort(shareState.expiresAt);
       statusBox.textContent = `Mã nội bộ ${shareState.quoteCode} · Phiên bản v${shareState.version || 1}${expTxt ? ` · Hiệu lực đến ${expTxt}` : ''}${hasUnpublishedChanges ? ' · Có thay đổi chưa gửi' : ''}`;
       statusBox.style.color = hasUnpublishedChanges ? '#B45309' : '#047857';
+    }
+
+    bgCodeBox.innerHTML = '';
+    if (isValidBgQuoteCode(shareState.quoteCode)) {
+      const bgCodeTitle = doc.createElement('strong');
+      bgCodeTitle.setAttribute('data-share-bg-code', '1');
+      bgCodeTitle.textContent = `Mã báo giá: ${String(shareState.quoteCode).trim().toUpperCase()}`;
+      const bgCodeNote = doc.createElement('span');
+      bgCodeNote.setAttribute('data-share-bg-note', '1');
+      bgCodeNote.style.cssText = 'font-size:12px;color:#355248;font-weight:400;';
+      bgCodeNote.textContent = BG_CODE_TRACEABILITY_NOTE;
+      bgCodeBox.append(bgCodeTitle, bgCodeNote);
+      bgCodeBox.hidden = false;
+    } else {
+      bgCodeBox.hidden = true;
     }
 
     linkRow.innerHTML = '';
@@ -746,7 +775,7 @@ export function openQuoteShareSheet({
     }
   }
 
-  panel.append(head, statusBox, salesQrHost, previewBox, linkRow, actionRow, manageRow, msgLine);
+  panel.append(head, statusBox, bgCodeBox, salesQrHost, previewBox, linkRow, actionRow, manageRow, msgLine);
   backdrop.appendChild(panel);
   doc.body.appendChild(backdrop);
 
