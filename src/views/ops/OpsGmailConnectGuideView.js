@@ -405,7 +405,7 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
     try {
       const res = await ctx.client.startGmailOAuth({
         mailboxScope: 'personal',
-        loginHint: actorEmail
+        loginHint: actorEmail.endsWith('@timestravel.vn') ? actorEmail : ''
       });
       if (destroyed) return;
       const authUrl = String(res?.authorizeUrl || '').trim();
@@ -423,13 +423,13 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
       if (opened) {
         showFeedback(
           'blue',
-          'Đã mở cửa sổ đăng nhập Google. Sau khi chọn hộp thư @timestravel.vn và bấm Tiếp tục, hãy quay lại đây bấm "Kiểm tra lại trạng thái".',
+          'Đã mở cửa sổ chọn tài khoản Google. Lưu ý: Google Workspace Internal chỉ chấp nhận hộp thư công ty @timestravel.vn (ví dụ founder@timestravel.vn / sales...@timestravel.vn — không chọn @gmail.com). Sau khi bấm Tiếp tục, hãy quay lại đây bấm "Kiểm tra lại trạng thái".',
           authUrl
         );
       } else {
         showFeedback(
           'amber',
-          'Trình duyệt vừa chặn cửa sổ bật lên. Vui lòng bấm nút bên dưới để mở trang đăng nhập Google trong tab mới.',
+          'Trình duyệt vừa chặn cửa sổ bật lên. Vui lòng bấm nút bên dưới để mở trang chọn tài khoản Google và chọn đúng hộp thư công ty @timestravel.vn.',
           authUrl
         );
       }

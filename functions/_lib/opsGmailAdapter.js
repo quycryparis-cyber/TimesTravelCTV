@@ -482,13 +482,14 @@ export function buildGoogleOAuthAuthorizeUrl(env, { state, redirectUri, loginHin
     response_type: 'code',
     scope: GMAIL_REQUIRED_SCOPES.join(' '),
     access_type: 'offline',
-    prompt: 'consent',
+    prompt: 'select_account consent',
     include_granted_scopes: 'true',
     hd: 'timestravel.vn',
     state: String(state || '')
   });
-  if (loginHint) {
-    params.set('login_hint', String(loginHint).trim().toLowerCase());
+  const cleanHint = String(loginHint || '').trim().toLowerCase();
+  if (cleanHint && cleanHint.endsWith('@timestravel.vn')) {
+    params.set('login_hint', cleanHint);
   }
   return `${GOOGLE_OAUTH_AUTH_ENDPOINT}?${params.toString()}`;
 }

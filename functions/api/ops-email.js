@@ -4317,7 +4317,18 @@ async function handleSendTestSignatureEmail({ env, saToken, actor, config, body,
     inlineImages: composed.inlineImages
   });
 
-  const canSendReal = Boolean(cred && cred.encryptedTokens && config.hasOauthMasterKey && sendMode !== 'preview_only');
+  const allowlist = Array.isArray(config.pilotEmailAllowlist) ? config.pilotEmailAllowlist : [];
+  const actorLower = String(actor.email || '').trim().toLowerCase();
+  const isSafeSelfTestRecipient = Boolean(
+    toEmail === actorLower
+    || toEmail === String(cred?.companyEmail || '').trim().toLowerCase()
+    || toEmail.endsWith(COMPANY_DOMAIN)
+    || allowlist.includes(toEmail)
+  );
+  const canSendReal = Boolean(
+    cred && cred.encryptedTokens && config.hasOauthMasterKey
+    && (sendMode !== 'preview_only' || isSafeSelfTestRecipient)
+  );
   if (!canSendReal) {
     return jsonResponse({
       ok: true,
@@ -4336,11 +4347,11 @@ async function handleSendTestSignatureEmail({ env, saToken, actor, config, body,
     }, 200, corsHeaders);
   }
 
-  if (sendMode === 'pilot_allowlist') {
-    const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
-    if (ksBlocked) return ksBlocked;
-    const allowlist = Array.isArray(config.pilotEmailAllowlist) ? config.pilotEmailAllowlist : [];
-    const disallowed = [toEmail, ...forcedCc].filter((addr) => addr && !allowlist.includes(addr));
+  const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
+  if (ksBlocked) return ksBlocked;
+
+  if (sendMode === 'pilot_allowlist' && !isSafeSelfTestRecipient) {
+    const disallowed = [toEmail].filter((addr) => addr && !allowlist.includes(addr) && !addr.endsWith(COMPANY_DOMAIN));
     if (disallowed.length > 0) {
       return jsonResponse({
         ok: false,
@@ -4349,9 +4360,6 @@ async function handleSendTestSignatureEmail({ env, saToken, actor, config, body,
         disallowedRecipients: disallowed
       }, 403, corsHeaders);
     }
-  } else if (sendMode === 'live') {
-    const ksBlocked = await checkRealEmailKillSwitch(env, saToken, config, fetcher, corsHeaders);
-    if (ksBlocked) return ksBlocked;
   }
 
   const refreshed = await getRefreshedMailboxAccessToken(env, saToken, cred, fetcher);
@@ -4361,6 +4369,7 @@ async function handleSendTestSignatureEmail({ env, saToken, actor, config, body,
     sent: true,
     simulated: false,
     deliveryMode: 'GMAIL',
+    from: cred.companyEmail,
     gmailMessageId: gmailResult.id,
     gmailThreadId: gmailResult.threadId,
     to: toEmail,
@@ -4368,7 +4377,8 @@ async function handleSendTestSignatureEmail({ env, saToken, actor, config, body,
     replyTo: builtMime.replyTo,
     subject: builtMime.subject,
     signatureApplied: composed.signatureApplied,
-    inlineImageCount: builtMime.inlineImageCount
+    inlineImageCount: builtMime.inlineImageCount,
+    message: `Đã gửi email thật thành công từ ${cred.companyEmail} tới ${toEmail} (Gmail ID: ${gmailResult.id}).`
   }, 200, corsHeaders);
 }
 
