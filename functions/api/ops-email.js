@@ -983,8 +983,91 @@ function canActorConnectMailbox(actor) {
   );
 }
 
+function buildEmailReadiness({ env, config, rawSysCfg, connected, connectedMailboxCount, gmailSendMode }) {
+  const hasMasterKey = Boolean(String(env?.OPS_OAUTH_MASTER_KEY || '').trim());
+  const hasOauthClient = Boolean(
+    String(env?.GOOGLE_OAUTH_CLIENT_ID || '').trim()
+    && String(env?.GOOGLE_OAUTH_CLIENT_SECRET || '').trim()
+  );
+  const cfgAudience = String(rawSysCfg?.gmailOauthAudience || config?.gmailOauthAudience || '').trim().toLowerCase();
+  const envAudience = String(env?.GOOGLE_OAUTH_AUDIENCE || '').trim().toLowerCase();
+  const workspaceInternalConfigured = Boolean(cfgAudience === 'internal' || envAudience === 'internal');
+  const safeMode = String(gmailSendMode || 'preview_only');
+
+  const steps = [
+    {
+      id: 'OAUTH_MASTER_KEY',
+      label: 'Khóa mã hóa AES-256-GCM (OPS_OAUTH_MASTER_KEY)',
+      status: hasMasterKey ? 'PASS' : 'BLOCKED',
+      detail: hasMasterKey
+        ? 'Đã nạp khóa mã hóa OPS_OAUTH_MASTER_KEY trên Cloudflare Pages'
+        : 'Thiếu OPS_OAUTH_MASTER_KEY trên Cloudflare Pages để mã hóa token OAuth'
+    },
+    {
+      id: 'OAUTH_CLIENT_CONFIG',
+      label: 'Thông số Google OAuth Client',
+      status: hasOauthClient ? 'PASS' : 'BLOCKED',
+      detail: hasOauthClient
+        ? 'Đã nạp đủ GOOGLE_OAUTH_CLIENT_ID và GOOGLE_OAUTH_CLIENT_SECRET'
+        : 'Thiếu GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET trên Cloudflare Pages'
+    },
+    {
+      id: 'WORKSPACE_INTERNAL_AUDIENCE',
+      label: 'Chế độ Google Workspace Internal (0đ, vĩnh viễn)',
+      status: workspaceInternalConfigured ? 'PASS' : 'PENDING',
+      detail: workspaceInternalConfigured
+        ? 'Đã cấu hình OAuth Client trong Google Workspace timestravel.vn ở chế độ Internal (0đ, vĩnh viễn không hết hạn 7 ngày)'
+        : 'Dự án GCP hiện ở External / No organization — cần tạo OAuth Client trong Google Workspace timestravel.vn ở chế độ Internal (0đ, vĩnh viễn)'
+    },
+    {
+      id: 'STAFF_MAILBOX_CONNECTED',
+      label: 'Hộp thư nhân viên @timestravel.vn đã kết nối',
+      status: connected ? 'PASS' : 'PENDING',
+      detail: connected
+        ? `Đã kết nối ${connectedMailboxCount} hộp thư công ty ${COMPANY_DOMAIN}`
+        : 'Nhân viên @timestravel.vn chưa bấm kết nối hộp thư'
+    },
+    {
+      id: 'GMAIL_LIVE_SEND_MODE',
+      label: 'Chế độ gửi email thật (Live)',
+      status: safeMode === 'live' ? 'PASS' : 'PENDING',
+      detail: safeMode === 'live'
+        ? 'Đã bật gửi email thật trực tiếp qua Gmail API (gmailSendMode = live)'
+        : `Đang tắt gửi thật (gmailSendMode = ${safeMode})`
+    }
+  ];
+
+  const firstPending = steps.find((s) => s.status !== 'PASS');
+  const blockedAtStep = firstPending ? firstPending.id : 'NONE_READY';
+
+  const nextActionMap = {
+    OAUTH_MASTER_KEY: 'Quản trị viên nạp biến bí mật OPS_OAUTH_MASTER_KEY (AES-256-GCM) lên Cloudflare Pages Secrets.',
+    OAUTH_CLIENT_CONFIG: 'Quản trị viên nạp GOOGLE_OAUTH_CLIENT_ID và GOOGLE_OAUTH_CLIENT_SECRET lên Cloudflare Pages Secrets.',
+    WORKSPACE_INTERNAL_AUDIENCE: 'Quản trị viên tạo OAuth Client trong tổ chức Google Workspace timestravel.vn chế độ Internal và đặt gmailOauthAudience/GOOGLE_OAUTH_AUDIENCE = internal.',
+    STAFF_MAILBOX_CONNECTED: 'Nhân viên bấm "Kết nối Gmail công ty ngay (1 chạm)" và đăng nhập đúng tài khoản @timestravel.vn.',
+    GMAIL_LIVE_SEND_MODE: 'Sau khi nghiệm thu xong trên Pilot, Quản trị viên bật activeDataEnv = live và gmailSendMode = live để gửi email thật.',
+    NONE_READY: 'Cổng Gmail Internal @timestravel.vn đã hoàn tất nghiệm thu và sẵn sàng gửi email thật vĩnh viễn.'
+  };
+
+  return {
+    hasMasterKey,
+    hasOauthClient,
+    gmailSendMode: safeMode,
+    requiredDomain: COMPANY_DOMAIN,
+    workspaceInternalConfigured,
+    connectedMailboxCount: Math.max(0, Number(connectedMailboxCount) || 0),
+    steps,
+    blockedAtStep,
+    nextActionVi: nextActionMap[blockedAtStep] || nextActionMap.GMAIL_LIVE_SEND_MODE
+  };
+}
+
 async function handleGetMailConnectionStatus({ env, saToken, actor, config, fetcher, corsHeaders }) {
-  const authorizedMailboxes = await listAuthorizedMailboxes(env, saToken, actor, fetcher);
+  const [authorizedMailboxes, rawSysCfgDoc] = await Promise.all([
+    listAuthorizedMailboxes(env, saToken, actor, fetcher),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null)
+  ]);
+  const rawSysCfg = rawSysCfgDoc?.data && typeof rawSysCfgDoc.data === 'object' ? rawSysCfgDoc.data : {};
   const mailboxes = authorizedMailboxes.map((cred) => ({
     ...toSafeMailboxSummary(cred, actor),
     connectedAt: String(cred.connectedAt || ''),
@@ -1010,6 +1093,15 @@ async function handleGetMailConnectionStatus({ env, saToken, actor, config, fetc
     )
     : '';
   const canConnect = canActorConnectMailbox(actor);
+  const gmailSendMode = String(config?.gmailSendMode || 'preview_only');
+  const emailReadiness = buildEmailReadiness({
+    env,
+    config,
+    rawSysCfg,
+    connected,
+    connectedMailboxCount: mailboxes.length,
+    gmailSendMode
+  });
 
   return jsonResponse({
     ok: true,
@@ -1018,13 +1110,14 @@ async function handleGetMailConnectionStatus({ env, saToken, actor, config, fetc
     primaryMailbox,
     oauthConfigured,
     requiredDomain: COMPANY_DOMAIN,
-    gmailSendMode: String(config?.gmailSendMode || 'preview_only'),
+    gmailSendMode,
     tokenHealth: {
       isTestingModeWarning,
       warningMessage,
       permanentModeRecommended: PERMANENT_GMAIL_MODE_RECOMMENDED
     },
-    canConnect
+    canConnect,
+    emailReadiness
   }, 200, corsHeaders);
 }
 
