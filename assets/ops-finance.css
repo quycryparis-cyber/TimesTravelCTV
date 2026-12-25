@@ -2984,3 +2984,211 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== v6.8.43 PAYMENT HUB (T21-M03 & M15B) ==================== */
+#tt-ops-root .ops-payhub-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+#tt-ops-root .ops-payhub-head-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+#tt-ops-root .ops-payhub-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-payhub-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--ops-ink);
+}
+
+#tt-ops-root .ops-payhub-sub {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--ops-muted);
+}
+
+#tt-ops-root .ops-payhub-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-payhub-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-payhub-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-payhub-search-wrap svg {
+  position: absolute;
+  left: 10px;
+  color: var(--ops-muted);
+  pointer-events: none;
+}
+
+#tt-ops-root .ops-payhub-search-input {
+  width: 100%;
+  padding-left: 32px;
+}
+
+#tt-ops-root .ops-payhub-source-select {
+  flex: 0 1 190px;
+  min-width: 140px;
+}
+
+#tt-ops-root .ops-payhub-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-payhub-action-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-payhub-action-group .ops-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-payhub-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+#tt-ops-root .ops-payhub-cod-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+#tt-ops-root .ops-payhub-cod-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--ops-border);
+  background: var(--ops-card);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+#tt-ops-root .ops-payhub-cod-pill.is-red {
+  border-color: var(--ops-red-border);
+  background: #FFFBFB;
+}
+
+#tt-ops-root .ops-payhub-cod-pill.is-amber {
+  border-color: var(--ops-amber-border);
+  background: #FFFDF5;
+}
+
+#tt-ops-root .ops-payhub-cod-pill.is-blue {
+  border-color: var(--ops-blue-border);
+  background: #F8FAFF;
+}
+
+#tt-ops-root .ops-payhub-cod-pill.is-active {
+  box-shadow: 0 0 0 2px rgba(154, 62, 28, 0.25);
+  border-color: #9A3E1C;
+}
+
+#tt-ops-root .ops-payhub-cod-lbl {
+  font-size: 11.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--ops-muted);
+}
+
+#tt-ops-root .ops-payhub-cod-cnt {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--ops-ink);
+}
+
+#tt-ops-root .ops-payhub-cod-vnd {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ops-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+#tt-ops-root .ops-payhub-wf-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-payhub-wf-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ops-border);
+  background: var(--ops-card);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ops-ink-soft);
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-payhub-wf-tab.is-active {
+  background: var(--ops-brand-soft);
+  border-color: var(--ops-brand);
+  color: var(--ops-brand);
+}
+
+#tt-ops-root .ops-payhub-adv-stats {
+  margin-bottom: 4px;
+}
+
+@media (min-width: 768px) {
+  #tt-ops-root .ops-payhub-cod-strip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  #tt-ops-root .ops-payhub-adv-stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

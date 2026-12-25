@@ -148,12 +148,92 @@ const SECTION_META = Object.freeze({
   reconcile: { label: 'Đối soát', route: 'reconcile', mode: 'thuchi' },
   thuchi: { label: 'Đối soát', route: 'reconcile', mode: 'thuchi' },
   invoices: { label: 'Đối soát · Hóa đơn VAT', route: 'invoices', mode: 'invoices' },
+  payment: { label: 'Thanh toán', route: 'finance', mode: 'payment' },
+  payments: { label: 'Thanh toán', route: 'finance', mode: 'payment' },
+  payment_hub: { label: 'Thanh toán', route: 'finance', mode: 'payment' },
   debts: { label: 'Công nợ', route: 'reconcile', mode: 'congno' },
   congno: { label: 'Công nợ', route: 'reconcile', mode: 'congno' },
   payroll_commissions: { label: 'Lương & hoa hồng', route: 'commissions', mode: 'commissions' },
   commissions: { label: 'Lương & hoa hồng', route: 'commissions', mode: 'commissions' },
   reports: { label: 'Báo cáo', route: 'reports', mode: 'reports' }
 });
+
+/**
+ * Resolve 3-role accounting subrole on the UI side (parity with Wave 0 resolveAccountingSubrole).
+ */
+export function resolveAccountingSubroleUi(actor = {}) {
+  if (!actor || typeof actor !== 'object') return '';
+  const explicit = String(actor.accountingSubrole || '').trim().toLowerCase();
+  if (explicit === 'accountant_general' || explicit === 'accountant_tax' || explicit === 'accountant_payment') {
+    return explicit;
+  }
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === 'accountant_tax') return 'accountant_tax';
+  if (persona === 'accountant_payment') return 'accountant_payment';
+  if (persona === 'accountant') return 'accountant_general';
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return '';
+
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+
+  if (
+    actor.isTaxAccountant === true
+    || role === 'accountant_tax'
+    || role === 'ops_vat_only'
+    || role === 'vat_accountant'
+    || staffId === 'NV006'
+    || perms.ops_vat_only === true
+    || perms.col_BK === true
+    || perms.vat_only === true
+  ) {
+    return 'accountant_tax';
+  }
+  if (
+    actor.isPaymentAccountant === true
+    || role === 'accountant_payment'
+    || role === 'ops_payment_only'
+    || role === 'payment_accountant'
+    || staffId === 'NV007'
+    || perms.ops_payment_only === true
+    || perms.col_BL === true
+    || perms.payment_only === true
+  ) {
+    return 'accountant_payment';
+  }
+  if (
+    actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
+    || actor.isAccountant === true
+    || role === 'accountant'
+    || role === 'ops_accountant'
+    || role === 'accountant_general'
+    || staffId === 'NV005'
+    || perms.ops_finance === true
+  ) {
+    return 'accountant_general';
+  }
+  return '';
+}
+
+/**
+ * Determine whether actor may access the dedicated "Thanh toán" (OpsPaymentHubView) tab.
+ * HARD-HIDES Payment Hub for NV006 (accountant_tax) and Sales/CTV.
+ */
+export function canAccessPaymentHubUi(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  const sub = resolveAccountingSubroleUi(actor);
+  if (sub === 'accountant_tax') return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || role === 'founder'
+    || sub === 'accountant_general'
+    || sub === 'accountant_payment'
+    || actor.canExecutePayment === true
+  );
+}
 
 function el(doc, tag, className = '', text = '') {
   const node = doc.createElement(tag);
@@ -308,6 +388,8 @@ export function canActorReceivePaymentDueReminder(actor = {}) {
  */
 export function canViewDirectorDebtUi(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
+  const sub = resolveAccountingSubroleUi(actor);
+  if (sub === 'accountant_tax' || sub === 'accountant_payment') return false;
   if (actor.pilotPersonaActive) {
     const pRole = String(actor.pilotPersonaRole || actor.staffRole || actor.role || '').trim().toLowerCase();
     return ['accountant', 'ops_accountant', 'founder', 'super_admin', 'director'].includes(pRole);
@@ -348,6 +430,28 @@ function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}) {
   const sec = String(rawSection || '').trim().toLowerCase();
   const sub = String(rawSubTab || '').trim().toLowerCase();
   const allowDirector = canViewDirectorDebtUi(actor);
+  const accSubrole = resolveAccountingSubroleUi(actor);
+  const allowPaymentHub = canAccessPaymentHubUi(actor);
+
+  // NV006 Tax Accountant: strictly VAT invoices only — Payment Hub, Director Debt, Reserve Funds & P&L hidden
+  if (accSubrole === 'accountant_tax') {
+    return { zone: 'reconcile', subTab: 'vat_invoices' };
+  }
+
+  // NV007 Payment Accountant: default visible tab is Thanh toán (payment); hide Director Debt, Reserve Funds & General P&L
+  if (accSubrole === 'accountant_payment') {
+    if (sec === 'debts' || sec === 'congno' || sec === 'debt' || sec === 'receivable' || sec === 'payable') {
+      return { zone: 'debts', subTab: 'customer_supplier_debt' };
+    }
+    if (sec === 'reconcile' || sec === 'thuchi' || sec === 'vouchers' || sec === 'cashflow') {
+      return { zone: 'reconcile', subTab: 'reconcile_2027' };
+    }
+    return { zone: 'payment', subTab: 'payment_hub' };
+  }
+
+  if (sec === 'payment' || sec === 'payments' || sec === 'payment_hub' || sec === 'thanhtoan') {
+    return allowPaymentHub ? { zone: 'payment', subTab: 'payment_hub' } : { zone: 'hub', subTab: '' };
+  }
 
   if (!sec || sec === 'hub' || sec === 'overview' || sec === 'home' || sec === 'finance') {
     return { zone: 'hub', subTab: '' };
@@ -514,6 +618,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   const canMutate = canActorMutateFinanceVouchers(actor);
   const allowDirectorDebt = canViewDirectorDebtUi(actor);
   const isFounder = isRealFounderActor(actor);
+  const accountingSubrole = resolveAccountingSubroleUi(actor);
+  const allowPaymentHub = canAccessPaymentHubUi(actor);
 
   let destroyed = false;
   const initialRoute = resolveZoneAndSubTab(params?.section || params?.zone || 'hub', params?.subTab || '', actor);
@@ -1598,7 +1704,10 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     runChildCleanup();
     root.innerHTML = '';
 
-    const zoneDef = FINANCE_HUB_4_ZONES.find((z) => z.id === zoneKey) || FINANCE_HUB_4_ZONES[0];
+    const isPaymentZone = zoneKey === 'payment' && allowPaymentHub;
+    const zoneDef = isPaymentZone
+      ? { id: 'payment', label: 'Thanh toán', subTabs: [{ id: 'payment_hub', label: 'Thanh toán' }] }
+      : (FINANCE_HUB_4_ZONES.find((z) => z.id === zoneKey) || FINANCE_HUB_4_ZONES[0]);
     const effectiveSubTab = subTabKey || zoneDef.subTabs[0].id;
 
     // Top breadcrumb + back bar
@@ -1618,14 +1727,34 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     const trailCur = el(doc, 'span', 'ops-fin-crumb-cur', zoneDef.label);
     trail.append(trailRoot, sep, trailCur);
 
-    crumbBar.append(trail, backBtn);
+    crumbBar.append(trail);
+    if (accountingSubrole !== 'accountant_payment' && accountingSubrole !== 'accountant_tax') {
+      crumbBar.append(backBtn);
+    }
     root.appendChild(crumbBar);
 
-    // 4-Zone Top Navigation Strip (#21)
+    // Role-scoped Finance Navigation Strip:
+    // - General Accountant / Founder / SuperAdmin: 4 zones + dedicated Thanh toán tab
+    // - NV007 Payment Accountant: Thanh toán (default) + Đối soát + Công nợ Khách & NCC (hides Director Debt / Reserve Funds / General P&L / Payroll)
+    // - NV006 Tax Accountant: Hóa đơn VAT only (hides Thanh toán / Debts / Reports / Payroll)
+    const visibleZones = FINANCE_HUB_4_ZONES.filter((z) => {
+      if (accountingSubrole === 'accountant_tax') return z.id === 'reconcile';
+      if (accountingSubrole === 'accountant_payment') return z.id === 'reconcile' || z.id === 'debts';
+      return true;
+    });
+
     const zoneNav = el(doc, 'div', 'ops-fin-pill-row');
     zoneNav.setAttribute('data-finance-zone-nav', 'true');
     zoneNav.style.marginBottom = '10px';
-    for (const z of FINANCE_HUB_4_ZONES) {
+    if (allowPaymentHub) {
+      const payTabBtn = el(doc, 'button', `ops-fin-pill-btn${zoneDef.id === 'payment' ? ' is-active' : ''}`, 'Thanh toán');
+      payTabBtn.type = 'button';
+      payTabBtn.setAttribute('data-finance-payment-tab', 'true');
+      payTabBtn.setAttribute('data-finance-tab', 'payment');
+      payTabBtn.addEventListener('click', () => openSection('payment', {}));
+      zoneNav.appendChild(payTabBtn);
+    }
+    for (const z of visibleZones) {
       const zb = el(doc, 'button', `ops-fin-pill-btn${zoneDef.id === z.id ? ' is-active' : ''}`, z.label);
       zb.type = 'button';
       zb.setAttribute('data-zone-nav-btn', z.id);
@@ -1637,6 +1766,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     // Sub-tabs inside the active Zone
     const visibleSubTabs = zoneDef.subTabs.filter((st) => {
       if (st.id === 'director_debt' && !allowDirectorDebt) return false;
+      if (accountingSubrole === 'accountant_tax' && st.id !== 'vat_invoices') return false;
+      if (accountingSubrole === 'accountant_payment' && st.id === 'vat_invoices') return false;
       return true;
     });
     if (visibleSubTabs.length > 1) {
@@ -1670,7 +1801,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
     try {
       let maybeCleanup = null;
-      if (zoneDef.id === 'reconcile') {
+      if (zoneDef.id === 'payment' && allowPaymentHub) {
+        const mod = await import('./OpsPaymentHubView.js');
+        if (destroyed || seq !== renderSeq) return;
+        maybeCleanup = await mod.mountOpsPaymentHubView(subHost, childCtx, subParams);
+      } else if (zoneDef.id === 'reconcile') {
         if (effectiveSubTab === 'vat_invoices') {
           const mod = await import('./OpsInvoiceView.js');
           if (destroyed || seq !== renderSeq) return;
@@ -1755,6 +1890,14 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     );
 
     const headRight = el(doc, 'div', 'ops-fin-m1-head-actions');
+    if (allowPaymentHub) {
+      const paymentShortcutBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Thanh toán');
+      paymentShortcutBtn.type = 'button';
+      paymentShortcutBtn.setAttribute('data-finance-payment-tab', 'true');
+      paymentShortcutBtn.setAttribute('data-finance-tab', 'payment');
+      paymentShortcutBtn.addEventListener('click', () => openSection('payment', {}));
+      headRight.appendChild(paymentShortcutBtn);
+    }
     if (canSeedPilot) {
       const seedBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm ops-fin-seed-btn');
       seedBtn.type = 'button';
