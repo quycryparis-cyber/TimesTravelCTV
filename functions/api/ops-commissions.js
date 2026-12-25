@@ -35,11 +35,13 @@ import {
   assertActorPermissionOr403
 } from '../_lib/opsFirestore.js';
 import {
+  ACCOUNTING_SUBROLES,
   UNRESOLVED_LOYALTY_STATES,
   REVERSAL_MODES,
   computeCommissionForOrder,
   normalizeCommissionPolicyPayload
 } from '../_lib/opsFinanceSchema.js';
+import { assertAccountingSubroleAllowed } from '../_lib/opsPolicyGuards.js';
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -2174,7 +2176,23 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
   }
 
+  // v6.8.43 (3-Role Accounting Isolation): NV006 (Tax) & NV007 (Payment) HARD-BLOCKED on all commission & KPI endpoints
+  const subroleDeny = assertAccountingSubroleAllowed(auth.actor, [ACCOUNTING_SUBROLES.GENERAL], corsHeaders);
+  if (subroleDeny) return subroleDeny;
+
   const action = String(body?.action || '').trim().toLowerCase();
+  if (action === 'save_kpi_targets' || action === 'update_kpi_targets') {
+    const roBlock = assertNotReadOnlyPersona(auth.actor, corsHeaders);
+    if (roBlock) return roBlock;
+    if (!auth.actor.isSuperAdmin && !auth.actor.isFounderViewer && !auth.actor.isFounder && !auth.actor.isManager && !auth.actor.isAdmin) {
+      return jsonResponse(
+        { ok: false, error: 'KPI_FORBIDDEN', message: 'Chi Founder, Quan ly hoac SuperAdmin moi duoc giao chi tieu KPI (Ke toan va Sales khong duoc sua KPI).' },
+        403,
+        corsHeaders
+      );
+    }
+    return jsonResponse({ ok: false, error: 'USE_OPS_REPORTS_KPI_ENDPOINT' }, 400, corsHeaders);
+  }
   try {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
     if (action === 'board') {

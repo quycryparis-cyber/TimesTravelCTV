@@ -26,9 +26,13 @@ import {
   hashOrderCode,
   decodeOrderIndexEntry,
   buildPendingLoyaltyIndexDocId,
-  mergeActivePendingPtcNos
+  mergeActivePendingPtcNos,
+  getVnDateParts,
+  isOrderExcludedFromReporting
 } from '../_lib/opsSchema.js';
 import {
+  ACCOUNTING_SUBROLES,
+  ACCOUNTING_PERIOD_CHECKLIST_ITEMS,
   VOUCHER_TYPES,
   EXTENDED_VOUCHER_TYPES,
   ACCOUNT_GROUPS,
@@ -55,6 +59,7 @@ import {
   canExportOfficialReceiptPdf,
   isVerifiedCashVoucher
 } from '../_lib/opsFinanceSchema.js';
+import { assertAccountingSubroleAllowed } from '../_lib/opsPolicyGuards.js';
 import {
   resolveOpsActor,
   loadOpsSystemConfig,
@@ -121,7 +126,7 @@ export const RECONCILE_2027_SPEC = Object.freeze({
   tourkitEnabled: false
 });
 
-export const RECONCILE_2027_EDITABLE_SHEET_COLS = Object.freeze(['L', 'N', 'O', 'W', 'Y', 'Z', 'AI', 'AJ']);
+export const RECONCILE_2027_EDITABLE_SHEET_COLS = Object.freeze(['L', 'N', 'O', 'W', 'Y', 'Z', 'AC', 'AD', 'AI', 'AJ']);
 export const RECONCILE_2027_FORMULA_PROTECTED_COLS = Object.freeze([
   'M', 'P', 'Q', 'R', 'S', 'X', 'AE', 'AF', 'AG', 'AH', 'AK', 'AL', 'AM'
 ]);
@@ -148,6 +153,9 @@ export const RECONCILE_2027_V23_1_SPEC = Object.freeze({
   phuongLinhSuggestCol: RECONCILE_2027_V23_1_MAPPING.columns.pl.suggestCol,
   phuongLinhCategoryCol: RECONCILE_2027_V23_1_MAPPING.columns.pl.categoryCol,
   phuongLinhNoteCol: RECONCILE_2027_V23_1_MAPPING.columns.pl.noteCol,
+  phuongLinhWebVoucherCodeCol: RECONCILE_2027_V23_1_MAPPING.columns.pl.webVoucherCodeCol,
+  phuongLinhWebSyncStatusCol: RECONCILE_2027_V23_1_MAPPING.columns.pl.webSyncStatusCol,
+  plAcAdVerifiedEmpty20261225: RECONCILE_2027_V23_1_MAPPING.columns.pl.acAdVerifiedEmpty20261225 === true,
   sharedRight: RECONCILE_2027_V23_1_MAPPING.columns.sharedRight,
   realSources: RECONCILE_2027_V23_1_MAPPING.realSources,
   realSourceIds: RECONCILE_2027_V23_1_MAPPING.realSourceIds,
@@ -6072,7 +6080,7 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
         blockedFormulaCols.push(col);
         continue;
       }
-      if (!EDITABLE_SHEET_COL_SET.has(col)) {
+      if (!EDITABLE_SHEET_COL_SET.has(col) || (!isPlTab && (col === 'AC' || col === 'AD'))) {
         nonWhitelistedCols.push(col);
         continue;
       }
@@ -6131,6 +6139,14 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
   }
   if (body?.note !== undefined) {
     cellsToWrite.set(tabLayout.noteCol, sanitizeOpsText(body.note ?? '', 500));
+  }
+  if (isPlTab && (body?.webVoucherCode !== undefined || body?.voucherNo !== undefined)) {
+    const webCode = sanitizeOpsText(body.webVoucherCode ?? body.voucherNo ?? '', 64);
+    cellsToWrite.set(tabLayout.webVoucherCodeCol || 'AC', webCode);
+  }
+  if (isPlTab && (body?.webSyncStatus !== undefined || body?.syncStatus !== undefined)) {
+    const syncSt = sanitizeOpsText(body.webSyncStatus ?? body.syncStatus ?? '', 64);
+    cellsToWrite.set(tabLayout.webSyncStatusCol || 'AD', syncSt);
   }
   if (body?.directorParty !== undefined) {
     cellsToWrite.set('AI', sanitizeOpsText(body.directorParty ?? '', 120));
@@ -6537,6 +6553,438 @@ async function handleTagCommitPoolBankTx(env, saToken, actor, config, body, nowI
   }, 200, corsHeaders);
 }
 
+const OPENING_BALANCES_2027_DOC_ID = 'opening_balances_2027';
+
+async function listCollectionBoundedReconcile(env, saToken, collection, fetcher, maxPages = 3, pageSize = 300) {
+  const out = [];
+  let pageToken = '';
+  for (let p = 0; p < maxPages; p++) {
+    const res = await fsListCollection(env, saToken, collection, { pageSize, pageToken }, fetcher).catch(() => null);
+    const docs = Array.isArray(res?.docs) ? res.docs : [];
+    out.push(...docs);
+    pageToken = String(res?.nextPageToken || '').trim();
+    if (!pageToken) break;
+  }
+  return out;
+}
+
+function normalizeChecklistYm(raw, nowMs) {
+  const s = String(raw || '').trim();
+  const m = /^(\d{4})-(\d{2})/.exec(s);
+  if (m) return `${m[1]}-${m[2]}`;
+  const vn = getVnDateParts(nowMs);
+  return `${vn.yyyy}-${vn.mm}`;
+}
+
+function recordMatchesPeriodYm(dateRaw, ym) {
+  if (!ym) return true;
+  const s = String(dateRaw || '').trim();
+  if (!s) return true;
+  const m = /^(\d{4}-\d{2})/.exec(s);
+  if (!m) return true;
+  return m[1] === ym;
+}
+
+async function handleGetPeriodPreCloseChecklist(env, saToken, actor, config, body, nowMs, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const ym = normalizeChecklistYm(body?.ym || body?.periodKey || body?.month, nowMs);
+  const vnToday = getVnDateParts(nowMs).isoDate;
+  const closureDocId = cleanOpsDocId(`${targetEnv}_period_${ym}`, 64);
+
+  const [
+    bankTxRows,
+    voucherRows,
+    fundLedgerRows,
+    invoiceRows,
+    orderRows,
+    openingSnap,
+    closureSnap
+  ] = await Promise.all([
+    listCollectionBoundedReconcile(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, fetcher, 4, 300),
+    listCollectionBoundedReconcile(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher, 4, 300),
+    listCollectionBoundedReconcile(env, saToken, OPS_COLLECTIONS.FUND_LEDGERS, fetcher, 3, 300),
+    listCollectionBoundedReconcile(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher, 3, 300),
+    listCollectionBoundedReconcile(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher, 4, 300),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, OPENING_BALANCES_2027_DOC_ID, fetcher).catch(() => null),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.OPERATING_CLOSURES, closureDocId, fetcher).catch(() => null)
+  ]);
+
+  const approvedExceptionSet = new Set();
+  const collectApproved = (list) => {
+    for (const ex of (Array.isArray(list) ? list : [])) {
+      if (typeof ex === 'string' && ex.trim()) {
+        approvedExceptionSet.add(ex.trim().toUpperCase());
+      } else if (ex && typeof ex === 'object' && ex.id && ex.approved !== false) {
+        approvedExceptionSet.add(String(ex.id).trim().toUpperCase());
+      }
+    }
+  };
+  collectApproved(closureSnap?.data?.approvedExceptions);
+  collectApproved(body?.approvedExceptions);
+
+  const buckets = {};
+  for (const spec of ACCOUNTING_PERIOD_CHECKLIST_ITEMS) {
+    buckets[spec.id] = [];
+  }
+
+  // 1. UNMATCHED_BANK_TX (ops_bank_transactions)
+  for (const row of bankTxRows) {
+    const d = row?.data || {};
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (d.isDeleted === true || String(d.status || '').toLowerCase() === 'voided') continue;
+    if (!recordMatchesPeriodYm(d.txDate || d.txDateIso || d.createdAt || '', ym)) continue;
+    const status = String(d.status || '').trim().toLowerCase();
+    const amount = Math.max(0, Math.round(Number(d.amount) || 0));
+    const allocated = Math.max(0, Math.round(Number(d.allocatedAmount) || 0));
+    const remaining = d.remainingAmount !== undefined
+      ? Math.max(0, Math.round(Number(d.remainingAmount) || 0))
+      : Math.max(0, amount - allocated);
+    const isUnmatched = Boolean(
+      remaining > 0
+      || status === 'unallocated'
+      || status === 'pending'
+      || status === 'error'
+      || d.hasValidationError === true
+    );
+    if (isUnmatched) {
+      buckets.UNMATCHED_BANK_TX.push({
+        id: String(d.txId || row.id || ''),
+        txDate: String(d.txDate || d.txDateIso || ''),
+        amount,
+        remainingAmount: remaining,
+        status: status || 'unallocated',
+        bankAccountKey: String(d.bankAccountKey || d.accountGroup || '')
+      });
+    }
+  }
+
+  // 2. PENDING_TRANSFERRED_NO_STMT & 3. UNSETTLED_ADVANCES (ops_vouchers_cash)
+  for (const row of voucherRows) {
+    const d = row?.data || {};
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (d.isDeleted === true) continue;
+    const status = String(d.status || '').trim().toLowerCase();
+    if (status === 'voided' || status === 'cancelled' || status === 'rejected') continue;
+
+    const recordType = String(d.recordType || d.kind || '').trim().toLowerCase();
+    const vType = String(d.voucherType || '').trim().toUpperCase();
+    const cat = String(d.category30 || d.businessCategory || '').trim().toUpperCase();
+
+    const isAdvance = recordType === 'advance_request'
+      || recordType === 'advance'
+      || vType === 'ADVANCE'
+      || cat === 'TAM_UNG'
+      || cat === 'ADVANCE';
+
+    if (isAdvance) {
+      const isSettled = status === 'settled' || status === 'closed' || d.settled === true || Boolean(d.settledAt);
+      const dueDate = String(d.dueDate || d.settlementDueDate || '').trim().slice(0, 10);
+      const periodEnd = `${ym}-31`;
+      const isOverdueOrInPeriod = dueDate
+        ? (dueDate <= vnToday || dueDate <= periodEnd)
+        : recordMatchesPeriodYm(d.voucherDate || d.createdAt || '', ym);
+      if (!isSettled && isOverdueOrInPeriod) {
+        buckets.UNSETTLED_ADVANCES.push({
+          id: String(d.advanceId || d.voucherNo || row.id || ''),
+          orderCode: String(d.orderCode || ''),
+          amount: Math.max(0, Math.round(Number(d.amount ?? d.amountVnd) || 0)),
+          dueDate,
+          status: status || 'approved'
+        });
+      }
+      continue;
+    }
+
+    const payStatus = String(d.paymentStatus || d.transferStatus || status).trim().toLowerCase();
+    const isTransferred = payStatus === 'transferred' || (recordType === 'payment_request' && Boolean(d.transferredAt));
+    const isStatementMatched = d.reconciled === true || d.statementMatched === true || Boolean(d.reconciledTxId || d.bankTxId || d.reconciledAt);
+    if (
+      isTransferred
+      && !isStatementMatched
+      && recordMatchesPeriodYm(d.transferredAt || d.voucherDate || d.createdAt || '', ym)
+    ) {
+      buckets.PENDING_TRANSFERRED_NO_STMT.push({
+        id: String(d.voucherNo || d.requestId || row.id || ''),
+        orderCode: String(d.orderCode || ''),
+        amount: Math.max(0, Math.round(Number(d.amount ?? d.amountVnd) || 0)),
+        transferredAt: String(d.transferredAt || d.voucherDate || '')
+      });
+    }
+  }
+
+  // 4. PENDING_CREDIT_OFFSETS (ops_fund_ledgers)
+  for (const row of fundLedgerRows) {
+    const d = row?.data || {};
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (d.isDeleted === true) continue;
+    const status = String(d.status || d.offsetStatus || '').trim().toLowerCase();
+    const kind = String(d.recordType || d.ledgerType || d.kind || '').trim().toLowerCase();
+    const isCreditOffset = kind.includes('credit_offset')
+      || kind === 'supplier_credit_offset'
+      || d.isCreditOffsetProposal === true;
+    const isPending = status === 'pending' || status === 'pending_approval' || status === 'proposed' || status === 'waiting_approval';
+    if (isCreditOffset && isPending && recordMatchesPeriodYm(d.createdAt || d.offsetDate || '', ym)) {
+      buckets.PENDING_CREDIT_OFFSETS.push({
+        id: String(d.offsetId || d.ledgerEntryId || row.id || ''),
+        creditCode: String(d.creditCode || ''),
+        orderCode: String(d.orderCode || ''),
+        amount: Math.max(0, Math.round(Number(d.amount ?? d.offsetAmountVnd) || 0)),
+        status
+      });
+    }
+  }
+
+  // 5. UNISSUED_VAT_DUE & 6. MISSING_NET_ORDERS (ops_invoice_requests & ops_orders)
+  const issuedOrderSet = new Set();
+  const pendingVatOrderMap = new Map();
+  for (const row of invoiceRows) {
+    const d = row?.data || {};
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (d.isDeleted === true) continue;
+    const oc = String(d.orderCode || '').trim().toUpperCase();
+    const st = String(d.status || '').trim().toLowerCase();
+    if (st === 'issued' && oc) {
+      issuedOrderSet.add(oc);
+    } else if (st !== 'rejected' && st !== 'cancelled' && st !== 'voided') {
+      if (recordMatchesPeriodYm(d.requestedAt || d.createdAt || '', ym)) {
+        const key = oc || String(row.id || '');
+        pendingVatOrderMap.set(key, {
+          id: String(d.requestId || row.id || ''),
+          orderCode: oc,
+          status: st || 'pending',
+          totalAmount: Math.max(0, Math.round(Number(d.totalAmount ?? d.amount) || 0))
+        });
+      }
+    }
+  }
+
+  for (const row of orderRows) {
+    const d = row?.data || {};
+    const orderCode = String(d.orderCode || row.id || '').trim().toUpperCase();
+    if (!orderCode) continue;
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (isOrderExcludedFromReporting(d)) continue;
+    if (!recordMatchesPeriodYm(d.bookedDate || d.checkIn || d.createdAt || '', ym)) continue;
+
+    const missingNet = Number(d.netMissingCount || 0) > 0
+      || d.orderProfit === null
+      || String(d.netStatus || '').trim().toLowerCase() === 'missing';
+    if (missingNet) {
+      buckets.MISSING_NET_ORDERS.push({
+        id: orderCode,
+        orderCode,
+        guestRepName: sanitizeOpsText(d.guestRepName || '', 80),
+        netMissingCount: Number(d.netMissingCount || 0)
+      });
+    }
+
+    const paidCompanyBank = Number(d.actualReceived || 0) > 0
+      && (d.hasCompanyBankReceipt === true || resolveCanonicalFundAccountGroup(d.primaryFundAccountGroup || d.accountGroup || '') === 'COMPANY_BANK');
+    if (!issuedOrderSet.has(orderCode) && (d.vatRequired === true || d.needsVat === true || paidCompanyBank)) {
+      if (!pendingVatOrderMap.has(orderCode)) {
+        pendingVatOrderMap.set(orderCode, {
+          id: orderCode,
+          orderCode,
+          status: 'unissued_vat_due',
+          totalAmount: Math.max(0, Math.round(Number(d.totalReceivable) || 0))
+        });
+      }
+    }
+  }
+  buckets.UNISSUED_VAT_DUE.push(...pendingVatOrderMap.values());
+
+  const counts = {};
+  const items = ACCOUNTING_PERIOD_CHECKLIST_ITEMS.map((spec) => {
+    const list = buckets[spec.id] || [];
+    const count = list.length;
+    counts[spec.id] = count;
+    const hasApprovedException = approvedExceptionSet.has(spec.id);
+    const isBlocker = Boolean(spec.material === true && count > 0 && !hasApprovedException);
+    return {
+      id: spec.id,
+      label: spec.label,
+      material: spec.material === true,
+      count,
+      hasApprovedException,
+      isBlocker,
+      sampleItems: list.slice(0, 20)
+    };
+  });
+
+  const materialBlockers = items.filter((it) => it.isBlocker);
+  const canClosePeriod = materialBlockers.length === 0;
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    ym,
+    canClosePeriod,
+    materialBlockers,
+    counts,
+    items,
+    openingBalances2027: openingSnap?.exists ? openingSnap.data : null,
+    checkedBy: actor.email,
+    checkedAt: new Date(nowMs).toISOString()
+  }, 200, corsHeaders);
+}
+
+function normalizeOpeningBalanceEntries(raw, kind) {
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((x) => x && typeof x === 'object')
+      .map((x) => {
+        const amt = Math.round(Number(x.balanceVnd ?? x.amountVnd ?? x.amount ?? 0) || 0);
+        if (kind === 'bank') {
+          return {
+            accountGroup: resolveCanonicalFundAccountGroup(x.accountGroup || x.fundAccountGroup || 'COMPANY_BANK'),
+            accountName: sanitizeOpsText(x.accountName || x.label || '', 120),
+            bankName: sanitizeOpsText(x.bankName || '', 80),
+            accountNumber: sanitizeOpsText(x.accountNumber || '', 48),
+            balanceVnd: amt
+          };
+        }
+        if (kind === 'customer') {
+          return {
+            orderCode: cleanOpsDocId(x.orderCode || '', 40).toUpperCase(),
+            customerName: sanitizeOpsText(x.customerName || x.guestRepName || '', 120),
+            amountVnd: Math.max(0, amt),
+            note: sanitizeOpsText(x.note || '', 240)
+          };
+        }
+        if (kind === 'supplier') {
+          return {
+            supplierCode: sanitizeOpsText(x.supplierCode || '', 32).toUpperCase(),
+            supplierName: sanitizeOpsText(x.supplierName || '', 120),
+            orderCode: cleanOpsDocId(x.orderCode || '', 40).toUpperCase(),
+            amountVnd: Math.max(0, amt),
+            note: sanitizeOpsText(x.note || '', 240)
+          };
+        }
+        return {
+          creditCode: sanitizeOpsText(x.creditCode || '', 32).toUpperCase(),
+          supplierCode: sanitizeOpsText(x.supplierCode || '', 32).toUpperCase(),
+          supplierName: sanitizeOpsText(x.supplierName || '', 120),
+          amountVnd: Math.max(0, amt),
+          note: sanitizeOpsText(x.note || '', 240)
+        };
+      });
+  }
+  if (raw && typeof raw === 'object' && kind === 'bank') {
+    return Object.entries(raw).map(([k, v]) => ({
+      accountGroup: resolveCanonicalFundAccountGroup(k),
+      accountName: sanitizeOpsText(k, 80),
+      bankName: '',
+      accountNumber: '',
+      balanceVnd: Math.round(Number(v) || 0)
+    }));
+  }
+  return [];
+}
+
+async function handleSaveOpeningBalances2027(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
+  if (isPilotPersonaReadOnly(actor)) {
+    return assertNotReadOnlyPersona(actor, corsHeaders, {
+      errorCode: 'ACCOUNTANT_ONLY_MUTATION',
+      message: 'Chế độ xem thử vai trò (Persona) không được lưu Số dư đầu kỳ 2027.'
+    });
+  }
+  if (!canActorMutateVouchers(actor) && actor?.isSuperAdmin !== true) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'ACCOUNTANT_ONLY_MUTATION',
+        message: 'Chỉ Kế toán Tổng hợp (NV005) hoặc SuperAdmin mới được lưu Số dư đầu kỳ 2027.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const asOfDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body?.asOfDate || '').trim())
+    ? String(body.asOfDate).trim()
+    : '2027-01-01';
+
+  const bankAccounts = normalizeOpeningBalanceEntries(body?.bankAccounts, 'bank');
+  const customerReceivables = normalizeOpeningBalanceEntries(body?.customerReceivables, 'customer');
+  const supplierPayables = normalizeOpeningBalanceEntries(body?.supplierPayables, 'supplier');
+  const supplierCredits = normalizeOpeningBalanceEntries(body?.supplierCredits, 'credit');
+
+  const sumBy = (arr, field) => arr.reduce((s, x) => s + (Number(x?.[field]) || 0), 0);
+  const totals = {
+    bankAccountsVnd: bankAccounts.length
+      ? sumBy(bankAccounts, 'balanceVnd')
+      : Math.round(Number(body?.bankAccountsTotalVnd) || 0),
+    customerReceivablesVnd: customerReceivables.length
+      ? sumBy(customerReceivables, 'amountVnd')
+      : Math.max(0, Math.round(Number(body?.customerReceivablesTotalVnd) || 0)),
+    supplierPayablesVnd: supplierPayables.length
+      ? sumBy(supplierPayables, 'amountVnd')
+      : Math.max(0, Math.round(Number(body?.supplierPayablesTotalVnd) || 0)),
+    supplierCreditsVnd: supplierCredits.length
+      ? sumBy(supplierCredits, 'amountVnd')
+      : Math.max(0, Math.round(Number(body?.supplierCreditsTotalVnd) || 0))
+  };
+
+  const savedDoc = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, OPENING_BALANCES_2027_DOC_ID);
+    const snapMap = await tx.batchGet([docName]);
+    const prev = snapMap.get(docName)?.data || null;
+
+    const nextDoc = {
+      docId: OPENING_BALANCES_2027_DOC_ID,
+      dataEnv: targetEnv,
+      asOfDate,
+      verified: body?.verified !== false,
+      note: sanitizeOpsText(body?.note || '', 500),
+      bankAccounts,
+      customerReceivables,
+      supplierPayables,
+      supplierCredits,
+      totals,
+      isOpeningBalance: true,
+      affects2027Revenue: false,
+      affects2027Cashflow: false,
+      createdBy: prev?.createdBy || actor.email,
+      createdAt: prev?.createdAt || nowIso,
+      updatedBy: actor.email,
+      updatedByName: actor.name || actor.email,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, OPENING_BALANCES_2027_DOC_ID, nextDoc);
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_opening_balances_2027',
+      entityType: 'system_config',
+      entityId: OPENING_BALANCES_2027_DOC_ID,
+      dataEnv: targetEnv,
+      detail: {
+        asOfDate,
+        totals,
+        affects2027Revenue: false,
+        affects2027Cashflow: false
+      }
+    });
+
+    return nextDoc;
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    docId: OPENING_BALANCES_2027_DOC_ID,
+    collection: OPS_COLLECTIONS.SYSTEM_CONFIG,
+    affects2027Revenue: false,
+    affects2027Cashflow: false,
+    openingBalances: savedDoc
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -6557,6 +7005,10 @@ export async function onRequestPost(context) {
   if (!auth.ok) {
     return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
   }
+
+  // v6.8.43 (3-Role Accounting Isolation): NV006 (Tax) & NV007 (Payment) HARD-BLOCKED from general reconcile & period close
+  const subroleDeny = assertAccountingSubroleAllowed(auth.actor, [ACCOUNTING_SUBROLES.GENERAL], corsHeaders);
+  if (subroleDeny) return subroleDeny;
 
   const action = String(body?.action || '').trim().toLowerCase();
 
@@ -6592,7 +7044,7 @@ export async function onRequestPost(context) {
 
   try {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
-    if ((MUTATION_ACTIONS.has(action) || action === 'tag_commit_pool_bank_tx') && body?.saveAsDraft !== true) {
+    if ((MUTATION_ACTIONS.has(action) || action === 'tag_commit_pool_bank_tx' || action === 'save_opening_balances_2027') && body?.saveAsDraft !== true) {
       const rawCfgDoc = await fsGetDoc(env, auth.saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
       const rawCfg = rawCfgDoc?.data && typeof rawCfgDoc.data === 'object' ? rawCfgDoc.data : {};
       const finCfg = config?.financeLiveConfig && typeof config.financeLiveConfig === 'object' ? config.financeLiveConfig : {};
@@ -6661,6 +7113,12 @@ export async function onRequestPost(context) {
     }
     if (action === 'resolve_grace_order') {
       return await handleResolveGraceOrder(env, auth.saToken, auth.actor, body, nowIso, fetcher, corsHeaders);
+    }
+    if (action === 'get_period_pre_close_checklist') {
+      return await handleGetPeriodPreCloseChecklist(env, auth.saToken, auth.actor, config, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'save_opening_balances_2027') {
+      return await handleSaveOpeningBalances2027(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
     }
     if (action === 'qr_staff_points_summary') {
       return await handleQrStaffPointsSummary(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
