@@ -76,8 +76,18 @@ import {
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
-  reconcileSupplierCommitPool
+  ACCOUNTING_SUBROLES,
+  SUPPLIER_CREDIT_TYPES,
+  SUPPLIER_CREDIT_2027_SHEET_ID,
+  SUPPLIER_CREDIT_2027_SYNC_SPEC,
+  computeSupplierCreditBalance,
+  formatSupplierCreditCode,
+  reconcileSupplierCommitPool,
+  resolveAccountingSubrole
 } from '../_lib/opsFinanceSchema.js';
+import {
+  assertAccountingSubroleAllowed
+} from '../_lib/opsPolicyGuards.js';
 import {
   assertNotForbiddenTemplateSheet,
   assertNotReadOnlyPersona,
@@ -91,6 +101,7 @@ import {
   fsRunQuery,
   listCollectionBounded,
   fsDocName,
+  allocateCounterBatchInTx,
   allocatePaddedCounterInTx,
   checkAndClaimIdempotencyInTx,
   loadOpsSystemConfig,
@@ -8265,6 +8276,1503 @@ async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetc
   }, 200, corsHeaders);
 }
 
+/* ============================================================================
+ * v6.8.43 (T21-M06 — Quản lý Khoản dư / Cấn trừ NCC CT000001 + Sheet 2027)
+ * Strictly reuses existing Firestore collection `ops_fund_ledgers` via additive
+ *   - recordKind: 'supplier_credit'
+ *   - recordKind: 'supplier_credit_offset'
+ * Zero new Firestore collections, zero fake bank cashflow (`affectsBankCashflow: false`).
+ * ============================================================================ */
+
+export const SUPPLIER_CREDIT_RECORD_KIND = 'supplier_credit';
+export const SUPPLIER_CREDIT_OFFSET_RECORD_KIND = 'supplier_credit_offset';
+const SUPPLIER_CREDIT_EXPIRING_SOON_DAYS = 30;
+
+function formatCreditVndLabel(amount) {
+  const n = Math.max(0, Math.round(Number(amount) || 0));
+  return `${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.')}đ`;
+}
+
+function normalizeExactCreditSupplierCode(raw) {
+  return cleanOpsDocId(String(raw || '').trim().toUpperCase(), 48).toUpperCase();
+}
+
+function resolveSupplierCreditDocId(creditIdOrCode, dataEnv = 'pilot') {
+  const raw = cleanOpsDocId(String(creditIdOrCode || '').trim(), 96);
+  if (!raw) return '';
+  if (raw.toUpperCase().startsWith('SCRED__')) return raw;
+  const code = raw.toUpperCase();
+  if (/^CT\d{6,}$/.test(code)) {
+    const env = dataEnv === 'live' ? 'live' : 'pilot';
+    return cleanOpsDocId(`SCRED__${env}__${code}`, 96);
+  }
+  return raw;
+}
+
+function canReadSupplierCredits(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isCtv === true) return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.TAX) return false;
+  if (subrole === ACCOUNTING_SUBROLES.GENERAL || subrole === ACCOUNTING_SUBROLES.PAYMENT) return true;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || actor.isManager === true
+    || actor.isAccountant === true
+    || actor.isStrictAccountant === true
+  );
+}
+
+function canCreateOrProposeSupplierCredit(actor) {
+  if (!actor || typeof actor !== 'object' || isPilotPersonaReadOnly(actor)) return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.TAX) return false;
+  if (actor.isSuperAdmin === true) return true;
+  return subrole === ACCOUNTING_SUBROLES.GENERAL || subrole === ACCOUNTING_SUBROLES.PAYMENT;
+}
+
+function canApproveSupplierCreditOffset(actor) {
+  if (!actor || typeof actor !== 'object' || isPilotPersonaReadOnly(actor)) return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.TAX || subrole === ACCOUNTING_SUBROLES.PAYMENT) return false;
+  if (actor.isSuperAdmin === true) return true;
+  return subrole === ACCOUNTING_SUBROLES.GENERAL;
+}
+
+function supplierCreditForbiddenResponse(corsHeaders, error = 'SUPPLIER_CREDIT_FORBIDDEN', message = '') {
+  return jsonResponse(
+    {
+      ok: false,
+      error,
+      message: message || 'Tài khoản không có quyền thao tác Khoản dư / Cấn trừ NCC.'
+    },
+    403,
+    corsHeaders
+  );
+}
+
+function getIsoDateDaysDiff(targetIso, todayIso) {
+  const t = normalizeIsoDate(targetIso);
+  const b = normalizeIsoDate(todayIso);
+  if (!t || !b) return null;
+  const tMs = Date.UTC(Number(t.slice(0, 4)), Number(t.slice(5, 7)) - 1, Number(t.slice(8, 10)));
+  const bMs = Date.UTC(Number(b.slice(0, 4)), Number(b.slice(5, 7)) - 1, Number(b.slice(8, 10)));
+  return Math.round((tMs - bMs) / 86400000);
+}
+
+function hydrateSupplierCreditRecord(rawDoc = {}, docId = '', pendingByCreditId = new Map(), todayIso = '') {
+  const d = rawDoc && typeof rawDoc === 'object' ? rawDoc : {};
+  const creditId = String(d.creditId || docId || '').trim();
+  const creditCode = String(d.creditCode || '').trim().toUpperCase();
+  const supplierCode = normalizeExactCreditSupplierCode(d.supplierCode || d.supplierId || '');
+  const bal = computeSupplierCreditBalance({
+    openingVnd: d.openingVnd,
+    additionsVnd: d.additionsVnd,
+    allocationsVnd: d.allocationsVnd,
+    refundsVnd: d.refundsVnd,
+    adjustmentsVnd: d.adjustmentsVnd
+  });
+  const pendingFromMap = pendingByCreditId instanceof Map
+    ? (pendingByCreditId.get(creditId) ?? pendingByCreditId.get(creditCode) ?? null)
+    : null;
+  const reservedPendingVnd = pendingFromMap !== null
+    ? Math.max(0, Math.round(Number(pendingFromMap) || 0))
+    : Math.max(0, Math.round(Number(d.reservedPendingVnd) || 0));
+  const availableRemainingVnd = Math.max(0, bal.remainingVnd - reservedPendingVnd);
+  const expiresAt = normalizeIsoDate(d.expiresAt);
+  const daysUntilExpiry = expiresAt && todayIso ? getIsoDateDaysDiff(expiresAt, todayIso) : null;
+  const isExpired = Boolean(expiresAt && daysUntilExpiry !== null && daysUntilExpiry < 0);
+  const isExpiringSoon = Boolean(
+    expiresAt
+    && bal.remainingVnd > 0
+    && daysUntilExpiry !== null
+    && daysUntilExpiry >= 0
+    && daysUntilExpiry <= SUPPLIER_CREDIT_EXPIRING_SOON_DAYS
+  );
+
+  return {
+    creditId,
+    creditCode,
+    recordKind: SUPPLIER_CREDIT_RECORD_KIND,
+    dataEnv: d.dataEnv === 'live' ? 'live' : 'pilot',
+    supplierCode,
+    supplierName: sanitizeOpsText(d.supplierName || supplierCode, 160),
+    creditType: SUPPLIER_CREDIT_TYPES.includes(String(d.creditType || '').trim().toLowerCase())
+      ? String(d.creditType).trim().toLowerCase()
+      : 'overpayment_cancel',
+    openingVnd: bal.openingVnd,
+    additionsVnd: bal.additionsVnd,
+    allocationsVnd: bal.allocationsVnd,
+    refundsVnd: bal.refundsVnd,
+    adjustmentsVnd: bal.adjustmentsVnd,
+    remainingVnd: bal.remainingVnd,
+    reservedPendingVnd,
+    availableRemainingVnd,
+    isOpening2027: Boolean(d.isOpening2027),
+    expiresAt,
+    daysUntilExpiry,
+    isExpired,
+    isExpiringSoon,
+    sourceOrderCode: cleanOpsDocId(String(d.sourceOrderCode || '').trim().toUpperCase(), 48).toUpperCase(),
+    sourceRef: sanitizeOpsText(d.sourceRef || '', 120),
+    sheetRowNumber: Number.isInteger(Number(d.sheetRowNumber)) && Number(d.sheetRowNumber) > 0 ? Number(d.sheetRowNumber) : null,
+    colEPreserved: d.colEPreserved !== false,
+    note: sanitizeOpsText(d.note || '', 400),
+    status: bal.remainingVnd === 0 ? 'fully_allocated' : (String(d.status || 'active').trim().toLowerCase() || 'active'),
+    version: Math.max(1, Math.floor(Number(d.version) || 1)),
+    affectsBankCashflow: false,
+    createsBankStatement: false,
+    accountingImpact: 'NON_CASH_OFFSET',
+    createdBy: String(d.createdBy || ''),
+    createdByName: sanitizeOpsText(d.createdByName || '', 80),
+    createdAt: String(d.createdAt || ''),
+    updatedBy: String(d.updatedBy || ''),
+    updatedAt: String(d.updatedAt || d.createdAt || '')
+  };
+}
+
+/**
+ * Pure expiring-first auto-suggest offset calculator for exact `supplierCode`.
+ * Strictly isolates by exact `supplierCode` (never merges across legal entities).
+ * Sorts by `expiresAt` ASC (credits with expiry before undated credits), then `createdAt` ASC.
+ */
+export function computeExpiringFirstAutoSuggestOffsets(credits = [], {
+  supplierCode = '',
+  payableAmountVnd = 0,
+  todayIso = '',
+  includeExpired = false
+} = {}) {
+  const exactSupCode = normalizeExactCreditSupplierCode(supplierCode);
+  const payable = Math.max(0, Math.round(Number(payableAmountVnd) || 0));
+  const effToday = normalizeIsoDate(todayIso) || new Date().toISOString().slice(0, 10);
+
+  const eligible = (Array.isArray(credits) ? credits : [])
+    .filter((c) => {
+      if (!c || typeof c !== 'object') return false;
+      if (normalizeExactCreditSupplierCode(c.supplierCode) !== exactSupCode) return false;
+      if (c.status === 'cancelled' || c.status === 'closed') return false;
+      const avail = Math.max(0, Math.round(Number(c.availableRemainingVnd ?? c.remainingVnd) || 0));
+      if (avail <= 0) return false;
+      const exp = normalizeIsoDate(c.expiresAt);
+      if (!includeExpired && exp && exp < effToday) return false;
+      return true;
+    })
+    .slice()
+    .sort((a, b) => {
+      const expA = normalizeIsoDate(a.expiresAt);
+      const expB = normalizeIsoDate(b.expiresAt);
+      if (expA && expB && expA !== expB) return expA.localeCompare(expB);
+      if (expA && !expB) return -1;
+      if (!expA && expB) return 1;
+      const createdCmp = String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+      if (createdCmp !== 0) return createdCmp;
+      return String(a.creditCode || '').localeCompare(String(b.creditCode || ''));
+    });
+
+  let remainingPayable = payable;
+  let totalSuggestedOffsetVnd = 0;
+  const items = [];
+
+  for (const c of eligible) {
+    if (remainingPayable <= 0) break;
+    const avail = Math.max(0, Math.round(Number(c.availableRemainingVnd ?? c.remainingVnd) || 0));
+    if (avail <= 0) continue;
+    const suggestedOffsetVnd = Math.min(avail, remainingPayable);
+    items.push({
+      creditId: String(c.creditId || ''),
+      creditCode: String(c.creditCode || ''),
+      supplierCode: exactSupCode,
+      supplierName: String(c.supplierName || exactSupCode),
+      creditType: String(c.creditType || ''),
+      expiresAt: normalizeIsoDate(c.expiresAt),
+      createdAt: String(c.createdAt || ''),
+      version: Math.max(1, Math.floor(Number(c.version) || 1)),
+      availableRemainingVnd: avail,
+      suggestedOffsetVnd,
+      creditRemainingAfterVnd: avail - suggestedOffsetVnd
+    });
+    totalSuggestedOffsetVnd += suggestedOffsetVnd;
+    remainingPayable -= suggestedOffsetVnd;
+  }
+
+  const remainingBankPayVnd = Math.max(0, payable - totalSuggestedOffsetVnd);
+  return {
+    supplierCode: exactSupCode,
+    payableAmountVnd: payable,
+    totalSuggestedOffsetVnd,
+    remainingBankPayVnd,
+    affectsBankCashflow: false,
+    sortOrder: 'expiresAt_asc_createdAt_asc',
+    splitFormulaText: `${formatCreditVndLabel(payable)} - ${formatCreditVndLabel(totalSuggestedOffsetVnd)} = ${formatCreditVndLabel(remainingBankPayVnd)}`,
+    items
+  };
+}
+
+function parseSheetCreditVnd(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(0, Math.round(raw));
+  }
+  const s = String(raw ?? '').trim().replace(/[đdVN\s]/gi, '');
+  if (!s) return 0;
+  const clean = s.replace(/[.,](?=\d{3}(?:\D|$))/g, '').replace(/,/g, '');
+  const num = Number(clean);
+  return Number.isFinite(num) && num > 0 ? Math.round(num) : 0;
+}
+
+function normalizeSheetCreditType(raw) {
+  const v = foldVi(raw || '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  if (SUPPLIER_CREDIT_TYPES.includes(v)) return v;
+  if (v.includes('coc') || v.includes('deposit')) return 'deposit_retention';
+  if (v.includes('thuong') || v.includes('incentive')) return 'incentive';
+  if (v.includes('chiet_khau') || v.includes('kickback') || v.includes('hoa_hong')) return 'kickback';
+  return 'overpayment_cancel';
+}
+
+function parseSheetExpiryIso(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const dm = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(s);
+  if (dm) {
+    return `${dm[3]}-${dm[2].padStart(2, '0')}-${dm[1].padStart(2, '0')}`;
+  }
+  return '';
+}
+
+export function parseSupplierCreditSheet2027Rows(rawRows = [], { rowOffset = 0 } = {}) {
+  const rows = Array.isArray(rawRows) ? rawRows : [];
+  const parsed = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = Array.isArray(rows[i]) ? rows[i] : [];
+    const rowNumber = rowOffset + i + 1;
+    const colA = String(row[0] ?? '').trim();
+    const colB = String(row[1] ?? '').trim();
+    const colC = String(row[2] ?? '').trim();
+    const colD = String(row[3] ?? '').trim();
+    const colE = row[4] ?? '';
+    const colF = row[5] ?? '';
+    const colG = row[6] ?? '';
+    const colH = String(row[7] ?? '').trim();
+    const colI = String(row[8] ?? '').trim();
+
+    if (!colA && !colB && !colC && !colE && !colF) continue;
+    // Skip header row
+    const headFold = foldVi(`${colA} ${colB} ${colC}`);
+    if (i === 0 && (headFold.includes('ma ncc') || headFold.includes('ten ncc') || headFold.startsWith('stt'))) {
+      continue;
+    }
+
+    const candidateB = normalizeExactCreditSupplierCode(colB);
+    const candidateA = normalizeExactCreditSupplierCode(colA);
+    const supplierCode = (candidateB && !/^\d+$/.test(candidateB))
+      ? candidateB
+      : ((candidateA && !/^\d+$/.test(candidateA)) ? candidateA : '');
+    if (!supplierCode) continue;
+
+    const amountFromF = parseSheetCreditVnd(colF);
+    const amountFromE = parseSheetCreditVnd(colE);
+    const openingVnd = amountFromF > 0 ? amountFromF : amountFromE;
+    if (openingVnd <= 0) continue;
+
+    parsed.push({
+      rowNumber,
+      supplierCode,
+      supplierName: sanitizeOpsText(colC || supplierCode, 160),
+      creditType: normalizeSheetCreditType(colD),
+      colERawPreserved: colE,
+      openingVnd,
+      expiresAt: parseSheetExpiryIso(colG),
+      sourceOrderCode: cleanOpsDocId(colH.toUpperCase(), 48).toUpperCase(),
+      note: sanitizeOpsText(colI, 400)
+    });
+  }
+  return parsed;
+}
+
+function buildSheet2027PermissionRequiredResponse(env, upstreamStatus, corsHeaders) {
+  const saEmail = String(env?.FB_SA_CLIENT_EMAIL || '').trim() || 'Service Account Google Cloud chưa cấu hình';
+  return jsonResponse(
+    {
+      ok: false,
+      error: 'SHEET_PERMISSION_REQUIRED',
+      failClosed: true,
+      upstreamStatus: Number(upstreamStatus) || 403,
+      sheetId: SUPPLIER_CREDIT_2027_SHEET_ID,
+      serviceAccountEmail: saEmail,
+      preserveColE: true,
+      message: `Chưa có quyền truy cập Google Sheet Cấn trừ NCC 2027 (${SUPPLIER_CREDIT_2027_SHEET_ID}) cho Service Account (${saEmail}) [HTTP ${upstreamStatus}]. Vui lòng cấp quyền Editor cho Service Account trên Sheet ${SUPPLIER_CREDIT_2027_SHEET_ID} rồi thử đồng bộ lại.`
+    },
+    403,
+    corsHeaders
+  );
+}
+
+async function handleListSupplierCredits(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const subroleBlock = assertAccountingSubroleAllowed(
+    actor,
+    [ACCOUNTING_SUBROLES.GENERAL, ACCOUNTING_SUBROLES.PAYMENT],
+    corsHeaders
+  );
+  if (subroleBlock) return subroleBlock;
+  if (!canReadSupplierCredits(actor)) {
+    return supplierCreditForbiddenResponse(corsHeaders);
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const filterSupplierCode = normalizeExactCreditSupplierCode(body?.supplierCode || body?.supplierId || '');
+  const filterType = String(body?.creditType || '').trim().toLowerCase();
+  const filterStatus = String(body?.status || '').trim().toLowerCase();
+  const q = sanitizeOpsText(body?.q || '', 120).toLowerCase();
+  const todayIso = new Date(nowMs).toISOString().slice(0, 10);
+
+  const allDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.FUND_LEDGERS,
+    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+    fetcher
+  ).catch(() => []);
+
+  const rawCredits = [];
+  const proposals = [];
+  const pendingByCreditId = new Map();
+
+  for (const row of (Array.isArray(allDocs) ? allDocs : [])) {
+    const d = row?.data || {};
+    const kind = String(d.recordKind || '').trim().toLowerCase();
+    const docEnv = d.dataEnv ? (d.dataEnv === 'live' ? 'live' : 'pilot') : dataEnv;
+    if (docEnv !== dataEnv) continue;
+
+    if (kind === SUPPLIER_CREDIT_RECORD_KIND) {
+      rawCredits.push({ id: row.id, data: d });
+    } else if (kind === SUPPLIER_CREDIT_OFFSET_RECORD_KIND) {
+      const prop = {
+        ...d,
+        proposalId: String(d.proposalId || row.id || ''),
+        creditId: String(d.creditId || ''),
+        creditCode: String(d.creditCode || '').trim().toUpperCase(),
+        supplierCode: normalizeExactCreditSupplierCode(d.supplierCode || d.targetSupplierCode || ''),
+        targetSupplierCode: normalizeExactCreditSupplierCode(d.targetSupplierCode || d.supplierCode || ''),
+        targetOrderCode: cleanOpsDocId(String(d.targetOrderCode || d.orderCode || '').trim().toUpperCase(), 48).toUpperCase(),
+        amountVnd: Math.max(0, Math.round(Number(d.amountVnd) || 0)),
+        status: String(d.status || 'pending_approval').trim().toLowerCase(),
+        affectsBankCashflow: false
+      };
+      proposals.push(prop);
+      if (prop.status === 'pending_approval') {
+        if (prop.creditId) {
+          pendingByCreditId.set(prop.creditId, (pendingByCreditId.get(prop.creditId) || 0) + prop.amountVnd);
+        }
+        if (prop.creditCode) {
+          pendingByCreditId.set(prop.creditCode, (pendingByCreditId.get(prop.creditCode) || 0) + prop.amountVnd);
+        }
+      }
+    }
+  }
+
+  const allCredits = rawCredits
+    .map((r) => hydrateSupplierCreditRecord(r.data, r.id, pendingByCreditId, todayIso))
+    .sort((a, b) => String(a.creditCode || '').localeCompare(String(b.creditCode || '')));
+
+  proposals.sort((a, b) => String(b.proposedAt || b.createdAt || '').localeCompare(String(a.proposedAt || a.createdAt || '')));
+
+  // Company-wide summary across ALL credits in this dataEnv (Founder/Accountant view)
+  const pendingProposalsAll = proposals.filter((p) => p.status === 'pending_approval');
+  const companyWideSummary = {
+    totalCreditsCount: allCredits.length,
+    totalOpeningVnd: allCredits.reduce((s, c) => s + c.openingVnd, 0),
+    totalAdditionsVnd: allCredits.reduce((s, c) => s + c.additionsVnd, 0),
+    totalAllocatedVnd: allCredits.reduce((s, c) => s + c.allocationsVnd, 0),
+    totalRefundedVnd: allCredits.reduce((s, c) => s + c.refundsVnd, 0),
+    totalRemainingVnd: allCredits.reduce((s, c) => s + c.remainingVnd, 0),
+    totalPendingOffsetVnd: pendingProposalsAll.reduce((s, p) => s + p.amountVnd, 0),
+    pendingProposalsCount: pendingProposalsAll.length,
+    expiringSoonCount: allCredits.filter((c) => c.isExpiringSoon).length,
+    affectsBankCashflow: false
+  };
+
+  // Strict exact-supplierCode grouping (NEVER merging across different legal entities / supplierCodes!)
+  const bySupplierMap = new Map();
+  for (const c of allCredits) {
+    const key = c.supplierCode;
+    if (!key) continue;
+    if (!bySupplierMap.has(key)) {
+      bySupplierMap.set(key, {
+        supplierCode: key,
+        supplierName: c.supplierName,
+        creditsCount: 0,
+        openingVnd: 0,
+        additionsVnd: 0,
+        allocatedVnd: 0,
+        refundedVnd: 0,
+        remainingVnd: 0,
+        pendingOffsetVnd: 0,
+        availableRemainingVnd: 0,
+        pendingProposalsCount: 0,
+        expiringSoonCount: 0,
+        credits: []
+      });
+    }
+    const bucket = bySupplierMap.get(key);
+    bucket.creditsCount += 1;
+    bucket.openingVnd += c.openingVnd;
+    bucket.additionsVnd += c.additionsVnd;
+    bucket.allocatedVnd += c.allocationsVnd;
+    bucket.refundedVnd += c.refundsVnd;
+    bucket.remainingVnd += c.remainingVnd;
+    bucket.pendingOffsetVnd += c.reservedPendingVnd;
+    bucket.availableRemainingVnd += c.availableRemainingVnd;
+    if (c.isExpiringSoon) bucket.expiringSoonCount += 1;
+    bucket.credits.push(c);
+  }
+  for (const p of pendingProposalsAll) {
+    if (p.supplierCode && bySupplierMap.has(p.supplierCode)) {
+      bySupplierMap.get(p.supplierCode).pendingProposalsCount += 1;
+    }
+  }
+  const bySupplier = Array.from(bySupplierMap.values()).sort(
+    (a, b) => b.remainingVnd - a.remainingVnd || a.supplierCode.localeCompare(b.supplierCode)
+  );
+
+  // Filtered view
+  const credits = allCredits.filter((c) => {
+    if (filterSupplierCode && c.supplierCode !== filterSupplierCode) return false;
+    if (filterType && filterType !== 'all' && c.creditType !== filterType) return false;
+    if (filterStatus && filterStatus !== 'all' && c.status !== filterStatus) return false;
+    if (q) {
+      const hay = `${c.creditCode} ${c.supplierCode} ${c.supplierName} ${c.sourceOrderCode} ${c.note}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const filteredProposals = filterSupplierCode
+    ? proposals.filter((p) => p.supplierCode === filterSupplierCode)
+    : proposals;
+
+  const suggestForSupplierCode = normalizeExactCreditSupplierCode(body?.suggestForSupplierCode || '');
+  const payableAmountVnd = Math.max(0, Math.round(Number(body?.payableAmountVnd) || 0));
+  const autoSuggestOffsets = suggestForSupplierCode && payableAmountVnd > 0
+    ? computeExpiringFirstAutoSuggestOffsets(allCredits, {
+      supplierCode: suggestForSupplierCode,
+      payableAmountVnd,
+      todayIso
+    })
+    : null;
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    credits,
+    proposals: filteredProposals,
+    companyWideSummary,
+    bySupplier,
+    autoSuggestOffsets,
+    sheet2027Spec: SUPPLIER_CREDIT_2027_SYNC_SPEC,
+    affectsBankCashflow: false
+  }, 200, corsHeaders);
+}
+
+async function handleCreateSupplierCredit(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  const subroleBlock = assertAccountingSubroleAllowed(
+    actor,
+    [ACCOUNTING_SUBROLES.GENERAL, ACCOUNTING_SUBROLES.PAYMENT],
+    corsHeaders
+  );
+  if (subroleBlock) return subroleBlock;
+  if (!canCreateOrProposeSupplierCredit(actor)) {
+    return supplierCreditForbiddenResponse(
+      corsHeaders,
+      'SUPPLIER_CREDIT_FORBIDDEN',
+      'Chỉ Kế toán Tổng hợp (NV005), Kế toán Thanh toán (NV007) hoặc SuperAdmin mới được tạo khoản dư NCC.'
+    );
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const supplierCode = normalizeExactCreditSupplierCode(body?.supplierCode || body?.supplierId || '');
+  if (!supplierCode) {
+    return jsonResponse({ ok: false, error: 'MISSING_SUPPLIER_CODE', message: 'Bắt buộc nhập mã NCC chính xác (supplierCode).' }, 400, corsHeaders);
+  }
+  const creditType = String(body?.creditType || '').trim().toLowerCase();
+  if (!SUPPLIER_CREDIT_TYPES.includes(creditType)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'INVALID_CREDIT_TYPE',
+        allowedTypes: SUPPLIER_CREDIT_TYPES,
+        message: `Loại khoản dư không hợp lệ. Chỉ chấp nhận: ${SUPPLIER_CREDIT_TYPES.join(', ')}.`
+      },
+      400,
+      corsHeaders
+    );
+  }
+  const amountVnd = Math.round(Number(body?.amountVnd ?? body?.amount) || 0);
+  if (!Number.isFinite(amountVnd) || amountVnd <= 0) {
+    return jsonResponse({ ok: false, error: 'INVALID_AMOUNT', message: 'Số tiền khoản dư NCC phải lớn hơn 0.' }, 400, corsHeaders);
+  }
+
+  const isOpening2027 = body?.isOpening2027 === true;
+  const openingVnd = isOpening2027 ? amountVnd : 0;
+  const additionsVnd = isOpening2027 ? 0 : amountVnd;
+  const expiresAt = normalizeIsoDate(body?.expiresAt);
+  const sourceOrderCode = cleanOpsDocId(String(body?.sourceOrderCode || '').trim().toUpperCase(), 48).toUpperCase();
+  const sourceRef = sanitizeOpsText(body?.sourceRef || '', 120);
+  const note = sanitizeOpsText(body?.note || '', 400);
+  const clientRequestId = cleanOpsDocId(String(body?.clientRequestId || ''), 96);
+  const nowIso = new Date(nowMs).toISOString();
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const idemKey = clientRequestId ? `scred_${dataEnv}_${clientRequestId}` : '';
+    const idem = await checkAndClaimIdempotencyInTx(tx, env, idemKey, (snap) => ({
+      action: 'create_supplier_credit',
+      dataEnv,
+      creditCode: snap.creditCode || ''
+    }));
+    if (idem.alreadyExists && idem.record?.responseSnapshotJson) {
+      try {
+        return { replayed: true, snapshot: JSON.parse(idem.record.responseSnapshotJson) };
+      } catch {
+        // fall through if malformed
+      }
+    }
+
+    const supDocName = fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, supplierCode);
+    const supMap = await tx.batchGet([supDocName]);
+    const supDoc = supMap.get(supDocName)?.exists ? supMap.get(supDocName).data : null;
+    const supplierName = sanitizeOpsText(body?.supplierName || supDoc?.name || supplierCode, 160);
+
+    const [creditCode] = await allocateCounterBatchInTx(tx, env, dataEnv, 'CT', 1, {
+      defaultStart: 1,
+      formatFn: (seq) => formatSupplierCreditCode(seq)
+    });
+    const creditId = resolveSupplierCreditDocId(creditCode, dataEnv);
+    const bal = computeSupplierCreditBalance({
+      openingVnd,
+      additionsVnd,
+      allocationsVnd: 0,
+      refundsVnd: 0,
+      adjustmentsVnd: 0
+    });
+
+    const creditDoc = {
+      creditId,
+      ledgerEntryId: creditId,
+      creditCode,
+      recordKind: SUPPLIER_CREDIT_RECORD_KIND,
+      dataEnv,
+      supplierCode,
+      supplierName,
+      creditType,
+      openingVnd: bal.openingVnd,
+      additionsVnd: bal.additionsVnd,
+      allocationsVnd: 0,
+      refundsVnd: 0,
+      adjustmentsVnd: 0,
+      remainingVnd: bal.remainingVnd,
+      reservedPendingVnd: 0,
+      availableRemainingVnd: bal.remainingVnd,
+      isOpening2027,
+      expiresAt,
+      sourceOrderCode,
+      sourceRef,
+      note,
+      status: 'active',
+      version: 1,
+      affectsBankCashflow: false,
+      createsBankStatement: false,
+      accountingImpact: 'NON_CASH_OFFSET',
+      createdBy: actor.email,
+      createdByName: actor.name,
+      createdAt: nowIso,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.FUND_LEDGERS, creditId, creditDoc);
+    const snapshot = {
+      ok: true,
+      dataEnv,
+      creditId,
+      creditCode,
+      affectsBankCashflow: false,
+      createsBankStatement: false,
+      balance: bal,
+      credit: creditDoc
+    };
+    idem.commitClaim(snapshot);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'create_supplier_credit',
+      entityType: 'supplier_credit',
+      entityId: creditCode,
+      dataEnv,
+      detail: {
+        creditId,
+        creditCode,
+        supplierCode,
+        creditType,
+        amountVnd,
+        isOpening2027,
+        expiresAt,
+        affectsBankCashflow: false
+      }
+    });
+    return { replayed: false, snapshot };
+  }, { fetcher });
+
+  return jsonResponse(txRes.snapshot, 200, corsHeaders);
+}
+
+async function handleProposeSupplierCreditOffset(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  const subroleBlock = assertAccountingSubroleAllowed(
+    actor,
+    [ACCOUNTING_SUBROLES.GENERAL, ACCOUNTING_SUBROLES.PAYMENT],
+    corsHeaders
+  );
+  if (subroleBlock) return subroleBlock;
+  if (!canCreateOrProposeSupplierCredit(actor)) {
+    return supplierCreditForbiddenResponse(
+      corsHeaders,
+      'SUPPLIER_CREDIT_FORBIDDEN',
+      'Chỉ Kế toán Thanh toán (NV007), Kế toán Tổng hợp (NV005) hoặc SuperAdmin mới được đề xuất cấn trừ NCC.'
+    );
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const creditRef = String(body?.creditId || body?.creditCode || '').trim();
+  const creditId = resolveSupplierCreditDocId(creditRef, dataEnv);
+  if (!creditId) {
+    return jsonResponse({ ok: false, error: 'MISSING_CREDIT_ID', message: 'Thiếu mã khoản dư NCC (creditId/creditCode).' }, 400, corsHeaders);
+  }
+  const targetOrderCode = cleanOpsDocId(String(body?.targetOrderCode || body?.orderCode || '').trim().toUpperCase(), 48).toUpperCase();
+  if (!targetOrderCode) {
+    return jsonResponse({ ok: false, error: 'MISSING_TARGET_ORDER', message: 'Bắt buộc nhập mã booking / đơn hàng đích cần cấn trừ.' }, 400, corsHeaders);
+  }
+  const amountVnd = Math.round(Number(body?.amountVnd ?? body?.amount) || 0);
+  if (!Number.isFinite(amountVnd) || amountVnd <= 0) {
+    return jsonResponse({ ok: false, error: 'INVALID_AMOUNT', message: 'Số tiền đề xuất cấn trừ phải lớn hơn 0.' }, 400, corsHeaders);
+  }
+
+  const reqTargetSupplierCode = normalizeExactCreditSupplierCode(body?.targetSupplierCode || body?.supplierCode || '');
+  const hasExpectedRemaining = body?.expectedRemainingVnd !== undefined && body?.expectedRemainingVnd !== null && body?.expectedRemainingVnd !== '';
+  const expectedRemainingVnd = hasExpectedRemaining ? Math.round(Number(body.expectedRemainingVnd)) : null;
+  const hasExpectedVersion = body?.expectedVersion !== undefined && body?.expectedVersion !== null && body?.expectedVersion !== '';
+  const expectedVersion = hasExpectedVersion ? Math.floor(Number(body.expectedVersion)) : null;
+  const paymentRequestId = sanitizeOpsText(body?.paymentRequestId || '', 64);
+  const note = sanitizeOpsText(body?.note || '', 400);
+  const clientRequestId = cleanOpsDocId(String(body?.clientRequestId || ''), 96);
+  const nowIso = new Date(nowMs).toISOString();
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const idemKey = clientRequestId ? `scoff_${dataEnv}_${clientRequestId}` : '';
+    const idem = await checkAndClaimIdempotencyInTx(tx, env, idemKey, (snap) => ({
+      action: 'propose_supplier_credit_offset',
+      dataEnv,
+      proposalId: snap.proposalId || ''
+    }));
+    if (idem.alreadyExists && idem.record?.responseSnapshotJson) {
+      try {
+        return { replayed: true, snapshot: JSON.parse(idem.record.responseSnapshotJson) };
+      } catch {
+        // fall through
+      }
+    }
+
+    const creditDocName = fsDocName(env, OPS_COLLECTIONS.FUND_LEDGERS, creditId);
+    const orderDocName = fsDocName(env, OPS_COLLECTIONS.ORDERS, targetOrderCode);
+    const snapMap = await tx.batchGet([creditDocName, orderDocName]);
+
+    const creditSnap = snapMap.get(creditDocName);
+    if (!creditSnap?.exists || !creditSnap.data || String(creditSnap.data.recordKind || '').toLowerCase() !== SUPPLIER_CREDIT_RECORD_KIND) {
+      throw Object.assign(new Error('Không tìm thấy khoản dư NCC cần cấn trừ.'), { status: 404, code: 'SUPPLIER_CREDIT_NOT_FOUND' });
+    }
+    const credit = creditSnap.data;
+    const orderDoc = snapMap.get(orderDocName)?.exists ? snapMap.get(orderDocName).data : null;
+
+    const creditSupplierCode = normalizeExactCreditSupplierCode(credit.supplierCode || '');
+    const orderSupplierCode = normalizeExactCreditSupplierCode(orderDoc?.supplierCode || '');
+
+    if (!reqTargetSupplierCode && !orderSupplierCode) {
+      throw Object.assign(
+        new Error('Bắt buộc xác định mã NCC của booking/lệnh chi đích (targetSupplierCode).'),
+        { status: 400, code: 'MISSING_TARGET_SUPPLIER_CODE' }
+      );
+    }
+
+    if (
+      (reqTargetSupplierCode && reqTargetSupplierCode !== creditSupplierCode)
+      || (orderSupplierCode && orderSupplierCode !== creditSupplierCode)
+    ) {
+      const mismatched = reqTargetSupplierCode && reqTargetSupplierCode !== creditSupplierCode
+        ? reqTargetSupplierCode
+        : orderSupplierCode;
+      throw Object.assign(
+        new Error(`Cấm cấn trừ chéo NCC: khoản ${credit.creditCode} thuộc ${creditSupplierCode}, không thể cấn trừ cho đơn thuộc ${mismatched}.`),
+        {
+          status: 409,
+          code: 'CROSS_SUPPLIER_OFFSET_FORBIDDEN',
+          payload: {
+            creditCode: credit.creditCode,
+            creditSupplierCode,
+            targetSupplierCode: mismatched,
+            targetOrderCode
+          }
+        }
+      );
+    }
+
+    const bal = computeSupplierCreditBalance(credit);
+    const currentRemainingVnd = bal.remainingVnd;
+    const currentReservedVnd = Math.max(0, Math.round(Number(credit.reservedPendingVnd) || 0));
+    const availableRemainingVnd = Math.max(0, currentRemainingVnd - currentReservedVnd);
+    const currentVersion = Math.max(1, Math.floor(Number(credit.version) || 1));
+
+    // 1. Absolute over-allocation check against total remaining balance
+    if (amountVnd > currentRemainingVnd) {
+      throw Object.assign(
+        new Error(`Số tiền đề xuất cấn trừ (${formatCreditVndLabel(amountVnd)}) vượt quá số dư còn lại (${formatCreditVndLabel(currentRemainingVnd)}) của ${credit.creditCode}.`),
+        {
+          status: 409,
+          code: 'CREDIT_OVER_ALLOCATION',
+          payload: {
+            creditCode: credit.creditCode,
+            requestedAmountVnd: amountVnd,
+            remainingVnd: currentRemainingVnd,
+            availableRemainingVnd
+          }
+        }
+      );
+    }
+
+    // 2. Optimistic concurrency check (version / expectedRemainingVnd / pending lock exhaustion)
+    if (
+      (expectedVersion !== null && expectedVersion !== currentVersion)
+      || (expectedRemainingVnd !== null && expectedRemainingVnd !== availableRemainingVnd)
+      || amountVnd > availableRemainingVnd
+    ) {
+      throw Object.assign(
+        new Error(`Phát hiện cấn trừ đồng thời trên khoản ${credit.creditCode}: số dư khả dụng hiện tại là ${formatCreditVndLabel(availableRemainingVnd)} (đang có ${formatCreditVndLabel(currentReservedVnd)} chờ duyệt).`),
+        {
+          status: 409,
+          code: 'CONCURRENT_CREDIT_ALLOCATION',
+          payload: {
+            creditCode: credit.creditCode,
+            currentVersion,
+            expectedVersion,
+            currentRemainingVnd,
+            reservedPendingVnd: currentReservedVnd,
+            availableRemainingVnd,
+            expectedRemainingVnd
+          }
+        }
+      );
+    }
+
+    const proposalId = await allocatePaddedCounterInTx(tx, env, dataEnv, 'CTOFF', { minDigits: 6, defaultStart: 1 });
+    const nextReservedVnd = currentReservedVnd + amountVnd;
+    const nextAvailableVnd = Math.max(0, currentRemainingVnd - nextReservedVnd);
+    const nextVersion = currentVersion + 1;
+
+    const proposalDoc = {
+      proposalId,
+      ledgerEntryId: proposalId,
+      recordKind: SUPPLIER_CREDIT_OFFSET_RECORD_KIND,
+      dataEnv,
+      creditId: credit.creditId || creditId,
+      creditCode: String(credit.creditCode || '').toUpperCase(),
+      supplierCode: creditSupplierCode,
+      supplierName: sanitizeOpsText(credit.supplierName || creditSupplierCode, 160),
+      targetOrderCode,
+      targetSupplierCode: creditSupplierCode,
+      paymentRequestId,
+      amountVnd,
+      status: 'pending_approval',
+      deductedFromBankPayable: false,
+      affectsBankCashflow: false,
+      createsBankStatement: false,
+      accountingImpact: 'NON_CASH_OFFSET',
+      note,
+      proposedBy: actor.email,
+      proposedByName: actor.name,
+      proposedByRole: resolveAccountingSubrole(actor) || actor.staffRole || '',
+      proposedAt: nowIso,
+      creditVersionAtProposal: currentVersion,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    // Reserve pending lock on credit doc WITHOUT deducting allocationsVnd or target order payable yet!
+    const nextCreditDoc = {
+      ...credit,
+      reservedPendingVnd: nextReservedVnd,
+      availableRemainingVnd: nextAvailableVnd,
+      version: nextVersion,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.FUND_LEDGERS, proposalId, proposalDoc);
+    tx.set(OPS_COLLECTIONS.FUND_LEDGERS, credit.creditId || creditId, nextCreditDoc);
+
+    const snapshot = {
+      ok: true,
+      dataEnv,
+      proposalId,
+      status: 'pending_approval',
+      deductedFromBankPayable: false,
+      affectsBankCashflow: false,
+      createsBankStatement: false,
+      proposal: proposalDoc,
+      credit: nextCreditDoc
+    };
+    idem.commitClaim(snapshot);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'propose_supplier_credit_offset',
+      entityType: 'supplier_credit_offset',
+      entityId: proposalId,
+      dataEnv,
+      detail: {
+        proposalId,
+        creditCode: proposalDoc.creditCode,
+        supplierCode: creditSupplierCode,
+        targetOrderCode,
+        amountVnd,
+        status: 'pending_approval',
+        deductedFromBankPayable: false
+      }
+    });
+    return { replayed: false, snapshot };
+  }, { fetcher });
+
+  return jsonResponse(txRes.snapshot, 200, corsHeaders);
+}
+
+async function handleApproveSupplierCreditOffset(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  // HARD BLOCK NV006 (accountant_tax) AND NV007 (accountant_payment trying to self-approve!)
+  const subroleBlock = assertAccountingSubroleAllowed(
+    actor,
+    [ACCOUNTING_SUBROLES.GENERAL],
+    corsHeaders
+  );
+  if (subroleBlock) return subroleBlock;
+  if (!canApproveSupplierCreditOffset(actor)) {
+    return supplierCreditForbiddenResponse(
+      corsHeaders,
+      'SUPPLIER_CREDIT_APPROVE_FORBIDDEN',
+      'Chỉ Kế toán Tổng hợp (NV005) hoặc SuperAdmin (không ở chế độ xem thử) mới có quyền duyệt/từ chối cấn trừ NCC.'
+    );
+  }
+
+  const proposalId = cleanOpsDocId(String(body?.proposalId || body?.id || '').trim().toUpperCase(), 96).toUpperCase();
+  if (!proposalId) {
+    return jsonResponse({ ok: false, error: 'MISSING_PROPOSAL_ID', message: 'Thiếu mã đề xuất cấn trừ (proposalId).' }, 400, corsHeaders);
+  }
+  const decisionRaw = String(body?.decision || 'approve').trim().toLowerCase();
+  if (decisionRaw !== 'approve' && decisionRaw !== 'reject') {
+    return jsonResponse({ ok: false, error: 'INVALID_DECISION', message: 'decision chỉ chấp nhận approve hoặc reject.' }, 400, corsHeaders);
+  }
+  const note = sanitizeOpsText(body?.note || body?.rejectReason || '', 400);
+  const nowIso = new Date(nowMs).toISOString();
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const propDocName = fsDocName(env, OPS_COLLECTIONS.FUND_LEDGERS, proposalId);
+    const propSnapMap = await tx.batchGet([propDocName]);
+    const propSnap = propSnapMap.get(propDocName);
+    if (!propSnap?.exists || !propSnap.data || String(propSnap.data.recordKind || '').toLowerCase() !== SUPPLIER_CREDIT_OFFSET_RECORD_KIND) {
+      throw Object.assign(new Error('Không tìm thấy đề xuất cấn trừ NCC.'), { status: 404, code: 'OFFSET_PROPOSAL_NOT_FOUND' });
+    }
+    const proposal = propSnap.data;
+    const curStatus = String(proposal.status || '').trim().toLowerCase();
+    if (curStatus === 'approved') {
+      throw Object.assign(
+        new Error(`Đề xuất cấn trừ ${proposalId} đã được duyệt trước đó (chặn duyệt trùng / trừ hai lần).`),
+        { status: 409, code: 'OFFSET_ALREADY_APPROVED', payload: { proposalId, status: curStatus } }
+      );
+    }
+    if (curStatus === 'rejected') {
+      throw Object.assign(
+        new Error(`Đề xuất cấn trừ ${proposalId} đã bị từ chối trước đó.`),
+        { status: 409, code: 'OFFSET_ALREADY_REJECTED', payload: { proposalId, status: curStatus } }
+      );
+    }
+    if (curStatus !== 'pending_approval') {
+      throw Object.assign(
+        new Error(`Trạng thái đề xuất ${proposalId} không hợp lệ (${curStatus}).`),
+        { status: 409, code: 'INVALID_PROPOSAL_STATUS', payload: { proposalId, status: curStatus } }
+      );
+    }
+
+    const creditId = String(proposal.creditId || '').trim();
+    const targetOrderCode = cleanOpsDocId(String(proposal.targetOrderCode || '').trim().toUpperCase(), 48).toUpperCase();
+    const creditDocName = fsDocName(env, OPS_COLLECTIONS.FUND_LEDGERS, creditId);
+    const toFetch = [creditDocName];
+    const orderDocName = targetOrderCode ? fsDocName(env, OPS_COLLECTIONS.ORDERS, targetOrderCode) : '';
+    if (orderDocName) toFetch.push(orderDocName);
+
+    const refMap = await tx.batchGet(toFetch);
+    const creditSnap = refMap.get(creditDocName);
+    if (!creditSnap?.exists || !creditSnap.data) {
+      throw Object.assign(new Error('Không tìm thấy khoản dư NCC gốc của đề xuất.'), { status: 404, code: 'SUPPLIER_CREDIT_NOT_FOUND' });
+    }
+    const credit = creditSnap.data;
+    const orderDoc = orderDocName && refMap.get(orderDocName)?.exists ? refMap.get(orderDocName).data : null;
+
+    const creditSupplierCode = normalizeExactCreditSupplierCode(credit.supplierCode || '');
+    const propSupplierCode = normalizeExactCreditSupplierCode(proposal.targetSupplierCode || proposal.supplierCode || '');
+    if (!creditSupplierCode || creditSupplierCode !== propSupplierCode) {
+      throw Object.assign(
+        new Error(`Phát hiện sai lệch mã NCC khi duyệt đề xuất ${proposalId}.`),
+        { status: 409, code: 'CROSS_SUPPLIER_OFFSET_FORBIDDEN' }
+      );
+    }
+
+    const amountVnd = Math.max(0, Math.round(Number(proposal.amountVnd) || 0));
+    const dataEnv = proposal.dataEnv === 'live' ? 'live' : 'pilot';
+    const prevReserved = Math.max(0, Math.round(Number(credit.reservedPendingVnd) || 0));
+    const nextReserved = Math.max(0, prevReserved - amountVnd);
+    const nextVersion = Math.max(1, Math.floor(Number(credit.version) || 1)) + 1;
+
+    if (decisionRaw === 'reject') {
+      const bal = computeSupplierCreditBalance(credit);
+      const nextCreditDoc = {
+        ...credit,
+        reservedPendingVnd: nextReserved,
+        availableRemainingVnd: Math.max(0, bal.remainingVnd - nextReserved),
+        version: nextVersion,
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      };
+      const nextProposalDoc = {
+        ...proposal,
+        status: 'rejected',
+        deductedFromBankPayable: false,
+        affectsBankCashflow: false,
+        createsBankStatement: false,
+        rejectedBy: actor.email,
+        rejectedByName: actor.name,
+        rejectedAt: nowIso,
+        rejectReason: note,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.FUND_LEDGERS, proposalId, nextProposalDoc);
+      tx.set(OPS_COLLECTIONS.FUND_LEDGERS, creditId, nextCreditDoc);
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'reject_supplier_credit_offset',
+        entityType: 'supplier_credit_offset',
+        entityId: proposalId,
+        dataEnv,
+        detail: { proposalId, creditCode: credit.creditCode, amountVnd, rejectReason: note }
+      });
+      return {
+        ok: true,
+        dataEnv,
+        proposalId,
+        status: 'rejected',
+        deductedFromBankPayable: false,
+        affectsBankCashflow: false,
+        createsBankStatement: false,
+        balance: bal,
+        proposal: nextProposalDoc,
+        credit: nextCreditDoc,
+        orderUpdate: null
+      };
+    }
+
+    // Approve path: strictly non-negative balance via computeSupplierCreditBalance, 0 bank cashflow
+    const nextAllocationsVnd = Math.max(0, Math.round(Number(credit.allocationsVnd) || 0)) + amountVnd;
+    const nextBal = computeSupplierCreditBalance({
+      openingVnd: credit.openingVnd,
+      additionsVnd: credit.additionsVnd,
+      allocationsVnd: nextAllocationsVnd,
+      refundsVnd: credit.refundsVnd,
+      adjustmentsVnd: credit.adjustmentsVnd
+    });
+    if (nextBal.isOverdrawn) {
+      throw Object.assign(
+        new Error(`Khoản dư ${credit.creditCode} không đủ số dư để duyệt cấn trừ ${formatCreditVndLabel(amountVnd)}.`),
+        { status: 409, code: 'CREDIT_OVER_ALLOCATION', payload: { creditCode: credit.creditCode, overdrawnVnd: nextBal.overdrawnVnd } }
+      );
+    }
+
+    const nextCreditDoc = {
+      ...credit,
+      allocationsVnd: nextBal.allocationsVnd,
+      remainingVnd: nextBal.remainingVnd,
+      reservedPendingVnd: nextReserved,
+      availableRemainingVnd: Math.max(0, nextBal.remainingVnd - nextReserved),
+      status: nextBal.remainingVnd === 0 ? 'fully_allocated' : 'active',
+      version: nextVersion,
+      affectsBankCashflow: false,
+      createsBankStatement: false,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+
+    const nextProposalDoc = {
+      ...proposal,
+      status: 'approved',
+      deductedFromBankPayable: true,
+      affectsBankCashflow: false,
+      createsBankStatement: false,
+      accountingImpact: 'NON_CASH_OFFSET',
+      creditRemainingAfterVnd: nextBal.remainingVnd,
+      approvedBy: actor.email,
+      approvedByName: actor.name,
+      approvedAt: nowIso,
+      approvalNote: note,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.FUND_LEDGERS, proposalId, nextProposalDoc);
+    tx.set(OPS_COLLECTIONS.FUND_LEDGERS, creditId, nextCreditDoc);
+
+    let orderUpdate = null;
+    if (orderDoc && targetOrderCode) {
+      const prevOffset = Math.max(0, Math.round(Number(orderDoc.creditOffsetApprovedVnd) || 0));
+      const nextOffset = prevOffset + amountVnd;
+      const totalPayable = Math.max(0, Math.round(Number(orderDoc.totalPayable) || 0));
+      const actualPaid = Math.max(0, Math.round(Number(orderDoc.actualPaid) || 0));
+      const remainingBankPayVnd = Math.max(0, totalPayable - actualPaid - nextOffset);
+      const prevIds = Array.isArray(orderDoc.approvedCreditOffsetIds) ? orderDoc.approvedCreditOffsetIds.slice() : [];
+      if (!prevIds.includes(proposalId)) prevIds.push(proposalId);
+
+      tx.set(OPS_COLLECTIONS.ORDERS, targetOrderCode, {
+        creditOffsetApprovedVnd: nextOffset,
+        remainingBankPayVnd,
+        approvedCreditOffsetIds: prevIds,
+        lastCreditOffsetCode: String(credit.creditCode || '').toUpperCase(),
+        updatedAt: nowIso
+      }, {
+        updateMask: [
+          'creditOffsetApprovedVnd',
+          'remainingBankPayVnd',
+          'approvedCreditOffsetIds',
+          'lastCreditOffsetCode',
+          'updatedAt'
+        ]
+      });
+      orderUpdate = {
+        orderCode: targetOrderCode,
+        totalPayable,
+        actualPaid,
+        creditOffsetApprovedVnd: nextOffset,
+        remainingBankPayVnd,
+        affectsBankCashflow: false
+      };
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'approve_supplier_credit_offset',
+      entityType: 'supplier_credit_offset',
+      entityId: proposalId,
+      dataEnv,
+      detail: {
+        proposalId,
+        creditCode: credit.creditCode,
+        supplierCode: creditSupplierCode,
+        targetOrderCode,
+        amountVnd,
+        remainingVndAfter: nextBal.remainingVnd,
+        affectsBankCashflow: false
+      }
+    });
+
+    return {
+      ok: true,
+      dataEnv,
+      proposalId,
+      status: 'approved',
+      deductedFromBankPayable: true,
+      affectsBankCashflow: false,
+      createsBankStatement: false,
+      accountingImpact: 'NON_CASH_OFFSET',
+      balance: nextBal,
+      proposal: nextProposalDoc,
+      credit: nextCreditDoc,
+      orderUpdate
+    };
+  }, { fetcher });
+
+  return jsonResponse(txRes, 200, corsHeaders);
+}
+
+async function handleSyncSupplierCreditsSheet2027(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const dryRun = body?.dryRun === true;
+  if (!dryRun) {
+    const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+    if (roBlock) return roBlock;
+  }
+  const subroleBlock = assertAccountingSubroleAllowed(
+    actor,
+    dryRun ? [ACCOUNTING_SUBROLES.GENERAL, ACCOUNTING_SUBROLES.PAYMENT] : [ACCOUNTING_SUBROLES.GENERAL],
+    corsHeaders
+  );
+  if (subroleBlock) return subroleBlock;
+  if (dryRun ? !canReadSupplierCredits(actor) : !canApproveSupplierCreditOffset(actor)) {
+    return supplierCreditForbiddenResponse(
+      corsHeaders,
+      'SUPPLIER_CREDIT_FORBIDDEN',
+      dryRun
+        ? 'Không có quyền xem trước đồng bộ Sheet Cấn trừ NCC 2027.'
+        : 'Chỉ Kế toán Tổng hợp (NV005) hoặc SuperAdmin mới được ghi đồng bộ 2 chiều Sheet Cấn trừ NCC 2027.'
+    );
+  }
+
+  const requestedSheetId = sanitizeOpsText(body?.sheetId || body?.spreadsheetId || body?.targetSheetId || '', 200);
+  if (requestedSheetId) {
+    assertNotForbiddenTemplateSheet(requestedSheetId, env);
+    if (await isForbiddenTargetSheetId(requestedSheetId)) {
+      return jsonResponse(
+        { ok: false, error: 'FORBIDDEN_PRICE_SHEET', message: 'Cấm tuyệt đối truy cập hoặc ghi vào Sheet bảng giá gốc.' },
+        403,
+        corsHeaders
+      );
+    }
+    if (requestedSheetId !== SUPPLIER_CREDIT_2027_SHEET_ID) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'UNAUTHORIZED_SHEET_ID',
+          expectedSheetId: SUPPLIER_CREDIT_2027_SHEET_ID,
+          message: `Chỉ cho phép đồng bộ đúng Sheet Cấn trừ 2027 (${SUPPLIER_CREDIT_2027_SHEET_ID}).`
+        },
+        403,
+        corsHeaders
+      );
+    }
+  }
+
+  const sheetId = SUPPLIER_CREDIT_2027_SHEET_ID;
+  assertNotForbiddenTemplateSheet(sheetId, env);
+  const sheetTab = sanitizeOpsText(body?.sheetTab || '', 80);
+  const tabPrefix = sheetTab ? `'${sheetTab.replace(/'/g, "''")}'!` : '';
+  const readRange = `${tabPrefix}${SUPPLIER_CREDIT_2027_SYNC_SPEC.readRange}`;
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const nowIso = new Date(nowMs).toISOString();
+
+  let sheetsToken = '';
+  const resolveSheetsToken = async () => {
+    if (sheetsToken) return sheetsToken;
+    try {
+      sheetsToken = (env?.FB_SA_CLIENT_EMAIL && env?.FB_SA_PRIVATE_KEY)
+        ? await getGoogleSheetsDriveSaToken(env, fetcher)
+        : saToken;
+    } catch {
+      sheetsToken = saToken;
+    }
+    return sheetsToken;
+  };
+
+  let rawSheetRows = Array.isArray(body?.rows) ? body.rows : null;
+  const hasInlineRows = Array.isArray(rawSheetRows);
+  if (!hasInlineRows) {
+    const token = await resolveSheetsToken();
+    const readUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(readRange)}?valueRenderOption=UNFORMATTED_VALUE`;
+    const sheetRes = await fetcher(readUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (!sheetRes) {
+      return jsonResponse(
+        { ok: false, error: 'SHEETS_READ_FAILED', message: 'Không nhận được phản hồi từ Google Sheets API.' },
+        502,
+        corsHeaders
+      );
+    }
+    if (sheetRes.status === 403 || sheetRes.status === 404) {
+      return buildSheet2027PermissionRequiredResponse(env, sheetRes.status, corsHeaders);
+    }
+    if (!sheetRes.ok) {
+      const detail = await sheetRes.text().catch(() => '');
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'SHEETS_READ_FAILED',
+          upstreamStatus: sheetRes.status,
+          message: `Không thể đọc Sheet Cấn trừ 2027 (HTTP ${sheetRes.status}).`,
+          detail: detail.slice(0, 240)
+        },
+        502,
+        corsHeaders
+      );
+    }
+    const sheetJson = await sheetRes.json().catch(() => ({}));
+    rawSheetRows = Array.isArray(sheetJson?.values) ? sheetJson.values : [];
+  }
+
+  const rowOffset = hasInlineRows ? Math.max(0, Math.floor(Number(body?.rowOffset ?? 0) || 0)) : 0;
+  const parsedRows = parseSupplierCreditSheet2027Rows(rawSheetRows, { rowOffset });
+
+  // Load existing Web credits in ops_fund_ledgers for matching
+  const ledgerDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.FUND_LEDGERS,
+    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+    fetcher
+  ).catch(() => []);
+
+  const existingCredits = [];
+  const byRowKey = new Map();
+  const bySourceRef = new Map();
+  const bySupplierOpening = new Map();
+
+  for (const r of (Array.isArray(ledgerDocs) ? ledgerDocs : [])) {
+    const d = r?.data || {};
+    if (String(d.recordKind || '').toLowerCase() !== SUPPLIER_CREDIT_RECORD_KIND) continue;
+    const docEnv = d.dataEnv ? (d.dataEnv === 'live' ? 'live' : 'pilot') : dataEnv;
+    if (docEnv !== dataEnv) continue;
+    const rec = hydrateSupplierCreditRecord(d, r.id, new Map(), nowIso.slice(0, 10));
+    existingCredits.push(rec);
+    if (rec.sheetRowNumber) {
+      byRowKey.set(`${rec.supplierCode}__${rec.sheetRowNumber}`, rec);
+    }
+    if (rec.sourceRef) {
+      bySourceRef.set(rec.sourceRef, rec);
+    }
+    if (rec.isOpening2027 && !bySupplierOpening.has(`${rec.supplierCode}__${rec.openingVnd}`)) {
+      bySupplierOpening.set(`${rec.supplierCode}__${rec.openingVnd}`, rec);
+    }
+  }
+
+  const planItems = [];
+  for (const row of parsedRows) {
+    const refKey = `sheet2027_row_${row.rowNumber}`;
+    const matched = byRowKey.get(`${row.supplierCode}__${row.rowNumber}`)
+      || bySourceRef.get(refKey)
+      || bySupplierOpening.get(`${row.supplierCode}__${row.openingVnd}`)
+      || null;
+    if (matched) {
+      planItems.push({
+        mode: 'matched',
+        row,
+        refKey,
+        creditId: matched.creditId,
+        creditCode: matched.creditCode,
+        used2027Vnd: matched.allocationsVnd,
+        remainingVnd: matched.remainingVnd
+      });
+    } else {
+      planItems.push({
+        mode: 'create',
+        row,
+        refKey,
+        creditId: '',
+        creditCode: '',
+        used2027Vnd: 0,
+        remainingVnd: row.openingVnd
+      });
+    }
+  }
+
+  if (dryRun) {
+    const writeBackPreview = planItems.map((it) => ({
+      rowNumber: it.row.rowNumber,
+      range: `${tabPrefix}J${it.row.rowNumber}:M${it.row.rowNumber}`,
+      supplierCode: it.row.supplierCode,
+      supplierName: it.row.supplierName,
+      creditType: it.row.creditType,
+      mode: it.mode,
+      colEPreserved: true,
+      colERawPreserved: it.row.colERawPreserved,
+      values: [[
+        it.used2027Vnd,
+        it.remainingVnd,
+        it.mode === 'matched' ? 'Đã đồng bộ Web' : 'Sẽ tạo mã CT trên Web',
+        it.creditCode || '(Cấp tự động CTxxxxxx)'
+      ]]
+    }));
+
+    return jsonResponse({
+      ok: true,
+      dryRun: true,
+      dataEnv,
+      sheetId,
+      readRange,
+      writeBackCols: SUPPLIER_CREDIT_2027_SYNC_SPEC.writeBackCols,
+      preserveColE: true,
+      colETouched: false,
+      affects2027BankCashflow: false,
+      totalParsed: parsedRows.length,
+      toCreateCount: planItems.filter((i) => i.mode === 'create').length,
+      matchedCount: planItems.filter((i) => i.mode === 'matched').length,
+      createdCount: 0,
+      writebackAppliedCount: 0,
+      writeBackPreview
+    }, 200, corsHeaders);
+  }
+
+  // Persist newly imported opening 2027 credits in one atomic transaction
+  const toCreate = planItems.filter((it) => it.mode === 'create');
+  if (toCreate.length > 0) {
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      const codes = await allocateCounterBatchInTx(tx, env, dataEnv, 'CT', toCreate.length, {
+        defaultStart: 1,
+        formatFn: (seq) => formatSupplierCreditCode(seq)
+      });
+      for (let i = 0; i < toCreate.length; i += 1) {
+        const it = toCreate[i];
+        const creditCode = codes[i];
+        const creditId = resolveSupplierCreditDocId(creditCode, dataEnv);
+        const bal = computeSupplierCreditBalance({
+          openingVnd: it.row.openingVnd,
+          additionsVnd: 0,
+          allocationsVnd: 0,
+          refundsVnd: 0,
+          adjustmentsVnd: 0
+        });
+        it.creditId = creditId;
+        it.creditCode = creditCode;
+        it.used2027Vnd = 0;
+        it.remainingVnd = bal.remainingVnd;
+
+        tx.set(OPS_COLLECTIONS.FUND_LEDGERS, creditId, {
+          creditId,
+          ledgerEntryId: creditId,
+          creditCode,
+          recordKind: SUPPLIER_CREDIT_RECORD_KIND,
+          dataEnv,
+          supplierCode: it.row.supplierCode,
+          supplierName: it.row.supplierName,
+          creditType: it.row.creditType,
+          openingVnd: bal.openingVnd,
+          additionsVnd: 0,
+          allocationsVnd: 0,
+          refundsVnd: 0,
+          adjustmentsVnd: 0,
+          remainingVnd: bal.remainingVnd,
+          reservedPendingVnd: 0,
+          availableRemainingVnd: bal.remainingVnd,
+          isOpening2027: true,
+          expiresAt: it.row.expiresAt,
+          sourceOrderCode: it.row.sourceOrderCode,
+          sourceRef: it.refKey,
+          sheetRowNumber: it.row.rowNumber,
+          colEPreserved: true,
+          note: it.row.note,
+          status: 'active',
+          version: 1,
+          affectsBankCashflow: false,
+          createsBankStatement: false,
+          accountingImpact: 'NON_CASH_OFFSET',
+          createdBy: actor.email,
+          createdByName: actor.name,
+          createdAt: nowIso,
+          updatedBy: actor.email,
+          updatedAt: nowIso
+        });
+      }
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'sync_supplier_credits_sheet_2027',
+        entityType: 'supplier_credit_sheet_sync',
+        entityId: sheetId,
+        dataEnv,
+        detail: {
+          sheetId,
+          createdCount: toCreate.length,
+          matchedCount: planItems.length - toCreate.length,
+          preserveColE: true,
+          affects2027BankCashflow: false
+        }
+      });
+    }, { fetcher });
+  }
+
+  // Strictly write back ONLY J:M (`J = Đã cấn 2027`, `K = Còn dư`, `L = Đồng bộ Web`, `M = Mã khoản Web`)
+  // NEVER touches columns A:I (strictly preserves Col E!).
+  const writeBackData = planItems.map((it) => ({
+    range: `${tabPrefix}J${it.row.rowNumber}:M${it.row.rowNumber}`,
+    values: [[
+      it.used2027Vnd,
+      it.remainingVnd,
+      'Đã đồng bộ Web',
+      it.creditCode
+    ]]
+  }));
+
+  let writebackAppliedCount = 0;
+  if (writeBackData.length > 0 && body?.skipWriteback !== true) {
+    const token = await resolveSheetsToken();
+    const wbRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          valueInputOption: 'USER_ENTERED',
+          data: writeBackData
+        })
+      }
+    );
+    if (!wbRes) {
+      return jsonResponse(
+        { ok: false, error: 'SHEETS_WRITEBACK_FAILED', message: 'Không nhận được phản hồi khi ghi ngược J:M lên Sheet Cấn trừ 2027.' },
+        502,
+        corsHeaders
+      );
+    }
+    if (wbRes.status === 403 || wbRes.status === 404) {
+      return buildSheet2027PermissionRequiredResponse(env, wbRes.status, corsHeaders);
+    }
+    if (!wbRes.ok) {
+      const detail = await wbRes.text().catch(() => '');
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'SHEETS_WRITEBACK_FAILED',
+          upstreamStatus: wbRes.status,
+          message: `Lỗi ghi ngược cột J:M trên Sheet Cấn trừ 2027 (HTTP ${wbRes.status}).`,
+          detail: detail.slice(0, 240)
+        },
+        502,
+        corsHeaders
+      );
+    }
+    writebackAppliedCount = writeBackData.length;
+  }
+
+  return jsonResponse({
+    ok: true,
+    dryRun: false,
+    dataEnv,
+    sheetId,
+    readRange,
+    writeBackCols: SUPPLIER_CREDIT_2027_SYNC_SPEC.writeBackCols,
+    preserveColE: true,
+    colETouched: false,
+    affects2027BankCashflow: false,
+    totalParsed: parsedRows.length,
+    createdCount: toCreate.length,
+    matchedCount: planItems.length - toCreate.length,
+    writebackAppliedCount,
+    writeBackData,
+    syncedRows: planItems.map((it) => ({
+      rowNumber: it.row.rowNumber,
+      supplierCode: it.row.supplierCode,
+      supplierName: it.row.supplierName,
+      creditCode: it.creditCode,
+      used2027Vnd: it.used2027Vnd,
+      remainingVnd: it.remainingVnd,
+      colEPreserved: true
+    }))
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -8335,6 +9843,21 @@ export async function onRequestPost(context) {
     }
     if (action === 'preview_supplier_fund_sheet_sync') {
       return await handlePreviewSupplierFundSheetSync(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'list_supplier_credits') {
+      return await handleListSupplierCredits(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'create_supplier_credit') {
+      return await handleCreateSupplierCredit(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'propose_supplier_credit_offset') {
+      return await handleProposeSupplierCreditOffset(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'approve_supplier_credit_offset') {
+      return await handleApproveSupplierCreditOffset(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'sync_supplier_credits_sheet_2027') {
+      return await handleSyncSupplierCreditsSheet2027(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
     }
     if (action === 'list' || action === 'list_suppliers') {
       return await handleList(env, auth.saToken, body, fetcher, corsHeaders);
