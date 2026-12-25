@@ -17,6 +17,12 @@
  */
 import { buildOpsWorkbookXlsx, triggerXlsxDownload } from '../../utils/OpsXlsxBuilder.js';
 import { mountDateRangePicker } from '../../utils/DateRangePicker.js';
+import {
+  renderOpsRoleDashboardV696View,
+  resolveV696DashboardRoleKey
+} from './OpsRoleDashboardV696View.js';
+
+export { renderOpsRoleDashboardV696View, resolveV696DashboardRoleKey };
 
 const BRANCH_OPTIONS = Object.freeze([
   { value: '', label: 'Tất cả chi nhánh' },
@@ -761,7 +767,24 @@ export async function renderOpsFinanceReportView(hostEl, ctx, params = {}) {
   return renderOpsDashboardView(hostEl, ctx, { ...params, mode: 'finance_report' });
 }
 
+export const renderOpsFinanceReportsView = renderOpsFinanceReportView;
+
 export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
+  const isInitialReportMode = params.mode === 'finance_report'
+    || params.subTab === 'reports'
+    || params.view === 'finance_report';
+
+  // v6.9.6 (T23-M01): Delegate to 5-role sidecar whenever getRoleDashboardV696 is wired on OpsClient
+  // (keeps 100% compatibility with Finance Mẫu 6 report mode, KPI setup modal, and legacy smart/workspace tests)
+  if (
+    !isInitialReportMode
+    && params.legacySmart !== true
+    && params.openKpiModal !== true
+    && typeof ctx?.client?.getRoleDashboardV696 === 'function'
+  ) {
+    return renderOpsRoleDashboardV696View(hostEl, ctx, params);
+  }
+
   const doc = ctx.doc || document;
   const actor = ctx.actor || {};
   const canViewAllBranches = actor.canViewAllBranches === true || actor.isSuperAdmin === true || actor.isAccountant === true;
@@ -770,9 +793,6 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     actor.canSeeActualPaid !== false
     && (actor.canSeeActualPaid === true || actor.isSuperAdmin || actor.isAccountant || actor.isManager)
   );
-  const isInitialReportMode = params.mode === 'finance_report'
-    || params.subTab === 'reports'
-    || params.view === 'finance_report';
   const vnNow = getVnCurrentYm();
   const canSwitchSmartRole = canActorSwitchSmartRole(actor);
   const canManageKpi = canActorManageSmartKpi(actor);
@@ -1333,6 +1353,7 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     // 1. v6.8.41 (T22-M02): Compact 1-line Header on light page background (ZERO navy banner, ZERO duplicate actions)
     const header = el(doc, 'header', 'ops-dash-compact-bar');
     header.setAttribute('data-dash-compact-header', 'true');
+    header.setAttribute('data-ops-dashboard-compact', 'true');
 
     const hLeft = el(doc, 'div', 'ops-dash-compact-left');
     const actorSum = (smartData?.actorSummary && typeof smartData.actorSummary === 'object')
