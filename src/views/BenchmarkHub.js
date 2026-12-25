@@ -1032,6 +1032,8 @@ export function createBenchmarkHub(host, opts) {
     siteContent: { design: { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, homeBanners: [], zones: {}, dynamicZones: {}, layerOverrides: { groups: {}, items: {} }, voucherCatalog: { includedIds: [], excludedIds: [] } }, deals: [], inventory: [], landtours: [], tickets: [], incentives: {}, flights: [] },
     detailCache: new Map(),
     mediaCache: new Map(),
+    albumFolderFilter: new Map(),
+    albumSyncNotice: new Map(),
     ticketMirrorCache: new Map(),
     detailLoading: false
   };
@@ -5945,6 +5947,90 @@ export function createBenchmarkHub(host, opts) {
             });
           }, 'action soft'));
         }
+        const albumDriveUrl = (full.albumUrl && /drive\.google\.com/i.test(full.albumUrl))
+          ? full.albumUrl
+          : ((effectiveAlbumUrl && /drive\.google\.com/i.test(effectiveAlbumUrl)) ? effectiveAlbumUrl : '');
+        const existingSyncMsg = String(state.albumSyncNotice.get(hotel.id) || '').trim();
+        const r2SyncStatus = el('p', existingSyncMsg, 'p4note tt-album-r2-sync-status');
+        r2SyncStatus.setAttribute('data-tt-album-r2-status', '1');
+        r2SyncStatus.setAttribute('role', 'status');
+        if (!existingSyncMsg) r2SyncStatus.hidden = true;
+
+        if (canManagePhotos && albumDriveUrl) {
+          const syncDriveBtn = btn('Đồng bộ đủ ảnh Drive → R2', async () => {
+            syncDriveBtn.disabled = true;
+            r2SyncStatus.hidden = false;
+            r2SyncStatus.textContent = 'Đang quét toàn bộ thư mục con Google Drive…';
+            try {
+              const tok = await (typeof opts.getIdToken === 'function' ? opts.getIdToken() : getEffectiveToken()).catch(() => null);
+              if (!tok) throw new Error('Vui lòng đăng nhập Quản trị viên / Sản phẩm để đồng bộ ảnh.');
+              const callApi = async (payload) => {
+                const res = await fetch('/api/media-migrate-r2', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+                  body: JSON.stringify(payload)
+                });
+                const j = await res.json().catch(() => null);
+                if (!res.ok || !j?.ok) throw new Error(j?.error || `HTTP ${res.status}`);
+                return j;
+              };
+              const crawl = await callApi({
+                action: 'crawl_drive_folder',
+                hotelId: hotel.id,
+                driveUrl: albumDriveUrl
+              });
+              if (crawl.mediaStatus === 'DRIVE_PRIVATE_403') {
+                const saHint = crawl.serviceAccountEmail
+                  ? ` Chia sẻ quyền Người xem cho ${crawl.serviceAccountEmail} rồi thử lại.`
+                  : '';
+                const msg = `Thư mục Drive đang riêng tư (403).${saHint}`;
+                r2SyncStatus.textContent = msg;
+                state.albumSyncNotice.set(hotel.id, msg);
+                return;
+              }
+              const discovered = Array.isArray(crawl.discoveredPhotos) ? crawl.discoveredPhotos : [];
+              const totalFolders = Number(crawl.totalFolders || (Array.isArray(crawl.folderSummary) ? crawl.folderSummary.length : 0));
+              if (!discovered.length) {
+                const msg = `Quét thấy ${totalFolders} thư mục · 0 ảnh hợp lệ (${crawl.mediaStatus || 'DRIVE_EMPTY'}).`;
+                r2SyncStatus.textContent = msg;
+                state.albumSyncNotice.set(hotel.id, msg);
+                return;
+              }
+              const CHUNK_SIZE = 20;
+              const totalChunks = Math.ceil(discovered.length / CHUNK_SIZE);
+              let pushedCount = 0;
+              for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+                const chunk = discovered.slice(chunkIdx * CHUNK_SIZE, (chunkIdx + 1) * CHUNK_SIZE);
+                r2SyncStatus.textContent = `Quét thấy ${totalFolders} thư mục · ${discovered.length} ảnh -> Đang đẩy R2 ${pushedCount}/${discovered.length}…`;
+                const ing = await callApi({
+                  action: 'ingest_hotel_drive',
+                  hotelId: hotel.id,
+                  sourceUrl: albumDriveUrl,
+                  trackedFolderIds: crawl.trackedFolderIds || [],
+                  drivePhotos: chunk,
+                  persistToFirestore: true,
+                  mode: chunkIdx === 0 ? 'replace' : 'append',
+                  chunkIndex: chunkIdx,
+                  totalChunks,
+                  isFinalChunk: chunkIdx === totalChunks - 1
+                });
+                const okChunk = Number(ing.migratedCount || 0) + Number(ing.reusedR2Count || 0);
+                pushedCount += okChunk > 0 ? okChunk : chunk.length;
+                r2SyncStatus.textContent = `Quét thấy ${totalFolders} thư mục · ${discovered.length} ảnh -> Đã đẩy R2 ${Math.min(pushedCount, discovered.length)}/${discovered.length}`;
+              }
+              const finalMsg = `Quét thấy ${totalFolders} thư mục · ${discovered.length} ảnh -> Đã đẩy R2 ${Math.min(pushedCount, discovered.length)}/${discovered.length}`;
+              state.albumSyncNotice.set(hotel.id, finalMsg);
+              state.mediaCache.delete(hotel.id);
+              await renderHotelDetail(rightPane, hotel);
+            } catch (err) {
+              r2SyncStatus.textContent = `Lỗi đồng bộ Drive → R2: ${err?.message || 'Không thể kết nối máy chủ.'}`;
+            } finally {
+              syncDriveBtn.disabled = false;
+            }
+          }, 'action soft');
+          syncDriveBtn.setAttribute('data-tt-album-r2-sync-btn', '1');
+          albumHeadActs.append(syncDriveBtn);
+        }
         if (full.albumUrl && /^https?:\/\//i.test(full.albumUrl)) {
           const isDriveUrl = /drive\.google\.com/i.test(full.albumUrl);
           const driveLink = el('a', isDriveUrl ? 'Mở toàn bộ thư mục Drive gốc' : 'Mở thư viện ảnh Website khách sạn', 'action p4primary');
@@ -5953,6 +6039,7 @@ export function createBenchmarkHub(host, opts) {
         }
         if (albumHeadActs.childElementCount) albumHead.append(albumHeadActs);
         albumSec.append(albumHead);
+        if (canManagePhotos && albumDriveUrl) albumSec.append(r2SyncStatus);
 
         if (albumPhotos.length) {
           const allUrls = albumPhotos.map(p => p.url);
@@ -5962,27 +6049,86 @@ export function createBenchmarkHub(host, opts) {
             if (!groups.has(g)) groups.set(g, []);
             groups.get(g).push({ ...p, flatIdx: idx });
           });
-          for (const [groupName, items] of groups.entries()) {
-            const gWrap = el('div', undefined, 'tt-album-group');
-            gWrap.append(el('h3', `${groupName} (${items.length})`, 'tt-album-group-title'));
-            const grid = el('div', undefined, 'tt-album-grid');
-            for (const item of items) {
-              const tile = el('button', undefined, 'tt-album-tile');
-              tile.type = 'button';
-              const im = el('img');
-              im.src = item.thumb || item.url;
-              im.alt = item.name || groupName;
-              im.loading = 'lazy';
-              tile.append(im);
-              const verifiedRoom = getVerifiedRoomLabel(hm.photoMeta, item.url);
-              if (verifiedRoom) tile.append(el('span', verifiedRoom, 'tt-photo-room-chip'));
-              else if (item.name && item.name !== hotel.hotelName) tile.append(el('span', item.name, 'tt-album-cap'));
-              tile.onclick = () => openLightbox(allUrls, hm.videoUrl || '', item.flatIdx);
-              grid.append(tile);
+
+          const savedFilter = state.albumFolderFilter.get(hotel.id) || '__ALL__';
+          let activeGroup = (savedFilter === '__ALL__' || groups.has(savedFilter)) ? savedFilter : '__ALL__';
+          const pillButtons = [];
+          const groupsHost = el('div', undefined, 'tt-album-groups-host');
+
+          const renderAlbumGroups = () => {
+            groupsHost.replaceChildren();
+            for (const pb of pillButtons) {
+              const isAct = pb.getAttribute('data-tt-album-folder') === activeGroup;
+              pb.classList.toggle('is-active', isAct);
+              pb.setAttribute('aria-selected', isAct ? 'true' : 'false');
             }
-            gWrap.append(grid);
-            albumSec.append(gWrap);
+            const entriesToRender = activeGroup === '__ALL__'
+              ? [...groups.entries()]
+              : (groups.has(activeGroup) ? [[activeGroup, groups.get(activeGroup)]] : [...groups.entries()]);
+
+            for (const [groupName, items] of entriesToRender) {
+              const gWrap = el('div', undefined, 'tt-album-group');
+              gWrap.setAttribute('data-tt-album-group', groupName);
+              gWrap.append(el('h3', `${groupName} (${items.length})`, 'tt-album-group-title'));
+              const grid = el('div', undefined, 'tt-album-grid');
+              const groupUrls = items.map(x => x.url);
+              items.forEach((item, localIdx) => {
+                const tile = el('button', undefined, 'tt-album-tile');
+                tile.type = 'button';
+                const im = el('img');
+                im.src = item.thumb || item.url;
+                im.alt = item.name || groupName;
+                im.loading = 'lazy';
+                tile.append(im);
+                const verifiedRoom = getVerifiedRoomLabel(hm.photoMeta, item.url);
+                if (verifiedRoom) tile.append(el('span', verifiedRoom, 'tt-photo-room-chip'));
+                else if (item.name && item.name !== hotel.hotelName) tile.append(el('span', item.name, 'tt-album-cap'));
+                tile.onclick = () => {
+                  if (activeGroup === '__ALL__') {
+                    openLightbox(allUrls, hm.videoUrl || '', item.flatIdx);
+                  } else {
+                    openLightbox(groupUrls, hm.videoUrl || '', localIdx);
+                  }
+                };
+                grid.append(tile);
+              });
+              gWrap.append(grid);
+              groupsHost.append(gWrap);
+            }
+          };
+
+          if (groups.size >= 2) {
+            const filterBar = el('div', undefined, 'tt-album-filter-bar');
+            filterBar.setAttribute('role', 'tablist');
+            filterBar.setAttribute('aria-label', 'Lọc ảnh theo thư mục');
+            filterBar.style.display = 'flex';
+            filterBar.style.flexWrap = 'wrap';
+            filterBar.style.gap = '6px';
+            filterBar.style.margin = '0 0 14px';
+
+            const makePill = (label, folderKey) => {
+              const b = el('button', label, 'tt-album-pill');
+              b.type = 'button';
+              b.setAttribute('role', 'tab');
+              b.setAttribute('data-tt-album-folder', folderKey);
+              b.onclick = () => {
+                activeGroup = folderKey;
+                state.albumFolderFilter.set(hotel.id, folderKey);
+                renderAlbumGroups();
+              };
+              pillButtons.push(b);
+              return b;
+            };
+
+            filterBar.append(makePill(`Tất cả (${albumPhotos.length})`, '__ALL__'));
+            for (const [groupName, items] of groups.entries()) {
+              filterBar.append(makePill(`${groupName} (${items.length})`, groupName));
+            }
+            albumSec.append(filterBar);
           }
+
+          renderAlbumGroups();
+          albumSec.append(groupsHost);
         } else if (full.albumUrl) {
           const isDriveUrl = /drive\.google\.com/i.test(full.albumUrl);
           albumSec.append(el('p', isDriveUrl ? 'Mở thư mục Drive ở trên để xem ảnh.' : 'Mở thư viện ảnh chính thức trên Website khách sạn ở nút phía trên.', 'p4note'));

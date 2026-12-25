@@ -21,7 +21,11 @@ import {
 import { invalidatePublicEdgeCaches } from './catalog-edge.js';
 
 const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
+const MAX_HOTEL_DRIVE_PHOTOS = 400;
+const HOTEL_ID_RE = /^[a-z0-9_-]{1,80}$/i;
 const ALLOWED_MIME = new Set(['image/webp', 'image/jpeg', 'image/png', 'image/gif']);
+const PRIORITY_SUBFOLDER_RE = /(?:room|phong|villa|suite|overview|tong\s*quan|exterior|pool|beach|lobby|sanh|photo|anh|hinh|accommodation|facility|amenity)/i;
+const LOW_PRIORITY_SUBFOLDER_RE = /(?:mice|event|meeting|menu|brochure|factsheet|video|pdf|contract|bang\s*gia)/i;
 const DRIVE_ID_PATTERNS = [
   /lh3\.googleusercontent\.com\/d\/([A-Za-z0-9_-]{12,})/i,
   /drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{12,})/i,
@@ -29,6 +33,109 @@ const DRIVE_ID_PATTERNS = [
   /drive\.usercontent\.google\.com\/download\?[^#\s]*\bid=([A-Za-z0-9_-]{12,})/i,
   /docs\.google\.com\/uc\?[^#\s]*\bid=([A-Za-z0-9_-]{12,})/i
 ];
+
+export function extractDriveFolderId(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (/^[A-Za-z0-9_-]{12,120}$/.test(s)) return s;
+  if (/drive\.google\.com\/file\/d\//i.test(s) || /lh3\.googleusercontent\.com\/d\//i.test(s)) {
+    return '';
+  }
+  const folderPatterns = [
+    /drive\.google\.com\/drive\/(?:u\/\d+\/)?(?:mobile\/)?folders\/([A-Za-z0-9_-]{12,})/i,
+    /drive\.google\.com\/(?:folderview|open|drive)\?[^#\s]*\bid=([A-Za-z0-9_-]{12,})/i,
+    /[?&]id=([A-Za-z0-9_-]{12,})/i
+  ];
+  for (const rx of folderPatterns) {
+    const m = s.match(rx);
+    if (m && m[1]) {
+      if (rx === folderPatterns[2] && !/drive\.google\.com/i.test(s)) continue;
+      return m[1];
+    }
+  }
+  return '';
+}
+
+function buildFolderSummaryFromPhotos(photos) {
+  const map = new Map();
+  for (const p of (Array.isArray(photos) ? photos : [])) {
+    if (!p || typeof p !== 'object') continue;
+    const name = String(p.group || 'Tổng quan').trim().slice(0, 100) || 'Tổng quan';
+    const path = String(p.folderPath || name).trim().slice(0, 200) || name;
+    const key = path.toLowerCase();
+    if (!map.has(key)) {
+      map.set(key, { name, path, count: 0 });
+    }
+    map.get(key).count += 1;
+  }
+  return [...map.values()];
+}
+
+function sanitizePersistedDrivePhoto(p, r2Url = '') {
+  if (!p || typeof p !== 'object') return null;
+  const did = String(p.driveId || p.id || extractRawDriveId(p.url || p.thumb) || '').trim();
+  const url = String(r2Url || p.url || p.thumb || '').trim();
+  const thumb = String(r2Url || p.thumb || p.url || '').trim();
+  if (!url && !did) return null;
+  const out = {
+    id: did || url,
+    ...(did ? { driveId: did } : {}),
+    name: String(p.name || '').trim().slice(0, 120),
+    group: String(p.group || 'Tổng quan').trim().slice(0, 100) || 'Tổng quan',
+    w: Number(p.w || 0) || 0,
+    h: Number(p.h || 0) || 0,
+    m: Number(p.m || 0) || 0,
+    url,
+    thumb: thumb || url
+  };
+  if (p.folderPath) {
+    out.folderPath = String(p.folderPath).trim().slice(0, 200);
+  }
+  return out;
+}
+
+function mergeDrivePhotosChunk(existingDrivePhotos, incomingPhotos, mode = 'replace') {
+  const baseList = mode === 'append' && Array.isArray(existingDrivePhotos) ? existingDrivePhotos : [];
+  const merged = [];
+  const idxByKey = new Map();
+
+  const upsert = (item) => {
+    const clean = sanitizePersistedDrivePhoto(item);
+    if (!clean) return;
+    const key = String(clean.driveId || clean.id || clean.url || '').trim();
+    if (!key) return;
+    if (idxByKey.has(key)) {
+      const pos = idxByKey.get(key);
+      const prev = merged[pos];
+      merged[pos] = {
+        ...prev,
+        ...clean,
+        folderPath: clean.folderPath || prev.folderPath,
+        group: clean.group || prev.group,
+        name: clean.name || prev.name,
+        w: clean.w || prev.w || 0,
+        h: clean.h || prev.h || 0,
+        m: clean.m || prev.m || 0
+      };
+      return;
+    }
+    if (merged.length >= MAX_HOTEL_DRIVE_PHOTOS) return;
+    idxByKey.set(key, merged.length);
+    merged.push(clean);
+  };
+
+  for (const item of baseList) upsert(item);
+  for (const item of (Array.isArray(incomingPhotos) ? incomingPhotos : [])) upsert(item);
+  return merged;
+}
+
+async function getDriveApiAccessToken(env, fetcher) {
+  try {
+    return await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/drive.readonly', fetcher);
+  } catch {
+    return await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/drive', fetcher);
+  }
+}
 
 function extractRawDriveId(rawUrl) {
   const s = String(rawUrl || '').trim();
@@ -104,7 +211,7 @@ async function fsPatchDoc(fsBase, docPath, patchObj, saToken, fetcher) {
   return true;
 }
 
-async function fsListCollection(fsBase, colPath, saToken, fetcher, maxPages = 12) {
+async function fsListCollection(fsBase, colPath, saToken, fetcher, maxPages = 20) {
   const docs = [];
   let pageToken = '';
   for (let p = 0; p < maxPages; p++) {
@@ -324,10 +431,6 @@ export async function onRequestPost(context) {
   const { request, env } = context || {};
   const fetcher = context?.fetcher || fetch;
 
-  if (!env?.TT_MEDIA_R2 || typeof env.TT_MEDIA_R2.put !== 'function') {
-    return jsonResponse({ ok: false, error: 'R2_BINDING_NOT_CONFIGURED' }, 503);
-  }
-
   // Auth: either Bridge Secret (for GAS automated Flow 1) OR verified Firebase Admin ID token
   const bridgeSecretHeader = String(request.headers.get('X-TT-Bridge-Secret') || '').trim();
   const expectedBridgeSecret = String(env?.TT_BRIDGE_HMAC_SECRET || '').trim();
@@ -375,15 +478,39 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400);
   }
   const action = String(body?.action || '').trim().toLowerCase();
+  const requiresR2 = action === 'ingest_hotel_drive' || action === 'migrate_batch' || action === 'finalize_indexes';
+  if (requiresR2 && (!env?.TT_MEDIA_R2 || typeof env.TT_MEDIA_R2.put !== 'function')) {
+    return jsonResponse({ ok: false, error: 'R2_BINDING_NOT_CONFIGURED' }, 503);
+  }
 
-  // Action 4 (Flow 1 — GAS direct ingest right after Sheet Drive folder scan)
+  // Action 4 (Flow 1 — GAS / Admin chunked ingest into R2 + optional Zero-Wipe Firestore persistence)
   if (action === 'ingest_hotel_drive') {
     const rawPhotos = Array.isArray(body?.drivePhotos) ? body.drivePhotos.slice(0, 60) : [];
     const hotelId = String(body?.hotelId || '').trim();
-    if (!rawPhotos.length) {
-      return jsonResponse({ ok: true, hotelId, photos: [], migratedCount: 0, reusedR2Count: 0, failedIds: [] });
+    const persistToFirestore = body?.persistToFirestore === true;
+
+    if (persistToFirestore && (!hotelId || !HOTEL_ID_RE.test(hotelId))) {
+      return jsonResponse({ ok: false, error: 'INVALID_HOTEL_ID' }, 400);
     }
-    const uniqueIds = [...new Set(rawPhotos.map(p => String(p?.id || extractRawDriveId(p?.url || p?.thumb) || '').trim()).filter(Boolean))];
+    if (!rawPhotos.length) {
+      return jsonResponse({
+        ok: true,
+        hotelId,
+        photos: [],
+        migratedCount: 0,
+        reusedR2Count: 0,
+        failedIds: [],
+        ...(persistToFirestore ? { persisted: false } : {})
+      });
+    }
+
+    const uniqueIds = [
+      ...new Set(
+        rawPhotos
+          .map(p => String(p?.driveId || p?.id || extractRawDriveId(p?.url || p?.thumb) || '').trim())
+          .filter(Boolean)
+      )
+    ];
     const r2CacheSet = new Set();
     const results = await runPool(uniqueIds, 6, (did) => ensureDriveIdInR2(did, env, fetcher, r2CacheSet));
     const mirroredMap = new Map();
@@ -399,18 +526,168 @@ export async function onRequestPost(context) {
         failedIds.push({ driveId: r.driveId, status: r.status });
       }
     }
+
     const photos = rawPhotos.map((p) => {
-      const did = String(p?.id || extractRawDriveId(p?.url || p?.thumb) || '').trim();
+      const did = String(p?.driveId || p?.id || extractRawDriveId(p?.url || p?.thumb) || '').trim();
       const r2Url = mirroredMap.get(did);
       if (r2Url) {
-        return { ...p, id: did, driveId: did, url: r2Url, thumb: r2Url };
+        return {
+          ...p,
+          id: did,
+          driveId: did,
+          url: r2Url,
+          thumb: r2Url
+        };
       }
       return p;
     });
-    return jsonResponse({ ok: true, hotelId, photos, migratedCount, reusedR2Count, failedIds });
+
+    if (!persistToFirestore) {
+      return jsonResponse({ ok: true, hotelId, photos, migratedCount, reusedR2Count, failedIds });
+    }
+
+    if (!saToken) {
+      if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
+        return jsonResponse({ ok: false, error: 'EDGE_SA_NOT_CONFIGURED' }, 503);
+      }
+      saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+    }
+
+    const mode = String(body?.mode || 'replace').trim().toLowerCase() === 'append' ? 'append' : 'replace';
+    const isFinalChunk = body?.isFinalChunk === true || !(Number(body?.totalChunks || 0) > 1);
+    const nowIso = new Date().toISOString();
+    const mediaRev = `mrev-${Date.now()}`;
+    const vaultKey = String(env?.CTV_VAULT_KEY || '').trim();
+
+    const existingMedia = await fsGetDoc(fsBase, `portal_media/${encodeURIComponent(hotelId)}`, saToken, fetcher).catch(() => null);
+    const mirroredIncoming = photos.filter((p) => {
+      const u = String(p?.url || '');
+      return isR2MediaUrl(u) || /^https?:\/\//i.test(u);
+    });
+    const mergedDrivePhotos = mergeDrivePhotosChunk(existingMedia?.drivePhotos || [], mirroredIncoming, mode);
+    const folderSummary = buildFolderSummaryFromPhotos(mergedDrivePhotos);
+
+    const incomingTracked = Array.isArray(body?.trackedFolderIds)
+      ? body.trackedFolderIds.map(x => String(x || '').trim()).filter(Boolean)
+      : [];
+    const existingTracked = Array.isArray(existingMedia?.trackedFolderIds)
+      ? existingMedia.trackedFolderIds.map(x => String(x || '').trim()).filter(Boolean)
+      : [];
+    const trackedFolderIds = mode === 'append'
+      ? [...new Set([...existingTracked, ...incomingTracked])].slice(0, 250)
+      : (incomingTracked.length ? [...new Set(incomingTracked)].slice(0, 250) : existingTracked);
+
+    const effectiveSourceUrl = String(body?.sourceUrl || body?.driveUrl || existingMedia?.sourceUrl || '').trim();
+    const effectiveStatus = mergedDrivePhotos.length > 0
+      ? 'READY'
+      : String(existingMedia?.mediaStatus || 'DRIVE_EMPTY');
+
+    // Strictly Zero-Wipe: ONLY patch Drive-sync fields; NEVER touch customUploads, hiddenIds,
+    // pinnedOrder, orderedUrls, coverId, cardThumbUrl, manualPhotoLock, or photoMeta!
+    const mediaPatch = {
+      hotelId,
+      drivePhotos: mergedDrivePhotos,
+      folderSummary,
+      trackedFolderIds,
+      sourceType: 'DRIVE',
+      mediaStatus: effectiveStatus,
+      r2MigratedAt: nowIso,
+      mediaRev,
+      updatedAt: nowIso,
+      lastScanAt: Math.floor(Date.now() / 1000)
+    };
+    if (effectiveSourceUrl) mediaPatch.sourceUrl = effectiveSourceUrl;
+
+    await fsPatchDoc(fsBase, `portal_media/${encodeURIComponent(hotelId)}`, mediaPatch, saToken, fetcher);
+
+    let indexUpdated = false;
+    let publicHash = '';
+    if (isFinalChunk) {
+      if (vaultKey) {
+        const indexDoc = await fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/index`, saToken, fetcher).catch(() => null);
+        if (indexDoc && typeof indexDoc.itemsJson === 'string') {
+          let items = [];
+          try { items = JSON.parse(indexDoc.itemsJson || '[]'); } catch { items = []; }
+          if (Array.isArray(items)) {
+            const target = items.find((it) => it && String(it.id || '') === hotelId);
+            if (target) {
+              const hiddenSet = new Set(Array.isArray(existingMedia?.hiddenIds) ? existingMedia.hiddenIds.map(String) : []);
+              const visibleDrive = mergedDrivePhotos.filter((p) => {
+                const pid = String(p?.id || '');
+                const did = String(p?.driveId || '');
+                return !hiddenSet.has(pid) && (!did || !hiddenSet.has(did));
+              });
+              const customCount = Array.isArray(existingMedia?.customUploads) ? existingMedia.customUploads.length : 0;
+              const totalVisible = visibleDrive.length + customCount;
+              target.albumCount = totalVisible;
+              target.ac = totalVisible;
+              target.hasAlbum = totalVisible > 0 || Boolean(effectiveSourceUrl);
+              target.ms = effectiveStatus;
+
+              const hasManualCoverOverride = Boolean(
+                existingMedia?.manualPhotoLock === true
+                || String(existingMedia?.coverId || '').trim()
+                || String(existingMedia?.cardThumbUrl || '').trim()
+                || (Array.isArray(existingMedia?.orderedUrls) && existingMedia.orderedUrls.length > 0)
+              );
+              if (!hasManualCoverOverride) {
+                const firstCustom = Array.isArray(existingMedia?.customUploads) && existingMedia.customUploads[0];
+                const firstCustomUrl = typeof firstCustom === 'string'
+                  ? firstCustom
+                  : String(firstCustom?.thumb || firstCustom?.url || '');
+                const autoThumb = firstCustomUrl || String(visibleDrive[0]?.thumb || visibleDrive[0]?.url || '');
+                if (autoThumb) target.thumbnail = autoThumb;
+              }
+
+              const rev = `r2-${Date.now()}`;
+              await fsPatchDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/index`, {
+                itemsJson: JSON.stringify(items),
+                revision: rev,
+                indexHash: rev,
+                updatedAt: nowIso
+              }, saToken, fetcher);
+              indexUpdated = true;
+            }
+          }
+        }
+      }
+
+      publicHash = `r2-${Date.now()}`;
+      await fsPatchDoc(fsBase, 'portal_public/stamp', {
+        publicHash,
+        updatedAt: nowIso,
+        scope: 'r2_drive_sync'
+      }, saToken, fetcher).catch(() => {});
+
+      let edgeCache = context?.edgeCache || null;
+      try { if (!edgeCache && typeof caches !== 'undefined') edgeCache = caches.default; } catch {}
+      await invalidatePublicEdgeCaches({ edgeCache, vaultKey, hotelId, allIndex: true }).catch(() => {});
+      if (env?.TT_SEC_KV && typeof env.TT_SEC_KV.put === 'function') {
+        await env.TT_SEC_KV.put('catalog_edge_epoch:v1', String(Date.now())).catch(() => {});
+      }
+    }
+
+    return jsonResponse({
+      ok: true,
+      hotelId,
+      photos,
+      migratedCount,
+      reusedR2Count,
+      failedIds,
+      persisted: true,
+      mode,
+      isFinalChunk,
+      totalPersistedPhotos: mergedDrivePhotos.length,
+      folderSummary,
+      trackedFolderIds,
+      mediaStatus: effectiveStatus,
+      mediaRev,
+      indexUpdated,
+      ...(publicHash ? { publicHash } : {})
+    });
   }
 
-  // Remaining actions require Firestore SA token
+  // Remaining actions require Firestore / Google SA token
   if (!saToken) {
     if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
       return jsonResponse({ ok: false, error: 'EDGE_SA_NOT_CONFIGURED' }, 503);
@@ -419,6 +696,357 @@ export async function onRequestPost(context) {
   }
 
   const vaultKey = String(env?.CTV_VAULT_KEY || '').trim();
+
+  // Action 5: Recursive Google Drive Folder Crawler (all subfolders + full nextPageToken pagination + shortcuts)
+  if (action === 'crawl_drive_folder') {
+    const hotelId = String(body?.hotelId || '').trim();
+    const maxDepth = Math.min(10, Math.max(1, Number(body?.maxDepth || 6)));
+    const maxFolders = Math.min(250, Math.max(1, Number(body?.maxFolders || 120)));
+    const maxPhotos = Math.min(MAX_HOTEL_DRIVE_PHOTOS, Math.max(1, Number(body?.maxPhotos || MAX_HOTEL_DRIVE_PHOTOS)));
+
+    let effectiveDriveUrl = String(body?.driveUrl || body?.sourceUrl || '').trim();
+    if (!effectiveDriveUrl && hotelId) {
+      const mediaDoc = await fsGetDoc(fsBase, `portal_media/${encodeURIComponent(hotelId)}`, saToken, fetcher).catch(() => null);
+      effectiveDriveUrl = String(mediaDoc?.sourceUrl || mediaDoc?.albumUrl || '').trim();
+      if (!effectiveDriveUrl && vaultKey) {
+        const hotelDoc = await fsGetDoc(
+          fsBase,
+          `portal_vault/${encodeURIComponent(vaultKey)}/hotels/${encodeURIComponent(hotelId)}`,
+          saToken,
+          fetcher
+        ).catch(() => null);
+        if (hotelDoc) {
+          let product = null;
+          if (typeof hotelDoc.productJson === 'string') {
+            try { product = JSON.parse(hotelDoc.productJson); } catch { product = null; }
+          }
+          effectiveDriveUrl = String(
+            hotelDoc.albumUrl
+            || product?.albumUrl
+            || product?.meta?.albumUrl
+            || ''
+          ).trim();
+        }
+      }
+    }
+
+    const rootFolderId = extractDriveFolderId(effectiveDriveUrl);
+    if (!rootFolderId) {
+      return jsonResponse({
+        ok: false,
+        error: 'INVALID_DRIVE_FOLDER_URL',
+        hotelId,
+        sourceUrl: effectiveDriveUrl
+      }, 400);
+    }
+
+    let driveToken;
+    try {
+      driveToken = await getDriveApiAccessToken(env, fetcher);
+    } catch {
+      return jsonResponse({
+        ok: false,
+        error: 'DRIVE_TOKEN_FAILED',
+        hotelId,
+        serviceAccountEmail: String(env?.FB_SA_CLIENT_EMAIL || '')
+      }, 503);
+    }
+
+    const driveFetchJson = async (url) => {
+      const r = await fetcher(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${driveToken}` }
+      });
+      const text = await r.text().catch(() => '');
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch { data = {}; }
+      return { status: r.status, ok: r.ok, data };
+    };
+
+    const saEmail = String(env?.FB_SA_CLIENT_EMAIL || '');
+    const rootMetaUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(rootFolderId)}`
+      + '?supportsAllDrives=true&fields=id,name,mimeType,trashed,shortcutDetails';
+    const rootRes = await driveFetchJson(rootMetaUrl);
+
+    if (rootRes.status === 401 || rootRes.status === 403) {
+      return jsonResponse({
+        ok: true,
+        hotelId,
+        rootFolderId,
+        sourceUrl: effectiveDriveUrl,
+        mediaStatus: 'DRIVE_PRIVATE_403',
+        error: 'DRIVE_PRIVATE_403',
+        httpStatus: rootRes.status,
+        serviceAccountEmail: saEmail,
+        hint: saEmail
+          ? `Thư mục Google Drive chưa mở quyền đọc cho Service Account (${saEmail}). Vui lòng chia sẻ quyền Người xem.`
+          : 'Thư mục Google Drive đang ở chế độ riêng tư (403).',
+        totalFolders: 0,
+        totalPhotos: 0,
+        nonImageCount: 0,
+        trackedFolderIds: [rootFolderId],
+        folderSummary: [],
+        discoveredPhotos: []
+      });
+    }
+
+    if (rootRes.status === 404 || !rootRes.ok || rootRes.data?.trashed) {
+      return jsonResponse({
+        ok: true,
+        hotelId,
+        rootFolderId,
+        sourceUrl: effectiveDriveUrl,
+        mediaStatus: 'DRIVE_DEAD_404',
+        error: 'DRIVE_DEAD_404',
+        httpStatus: rootRes.status || 404,
+        serviceAccountEmail: saEmail,
+        totalFolders: 0,
+        totalPhotos: 0,
+        nonImageCount: 0,
+        trackedFolderIds: [rootFolderId],
+        folderSummary: [],
+        discoveredPhotos: []
+      });
+    }
+
+    const effectiveRootId = (
+      rootRes.data?.mimeType === 'application/vnd.google-apps.shortcut'
+      && rootRes.data?.shortcutDetails?.targetId
+    ) ? String(rootRes.data.shortcutDetails.targetId) : rootFolderId;
+
+    const visited = new Set([effectiveRootId]);
+    const trackedFolderIds = [effectiveRootId];
+    const folderMeta = new Map([[effectiveRootId, { name: 'Tổng quan', path: 'Tổng quan' }]]);
+    let currentLayer = [effectiveRootId];
+    const discoveredPhotos = [];
+    const seenPhotoIds = new Set();
+    let nonImageCount = 0;
+
+    const buildListUrl = (folderId, pageToken) => {
+      const q = `'${String(folderId).replace(/'/g, '')}' in parents and trashed = false`;
+      let u = 'https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=100'
+        + `&fields=${encodeURIComponent('nextPageToken,files(id,name,mimeType,modifiedTime,shortcutDetails,imageMediaMetadata)')}`
+        + `&q=${encodeURIComponent(q)}`;
+      if (pageToken) u += `&pageToken=${encodeURIComponent(pageToken)}`;
+      return u;
+    };
+
+    const listAllFilesInFolder = async (folderId) => {
+      const allFiles = [];
+      let pageToken = '';
+      let pageGuard = 0;
+      while (pageGuard < 25) {
+        pageGuard++;
+        const lr = await driveFetchJson(buildListUrl(folderId, pageToken));
+        if (!lr.ok) break;
+        if (Array.isArray(lr.data?.files)) {
+          for (const f of lr.data.files) allFiles.push(f);
+        }
+        pageToken = String(lr.data?.nextPageToken || '').trim();
+        if (!pageToken) break;
+      }
+      return allFiles;
+    };
+
+    for (let depth = 0; depth < maxDepth && currentLayer.length > 0 && discoveredPhotos.length < maxPhotos; depth++) {
+      const layerFiles = await runPool(currentLayer, 4, (fid) => listAllFilesInFolder(fid));
+      const nextLayerCandidates = [];
+
+      for (let idx = 0; idx < currentLayer.length; idx++) {
+        if (discoveredPhotos.length >= maxPhotos) break;
+        const fid = currentLayer[idx];
+        const parentInfo = folderMeta.get(fid) || { name: 'Tổng quan', path: 'Tổng quan' };
+        const files = Array.isArray(layerFiles[idx]) ? layerFiles[idx] : [];
+
+        for (const f of files) {
+          if (!f || !f.id) continue;
+          const mime = String(f.mimeType || '');
+          if (mime === 'application/vnd.google-apps.folder') {
+            if (!visited.has(f.id) && visited.size < maxFolders) {
+              visited.add(f.id);
+              trackedFolderIds.push(f.id);
+              const fname = String(f.name || 'Album').trim().slice(0, 100) || 'Album';
+              const fpath = (fid === effectiveRootId ? fname : `${parentInfo.path} / ${fname}`).slice(0, 200);
+              folderMeta.set(f.id, { name: fname, path: fpath });
+              nextLayerCandidates.push({ id: f.id, name: fname, path: fpath });
+            }
+          } else if (mime === 'application/vnd.google-apps.shortcut' && f.shortcutDetails?.targetId) {
+            const tid = String(f.shortcutDetails.targetId);
+            const tm = String(f.shortcutDetails.targetMimeType || '');
+            if (tm === 'application/vnd.google-apps.folder') {
+              if (!visited.has(tid) && visited.size < maxFolders) {
+                visited.add(tid);
+                trackedFolderIds.push(tid);
+                const fname = String(f.name || 'Album').trim().slice(0, 100) || 'Album';
+                const fpath = (fid === effectiveRootId ? fname : `${parentInfo.path} / ${fname}`).slice(0, 200);
+                folderMeta.set(tid, { name: fname, path: fpath });
+                nextLayerCandidates.push({ id: tid, name: fname, path: fpath });
+              }
+            } else if (tm.startsWith('image/')) {
+              if (!seenPhotoIds.has(tid) && discoveredPhotos.length < maxPhotos) {
+                seenPhotoIds.add(tid);
+                discoveredPhotos.push({
+                  id: tid,
+                  driveId: tid,
+                  name: String(f.name || '').replace(/\.[^.]+$/, '').trim().slice(0, 120),
+                  group: parentInfo.name,
+                  folderPath: parentInfo.path,
+                  w: Number(f.imageMediaMetadata?.width) || 0,
+                  h: Number(f.imageMediaMetadata?.height) || 0,
+                  m: f.modifiedTime ? Math.floor(Date.parse(f.modifiedTime) / 1000) : 0,
+                  url: `https://lh3.googleusercontent.com/d/${tid}=w1400`,
+                  thumb: `https://lh3.googleusercontent.com/d/${tid}=w480`
+                });
+              }
+            } else {
+              nonImageCount++;
+            }
+          } else if (mime.startsWith('image/')) {
+            if (!seenPhotoIds.has(f.id) && discoveredPhotos.length < maxPhotos) {
+              seenPhotoIds.add(f.id);
+              discoveredPhotos.push({
+                id: f.id,
+                driveId: f.id,
+                name: String(f.name || '').replace(/\.[^.]+$/, '').trim().slice(0, 120),
+                group: parentInfo.name,
+                folderPath: parentInfo.path,
+                w: Number(f.imageMediaMetadata?.width) || 0,
+                h: Number(f.imageMediaMetadata?.height) || 0,
+                m: f.modifiedTime ? Math.floor(Date.parse(f.modifiedTime) / 1000) : 0,
+                url: `https://lh3.googleusercontent.com/d/${f.id}=w1400`,
+                thumb: `https://lh3.googleusercontent.com/d/${f.id}=w480`
+              });
+            }
+          } else {
+            nonImageCount++;
+          }
+        }
+      }
+
+      nextLayerCandidates.sort((a, b) => {
+        const sa = (PRIORITY_SUBFOLDER_RE.test(a.name) ? -2 : 0) + (LOW_PRIORITY_SUBFOLDER_RE.test(a.name) ? 2 : 0);
+        const sb = (PRIORITY_SUBFOLDER_RE.test(b.name) ? -2 : 0) + (LOW_PRIORITY_SUBFOLDER_RE.test(b.name) ? 2 : 0);
+        if (sa !== sb) return sa - sb;
+        return a.name.localeCompare(b.name);
+      });
+      currentLayer = nextLayerCandidates.map(x => x.id);
+    }
+
+    const folderSummary = buildFolderSummaryFromPhotos(discoveredPhotos);
+    const mediaStatus = discoveredPhotos.length > 0
+      ? 'READY'
+      : (nonImageCount > 0 ? 'DRIVE_NON_IMAGE' : 'DRIVE_EMPTY');
+
+    return jsonResponse({
+      ok: true,
+      hotelId,
+      rootFolderId: effectiveRootId,
+      sourceUrl: effectiveDriveUrl,
+      mediaStatus,
+      totalFolders: trackedFolderIds.length,
+      totalPhotos: discoveredPhotos.length,
+      nonImageCount,
+      trackedFolderIds,
+      folderSummary,
+      discoveredPhotos
+    });
+  }
+
+  // Action 6: Audit all 332+ hotels media state across portal_media + meta/index
+  if (action === 'audit_all_hotels_media') {
+    const [mediaDocs, indexDoc] = await Promise.all([
+      fsListCollection(fsBase, 'portal_media', saToken, fetcher, 20),
+      vaultKey
+        ? fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/index`, saToken, fetcher).catch(() => null)
+        : Promise.resolve(null)
+    ]);
+
+    const indexItems = indexDoc && typeof indexDoc.itemsJson === 'string'
+      ? (() => { try { return JSON.parse(indexDoc.itemsJson || '[]') || []; } catch { return []; } })()
+      : [];
+
+    const mediaById = new Map();
+    for (const d of mediaDocs) {
+      const hid = String(d.hotelId || d._docId || '').trim();
+      if (hid) mediaById.set(hid, d);
+    }
+
+    const indexById = new Map();
+    for (const it of (Array.isArray(indexItems) ? indexItems : [])) {
+      const hid = String(it?.id || '').trim();
+      if (hid) indexById.set(hid, it);
+    }
+
+    const allHotelIds = [...new Set([...indexById.keys(), ...mediaById.keys()])];
+    const hotels = [];
+    let withDriveLinkCount = 0;
+    let likelyTruncatedCount = 0;
+    let nonR2PendingCount = 0;
+    let nonR2PendingPhotos = 0;
+
+    for (const hid of allHotelIds) {
+      const it = indexById.get(hid) || null;
+      const md = mediaById.get(hid) || null;
+      const hotelName = String(it?.hotelName || md?.tabName || hid).trim();
+      const sourceUrl = String(md?.sourceUrl || it?.albumUrl || it?.sourceUrl || '').trim();
+      const hasDriveLink = Boolean(extractDriveFolderId(sourceUrl));
+      const drivePhotos = Array.isArray(md?.drivePhotos) ? md.drivePhotos : [];
+      const driveCount = drivePhotos.length;
+
+      let r2Count = 0;
+      for (const p of drivePhotos) {
+        const u = typeof p === 'string' ? p : String(p?.url || p?.thumb || '');
+        if (isR2MediaUrl(u)) r2Count++;
+      }
+
+      const pendingNonR2 = md ? collectDriveIdsFromMediaDoc(md).pendingIds.length : 0;
+      const folderCount = Array.isArray(md?.folderSummary) && md.folderSummary.length
+        ? md.folderSummary.length
+        : (Array.isArray(md?.trackedFolderIds) && md.trackedFolderIds.length
+            ? md.trackedFolderIds.length
+            : new Set(drivePhotos.map(p => (p && typeof p === 'object' ? (p.folderPath || p.group) : '')).filter(Boolean)).size);
+
+      const mediaStatus = String(
+        md?.mediaStatus
+        || it?.ms
+        || (driveCount > 0 ? 'READY' : (hasDriveLink ? 'DRIVE_EMPTY' : 'NO_LINK'))
+      );
+
+      const likelyTruncated = hasDriveLink && ((driveCount >= 25 && driveCount <= 40) || driveCount < 5);
+      const needsDeepSync = hasDriveLink && (likelyTruncated || pendingNonR2 > 0 || folderCount <= 1);
+
+      if (hasDriveLink) withDriveLinkCount++;
+      if (likelyTruncated) likelyTruncatedCount++;
+      if (pendingNonR2 > 0) {
+        nonR2PendingCount++;
+        nonR2PendingPhotos += pendingNonR2;
+      }
+
+      hotels.push({
+        hotelId: hid,
+        hotelName,
+        sourceUrl,
+        hasDriveLink,
+        driveCount,
+        r2Count,
+        pendingNonR2,
+        folderCount,
+        mediaStatus,
+        likelyTruncated,
+        needsDeepSync
+      });
+    }
+
+    return jsonResponse({
+      ok: true,
+      totalHotels: hotels.length,
+      withDriveLinkCount,
+      likelyTruncatedCount,
+      nonR2PendingCount,
+      nonR2PendingPhotos,
+      hotels
+    });
+  }
 
   // Action 1: Scan all portal_media + index + public docs for Drive URLs not yet on R2
   if (action === 'scan') {

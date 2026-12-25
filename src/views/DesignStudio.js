@@ -808,8 +808,13 @@ export function renderDesignStudio(container, ctx) {
       if (!res.ok || !json?.ok) throw new Error(json?.error || `HTTP ${res.status}`);
       return json;
     };
+    const setR2BtnsDisabled = (disabled) => {
+      r2ScanBtn.disabled = disabled;
+      r2RunBtn.disabled = disabled;
+      r2DeepBtn.disabled = disabled;
+    };
     const r2ScanBtn = btn('Kiểm tra ảnh chưa lên R2', async () => {
-      r2ScanBtn.disabled = true; r2RunBtn.disabled = true;
+      setR2BtnsDisabled(true);
       r2Status.textContent = 'Đang quét toàn bộ 330+ khách sạn & danh mục công khai…';
       try {
         const sc = await callMigrateApi({ action: 'scan' });
@@ -817,13 +822,13 @@ export function renderDesignStudio(container, ctx) {
       } catch (e) {
         r2Status.textContent = 'Lỗi quét R2: ' + (e?.message || 'Không kết nối được /api/media-migrate-r2.');
       } finally {
-        r2ScanBtn.disabled = false; r2RunBtn.disabled = false;
+        setR2BtnsDisabled(false);
       }
     }, 'action soft');
     r2ScanBtn.setAttribute('data-tt-r2-scan-btn', '1');
 
     const r2RunBtn = btn('Quét & Đưa hết ảnh Drive lên R2 ngay', async () => {
-      r2ScanBtn.disabled = true; r2RunBtn.disabled = true;
+      setR2BtnsDisabled(true);
       let totalMigrated = 0, totalReused = 0, totalFailed = 0, totalBytes = 0, doneHotels = 0;
       try {
         r2Status.textContent = 'Bước 1/3: Đang quét danh sách khách sạn có ảnh Drive chưa lên R2…';
@@ -863,12 +868,84 @@ export function renderDesignStudio(container, ctx) {
       } catch (e) {
         r2Status.textContent = `Tạm dừng ở ${doneHotels} KS (đã đẩy ${totalMigrated} ảnh lên R2) do lỗi: ${e?.message || 'Kết nối gián đoạn'}. Bấm lại nút để chạy tiếp (tự bỏ qua ảnh đã lên R2).`;
       } finally {
-        r2ScanBtn.disabled = false; r2RunBtn.disabled = false;
+        setR2BtnsDisabled(false);
       }
     }, 'action p4primary');
     r2RunBtn.setAttribute('data-tt-r2-migrate-btn', '1');
+
+    const r2DeepBtn = btn('Quét sâu 332 KS (đủ thư mục Drive) → R2', async () => {
+      setR2BtnsDisabled(true);
+      let doneHotels = 0, totalPhotosPushed = 0, totalFoldersScanned = 0, totalMigrated = 0, totalReused = 0, skippedCount = 0;
+      try {
+        r2Status.textContent = 'Bước 1/3: Đang kiểm toán toàn bộ danh sách khách sạn có link thư mục Google Drive…';
+        const audit = await callMigrateApi({ action: 'audit_all_hotels_media' });
+        const allHotels = Array.isArray(audit.hotels) ? audit.hotels : [];
+        const driveHotels = allHotels.filter(h => Boolean(h && (h.hasDriveLink || (h.sourceUrl && /drive\.google\.com/i.test(h.sourceUrl)))));
+        const totalTargets = driveHotels.length;
+        r2Status.textContent = `Bước 2/3: Tìm thấy ${totalTargets}/${audit.totalHotels || allHotels.length} KS có thư mục Drive (${audit.likelyTruncatedCount || 0} KS nghi thiếu ảnh). Đang quét đệ quy đủ thư mục con…`;
+
+        for (let i = 0; i < driveHotels.length; i++) {
+          const h = driveHotels[i];
+          const crawl = await callMigrateApi({
+            action: 'crawl_drive_folder',
+            hotelId: h.hotelId,
+            driveUrl: h.sourceUrl
+          });
+          const discovered = Array.isArray(crawl.discoveredPhotos) ? crawl.discoveredPhotos : [];
+          const hFolders = Number(crawl.totalFolders || (Array.isArray(crawl.folderSummary) ? crawl.folderSummary.length : 0));
+          totalFoldersScanned += hFolders;
+
+          if (!discovered.length || crawl.mediaStatus === 'DRIVE_PRIVATE_403' || crawl.mediaStatus === 'DRIVE_DEAD_404') {
+            skippedCount++;
+            doneHotels++;
+            r2Status.textContent = `KS ${doneHotels}/${totalTargets} · Đã đẩy ${totalPhotosPushed} ảnh từ ${totalFoldersScanned} thư mục lên R2 (bỏ qua 403/trống: ${skippedCount})`;
+            continue;
+          }
+
+          const CHUNK_SIZE = 20;
+          const totalChunks = Math.ceil(discovered.length / CHUNK_SIZE);
+          for (let ci = 0; ci < totalChunks; ci++) {
+            const chunk = discovered.slice(ci * CHUNK_SIZE, (ci + 1) * CHUNK_SIZE);
+            const ing = await callMigrateApi({
+              action: 'ingest_hotel_drive',
+              hotelId: h.hotelId,
+              sourceUrl: h.sourceUrl,
+              trackedFolderIds: crawl.trackedFolderIds || [],
+              drivePhotos: chunk,
+              persistToFirestore: true,
+              mode: ci === 0 ? 'replace' : 'append',
+              chunkIndex: ci,
+              totalChunks,
+              isFinalChunk: ci === totalChunks - 1
+            });
+            const mCnt = Number(ing.migratedCount || 0);
+            const rCnt = Number(ing.reusedR2Count || 0);
+            totalMigrated += mCnt;
+            totalReused += rCnt;
+            totalPhotosPushed += (mCnt + rCnt) > 0 ? (mCnt + rCnt) : chunk.length;
+          }
+          doneHotels++;
+          r2Status.textContent = `KS ${doneHotels}/${totalTargets} · Đã đẩy ${totalPhotosPushed} ảnh từ ${totalFoldersScanned} thư mục lên R2`;
+        }
+
+        r2Status.textContent = 'Bước 3/3: Đang đồng bộ chỉ mục & làm mới Edge Cache toàn hệ thống…';
+        let finMore = true, finRounds = 0;
+        while (finMore && finRounds < 25) {
+          finRounds++;
+          const fr = await callMigrateApi({ action: 'finalize_indexes', maxPhotos: 45 });
+          finMore = Boolean(fr.hasMore);
+        }
+        r2Status.textContent = `HOÀN TẤT QUÉT SÂU DRIVE → R2: KS ${doneHotels}/${totalTargets} · Đã đẩy ${totalPhotosPushed} ảnh từ ${totalFoldersScanned} thư mục lên R2 (mới ${totalMigrated}, tái dùng ${totalReused}, bỏ qua 403/trống ${skippedCount}).`;
+      } catch (e) {
+        r2Status.textContent = `Tạm dừng quét sâu ở KS ${doneHotels} (đã đẩy ${totalPhotosPushed} ảnh từ ${totalFoldersScanned} thư mục) do lỗi: ${e?.message || 'Kết nối gián đoạn'}.`;
+      } finally {
+        setR2BtnsDisabled(false);
+      }
+    }, 'action soft');
+    r2DeepBtn.setAttribute('data-tt-r2-deep-sync-btn', '1');
+
     const r2Acts = el('div', undefined, 'p4controls');
-    r2Acts.append(r2ScanBtn, r2RunBtn);
+    r2Acts.append(r2ScanBtn, r2RunBtn, r2DeepBtn);
     r2Head.append(r2Acts);
     r2Box.append(r2Head, r2Status);
     box.append(r2Box);
