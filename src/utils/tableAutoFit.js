@@ -1,7 +1,12 @@
-/* Times Travel CTV — Auto-Fit Proportional Table Engine (v5.1.0)
+/* Times Travel CTV — Auto-Fit Proportional Table Engine (v5.1.0 + v6.9.4 Sticky Room Column)
  * Pure Vanilla ESM, zero layout reflows (no getBoundingClientRect / canvas.measureText),
  * deterministic 100% in Browser & happy-dom QA.
  */
+
+import {
+  resolveStickyMirrorLayout,
+  applyStickyFirstColumnToTable
+} from './StickyPriceTable.js';
 
 const ASCII_W = new Float32Array(128).fill(0.55);
 for (let i = 48; i <= 57; i++) ASCII_W[i] = 0.63; // 0-9 tabular-nums
@@ -817,5 +822,30 @@ export function enhanceDomTableAutoFit(tableEl, options = {}) {
   };
   markSection(thead, true);
   markSection(tbody, false);
+
+  const wrapEl =
+    tableEl.closest?.('.tt-table-viewport, .p4scroll, .tt-sheet-table-wrap') ||
+    tableEl.parentElement ||
+    null;
+  const isExportFlat = Boolean(
+    options.isExportFlat ||
+    tableEl.classList?.contains('tt-export-flat') ||
+    tableEl.closest?.('.tt-export-flat, .tt-export-stage')
+  );
+  const stickyDecision = resolveStickyMirrorLayout({
+    naturalWidth: schema.sumMinWidth,
+    viewportWidth: containerWidth,
+    logicalCols: schema.colCount,
+    scrollable: schema.needsHorizontalScroll,
+    isExportFlat
+  });
+  applyStickyFirstColumnToTable(tableEl, {
+    stickyActive: stickyDecision.stickyActive,
+    wrapEl,
+    isExportFlat
+  });
+  schema.stickyActive = stickyDecision.stickyActive;
+  schema.stickyReason = stickyDecision.reason;
+
   return schema;
 }

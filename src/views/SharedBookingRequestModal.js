@@ -13,6 +13,11 @@
  *   - Zero Unicode Emoji (clean inline SVG icons only), responsive Desktop & Mobile
  */
 
+import {
+  getCompanyHotline,
+  getCompanyZaloOa
+} from '../utils/CompanyContactsConfig.js';
+
 export const SHARED_BOOKING_ENTRY_POINTS = Object.freeze([
   'hotel',
   'combo',
@@ -739,6 +744,50 @@ dialog.tt-sbm-dialog::backdrop {
   padding: 4px 2px;
   text-decoration: underline;
 }
+.tt-sbm-hotline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px dashed #d4e1db;
+}
+.tt-sbm-hotline-label {
+  font-size: 0.8rem;
+  color: #3f5c53;
+  font-weight: 600;
+}
+.tt-sbm-hotline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tt-sbm-hotline-link,
+.tt-sbm-zalo-oa-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.tt-sbm-hotline-link {
+  background: #163a32;
+  border: 1px solid #163a32;
+  color: #ffffff;
+}
+.tt-sbm-zalo-oa-link {
+  background: #eff6ff;
+  border: 1px solid #0068ff;
+  color: #0052cc;
+}
 `;
 
 function ensureModalStyles(doc) {
@@ -991,7 +1040,33 @@ export function openSharedBookingRequestModal(options = {}) {
   copyBtn.textContent = 'Sao chép nội dung';
   secondaryRow.append(idHint, copyBtn);
 
-  footer.append(actionsRow, secondaryRow);
+  const hotlineCfg = getCompanyHotline(opts.directory || null);
+  const zaloOaCfg = getCompanyZaloOa(opts.directory || null);
+  const hotlineRow = doc.createElement('div');
+  hotlineRow.className = 'tt-sbm-hotline-row';
+  hotlineRow.dataset.ttSbm = 'hotline-oa-row';
+  const hotlineLabel = doc.createElement('span');
+  hotlineLabel.className = 'tt-sbm-hotline-label';
+  hotlineLabel.textContent = `Hỗ trợ trực tiếp (${hotlineCfg.display}):`;
+  const hotlineActions = doc.createElement('div');
+  hotlineActions.className = 'tt-sbm-hotline-actions';
+  const hotlineLink = doc.createElement('a');
+  hotlineLink.className = 'tt-sbm-hotline-link tt-hotline-call-btn';
+  hotlineLink.dataset.ttSbm = 'btn-hotline';
+  hotlineLink.href = hotlineCfg.href;
+  hotlineLink.textContent = hotlineCfg.label;
+  const zaloOaLink = doc.createElement('a');
+  zaloOaLink.className = 'tt-sbm-zalo-oa-link tt-zalo-oa-btn';
+  zaloOaLink.dataset.ttSbm = 'btn-zalo-oa';
+  zaloOaLink.setAttribute('data-tt-zalo-oa', '1');
+  zaloOaLink.href = zaloOaCfg.url;
+  zaloOaLink.target = '_blank';
+  zaloOaLink.rel = 'noopener noreferrer';
+  zaloOaLink.textContent = zaloOaCfg.label;
+  hotlineActions.append(hotlineLink, zaloOaLink);
+  hotlineRow.append(hotlineLabel, hotlineActions);
+
+  footer.append(actionsRow, secondaryRow, hotlineRow);
   shell.append(header, body, footer);
   dialog.appendChild(shell);
 

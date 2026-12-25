@@ -7491,3 +7491,163 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
     grid-template-columns:1fr;
   }
 }
+
+/* =====================================================================
+ * v6.9.4 (Wave 1 w-contact-sticky):
+ *   - T23-M19 + [19.1] Sticky "Hạng phòng" col 0 on wide price tables
+ *   - T23-M15 + [15.1] & T23-M17 + [17.1] 3 Zalo CTV groups + Zalo OA button
+ *   - .tt-ticket-sticky-bar pinned above env(safe-area-inset-bottom)
+ * ===================================================================== */
+.tt-sticky-room-wrap{
+  overflow-x:auto !important;
+  overflow-y:visible;
+  -webkit-overflow-scrolling:touch;
+  max-width:100%;
+  position:relative;
+}
+.tt-sticky-room-wrap > .tt-sheet-sizer{
+  overflow:visible !important;
+  height:auto !important;
+}
+.tt-sticky-room-wrap > .tt-sheet-sizer > .tt-sheet-table.tt-sticky-room-table{
+  position:static !important;
+  transform:none !important;
+}
+.tt-sticky-room-table{
+  border-collapse:separate !important;
+  border-spacing:0 !important;
+  transform:none !important;
+}
+.tt-sticky-room-table .tt-sticky-room-col{
+  position:sticky;
+  left:0;
+  z-index:3;
+  background-color:#FFFFFF;
+  box-shadow:2px 0 6px -2px rgba(15,23,42,.16);
+  background-clip:padding-box;
+}
+.tt-sticky-room-table thead .tt-sticky-room-col,
+.tt-sticky-room-table th.tt-sticky-room-col{
+  z-index:4;
+  background-color:#F8FAFC;
+}
+.tt-price-nowrap{
+  white-space:nowrap !important;
+  font-variant-numeric:tabular-nums;
+}
+.tt-export-flat .tt-sticky-room-col,
+.tt-export-flat.tt-sticky-room-table .tt-sticky-room-col,
+.tt-export-flat .tt-sticky-room-table .tt-sticky-room-col,
+.tt-export-stage .tt-sticky-room-col{
+  position:static !important;
+  left:auto !important;
+  z-index:auto !important;
+  box-shadow:none !important;
+}
+
+.tt-zalo-groups-inline{
+  display:inline-flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:4px 6px;
+  line-height:1.3;
+  vertical-align:middle;
+}
+.tt-zalo-groups-inline .tt-zalo-group-link{
+  color:#133C31;
+  font-weight:700;
+  text-decoration:underline;
+  text-underline-offset:2px;
+  white-space:nowrap;
+}
+.tt-zalo-groups-inline .tt-zalo-group-link:hover{
+  color:#A65E42;
+}
+.tt-zalo-groups-inline .tt-zalo-sep{
+  color:#94A3B8;
+  user-select:none;
+}
+.tt-zalo-oa-btn{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:5px;
+  padding:6px 12px;
+  min-height:36px;
+  border-radius:999px;
+  border:1px solid #0068FF;
+  background:#EFF6FF;
+  color:#0052CC !important;
+  font-weight:750;
+  font-size:.84rem;
+  text-decoration:none !important;
+  white-space:nowrap;
+  cursor:pointer;
+  transition:background-color .15s ease,border-color .15s ease,color .15s ease;
+}
+.tt-zalo-oa-btn:hover{
+  background:#0068FF;
+  border-color:#0068FF;
+  color:#FFFFFF !important;
+}
+.tt-company-strip .tt-zalo-oa-btn{
+  min-height:24px;
+  padding:2px 9px;
+  font-size:.78rem;
+}
+.company-footer .tt-zalo-oa-btn{
+  min-height:28px;
+  padding:2px 10px;
+  margin-left:8px;
+  font-size:.8rem;
+}
+.tt-pilot-contact-channels{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  padding:10px 12px;
+  margin:8px 0 10px;
+  border:1px solid #D8E6DF;
+  border-radius:10px;
+  background:#F7FBF9;
+}
+.tt-hotline-oa-pair{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:8px;
+}
+.tt-zalo-groups-row{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px 8px;
+  font-size:.86rem;
+  color:#1E3A32;
+}
+
+.tt-ticket-sticky-bar{
+  position:sticky;
+  bottom:calc(8px + env(safe-area-inset-bottom, 0px));
+  z-index:24;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:8px 12px;
+  padding:10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+  margin-top:12px;
+  border:1px solid #D4E2DC;
+  border-radius:12px;
+  background:rgba(255,255,255,.97);
+  backdrop-filter:blur(8px);
+  -webkit-backdrop-filter:blur(8px);
+  box-shadow:0 8px 24px rgba(15,36,30,.14);
+  box-sizing:border-box;
+}
+@media (max-width:767px){
+  .tt-ticket-sticky-bar{
+    padding:9px 12px calc(9px + env(safe-area-inset-bottom, 0px));
+    gap:8px;
+  }
+}

@@ -44,7 +44,7 @@
    <div class="tt-or-divider"><span>hoặc đăng nhập bằng email &amp; mật khẩu web</span></div>
    <label>Email đăng nhập<input name="email" type="email" autocomplete="username" maxlength="254" placeholder="book.timestravel@gmail.com" required></label>
    <label>Mật khẩu
-    <span class="pw-wrap"><input name="password" id="gate-password" type="password" autocomplete="current-password" minlength="8" maxlength="128" placeholder="Nhập mật khẩu" required><button type="button" class="pw-toggle" id="gate-toggle-pw" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button></span>
+    <span class="pw-wrap"><input name="password" id="gate-password" type="password" autocomplete="current-password" minlength="8" maxlength="128" placeholder="Nhập mật khẩu" required><button type="button" class="pw-toggle" id="gate-toggle-pw" aria-label="Hiện mật khẩu" aria-pressed="false" title="Hiện mật khẩu" style="display:inline-flex;align-items:center;justify-content:center"><svg class="pw-eye-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/></svg></button></span>
    </label>
    <label class="tt-check-row"><input type="checkbox" id="gate-remember" name="remember" checked><span>Ghi nhớ đăng nhập lần sau (không cần nhập lại)</span></label>
    <button type="submit" class="action p4primary">Đăng nhập hệ thống</button>
@@ -68,7 +68,7 @@
    </div>
    <label>Email đăng ký<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
    <label>Mật khẩu (tối thiểu 8 ký tự)
-    <span class="pw-wrap"><input name="password" id="gate-signup-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required><button type="button" class="pw-toggle" id="gate-signup-toggle-pw" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button></span>
+    <span class="pw-wrap"><input name="password" id="gate-signup-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required><button type="button" class="pw-toggle" id="gate-signup-toggle-pw" aria-label="Hiện mật khẩu" aria-pressed="false" title="Hiện mật khẩu" style="display:inline-flex;align-items:center;justify-content:center"><svg class="pw-eye-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/></svg></button></span>
    </label>
    <label>Khu vực / văn phòng<input name="area" maxlength="80" placeholder="Ví dụ: Hà Nội, Đà Nẵng"></label>
    <div id="gate-signup-otp-box" class="tt-admin-card" hidden>
@@ -85,7 +85,9 @@
    <button type="submit" class="action p4primary" id="gate-signup-submit-btn">Đăng ký tài khoản CTV</button>
   </form>
   <form id="tt-gate-code" class="tt-gate-panel" hidden>
-   <label>Mã truy cập CTV<input name="accessCode" id="gate-access-code" type="password" minlength="4" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Nhập mã truy cập" required></label>
+   <label>Mã truy cập CTV
+    <span class="pw-wrap"><input name="accessCode" id="gate-access-code" type="password" minlength="4" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Nhập mã truy cập" required><button type="button" class="pw-toggle" id="gate-code-toggle-pw" aria-label="Hiện mật khẩu" aria-pressed="false" title="Hiện mật khẩu" style="display:inline-flex;align-items:center;justify-content:center"><svg class="pw-eye-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/></svg></button></span>
+   </label>
    <div id="tt-turnstile-box" class="tt-turnstile-box"></div>
    <label class="tt-check-row"><input type="checkbox" id="gate-code-remember" name="remember" checked><span>Ghi nhớ mã trên thiết bị này</span></label>
    <button type="submit" class="action p4primary">Vào xem bảng giá</button>
@@ -95,7 +97,7 @@
    <div class="tt-or-divider"><span>hoặc dùng mật khẩu riêng trên web</span></div>
    <label>Email Quản trị viên<input name="email" id="gate-admin-email" type="email" autocomplete="username" maxlength="254" placeholder="book.timestravel@gmail.com" required></label>
    <label>Mật khẩu
-    <span class="pw-wrap"><input name="password" id="gate-admin-password" type="password" autocomplete="current-password" minlength="8" maxlength="128" placeholder="Nhập mật khẩu" required><button type="button" class="pw-toggle" id="gate-admin-toggle-pw" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button></span>
+    <span class="pw-wrap"><input name="password" id="gate-admin-password" type="password" autocomplete="current-password" minlength="8" maxlength="128" placeholder="Nhập mật khẩu" required><button type="button" class="pw-toggle" id="gate-admin-toggle-pw" aria-label="Hiện mật khẩu" aria-pressed="false" title="Hiện mật khẩu" style="display:inline-flex;align-items:center;justify-content:center"><svg class="pw-eye-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/></svg></button></span>
    </label>
    <label class="tt-check-row"><input type="checkbox" id="gate-admin-remember" name="remember" checked><span>Ghi nhớ đăng nhập lần sau</span></label>
    <button type="submit" class="action p4primary">Đăng nhập Quản trị viên</button>
@@ -113,7 +115,7 @@
     <span class="tt-install-cta-copy"><strong>Cài ứng dụng Times Travel lên màn hình chính</strong></span>
    </button>
   </div>
-  <footer class="tt-gate-foot">Times Travel Việt Nam · Hotline <a href="tel:0969024222">0969.024.222</a></footer>
+  <footer class="tt-gate-foot">Times Travel Việt Nam · Hotline <a href="tel:0969024222">0969.024.222</a> · <a class="tt-zalo-oa-btn tt-gate-zalo-oa" data-tt-zalo-oa="1" href="https://zalo.me/1876348467505639140?src=qr" target="_blank" rel="noopener noreferrer">Zalo OA</a></footer>
  </div>
 </section>
 <dialog id="tt-install-guide" class="compare-dialog tt-install-dialog" aria-labelledby="tt-install-title">
@@ -173,6 +175,7 @@
  <div class="tt-company-strip" id="tt-company-strip" data-tt-slot="company-strip" aria-label="Thông tin liên hệ Times Travel">
   <div class="wrap tt-company-strip-inner">
    <span class="tt-cs-item"><strong>Hotline:</strong> <a id="tt-cs-hotline" data-tt-slot="strip-hotline" href="tel:0969024222">0969.024.222</a></span>
+   <a class="tt-cs-link tt-zalo-oa-btn" id="tt-cs-zalo-oa" data-tt-zalo-oa="1" href="https://zalo.me/1876348467505639140?src=qr" target="_blank" rel="noopener noreferrer">Zalo OA</a>
    <span class="tt-cs-sep" aria-hidden="true">·</span>
    <span class="tt-cs-item"><strong>Website:</strong> <a id="tt-cs-web" data-tt-slot="strip-web" href="https://www.timestravel.vn" target="_blank" rel="noopener">timestravel.vn</a></span>
    <span class="tt-cs-sep" aria-hidden="true">·</span>
@@ -180,7 +183,7 @@
    <span class="tt-cs-sep" aria-hidden="true">·</span>
    <a class="tt-cs-link" id="tt-cs-flight" href="http://combovere.net/" target="_blank" rel="noopener">Web vé máy bay</a>
    <span class="tt-cs-sep" aria-hidden="true">·</span>
-   <a class="tt-cs-link" id="tt-cs-zalo" data-tt-slot="strip-zalo" href="https://zalo.me/g/hhqzzj354" target="_blank" rel="noopener">Nhóm Zalo CTV</a>
+   <span class="tt-zalo-groups-inline" data-tt-zalo-groups="3"><a class="tt-cs-link tt-zalo-group-link" id="tt-cs-zalo" data-tt-slot="strip-zalo" data-tt-zalo-group="1" href="https://zalo.me/g/hhqzzj354" target="_blank" rel="noopener noreferrer">Nhóm Zalo 1</a><span class="tt-zalo-sep" aria-hidden="true">|</span><a class="tt-cs-link tt-zalo-group-link" data-tt-zalo-group="2" href="https://zalo.me/g/mrnlbq266" target="_blank" rel="noopener noreferrer">Nhóm Zalo 2</a><span class="tt-zalo-sep" aria-hidden="true">|</span><a class="tt-cs-link tt-zalo-group-link" data-tt-zalo-group="3" href="https://zalo.me/g/shnhwq822" target="_blank" rel="noopener noreferrer">Nhóm Zalo 3</a></span>
    <button type="button" class="tt-cs-dir-btn" id="tt-cs-dir-open" data-tt-slot="strip-contacts">Danh sách liên hệ (20)</button>
   </div>
  </div>
@@ -197,7 +200,7 @@
  <form class="p4block p4auth" id="access-form" hidden>
   <h1>Mã truy cập CTV</h1>
   <label for="access-code">Mã truy cập CTV</label>
-  <input type="password" id="access-code" minlength="24" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" required>
+  <span class="pw-wrap"><input type="password" id="access-code" minlength="4" maxlength="160" autocomplete="off" spellcheck="false" autocapitalize="none" required><button type="button" class="pw-toggle" id="access-code-toggle-pw" aria-label="Hiện mật khẩu" aria-pressed="false" title="Hiện mật khẩu" style="display:inline-flex;align-items:center;justify-content:center"><svg class="pw-eye-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/></svg></button></span>
   <label class="tt-check-row"><input type="checkbox" id="access-code-remember" checked><span>Ghi nhớ mã trên thiết bị này</span></label>
   <div class="p4controls"><button type="submit" class="action p4primary">Xem giá</button></div>
  </form>
@@ -352,7 +355,7 @@
     <div class="p4grid">
      <label>Email đăng nhập<input name="email" type="email" autocomplete="username" maxlength="254" placeholder="ten@timestravel.vn" required></label>
      <label>Mật khẩu
-      <span class="pw-wrap"><input name="password" id="p5-password" type="password" autocomplete="current-password" minlength="8" maxlength="128" placeholder="Tối thiểu 8 ký tự" required><button type="button" class="pw-toggle" id="p5-toggle-pw" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button></span>
+      <span class="pw-wrap"><input name="password" id="p5-password" type="password" autocomplete="current-password" minlength="8" maxlength="128" placeholder="Tối thiểu 8 ký tự" required><button type="button" class="pw-toggle" id="p5-toggle-pw" aria-label="Hiện mật khẩu" aria-pressed="false" title="Hiện mật khẩu" style="display:inline-flex;align-items:center;justify-content:center"><svg class="pw-eye-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/></svg></button></span>
      </label>
     </div>
     <label class="tt-check-row"><input type="checkbox" id="p5-auth-remember" name="remember" checked><span>Ghi nhớ đăng nhập</span></label>
@@ -390,7 +393,7 @@
   </div>
  </dialog>
  <dialog id="p6-admin" class="compare-dialog"><header class="dialog-head"><h2>Quản trị phân quyền &amp; mã</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><div class="compare-body p4input">
-  <form id="p6-code-form"><p>Phạm vi dưới đây chỉ là quyền gửi Request. Mã xem giá Apps Script cần đồng bộ thủ công theo hai danh sách đã xác minh.</p><div class="p4grid"><label>ID khách sạn đã duyệt<input name="hotels" maxlength="1200" placeholder="prince, shilla"></label><label>Số ngày hiệu lực<input name="days" type="number" min="1" max="30" value="7"></label><label>Loại mã<select name="type"><option value="group">Mã nhóm</option><option value="personal">Mã cá nhân</option></select></label><label>Mã cần thu hồi<input name="code" type="password" autocomplete="off" maxlength="160"></label></div>
+  <form id="p6-code-form"><p>Phạm vi dưới đây chỉ là quyền gửi Request. Mã xem giá Apps Script cần đồng bộ thủ công theo hai danh sách đã xác minh.</p><div class="p4grid"><label>ID khách sạn đã duyệt<input name="hotels" maxlength="1200" placeholder="prince, shilla"></label><label>Số ngày hiệu lực<input name="days" type="number" min="1" max="30" value="7"></label><label>Loại mã<select name="type"><option value="group">Mã nhóm</option><option value="personal">Mã cá nhân</option></select></label><label>Mã cần thu hồi<span class="pw-wrap"><input name="code" id="p6-revoke-code" type="password" autocomplete="off" maxlength="160"><button type="button" class="pw-toggle" id="p6-revoke-toggle-pw" aria-label="Hiện mật khẩu" aria-pressed="false" title="Hiện mật khẩu" style="display:inline-flex;align-items:center;justify-content:center"><svg class="pw-eye-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/></svg></button></span></label></div>
   <div class="p4controls"><button class="action p4primary" type="submit" value="issue">Tạo quyền gửi</button><button class="action soft" type="submit" value="revoke">Thu hồi quyền gửi</button></div></form>
   <form id="p6-assign-form" hidden><div class="p4grid"><label>UID của CTV<input name="ctvUid" required maxlength="128"></label><label>UID của Sales<input name="salesUid" required maxlength="128"></label><label>Lý do<input name="reason" minlength="3" maxlength="180" required></label></div><button class="action p4primary" type="submit">Cập nhật Sales phụ trách</button></form><textarea aria-label="Mã xem một lần" id="p6-admin-code" readonly hidden></textarea><p id="p6-admin-status" role="status"></p></div></dialog>
  <dialog id="p6-voucher-dialog" class="compare-dialog"><header class="dialog-head"><h2>Chiến dịch Voucher &amp; Ưu đãi</h2><form method="dialog"><button class="action soft">Đóng</button></form></header><form class="compare-body p4input" id="p6-voucher-form">
@@ -421,7 +424,8 @@
   <address><p><strong>Văn Phòng Hà Nội:</strong> 415 Nguyễn Khang, Cầu Giấy, Hà Nội</p>
   <p><strong>Văn Phòng Phú Thọ:</strong> LA18 Khu đô thị Thương Mại Việt Trì, Phường Việt Trì, Phú Thọ</p>
   <p><strong>Văn Phòng Đà Nẵng:</strong> 485 Trần Hưng Đạo, Phường An Hải, Đà Nẵng</p>
-  <p><strong>Hotline:</strong> <a data-tt-slot="footer-hotline" href="tel:0969024222">0969.024.222</a></p>
+  <p><strong>Hotline:</strong> <a data-tt-slot="footer-hotline" href="tel:0969024222">0969.024.222</a> <a class="tt-zalo-oa-btn tt-footer-zalo-oa" data-tt-zalo-oa="1" href="https://zalo.me/1876348467505639140?src=qr" target="_blank" rel="noopener noreferrer">Zalo OA</a></p>
+  <p><strong>Nhóm Zalo CTV:</strong> <span class="tt-zalo-groups-inline" data-tt-zalo-groups="3"><a class="tt-zalo-group-link" data-tt-zalo-group="1" href="https://zalo.me/g/hhqzzj354" target="_blank" rel="noopener noreferrer">Nhóm Zalo 1</a><span class="tt-zalo-sep" aria-hidden="true">|</span><a class="tt-zalo-group-link" data-tt-zalo-group="2" href="https://zalo.me/g/mrnlbq266" target="_blank" rel="noopener noreferrer">Nhóm Zalo 2</a><span class="tt-zalo-sep" aria-hidden="true">|</span><a class="tt-zalo-group-link" data-tt-zalo-group="3" href="https://zalo.me/g/shnhwq822" target="_blank" rel="noopener noreferrer">Nhóm Zalo 3</a></span></p>
   <p><strong>Email:</strong> <a data-tt-slot="footer-email" href="mailto:info@timestravel.vn">info@timestravel.vn</a></p></address>
  </footer>
 </main>

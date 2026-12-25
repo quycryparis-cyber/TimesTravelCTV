@@ -10,6 +10,12 @@
  * - Strictly 0 emoji, 0 hint banners, 0 "Xem toàn bảng giá" buttons.
  */
 
+import {
+  resolveStickyMirrorLayout,
+  applyStickyFirstColumnToTable,
+  markExportFlat
+} from './StickyPriceTable.js';
+
 const PRICE_LIKE_RE = /^[\s~<>±+-]*\d{1,3}(?:[.,]\d{3})+(?:\s*(?:đ|vnđ|vnd|k))?$/i;
 const DATE_TOKEN_RE = /(?:\d{1,2}\+)*\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/g;
 const DATE_TOKEN_TEST_RE = /(?:\d{1,2}\+)*\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/;
@@ -95,12 +101,15 @@ export function lockHeaderRowSpan(rows, initialHr) {
  * Zero-Active-RowSpan Slicer for modern-screenshot PNG export:
  * Never slices mid-rowSpan (protects Wyndham rs=7 and Angsana 42-row sub-headers).
  */
-export function buildSafeExportPages(rows, hr = 0, { maxBodyPx = 2600, rowHeightsPx = null } = {}) {
+export function buildSafeExportPages(rows, hr = 0, { maxBodyPx = 2600, rowHeightsPx = null, exportContainer = null } = {}) {
+  if (exportContainer) markExportFlat(exportContainer);
   const list = Array.isArray(rows) ? rows : [];
   const totalRows = list.length;
   const safeHr = Math.max(0, Math.min(Number(hr) || 0, totalRows));
   if (totalRows <= safeHr) {
-    return totalRows ? [{ headerRange: null, bodyStart: 0, bodyEnd: totalRows }] : [];
+    return totalRows
+      ? [{ headerRange: null, bodyStart: 0, bodyEnd: totalRows, exportFlat: true, exportFlatClass: 'tt-export-flat' }]
+      : [];
   }
 
   const activeSpans = new Int32Array(totalRows + 1);
@@ -144,12 +153,12 @@ export function buildSafeExportPages(rows, hr = 0, { maxBodyPx = 2600, rowHeight
 
     const startsSub = segStart > safeHr && isRepeatedSubHeader(segStart);
     if (startsSub && curStart < segStart && curHeight > 600) {
-      pages.push({ headerRange: activeHdr, bodyStart: curStart, bodyEnd: segStart });
+      pages.push({ headerRange: activeHdr, bodyStart: curStart, bodyEnd: segStart, exportFlat: true, exportFlatClass: 'tt-export-flat' });
       curStart = segStart;
       curHeight = 0;
     }
     if (curHeight > 0 && curHeight + segHeight > maxBodyPx) {
-      pages.push({ headerRange: activeHdr, bodyStart: curStart, bodyEnd: segStart });
+      pages.push({ headerRange: activeHdr, bodyStart: curStart, bodyEnd: segStart, exportFlat: true, exportFlatClass: 'tt-export-flat' });
       curStart = segStart;
       curHeight = 0;
     }
@@ -164,7 +173,7 @@ export function buildSafeExportPages(rows, hr = 0, { maxBodyPx = 2600, rowHeight
   }
 
   if (curStart < totalRows) {
-    pages.push({ headerRange: activeHdr, bodyStart: curStart, bodyEnd: totalRows });
+    pages.push({ headerRange: activeHdr, bodyStart: curStart, bodyEnd: totalRows, exportFlat: true, exportFlatClass: 'tt-export-flat' });
   }
   return pages;
 }
@@ -1077,6 +1086,7 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
   const doc = opts.document || globalThis.document;
   const markup = Number(opts.markup || 0);
   const initialWidth = Math.max(300, Number(opts.containerWidth || 375));
+  const isExportFlat = Boolean(opts.isExportFlat || opts.exportFlat || opts.disableResizeObserver || block?.exportFlat);
 
   // Pre-resolve readable foreground colors once for the entire palette (< 0.2ms)
   const resolvedPalette = (palette || [{}]).map((st) => {
@@ -1105,6 +1115,11 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
   const table = doc.createElement('table');
   table.className = 'tt-sheet-table';
   table.setAttribute('data-tt-mirror-exact', '1');
+  if (isExportFlat) {
+    markExportFlat(frame);
+    markExportFlat(scroll);
+    markExportFlat(table);
+  }
   const colgroup = doc.createElement('colgroup');
   table.appendChild(colgroup);
 
@@ -1173,8 +1188,19 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
       palette: resolvedPalette
     });
     const { scale, scaledWidth, scrollable } = computeMirrorScale(naturalWidth, vpW, logicalCols);
+    const stickyDecision = resolveStickyMirrorLayout({
+      naturalWidth,
+      viewportWidth: vpW,
+      logicalCols,
+      scrollable,
+      isExportFlat
+    });
 
-    currentScale = scale;
+    const effectiveScale = stickyDecision.disableTransformScale ? 1 : scale;
+    const effectiveScaledWidth = stickyDecision.disableTransformScale ? naturalWidth : scaledWidth;
+    const effectiveScrollable = stickyDecision.stickyActive ? true : scrollable;
+
+    currentScale = effectiveScale;
     currentNatW = naturalWidth;
 
     colgroup.replaceChildren();
@@ -1185,22 +1211,45 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
     }
 
     table.style.width = `${naturalWidth}px`;
-    table.style.transform = scale < 0.999 ? `scale(${scale})` : 'none';
-    sizer.style.width = `${scaledWidth}px`;
+    table.style.transform = effectiveScale < 0.999 ? `scale(${effectiveScale})` : 'none';
+    sizer.style.width = `${effectiveScaledWidth}px`;
 
-    const rawH = table.offsetHeight || table.scrollHeight || 0;
-    if (rawH > 0) {
-      sizer.style.height = `${Math.ceil(rawH * scale) + 2}px`;
+    if (stickyDecision.stickyActive) {
+      sizer.style.height = 'auto';
     } else {
-      // Fallback height estimation in headless/happy-dom before layout
-      const estH = Math.max(44, rows.length * 30);
-      sizer.style.height = `${Math.ceil(estH * scale) + 2}px`;
+      const rawH = table.offsetHeight || table.scrollHeight || 0;
+      if (rawH > 0) {
+        sizer.style.height = `${Math.ceil(rawH * effectiveScale) + 2}px`;
+      } else {
+        // Fallback height estimation in headless/happy-dom before layout
+        const estH = Math.max(44, rows.length * 30);
+        sizer.style.height = `${Math.ceil(estH * effectiveScale) + 2}px`;
+      }
     }
 
-    frame.setAttribute('data-scrollable', scrollable ? '1' : '0');
-    scroll.style.overflowX = scrollable ? 'auto' : 'hidden';
-    frame.classList.toggle('has-scroll-right', scrollable);
-    return { colWidths, naturalWidth, scale, scaledWidth, scrollable, logicalCols };
+    applyStickyFirstColumnToTable(table, {
+      stickyActive: stickyDecision.stickyActive,
+      wrapEl: scroll,
+      isExportFlat
+    });
+
+    frame.setAttribute('data-scrollable', effectiveScrollable ? '1' : '0');
+    frame.setAttribute('data-sticky-room', stickyDecision.stickyActive ? '1' : '0');
+    scroll.style.overflowX = effectiveScrollable ? 'auto' : 'hidden';
+    frame.classList.toggle('has-scroll-right', effectiveScrollable);
+    return {
+      colWidths,
+      naturalWidth,
+      scale,
+      scaledWidth,
+      scrollable,
+      logicalCols,
+      stickyActive: stickyDecision.stickyActive,
+      stickyReason: stickyDecision.reason,
+      disableTransformScale: stickyDecision.disableTransformScale,
+      effectiveScale,
+      effectiveScrollable
+    };
   };
 
   const initialMetrics = syncLayout(initialWidth);
@@ -1212,7 +1261,7 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
   let roTable = null;
   let destroyed = false;
 
-  if (typeof globalThis.ResizeObserver === 'function') {
+  if (!opts.disableResizeObserver && typeof globalThis.ResizeObserver === 'function') {
     let timer = null;
     roOuter = new globalThis.ResizeObserver(() => {
       if (destroyed) return;
@@ -1223,9 +1272,13 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
 
     roTable = new globalThis.ResizeObserver(() => {
       if (destroyed) return;
-      const rawH = table.offsetHeight || 0;
-      if (rawH > 0) {
-        sizer.style.height = `${Math.ceil(rawH * currentScale) + 2}px`;
+      if (frame.getAttribute('data-sticky-room') === '1') {
+        sizer.style.height = 'auto';
+      } else {
+        const rawH = table.offsetHeight || 0;
+        if (rawH > 0) {
+          sizer.style.height = `${Math.ceil(rawH * currentScale) + 2}px`;
+        }
       }
       updateScrollShadow();
     });

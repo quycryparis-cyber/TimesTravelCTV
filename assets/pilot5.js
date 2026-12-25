@@ -9,6 +9,11 @@ import {renderRequestDetailActions} from '../src/views/RequestDetailActions.js';
 import {renderChatbot} from '../src/views/Chatbot.js';
 import {clearAppState} from '../src/SessionState.js';
 import {createCacheStore} from '../src/CacheStore.js';
+import {
+ getCompanyHotline,
+ getCompanyZaloOa,
+ getCompanyZaloGroups
+} from '../src/utils/CompanyContactsConfig.js';
 
 export const PENDING_APPROVAL_MESSAGE='Tài khoản của bạn đã đăng ký thành công và đang chờ Quản trị viên (chị Linh) phê duyệt mở quyền xem bảng giá CTV';
 export const PENDING_REG_PROOF_KEY='tt_pending_reg_proof_v1';
@@ -359,6 +364,178 @@ export function initPasswordEyeToggles(root=globalThis.document){
   }
  }
  return bound;
+}
+
+function createPilotZaloOaAnchor(doc,directory,className='action soft tt-zalo-oa-btn'){
+ const oa=getCompanyZaloOa(directory);
+ const a=doc.createElement('a');
+ a.className=className;
+ a.setAttribute('data-tt-zalo-oa','1');
+ a.href=oa.url;
+ a.target='_blank';
+ a.rel='noopener noreferrer';
+ a.textContent=oa.label;
+ return a;
+}
+
+function createPilotZaloGroupsInline(doc,directory,{firstLinkId='',firstLinkSlot='',linkClass='tt-zalo-group-link'}={}){
+ const groups=getCompanyZaloGroups(directory);
+ const wrap=doc.createElement('span');
+ wrap.className='tt-zalo-groups-inline';
+ wrap.setAttribute('data-tt-zalo-groups',String(groups.length));
+ groups.forEach((g,idx)=>{
+  if(idx>0){
+   const sep=doc.createElement('span');
+   sep.className='tt-zalo-sep';
+   sep.setAttribute('aria-hidden','true');
+   sep.textContent='|';
+   wrap.appendChild(sep);
+  }
+  const a=doc.createElement('a');
+  a.className=linkClass;
+  if(idx===0&&firstLinkId)a.id=firstLinkId;
+  if(idx===0&&firstLinkSlot)a.setAttribute('data-tt-slot',firstLinkSlot);
+  a.setAttribute('data-tt-zalo-group',String(g.index));
+  a.href=g.url;
+  a.target='_blank';
+  a.rel='noopener noreferrer';
+  a.textContent=g.label;
+  wrap.appendChild(a);
+ });
+ return wrap;
+}
+
+export function buildPilotCompanyContactChannels(doc=globalThis.document,directory=DEFAULT_COMPANY_DIRECTORY){
+ const d=doc||globalThis.document;
+ const hotline=getCompanyHotline(directory);
+ const box=d.createElement('div');
+ box.className='tt-pilot-contact-channels';
+ box.setAttribute('data-tt-pilot-contacts','1');
+
+ const pair=d.createElement('div');
+ pair.className='tt-hotline-oa-pair';
+ const callHot=d.createElement('a');
+ callHot.className='action p4primary tt-hotline-call-btn';
+ callHot.setAttribute('data-tt-hotline-btn','1');
+ callHot.href=hotline.href;
+ callHot.title=`Hotline ${hotline.display}`;
+ callHot.textContent=hotline.label;
+ const oaBtn=createPilotZaloOaAnchor(d,directory,'action soft tt-zalo-oa-btn');
+ pair.append(callHot,oaBtn);
+
+ const grpRow=d.createElement('div');
+ grpRow.className='tt-zalo-groups-row';
+ const grpLabel=d.createElement('strong');
+ grpLabel.textContent='Nhóm Zalo CTV:';
+ grpRow.append(grpLabel,createPilotZaloGroupsInline(d,directory));
+
+ box.append(pair,grpRow);
+ return box;
+}
+
+let syncingPilotContacts=false;
+export function syncCompanyContactsUi(doc=globalThis.document,directory=DEFAULT_COMPANY_DIRECTORY){
+ const d=doc||globalThis.document;
+ if(!d||syncingPilotContacts)return;
+ syncingPilotContacts=true;
+ try{
+  const dir=directory||DEFAULT_COMPANY_DIRECTORY;
+  // 1. Contact directory modal (#tt-contact-company): Zalo OA beside Hotline + 3 CTV Zalo groups
+  const comp=d.getElementById('tt-contact-company');
+  if(comp){
+   if(!comp.childElementCount){
+    comp.appendChild(buildPilotCompanyContactChannels(d,dir));
+   }else{
+    const hotBtn=comp.querySelector('.tt-hotline-call-btn, a[href^="tel:"]');
+    if(hotBtn&&!comp.querySelector('[data-tt-zalo-oa="1"]')){
+     const oaBtn=createPilotZaloOaAnchor(d,dir,'action soft tt-zalo-oa-btn');
+     if(hotBtn.parentNode){
+      hotBtn.parentNode.insertBefore(oaBtn,hotBtn.nextSibling);
+     }
+    }
+    if(!comp.querySelector('[data-tt-zalo-groups="3"]')){
+     const linksRow=comp.querySelector('.tt-contact-links');
+     const inlineGroups=createPilotZaloGroupsInline(d,dir);
+     if(linksRow){
+      const oldZalo=linksRow.querySelector('a[href*="zalo.me/g/"]');
+      if(oldZalo&&oldZalo.parentNode){
+       oldZalo.parentNode.replaceChild(inlineGroups,oldZalo);
+      }else{
+       linksRow.appendChild(inlineGroups);
+      }
+     }else{
+      const grpRow=d.createElement('div');
+      grpRow.className='tt-zalo-groups-row';
+      const lbl=d.createElement('strong');
+      lbl.textContent='Nhóm Zalo CTV:';
+      grpRow.append(lbl,inlineGroups);
+      comp.appendChild(grpRow);
+     }
+    }
+   }
+  }
+
+  // 2. Help / Support modal (#p6-support / #p6-support-form): Hotline + Zalo OA + 3 Zalo groups
+  const supportHost=d.getElementById('p6-support-form')||d.getElementById('p6-support');
+  if(supportHost){
+   let supportContacts=supportHost.querySelector('[data-tt-support-contacts="1"]');
+   if(!supportContacts){
+    supportContacts=d.createElement('div');
+    supportContacts.className='tt-support-quick-contacts';
+    supportContacts.setAttribute('data-tt-support-contacts','1');
+    supportHost.insertBefore(supportContacts,supportHost.firstChild);
+   }
+   supportContacts.replaceChildren(buildPilotCompanyContactChannels(d,dir));
+  }
+
+  // 3. Company strip (#tt-company-strip): upgrade single Zalo link -> 3 groups + add Zalo OA beside Hotline
+  const strip=d.getElementById('tt-company-strip');
+  if(strip){
+   const stripHot=d.getElementById('tt-cs-hotline');
+   if(stripHot&&!strip.querySelector('[data-tt-zalo-oa="1"]')){
+    const oaBtn=createPilotZaloOaAnchor(d,dir,'tt-cs-link tt-zalo-oa-btn');
+    const hotItem=stripHot.closest?.('.tt-cs-item')||stripHot;
+    if(hotItem.parentNode){
+     hotItem.parentNode.insertBefore(oaBtn,hotItem.nextSibling);
+    }
+   }
+   const oldStripZalo=d.getElementById('tt-cs-zalo');
+   if(oldStripZalo&&!strip.querySelector('[data-tt-zalo-groups="3"]')){
+    const inlineGroups=createPilotZaloGroupsInline(d,dir,{
+     firstLinkId:'tt-cs-zalo',
+     firstLinkSlot:'strip-zalo',
+     linkClass:'tt-cs-link tt-zalo-group-link'
+    });
+    if(oldStripZalo.parentNode){
+     oldStripZalo.parentNode.replaceChild(inlineGroups,oldStripZalo);
+    }
+   }
+  }
+
+  // 4. Pending CTV gate box (#tt-gate-pending-box): quick support channels
+  const pendingBox=d.getElementById('tt-gate-pending-box');
+  if(pendingBox&&!pendingBox.querySelector('[data-tt-pilot-contacts="1"]')){
+   pendingBox.appendChild(buildPilotCompanyContactChannels(d,dir));
+  }
+ }finally{
+  syncingPilotContacts=false;
+ }
+}
+
+let contactCompanyObserver=null;
+function observeContactCompanyModal(doc=globalThis.document){
+ const d=doc||globalThis.document;
+ const comp=d?.getElementById?.('tt-contact-company');
+ if(!comp||typeof globalThis.MutationObserver!=='function')return;
+ if(contactCompanyObserver){
+  try{contactCompanyObserver.disconnect();}catch(_){}
+  contactCompanyObserver=null;
+ }
+ contactCompanyObserver=new globalThis.MutationObserver(()=>{
+  if(syncingPilotContacts)return;
+  syncCompanyContactsUi(d,context?.directory||DEFAULT_COMPANY_DIRECTORY);
+ });
+ contactCompanyObserver.observe(comp,{childList:true});
 }
 
 let activeGateTab='code',lastAuthenticatedUid='',wasLastStateUnlocked=false,authBootDone=false;
@@ -1353,6 +1530,7 @@ function openVoucherConfig(){
 }
 function openSupport(requestId){
  const f=$('p6-support-form');f.reset();delete f.dataset.key;f.querySelector('button[type=submit]').disabled=false;f.dataset.requestId=requestId;say('p6-support-status','');
+ syncCompanyContactsUi(document,context?.directory||DEFAULT_COMPANY_DIRECTORY);
  $('p6-support').showModal();
 }
 
@@ -1548,6 +1726,8 @@ export async function initP5(opts={}){
   gateRoot.addEventListener('pointerdown',e=>{if(!computeApprovalState().isBlockedPendingOrRejected&&e.target?.closest?.('input,select,textarea,[data-gate-tab]'))gateUserInteracting=true;});
  }
  initPasswordEyeToggles(document);
+ syncCompanyContactsUi(document,DEFAULT_COMPANY_DIRECTORY);
+ observeContactCompanyModal(document);
 
  const getOtpActionBtn=()=>$('gate-resend-otp-btn')||$('gate-send-otp-btn');
 
