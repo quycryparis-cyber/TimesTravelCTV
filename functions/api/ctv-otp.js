@@ -185,15 +185,30 @@ async function readActiveOtpNonce(kv, activeKey, nowMs) {
   return String(hit.nonce || '');
 }
 
-function hasZaloLiveCredentials(env) {
+function hasZaloLiveCredentials(env, kvHasToken = false) {
   const tpl = String(env?.ZALO_OTP_TEMPLATE_ID || '').trim();
   if (!tpl) return false;
   if (String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim()) return true;
+  if (kvHasToken && String(env?.ZALO_APP_ID || '').trim() && String(env?.ZALO_APP_SECRET || '').trim()) return true;
   return Boolean(
     String(env?.ZALO_APP_ID || '').trim()
     && String(env?.ZALO_APP_SECRET || '').trim()
     && String(env?.ZALO_ZNS_REFRESH_TOKEN || '').trim()
   );
+}
+
+async function readKvZaloTokenStatus(env) {
+  const kv = env?.TT_SEC_KV;
+  if (!kv || typeof kv.get !== 'function') return { hasToken: false, oaId: '' };
+  try {
+    const raw = await kv.get('zalo_oa_token_v4');
+    if (!raw) return { hasToken: false, oaId: '' };
+    const parsed = JSON.parse(raw);
+    const hasToken = Boolean(parsed && (parsed.refreshToken || parsed.accessToken));
+    return { hasToken, oaId: String(parsed?.oaId || '') };
+  } catch {
+    return { hasToken: false, oaId: '' };
+  }
 }
 
 /**
@@ -992,13 +1007,14 @@ async function sendViaGasEmail({ email, otpCode, fullName, nowSec, secret, env, 
   }
 }
 
-function buildZaloReadiness(env, zaloLive) {
+function buildZaloReadiness(env, zaloLive, kvTokenInfo = null) {
   const hasAppId = Boolean(String(env?.ZALO_APP_ID || '').trim());
   const hasAppSecret = Boolean(String(env?.ZALO_APP_SECRET || '').trim());
   const hasTemplateId = Boolean(String(env?.ZALO_OTP_TEMPLATE_ID || '').trim());
   const hasAccessOrRefreshToken = Boolean(
     String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim()
     || String(env?.ZALO_ZNS_REFRESH_TOKEN || '').trim()
+    || kvTokenInfo?.hasToken
   );
   const zaloPilotMode = String(env?.ZALO_OTP_PILOT_MODE || env?.OTP_PILOT_MODE || '').trim().toLowerCase() || 'off';
   const liveDeliveryReady = Boolean(zaloLive);
@@ -1070,17 +1086,95 @@ function buildZaloReadiness(env, zaloLive) {
   };
 }
 
+function renderZaloOauthHtml({ ok = false, title = '', detail = '', status = 200 } = {}) {
+  const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const badgeColor = ok ? '#0f766e' : '#b45309';
+  const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title></head><body style="font-family:system-ui,-apple-system,sans-serif;background:#faf7f4;color:#111827;margin:0;padding:32px 16px;display:flex;justify-content:center;"><div style="max-width:560px;width:100%;background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:24px;box-shadow:0 8px 24px rgba(0,0,0,.06);"><div style="display:inline-block;padding:4px 12px;border-radius:999px;background:${badgeColor};color:#fff;font-size:12px;font-weight:700;margin-bottom:12px;">${ok ? 'ỦY QUYỀN THÀNH CÔNG' : 'CẦN BỔ SUNG CẤU HÌNH'}</div><h1 style="margin:0 0 10px;font-size:20px;line-height:1.35;">${esc(title)}</h1><p style="margin:0 0 18px;font-size:14.5px;line-height:1.6;color:#374151;">${esc(detail)}</p><a href="https://ctv.timestravel.vn/KLV" style="display:inline-block;padding:10px 16px;border-radius:10px;background:#9e1b43;color:#fff;text-decoration:none;font-weight:600;font-size:14px;">Quay về Khu làm việc Times Travel</a></div></body></html>`;
+  return new Response(html, {
+    status,
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }
+  });
+}
+
 export async function onRequestGet(context) {
   const { request, env } = context;
+  const fetcher = context.fetcher || fetch;
   const url = new URL(request.url);
+
+  // Zalo OA v4 OAuth Callback (?code=...&oa_id=...): exchanges authorization_code -> stores access/refresh tokens in TT_SEC_KV
+  const oauthCode = String(url.searchParams.get('code') || '').trim();
+  const oauthOaId = String(url.searchParams.get('oa_id') || '').trim();
+  if (oauthCode) {
+    const appId = String(env?.ZALO_APP_ID || '').trim();
+    const appSecret = String(env?.ZALO_APP_SECRET || '').trim();
+    if (!appId || !appSecret) {
+      return renderZaloOauthHtml({
+        ok: false,
+        status: 503,
+        title: 'Đã nhận mã ủy quyền Zalo OA, nhưng thiếu ZALO_APP_ID / ZALO_APP_SECRET trên Cloudflare',
+        detail: 'Vui lòng nạp ZALO_APP_ID (3056119660362701399) và ZALO_APP_SECRET vào Cloudflare Pages -> Settings -> Variables and Secrets (Production), lưu & redeploy, rồi bấm lại đường dẫn ủy quyền Zalo OA 1 lần nữa để hệ thống tự động đổi và lưu Token bảo mật.'
+      });
+    }
+    try {
+      const formBody = new URLSearchParams({
+        app_id: appId,
+        code: oauthCode,
+        grant_type: 'authorization_code'
+      });
+      const tokenRes = await fetcher('https://oauth.zaloapp.com/v4/oa/access_token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          secret_key: appSecret
+        },
+        body: formBody.toString()
+      });
+      const tokenData = await tokenRes.json().catch(() => null);
+      if (!tokenRes.ok || !tokenData?.access_token) {
+        return renderZaloOauthHtml({
+          ok: false,
+          status: 502,
+          title: 'Đổi mã ủy quyền Zalo OA chưa thành công',
+          detail: `Zalo trả về lỗi (${String(tokenData?.error_name || tokenData?.error || tokenRes.status)}): ${String(tokenData?.error_description || 'Mã ủy quyền có thể đã hết hạn hoặc ZALO_APP_SECRET chưa khớp. Vui lòng kiểm tra ZALO_APP_SECRET và mở lại link ủy quyền.')}`
+        });
+      }
+      const nowMs = Date.now();
+      const expSec = Math.max(3600, Number(tokenData.expires_in) || 90000);
+      const nextCache = {
+        accessToken: String(tokenData.access_token),
+        refreshToken: String(tokenData.refresh_token || ''),
+        oaId: oauthOaId,
+        expiresAtMs: nowMs + expSec * 1000,
+        updatedAt: new Date(nowMs).toISOString()
+      };
+      if (env?.TT_SEC_KV && typeof env.TT_SEC_KV.put === 'function') {
+        await env.TT_SEC_KV.put('zalo_oa_token_v4', JSON.stringify(nextCache), { expirationTtl: 90 * 24 * 3600 });
+      }
+      return renderZaloOauthHtml({
+        ok: true,
+        status: 200,
+        title: `Đã ủy quyền Zalo OA ${oauthOaId ? `(${oauthOaId}) ` : ''}thành công!`,
+        detail: 'Hệ thống Times Travel đã tự động đổi và lưu bảo mật Access Token + Refresh Token OA v4 vào Cloudflare KV (tự làm mới định kỳ, không cần copy thủ công). Bạn có thể quay về Zalo Cloud để tạo Mẫu ZNS OTP và kiểm tra thẻ Zalo OTP xanh trong Khu làm việc.'
+      });
+    } catch {
+      return renderZaloOauthHtml({
+        ok: false,
+        status: 502,
+        title: 'Kết nối tới máy chủ Zalo OAuth bị gián đoạn',
+        detail: 'Vui lòng mở lại đường dẫn ủy quyền Zalo OA sau vài giây.'
+      });
+    }
+  }
+
   const action = String(url.searchParams.get('action') || 'capabilities').toLowerCase();
   if (action !== 'capabilities') {
     return jsonResponse({ ok: false, error: 'INVALID_ACTION' }, 400);
   }
   const dataEnv = resolveOtpDataEnv(request, env);
-  const zaloLive = hasZaloLiveCredentials(env);
+  const kvTokenInfo = await readKvZaloTokenStatus(env);
+  const zaloLive = hasZaloLiveCredentials(env, kvTokenInfo.hasToken);
   const zaloPilotSim = isZaloPilotSimEnabled(request, env, 'zalo');
-  const zaloReadiness = buildZaloReadiness(env, zaloLive);
+  const zaloReadiness = buildZaloReadiness(env, zaloLive, kvTokenInfo);
   return jsonResponse({
     ok: true,
     email: true,
@@ -1139,7 +1233,8 @@ export async function onRequestPost(context) {
     const rawChannel = String(body?.channel || 'zalo').trim().toLowerCase();
     const dataEnv = resolveOtpDataEnv(request, env);
     const isZaloFlow = rawChannel === 'zalo' || rawChannel === 'zalo_pilot_sim';
-    const zaloLive = hasZaloLiveCredentials(env);
+    const kvTokenInfo = isZaloFlow ? await readKvZaloTokenStatus(env) : { hasToken: false };
+    const zaloLive = hasZaloLiveCredentials(env, kvTokenInfo.hasToken);
     const pilotSimAllowed = isZaloFlow && isZaloPilotSimEnabled(request, env, rawChannel);
     const effectiveChannel = isZaloFlow
       ? (pilotSimAllowed ? 'zalo_pilot_sim' : 'zalo')
