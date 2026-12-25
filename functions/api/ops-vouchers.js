@@ -75,8 +75,16 @@ import {
   sanitizeReceiptPdfPayload,
   canExportOfficialReceiptPdf,
   isVerifiedCashVoucher,
-  UNVERIFIED_RECEIPT_PDF_REASON
+  UNVERIFIED_RECEIPT_PDF_REASON,
+  ACCOUNTING_SUBROLES,
+  resolveAccountingSubrole,
+  stripRestrictedFieldsForAccountingSubrole,
+  classifyCodPriorityBucketVn,
+  evaluateSufficientReceiptForDisbursement,
+  detectDuplicatePaymentRequest,
+  checkBeneficiaryBankChanged
 } from '../_lib/opsFinanceSchema.js';
+import { assertAccountingSubroleAllowed } from '../_lib/opsPolicyGuards.js';
 import {
   resolveOpsActor,
   loadOpsSystemConfig,
@@ -137,6 +145,131 @@ const VOUCHER_WRITE_ACTIONS = new Set([
   'record_director_debt_movement',
   'split_reserve_fund_tx'
 ]);
+
+const TAX_ACCOUNTANT_BLOCKED_ACTIONS = new Set([
+  'list_payment_hub',
+  'create_payment_request',
+  'mark_payment_transferred',
+  'create_advance_request',
+  'approve_advance_request',
+  'settle_advance_request',
+  'create',
+  'create_receipt',
+  'approve_pending_receipt',
+  'confirm_pending_receipt',
+  'convert_pending_to_order',
+  'void_voucher',
+  'cancel_pending_receipt',
+  'create_fund_transfer',
+  'create_adjustment',
+  'close_operating_period',
+  'create_period_adjustment',
+  'approve_period_adjustment',
+  'list_director_debt',
+  'record_director_debt_movement',
+  'set_director_opening_balance',
+  'manage_director_party',
+  'list_reserve_funds',
+  'save_reserve_fund_budget',
+  'split_reserve_fund_tx'
+]);
+
+const PAYMENT_ACCOUNTANT_BLOCKED_ACTIONS = new Set([
+  'approve_advance_request',
+  'close_operating_period',
+  'create_period_adjustment',
+  'approve_period_adjustment',
+  'list_director_debt',
+  'record_director_debt_movement',
+  'set_director_opening_balance',
+  'manage_director_party',
+  'list_reserve_funds',
+  'save_reserve_fund_budget',
+  'split_reserve_fund_tx'
+]);
+
+const PAYMENT_HUB_RECORD_KINDS = new Set(['payment_request', 'advance_request']);
+const VALID_ADVANCE_TYPES = new Set(['booking_advance', 'staff_advance']);
+
+function isPaymentHubRecord(doc) {
+  if (!doc || typeof doc !== 'object') return false;
+  return PAYMENT_HUB_RECORD_KINDS.has(String(doc.recordKind || '').trim().toLowerCase());
+}
+
+function deepStripForAccountingSubrole(payload, actor) {
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole !== ACCOUNTING_SUBROLES.TAX && subrole !== ACCOUNTING_SUBROLES.PAYMENT) {
+    return payload;
+  }
+  const walk = (node) => {
+    if (node === null || node === undefined || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map((el) => walk(el));
+    const stripped = stripRestrictedFieldsForAccountingSubrole(node, actor);
+    const out = {};
+    for (const [k, v] of Object.entries(stripped)) {
+      out[k] = (v && typeof v === 'object') ? walk(v) : v;
+    }
+    return out;
+  };
+  return walk(payload);
+}
+
+function normalizePaymentSourceGroup(raw) {
+  const u = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+  if (!u || u === 'ALL') return 'ALL';
+  if (u === 'COMPANY_ACCOUNT' || u === 'COMPANY_BANK' || u === 'COMPANY' || u === 'TK_CONG_TY') return 'COMPANY_ACCOUNT';
+  if (u === 'PERSONAL_ACCOUNT' || u === 'PERSONAL' || u === 'PL_ACCOUNT' || u === 'NTS_ACCOUNT' || u === 'TK_CA_NHAN') return 'PERSONAL_ACCOUNT';
+  if (u === 'CASH' || u === 'TIEN_MAT' || u === 'OTHER_SOURCE') return 'CASH';
+  if (u === 'SUPPLIER_FUND_OFFSET' || u === 'BU_TRU_QUY' || u === 'SUPPLIER_CREDIT_OFFSET') return 'SUPPLIER_FUND_OFFSET';
+  return 'COMPANY_ACCOUNT';
+}
+
+function canActorViewPaymentHub(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (resolveAccountingSubrole(actor) === ACCOUNTING_SUBROLES.TAX) return false;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.staffRole === 'founder'
+    || actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
+    || actor.isPaymentAccountant === true
+    || actor.canExecutePayment === true
+    || resolveAccountingSubrole(actor) === ACCOUNTING_SUBROLES.GENERAL
+    || resolveAccountingSubrole(actor) === ACCOUNTING_SUBROLES.PAYMENT
+  );
+}
+
+function canActorExecutePaymentHubMutation(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (isPilotPersonaReadOnly(actor) || actor.pilotPersonaActive) return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.TAX) return false;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
+    || actor.isPaymentAccountant === true
+    || actor.canExecutePayment === true
+    || subrole === ACCOUNTING_SUBROLES.GENERAL
+    || subrole === ACCOUNTING_SUBROLES.PAYMENT
+  );
+}
+
+function canActorApproveAdvanceRequest(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (isPilotPersonaReadOnly(actor) || actor.pilotPersonaActive) return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.TAX || subrole === ACCOUNTING_SUBROLES.PAYMENT) return false;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.staffRole === 'founder'
+    || actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
+    || subrole === ACCOUNTING_SUBROLES.GENERAL
+  );
+}
 
 const VALID_APPROVAL_STATUSES = new Set(['draft', 'pending_approval', 'approved', 'rejected']);
 
@@ -863,6 +996,7 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
 
   for (const row of (listRes?.docs || [])) {
     const v = { ...(row.data || {}), voucherNo: String(row.data?.voucherNo || row.id || '') };
+    if (isPaymentHubRecord(v)) continue;
     const vEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
     if (vEnv !== targetEnv) continue;
     const rawVt = normalizeVoucherType(v.voucherType);
@@ -983,7 +1117,7 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     summary.operatingExpensesByGroup = operatingExpensesByGroup;
   }
 
-  return jsonResponse({
+  return jsonResponse(deepStripForAccountingSubrole({
     ok: true,
     dataEnv: targetEnv,
     canMutateVouchers: canActorMutateVouchers(actor),
@@ -992,7 +1126,7 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     closures,
     order: toOrderFinanceSnapshot(orderObj, actor),
     summary
-  }, 200, corsHeaders);
+  }, actor), 200, corsHeaders);
 }
 
 async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, corsHeaders) {
@@ -3557,6 +3691,7 @@ async function handleCloseOperatingPeriod(env, saToken, actor, config, body, fet
 
   for (const row of voucherRows) {
     const v = row?.data || {};
+    if (isPaymentHubRecord(v)) continue;
     if (v.status === 'voided' || v.status === 'pending') continue;
     const vEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
     if (vEnv !== targetEnv) continue;
@@ -3669,6 +3804,7 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
   const linkedGdIdsOfPendingPtc = new Set();
   for (const row of (voucherList?.docs || [])) {
     const v = row?.data || {};
+    if (isPaymentHubRecord(v)) continue;
     const vNo = String(v.voucherNo || row.id || '').trim();
     if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
     const vt = normalizeVoucherType(v.voucherType);
@@ -3848,7 +3984,7 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
 
   const paymentDueReminder24h = evaluatePaymentDueReminder24h(visibleActiveOrdersForDue, actor, hubNowMs);
 
-  return jsonResponse({
+  return jsonResponse(deepStripForAccountingSubrole({
     ok: true,
     dataEnv: targetEnv,
     ym: targetYm,
@@ -3897,7 +4033,7 @@ async function handleFinanceHubSummary(env, saToken, actor, config, body, fetche
     upcomingDebtCount,
     paymentDueReminder24hCount: paymentDueReminder24h.count,
     totalMyTasks
-  }, 200, corsHeaders);
+  }, actor), 200, corsHeaders);
 }
 
 /**
@@ -3928,6 +4064,7 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
   const amountByOrder = new Map();
   for (const row of (voucherRes?.docs || [])) {
     const v = row?.data || {};
+    if (isPaymentHubRecord(v)) continue;
     if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
     if (String(v.status || 'active').toLowerCase() === 'voided') continue;
     if (normalizeVoucherType(v.voucherType) !== VOUCHER_TYPES.RECEIPT) continue;
@@ -5538,6 +5675,1178 @@ async function handleSplitReserveFundTx(env, saToken, actor, config, body, fetch
   }, 200, corsHeaders);
 }
 
+/* ============================================================================
+ * v6.8.43 (T21-M03 & M15B #1/#2) — Payment Hub, Real-Date COD, Sufficient
+ * Receipt Gate, Advance Lifecycle & Anti-Duplicate / Bank-Change Lock
+ * Stored additively inside OPS_COLLECTIONS.VOUCHERS_CASH via recordKind:
+ *   - 'payment_request'
+ *   - 'advance_request'
+ * ZERO new Firestore collections; ZERO corruption of computeThreeFinancialMetrics.
+ * ============================================================================ */
+
+function normalizeOrderCodesList(rawOrderCodes, primaryOrderCode = '') {
+  const out = [];
+  const seen = new Set();
+  const pushOne = (raw) => {
+    const clean = cleanOpsDocId(String(raw || '').trim().toUpperCase(), 48).toUpperCase();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  };
+  if (Array.isArray(rawOrderCodes)) {
+    for (const c of rawOrderCodes) pushOne(c);
+  } else if (typeof rawOrderCodes === 'string' && rawOrderCodes.trim()) {
+    for (const part of rawOrderCodes.split(/[,;\n\r\s]+/)) pushOne(part);
+  }
+  if (primaryOrderCode) pushOne(primaryOrderCode);
+  return out;
+}
+
+function extractBeneficiaryBank(raw = {}) {
+  const src = (raw?.beneficiaryBank && typeof raw.beneficiaryBank === 'object') ? raw.beneficiaryBank : raw;
+  const bankAccountNumber = sanitizeOpsText(src?.bankAccountNumber || src?.accountNumber || raw?.bankAccountNumber || '', 64);
+  const bankName = sanitizeOpsText(src?.bankName || raw?.bankName || '', 120);
+  const bankAccountHolder = sanitizeOpsText(src?.bankAccountHolder || src?.accountHolder || raw?.bankAccountHolder || '', 140);
+  if (!bankAccountNumber && !bankName && !bankAccountHolder) return null;
+  return { bankAccountNumber, bankName, bankAccountHolder };
+}
+
+function extractApprovedSupplierBank(supDoc = null) {
+  if (!supDoc || typeof supDoc !== 'object') return null;
+  const nested = (supDoc.approvedBankProfile && typeof supDoc.approvedBankProfile === 'object')
+    ? supDoc.approvedBankProfile
+    : ((supDoc.bankInfo && typeof supDoc.bankInfo === 'object') ? supDoc.bankInfo : supDoc);
+  const bankAccountNumber = sanitizeOpsText(nested.bankAccountNumber || nested.accountNumber || supDoc.bankAccountNumber || supDoc.accountNumber || '', 64);
+  const bankName = sanitizeOpsText(nested.bankName || supDoc.bankName || '', 120);
+  const bankAccountHolder = sanitizeOpsText(nested.bankAccountHolder || nested.accountHolder || supDoc.bankAccountHolder || supDoc.accountHolder || '', 140);
+  if (!bankAccountNumber && !bankName && !bankAccountHolder) return null;
+  return { bankAccountNumber, bankName, bankAccountHolder };
+}
+
+function matchesPaymentHubSearch(item, qFolded) {
+  if (!qFolded) return true;
+  const parts = [
+    item.requestId,
+    item.advanceId,
+    item.voucherNo,
+    item.orderCode,
+    ...(Array.isArray(item.orderCodes) ? item.orderCodes : []),
+    item.supplierCode,
+    item.supplierName,
+    item.guestRepName,
+    item.staffId,
+    item.staffName,
+    item.staffEmail,
+    item.uncRef,
+    item.reason,
+    item.note,
+    item.beneficiaryBank?.bankAccountNumber,
+    item.beneficiaryBank?.bankName,
+    item.beneficiaryBank?.bankAccountHolder
+  ];
+  return foldVi(parts.filter(Boolean).join(' ')).includes(qFolded);
+}
+
+function matchesPaymentSourceFilter(recordSource, sourceFilter) {
+  if (!sourceFilter || sourceFilter === 'ALL') return true;
+  return normalizePaymentSourceGroup(recordSource) === sourceFilter;
+}
+
+function isBankTxReconciledForPaymentRequest(pr, bankTxs) {
+  if (!pr || !Array.isArray(bankTxs) || !bankTxs.length) return null;
+  const prId = String(pr.requestId || pr.id || pr.voucherNo || '').trim().toUpperCase();
+  const prUnc = String(pr.uncRef || '').trim().toUpperCase();
+  const explicitTxId = String(pr.reconciledBankTxId || pr.bankTxId || '').trim().toUpperCase();
+  for (const tx of bankTxs) {
+    if (!tx) continue;
+    const txId = String(tx.txId || tx.id || '').trim().toUpperCase();
+    const txLinkedReq = String(tx.linkedPaymentRequestId || tx.paymentRequestId || '').trim().toUpperCase();
+    const txUnc = String(tx.uncRef || tx.bankRef || tx.referenceCode || '').trim().toUpperCase();
+    const isReconciledTx = tx.reconciled === true
+      || String(tx.status || '').trim().toLowerCase() === 'reconciled'
+      || String(tx.reconcileStatus || '').trim().toLowerCase() === 'reconciled'
+      || Number(tx.allocatedAmount || 0) > 0;
+    if (explicitTxId && txId && explicitTxId === txId) return tx;
+    if (prId && txLinkedReq && txLinkedReq === prId) return tx;
+    if (prUnc && txUnc && prUnc === txUnc && isReconciledTx) return tx;
+  }
+  return null;
+}
+
+async function handleListPaymentHub(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const subroleErr = assertAccountingSubroleAllowed(
+    actor,
+    [ACCOUNTING_SUBROLES.GENERAL, ACCOUNTING_SUBROLES.PAYMENT],
+    corsHeaders
+  );
+  if (subroleErr) return subroleErr;
+  if (!canActorViewPaymentHub(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'PAYMENT_HUB_FORBIDDEN', message: 'Bạn không có quyền truy cập khu vực Thanh toán.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const qRaw = sanitizeOpsText(body?.q || '', 120);
+  const qFolded = foldVi(qRaw);
+  const sourceFilter = normalizePaymentSourceGroup(body?.sourceFilter || 'ALL');
+  const nowMs = Number.isFinite(Number(body?.nowMs)) ? Number(body.nowMs) : Date.now();
+  const codBucketFilter = String(body?.codBucket || '').trim().toLowerCase();
+
+  const [voucherList, orderList, bankTxList] = await Promise.all([
+    fsListCollection(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] })),
+    fsListCollection(env, saToken, OPS_COLLECTIONS.ORDERS, { pageSize: 400 }, fetcher).catch(() => ({ docs: [] })),
+    fsListCollection(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, { pageSize: 400 }, fetcher).catch(() => ({ docs: [] }))
+  ]);
+
+  const bankTxs = [];
+  for (const row of (bankTxList?.docs || [])) {
+    const t = row?.data || {};
+    if ((t.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    bankTxs.push({ txId: String(t.txId || row.id || ''), ...t });
+  }
+
+  const allPaymentRequests = [];
+  const allAdvances = [];
+  const approvedAdvanceByOrder = new Map();
+
+  for (const row of (voucherList?.docs || [])) {
+    const d = row?.data || {};
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (d.isDeleted === true || String(d.status || '').toLowerCase() === 'voided') continue;
+    const rk = String(d.recordKind || '').trim().toLowerCase();
+    if (rk === 'payment_request') {
+      const reqId = String(d.requestId || d.voucherNo || row.id || '');
+      const srcGrp = normalizePaymentSourceGroup(d.sourceGroup || d.accountGroup || d.fundAccountGroup || 'COMPANY_ACCOUNT');
+      const pr = {
+        ...d,
+        id: reqId,
+        requestId: reqId,
+        voucherNo: reqId,
+        sourceGroup: srcGrp,
+        amountVnd: Math.max(0, Math.round(Number(d.amountVnd ?? d.amount) || 0)),
+        creditOffsetVnd: Math.max(0, Math.round(Number(d.creditOffsetVnd) || 0)),
+        orderCodes: normalizeOrderCodesList(d.orderCodes, d.orderCode)
+      };
+      allPaymentRequests.push(pr);
+    } else if (rk === 'advance_request') {
+      const advId = String(d.advanceId || d.voucherNo || row.id || '');
+      const srcGrp = normalizePaymentSourceGroup(d.sourceGroup || d.accountGroup || 'COMPANY_ACCOUNT');
+      const amt = Math.max(0, Math.round(Number(d.amountVnd ?? d.amount) || 0));
+      const st = String(d.status || 'pending_approval').trim().toLowerCase();
+      const dueCls = classifyCodPriorityBucketVn(d.dueDate || '', nowMs);
+      const adv = {
+        ...d,
+        id: advId,
+        advanceId: advId,
+        voucherNo: advId,
+        advanceType: VALID_ADVANCE_TYPES.has(d.advanceType) ? d.advanceType : 'booking_advance',
+        status: st,
+        sourceGroup: srcGrp,
+        amountVnd: amt,
+        dueBucket: dueCls.bucket,
+        dueLabel: dueCls.label,
+        isOverdue: st === 'approved' && dueCls.bucket === 'overdue'
+      };
+      allAdvances.push(adv);
+      if (st === 'approved' && adv.advanceType === 'booking_advance' && adv.orderCode) {
+        const oc = String(adv.orderCode).trim().toUpperCase();
+        approvedAdvanceByOrder.set(oc, (approvedAdvanceByOrder.get(oc) || 0) + amt);
+      }
+    }
+  }
+
+  // Classify payment requests into the 3 workflow lists
+  const pendingTransfer = [];
+  const transferredWaitingStatement = [];
+  const reconciledOnStatement = [];
+
+  for (const pr of allPaymentRequests) {
+    if (!matchesPaymentSourceFilter(pr.sourceGroup, sourceFilter)) continue;
+    if (!matchesPaymentHubSearch(pr, qFolded)) continue;
+
+    const wf = String(pr.workflowStatus || '').trim().toLowerCase();
+    const st = String(pr.status || '').trim().toLowerCase();
+    if (wf === 'reconciled_on_statement' || st === 'reconciled') {
+      reconciledOnStatement.push({ ...pr, workflowStatus: 'reconciled_on_statement' });
+    } else if (wf === 'transferred_waiting_statement' || st === 'transferred') {
+      const matchedTx = isBankTxReconciledForPaymentRequest(pr, bankTxs);
+      if (matchedTx) {
+        reconciledOnStatement.push({
+          ...pr,
+          workflowStatus: 'reconciled_on_statement',
+          reconciledBankTxId: matchedTx.txId || matchedTx.id || pr.reconciledBankTxId || '',
+          reconciledAt: pr.reconciledAt || matchedTx.updatedAt || matchedTx.txDate || ''
+        });
+      } else {
+        transferredWaitingStatement.push({ ...pr, workflowStatus: 'transferred_waiting_statement' });
+      }
+    } else {
+      pendingTransfer.push({ ...pr, workflowStatus: 'pending_transfer' });
+    }
+  }
+
+  const byNewest = (a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+  pendingTransfer.sort(byNewest);
+  transferredWaitingStatement.sort(byNewest);
+  reconciledOnStatement.sort(byNewest);
+
+  // Compute real-date COD priority buckets via classifyCodPriorityBucketVn
+  const codBuckets = {
+    overdue: [],
+    today: [],
+    next_7_days: [],
+    future: [],
+    no_due: []
+  };
+
+  for (const row of (orderList?.docs || [])) {
+    const o = row?.data || {};
+    const orderCode = String(o.orderCode || row.id || '').trim().toUpperCase();
+    if (!orderCode) continue;
+    if ((o.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (o.isDeleted === true || String(o.status || '').toLowerCase() === 'deleted' || String(o.status || '').toLowerCase() === 'cancelled') continue;
+
+    const totalReceivable = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
+    const actualReceived = Math.max(0, Math.round(Number(o.actualReceived) || 0));
+    const totalPayable = Math.max(0, Math.round(Number(o.totalPayable ?? o.totalNet) || 0));
+    const actualPaid = Math.max(0, Math.round(Number(o.actualPaid) || 0));
+    const creditOffsetVnd = Math.max(0, Math.round(Number(o.creditOffsetVnd) || 0));
+    const remainingPayable = Math.max(0, totalPayable - actualPaid - creditOffsetVnd);
+    if (remainingPayable <= 0) continue;
+
+    const dueDate = String(
+      o.codDueDate
+      || o.paymentDueDate
+      || o.supplierPaymentDeadline
+      || o.paymentDeadline
+      || o.depositDeadline
+      || o.checkIn
+      || ''
+    ).trim().slice(0, 10);
+    const codCls = classifyCodPriorityBucketVn(dueDate, nowMs);
+    const approvedAdvanceVnd = approvedAdvanceByOrder.get(orderCode) || 0;
+    const receiptCheck = evaluateSufficientReceiptForDisbursement({
+      totalReceivable,
+      actualReceived,
+      approvedAdvanceVnd,
+      requestedPayVnd: remainingPayable,
+      creditOffsetVnd
+    });
+
+    const codItem = {
+      orderCode,
+      guestRepName: sanitizeOpsText(o.guestRepName || '', 120),
+      supplierCode: sanitizeOpsText(o.supplierCode || o.primarySupplierCode || '', 48).toUpperCase(),
+      supplierName: sanitizeOpsText(o.supplierName || o.primaryServiceName || '', 160),
+      checkIn: String(o.checkIn || '').slice(0, 10),
+      checkOut: String(o.checkOut || '').slice(0, 10),
+      dueDate,
+      codBucket: codCls.bucket,
+      codLabel: codCls.label,
+      daysDiff: codCls.daysDiff,
+      isDueOrOverdue: codCls.isDueOrOverdue,
+      totalReceivable,
+      actualReceived,
+      totalPayable,
+      actualPaid,
+      creditOffsetVnd,
+      remainingPayable,
+      approvedAdvanceVnd,
+      sufficientReceiptOk: receiptCheck.ok,
+      sufficientReceiptShortfallVnd: receiptCheck.shortfallVnd,
+      fundedBy: receiptCheck.fundedBy,
+      sourceGroup: normalizePaymentSourceGroup(o.paymentSourceGroup || 'COMPANY_ACCOUNT')
+    };
+
+    if (!matchesPaymentHubSearch(codItem, qFolded)) continue;
+    if (codBucketFilter && codBucketFilter !== 'all' && codItem.codBucket !== codBucketFilter) continue;
+
+    const bucketArr = codBuckets[codCls.bucket] || codBuckets.no_due;
+    bucketArr.push(codItem);
+  }
+
+  for (const arr of Object.values(codBuckets)) {
+    arr.sort((a, b) => String(a.dueDate || '9999-99-99').localeCompare(String(b.dueDate || '9999-99-99')));
+  }
+
+  const sumVnd = (list, field = 'amountVnd') => list.reduce((s, r) => s + Math.max(0, Math.round(Number(r[field]) || 0)), 0);
+
+  const codSummary = {
+    overdueCount: codBuckets.overdue.length,
+    overdueTotalVnd: sumVnd(codBuckets.overdue, 'remainingPayable'),
+    todayCount: codBuckets.today.length,
+    todayTotalVnd: sumVnd(codBuckets.today, 'remainingPayable'),
+    next7DaysCount: codBuckets.next_7_days.length,
+    next7DaysTotalVnd: sumVnd(codBuckets.next_7_days, 'remainingPayable'),
+    futureCount: codBuckets.future.length,
+    futureTotalVnd: sumVnd(codBuckets.future, 'remainingPayable')
+  };
+
+  // Filter advances & compute 4 advance summary stats
+  const filteredAdvances = allAdvances
+    .filter((a) => matchesPaymentSourceFilter(a.sourceGroup, sourceFilter) && matchesPaymentHubSearch(a, qFolded))
+    .sort(byNewest);
+
+  let pendingApprovalCount = 0;
+  let activeAdvanceTotalVnd = 0;
+  let overdueAdvanceCount = 0;
+  let settledTotalVnd = 0;
+  for (const a of filteredAdvances) {
+    if (a.status === 'pending_approval') {
+      pendingApprovalCount += 1;
+    } else if (a.status === 'approved') {
+      activeAdvanceTotalVnd += a.amountVnd;
+      if (a.isOverdue) overdueAdvanceCount += 1;
+    } else if (a.status === 'settled') {
+      settledTotalVnd += Math.max(0, Math.round(Number(a.settledAmountVnd || a.amountVnd) || 0));
+    }
+  }
+
+  const payload = {
+    ok: true,
+    dataEnv: targetEnv,
+    q: qRaw,
+    sourceFilter,
+    accountingSubrole: resolveAccountingSubrole(actor),
+    pendingTransfer,
+    transferredWaitingStatement,
+    reconciledOnStatement,
+    workflowCounts: {
+      pendingTransferCount: pendingTransfer.length,
+      pendingTransferTotalVnd: sumVnd(pendingTransfer),
+      transferredWaitingStatementCount: transferredWaitingStatement.length,
+      transferredWaitingStatementTotalVnd: sumVnd(transferredWaitingStatement),
+      reconciledOnStatementCount: reconciledOnStatement.length,
+      reconciledOnStatementTotalVnd: sumVnd(reconciledOnStatement)
+    },
+    codBuckets,
+    codSummary,
+    advanceSummary: {
+      pendingApprovalCount,
+      activeAdvanceTotalVnd,
+      overdueAdvanceCount,
+      settledTotalVnd
+    },
+    advances: filteredAdvances,
+    permissions: {
+      canCreatePaymentRequest: canActorExecutePaymentHubMutation(actor),
+      canMarkTransferred: canActorExecutePaymentHubMutation(actor),
+      canCreateAdvance: canActorExecutePaymentHubMutation(actor),
+      canApproveAdvance: canActorApproveAdvanceRequest(actor),
+      canSettleAdvance: canActorExecutePaymentHubMutation(actor)
+    }
+  };
+
+  return jsonResponse(deepStripForAccountingSubrole(payload, actor), 200, corsHeaders);
+}
+
+async function handleCreatePaymentRequest(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const subroleErr = assertAccountingSubroleAllowed(
+    actor,
+    [ACCOUNTING_SUBROLES.GENERAL, ACCOUNTING_SUBROLES.PAYMENT],
+    corsHeaders
+  );
+  if (subroleErr) return subroleErr;
+
+  const personaErr = assertNotReadOnlyPersona(actor, corsHeaders, {
+    errorCode: 'PERSONA_PREVIEW_READ_ONLY',
+    message: 'Chế độ xem thử vai trò (Persona) không được phép tạo yêu cầu thanh toán.'
+  });
+  if (personaErr) return personaErr;
+
+  if (!canActorExecutePaymentHubMutation(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'PAYMENT_ACTION_FORBIDDEN', message: 'Chỉ Kế toán Tổng hợp hoặc Kế toán Thanh toán được tạo yêu cầu chi.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const ksErr = await checkFinanceKillSwitchResponse(env, saToken, config, fetcher, corsHeaders);
+  if (ksErr) return ksErr;
+
+  const raw = (body?.paymentRequest && typeof body.paymentRequest === 'object')
+    ? body.paymentRequest
+    : ((body?.request && typeof body.request === 'object') ? body.request : (body || {}));
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+
+  const orderCodes = normalizeOrderCodesList(raw.orderCodes, raw.orderCode);
+  const orderCode = orderCodes[0] || '';
+  if (!orderCode) {
+    return jsonResponse(
+      { ok: false, error: 'ORDER_CODE_REQUIRED', message: 'Vui lòng nhập ít nhất 1 mã booking (orderCode hoặc orderCodes[]).' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const amountVnd = Math.round(Number(raw.amountVnd ?? raw.amount) || 0);
+  if (!Number.isFinite(amountVnd) || amountVnd <= 0) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_AMOUNT', message: 'Số tiền yêu cầu chi phải lớn hơn 0.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const itemId = sanitizeOpsText(raw.itemId || '', 96);
+  const supplierCode = cleanOpsDocId(raw.supplierCode || '', 48).toUpperCase();
+  const supplierName = sanitizeOpsText(raw.supplierName || '', 160);
+  const requestedCreditOffsetVnd = Math.max(0, Math.round(Number(raw.creditOffsetVnd) || 0));
+  const rawSourceGroup = raw.sourceGroup || raw.accountGroup || raw.fundAccountGroup || 'COMPANY_ACCOUNT';
+  const sourceGroup = normalizePaymentSourceGroup(rawSourceGroup === 'ALL' ? 'COMPANY_ACCOUNT' : rawSourceGroup);
+  const dueDate = normalizeIsoDate(raw.dueDate || '', '');
+  const note = sanitizeOpsText(raw.note || raw.reason || '', 500);
+  const incomingBank = extractBeneficiaryBank(raw);
+  const bankChangeVerifiedByTwoStep = raw.bankChangeVerifiedByTwoStep === true || body?.bankChangeVerifiedByTwoStep === true;
+  const bankChangeAuditNote = sanitizeOpsText(raw.bankChangeAuditNote || body?.bankChangeAuditNote || '', 300);
+  const clientRequestId = sanitizeOpsText(raw.clientRequestId || body?.clientRequestId || raw.idempotencyKey || '', 120);
+
+  const rawAllocations = Array.isArray(raw.orderAllocations) ? raw.orderAllocations : [];
+  const orderAllocations = rawAllocations
+    .map((a) => ({
+      orderCode: cleanOpsDocId(a?.orderCode || '', 48).toUpperCase(),
+      itemId: sanitizeOpsText(a?.itemId || '', 96),
+      amountVnd: Math.max(0, Math.round(Number(a?.amountVnd ?? a?.amount) || 0))
+    }))
+    .filter((a) => a.orderCode && a.amountVnd > 0);
+
+  const orderDocNames = orderCodes.map((oc) => fsDocName(env, OPS_COLLECTIONS.ORDERS, oc));
+  const [voucherList, orderMap, supplierSnap] = await Promise.all([
+    fsListCollection(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] })),
+    orderDocNames.length ? fsBatchGetDocs(env, saToken, orderDocNames, null, fetcher).catch(() => new Map()) : Promise.resolve(new Map()),
+    supplierCode ? fsGetDoc(env, saToken, OPS_COLLECTIONS.SUPPLIERS, supplierCode, fetcher).catch(() => null) : Promise.resolve(null)
+  ]);
+
+  const existingPaymentRequests = [];
+  let approvedAdvanceVnd = 0;
+  const orderCodeSet = new Set(orderCodes);
+  for (const row of (voucherList?.docs || [])) {
+    const d = row?.data || {};
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (d.isDeleted === true || String(d.status || '').toLowerCase() === 'voided') continue;
+    const rk = String(d.recordKind || '').trim().toLowerCase();
+    if (rk === 'payment_request') {
+      existingPaymentRequests.push({
+        id: String(d.requestId || d.voucherNo || row.id || ''),
+        ...d,
+        orderCodes: normalizeOrderCodesList(d.orderCodes, d.orderCode)
+      });
+    } else if (rk === 'advance_request') {
+      const st = String(d.status || '').trim().toLowerCase();
+      if (st === 'approved' && d.advanceType === 'booking_advance') {
+        const advOrder = String(d.orderCode || '').trim().toUpperCase();
+        if (advOrder && orderCodeSet.has(advOrder)) {
+          approvedAdvanceVnd += Math.max(0, Math.round(Number(d.amountVnd ?? d.amount) || 0));
+        }
+      }
+    }
+  }
+
+  // M15B #1: Anti-duplicate payment request detection (supports partial payments & multi-order UNC cleanly)
+  const incomingOrderCodesKey = [...orderCodes].sort().join('|');
+  const candidateExisting = existingPaymentRequests.filter((r) => {
+    const rCodes = Array.isArray(r.orderCodes) && r.orderCodes.length ? r.orderCodes : [String(r.orderCode || '').toUpperCase()];
+    const rKey = [...rCodes].sort().join('|');
+    if (orderCodes.length > 1 || rCodes.length > 1) {
+      return rKey === incomingOrderCodesKey;
+    }
+    return true;
+  });
+
+  const dupCheck = detectDuplicatePaymentRequest(candidateExisting, {
+    orderCode,
+    itemId,
+    supplierCode,
+    amountVnd
+  });
+  if (dupCheck.isDuplicate) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: dupCheck.errorCode || 'DUPLICATE_PAYMENT_REQUEST',
+        matchedId: dupCheck.matchedId,
+        matchedStatus: dupCheck.matchedStatus,
+        message: dupCheck.reason
+      },
+      409,
+      corsHeaders
+    );
+  }
+
+  // Also check explicit per-order allocations in multi-order UNC against single-order existing requests
+  for (const alloc of orderAllocations) {
+    const allocDup = detectDuplicatePaymentRequest(existingPaymentRequests, {
+      orderCode: alloc.orderCode,
+      itemId: alloc.itemId || itemId,
+      supplierCode,
+      amountVnd: alloc.amountVnd
+    });
+    if (allocDup.isDuplicate) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: allocDup.errorCode || 'DUPLICATE_PAYMENT_REQUEST',
+          matchedId: allocDup.matchedId,
+          matchedStatus: allocDup.matchedStatus,
+          message: allocDup.reason
+        },
+        409,
+        corsHeaders
+      );
+    }
+  }
+
+  // M15B #2: Beneficiary bank change lock against supplier's approved bank profile
+  const approvedProfile = extractApprovedSupplierBank(supplierSnap?.data || null);
+  const bankCheck = checkBeneficiaryBankChanged(approvedProfile, incomingBank);
+  if (bankCheck.changed) {
+    if (!bankChangeVerifiedByTwoStep || bankChangeAuditNote.length < 3) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: bankCheck.errorCode || 'BENEFICIARY_BANK_CHANGED_VERIFY_REQUIRED',
+          requiresTwoStepVerify: true,
+          changes: bankCheck.changes,
+          approvedBank: approvedProfile,
+          incomingBank,
+          message: bankCheck.message
+        },
+        409,
+        corsHeaders
+      );
+    }
+  }
+
+  // M03: "Đủ thu mới chi" gate (actualReceived + approvedAdvanceVnd + creditOffsetVnd >= requested disbursement)
+  let totalReceivable = 0;
+  let actualReceived = 0;
+  let totalPayable = 0;
+  let actualPaid = 0;
+  let orderCreditOffsetVnd = 0;
+  let foundOrdersCount = 0;
+
+  for (const dn of orderDocNames) {
+    const snap = orderMap.get(dn);
+    if (!snap?.exists || !snap.data) continue;
+    const o = snap.data;
+    foundOrdersCount += 1;
+    totalReceivable += Math.max(0, Math.round(Number(o.totalReceivable) || 0));
+    actualReceived += Math.max(0, Math.round(Number(o.actualReceived) || 0));
+    totalPayable += Math.max(0, Math.round(Number(o.totalPayable ?? o.totalNet) || 0));
+    actualPaid += Math.max(0, Math.round(Number(o.actualPaid) || 0));
+    orderCreditOffsetVnd += Math.max(0, Math.round(Number(o.creditOffsetVnd) || 0));
+  }
+
+  const effectiveCreditOffsetVnd = Math.max(requestedCreditOffsetVnd, orderCreditOffsetVnd);
+  const receiptCheck = evaluateSufficientReceiptForDisbursement({
+    totalReceivable: foundOrdersCount > 0 ? totalReceivable : Math.max(0, Math.round(Number(raw.totalReceivable) || 0)),
+    actualReceived: foundOrdersCount > 0 ? actualReceived : Math.max(0, Math.round(Number(raw.actualReceived) || 0)),
+    approvedAdvanceVnd,
+    requestedPayVnd: amountVnd,
+    creditOffsetVnd: effectiveCreditOffsetVnd
+  });
+
+  if (!receiptCheck.ok) {
+    return jsonResponse(
+      deepStripForAccountingSubrole({
+        ok: false,
+        error: receiptCheck.errorCode || 'INSUFFICIENT_CUSTOMER_RECEIPT',
+        shortfallVnd: receiptCheck.shortfallVnd,
+        totalReceivable,
+        actualReceived,
+        approvedAdvanceVnd,
+        creditOffsetVnd: effectiveCreditOffsetVnd,
+        requestedPayVnd: amountVnd,
+        receiptCheck,
+        message: receiptCheck.message
+      }, actor),
+      409,
+      corsHeaders
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const idemKeyId = clientRequestId ? `payreq_${targetEnv}_${cleanOpsDocId(clientRequestId, 90)}` : '';
+    const idem = idemKeyId
+      ? await checkAndClaimIdempotencyInTx(tx, env, idemKeyId, () => ({
+          action: 'create_payment_request',
+          dataEnv: targetEnv,
+          actorEmail: actor.email,
+          clientRequestId
+        }))
+      : null;
+    if (idem?.alreadyExists) {
+      let snap = null;
+      try { snap = JSON.parse(idem.record?.responseSnapshotJson || 'null'); } catch {}
+      return {
+        idempotentReplay: true,
+        requestId: snap?.requestId || '',
+        paymentRequest: snap?.paymentRequest || null
+      };
+    }
+
+    const requestId = await allocatePaddedCounterInTx(tx, env, targetEnv, 'PAYREQ', { minDigits: 5, defaultStart: 1 });
+    const reqDoc = {
+      voucherNo: requestId,
+      requestId,
+      id: requestId,
+      recordKind: 'payment_request',
+      voucherType: VOUCHER_TYPES.ADJUSTMENT,
+      accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
+      voucherScope: 'payment_hub',
+      affectsCashflow: false,
+      exportablePdf: false,
+      isCarryForwardAdjustment: false,
+      dataEnv: targetEnv,
+      workflowStatus: 'pending_transfer',
+      status: 'pending',
+      orderCode,
+      orderCodes,
+      orderAllocations,
+      itemId,
+      supplierCode,
+      supplierName: supplierName || sanitizeOpsText(supplierSnap?.data?.name || supplierSnap?.data?.supplierName || '', 160),
+      amountVnd,
+      amount: amountVnd,
+      creditOffsetVnd: effectiveCreditOffsetVnd,
+      netBankPayNeeded: receiptCheck.netBankPayNeeded,
+      approvedAdvanceVnd,
+      fundedBy: receiptCheck.fundedBy,
+      totalReceivable,
+      actualReceived,
+      totalPayable,
+      actualPaid,
+      remainingPayable: Math.max(0, totalPayable - actualPaid - effectiveCreditOffsetVnd),
+      sourceGroup,
+      accountGroup: sourceGroup,
+      fundAccountGroup: resolveCanonicalFundAccountGroup(sourceGroup, sourceGroup === 'CASH' ? 'cash' : 'bank_transfer'),
+      dueDate,
+      beneficiaryBank: incomingBank || approvedProfile || null,
+      bankChangeVerifiedByTwoStep: bankCheck.changed ? true : false,
+      bankChangeAuditNote: bankCheck.changed ? bankChangeAuditNote : '',
+      bankChangeDiff: bankCheck.changed ? bankCheck.changes : [],
+      note,
+      createdBy: actor.email,
+      createdByName: actor.name,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, requestId, reqDoc);
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: bankCheck.changed ? 'payment_request_bank_change_verified' : 'create_payment_request',
+      entityType: 'payment_request',
+      entityId: requestId,
+      dataEnv: targetEnv,
+      detail: {
+        requestId,
+        orderCode,
+        orderCodes,
+        itemId,
+        supplierCode,
+        amountVnd,
+        creditOffsetVnd: effectiveCreditOffsetVnd,
+        fundedBy: receiptCheck.fundedBy,
+        sourceGroup,
+        bankChanged: bankCheck.changed,
+        bankChangeVerifiedByTwoStep: bankCheck.changed ? true : false,
+        bankChangeAuditNote: bankCheck.changed ? bankChangeAuditNote : '',
+        approvedBank: bankCheck.changed ? approvedProfile : null,
+        incomingBank: bankCheck.changed ? incomingBank : null,
+        bankChangeDiff: bankCheck.changed ? bankCheck.changes : []
+      }
+    });
+
+    if (idem && !idem.alreadyExists) {
+      idem.commitClaim({ requestId, paymentRequest: reqDoc });
+    }
+
+    return { idempotentReplay: false, requestId, paymentRequest: reqDoc };
+  }, { fetcher });
+
+  return jsonResponse(deepStripForAccountingSubrole({
+    ok: true,
+    idempotentReplay: Boolean(txResult.idempotentReplay),
+    requestId: txResult.requestId,
+    paymentRequest: txResult.paymentRequest,
+    receiptCheck
+  }, actor), 200, corsHeaders);
+}
+
+async function handleMarkPaymentTransferred(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const subroleErr = assertAccountingSubroleAllowed(
+    actor,
+    [ACCOUNTING_SUBROLES.GENERAL, ACCOUNTING_SUBROLES.PAYMENT],
+    corsHeaders
+  );
+  if (subroleErr) return subroleErr;
+
+  const personaErr = assertNotReadOnlyPersona(actor, corsHeaders, {
+    errorCode: 'PERSONA_PREVIEW_READ_ONLY',
+    message: 'Chế độ xem thử vai trò (Persona) không được phép xác nhận đã chuyển khoản.'
+  });
+  if (personaErr) return personaErr;
+
+  if (!canActorExecutePaymentHubMutation(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'PAYMENT_ACTION_FORBIDDEN', message: 'Chỉ Kế toán Tổng hợp hoặc Kế toán Thanh toán được đánh dấu đã chuyển khoản.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const ksErr = await checkFinanceKillSwitchResponse(env, saToken, config, fetcher, corsHeaders);
+  if (ksErr) return ksErr;
+
+  const requestId = cleanOpsDocId(body?.requestId || body?.id || body?.voucherNo || '', 64);
+  if (!requestId) {
+    return jsonResponse({ ok: false, error: 'REQUEST_ID_REQUIRED', message: 'Thiếu mã yêu cầu chi (requestId).' }, 400, corsHeaders);
+  }
+
+  const uncRef = sanitizeOpsText(body?.uncRef || body?.bankRef || '', 120);
+  if (!uncRef) {
+    return jsonResponse({ ok: false, error: 'UNC_REF_REQUIRED', message: 'Vui lòng nhập mã giao dịch / tham chiếu UNC.' }, 400, corsHeaders);
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const nowIso = new Date().toISOString();
+  const transferredAt = sanitizeOpsText(body?.transferredAt || nowIso, 64) || nowIso;
+  const bankAccountKey = sanitizeOpsText(body?.bankAccountKey || body?.sourceGroup || body?.accountGroup || 'COMPANY_ACCOUNT', 64);
+  const overrideOrderCodes = normalizeOrderCodesList(body?.orderCodes, '');
+  const transferNote = sanitizeOpsText(body?.note || '', 400);
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, requestId);
+    const snapMap = await tx.batchGet([docName]);
+    const snap = snapMap.get(docName);
+    if (!snap?.exists || !snap.data || String(snap.data.recordKind || '').toLowerCase() !== 'payment_request') {
+      throw Object.assign(new Error(`Không tìm thấy yêu cầu chi ${requestId}.`), { status: 404, code: 'PAYMENT_REQUEST_NOT_FOUND' });
+    }
+    const prev = snap.data;
+    if ((prev.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+      throw Object.assign(new Error('Yêu cầu chi không thuộc môi trường dữ liệu hiện tại.'), { status: 404, code: 'PAYMENT_REQUEST_NOT_FOUND' });
+    }
+    const prevWf = String(prev.workflowStatus || 'pending_transfer').toLowerCase();
+    if (prevWf !== 'pending_transfer') {
+      throw Object.assign(
+        new Error(`Yêu cầu chi ${requestId} đang ở trạng thái ${prevWf}, không thể chuyển lại sang Đã chuyển – chờ sao kê.`),
+        { status: 409, code: 'INVALID_STATUS_TRANSITION' }
+      );
+    }
+
+    const mergedOrderCodes = overrideOrderCodes.length
+      ? overrideOrderCodes
+      : normalizeOrderCodesList(prev.orderCodes, prev.orderCode);
+
+    const updated = {
+      ...prev,
+      workflowStatus: 'transferred_waiting_statement',
+      status: 'transferred',
+      uncRef,
+      transferredAt,
+      transferredBy: actor.email,
+      transferredByName: actor.name,
+      bankAccountKey,
+      orderCodes: mergedOrderCodes,
+      transferNote,
+      waitingBankStatement: true,
+      affectsCashflow: false,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, requestId, updated);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'mark_payment_transferred',
+      entityType: 'payment_request',
+      entityId: requestId,
+      dataEnv: targetEnv,
+      detail: {
+        requestId,
+        uncRef,
+        bankAccountKey,
+        transferredAt,
+        orderCodes: mergedOrderCodes,
+        amountVnd: prev.amountVnd
+      }
+    });
+
+    return updated;
+  }, { fetcher });
+
+  return jsonResponse(deepStripForAccountingSubrole({
+    ok: true,
+    requestId,
+    waitingBankStatement: true,
+    affectsCashflow: false,
+    paymentRequest: txResult
+  }, actor), 200, corsHeaders);
+}
+
+async function handleCreateAdvanceRequest(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const subroleErr = assertAccountingSubroleAllowed(
+    actor,
+    [ACCOUNTING_SUBROLES.GENERAL, ACCOUNTING_SUBROLES.PAYMENT],
+    corsHeaders
+  );
+  if (subroleErr) return subroleErr;
+
+  const personaErr = assertNotReadOnlyPersona(actor, corsHeaders, {
+    errorCode: 'PERSONA_PREVIEW_READ_ONLY',
+    message: 'Chế độ xem thử vai trò (Persona) không được phép tạo đề nghị ứng tiền.'
+  });
+  if (personaErr) return personaErr;
+
+  if (!canActorExecutePaymentHubMutation(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'PAYMENT_ACTION_FORBIDDEN', message: 'Chỉ Kế toán Tổng hợp hoặc Kế toán Thanh toán được tạo đề nghị ứng tiền.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const ksErr = await checkFinanceKillSwitchResponse(env, saToken, config, fetcher, corsHeaders);
+  if (ksErr) return ksErr;
+
+  const raw = (body?.advanceRequest && typeof body.advanceRequest === 'object') ? body.advanceRequest : (body || {});
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const advanceType = String(raw.advanceType || 'booking_advance').trim().toLowerCase();
+  if (!VALID_ADVANCE_TYPES.has(advanceType)) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_ADVANCE_TYPE', message: 'Loại ứng tiền phải là booking_advance hoặc staff_advance.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const amountVnd = Math.round(Number(raw.amountVnd ?? raw.amount) || 0);
+  if (!Number.isFinite(amountVnd) || amountVnd <= 0) {
+    return jsonResponse({ ok: false, error: 'INVALID_AMOUNT', message: 'Số tiền ứng phải lớn hơn 0.' }, 400, corsHeaders);
+  }
+
+  const orderCode = cleanOpsDocId(raw.orderCode || '', 48).toUpperCase();
+  if (advanceType === 'booking_advance' && !orderCode) {
+    return jsonResponse(
+      { ok: false, error: 'ORDER_CODE_REQUIRED', message: 'Ứng tiền booking bắt buộc chọn mã đơn (orderCode).' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const reason = sanitizeOpsText(raw.reason || raw.note || '', 500);
+  if (reason.length < 3) {
+    return jsonResponse(
+      { ok: false, error: 'REASON_REQUIRED', message: 'Vui lòng nhập lý do ứng tiền (tối thiểu 3 ký tự).' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const dueDate = normalizeIsoDate(raw.dueDate || '', '');
+  if (!dueDate) {
+    return jsonResponse(
+      { ok: false, error: 'DUE_DATE_REQUIRED', message: 'Vui lòng nhập hạn hoàn ứng / thanh toán bù trừ (YYYY-MM-DD).' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const staffId = normalizeCanonicalStaffId(raw.staffId || '') || sanitizeOpsText(raw.staffId || '', 24).toUpperCase();
+  const staffName = sanitizeOpsText(raw.staffName || '', 120);
+  const staffEmail = sanitizeOpsText(raw.staffEmail || '', 120).toLowerCase();
+  const supplierCode = cleanOpsDocId(raw.supplierCode || '', 48).toUpperCase();
+  const supplierName = sanitizeOpsText(raw.supplierName || '', 160);
+  const rawSourceGroup = raw.sourceGroup || raw.accountGroup || 'COMPANY_ACCOUNT';
+  const sourceGroup = normalizePaymentSourceGroup(rawSourceGroup === 'ALL' ? 'COMPANY_ACCOUNT' : rawSourceGroup);
+  const clientRequestId = sanitizeOpsText(raw.clientRequestId || body?.clientRequestId || '', 120);
+  const nowIso = new Date().toISOString();
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const idemKeyId = clientRequestId ? `adv_${targetEnv}_${cleanOpsDocId(clientRequestId, 90)}` : '';
+    const idem = idemKeyId
+      ? await checkAndClaimIdempotencyInTx(tx, env, idemKeyId, () => ({
+          action: 'create_advance_request',
+          dataEnv: targetEnv,
+          actorEmail: actor.email,
+          clientRequestId
+        }))
+      : null;
+    if (idem?.alreadyExists) {
+      let snap = null;
+      try { snap = JSON.parse(idem.record?.responseSnapshotJson || 'null'); } catch {}
+      return {
+        idempotentReplay: true,
+        advanceId: snap?.advanceId || '',
+        advanceRequest: snap?.advanceRequest || null
+      };
+    }
+
+    const advanceId = await allocatePaddedCounterInTx(tx, env, targetEnv, 'ADV', { minDigits: 5, defaultStart: 1 });
+    const advDoc = {
+      voucherNo: advanceId,
+      advanceId,
+      id: advanceId,
+      recordKind: 'advance_request',
+      voucherType: VOUCHER_TYPES.ADJUSTMENT,
+      accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
+      voucherScope: 'payment_hub',
+      affectsCashflow: false,
+      exportablePdf: false,
+      isCarryForwardAdjustment: false,
+      noDoubleExpense: true,
+      dataEnv: targetEnv,
+      advanceType,
+      status: 'pending_approval',
+      orderCode,
+      supplierCode,
+      supplierName,
+      staffId,
+      staffName,
+      staffEmail,
+      amountVnd,
+      amount: amountVnd,
+      settledAmountVnd: 0,
+      refundAmountVnd: 0,
+      dueDate,
+      reason,
+      sourceGroup,
+      accountGroup: sourceGroup,
+      createdBy: actor.email,
+      createdByName: actor.name,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, advanceId, advDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'create_advance_request',
+      entityType: 'advance_request',
+      entityId: advanceId,
+      dataEnv: targetEnv,
+      detail: { advanceId, advanceType, orderCode, staffId, staffName, amountVnd, dueDate, reason }
+    });
+
+    if (idem && !idem.alreadyExists) {
+      idem.commitClaim({ advanceId, advanceRequest: advDoc });
+    }
+
+    return { idempotentReplay: false, advanceId, advanceRequest: advDoc };
+  }, { fetcher });
+
+  return jsonResponse(deepStripForAccountingSubrole({
+    ok: true,
+    idempotentReplay: Boolean(txResult.idempotentReplay),
+    advanceId: txResult.advanceId,
+    advanceRequest: txResult.advanceRequest
+  }, actor), 200, corsHeaders);
+}
+
+async function handleApproveAdvanceRequest(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const subroleErr = assertAccountingSubroleAllowed(
+    actor,
+    [ACCOUNTING_SUBROLES.GENERAL],
+    corsHeaders
+  );
+  if (subroleErr) return subroleErr;
+
+  const personaErr = assertNotReadOnlyPersona(actor, corsHeaders, {
+    errorCode: 'PERSONA_PREVIEW_READ_ONLY',
+    message: 'Chế độ xem thử vai trò (Persona) không được phép duyệt ứng tiền.'
+  });
+  if (personaErr) return personaErr;
+
+  if (!canActorApproveAdvanceRequest(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'ADVANCE_APPROVAL_FORBIDDEN', message: 'Chỉ Super Admin, Founder hoặc Kế toán Tổng hợp (NV005) mới có quyền duyệt ứng tiền.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const ksErr = await checkFinanceKillSwitchResponse(env, saToken, config, fetcher, corsHeaders);
+  if (ksErr) return ksErr;
+
+  const advanceId = cleanOpsDocId(body?.advanceId || body?.id || body?.voucherNo || '', 64);
+  if (!advanceId) {
+    return jsonResponse({ ok: false, error: 'ADVANCE_ID_REQUIRED', message: 'Thiếu mã đề nghị ứng tiền (advanceId).' }, 400, corsHeaders);
+  }
+
+  const decisionRaw = String(body?.decision || 'approve').trim().toLowerCase();
+  const decision = decisionRaw === 'reject' ? 'reject' : 'approve';
+  const approvalNote = sanitizeOpsText(body?.approvalNote || body?.note || '', 400);
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const nowIso = new Date().toISOString();
+
+  const updated = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, advanceId);
+    const snapMap = await tx.batchGet([docName]);
+    const snap = snapMap.get(docName);
+    if (!snap?.exists || !snap.data || String(snap.data.recordKind || '').toLowerCase() !== 'advance_request') {
+      throw Object.assign(new Error(`Không tìm thấy đề nghị ứng tiền ${advanceId}.`), { status: 404, code: 'ADVANCE_REQUEST_NOT_FOUND' });
+    }
+    const prev = snap.data;
+    if ((prev.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+      throw Object.assign(new Error('Đề nghị ứng tiền không thuộc môi trường dữ liệu hiện tại.'), { status: 404, code: 'ADVANCE_REQUEST_NOT_FOUND' });
+    }
+    if (String(prev.status || '').toLowerCase() !== 'pending_approval') {
+      throw Object.assign(
+        new Error(`Đề nghị ứng tiền ${advanceId} đã được xử lý (${prev.status}).`),
+        { status: 409, code: 'INVALID_STATUS_TRANSITION' }
+      );
+    }
+
+    const nextDoc = {
+      ...prev,
+      status: decision === 'reject' ? 'rejected' : 'approved',
+      approvedBy: actor.email,
+      approvedByName: actor.name,
+      approvedAt: nowIso,
+      approvalNote,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, advanceId, nextDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'approve_advance_request',
+      entityType: 'advance_request',
+      entityId: advanceId,
+      dataEnv: targetEnv,
+      detail: { advanceId, decision, amountVnd: prev.amountVnd, orderCode: prev.orderCode, approvalNote }
+    });
+    return nextDoc;
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    advanceId,
+    decision,
+    advanceRequest: updated
+  }, 200, corsHeaders);
+}
+
+async function handleSettleAdvanceRequest(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const subroleErr = assertAccountingSubroleAllowed(
+    actor,
+    [ACCOUNTING_SUBROLES.GENERAL, ACCOUNTING_SUBROLES.PAYMENT],
+    corsHeaders
+  );
+  if (subroleErr) return subroleErr;
+
+  const personaErr = assertNotReadOnlyPersona(actor, corsHeaders, {
+    errorCode: 'PERSONA_PREVIEW_READ_ONLY',
+    message: 'Chế độ xem thử vai trò (Persona) không được phép tất toán ứng tiền.'
+  });
+  if (personaErr) return personaErr;
+
+  if (!canActorExecutePaymentHubMutation(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'PAYMENT_ACTION_FORBIDDEN', message: 'Chỉ Kế toán Tổng hợp hoặc Kế toán Thanh toán được tất toán khoản ứng.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const ksErr = await checkFinanceKillSwitchResponse(env, saToken, config, fetcher, corsHeaders);
+  if (ksErr) return ksErr;
+
+  const advanceId = cleanOpsDocId(body?.advanceId || body?.id || body?.voucherNo || '', 64);
+  if (!advanceId) {
+    return jsonResponse({ ok: false, error: 'ADVANCE_ID_REQUIRED', message: 'Thiếu mã đề nghị ứng tiền (advanceId).' }, 400, corsHeaders);
+  }
+
+  const settlementVoucherNo = cleanOpsDocId(body?.settlementVoucherNo || '', 64);
+  const refundVoucherNo = cleanOpsDocId(body?.refundVoucherNo || '', 64);
+  const settlementNote = sanitizeOpsText(body?.settlementNote || body?.note || '', 400);
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const nowIso = new Date().toISOString();
+
+  const updated = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, advanceId);
+    const snapMap = await tx.batchGet([docName]);
+    const snap = snapMap.get(docName);
+    if (!snap?.exists || !snap.data || String(snap.data.recordKind || '').toLowerCase() !== 'advance_request') {
+      throw Object.assign(new Error(`Không tìm thấy khoản ứng tiền ${advanceId}.`), { status: 404, code: 'ADVANCE_REQUEST_NOT_FOUND' });
+    }
+    const prev = snap.data;
+    if ((prev.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+      throw Object.assign(new Error('Khoản ứng tiền không thuộc môi trường dữ liệu hiện tại.'), { status: 404, code: 'ADVANCE_REQUEST_NOT_FOUND' });
+    }
+    if (String(prev.status || '').toLowerCase() !== 'approved') {
+      throw Object.assign(
+        new Error(`Khoản ứng tiền ${advanceId} phải ở trạng thái đã duyệt (approved) mới được tất toán.`),
+        { status: 409, code: 'INVALID_STATUS_TRANSITION' }
+      );
+    }
+
+    const prevAmount = Math.max(0, Math.round(Number(prev.amountVnd ?? prev.amount) || 0));
+    const settledAmountVnd = body?.settledAmountVnd !== undefined
+      ? Math.max(0, Math.round(Number(body.settledAmountVnd) || 0))
+      : prevAmount;
+    const refundAmountVnd = Math.max(0, Math.round(Number(body?.refundAmountVnd) || 0));
+
+    const nextDoc = {
+      ...prev,
+      status: 'settled',
+      settledAt: nowIso,
+      settledBy: actor.email,
+      settledByName: actor.name,
+      settlementVoucherNo,
+      refundVoucherNo,
+      settledAmountVnd,
+      refundAmountVnd,
+      settlementNote,
+      noDoubleExpense: true,
+      affectsCashflow: false,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, advanceId, nextDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'settle_advance_request',
+      entityType: 'advance_request',
+      entityId: advanceId,
+      dataEnv: targetEnv,
+      detail: {
+        advanceId,
+        settledAmountVnd,
+        refundAmountVnd,
+        settlementVoucherNo,
+        refundVoucherNo,
+        noDoubleExpense: true
+      }
+    });
+    return nextDoc;
+  }, { fetcher });
+
+  return jsonResponse(deepStripForAccountingSubrole({
+    ok: true,
+    advanceId,
+    noDoubleExpense: true,
+    advanceRequest: updated
+  }, actor), 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -5561,6 +6870,17 @@ export async function onRequestPost(context) {
 
   const action = String(body?.action || '').trim().toLowerCase();
   try {
+    // v6.8.43 3-Role Accounting Isolation: enforce BEFORE legacy write guards so NV006 / NV007 get crisp 403 ACCOUNTING_SUBROLE_FORBIDDEN
+    const actorSubrole = resolveAccountingSubrole(auth.actor);
+    if (actorSubrole === ACCOUNTING_SUBROLES.TAX && TAX_ACCOUNTANT_BLOCKED_ACTIONS.has(action)) {
+      const denyRes = assertAccountingSubroleAllowed(auth.actor, [ACCOUNTING_SUBROLES.GENERAL], corsHeaders);
+      if (denyRes) return denyRes;
+    }
+    if (actorSubrole === ACCOUNTING_SUBROLES.PAYMENT && PAYMENT_ACCOUNTANT_BLOCKED_ACTIONS.has(action)) {
+      const denyRes = assertAccountingSubroleAllowed(auth.actor, [ACCOUNTING_SUBROLES.GENERAL], corsHeaders);
+      if (denyRes) return denyRes;
+    }
+
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
 
     // Founder Emergency Kill-Switch (423) for all finance write actions (reads & drafts still allowed).
@@ -5647,6 +6967,24 @@ export async function onRequestPost(context) {
     }
     if (action === 'split_reserve_fund_tx') {
       return await handleSplitReserveFundTx(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'list_payment_hub') {
+      return await handleListPaymentHub(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'create_payment_request') {
+      return await handleCreatePaymentRequest(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'mark_payment_transferred') {
+      return await handleMarkPaymentTransferred(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'create_advance_request') {
+      return await handleCreateAdvanceRequest(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'approve_advance_request') {
+      return await handleApproveAdvanceRequest(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'settle_advance_request') {
+      return await handleSettleAdvanceRequest(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {
