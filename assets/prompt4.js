@@ -1360,7 +1360,7 @@ if($('tt-hdr-noti-clear-all')){
    const res=await fetch('/api/ops-comments',{
     method:'POST',
     headers,
-    body:JSON.stringify({action:'clear_all_notifications',scope:isCtvOrPilotCtvNotiMode()?'ctv':'portal'})
+    body:JSON.stringify({action:'clear_all_notifications',audience:isCtvOrPilotCtvNotiMode()?'ctv':'internal'})
    });
    const json=await res.json().catch(()=>null);
    if(!res.ok||!json?.ok)throw new Error(json?.message||json?.error||'CLEAR_FAILED');
