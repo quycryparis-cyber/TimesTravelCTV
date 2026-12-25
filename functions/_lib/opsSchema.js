@@ -3774,3 +3774,157 @@ export function validateImageMagicBytes(input, opts = {}) {
 
   return { ok: false, mime: '', ext: '', error: 'INVALID_IMAGE_SIGNATURE' };
 }
+
+/**
+ * v6.8.42 (Đợt 2/4 Thẻ 21 — Wave 0 Core Contracts):
+ * - T21-M08: Canonical 14-column Sales Export schema (Excel & Google Sheets) + hard-dropped 13 forbidden columns
+ * - T21-M10: Multi-CODE normalizer per service (preserves NCC exact alphanumeric CODEs, deduplicates)
+ * - T21-M11: Cancel request visual state resolver (amber pending_approval -> red cancelled only on Accountant approval)
+ * - T21-M16F: Standardized CTV request template ("Dear team Times Travel ... Trân trọng.") + server-verified footer
+ */
+export const SALES_EXPORT_14_COLUMNS = Object.freeze([
+  Object.freeze({ key: 'orderCode', header: 'Mã nội bộ', align: 'left', width: 16 }),
+  Object.freeze({ key: 'supplierSummary', header: 'Khách sạn/NCC', align: 'left', width: 26 }),
+  Object.freeze({ key: 'supplierCodeRef', header: 'CODE', align: 'left', width: 15 }),
+  Object.freeze({ key: 'guestRepName', header: 'Tên KH', align: 'left', width: 20 }),
+  Object.freeze({ key: 'checkIn', header: 'Check-in', align: 'center', width: 12 }),
+  Object.freeze({ key: 'checkOut', header: 'Check-out', align: 'center', width: 12 }),
+  Object.freeze({ key: 'totalReceivableVnd', header: 'Tổng thu', align: 'right', width: 14 }),
+  Object.freeze({ key: 'totalPayableVnd', header: 'Tổng chi', align: 'right', width: 14 }),
+  Object.freeze({ key: 'profitVnd', header: 'Lợi nhuận', align: 'right', width: 14 }),
+  Object.freeze({ key: 'estimatedCommissionDisplay', header: 'Hoa hồng dự kiến', align: 'right', width: 16 }),
+  Object.freeze({ key: 'remainingReceivableVnd', header: 'Còn nợ', align: 'right', width: 14 }),
+  Object.freeze({ key: 'buyerDisplayName', header: 'CTV/Đại lý/Khách lẻ', align: 'left', width: 22 }),
+  Object.freeze({ key: 'customerSource', header: 'Nguồn khách', align: 'left', width: 15 }),
+  Object.freeze({ key: 'bookingDate', header: 'Ngày đặt', align: 'center', width: 13 })
+]);
+
+export const SALES_EXPORT_FORBIDDEN_COLUMNS = Object.freeze([
+  'SĐT',
+  'Email',
+  'Nhóm khách',
+  'Nhóm/Thị trường',
+  'Ghi chú',
+  'Người tạo',
+  'Nhân viên Điều hành',
+  'Thực thu',
+  'Thực chi',
+  'Còn phải chi',
+  'Số lượng',
+  'Đêm phòng',
+  'Hạng phòng'
+]);
+
+export function normalizeSupplierCodesList(raw) {
+  const parts = Array.isArray(raw)
+    ? raw
+    : String(raw ?? '').split(/[\n,;]+/);
+  const out = [];
+  const seen = new Set();
+  for (const part of parts) {
+    const clean = sanitizeOpsText(String(part || ''), 64)
+      .replace(/^code\s*[:#-]\s*/i, '')
+      .trim()
+      .toUpperCase();
+    if (!clean || clean.length < 2) continue;
+    // Reject internal order codes mistaken as supplier CODE
+    if (/^TIMES(?:BK|DVL|TD)\d{3,}$/i.test(clean)) continue;
+    if (seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+export function formatSupplierCodesDisplay(raw) {
+  return normalizeSupplierCodesList(raw).join(', ');
+}
+
+export function resolveOrderCancelDisplayState(order = {}) {
+  const status = String(order?.status || '').trim().toLowerCase();
+  const cancelReq = String(order?.cancelRequestStatus || '').trim().toLowerCase();
+  const items = Array.isArray(order?.items) ? order.items : [];
+  const activeItems = items.filter((it) => it && String(it.itemStatus || '').toLowerCase() !== 'cancelled');
+  const cancelledItems = items.filter((it) => it && String(it.itemStatus || '').toLowerCase() === 'cancelled');
+
+  if (status === 'cancelled' || (items.length > 0 && activeItems.length === 0 && cancelledItems.length > 0)) {
+    return {
+      tone: 'red',
+      rowClass: 'is-cancel-approved',
+      badgeLabel: 'Đã hủy',
+      isApprovedCancelled: true,
+      isPendingCancel: false,
+      isPartialCancelled: false
+    };
+  }
+  if (cancelReq === 'pending_approval' || cancelReq === 'pending') {
+    return {
+      tone: 'amber',
+      rowClass: 'is-cancel-pending',
+      badgeLabel: 'Chờ duyệt hủy',
+      isApprovedCancelled: false,
+      isPendingCancel: true,
+      isPartialCancelled: false
+    };
+  }
+  if (cancelledItems.length > 0 && activeItems.length > 0) {
+    return {
+      tone: 'amber',
+      rowClass: 'is-cancel-partial',
+      badgeLabel: 'Hủy một phần',
+      isApprovedCancelled: false,
+      isPendingCancel: false,
+      isPartialCancelled: true
+    };
+  }
+  return {
+    tone: 'none',
+    rowClass: '',
+    badgeLabel: '',
+    isApprovedCancelled: false,
+    isPendingCancel: false,
+    isPartialCancelled: false
+  };
+}
+
+export function buildCtvRequestStandardText({
+  bodyText = '',
+  requestId = '',
+  ctvName = '',
+  ctvCode = '',
+  ctvPhone = '',
+  salesLabel = '',
+  guestName = '',
+  quoteCode = ''
+} = {}) {
+  const cleanBody = String(bodyText || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/^Dear team Times Travel\s*\n+Mình cần request như sau:\s*\n*/i, '')
+    .replace(/\n*Trân trọng\.?\s*$/i, '')
+    .trim();
+
+  const headerAndBody = [
+    'Dear team Times Travel',
+    '',
+    'Mình cần request như sau:',
+    '',
+    cleanBody || '[Nội dung yêu cầu]',
+    '',
+    'Trân trọng.'
+  ].join('\n');
+
+  const metaLines = [];
+  if (requestId) metaLines.push(`- Mã yêu cầu: ${sanitizeOpsText(requestId, 48)}`);
+  if (quoteCode) metaLines.push(`- Mã báo giá: ${sanitizeOpsText(quoteCode, 48)}`);
+  if (ctvName || ctvCode) {
+    const label = [sanitizeOpsText(ctvName, 120), ctvCode ? `(${sanitizeOpsText(ctvCode, 32)})` : ''].filter(Boolean).join(' ');
+    metaLines.push(`- CTV/Đại lý: ${label}`);
+  }
+  if (ctvPhone) metaLines.push(`- SĐT liên hệ: ${sanitizeOpsText(ctvPhone, 32)}`);
+  if (salesLabel) metaLines.push(`- Sales tiếp nhận: ${sanitizeOpsText(salesLabel, 120)}`);
+  if (guestName) metaLines.push(`- Tên khách: ${sanitizeOpsText(guestName, 120)}`);
+
+  if (metaLines.length === 0) return headerAndBody;
+  return `${headerAndBody}\n\n---\n${metaLines.join('\n')}`;
+}

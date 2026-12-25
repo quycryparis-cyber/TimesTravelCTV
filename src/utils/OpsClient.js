@@ -1010,4 +1010,29 @@ export class OpsClient {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-email', { method: 'POST', body: { action: 'send_test_signature_email', ...p } });
   }
+
+  // v6.8.42 (Đợt 2/4 — Quick CODE M10, Withdraw Cancel M11, Clear Bell M16G, Gmail Connect Guide & Email NCC Sync M18B)
+  quickSaveSupplierCode(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'quick_save_supplier_code', ...p } });
+  }
+  withdrawCancelRequest(orderCode, reason = '') {
+    return this._request('/api/ops-orders', { method: 'POST', body: { action: 'withdraw_cancel', orderCode, reason } });
+  }
+  clearAllOpsNotifications(opts = {}) {
+    const p = opts && typeof opts === 'object' ? { ...opts } : {};
+    return this._request('/api/ops-comments', { method: 'POST', body: { action: 'clear_all_notifications', ...p } });
+  }
+  getMailConnectionStatus(opts = {}) {
+    const p = opts && typeof opts === 'object' ? { ...opts } : {};
+    return this._request('/api/ops-email', { method: 'POST', body: { action: 'get_mail_connection_status', ...p } });
+  }
+  startGmailOAuth(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-email', { method: 'POST', body: { action: 'oauth_start', ...p } });
+  }
+  syncSupplierEmailsFromSheet(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'sync_supplier_emails_from_sheet', ...p } });
+  }
 }
