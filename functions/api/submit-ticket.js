@@ -58,6 +58,11 @@ import {
   verifyStrictFirebaseBearer,
   resolveSupportSlaAndOwner
 } from '../_lib/opsPolicyGuards.js';
+import {
+  normalizeSupportRequestEnv,
+  isSupportRequestInEnv,
+  projectCtvSafeRequestRecord
+} from '../_lib/ctvRequestSanitizer.js';
 
 const MAX_TICKET_BYTES = 8192;
 const MAX_CART_TICKET_BYTES = 24576;
@@ -361,12 +366,28 @@ async function allocateYcRequestCodeFallback(env, saToken, dataEnv, nowIso, fetc
 }
 
 function sanitizePilotRequestForCtv(reqObj) {
-  if (!reqObj || typeof reqObj !== 'object') return reqObj;
-  const copy = { ...reqObj };
-  // Never expose internal staff notes to CTV
-  delete copy.internalNotes;
-  delete copy.internalNote;
-  return copy;
+  if (!reqObj || typeof reqObj !== 'object') return null;
+  return projectCtvSafeRequestRecord(reqObj);
+}
+
+function resolveSupportRequestTypeFromBody(body = {}, rawTypeId = '') {
+  const explicitType = String(body?.requestType || body?.type || '').trim().toLowerCase();
+  const urgency = String(body?.priority || body?.urgency || '').trim().toLowerCase();
+  const t = String(rawTypeId || '').trim().toLowerCase();
+  if (
+    explicitType === 'urgent_support'
+    || explicitType === 'urgent'
+    || urgency === 'urgent'
+    || urgency === 'high'
+    || t === 'urgent'
+    || t === 'urgent_support'
+    || t === 'urgent_checkin'
+    || t === 'checkin_support'
+    || t === 'emergency'
+  ) {
+    return { requestType: 'urgent_support', priority: 'urgent' };
+  }
+  return { requestType: 'feedback_support', priority: 'normal' };
 }
 
 export async function onRequestPost(context) {
@@ -397,12 +418,13 @@ export async function onRequestPost(context) {
 
   const action = String(body?.action || '').trim().toLowerCase();
   const isPilotReadAction = action === 'list_my_pilot_requests';
+  const isCtvReadAction = isPilotReadAction || action === 'list_my_requests' || action === 'get_my_request_detail';
   const isPilotSampleAction = action === 'create_pilot_sample_request' || body?.isPilotTest === true;
   const isSupportIntakeAction = action === 'submit_support_intake';
 
-  // v6.8.33 (#13.1): list_my_pilot_requests runs BEFORE rl:ticket (own READ limit 60 req/10m/uid)
-  // and enforces REAL RS256 signature verification via verifyStrictFirebaseBearer (NEVER b64uDecodeJson).
-  if (isPilotReadAction) {
+  // v6.8.33 (#13.1) & v6.9.4 (T23-M06): CTV self-service reads run BEFORE rl:ticket (own READ limit 60 req/10m/uid),
+  // enforce REAL RS256 signature verification, strict 2-way env isolation, and 100% whitelist projectCtvSafeRequestRecord.
+  if (isCtvReadAction) {
     const auth = await verifyStrictFirebaseBearer(request, env, { fetcher, bypassLockCache: true });
     if (!auth.ok) {
       const errHeaders = auth.clearCookieHeader ? { ...corsHeaders, 'Set-Cookie': auth.clearCookieHeader } : corsHeaders;
@@ -422,35 +444,87 @@ export async function onRequestPost(context) {
 
     const saToken = await getGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
     const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
-    if (sysCfg?.activeDataEnv !== 'pilot') {
+    const activeDataEnv = sysCfg?.activeDataEnv === 'live' ? 'live' : 'pilot';
+    if (isPilotReadAction && activeDataEnv !== 'pilot') {
       return jsonResponse({ ok: true, dataEnv: 'live', requests: [], total: 0 }, 200, corsHeaders);
     }
 
-    const docs = await fsDrainCollection(
-      env,
-      saToken,
-      OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS,
-      { pageSize: 200, maxDocs: 500, maxPages: 3 },
-      fetcher
-    ).catch(() => []);
+    const primaryCollection = activeDataEnv === 'pilot'
+      ? OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS
+      : 'portal_orders';
+    const [primaryDocs, supportDocs] = await Promise.all([
+      fsDrainCollection(
+        env,
+        saToken,
+        primaryCollection,
+        { pageSize: 200, maxDocs: 500, maxPages: 3 },
+        fetcher
+      ).catch(() => []),
+      fsDrainCollection(
+        env,
+        saToken,
+        'portal_support_requests',
+        { pageSize: 200, maxDocs: 500, maxPages: 3 },
+        fetcher
+      ).catch(() => [])
+    ]);
+
     const myUid = String(auth.uid || '').trim();
     const myEmail = String(auth.email || '').trim().toLowerCase();
     const limit = Math.min(200, Math.max(1, Math.floor(Number(body?.limit) || 100)));
+    const targetReqId = cleanOpsDocId(body?.requestId || body?.requestCode || '', 128);
 
-    const requests = docs
-      .map((d) => sanitizePilotRequestForCtv({ requestId: d.id, ...(d.data || {}) }))
-      .filter((r) => {
-        if (r.isDeleted === true) return false;
-        const rUid = String(r.ctvUid || '').trim();
-        const rEmail = String(r.ctvEmail || '').trim().toLowerCase();
-        return Boolean((myUid && rUid && rUid === myUid) || (myEmail && rEmail && rEmail === myEmail));
-      })
-      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || String(b.requestId || '').localeCompare(String(a.requestId || '')))
-      .slice(0, limit);
+    const combined = [];
+    for (const d of primaryDocs) {
+      const raw = d?.data && typeof d.data === 'object' ? d.data : {};
+      if (raw.isDeleted === true) continue;
+      if (activeDataEnv === 'live' && (raw.dataEnv === 'pilot' || raw.isPilotTest === true)) continue;
+      if (activeDataEnv === 'pilot' && raw.dataEnv && !isSupportRequestInEnv(raw, 'pilot')) continue;
+      const rUid = String(raw.ctvUid || '').trim();
+      const rEmail = String(raw.ctvEmail || raw.email || '').trim().toLowerCase();
+      if (!((myUid && rUid && rUid === myUid) || (myEmail && rEmail && rEmail === myEmail))) continue;
+      const safe = projectCtvSafeRequestRecord({
+        ...raw,
+        id: d.id,
+        requestId: raw.requestId || d.id,
+        dataEnv: activeDataEnv
+      });
+      if (safe) combined.push(safe);
+    }
+    for (const d of supportDocs) {
+      const raw = d?.data && typeof d.data === 'object' ? d.data : {};
+      if (raw.isDeleted === true) continue;
+      if (!isSupportRequestInEnv(raw, activeDataEnv)) continue;
+      const rUid = String(raw.ctvUid || '').trim();
+      const rEmail = String(raw.ctvEmail || raw.email || '').trim().toLowerCase();
+      if (!((myUid && rUid && rUid === myUid) || (myEmail && rEmail && rEmail === myEmail))) continue;
+      const safe = projectCtvSafeRequestRecord({
+        ...raw,
+        id: d.id,
+        requestId: raw.requestId || d.id,
+        dataEnv: normalizeSupportRequestEnv(raw)
+      });
+      if (safe) combined.push(safe);
+    }
 
+    combined.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || String(b.requestId || '').localeCompare(String(a.requestId || '')));
+
+    if (action === 'get_my_request_detail') {
+      const found = combined.find((r) => r.requestId === targetReqId || r.id === targetReqId || r.requestCode === targetReqId);
+      if (!found) {
+        return jsonResponse({ ok: false, error: 'REQUEST_NOT_FOUND' }, 404, corsHeaders);
+      }
+      return jsonResponse({
+        ok: true,
+        dataEnv: activeDataEnv,
+        request: found
+      }, 200, corsHeaders);
+    }
+
+    const requests = combined.slice(0, limit);
     return jsonResponse({
       ok: true,
-      dataEnv: 'pilot',
+      dataEnv: activeDataEnv,
       requests,
       total: requests.length
     }, 200, corsHeaders);
@@ -761,6 +835,7 @@ export async function onRequestPost(context) {
       ? 'better_price'
       : (rawTypeInput === 'web_bug' ? 'report_bug' : (rawTypeInput === 'other' ? 'other_support' : rawTypeInput));
     const slaPlan = resolveSupportSlaAndOwner(rawTypeId, ctvAssignedSales, nowMs);
+    const { requestType: supportRequestType, priority: supportPriority } = resolveSupportRequestTypeFromBody(body, rawTypeId);
     const requestCode = cleanOpsDocId(body?.requestCode || '', 24).toUpperCase().startsWith('TT-')
       ? cleanOpsDocId(body.requestCode, 24).toUpperCase()
       : generateSupportRequestCode(nowMs);
@@ -775,12 +850,16 @@ export async function onRequestPost(context) {
       requestCode,
       requestCategory: 'SUPPORT',
       category,
+      requestType: supportRequestType,
+      priority: supportPriority,
       kind: 'support',
       typeId: slaPlan.typeId,
       status: 'NEW',
       statusLabel: 'Mới nhận',
       dataEnv,
+      isPilotTest: dataEnv === 'pilot',
       title: title || `Yêu cầu hỗ trợ (${slaPlan.typeId})`,
+      subject: title || `Yêu cầu hỗ trợ (${slaPlan.typeId})`,
       name: senderName,
       ctvName: senderName,
       ctvUid,
@@ -790,6 +869,8 @@ export async function onRequestPost(context) {
       ctvPhone: senderPhone,
       zalo: sanitizeOpsText(body?.zalo || '', 32),
       hotelName: sanitizeNfcNoNetText(body?.hotelName || '', 160),
+      relatedOrderCode: cleanOpsDocId(body?.relatedOrderCode || body?.orderCode || '', 40).toUpperCase(),
+      message: messageText,
       notes: messageText,
       summary: messageText,
       pageUrl: sanitizeOpsText(body?.pageUrl || '', 240),
@@ -871,6 +952,7 @@ export async function onRequestPost(context) {
       requestId: docId,
       requestCode,
       requestCategory: 'SUPPORT',
+      requestType: supportRequestType,
       category,
       typeId: slaPlan.typeId,
       dataEnv,
@@ -883,6 +965,7 @@ export async function onRequestPost(context) {
       notificationId,
       bellNotified: true,
       linkUrl,
+      request: projectCtvSafeRequestRecord(supportDoc),
       createdAt: nowIso
     }, 201, corsHeaders);
   }
@@ -1110,7 +1193,9 @@ export async function onRequestPost(context) {
         publicReplies: Array.isArray(prevOrder?.publicReplies) ? prevOrder.publicReplies : [],
         internalNotes: Array.isArray(prevOrder?.internalNotes) ? prevOrder.internalNotes : [],
         notificationId,
+        requestType: 'booking_inquiry',
         dataEnv,
+        isPilotTest: dataEnv === 'pilot',
         createdAt: persistedCreatedAt,
         updatedAt: nowIso,
         ipHash
@@ -1313,6 +1398,7 @@ export async function onRequestPost(context) {
   }
 
   // 3. Legacy support/room_check ticket path (portal_support_requests) — preserved 100% backward compatible
+  // v6.9.4 (T23-M06): ALWAYS stamps dataEnv, isPilotTest & internalNotes: [] and returns CTV-safe projected record.
   const kind = ['room_check', 'support', 'ctv_enroll'].includes(body?.kind) ? body.kind : 'room_check';
   if (!contactName || phone.length < 8) {
     return jsonResponse({ ok: false, error: 'INVALID_CONTACT', message: 'Vui lòng nhập tên và số điện thoại hợp lệ.' }, 400, corsHeaders);
@@ -1322,17 +1408,32 @@ export async function onRequestPost(context) {
 
   const projectId = env.FB_PROJECT_ID || env.FIREBASE_PROJECT_ID || 'timestravelctv';
   const saToken = await getGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+  const legacySysCfg = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
+  const activeDataEnv = legacySysCfg?.activeDataEnv === 'live' ? 'live' : 'pilot';
   const docId = `tk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const nowIso = new Date().toISOString();
+  const { requestType: legacyReqType, priority: legacyPriority } = kind === 'support'
+    ? resolveSupportRequestTypeFromBody(body, body?.typeId || '')
+    : { requestType: kind === 'ctv_enroll' ? 'feedback_support' : 'booking_inquiry', priority: 'normal' };
 
   const record = {
     id: docId,
+    requestId: docId,
+    requestCode: docId,
     kind,
+    requestType: legacyReqType,
+    priority: legacyPriority,
     status: 'NEW',
+    dataEnv: activeDataEnv,
+    isPilotTest: activeDataEnv === 'pilot',
     name: contactName,
+    ctvName: contactName,
     phone,
+    ctvPhone: phone,
     zalo: String(body?.zalo || '').trim().slice(0, 24),
     email: String(body?.email || '').trim().slice(0, 160),
+    ctvEmail: String(body?.email || jwtPayload?.email || '').trim().toLowerCase().slice(0, 160),
+    ctvUid: cleanOpsDocId(jwtPayload?.sub || '', 128),
     hotelPublicId: String(body?.hotelPublicId || '').trim().slice(0, 80),
     hotelName: sanitizeNfcNoNetText(body?.hotelName || '', 160),
     roomName: sanitizeNfcNoNetText(body?.roomName || '', 160),
@@ -1341,7 +1442,11 @@ export async function onRequestPost(context) {
     rooms: Math.max(1, Math.min(50, Number(body?.rooms || 1) || 1)),
     adults: Math.max(1, Math.min(100, Number(body?.adults || 2) || 2)),
     notes,
+    message: notes,
+    publicReplies: [],
+    internalNotes: [],
     createdAt: nowIso,
+    updatedAt: nowIso,
     ipHash
   };
 
@@ -1360,5 +1465,11 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'FIRESTORE_WRITE_FAILED' }, 502, corsHeaders);
   }
 
-  return jsonResponse({ ok: true, id: docId, createdAt: nowIso }, 201, corsHeaders);
+  return jsonResponse({
+    ok: true,
+    id: docId,
+    dataEnv: activeDataEnv,
+    request: projectCtvSafeRequestRecord(record),
+    createdAt: nowIso
+  }, 201, corsHeaders);
 }

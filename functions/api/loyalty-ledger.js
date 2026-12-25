@@ -57,6 +57,44 @@ import {
   normalizeCanonicalStaffId,
   getVnDateParts
 } from '../_lib/opsSchema.js';
+import {
+  FORBIDDEN_CTV_INTERNAL_KEY_RE,
+  projectCtvSafeRequestRecord
+} from '../_lib/ctvRequestSanitizer.js';
+
+function sanitizeCtvOutboundPayload(value, depth = 0) {
+  if (depth > 6 || value === null || value === undefined) return value;
+  if (typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value
+      .filter((entry) => {
+        if (!entry || typeof entry !== 'object') return true;
+        if (
+          entry.isInternal === true
+          || entry.internal === true
+          || entry.internalOnly === true
+          || entry.visibility === 'internal'
+          || entry.audience === 'internal'
+        ) {
+          return false;
+        }
+        const kind = String(entry.kind || entry.type || '').trim().toLowerCase();
+        if (kind === 'internal_note' || kind === 'internal_comment' || kind === 'ops_audit') return false;
+        return true;
+      })
+      .map((entry) => sanitizeCtvOutboundPayload(entry, depth + 1));
+  }
+  const clean = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (FORBIDDEN_CTV_INTERNAL_KEY_RE.test(k)) continue;
+    if ((k === 'requests' || k === 'supportRequests' || k === 'ctvRequests') && Array.isArray(v)) {
+      clean[k] = v.map((item) => projectCtvSafeRequestRecord(item)).filter(Boolean);
+      continue;
+    }
+    clean[k] = sanitizeCtvOutboundPayload(v, depth + 1);
+  }
+  return clean;
+}
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 export const DEFAULT_FOUNDER_STAFF_CODE = 'BOOKTIM';
@@ -1369,8 +1407,10 @@ export async function onRequestPost(context) {
         if (fresh?.data) rewardsDoc = fresh.data;
       }
     }
-    const summary = buildRewardsSummary(rewardsDoc, config);
-    const recentNotifications = Array.isArray(rewardsDoc?.recentNotifications) ? rewardsDoc.recentNotifications.slice(0, 15) : [];
+    const summary = sanitizeCtvOutboundPayload(buildRewardsSummary(rewardsDoc, config));
+    const recentNotifications = sanitizeCtvOutboundPayload(
+      Array.isArray(rewardsDoc?.recentNotifications) ? rewardsDoc.recentNotifications.slice(0, 15) : []
+    );
     return jsonResponse({
       ok: true,
       uid: targetUid,
@@ -1412,9 +1452,15 @@ export async function onRequestPost(context) {
         if (fresh?.data) rewardsDoc = fresh.data;
       }
     }
-    const summary = buildRewardsSummary(rewardsDoc, config);
-    const recentLedger = Array.isArray(rewardsDoc?.recentLedger) ? rewardsDoc.recentLedger.slice(0, 20) : [];
-    const recentNotifications = Array.isArray(rewardsDoc?.recentNotifications) ? rewardsDoc.recentNotifications.slice(0, 15) : [];
+    const summary = sanitizeCtvOutboundPayload(buildRewardsSummary(rewardsDoc, config));
+    const recentLedger = sanitizeCtvOutboundPayload(
+      Array.isArray(rewardsDoc?.recentLedger) ? rewardsDoc.recentLedger.slice(0, 20) : []
+    );
+    const recentNotifications = sanitizeCtvOutboundPayload(
+      Array.isArray(rewardsDoc?.recentNotifications) ? rewardsDoc.recentNotifications.slice(0, 15) : []
+    );
+    const safeAccount = accSnap?.data ? sanitizeCtvOutboundPayload(accSnap.data) : null;
+    const safePendingItems = sanitizeCtvOutboundPayload(pendingItems);
     // Per-order history of this CTV only (Live ledger entries; no NET price / wallet data is ever exposed).
     let orderHistory = [];
     if (!String(targetUid).startsWith('ctv_code_')) {
@@ -1445,9 +1491,9 @@ export async function onRequestPost(context) {
       ok: true,
       uid: targetUid,
       summary,
-      account: accSnap?.data || null,
-      pendingItems,
-      orderHistory,
+      account: safeAccount,
+      pendingItems: safePendingItems,
+      orderHistory: sanitizeCtvOutboundPayload(orderHistory),
       recentLedger,
       recentNotifications,
       unreadCount: summary.unreadCount,
@@ -5325,7 +5371,8 @@ export async function onRequestPost(context) {
         const effectiveStatus = (d.status === 'AVAILABLE' && Number.isFinite(expMs) && expMs <= nowMs)
           ? 'EXPIRED'
           : String(d.status || 'AVAILABLE');
-        return { id: r.id, ...d, effectiveStatus };
+        const rawVoucher = { id: r.id, ...d, effectiveStatus };
+        return actor.isAdmin ? rawVoucher : sanitizeCtvOutboundPayload(rawVoucher);
       })
       .filter((v) => {
         if (allowedVoucherCtvUids && !allowedVoucherCtvUids.has(cleanDocId(v.ctvUid))) return false;
