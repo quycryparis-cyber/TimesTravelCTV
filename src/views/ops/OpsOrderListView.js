@@ -114,6 +114,108 @@ export function resolveOrderVatBadgeState(order = {}) {
   return { visible: false, variant: '', className: '', label: '', title: '' };
 }
 
+export function resolveOrderQrBadgeState(order = {}) {
+  if (!order || typeof order !== 'object') {
+    return { visible: false, variant: '', label: '', title: '', bg: '', color: '', border: '' };
+  }
+  const qrAmt = Math.max(0, Math.round(Number(order.dynamicQrReceivedTotal) || 0));
+  const arAmt = Math.max(0, Math.round(Number(order.actualReceived) || 0));
+  const normalAmt = Math.max(0, arAmt - qrAmt);
+  const tag = String(order.paymentMethodTag || '').trim().toLowerCase();
+  const hasQr = qrAmt > 0 || order.hasQrPayment === true || tag === 'qr_tingee' || tag === 'mixed_qr_and_transfer';
+  const hasNormal = normalAmt > 0 || order.hasNormalTransferPayment === true || tag === 'mixed_qr_and_transfer' || (arAmt > 0 && !hasQr);
+  const ptNote = order.qrPointAwarded === true ? ' · Đã cộng +1 điểm QR' : '';
+
+  if (hasQr && hasNormal) {
+    return {
+      visible: true,
+      variant: 'mixed_qr_and_transfer',
+      label: 'QR + CK thường',
+      title: `Thanh toán hỗn hợp (tách riêng từng giao dịch, không cộng trùng): QR Tingee ${qrAmt.toLocaleString('vi-VN')}đ + CK thường ${normalAmt.toLocaleString('vi-VN')}đ${ptNote}`,
+      bg: '#fef3c7',
+      color: '#92400e',
+      border: '#f59e0b'
+    };
+  }
+  if (hasQr) {
+    return {
+      visible: true,
+      variant: 'qr_tingee',
+      label: 'QR Tingee',
+      title: `Thu qua VietQR động Tingee: ${qrAmt.toLocaleString('vi-VN')}đ${ptNote}`,
+      bg: '#d1fae5',
+      color: '#065f46',
+      border: '#34d399'
+    };
+  }
+  if (hasNormal) {
+    return {
+      visible: true,
+      variant: 'bank_transfer',
+      label: 'CK thường',
+      title: `Chuyển khoản thường: ${normalAmt.toLocaleString('vi-VN')}đ (0 điểm QR)`,
+      bg: '#f1f5f9',
+      color: '#475569',
+      border: '#cbd5e1'
+    };
+  }
+  return { visible: false, variant: '', label: '', title: '', bg: '', color: '', border: '' };
+}
+
+export function computeQrOrderStats(orders = []) {
+  const bySales = new Map();
+  const byBranch = new Map();
+  const byMonth = new Map();
+  let qrOrdersCount = 0;
+  let mixedOrdersCount = 0;
+  let qrAmountTotal = 0;
+  let qrPointsTotal = 0;
+
+  for (const ord of (Array.isArray(orders) ? orders : [])) {
+    if (!ord || ord.isDeleted === true || ord.status === 'deleted' || ord.status === 'cancelled') continue;
+    const info = resolveOrderQrBadgeState(ord);
+    if (info.variant !== 'qr_tingee' && info.variant !== 'mixed_qr_and_transfer') continue;
+    qrOrdersCount += 1;
+    if (info.variant === 'mixed_qr_and_transfer') mixedOrdersCount += 1;
+    const qrAmt = Math.max(0, Math.round(Number(ord.dynamicQrReceivedTotal) || 0));
+    const pt = ord.qrPointAwarded === true ? 1 : 0;
+    qrAmountTotal += qrAmt;
+    qrPointsTotal += pt;
+
+    const salesKey = String(ord.salesEmail || ord.salesStaffId || ord.salesName || 'Chưa gán Sales').trim();
+    const salesLabel = String(ord.salesName || ord.salesEmail || ord.salesStaffId || 'Chưa gán Sales').trim();
+    const sRec = bySales.get(salesKey) || { key: salesKey, label: salesLabel, count: 0, amountVnd: 0, points: 0 };
+    sRec.count += 1;
+    sRec.amountVnd += qrAmt;
+    sRec.points += pt;
+    bySales.set(salesKey, sRec);
+
+    const brLabel = String(ord.branch || ord.branchCode || 'Chưa phân VP').trim() || 'Chưa phân VP';
+    const bRec = byBranch.get(brLabel) || { key: brLabel, label: brLabel, count: 0, amountVnd: 0, points: 0 };
+    bRec.count += 1;
+    bRec.amountVnd += qrAmt;
+    bRec.points += pt;
+    byBranch.set(brLabel, bRec);
+
+    const monthKey = String(ord.bookedDate || ord.createdAt || ord.checkIn || '').slice(0, 7) || 'Khác';
+    const mRec = byMonth.get(monthKey) || { key: monthKey, label: monthKey, count: 0, amountVnd: 0, points: 0 };
+    mRec.count += 1;
+    mRec.amountVnd += qrAmt;
+    mRec.points += pt;
+    byMonth.set(monthKey, mRec);
+  }
+
+  return {
+    qrOrdersCount,
+    mixedOrdersCount,
+    qrAmountTotal,
+    qrPointsTotal,
+    bySales: Array.from(bySales.values()).sort((a, b) => b.count - a.count || b.amountVnd - a.amountVnd),
+    byBranch: Array.from(byBranch.values()).sort((a, b) => b.count - a.count || b.amountVnd - a.amountVnd),
+    byMonth: Array.from(byMonth.values()).sort((a, b) => b.key.localeCompare(a.key))
+  };
+}
+
 export function resolveOrderCancelDisplayState(order = {}) {
   const status = String(order?.status || '').trim().toLowerCase();
   const cancelReq = String(order?.cancelRequestStatus || '').trim().toLowerCase();
@@ -787,6 +889,7 @@ function countActiveAdvancedFilters(state, roleFlags) {
   if (roleFlags.canFilterBranch && state.branch) n += 1;
   if (roleFlags.canFilterSales && state.salesEmail) n += 1;
   if (Array.isArray(state.accountGroups) && state.accountGroups.length > 0) n += 1;
+  if (state.paymentChannel) n += 1;
   if (state.needFixOnly === true) n += 1;
   return n;
 }
@@ -893,12 +996,42 @@ function filterOrdersLocally(orders, state, roleFlags = {}) {
     if ((state.netFilter === 'missing_net' || state.todoFilter === 'missing_net') && !isOrderMissingNetLocal(ord)) {
       return false;
     }
+    if (state.paymentChannel) {
+      const pmLabels = {
+        has_qr: 'Có QR Tingee',
+        qr_tingee: 'Chỉ QR Tingee',
+        mixed_qr_and_transfer: 'QR + CK thường',
+        bank_transfer: 'Chuyển khoản thường'
+      };
+      chips.push({
+        key: 'paymentChannel',
+        label: `Hình thức thu: ${pmLabels[state.paymentChannel] || state.paymentChannel}`,
+        clear: () => {
+          state.paymentChannel = '';
+        }
+      });
+    }
     if (state.needFixOnly === true) {
       const ers = String(ord.editRequestState || '').toLowerCase();
       if (ers !== 'open' && ers !== 'submitted_recheck') return false;
     }
     if (state.salesEmail && ord.salesEmail !== state.salesEmail.toLowerCase()) {
       return false;
+    }
+    if (state.paymentChannel) {
+      const qrInfo = resolveOrderQrBadgeState(ord);
+      if (state.paymentChannel === 'has_qr' && qrInfo.variant !== 'qr_tingee' && qrInfo.variant !== 'mixed_qr_and_transfer') {
+        return false;
+      }
+      if (state.paymentChannel === 'qr_tingee' && qrInfo.variant !== 'qr_tingee') {
+        return false;
+      }
+      if (state.paymentChannel === 'mixed_qr_and_transfer' && qrInfo.variant !== 'mixed_qr_and_transfer') {
+        return false;
+      }
+      if (state.paymentChannel === 'bank_transfer' && qrInfo.variant !== 'bank_transfer') {
+        return false;
+      }
     }
     if (state.branch) {
       const targetBr = normalizeFold(state.branch).replace(/^vp\s+/, '');
@@ -2146,6 +2279,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     state.dateFrom = '';
     state.dateTo = '';
     state.accountGroups = [];
+    state.paymentChannel = '';
     state.salesEmail = '';
     state.branch = '';
     state.needFixOnly = false;
@@ -2281,6 +2415,21 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         label: `Tài khoản: ${accNames.join(', ')}`,
         clear: () => {
           state.accountGroups = [];
+        }
+      });
+    }
+    if (state.paymentChannel) {
+      const pmLabels = {
+        has_qr: 'Có QR Tingee',
+        qr_tingee: 'Chỉ QR Tingee',
+        mixed_qr_and_transfer: 'QR + CK thường',
+        bank_transfer: 'Chuyển khoản thường'
+      };
+      chips.push({
+        key: 'paymentChannel',
+        label: `Hình thức thu: ${pmLabels[state.paymentChannel] || state.paymentChannel}`,
+        clear: () => {
+          state.paymentChannel = '';
         }
       });
     }
@@ -2513,6 +2662,28 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       grid.appendChild(fSales);
     }
 
+    // 5b. Hình thức thu (QR Tingee / Chuyển khoản thường / Hỗn hợp)
+    const fPayChannel = el(doc, 'div', 'tt-ol-field');
+    fPayChannel.appendChild(el(doc, 'label', 'tt-ol-label', 'Hình thức thu (QR Tingee / CK thường)'));
+    const payChannelSel = doc.createElement('select');
+    payChannelSel.className = 'tt-ol-select';
+    payChannelSel.setAttribute('data-filter', 'paymentChannel');
+    [
+      { value: '', label: 'Tất cả hình thức thu' },
+      { value: 'has_qr', label: 'Có giao dịch QR Tingee' },
+      { value: 'qr_tingee', label: 'Chỉ QR Tingee' },
+      { value: 'mixed_qr_and_transfer', label: 'Hỗn hợp (QR + CK thường)' },
+      { value: 'bank_transfer', label: 'Chỉ Chuyển khoản thường' }
+    ].forEach((opt) => {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if ((state.paymentChannel || '') === opt.value) o.selected = true;
+      payChannelSel.appendChild(o);
+    });
+    fPayChannel.appendChild(payChannelSel);
+    grid.appendChild(fPayChannel);
+
     panel.appendChild(grid);
 
     // 6. Tài khoản (giao dịch đã xác nhận): Công ty / Cá nhân / Tiền mặt
@@ -2570,6 +2741,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       state.dateFrom = state.checkInFrom;
       state.dateTo = state.checkInTo;
       state.accountGroups = Array.from(draftAccSet);
+      state.paymentChannel = payChannelSel.value || '';
       if (salesSel) state.salesEmail = salesSel.value;
       if (branchSel) state.branch = branchSel.value;
       state.filterOpen = false;
@@ -2591,6 +2763,119 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   // Meta hint, scope & OpsPaginationBar row (Issue #8)
   const metaRow = el(doc, 'div', 'tt-ol-meta-row');
   surface.appendChild(metaRow);
+
+  // v6.9.2: QR Tingee Order Stats Panel (Sales / Văn phòng / Tháng)
+  const qrStatsSlot = el(doc, 'div', 'tt-ol-qr-stats-slot');
+  qrStatsSlot.setAttribute('data-qr-order-stats-panel', '1');
+  surface.appendChild(qrStatsSlot);
+  let qrStatsGroupBy = 'sales';
+  let qrStatsExpanded = false;
+
+  function renderQrStatsPanel(ordersList) {
+    qrStatsSlot.innerHTML = '';
+    const stats = computeQrOrderStats(ordersList);
+    const bar = el(doc, 'div', 'tt-ol-qr-stats-bar');
+    bar.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;margin:0 0 10px;border-radius:10px;background:#ecfdf5;border:1px solid #a7f3d0;font-size:12.5px;color:#065f46;';
+
+    const left = el(doc, 'div', '');
+    left.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:8px;';
+    const badge = el(doc, 'span', '', 'QR Tingee');
+    badge.style.cssText = 'display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;background:#065f46;color:#fff;font-weight:700;font-size:11px;';
+    const summaryTxt = el(
+      doc,
+      'span',
+      '',
+      `${stats.qrOrdersCount} đơn QR (${stats.qrAmountTotal.toLocaleString('vi-VN')}đ) · +${stats.qrPointsTotal} điểm QR${stats.mixedOrdersCount > 0 ? ` · ${stats.mixedOrdersCount} đơn hỗn hợp QR+CK` : ''}`
+    );
+    summaryTxt.style.fontWeight = '600';
+    left.append(badge, summaryTxt);
+
+    const right = el(doc, 'div', '');
+    right.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;';
+    const quickFilterBtn = el(
+      doc,
+      'button',
+      'tt-ol-btn tt-ol-btn-sm',
+      state.paymentChannel === 'has_qr' ? 'Đang lọc đơn QR (Bỏ lọc)' : 'Lọc chỉ đơn QR'
+    );
+    quickFilterBtn.type = 'button';
+    quickFilterBtn.setAttribute('data-action', 'toggle-qr-only-filter');
+    quickFilterBtn.addEventListener('click', () => {
+      state.paymentChannel = state.paymentChannel === 'has_qr' ? '' : 'has_qr';
+      state.scrollTop = 0;
+      pageSizeState.resetVisibleLimit();
+      syncSharedState(ctx, state);
+      renderFilterButtonLabel();
+      renderActiveFilterChips();
+      if (state.filterOpen) renderFilterPanel();
+      renderResults();
+    });
+
+    const toggleStatsBtn = el(
+      doc,
+      'button',
+      'tt-ol-btn tt-ol-btn-sm',
+      qrStatsExpanded ? 'Thu gọn thống kê QR' : 'Thống kê QR theo Sales / VP / Tháng'
+    );
+    toggleStatsBtn.type = 'button';
+    toggleStatsBtn.setAttribute('data-action', 'toggle-qr-stats-breakdown');
+    toggleStatsBtn.addEventListener('click', () => {
+      qrStatsExpanded = !qrStatsExpanded;
+      renderQrStatsPanel(ordersList);
+    });
+    right.append(quickFilterBtn, toggleStatsBtn);
+    bar.append(left, right);
+    qrStatsSlot.appendChild(bar);
+
+    if (!qrStatsExpanded) return;
+
+    const detailBox = el(doc, 'div', 'tt-ol-qr-stats-detail');
+    detailBox.style.cssText = 'padding:10px 12px;margin:-4px 0 12px;border-radius:10px;background:#fff;border:1px solid #a7f3d0;';
+
+    const tabRow = el(doc, 'div', '');
+    tabRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;';
+    [
+      { key: 'sales', label: `Theo Sales (${stats.bySales.length})` },
+      { key: 'branch', label: `Theo Văn phòng (${stats.byBranch.length})` },
+      { key: 'month', label: `Theo Tháng (${stats.byMonth.length})` }
+    ].forEach((t) => {
+      const tb = el(doc, 'button', `tt-ol-btn tt-ol-btn-sm${qrStatsGroupBy === t.key ? ' tt-ol-btn-primary' : ''}`, t.label);
+      tb.type = 'button';
+      tb.addEventListener('click', () => {
+        qrStatsGroupBy = t.key;
+        renderQrStatsPanel(ordersList);
+      });
+      tabRow.appendChild(tb);
+    });
+    detailBox.appendChild(tabRow);
+
+    const rowsData = qrStatsGroupBy === 'branch'
+      ? stats.byBranch
+      : (qrStatsGroupBy === 'month' ? stats.byMonth : stats.bySales);
+    if (!rowsData.length) {
+      detailBox.appendChild(el(doc, 'div', 'ops-help', 'Chưa có đơn phát sinh thanh toán QR Tingee trong tập đơn đang xem.'));
+    } else {
+      const tbl = doc.createElement('table');
+      tbl.className = 'ops-table';
+      tbl.style.cssText = 'width:100%;font-size:12.5px;border-collapse:collapse;';
+      const thLabel = qrStatsGroupBy === 'branch' ? 'Văn phòng' : (qrStatsGroupBy === 'month' ? 'Tháng' : 'Sales phụ trách');
+      tbl.innerHTML = `<thead><tr><th style="text-align:left;padding:6px 8px;border-bottom:1px solid #e2e8f0;">${thLabel}</th><th style="text-align:right;padding:6px 8px;border-bottom:1px solid #e2e8f0;">Số đơn QR</th><th style="text-align:right;padding:6px 8px;border-bottom:1px solid #e2e8f0;">Tiền thực nhận QR</th><th style="text-align:right;padding:6px 8px;border-bottom:1px solid #e2e8f0;">Điểm QR (+1/đơn)</th></tr></thead>`;
+      const tbody = doc.createElement('tbody');
+      for (const r of rowsData) {
+        const tr = doc.createElement('tr');
+        [r.label, String(r.count), `${r.amountVnd.toLocaleString('vi-VN')}đ`, `+${r.points} điểm`].forEach((val, idx) => {
+          const td = doc.createElement('td');
+          td.textContent = val;
+          td.style.cssText = `padding:6px 8px;border-bottom:1px solid #f1f5f9;text-align:${idx === 0 ? 'left' : 'right'};${idx === 3 ? 'font-weight:700;color:#065f46;' : ''}`;
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      detailBox.appendChild(tbl);
+    }
+    qrStatsSlot.appendChild(detailBox);
+  }
 
   // Content container (Mobile 3-role Cards + Desktop 3-role 1-row Table + Load More)
   const resultsSlot = el(doc, 'div', 'tt-ol-results-slot');
@@ -2794,6 +3079,16 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       badge.style.color = '#B91C1C';
       badge.style.border = '1.5px solid #DC2626';
     }
+    return badge;
+  }
+
+  function buildQrBadge(order) {
+    const info = resolveOrderQrBadgeState(order);
+    if (!info.visible) return null;
+    const badge = el(doc, 'span', `ops-qr-channel-badge ops-qr-channel-badge--${info.variant}`, info.label);
+    badge.setAttribute('data-qr-badge', info.variant);
+    badge.title = info.title;
+    badge.style.cssText = `display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:700;line-height:1.3;white-space:nowrap;background:${info.bg};color:${info.color};border:1px solid ${info.border};`;
     return badge;
   }
 
@@ -3787,6 +4082,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const footArea = el(doc, 'div', 'tt-ol-card-foot-area');
     const badgesRow = el(doc, 'div', 'tt-ol-card-badges');
     badgesRow.appendChild(buildStatusBadge(order.status));
+    const qrBadgeMob = buildQrBadge(order);
+    if (qrBadgeMob) badgesRow.appendChild(qrBadgeMob);
     const vatBadgeMob = buildVatBadge(order);
     if (vatBadgeMob) badgesRow.appendChild(vatBadgeMob);
     if (isPendingPrice) {
@@ -3983,6 +4280,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
       const badgeLine = el(doc, 'div', 'tt-ol-td-badge-row');
       badgeLine.appendChild(buildStatusBadge(order.status));
+      const qrBadgeDesk = buildQrBadge(order);
+      if (qrBadgeDesk) badgeLine.appendChild(qrBadgeDesk);
       const vatBadgeDesk = buildVatBadge(order);
       if (vatBadgeDesk) badgeLine.appendChild(vatBadgeDesk);
       if (isPendingPrice) {
@@ -5406,6 +5705,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
     // Issue #8 Invariant: Filter FIRST, then slice by pageSize (10 default | 50 | 100 | Toàn bộ progressive)
     const filtered = filterOrdersLocally(allOrders, state, roleFlags);
+    renderQrStatsPanel(filtered);
     const page = pageSizeState.slice(filtered);
 
     // Update meta row with OpsPaginationBar ("Hiển thị X / Y đơn" + page-size selector) + scope pill

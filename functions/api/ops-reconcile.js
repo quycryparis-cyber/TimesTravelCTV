@@ -1627,6 +1627,14 @@ async function handleListTransactions(env, saToken, actor, config, body, nowMs, 
     t.remainingAmount = remainingAmount;
     t.fundAccountGroup = resolveCanonicalFundAccountGroup(t.fundAccountGroup || t.accountGroup || '');
     t.qrEligibleAccountGroup = isQrEligibleAccountGroup(t.fundAccountGroup);
+    const isQrTx = Boolean(
+      t.isVerifiedDynamicQr === true
+      || String(t.paymentChannel || '').toLowerCase() === 'qr_tingee'
+      || String(t.sourceTag || '').toUpperCase() === 'QR_AUTO_RECEIPT'
+      || String(t.sourceTag || '').toUpperCase() === 'TINGEE_QR_AUTO_RECEIPT'
+    );
+    t.paymentChannel = isQrTx ? 'qr_tingee' : 'bank_transfer_normal';
+    t.paymentChannelLabel = isQrTx ? 'QR Tingee' : 'Chuyển khoản thường';
     if (!t.specialScenario) {
       const detectedScenario = classifyBankTxSpecialScenario(t);
       if (detectedScenario) t.specialScenario = detectedScenario;
@@ -1634,7 +1642,8 @@ async function handleListTransactions(env, saToken, actor, config, body, nowMs, 
     if (filterDir && t.direction !== filterDir) continue;
     if (unallocatedOnly && remainingAmount <= 0) continue;
     if (filterAccountGroup && !matchesTxAccountGroupFilter(t, filterAccountGroup)) continue;
-    if (filterVoucherPreset === 'qr_auto_receipt' && !(String(t.sourceTag || '').toUpperCase() === 'QR_AUTO_RECEIPT' || t.isVerifiedDynamicQr === true)) continue;
+    if (filterVoucherPreset === 'qr_auto_receipt' && !isQrTx) continue;
+    if (filterVoucherPreset === 'normal_transfer' && isQrTx) continue;
     if (filterVoucherPreset === 'pending_ptc' && !(t.status === 'pending_ptc' || String(t.linkedPtcVoucherNo || '').startsWith('PTC'))) continue;
     if (filterBank && !String(t.bankAccount || '').toLowerCase().includes(filterBank)) continue;
     if (q) {
@@ -6327,36 +6336,40 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
     const v = row?.data || {};
     if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
     if (String(v.status || 'active').toLowerCase() === 'voided') continue;
-    if (String(v.sourceTag || '').toUpperCase() !== 'QR_AUTO_RECEIPT' && v.isVerifiedDynamicQr !== true) continue;
+    const srcTagUp = String(v.sourceTag || '').toUpperCase();
+    if (srcTagUp !== 'QR_AUTO_RECEIPT' && srcTagUp !== 'TINGEE_QR_AUTO_RECEIPT' && v.isVerifiedDynamicQr !== true) continue;
     const oc = String(v.orderCode || '').trim().toUpperCase();
     if (!oc) continue;
     amountByOrder.set(oc, (amountByOrder.get(oc) || 0) + Math.max(0, Math.round(Number(v.amount) || 0)));
   }
 
   const byStaff = new Map();
+  const byBranch = new Map();
+  const byMonth = new Map();
   for (const row of (ledgerRes?.docs || [])) {
     const entry = row?.data || {};
     if (String(entry.eventType || '').trim().toUpperCase() !== 'QR_PAID') continue;
     if (entry.dataEnv && (entry.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
-    if (filterMonth) {
-      const pk = String(entry.periodKey || entry.createdAt || '').slice(0, 7);
-      if (pk && pk !== filterMonth) continue;
-    }
+    const pk = String(entry.periodKey || entry.createdAt || '').slice(0, 7);
+    if (filterMonth && pk && pk !== filterMonth) continue;
     const staffId = normalizeCanonicalStaffId(entry.staffId || '') || String(entry.staffId || '').trim().toUpperCase();
     if (!staffId) continue;
     if (filterStaffId && staffId !== filterStaffId) continue;
+    const branchLabel = sanitizeOpsText(entry.branch || entry.branchCode || 'Chưa phân VP', 60) || 'Chưa phân VP';
 
     if (!byStaff.has(staffId)) {
       byStaff.set(staffId, {
         staffId,
         salesName: sanitizeOpsText(entry.salesName || staffId, 120),
         salesEmail: String(entry.salesEmail || '').trim().toLowerCase(),
+        branch: branchLabel,
         qrPointsTotal: 0,
         orderPointsMap: new Map(),
         orders: []
       });
     }
     const rec = byStaff.get(staffId);
+    if (!rec.branch || rec.branch === 'Chưa phân VP') rec.branch = branchLabel;
     const delta = Math.round(Number(entry.pointsDelta) || 0);
     rec.qrPointsTotal += delta;
     const oc = String(entry.rootOrderCode || entry.orderCode || '').trim().toUpperCase();
@@ -6366,11 +6379,29 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
         orderCode: String(entry.orderCode || oc),
         rootOrderCode: oc,
         voucherNo: String(entry.voucherNo || ''),
+        bankRef: String(entry.bankRef || ''),
+        branch: branchLabel,
+        periodKey: pk,
         pointsDelta: delta,
         type: String(entry.type || 'CREDIT'),
         amountVnd: amountByOrder.get(oc) || 0,
         createdAt: String(entry.createdAt || '')
       });
+    }
+    if (!byBranch.has(branchLabel)) byBranch.set(branchLabel, { branch: branchLabel, qrPointsTotal: 0, orderSet: new Set(), amountVnd: 0 });
+    const bRec = byBranch.get(branchLabel);
+    bRec.qrPointsTotal += delta;
+    if (oc && delta > 0 && !bRec.orderSet.has(oc)) {
+      bRec.orderSet.add(oc);
+      bRec.amountVnd += amountByOrder.get(oc) || 0;
+    }
+    const mKey = pk || 'Khác';
+    if (!byMonth.has(mKey)) byMonth.set(mKey, { month: mKey, qrPointsTotal: 0, orderSet: new Set(), amountVnd: 0 });
+    const mRec = byMonth.get(mKey);
+    mRec.qrPointsTotal += delta;
+    if (oc && delta > 0 && !mRec.orderSet.has(oc)) {
+      mRec.orderSet.add(oc);
+      mRec.amountVnd += amountByOrder.get(oc) || 0;
     }
   }
 
@@ -6396,6 +6427,7 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
       staffId: rec.staffId,
       salesName: rec.salesName,
       salesEmail: rec.salesEmail,
+      branch: rec.branch || 'Chưa phân VP',
       qrAutoPaidOrdersCount: activeOrderCount,
       qrPointsTotal: netPoints,
       qrPointsValueVnd: valVnd,
@@ -6407,6 +6439,12 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
     });
   }
   rows.sort((a, b) => b.qrPointsTotal - a.qrPointsTotal || a.staffId.localeCompare(b.staffId));
+  const byBranchRows = Array.from(byBranch.values())
+    .map((b) => ({ branch: b.branch, qrAutoPaidOrdersCount: b.orderSet.size, qrPointsTotal: Math.max(0, b.qrPointsTotal), qrAutoReceiptAmountVnd: b.amountVnd }))
+    .sort((a, b) => b.qrAutoPaidOrdersCount - a.qrAutoPaidOrdersCount);
+  const byMonthRows = Array.from(byMonth.values())
+    .map((m) => ({ month: m.month, qrAutoPaidOrdersCount: m.orderSet.size, qrPointsTotal: Math.max(0, m.qrPointsTotal), qrAutoReceiptAmountVnd: m.amountVnd }))
+    .sort((a, b) => b.month.localeCompare(a.month));
 
   return jsonResponse({
     ok: true,
@@ -6419,6 +6457,8 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
     deductedFromCommission: false,
     accountGroups: OPS_FUND_ACCOUNT_GROUPS,
     rows,
+    byBranch: byBranchRows,
+    byMonth: byMonthRows,
     totals: {
       staffCount: rows.length,
       qrAutoPaidOrdersCount: totalOrders,

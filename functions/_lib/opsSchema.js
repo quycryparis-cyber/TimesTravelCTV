@@ -1418,6 +1418,9 @@ export function encodeOrderIndexEntry(order = {}) {
     const uc = Math.max(0, Math.floor(Number(order.unreturnedCodeItemsCount) || 0));
     if (uc > 0) entry.uc = uc;
   }
+  const qrTot = Math.max(0, Math.round(Number(order.dynamicQrReceivedTotal) || 0));
+  if (qrTot > 0) entry.qr = qrTot;
+  if (order.qrPointAwarded === true || order.paidViaQr === true) entry.qp = 1;
 
   // Hard UTF-8 <= 335B cap guard (trims non-key display text gracefully on worst-case multi-byte Vietnamese)
   let serialized = JSON.stringify(entry);
@@ -1510,6 +1513,27 @@ export function decodeOrderIndexEntry(raw) {
     totalReceivable: tr,
     actualReceived: ar,
     remainingReceivable: Math.max(0, tr - ar),
+    dynamicQrReceivedTotal: Math.max(0, Math.round(Number(e.qr) || 0)),
+    normalBankReceivedTotal: Math.max(0, ar - Math.max(0, Math.round(Number(e.qr) || 0))),
+    hasQrPayment: Math.max(0, Math.round(Number(e.qr) || 0)) > 0,
+    hasNormalTransferPayment: Math.max(0, ar - Math.max(0, Math.round(Number(e.qr) || 0))) > 0,
+    paymentMethodTag: (() => {
+      const qAmt = Math.max(0, Math.round(Number(e.qr) || 0));
+      const nAmt = Math.max(0, ar - qAmt);
+      if (qAmt > 0 && nAmt > 0) return 'mixed_qr_and_transfer';
+      if (qAmt > 0) return 'qr_tingee';
+      if (ar > 0) return 'bank_transfer';
+      return 'unpaid';
+    })(),
+    paymentMethodLabel: (() => {
+      const qAmt = Math.max(0, Math.round(Number(e.qr) || 0));
+      const nAmt = Math.max(0, ar - qAmt);
+      if (qAmt > 0 && nAmt > 0) return 'QR + CK thường';
+      if (qAmt > 0) return 'QR Tingee';
+      if (ar > 0) return 'Chuyển khoản thường';
+      return '';
+    })(),
+    qrPointAwarded: e.qp === 1,
     totalPayable: Number(e.tp) || 0,
     actualPaid: Number(e.ap) || 0,
     isLocked,

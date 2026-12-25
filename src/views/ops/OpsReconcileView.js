@@ -622,7 +622,8 @@ function resolveUiFundAccountGroup(item) {
 
 function isVoucherQrAutoReceipt(v) {
   if (!v || typeof v !== 'object') return false;
-  return String(v.sourceTag || '').trim().toUpperCase() === 'QR_AUTO_RECEIPT' || v.isVerifiedDynamicQr === true;
+  const tag = String(v.sourceTag || '').trim().toUpperCase();
+  return tag === 'QR_AUTO_RECEIPT' || tag === 'TINGEE_QR_AUTO_RECEIPT' || v.isVerifiedDynamicQr === true || String(v.paymentChannel || '').toLowerCase() === 'qr_tingee';
 }
 
 const BUSINESS_CATEGORIES_BY_TYPE = Object.freeze({
@@ -5107,10 +5108,28 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       doc,
       'div',
       'ops-alert ops-alert-blue',
-      'Quy tắc điểm QR (+1 điểm/đơn): Chỉ cộng khi đơn thanh toán đủ 100% qua VietQR động vào TK Công ty (Chi phí Marketing, không trừ hoa hồng). Chuyển khoản tay không qua QR động được 0 điểm QR.'
+      'Quy tắc điểm QR (+1 điểm/đơn): Khi Tingee xác nhận giao dịch QR thành công, tự cộng +1 điểm cho Sales phụ trách đơn (tối đa 1 điểm/đơn gốc dù khách chuyển nhiều lần · Chi phí Marketing, không trừ hoa hồng). Chuyển khoản thường hoặc chỉ tạo QR chưa thanh toán được 0 điểm QR.'
     );
     policyNote.style.margin = '8px 0 12px';
     card.appendChild(policyNote);
+
+    const byBranch = Array.isArray(qrStaffPointsData.byBranch) ? qrStaffPointsData.byBranch : [];
+    const byMonth = Array.isArray(qrStaffPointsData.byMonth) ? qrStaffPointsData.byMonth : [];
+    if (byBranch.length || byMonth.length) {
+      const strip = el(doc, 'div', 'ops-qr-breakdown-strip');
+      strip.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px;font-size:12px;';
+      byBranch.forEach((b) => {
+        const pill = el(doc, 'span', '', `VP ${b.branch}: ${b.qrAutoPaidOrdersCount} đơn QR (+${b.qrPointsTotal}đ)`);
+        pill.style.cssText = 'padding:3px 9px;border-radius:999px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-weight:600;';
+        strip.appendChild(pill);
+      });
+      byMonth.forEach((m) => {
+        const pill = el(doc, 'span', '', `Tháng ${m.month}: ${m.qrAutoPaidOrdersCount} đơn QR (+${m.qrPointsTotal}đ)`);
+        pill.style.cssText = 'padding:3px 9px;border-radius:999px;background:#eff6ff;border:1px solid #bfdbfe;color:#1e40af;font-weight:600;';
+        strip.appendChild(pill);
+      });
+      card.appendChild(strip);
+    }
 
     const rows = Array.isArray(qrStaffPointsData.rows) ? qrStaffPointsData.rows : [];
     const tableWrap = el(doc, 'div', 'ops-table-wrap');
@@ -5118,7 +5137,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     table.setAttribute('data-qr-staff-points-table', 'true');
     const thead = doc.createElement('thead');
     const trHead = doc.createElement('tr');
-    ['Mã NV', 'Nhân sự', 'Đơn QR tự lập phiếu', 'Điểm QR (+1/đơn)', 'Chi phí Marketing'].forEach((h) => {
+    ['Mã NV', 'Nhân sự', 'Văn phòng', 'Đơn QR thành công', 'Điểm QR (+1/đơn)', 'Chi phí Marketing'].forEach((h) => {
       const th = doc.createElement('th');
       th.textContent = h;
       trHead.appendChild(th);
@@ -5130,9 +5149,9 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     if (!rows.length) {
       const tr = doc.createElement('tr');
       const td = doc.createElement('td');
-      td.colSpan = 5;
+      td.colSpan = 6;
       td.className = 'ops-help';
-      td.textContent = 'Chưa có đơn hàng thanh toán đủ 100% qua VietQR động trong kỳ này (chuyển khoản tay được 0 điểm QR).';
+      td.textContent = 'Chưa có đơn hàng xác nhận thanh toán qua QR Tingee trong kỳ này (chuyển khoản thường được 0 điểm QR).';
       tr.appendChild(td);
       tbody.appendChild(tr);
     } else {
@@ -5142,6 +5161,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         const cells = [
           String(r.staffId || '—'),
           String(r.salesName || r.salesEmail || '—'),
+          String(r.branch || '—'),
           String(Number(r.qrAutoPaidOrdersCount) || 0),
           `+${Number(r.qrPointsTotal) || 0} điểm`,
           `${formatVnd(Number(r.qrPointsValueVnd) || (Number(r.qrPointsTotal) || 0) * 1000)} (Chi phí Marketing)`

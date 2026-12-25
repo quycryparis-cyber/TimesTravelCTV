@@ -500,7 +500,7 @@ test('Rule #5 & #6: /api/tingee-webhook auto-issues PT on exact match, awards ma
   assert.equal(liveOff.status, 503);
   assert.equal(liveOff.json.error, 'TINGEE_AUTO_RECEIPT_LIVE_OFF');
 
-  // 3) Installment 1 exact match (4,000,000đ) -> Auto PT, remaining = 6M, NO QR point yet (not 100% paid)
+  // 3) Installment 1 exact match (4,000,000đ) -> Auto PT, remaining = 6M, awards +1 QR point ONCE (Chị Linh Rule #3)
   const dep = await sendWebhook({
     bank: 'MBB',
     accountNumber: '9991995119999',
@@ -513,7 +513,7 @@ test('Rule #5 & #6: /api/tingee-webhook auto-issues PT on exact match, awards ma
   assert.equal(dep.json.code, '00');
   assert.equal(dep.json.autoIssuedPt, true);
   assert.equal(dep.json.remainingReceivableAfter, 6000000);
-  assert.equal(dep.json.qrPointAwarded, false);
+  assert.equal(dep.json.qrPointAwarded, true);
   assert.equal(harness.store.get('ops_orders/TIMESBK000701').sheetSyncPending, true);
 
   // 4) Retry 5 times with same FT_DEP_001 -> code '02' Duplicate, 0 duplicate PT!
@@ -570,7 +570,7 @@ test('Rule #5 & #6: /api/tingee-webhook auto-issues PT on exact match, awards ma
   assert.equal(wrongMemo.json.autoIssuedPt, false);
   assert.equal(wrongMemo.json.routingOutcome, 'UNMATCHED_ORDER_TO_PTC');
 
-  // 8) Installment 2 exact match (6,000,000đ) -> completes 100% via dynamic QR -> Auto PT + +1 QR Sales Point ONCE!
+  // 8) Installment 2 exact match (6,000,000đ) -> completes 100% via dynamic QR -> Auto PT, 0 duplicate QR point (max 1/root order)!
   const bal = await sendWebhook({
     bank: 'MBB',
     accountNumber: '9991995119999',
@@ -583,7 +583,7 @@ test('Rule #5 & #6: /api/tingee-webhook auto-issues PT on exact match, awards ma
   assert.equal(bal.json.code, '00');
   assert.equal(bal.json.autoIssuedPt, true);
   assert.equal(bal.json.remainingReceivableAfter, 0);
-  assert.equal(bal.json.qrPointAwarded, true);
+  assert.equal(bal.json.qrPointAwarded, false);
   assert.equal(harness.store.get('ops_sales_points_summary/NV001').qrPaidPoints, 1);
   assert.equal(harness.store.get('ops_sales_points_summary/NV001').deductedFromCommission, false);
 

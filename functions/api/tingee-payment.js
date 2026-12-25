@@ -150,6 +150,7 @@ function sanitizeClientIntentOutput(doc) {
     statusLabel: formatTingeeStatusLabel(st),
     tingeeEnv: doc.tingeeEnv || 'uat',
     simulatedUat: doc.simulatedUat === true,
+    isAcceptanceTest: doc.isAcceptanceTest === true,
     companyAccount: safeBank,
     deeplinks: doc.deeplinks || null,
     replacedByIntentId: doc.replacedByIntentId || '',
@@ -444,12 +445,20 @@ export async function onRequestPost(context) {
         replaceIntentIds.push(oldDoc.paymentIntentId);
       }
 
+      const isPre2027Window = nowMs < Date.parse('2027-01-01T00:00:00+07:00');
+      const isAcceptanceTest = Boolean(
+        body.isAcceptanceTest === true
+        && isPre2027Window
+        && (actor.isSuperAdmin === true || actor.isFounderViewer === true || String(actor.staffRole || '').toLowerCase() === 'founder' || String(actor.staffRole || '').toLowerCase() === 'super_admin' || String(actor.staffRole || '').toLowerCase() === 'admin')
+      );
+
       const intentDoc = {
         recordType: 'TINGEE_QR_INTENT',
         paymentIntentId,
         dataEnv,
         tingeeEnv: cfg.tingeeEnv,
         simulatedUat: genRes.simulatedUat === true,
+        isAcceptanceTest,
         orderCode: rawOrderCode,
         quoteCode: rawQuoteCode,
         touchpoint,

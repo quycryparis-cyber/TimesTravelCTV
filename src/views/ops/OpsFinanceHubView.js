@@ -2275,7 +2275,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       doc,
       'p',
       'ops-help',
-      'Bảng tách riêng điểm QR theo nhân sự (staffId): +1 điểm/đơn thanh toán đủ 100% qua VietQR động vào TK Công ty (Chi phí Marketing, không trừ hoa hồng). Chuyển khoản tay được 0 điểm QR.'
+      'Bảng điểm QR theo nhân sự, văn phòng & tháng: Khi Tingee xác nhận giao dịch QR thành công, tự cộng +1 điểm/đơn gốc cho Sales phụ trách (tối đa 1 điểm/đơn dù khách chuyển nhiều lần · Chi phí Marketing, không trừ hoa hồng). Chuyển khoản thường = 0 điểm.'
     ));
 
     const qrTableWrap = el(doc, 'div', 'ops-table-wrap');
@@ -2283,7 +2283,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     qrTable.setAttribute('data-qr-staff-points-table', 'true');
     const thead = doc.createElement('thead');
     const trHead = doc.createElement('tr');
-    ['Mã NV', 'Nhân sự', 'Đơn QR tự lập phiếu', 'Điểm QR (+1/đơn)', 'Chi phí Marketing'].forEach((h) => {
+    ['Mã NV', 'Nhân sự', 'Văn phòng', 'Đơn QR thành công', 'Điểm QR (+1/đơn)', 'Chi phí Marketing'].forEach((h) => {
       const th = doc.createElement('th');
       th.textContent = h;
       trHead.appendChild(th);
@@ -2296,9 +2296,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     if (!qrRows.length) {
       const tr = doc.createElement('tr');
       const td = doc.createElement('td');
-      td.colSpan = 5;
+      td.colSpan = 6;
       td.className = 'ops-help';
-      td.textContent = 'Chưa có đơn hàng thanh toán tự động qua VietQR động (chuyển khoản tay được 0 điểm QR).';
+      td.textContent = 'Chưa có đơn hàng xác nhận thanh toán qua QR Tingee (chuyển khoản thường được 0 điểm QR).';
       tr.appendChild(td);
       tbody.appendChild(tr);
     } else {
@@ -2308,6 +2308,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         [
           String(r.staffId || '—'),
           String(r.salesName || r.salesEmail || '—'),
+          String(r.branch || '—'),
           String(Number(r.qrAutoPaidOrdersCount) || 0),
           `+${Number(r.qrPointsTotal) || 0} điểm`,
           `${formatVnd(Number(r.qrPointsValueVnd) || (Number(r.qrPointsTotal) || 0) * 1000)} (Chi phí Marketing)`

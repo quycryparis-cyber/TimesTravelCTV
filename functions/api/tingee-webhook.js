@@ -23,10 +23,12 @@
  *      Awarded ONCE ONLY (max 1 point per root order, `MARKETING_EXPENSE`, not deducted from commission)
  *      when 100% of net payable is covered by verified dynamic QR receipts.
  */
-import { isAllowedOrigin, jsonResponse } from '../_lib/edgeAuth.js';
+import { getCachedGoogleSaAccessToken, isAllowedOrigin, jsonResponse } from '../_lib/edgeAuth.js';
 import {
   OPS_COLLECTIONS,
   OPS_ITEM_STATUSES,
+  formatBranchDisplayLabel,
+  formatCanonicalBranchCode,
   isQrEligibleAccountGroup,
   normalizeFundAccountGroup,
   normalizeCanonicalStaffId,
@@ -49,8 +51,10 @@ import {
 import {
   getSaToken,
   fsGetDoc,
+  fsPatchDoc,
   listCollectionBounded,
   fsDocName,
+  resolveReconcile2027SheetId,
   runFirestoreTransaction,
   allocateCounterBatchInTx,
   syncOrderAndIndexInTx,
@@ -69,6 +73,100 @@ import {
 } from '../_lib/tingeeClient.js';
 
 const CANONICAL_ORDER_CODE_RE = /\b((?:TIMESBK|TIMESDVL|TIMESTD)\d{3,10})\b/i;
+const TINGEE_SHEET_SYNC_TAB_NAME = 'ĐỐI SOÁT QR TINGEE';
+const TINGEE_SHEET_SYNC_HEADERS = [
+  'Ngày GD',
+  'Tháng',
+  'Mã đơn',
+  'Mã giao dịch (BankRef)',
+  'Mã Bill QR',
+  'Hình thức thu',
+  'Số tiền thực nhận (VND)',
+  'Mã phiếu (PT/PTC)',
+  'Trạng thái',
+  'Điểm QR (+1)',
+  'Sales phụ trách',
+  'Văn phòng',
+  'Tài khoản nhận',
+  'Nội dung CK',
+  'Đồng bộ lúc'
+];
+
+export async function syncTingeeTxToReconcileSheet(env, sysCfg, rowPayload, fetcher = fetch) {
+  const sheetId = resolveReconcile2027SheetId(env, sysCfg);
+  if (!sheetId) return { ok: false, skipped: true, reason: 'NO_RECONCILE_SHEET_ID' };
+  let sheetsTok;
+  try {
+    sheetsTok = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/spreadsheets', fetcher);
+  } catch (err) {
+    return { ok: false, error: err?.message || 'SHEETS_TOKEN_ERROR' };
+  }
+  const metaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets(properties(sheetId,title))`;
+  const metaRes = await fetcher(metaUrl, { headers: { Authorization: `Bearer ${sheetsTok}` } });
+  if (!metaRes.ok) {
+    return { ok: false, error: `SHEETS_META_HTTP_${metaRes.status}` };
+  }
+  const metaJson = await metaRes.json().catch(() => ({}));
+  const sheets = Array.isArray(metaJson?.sheets) ? metaJson.sheets : [];
+  const hasTab = sheets.some((s) => String(s?.properties?.title || '').trim() === TINGEE_SHEET_SYNC_TAB_NAME);
+  if (!hasTab) {
+    const addRes = await fetcher(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}:batchUpdate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sheetsTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requests: [{ addSheet: { properties: { title: TINGEE_SHEET_SYNC_TAB_NAME } } }]
+      })
+    });
+    if (!addRes.ok) {
+      return { ok: false, error: `SHEETS_ADD_TAB_HTTP_${addRes.status}` };
+    }
+    await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${TINGEE_SHEET_SYNC_TAB_NAME}'!A1:O1`)}?valueInputOption=USER_ENTERED`,
+      {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${sheetsTok}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ values: [TINGEE_SHEET_SYNC_HEADERS] })
+      }
+    );
+  }
+
+  const rowValues = [
+    String(rowPayload.txDate || ''),
+    String(rowPayload.txDate || '').slice(0, 7),
+    String(rowPayload.orderCode || ''),
+    String(rowPayload.txCode || ''),
+    String(rowPayload.billId || ''),
+    String(rowPayload.paymentChannelLabel || 'QR Tingee'),
+    Math.round(Number(rowPayload.amount) || 0),
+    String(rowPayload.voucherNo || ''),
+    String(rowPayload.statusLabel || ''),
+    rowPayload.qrPointAwarded ? 1 : 0,
+    String(rowPayload.salesLabel || ''),
+    String(rowPayload.branchLabel || ''),
+    String(rowPayload.bankAccount || ''),
+    String(rowPayload.content || ''),
+    String(rowPayload.syncedAt || '')
+  ];
+
+  const appendRes = await fetcher(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${TINGEE_SHEET_SYNC_TAB_NAME}'!A:O`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sheetsTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ values: [rowValues] })
+    }
+  );
+  if (!appendRes.ok) {
+    return { ok: false, error: `SHEETS_APPEND_HTTP_${appendRes.status}` };
+  }
+  const appendJson = await appendRes.json().catch(() => ({}));
+  return {
+    ok: true,
+    sheetId,
+    tabName: TINGEE_SHEET_SYNC_TAB_NAME,
+    updatedRange: String(appendJson?.updates?.updatedRange || '')
+  };
+}
 
 const SYSTEM_TINGEE_ACTOR = Object.freeze({
   uid: 'system:tingee_webhook',
@@ -462,17 +560,20 @@ export async function onRequestPost(context) {
   const preBillId = sanitizeOpsText(body.billId || body.referenceLabelCode || '', 80);
   let matchedIntentDocId = '';
   let matchedIntentDataEnv = '';
+  let matchedIntentIsAcceptanceTest = false;
   if (preBillId || body.paymentIntentId) {
     if (body.paymentIntentId) {
       matchedIntentDocId = cleanOpsDocId(`TINGEE_INTENT__${body.paymentIntentId}`, 120);
       const snapPre = await fsGetDoc(env, saToken, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, matchedIntentDocId, fetcher).catch(() => null);
       if (snapPre?.data?.dataEnv) matchedIntentDataEnv = String(snapPre.data.dataEnv);
+      if (snapPre?.data?.isAcceptanceTest === true) matchedIntentIsAcceptanceTest = true;
     } else {
       const allEvtDocs = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, { pageSize: 200, maxPages: 2, maxDocs: 400 }, fetcher).catch(() => []);
       const found = allEvtDocs.find((it) => it?.data?.recordType === 'TINGEE_QR_INTENT' && it.data.billId === preBillId);
       if (found?.id) {
         matchedIntentDocId = found.id;
         if (found.data?.dataEnv) matchedIntentDataEnv = String(found.data.dataEnv);
+        if (found.data?.isAcceptanceTest === true) matchedIntentIsAcceptanceTest = true;
       }
     }
   }
@@ -486,8 +587,10 @@ export async function onRequestPost(context) {
         : (matchedTingeeEnv === 'live' ? 'live' : 'pilot')));
 
   // Rule #6: Hard Live Safety Gate — NEVER auto-issue receipts on Live unless Founder explicitly turned ON
+  // (or an explicit Pre-2027 Admin Acceptance Test QR intent is being live-verified).
   const tingeeAutoReceiptLiveEnabled = sysCfg.tingeeAutoReceiptLiveEnabled === true || finCfg.tingeeAutoReceiptLiveEnabled === true;
-  if (dataEnv === 'live' && !tingeeAutoReceiptLiveEnabled) {
+  const allowPre2027AcceptanceTest = Boolean(matchedIntentIsAcceptanceTest && nowMs < Date.parse('2027-01-01T00:00:00+07:00'));
+  if (dataEnv === 'live' && !tingeeAutoReceiptLiveEnabled && !allowPre2027AcceptanceTest) {
     return jsonResponse(
       {
         ok: false,
@@ -534,6 +637,19 @@ export async function onRequestPost(context) {
   const cfgPrefixPt = sanitizeCounterPrefix(finCfg.voucherPrefixPt, 'PT');
   const bankTxDocId = cleanOpsDocId(`tx_${dataEnv}_${txCode}`, 96);
   const isCompanyAcc = isOfficialCompanyAccountOrVa(accountNumber, vaAccountNumber, cfg, sysCfg);
+
+  // Pre-load staff directory map so orders missing explicit salesStaffId still resolve canonical NVxxx + branch
+  const staffDocsPre = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 200, maxPages: 1, maxDocs: 200 }, fetcher).catch(() => []);
+  const staffByEmailMap = new Map();
+  for (const sRow of staffDocsPre) {
+    const sd = sRow?.data || {};
+    const sid = normalizeCanonicalStaffId(sd.staffId || sRow.id || '');
+    if (!sid) continue;
+    const ems = [sd.email, sd.workEmail, sd.loginEmail, ...(Array.isArray(sd.linkedEmails) ? sd.linkedEmails : [])]
+      .map((x) => String(x || '').trim().toLowerCase())
+      .filter(Boolean);
+    for (const em of ems) staffByEmailMap.set(em, { staffId: sid, branch: sd.branch || '', branchCode: sd.branchCode || '', fullName: sd.fullName || sd.name || '' });
+  }
 
   try {
     const txResult = await runFirestoreTransaction(env, saToken, async (rawTx) => {
@@ -636,6 +752,8 @@ export async function onRequestPost(context) {
           bankRef: txCode,
           qrRef: billId,
           isVerifiedDynamicQr: isDynamicQrMatch,
+          paymentChannel: isDynamicQrMatch ? 'qr_tingee' : 'bank_transfer_normal',
+          paymentChannelLabel: isDynamicQrMatch ? 'QR Tingee' : 'Chuyển khoản thường',
           sourceTag: `TINGEE_${classification.reasonCode}`,
           pendingReason: classification.pendingReason,
           routingReasonCode: classification.reasonCode,
@@ -676,6 +794,8 @@ export async function onRequestPost(context) {
           bankRef: txCode,
           qrRef: billId,
           isVerifiedDynamicQr: isDynamicQrMatch,
+          paymentChannel: isDynamicQrMatch ? 'qr_tingee' : 'bank_transfer_normal',
+          paymentChannelLabel: isDynamicQrMatch ? 'QR Tingee' : 'Chuyển khoản thường',
           txDate,
           description: content,
           sourceType: 'tingee_webhook',
@@ -739,15 +859,36 @@ export async function onRequestPost(context) {
           voucherNo: ptcNo,
           voucherType: EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT,
           autoIssuedPt: false,
-          qrPointAwarded: false
+          qrPointAwarded: false,
+          sheetSyncRowPayload: {
+            txDate,
+            orderCode: order ? order.orderCode : targetOrderCode,
+            txCode,
+            billId,
+            paymentChannelLabel: isDynamicQrMatch ? 'QR Tingee' : 'Chuyển khoản thường',
+            amount,
+            voucherNo: ptcNo,
+            statusLabel: `PTC Chờ đối soát (${classification.reasonCode})`,
+            qrPointAwarded: false,
+            salesLabel: sanitizeOpsText(order?.salesName || order?.salesEmail || '', 80),
+            branchLabel: formatBranchDisplayLabel(order?.branchCode || order?.branch || '') || String(order?.branch || ''),
+            bankAccount: vaAccountNumber || accountNumber,
+            content,
+            syncedAt: nowIso
+          }
         };
       }
 
-      // Route B: Exact Match -> Auto-issue PT + update Web & Sheet sync flag + +1 QR Sales Point (max 1/root order)
+      // Route B: Exact Match -> Auto-issue PT + update Web & Sheet sync + +1 QR Sales Point (max 1/root order)
       const idxNames = collectOrderIndexDocNames(env, order);
       const rootOrderCode = normalizeRootOrderCode(order.orderCode, order.rootOrderCode);
       const qrDedupKey = buildSalesPointDedupKey('QR_PAID', rootOrderCode);
-      const staffId = normalizeCanonicalStaffId(order.salesStaffId || order.staffId || '');
+      const salesEmailLower = String(order.salesEmail || order.createdBy || '').trim().toLowerCase();
+      const matchedStaff = salesEmailLower ? staffByEmailMap.get(salesEmailLower) : null;
+      const staffId = normalizeCanonicalStaffId(order.salesStaffId || order.staffId || matchedStaff?.staffId || '')
+        || (salesEmailLower ? cleanOpsDocId(`SALES_${salesEmailLower.split('@')[0].toUpperCase()}`, 24) : '');
+      const resolvedBranchCode = formatCanonicalBranchCode(order.branchCode || order.branch || matchedStaff?.branchCode || matchedStaff?.branch || '');
+      const resolvedBranchLabel = formatBranchDisplayLabel(resolvedBranchCode) || String(order.branch || matchedStaff?.branch || '');
 
       const extraReads = [...idxNames];
       if (qrDedupKey) extraReads.push(fsDocName(env, OPS_COLLECTIONS.SALES_POINTS_LEDGER, qrDedupKey));
@@ -768,11 +909,21 @@ export async function onRequestPost(context) {
 
       const prevDynamicQrTotal = Math.max(0, Math.round(Number(order.dynamicQrReceivedTotal) || 0));
       const nextDynamicQrTotal = prevDynamicQrTotal + amount;
+      const nextNormalBankTotal = Math.max(0, actualReceivedAfter - nextDynamicQrTotal);
       const allReceiptsViaDynamicQr = Boolean(
         actualReceivedAfter > 0
         && nextDynamicQrTotal >= actualReceivedAfter
         && order.hasManualNonQrReceipt !== true
         && order.qrPointBlockedByReversal !== true
+      );
+      // Chị Linh's Rule #3 (v6.9.2): Whenever Tingee confirms a successful dynamic QR transaction
+      // on an eligible order, award +1 QR point to Sales ONCE ONLY per root order (dedupKey QR_PAID__<root>),
+      // even if customer pays in multiple transfers or mixed QR + normal transfer.
+      const eligibleForQrPoint = Boolean(
+        amount > 0
+        && order.qrPointBlockedByReversal !== true
+        && order.status !== OPS_ITEM_STATUSES.CANCELLED
+        && order.isDeleted !== true
       );
       const isFullyPaidByDynamicQr = Boolean(
         netPayable > 0
@@ -800,6 +951,8 @@ export async function onRequestPost(context) {
         bankRef: txCode,
         qrRef: billId,
         isVerifiedDynamicQr: true,
+        paymentChannel: 'qr_tingee',
+        paymentChannelLabel: 'QR Tingee',
         txDate,
         sourceType: 'tingee_webhook',
         sourceTag: 'TINGEE_QR_AUTO_RECEIPT',
@@ -835,6 +988,8 @@ export async function onRequestPost(context) {
         bankRef: txCode,
         qrRef: billId,
         isVerifiedDynamicQr: true,
+        paymentChannel: 'qr_tingee',
+        paymentChannelLabel: 'QR Tingee',
         sourceTag: 'TINGEE_QR_AUTO_RECEIPT',
         autoReceiptFormat: 'A4',
         orderTotalReceivableAtIssue: grossTotal,
@@ -878,6 +1033,8 @@ export async function onRequestPost(context) {
         bankRef: txCode,
         qrRef: billId,
         isVerifiedDynamicQr: true,
+        paymentChannel: 'qr_tingee',
+        paymentChannelLabel: 'QR Tingee',
         txDate,
         description: content,
         sourceType: 'tingee_webhook',
@@ -892,6 +1049,74 @@ export async function onRequestPost(context) {
         updatedAt: nowIso
       });
 
+      // Parallel +1 QR Sales Point (max 1 point per root order whenever Tingee confirms successful dynamic QR)
+      let qrPointAwarded = false;
+      let alreadyHasQrPoint = false;
+      if (qrDedupKey) {
+        const existingQrLedger = extraSnaps.get(fsDocName(env, OPS_COLLECTIONS.SALES_POINTS_LEDGER, qrDedupKey));
+        alreadyHasQrPoint = Boolean(existingQrLedger?.exists);
+        if (eligibleForQrPoint && staffId && !alreadyHasQrPoint) {
+          const prevSumSnap = extraSnaps.get(fsDocName(env, OPS_COLLECTIONS.SALES_POINTS_SUMMARY, staffId));
+          const prevSum = prevSumSnap?.exists && prevSumSnap.data
+            ? prevSumSnap.data
+            : buildEmptySalesPointsSummary(staffId, salesEmailLower, order.salesName || matchedStaff?.fullName || '', nowIso);
+          const pts = SALES_POINTS_RULES.QR_AUTO_PAID;
+          const curAvail = Math.max(0, Number(prevSum.availablePoints) || 0);
+          const curDebt = Math.max(0, Number(prevSum.pendingReversalDebt) || 0);
+          const debtOffset = Math.min(pts, curDebt);
+          const netAdded = pts - debtOffset;
+
+          tx.set(OPS_COLLECTIONS.SALES_POINTS_LEDGER, qrDedupKey, {
+            entryId: qrDedupKey,
+            dedupKey: qrDedupKey,
+            dataEnv,
+            provider: 'TINGEE',
+            type: 'CREDIT',
+            eventType: 'QR_PAID',
+            staffId,
+            salesEmail: String(salesEmailLower || prevSum.salesEmail || '').trim().toLowerCase(),
+            salesName: sanitizeOpsText(order.salesName || matchedStaff?.fullName || prevSum.salesName || staffId, 120),
+            branch: resolvedBranchLabel || String(order.branch || ''),
+            branchCode: resolvedBranchCode || '',
+            orderCode: order.orderCode,
+            rootOrderCode,
+            periodKey: txDate.slice(0, 7),
+            pointsDelta: pts,
+            debtOffset,
+            netAvailableDelta: netAdded,
+            amountVndEquivalent: pts * SALES_POINTS_RULES.POINT_VALUE_VND,
+            paidViaQr: true,
+            allReceiptsViaDynamicQr,
+            voucherNo: ptNo,
+            bankRef: txCode,
+            qrRef: billId,
+            expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+            deductedFromCommission: false,
+            actorEmail: SYSTEM_TINGEE_ACTOR.email,
+            note: `Cộng +1 điểm QR cho đơn gốc ${rootOrderCode} (Tingee xác nhận giao dịch QR thành công · tối đa 1 điểm/đơn)`,
+            createdAt: nowIso
+          });
+
+          tx.set(OPS_COLLECTIONS.SALES_POINTS_SUMMARY, staffId, {
+            ...prevSum,
+            staffId,
+            salesEmail: String(salesEmailLower || prevSum.salesEmail || '').trim().toLowerCase(),
+            salesName: sanitizeOpsText(order.salesName || matchedStaff?.fullName || prevSum.salesName || staffId, 120),
+            branch: resolvedBranchLabel || prevSum.branch || '',
+            branchCode: resolvedBranchCode || prevSum.branchCode || '',
+            availablePoints: curAvail + netAdded,
+            pendingReversalDebt: curDebt - debtOffset,
+            lifetimeEarnedPoints: Math.max(0, Number(prevSum.lifetimeEarnedPoints) || 0) + pts,
+            qrPaidPoints: Math.max(0, Number(prevSum.qrPaidPoints) || 0) + pts,
+            qrPaidOrdersCount: Math.max(0, Number(prevSum.qrPaidOrdersCount) || 0) + 1,
+            expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+            deductedFromCommission: false,
+            updatedAt: nowIso
+          });
+          qrPointAwarded = true;
+        }
+      }
+
       const prevMask = Math.max(0, Math.min(63, Math.floor(Number(order.confirmedAccountMask ?? order.accountMask) || 0)));
       const nextOrder = {
         ...order,
@@ -899,8 +1124,15 @@ export async function onRequestPost(context) {
         netCustomerReceived: netCustomerReceivedAfter,
         remainingReceivable: remainingReceivableAfter,
         dynamicQrReceivedTotal: nextDynamicQrTotal,
+        normalBankReceivedTotal: nextNormalBankTotal,
+        qrTxCount: Math.max(0, Math.floor(Number(order.qrTxCount) || 0)) + 1,
+        hasQrPayment: true,
+        hasNormalTransferPayment: nextNormalBankTotal > 0,
+        paymentMethodTag: nextNormalBankTotal > 0 ? 'mixed_qr_and_transfer' : 'qr_tingee',
+        paymentMethodLabel: nextNormalBankTotal > 0 ? 'QR + CK thường' : 'QR Tingee',
         allReceiptsViaDynamicQr,
-        paidViaQr: isFullyPaidByDynamicQr,
+        paidViaQr: isFullyPaidByDynamicQr || nextDynamicQrTotal > 0,
+        qrPointAwarded: Boolean(order.qrPointAwarded === true || alreadyHasQrPoint || qrPointAwarded),
         confirmedAccountMask: prevMask | ACCOUNT_GROUP_BITS.COMPANY_ACCOUNT,
         lastQrBankRef: txCode,
         lastQrRef: billId || txCode,
@@ -922,68 +1154,6 @@ export async function onRequestPost(context) {
           paidAt: nowIso,
           updatedAt: nowIso
         });
-      }
-
-      // Parallel +1 QR Sales Point (max 1 point per root order, ONLY when 100% net payable covered by verified dynamic QR)
-      let qrPointAwarded = false;
-      if (isFullyPaidByDynamicQr && qrDedupKey && staffId) {
-        const existingQrLedger = extraSnaps.get(fsDocName(env, OPS_COLLECTIONS.SALES_POINTS_LEDGER, qrDedupKey));
-        if (!existingQrLedger?.exists) {
-          const prevSumSnap = extraSnaps.get(fsDocName(env, OPS_COLLECTIONS.SALES_POINTS_SUMMARY, staffId));
-          const prevSum = prevSumSnap?.exists && prevSumSnap.data
-            ? prevSumSnap.data
-            : buildEmptySalesPointsSummary(staffId, order.salesEmail, order.salesName, nowIso);
-          const pts = SALES_POINTS_RULES.QR_AUTO_PAID;
-          const curAvail = Math.max(0, Number(prevSum.availablePoints) || 0);
-          const curDebt = Math.max(0, Number(prevSum.pendingReversalDebt) || 0);
-          const debtOffset = Math.min(pts, curDebt);
-          const netAdded = pts - debtOffset;
-
-          tx.set(OPS_COLLECTIONS.SALES_POINTS_LEDGER, qrDedupKey, {
-            entryId: qrDedupKey,
-            dedupKey: qrDedupKey,
-            dataEnv,
-            provider: 'TINGEE',
-            type: 'CREDIT',
-            eventType: 'QR_PAID',
-            staffId,
-            salesEmail: String(order.salesEmail || prevSum.salesEmail || '').trim().toLowerCase(),
-            salesName: sanitizeOpsText(order.salesName || prevSum.salesName || '', 120),
-            orderCode: order.orderCode,
-            rootOrderCode,
-            periodKey: txDate.slice(0, 7),
-            pointsDelta: pts,
-            debtOffset,
-            netAvailableDelta: netAdded,
-            amountVndEquivalent: pts * SALES_POINTS_RULES.POINT_VALUE_VND,
-            paidViaQr: true,
-            allReceiptsViaDynamicQr: true,
-            voucherNo: ptNo,
-            bankRef: txCode,
-            qrRef: billId,
-            expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
-            deductedFromCommission: false,
-            actorEmail: SYSTEM_TINGEE_ACTOR.email,
-            note: `Cộng +1 điểm QR cho đơn gốc ${rootOrderCode} (thanh toán đủ 100% qua Tingee VietQR động)`,
-            createdAt: nowIso
-          });
-
-          tx.set(OPS_COLLECTIONS.SALES_POINTS_SUMMARY, staffId, {
-            ...prevSum,
-            staffId,
-            salesEmail: String(order.salesEmail || prevSum.salesEmail || '').trim().toLowerCase(),
-            salesName: sanitizeOpsText(order.salesName || prevSum.salesName || '', 120),
-            availablePoints: curAvail + netAdded,
-            pendingReversalDebt: curDebt - debtOffset,
-            lifetimeEarnedPoints: Math.max(0, Number(prevSum.lifetimeEarnedPoints) || 0) + pts,
-            qrPaidPoints: Math.max(0, Number(prevSum.qrPaidPoints) || 0) + pts,
-            qrPaidOrdersCount: Math.max(0, Number(prevSum.qrPaidOrdersCount) || 0) + 1,
-            expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
-            deductedFromCommission: false,
-            updatedAt: nowIso
-          });
-          qrPointAwarded = true;
-        }
       }
 
       tx.set(OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, lockKey, {
@@ -1041,11 +1211,53 @@ export async function onRequestPost(context) {
         actualReceivedAfter,
         remainingReceivableAfter,
         qrPointAwarded,
-        qrPointDedupKey: qrPointAwarded ? qrDedupKey : ''
+        qrPointDedupKey: qrPointAwarded ? qrDedupKey : '',
+        sheetSyncRowPayload: {
+          txDate,
+          orderCode: order.orderCode,
+          txCode,
+          billId,
+          paymentChannelLabel: 'QR Tingee',
+          amount,
+          voucherNo: ptNo,
+          statusLabel: 'PT Tự lập (Khớp QR Tingee)',
+          qrPointAwarded,
+          salesLabel: sanitizeOpsText(order.salesName || matchedStaff?.fullName || salesEmailLower || staffId, 80),
+          branchLabel: resolvedBranchLabel || String(order.branch || ''),
+          bankAccount: vaAccountNumber || accountNumber,
+          content,
+          syncedAt: nowIso
+        }
       };
     }, { fetcher });
 
-    return jsonResponse({ ok: true, dataEnv, ...txResult }, 200, corsHeaders);
+    // Direct 2-way Google Sheet Đối soát writeback (strictly skipped on duplicate code '02' replays!)
+    let sheetSync = { ok: false, skipped: true };
+    if (txResult && txResult.idempotent !== true && txResult.sheetSyncRowPayload) {
+      sheetSync = await syncTingeeTxToReconcileSheet(env, sysCfg, txResult.sheetSyncRowPayload, fetcher).catch((e) => ({
+        ok: false,
+        error: e?.message || 'SHEET_SYNC_EXCEPTION'
+      }));
+      if (txResult.lockKey) {
+        await fsPatchDoc(env, saToken, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, txResult.lockKey, {
+          sheetSyncStatus: sheetSync.ok ? 'SYNCED' : 'FAILED',
+          sheetSyncRange: sheetSync.updatedRange || '',
+          sheetSyncError: sheetSync.ok ? '' : String(sheetSync.error || ''),
+          sheetSyncedAt: nowIso
+        }, ['sheetSyncStatus', 'sheetSyncRange', 'sheetSyncError', 'sheetSyncedAt'], fetcher).catch(() => {});
+      }
+      if (txResult.voucherNo && sheetSync.ok) {
+        await fsPatchDoc(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, txResult.voucherNo, {
+          sheetSyncPending: false,
+          sheetSyncStatus: 'SYNCED',
+          sheetSyncRange: sheetSync.updatedRange || '',
+          sheetSyncedAt: nowIso
+        }, ['sheetSyncPending', 'sheetSyncStatus', 'sheetSyncRange', 'sheetSyncedAt'], fetcher).catch(() => {});
+      }
+    }
+
+    const { sheetSyncRowPayload: _omitPayload, ...publicResult } = txResult || {};
+    return jsonResponse({ ok: true, dataEnv, ...publicResult, sheetSync }, 200, corsHeaders);
   } catch (err) {
     const status = Number(err?.status) || 500;
     return jsonResponse(
