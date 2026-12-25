@@ -36,6 +36,20 @@ const MANDATORY_COMPANY_CC = Object.freeze([
   'dieuhanh.timestravel@gmail.com'
 ]);
 
+/**
+ * v6.9.5 (T23-M11.09): Standardized email labels — "Email đặt phòng" for Hotel/Resort/Villa vs "Email đặt dịch vụ" for other services.
+ */
+export function getSupplierEmailFieldLabels(serviceType = '') {
+  const norm = String(serviceType || '').trim().toLowerCase();
+  const isHotel = !norm || /hotel|resort|villa|khach|khách|luu_tru|lưu trú|phong|phòng|stay|ks/.test(norm);
+  return {
+    isHotel,
+    toLabel: isHotel ? 'Email đặt phòng (To)' : 'Email đặt dịch vụ (To)',
+    ccLabel: isHotel ? 'Email đặt phòng (CC)' : 'Email đặt dịch vụ (CC)',
+    shortLabel: isHotel ? 'Email đặt phòng' : 'Email đặt dịch vụ'
+  };
+}
+
 function parseDetailSupplierCc(raw, primaryTo = '') {
   const toNorm = String(primaryTo || '').trim().toLowerCase();
   const seen = new Set();
@@ -1460,13 +1474,13 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const activeItems = list.filter((it) => it && String(it.itemStatus || '').toLowerCase() !== 'cancelled');
     const cancelledItems = list.filter((it) => it && String(it.itemStatus || '').toLowerCase() === 'cancelled');
     if (status === 'cancelled' || (list.length > 0 && activeItems.length === 0 && cancelledItems.length > 0)) {
-      return { tone: 'red', rowClass: 'is-cancel-approved', badgeLabel: 'Đã hủy', isApprovedCancelled: true, isPendingCancel: false, isPartialCancelled: false };
+      return { tone: 'red', rowClass: 'is-cancel-approved', badgeLabel: 'ĐÃ HỦY', isApprovedCancelled: true, isPendingCancel: false, isPartialCancelled: false };
     }
     if (cancelReq === 'pending_approval' || cancelReq === 'pending') {
-      return { tone: 'amber', rowClass: 'is-cancel-pending', badgeLabel: 'Chờ duyệt hủy', isApprovedCancelled: false, isPendingCancel: true, isPartialCancelled: false };
+      return { tone: 'amber', rowClass: 'is-cancel-pending', badgeLabel: 'CHỜ DUYỆT HỦY', isApprovedCancelled: false, isPendingCancel: true, isPartialCancelled: false };
     }
     if (status === 'partially_cancelled' || (cancelledItems.length > 0 && activeItems.length > 0)) {
-      return { tone: 'amber', rowClass: 'is-cancel-partial', badgeLabel: 'Hủy một phần', isApprovedCancelled: false, isPendingCancel: false, isPartialCancelled: true };
+      return { tone: 'orange', rowClass: 'is-cancel-partial', badgeLabel: 'HỦY MỘT PHẦN', isApprovedCancelled: false, isPendingCancel: false, isPartialCancelled: true };
     }
     return { tone: 'none', rowClass: '', badgeLabel: '', isApprovedCancelled: false, isPendingCancel: false, isPartialCancelled: false };
   }
@@ -3432,9 +3446,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const cancelBadge = doc.createElement('span');
       cancelBadge.className = `ops-status-badge ops-status-${cancelDisplay.isApprovedCancelled ? 'cancelled' : 'partially_cancelled'}`;
       cancelBadge.setAttribute('data-cancel-badge', cancelDisplay.isApprovedCancelled ? 'cancelled' : 'partially_cancelled');
-      cancelBadge.style.background = cancelDisplay.isApprovedCancelled ? '#FEF2F2' : '#FFFBEB';
-      cancelBadge.style.color = cancelDisplay.isApprovedCancelled ? '#9F1239' : '#92400E';
-      cancelBadge.style.border = cancelDisplay.isApprovedCancelled ? '1px solid #FCA5A5' : '1px solid #F59E0B';
+      cancelBadge.style.background = cancelDisplay.isApprovedCancelled ? '#FEE2E2' : '#FFEDD5';
+      cancelBadge.style.color = cancelDisplay.isApprovedCancelled ? '#B91C1C' : '#C2410C';
+      cancelBadge.style.border = cancelDisplay.isApprovedCancelled ? '1px solid #DC2626' : '1px solid #F97316';
       cancelBadge.style.fontWeight = '700';
       cancelBadge.textContent = cancelDisplay.badgeLabel;
       titleRow.appendChild(cancelBadge);
@@ -3445,7 +3459,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       pendBadge.className = 'ops-status-badge ops-status-cancel-pending';
       pendBadge.setAttribute('data-cancel-badge', 'pending_approval');
       pendBadge.style.background = '#FEF3C7';
-      pendBadge.style.color = '#92400E';
+      pendBadge.style.color = '#B45309';
       pendBadge.style.border = '1px solid #F59E0B';
       pendBadge.style.fontWeight = '700';
       pendBadge.textContent = cancelDisplay.badgeLabel;
@@ -3506,11 +3520,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     shellCard.className = `ops-od-shell-card${isCancelledOrPartial ? ' tt-ops-card-cancelled' : ''}${shellCancelCls}`;
     if (cancelDisplay.isApprovedCancelled) {
       shellCard.style.background = '#FEF2F2';
-      shellCard.style.borderLeft = '3px solid #FCA5A5';
+      shellCard.style.borderLeft = '3px solid #9F1239';
     } else if (cancelDisplay.isPendingCancel) {
-      shellCard.style.borderLeft = '3px solid #F59E0B';
+      shellCard.style.borderLeft = '3px solid #D97706';
     } else if (cancelDisplay.isPartialCancelled) {
-      shellCard.style.borderLeft = '3px solid #F59E0B';
+      shellCard.style.background = '#FFF7ED';
+      shellCard.style.borderLeft = '3px solid #C2410C';
     }
 
     if (cancelDisplay.isPendingCancel) {
@@ -5647,6 +5662,65 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         }
       }
 
+      // T23-M11.09: Synchronized supplier email fields ("Email đặt phòng" for Hotel/Resort/Villa vs "Email đặt dịch vụ" for other services)
+      const inlineEmailLabels = getSupplierEmailFieldLabels(serviceType);
+      const inlineEmailGrid = doc.createElement('div');
+      inlineEmailGrid.className = 'ops-grid-2';
+      inlineEmailGrid.setAttribute('data-item-email-fields', item.itemId);
+      inlineEmailGrid.style.marginTop = '8px';
+
+      const inlineToField = doc.createElement('div');
+      inlineToField.className = 'ops-field';
+      const inlineToLbl = doc.createElement('label');
+      inlineToLbl.className = 'ops-label';
+      inlineToLbl.setAttribute('data-email-to-label', 'true');
+      inlineToLbl.textContent = inlineEmailLabels.toLabel;
+      const inlineToInp = doc.createElement('input');
+      inlineToInp.type = 'email';
+      inlineToInp.className = 'ops-input';
+      inlineToInp.setAttribute('data-field', 'bookingEmailTo');
+      inlineToInp.setAttribute('aria-label', inlineEmailLabels.toLabel);
+      inlineToInp.placeholder = 'Tự điền nếu đã xác minh, hoặc nhập tay';
+      inlineToInp.disabled = isLocked || st === 'cancelled';
+      inlineToInp.value = String(item.bookingEmailOverride || item.verifiedSupplierEmail || '').trim();
+      inlineToInp.addEventListener('input', () => {
+        const val = inlineToInp.value.trim().toLowerCase();
+        const ver = String(item.verifiedSupplierEmail || '').trim().toLowerCase();
+        item.bookingEmailOverride = val && val !== ver ? val : '';
+        markDirty(item.itemId, saveBtn);
+      });
+      inlineToField.append(inlineToLbl, inlineToInp);
+
+      const inlineCcField = doc.createElement('div');
+      inlineCcField.className = 'ops-field';
+      const inlineCcLbl = doc.createElement('label');
+      inlineCcLbl.className = 'ops-label';
+      inlineCcLbl.setAttribute('data-email-cc-label', 'true');
+      inlineCcLbl.textContent = inlineEmailLabels.ccLabel;
+      const inlineCcInp = doc.createElement('input');
+      inlineCcInp.type = 'text';
+      inlineCcInp.className = 'ops-input';
+      inlineCcInp.setAttribute('data-field', 'bookingEmailCc');
+      inlineCcInp.setAttribute('aria-label', inlineEmailLabels.ccLabel);
+      inlineCcInp.placeholder = inlineEmailLabels.isHotel
+        ? 'CC đặt phòng phía KS (nhiều email cách nhau dấu ;)'
+        : 'CC đặt dịch vụ phía NCC (nhiều email cách nhau dấu ;)';
+      inlineCcInp.disabled = isLocked || st === 'cancelled';
+      const curCcList = Array.isArray(item.bookingCcOverride) && item.bookingCcOverride.length > 0
+        ? item.bookingCcOverride
+        : (Array.isArray(item.supplierCc) ? item.supplierCc : []);
+      inlineCcInp.value = curCcList.join('; ');
+      inlineCcInp.addEventListener('input', () => {
+        const parsedCc = parseDetailSupplierCc(inlineCcInp.value, inlineToInp.value || item.verifiedSupplierEmail);
+        item.bookingCcOverride = parsedCc;
+        item.supplierCc = parsedCc;
+        markDirty(item.itemId, saveBtn);
+      });
+      inlineCcField.append(inlineCcLbl, inlineCcInp);
+
+      inlineEmailGrid.append(inlineToField, inlineCcField);
+      editorBody.appendChild(inlineEmailGrid);
+
       // Inline Editor Tools & Save bar
       const toolsBar = doc.createElement('div');
       toolsBar.className = 'ops-svc-tools-bar';
@@ -7697,22 +7771,44 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       descNetRow.append(descField, netField);
 
       const emailField = doc.createElement('div');
-      emailField.className = 'ops-field';
+      emailField.className = 'ops-grid-2';
+      emailField.setAttribute('data-modal-email-fields', 'true');
+
+      const initEmailLabels = getSupplierEmailFieldLabels(svcState.serviceType);
+
+      const toFieldWrap = doc.createElement('div');
+      toFieldWrap.className = 'ops-field';
       const emailLbl = doc.createElement('label');
       emailLbl.className = 'ops-label';
-      emailLbl.textContent = 'Email nhà cung cấp (To · tùy chọn)';
+      emailLbl.setAttribute('data-email-to-label', 'true');
+      emailLbl.textContent = initEmailLabels.toLabel;
       const emailInp = doc.createElement('input');
       emailInp.type = 'email';
       emailInp.className = 'ops-input';
+      emailInp.setAttribute('data-field', 'bookingEmailTo');
+      emailInp.setAttribute('aria-label', initEmailLabels.toLabel);
       emailInp.placeholder = 'Tự điền nếu đã xác minh, hoặc nhập tay';
       emailInp.addEventListener('input', () => { svcState.bookingEmail = emailInp.value.trim().toLowerCase(); });
+      toFieldWrap.append(emailLbl, emailInp);
+
+      const ccFieldWrap = doc.createElement('div');
+      ccFieldWrap.className = 'ops-field';
+      const ccLbl = doc.createElement('label');
+      ccLbl.className = 'ops-label';
+      ccLbl.setAttribute('data-email-cc-label', 'true');
+      ccLbl.textContent = initEmailLabels.ccLabel;
       const ccInp = doc.createElement('input');
       ccInp.type = 'text';
       ccInp.className = 'ops-input';
-      ccInp.style.marginTop = '6px';
-      ccInp.placeholder = 'CC phía NCC (nhiều email cách nhau dấu ;)';
+      ccInp.setAttribute('data-field', 'bookingEmailCc');
+      ccInp.setAttribute('aria-label', initEmailLabels.ccLabel);
+      ccInp.placeholder = initEmailLabels.isHotel
+        ? 'CC đặt phòng phía KS (nhiều email cách nhau dấu ;)'
+        : 'CC đặt dịch vụ phía NCC (nhiều email cách nhau dấu ;)';
       ccInp.addEventListener('input', () => { svcState.supplierCcText = ccInp.value; });
-      emailField.append(emailLbl, emailInp, ccInp);
+      ccFieldWrap.append(ccLbl, ccInp);
+
+      emailField.append(toFieldWrap, ccFieldWrap);
 
       const clearModalSupplierDependentFields = () => {
         svcState.roomLines = [makeModalRoomLine({})];
@@ -7781,6 +7877,14 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
       const syncModalServiceTypeUi = () => {
         const isHot = svcState.serviceType === 'hotel';
+        const emailLabels = getSupplierEmailFieldLabels(svcState.serviceType);
+        emailLbl.textContent = emailLabels.toLabel;
+        emailInp.setAttribute('aria-label', emailLabels.toLabel);
+        ccLbl.textContent = emailLabels.ccLabel;
+        ccInp.setAttribute('aria-label', emailLabels.ccLabel);
+        ccInp.placeholder = emailLabels.isHotel
+          ? 'CC đặt phòng phía KS (nhiều email cách nhau dấu ;)'
+          : 'CC đặt dịch vụ phía NCC (nhiều email cách nhau dấu ;)';
         descNetRow.hidden = isHot;
         modalHotelRoomsWrap.hidden = !isHot;
         if (modalSupPicker) modalSupPicker.setServiceType(isHot ? 'hotel' : '');

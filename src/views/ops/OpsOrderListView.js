@@ -240,7 +240,12 @@ export function resolveOrderCancelDisplayState(order = {}) {
     return {
       tone: 'red',
       rowClass: 'is-cancel-approved',
-      badgeLabel: 'Đã hủy',
+      badgeLabel: 'ĐÃ HỦY',
+      badgeBg: '#FEE2E2',
+      badgeColor: '#B91C1C',
+      badgeBorder: '#DC2626',
+      leftBorderColor: '#9F1239',
+      rowBg: '#FEF2F2',
       isApprovedCancelled: true,
       isPendingCancel: false,
       isPartialCancelled: false
@@ -250,7 +255,12 @@ export function resolveOrderCancelDisplayState(order = {}) {
     return {
       tone: 'amber',
       rowClass: 'is-cancel-pending',
-      badgeLabel: 'Chờ duyệt hủy',
+      badgeLabel: 'CHỜ DUYỆT HỦY',
+      badgeBg: '#FEF3C7',
+      badgeColor: '#B45309',
+      badgeBorder: '#F59E0B',
+      leftBorderColor: '#D97706',
+      rowBg: '#FFFBEB',
       isApprovedCancelled: false,
       isPendingCancel: true,
       isPartialCancelled: false
@@ -258,9 +268,15 @@ export function resolveOrderCancelDisplayState(order = {}) {
   }
   if (status === 'partially_cancelled' || (cancelledItems.length > 0 && activeItems.length > 0)) {
     return {
-      tone: 'amber',
+      tone: 'orange',
       rowClass: 'is-cancel-partial',
-      badgeLabel: 'Hủy một phần',
+      badgeLabel: 'HỦY MỘT PHẦN',
+      badgeBg: '#FFEDD5',
+      badgeColor: '#C2410C',
+      badgeBorder: '#F97316',
+      leftBorderColor: '#9F1239',
+      desktopLeftBorderColor: '#C2410C',
+      rowBg: '#FFF7ED',
       isApprovedCancelled: false,
       isPendingCancel: false,
       isPartialCancelled: true
@@ -270,10 +286,175 @@ export function resolveOrderCancelDisplayState(order = {}) {
     tone: 'none',
     rowClass: '',
     badgeLabel: '',
+    badgeBg: '',
+    badgeColor: '',
+    badgeBorder: '',
+    leftBorderColor: '',
+    rowBg: '',
     isApprovedCancelled: false,
     isPendingCancel: false,
     isPartialCancelled: false
   };
+}
+
+export function resolveOrderCommentBadgeState(order = {}) {
+  const editSt = String(order?.editRequestState || '').trim().toLowerCase();
+  const commentCount = Math.max(0, Number(order?.commentCount ?? order?.commentsCount) || 0);
+  const unreadCount = Math.max(
+    0,
+    Number(order?.unreadCommentsCount ?? order?.unreadCommentCount ?? order?.newCommentsCount ?? order?.newCommentCount) || 0
+  );
+  const openReqCount = Math.max(0, Number(order?.openEditRequestCount ?? order?.needFixCount) || 0);
+  const hasUnread = order?.hasUnreadComments === true
+    || order?.hasNewComments === true
+    || unreadCount > 0;
+  const displayCount = Math.max(unreadCount, commentCount, openReqCount, editSt === 'open' ? 1 : 0);
+  const hasNewComment = Boolean(hasUnread || unreadCount > 0 || commentCount > 0 || openReqCount > 0 || editSt === 'open');
+  return {
+    hasUnread,
+    hasNewComment,
+    unreadCount,
+    commentCount,
+    openReqCount,
+    displayCount,
+    badgeText: unreadCount > 0 ? String(unreadCount) : (displayCount > 0 ? String(displayCount) : (hasUnread ? 'Mới' : ''))
+  };
+}
+
+export const DESKTOP_ORDER_LIST_COLUMNS_BY_PRESET = Object.freeze({
+  accountant_general: Object.freeze([
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', width: '16%' }),
+    Object.freeze({ key: 'stay_code', label: 'Nhận - trả / CODE', cls: 'is-stay', width: '12.5%' }),
+    Object.freeze({ key: 'office_sales', label: 'VP / Sales', cls: 'is-staff', width: '10.5%' }),
+    Object.freeze({ key: 'total_receivable', label: 'Phải thu', cls: 'is-num', width: '7.5%' }),
+    Object.freeze({ key: 'actual_received', label: 'Đã thu', cls: 'is-num', width: '7.5%' }),
+    Object.freeze({ key: 'remaining_receivable', label: 'Còn thu', cls: 'is-num', width: '7.5%' }),
+    Object.freeze({ key: 'total_payable', label: 'Tổng chi', cls: 'is-num', width: '7.5%' }),
+    Object.freeze({ key: 'actual_paid', label: 'Đã chi', cls: 'is-num', width: '7.5%' }),
+    Object.freeze({ key: 'expected_profit', label: 'LN dự kiến', cls: 'is-num', width: '8%' }),
+    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', width: '15.5%' })
+  ]),
+  founder: Object.freeze([
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', width: '15%' }),
+    Object.freeze({ key: 'stay_code', label: 'Nhận - trả / CODE', cls: 'is-stay', width: '12%' }),
+    Object.freeze({ key: 'office_sales', label: 'VP / Sales', cls: 'is-staff', width: '10%' }),
+    Object.freeze({ key: 'total_receivable', label: 'Phải thu', cls: 'is-num', width: '7%' }),
+    Object.freeze({ key: 'actual_received', label: 'Đã thu', cls: 'is-num', width: '7%' }),
+    Object.freeze({ key: 'remaining_receivable', label: 'Còn thu', cls: 'is-num', width: '7%' }),
+    Object.freeze({ key: 'total_payable', label: 'Tổng chi', cls: 'is-num', width: '7%' }),
+    Object.freeze({ key: 'actual_paid', label: 'Đã chi', cls: 'is-num', width: '7%' }),
+    Object.freeze({ key: 'expected_profit', label: 'LN dự kiến', cls: 'is-num', width: '7.5%' }),
+    Object.freeze({ key: 'realized_profit', label: 'LN thực tế', cls: 'is-num', width: '7.5%' }),
+    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', width: '13%' })
+  ]),
+  manager: Object.freeze([
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', width: '15%' }),
+    Object.freeze({ key: 'stay_code', label: 'Nhận - trả / CODE', cls: 'is-stay', width: '12%' }),
+    Object.freeze({ key: 'office_sales', label: 'VP / Sales', cls: 'is-staff', width: '10%' }),
+    Object.freeze({ key: 'total_receivable', label: 'Phải thu', cls: 'is-num', width: '7%' }),
+    Object.freeze({ key: 'actual_received', label: 'Đã thu', cls: 'is-num', width: '7%' }),
+    Object.freeze({ key: 'remaining_receivable', label: 'Còn thu', cls: 'is-num', width: '7%' }),
+    Object.freeze({ key: 'total_payable', label: 'Tổng chi', cls: 'is-num', width: '7%' }),
+    Object.freeze({ key: 'actual_paid', label: 'Đã chi', cls: 'is-num', width: '7%' }),
+    Object.freeze({ key: 'expected_profit', label: 'LN dự kiến', cls: 'is-num', width: '7.5%' }),
+    Object.freeze({ key: 'realized_profit', label: 'LN thực tế', cls: 'is-num', width: '7.5%' }),
+    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', width: '13%' })
+  ]),
+  accountant_payment: Object.freeze([
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', width: '16%' }),
+    Object.freeze({ key: 'stay_code', label: 'Nhận - trả / CODE', cls: 'is-stay', width: '12.5%' }),
+    Object.freeze({ key: 'office_sales', label: 'VP / Sales', cls: 'is-staff', width: '10.5%' }),
+    Object.freeze({ key: 'total_receivable', label: 'Phải thu', cls: 'is-num', width: '7.5%' }),
+    Object.freeze({ key: 'actual_received', label: 'Đã thu', cls: 'is-num', width: '7.5%' }),
+    Object.freeze({ key: 'supplier_payable', label: 'Phải trả NCC', cls: 'is-num', width: '8%' }),
+    Object.freeze({ key: 'actual_paid', label: 'Đã chi', cls: 'is-num', width: '7.5%' }),
+    Object.freeze({ key: 'remaining_payable', label: 'Còn phải trả', cls: 'is-num', width: '8%' }),
+    Object.freeze({ key: 'payment_due', label: 'Hạn thanh toán', cls: 'is-due', width: '9.5%' }),
+    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', width: '13%' })
+  ]),
+  accountant_tax: Object.freeze([
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', width: '24%' }),
+    Object.freeze({ key: 'stay_code', label: 'Nhận - trả / CODE', cls: 'is-stay', width: '16%' }),
+    Object.freeze({ key: 'office_sales', label: 'VP / Sales', cls: 'is-staff', width: '14%' }),
+    Object.freeze({ key: 'total_receivable', label: 'Phải thu', cls: 'is-num', width: '10%' }),
+    Object.freeze({ key: 'actual_received', label: 'Đã thu', cls: 'is-num', width: '10%' }),
+    Object.freeze({ key: 'remaining_receivable', label: 'Còn thu', cls: 'is-num', width: '10%' }),
+    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', width: '16%' })
+  ]),
+  sales: Object.freeze([
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', width: '21%' }),
+    Object.freeze({ key: 'stay_code', label: 'Nhận - trả / CODE', cls: 'is-stay', width: '15%' }),
+    Object.freeze({ key: 'total_receivable', label: 'Phải thu', cls: 'is-num', width: '10%' }),
+    Object.freeze({ key: 'actual_received', label: 'Đã thu', cls: 'is-num', width: '10%' }),
+    Object.freeze({ key: 'remaining_receivable', label: 'Còn thu', cls: 'is-num', width: '10%' }),
+    Object.freeze({ key: 'total_payable', label: 'Tổng chi', cls: 'is-num', width: '10%' }),
+    Object.freeze({ key: 'expected_profit', label: 'LN dự kiến', cls: 'is-num', width: '10%' }),
+    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', width: '14%' })
+  ])
+});
+
+const COMPACT_STYLE_ID = 'tt-ol-v695-compact-style';
+
+function ensureCompactOrderListStyles(doc) {
+  if (!doc || typeof doc.getElementById !== 'function') return;
+  if (doc.getElementById(COMPACT_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = COMPACT_STYLE_ID;
+  style.textContent = [
+    '.tt-ops-ls-wrap.has-desktop-table .tt-ol-table-wrap.is-v695-compact{width:100%;max-width:100%;overflow-x:visible;border-radius:14px;background:#FFFFFF;border:1px solid #E5E7EB;}',
+    '@media (max-width:1023px) and (min-width:769px){.tt-ops-ls-wrap.has-desktop-table .tt-ol-table-wrap.is-v695-compact{overflow-x:auto;}}',
+    '@media (min-width:1024px){.tt-ops-ls-wrap.has-desktop-table{max-width:100%;padding:16px 16px 28px;}.tt-ops-ls-wrap.has-desktop-table .tt-ol-table-wrap.is-v695-compact{overflow-x:visible;}}',
+    '.tt-ol-table.tt-ol-table-compact{table-layout:fixed;width:100%;max-width:100%;min-width:0;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums;}',
+    '.tt-ol-table.tt-ol-table-compact th{padding:9px 5px;font-size:11.5px;font-weight:700;color:#4B5563;background:#F1F2F4;border-bottom:1px solid #E5E7EB;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;}',
+    '.tt-ol-table.tt-ol-table-compact th.is-num,.tt-ol-table.tt-ol-table-compact td.is-num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;padding:9px 5px;}',
+    '.tt-ol-table.tt-ol-table-compact th.is-due,.tt-ol-table.tt-ol-table-compact td.is-due{text-align:left;padding:9px 5px;}',
+    '.tt-ol-table.tt-ol-table-compact td{padding:9px 5px;vertical-align:middle;border-bottom:1px solid #F1F5F9;min-width:0;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-order{min-width:0;max-width:100%;gap:2px;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-code-row{gap:4px;max-width:100%;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-code-link{color:#A3164B;font-size:12px;font-weight:800;line-height:1.25;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-svc{font-size:12px;font-weight:700;color:#111827;line-height:1.28;word-break:break-word;overflow-wrap:anywhere;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-guest{font-size:11px;color:#6B7280;line-height:1.25;word-break:break-word;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-stay{min-width:0;max-width:100%;gap:4px;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-date{font-size:11.5px;font-weight:700;color:#111827;white-space:nowrap;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-code-pill{padding:2px 6px;font-size:11px;max-width:100%;overflow:hidden;text-overflow:ellipsis;border:0;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-office-stack{display:flex;flex-direction:column;gap:2px;min-width:0;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-office{font-size:12px;font-weight:700;color:#111827;line-height:1.25;white-space:normal;word-break:break-word;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-sales{font-size:11.5px;font-weight:500;color:#4B5563;line-height:1.25;white-space:normal;word-break:break-word;overflow:visible;text-overflow:clip;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-num{font-size:12px;font-weight:500;color:#111827;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-num-alert{font-size:12px;font-weight:800;color:#B91C1C;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-num-zero{font-size:12px;font-weight:700;color:#111827;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-num-profit{font-size:12px;font-weight:800;color:#0F766E;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-num-dash{font-size:12px;font-weight:600;color:#6B7280;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-due-box{display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-due-date{font-size:11.5px;font-weight:700;color:#111827;white-space:nowrap;}',
+    '.tt-ol-due-pill{display:inline-flex;align-items:center;padding:2px 6px;border-radius:6px;font-size:10.5px;font-weight:700;line-height:1.2;white-space:nowrap;}',
+    '.tt-ol-due-pill.is-due{background:#FEF3C7;color:#B45309;border:1px solid #F59E0B;}',
+    '.tt-ol-due-pill.is-due_soon{background:#FFFBEB;color:#B45309;border:1px solid #FCD34D;}',
+    '.tt-ol-due-pill.is-paid_full{background:#DCFCE7;color:#166534;border:1px solid #86EFAC;}',
+    '.tt-ol-due-pill.is-upcoming,.tt-ol-due-pill.is-none{background:#F1F5F9;color:#475569;border:1px solid #E2E8F0;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-act-wrap{min-width:0;max-width:100%;gap:4px;align-items:center;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-act-main{min-width:0;gap:4px;flex:1 1 auto;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-badge-row{gap:3px;flex-wrap:wrap;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-badge{padding:2px 6px;font-size:10.5px;border-radius:6px;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-badge{padding:2px 6px;font-size:10.5px;border-radius:6px;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-sub-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-actions{gap:4px;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-btn{min-height:20px;padding:1px 5px;font-size:10.5px;border-radius:5px;border:0;background:transparent;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-btn.is-approve{color:#0F766E;font-weight:700;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-btn.is-approve:hover:not(:disabled),.tt-ol-table.tt-ol-table-compact .tt-ol-comm-btn.is-approve.is-active{background:#DCFCE7;color:#166534;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-btn.is-reject{color:#B91C1C;font-weight:700;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-btn.is-reject:hover:not(:disabled),.tt-ol-table.tt-ol-table-compact .tt-ol-comm-btn.is-reject.is-active{background:#FEE2E2;color:#991B1B;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-more-btn{width:24px;height:24px;flex-shrink:0;}',
+    '.tt-ol-comment-link{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:700;color:#A3164B;background:transparent;border:0;padding:0;cursor:pointer;}',
+    '.tt-ol-comment-link.is-has-new-comment{color:#9F1239;font-weight:800;}',
+    '.tt-ol-comment-dot{display:inline-block;width:7px;height:7px;border-radius:999px;background:#DC2626;box-shadow:0 0 0 2px #FEE2E2;flex-shrink:0;}',
+    '.tt-ol-comment-link.is-has-new-comment .tt-ol-comment-count,.tt-ol-pill-comment.is-has-new-comment .tt-ol-comment-count{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 5px;border-radius:999px;background:#DC2626;color:#FFFFFF;font-size:10px;font-weight:800;line-height:1;}',
+    '.tt-ol-table.tt-ol-table-compact tr.is-cancel-pending{background:#FFFBEB;}',
+    '.tt-ol-table.tt-ol-table-compact tr.is-cancel-approved{background:#FEF2F2;}',
+    '.tt-ol-table.tt-ol-table-compact tr.is-cancel-partial{background:#FFF7ED;}'
+  ].join('\n');
+  const target = doc.head || doc.documentElement || doc.body;
+  if (target) target.appendChild(style);
 }
 
 export function buildSalesExport14WorkbookSpec(rawRows = [], { tabName = 'EXPORT' } = {}) {
@@ -494,9 +675,9 @@ function formatDateDesktopRange(checkIn, checkOut) {
   if (a && !b) return `${a.day}/${a.month}/${a.year}`;
   if (!a && b) return `${b.day}/${b.month}/${b.year}`;
   if (a.year === b.year) {
-    return `${a.day}/${a.month} \u2192 ${b.day}/${b.month}/${b.year}`;
+    return `${a.day}/${a.month} - ${b.day}/${b.month}/${b.year}`;
   }
-  return `${a.day}/${a.month}/${a.year} \u2192 ${b.day}/${b.month}/${b.year}`;
+  return `${a.day}/${a.month}/${a.year} - ${b.day}/${b.month}/${b.year}`;
 }
 
 function resolveHotelStayRange(order) {
@@ -564,6 +745,115 @@ function resolveOrderProfit(order) {
   return { isPendingPrice: false, isMissing: false, value: tr - tp };
 }
 
+export function resolveOrderRealizedProfit(order = {}) {
+  const status = String(order?.status || '').trim().toLowerCase();
+  if (status === 'cancelled' || order?.isDeleted === true) {
+    return { isAvailable: false, value: null, display: '\u2014' };
+  }
+  const explicitRaw = order?.realizedProfit ?? order?.actualProfit ?? order?.profitActual;
+  if (explicitRaw !== undefined && explicitRaw !== null && explicitRaw !== '') {
+    const n = Number(explicitRaw);
+    if (Number.isFinite(n)) {
+      const rounded = Math.round(n);
+      return { isAvailable: true, value: rounded, display: formatNumberDot(rounded) };
+    }
+  }
+  const exp = resolveOrderProfit(order);
+  if (exp.isPendingPrice || exp.isMissing || exp.value === null) {
+    return { isAvailable: false, value: null, display: '\u2014' };
+  }
+  const tr = Math.max(0, Math.round(Number(order?.totalReceivable) || 0));
+  const ar = Math.max(0, Math.round(Number(order?.actualReceived) || 0));
+  const rem = order?.remainingReceivable !== undefined && order?.remainingReceivable !== null
+    ? Math.max(0, Math.round(Number(order.remainingReceivable) || 0))
+    : Math.max(0, tr - ar);
+  if (tr <= 0 || rem > 0 || ar < tr) {
+    return { isAvailable: false, value: null, display: '\u2014' };
+  }
+  const tp = Math.max(0, Math.round(Number(order?.totalPayable) || 0));
+  const ap = order?.actualPaid !== undefined && order?.actualPaid !== null
+    ? Math.max(0, Math.round(Number(order.actualPaid) || 0))
+    : tp;
+  const cost = Math.max(tp, ap);
+  const val = Math.round(ar - cost);
+  return { isAvailable: true, value: val, display: formatNumberDot(val) };
+}
+
+function resolveOrderRemainingPayable(order = {}) {
+  if (order?.remainingPayable !== undefined && order?.remainingPayable !== null && order?.remainingPayable !== '') {
+    const n = Number(order.remainingPayable);
+    if (Number.isFinite(n)) return Math.max(0, Math.round(n));
+  }
+  const tp = Math.max(0, Math.round(Number(order?.totalPayable) || 0));
+  const ap = Math.max(0, Math.round(Number(order?.actualPaid) || 0));
+  return Math.max(0, tp - ap);
+}
+
+function extractOrderPaymentDueIso(order = {}) {
+  const directCandidates = [
+    order?.supplierPaymentDueDate,
+    order?.paymentDueDate,
+    order?.paymentDeadline,
+    order?.payDueDate,
+    order?.uncDueAt,
+    order?.dueDate
+  ];
+  for (const c of directCandidates) {
+    const raw = String(c || '').trim();
+    if (!raw) continue;
+    const p = parseIsoDate(raw);
+    if (p) return p.iso;
+    const vnMatch = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(raw);
+    if (vnMatch) return `${vnMatch[3]}-${vnMatch[2]}-${vnMatch[1]}`;
+  }
+  if (Array.isArray(order?.items)) {
+    for (const it of order.items) {
+      if (!it || String(it.itemStatus || '').toLowerCase() === 'cancelled') continue;
+      for (const c of [it.supplierPaymentDueDate, it.uncDueAt, it.paymentDeadline, it.codeReturnPaymentDeadline]) {
+        const raw = String(c || '').trim();
+        const p = parseIsoDate(raw);
+        if (p) return p.iso;
+      }
+    }
+  }
+  return '';
+}
+
+export function resolvePaymentDueDisplay(order = {}, nowMs = Date.now()) {
+  const tp = Math.max(0, Math.round(Number(order?.totalPayable) || 0));
+  const remPay = resolveOrderRemainingPayable(order);
+  const dueIso = extractOrderPaymentDueIso(order);
+  const dateText = dueIso ? formatViDateFull(dueIso) : '\u2014';
+
+  const explicitStatus = String(order?.paymentDueStatus || '').trim().toLowerCase();
+  if ((tp > 0 && remPay === 0) || order?.supplierPaidFull === true || explicitStatus === 'paid_full') {
+    return { dateIso: dueIso, dateText, variant: 'paid_full', label: 'Đã chi đủ' };
+  }
+  if (explicitStatus === 'due' || explicitStatus === 'overdue' || explicitStatus === 'due_today') {
+    return { dateIso: dueIso, dateText, variant: 'due', label: 'Đến hạn' };
+  }
+  if (explicitStatus === 'due_soon' || explicitStatus === 'soon') {
+    return { dateIso: dueIso, dateText, variant: 'due_soon', label: 'Sắp đến hạn' };
+  }
+  if (dueIso) {
+    const vnNow = new Date(nowMs + 7 * 3600_000);
+    const todayUtcMs = Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth(), vnNow.getUTCDate());
+    const p = parseIsoDate(dueIso);
+    const dueUtcMs = p ? Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day)) : NaN;
+    if (Number.isFinite(dueUtcMs)) {
+      const diffDays = Math.round((dueUtcMs - todayUtcMs) / 86400_000);
+      if (diffDays <= 0) {
+        return { dateIso: dueIso, dateText, variant: 'due', label: 'Đến hạn' };
+      }
+      if (diffDays <= 3) {
+        return { dateIso: dueIso, dateText, variant: 'due_soon', label: 'Sắp đến hạn' };
+      }
+      return { dateIso: dueIso, dateText, variant: 'upcoming', label: 'Chưa đến hạn' };
+    }
+  }
+  return { dateIso: '', dateText: '\u2014', variant: 'none', label: 'Chưa đặt hạn' };
+}
+
 function formatCanonicalBranchCode(rawBranch) {
   const raw = String(rawBranch || '').trim();
   if (!raw) return '';
@@ -574,12 +864,6 @@ function formatCanonicalBranchCode(rawBranch) {
   if (folded === 'VPPT' || folded === 'PT' || folded.includes('PHUTHO') || folded.includes('VIETTRI')) return 'VPPT';
   if (folded === 'VPHN' || folded === 'HN' || folded.includes('HANOI')) return 'VPHN';
   return raw.toUpperCase();
-}
-
-function formatBranchLabel(branch) {
-  const canonical = formatCanonicalBranchCode(branch);
-  if (canonical === 'HQ') return 'Trụ sở';
-  return canonical || String(branch || '').trim();
 }
 
 function formatOfficeDisplay(rawBranch, rawBranchCode) {
@@ -764,6 +1048,14 @@ function normalizeOrderRow(raw = {}) {
     confirmedAccountMask: Math.max(0, Math.min(63, Number(raw.confirmedAccountMask) || 0)),
     editRequestState: String(raw.editRequestState || '').trim().toLowerCase(),
     commentCount: Math.max(0, Number(raw.commentCount ?? raw.commentsCount) || 0),
+    commentsCount: Math.max(0, Number(raw.commentsCount ?? raw.commentCount) || 0),
+    unreadCommentsCount: Math.max(
+      0,
+      Number(raw.unreadCommentsCount ?? raw.unreadCommentCount ?? raw.newCommentsCount ?? raw.newCommentCount) || 0
+    ),
+    hasUnreadComments: raw.hasUnreadComments === true
+      || raw.hasNewComments === true
+      || Math.max(0, Number(raw.unreadCommentsCount ?? raw.unreadCommentCount ?? raw.newCommentsCount ?? raw.newCommentCount) || 0) > 0,
     openEditRequestCount: Math.max(0, Number(raw.openEditRequestCount ?? raw.needFixCount) || 0),
     hasPendingRefund: raw.hasPendingRefund === true,
     totalRooms: Math.max(0, Number(raw.totalRooms) || 0),
@@ -1035,6 +1327,9 @@ function filterOrdersLocally(orders, state, roleFlags = {}) {
       const targetBr = normalizeFold(state.branch).replace(/^vp\s+/, '');
       const ordBr = normalizeFold(ord.branch).replace(/^vp\s+/, '');
       if (ordBr !== targetBr) return false;
+    } else if (roleFlags.enforceAssignedBranchScope && roleFlags.assignedBranchCode) {
+      const ordCode = formatCanonicalBranchCode(ord.branchCode || ord.branch || '');
+      if (ordCode && ordCode !== roleFlags.assignedBranchCode) return false;
     }
     if (bookedFrom || bookedTo) {
       const refBooked = ord.bookedDate || '';
@@ -1115,6 +1410,7 @@ function resolveOrderListAccountingSubrole(actor = {}) {
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   if (persona === 'accountant_tax' || persona === 'accountant_payment') return persona;
   if (persona === 'accountant') return 'accountant_general';
+  if (persona === 'founder' || persona === 'manager' || persona === 'sales') return '';
   if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return '';
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   const staffId = String(actor.staffId || '').trim().toUpperCase();
@@ -1154,59 +1450,87 @@ function resolveOrderListAccountingSubrole(actor = {}) {
   return '';
 }
 
+export function resolveOrderListDesktopPreset(actor = {}) {
+  const persona = String(actor?.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === 'accountant_tax') return 'accountant_tax';
+  if (persona === 'accountant_payment') return 'accountant_payment';
+  if (persona === 'accountant') return 'accountant_general';
+  if (persona === 'founder') return 'founder';
+  if (persona === 'manager') return 'manager';
+  if (persona === 'sales') return 'sales';
+
+  const role = String(actor?.staffRole || actor?.role || '').trim().toLowerCase();
+  if (actor?.isSuperAdmin === true || actor?.isFounderViewer === true || role === 'founder' || role === 'super_admin' || role === 'superadmin') {
+    return 'founder';
+  }
+  const sub = resolveOrderListAccountingSubrole(actor);
+  if (sub === 'accountant_tax') return 'accountant_tax';
+  if (sub === 'accountant_payment') return 'accountant_payment';
+  if (sub === 'accountant_general') return 'accountant_general';
+  if (actor?.isManager === true || role === 'manager' || role === 'branch_manager') {
+    return 'manager';
+  }
+  if (actor?.isOperator === true) return 'manager';
+  return 'sales';
+}
+
 function resolveRoleContext(actor = {}) {
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   const isPersonaReadOnly = Boolean(
     actor.isPilotPersonaReadOnly === true
     || actor.isPersonaReadOnly === true
-    || actor.pilotPersonaActive === 'accountant'
-    || actor.pilotPersonaActive === 'accountant_tax'
-    || actor.pilotPersonaActive === 'accountant_payment'
-    || actor.pilotPersonaActive === 'founder'
+    || persona === 'accountant'
+    || persona === 'accountant_tax'
+    || persona === 'accountant_payment'
+    || persona === 'founder'
   );
+  const desktopPreset = resolveOrderListDesktopPreset(actor);
   const accountingSubrole = resolveOrderListAccountingSubrole(actor);
-  const isTaxAccountant = accountingSubrole === 'accountant_tax';
-  const isPaymentAccountant = accountingSubrole === 'accountant_payment';
+  const isTaxAccountant = desktopPreset === 'accountant_tax';
+  const isPaymentAccountant = desktopPreset === 'accountant_payment';
+  const isGeneralAccountant = desktopPreset === 'accountant_general';
+  const isFounderPreset = desktopPreset === 'founder';
   const isSuperAdmin = !isPersonaReadOnly && actor.isSuperAdmin === true;
   const isAccountant = isSuperAdmin
     || actor.isAccountant === true
     || actor.permissions?.ops_finance === true
     || isTaxAccountant
     || isPaymentAccountant
-    || actor.pilotPersonaActive === 'accountant';
+    || isGeneralAccountant
+    || persona === 'accountant';
   const isManager = isSuperAdmin
     || actor.isManager === true
     || actor.isFounderViewer === true
-    || actor.pilotPersonaActive === 'founder';
+    || isFounderPreset
+    || desktopPreset === 'manager';
   const isOperator = isSuperAdmin || actor.isOperator === true;
-  const canViewAllBranches = isSuperAdmin || actor.canViewAllBranches === true || isAccountant;
+  const canViewAllBranches = isSuperAdmin
+    || isFounderPreset
+    || actor.canViewAllBranches === true
+    || isTaxAccountant
+    || isPaymentAccountant
+    || isGeneralAccountant;
   const hasFinanceRights = Boolean(
     actor.canViewFinancialColumns === true || isSuperAdmin || isAccountant || isManager
   );
-  const isSalesOnly = Boolean(!isManager && !isAccountant && !isOperator && !isSuperAdmin);
-  const isAccountantRole = Boolean(
-    !isSalesOnly
-    && (
-      isSuperAdmin
-      || actor.isAccountant === true
-      || isTaxAccountant
-      || isPaymentAccountant
-      || actor.pilotPersonaActive === 'accountant'
-      || (actor.permissions?.ops_finance === true && !isManager)
-    )
-  );
-  const roleKind = isSalesOnly ? 'sales' : (isAccountantRole ? 'accountant' : 'manager');
+  const isSalesOnly = desktopPreset === 'sales';
+  const roleKind = isSalesOnly
+    ? 'sales'
+    : ((isGeneralAccountant || isTaxAccountant || isPaymentAccountant || isFounderPreset) ? 'accountant' : 'manager');
   const canSeeActualPaid = (isSalesOnly || isTaxAccountant || actor.canSeeActualPaid === false)
     ? false
-    : Boolean(actor.canSeeActualPaid === true || isPaymentAccountant || isSuperAdmin || isAccountant || isManager);
+    : Boolean(actor.canSeeActualPaid === true || isPaymentAccountant || isGeneralAccountant || isFounderPreset || isSuperAdmin || isAccountant || isManager);
   const showTotalPayableCol = !isTaxAccountant;
   const showProfitCol = !isTaxAccountant && !isPaymentAccountant;
+  const showRealizedProfitCol = isFounderPreset || desktopPreset === 'manager';
   const showCommissionCol = !isTaxAccountant && !isPaymentAccountant;
   const showNetIndicators = !isTaxAccountant && !isPaymentAccountant;
-  const isAccountantOnly = Boolean(roleKind === 'accountant' && !isManager && !isSuperAdmin);
+  const isAccountantOnly = Boolean(isGeneralAccountant || isTaxAccountant || isPaymentAccountant);
   const canShowActionMenu = Boolean(
     hasFinanceRights || isOperator || actor.permissions?.ops_finance === true || actor.permissions?.ops_vouchers === true
   );
-  const showCommissionButtons = roleKind === 'accountant' && showCommissionCol;
+  // General Accountant (NV005 — img_21) shows quick Duyệt / K.duyệt buttons directly on row; Founder (img_22) & Manager (img_23) keep row clean
+  const showCommissionButtons = isGeneralAccountant && showCommissionCol;
   const canApproveCommission = !isPersonaReadOnly && showCommissionButtons && Boolean(
     isSuperAdmin || actor.canApproveCommission === true || actor.isAccountant === true || actor.permissions?.ops_commissions === true
   );
@@ -1214,13 +1538,15 @@ function resolveRoleContext(actor = {}) {
     isSuperAdmin || actor.canAdminSoftDelete === true || actor.permissions?.canAdminSoftDelete === true
   );
   const canDeleteOrder = canAdminSoftDelete;
-  const branchText = String(actor.branchCode || actor.branch || '').trim();
+  const branchText = String(actor.branch || actor.branchCode || '').trim();
+  const assignedBranchCode = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
+  const enforceAssignedBranchScope = Boolean(desktopPreset === 'manager' && !canViewAllBranches && assignedBranchCode);
   const branchScopeLabel = canViewAllBranches
     ? 'Tất cả chi nhánh'
-    : (branchText ? formatBranchLabel(branchText) : 'Chi nhánh phụ trách');
+    : (branchText ? formatOfficeDisplay(branchText, assignedBranchCode) : 'Chi nhánh phụ trách');
 
   let pageTitle = 'Danh sách đơn';
-  let pageSubtitle = 'Theo dõi doanh thu, lợi nhuận và tiến độ đơn hàng theo văn phòng.';
+  let pageSubtitle = 'Theo dõi công nợ, chứng từ thu chi và tiến độ đơn hàng.';
   if (roleKind === 'sales') {
     pageTitle = 'Đơn của tôi';
     pageSubtitle = 'Quản lý danh sách đơn hàng, trạng thái CODE và công nợ khách của bạn.';
@@ -1229,17 +1555,26 @@ function resolveRoleContext(actor = {}) {
     pageSubtitle = 'Kế toán Thuế (NV006) — Theo dõi tổng thu và tiến độ xuất hóa đơn VAT.';
   } else if (isPaymentAccountant) {
     pageTitle = 'Danh sách đơn';
-    pageSubtitle = 'Kế toán Thanh toán (NV007) — Theo dõi công nợ phải thu và thanh toán NCC.';
-  } else if (roleKind === 'accountant') {
+    pageSubtitle = 'Kế toán Thanh toán (NV007) — Theo dõi phải trả NCC, đã chi và hạn thanh toán.';
+  } else if (isFounderPreset) {
     pageTitle = 'Danh sách đơn';
-    pageSubtitle = 'Theo dõi công nợ phải thu, chứng từ thu chi và duyệt chốt đơn.';
+    pageSubtitle = 'Theo dõi công nợ, chứng từ thu chi, LN dự kiến và LN thực tế toàn hệ thống.';
+  } else if (desktopPreset === 'manager') {
+    pageTitle = 'Danh sách đơn';
+    pageSubtitle = `Theo dõi doanh thu, LN dự kiến & LN thực tế theo phạm vi ${branchScopeLabel}.`;
+  } else if (isGeneralAccountant) {
+    pageTitle = 'Danh sách đơn';
+    pageSubtitle = 'Theo dõi công nợ, chứng từ thu chi và tiến độ đơn hàng.';
   }
 
   return {
     roleKind,
+    desktopPreset,
     accountingSubrole,
     isTaxAccountant,
     isPaymentAccountant,
+    isGeneralAccountant,
+    isFounderPreset,
     isPersonaReadOnly,
     isSuperAdmin,
     isAccountant,
@@ -1248,10 +1583,13 @@ function resolveRoleContext(actor = {}) {
     isAccountantOnly,
     isSalesOnly,
     canViewAllBranches,
+    assignedBranchCode,
+    enforceAssignedBranchScope,
     hasFinanceRights,
     canSeeActualPaid,
     showTotalPayableCol,
     showProfitCol,
+    showRealizedProfitCol,
     showCommissionCol,
     showNetIndicators,
     canShowActionMenu,
@@ -1301,6 +1639,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   }
 
   const doc = ctx.doc || hostEl.ownerDocument || document;
+  ensureCompactOrderListStyles(doc);
   const actor = ctx?.bootstrap?.actor || ctx?.actor || {};
   const client = ctx?.client || null;
   const roleFlags = resolveRoleContext(actor);
@@ -1488,8 +1827,18 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const code = String(d.orderCode || '').trim().toUpperCase();
     if (!code) return;
     const idx = allOrders.findIndex((o) => o.orderCode === code);
-    if (idx >= 0 && typeof d.editRequestState === 'string') {
-      allOrders[idx] = { ...allOrders[idx], editRequestState: d.editRequestState.toLowerCase() };
+    if (idx >= 0) {
+      const next = { ...allOrders[idx] };
+      if (typeof d.editRequestState === 'string') next.editRequestState = d.editRequestState.toLowerCase();
+      if (typeof d.commentCount === 'number') {
+        next.commentCount = Math.max(0, d.commentCount);
+        next.commentsCount = next.commentCount;
+      }
+      if (typeof d.unreadCount === 'number') {
+        next.unreadCommentsCount = Math.max(0, d.unreadCount);
+        next.hasUnreadComments = next.unreadCommentsCount > 0;
+      }
+      allOrders[idx] = next;
       renderResults();
     }
   };
@@ -1699,6 +2048,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   );
   root.setAttribute('data-ops-view', 'orders');
   root.setAttribute('data-ops-role', roleFlags.roleKind);
+  root.setAttribute('data-desktop-preset', roleFlags.desktopPreset);
   if (roleFlags.accountingSubrole) {
     root.setAttribute('data-accounting-subrole', roleFlags.accountingSubrole);
   }
@@ -2905,7 +3255,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     doc,
     'p',
     'tt-ol-foot-note tt-ol-foot-note-desktop',
-    'Đơn vị: đồng. Bấm mã đơn để mở chi tiết. Dấu \u22ef giữ các tác vụ theo quyền.'
+    'Đơn vị: VND. Bấm mã đơn để mở chi tiết.'
   );
   surface.appendChild(footDesktop);
 
@@ -3734,23 +4084,35 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     return wrap;
   }
 
-  function buildStatusBadge(status) {
+  function buildStatusBadge(status, { compactDesktop = false } = {}) {
     const meta = STATUS_META[status] || STATUS_META.draft_unsent;
-    const label = status === 'cancelled'
-      ? 'Đã hủy'
-      : (status === 'partially_cancelled' ? 'Hủy một phần' : meta.label);
+    let label = meta.label;
+    if (status === 'cancelled') {
+      label = 'ĐÃ HỦY';
+    } else if (status === 'partially_cancelled') {
+      label = 'HỦY MỘT PHẦN';
+    } else if (compactDesktop && status === 'confirmed') {
+      label = 'Đã gửi';
+    } else if (compactDesktop && status === 'completed') {
+      label = 'Hoàn thành';
+    } else if (compactDesktop && status === 'send_error') {
+      label = 'Gửi lỗi';
+    }
     const badge = el(doc, 'span', `tt-ol-badge ${meta.cls}`, label);
+    if (compactDesktop && meta.label !== label) {
+      badge.title = meta.label;
+    }
     if (status === 'cancelled') {
       badge.setAttribute('data-cancel-badge', 'cancelled');
-      badge.style.background = '#FEF2F2';
-      badge.style.color = '#9F1239';
-      badge.style.border = '1px solid #FCA5A5';
+      badge.style.background = '#FEE2E2';
+      badge.style.color = '#B91C1C';
+      badge.style.border = '1px solid #DC2626';
       badge.style.fontWeight = '700';
     } else if (status === 'partially_cancelled') {
       badge.setAttribute('data-cancel-badge', 'partially_cancelled');
-      badge.style.background = '#FFFBEB';
-      badge.style.color = '#92400E';
-      badge.style.border = '1px solid #F59E0B';
+      badge.style.background = '#FFEDD5';
+      badge.style.color = '#C2410C';
+      badge.style.border = '1px solid #F97316';
       badge.style.fontWeight = '700';
     }
     return badge;
@@ -3762,7 +4124,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const badge = el(doc, 'span', 'tt-ol-badge tt-ol-badge-cancel-pending', cancelDisplay.badgeLabel);
     badge.setAttribute('data-cancel-badge', 'pending_approval');
     badge.style.background = '#FEF3C7';
-    badge.style.color = '#92400E';
+    badge.style.color = '#B45309';
     badge.style.border = '1px solid #F59E0B';
     badge.style.fontWeight = '700';
     return badge;
@@ -3873,17 +4235,28 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
   function buildCommentOrEditPill(order, { desktop = false } = {}) {
     const editSt = String(order?.editRequestState || '').toLowerCase();
-    const commentCount = Math.max(0, Number(order?.commentCount) || 0);
-    const openReqCount = Math.max(0, Number(order?.openEditRequestCount) || 0);
+    const commentState = resolveOrderCommentBadgeState(order);
+    const commentCount = commentState.commentCount;
+    const openReqCount = commentState.openReqCount;
 
     if (desktop) {
-      const count = Math.max(commentCount, openReqCount, editSt === 'open' ? 1 : 0);
-      const btn = el(doc, 'button', 'tt-ol-comment-link');
+      const btn = el(
+        doc,
+        'button',
+        `tt-ol-comment-link${commentState.hasNewComment ? ' is-has-new-comment' : ''}`
+      );
       btn.type = 'button';
       btn.setAttribute('data-action', 'open-order-comments');
+      if (commentState.hasNewComment) {
+        btn.setAttribute('data-has-new-comment', 'true');
+        btn.setAttribute('data-unread-comments', String(commentState.unreadCount));
+        btn.appendChild(el(doc, 'span', 'tt-ol-comment-dot'));
+      }
       btn.appendChild(el(doc, 'span', '', 'Bình luận'));
-      if (count > 0) {
-        btn.appendChild(el(doc, 'span', 'tt-ol-comment-count', String(count)));
+      if (commentState.badgeText) {
+        const cntEl = el(doc, 'span', 'tt-ol-comment-count', commentState.badgeText);
+        cntEl.setAttribute('data-comment-badge', 'true');
+        btn.appendChild(cntEl);
       }
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -3892,15 +4265,21 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       return btn;
     }
 
-    // Mobile pills strictly matching IMG_13:
-    // - Accountant: "Bình luận" / "Bình luận · N"
-    // - Manager & Sales: "Cần sửa · N" when open edit request exists, "Chờ kiểm lại" when recheck
+    // Mobile pills strictly matching IMG_13 + M11.08 unread badge:
     if (roleFlags.roleKind === 'accountant') {
-      const count = Math.max(commentCount, openReqCount, editSt === 'open' ? 1 : 0);
-      const label = count > 0 ? `Bình luận \u00b7 ${count}` : 'Bình luận';
-      const btn = el(doc, 'button', 'tt-ol-pill-comment is-rose', label);
+      const count = commentState.displayCount;
+      const btn = el(
+        doc,
+        'button',
+        `tt-ol-pill-comment is-rose${commentState.hasNewComment ? ' is-has-new-comment' : ''}`
+      );
       btn.type = 'button';
       btn.setAttribute('data-action', 'open-order-comments');
+      if (commentState.hasNewComment) {
+        btn.setAttribute('data-has-new-comment', 'true');
+        btn.appendChild(el(doc, 'span', 'tt-ol-comment-dot'));
+      }
+      btn.appendChild(el(doc, 'span', '', count > 0 ? `Bình luận \u00b7 ${count}` : 'Bình luận'));
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         openOrderDetail(order.orderCode, { openComments: true });
@@ -3910,9 +4289,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
     if (editSt === 'open' || openReqCount > 0) {
       const count = openReqCount > 0 ? openReqCount : 1;
-      const btn = el(doc, 'button', 'tt-ol-pill-comment is-rose', `Cần sửa \u00b7 ${count}`);
+      const btn = el(doc, 'button', 'tt-ol-pill-comment is-rose is-has-new-comment', `Cần sửa \u00b7 ${count}`);
       btn.type = 'button';
       btn.setAttribute('data-edit-req', 'open');
+      btn.setAttribute('data-has-new-comment', 'true');
       btn.setAttribute('data-action', 'open-order-comments');
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -3933,10 +4313,18 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       return btn;
     }
 
-    if (commentCount > 0) {
-      const btn = el(doc, 'button', 'tt-ol-pill-comment is-muted', `Bình luận \u00b7 ${commentCount}`);
+    if (commentState.hasNewComment || commentCount > 0) {
+      const label = commentState.displayCount > 0 ? `Bình luận \u00b7 ${commentState.displayCount}` : 'Bình luận mới';
+      const btn = el(
+        doc,
+        'button',
+        `tt-ol-pill-comment ${commentState.hasUnread ? 'is-rose' : 'is-muted'} is-has-new-comment`
+      );
       btn.type = 'button';
       btn.setAttribute('data-action', 'open-order-comments');
+      btn.setAttribute('data-has-new-comment', 'true');
+      btn.appendChild(el(doc, 'span', 'tt-ol-comment-dot'));
+      btn.appendChild(el(doc, 'span', '', label));
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         openOrderDetail(order.orderCode, { openComments: true });
@@ -3963,12 +4351,13 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     card.setAttribute('data-order-code', order.orderCode);
     if (cancelDisplay.isApprovedCancelled) {
       card.style.background = '#FEF2F2';
-      card.style.borderLeft = '3px solid #FCA5A5';
+      card.style.borderLeft = '3px solid #9F1239';
     } else if (cancelDisplay.isPendingCancel) {
       card.style.background = '#FFFBEB';
-      card.style.borderLeft = '3px solid #F59E0B';
+      card.style.borderLeft = '3px solid #D97706';
     } else if (cancelDisplay.isPartialCancelled) {
-      card.style.borderLeft = '3px solid #F59E0B';
+      card.style.background = '#FFF7ED';
+      card.style.borderLeft = '3px solid #9F1239';
     }
 
     // Row 1: Order Code + optional Quỹ ôm / Locked Icon (no badge when unlocked) + ... button
@@ -4052,13 +4441,26 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const colLeft = el(doc, 'div', 'tt-ol-mfin-col');
     const colRight = el(doc, 'div', 'tt-ol-mfin-col');
 
-    if (roleFlags.roleKind === 'accountant') {
+    if (roleFlags.isPaymentAccountant) {
+      const remPay = resolveOrderRemainingPayable(order);
+      const dueInfo = resolvePaymentDueDisplay(order);
+      colLeft.appendChild(buildMobileFinRow('Đã thu', formatVnd(order.actualReceived)));
+      colLeft.appendChild(buildMobileFinRow('Đã chi', formatVnd(order.actualPaid || 0)));
+      colLeft.appendChild(buildMobileFinRow(
+        'Còn phải trả',
+        formatVnd(remPay),
+        remPay > 0 ? 'is-emphasis-brand' : 'is-bold'
+      ));
+      colRight.appendChild(buildMobileFinRow('Phải thu', recDisplayText, isPendingPrice ? 'is-muted' : ''));
+      colRight.appendChild(buildMobileFinRow('Phải trả NCC', formatVnd(order.totalPayable)));
+      colRight.appendChild(buildMobileFinRow('Hạn thanh toán', `${dueInfo.dateText} · ${dueInfo.label}`));
+    } else if (roleFlags.roleKind === 'accountant') {
       colLeft.appendChild(buildMobileFinRow('Đã thu', formatVnd(order.actualReceived)));
       if (roleFlags.canSeeActualPaid) {
         colLeft.appendChild(buildMobileFinRow('Đã chi', formatVnd(order.actualPaid || 0)));
       }
       colLeft.appendChild(buildMobileFinRow(
-        'Còn phải thu',
+        'Còn thu',
         remDisplayText,
         isPendingPrice ? 'is-muted' : (order.remainingReceivable > 0 ? 'is-emphasis-navy' : 'is-bold')
       ));
@@ -4067,29 +4469,39 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         colRight.appendChild(buildMobileFinRow('Tổng chi', formatVnd(order.totalPayable)));
       }
       if (roleFlags.showProfitCol) {
-        colRight.appendChild(buildMobileFinRow('Lợi nhuận', profitText, (profitInfo.isMissing || profitInfo.isPendingPrice) ? 'is-muted' : ''));
+        colRight.appendChild(buildMobileFinRow('LN dự kiến', profitText, (profitInfo.isMissing || profitInfo.isPendingPrice) ? 'is-muted' : ''));
+        if (roleFlags.showRealizedProfitCol) {
+          const realProfit = resolveOrderRealizedProfit(order);
+          colRight.appendChild(buildMobileFinRow('LN thực tế', realProfit.isAvailable ? formatVnd(realProfit.value) : '\u2014', realProfit.isAvailable ? 'is-emphasis-brand' : 'is-muted'));
+        }
       }
     } else if (roleFlags.roleKind === 'manager') {
+      const realProfit = resolveOrderRealizedProfit(order);
       colLeft.appendChild(buildMobileFinRow('Đã thu', formatVnd(order.actualReceived)));
       colLeft.appendChild(buildMobileFinRow('Tổng chi', formatVnd(order.totalPayable)));
-      colLeft.appendChild(buildMobileFinRow('Còn phải thu', remDisplayText, isPendingPrice ? 'is-muted' : ''));
+      colLeft.appendChild(buildMobileFinRow('Còn thu', remDisplayText, isPendingPrice ? 'is-muted' : ''));
       colRight.appendChild(buildMobileFinRow('Phải thu', recDisplayText, isPendingPrice ? 'is-muted' : ''));
       colRight.appendChild(buildMobileFinRow(
-        'Lợi nhuận',
+        'LN dự kiến',
         profitText,
         (profitInfo.isMissing || profitInfo.isPendingPrice) ? 'is-muted' : 'is-emphasis-brand'
+      ));
+      colRight.appendChild(buildMobileFinRow(
+        'LN thực tế',
+        realProfit.isAvailable ? formatVnd(realProfit.value) : '\u2014',
+        realProfit.isAvailable ? 'is-emphasis-brand' : 'is-muted'
       ));
     } else {
       // Sales: strictly NO "Đã chi" / "Thực chi"
       colLeft.appendChild(buildMobileFinRow('Đã thu', formatVnd(order.actualReceived)));
       colLeft.appendChild(buildMobileFinRow('Tổng chi', formatVnd(order.totalPayable)));
       colLeft.appendChild(buildMobileFinRow(
-        'Còn phải thu',
+        'Còn thu',
         remDisplayText,
         isPendingPrice ? 'is-muted' : (order.remainingReceivable > 0 ? 'is-emphasis-navy' : 'is-bold')
       ));
       colRight.appendChild(buildMobileFinRow('Phải thu', recDisplayText, isPendingPrice ? 'is-muted' : ''));
-      colRight.appendChild(buildMobileFinRow('Lợi nhuận', profitText, (profitInfo.isMissing || profitInfo.isPendingPrice) ? 'is-muted' : ''));
+      colRight.appendChild(buildMobileFinRow('LN dự kiến', profitText, (profitInfo.isMissing || profitInfo.isPendingPrice) ? 'is-muted' : ''));
     }
 
     finGrid.append(colLeft, colRight);
@@ -4133,34 +4545,34 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   }
 
   function buildDesktopOrderTable(orders) {
-    const showOfficeSalesCol = !roleFlags.isSalesOnly;
-    const showTotalPayableCol = roleFlags.showTotalPayableCol !== false;
-    const showActualPaidCol = !roleFlags.isSalesOnly && roleFlags.canSeeActualPaid;
-    const showProfitCol = roleFlags.showProfitCol !== false;
-    const highlightProfit = roleFlags.roleKind === 'manager';
-    const highlightRemaining = roleFlags.roleKind === 'accountant' || roleFlags.roleKind === 'sales';
+    const preset = roleFlags.desktopPreset || 'sales';
+    const cols = DESKTOP_ORDER_LIST_COLUMNS_BY_PRESET[preset] || DESKTOP_ORDER_LIST_COLUMNS_BY_PRESET.sales;
 
-    const wrap = el(doc, 'div', 'tt-ol-table-wrap');
-    const table = el(doc, 'table', `tt-ol-table tt-ol-table-${roleFlags.roleKind}`);
+    const wrap = el(doc, 'div', 'tt-ol-table-wrap is-v695-compact');
+    wrap.setAttribute('data-desktop-compact-wrap', 'true');
+    wrap.setAttribute('data-desktop-preset', preset);
+    const table = el(doc, 'table', `tt-ol-table tt-ol-table-compact tt-ol-table-${roleFlags.roleKind} tt-ol-preset-${preset}`);
     table.setAttribute('aria-label', roleFlags.pageTitle);
+    table.setAttribute('data-desktop-preset', preset);
+    table.style.tableLayout = 'fixed';
+    table.style.width = '100%';
+    table.style.maxWidth = '100%';
+
+    const colgroup = doc.createElement('colgroup');
+    for (const c of cols) {
+      const colEl = doc.createElement('col');
+      colEl.style.width = c.width;
+      colEl.setAttribute('data-col-key', c.key);
+      colgroup.appendChild(colEl);
+    }
+    table.appendChild(colgroup);
 
     const thead = doc.createElement('thead');
     const hr = doc.createElement('tr');
-    const cols = [
-      { label: 'Mã đơn / Dịch vụ', cls: 'is-order' },
-      { label: 'Nhận - trả / CODE', cls: 'is-stay' },
-      ...(showOfficeSalesCol ? [{ label: 'Văn phòng / Sales', cls: 'is-staff' }] : []),
-      { label: 'Phải thu', cls: 'is-num' },
-      { label: 'Đã thu', cls: 'is-num' },
-      { label: 'Còn phải thu', cls: 'is-num' },
-      ...(showTotalPayableCol ? [{ label: 'Tổng chi', cls: 'is-num' }] : []),
-      ...(showActualPaidCol ? [{ label: 'Đã chi', cls: 'is-num' }] : []),
-      ...(showProfitCol ? [{ label: 'Lợi nhuận', cls: 'is-num' }] : []),
-      { label: 'Trạng thái / Thao tác', cls: 'is-status-act' }
-    ];
     for (const c of cols) {
       const th = el(doc, 'th', c.cls, c.label);
       th.scope = 'col';
+      th.setAttribute('data-col-key', c.key);
       hr.appendChild(th);
     }
     thead.appendChild(hr);
@@ -4180,158 +4592,193 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       }
       if (cancelDisplay.isApprovedCancelled) {
         tr.style.background = '#FEF2F2';
-        tr.style.borderLeft = '3px solid #FCA5A5';
+        tr.style.borderLeft = '3px solid #9F1239';
       } else if (cancelDisplay.isPendingCancel) {
         tr.style.background = '#FFFBEB';
-        tr.style.borderLeft = '3px solid #F59E0B';
+        tr.style.borderLeft = '3px solid #D97706';
       } else if (cancelDisplay.isPartialCancelled) {
-        tr.style.borderLeft = '3px solid #F59E0B';
-      }
-
-      // Col 1: Mã đơn / Dịch vụ / Khách
-      const tdOrder = el(doc, 'td', 'is-order');
-      if (cancelDisplay.isApprovedCancelled) {
-        tdOrder.style.borderLeft = '3px solid #FCA5A5';
-      } else if (cancelDisplay.isPendingCancel || cancelDisplay.isPartialCancelled) {
-        tdOrder.style.borderLeft = '3px solid #F59E0B';
-      }
-      const box = el(doc, 'div', 'tt-ol-td-order');
-      const codeRow = el(doc, 'div', 'tt-ol-td-code-row');
-      codeRow.appendChild(buildOrderCodeButton(order));
-      if (order.allotmentTag) {
-        codeRow.appendChild(el(doc, 'span', 'tt-ol-tag-allotment', 'Quỹ ôm'));
-      }
-      const lockInd = buildLockIconIndicator(order);
-      if (lockInd) {
-        codeRow.appendChild(lockInd);
-      }
-      box.appendChild(codeRow);
-      const svcBase = order.orderName || order.primaryServiceName || 'Dịch vụ chưa cập nhật';
-      const svcLabel = order.itemCount > 1 && !order.orderName ? `${svcBase} (+${order.itemCount - 1})` : svcBase;
-      box.appendChild(el(doc, 'div', 'tt-ol-td-svc', svcLabel));
-      box.appendChild(el(doc, 'div', 'tt-ol-td-guest', resolveCustomerLineText(order)));
-      tdOrder.appendChild(box);
-      tr.appendChild(tdOrder);
-
-      // Col 2: Nhận - trả / CODE (T22-M01G + T21-M10 clickable quick CODE control)
-      const tdStay = el(doc, 'td', 'is-stay');
-      const stayRange = resolveHotelStayRange(order);
-      const stayBox = el(doc, 'div', 'tt-ol-td-stay');
-      if (stayRange.checkIn || stayRange.checkOut || stayRange.serviceDate) {
-        stayBox.appendChild(el(doc, 'div', 'tt-ol-td-date', formatDateDesktopRange(stayRange.checkIn || stayRange.serviceDate, stayRange.checkOut)));
-      } else {
-        const missStay = el(doc, 'span', 'ops-missing-date-badge', 'Thiếu ngày ở');
-        missStay.setAttribute('data-missing-date', 'stay');
-        stayBox.appendChild(missStay);
-      }
-      if (!order.bookedDate) {
-        const missBook = el(doc, 'span', 'ops-missing-date-badge', 'Thiếu ngày đặt');
-        missBook.setAttribute('data-missing-date', 'booking');
-        stayBox.appendChild(missBook);
-      }
-      stayBox.appendChild(buildQuickCodeControl(order));
-      tdStay.appendChild(stayBox);
-      tr.appendChild(tdStay);
-
-      // Col 3: Văn phòng / Sales (Accountant & Manager ONLY; NEVER Sales; NO "NVPT")
-      if (showOfficeSalesCol) {
-        const tdStaff = el(doc, 'td', 'is-staff');
-        const staffEl = el(doc, 'div', 'tt-ol-td-staff-name', formatOfficeSalesDisplay(order));
-        staffEl.setAttribute('data-office-sales', '1');
-        tdStaff.appendChild(staffEl);
-        tr.appendChild(tdStaff);
+        tr.style.background = '#FFF7ED';
+        tr.style.borderLeft = '3px solid #C2410C';
       }
 
       const isPendingPrice = order.pricingStatus === 'PENDING_PRICE' || order.isPendingPrice === true;
+      const profitInfo = resolveOrderProfit(order);
+      const realizedInfo = roleFlags.showRealizedProfitCol ? resolveOrderRealizedProfit(order) : null;
 
-      // Col 4: Phải thu
-      if (isPendingPrice) {
-        const tdRec = el(doc, 'td', 'is-num tt-ol-num-muted');
-        const ppBadge = el(doc, 'span', 'ops-pending-price-badge', 'Chờ giá bán');
-        ppBadge.setAttribute('data-pricing-status', 'PENDING_PRICE');
-        tdRec.appendChild(ppBadge);
-        tr.appendChild(tdRec);
-      } else {
-        tr.appendChild(el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.totalReceivable)));
+      for (const colDef of cols) {
+        if (colDef.key === 'order') {
+          const tdOrder = el(doc, 'td', 'is-order');
+          tdOrder.setAttribute('data-col-key', 'order');
+          if (cancelDisplay.isApprovedCancelled) {
+            tdOrder.style.borderLeft = '3px solid #9F1239';
+          } else if (cancelDisplay.isPendingCancel) {
+            tdOrder.style.borderLeft = '3px solid #D97706';
+          } else if (cancelDisplay.isPartialCancelled) {
+            tdOrder.style.borderLeft = '3px solid #C2410C';
+          }
+          const box = el(doc, 'div', 'tt-ol-td-order');
+          const codeRow = el(doc, 'div', 'tt-ol-td-code-row');
+          codeRow.appendChild(buildOrderCodeButton(order));
+          if (order.allotmentTag) {
+            codeRow.appendChild(el(doc, 'span', 'tt-ol-tag-allotment', 'Quỹ ôm'));
+          }
+          const lockInd = buildLockIconIndicator(order);
+          if (lockInd) codeRow.appendChild(lockInd);
+          box.appendChild(codeRow);
+
+          const svcBase = order.orderName || order.primaryServiceName || 'Dịch vụ chưa cập nhật';
+          const svcLabel = order.itemCount > 1 && !order.orderName ? `${svcBase} (+${order.itemCount - 1})` : svcBase;
+          box.appendChild(el(doc, 'div', 'tt-ol-td-svc', svcLabel));
+          box.appendChild(el(doc, 'div', 'tt-ol-td-guest', resolveCustomerLineText(order)));
+          tdOrder.appendChild(box);
+          tr.appendChild(tdOrder);
+        } else if (colDef.key === 'stay_code') {
+          const tdStay = el(doc, 'td', 'is-stay');
+          tdStay.setAttribute('data-col-key', 'stay_code');
+          const stayRange = resolveHotelStayRange(order);
+          const stayBox = el(doc, 'div', 'tt-ol-td-stay');
+          if (stayRange.checkIn || stayRange.checkOut || stayRange.serviceDate) {
+            stayBox.appendChild(el(doc, 'div', 'tt-ol-td-date', formatDateDesktopRange(stayRange.checkIn || stayRange.serviceDate, stayRange.checkOut)));
+          } else {
+            const missStay = el(doc, 'span', 'ops-missing-date-badge', 'Thiếu ngày ở');
+            missStay.setAttribute('data-missing-date', 'stay');
+            stayBox.appendChild(missStay);
+          }
+          if (!order.bookedDate) {
+            const missBook = el(doc, 'span', 'ops-missing-date-badge', 'Thiếu ngày đặt');
+            missBook.setAttribute('data-missing-date', 'booking');
+            stayBox.appendChild(missBook);
+          }
+          stayBox.appendChild(buildQuickCodeControl(order));
+          tdStay.appendChild(stayBox);
+          tr.appendChild(tdStay);
+        } else if (colDef.key === 'office_sales') {
+          const tdStaff = el(doc, 'td', 'is-staff');
+          tdStaff.setAttribute('data-col-key', 'office_sales');
+          const stack = el(doc, 'div', 'tt-ol-td-office-stack');
+          stack.setAttribute('data-office-sales', '1');
+          const officeLabel = formatOfficeDisplay(order.branch, order.branchCode) || 'Chưa phân VP';
+          const salesFullName = resolveStaffDisplayName(order) || 'Chưa phân công';
+          stack.appendChild(el(doc, 'div', 'tt-ol-td-office', officeLabel));
+          stack.appendChild(el(doc, 'div', 'tt-ol-td-sales', salesFullName));
+          tdStaff.appendChild(stack);
+          tr.appendChild(tdStaff);
+        } else if (colDef.key === 'total_receivable') {
+          if (isPendingPrice) {
+            const tdRec = el(doc, 'td', 'is-num tt-ol-num-muted');
+            tdRec.setAttribute('data-col-key', 'total_receivable');
+            const ppBadge = el(doc, 'span', 'ops-pending-price-badge', 'Chờ giá bán');
+            ppBadge.setAttribute('data-pricing-status', 'PENDING_PRICE');
+            tdRec.appendChild(ppBadge);
+            tr.appendChild(tdRec);
+          } else {
+            const td = el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.totalReceivable));
+            td.setAttribute('data-col-key', 'total_receivable');
+            tr.appendChild(td);
+          }
+        } else if (colDef.key === 'actual_received') {
+          const td = el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.actualReceived));
+          td.setAttribute('data-col-key', 'actual_received');
+          tr.appendChild(td);
+        } else if (colDef.key === 'remaining_receivable') {
+          if (isPendingPrice) {
+            const td = el(doc, 'td', 'is-num tt-ol-num-muted', 'Chờ bổ sung giá');
+            td.setAttribute('data-col-key', 'remaining_receivable');
+            tr.appendChild(td);
+          } else {
+            const remCls = order.remainingReceivable > 0
+              ? 'is-num tt-ol-num-alert'
+              : 'is-num tt-ol-num-zero';
+            const td = el(doc, 'td', remCls, formatNumberDot(order.remainingReceivable));
+            td.setAttribute('data-col-key', 'remaining_receivable');
+            tr.appendChild(td);
+          }
+        } else if (colDef.key === 'total_payable' || colDef.key === 'supplier_payable') {
+          const td = el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.totalPayable));
+          td.setAttribute('data-col-key', colDef.key);
+          tr.appendChild(td);
+        } else if (colDef.key === 'actual_paid') {
+          const td = el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.actualPaid || 0));
+          td.setAttribute('data-col-key', 'actual_paid');
+          tr.appendChild(td);
+        } else if (colDef.key === 'remaining_payable') {
+          const remPay = resolveOrderRemainingPayable(order);
+          const cls = remPay > 0 ? 'is-num tt-ol-num-alert' : 'is-num tt-ol-num-zero';
+          const td = el(doc, 'td', cls, formatNumberDot(remPay));
+          td.setAttribute('data-col-key', 'remaining_payable');
+          tr.appendChild(td);
+        } else if (colDef.key === 'payment_due') {
+          const td = el(doc, 'td', 'is-due');
+          td.setAttribute('data-col-key', 'payment_due');
+          const due = resolvePaymentDueDisplay(order);
+          const dueBox = el(doc, 'div', 'tt-ol-due-box');
+          dueBox.appendChild(el(doc, 'div', 'tt-ol-due-date', due.dateText));
+          const duePill = el(doc, 'span', `tt-ol-due-pill is-${due.variant}`, due.label);
+          duePill.setAttribute('data-payment-due-status', due.variant);
+          dueBox.appendChild(duePill);
+          td.appendChild(dueBox);
+          tr.appendChild(td);
+        } else if (colDef.key === 'expected_profit') {
+          const profitText = profitInfo.isPendingPrice
+            ? 'Chờ giá bán'
+            : (profitInfo.isMissing ? 'Chờ NET' : formatNumberDot(profitInfo.value));
+          const profitCls = (profitInfo.isMissing || profitInfo.isPendingPrice)
+            ? 'is-num tt-ol-num-muted'
+            : 'is-num tt-ol-num-profit';
+          const td = el(doc, 'td', profitCls, profitText);
+          td.setAttribute('data-col-key', 'expected_profit');
+          tr.appendChild(td);
+        } else if (colDef.key === 'realized_profit') {
+          const td = el(
+            doc,
+            'td',
+            realizedInfo?.isAvailable ? 'is-num tt-ol-num-profit' : 'is-num tt-ol-num-dash',
+            realizedInfo ? realizedInfo.display : '\u2014'
+          );
+          td.setAttribute('data-col-key', 'realized_profit');
+          tr.appendChild(td);
+        } else if (colDef.key === 'status_actions') {
+          const tdAct = el(doc, 'td', 'is-status-act');
+          tdAct.setAttribute('data-col-key', 'status_actions');
+          const actWrap = el(doc, 'div', 'tt-ol-td-act-wrap');
+          const actMain = el(doc, 'div', 'tt-ol-td-act-main');
+
+          const badgeLine = el(doc, 'div', 'tt-ol-td-badge-row');
+          badgeLine.appendChild(buildStatusBadge(order.status, { compactDesktop: true }));
+          const qrBadgeDesk = buildQrBadge(order);
+          if (qrBadgeDesk) badgeLine.appendChild(qrBadgeDesk);
+          const vatBadgeDesk = buildVatBadge(order);
+          if (vatBadgeDesk) badgeLine.appendChild(vatBadgeDesk);
+          if (isPendingPrice) {
+            const ppBadge = el(doc, 'span', 'ops-pending-price-badge', 'Chờ giá bán');
+            ppBadge.setAttribute('data-pricing-status', 'PENDING_PRICE');
+            badgeLine.appendChild(ppBadge);
+          }
+          const cancelPendingBadge = buildCancelPendingBadge(order);
+          if (cancelPendingBadge) badgeLine.appendChild(cancelPendingBadge);
+          const editReqBadge = buildEditRequestBadge(order);
+          const commBadge = buildCommissionStatusBadge(order);
+          if (editReqBadge) badgeLine.appendChild(editReqBadge);
+          if (commBadge) badgeLine.appendChild(commBadge);
+          if (roleFlags.showNetIndicators && order.netMissingCount > 0) {
+            badgeLine.appendChild(el(doc, 'span', 'tt-ol-net-warn-chip', 'Thiếu NET'));
+          }
+          actMain.appendChild(badgeLine);
+
+          const subActionsRow = el(doc, 'div', 'tt-ol-td-sub-actions');
+          const commentBtn = buildCommentOrEditPill(order, { desktop: true });
+          if (commentBtn) subActionsRow.appendChild(commentBtn);
+          const commActions = buildCommissionActionButtons(order);
+          if (commActions) subActionsRow.appendChild(commActions);
+          if (subActionsRow.childNodes.length > 0) {
+            actMain.appendChild(subActionsRow);
+          }
+
+          actWrap.append(actMain, buildMoreButton(order));
+          tdAct.appendChild(actWrap);
+          tr.appendChild(tdAct);
+        }
       }
-
-      // Col 5: Đã thu
-      tr.appendChild(el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.actualReceived)));
-
-      // Col 6: Còn phải thu (highlighted bold burgundy for Accountant & Sales)
-      if (isPendingPrice) {
-        tr.appendChild(el(doc, 'td', 'is-num tt-ol-num-muted', 'Chờ bổ sung giá'));
-      } else {
-        const remCls = highlightRemaining
-          ? (order.remainingReceivable > 0 ? 'is-num tt-ol-num-brand' : 'is-num tt-ol-num-brand-zero')
-          : 'is-num tt-ol-num';
-        tr.appendChild(el(doc, 'td', remCls, formatNumberDot(order.remainingReceivable)));
-      }
-
-      // Col 7: Tổng chi (hidden for NV006 Tax Accountant)
-      if (showTotalPayableCol) {
-        tr.appendChild(el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.totalPayable)));
-      }
-
-      // Col 8: Đã chi (hidden for Sales & NV006 Tax Accountant; visible for NV007 Payment Accountant)
-      if (showActualPaidCol) {
-        tr.appendChild(el(doc, 'td', 'is-num tt-ol-num', formatNumberDot(order.actualPaid || 0)));
-      }
-
-      // Col 9: Lợi nhuận (hidden for NV006 Tax & NV007 Payment; highlighted bold burgundy for Manager)
-      if (showProfitCol) {
-        const profitInfo = resolveOrderProfit(order);
-        const profitText = profitInfo.isPendingPrice
-          ? 'Chờ giá bán'
-          : (profitInfo.isMissing ? 'Chờ NET' : formatNumberDot(profitInfo.value));
-        const profitCls = (profitInfo.isMissing || profitInfo.isPendingPrice)
-          ? 'is-num tt-ol-num-muted'
-          : (highlightProfit ? 'is-num tt-ol-num-brand' : 'is-num tt-ol-num');
-        tr.appendChild(el(doc, 'td', profitCls, profitText));
-      }
-
-      // Col 10: Trạng thái / Thao tác
-      const tdAct = el(doc, 'td', 'is-status-act');
-      const actWrap = el(doc, 'div', 'tt-ol-td-act-wrap');
-      const actMain = el(doc, 'div', 'tt-ol-td-act-main');
-
-      const badgeLine = el(doc, 'div', 'tt-ol-td-badge-row');
-      badgeLine.appendChild(buildStatusBadge(order.status));
-      const qrBadgeDesk = buildQrBadge(order);
-      if (qrBadgeDesk) badgeLine.appendChild(qrBadgeDesk);
-      const vatBadgeDesk = buildVatBadge(order);
-      if (vatBadgeDesk) badgeLine.appendChild(vatBadgeDesk);
-      if (isPendingPrice) {
-        const ppBadge = el(doc, 'span', 'ops-pending-price-badge', 'Chờ giá bán');
-        ppBadge.setAttribute('data-pricing-status', 'PENDING_PRICE');
-        badgeLine.appendChild(ppBadge);
-      }
-      const cancelPendingBadge = buildCancelPendingBadge(order);
-      if (cancelPendingBadge) badgeLine.appendChild(cancelPendingBadge);
-      const editReqBadge = buildEditRequestBadge(order);
-      const commBadge = buildCommissionStatusBadge(order);
-      if (editReqBadge) {
-        badgeLine.appendChild(editReqBadge);
-      } else if (commBadge) {
-        badgeLine.appendChild(commBadge);
-      }
-      if (editReqBadge && commBadge) {
-        badgeLine.appendChild(commBadge);
-      }
-      if (roleFlags.showNetIndicators && order.netMissingCount > 0) {
-        badgeLine.appendChild(el(doc, 'span', 'tt-ol-net-warn-chip', 'Thiếu NET'));
-      }
-      actMain.appendChild(badgeLine);
-
-      const commentBtn = buildCommentOrEditPill(order, { desktop: true });
-      if (commentBtn) actMain.appendChild(commentBtn);
-
-      const commActions = buildCommissionActionButtons(order);
-      if (commActions) actMain.appendChild(commActions);
-
-      actWrap.append(actMain, buildMoreButton(order));
-      tdAct.appendChild(actWrap);
-      tr.appendChild(tdAct);
 
       tbody.appendChild(tr);
     }
