@@ -1028,6 +1028,8 @@ export function mountInlineOrderPaymentQr({
         ? ` · Đã hủy ${res.replacedIntentIds.length} mã QR cũ`
         : '';
       const statusText = res.statusLabel || getTingeeStatusLabelUi(res.status || 'PENDING_PAYMENT');
+      amtErr.hidden = true;
+      dlPngBtn.disabled = false;
       tingeeStatusLine.textContent = `Trạng thái: ${statusText} · Tingee (${res.simulatedUat ? 'UAT mô phỏng' : String(res.tingeeEnv || 'UAT').toUpperCase()}) · Mã: ${res.billId || res.paymentIntentId}${replacedNote}`;
       tingeeStatusLine.hidden = false;
       onToast?.(`Đã tạo mã QR Tingee ${formatVndDot(res.amount || currentResult.amount)} cho đơn ${orderCode}.`, 'success');

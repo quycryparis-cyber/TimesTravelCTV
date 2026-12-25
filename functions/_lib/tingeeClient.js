@@ -155,6 +155,7 @@ export async function buildTingeeAuthHeaders(clientId, secretToken, rawJsonBody,
   const timestamp = formatTingeeTimestamp(nowMs);
   const signature = await computeTingeeHmacSha512Hex(`${timestamp}:${String(rawJsonBody ?? '')}`, secretToken);
   return {
+    accept: 'application/json',
     'Content-Type': 'application/json',
     'x-client-id': String(clientId || '').trim(),
     'x-request-timestamp': timestamp,
@@ -248,6 +249,13 @@ export function resolveTingeeEnvConfig(env = {}, sysCfg = {}, requestedEnv = '')
   const cfgEnv = String(sysCfg?.tingeeEnv || env?.TINGEE_ACTIVE_ENV || '').trim().toLowerCase();
   const activeDataEnv = String(sysCfg?.activeDataEnv || 'pilot').trim().toLowerCase();
 
+  const uatClientId = String(env?.TINGEE_CLIENT_ID_UAT || '').trim();
+  const uatSecret = String(env?.TINGEE_SECRET_UAT || '').trim();
+  const liveClientId = String(env?.TINGEE_CLIENT_ID_LIVE || '').trim();
+  const liveSecret = String(env?.TINGEE_SECRET_LIVE || '').trim();
+  const hasDistinctUatCredentials = Boolean(uatClientId && uatSecret && (!liveClientId || uatClientId !== liveClientId));
+  const hasLiveCredentials = Boolean(liveClientId && liveSecret);
+
   let tingeeEnv = 'uat';
   if (req === 'live' || req === 'uat') {
     tingeeEnv = req;
@@ -255,12 +263,11 @@ export function resolveTingeeEnvConfig(env = {}, sysCfg = {}, requestedEnv = '')
     tingeeEnv = cfgEnv;
   } else if (activeDataEnv === 'live' && sysCfg?.tingeeAutoReceiptLiveEnabled === true) {
     tingeeEnv = 'live';
+  } else if (!hasDistinctUatCredentials && hasLiveCredentials) {
+    // Production Tingee portal (baas.tingee.vn) only issues Live credentials (no separate UAT sandbox):
+    // route QR API calls to open-api.tingee.vn while webhook auto-receipt stays gated by tingeeAutoReceiptLiveEnabled.
+    tingeeEnv = 'live';
   }
-
-  const uatClientId = String(env?.TINGEE_CLIENT_ID_UAT || '').trim();
-  const uatSecret = String(env?.TINGEE_SECRET_UAT || '').trim();
-  const liveClientId = String(env?.TINGEE_CLIENT_ID_LIVE || '').trim();
-  const liveSecret = String(env?.TINGEE_SECRET_LIVE || '').trim();
 
   const clientId = tingeeEnv === 'live' ? liveClientId : uatClientId;
   const secretToken = tingeeEnv === 'live' ? liveSecret : uatSecret;
@@ -289,8 +296,8 @@ export function resolveTingeeEnvConfig(env = {}, sysCfg = {}, requestedEnv = '')
     clientId,
     secretToken,
     hasCredentials: Boolean(clientId && secretToken),
-    hasUatCredentials: Boolean(uatClientId && uatSecret),
-    hasLiveCredentials: Boolean(liveClientId && liveSecret),
+    hasUatCredentials: hasDistinctUatCredentials,
+    hasLiveCredentials,
     tingeeAutoReceiptLiveEnabled: sysCfg?.tingeeAutoReceiptLiveEnabled === true,
     webhookUrl: String(env?.TINGEE_WEBHOOK_URL || TINGEE_WEBHOOK_URL).trim(),
     companyAccount
@@ -432,8 +439,29 @@ async function callTingeePost({ config, path, payload, fetcher = fetch, nowMs = 
   };
 }
 
+function formatTingeeExtraInfo(extraInfo) {
+  if (typeof extraInfo === 'string') return extraInfo.trim().slice(0, 200);
+  if (Array.isArray(extraInfo) && extraInfo.length) {
+    return extraInfo
+      .slice(0, 10)
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object') {
+          const k = String(item.name || item.key || '').trim();
+          const v = String(item.value ?? '').trim();
+          return k && v ? `${k}=${v}` : (v || k);
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join('|')
+      .slice(0, 200);
+  }
+  return '';
+}
+
 /**
- * Generates Dynamic VietQR via Tingee Open API (/v1/generate-dynamic-qr).
+ * Generates Dynamic VietQR via Tingee Open API (/v1/generate-dynamic-qr, spec v1.2.6).
  * - Live without credentials -> FAIL-CLOSED 503 TINGEE_NOT_CONFIGURED_ON_LIVE.
  * - UAT without credentials -> deterministic UAT simulation (`simulatedUat: true`) so full UI/webhook tests work safely.
  */
@@ -453,7 +481,6 @@ export async function tingeeGenerateDynamicQr({
   const expiresAt = new Date(Number(nowMs || Date.now()) + expMin * 60 * 1000).toISOString();
   const targetAccount = config?.companyAccount?.vaAccountNumber || config?.companyAccount?.accountNumber || TINGEE_OFFICIAL_COMPANY_ACCOUNT.accountNumber;
   const bankBin = config?.companyAccount?.bankBin || TINGEE_OFFICIAL_COMPANY_ACCOUNT.bankBin;
-  const bankName = config?.companyAccount?.bankName || TINGEE_OFFICIAL_COMPANY_ACCOUNT.bankName;
 
   if (!config?.hasCredentials) {
     if (config?.tingeeEnv === 'live') {
@@ -496,18 +523,18 @@ export async function tingeeGenerateDynamicQr({
     };
   }
 
+  // Tingee Open API v1.2.6 /v1/generate-dynamic-qr exact body contract:
+  // vaAccountNumber (required), qrCodeType (required), bankBin (required), amount (required),
+  // purpose (optional), expireInMinute (optional), extraInfo (optional string <= 200 chars).
+  const extraStr = formatTingeeExtraInfo(extraInfo);
   const reqPayload = {
-    bankName,
-    bankBin,
-    accountNumber: targetAccount,
-    ...(config.companyAccount.vaAccountNumber ? { vaAccountNumber: config.companyAccount.vaAccountNumber } : {}),
+    vaAccountNumber: String(config.companyAccount.vaAccountNumber || targetAccount).trim(),
     qrCodeType: 'dynamic-one-time-payment',
+    bankBin: String(bankBin || TINGEE_OFFICIAL_COMPANY_ACCOUNT.bankBin),
     amount: intAmount,
-    purpose: memo,
-    content: memo,
+    ...(memo ? { purpose: memo } : {}),
     expireInMinute: expMin,
-    ...(redirectUrl ? { redirectUrl } : {}),
-    ...(Array.isArray(extraInfo) && extraInfo.length ? { extraInfo: extraInfo.slice(0, 10) } : {})
+    ...(extraStr ? { extraInfo: extraStr } : {})
   };
 
   const apiRes = await callTingeePost({
@@ -657,8 +684,8 @@ export function buildTingeeUatChecklist(status = {}) {
   return [
     {
       id: 'CHK1_CREDS',
-      title: 'Kết nối riêng môi trường UAT (Client ID + Secret Token UAT) & dán Webhook URL',
-      done: Boolean(status.hasUatCredentials),
+      title: 'Kết nối môi trường Tingee (Client ID + Secret Token) & dán Webhook URL',
+      done: Boolean(status.hasUatCredentials || status.hasLiveCredentials),
       detail: `Webhook URL: ${status.webhookUrl || TINGEE_WEBHOOK_URL}`
     },
     {

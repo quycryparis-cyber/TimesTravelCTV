@@ -142,6 +142,7 @@ function sanitizeClientIntentOutput(doc) {
       : null,
     memo: doc.memo || '',
     billId: doc.billId || '',
+    qrAccount: doc.qrAccount || '',
     qrCode: doc.qrCode || '',
     qrCodeImage: doc.qrCodeImage || '',
     expiresAt: doc.expiresAt || '',

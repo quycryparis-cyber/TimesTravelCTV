@@ -457,9 +457,33 @@ export async function onRequestPost(context) {
   const finCfg = sysCfg.financeLiveConfig && typeof sysCfg.financeLiveConfig === 'object' ? sysCfg.financeLiveConfig : {};
   const cfg = resolveTingeeEnvConfig(env, sysCfg, matchedTingeeEnv || 'uat');
 
+  // Look up matching Tingee QR intent early so a real Tingee webhook for a Pilot test QR
+  // safely routes to Pilot (`dataEnv: 'pilot'`) without touching Live books or weakening the Live Safety Gate.
+  const preBillId = sanitizeOpsText(body.billId || body.referenceLabelCode || '', 80);
+  let matchedIntentDocId = '';
+  let matchedIntentDataEnv = '';
+  if (preBillId || body.paymentIntentId) {
+    if (body.paymentIntentId) {
+      matchedIntentDocId = cleanOpsDocId(`TINGEE_INTENT__${body.paymentIntentId}`, 120);
+      const snapPre = await fsGetDoc(env, saToken, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, matchedIntentDocId, fetcher).catch(() => null);
+      if (snapPre?.data?.dataEnv) matchedIntentDataEnv = String(snapPre.data.dataEnv);
+    } else {
+      const allEvtDocs = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, { pageSize: 200, maxPages: 2, maxDocs: 400 }, fetcher).catch(() => []);
+      const found = allEvtDocs.find((it) => it?.data?.recordType === 'TINGEE_QR_INTENT' && it.data.billId === preBillId);
+      if (found?.id) {
+        matchedIntentDocId = found.id;
+        if (found.data?.dataEnv) matchedIntentDataEnv = String(found.data.dataEnv);
+      }
+    }
+  }
+
   const dataEnv = body.dataEnv === 'live'
     ? 'live'
-    : (body.dataEnv === 'pilot' ? 'pilot' : (matchedTingeeEnv === 'live' ? 'live' : 'pilot'));
+    : (body.dataEnv === 'pilot'
+      ? 'pilot'
+      : (matchedIntentDataEnv === 'pilot'
+        ? 'pilot'
+        : (matchedTingeeEnv === 'live' ? 'live' : 'pilot')));
 
   // Rule #6: Hard Live Safety Gate — NEVER auto-issue receipts on Live unless Founder explicitly turned ON
   const tingeeAutoReceiptLiveEnabled = sysCfg.tingeeAutoReceiptLiveEnabled === true || finCfg.tingeeAutoReceiptLiveEnabled === true;
@@ -494,7 +518,7 @@ export async function onRequestPost(context) {
   const txCode = sanitizeOpsText(body.transactionCode || body.bankRef || body.referenceCode || body.txRef || '', 80);
   const amount = Math.round(Number(body.amount ?? body.transferAmount ?? 0) || 0);
   const content = sanitizeOpsText(body.content || body.description || body.memo || '', 500);
-  const billId = sanitizeOpsText(body.billId || body.referenceLabelCode || '', 80);
+  const billId = preBillId;
   const txDate = normalizeIsoDate(body.transactionDate || body.txDate, nowIso);
   const payerName = sanitizeOpsText(body.payerName || body.counterAccountName || '', 160);
   const fundAccountGroup = normalizeFundAccountGroup(body.accountGroup || body.fundAccountGroup || 'COMPANY_BANK');
@@ -505,18 +529,6 @@ export async function onRequestPost(context) {
   }
   if (!Number.isSafeInteger(amount) || amount <= 0) {
     return jsonResponse({ ok: false, code: '01', error: 'INVALID_AMOUNT', message: 'Số tiền giao dịch phải > 0.' }, 400, corsHeaders);
-  }
-
-  // Look up matching Tingee QR intent by billId (outside tx if needed to find docId, re-read atomically inside tx!)
-  let matchedIntentDocId = '';
-  if (billId || body.paymentIntentId) {
-    if (body.paymentIntentId) {
-      matchedIntentDocId = cleanOpsDocId(`TINGEE_INTENT__${body.paymentIntentId}`, 120);
-    } else {
-      const allEvtDocs = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, { pageSize: 200, maxPages: 2, maxDocs: 400 }, fetcher).catch(() => []);
-      const found = allEvtDocs.find((it) => it?.data?.recordType === 'TINGEE_QR_INTENT' && it.data.billId === billId);
-      if (found?.id) matchedIntentDocId = found.id;
-    }
   }
 
   const cfgPrefixPt = sanitizeCounterPrefix(finCfg.voucherPrefixPt, 'PT');
