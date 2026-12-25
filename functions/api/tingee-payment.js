@@ -257,6 +257,17 @@ export async function onRequestPost(context) {
 
   try {
     if (action === 'config_status') {
+      if (actor?.canViewTechnicalAdmin !== true) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'TECHNICAL_ADMIN_FORBIDDEN',
+            message: 'Chỉ tài khoản Founder/Quản trị kỹ thuật mới có quyền xem trạng thái cấu hình Tingee.'
+          },
+          403,
+          corsHeaders
+        );
+      }
       const evtDocs = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, { pageSize: 200, maxPages: 1, maxDocs: 200 }, fetcher).catch(() => []);
       const hasReplacedQrProof = evtDocs.some((it) => {
         const d = it?.data;

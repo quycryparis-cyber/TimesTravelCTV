@@ -158,15 +158,15 @@ function buildFallbackEmailReadiness(status = {}) {
   const steps = [
     {
       id: 'OAUTH_MASTER_KEY',
-      label: 'Khóa mã hóa AES-256-GCM (OPS_OAUTH_MASTER_KEY)',
+      label: 'Khóa mã hóa AES-256-GCM bảo mật',
       status: oauthConfigured ? 'PASS' : 'BLOCKED',
-      detail: oauthConfigured ? 'Đã cấu hình khóa mã hóa OAuth.' : 'Thiếu OPS_OAUTH_MASTER_KEY trên Cloudflare Pages.'
+      detail: oauthConfigured ? 'Đã cấu hình khóa mã hóa OAuth.' : 'Chưa cấu hình khóa mã hóa OAuth phía máy chủ.'
     },
     {
       id: 'OAUTH_CLIENT_CONFIG',
       label: 'Thông số Google OAuth Client',
       status: oauthConfigured ? 'PASS' : 'BLOCKED',
-      detail: oauthConfigured ? 'Đã cấu hình Client ID / Secret.' : 'Thiếu GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET.'
+      detail: oauthConfigured ? 'Đã cấu hình Client ID / Secret.' : 'Chưa cấu hình đầy đủ thông số Google OAuth phía máy chủ.'
     },
     {
       id: 'WORKSPACE_INTERNAL_AUDIENCE',
@@ -305,6 +305,13 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
     || String(actor.staffRole || actor.role || '').toLowerCase() === 'ctv'
     || String(actor.pilotPersonaActive || '').toLowerCase() === 'ctv'
   );
+  // T23-M16 + [16.1]: Strictly real Founder/SuperAdmin ONLY (NEVER Persona, NEVER Accountant/Sales/Manager)
+  const canViewTechnicalAdmin = Boolean(
+    !isPersonaReadOnly
+    && actor.isPersonaPreview !== true
+    && !String(actor.pilotPersonaActive || '').trim()
+    && actor.canViewTechnicalAdmin === true
+  );
 
   let destroyed = false;
   let loadSeq = 0;
@@ -437,8 +444,8 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
     } catch (err) {
       if (destroyed) return;
       const code = String(err?.code || '');
-      if (code === 'GOOGLE_OAUTH_NOT_CONFIGURED' || code === 'MISSING_OPS_OAUTH_MASTER_KEY') {
-        showFeedback('amber', 'Máy chủ chưa hoàn tất cấu hình biến môi trường Google OAuth. Vui lòng báo Quản trị viên hệ thống.');
+      if (code === 'GOOGLE_OAUTH_NOT_CONFIGURED' || code.endsWith('_MASTER_KEY')) {
+        showFeedback('amber', 'Máy chủ chưa hoàn tất cấu hình thông số Google OAuth. Vui lòng báo Quản trị viên hệ thống.');
       } else if (code === 'OAUTH_CONNECT_FORBIDDEN') {
         showFeedback('red', 'Tài khoản hiện tại chưa được cấp quyền kết nối hộp thư công ty.');
       } else {
@@ -716,12 +723,8 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
       }
     }
 
-    // Soft-Launch LIVE & Pre-01/01/2027 Cleanup Control (Admin / Founder / SuperAdmin)
-    const actorRoleLower = String(actor.staffRole || actor.role || '').trim().toLowerCase();
-    const canToggleLive = !isPersonaReadOnly && Boolean(
-      actor.isSuperAdmin || actor.isFounderViewer || actor.isGeneralAccountant
-      || actorRoleLower === 'super_admin' || actorRoleLower === 'admin' || actorRoleLower === 'founder'
-    );
+    // Soft-Launch LIVE & Pre-01/01/2027 Cleanup Control (Strictly real Founder / Technical Admin ONLY — NEVER Accountant/Sales/Manager/Persona)
+    const canToggleLive = canViewTechnicalAdmin;
     if (canToggleLive && ctx?.client) {
       const liveCfg = ctx?.bootstrap?.config || {};
       const curEnv = String(liveCfg.activeDataEnv || 'pilot').toLowerCase();
@@ -931,7 +934,7 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
     badgeRow.style.display = 'flex';
     badgeRow.style.flexWrap = 'wrap';
     badgeRow.style.gap = '6px';
-    badgeRow.appendChild(createBlockedSummaryBadge(doc, zr.blockedAtStep || (capData.zalo ? 'NONE_READY' : 'ZALO_APP_CREDENTIALS')));
+    badgeRow.appendChild(createBlockedSummaryBadge(doc, zr.blockedAtStep || (capData.zalo ? 'NONE_READY' : 'PENDING_CONFIG')));
     zaloAcceptCard.appendChild(badgeRow);
 
     const meta = doc.createElement('p');
@@ -1014,17 +1017,31 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
     return null;
   }
 
-  async function fetchZaloCapabilities(signal) {
+  async function fetchZaloAdminReadiness(signal) {
+    if (ctx?.client && typeof ctx.client.getZaloAdminReadiness === 'function') {
+      return await ctx.client.getZaloAdminReadiness();
+    }
     if (ctx?.client && typeof ctx.client.getZaloOtpCapabilities === 'function') {
       return await ctx.client.getZaloOtpCapabilities();
+    }
+    if (ctx?.client && typeof ctx.client._request === 'function' && typeof ctx?.fetcher !== 'function') {
+      return await ctx.client._request('/api/ctv-otp', {
+        method: 'GET',
+        query: { action: 'admin_readiness' }
+      });
     }
     const fetchFn = resolveAcceptanceFetcher();
     if (!fetchFn) {
       throw new Error('Trình duyệt không hỗ trợ fetch');
     }
-    const res = await fetchFn('/api/ctv-otp?action=capabilities', {
+    const headers = { Accept: 'application/json' };
+    if (ctx?.client && typeof ctx.client.getToken === 'function') {
+      const tok = await ctx.client.getToken().catch(() => '');
+      if (tok) headers.Authorization = `Bearer ${tok}`;
+    }
+    const res = await fetchFn('/api/ctv-otp?action=admin_readiness', {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers,
       ...(signal ? { signal } : {})
     });
     if (!res || !res.ok) {
@@ -1087,7 +1104,9 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
       if (destroyed || seq !== loadSeq) return null;
       currentStatus = res;
       renderStatusSection(currentStatus);
-      renderGmailAcceptanceCard(currentStatus, null);
+      if (canViewTechnicalAdmin) {
+        renderGmailAcceptanceCard(currentStatus, null);
+      }
       if (isManualRefresh) {
         ctx.onToast?.('Đã cập nhật trạng thái hộp thư Gmail.', 'success');
       }
@@ -1104,12 +1123,18 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
       retryBtn.textContent = 'Thử lại';
       retryBtn.addEventListener('click', () => loadStatus(true));
       statusBody.append(errBox, retryBtn);
-      renderGmailAcceptanceCard(null, err);
+      if (canViewTechnicalAdmin) {
+        renderGmailAcceptanceCard(null, err);
+      }
       return null;
     }
   }
 
   async function loadAcceptanceCenter(isManualRefresh = false) {
+    if (!canViewTechnicalAdmin) {
+      await loadStatus(isManualRefresh);
+      return;
+    }
     const seq = ++acceptanceSeq;
     if (activeAbortCtrl) {
       try { activeAbortCtrl.abort(); } catch (_) { /* ignore */ }
@@ -1122,7 +1147,7 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
     try {
       const [, zaloSettled, tingeeSettled] = await Promise.allSettled([
         loadStatus(false),
-        fetchZaloCapabilities(signal),
+        fetchZaloAdminReadiness(signal),
         fetchTingeeConfigStatus(signal)
       ]);
       if (destroyed || seq !== acceptanceSeq) return;
@@ -1264,7 +1289,7 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
       points: [
         'Hàng ngày KHÔNG cần thao tác tay: Web tự làm mới Access Token OA v4 định kỳ và tự chặn spam OTP (tối đa 3 lần/15 phút/SĐT, 5 lần/IP).',
         'Khi cần nạp tiền tin ZNS hoặc tạo/sửa mẫu OTP: mở account.zalo.cloud (Zalo Cloud Account — ZCA) chọn OA TIMES TRAVEL (1876348467505639140).',
-        'Khi đổi Mẫu ZNS hoặc gia hạn App: cập nhật đúng 1 biến ZALO_OTP_TEMPLATE_ID (hoặc ZALO_APP_SECRET) trên Cloudflare Pages -> bấm Làm mới nghiệm thu 3 cổng ở trên để kiểm xanh.',
+        'Khi đổi Mẫu ZNS hoặc gia hạn App: cập nhật thông số Mẫu ZNS / ứng dụng Zalo trong mục cấu hình hệ thống -> bấm Làm mới nghiệm thu 3 cổng ở trên để kiểm xanh.',
         'Founder (Chị Linh) chỉ cần theo dõi số dư gói ZCA trên Zalo Cloud; không cần đụng kỹ thuật hay cấp lại quyền hàng tháng.'
       ]
     },
@@ -1339,10 +1364,18 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
   }
   faqCard.append(faqHead, faqWrap);
 
-  wrap.append(header, feedbackBox, statusCard, acceptanceSection, opsGuideCard, stepsCard, modeCard, faqCard);
+  if (canViewTechnicalAdmin) {
+    wrap.append(header, feedbackBox, statusCard, acceptanceSection, opsGuideCard, stepsCard, modeCard, faqCard);
+  } else {
+    wrap.append(header, feedbackBox, statusCard, stepsCard, modeCard, faqCard);
+  }
   container.appendChild(wrap);
 
-  loadAcceptanceCenter(false);
+  if (canViewTechnicalAdmin) {
+    loadAcceptanceCenter(false);
+  } else {
+    loadStatus(false);
+  }
 
   return () => {
     destroyed = true;

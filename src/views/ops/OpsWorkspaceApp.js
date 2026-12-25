@@ -578,6 +578,15 @@ export function canAccessManagementRoute(route, actor) {
     );
   }
   if (r === 'staff') {
+    if (persona && persona !== 'founder') return false;
+    const role = String(actor?.staffRole || actor?.role || '').trim().toLowerCase();
+    if (
+      !actor?.isSuperAdmin
+      && !actor?.isFounderViewer
+      && (role === 'sales' || role === 'ctv' || actor?.isSales === true || actor?.isCtv === true)
+    ) {
+      return actor?.canViewStaff === true && actor?.permissions?.ops_staff_view === true;
+    }
     return actor?.canViewStaff === true;
   }
   if (r === 'go-live') {
@@ -897,7 +906,13 @@ function renderPhase1FinanceDrawer(orderSummary, ctx, rootEl) {
 }
 
 function normalizeRoute(route) {
-  const r = String(route || 'dashboard').trim().toLowerCase();
+  const cleaned = String(route || 'dashboard')
+    .trim()
+    .replace(/^\/?(?:klv)?\/?#?\/?/i, '')
+    .trim()
+    .toLowerCase();
+  const r = cleaned || 'dashboard';
+  if (r === 'nhan-vien' || r === 'nhan_vien' || r === 'ops-staff' || r === 'staff-directory') return 'staff';
   if (r === 'settings') return 'go-live';
   if (r === 'golive') return 'go-live';
   if (r === 'quy-om' || r === 'quyom' || r === 'rooming' || r === 'allotment' || r === 'allotments' || r === 'allotment-rooming') {
@@ -1006,7 +1021,10 @@ export async function openOpsWorkspace({
     ordersFilter: null,
     ordersScrollTop: 0,
     suppliersCache: null,
+    staffCache: null,
     lastFinanceSubTab: 'vouchers',
+    lastFinanceParams: null,
+    lastSupplierParams: null,
     catalogHotels: [],
     hotelDetailCache: new Map()
   };
@@ -1024,6 +1042,15 @@ export async function openOpsWorkspace({
   if (bootstrapData?.actor && typeof bootstrapData.actor === 'object') {
     effectiveActor = { ...effectiveActor, ...bootstrapData.actor };
   }
+  const computeActorScopeSignature = (a) => [
+    String(a?.email || '').trim().toLowerCase(),
+    String(a?.staffRole || a?.role || '').trim().toLowerCase(),
+    String(a?.accountingSubrole || '').trim().toLowerCase(),
+    String(a?.pilotPersonaActive || '').trim().toLowerCase(),
+    a?.canViewStaff === true ? '1' : '0',
+    a?.isSuperAdmin === true ? '1' : '0'
+  ].join('|');
+  let lastActorScopeSig = computeActorScopeSignature(effectiveActor);
   let isOriginalSuperAdmin = Boolean(
     effectiveActor?.isSuperAdmin === true
     || String(effectiveActor?.email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL
@@ -1990,8 +2017,37 @@ export async function openOpsWorkspace({
     manageBtn.classList.toggle('is-active', MANAGEMENT_ROUTE_SET.has(currentRoute));
   }
 
+  function resetWorkspaceRoleScopedCaches() {
+    runCleanup();
+    viewHost.innerHTML = '';
+    sharedUiState.ordersFilter = null;
+    sharedUiState.ordersScrollTop = 0;
+    sharedUiState.suppliersCache = null;
+    sharedUiState.staffCache = null;
+    sharedUiState.lastFinanceParams = null;
+    sharedUiState.lastSupplierParams = null;
+    sharedUiState.lastFinanceSubTab = resolveDefaultFinanceSubTab(effectiveActor);
+    sharedUiState.hotelDetailCache.clear();
+    hotelDetailInFlight.clear();
+    if (ctx && typeof ctx === 'object') {
+      delete ctx.__opsOrderListState;
+      delete ctx.__opsStaffCache;
+      delete ctx.__opsViewCache;
+    }
+    activeFinanceSubTab = sharedUiState.lastFinanceSubTab;
+    navHistoryStack.length = 0;
+    syncBackButtonState();
+    notiState = { items: [], unreadCount: 0 };
+    notiShowAll = false;
+    unifiedCtvCounts = { actionableCount: 0, unassignedCount: 0, overdue30mCount: 0, ycCount: 0, ttCount: 0, totalCount: 0 };
+    overdue30mEscalationCount = 0;
+    renderNotificationsUi();
+    renderUnifiedCtvReqBadgeUi();
+  }
+
   async function handlePilotPersonaSwitch(nextPersona, label) {
     setPilotPersona(nextPersona);
+    resetWorkspaceRoleScopedCaches();
     syncPilotPersonaBar();
     try {
       await refreshBootstrap();
@@ -2004,7 +2060,11 @@ export async function openOpsWorkspace({
         ? 'invoices'
         : (accSub === 'accountant_payment' ? 'finance' : 'dashboard');
       const targetRoute = canAccessOpsRoute(currentRoute, effectiveActor) ? currentRoute : fallbackRoute;
-      await navigate(targetRoute, accSub === 'accountant_payment' && targetRoute === 'finance' ? { subTab: 'vouchers' } : {});
+      await navigate(
+        targetRoute,
+        accSub === 'accountant_payment' && targetRoute === 'finance' ? { subTab: 'vouchers' } : {},
+        { replaceHistory: true }
+      );
     } catch (err) {
       if (isClosed) return;
       if (nextPersona === 'ctv' && err?.status === 403) {
@@ -2222,6 +2282,11 @@ export async function openOpsWorkspace({
       if (res.actor.isSuperAdmin === true || String(res.actor.email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL) {
         isOriginalSuperAdmin = true;
       }
+    }
+    const nextScopeSig = computeActorScopeSignature(effectiveActor);
+    if (nextScopeSig !== lastActorScopeSig) {
+      lastActorScopeSig = nextScopeSig;
+      resetWorkspaceRoleScopedCaches();
     }
     ctx.bootstrap = bootstrapData;
     ctx.actor = effectiveActor;
@@ -2560,8 +2625,19 @@ export async function openOpsWorkspace({
       const deny = doc.createElement('div');
       deny.className = 'ops-alert ops-alert-red';
       deny.setAttribute('data-ops-access-denied', currentRoute);
-      deny.textContent = 'Tài khoản của bạn không có quyền truy cập phân hệ này.';
+      deny.textContent = currentRoute === 'staff'
+        ? 'Tài khoản của bạn không có quyền truy cập mục Nhân viên nội bộ.'
+        : 'Tài khoản của bạn không có quyền truy cập phân hệ này.';
       viewHost.appendChild(deny);
+      if (currentRoute === 'staff') {
+        const backDashBtn = doc.createElement('button');
+        backDashBtn.type = 'button';
+        backDashBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+        backDashBtn.setAttribute('data-action', 'staff-denied-back-dashboard');
+        backDashBtn.textContent = 'Quay về Tổng quan';
+        backDashBtn.addEventListener('click', () => navigate('dashboard', {}, { replaceHistory: true }));
+        viewHost.appendChild(backDashBtn);
+      }
       return;
     }
 
@@ -2854,6 +2930,15 @@ export async function openOpsWorkspace({
   const onViewportChange = () => {
     ensureBottomNavIntegrity();
   };
+  const onHashChange = () => {
+    if (isClosed) return;
+    const rawHash = String(globalThis?.window?.location?.hash || '').trim();
+    if (!rawHash) return;
+    const hashRoute = normalizeRoute(rawHash);
+    if (hashRoute === 'staff' || !canAccessOpsRoute(hashRoute, effectiveActor)) {
+      navigate(hashRoute, {}, { replaceHistory: true });
+    }
+  };
 
   doc.addEventListener('keydown', onKeyDown);
   doc.addEventListener('click', onDocClick);
@@ -2866,6 +2951,7 @@ export async function openOpsWorkspace({
     globalThis.window.addEventListener('times-account-locked', onOpsForceLogoutCleanup);
     globalThis.window.addEventListener('resize', onViewportChange);
     globalThis.window.addEventListener('orientationchange', onViewportChange);
+    globalThis.window.addEventListener('hashchange', onHashChange);
   }
 
   function closeWorkspace() {
@@ -2892,6 +2978,7 @@ export async function openOpsWorkspace({
       globalThis.window.removeEventListener('times-account-locked', onOpsForceLogoutCleanup);
       globalThis.window.removeEventListener('resize', onViewportChange);
       globalThis.window.removeEventListener('orientationchange', onViewportChange);
+      globalThis.window.removeEventListener('hashchange', onHashChange);
     }
     if (rootEl.parentNode) rootEl.parentNode.removeChild(rootEl);
     doc.body.style.overflow = prevBodyOverflow;
@@ -3054,7 +3141,12 @@ export async function openOpsWorkspace({
       ensureCatalogHotelsLoaded();
       const restored = await tryRestoreOpsPwaSnapshot();
       if (!restored && !isClosed) {
-        await navigate(initialRoute, params);
+        const rawInitialHash = String(globalThis?.window?.location?.hash || '').trim();
+        const hashTarget = rawInitialHash ? normalizeRoute(rawInitialHash) : '';
+        const resolvedInitialRoute = (normalizeRoute(initialRoute) === 'dashboard' && hashTarget === 'staff')
+          ? 'staff'
+          : initialRoute;
+        await navigate(resolvedInitialRoute, params);
       }
     }
   } catch (err) {

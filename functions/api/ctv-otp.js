@@ -32,6 +32,7 @@ import {
   parseFirestoreDoc,
   jsonResponse
 } from '../_lib/edgeAuth.js';
+import { resolveOpsActor } from '../_lib/opsFirestore.js';
 
 export { AUTO_REVOKE_PROTECTED_EMAILS, FOUNDER_PAIR_EMAILS, isAutoRevokeProtectedEmail };
 export const REVOKED_STAFF_CODES = new Set(['DDOMICE', 'DDOMICEH']);
@@ -1167,25 +1168,69 @@ export async function onRequestGet(context) {
   }
 
   const action = String(url.searchParams.get('action') || 'capabilities').toLowerCase();
-  if (action !== 'capabilities') {
-    return jsonResponse({ ok: false, error: 'INVALID_ACTION' }, 400);
+  if (action === 'capabilities') {
+    const dataEnv = resolveOtpDataEnv(request, env);
+    const kvTokenInfo = await readKvZaloTokenStatus(env);
+    const zaloLive = hasZaloLiveCredentials(env, kvTokenInfo.hasToken);
+    const zaloPilotSim = isZaloPilotSimEnabled(request, env, 'zalo');
+    return jsonResponse({
+      ok: true,
+      email: true,
+      zalo: zaloLive,
+      zaloPilotSim,
+      dataEnv,
+      pilotSimBannedOnLive: dataEnv === 'live',
+      challengeTtlSec: OTP_CHALLENGE_TTL_SEC,
+      cooldownSec: OTP_COOLDOWN_SEC
+    });
   }
-  const dataEnv = resolveOtpDataEnv(request, env);
-  const kvTokenInfo = await readKvZaloTokenStatus(env);
-  const zaloLive = hasZaloLiveCredentials(env, kvTokenInfo.hasToken);
-  const zaloPilotSim = isZaloPilotSimEnabled(request, env, 'zalo');
-  const zaloReadiness = buildZaloReadiness(env, zaloLive, kvTokenInfo);
-  return jsonResponse({
-    ok: true,
-    email: true,
-    zalo: zaloLive,
-    zaloPilotSim,
-    dataEnv,
-    pilotSimBannedOnLive: dataEnv === 'live',
-    challengeTtlSec: OTP_CHALLENGE_TTL_SEC,
-    cooldownSec: OTP_COOLDOWN_SEC,
-    zaloReadiness
-  });
+  if (action === 'admin_readiness') {
+    const authHdr = String(request.headers.get('Authorization') || '').trim();
+    if (!authHdr.startsWith('Bearer ')) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'TECHNICAL_ADMIN_FORBIDDEN',
+          message: 'Chỉ tài khoản Founder/Quản trị kỹ thuật mới có quyền xem trạng thái cấu hình Zalo OTP.'
+        },
+        403,
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+    const auth = await resolveOpsActor(request, env, fetcher).catch(() => ({ ok: false, status: 403, error: 'TECHNICAL_ADMIN_FORBIDDEN' }));
+    if (!auth?.ok || auth.actor?.canViewTechnicalAdmin !== true) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'TECHNICAL_ADMIN_FORBIDDEN',
+          message: 'Chỉ tài khoản Founder/Quản trị kỹ thuật mới có quyền xem trạng thái cấu hình Zalo OTP.'
+        },
+        403,
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+    const dataEnv = resolveOtpDataEnv(request, env);
+    const kvTokenInfo = await readKvZaloTokenStatus(env);
+    const zaloLive = hasZaloLiveCredentials(env, kvTokenInfo.hasToken);
+    const zaloPilotSim = isZaloPilotSimEnabled(request, env, 'zalo');
+    const zaloReadiness = buildZaloReadiness(env, zaloLive, kvTokenInfo);
+    return jsonResponse(
+      {
+        ok: true,
+        email: true,
+        zalo: zaloLive,
+        zaloPilotSim,
+        dataEnv,
+        pilotSimBannedOnLive: dataEnv === 'live',
+        challengeTtlSec: OTP_CHALLENGE_TTL_SEC,
+        cooldownSec: OTP_COOLDOWN_SEC,
+        zaloReadiness
+      },
+      200,
+      { 'Cache-Control': 'no-store' }
+    );
+  }
+  return jsonResponse({ ok: false, error: 'INVALID_ACTION' }, 400);
 }
 
 export async function onRequestPost(context) {

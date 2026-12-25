@@ -2968,16 +2968,12 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: auth.error, message: auth.message || auth.error }, auth.status, errHeaders);
   }
 
-  const actorRoleLower = String(auth.actor?.staffRole || auth.actor?.role || '').trim().toLowerCase();
-  const isStaffBranchAdmin = preAction === 'sync_staff_branches_from_sheet' && (
-    auth.actor?.isSuperAdmin || auth.actor?.isFounderViewer || auth.actor?.isManager || actorRoleLower === 'admin' || actorRoleLower === 'founder'
-  );
-  if (!auth.actor?.canViewStaff && !isStaffBranchAdmin) {
+  if (auth.actor?.canViewStaff !== true) {
     return jsonResponse(
       {
         ok: false,
-        error: 'OPS_STAFF_FORBIDDEN',
-        message: 'Tai khoan cua ban khong co quyen truy cap muc Nhan vien noi bo (ops_staff_view).'
+        error: 'STAFF_ACCESS_DENIED',
+        message: 'Tài khoản của bạn không có quyền truy cập mục Nhân viên nội bộ.'
       },
       403,
       corsHeaders

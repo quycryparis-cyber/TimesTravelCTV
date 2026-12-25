@@ -1102,31 +1102,40 @@ async function handleGetMailConnectionStatus({ env, saToken, actor, config, fetc
     : '';
   const canConnect = canActorConnectMailbox(actor);
   const gmailSendMode = String(config?.gmailSendMode || 'preview_only');
-  const emailReadiness = buildEmailReadiness({
-    env,
-    config,
-    rawSysCfg,
-    connected,
-    connectedMailboxCount: mailboxes.length,
-    gmailSendMode
-  });
-
-  return jsonResponse({
+  const canSendEmailNow = Boolean(connected && gmailSendMode === 'live');
+  const basePayload = {
     ok: true,
     connected,
     mailboxes,
     primaryMailbox,
-    oauthConfigured,
     requiredDomain: COMPANY_DOMAIN,
-    gmailSendMode,
+    canConnect,
+    canSendEmailNow,
     tokenHealth: {
       isTestingModeWarning,
       warningMessage,
       permanentModeRecommended: PERMANENT_GMAIL_MODE_RECOMMENDED
-    },
-    canConnect,
-    emailReadiness
-  }, 200, corsHeaders);
+    }
+  };
+
+  if (actor?.canViewTechnicalAdmin === true) {
+    const emailReadiness = buildEmailReadiness({
+      env,
+      config,
+      rawSysCfg,
+      connected,
+      connectedMailboxCount: mailboxes.length,
+      gmailSendMode
+    });
+    return jsonResponse({
+      ...basePayload,
+      oauthConfigured,
+      gmailSendMode,
+      emailReadiness
+    }, 200, corsHeaders);
+  }
+
+  return jsonResponse(basePayload, 200, corsHeaders);
 }
 
 async function handleSimulatePilotSend({ env, saToken, actor, config, body, fetcher, corsHeaders }) {

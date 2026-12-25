@@ -26,7 +26,8 @@ const STATUS_META = Object.freeze({
   requested: { label: 'Chờ xác minh', badgeCls: 'ops-status-waiting_supplier' },
   verified: { label: 'Đã xác minh', badgeCls: 'ops-status-draft_unsent' },
   issued: { label: 'Đã xuất', badgeCls: 'ops-status-confirmed' },
-  rejected: { label: 'Từ chối', badgeCls: 'ops-status-cancelled' }
+  rejected: { label: 'Từ chối', badgeCls: 'ops-status-cancelled' },
+  withdrawn: { label: 'Đã rút yêu cầu', badgeCls: 'ops-status-cancelled' }
 });
 
 const FAKE_MST_SEQUENCES = new Set([
@@ -216,18 +217,36 @@ function normalizeStatus(raw) {
   return 'requested';
 }
 
-function isInvoiceAccountant(actor = {}) {
+export function isInvoiceAccountant(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
-  if (actor.isPersonaReadOnly === true || actor.isPilotPersonaReadOnly === true) return false;
   const subrole = resolveClientAccountingSubrole(actor);
-  if (subrole === 'accountant_payment') return false;
-  if (subrole === 'accountant_tax') return true;
-  if (subrole === 'accountant_general') return true;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  // Hard block Sales, Payment Accountant, Manager, Operator, Product, CTV
+  if (
+    subrole === 'accountant_payment'
+    || role === 'sales'
+    || role === 'manager'
+    || role === 'ops_manager'
+    || role === 'operator'
+    || role === 'ops_operator'
+    || role === 'product'
+    || role === 'ops_product'
+    || role === 'ctv'
+    || actor.isSales === true
+    || actor.isCtv === true
+  ) {
+    return false;
+  }
+  // T23-M08: Check explicit Pilot Persona VAT test flag BEFORE read-only persona guard
+  if (actor.canPilotTestVatIssue === true) {
+    return true;
+  }
+  if (actor.isPersonaReadOnly === true || actor.isPilotPersonaReadOnly === true) return false;
+  if (actor.isSuperAdmin === true || role === 'super_admin') return true;
+  if (subrole === 'accountant_tax' || subrole === 'accountant_general') return true;
   if (typeof actor.canIssueVat === 'boolean') return actor.canIssueVat;
   if (typeof actor.canMutateFinanceVouchers === 'boolean') return actor.canMutateFinanceVouchers;
   if (actor.isStrictAccountant === true) return true;
-  if (actor.isFounderViewer === true || actor.isSuperAdmin === true) return false;
-  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   return role === 'accountant' || role === 'ops_accountant';
 }
 
@@ -318,6 +337,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     companyName: '',
     companyAddress: '',
     buyerEmail: '',
+    requestedInvoiceAmount: '',
     invoiceContent: '',
     note: '',
     inputInvoiceNumber: '',
@@ -329,6 +349,24 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     lookupStatus: '', // '' | 'found' | 'manual' | 'loading' | 'failed'
     lookupMessage: ''
   };
+
+  function getOrderTotalReceivable(code) {
+    const clean = String(code || '').trim().toUpperCase();
+    if (!clean) return 0;
+    const ord = orders.find((o) => String(o?.orderCode || '').trim().toUpperCase() === clean);
+    if (ord && Number.isFinite(Number(ord.totalReceivable))) {
+      return Math.max(0, Math.round(Number(ord.totalReceivable)));
+    }
+    const existing = findExistingVatForOrder(clean);
+    if (existing && Number.isFinite(Number(existing.totalReceivable))) {
+      return Math.max(0, Math.round(Number(existing.totalReceivable)));
+    }
+    const unreq = unrequestedCompanyQueue.find((u) => String(u?.orderCode || '').trim().toUpperCase() === clean);
+    if (unreq && Number.isFinite(Number(unreq.totalReceivable))) {
+      return Math.max(0, Math.round(Number(unreq.totalReceivable)));
+    }
+    return 0;
+  }
 
   function findExistingVatForOrder(code) {
     const clean = String(code || '').trim().toUpperCase();
@@ -342,11 +380,17 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
 
   function hydrateFormFromOrderVat(code) {
     const existing = findExistingVatForOrder(code);
-    if (!existing) return;
+    const totalRec = getOrderTotalReceivable(code);
+    if (!existing) {
+      formState.requestedInvoiceAmount = totalRec > 0 ? String(totalRec) : '';
+      return;
+    }
     formState.taxCode = String(existing.taxCode || '').trim();
     formState.companyName = String(existing.companyName || '').trim();
     formState.companyAddress = String(existing.companyAddress || '').trim();
     formState.buyerEmail = String(existing.buyerEmail || '').trim();
+    const amt = Number(existing.requestedInvoiceAmount ?? existing.totalAmount ?? existing.totalReceivable ?? totalRec);
+    formState.requestedInvoiceAmount = Number.isFinite(amt) && amt > 0 ? String(Math.round(amt)) : (totalRec > 0 ? String(totalRec) : '');
     formState.invoiceContent = String(existing.invoiceContent || '').trim();
     formState.note = String(existing.note || '').trim();
     formState.inputInvoiceNumber = String(existing.inputInvoiceNumber || '').trim();
@@ -754,7 +798,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       totalAmtInput.min = '0';
       totalAmtInput.step = '1000';
       totalAmtInput.className = 'ops-input';
-      totalAmtInput.value = String(Math.max(0, Math.round(Number(req.totalAmount ?? req.totalReceivable) || 0)));
+      totalAmtInput.value = String(Math.max(0, Math.round(Number(req.requestedInvoiceAmount ?? req.totalAmount ?? req.totalReceivable) || 0)));
       fAmt.appendChild(totalAmtInput);
       form.appendChild(fAmt);
 
@@ -985,6 +1029,254 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     return badge;
   }
 
+  function validateRequestFormDraft() {
+    const orderCode = formState.orderCode.trim().toUpperCase();
+    const taxCode = formState.taxCode.trim();
+    const companyName = formState.companyName.trim();
+    const companyAddress = formState.companyAddress.trim();
+    const buyerEmail = formState.buyerEmail.trim();
+    const invoiceContent = formState.invoiceContent.trim();
+    const note = formState.note.trim();
+    const orderTotal = getOrderTotalReceivable(orderCode);
+
+    if (!orderCode) {
+      return { ok: false, message: 'Vui lòng chọn mã đơn hàng cần xuất hóa đơn.' };
+    }
+    if (!taxCode || !companyName || !companyAddress) {
+      return { ok: false, message: 'Vui lòng nhập đầy đủ Mã số thuế, Tên công ty và Địa chỉ công ty.' };
+    }
+    const strictCheck = validateVietnamTaxCodeStrictClient(taxCode);
+    if (!strictCheck.ok) {
+      formState.verificationStatus = 'failed';
+      formState.lookupStatus = 'failed';
+      formState.lookupMessage = `${strictCheck.message} (Mã lỗi: ${strictCheck.errorCode})`;
+      return { ok: false, message: strictCheck.message, rerender: true };
+    }
+
+    const rawAmtStr = String(formState.requestedInvoiceAmount ?? '').trim();
+    let requestedInvoiceAmount = orderTotal;
+    if (rawAmtStr !== '') {
+      const parsedAmt = Number(rawAmtStr);
+      if (!Number.isFinite(parsedAmt) || !Number.isInteger(parsedAmt) || parsedAmt <= 0) {
+        return { ok: false, message: 'Số tiền yêu cầu xuất hóa đơn phải là số nguyên dương lớn hơn 0đ.' };
+      }
+      if (orderTotal > 0 && parsedAmt > orderTotal) {
+        return {
+          ok: false,
+          message: `Số tiền yêu cầu xuất (${formatVnd(parsedAmt)}) không được vượt quá tổng phải thu của đơn (${formatVnd(orderTotal)}).`
+        };
+      }
+      requestedInvoiceAmount = parsedAmt;
+    } else if (orderTotal > 0) {
+      requestedInvoiceAmount = orderTotal;
+    }
+
+    return {
+      ok: true,
+      payload: {
+        orderCode,
+        taxCode: strictCheck.normalized,
+        companyName,
+        companyAddress,
+        buyerEmail,
+        ...(requestedInvoiceAmount > 0 ? { requestedInvoiceAmount } : {}),
+        invoiceContent,
+        note,
+        verificationStatus: formState.verificationStatus === 'verified_gdt' ? 'verified_gdt' : 'unverified_manual',
+        verifiedGdt: formState.verificationStatus === 'verified_gdt'
+      },
+      orderTotal
+    };
+  }
+
+  async function submitVatRequestPayload(validated, existingReq) {
+    if (busy) return;
+    busy = true;
+    render();
+    try {
+      const submitFn = typeof ctx.client.upsertVatRequest === 'function'
+        ? (p) => ctx.client.upsertVatRequest(p)
+        : (p) => ctx.client.requestInvoice(p);
+      await submitFn(validated.payload);
+      toast(
+        existingReq ? `Đã cập nhật hồ sơ VAT-${validated.payload.orderCode}.` : `Đã gửi yêu cầu xuất hóa đơn VAT-${validated.payload.orderCode}.`,
+        'success'
+      );
+      closeModal();
+      await loadAllData();
+      hydrateFormFromOrderVat(validated.payload.orderCode);
+    } catch (err) {
+      toast(`Không thể gửi yêu cầu hóa đơn: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+    } finally {
+      busy = false;
+      if (!destroyed) render();
+    }
+  }
+
+  function openVatPreviewModal(validated, existingReq) {
+    closeModal();
+    const p = validated.payload;
+    const totalRec = validated.orderTotal;
+    const reqAmt = p.requestedInvoiceAmount || totalRec;
+
+    const backdrop = el(doc, 'div', 'ops-modal-backdrop ops-fin-invoice-backdrop');
+    activeModalBackdrop = backdrop;
+
+    const modal = el(doc, 'div', 'ops-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('data-vat-preview-modal', 'true');
+
+    const head = el(doc, 'div', 'ops-modal-head');
+    head.appendChild(el(doc, 'h3', 'ops-modal-title', `Xem trước yêu cầu VAT · ${p.orderCode}`));
+    const xBtn = el(doc, 'button', 'ops-modal-close', '\u00d7');
+    xBtn.type = 'button';
+    xBtn.setAttribute('aria-label', 'Đóng');
+    xBtn.addEventListener('click', closeModal);
+    head.appendChild(xBtn);
+
+    const bodyBox = el(doc, 'div', 'ops-form-stack');
+    const summaryRows = [
+      ['Mã đơn hàng', p.orderCode],
+      ['Mã số thuế (MST)', `${p.taxCode} (${p.verifiedGdt ? 'Đã xác thực GDT' : 'Chưa xác thực GDT — nhập tay'})`],
+      ['Tên công ty', p.companyName],
+      ['Địa chỉ công ty', p.companyAddress],
+      ['Email nhận HĐĐT', p.buyerEmail || 'Chưa nhập'],
+      ['Tổng phải thu đơn', totalRec > 0 ? formatVnd(totalRec) : 'Theo đơn hàng'],
+      [
+        'Số tiền yêu cầu xuất VAT',
+        reqAmt > 0
+          ? `${formatVnd(reqAmt)}${totalRec > 0 && reqAmt < totalRec ? ` (Xuất một phần / ${formatVnd(totalRec)})` : ''}`
+          : 'Theo tổng phải thu đơn'
+      ],
+      ['Nội dung xuất hóa đơn', p.invoiceContent || 'Mặc định theo dịch vụ đơn hàng'],
+      ['Ghi chú riêng', p.note || 'Không có']
+    ];
+    for (const [k, v] of summaryRows) {
+      const row = el(doc, 'div', 'ops-help');
+      row.style.marginBottom = '4px';
+      const lbl = el(doc, 'strong', '', `${k}: `);
+      row.append(lbl, doc.createTextNode(String(v)));
+      bodyBox.appendChild(row);
+    }
+
+    const btnRow = el(doc, 'div', '');
+    btnRow.style.display = 'flex';
+    btnRow.style.justifyContent = 'flex-end';
+    btnRow.style.gap = '8px';
+    btnRow.style.marginTop = '12px';
+
+    const editBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Quay lại sửa');
+    editBtn.type = 'button';
+    editBtn.addEventListener('click', closeModal);
+
+    const confirmBtn = el(doc, 'button', 'ops-btn ops-btn-primary ops-btn-sm', 'Xác nhận gửi yêu cầu');
+    confirmBtn.type = 'button';
+    confirmBtn.setAttribute('data-action', 'confirm-preview-submit-vat');
+    confirmBtn.addEventListener('click', () => submitVatRequestPayload(validated, existingReq));
+
+    btnRow.append(editBtn, confirmBtn);
+    modal.append(head, bodyBox, btnRow);
+    backdrop.appendChild(modal);
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeModal();
+    });
+    rootEl.appendChild(backdrop);
+  }
+
+  function openWithdrawRequestModal(req) {
+    closeModal();
+    const reqId = req.requestId || req.reqId || req.id || `VAT-${req.orderCode}`;
+
+    const backdrop = el(doc, 'div', 'ops-modal-backdrop ops-fin-invoice-backdrop');
+    activeModalBackdrop = backdrop;
+
+    const modal = el(doc, 'div', 'ops-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('data-vat-withdraw-modal', 'true');
+
+    const head = el(doc, 'div', 'ops-modal-head');
+    head.appendChild(el(doc, 'h3', 'ops-modal-title', `Rút yêu cầu hóa đơn VAT · ${req.orderCode}`));
+    const xBtn = el(doc, 'button', 'ops-modal-close', '\u00d7');
+    xBtn.type = 'button';
+    xBtn.setAttribute('aria-label', 'Đóng');
+    xBtn.addEventListener('click', closeModal);
+    head.appendChild(xBtn);
+
+    const warn = el(
+      doc,
+      'div',
+      'ops-alert ops-alert-amber',
+      `Yêu cầu VAT-${req.orderCode} (${req.companyName || 'Công ty'}) chưa được phát hành. Rút yêu cầu sẽ chuyển trạng thái sang "Đã rút yêu cầu" và lưu đầy đủ lịch sử.`
+    );
+
+    const form = el(doc, 'form', 'ops-form-stack');
+    const fReason = el(doc, 'label', 'ops-field');
+    fReason.appendChild(el(doc, 'span', 'ops-label', 'Lý do rút yêu cầu (tùy chọn)'));
+    const reasonInput = doc.createElement('input');
+    reasonInput.type = 'text';
+    reasonInput.className = 'ops-input';
+    reasonInput.setAttribute('data-field', 'withdrawReason');
+    reasonInput.placeholder = 'VD: Khách đổi thông tin công ty / không cần xuất hóa đơn nữa...';
+    fReason.appendChild(reasonInput);
+    form.appendChild(fReason);
+
+    const errBox = el(doc, 'div', 'ops-alert ops-alert-red');
+    errBox.hidden = true;
+    form.appendChild(errBox);
+
+    const btnRow = el(doc, 'div', '');
+    btnRow.style.display = 'flex';
+    btnRow.style.justifyContent = 'flex-end';
+    btnRow.style.gap = '8px';
+
+    const cancelBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const confirmBtn = el(doc, 'button', 'ops-btn ops-btn-danger-soft ops-btn-sm', 'Xác nhận rút yêu cầu');
+    confirmBtn.type = 'submit';
+    confirmBtn.setAttribute('data-action', 'confirm-withdraw-vat');
+    btnRow.append(cancelBtn, confirmBtn);
+    form.appendChild(btnRow);
+
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      errBox.hidden = true;
+      confirmBtn.disabled = true;
+      try {
+        const reason = reasonInput.value.trim();
+        if (ctx.client && typeof ctx.client.withdrawVatRequest === 'function') {
+          await ctx.client.withdrawVatRequest({ requestId: reqId, orderCode: req.orderCode, reason });
+        } else if (ctx.client && typeof ctx.client.withdrawInvoiceRequest === 'function') {
+          await ctx.client.withdrawInvoiceRequest({ requestId: reqId, orderCode: req.orderCode, reason });
+        } else if (ctx.client && typeof ctx.client._request === 'function') {
+          await ctx.client._request('/api/ops-invoices', {
+            method: 'POST',
+            body: { action: 'withdraw_request', requestId: reqId, orderCode: req.orderCode, reason }
+          });
+        } else {
+          throw new Error('Trình khách chưa hỗ trợ rút yêu cầu VAT.');
+        }
+        toast(`Đã rút yêu cầu hóa đơn VAT-${req.orderCode}.`, 'success');
+        closeModal();
+        await loadAllData();
+      } catch (err) {
+        errBox.textContent = err?.message || 'Không thể rút yêu cầu hóa đơn VAT.';
+        errBox.hidden = false;
+        confirmBtn.disabled = false;
+      }
+    });
+
+    modal.append(head, warn, form);
+    backdrop.appendChild(modal);
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeModal();
+    });
+    rootEl.appendChild(backdrop);
+  }
+
   function buildRequestFormCard() {
     const card = el(doc, 'section', 'ops-card');
     card.appendChild(el(doc, 'h2', 'ops-section-title', 'Yêu cầu xuất Hóa đơn VAT (1-1) & Tra cứu MST'));
@@ -1053,6 +1345,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       formState.companyName = '';
       formState.companyAddress = '';
       formState.buyerEmail = '';
+      formState.requestedInvoiceAmount = '';
       formState.invoiceContent = '';
       formState.note = '';
       formState.verificationStatus = '';
@@ -1221,12 +1514,13 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       form.appendChild(statusAlert);
     }
 
-    // Row 3: Company Name & Address
+    // Row 3: Company Name, Address, Requested Invoice Amount, Invoice Content & Private Note
     const fName = el(doc, 'label', 'ops-field');
     fName.appendChild(el(doc, 'span', 'ops-label', 'Tên công ty xuất hóa đơn *'));
     const nameInput = doc.createElement('input');
     nameInput.type = 'text';
     nameInput.className = 'ops-input';
+    nameInput.setAttribute('data-field', 'companyName');
     nameInput.disabled = isReadOnlyIssued;
     nameInput.value = formState.companyName;
     nameInput.placeholder = 'CÔNG TY TNHH ...';
@@ -1240,6 +1534,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     const addrInput = doc.createElement('input');
     addrInput.type = 'text';
     addrInput.className = 'ops-input';
+    addrInput.setAttribute('data-field', 'companyAddress');
     addrInput.disabled = isReadOnlyIssued;
     addrInput.value = formState.companyAddress;
     addrInput.placeholder = 'Số nhà, đường, phường/xã, quận/huyện, tỉnh/thành phố';
@@ -1248,24 +1543,70 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     });
     fAddr.appendChild(addrInput);
 
+    const selectedOrderTotal = getOrderTotalReceivable(formState.orderCode);
+    const rowAmtContent = el(doc, 'div', 'ops-grid-2');
+
+    const fReqAmt = el(doc, 'label', 'ops-field');
+    fReqAmt.appendChild(el(
+      doc,
+      'span',
+      'ops-label',
+      selectedOrderTotal > 0
+        ? `Số tiền yêu cầu xuất VAT (VND · Tối đa ${formatVnd(selectedOrderTotal)})`
+        : 'Số tiền yêu cầu xuất VAT (VND)'
+    ));
+    const reqAmtInput = doc.createElement('input');
+    reqAmtInput.type = 'number';
+    reqAmtInput.min = '1';
+    if (selectedOrderTotal > 0) reqAmtInput.max = String(selectedOrderTotal);
+    reqAmtInput.step = '1000';
+    reqAmtInput.className = 'ops-input';
+    reqAmtInput.setAttribute('data-field', 'requestedInvoiceAmount');
+    reqAmtInput.disabled = isReadOnlyIssued;
+    reqAmtInput.value = formState.requestedInvoiceAmount;
+    reqAmtInput.placeholder = selectedOrderTotal > 0
+      ? `Mặc định ${selectedOrderTotal} (VD: đơn 5tr chỉ xuất 3tr)`
+      : 'Nhập số tiền cần xuất hóa đơn (VND)';
+    reqAmtInput.addEventListener('input', () => {
+      formState.requestedInvoiceAmount = reqAmtInput.value;
+    });
+    fReqAmt.appendChild(reqAmtInput);
+
+    const fContent = el(doc, 'label', 'ops-field');
+    fContent.appendChild(el(doc, 'span', 'ops-label', 'Nội dung hóa đơn'));
+    const contentInput = doc.createElement('input');
+    contentInput.type = 'text';
+    contentInput.className = 'ops-input';
+    contentInput.setAttribute('data-field', 'invoiceContent');
+    contentInput.disabled = isReadOnlyIssued;
+    contentInput.value = formState.invoiceContent;
+    contentInput.placeholder = 'VD: Dịch vụ lưu trú khách sạn / Tour du lịch trọn gói...';
+    contentInput.addEventListener('input', () => {
+      formState.invoiceContent = contentInput.value;
+    });
+    fContent.appendChild(contentInput);
+    rowAmtContent.append(fReqAmt, fContent);
+
     const fNote = el(doc, 'label', 'ops-field');
-    fNote.appendChild(el(doc, 'span', 'ops-label', 'Nội dung xuất hóa đơn / Ghi chú (tùy chọn)'));
+    fNote.appendChild(el(doc, 'span', 'ops-label', 'Ghi chú riêng cho Kế toán (tùy chọn)'));
     const noteInput = doc.createElement('input');
     noteInput.type = 'text';
     noteInput.className = 'ops-input';
+    noteInput.setAttribute('data-field', 'note');
     noteInput.disabled = isReadOnlyIssued;
     noteInput.value = formState.note;
-    noteInput.placeholder = 'VD: Xuất đúng ngày check-out, ghi nội dung dịch vụ lưu trú...';
+    noteInput.placeholder = 'VD: Xuất đúng ngày check-out, gửi bản nháp trước khi phát hành...';
     noteInput.addEventListener('input', () => {
       formState.note = noteInput.value;
     });
     fNote.appendChild(noteInput);
 
-    form.append(fName, fAddr, fNote);
+    form.append(fName, fAddr, rowAmtContent, fNote);
 
     const submitRow = el(doc, 'div', '');
     submitRow.style.display = 'flex';
     submitRow.style.justifyContent = 'flex-end';
+    submitRow.style.flexWrap = 'wrap';
     submitRow.style.gap = '8px';
 
     const clearBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Xóa form');
@@ -1275,6 +1616,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       formState.companyName = '';
       formState.companyAddress = '';
       formState.buyerEmail = '';
+      formState.requestedInvoiceAmount = selectedOrderTotal > 0 ? String(selectedOrderTotal) : '';
       formState.invoiceContent = '';
       formState.note = '';
       formState.verificationStatus = '';
@@ -1283,72 +1625,53 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       render();
     });
 
+    const previewBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Xem trước yêu cầu VAT');
+    previewBtn.type = 'button';
+    previewBtn.setAttribute('data-action', 'preview-vat-request');
+    previewBtn.disabled = busy || isReadOnlyIssued;
+    previewBtn.addEventListener('click', () => {
+      const checked = validateRequestFormDraft();
+      if (!checked.ok) {
+        toast(checked.message, 'error');
+        if (checked.rerender) render();
+        return;
+      }
+      openVatPreviewModal(checked, existingReq);
+    });
+
+    const canWithdrawInForm = Boolean(existingReq && existingStatus !== 'issued' && existingStatus !== 'withdrawn');
+    if (canWithdrawInForm) {
+      const withdrawFormBtn = el(doc, 'button', 'ops-btn ops-btn-danger-soft ops-btn-sm', 'Rút yêu cầu');
+      withdrawFormBtn.type = 'button';
+      withdrawFormBtn.setAttribute('data-action', 'withdraw-vat-request');
+      withdrawFormBtn.disabled = busy;
+      withdrawFormBtn.addEventListener('click', () => openWithdrawRequestModal(existingReq));
+      submitRow.appendChild(withdrawFormBtn);
+    }
+
     const submitBtn = el(
       doc,
       'button',
       'ops-btn ops-btn-primary ops-btn-sm',
       isReadOnlyIssued
         ? 'Đã phát hành (Chỉ xem)'
-        : (existingReq ? 'Cập nhật yêu cầu VAT' : 'Gửi yêu cầu xuất VAT')
+        : (existingReq && existingStatus !== 'withdrawn' ? 'Cập nhật yêu cầu VAT' : 'Gửi yêu cầu xuất VAT')
     );
     submitBtn.type = 'submit';
     submitBtn.disabled = busy || isReadOnlyIssued;
-    submitRow.append(clearBtn, submitBtn);
+    submitRow.append(clearBtn, previewBtn, submitBtn);
     form.appendChild(submitRow);
 
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       if (busy || isReadOnlyIssued) return;
-      const orderCode = formState.orderCode.trim();
-      const taxCode = formState.taxCode.trim();
-      const companyName = formState.companyName.trim();
-      const companyAddress = formState.companyAddress.trim();
-      const buyerEmail = formState.buyerEmail.trim();
-      const note = formState.note.trim();
-
-      if (!orderCode) {
-        toast('Vui lòng chọn mã đơn hàng cần xuất hóa đơn.', 'error');
+      const checked = validateRequestFormDraft();
+      if (!checked.ok) {
+        toast(checked.message, 'error');
+        if (checked.rerender) render();
         return;
       }
-      if (!taxCode || !companyName || !companyAddress) {
-        toast('Vui lòng nhập đầy đủ Mã số thuế, Tên công ty và Địa chỉ công ty.', 'error');
-        return;
-      }
-      const strictCheck = validateVietnamTaxCodeStrictClient(taxCode);
-      if (!strictCheck.ok) {
-        formState.verificationStatus = 'failed';
-        formState.lookupStatus = 'failed';
-        formState.lookupMessage = `${strictCheck.message} (Mã lỗi: ${strictCheck.errorCode})`;
-        toast(strictCheck.message, 'error');
-        render();
-        return;
-      }
-
-      busy = true;
-      submitBtn.disabled = true;
-      try {
-        const submitFn = typeof ctx.client.upsertVatRequest === 'function'
-          ? (p) => ctx.client.upsertVatRequest(p)
-          : (p) => ctx.client.requestInvoice(p);
-        await submitFn({
-          orderCode,
-          taxCode: strictCheck.normalized,
-          companyName,
-          companyAddress,
-          buyerEmail,
-          note,
-          verificationStatus: formState.verificationStatus === 'verified_gdt' ? 'verified_gdt' : 'unverified_manual',
-          verifiedGdt: formState.verificationStatus === 'verified_gdt'
-        });
-        toast(existingReq ? `Đã cập nhật hồ sơ VAT-${orderCode}.` : `Đã gửi yêu cầu xuất hóa đơn VAT-${orderCode}.`, 'success');
-        await loadAllData();
-        hydrateFormFromOrderVat(orderCode);
-      } catch (err) {
-        toast(`Không thể gửi yêu cầu hóa đơn: ${err?.message || 'Lỗi máy chủ'}`, 'error');
-      } finally {
-        busy = false;
-        if (!destroyed) render();
-      }
+      await submitVatRequestPayload(checked, existingReq);
     });
 
     card.appendChild(form);
@@ -1445,6 +1768,8 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         formState.companyName = '';
         formState.companyAddress = '';
         formState.buyerEmail = '';
+        formState.requestedInvoiceAmount = Number(item.totalReceivable) > 0 ? String(Math.round(Number(item.totalReceivable))) : '';
+        formState.invoiceContent = '';
         formState.note = '';
         formState.verificationStatus = '';
         formState.lookupStatus = '';
@@ -1490,8 +1815,14 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
 
     const pendingReqs = requests.filter((r) => normalizeStatus(r.status) !== 'issued');
     const issuedReqs = requests.filter((r) => normalizeStatus(r.status) === 'issued');
-    const readyCount = pendingReqs.filter((r) => normalizeStatus(r.status) !== 'rejected' && isInvoiceMissingInfo(r).length === 0).length;
-    const missingCount = pendingReqs.filter((r) => normalizeStatus(r.status) !== 'rejected' && isInvoiceMissingInfo(r).length > 0).length;
+    const readyCount = pendingReqs.filter((r) => {
+      const s = normalizeStatus(r.status);
+      return s !== 'rejected' && s !== 'withdrawn' && isInvoiceMissingInfo(r).length === 0;
+    }).length;
+    const missingCount = pendingReqs.filter((r) => {
+      const s = normalizeStatus(r.status);
+      return s !== 'rejected' && s !== 'withdrawn' && isInvoiceMissingInfo(r).length > 0;
+    }).length;
 
     // 1. Segmented 2-tab bar (Mẫu 4: Chờ xử lý | Đã xuất)
     const segBar = el(doc, 'div', 'ops-fin-seg-tabs is-2col');
@@ -1577,7 +1908,8 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         { key: 'ALL', label: `Tất cả (${pendingReqs.length})` },
         { key: 'READY', label: `Đủ thông tin (${readyCount})` },
         { key: 'MISSING', label: `Thiếu thông tin (${missingCount})` },
-        { key: 'REJECTED', label: 'Từ chối' }
+        { key: 'REJECTED', label: 'Từ chối' },
+        { key: 'WITHDRAWN', label: 'Đã rút' }
       ].forEach((opt) => {
         const pb = el(doc, 'button', `ops-fin-pill-btn${subFilter === opt.key ? ' is-active' : ''}`, opt.label);
         pb.type = 'button';
@@ -1606,9 +1938,10 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       const st = normalizeStatus(r.status);
       const missingFields = isInvoiceMissingInfo(r);
       if (mainTab === 'PENDING') {
-        if (subFilter === 'READY' && (st === 'rejected' || missingFields.length > 0)) return false;
-        if (subFilter === 'MISSING' && (st === 'rejected' || missingFields.length === 0)) return false;
+        if (subFilter === 'READY' && (st === 'rejected' || st === 'withdrawn' || missingFields.length > 0)) return false;
+        if (subFilter === 'MISSING' && (st === 'rejected' || st === 'withdrawn' || missingFields.length === 0)) return false;
         if (subFilter === 'REJECTED' && st !== 'rejected') return false;
+        if (subFilter === 'WITHDRAWN' && st !== 'withdrawn') return false;
       }
       if (q) {
         const hay = `${r.orderCode || ''} ${r.taxCode || ''} ${r.companyName || ''} ${r.invoiceNumber || ''} ${r.buyerEmail || ''}`.toLowerCase();
@@ -1642,7 +1975,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     for (const req of sliced.items) {
       const st = normalizeStatus(req.status);
       const missingFields = isInvoiceMissingInfo(req);
-      const isMissing = st !== 'issued' && st !== 'rejected' && missingFields.length > 0;
+      const isMissing = st !== 'issued' && st !== 'rejected' && st !== 'withdrawn' && missingFields.length > 0;
       const comments = Array.isArray(req.comments) ? req.comments : [];
 
       const item = el(doc, 'article', 'ops-fin-m-card');
@@ -1656,6 +1989,9 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         pillTone = 'is-mint';
       } else if (st === 'rejected') {
         pillLabel = 'TỪ CHỐI';
+        pillTone = 'is-peach';
+      } else if (st === 'withdrawn') {
+        pillLabel = 'ĐÃ RÚT YÊU CẦU';
         pillTone = 'is-peach';
       } else if (isMissing) {
         pillLabel = 'THIẾU THÔNG TIN';
@@ -1691,10 +2027,20 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
             : `Đã điền tên công ty, MST${req.buyerEmail ? ' và email nhận' : ''} · ${req.companyName || ''}`);
       item.appendChild(el(doc, 'div', 'ops-fin-m-meta', descText));
 
-      // Safe financial summary (ONLY totalReceivable — NEVER NET/profit/commission/payable/actualPaid for NV006!)
-      if (Number(req.totalReceivable) > 0) {
-        const recLine = el(doc, 'div', 'ops-help', `Tổng thu đơn: ${formatVnd(req.totalReceivable)}`);
+      // Safe financial summary (ONLY totalReceivable & requestedInvoiceAmount — NEVER NET/profit/commission/payable/actualPaid for NV006!)
+      const reqAmtVal = Math.max(0, Math.round(Number(req.requestedInvoiceAmount ?? req.totalAmount) || 0));
+      const recVal = Math.max(0, Math.round(Number(req.totalReceivable) || 0));
+      if (recVal > 0 || reqAmtVal > 0) {
+        const amtText = reqAmtVal > 0 && recVal > 0 && reqAmtVal !== recVal
+          ? `Yêu cầu xuất VAT: ${formatVnd(reqAmtVal)} / Tổng thu đơn: ${formatVnd(recVal)}`
+          : `Tổng thu đơn: ${formatVnd(recVal || reqAmtVal)}`;
+        const recLine = el(doc, 'div', 'ops-help', amtText);
+        recLine.setAttribute('data-vat-requested-amount', String(reqAmtVal || recVal));
         item.appendChild(recLine);
+      }
+
+      if (req.invoiceContent) {
+        item.appendChild(el(doc, 'div', 'ops-help', `Nội dung HĐ: ${req.invoiceContent}`));
       }
 
       if (req.inputInvoiceNumber) {
@@ -1733,8 +2079,14 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       });
       actWrap.appendChild(cmtBtn);
 
-      const openBtn = el(doc, 'button', 'ops-btn ops-fin-btn-outline-terracotta ops-btn-sm', isMissing ? 'Xem hồ sơ' : 'Mở yêu cầu');
+      const openBtn = el(
+        doc,
+        'button',
+        'ops-btn ops-fin-btn-outline-terracotta ops-btn-sm',
+        st === 'issued' ? 'Xem hồ sơ' : (isMissing ? 'Bổ sung hồ sơ' : (st === 'withdrawn' ? 'Gửi lại yêu cầu' : 'Sửa yêu cầu'))
+      );
       openBtn.type = 'button';
+      openBtn.setAttribute('data-action', st === 'issued' ? 'view-vat-request' : 'edit-vat-request');
       openBtn.addEventListener('click', () => {
         formState.orderCode = String(req.orderCode || '').toUpperCase();
         hydrateFormFromOrderVat(formState.orderCode);
@@ -1742,6 +2094,15 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         render();
       });
       actWrap.appendChild(openBtn);
+
+      if (st !== 'issued' && st !== 'withdrawn') {
+        const cardWithdrawBtn = el(doc, 'button', 'ops-btn ops-btn-danger-soft ops-btn-sm', 'Rút yêu cầu');
+        cardWithdrawBtn.type = 'button';
+        cardWithdrawBtn.setAttribute('data-action', 'withdraw-vat-request');
+        cardWithdrawBtn.disabled = busy;
+        cardWithdrawBtn.addEventListener('click', () => openWithdrawRequestModal(req));
+        actWrap.appendChild(cardWithdrawBtn);
+      }
 
       if (isAccountant) {
         if (st === 'requested') {

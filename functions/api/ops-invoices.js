@@ -71,6 +71,7 @@ const VAT_STATUS_LABELS_VI = Object.freeze({
   verified: 'Đã xác minh',
   issued: 'Đã xuất HĐ',
   rejected: 'Từ chối',
+  withdrawn: 'Đã rút yêu cầu',
   unrequested: 'TK Công ty chưa yêu cầu VAT'
 });
 
@@ -231,11 +232,33 @@ function canActorViewOrderOrRequest(actor, rec, opts = {}) {
   return canActorViewScopedRecord(actor, normalized, opts);
 }
 
-function canActorVerifyOrIssueInvoice(actor) {
-  if (!actor || isPilotPersonaReadOnly(actor)) return false;
-  if (actor.isSuperAdmin === true) return true;
+function canActorVerifyOrIssueInvoice(actor, config = null) {
+  if (!actor || typeof actor !== 'object') return false;
   const subrole = resolveAccountingSubrole(actor);
-  if (subrole === ACCOUNTING_SUBROLES.PAYMENT) return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  // Hard-block Sales, Payment Accountant, Manager, Operator, Product, CTV (real & Persona)
+  if (
+    subrole === ACCOUNTING_SUBROLES.PAYMENT
+    || role === 'sales'
+    || role === 'manager'
+    || role === 'ops_manager'
+    || role === 'operator'
+    || role === 'ops_operator'
+    || role === 'product'
+    || role === 'ops_product'
+    || role === 'ctv'
+    || actor.isSales === true
+    || actor.isCtv === true
+  ) {
+    return false;
+  }
+  // T23-M08: Explicit Pilot Persona VAT testing flag (active ONLY on pilot env)
+  if (actor.canPilotTestVatIssue === true) {
+    if (config && config.activeDataEnv !== 'pilot') return false;
+    return subrole === ACCOUNTING_SUBROLES.TAX || subrole === ACCOUNTING_SUBROLES.GENERAL;
+  }
+  if (isPilotPersonaReadOnly(actor)) return false;
+  if (actor.isSuperAdmin === true) return true;
   if (subrole === ACCOUNTING_SUBROLES.TAX || subrole === ACCOUNTING_SUBROLES.GENERAL) return true;
   return Boolean(actor.isAccountant && actor.canIssueVat !== false);
 }
@@ -568,7 +591,8 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
       guestRepName,
       companyName,
       totalReceivable: Math.max(0, Math.round(Number(order?.totalReceivable ?? d.totalReceivable) || 0)),
-      totalAmount: Math.max(0, Math.round(Number(d.totalAmount ?? d.invoiceAmount ?? order?.totalReceivable ?? d.totalReceivable) || 0)),
+      requestedInvoiceAmount: Math.max(0, Math.round(Number(d.requestedInvoiceAmount ?? d.totalAmount ?? d.invoiceAmount ?? order?.totalReceivable ?? d.totalReceivable) || 0)),
+      totalAmount: Math.max(0, Math.round(Number(d.totalAmount ?? d.requestedInvoiceAmount ?? d.invoiceAmount ?? order?.totalReceivable ?? d.totalReceivable) || 0)),
       salesName: sanitizeOpsText(d.salesName || order?.salesName || '', 80),
       branchCode: formatCanonicalBranchCode(d.branchCode || order?.branchCode || d.branch || order?.branch || ''),
       fieldsComplete: d.fieldsComplete !== undefined ? Boolean(d.fieldsComplete) : computeFieldsComplete(d),
@@ -577,7 +601,8 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
       companyBankReceivedAmount: recInfo.companyBankReceivedAmount,
       ...payerCheck,
       ...dueCheck,
-      comments: Array.isArray(d.comments) ? d.comments : []
+      comments: Array.isArray(d.comments) ? d.comments : [],
+      history: Array.isArray(d.history) ? d.history : []
     };
 
     if (qFold) {
@@ -730,7 +755,8 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
     requested: 0,
     verified: 0,
     issued: 0,
-    rejected: 0
+    rejected: 0,
+    withdrawn: 0
   };
   const matched = [];
 
@@ -780,7 +806,7 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
     ok: true,
     dataEnv: targetEnv,
     accountingSubrole: resolveAccountingSubrole(actor),
-    canVerifyOrIssue: canActorVerifyOrIssueInvoice(actor),
+    canVerifyOrIssue: canActorVerifyOrIssueInvoice(actor, config),
     requests: matched.slice(0, limit),
     total: matched.length,
     pendingVatCount,
@@ -802,7 +828,7 @@ async function handleListVatQueues(env, saToken, actor, body, config, fetcher, c
     ok: true,
     dataEnv: queues.targetEnv,
     accountingSubrole: resolveAccountingSubrole(actor),
-    canVerifyOrIssue: canActorVerifyOrIssueInvoice(actor),
+    canVerifyOrIssue: canActorVerifyOrIssueInvoice(actor, config),
     requestedQueue: queues.requestedQueue,
     companyBankUnrequestedQueue: queues.companyBankUnrequestedQueue,
     counts: queues.counts
@@ -881,9 +907,9 @@ async function handleExportVatExcel2Tabs(env, saToken, actor, body, config, fetc
   }));
 
   // Tab 2: CHI TIẾT XUẤT HÓA ĐƠN (exact 13 columns from VAT_EXCEL_2TABS_SCHEMA)
-  const tab2Source = queues.requestedQueue.filter((r) => r.status !== INVOICE_STATUSES.REJECTED);
+  const tab2Source = queues.requestedQueue.filter((r) => r.status !== INVOICE_STATUSES.REJECTED && r.status !== 'withdrawn');
   const tab2Rows = tab2Source.map((r, idx) => {
-    const totalAmount = Math.max(0, Math.round(Number(r.totalAmount ?? r.invoiceAmount ?? r.totalReceivable) || 0));
+    const totalAmount = Math.max(0, Math.round(Number(r.requestedInvoiceAmount ?? r.totalAmount ?? r.invoiceAmount ?? r.totalReceivable) || 0));
     const vatRatePct = (r.vatRateApplied !== null && r.vatRateApplied !== undefined && Number.isFinite(Number(r.vatRateApplied)))
       ? Number(r.vatRateApplied)
       : defaultVatRatePct;
@@ -956,7 +982,8 @@ async function handleInvoiceSummary(env, saToken, actor, body, config, fetcher, 
     requested: 0,
     verified: 0,
     issued: 0,
-    rejected: 0
+    rejected: 0,
+    withdrawn: 0
   };
   for (const row of rows) {
     const d = row?.data || {};
@@ -971,7 +998,7 @@ async function handleInvoiceSummary(env, saToken, actor, body, config, fetcher, 
   const payload = sanitizeResponseForActor({
     ok: true,
     dataEnv: targetEnv,
-    canVerifyOrIssue: canActorVerifyOrIssueInvoice(actor),
+    canVerifyOrIssue: canActorVerifyOrIssueInvoice(actor, config),
     pendingVatCount,
     summary: {
       ...summary,
@@ -1032,7 +1059,7 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
     const existingVatSnap = snapMap.get(vatDocName);
     const existingVat = existingVatSnap?.exists && existingVatSnap.data ? existingVatSnap.data : null;
     const existingStatus = String(existingVat?.status || '').toLowerCase();
-    if (existingStatus === INVOICE_STATUSES.ISSUED && !canActorVerifyOrIssueInvoice(actor)) {
+    if (existingStatus === INVOICE_STATUSES.ISSUED && !canActorVerifyOrIssueInvoice(actor, config)) {
       throw Object.assign(
         new Error('Hóa đơn VAT cho đơn hàng này đã được Kế toán phát hành, không thể chỉnh sửa.'),
         { status: 409, code: 'INVOICE_ALREADY_ISSUED' }
@@ -1073,6 +1100,28 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
     const rawBuyerEmail = sanitizeOpsText(body?.buyerEmail ?? selectedSaved?.buyerEmail ?? '', 200).toLowerCase();
     const note = sanitizeOpsText(body?.note || '', 600);
     const invoiceContent = sanitizeOpsText(body?.invoiceContent ?? existingVat?.invoiceContent ?? '', 260);
+    const orderTotalReceivable = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+
+    const hasExplicitRequestedAmt = body?.requestedInvoiceAmount !== undefined
+      && body?.requestedInvoiceAmount !== null
+      && body?.requestedInvoiceAmount !== '';
+    let requestedInvoiceAmount = orderTotalReceivable;
+    if (hasExplicitRequestedAmt) {
+      const parsedReqAmt = Number(body.requestedInvoiceAmount);
+      if (!Number.isFinite(parsedReqAmt) || !Number.isInteger(parsedReqAmt) || parsedReqAmt <= 0) {
+        throw Object.assign(
+          new Error('Số tiền yêu cầu xuất hóa đơn phải là số nguyên dương lớn hơn 0đ.'),
+          { status: 400, code: 'INVALID_REQUESTED_INVOICE_AMOUNT' }
+        );
+      }
+      if (order.totalReceivable !== undefined && order.totalReceivable !== null && parsedReqAmt > orderTotalReceivable) {
+        throw Object.assign(
+          new Error(`Số tiền yêu cầu xuất hóa đơn (${parsedReqAmt.toLocaleString('vi-VN')}đ) không được vượt quá tổng phải thu của đơn (${orderTotalReceivable.toLocaleString('vi-VN')}đ).`),
+          { status: 400, code: 'REQUESTED_INVOICE_AMOUNT_EXCEEDS_ORDER_TOTAL' }
+        );
+      }
+      requestedInvoiceAmount = parsedReqAmt;
+    }
 
     if (!rawTaxCode || !companyName) {
       throw Object.assign(
@@ -1108,11 +1157,25 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
 
     const dataEnv = order.dataEnv === 'live' ? 'live' : (config.activeDataEnv === 'live' ? 'live' : 'pilot');
     const isUpdate = Boolean(existingVat);
-    const preserveIssued = existingStatus === INVOICE_STATUSES.ISSUED && canActorVerifyOrIssueInvoice(actor);
+    const preserveIssued = existingStatus === INVOICE_STATUSES.ISSUED && canActorVerifyOrIssueInvoice(actor, config);
     const inputInvoiceFields = parseInputInvoiceFields(body, existingVat || {});
     const nextComments = body?.comment || body?.commentText
       ? appendVatComment(existingVat?.comments, body.comment || body.commentText, actor, nowIso)
       : (Array.isArray(existingVat?.comments) ? existingVat.comments : []);
+    const prevHistory = Array.isArray(existingVat?.history) ? existingVat.history.slice(-29) : [];
+    const nextHistory = [
+      ...prevHistory,
+      {
+        action: isUpdate ? (existingStatus === 'withdrawn' ? 're_requested' : 'updated') : 'requested',
+        previousStatus: existingStatus || '',
+        requestedInvoiceAmount,
+        invoiceContent,
+        note,
+        byEmail: actor.email,
+        byName: actor.name || actor.email,
+        at: nowIso
+      }
+    ];
 
     const requestDoc = {
       ...(existingVat || {}),
@@ -1125,7 +1188,11 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
       branch: sanitizeOpsText(order.branch || actor.branch || '', 40),
       branchCode: formatCanonicalBranchCode(order.branchCode || order.branch || actor.branchCode || actor.branch || ''),
       guestRepName: sanitizeOpsText(order.guestRepName || '', 120),
-      totalReceivable: Math.max(0, Math.round(Number(order.totalReceivable) || 0)),
+      totalReceivable: orderTotalReceivable,
+      requestedInvoiceAmount,
+      totalAmount: preserveIssued
+        ? Math.max(0, Math.round(Number(existingVat?.totalAmount ?? requestedInvoiceAmount) || 0))
+        : requestedInvoiceAmount,
       taxCode,
       companyName,
       companyAddress,
@@ -1136,12 +1203,14 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
       verificationStatus,
       verifiedGdt: verificationStatus === VERIFICATION_STATUSES.VERIFIED_GDT,
       status: preserveIssued ? INVOICE_STATUSES.ISSUED : INVOICE_STATUSES.REQUESTED,
+      vatStatus: preserveIssued ? INVOICE_STATUSES.ISSUED : INVOICE_STATUSES.REQUESTED,
       invoiceNumber: preserveIssued ? String(existingVat?.invoiceNumber || '') : '',
       invoiceSymbol: preserveIssued ? String(existingVat?.invoiceSymbol || '') : sanitizeOpsText(body?.invoiceSymbol ?? existingVat?.invoiceSymbol ?? '', 40),
       issuedDate: preserveIssued ? String(existingVat?.issuedDate || '') : '',
       vatRateApplied: preserveIssued ? (existingVat?.vatRateApplied ?? null) : null,
       ...inputInvoiceFields,
       comments: nextComments,
+      history: nextHistory,
       requestedBy: existingVat?.requestedBy || actor.email,
       requestedByName: existingVat?.requestedByName || actor.name,
       requestedAt: existingVat?.requestedAt || nowIso,
@@ -1427,16 +1496,23 @@ async function handleLookupMst(env, body, config, fetcher, corsHeaders) {
 }
 
 async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, corsHeaders) {
-  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return roBlock;
+  // Chốt chặn (a): chỉ miễn trừ read-only Persona khi có cờ tường minh canPilotTestVatIssue === true trên môi trường pilot
+  const allowPilotVatPersonaTest = Boolean(
+    actor?.canPilotTestVatIssue === true
+    && config?.activeDataEnv === 'pilot'
+  );
+  if (!allowPilotVatPersonaTest) {
+    const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+    if (roBlock) return roBlock;
+  }
   const subroleBlock = assertAccountingSubroleAllowed(actor, ALLOWED_VAT_ACCOUNTING_SUBROLES, corsHeaders);
   if (subroleBlock) return subroleBlock;
-  if (!canActorVerifyOrIssueInvoice(actor)) {
+  if (!canActorVerifyOrIssueInvoice(actor, config)) {
     return jsonResponse(
       {
         ok: false,
         error: 'INVOICE_PERMISSION_DENIED',
-        message: 'Chi Ke toan Tong hop, Ke toan Thue hoac SuperAdmin moi co quyen xac minh / phat hanh / tu choi hoa don.'
+        message: 'Chỉ Kế toán Tổng hợp, Kế toán Thuế hoặc SuperAdmin mới có quyền xác minh / phát hành / từ chối hóa đơn.'
       },
       403,
       corsHeaders
@@ -1451,6 +1527,9 @@ async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, c
 
   const nextStatus = String(body?.status || body?.nextStatus || '').trim().toLowerCase();
   if (!ALLOWED_VERIFY_STATUSES.has(nextStatus)) {
+    if (actor?.isPersonaPreview === true && isPilotPersonaReadOnly(actor)) {
+      return assertNotReadOnlyPersona(actor, corsHeaders);
+    }
     return jsonResponse(
       {
         ok: false,
@@ -1505,10 +1584,32 @@ async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, c
     const snapMap = await tx.batchGet([reqDocName]);
     const reqSnap = snapMap.get(reqDocName);
     if (!reqSnap?.exists || !reqSnap.data) {
+      if (actor?.isPersonaPreview === true && isPilotPersonaReadOnly(actor)) {
+        throw Object.assign(
+          new Error('Chế độ xem thử vai trò (Persona) chỉ cho phép xem giao diện, không trao quyền ghi/sửa/lập phiếu.'),
+          { status: 403, code: 'PERSONA_PREVIEW_READ_ONLY', reason: 'PERSONA_PREVIEW_READ_ONLY' }
+        );
+      }
       throw Object.assign(new Error('INVOICE_REQUEST_NOT_FOUND'), { status: 404, code: 'INVOICE_REQUEST_NOT_FOUND' });
     }
 
     const cur = reqSnap.data;
+    // Chốt chặn (b) trong transaction sau khi đọc cur: tuyệt đối cấm Persona chạm hồ sơ Live
+    if (
+      actor?.isPersonaPreview === true
+      && (config?.activeDataEnv !== 'pilot' || String(cur.dataEnv || '').trim().toLowerCase() !== 'pilot')
+    ) {
+      throw Object.assign(
+        new Error('Chế độ xem thử Pilot (Persona) không được phép xác minh/phát hành/từ chối hồ sơ VAT thuộc môi trường Live.'),
+        { status: 403, code: 'PILOT_PERSONA_LIVE_DOC_FORBIDDEN' }
+      );
+    }
+    if (String(cur.status || '').trim().toLowerCase() === 'withdrawn') {
+      throw Object.assign(
+        new Error('Yêu cầu hóa đơn VAT này đã được rút lại, không thể xác minh hoặc phát hành.'),
+        { status: 409, code: 'INVOICE_REQUEST_WITHDRAWN' }
+      );
+    }
     const dataEnv = cur.dataEnv === 'live' ? 'live' : (config.activeDataEnv === 'live' ? 'live' : 'pilot');
     const orderCode = cleanOpsDocId(cur.orderCode || '', 40).toUpperCase();
 
@@ -1533,7 +1634,7 @@ async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, c
     const explicitAmountRaw = body?.totalAmount ?? body?.invoiceAmount;
     const effectiveTotalAmount = (explicitAmountRaw !== undefined && explicitAmountRaw !== null && explicitAmountRaw !== '')
       ? Math.max(0, Math.round(Number(explicitAmountRaw) || 0))
-      : Math.max(0, Math.round(Number(cur.totalAmount ?? cur.invoiceAmount ?? orderTotalReceivable) || 0));
+      : Math.max(0, Math.round(Number(cur.requestedInvoiceAmount ?? cur.totalAmount ?? cur.invoiceAmount ?? orderTotalReceivable) || 0));
 
     const effectiveSymbol = invoiceSymbol || sanitizeOpsText(cur.invoiceSymbol || '', 40);
 
@@ -1619,7 +1720,8 @@ async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, c
       comments: nextComments,
       updatedBy: actor.email,
       updatedByName: actor.name,
-      updatedAt: nowIso
+      updatedAt: nowIso,
+      ...(actor?.isPersonaPreview === true ? { pilotPersonaSimulatedBy: actor.email } : {})
     };
 
     if (nextStatus === INVOICE_STATUSES.VERIFIED) {
@@ -1695,7 +1797,8 @@ async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, c
         issuedDate: nextReq.issuedDate || '',
         vatRateApplied: nextReq.vatRateApplied,
         inputInvoiceNumber: nextReq.inputInvoiceNumber || '',
-        note: nextReq.note || ''
+        note: nextReq.note || '',
+        ...(actor?.isPersonaPreview === true ? { pilotPersonaSimulatedBy: actor.email } : {})
       }
     });
 
@@ -1703,6 +1806,157 @@ async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, c
   }, { fetcher });
 
   const payload = sanitizeResponseForActor({ ok: true, request: updated }, actor);
+  return jsonResponse(payload, 200, corsHeaders);
+}
+
+async function handleWithdrawInvoiceRequest(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  const subroleBlock = assertAccountingSubroleAllowed(actor, ALLOWED_VAT_ACCOUNTING_SUBROLES, corsHeaders);
+  if (subroleBlock) return subroleBlock;
+
+  const orderCodeFallback = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  const requestId = cleanOpsDocId(body?.requestId || body?.reqId || (orderCodeFallback ? buildVatDocId(orderCodeFallback) : ''), 96);
+  if (!requestId) {
+    return jsonResponse({ ok: false, error: 'INVOICE_REQUEST_ID_REQUIRED', message: 'Vui lòng cung cấp mã hồ sơ hoặc mã đơn hàng cần rút yêu cầu VAT.' }, 400, corsHeaders);
+  }
+
+  const withdrawReason = sanitizeOpsText(body?.reason ?? body?.note ?? '', 600);
+  const nowIso = new Date().toISOString();
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const reqDocName = fsDocName(env, OPS_COLLECTIONS.INVOICE_REQUESTS, requestId);
+    const snapMap = await tx.batchGet([reqDocName]);
+    const reqSnap = snapMap.get(reqDocName);
+    if (!reqSnap?.exists || !reqSnap.data) {
+      throw Object.assign(new Error('INVOICE_REQUEST_NOT_FOUND'), { status: 404, code: 'INVOICE_REQUEST_NOT_FOUND' });
+    }
+
+    const cur = reqSnap.data;
+    const orderCode = cleanOpsDocId(cur.orderCode || orderCodeFallback || '', 40).toUpperCase();
+    let orderData = null;
+    if (orderCode) {
+      const orderDocName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+      const orderMap = await tx.batchGet([orderDocName]);
+      const orderSnap = orderMap.get(orderDocName);
+      if (orderSnap?.exists && orderSnap.data) {
+        orderData = { ...orderSnap.data, orderCode };
+      }
+    }
+
+    const scopeObj = {
+      ...cur,
+      salesEmail: cur.salesEmail || orderData?.salesEmail || '',
+      branchCode: cur.branchCode || orderData?.branchCode || '',
+      branch: cur.branch || orderData?.branch || ''
+    };
+    const staffBranchByEmail = isBranchScopedManager(actor)
+      && !formatCanonicalBranchCode(scopeObj.branchCode || scopeObj.branch || '')
+      ? await loadStaffBranchByEmail(env, saToken, fetcher)
+      : null;
+    if (!canActorViewOrderOrRequest(actor, scopeObj, { staffBranchByEmail })) {
+      throw Object.assign(new Error('ORDER_FORBIDDEN'), { status: 403, code: 'ORDER_FORBIDDEN' });
+    }
+
+    const curStatus = String(cur.status || '').trim().toLowerCase();
+    if (curStatus === INVOICE_STATUSES.ISSUED) {
+      throw Object.assign(
+        new Error('Hóa đơn VAT đã được Kế toán phát hành, không thể rút yêu cầu.'),
+        { status: 409, code: 'INVOICE_ALREADY_ISSUED' }
+      );
+    }
+    if (curStatus === 'withdrawn') {
+      throw Object.assign(
+        new Error('Yêu cầu hóa đơn VAT này đã được rút lại trước đó.'),
+        { status: 409, code: 'INVOICE_ALREADY_WITHDRAWN' }
+      );
+    }
+
+    const dataEnv = cur.dataEnv === 'live' ? 'live' : (config.activeDataEnv === 'live' ? 'live' : 'pilot');
+    const prevHistory = Array.isArray(cur.history) ? cur.history.slice(-29) : [];
+    const historyEntry = {
+      action: 'withdrawn',
+      previousStatus: curStatus || INVOICE_STATUSES.REQUESTED,
+      reason: withdrawReason,
+      byEmail: actor.email,
+      byName: actor.name || actor.email,
+      at: nowIso,
+      snapshot: {
+        taxCode: cur.taxCode || '',
+        companyName: cur.companyName || '',
+        requestedInvoiceAmount: Math.max(0, Math.round(Number(cur.requestedInvoiceAmount ?? cur.totalAmount ?? cur.totalReceivable) || 0)),
+        invoiceContent: cur.invoiceContent || '',
+        note: cur.note || ''
+      }
+    };
+
+    const nextReq = {
+      ...cur,
+      requestId,
+      status: 'withdrawn',
+      vatStatus: 'withdrawn',
+      withdrawnAt: nowIso,
+      withdrawnBy: actor.email,
+      withdrawnByName: actor.name || actor.email,
+      withdrawReason,
+      history: [...prevHistory, historyEntry],
+      updatedBy: actor.email,
+      updatedByName: actor.name || actor.email,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.INVOICE_REQUESTS, requestId, nextReq);
+
+    let syncedOrder = null;
+    if (orderCode && orderData) {
+      const nextOrder = {
+        ...orderData,
+        orderCode,
+        needsInvoice: false,
+        invoiceRequestId: requestId,
+        invoiceStatus: 'withdrawn',
+        vatStatus: 'withdrawn',
+        updatedBy: actor.email,
+        updatedAt: nowIso
+      };
+      syncedOrder = await syncOrderAndIndexInTx(tx, env, nextOrder, { isNew: false });
+    }
+
+    safeNotifyVatEventInTx(tx, {
+      dataEnv,
+      eventId: `${requestId}_withdrawn_${nowIso.slice(0, 16)}`,
+      recipientKey: 'accountant_tax',
+      eventType: 'vat_withdrawn',
+      targetRole: 'accountant_tax',
+      orderCode,
+      requestId,
+      title: `Rút yêu cầu hóa đơn VAT · ${orderCode}`,
+      message: `${actor.name || actor.email} đã rút yêu cầu VAT đơn ${orderCode}${withdrawReason ? `: ${withdrawReason}` : '.'}`,
+      branchCode: nextReq.branchCode || orderData?.branchCode || '',
+      actor,
+      nowIso
+    });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'invoice_withdrawn',
+      entityType: 'invoice_request',
+      entityId: requestId,
+      dataEnv,
+      detail: {
+        orderCode,
+        previousStatus: curStatus,
+        reason: withdrawReason
+      }
+    });
+
+    return { request: nextReq, order: syncedOrder };
+  }, { fetcher });
+
+  const payload = sanitizeResponseForActor({
+    ok: true,
+    request: txResult.request,
+    order: txResult.order
+  }, actor);
   return jsonResponse(payload, 200, corsHeaders);
 }
 
@@ -1746,7 +2000,7 @@ async function handleAddComment(env, saToken, actor, body, config, fetcher, cors
 
     const dataEnv = cur.dataEnv === 'live' ? 'live' : (config.activeDataEnv === 'live' ? 'live' : 'pilot');
     const orderCode = cleanOpsDocId(cur.orderCode || '', 40).toUpperCase();
-    const isAcct = canActorVerifyOrIssueInvoice(actor);
+    const isAcct = canActorVerifyOrIssueInvoice(actor, config);
     const targetEmail = isAcct ? normalizeEmail(cur.salesEmail || cur.requestedBy || '') : '';
     safeNotifyVatEventInTx(tx, {
       dataEnv,
@@ -1828,6 +2082,9 @@ export async function onRequestPost(context) {
     if (action === 'verify_or_issue') {
       return await handleVerifyOrIssue(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
+    if (action === 'withdraw_request') {
+      return await handleWithdrawInvoiceRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
     if (action === 'add_comment') {
       return await handleAddComment(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
@@ -1838,7 +2095,12 @@ export async function onRequestPost(context) {
   } catch (err) {
     const status = Number(err?.status) || 500;
     return jsonResponse(
-      { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR' },
+      {
+        ok: false,
+        error: err?.code || err?.message || 'INTERNAL_ERROR',
+        message: err?.message || 'INTERNAL_ERROR',
+        ...(err?.reason ? { reason: err.reason } : {})
+      },
       status >= 400 && status < 600 ? status : 500,
       corsHeaders
     );
