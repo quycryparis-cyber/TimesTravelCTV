@@ -967,18 +967,26 @@ async function handleGetLastSenderRecipient({ env, saToken, actor, config, body,
   });
 }
 
+const CONNECTABLE_INTERNAL_ROLES = new Set([
+  'super_admin', 'admin', 'it', 'founder', 'director', 'agm', 'manager', 'ops_manager', 'team_lead',
+  'sales', 'ops', 'operator', 'ops_operator', 'product', 'ops_product', 'accountant', 'ops_accountant'
+]);
+
 function canActorConnectMailbox(actor) {
   if (!actor || typeof actor !== 'object') return false;
   if (actor.isPersonaReadOnly === true || actor.isPilotPersonaReadOnly === true) return false;
   if (isCtvOrPilotCtvActor(actor)) return false;
   if (actor.permissions?.ops_email_send === false) return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   return Boolean(
     actor.isSuperAdmin
     || actor.isManager
     || actor.isOperator
     || actor.canSendSupplierEmail === true
+    || actor.canUseAiGmail === true
     || actor.permissions?.ai_email_connect === true
     || actor.permissions?.ops_email_send === true
+    || CONNECTABLE_INTERNAL_ROLES.has(role)
     || String(actor.email || '').trim().toLowerCase().endsWith(COMPANY_DOMAIN)
   );
 }

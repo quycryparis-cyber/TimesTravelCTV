@@ -544,6 +544,11 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
       cfgWarn.className = 'ops-alert ops-alert-amber';
       cfgWarn.textContent = 'Máy chủ chưa cấu hình đủ thông số Google OAuth (Client ID / Secret / Master Key). Hãy liên hệ Quản trị viên để kích hoạt.';
       statusBody.appendChild(cfgWarn);
+    } else if (!canConnect && !isPersonaReadOnly) {
+      const permWarn = doc.createElement('div');
+      permWarn.className = 'ops-alert ops-alert-amber';
+      permWarn.textContent = 'Tài khoản đăng nhập hiện tại chưa có quyền kết nối hộp thư công ty @timestravel.vn (liên hệ Quản trị viên cấp quyền nhân sự nội bộ).';
+      statusBody.appendChild(permWarn);
     }
 
     if (stateKey === 'connected_testing') {
