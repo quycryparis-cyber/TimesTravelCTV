@@ -30,7 +30,12 @@ var TT_DRIVE_R2_CONFIG = {
   TIME_BUDGET_MS: 240000,
   CURSOR_PROP: 'TT_DRIVE_R2_DAILY_CURSOR',
   TIMEZONE: 'Asia/Ho_Chi_Minh',
-  FETCH_RETRIES: 2
+  FETCH_RETRIES: 2,
+  MUTEX_CACHE_KEY: 'TT_DRIVE_R2_ISOLATED_MUTEX_V1',
+  MUTEX_TTL_SEC: 330,
+  ONCHANGE_DEBOUNCE_KEY: 'TT_DRIVE_R2_ONCHANGE_DEBOUNCE_V1',
+  ONCHANGE_DEBOUNCE_SEC: 15,
+  DOC_LOCK_WAIT_MS: 3000
 };
 
 var TT_DRIVE_R2_FIXED_HANDLERS = [
@@ -511,19 +516,114 @@ function syncSheetAllHotelsDriveToR2_(sheetName, opts) {
   return { ok: true, sheetName: sheet.getName(), synced: synced, skipped: skipped, errors: errors };
 }
 
+/* ============================ Isolated Mutex & Fast Pre-Filter ============================ */
+
+/**
+ * Acquires an isolated R2-only mutex stored in CacheService (guarded only for <10ms by DocumentLock).
+ * NEVER touches LockService.getScriptLock(), so sheet price/format onEdit/onChange sync in Ma.gs
+ * runs 100% independently in parallel without ever blocking or starving.
+ */
+function ttDriveR2AcquireIsolatedMutex_(ownerTag) {
+  var cache = CacheService.getScriptCache();
+  var key = TT_DRIVE_R2_CONFIG.MUTEX_CACHE_KEY;
+  var ttl = Number(TT_DRIVE_R2_CONFIG.MUTEX_TTL_SEC || 330);
+  var token = String(ownerTag || 'r2') + ':' + String(Date.now()) + ':' + String(Math.floor(Math.random() * 1000000));
+  var docLock = null;
+  try {
+    if (typeof LockService !== 'undefined' && LockService && typeof LockService.getDocumentLock === 'function') {
+      docLock = LockService.getDocumentLock();
+    }
+  } catch (_) {
+    docLock = null;
+  }
+
+  if (docLock) {
+    if (!docLock.tryLock(Number(TT_DRIVE_R2_CONFIG.DOC_LOCK_WAIT_MS || 3000))) {
+      return '';
+    }
+    try {
+      if (cache.get(key)) return '';
+      cache.put(key, token, ttl);
+      return token;
+    } finally {
+      docLock.releaseLock();
+    }
+  }
+
+  if (cache.get(key)) return '';
+  cache.put(key, token, ttl);
+  return token;
+}
+
+function ttDriveR2ReleaseIsolatedMutex_(token) {
+  if (!token) return;
+  try {
+    var cache = CacheService.getScriptCache();
+    var key = TT_DRIVE_R2_CONFIG.MUTEX_CACHE_KEY;
+    if (cache.get(key) === token) {
+      cache.remove(key);
+    }
+  } catch (_) {}
+}
+
+/**
+ * Fast zero-lock pre-filter: returns the first Drive folder URL in the edited range, or '' if none.
+ */
+function ttExtractDriveUrlFromEditEvent_(e) {
+  if (!e) return '';
+  if (typeof e.value === 'string') {
+    var directId = extractDriveFolderId_(e.value);
+    if (directId && /drive\.google\.com/i.test(e.value)) {
+      return String(e.value).trim();
+    }
+  }
+  if (!e.range) return '';
+  try {
+    var rows = typeof e.range.getNumRows === 'function' ? Number(e.range.getNumRows() || 1) : 1;
+    var cols = typeof e.range.getNumColumns === 'function' ? Number(e.range.getNumColumns() || 1) : 1;
+    if (rows === 1 && cols === 1 && typeof e.range.getDisplayValue === 'function') {
+      var singleVal = String(e.range.getDisplayValue() || '').trim();
+      if (/drive\.google\.com/i.test(singleVal) && extractDriveFolderId_(singleVal)) {
+        return singleVal;
+      }
+      return '';
+    }
+    if (rows * cols <= 50 && typeof e.range.getDisplayValues === 'function') {
+      var grid = e.range.getDisplayValues();
+      for (var r = 0; r < grid.length; r++) {
+        for (var c = 0; c < grid[r].length; c++) {
+          var cellVal = String(grid[r][c] || '').trim();
+          if (/drive\.google\.com/i.test(cellVal) && extractDriveFolderId_(cellVal)) {
+            return cellVal;
+          }
+        }
+      }
+      return '';
+    }
+  } catch (_) {}
+  return '';
+}
+
 /* ============================ Fixed Trigger Handlers (Rule #8) ============================ */
 
 /**
- * Installable onEdit trigger handler (fixed name). Syncs the edited row if a Drive folder link is present.
+ * Installable onEdit trigger handler (fixed name).
+ * Fast pre-filter exits in <20ms with ZERO lock whenever the edited cell has no Google Drive folder link.
+ * Never acquires LockService.getScriptLock().
  */
 function timesHotelDriveR2OnEdit_(e) {
   if (!e || !e.range) return { skipped: true, reason: 'NO_EVENT_RANGE' };
+  var editedDriveUrl = ttExtractDriveUrlFromEditEvent_(e);
+  if (!editedDriveUrl) {
+    return { skipped: true, reason: 'NO_DRIVE_LINK_IN_EDITED_CELL' };
+  }
+
   var sheet = e.range.getSheet();
   var rowIdx = e.range.getRow();
   if (!sheet || rowIdx < 1) return { skipped: true, reason: 'INVALID_ROW' };
 
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(5000)) return { skipped: true, reason: 'LOCK_BUSY' };
+  var mutexToken = ttDriveR2AcquireIsolatedMutex_('onEdit');
+  if (!mutexToken) return { skipped: true, reason: 'R2_MUTEX_BUSY' };
   try {
     var lastCol = Math.max(1, sheet.getLastColumn());
     var headerRow = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
@@ -531,50 +631,66 @@ function timesHotelDriveR2OnEdit_(e) {
     var cols = detectSheetColumns_(headerRow);
     var rec = extractHotelRowRecord_(targetRow, cols, sheet, rowIdx);
     if (!rec) {
-      // Fallback: per-hotel tab layout where edited cell itself holds a Drive folder link
-      var editedVal = e.range.getDisplayValue ? e.range.getDisplayValue() : e.value;
-      var folderId = extractDriveFolderId_(editedVal);
-      if (!folderId) return { skipped: true, reason: 'NO_DRIVE_FOLDER_LINK' };
       rec = {
         hotelId: slugifyHotelId_(sheet.getName(), 'gid-' + sheet.getSheetId()),
-        driveUrl: String(editedVal).trim()
+        driveUrl: editedDriveUrl
       };
     }
     var res = syncSingleHotelDriveToR2_(rec.hotelId, rec.driveUrl);
     Logger.log('timesHotelDriveR2OnEdit_: ' + JSON.stringify(res));
     return res;
   } finally {
-    lock.releaseLock();
+    ttDriveR2ReleaseIsolatedMutex_(mutexToken);
   }
 }
 
 /**
- * Installable onChange trigger handler (fixed name). Scans the active sheet when tabs/rows are pasted or imported.
+ * Installable onChange trigger handler (fixed name).
+ * Checks changeType + 15s debounce + Drive link presence BEFORE acquiring the isolated R2 mutex.
+ * Never acquires LockService.getScriptLock().
  */
 function timesHotelDriveR2OnChange_(e) {
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(5000)) return { skipped: true, reason: 'LOCK_BUSY' };
-  try {
-    var changeType = String((e && e.changeType) || '');
-    if (changeType && changeType !== 'EDIT' && changeType !== 'INSERT_ROW' && changeType !== 'INSERT_GRID' && changeType !== 'OTHER') {
-      return { skipped: true, reason: 'IGNORED_CHANGE_TYPE_' + changeType };
+  var changeType = String((e && e.changeType) || '');
+  if (changeType && changeType !== 'EDIT' && changeType !== 'INSERT_ROW' && changeType !== 'INSERT_GRID' && changeType !== 'OTHER') {
+    return { skipped: true, reason: 'IGNORED_CHANGE_TYPE_' + changeType };
+  }
+
+  var cache = CacheService.getScriptCache();
+  var debounceKey = TT_DRIVE_R2_CONFIG.ONCHANGE_DEBOUNCE_KEY;
+  if (cache.get(debounceKey)) {
+    return { skipped: true, reason: 'R2_DEBOUNCED_15S' };
+  }
+
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  if (!sheet) return { skipped: true, reason: 'NO_ACTIVE_SHEET' };
+
+  // Fast pre-check: skip immediately if active tab has no drive.google.com links at all
+  if (typeof sheet.createTextFinder === 'function') {
+    var finderHit = sheet.createTextFinder('drive.google.com').findNext();
+    if (!finderHit) {
+      return { skipped: true, reason: 'NO_DRIVE_LINK_IN_ACTIVE_SHEET' };
     }
-    var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
-    if (!sheet) return { skipped: true, reason: 'NO_ACTIVE_SHEET' };
+  }
+
+  var mutexToken = ttDriveR2AcquireIsolatedMutex_('onChange');
+  if (!mutexToken) return { skipped: true, reason: 'R2_MUTEX_BUSY' };
+  try {
+    cache.put(debounceKey, '1', Number(TT_DRIVE_R2_CONFIG.ONCHANGE_DEBOUNCE_SEC || 15));
     var res = syncSheetAllHotelsDriveToR2_(sheet.getName(), { timeLimitMs: 120000 });
     Logger.log('timesHotelDriveR2OnChange_: ' + JSON.stringify(res));
     return res;
   } finally {
-    lock.releaseLock();
+    ttDriveR2ReleaseIsolatedMutex_(mutexToken);
   }
 }
 
 /**
  * Daily scheduled full sweep across all tabs with cursor resume so 332+ hotels finish safely within 6 min.
+ * Uses isolated R2 mutex (zero ScriptLock contention with Ma.gs).
  */
 function timesHotelDriveR2DailySync_() {
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(5000)) return { skipped: true, reason: 'LOCK_BUSY' };
+  var mutexToken = ttDriveR2AcquireIsolatedMutex_('dailySync');
+  if (!mutexToken) return { skipped: true, reason: 'R2_MUTEX_BUSY' };
   try {
     var props = PropertiesService.getScriptProperties();
     var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -620,7 +736,7 @@ function timesHotelDriveR2DailySync_() {
     Logger.log('timesHotelDriveR2DailySync_: ' + JSON.stringify(summary));
     return summary;
   } finally {
-    lock.releaseLock();
+    ttDriveR2ReleaseIsolatedMutex_(mutexToken);
   }
 }
 

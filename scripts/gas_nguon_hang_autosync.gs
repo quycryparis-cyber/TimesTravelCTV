@@ -26,7 +26,8 @@ var TT_NGUON_HANG_CFG = {
   R2_MIGRATE_PATH: '/api/media-migrate-r2',
   EMAIL_TAB_NAME: 'EMAIL NHÀ CUNG CẤP',
   DEBOUNCE_SEC: 15,
-  LOCK_WAIT_MS: 8000,
+  LOCK_WAIT_MS: 25000,
+  RETRY_HANDLER: 'timesNguonHangRetryOnce_',
   FIXED_HANDLERS: [
     'timesNguonHangOnEdit_',
     'timesNguonHangOnChange_',
@@ -71,21 +72,50 @@ function ttNguonHangPostJson_(path, payload) {
   return { ok: code >= 200 && code < 300 && Boolean(json && json.ok !== false), status: code, json: json, text: text.slice(0, 400) };
 }
 
+function ttNguonHangScheduleRetryOnce_() {
+  try {
+    var existing = ScriptApp.getProjectTriggers();
+    for (var i = 0; i < existing.length; i++) {
+      if (existing[i].getHandlerFunction() === TT_NGUON_HANG_CFG.RETRY_HANDLER) return;
+    }
+    ScriptApp.newTrigger(TT_NGUON_HANG_CFG.RETRY_HANDLER)
+      .timeBased()
+      .after(60 * 1000)
+      .create();
+  } catch (err) {
+    Logger.log('[ttNguonHangScheduleRetryOnce_] error: ' + err);
+  }
+}
+
+function timesNguonHangRetryOnce_() {
+  try {
+    var existing = ScriptApp.getProjectTriggers();
+    for (var i = 0; i < existing.length; i++) {
+      if (existing[i].getHandlerFunction() === TT_NGUON_HANG_CFG.RETRY_HANDLER) {
+        ScriptApp.deleteTrigger(existing[i]);
+      }
+    }
+  } catch (_) {}
+  return ttNguonHangSyncEmailsNow_('retry_once');
+}
+
 function ttNguonHangSyncEmailsNow_(sourceTag) {
   var cache = CacheService.getScriptCache();
   var debounceKey = 'TT_NH_EMAIL_SYNC_DEBOUNCE';
-  if (sourceTag !== 'manual' && cache.get(debounceKey)) {
-    return { skipped: true, reason: 'DEBOUNCED_15S' };
+  if (sourceTag !== 'manual' && sourceTag !== 'retry_once' && cache.get(debounceKey)) {
+    ttNguonHangScheduleRetryOnce_();
+    return { skipped: true, reason: 'DEBOUNCED_15S_RETRY_SCHEDULED' };
   }
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(TT_NGUON_HANG_CFG.LOCK_WAIT_MS)) {
-    return { skipped: true, reason: 'LOCK_BUSY' };
+    ttNguonHangScheduleRetryOnce_();
+    return { skipped: true, reason: 'LOCK_BUSY_RETRY_SCHEDULED' };
   }
   try {
     cache.put(debounceKey, '1', TT_NGUON_HANG_CFG.DEBOUNCE_SEC);
     var res = ttNguonHangPostJson_(TT_NGUON_HANG_CFG.SUPPLIERS_PATH, {
       action: 'sync_supplier_emails_from_sheet',
-      dataEnv: 'pilot',
+      forceUpsert: true,
       source: sourceTag || 'gas_auto_sync'
     });
     Logger.log('[TT NguonHang EmailSync] ' + sourceTag + ' -> HTTP ' + res.status + ' ' + JSON.stringify(res.json || res.text));
@@ -110,7 +140,6 @@ function timesNguonHangOnEdit_(e) {
 function timesNguonHangOnChange_(e) {
   try {
     var ct = e && e.changeType ? String(e.changeType) : '';
-    if (ct === 'FORMAT') return;
     ttNguonHangSyncEmailsNow_('onChange:' + (ct || 'UNKNOWN'));
   } catch (err) {
     Logger.log('[timesNguonHangOnChange_] error: ' + err);

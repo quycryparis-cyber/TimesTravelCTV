@@ -952,6 +952,57 @@ test('v6.8.44 [8/8]: GAS scripts pass vm.Script, fixed Rule #8 trigger names, ne
   assert.equal(typeof sandbox.timesHotelDriveR2DailySync_, 'function');
   assert.doesNotMatch(gasSrc, /timesHotelDriveR2(?:OnEdit|OnChange|DailySync)_?v\d+/i, 'Must NEVER create versioned duplicate trigger handlers');
 
+  // 2b. Strict Lock Isolation: NEVER call LockService.getScriptLock() (zero contention with Ma.gs onSync/onChange)
+  const gasCodeOnly = gasSrc.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+  assert.doesNotMatch(gasCodeOnly, /getScriptLock\s*\(/, 'HotelDriveR2Sync must NEVER call LockService.getScriptLock()');
+  let docLockCount = 0;
+  const mockCacheMap = new Map();
+  sandbox.CacheService = {
+    getScriptCache: () => ({
+      get: (k) => (mockCacheMap.has(k) ? mockCacheMap.get(k) : null),
+      put: (k, v) => { mockCacheMap.set(k, String(v)); },
+      remove: (k) => { mockCacheMap.delete(k); }
+    })
+  };
+  sandbox.LockService = {
+    getScriptLock: () => { throw new Error('FORBIDDEN_SCRIPT_LOCK_CALL'); },
+    getDocumentLock: () => ({
+      tryLock: () => { docLockCount++; return true; },
+      releaseLock: () => {}
+    })
+  };
+
+  // Non-Drive cell edit must exit immediately WITHOUT touching any lock
+  const skipEditRes = sandbox.timesHotelDriveR2OnEdit_({
+    value: '1.500.000',
+    range: {
+      getNumRows: () => 1,
+      getNumColumns: () => 1,
+      getDisplayValue: () => '1.500.000',
+      getSheet: () => ({ getName: () => 'SP_SILK PATH' }),
+      getRow: () => 12
+    }
+  });
+  assert.equal(skipEditRes.skipped, true);
+  assert.equal(skipEditRes.reason, 'NO_DRIVE_LINK_IN_EDITED_CELL');
+  assert.equal(docLockCount, 0, 'Non-Drive edit must acquire ZERO locks');
+
+  // FORMAT changeType must exit immediately WITHOUT touching any lock
+  const skipFormatRes = sandbox.timesHotelDriveR2OnChange_({ changeType: 'FORMAT' });
+  assert.equal(skipFormatRes.skipped, true);
+  assert.equal(skipFormatRes.reason, 'IGNORED_CHANGE_TYPE_FORMAT');
+  assert.equal(docLockCount, 0, 'FORMAT change must acquire ZERO locks');
+
+  // Isolated CacheService mutex enforces single-runner exclusivity cleanly without ScriptLock
+  const tok1 = sandbox.ttDriveR2AcquireIsolatedMutex_('unit1');
+  assert.ok(tok1, 'First isolated mutex acquire must succeed');
+  const tok2 = sandbox.ttDriveR2AcquireIsolatedMutex_('unit2');
+  assert.equal(tok2, '', 'Second concurrent isolated mutex acquire must be blocked');
+  sandbox.ttDriveR2ReleaseIsolatedMutex_(tok1);
+  const tok3 = sandbox.ttDriveR2AcquireIsolatedMutex_('unit3');
+  assert.ok(tok3, 'Mutex acquire after release must succeed');
+  sandbox.ttDriveR2ReleaseIsolatedMutex_(tok3);
+
   // 3. Test recursive scanDriveFolderRecursive_ with nextPageToken pagination & 130 photos
   const page1 = Array.from({ length: 80 }, (_, i) => ({
     id: `1GasP1_${String(i + 1).padStart(6, '0')}`,
