@@ -2325,7 +2325,7 @@ function openDesignStudio(initialTab='landtours', extraOpts={}){
  if($('tt-deals-open'))$('tt-deals-open').classList.toggle('active',initialTab==='deals');
  if($('tt-incentives-open'))$('tt-incentives-open').classList.toggle('active',initialTab==='incentives');
  if($('tt-loyalty-admin-open'))$('tt-loyalty-admin-open').classList.toggle('active',initialTab==='loyalty');
- if($('tt-hotel-media-r2-open'))$('tt-hotel-media-r2-open').classList.toggle('active',initialTab==='media');
+ if($('tt-hotel-media-r2-open'))$('tt-hotel-media-r2-open').classList.toggle('active',initialTab==='hotels');
  if($('tt-ai-connect-open'))$('tt-ai-connect-open').classList.toggle('active',initialTab==='mail');
  if($('tt-admins-open'))$('tt-admins-open').classList.toggle('active',initialTab==='admins');
  const headings={
@@ -2754,7 +2754,7 @@ if($('tt-ctv-approve-open'))$('tt-ctv-approve-open').onclick=()=>{
 if($('tt-deals-open'))$('tt-deals-open').onclick=()=>openDesignStudio('deals',{singleTabMode:true});
 if($('tt-incentives-open'))$('tt-incentives-open').onclick=()=>openDesignStudio('incentives',{singleTabMode:true});
 if($('tt-loyalty-admin-open'))$('tt-loyalty-admin-open').onclick=()=>openDesignStudio('loyalty',{singleTabMode:true});
-if($('tt-hotel-media-r2-open'))$('tt-hotel-media-r2-open').onclick=()=>openDesignStudio('media',{singleTabMode:true});
+if($('tt-hotel-media-r2-open'))$('tt-hotel-media-r2-open').onclick=()=>openDesignStudio('hotels',{singleTabMode:true});
 if($('tt-design-open'))$('tt-design-open').onclick=()=>openVisualEditor({preserveCurrentView:true});
 if($('tt-ai-connect-open'))$('tt-ai-connect-open').onclick=()=>openDesignStudio('mail',{singleTabMode:true});
 if($('tt-admins-open'))$('tt-admins-open').onclick=()=>openDesignStudio('admins',{singleTabMode:true});
