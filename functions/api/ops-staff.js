@@ -3046,7 +3046,7 @@ async function handleSyncStaffBranchesFromSheet(env, saToken, actor, body, fetch
   }
 
   const sheetId = cleanOpsDocId(body?.sheetId || env?.STAFF_MASTER_SHEET_ID || STAFF_SHEET_ID_DEFAULT, 80) || STAFF_SHEET_ID_DEFAULT;
-  const sheetsTok = await getCachedGoogleSaAccessToken(env, { scopes: SHEETS_READ_SCOPES, fetcher });
+  const sheetsTok = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/spreadsheets.readonly', fetcher);
   const metaRes = await fetcher(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets(properties(title,sheetId))`, {
     headers: { Authorization: `Bearer ${sheetsTok}` }
   });

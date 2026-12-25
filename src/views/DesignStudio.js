@@ -812,13 +812,27 @@ export function renderDesignStudio(container, ctx) {
     r2Status.setAttribute('role', 'status');
     r2Status.setAttribute('data-tt-r2-migrate-status', '1');
     const callMigrateApi = async (payload) => {
-      const tok = await ctx.getAdminToken();
+      let tok = await ctx.getAdminToken();
+      if (!tok) {
+        await new Promise((r) => setTimeout(r, 1200));
+        tok = await ctx.getAdminToken(true).catch(() => '');
+      }
       if (!tok) throw new Error('Vui lòng đăng nhập Quản trị viên để chạy đồng bộ R2.');
-      const res = await fetch('/api/media-migrate-r2', {
+      let res = await fetch('/api/media-migrate-r2', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok },
         body: JSON.stringify(payload)
       });
+      if (res.status === 401) {
+        const freshTok = await ctx.getAdminToken(true).catch(() => '');
+        if (freshTok) {
+          res = await fetch('/api/media-migrate-r2', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + freshTok },
+            body: JSON.stringify(payload)
+          });
+        }
+      }
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.ok) throw new Error(json?.error || `HTTP ${res.status}`);
       return json;
