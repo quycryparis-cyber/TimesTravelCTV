@@ -707,6 +707,8 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
 /* ==================== ACTION HANDLERS ==================== */
 
 async function handleList(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const subroleBlock = assertAccountingSubroleAllowed(actor, ALLOWED_VAT_ACCOUNTING_SUBROLES, corsHeaders);
+  if (subroleBlock) return subroleBlock;
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
@@ -939,6 +941,8 @@ async function handleExportVatExcel2Tabs(env, saToken, actor, body, config, fetc
 }
 
 async function handleInvoiceSummary(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const subroleBlock = assertAccountingSubroleAllowed(actor, ALLOWED_VAT_ACCOUNTING_SUBROLES, corsHeaders);
+  if (subroleBlock) return subroleBlock;
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);

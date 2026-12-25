@@ -6210,11 +6210,24 @@ const VALID_COMMIT_POOL_SETTLEMENT_TYPES = new Set([
 ]);
 
 export function canAccessSupplierFund(actor) {
-  return Boolean(actor && (actor.isAccountant === true || actor.isSuperAdmin === true || actor.isManager === true));
+  if (!actor) return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (actor.isTaxAccountant === true || subrole === ACCOUNTING_SUBROLES.TAX) return false;
+  return Boolean(actor.isAccountant === true || actor.isSuperAdmin === true || actor.isManager === true);
 }
 
 export function canVerifySupplierFundBank(actor) {
-  return Boolean(actor && (actor.isAccountant === true || actor.isSuperAdmin === true) && !isPilotPersonaReadOnly(actor));
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (
+    actor.isTaxAccountant === true
+    || actor.isPaymentAccountant === true
+    || subrole === ACCOUNTING_SUBROLES.TAX
+    || subrole === ACCOUNTING_SUBROLES.PAYMENT
+  ) {
+    return false;
+  }
+  return Boolean(actor.isAccountant === true || actor.isSuperAdmin === true);
 }
 
 export function resolveSupplierFundAccountDocId(rawFundAccountId, supplierCode, dataEnv = 'pilot') {

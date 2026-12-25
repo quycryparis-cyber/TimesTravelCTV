@@ -260,20 +260,26 @@ function canActorViewOrder(actor, order, opts = {}) {
 
 function canActorConfirmCancel(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return false;
   return Boolean(
     actor.isSuperAdmin === true
     || actor.canApproveCancel === true
     || actor.permissions?.canApproveCancel === true
+    || actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
     || actor.isAccountant === true
   );
 }
 
 function canActorLockOrder(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return false;
   return Boolean(
     actor.isSuperAdmin === true
     || actor.canLockOrder === true
     || actor.permissions?.canLockOrder === true
+    || actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
     || actor.isAccountant === true
   );
 }
@@ -2778,10 +2784,10 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
         nextBase.totalReceivable = nextRec > 0 ? nextRec : null;
       }
     }
-    if (patch.actualReceived !== undefined && (actor.isSuperAdmin || actor.isAccountant || actor.isManager)) {
+    if (patch.actualReceived !== undefined && !actor.isTaxAccountant && (actor.isSuperAdmin || actor.isAccountant || actor.isManager)) {
       nextBase.actualReceived = Math.max(0, Math.round(Number(patch.actualReceived) || 0));
     }
-    if (patch.actualPaid !== undefined && (actor.isSuperAdmin || actor.isAccountant || actor.isManager)) {
+    if (patch.actualPaid !== undefined && !actor.isTaxAccountant && (actor.canSeeActualPaid === true || actor.isSuperAdmin || actor.isGeneralAccountant || actor.isPaymentAccountant || actor.isManager)) {
       nextBase.actualPaid = Math.max(0, Math.round(Number(patch.actualPaid) || 0));
     }
     if (patch.allotmentTag !== undefined) nextBase.allotmentTag = sanitizeOpsText(patch.allotmentTag, 40);

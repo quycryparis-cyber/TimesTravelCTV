@@ -171,7 +171,9 @@ const TAX_ACCOUNTANT_BLOCKED_ACTIONS = new Set([
   'manage_director_party',
   'list_reserve_funds',
   'save_reserve_fund_budget',
-  'split_reserve_fund_tx'
+  'split_reserve_fund_tx',
+  'qr_staff_points_summary',
+  'finance_hub_summary'
 ]);
 
 const PAYMENT_ACCOUNTANT_BLOCKED_ACTIONS = new Set([
@@ -185,7 +187,9 @@ const PAYMENT_ACCOUNTANT_BLOCKED_ACTIONS = new Set([
   'manage_director_party',
   'list_reserve_funds',
   'save_reserve_fund_budget',
-  'split_reserve_fund_tx'
+  'split_reserve_fund_tx',
+  'qr_staff_points_summary',
+  'finance_hub_summary'
 ]);
 
 const PAYMENT_HUB_RECORD_KINDS = new Set(['payment_request', 'advance_request']);
@@ -4046,7 +4050,11 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
   const filterMonth = String(body?.month || body?.periodKey || '').trim().slice(0, 7);
   const filterStaffId = normalizeCanonicalStaffId(body?.staffId || '');
   const canViewAll = Boolean(
-    actor?.isSuperAdmin || actor?.isAccountant || actor?.isFounderViewer || actor?.isManager || actor?.canViewAllBranches
+    actor?.isSuperAdmin
+    || (!actor?.isTaxAccountant && !actor?.isPaymentAccountant && actor?.isAccountant)
+    || actor?.isFounderViewer
+    || actor?.isManager
+    || actor?.canViewAllBranches
   );
   const actorStaffId = normalizeCanonicalStaffId(actor?.staffId || '');
   const actorEmail = String(actor?.email || '').trim().toLowerCase();
