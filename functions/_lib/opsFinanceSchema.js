@@ -3496,3 +3496,1019 @@ export function evaluateMultiOrderReimportSafety(txDoc = {}, existingAllocations
     remainingAllocatable: Math.max(0, txAmount - existingTotal - incomingTotal)
   };
 }
+
+/* ============================================================================
+ * v6.11.0 (Thẻ 26 Đợt 2 — #3 T26-M03 Wave 0)
+ * Single Source of Truth for:
+ *   1. 7-Role Default-Deny RBAC Resolver (resolveCommissionRbacRole)
+ *   2. NV007 Strict 7-Field Allowlist & Clean Payout Description (0% profit/rate/KPI leak)
+ *   3. Single Calculation Engine 2027 (computeCommission2027Engine) shared by
+ *      monthly_board, preview_policy, lock_period, and simulate_commission_2027
+ * ============================================================================ */
+
+export const COMMISSION_RBAC_ROLES = Object.freeze({
+  FOUNDER: 'founder',
+  ACCOUNTANT_GENERAL: 'accountant_general',
+  MANAGER: 'manager',
+  SALES: 'sales',
+  ACCOUNTANT_PAYMENT: 'accountant_payment',
+  IT_PILOT: 'it_pilot',
+  DENIED: 'denied'
+});
+
+export const COMMISSION_PAYOUT_ALLOWLIST_FIELDS = Object.freeze([
+  'voucherNo',
+  'orderCode',
+  'periodKey',
+  'staffId',
+  'staffName',
+  'approvedPayoutVnd',
+  'payoutStatus'
+]);
+
+export const COMMISSION_2027_ENGINE_STATUSES = Object.freeze({
+  READY: 'READY',
+  PENDING_FORMULA: 'PENDING_FORMULA',
+  PENDING_CONFIRMATION: 'PENDING_CONFIRMATION',
+  KPI_GATE_UNMET: 'KPI_GATE_UNMET',
+  PENDING_DIRECTOR_DECISION: 'PENDING_DIRECTOR_DECISION',
+  MISSING_NET: 'MISSING_NET'
+});
+
+export const COMMISSION_2027_ENGINE_LABELS = Object.freeze({
+  READY: 'Sẵn sàng chốt',
+  PENDING_FORMULA: 'Chờ công thức',
+  PENDING_CONFIRMATION: 'Chờ KT chốt LN công ty',
+  KPI_GATE_UNMET: 'Chưa đạt mốc KPI 100%',
+  PENDING_DIRECTOR_DECISION: 'Chờ Founder quyết định (nghỉ giữa năm)',
+  MISSING_NET: 'Thiếu NET'
+});
+
+/**
+ * Default-Deny 7-Role RBAC Resolver for KPI & Commission APIs.
+ * STRICT SECURITY INVARIANTS:
+ *   - NEVER allows `canViewAllBranches` to escalate Manager / Product / IT / Sales into `'company'`!
+ *   - Founder / SuperAdmin ONLY can mutate KPI targets (`canSaveKpiTargets`) and policies (`canEditPolicies`).
+ *   - Manager gets `'branch'` on KPI (own office only) and `'self'` on Commission (0% other Sales visibility).
+ *   - NV007 (Payment Accountant) gets DENIED on KPI & Commission boards; allowed ONLY `payment_approved_payouts`.
+ *   - IT gets DENIED on `dataEnv === 'live'`; allowed ONLY `simulate_commission_2027` on `dataEnv === 'pilot'`.
+ *   - NV006 (Tax Accountant), Product staff, CTV, and unknown roles -> `'denied'` (403 on everything).
+ */
+export function resolveCommissionRbacRole(actor = {}, { dataEnv = 'pilot' } = {}) {
+  const deny = {
+    role: COMMISSION_RBAC_ROLES.DENIED,
+    kpiScope: 'none',
+    commissionScope: 'none',
+    canReadKpi: false,
+    canSaveKpiTargets: false,
+    canReadCommission: false,
+    canEditPolicies: false,
+    canLockPeriod: false,
+    canViewApprovedPayoutsOnly: false,
+    canRunPilotSimulation: false,
+    canAccessLive: false
+  };
+  if (!actor || typeof actor !== 'object') return deny;
+
+  const env = dataEnv === 'live' ? 'live' : 'pilot';
+  const staffRole = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const subrole = String(actor.accountingSubrole || '').trim().toLowerCase();
+  const staffId = String(actor.staffId || actor.staffCode || '').trim().toUpperCase();
+  const email = String(actor.email || '').trim().toLowerCase();
+
+  // Explicit CTV / Product / Tax Accountant hard-deny
+  if (
+    actor.isCtv === true
+    || staffRole === 'ctv'
+    || actor.isProduct === true
+    || staffRole === 'product'
+    || staffRole === 'product_staff'
+    || staffRole === 'san_pham'
+  ) {
+    return deny;
+  }
+
+  // 1. Founder / SuperAdmin
+  const isFounder = actor.isSuperAdmin === true
+    || actor.isFounder === true
+    || actor.isFounderViewer === true
+    || staffRole === 'super_admin'
+    || staffRole === 'founder';
+  if (isFounder) {
+    return {
+      role: COMMISSION_RBAC_ROLES.FOUNDER,
+      kpiScope: 'company',
+      commissionScope: 'company',
+      canReadKpi: true,
+      canSaveKpiTargets: true,
+      canReadCommission: true,
+      canEditPolicies: true,
+      canLockPeriod: true,
+      canViewApprovedPayoutsOnly: false,
+      canRunPilotSimulation: true,
+      canAccessLive: true
+    };
+  }
+
+  // 2. Tax Accountant (NV006) -> HARD DENY
+  const isTaxAcc = actor.isTaxAccountant === true
+    || subrole === 'accountant_tax'
+    || staffRole === 'accountant_tax'
+    || staffId === 'NV006';
+  if (isTaxAcc) {
+    return deny;
+  }
+
+  // 3. Payment Accountant (NV007 Phương Linh) -> Approved Payouts 7-field allowlist ONLY
+  const isPaymentAcc = actor.isPaymentAccountant === true
+    || subrole === 'accountant_payment'
+    || staffRole === 'accountant_payment'
+    || staffId === 'NV007';
+  if (isPaymentAcc) {
+    return {
+      role: COMMISSION_RBAC_ROLES.ACCOUNTANT_PAYMENT,
+      kpiScope: 'none',
+      commissionScope: 'approved_payouts_only',
+      canReadKpi: false,
+      canSaveKpiTargets: false,
+      canReadCommission: false,
+      canEditPolicies: false,
+      canLockPeriod: false,
+      canViewApprovedPayoutsOnly: true,
+      canRunPilotSimulation: false,
+      canAccessLive: true
+    };
+  }
+
+  // 4. General Accountant (NV005 Lan Anh) -> Company read + lock/approve; NO save_kpi_targets
+  const isGeneralAcc = actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
+    || subrole === 'accountant_general'
+    || staffRole === 'accountant_general'
+    || staffId === 'NV005'
+    || email === 'ketoan@timestravel.vn'
+    || (actor.isAccountant === true && !isTaxAcc && !isPaymentAcc);
+  if (isGeneralAcc) {
+    return {
+      role: COMMISSION_RBAC_ROLES.ACCOUNTANT_GENERAL,
+      kpiScope: 'company',
+      commissionScope: 'company',
+      canReadKpi: true,
+      canSaveKpiTargets: false,
+      canReadCommission: true,
+      canEditPolicies: false,
+      canLockPeriod: true,
+      canViewApprovedPayoutsOnly: false,
+      canRunPilotSimulation: true,
+      canAccessLive: true
+    };
+  }
+
+  // 5. IT / Technical role -> Pilot simulation ONLY; 403 on Live
+  const isIt = actor.isIt === true
+    || actor.isTech === true
+    || staffRole === 'it'
+    || staffRole === 'tech'
+    || staffRole === 'it_admin'
+    || staffRole === 'developer';
+  if (isIt) {
+    return {
+      role: COMMISSION_RBAC_ROLES.IT_PILOT,
+      kpiScope: 'none',
+      commissionScope: 'none',
+      canReadKpi: false,
+      canSaveKpiTargets: false,
+      canReadCommission: false,
+      canEditPolicies: false,
+      canLockPeriod: false,
+      canViewApprovedPayoutsOnly: false,
+      canRunPilotSimulation: env === 'pilot',
+      canAccessLive: false
+    };
+  }
+
+  // 6. Branch Manager (e.g. NV013) -> Own branch KPI ONLY, SELF Commission ONLY (NEVER escalated by canViewAllBranches!)
+  const isManager = actor.isManager === true
+    || staffRole === 'manager'
+    || staffRole === 'branch_manager'
+    || staffRole === 'team_lead';
+  if (isManager) {
+    return {
+      role: COMMISSION_RBAC_ROLES.MANAGER,
+      kpiScope: 'branch',
+      commissionScope: 'self',
+      canReadKpi: true,
+      canSaveKpiTargets: false,
+      canReadCommission: true,
+      canEditPolicies: false,
+      canLockPeriod: false,
+      canViewApprovedPayoutsOnly: false,
+      canRunPilotSimulation: false,
+      canAccessLive: true
+    };
+  }
+
+  // 7. Sales / Tour Operator -> Self KPI + Self Commission ONLY
+  const isSales = actor.isSales === true
+    || staffRole === 'sales'
+    || staffRole === 'tour_operator'
+    || staffRole === 'operator'
+    || staffRole === 'ops_sales'
+    || Boolean(staffId);
+  if (isSales) {
+    return {
+      role: COMMISSION_RBAC_ROLES.SALES,
+      kpiScope: 'self',
+      commissionScope: 'self',
+      canReadKpi: true,
+      canSaveKpiTargets: false,
+      canReadCommission: true,
+      canEditPolicies: false,
+      canLockPeriod: false,
+      canViewApprovedPayoutsOnly: false,
+      canRunPilotSimulation: false,
+      canAccessLive: true
+    };
+  }
+
+  return deny;
+}
+
+/**
+ * Project a payout row down to the STRICT 7-field allowlist for NV007 (Payment Accountant).
+ * Zero leakage of profit, commission rates, KPI %, mentor bonus, retention %, or other staff formulas.
+ */
+export function projectApprovedPayoutAllowlistRow(row = {}) {
+  return {
+    voucherNo: sanitizeOpsText(row?.voucherNo || row?.pcCode || '', 40),
+    orderCode: sanitizeOpsText(row?.orderCode || '', 40),
+    periodKey: sanitizeOpsText(row?.periodKey || row?.payoutPeriod || '', 16),
+    staffId: sanitizeOpsText(row?.staffId || '', 24).toUpperCase(),
+    staffName: sanitizeOpsText(row?.staffName || '', 80),
+    approvedPayoutVnd: Math.max(0, Math.round(Number(row?.approvedPayoutVnd ?? row?.netPayableThisPeriodVnd ?? 0) || 0)),
+    payoutStatus: sanitizeOpsText(row?.payoutStatus || 'approved_waiting_payment', 40)
+  };
+}
+
+/**
+ * Clean payout description template for commission disbursement vouchers (NV007).
+ * Strictly contains NO profit figures, NO percentage rates, NO KPI numbers.
+ */
+export function buildCleanCommissionPayoutDescription({ staffId = '', staffName = '', periodKey = '' } = {}) {
+  const sid = sanitizeOpsText(staffId, 24).toUpperCase();
+  const sname = sanitizeOpsText(staffName, 80);
+  const p = sanitizeOpsText(periodKey, 16);
+  const who = [sid, sname].filter(Boolean).join(' - ') || 'Nhân sự';
+  return `Chi hoa hồng đã duyệt kỳ ${p || '2027'} · ${who}`;
+}
+
+function normalizeIsoYmEngine(raw) {
+  const m = /^(\d{4})-(\d{1,2})/.exec(String(raw || '').trim());
+  if (!m) return '';
+  const mo = Number(m[2]);
+  if (mo < 1 || mo > 12) return '';
+  return `${m[1]}-${String(mo).padStart(2, '0')}`;
+}
+
+function normalizeIsoDayEngine(raw) {
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(raw || '').trim());
+  return m ? m[1] : '';
+}
+
+function computeElapsedMonthsEngine(startIsoDate, payoutPeriodYm) {
+  const start = normalizeIsoDayEngine(startIsoDate);
+  const ym = normalizeIsoYmEngine(payoutPeriodYm);
+  if (!start || !ym) return null;
+  const [sy, sm] = start.split('-').map(Number);
+  const [py, pm] = ym.split('-').map(Number);
+  if (!Number.isFinite(sy) || !Number.isFinite(sm) || !Number.isFinite(py) || !Number.isFinite(pm)) return null;
+  return (py - sy) * 12 + (pm - sm);
+}
+
+function foldEngineText(s) {
+  const canon = formatCanonicalBranchCode(s);
+  if (canon) return canon.toLowerCase();
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim();
+}
+
+function resolveFullProfitTierRateEngine(profitVnd, rule = {}) {
+  const tiers = Array.isArray(rule.tiers) && rule.tiers.length > 0
+    ? rule.tiers
+    : (Array.isArray(rule.profitTiers) ? rule.profitTiers : []);
+  if (tiers.length > 0) {
+    const sorted = tiers
+      .filter((t) => t && Number.isFinite(Number(t.ratePct)))
+      .map((t) => ({
+        minProfitVnd: Math.max(0, Math.round(Number(t.minProfitVnd ?? t.min ?? 0) || 0)),
+        maxProfitVnd: (t.maxProfitVnd === null || t.maxProfitVnd === undefined || t.maxProfitVnd === '')
+          ? null
+          : Math.max(0, Math.round(Number(t.maxProfitVnd ?? t.max) || 0)),
+        ratePct: Math.max(0, Math.min(100, Number(t.ratePct))),
+        label: sanitizeOpsText(t.label || `${Number(t.ratePct)}%`, 60)
+      }))
+      .sort((a, b) => a.minProfitVnd - b.minProfitVnd);
+
+    let chosen = null;
+    for (const t of sorted) {
+      const aboveMin = profitVnd >= t.minProfitVnd;
+      const belowMax = t.maxProfitVnd === null || profitVnd < t.maxProfitVnd;
+      if (aboveMin && belowMax) chosen = t;
+      else if (aboveMin && t.maxProfitVnd === null) chosen = t;
+    }
+    if (!chosen && sorted.length > 0) {
+      const lower = sorted.filter((t) => profitVnd >= t.minProfitVnd);
+      chosen = lower.length > 0 ? lower[lower.length - 1] : sorted[0];
+    }
+    if (chosen) {
+      return { ratePct: chosen.ratePct, tierLabel: chosen.label };
+    }
+  }
+  const flat = Number(rule.flatRatePct ?? rule.ratePct);
+  if (Number.isFinite(flat) && flat > 0) {
+    return { ratePct: Math.min(100, flat), tierLabel: `${flat}%` };
+  }
+  return { ratePct: null, tierLabel: COMMISSION_2027_ENGINE_LABELS.PENDING_FORMULA };
+}
+
+function evaluateKpiPenaltyOrGateEngine(baseCommissionVnd, eligibleProfitVnd, rule = {}) {
+  const kpiTargetVnd = Number(rule.kpiTargetVnd);
+  const hasKpi = Number.isFinite(kpiTargetVnd) && kpiTargetVnd > 0;
+  const kpiGroup = String(rule.kpiGroup || '').trim().toUpperCase();
+
+  if (!hasKpi || kpiGroup === 'NO_KPI') {
+    return {
+      kpiTargetVnd: hasKpi ? Math.round(kpiTargetVnd) : null,
+      kpiPct: null,
+      gatePassed: true,
+      adjustedBaseCommissionVnd: baseCommissionVnd,
+      kpiPenaltyVnd: 0,
+      kpiBonusVnd: 0,
+      evaluationNote: 'Không áp mốc phạt KPI'
+    };
+  }
+
+  const kpiPct = Number(((eligibleProfitVnd / kpiTargetVnd) * 100).toFixed(2));
+
+  // Rule [3.3] NV021 (HARD_GATE_100): < 100% KPI loses current-period order commission ONLY
+  // (keeps retroactive catch-up, mentor bonus, and QR Tingee reward!)
+  if (kpiGroup === 'HARD_GATE_100' || rule.hardKpiGate100 === true || String(rule.staffId || '').toUpperCase() === 'NV021') {
+    if (eligibleProfitVnd < kpiTargetVnd) {
+      return {
+        kpiTargetVnd: Math.round(kpiTargetVnd),
+        kpiPct,
+        gatePassed: false,
+        adjustedBaseCommissionVnd: 0,
+        kpiPenaltyVnd: 0,
+        kpiBonusVnd: 0,
+        evaluationNote: `Chưa đạt 100% KPI (${kpiPct}%) — không tính hoa hồng đơn kỳ này (vẫn giữ truy lĩnh, mentor & QR Tingee)`
+      };
+    }
+    return {
+      kpiTargetVnd: Math.round(kpiTargetVnd),
+      kpiPct,
+      gatePassed: true,
+      adjustedBaseCommissionVnd: baseCommissionVnd,
+      kpiPenaltyVnd: 0,
+      kpiBonusVnd: 0,
+      evaluationNote: `Đạt ${kpiPct}% KPI`
+    };
+  }
+
+  // Rule [3.3] NV016 / NV017 / NV018 (PENALTY_95):
+  // < 95% KPI -> penalty = 5% * (95% KPI - eligibleProfitVnd); >= 95% -> 0 penalty
+  const penaltyThresholdPct = Number.isFinite(Number(rule.kpiPenaltyThresholdPct))
+    ? Number(rule.kpiPenaltyThresholdPct)
+    : 95;
+  const penaltyRatePct = Number.isFinite(Number(rule.kpiPenaltyRatePct))
+    ? Number(rule.kpiPenaltyRatePct)
+    : 5;
+  const appliesPenalty95 = kpiGroup === 'PENALTY_95'
+    || kpiGroup === 'KPI_PENALTY_95'
+    || rule.applyKpi95Penalty === true
+    || ['NV016', 'NV017', 'NV018'].includes(String(rule.staffId || '').toUpperCase());
+
+  if (appliesPenalty95) {
+    const thresholdVnd = (kpiTargetVnd * penaltyThresholdPct) / 100;
+    if (eligibleProfitVnd < thresholdVnd) {
+      const shortfall = thresholdVnd - eligibleProfitVnd;
+      const penaltyVnd = Math.round((shortfall * penaltyRatePct) / 100);
+      return {
+        kpiTargetVnd: Math.round(kpiTargetVnd),
+        kpiPct,
+        gatePassed: true,
+        adjustedBaseCommissionVnd: baseCommissionVnd,
+        kpiPenaltyVnd: Math.max(0, penaltyVnd),
+        kpiBonusVnd: 0,
+        evaluationNote: `Dưới ${penaltyThresholdPct}% KPI (${kpiPct}%) — phạt ${penaltyRatePct}% phần thiếu hụt`
+      };
+    }
+    return {
+      kpiTargetVnd: Math.round(kpiTargetVnd),
+      kpiPct,
+      gatePassed: true,
+      adjustedBaseCommissionVnd: baseCommissionVnd,
+      kpiPenaltyVnd: 0,
+      kpiBonusVnd: 0,
+      evaluationNote: `Đạt ${kpiPct}% KPI (>= ${penaltyThresholdPct}%, không phạt)`
+    };
+  }
+
+  return {
+    kpiTargetVnd: Math.round(kpiTargetVnd),
+    kpiPct,
+    gatePassed: true,
+    adjustedBaseCommissionVnd: baseCommissionVnd,
+    kpiPenaltyVnd: 0,
+    kpiBonusVnd: 0,
+    evaluationNote: `Đạt ${kpiPct}% KPI`
+  };
+}
+
+/**
+ * Single Calculation Engine 2027 (T26-M03 Wave 0)
+ * Shared 100% by monthly_board, preview_policy, lock_period, and simulate_commission_2027.
+ *
+ * Implements ALL 7 Founder-approved Mục I rules:
+ *   1. NV016/017/018: <95% KPI -> penalty 5% * (95% KPI - eligibleProfit); >=95% -> 0 penalty
+ *   2. NV021: <100% KPI -> loses current-period order commission ONLY (keeps retroactive catch-up, mentor & QR Tingee)
+ *   3. NV019: >=100M applies 25% on FULL profit (<100M = 20%), anti-double-count via bookingMonthLedger[staffId][bookingMonth]
+ *   4. Mentor -> Mentee: strict > 6,000,000đ (6,000,000 -> 0; 6,000,001 -> 10% yr1 / 5% yr2 / 0% >=24m)
+ *   5. NV005 Lan Anh: +1% confirmed prior-month company net profit (0% retention; unconfirmed -> PENDING_CONFIRMATION)
+ *   6. NV013 Kiều Giang: +2% TOTAL DN office profit when branchProfit > branchKpiTarget AND >= 6 official KPI-bearing staff
+ *      (includes Tour Operator with kpiTargetVnd > 0, excludes probation & excludes branch manager herself)
+ *   7. Per-Sales 5% year-end retention (ONLY configured group, NEVER retroactive, NEVER applied to QR Tingee reward);
+ *      missing policy -> PENDING_FORMULA ('Chờ công thức', null — NEVER defaults to 0!);
+ *      Live lock blocked (409 COMMISSION_2027_LIVE_LOCKED) when dataEnv === 'live' && commission2027LiveEnabled !== true.
+ */
+export function computeCommission2027Engine(input = {}) {
+  const dataEnv = input.dataEnv === 'live' ? 'live' : 'pilot';
+  const mode = String(input.mode || (dataEnv === 'live' ? 'live' : 'simulation')).trim().toLowerCase();
+  const commission2027LiveEnabled = input.commission2027LiveEnabled === true;
+  const payoutPeriod = normalizeIsoYmEngine(input.payoutPeriod || input.periodKey || '') || '2027-01';
+
+  // Hard 2-layer Live lock for payout/lock execution
+  if ((mode === 'lock' || mode === 'live_lock') && dataEnv === 'live' && !commission2027LiveEnabled) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'COMMISSION_2027_LIVE_LOCKED',
+      liveBlocked: true,
+      message: 'Hoa hồng 2027 đang khóa trên Live (chờ Founder & Kế toán nghiệm thu Pilot — EXT-04).',
+      payoutPeriod,
+      rows: [],
+      adjustments: [],
+      nextBookingMonthLedger: input.bookingMonthLedger || {},
+      summary: null
+    };
+  }
+
+  const rules = Array.isArray(input.rules) ? input.rules : [];
+  const orders = Array.isArray(input.orders) ? input.orders : [];
+  const mentorshipPairs = Array.isArray(input.mentorshipPairs) ? input.mentorshipPairs : [];
+  const qrTingeeRewardByStaff = input.qrTingeeRewardByStaff && typeof input.qrTingeeRewardByStaff === 'object'
+    ? input.qrTingeeRewardByStaff
+    : {};
+  const priorLedger = input.bookingMonthLedger && typeof input.bookingMonthLedger === 'object'
+    ? input.bookingMonthLedger
+    : {};
+  const nextBookingMonthLedger = JSON.parse(JSON.stringify(priorLedger || {}));
+
+  const confirmedCompanyNetProfitPrevMonth = (
+    input.confirmedCompanyNetProfitPrevMonth !== null
+    && input.confirmedCompanyNetProfitPrevMonth !== undefined
+    && input.confirmedCompanyNetProfitPrevMonth !== ''
+    && Number.isFinite(Number(input.confirmedCompanyNetProfitPrevMonth))
+  ) ? Number(input.confirmedCompanyNetProfitPrevMonth) : null;
+  const companyNetProfitConfirmed = input.companyNetProfitPrevMonthConfirmed !== false && confirmedCompanyNetProfitPrevMonth !== null;
+
+  const ruleByStaff = new Map();
+  const staffIds = new Set();
+  for (const r of rules) {
+    if (!r || typeof r !== 'object') continue;
+    const sid = sanitizeOpsText(r.staffId || r.staffCode || '', 24).toUpperCase();
+    if (!sid) continue;
+    staffIds.add(sid);
+    ruleByStaff.set(sid, { ...r, staffId: sid });
+  }
+  for (const o of orders) {
+    const sid = sanitizeOpsText(o?.staffId || o?.salesStaffId || '', 24).toUpperCase();
+    if (sid) staffIds.add(sid);
+  }
+  for (const sid of Object.keys(qrTingeeRewardByStaff)) {
+    const clean = sanitizeOpsText(sid, 24).toUpperCase();
+    if (clean) staffIds.add(clean);
+  }
+
+  // Build mentorship links (deduplicated)
+  const mentorLinks = [];
+  const seenMentor = new Set();
+  for (const pair of mentorshipPairs) {
+    if (!pair || typeof pair !== 'object') continue;
+    const mentorId = sanitizeOpsText(pair.mentorStaffId || '', 24).toUpperCase();
+    const menteeId = sanitizeOpsText(pair.menteeStaffId || '', 24).toUpperCase();
+    if (!mentorId || !menteeId || mentorId === menteeId) continue;
+    const key = `${mentorId}__${menteeId}`;
+    if (seenMentor.has(key)) continue;
+    seenMentor.add(key);
+    mentorLinks.push({
+      mentorStaffId: mentorId,
+      menteeStaffId: menteeId,
+      startDate: normalizeIsoDayEngine(pair.startDate || pair.mentorStartDate || '')
+    });
+  }
+  for (const r of ruleByStaff.values()) {
+    if (r.mentorStaffId) {
+      const mentorId = sanitizeOpsText(r.mentorStaffId, 24).toUpperCase();
+      const key = `${mentorId}__${r.staffId}`;
+      if (mentorId && mentorId !== r.staffId && !seenMentor.has(key)) {
+        seenMentor.add(key);
+        mentorLinks.push({
+          mentorStaffId: mentorId,
+          menteeStaffId: r.staffId,
+          startDate: normalizeIsoDayEngine(r.mentorStartDate || '')
+        });
+      }
+    }
+  }
+
+  // Classify orders & post-lock cancellations
+  const eligibleOrders = [];
+  const missingNetByStaff = new Map();
+  const adjustments = [];
+
+  for (const o of orders) {
+    if (!o || typeof o !== 'object') continue;
+    const staffId = sanitizeOpsText(o.staffId || o.salesStaffId || '', 24).toUpperCase();
+    const bookingDate = normalizeIsoDayEngine(o.bookingDate || o.bookedDate || o.createdAt || '');
+    const bookingMonth = normalizeIsoYmEngine(o.bookingMonth || bookingDate || payoutPeriod) || payoutPeriod;
+    const eligibleDate = normalizeIsoDayEngine(o.eligibleDate || o.fullPaymentConfirmedAt || '');
+    const eligibleMonth = normalizeIsoYmEngine(o.eligibleMonth || eligibleDate || payoutPeriod) || payoutPeriod;
+
+    const isCancelled = o.cancelledAfterLock === true || o.status === 'cancelled' || o.status === 'deleted' || o.isDeleted === true;
+    if (isCancelled) {
+      if (o.wasLockedInClosedPeriod === true || o.settledInLockedPeriod === true) {
+        adjustments.push(createLockedPeriodAdjustment({
+          periodKey: bookingMonth,
+          staffId,
+          orderCode: o.orderCode || '',
+          lockedSnapshot: { lockedCommission: Number(o.previouslyPaidCommissionVnd || 0), periodKey: bookingMonth, staffId },
+          recomputedCommission: 0,
+          reason: 'Đơn hủy sau khi chốt kỳ — tạo điều chỉnh chờ duyệt, giữ nguyên kỳ khóa.'
+        }));
+      }
+      continue;
+    }
+
+    const isFullyPaid = o.isFullyPaid === true || Boolean(eligibleDate) || o.paymentSettled === true;
+    if (!isFullyPaid) continue;
+
+    const isMissingNet = o.missingNet === true || Number(o.netMissingCount) > 0 || o.hasNet === false;
+    if (isMissingNet) {
+      if (!missingNetByStaff.has(staffId)) missingNetByStaff.set(staffId, []);
+      missingNetByStaff.get(staffId).push(String(o.orderCode || ''));
+      continue;
+    }
+
+    const profitVnd = Number.isFinite(Number(o.orderProfitVnd ?? o.orderProfit ?? o.baseProfit))
+      ? Math.round(Number(o.orderProfitVnd ?? o.orderProfit ?? o.baseProfit))
+      : Math.round((Number(o.totalReceivable) || 0) - (Number(o.totalPayable ?? o.totalNet) || 0));
+
+    eligibleOrders.push({
+      ...o,
+      staffId,
+      branch: sanitizeOpsText(o.branch || o.branchCode || ruleByStaff.get(staffId)?.branch || '', 40),
+      bookingDate,
+      bookingMonth,
+      eligibleDate,
+      eligibleMonth,
+      orderProfitVnd: Math.max(0, profitVnd)
+    });
+  }
+
+  // Aggregate current-period profit per staff & per branch, and count official KPI-bearing branch headcount
+  const currentPeriodProfitByStaff = new Map();
+  const branchProfitMap = new Map();
+  const branchOfficialKpiStaffMap = new Map(); // branchKey -> Set(staffId)
+
+  for (const r of ruleByStaff.values()) {
+    const bKey = foldEngineText(r.branchCode || r.branch || '');
+    if (!bKey) continue;
+    const isProbation = r.isProbation === true || String(r.employmentStatus || '').toLowerCase() === 'probation';
+    const isBranchMgr = r.isBranchManager === true || r.staffId === 'NV013';
+    const roleLower = String(r.role || r.staffRole || 'sales').toLowerCase();
+    const isEligibleRoleForHeadcount = ['sales', 'tour_operator', 'operator', 'ops_sales'].includes(roleLower);
+    const hasPositiveKpi = Number.isFinite(Number(r.kpiTargetVnd)) && Number(r.kpiTargetVnd) > 0;
+    if (!isProbation && !isBranchMgr && isEligibleRoleForHeadcount && hasPositiveKpi) {
+      if (!branchOfficialKpiStaffMap.has(bKey)) branchOfficialKpiStaffMap.set(bKey, new Set());
+      branchOfficialKpiStaffMap.get(bKey).add(r.staffId);
+    }
+  }
+
+  for (const o of eligibleOrders) {
+    if (o.eligibleMonth === payoutPeriod) {
+      currentPeriodProfitByStaff.set(o.staffId, (currentPeriodProfitByStaff.get(o.staffId) || 0) + o.orderProfitVnd);
+      const bKey = foldEngineText(o.branch || '');
+      if (bKey) {
+        branchProfitMap.set(bKey, (branchProfitMap.get(bKey) || 0) + o.orderProfitVnd);
+      }
+    }
+  }
+
+  // Mentor Bonus (strict > 6,000,000đ: yr1 10%, yr2 5%, >=24m 0%)
+  const mentorBonusByMentor = new Map();
+  for (const rel of mentorLinks) {
+    const menteeProfit = currentPeriodProfitByStaff.get(rel.menteeStaffId) || 0;
+    if (menteeProfit <= 6000000) continue; // STRICT > 6,000,000đ (6,000,000 -> 0đ!)
+    const elapsed = computeElapsedMonthsEngine(rel.startDate, payoutPeriod);
+    if (elapsed === null || elapsed < 0) continue;
+    let ratePct = 0;
+    if (elapsed < 12) ratePct = 10;
+    else if (elapsed < 24) ratePct = 5;
+    else ratePct = 0;
+    if (ratePct <= 0) continue;
+    const bonusVnd = Math.round((menteeProfit * ratePct) / 100);
+    if (!mentorBonusByMentor.has(rel.mentorStaffId)) {
+      mentorBonusByMentor.set(rel.mentorStaffId, { totalVnd: 0, details: [] });
+    }
+    const entry = mentorBonusByMentor.get(rel.mentorStaffId);
+    entry.totalVnd += bonusVnd;
+    entry.details.push({
+      menteeStaffId: rel.menteeStaffId,
+      menteeProfitVnd: menteeProfit,
+      startDate: rel.startDate,
+      elapsedMonths: elapsed,
+      ratePct,
+      bonusVnd
+    });
+  }
+
+  const rows = [];
+  for (const sid of Array.from(staffIds).sort()) {
+    const rule = ruleByStaff.get(sid) || null;
+    const staffOrders = eligibleOrders.filter((o) => o.staffId === sid);
+    const missingNetOrderCodes = missingNetByStaff.get(sid) || [];
+    const staffAdj = adjustments.filter((a) => a.staffId === sid);
+    const qrRewardObj = qrTingeeRewardByStaff[sid];
+    const qrTingeeRewardVnd = Math.max(
+      0,
+      Math.round(Number(typeof qrRewardObj === 'object' ? (qrRewardObj?.payoutVnd ?? qrRewardObj?.rewardVnd ?? 0) : qrRewardObj) || 0)
+    );
+    const qrTingeePointsUsed = typeof qrRewardObj === 'object' ? Math.max(0, Math.round(Number(qrRewardObj?.pointsRedeemed || 0))) : 0;
+    const qrTingeeCarryOverPoints = typeof qrRewardObj === 'object' ? Math.max(0, Math.round(Number(qrRewardObj?.carryOverPoints || 0))) : 0;
+
+    // Missing / unconfigured policy -> PENDING_FORMULA ('Chờ công thức', null — NEVER defaults to 0!)
+    const hasFormula = Boolean(
+      rule
+      && rule.policyMissing !== true
+      && rule.ruleStatus !== 'RULE_MISSING'
+      && rule.status !== 'PENDING_FORMULA'
+      && (
+        rule.exceptionType === 'COMPANY_NET_PROFIT_1PCT'
+        || (Array.isArray(rule.tiers) && rule.tiers.length > 0)
+        || (Array.isArray(rule.profitTiers) && rule.profitTiers.length > 0)
+        || (Number.isFinite(Number(rule.flatRatePct ?? rule.ratePct)) && Number(rule.flatRatePct ?? rule.ratePct) > 0)
+      )
+    );
+
+    if (!hasFormula) {
+      const currentOrderProfit = staffOrders.filter((o) => o.eligibleMonth === payoutPeriod).reduce((s, o) => s + o.orderProfitVnd, 0);
+      rows.push({
+        staffId: sid,
+        staffName: sanitizeOpsText(rule?.staffName || sid, 80),
+        role: sanitizeOpsText(rule?.role || 'sales', 32),
+        branch: sanitizeOpsText(rule?.branch || rule?.branchCode || '', 40),
+        payoutPeriod,
+        kpiTargetVnd: Number.isFinite(Number(rule?.kpiTargetVnd)) && Number(rule.kpiTargetVnd) > 0 ? Math.round(Number(rule.kpiTargetVnd)) : null,
+        kpiPct: null,
+        orderProfitVnd: currentOrderProfit,
+        tierRatePct: null,
+        tierLabel: COMMISSION_2027_ENGINE_LABELS.PENDING_FORMULA,
+        baseCommissionVnd: null,
+        kpiPenaltyVnd: null,
+        kpiBonusVnd: null,
+        retroactiveAdjustmentVnd: null,
+        retroactiveDetails: [],
+        mentorBonusVnd: null,
+        mentorDetails: [],
+        branchManagerBonusVnd: null,
+        branchOfficialKpiHeadcount: 0,
+        grossCommissionVnd: null,
+        retentionPct: null,
+        retained5PctVnd: null,
+        qrTingeeRewardVnd,
+        qrTingeeLineLabel: 'Thưởng điểm QR Tingee',
+        qrTingeePointsUsed,
+        qrTingeeCarryOverPoints,
+        netPayableThisPeriodVnd: null,
+        missingNetCount: missingNetOrderCodes.length,
+        missingNetOrderCodes,
+        pendingAdjustments: staffAdj,
+        statusCode: COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA,
+        statusLabel: COMMISSION_2027_ENGINE_LABELS.PENDING_FORMULA,
+        warnings: ['PENDING_FORMULA']
+      });
+      continue;
+    }
+
+    // Special Case: NV005 Lan Anh (+1% confirmed prior-month company net profit, 0% retention)
+    if (rule.exceptionType === 'COMPANY_NET_PROFIT_1PCT') {
+      const pct = Number.isFinite(Number(rule.exceptionRatePct)) ? Number(rule.exceptionRatePct) : 1;
+      if (!companyNetProfitConfirmed) {
+        rows.push({
+          staffId: sid,
+          staffName: sanitizeOpsText(rule.staffName || sid, 80),
+          role: sanitizeOpsText(rule.role || 'accountant_general', 32),
+          branch: sanitizeOpsText(rule.branch || rule.branchCode || '', 40),
+          payoutPeriod,
+          kpiTargetVnd: null,
+          kpiPct: null,
+          orderProfitVnd: null,
+          tierRatePct: pct,
+          tierLabel: `${pct}% LN ròng công ty tháng trước`,
+          baseCommissionVnd: null,
+          kpiPenaltyVnd: 0,
+          kpiBonusVnd: 0,
+          retroactiveAdjustmentVnd: 0,
+          retroactiveDetails: [],
+          mentorBonusVnd: 0,
+          mentorDetails: [],
+          branchManagerBonusVnd: 0,
+          branchOfficialKpiHeadcount: 0,
+          grossCommissionVnd: null,
+          retentionPct: 0,
+          retained5PctVnd: 0,
+          qrTingeeRewardVnd,
+          qrTingeeLineLabel: 'Thưởng điểm QR Tingee',
+          qrTingeePointsUsed,
+          qrTingeeCarryOverPoints,
+          netPayableThisPeriodVnd: null,
+          missingNetCount: 0,
+          missingNetOrderCodes: [],
+          pendingAdjustments: staffAdj,
+          statusCode: COMMISSION_2027_ENGINE_STATUSES.PENDING_CONFIRMATION,
+          statusLabel: COMMISSION_2027_ENGINE_LABELS.PENDING_CONFIRMATION,
+          warnings: ['COMPANY_NET_PROFIT_PREV_MONTH_UNCONFIRMED']
+        });
+        continue;
+      }
+      const baseVnd = Math.round((Math.max(0, confirmedCompanyNetProfitPrevMonth) * pct) / 100);
+      rows.push({
+        staffId: sid,
+        staffName: sanitizeOpsText(rule.staffName || sid, 80),
+        role: sanitizeOpsText(rule.role || 'accountant_general', 32),
+        branch: sanitizeOpsText(rule.branch || rule.branchCode || '', 40),
+        payoutPeriod,
+        kpiTargetVnd: null,
+        kpiPct: null,
+        orderProfitVnd: confirmedCompanyNetProfitPrevMonth,
+        tierRatePct: pct,
+        tierLabel: `${pct}% LN ròng công ty tháng trước`,
+        baseCommissionVnd: baseVnd,
+        kpiPenaltyVnd: 0,
+        kpiBonusVnd: 0,
+        retroactiveAdjustmentVnd: 0,
+        retroactiveDetails: [],
+        mentorBonusVnd: 0,
+        mentorDetails: [],
+        branchManagerBonusVnd: 0,
+        branchOfficialKpiHeadcount: 0,
+        grossCommissionVnd: baseVnd,
+        retentionPct: 0,
+        retained5PctVnd: 0,
+        qrTingeeRewardVnd,
+        qrTingeeLineLabel: 'Thưởng điểm QR Tingee',
+        qrTingeePointsUsed,
+        qrTingeeCarryOverPoints,
+        netPayableThisPeriodVnd: baseVnd + qrTingeeRewardVnd,
+        missingNetCount: 0,
+        missingNetOrderCodes: [],
+        pendingAdjustments: staffAdj,
+        statusCode: COMMISSION_2027_ENGINE_STATUSES.READY,
+        statusLabel: COMMISSION_2027_ENGINE_LABELS.READY,
+        warnings: []
+      });
+      continue;
+    }
+
+    // Group orders for this staff by bookingMonth
+    const byBookingMonth = new Map();
+    for (const o of staffOrders) {
+      const bm = o.bookingMonth || payoutPeriod;
+      if (!byBookingMonth.has(bm)) byBookingMonth.set(bm, []);
+      byBookingMonth.get(bm).push(o);
+    }
+
+    if (!nextBookingMonthLedger[sid]) nextBookingMonthLedger[sid] = {};
+
+    // Retroactive catch-up for prior bookingMonths with late payments eligible in payoutPeriod
+    // Anti-double-count via bookingMonthLedger[staffId][bookingMonth]
+    let totalRetroactiveDeltaVnd = 0;
+    const retroactiveDetails = [];
+
+    for (const [bm, bmOrders] of byBookingMonth.entries()) {
+      if (bm >= payoutPeriod) continue;
+      const lateOrders = bmOrders.filter((o) => o.eligibleMonth === payoutPeriod);
+      if (lateOrders.length === 0) continue;
+
+      const lateProfitVnd = lateOrders.reduce((s, o) => s + o.orderProfitVnd, 0);
+      const ledgerEntry = nextBookingMonthLedger[sid][bm];
+
+      let prevProfitVnd = 0;
+      let prevCreditedVnd = 0;
+      if (ledgerEntry && Number.isFinite(Number(ledgerEntry.cumulativeProfitVnd))) {
+        prevProfitVnd = Math.max(0, Math.round(Number(ledgerEntry.cumulativeProfitVnd)));
+        prevCreditedVnd = Math.max(0, Math.round(Number(ledgerEntry.cumulativeCreditedVnd || 0)));
+      } else {
+        const earlierOrders = bmOrders.filter((o) => o.eligibleMonth && o.eligibleMonth < payoutPeriod);
+        prevProfitVnd = earlierOrders.reduce((s, o) => s + o.orderProfitVnd, 0);
+        const prevTier = resolveFullProfitTierRateEngine(prevProfitVnd, rule);
+        prevCreditedVnd = prevProfitVnd > 0 && prevTier.ratePct !== null
+          ? Math.round((prevProfitVnd * prevTier.ratePct) / 100)
+          : 0;
+      }
+
+      const newTotalProfitVnd = prevProfitVnd + lateProfitVnd;
+      const newTier = resolveFullProfitTierRateEngine(newTotalProfitVnd, rule);
+      const newTotalCreditedVnd = newTotalProfitVnd > 0 && newTier.ratePct !== null
+        ? Math.round((newTotalProfitVnd * newTier.ratePct) / 100)
+        : 0;
+      const deltaVnd = newTotalCreditedVnd - prevCreditedVnd;
+
+      totalRetroactiveDeltaVnd += deltaVnd;
+      nextBookingMonthLedger[sid][bm] = {
+        bookingMonth: bm,
+        cumulativeProfitVnd: newTotalProfitVnd,
+        cumulativeCreditedVnd: newTotalCreditedVnd,
+        appliedRatePct: newTier.ratePct,
+        lastUpdatedPayoutPeriod: payoutPeriod
+      };
+
+      retroactiveDetails.push({
+        bookingMonth: bm,
+        payoutPeriod,
+        prevProfitVnd,
+        lateProfitVnd,
+        newTotalProfitVnd,
+        appliedRatePct: newTier.ratePct,
+        prevCreditedVnd,
+        newTotalCreditedVnd,
+        deltaVnd,
+        lockedPeriodUntouched: true
+      });
+    }
+
+    // Current payoutPeriod orders (bookingMonth === payoutPeriod && eligibleMonth === payoutPeriod)
+    const currentOrders = (byBookingMonth.get(payoutPeriod) || []).filter((o) => o.eligibleMonth === payoutPeriod);
+    const currentProfitVnd = currentOrders.reduce((s, o) => s + o.orderProfitVnd, 0);
+    const currentTier = resolveFullProfitTierRateEngine(currentProfitVnd, rule);
+    const rawCurrentBaseVnd = currentProfitVnd > 0 && currentTier.ratePct !== null
+      ? Math.round((currentProfitVnd * currentTier.ratePct) / 100)
+      : 0;
+
+    // Update current bookingMonth entry in ledger for future catch-ups
+    if (currentProfitVnd > 0) {
+      nextBookingMonthLedger[sid][payoutPeriod] = {
+        bookingMonth: payoutPeriod,
+        cumulativeProfitVnd: currentProfitVnd,
+        cumulativeCreditedVnd: rawCurrentBaseVnd,
+        appliedRatePct: currentTier.ratePct,
+        lastUpdatedPayoutPeriod: payoutPeriod
+      };
+    }
+
+    const kpiEval = evaluateKpiPenaltyOrGateEngine(rawCurrentBaseVnd, currentProfitVnd, rule);
+    const mentorInfo = mentorBonusByMentor.get(sid) || { totalVnd: 0, details: [] };
+
+    // Branch Manager Bonus (Rule [3.5] NV013 Kiều Giang):
+    // +2% of TOTAL branch profit when branchProfit > branchKpiTarget AND >= 6 official KPI-bearing staff
+    // (includes Tour Operator with kpiTargetVnd > 0, excludes probation & excludes branch manager herself)
+    let branchManagerBonusVnd = 0;
+    let branchManagerEligible = false;
+    let branchOfficialKpiHeadcount = 0;
+    if (rule.isBranchManager === true || sid === 'NV013') {
+      const bKey = foldEngineText(rule.branchCode || rule.branch || '');
+      const bProfit = Number.isFinite(Number(rule.branchProfitOverrideVnd))
+        ? Math.max(0, Math.round(Number(rule.branchProfitOverrideVnd)))
+        : (branchProfitMap.get(bKey) || 0);
+      const bTarget = Math.max(0, Math.round(Number(rule.branchKpiTargetVnd) || 0));
+      branchOfficialKpiHeadcount = Number.isFinite(Number(rule.branchOfficialKpiHeadcountOverride))
+        ? Math.max(0, Math.floor(Number(rule.branchOfficialKpiHeadcountOverride)))
+        : (branchOfficialKpiStaffMap.get(bKey)?.size || 0);
+      const minHeadcount = Number.isFinite(Number(rule.branchManagerMinHeadcount))
+        ? Number(rule.branchManagerMinHeadcount)
+        : 6;
+      const mgrPct = Number.isFinite(Number(rule.branchManagerBonusPct))
+        ? Number(rule.branchManagerBonusPct)
+        : 2;
+
+      if (bTarget > 0 && bProfit > bTarget && branchOfficialKpiHeadcount >= minHeadcount) {
+        branchManagerEligible = true;
+        branchManagerBonusVnd = Math.round((bProfit * mgrPct) / 100);
+      }
+    }
+
+    // Gross commission subject to retention (EXCLUDES qrTingeeRewardVnd!)
+    const grossCommissionVnd = Math.max(
+      0,
+      kpiEval.adjustedBaseCommissionVnd
+        + kpiEval.kpiBonusVnd
+        - kpiEval.kpiPenaltyVnd
+        + totalRetroactiveDeltaVnd
+        + mentorInfo.totalVnd
+        + branchManagerBonusVnd
+    );
+
+    // Per-Sales 5% year-end retention (ONLY configured retention group; NEVER applied to QR Tingee reward!)
+    const roleLower = String(rule.role || 'sales').toLowerCase();
+    const isRetentionEnabled = rule.retentionEnabled === true
+      || (rule.retentionEnabled !== false && Number(rule.retentionPct) > 0 && roleLower !== 'accountant' && roleLower !== 'accountant_general');
+    const retentionPct = isRetentionEnabled
+      ? Math.max(0, Math.min(100, Number.isFinite(Number(rule.retentionPct)) ? Number(rule.retentionPct) : 5))
+      : 0;
+    const retained5PctVnd = retentionPct > 0 ? Math.round((grossCommissionVnd * retentionPct) / 100) : 0;
+
+    // QR Tingee reward added AFTER 5% retention (0% retention deducted from QR reward!)
+    const netPayableThisPeriodVnd = Math.max(0, grossCommissionVnd - retained5PctVnd) + qrTingeeRewardVnd;
+
+    let statusCode = COMMISSION_2027_ENGINE_STATUSES.READY;
+    if (String(rule.employmentStatus || '').toLowerCase() === 'resigned_mid_year') {
+      statusCode = COMMISSION_2027_ENGINE_STATUSES.PENDING_DIRECTOR_DECISION;
+    } else if (!kpiEval.gatePassed && currentOrders.length > 0) {
+      statusCode = COMMISSION_2027_ENGINE_STATUSES.KPI_GATE_UNMET;
+    } else if (missingNetOrderCodes.length > 0 && currentOrders.length === 0) {
+      statusCode = COMMISSION_2027_ENGINE_STATUSES.MISSING_NET;
+    }
+
+    rows.push({
+      staffId: sid,
+      staffName: sanitizeOpsText(rule.staffName || sid, 80),
+      role: sanitizeOpsText(rule.role || 'sales', 32),
+      branch: sanitizeOpsText(rule.branch || rule.branchCode || '', 40),
+      payoutPeriod,
+      kpiTargetVnd: kpiEval.kpiTargetVnd,
+      kpiPct: kpiEval.kpiPct,
+      kpiGatePassed: kpiEval.gatePassed,
+      kpiEvaluationNote: kpiEval.evaluationNote,
+      orderProfitVnd: currentProfitVnd,
+      tierRatePct: currentTier.ratePct,
+      tierLabel: currentTier.tierLabel,
+      baseCommissionVnd: kpiEval.adjustedBaseCommissionVnd,
+      kpiPenaltyVnd: kpiEval.kpiPenaltyVnd,
+      kpiBonusVnd: kpiEval.kpiBonusVnd,
+      retroactiveAdjustmentVnd: totalRetroactiveDeltaVnd,
+      retroactiveDetails,
+      mentorBonusVnd: mentorInfo.totalVnd,
+      mentorDetails: mentorInfo.details,
+      branchManagerBonusVnd,
+      branchManagerEligible,
+      branchOfficialKpiHeadcount,
+      grossCommissionVnd,
+      retentionPct,
+      retained5PctVnd,
+      qrTingeeRewardVnd,
+      qrTingeeLineLabel: 'Thưởng điểm QR Tingee',
+      qrTingeePointsUsed,
+      qrTingeeCarryOverPoints,
+      netPayableThisPeriodVnd,
+      missingNetCount: missingNetOrderCodes.length,
+      missingNetOrderCodes,
+      pendingAdjustments: staffAdj,
+      lockedPeriodUntouched: true,
+      statusCode,
+      statusLabel: COMMISSION_2027_ENGINE_LABELS[statusCode],
+      warnings: []
+    });
+  }
+
+  const summary = {
+    payoutPeriod,
+    dataEnv,
+    mode,
+    staffCount: rows.length,
+    readyCount: rows.filter((r) => r.statusCode === COMMISSION_2027_ENGINE_STATUSES.READY).length,
+    pendingFormulaCount: rows.filter((r) => r.statusCode === COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA).length,
+    pendingConfirmationCount: rows.filter((r) => r.statusCode === COMMISSION_2027_ENGINE_STATUSES.PENDING_CONFIRMATION).length,
+    totalGrossCommissionVnd: rows.reduce((s, r) => s + (Number.isFinite(r.grossCommissionVnd) ? r.grossCommissionVnd : 0), 0),
+    totalRetained5PctVnd: rows.reduce((s, r) => s + (Number.isFinite(r.retained5PctVnd) ? r.retained5PctVnd : 0), 0),
+    totalQrTingeeRewardVnd: rows.reduce((s, r) => s + (Number.isFinite(r.qrTingeeRewardVnd) ? r.qrTingeeRewardVnd : 0), 0),
+    totalNetPayableVnd: rows.reduce((s, r) => s + (Number.isFinite(r.netPayableThisPeriodVnd) ? r.netPayableThisPeriodVnd : 0), 0)
+  };
+
+  return {
+    ok: true,
+    status: 200,
+    liveBlocked: false,
+    payoutPeriod,
+    dataEnv,
+    mode,
+    rows,
+    adjustments,
+    nextBookingMonthLedger,
+    summary
+  };
+}
