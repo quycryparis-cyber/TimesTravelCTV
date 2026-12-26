@@ -12,6 +12,10 @@
  * - 100% inline SVG icons & grouped bar chart (0 Unicode Emoji, 0 External CDN)
  */
 import { mountDateRangePicker } from '../../utils/DateRangePicker.js';
+import {
+  openOutsideVoucherModal,
+  canActorCreateOutsideVoucherUi
+} from './OpsOutsideVoucherModal.js';
 
 const STYLE_ID = 'ops-role-dashboard-v696-style';
 
@@ -696,6 +700,46 @@ const V696_SCOPED_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+.ops-r696-outside-voucher-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 14px;
+  background: #FFFFFF;
+  border: 1px solid #E5E9EF;
+}
+.ops-r696-ov-bar-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #243147;
+}
+.ops-r696-ov-bar-btns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ops-r696-ov-btn {
+  border-radius: 10px;
+  padding: 8px 13px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.ops-r696-ov-btn.is-pt {
+  background: #257C62;
+  color: #FFFFFF;
+}
+.ops-r696-ov-btn.is-pc {
+  background: #B85E38;
+  color: #FFFFFF;
 }
 `;
 
@@ -2409,6 +2453,53 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     root.appendChild(todoSec);
   }
 
+  function renderOutsideVoucherQuickBar() {
+    const activeEnv = String(ctx?.bootstrap?.config?.activeDataEnv || actor?.dataEnv || 'pilot').trim().toLowerCase();
+    if (!canActorCreateOutsideVoucherUi(actor, { dataEnv: activeEnv })) return null;
+    const bar = el(doc, 'section', 'ops-r696-outside-voucher-bar');
+    bar.setAttribute('data-outside-voucher-quick-actions', 'true');
+    bar.appendChild(el(doc, 'span', 'ops-r696-ov-bar-title', 'Lập phiếu thu/chi ngoài đơn'));
+
+    const btns = el(doc, 'div', 'ops-r696-ov-bar-btns');
+    const modalHost = doc.getElementById('tt-ops-root') || doc.body;
+
+    const ptBtn = el(doc, 'button', 'ops-r696-ov-btn is-pt', '+ Lập phiếu thu');
+    ptBtn.type = 'button';
+    ptBtn.setAttribute('data-action', 'open-outside-voucher-pt');
+    ptBtn.setAttribute('data-outside-voucher-btn', 'PT');
+    ptBtn.addEventListener('click', () => {
+      openOutsideVoucherModal({
+        voucherType: 'PT',
+        client: ctx.client,
+        actor,
+        doc,
+        hostEl: modalHost,
+        toast: ctx.onToast,
+        dataEnv: activeEnv
+      });
+    });
+
+    const pcBtn = el(doc, 'button', 'ops-r696-ov-btn is-pc', '+ Lập phiếu chi');
+    pcBtn.type = 'button';
+    pcBtn.setAttribute('data-action', 'open-outside-voucher-pc');
+    pcBtn.setAttribute('data-outside-voucher-btn', 'PC');
+    pcBtn.addEventListener('click', () => {
+      openOutsideVoucherModal({
+        voucherType: 'PC',
+        client: ctx.client,
+        actor,
+        doc,
+        hostEl: modalHost,
+        toast: ctx.onToast,
+        dataEnv: activeEnv
+      });
+    });
+
+    btns.append(ptBtn, pcBtn);
+    bar.appendChild(btns);
+    return bar;
+  }
+
   /* ==================== 3. KE TOAN TONG HOP (NV005 — img_05, img_06) ==================== */
   function renderGeneralAccountantView() {
     root.appendChild(renderHeader('Kế toán tổng hợp'));
@@ -2424,6 +2515,10 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
       { key: 'pc', label: 'Phiếu chi', icon: 'card', tone: 'red', onClick: () => callNavigate('finance', { subTab: 'vouchers', voucherType: 'PC' }) },
       { key: 'expenses', label: 'Chi phí', icon: 'bars', tone: 'blue', onClick: () => callNavigate('finance', { section: 'payroll_commissions', subTab: 'payroll_multi_period' }) }
     ]));
+
+    // Quick outside-order voucher buttons ONLY for Lan Anh (NV005 / canCreateOutsideVoucher === true)
+    const outsideQuickBar = renderOutsideVoucherQuickBar();
+    if (outsideQuickBar) root.appendChild(outsideQuickBar);
 
     // 4 filters
     const filterGrid = el(doc, 'div', 'ops-r696-filters is-4');

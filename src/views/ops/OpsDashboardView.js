@@ -21,6 +21,10 @@ import {
   renderOpsRoleDashboardV696View,
   resolveV696DashboardRoleKey
 } from './OpsRoleDashboardV696View.js';
+import {
+  openOutsideVoucherModal,
+  canActorCreateOutsideVoucherUi
+} from './OpsOutsideVoucherModal.js';
 
 export { renderOpsRoleDashboardV696View, resolveV696DashboardRoleKey };
 
@@ -1417,6 +1421,58 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
 
     header.append(hLeft, hRight);
     root.appendChild(header);
+
+    // Thẻ 25 #4: Quick outside-order voucher actions on Smart Dashboard ONLY when canCreateOutsideVoucher === true (NV005 Lan Anh)
+    const activeDataEnv = String(ctx?.bootstrap?.config?.activeDataEnv || actor?.dataEnv || 'pilot').trim().toLowerCase();
+    if (canActorCreateOutsideVoucherUi(actor, { dataEnv: activeDataEnv })) {
+      const ovBar = el(doc, 'section', 'ops-dash-card');
+      ovBar.setAttribute('data-outside-voucher-quick-actions', 'true');
+      ovBar.style.display = 'flex';
+      ovBar.style.flexWrap = 'wrap';
+      ovBar.style.alignItems = 'center';
+      ovBar.style.justifyContent = 'space-between';
+      ovBar.style.gap = '10px';
+      ovBar.appendChild(el(doc, 'strong', '', 'Lập phiếu thu/chi ngoài đơn'));
+      const ovBtns = el(doc, 'div', 'ops-fin-inline-flex');
+      ovBtns.style.gap = '8px';
+      const modalHost = doc.getElementById('tt-ops-root') || doc.body;
+
+      const ptBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', '+ Lập phiếu thu');
+      ptBtn.type = 'button';
+      ptBtn.setAttribute('data-action', 'open-outside-voucher-pt');
+      ptBtn.setAttribute('data-outside-voucher-btn', 'PT');
+      ptBtn.addEventListener('click', () => {
+        openOutsideVoucherModal({
+          voucherType: 'PT',
+          client: ctx.client,
+          actor,
+          doc,
+          hostEl: modalHost,
+          toast: ctx.onToast,
+          dataEnv: activeDataEnv
+        });
+      });
+
+      const pcBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', '+ Lập phiếu chi');
+      pcBtn.type = 'button';
+      pcBtn.setAttribute('data-action', 'open-outside-voucher-pc');
+      pcBtn.setAttribute('data-outside-voucher-btn', 'PC');
+      pcBtn.addEventListener('click', () => {
+        openOutsideVoucherModal({
+          voucherType: 'PC',
+          client: ctx.client,
+          actor,
+          doc,
+          hostEl: modalHost,
+          toast: ctx.onToast,
+          dataEnv: activeDataEnv
+        });
+      });
+
+      ovBtns.append(ptBtn, pcBtn);
+      ovBar.appendChild(ovBtns);
+      root.appendChild(ovBar);
+    }
 
     const truncOrders = Boolean(smartData?.meta?.truncatedOrders);
     const truncVouchers = Boolean(smartData?.meta?.truncatedVouchers);

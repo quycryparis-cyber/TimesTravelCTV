@@ -33,6 +33,14 @@ import {
   renderOpsPageSizeBar,
   renderOpsLoadMoreButton
 } from '../../utils/OpsPaginationBar.js';
+import {
+  openOutsideVoucherModal,
+  canActorCreateOutsideVoucherUi,
+  canActorApprovePaymentVoucherUi,
+  canActorDisburseApprovedPaymentUi,
+  getOutsideVoucherStatusMeta,
+  OFFSET_SOURCE_NOTE
+} from './OpsOutsideVoucherModal.js';
 
 const MAX_ORDERS_PER_CALL = 10;
 const MAX_DRAIN_ITERATIONS = 40;
@@ -752,10 +760,20 @@ function canActorSeeActualPaid(actor = {}) {
     || actor.isFounderViewer === true
     || actor.isStrictAccountant === true
     || actor.isAccountant === true
+    || actor.isPaymentAccountant === true
+    || actor.canDisburseApprovedPayment === true
     || actor.isManager === true
   ) return true;
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  if (staffId === 'NV007' || staffId === 'NV005') return true;
+  const subrole = String(actor.accountingSubrole || '').trim().toLowerCase();
+  if (subrole === 'accountant_payment' || subrole === 'accountant_general') return true;
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
-  return ['super_admin', 'founder', 'director', 'agm', 'accountant', 'ops_accountant', 'manager', 'ops_manager'].includes(role);
+  return [
+    'super_admin', 'founder', 'director', 'agm',
+    'accountant', 'ops_accountant', 'accountant_payment', 'ops_payment_only', 'payment_accountant',
+    'manager', 'ops_manager'
+  ].includes(role);
 }
 
 function splitDelimitedLine(line, delimiter) {
@@ -977,6 +995,9 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   const canMutate = canActorMutateFinanceVouchers(ctx.actor);
   const canSeeActualPaid = canActorSeeActualPaid(ctx.actor);
   const activeEnv = String(ctx.bootstrap?.config?.activeDataEnv || 'pilot').trim().toLowerCase();
+  const canCreateOutsideVoucher = canActorCreateOutsideVoucherUi(ctx.actor, { dataEnv: activeEnv });
+  const canApprovePaymentVoucher = canActorApprovePaymentVoucherUi(ctx.actor);
+  const canDisburseApprovedPayment = canActorDisburseApprovedPaymentUi(ctx.actor);
   const isPersonaReadOnly = Boolean(ctx.actor?.pilotPersonaActive || ctx.actor?.isPersonaReadOnly === true);
   const isRealFounder = !isPersonaReadOnly && Boolean(
     ctx.actor?.isSuperAdmin === true
@@ -993,8 +1014,14 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   // Top mode: 'thuchi' (Mẫu 2) | 'congno' (Mẫu 3)
   let activeMode = String(params?.mode || '').toLowerCase() === 'congno' ? 'congno' : 'thuchi';
 
-  // Thu/Chi primary tabs: 'PTC' | 'PT' | 'PC' | 'RECONCILE_2027' | 'UNALLOCATED' | 'CQ' | 'FUND_LEDGER' | 'REVIEW_QUEUE' | 'IMPORT_SHEET' | 'QR_STAFF_POINTS'
-  const initTab = String(params?.tab || '').toUpperCase();
+  // Thu/Chi primary tabs: 'PTC' (pending_receipt) | 'PT' (receipt) | 'PC' (payment) + extended tools
+  const rawInitTab = String(params?.tab || params?.voucherType || '').trim().toUpperCase();
+  const tabAliasMap = {
+    PENDING_RECEIPT: 'PTC',
+    RECEIPT: 'PT',
+    PAYMENT: 'PC'
+  };
+  const initTab = tabAliasMap[rawInitTab] || rawInitTab;
   let thuchiTab = ['PTC', 'PT', 'PC', 'RECONCILE_2027', 'UNALLOCATED', 'CQ', 'FUND_LEDGER', 'REVIEW_QUEUE', 'IMPORT_SHEET', 'QR_STAFF_POINTS'].includes(initTab)
     ? initTab
     : (params?.qrAutoOnly === true || String(params?.voucherFilter || '').toLowerCase() === 'qr_auto_receipt' ? 'PT' : 'PTC');
@@ -2611,6 +2638,226 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           paymentMethod: accountGroup === 'CASH' ? 'cash' : (accountGroup === 'SUPPLIER_FUND_OFFSET' ? 'supplier_fund' : 'bank_transfer'),
           reason
         }, false);
+      }
+    });
+
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeModal();
+    });
+    modal.append(head, form);
+    backdrop.appendChild(modal);
+    rootEl.appendChild(backdrop);
+  }
+
+  function openApproveOutsidePcModal(v, decision = 'approve') {
+    if (!canApprovePaymentVoucher) {
+      toast('Chỉ Founder mới có quyền duyệt hoặc từ chối phiếu chi ngoài đơn.', 'warn');
+      return;
+    }
+    const isReject = decision === 'reject';
+    closeModal();
+    const backdrop = el(doc, 'div', 'ops-modal-backdrop ops-fin-outside-approval-backdrop');
+    backdrop.setAttribute('data-outside-pc-approval-modal', 'true');
+    backdrop.setAttribute('data-decision', isReject ? 'reject' : 'approve');
+    activeModalBackdrop = backdrop;
+
+    const modal = el(doc, 'div', 'ops-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', isReject ? 'Từ chối duyệt Phiếu chi ngoài đơn' : 'Duyệt chi Phiếu chi ngoài đơn');
+
+    const head = el(doc, 'div', 'ops-modal-head');
+    head.appendChild(el(
+      doc,
+      'h3',
+      'ops-modal-title',
+      isReject ? `Từ chối duyệt ${v.voucherNo || 'PC'}` : `Duyệt chi ${v.voucherNo || 'PC'}`
+    ));
+    const xBtn = el(doc, 'button', 'ops-modal-close', '\u00d7');
+    xBtn.type = 'button';
+    xBtn.setAttribute('aria-label', 'Đóng');
+    xBtn.addEventListener('click', closeModal);
+    head.appendChild(xBtn);
+
+    const form = el(doc, 'form', 'ops-form-stack');
+    form.appendChild(el(
+      doc,
+      'div',
+      'ops-alert ops-alert-amber',
+      `Mã phiếu: ${v.voucherNo || 'PC'} · Số tiền: ${formatVnd(v.amount)} · Đối tượng: ${v.partyName || v.receiverName || '—'} · Nội dung: ${v.reason || '—'}`
+    ));
+
+    const noteField = el(doc, 'label', 'ops-field');
+    noteField.appendChild(el(
+      doc,
+      'span',
+      'ops-label',
+      isReject ? 'Lý do từ chối duyệt *' : 'Ghi chú duyệt chi (tùy chọn)'
+    ));
+    const noteInp = doc.createElement('textarea');
+    noteInp.className = 'ops-textarea';
+    noteInp.rows = 2;
+    noteInp.setAttribute('data-field', 'approvalNote');
+    noteInp.placeholder = isReject ? 'Nhập lý do từ chối duyệt phiếu chi...' : 'Ghi chú cho Kế toán thanh toán Phương Linh (nếu có)...';
+    noteField.appendChild(noteInp);
+    form.appendChild(noteField);
+
+    const errBox = el(doc, 'div', 'ops-alert ops-alert-red');
+    errBox.hidden = true;
+    form.appendChild(errBox);
+
+    const actions = el(doc, 'div', 'ops-fin-modal-actions');
+    const cancelBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+    const submitBtn = el(
+      doc,
+      'button',
+      `ops-btn ${isReject ? 'ops-btn-danger-soft' : 'ops-fin-btn-terracotta'} ops-btn-sm`,
+      isReject ? 'Xác nhận từ chối' : 'Xác nhận duyệt chi'
+    );
+    submitBtn.type = 'submit';
+    submitBtn.setAttribute('data-action', isReject ? 'confirm-reject-outside-pc' : 'confirm-approve-outside-pc');
+    actions.append(cancelBtn, submitBtn);
+    form.appendChild(actions);
+
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      errBox.hidden = true;
+      const note = String(noteInp.value || '').trim();
+      if (isReject && note.length < 3) {
+        errBox.textContent = 'Vui lòng nhập lý do từ chối duyệt (tối thiểu 3 ký tự).';
+        errBox.hidden = false;
+        return;
+      }
+      if (!ctx.client || typeof ctx.client.approvePaymentVoucher !== 'function') {
+        errBox.textContent = 'Chưa kết nối API duyệt phiếu chi (approvePaymentVoucher).';
+        errBox.hidden = false;
+        return;
+      }
+      submitBtn.disabled = true;
+      try {
+        await ctx.client.approvePaymentVoucher({
+          voucherNo: v.voucherNo,
+          decision: isReject ? 'reject' : 'approve',
+          approvalNote: note,
+          note
+        });
+        toast(
+          isReject ? `Đã từ chối duyệt phiếu chi ${v.voucherNo}.` : `Đã duyệt chi ${v.voucherNo} (chuyển Chờ thanh toán cho NV007).`,
+          'success'
+        );
+        closeModal();
+        await loadAllData();
+      } catch (err) {
+        errBox.textContent = err?.message || 'Không thể cập nhật trạng thái duyệt phiếu chi.';
+        errBox.hidden = false;
+        submitBtn.disabled = false;
+      }
+    });
+
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeModal();
+    });
+    modal.append(head, form);
+    backdrop.appendChild(modal);
+    rootEl.appendChild(backdrop);
+  }
+
+  function openDisburseApprovedPcModal(v) {
+    if (!canDisburseApprovedPayment) {
+      toast('Chỉ Kế toán thanh toán Phương Linh (NV007) mới có quyền xác nhận đã chuyển tiền và tải UNC.', 'warn');
+      return;
+    }
+    closeModal();
+    const backdrop = el(doc, 'div', 'ops-modal-backdrop ops-fin-disburse-pc-backdrop');
+    backdrop.setAttribute('data-disburse-pc-modal', 'true');
+    activeModalBackdrop = backdrop;
+
+    const modal = el(doc, 'div', 'ops-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', 'Xác nhận đã chuyển tiền và tải UNC');
+
+    const head = el(doc, 'div', 'ops-modal-head');
+    head.appendChild(el(doc, 'h3', 'ops-modal-title', `Xác nhận đã chuyển + UNC · ${v.voucherNo || 'PC'}`));
+    const xBtn = el(doc, 'button', 'ops-modal-close', '\u00d7');
+    xBtn.type = 'button';
+    xBtn.setAttribute('aria-label', 'Đóng');
+    xBtn.addEventListener('click', closeModal);
+    head.appendChild(xBtn);
+
+    const form = el(doc, 'form', 'ops-form-stack');
+    form.appendChild(el(
+      doc,
+      'div',
+      'ops-alert ops-alert-amber',
+      `Phiếu ${v.voucherNo || 'PC'} (${formatVnd(v.amount)} · ${v.partyName || v.receiverName || '—'}) đã được Founder duyệt. Lưu xác nhận sẽ chuyển sang "Đã chuyển – chờ sao kê" (chưa cộng Thực chi cho đến khi khớp sao kê Nợ ngân hàng).`
+    ));
+
+    const refField = el(doc, 'label', 'ops-field');
+    refField.appendChild(el(doc, 'span', 'ops-label', 'Mã UNC / Số tham chiếu giao dịch *'));
+    const refInp = doc.createElement('input');
+    refInp.type = 'text';
+    refInp.className = 'ops-input';
+    refInp.setAttribute('data-field', 'uncRef');
+    refInp.placeholder = 'VD: UNC-20270105-01 hoặc mã FT ngân hàng';
+    refField.appendChild(refInp);
+    form.appendChild(refField);
+
+    const noteField = el(doc, 'label', 'ops-field');
+    noteField.appendChild(el(doc, 'span', 'ops-label', 'Ghi chú chuyển tiền / Tên tệp UNC (tùy chọn)'));
+    const noteInp = doc.createElement('input');
+    noteInp.type = 'text';
+    noteInp.className = 'ops-input';
+    noteInp.setAttribute('data-field', 'transferNote');
+    noteInp.placeholder = 'VD: Đã chuyển từ TK Công ty, đính kèm UNC';
+    noteField.appendChild(noteInp);
+    form.appendChild(noteField);
+
+    const errBox = el(doc, 'div', 'ops-alert ops-alert-red');
+    errBox.hidden = true;
+    form.appendChild(errBox);
+
+    const actions = el(doc, 'div', 'ops-fin-modal-actions');
+    const cancelBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+    const submitBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Xác nhận đã chuyển + UNC');
+    submitBtn.type = 'submit';
+    submitBtn.setAttribute('data-action', 'confirm-mark-pc-transferred');
+    actions.append(cancelBtn, submitBtn);
+    form.appendChild(actions);
+
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      errBox.hidden = true;
+      const uncRef = String(refInp.value || '').trim();
+      const note = String(noteInp.value || '').trim();
+      if (!uncRef) {
+        errBox.textContent = 'Vui lòng nhập Mã UNC hoặc số tham chiếu chuyển khoản.';
+        errBox.hidden = false;
+        return;
+      }
+      if (!ctx.client || typeof ctx.client.markPcTransferred !== 'function') {
+        errBox.textContent = 'Chưa kết nối API xác nhận chuyển tiền (markPcTransferred).';
+        errBox.hidden = false;
+        return;
+      }
+      submitBtn.disabled = true;
+      try {
+        await ctx.client.markPcTransferred({
+          voucherNo: v.voucherNo,
+          uncRef,
+          note
+        });
+        toast(`Đã ghi nhận ${v.voucherNo} chuyển sang trạng thái Đã chuyển – chờ sao kê.`, 'success');
+        closeModal();
+        await loadAllData();
+      } catch (err) {
+        errBox.textContent = err?.message || 'Không thể xác nhận chuyển tiền cho phiếu chi.';
+        errBox.hidden = false;
+        submitBtn.disabled = false;
       }
     });
 
@@ -5272,48 +5519,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       simBtn.addEventListener('click', () => openPilotSimModal());
       hRight.appendChild(simBtn);
     }
-    if (canMutate) {
-      if (thuchiTab === 'PT') {
-        const addPtBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', '+ Lập phiếu thu');
-        addPtBtn.type = 'button';
-        addPtBtn.setAttribute('data-action', 'open-create-pt');
-        addPtBtn.addEventListener('click', () => openCreateVoucherModal({
-          voucherType: 'PT',
-          title: 'Lập Phiếu thu (PT)'
-        }));
-        hRight.appendChild(addPtBtn);
-      } else if (thuchiTab === 'PC') {
-        const addPcBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', '+ Lập phiếu chi');
-        addPcBtn.type = 'button';
-        addPcBtn.setAttribute('data-action', 'open-create-pc');
-        addPcBtn.addEventListener('click', () => openCreateVoucherModal({
-          voucherType: 'PC',
-          title: 'Lập Phiếu chi (PC)'
-        }));
-        hRight.appendChild(addPcBtn);
-      } else if (thuchiTab === 'PTC') {
-        const addPtcBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', '+ Tạo phiếu thu chờ');
-        addPtcBtn.type = 'button';
-        addPtcBtn.setAttribute('data-action', 'open-create-ptc');
-        addPtcBtn.addEventListener('click', () => openCreateVoucherModal({
-          voucherType: 'PTC',
-          title: 'Tạo Phiếu thu chờ (PTC)'
-        }));
-        hRight.appendChild(addPtcBtn);
-      } else {
-        const addBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', '+ Tạo phiếu');
-        addBtn.type = 'button';
-        addBtn.setAttribute('data-action', 'open-create-voucher');
-        addBtn.addEventListener('click', () => openCreateVoucherModal({
-          voucherType: thuchiTab === 'CQ' ? 'CQ' : 'PT'
-        }));
-        hRight.appendChild(addBtn);
-      }
-    }
     head.append(hLeft, hRight);
     container.appendChild(head);
 
-    if (!canMutate) {
+    if (!canMutate && !canApprovePaymentVoucher && !canDisburseApprovedPayment) {
       const ro = el(doc, 'div', 'ops-fin-readonly-strip');
       ro.setAttribute('data-readonly-finance', 'true');
       ro.append(
@@ -5330,26 +5539,85 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       container.appendChild(ro);
     }
 
-    // 2. Segmented 3-Tab Bar (Mẫu 2: Phiếu thu chờ | Phiếu thu | Phiếu chi)
+    // 2. Unified 3-Tab Horizontal Row (Thẻ 25 #4: Phiếu thu chờ | Phiếu thu | Phiếu chi)
+    //    - Phiếu thu chờ (pending_receipt): ZERO create button
+    //    - Phiếu thu (receipt): '+ Lập phiếu thu' at right corner ONLY when canCreateOutsideVoucher === true
+    //    - Phiếu chi (payment): '+ Lập phiếu chi' at right corner ONLY when canCreateOutsideVoucher === true
+    //    - ZERO 3-dot dropdown menu, ZERO 'Theo đơn hàng' tab
+    const tabRowWrap = el(doc, 'div', 'ops-fin-vtabs-row');
+    tabRowWrap.setAttribute('data-voucher-tabs-row', 'true');
+    tabRowWrap.style.display = 'flex';
+    tabRowWrap.style.alignItems = 'center';
+    tabRowWrap.style.justifyContent = 'space-between';
+    tabRowWrap.style.gap = '10px';
+    tabRowWrap.style.flexWrap = 'wrap';
+
     const segBar = el(doc, 'div', 'ops-fin-seg-tabs');
     segBar.setAttribute('role', 'tablist');
+    segBar.setAttribute('data-voucher-tabs', '3');
+    segBar.style.flex = '1 1 auto';
     const primaryTabs = [
-      { key: 'PTC', label: 'Phiếu thu chờ' },
-      { key: 'PT', label: 'Phiếu thu' }
+      { key: 'PTC', tabKey: 'pending_receipt', label: 'Phiếu thu chờ' },
+      { key: 'PT', tabKey: 'receipt', label: 'Phiếu thu' }
     ];
-    if (canSeeActualPaid) primaryTabs.push({ key: 'PC', label: 'Phiếu chi' });
+    if (canSeeActualPaid) primaryTabs.push({ key: 'PC', tabKey: 'payment', label: 'Phiếu chi' });
     for (const t of primaryTabs) {
       const btn = el(doc, 'button', `ops-fin-seg-btn${thuchiTab === t.key ? ' is-active' : ''}`, t.label);
       btn.type = 'button';
       btn.setAttribute('role', 'tab');
       btn.setAttribute('data-thuchi-tab', t.key);
+      btn.setAttribute('data-voucher-tab', t.tabKey);
       btn.addEventListener('click', () => {
         thuchiTab = t.key;
         render();
       });
       segBar.appendChild(btn);
     }
-    container.appendChild(segBar);
+    tabRowWrap.appendChild(segBar);
+
+    const tabRightSlot = el(doc, 'div', 'ops-fin-vtabs-action');
+    tabRightSlot.setAttribute('data-voucher-tab-action', 'true');
+    if (canCreateOutsideVoucher && thuchiTab === 'PT') {
+      const addPtBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', '+ Lập phiếu thu');
+      addPtBtn.type = 'button';
+      addPtBtn.setAttribute('data-action', 'open-create-pt');
+      addPtBtn.setAttribute('data-outside-voucher-btn', 'PT');
+      addPtBtn.addEventListener('click', () => {
+        openOutsideVoucherModal({
+          voucherType: 'PT',
+          client: ctx.client,
+          actor: ctx.actor,
+          doc,
+          hostEl: rootEl,
+          toast,
+          dataEnv: activeEnv,
+          onSaved: () => { loadAllData(); }
+        });
+      });
+      tabRightSlot.appendChild(addPtBtn);
+    } else if (canCreateOutsideVoucher && thuchiTab === 'PC') {
+      const addPcBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', '+ Lập phiếu chi');
+      addPcBtn.type = 'button';
+      addPcBtn.setAttribute('data-action', 'open-create-pc');
+      addPcBtn.setAttribute('data-outside-voucher-btn', 'PC');
+      addPcBtn.addEventListener('click', () => {
+        openOutsideVoucherModal({
+          voucherType: 'PC',
+          client: ctx.client,
+          actor: ctx.actor,
+          doc,
+          hostEl: rootEl,
+          toast,
+          dataEnv: activeEnv,
+          onSaved: () => { loadAllData(); }
+        });
+      });
+      tabRightSlot.appendChild(addPcBtn);
+    }
+    if (tabRightSlot.childNodes.length > 0) {
+      tabRowWrap.appendChild(tabRightSlot);
+    }
+    container.appendChild(tabRowWrap);
 
     // 3. 2-Column KPI Cards (Mẫu 2: CHỜ ĐỐI SOÁT | TIỀN CHƯA PHÂN BỔ)
     const kpi2 = el(doc, 'div', 'ops-fin-m-kpi-2');
@@ -5698,7 +5966,14 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         const wrap = el(doc, 'div', 'ops-form-stack');
         for (const v of sliced.items) {
           const vt = normalizeVoucherType(v);
+          const ovMeta = getOutsideVoucherStatusMeta(v);
+          const isOutsidePc = vt === 'PC' && ovMeta.isOutsideVoucher;
+          const isOffsetSource = resolveUiFundAccountGroup(v) === 'SUPPLIER_FUND_OFFSET' || v.isCostAllocationOnly === true;
+
           const card = el(doc, 'article', 'ops-fin-m-card');
+          card.setAttribute('data-voucher-no', v.voucherNo || '');
+          if (isOutsidePc) card.setAttribute('data-outside-pc-card', 'true');
+
           const top = el(doc, 'div', 'ops-fin-m-card-top');
           const catLbl = BUSINESS_CATEGORY_LABELS[v.businessCategory] || (v.voucherScope === 'operating_expense' ? 'Chi phí công ty' : (vt === 'PT' ? 'Thu tiền đơn' : (vt === 'ADJ' ? 'Điều chỉnh' : 'Trả NCC')));
           top.append(
@@ -5708,11 +5983,44 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           const codeRow = el(doc, 'div', 'ops-fin-m-code-row');
           codeRow.append(
             el(doc, 'strong', 'ops-fin-m-code', v.voucherNo || vt),
-            el(doc, 'span', 'ops-fin-m-subcode', v.orderCode ? `Đơn ${v.orderCode}` : (v.fundLabel || v.statusColumnLabel || 'Ngoài booking')),
+            el(doc, 'span', 'ops-fin-m-subcode', v.orderCode ? `Đơn ${v.orderCode}` : (v.fundLabel || v.statusColumnLabel || 'Ngoài đơn hàng')),
             ...(isVoucherQrAutoReceipt(v) ? [el(doc, 'span', 'ops-fin-pill-tag is-lavender', 'QR tự lập phiếu')] : [])
           );
+
           const accLbl = ACCOUNT_GROUP_SHORT[resolveUiFundAccountGroup(v)] || ACCOUNT_GROUP_SHORT[String(v.accountGroup || 'COMPANY_ACCOUNT').toUpperCase()] || 'TK Công ty';
-          const meta = el(doc, 'div', 'ops-fin-m-meta', `${accLbl} \u00b7 ${formatDateVi(v.voucherDate || v.createdAt)} \u00b7 ${v.partyName || v.payerName || v.receiverName || '—'}`);
+          const meta = el(
+            doc,
+            'div',
+            'ops-fin-m-meta',
+            `${accLbl} \u00b7 ${v.partyName || v.payerName || v.receiverName || '—'}`
+          );
+
+          const datesRow = el(doc, 'div', 'ops-fin-m-meta');
+          datesRow.setAttribute('data-voucher-dates', 'true');
+          const txDateSpan = el(doc, 'span', '', `Ngày thu/chi: ${ovMeta.voucherDateDisplay}`);
+          txDateSpan.setAttribute('data-voucher-date', 'true');
+          const sepDot = el(doc, 'span', '', ' \u00b7 ');
+          const stmtDateSpan = el(doc, 'span', '', `Ngày chứng từ: ${ovMeta.statementDateDisplay}`);
+          stmtDateSpan.setAttribute('data-voucher-statement-date', 'true');
+          stmtDateSpan.setAttribute('data-readonly', 'true');
+          datesRow.append(txDateSpan, sepDot, stmtDateSpan);
+
+          const statusStrip = el(doc, 'div', 'ops-fin-pill-row');
+          statusStrip.style.marginTop = '4px';
+          if (isOutsidePc) {
+            statusStrip.setAttribute('data-outside-pc-status-layers', 'true');
+            const apprPill = el(doc, 'span', `ops-fin-pill-tag ${ovMeta.approvalTone}`, ovMeta.approvalLabel);
+            apprPill.setAttribute('data-pc-approval-status', ovMeta.approvalStatus);
+            const disbPill = el(doc, 'span', `ops-fin-pill-tag ${ovMeta.disbursementTone}`, ovMeta.disbursementLabel);
+            disbPill.setAttribute('data-pc-disbursement-status', ovMeta.disbursementStatus);
+            statusStrip.append(apprPill, disbPill);
+          }
+          if (isOffsetSource) {
+            const offPill = el(doc, 'span', 'ops-fin-pill-tag is-lavender', OFFSET_SOURCE_NOTE);
+            offPill.setAttribute('data-offset-source-badge', 'true');
+            statusStrip.appendChild(offPill);
+          }
+
           const foot = el(doc, 'div', 'ops-fin-m-card-foot');
           const canExportThis = isVoucherPdfExportable(v);
           if (vt === 'PT' && !canExportThis) {
@@ -5722,13 +6030,56 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           } else {
             foot.appendChild(el(doc, 'span', 'ops-fin-m-foot-note', v.reason || 'Chứng từ đã xác nhận'));
           }
+
+          const footBtns = el(doc, 'div', 'ops-fin-inline-flex');
+          footBtns.style.gap = '6px';
+          footBtns.style.flexWrap = 'wrap';
+
+          // Founder-only approval actions on outside-order PC in pending_approval
+          if (isOutsidePc && canApprovePaymentVoucher && ovMeta.approvalStatus === 'pending_approval') {
+            const approveBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Duyệt chi');
+            approveBtn.type = 'button';
+            approveBtn.setAttribute('data-action', 'approve-outside-pc');
+            approveBtn.setAttribute('data-voucher-no', v.voucherNo || '');
+            approveBtn.addEventListener('click', () => openApproveOutsidePcModal(v, 'approve'));
+
+            const rejectBtn = el(doc, 'button', 'ops-btn ops-btn-danger-soft ops-btn-sm', 'Từ chối');
+            rejectBtn.type = 'button';
+            rejectBtn.setAttribute('data-action', 'reject-outside-pc');
+            rejectBtn.setAttribute('data-voucher-no', v.voucherNo || '');
+            rejectBtn.addEventListener('click', () => openApproveOutsidePcModal(v, 'reject'));
+
+            footBtns.append(approveBtn, rejectBtn);
+          }
+
+          // NV007 Phương Linh-only disbursement action on Founder-approved unpaid PC
+          if (
+            isOutsidePc
+            && canDisburseApprovedPayment
+            && ovMeta.approvalStatus === 'approved_waiting_payment'
+            && ovMeta.disbursementStatus === 'unpaid'
+          ) {
+            const disbBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Xác nhận đã chuyển + UNC');
+            disbBtn.type = 'button';
+            disbBtn.setAttribute('data-action', 'mark-pc-transferred');
+            disbBtn.setAttribute('data-voucher-no', v.voucherNo || '');
+            disbBtn.addEventListener('click', () => openDisburseApprovedPcModal(v));
+            footBtns.appendChild(disbBtn);
+          }
+
           if (canExportThis) {
             const pdfBtn = el(doc, 'button', 'ops-btn ops-fin-btn-outline-terracotta ops-btn-sm', 'Xuất PDF');
             pdfBtn.type = 'button';
             pdfBtn.addEventListener('click', () => handleExportVoucherPdf(v));
-            foot.appendChild(pdfBtn);
+            footBtns.appendChild(pdfBtn);
           }
-          card.append(top, codeRow, meta, foot);
+          if (footBtns.childNodes.length > 0) {
+            foot.appendChild(footBtns);
+          }
+
+          card.append(top, codeRow, meta, datesRow);
+          if (statusStrip.childNodes.length > 0) card.appendChild(statusStrip);
+          card.appendChild(foot);
           wrap.appendChild(card);
         }
         container.appendChild(wrap);
