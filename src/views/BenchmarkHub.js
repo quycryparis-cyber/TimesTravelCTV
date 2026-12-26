@@ -33,19 +33,12 @@ import { createZoneContainer, renderZoneInto } from '../utils/ZoneRenderer.js';
 import { applyStructuralOverrides } from '../utils/LayerOverrides.js';
 import { createDynamicAnchor, renderDynamicAnchorInto, preDisposeMediaInPane } from '../utils/MediaZoneRuntime.js';
 import { buildCanonicalProductUrl } from '../utils/ProductShareLinks.js';
-import { formatVndDot, MARKUP_PRESETS_ROOM, MARKUP_PRESETS_TICKET, mountCurrencyMarkupInput } from '../utils/CurrencyMarkupInput.js';
+import { formatVndDot, MARKUP_PRESETS_ROOM, mountCurrencyMarkupInput } from '../utils/CurrencyMarkupInput.js';
 import {
   normalizeTicketsCatalogV68,
-  pickTicketCardFromPrice,
-  countTicketsByDestination,
-  formatTicketPriceCell,
-  extractTicketPriceRowsFromMirror,
-  computeTicketCartSummary,
-  detectTicketRequiresUseDate,
-  extractAudienceThreshold,
-  isTicketHeaderRowTitle,
-  extractParkQuickNotes
+  isTicketHeaderRowTitle
 } from '../utils/TicketCatalogNormalizer.js';
+import { renderTicketsViewV25 } from './TicketsViewV25.js';
 import { collectDesignFontTokens, ensureFontsLoaded } from '../utils/FontRegistry.js';
 import {
   filterVoucherCatalogHotels,
@@ -1820,8 +1813,8 @@ export function createBenchmarkHub(host, opts) {
       state.tab = 'tickets';
       state.selectedId = null;
       state.selectedItemKind = null;
-      ticketSelectedId = null;
-      ticketMarkup = 0;
+      ticketViewState.selectedId = null;
+      ticketViewState.markup = 0;
       draw();
       return true;
     }
@@ -1836,8 +1829,8 @@ export function createBenchmarkHub(host, opts) {
     state.tab = 'tickets';
     state.selectedId = null;
     state.selectedItemKind = null;
-    ticketSelectedId = tk.id;
-    ticketMarkup = 0;
+    ticketViewState.selectedId = tk.id;
+    ticketViewState.markup = 0;
     draw();
     return true;
   }
@@ -2039,8 +2032,8 @@ export function createBenchmarkHub(host, opts) {
       if (state.selectedItemKind === 'landtour') return getDedupedLandtours().find(x => x.id === state.selectedId)?.title || 'Landtour / Tour';
       return state.hotels.find(x => x.id === state.selectedId)?.hotelName || 'Khách sạn';
     }
-    if (state.tab === 'tickets' && ticketSelectedId) {
-      return (state.siteContent.tickets || []).find(x => x.id === ticketSelectedId)?.title || 'Vé vui chơi';
+    if (state.tab === 'tickets' && ticketViewState.selectedId) {
+      return (state.siteContent.tickets || []).find(x => x.id === ticketViewState.selectedId)?.title || 'Vé vui chơi';
     }
     return '';
   };
@@ -2049,7 +2042,7 @@ export function createBenchmarkHub(host, opts) {
       tab: state.tab,
       selectedId: state.selectedId,
       selectedItemKind: state.selectedItemKind,
-      ticketSelectedId,
+      ticketSelectedId: ticketViewState.selectedId,
       detailView: state.detailView,
       q: state.q,
       province: state.province,
@@ -3217,18 +3210,20 @@ export function createBenchmarkHub(host, opts) {
     return sec;
   }
 
-  let ticketSelectedId = null;
-  let ticketMarkup = 0;
-  let ticketQuery = '';
-  let ticketDestination = '';
-  let ticketGlobalUseDate = '';
-  const ticketCart = new Map();
-  const ticketParkUseDate = new Map();
-  const ticketMirrorRowsCache = new Map();
-  const ticketExpandedDetails = new Set();
-  const ticketExpandedQuickNotes = new Set();
-  let ticketShowPreview = false;
-  let ticketInquiryInFlight = false;
+  const ticketViewState = {
+    selectedId: null,
+    markup: 0,
+    query: '',
+    chipGroup: '',
+    globalUseDate: '',
+    cart: new Map(),
+    parkUseDate: new Map(),
+    mirrorRowsCache: new Map(),
+    expandedDetails: new Set(),
+    expandedQuickNotes: new Set(),
+    showPreview: false,
+    inquiryInFlight: false
+  };
 
   async function openGenericPdfExport({ kind = 'ticket', title = '', subtitle = '', destination = '', validPeriod = '', rows = [], notes = [], statusEl = null } = {}) {
     if (statusEl) statusEl.textContent = 'Đang chuẩn bị xem trước PDF…';
@@ -3281,1066 +3276,30 @@ export function createBenchmarkHub(host, opts) {
   }
 
   function renderTicketsPane(rightPane) {
-    preparePaneClear(rightPane);
-    rightPane.replaceChildren();
-    const sec = el('section', undefined, 'tt-hot-section tt-tkv2-root');
-    sec.setAttribute('data-tt-scope', 'tickets');
-    sec.setAttribute('data-tt-tickets-v2', '1');
-    const head = el('div', undefined, 'ds-sec-head');
-    head.append(tagSlot(el('h2', 'Bảng giá vé vui chơi & cáp treo Times Travel'), 'sec-title'));
-    if (opts.canWriteContent?.()) {
-      head.append(tagSlot(btn('Thêm / Sửa Vé vui chơi', () => opts.onOpenTicketsEditor?.(), 'action p4primary'), 'sec-admin-btn'));
-    }
-    sec.append(head, makeDynAnchor('tickets:top'));
-
-    const contactBar = tagSlot(el('div', undefined, 'tt-desk-callout'), 'callout-bar');
-    contactBar.append(
-      tagSlot(el('div', 'Đầu mối đặt vé vui chơi & cáp treo nhanh: Mr. Phùng Đức Toàn — 0348.191.188', 'tt-desk-callout-text'), 'callout-text'),
-      (() => { const a = tagSlot(el('a', 'Chat Zalo Mr. Toàn', 'action p4primary'), 'callout-zalo'); a.href = 'https://zalo.me/0348191188'; a.target = '_blank'; a.rel = 'noopener'; return a; })(),
-      (() => { const a = tagSlot(el('a', 'Gọi 0348.191.188', 'action soft'), 'callout-phone'); a.href = 'tel:0348191188'; return a; })()
-    );
-    sec.append(contactBar, makeDynAnchor('tickets:after-callout'));
-
-    const normalizedTickets = getNormalizedTickets();
-    const destCounts = countTicketsByDestination(normalizedTickets);
-    const destEntries = Object.entries(destCounts).sort((a, b) => a[0].localeCompare(b[0], 'vi'));
-
-    const getTicketRowsForPark = (tk) => {
-      if (!tk) return [];
-      const cached = ticketMirrorRowsCache.get(tk.id);
-      if (Array.isArray(cached) && cached.length) return cached;
-      return Array.isArray(tk.prices) ? tk.prices : [];
-    };
-
-    const makeCartKey = (parkId, row, idx) => `${String(parkId || '')}::${String(row.group || '')}::${String(row.label || '')}::${idx}`;
-
-    const resolveEffectiveCtv = (row) => {
-      if (row.priceStatus === 'FREE' || row.isFree === true) return { ctvPrice: 0, priceStatus: 'FREE' };
-      const ctv = row.ctvPrice !== undefined ? row.ctvPrice : (Number(row.agencyPrice || 0) > 0 ? Number(row.agencyPrice) : null);
-      if (Number.isSafeInteger(ctv) && ctv > 0) return { ctvPrice: ctv, priceStatus: 'CONFIRMED' };
-      return { ctvPrice: null, priceStatus: 'CONFIRM_SALES' };
-    };
-
-    const resolveTicketCtvMeta = () => {
-      const u = (typeof opts.getUser === 'function' ? opts.getUser() : null) || getEffectiveUser() || {};
-      const ctvId = String(u.ctvCode || u.staffCode || u.code || u.uid || u.email || '').trim();
-      const quoteCode = String((typeof opts.getQuoteCode === 'function' ? opts.getQuoteCode() : '') || '').trim();
-      return { ctvId, quoteCode };
-    };
-
-    const buildTicketInquiryMessage = (summary) => {
-      const { ctvId, quoteCode } = resolveTicketCtvMeta();
-      const destinations = [...new Set(summary.lines.map((l) => String(l.destination || '').trim()).filter(Boolean))];
-      const useDates = [...new Set(summary.lines.map((l) => String(l.useDate || '').trim()).filter(Boolean))];
-      const lines = ['YÊU CẦU HỎI / ĐẶT VÉ VUI CHƠI · TIMES TRAVEL'];
-      if (ctvId) lines.push(`ID CTV: ${ctvId}`);
-      if (quoteCode && !/^TIMESBK/i.test(quoteCode)) lines.push(`Mã báo giá: ${quoteCode}`);
-      if (destinations.length) lines.push(`Địa điểm: ${destinations.join(', ')}`);
-      if (useDates.length) lines.push(`Ngày sử dụng vé: ${useDates.map((d) => viDate(d)).join(', ')}`);
-      for (const ln of summary.lines) {
-        const metaParts = [
-          ln.destination ? `Địa điểm: ${ln.destination}` : '',
-          ln.group ? `Nhóm: ${ln.group}` : '',
-          ln.audienceThreshold ? `Đối tượng: ${ln.audienceThreshold}` : '',
-          ln.useDate ? `Ngày SD: ${viDate(ln.useDate)}` : '',
-          ln.timeSlot ? `Khung giờ: ${ln.timeSlot}` : ''
-        ].filter(Boolean);
-        const unitTxt = ln.priceStatus === 'FREE'
-          ? 'Miễn phí (0đ)'
-          : (ln.unitCtvPrice !== null ? `${formatVndDot(ln.unitCtvPrice)}/vé` : 'Chờ Sales xác nhận');
-        const subTotalTxt = ln.lineTotal !== null ? ` = ${formatVndDot(ln.lineTotal)}` : '';
-        lines.push(`- ${ln.parkTitle} | ${ln.label}${metaParts.length ? ` (${metaParts.join(' · ')})` : ''} × ${ln.qty} — ${unitTxt}${subTotalTxt}`);
-        const detailTxt = String(ln.detailNote || ln.condition || '').trim();
-        if (detailTxt) lines.push(`  Chi tiết gói: ${detailTxt.replace(/\n+/g, ' | ')}`);
-        if (ln.note) lines.push(`  Ghi chú vé: ${ln.note}`);
-      }
-      if (summary.confirmedTotal !== null) {
-        lines.push(`${summary.summaryLabel}: ${summary.hasPriced ? formatVndDot(summary.confirmedTotal) : 'Chờ Sales xác nhận'}`);
-      }
-      if (summary.hasUnpriced) {
-        lines.push(`Lưu ý: Có ${summary.unpricedCount} vé đang chờ Sales xác nhận giá.`);
-      }
-      const uniqueParkIds = [...new Set(summary.lines.map((l) => String(l.parkId || '').trim()).filter(Boolean))];
-      for (const pid of uniqueParkIds) {
-        const parkObj = normalizedTickets.find((t) => t.id === pid);
-        if (!parkObj) continue;
-        const mDoc = state.ticketMirrorCache.get(pid);
-        const mNorm = mDoc ? normalizeSheetMirrorPayload(mDoc?.sheetMirror || mDoc) : null;
-        const { fullNotes } = extractParkQuickNotes(parkObj, mNorm);
-        if (fullNotes.length) {
-          lines.push(`Lưu ý ${parkObj.title}: ${fullNotes.slice(0, 3).map((x) => x.replace(/\n+/g, ' | ')).join('; ')}`);
-        }
-        const shareUrl = buildCanonicalProductUrl('tickets', pid);
-        if (shareUrl) lines.push(`Link bảng giá vé (${parkObj.title}): ${shareUrl}`);
-      }
-      lines.push('', CLOSING);
-      return lines.join('\n');
-    };
-
-    const buildTicketAskPayload = (tk, mirrorDoc = null) => ({
-      kind: 'ticket',
-      productKind: 'ticket',
-      createBookingCode: false,
-      noTimesBk: true,
-      id: tk.id,
-      title: tk.title,
-      destination: tk.destination || '',
-      hotelName: tk.title,
-      province: tk.destination || '',
-      ticket: tk,
-      mirrorDoc: mirrorDoc || state.ticketMirrorCache.get(tk.id) || null
+    return renderTicketsViewV25(rightPane, {
+      doc: document,
+      state,
+      ticketState: ticketViewState,
+      opts,
+      domContracts: {
+        pricePairClass: 'tt-ticket-price-pair',
+        pricePairAttr: 'data-ticket-price-pair',
+        parkThumbClass: 'tt-tkv2-park-thumb'
+      },
+      preparePaneClear,
+      hydratePaneOverrides,
+      ensureHubV694Styles,
+      getNormalizedTickets,
+      getEffectiveUser,
+      isHubMobileViewport,
+      openHubBookingModal,
+      openGenericPdfExport,
+      tagSlot,
+      makeDynAnchor,
+      guardPrice,
+      detachImg,
+      emitStateChange
     });
-
-    // Search + Ngày sử dụng * on the SAME horizontal row (Desktop & Mobile) + Destination Filter + Markup Bar
-    ensureHubV694Styles(document);
-    const tkToolbar = el('div', undefined, 'tt-tkv2-toolbar p4input');
-    const tkTopRow = el('div', undefined, 'tt-tkv2-search-date-row');
-    tkTopRow.setAttribute('data-tt-tkv2-search-date-row', '1');
-    tkTopRow.style.display = 'flex';
-    tkTopRow.style.flexWrap = 'nowrap';
-    tkTopRow.style.alignItems = 'flex-end';
-    tkTopRow.style.gap = '8px';
-
-    const tkSearchCol = el('div', undefined, 'tt-tkv2-search-col');
-    tkSearchCol.style.flex = '1.6 1 0';
-    tkSearchCol.style.minWidth = '0';
-    const tkSearchIn = el('input', undefined, 'tt-tkv2-search tt-ticket-search');
-    tkSearchIn.type = 'search';
-    tkSearchIn.placeholder = 'Tìm tên khu vui chơi / vé cáp treo…';
-    tkSearchIn.setAttribute('aria-label', 'Tìm tên khu vui chơi / vé cáp treo');
-    tkSearchIn.value = ticketQuery || state.q || '';
-    tkSearchCol.append(tkSearchIn);
-
-    const tkDateCol = el('div', undefined, 'tt-tkv2-date-col');
-    tkDateCol.setAttribute('data-tt-tkv2-top-date-field', '1');
-    tkDateCol.style.flex = '1 1 0';
-    tkDateCol.style.minWidth = '124px';
-    const tkDateLbl = el('label', undefined, 'tt-tkv2-top-date-lbl');
-    tkDateLbl.setAttribute('for', 'tt-tkv2-global-use-date');
-    tkDateLbl.append(document.createTextNode('Ngày sử dụng '), el('span', '*', 'tt-req-star'));
-    const tkGlobalDateIn = el('input', undefined, 'tt-tkv2-date-input tt-tkv2-top-date-input');
-    tkGlobalDateIn.type = 'date';
-    tkGlobalDateIn.id = 'tt-tkv2-global-use-date';
-    tkGlobalDateIn.setAttribute('data-tt-tkv2-global-use-date', '1');
-    tkGlobalDateIn.setAttribute('data-ticket-use-date', '1');
-    tkGlobalDateIn.setAttribute('aria-label', 'Ngày sử dụng');
-    // Chốt [5.1]: KHÔNG mặc định ngày hôm nay — bỏ trống khi chưa chọn
-    tkGlobalDateIn.value = ticketGlobalUseDate || '';
-    tkDateCol.append(tkDateLbl, tkGlobalDateIn);
-    tkTopRow.append(tkSearchCol, tkDateCol);
-
-    const dateRemindEl = el('p', '', 'tt-tkv2-date-remind');
-    dateRemindEl.setAttribute('data-tt-tkv2-date-remind', '1');
-    dateRemindEl.setAttribute('role', 'alert');
-    dateRemindEl.hidden = true;
-
-    const clearTicketDateRemind = () => {
-      dateRemindEl.hidden = true;
-      dateRemindEl.textContent = '';
-      tkGlobalDateIn.classList.remove('is-missing-date');
-      tkGlobalDateIn.removeAttribute('aria-invalid');
-    };
-
-    const syncGlobalTicketDate = (nextDateRaw) => {
-      const nextDate = String(nextDateRaw || '').trim();
-      ticketGlobalUseDate = nextDate;
-      if (tkGlobalDateIn.value !== nextDate) tkGlobalDateIn.value = nextDate;
-      for (const item of ticketCart.values()) {
-        item.useDate = nextDate;
-        if (item.parkId) ticketParkUseDate.set(item.parkId, nextDate);
-      }
-      if (ticketSelectedId) ticketParkUseDate.set(ticketSelectedId, nextDate);
-      for (const parkDateIn of sec.querySelectorAll('[data-tt-tkv2-use-date]')) {
-        if (parkDateIn.value !== nextDate) parkDateIn.value = nextDate;
-      }
-      if (nextDate) clearTicketDateRemind();
-      renderCartBar();
-    };
-    tkGlobalDateIn.onchange = () => syncGlobalTicketDate(tkGlobalDateIn.value);
-    tkGlobalDateIn.oninput = () => syncGlobalTicketDate(tkGlobalDateIn.value);
-
-    const hasResolvedTicketUseDate = () => {
-      if (String(ticketGlobalUseDate || '').trim()) return true;
-      const items = [...ticketCart.values()].filter((x) => x && x.qty > 0);
-      if (!items.length) return false;
-      return items.every((item) => Boolean(String(item.useDate || ticketParkUseDate.get(item.parkId) || '').trim()));
-    };
-
-    const requireTicketUseDateOrFocus = () => {
-      if (hasResolvedTicketUseDate()) return true;
-      // Chốt [5.1]: Giữ nguyên 100% số lượng vé, không tự điền hôm nay, cuộn mượt + focus + showPicker + nhắc gọn
-      dateRemindEl.textContent = 'Vui lòng chọn Ngày sử dụng * để tiếp tục (toàn bộ số lượng vé đã chọn vẫn được giữ nguyên).';
-      dateRemindEl.hidden = false;
-      tkGlobalDateIn.classList.add('is-missing-date');
-      tkGlobalDateIn.setAttribute('aria-invalid', 'true');
-      try {
-        tkGlobalDateIn.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-      } catch (_) {}
-      try {
-        tkGlobalDateIn.focus?.({ preventScroll: true });
-      } catch (_) {
-        try { tkGlobalDateIn.focus?.(); } catch (__) {}
-      }
-      try {
-        if (typeof tkGlobalDateIn.showPicker === 'function') tkGlobalDateIn.showPicker();
-      } catch (_) {}
-      return false;
-    };
-
-    const destBar = el('div', undefined, 'tt-tkv2-dest-bar');
-    destBar.setAttribute('data-tt-tkv2-dest-bar', '1');
-    const renderDestPills = () => {
-      destBar.replaceChildren();
-      const allPill = btn(`Tất cả (${normalizedTickets.length})`, () => {
-        ticketDestination = '';
-        renderDestPills();
-        renderV2Content();
-      }, !ticketDestination ? 'tt-tkv2-pill active' : 'tt-tkv2-pill');
-      allPill.setAttribute('data-ticket-dest', '');
-      destBar.append(allPill);
-      for (const [destName, cnt] of destEntries) {
-        const dPill = btn(`${destName} (${cnt})`, () => {
-          ticketDestination = destName;
-          renderDestPills();
-          renderV2Content();
-        }, ticketDestination === destName ? 'tt-tkv2-pill active' : 'tt-tkv2-pill');
-        dPill.setAttribute('data-ticket-dest', destName);
-        destBar.append(dPill);
-      }
-    };
-
-    const mkBar = el('div', undefined, 'tt-markup-bar tt-markup-compact tt-tkv2-markup');
-    const mkRow = el('div', undefined, 'tt-markup-row');
-    const mkLblEl = el('span', 'Cộng lãi:', 'tt-markup-lbl');
-    mkLblEl.setAttribute('data-tt-ticket-markup-label', '1');
-    mkRow.append(mkLblEl);
-    const stepTicketMarkup = (direction) => {
-      const presets = MARKUP_PRESETS_TICKET;
-      const cur = Math.max(0, Number(ticketMarkup || 0));
-      let next = cur;
-      if (direction > 0) {
-        const higher = presets.find((p) => p > cur);
-        next = higher !== undefined ? higher : cur + 20000;
-      } else {
-        const lower = [...presets].reverse().find((p) => p < cur);
-        next = lower !== undefined ? lower : 0;
-      }
-      tkCmi.setValue(next, { silent: false });
-    };
-    const mkDecBtn = btn('−', () => stepTicketMarkup(-1), 'tt-tkv2-markup-step');
-    mkDecBtn.setAttribute('aria-label', 'Giảm mức cộng lãi');
-    mkDecBtn.setAttribute('data-tt-tk-markup-dec', '1');
-    const mkIncBtn = btn('+', () => stepTicketMarkup(1), 'tt-tkv2-markup-step');
-    mkIncBtn.setAttribute('aria-label', 'Tăng mức cộng lãi');
-    mkIncBtn.setAttribute('data-tt-tk-markup-inc', '1');
-    const tkCmiHost = el('div', undefined, 'tt-markup-cmi-host');
-    const tkCmi = mountCurrencyMarkupInput(tkCmiHost, {
-      value: ticketMarkup || 0,
-      presets: MARKUP_PRESETS_TICKET,
-      showPresets: true,
-      placeholder: '0đ',
-      ariaLabel: 'Cộng lãi vé vui chơi',
-      onChange: (nextVal) => {
-        ticketMarkup = Math.max(0, Number(nextVal || 0));
-        renderV2Content();
-      }
-    });
-    detachImg.push(() => tkCmi.destroy());
-    mkRow.append(mkDecBtn, tkCmiHost, mkIncBtn, el('span', '/vé', 'tt-markup-unit'));
-    mkBar.append(mkRow);
-
-    tkToolbar.append(tkTopRow, dateRemindEl, destBar, mkBar);
-    sec.append(tkToolbar);
-
-    const filterSummary = el('p', '', 'p4note tt-ticket-filter-summary');
-    const mainHost = el('div', undefined, 'tt-tkv2-main');
-    const cartBarHost = el('div', undefined, 'tt-tkv2-cart-host');
-    sec.append(filterSummary, mainHost, cartBarHost, makeDynAnchor('tickets:bottom'));
-
-    const ensureMirrorLoaded = (tk) => {
-      if (!tk || !tk.mirrorDocId || typeof opts.loadTicketMirror !== 'function') return;
-      if (state.ticketMirrorCache.has(tk.id)) return;
-      state.ticketMirrorCache.set(tk.id, null);
-      Promise.resolve(opts.loadTicketMirror(tk.mirrorDocId)).then((mDoc) => {
-        if (!mDoc) return;
-        state.ticketMirrorCache.set(tk.id, mDoc);
-        const norm = normalizeSheetMirrorPayload(mDoc?.sheetMirror || mDoc);
-        const extracted = extractTicketPriceRowsFromMirror(norm, tk);
-        if (extracted.length) {
-          ticketMirrorRowsCache.set(tk.id, extracted);
-          renderV2Content();
-        }
-      }).catch(() => {});
-    };
-
-    const renderParkTicketRows = (tk, container) => {
-      container.replaceChildren();
-      ensureMirrorLoaded(tk);
-      const rows = getTicketRowsForPark(tk);
-      const parkNeedsDate = Boolean(tk.requiresUseDate) || rows.some((r) => Boolean(r.requiresUseDate) || detectTicketRequiresUseDate(r));
-
-      const pHead = el('div', undefined, 'tt-tkv2-park-head');
-      const pInfo = el('div', undefined, 'tt-tkv2-park-info');
-      const tkThumbUrl = normalizeMediaUrl(tk.thumbnail || '');
-      if (tkThumbUrl) {
-        const tkThumbWrap = el('div', undefined, 'tt-tkv2-park-thumb');
-        const tkImg = el('img');
-        tkImg.src = tkThumbUrl;
-        tkImg.alt = tk.title || 'Ảnh vé vui chơi';
-        tkImg.loading = 'lazy';
-        tkImg.decoding = 'async';
-        tkImg.style.width = '88px';
-        tkImg.style.height = '60px';
-        tkImg.style.objectFit = 'cover';
-        tkImg.style.borderRadius = '8px';
-        tkImg.style.marginBottom = '6px';
-        tkImg.onerror = () => { tkThumbWrap.remove(); };
-        tkThumbWrap.append(tkImg);
-        pInfo.append(tkThumbWrap);
-      }
-      pInfo.append(
-        el('span', tk.destination || 'VÉ VUI CHƠI', 'tt-eyebrow-dark'),
-        el('h3', tk.title || 'Bảng giá vé', 'tt-tkv2-park-title')
-      );
-      const pActs = el('div', undefined, 'p4controls tt-tkv2-park-acts');
-      const getParkMirrorNorm = () => {
-        const cm = state.ticketMirrorCache.get(tk.id);
-        return cm ? normalizeSheetMirrorPayload(cm?.sheetMirror || cm) : null;
-      };
-      const copyBtn = btn('Sao chép báo giá', () => {
-        const parkSelected = [...ticketCart.values()].filter((x) => x.parkId === tk.id && x.qty > 0);
-        const lines = [`BÁO GIÁ VÉ VUI CHƠI · ${tk.title}`, tk.destination ? `Địa điểm: ${tk.destination}` : ''];
-        const parkDate = ticketParkUseDate.get(tk.id) || parkSelected.find((x) => x.useDate)?.useDate || '';
-        if (parkDate) lines.push(`Ngày sử dụng vé: ${viDate(parkDate)}`);
-        if (parkSelected.length) {
-          const parkSum = computeTicketCartSummary(parkSelected, { markup: ticketMarkup });
-          for (const ln of parkSum.lines) {
-            const pTxt = ln.priceStatus === 'FREE'
-              ? 'Miễn phí (0đ)'
-              : (ln.unitCtvPrice !== null ? `${formatVndDot(ln.unitCtvPrice)}/vé` : 'Chờ Sales xác nhận');
-            const subTxt = ln.lineTotal !== null ? ` = ${formatVndDot(ln.lineTotal)}` : '';
-            lines.push(`- ${ln.label} × ${ln.qty}: ${pTxt}${subTxt}`);
-            const dNote = String(ln.detailNote || ln.condition || '').trim();
-            if (dNote) lines.push(`  Chi tiết gói: ${dNote.replace(/\n+/g, ' | ')}`);
-            if (ln.note) lines.push(`  Ghi chú vé: ${ln.note}`);
-          }
-          if (parkSum.confirmedTotal !== null && parkSum.hasPriced) {
-            lines.push(`${parkSum.summaryLabel}: ${formatVndDot(parkSum.confirmedTotal)}`);
-          }
-        } else {
-          for (const pr of rows) {
-            const eff = resolveEffectiveCtv(pr);
-            const pTxt = eff.priceStatus === 'FREE'
-              ? 'Miễn phí (0đ)'
-              : (eff.ctvPrice !== null ? formatVndDot(eff.ctvPrice + ticketMarkup) : 'Chờ Sales xác nhận');
-            lines.push(`- ${pr.label || 'Vé'}: ${pTxt}`);
-            const dNote = String(pr.detailNote || pr.condition || '').trim();
-            if (dNote) lines.push(`  Chi tiết gói: ${dNote.replace(/\n+/g, ' | ')}`);
-          }
-        }
-        const { fullNotes } = extractParkQuickNotes(tk, getParkMirrorNorm());
-        if (fullNotes.length) {
-          lines.push('Lưu ý khu vé:');
-          for (const fn of fullNotes) lines.push(`  - ${fn.replace(/\n+/g, ' | ')}`);
-        }
-        const shareUrl = buildCanonicalProductUrl('tickets', tk.id);
-        if (shareUrl) lines.push(`Link bảng giá vé: ${shareUrl}`);
-        lines.push('', CLOSING);
-        opts.onCopy?.(lines.filter(Boolean).join('\n'));
-      }, 'action soft');
-      const pdfBtn = btn('Xuất PDF', () => {
-        const parkSelected = [...ticketCart.values()].filter((x) => x.parkId === tk.id && x.qty > 0);
-        const sourceRows = parkSelected.length ? parkSelected : rows;
-        const pdfRows = sourceRows.map((pr) => {
-          const eff = resolveEffectiveCtv(pr);
-          const qtySuffix = pr.qty > 0 ? ` (×${pr.qty})` : '';
-          return {
-            label: `${pr.label || 'Vé'}${qtySuffix}`,
-            retailPrice: Number(pr.publicPrice ?? pr.retailPrice ?? 0),
-            sellingPrice: eff.ctvPrice !== null && eff.ctvPrice > 0 ? eff.ctvPrice + ticketMarkup : 0,
-            unit: pr.unit || 'vé',
-            note: String(pr.detailNote || pr.condition || '').trim()
-          };
-        });
-        const selectedNotes = [];
-        for (const pr of sourceRows) {
-          const dNote = String(pr.detailNote || pr.condition || '').trim();
-          const cNote = String(pr.note || '').trim();
-          if (dNote) selectedNotes.push(`${pr.label || 'Vé'}: ${dNote.replace(/\n+/g, ' | ')}`);
-          if (cNote) selectedNotes.push(`Ghi chú (${pr.label || 'Vé'}): ${cNote}`);
-        }
-        const { fullNotes } = extractParkQuickNotes(tk, getParkMirrorNorm());
-        openGenericPdfExport({
-          kind: 'ticket',
-          title: tk.title || 'Bảng giá vé vui chơi',
-          subtitle: tk.destination || '',
-          destination: tk.destination || '',
-          rows: pdfRows,
-          notes: [...selectedNotes, ...fullNotes].filter(Boolean)
-        });
-      }, 'action soft');
-      pdfBtn.setAttribute('data-tt-export-ticket-pdf', '1');
-      const linkBtn = btn('Sao chép liên kết', () => {
-        const shareUrl = buildCanonicalProductUrl('tickets', tk.id);
-        if (shareUrl) opts.onCopy?.(shareUrl);
-      }, 'action soft');
-      const askSalesParkBtn = btn('Hỏi vé với Sales', () => {
-        opts.onAskSales?.(buildTicketAskPayload(tk));
-      }, 'action soft');
-      pActs.append(copyBtn, pdfBtn, linkBtn, askSalesParkBtn);
-      pHead.append(pInfo, pActs);
-      container.append(pHead);
-
-      if (parkNeedsDate) {
-        const dateWrap = el('div', undefined, 'tt-tkv2-date-wrap');
-        const dateLbl = el('label', 'Ngày sử dụng (bắt buộc để tính tổng):', 'tt-tkv2-date-lbl');
-        const dateIn = el('input', undefined, 'tt-tkv2-date-input');
-        dateIn.type = 'date';
-        dateIn.setAttribute('data-tt-tkv2-use-date', String(tk.id || ''));
-        dateIn.value = ticketParkUseDate.get(tk.id) || ticketGlobalUseDate || '';
-        dateIn.onchange = () => {
-          const nextDate = String(dateIn.value || '').trim();
-          ticketParkUseDate.set(tk.id, nextDate);
-          ticketGlobalUseDate = nextDate;
-          if (tkGlobalDateIn.value !== nextDate) tkGlobalDateIn.value = nextDate;
-          for (const item of ticketCart.values()) {
-            if (item.parkId === tk.id || !item.useDate) item.useDate = nextDate;
-          }
-          if (nextDate) clearTicketDateRemind();
-          renderCartBar();
-        };
-        dateWrap.append(dateLbl, dateIn);
-        container.append(dateWrap);
-      }
-
-      const listBox = guardPrice(el('div', undefined, 'tt-tkv2-rows'));
-      if (!rows.length) {
-        listBox.append(el('p', tk.shortDesc || 'Chưa có hạng vé hiển thị. Nhắn Sales để nhận giá mới nhất.', 'p4note'));
-      } else {
-        let lastGroup = '';
-        rows.forEach((pr, idx) => {
-          const grp = String(pr.group || '').trim();
-          if (grp && grp !== lastGroup) {
-            listBox.append(el('div', grp, 'tt-tkv2-group-hdr'));
-            lastGroup = grp;
-          }
-          const cartKey = makeCartKey(tk.id, pr, idx);
-          const existing = ticketCart.get(cartKey);
-          const curQty = existing ? existing.qty : 0;
-          const eff = resolveEffectiveCtv(pr);
-          const pubVal = pr.publicPrice !== undefined ? pr.publicPrice : (Number(pr.retailPrice || 0) > 0 ? Number(pr.retailPrice) : null);
-          const threshold = pr.audienceThreshold || extractAudienceThreshold(pr.label, pr.condition, `${tk.title || ''} ${tk.parkGroupKey || ''}`);
-          const rowNeedsDate = parkNeedsDate || Boolean(pr.requiresUseDate);
-          const rowDetailText = String(pr.detailNote || pr.condition || '').trim();
-
-          const rowEl = el('div', undefined, 'tt-tkv2-row' + (curQty > 0 ? ' selected' : ''));
-          rowEl.setAttribute('data-tt-tkv2-row', cartKey);
-
-          const infoCol = el('div', undefined, 'tt-tkv2-row-info');
-          const titleLine = el('div', pr.label || 'Giá vé', 'tt-tkv2-row-title');
-          infoCol.append(titleLine);
-          const metaLine = el('div', undefined, 'tt-tkv2-row-meta');
-          if (threshold) metaLine.append(el('span', threshold, 'tt-tkv2-tag'));
-          if (pr.timeSlot) metaLine.append(el('span', pr.timeSlot, 'tt-tkv2-tag'));
-          if (rowNeedsDate) metaLine.append(el('span', 'Theo ngày sử dụng', 'tt-tkv2-tag warn'));
-          if (metaLine.childElementCount) infoCol.append(metaLine);
-          // T21-M17: Only show small inline "Chi tiết" toggle link when column I / detail note actually has data.
-          // Expanding/collapsing toggles inline without opening a modal or losing selected ticket quantities!
-          if (rowDetailText) {
-            const isOpen = ticketExpandedDetails.has(cartKey);
-            const detailWrap = el('div', undefined, 'tt-tkv2-detail-wrap');
-            const detailBtn = el('button', undefined, 'tt-tkv2-detail-link');
-            detailBtn.type = 'button';
-            detailBtn.setAttribute('data-tt-tkv2-detail-toggle', cartKey);
-            detailBtn.setAttribute('aria-expanded', String(isOpen));
-            const arrowSpan = el('span', isOpen ? '▴' : '▾', 'tt-tkv2-detail-arrow');
-            detailBtn.append(el('span', 'Chi tiết'), arrowSpan);
-
-            const detailBody = el('div', rowDetailText, 'tt-tkv2-detail-body tt-tkv2-row-cond');
-            detailBody.setAttribute('data-tt-tkv2-detail-body', cartKey);
-            detailBody.hidden = !isOpen;
-
-            detailBtn.onclick = (ev) => {
-              ev.stopPropagation();
-              const nextOpen = !ticketExpandedDetails.has(cartKey);
-              if (nextOpen) ticketExpandedDetails.add(cartKey);
-              else ticketExpandedDetails.delete(cartKey);
-              detailBody.hidden = !nextOpen;
-              detailBtn.setAttribute('aria-expanded', String(nextOpen));
-              arrowSpan.textContent = nextOpen ? '▴' : '▾';
-            };
-            detailWrap.append(detailBtn, detailBody);
-            infoCol.append(detailWrap);
-          }
-
-          const pricePair = el('div', undefined, 'tt-tkv2-price-pair tt-ticket-price-pair');
-          pricePair.setAttribute('data-ticket-price-pair', '1');
-          const ctvCol = el('div', undefined, 'tt-tkv2-price-col ctv');
-          ctvCol.append(el('span', 'Giá CTV', 'tt-tkv2-price-lbl'));
-          const ctvTxt = eff.priceStatus === 'FREE'
-            ? 'Miễn phí (0đ)'
-            : (eff.ctvPrice !== null ? formatVndDot(eff.ctvPrice + ticketMarkup) : 'Chờ Sales xác nhận');
-          const ctvValEl = el('strong', ctvTxt, 'tt-tkv2-price-val' + (eff.priceStatus === 'CONFIRM_SALES' ? ' pending' : ''));
-          ctvCol.append(ctvValEl);
-
-          const pubCol = el('div', undefined, 'tt-tkv2-price-col pub');
-          pubCol.append(el('span', 'Giá công bố', 'tt-tkv2-price-lbl'));
-          pubCol.append(el('strong', pubVal ? formatVndDot(pubVal) : '—', 'tt-tkv2-price-val'));
-          pricePair.append(ctvCol, pubCol);
-
-          const qtyCol = el('div', undefined, 'tt-tkv2-qty-ctrl');
-          const updateQty = (delta) => {
-            const prev = ticketCart.get(cartKey);
-            const nextQty = Math.max(0, (prev ? prev.qty : 0) + delta);
-            if (nextQty <= 0) {
-              ticketCart.delete(cartKey);
-            } else {
-              ticketCart.set(cartKey, {
-                key: cartKey,
-                parkId: tk.id,
-                parkTitle: tk.title || 'Vé vui chơi',
-                destination: tk.destination || '',
-                group: grp,
-                label: pr.label || 'Giá vé',
-                variant: pr.variant || '',
-                timeSlot: pr.timeSlot || '',
-                audienceThreshold: threshold,
-                condition: rowDetailText,
-                detailNote: rowDetailText,
-                ctvPrice: eff.ctvPrice,
-                publicPrice: pubVal,
-                priceStatus: eff.priceStatus,
-                requiresUseDate: rowNeedsDate,
-                useDate: ticketParkUseDate.get(tk.id) || ticketGlobalUseDate || '',
-                qty: nextQty,
-                note: prev?.note || ''
-              });
-            }
-            qtyValEl.textContent = String(nextQty);
-            minusBtn.disabled = nextQty <= 0;
-            rowEl.classList.toggle('selected', nextQty > 0);
-            renderCartBar();
-          };
-          const minusBtn = btn('−', () => updateQty(-1), 'tt-tkv2-qty-btn');
-          minusBtn.setAttribute('aria-label', `Giảm số lượng ${pr.label}`);
-          minusBtn.disabled = curQty <= 0;
-          const qtyValEl = el('span', String(curQty), 'tt-tkv2-qty-val');
-          qtyValEl.setAttribute('data-tt-tkv2-qty', cartKey);
-          const plusBtn = btn('+', () => updateQty(1), 'tt-tkv2-qty-btn');
-          plusBtn.setAttribute('aria-label', `Tăng số lượng ${pr.label}`);
-          plusBtn.setAttribute('data-tt-tkv2-add', cartKey);
-          qtyCol.append(minusBtn, qtyValEl, plusBtn);
-
-          rowEl.append(infoCol, pricePair, qtyCol);
-          listBox.append(rowEl);
-        });
-      }
-      container.append(listBox);
-
-      const cachedMirror = state.ticketMirrorCache.get(tk.id);
-      const mirrorNorm = cachedMirror ? normalizeSheetMirrorPayload(cachedMirror?.sheetMirror || cachedMirror) : null;
-      const { quickSummary, fullNotes } = extractParkQuickNotes(tk, mirrorNorm);
-      const mirrorTextBlocks = Array.isArray(mirrorNorm?.blocks)
-        ? mirrorNorm.blocks.filter((b) => b && b.type === 'text_block' && Array.isArray(b.lines) && b.lines.length)
-        : [];
-      if (fullNotes.length || mirrorTextBlocks.length) {
-        const parkNotesKey = String(tk.id || tk.parkGroupKey || tk.title || 'park');
-        const notesExpanded = ticketExpandedQuickNotes.has(parkNotesKey);
-        const notesCard = el('div', undefined, 'tt-tkv2-notes-box tt-tkv2-quick-notes-card');
-        notesCard.setAttribute('data-tt-tkv2-quick-notes', parkNotesKey);
-
-        const nHead = el('div', undefined, 'tt-tkv2-quick-notes-head');
-        nHead.append(el('h4', 'Lưu ý nhanh'));
-        const toggleParkNotesBtn = el('button', undefined, 'tt-tkv2-detail-link tt-tkv2-park-notes-toggle');
-        toggleParkNotesBtn.type = 'button';
-        toggleParkNotesBtn.setAttribute('data-tt-tkv2-park-notes-toggle', parkNotesKey);
-        toggleParkNotesBtn.setAttribute('aria-expanded', String(notesExpanded));
-        const nArrow = el('span', notesExpanded ? '▴' : '▾', 'tt-tkv2-detail-arrow');
-        toggleParkNotesBtn.append(el('span', 'Chi tiết'), nArrow);
-        nHead.append(toggleParkNotesBtn);
-        notesCard.append(nHead);
-
-        if (quickSummary.length) {
-          const previewBox = el('div', undefined, 'tt-tkv2-quick-notes-preview');
-          previewBox.setAttribute('data-tt-tkv2-park-notes-preview', parkNotesKey);
-          for (const sLine of quickSummary) {
-            previewBox.append(el('p', sLine, 'tt-tkv2-quick-notes-line'));
-          }
-          notesCard.append(previewBox);
-        }
-
-        const fullBox = el('div', undefined, 'tt-tkv2-quick-notes-full');
-        fullBox.setAttribute('data-tt-tkv2-park-notes-full', parkNotesKey);
-        fullBox.hidden = !notesExpanded;
-        if (fullNotes.length) {
-          const ul = el('ul', undefined, 'tt-policy-list');
-          for (const ln of fullNotes) {
-            const li = el('li', ln);
-            li.style.whiteSpace = 'pre-line';
-            ul.append(li);
-          }
-          fullBox.append(ul);
-        }
-        for (const blk of mirrorTextBlocks) {
-          fullBox.append(renderMirrorTextBlock(document, blk.lines));
-        }
-        toggleParkNotesBtn.onclick = (ev) => {
-          ev.stopPropagation();
-          const nextOpen = !ticketExpandedQuickNotes.has(parkNotesKey);
-          if (nextOpen) ticketExpandedQuickNotes.add(parkNotesKey);
-          else ticketExpandedQuickNotes.delete(parkNotesKey);
-          fullBox.hidden = !nextOpen;
-          toggleParkNotesBtn.setAttribute('aria-expanded', String(nextOpen));
-          nArrow.textContent = nextOpen ? '▴' : '▾';
-        };
-        notesCard.append(fullBox);
-        container.append(notesCard);
-      }
-    };
-
-    const renderPreviewMode = () => {
-      mainHost.replaceChildren();
-      cartBarHost.replaceChildren();
-      const summary = computeTicketCartSummary([...ticketCart.values()], { markup: ticketMarkup });
-      const prevWrap = el('article', undefined, 'p4block tt-tkv2-preview');
-      prevWrap.setAttribute('data-tt-tkv2-preview', '1');
-
-      const pHead = el('div', undefined, 'ds-sec-head');
-      pHead.append(
-        el('h3', 'Xem trước yêu cầu Hỏi Sales (Vé vui chơi)'),
-        btn('Sửa vé', () => {
-          ticketShowPreview = false;
-          renderV2Content();
-        }, 'action soft tt-tkv2-edit-btn')
-      );
-      pHead.lastChild.setAttribute('data-tt-tkv2-edit', '1');
-      prevWrap.append(pHead);
-
-      if (!summary.lines.length) {
-        prevWrap.append(el('p', 'Chưa có vé nào được chọn. Bấm "Sửa vé" để chọn loại vé.', 'p4note'));
-        mainHost.append(prevWrap);
-        return;
-      }
-
-      // The 19 (#18 P1): Always provide a dedicated Ngày sử dụng vé picker inside Ticket Preview
-      const curUseDate = summary.lines.find((l) => l.useDate)?.useDate || ticketGlobalUseDate || '';
-      const prevDateWrap = el('div', undefined, 'tt-tkv2-date-wrap tt-tkv2-prev-date-wrap');
-      const prevDateLbl = el('label', 'Ngày sử dụng vé:', 'tt-tkv2-date-lbl');
-      const prevDateIn = el('input', undefined, 'tt-tkv2-date-input');
-      prevDateIn.type = 'date';
-      prevDateIn.setAttribute('data-tt-tkv2-preview-use-date', '1');
-      prevDateIn.setAttribute('aria-label', 'Ngày sử dụng vé');
-      prevDateIn.value = curUseDate;
-      prevDateIn.onchange = () => {
-        const nextDate = String(prevDateIn.value || '').trim();
-        ticketGlobalUseDate = nextDate;
-        if (tkGlobalDateIn.value !== nextDate) tkGlobalDateIn.value = nextDate;
-        for (const item of ticketCart.values()) {
-          item.useDate = nextDate;
-          if (item.parkId) ticketParkUseDate.set(item.parkId, nextDate);
-        }
-        renderPreviewMode();
-      };
-      prevDateWrap.append(prevDateLbl, prevDateIn);
-      prevWrap.append(prevDateWrap);
-
-      const { ctvId: prevCtvId, quoteCode: prevQuoteCode } = resolveTicketCtvMeta();
-      const prevDestinations = [...new Set(summary.lines.map((l) => String(l.destination || '').trim()).filter(Boolean))];
-      const prevMetaBits = [
-        prevDestinations.length ? `Địa điểm: ${prevDestinations.join(', ')}` : '',
-        curUseDate ? `Ngày sử dụng: ${viDate(curUseDate)}` : '',
-        prevCtvId ? `ID CTV: ${prevCtvId}` : '',
-        (prevQuoteCode && !/^TIMESBK/i.test(prevQuoteCode)) ? `Mã BG: ${prevQuoteCode}` : ''
-      ].filter(Boolean);
-      if (prevMetaBits.length) {
-        const metaBar = el('p', prevMetaBits.join(' · '), 'p4note tt-tkv2-prev-meta');
-        metaBar.setAttribute('data-tt-tkv2-prev-meta', '1');
-        prevWrap.append(metaBar);
-      }
-
-      const linesList = el('div', undefined, 'tt-tkv2-prev-lines');
-      for (const ln of summary.lines) {
-        const itemBox = el('div', undefined, 'tt-tkv2-prev-item');
-        const topRow = el('div', undefined, 'tt-tkv2-prev-item-top');
-        const desc = el('div', undefined, 'tt-tkv2-prev-item-desc');
-        desc.append(el('strong', `${ln.parkTitle} — ${ln.label}`));
-        const subMeta = [
-          ln.group || '',
-          ln.audienceThreshold ? `Ngưỡng: ${ln.audienceThreshold}` : '',
-          ln.useDate ? `Ngày SD: ${viDate(ln.useDate)}` : (ln.requiresUseDate ? 'Chưa chọn ngày sử dụng' : ''),
-          ln.timeSlot ? `Giờ: ${ln.timeSlot}` : ''
-        ].filter(Boolean).join(' · ');
-        if (subMeta) desc.append(el('small', subMeta, 'p4note'));
-        const lnDetail = String(ln.detailNote || ln.condition || '').trim();
-        if (lnDetail) {
-          const detEl = el('div', `Chi tiết gói: ${lnDetail}`, 'tt-tkv2-prev-detail');
-          detEl.style.whiteSpace = 'pre-line';
-          desc.append(detEl);
-        }
-        const priceCol = el('div', undefined, 'tt-tkv2-prev-item-price');
-        const unitLabel = ln.priceStatus === 'FREE'
-          ? 'Miễn phí (0đ)'
-          : (ln.unitCtvPrice !== null ? `${formatVndDot(ln.unitCtvPrice)} × ${ln.qty}` : `Chờ Sales xác nhận × ${ln.qty}`);
-        priceCol.append(el('strong', unitLabel));
-        if (ln.lineTotal !== null) {
-          priceCol.append(el('small', formatVndDot(ln.lineTotal), 'p4note'));
-        }
-        topRow.append(desc, priceCol);
-
-        const noteToggleWrap = el('div', undefined, 'tt-tkv2-note-wrap');
-        const noteInput = el('input', undefined, 'tt-tkv2-note-input');
-        noteInput.type = 'text';
-        noteInput.placeholder = 'Nhập ghi chú riêng cho loại vé này…';
-        noteInput.value = ln.note || '';
-        noteInput.hidden = !ln.note;
-        noteInput.setAttribute('data-tt-tkv2-note-input', ln.key);
-        noteInput.oninput = () => {
-          const cur = ticketCart.get(ln.key);
-          if (cur) cur.note = noteInput.value;
-        };
-        const noteToggleBtn = btn('+ Ghi chú cho vé', () => {
-          noteInput.hidden = !noteInput.hidden;
-          if (!noteInput.hidden) noteInput.focus();
-        }, 'tt-tkv2-note-toggle');
-        noteToggleBtn.setAttribute('data-tt-tkv2-note-toggle', ln.key);
-        noteToggleWrap.append(noteToggleBtn, noteInput);
-
-        itemBox.append(topRow, noteToggleWrap);
-        linesList.append(itemBox);
-      }
-      prevWrap.append(linesList);
-
-      const totBox = el('div', undefined, 'tt-tkv2-prev-total');
-      totBox.append(el('span', summary.summaryLabel, 'tt-tkv2-summary-lbl'));
-      const totalAmtText = summary.missingUseDate
-        ? 'Chưa chọn ngày sử dụng'
-        : (summary.hasPriced ? formatVndDot(summary.confirmedTotal) : 'Chờ Sales xác nhận');
-      totBox.append(el('strong', totalAmtText, 'tt-tkv2-summary-val'));
-      prevWrap.append(totBox);
-
-      const statusMsg = el('p', '', 'p4note tt-tkv2-submit-status');
-      statusMsg.setAttribute('role', 'status');
-
-      const submitBtn = btn('Gửi yêu cầu', async () => {
-        if (ticketInquiryInFlight) return;
-        const freshSummary = computeTicketCartSummary([...ticketCart.values()], { markup: ticketMarkup });
-        if (freshSummary.missingUseDate) {
-          statusMsg.textContent = 'Vui lòng chọn ngày sử dụng cho các vé yêu cầu ngày trước khi gửi.';
-          return;
-        }
-        // Re-verify prices against current catalog before sending
-        for (const item of ticketCart.values()) {
-          const park = normalizedTickets.find((t) => t.id === item.parkId);
-          if (!park) continue;
-          const rows = getTicketRowsForPark(park);
-          const match = rows.find((r) => r.label === item.label && String(r.group || '') === String(item.group || ''));
-          if (match) {
-            const eff = resolveEffectiveCtv(match);
-            item.ctvPrice = eff.ctvPrice;
-            item.priceStatus = eff.priceStatus;
-          }
-        }
-        const verifiedSummary = computeTicketCartSummary([...ticketCart.values()], { markup: ticketMarkup });
-        const message = buildTicketInquiryMessage(verifiedSummary);
-        const firstLine = verifiedSummary.lines[0];
-        const firstPark = normalizedTickets.find((t) => t.id === firstLine?.parkId) || normalizedTickets[0];
-        const { ctvId, quoteCode } = resolveTicketCtvMeta();
-        const sharedUseDate = verifiedSummary.lines.find((l) => l.useDate)?.useDate || '';
-        const payload = {
-          kind: 'ticket',
-          productKind: 'ticket',
-          createBookingCode: false,
-          noTimesBk: true,
-          id: firstPark?.id || 'ticket-inquiry',
-          title: firstPark?.title || 'Yêu cầu Vé vui chơi',
-          hotelName: firstPark?.title || 'Yêu cầu Vé vui chơi',
-          destination: firstPark?.destination || '',
-          province: firstPark?.destination || '',
-          useDate: sharedUseDate,
-          ctvId,
-          quoteCode: (quoteCode && !/^TIMESBK/i.test(quoteCode)) ? quoteCode : '',
-          ticket: firstPark || null,
-          items: verifiedSummary.lines,
-          summary: verifiedSummary,
-          message
-        };
-
-        ticketInquiryInFlight = true;
-        submitBtn.disabled = true;
-        statusMsg.textContent = 'Đang mở cửa sổ gửi yêu cầu vé vui chơi về Sales…';
-        try {
-          const paxSummary = `${verifiedSummary.totalQty} vé (${verifiedSummary.lines.map((l) => `${l.qty}× ${l.label}`).join(', ')})`;
-          const handle = openHubBookingModal({
-            entryPoint: 'ticket',
-            quoteCode: payload.quoteCode,
-            productTitle: firstPark?.title || 'Yêu cầu Vé vui chơi',
-            useDate: sharedUseDate,
-            stayDates: sharedUseDate ? viDate(sharedUseDate) : '',
-            paxSummary,
-            totalVnd: verifiedSummary.hasPriced ? Math.round(verifiedSummary.confirmedTotal) : null,
-            extraBody: message,
-            onClose: () => {
-              ticketInquiryInFlight = false;
-              submitBtn.disabled = false;
-              if (statusMsg.textContent.startsWith('Đang mở')) statusMsg.textContent = '';
-            }
-          }, async () => {
-            statusMsg.textContent = 'Đang gửi yêu cầu vé vui chơi về Sales…';
-            try {
-              if (typeof opts.onSubmitTicketInquiry === 'function') {
-                await opts.onSubmitTicketInquiry(payload);
-              } else if (typeof opts.onAskSales === 'function') {
-                await opts.onAskSales(payload);
-              }
-              statusMsg.textContent = 'Đã chuyển yêu cầu vé vui chơi đến Sales phụ trách.';
-            } catch (err) {
-              statusMsg.textContent = 'Chưa gửi được yêu cầu: ' + (err?.message || 'Vui lòng thử lại.');
-              throw err;
-            } finally {
-              ticketInquiryInFlight = false;
-              submitBtn.disabled = false;
-            }
-          });
-          if (!handle || !handle.dialog) {
-            ticketInquiryInFlight = false;
-            submitBtn.disabled = false;
-          }
-        } catch (err) {
-          statusMsg.textContent = 'Chưa gửi được yêu cầu: ' + (err?.message || 'Vui lòng thử lại.');
-          ticketInquiryInFlight = false;
-          submitBtn.disabled = false;
-        }
-      }, 'action p4primary tt-tkv2-submit-btn');
-      submitBtn.setAttribute('data-tt-tkv2-submit', '1');
-      submitBtn.setAttribute('data-tt-booking-entry', 'ticket');
-      if (summary.missingUseDate) submitBtn.disabled = true;
-
-      const footActs = el('div', undefined, 'p4controls tt-tkv2-prev-acts');
-      const copyPrevBtn = btn('Sao chép báo giá', () => {
-        const freshSummary = computeTicketCartSummary([...ticketCart.values()], { markup: ticketMarkup });
-        opts.onCopy?.(buildTicketInquiryMessage(freshSummary));
-      }, 'action soft');
-      copyPrevBtn.setAttribute('data-tt-tkv2-copy-preview', '1');
-      const addTkPrevCartBtn = btn('Thêm giỏ hàng', () => {
-        const freshSummary = computeTicketCartSummary([...ticketCart.values()], { markup: ticketMarkup });
-        if (!freshSummary.lines.length) return;
-        const scopeKey = resolveServiceCartScopeKey(getEffectiveUser());
-        for (const ln of freshSummary.lines) {
-          const parkObj = normalizedTickets.find((t) => t.id === ln.parkId) || null;
-          const effDate = String(ln.useDate || ticketGlobalUseDate || '').trim();
-          const hasPrice = Boolean(ln.priceStatus !== 'FREE' && ln.lineTotal !== null && ln.lineTotal > 0);
-          addServiceToSharedCart({
-            serviceType: 'ticket',
-            productId: ln.parkId || '',
-            productName: `${ln.parkTitle} — ${ln.label}`,
-            roomOrVariant: ln.group || '',
-            useDate: effDate,
-            checkIn: effDate,
-            validFrom: parkObj?.validFrom || '',
-            validTo: parkObj?.validTo || '',
-            stopSaleDates: parkObj?.stopSaleDates || [],
-            qty: ln.qty,
-            paxSummary: `${ln.qty} vé`,
-            unitPriceVnd: hasPrice && ln.unitCtvPrice ? Math.round(ln.unitCtvPrice) : null,
-            totalVnd: hasPrice ? Math.round(ln.lineTotal) : null,
-            priceConfirmed: hasPrice,
-            priceStatusLabel: hasPrice ? '' : 'Cần Sales kiểm',
-            notes: ln.note || ''
-          }, { scopeKey });
-        }
-        statusMsg.textContent = `Đã thêm ${freshSummary.lines.length} loại vé vào giỏ dịch vụ chung.`;
-      }, 'action soft tt-add-to-cart-btn');
-      addTkPrevCartBtn.setAttribute('data-tt-add-to-cart', 'ticket');
-      footActs.append(
-        btn('Sửa vé', () => { ticketShowPreview = false; renderV2Content(); }, 'action soft'),
-        copyPrevBtn,
-        addTkPrevCartBtn,
-        submitBtn
-      );
-      prevWrap.append(footActs, statusMsg);
-      mainHost.append(prevWrap);
-    };
-
-    const renderCartBar = () => {
-      cartBarHost.replaceChildren();
-      if (ticketShowPreview) {
-        sec.classList.remove('has-sticky-bar');
-        return;
-      }
-      const summary = computeTicketCartSummary([...ticketCart.values()], { markup: ticketMarkup });
-      if (summary.totalQty <= 0) {
-        sec.classList.remove('has-sticky-bar');
-        return;
-      }
-
-      sec.classList.add('has-sticky-bar');
-      const bar = el('div', undefined, 'tt-tkv2-cart-bar tt-ticket-sticky-bar');
-      bar.setAttribute('data-tt-tkv2-cart-bar', '1');
-      bar.setAttribute('data-ticket-sticky-bar', '1');
-      bar.style.position = 'fixed';
-      bar.style.left = '0';
-      bar.style.right = '0';
-      bar.style.bottom = '0';
-      bar.style.zIndex = '950';
-      bar.style.paddingBottom = 'calc(10px + env(safe-area-inset-bottom, 0px))';
-
-      const leftInfo = el('div', undefined, 'tt-tkv2-cart-info');
-      leftInfo.append(
-        el('span', `Đã chọn ${summary.totalQty} vé · ${summary.summaryLabel}`, 'tt-tkv2-cart-lbl'),
-        el('strong', summary.missingUseDate
-          ? 'Chọn ngày sử dụng'
-          : (summary.hasPriced ? formatVndDot(summary.confirmedTotal) : 'Chờ Sales xác nhận'), 'tt-tkv2-cart-total')
-      );
-      const addTkBarCartBtn = btn('Thêm giỏ hàng', () => {
-        if (!requireTicketUseDateOrFocus()) return;
-        const freshSummary = computeTicketCartSummary([...ticketCart.values()], { markup: ticketMarkup });
-        const scopeKey = resolveServiceCartScopeKey(getEffectiveUser());
-        for (const ln of freshSummary.lines) {
-          const parkObj = normalizedTickets.find((t) => t.id === ln.parkId) || null;
-          const effDate = String(ln.useDate || ticketGlobalUseDate || '').trim();
-          const hasPrice = Boolean(ln.priceStatus !== 'FREE' && ln.lineTotal !== null && ln.lineTotal > 0);
-          addServiceToSharedCart({
-            serviceType: 'ticket',
-            productId: ln.parkId || '',
-            productName: `${ln.parkTitle} — ${ln.label}`,
-            roomOrVariant: ln.group || '',
-            useDate: effDate,
-            checkIn: effDate,
-            validFrom: parkObj?.validFrom || '',
-            validTo: parkObj?.validTo || '',
-            stopSaleDates: parkObj?.stopSaleDates || [],
-            qty: ln.qty,
-            paxSummary: `${ln.qty} vé`,
-            unitPriceVnd: hasPrice && ln.unitCtvPrice ? Math.round(ln.unitCtvPrice) : null,
-            totalVnd: hasPrice ? Math.round(ln.lineTotal) : null,
-            priceConfirmed: hasPrice,
-            priceStatusLabel: hasPrice ? '' : 'Cần Sales kiểm',
-            notes: ln.note || ''
-          }, { scopeKey });
-        }
-        addTkBarCartBtn.textContent = 'Đã thêm giỏ';
-        setTimeout(() => { addTkBarCartBtn.textContent = 'Thêm giỏ hàng'; }, 1400);
-      }, 'action soft tt-add-to-cart-btn');
-      addTkBarCartBtn.setAttribute('data-tt-add-to-cart', 'ticket');
-      const previewBtn = btn('Xem trước & Hỏi Sales', () => {
-        if (!requireTicketUseDateOrFocus()) return;
-        ticketShowPreview = true;
-        renderV2Content();
-      }, 'action p4primary tt-tkv2-open-preview');
-      previewBtn.setAttribute('data-tt-tkv2-open-preview', '1');
-      const barActs = el('div', undefined, 'p4controls');
-      barActs.append(addTkBarCartBtn, previewBtn);
-      bar.append(leftInfo, barActs);
-      cartBarHost.append(bar);
-    };
-
-    const renderV2Content = () => {
-      if (ticketShowPreview) {
-        renderPreviewMode();
-        return;
-      }
-      mainHost.replaceChildren();
-      const qk = normalize(ticketQuery || state.q);
-      const items = normalizedTickets.filter((t) => {
-        if (!t || isTicketHeaderRowTitle(t.title || '')) return false;
-        const parkRows = getTicketRowsForPark(t);
-        const mirrorFinishedEmpty = state.ticketMirrorCache.has(t.id) && state.ticketMirrorCache.get(t.id) !== null && parkRows.length === 0;
-        if (mirrorFinishedEmpty) return false;
-        if (parkRows.length === 0 && !t.mirrorDocId) return false;
-        if (ticketDestination && String(t.destination || '') !== ticketDestination) return false;
-        if (qk) {
-          const hay = normalize([
-            t.title,
-            t.destination,
-            t.shortDesc,
-            ...(Array.isArray(parkRows) ? parkRows.map((p) => p.label) : [])
-          ].filter(Boolean).join(' '));
-          if (!hay.includes(qk)) return false;
-        }
-        return true;
-      });
-      filterSummary.textContent = ticketDestination || qk
-        ? `Đang hiển thị ${items.length} / ${normalizedTickets.length} khu vui chơi${ticketDestination ? ` · Điểm đến: ${ticketDestination}` : ''}`
-        : `${normalizedTickets.length} khu vui chơi & cáp treo`;
-
-      if (!items.length) {
-        mainHost.append(el('p', 'Chưa có sản phẩm vé vui chơi khớp bộ lọc.', 'p4note'));
-        renderCartBar();
-        return;
-      }
-
-      const isMobile = isHubMobileViewport();
-      const activePark = items.find((x) => x.id === ticketSelectedId)
-        || (!isMobile ? items[0] : null);
-
-      const layout = el('div', undefined, 'tt-tkv2-layout');
-      const parkCol = el('div', undefined, 'tt-tkv2-park-list tt-lt-grid');
-      const detailCol = el('div', undefined, 'tt-tkv2-detail-col');
-
-      for (const tk of items) {
-        const isSelected = activePark && activePark.id === tk.id;
-        const selectedQtyInPark = [...ticketCart.values()]
-          .filter((x) => x.parkId === tk.id)
-          .reduce((acc, x) => acc + x.qty, 0);
-
-        const parkItem = el('article', undefined, 'tt-tkv2-park-card' + (isSelected ? ' active' : ''));
-        parkItem.setAttribute('data-tt-entity-id', String(tk.id || ''));
-        parkItem.setAttribute('data-tt-tkv2-park', String(tk.id || ''));
-
-        const parkBtn = el('button', undefined, 'tt-tkv2-park-trigger');
-        parkBtn.type = 'button';
-        parkBtn.setAttribute('aria-expanded', String(Boolean(isSelected)));
-        const cardFrom = Number(tk.cardFromPrice || pickTicketCardFromPrice(tk) || 0);
-        const topRow = el('div', undefined, 'tt-tkv2-park-top');
-        topRow.append(
-          el('span', tk.destination || 'Vé vui chơi', 'tt-tkv2-park-dest'),
-          selectedQtyInPark > 0 ? el('span', `Đã chọn ${selectedQtyInPark}`, 'tt-tkv2-park-picked') : el('span', `${(tk.prices || []).length} loại vé`, 'tt-tkv2-park-count')
-        );
-        parkBtn.append(
-          topRow,
-          el('strong', tk.title || 'Khu vui chơi', 'tt-tkv2-park-name'),
-          guardPrice(el('span', cardFrom > 0 ? `Giá CTV từ ${formatVndDot(cardFrom + ticketMarkup)}` : 'Chờ Sales xác nhận', 'tt-tkv2-park-from tt-lt-price')),
-          tagSlot(el('span', 'Chọn vé', 'tt-tkv2-park-cta'), 'card-cta')
-        );
-        parkBtn.onclick = () => {
-          if (isMobile && ticketSelectedId === tk.id) {
-            ticketSelectedId = null;
-          } else {
-            ticketSelectedId = tk.id;
-          }
-          emitStateChange();
-          renderV2Content();
-        };
-        parkItem.append(parkBtn);
-
-        // Mobile 1-column: tapping a park expands ticket types immediately underneath
-        if (isMobile && isSelected) {
-          const mobDrawer = el('div', undefined, 'tt-tkv2-mobile-drawer');
-          mobDrawer.setAttribute('data-tt-tkv2-inline-panel', String(tk.id || ''));
-          renderParkTicketRows(tk, mobDrawer);
-          parkItem.append(mobDrawer);
-        }
-        parkCol.append(parkItem);
-      }
-
-      if (!isMobile && activePark) {
-        renderParkTicketRows(activePark, detailCol);
-      }
-
-      layout.append(parkCol);
-      if (!isMobile) layout.append(detailCol);
-      mainHost.append(layout);
-      renderCartBar();
-    };
-
-    tkSearchIn.oninput = () => {
-      ticketQuery = tkSearchIn.value;
-      renderV2Content();
-    };
-    renderDestPills();
-    renderV2Content();
-    rightPane.append(sec);
-    hydratePaneOverrides(rightPane, 'tickets');
   }
 
   function renderFlightsPane(rightPane) {
@@ -8629,7 +7588,7 @@ export function createBenchmarkHub(host, opts) {
       if (['inventory', 'landtours', 'tickets', 'flights_link'].includes(state.tab)) {
         state.tab = 'hotels';
       }
-      ticketSelectedId = null;
+      ticketViewState.selectedId = null;
       return selectHotel(id);
     },
     openTicket(ticketId) {
@@ -8642,14 +7601,14 @@ export function createBenchmarkHub(host, opts) {
       lastLeftScrollTop = 0;
       state.tab = normalizeHubTab(tab);
       state.selectedId = null;
-      if (state.tab !== 'tickets') ticketSelectedId = null;
+      if (state.tab !== 'tickets') ticketViewState.selectedId = null;
       state.detailView = 'rates';
       draw();
     },
     goBack() {
-      if (state.tab === 'tickets' && ticketSelectedId) {
-        ticketSelectedId = null;
-        ticketMarkup = 0;
+      if (state.tab === 'tickets' && ticketViewState.selectedId) {
+        ticketViewState.selectedId = null;
+        ticketViewState.markup = 0;
         draw();
         return;
       }
@@ -8660,7 +7619,7 @@ export function createBenchmarkHub(host, opts) {
       state.detailView = 'rates';
       draw();
     },
-    goHome() { lastLeftScrollTop = 0; state.selectedId = null; state.selectedItemKind = null; ticketSelectedId = null; state.tab = 'hotels'; state.q = ''; state.province = ''; state.market = 'all'; state.mobileShowAllHotels = false; state.markup = 0; state.customMarkup = ''; state.detailView = 'rates'; draw(); },
+    goHome() { lastLeftScrollTop = 0; state.selectedId = null; state.selectedItemKind = null; ticketViewState.selectedId = null; state.tab = 'hotels'; state.q = ''; state.province = ''; state.market = 'all'; state.mobileShowAllHotels = false; state.markup = 0; state.customMarkup = ''; state.detailView = 'rates'; draw(); },
     setMarketFilter(market) {
       const m = String(market || 'all').trim().toLowerCase();
       state.market = ['all', 'domestic', 'inbound'].includes(m) ? m : 'all';
@@ -8733,7 +7692,7 @@ export function createBenchmarkHub(host, opts) {
       if (snap.detailView === 'album' || snap.detailView === 'rates') state.detailView = snap.detailView;
       if (snap.ticketSelectedId && (state.siteContent.tickets || []).some(x => x && x.active !== false && x.id === snap.ticketSelectedId)) {
         state.tab = 'tickets';
-        ticketSelectedId = snap.ticketSelectedId;
+        ticketViewState.selectedId = snap.ticketSelectedId;
         state.selectedId = null;
         state.selectedItemKind = null;
       } else if (snap.selectedId) {
@@ -8765,7 +7724,7 @@ export function createBenchmarkHub(host, opts) {
       }
       draw();
     },
-    getState() { return { tab: state.tab, selectedId: state.selectedId, selectedItemKind: state.selectedItemKind, ticketSelectedId, detailView: state.detailView, q: state.q, province: state.province, market: state.market, slideIndex: state.slideIndex, compareIds: [...state.compareIds] }; },
+    getState() { return { tab: state.tab, selectedId: state.selectedId, selectedItemKind: state.selectedItemKind, ticketSelectedId: ticketViewState.selectedId, detailView: state.detailView, q: state.q, province: state.province, market: state.market, slideIndex: state.slideIndex, compareIds: [...state.compareIds] }; },
     clearCache() { state.detailCache.clear(); state.mediaCache.clear(); state.ticketMirrorCache.clear(); },
     redraw: draw
   };
