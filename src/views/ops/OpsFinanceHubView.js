@@ -24,6 +24,10 @@
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL = 'dieuhanh.timestravel@gmail.com';
+import {
+  openOutsideVoucherModal,
+  canActorCreateOutsideVoucherUi
+} from './OpsOutsideVoucherModal.js';
 
 export const FINANCE_HUB_4_ZONES = Object.freeze([
   Object.freeze({
@@ -443,7 +447,17 @@ function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}) {
     if (sec === 'debts' || sec === 'congno' || sec === 'debt' || sec === 'receivable' || sec === 'payable') {
       return { zone: 'debts', subTab: 'customer_supplier_debt' };
     }
-    if (sec === 'reconcile' || sec === 'thuchi' || sec === 'vouchers' || sec === 'cashflow') {
+    if (
+      sec === 'reconcile'
+      || sec === 'thuchi'
+      || sec === 'vouchers'
+      || sec === 'cashflow'
+      || sub === 'vouchers'
+      || sub === 'reconcile_2027'
+      || sub === 'pending_receipt'
+      || sub === 'receipt'
+      || sub === 'payment'
+    ) {
       return { zone: 'reconcile', subTab: 'reconcile_2027' };
     }
     return { zone: 'payment', subTab: 'payment_hub' };
@@ -454,6 +468,18 @@ function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}) {
   }
 
   if (!sec || sec === 'hub' || sec === 'overview' || sec === 'home' || sec === 'finance') {
+    if (sub === 'vouchers' || sub === 'reconcile_2027' || sub === 'pending_receipt' || sub === 'receipt' || sub === 'payment') {
+      return { zone: 'reconcile', subTab: 'reconcile_2027' };
+    }
+    if (sub === 'vat' || sub === 'vat_invoices' || sub === 'invoices') {
+      return { zone: 'reconcile', subTab: 'vat_invoices' };
+    }
+    if (sub === 'commissions' || sub === 'payroll_multi_period') {
+      return { zone: 'payroll_commissions', subTab: sub === 'payroll_multi_period' ? 'payroll_multi_period' : 'commissions' };
+    }
+    if (sub === 'director_debt') {
+      return { zone: 'debts', subTab: allowDirector ? 'director_debt' : 'customer_supplier_debt' };
+    }
     return { zone: 'hub', subTab: '' };
   }
   if (sec === 'invoices' || sec === 'vat' || sec === 'hoadon') {
@@ -616,6 +642,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   const isPersonaReadOnly = Boolean(actor.pilotPersonaActive || actor.isPersonaReadOnly === true);
   const canSeedPilot = activeEnv === 'pilot' && !isPersonaReadOnly && Boolean(actor.isSuperAdmin || actor.isStrictAccountant);
   const canMutate = canActorMutateFinanceVouchers(actor);
+  const canCreateOutsideVoucher = canActorCreateOutsideVoucherUi(actor, { dataEnv: activeEnv });
   const allowDirectorDebt = canViewDirectorDebtUi(actor);
   const isFounder = isRealFounderActor(actor);
   const accountingSubrole = resolveAccountingSubroleUi(actor);
@@ -1818,6 +1845,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           if (destroyed || seq !== renderSeq) return;
           maybeCleanup = await mod.renderOpsReconcileView(subHost, childCtx, {
             ...subParams,
+            tab: subParams.tab || subParams.voucherType || '',
             mode: 'thuchi'
           });
         }
@@ -1890,6 +1918,42 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     );
 
     const headRight = el(doc, 'div', 'ops-fin-m1-head-actions');
+    if (canCreateOutsideVoucher) {
+      const quickPtBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', '+ Lập phiếu thu');
+      quickPtBtn.type = 'button';
+      quickPtBtn.setAttribute('data-action', 'open-outside-voucher-pt');
+      quickPtBtn.setAttribute('data-outside-voucher-btn', 'PT');
+      quickPtBtn.addEventListener('click', () => {
+        openOutsideVoucherModal({
+          voucherType: 'PT',
+          client: ctx.client,
+          actor,
+          doc,
+          hostEl: rootModalHost,
+          toast,
+          dataEnv: activeEnv,
+          onSaved: () => { loadSummary(); }
+        });
+      });
+
+      const quickPcBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', '+ Lập phiếu chi');
+      quickPcBtn.type = 'button';
+      quickPcBtn.setAttribute('data-action', 'open-outside-voucher-pc');
+      quickPcBtn.setAttribute('data-outside-voucher-btn', 'PC');
+      quickPcBtn.addEventListener('click', () => {
+        openOutsideVoucherModal({
+          voucherType: 'PC',
+          client: ctx.client,
+          actor,
+          doc,
+          hostEl: rootModalHost,
+          toast,
+          dataEnv: activeEnv,
+          onSaved: () => { loadSummary(); }
+        });
+      });
+      headRight.append(quickPtBtn, quickPcBtn);
+    }
     if (allowPaymentHub) {
       const paymentShortcutBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Thanh toán');
       paymentShortcutBtn.type = 'button';
