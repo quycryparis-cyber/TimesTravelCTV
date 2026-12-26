@@ -393,6 +393,10 @@ export async function loadOpsSystemConfig(env, saToken, fetcher = fetch) {
   }
   return {
     activeDataEnv,
+    allowLiveQuoteShare: d.allowLiveQuoteShare !== false,
+    supplierSyncLiveApproved: d.supplierSyncLiveApproved === true,
+    tingeeAutoReceiptLiveEnabled: d.tingeeAutoReceiptLiveEnabled === true || d.financeLiveConfig?.tingeeAutoReceiptLiveEnabled === true,
+    mbAutoReceiptLiveEnabled: d.mbAutoReceiptLiveEnabled === true || d.financeLiveConfig?.mbAutoReceiptLiveEnabled === true,
     crmEnabledLive: d.crmEnabledLive === true,
     crmEnabledEffective: activeDataEnv === 'pilot' || d.crmEnabledLive === true,
     gmailSendMode,
