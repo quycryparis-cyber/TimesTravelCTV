@@ -7575,6 +7575,33 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   box-shadow:none !important;
   max-width:none !important;
 }
+/* v6.10.3: Subtle non-blocking live auto-sync confirmation toast */
+.tt-live-autosync-toast{
+  position:fixed;
+  top:calc(62px + env(safe-area-inset-top, 0px));
+  left:50%;
+  transform:translate(-50%,-10px);
+  z-index:99990;
+  pointer-events:none;
+  opacity:0;
+  padding:6px 14px;
+  border-radius:999px;
+  background:#114B3C;
+  color:#FFFFFF;
+  font-size:12px;
+  font-weight:700;
+  letter-spacing:.01em;
+  box-shadow:0 8px 20px rgba(15,23,42,.22);
+  transition:opacity .22s ease,transform .22s ease;
+  white-space:nowrap;
+  max-width:calc(100vw - 24px);
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.tt-live-autosync-toast.show{
+  opacity:1;
+  transform:translate(-50%,0);
+}
 
 .tt-zalo-groups-inline{
   display:inline-flex;

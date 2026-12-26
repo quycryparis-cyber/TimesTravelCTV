@@ -18,6 +18,7 @@ import {renderDynamicAnchorInto} from '../src/utils/MediaZoneRuntime.js';
 import {loadVisualEditor} from '../src/utils/lazyVendor.js';
 import {buildCanonicalProductUrl,parseDeepLinkHash,extractTicketTypesFromProduct,ticketRequiresChildHeight,buildTicketInquiryMessage,buildTicketSystemDraft} from '../src/utils/ProductShareLinks.js';
 import {dedupePhotoUrls} from '../src/utils/HotelPhotoStandards.js';
+import {createLiveAutoSync} from '../src/utils/LiveAutoSync.js';
 import {mountDateRangePicker,diffCalendarNights} from '../src/utils/DateRangePicker.js';
 import {formatVndDot,MARKUP_PRESETS_ROOM,mountCurrencyMarkupInput} from '../src/utils/CurrencyMarkupInput.js';
 import {collectDesignFontTokens,ensureFontsLoaded} from '../src/utils/FontRegistry.js';
@@ -2821,6 +2822,9 @@ async function refresh(manual=false,{auth=false,background=false,force=false}={}
   if(Array.isArray(list)&&list.length)ctvStore.reconcileHotels(list);
   applyDesignHeader();
   status('ok','');
+  if(mode==='live'&&!liveAutoSync.getState().baseline){
+   setTimeout(()=>{liveAutoSync.checkNow({reason:'init'});},1500);
+  }
   if(mode==='live'&&(source?.code||source?.vaultKey))document.dispatchEvent(new CustomEvent('times-access-changed',{detail:{unlocked:true,mode:'live'}}));
   if(rerender)await renderRoute({restore:{scroll:oldScroll,details:open}});
   else if(readPendingDeepLink())tryConsumePendingDeepLink();
@@ -2839,8 +2843,93 @@ async function refresh(manual=false,{auth=false,background=false,force=false}={}
   else if(!background)await renderRoute({restore:{scroll:oldScroll,details:open}});
  }finally{busy=false;}
 }
-// v4.11: Tuyệt đối KHÔNG gọi refresh() gây vẽ lại DOM khi chuyển app/tab (visibilitychange); chỉ kiểm tra nền nhẹ mỗi 3 phút
-setInterval(()=>{if(document.visibilityState==='visible')refresh(false,{background:true});},180000);
+// v6.10.3: Smart Live Auto-Sync (15s Cloudflare Edge stamp poll + instant tab-return check)
+// Automatically refreshes open views in-place while preserving scroll & deferring whenever a modal/input is active.
+let liveSyncForceDetailUntil=0;
+let liveAutoSyncToastTimer=null;
+function showLiveAutoSyncToast(msg){
+ if(!msg||!document.body)return;
+ let el=document.getElementById('tt-live-autosync-toast');
+ if(!el){
+  el=document.createElement('div');
+  el.id='tt-live-autosync-toast';
+  el.className='tt-live-autosync-toast';
+  el.setAttribute('role','status');
+  el.setAttribute('aria-live','polite');
+  document.body.appendChild(el);
+ }
+ el.textContent=msg;
+ el.classList.add('show');
+ if(liveAutoSyncToastTimer)clearTimeout(liveAutoSyncToastTimer);
+ liveAutoSyncToastTimer=setTimeout(()=>{el.classList.remove('show');},3200);
+}
+async function applyLiveAutoSyncDiff(diff){
+ if(busy||!source||mode!=='live'||(!source.code&&!source.vaultKey))return;
+ busy=true;
+ const token=++startToken;
+ const oldScroll=window.scrollY;
+ const leftPane=document.querySelector('.tt-split-left');
+ const rightPane=document.querySelector('.tt-split-right');
+ const oldLeftScroll=leftPane?leftPane.scrollTop:0;
+ const oldRightScroll=rightPane?rightPane.scrollTop:0;
+ const open=rules();
+ try{
+  if(fsClient)fsClient._unifiedStampCache=null;
+  if(diff.metaChanged){
+   liveSyncForceDetailUntil=Date.now()+10_000;
+   benchmarkHub?.clearCache?.();
+   const freshList=await source.catalog();
+   if(token!==startToken)return;
+   if(Array.isArray(freshList)&&freshList.length){
+    list=freshList;
+    catalogLoadedOnce=true;
+    window.__ttPortalCatalogHotels=freshList;
+    ctvStore.reconcileHotels(freshList);
+   }
+  }
+  if(diff.publicChanged||diff.allotChanged){
+   await loadSiteContentNow({force:true});
+   if(token!==startToken)return;
+  }
+  const current=routeFrom();
+  if(current.view==='hotel'&&current.id&&diff.metaChanged&&list.some(x=>x.id===current.id)){
+   data=await source.detail(current.id,{fresh:true});
+   if(token!==startToken)return;
+  }
+  stale=false;lastCheck=Date.now();
+  applyDesignHeader();
+  if(current.view==='hub'&&benchmarkHub){
+   benchmarkHub.setData({hotels:list,siteContent});
+  }else{
+   await renderRoute({restore:{scroll:oldScroll,details:open}});
+  }
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{
+   if(Number.isFinite(oldScroll))window.scrollTo(0,oldScroll);
+   const lp=document.querySelector('.tt-split-left');
+   const rp=document.querySelector('.tt-split-right');
+   if(lp&&Number.isFinite(oldLeftScroll))lp.scrollTop=oldLeftScroll;
+   if(rp&&Number.isFinite(oldRightScroll))rp.scrollTop=oldRightScroll;
+  }));
+  showLiveAutoSyncToast('Đã tự động cập nhật dữ liệu mới từ Sheet');
+ }catch(_){
+  // Silent background failure: keep current view untouched
+ }finally{
+  busy=false;
+ }
+}
+const liveAutoSync=createLiveAutoSync({
+ fetchStamp:async()=>{
+  if(!fsClient||typeof fsClient.fetchUnifiedStamp!=='function')return null;
+  const tok=fbUserState.logged?await fbUserState.getToken().catch(()=>null):null;
+  return fsClient.fetchUnifiedStamp(tok,{force:false,fresh:false});
+ },
+ isEnabled:()=>Boolean(mode==='live'&&source&&(source.code||source.vaultKey)&&!busy&&isPortalUnlocked()),
+ onDeferredNotice:()=>{
+  status('info','Có dữ liệu mới từ Sheet — sẽ tự cập nhật ngay sau khi bạn hoàn tất thao tác.');
+ },
+ onApplyUpdate:applyLiveAutoSyncDiff
+});
+liveAutoSync.start();
 let wasSyncActive=false;
 let syncPollTimer=null;
 let syncEtaTimer=null;
@@ -3170,7 +3259,7 @@ function ensureBenchmarkHubInstance(){
  if(benchmarkHub||!$('tt-benchmark-hub'))return benchmarkHub;
  benchmarkHub=createBenchmarkHub($('tt-benchmark-hub'),{
   loadDetail:async id=>{
-   let forceDetailFresh=false;
+   let forceDetailFresh=Date.now()<liveSyncForceDetailUntil;
    if(mode==='live'&&fsClient&&typeof fsClient.fetchUnifiedStamp==='function'){
     try{
      const uni=await fsClient.fetchUnifiedStamp(null,{force:true});
