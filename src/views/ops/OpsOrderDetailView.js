@@ -26,6 +26,10 @@ import {
 } from '../../utils/ChildAgeBirthdateParser.js';
 import { isVoucherPdfExportable } from './OpsVoucherPdf.js';
 import {
+  SALES_OFFER_HELP_TEXT_MUC_E,
+  LOYALTY_RULES_LINK_LABEL
+} from '../../FirestoreCatalog.js';
+import {
   normalizeBedConfigsForRoomLine,
   collapseLegacyFlatRoomLinesToCategoryBlocks,
   canAddBedConfigRow,
@@ -911,6 +915,84 @@ function ensureOrderDetailV688Styles(doc) {
       font-size: 12.5px;
       color: #4B5563;
       line-height: 1.45;
+    }
+    .ops-od-offer-strip {
+      padding-top: 10px;
+      border-top: 1px dashed #E5DCE0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .ops-od-offer-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 13px;
+      color: #1F2937;
+    }
+    .ops-od-offer-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: #ECFDF5;
+      border: 1px solid #A7F3D0;
+      color: #065F46;
+    }
+    .ops-od-offer-pill.is-muted {
+      background: #F3F4F6;
+      border-color: #E5E7EB;
+      color: #4B5563;
+      font-weight: 600;
+    }
+    .ops-od-offer-pill.is-pending-refund {
+      background: #FEF3C7;
+      border-color: #F59E0B;
+      color: #92400E;
+    }
+    .ops-od-offer-help-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      border: 1px solid #94A3B8;
+      background: #FFFFFF;
+      color: #1E293B;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      padding: 0;
+      line-height: 1;
+    }
+    .ops-od-offer-help-pop {
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid #CBD5E1;
+      background: #FFFDF9;
+      color: #334155;
+      font-size: 12.5px;
+      line-height: 1.5;
+      max-width: 560px;
+    }
+    .ops-od-offer-help-pop[hidden] { display: none; }
+    .ops-od-offer-rules-link {
+      border: 0;
+      background: transparent;
+      padding: 0;
+      margin-top: 5px;
+      color: var(--ops-brand, #7A1638);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      text-decoration: underline;
+      cursor: pointer;
+      display: inline-block;
     }
     .ops-od-kpi-grid {
       display: grid;
@@ -3944,6 +4026,119 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       noteStrip.append(noteStrong, doc.createTextNode(orderNoteText));
       infoBox.appendChild(noteStrip);
     }
+
+    // T26-M02: Read-only Ưu đãi CTV block + inline `?` help guide (Sales strictly read-only, 0 edit/select buttons)
+    const offerStrip = doc.createElement('div');
+    offerStrip.className = 'ops-od-offer-strip';
+    offerStrip.setAttribute('data-ops-order-ctv-offer', '1');
+    const offerRow = doc.createElement('div');
+    offerRow.className = 'ops-od-offer-row';
+    const offerTitle = doc.createElement('strong');
+    offerTitle.textContent = 'Ưu đãi CTV (Chỉ đọc):';
+
+    const ctvOfferCode = String(
+      order.ctvVoucherCode
+      || order.appliedVoucherCode
+      || order.voucherCode
+      || order.appliedOffer?.voucherCode
+      || order.loyaltyVoucherCode
+      || ''
+    ).trim().toUpperCase();
+    const ctvOfferValueVnd = Math.max(
+      0,
+      Math.round(Number(
+        order.ctvVoucherValueVnd
+        ?? order.appliedVoucherValueVnd
+        ?? order.voucherDiscountVnd
+        ?? order.appliedOffer?.valueVnd
+        ?? 0
+      ) || 0)
+    );
+    const ctvDirectRedeemPts = Math.max(0, Math.round(Number(order.directRedeemPoints || order.appliedOffer?.directRedeemPoints || 0) || 0));
+    const ctvOfferStatus = String(
+      order.ctvVoucherStatus
+      || order.voucherStatus
+      || order.appliedVoucherStatus
+      || order.appliedOffer?.status
+      || ''
+    ).trim().toUpperCase();
+    const ordSrcCh = String(order.sourceChannel || order.channel || '').trim().toLowerCase();
+    const isOutsideWebOrder = ordSrcCh === 'zalo' || ordSrcCh === 'outside_web' || ordSrcCh === 'offline' || ordSrcCh === 'manual';
+
+    const offerValPill = doc.createElement('span');
+    if (ctvOfferCode) {
+      offerValPill.className = 'ops-od-offer-pill';
+      offerValPill.setAttribute('data-ctv-voucher-readonly', '1');
+      offerValPill.setAttribute('data-ctv-applied-voucher', ctvOfferCode);
+      offerValPill.textContent = `Mã voucher CTV đã áp: ${ctvOfferCode}${ctvOfferValueVnd > 0 ? ` (-${formatVnd(ctvOfferValueVnd)})` : ''}`;
+    } else if (ctvDirectRedeemPts > 0) {
+      offerValPill.className = 'ops-od-offer-pill';
+      offerValPill.setAttribute('data-ctv-voucher-readonly', '1');
+      offerValPill.textContent = `CTV đổi ${ctvDirectRedeemPts} điểm (-${formatVnd(ctvDirectRedeemPts * 1000)})`;
+    } else if (isOutsideWebOrder) {
+      offerValPill.className = 'ops-od-offer-pill is-muted';
+      offerValPill.setAttribute('data-ctv-voucher-outside-note', '1');
+      offerValPill.textContent = 'Đơn Zalo / ngoài Web: không áp dụng ưu đãi';
+    } else {
+      offerValPill.className = 'ops-od-offer-pill is-muted';
+      offerValPill.textContent = 'Không áp dụng ưu đãi';
+    }
+
+    offerRow.append(offerTitle, offerValPill);
+
+    if (ctvOfferStatus === 'PENDING_REFUND_REVIEW') {
+      const pendRefPill = doc.createElement('span');
+      pendRefPill.className = 'ops-od-offer-pill is-pending-refund';
+      pendRefPill.setAttribute('data-voucher-refund-status', 'PENDING_REFUND_REVIEW');
+      pendRefPill.textContent = 'Chờ duyệt hoàn/thu hồi';
+      offerRow.appendChild(pendRefPill);
+    }
+
+    const offerHelpBtn = doc.createElement('button');
+    offerHelpBtn.type = 'button';
+    offerHelpBtn.className = 'ops-od-offer-help-btn';
+    offerHelpBtn.setAttribute('data-ops-offer-help-btn', '1');
+    offerHelpBtn.setAttribute('aria-label', 'Hướng dẫn quy định ưu đãi CTV');
+    offerHelpBtn.setAttribute('aria-expanded', 'false');
+    offerHelpBtn.textContent = '?';
+
+    const offerHelpPop = doc.createElement('div');
+    offerHelpPop.className = 'ops-od-offer-help-pop';
+    offerHelpPop.setAttribute('data-ops-offer-help-popover', '1');
+    offerHelpPop.setAttribute('role', 'region');
+    offerHelpPop.hidden = true;
+
+    const offerHelpCopy = doc.createElement('div');
+    offerHelpCopy.setAttribute('data-offer-help-copy', '1');
+    offerHelpCopy.textContent = SALES_OFFER_HELP_TEXT_MUC_E;
+
+    const offerRulesDetail = doc.createElement('div');
+    offerRulesDetail.setAttribute('data-loyalty-rules-inline-detail', '1');
+    offerRulesDetail.hidden = true;
+    offerRulesDetail.style.cssText = 'margin-top:6px;padding-top:6px;border-top:1px dashed #CBD5E1;font-size:12px;color:#475569';
+    offerRulesDetail.textContent = 'Quy chế điểm & hạng: Đơn Web tích 5–7 điểm/đêm theo hạng, ngoài Web 1 điểm/đêm; 1 điểm = 1.000đ. Đơn đã xác nhận bị hủy chuyển voucher sang Chờ duyệt hoàn/thu hồi (Founder/Lan Anh xử lý, không hoàn tiền mặt).';
+
+    const offerRulesLink = doc.createElement('button');
+    offerRulesLink.type = 'button';
+    offerRulesLink.className = 'ops-od-offer-rules-link';
+    offerRulesLink.setAttribute('data-loyalty-rules-link', '1');
+    offerRulesLink.textContent = LOYALTY_RULES_LINK_LABEL;
+    offerRulesLink.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      offerRulesDetail.hidden = !offerRulesDetail.hidden;
+    });
+
+    offerHelpPop.append(offerHelpCopy, offerRulesLink, offerRulesDetail);
+    offerHelpBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const nextOpen = offerHelpPop.hidden;
+      offerHelpPop.hidden = !nextOpen;
+      offerHelpBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    });
+
+    offerRow.appendChild(offerHelpBtn);
+    offerStrip.append(offerRow, offerHelpPop);
+    infoBox.appendChild(offerStrip);
 
     infoSec.append(infoTitle, infoBox);
     shellCard.appendChild(infoSec);

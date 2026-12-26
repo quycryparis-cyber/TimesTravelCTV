@@ -14,14 +14,18 @@
  *  - 0 Unicode Emoji, 0 External CDN.
  */
 
+import {
+  SALES_OFFER_HELP_TEXT_MUC_E,
+  LOYALTY_RULES_LINK_LABEL
+} from '../../FirestoreCatalog.js';
+
 export const CTV_REQUEST_TYPES = Object.freeze({
   BOOKING_INQUIRY: 'booking_inquiry',
   URGENT_SUPPORT: 'urgent_support',
   FEEDBACK_SUPPORT: 'feedback_support'
 });
 
-export const CTV_WEB_ONLY_VOUCHER_HELP_TEXT =
-  'Ưu đãi & đổi điểm chỉ do CTV tự chọn khi đặt trên Web; đơn Zalo không áp dụng.';
+export const CTV_WEB_ONLY_VOUCHER_HELP_TEXT = SALES_OFFER_HELP_TEXT_MUC_E;
 
 export const CTV_REQUEST_TYPE_LABELS = Object.freeze({
   booking_inquiry: 'Hỏi giá / Booking',
@@ -1310,10 +1314,10 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     return box;
   }
 
-  function buildReadOnlyVoucherBadge(req, { showOutsideNote = false } = {}) {
+  function buildReadOnlyVoucherBadge(req, { showOutsideNote = false, showEmptyWebNote = false } = {}) {
     if (!req || req.requestType !== CTV_REQUEST_TYPES.BOOKING_INQUIRY) return null;
     const hasWebVoucher = req.isWebChannel && (Boolean(req.appliedVoucherCode) || req.directRedeemPoints > 0);
-    if (!hasWebVoucher && (!showOutsideNote || req.isWebChannel)) return null;
+    if (!hasWebVoucher && (!showOutsideNote || req.isWebChannel) && !(showEmptyWebNote && req.isWebChannel)) return null;
 
     const wrap = el(doc, 'div', 'tt-ctvr-voucher-ro-wrap');
     const pill = el(doc, 'span', hasWebVoucher ? 'tt-ctvr-voucher-ro' : 'tt-ctvr-voucher-ro is-outside');
@@ -1326,9 +1330,12 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
         ? `Mã voucher CTV đã áp: ${req.appliedVoucherCode}${req.appliedVoucherValueVnd > 0 ? ` (-${formatVndCompact(req.appliedVoucherValueVnd)})` : ''}`
         : `Mã voucher CTV đã áp: Đổi ${req.directRedeemPoints} điểm${req.directRedeemValueVnd > 0 ? ` (-${formatVndCompact(req.directRedeemValueVnd)})` : ''}`;
       pill.appendChild(el(doc, 'span', '', labelTxt));
-    } else {
+    } else if (!req.isWebChannel) {
       pill.setAttribute('data-ctv-voucher-outside-note', '1');
       pill.appendChild(el(doc, 'span', '', 'Đơn đặt ngoài Web / Zalo: không áp dụng ưu đãi & đổi điểm.'));
+    } else {
+      pill.setAttribute('data-ctv-voucher-empty-note', '1');
+      pill.appendChild(el(doc, 'span', '', 'Ưu đãi CTV (chỉ đọc): CTV không chọn ưu đãi cho yêu cầu này.'));
     }
 
     const helpBtn = el(doc, 'button', 'tt-ctvr-help-btn', '?');
@@ -1337,10 +1344,35 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     helpBtn.setAttribute('aria-label', 'Quy định ưu đãi và đổi điểm Web-only');
     helpBtn.setAttribute('aria-expanded', 'false');
 
-    const pop = el(doc, 'div', 'tt-ctvr-help-pop', CTV_WEB_ONLY_VOUCHER_HELP_TEXT);
+    const pop = el(doc, 'div', 'tt-ctvr-help-pop');
     pop.setAttribute('data-ctv-voucher-help-popover', '1');
     pop.setAttribute('role', 'region');
     pop.hidden = true;
+
+    const copyP = el(doc, 'div', '', CTV_WEB_ONLY_VOUCHER_HELP_TEXT);
+    copyP.setAttribute('data-offer-help-copy', '1');
+    const rulesDetail = el(
+      doc,
+      'div',
+      '',
+      'Quy chế điểm & hạng: Đơn Web tích 5–7 điểm/đêm theo hạng, ngoài Web 1 điểm/đêm; 1 điểm = 1.000đ. Tối đa 1 voucher/đơn, không cộng dồn, không hoàn tiền mặt.'
+    );
+    rulesDetail.setAttribute('data-loyalty-rules-inline-detail', '1');
+    rulesDetail.hidden = true;
+    rulesDetail.style.cssText = 'margin-top:6px;padding-top:6px;border-top:1px dashed #CBD5E1;color:#475569';
+    const rulesLink = el(doc, 'button', 'tt-ctvr-btn-link', LOYALTY_RULES_LINK_LABEL);
+    rulesLink.type = 'button';
+    rulesLink.setAttribute('data-loyalty-rules-link', '1');
+    rulesLink.style.cssText = 'margin-top:4px;font-size:12px;text-decoration:underline;display:inline-block';
+    rulesLink.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (typeof options.onOpenLoyaltyRules === 'function') {
+        options.onOpenLoyaltyRules();
+        return;
+      }
+      rulesDetail.hidden = !rulesDetail.hidden;
+    });
+    pop.append(copyP, rulesLink, rulesDetail);
 
     helpBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -1648,7 +1680,7 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     }
     infoPanel.appendChild(infoGrid);
 
-    const detailRoVoucher = buildReadOnlyVoucherBadge(req, { showOutsideNote: true });
+    const detailRoVoucher = buildReadOnlyVoucherBadge(req, { showOutsideNote: true, showEmptyWebNote: true });
     if (detailRoVoucher) {
       infoPanel.appendChild(detailRoVoucher);
     }

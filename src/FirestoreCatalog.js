@@ -636,9 +636,41 @@ export function getPortalStaffDirectoryV68(rawList = null, { includeDeparted = f
   return sortStaffPortal7(list);
 }
 
+export const LOYALTY_TIERS_2027_EFFECTIVE_FROM = '2027-01-01';
+
+export const LOYALTY_TIER_ORDER_RANK = Object.freeze({
+  SILVER: 1,
+  GOLD: 2,
+  DIAMOND: 3,
+  PLATINUM: 4
+});
+
+export const CTV_OFFER_HELP_TEXT_MUC_E =
+  'Tích điểm: đơn đủ điều kiện checkout, thanh toán đủ; Web 5–7 điểm/đêm theo hạng, ngoài Web 1 điểm/đêm. Đổi điểm: 1 điểm = 1.000đ. Dùng ưu đãi: đăng nhập đúng tài khoản, tự chọn voucher hoặc đổi điểm khi chốt dịch vụ và gửi đơn trên Web. Xem điểm/voucher trong Kho ưu đãi.';
+
+export const SALES_OFFER_HELP_TEXT_MUC_E =
+  'Đơn từ Web: CTV tự chọn ưu đãi, Sales nhận và kiểm tra hợp lệ. Đơn Zalo: muốn dùng ưu đãi, CTV đăng nhập Web và tự gửi đơn. Sales không chọn, đổi điểm hoặc sửa voucher thay CTV.';
+
+export const LOYALTY_RULES_LINK_LABEL = 'Xem quy chế điểm & hạng';
+
+export const LEGACY_LOYALTY_TIERS_2026 = Object.freeze([
+  Object.freeze({ key: 'SILVER', label: 'Hạng Bạc', shortLabel: 'Bạc', minPoints: 0, webRatePerNight: 5, birthdayVoucherVnd: 50000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'GOLD', label: 'Hạng Vàng', shortLabel: 'Vàng', minPoints: 100, webRatePerNight: 6, birthdayVoucherVnd: 100000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'DIAMOND', label: 'Hạng Kim cương', shortLabel: 'Kim cương', minPoints: 500, webRatePerNight: 7, birthdayVoucherVnd: 200000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'PLATINUM', label: 'Hạng Platinum', shortLabel: 'Platinum', minPoints: null, webRatePerNight: null, birthdayVoucherVnd: null, configured: false, locked: true, comingSoon: true })
+]);
+
+export const POLICY_2027_LOYALTY_TIERS = Object.freeze([
+  Object.freeze({ key: 'SILVER', label: 'Hạng Bạc', shortLabel: 'Bạc', minPoints: 0, webRatePerNight: 5, birthdayVoucherVnd: 50000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'GOLD', label: 'Hạng Vàng', shortLabel: 'Vàng', minPoints: 200, webRatePerNight: 6, birthdayVoucherVnd: 100000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'DIAMOND', label: 'Hạng Kim cương', shortLabel: 'Kim cương', minPoints: 1000, webRatePerNight: 7, birthdayVoucherVnd: 200000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'PLATINUM', label: 'Hạng Platinum', shortLabel: 'Platinum', minPoints: null, webRatePerNight: null, birthdayVoucherVnd: null, configured: false, locked: true, comingSoon: true })
+]);
+
 export const DEFAULT_LOYALTY_CONFIG = Object.freeze({
   pointsPerRoomNight: 1,
   pointValueVnd: 1000,
+  tiersEffectiveFrom: LOYALTY_TIERS_2027_EFFECTIVE_FROM,
   tiers: Object.freeze([
     Object.freeze({ key: 'SILVER', label: 'Hạng Bạc', minPoints: 0 }),
     Object.freeze({ key: 'GOLD', label: 'Hạng Vàng', minPoints: 100 }),
@@ -650,6 +682,170 @@ export const DEFAULT_LOYALTY_CONFIG = Object.freeze({
     subsequent_completed_order: Object.freeze({ amountVnd: 0, configured: false })
   })
 });
+
+export function getVnTodayIsoClient(nowMs = Date.now()) {
+  const ms = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const d = new Date(ms + 7 * 3600 * 1000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatPointsDotClient(n) {
+  const v = Math.max(0, Math.round(Number(n) || 0));
+  return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+function normalizeClientTierItem(raw, fallback) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const fb = fallback && typeof fallback === 'object' ? fallback : POLICY_2027_LOYALTY_TIERS[0];
+  const key = String(src.key || fb.key || 'SILVER').trim().toUpperCase();
+  const isPlat = key === 'PLATINUM';
+  const locked = isPlat ? (src.locked !== false) : (src.locked === true);
+  const comingSoon = isPlat ? (src.comingSoon !== false) : (src.comingSoon === true);
+  const configured = isPlat ? (src.configured === true && !locked) : (src.configured !== false);
+  const minPoints = isPlat && !configured
+    ? null
+    : Math.max(0, Number(src.minPoints ?? fb.minPoints ?? 0) || 0);
+  const webRatePerNight = isPlat && !configured
+    ? null
+    : Math.max(1, Number(src.webRatePerNight ?? src.webPointsPerNight ?? fb.webRatePerNight ?? 5) || 5);
+  const birthdayVoucherVnd = isPlat && !configured
+    ? null
+    : Math.max(0, Number(src.birthdayVoucherVnd ?? fb.birthdayVoucherVnd ?? 50000) || 50000);
+  const shortLabel = String(
+    src.shortLabel
+    || fb.shortLabel
+    || String(src.label || fb.label || key).replace(/^Hạng\s+/i, '')
+  ).trim();
+  const fullLabel = String(src.label || src.fullLabel || fb.label || `Hạng ${shortLabel}`).trim();
+  return {
+    key,
+    label: fullLabel,
+    fullLabel,
+    shortLabel,
+    minPoints,
+    minPointsText: isPlat && !configured ? 'Sắp ra mắt' : `${formatPointsDotClient(minPoints)} điểm`,
+    webRatePerNight,
+    webPointsPerNight: webRatePerNight,
+    webRateText: isPlat && !configured ? 'Sắp ra mắt' : `${webRatePerNight} điểm/đêm`,
+    birthdayVoucherVnd,
+    birthdayVoucherText: isPlat && !configured ? 'Sắp ra mắt' : `${formatPointsDotClient(birthdayVoucherVnd)}đ`,
+    configured,
+    locked,
+    comingSoon
+  };
+}
+
+function ensureFourTierColumns(rawTiers, fallbackTiers) {
+  const srcList = Array.isArray(rawTiers) && rawTiers.length ? rawTiers : fallbackTiers;
+  const byKey = new Map();
+  for (const item of srcList) {
+    if (!item || typeof item !== 'object') continue;
+    const k = String(item.key || '').trim().toUpperCase();
+    if (k) byKey.set(k, item);
+  }
+  const out = [];
+  for (const fb of fallbackTiers) {
+    out.push(normalizeClientTierItem(byKey.get(fb.key) || fb, fb));
+  }
+  return out;
+}
+
+function buildTransitionBannerClient(effectiveFrom, legacyTiers, nextTiers) {
+  const effDisplay = `${effectiveFrom.slice(8, 10)}/${effectiveFrom.slice(5, 7)}/${effectiveFrom.slice(0, 4)}`;
+  const legGold = legacyTiers.find((t) => t.key === 'GOLD')?.minPoints ?? 100;
+  const legDiamond = legacyTiers.find((t) => t.key === 'DIAMOND')?.minPoints ?? 500;
+  const newGold = nextTiers.find((t) => t.key === 'GOLD')?.minPoints ?? 200;
+  const newDiamond = nextTiers.find((t) => t.key === 'DIAMOND')?.minPoints ?? 1000;
+  if (effectiveFrom === LOYALTY_TIERS_2027_EFFECTIVE_FROM) {
+    return `Ngưỡng hiện hành đến 31/12/2026: Vàng ${formatPointsDotClient(legGold)} điểm · Kim cương ${formatPointsDotClient(legDiamond)} điểm. Từ ${effDisplay} áp dụng ngưỡng mới: Vàng ${formatPointsDotClient(newGold)} điểm · Kim cương ${formatPointsDotClient(newDiamond)} điểm (không hạ hạng đã công nhận).`;
+  }
+  return `Ngưỡng hiện hành trước ${effDisplay}: Vàng ${formatPointsDotClient(legGold)} điểm · Kim cương ${formatPointsDotClient(legDiamond)} điểm. Từ ${effDisplay} áp dụng ngưỡng mới: Vàng ${formatPointsDotClient(newGold)} điểm · Kim cương ${formatPointsDotClient(newDiamond)} điểm (không hạ hạng đã công nhận).`;
+}
+
+export function resolveEffectiveLoyaltyTiersClient(configOrSchedule = {}, nowMs = Date.now()) {
+  const src = configOrSchedule && typeof configOrSchedule === 'object' ? configOrSchedule : {};
+  const srvSched = src.tierSchedule && typeof src.tierSchedule === 'object' ? src.tierSchedule : null;
+  const cfg = src.config && typeof src.config === 'object' ? { ...src.config, ...src } : src;
+
+  const rawEff = String(
+    srvSched?.effectiveFrom
+    || cfg.tiersEffectiveFrom
+    || cfg.webPointsEffectiveFrom
+    || cfg.effectiveFrom
+    || ''
+  ).trim().slice(0, 10);
+  const effectiveFrom = /^\d{4}-\d{2}-\d{2}$/.test(rawEff) ? rawEff : LOYALTY_TIERS_2027_EFFECTIVE_FROM;
+  const todayVnIso = String(srvSched?.todayVnIso || '').trim().slice(0, 10) || getVnTodayIsoClient(nowMs);
+  const isPostEffectiveDate = typeof srvSched?.isPostEffectiveDate === 'boolean'
+    ? srvSched.isPostEffectiveDate
+    : todayVnIso >= effectiveFrom;
+
+  const hasExplicitV2Tiers = Number(cfg.tierPolicyVersion) >= 2
+    && Array.isArray(cfg.tiers)
+    && cfg.tiers.length > 0;
+
+  const policy2027Tiers = ensureFourTierColumns(
+    hasExplicitV2Tiers ? cfg.tiers : POLICY_2027_LOYALTY_TIERS,
+    POLICY_2027_LOYALTY_TIERS
+  );
+  const legacy2026Tiers = ensureFourTierColumns(
+    Array.isArray(cfg.legacyTiers) && cfg.legacyTiers.length ? cfg.legacyTiers : LEGACY_LOYALTY_TIERS_2026,
+    LEGACY_LOYALTY_TIERS_2026
+  );
+
+  const serverActiveRaw = Array.isArray(srvSched?.activeTiers) && srvSched.activeTiers.length
+    ? srvSched.activeTiers
+    : (Array.isArray(src.activeTiers) && src.activeTiers.length ? src.activeTiers : null);
+
+  if (serverActiveRaw) {
+    const fbPool = isPostEffectiveDate ? policy2027Tiers : legacy2026Tiers;
+    const normalizedActive = ensureFourTierColumns(serverActiveRaw, fbPool);
+    const upcomingTiers = Array.isArray(srvSched?.upcomingSchedule?.tiers) && srvSched.upcomingSchedule.tiers.length
+      ? ensureFourTierColumns(srvSched.upcomingSchedule.tiers, policy2027Tiers)
+      : policy2027Tiers;
+    const banner = isPostEffectiveDate
+      ? ''
+      : (String(srvSched?.transitionBannerVi || src.transitionBannerVi || '').trim()
+        || buildTransitionBannerClient(effectiveFrom, normalizedActive, upcomingTiers));
+    return {
+      effectiveFrom,
+      todayVnIso,
+      isPostEffectiveDate,
+      activeSchedule: String(srvSched?.activeSchedule || (isPostEffectiveDate ? 'POLICY_2027' : 'LEGACY_2026')),
+      activeTiers: normalizedActive,
+      upcomingSchedule: isPostEffectiveDate ? null : { effectiveFrom, tiers: upcomingTiers },
+      transitionBannerVi: banner
+    };
+  }
+
+  if (isPostEffectiveDate) {
+    return {
+      effectiveFrom,
+      todayVnIso,
+      isPostEffectiveDate: true,
+      activeSchedule: 'POLICY_2027',
+      activeTiers: policy2027Tiers,
+      upcomingSchedule: null,
+      transitionBannerVi: ''
+    };
+  }
+
+  return {
+    effectiveFrom,
+    todayVnIso,
+    isPostEffectiveDate: false,
+    activeSchedule: 'LEGACY_2026',
+    activeTiers: legacy2026Tiers,
+    upcomingSchedule: {
+      effectiveFrom,
+      tiers: policy2027Tiers
+    },
+    transitionBannerVi: buildTransitionBannerClient(effectiveFrom, legacy2026Tiers, policy2027Tiers)
+  };
+}
 
 function parseDateIsoLoose(raw) {
   const s = String(raw || '').trim();
@@ -681,26 +877,50 @@ export function computeRoomNights(checkIn, checkOut, roomsCount = 1) {
   return nights * rooms;
 }
 
-export function resolveCtvTier(tierPoints, config = DEFAULT_LOYALTY_CONFIG) {
+export function resolveCtvTier(tierPoints, config = DEFAULT_LOYALTY_CONFIG, opts = {}) {
   const pts = Math.max(0, Number(tierPoints) || 0);
-  const tiers = (Array.isArray(config?.tiers) && config.tiers.length)
-    ? config.tiers
-    : DEFAULT_LOYALTY_CONFIG.tiers;
-  const sortedDesc = [...tiers].sort((a, b) => Number(b?.minPoints || 0) - Number(a?.minPoints || 0));
-  for (const t of sortedDesc) {
-    if (pts >= Number(t?.minPoints || 0)) {
-      return {
-        key: String(t.key || 'SILVER'),
-        label: String(t.label || 'Hạng Bạc'),
-        minPoints: Number(t.minPoints || 0)
-      };
+  const nowMs = opts && Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+  const schedule = resolveEffectiveLoyaltyTiersClient(config || DEFAULT_LOYALTY_CONFIG, nowMs);
+  const activeTiers = schedule.activeTiers;
+  const configuredAsc = activeTiers
+    .filter((t) => t && (
+      t.key === 'SILVER'
+      || (t.configured !== false && t.locked !== true && t.comingSoon !== true && t.minPoints !== null && t.minPoints !== undefined)
+    ))
+    .slice()
+    .sort((a, b) => Number(a.minPoints || 0) - Number(b.minPoints || 0));
+
+  let active = configuredAsc[0] || activeTiers[0] || POLICY_2027_LOYALTY_TIERS[0];
+  for (const t of configuredAsc) {
+    if (pts >= Number(t.minPoints || 0)) active = t;
+  }
+
+  let protectedByRecognizedFloor = false;
+  const floorKey = String(opts?.recognizedMinTierKey || '').trim().toUpperCase();
+  if (floorKey && LOYALTY_TIER_ORDER_RANK[floorKey]) {
+    const floorTier = configuredAsc.find((t) => t.key === floorKey);
+    if (floorTier && (LOYALTY_TIER_ORDER_RANK[floorKey] || 0) > (LOYALTY_TIER_ORDER_RANK[active.key] || 0)) {
+      active = floorTier;
+      protectedByRecognizedFloor = true;
     }
   }
-  const lowest = sortedDesc[sortedDesc.length - 1] || DEFAULT_LOYALTY_CONFIG.tiers[0];
+
+  const nextTier = configuredAsc.find((t) => Number(t.minPoints || 0) > Number(active.minPoints || 0)) || null;
+  const pointsToNextTier = nextTier ? Math.max(0, Number(nextTier.minPoints || 0) - pts) : 0;
+
   return {
-    key: String(lowest.key || 'SILVER'),
-    label: String(lowest.label || 'Hạng Bạc'),
-    minPoints: Number(lowest.minPoints || 0)
+    key: String(active.key || 'SILVER'),
+    label: String(active.label || 'Hạng Bạc'),
+    minPoints: Number(active.minPoints || 0),
+    protectedByRecognizedFloor,
+    recognizedMinTierKey: floorKey || String(active.key || 'SILVER'),
+    nextTier,
+    pointsToNextTier,
+    activeTiers,
+    activeSchedule: schedule.activeSchedule,
+    effectiveFrom: schedule.effectiveFrom,
+    isPostEffectiveDate: schedule.isPostEffectiveDate,
+    transitionBannerVi: schedule.transitionBannerVi
   };
 }
 
