@@ -1322,3 +1322,66 @@ export function renderComboClientText(sanitizedPayload) {
 }
 
 export const buildComboShareText = renderComboClientText;
+
+/**
+ * v6.11.5 (T27-M05 B5) — Validates strict allocation parity:
+ * 1) sum of allocated service shares === serviceTotal
+ * 2) sum of per-person group totals === grandTotal
+ * Returns { balanced, serviceTotal, allocatedServiceTotal, groupTotal, grandTotal, delta, reason }.
+ */
+export function validateComboAllocationBalance(comboResult) {
+  if (!comboResult || typeof comboResult !== 'object') {
+    return {
+      balanced: false,
+      serviceTotal: 0,
+      allocatedServiceTotal: 0,
+      groupTotal: 0,
+      grandTotal: 0,
+      delta: 0,
+      reason: 'Chưa có dữ liệu tính combo.'
+    };
+  }
+  const comp = comboResult.componentTotals || {};
+  const serviceTotal = Math.round(
+    Number(comp.room || 0)
+    + Number(comp.flight || 0)
+    + Number(comp.transfer || 0)
+    + Number(comp.services || 0)
+  );
+  const grandTotal = Math.round(Number(comboResult.grandTotal || 0));
+  const profitTotal = Math.round(Number(comboResult.totalProfit ?? (grandTotal - serviceTotal)));
+  const groupLines = Array.isArray(comboResult.perPersonLines) ? comboResult.perPersonLines : [];
+  const groupTotal = Math.round(
+    groupLines.reduce((acc, ln) => acc + Math.round(Number(ln?.lineTotal || 0)), 0)
+  );
+  const allocatedServiceTotal = Math.round(groupTotal - profitTotal);
+  const serviceDelta = allocatedServiceTotal - serviceTotal;
+  const grandDelta = groupTotal - grandTotal;
+  const balanced = serviceDelta === 0 && grandDelta === 0;
+  let reason = '';
+  if (!balanced) {
+    reason = grandDelta !== 0
+      ? `Tổng theo nhóm đối tượng lệch tổng báo giá ${formatVndDisplay(Math.abs(grandDelta))}.`
+      : `Tổng phân bổ dịch vụ lệch tổng giá dịch vụ ${formatVndDisplay(Math.abs(serviceDelta))}.`;
+  }
+  return {
+    balanced,
+    serviceTotal,
+    allocatedServiceTotal,
+    groupTotal,
+    grandTotal,
+    delta: grandDelta !== 0 ? grandDelta : serviceDelta,
+    reason
+  };
+}
+
+/**
+ * Strips forbidden demo/internal phrases from client-facing quote text (T27-M05 B6).
+ */
+export function sanitizeClientQuoteDisplayText(rawText) {
+  return String(rawText || '')
+    .replace(/\s*\(\s*giờ\s+địa\s+phương\s*\)/giu, '')
+    .replace(/^.*(?:mẫu\s+minh\s+họa|tư\s+vấn\s+và\s+đặt\s+dịch\s+vụ).*$/gimu, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}

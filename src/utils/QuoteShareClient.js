@@ -424,7 +424,29 @@ export function openQuoteShareSheet({
   if (!doc || typeof getSnapshot !== 'function') return null;
 
   const existing = doc.getElementById('tt-quote-share-sheet-backdrop');
-  if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+  if (existing) {
+    try { if (typeof existing.close === 'function' && existing.open) existing.close(); } catch (_) {}
+    if (existing.parentNode) existing.parentNode.removeChild(existing);
+  }
+
+  const safeShowModal = (dlg) => {
+    if (!dlg) return;
+    if (typeof dlg.showModal === 'function') {
+      try {
+        if (!dlg.open) dlg.showModal();
+        return;
+      } catch (_) {}
+    }
+    try { dlg.setAttribute('open', ''); } catch (_) {}
+  };
+
+  const safeCloseModal = (dlg) => {
+    if (!dlg) return;
+    if (typeof dlg.close === 'function') {
+      try { if (dlg.open) dlg.close(); } catch (_) {}
+    }
+    try { dlg.removeAttribute('open'); } catch (_) {}
+  };
 
   const shareState = stateRef && typeof stateRef === 'object' ? stateRef : {
     shareToken: '',
@@ -445,10 +467,13 @@ export function openQuoteShareSheet({
 
   let busy = false;
 
-  const backdrop = doc.createElement('div');
+  const backdrop = doc.createElement('dialog');
   backdrop.id = 'tt-quote-share-sheet-backdrop';
+  backdrop.className = 'tt-quote-share-dialog';
   backdrop.setAttribute('data-quote-share-sheet', '1');
-  backdrop.style.cssText = 'position:fixed;inset:0;z-index:1000010;background:rgba(15,23,42,0.58);display:flex;align-items:center;justify-content:center;padding:16px;';
+  backdrop.setAttribute('aria-modal', 'true');
+  backdrop.setAttribute('aria-label', 'Gửi link báo giá cho khách');
+  backdrop.style.cssText = 'position:fixed;inset:0;z-index:1000010;width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border:0;background:rgba(15,23,42,0.58);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;';
 
   const panel = doc.createElement('div');
   panel.setAttribute('role', 'dialog');
@@ -512,8 +537,14 @@ export function openQuoteShareSheet({
 
   function closeSheet() {
     try { salesQrCtrl?.destroy?.(); } catch (_) {}
+    safeCloseModal(backdrop);
     if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
   }
+
+  backdrop.addEventListener('cancel', (ev) => {
+    ev.preventDefault();
+    closeSheet();
+  });
 
   backdrop.addEventListener('click', (ev) => {
     if (ev.target === backdrop) closeSheet();
@@ -646,7 +677,11 @@ export function openQuoteShareSheet({
 
       if (typeof onDownloadPdf === 'function') {
         const pdfBtn = mkBtn('Tải PDF', false, 'download-pdf');
-        pdfBtn.addEventListener('click', () => onDownloadPdf(getEffectiveSnapshot().paymentQr || null));
+        pdfBtn.addEventListener('click', () => {
+          const qr = getEffectiveSnapshot().paymentQr || null;
+          closeSheet();
+          onDownloadPdf(qr);
+        });
         actionRow.appendChild(pdfBtn);
       }
     } else {
@@ -684,7 +719,11 @@ export function openQuoteShareSheet({
       actionRow.append(copyBtn, nativeShareBtn);
       if (typeof onDownloadPdf === 'function') {
         const pdfBtn = mkBtn('Tải PDF', false, 'download-pdf');
-        pdfBtn.addEventListener('click', () => onDownloadPdf(getEffectiveSnapshot().paymentQr || null));
+        pdfBtn.addEventListener('click', () => {
+          const qr = getEffectiveSnapshot().paymentQr || null;
+          closeSheet();
+          onDownloadPdf(qr);
+        });
         actionRow.appendChild(pdfBtn);
       }
 
@@ -778,6 +817,7 @@ export function openQuoteShareSheet({
   panel.append(head, statusBox, bgCodeBox, salesQrHost, previewBox, linkRow, actionRow, manageRow, msgLine);
   backdrop.appendChild(panel);
   doc.body.appendChild(backdrop);
+  safeShowModal(backdrop);
 
   // Lazy-mount Sales-only opt-in Tingee QR toggle above quote preview (0 KB for CTV, hidden for CTV)
   import('./OpsVietQr.js')

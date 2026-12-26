@@ -17,6 +17,179 @@ const HARDCODED_BOILERPLATE_RE = [
 
 export const SUNWORLD_SENIOR_THRESHOLD_LABEL = 'NCT: theo quy định SunWorld (cần Sales xác nhận)';
 
+/**
+ * Returns today's ISO date (YYYY-MM-DD) in Vietnam timezone (UTC+7).
+ */
+export function getTodayIsoVn(now = new Date()) {
+  const dt = now instanceof Date ? now : new Date(now);
+  const ms = Number.isFinite(dt.getTime()) ? dt.getTime() : Date.now();
+  const vn = new Date(ms + 7 * 60 * 60 * 1000);
+  const y = vn.getUTCFullYear();
+  const m = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(vn.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function toIsoDateParts(dRaw, mRaw, yRaw) {
+  const d = Number(dRaw);
+  const m = Number(mRaw);
+  let y = Number(yRaw);
+  if (y < 100) y += 2000;
+  if (!Number.isSafeInteger(d) || !Number.isSafeInteger(m) || !Number.isSafeInteger(y)) return '';
+  if (m < 1 || m > 12 || d < 1 || d > 31 || y < 2020 || y > 2099) return '';
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+/**
+ * Parses validity dates & seasonal blackout months from NGÀY ÁP DỤNG (col B), GHI CHÚ (col I/J), and label.
+ * Examples:
+ * - "Từ nay đến hết 31/03/2026" / "now - 31/03/2026" -> { validTo: '2026-03-31' }
+ * - "07/01 - 31/12/2026" -> { validFrom: '2026-01-07', validTo: '2026-12-31' }
+ * - "Đã hết hạn theo nguồn; không bán khi chưa có giá mới." -> { isExpiredSource: true }
+ * - "(Đóng GĐ tháng 6-7-8)" -> { blackoutMonths: [6, 7, 8] }
+ */
+export function parseTicketValidityWindow(applyPeriodRaw = '', noteText = '', labelText = '') {
+  const periodStr = String(applyPeriodRaw || '').trim();
+  const noteStr = String(noteText || '').trim();
+  const labelStr = String(labelText || '').trim();
+  const combined = [periodStr, noteStr, labelStr].filter(Boolean).join(' | ');
+  const combinedNorm = stripDiacritics(combined);
+
+  let validFrom = '';
+  let validTo = '';
+  let isExpiredSource = false;
+  const blackoutSet = new Set();
+
+  if (/(?:da\s*het\s*han\s*theo\s*nguon|khong\s*ban\s*khi\s*chua\s*co\s*gia\s*moi|\bhet\s*han\s*theo\s*nguon\b|\bexpired\b)/.test(combinedNorm)) {
+    isExpiredSource = true;
+  }
+
+  // Parse explicit date ranges in periodStr first, then noteStr ("Thời gian áp dụng: ...")
+  const dateSources = [periodStr, noteStr].filter(Boolean);
+  for (const src of dateSources) {
+    const normSrc = stripDiacritics(src);
+    // Pattern 1: DD/MM/YYYY - DD/MM/YYYY
+    const fullRange = /\b(0?[1-9]|[12]\d|3[01])[/.-](0?[1-9]|1[0-2])[/.-](20\d{2})\s*[-–~]\s*(0?[1-9]|[12]\d|3[01])[/.-](0?[1-9]|1[0-2])[/.-](20\d{2})\b/.exec(normSrc);
+    if (fullRange) {
+      validFrom = validFrom || toIsoDateParts(fullRange[1], fullRange[2], fullRange[3]);
+      validTo = validTo || toIsoDateParts(fullRange[4], fullRange[5], fullRange[6]);
+    }
+    // Pattern 2: DD/MM - DD/MM/YYYY (shared year)
+    const shortStartRange = /\b(0?[1-9]|[12]\d|3[01])[/.-](0?[1-9]|1[0-2])\s*[-–~]\s*(0?[1-9]|[12]\d|3[01])[/.-](0?[1-9]|1[0-2])[/.-](20\d{2})\b/.exec(normSrc);
+    if (shortStartRange) {
+      validFrom = validFrom || toIsoDateParts(shortStartRange[1], shortStartRange[2], shortStartRange[5]);
+      validTo = validTo || toIsoDateParts(shortStartRange[3], shortStartRange[4], shortStartRange[5]);
+    }
+    // Pattern 3: "tu nay den het DD/MM/YYYY" | "now - DD/MM/YYYY" | "den het DD/MM/YYYY" | "den DD/MM/YYYY"
+    const untilMatch = /(?:tu\s*nay\s*den\s*(?:het\s*)?|now\s*[-–~]\s*|den\s*het\s*|het\s*ngay\s*|ap\s*dung\s*den\s*(?:het\s*)?)(0?[1-9]|[12]\d|3[01])[/.-](0?[1-9]|1[0-2])[/.-](20\d{2})\b/.exec(normSrc);
+    if (untilMatch) {
+      validTo = validTo || toIsoDateParts(untilMatch[1], untilMatch[2], untilMatch[3]);
+    }
+  }
+
+  // Parse blackout months: "dong gd thang 6-7-8", "dong giai doan thang 6, 7, 8", "tam dong thang 6-8"
+  const closedRe = /(?:dong\s*(?:gd|giai\s*doan)?|tam\s*dong(?:\s*giai\s*doan)?)\s*thang\s*([0-9,\s\-–~va]+)/g;
+  let mClosed;
+  while ((mClosed = closedRe.exec(combinedNorm)) !== null) {
+    const expr = String(mClosed[1] || '').trim();
+    const nums = (expr.match(/\d{1,2}/g) || []).map((n) => Number(n)).filter((n) => n >= 1 && n <= 12);
+    if (nums.length === 2 && /[-–~]/.test(expr) && nums[0] < nums[1]) {
+      for (let mo = nums[0]; mo <= nums[1]; mo++) blackoutSet.add(mo);
+    } else {
+      for (const mo of nums) blackoutSet.add(mo);
+    }
+  }
+
+  return {
+    validFrom,
+    validTo,
+    isExpiredSource,
+    blackoutMonths: [...blackoutSet].sort((a, b) => a - b)
+  };
+}
+
+/**
+ * Evaluates real-time availability of a ticket price row against useDateIso and todayIso (VN UTC+7).
+ * - EXPIRED: source explicitly flagged expired OR validTo < todayIso OR (useDateIso && validTo && useDateIso > validTo)
+ * - CLOSED_SEASON: useDateIso falls inside blackoutMonths (e.g. months 6, 7, 8 for VinWonders Nha Trang Buggy)
+ * - AVAILABLE: sellable
+ */
+export function evaluateTicketRowAvailability(row, useDateIso = '', todayIso = getTodayIsoVn()) {
+  const src = row && typeof row === 'object' ? row : {};
+  const parsed = parseTicketValidityWindow(
+    src.applyPeriodRaw || src.applyPeriod || '',
+    src.detailNote || src.ghiChu || src.note || src.condition || '',
+    src.label || ''
+  );
+  const validFrom = String(src.validFrom || parsed.validFrom || '').trim();
+  const validTo = String(src.validTo || parsed.validTo || '').trim();
+  const isExpiredSource = src.isExpiredSource === true || src.isExpired === true || parsed.isExpiredSource === true;
+  const blackoutMonths = Array.isArray(src.blackoutMonths) && src.blackoutMonths.length
+    ? [...new Set(src.blackoutMonths.map(Number).filter((m) => m >= 1 && m <= 12))].sort((a, b) => a - b)
+    : parsed.blackoutMonths;
+
+  const cleanUse = String(useDateIso || '').trim();
+  const cleanToday = String(todayIso || '').trim();
+  const fmtIsoVi = (iso) => {
+    const mm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+    return mm ? `${mm[3]}/${mm[2]}/${mm[1]}` : iso;
+  };
+
+  const expiredByToday = Boolean(validTo && cleanToday && cleanToday > validTo);
+  const expiredByUseDate = Boolean(validTo && cleanUse && cleanUse > validTo);
+  const isExpired = Boolean(isExpiredSource || expiredByToday || expiredByUseDate);
+
+  if (isExpired) {
+    return {
+      status: 'EXPIRED',
+      isExpired: true,
+      isClosedSeason: false,
+      validFrom,
+      validTo,
+      blackoutMonths,
+      reason: validTo
+        ? `Hết hiệu lực theo nguồn (đến ${fmtIsoVi(validTo)}) — không bán giá cũ.`
+        : 'Đã hết hạn theo nguồn — không bán khi chưa có giá mới.'
+    };
+  }
+
+  let isClosedSeason = false;
+  let closedMonth = 0;
+  if (cleanUse && blackoutMonths.length) {
+    const mm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cleanUse);
+    if (mm) {
+      const mo = Number(mm[2]);
+      if (blackoutMonths.includes(mo)) {
+        isClosedSeason = true;
+        closedMonth = mo;
+      }
+    }
+  }
+  if (isClosedSeason) {
+    const rangeTxt = blackoutMonths.join('–');
+    return {
+      status: 'CLOSED_SEASON',
+      isExpired: false,
+      isClosedSeason: true,
+      closedMonth,
+      validFrom,
+      validTo,
+      blackoutMonths,
+      reason: `Tạm đóng giai đoạn tháng ${rangeTxt} theo nguồn — Liên hệ Sales.`
+    };
+  }
+
+  return {
+    status: 'AVAILABLE',
+    isExpired: false,
+    isClosedSeason: false,
+    validFrom,
+    validTo,
+    blackoutMonths,
+    reason: ''
+  };
+}
+
 export function normalizeTicketDisplayText(raw) {
   const s = String(raw ?? '').normalize('NFC');
   if (!s) return '';
@@ -180,7 +353,7 @@ export function extractAudienceThreshold(label = '', condition = '', parkContext
   return '';
 }
 
-export function computeTicketCartSummary(selectedItems = [], { markup = 0 } = {}) {
+export function computeTicketCartSummary(selectedItems = [], { markup = 0, todayIso = getTodayIsoVn() } = {}) {
   const extra = Math.max(0, Math.round(Number(markup) || 0));
   let confirmedTotal = 0;
   let hasPriced = false;
@@ -188,7 +361,11 @@ export function computeTicketCartSummary(selectedItems = [], { markup = 0 } = {}
   let unpricedCount = 0;
   let totalQty = 0;
   let missingUseDate = false;
+  let hasExpiredBlocked = false;
+  let hasClosedSeasonBlocked = false;
+  let blockedUnavailableCount = 0;
   const lines = [];
+  const blockedLines = [];
 
   for (const item of (Array.isArray(selectedItems) ? selectedItems : [])) {
     if (!item || typeof item !== 'object') continue;
@@ -199,6 +376,25 @@ export function computeTicketCartSummary(selectedItems = [], { markup = 0 } = {}
     const useDate = String(item.useDate || '').trim();
     if (needsDate && !useDate) missingUseDate = true;
 
+    const avail = evaluateTicketRowAvailability(item, useDate, todayIso);
+    if (avail.isExpired || avail.isClosedSeason) {
+      if (avail.isExpired) hasExpiredBlocked = true;
+      if (avail.isClosedSeason) hasClosedSeasonBlocked = true;
+      blockedUnavailableCount += qty;
+      const blockedLine = {
+        ...item,
+        qty,
+        unitCtvPrice: null,
+        lineTotal: null,
+        priceStatus: avail.status,
+        availabilityStatus: avail.status,
+        availabilityReason: avail.reason
+      };
+      blockedLines.push(blockedLine);
+      lines.push(blockedLine);
+      continue;
+    }
+
     const isFree = item.priceStatus === 'FREE' || (item.isFree === true && item.ctvPrice === 0);
     // STRICT: Only use ctvPrice (NEVER fall back to publicPrice / retailPrice for CTV total!)
     const rawCtv = item.ctvPrice !== undefined ? item.ctvPrice : (item.agencyPrice > 0 ? item.agencyPrice : null);
@@ -208,22 +404,26 @@ export function computeTicketCartSummary(selectedItems = [], { markup = 0 } = {}
 
     if (isFree) {
       hasPriced = true;
-      lines.push({ ...item, qty, unitCtvPrice: 0, lineTotal: 0, priceStatus: 'FREE' });
+      lines.push({ ...item, qty, unitCtvPrice: 0, lineTotal: 0, priceStatus: 'FREE', availabilityStatus: 'AVAILABLE' });
     } else if (validCtv !== null) {
       hasPriced = true;
       const unitCtvPrice = validCtv + extra;
       const lineTotal = unitCtvPrice * qty;
       confirmedTotal += lineTotal;
-      lines.push({ ...item, qty, unitCtvPrice, lineTotal, priceStatus: 'CONFIRMED' });
+      lines.push({ ...item, qty, unitCtvPrice, lineTotal, priceStatus: 'CONFIRMED', availabilityStatus: 'AVAILABLE' });
     } else {
       hasUnpriced = true;
       unpricedCount += qty;
-      lines.push({ ...item, qty, unitCtvPrice: null, lineTotal: null, priceStatus: 'CONFIRM_SALES' });
+      lines.push({ ...item, qty, unitCtvPrice: null, lineTotal: null, priceStatus: 'CONFIRM_SALES', availabilityStatus: 'AVAILABLE' });
     }
   }
 
   let summaryLabel = 'Tổng tạm tính';
-  if (missingUseDate) {
+  if (hasExpiredBlocked || hasClosedSeasonBlocked) {
+    summaryLabel = hasClosedSeasonBlocked
+      ? 'Có vé tạm đóng theo ngày đã chọn'
+      : 'Có vé đã hết hạn theo nguồn';
+  } else if (missingUseDate) {
     summaryLabel = 'Chọn ngày sử dụng để tính tổng';
   } else if (hasPriced && hasUnpriced) {
     summaryLabel = 'Tạm tính phần đã có giá';
@@ -238,25 +438,28 @@ export function computeTicketCartSummary(selectedItems = [], { markup = 0 } = {}
     unpricedCount,
     totalQty,
     missingUseDate,
+    hasExpiredBlocked,
+    hasClosedSeasonBlocked,
+    blockedUnavailableCount,
     summaryLabel,
-    lines
+    lines,
+    blockedLines
   };
 }
 
 const CANONICAL_PARKS = [
   { key: 'sunworld_fansipan', rx: /\bfansipan\b|\bphan\s*xi\s*pang\b|\bmuong\s*hoa\b|\bvan\s*sam\b/, dest: 'Sa Pa' },
   { key: 'sunworld_ba_na_hills', rx: /\bba\s*na\b|\bbanahills\b|\bcau\s*vang\b/, dest: 'Đà Nẵng' },
-  { key: 'sunworld_hon_thom', rx: /\bhon\s*thom\b|\baquatopia\b|\bexotica\b/, dest: 'Phú Quốc' },
-  { key: 'sunworld_ha_long', rx: /\b(?:sun\s*world|cong\s*vien\s*rong|dragon\s*park|typhoon|nu\s*hoang|sun\s*wheel)\b.*\bha\s*long\b|\bha\s*long\s*(?:complex|park)\b/, dest: 'Hạ Long' },
+  { key: 'sunworld_hon_thom', rx: /\bhon\s*thom\b|\baquatopia\b|\bexotica\b|\bsun\s*world\b.*\bphu\s*quoc\b|\bsunworld\b.*\bphu\s*quoc\b|\bphu\s*quoc\b.*\bsun\s*world\b|\bphu\s*quoc\b.*\bsunworld\b/, dest: 'Phú Quốc' },
+  { key: 'sunworld_ha_long', rx: /\b(?:sun\s*world|sunworld|cong\s*vien\s*rong|dragon\s*park|typhoon|nu\s*hoang|sun\s*wheel)\b.*\bha\s*long\b|\bha\s*long\s*(?:complex|park)\b/, dest: 'Hạ Long' },
   { key: 'sunworld_ba_den', rx: /\bba\s*den\b/, dest: 'Tây Ninh' },
   { key: 'sunworld_cat_ba', rx: /\bcat\s*ba\b/, dest: 'Hải Phòng' },
   { key: 'sunworld_sam_son', rx: /\bsam\s*son\b/, dest: 'Thanh Hóa' },
   { key: 'sunworld_ha_nam', rx: /\bha\s*nam\b/, dest: 'Hà Nam' },
-  { key: 'vinwonders_phu_quoc', rx: /\bvinwonders\b.*\bphu\s*quoc\b|\bphu\s*quoc\b.*\bvinwonders\b/, dest: 'Phú Quốc' },
-  { key: 'vinpearl_safari_phu_quoc', rx: /\bsafari\b.*\bphu\s*quoc\b|\bvinpearl\s*safari\b/, dest: 'Phú Quốc' },
-  { key: 'grand_world_phu_quoc', rx: /\bgrand\s*world\b|\btinh\s*hoa\s*viet\s*nam\b|\bteddy\s*bear\b/, dest: 'Phú Quốc' },
-  { key: 'vinwonders_nha_trang', rx: /\bvinwonders\b.*\bnha\s*trang\b|\bnha\s*trang\b.*\bvinwonders\b|\bhon\s*tre\b/, dest: 'Nha Trang' },
-  { key: 'vinwonders_nam_hoi_an', rx: /\bnam\s*hoi\s*an\b/, dest: 'Hội An' },
+  { key: 'vinwonders_nha_trang', rx: /\bnha\s*trang\b|\bhon\s*tre\b|\bvinpearl\s*harbour\b/, dest: 'Nha Trang' },
+  { key: 'vinwonders_nam_hoi_an', rx: /\bnam\s*hoi\s*an\b|\bnam\b.*\bhoi\s*an\b|\bwonders\s*(?:ngon|go)\b|\bsunset\s*(?:go|premium)\b/, dest: 'Hội An' },
+  { key: 'grand_world_phu_quoc', rx: /\bgrand\s*world\b|\bgrandworld\b|\bbao\s*tang\s*gau\b(?!.*\bcombo\s*venice\b)|\bvenice\s*water\s*taxi\b|\btour\s*daily\s*grand/, dest: 'Phú Quốc' },
+  { key: 'vinwonders_phu_quoc', rx: /\bvinwonders\b.*\bphu\s*quoc\b|\bphu\s*quoc\b.*\bvinwonders\b|\bsafari\b|\bcombo\s*venice\b|\bmeet\s*&\s*greet\b|\bnhot\s*nguoi\s*tha\s*thu\b|\blang\s*nghe\s*ky\s*uc\s*viet\b|\bdang\s*xua\s*hon\s*viet\b|\bvinwonders\b.*\b(?:combo|fastpass|buggy|buffet|tieu\s*chuan|all\s*in\s*one|ve\s*vao\s*cua)\b/, dest: 'Phú Quốc' },
   { key: 'vinwonders_cua_hoi', rx: /\bcua\s*hoi\b/, dest: 'Nghệ An' },
   { key: 'ky_uc_hoi_an', rx: /\bky\s*uc\s*hoi\s*an\b|\bhoi\s*an\s*memories\b/, dest: 'Hội An' },
   { key: 'nui_than_tai', rx: /\bthan\s*tai\b/, dest: 'Đà Nẵng' },
@@ -393,13 +596,15 @@ function isFansipanTicket(ticket) {
 const FANSIPAN_EXCLUDE_RX = /\b(?:muong\s*hoa|tau\s*hoa|leo\s*nui|buffet|an\s*trua|am\s*thuc|nha\s*hang|van\s*sam|xe\s*dien|shuttle)\b/;
 const FANSIPAN_CABLE_RX = /\bcap\s*treo\b/;
 
-export function pickTicketCardFromPrice(ticket) {
+export function pickTicketCardFromPrice(ticket, { todayIso = getTodayIsoVn(), useDateIso = '' } = {}) {
   if (!ticket || typeof ticket !== 'object') return 0;
   const rows = Array.isArray(ticket.prices) ? ticket.prices : [];
   const agencyRows = [];
   const allValidRows = [];
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
+    // T27-M03: Never display expired ticket prices as card "Giá CTV từ ..."
+    if (evaluateTicketRowAvailability(row, useDateIso, todayIso).isExpired) continue;
     const ag = sanitizeSinglePrice(row.agencyPrice);
     const rt = sanitizeSinglePrice(row.retailPrice);
     const eff = ag > 0 ? ag : rt;
@@ -525,6 +730,14 @@ function sanitizePriceRow(pr, fallbackLabel = '', collectedConditions = null, pa
     ? SUNWORLD_SENIOR_THRESHOLD_LABEL
     : normalizeTicketDisplayText(rawAud || extractAudienceThreshold(label, rawCond, parkContext) || '');
   const useDate = String(pr.useDate || '').trim();
+  const applyPeriodRaw = normalizeTicketDisplayText(pr.applyPeriodRaw || pr.applyPeriod || '');
+  const validity = parseTicketValidityWindow(applyPeriodRaw, rawCond, label);
+  const validFrom = String(pr.validFrom || validity.validFrom || '').trim();
+  const validTo = String(pr.validTo || validity.validTo || '').trim();
+  const isExpiredSource = pr.isExpiredSource === true || pr.isExpired === true || validity.isExpiredSource === true;
+  const blackoutMonths = Array.isArray(pr.blackoutMonths) && pr.blackoutMonths.length
+    ? [...new Set(pr.blackoutMonths.map(Number).filter((m) => m >= 1 && m <= 12))].sort((a, b) => a - b)
+    : validity.blackoutMonths;
 
   const cleanRow = {
     label,
@@ -537,6 +750,11 @@ function sanitizePriceRow(pr, fallbackLabel = '', collectedConditions = null, pa
     unit: normalizeTicketDisplayText(pr.unit || 'vé') || 'vé'
   };
   if (useDate) cleanRow.useDate = useDate;
+  if (applyPeriodRaw) cleanRow.applyPeriodRaw = applyPeriodRaw;
+  if (validFrom) cleanRow.validFrom = validFrom;
+  if (validTo) cleanRow.validTo = validTo;
+  if (isExpiredSource) cleanRow.isExpiredSource = true;
+  if (blackoutMonths.length) cleanRow.blackoutMonths = blackoutMonths;
   if (audienceThreshold) cleanRow.audienceThreshold = audienceThreshold;
   const group = normalizeTicketDisplayText(pr.group || pr.groupName || pr.category || '');
   if (group && !isTicketHeaderRowTitle(group)) cleanRow.group = group;
@@ -966,6 +1184,7 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
     }
 
     let typeCol = -1;
+    let periodCol = -1;
     let noteCol = -1;
     const areaCols = new Set();
     const ctvCols = [];
@@ -986,6 +1205,10 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
       }
       if (MIRROR_TYPE_COL_RE.test(normH)) {
         if (typeCol < 0 && prof.priceRatio < 0.8) typeCol = c;
+        continue;
+      }
+      if (/\b(?:ngay\s*ap\s*dung|thoi\s*gian\s*ap\s*dung|hieu\s*luc)\b/.test(normH)) {
+        if (periodCol < 0 && prof.priceRatio < 0.8) periodCol = c;
         continue;
       }
       if (MIRROR_NOTE_COL_RE.test(normH)) {
@@ -1115,8 +1338,10 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
 
       const rawLabel = cleanTicketTitle(row[typeCol] || '');
       if (!rawLabel || isPurePriceCellValue(rawLabel) || isTicketHeaderRowTitle(rawLabel) || isTicketConditionOrNoteText(rawLabel)) continue;
+      const periodRaw = periodCol >= 0 ? normalizeTicketDisplayText(row[periodCol] || '') : '';
       const condRaw = noteCol >= 0 ? normalizeTicketMultilineText(row[noteCol] || '') : '';
       const condition = condRaw && !isBoilerplateNote(condRaw) && !isPurePriceCellValue(condRaw) ? condRaw : '';
+      const rowValidity = parseTicketValidityWindow(periodRaw, condition, rawLabel);
       const parkCtx = `${fallbackTicket?.title || ''} ${fallbackTicket?.parkGroupKey || ''} ${currentGroup}`;
 
       for (let pi = 0; pi < pairs.length; pi++) {
@@ -1158,6 +1383,11 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
           useDate: '',
           audienceThreshold: extractAudienceThreshold(fullLabel, condition, parkCtx),
           condition,
+          ...(periodRaw ? { applyPeriodRaw: periodRaw } : {}),
+          ...(rowValidity.validFrom ? { validFrom: rowValidity.validFrom } : {}),
+          ...(rowValidity.validTo ? { validTo: rowValidity.validTo } : {}),
+          ...(rowValidity.isExpiredSource ? { isExpiredSource: true } : {}),
+          ...(rowValidity.blackoutMonths.length ? { blackoutMonths: rowValidity.blackoutMonths } : {}),
           ...(condition ? { detailNote: condition } : {})
         };
         if (pricePairAnomaly) {

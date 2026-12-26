@@ -1010,6 +1010,13 @@ export function detectLandtourFreeInfantPolicy(tour) {
  * ============================================================================ */
 
 const UNCONFIRMED_LANDTOUR_PLACEHOLDER_RE = /^(?:ch[ưu]a\s*x[áa]c\s*nh[ậa]n\s*danh\s*s[áa]ch\s*ri[êe]ng(?:\s*c[ủu]a\s*ch[ưu][ơo]ng\s*tr[ìi]nh)?|ch[ưu]a\s*x[áa]c\s*nh[ậa]n|đang\s*c[ậa]p\s*nh[ậa]t)$/iu;
+const LANDTOUR_PICKUP_SURCHARGE_RE = /^ph[ụu]\s*thu\s*đ[óo]n\s*ti[ễe]n\b/iu;
+
+export function isLandtourPickupSurchargeLine(line) {
+  const clean = stripLandtourBulletPrefix(line);
+  if (!clean) return false;
+  return LANDTOUR_PICKUP_SURCHARGE_RE.test(clean);
+}
 
 function stripLandtourBulletPrefix(rawLine) {
   return String(rawLine || '')
@@ -1063,9 +1070,22 @@ export function normalizeCanonicalLandtourBlocks(lt) {
     || String(rec.sourceGid || '') === String(CANONICAL_LANDTOUR_DN_TAB_GID)
   );
   const includes = splitCleanLandtourBlockLines(rec.includes);
-  const excludes = splitCleanLandtourBlockLines(rec.excludes)
+  const rawExcludes = splitCleanLandtourBlockLines(rec.excludes)
     .filter((ln) => !isUnconfirmedLandtourPlaceholder(ln));
-  const notes = splitCleanLandtourBlockLines(rec.notes);
+  const excludes = [];
+  const movedPickupSurcharges = [];
+  for (const ln of rawExcludes) {
+    // T27-M04 [4.1 A]: Separate pickup surcharge line accidentally placed at end of KHÔNG BAO GỒM (Rừng Dừa A118) into Ghi chú & lưu ý
+    if (isLandtourPickupSurchargeLine(ln)) {
+      movedPickupSurcharges.push(ln);
+    } else {
+      excludes.push(ln);
+    }
+  }
+  const notes = splitCleanLandtourBlockLines([
+    ...splitCleanLandtourBlockLines(rec.notes),
+    ...movedPickupSurcharges
+  ]);
 
   if (isCanonicalSource) {
     return {
