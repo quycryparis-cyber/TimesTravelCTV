@@ -848,11 +848,19 @@ test('TC05 (#16): 2-Source Voucher Engine Default OFF, Non-Retroactive policyVer
   assert.deepEqual(rel25Json.releasedCodes, ['VC000001']);
   assert.equal(platform.getDoc('ctv_vouchers/VC000001').status, 'AVAILABLE');
 
-  // 5. Hold WITH depositPaid: true -> NEVER auto-released even after 30h (follows order lifecycle!)
+  // 5. Hold then server-side order/deposit confirmed -> NEVER auto-released even after 30h (follows order lifecycle!)
+  // (ST-03 v6.10.7: client payload depositPaid/orderCreated in hold_voucher is ignored; only server state transitions mark orderCreated/depositPaid)
   const holdDep = await callApi(tokens.ctv1, {
     action: 'hold_voucher', voucherCode: 'VC000002', productGroup: 'regular', depositPaid: true, orderCreated: true
   }, t0);
   assert.equal(holdDep.status, 200);
+  assert.equal(platform.getDoc('voucher_holds/VC000002').orderCreated, false);
+  assert.equal(platform.getDoc('voucher_holds/VC000002').depositPaid, false);
+  platform.setDoc('voucher_holds/VC000002', {
+    ...platform.getDoc('voucher_holds/VC000002'),
+    orderCreated: true,
+    depositPaid: true
+  });
   const rel30 = await callApi(tokens.accountant, { action: 'release_expired_voucher_holds' }, t0 + 30 * 3600 * 1000);
   const rel30Json = await rel30.json();
   assert.equal(rel30Json.releasedCount, 0);
