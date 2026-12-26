@@ -981,17 +981,16 @@ test('v6.9.5 [5/6] OpsCommit2027View sidecar UI: 4 KPI cards, 3 sub-tabs, filter
     onToast() {}
   }, { mode: 'commit_2027' });
 
-  const c27 = await waitFor(() => host.querySelector('[data-ops-commit2027-view="v695"]'), { label: 'OpsCommit2027View mounted' });
+  const c27 = await waitFor(() => host.querySelector('[data-ops-commit2027-view]'), { label: 'OpsCommit2027View mounted' });
 
-  // 4 KPI cards
-  const kpiCards = Array.from(c27.querySelectorAll('[data-commit2027-kpi]'));
-  assert.equal(kpiCards.length, 4);
-  assert.ok(c27.querySelector('[data-commit2027-kpi="commit_nights"]').textContent.includes('Commit (đêm)'));
-  assert.ok(c27.querySelector('[data-commit2027-kpi="sold_nights"]').textContent.includes('Đã bán (đêm)'));
-  assert.ok(c27.querySelector('[data-commit2027-kpi="commit_revenue"]').textContent.includes('Commit doanh thu'));
-  assert.ok(c27.querySelector('[data-commit2027-kpi="sold_revenue"]').textContent.includes('Đã bán doanh thu'));
+  // 3 strictly separated KPI unit groups (ĐÊM PHÒNG | DOANH THU trđ | VOUCHER VC)
+  const kpiGroups = Array.from(c27.querySelectorAll('[data-commit2027-kpi-group]'));
+  assert.equal(kpiGroups.length, 3);
+  assert.ok(c27.querySelector('[data-commit2027-kpi-group="nights"]').textContent.includes('ĐÊM PHÒNG'));
+  assert.ok(c27.querySelector('[data-commit2027-kpi-group="revenue"]').textContent.includes('DOANH THU (trđ)'));
+  assert.ok(c27.querySelector('[data-commit2027-kpi-group="voucher"]').textContent.includes('VOUCHER (VC)'));
 
-  // 3 Sub-tabs + Filters + Export Excel
+  // 3 Sub-tabs + Desktop Filters + Export Excel (and ZERO unit filter buttons!)
   const subTabs = Array.from(c27.querySelectorAll('[data-commit2027-tab]'));
   assert.deepEqual(subTabs.map((b) => b.textContent.trim()), ['Tổng hợp', 'Theo tháng', 'Mốc chỉ tiêu']);
   assert.ok(c27.querySelector('[data-commit2027-filter="search"]'));
@@ -999,20 +998,19 @@ test('v6.9.5 [5/6] OpsCommit2027View sidecar UI: 4 KPI cards, 3 sub-tabs, filter
   assert.ok(c27.querySelector('[data-commit2027-filter="group"]'));
   assert.ok(c27.querySelector('[data-commit2027-filter="region"]'));
   assert.ok(c27.querySelector('[data-commit2027-action="export-excel"]'));
+  assert.equal(c27.querySelector('[data-commit2027-unit-filter]'), null, 'Unit filter must be completely removed');
 
-  // Desktop 12-col table & Mobile 5-col table
+  // Desktop 12-col table & Mobile compact cards
   const deskHeaders = Array.from(c27.querySelectorAll('[data-commit2027-desktop-table="true"] thead th')).map((t) => t.textContent.trim());
-  assert.deepEqual(deskHeaders, ['Khách sạn / NCC', 'Commit / Mua', 'Đã bán', 'Còn lại', '% đạt', 'Quý I', 'Quý II', 'Quý III', 'Quý IV', 'Tình trạng', 'Đơn vị', 'Chi tiết']);
-  const mobHeaders = Array.from(c27.querySelectorAll('[data-commit2027-mobile-table="true"] thead th')).map((t) => t.textContent.trim());
-  assert.deepEqual(mobHeaders, ['Khách sạn', 'CK/Mua', 'Đã bán', 'Còn lại', 'Đ.vị']);
+  assert.deepEqual(deskHeaders, ['Khách sạn / NCC', 'Commit / Mua', 'Đã bán', 'Còn lại', '% đạt', 'Quý I', 'Quý II', 'Quý III', 'Quý IV', 'Tình trạng', 'Đ.vị', 'Chi tiết']);
+  const mobCards = Array.from(c27.querySelectorAll('[data-commit2027-mobile-card]'));
+  assert.equal(mobCards.length, 5);
 
-  // Parallel Web vs Sheet & variance + PRC warning + em-dash for insufficient data
+  // Clean "Chờ ghép mã" label (0 inline <select> on rows) + em-dash for insufficient data
   const rowAEl = c27.querySelector('[data-commit2027-row="SP_A"]');
-  assert.ok(rowAEl.textContent.includes('Web: 125 | Sheet: 120'));
-  assert.ok(rowAEl.textContent.includes('Lệch +5'));
-
   const rowPrcEl = c27.querySelector('[data-commit2027-row="PRC"]');
-  assert.ok(rowPrcEl.querySelector('[data-commit2027-mapping-warning="true"]').textContent.includes('Chờ ghép mã NCC'));
+  assert.ok(rowPrcEl.querySelector('[data-commit2027-mapping-warning="true"]').textContent.includes('Chờ ghép mã'));
+  assert.equal(rowPrcEl.querySelector('select'), null, 'Must NOT render inline mapping <select> inside table row');
 
   const rowFEl = c27.querySelector('[data-commit2027-row="SP_F"]');
   assert.ok(rowFEl.textContent.includes('—'), 'Insufficient data / Top ACC must show em-dash —');
@@ -1021,13 +1019,15 @@ test('v6.9.5 [5/6] OpsCommit2027View sidecar UI: 4 KPI cards, 3 sub-tabs, filter
   assert.ok(c27.querySelector('[data-commit2027-degraded-banner="true"]').textContent.includes('Zero-Wipe'));
   assert.ok(c27.querySelector('[data-commit2027-permissions-strip="true"]').textContent.includes('Quỹ Ôm: Pilot cô lập'));
 
-  // Clicking "Xem đơn >" opens order breakdown drawer with TIMESBK000126
-  rowAEl.querySelector('[data-commit2027-action="view-orders"]').click();
-  const drawer = await waitFor(() => {
-    const d = c27.querySelector('[data-commit2027-orders-drawer="true"]');
-    return d && !d.hidden ? d : null;
-  }, { label: 'orders drawer' });
-  assert.ok(drawer.textContent.includes('TIMESBK000126'));
+  // Clicking "Xem chi tiết >" opens 3-tab NCC Detail modal with separate Sheet/Web sources and order TIMESBK000126
+  rowAEl.querySelector('[data-commit2027-action="view-detail"]').click();
+  const detailModal = await waitFor(() => host.querySelector('[data-commit2027-detail-modal="true"]'), { label: 'NCC detail modal' });
+  assert.ok(detailModal.querySelector('[data-commit2027-detail-sources="true"]').textContent.includes('120'));
+  assert.ok(detailModal.querySelector('[data-commit2027-detail-sources="true"]').textContent.includes('125'));
+  assert.ok(detailModal.querySelector('[data-commit2027-detail-sources="true"]').textContent.includes('Lệch +5'));
+  detailModal.querySelector('[data-commit2027-detail-tab="orders"]').click();
+  const ordersTab = await waitFor(() => host.querySelector('[data-commit2027-detail-orders="true"]'), { label: 'orders tab' });
+  assert.ok(ordersTab.textContent.includes('TIMESBK000126'));
 
   handle.destroy();
 }));
