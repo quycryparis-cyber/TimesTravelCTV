@@ -365,13 +365,15 @@ test('v6.8.9 [TC03] #14 & #16 Multi-room selection from Tra kỳ nghỉ -> Combo
     const allocWarn = host.querySelector('[data-combo-room-allocation-warning="1"]');
     assert.ok(allocWarn && !allocWarn.hidden, 'Must show room allocation mismatch warning when sum(2) != searchedRoomsCount(3)');
 
-    // #16: Verify 1 horizontal row of 3 buttons, NO "Thêm" button or drawer
+    // Superseded by T27-M05: 4 compact buttons on Desktop Panel right + Gửi link / Hỏi Sales consolidated in Xem trước báo giá (still NO "Thêm" drawer)
     const actionsRow = host.querySelector('[data-combo-actions-row="1"]');
     assert.ok(actionsRow, 'Must render [data-combo-actions-row="1"]');
     assert.equal(host.querySelector('[data-combo-more-toggle="1"]'), null, 'Must remove "Thêm" toggle completely');
     assert.equal(host.querySelector('[data-combo-more-menu="1"]'), null, 'Must remove expandable drawer completely');
     const btns = Array.from(actionsRow.querySelectorAll('button')).map((b) => b.textContent.trim());
-    assert.deepEqual(btns, ['Sao chép báo giá', 'Gửi link báo giá', 'Hỏi Sales']);
+    assert.deepEqual(btns, ['Xem trước báo giá', 'Sao chép báo giá', 'Lưu báo giá', 'Chốt & gửi Sales']);
+    assert.ok(host.querySelector('[data-combo-preview-modal="1"] [data-combo-share-link="1"]'), 'Gửi link báo giá consolidated inside Xem trước báo giá');
+    assert.ok(host.querySelector('[data-combo-preview-modal="1"] [data-combo-ask-sales="1"]'), 'Hỏi Sales consolidated inside Xem trước báo giá');
 
     view.destroy();
   } finally {
@@ -604,9 +606,9 @@ test('v6.8.9 [TC05] Hygiene: Zero-Emoji, Zero-CDN, 0-KB CTV Isolation, portal_sh
     assert.ok(rulesTxt.includes('match /portal_shared_quotes/{docId}'), 'firestore.rules must lock portal_shared_quotes');
   }
 
-  // 4-file 6.8.x parity + sw.js pre-cache includes QuoteShareClient.js
+  // Superseded by T27-M05: 4-file 6.x parity (supports 6.8.x..6.11.x+) + sw.js pre-cache includes QuoteShareClient.js
   const ver = JSON.parse(read('version.json')).version;
-  assert.match(ver, /^6\.8\.\d+$/);
+  assert.match(ver, /^6\.\d+\.\d+$/);
   assert.ok(read('assets/pwa.js').includes(`const APP_VERSION='${ver}'`));
   assert.ok(read('src/utils/lazyVendor.js').includes(`VENDOR_VER = '${ver}'`));
   const swTxt = read('sw.js');
