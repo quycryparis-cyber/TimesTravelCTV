@@ -1799,6 +1799,10 @@ export function createBenchmarkHub(host, opts) {
   function preparePaneClear(paneEl) {
     if (!paneEl) return;
     preDisposeMediaInPane(paneEl);
+    try {
+      const ownerDoc = paneEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+      ownerDoc?.body?.classList?.remove?.('tt-has-bottom-bar');
+    } catch (_) {}
   }
 
   function hydratePaneOverrides(paneEl, scopeId, { notifyZones = true } = {}) {
@@ -3277,11 +3281,41 @@ export function createBenchmarkHub(host, opts) {
   }
 
   function renderTicketsPane(rightPane) {
+    const activePersona = (() => {
+      if (typeof opts.getPilotPersona === 'function') {
+        const fromOpt = String(opts.getPilotPersona() || '').trim().toLowerCase();
+        if (fromOpt) return fromOpt;
+      }
+      if (typeof opts.pilotPersona === 'string' && opts.pilotPersona.trim()) {
+        return opts.pilotPersona.trim().toLowerCase();
+      }
+      try {
+        return String(globalThis?.sessionStorage?.getItem?.('tt_ops_pilot_persona') || '').trim().toLowerCase();
+      } catch (_) {
+        return '';
+      }
+    })();
+    const effectiveUser = getEffectiveUser();
+    const effectiveRole = String(
+      activePersona
+      || effectiveUser?.role
+      || (effectiveUser?.isSuperAdmin ? 'superadmin' : (effectiveUser?.isAdmin ? 'admin' : ''))
+      || ''
+    ).trim().toLowerCase();
+    const ticketsOpts = {
+      ...opts,
+      pilotPersona: activePersona,
+      role: effectiveRole,
+      user: effectiveUser
+    };
     return renderTicketsViewV25(rightPane, {
       doc: document,
       state,
       ticketState: ticketViewState,
-      opts,
+      opts: ticketsOpts,
+      pilotPersona: activePersona,
+      role: effectiveRole,
+      user: effectiveUser,
       domContracts: {
         pricePairClass: 'tt-ticket-price-pair',
         pricePairAttr: 'data-ticket-price-pair',
@@ -3295,6 +3329,7 @@ export function createBenchmarkHub(host, opts) {
       isHubMobileViewport,
       openHubBookingModal,
       openGenericPdfExport,
+      renderMirrorTextBlock: (targetDoc, lines, boxOpts) => renderMirrorTextBlock(targetDoc || document, lines, boxOpts),
       tagSlot,
       makeDynAnchor,
       guardPrice,
@@ -4847,8 +4882,17 @@ export function createBenchmarkHub(host, opts) {
           tdRetail.setAttribute('data-tt-lt-free', '1');
           tdAgency.setAttribute('data-tt-lt-free', '1');
         }
+        const thLabel = el('th');
+        thLabel.scope = 'row';
+        thLabel.append(el('span', norm.label, 'tt-lt-row-label'));
+        const condText = String(norm.condition || '').trim();
+        if (condText && !norm.label.toLowerCase().includes(condText.toLowerCase())) {
+          const condEl = el('span', condText, 'tt-lt-row-cond');
+          condEl.setAttribute('data-tt-lt-row-cond', '1');
+          thLabel.append(document.createTextNode(' '), condEl);
+        }
         tr.append(
-          el('th', norm.label),
+          thLabel,
           tdRetail,
           tdAgency,
           el('td', norm.unit, 'tt-lt-unit-cell')

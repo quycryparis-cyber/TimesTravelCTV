@@ -1863,9 +1863,24 @@ function status(kind,text){
  $('p4-lock').hidden=mode!=='live'||!source?.code;
  syncAdminNavButtons();
 }
+function syncStayRouteChromeCompact(isStay){
+ const quoteSec=$('p4-quote');
+ if(!quoteSec)return;
+ const banner=quoteSec.querySelector('header.entry-home.tt-hero-banner, .tt-hero-banner');
+ if(banner){
+  banner.setAttribute('aria-hidden','true');
+  banner.setAttribute('data-tt-t27-hidden','1');
+ }
+ const subNav=quoteSec.querySelector(':scope > .tt-sub-nav')||quoteSec.querySelector('.tt-sub-nav');
+ if(subNav){
+  subNav.hidden=Boolean(isStay);
+  subNav.setAttribute('aria-hidden',isStay?'true':'false');
+ }
+}
 function show(name) {
  const hub=$('tt-benchmark-hub'),ctv=$('tt-ctv-hub');
  closeAdminFloatingModals();
+ if(document.body)document.body.classList.remove('tt-has-bottom-bar');
  if(ctv)ctv.hidden=true;
  if($('tt-ctv-hub-open'))$('tt-ctv-hub-open').classList.remove('active');
  if(hub)hub.hidden=name!=='hub';
@@ -1873,6 +1888,7 @@ function show(name) {
  $('p4-special').hidden=name!=='voucher';
  $('p4-detail').hidden=name!=='hotel';
  $('p4-quote').hidden=name!=='stay';
+ syncStayRouteChromeCompact(name==='stay');
  $('p4nav').hidden=!name;
  for(const a of $('p4nav').querySelectorAll('a')){const active=a.dataset.route===name;a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
  if(name!=='hub')syncHubNavPills(null);
@@ -2194,6 +2210,7 @@ function syncStayComboNavLabels(){
  }
 }
 syncStayComboNavLabels();
+syncStayRouteChromeCompact(false);
 const triggerFullRefresh=()=>{
  try{navigator.serviceWorker?.getRegistration?.().then(r=>r?.update?.()).catch(()=>{});}catch(_){}
  refresh(true);
@@ -3359,6 +3376,8 @@ function ensureBenchmarkHubInstance(){
   onOpenFbPost:({hotel,detail,photos,markup})=>openFbPostModal({hotel,detail,photos,markup,onCopy:text=>copy(text)}),
   onOpenSupport:o=>openSupportFlow(o),
   onOpenTicketsEditor:()=>openDesignStudio('tickets',{singleTabMode:true}),
+  getUser:()=>fbUserState,
+  getPilotPersona:()=>{try{return String(fbUserState?.pilotPersonaActive||sessionStorage.getItem('tt_ops_pilot_persona')||'').trim().toLowerCase();}catch(_){return String(fbUserState?.pilotPersonaActive||'').trim().toLowerCase();}},
   canWriteContent:()=>canWriteContent(),
   canEditHotel:()=>canEditHotel(),
   canManagePhotos:()=>canManagePhotos(),
