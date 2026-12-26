@@ -1,10 +1,7 @@
 /**
- * Times Travel CTV v6.8.25 — Commission Board, 6-Pillar 2027 Engine, Atomic Lock & Controlled Unlock Edge API (functions/api/ops-commissions.js)
- * Actions:
- *   - board: staff-grouped commission board using computeCommissionForOrder (Sales own, Manager branch, Accountant/SuperAdmin all)
- *   - lock_commission_and_order: single atomic button "Chot hoa hong & khoa don" (blocks 409 ORDER_LOCKED, 409 ORDER_NET_INCOMPLETE, 409 LOYALTY_GRACE_UNRESOLVED)
- *   - unlock_order: designated Accountant/SuperAdmin unlocks order with mandatory reason (>= 5 chars), restores active index bucket & logs audit
- *   - simulate_commission_2027: Pillar 6 dry-run simulation on dummy dataset for Accountant verification before enabling live 2027 mode
+ * Times Travel CTV v6.11.0 (T26-M03) — Commission 2027 Single Engine, 7-Role Default-Deny RBAC,
+ * Private Policy Store (ops_commission_policies_private), QR Tingee Separate Reward Line,
+ * Atomic Lock & Approved Payouts 7-Field Allowlist Edge API (functions/api/ops-commissions.js)
  */
 import { isAllowedOrigin, jsonResponse } from '../_lib/edgeAuth.js';
 import {
@@ -28,7 +25,6 @@ import {
   runFirestoreTransaction,
   syncOrderAndIndexInTx,
   appendOpsAuditInTx,
-  canActorMutateVouchers,
   canActorViewScopedRecord,
   resolveScopedRecordBranchCode,
   isPilotPersonaReadOnly,
@@ -36,18 +32,29 @@ import {
   assertActorPermissionOr403
 } from '../_lib/opsFirestore.js';
 import {
-  ACCOUNTING_SUBROLES,
   UNRESOLVED_LOYALTY_STATES,
   REVERSAL_MODES,
+  COMMISSION_RBAC_ROLES,
+  COMMISSION_PAYOUT_ALLOWLIST_FIELDS,
+  COMMISSION_2027_ENGINE_STATUSES,
+  COMMISSION_2027_ENGINE_LABELS,
   computeCommissionForOrder,
   normalizeCommissionPolicyPayload,
-  computeMonthlyTieredCommission,
-  createLockedPeriodAdjustment
+  createLockedPeriodAdjustment,
+  resolveCommissionRbacRole,
+  projectApprovedPayoutAllowlistRow,
+  buildCleanCommissionPayoutDescription,
+  computeCommission2027Engine
 } from '../_lib/opsFinanceSchema.js';
-import { assertAccountingSubroleAllowed } from '../_lib/opsPolicyGuards.js';
+import { projectSalesQrTingeeMonthlyReward } from '../_lib/loyaltyCore.js';
 
-export const COMMISSION_CLOSURES_COLLECTION = 'ops_commission_closures';
-export const COMMISSION_ADJUSTMENTS_COLLECTION = 'ops_commission_adjustments';
+export const COMMISSION_CLOSURES_COLLECTION = OPS_COLLECTIONS.COMMISSION_CLOSURES;
+export const COMMISSION_ADJUSTMENTS_COLLECTION = OPS_COLLECTIONS.COMMISSION_ADJUSTMENTS;
+export const COMMISSION_POLICIES_PRIVATE_COLLECTION = OPS_COLLECTIONS.COMMISSION_POLICIES_PRIVATE;
+
+const NO_STORE_CACHE_CONTROL = 'no-store, private, max-age=0';
+const QR_TINGEE_LINE_LABEL = 'Thưởng điểm QR Tingee';
+const SETTINGS_DOC_TYPES = new Set(['mentorship_config', 'retention_config', 'company_net_profit']);
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -60,13 +67,40 @@ function buildCorsHeaders(origin) {
   };
 }
 
+function commJson(payload, status = 200, corsHeaders = {}) {
+  return jsonResponse(payload, status, {
+    ...(corsHeaders || {}),
+    'Cache-Control': NO_STORE_CACHE_CONTROL
+  });
+}
+
+function ensureNoStoreResponse(res, corsHeaders = {}) {
+  if (!res || typeof res.headers?.get !== 'function') return res;
+  const headers = new Headers(res.headers);
+  for (const [k, v] of Object.entries(corsHeaders || {})) {
+    if (!headers.has(k)) headers.set(k, v);
+  }
+  headers.set('Cache-Control', NO_STORE_CACHE_CONTROL);
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers
+  });
+}
+
 export async function onRequestOptions(context) {
   const { request, env } = context || {};
   const origin = request?.headers?.get('Origin') || '';
   if (origin && !isAllowedOrigin(origin, env)) {
-    return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
+    return commJson({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
   }
-  return new Response(null, { status: 204, headers: buildCorsHeaders(origin) });
+  return new Response(null, {
+    status: 204,
+    headers: {
+      ...buildCorsHeaders(origin),
+      'Cache-Control': NO_STORE_CACHE_CONTROL
+    }
+  });
 }
 
 function foldVi(str) {
@@ -84,37 +118,80 @@ function normalizeIsoDate(raw) {
   return m ? m[1] : '';
 }
 
-function canActorLockOrder(actor, config) {
+function resolveCommRbac(actor, dataEnv = 'pilot') {
+  if (!actor || typeof actor !== 'object') {
+    return resolveCommissionRbacRole(null, { dataEnv });
+  }
+  const roleLower = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const activePersona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  const isRealSuperOrFounder = (!activePersona || activePersona === 'founder') && (
+    actor.isSuperAdmin === true
+    || actor.isFounder === true
+    || actor.isFounderViewer === true
+    || roleLower === 'super_admin'
+    || roleLower === 'founder'
+  );
+  const isExplicitProduct = !isRealSuperOrFounder && (
+    actor.isProduct === true
+    || roleLower === 'product'
+    || roleLower === 'ops_product'
+    || roleLower === 'product_staff'
+    || roleLower === 'san_pham'
+  );
+  // Strip inherited isProduct flag on real Founder/SuperAdmin (opsFirestore sets isProduct = isSuperAdmin || ...)
+  // and NEVER pass canViewAllBranches to escalate scope.
+  const sanitizedActor = {
+    ...actor,
+    isProduct: isExplicitProduct,
+    isCtv: !isRealSuperOrFounder && (actor.isCtv === true || roleLower === 'ctv')
+  };
+  return resolveCommissionRbacRole(sanitizedActor, { dataEnv: dataEnv === 'live' ? 'live' : 'pilot' });
+}
+
+function isTaxAccountantActor(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  const roleLower = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const sub = String(actor.accountingSubrole || '').trim().toLowerCase();
+  const sid = String(actor.staffId || actor.staffCode || '').trim().toUpperCase();
+  return Boolean(
+    actor.isTaxAccountant === true
+    || sub === 'accountant_tax'
+    || roleLower === 'accountant_tax'
+    || sid === 'NV006'
+  );
+}
+
+function canActorEditPoliciesStrict(actor, rbac) {
+  return Boolean(!isPilotPersonaReadOnly(actor) && rbac?.canEditPolicies === true);
+}
+
+function canActorLockOrder(actor, config, rbac = null) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
-  if (actor.isSuperAdmin === true) return true;
-  if (actor.canLockOrder === true || actor.canApproveCommission === true) return true;
-  if (actor.permissions?.ops_commissions === true) return true;
+  const resolved = rbac || resolveCommRbac(actor, config?.activeDataEnv || 'pilot');
+  if (resolved.canLockPeriod === true) return true;
   const approvers = Array.isArray(config?.financeLiveConfig?.lockApproverEmails)
     ? config.financeLiveConfig.lockApproverEmails.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean)
     : [];
-  if (actor.email && approvers.includes(actor.email.toLowerCase())) return true;
+  if (resolved.commissionScope === 'company' && actor.email && approvers.includes(actor.email.toLowerCase())) {
+    return true;
+  }
   return false;
 }
 
-function canActorApproveCommission(actor, config) {
+function canActorApproveCommission(actor, config, rbac = null) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
-  if (actor.isSuperAdmin === true || actor.canApproveCommission === true || actor.isAccountant === true) return true;
-  return canActorLockOrder(actor, config);
+  const resolved = rbac || resolveCommRbac(actor, config?.activeDataEnv || 'pilot');
+  if (resolved.canLockPeriod === true) return true;
+  return canActorLockOrder(actor, config, resolved);
 }
 
-function resolveActorScope(actor) {
-  if (actor?.isSuperAdmin || actor?.isFounderViewer || actor?.isFounder || actor?.isAccountant || actor?.canViewAllBranches) return 'company';
-  if (actor?.isManager) return 'branch';
-  return 'self';
+function resolveActorScope(actor, dataEnv = 'pilot') {
+  return resolveCommRbac(actor, dataEnv).commissionScope;
 }
 
-function isCommissionLockOrApprovalAuthority(actor) {
+function isCommissionLockOrApprovalAuthority(actor, dataEnv = 'pilot') {
   if (!actor || typeof actor !== 'object' || isPilotPersonaReadOnly(actor)) return false;
-  if (actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.isFounder === true) return true;
-  if (actor.isGeneralAccountant === true || actor.isStrictAccountant === true) return true;
-  if (actor.isAccountant === true && !actor.isTaxAccountant && !actor.isPaymentAccountant) return true;
-  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
-  return ['super_admin', 'founder', 'accountant', 'ops_accountant', 'accountant_general'].includes(role);
+  return resolveCommRbac(actor, dataEnv).canLockPeriod === true;
 }
 
 function resolveActorOwnStaffId(actor, staffRows = []) {
@@ -135,8 +212,8 @@ function resolveActorOwnStaffId(actor, staffRows = []) {
   return '';
 }
 
-function assertSalesReadScopeOr403(actor, body, corsHeaders, { ownStaffId = '', allowAllStaffId = false } = {}) {
-  const scope = resolveActorScope(actor);
+function assertSalesReadScopeOr403(actor, body, corsHeaders, { ownStaffId = '', allowAllStaffId = false, dataEnv = 'pilot' } = {}) {
+  const scope = resolveActorScope(actor, dataEnv);
   if (scope !== 'self') return null;
 
   const actorStaffId = normalizeStaffId(ownStaffId || actor?.staffCode || actor?.staffId || '');
@@ -147,22 +224,22 @@ function assertSalesReadScopeOr403(actor, body, corsHeaders, { ownStaffId = '', 
   if (reqStaffId) {
     if (reqStaffId === 'ALL') {
       if (!allowAllStaffId) {
-        return jsonResponse(
+        return commJson(
           {
             ok: false,
             error: 'COMMISSION_SCOPE_FORBIDDEN',
-            message: 'Nhân viên kinh doanh chỉ được xem dữ liệu hoa hồng của chính mình.'
+            message: 'Tài khoản chỉ được xem dữ liệu hoa hồng của chính mình.'
           },
           403,
           corsHeaders
         );
       }
     } else if (!actorStaffId || reqStaffId !== actorStaffId) {
-      return jsonResponse(
+      return commJson(
         {
           ok: false,
           error: 'COMMISSION_SCOPE_FORBIDDEN',
-          message: 'Nhân viên kinh doanh không được xem hoa hồng hoặc quy chế của đồng nghiệp khác.'
+          message: 'Không được xem hoa hồng hoặc quy chế của nhân sự khác.'
         },
         403,
         corsHeaders
@@ -171,11 +248,11 @@ function assertSalesReadScopeOr403(actor, body, corsHeaders, { ownStaffId = '', 
   }
 
   if (reqEmail && (!actorEmail || reqEmail !== actorEmail)) {
-    return jsonResponse(
+    return commJson(
       {
         ok: false,
         error: 'COMMISSION_SCOPE_FORBIDDEN',
-        message: 'Nhân viên kinh doanh không được xem hoa hồng hoặc quy chế của đồng nghiệp khác.'
+        message: 'Không được xem hoa hồng hoặc quy chế của nhân sự khác.'
       },
       403,
       corsHeaders
@@ -274,16 +351,203 @@ async function listCollectionBounded(env, saToken, collection, fetcher, maxPages
   return all;
 }
 
+function buildMentorshipSettingsDocId(targetEnv) {
+  return cleanOpsDocId(`${targetEnv === 'live' ? 'live' : 'pilot'}__SETTINGS__MENTORSHIP`, 64);
+}
+
+function buildRetentionSettingsDocId(targetEnv) {
+  return cleanOpsDocId(`${targetEnv === 'live' ? 'live' : 'pilot'}__SETTINGS__RETENTION`, 64);
+}
+
+function buildCompanyProfitSettingsDocId(targetEnv, periodKey) {
+  const ym = normalizeIsoMonth(periodKey || '') || getVnDateParts().ym;
+  return cleanOpsDocId(`${targetEnv === 'live' ? 'live' : 'pilot'}__SETTINGS__COMPANY_PROFIT__${ym}`, 80);
+}
+
+async function loadPrivatePoliciesAndSettings(env, saToken, targetEnv, ym, fetcher) {
+  const [privateRows, legacyRows] = await Promise.all([
+    listCollectionBounded(env, saToken, COMMISSION_POLICIES_PRIVATE_COLLECTION, fetcher, 2, 200).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSION_POLICIES, fetcher, 2, 200).catch(() => [])
+  ]);
+
+  const byPolicyId = new Map();
+  let mentorshipPairs = [];
+  let retentionByStaff = {};
+  let companyNetProfitConfig = null;
+
+  for (const row of privateRows) {
+    const d = row?.data || {};
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    const docType = String(d.docType || '').trim().toLowerCase();
+    if (docType === 'mentorship_config' || row.id === buildMentorshipSettingsDocId(targetEnv)) {
+      if (Array.isArray(d.mentorshipPairs)) {
+        mentorshipPairs = d.mentorshipPairs
+          .filter((p) => p && p.mentorStaffId && p.menteeStaffId)
+          .map((p) => ({
+            mentorStaffId: normalizeStaffId(p.mentorStaffId),
+            menteeStaffId: normalizeStaffId(p.menteeStaffId),
+            startDate: normalizeIsoDate(p.startDate || p.mentorStartDate || ''),
+            note: sanitizeOpsText(p.note || '', 200)
+          }))
+          .filter((p) => p.mentorStaffId && p.menteeStaffId && p.mentorStaffId !== p.menteeStaffId);
+      }
+      continue;
+    }
+    if (docType === 'retention_config' || row.id === buildRetentionSettingsDocId(targetEnv)) {
+      if (d.retentionByStaff && typeof d.retentionByStaff === 'object') {
+        retentionByStaff = { ...d.retentionByStaff };
+      }
+      continue;
+    }
+    if (docType === 'company_net_profit' || (ym && row.id === buildCompanyProfitSettingsDocId(targetEnv, ym))) {
+      const docYm = normalizeIsoMonth(d.periodKey || d.ym || '');
+      if (!ym || !docYm || docYm === ym) {
+        companyNetProfitConfig = { ...d, docId: row.id };
+      }
+      continue;
+    }
+    if (SETTINGS_DOC_TYPES.has(docType)) continue;
+
+    const pid = String(d.policyId || row.id || '').trim();
+    if (!pid) continue;
+    byPolicyId.set(pid, {
+      ...d,
+      policyId: pid,
+      sourceCollection: COMMISSION_POLICIES_PRIVATE_COLLECTION
+    });
+  }
+
+  // Copy-on-read fallback from legacy ops_commission_policies so 0 existing policies are lost
+  for (const row of legacyRows) {
+    const d = row?.data || {};
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    const docType = String(d.docType || '').trim().toLowerCase();
+    if (SETTINGS_DOC_TYPES.has(docType)) continue;
+    const pid = String(d.policyId || row.id || '').trim();
+    if (!pid || byPolicyId.has(pid)) continue;
+    byPolicyId.set(pid, {
+      ...d,
+      policyId: pid,
+      sourceCollection: OPS_COLLECTIONS.COMMISSION_POLICIES,
+      fallbackFromLegacy: true
+    });
+  }
+
+  const policies = Array.from(byPolicyId.values()).sort(
+    (a, b) => String(b.effectiveFrom || '').localeCompare(String(a.effectiveFrom || ''))
+      || (Number(b.version) || 0) - (Number(a.version) || 0)
+      || String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+  );
+
+  return {
+    policies,
+    mentorshipPairs,
+    retentionByStaff,
+    companyNetProfitConfig,
+    privateCount: privateRows.length,
+    legacyCount: legacyRows.length
+  };
+}
+
+function extractQrTingeeRewardsForPeriod(summaryRows = [], ledgerRows = [], targetEnv = 'pilot', ym = '') {
+  const ledgerByStaff = new Map();
+  for (const row of (Array.isArray(ledgerRows) ? ledgerRows : [])) {
+    const ld = row?.data || {};
+    if (ld.dataEnv && (ld.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    const et = String(ld.eventType || '').trim().toUpperCase();
+    const origEt = String(ld.originalEventType || '').trim().toUpperCase();
+    const dk = String(ld.dedupKey || ld.entryId || row.id || '').trim().toUpperCase();
+    const isQr = et === 'QR_PAID' || origEt === 'QR_PAID' || dk.startsWith('QR_PAID__') || dk.includes('QR_PAID');
+    if (!isQr) continue;
+    const sid = normalizeStaffId(ld.staffId || ld.staffCode || '');
+    if (!sid) continue;
+    if (!ledgerByStaff.has(sid)) ledgerByStaff.set(sid, []);
+    ledgerByStaff.get(sid).push({ ...ld, id: row.id });
+  }
+
+  const rewardByStaff = {};
+  const summaryProjectionByStaff = {};
+
+  for (const row of (Array.isArray(summaryRows) ? summaryRows : [])) {
+    const sum = row?.data || {};
+    if (sum.dataEnv && (sum.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    const sid = normalizeStaffId(sum.staffId || sum.staffCode || row.id || '');
+    if (!sid) continue;
+
+    const pre = sum.salesQrTingeeSummary && typeof sum.salesQrTingeeSummary === 'object'
+      ? sum.salesQrTingeeSummary
+      : null;
+    const prePeriod = normalizeIsoMonth(pre?.periodKey || '');
+    if (pre && (!ym || !prePeriod || prePeriod === ym)) {
+      const payoutVnd = Math.max(0, Math.round(Number(pre.qrPayoutVnd ?? pre.payoutVnd ?? 0) || 0));
+      const pointsRedeemed = Math.max(0, Math.round(Number(pre.qrPointsRedeemed ?? pre.pointsRedeemed ?? 0) || 0));
+      const carryOverPoints = Math.max(0, Math.round(Number(pre.qrPointsCarryOut ?? pre.carryOverPoints ?? 0) || 0));
+      rewardByStaff[sid] = { payoutVnd, pointsRedeemed, carryOverPoints };
+      summaryProjectionByStaff[sid] = {
+        ...pre,
+        staffId: sid,
+        periodKey: ym || prePeriod,
+        qrPayoutVnd: payoutVnd,
+        qrPointsRedeemed: pointsRedeemed,
+        qrPointsCarryOut: carryOverPoints,
+        subjectToRetention5Pct: false,
+        lineLabel: QR_TINGEE_LINE_LABEL
+      };
+      continue;
+    }
+
+    if (sum.qrPayoutVnd !== undefined && sum.qrPayoutVnd !== null && Number.isFinite(Number(sum.qrPayoutVnd))) {
+      const payoutVnd = Math.max(0, Math.round(Number(sum.qrPayoutVnd) || 0));
+      const pointsRedeemed = Math.max(0, Math.round(Number(sum.qrPointsRedeemed ?? sum.pointsRedeemed ?? 0) || 0));
+      const carryOverPoints = Math.max(0, Math.round(Number(sum.qrPointsCarryOut ?? sum.carryOverPoints ?? 0) || 0));
+      rewardByStaff[sid] = { payoutVnd, pointsRedeemed, carryOverPoints };
+      summaryProjectionByStaff[sid] = {
+        staffId: sid,
+        periodKey: ym,
+        qrPayoutVnd: payoutVnd,
+        qrPointsRedeemed: pointsRedeemed,
+        qrPointsCarryOut: carryOverPoints,
+        subjectToRetention5Pct: false,
+        lineLabel: QR_TINGEE_LINE_LABEL
+      };
+      continue;
+    }
+
+    const staffLedger = ledgerByStaff.get(sid) || [];
+    const hasQrPaidCounter = sum.qrPaidPoints !== undefined && sum.qrPaidPoints !== null;
+    const derivedAvail = hasQrPaidCounter
+      ? Math.max(0, Math.floor(Number(sum.qrPaidPoints) || 0) - Math.floor(Number(sum.qrRedeemedPoints) || 0))
+      : Math.max(0, Math.floor(Number(sum.availablePoints ?? sum.pointsBalance ?? 0) || 0));
+    const proj = projectSalesQrTingeeMonthlyReward({
+      summaryDoc: { ...sum, staffId: sid, periodKey: ym, availablePoints: derivedAvail },
+      ledgerDocs: staffLedger,
+      periodKey: ym,
+      staffId: sid
+    });
+    rewardByStaff[sid] = {
+      payoutVnd: proj.qrPayoutVnd,
+      pointsRedeemed: proj.qrPointsRedeemed,
+      carryOverPoints: proj.qrPointsCarryOut
+    };
+    summaryProjectionByStaff[sid] = {
+      ...proj,
+      lineLabel: QR_TINGEE_LINE_LABEL
+    };
+  }
+
+  return { rewardByStaff, summaryProjectionByStaff };
+}
+
 /* ==================== ACTION HANDLERS ==================== */
 
-async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
-  const scope = resolveActorScope(actor);
+  const scope = rbac.commissionScope;
   const finCfg = config.financeLiveConfig || {};
 
-  // Hard privacy lock for Sales: requesting another colleague's staffId/salesEmail => 403 COMMISSION_SCOPE_FORBIDDEN
+  // Hard privacy lock for self-scoped roles (Sales & Manager): requesting colleague => 403 COMMISSION_SCOPE_FORBIDDEN
   let ownStaffIdForBoard = resolveActorOwnStaffId(actor);
   if (scope === 'self' && !ownStaffIdForBoard && (body?.staffId || body?.staffCode || body?.targetStaffId)) {
     const tmpStaff = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => []);
@@ -291,17 +555,18 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
   }
   const salesScopeBlock = assertSalesReadScopeOr403(actor, body, corsHeaders, {
     ownStaffId: ownStaffIdForBoard,
-    allowAllStaffId: false
+    allowAllStaffId: false,
+    dataEnv: targetEnv
   });
   if (salesScopeBlock) return salesScopeBlock;
 
-  // Strictly clamp requested filters to RBAC scope (Fail-Closed canonical branchCode)
+  // Strictly clamp requested filters to RBAC scope
   const reqSalesEmail = scope === 'self'
-    ? actor.email
+    ? String(actor.email || '').trim().toLowerCase()
     : String(body?.salesEmail || '').trim().toLowerCase();
-  const reqBranchCode = scope === 'branch'
-    ? formatCanonicalBranchCode(actor.branchCode || actor.branch || '')
-    : formatCanonicalBranchCode(body?.branchCode || body?.branch || '');
+  const reqBranchCode = scope === 'company'
+    ? formatCanonicalBranchCode(body?.branchCode || body?.branch || '')
+    : '';
 
   const monthFilter = String(body?.month || body?.ym || '').trim(); // YYYY-MM
   const yearFilter = String(body?.year || '').trim(); // YYYY
@@ -311,13 +576,13 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
   const rawStatusFilter = String(body?.status || body?.commissionStatus || body?.approvalStatus || '').trim().toLowerCase();
   const statusFilter = ['pending', 'approved', 'rejected'].includes(rawStatusFilter) ? rawStatusFilter : '';
   const includeCancelled = body?.includeCancelled === true;
-  const needsStaffBranchLookup = scope === 'branch' || Boolean(reqBranchCode);
+  const needsStaffBranchLookup = Boolean(reqBranchCode);
 
-  const [orderRows, closureRows, commRows, policyRows, staffRows] = await Promise.all([
+  const [orderRows, closureRows, commRows, policyBundle, staffRows] = await Promise.all([
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.OPERATING_CLOSURES, fetcher, 2, 200).catch(() => []),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSIONS, fetcher, 3, 400).catch(() => []),
-    listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSION_POLICIES, fetcher, 2, 100).catch(() => []),
+    loadPrivatePoliciesAndSettings(env, saToken, targetEnv, monthFilter, fetcher),
     needsStaffBranchLookup
       ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => [])
       : Promise.resolve([])
@@ -362,13 +627,7 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
     }
   }
 
-  const envPolicies = [];
-  for (const row of policyRows) {
-    const pd = row?.data || {};
-    if ((pd.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
-    envPolicies.push({ ...pd, policyId: pd.policyId || row.id });
-  }
-  envPolicies.sort((a, b) => String(b.effectiveFrom || '').localeCompare(String(a.effectiveFrom || '')) || (Number(b.version) || 0) - (Number(a.version) || 0));
+  const envPolicies = policyBundle.policies;
   const activePolicy = envPolicies[0] || null;
 
   const itemsByOrder = new Map();
@@ -405,9 +664,17 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
     if (!includeCancelled && d.status === OPS_ITEM_STATUSES.CANCELLED) continue;
 
     const order = { ...d, orderCode, dataEnv: recEnv };
-    if (!isOrderInCommissionScope(actor, order, scope, scopeOpts)) continue;
-
     const orderSales = String(order.salesEmail || order.createdBy || '').trim().toLowerCase();
+    const orderStaffId = normalizeStaffId(order.staffId || order.salesStaffId || '');
+    if (scope === 'self') {
+      const actorEmailLower = String(actor.email || '').trim().toLowerCase();
+      const matchSelf = (ownStaffIdForBoard && orderStaffId && orderStaffId === ownStaffIdForBoard)
+        || (actorEmailLower && orderSales && orderSales === actorEmailLower);
+      if (!matchSelf) continue;
+    } else if (!isOrderInCommissionScope(actor, order, scope, scopeOpts)) {
+      continue;
+    }
+
     if (reqSalesEmail && orderSales !== reqSalesEmail) continue;
     const orderBranchCode = resolveScopedRecordBranchCode(order, scopeOpts);
     if (reqBranchCode && orderBranchCode !== reqBranchCode) continue;
@@ -564,12 +831,12 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
     return s;
   }).sort((a, b) => b.totalBaseProfit - a.totalBaseProfit || a.salesEmail.localeCompare(b.salesEmail));
 
-  return jsonResponse({
+  return commJson({
     ok: true,
     dataEnv: targetEnv,
     scope,
-    canLockOrder: canActorLockOrder(actor, config),
-    canApproveCommission: canActorApproveCommission(actor, config),
+    canLockOrder: canActorLockOrder(actor, config, rbac),
+    canApproveCommission: canActorApproveCommission(actor, config, rbac),
     commissionRuleConfigured: finCfg.commissionRuleConfigured === true,
     salesCommissionRatePct: Number.isFinite(Number(finCfg.salesCommissionRatePct))
       ? Number(finCfg.salesCommissionRatePct)
@@ -596,11 +863,11 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
   }, 200, corsHeaders);
 }
 
-async function handleListPolicies(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleListPolicies(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
-  const scope = resolveActorScope(actor);
+  const scope = rbac.commissionScope;
   const ownEmail = String(actor?.email || '').trim().toLowerCase();
 
   let ownStaffId = resolveActorOwnStaffId(actor);
@@ -610,10 +877,11 @@ async function handleListPolicies(env, saToken, actor, body, config, fetcher, co
     ownStaffId = resolveActorOwnStaffId(actor, staffRows);
   }
 
-  // Hard Sales privacy lock (T23-M13): passing colleague staffId/salesEmail => 403 COMMISSION_SCOPE_FORBIDDEN
+  // Hard privacy lock for self-scoped roles (Sales & Manager): requesting colleague => 403 COMMISSION_SCOPE_FORBIDDEN
   const scopeBlock = assertSalesReadScopeOr403(actor, body, corsHeaders, {
     ownStaffId,
-    allowAllStaffId: true
+    allowAllStaffId: true,
+    dataEnv: targetEnv
   });
   if (scopeBlock) return scopeBlock;
 
@@ -621,12 +889,10 @@ async function handleListPolicies(env, saToken, actor, body, config, fetcher, co
     ? (ownStaffId || '')
     : normalizeStaffId(body?.staffId || body?.staffCode || '');
 
-  const rows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSION_POLICIES, fetcher, 2, 200).catch(() => []);
+  const policyBundle = await loadPrivatePoliciesAndSettings(env, saToken, targetEnv, '', fetcher);
   const policies = [];
-  for (const row of rows) {
-    const d = row?.data || {};
-    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
-    const rec = { ...d, policyId: d.policyId || row.id };
+  for (const d of policyBundle.policies) {
+    const rec = { ...d };
     const recStaffId = normalizeStaffId(rec.staffId || 'ALL') || 'ALL';
     const recSalesEmail = String(rec.salesEmail || '').trim().toLowerCase();
 
@@ -650,11 +916,12 @@ async function handleListPolicies(env, saToken, actor, body, config, fetcher, co
   }
   policies.sort((a, b) => String(b.effectiveFrom || '').localeCompare(String(a.effectiveFrom || '')) || (Number(b.version) || 0) - (Number(a.version) || 0));
 
-  return jsonResponse({
+  return commJson({
     ok: true,
     dataEnv: targetEnv,
     scope,
-    canEditPolicies: Boolean(!isPilotPersonaReadOnly(actor) && (canActorMutateVouchers(actor) || actor?.isSuperAdmin === true || actor?.isAccountant === true || actor?.isFounderViewer === true || actor?.isFounder === true)),
+    storageCollection: COMMISSION_POLICIES_PRIVATE_COLLECTION,
+    canEditPolicies: canActorEditPoliciesStrict(actor, rbac),
     policies,
     activePolicy: policies[0] || null
   }, 200, corsHeaders);
@@ -670,33 +937,53 @@ function enrichNormalizedPolicyPayload(rawPolicy = {}) {
   const retentionPct = rawRetention !== undefined && rawRetention !== null && String(rawRetention).trim() !== '' && Number.isFinite(Number(rawRetention))
     ? Math.max(0, Math.min(100, Number(rawRetention)))
     : 0;
+  const retentionEnabled = rawPolicy?.retentionEnabled === true
+    ? true
+    : (rawPolicy?.retentionEnabled === false ? false : retentionPct > 0);
   const rawKpiTarget = rawPolicy?.kpiTargetVnd;
   const kpiTargetVnd = rawKpiTarget !== undefined && rawKpiTarget !== null && String(rawKpiTarget).trim() !== '' && Number.isFinite(Number(rawKpiTarget)) && Number(rawKpiTarget) > 0
     ? Math.round(Number(rawKpiTarget))
     : null;
-  const rawFlatRate = rawPolicy?.flatRatePct;
+  const rawFlatRate = rawPolicy?.flatRatePct ?? rawPolicy?.baseRatePct;
   const flatRatePct = rawFlatRate !== undefined && rawFlatRate !== null && String(rawFlatRate).trim() !== '' && Number.isFinite(Number(rawFlatRate)) && Number(rawFlatRate) > 0
     ? Math.max(0, Math.min(100, Number(rawFlatRate)))
     : null;
+  const kpiGroup = sanitizeOpsText(rawPolicy?.kpiGroup || '', 32).toUpperCase();
+  const exceptionType = sanitizeOpsText(rawPolicy?.exceptionType || '', 40).toUpperCase();
+  const exceptionRatePct = toFiniteNumberOrNull(rawPolicy?.exceptionRatePct);
+  const branchKpiTargetVnd = toFiniteNumberOrNull(rawPolicy?.branchKpiTargetVnd);
+  const branchManagerBonusPct = toFiniteNumberOrNull(rawPolicy?.branchManagerBonusPct);
   return {
     ...normalized,
+    retentionEnabled,
     retentionPct,
     kpiTargetVnd,
     flatRatePct,
+    ...(kpiGroup ? { kpiGroup } : {}),
+    ...(exceptionType ? { exceptionType } : {}),
+    ...(exceptionRatePct !== null ? { exceptionRatePct: Math.max(0, Math.min(100, exceptionRatePct)) } : {}),
+    ...(rawPolicy?.isBranchManager === true ? { isBranchManager: true } : {}),
+    ...(branchKpiTargetVnd !== null ? { branchKpiTargetVnd: Math.max(0, Math.round(branchKpiTargetVnd)) } : {}),
+    ...(branchManagerBonusPct !== null ? { branchManagerBonusPct: Math.max(0, Math.min(100, branchManagerBonusPct)) } : {}),
+    ...(rawPolicy?.mentorStaffId ? { mentorStaffId: normalizeStaffId(rawPolicy.mentorStaffId) } : {}),
+    ...(rawPolicy?.mentorStartDate ? { mentorStartDate: normalizeIsoDate(rawPolicy.mentorStartDate) } : {}),
+    ...(rawPolicy?.employmentStatus ? { employmentStatus: sanitizeOpsText(rawPolicy.employmentStatus, 32) } : {}),
+    ...(rawPolicy?.isProbation === true ? { isProbation: true } : {}),
+    ...(rawPolicy?.noPenaltyException === true ? { noPenaltyException: true } : {}),
     staffName: sanitizeOpsText(rawPolicy?.staffName || '', 80),
     salesEmail: String(rawPolicy?.salesEmail || '').trim().toLowerCase()
   };
 }
 
-async function handleSavePolicy(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleSavePolicy(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return roBlock;
-  if (!canActorMutateVouchers(actor) && !actor?.isSuperAdmin && !actor?.isAccountant && !actor?.isFounderViewer && !actor?.isFounder) {
-    return jsonResponse(
+  if (roBlock) return ensureNoStoreResponse(roBlock, corsHeaders);
+  if (!canActorEditPoliciesStrict(actor, rbac)) {
+    return commJson(
       {
         ok: false,
         error: 'COMMISSION_POLICY_FORBIDDEN',
-        message: 'Chi Ke toan hoac Quan tri cap cao moi co quyen luu cau hinh chinh sach hoa hong / KPI / Nguoi huong dan.'
+        message: 'Chỉ Founder mới có quyền lưu cấu hình chính sách hoa hồng riêng tư.'
       },
       403,
       corsHeaders
@@ -715,14 +1002,25 @@ async function handleSavePolicy(env, saToken, actor, body, config, fetcher, cors
   const policyId = explicitId || cleanOpsDocId(`${targetEnv}__${staffSlug}__v${String(normalized.version).padStart(3, '0')}`, 48);
 
   const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
-    const docName = fsDocName(env, OPS_COLLECTIONS.COMMISSION_POLICIES, policyId);
-    const snapMap = await tx.batchGet([docName]);
-    const existing = snapMap.get(docName)?.data || null;
+    // Copy-on-write: read from private first, fallback legacy for createdAt/version carry-over, write 100% to PRIVATE
+    const privDocName = fsDocName(env, COMMISSION_POLICIES_PRIVATE_COLLECTION, policyId);
+    const legacyDocName = fsDocName(env, OPS_COLLECTIONS.COMMISSION_POLICIES, policyId);
+    const snapMap = await tx.batchGet([privDocName, legacyDocName]);
+    const existingPrivate = snapMap.get(privDocName)?.data || null;
+    const existingLegacy = snapMap.get(legacyDocName)?.data || null;
+    const existing = existingPrivate || existingLegacy || null;
+    const nextVersion = existingPrivate
+      ? Math.max(Number(existingPrivate.version || 0) + 1, Number(normalized.version || 1))
+      : Math.max(1, Number(normalized.version || existingLegacy?.version || 1));
 
     const policyDoc = {
       ...normalized,
+      docType: 'policy',
       policyId,
+      version: nextVersion,
       dataEnv: targetEnv,
+      storageCollection: COMMISSION_POLICIES_PRIVATE_COLLECTION,
+      copiedFromLegacy: Boolean(!existingPrivate && existingLegacy),
       createdBy: existing?.createdBy || actor.email,
       createdAt: existing?.createdAt || nowIso,
       updatedBy: actor.email,
@@ -730,18 +1028,20 @@ async function handleSavePolicy(env, saToken, actor, body, config, fetcher, cors
       updatedAt: nowIso
     };
 
-    tx.set(OPS_COLLECTIONS.COMMISSION_POLICIES, policyId, policyDoc);
+    tx.set(COMMISSION_POLICIES_PRIVATE_COLLECTION, policyId, policyDoc);
 
     appendOpsAuditInTx(tx, {
       actor,
       action: 'save_commission_policy',
-      entityType: 'commission_policy',
+      entityType: 'commission_policy_private',
       entityId: policyId,
       dataEnv: targetEnv,
       detail: {
+        storageCollection: COMMISSION_POLICIES_PRIVATE_COLLECTION,
         version: policyDoc.version,
         effectiveFrom: policyDoc.effectiveFrom,
         staffId: policyDoc.staffId,
+        retentionEnabled: policyDoc.retentionEnabled,
         retentionPct: policyDoc.retentionPct,
         kpiBonusPct: policyDoc.kpiBonusPct,
         kpiPenaltyEnabled: policyDoc.kpiPenaltyEnabled,
@@ -753,18 +1053,531 @@ async function handleSavePolicy(env, saToken, actor, body, config, fetcher, cors
     return policyDoc;
   }, { fetcher });
 
-  return jsonResponse({
+  return commJson({
     ok: true,
+    storageCollection: COMMISSION_POLICIES_PRIVATE_COLLECTION,
     policyId,
     policy: saved
   }, 200, corsHeaders);
 }
 
-async function handleLockCommissionAndOrder(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleMigratePoliciesToPrivate(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return roBlock;
-  if (!canActorLockOrder(actor, config)) {
-    return jsonResponse(
+  if (roBlock) return ensureNoStoreResponse(roBlock, corsHeaders);
+  if (!canActorEditPoliciesStrict(actor, rbac)) {
+    return commJson(
+      {
+        ok: false,
+        error: 'COMMISSION_POLICY_FORBIDDEN',
+        message: 'Chỉ Founder mới có quyền di trú quy chế hoa hồng sang kho riêng tư.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const explicitEnv = body?.dataEnv === 'live' ? 'live' : (body?.dataEnv === 'pilot' ? 'pilot' : '');
+  const nowIso = new Date().toISOString();
+
+  const [legacyRows, privateRows] = await Promise.all([
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSION_POLICIES, fetcher, 3, 250).catch(() => []),
+    listCollectionBounded(env, saToken, COMMISSION_POLICIES_PRIVATE_COLLECTION, fetcher, 3, 250).catch(() => [])
+  ]);
+
+  const existingPrivateIds = new Set(privateRows.map((r) => String(r?.id || '').trim()).filter(Boolean));
+  const candidates = [];
+  let skippedCount = 0;
+
+  for (const row of legacyRows) {
+    const docId = String(row?.id || '').trim();
+    const d = row?.data || {};
+    if (!docId) continue;
+    const rowEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (explicitEnv && rowEnv !== explicitEnv) continue;
+    if (existingPrivateIds.has(docId)) {
+      skippedCount += 1;
+      continue;
+    }
+    candidates.push({ docId, data: d, rowEnv });
+  }
+
+  const migratedIds = [];
+  if (candidates.length > 0) {
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      const checkNames = candidates.map((c) => fsDocName(env, COMMISSION_POLICIES_PRIVATE_COLLECTION, c.docId));
+      const snapMap = await tx.batchGet(checkNames);
+      for (const item of candidates) {
+        const dn = fsDocName(env, COMMISSION_POLICIES_PRIVATE_COLLECTION, item.docId);
+        if (snapMap.get(dn)?.exists) {
+          skippedCount += 1;
+          continue;
+        }
+        const migratedDoc = {
+          ...item.data,
+          docType: item.data.docType || 'policy',
+          policyId: item.data.policyId || item.docId,
+          dataEnv: item.rowEnv,
+          version: Math.max(1, Number(item.data.version) || 1),
+          storageCollection: COMMISSION_POLICIES_PRIVATE_COLLECTION,
+          migratedFromLegacy: true,
+          migratedAt: nowIso,
+          migratedBy: actor.email,
+          updatedBy: actor.email,
+          updatedByName: actor.name,
+          updatedAt: nowIso
+        };
+        tx.set(COMMISSION_POLICIES_PRIVATE_COLLECTION, item.docId, migratedDoc);
+        migratedIds.push(item.docId);
+      }
+
+      if (migratedIds.length > 0) {
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'migrate_policies_to_private',
+          entityType: 'commission_policy_private',
+          entityId: explicitEnv || 'all_envs',
+          dataEnv: explicitEnv || config.activeDataEnv,
+          detail: {
+            targetCollection: COMMISSION_POLICIES_PRIVATE_COLLECTION,
+            migratedCount: migratedIds.length,
+            skippedCount,
+            migratedIds
+          }
+        });
+      }
+    }, { fetcher });
+  }
+
+  return commJson({
+    ok: true,
+    idempotent: true,
+    targetCollection: COMMISSION_POLICIES_PRIVATE_COLLECTION,
+    totalLegacyCount: candidates.length + skippedCount,
+    migratedCount: migratedIds.length,
+    skippedCount,
+    migratedIds
+  }, 200, corsHeaders);
+}
+
+async function handleSaveMentorshipConfig(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return ensureNoStoreResponse(roBlock, corsHeaders);
+  if (!canActorEditPoliciesStrict(actor, rbac)) {
+    return commJson(
+      {
+        ok: false,
+        error: 'COMMISSION_POLICY_FORBIDDEN',
+        message: 'Chỉ Founder mới có quyền cấu hình cặp Mentor -> Mentee.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const rawPairs = Array.isArray(body?.mentorshipPairs)
+    ? body.mentorshipPairs
+    : (Array.isArray(body?.pairs) ? body.pairs : []);
+
+  const dedup = new Map();
+  for (const p of rawPairs) {
+    if (!p || typeof p !== 'object') continue;
+    const mentorStaffId = normalizeStaffId(p.mentorStaffId || p.mentorId || '');
+    const menteeStaffId = normalizeStaffId(p.menteeStaffId || p.menteeId || p.staffId || '');
+    const startDate = normalizeIsoDate(p.startDate || p.mentorStartDate || '');
+    if (!mentorStaffId || !menteeStaffId || mentorStaffId === menteeStaffId) continue;
+    if (!startDate) {
+      return commJson(
+        {
+          ok: false,
+          error: 'MENTOR_START_DATE_REQUIRED',
+          message: `Cặp hướng dẫn ${mentorStaffId} -> ${menteeStaffId} bắt buộc có ngày bắt đầu (YYYY-MM-DD).`
+        },
+        400,
+        corsHeaders
+      );
+    }
+    dedup.set(`${mentorStaffId}__${menteeStaffId}`, {
+      mentorStaffId,
+      menteeStaffId,
+      startDate,
+      note: sanitizeOpsText(p.note || '', 200)
+    });
+  }
+  const mentorshipPairs = Array.from(dedup.values());
+  const docId = buildMentorshipSettingsDocId(targetEnv);
+  const nowIso = new Date().toISOString();
+
+  const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const dn = fsDocName(env, COMMISSION_POLICIES_PRIVATE_COLLECTION, docId);
+    const snapMap = await tx.batchGet([dn]);
+    const existing = snapMap.get(dn)?.data || null;
+    const doc = {
+      docId,
+      docType: 'mentorship_config',
+      dataEnv: targetEnv,
+      version: Math.max(1, Number(existing?.version || 0) + 1),
+      mentorshipPairs,
+      createdBy: existing?.createdBy || actor.email,
+      createdAt: existing?.createdAt || nowIso,
+      updatedBy: actor.email,
+      updatedByName: actor.name,
+      updatedAt: nowIso
+    };
+    tx.set(COMMISSION_POLICIES_PRIVATE_COLLECTION, docId, doc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_mentorship_config',
+      entityType: 'commission_settings',
+      entityId: docId,
+      dataEnv: targetEnv,
+      detail: {
+        version: doc.version,
+        pairsCount: mentorshipPairs.length
+      }
+    });
+    return doc;
+  }, { fetcher });
+
+  return commJson({
+    ok: true,
+    dataEnv: targetEnv,
+    docId,
+    mentorshipPairs: saved.mentorshipPairs,
+    config: saved
+  }, 200, corsHeaders);
+}
+
+async function handleSaveRetentionConfig(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return ensureNoStoreResponse(roBlock, corsHeaders);
+  if (!canActorEditPoliciesStrict(actor, rbac)) {
+    return commJson(
+      {
+        ok: false,
+        error: 'COMMISSION_POLICY_FORBIDDEN',
+        message: 'Chỉ Founder mới có quyền cấu hình giữ lại 5% cuối năm theo từng Sales.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+
+  const retentionByStaff = {};
+  if (body?.retentionByStaff && typeof body.retentionByStaff === 'object' && !Array.isArray(body.retentionByStaff)) {
+    for (const [rawKey, val] of Object.entries(body.retentionByStaff)) {
+      const sid = normalizeStaffId(rawKey);
+      if (!sid) continue;
+      if (typeof val === 'boolean') {
+        retentionByStaff[sid] = { retentionEnabled: val, retentionPct: val ? 5 : 0 };
+      } else if (val && typeof val === 'object') {
+        const enabled = val.retentionEnabled === true || (val.retentionEnabled !== false && Number(val.retentionPct) > 0);
+        const pct = enabled
+          ? Math.max(0, Math.min(100, Number.isFinite(Number(val.retentionPct)) ? Number(val.retentionPct) : 5))
+          : 0;
+        retentionByStaff[sid] = { retentionEnabled: enabled, retentionPct: pct };
+      }
+    }
+  } else if (Array.isArray(body?.items)) {
+    for (const item of body.items) {
+      if (!item || typeof item !== 'object') continue;
+      const sid = normalizeStaffId(item.staffId || item.staffCode || '');
+      if (!sid) continue;
+      const enabled = item.retentionEnabled === true || (item.retentionEnabled !== false && Number(item.retentionPct) > 0);
+      const pct = enabled
+        ? Math.max(0, Math.min(100, Number.isFinite(Number(item.retentionPct)) ? Number(item.retentionPct) : 5))
+        : 0;
+      retentionByStaff[sid] = { retentionEnabled: enabled, retentionPct: pct };
+    }
+  }
+
+  const docId = buildRetentionSettingsDocId(targetEnv);
+  const nowIso = new Date().toISOString();
+
+  const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const dn = fsDocName(env, COMMISSION_POLICIES_PRIVATE_COLLECTION, docId);
+    const snapMap = await tx.batchGet([dn]);
+    const existing = snapMap.get(dn)?.data || null;
+    const merged = body?.replaceAll === true
+      ? retentionByStaff
+      : { ...(existing?.retentionByStaff || {}), ...retentionByStaff };
+
+    const doc = {
+      docId,
+      docType: 'retention_config',
+      dataEnv: targetEnv,
+      version: Math.max(1, Number(existing?.version || 0) + 1),
+      retentionByStaff: merged,
+      createdBy: existing?.createdBy || actor.email,
+      createdAt: existing?.createdAt || nowIso,
+      updatedBy: actor.email,
+      updatedByName: actor.name,
+      updatedAt: nowIso
+    };
+    tx.set(COMMISSION_POLICIES_PRIVATE_COLLECTION, docId, doc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_retention_config',
+      entityType: 'commission_settings',
+      entityId: docId,
+      dataEnv: targetEnv,
+      detail: {
+        version: doc.version,
+        configuredStaffCount: Object.keys(merged).length
+      }
+    });
+    return doc;
+  }, { fetcher });
+
+  return commJson({
+    ok: true,
+    dataEnv: targetEnv,
+    docId,
+    retentionByStaff: saved.retentionByStaff,
+    config: saved
+  }, 200, corsHeaders);
+}
+
+async function handleSaveCompanyNetProfit(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return ensureNoStoreResponse(roBlock, corsHeaders);
+  if (!rbac.canLockPeriod) {
+    return commJson(
+      {
+        ok: false,
+        error: 'COMMISSION_COMPANY_PROFIT_FORBIDDEN',
+        message: 'Chỉ Kế toán tổng hợp (NV005) hoặc Founder mới có quyền xác nhận LN ròng công ty tháng trước.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const periodKey = normalizeIsoMonth(body?.periodKey || body?.ym || body?.month || '') || getVnDateParts().ym;
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodKey)) {
+    return commJson({ ok: false, error: 'INVALID_PERIOD_KEY', message: 'Kỳ áp dụng phải có định dạng YYYY-MM.' }, 400, corsHeaders);
+  }
+
+  const rawProfit = toFiniteNumberOrNull(body?.confirmedCompanyNetProfitPrevMonth ?? body?.companyNetProfitPrevMonth ?? body?.amountVnd);
+  if (rawProfit === null || rawProfit < 0) {
+    return commJson(
+      { ok: false, error: 'INVALID_COMPANY_NET_PROFIT', message: 'LN ròng công ty tháng trước phải là số không âm hợp lệ.' },
+      400,
+      corsHeaders
+    );
+  }
+  const confirmed = body?.confirmed !== false;
+  const note = sanitizeOpsText(body?.note || '', 400);
+  const docId = buildCompanyProfitSettingsDocId(targetEnv, periodKey);
+  const nowIso = new Date().toISOString();
+
+  const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const dn = fsDocName(env, COMMISSION_POLICIES_PRIVATE_COLLECTION, docId);
+    const snapMap = await tx.batchGet([dn]);
+    const existing = snapMap.get(dn)?.data || null;
+    const doc = {
+      docId,
+      docType: 'company_net_profit',
+      dataEnv: targetEnv,
+      periodKey,
+      version: Math.max(1, Number(existing?.version || 0) + 1),
+      confirmedCompanyNetProfitPrevMonth: Math.round(rawProfit),
+      confirmed,
+      note,
+      confirmedBy: actor.email,
+      confirmedByName: actor.name,
+      confirmedAt: nowIso,
+      createdBy: existing?.createdBy || actor.email,
+      createdAt: existing?.createdAt || nowIso,
+      updatedBy: actor.email,
+      updatedByName: actor.name,
+      updatedAt: nowIso
+    };
+    tx.set(COMMISSION_POLICIES_PRIVATE_COLLECTION, docId, doc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_company_net_profit',
+      entityType: 'commission_settings',
+      entityId: docId,
+      dataEnv: targetEnv,
+      detail: {
+        periodKey,
+        version: doc.version,
+        confirmedCompanyNetProfitPrevMonth: doc.confirmedCompanyNetProfitPrevMonth,
+        confirmed,
+        note
+      }
+    });
+    return doc;
+  }, { fetcher });
+
+  return commJson({
+    ok: true,
+    dataEnv: targetEnv,
+    periodKey,
+    docId,
+    companyNetProfitConfig: saved
+  }, 200, corsHeaders);
+}
+
+async function handleGetCommissionSettings(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
+  if (rbac.commissionScope !== 'company') {
+    return commJson(
+      { ok: false, error: 'COMMISSION_RBAC_FORBIDDEN', message: 'Chỉ Founder hoặc Kế toán tổng hợp mới được đọc cấu hình hoa hồng công ty.' },
+      403,
+      corsHeaders
+    );
+  }
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const periodKey = normalizeIsoMonth(body?.periodKey || body?.ym || body?.month || '') || getVnDateParts().ym;
+  const bundle = await loadPrivatePoliciesAndSettings(env, saToken, targetEnv, periodKey, fetcher);
+  return commJson({
+    ok: true,
+    dataEnv: targetEnv,
+    periodKey,
+    canEditPolicies: canActorEditPoliciesStrict(actor, rbac),
+    canConfirmCompanyNetProfit: Boolean(!isPilotPersonaReadOnly(actor) && rbac.canLockPeriod === true),
+    mentorshipPairs: bundle.mentorshipPairs,
+    retentionByStaff: bundle.retentionByStaff,
+    companyNetProfitConfig: bundle.companyNetProfitConfig
+  }, 200, corsHeaders);
+}
+
+async function handlePaymentApprovedPayouts(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
+  if (!rbac.canViewApprovedPayoutsOnly && rbac.role !== COMMISSION_RBAC_ROLES.FOUNDER && rbac.role !== COMMISSION_RBAC_ROLES.ACCOUNTANT_GENERAL) {
+    return commJson(
+      { ok: false, error: 'COMMISSION_RBAC_FORBIDDEN', message: 'Không có quyền xem danh sách chi hoa hồng đã duyệt.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const periodFilter = normalizeIsoMonth(body?.periodKey || body?.ym || body?.month || '');
+
+  const [closureRows, commRows] = await Promise.all([
+    listCollectionBounded(env, saToken, COMMISSION_CLOSURES_COLLECTION, fetcher, 2, 100).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSIONS, fetcher, 3, 400).catch(() => [])
+  ]);
+
+  const rawRows = [];
+  const seenKeys = new Set();
+
+  for (const cRow of closureRows) {
+    const cd = cRow?.data || {};
+    if ((cd.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (String(cd.periodStatus || '').toUpperCase() !== 'LOCKED') continue;
+    const pKey = normalizeIsoMonth(cd.periodKey || '');
+    if (periodFilter && pKey !== periodFilter) continue;
+    for (const snap of (Array.isArray(cd.staffSnapshots) ? cd.staffSnapshots : [])) {
+      if (!snap || typeof snap !== 'object') continue;
+      const amt = Math.max(0, Math.round(Number(snap.netPayableThisPeriodVnd ?? snap.netPayout ?? snap.lockedCommission ?? 0) || 0));
+      if (amt <= 0) continue;
+      const sid = normalizeStaffId(snap.staffId || '');
+      const key = `closure__${pKey}__${sid}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      rawRows.push({
+        voucherNo: snap.voucherNo || snap.pcCode || '',
+        orderCode: Array.isArray(snap.orderCodes) && snap.orderCodes.length === 1 ? snap.orderCodes[0] : (snap.orderCode || ''),
+        periodKey: pKey,
+        staffId: sid,
+        staffName: snap.staffName || sid,
+        approvedPayoutVnd: amt,
+        payoutStatus: snap.payoutStatus || 'approved_waiting_payment'
+      });
+    }
+  }
+
+  for (const row of commRows) {
+    const cd = row?.data || {};
+    if ((cd.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    const st = String(cd.approvalStatus || cd.status || '').trim().toLowerCase();
+    if (st !== 'approved' && st !== 'locked') continue;
+    const pKey = normalizeIsoMonth(cd.periodKey || cd.ym || cd.approvedAt || cd.lockedAt || cd.createdAt || '');
+    if (periodFilter && pKey && pKey !== periodFilter) continue;
+    const amt = Math.max(0, Math.round(Number(cd.approvedPayoutVnd ?? cd.netPayableThisPeriodVnd ?? cd.salesCommissionAmount ?? 0) || 0));
+    if (amt <= 0) continue;
+    const sid = normalizeStaffId(cd.staffId || '');
+    const oc = String(cd.orderCode || '').trim().toUpperCase();
+    const key = `comm__${pKey}__${sid}__${oc || row.id}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    rawRows.push({
+      voucherNo: cd.voucherNo || cd.pcCode || '',
+      orderCode: oc,
+      periodKey: pKey,
+      staffId: sid,
+      staffName: cd.staffName || cd.salesName || sid,
+      approvedPayoutVnd: amt,
+      payoutStatus: cd.payoutStatus || 'approved_waiting_payment'
+    });
+  }
+
+  // STRICT 7-field allowlist projection via projectApprovedPayoutAllowlistRow (0% profit/rate/KPI leak!)
+  const projectedRows = rawRows
+    .map((r) => projectApprovedPayoutAllowlistRow(r))
+    .sort((a, b) => String(b.periodKey).localeCompare(String(a.periodKey)) || a.staffId.localeCompare(b.staffId));
+
+  return commJson({
+    ok: true,
+    dataEnv: targetEnv,
+    periodKey: periodFilter,
+    role: rbac.role,
+    allowlistFields: [...COMMISSION_PAYOUT_ALLOWLIST_FIELDS],
+    count: projectedRows.length,
+    rows: projectedRows,
+    payouts: projectedRows
+  }, 200, corsHeaders);
+}
+
+async function handleBuildPayoutVoucherDescription(actor, body, corsHeaders, rbac) {
+  if (!rbac.canViewApprovedPayoutsOnly && rbac.role !== COMMISSION_RBAC_ROLES.FOUNDER && rbac.role !== COMMISSION_RBAC_ROLES.ACCOUNTANT_GENERAL) {
+    return commJson(
+      { ok: false, error: 'COMMISSION_RBAC_FORBIDDEN', message: 'Không có quyền tạo diễn giải phiếu chi hoa hồng.' },
+      403,
+      corsHeaders
+    );
+  }
+  const projected = projectApprovedPayoutAllowlistRow({
+    voucherNo: body?.voucherNo || '',
+    orderCode: body?.orderCode || '',
+    periodKey: body?.periodKey || body?.ym || '',
+    staffId: body?.staffId || '',
+    staffName: body?.staffName || '',
+    approvedPayoutVnd: body?.approvedPayoutVnd ?? 0,
+    payoutStatus: body?.payoutStatus || 'approved_waiting_payment'
+  });
+  const description = buildCleanCommissionPayoutDescription({
+    staffId: projected.staffId,
+    staffName: projected.staffName,
+    periodKey: projected.periodKey
+  });
+  return commJson({
+    ok: true,
+    description,
+    row: projected
+  }, 200, corsHeaders);
+}
+
+async function handleLockCommissionAndOrder(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return ensureNoStoreResponse(roBlock, corsHeaders);
+  if (!canActorLockOrder(actor, config, rbac)) {
+    return commJson(
       {
         ok: false,
         error: 'LOCK_PERMISSION_DENIED',
@@ -777,7 +1590,7 @@ async function handleLockCommissionAndOrder(env, saToken, actor, body, config, f
 
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
   if (!orderCode) {
-    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+    return commJson({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
   }
 
   const note = sanitizeOpsText(body?.note || '', 500);
@@ -879,27 +1692,27 @@ async function handleLockCommissionAndOrder(env, saToken, actor, body, config, f
     return { order: syncedOrder, commission: commissionDoc };
   }, { fetcher });
 
-  return jsonResponse({
+  return commJson({
     ok: true,
     order: txResult.order,
     commission: txResult.commission
   }, 200, corsHeaders);
 }
 
-async function handleLockOrder(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleLockOrder(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return roBlock;
-  if (!canActorLockOrder(actor, config)) {
-    return assertActorPermissionOr403(
+  if (roBlock) return ensureNoStoreResponse(roBlock, corsHeaders);
+  if (!canActorLockOrder(actor, config, rbac)) {
+    return ensureNoStoreResponse(assertActorPermissionOr403(
       actor,
       'canLockOrder',
       corsHeaders,
       'Chỉ Kế toán được chỉ định hoặc Quản trị cấp cao mới có quyền khóa đơn.'
-    );
+    ), corsHeaders);
   }
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
   if (!orderCode) {
-    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+    return commJson({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
   }
   const reason = sanitizeOpsText(body?.reason ?? body?.note ?? '', 600);
   const nowIso = new Date().toISOString();
@@ -942,18 +1755,18 @@ async function handleLockOrder(env, saToken, actor, body, config, fetcher, corsH
     return { order: syncedOrder, lockCommissionCombo: computeLockCommissionCombo(syncedOrder) };
   }, { fetcher });
 
-  return jsonResponse({
+  return commJson({
     ok: true,
     order: txResult.order,
     lockCommissionCombo: txResult.lockCommissionCombo
   }, 200, corsHeaders);
 }
 
-async function handleUnlockOrder(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleUnlockOrder(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return roBlock;
-  if (!canActorLockOrder(actor, config)) {
-    return jsonResponse(
+  if (roBlock) return ensureNoStoreResponse(roBlock, corsHeaders);
+  if (!canActorLockOrder(actor, config, rbac)) {
+    return commJson(
       {
         ok: false,
         error: 'LOCK_PERMISSION_DENIED',
@@ -966,13 +1779,13 @@ async function handleUnlockOrder(env, saToken, actor, body, config, fetcher, cor
 
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
   if (!orderCode) {
-    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+    return commJson({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
   }
 
   const reason = sanitizeOpsText(body?.reason || '', 600);
-  const exemptReason = Boolean(actor?.canApproveCommission === true || actor?.isAccountant === true || actor?.isSuperAdmin === true);
+  const exemptReason = Boolean(rbac?.canLockPeriod === true);
   if (!exemptReason && reason.length < 5) {
-    return jsonResponse(
+    return commJson(
       {
         ok: false,
         error: 'UNLOCK_REASON_REQUIRED',
@@ -1071,7 +1884,7 @@ async function handleUnlockOrder(env, saToken, actor, body, config, fetcher, cor
     };
   }, { fetcher });
 
-  return jsonResponse({
+  return commJson({
     ok: true,
     order: txResult.order,
     commission: txResult.commission,
@@ -1079,11 +1892,11 @@ async function handleUnlockOrder(env, saToken, actor, body, config, fetcher, cor
   }, 200, corsHeaders);
 }
 
-async function handleSetCommissionDecision(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleSetCommissionDecision(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return roBlock;
-  if (!canActorApproveCommission(actor, config)) {
-    return jsonResponse(
+  if (roBlock) return ensureNoStoreResponse(roBlock, corsHeaders);
+  if (!canActorApproveCommission(actor, config, rbac)) {
+    return commJson(
       {
         ok: false,
         error: 'COMMISSION_APPROVAL_FORBIDDEN',
@@ -1096,7 +1909,7 @@ async function handleSetCommissionDecision(env, saToken, actor, body, config, fe
 
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
   if (!orderCode) {
-    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+    return commJson({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
   }
 
   const rawDecision = String(body?.decision || '').trim().toLowerCase();
@@ -1109,7 +1922,7 @@ async function handleSetCommissionDecision(env, saToken, actor, body, config, fe
     decision = 'rejected';
   }
   if (decision !== 'approved' && decision !== 'rejected' && decision !== 'pending') {
-    return jsonResponse(
+    return commJson(
       {
         ok: false,
         error: 'INVALID_COMMISSION_DECISION',
@@ -1279,7 +2092,7 @@ async function handleSetCommissionDecision(env, saToken, actor, body, config, fe
     };
   }, { fetcher });
 
-  return jsonResponse({
+  return commJson({
     ok: true,
     order: txResult.order,
     commission: txResult.commission,
@@ -1287,40 +2100,46 @@ async function handleSetCommissionDecision(env, saToken, actor, body, config, fe
   }, 200, corsHeaders);
 }
 
-/* ==================== 6-PILLAR COMMISSION ENGINE 2027 (v6.8.25) ==================== */
+/* ==================== SINGLE CALCULATION ENGINE 2027 ADAPTER (v6.11.0 T26-M03) ==================== */
 
 export const COMMISSION_2027_EFFECTIVE_DATE = '2027-01-01';
 
 export const COMMISSION_2027_STATUSES = Object.freeze({
-  READY: 'READY',
-  RULE_MISSING: 'RULE_MISSING',
-  PENDING_CONFIRMATION: 'PENDING_CONFIRMATION',
-  PENDING_DIRECTOR_DECISION: 'PENDING_DIRECTOR_DECISION',
-  PENDING_NET: 'PENDING_NET',
-  KPI_GATE_UNMET: 'KPI_GATE_UNMET'
+  READY: COMMISSION_2027_ENGINE_STATUSES.READY,
+  PENDING_FORMULA: COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA,
+  RULE_MISSING: COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA,
+  PENDING_CONFIRMATION: COMMISSION_2027_ENGINE_STATUSES.PENDING_CONFIRMATION,
+  PENDING_DIRECTOR_DECISION: COMMISSION_2027_ENGINE_STATUSES.PENDING_DIRECTOR_DECISION,
+  MISSING_NET: COMMISSION_2027_ENGINE_STATUSES.MISSING_NET,
+  PENDING_NET: COMMISSION_2027_ENGINE_STATUSES.MISSING_NET,
+  KPI_GATE_UNMET: COMMISSION_2027_ENGINE_STATUSES.KPI_GATE_UNMET
 });
 
 export const COMMISSION_2027_STATUS_LABELS = Object.freeze({
-  READY: 'Sẵn sàng chi',
-  RULE_MISSING: 'Chưa có quy tắc',
-  PENDING_CONFIRMATION: 'Chờ xác nhận',
-  PENDING_DIRECTOR_DECISION: 'Chờ Giám đốc chốt',
-  PENDING_NET: 'Chờ giá NET',
-  KPI_GATE_UNMET: 'Chưa đạt KPI điều kiện'
+  READY: COMMISSION_2027_ENGINE_LABELS.READY,
+  PENDING_FORMULA: COMMISSION_2027_ENGINE_LABELS.PENDING_FORMULA,
+  RULE_MISSING: COMMISSION_2027_ENGINE_LABELS.PENDING_FORMULA,
+  PENDING_CONFIRMATION: COMMISSION_2027_ENGINE_LABELS.PENDING_CONFIRMATION,
+  PENDING_DIRECTOR_DECISION: COMMISSION_2027_ENGINE_LABELS.PENDING_DIRECTOR_DECISION,
+  MISSING_NET: COMMISSION_2027_ENGINE_LABELS.MISSING_NET,
+  PENDING_NET: COMMISSION_2027_ENGINE_LABELS.MISSING_NET,
+  KPI_GATE_UNMET: COMMISSION_2027_ENGINE_LABELS.KPI_GATE_UNMET
 });
 
 export const KPI_GROUP_TYPES = Object.freeze({
+  PENALTY_95: 'PENALTY_95',
+  HARD_GATE_100: 'HARD_GATE_100',
+  NO_KPI: 'NO_KPI',
   REWARD_OVER_5PCT: 'REWARD_OVER_5PCT',
   PENALTY_95_100: 'PENALTY_95_100',
   REWARD_ONLY_NO_PENALTY: 'REWARD_ONLY_NO_PENALTY',
-  NO_KPI: 'NO_KPI',
   KPI_ELIGIBILITY_GATE: 'KPI_ELIGIBILITY_GATE'
 });
 
 const VALID_KPI_GROUPS = new Set(Object.values(KPI_GROUP_TYPES));
-const VALID_ROLES = new Set(['sales', 'accountant', 'manager']);
+const VALID_ROLES = new Set(['sales', 'tour_operator', 'operator', 'ops_sales', 'accountant', 'accountant_general', 'manager']);
 const VALID_EXCEPTION_TYPES = new Set(['NONE', 'COMPANY_NET_PROFIT_1PCT']);
-const VALID_EMPLOYMENT_STATUSES = new Set(['active', 'resigned_mid_year']);
+const VALID_EMPLOYMENT_STATUSES = new Set(['active', 'resigned_mid_year', 'probation']);
 
 function toFiniteNumberOrNull(val) {
   if (val === null || val === undefined || val === '') return null;
@@ -1360,11 +2179,11 @@ function normalizeStructuredTiers(rawTiers, rowObj = {}) {
       tiers.push({
         minProfitVnd: Math.max(0, Math.round(minProfitVnd)),
         maxProfitVnd: maxProfitVnd === null ? null : Math.max(0, Math.round(maxProfitVnd)),
-        ratePct
+        ratePct,
+        label: sanitizeOpsText(t.label || `${ratePct}%`, 60)
       });
     }
   } else {
-    // Support structured numeric columns tier1Min / tier1Max / tier1RatePct .. tier6*
     for (let i = 1; i <= 6; i++) {
       const minVal = toFiniteNumberOrNull(rowObj[`tier${i}Min`] ?? rowObj[`tier${i}MinProfitVnd`]);
       const maxVal = toFiniteNumberOrNull(rowObj[`tier${i}Max`] ?? rowObj[`tier${i}MaxProfitVnd`]);
@@ -1373,7 +2192,8 @@ function normalizeStructuredTiers(rawTiers, rowObj = {}) {
       tiers.push({
         minProfitVnd: Math.max(0, Math.round(minVal)),
         maxProfitVnd: maxVal === null ? null : Math.max(0, Math.round(maxVal)),
-        ratePct: rateVal
+        ratePct: rateVal,
+        label: `${rateVal}%`
       });
     }
   }
@@ -1384,7 +2204,7 @@ function normalizeStructuredTiers(rawTiers, rowObj = {}) {
 /**
  * Pillar 1: Parse normalized Sheet #3 commission parameter tab strictly by structured numeric/enum columns.
  * NEVER reads free-text prose columns into calculation formulas.
- * Empty rule rows are preserved with ruleStatus = 'RULE_MISSING' ('Chưa có quy tắc') — NEVER defaulted to 0%.
+ * Empty rule rows are preserved with ruleStatus = 'PENDING_FORMULA' ('Chờ công thức') — NEVER defaulted to 0%.
  */
 export function parseNormalizedCommissionSheetTab(rows = []) {
   if (!Array.isArray(rows) || rows.length === 0) return [];
@@ -1420,26 +2240,38 @@ export function parseNormalizedCommissionSheetTab(rows = []) {
     const rawEmpStatus = String(raw.employmentStatus || 'active').trim().toLowerCase();
     const employmentStatus = VALID_EMPLOYMENT_STATUSES.has(rawEmpStatus) ? rawEmpStatus : 'active';
 
-    const tiers = normalizeStructuredTiers(raw.tiers, raw);
-    const baseRatePct = toFiniteNumberOrNull(raw.baseRatePct);
+    const tiers = normalizeStructuredTiers(raw.tiers ?? raw.profitTiers, raw);
+    const flatRateRaw = toFiniteNumberOrNull(raw.flatRatePct ?? raw.baseRatePct ?? raw.ratePct);
+    const baseRatePct = (flatRateRaw !== null && flatRateRaw > 0 && flatRateRaw <= 100) ? flatRateRaw : null;
     const exceptionRatePct = toFiniteNumberOrNull(raw.exceptionRatePct);
     const kpiTargetVnd = toFiniteNumberOrNull(raw.kpiTargetVnd);
-    const kpiBonusPct = toFiniteNumberOrNull(raw.kpiBonusPct);
-    const kpiPenaltyPct = toFiniteNumberOrNull(raw.kpiPenaltyPct);
-    const kpiPenaltyBelow95Pct = toFiniteNumberOrNull(raw.kpiPenaltyBelow95Pct);
+    const kpiPenaltyThresholdPct = toFiniteNumberOrNull(raw.kpiPenaltyThresholdPct);
+    const kpiPenaltyRatePct = toFiniteNumberOrNull(raw.kpiPenaltyRatePct ?? raw.kpiPenaltyPct);
     const branchKpiTargetVnd = toFiniteNumberOrNull(raw.branchKpiTargetVnd);
     const branchManagerBonusPct = toFiniteNumberOrNull(raw.branchManagerBonusPct);
+    const branchManagerMinHeadcount = toFiniteNumberOrNull(raw.branchManagerMinHeadcount);
+    const retentionPctRaw = toFiniteNumberOrNull(raw.retentionPct ?? raw.yearEndRetentionPct);
     const mentorStartDate = normalizeIsoDate(raw.mentorStartDate || '');
+    const isProbation = toStrictBool(raw.isProbation) || employmentStatus === 'probation';
 
-    const hasStructuredRate = tiers.length > 0
-      || (baseRatePct !== null && baseRatePct >= 0 && baseRatePct <= 100)
-      || exceptionType === 'COMPANY_NET_PROFIT_1PCT';
+    const hasStructuredRate = raw.policyMissing !== true && (
+      tiers.length > 0
+      || (baseRatePct !== null && baseRatePct > 0 && baseRatePct <= 100)
+      || exceptionType === 'COMPANY_NET_PROFIT_1PCT'
+    );
 
     const ruleStatus = hasStructuredRate
-      ? COMMISSION_2027_STATUSES.READY
-      : COMMISSION_2027_STATUSES.RULE_MISSING;
+      ? COMMISSION_2027_ENGINE_STATUSES.READY
+      : COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA;
 
-    // Deliberately drop all free-text columns (notes, ghiChu, description, rawFormulaText, etc.)
+    const retentionEnabled = raw.retentionEnabled === true
+      ? true
+      : (raw.retentionEnabled === false ? false : (retentionPctRaw !== null && retentionPctRaw > 0));
+    const retentionPct = retentionEnabled
+      ? Math.max(0, Math.min(100, retentionPctRaw !== null ? retentionPctRaw : 5))
+      : 0;
+
+    // Deliberately drop all free-text columns (notes, ghiChu, description, freeText, rawFormulaText, etc.)
     parsed.push({
       staffId,
       staffName: sanitizeOpsText(raw.staffName || staffId, 80),
@@ -1448,23 +2280,30 @@ export function parseNormalizedCommissionSheetTab(rows = []) {
       effectiveFrom: effectiveFrom || '2026-01-01',
       effectiveTo,
       tiers,
-      baseRatePct: (baseRatePct !== null && baseRatePct >= 0 && baseRatePct <= 100) ? baseRatePct : null,
+      baseRatePct,
+      flatRatePct: baseRatePct,
       kpiGroup,
       kpiTargetVnd: kpiTargetVnd !== null ? Math.max(0, Math.round(kpiTargetVnd)) : null,
-      kpiBonusPct: kpiBonusPct !== null ? Math.max(0, Math.min(50, kpiBonusPct)) : 5,
-      kpiPenaltyPct: kpiPenaltyPct !== null ? Math.max(0, Math.min(100, kpiPenaltyPct)) : 5,
-      kpiPenaltyBelow95Pct: kpiPenaltyBelow95Pct !== null ? Math.max(0, Math.min(100, kpiPenaltyBelow95Pct)) : 10,
+      kpiPenaltyThresholdPct: kpiPenaltyThresholdPct !== null ? Math.max(0, Math.min(100, kpiPenaltyThresholdPct)) : 95,
+      kpiPenaltyRatePct: kpiPenaltyRatePct !== null ? Math.max(0, Math.min(100, kpiPenaltyRatePct)) : 5,
       noPenaltyException: toStrictBool(raw.noPenaltyException),
+      hardKpiGate100: toStrictBool(raw.hardKpiGate100),
+      applyKpi95Penalty: toStrictBool(raw.applyKpi95Penalty),
       exceptionType,
       exceptionRatePct: exceptionRatePct !== null ? Math.max(0, Math.min(100, exceptionRatePct)) : 1,
       isBranchManager: toStrictBool(raw.isBranchManager) || role === 'manager',
       branchKpiTargetVnd: branchKpiTargetVnd !== null ? Math.max(0, Math.round(branchKpiTargetVnd)) : null,
-      branchManagerBonusPct: branchManagerBonusPct !== null ? Math.max(0, Math.min(50, branchManagerBonusPct)) : 5,
+      branchManagerBonusPct: branchManagerBonusPct !== null ? Math.max(0, Math.min(50, branchManagerBonusPct)) : 2,
+      branchManagerMinHeadcount: branchManagerMinHeadcount !== null ? Math.max(1, Math.floor(branchManagerMinHeadcount)) : 6,
       mentorStaffId: normalizeStaffId(raw.mentorStaffId || ''),
       mentorStartDate,
+      retentionEnabled,
+      retentionPct,
       employmentStatus,
+      isProbation,
+      policyMissing: !hasStructuredRate,
       ruleStatus,
-      ruleStatusLabel: COMMISSION_2027_STATUS_LABELS[ruleStatus]
+      ruleStatusLabel: COMMISSION_2027_ENGINE_LABELS[ruleStatus]
     });
   }
   return parsed;
@@ -1484,180 +2323,121 @@ function selectRuleForStaffOnDate(rules, staffId, refDateIso) {
   return matching[0];
 }
 
-function resolveFlatTierRate(profitVnd, rule) {
-  if (!rule) return { ratePct: null, tierLabel: 'Chưa có quy tắc' };
-  const tiers = Array.isArray(rule.tiers) ? rule.tiers : [];
-  if (tiers.length > 0) {
-    const p = Math.max(0, Math.round(Number(profitVnd) || 0));
-    let matched = null;
-    for (const t of tiers) {
-      const aboveMin = p >= t.minProfitVnd;
-      const belowMax = t.maxProfitVnd === null || t.maxProfitVnd === undefined || p <= t.maxProfitVnd;
-      if (aboveMin && belowMax) {
-        matched = t;
-      }
-    }
-    if (!matched && p >= tiers[tiers.length - 1].minProfitVnd && (tiers[tiers.length - 1].maxProfitVnd === null || tiers[tiers.length - 1].maxProfitVnd === undefined)) {
-      matched = tiers[tiers.length - 1];
-    }
-    if (!matched && p < tiers[0].minProfitVnd) {
-      matched = tiers[0];
-    }
-    if (matched) {
-      return {
-        ratePct: matched.ratePct,
-        tierLabel: `${matched.ratePct}% (toàn phần)`
-      };
-    }
-  }
-  if (rule.baseRatePct !== null && rule.baseRatePct !== undefined) {
-    return { ratePct: rule.baseRatePct, tierLabel: `${rule.baseRatePct}% (cố định)` };
-  }
-  return { ratePct: null, tierLabel: 'Chưa có quy tắc' };
-}
-
 function computeSalesOrderProfit(order) {
   if (!order || typeof order !== 'object') return null;
-  if (Number(order.netMissingCount || 0) > 0) return null;
+  if (Number(order.netMissingCount || 0) > 0 || order.missingNet === true || order.hasNet === false) return null;
   const tr = toFiniteNumberOrNull(order.totalReceivable);
-  const tn = toFiniteNumberOrNull(order.totalNet);
-  if (tr === null || tn === null) return null;
-  // Pillar 3: totalReceivable - totalNet - directOrderCosts (separate totalNet so it is NEVER subtracted twice; NEVER subtract operatingExpenses for Sales)
-  const directCosts = Math.max(0, Math.round(Number(order.directOrderCosts || 0)));
-  return Math.round(tr) - Math.round(tn) - directCosts;
+  const tn = toFiniteNumberOrNull(order.totalNet ?? order.totalPayable);
+  if (tr !== null && tn !== null) {
+    // Pillar 3: totalReceivable - totalNet - directOrderCosts (never double-subtracts NET, never subtracts operatingExpenses for Sales)
+    const directCosts = Math.max(0, Math.round(Number(order.directOrderCosts || 0)));
+    return Math.round(tr) - Math.round(tn) - directCosts;
+  }
+  const directProfit = toFiniteNumberOrNull(order.orderProfitVnd ?? order.orderProfit ?? order.baseProfit);
+  return directProfit !== null ? Math.round(directProfit) : null;
 }
 
-function computeElapsedMonths(startIso, refMonthYm) {
-  if (!startIso || !refMonthYm) return null;
-  const mStart = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startIso);
-  const mRef = /^(\d{4})-(\d{2})$/.exec(refMonthYm);
-  if (!mStart || !mRef) return null;
-  const sy = Number(mStart[1]);
-  const sm = Number(mStart[2]);
-  const ry = Number(mRef[1]);
-  const rm = Number(mRef[2]);
-  return (ry - sy) * 12 + (rm - sm);
-}
-
-function evaluateKpiAdjustment(baseCommissionVnd, eligibleProfitVnd, rule) {
-  const kpiGroup = rule?.kpiGroup || KPI_GROUP_TYPES.NO_KPI;
-  const target = rule?.kpiTargetVnd !== null && rule?.kpiTargetVnd !== undefined ? Number(rule.kpiTargetVnd) : 0;
-  const noPenalty = rule?.noPenaltyException === true;
-  let adjustedBase = Math.max(0, Math.round(Number(baseCommissionVnd) || 0));
-  let kpiBonusVnd = 0;
-  let kpiPenaltyVnd = 0;
-  let penaltyWaivedByException = false;
-  let gatePassed = true;
-  let kpiEvaluation = 'NO_KPI';
-
-  if (kpiGroup === KPI_GROUP_TYPES.NO_KPI) {
-    return { adjustedBase, kpiBonusVnd, kpiPenaltyVnd, penaltyWaivedByException, gatePassed, kpiEvaluation };
-  }
-
-  if (kpiGroup === KPI_GROUP_TYPES.KPI_ELIGIBILITY_GATE) {
-    if (target > 0 && eligibleProfitVnd < target) {
-      gatePassed = false;
-      adjustedBase = 0;
-      kpiEvaluation = 'GATE_UNMET';
-    } else {
-      kpiEvaluation = 'GATE_PASSED';
-    }
-    return { adjustedBase, kpiBonusVnd, kpiPenaltyVnd, penaltyWaivedByException, gatePassed, kpiEvaluation };
-  }
-
-  if (kpiGroup === KPI_GROUP_TYPES.REWARD_OVER_5PCT || kpiGroup === KPI_GROUP_TYPES.REWARD_ONLY_NO_PENALTY) {
-    if (target > 0 && eligibleProfitVnd > target) {
-      const bonusPct = Number(rule.kpiBonusPct ?? 5);
-      kpiBonusVnd = Math.round((adjustedBase * bonusPct) / 100);
-      kpiEvaluation = 'REWARD_OVER_KPI';
-    } else {
-      kpiEvaluation = 'MET_OR_NO_PENALTY';
-    }
-    return { adjustedBase, kpiBonusVnd, kpiPenaltyVnd, penaltyWaivedByException, gatePassed, kpiEvaluation };
-  }
-
-  if (kpiGroup === KPI_GROUP_TYPES.PENALTY_95_100) {
-    if (target > 0) {
-      const ratio = eligibleProfitVnd / target;
-      if (ratio >= 1) {
-        kpiEvaluation = 'KPI_MET_100PCT';
-      } else if (noPenalty) {
-        // Pillar 4 invariant: noPenaltyException === true ALWAYS beats penalty
-        penaltyWaivedByException = true;
-        kpiPenaltyVnd = 0;
-        kpiEvaluation = 'PENALTY_WAIVED_BY_EXCEPTION';
-      } else if (ratio >= 0.95) {
-        const pct = Number(rule.kpiPenaltyPct ?? 5);
-        kpiPenaltyVnd = Math.round((adjustedBase * pct) / 100);
-        kpiEvaluation = 'PENALTY_95_TO_100';
-      } else {
-        const pct = Number(rule.kpiPenaltyBelow95Pct ?? 10);
-        kpiPenaltyVnd = Math.round((adjustedBase * pct) / 100);
-        kpiEvaluation = 'PENALTY_BELOW_95';
-      }
-    } else {
-      kpiEvaluation = 'NO_TARGET';
-    }
-    return { adjustedBase, kpiBonusVnd, kpiPenaltyVnd, penaltyWaivedByException, gatePassed, kpiEvaluation };
-  }
-
-  return { adjustedBase, kpiBonusVnd, kpiPenaltyVnd, penaltyWaivedByException, gatePassed, kpiEvaluation };
+function mapRuleToEngine2027(rule) {
+  if (!rule || typeof rule !== 'object') return null;
+  const sid = normalizeStaffId(rule.staffId || rule.staffCode || '');
+  if (!sid) return null;
+  const tiers = Array.isArray(rule.tiers) && rule.tiers.length > 0
+    ? rule.tiers
+    : (Array.isArray(rule.profitTiers) ? rule.profitTiers : []);
+  const flatRate = toFiniteNumberOrNull(rule.flatRatePct ?? rule.baseRatePct ?? rule.ratePct);
+  const isMissing = rule.policyMissing === true
+    || rule.ruleStatus === 'PENDING_FORMULA'
+    || rule.ruleStatus === 'RULE_MISSING'
+    || (
+      rule.exceptionType !== 'COMPANY_NET_PROFIT_1PCT'
+      && tiers.length === 0
+      && (flatRate === null || flatRate <= 0)
+    );
+  const rawKpiGroup = String(rule.kpiGroup || '').trim().toUpperCase();
+  const effectiveKpiGroup = rule.noPenaltyException === true ? 'NO_KPI' : rawKpiGroup;
+  return {
+    ...rule,
+    staffId: sid,
+    tiers,
+    profitTiers: tiers,
+    flatRatePct: flatRate,
+    kpiGroup: effectiveKpiGroup,
+    policyMissing: isMissing
+  };
 }
 
 /**
- * Built-in 6-Pillar dummy dataset for Accountant dry-run verification (Pillar 6).
+ * Built-in 2027 Founder-approved dummy dataset for dry-run verification (Pillar 6 / Pilot).
  */
 export function buildDefaultCommission2027DryRunDataset() {
   return {
     payoutPeriod: '2027-02',
     mode: 'simulation',
-    commission2027ApprovedByAccountant: false,
+    dataEnv: 'pilot',
+    commission2027LiveEnabled: false,
     confirmedCompanyNetProfitPrevMonth: 180000000,
+    companyNetProfitPrevMonthConfirmed: true,
+    qrTingeeRewardByStaff: {
+      NV016: { payoutVnd: 200000, pointsRedeemed: 200, carryOverPoints: 15 }
+    },
     sheetRows: [
       {
-        staffId: 'NV001',
-        staffName: 'Nguyễn Minh Sales',
+        staffId: 'NV019',
+        staffName: 'Nguyễn Minh NV019',
         role: 'sales',
         branch: 'VPĐN',
         effectiveFrom: '2027-01-01',
         tiers: [
-          { minProfitVnd: 0, maxProfitVnd: 19999999, ratePct: 15 },
-          { minProfitVnd: 20000000, maxProfitVnd: null, ratePct: 20 }
+          { minProfitVnd: 0, maxProfitVnd: 100000000, ratePct: 20, label: '<100tr (20%)' },
+          { minProfitVnd: 100000000, maxProfitVnd: null, ratePct: 25, label: '>=100tr (25%)' }
         ],
-        kpiGroup: 'REWARD_OVER_5PCT',
-        kpiTargetVnd: 25000000,
-        kpiBonusPct: 5,
+        kpiGroup: 'NO_KPI',
+        retentionEnabled: true,
+        retentionPct: 5,
         employmentStatus: 'active'
       },
       {
-        staffId: 'NV002',
-        staffName: 'Trần Thu Mentee',
+        staffId: 'NV016',
+        staffName: 'Trần Thu NV016',
         role: 'sales',
         branch: 'VPĐN',
         effectiveFrom: '2027-01-01',
-        tiers: [{ minProfitVnd: 0, maxProfitVnd: null, ratePct: 15 }],
-        kpiGroup: 'PENALTY_95_100',
-        kpiTargetVnd: 15000000,
-        kpiPenaltyPct: 5,
-        noPenaltyException: true,
-        mentorStaffId: 'NV001',
+        flatRatePct: 20,
+        kpiGroup: 'PENALTY_95',
+        kpiTargetVnd: 100000000,
+        retentionEnabled: true,
+        retentionPct: 5,
+        mentorStaffId: 'NV019',
         mentorStartDate: '2026-08-01',
         employmentStatus: 'active'
       },
       {
-        staffId: 'NV003',
-        staffName: 'Lê Hoàng Nghỉ Giữa Năm',
+        staffId: 'NV021',
+        staffName: 'Lê Hoàng NV021',
         role: 'sales',
         branch: 'VPĐN',
         effectiveFrom: '2027-01-01',
-        baseRatePct: 15,
-        kpiGroup: 'REWARD_ONLY_NO_PENALTY',
-        kpiTargetVnd: 10000000,
+        flatRatePct: 20,
+        kpiGroup: 'HARD_GATE_100',
+        kpiTargetVnd: 100000000,
+        retentionEnabled: false,
+        employmentStatus: 'active'
+      },
+      {
+        staffId: 'NV003',
+        staffName: 'Lê Nghỉ Giữa Năm',
+        role: 'sales',
+        branch: 'VPĐN',
+        effectiveFrom: '2027-01-01',
+        flatRatePct: 15,
+        kpiGroup: 'NO_KPI',
+        retentionEnabled: true,
+        retentionPct: 5,
         employmentStatus: 'resigned_mid_year'
       },
       {
         staffId: 'NV004',
-        staffName: 'Phạm Chưa Có Quy Tắc',
+        staffName: 'Phạm Chờ Công Thức',
         role: 'sales',
         branch: 'VPĐN',
         effectiveFrom: '2027-01-01',
@@ -1666,7 +2446,7 @@ export function buildDefaultCommission2027DryRunDataset() {
       {
         staffId: 'NV005',
         staffName: 'Kế Toán Lan Anh',
-        role: 'accountant',
+        role: 'accountant_general',
         branch: 'VPĐN',
         effectiveFrom: '2027-01-01',
         exceptionType: 'COMPANY_NET_PROFIT_1PCT',
@@ -1674,22 +2454,22 @@ export function buildDefaultCommission2027DryRunDataset() {
         kpiGroup: 'NO_KPI'
       },
       {
-        staffId: 'NV006',
+        staffId: 'NV013',
         staffName: 'Quản Lý VP Đà Nẵng',
         role: 'manager',
         branch: 'VPĐN',
         effectiveFrom: '2027-01-01',
-        baseRatePct: 18,
+        flatRatePct: 20,
         kpiGroup: 'NO_KPI',
         isBranchManager: true,
-        branchKpiTargetVnd: 40000000,
-        branchManagerBonusPct: 5
+        branchKpiTargetVnd: 100000000,
+        branchManagerBonusPct: 2
       }
     ],
     orders: [
       {
         orderCode: 'TIMESBK2026-99',
-        staffId: 'NV001',
+        staffId: 'NV019',
         branch: 'VPĐN',
         bookingDate: '2026-12-20',
         eligibleDate: '2027-02-05',
@@ -1702,42 +2482,54 @@ export function buildDefaultCommission2027DryRunDataset() {
       },
       {
         orderCode: 'TIMESBK2027-01',
-        staffId: 'NV001',
+        staffId: 'NV019',
         branch: 'VPĐN',
         bookingDate: '2027-01-10',
         eligibleDate: '2027-01-20',
-        totalReceivable: 45000000,
-        totalNet: 30000000,
+        totalReceivable: 100000000,
+        totalNet: 40000000,
         directOrderCosts: 0,
         status: 'confirmed',
         isFullyPaid: true
       },
       {
         orderCode: 'TIMESBK2027-02',
-        staffId: 'NV001',
+        staffId: 'NV019',
         branch: 'VPĐN',
         bookingDate: '2027-01-25',
         eligibleDate: '2027-02-08',
-        totalReceivable: 30000000,
-        totalNet: 18000000,
+        totalReceivable: 95000000,
+        totalNet: 50000000,
         directOrderCosts: 0,
         status: 'confirmed',
         isFullyPaid: true
       },
       {
         orderCode: 'TIMESBK2027-03',
-        staffId: 'NV002',
+        staffId: 'NV016',
         branch: 'VPĐN',
         bookingDate: '2027-02-04',
         eligibleDate: '2027-02-12',
-        totalReceivable: 28000000,
-        totalNet: 18000000,
+        totalReceivable: 150000000,
+        totalNet: 55100000,
         directOrderCosts: 0,
         status: 'confirmed',
         isFullyPaid: true
       },
       {
         orderCode: 'TIMESBK2027-04',
+        staffId: 'NV021',
+        branch: 'VPĐN',
+        bookingDate: '2027-02-06',
+        eligibleDate: '2027-02-15',
+        totalReceivable: 140000000,
+        totalNet: 50000000,
+        directOrderCosts: 0,
+        status: 'confirmed',
+        isFullyPaid: true
+      },
+      {
+        orderCode: 'TIMESBK2027-05',
         staffId: 'NV003',
         branch: 'VPĐN',
         bookingDate: '2027-02-06',
@@ -1749,7 +2541,7 @@ export function buildDefaultCommission2027DryRunDataset() {
         isFullyPaid: true
       },
       {
-        orderCode: 'TIMESBK2027-05',
+        orderCode: 'TIMESBK2027-06',
         staffId: 'NV004',
         branch: 'VPĐN',
         bookingDate: '2027-02-07',
@@ -1778,547 +2570,283 @@ export function buildDefaultCommission2027DryRunDataset() {
 }
 
 /**
- * 6-Pillar 2027 Commission Batch Engine.
- * Supports dryRunSimulation ('simulation') and guarded production ('live' requires commission2027ApprovedByAccountant === true).
+ * Single Calculation Engine 2027 Wrapper (delegates 100% of 2027 math to computeCommission2027Engine).
+ * Supports dryRunSimulation ('simulation') and guarded Live mode ('live' requires commission2027LiveEnabled === true).
  */
 export function computeCommission2027Batch(input = {}) {
   const mode = String(input.mode || (input.dryRun === true ? 'simulation' : 'simulation')).trim().toLowerCase();
-  const approvedByAccountant = input.commission2027ApprovedByAccountant === true;
-  const payoutPeriod = normalizeIsoMonth(input.payoutPeriod || '') || '2027-01';
+  const dataEnv = input.dataEnv === 'live' ? 'live' : (mode === 'live' || mode === 'lock' || mode === 'live_lock' ? 'live' : 'pilot');
+  const liveEnabled = input.commission2027LiveEnabled === true || input.commission2027ApprovedByAccountant === true;
+  const payoutPeriod = normalizeIsoMonth(input.payoutPeriod || input.periodKey || '') || '2027-01';
   const payoutRefDate = `${payoutPeriod}-01`;
 
-  // Pillar 6: Gate live 2027 mode behind Accountant dummy-data sign-off
-  if (mode === 'live' && !approvedByAccountant) {
+  // Gate live/lock execution through computeCommission2027Engine (returns 409 COMMISSION_2027_LIVE_LOCKED)
+  if ((mode === 'live' || mode === 'lock' || mode === 'live_lock') && dataEnv === 'live' && !liveEnabled) {
+    const blocked = computeCommission2027Engine({
+      dataEnv: 'live',
+      mode: 'lock',
+      commission2027LiveEnabled: false,
+      payoutPeriod,
+      bookingMonthLedger: input.bookingMonthLedger || {}
+    });
     return {
-      ok: false,
+      ...blocked,
       mode: 'live',
       dryRun: false,
-      liveBlocked: true,
-      blockCode: 'ACCOUNTANT_SIMULATION_APPROVAL_REQUIRED',
-      message: 'Chỉ được bật chế độ tính thật 2027 khi Kế toán đã nghiệm thu bộ dữ liệu giả (commission2027ApprovedByAccountant === true).',
-      payoutPeriod,
-      rows: [],
-      adjustments: [],
-      summary: null
+      blockCode: blocked.error
     };
   }
 
   const parsedRules = Array.isArray(input.rules)
-    ? input.rules
-    : parseNormalizedCommissionSheetTab(input.sheetRows || []);
-  const orders = Array.isArray(input.orders) ? input.orders : [];
-  const mentorshipPairs = Array.isArray(input.mentorshipPairs) ? input.mentorshipPairs : [];
-  const confirmedCompanyNetProfitPrevMonth = toFiniteNumberOrNull(input.confirmedCompanyNetProfitPrevMonth);
-  const prevMonthExplicitlyUnconfirmed = input.companyNetProfitPrevMonthConfirmed === false;
+    ? input.rules.map((r) => mapRuleToEngine2027(r)).filter(Boolean)
+    : parseNormalizedCommissionSheetTab(input.sheetRows || []).map((r) => mapRuleToEngine2027(r)).filter(Boolean);
+
+  const rawOrders = Array.isArray(input.orders) ? input.orders : [];
   const legacyRatePct = toFiniteNumberOrNull(input.legacyRatePct) ?? 15;
 
-  // Build mentor lookup from both explicit mentorshipPairs and sheet rules
-  const mentorRelations = [];
-  const seenMentorKey = new Set();
-  for (const r of parsedRules) {
-    if (r.mentorStaffId) {
-      const k = `${r.mentorStaffId}__${r.staffId}`;
-      if (!seenMentorKey.has(k)) {
-        seenMentorKey.add(k);
-        mentorRelations.push({
-          mentorStaffId: r.mentorStaffId,
-          menteeStaffId: r.staffId,
-          mentorStartDate: r.mentorStartDate || ''
-        });
-      }
-    }
-  }
-  for (const p of mentorshipPairs) {
-    if (!p || typeof p !== 'object') continue;
-    const mentorStaffId = normalizeStaffId(p.mentorStaffId);
-    const menteeStaffId = normalizeStaffId(p.menteeStaffId);
-    if (!mentorStaffId || !menteeStaffId) continue;
-    const k = `${mentorStaffId}__${menteeStaffId}`;
-    if (!seenMentorKey.has(k)) {
-      seenMentorKey.add(k);
-      mentorRelations.push({
-        mentorStaffId,
-        menteeStaffId,
-        mentorStartDate: normalizeIsoDate(p.mentorStartDate || p.startDate || '')
-      });
-    }
-  }
+  const legacyOrdersByStaff = new Map();
+  const engineOrders = [];
 
-  // Classify orders & collect Pillar 5 post-lock cancellations
-  const nextPeriodAdjustments = [];
-  const eligibleOrders = [];
-  for (const o of orders) {
+  for (const o of rawOrders) {
     if (!o || typeof o !== 'object') continue;
     const staffId = normalizeStaffId(o.staffId || o.salesStaffId || '');
     const bookingDate = normalizeIsoDate(o.bookingDate || o.bookedDate || o.createdAt || '');
-    const bookingMonth = normalizeIsoMonth(bookingDate);
+    const bookingMonth = normalizeIsoMonth(o.bookingMonth || bookingDate);
     const eligibleDate = normalizeIsoDate(o.eligibleDate || o.fullPaymentConfirmedAt || '');
-    const eligibleMonth = normalizeIsoMonth(eligibleDate);
-    const regime = (bookingDate && bookingDate < COMMISSION_2027_EFFECTIVE_DATE) ? 'LEGACY_2026' : 'NEW_2027';
+    const eligibleMonth = normalizeIsoMonth(o.eligibleMonth || eligibleDate);
+    const isCancelled = isOrderExcludedFromReporting(o) || o.cancelledAfterLock === true;
+    const isLegacy2026 = Boolean(bookingDate && bookingDate < COMMISSION_2027_EFFECTIVE_DATE);
 
-    // Pillar 5: Cancelled after period lock -> negative adjustment line in next period (never mutate locked period)
-    if (isOrderExcludedFromReporting(o) || o.cancelledAfterLock === true) {
-      if (o.wasLockedInClosedPeriod === true || o.settledInLockedPeriod === true) {
-        const prevPaid = Math.max(0, Math.round(Number(o.previouslyPaidCommissionVnd || 0)));
-        nextPeriodAdjustments.push({
-          type: 'ADJUSTMENT_NEXT_PERIOD',
-          orderCode: String(o.orderCode || ''),
+    if (isLegacy2026 && !isCancelled) {
+      const isFullyPaid = o.isFullyPaid === true || Boolean(eligibleDate) || o.paymentSettled === true;
+      if (isFullyPaid && eligibleMonth === payoutPeriod && staffId) {
+        const effectiveO = buildEffectiveOrderForCommission(o, o.items || null);
+        const profitVnd = computeSalesOrderProfit(effectiveO);
+        if (!legacyOrdersByStaff.has(staffId)) legacyOrdersByStaff.set(staffId, []);
+        legacyOrdersByStaff.get(staffId).push({
+          ...o,
           staffId,
-          originalBookingMonth: bookingMonth,
-          adjustmentPeriod: payoutPeriod,
-          deltaCommissionVnd: -prevPaid,
-          lockedPeriodUntouched: true,
-          reason: 'Đơn hủy sau khi khóa kỳ — điều chỉnh âm ở kỳ sau'
+          bookingDate,
+          bookingMonth,
+          eligibleDate,
+          eligibleMonth,
+          orderProfitVnd: profitVnd !== null ? Math.max(0, profitVnd) : 0
         });
       }
       continue;
     }
 
-    const isFullyPaid = o.isFullyPaid === true || Boolean(eligibleDate);
-    if (!isFullyPaid) continue;
-
-    const effectiveO = buildEffectiveOrderForCommission(o, o.items || null);
-    const orderProfitVnd = computeSalesOrderProfit(effectiveO);
-    eligibleOrders.push({
+    const effectiveO = isCancelled ? o : buildEffectiveOrderForCommission(o, o.items || null);
+    const computedProfit = isCancelled ? null : computeSalesOrderProfit(effectiveO);
+    engineOrders.push({
       ...o,
       staffId,
-      branch: sanitizeOpsText(o.branch || o.branchCode || '', 40),
       bookingDate,
-      bookingMonth,
+      bookingMonth: bookingMonth || payoutPeriod,
       eligibleDate,
-      eligibleMonth,
-      regime,
-      orderProfitVnd
+      eligibleMonth: eligibleMonth || payoutPeriod,
+      ...(computedProfit !== null ? { orderProfitVnd: Math.max(0, computedProfit) } : {})
     });
   }
 
-  // Group eligible orders by (staffId, bookingMonth, regime) for Pillar 2 retroactive recalculation
-  const staffIds = new Set();
-  for (const r of parsedRules) staffIds.add(r.staffId);
-  for (const o of eligibleOrders) if (o.staffId) staffIds.add(o.staffId);
-  for (const adj of nextPeriodAdjustments) if (adj.staffId) staffIds.add(adj.staffId);
-
-  // Track monthly eligible profit per staff for Mentor & Branch Manager calculations
-  const currentPeriodProfitByStaff = new Map();
-  const branchProfitMap = new Map();
-  const branchKpiSalesSet = new Map(); // branch -> Set(staffId) STRICTLY excluding managers
-
-  for (const sid of staffIds) {
-    const rule = selectRuleForStaffOnDate(parsedRules, sid, payoutRefDate);
-    const branchKey = foldVi(rule?.branch || '');
-    if (
-      rule
-      && branchKey
-      && rule.role === 'sales'
-      && rule.isBranchManager !== true
-      && rule.kpiGroup
-      && rule.kpiGroup !== KPI_GROUP_TYPES.NO_KPI
-      && (rule.kpiTargetVnd === null || rule.kpiTargetVnd >= 0)
-    ) {
-      if (!branchKpiSalesSet.has(branchKey)) branchKpiSalesSet.set(branchKey, new Set());
-      branchKpiSalesSet.get(branchKey).add(sid);
+  // Select effective rule per staff for payoutPeriod
+  const effectiveRules = [];
+  const ruleByStaff = new Map();
+  const allRuleStaffIds = new Set(parsedRules.map((r) => r.staffId));
+  for (const sid of allRuleStaffIds) {
+    const selected = selectRuleForStaffOnDate(parsedRules, sid, payoutRefDate) || parsedRules.find((r) => r.staffId === sid);
+    if (selected) {
+      effectiveRules.push(selected);
+      ruleByStaff.set(sid, selected);
     }
   }
 
-  for (const o of eligibleOrders) {
-    if (o.orderProfitVnd === null) continue;
-    // Profit credited to current payoutPeriod (or bookingMonth == payoutPeriod) for mentor/branch tracking
-    if (o.eligibleMonth === payoutPeriod || o.bookingMonth === payoutPeriod) {
-      currentPeriodProfitByStaff.set(o.staffId, (currentPeriodProfitByStaff.get(o.staffId) || 0) + o.orderProfitVnd);
+  // Build mentorship pairs & detect missing start dates for warnings
+  const mentorshipPairs = [];
+  const missingStartDateWarnings = new Map();
+  const seenMentorKey = new Set();
+  const rawPairs = [
+    ...(Array.isArray(input.mentorshipPairs) ? input.mentorshipPairs : []),
+    ...effectiveRules
+      .filter((r) => r.mentorStaffId)
+      .map((r) => ({ mentorStaffId: r.mentorStaffId, menteeStaffId: r.staffId, startDate: r.mentorStartDate || '' }))
+  ];
+  for (const p of rawPairs) {
+    if (!p || typeof p !== 'object') continue;
+    const mentorId = normalizeStaffId(p.mentorStaffId || '');
+    const menteeId = normalizeStaffId(p.menteeStaffId || '');
+    if (!mentorId || !menteeId || mentorId === menteeId) continue;
+    const key = `${mentorId}__${menteeId}`;
+    if (seenMentorKey.has(key)) continue;
+    seenMentorKey.add(key);
+    const startDate = normalizeIsoDate(p.startDate || p.mentorStartDate || '');
+    if (!startDate) {
+      if (!missingStartDateWarnings.has(mentorId)) missingStartDateWarnings.set(mentorId, []);
+      missingStartDateWarnings.get(mentorId).push(menteeId);
     }
-    const bKey = foldVi(o.branch || '');
-    if (bKey && (o.eligibleMonth === payoutPeriod || o.bookingMonth === payoutPeriod)) {
-      branchProfitMap.set(bKey, (branchProfitMap.get(bKey) || 0) + o.orderProfitVnd);
-    }
+    mentorshipPairs.push({ mentorStaffId: mentorId, menteeStaffId: menteeId, startDate });
   }
 
-  // Compute Mentor bonuses per mentorStaffId (Pillar 4)
-  const mentorBonusByMentor = new Map();
-  const mentorWarningsByMentor = new Map();
-  for (const rel of mentorRelations) {
-    const menteeProfit = currentPeriodProfitByStaff.get(rel.menteeStaffId) || 0;
-    if (menteeProfit < 6000000) continue;
-    if (!rel.mentorStartDate) {
-      if (!mentorWarningsByMentor.has(rel.mentorStaffId)) mentorWarningsByMentor.set(rel.mentorStaffId, []);
-      mentorWarningsByMentor.get(rel.mentorStaffId).push(`MENTOR_START_DATE_MISSING:${rel.menteeStaffId}`);
-      continue;
-    }
-    const elapsed = computeElapsedMonths(rel.mentorStartDate, payoutPeriod);
-    if (elapsed === null || elapsed < 0) continue;
-    let mentorRatePct = 0;
-    if (elapsed < 12) mentorRatePct = 10;
-    else if (elapsed < 24) mentorRatePct = 5;
-    else mentorRatePct = 0;
-    const bonus = Math.round((menteeProfit * mentorRatePct) / 100);
-    if (!mentorBonusByMentor.has(rel.mentorStaffId)) {
-      mentorBonusByMentor.set(rel.mentorStaffId, { total: 0, details: [] });
-    }
-    const entry = mentorBonusByMentor.get(rel.mentorStaffId);
-    entry.total += bonus;
-    entry.details.push({
-      menteeStaffId: rel.menteeStaffId,
-      menteeProfitVnd: menteeProfit,
-      mentorStartDate: rel.mentorStartDate,
-      elapsedMonths: elapsed,
-      mentorRatePct,
-      bonusVnd: bonus
-    });
-  }
+  // Delegate 100% of 2027 computation to the Single Calculation Engine!
+  const engineRes = computeCommission2027Engine({
+    dataEnv,
+    mode: mode === 'live' ? 'live' : 'simulation',
+    commission2027LiveEnabled: liveEnabled,
+    payoutPeriod,
+    rules: effectiveRules,
+    orders: engineOrders,
+    mentorshipPairs,
+    qrTingeeRewardByStaff: input.qrTingeeRewardByStaff || {},
+    bookingMonthLedger: input.bookingMonthLedger || {},
+    confirmedCompanyNetProfitPrevMonth: input.confirmedCompanyNetProfitPrevMonth,
+    companyNetProfitPrevMonthConfirmed: input.companyNetProfitPrevMonthConfirmed
+  });
+
+  // Track current-period mentee profit for missing startDate warning (> 6,000,000 strict)
+  const profitByStaff = new Map(engineRes.rows.map((r) => [r.staffId, Number(r.orderProfitVnd) || 0]));
 
   const rows = [];
-  for (const sid of Array.from(staffIds).sort()) {
-    const rule = selectRuleForStaffOnDate(parsedRules, sid, payoutRefDate);
-    const staffOrders = eligibleOrders.filter((o) => o.staffId === sid);
-    const staffAdjList = nextPeriodAdjustments.filter((a) => a.staffId === sid);
-    const nextPeriodAdjVnd = staffAdjList.reduce((s, a) => s + a.deltaCommissionVnd, 0);
 
-    // Pillar 1: Blank/missing rule => RULE_MISSING ('Chưa có quy tắc')
-    if (!rule || rule.ruleStatus === COMMISSION_2027_STATUSES.RULE_MISSING) {
-      const orderProfitSum = staffOrders.reduce((s, o) => s + (o.orderProfitVnd || 0), 0);
-      rows.push({
-        staffId: sid,
-        staffName: rule?.staffName || sid,
-        role: rule?.role || 'sales',
-        branch: rule?.branch || (staffOrders[0]?.branch || ''),
-        regime: 'NEW_2027',
-        regimeLabel: '2027 mới',
-        bookingMonth: staffOrders[0]?.bookingMonth || payoutPeriod,
-        payoutPeriod,
-        orderProfitVnd: orderProfitSum,
-        kpiGroup: rule?.kpiGroup || null,
-        tierRatePct: null,
-        tierLabel: 'Chưa có quy tắc',
-        baseCommissionVnd: null,
-        kpiBonusVnd: 0,
-        kpiPenaltyVnd: 0,
-        mentorBonusVnd: 0,
-        branchManagerBonusVnd: 0,
-        grossCommissionVnd: null,
-        retained5PctVnd: null,
-        retroactiveAdjustmentVnd: 0,
-        nextPeriodAdjustmentVnd: nextPeriodAdjVnd,
-        netPayableThisPeriodVnd: null,
-        statusCode: COMMISSION_2027_STATUSES.RULE_MISSING,
-        statusLabel: COMMISSION_2027_STATUS_LABELS.RULE_MISSING,
-        warnings: ['RULE_MISSING']
-      });
-      continue;
-    }
+  // Emit LEGACY_2026 rows for orders booked < 2027-01-01 and settled in payoutPeriod
+  for (const [sid, lOrders] of legacyOrdersByStaff.entries()) {
+    const rule = ruleByStaff.get(sid);
+    const legacyProfit = lOrders.reduce((s, o) => s + (Number(o.orderProfitVnd) || 0), 0);
+    const legacyGross = Math.round((Math.max(0, legacyProfit) * legacyRatePct) / 100);
+    const roleLower = String(rule?.role || 'sales').toLowerCase();
+    const applyRet = rule?.retentionEnabled === true
+      || (rule?.retentionEnabled !== false && Number(rule?.retentionPct) > 0 && roleLower !== 'accountant' && roleLower !== 'accountant_general');
+    const retPct = applyRet ? Math.max(0, Math.min(100, Number.isFinite(Number(rule?.retentionPct)) ? Number(rule.retentionPct) : 5)) : 0;
+    const legacyRetained = retPct > 0 ? Math.round((legacyGross * retPct) / 100) : 0;
+    const legacyStatus = String(rule?.employmentStatus || '').toLowerCase() === 'resigned_mid_year'
+      ? COMMISSION_2027_ENGINE_STATUSES.PENDING_DIRECTOR_DECISION
+      : COMMISSION_2027_ENGINE_STATUSES.READY;
+    rows.push({
+      staffId: sid,
+      staffName: rule?.staffName || sid,
+      role: rule?.role || 'sales',
+      branch: rule?.branch || (lOrders[0]?.branch || ''),
+      regime: 'LEGACY_2026',
+      regimeLabel: '2026 cũ',
+      bookingMonth: lOrders[0]?.bookingMonth || '2026-12',
+      payoutPeriod,
+      orderProfitVnd: legacyProfit,
+      tierRatePct: legacyRatePct,
+      tierLabel: `${legacyRatePct}% (quy chế 2026 cũ)`,
+      baseCommissionVnd: legacyGross,
+      kpiBonusVnd: 0,
+      kpiPenaltyVnd: 0,
+      mentorBonusVnd: 0,
+      mentorDetails: [],
+      branchManagerBonusVnd: 0,
+      branchOfficialKpiHeadcount: 0,
+      grossCommissionVnd: legacyGross,
+      retentionPct: retPct,
+      retained5PctVnd: legacyRetained,
+      qrTingeeRewardVnd: 0,
+      qrTingeeLineLabel: QR_TINGEE_LINE_LABEL,
+      retroactiveAdjustmentVnd: 0,
+      retroactiveDetails: [],
+      netPayableThisPeriodVnd: legacyGross - legacyRetained,
+      lockedPeriodUntouched: true,
+      statusCode: legacyStatus,
+      statusLabel: COMMISSION_2027_ENGINE_LABELS[legacyStatus],
+      warnings: []
+    });
+  }
 
-    // Pillar 3: Accountant Lan Anh 1% exception (COMPANY_NET_PROFIT_1PCT)
-    if (rule.exceptionType === 'COMPANY_NET_PROFIT_1PCT') {
-      const hasConfirmedProfit = confirmedCompanyNetProfitPrevMonth !== null && !prevMonthExplicitlyUnconfirmed;
-      if (!hasConfirmedProfit) {
-        rows.push({
-          staffId: sid,
-          staffName: rule.staffName,
-          role: rule.role,
-          branch: rule.branch,
-          regime: 'NEW_2027',
-          regimeLabel: '2027 mới',
-          bookingMonth: payoutPeriod,
-          payoutPeriod,
-          orderProfitVnd: null,
-          kpiGroup: rule.kpiGroup || KPI_GROUP_TYPES.NO_KPI,
-          tierRatePct: rule.exceptionRatePct,
-          tierLabel: `${rule.exceptionRatePct}% LN công ty tháng trước`,
-          baseCommissionVnd: null,
-          kpiBonusVnd: 0,
-          kpiPenaltyVnd: 0,
-          mentorBonusVnd: 0,
-          branchManagerBonusVnd: 0,
-          grossCommissionVnd: null,
-          retained5PctVnd: 0,
-          retroactiveAdjustmentVnd: 0,
-          nextPeriodAdjustmentVnd: nextPeriodAdjVnd,
-          netPayableThisPeriodVnd: null,
-          statusCode: COMMISSION_2027_STATUSES.PENDING_CONFIRMATION,
-          statusLabel: COMMISSION_2027_STATUS_LABELS.PENDING_CONFIRMATION,
-          warnings: ['COMPANY_NET_PROFIT_PREV_MONTH_UNCONFIRMED']
-        });
-        continue;
-      }
-
-      const gross = Math.round((Math.max(0, confirmedCompanyNetProfitPrevMonth) * rule.exceptionRatePct) / 100);
-      // Pillar 5: Accountant ALWAYS has 0% retention
-      const retained = rule.role === 'accountant' ? 0 : Math.round(gross * 0.05);
-      rows.push({
-        staffId: sid,
-        staffName: rule.staffName,
-        role: rule.role,
-        branch: rule.branch,
-        regime: 'NEW_2027',
-        regimeLabel: '2027 mới',
-        bookingMonth: payoutPeriod,
-        payoutPeriod,
-        orderProfitVnd: confirmedCompanyNetProfitPrevMonth,
-        kpiGroup: rule.kpiGroup || KPI_GROUP_TYPES.NO_KPI,
-        tierRatePct: rule.exceptionRatePct,
-        tierLabel: `${rule.exceptionRatePct}% LN công ty tháng trước`,
-        baseCommissionVnd: gross,
-        kpiBonusVnd: 0,
-        kpiPenaltyVnd: 0,
-        mentorBonusVnd: 0,
-        branchManagerBonusVnd: 0,
-        grossCommissionVnd: gross,
-        retained5PctVnd: retained,
-        retroactiveAdjustmentVnd: 0,
-        nextPeriodAdjustmentVnd: nextPeriodAdjVnd,
-        netPayableThisPeriodVnd: gross - retained + nextPeriodAdjVnd,
-        statusCode: COMMISSION_2027_STATUSES.READY,
-        statusLabel: COMMISSION_2027_STATUS_LABELS.READY,
-        warnings: []
-      });
-      continue;
-    }
-
-    // Separate Legacy (< 2027-01-01) vs New 2027 (>= 2027-01-01) orders for this staff
-    const legacyOrders = staffOrders.filter((o) => o.regime === 'LEGACY_2026' && o.eligibleMonth === payoutPeriod);
-    const new2027Orders = staffOrders.filter((o) => o.regime === 'NEW_2027');
-
-    // Pillar 2: Legacy 2026 orders paid late in payoutPeriod -> processed under legacy rule in current period
-    if (legacyOrders.length > 0) {
-      const legacyProfit = legacyOrders.reduce((s, o) => s + (o.orderProfitVnd || 0), 0);
-      const legacyGross = Math.round((Math.max(0, legacyProfit) * legacyRatePct) / 100);
-      const legacyRetained = rule.role === 'accountant' ? 0 : Math.round(legacyGross * 0.05);
-      const legacyStatus = rule.employmentStatus === 'resigned_mid_year'
-        ? COMMISSION_2027_STATUSES.PENDING_DIRECTOR_DECISION
-        : COMMISSION_2027_STATUSES.READY;
-      rows.push({
-        staffId: sid,
-        staffName: rule.staffName,
-        role: rule.role,
-        branch: rule.branch,
-        regime: 'LEGACY_2026',
-        regimeLabel: '2026 cũ',
-        bookingMonth: legacyOrders[0].bookingMonth,
-        payoutPeriod,
-        orderProfitVnd: legacyProfit,
-        kpiGroup: KPI_GROUP_TYPES.NO_KPI,
-        tierRatePct: legacyRatePct,
-        tierLabel: `${legacyRatePct}% (quy chế 2026 cũ)`,
-        baseCommissionVnd: legacyGross,
-        kpiBonusVnd: 0,
-        kpiPenaltyVnd: 0,
-        mentorBonusVnd: 0,
-        branchManagerBonusVnd: 0,
-        grossCommissionVnd: legacyGross,
-        retained5PctVnd: legacyRetained,
-        retroactiveAdjustmentVnd: 0,
-        nextPeriodAdjustmentVnd: 0,
-        netPayableThisPeriodVnd: legacyGross - legacyRetained,
-        lockedPeriodUntouched: true,
-        statusCode: legacyStatus,
-        statusLabel: COMMISSION_2027_STATUS_LABELS[legacyStatus],
-        warnings: []
-      });
-    }
-
-    // Pillar 2 (New 2027): Group by bookingMonth to handle same-month + late full-payment retroactive recalculation
-    const byBookingMonth = new Map();
-    for (const o of new2027Orders) {
-      const bm = o.bookingMonth || payoutPeriod;
-      if (!byBookingMonth.has(bm)) byBookingMonth.set(bm, []);
-      byBookingMonth.get(bm).push(o);
-    }
-
-    // Current payoutPeriod row (if staff has current month orders, mentor bonus, branch manager bonus, or adjustments)
-    const mentorInfo = mentorBonusByMentor.get(sid) || { total: 0, details: [] };
-    const mentorWarnings = mentorWarningsByMentor.get(sid) || [];
-
-    // Pillar 4: Branch Manager Bonus — requires branchProfit > branchKpiTarget AND >= 6 KPI Sales (excluding manager)
-    let branchManagerBonusVnd = 0;
-    let branchManagerEligible = false;
-    let branchKpiSalesCount = 0;
-    if (rule.isBranchManager === true) {
-      const bKey = foldVi(rule.branch || '');
-      const bProfit = branchProfitMap.get(bKey) || 0;
-      const bTarget = Number(rule.branchKpiTargetVnd || 0);
-      branchKpiSalesCount = branchKpiSalesSet.get(bKey)?.size || 0;
-      if (bTarget > 0 && bProfit > bTarget && branchKpiSalesCount >= 6) {
-        branchManagerEligible = true;
-        branchManagerBonusVnd = Math.round(((bProfit - bTarget) * Number(rule.branchManagerBonusPct ?? 5)) / 100);
+  for (const r of engineRes.rows) {
+    const rule = ruleByStaff.get(r.staffId);
+    const warnings = Array.isArray(r.warnings) ? [...r.warnings] : [];
+    const missingMentees = missingStartDateWarnings.get(r.staffId) || [];
+    for (const mId of missingMentees) {
+      if ((profitByStaff.get(mId) || 0) > 6000000) {
+        warnings.push(`MENTOR_START_DATE_MISSING:${mId}`);
       }
     }
-
-    // Retroactive recalculation for prior 2027 bookingMonths with orders newly eligible in payoutPeriod
-    let totalRetroactiveDeltaVnd = 0;
-    const retroactiveDetails = [];
-    for (const [bm, bmOrders] of byBookingMonth.entries()) {
-      if (bm >= payoutPeriod) continue;
-      const lateOrdersInThisPayout = bmOrders.filter((o) => o.eligibleMonth === payoutPeriod);
-      if (lateOrdersInThisPayout.length === 0) continue;
-
-      const earlierOrders = bmOrders.filter((o) => o.eligibleMonth && o.eligibleMonth < payoutPeriod);
-      const profitBefore = earlierOrders.reduce((s, o) => s + (o.orderProfitVnd || 0), 0);
-      const profitAfter = profitBefore + lateOrdersInThisPayout.reduce((s, o) => s + (o.orderProfitVnd || 0), 0);
-
-      const tierBefore = resolveFlatTierRate(profitBefore, rule);
-      const tierAfter = resolveFlatTierRate(profitAfter, rule);
-
-      const baseBefore = profitBefore > 0 && tierBefore.ratePct !== null
-        ? Math.round((profitBefore * tierBefore.ratePct) / 100)
-        : 0;
-      const baseAfter = profitAfter > 0 && tierAfter.ratePct !== null
-        ? Math.round((profitAfter * tierAfter.ratePct) / 100)
-        : 0;
-
-      const kpiBefore = evaluateKpiAdjustment(baseBefore, profitBefore, rule);
-      const kpiAfter = evaluateKpiAdjustment(baseAfter, profitAfter, rule);
-
-      const commBefore = Math.max(0, kpiBefore.adjustedBase + kpiBefore.kpiBonusVnd - kpiBefore.kpiPenaltyVnd);
-      const commAfter = Math.max(0, kpiAfter.adjustedBase + kpiAfter.kpiBonusVnd - kpiAfter.kpiPenaltyVnd);
-      const deltaVnd = commAfter - commBefore;
-      totalRetroactiveDeltaVnd += deltaVnd;
-      retroactiveDetails.push({
-        bookingMonth: bm,
-        payoutPeriod,
-        profitBeforeVnd: profitBefore,
-        profitAfterVnd: profitAfter,
-        rateBeforePct: tierBefore.ratePct,
-        rateAfterPct: tierAfter.ratePct,
-        commissionBeforeVnd: commBefore,
-        commissionAfterVnd: commAfter,
-        retroactiveDeltaVnd: deltaVnd,
-        lockedPeriodUntouched: true
-      });
-    }
-
-    // Current payoutPeriod bookingMonth orders
-    const currentOrders = (byBookingMonth.get(payoutPeriod) || []).filter((o) => o.eligibleMonth === payoutPeriod);
-    const hasCurrentActivity = currentOrders.length > 0
-      || totalRetroactiveDeltaVnd !== 0
-      || nextPeriodAdjVnd !== 0
-      || mentorInfo.total > 0
-      || mentorWarnings.length > 0
-      || branchManagerBonusVnd > 0
-      || (legacyOrders.length === 0 && staffOrders.length === 0);
-
-    if (hasCurrentActivity) {
-      const currentProfit = currentOrders.reduce((s, o) => s + (o.orderProfitVnd || 0), 0);
-      const tierInfo = resolveFlatTierRate(currentProfit, rule);
-      const rawBase = currentProfit > 0 && tierInfo.ratePct !== null
-        ? Math.round((currentProfit * tierInfo.ratePct) / 100)
-        : 0;
-      const kpiRes = evaluateKpiAdjustment(rawBase, currentProfit, rule);
-
-      const grossCurrent = Math.max(
-        0,
-        kpiRes.adjustedBase + kpiRes.kpiBonusVnd - kpiRes.kpiPenaltyVnd + mentorInfo.total + branchManagerBonusVnd
-      );
-      const totalEarnedWithRetro = grossCurrent + totalRetroactiveDeltaVnd;
-      // Pillar 5: 5% retention for ALL Sales (0% for Accountant)
-      const retained5PctVnd = rule.role === 'accountant'
-        ? 0
-        : Math.round(Math.max(0, totalEarnedWithRetro) * 0.05);
-      const netPayableThisPeriodVnd = totalEarnedWithRetro - retained5PctVnd + nextPeriodAdjVnd;
-
-      let statusCode = COMMISSION_2027_STATUSES.READY;
-      if (rule.employmentStatus === 'resigned_mid_year') {
-        statusCode = COMMISSION_2027_STATUSES.PENDING_DIRECTOR_DECISION;
-      } else if (!kpiRes.gatePassed && currentOrders.length > 0) {
-        statusCode = COMMISSION_2027_STATUSES.KPI_GATE_UNMET;
-      }
-
-      rows.push({
-        staffId: sid,
-        staffName: rule.staffName,
-        role: rule.role,
-        branch: rule.branch,
-        regime: 'NEW_2027',
-        regimeLabel: '2027 mới',
-        bookingMonth: payoutPeriod,
-        payoutPeriod,
-        orderProfitVnd: currentProfit,
-        kpiGroup: rule.kpiGroup || KPI_GROUP_TYPES.NO_KPI,
-        kpiEvaluation: kpiRes.kpiEvaluation,
-        penaltyWaivedByException: kpiRes.penaltyWaivedByException,
-        tierRatePct: tierInfo.ratePct,
-        tierLabel: tierInfo.tierLabel,
-        baseCommissionVnd: kpiRes.adjustedBase,
-        kpiBonusVnd: kpiRes.kpiBonusVnd,
-        kpiPenaltyVnd: kpiRes.kpiPenaltyVnd,
-        mentorBonusVnd: mentorInfo.total,
-        mentorDetails: mentorInfo.details,
-        branchManagerBonusVnd,
-        branchManagerEligible,
-        branchKpiSalesCount,
-        grossCommissionVnd: totalEarnedWithRetro,
-        retained5PctVnd,
-        yearEndRetentionPoolVnd: retained5PctVnd,
-        retroactiveAdjustmentVnd: totalRetroactiveDeltaVnd,
-        retroactiveDetails,
-        nextPeriodAdjustmentVnd: nextPeriodAdjVnd,
-        netPayableThisPeriodVnd,
-        employmentStatus: rule.employmentStatus,
-        lockedPeriodUntouched: true,
-        statusCode,
-        statusLabel: COMMISSION_2027_STATUS_LABELS[statusCode],
-        warnings: [...mentorWarnings]
-      });
-    }
+    rows.push({
+      ...r,
+      regime: 'NEW_2027',
+      regimeLabel: '2027 mới',
+      bookingMonth: payoutPeriod,
+      penaltyWaivedByException: rule?.noPenaltyException === true,
+      lockedPeriodUntouched: true,
+      warnings
+    });
   }
 
   const summary = {
+    ...engineRes.summary,
     staffRowsCount: rows.length,
-    totalGrossCommissionVnd: rows.reduce((s, r) => s + (Number(r.grossCommissionVnd) || 0), 0),
-    totalRetained5PctVnd: rows.reduce((s, r) => s + (Number(r.retained5PctVnd) || 0), 0),
     totalRetroactiveVnd: rows.reduce((s, r) => s + (Number(r.retroactiveAdjustmentVnd) || 0), 0),
-    totalNextPeriodAdjustmentVnd: rows.reduce((s, r) => s + (Number(r.nextPeriodAdjustmentVnd) || 0), 0),
-    totalNetPayableVnd: rows.reduce((s, r) => s + (Number(r.netPayableThisPeriodVnd) || 0), 0),
-    ruleMissingCount: rows.filter((r) => r.statusCode === COMMISSION_2027_STATUSES.RULE_MISSING).length,
-    pendingConfirmationCount: rows.filter((r) => r.statusCode === COMMISSION_2027_STATUSES.PENDING_CONFIRMATION).length,
-    pendingDirectorDecisionCount: rows.filter((r) => r.statusCode === COMMISSION_2027_STATUSES.PENDING_DIRECTOR_DECISION).length
+    pendingDirectorDecisionCount: rows.filter((r) => r.statusCode === COMMISSION_2027_ENGINE_STATUSES.PENDING_DIRECTOR_DECISION).length,
+    ruleMissingCount: rows.filter((r) => r.statusCode === COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA).length
   };
 
   return {
     ok: true,
+    status: 200,
+    engine: 'computeCommission2027Engine',
     mode: mode === 'live' ? 'live' : 'simulation',
     dryRun: mode !== 'live',
     liveBlocked: false,
-    commission2027ApprovedByAccountant: approvedByAccountant,
+    commission2027LiveEnabled: liveEnabled,
+    commission2027ApprovedByAccountant: liveEnabled,
     payoutPeriod,
     rows,
-    adjustments: nextPeriodAdjustments,
+    adjustments: engineRes.adjustments,
+    nextBookingMonthLedger: engineRes.nextBookingMonthLedger,
     summary
   };
 }
 
-async function handleSimulateCommission2027(actor, body, config, corsHeaders) {
+async function handleSimulateCommission2027(actor, body, config, corsHeaders, rbac) {
   const finCfg = config?.financeLiveConfig || {};
   const defaults = buildDefaultCommission2027DryRunDataset();
-  const payload = {
-    payoutPeriod: body?.payoutPeriod || defaults.payoutPeriod,
-    mode: body?.mode === 'live' ? 'live' : 'simulation',
-    commission2027ApprovedByAccountant: body?.commission2027ApprovedByAccountant !== undefined
+  const isItPilot = rbac?.role === COMMISSION_RBAC_ROLES.IT_PILOT;
+  const reqMode = isItPilot ? 'simulation' : (body?.mode === 'live' ? 'live' : 'simulation');
+  const reqEnv = isItPilot ? 'pilot' : (body?.dataEnv === 'live' ? 'live' : (reqMode === 'live' ? 'live' : 'pilot'));
+  const liveFlag = body?.commission2027LiveEnabled !== undefined
+    ? body.commission2027LiveEnabled === true
+    : (body?.commission2027ApprovedByAccountant !== undefined
       ? body.commission2027ApprovedByAccountant === true
-      : finCfg.commission2027ApprovedByAccountant === true,
+      : (finCfg.commission2027LiveEnabled === true || finCfg.commission2027ApprovedByAccountant === true));
+
+  const payload = {
+    dataEnv: reqEnv,
+    payoutPeriod: body?.payoutPeriod || body?.periodKey || body?.ym || defaults.payoutPeriod,
+    mode: reqMode,
+    commission2027LiveEnabled: liveFlag,
     confirmedCompanyNetProfitPrevMonth: body?.confirmedCompanyNetProfitPrevMonth !== undefined
       ? body.confirmedCompanyNetProfitPrevMonth
       : defaults.confirmedCompanyNetProfitPrevMonth,
+    companyNetProfitPrevMonthConfirmed: body?.companyNetProfitPrevMonthConfirmed,
+    ...(Array.isArray(body?.rules) && body.rules.length ? { rules: body.rules } : {}),
     sheetRows: Array.isArray(body?.sheetRows) && body.sheetRows.length ? body.sheetRows : defaults.sheetRows,
     orders: Array.isArray(body?.orders) && body.orders.length ? body.orders : defaults.orders,
-    mentorshipPairs: Array.isArray(body?.mentorshipPairs) ? body.mentorshipPairs : []
+    mentorshipPairs: Array.isArray(body?.mentorshipPairs) ? body.mentorshipPairs : [],
+    qrTingeeRewardByStaff: body?.qrTingeeRewardByStaff || defaults.qrTingeeRewardByStaff,
+    bookingMonthLedger: body?.bookingMonthLedger || {}
   };
 
   const result = computeCommission2027Batch(payload);
-  return jsonResponse({
+  return commJson({
     ...result,
     simulatedBy: actor?.email || '',
     simulatedAt: new Date().toISOString()
   }, result.liveBlocked ? 409 : 200, corsHeaders);
 }
 
-/* ==================== v6.9.5 MONTHLY TIERED COMMISSION BOARD & IMMUTABLE CLOSURE ([13.1]) ==================== */
+/* ==================== MONTHLY COMMISSION BOARD & IMMUTABLE CLOSURE (SINGLE ENGINE 2027) ==================== */
 
 function hasUsablePolicyFormula(policy) {
   if (!policy || typeof policy !== 'object') return false;
+  if (policy.exceptionType === 'COMPANY_NET_PROFIT_1PCT') return true;
   const rawTiers = Array.isArray(policy.profitTiers)
     ? policy.profitTiers
     : (Array.isArray(policy.tiers) ? policy.tiers : []);
   const validTiers = rawTiers.filter((t) => t && Number.isFinite(Number(t.ratePct)) && Number(t.ratePct) >= 0);
   if (validTiers.length > 0) return true;
-  if (Number.isFinite(Number(policy.flatRatePct)) && Number(policy.flatRatePct) > 0) return true;
+  if (Number.isFinite(Number(policy.flatRatePct ?? policy.baseRatePct)) && Number(policy.flatRatePct ?? policy.baseRatePct) > 0) return true;
   return false;
 }
 
@@ -2338,6 +2866,8 @@ function buildStaffLookupFromProfiles(staffRows = []) {
       branchCode,
       branchLabel,
       role: String(sd.staffRole || sd.role || 'sales').trim().toLowerCase(),
+      isProbation: sd.isProbation === true || String(sd.employmentStatus || '').trim().toLowerCase() === 'probation',
+      employmentStatus: String(sd.employmentStatus || 'active').trim().toLowerCase(),
       kpiTargetVnd: toFiniteNumberOrNull(sd.kpiTargetVnd)
     };
     if (sid) byStaffId.set(sid, rec);
@@ -2363,6 +2893,15 @@ function extractKpiTargetsForMonth(kpiRows = [], targetEnv, ym) {
       }
     } else if (kd.targets && typeof kd.targets === 'object') {
       for (const [k, v] of Object.entries(kd.targets)) {
+        const sid = normalizeStaffId(k);
+        const val = typeof v === 'object' && v !== null
+          ? toFiniteNumberOrNull(v.kpiTargetVnd ?? v.targetProfitVnd ?? v.amount)
+          : toFiniteNumberOrNull(v);
+        if (sid && val !== null && val > 0) mapByStaffId.set(sid, Math.round(val));
+      }
+    }
+    if (kd.targetsByStaff && typeof kd.targetsByStaff === 'object') {
+      for (const [k, v] of Object.entries(kd.targetsByStaff)) {
         const sid = normalizeStaffId(k);
         const val = typeof v === 'object' && v !== null
           ? toFiniteNumberOrNull(v.kpiTargetVnd ?? v.targetProfitVnd ?? v.amount)
@@ -2426,6 +2965,69 @@ function buildAdjustmentDocId(targetEnv, adjustmentId) {
   return cleanOpsDocId(`${targetEnv}__${adjustmentId}`, 120);
 }
 
+function mergePriorBookingMonthLedgers(closureRows = [], targetEnv = 'pilot', ym = '') {
+  const lockedPrior = [];
+  for (const row of (Array.isArray(closureRows) ? closureRows : [])) {
+    const cd = row?.data || {};
+    if ((cd.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (String(cd.periodStatus || '').toUpperCase() !== 'LOCKED') continue;
+    const pKey = normalizeIsoMonth(cd.periodKey || '');
+    if (!pKey || (ym && pKey >= ym)) continue;
+    if (cd.bookingMonthLedger && typeof cd.bookingMonthLedger === 'object') {
+      lockedPrior.push({ periodKey: pKey, ledger: cd.bookingMonthLedger });
+    }
+  }
+  lockedPrior.sort((a, b) => a.periodKey.localeCompare(b.periodKey));
+  const merged = {};
+  for (const item of lockedPrior) {
+    for (const [sid, monthsMap] of Object.entries(item.ledger || {})) {
+      if (!monthsMap || typeof monthsMap !== 'object') continue;
+      if (!merged[sid]) merged[sid] = {};
+      for (const [bm, entry] of Object.entries(monthsMap)) {
+        if (entry && typeof entry === 'object') {
+          merged[sid][bm] = { ...entry };
+        }
+      }
+    }
+  }
+  return merged;
+}
+
+function parseBoardPagination(body = {}, totalRows = 0) {
+  const rawSize = body?.pageSize;
+  const isAll = rawSize === undefined || rawSize === null || rawSize === '' || String(rawSize).trim().toLowerCase() === 'all';
+  if (isAll) {
+    return {
+      isAll: true,
+      page: 1,
+      pageSize: 'all',
+      totalRows,
+      totalPages: 1,
+      startIdx: 0,
+      endIdx: totalRows,
+      hasPrev: false,
+      hasNext: false
+    };
+  }
+  const parsedSize = Math.floor(Number(rawSize));
+  const allowedSize = parsedSize === 10 ? 10 : (parsedSize === 50 ? 50 : (parsedSize > 0 && parsedSize <= 25 ? 10 : 50));
+  const totalPages = Math.max(1, Math.ceil(totalRows / allowedSize));
+  const page = Math.min(totalPages, Math.max(1, Math.floor(Number(body?.page) || 1)));
+  const startIdx = (page - 1) * allowedSize;
+  const endIdx = Math.min(totalRows, startIdx + allowedSize);
+  return {
+    isAll: false,
+    page,
+    pageSize: allowedSize,
+    totalRows,
+    totalPages,
+    startIdx,
+    endIdx,
+    hasPrev: page > 1,
+    hasNext: page < totalPages
+  };
+}
+
 async function computeMonthlyCommissionDataset({
   env,
   saToken,
@@ -2434,17 +3036,30 @@ async function computeMonthlyCommissionDataset({
   ym,
   scope,
   ownStaffId,
+  config,
   fetcher,
   alreadyCreditedOverrideByStaff = null
 }) {
-  const [orderRows, policyRows, staffRows, kpiRows, commRows, closureRows, adjustmentRows] = await Promise.all([
+  const [
+    orderRows,
+    policyBundle,
+    staffRows,
+    kpiRows,
+    commRows,
+    closureRows,
+    adjustmentRows,
+    qrSummaryRows,
+    qrLedgerRows
+  ] = await Promise.all([
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher),
-    listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSION_POLICIES, fetcher, 2, 200).catch(() => []),
+    loadPrivatePoliciesAndSettings(env, saToken, targetEnv, ym, fetcher),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => []),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.KPI_TARGETS, fetcher, 2, 100).catch(() => []),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSIONS, fetcher, 3, 400).catch(() => []),
     listCollectionBounded(env, saToken, COMMISSION_CLOSURES_COLLECTION, fetcher, 2, 100).catch(() => []),
-    listCollectionBounded(env, saToken, COMMISSION_ADJUSTMENTS_COLLECTION, fetcher, 2, 200).catch(() => [])
+    listCollectionBounded(env, saToken, COMMISSION_ADJUSTMENTS_COLLECTION, fetcher, 2, 200).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.SALES_POINTS_SUMMARY, fetcher, 2, 250).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.SALES_POINTS_LEDGER, fetcher, 2, 400).catch(() => [])
   ]);
 
   const resolvedOwnStaffId = ownStaffId || resolveActorOwnStaffId(actor, staffRows);
@@ -2459,16 +3074,15 @@ async function computeMonthlyCommissionDataset({
   const scopeOpts = { staffBranchByEmail };
 
   const kpiTargetsByStaff = extractKpiTargetsForMonth(kpiRows, targetEnv, ym);
+  const envPolicies = policyBundle.policies;
+  const { rewardByStaff: qrTingeeRewardByStaff, summaryProjectionByStaff: qrSummaryByStaff } = extractQrTingeeRewardsForPeriod(
+    qrSummaryRows,
+    qrLedgerRows,
+    targetEnv,
+    ym
+  );
 
-  const envPolicies = [];
-  for (const row of policyRows) {
-    const pd = row?.data || {};
-    if ((pd.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
-    envPolicies.push({ ...pd, policyId: pd.policyId || row.id });
-  }
-  envPolicies.sort((a, b) => String(b.effectiveFrom || '').localeCompare(String(a.effectiveFrom || '')) || (Number(b.version) || 0) - (Number(a.version) || 0));
-
-  // Locate locked period closure snapshot if exists
+  // Locate locked period closure snapshot if exists for ym, plus prior immutable bookingMonthLedger
   let periodClosure = null;
   for (const cRow of closureRows) {
     const cd = cRow?.data || {};
@@ -2479,6 +3093,7 @@ async function computeMonthlyCommissionDataset({
     }
   }
   const isPeriodLocked = Boolean(periodClosure && periodClosure.periodStatus === 'LOCKED');
+  const priorBookingMonthLedger = mergePriorBookingMonthLedgers(closureRows, targetEnv, ym);
 
   // Load items only if partially_cancelled orders exist
   const itemsByOrder = new Map();
@@ -2516,7 +3131,8 @@ async function computeMonthlyCommissionDataset({
     if (paidAmt > 0) paidFromCommDocs.set(key, (paidFromCommDocs.get(key) || 0) + paidAmt);
   }
 
-  // Group active orders in period ym by staff
+  // Build company-level staff buckets & orders for the Single Calculation Engine
+  // (RBAC scope filtering happens strictly on outputs so NV013 branch headcount / Mentor bonuses calculate accurately with 0 colleague leaks!)
   const staffBuckets = new Map();
   const ensureStaffBucket = (staffId, salesEmail, fallbackName = '', fallbackBranch = '') => {
     const sid = normalizeStaffId(staffId || '');
@@ -2534,6 +3150,9 @@ async function computeMonthlyCommissionDataset({
         staffName: sanitizeOpsText(prof?.staffName || fallbackName || finalEmail || finalSid || 'Chưa phân công', 80),
         branchCode: bc,
         branchLabel: OPS_BRANCH_LABELS[bc] || sanitizeOpsText(prof?.branchLabel || fallbackBranch || bc || '', 40),
+        role: prof?.role || 'sales',
+        isProbation: prof?.isProbation === true,
+        employmentStatus: prof?.employmentStatus || 'active',
         kpiTargetVnd: kpiTargetsByStaff.get(finalSid) || prof?.kpiTargetVnd || null,
         orders: [],
         alreadyCreditedFromOrders: 0,
@@ -2543,27 +3162,56 @@ async function computeMonthlyCommissionDataset({
     return staffBuckets.get(key);
   };
 
+  // Seed buckets for staff who have explicit personal policies (e.g. NV005 Lan Anh, NV013 Manager) or QR Tingee rewards
+  for (const pol of envPolicies) {
+    const pSid = normalizeStaffId(pol.staffId || '');
+    if (pSid && pSid !== 'ALL' && (pol.exceptionType === 'COMPANY_NET_PROFIT_1PCT' || pol.isBranchManager === true)) {
+      ensureStaffBucket(pSid, pol.salesEmail || '', pol.staffName || '', pol.branchCode || pol.branch || '');
+    }
+  }
+  for (const prof of byStaffId.values()) {
+    const hasKpi = Boolean(kpiTargetsByStaff.get(prof.staffId) || prof.kpiTargetVnd);
+    const hasQr = Boolean(qrTingeeRewardByStaff[prof.staffId]?.payoutVnd > 0);
+    if (hasKpi || hasQr || prof.role === 'manager' || prof.staffId === 'NV013' || prof.staffId === 'NV005') {
+      ensureStaffBucket(prof.staffId, prof.salesEmail, prof.staffName, prof.branchCode);
+    }
+  }
+
+  const engineEligibleOrders = [];
+  const engineProjectedOrders = [];
+  const staffIncludedInBoard = new Set();
+
   for (const row of orderRows) {
     const d = row?.data || {};
     const orderCode = String(d.orderCode || row.id || '').trim().toUpperCase();
     if (!orderCode) continue;
     const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
     if (recEnv !== targetEnv) continue;
-    if (isOrderExcludedFromReporting(d)) continue;
 
     const order = { ...d, orderCode, dataEnv: recEnv };
-    const refDate = toVnIsoDate(order.bookedDate || order.bookingDate || order.createdAt || order.orderDate || order.checkIn || '');
-    if (ym && (!refDate || !refDate.startsWith(ym))) continue;
-
     const orderSalesEmail = String(order.salesEmail || order.createdBy || '').trim().toLowerCase();
     const orderStaffId = normalizeStaffId(order.staffId || order.salesStaffId || byEmail.get(orderSalesEmail)?.staffId || '');
+    const bookedDate = toVnIsoDate(order.bookedDate || order.bookingDate || order.createdAt || order.orderDate || order.checkIn || '');
+    const bookingMonth = normalizeIsoMonth(order.bookingMonth || bookedDate);
 
-    // Enforce RBAC scope strictly
-    if (scope === 'self') {
-      const matchSelf = (resolvedOwnStaffId && orderStaffId && orderStaffId === resolvedOwnStaffId)
-        || (ownEmail && orderSalesEmail && orderSalesEmail === ownEmail);
-      if (!matchSelf) continue;
-    } else if (!isOrderInCommissionScope(actor, order, scope, scopeOpts)) {
+    // Handle post-lock cancellation adjustment pass-through
+    if (isOrderExcludedFromReporting(order)) {
+      if (order.wasLockedInClosedPeriod === true || order.settledInLockedPeriod === true) {
+        const cancelYm = normalizeIsoMonth(order.cancelledAt || order.updatedAt || '');
+        if (!cancelYm || cancelYm === ym || bookingMonth === ym) {
+          engineEligibleOrders.push({
+            orderCode,
+            staffId: orderStaffId,
+            branch: resolveScopedRecordBranchCode(order, scopeOpts) || order.branch || '',
+            bookingDate: bookedDate,
+            bookingMonth: bookingMonth || ym,
+            status: 'cancelled',
+            cancelledAfterLock: true,
+            wasLockedInClosedPeriod: true,
+            previouslyPaidCommissionVnd: Number(order.previouslyPaidCommissionVnd || order.salesCommissionAmount || 0)
+          });
+        }
+      }
       continue;
     }
 
@@ -2579,11 +3227,12 @@ async function computeMonthlyCommissionDataset({
     const totalPayable = hasMissingNet || totalPayableRaw === null || totalPayableRaw === undefined
       ? null
       : Math.max(0, Math.round(Number(totalPayableRaw) || 0));
+    const directCosts = Math.max(0, Math.round(Number(order.directOrderCosts || 0)));
     const baseProfit = hasMissingNet
       ? null
       : (Number.isFinite(Number(effectiveOrder.orderProfit))
-        ? Math.max(0, Math.round(Number(effectiveOrder.orderProfit)))
-        : Math.max(0, totalReceivable - (totalPayable || 0)));
+        ? Math.max(0, Math.round(Number(effectiveOrder.orderProfit) - directCosts))
+        : Math.max(0, totalReceivable - (totalPayable || 0) - directCosts));
 
     const hasExplicitReceived = order.actualReceived !== undefined && order.actualReceived !== null;
     const actualReceived = hasExplicitReceived ? Math.max(0, Math.round(Number(order.actualReceived) || 0)) : totalReceivable;
@@ -2598,88 +3247,240 @@ async function computeMonthlyCommissionDataset({
       || approvalStatus === 'approved'
       || payoutStatus === 'paid';
 
-    const bucket = ensureStaffBucket(
-      orderStaffId,
-      orderSalesEmail,
-      order.salesName || '',
-      resolveScopedRecordBranchCode(order, scopeOpts) || order.branch || ''
-    );
+    const explicitEligibleDate = toVnIsoDate(order.eligibleDate || order.fullPaymentConfirmedAt || '');
+    const eligibleDate = isFullyCollected ? (explicitEligibleDate || bookedDate) : '';
+    const eligibleMonth = isFullyCollected ? (normalizeIsoMonth(order.eligibleMonth || eligibleDate) || bookingMonth) : '';
 
-    const orderCredited = Math.max(0, Math.round(Number(order.alreadyCreditedCommission ?? order.previousPaidCommission ?? 0) || 0));
-    if (orderCredited > 0) bucket.alreadyCreditedFromOrders += orderCredited;
-    if (payoutStatus === 'paid' && Number(order.salesCommissionAmount) > 0) {
-      bucket.paidFromOrders += Math.round(Number(order.salesCommissionAmount));
-    }
+    // Include orders relevant to ym (current bookingMonth OR late payment eligible in ym OR earlier same-bookingMonth for ledger reconstruction)
+    const isRelevantForPeriod = bookingMonth === ym || eligibleMonth === ym;
+    const isEarlierForCatchUp = Boolean(bookingMonth && ym && bookingMonth < ym && eligibleMonth && eligibleMonth < ym);
+    if (!isRelevantForPeriod && !isEarlierForCatchUp) continue;
 
-    const eligibilityStatus = hasMissingNet
-      ? 'missing_net'
-      : (isFullyCollected ? 'eligible' : 'pending_collection');
+    const orderBranch = resolveScopedRecordBranchCode(order, scopeOpts) || order.branch || '';
+    const bucket = ensureStaffBucket(orderStaffId, orderSalesEmail, order.salesName || '', orderBranch);
 
-    bucket.orders.push({
+    const engineOrderBase = {
       orderCode,
-      guestRepName: sanitizeOpsText(order.guestRepName || '', 80),
-      primaryServiceName: sanitizeOpsText(order.primaryServiceName || '', 120),
-      bookedDate: refDate,
-      checkIn: String(order.checkIn || '').slice(0, 10),
-      checkOut: String(order.checkOut || '').slice(0, 10),
-      status: String(order.status || 'confirmed'),
+      staffId: bucket.staffId,
+      branch: bucket.branchCode || orderBranch,
+      bookingDate: bookedDate,
+      bookingMonth: bookingMonth || ym,
+      eligibleDate: eligibleDate || bookedDate,
+      eligibleMonth: eligibleMonth || bookingMonth || ym,
       totalReceivable,
-      actualReceived,
       totalPayable,
-      baseProfit,
+      totalNet: totalPayable,
+      orderProfitVnd: baseProfit,
       missingNet: hasMissingNet,
-      netMissingCount: hasMissingNet ? Math.max(1, Number(order.netMissingCount || 1)) : 0,
-      isFullyCollected,
-      eligibilityStatus,
-      isLocked: order.isLocked === true,
-      approvalStatus,
-      payoutStatus,
-      lockCommissionCombo: computeLockCommissionCombo(order),
-      customerSource: sanitizeOpsText(order.customerSource || 'all', 32)
+      netMissingCount: hasMissingNet ? Math.max(1, Number(order.netMissingCount || 1)) : 0
+    };
+
+    engineEligibleOrders.push({
+      ...engineOrderBase,
+      isFullyPaid: isFullyCollected
     });
+
+    if (isRelevantForPeriod) {
+      staffIncludedInBoard.add(bucket.staffId);
+      engineProjectedOrders.push({
+        ...engineOrderBase,
+        isFullyPaid: true,
+        eligibleDate: eligibleDate || bookedDate || `${ym}-01`,
+        eligibleMonth: eligibleMonth || ym
+      });
+
+      const orderCredited = Math.max(0, Math.round(Number(order.alreadyCreditedCommission ?? order.previousPaidCommission ?? 0) || 0));
+      if (orderCredited > 0) bucket.alreadyCreditedFromOrders += orderCredited;
+      if (payoutStatus === 'paid' && Number(order.salesCommissionAmount) > 0) {
+        bucket.paidFromOrders += Math.round(Number(order.salesCommissionAmount));
+      }
+
+      const eligibilityStatus = hasMissingNet
+        ? 'missing_net'
+        : (isFullyCollected ? 'eligible' : 'pending_collection');
+
+      bucket.orders.push({
+        orderCode,
+        guestRepName: sanitizeOpsText(order.guestRepName || '', 80),
+        primaryServiceName: sanitizeOpsText(order.primaryServiceName || '', 120),
+        bookedDate,
+        bookingMonth,
+        eligibleDate,
+        eligibleMonth,
+        checkIn: String(order.checkIn || '').slice(0, 10),
+        checkOut: String(order.checkOut || '').slice(0, 10),
+        status: String(order.status || 'confirmed'),
+        totalReceivable,
+        actualReceived,
+        totalPayable,
+        baseProfit,
+        missingNet: hasMissingNet,
+        netMissingCount: hasMissingNet ? Math.max(1, Number(order.netMissingCount || 1)) : 0,
+        isFullyCollected,
+        eligibilityStatus,
+        isLocked: order.isLocked === true,
+        approvalStatus,
+        payoutStatus,
+        lockCommissionCombo: computeLockCommissionCombo(order),
+        customerSource: sanitizeOpsText(order.customerSource || 'all', 32)
+      });
+    }
   }
 
-  // Ensure Sales self-view ALWAYS has their own row even if 0 orders this month
-  if (scope === 'self' && staffBuckets.size === 0) {
-    ensureStaffBucket(resolvedOwnStaffId, ownEmail, actor?.name || ownEmail, actorBranchCode);
+  // Ensure self-scoped actor (Sales or Manager) ALWAYS has their own bucket even if 0 orders this month
+  if (scope === 'self') {
+    const selfBucket = ensureStaffBucket(resolvedOwnStaffId, ownEmail, actor?.name || ownEmail, actorBranchCode);
+    staffIncludedInBoard.add(selfBucket.staffId);
   }
 
-  // Ensure any staff present in a LOCKED closure snapshot still appears (even if all orders were later cancelled!)
+  // Include staff with explicit special rules (NV005, NV013) or QR Tingee rewards > 0 on the board
+  for (const bucket of staffBuckets.values()) {
+    const pInfo = resolveEffectivePolicyForStaff(envPolicies, ym, bucket.staffId, bucket.salesEmail);
+    if (pInfo.policy?.exceptionType === 'COMPANY_NET_PROFIT_1PCT' || pInfo.policy?.isBranchManager === true) {
+      staffIncludedInBoard.add(bucket.staffId);
+    }
+    if ((qrTingeeRewardByStaff[bucket.staffId]?.payoutVnd || 0) > 0) {
+      staffIncludedInBoard.add(bucket.staffId);
+    }
+  }
+
+  // Ensure any staff present in a LOCKED closure snapshot still appears
   const lockedSnapshotsByKey = new Map();
   if (isPeriodLocked && Array.isArray(periodClosure?.staffSnapshots)) {
     for (const snap of periodClosure.staffSnapshots) {
       if (!snap || typeof snap !== 'object') continue;
       const sSid = normalizeStaffId(snap.staffId || '');
       const sEmail = String(snap.salesEmail || '').trim().toLowerCase();
-      if (scope === 'self') {
-        const matchSelf = (resolvedOwnStaffId && sSid === resolvedOwnStaffId)
-          || (ownEmail && sEmail && sEmail === ownEmail);
-        if (!matchSelf) continue;
-      } else if (scope === 'branch') {
-        const snapBc = formatCanonicalBranchCode(snap.branchCode || snap.branchLabel || '');
-        if (!actorBranchCode || snapBc !== actorBranchCode) continue;
-      }
       const key = sSid || sEmail;
       if (key) {
         lockedSnapshotsByKey.set(key, snap);
-        ensureStaffBucket(sSid, sEmail, snap.staffName || '', snap.branchCode || '');
+        const b = ensureStaffBucket(sSid, sEmail, snap.staffName || '', snap.branchCode || '');
+        staffIncludedInBoard.add(b.staffId);
       }
     }
   }
 
-  // Build rows (1 row per staff) using computeMonthlyTieredCommission
+  // Build normalized engine rules & mentorship pairs from Private Policy Store + Settings
+  const engineRules = [];
+  const policyInfoByStaff = new Map();
+  const combinedMentorshipPairs = [...(policyBundle.mentorshipPairs || [])];
+
+  for (const bucket of staffBuckets.values()) {
+    const policyInfo = resolveEffectivePolicyForStaff(envPolicies, ym, bucket.staffId, bucket.salesEmail);
+    policyInfoByStaff.set(bucket.staffId, policyInfo);
+    const policy = policyInfo.policy;
+    const effectiveKpiTarget = bucket.kpiTargetVnd || policy?.kpiTargetVnd || null;
+    const retOverride = policyBundle.retentionByStaff?.[bucket.staffId];
+    const retentionEnabled = retOverride
+      ? retOverride.retentionEnabled === true
+      : (policy?.retentionEnabled === true || (policy?.retentionEnabled !== false && Number(policy?.retentionPct) > 0));
+    const retentionPct = retOverride
+      ? (retOverride.retentionEnabled ? Number(retOverride.retentionPct ?? 5) : 0)
+      : (retentionEnabled ? Number(policy?.retentionPct ?? 5) : 0);
+
+    if (Array.isArray(policy?.mentorshipConfigs)) {
+      for (const m of policy.mentorshipConfigs) {
+        if (m?.mentorStaffId && m?.menteeStaffId) {
+          combinedMentorshipPairs.push({
+            mentorStaffId: normalizeStaffId(m.mentorStaffId),
+            menteeStaffId: normalizeStaffId(m.menteeStaffId),
+            startDate: normalizeIsoDate(m.startDate || m.mentorStartDate || '')
+          });
+        }
+      }
+    }
+
+    const tiers = Array.isArray(policy?.profitTiers)
+      ? policy.profitTiers
+      : (Array.isArray(policy?.tiers) ? policy.tiers : []);
+
+    engineRules.push({
+      staffId: bucket.staffId,
+      staffName: bucket.staffName,
+      role: policy?.role || bucket.role || 'sales',
+      branch: bucket.branchCode || policy?.branchCode || policy?.branch || '',
+      branchCode: bucket.branchCode || policy?.branchCode || '',
+      kpiGroup: policy?.noPenaltyException === true ? 'NO_KPI' : (policy?.kpiGroup || ''),
+      kpiTargetVnd: effectiveKpiTarget,
+      kpiPenaltyThresholdPct: policy?.kpiPenaltyThresholdPct,
+      kpiPenaltyRatePct: policy?.kpiPenaltyRatePct,
+      tiers,
+      profitTiers: tiers,
+      flatRatePct: policy?.flatRatePct ?? policy?.baseRatePct ?? null,
+      exceptionType: policy?.exceptionType || 'NONE',
+      exceptionRatePct: policy?.exceptionRatePct ?? 1,
+      isBranchManager: policy?.isBranchManager === true || bucket.role === 'manager' || bucket.staffId === 'NV013',
+      branchKpiTargetVnd: policy?.branchKpiTargetVnd ?? null,
+      branchManagerBonusPct: policy?.branchManagerBonusPct ?? 2,
+      branchManagerMinHeadcount: policy?.branchManagerMinHeadcount ?? 6,
+      mentorStaffId: policy?.mentorStaffId || '',
+      mentorStartDate: policy?.mentorStartDate || '',
+      retentionEnabled,
+      retentionPct,
+      employmentStatus: policy?.employmentStatus || bucket.employmentStatus || 'active',
+      isProbation: policy?.isProbation === true || bucket.isProbation === true,
+      policyMissing: !policy
+    });
+  }
+
+  const companyProfitCfg = policyBundle.companyNetProfitConfig;
+  const confirmedCompanyNetProfitPrevMonth = companyProfitCfg && companyProfitCfg.confirmed !== false
+    ? toFiniteNumberOrNull(companyProfitCfg.confirmedCompanyNetProfitPrevMonth)
+    : null;
+  const companyNetProfitPrevMonthConfirmed = Boolean(companyProfitCfg && companyProfitCfg.confirmed !== false && confirmedCompanyNetProfitPrevMonth !== null);
+
+  // SINGLE CALCULATION ENGINE CALL (100% shared with preview_policy, lock_period, simulate_commission_2027)
+  const engineRes = computeCommission2027Engine({
+    dataEnv: targetEnv,
+    mode: 'simulation',
+    commission2027LiveEnabled: config?.financeLiveConfig?.commission2027LiveEnabled === true,
+    payoutPeriod: ym,
+    rules: engineRules,
+    orders: engineEligibleOrders,
+    mentorshipPairs: combinedMentorshipPairs,
+    qrTingeeRewardByStaff,
+    bookingMonthLedger: priorBookingMonthLedger,
+    confirmedCompanyNetProfitPrevMonth,
+    companyNetProfitPrevMonthConfirmed
+  });
+
+  const projectedEngineRes = computeCommission2027Engine({
+    dataEnv: targetEnv,
+    mode: 'simulation',
+    commission2027LiveEnabled: config?.financeLiveConfig?.commission2027LiveEnabled === true,
+    payoutPeriod: ym,
+    rules: engineRules,
+    orders: engineProjectedOrders,
+    mentorshipPairs: combinedMentorshipPairs,
+    qrTingeeRewardByStaff,
+    bookingMonthLedger: priorBookingMonthLedger,
+    confirmedCompanyNetProfitPrevMonth,
+    companyNetProfitPrevMonthConfirmed
+  });
+
+  const engineRowByStaff = new Map(engineRes.rows.map((r) => [r.staffId, r]));
+  const projectedRowByStaff = new Map(projectedEngineRes.rows.map((r) => [r.staffId, r]));
+
   const rows = [];
   const detectedVariances = [];
 
   for (const bucket of staffBuckets.values()) {
-    const policyInfo = resolveEffectivePolicyForStaff(envPolicies, ym, bucket.staffId, bucket.salesEmail);
+    if (!staffIncludedInBoard.has(bucket.staffId)) continue;
+
+    // Enforce strict RBAC visibility: self-scoped roles (Sales & Manager) see ONLY their own row!
+    if (scope === 'self') {
+      const matchSelf = (resolvedOwnStaffId && bucket.staffId === resolvedOwnStaffId)
+        || (ownEmail && bucket.salesEmail && bucket.salesEmail === ownEmail);
+      if (!matchSelf) continue;
+    }
+
+    const policyInfo = policyInfoByStaff.get(bucket.staffId) || { policy: null, policyScope: 'none', policySourceLabel: 'Chưa khai báo' };
     const policy = policyInfo.policy;
-    const effectiveKpiTarget = bucket.kpiTargetVnd || policy?.kpiTargetVnd || null;
+    const engRow = engineRowByStaff.get(bucket.staffId);
+    const projRow = projectedRowByStaff.get(bucket.staffId);
+    if (!engRow) continue;
 
-    const collectedAndMissing = bucket.orders.filter((o) => o.eligibilityStatus === 'eligible' || o.eligibilityStatus === 'missing_net');
-    const allNonMissing = bucket.orders.filter((o) => !o.missingNet);
     const missingNetOrdersCount = bucket.orders.filter((o) => o.missingNet).length;
-
     const priorCredited = Math.max(
       0,
       Math.round(
@@ -2691,60 +3492,13 @@ async function computeMonthlyCommissionDataset({
       )
     );
 
-    // Pass 1: base tiered calculation to obtain eligible profit & base commission
-    const rawEligibleCalc = computeMonthlyTieredCommission({
-      eligibleOrders: collectedAndMissing,
-      policy,
-      alreadyCreditedCommission: priorCredited
-    });
+    const liveFullTierCommission = engRow.baseCommissionVnd;
+    const liveEligibleCommission = engRow.grossCommissionVnd;
+    const liveProjectedCommission = projRow?.grossCommissionVnd ?? liveEligibleCommission;
+    const catchUpDelta = engRow.retroactiveAdjustmentVnd !== null && engRow.retroactiveAdjustmentVnd !== 0
+      ? engRow.retroactiveAdjustmentVnd
+      : (liveFullTierCommission !== null ? (liveFullTierCommission - priorCredited) : null);
 
-    const eligibleProfitVnd = rawEligibleCalc.totalEligibleProfitVnd;
-    const kpiPct = effectiveKpiTarget && effectiveKpiTarget > 0
-      ? Math.round((eligibleProfitVnd / effectiveKpiTarget) * 100)
-      : null;
-
-    let bonusVnd = 0;
-    let penaltyVnd = 0;
-    if (rawEligibleCalc.ok && rawEligibleCalc.fullTierCommission !== null && kpiPct !== null && policy) {
-      if (kpiPct > 100 && Number(policy.kpiBonusPct) > 0) {
-        bonusVnd = Math.round((rawEligibleCalc.fullTierCommission * Number(policy.kpiBonusPct)) / 100);
-      } else if (kpiPct < 100 && policy.kpiPenaltyEnabled === true && Number(policy.kpiPenaltyPct) > 0) {
-        penaltyVnd = Math.round((rawEligibleCalc.fullTierCommission * Number(policy.kpiPenaltyPct)) / 100);
-      }
-    }
-    const retentionPct = policy && Number.isFinite(Number(policy.retentionPct)) ? Number(policy.retentionPct) : 0;
-
-    // Pass 2: final eligible monthly tiered calculation via Wave 0 engine
-    const eligibleCalc = computeMonthlyTieredCommission({
-      eligibleOrders: collectedAndMissing,
-      policy,
-      alreadyCreditedCommission: priorCredited,
-      kpiPct,
-      bonusVnd,
-      penaltyVnd,
-      retentionPct
-    });
-
-    // Projected calculation (includes pending-collection orders)
-    const projectedCalc = computeMonthlyTieredCommission({
-      eligibleOrders: allNonMissing,
-      policy,
-      alreadyCreditedCommission: priorCredited,
-      kpiPct,
-      bonusVnd,
-      penaltyVnd,
-      retentionPct
-    });
-
-    const liveFullTierCommission = eligibleCalc.fullTierCommission;
-    const liveEligibleCommission = eligibleCalc.ok && liveFullTierCommission !== null
-      ? Math.max(0, liveFullTierCommission + eligibleCalc.bonusVnd - eligibleCalc.penaltyVnd)
-      : null;
-    const liveProjectedCommission = projectedCalc.ok && projectedCalc.fullTierCommission !== null
-      ? Math.max(0, projectedCalc.fullTierCommission + projectedCalc.bonusVnd - projectedCalc.penaltyVnd)
-      : liveEligibleCommission;
-
-    // Enrich per-order breakdown with estimated commission & Vietnamese labels
     const enrichedOrders = bucket.orders.map((o) => {
       let eligibilityLabel = 'Đủ tiền · chờ chốt';
       if (o.missingNet) eligibilityLabel = 'Thiếu NET';
@@ -2752,16 +3506,15 @@ async function computeMonthlyCommissionDataset({
       else if (isPeriodLocked) eligibilityLabel = 'Đã chốt kỳ';
       else if (o.payoutStatus === 'paid') eligibilityLabel = 'Đã chi';
 
-      const estComm = (!o.missingNet && eligibleCalc.appliedRatePct !== null && o.baseProfit !== null)
-        ? Math.round((o.baseProfit * eligibleCalc.appliedRatePct) / 100)
-        : ((!o.missingNet && projectedCalc.appliedRatePct !== null && o.baseProfit !== null)
-          ? Math.round((o.baseProfit * projectedCalc.appliedRatePct) / 100)
-          : null);
+      const rateForEst = engRow.tierRatePct ?? projRow?.tierRatePct ?? null;
+      const estComm = (!o.missingNet && rateForEst !== null && o.baseProfit !== null)
+        ? Math.round((o.baseProfit * rateForEst) / 100)
+        : null;
 
       return {
         ...o,
         eligibilityLabel,
-        appliedRatePct: eligibleCalc.appliedRatePct ?? projectedCalc.appliedRatePct ?? null,
+        appliedRatePct: rateForEst,
         estimatedCommissionVnd: estComm
       };
     }).sort((a, b) => String(b.bookedDate || b.orderCode).localeCompare(String(a.bookedDate || a.orderCode)));
@@ -2770,6 +3523,15 @@ async function computeMonthlyCommissionDataset({
       0,
       bucket.paidFromOrders || paidFromCommDocs.get(bucket.staffId) || paidFromCommDocs.get(bucket.salesEmail) || 0
     );
+    const qrProj = qrSummaryByStaff[bucket.staffId] || {
+      staffId: bucket.staffId,
+      periodKey: ym,
+      qrPayoutVnd: engRow.qrTingeeRewardVnd || 0,
+      qrPointsRedeemed: engRow.qrTingeePointsUsed || 0,
+      qrPointsCarryOut: engRow.qrTingeeCarryOverPoints || 0,
+      subjectToRetention5Pct: false,
+      lineLabel: QR_TINGEE_LINE_LABEL
+    };
 
     const lockedSnap = lockedSnapshotsByKey.get(bucket.staffId) || lockedSnapshotsByKey.get(bucket.salesEmail) || null;
     if (isPeriodLocked && lockedSnap) {
@@ -2790,6 +3552,7 @@ async function computeMonthlyCommissionDataset({
       }
 
       rows.push({
+        ...engRow,
         staffId: bucket.staffId,
         staffName: lockedSnap.staffName || bucket.staffName,
         salesEmail: bucket.salesEmail,
@@ -2799,8 +3562,8 @@ async function computeMonthlyCommissionDataset({
         policyScope: lockedSnap.policyScope || policyInfo.policyScope,
         policySourceLabel: lockedSnap.policySourceLabel || policyInfo.policySourceLabel,
         eligibleProfitVnd: lockedSnap.eligibleProfitVnd ?? 0,
-        kpiTargetVnd: lockedSnap.kpiTargetVnd ?? effectiveKpiTarget,
-        kpiPct: lockedSnap.kpiPct ?? kpiPct,
+        kpiTargetVnd: lockedSnap.kpiTargetVnd ?? engRow.kpiTargetVnd,
+        kpiPct: lockedSnap.kpiPct ?? engRow.kpiPct,
         appliedRatePct: lockedSnap.appliedRatePct ?? null,
         appliedTierLabel: lockedSnap.appliedTierLabel || '',
         projectedCommission: lockedSnap.projectedCommission ?? lockedFullComm,
@@ -2811,9 +3574,14 @@ async function computeMonthlyCommissionDataset({
         bonusVnd: lockedSnap.bonusVnd ?? 0,
         penaltyVnd: lockedSnap.penaltyVnd ?? 0,
         bonusPenaltyNetVnd: (lockedSnap.bonusVnd ?? 0) - (lockedSnap.penaltyVnd ?? 0),
-        retentionPct: lockedSnap.retentionPct ?? retentionPct,
+        retentionPct: lockedSnap.retentionPct ?? engRow.retentionPct,
         retentionAmount: lockedSnap.retentionAmount ?? 0,
-        netPayout: lockedSnap.netPayout ?? 0,
+        retained5PctVnd: lockedSnap.retained5PctVnd ?? lockedSnap.retentionAmount ?? 0,
+        qrTingeeRewardVnd: lockedSnap.qrTingeeRewardVnd ?? engRow.qrTingeeRewardVnd ?? 0,
+        qrTingeeLineLabel: QR_TINGEE_LINE_LABEL,
+        salesQrTingeeSummary: qrProj,
+        netPayout: lockedSnap.netPayout ?? lockedSnap.netPayableThisPeriodVnd ?? 0,
+        netPayableThisPeriodVnd: lockedSnap.netPayableThisPeriodVnd ?? lockedSnap.netPayout ?? 0,
         lockedCommission: lockedFullComm,
         paidCommission: paidCommissionVnd,
         missingNetCount: lockedSnap.missingNetCount ?? missingNetOrdersCount,
@@ -2829,17 +3597,13 @@ async function computeMonthlyCommissionDataset({
       continue;
     }
 
-    let statusCode = 'READY_TO_LOCK';
-    let statusLabel = 'Chờ chốt';
-    if (eligibleCalc.status === 'INSUFFICIENT_DATA') {
-      statusCode = 'INSUFFICIENT_DATA';
-      statusLabel = 'Chưa đủ dữ liệu';
-    } else if (eligibleCalc.status === 'MISSING_NET' || eligibleCalc.status === 'PARTIAL_MISSING_NET') {
-      statusCode = 'MISSING_NET';
-      statusLabel = 'Thiếu NET';
-    }
+    const totalBonusForUi = (Number(engRow.kpiBonusVnd) || 0)
+      + (Number(engRow.mentorBonusVnd) || 0)
+      + (Number(engRow.branchManagerBonusVnd) || 0);
+    const totalPenaltyForUi = Number(engRow.kpiPenaltyVnd) || 0;
 
     rows.push({
+      ...engRow,
       staffId: bucket.staffId,
       staffName: bucket.staffName,
       salesEmail: bucket.salesEmail,
@@ -2848,29 +3612,26 @@ async function computeMonthlyCommissionDataset({
       policyId: policy?.policyId || '',
       policyScope: policyInfo.policyScope,
       policySourceLabel: policyInfo.policySourceLabel,
-      eligibleProfitVnd: eligibleCalc.status === 'MISSING_NET' ? null : eligibleProfitVnd,
-      kpiTargetVnd: effectiveKpiTarget,
-      kpiPct,
-      appliedRatePct: eligibleCalc.appliedRatePct,
-      appliedTierLabel: eligibleCalc.appliedTier?.label || (eligibleCalc.appliedRatePct !== null ? `${eligibleCalc.appliedRatePct}%` : 'Chưa khai báo'),
+      eligibleProfitVnd: engRow.statusCode === COMMISSION_2027_ENGINE_STATUSES.MISSING_NET ? null : engRow.orderProfitVnd,
+      appliedRatePct: engRow.tierRatePct,
+      appliedTierLabel: engRow.tierLabel,
       projectedCommission: liveProjectedCommission,
       eligibleCommission: liveEligibleCommission,
-      fullTierCommission: eligibleCalc.fullTierCommission,
-      alreadyCreditedCommission: eligibleCalc.alreadyCreditedCommission,
-      catchUpDelta: eligibleCalc.catchUpDelta,
-      bonusVnd: eligibleCalc.bonusVnd,
-      penaltyVnd: eligibleCalc.penaltyVnd,
-      bonusPenaltyNetVnd: eligibleCalc.ok ? (eligibleCalc.bonusVnd - eligibleCalc.penaltyVnd) : null,
-      retentionPct: eligibleCalc.retentionPct,
-      retentionAmount: eligibleCalc.retentionAmount,
-      netPayout: eligibleCalc.netPayout,
+      fullTierCommission: liveFullTierCommission,
+      alreadyCreditedCommission: priorCredited,
+      catchUpDelta,
+      bonusVnd: engRow.grossCommissionVnd === null ? null : totalBonusForUi,
+      penaltyVnd: engRow.grossCommissionVnd === null ? null : totalPenaltyForUi,
+      bonusPenaltyNetVnd: engRow.grossCommissionVnd === null ? null : (totalBonusForUi - totalPenaltyForUi),
+      retentionAmount: engRow.retained5PctVnd,
+      qrTingeeLineLabel: QR_TINGEE_LINE_LABEL,
+      salesQrTingeeSummary: qrProj,
+      netPayout: engRow.netPayableThisPeriodVnd,
       lockedCommission: 0,
       paidCommission: paidCommissionVnd,
       missingNetCount: missingNetOrdersCount,
       ordersCount: enrichedOrders.length,
       orders: enrichedOrders,
-      statusCode,
-      statusLabel,
       isPeriodLocked: false,
       lockedPeriodUntouched: true,
       hasPostLockVariance: false,
@@ -2880,7 +3641,7 @@ async function computeMonthlyCommissionDataset({
 
   rows.sort((a, b) => (Number(b.eligibleProfitVnd) || -1) - (Number(a.eligibleProfitVnd) || -1) || a.staffName.localeCompare(b.staffName, 'vi'));
 
-  // Filter adjustments by env & RBAC scope
+  // Filter adjustments strictly by env & RBAC scope (Manager & Sales -> self ONLY!)
   const adjustments = [];
   for (const aRow of adjustmentRows) {
     const ad = aRow?.data || {};
@@ -2891,17 +3652,13 @@ async function computeMonthlyCommissionDataset({
       const matchSelf = (resolvedOwnStaffId && adjSid === resolvedOwnStaffId)
         || (ownEmail && adjEmail && adjEmail === ownEmail);
       if (!matchSelf) continue;
-    } else if (scope === 'branch') {
-      const prof = (adjSid && byStaffId.get(adjSid)) || (adjEmail && byEmail.get(adjEmail));
-      const adjBc = formatCanonicalBranchCode(ad.branchCode || prof?.branchCode || '');
-      if (!actorBranchCode || adjBc !== actorBranchCode) continue;
     }
     if (ym && ad.periodKey && String(ad.periodKey) !== ym) continue;
     adjustments.push({ ...ad, adjustmentDocId: aRow.id });
   }
   adjustments.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 
-  // Build staffDirectory for Screen 2 ("Cách tính hoa hồng") — STRICTLY scoped (Sales NEVER sees colleagues!)
+  // Build staffDirectory — STRICTLY scoped: self-scoped roles (Sales AND Manager!) see ONLY themselves (0% leak of colleagues' metadata/policyScope!)
   const staffDirectoryMap = new Map();
   const addDirEntry = (sid, email, name, branchCode, branchLabel) => {
     const cleanSid = normalizeStaffId(sid || '');
@@ -2910,9 +3667,6 @@ async function computeMonthlyCommissionDataset({
       const matchSelf = (resolvedOwnStaffId && cleanSid === resolvedOwnStaffId)
         || (ownEmail && cleanEmail && cleanEmail === ownEmail);
       if (!matchSelf) return;
-    } else if (scope === 'branch') {
-      const bc = formatCanonicalBranchCode(branchCode || '');
-      if (!actorBranchCode || bc !== actorBranchCode) return;
     }
     const key = cleanSid || cleanEmail;
     if (!key || key === 'ALL' || key === 'UNASSIGNED') return;
@@ -2931,17 +3685,18 @@ async function computeMonthlyCommissionDataset({
     }
   };
   for (const r of rows) addDirEntry(r.staffId, r.salesEmail, r.staffName, r.branchCode, r.branchLabel);
-  if (scope !== 'self') {
+  if (scope === 'company') {
     for (const prof of byStaffId.values()) {
       addDirEntry(prof.staffId, prof.salesEmail, prof.staffName, prof.branchCode, prof.branchLabel);
     }
   }
   const staffDirectory = Array.from(staffDirectoryMap.values()).sort((a, b) => a.staffName.localeCompare(b.staffName, 'vi'));
 
-  // Aggregate 4 KPI totals + footer totals
+  // Aggregate summary KPI totals
   let projectedCommission = 0;
   let eligibleCommission = 0;
   let yearEndRetention = 0;
+  let totalQrTingeeRewardVnd = 0;
   let estimatedPayout = 0;
   let lockedCommission = 0;
   let paidCommission = 0;
@@ -2950,7 +3705,7 @@ async function computeMonthlyCommissionDataset({
   let totalBonusVnd = 0;
   let totalPenaltyVnd = 0;
   let missingNetOrdersCount = 0;
-  let insufficientDataStaffCount = 0;
+  let pendingFormulaCount = 0;
 
   for (const r of rows) {
     if (r.eligibleProfitVnd !== null && Number.isFinite(Number(r.eligibleProfitVnd))) {
@@ -2970,13 +3725,16 @@ async function computeMonthlyCommissionDataset({
     if (r.retentionAmount !== null && Number.isFinite(Number(r.retentionAmount))) {
       yearEndRetention += Number(r.retentionAmount);
     }
+    if (Number.isFinite(Number(r.qrTingeeRewardVnd))) {
+      totalQrTingeeRewardVnd += Number(r.qrTingeeRewardVnd);
+    }
     if (r.netPayout !== null && Number.isFinite(Number(r.netPayout))) {
       estimatedPayout += Number(r.netPayout);
     }
     lockedCommission += Number(r.lockedCommission) || 0;
     paidCommission += Number(r.paidCommission) || 0;
     missingNetOrdersCount += Number(r.missingNetCount) || 0;
-    if (r.statusCode === 'INSUFFICIENT_DATA') insufficientDataStaffCount += 1;
+    if (r.statusCode === COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA) pendingFormulaCount += 1;
   }
 
   const pendingAdjustments = adjustments.filter((a) => a.status === 'PENDING_APPROVAL');
@@ -2990,11 +3748,14 @@ async function computeMonthlyCommissionDataset({
     adjustments,
     pendingAdjustments,
     detectedVariances,
+    nextBookingMonthLedger: engineRes.nextBookingMonthLedger,
     summary: {
       projectedCommission,
       eligibleCommission,
       yearEndRetention,
+      totalQrTingeeRewardVnd,
       estimatedPayout,
+      totalNetPayableVnd: estimatedPayout,
       lockedCommission,
       paidCommission,
       totalEligibleProfitVnd,
@@ -3003,18 +3764,19 @@ async function computeMonthlyCommissionDataset({
       totalPenaltyVnd,
       totalBonusPenaltyNetVnd: totalBonusVnd - totalPenaltyVnd,
       missingNetOrdersCount,
-      insufficientDataStaffCount,
+      pendingFormulaCount,
+      insufficientDataStaffCount: pendingFormulaCount,
       pendingAdjustmentsCount: pendingAdjustments.length,
       staffCount: rows.length
     }
   };
 }
 
-async function handleMonthlyBoard(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleMonthlyBoard(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
-  const scope = resolveActorScope(actor);
+  const scope = rbac.commissionScope;
 
   let ownStaffId = resolveActorOwnStaffId(actor);
   if (scope === 'self' && !ownStaffId) {
@@ -3022,10 +3784,11 @@ async function handleMonthlyBoard(env, saToken, actor, body, config, fetcher, co
     ownStaffId = resolveActorOwnStaffId(actor, staffRows);
   }
 
-  // Hard Sales privacy lock (T23-M13): passing colleague staffId/salesEmail => 403 COMMISSION_SCOPE_FORBIDDEN
+  // Hard privacy lock for self-scoped roles (Sales & Manager): requesting colleague => 403 COMMISSION_SCOPE_FORBIDDEN
   const scopeBlock = assertSalesReadScopeOr403(actor, body, corsHeaders, {
     ownStaffId,
-    allowAllStaffId: false
+    allowAllStaffId: false,
+    dataEnv: targetEnv
   });
   if (scopeBlock) return scopeBlock;
 
@@ -3039,6 +3802,7 @@ async function handleMonthlyBoard(env, saToken, actor, body, config, fetcher, co
     ym,
     scope,
     ownStaffId,
+    config,
     fetcher
   });
 
@@ -3058,29 +3822,44 @@ async function handleMonthlyBoard(env, saToken, actor, body, config, fetcher, co
     filteredRows = filteredRows.filter((r) => foldVi(`${r.staffName} ${r.staffId} ${r.salesEmail} ${r.branchLabel}`).includes(reqQuery));
   }
 
+  // Server-side pagination: page / pageSize (10 | 50 | 'all')
+  const pag = parseBoardPagination(body, filteredRows.length);
+  const pagedRows = pag.isAll ? filteredRows : filteredRows.slice(pag.startIdx, pag.endIdx);
+
   const missingCount = dataset.summary.missingNetOrdersCount;
   const warningBanner = missingCount > 0
     ? `${missingCount} đơn thiếu NET: chưa tính tiền. Duyệt đơn ≠ chốt hoa hồng ≠ đã chi. Không tự phát sinh phiếu chi.`
     : 'Duyệt đơn ≠ chốt hoa hồng ≠ đã chi. Không tự phát sinh phiếu chi.';
 
-  return jsonResponse({
+  return commJson({
     ok: true,
+    engine: 'computeCommission2027Engine',
     dataEnv: targetEnv,
     scope,
+    role: rbac.role,
     ym,
     periodKey: ym,
     periodStatus: dataset.periodStatus,
     periodClosure: dataset.periodClosure,
     effectiveFrom: COMMISSION_2027_EFFECTIVE_DATE,
-    canLockPeriod: isCommissionLockOrApprovalAuthority(actor),
-    canReviewAdjustments: isCommissionLockOrApprovalAuthority(actor),
-    canEditPolicies: Boolean(!isPilotPersonaReadOnly(actor) && (canActorMutateVouchers(actor) || actor?.isSuperAdmin === true || actor?.isAccountant === true || actor?.isFounderViewer === true || actor?.isFounder === true)),
+    canLockPeriod: isCommissionLockOrApprovalAuthority(actor, targetEnv),
+    canReviewAdjustments: isCommissionLockOrApprovalAuthority(actor, targetEnv),
+    canEditPolicies: canActorEditPoliciesStrict(actor, rbac),
     projectedCommission: dataset.summary.projectedCommission,
     eligibleCommission: dataset.summary.eligibleCommission,
     yearEndRetention: dataset.summary.yearEndRetention,
+    totalQrTingeeRewardVnd: dataset.summary.totalQrTingeeRewardVnd,
     estimatedPayout: dataset.summary.estimatedPayout,
     summary: dataset.summary,
-    rows: filteredRows,
+    rows: pagedRows,
+    pagination: {
+      page: pag.page,
+      pageSize: pag.pageSize,
+      totalRows: pag.totalRows,
+      totalPages: pag.totalPages,
+      hasPrev: pag.hasPrev,
+      hasNext: pag.hasNext
+    },
     staffDirectory: dataset.staffDirectory,
     adjustments: dataset.adjustments,
     pendingAdjustments: dataset.pendingAdjustments,
@@ -3089,8 +3868,11 @@ async function handleMonthlyBoard(env, saToken, actor, body, config, fetcher, co
   }, 200, corsHeaders);
 }
 
-async function handlePreviewPolicy(env, saToken, actor, body, config, fetcher, corsHeaders) {
-  const scope = resolveActorScope(actor);
+async function handlePreviewPolicy(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const scope = rbac.commissionScope;
   let ownStaffId = resolveActorOwnStaffId(actor);
   if (scope === 'self' && !ownStaffId) {
     const staffRows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => []);
@@ -3104,52 +3886,116 @@ async function handlePreviewPolicy(env, saToken, actor, body, config, fetcher, c
   };
   const scopeBlock = assertSalesReadScopeOr403(actor, scopeCheckBody, corsHeaders, {
     ownStaffId,
-    allowAllStaffId: true
+    allowAllStaffId: true,
+    dataEnv: targetEnv
   });
   if (scopeBlock) return scopeBlock;
 
   const normalized = enrichNormalizedPolicyPayload(rawPolicy);
-  const sampleOrdersInput = Array.isArray(body?.sampleOrders) && body.sampleOrders.length > 0
+  const payoutPeriod = normalizeIsoMonth(body?.payoutPeriod || body?.periodKey || body?.ym || '') || '2027-01';
+  const staffId = normalizeStaffId(normalized.staffId || body?.staffId || ownStaffId || 'PREVIEW_STAFF') || 'PREVIEW_STAFF';
+
+  const sampleOrdersRaw = Array.isArray(body?.sampleOrders) && body.sampleOrders.length > 0
     ? body.sampleOrders
     : [{
         orderCode: 'PREVIEW_SAMPLE',
-        totalReceivable: Math.max(0, Math.round(Number(body?.sampleProfitVnd ?? 40000000) || 0)),
-        totalPayable: 0,
-        baseProfit: Math.max(0, Math.round(Number(body?.sampleProfitVnd ?? 40000000) || 0))
+        staffId,
+        bookingDate: `${payoutPeriod}-05`,
+        eligibleDate: `${payoutPeriod}-10`,
+        isFullyPaid: true,
+        orderProfitVnd: Math.max(0, Math.round(Number(body?.sampleProfitVnd ?? 40000000) || 0))
       }];
 
-  const preview = computeMonthlyTieredCommission({
-    eligibleOrders: sampleOrdersInput,
-    policy: hasUsablePolicyFormula(normalized) ? normalized : null,
-    alreadyCreditedCommission: Number(body?.alreadyCreditedCommission ?? body?.previousPaidCommission ?? 0) || 0,
-    kpiPct: (body?.kpiPct !== undefined && body?.kpiPct !== null && body?.kpiPct !== '') ? Number(body.kpiPct) : null,
-    bonusVnd: Number(body?.bonusVnd || 0) || 0,
-    penaltyVnd: Number(body?.penaltyVnd || 0) || 0,
-    retentionPct: (body?.retentionPct !== undefined && body?.retentionPct !== null && body?.retentionPct !== '')
-      ? Number(body.retentionPct)
-      : normalized.retentionPct
+  const engineOrders = sampleOrdersRaw.map((o) => ({
+    ...o,
+    staffId: normalizeStaffId(o.staffId || staffId) || staffId,
+    bookingDate: normalizeIsoDate(o.bookingDate || o.bookedDate || `${payoutPeriod}-05`) || `${payoutPeriod}-05`,
+    eligibleDate: normalizeIsoDate(o.eligibleDate || `${payoutPeriod}-10`) || `${payoutPeriod}-10`,
+    isFullyPaid: o.isFullyPaid !== false
+  }));
+
+  const hasRetentionOverride = body?.retentionPct !== undefined && body?.retentionPct !== null && body?.retentionPct !== '';
+  const retentionPct = hasRetentionOverride ? Math.max(0, Math.min(100, Number(body.retentionPct) || 0)) : normalized.retentionPct;
+  const retentionEnabled = hasRetentionOverride ? retentionPct > 0 : normalized.retentionEnabled;
+
+  const engineRule = {
+    ...normalized,
+    staffId,
+    tiers: normalized.profitTiers,
+    retentionEnabled,
+    retentionPct,
+    policyMissing: !hasUsablePolicyFormula(normalized)
+  };
+
+  // Single Calculation Engine dry-run — ZERO Firestore writes!
+  const engineRes = computeCommission2027Engine({
+    dataEnv: targetEnv,
+    mode: 'simulation',
+    commission2027LiveEnabled: config?.financeLiveConfig?.commission2027LiveEnabled === true,
+    payoutPeriod,
+    rules: [engineRule],
+    orders: engineOrders,
+    mentorshipPairs: Array.isArray(body?.mentorshipPairs) ? body.mentorshipPairs : [],
+    qrTingeeRewardByStaff: body?.qrTingeeRewardByStaff || {},
+    bookingMonthLedger: body?.bookingMonthLedger || {},
+    confirmedCompanyNetProfitPrevMonth: body?.confirmedCompanyNetProfitPrevMonth,
+    companyNetProfitPrevMonthConfirmed: body?.companyNetProfitPrevMonthConfirmed
   });
 
-  // Dry-run ONLY — ZERO Firestore writes!
-  return jsonResponse({
+  const row = engineRes.rows.find((r) => r.staffId === staffId) || engineRes.rows[0] || null;
+  const priorCredited = Math.max(0, Math.round(Number(body?.alreadyCreditedCommission ?? body?.previousPaidCommission ?? 0) || 0));
+  const preview = row
+    ? {
+        ok: row.statusCode === COMMISSION_2027_ENGINE_STATUSES.READY,
+        status: row.statusCode,
+        statusCode: row.statusCode,
+        statusLabel: row.statusLabel,
+        appliedRatePct: row.tierRatePct,
+        tierRatePct: row.tierRatePct,
+        tierLabel: row.tierLabel,
+        totalEligibleProfitVnd: row.orderProfitVnd,
+        fullTierCommission: row.baseCommissionVnd,
+        baseCommissionVnd: row.baseCommissionVnd,
+        alreadyCreditedCommission: priorCredited,
+        catchUpDelta: row.retroactiveAdjustmentVnd !== null && row.retroactiveAdjustmentVnd !== 0
+          ? row.retroactiveAdjustmentVnd
+          : (row.baseCommissionVnd !== null ? row.baseCommissionVnd - priorCredited : null),
+        kpiPenaltyVnd: row.kpiPenaltyVnd,
+        kpiBonusVnd: row.kpiBonusVnd,
+        mentorBonusVnd: row.mentorBonusVnd,
+        branchManagerBonusVnd: row.branchManagerBonusVnd,
+        grossCommissionVnd: row.grossCommissionVnd,
+        retentionPct: row.retentionPct,
+        retentionAmount: row.retained5PctVnd,
+        retained5PctVnd: row.retained5PctVnd,
+        qrTingeeRewardVnd: row.qrTingeeRewardVnd,
+        qrTingeeLineLabel: QR_TINGEE_LINE_LABEL,
+        netPayout: row.netPayableThisPeriodVnd,
+        netPayableThisPeriodVnd: row.netPayableThisPeriodVnd
+      }
+    : null;
+
+  return commJson({
     ok: true,
+    engine: 'computeCommission2027Engine',
     dryRun: true,
     persisted: false,
     staffId: normalized.staffId,
     policy: normalized,
-    preview
+    preview,
+    engineResult: engineRes
   }, 200, corsHeaders);
 }
 
-async function handleLockPeriod(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleLockPeriod(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return roBlock;
-  if (!isCommissionLockOrApprovalAuthority(actor)) {
-    return jsonResponse(
+  if (roBlock) return ensureNoStoreResponse(roBlock, corsHeaders);
+  if (!rbac.canLockPeriod) {
+    return commJson(
       {
         ok: false,
         error: 'COMMISSION_LOCK_FORBIDDEN',
-        message: 'Chỉ Kế toán tổng hợp, Founder hoặc Quản trị cấp cao mới được chốt kỳ hoa hồng.'
+        message: 'Chỉ Kế toán tổng hợp (NV005) hoặc Founder mới được chốt kỳ hoa hồng.'
       },
       403,
       corsHeaders
@@ -3161,14 +4007,33 @@ async function handleLockPeriod(env, saToken, actor, body, config, fetcher, cors
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const periodKey = normalizeIsoMonth(body?.periodKey || body?.ym || body?.month || '') || getVnDateParts().ym;
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodKey)) {
-    return jsonResponse({ ok: false, error: 'INVALID_PERIOD_KEY', message: 'Kỳ chốt phải có định dạng YYYY-MM.' }, 400, corsHeaders);
+    return commJson({ ok: false, error: 'INVALID_PERIOD_KEY', message: 'Kỳ chốt phải có định dạng YYYY-MM.' }, 400, corsHeaders);
+  }
+
+  // HARD 2-LAYER LIVE LOCK GATE (T26-M03): Block Live lock_period with 409 COMMISSION_2027_LIVE_LOCKED unless explicitly enabled!
+  const commission2027LiveEnabled = config?.financeLiveConfig?.commission2027LiveEnabled === true;
+  if (targetEnv === 'live' && !commission2027LiveEnabled) {
+    const blocked = computeCommission2027Engine({
+      dataEnv: 'live',
+      mode: 'lock',
+      commission2027LiveEnabled: false,
+      payoutPeriod: periodKey
+    });
+    return commJson({
+      ok: false,
+      error: blocked.error || 'COMMISSION_2027_LIVE_LOCKED',
+      liveBlocked: true,
+      dataEnv: 'live',
+      periodKey,
+      message: blocked.message
+    }, 409, corsHeaders);
   }
 
   const note = sanitizeOpsText(body?.note || '', 500);
   const nowIso = new Date().toISOString();
   const closureDocId = buildClosureDocId(targetEnv, periodKey);
 
-  // Pre-compute live monthly snapshot across company scope (before transaction)
+  // Pre-compute live monthly snapshot across company scope via Single Calculation Engine
   const dataset = await computeMonthlyCommissionDataset({
     env,
     saToken,
@@ -3177,6 +4042,7 @@ async function handleLockPeriod(env, saToken, actor, body, config, fetcher, cors
     ym: periodKey,
     scope: 'company',
     ownStaffId: '',
+    config,
     fetcher
   });
 
@@ -3213,11 +4079,19 @@ async function handleLockPeriod(env, saToken, actor, body, config, fetcher, cors
       lockedCommission: r.fullTierCommission ?? 0,
       alreadyCreditedCommission: r.alreadyCreditedCommission,
       catchUpDelta: r.catchUpDelta,
+      retroactiveAdjustmentVnd: r.retroactiveAdjustmentVnd ?? 0,
       bonusVnd: r.bonusVnd,
       penaltyVnd: r.penaltyVnd,
+      mentorBonusVnd: r.mentorBonusVnd ?? 0,
+      branchManagerBonusVnd: r.branchManagerBonusVnd ?? 0,
       retentionPct: r.retentionPct,
       retentionAmount: r.retentionAmount,
+      retained5PctVnd: r.retained5PctVnd ?? 0,
+      qrTingeeRewardVnd: r.qrTingeeRewardVnd ?? 0,
+      qrTingeeLineLabel: QR_TINGEE_LINE_LABEL,
       netPayout: r.netPayout,
+      netPayableThisPeriodVnd: r.netPayableThisPeriodVnd ?? 0,
+      payoutStatus: 'approved_waiting_payment',
       missingNetCount: r.missingNetCount,
       ordersCount: r.ordersCount,
       orderCodes: (r.orders || []).map((o) => o.orderCode)
@@ -3227,6 +4101,7 @@ async function handleLockPeriod(env, saToken, actor, body, config, fetcher, cors
       closureId: closureDocId,
       periodKey,
       dataEnv: targetEnv,
+      engine: 'computeCommission2027Engine',
       periodStatus: 'LOCKED',
       effectiveFrom: COMMISSION_2027_EFFECTIVE_DATE,
       immutable: true,
@@ -3239,6 +4114,7 @@ async function handleLockPeriod(env, saToken, actor, body, config, fetcher, cors
       },
       note,
       summary: dataset.summary,
+      bookingMonthLedger: dataset.nextBookingMonthLedger || {},
       staffSnapshots,
       lockedBy: actor.email,
       lockedByName: actor.name,
@@ -3261,7 +4137,9 @@ async function handleLockPeriod(env, saToken, actor, body, config, fetcher, cors
         staffCount: staffSnapshots.length,
         eligibleCommission: dataset.summary.eligibleCommission,
         yearEndRetention: dataset.summary.yearEndRetention,
+        totalQrTingeeRewardVnd: dataset.summary.totalQrTingeeRewardVnd,
         estimatedPayout: dataset.summary.estimatedPayout,
+        bookingMonthLedgerStaffCount: Object.keys(dataset.nextBookingMonthLedger || {}).length,
         autoCreatedPaymentVouchers: false,
         note
       }
@@ -3270,25 +4148,27 @@ async function handleLockPeriod(env, saToken, actor, body, config, fetcher, cors
     return closureDoc;
   }, { fetcher });
 
-  return jsonResponse({
+  return commJson({
     ok: true,
+    engine: 'computeCommission2027Engine',
     periodKey,
     periodStatus: 'LOCKED',
     autoCreatedPaymentVouchers: false,
     paymentVouchersCreated: 0,
+    bookingMonthLedger: txResult.bookingMonthLedger,
     closure: txResult
   }, 200, corsHeaders);
 }
 
-async function handleCreateAdjustment(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleCreateAdjustment(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return roBlock;
-  if (!isCommissionLockOrApprovalAuthority(actor) && !actor?.isManager) {
-    return jsonResponse(
+  if (roBlock) return ensureNoStoreResponse(roBlock, corsHeaders);
+  if (!rbac.canLockPeriod) {
+    return commJson(
       {
         ok: false,
         error: 'COMMISSION_ADJUSTMENT_FORBIDDEN',
-        message: 'Chỉ Kế toán tổng hợp, Quản lý hoặc Founder mới được ghi nhận chênh lệch kỳ đã chốt.'
+        message: 'Chỉ Kế toán tổng hợp (NV005) hoặc Founder mới được ghi nhận chênh lệch kỳ đã chốt.'
       },
       403,
       corsHeaders
@@ -3300,12 +4180,12 @@ async function handleCreateAdjustment(env, saToken, actor, body, config, fetcher
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const periodKey = normalizeIsoMonth(body?.periodKey || body?.ym || body?.month || '');
   if (!periodKey) {
-    return jsonResponse({ ok: false, error: 'PERIOD_KEY_REQUIRED' }, 400, corsHeaders);
+    return commJson({ ok: false, error: 'PERIOD_KEY_REQUIRED' }, 400, corsHeaders);
   }
   const reqStaffId = normalizeStaffId(body?.staffId || body?.staffCode || '');
   const reqEmail = String(body?.salesEmail || '').trim().toLowerCase();
   if (!reqStaffId && !reqEmail) {
-    return jsonResponse({ ok: false, error: 'STAFF_ID_REQUIRED' }, 400, corsHeaders);
+    return commJson({ ok: false, error: 'STAFF_ID_REQUIRED' }, 400, corsHeaders);
   }
 
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
@@ -3313,7 +4193,6 @@ async function handleCreateAdjustment(env, saToken, actor, body, config, fetcher
   const nowIso = new Date().toISOString();
   const closureDocId = buildClosureDocId(targetEnv, periodKey);
 
-  // If caller did not pass explicit recomputedCommission, recompute live from current Firestore orders
   let explicitRecomputed = toFiniteNumberOrNull(body?.recomputedCommission);
   let liveDataset = null;
   if (explicitRecomputed === null) {
@@ -3325,6 +4204,7 @@ async function handleCreateAdjustment(env, saToken, actor, body, config, fetcher
       ym: periodKey,
       scope: 'company',
       ownStaffId: '',
+      config,
       fetcher
     });
   }
@@ -3340,7 +4220,6 @@ async function handleCreateAdjustment(env, saToken, actor, body, config, fetcher
       );
     }
 
-    // STRICTLY READ-ONLY on closureSnap! NEVER mutate locked snapshot!
     const closureData = closureSnap.data;
     const staffSnapshots = Array.isArray(closureData.staffSnapshots) ? closureData.staffSnapshots : [];
     const matchedSnap = staffSnapshots.find((s) => (
@@ -3418,35 +4297,33 @@ async function handleCreateAdjustment(env, saToken, actor, body, config, fetcher
     return adjDoc;
   }, { fetcher });
 
-  return jsonResponse({
+  return commJson({
     ok: true,
     adjustment: txResult
   }, 200, corsHeaders);
 }
 
-async function handleListAdjustments(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleListAdjustments(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
-  const scope = resolveActorScope(actor);
+  const scope = rbac.commissionScope;
   const ownEmail = String(actor?.email || '').trim().toLowerCase();
 
   let ownStaffId = resolveActorOwnStaffId(actor);
-  let staffRows = [];
-  if ((scope === 'self' && !ownStaffId) || scope === 'branch') {
-    staffRows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => []);
-    if (scope === 'self' && !ownStaffId) ownStaffId = resolveActorOwnStaffId(actor, staffRows);
+  if (scope === 'self' && !ownStaffId) {
+    const staffRows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => []);
+    ownStaffId = resolveActorOwnStaffId(actor, staffRows);
   }
 
-  // Hard Sales privacy lock (T23-M13)
+  // Hard privacy lock for self-scoped roles (Sales & Manager)
   const scopeBlock = assertSalesReadScopeOr403(actor, body, corsHeaders, {
     ownStaffId,
-    allowAllStaffId: false
+    allowAllStaffId: false,
+    dataEnv: targetEnv
   });
   if (scopeBlock) return scopeBlock;
 
-  const { byStaffId, byEmail } = buildStaffLookupFromProfiles(staffRows);
-  const actorBranchCode = formatCanonicalBranchCode(actor?.branchCode || actor?.branch || '');
   const periodFilter = normalizeIsoMonth(body?.periodKey || body?.ym || body?.month || '');
   const staffFilter = scope === 'self' ? '' : normalizeStaffId(body?.staffId || body?.staffCode || '');
   const statusFilter = String(body?.status || '').trim().toUpperCase();
@@ -3463,10 +4340,6 @@ async function handleListAdjustments(env, saToken, actor, body, config, fetcher,
       const matchSelf = (ownStaffId && adjSid === ownStaffId)
         || (ownEmail && adjEmail && adjEmail === ownEmail);
       if (!matchSelf) continue;
-    } else if (scope === 'branch') {
-      const prof = (adjSid && byStaffId.get(adjSid)) || (adjEmail && byEmail.get(adjEmail));
-      const adjBc = formatCanonicalBranchCode(ad.branchCode || prof?.branchCode || '');
-      if (!actorBranchCode || adjBc !== actorBranchCode) continue;
     }
 
     if (periodFilter && String(ad.periodKey || '') !== periodFilter) continue;
@@ -3477,21 +4350,21 @@ async function handleListAdjustments(env, saToken, actor, body, config, fetcher,
   }
   adjustments.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 
-  return jsonResponse({
+  return commJson({
     ok: true,
     dataEnv: targetEnv,
     scope,
-    canReviewAdjustments: isCommissionLockOrApprovalAuthority(actor),
+    canReviewAdjustments: isCommissionLockOrApprovalAuthority(actor, targetEnv),
     adjustments,
     pendingCount: adjustments.filter((a) => a.status === 'PENDING_APPROVAL').length
   }, 200, corsHeaders);
 }
 
-async function handleReviewAdjustment(env, saToken, actor, body, config, fetcher, corsHeaders) {
+async function handleReviewAdjustment(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return roBlock;
-  if (!isCommissionLockOrApprovalAuthority(actor)) {
-    return jsonResponse(
+  if (roBlock) return ensureNoStoreResponse(roBlock, corsHeaders);
+  if (!rbac.canLockPeriod) {
+    return commJson(
       {
         ok: false,
         error: 'COMMISSION_ADJUSTMENT_REVIEW_FORBIDDEN',
@@ -3507,7 +4380,7 @@ async function handleReviewAdjustment(env, saToken, actor, body, config, fetcher
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const rawAdjId = cleanOpsDocId(body?.adjustmentDocId || body?.adjustmentId || '', 120);
   if (!rawAdjId) {
-    return jsonResponse({ ok: false, error: 'ADJUSTMENT_ID_REQUIRED' }, 400, corsHeaders);
+    return commJson({ ok: false, error: 'ADJUSTMENT_ID_REQUIRED' }, 400, corsHeaders);
   }
 
   const rawDecision = String(body?.decision || '').trim().toLowerCase();
@@ -3515,7 +4388,7 @@ async function handleReviewAdjustment(env, saToken, actor, body, config, fetcher
     ? 'APPROVED'
     : ((rawDecision === 'reject' || rawDecision === 'rejected') ? 'REJECTED' : '');
   if (!nextStatus) {
-    return jsonResponse(
+    return commJson(
       { ok: false, error: 'INVALID_ADJUSTMENT_DECISION', message: 'Quyết định chỉ chấp nhận approve hoặc reject.' },
       400,
       corsHeaders
@@ -3569,7 +4442,6 @@ async function handleReviewAdjustment(env, saToken, actor, body, config, fetcher
       updatedAt: nowIso
     };
 
-    // NEVER mutates ops_commission_closures or ops_vouchers_cash!
     tx.set(COMMISSION_ADJUSTMENTS_COLLECTION, docId, updated);
 
     appendOpsAuditInTx(tx, {
@@ -3594,20 +4466,20 @@ async function handleReviewAdjustment(env, saToken, actor, body, config, fetcher
     return updated;
   }, { fetcher });
 
-  return jsonResponse({
+  return commJson({
     ok: true,
     adjustment: txResult
   }, 200, corsHeaders);
 }
 
-/* ==================== ENTRYPOINT ==================== */
+/* ==================== ENTRYPOINT (7-ROLE DEFAULT-DENY RBAC + NO-STORE) ==================== */
 
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
   const origin = request.headers.get('Origin') || '';
   if (origin && !isAllowedOrigin(origin, env)) {
-    return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
+    return commJson({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
   }
   const corsHeaders = buildCorsHeaders(origin);
 
@@ -3615,82 +4487,168 @@ export async function onRequestPost(context) {
   try {
     body = await request.json();
   } catch {
-    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
+    return commJson({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
   }
 
   const auth = await resolveOpsActor(request, env, fetcher);
   if (!auth.ok) {
-    return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+    return commJson({ ok: false, error: auth.error }, auth.status, corsHeaders);
   }
 
-  // v6.8.43 (3-Role Accounting Isolation): NV006 (Tax) & NV007 (Payment) HARD-BLOCKED on all commission & KPI endpoints
-  const subroleDeny = assertAccountingSubroleAllowed(auth.actor, [ACCOUNTING_SUBROLES.GENERAL], corsHeaders);
-  if (subroleDeny) return subroleDeny;
-
   const action = String(body?.action || '').trim().toLowerCase();
-  if (action === 'save_kpi_targets' || action === 'update_kpi_targets') {
-    const roBlock = assertNotReadOnlyPersona(auth.actor, corsHeaders);
-    if (roBlock) return roBlock;
-    if (!auth.actor.isSuperAdmin && !auth.actor.isFounderViewer && !auth.actor.isFounder && !auth.actor.isManager && !auth.actor.isAdmin) {
-      return jsonResponse(
-        { ok: false, error: 'KPI_FORBIDDEN', message: 'Chi Founder, Quan ly hoac SuperAdmin moi duoc giao chi tieu KPI (Ke toan va Sales khong duoc sua KPI).' },
+
+  try {
+    const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+    const targetEnv = body?.dataEnv === 'live'
+      ? 'live'
+      : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+    const rbac = resolveCommRbac(auth.actor, targetEnv);
+
+    // 1) Role DENIED (NV006 Tax Accountant, Product staff, CTV, unknown) -> 403 on 100% of actions!
+    if (rbac.role === COMMISSION_RBAC_ROLES.DENIED) {
+      const errCode = isTaxAccountantActor(auth.actor) ? 'ACCOUNTING_SUBROLE_FORBIDDEN' : 'COMMISSION_RBAC_FORBIDDEN';
+      return commJson(
+        {
+          ok: false,
+          error: errCode,
+          role: rbac.role,
+          message: 'Tài khoản không có quyền truy cập phân hệ Hoa hồng.'
+        },
         403,
         corsHeaders
       );
     }
-    return jsonResponse({ ok: false, error: 'USE_OPS_REPORTS_KPI_ENDPOINT' }, 400, corsHeaders);
-  }
-  try {
-    const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+
+    // 2) Role ACCOUNTANT_PAYMENT (NV007) -> ONLY payment_approved_payouts & build_payout_voucher_description; 403 on everything else!
+    if (rbac.role === COMMISSION_RBAC_ROLES.ACCOUNTANT_PAYMENT) {
+      if (action === 'payment_approved_payouts') {
+        return await handlePaymentApprovedPayouts(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+      }
+      if (action === 'build_payout_voucher_description') {
+        return await handleBuildPayoutVoucherDescription(auth.actor, body, corsHeaders, rbac);
+      }
+      return commJson(
+        {
+          ok: false,
+          error: 'ACCOUNTING_SUBROLE_FORBIDDEN',
+          role: rbac.role,
+          message: 'Kế toán thanh toán (NV007) chỉ được phép xem danh sách chi hoa hồng đã duyệt (payment_approved_payouts).'
+        },
+        403,
+        corsHeaders
+      );
+    }
+
+    // 3) Role IT_PILOT -> 403 on 100% of actions in live; ONLY simulate_commission_2027 in pilot!
+    if (rbac.role === COMMISSION_RBAC_ROLES.IT_PILOT) {
+      if (targetEnv !== 'pilot' || !rbac.canRunPilotSimulation || action !== 'simulate_commission_2027') {
+        return commJson(
+          {
+            ok: false,
+            error: 'COMMISSION_RBAC_FORBIDDEN',
+            role: rbac.role,
+            dataEnv: targetEnv,
+            message: 'Vai trò IT chỉ được chạy giả lập hoa hồng (simulate_commission_2027) trên môi trường Pilot.'
+          },
+          403,
+          corsHeaders
+        );
+      }
+      return await handleSimulateCommission2027(auth.actor, body, config, corsHeaders, rbac);
+    }
+
+    // KPI target mutation is Founder-only (and routed to ops-reports)
+    if (action === 'save_kpi_targets' || action === 'update_kpi_targets') {
+      const roBlock = assertNotReadOnlyPersona(auth.actor, corsHeaders);
+      if (roBlock) return ensureNoStoreResponse(roBlock, corsHeaders);
+      if (!rbac.canSaveKpiTargets) {
+        return commJson(
+          { ok: false, error: 'KPI_FORBIDDEN', message: 'Chỉ Founder mới được phép cấu hình chỉ tiêu KPI.' },
+          403,
+          corsHeaders
+        );
+      }
+      return commJson({ ok: false, error: 'USE_OPS_REPORTS_KPI_ENDPOINT' }, 400, corsHeaders);
+    }
+
+    // 4) Authorized Commission Roles (founder, accountant_general, manager[self], sales[self])
     if (action === 'board') {
-      return await handleBoard(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+      return await handleBoard(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'monthly_board') {
+      return await handleMonthlyBoard(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'list_policies') {
+      return await handleListPolicies(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'preview_policy') {
+      return await handlePreviewPolicy(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'list_adjustments') {
+      return await handleListAdjustments(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'save_policy') {
+      return await handleSavePolicy(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'migrate_policies_to_private') {
+      return await handleMigratePoliciesToPrivate(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'save_mentorship_config' || action === 'save_mentorship_pairs' || action === 'save_mentor_config') {
+      return await handleSaveMentorshipConfig(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'save_retention_config' || action === 'save_sales_retention_config') {
+      return await handleSaveRetentionConfig(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'save_company_net_profit' || action === 'confirm_company_net_profit') {
+      return await handleSaveCompanyNetProfit(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'get_commission_settings') {
+      return await handleGetCommissionSettings(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'payment_approved_payouts') {
+      return await handlePaymentApprovedPayouts(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'build_payout_voucher_description') {
+      return await handleBuildPayoutVoucherDescription(auth.actor, body, corsHeaders, rbac);
+    }
+    if (action === 'lock_period') {
+      return await handleLockPeriod(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'create_adjustment' || action === 'propose_adjustment' || action === 'record_adjustment') {
+      return await handleCreateAdjustment(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'review_adjustment') {
+      return await handleReviewAdjustment(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
     }
     if (action === 'lock_commission_and_order') {
-      return await handleLockCommissionAndOrder(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+      return await handleLockCommissionAndOrder(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
     }
     if (action === 'lock_order') {
-      return await handleLockOrder(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+      return await handleLockOrder(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
     }
     if (action === 'unlock_order') {
-      return await handleUnlockOrder(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+      return await handleUnlockOrder(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
     }
     if (action === 'set_commission_decision' || action === 'approve' || action === 'reject' || action === 'reset') {
       const effectiveBody = action === 'set_commission_decision'
         ? body
         : { ...body, decision: action === 'approve' ? 'approved' : (action === 'reject' ? 'rejected' : 'pending') };
-      return await handleSetCommissionDecision(env, auth.saToken, auth.actor, effectiveBody, config, fetcher, corsHeaders);
-    }
-    if (action === 'list_policies') {
-      return await handleListPolicies(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
-    }
-    if (action === 'save_policy') {
-      return await handleSavePolicy(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
-    }
-    if (action === 'monthly_board') {
-      return await handleMonthlyBoard(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
-    }
-    if (action === 'preview_policy') {
-      return await handlePreviewPolicy(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
-    }
-    if (action === 'lock_period') {
-      return await handleLockPeriod(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
-    }
-    if (action === 'create_adjustment' || action === 'propose_adjustment' || action === 'record_adjustment') {
-      return await handleCreateAdjustment(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
-    }
-    if (action === 'list_adjustments') {
-      return await handleListAdjustments(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
-    }
-    if (action === 'review_adjustment') {
-      return await handleReviewAdjustment(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+      return await handleSetCommissionDecision(env, auth.saToken, auth.actor, effectiveBody, config, fetcher, corsHeaders, rbac);
     }
     if (action === 'simulate_commission_2027') {
-      return await handleSimulateCommission2027(auth.actor, body, config, corsHeaders);
+      if (!rbac.canRunPilotSimulation && rbac.role !== COMMISSION_RBAC_ROLES.FOUNDER && rbac.role !== COMMISSION_RBAC_ROLES.ACCOUNTANT_GENERAL) {
+        return commJson(
+          { ok: false, error: 'COMMISSION_RBAC_FORBIDDEN', message: 'Chỉ Founder, Kế toán tổng hợp hoặc IT (Pilot) mới được chạy giả lập hoa hồng 2027.' },
+          403,
+          corsHeaders
+        );
+      }
+      return await handleSimulateCommission2027(auth.actor, body, config, corsHeaders, rbac);
     }
-    return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
+    return commJson({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {
     const status = Number(err?.status) || 500;
-    return jsonResponse(
+    return commJson(
       { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR' },
       status >= 400 && status < 600 ? status : 500,
       corsHeaders
