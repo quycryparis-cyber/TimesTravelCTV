@@ -114,12 +114,14 @@ import {
   buildCanonicalLoyaltyKey,
   buildPilotIsolatedDocId,
   resolveTierForPointsV6813,
+  resolveEffectiveLoyaltyTiersByDate,
   resolveCtvPointRateForOrder,
   resolveOrderReversalPoints,
   isOrderCheckedOutVn,
   isOrderPaidEnoughAfterVoucher,
   creditCtvLoyaltyBatchForSingleCtvInTx,
-  revokeOrderLoyaltyNoDebtInTx
+  revokeOrderLoyaltyNoDebtInTx,
+  transitionOrderVoucherToPendingRefundInTx
 } from '../_lib/loyaltyCore.js';
 import { parseChildAgesAndBirthdates } from '../../src/utils/ChildAgeBirthdateParser.js';
 import {
@@ -4394,7 +4396,7 @@ async function handleRejectCancel(env, saToken, actor, body, fetcher, corsHeader
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
 }
 
-async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeaders) {
+async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeaders, nowMs = Date.now()) {
   if (!canActorConfirmCancel(actor)) {
     return assertActorPermissionOr403(
       actor,
@@ -4436,7 +4438,8 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
   const explicitScope = String(body?.cancelScope ?? body?.cancelType ?? '').trim().toLowerCase();
   const refundNote = sanitizeOpsText(body?.refundNote || body?.note || '', 800);
   const reason = sanitizeOpsText(body?.reason || '', 600);
-  const nowIso = new Date().toISOString();
+  const effectiveNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const nowIso = new Date(effectiveNowMs).toISOString();
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
     const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
@@ -4636,9 +4639,11 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
       nextItems
     );
 
-    const anyRemainingActive = computedItems.some((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED);
-    const effectivePartial = isPartialCancel && (computedItems.length === 0 || anyRemainingActive);
-    const finalStatus = effectivePartial ? 'partially_cancelled' : OPS_ITEM_STATUSES.CANCELLED;
+    const activeItemsAfterCancel = computedItems.filter((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED);
+    const remainingActiveItems = activeItemsAfterCancel.length;
+    const anyRemainingActive = remainingActiveItems > 0;
+    const wasAlreadyCancelled = String(cur.status || '').trim().toLowerCase() === OPS_ITEM_STATUSES.CANCELLED;
+    let effectivePartial = !wasAlreadyCancelled && isPartialCancel && (computedItems.length === 0 || anyRemainingActive);
 
     // For partial cancel, calculate active non-cancelled receivable/net/nights cleanly
     let activeReceivable = 0;
@@ -4681,6 +4686,20 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
         ? Math.max(0, Number(computedOrder.totalRoomNights || activeMetrics.nights || 0))
         : Math.max(0, Number(cur.totalRoomNights || 0) - releasedNightsTotal);
 
+      // v6.10.9 (T26-M02): Quick orders (computedItems.length === 0) cancelled in 2 consecutive steps
+      // promote to full cancel once activeReceivable <= 0 or remaining room nights are exhausted.
+      const quickOrderExhausted = computedItems.length === 0 && (
+        activeReceivable <= 0
+        || (Number(cur.totalRoomNights || 0) > 0 && releasedNightsTotal > 0 && activeRoomNights <= 0)
+      );
+      if (quickOrderExhausted) {
+        effectivePartial = false;
+        activeReceivable = 0;
+        activeNet = 0;
+        activeRoomNights = 0;
+        confirmRecord.cancelScope = 'full';
+      }
+
       computedOrder.originalTotalReceivable = cur.originalTotalReceivable ?? Math.max(0, Math.round(Number(cur.totalReceivable) || 0));
       computedOrder.originalTotalNet = cur.originalTotalNet ?? Math.max(0, Math.round(Number(cur.totalNet) || 0));
       computedOrder.originalRoomNights = cur.originalRoomNights ?? Math.max(0, Number(cur.totalRoomNights || 0));
@@ -4691,6 +4710,30 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
       computedOrder.totalRoomNights = activeRoomNights;
       computedOrder.remainingReceivable = Math.max(0, activeReceivable - Math.max(0, actualReceived - customerRefundPaid));
     }
+
+    const finalStatus = effectivePartial ? 'partially_cancelled' : OPS_ITEM_STATUSES.CANCELLED;
+    const isFullOrderCancel = finalStatus === OPS_ITEM_STATUSES.CANCELLED || !effectivePartial;
+    const activeReceivableAfterCancel = effectivePartial
+      ? Math.max(0, Math.round(Number(activeReceivable) || 0))
+      : 0;
+    const isEffectivelyFullCancel = Boolean(
+      isFullOrderCancel
+      || (computedItems.length > 0 && remainingActiveItems === 0)
+      || activeReceivableAfterCancel <= 0
+    );
+    const remainingEligibleServiceTypes = isEffectivelyFullCancel
+      ? []
+      : (computedItems.length > 0
+        ? activeItemsAfterCancel
+            .map((it) => String(it?.serviceType || 'hotel').trim().toLowerCase())
+            .filter(Boolean)
+        : [String(
+            cur.serviceType
+            || cur.primaryServiceType
+            || (cur.orderType === OPS_ORDER_TYPES.LANDTOUR
+              ? 'landtour'
+              : (cur.orderType === OPS_ORDER_TYPES.RETAIL_SERVICE ? 'other' : 'hotel'))
+          ).trim().toLowerCase()]);
 
     // Compute customerRefundRequired = Math.max(0, actualReceived - cancelFeeCustomerVnd) for full cancel,
     // or excess over (activeReceivable + cancelFeeCustomerVnd) for partial cancel
@@ -4737,6 +4780,41 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
     computedOrder.hasPendingRefund = customerRefundRemaining > 0;
     computedOrder.cancelledAt = nowIso;
     computedOrder.cancelledBy = actor.email;
+
+    // v6.10.9 (T26-M02): Atomically transition attached CTV voucher to PENDING_REFUND_REVIEW
+    // inside the same Firestore transaction (100% idempotent on repeat cancel calls).
+    const hasAttachedCtvVoucher = Boolean(
+      String(
+        computedOrder.ctvVoucherCode
+        || computedOrder.appliedVoucherCode
+        || computedOrder.voucherCode
+        || computedOrder.appliedOffer?.voucherCode
+        || computedOrder.loyaltyVoucherCode
+        || ''
+      ).trim()
+    );
+    const voucherRefundTransition = hasAttachedCtvVoucher
+      ? await transitionOrderVoucherToPendingRefundInTx(tx, env, {
+          orderDoc: computedOrder,
+          isEffectivelyFullCancel,
+          activeReceivableAfterCancel,
+          remainingEligibleServiceTypes,
+          actor,
+          reason: reason || refundNote || '',
+          dataEnv: computedOrder.dataEnv || cur.dataEnv || 'live',
+          nowMs: effectiveNowMs,
+          nowIso
+        })
+      : { hasVoucher: false, transitioned: false, voucherCode: '', nextStatus: '' };
+
+    if (voucherRefundTransition?.transitioned === true) {
+      computedOrder.voucherRefundReviewStatus = 'PENDING_REFUND_REVIEW';
+      computedOrder.voucherRefundReviewAt = nowIso;
+      computedOrder.voucherRefundReviewCode = voucherRefundTransition.voucherCode || '';
+      computedOrder.voucherRefundCancelScope = voucherRefundTransition.cancelScope || '';
+    } else if (voucherRefundTransition?.alreadyPendingReview === true) {
+      computedOrder.voucherRefundReviewStatus = 'PENDING_REFUND_REVIEW';
+    }
 
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: false });
 
@@ -4801,6 +4879,8 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
         refundTaskStatus,
         refundNote,
         orderStatus: finalOrder.status,
+        voucherRefundReviewStatus: finalOrder.voucherRefundReviewStatus || '',
+        voucherRefundTransitioned: Boolean(voucherRefundTransition?.transitioned),
         autoDiffCommentId: autoDiffComment?.commentId || ''
       }
     });
@@ -4810,6 +4890,7 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
       items: computedItems,
       refundTask,
       inventoryReleaseMeta,
+      voucherRefundTransition,
       autoDiffComment
     };
   }, { fetcher });
@@ -4960,8 +5041,8 @@ async function handleUnlockOrderInOrders(env, saToken, actor, body, fetcher, cor
 }
 
 /**
- * v6.10.7 (T25-M07): Freeze CTV tier & loyalty policy version snapshot at order creation/confirmation time
- * so future tier/policy changes are strictly non-retroactive.
+ * v6.10.7 (T25-M07) & v6.10.9 (T26-M05): Freeze CTV tier & loyalty policy version snapshot at order creation/confirmation time
+ * using date-effective VN schedule (resolveEffectiveLoyaltyTiersByDate) with fail-safe try/catch so order creation never fails.
  */
 async function resolveOrderLoyaltySnapshotInTx(tx, env, {
   dataEnv = 'live',
@@ -4972,50 +5053,79 @@ async function resolveOrderLoyaltySnapshotInTx(tx, env, {
   createdAt = '',
   nowMs = Date.now()
 } = {}) {
-  const envTag = dataEnv === 'pilot' ? 'pilot' : 'live';
-  const cleanUid = cleanOpsDocId(ctvUid || '', 128);
-  const opsCfgName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, 'loyalty_config');
-  const portalCfgName = fsDocName(env, 'portal_loyalty_config', 'default');
-  const rewardDocId = (cleanUid && !cleanUid.startsWith('ctv_code_'))
-    ? buildPilotIsolatedDocId(cleanUid, envTag)
-    : '';
-  const rewardDocName = rewardDocId ? fsDocName(env, 'portal_ctv_rewards', rewardDocId) : '';
-
-  const readNames = [opsCfgName, portalCfgName];
-  if (rewardDocName) readNames.push(rewardDocName);
-  const snapMap = await tx.batchGet(readNames);
-
-  const portalCfg = snapMap.get(portalCfgName)?.data || {};
-  const opsCfg = snapMap.get(opsCfgName)?.data || {};
-  const loyaltyCfg = { ...portalCfg, ...opsCfg };
-  const tiers = Array.isArray(loyaltyCfg.tiers) && loyaltyCfg.tiers.length ? loyaltyCfg.tiers : DEFAULT_TIERS;
-  const rewardData = rewardDocName ? (snapMap.get(rewardDocName)?.data || {}) : {};
-  const tier = resolveTierForPointsV6813(Number(rewardData.tierPoints) || 0, tiers, {
-    recognizedMinTierKey: String(rewardData.recognizedMinTierKey || rewardData.tierKey || '').trim().toUpperCase()
-  });
-
   const explicitChannel = String(sourceChannel || '').trim().toLowerCase();
   const effectiveChannel = explicitChannel || (sourceCtvRequestId ? 'web' : 'outside_web');
-  const rateInfo = resolveCtvPointRateForOrder({
-    order: {
-      sourceChannel: effectiveChannel,
-      sourceCtvRequestId,
-      bookingDate: bookingDate || createdAt,
-      createdAt,
-      loyaltyTierSnapshot: tier.key
-    },
-    config: loyaltyCfg,
-    sourceChannel: effectiveChannel,
-    nowMs
-  });
+  try {
+    const envTag = dataEnv === 'pilot' ? 'pilot' : 'live';
+    const cleanUid = cleanOpsDocId(ctvUid || '', 128);
+    const opsCfgName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, 'loyalty_config');
+    const portalCfgName = fsDocName(env, 'portal_loyalty_config', 'default');
+    const rewardDocId = (cleanUid && !cleanUid.startsWith('ctv_code_'))
+      ? buildPilotIsolatedDocId(cleanUid, envTag)
+      : '';
+    const rewardDocName = rewardDocId ? fsDocName(env, 'portal_ctv_rewards', rewardDocId) : '';
 
-  return {
-    sourceChannel: rateInfo.sourceChannel,
-    loyaltyTierSnapshot: tier.key,
-    loyaltyTierPointsPerRoomNightSnapshot: rateInfo.tierRatePerNight,
-    loyaltyPointsPerRoomNightSnapshot: rateInfo.usableRatePerNight,
-    loyaltyPolicyVersion: rateInfo.policyVersion
-  };
+    const readNames = [opsCfgName, portalCfgName];
+    if (rewardDocName) readNames.push(rewardDocName);
+    const snapMap = await tx.batchGet(readNames);
+
+    const portalCfg = snapMap.get(portalCfgName)?.data || {};
+    const opsCfg = snapMap.get(opsCfgName)?.data || {};
+    const loyaltyCfg = { ...portalCfg, ...opsCfg };
+    const effectiveSchedule = resolveEffectiveLoyaltyTiersByDate(loyaltyCfg, nowMs);
+    const tiers = Array.isArray(effectiveSchedule?.activeTiers) && effectiveSchedule.activeTiers.length
+      ? effectiveSchedule.activeTiers
+      : (Array.isArray(loyaltyCfg.tiers) && loyaltyCfg.tiers.length ? loyaltyCfg.tiers : DEFAULT_TIERS);
+    const rewardData = rewardDocName ? (snapMap.get(rewardDocName)?.data || {}) : {};
+    const recognizedFloor = String(rewardData.recognizedMinTierKey || rewardData.tierKey || '').trim().toUpperCase();
+    const tier = resolveTierForPointsV6813(Number(rewardData.tierPoints) || 0, tiers, {
+      recognizedMinTierKey: recognizedFloor
+    });
+
+    const effectiveBookingDate = bookingDate || effectiveSchedule?.todayVnIso || createdAt;
+    const rateInfo = resolveCtvPointRateForOrder({
+      order: {
+        sourceChannel: effectiveChannel,
+        sourceCtvRequestId,
+        bookingDate: effectiveBookingDate,
+        createdAt,
+        loyaltyTierSnapshot: tier.key
+      },
+      config: loyaltyCfg,
+      sourceChannel: effectiveChannel,
+      nowMs
+    });
+
+    return {
+      sourceChannel: rateInfo.sourceChannel,
+      loyaltyTierSnapshot: tier.key,
+      loyaltyTierScheduleSnapshot: effectiveSchedule?.activeSchedule || 'POLICY_2027',
+      loyaltyTierPointsPerRoomNightSnapshot: rateInfo.tierRatePerNight,
+      loyaltyPointsPerRoomNightSnapshot: rateInfo.usableRatePerNight,
+      loyaltyPolicyVersion: rateInfo.policyVersion
+    };
+  } catch {
+    const fallbackRate = resolveCtvPointRateForOrder({
+      order: {
+        sourceChannel: effectiveChannel,
+        sourceCtvRequestId,
+        bookingDate: bookingDate || createdAt,
+        createdAt,
+        loyaltyTierSnapshot: 'SILVER'
+      },
+      config: {},
+      sourceChannel: effectiveChannel,
+      nowMs
+    });
+    return {
+      sourceChannel: fallbackRate.sourceChannel,
+      loyaltyTierSnapshot: 'SILVER',
+      loyaltyTierScheduleSnapshot: 'FALLBACK_SAFE',
+      loyaltyTierPointsPerRoomNightSnapshot: fallbackRate.tierRatePerNight,
+      loyaltyPointsPerRoomNightSnapshot: fallbackRate.usableRatePerNight,
+      loyaltyPolicyVersion: fallbackRate.policyVersion
+    };
+  }
 }
 
 /**
@@ -9228,7 +9338,7 @@ export async function onRequestPost(context) {
       return await handleRejectCancel(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'confirm_cancel' || action === 'approve_cancel') {
-      return await handleConfirmCancel(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+      return await handleConfirmCancel(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, nowMs);
     }
     if (action === 'lock_order') {
       return await handleLockOrder(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
