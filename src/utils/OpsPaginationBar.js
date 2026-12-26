@@ -80,7 +80,10 @@ export function renderOpsPageSizeBar({
   unitLabel = 'mục',
   pageSize = '10',
   onPageSizeChange = null,
-  extraClass = ''
+  extraClass = '',
+  options = null,
+  titleText = '',
+  selectLabel = 'Hiển thị'
 } = {}) {
   const d = doc || globalThis.document;
   const bar = d.createElement('div');
@@ -88,22 +91,35 @@ export function renderOpsPageSizeBar({
   bar.setAttribute('data-ops-page-size-bar', '1');
 
   const countSpan = d.createElement('span');
-  countSpan.className = 'ops-page-size-count';
-  countSpan.textContent = `Hiển thị ${shownCount} / ${totalCount} ${unitLabel}`;
+  countSpan.className = titleText ? 'ops-page-size-title' : 'ops-page-size-count';
+  countSpan.textContent = titleText
+    ? String(titleText)
+    : `Hiển thị ${shownCount} / ${totalCount} ${unitLabel}`;
 
   const ctrlWrap = d.createElement('label');
   ctrlWrap.className = 'ops-page-size-ctrl';
 
   const lbl = d.createElement('span');
   lbl.className = 'ops-page-size-label';
-  lbl.textContent = 'Hiển thị';
+  lbl.textContent = String(selectLabel || 'Hiển thị');
 
   const select = d.createElement('select');
   select.className = 'ops-page-size-select';
   select.setAttribute('aria-label', 'Số dòng hiển thị');
   select.setAttribute('data-ops-page-size-select', '1');
-  const current = normalizeOpsPageSize(pageSize, '10');
-  for (const opt of OPS_PAGE_SIZE_OPTIONS) {
+  const resolvedOptions = (Array.isArray(options) && options.length > 0)
+    ? options
+      .map((opt) => ({
+        value: normalizeOpsPageSize(opt?.value, '10'),
+        label: String(opt?.label || opt?.value || '').trim()
+      }))
+      .filter((opt) => opt.label)
+    : OPS_PAGE_SIZE_OPTIONS;
+  const optionValues = new Set(resolvedOptions.map((o) => o.value));
+  const fallbackVal = resolvedOptions[0]?.value || '10';
+  const normalizedCurrent = normalizeOpsPageSize(pageSize, fallbackVal);
+  const current = optionValues.has(normalizedCurrent) ? normalizedCurrent : fallbackVal;
+  for (const opt of resolvedOptions) {
     const o = d.createElement('option');
     o.value = opt.value;
     o.textContent = opt.label;
@@ -111,7 +127,7 @@ export function renderOpsPageSizeBar({
     select.appendChild(o);
   }
   select.addEventListener('change', () => {
-    const next = normalizeOpsPageSize(select.value, '10');
+    const next = normalizeOpsPageSize(select.value, fallbackVal);
     if (typeof onPageSizeChange === 'function') onPageSizeChange(next);
   });
 

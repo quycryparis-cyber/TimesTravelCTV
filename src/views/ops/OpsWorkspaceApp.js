@@ -39,7 +39,165 @@ import {
 export { OPS_UI_CONTRACT_VER };
 
 const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
+const IT_ADMIN_EMAILS = Object.freeze(['book.timestravel@gmail.com', 'quycryparis@gmail.com']);
 const PILOT_ENV_STORAGE_KEY = 'tt_ops_pilot_env';
+const OPS_LIVE_PILL_STYLE_ID = 'tt-ops-live-pill-style-v6104';
+
+const OPS_LIVE_PILL_CSS = `
+.ops-live-pill-fallback-bar {
+  display: flex; align-items: center; justify-content: flex-end;
+  padding: 6px 14px 0; max-width: 1400px; margin: 0 auto; width: 100%; box-sizing: border-box;
+}
+.ops-live-pill-fallback-bar[hidden] { display: none !important; }
+.ops-live-pill-wrap {
+  position: relative; display: inline-flex; align-items: center; flex-shrink: 0;
+}
+.ops-live-pill-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 11px; border-radius: 999px;
+  border: 1px solid #A7F3D0; background: #ECFDF5; color: #065F46;
+  font-family: inherit; font-size: 12px; font-weight: 700; letter-spacing: 0.02em;
+  cursor: pointer; white-space: nowrap; line-height: 1;
+}
+.ops-live-pill-btn:hover { background: #D1FAE5; }
+.ops-live-pill-dot {
+  width: 7px; height: 7px; border-radius: 999px; background: #10B981; flex-shrink: 0;
+}
+.ops-live-pill-chevron {
+  width: 12px; height: 12px; flex-shrink: 0; transition: transform 0.15s ease;
+}
+.ops-live-pill-btn[aria-expanded="true"] .ops-live-pill-chevron { transform: rotate(180deg); }
+.ops-live-pill-pop {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 95;
+  width: min(320px, calc(100vw - 28px)); padding: 12px 14px;
+  background: #FFFFFF; border: 1px solid #D1FAE5; border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+  color: #1E293B; font-size: 12.5px; line-height: 1.48; text-align: left;
+}
+.ops-live-pill-pop.is-align-right { left: auto; right: 0; }
+.ops-live-pill-pop[hidden] { display: none !important; }
+.ops-live-pill-pop-title {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11.5px; font-weight: 700; color: #065F46;
+  background: #ECFDF5; border: 1px solid #A7F3D0; border-radius: 999px;
+  padding: 3px 9px; margin-bottom: 8px;
+}
+.ops-live-pill-pop-desc { margin: 0; color: #334155; font-size: 12.5px; }
+`;
+
+function ensureOpsLivePillStyles(doc) {
+  if (!doc || !doc.head || typeof doc.getElementById !== 'function') return;
+  if (doc.getElementById(OPS_LIVE_PILL_STYLE_ID)) return;
+  const st = doc.createElement('style');
+  st.id = OPS_LIVE_PILL_STYLE_ID;
+  st.textContent = OPS_LIVE_PILL_CSS;
+  doc.head.appendChild(st);
+}
+
+/**
+ * T24-M06 [6.1 A]: Compact LIVE status pill is strictly visible ONLY to real Founder / SuperAdmin / IT.
+ * Hidden from DOM (0 nodes) for Sales, Accountants, Managers, Product, or any non-Founder Pilot persona.
+ */
+export function canSeeLiveStatusPill(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona && persona !== 'founder') return false;
+  const accSub = resolveUiAccountingSubrole(actor);
+  if (accSub) return false;
+  if (actor.isSuperAdmin === true) return true;
+  const email = String(actor.email || '').trim().toLowerCase();
+  if (email && IT_ADMIN_EMAILS.includes(email)) return true;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return role === 'super_admin' || role === 'founder' || role === 'it' || role === 'admin_it';
+}
+
+export function resolvePre2027LiveSoftLaunchInfo(bootstrapData) {
+  const cfg = bootstrapData?.config || {};
+  const env = String(cfg.activeDataEnv || 'pilot').toLowerCase();
+  const gmailMode = String(cfg.gmailSendMode || 'preview_only').toLowerCase();
+  const accountingStart = String(cfg.liveAccountingStartDate || '2027-01-01').slice(0, 10);
+  const vnTodayIso = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+  const isPre2027LiveSoftLaunch = (
+    env === 'live'
+    && gmailMode === 'live'
+    && /^\d{4}-\d{2}-\d{2}$/.test(accountingStart)
+    && vnTodayIso < accountingStart
+  );
+  return { env, gmailMode, accountingStart, isPre2027LiveSoftLaunch };
+}
+
+export function renderOpsLiveStatusPill({ doc, bootstrapData, actor, alignRight = false } = {}) {
+  const d = doc || globalThis.document;
+  if (!d || !canSeeLiveStatusPill(actor)) return null;
+  const info = resolvePre2027LiveSoftLaunchInfo(bootstrapData);
+  if (!info.isPre2027LiveSoftLaunch) return null;
+  ensureOpsLivePillStyles(d);
+
+  const wrap = d.createElement('div');
+  wrap.className = 'ops-live-pill-wrap';
+  wrap.setAttribute('data-ops-live-pill', '1');
+
+  const btn = d.createElement('button');
+  btn.type = 'button';
+  btn.className = 'ops-live-pill-btn';
+  btn.setAttribute('data-action', 'toggle-ops-live-pill');
+  btn.setAttribute('aria-expanded', 'false');
+  btn.setAttribute('aria-haspopup', 'dialog');
+  btn.setAttribute('aria-label', 'Xem chi tiết trạng thái LIVE');
+
+  const dot = d.createElement('span');
+  dot.className = 'ops-live-pill-dot';
+  dot.setAttribute('aria-hidden', 'true');
+
+  const lbl = d.createElement('span');
+  lbl.textContent = 'LIVE';
+
+  const chev = d.createElementNS ? d.createElementNS('http://www.w3.org/2000/svg', 'svg') : d.createElement('svg');
+  chev.setAttribute('class', 'ops-live-pill-chevron');
+  chev.setAttribute('viewBox', '0 0 16 16');
+  chev.setAttribute('fill', 'none');
+  chev.setAttribute('aria-hidden', 'true');
+  const p = d.createElementNS ? d.createElementNS('http://www.w3.org/2000/svg', 'path') : d.createElement('path');
+  p.setAttribute('d', 'M4 6l4 4 4-4');
+  p.setAttribute('stroke', 'currentColor');
+  p.setAttribute('stroke-width', '1.8');
+  p.setAttribute('stroke-linecap', 'round');
+  p.setAttribute('stroke-linejoin', 'round');
+  chev.appendChild(p);
+  btn.append(dot, lbl, chev);
+
+  const pop = d.createElement('div');
+  pop.className = `ops-live-pill-pop${alignRight ? ' is-align-right' : ''}`;
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', 'Chi tiết trạng thái LIVE');
+  pop.setAttribute('data-ops-live-pill-detail', '1');
+  pop.hidden = true;
+
+  const title = d.createElement('div');
+  title.className = 'ops-live-pill-pop-title';
+  const titleDot = d.createElement('span');
+  titleDot.className = 'ops-live-pill-dot';
+  titleDot.setAttribute('aria-hidden', 'true');
+  const titleTxt = d.createElement('span');
+  titleTxt.textContent = 'LIVE \u00b7 CHẠY THỬ TRƯỚC 01/01/2027';
+  title.append(titleDot, titleTxt);
+
+  const desc = d.createElement('p');
+  desc.className = 'ops-live-pill-pop-desc';
+  desc.textContent = 'Hệ thống đã bật LIVE thật (Gmail, Tingee QR, Đồng bộ Sheet) — các đơn test trước 01/01/2027 được phép xóa và dọn sạch 1 chạm khi sang kỳ kế toán 01/01/2027.';
+
+  pop.append(title, desc);
+
+  btn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const willOpen = pop.hidden;
+    pop.hidden = !willOpen;
+    btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  });
+
+  wrap.append(btn, pop);
+  return wrap;
+}
 
 function persistOpsPilotEnvFlag(env) {
   const cleanEnv = String(env || '').trim().toLowerCase();
@@ -1546,10 +1704,16 @@ export async function openOpsWorkspace({
   topbarRight.append(ctvReqQuickBtn, overdue30mBtn, notiWrap, manageWrap, actorChip, exitBtn);
   topbar.append(topbarLeft, desktopNav, topbarRight);
 
-  // 2. Pilot / Preview Banner
+  // 2. Pilot / Preview Banner (hidden in pre-2027 LIVE mode where compact pill replaces it)
   const pilotBanner = doc.createElement('div');
   pilotBanner.className = 'ops-pilot-banner';
   pilotBanner.hidden = true;
+
+  // 2a. Compact LIVE pill fallback strip for /KLV screens without an inline [data-ops-live-pill-slot="1"]
+  const livePillFallbackBar = doc.createElement('div');
+  livePillFallbackBar.className = 'ops-live-pill-fallback-bar';
+  livePillFallbackBar.setAttribute('data-ops-live-pill-fallback-bar', '1');
+  livePillFallbackBar.hidden = true;
 
   // 2b. Pilot Persona Switcher Bar (strictly activeDataEnv === 'pilot' && SuperAdmin)
   const personaBar = doc.createElement('div');
@@ -1590,8 +1754,15 @@ export async function openOpsWorkspace({
   toastStack.className = 'ops-toast-stack';
   toastStack.setAttribute('aria-live', 'polite');
 
-  rootEl.append(topbar, pilotBanner, personaBar, mainEl, bottomNav, toastStack);
+  rootEl.append(topbar, pilotBanner, personaBar, livePillFallbackBar, mainEl, bottomNav, toastStack);
   doc.body.appendChild(rootEl);
+
+  function closeLivePillPopovers() {
+    const pops = rootEl.querySelectorAll('.ops-live-pill-pop');
+    for (const pEl of pops) pEl.hidden = true;
+    const btns = rootEl.querySelectorAll('[data-action="toggle-ops-live-pill"]');
+    for (const bEl of btns) bEl.setAttribute('aria-expanded', 'false');
+  }
 
   function closeTopPopovers() {
     if (!notiPop.hidden) {
@@ -1602,6 +1773,7 @@ export async function openOpsWorkspace({
       managePop.hidden = true;
       manageBtn.setAttribute('aria-expanded', 'false');
     }
+    closeLivePillPopovers();
   }
 
   function showToast(message, type = 'info', opts = null) {
@@ -2401,39 +2573,54 @@ export async function openOpsWorkspace({
     const accSubNav = resolveUiAccountingSubrole(effectiveActor);
     ctvReqQuickBtn.hidden = Boolean(accSubNav);
 
-    const cfg = bootstrapData?.config || {};
-    const env = String(cfg.activeDataEnv || 'pilot').toLowerCase();
-    const gmailMode = String(cfg.gmailSendMode || 'preview_only').toLowerCase();
-    const accountingStart = String(cfg.liveAccountingStartDate || '2027-01-01').slice(0, 10);
-    const vnTodayIso = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
-    const isPre2027LiveSoftLaunch = env === 'live' && gmailMode === 'live' && /^\d{4}-\d{2}-\d{2}$/.test(accountingStart) && vnTodayIso < accountingStart;
+    const { env, gmailMode, isPre2027LiveSoftLaunch } = resolvePre2027LiveSoftLaunchInfo(bootstrapData);
 
-    if (env === 'pilot' || gmailMode !== 'live' || isPre2027LiveSoftLaunch) {
+    if (isPre2027LiveSoftLaunch) {
+      // T24-M06 [6.1 A]: Collapse wide pre-2027 yellow/green LIVE banner into compact "LIVE" pill for Founder/IT only
+      pilotBanner.hidden = true;
+      pilotBanner.innerHTML = '';
+      pilotBanner.removeAttribute('data-ops-pilot-e2e-banner');
+    } else if (env === 'pilot' || gmailMode !== 'live') {
       pilotBanner.hidden = false;
       pilotBanner.setAttribute('data-ops-pilot-e2e-banner', env === 'pilot' ? 'true' : 'false');
       pilotBanner.innerHTML = '';
       const badge = doc.createElement('span');
       badge.className = 'ops-pilot-badge';
-      if (isPre2027LiveSoftLaunch) {
-        badge.style.background = '#ECFDF5';
-        badge.style.color = '#065F46';
-        badge.style.borderColor = '#6EE7B7';
-        badge.textContent = 'LIVE \u00b7 CHẠY THỬ TRƯỚC 01/01/2027';
-      } else {
-        badge.textContent = env === 'pilot'
-          ? (gmailMode === 'pilot_allowlist' ? 'PILOT \u00b7 GỬI THỬ ALLOWLIST' : 'PILOT \u00b7 CHẠY THỬ A\u2013Z')
-          : 'LIVE \u00b7 XEM TRƯỚC EMAIL';
-      }
+      badge.textContent = env === 'pilot'
+        ? (gmailMode === 'pilot_allowlist' ? 'PILOT \u00b7 GỬI THỬ ALLOWLIST' : 'PILOT \u00b7 CHẠY THỬ A\u2013Z')
+        : 'LIVE \u00b7 XEM TRƯỚC EMAIL';
       const msg = doc.createElement('span');
-      msg.textContent = isPre2027LiveSoftLaunch
-        ? 'Hệ thống đã bật LIVE thật (Gmail, Tingee QR, Đồng bộ Sheet) — các đơn test trước 01/01/2027 được phép xóa và dọn sạch 1 chạm khi sang kỳ kế toán 01/01/2027.'
-        : (env === 'pilot'
-          ? 'Môi trường Pilot đang bật chạy thử A\u2013Z \u2014 Sales tạo đơn/gửi thư mô phỏng & Kế toán tự nhập dữ liệu mẫu độc lập với Live'
-          : 'Chưa bật gửi Gmail thật \u2014 nút Gửi email chỉ lưu bản nháp kiểm thử.');
+      msg.textContent = env === 'pilot'
+        ? 'Môi trường Pilot đang bật chạy thử A\u2013Z \u2014 Sales tạo đơn/gửi thư mô phỏng & Kế toán tự nhập dữ liệu mẫu độc lập với Live'
+        : 'Chưa bật gửi Gmail thật \u2014 nút Gửi email chỉ lưu bản nháp kiểm thử.';
       pilotBanner.append(badge, msg);
     } else {
       pilotBanner.hidden = true;
       pilotBanner.removeAttribute('data-ops-pilot-e2e-banner');
+    }
+
+    syncLiveStatusPill();
+  }
+
+  function syncLiveStatusPill() {
+    const slots = viewHost.querySelectorAll('[data-ops-live-pill-slot="1"]');
+    for (const s of slots) s.innerHTML = '';
+    livePillFallbackBar.innerHTML = '';
+    livePillFallbackBar.hidden = true;
+
+    if (!canSeeLiveStatusPill(effectiveActor)) return;
+    const { isPre2027LiveSoftLaunch } = resolvePre2027LiveSoftLaunchInfo(bootstrapData);
+    if (!isPre2027LiveSoftLaunch) return;
+
+    if (slots.length > 0) {
+      const pill = renderOpsLiveStatusPill({ doc, bootstrapData, actor: effectiveActor, alignRight: false });
+      if (pill) slots[0].appendChild(pill);
+    } else {
+      const pill = renderOpsLiveStatusPill({ doc, bootstrapData, actor: effectiveActor, alignRight: true });
+      if (pill) {
+        livePillFallbackBar.appendChild(pill);
+        livePillFallbackBar.hidden = false;
+      }
     }
   }
 
@@ -3041,6 +3228,7 @@ export async function openOpsWorkspace({
 
       currentCleanup = cleanupFn;
       ensureBottomNavIntegrity();
+      syncLiveStatusPill();
 
       const targetScroll = navOpts?.isBack && Number.isFinite(Number(navOpts.restoreScrollTop))
         ? Math.max(0, Number(navOpts.restoreScrollTop))
@@ -3084,6 +3272,9 @@ export async function openOpsWorkspace({
     if (!managePop.hidden && !target?.closest?.('.ops-manage-wrap')) {
       managePop.hidden = true;
       manageBtn.setAttribute('aria-expanded', 'false');
+    }
+    if (!target?.closest?.('.ops-live-pill-wrap')) {
+      closeLivePillPopovers();
     }
   };
   const onCommentsUpdated = () => {
@@ -3209,7 +3400,10 @@ export async function openOpsWorkspace({
     onToast: (message, type = 'info') => showToast(message, type),
     onRefreshBootstrap: () => refreshBootstrap(),
     onRefreshNotifications: () => refreshOpsNotifications(),
-    onRefreshUnifiedCtvReqBadge: () => refreshUnifiedCtvReqBadge()
+    onRefreshUnifiedCtvReqBadge: () => refreshUnifiedCtvReqBadge(),
+    canSeeLiveStatusPill: () => canSeeLiveStatusPill(effectiveActor),
+    renderLiveStatusPill: (opts) => renderOpsLiveStatusPill({ doc, bootstrapData, actor: effectiveActor, ...(opts || {}) }),
+    syncLiveStatusPill: () => syncLiveStatusPill()
   };
 
   updateHeaderAndBanner();
