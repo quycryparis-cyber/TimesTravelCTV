@@ -897,9 +897,10 @@ test('TC05 (#16): 2-Source Voucher Engine Default OFF, Non-Retroactive policyVer
   assert.equal(partRetJson.nextStatus, 'USED');
   assert.equal(partRetJson.refundPoints, 0);
 
-  //    b) Full cancel while unexpired -> returns EXACT voucher code VC000002 (AVAILABLE), 0 extra points refunded!
+  //    b) Unconfirmed request full cancel while unexpired -> returns EXACT voucher code VC000002 (AVAILABLE), 0 extra points refunded!
+  //       (T26-M02 v6.10.9: confirmed order cancel moves to PENDING_REFUND_REVIEW; unconfirmed orderConfirmed:false auto-releases)
   const fullRet = await callApi(tokens.accountant, {
-    action: 'return_voucher_on_cancel', voucherCode: 'VC000002', orderCode: 'TIMESBK5001', isFullCancel: true
+    action: 'return_voucher_on_cancel', voucherCode: 'VC000002', orderCode: 'TIMESBK5001', isFullCancel: true, orderConfirmed: false
   }, t0 + 50 * 3600 * 1000);
   assert.equal(fullRet.status, 200);
   const fullRetJson = await fullRet.json();
@@ -909,10 +910,10 @@ test('TC05 (#16): 2-Source Voucher Engine Default OFF, Non-Retroactive policyVer
   assert.equal(fullRetJson.refundPoints, 0);
   assert.equal(platform.getDoc('portal_ctv_rewards/ctv_u1').usablePoints, 150);
 
-  //    c) Full cancel after 181 days (expired) -> EXPIRED, 0 extra points refunded!
+  //    c) Unconfirmed request full cancel after 181 days (expired) -> EXPIRED, 0 extra points refunded!
   const expTime = t0 + 181 * 86400 * 1000;
   const expRet = await callApi(tokens.accountant, {
-    action: 'return_voucher_on_cancel', voucherCode: 'VC000002', orderCode: 'TIMESBK5001', isFullCancel: true
+    action: 'return_voucher_on_cancel', voucherCode: 'VC000002', orderCode: 'TIMESBK5001', isFullCancel: true, orderConfirmed: false
   }, expTime);
   assert.equal(expRet.status, 200);
   const expRetJson = await expRet.json();
