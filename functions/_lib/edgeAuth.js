@@ -710,8 +710,22 @@ const CTV_APPROVAL_CACHE = new Map();
 const CTV_APPROVAL_INFLIGHT = new Map();
 const ACCOUNT_LOCK_CACHE = new Map();
 const ACCOUNT_LOCK_INFLIGHT = new Map();
+const CTV_LOCK_CACHE = new Map();
+const CTV_LOCK_INFLIGHT = new Map();
+const ACTIVE_DATA_ENV_CACHE = new Map();
 const ACCOUNT_LOCK_TTL_MS = 2000;
+const ACCOUNT_LOCK_STALE_GRACE_MS = 15000;
+const ACTIVE_DATA_ENV_TTL_MS = 5000;
 let GOOGLE_JWK_CACHE = { keys: null, expMs: 0 };
+
+export const CTV_LOCKED_MESSAGE_VI = 'Tài khoản thành viên của bạn đang tạm khóa. Vui lòng liên hệ Times Travel để được hỗ trợ.';
+
+export function buildCtvLockDocId(dataEnv = 'pilot', uid = '') {
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  const cleanUid = String(uid || '').trim().replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 96);
+  if (!cleanUid) return '';
+  return `ctv_${envTag}__${cleanUid}`;
+}
 
 export function clearEdgeAuthCachesForTest() {
   SA_TOKEN_CACHE.clear();
@@ -720,18 +734,65 @@ export function clearEdgeAuthCachesForTest() {
   CTV_APPROVAL_INFLIGHT.clear();
   ACCOUNT_LOCK_CACHE.clear();
   ACCOUNT_LOCK_INFLIGHT.clear();
+  CTV_LOCK_CACHE.clear();
+  CTV_LOCK_INFLIGHT.clear();
+  ACTIVE_DATA_ENV_CACHE.clear();
   GOOGLE_JWK_CACHE = { keys: null, expMs: 0 };
 }
 
-export function invalidateAccountLockCache(dataEnv = '') {
-  if (!dataEnv) {
+export function invalidateAccountLockCache(dataEnv = '', uid = '') {
+  if (!dataEnv && !uid) {
     ACCOUNT_LOCK_CACHE.clear();
+    CTV_LOCK_CACHE.clear();
     return;
   }
-  const docId = dataEnv === 'live' ? 'live_registry' : 'pilot_registry';
-  for (const key of Array.from(ACCOUNT_LOCK_CACHE.keys())) {
-    if (key.endsWith(`|${docId}`)) ACCOUNT_LOCK_CACHE.delete(key);
+  if (uid) {
+    const cleanUid = String(uid).trim();
+    for (const key of Array.from(CTV_LOCK_CACHE.keys())) {
+      if (key.endsWith(`__${cleanUid}`)) CTV_LOCK_CACHE.delete(key);
+    }
   }
+  if (dataEnv) {
+    const docId = dataEnv === 'live' ? 'live_registry' : 'pilot_registry';
+    const ctvPrefix = `|ctv_${dataEnv === 'live' ? 'live' : 'pilot'}__`;
+    for (const key of Array.from(ACCOUNT_LOCK_CACHE.keys())) {
+      if (key.endsWith(`|${docId}`)) ACCOUNT_LOCK_CACHE.delete(key);
+    }
+    for (const key of Array.from(CTV_LOCK_CACHE.keys())) {
+      if (key.includes(ctvPrefix)) CTV_LOCK_CACHE.delete(key);
+    }
+  }
+}
+
+export async function resolveActiveDataEnvCachedEdge(env, fetcher = fetch, { bypassCache = false } = {}) {
+  const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
+  const now = Date.now();
+  if (!bypassCache) {
+    const cached = ACTIVE_DATA_ENV_CACHE.get(projectId);
+    if (cached && cached.expMs > now) return cached.dataEnv;
+  }
+  if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
+    return env?.OPS_ACTIVE_DATA_ENV === 'live' ? 'live' : 'pilot';
+  }
+  try {
+    const saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/ops_system_config/default`;
+    const res = await fetcher(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${saToken}` }
+    });
+    if (res.ok) {
+      const doc = parseFirestoreDoc(await res.json().catch(() => null)) || {};
+      const resolved = doc.activeDataEnv === 'live' ? 'live' : 'pilot';
+      ACTIVE_DATA_ENV_CACHE.set(projectId, { dataEnv: resolved, expMs: Date.now() + ACTIVE_DATA_ENV_TTL_MS });
+      return resolved;
+    }
+  } catch {
+    // Fallback to cached or env default
+  }
+  const stale = ACTIVE_DATA_ENV_CACHE.get(projectId);
+  if (stale?.dataEnv) return stale.dataEnv;
+  return env?.OPS_ACTIVE_DATA_ENV === 'live' ? 'live' : 'pilot';
 }
 
 export async function getCachedGoogleSaAccessToken(env, scope, fetcher = fetch) {
@@ -757,14 +818,14 @@ export async function getCachedGoogleSaAccessToken(env, scope, fetcher = fetch) 
   return p;
 }
 
-async function fetchAccountLockRegistry(env, dataEnv = 'pilot', bypassCache = false, fetcher = fetch) {
+async function fetchAccountLockRegistry(env, dataEnv = 'pilot', bypassCache = false, fetcher = fetch, { failClosed = false } = {}) {
   const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
   const docId = dataEnv === 'live' ? 'live_registry' : 'pilot_registry';
   const cacheKey = `${projectId}|${docId}`;
   const now = Date.now();
+  const cached = ACCOUNT_LOCK_CACHE.get(cacheKey);
   if (!bypassCache) {
-    const cached = ACCOUNT_LOCK_CACHE.get(cacheKey);
-    if (cached && cached.expMs > now) return cached.data;
+    if (cached && cached.expMs > now) return { ok: true, data: cached.data };
     if (ACCOUNT_LOCK_INFLIGHT.has(cacheKey)) return ACCOUNT_LOCK_INFLIGHT.get(cacheKey);
   }
   const loader = (async () => {
@@ -777,21 +838,33 @@ async function fetchAccountLockRegistry(env, dataEnv = 'pilot', bypassCache = fa
       });
       if (res.status === 404) {
         const empty = { byEmail: {}, byUid: {} };
-        ACCOUNT_LOCK_CACHE.set(cacheKey, { data: empty, expMs: Date.now() + ACCOUNT_LOCK_TTL_MS });
-        return empty;
+        ACCOUNT_LOCK_CACHE.set(cacheKey, { data: empty, expMs: Date.now() + ACCOUNT_LOCK_TTL_MS, fetchedAt: Date.now() });
+        return { ok: true, data: empty };
       }
       if (!res.ok) {
-        return { byEmail: {}, byUid: {} };
+        if (!bypassCache && cached && (Date.now() - cached.fetchedAt) <= ACCOUNT_LOCK_STALE_GRACE_MS) {
+          return { ok: true, data: cached.data, stale: true };
+        }
+        if (failClosed) {
+          return { ok: false, unavailable: true, status: 503, upstreamStatus: res.status };
+        }
+        return { ok: true, data: { byEmail: {}, byUid: {} } };
       }
       const doc = parseFirestoreDoc(await res.json().catch(() => null)) || {};
       const data = {
         byEmail: (doc.byEmail && typeof doc.byEmail === 'object') ? doc.byEmail : {},
         byUid: (doc.byUid && typeof doc.byUid === 'object') ? doc.byUid : {}
       };
-      ACCOUNT_LOCK_CACHE.set(cacheKey, { data, expMs: Date.now() + ACCOUNT_LOCK_TTL_MS });
-      return data;
+      ACCOUNT_LOCK_CACHE.set(cacheKey, { data, expMs: Date.now() + ACCOUNT_LOCK_TTL_MS, fetchedAt: Date.now() });
+      return { ok: true, data };
     } catch {
-      return { byEmail: {}, byUid: {} };
+      if (!bypassCache && cached && (Date.now() - cached.fetchedAt) <= ACCOUNT_LOCK_STALE_GRACE_MS) {
+        return { ok: true, data: cached.data, stale: true };
+      }
+      if (failClosed) {
+        return { ok: false, unavailable: true, status: 503 };
+      }
+      return { ok: true, data: { byEmail: {}, byUid: {} } };
     } finally {
       if (!bypassCache) ACCOUNT_LOCK_INFLIGHT.delete(cacheKey);
     }
@@ -801,14 +874,114 @@ async function fetchAccountLockRegistry(env, dataEnv = 'pilot', bypassCache = fa
 }
 
 /**
- * 2-Tier Edge Account Lock Guard (v6.8.4 Item #10):
- *   - bypassCache: true  -> 0ms immediate check (Ops Workspace, Auth/Refresh, 6 backdoor APIs)
- *   - bypassCache: false -> 2000ms isolate RAM cache + inflight coalescing (catalog-edge 2,000 CTV scale)
- *   - Enforces both hard lock (`locked === true`) and post-unlock relogin (`iatSec < minIatSec`)
+ * v6.10.8 (T25-M01 — Hybrid O(1) Per-CTV Lock Doc Reader):
+ * Reads ops_account_locks/ctv_${dataEnv}__${uid} (< 450 bytes, never hits 1 MiB bottleneck).
+ * - Auth / Mutation paths (bypassCache: true, failClosed: true): Fail-Closed 503 on Firestore 5xx/timeout.
+ * - Read paths (catalog-edge): 2000ms TTL + inflight coalescing + 15000ms stale grace -> Fail-Closed 503 after 15s.
+ */
+async function fetchPerCtvLockDoc(env, dataEnv = 'pilot', uid = '', bypassCache = false, fetcher = fetch, { failClosed = false } = {}) {
+  const docId = buildCtvLockDocId(dataEnv, uid);
+  if (!docId) return { ok: true, entry: null };
+  const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
+  const cacheKey = `${projectId}|${docId}`;
+  const now = Date.now();
+  const cached = CTV_LOCK_CACHE.get(cacheKey);
+  if (!bypassCache) {
+    if (cached && cached.expMs > now) return { ok: true, entry: cached.entry };
+    if (CTV_LOCK_INFLIGHT.has(cacheKey)) return CTV_LOCK_INFLIGHT.get(cacheKey);
+  }
+  const loader = (async () => {
+    try {
+      const saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/ops_account_locks/${encodeURIComponent(docId)}`;
+      const res = await fetcher(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${saToken}` }
+      });
+      if (res.status === 404) {
+        CTV_LOCK_CACHE.set(cacheKey, { entry: null, expMs: Date.now() + ACCOUNT_LOCK_TTL_MS, fetchedAt: Date.now() });
+        return { ok: true, entry: null };
+      }
+      if (!res.ok) {
+        if (!bypassCache && cached && (Date.now() - cached.fetchedAt) <= ACCOUNT_LOCK_STALE_GRACE_MS) {
+          return { ok: true, entry: cached.entry, stale: true };
+        }
+        if (failClosed) {
+          return { ok: false, unavailable: true, status: 503, upstreamStatus: res.status };
+        }
+        return { ok: true, entry: null };
+      }
+      const entry = parseFirestoreDoc(await res.json().catch(() => null)) || null;
+      CTV_LOCK_CACHE.set(cacheKey, { entry, expMs: Date.now() + ACCOUNT_LOCK_TTL_MS, fetchedAt: Date.now() });
+      return { ok: true, entry };
+    } catch {
+      if (!bypassCache && cached && (Date.now() - cached.fetchedAt) <= ACCOUNT_LOCK_STALE_GRACE_MS) {
+        return { ok: true, entry: cached.entry, stale: true };
+      }
+      if (failClosed) {
+        return { ok: false, unavailable: true, status: 503 };
+      }
+      return { ok: true, entry: null };
+    } finally {
+      if (!bypassCache) CTV_LOCK_INFLIGHT.delete(cacheKey);
+    }
+  })();
+  if (!bypassCache) CTV_LOCK_INFLIGHT.set(cacheKey, loader);
+  return loader;
+}
+
+/**
+ * Layer 4 of CTV Lock (Live-only Identity Toolkit disableUser — strict Pilot Firewall!).
+ */
+export async function setFirebaseUserDisabledLiveOnly(env, { uid = '', disabled = true, dataEnv = 'pilot' } = {}, fetcher = fetch) {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return { ok: false, status: 400, error: 'MISSING_UID' };
+  if (String(dataEnv || 'pilot').trim().toLowerCase() !== 'live') {
+    return { ok: true, skipped: true, reason: 'PILOT_FIREWALL_NO_IDENTITY_TOOLKIT' };
+  }
+  if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
+    return { ok: false, skipped: true, error: 'SA_NOT_CONFIGURED', fallbackLayersActive: true };
+  }
+  try {
+    const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
+    const idToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/identitytoolkit', fetcher);
+    const url = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts:update`;
+    const res = await fetcher(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ localId: cleanUid, disableUser: Boolean(disabled) })
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      return {
+        ok: false,
+        status: res.status,
+        error: res.status === 403 ? 'IDENTITY_TOOLKIT_IAM_REQUIRED' : `IDENTITY_TOOLKIT_HTTP_${res.status}`,
+        detail: txt.slice(0, 200),
+        fallbackLayersActive: true
+      };
+    }
+    return { ok: true, status: 200, uid: cleanUid, disabled: Boolean(disabled), liveApplied: true };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'IDENTITY_TOOLKIT_REQUEST_FAILED',
+      detail: String(err?.message || '').slice(0, 200),
+      fallbackLayersActive: true
+    };
+  }
+}
+
+/**
+ * 2-Tier + Hybrid O(1) Edge Account Lock Guard (v6.8.4 Item #10 + v6.10.8 T25-M01):
+ *   - Resolves activeDataEnv automatically when dataEnv is omitted (fixes legacy hardcoded 'pilot' bug!).
+ *   - Checks BOTH staff registry (ops_account_locks/${env}_registry) AND per-CTV O(1) doc (ops_account_locks/ctv_${env}__${uid}).
+ *   - Supports failClosed: true -> returns { locked: true, unavailable: true, status: 503, error: 'AUTH_LOCK_CHECK_UNAVAILABLE' }.
  */
 export async function assertNotLoginLockedEdge(
   env,
-  { email = '', uid = '', iatSec = 0, dataEnv = 'pilot', bypassCache = false } = {},
+  { email = '', uid = '', iatSec = 0, dataEnv = '', bypassCache = false, failClosed = false, checkCtvPerDoc = true } = {},
   fetcher = fetch
 ) {
   const emailLower = String(email || '').trim().toLowerCase();
@@ -819,18 +992,74 @@ export async function assertNotLoginLockedEdge(
   if (!emailLower && (!uidClean || uidClean.startsWith('ctv_code_'))) {
     return { locked: false, skipped: true };
   }
-  const reg = await fetchAccountLockRegistry(env, dataEnv, bypassCache, fetcher);
+
+  const resolvedEnv = (dataEnv === 'live' || dataEnv === 'pilot')
+    ? dataEnv
+    : await resolveActiveDataEnvCachedEdge(env, fetcher, { bypassCache: false });
+
+  // 1. O(1) Per-CTV Lock Check (priority for personal CTV UIDs)
+  if (checkCtvPerDoc !== false && uidClean && !uidClean.startsWith('ctv_code_')) {
+    const ctvLockRes = await fetchPerCtvLockDoc(env, resolvedEnv, uidClean, bypassCache, fetcher, { failClosed });
+    if (ctvLockRes.unavailable) {
+      return {
+        locked: true,
+        unavailable: true,
+        status: 503,
+        error: 'AUTH_LOCK_CHECK_UNAVAILABLE',
+        reason: 'Không thể xác minh trạng thái tài khoản lúc này. Vui lòng thử lại sau.'
+      };
+    }
+    const ctvEntry = ctvLockRes.entry;
+    if (ctvEntry && typeof ctvEntry === 'object') {
+      if (ctvEntry.locked === true) {
+        return {
+          locked: true,
+          status: 403,
+          error: 'ACCOUNT_LOGIN_LOCKED',
+          reason: String(ctvEntry.reason || CTV_LOCKED_MESSAGE_VI),
+          ctvUid: uidClean,
+          clearCookieHeader: buildSessionCookieHeader('', { clear: true })
+        };
+      }
+      const ctvMinIat = Number(ctvEntry.minIatSec || 0);
+      const tokenIat = Number(iatSec || 0);
+      if (ctvMinIat > 0 && tokenIat > 0 && tokenIat < ctvMinIat) {
+        return {
+          locked: true,
+          status: 403,
+          error: 'ACCOUNT_LOGIN_LOCKED',
+          reason: CTV_LOCKED_MESSAGE_VI,
+          ctvUid: uidClean,
+          clearCookieHeader: buildSessionCookieHeader('', { clear: true })
+        };
+      }
+    }
+  }
+
+  // 2. Staff / Legacy Registry Check (ops_account_locks/${env}_registry)
+  const regRes = await fetchAccountLockRegistry(env, resolvedEnv, bypassCache, fetcher, { failClosed });
+  if (regRes.unavailable) {
+    return {
+      locked: true,
+      unavailable: true,
+      status: 503,
+      error: 'AUTH_LOCK_CHECK_UNAVAILABLE',
+      reason: 'Không thể xác minh trạng thái tài khoản lúc này. Vui lòng thử lại sau.'
+    };
+  }
+  const reg = regRes.data || { byEmail: {}, byUid: {} };
   const entry = (emailLower && reg.byEmail?.[emailLower])
     || (uidClean && reg.byUid?.[uidClean])
     || null;
   if (!entry || typeof entry !== 'object') {
-    return { locked: false };
+    return { locked: false, dataEnv: resolvedEnv };
   }
   if (entry.locked === true) {
     return {
       locked: true,
+      status: 403,
       error: 'ACCOUNT_LOGIN_LOCKED',
-      reason: String(entry.reason || 'Tài khoản đã bị Quản trị khóa đăng nhập. Vui lòng liên hệ Quản trị viên.'),
+      reason: String(entry.reason || (entry.accountType === 'ctv' ? CTV_LOCKED_MESSAGE_VI : 'Tài khoản đã bị Quản trị khóa đăng nhập. Vui lòng liên hệ Quản trị viên.')),
       staffId: String(entry.staffId || ''),
       clearCookieHeader: buildSessionCookieHeader('', { clear: true })
     };
@@ -840,19 +1069,20 @@ export async function assertNotLoginLockedEdge(
   if (minIatSec > 0 && tokenIat > 0 && tokenIat < minIatSec) {
     return {
       locked: true,
+      status: 403,
       error: 'ACCOUNT_LOGIN_LOCKED',
       reason: 'Phiên đăng nhập cũ đã hết hiệu lực sau khi mở khóa tài khoản. Vui lòng đăng nhập lại.',
       staffId: String(entry.staffId || ''),
       clearCookieHeader: buildSessionCookieHeader('', { clear: true })
     };
   }
-  return { locked: false };
+  return { locked: false, dataEnv: resolvedEnv };
 }
 
 export async function verifyFirebaseIdTokenAndLockEdge(
   idToken,
   env,
-  { bypassCache = true, dataEnv = 'pilot' } = {},
+  { bypassCache = true, dataEnv = '', failClosed = false } = {},
   fetcher = fetch
 ) {
   const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
@@ -1112,6 +1342,17 @@ export async function authenticateEdgeReader(request, env, fetcher = fetch) {
           };
         }
       }
+      if (verified.approvalStatus === 'LOCKED') {
+        return {
+          ok: false,
+          status: 403,
+          error: 'ACCOUNT_LOGIN_LOCKED',
+          reason: CTV_LOCKED_MESSAGE_VI,
+          clearCookieHeader: buildSessionCookieHeader('', { clear: true }),
+          uid: verified.uid,
+          email: verified.email
+        };
+      }
       if (
         verified.ctvAccess === false
         || verified.ctvApproved === false
@@ -1135,6 +1376,17 @@ export async function authenticateEdgeReader(request, env, fetcher = fetch) {
       ) {
         const fsApproval = await resolveBearerCtvApprovalFromFirestore(verified.uid, env, fetcher);
         if (!fsApproval.approved) {
+          if (String(fsApproval.approvalStatus || '').toUpperCase() === 'LOCKED') {
+            return {
+              ok: false,
+              status: 403,
+              error: 'ACCOUNT_LOGIN_LOCKED',
+              reason: CTV_LOCKED_MESSAGE_VI,
+              clearCookieHeader: buildSessionCookieHeader('', { clear: true }),
+              uid: verified.uid,
+              email: verified.email
+            };
+          }
           return {
             ok: false,
             status: 403,

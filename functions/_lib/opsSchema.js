@@ -20,6 +20,8 @@ export const OPS_COLLECTIONS = Object.freeze({
   SUPPLIERS: 'ops_suppliers',
   FACILITIES: 'ops_facilities',
   CUSTOMERS: 'ops_customers',
+  CUSTOMER_SALES_LINKS: 'ops_customer_sales_links',
+  CUSTOMER_CARE_LOGS: 'ops_customer_care_logs',
   ORDERS: 'ops_orders',
   ORDER_ITEMS: 'ops_order_items',
   EMAIL_THREADS: 'ops_email_threads',
@@ -2237,6 +2239,145 @@ export const LAN_ANH_STAFF_ID = 'NV005';
 export const TAX_ACCOUNTANT_STAFF_ID = 'NV006';
 export const PAYMENT_ACCOUNTANT_STAFF_ID = 'NV007';
 export const FOUNDER_SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
+export const CTV_LOCKED_MESSAGE_VI = 'Tài khoản thành viên của bạn đang tạm khóa. Vui lòng liên hệ Times Travel để được hỗ trợ.';
+
+export function buildCtvAccountLockDocId(dataEnv = 'pilot', uid = '') {
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  const cleanUid = cleanOpsDocId(String(uid || '').trim(), 96);
+  if (!cleanUid) return '';
+  return `ctv_${envTag}__${cleanUid}`;
+}
+
+/**
+ * v6.10.8 (T25-M01 + T26-M01 — Wave 0 Strict 5-Role CRM Access Guard):
+ * - Founder / SuperAdmin: scope='all', canExportReport=true, canLockCtv=true
+ * - Sales & Branch Manager: scope='self' ONLY (ZERO branch-wide sharing!)
+ * - 3 Accountant subroles (NV005, NV006, NV007), Product, IT, CTV, Departed/Inactive staff -> 403 CRM_FORBIDDEN
+ * - On Live: blocked (403 CRM_LIVE_DISABLED_AWAITING_FOUNDER_SIGNOFF) unless crmEnabledLive === true!
+ */
+export function canActorAccessCrm(actor, { dataEnv = 'pilot', crmEnabledLive = false } = {}) {
+  if (!actor || typeof actor !== 'object') {
+    return { allowed: false, scope: 'none', status: 401, error: 'AUTH_REQUIRED', canExportReport: false, canLockCtv: false };
+  }
+  const envTag = String(dataEnv || 'pilot').trim().toLowerCase();
+  if (envTag === 'live' && crmEnabledLive !== true) {
+    return {
+      allowed: false,
+      scope: 'none',
+      status: 403,
+      error: 'CRM_LIVE_DISABLED_AWAITING_FOUNDER_SIGNOFF',
+      message: 'Phân hệ Khách hàng (CRM) đang tạm khóa trên Live để chờ Founder duyệt bằng chứng bảo mật 5 vai trên Pilot.',
+      canExportReport: false,
+      canLockCtv: false
+    };
+  }
+  const statusLower = String(actor.status || actor.trangThai || '').trim().toLowerCase();
+  if (
+    actor.active === false
+    || actor.departed === true
+    || actor.isDeleted === true
+    || actor.loginLocked === true
+    || ['inactive', 'departed', 'resigned', 'locked', 'deleted', 'disabled', 'nghi viec', 'nghỉ việc'].includes(statusLower)
+  ) {
+    return {
+      allowed: false,
+      scope: 'none',
+      status: 403,
+      error: 'CRM_STAFF_INACTIVE_FORBIDDEN',
+      message: 'Tài khoản nhân sự đã khóa hoặc nghỉ việc — thu hồi quyền truy cập CRM ngay lập tức.',
+      canExportReport: false,
+      canLockCtv: false
+    };
+  }
+
+  // Real Founder / SuperAdmin (full CRM + 0-PII export + CTV lock)
+  if (canActorActAsFounder(actor)) {
+    return {
+      allowed: true,
+      scope: 'all',
+      status: 200,
+      error: '',
+      readOnly: false,
+      canExportReport: true,
+      canLockCtv: true,
+      canManageMergeQueue: true
+    };
+  }
+  // Pilot Persona preview for Founder (read-only on Pilot only)
+  if (envTag === 'pilot' && String(actor.pilotPersonaActive || '').toLowerCase() === 'founder') {
+    return {
+      allowed: true,
+      scope: 'all',
+      status: 200,
+      error: '',
+      readOnly: true,
+      canExportReport: true,
+      canLockCtv: false,
+      canManageMergeQueue: false
+    };
+  }
+
+  // Hard block 3 Accountant subroles (NV005, NV006, NV007), Product, IT, CTV
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  const subrole = String(actor.accountingSubrole || '').trim().toLowerCase();
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  const isAccountantRole = Boolean(
+    actor.isAccountant === true
+    || actor.isStrictAccountant === true
+    || actor.isGeneralAccountant === true
+    || actor.isTaxAccountant === true
+    || actor.isPaymentAccountant === true
+    || staffId === LAN_ANH_STAFF_ID
+    || staffId === TAX_ACCOUNTANT_STAFF_ID
+    || staffId === PAYMENT_ACCOUNTANT_STAFF_ID
+    || ['accountant_general', 'accountant_tax', 'accountant_payment'].includes(subrole)
+    || ['accountant', 'ops_accountant', 'accountant_general', 'accountant_tax', 'accountant_payment', 'ops_vat_only', 'ops_payment_only', 'ke_toan'].includes(role)
+    || ['accountant', 'accountant_tax', 'accountant_payment'].includes(persona)
+  );
+  const isBlockedNonSalesRole = Boolean(
+    isAccountantRole
+    || actor.isProduct === true
+    || actor.isCtv === true
+    || ['product', 'product_staff', 'ops_product', 'it', 'ctv', 'guest', 'quick_code', 'access_code'].includes(role)
+    || ['product', 'ctv'].includes(persona)
+  );
+  if (isBlockedNonSalesRole) {
+    return {
+      allowed: false,
+      scope: 'none',
+      status: 403,
+      error: 'CRM_FORBIDDEN',
+      message: 'Vai trò hiện tại không có quyền truy cập phân hệ Khách hàng (CRM).',
+      canExportReport: false,
+      canLockCtv: false
+    };
+  }
+
+  // Sales & Branch Manager -> strictly scope='self' ONLY (0 branch-wide sharing per T25-M01 & T26-M01!)
+  if (['sales', 'ops_sales', 'sale', 'manager', 'ops_manager', 'agm', 'team_lead', 'operator', 'ops_operator'].includes(role) || actor.isManager === true || actor.isSales === true) {
+    return {
+      allowed: true,
+      scope: 'self',
+      status: 200,
+      error: '',
+      readOnly: actor.isPersonaReadOnly === true,
+      canExportReport: false,
+      canLockCtv: false,
+      canManageMergeQueue: false
+    };
+  }
+
+  return {
+    allowed: false,
+    scope: 'none',
+    status: 403,
+    error: 'CRM_FORBIDDEN',
+    message: 'Tài khoản không có quyền truy cập phân hệ Khách hàng (CRM).',
+    canExportReport: false,
+    canLockCtv: false
+  };
+}
 
 export function isLanAnhInternalAccountant(actorOrEmail) {
   const email = typeof actorOrEmail === 'string'

@@ -1283,6 +1283,49 @@ export class FirestoreCatalog {
 
   async listCtvAccounts(idToken) {
     if (!idToken) return [];
+    // v6.10.8 (T25-M01 Wave 0): Route via Edge API first so portal_ctv_accounts allow list can stay SuperAdmin-only.
+    try {
+      const origin = String(globalThis?.location?.origin || '');
+      const canUseEdge = Boolean(origin && !origin.includes('github.io') && /^https?:\/\//i.test(origin));
+      if (canUseEdge) {
+        const edgeRes = await this.fetcher('/api/loyalty-ledger', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + idToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'admin_overview' }),
+          credentials: 'omit',
+          cache: 'no-store',
+          signal: AbortSignal.timeout(this.signalMs)
+        });
+        if (edgeRes?.ok) {
+          const edgeJson = await edgeRes.json().catch(() => null);
+          const edgeList = Array.isArray(edgeJson?.accounts)
+            ? edgeJson.accounts
+            : (Array.isArray(edgeJson?.ctvAccounts) ? edgeJson.ctvAccounts : null);
+          if (Array.isArray(edgeList)) {
+            return edgeList.map((f) => ({
+              uid: String(f.uid || f.ctvUid || ''),
+              email: String(f.email || ''),
+              fullName: String(f.fullName || f.name || ''),
+              phone: String(f.phone || ''),
+              area: String(f.area || ''),
+              inviteCode: String(f.inviteCode || ''),
+              otpVerified: Boolean(f.otpVerified),
+              otpChannel: String(f.otpChannel || ''),
+              otpFallbackManual: Boolean(f.otpFallbackManual),
+              approvalStatus: String(f.approvalStatus || 'PENDING_APPROVAL'),
+              assignedSalesEmail: String(f.assignedSalesEmail || ''),
+              assignedSalesName: String(f.assignedSalesName || ''),
+              approvedBy: String(f.approvedBy || ''),
+              approvedAt: String(f.approvedAt || ''),
+              createdAt: String(f.createdAt || ''),
+              updatedAt: String(f.updatedAt || '')
+            })).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+          }
+        }
+      }
+    } catch (_) {
+      // Fallback below for SuperAdmin / non-edge environments
+    }
     const res = await this.fetcher(`${this.base}/portal_ctv_accounts?pageSize=150`, {
       method: 'GET',
       headers: { Authorization: 'Bearer ' + idToken },

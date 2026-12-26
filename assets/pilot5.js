@@ -885,8 +885,28 @@ function writeSessionHint(acc){
  }catch{}
 }
 function clearSessionHint(){try{localStorage.removeItem(SESSION_HINT_KEY);sessionStorage.removeItem(SESSION_HINT_KEY);}catch{}}
+const CTV_LOCKED_MESSAGE_VI='Tài khoản thành viên của bạn đang tạm khóa. Vui lòng liên hệ Times Travel để được hỗ trợ.';
+const CTV_LOCK_BC_NAME='tt_ctv_session_lock';
+const CTV_LOCK_STORAGE_KEY='tt_ctv_session_lock_evt';
+let ctvLockBroadcastChannel=null;
+function broadcastAccountLockedToOtherTabs(message){
+ const msg=String(message||CTV_LOCKED_MESSAGE_VI);
+ const payload={type:'CTV_LOCKED',message:msg,ts:Date.now()};
+ try{
+  if(typeof globalThis.BroadcastChannel==='function'){
+   if(!ctvLockBroadcastChannel)ctvLockBroadcastChannel=new globalThis.BroadcastChannel(CTV_LOCK_BC_NAME);
+   ctvLockBroadcastChannel.postMessage(payload);
+  }
+ }catch(_){}
+ try{
+  if(globalThis.localStorage){
+   globalThis.localStorage.setItem(CTV_LOCK_STORAGE_KEY,JSON.stringify(payload));
+   globalThis.localStorage.removeItem(CTV_LOCK_STORAGE_KEY);
+  }
+ }catch(_){}
+}
 function showLockedAccountBannerInGate(message){
- const msg=String(message||'Tài khoản đã bị Quản trị khóa đăng nhập. Vui lòng liên hệ Quản trị viên.');
+ const msg=String(message||CTV_LOCKED_MESSAGE_VI);
  const gate=$('tt-auth-gate');
  if(gate){
   let banner=$('tt-account-locked-banner');
@@ -964,6 +984,11 @@ async function resolveAdminAccess({forceRefresh=false}={}){
    return adminAccess;
   }
   const effectiveCtvAcc=ctvAcc||(adminAccess.ctvAccount?.uid===u.uid?adminAccess.ctvAccount:null);
+  if(effectiveCtvAcc&&(String(effectiveCtvAcc.approvalStatus||'').toUpperCase()==='LOCKED'||effectiveCtvAcc.loginLocked===true)){
+   adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email,ctvAccount:effectiveCtvAcc};
+   dispatchAccountLockedEvent(effectiveCtvAcc.lockReason||CTV_LOCKED_MESSAGE_VI);
+   return adminAccess;
+  }
   adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email,ctvAccount:effectiveCtvAcc};
   const ctvOk=isCtvAccountApproved(effectiveCtvAcc,adminAccess);
   if(!ctvOk){
@@ -2440,6 +2465,9 @@ export async function initP5(opts={}){
    if(!rp){
     clearSessionHint();
     clearAppState();
+    if(!detail.fromCrossTab){
+     broadcastAccountLockedToOtherTabs(msg);
+    }
    }
    try{await client?.logout?.();}catch(_){}
    tabSeq++;profile=null;codeUnlocked=false;gateUserInteracting=false;openedFromGuestHero=false;
@@ -2460,6 +2488,39 @@ export async function initP5(opts={}){
   }
   lockedAccountHandlerRef=ev=>{handleAccountLockedSignOut(ev?.detail||{});};
   globalThis.window.addEventListener('times-account-locked',lockedAccountHandlerRef);
+  try{
+   if(typeof globalThis.BroadcastChannel==='function'){
+    if(!ctvLockBroadcastChannel)ctvLockBroadcastChannel=new globalThis.BroadcastChannel(CTV_LOCK_BC_NAME);
+    ctvLockBroadcastChannel.onmessage=ev=>{
+     const d=ev?.data||{};
+     if(d.type==='CTV_LOCKED')handleAccountLockedSignOut({message:d.message||CTV_LOCKED_MESSAGE_VI,fromCrossTab:true});
+    };
+   }
+  }catch(_){}
+  globalThis.window.addEventListener('storage',ev=>{
+   if(ev?.key===CTV_LOCK_STORAGE_KEY&&ev?.newValue){
+    try{
+     const d=JSON.parse(ev.newValue);
+     if(d?.type==='CTV_LOCKED')handleAccountLockedSignOut({message:d.message||CTV_LOCKED_MESSAGE_VI,fromCrossTab:true});
+    }catch(_){}
+   }
+  });
+  if(typeof globalThis.document?.addEventListener==='function'){
+   globalThis.document.addEventListener('visibilitychange',()=>{
+    if(globalThis.document.visibilityState!=='visible')return;
+    const u=client?.auth?.currentUser;
+    if(!u||adminAccess.isSuperAdmin||adminAccess.isAdmin||!isEdgeOrigin())return;
+    if(typeof getFetcher()==='function'){
+     getFetcher()('/api/ctv-refresh',{method:'POST',credentials:'include',cache:'no-store'})
+      .then(async r=>{
+       if(r.status===403){
+        const d=await r.json().catch(()=>null);
+        if(isAccountLoginLockedError(d,r.status))dispatchAccountLockedEvent(d?.message||CTV_LOCKED_MESSAGE_VI);
+       }
+      }).catch(()=>{});
+    }
+   });
+  }
   if(quickCodeRevokedHandlerRef&&typeof globalThis.window.removeEventListener==='function'){
    globalThis.window.removeEventListener('times-quick-code-revoked',quickCodeRevokedHandlerRef);
   }

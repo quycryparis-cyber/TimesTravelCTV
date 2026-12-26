@@ -7,6 +7,7 @@
 import {
   SESSION_COOKIE_NAME,
   DEFAULT_QUICK_CODE_EPOCH,
+  CTV_LOCKED_MESSAGE_VI,
   normalizeStaffCodeInput,
   parseCookies,
   verifyHmacToken,
@@ -40,6 +41,13 @@ export async function onRequestPost(context) {
   }
 
   const sessStatus = String(session.approvalStatus || '').trim().toUpperCase();
+  if (sessStatus === 'LOCKED') {
+    return jsonResponse(
+      { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: CTV_LOCKED_MESSAGE_VI },
+      403,
+      { 'Set-Cookie': buildSessionCookieHeader('', { clear: true }) }
+    );
+  }
   if (
     session.approved === false
     || session.ctvAccess === false
@@ -72,13 +80,21 @@ export async function onRequestPost(context) {
       email: String(session.email || '').toLowerCase(),
       uid: session.uid,
       iatSec: Number(session.iat || 0),
-      bypassCache: true
+      bypassCache: true,
+      failClosed: true,
+      checkCtvPerDoc: true
     },
     fetcher
   );
+  if (lockCheck.unavailable) {
+    return jsonResponse(
+      { ok: false, error: 'AUTH_LOCK_CHECK_UNAVAILABLE', message: lockCheck.reason },
+      503
+    );
+  }
   if (lockCheck.locked) {
     return jsonResponse(
-      { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: lockCheck.reason },
+      { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: lockCheck.reason || CTV_LOCKED_MESSAGE_VI },
       403,
       { 'Set-Cookie': lockCheck.clearCookieHeader }
     );
@@ -98,6 +114,13 @@ export async function onRequestPost(context) {
       if (fsRes.ok) {
         const ctvDoc = parseFirestoreDoc(await fsRes.json().catch(() => null));
         const liveStatus = String(ctvDoc?.approvalStatus || '').trim().toUpperCase();
+        if (ctvDoc && (liveStatus === 'LOCKED' || ctvDoc.loginLocked === true)) {
+          return jsonResponse(
+            { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', approvalStatus: 'LOCKED', message: CTV_LOCKED_MESSAGE_VI },
+            403,
+            { 'Set-Cookie': buildSessionCookieHeader('', { clear: true }) }
+          );
+        }
         if (ctvDoc && liveStatus && liveStatus !== 'APPROVED') {
           return jsonResponse({ ok: false, error: 'ACCOUNT_PENDING_APPROVAL', approvalStatus: liveStatus }, 403, {
             'Set-Cookie': buildSessionCookieHeader('', { clear: true })

@@ -1693,10 +1693,32 @@ export function renderDesignStudio(container, ctx) {
       (async () => {
         try {
           const tok = await ctx.getAdminToken?.();
+          const loadCtvAccountsViaEdge = async () => {
+            if (!can('approve_ctv')) return state.ctvAccounts || [];
+            // v6.10.8 (T25-M01): Prefer Edge API over direct Firestore portal_ctv_accounts list
+            if (tok && typeof fetch === 'function') {
+              try {
+                const res = await fetch('/api/loyalty-ledger', {
+                  method: 'POST',
+                  headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ action: 'admin_overview' }),
+                  credentials: 'omit',
+                  cache: 'no-store'
+                });
+                if (res?.ok) {
+                  const data = await res.json().catch(() => null);
+                  const arr = Array.isArray(data?.accounts) ? data.accounts : (Array.isArray(data?.ctvAccounts) ? data.ctvAccounts : null);
+                  if (Array.isArray(arr)) return arr;
+                }
+              } catch (_) {}
+            }
+            if (typeof ctx.firestore?.listCtvAccounts === 'function') {
+              return ctx.firestore.listCtvAccounts(tok).catch(() => []);
+            }
+            return state.ctvAccounts || [];
+          };
           const [ctvs, invites, staff] = await Promise.all([
-            can('approve_ctv') && typeof ctx.firestore?.listCtvAccounts === 'function'
-              ? ctx.firestore.listCtvAccounts(tok).catch(() => [])
-              : Promise.resolve(state.ctvAccounts || []),
+            loadCtvAccountsViaEdge(),
             can('approve_ctv') && typeof ctx.firestore?.listCtvInviteCodes === 'function'
               ? ctx.firestore.listCtvInviteCodes(tok).catch(() => [])
               : Promise.resolve(state.ctvInviteCodes || []),

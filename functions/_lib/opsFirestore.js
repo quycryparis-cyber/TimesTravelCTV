@@ -11,6 +11,7 @@ import { buildStrictPersonaActor, computeRealActorTechnicalAdmin } from './perso
 import {
   verifyFirebaseIdTokenEdge,
   assertNotLoginLockedEdge,
+  resolveActiveDataEnvCachedEdge,
   getCachedGoogleSaAccessToken,
   parseFirestoreDoc,
   toFirestoreValue,
@@ -34,6 +35,9 @@ import {
   canActorApproveOutsidePaymentVoucher,
   canActorDisburseApprovedPc,
   canActorLockCtvOrderLoyalty,
+  canActorAccessCrm,
+  buildCtvAccountLockDocId,
+  CTV_LOCKED_MESSAGE_VI,
   isTimesCompanyDomainEmail,
   normalizeCustomerTypeV6812,
   normalizeNotificationThresholds,
@@ -50,7 +54,10 @@ export {
   canActorCreateOutsideVoucher,
   canActorApproveOutsidePaymentVoucher,
   canActorDisburseApprovedPc,
-  canActorLockCtvOrderLoyalty
+  canActorLockCtvOrderLoyalty,
+  canActorAccessCrm,
+  buildCtvAccountLockDocId,
+  CTV_LOCKED_MESSAGE_VI
 };
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
@@ -386,6 +393,8 @@ export async function loadOpsSystemConfig(env, saToken, fetcher = fetch) {
   }
   return {
     activeDataEnv,
+    crmEnabledLive: d.crmEnabledLive === true,
+    crmEnabledEffective: activeDataEnv === 'pilot' || d.crmEnabledLive === true,
     gmailSendMode,
     counterMode: activeDataEnv === 'live' && d.counterMode === 'live_locked' ? 'live_locked' : 'pilot_seeded',
     liveAccountingStartDate: String(d.liveAccountingStartDate || '2027-01-01').slice(0, 10),
@@ -425,11 +434,20 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   const email = verified.email.toLowerCase();
   const isSuperAdmin = verified.isSuperAdmin === true || email === SUPER_ADMIN_EMAIL;
   const saToken = await getSaToken(env, fetcher);
+  const resolvedLockEnv = await resolveActiveDataEnvCachedEdge(env, fetcher).catch(() => 'pilot');
   const lockCheck = await assertNotLoginLockedEdge(
     env,
-    { email, uid: verified.uid, iatSec: verified.iat, dataEnv: 'pilot', bypassCache: true },
+    { email, uid: verified.uid, iatSec: verified.iat, dataEnv: resolvedLockEnv, bypassCache: true },
     fetcher
   );
+  if (lockCheck.unavailable) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'AUTH_LOCK_CHECK_UNAVAILABLE',
+      message: lockCheck.reason
+    };
+  }
   if (lockCheck.locked) {
     return {
       ok: false,
