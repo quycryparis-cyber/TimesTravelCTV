@@ -43,7 +43,7 @@ export function buildStandardCorsHeaders(origin, methods = 'GET, POST, OPTIONS')
   };
 }
 export const SESSION_COOKIE_NAME = 'tt_ctv_sess';
-export const SESSION_TTL_SEC = 90 * 24 * 3600; // 90 days (Safari ITP safe via server HttpOnly cookie)
+export const SESSION_TTL_SEC = 400 * 24 * 3600; // 400 days RFC 6265bis max + sliding renewal on /api/ctv-refresh (effectively permanent until explicit sign-out or admin lock)
 export const REVOKED_ACCESS_CODES = Object.freeze(['MAIHAIDANG', 'TIMES160120']);
 export const DEFAULT_QUICK_ACCESS_CODE = 'TIMESTRAVEL2027';
 export const DEFAULT_PUBLIC_SIGNUP_CODE = '';

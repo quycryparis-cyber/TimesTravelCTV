@@ -6,11 +6,13 @@
  */
 import {
   SESSION_COOKIE_NAME,
+  SESSION_TTL_SEC,
   DEFAULT_QUICK_CODE_EPOCH,
   CTV_LOCKED_MESSAGE_VI,
   normalizeStaffCodeInput,
   parseCookies,
   verifyHmacToken,
+  signHmacToken,
   parseCtvCodesConfig,
   mintFirebaseCustomToken,
   assertNotLoginLockedEdge,
@@ -147,6 +149,27 @@ export async function onRequestPost(context) {
     ...(session.email ? { email: String(session.email).toLowerCase() } : {})
   });
 
+  // Sliding 400-day HttpOnly cookie renewal: active users who checked "Ghi nhớ đăng nhập" stay signed in indefinitely
+  // until explicit sign-out, admin lock, or epoch rotation.
+  const shouldSlideCookie = session.remember !== false;
+  const extraHeaders = {};
+  if (shouldSlideCookie && secret) {
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const renewedPayload = {
+        ...session,
+        remember: true,
+        ...(staffCode ? { staffCode } : {}),
+        iat: nowSec,
+        exp: nowSec + SESSION_TTL_SEC
+      };
+      const renewedToken = await signHmacToken(renewedPayload, secret);
+      extraHeaders['Set-Cookie'] = buildSessionCookieHeader(renewedToken, { remember: true });
+    } catch {
+      // Keep existing valid cookie if re-signing fails unexpectedly
+    }
+  }
+
   return jsonResponse({
     ok: true,
     customToken,
@@ -156,7 +179,7 @@ export async function onRequestPost(context) {
     ...(sessIsQuick ? { isQuickCode: true, quickCodeEpoch: currentQuickCodeEpoch } : {}),
     ...(staffCode ? { staffCode } : {}),
     ...(isPersonal ? { kind: 'personal', uid: session.uid, email: session.email || '' } : {})
-  });
+  }, 200, extraHeaders);
 }
 
 export async function onRequestDelete() {

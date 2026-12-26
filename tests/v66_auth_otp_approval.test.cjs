@@ -456,7 +456,7 @@ test('v6.6 Auth 3: Server 403 Lock on PENDING_APPROVAL/REJECTED + Legacy Grace R
   assert.equal(updatedClaimsByUid.uid_legacy.ctvAccess, true);
   assert.equal(updatedClaimsByUid.uid_legacy.ctvApproved, true);
   const legacyCookie = syncLegacyRes.headers.get('Set-Cookie') || '';
-  assert.ok(legacyCookie.includes('HttpOnly') && legacyCookie.includes('Max-Age=7776000'));
+  assert.ok(legacyCookie.includes('HttpOnly') && legacyCookie.includes('Max-Age=34560000'));
 
   // 3. 90-day personal cookie refreshes via /api/ctv-refresh on iOS Safari; revokes immediately if later REJECTED
   const syncApprovedRes = await syncClaimsPost({

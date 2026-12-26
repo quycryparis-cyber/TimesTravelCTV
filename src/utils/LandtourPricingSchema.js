@@ -1025,12 +1025,16 @@ function splitCleanLandtourBlockLines(rawVal) {
   const out = [];
   const seen = new Set();
   for (const rawLine of joined.split(/\r?\n/)) {
-    const clean = stripLandtourBulletPrefix(rawLine);
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
+    // Also split inline bullet-delimited items ("A • B • C") onto separate lines so Web mirrors Sheet line breaks cleanly
+    const bulletParts = String(rawLine || '').split(/\s+[\u2022\u25AA\u25CF]\s+/u);
+    for (const part of bulletParts) {
+      const clean = stripLandtourBulletPrefix(part);
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
   }
   return out;
 }

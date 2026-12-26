@@ -97,6 +97,7 @@ export async function onRequestPost(context) {
     ...(isQuickCode ? { isQuickCode: true, quickCodeEpoch, sid } : {})
   });
 
+  const remember = body?.remember !== false;
   const cookiePayload = {
     uid,
     group: matched.group,
@@ -105,11 +106,11 @@ export async function onRequestPost(context) {
     ctvApproved: true,
     approvalStatus: 'APPROVED',
     epoch: matched.epoch,
+    remember,
     ...(isQuickCode ? { isQuickCode: true, quickCodeEpoch, sid } : {}),
     iat: nowSec,
     exp: nowSec + SESSION_TTL_SEC
   };
-  const remember = body?.remember !== false;
   const cookieToken = await signHmacToken(cookiePayload, env.SESSION_HMAC_SECRET || env.FB_SA_PRIVATE_KEY);
   const vaultKey = env.CTV_VAULT_KEY || '';
 

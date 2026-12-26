@@ -234,6 +234,7 @@ export async function onRequestPost(context) {
   if (secret && !isRoleplayTab && !isTestCtvAdmin) {
     const cfg = parseCtvCodesConfig(env.CTV_CODES_JSON);
     const nowSec = Math.floor(Date.now() / 1000);
+    const remember = body?.remember !== false;
     const cookieToken = await signHmacToken(
       {
         uid: user.localId,
@@ -245,6 +246,7 @@ export async function onRequestPost(context) {
         ctvAccess: true,
         ctvApproved: true,
         approvalStatus: 'APPROVED',
+        remember,
         ...(resolvedStaffCode ? { staffCode: resolvedStaffCode } : {}),
         epoch: Number(cfg.epoch || 1),
         iat: nowSec,
@@ -252,7 +254,7 @@ export async function onRequestPost(context) {
       },
       secret
     );
-    extraHeaders['Set-Cookie'] = buildSessionCookieHeader(cookieToken);
+    extraHeaders['Set-Cookie'] = buildSessionCookieHeader(cookieToken, { remember });
   }
 
   return jsonResponse(
