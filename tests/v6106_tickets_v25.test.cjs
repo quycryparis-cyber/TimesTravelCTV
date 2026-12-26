@@ -207,22 +207,18 @@ test('v6.10.6 [1/5] Mobile M02-01: Compact header, admin-only "+ Thêm / Sửa",
   chips[0].click();
   assert.equal(hostCtv.querySelectorAll('.tt-tkv2-park-card').length, 5);
 
-  // Pastel pink Cộng lãi/vé bar + Mức popover (0..+200k)
+  // Superseded by T27-M03: Mobile Cộng lãi/vé renders 5 quick preset chips directly inline (no hidden Mức popover)
   const mkBar = hostCtv.querySelector('[data-tt-tkv25-markup-bar="1"]');
-  const presetsToggle = hostCtv.querySelector('[data-tt-tk-markup-presets-toggle="1"]');
-  assert.ok(mkBar && presetsToggle);
-  assert.equal(mkBar.classList.contains('is-presets-open'), false);
-  presetsToggle.click();
-  assert.equal(mkBar.classList.contains('is-presets-open'), true);
-  assert.equal(presetsToggle.getAttribute('aria-expanded'), 'true');
-  const popoverChips = [...mkBar.querySelectorAll('[data-cmi-chip]')];
+  assert.ok(mkBar);
+  assert.equal(mkBar.getAttribute('data-tt-tkv25-direct-presets'), '1');
+  assert.equal(hostCtv.querySelector('[data-tt-tk-markup-presets-toggle="1"]'), null, 'Direct presets bar must not force clicking Mức popover');
+  const directChips = [...mkBar.querySelectorAll('[data-cmi-chip]')];
   assert.deepEqual(
-    popoverChips.map((b) => b.textContent.trim()),
+    directChips.map((b) => b.textContent.trim()),
     ['0đ', '+20.000đ', '+50.000đ', '+100.000đ', '+200.000đ']
   );
-  // Picking +50.000đ closes popover and updates Fansipan card from 526.000đ -> 576.000đ
-  popoverChips[2].click();
-  assert.equal(mkBar.classList.contains('is-presets-open'), false, 'Picking preset must close Mức popover');
+  // Picking +50.000đ directly updates Fansipan card from 526.000đ -> 576.000đ
+  directChips[2].click();
   const fansipanCard = hostCtv.querySelector('[data-tt-tkv2-park="tk-fansipan"]');
   assert.match(fansipanCard.textContent, /576\.000đ/);
 
