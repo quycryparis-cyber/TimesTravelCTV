@@ -920,47 +920,425 @@ export function computeClientNightStats(orders = [], opts = {}) {
 const SEED_CHUNK_SIZE = 100;
 const SUPPLIERS_6GRID_INLINE_STYLE_ID = 'ops-suppliers-6grid-v695';
 
+export const SUPPLIER_PAGE_SIZE_OPTIONS = Object.freeze([
+  { value: '10', label: '10 dòng' },
+  { value: '50', label: '50 dòng' },
+  { value: 'all', label: 'Tất cả' }
+]);
+
+export function getDefaultSupplierPageSize(docOrWin = null) {
+  const win = (docOrWin && docOrWin.defaultView)
+    || (docOrWin && typeof docOrWin.innerWidth === 'number' ? docOrWin : null)
+    || globalThis.window
+    || null;
+  if (win) {
+    if (typeof win.innerWidth === 'number' && win.innerWidth > 0) {
+      return win.innerWidth <= 768 ? '10' : '50';
+    }
+    if (typeof win.matchMedia === 'function') {
+      try {
+        return win.matchMedia('(max-width: 768px)').matches ? '10' : '50';
+      } catch (_) {}
+    }
+  }
+  return '10';
+}
+
+export function canSeeSupplierSyncTools(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isCtv === true) return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === 'sales' || persona === 'ctv') return false;
+  if (
+    persona === 'founder'
+    || persona === 'manager'
+    || persona === 'product'
+    || persona === 'accountant'
+    || persona === 'accountant_general'
+    || persona === 'accountant_tax'
+    || persona === 'accountant_payment'
+  ) {
+    return true;
+  }
+  const role = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
+  if (role === 'sales' || role === 'ctv') return false;
+  if (canManageSuppliers(actor)) return true;
+  if (
+    actor.isFounder === true
+    || actor.isFounderViewer === true
+    || actor.isManager === true
+    || actor.isAccountant === true
+    || actor.isStrictAccountant === true
+    || actor.isGeneralAccountant === true
+    || actor.isTaxAccountant === true
+    || actor.isPaymentAccountant === true
+    || [
+      'super_admin', 'admin', 'founder', 'director', 'agm',
+      'product', 'ops_product',
+      'manager', 'ops_manager',
+      'accountant', 'ops_accountant', 'accountant_general', 'accountant_tax', 'accountant_payment',
+      'ops_vat_only', 'ops_payment_only', 'ke_toan', 'ketoan'
+    ].includes(role)
+  ) {
+    return true;
+  }
+  if (actor.isSales === true) return false;
+  return false;
+}
+
+export function computeSupplierReviewPendingCount(list = [], ambiguousList = []) {
+  const items = Array.isArray(list) ? list : [];
+  const seen = new Set();
+  let count = 0;
+  for (const sup of items) {
+    if (!sup || typeof sup !== 'object') continue;
+    const code = String(sup.supplierCode || sup.shortSupplierCode || '').trim().toUpperCase();
+    if (code && seen.has(code)) continue;
+    if (code) seen.add(code);
+    const ps = sup.priceSheetInfo?.status || resolveClientPriceSheetStatus(sup).status;
+    const missingEmail = !String(sup.bookingEmail || sup.email || '').trim();
+    const unverifiedEmail = !missingEmail && sup.emailVerified !== true;
+    const needsPriceCheck = (
+      ps === SUPPLIER_PRICE_SHEET_STATUSES.NOT_PRICED_YET
+      || ps === SUPPLIER_PRICE_SHEET_STATUSES.PRICED_UNLINKED
+      || ps === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_EXPIRED
+      || ps === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_SOURCE_UNKNOWN
+    );
+    const unlinkedHotel = sup.serviceType === 'hotel' && !sup.facilityId && !sup.catalogHotelId;
+    const legacyCode = /^NCC-\d+/i.test(code);
+    if (
+      missingEmail
+      || unverifiedEmail
+      || needsPriceCheck
+      || unlinkedHotel
+      || legacyCode
+      || sup.isPendingAmbiguous === true
+      || sup.legacyCommitVoucherPending === true
+    ) {
+      count += 1;
+    }
+  }
+  count += Array.isArray(ambiguousList) ? ambiguousList.length : 0;
+  return count;
+}
+
 const SUPPLIERS_6GRID_SCOPED_CSS = `
-.tt-sup-root .tt-sup-mode-tabs.tt-sup-grid-2x3 {
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-head-v2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  min-width: 0;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-head-left {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-title-single {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.2;
+  font-weight: 800;
+  color: var(--tt-ls-ink, #111827);
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-live-pill-slot {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-live-pill-slot:empty {
+  display: none;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-subtitle {
+  margin: 3px 0 0;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--tt-ls-muted, #6B7280);
+  font-weight: 500;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-head-actions-v2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-add-btn {
+  min-height: 38px;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-kpis.tt-sup-kpis-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  background: #FFFFFF;
+  border: 1px solid #E5E7EB;
+  border-radius: 14px;
+  margin-bottom: 12px;
+  overflow: hidden;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-kpis.tt-sup-kpis-3 .tt-sup-kpi {
+  border: 0;
+  border-right: 1px solid #F1F5F9;
+  border-radius: 0;
+  background: transparent;
+  padding: 10px 12px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  text-align: left;
+  gap: 4px;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-kpis.tt-sup-kpis-3 .tt-sup-kpi:last-child {
+  border-right: 0;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-kpis.tt-sup-kpis-3 .tt-sup-kpi.is-clickable:hover {
+  background: #FFF7FA;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-kpis.tt-sup-kpis-3 .tt-sup-kpi-label {
+  font-size: 12px;
+  line-height: 1.25;
+  font-weight: 600;
+  color: #4B5563;
+  margin: 0;
+  white-space: normal;
+  word-break: break-word;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-kpis.tt-sup-kpis-3 .tt-sup-kpi-val {
+  font-size: 20px;
+  line-height: 1.15;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-mode-tabs.tt-sup-grid-2x3 {
   display: grid !important;
   grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-  gap: 8px;
-  padding: 10px;
+  gap: 6px;
+  padding: 8px;
   background: #FFFFFF;
   border: 1px solid #E5E7EB;
   border-radius: 14px;
   margin-bottom: 12px;
 }
-.tt-sup-root .tt-sup-mode-tabs.tt-sup-grid-2x3 .tt-sup-mode-btn {
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-mode-tabs.tt-sup-grid-2x3 .tt-sup-mode-btn {
   width: 100%;
   min-width: 0;
-  min-height: 40px;
-  padding: 8px 6px;
+  min-height: 44px;
+  padding: 7px 6px;
   border-radius: 10px;
-  border: 1px solid #E5E7EB;
+  border: 1px solid #F1F5F9;
   background: #FFFFFF;
   color: #1F2937;
   font-size: 13px;
+  line-height: 1.25;
   font-weight: 700;
   text-align: center;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 4px;
   cursor: pointer;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-mode-tabs.tt-sup-grid-2x3 .tt-sup-mode-btn:hover:not(:disabled) {
+  background: #FFF7FA;
+  border-color: #FBCFE8;
+  color: #A3164B;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-mode-tabs.tt-sup-grid-2x3 .tt-sup-mode-btn.is-active {
+  background: #FFF1F5;
+  border-color: #F9A8D4;
+  color: #A3164B;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-mode-tabs.tt-sup-grid-2x3 .tt-sup-mode-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  background: #F9FAFB;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-dir-meta-row {
+  margin-bottom: 8px;
+}
+.tt-ops-ls-wrap.tt-sup-root .ops-page-size-bar.tt-sup-dir-head-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-dir-head-bar .ops-page-size-title {
+  font-size: 16px;
+  font-weight: 800;
+  color: #111827;
+  line-height: 1.25;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.tt-sup-root .tt-sup-mode-tabs.tt-sup-grid-2x3 .tt-sup-mode-btn.is-active {
-  background: #FFF1F5;
-  border-color: #FBCFE8;
-  color: #A3164B;
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-dir-head-bar .ops-page-size-ctrl {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
-.tt-sup-root .tt-sup-mode-tabs.tt-sup-grid-2x3 .tt-sup-mode-btn:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-  background: #F9FAFB;
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-dir-head-bar .ops-page-size-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #6B7280;
+  white-space: nowrap;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-dir-head-bar .ops-page-size-select {
+  min-height: 34px;
+  padding: 4px 10px;
+  border-radius: 10px;
+  border: 1px solid #E5E7EB;
+  background: #FFFFFF;
+  color: #111827;
+  font-size: 13px;
+  font-weight: 700;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-search-bar .tt-ol-search-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-filter-toggle-btn {
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 11px;
+  border: 1px solid #E5E7EB;
+  background: #FFFFFF;
+  color: #A3164B;
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-filter-toggle-btn:hover,
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-filter-toggle-btn.is-active {
+  background: #FFF1F5;
+  border-color: #F9A8D4;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-filter-panel {
+  background: #FFFFFF;
+  border: 1px solid #E5E7EB;
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-filter-panel[hidden] {
+  display: none;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-filter-panel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-sync-accordion {
+  background: #FFFFFF;
+  border: 1px solid #E5E7EB;
+  border-radius: 12px;
+  margin-bottom: 10px;
+  overflow: hidden;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-sync-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #111827;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-sync-summary::-webkit-details-marker {
+  display: none;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-sync-summary-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #FFF1F5;
+  color: #A3164B;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-sync-badge.is-clean {
+  background: #ECFDF5;
+  color: #065F46;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-sync-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: #4B5563;
+  transition: transform 0.16s ease;
+  transform: rotate(90deg);
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-sync-accordion[open] .tt-sup-sync-chevron {
+  transform: rotate(270deg);
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-sync-body {
+  border-top: 1px solid #F1F5F9;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: #F8FAFC;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-sync-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .tt-sup-unpriced-subtabs {
   display: grid;
@@ -983,6 +1361,10 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
   justify-content: center;
   gap: 6px;
   min-width: 0;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 .tt-sup-unpriced-subtab.is-active {
   background: #FFF1F5;
@@ -990,13 +1372,48 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
   color: #A3164B;
 }
 @media (max-width: 640px) {
-  .tt-sup-root .tt-sup-mode-tabs.tt-sup-grid-2x3 .tt-sup-mode-btn {
+  .tt-ops-ls-wrap.tt-sup-root .tt-sup-title-single {
+    font-size: 20px;
+  }
+  .tt-ops-ls-wrap.tt-sup-root .tt-sup-subtitle {
+    font-size: 12px;
+  }
+  .tt-ops-ls-wrap.tt-sup-root .tt-sup-kpis.tt-sup-kpis-3 .tt-sup-kpi {
+    padding: 9px 9px;
+  }
+  .tt-ops-ls-wrap.tt-sup-root .tt-sup-kpis.tt-sup-kpis-3 .tt-sup-kpi-label {
+    font-size: 11px;
+  }
+  .tt-ops-ls-wrap.tt-sup-root .tt-sup-kpis.tt-sup-kpis-3 .tt-sup-kpi-val {
+    font-size: 18px;
+  }
+  .tt-ops-ls-wrap.tt-sup-root .tt-sup-mode-tabs.tt-sup-grid-2x3 .tt-sup-mode-btn {
     font-size: 12px;
     padding: 7px 4px;
+    min-height: 44px;
+  }
+  .tt-ops-ls-wrap.tt-sup-root .tt-sup-dir-head-bar .ops-page-size-title {
+    font-size: 14.5px;
+  }
+  .tt-ops-ls-wrap.tt-sup-root .tt-sup-dir-head-bar .ops-page-size-label {
+    font-size: 11.5px;
+  }
+  .tt-ops-ls-wrap.tt-sup-root .tt-sup-dir-head-bar .ops-page-size-select {
+    font-size: 12px;
+    padding: 3px 7px;
   }
   .tt-sup-unpriced-subtab {
     font-size: 11.5px;
     padding: 7px 5px;
+  }
+}
+@media (max-width: 360px) {
+  .tt-ops-ls-wrap.tt-sup-root .tt-sup-dir-head-bar .ops-page-size-title {
+    font-size: 13.5px;
+  }
+  .tt-ops-ls-wrap.tt-sup-root .tt-sup-mode-tabs.tt-sup-grid-2x3 .tt-sup-mode-btn {
+    font-size: 11.5px;
+    padding: 6px 3px;
   }
 }
 `;
@@ -1055,20 +1472,20 @@ export function classifyUnpricedSupplierBuckets(list = []) {
 function ensureCommitStylesheet(doc) {
   const head = doc?.head || doc?.getElementsByTagName?.('head')?.[0];
   if (!head) return;
-  if (!head.querySelector(`style[data-tt-ops-inline-style="${SUPPLIERS_6GRID_INLINE_STYLE_ID}"]`)) {
-    const st = doc.createElement('style');
+  if (!head.querySelector('link[data-tt-ops-css="ops-suppliers-commit"]') && !head.querySelector('link[href="./assets/ops-suppliers-commit.css"]')) {
+    const link = doc.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = './assets/ops-suppliers-commit.css';
+    link.setAttribute('data-tt-ops-css', 'ops-suppliers-commit');
+    head.appendChild(link);
+  }
+  let st = head.querySelector(`style[data-tt-ops-inline-style="${SUPPLIERS_6GRID_INLINE_STYLE_ID}"]`);
+  if (!st) {
+    st = doc.createElement('style');
     st.setAttribute('data-tt-ops-inline-style', SUPPLIERS_6GRID_INLINE_STYLE_ID);
     st.textContent = SUPPLIERS_6GRID_SCOPED_CSS;
     head.appendChild(st);
   }
-  if (head.querySelector('link[data-tt-ops-css="ops-suppliers-commit"]') || head.querySelector('link[href="./assets/ops-suppliers-commit.css"]')) {
-    return;
-  }
-  const link = doc.createElement('link');
-  link.rel = 'stylesheet';
-  link.href = './assets/ops-suppliers-commit.css';
-  link.setAttribute('data-tt-ops-css', 'ops-suppliers-commit');
-  head.appendChild(link);
 }
 
 function el(doc, tag, className = '', text = '') {
@@ -1406,6 +1823,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   );
   const canEdit = canManageSuppliers(actor);
   const canCreateSupplier = canEdit && !isPersonaReadOnly;
+  const canSeeSyncTools = canSeeSupplierSyncTools(actor);
   const canSync4TabSheet = canEdit && !isPersonaReadOnly;
   const actorRoleLower = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   const canSyncSupplierEmailsFromSheet = Boolean(
@@ -1474,7 +1892,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     ctQuery: '',
     ctSupplierCode: 'all',
     ctTypeFilter: 'all',
-    menuOpen: false
+    filterOpen: false
   };
 
   let sfvState = {
@@ -1511,7 +1929,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     sheetSyncBanner: null
   };
 
-  const pageState = createOpsPageSizeState({ defaultSize: '10', batchSize: 100 });
+  const pageState = createOpsPageSizeState({ defaultSize: getDefaultSupplierPageSize(doc), batchSize: 100 });
 
   let suppliers = [];
   let ambiguousQueue = [];
@@ -1550,31 +1968,17 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     activeModal = null;
   };
 
-  const closeOverflowMenu = () => {
-    state.menuOpen = false;
-    overflowMenu.hidden = true;
-    overflowBtn.setAttribute('aria-expanded', 'false');
-  };
-
   const handleKeyDown = (e) => {
-    if (e.key === 'Escape') {
-      if (state.menuOpen) closeOverflowMenu();
-      else if (activeModal) closeModal();
-    }
-  };
-  const handleOutsideClick = (e) => {
-    if (state.menuOpen && !menuWrap.contains(e.target)) {
-      closeOverflowMenu();
+    if (e.key === 'Escape' && activeModal) {
+      closeModal();
     }
   };
   doc.addEventListener('keydown', handleKeyDown);
-  doc.addEventListener('click', handleOutsideClick);
 
   const cleanup = () => {
     destroyed = true;
     closeModal();
     doc.removeEventListener('keydown', handleKeyDown);
-    doc.removeEventListener('click', handleOutsideClick);
   };
   hostEl.__ttSuppliersCleanup = cleanup;
 
@@ -1584,158 +1988,190 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   root.setAttribute('data-ops-contract', OPS_SUPPLIERS_CONTRACT_VER);
   hostEl.appendChild(root);
 
-  // Clean 1-line Mobile & Desktop Header (Issue #5 — zero wrapped tagline/description text)
+  // T24-M07 (IMG_10): Compact Smart Header — Title + LIVE pill slot + Subtitle on left; ONLY '+ Tạo NCC' on right
   const head = el(doc, 'header', 'tt-sup-head-v2');
   const headLeft = el(doc, 'div', 'tt-sup-head-left');
-  headLeft.appendChild(el(doc, 'p', 'tt-sup-eyebrow-desktop', 'TIMES TRAVEL / KHU LÀM VIỆC'));
-  headLeft.appendChild(el(doc, 'h1', 'tt-sup-title-single', 'Nhà cung cấp'));
+  const titleRow = el(doc, 'div', 'tt-sup-title-row');
+  titleRow.appendChild(el(doc, 'h1', 'tt-sup-title-single', 'Nhà cung cấp'));
+  const livePillSlot = el(doc, 'span', 'tt-sup-live-pill-slot');
+  livePillSlot.setAttribute('data-ops-live-pill-slot', '1');
+  if (typeof ctx.renderLiveStatusPill === 'function') {
+    const initialPill = ctx.renderLiveStatusPill({ alignRight: false });
+    if (initialPill) livePillSlot.appendChild(initialPill);
+  }
+  titleRow.appendChild(livePillSlot);
+  headLeft.appendChild(titleRow);
+  headLeft.appendChild(el(doc, 'p', 'tt-sup-subtitle', 'Quản lý sản phẩm & nguồn hàng'));
   head.appendChild(headLeft);
 
   const headActions = el(doc, 'div', 'tt-sup-head-actions-v2');
-
-  const previewMapBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm');
-  previewMapBtn.type = 'button';
-  previewMapBtn.setAttribute('data-sup-action', 'preview-code-mapping');
-  previewMapBtn.appendChild(createSvgIcon(doc, 'tag'));
-  previewMapBtn.appendChild(doc.createTextNode('Xem trước ánh xạ mã NCC'));
-  previewMapBtn.addEventListener('click', () => {
-    closeOverflowMenu();
-    openCodeMappingPreviewModal();
-  });
-  headActions.appendChild(previewMapBtn);
-
-  const prefixAuditBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm');
-  prefixAuditBtn.type = 'button';
-  prefixAuditBtn.setAttribute('data-sup-action', 'prefix-audit');
-  prefixAuditBtn.appendChild(createSvgIcon(doc, 'tag'));
-  prefixAuditBtn.appendChild(doc.createTextNode('Đối chiếu tiền tố Mã NCC'));
-  prefixAuditBtn.addEventListener('click', () => {
-    closeOverflowMenu();
-    openPrefixAuditPanel();
-  });
-  headActions.appendChild(prefixAuditBtn);
-
-  if (canEdit) {
-    const pilotSyncBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm');
-    pilotSyncBtn.type = 'button';
-    pilotSyncBtn.setAttribute('data-sup-action', 'pilot-catalog-sync');
-    pilotSyncBtn.appendChild(createSvgIcon(doc, 'sync'));
-    pilotSyncBtn.appendChild(doc.createTextNode('Đồng bộ thử NCC từ Danh mục (Pilot)'));
-    pilotSyncBtn.addEventListener('click', () => {
-      closeOverflowMenu();
-      openPilotCatalogSyncModal();
+  if (canCreateSupplier) {
+    const createBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-sup-add-btn', '+ Tạo NCC');
+    createBtn.type = 'button';
+    createBtn.setAttribute('data-sup-action', 'create');
+    createBtn.setAttribute('data-sup-create-outside-grid', 'true');
+    createBtn.addEventListener('click', () => {
+      openSupplierModal(null);
     });
-    headActions.appendChild(pilotSyncBtn);
-
-    const autoLinkBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm');
-    autoLinkBtn.type = 'button';
-    autoLinkBtn.setAttribute('data-sup-action', 'auto-link-catalog');
-    autoLinkBtn.appendChild(createSvgIcon(doc, 'sync'));
-    autoLinkBtn.appendChild(doc.createTextNode('Ghép danh mục bảng giá (1-1)'));
-    autoLinkBtn.addEventListener('click', () => {
-      closeOverflowMenu();
-      openAutoLinkCatalogModal();
-    });
-    headActions.appendChild(autoLinkBtn);
-
-    if (canCreateSupplier) {
-      const createBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-sup-add-btn', '+ Tạo NCC');
-      createBtn.type = 'button';
-      createBtn.setAttribute('data-sup-action', 'create');
-      createBtn.setAttribute('data-sup-create-outside-grid', 'true');
-      createBtn.addEventListener('click', () => {
-        closeOverflowMenu();
-        openSupplierModal(null);
-      });
-      headActions.appendChild(createBtn);
-    }
+    headActions.appendChild(createBtn);
   }
-
-  // Overflow '...' action menu cleanly separated from '+ Thêm NCC'
-  const menuWrap = el(doc, 'div', 'tt-sup-menu-wrap');
-  const overflowBtn = el(doc, 'button', 'tt-sup-overflow-btn');
-  overflowBtn.type = 'button';
-  overflowBtn.setAttribute('aria-label', 'Thao tác khác');
-  overflowBtn.setAttribute('aria-haspopup', 'menu');
-  overflowBtn.setAttribute('aria-expanded', 'false');
-  overflowBtn.setAttribute('data-sup-action', 'more-menu');
-  overflowBtn.appendChild(createSvgIcon(doc, 'dots'));
-
-  const overflowMenu = el(doc, 'div', 'tt-sup-menu-popover');
-  overflowMenu.setAttribute('role', 'menu');
-  overflowMenu.hidden = true;
-
-  overflowBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    state.menuOpen = !state.menuOpen;
-    overflowMenu.hidden = !state.menuOpen;
-    overflowBtn.setAttribute('aria-expanded', state.menuOpen ? 'true' : 'false');
-  });
-
-  menuWrap.append(overflowBtn, overflowMenu);
-  headActions.appendChild(menuWrap);
   head.appendChild(headActions);
   root.appendChild(head);
 
-  function renderOverflowMenu() {
-    overflowMenu.innerHTML = '';
+  // 3 Summary KPI badges slot (Tổng cơ sở | Đã có mã | Thiếu email — 100% dynamic)
+  const kpiSlot = el(doc, 'div', 'tt-sup-kpis tt-sup-kpis-3');
+  root.appendChild(kpiSlot);
 
-    const addMenuItem = (iconKind, label, onClick, badgeCount = 0) => {
-      const btn = el(doc, 'button', 'tt-sup-menu-item');
+  // Surface
+  const surface = el(doc, 'div', 'tt-ol-surface');
+  root.appendChild(surface);
+
+  // Strict 6-button 2x3 Mode Grid (T24-M07 IMG_10 & v6.9.5)
+  const modeBar = el(doc, 'div', 'tt-sup-mode-tabs tt-sup-grid-2x3');
+  modeBar.setAttribute('data-sup-6grid', '2x3');
+  modeBar.style.display = 'grid';
+  modeBar.style.gridTemplateColumns = 'repeat(3, minmax(0, 1fr))';
+  surface.appendChild(modeBar);
+
+  // Meta / Directory title + Page-size row (placed directly above Search + Filter per IMG_10)
+  const metaRow = el(doc, 'div', 'tt-ol-meta-row tt-sup-dir-meta-row');
+  surface.appendChild(metaRow);
+
+  // Directory filters slot (Search + Bộ lọc row + collapsible Filter Panel)
+  const filterSlot = el(doc, 'div', 'tt-sup-filter-slot');
+  surface.appendChild(filterSlot);
+
+  // T24-M07 [7.1 A]: Technical Sync & Audit Accordion ('Đồng bộ & kiểm tra')
+  // Strictly OMITTED from DOM (=== null) for Sales / Pilot Persona Sales / CTV; closed by default with 0 auto-sync on open
+  let syncAccordionHost = null;
+  let syncAccordionEl = null;
+  let syncPendingBadgeEl = null;
+  let syncToolsSlot = null;
+  let ambNoticeSlot = null;
+  let prefixAuditSlot = null;
+  let sync4TabSlot = null;
+
+  if (canSeeSyncTools) {
+    syncAccordionHost = el(doc, 'div', 'tt-sup-sync-host');
+    syncAccordionEl = doc.createElement('details');
+    syncAccordionEl.className = 'tt-sup-sync-accordion';
+    syncAccordionEl.setAttribute('data-supplier-sync-accordion', '1');
+    syncAccordionEl.open = false;
+
+    const summaryEl = doc.createElement('summary');
+    summaryEl.className = 'tt-sup-sync-summary';
+    summaryEl.setAttribute('data-sup-sync-summary', '1');
+    summaryEl.appendChild(el(doc, 'span', 'tt-sup-sync-title', 'Đồng bộ & kiểm tra'));
+
+    const summaryRight = el(doc, 'span', 'tt-sup-sync-summary-right');
+    syncPendingBadgeEl = el(doc, 'span', 'tt-sup-sync-badge', '0 chờ rà');
+    syncPendingBadgeEl.setAttribute('data-sup-sync-pending-badge', '1');
+    summaryRight.appendChild(syncPendingBadgeEl);
+
+    const chevWrap = el(doc, 'span', 'tt-sup-sync-chevron');
+    chevWrap.appendChild(createSvgIcon(doc, 'chevron'));
+    summaryRight.appendChild(chevWrap);
+    summaryEl.appendChild(summaryRight);
+    syncAccordionEl.appendChild(summaryEl);
+
+    const syncBody = el(doc, 'div', 'tt-sup-sync-body');
+    syncBody.setAttribute('data-sup-sync-body', '1');
+
+    syncToolsSlot = el(doc, 'div', 'tt-sup-sync-tools');
+    syncBody.appendChild(syncToolsSlot);
+
+    ambNoticeSlot = el(doc, 'div');
+    ambNoticeSlot.hidden = true;
+    syncBody.appendChild(ambNoticeSlot);
+
+    prefixAuditSlot = el(doc, 'section', 'tt-ol-surface tt-sup-prefix-audit-panel');
+    prefixAuditSlot.setAttribute('data-supplier-prefix-audit', '1');
+    prefixAuditSlot.hidden = true;
+    prefixAuditSlot.style.padding = '12px 14px';
+    syncBody.appendChild(prefixAuditSlot);
+
+    sync4TabSlot = el(doc, 'section', 'tt-ol-surface tt-sup-4tab-sync-panel');
+    sync4TabSlot.setAttribute('data-supplier-4tab-sync', '1');
+    sync4TabSlot.style.padding = '12px 14px';
+    syncBody.appendChild(sync4TabSlot);
+
+    syncAccordionEl.appendChild(syncBody);
+    syncAccordionHost.appendChild(syncAccordionEl);
+    surface.appendChild(syncAccordionHost);
+  }
+
+  // Body content slots
+  const commit2027Slot = el(doc, 'div', 'tt-c27-slot');
+  commit2027Slot.hidden = true;
+  surface.appendChild(commit2027Slot);
+
+  const unpricedSlot = el(doc, 'section', 'tt-sup-unpriced-slot');
+  unpricedSlot.setAttribute('data-supplier-subview', 'unpriced');
+  unpricedSlot.hidden = true;
+  surface.appendChild(unpricedSlot);
+
+  const fundVoucherSlot = el(doc, 'section', 'tt-sfv-slot');
+  fundVoucherSlot.setAttribute('data-supplier-subview', 'fund_voucher');
+  fundVoucherSlot.hidden = true;
+  surface.appendChild(fundVoucherSlot);
+
+  const creditOffsetSlot = el(doc, 'section', 'tt-sfv-slot');
+  creditOffsetSlot.setAttribute('data-supplier-subview', 'credit_offset');
+  creditOffsetSlot.hidden = true;
+  surface.appendChild(creditOffsetSlot);
+
+  const bodySlot = el(doc, 'div', 'tt-sup-body-slot');
+  surface.appendChild(bodySlot);
+
+  // Pager slot
+  const pagerSlot = el(doc, 'div', 'tt-sup-pager-slot');
+  surface.appendChild(pagerSlot);
+
+  function renderSyncAccordionControls() {
+    if (!canSeeSyncTools || !syncAccordionEl || !syncToolsSlot || !syncPendingBadgeEl) return;
+    const pendingCount = computeSupplierReviewPendingCount(suppliers, ambiguousQueue);
+    syncPendingBadgeEl.textContent = `${pendingCount} chờ rà`;
+    syncPendingBadgeEl.setAttribute('data-pending-count', String(pendingCount));
+    syncPendingBadgeEl.className = `tt-sup-sync-badge${pendingCount === 0 ? ' is-clean' : ''}`;
+    syncPendingBadgeEl.setAttribute(
+      'title',
+      'Số hồ sơ thiếu/chờ xác minh email, chưa ghép cơ sở/bảng giá hoặc đang nằm trong hàng đợi mơ hồ'
+    );
+
+    syncToolsSlot.innerHTML = '';
+    const addToolBtn = (iconKind, label, actionAttr, onClick, badgeCount = 0) => {
+      const btn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm');
       btn.type = 'button';
-      btn.setAttribute('role', 'menuitem');
-      const left = el(doc, 'span', 'tt-sup-menu-item-left');
-      left.appendChild(createSvgIcon(doc, iconKind));
-      left.appendChild(doc.createTextNode(label));
-      btn.appendChild(left);
+      if (actionAttr) btn.setAttribute('data-sup-action', actionAttr);
+      btn.appendChild(createSvgIcon(doc, iconKind));
+      btn.appendChild(doc.createTextNode(label));
       if (badgeCount > 0) {
         btn.appendChild(el(doc, 'span', 'tt-sup-menu-pill', String(badgeCount)));
       }
-      btn.addEventListener('click', () => {
-        closeOverflowMenu();
-        onClick();
-      });
-      overflowMenu.appendChild(btn);
+      btn.addEventListener('click', onClick);
+      syncToolsSlot.appendChild(btn);
     };
 
-    addMenuItem('refresh', 'Tải lại danh mục', () => loadSuppliers());
-    addMenuItem('tag', 'Đối chiếu tiền tố Mã NCC', () => openPrefixAuditPanel());
-    addMenuItem('tag', 'Xem trước ánh xạ mã NCC', () => openCodeMappingPreviewModal());
-    addMenuItem('tag', 'Xuất bảng ánh xạ 328 NCC', () => openExportFacilityMappingModal());
+    addToolBtn('tag', 'Xem trước ánh xạ mã NCC', 'preview-code-mapping', () => openCodeMappingPreviewModal());
+    addToolBtn('tag', 'Đối chiếu tiền tố Mã NCC', 'prefix-audit', () => openPrefixAuditPanel());
+    addToolBtn('tag', 'Xuất bảng ánh xạ NCC', 'export-facility-mapping', () => openExportFacilityMappingModal());
+    addToolBtn('refresh', 'Tải lại danh mục', 'refresh-suppliers', () => loadSuppliers());
 
     if (canEdit) {
-      addMenuItem('sync', 'Đồng bộ thử NCC từ Danh mục (Pilot)', () => openPilotCatalogSyncModal());
-      addMenuItem('sync', 'Ghép danh mục bảng giá (1-1)', () => openAutoLinkCatalogModal());
-      addMenuItem('mail', 'Nhập Email tích hợp (Cột A..I)', () => openIntegratedEmailImportModal());
-      addMenuItem('mail', 'Nhập Email NCC Pilot (3 cột)', () => openPilotEmailImportModal());
-      addMenuItem('tag', 'Chuẩn hóa mã NCC (KS..KHAC)', () => openMigrateCodesModal(), serverStats.legacyCodeCount);
-      addMenuItem('sync', 'Khởi tạo / Đồng bộ 328 cơ sở', () => openSeedModal());
+      addToolBtn('sync', 'Đồng bộ thử NCC từ Danh mục (Pilot)', 'pilot-catalog-sync', () => openPilotCatalogSyncModal());
+      addToolBtn('sync', 'Ghép danh mục bảng giá (1-1)', 'auto-link-catalog', () => openAutoLinkCatalogModal());
+      addToolBtn('mail', 'Nhập Email tích hợp (Cột A..I)', 'import-email-a-i', () => openIntegratedEmailImportModal());
+      addToolBtn('mail', 'Nhập Email NCC Pilot (3 cột)', 'import-email-3col', () => openPilotEmailImportModal());
+      addToolBtn('tag', 'Chuẩn hóa mã NCC (KS..KHAC)', 'migrate-codes', () => openMigrateCodesModal(), serverStats.legacyCodeCount);
+      addToolBtn('sync', 'Khởi tạo / Đồng bộ cơ sở', 'seed-suppliers', () => openSeedModal());
     }
     if (ambiguousQueue.length > 0) {
-      addMenuItem('tag', 'Hàng đợi khớp mơ hồ', () => {
+      addToolBtn('tag', 'Hàng đợi khớp mơ hồ', 'open-ambiguous-queue', () => {
         state.mode = 'ambiguous';
         renderAll();
       }, ambiguousQueue.length);
     }
   }
-
-  // 3 Summary KPI badges slot (Tổng cơ sở | Đã có mã | Thiếu email đặt phòng riêng)
-  const kpiSlot = el(doc, 'div', 'tt-sup-kpis tt-sup-kpis-3');
-  root.appendChild(kpiSlot);
-
-  // Batch 3 (#3): Prefix Audit panel & 2-Way 4-Tab Sheet Sync panel
-  const prefixAuditSlot = el(doc, 'section', 'tt-ol-surface tt-sup-prefix-audit-panel');
-  prefixAuditSlot.setAttribute('data-supplier-prefix-audit', '1');
-  prefixAuditSlot.hidden = true;
-  prefixAuditSlot.style.marginBottom = '12px';
-  prefixAuditSlot.style.padding = '12px 14px';
-  root.appendChild(prefixAuditSlot);
-
-  const sync4TabSlot = el(doc, 'section', 'tt-ol-surface tt-sup-4tab-sync-panel');
-  sync4TabSlot.setAttribute('data-supplier-4tab-sync', '1');
-  sync4TabSlot.style.marginBottom = '12px';
-  sync4TabSlot.style.padding = '12px 14px';
-  root.appendChild(sync4TabSlot);
 
   let prefixAuditState = { open: false, loading: false, error: '', data: null };
   let sync4TabState = { loading: false, mode: '', error: '', result: null };
@@ -1767,6 +2203,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   }
 
   function renderPrefixAuditPanel() {
+    if (!canSeeSyncTools || !prefixAuditSlot) return;
     prefixAuditSlot.innerHTML = '';
     prefixAuditSlot.hidden = !prefixAuditState.open;
     if (!prefixAuditState.open) return;
@@ -1865,6 +2302,8 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   }
 
   async function openPrefixAuditPanel() {
+    if (!canSeeSyncTools || !prefixAuditSlot) return;
+    if (syncAccordionEl) syncAccordionEl.open = true;
     prefixAuditState = { open: true, loading: true, error: '', data: null };
     renderPrefixAuditPanel();
     try {
@@ -2054,6 +2493,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   }
 
   function render4TabSyncPanel() {
+    if (!canSeeSyncTools || !sync4TabSlot) return;
     sync4TabSlot.innerHTML = '';
 
     const topRow = el(doc, 'div', 'tt-ol-head-actions');
@@ -2152,7 +2592,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         doc,
         'div',
         'tt-ol-meta-hint',
-        'Chế độ chỉ xem / Sales: có thể Xem trước đồng bộ 4 tab, nút Đồng bộ lên Sheet 4 tab đã khóa.'
+        'Chế độ chỉ xem: có thể Xem trước đồng bộ 4 tab, nút Đồng bộ lên Sheet 4 tab đã khóa.'
       );
       roNote.style.marginTop = '6px';
       sync4TabSlot.appendChild(roNote);
@@ -2187,57 +2627,6 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       sync4TabSlot.appendChild(resBox);
     }
   }
-
-  // Surface
-  const surface = el(doc, 'div', 'tt-ol-surface');
-  root.appendChild(surface);
-
-  // Strict 6-button 2x3 Mode Grid (img_25 & img_26)
-  const modeBar = el(doc, 'div', 'tt-sup-mode-tabs tt-sup-grid-2x3');
-  modeBar.setAttribute('data-sup-6grid', '2x3');
-  modeBar.style.display = 'grid';
-  modeBar.style.gridTemplateColumns = 'repeat(3, minmax(0, 1fr))';
-  surface.appendChild(modeBar);
-
-  // Subtle alert strip for ambiguous sync queue (kept outside 6-button grid)
-  const ambNoticeSlot = el(doc, 'div');
-  ambNoticeSlot.hidden = true;
-  surface.appendChild(ambNoticeSlot);
-
-  // Directory filters slot
-  const filterSlot = el(doc, 'div', 'tt-sup-filter-slot');
-  surface.appendChild(filterSlot);
-
-  // Meta count slot
-  const metaRow = el(doc, 'div', 'tt-ol-meta-row');
-  surface.appendChild(metaRow);
-
-  // Body content slots
-  const commit2027Slot = el(doc, 'div', 'tt-c27-slot');
-  commit2027Slot.hidden = true;
-  surface.appendChild(commit2027Slot);
-
-  const unpricedSlot = el(doc, 'section', 'tt-sup-unpriced-slot');
-  unpricedSlot.setAttribute('data-supplier-subview', 'unpriced');
-  unpricedSlot.hidden = true;
-  surface.appendChild(unpricedSlot);
-
-  const fundVoucherSlot = el(doc, 'section', 'tt-sfv-slot');
-  fundVoucherSlot.setAttribute('data-supplier-subview', 'fund_voucher');
-  fundVoucherSlot.hidden = true;
-  surface.appendChild(fundVoucherSlot);
-
-  const creditOffsetSlot = el(doc, 'section', 'tt-sfv-slot');
-  creditOffsetSlot.setAttribute('data-supplier-subview', 'credit_offset');
-  creditOffsetSlot.hidden = true;
-  surface.appendChild(creditOffsetSlot);
-
-  const bodySlot = el(doc, 'div', 'tt-sup-body-slot');
-  surface.appendChild(bodySlot);
-
-  // Pager slot
-  const pagerSlot = el(doc, 'div', 'tt-sup-pager-slot');
-  surface.appendChild(pagerSlot);
 
   function getFilteredSuppliers() {
     const qFold = normalizeFold(state.q);
@@ -2295,8 +2684,15 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     const codedCount = serverStats.codedCount || suppliers.filter((s) => Boolean(s.supplierCode)).length;
     const missingBookingEmailCount = serverStats.missingBookingEmailCount ?? suppliers.filter((s) => !s.bookingEmail).length;
 
-    const addKpi = (label, value, extraCls = '', onClick = null) => {
+    const addKpi = (kpiKey, label, value, extraCls = '', onClick = null, tooltip = '') => {
       const box = el(doc, onClick ? 'button' : 'div', `tt-sup-kpi ${extraCls}${onClick ? ' is-clickable' : ''}`);
+      box.setAttribute('data-sup-kpi', kpiKey);
+      if (tooltip) {
+        box.setAttribute('title', tooltip);
+        box.setAttribute('aria-label', `${tooltip}: ${value}`);
+      } else {
+        box.setAttribute('aria-label', `${label}: ${value}`);
+      }
       if (onClick) {
         box.type = 'button';
         box.addEventListener('click', onClick);
@@ -2306,26 +2702,27 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       kpiSlot.appendChild(box);
     };
 
-    addKpi('Tổng cơ sở', totalFacilities, '', () => {
+    addKpi('total', 'Tổng cơ sở', totalFacilities, '', () => {
       state.mode = 'directory';
       state.verifyFilter = 'all';
       state.serviceType = 'all';
+      state.priceSheetFilter = 'all';
       state.fundGroups = [];
       pageState.resetVisibleLimit();
       renderAll();
     });
-    addKpi('Đã có mã', codedCount, 'is-green', () => {
+    addKpi('coded', 'Đã có mã', codedCount, 'is-green', () => {
       state.mode = 'directory';
       state.verifyFilter = 'all';
       pageState.resetVisibleLimit();
       renderAll();
     });
-    addKpi('Thiếu email đặt phòng riêng', missingBookingEmailCount, 'is-amber', () => {
+    addKpi('missing_email', 'Thiếu email', missingBookingEmailCount, 'is-amber', () => {
       state.mode = 'directory';
       state.verifyFilter = 'no_email';
       pageState.resetVisibleLimit();
       renderAll();
-    });
+    }, 'Thiếu email đặt phòng riêng');
   }
 
   function shouldShowCommit2027Panel() {
@@ -2645,36 +3042,47 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     });
     modeBar.appendChild(btnUnpriced);
 
-    // Optional compact notice outside the 6-button grid if ambiguous sync queue is non-empty
-    ambNoticeSlot.innerHTML = '';
-    if (ambiguousQueue.length > 0 || state.mode === 'ambiguous') {
-      ambNoticeSlot.hidden = false;
-      const bar = el(doc, 'div', 'tt-ol-note-box');
-      bar.style.display = 'flex';
-      bar.style.alignItems = 'center';
-      bar.style.justifyContent = 'space-between';
-      bar.style.gap = '8px';
-      bar.style.marginBottom = '10px';
-      bar.appendChild(
-        el(doc, 'span', '', `Hàng đợi khớp mơ hồ: ${ambiguousQueue.length} hồ sơ chờ Phòng Sản phẩm đối chiếu mã NCC.`)
-      );
-      const openAmbBtn = el(
-        doc,
-        'button',
-        'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm',
-        state.mode === 'ambiguous' ? 'Quay lại Danh mục NCC' : `Xem khớp mơ hồ (${ambiguousQueue.length})`
-      );
-      openAmbBtn.type = 'button';
-      openAmbBtn.setAttribute('data-sup-mode', 'ambiguous');
-      openAmbBtn.addEventListener('click', () => {
-        state.mode = state.mode === 'ambiguous' ? 'directory' : 'ambiguous';
-        renderAll();
-      });
-      bar.appendChild(openAmbBtn);
-      ambNoticeSlot.appendChild(bar);
-    } else {
-      ambNoticeSlot.hidden = true;
+    // Optional compact notice inside 'Đồng bộ & kiểm tra' accordion if ambiguous sync queue is non-empty
+    if (canSeeSyncTools && ambNoticeSlot) {
+      ambNoticeSlot.innerHTML = '';
+      if (ambiguousQueue.length > 0 || state.mode === 'ambiguous') {
+        ambNoticeSlot.hidden = false;
+        const bar = el(doc, 'div', 'tt-ol-note-box');
+        bar.style.display = 'flex';
+        bar.style.alignItems = 'center';
+        bar.style.justifyContent = 'space-between';
+        bar.style.flexWrap = 'wrap';
+        bar.style.gap = '8px';
+        bar.appendChild(
+          el(doc, 'span', '', `Hàng đợi khớp mơ hồ: ${ambiguousQueue.length} hồ sơ chờ Phòng Sản phẩm đối chiếu mã NCC.`)
+        );
+        const openAmbBtn = el(
+          doc,
+          'button',
+          'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm',
+          state.mode === 'ambiguous' ? 'Quay lại Danh mục NCC' : `Xem khớp mơ hồ (${ambiguousQueue.length})`
+        );
+        openAmbBtn.type = 'button';
+        openAmbBtn.setAttribute('data-sup-mode', 'ambiguous');
+        openAmbBtn.addEventListener('click', () => {
+          state.mode = state.mode === 'ambiguous' ? 'directory' : 'ambiguous';
+          renderAll();
+        });
+        bar.appendChild(openAmbBtn);
+        ambNoticeSlot.appendChild(bar);
+      } else {
+        ambNoticeSlot.hidden = true;
+      }
     }
+  }
+
+  function countActiveDirectoryFilters() {
+    let count = 0;
+    if (state.serviceType !== 'all') count += 1;
+    if (state.verifyFilter !== 'all') count += 1;
+    if (state.priceSheetFilter !== 'all') count += 1;
+    if (state.fundGroups.length > 0) count += state.fundGroups.length;
+    return count;
   }
 
   function renderDirectoryFilters() {
@@ -2714,7 +3122,8 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       filterSlot.appendChild(cBar);
     }
 
-    const row = el(doc, 'div', 'tt-sup-filter-row');
+    // 1-row compact Search + 'Bộ lọc' button (matching IMG_10)
+    const searchBar = el(doc, 'div', 'tt-sup-search-bar');
 
     const searchWrap = el(doc, 'div', 'tt-ol-search-wrap');
     const sIcon = el(doc, 'span', 'tt-ol-search-icon');
@@ -2724,8 +3133,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     const sInput = doc.createElement('input');
     sInput.type = 'search';
     sInput.className = 'tt-ol-search-input';
-    sInput.placeholder = 'Tìm mã NCC (KS0001...), tên cơ sở, ID, địa điểm, email...';
+    sInput.placeholder = 'Tìm tên, mã NCC, địa điểm...';
     sInput.setAttribute('aria-label', 'Tìm kiếm nhà cung cấp');
+    sInput.setAttribute('data-sup-search-input', '1');
     sInput.value = state.q;
     sInput.addEventListener('input', () => {
       state.q = sInput.value;
@@ -2733,7 +3143,85 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       renderDirectoryList();
     });
     searchWrap.appendChild(sInput);
-    row.appendChild(searchWrap);
+    searchBar.appendChild(searchWrap);
+
+    const activeCount = countActiveDirectoryFilters();
+    const filterToggleBtn = el(
+      doc,
+      'button',
+      `tt-sup-filter-toggle-btn${(state.filterOpen || activeCount > 0) ? ' is-active' : ''}`
+    );
+    filterToggleBtn.type = 'button';
+    filterToggleBtn.setAttribute('data-sup-action', 'toggle-filter-panel');
+    filterToggleBtn.setAttribute('aria-expanded', state.filterOpen ? 'true' : 'false');
+    filterToggleBtn.appendChild(doc.createTextNode(activeCount > 0 ? `Bộ lọc (${activeCount})` : 'Bộ lọc'));
+    filterToggleBtn.appendChild(createSvgIcon(doc, 'chevron'));
+    filterToggleBtn.addEventListener('click', () => {
+      state.filterOpen = !state.filterOpen;
+      filterPanel.hidden = !state.filterOpen;
+      filterToggleBtn.setAttribute('aria-expanded', state.filterOpen ? 'true' : 'false');
+      filterToggleBtn.className = `tt-sup-filter-toggle-btn${(state.filterOpen || countActiveDirectoryFilters() > 0) ? ' is-active' : ''}`;
+    });
+    searchBar.appendChild(filterToggleBtn);
+    filterSlot.appendChild(searchBar);
+
+    // Active filter chips strip when filters are active
+    if (activeCount > 0) {
+      const chipsBar = el(doc, 'div', 'tt-ol-active-chips');
+      chipsBar.setAttribute('data-sup-active-chips', '1');
+      const addChip = (label, onRemove) => {
+        const chip = el(doc, 'span', 'tt-ol-active-chip');
+        chip.appendChild(doc.createTextNode(label));
+        const rm = el(doc, 'button', 'tt-ol-active-chip-rm', '×');
+        rm.type = 'button';
+        rm.setAttribute('aria-label', `Xóa bộ lọc ${label}`);
+        rm.addEventListener('click', () => {
+          onRemove();
+          pageState.resetVisibleLimit();
+          renderDirectoryFilters();
+          renderCommit2027Panel();
+          renderDirectoryList();
+        });
+        chip.appendChild(rm);
+        chipsBar.appendChild(chip);
+      };
+      if (state.serviceType !== 'all') {
+        addChip(`Dịch vụ: ${SERVICE_TYPE_MAP[state.serviceType] || state.serviceType}`, () => { state.serviceType = 'all'; });
+      }
+      if (state.verifyFilter !== 'all') {
+        const vObj = VERIFY_FILTERS.find((x) => x.value === state.verifyFilter);
+        addChip(`Email: ${vObj?.label || state.verifyFilter}`, () => { state.verifyFilter = 'all'; });
+      }
+      if (state.priceSheetFilter !== 'all') {
+        addChip(`Bảng giá: ${SUPPLIER_PRICE_SHEET_LABELS[state.priceSheetFilter] || state.priceSheetFilter}`, () => { state.priceSheetFilter = 'all'; });
+      }
+      for (const fg of state.fundGroups) {
+        addChip(`Quỹ: ${FUND_GROUP_LABELS[fg] || fg}`, () => {
+          state.fundGroups = state.fundGroups.filter((g) => g !== fg);
+        });
+      }
+      const clearAll = el(doc, 'button', 'tt-ol-clear-all-link', 'Xóa tất cả');
+      clearAll.type = 'button';
+      clearAll.addEventListener('click', () => {
+        state.serviceType = 'all';
+        state.verifyFilter = 'all';
+        state.priceSheetFilter = 'all';
+        state.fundGroups = [];
+        pageState.resetVisibleLimit();
+        renderDirectoryFilters();
+        renderCommit2027Panel();
+        renderDirectoryList();
+      });
+      chipsBar.appendChild(clearAll);
+      filterSlot.appendChild(chipsBar);
+    }
+
+    // Collapsible Filter Panel (kept in DOM with hidden=!state.filterOpen for zero-latency toggle & full compatibility)
+    const filterPanel = el(doc, 'div', 'tt-sup-filter-panel');
+    filterPanel.setAttribute('data-sup-filter-panel', '1');
+    filterPanel.hidden = !state.filterOpen;
+
+    const panelGrid = el(doc, 'div', 'tt-sup-filter-panel-grid');
 
     const typeSel = doc.createElement('select');
     typeSel.className = 'tt-ol-select';
@@ -2752,9 +3240,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     typeSel.addEventListener('change', () => {
       state.serviceType = typeSel.value;
       pageState.resetVisibleLimit();
+      renderDirectoryFilters();
       renderDirectoryList();
     });
-    row.appendChild(typeSel);
+    panelGrid.appendChild(typeSel);
 
     const verSel = doc.createElement('select');
     verSel.className = 'tt-ol-select';
@@ -2769,9 +3258,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     verSel.addEventListener('change', () => {
       state.verifyFilter = verSel.value;
       pageState.resetVisibleLimit();
+      renderDirectoryFilters();
       renderDirectoryList();
     });
-    row.appendChild(verSel);
+    panelGrid.appendChild(verSel);
 
     // #21: Price Sheet 6-status filter + quick toggle "Chưa làm giá"
     const priceSel = doc.createElement('select');
@@ -2795,7 +3285,12 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       renderDirectoryFilters();
       renderDirectoryList();
     });
-    row.appendChild(priceSel);
+    panelGrid.appendChild(priceSel);
+    filterPanel.appendChild(panelGrid);
+
+    const quickRow = el(doc, 'div', 'tt-ol-head-actions');
+    quickRow.style.flexWrap = 'wrap';
+    quickRow.style.gap = '6px';
 
     const notPricedActive = state.priceSheetFilter === SUPPLIER_PRICE_SHEET_STATUSES.NOT_PRICED_YET;
     const notPricedBtn = el(
@@ -2813,9 +3308,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       renderDirectoryFilters();
       renderDirectoryList();
     });
-    row.appendChild(notPricedBtn);
+    quickRow.appendChild(notPricedBtn);
 
-    // Issue #4: Fund Group filter ("Nhóm quỹ": Tất cả | Commit/Voucher | Quỹ Ôm — multi-select union, zero duplicate rows)
+    // Issue #4: Fund Group filter ("Nhóm quỹ": Tất cả | Commit | Voucher | Top Account | Quỹ Ôm)
     const fundWrap = el(doc, 'div', 'tt-sup-fund-filter');
     fundWrap.setAttribute('role', 'group');
     fundWrap.setAttribute('aria-label', 'Lọc theo Nhóm quỹ');
@@ -2863,9 +3358,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       });
       fundWrap.appendChild(btn);
     }
-    row.appendChild(fundWrap);
+    quickRow.appendChild(fundWrap);
+    filterPanel.appendChild(quickRow);
 
-    filterSlot.appendChild(row);
+    filterSlot.appendChild(filterPanel);
   }
 
   async function quickToggleNoPriceNeeded(sup) {
@@ -2969,20 +3465,15 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         shownCount: sliced.shownCount,
         unitLabel: 'cơ sở',
         pageSize: sliced.pageSize,
-        extraClass: 'ops-fin-page-size-bar',
+        titleText: state.mode === 'commit_top_acc' ? 'Commit / Top ACC' : 'Danh mục nhà cung cấp',
+        selectLabel: 'Hiển thị',
+        options: SUPPLIER_PAGE_SIZE_OPTIONS,
+        extraClass: 'tt-sup-dir-head-bar',
         onPageSizeChange: (nextSize) => {
           pageState.setPageSize(nextSize);
           renderDirectoryList();
         }
       })
-    );
-    metaRow.appendChild(
-      el(
-        doc,
-        'div',
-        'tt-ol-meta-hint',
-        'Nhấn tên cơ sở hoặc "Số đêm / Chi tiết" để xem lịch sử đêm phòng & quỹ Commit/LOCK.'
-      )
     );
 
     if (filtered.length === 0) {
@@ -2993,9 +3484,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           doc,
           'div',
           '',
-          canEdit
-            ? 'Bạn có thể nhấn "+ Thêm NCC" hoặc mở menu "..." để khởi tạo / nhập email.'
-            : 'Thử thay đổi từ khóa tìm kiếm hoặc bộ lọc loại dịch vụ.'
+          canCreateSupplier
+            ? 'Bạn có thể nhấn "+ Tạo NCC" hoặc mở mục "Đồng bộ & kiểm tra" để khởi tạo / nhập email.'
+            : 'Thử thay đổi từ khóa tìm kiếm hoặc bộ lọc.'
         )
       );
       bodySlot.appendChild(box);
@@ -5553,8 +6044,8 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   }
 
   function renderAll() {
-    renderOverflowMenu();
     renderKpis();
+    renderSyncAccordionControls();
     renderPrefixAuditPanel();
     render4TabSyncPanel();
     renderModeBar();
@@ -5563,6 +6054,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     renderUnpricedPanel();
     renderFundVoucherPanel();
     renderCreditOffsetPanel();
+    const isDirectoryLike = state.mode === 'directory' || state.mode === 'commit_top_acc' || state.mode === 'ambiguous';
+    if (syncAccordionHost) {
+      syncAccordionHost.hidden = !isDirectoryLike;
+    }
     if (state.mode === 'ambiguous') {
       renderAmbiguousQueue();
     } else if (state.mode === 'commit_2027' || state.mode === 'fund_voucher' || state.mode === 'credit_offset' || state.mode === 'unpriced') {

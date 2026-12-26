@@ -223,7 +223,7 @@ test('v6.8.37 [1/7] OpsSuppliersView #3: Prefix Audit preserves KS001 (no dash) 
     assert.deepEqual(syncCall.payload, { dryRun: false });
     adminHandle.destroy();
 
-    // Part B: Sales actor -> Sync button MUST be disabled!
+    // Part B (v6.10.4 T24-M07 [7.1 A] Supersede): Sales actor -> 'Đồng bộ & kiểm tra' accordion & sync/audit tools MUST NOT be rendered in DOM (=== null)!
     const hostSales = doc.createElement('div');
     doc.body.appendChild(hostSales);
     const salesHandle = await renderOpsSuppliersView(hostSales, {
@@ -232,8 +232,31 @@ test('v6.8.37 [1/7] OpsSuppliersView #3: Prefix Audit preserves KS001 (no dash) 
       client: makeSuppliersClient(),
       onToast() {}
     });
-    const salesSyncBtn = hostSales.querySelector('[data-supplier-4tab-sync="1"] [data-sup-action="sync-4tab-sheet"]');
-    assert.equal(salesSyncBtn.disabled, true, 'Sales must NOT be allowed to click Đồng bộ lên Sheet 4 tab');
+    assert.equal(
+      hostSales.querySelector('[data-supplier-sync-accordion="1"]'),
+      null,
+      'Sales must NOT see Đồng bộ & kiểm tra accordion in DOM'
+    );
+    assert.equal(
+      hostSales.querySelector('[data-supplier-4tab-sync="1"]'),
+      null,
+      'Sales must NOT see 4-Tab Sheet Sync panel in DOM'
+    );
+    assert.equal(
+      hostSales.querySelector('[data-supplier-prefix-audit="1"]'),
+      null,
+      'Sales must NOT see Prefix Audit panel in DOM'
+    );
+    assert.equal(
+      hostSales.querySelector('[data-sup-action="preview-code-mapping"]'),
+      null,
+      'Sales must NOT see preview-code-mapping button in DOM'
+    );
+    assert.equal(
+      hostSales.querySelector('[data-sup-action="prefix-audit"]'),
+      null,
+      'Sales must NOT see prefix-audit button in DOM'
+    );
     salesHandle.destroy();
 
     // Part C: Read-only Pilot Persona (even with isSuperAdmin: true) -> Sync button MUST be disabled!
