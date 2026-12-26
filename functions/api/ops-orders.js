@@ -70,7 +70,8 @@ import {
   isOrderHasCodeUnreturned,
   stampImmutableBookingDate,
   computeOrderCodeReturnState,
-  sanitizeOrderPayloadForActor
+  sanitizeOrderPayloadForActor,
+  assertOrderLoyaltyLocker
 } from '../_lib/opsPolicyGuards.js';
 import {
   normalizeSupportRequestEnv,
@@ -108,7 +109,18 @@ import {
   writeDeterministicNotificationInTx,
   isPilotPersonaReadOnly
 } from '../_lib/opsFirestore.js';
-import { buildCanonicalLoyaltyKey } from '../_lib/loyaltyCore.js';
+import {
+  DEFAULT_TIERS,
+  buildCanonicalLoyaltyKey,
+  buildPilotIsolatedDocId,
+  resolveTierForPointsV6813,
+  resolveCtvPointRateForOrder,
+  resolveOrderReversalPoints,
+  isOrderCheckedOutVn,
+  isOrderPaidEnoughAfterVoucher,
+  creditCtvLoyaltyBatchForSingleCtvInTx,
+  revokeOrderLoyaltyNoDebtInTx
+} from '../_lib/loyaltyCore.js';
 import { parseChildAgesAndBirthdates } from '../../src/utils/ChildAgeBirthdateParser.js';
 import {
   applyCommitDeductionInTx,
@@ -2427,6 +2439,23 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       return normalizeItemInput(raw, { orderCode, itemId, supplierLookup, nowIso });
     });
 
+    const quickCtvUid = cleanOpsDocId(body?.ctvUid || '', 128);
+    const quickCustomerType = normalizeCustomerTypeV6812(
+      body?.customerType || (body?.ctvUid || body?.ctvName || ctvProfileCode || ctvUnidentified ? 'CTV' : 'RETAIL')
+    );
+    const quickSourceReqId = cleanOpsDocId(body?.sourceCtvRequestId || '', 128);
+    const quickLoyaltySnap = (quickCtvUid || quickSourceReqId || quickCustomerType === 'CTV')
+      ? await resolveOrderLoyaltySnapshotInTx(tx, env, {
+          dataEnv,
+          ctvUid: quickCtvUid,
+          sourceChannel: body?.sourceChannel || (quickSourceReqId ? 'web' : 'outside_web'),
+          sourceCtvRequestId: quickSourceReqId,
+          bookingDate: bookingDate || bookingDateStamp.bookedDate,
+          createdAt: nowIso,
+          nowMs
+        })
+      : null;
+
     const baseOrder = {
       orderCode,
       dataEnv,
@@ -2435,10 +2464,8 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       bookingIntent,
       guestPhone: normalizeVnPhone(body?.guestPhone || ''),
       customerId: cleanOpsDocId(body?.customerId || '', 64),
-      customerType: normalizeCustomerTypeV6812(
-        body?.customerType || (body?.ctvUid || body?.ctvName || ctvProfileCode || ctvUnidentified ? 'CTV' : 'RETAIL')
-      ),
-      ctvUid: cleanOpsDocId(body?.ctvUid || '', 128),
+      customerType: quickCustomerType,
+      ctvUid: quickCtvUid,
       ctvName: sanitizeOpsText(body?.ctvName || '', 120),
       ctvProfileCode,
       ctvUnidentified,
@@ -2464,8 +2491,9 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       bookedDate: bookingDateStamp.bookedDate,
       bookedAt: bookingDateStamp.bookedAt,
       bookedDateTimeVn: bookingDateStamp.bookedDateTimeVn,
-      sourceCtvRequestId: cleanOpsDocId(body?.sourceCtvRequestId || '', 128),
-      canonicalLoyaltyKey: buildCanonicalLoyaltyKey(body?.sourceCtvRequestId || '', orderCode),
+      sourceCtvRequestId: quickSourceReqId,
+      canonicalLoyaltyKey: buildCanonicalLoyaltyKey(quickSourceReqId, orderCode),
+      ...(quickLoyaltySnap || {}),
       loyaltySyncState: OPS_LOYALTY_STATES.NONE,
       loyaltyCycle: 1,
       isLocked: false,
@@ -2736,6 +2764,23 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       ? Math.max(0, Math.round(Number(header.totalReceivable) || 0))
       : derivedReceivable;
 
+    const detCtvUid = cleanOpsDocId(header.ctvUid || '', 128);
+    const detCustomerType = normalizeCustomerTypeV6812(
+      header.customerType || (header.ctvUid || header.ctvName || ctvProfileCode || ctvUnidentified ? 'CTV' : 'RETAIL')
+    );
+    const detSourceReqId = cleanOpsDocId(header.sourceCtvRequestId || '', 128);
+    const detLoyaltySnap = (detCtvUid || detSourceReqId || detCustomerType === 'CTV')
+      ? await resolveOrderLoyaltySnapshotInTx(tx, env, {
+          dataEnv,
+          ctvUid: detCtvUid,
+          sourceChannel: header.sourceChannel || (detSourceReqId ? 'web' : 'outside_web'),
+          sourceCtvRequestId: detSourceReqId,
+          bookingDate: bookingDate || bookingDateStamp.bookedDate,
+          createdAt: nowIso,
+          nowMs
+        })
+      : null;
+
     const baseOrder = {
       orderCode,
       dataEnv,
@@ -2743,10 +2788,8 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       guestRepName,
       guestPhone: normalizeVnPhone(header.guestPhone || ''),
       customerId: cleanOpsDocId(header.customerId || '', 64),
-      customerType: normalizeCustomerTypeV6812(
-        header.customerType || (header.ctvUid || header.ctvName || ctvProfileCode || ctvUnidentified ? 'CTV' : 'RETAIL')
-      ),
-      ctvUid: cleanOpsDocId(header.ctvUid || '', 128),
+      customerType: detCustomerType,
+      ctvUid: detCtvUid,
       ctvName: sanitizeOpsText(header.ctvName || '', 120),
       ctvProfileCode,
       ctvUnidentified,
@@ -2774,8 +2817,9 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       supplierNote: sanitizeOpsText(header.supplierNote || '', 1000),
       internalNote: sanitizeOpsText(header.internalNote || '', 1200),
       urgent: Boolean(header.urgent === true),
-      sourceCtvRequestId: cleanOpsDocId(header.sourceCtvRequestId || '', 128),
-      canonicalLoyaltyKey: buildCanonicalLoyaltyKey(header.sourceCtvRequestId || '', orderCode),
+      sourceCtvRequestId: detSourceReqId,
+      canonicalLoyaltyKey: buildCanonicalLoyaltyKey(detSourceReqId, orderCode),
+      ...(detLoyaltySnap || {}),
       loyaltySyncState: OPS_LOYALTY_STATES.NONE,
       loyaltyCycle: 1,
       isLocked: false,
@@ -4772,6 +4816,7 @@ async function handleLockOrder(env, saToken, actor, body, fetcher, corsHeaders) 
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
 }
 
+
 async function handleUnlockOrderInOrders(env, saToken, actor, body, fetcher, corsHeaders) {
   if (!canActorLockOrder(actor)) {
     return assertActorPermissionOr403(
@@ -4842,6 +4887,501 @@ async function handleUnlockOrderInOrders(env, saToken, actor, body, fetcher, cor
     return {
       order: stripActualPaidForActor(finalOrder, actor),
       lockCommissionCombo: computeLockCommissionCombo(finalOrder)
+    };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+}
+
+/**
+ * v6.10.7 (T25-M07): Freeze CTV tier & loyalty policy version snapshot at order creation/confirmation time
+ * so future tier/policy changes are strictly non-retroactive.
+ */
+async function resolveOrderLoyaltySnapshotInTx(tx, env, {
+  dataEnv = 'live',
+  ctvUid = '',
+  sourceChannel = '',
+  sourceCtvRequestId = '',
+  bookingDate = '',
+  createdAt = '',
+  nowMs = Date.now()
+} = {}) {
+  const envTag = dataEnv === 'pilot' ? 'pilot' : 'live';
+  const cleanUid = cleanOpsDocId(ctvUid || '', 128);
+  const opsCfgName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, 'loyalty_config');
+  const portalCfgName = fsDocName(env, 'portal_loyalty_config', 'default');
+  const rewardDocId = (cleanUid && !cleanUid.startsWith('ctv_code_'))
+    ? buildPilotIsolatedDocId(cleanUid, envTag)
+    : '';
+  const rewardDocName = rewardDocId ? fsDocName(env, 'portal_ctv_rewards', rewardDocId) : '';
+
+  const readNames = [opsCfgName, portalCfgName];
+  if (rewardDocName) readNames.push(rewardDocName);
+  const snapMap = await tx.batchGet(readNames);
+
+  const portalCfg = snapMap.get(portalCfgName)?.data || {};
+  const opsCfg = snapMap.get(opsCfgName)?.data || {};
+  const loyaltyCfg = { ...portalCfg, ...opsCfg };
+  const tiers = Array.isArray(loyaltyCfg.tiers) && loyaltyCfg.tiers.length ? loyaltyCfg.tiers : DEFAULT_TIERS;
+  const rewardData = rewardDocName ? (snapMap.get(rewardDocName)?.data || {}) : {};
+  const tier = resolveTierForPointsV6813(Number(rewardData.tierPoints) || 0, tiers, {
+    recognizedMinTierKey: String(rewardData.recognizedMinTierKey || '').trim().toUpperCase()
+  });
+
+  const explicitChannel = String(sourceChannel || '').trim().toLowerCase();
+  const effectiveChannel = explicitChannel || (sourceCtvRequestId ? 'web' : 'outside_web');
+  const rateInfo = resolveCtvPointRateForOrder({
+    order: {
+      sourceChannel: effectiveChannel,
+      sourceCtvRequestId,
+      bookingDate: bookingDate || createdAt,
+      createdAt,
+      loyaltyTierSnapshot: tier.key
+    },
+    config: loyaltyCfg,
+    sourceChannel: effectiveChannel,
+    nowMs
+  });
+
+  return {
+    sourceChannel: rateInfo.sourceChannel,
+    loyaltyTierSnapshot: tier.key,
+    loyaltyTierPointsPerRoomNightSnapshot: rateInfo.tierRatePerNight,
+    loyaltyPointsPerRoomNightSnapshot: rateInfo.usableRatePerNight,
+    loyaltyPolicyVersion: rateInfo.policyVersion
+  };
+}
+
+/**
+ * v6.10.7 (T25-M07): 1. lock_order_ctv_loyalty (Founder & NV005 Lan Anh ONLY; reason required; zero financial mutation)
+ */
+async function handleLockOrderCtvLoyalty(env, saToken, actor, body, fetcher, corsHeaders, nowMs) {
+  const preGuard = assertOrderLoyaltyLocker(actor, corsHeaders, { dataEnv: body?.dataEnv });
+  if (preGuard) return preGuard;
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  if (!orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+  const reason = sanitizeOpsText(body?.reason ?? '', 600);
+  if (!reason) {
+    return jsonResponse(
+      { ok: false, error: 'REASON_REQUIRED', message: 'Vui lòng nhập lý do khóa tích điểm CTV cho đơn hàng.' },
+      400,
+      corsHeaders
+    );
+  }
+  const nowIso = new Date(nowMs).toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const snapMap = await tx.batchGet([orderName]);
+    const existing = snapMap.get(orderName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+    const cur = { orderCode, ...existing.data };
+    if (cur.isDeleted === true || cur.status === 'deleted') {
+      throw Object.assign(new Error('ORDER_ALREADY_DELETED'), { status: 409, code: 'ORDER_ALREADY_DELETED' });
+    }
+    const envTag = cur.dataEnv === 'pilot' ? 'pilot' : 'live';
+    const orderEnvGuard = assertOrderLoyaltyLocker(actor, corsHeaders, { dataEnv: envTag });
+    if (orderEnvGuard) {
+      throw Object.assign(new Error('ORDER_LOYALTY_LOCK_FORBIDDEN'), { status: 403, code: 'ORDER_LOYALTY_LOCK_FORBIDDEN' });
+    }
+
+    const prevState = cur.loyaltySyncState || OPS_LOYALTY_STATES.NONE;
+    const isAlreadyFinalized = prevState === OPS_LOYALTY_STATES.CREDITED || prevState === OPS_LOYALTY_STATES.REVOKED;
+    const nextLoyaltyState = isAlreadyFinalized ? prevState : OPS_LOYALTY_STATES.LOCKED_NO_POINTS;
+
+    // Cancel any queued pending checkout loyalty item so auto-mature after check-out can NEVER credit it
+    let cancelledPendingPoints = 0;
+    const canonicalKey = cur.canonicalLoyaltyKey || buildCanonicalLoyaltyKey(cur.sourceCtvRequestId || '', orderCode);
+    const pendIndexId = cleanOpsDocId(`loyalty_pending__${envTag}__${canonicalKey}`, 128);
+    const pendName = fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, pendIndexId);
+    const cleanUid = cleanOpsDocId(cur.ctvUid || '', 128);
+    const rewardDocId = (cleanUid && !cleanUid.startsWith('ctv_code_')) ? buildPilotIsolatedDocId(cleanUid, envTag) : '';
+    const rewardName = rewardDocId ? fsDocName(env, 'portal_ctv_rewards', rewardDocId) : '';
+    const extraNames = [pendName];
+    if (rewardName) extraNames.push(rewardName);
+    const extraSnap = await tx.batchGet(extraNames);
+    const pendSnap = extraSnap.get(pendName);
+    if (pendSnap?.exists && pendSnap.data?.status === 'PENDING_CHECKOUT') {
+      cancelledPendingPoints = Math.max(0, Number(pendSnap.data.pendingPoints) || 0);
+      tx.set(OPS_COLLECTIONS.LOOKUP_INDEX, pendIndexId, {
+        ...pendSnap.data,
+        status: 'CANCELLED_LOCKED_NO_POINTS',
+        lockedReason: reason,
+        lockedBy: actor.email,
+        lockedAt: nowIso,
+        updatedAt: nowIso
+      });
+      if (rewardName && cancelledPendingPoints > 0) {
+        const rwData = extraSnap.get(rewardName)?.data || {};
+        tx.set('portal_ctv_rewards', rewardDocId, {
+          ...rwData,
+          uid: rwData.uid || cleanUid,
+          ctvUid: cleanUid,
+          dataEnv: envTag,
+          pendingPoints: Math.max(0, (Number(rwData.pendingPoints) || 0) - cancelledPendingPoints),
+          updatedAt: nowIso
+        });
+      }
+    }
+
+    // STRICT: NEVER mutate financial totals, vouchers, receipts, or commissionStatus!
+    const nextOrder = {
+      ...cur,
+      ctvLoyaltyLocked: true,
+      ctvLoyaltyLockReason: reason,
+      ctvLoyaltyLockedBy: actor.email,
+      ctvLoyaltyLockedByName: actor.name || '',
+      ctvLoyaltyLockedAt: nowIso,
+      loyaltyPreviousSyncState: prevState,
+      loyaltySyncState: nextLoyaltyState,
+      ...(isAlreadyFinalized ? {} : { loyaltyAwaitCheckout: false, loyaltyPendingPoints: 0 }),
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, nextOrder, { isNew: false });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'lock_order_ctv_loyalty',
+      entityType: 'order',
+      entityId: orderCode,
+      dataEnv: envTag,
+      detail: {
+        orderCode,
+        reason,
+        prevLoyaltySyncState: prevState,
+        nextLoyaltySyncState: nextLoyaltyState,
+        cancelledPendingPoints
+      }
+    });
+
+    return {
+      orderCode,
+      ctvLoyaltyLocked: true,
+      loyaltySyncState: nextLoyaltyState,
+      cancelledPendingPoints,
+      order: stripActualPaidForActor(finalOrder, actor)
+    };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+}
+
+/**
+ * v6.10.7 (T25-M07): 2. unlock_order_ctv_loyalty (Founder & NV005 Lan Anh ONLY; idempotent auto-credit if checked-out & 100% paid)
+ */
+async function handleUnlockOrderCtvLoyalty(env, saToken, actor, body, fetcher, corsHeaders, nowMs) {
+  const preGuard = assertOrderLoyaltyLocker(actor, corsHeaders, { dataEnv: body?.dataEnv });
+  if (preGuard) return preGuard;
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  if (!orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+  const reason = sanitizeOpsText(body?.reason ?? body?.note ?? '', 600);
+  const nowIso = new Date(nowMs).toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const opsCfgName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, 'loyalty_config');
+    const portalCfgName = fsDocName(env, 'portal_loyalty_config', 'default');
+    const snapMap = await tx.batchGet([orderName, opsCfgName, portalCfgName]);
+    const existing = snapMap.get(orderName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+    const cur = { orderCode, ...existing.data };
+    if (cur.isDeleted === true || cur.status === 'deleted') {
+      throw Object.assign(new Error('ORDER_ALREADY_DELETED'), { status: 409, code: 'ORDER_ALREADY_DELETED' });
+    }
+    const envTag = cur.dataEnv === 'pilot' ? 'pilot' : 'live';
+    const orderEnvGuard = assertOrderLoyaltyLocker(actor, corsHeaders, { dataEnv: envTag });
+    if (orderEnvGuard) {
+      throw Object.assign(new Error('ORDER_LOYALTY_LOCK_FORBIDDEN'), { status: 403, code: 'ORDER_LOYALTY_LOCK_FORBIDDEN' });
+    }
+
+    const loyaltyCfg = {
+      ...(snapMap.get(portalCfgName)?.data || {}),
+      ...(snapMap.get(opsCfgName)?.data || {})
+    };
+    const tiers = Array.isArray(loyaltyCfg.tiers) && loyaltyCfg.tiers.length ? loyaltyCfg.tiers : DEFAULT_TIERS;
+    const prevState = cur.loyaltySyncState || OPS_LOYALTY_STATES.NONE;
+    const cleanUid = cleanOpsDocId(cur.ctvUid || '', 128);
+    const nights = Math.max(0, Math.floor(Number(cur.totalRoomNights ?? cur.verifiedRoomNights) || 0));
+    const isOrderActive = cur.status !== 'cancelled' && cur.status !== 'deleted' && cur.isDeleted !== true;
+    const isEligibleNow = Boolean(
+      isOrderActive
+      && cleanUid
+      && !cleanUid.startsWith('ctv_code_')
+      && nights > 0
+      && prevState !== OPS_LOYALTY_STATES.CREDITED
+      && prevState !== OPS_LOYALTY_STATES.REVOKED
+      && isOrderCheckedOutVn(cur.checkOut, nowMs)
+      && isOrderPaidEnoughAfterVoucher(cur)
+    );
+
+    let autoCredited = false;
+    let creditedPoints = 0;
+    let creditedTierPoints = 0;
+    let nextState = prevState === OPS_LOYALTY_STATES.LOCKED_NO_POINTS
+      ? OPS_LOYALTY_STATES.NONE
+      : prevState;
+    const creditFields = {};
+
+    if (isEligibleNow) {
+      const rateInfo = resolveCtvPointRateForOrder({ order: cur, config: loyaltyCfg, nowMs });
+      const creditRes = await creditCtvLoyaltyBatchForSingleCtvInTx(tx, env, {
+        ctvUid: cleanUid,
+        orders: [{
+          orderCode,
+          sourceCtvRequestId: cur.sourceCtvRequestId || '',
+          loyaltyCycle: Math.max(1, Math.floor(Number(cur.loyaltyCycle) || 1)),
+          roomNights: nights,
+          usablePointsPerRoomNight: rateInfo.usableRatePerNight,
+          tierPointsPerRoomNight: rateInfo.tierRatePerNight,
+          sourceChannel: rateInfo.sourceChannel,
+          ctvShortCode: cur.ctvShortCode || ''
+        }],
+        pointsPerRoomNight: rateInfo.usableRatePerNight,
+        tiers,
+        actorEmail: actor.email,
+        dataEnv: envTag,
+        allowPilotIsolated: true
+      });
+      if (creditRes.credited.length > 0) {
+        autoCredited = true;
+        creditedPoints = creditRes.credited[0].pointsAwarded;
+        creditedTierPoints = creditRes.credited[0].tierPointsAwarded;
+        nextState = OPS_LOYALTY_STATES.CREDITED;
+        creditFields.creditedRoomNights = nights;
+        creditFields.loyaltyCreditedPoints = creditedPoints;
+        creditFields.loyaltyCreditedTierPoints = creditedTierPoints;
+        creditFields.loyaltyPointsPerRoomNightSnapshot = rateInfo.usableRatePerNight;
+        creditFields.loyaltyTierPointsPerRoomNightSnapshot = rateInfo.tierRatePerNight;
+        creditFields.loyaltyPolicyVersion = rateInfo.policyVersion;
+        creditFields.loyaltyTierSnapshot = cur.loyaltyTierSnapshot || rateInfo.tierKey || 'SILVER';
+        creditFields.loyaltyLastEntryId = creditRes.credited[0].entryId;
+        creditFields.loyaltyCreditedAt = nowIso;
+      } else if (creditRes.skipped.includes(orderCode)) {
+        nextState = OPS_LOYALTY_STATES.CREDITED;
+      }
+    }
+
+    const nextOrder = {
+      ...cur,
+      ctvLoyaltyLocked: false,
+      ctvLoyaltyUnlockReason: reason,
+      ctvLoyaltyUnlockedBy: actor.email,
+      ctvLoyaltyUnlockedByName: actor.name || '',
+      ctvLoyaltyUnlockedAt: nowIso,
+      loyaltySyncState: nextState,
+      ...creditFields,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, nextOrder, { isNew: false });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'unlock_order_ctv_loyalty',
+      entityType: 'order',
+      entityId: orderCode,
+      dataEnv: envTag,
+      detail: {
+        orderCode,
+        reason,
+        prevLoyaltySyncState: prevState,
+        nextLoyaltySyncState: nextState,
+        autoCredited,
+        creditedPoints,
+        creditedTierPoints
+      }
+    });
+
+    return {
+      orderCode,
+      ctvLoyaltyLocked: false,
+      loyaltySyncState: nextState,
+      autoCredited,
+      creditedPoints,
+      creditedTierPoints,
+      order: stripActualPaidForActor(finalOrder, actor)
+    };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+}
+
+/**
+ * v6.10.7 (T25-M07): 3. revoke_order_ctv_loyalty (Founder & NV005 Lan Anh ONLY; reason required;
+ * append-only REVOKE_BY_ADMIN; zero debt; queues LOYALTY_REVOKE_INSUFFICIENT_POINTS for Founder on shortfall; zero financial mutation)
+ */
+async function handleRevokeOrderCtvLoyalty(env, saToken, actor, body, fetcher, corsHeaders, nowMs) {
+  const preGuard = assertOrderLoyaltyLocker(actor, corsHeaders, { dataEnv: body?.dataEnv });
+  if (preGuard) return preGuard;
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  if (!orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+  const reason = sanitizeOpsText(body?.reason ?? '', 600);
+  if (!reason) {
+    return jsonResponse(
+      { ok: false, error: 'REASON_REQUIRED', message: 'Vui lòng nhập lý do thu hồi điểm CTV cho đơn hàng.' },
+      400,
+      corsHeaders
+    );
+  }
+  const nowIso = new Date(nowMs).toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const opsCfgName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, 'loyalty_config');
+    const portalCfgName = fsDocName(env, 'portal_loyalty_config', 'default');
+    const snapMap = await tx.batchGet([orderName, opsCfgName, portalCfgName]);
+    const existing = snapMap.get(orderName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+    const cur = { orderCode, ...existing.data };
+    if (cur.isDeleted === true || cur.status === 'deleted') {
+      throw Object.assign(new Error('ORDER_ALREADY_DELETED'), { status: 409, code: 'ORDER_ALREADY_DELETED' });
+    }
+    const envTag = cur.dataEnv === 'pilot' ? 'pilot' : 'live';
+    const orderEnvGuard = assertOrderLoyaltyLocker(actor, corsHeaders, { dataEnv: envTag });
+    if (orderEnvGuard) {
+      throw Object.assign(new Error('ORDER_LOYALTY_LOCK_FORBIDDEN'), { status: 403, code: 'ORDER_LOYALTY_LOCK_FORBIDDEN' });
+    }
+
+    if (cur.loyaltySyncState === OPS_LOYALTY_STATES.REVOKED) {
+      return {
+        idempotent: true,
+        alreadyRevoked: true,
+        orderCode,
+        loyaltySyncState: OPS_LOYALTY_STATES.REVOKED,
+        ctvLoyaltyLocked: true,
+        revId: cur.ctvLoyaltyRevokeEntryId || '',
+        shortfallPoints: Number(cur.ctvLoyaltyRevokeShortfallPoints || 0),
+        reviewQueueId: cur.ctvLoyaltyRevokeReviewQueueId || '',
+        order: stripActualPaidForActor(cur, actor)
+      };
+    }
+
+    const cleanUid = cleanOpsDocId(cur.ctvUid || '', 128);
+    const wasCredited = cur.loyaltySyncState === OPS_LOYALTY_STATES.CREDITED
+      || Number(cur.loyaltyCreditedPoints) > 0
+      || Number(cur.creditedRoomNights) > 0;
+    if (!wasCredited || !cleanUid || cleanUid.startsWith('ctv_code_')) {
+      throw Object.assign(
+        new Error('Đơn hàng chưa được cộng điểm CTV nên không thể thu hồi.'),
+        { status: 409, code: 'ORDER_LOYALTY_NOT_CREDITED' }
+      );
+    }
+
+    const loyaltyCfg = {
+      ...(snapMap.get(portalCfgName)?.data || {}),
+      ...(snapMap.get(opsCfgName)?.data || {})
+    };
+    const tiers = Array.isArray(loyaltyCfg.tiers) && loyaltyCfg.tiers.length ? loyaltyCfg.tiers : DEFAULT_TIERS;
+    const creditedNights = Math.max(0, Math.floor(Number(cur.creditedRoomNights || cur.totalRoomNights) || 0));
+
+    let creditLedgerDoc = null;
+    if (cur.loyaltyLastEntryId) {
+      const ledName = fsDocName(env, 'portal_loyalty_ledger', cleanOpsDocId(cur.loyaltyLastEntryId, 128));
+      creditLedgerDoc = (await tx.batchGet([ledName])).get(ledName)?.data || null;
+    }
+
+    const revCalc = resolveOrderReversalPoints({
+      order: cur,
+      ledgerDoc: creditLedgerDoc,
+      config: loyaltyCfg,
+      creditedNights
+    });
+    const usablePointsToRevoke = Math.max(0, Math.round(Number(revCalc.pointsToReverse) || 0));
+    let tierPointsToRevoke = usablePointsToRevoke;
+    if (Number(cur.loyaltyCreditedTierPoints) > 0) {
+      tierPointsToRevoke = Math.round(Number(cur.loyaltyCreditedTierPoints));
+    } else if (Math.abs(Number(creditLedgerDoc?.tierPointsDelta || 0)) > 0) {
+      tierPointsToRevoke = Math.round(Math.abs(Number(creditLedgerDoc.tierPointsDelta)));
+    } else if (creditedNights > 0 && Number(cur.loyaltyTierPointsPerRoomNightSnapshot) > 0) {
+      tierPointsToRevoke = Math.round(creditedNights * Number(cur.loyaltyTierPointsPerRoomNightSnapshot));
+    }
+
+    const revokeRes = await revokeOrderLoyaltyNoDebtInTx(tx, env, {
+      ctvUid: cleanUid,
+      orderCode,
+      sourceCtvRequestId: cur.sourceCtvRequestId || '',
+      loyaltyCycle: Math.max(1, Math.floor(Number(cur.loyaltyCycle) || 1)),
+      roomNights: creditedNights,
+      usablePointsToRevoke,
+      tierPointsToRevoke,
+      tiers,
+      reason,
+      actorEmail: actor.email,
+      dataEnv: envTag,
+      allowPilotIsolated: true
+    });
+
+    // STRICT: NEVER mutate financial totals, receipts, vouchers, or commissionStatus!
+    const nextOrder = {
+      ...cur,
+      loyaltySyncState: OPS_LOYALTY_STATES.REVOKED,
+      ctvLoyaltyLocked: true,
+      ctvLoyaltyLockReason: reason,
+      ctvLoyaltyLockedBy: actor.email,
+      ctvLoyaltyLockedByName: actor.name || '',
+      ctvLoyaltyLockedAt: nowIso,
+      ctvLoyaltyRevoked: true,
+      ctvLoyaltyRevokeReason: reason,
+      ctvLoyaltyRevokedBy: actor.email,
+      ctvLoyaltyRevokedByName: actor.name || '',
+      ctvLoyaltyRevokedAt: nowIso,
+      ctvLoyaltyRevokeEntryId: revokeRes.revId || '',
+      ctvLoyaltyRevokeShortfallPoints: revokeRes.shortfallPoints || 0,
+      ctvLoyaltyRevokeReviewQueueId: revokeRes.reviewQueueId || '',
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, nextOrder, { isNew: false });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'revoke_order_ctv_loyalty',
+      entityType: 'order',
+      entityId: orderCode,
+      dataEnv: envTag,
+      detail: {
+        orderCode,
+        reason,
+        ctvUid: cleanUid,
+        revId: revokeRes.revId,
+        usablePointsToRevoke,
+        tierPointsToRevoke,
+        actualDeductedUsable: revokeRes.actualDeductedUsable,
+        shortfallPoints: revokeRes.shortfallPoints,
+        pointDebt: revokeRes.pointDebt,
+        reviewQueueId: revokeRes.reviewQueueId || ''
+      }
+    });
+
+    return {
+      idempotent: Boolean(revokeRes.alreadyRevoked),
+      alreadyRevoked: Boolean(revokeRes.alreadyRevoked),
+      orderCode,
+      loyaltySyncState: OPS_LOYALTY_STATES.REVOKED,
+      ctvLoyaltyLocked: true,
+      revId: revokeRes.revId,
+      usablePointsToRevoke,
+      tierPointsToRevoke,
+      usablePointsAfter: revokeRes.usablePoints,
+      tierPointsAfter: revokeRes.tierPoints,
+      pointDebt: revokeRes.pointDebt,
+      actualDeductedUsable: revokeRes.actualDeductedUsable,
+      shortfallPoints: revokeRes.shortfallPoints || 0,
+      reviewQueueId: revokeRes.reviewQueueId || '',
+      order: stripActualPaidForActor(finalOrder, actor)
     };
   }, { fetcher });
 
@@ -5320,6 +5860,17 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
     const preservedCheckIn = normalizeIsoDate(body?.checkIn || ctvReq.checkIn || ctvReq.fromDate || normalizedItems[0]?.checkIn || '');
     const preservedCheckOut = normalizeIsoDate(body?.checkOut || ctvReq.checkOut || ctvReq.toDate || normalizedItems[0]?.checkOut || '');
 
+    const convCtvUid = cleanOpsDocId(body?.ctvUid || ctvReq.ctvUid || '', 128);
+    const convLoyaltySnap = await resolveOrderLoyaltySnapshotInTx(tx, env, {
+      dataEnv,
+      ctvUid: convCtvUid,
+      sourceChannel: body?.sourceChannel || ctvReq.sourceChannel || 'web',
+      sourceCtvRequestId: requestId,
+      bookingDate: bookingDate || bookingDateStamp.bookedDate,
+      createdAt: nowIso,
+      nowMs
+    });
+
     const baseOrder = {
       orderCode,
       dataEnv,
@@ -5328,7 +5879,7 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
       guestPhone: normalizeVnPhone(body?.guestPhone || ctvReq.guestPhone || ''),
       customerId: cleanOpsDocId(body?.customerId || '', 64),
       customerType: 'CTV',
-      ctvUid: cleanOpsDocId(body?.ctvUid || ctvReq.ctvUid || '', 128),
+      ctvUid: convCtvUid,
       ctvName: sanitizeOpsText(body?.ctvName || ctvReq.ctvName || '', 120),
       ctvEmail: normalizeEmail(body?.ctvEmail || ctvReq.ctvEmail || ''),
       ctvPhone: normalizeVnPhone(body?.ctvPhone || ctvReq.ctvPhone || ''),
@@ -5351,6 +5902,7 @@ async function handleConvertCtvRequest(env, saToken, actor, body, config, fetche
       sourceCtvRequestId: requestId,
       sourceRequestCollection: resolvedReq.sourceCollection,
       canonicalLoyaltyKey,
+      ...convLoyaltySnap,
       voucherGrantId,
       loyaltySyncState: OPS_LOYALTY_STATES.NONE,
       loyaltyCycle: 1,
@@ -6639,6 +7191,17 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
       Math.round(Number(body?.quotedClientSellingTotal ?? ctvReq.clientSellingTotal ?? ctvReq.quotedClientSellingTotal ?? 0) || 0)
     );
 
+    const claimCtvUid = cleanOpsDocId(body?.ctvUid || ctvReq.ctvUid || '', 128);
+    const claimLoyaltySnap = await resolveOrderLoyaltySnapshotInTx(tx, env, {
+      dataEnv,
+      ctvUid: claimCtvUid,
+      sourceChannel: body?.sourceChannel || ctvReq.sourceChannel || 'web',
+      sourceCtvRequestId: requestId,
+      bookingDate: bookingDate || bookingDateStamp.bookedDate,
+      createdAt: nowIso,
+      nowMs
+    });
+
     const baseOrder = {
       orderCode,
       dataEnv,
@@ -6647,7 +7210,7 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
       guestPhone: normalizeVnPhone(body?.guestPhone || ctvReq.guestPhone || ''),
       customerId: cleanOpsDocId(body?.customerId || ctvReq.customerId || '', 64),
       customerType: normalizeCustomerTypeV6812(body?.customerType || ctvReq.customerType || 'CTV'),
-      ctvUid: cleanOpsDocId(body?.ctvUid || ctvReq.ctvUid || '', 128),
+      ctvUid: claimCtvUid,
       ctvName: sanitizeOpsText(body?.ctvName || ctvReq.ctvName || '', 120),
       ctvProfileCode: cleanOpsDocId(body?.ctvProfileCode || ctvReq.ctvProfileCode || '', 32).toUpperCase(),
       ctvUnidentified: Boolean(body?.ctvUnidentified === true),
@@ -6677,6 +7240,7 @@ async function handleClaimCtvRequest(env, saToken, actor, body, config, fetcher,
       sourceCtvRequestId: requestId,
       sourceRequestCollection: resolvedReq.sourceCollection,
       canonicalLoyaltyKey,
+      ...claimLoyaltySnap,
       loyaltySyncState: OPS_LOYALTY_STATES.NONE,
       loyaltyCycle: 1,
       isLocked: false,
@@ -8510,6 +9074,9 @@ const ORDER_MUTATION_ACTIONS = new Set([
   'approve_cancel',
   'lock_order',
   'unlock_order',
+  'lock_order_ctv_loyalty',
+  'unlock_order_ctv_loyalty',
+  'revoke_order_ctv_loyalty',
   'request_delete_order',
   'reject_delete_order',
   'confirm_delete_order',
@@ -8602,6 +9169,15 @@ export async function onRequestPost(context) {
     }
     if (action === 'unlock_order') {
       return await handleUnlockOrderInOrders(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'lock_order_ctv_loyalty') {
+      return await handleLockOrderCtvLoyalty(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, nowMs);
+    }
+    if (action === 'unlock_order_ctv_loyalty') {
+      return await handleUnlockOrderCtvLoyalty(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, nowMs);
+    }
+    if (action === 'revoke_order_ctv_loyalty') {
+      return await handleRevokeOrderCtvLoyalty(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, nowMs);
     }
     if (action === 'convert_ctv_request' || action === 'convert_ctv_request_to_order') {
       return await handleConvertCtvRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, nowMs);

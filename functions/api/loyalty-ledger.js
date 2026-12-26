@@ -34,6 +34,21 @@ import {
   appendOpsAuditInTx
 } from '../_lib/opsFirestore.js';
 import {
+  DEFAULT_TIERS,
+  LEGACY_DEFAULT_TIERS_V2026,
+  TIER_ORDER_RANK,
+  TIER_WEB_USABLE_RATES_2027,
+  BIRTHDAY_VOUCHER_RULES,
+  BIRTHDAY_VOUCHER_PROGRAM_DEFAULT,
+  OUTSIDE_WEB_POLICY_NOTE_VI,
+  resolveTierForPointsV6813,
+  resolveUsableRateForTier2027,
+  buildLoyaltyThresholdImpactReport,
+  buildCanonicalLoyaltyKey,
+  buildBirthdayVoucherCode,
+  buildSingleVoucherOrderLockDocId,
+  buildUnclaimedLoyaltyDocId,
+  evaluateBirthdayVoucherEligibility,
   maturePendingLoyaltyInTx,
   adjustCtvLoyaltyDeltaInTx,
   isOrderCheckedOutVn,
@@ -54,8 +69,11 @@ import {
 import { resolveStrictLoyaltyRbac } from '../_lib/personaAllowlist.js';
 import {
   OPS_COLLECTIONS,
+  OPS_LOYALTY_STATES,
   normalizeCanonicalStaffId,
-  getVnDateParts
+  getVnDateParts,
+  isLanAnhGeneralAccountant,
+  canActorActAsFounder
 } from '../_lib/opsSchema.js';
 import {
   FORBIDDEN_CTV_INTERNAL_KEY_RE,
@@ -122,11 +140,11 @@ export const DEFAULT_LOYALTY_CONFIG = Object.freeze({
   policyVersion: 2,
   policyHistory: Object.freeze([]),
   pointValueVnd: CTV_POINTS_CHANNEL_RATES.POINT_VALUE_VND,
-  tiers: Object.freeze([
-    Object.freeze({ key: 'SILVER', label: 'Hạng Bạc', minPoints: 0 }),
-    Object.freeze({ key: 'GOLD', label: 'Hạng Vàng', minPoints: 100 }),
-    Object.freeze({ key: 'DIAMOND', label: 'Hạng Kim cương', minPoints: 500 })
-  ]),
+  tierWebRates: TIER_WEB_USABLE_RATES_2027,
+  platinumEnabled: false,
+  platinumMinPoints: null,
+  outsideWebPolicyNoteVi: OUTSIDE_WEB_POLICY_NOTE_VI,
+  tiers: DEFAULT_TIERS,
   salesMilestones: Object.freeze({
     ctv_activated: Object.freeze({ amountVnd: 0, configured: false }),
     first_completed_order: Object.freeze({ amountVnd: 0, configured: false }),
@@ -179,20 +197,74 @@ export function normalizeLoyaltyConfig(raw) {
     ? src.policyHistory.filter((entry) => entry && typeof entry === 'object').slice(-50)
     : [];
 
+  const defaultTierByKey = new Map(DEFAULT_TIERS.map((t) => [t.key, t]));
   let tiers = DEFAULT_LOYALTY_CONFIG.tiers.map((t) => ({ ...t }));
   if (Array.isArray(src.tiers) && src.tiers.length) {
     const cleaned = src.tiers
       .filter((t) => t && typeof t === 'object' && String(t.key || '').trim())
-      .map((t) => ({
-        key: String(t.key).trim().toUpperCase(),
-        label: String(t.label || t.key).trim(),
-        minPoints: Math.max(0, Math.floor(Number(t.minPoints) || 0)),
-        configured: String(t.key).trim().toUpperCase() === 'SILVER' ? true : t.configured !== false
-      }))
-      .sort((a, b) => a.minPoints - b.minPoints);
-    if (cleaned.length) tiers = cleaned;
+      .map((t) => {
+        const key = String(t.key).trim().toUpperCase();
+        const def = defaultTierByKey.get(key) || {};
+        if (key === 'PLATINUM') {
+          const rawMin = t.minPoints === null || t.minPoints === undefined || t.minPoints === ''
+            ? null
+            : Math.floor(Number(t.minPoints));
+          const wantsUnlocked = t.locked === false && t.comingSoon !== true && t.configured !== false && Number.isFinite(rawMin) && rawMin > 1000;
+          const plannedWebRate = Math.max(1, Math.round(Number(t.plannedWebRate ?? t.webRatePerNight ?? def.plannedWebRate ?? 8) || 8));
+          return {
+            key: 'PLATINUM',
+            label: String(t.label || def.label || 'Hạng Platinum').trim(),
+            minPoints: wantsUnlocked ? rawMin : null,
+            plannedWebRate,
+            webRatePerNight: wantsUnlocked ? plannedWebRate : null,
+            birthdayVoucherVnd: wantsUnlocked
+              ? Math.max(0, Math.floor(Number(t.birthdayVoucherVnd ?? 300000) || 300000))
+              : null,
+            configured: wantsUnlocked,
+            locked: !wantsUnlocked,
+            comingSoon: !wantsUnlocked
+          };
+        }
+        const configured = key === 'SILVER' ? true : (t.configured !== false && t.locked !== true && t.comingSoon !== true);
+        return {
+          key,
+          label: String(t.label || def.label || key).trim(),
+          minPoints: Math.max(0, Math.floor(Number(t.minPoints ?? def.minPoints ?? 0) || 0)),
+          webRatePerNight: Math.max(1, Math.round(Number(t.webRatePerNight ?? def.webRatePerNight ?? TIER_WEB_USABLE_RATES_2027[key] ?? 5) || 5)),
+          birthdayVoucherVnd: Math.max(0, Math.floor(Number(t.birthdayVoucherVnd ?? def.birthdayVoucherVnd ?? BIRTHDAY_VOUCHER_RULES.VALUE_BY_TIER_VND[key] ?? 50000) || 0)),
+          configured,
+          locked: false,
+          comingSoon: false
+        };
+      });
+    if (cleaned.length) {
+      if (!cleaned.some((t) => t.key === 'PLATINUM')) {
+        const defPlat = defaultTierByKey.get('PLATINUM');
+        cleaned.push({ ...defPlat });
+      }
+      const activeList = cleaned
+        .filter((t) => t.key !== 'PLATINUM' || (t.configured && !t.locked))
+        .sort((a, b) => (Number(a.minPoints) || 0) - (Number(b.minPoints) || 0));
+      const lockedList = cleaned.filter((t) => t.key === 'PLATINUM' && (!t.configured || t.locked));
+      tiers = [...activeList, ...lockedList];
+    }
   }
-  tiers = tiers.map((t) => ({ ...t, configured: t.key === 'SILVER' ? true : t.configured !== false }));
+  const platTier = tiers.find((t) => t.key === 'PLATINUM');
+  const platinumEnabled = Boolean(
+    platTier
+    && platTier.locked !== true
+    && platTier.comingSoon !== true
+    && platTier.configured === true
+    && Number(platTier.minPoints) > 1000
+  );
+  const platinumMinPoints = platinumEnabled ? Math.floor(Number(platTier.minPoints)) : null;
+  const rawTierRates = src.tierWebRates && typeof src.tierWebRates === 'object' ? src.tierWebRates : {};
+  const tierWebRates = {
+    SILVER: Math.max(1, Math.round(Number(rawTierRates.SILVER ?? tiers.find((t) => t.key === 'SILVER')?.webRatePerNight ?? webPointsPerRoomNight) || 5)),
+    GOLD: Math.max(1, Math.round(Number(rawTierRates.GOLD ?? tiers.find((t) => t.key === 'GOLD')?.webRatePerNight ?? 6) || 6)),
+    DIAMOND: Math.max(1, Math.round(Number(rawTierRates.DIAMOND ?? tiers.find((t) => t.key === 'DIAMOND')?.webRatePerNight ?? 7) || 7)),
+    PLATINUM: Math.max(1, Math.round(Number(rawTierRates.PLATINUM ?? platTier?.plannedWebRate ?? 8) || 8))
+  };
 
   const rawMs = src.salesMilestones && typeof src.salesMilestones === 'object' ? src.salesMilestones : {};
   const normMilestone = (key) => {
@@ -212,6 +284,10 @@ export function normalizeLoyaltyConfig(raw) {
     policyVersion,
     policyHistory,
     pointValueVnd,
+    tierWebRates,
+    platinumEnabled,
+    platinumMinPoints,
+    outsideWebPolicyNoteVi: OUTSIDE_WEB_POLICY_NOTE_VI,
     tiers,
     configVersion: Math.max(0, Math.floor(Number(src.configVersion) || 0)),
     salesMilestones: {
@@ -236,26 +312,69 @@ export function computeRoomNights(checkIn, checkOut, roomsCount = 1) {
   return nights > 0 ? nights * rooms : 0;
 }
 
-export function resolveCtvTier(tierPoints, config = DEFAULT_LOYALTY_CONFIG) {
+export function resolveCtvTier(tierPoints, config = DEFAULT_LOYALTY_CONFIG, opts = {}) {
   const cfg = normalizeLoyaltyConfig(config);
   const pts = Math.max(0, Number(tierPoints || 0));
-  // v6.8.13: tiers flagged configured:false ("Chưa cấu hình") never auto-upgrade a CTV.
-  const sorted = [...cfg.tiers]
-    .filter((t) => t.key === 'SILVER' || t.configured !== false)
-    .sort((a, b) => a.minPoints - b.minPoints);
-  let active = sorted[0] || { key: 'SILVER', label: 'Hạng Bạc', minPoints: 0 };
-  for (const t of sorted) {
-    if (pts >= t.minPoints) active = t;
-  }
-  const nextTier = sorted.find((t) => t.minPoints > active.minPoints) || null;
-  const unconfiguredTiers = cfg.tiers
-    .filter((t) => t.key !== 'SILVER' && t.configured === false)
-    .map((t) => ({ key: t.key, label: t.label, configured: false, statusLabel: 'Chưa cấu hình' }));
+  const resolved = resolveTierForPointsV6813(pts, cfg.tiers, {
+    recognizedMinTierKey: opts?.recognizedMinTierKey || ''
+  });
   return {
-    ...active,
-    nextTier,
-    pointsToNextTier: nextTier ? Math.max(0, nextTier.minPoints - pts) : 0,
-    unconfiguredTiers
+    ...resolved,
+    unconfiguredTiers: (resolved.unconfiguredTiers || []).map((t) => ({
+      key: t.key,
+      label: t.label,
+      configured: false,
+      locked: t.locked === true,
+      comingSoon: t.comingSoon === true,
+      statusLabel: t.status || (t.comingSoon === true || t.locked === true ? 'Sắp ra mắt' : 'Chưa cấu hình')
+    }))
+  };
+}
+
+export function projectTiersForCtvResponse(tiers = []) {
+  return (Array.isArray(tiers) ? tiers : DEFAULT_TIERS).map((t) => {
+    const key = String(t?.key || '').trim().toUpperCase();
+    const isLocked = key === 'PLATINUM' && (t.locked === true || t.comingSoon === true || t.configured === false || !(Number(t.minPoints) > 1000));
+    if (isLocked) {
+      return {
+        key: 'PLATINUM',
+        label: String(t.label || 'Hạng Platinum'),
+        configured: false,
+        locked: true,
+        comingSoon: true,
+        statusLabel: 'Sắp ra mắt'
+      };
+    }
+    return {
+      key,
+      label: String(t.label || key),
+      minPoints: Math.max(0, Math.floor(Number(t.minPoints) || 0)),
+      webRatePerNight: Math.max(1, Math.round(Number(t.webRatePerNight ?? TIER_WEB_USABLE_RATES_2027[key] ?? 5) || 5)),
+      birthdayVoucherVnd: Math.max(0, Math.floor(Number(t.birthdayVoucherVnd ?? BIRTHDAY_VOUCHER_RULES.VALUE_BY_TIER_VND[key] ?? 50000) || 0)),
+      configured: t.configured !== false,
+      locked: false,
+      comingSoon: false,
+      statusLabel: t.configured === false ? 'Chưa cấu hình' : ''
+    };
+  });
+}
+
+function sanitizeConfigForCtvResponse(config) {
+  const cfg = normalizeLoyaltyConfig(config);
+  const { platinumMinPoints: _hiddenPlatMin, ...rest } = cfg;
+  const safeRates = {
+    SILVER: cfg.tierWebRates?.SILVER ?? 5,
+    GOLD: cfg.tierWebRates?.GOLD ?? 6,
+    DIAMOND: cfg.tierWebRates?.DIAMOND ?? 7
+  };
+  if (cfg.platinumEnabled === true && cfg.tierWebRates?.PLATINUM) {
+    safeRates.PLATINUM = cfg.tierWebRates.PLATINUM;
+  }
+  return {
+    ...rest,
+    tierWebRates: safeRates,
+    tiers: projectTiersForCtvResponse(cfg.tiers),
+    outsideWebPolicyNoteVi: OUTSIDE_WEB_POLICY_NOTE_VI
   };
 }
 
@@ -281,16 +400,18 @@ function countUnreadNotifications(notifications, readBeforeIso) {
   return count;
 }
 
-function buildRewardsSummary(rewardsDoc, config) {
+function buildRewardsSummary(rewardsDoc, config, { isAdmin = false } = {}) {
   const cfg = normalizeLoyaltyConfig(config);
   const usablePoints = Math.max(0, Number(rewardsDoc?.usablePoints || 0));
   const tierPoints = Math.max(0, Number(rewardsDoc?.tierPoints || 0));
   const pointDebt = Math.max(0, Number(rewardsDoc?.pointDebt || 0));
-  const tier = resolveCtvTier(tierPoints, cfg);
+  const recognizedMinTierKey = String(rewardsDoc?.recognizedMinTierKey || '').trim().toUpperCase();
+  const tier = resolveCtvTier(tierPoints, cfg, { recognizedMinTierKey });
   const recentNotifications = Array.isArray(rewardsDoc?.recentNotifications) ? rewardsDoc.recentNotifications.slice(0, 15) : [];
   const notificationsReadBeforeIso = String(rewardsDoc?.notificationsReadBeforeIso || '');
   const unreadCount = countUnreadNotifications(recentNotifications, notificationsReadBeforeIso);
   const pendingPoints = Math.max(0, Number(rewardsDoc?.pendingPoints || 0));
+  const usableRatePerNight = resolveUsableRateForTier2027(tier.key, cfg);
   return {
     usablePoints,
     pendingPoints,
@@ -300,22 +421,21 @@ function buildRewardsSummary(rewardsDoc, config) {
     pointValueVnd: cfg.pointValueVnd,
     pointsPerRoomNight: cfg.pointsPerRoomNight,
     webPointsPerRoomNight: cfg.webPointsPerRoomNight,
+    usableRatePerNight,
+    tierRatePerNight: cfg.webPointsPerRoomNight,
     legacyWebPointsPerRoomNight: cfg.legacyWebPointsPerRoomNight,
     outsideWebPointsPerRoomNight: cfg.outsideWebPointsPerRoomNight,
+    outsideWebPolicyNoteVi: OUTSIDE_WEB_POLICY_NOTE_VI,
     webPointsEffectiveFrom: cfg.webPointsEffectiveFrom,
     policyVersion: cfg.policyVersion,
     tierKey: tier.key,
     tierLabel: tier.label,
+    recognizedMinTierKey: tier.recognizedMinTierKey || tier.key,
+    protectedByRecognizedFloor: Boolean(tier.protectedByRecognizedFloor),
     nextTier: tier.nextTier,
     pointsToNextTier: tier.pointsToNextTier,
     unconfiguredTiers: tier.unconfiguredTiers,
-    tiers: cfg.tiers.map((t) => ({
-      key: t.key,
-      label: t.label,
-      minPoints: t.minPoints,
-      configured: t.configured !== false,
-      statusLabel: t.configured === false ? 'Chưa cấu hình' : ''
-    })),
+    tiers: isAdmin ? cfg.tiers : projectTiersForCtvResponse(cfg.tiers),
     configVersion: cfg.configVersion,
     completedOrdersCount: Math.max(0, Number(rewardsDoc?.completedOrdersCount || 0)),
     totalRoomNights: Math.max(0, Number(rewardsDoc?.totalRoomNights || 0)),
@@ -798,8 +918,17 @@ async function matureOnePendingItem({ env, saToken, fetcher, item, tiers, actorE
     if (!snap?.exists || snap.data?.status !== 'PENDING_CHECKOUT') {
       return { matured: false, reason: 'NOT_PENDING' };
     }
+    const ordFirstData = firstMap.get(ordNameFirst)?.data || {};
+    // v6.10.7 (T25-M07): NEVER auto-mature points for orders whose CTV loyalty is locked or revoked!
+    if (
+      ordFirstData.ctvLoyaltyLocked === true
+      || ordFirstData.loyaltySyncState === OPS_LOYALTY_STATES.LOCKED_NO_POINTS
+      || ordFirstData.loyaltySyncState === OPS_LOYALTY_STATES.REVOKED
+    ) {
+      return { matured: false, reason: 'ORDER_LOYALTY_LOCKED' };
+    }
     // The order's current check-out date is authoritative (order edits may move it after the item was queued).
-    const orderCo = String(firstMap.get(ordNameFirst)?.data?.checkOut || '').slice(0, 10);
+    const orderCo = String(ordFirstData.checkOut || '').slice(0, 10);
     const effectiveCo = /^\d{4}-\d{2}-\d{2}$/.test(orderCo) ? orderCo : String(snap.data.checkOut || '').slice(0, 10);
     if (effectiveCo !== String(snap.data.checkOut || '').slice(0, 10)) {
       if (!isOrderCheckedOutVn(effectiveCo, nowMs)) {
@@ -1038,11 +1167,81 @@ async function applyOrderCtvReassignInTx(tx, env, { order, newCtvUid, newAccount
 }
 
 function validateTiersForSave(tiers) {
-  const configured = tiers.filter((t) => t.key === 'SILVER' || t.configured !== false);
+  const configured = tiers.filter((t) => t.key === 'SILVER' || (t.configured !== false && t.locked !== true && t.comingSoon !== true));
   for (let i = 1; i < configured.length; i++) {
     if (configured[i].minPoints <= configured[i - 1].minPoints) return false;
   }
   return configured.every((t) => t.key === 'SILVER' || t.minPoints > 0);
+}
+
+function checkPlatinumActivationGuard(rawPatch) {
+  if (!rawPatch || typeof rawPatch !== 'object') return null;
+  if (rawPatch.platinumEnabled === true) {
+    const platFromTiers = Array.isArray(rawPatch.tiers)
+      ? rawPatch.tiers.find((t) => String(t?.key || '').trim().toUpperCase() === 'PLATINUM')
+      : null;
+    const minPts = Number(rawPatch.platinumMinPoints ?? platFromTiers?.minPoints);
+    if (!Number.isFinite(minPts) || minPts <= 1000) {
+      return {
+        error: 'PLATINUM_MIN_POINTS_REQUIRED',
+        message: 'Không thể kích hoạt Hạng Platinum khi chưa cấu hình ngưỡng điểm lớn hơn 1.000.'
+      };
+    }
+  }
+  if (Array.isArray(rawPatch.tiers)) {
+    const plat = rawPatch.tiers.find((t) => String(t?.key || '').trim().toUpperCase() === 'PLATINUM');
+    if (plat && (plat.locked === false || plat.comingSoon === false || plat.configured === true)) {
+      const minPts = Number(plat.minPoints);
+      if (!Number.isFinite(minPts) || minPts <= 1000) {
+        return {
+          error: 'PLATINUM_MIN_POINTS_REQUIRED',
+          message: 'Không thể kích hoạt Hạng Platinum khi chưa cấu hình ngưỡng điểm lớn hơn 1.000.'
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * v6.10.7 (T26-M02): Hard-block Sales/Staff or non-Web channels (Zalo / outside_web / sales_manual)
+ * from selecting vouchers, redeeming points, or issuing birthday vouchers on behalf of a CTV.
+ */
+function assertCtvWebOnlyVoucherCaller(actor, body = {}) {
+  if (!actor || actor.isAdmin === true || String(actor.uid || '').startsWith('ctv_code_')) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'CTV_WEB_ONLY_VOUCHER',
+        message: 'Ưu đãi và đổi điểm chỉ do chính CTV đã đăng nhập tự chọn khi đặt trên Web; nhân sự không được thao tác hộ.'
+      },
+      403
+    );
+  }
+  const requestedUid = cleanDocId(body?.ctvUid || body?.uid || '');
+  if (requestedUid && requestedUid !== cleanDocId(actor.uid)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'CTV_WEB_ONLY_VOUCHER',
+        message: 'Chỉ CTV sở hữu tài khoản mới được thao tác đổi điểm và chọn ưu đãi của chính mình trên Web.'
+      },
+      403
+    );
+  }
+  const rawChannel = String(body?.sourceChannel || body?.channel || body?.bookingChannel || '').trim().toLowerCase();
+  if (rawChannel && !['web', 'ctv_web', 'portal_web'].includes(rawChannel)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'CTV_WEB_ONLY_VOUCHER',
+        channel: rawChannel,
+        message: 'Ưu đãi và đổi điểm chỉ áp dụng khi CTV tự đặt trực tiếp trên Web; đơn Zalo / ngoài Web không áp dụng.'
+      },
+      403
+    );
+  }
+  return null;
 }
 
 /* ===== Batch 3 (v6.8.30 — The 19 #2, #3, #16): Sales Points Ledger, Q1-Q7 & 2-Source Voucher Helpers ===== */
@@ -1119,6 +1318,10 @@ export function normalizeVoucherCampaignDoc(sourceType, rawDoc = null) {
 export function isProductScopeEligibleForVoucher(voucherScope, ctx = {}) {
   const scope = String(voucherScope || 'ALL_SYSTEM').trim().toUpperCase();
   if (scope === 'ALL_SYSTEM') return true;
+  if (scope === 'HOTEL_VILLA_COMBO') {
+    const svc = String(ctx.serviceType || 'hotel').trim().toLowerCase();
+    return BIRTHDAY_VOUCHER_RULES.ELIGIBLE_SERVICE_TYPES.includes(svc);
+  }
   if (scope === 'COMMIT_VOUCHER_ONLY') {
     if (ctx.hasCommitVoucher === true || ctx.hasCommit === true || ctx.hasVoucher === true || ctx.hasTopAccount === true) {
       return true;
@@ -1391,8 +1594,9 @@ export async function onRequestPost(context) {
     const targetUid = String(actor.uid || '');
     if (targetUid.startsWith('ctv_code_')) {
       const cfg = normalizeLoyaltyConfig(DEFAULT_LOYALTY_CONFIG);
-      const summary = buildRewardsSummary(null, cfg);
-      return jsonResponse({ ok: true, uid: targetUid, isQuickCode: true, summary, recentNotifications: [], unreadCount: 0, config: cfg });
+      const safeCfg = sanitizeConfigForCtvResponse(cfg);
+      const summary = buildRewardsSummary(null, cfg, { isAdmin: false });
+      return jsonResponse({ ok: true, uid: targetUid, isQuickCode: true, summary, recentNotifications: [], unreadCount: 0, config: safeCfg });
     }
     const [rwSnap, config] = await Promise.all([
       fsGetDoc(fsBase, `portal_ctv_rewards/${encodeURIComponent(targetUid)}`, saToken, fetcher).catch(() => null),
@@ -1407,7 +1611,7 @@ export async function onRequestPost(context) {
         if (fresh?.data) rewardsDoc = fresh.data;
       }
     }
-    const summary = sanitizeCtvOutboundPayload(buildRewardsSummary(rewardsDoc, config));
+    const summary = sanitizeCtvOutboundPayload(buildRewardsSummary(rewardsDoc, config, { isAdmin: false }));
     const recentNotifications = sanitizeCtvOutboundPayload(
       Array.isArray(rewardsDoc?.recentNotifications) ? rewardsDoc.recentNotifications.slice(0, 15) : []
     );
@@ -1417,7 +1621,7 @@ export async function onRequestPost(context) {
       summary,
       recentNotifications,
       unreadCount: summary.unreadCount,
-      config
+      config: sanitizeConfigForCtvResponse(config)
     });
   }
 
@@ -1452,7 +1656,7 @@ export async function onRequestPost(context) {
         if (fresh?.data) rewardsDoc = fresh.data;
       }
     }
-    const summary = sanitizeCtvOutboundPayload(buildRewardsSummary(rewardsDoc, config));
+    const summary = sanitizeCtvOutboundPayload(buildRewardsSummary(rewardsDoc, config, { isAdmin: Boolean(actor.isAdmin && requestingOther) }));
     const recentLedger = sanitizeCtvOutboundPayload(
       Array.isArray(rewardsDoc?.recentLedger) ? rewardsDoc.recentLedger.slice(0, 20) : []
     );
@@ -1497,7 +1701,7 @@ export async function onRequestPost(context) {
       recentLedger,
       recentNotifications,
       unreadCount: summary.unreadCount,
-      config
+      config: actor.isAdmin ? config : sanitizeConfigForCtvResponse(config)
     });
   }
 
@@ -1951,6 +2155,25 @@ export async function onRequestPost(context) {
             }
           }
 
+          // v6.10.7 (T25-M07): Block crediting points on orders explicitly locked or revoked by Founder/NV005
+          if (
+            order.ctvLoyaltyLocked === true
+            || order.loyaltySyncState === OPS_LOYALTY_STATES.LOCKED_NO_POINTS
+            || order.loyaltySyncState === OPS_LOYALTY_STATES.REVOKED
+          ) {
+            return {
+              abort: true,
+              response: jsonResponse(
+                {
+                  ok: false,
+                  error: 'ORDER_LOYALTY_LOCKED',
+                  message: 'Đơn hàng đã bị khóa tích điểm CTV nên không thể cộng điểm.'
+                },
+                409
+              )
+            };
+          }
+
           // Idempotent short-circuit if already credited
           if (ledgerSnap?.exists && ledgerSnap.data) {
             return {
@@ -1966,14 +2189,144 @@ export async function onRequestPost(context) {
             };
           }
 
+          const config = mergeLoyaltyConfigDocs(configSnap?.data, opsConfigSnap?.data);
           const ctvUid = cleanDocId(order.ctvUid || body.ctvUid);
           if (!ctvUid || ctvUid.startsWith('ctv_code_')) {
+            // v6.10.7 (T25-M07): If order belongs to an unactivated CTV/Agency (has code or phone),
+            // park pending verification points in ops_lookup_index/unclaimed_loyalty__{dataEnv}__{canonicalKey}.
+            const custType = String(body.customerType || order.customerType || '').trim().toUpperCase();
+            const ctvCodeRef = cleanDocId(
+              body.ctvProfileCode || body.ctvCode || body.ctvShortCode || order.ctvProfileCode || order.ctvShortCode || order.ctvCode || ''
+            ).toUpperCase();
+            const ctvPhoneRef = String(body.ctvPhone || order.ctvPhone || order.guestPhone || '').trim();
+            const ctvEmailRef = String(body.ctvEmail || order.ctvEmail || '').trim().toLowerCase();
+            const isUnclaimedCtvOrAgency = Boolean(
+              (custType === 'CTV' || custType === 'AGENCY' || custType === 'DAI_LY' || order.ctvUnidentified === true || body.ctvUnidentified === true)
+              && (ctvCodeRef || ctvPhoneRef || ctvEmailRef)
+            );
+            if (!isUnclaimedCtvOrAgency) {
+              return {
+                abort: true,
+                response: jsonResponse(
+                  { ok: false, error: 'CTV_UID_REQUIRED', message: 'Đơn hàng phải gắn với tài khoản CTV cá nhân để cộng điểm.' },
+                  400
+                )
+              };
+            }
+
+            const dataEnv = resolveLoyaltyDataEnv(body.dataEnv || order.dataEnv || 'live');
+            const canonicalKey = buildCanonicalLoyaltyKey(order.sourceCtvRequestId || '', order.orderCode || orderId);
+            const unclaimedDocId = buildUnclaimedLoyaltyDocId(dataEnv, canonicalKey);
+            const unclaimedPath = `${LOOKUP_COLLECTION}/${unclaimedDocId}`;
+            const unclaimedSnap = (await batchGet([unclaimedPath])).get(unclaimedPath);
+            if (unclaimedSnap?.exists && unclaimedSnap.data) {
+              return {
+                abort: true,
+                response: jsonResponse({
+                  ok: true,
+                  idempotent: true,
+                  unclaimed: true,
+                  status: unclaimedSnap.data.status || 'PENDING_CTV_ACTIVATION',
+                  unclaimedDocId,
+                  canonicalLoyaltyKey: canonicalKey,
+                  record: unclaimedSnap.data
+                })
+              };
+            }
+
+            const channelItemsUncl = Array.isArray(body.items) ? body.items : (Array.isArray(order.items) ? order.items : null);
+            const explicitChUncl = body.sourceChannel || order.sourceChannel || '';
+            const orderForRateUncl = {
+              ...normalizeOrderForRate(order, body.bookingDate || body.bookedDate || ''),
+              loyaltyTierSnapshot: String(order.loyaltyTierSnapshot || body.loyaltyTierSnapshot || 'SILVER').trim().toUpperCase()
+            };
+            const chUncl = explicitChUncl
+              ? resolveChannelForRate(orderForRateUncl, explicitChUncl)
+              : (channelItemsUncl ? 'web' : resolveChannelForRate(orderForRateUncl));
+            const rateUncl = resolveCtvPointRateForOrder({
+              order: orderForRateUncl,
+              config,
+              sourceChannel: chUncl,
+              items: channelItemsUncl,
+              nowMs
+            });
+            let nightsUncl = 0;
+            if (channelItemsUncl) {
+              nightsUncl = computeCtvPointsForOrder(channelItemsUncl, chUncl, { order: orderForRateUncl, config, nowMs }).roomNights;
+            } else {
+              nightsUncl = Math.floor(Number(body.verifiedRoomNights || order.verifiedRoomNights || order.totalRoomNights || 0));
+              if (nightsUncl <= 0) {
+                nightsUncl = computeRoomNights(body.checkIn || order.checkIn, body.checkOut || order.checkOut, body.roomsCount || order.roomsCount || 1);
+              }
+              if (nightsUncl <= 0 && Number(body.roomsCount || order.roomsCount) > 0 && Number(body.nightsCount || order.nightsCount) > 0) {
+                nightsUncl = Math.floor(Number(body.roomsCount || order.roomsCount)) * Math.floor(Number(body.nightsCount || order.nightsCount));
+              }
+            }
+            if (nightsUncl <= 0) {
+              return {
+                abort: true,
+                response: jsonResponse(
+                  { ok: false, error: 'INVALID_ROOM_NIGHTS', message: 'Số đêm phòng đối soát phải lớn hơn 0.' },
+                  400
+                )
+              };
+            }
+            const usablePtsUncl = nightsUncl * rateUncl.usableRatePerNight;
+            const tierPtsUncl = nightsUncl * rateUncl.tierRatePerNight;
+            const unclaimedRecord = {
+              indexId: unclaimedDocId,
+              kind: 'unclaimed_loyalty',
+              status: 'PENDING_CTV_ACTIVATION',
+              dataEnv,
+              canonicalLoyaltyKey: canonicalKey,
+              orderId,
+              orderCode: String(order.orderCode || orderId),
+              customerType: custType || 'CTV',
+              ctvCode: ctvCodeRef,
+              ctvPhone: ctvPhoneRef,
+              ctvEmail: ctvEmailRef,
+              ctvName: String(body.ctvName || order.ctvName || '').trim(),
+              sourceChannel: rateUncl.sourceChannel,
+              verifiedRoomNights: nightsUncl,
+              usableRatePerNight: rateUncl.usableRatePerNight,
+              tierRatePerNight: rateUncl.tierRatePerNight,
+              usablePoints: usablePtsUncl,
+              tierPoints: tierPtsUncl,
+              loyaltyPolicyVersion: rateUncl.policyVersion,
+              loyaltyTierSnapshot: orderForRateUncl.loyaltyTierSnapshot,
+              reconciledBy: actor.email,
+              createdAt: nowIso,
+              updatedAt: nowIso
+            };
+            const ordPatchUncl = {
+              loyaltySyncState: 'PENDING_CTV_ACTIVATION',
+              unclaimedLoyaltyDocId: unclaimedDocId,
+              verifiedRoomNights: nightsUncl,
+              loyaltyPolicyVersion: rateUncl.policyVersion,
+              loyaltyPointsPerRoomNightSnapshot: rateUncl.usableRatePerNight,
+              loyaltyTierPointsPerRoomNightSnapshot: rateUncl.tierRatePerNight,
+              updatedAt: nowIso
+            };
             return {
-              abort: true,
-              response: jsonResponse(
-                { ok: false, error: 'CTV_UID_REQUIRED', message: 'Đơn hàng phải gắn với tài khoản CTV cá nhân để cộng điểm.' },
-                400
-              )
+              writes: [
+                makeUpdateWrite(dbName, unclaimedPath, unclaimedRecord, { currentDocument: { exists: false } }),
+                makeUpdateWrite(dbName, orderPath, ordPatchUncl, { updateMask: Object.keys(ordPatchUncl) })
+              ],
+              result: {
+                ok: true,
+                idempotent: false,
+                unclaimed: true,
+                status: 'PENDING_CTV_ACTIVATION',
+                unclaimedDocId,
+                canonicalLoyaltyKey: canonicalKey,
+                verifiedRoomNights: nightsUncl,
+                usableRatePerNight: rateUncl.usableRatePerNight,
+                tierRatePerNight: rateUncl.tierRatePerNight,
+                usablePoints: usablePtsUncl,
+                tierPoints: tierPtsUncl,
+                sourceChannel: rateUncl.sourceChannel,
+                record: unclaimedRecord
+              }
             };
           }
 
@@ -2042,7 +2395,15 @@ export async function onRequestPost(context) {
             };
           }
 
-          const config = mergeLoyaltyConfigDocs(configSnap?.data, opsConfigSnap?.data);
+          const rewards = rewardsSnap?.exists && rewardsSnap.data ? rewardsSnap.data : {};
+          const curUsable = Math.max(0, Number(rewards.usablePoints || 0));
+          const curTierPts = Math.max(0, Number(rewards.tierPoints || 0));
+          const curDebt = Math.max(0, Number(rewards.pointDebt || 0));
+          const curCompleted = Math.max(0, Number(rewards.completedOrdersCount || 0));
+          const curRoomNights = Math.max(0, Number(rewards.totalRoomNights || 0));
+          const prevRecognizedFloor = String(rewards.recognizedMinTierKey || '').trim().toUpperCase();
+          const prevTier = resolveCtvTier(curTierPts, config, { recognizedMinTierKey: prevRecognizedFloor });
+
           const channelItems = Array.isArray(body.items) ? body.items : (Array.isArray(order.items) ? order.items : null);
           const explicitChannelRaw = body.sourceChannel || order.sourceChannel || '';
           const useChannelAware = Boolean(
@@ -2053,7 +2414,13 @@ export async function onRequestPost(context) {
             || body.useChannelRates === true
             || order.useChannelRates === true
           );
-          const orderForRate = normalizeOrderForRate(order, body.bookingDate || body.bookedDate || '');
+          const frozenTierSnapshot = String(
+            order.loyaltyTierSnapshot || order.ctvTierAtBooking || body.loyaltyTierSnapshot || prevTier.key || 'SILVER'
+          ).trim().toUpperCase();
+          const orderForRate = {
+            ...normalizeOrderForRate(order, body.bookingDate || body.bookedDate || ''),
+            loyaltyTierSnapshot: frozenTierSnapshot
+          };
           const resolvedChannelForRate = explicitChannelRaw
             ? resolveChannelForRate(orderForRate, explicitChannelRaw)
             : (channelItems ? 'web' : resolveChannelForRate(orderForRate));
@@ -2067,6 +2434,7 @@ export async function onRequestPost(context) {
 
           let verifiedRoomNights = 0;
           let effectiveRate = config.pointsPerRoomNight;
+          let effectiveTierRate = config.pointsPerRoomNight;
           let effectiveSourceChannel = 'legacy';
           let effectivePolicyVersion = rateInfo.policyVersion;
 
@@ -2077,7 +2445,8 @@ export async function onRequestPost(context) {
               nowMs
             });
             verifiedRoomNights = ctvCalc.roomNights;
-            effectiveRate = Number(body.pointsPerRoomNight) > 0 ? Number(body.pointsPerRoomNight) : ctvCalc.ratePerNight;
+            effectiveRate = Number(body.pointsPerRoomNight) > 0 ? Number(body.pointsPerRoomNight) : (ctvCalc.usableRatePerNight ?? ctvCalc.ratePerNight);
+            effectiveTierRate = Number(body.pointsPerRoomNight) > 0 ? Number(body.pointsPerRoomNight) : (ctvCalc.tierRatePerNight ?? effectiveRate);
             effectivePolicyVersion = ctvCalc.policyVersion;
             effectiveSourceChannel = ctvCalc.sourceChannel;
           } else {
@@ -2105,7 +2474,10 @@ export async function onRequestPost(context) {
               effectiveSourceChannel = rateInfo.sourceChannel;
               effectiveRate = Number(body.pointsPerRoomNight) > 0
                 ? Number(body.pointsPerRoomNight)
-                : rateInfo.ratePerNight;
+                : (rateInfo.usableRatePerNight ?? rateInfo.ratePerNight);
+              effectiveTierRate = Number(body.pointsPerRoomNight) > 0
+                ? Number(body.pointsPerRoomNight)
+                : (rateInfo.tierRatePerNight ?? effectiveRate);
             }
           }
 
@@ -2120,23 +2492,19 @@ export async function onRequestPost(context) {
           }
 
           const earnedPoints = verifiedRoomNights * effectiveRate;
-
-          const rewards = rewardsSnap?.exists && rewardsSnap.data ? rewardsSnap.data : {};
-          const curUsable = Math.max(0, Number(rewards.usablePoints || 0));
-          const curTierPts = Math.max(0, Number(rewards.tierPoints || 0));
-          const curDebt = Math.max(0, Number(rewards.pointDebt || 0));
-          const curCompleted = Math.max(0, Number(rewards.completedOrdersCount || 0));
-          const curRoomNights = Math.max(0, Number(rewards.totalRoomNights || 0));
+          const earnedTierPoints = verifiedRoomNights * effectiveTierRate;
 
           const debtOffset = Math.min(earnedPoints, curDebt);
           const usableDelta = earnedPoints - debtOffset;
           const nextPointDebt = curDebt - debtOffset;
           const nextUsablePoints = curUsable + usableDelta;
-          const nextTierPoints = curTierPts + earnedPoints;
+          const nextTierPoints = curTierPts + earnedTierPoints;
 
-          const prevTier = resolveCtvTier(curTierPts, config);
-          const nextTier = resolveCtvTier(nextTierPoints, config);
-          const tierUpgraded = nextTier.key !== prevTier.key && nextTier.minPoints > prevTier.minPoints;
+          const nextTier = resolveCtvTier(nextTierPoints, config, { recognizedMinTierKey: prevRecognizedFloor || prevTier.key });
+          const nextRecognizedFloor = (TIER_ORDER_RANK[nextTier.key] || 1) >= (TIER_ORDER_RANK[prevRecognizedFloor || prevTier.key] || 1)
+            ? nextTier.key
+            : (prevRecognizedFloor || prevTier.key);
+          const tierUpgraded = nextTier.key !== prevTier.key && (TIER_ORDER_RANK[nextTier.key] || 1) > (TIER_ORDER_RANK[prevTier.key] || 1);
 
           const ctvEmail = String(order.ctvEmail || ctvDoc.email || '').trim().toLowerCase();
           const ctvName = String(order.ctvName || ctvDoc.fullName || ctvEmail || ctvUid).trim();
@@ -2152,16 +2520,23 @@ export async function onRequestPost(context) {
             ctvEmail,
             verifiedRoomNights,
             pointsPerRoomNight: effectiveRate,
+            usableRatePerNight: effectiveRate,
+            tierRatePerNight: effectiveTierRate,
+            loyaltyTierSnapshot: frozenTierSnapshot,
             loyaltyPolicyVersion: effectivePolicyVersion,
             loyaltyPointsPerRoomNightSnapshot: effectiveRate,
+            loyaltyTierPointsPerRoomNightSnapshot: effectiveTierRate,
             loyaltyCreditedPoints: earnedPoints,
+            loyaltyCreditedTierPoints: earnedTierPoints,
             pointsDelta: earnedPoints,
+            tierPointsDelta: earnedTierPoints,
             sourceChannel: effectiveSourceChannel,
             earnedPoints,
+            earnedTierPoints,
             earnedValueVnd: earnedPoints * CTV_POINTS_CHANNEL_RATES.POINT_VALUE_VND,
             debtOffset,
             usableDelta,
-            tierDelta: earnedPoints,
+            tierDelta: earnedTierPoints,
             usablePointsAfter: nextUsablePoints,
             tierPointsAfter: nextTierPoints,
             pointDebtAfter: nextPointDebt,
@@ -2182,12 +2557,15 @@ export async function onRequestPost(context) {
               orderCode,
               verifiedRoomNights,
               ratePerNight: effectiveRate,
+              usableRatePerNight: effectiveRate,
+              tierRatePerNight: effectiveTierRate,
               sourceChannel: effectiveSourceChannel,
               earnedPoints,
+              earnedTierPoints,
               earnedValueVnd: earnedPoints * CTV_POINTS_CHANNEL_RATES.POINT_VALUE_VND,
               debtOffset,
               usableDelta,
-              tierDelta: earnedPoints,
+              tierDelta: earnedTierPoints,
               pointDebtAfter: nextPointDebt,
               createdAt: nowIso
             },
@@ -2234,6 +2612,7 @@ export async function onRequestPost(context) {
             totalRoomNights: curRoomNights + verifiedRoomNights,
             tierKey: nextTier.key,
             tierLabel: nextTier.label,
+            recognizedMinTierKey: nextRecognizedFloor,
             recentLedger: nextRecentLedger,
             recentNotifications: nextRecentNotifs,
             notificationsReadBeforeIso: String(rewards.notificationsReadBeforeIso || ''),
@@ -2249,9 +2628,12 @@ export async function onRequestPost(context) {
             reconciledBy: actor.email,
             reconciledAt: nowIso,
             verifiedRoomNights,
+            loyaltyTierSnapshot: frozenTierSnapshot,
             loyaltyPolicyVersion: effectivePolicyVersion,
             loyaltyPointsPerRoomNightSnapshot: effectiveRate,
+            loyaltyTierPointsPerRoomNightSnapshot: effectiveTierRate,
             loyaltyCreditedPoints: earnedPoints,
+            loyaltyCreditedTierPoints: earnedTierPoints,
             loyaltyPointsCredited: earnedPoints,
             loyaltyLedgerId: ledgerId,
             loyaltyLastEntryId: ledgerId,
@@ -2361,19 +2743,26 @@ export async function onRequestPost(context) {
               ctvUid,
               verifiedRoomNights,
               ratePerNight: effectiveRate,
+              usableRatePerNight: effectiveRate,
+              tierRatePerNight: effectiveTierRate,
+              loyaltyTierSnapshot: frozenTierSnapshot,
               policyVersion: effectivePolicyVersion,
               loyaltyPolicyVersion: effectivePolicyVersion,
               loyaltyPointsPerRoomNightSnapshot: effectiveRate,
+              loyaltyTierPointsPerRoomNightSnapshot: effectiveTierRate,
               loyaltyCreditedPoints: earnedPoints,
+              loyaltyCreditedTierPoints: earnedTierPoints,
               sourceChannel: effectiveSourceChannel,
               earnedPoints,
+              earnedTierPoints,
               earnedValueVnd: earnedPoints * CTV_POINTS_CHANNEL_RATES.POINT_VALUE_VND,
               debtOffset,
               usableDelta,
+              tierDelta: earnedTierPoints,
               tierUpgraded,
               ledgerId,
               salesRewardsCreated,
-              summary: buildRewardsSummary(nextRewardsDoc, config)
+              summary: buildRewardsSummary(nextRewardsDoc, config, { isAdmin: true })
             }
           };
         }
@@ -2548,6 +2937,7 @@ export async function onRequestPost(context) {
             lifetimeReversedPoints: Math.max(0, Number(rewards.lifetimeReversedPoints || 0)) + reversedPoints,
             tierKey: nextTier.key,
             tierLabel: nextTier.label,
+            recognizedMinTierKey: nextTier.key,
             recentLedger: nextRecentLedger,
             recentNotifications: nextRecentNotifs,
             isTestCtvAdmin,
@@ -2625,6 +3015,10 @@ export async function onRequestPost(context) {
     }
     const prevCfg = await readConfig();
     const rawPatch = (body.config && typeof body.config === 'object') ? body.config : body;
+    const platGuard = checkPlatinumActivationGuard(rawPatch);
+    if (platGuard) {
+      return jsonResponse({ ok: false, error: platGuard.error, message: platGuard.message }, 400);
+    }
     const rawEffective = String(
       rawPatch.webPointsEffectiveFrom
       || rawPatch.effectiveFrom
@@ -2693,6 +3087,70 @@ export async function onRequestPost(context) {
       policyVersion: nextPolicyVersion,
       webPointsEffectiveFrom: effectiveFrom,
       effectiveFrom
+    });
+  }
+
+  /* ===== 8a. v6.10.7 (T25-M07): threshold_impact_report (Founder & General Accountant Lan Anh ONLY) ===== */
+  if (rawAction === 'threshold_impact_report') {
+    const subrole = String(actor.accountingSubrole || '').trim().toLowerCase();
+    const isRestrictedAcct = subrole === 'tax' || subrole === 'payment' || actor.staffId === 'NV006' || actor.staffId === 'NV007';
+    const isGeneralAcct = !rbac.personaActive
+      && !isRestrictedAcct
+      && (isLanAnhGeneralAccountant(actor) || rbac.role === 'accountant');
+    const canViewImpact = !rbac.personaActive && (
+      actor.isSuperAdmin === true
+      || canActorActAsFounder(actor)
+      || rbac.role === 'founder_admin'
+      || isGeneralAcct
+    );
+    if (!canViewImpact) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'THRESHOLD_IMPACT_REPORT_FORBIDDEN',
+          message: 'Chỉ Founder hoặc Kế toán tổng hợp mới được xem báo cáo ảnh hưởng chuyển ngưỡng hạng.'
+        },
+        403
+      );
+    }
+    const includeRoleplayTest = body.includeRoleplayTest === true;
+    const filterEnv = String(body.dataEnv || 'live').trim().toLowerCase();
+    const [config, rawRewards, rawAccounts] = await Promise.all([
+      readConfig(),
+      fsListCollection(fsBase, 'portal_ctv_rewards', saToken, fetcher, 500),
+      fsListCollection(fsBase, 'portal_ctv_accounts', saToken, fetcher, 500)
+    ]);
+    const accMap = new Map();
+    for (const a of rawAccounts) {
+      const uid = cleanDocId(a.data?.uid || a.id);
+      if (uid) accMap.set(uid, a.data || {});
+    }
+    const rewardsList = [];
+    for (const r of rawRewards) {
+      const d = r.data || {};
+      const rowEnv = (d.dataEnv === 'pilot' || String(r.id || '').startsWith('pilot__')) ? 'pilot' : 'live';
+      if (filterEnv !== 'all' && rowEnv !== (filterEnv === 'pilot' ? 'pilot' : 'live')) continue;
+      if (!includeRoleplayTest && isRoleplayTestRecord({ ...d, uid: d.uid || r.id })) continue;
+      const uid = cleanDocId(stripPilotPrefix(d.ctvUid || d.uid || r.id));
+      const acc = accMap.get(uid) || {};
+      rewardsList.push({
+        ...d,
+        ctvUid: uid,
+        ctvShortCode: String(d.ctvShortCode || acc.ctvShortCode || acc.shortCode || ''),
+        ctvName: String(d.ctvName || d.fullName || acc.fullName || '')
+      });
+    }
+    const report = buildLoyaltyThresholdImpactReport(rewardsList, {
+      oldTiers: LEGACY_DEFAULT_TIERS_V2026,
+      newTiers: config.tiers
+    });
+    return jsonResponse({
+      ok: true,
+      dataEnv: filterEnv,
+      ...report,
+      report,
+      oldTiers: LEGACY_DEFAULT_TIERS_V2026,
+      newTiers: config.tiers
     });
   }
 
@@ -2873,7 +3331,7 @@ export async function onRequestPost(context) {
       if (!(rbac.scope === 'all' || myOrders.length > 0 || isAccountInRbacScope(acc, rbac))) continue;
       if (hasOrderLevelFilter && !filteredCtvUidSet.has(uid)) continue;
       const tierPoints = Math.max(0, Number(rw.tierPoints || 0));
-      const tier = resolveCtvTier(tierPoints, config);
+      const tier = resolveCtvTier(tierPoints, config, { recognizedMinTierKey: rw.recognizedMinTierKey || '' });
       const needsAdj = myOrders.some((r) => r.status === 'needs_adjustment') || Number(rw.pointDebt || 0) > 0;
       const row = {
         ctvUid: uid,
@@ -4400,9 +4858,10 @@ export async function onRequestPost(context) {
       },
       campaigns: {
         WELCOME: welcome,
-        POINT_REDEEM: pointRedeem
+        POINT_REDEEM: pointRedeem,
+        BIRTHDAY: BIRTHDAY_VOUCHER_PROGRAM_DEFAULT
       },
-      list: [welcome, pointRedeem]
+      list: [welcome, pointRedeem, BIRTHDAY_VOUCHER_PROGRAM_DEFAULT]
     });
   }
 
@@ -4619,9 +5078,11 @@ export async function onRequestPost(context) {
     }
   }
 
-  /* ===== 20. redeem_points_for_voucher (50/100/150/200 pts -> 50k/100k/150k/200k, 180d, ALL_SYSTEM, Q7 lock) ===== */
-  if (rawAction === 'redeem_points_for_voucher') {
-    const targetCtvUid = cleanDocId(actor.isAdmin && (body.ctvUid || body.uid) ? (body.ctvUid || body.uid) : actor.uid);
+  /* ===== 20. redeem_points_for_voucher / redeem_points_to_voucher (50/100/150/200 pts -> 50k/100k/150k/200k, 180d, ALL_SYSTEM, Q7 lock, CTV Web-only) ===== */
+  if (rawAction === 'redeem_points_for_voucher' || rawAction === 'redeem_points_to_voucher') {
+    const webOnlyBlock = assertCtvWebOnlyVoucherCaller(actor, body);
+    if (webOnlyBlock) return webOnlyBlock;
+    const targetCtvUid = cleanDocId(actor.uid);
     if (!targetCtvUid || targetCtvUid.startsWith('ctv_code_')) {
       return jsonResponse({ ok: false, error: 'CTV_UID_REQUIRED' }, 400);
     }
@@ -4861,13 +5322,193 @@ export async function onRequestPost(context) {
     }
   }
 
-  /* ===== 21. hold_voucher (24h Hold + 8-Layer Server Anti-Fraud) ===== */
+  /* ===== 20B. v6.10.7 (T25-M07 + T26-M02): issue_birthday_voucher (BDAY<YYYY>-<MaCTV>, 50k/100k/200k, 30d, 1/yr, CTV Web-only) ===== */
+  if (rawAction === 'issue_birthday_voucher') {
+    const webOnlyBlock = assertCtvWebOnlyVoucherCaller(actor, body);
+    if (webOnlyBlock) return webOnlyBlock;
+    const targetCtvUid = cleanDocId(actor.uid);
+    if (!targetCtvUid || targetCtvUid.startsWith('ctv_code_')) {
+      return jsonResponse({ ok: false, error: 'CTV_UID_REQUIRED' }, 400);
+    }
+    const idempotencyKey = cleanDocId(body.idempotencyKey || '');
+    const todayIsoVn = getVnTodayIso(nowMs);
+    const currentYear = Number(todayIsoVn.slice(0, 4));
+
+    try {
+      const txOut = await runFirestoreTransaction(
+        {
+          projectId,
+          saToken,
+          fetcher,
+          maxRetries: Number(context._txMaxRetries ?? 3),
+          retryDelayMs: context._txRetryDelayMs ?? null
+        },
+        async ({ batchGet, dbName }) => {
+          const accPath = `portal_ctv_accounts/${targetCtvUid}`;
+          const rewardsPath = `portal_ctv_rewards/${targetCtvUid}`;
+          const configPath = 'portal_loyalty_config/default';
+          const yearLockPath = `${OPS_COLLECTIONS.IDEMPOTENCY}/bday_vc__${targetCtvUid}__${currentYear}`;
+
+          const snap1 = await batchGet([accPath, rewardsPath, configPath, LOYALTY_CONFIG_OPS_PATH, yearLockPath]);
+          const accData = snap1.get(accPath)?.data || {};
+          const rewardsData = snap1.get(rewardsPath)?.data || {};
+          const config = mergeLoyaltyConfigDocs(snap1.get(configPath)?.data, snap1.get(LOYALTY_CONFIG_OPS_PATH)?.data);
+          const yearLockSnap = snap1.get(yearLockPath);
+
+          if (yearLockSnap?.exists && yearLockSnap.data) {
+            if (idempotencyKey && yearLockSnap.data.idempotencyKey === idempotencyKey) {
+              return {
+                abort: true,
+                response: jsonResponse({
+                  ok: true,
+                  idempotent: true,
+                  voucherCode: yearLockSnap.data.voucherCode,
+                  voucher: yearLockSnap.data.voucherSnapshot || null
+                })
+              };
+            }
+            return {
+              abort: true,
+              response: jsonResponse(
+                {
+                  ok: false,
+                  error: 'BIRTHDAY_VOUCHER_ALREADY_ISSUED_THIS_YEAR',
+                  voucherCode: yearLockSnap.data.voucherCode,
+                  message: 'CTV đã nhận voucher sinh nhật trong năm nay (tối đa 1 lần/năm).'
+                },
+                409
+              )
+            };
+          }
+
+          const ctvCode = cleanDocId(String(accData.ctvShortCode || accData.shortCode || body.ctvCode || targetCtvUid).toUpperCase());
+          const expectedCode = buildBirthdayVoucherCode(currentYear, ctvCode);
+          const vcPath = `${OPS_COLLECTIONS.CTV_VOUCHERS}/${expectedCode}`;
+          const vcSnap = (await batchGet([vcPath])).get(vcPath);
+
+          const tier = resolveCtvTier(Number(rewardsData.tierPoints) || 0, config, {
+            recognizedMinTierKey: rewardsData.recognizedMinTierKey || ''
+          });
+          const effectiveTierKey = tier.key === 'PLATINUM' ? 'DIAMOND' : tier.key;
+
+          const existingVouchers = [];
+          if (vcSnap?.exists && vcSnap.data) {
+            existingVouchers.push(vcSnap.data);
+          }
+
+          const evalRes = evaluateBirthdayVoucherEligibility({
+            ctvProfile: {
+              uid: targetCtvUid,
+              ctvCode,
+              birthDate: body.birthDate || accData.birthDate || accData.dob || ''
+            },
+            tierKey: effectiveTierKey,
+            orderTotalVnd: body.orderTotalVnd !== undefined ? Number(body.orderTotalVnd) : 0,
+            serviceType: body.serviceType || 'hotel',
+            channel: body.sourceChannel || body.channel || 'web',
+            existingVouchers,
+            nowMs
+          });
+
+          if (!evalRes.eligible) {
+            const errStatus = evalRes.errorCode === 'WEB_ONLY_VOUCHER'
+              ? 403
+              : (evalRes.errorCode === 'BIRTHDAY_VOUCHER_ALREADY_ISSUED_THIS_YEAR' ? 409 : 400);
+            return {
+              abort: true,
+              response: jsonResponse(
+                {
+                  ok: false,
+                  error: evalRes.errorCode === 'WEB_ONLY_VOUCHER' ? 'CTV_WEB_ONLY_VOUCHER' : evalRes.errorCode,
+                  message: evalRes.message,
+                  ...(evalRes.minOrderVnd ? { minOrderVnd: evalRes.minOrderVnd } : {}),
+                  ...(evalRes.voucherCode ? { voucherCode: evalRes.voucherCode } : {})
+                },
+                errStatus
+              )
+            };
+          }
+
+          const voucherCode = evalRes.voucherCode;
+          const voucherDoc = {
+            voucherCode,
+            ctvUid: targetCtvUid,
+            ctvId: ctvCode,
+            sourceType: 'BIRTHDAY',
+            campaignId: BIRTHDAY_VOUCHER_PROGRAM_DEFAULT.id,
+            policyVersion: BIRTHDAY_VOUCHER_PROGRAM_DEFAULT.policyVersion,
+            birthdayYear: evalRes.birthdayYear,
+            tierKey: evalRes.tierKey,
+            valueVnd: evalRes.valueVnd,
+            minOrderVnd: BIRTHDAY_VOUCHER_RULES.MIN_ORDER_VND,
+            expiryDays: BIRTHDAY_VOUCHER_RULES.VALID_DAYS,
+            validFrom: evalRes.validFrom,
+            expiresAt: evalRes.expiresAt,
+            eligibleServiceTypes: [...BIRTHDAY_VOUCHER_RULES.ELIGIBLE_SERVICE_TYPES],
+            productScope: 'HOTEL_VILLA_COMBO',
+            firstWebOrderOnly: false,
+            maxPerOrder: BIRTHDAY_VOUCHER_RULES.MAX_PER_ORDER,
+            maxPerYear: BIRTHDAY_VOUCHER_RULES.MAX_PER_YEAR,
+            ctvWebOnly: true,
+            noStacking: true,
+            noCashOrChange: true,
+            status: 'AVAILABLE',
+            expenseGroup: BIRTHDAY_VOUCHER_RULES.EXPENSE_GROUP,
+            deductedFromCommission: false,
+            deductedFromSalesCommission: BIRTHDAY_VOUCHER_RULES.DEDUCTED_FROM_SALES_COMMISSION,
+            issuedAt: nowIso,
+            issuedBy: actor.email,
+            updatedAt: nowIso
+          };
+
+          const writes = [
+            makeUpdateWrite(dbName, vcPath, voucherDoc, { currentDocument: { exists: false } }),
+            makeUpdateWrite(
+              dbName,
+              yearLockPath,
+              {
+                voucherCode,
+                ctvUid: targetCtvUid,
+                birthdayYear: evalRes.birthdayYear,
+                idempotencyKey: idempotencyKey || voucherCode,
+                voucherSnapshot: voucherDoc,
+                createdAt: nowIso
+              },
+              { currentDocument: { exists: false } }
+            )
+          ];
+
+          return {
+            writes,
+            result: {
+              ok: true,
+              idempotent: false,
+              voucherCode,
+              voucher: voucherDoc
+            }
+          };
+        }
+      );
+      if (txOut.abort && txOut.response) return txOut.response;
+      return jsonResponse(txOut.result, 200);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'ISSUE_BIRTHDAY_VOUCHER_FAILED' }, err?.status || 502);
+    }
+  }
+
+  /* ===== 21. hold_voucher (24h Hold + ST-03 Anti-Double-Spend + CTV Web-only + 1-Voucher/Order Lock) ===== */
   if (rawAction === 'hold_voucher') {
+    const webOnlyBlock = assertCtvWebOnlyVoucherCaller(actor, body);
+    if (webOnlyBlock) return webOnlyBlock;
     const voucherCode = cleanDocId(String(body.voucherCode || '').trim().toUpperCase());
     if (!voucherCode) return jsonResponse({ ok: false, error: 'MISSING_VOUCHER_CODE' }, 400);
-    const callerCtvUid = cleanDocId(actor.isAdmin && (body.ctvUid || body.uid) ? (body.ctvUid || body.uid) : actor.uid);
+    const callerCtvUid = cleanDocId(actor.uid);
     const callerCtvId = cleanDocId(String(body.ctvId || '').trim().toUpperCase());
     const requestId = cleanDocId(body.requestId || body.bookingRequestId || '');
+    const orderCodeInput = cleanDocId(String(body.orderCode || '').trim().toUpperCase());
+    const lockRequestKey = requestId || orderCodeInput;
+    const dataEnv = resolveLoyaltyDataEnv(body.dataEnv || 'live');
+    const reqVcDocId = lockRequestKey ? buildSingleVoucherOrderLockDocId(dataEnv, lockRequestKey) : '';
     const idempotencyKey = cleanDocId(body.idempotencyKey || '');
 
     try {
@@ -4882,9 +5523,13 @@ export async function onRequestPost(context) {
         async ({ batchGet, dbName }) => {
           const vcPath = `${OPS_COLLECTIONS.CTV_VOUCHERS}/${voucherCode}`;
           const holdPath = `${OPS_COLLECTIONS.VOUCHER_HOLDS}/${voucherCode}`;
-          const snap = await batchGet([vcPath, holdPath]);
+          const reqVcPath = reqVcDocId ? `${LOOKUP_COLLECTION}/${reqVcDocId}` : '';
+          const readPaths = [vcPath, holdPath];
+          if (reqVcPath) readPaths.push(reqVcPath);
+          const snap = await batchGet(readPaths);
           const vcSnap = snap.get(vcPath);
           const holdSnap = snap.get(holdPath);
+          const reqVcSnap = reqVcPath ? snap.get(reqVcPath) : null;
 
           if (!vcSnap?.exists || !vcSnap.data) {
             return { abort: true, response: jsonResponse({ ok: false, error: 'VOUCHER_NOT_FOUND' }, 404) };
@@ -4945,15 +5590,62 @@ export async function onRequestPost(context) {
             }
           }
 
-          // Layer 2: Product scope & Welcome first-Web-order check
+          // ST-03: Atomic 1-voucher-per-order lock (ops_lookup_index/req_vc__{dataEnv}__{requestId})
+          if (reqVcSnap?.exists && reqVcSnap.data) {
+            const lockData = reqVcSnap.data;
+            const lockedCode = String(lockData.voucherCode || '').trim().toUpperCase();
+            const lockStatus = String(lockData.status || '').trim().toUpperCase();
+            const lockExpMs = Date.parse(String(lockData.holdExpiresAt || ''));
+            const lockStillActive = (lockStatus === 'CONSUMED')
+              || (lockStatus === 'HELD' && (!Number.isFinite(lockExpMs) || lockExpMs > nowMs));
+            if (lockStillActive && lockedCode && lockedCode !== voucherCode) {
+              return {
+                abort: true,
+                response: jsonResponse(
+                  {
+                    ok: false,
+                    error: 'SINGLE_VOUCHER_PER_ORDER_ONLY',
+                    existingVoucherCode: lockedCode,
+                    requestId: lockRequestKey,
+                    message: 'Mỗi đơn hàng chỉ được áp dụng tối đa 1 voucher (không cộng dồn).'
+                  },
+                  409
+                )
+              };
+            }
+          }
+
+          // Layer 2: Product scope, Birthday rules & Welcome first-Web-order check
           if (!isProductScopeEligibleForVoucher(vc.productScope, body)) {
             return {
               abort: true,
               response: jsonResponse(
-                { ok: false, error: 'VOUCHER_PRODUCT_SCOPE_MISMATCH', requiredScope: vc.productScope },
+                {
+                  ok: false,
+                  error: vc.sourceType === 'BIRTHDAY' ? 'INELIGIBLE_SERVICE_SCOPE' : 'VOUCHER_PRODUCT_SCOPE_MISMATCH',
+                  requiredScope: vc.productScope
+                },
                 400
               )
             };
+          }
+          if (vc.sourceType === 'BIRTHDAY') {
+            const minVnd = Math.max(0, Number(vc.minOrderVnd ?? BIRTHDAY_VOUCHER_RULES.MIN_ORDER_VND) || BIRTHDAY_VOUCHER_RULES.MIN_ORDER_VND);
+            const totalVnd = body.orderTotalVnd !== undefined ? Math.max(0, Math.round(Number(body.orderTotalVnd) || 0)) : 0;
+            if (totalVnd > 0 && totalVnd < minVnd) {
+              return {
+                abort: true,
+                response: jsonResponse(
+                  {
+                    ok: false,
+                    error: 'BELOW_MIN_ORDER_VND',
+                    minOrderVnd: minVnd,
+                    message: 'Đơn hàng phải từ 1.000.000đ trở lên để áp dụng voucher sinh nhật.'
+                  },
+                  400
+                )
+              };
+            }
           }
           if (vc.sourceType === 'WELCOME' && vc.firstWebOrderOnly !== false) {
             const ch = String(body.sourceChannel || 'web').trim().toLowerCase();
@@ -4965,19 +5657,22 @@ export async function onRequestPost(context) {
             }
           }
 
+          // ST-03: Server HARDCODES orderCreated: false, depositPaid: false — client body flags are NEVER trusted!
           const holdExpiresAt = new Date(nowMs + VOUCHER_HOLD_MS).toISOString();
           const holdDoc = {
             holdId: voucherCode,
             voucherCode,
             ctvUid: vc.ctvUid,
             ctvId: vc.ctvId || '',
-            requestId,
-            orderCode: cleanDocId(String(body.orderCode || '').toUpperCase()),
+            requestId: lockRequestKey,
+            orderCode: orderCodeInput,
+            holdDataEnv: dataEnv,
+            holdLockDocId: reqVcDocId,
             holdHours: 24,
             heldAt: nowIso,
             holdExpiresAt,
-            orderCreated: Boolean(body.orderCreated),
-            depositPaid: Boolean(body.depositPaid),
+            orderCreated: false,
+            depositPaid: false,
             status: 'HELD',
             idempotencyKey: idempotencyKey || `${voucherCode}_${nowMs}`,
             updatedAt: nowIso
@@ -4988,7 +5683,9 @@ export async function onRequestPost(context) {
             status: 'HELD',
             heldAt: nowIso,
             holdExpiresAt,
-            holdRequestId: requestId,
+            holdRequestId: lockRequestKey,
+            holdDataEnv: dataEnv,
+            holdLockDocId: reqVcDocId,
             updatedAt: nowIso
           };
 
@@ -5001,6 +5698,32 @@ export async function onRequestPost(context) {
             ),
             makeUpdateWrite(dbName, holdPath, holdDoc)
           ];
+
+          if (reqVcPath) {
+            writes.push(
+              makeUpdateWrite(
+                dbName,
+                reqVcPath,
+                {
+                  indexId: reqVcDocId,
+                  kind: 'single_voucher_order_lock',
+                  dataEnv,
+                  requestId: lockRequestKey,
+                  voucherCode,
+                  ctvUid: vc.ctvUid,
+                  status: 'HELD',
+                  heldAt: nowIso,
+                  holdExpiresAt,
+                  updatedAt: nowIso
+                },
+                {
+                  currentDocument: reqVcSnap?.exists
+                    ? (reqVcSnap.updateTime ? { updateTime: reqVcSnap.updateTime } : { exists: true })
+                    : { exists: false }
+                }
+              )
+            );
+          }
 
           return {
             writes,
@@ -5056,9 +5779,16 @@ export async function onRequestPost(context) {
           async ({ batchGet, dbName }) => {
             const hPath = `${OPS_COLLECTIONS.VOUCHER_HOLDS}/${vcCode}`;
             const vcPath = `${OPS_COLLECTIONS.CTV_VOUCHERS}/${vcCode}`;
-            const m = await batchGet([hPath, vcPath]);
+            const preLockId = cleanDocId(
+              h.holdLockDocId || (h.requestId ? buildSingleVoucherOrderLockDocId(h.holdDataEnv || 'live', h.requestId) : '')
+            );
+            const preLockPath = preLockId ? `${LOOKUP_COLLECTION}/${preLockId}` : '';
+            const paths = [hPath, vcPath];
+            if (preLockPath) paths.push(preLockPath);
+            const m = await batchGet(paths);
             const hSnap = m.get(hPath);
             const vcSnap = m.get(vcPath);
+            const lockSnap = preLockPath ? m.get(preLockPath) : null;
             if (!hSnap?.exists || hSnap.data?.status !== 'HELD') return { abort: true, released: false };
             if (hSnap.data.orderCreated === true || hSnap.data.depositPaid === true) {
               return { abort: true, skippedLifecycle: true };
@@ -5079,8 +5809,18 @@ export async function onRequestPost(context) {
                 makeUpdateWrite(
                   dbName,
                   vcPath,
-                  { ...curVc, status: nextStatus, holdExpiresAt: '', holdRequestId: '', updatedAt: nowIso },
+                  { ...curVc, status: nextStatus, holdExpiresAt: '', holdRequestId: '', holdLockDocId: '', updatedAt: nowIso },
                   { currentDocument: vcSnap.updateTime ? { updateTime: vcSnap.updateTime } : { exists: true } }
+                )
+              );
+            }
+            if (preLockPath && lockSnap?.exists && String(lockSnap.data?.voucherCode || '').toUpperCase() === vcCode) {
+              writes.push(
+                makeUpdateWrite(
+                  dbName,
+                  preLockPath,
+                  { ...lockSnap.data, status: 'RELEASED_EXPIRED', voucherCode: '', releasedAt: nowIso, updatedAt: nowIso },
+                  { currentDocument: lockSnap.updateTime ? { updateTime: lockSnap.updateTime } : { exists: true } }
                 )
               );
             }
@@ -5103,7 +5843,7 @@ export async function onRequestPost(context) {
     });
   }
 
-  /* ===== 23. consume_voucher (Bind voucher to order + 8-layer anti-fraud) ===== */
+  /* ===== 23. consume_voucher (Bind voucher to order + ST-03 strict holdRequestId/24h/updateTime guard) ===== */
   if (rawAction === 'consume_voucher') {
     const voucherCode = cleanDocId(String(body.voucherCode || '').trim().toUpperCase());
     const orderCode = cleanDocId(String(body.orderCode || '').trim().toUpperCase());
@@ -5112,7 +5852,9 @@ export async function onRequestPost(context) {
     }
     const callerCtvUid = cleanDocId(actor.isAdmin && (body.ctvUid || body.uid) ? (body.ctvUid || body.uid) : actor.uid);
     const callerCtvId = cleanDocId(String(body.ctvId || '').trim().toUpperCase());
+    const expectedRequestId = cleanDocId(body.requestId || body.bookingRequestId || body.holdRequestId || '');
     const idempotencyKey = cleanDocId(body.idempotencyKey || '');
+    const dataEnv = resolveLoyaltyDataEnv(body.dataEnv || 'live');
 
     try {
       const txOut = await runFirestoreTransaction(
@@ -5126,9 +5868,16 @@ export async function onRequestPost(context) {
         async ({ batchGet, dbName }) => {
           const vcPath = `${OPS_COLLECTIONS.CTV_VOUCHERS}/${voucherCode}`;
           const holdPath = `${OPS_COLLECTIONS.VOUCHER_HOLDS}/${voucherCode}`;
-          const snap = await batchGet([vcPath, holdPath]);
+          const preReqKey = expectedRequestId || orderCode;
+          const preReqVcId = preReqKey ? buildSingleVoucherOrderLockDocId(dataEnv, preReqKey) : '';
+          const preReqVcPath = preReqVcId ? `${LOOKUP_COLLECTION}/${preReqVcId}` : '';
+          const snapPaths = [vcPath, holdPath];
+          if (preReqVcPath) snapPaths.push(preReqVcPath);
+          const snap = await batchGet(snapPaths);
           const vcSnap = snap.get(vcPath);
           const holdSnap = snap.get(holdPath);
+          let reqVcPath = preReqVcPath;
+          let reqVcSnap = preReqVcPath ? snap.get(preReqVcPath) : null;
 
           if (!vcSnap?.exists || !vcSnap.data) {
             return { abort: true, response: jsonResponse({ ok: false, error: 'VOUCHER_NOT_FOUND' }, 404) };
@@ -5171,15 +5920,110 @@ export async function onRequestPost(context) {
             return { abort: true, response: jsonResponse({ ok: false, error: 'VOUCHER_EXPIRED' }, 400) };
           }
 
-          // Layer 2: Product scope & Welcome first-Web-order check
+          // ST-03: Strict hold validation — verify holdRequestId match, 24h expiry, and hold status
+          const hData = holdSnap?.data || {};
+          const vcHoldReqId = cleanDocId(vc.holdRequestId || hData.requestId || '');
+          if (vc.status === 'HELD' || (holdSnap?.exists && hData.status === 'HELD')) {
+            if (holdSnap?.exists && hData.status && hData.status !== 'HELD') {
+              return {
+                abort: true,
+                response: jsonResponse(
+                  {
+                    ok: false,
+                    error: 'VOUCHER_HOLD_EXPIRED_OR_REASSIGNED',
+                    message: 'Giữ chỗ voucher đã hết hạn hoặc bị chuyển sang đơn khác.'
+                  },
+                  409
+                )
+              };
+            }
+            if (vcHoldReqId) {
+              const reqMatches = expectedRequestId
+                ? (vcHoldReqId === expectedRequestId)
+                : (vcHoldReqId === orderCode || (hData.orderCode && String(hData.orderCode).toUpperCase() === orderCode));
+              if (!reqMatches) {
+                return {
+                  abort: true,
+                  response: jsonResponse(
+                    {
+                      ok: false,
+                      error: 'VOUCHER_HOLD_EXPIRED_OR_REASSIGNED',
+                      expectedRequestId: expectedRequestId || orderCode,
+                      holdRequestId: vcHoldReqId,
+                      message: 'Voucher đang được giữ chỗ cho yêu cầu/đơn hàng khác.'
+                    },
+                    409
+                  )
+                };
+              }
+            }
+            const holdExpMs = Date.parse(String(hData.holdExpiresAt || vc.holdExpiresAt || ''));
+            const holdExpired = Number.isFinite(holdExpMs) && holdExpMs <= nowMs;
+            if (holdExpired && hData.orderCreated !== true && hData.depositPaid !== true) {
+              return {
+                abort: true,
+                response: jsonResponse(
+                  {
+                    ok: false,
+                    error: 'VOUCHER_HOLD_EXPIRED_OR_REASSIGNED',
+                    holdExpiresAt: hData.holdExpiresAt || vc.holdExpiresAt || '',
+                    message: 'Thời hạn giữ chỗ voucher 24 giờ đã hết; vui lòng chọn lại voucher.'
+                  },
+                  409
+                )
+              };
+            }
+          }
+
+          // Check single-voucher-per-order lock for target order/request
+          const actualLockId = cleanDocId(vc.holdLockDocId || hData.holdLockDocId || preReqVcId);
+          if (actualLockId && `${LOOKUP_COLLECTION}/${actualLockId}` !== reqVcPath) {
+            reqVcPath = `${LOOKUP_COLLECTION}/${actualLockId}`;
+            reqVcSnap = (await batchGet([reqVcPath])).get(reqVcPath);
+          }
+          if (reqVcSnap?.exists && reqVcSnap.data) {
+            const lk = reqVcSnap.data;
+            const lkCode = String(lk.voucherCode || '').trim().toUpperCase();
+            const lkStatus = String(lk.status || '').trim().toUpperCase();
+            const lkExpMs = Date.parse(String(lk.holdExpiresAt || ''));
+            const lkActive = lkStatus === 'CONSUMED' || (lkStatus === 'HELD' && (!Number.isFinite(lkExpMs) || lkExpMs > nowMs));
+            if (lkActive && lkCode && lkCode !== voucherCode) {
+              return {
+                abort: true,
+                response: jsonResponse(
+                  { ok: false, error: 'SINGLE_VOUCHER_PER_ORDER_ONLY', existingVoucherCode: lkCode },
+                  409
+                )
+              };
+            }
+          }
+
+          // Layer 2: Product scope, Birthday rules & Welcome first-Web-order check
           if (!isProductScopeEligibleForVoucher(vc.productScope, body)) {
             return {
               abort: true,
               response: jsonResponse(
-                { ok: false, error: 'VOUCHER_PRODUCT_SCOPE_MISMATCH', requiredScope: vc.productScope },
+                {
+                  ok: false,
+                  error: vc.sourceType === 'BIRTHDAY' ? 'INELIGIBLE_SERVICE_SCOPE' : 'VOUCHER_PRODUCT_SCOPE_MISMATCH',
+                  requiredScope: vc.productScope
+                },
                 400
               )
             };
+          }
+          if (vc.sourceType === 'BIRTHDAY') {
+            const minVnd = Math.max(0, Number(vc.minOrderVnd ?? BIRTHDAY_VOUCHER_RULES.MIN_ORDER_VND) || BIRTHDAY_VOUCHER_RULES.MIN_ORDER_VND);
+            const totalVnd = body.orderTotalVnd !== undefined ? Math.max(0, Math.round(Number(body.orderTotalVnd) || 0)) : 0;
+            if (totalVnd > 0 && totalVnd < minVnd) {
+              return {
+                abort: true,
+                response: jsonResponse(
+                  { ok: false, error: 'BELOW_MIN_ORDER_VND', minOrderVnd: minVnd },
+                  400
+                )
+              };
+            }
           }
           if (vc.sourceType === 'WELCOME' && vc.firstWebOrderOnly !== false) {
             const ch = String(body.sourceChannel || 'web').trim().toLowerCase();
@@ -5226,6 +6070,33 @@ export async function onRequestPost(context) {
                   updatedAt: nowIso
                 },
                 { currentDocument: holdSnap.updateTime ? { updateTime: holdSnap.updateTime } : { exists: true } }
+              )
+            );
+          }
+
+          if (reqVcPath && actualLockId) {
+            writes.push(
+              makeUpdateWrite(
+                dbName,
+                reqVcPath,
+                {
+                  ...(reqVcSnap?.data || {}),
+                  indexId: actualLockId,
+                  kind: 'single_voucher_order_lock',
+                  dataEnv: reqVcSnap?.data?.dataEnv || vc.holdDataEnv || dataEnv,
+                  requestId: reqVcSnap?.data?.requestId || expectedRequestId || orderCode,
+                  orderCode,
+                  voucherCode,
+                  ctvUid: vc.ctvUid,
+                  status: 'CONSUMED',
+                  consumedAt: nowIso,
+                  updatedAt: nowIso
+                },
+                {
+                  currentDocument: reqVcSnap?.exists
+                    ? (reqVcSnap.updateTime ? { updateTime: reqVcSnap.updateTime } : { exists: true })
+                    : { exists: false }
+                }
               )
             );
           }
@@ -5364,7 +6235,98 @@ export async function onRequestPost(context) {
       }
     }
     const allVcs = await fsListCollection(fsBase, OPS_COLLECTIONS.CTV_VOUCHERS, saToken, fetcher, 300);
-    const vouchers = allVcs
+    const scopedVcs = allVcs.filter((r) => {
+      const uid = cleanDocId(r.data?.ctvUid || '');
+      if (allowedVoucherCtvUids && !allowedVoucherCtvUids.has(uid)) return false;
+      return !targetCtvUid || uid === targetCtvUid;
+    });
+
+    // ST-03: Lazy-release expired >24h HELD vouchers (!orderCreated && !depositPaid) back to AVAILABLE & clear req_vc lock
+    const lazyReleasedCodes = [];
+    let lazyCount = 0;
+    for (const r of scopedVcs) {
+      if (lazyCount >= 5) break;
+      const d = r.data || {};
+      if (d.status !== 'HELD') continue;
+      const holdExpMs = Date.parse(String(d.holdExpiresAt || ''));
+      if (!Number.isFinite(holdExpMs) || holdExpMs > nowMs) continue;
+      const vcCode = cleanDocId(d.voucherCode || r.id);
+      lazyCount += 1;
+      try {
+        const relOut = await runFirestoreTransaction(
+          { projectId, saToken, fetcher, maxRetries: 2, retryDelayMs: context._txRetryDelayMs ?? 5 },
+          async ({ batchGet, dbName }) => {
+            const hPath = `${OPS_COLLECTIONS.VOUCHER_HOLDS}/${vcCode}`;
+            const vcPath = `${OPS_COLLECTIONS.CTV_VOUCHERS}/${vcCode}`;
+            const lockDocId = cleanDocId(
+              d.holdLockDocId || (d.holdRequestId ? buildSingleVoucherOrderLockDocId(d.holdDataEnv || 'live', d.holdRequestId) : '')
+            );
+            const lockPath = lockDocId ? `${LOOKUP_COLLECTION}/${lockDocId}` : '';
+            const paths = [hPath, vcPath];
+            if (lockPath) paths.push(lockPath);
+            const m = await batchGet(paths);
+            const hSnap = m.get(hPath);
+            const vcSnap = m.get(vcPath);
+            const lockSnap = lockPath ? m.get(lockPath) : null;
+            const curVc = vcSnap?.data || d;
+            if (curVc.status !== 'HELD') return { abort: true, released: false };
+            const hData = hSnap?.data || {};
+            if (hData.orderCreated === true || hData.depositPaid === true) {
+              return { abort: true, released: false };
+            }
+            const curHoldExpMs = Date.parse(String(hData.holdExpiresAt || curVc.holdExpiresAt || ''));
+            if (!Number.isFinite(curHoldExpMs) || curHoldExpMs > nowMs) {
+              return { abort: true, released: false };
+            }
+            const vcExpMs = Date.parse(String(curVc.expiresAt || ''));
+            const nextStatus = Number.isFinite(vcExpMs) && vcExpMs > nowMs ? 'AVAILABLE' : 'EXPIRED';
+            const nextVc = {
+              ...curVc,
+              status: nextStatus,
+              holdExpiresAt: '',
+              holdRequestId: '',
+              holdLockDocId: '',
+              updatedAt: nowIso
+            };
+            const writes = [
+              makeUpdateWrite(
+                dbName,
+                vcPath,
+                nextVc,
+                { currentDocument: vcSnap?.updateTime ? { updateTime: vcSnap.updateTime } : { exists: true } }
+              )
+            ];
+            if (hSnap?.exists && hSnap.data) {
+              writes.push(
+                makeUpdateWrite(
+                  dbName,
+                  hPath,
+                  { ...hSnap.data, status: 'RELEASED_EXPIRED', releasedAt: nowIso, updatedAt: nowIso },
+                  { currentDocument: hSnap.updateTime ? { updateTime: hSnap.updateTime } : { exists: true } }
+                )
+              );
+            }
+            if (lockPath && lockSnap?.exists && String(lockSnap.data?.voucherCode || '').toUpperCase() === vcCode) {
+              writes.push(
+                makeUpdateWrite(
+                  dbName,
+                  lockPath,
+                  { ...lockSnap.data, status: 'RELEASED_EXPIRED', voucherCode: '', releasedAt: nowIso, updatedAt: nowIso },
+                  { currentDocument: lockSnap.updateTime ? { updateTime: lockSnap.updateTime } : { exists: true } }
+                )
+              );
+            }
+            return { writes, result: { released: true, nextStatus, nextVc } };
+          }
+        );
+        if (relOut?.committed && relOut.result?.released) {
+          r.data = relOut.result.nextVc;
+          lazyReleasedCodes.push(vcCode);
+        }
+      } catch { /* best-effort lazy release */ }
+    }
+
+    const vouchers = scopedVcs
       .map((r) => {
         const d = r.data || {};
         const expMs = Date.parse(String(d.expiresAt || ''));
@@ -5373,10 +6335,6 @@ export async function onRequestPost(context) {
           : String(d.status || 'AVAILABLE');
         const rawVoucher = { id: r.id, ...d, effectiveStatus };
         return actor.isAdmin ? rawVoucher : sanitizeCtvOutboundPayload(rawVoucher);
-      })
-      .filter((v) => {
-        if (allowedVoucherCtvUids && !allowedVoucherCtvUids.has(cleanDocId(v.ctvUid))) return false;
-        return !targetCtvUid || v.ctvUid === targetCtvUid;
       })
       .sort((a, b) => String(b.issuedAt || '').localeCompare(String(a.issuedAt || '')));
 
@@ -5387,7 +6345,7 @@ export async function onRequestPost(context) {
       expired: vouchers.filter((v) => v.effectiveStatus === 'EXPIRED').length
     };
 
-    return jsonResponse({ ok: true, ctvUid: targetCtvUid, vouchers, counts });
+    return jsonResponse({ ok: true, ctvUid: targetCtvUid, vouchers, counts, lazyReleasedCodes });
   }
 
   return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action: rawAction }, 400);
