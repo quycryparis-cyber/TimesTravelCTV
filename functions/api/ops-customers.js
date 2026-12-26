@@ -208,6 +208,23 @@ function collectLegacyCustomerCodes(existingList = [], extraCandidates = []) {
   return out;
 }
 
+function collectNormalizedSalesEmails(primaryEmail, emailsList) {
+  const out = [];
+  const seen = new Set();
+  const add = (val) => {
+    const clean = String(val || '').trim().toLowerCase();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  };
+  if (Array.isArray(emailsList)) {
+    for (const e of emailsList) add(e);
+  }
+  add(primaryEmail);
+  return out;
+}
+
 function normalizeCustomerPhonesList(doc = {}) {
   const out = [];
   const byDigits = new Map();
@@ -215,16 +232,31 @@ function normalizeCustomerPhonesList(doc = {}) {
     const normRaw = normalizeVnPhone(rawVal || '');
     const digits = extractPhoneDigits(normRaw);
     if (digits.length < 8) return;
+    const incomingPrimary = String(meta.addedBySalesEmail || '').trim().toLowerCase();
+    const incomingEmails = collectNormalizedSalesEmails(incomingPrimary, meta.addedBySalesEmails);
     if (byDigits.has(digits)) {
       const prev = byDigits.get(digits);
       if (meta.verified === true) prev.verified = true;
+      const mergedEmails = collectNormalizedSalesEmails(
+        prev.addedBySalesEmail || incomingPrimary,
+        [...(Array.isArray(prev.addedBySalesEmails) ? prev.addedBySalesEmails : []), ...incomingEmails]
+      );
+      if (!prev.addedBySalesEmail && incomingPrimary) {
+        prev.addedBySalesEmail = incomingPrimary;
+      } else if (!prev.addedBySalesEmail && mergedEmails.length) {
+        prev.addedBySalesEmail = mergedEmails[0];
+      }
+      prev.addedBySalesEmails = mergedEmails;
+      if (!prev.addedAt && meta.addedAt) prev.addedAt = String(meta.addedAt);
       return;
     }
+    const primaryEmail = incomingPrimary || incomingEmails[0] || '';
     const entry = {
       digits,
       raw: normRaw,
       verified: Boolean(meta.verified === true),
-      addedBySalesEmail: String(meta.addedBySalesEmail || '').trim().toLowerCase(),
+      addedBySalesEmail: primaryEmail,
+      addedBySalesEmails: incomingEmails,
       addedAt: String(meta.addedAt || doc.createdAt || '')
     };
     byDigits.set(digits, entry);
@@ -235,20 +267,28 @@ function normalizeCustomerPhonesList(doc = {}) {
     for (const p of doc.phones) {
       if (!p) continue;
       if (typeof p === 'string') {
-        pushPhone(p, { verified: Boolean(doc.verified || doc.ctvUid), addedBySalesEmail: doc.createdBy || '' });
+        pushPhone(p, {
+          verified: Boolean(doc.verified || doc.ctvUid),
+          addedBySalesEmail: doc.createdBy || ''
+        });
       } else if (typeof p === 'object') {
+        const hasExplicitEmails = Array.isArray(p.addedBySalesEmails) && p.addedBySalesEmails.length > 0;
+        const primaryMetaEmail = p.addedBySalesEmail || (hasExplicitEmails ? p.addedBySalesEmails[0] : (doc.createdBy || ''));
         pushPhone(p.raw || p.phone || p.digits || '', {
           verified: Boolean(p.verified === true),
-          addedBySalesEmail: p.addedBySalesEmail || doc.createdBy || '',
+          addedBySalesEmail: primaryMetaEmail,
+          addedBySalesEmails: p.addedBySalesEmails,
           addedAt: p.addedAt || doc.createdAt || ''
         });
       }
     }
   }
   if (doc.phone) {
+    const mainDigits = extractPhoneDigits(normalizeVnPhone(doc.phone));
+    const existingForMain = byDigits.get(mainDigits);
     pushPhone(doc.phone, {
       verified: Boolean(doc.verified === true || doc.ctvUid),
-      addedBySalesEmail: doc.createdBy || '',
+      addedBySalesEmail: existingForMain ? '' : (doc.createdBy || ''),
       addedAt: doc.createdAt || ''
     });
   }
@@ -283,19 +323,24 @@ function resolveActivationStatus(doc = {}) {
 function filterPhonesForScope(phones = [], scope = 'self', actorEmail = '') {
   const list = Array.isArray(phones) ? phones : [];
   if (scope === 'all') {
-    return list.map((p) => ({
-      digits: p.digits,
-      raw: p.raw,
-      verified: Boolean(p.verified),
-      addedBySalesEmail: p.addedBySalesEmail || '',
-      addedAt: p.addedAt || ''
-    }));
+    return list.map((p) => {
+      const emails = collectNormalizedSalesEmails(p.addedBySalesEmail, p.addedBySalesEmails);
+      return {
+        digits: p.digits,
+        raw: p.raw,
+        verified: Boolean(p.verified),
+        addedBySalesEmail: p.addedBySalesEmail || emails[0] || '',
+        addedBySalesEmails: emails,
+        addedAt: p.addedAt || ''
+      };
+    });
   }
   const selfLower = String(actorEmail || '').trim().toLowerCase();
   const visible = list.filter((p) => {
-    if (p.verified === true || !p.addedBySalesEmail) return true;
-    if (p.addedBySalesEmail === selfLower) return true;
-    return Array.isArray(p.addedBySalesEmails) && p.addedBySalesEmails.includes(selfLower);
+    if (p.verified === true) return true;
+    const owners = collectNormalizedSalesEmails(p.addedBySalesEmail, p.addedBySalesEmails);
+    if (owners.length === 0) return true;
+    return Boolean(selfLower && owners.includes(selfLower));
   });
   return visible.map((p) => ({
     digits: p.digits,
@@ -311,7 +356,9 @@ function sanitizeCustomerProfileForOutput(doc = {}, { scope = 'self', actorEmail
   const officialName = sanitizeOpsText(doc.officialName || doc.defaultGuestRepName || doc.ctvName || doc.name || '', 120);
   const aliasName = link ? sanitizeOpsText(link.aliasName || '', 120) : '';
   const activationStatus = resolveActivationStatus(doc);
-  const primaryPhone = phones[0]?.raw || doc.phone || '';
+  const primaryPhone = scope === 'all'
+    ? (phones[0]?.raw || doc.phone || '')
+    : (phones[0]?.raw || '');
 
   // Strictly omit `gender` and never leak other sales' metadata
   return {
@@ -760,6 +807,7 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
       raw: norm,
       verified: Boolean(isPrimary && initialVerified),
       addedBySalesEmail: targetSalesEmail,
+      addedBySalesEmails: targetSalesEmail ? [targetSalesEmail] : [],
       addedAt: nowIso
     });
   };
@@ -772,9 +820,26 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
   }
 
   const txOutcome = await runFirestoreTransaction(env, saToken, async (tx) => {
+    // Also read live phone_v2 index inside TX so concurrent creates retry cleanly with fresh candidateIds
+    const txCandidateSet = new Set(candidateIds);
+    const v2IdxId = phoneDigits.length >= 8 ? buildPhoneV2IndexId(dataEnv, phoneDigits) : '';
+    if (v2IdxId) {
+      const v2Name = fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, v2IdxId);
+      const v2SnapMap = await tx.batchGet([v2Name]);
+      const v2Data = v2SnapMap.get(v2Name)?.exists ? v2SnapMap.get(v2Name).data : null;
+      if (v2Data && (!v2Data.dataEnv || v2Data.dataEnv === dataEnv)) {
+        if (v2Data.verifiedCustomerId) txCandidateSet.add(String(v2Data.verifiedCustomerId));
+        if (v2Data.customerId) txCandidateSet.add(String(v2Data.customerId));
+        if (Array.isArray(v2Data.customerIds)) {
+          for (const cid of v2Data.customerIds) if (cid) txCandidateSet.add(String(cid));
+        }
+      }
+    }
+    const effectiveCandidateIds = Array.from(txCandidateSet);
+
     // Load all candidate customer docs & actor's own link docs inside TX for atomic Zero-Leak evaluation
     const readNames = [];
-    for (const cid of candidateIds) {
+    for (const cid of effectiveCandidateIds) {
       readNames.push(fsDocName(env, OPS_COLLECTIONS.CUSTOMERS, cid));
       const lid = buildCustomerSalesLinkDocId(dataEnv, cid, targetSalesEmail);
       if (lid) readNames.push(fsDocName(env, OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, lid));
@@ -786,7 +851,7 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
     let verifiedExistingCustomer = null;
     const unverifiedOthers = [];
 
-    for (const cid of candidateIds) {
+    for (const cid of effectiveCandidateIds) {
       const cSnap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.CUSTOMERS, cid));
       if (!cSnap?.exists || !cSnap.data || cSnap.data.active === false) continue;
       const cData = { ...cSnap.data, customerId: cSnap.data.customerId || cid };
@@ -1579,21 +1644,23 @@ async function handleCrmAddPhone(env, saToken, actor, crmAccess, body, dataEnv, 
     const phones = normalizeCustomerPhonesList(cur);
     const existingPhone = phones.find((p) => p.digits === digits);
     const existsAlready = Boolean(existingPhone);
+    const actorEmailLower = String(actor.email || '').trim().toLowerCase();
     if (!existsAlready) {
       phones.push({
         digits,
         raw: phone,
         verified: false, // Extra phones stay unverified until OTP verified
-        addedBySalesEmail: actor.email,
-        addedBySalesEmails: [actor.email],
+        addedBySalesEmail: actorEmailLower,
+        addedBySalesEmails: actorEmailLower ? [actorEmailLower] : [],
         addedAt: nowIso
       });
     } else if (existingPhone && existingPhone.verified !== true) {
-      const prevEmails = Array.isArray(existingPhone.addedBySalesEmails)
-        ? existingPhone.addedBySalesEmails
-        : (existingPhone.addedBySalesEmail ? [existingPhone.addedBySalesEmail] : []);
-      if (!prevEmails.includes(actor.email)) {
-        existingPhone.addedBySalesEmails = [...prevEmails, actor.email];
+      existingPhone.addedBySalesEmails = collectNormalizedSalesEmails(
+        existingPhone.addedBySalesEmail,
+        [...(Array.isArray(existingPhone.addedBySalesEmails) ? existingPhone.addedBySalesEmails : []), actorEmailLower]
+      );
+      if (!existingPhone.addedBySalesEmail && actorEmailLower) {
+        existingPhone.addedBySalesEmail = actorEmailLower;
       }
     }
     const next = {
@@ -1761,11 +1828,27 @@ async function handleUpdate(env, saToken, actor, crmAccess, body, dataEnv, fetch
     if (patch.sourceLabel !== undefined) next.sourceLabel = sanitizeOpsText(patch.sourceLabel, 80);
     if (patch.phone !== undefined && (crmAccess.scope === 'all' || !isVerifiedCtv)) {
       const normP = normalizeVnPhone(patch.phone);
-      next.phone = normP;
-      const phones = normalizeCustomerPhonesList(next);
+      const phones = normalizeCustomerPhonesList(cur);
       const dig = extractPhoneDigits(normP);
-      if (dig.length >= 8 && !phones.some((p) => p.digits === dig)) {
-        phones.push({ digits: dig, raw: normP, verified: false, addedBySalesEmail: actor.email, addedAt: nowIso });
+      const actorEmailLower = String(actor.email || '').trim().toLowerCase();
+      next.phone = normP;
+      if (dig.length >= 8) {
+        const matchedPhone = phones.find((p) => p.digits === dig);
+        if (!matchedPhone) {
+          phones.push({
+            digits: dig,
+            raw: normP,
+            verified: false,
+            addedBySalesEmail: actorEmailLower,
+            addedBySalesEmails: actorEmailLower ? [actorEmailLower] : [],
+            addedAt: nowIso
+          });
+        } else {
+          matchedPhone.addedBySalesEmails = collectNormalizedSalesEmails(
+            matchedPhone.addedBySalesEmail,
+            matchedPhone.addedBySalesEmails
+          );
+        }
       }
       next.phones = phones;
     }
@@ -2253,7 +2336,7 @@ async function handleFounderMergeClaim(env, saToken, actor, crmAccess, body, dat
     const targetCust = { ...targetSnap.data, customerId: targetSnap.data.customerId || targetCustomerId };
     const mergedLegacy = new Set(Array.isArray(targetCust.legacyCustomerCodes) ? targetCust.legacyCustomerCodes : []);
     const mergedPhones = normalizeCustomerPhonesList(targetCust);
-    const seenDigits = new Set(mergedPhones.map((p) => p.digits));
+    const mergedByDigits = new Map(mergedPhones.map((p) => [p.digits, p]));
 
     let repointedLinks = 0;
     let releasedUnclaimedCount = 0;
@@ -2267,9 +2350,23 @@ async function handleFounderMergeClaim(env, saToken, actor, crmAccess, body, dat
           mergedLegacy.add(lc);
         }
         for (const p of normalizeCustomerPhonesList(sCust)) {
-          if (!seenDigits.has(p.digits)) {
-            seenDigits.add(p.digits);
+          if (!mergedByDigits.has(p.digits)) {
+            mergedByDigits.set(p.digits, p);
             mergedPhones.push(p);
+          } else {
+            const existingPhone = mergedByDigits.get(p.digits);
+            if (p.verified === true) existingPhone.verified = true;
+            const unionEmails = collectNormalizedSalesEmails(
+              existingPhone.addedBySalesEmail || p.addedBySalesEmail,
+              [
+                ...(Array.isArray(existingPhone.addedBySalesEmails) ? existingPhone.addedBySalesEmails : []),
+                ...(Array.isArray(p.addedBySalesEmails) ? p.addedBySalesEmails : [])
+              ]
+            );
+            if (!existingPhone.addedBySalesEmail && unionEmails.length) {
+              existingPhone.addedBySalesEmail = unionEmails[0];
+            }
+            existingPhone.addedBySalesEmails = unionEmails;
           }
         }
         tx.set(OPS_COLLECTIONS.CUSTOMERS, sid, {
