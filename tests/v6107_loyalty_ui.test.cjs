@@ -278,7 +278,11 @@ test('v6.10.7 TC03 (OpsCtvRequestsView): T26-M02 removes Sales voucher picker & 
     assert.equal(helpPop.hidden, true);
     helpBtn.click();
     assert.equal(helpPop.hidden, false);
-    assert.equal(helpPop.textContent, 'Ưu đãi & đổi điểm chỉ do CTV tự chọn khi đặt trên Web; đơn Zalo không áp dụng.');
+    assert.equal(
+      helpPop.querySelector('[data-offer-help-copy="1"]').textContent,
+      'Đơn từ Web: CTV tự chọn ưu đãi, Sales nhận và kiểm tra hợp lệ. Đơn Zalo: muốn dùng ưu đãi, CTV đăng nhập Web và tự gửi đơn. Sales không chọn, đổi điểm hoặc sửa voucher thay CTV.'
+    );
+    assert.match(helpPop.textContent, /Xem quy chế điểm & hạng/);
 
     // Zalo row has NO voucher badge & NO voucher picker
     const zaloRow = host.querySelector('[data-ctv-request-id="req_zalo_no_vc"]');

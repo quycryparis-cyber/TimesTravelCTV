@@ -8,11 +8,19 @@
  * Zero Emoji / Dingbat Unicode, Zero external CDN, strictly safe DOM construction (textContent only).
  */
 
+import {
+  SALES_OFFER_HELP_TEXT_MUC_E,
+  LOYALTY_RULES_LINK_LABEL,
+  resolveEffectiveLoyaltyTiersClient,
+  resolveCtvTier
+} from '../../FirestoreCatalog.js';
+
 const STATUS_OPTIONS = Object.freeze([
   { value: '', label: 'Mọi trạng thái' },
   { value: 'pending_checkout', label: 'Điểm chờ (chưa check-out)' },
   { value: 'pending_credit', label: 'Chờ chốt điểm' },
   { value: 'credited', label: 'Đã cộng điểm' },
+  { value: 'pending_refund_review', label: 'Chờ duyệt hoàn/thu hồi' },
   { value: 'needs_adjustment', label: 'Cần điều chỉnh' },
   { value: 'unassigned', label: 'Chưa xác định CTV' },
   { value: 'none', label: 'Chưa đủ điều kiện' }
@@ -643,11 +651,40 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
       h('div', { class: 'ops-loy-kpi-value', text: fmtNum(value || 0) }))));
   }
 
+  function getOpsTierSchedule(board) {
+    const nowMs = typeof ctx.nowMs === 'number' ? ctx.nowMs : Date.now();
+    return resolveEffectiveLoyaltyTiersClient({
+      ...(board?.config || {}),
+      activeTiers: board?.activeTiers || board?.tierSchedule?.activeTiers,
+      tierSchedule: board?.tierSchedule
+    }, nowMs);
+  }
+
+  function renderTierScheduleBanner(board) {
+    const sched = getOpsTierSchedule(board);
+    const banner = h('div', {
+      class: `ops-loy-banner${sched.isPostEffectiveDate ? '' : ' is-pilot'}`,
+      'data-ops-tier-schedule-banner': '1',
+      'data-tier-active-schedule': sched.activeSchedule
+    });
+    if (!sched.isPostEffectiveDate && sched.transitionBannerVi) {
+      banner.textContent = sched.transitionBannerVi;
+      return banner;
+    }
+    const gold = sched.activeTiers.find((t) => t.key === 'GOLD');
+    const diamond = sched.activeTiers.find((t) => t.key === 'DIAMOND');
+    banner.textContent = `Ngưỡng hạng đang áp dụng (từ ${fmtDateVi(sched.effectiveFrom)}): Hạng Bạc 0 điểm · Hạng Vàng ${gold?.minPointsText || '200 điểm'} · Hạng Kim cương ${diamond?.minPointsText || '1.000 điểm'} · Hạng Platinum: Sắp ra mắt (không hạ hạng đã công nhận).`;
+    return banner;
+  }
+
   function renderFilters(board) {
     const f = state.filters;
     const roles = resolveOpsRoles(board);
     const hideSalesFilter = roles.isSales || board?.scope === 'self';
-    const tiers = Array.isArray(board?.config?.tiers) ? board.config.tiers : [];
+    const sched = getOpsTierSchedule(board);
+    const tiers = Array.isArray(sched.activeTiers) && sched.activeTiers.length
+      ? sched.activeTiers
+      : (Array.isArray(board?.config?.tiers) ? board.config.tiers : []);
     const salesSet = new Set();
     if (!hideSalesFilter) {
       for (const o of (board?.orders || [])) if (o.salesEmail) salesSet.add(o.salesEmail);
@@ -661,7 +698,7 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     periodInput.addEventListener('change', () => { f.period = periodInput.value; loadBoard(); });
     const tierSel = h('select', { class: 'ops-loy-select', 'data-loy-filter': 'tierKey' },
       h('option', { value: '', text: 'Mọi hạng' }),
-      tiers.map((t) => h('option', { value: t.key, text: t.configured === false ? `${t.label} (Chưa cấu hình)` : t.label })));
+      tiers.map((t) => h('option', { value: t.key, text: (t.locked || t.comingSoon) ? `${t.label} (Sắp ra mắt)` : (t.configured === false ? `${t.label} (Chưa cấu hình)` : t.label) })));
     tierSel.value = f.tierKey;
     tierSel.addEventListener('change', () => { f.tierKey = tierSel.value; loadBoard(); });
     const chanSel = h('select', { class: 'ops-loy-select', 'data-loy-filter': 'sourceChannel' },
@@ -715,15 +752,30 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
       h('div', { class: 'ops-loy-chips' }, chipUn, chipAdj, clearBtn));
   }
 
-  function tierPill(c) {
-    return h('span', { class: `ops-loy-pill ${c.tierKey === 'DIAMOND' ? 'is-info' : (c.tierKey === 'GOLD' ? 'is-warn' : '')}`, text: c.tierLabel || 'Hạng Bạc' });
+  function tierPill(c, board) {
+    const nowMs = typeof ctx.nowMs === 'number' ? ctx.nowMs : Date.now();
+    const sched = getOpsTierSchedule(board);
+    const resolved = c.tierPoints !== undefined && c.tierPoints !== null
+      ? resolveCtvTier(c.tierPoints, sched, { nowMs, recognizedMinTierKey: c.recognizedMinTierKey || c.tierKey || '' })
+      : null;
+    const key = c.tierKey || resolved?.key || 'SILVER';
+    const label = c.tierLabel || resolved?.label || 'Hạng Bạc';
+    return h('span', { class: `ops-loy-pill ${key === 'DIAMOND' ? 'is-info' : (key === 'GOLD' ? 'is-warn' : '')}`, text: label });
   }
 
-  function progressText(c) {
-    if (c.nextTierLabel) return `Còn ${fmtNum(c.pointsToNextTier)} điểm lên ${c.nextTierLabel}`;
-    const un = Array.isArray(c.unconfiguredTiers) ? c.unconfiguredTiers : [];
+  function progressText(c, board) {
+    const un = Array.isArray(c.unconfiguredTiers) ? c.unconfiguredTiers.filter((t) => t && !t.comingSoon && !t.locked) : [];
     if (un.length) return un.map((t) => `${t.label}: Chưa cấu hình`).join(' · ');
-    return 'Hạng cao nhất';
+    const nowMs = typeof ctx.nowMs === 'number' ? ctx.nowMs : Date.now();
+    const sched = getOpsTierSchedule(board);
+    const resolved = resolveCtvTier(c.tierPoints ?? 0, sched, {
+      nowMs,
+      recognizedMinTierKey: c.recognizedMinTierKey || c.tierKey || ''
+    });
+    if (resolved.nextTier) {
+      return `Còn ${fmtNum(resolved.pointsToNextTier)} điểm lên ${resolved.nextTier.label} (ngưỡng ${resolved.nextTier.minPointsText})`;
+    }
+    return 'Hạng cao nhất đang mở (Platinum: Sắp ra mắt)';
   }
 
   function td(label, content, cls = '') {
@@ -735,7 +787,12 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
 
   function renderCtvTable(board) {
     const rows = board?.ctvs || [];
-    if (!rows.length) return h('div', { class: 'ops-loy-empty', text: 'Chưa có CTV nào khớp bộ lọc trong phạm vi của bạn.' });
+    const wrap = h('div', { class: 'ops-loy-page' });
+    wrap.appendChild(renderTierScheduleBanner(board));
+    if (!rows.length) {
+      wrap.appendChild(h('div', { class: 'ops-loy-empty', text: 'Chưa có CTV nào khớp bộ lọc trong phạm vi của bạn.' }));
+      return wrap;
+    }
     const perms = board?.permissions || {};
     const head = h('thead', {}, h('tr', {}, ['ID CTV', 'Họ tên', 'Hạng', 'Điểm khả dụng', 'Điểm chờ', 'Điểm xét hạng', 'Tiến độ lên hạng', 'Sales', 'Web / Zalo', 'Trạng thái', 'Thao tác'].map((t) => h('th', { text: t }))));
     const body = h('tbody', {}, rows.map((c) => {
@@ -745,31 +802,193 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
       return h('tr', { 'data-ctv-uid': c.ctvUid },
         td('ID CTV', h('span', { class: 'ops-loy-mono', text: c.ctvShortCode || c.ctvUid })),
         td('Họ tên', c.fullName || '—'),
-        td('Hạng', tierPill(c)),
+        td('Hạng', tierPill(c, board)),
         td('Điểm khả dụng', fmtNum(c.usablePoints), 'ops-loy-num'),
         td('Điểm chờ', fmtNum(c.pendingPoints), 'ops-loy-num'),
         td('Điểm xét hạng', fmtNum(c.tierPoints), 'ops-loy-num'),
-        td('Tiến độ lên hạng', progressText(c)),
+        td('Tiến độ lên hạng', progressText(c, board)),
         td('Sales', c.assignedSalesName || c.assignedSalesEmail || '—'),
         td('Web / Zalo', `${fmtNum(c.webOrders)} / ${fmtNum(c.zaloOrders)}`),
         td('Trạng thái', c.needsAdjustment ? h('span', { class: 'ops-loy-pill is-bad', text: 'Cần điều chỉnh' }) : h('span', { class: 'ops-loy-pill is-ok', text: 'Ổn định' })),
         td('Thao tác', actions));
     }));
-    return h('div', { class: 'ops-loy-table-wrap' }, h('table', { class: 'ops-loy-table', 'data-loy-table': 'ctv' }, head, body));
+    wrap.appendChild(h('div', { class: 'ops-loy-table-wrap' }, h('table', { class: 'ops-loy-table', 'data-loy-table': 'ctv' }, head, body)));
+    return wrap;
+  }
+
+  function collectPendingVoucherRefundItems(board) {
+    const byKey = new Map();
+    const pushItem = (raw) => {
+      if (!raw || typeof raw !== 'object') return;
+      const st = String(raw.status || raw.voucherStatus || raw.ctvVoucherStatus || raw.appliedVoucherStatus || '').trim().toUpperCase();
+      if (st !== 'PENDING_REFUND_REVIEW') return;
+      const voucherCode = String(raw.voucherCode || raw.ctvVoucherCode || raw.appliedVoucherCode || raw.code || '').trim().toUpperCase();
+      const orderCode = String(raw.pendingRefundOrderCode || raw.usedOrderCode || raw.orderCode || '').trim().toUpperCase();
+      const key = `${voucherCode || raw.id || 'vc'}::${orderCode}`;
+      if (byKey.has(key)) return;
+      byKey.set(key, {
+        voucherId: String(raw.voucherId || raw.id || voucherCode),
+        voucherCode: voucherCode || String(raw.id || ''),
+        orderCode,
+        ctvUid: String(raw.ctvUid || ''),
+        ctvShortCode: String(raw.ctvShortCode || raw.ctvCode || ''),
+        ctvName: String(raw.ctvName || ''),
+        valueVnd: Math.max(0, Math.round(Number(raw.valueVnd ?? raw.ctvVoucherValueVnd ?? raw.appliedVoucherValueVnd ?? 0) || 0)),
+        redeemedPoints: Math.max(0, Math.round(Number(raw.redeemedPoints ?? raw.pointsCost ?? raw.directRedeemPoints ?? 0) || 0)),
+        reason: String(raw.pendingRefundReason || raw.cancelReason || 'Đơn đã xác nhận phát sinh hủy'),
+        cancelScope: String(raw.pendingRefundCancelScope || ''),
+        status: 'PENDING_REFUND_REVIEW'
+      });
+    };
+    for (const v of (Array.isArray(board?.pendingRefundVouchers) ? board.pendingRefundVouchers : [])) pushItem(v);
+    for (const v of (Array.isArray(board?.voucherRefundQueue) ? board.voucherRefundQueue : [])) pushItem(v);
+    for (const v of (Array.isArray(board?.vouchers) ? board.vouchers : [])) pushItem(v);
+    for (const o of (Array.isArray(board?.orders) ? board.orders : [])) pushItem(o);
+    return Array.from(byKey.values());
+  }
+
+  function openReviewVoucherRefundModal(item) {
+    const decSel = h('select', { class: 'ops-loy-select', 'data-field': 'refundDecision' },
+      h('option', { value: 'REFUND', text: 'Hoàn lại voucher / điểm cho CTV (không hoàn tiền mặt)' }),
+      h('option', { value: 'REVOKE', text: 'Thu hồi vĩnh viễn voucher / không hoàn lại' }));
+    const reasonTa = h('textarea', {
+      class: 'ops-loy-textarea',
+      'data-field': 'refundReason',
+      placeholder: 'Nhập lý do quyết định hoàn hoặc thu hồi (bắt buộc, tối thiểu 5 ký tự)'
+    });
+    openModal(`Xử lý Chờ duyệt hoàn/thu hồi — ${item.voucherCode || item.orderCode}`, [
+      h('p', {
+        class: 'ops-loy-muted',
+        text: `Đơn ${item.orderCode || '—'} · Voucher ${item.voucherCode || '—'}${item.valueVnd > 0 ? ` (${fmtVndDot(item.valueVnd)})` : ''}. Chỉ Founder / Kế toán tổng hợp (Lan Anh) xử lý; tuyệt đối không hoàn tiền mặt và luôn ghi nhật ký kiểm toán.`
+      }),
+      fieldBlock('Quyết định xử lý', decSel),
+      fieldBlock('Lý do bắt buộc', reasonTa)
+    ], {
+      confirmLabel: 'Xác nhận xử lý',
+      onConfirm: async () => {
+        const reason = reasonTa.value.trim();
+        if (reason.length < 5) {
+          throw new Error('Vui lòng nhập lý do (tối thiểu 5 ký tự).');
+        }
+        const decision = String(decSel.value || 'REFUND').toUpperCase();
+        await invokeLoyaltyAction('review_voucher_refund', {
+          voucherId: item.voucherId,
+          voucherCode: item.voucherCode,
+          orderCode: item.orderCode,
+          ctvUid: item.ctvUid,
+          decision,
+          reason,
+          refundCashVnd: 0,
+          dataEnv: state.filters.dataEnv
+        }, 'reviewVoucherRefund');
+        toast(
+          decision === 'REFUND'
+            ? `Đã hoàn lại voucher/điểm ${item.voucherCode || item.orderCode} cho CTV (không hoàn tiền mặt).`
+            : `Đã thu hồi voucher ${item.voucherCode || item.orderCode} và ghi nhật ký kiểm toán.`,
+          'success'
+        );
+        await loadBoard();
+      }
+    });
+  }
+
+  function renderPendingVoucherRefundsCard(board) {
+    const items = collectPendingVoucherRefundItems(board);
+    if (!items.length) return null;
+    const roles = resolveOpsRoles(board);
+    const card = h('div', { class: 'ops-loy-card', 'data-ops-pending-voucher-refunds': '1' });
+    card.appendChild(h('h3', { class: 'ops-loy-title', text: `Voucher / điểm Chờ duyệt hoàn/thu hồi (${fmtNum(items.length)})` }));
+    card.appendChild(h('p', {
+      class: 'ops-loy-sub',
+      text: 'Đơn đã xác nhận thành đơn chính thức rồi mới phát sinh hủy. Chỉ Founder hoặc Kế toán tổng hợp (Lan Anh) được duyệt hoàn/thu hồi có lý do bắt buộc (tuyệt đối không hoàn tiền mặt).'
+    }));
+    const head = h('thead', {}, h('tr', {}, ['Mã voucher', 'Mã đơn', 'CTV', 'Giá trị / Điểm', 'Trạng thái', 'Lý do hủy', 'Thao tác'].map((t) => h('th', { text: t }))));
+    const body = h('tbody', {}, items.map((it) => {
+      const actions = h('div', { class: 'ops-loy-row-actions' });
+      if (roles.canReviewVoucherRefund) {
+        actions.appendChild(h('button', {
+          type: 'button',
+          class: 'ops-loy-btn is-sm is-primary',
+          'data-loy-action': 'review_voucher_refund',
+          'data-voucher-code': it.voucherCode,
+          'data-order-code': it.orderCode,
+          text: 'Xử lý hoàn/thu hồi',
+          onclick: () => openReviewVoucherRefundModal(it)
+        }));
+      } else {
+        actions.appendChild(h('span', { class: 'ops-loy-muted', text: 'Chỉ Founder / Lan Anh xử lý' }));
+      }
+      const valText = [
+        it.valueVnd > 0 ? fmtVndDot(it.valueVnd) : '',
+        it.redeemedPoints > 0 ? `${fmtNum(it.redeemedPoints)} điểm` : ''
+      ].filter(Boolean).join(' · ') || '—';
+      return h('tr', { 'data-voucher-refund-code': it.voucherCode, 'data-voucher-refund-order': it.orderCode },
+        td('Mã voucher', h('span', { class: 'ops-loy-mono', text: it.voucherCode || '—' })),
+        td('Mã đơn', h('span', { class: 'ops-loy-mono', text: it.orderCode || '—' })),
+        td('CTV', `${it.ctvShortCode || it.ctvUid || '—'}${it.ctvName ? ` — ${it.ctvName}` : ''}`),
+        td('Giá trị / Điểm', valText),
+        td('Trạng thái', h('span', {
+          class: 'ops-loy-pill is-warn',
+          'data-voucher-refund-status': 'PENDING_REFUND_REVIEW',
+          text: 'Chờ duyệt hoàn/thu hồi'
+        })),
+        td('Lý do hủy', it.reason),
+        td('Thao tác', actions));
+    }));
+    card.appendChild(h('div', { class: 'ops-loy-table-wrap' }, h('table', { class: 'ops-loy-table', 'data-loy-table': 'voucher-refund-review' }, head, body)));
+    return card;
   }
 
   function statusPill(o) {
+    const vcStatus = String(o?.ctvVoucherStatus || o?.voucherStatus || o?.appliedVoucherStatus || '').trim().toUpperCase();
+    if (vcStatus === 'PENDING_REFUND_REVIEW' || o.status === 'pending_refund_review') {
+      return h('span', {
+        class: 'ops-loy-pill is-warn',
+        'data-voucher-refund-status': 'PENDING_REFUND_REVIEW',
+        text: 'Chờ duyệt hoàn/thu hồi'
+      });
+    }
     const tone = { unassigned: 'is-bad', needs_adjustment: 'is-bad', pending_checkout: 'is-warn', pending_credit: 'is-info', credited: 'is-ok' }[o.status] || '';
     return h('span', { class: `ops-loy-pill ${tone}`, text: o.statusLabel });
   }
 
   function renderOrderTable(board) {
     const rows = board?.orders || [];
-    if (!rows.length) return h('div', { class: 'ops-loy-empty', text: 'Chưa có đơn nào khớp bộ lọc trong phạm vi của bạn.' });
+    const roles = resolveOpsRoles(board);
+    const pendingRefundCard = renderPendingVoucherRefundsCard(board);
+    const container = h('div', { class: 'ops-loy-page' });
+    if (pendingRefundCard) container.appendChild(pendingRefundCard);
+    if (!rows.length) {
+      container.appendChild(h('div', { class: 'ops-loy-empty', text: 'Chưa có đơn nào khớp bộ lọc trong phạm vi của bạn.' }));
+      return container;
+    }
     const perms = board?.permissions || {};
     const head = h('thead', {}, h('tr', {}, ['Mã đơn', 'CTV', 'Nguồn', 'Sales', 'Check-out', 'Đêm phòng', 'Điểm chờ', 'Trạng thái', 'Chốt', 'Thao tác'].map((t) => h('th', { text: t }))));
     const body = h('tbody', {}, rows.map((o) => {
       const actions = h('div', { class: 'ops-loy-row-actions' });
+      const vcStatus = String(o?.ctvVoucherStatus || o?.voucherStatus || o?.appliedVoucherStatus || '').trim().toUpperCase();
+      if (vcStatus === 'PENDING_REFUND_REVIEW') {
+        if (roles.canReviewVoucherRefund) {
+          actions.appendChild(h('button', {
+            type: 'button',
+            class: 'ops-loy-btn is-sm is-primary',
+            'data-loy-action': 'review_voucher_refund',
+            'data-voucher-code': String(o.ctvVoucherCode || o.appliedVoucherCode || o.voucherCode || '').toUpperCase(),
+            'data-order-code': o.orderCode,
+            text: 'Xử lý hoàn/thu hồi',
+            onclick: () => openReviewVoucherRefundModal({
+              voucherId: String(o.ctvVoucherId || o.ctvVoucherCode || o.appliedVoucherCode || o.voucherCode || ''),
+              voucherCode: String(o.ctvVoucherCode || o.appliedVoucherCode || o.voucherCode || '').toUpperCase(),
+              orderCode: o.orderCode,
+              ctvUid: o.ctvUid || '',
+              valueVnd: Number(o.ctvVoucherValueVnd || o.appliedVoucherValueVnd || 0),
+              reason: o.pendingRefundReason || o.cancelReason || 'Hủy đơn đã xác nhận'
+            })
+          }));
+        } else {
+          actions.appendChild(h('span', { class: 'ops-loy-muted', text: 'Chỉ Founder / Lan Anh xử lý' }));
+        }
+      }
       if (o.canReassign) {
         actions.appendChild(h('button', { type: 'button', class: 'ops-loy-btn is-sm', 'data-loy-action': 'reassign', text: o.ctvUid ? 'Đổi ID CTV' : 'Gắn ID CTV', onclick: () => openReassign(o) }));
       } else if (o.isLocked) {
@@ -788,12 +1007,19 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
         td('Chốt', o.isLocked ? 'Đã chốt' : 'Chưa chốt'),
         td('Thao tác', actions));
     }));
-    return h('div', { class: 'ops-loy-table-wrap' }, h('table', { class: 'ops-loy-table', 'data-loy-table': 'orders' }, head, body));
+    container.appendChild(h('div', { class: 'ops-loy-table-wrap' }, h('table', { class: 'ops-loy-table', 'data-loy-table': 'orders' }, head, body)));
+    return container;
   }
 
   function renderProposalTable(board) {
     const rows = board?.proposals || [];
-    if (!rows.length) return h('div', { class: 'ops-loy-empty', text: 'Chưa có đề xuất điều chỉnh nào.' });
+    const pendingRefundCard = renderPendingVoucherRefundsCard(board);
+    const wrap = h('div', { class: 'ops-loy-page' });
+    if (pendingRefundCard) wrap.appendChild(pendingRefundCard);
+    if (!rows.length) {
+      wrap.appendChild(h('div', { class: 'ops-loy-empty', text: 'Chưa có đề xuất điều chỉnh nào.' }));
+      return wrap;
+    }
     const perms = board?.permissions || {};
     const head = h('thead', {}, h('tr', {}, ['Mã đề xuất', 'Loại', 'CTV / Đơn', 'Điều chỉnh', 'Lý do', 'Người đề xuất', 'Trạng thái', 'Thao tác'].map((t) => h('th', { text: t }))));
     const body = h('tbody', {}, rows.map((p) => {
@@ -819,7 +1045,8 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
         td('Trạng thái', h('span', { class: `ops-loy-pill ${p.status === 'APPROVED' ? 'is-ok' : (p.status === 'REJECTED' ? 'is-bad' : 'is-warn')}`, text: PROPOSAL_STATUS_LABEL[p.status] || p.status })),
         td('Thao tác', actions));
     }));
-    return h('div', { class: 'ops-loy-table-wrap' }, h('table', { class: 'ops-loy-table', 'data-loy-table': 'proposals' }, head, body));
+    wrap.appendChild(h('div', { class: 'ops-loy-table-wrap' }, h('table', { class: 'ops-loy-table', 'data-loy-table': 'proposals' }, head, body)));
+    return wrap;
   }
 
   function renderConfigPanel(board) {
@@ -899,6 +1126,7 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
       fieldBlock('Điểm / đêm phòng (Ngoài Web / Zalo)', outsideRateInput)
     ));
     wrap.appendChild(previewBox);
+    wrap.appendChild(renderTierScheduleBanner(board));
 
     const rowsHost = h('div', { class: 'ops-loy-cfg-grid' });
     const tierInputs = new Map();
@@ -988,6 +1216,20 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     );
     const isSales = !isFounderOrAdmin && !isManager && !isAccountant && !isAccountantRestricted && isSalesExplicit;
     const isReadOnlyPersona = perms.readOnlyPersona === true;
+    const actorEmail = String(ctx.actor?.email || board?.actorEmail || '').trim().toLowerCase();
+    const actorStaffId = String(ctx.actor?.staffId || board?.actorStaffId || '').trim().toUpperCase();
+    const isLanAnhGeneralAccountant = !isAccountantRestricted && (
+      actorStaffId === 'NV005'
+      || actorEmail === 'dieuhanh.timestravel@gmail.com'
+      || isAccountant
+    );
+    const canReviewVoucherRefund = Boolean(
+      !isSales
+      && !isAccountantRestricted
+      && !isReadOnlyPersona
+      && perms.canReviewVoucherRefund !== false
+      && (perms.canReviewVoucherRefund === true || isFounderOrAdmin || isLanAnhGeneralAccountant)
+    );
     return {
       isFounderOrAdmin,
       isManager,
@@ -1002,6 +1244,7 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
       ),
       canCloseSalesPayout: Boolean(!isSales && !isAccountantRestricted && (perms.canCloseSalesPayout ?? (isAccountant || isFounderOrAdmin))),
       canApproveMilestone: Boolean(!isSales && !isAccountantRestricted && (perms.canApproveMilestone ?? (isManager || isFounderOrAdmin))),
+      canReviewVoucherRefund,
       canReadPublishedPromos: Boolean(perms.canReadPublishedPromos ?? true),
       canEditOffers: Boolean(!isSales && !isAccountantRestricted && !isReadOnlyPersona && (perms.canManagePromos ?? perms.canSaveConfig ?? isFounderOrAdmin))
     };
@@ -1312,9 +1555,50 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     const nowMs = typeof ctx.nowMs === 'number' ? ctx.nowMs : Date.now();
     const wrap = h('div', { class: 'ops-loy-page', 'data-ops-offers-editor': '1' });
 
+    const offersHelpBtn = h('button', {
+      type: 'button',
+      class: 'ops-loy-btn is-sm',
+      'data-ops-offer-help-btn': '1',
+      'aria-label': 'Hướng dẫn quy định ưu đãi CTV',
+      'aria-expanded': 'false',
+      text: '?'
+    });
+    const offersHelpPop = h('div', {
+      class: 'ops-loy-banner',
+      'data-ops-offer-help-popover': '1',
+      role: 'region',
+      hidden: true
+    });
+    const offersHelpCopy = h('div', { 'data-offer-help-copy': '1', text: SALES_OFFER_HELP_TEXT_MUC_E });
+    const offersRulesDetail = h('div', {
+      class: 'ops-loy-muted',
+      'data-loyalty-rules-inline-detail': '1',
+      hidden: true,
+      text: 'Quy chế điểm & hạng: Đơn Web tích 5–7 điểm/đêm theo hạng, ngoài Web 1 điểm/đêm; 1 điểm = 1.000đ. Đơn đã xác nhận bị hủy chuyển voucher sang Chờ duyệt hoàn/thu hồi (Founder/Lan Anh xử lý, không hoàn tiền mặt).'
+    });
+    const offersRulesLink = h('button', {
+      type: 'button',
+      class: 'ops-loy-btn is-sm',
+      'data-loyalty-rules-link': '1',
+      style: 'margin-top:6px',
+      text: LOYALTY_RULES_LINK_LABEL,
+      onclick: () => { offersRulesDetail.hidden = !offersRulesDetail.hidden; }
+    });
+    offersHelpPop.append(offersHelpCopy, offersRulesLink, offersRulesDetail);
+    offersHelpBtn.addEventListener('click', () => {
+      const nextOpen = offersHelpPop.hidden;
+      offersHelpPop.hidden = !nextOpen;
+      offersHelpBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    });
+
     wrap.appendChild(h('div', { class: 'ops-loy-banner', ...(canEdit ? {} : { 'data-offers-readonly': '1' }) },
-      h('strong', { text: canEdit ? 'Admin > Kho ưu đãi & 3 Mẫu Deal Hot (Cấu hình động — mặc định TẮT 100%) · ' : 'Chương trình ưu đãi & Kho voucher CTV (Chế độ chỉ đọc — Tư vấn CTV) · ' }),
-      h('span', { class: 'ops-loy-pill is-warn', text: canEdit ? 'Không hồi tố voucher thật đã phát' : 'Chỉ xem — Chỉ Founder/Admin được chỉnh sửa' }),
+      h('div', { class: 'ops-loy-head' },
+        h('div', {},
+          h('strong', { text: canEdit ? 'Admin > Kho ưu đãi & 3 Mẫu Deal Hot (Cấu hình động — mặc định TẮT 100%) · ' : 'Chương trình ưu đãi & Kho voucher CTV (Chế độ chỉ đọc — Tư vấn CTV) · ' }),
+          h('span', { class: 'ops-loy-pill is-warn', text: canEdit ? 'Không hồi tố voucher thật đã phát' : 'Chỉ xem — Chỉ Founder/Admin được chỉnh sửa' })
+        ),
+        offersHelpBtn
+      ),
       h('div', {
         class: 'ops-loy-muted',
         text: canEdit
@@ -1322,6 +1606,7 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
           : 'Bạn đang xem danh sách chương trình ưu đãi / voucher đã công bố ở chế độ chỉ đọc để tư vấn CTV.'
       })
     ));
+    wrap.appendChild(offersHelpPop);
 
     const makeInput = (type, value, attrs = {}, onChange) => {
       const inp = h('input', { class: 'ops-loy-input', type, value: value ?? '', disabled: !canEdit, ...attrs });
@@ -1568,6 +1853,19 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
 
     if (state.filters.dataEnv === 'pilot') {
       root.appendChild(h('div', { class: 'ops-loy-banner is-pilot', text: 'Đang xem dữ liệu Pilot: điểm được cô lập hoàn toàn (tiền tố pilot__), không ảnh hưởng điểm chạy thật.' }));
+    }
+    const pendingRefundCount = collectPendingVoucherRefundItems(board).length;
+    if (pendingRefundCount > 0 && state.tab === 'ctv') {
+      root.appendChild(h('div', { class: 'ops-loy-banner is-pilot', 'data-ops-pending-refund-notice': '1' },
+        h('span', { class: 'ops-loy-pill is-warn', 'data-voucher-refund-status': 'PENDING_REFUND_REVIEW', text: 'Chờ duyệt hoàn/thu hồi' }),
+        ` Có ${fmtNum(pendingRefundCount)} voucher/điểm của đơn hủy cần xem xét hoàn hoặc thu hồi. `,
+        h('button', {
+          type: 'button',
+          class: 'ops-loy-btn is-sm',
+          text: 'Mở danh sách xử lý',
+          onclick: () => { state.tab = 'orders'; render(); }
+        })
+      ));
     }
     if (state.error) root.appendChild(h('div', { class: 'ops-loy-banner is-error', role: 'alert', text: state.error }));
 

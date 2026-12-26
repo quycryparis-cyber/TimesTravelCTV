@@ -4,6 +4,10 @@ import {
  resolveVoucherDisplayState,
  DEFAULT_CTV_VOUCHER_PROGRAMS
 } from './CtvHub.js';
+import {
+ resolveEffectiveLoyaltyTiersClient,
+ resolveCtvTier
+} from '../FirestoreCatalog.js';
 export function formatCtvTierPointsLabel(summary={}){
  const usable=Math.max(0,Math.floor(Number(summary?.usablePoints??summary?.points??0)||0));
  const tierLabel=String(summary?.tierLabel||'Hạng Bạc').trim()||'Hạng Bạc';
@@ -275,7 +279,24 @@ function ctvRequest(r,actions){
 export function renderCtvDashboard(host,{data,actions={}}={}){
  host.replaceChildren();
  if(data?.role!=='ctv')return empty(host,'Cần tài khoản CTV hợp lệ để mở mục này.');
- const loyaltySummary=data.loyaltySummary||data.loyalty||data.rewards||{};
+ const rawSummary=data.loyaltySummary||data.loyalty||data.rewards||{};
+ const nowMs=Number.isFinite(Number(data.nowMs))?Number(data.nowMs):Date.now();
+ const loyaltyCfg=data.loyaltyConfig||data.loyaltyDetail?.config||null;
+ const tierSchedule=resolveEffectiveLoyaltyTiersClient({
+  ...(loyaltyCfg||{}),
+  activeTiers:data.activeTiers||data.loyaltyDetail?.activeTiers||rawSummary.activeTiers,
+  tierSchedule:data.tierSchedule||data.loyaltyDetail?.tierSchedule||rawSummary.tierSchedule
+ },nowMs);
+ const computedTier=resolveCtvTier(
+  Math.max(0,Number(rawSummary.tierPoints??rawSummary.usablePoints??rawSummary.points??0)||0),
+  tierSchedule,
+  {nowMs,recognizedMinTierKey:rawSummary.recognizedMinTierKey||rawSummary.tierKey||''}
+ );
+ const loyaltySummary={
+  ...rawSummary,
+  tierKey:rawSummary.tierKey||computedTier.key,
+  tierLabel:rawSummary.tierLabel||computedTier.label
+ };
  const topRow=el('div',undefined,'p4controls tt-ctv-dashboard-head');
  const headRight=el('div',undefined,'p4controls tt-ctv-dashboard-head-right');
  headRight.setAttribute('data-ctv-header-actions','1');
@@ -299,7 +320,6 @@ export function renderCtvDashboard(host,{data,actions={}}={}){
   });
  }
  const list=Array.isArray(data.requests)?data.requests:[],grants=Array.isArray(data.vouchers)?data.vouchers:[];
- const nowMs=Number.isFinite(Number(data.nowMs))?Number(data.nowMs):Date.now();
  const activeVouchers=grants.filter((v)=>{
   const st=resolveVoucherDisplayState(v,nowMs).statusKey;
   return st==='AVAILABLE'||st==='HELD';
@@ -310,13 +330,16 @@ export function renderCtvDashboard(host,{data,actions={}}={}){
   ['Kho ưu đãi',p=>{
    renderCtvVoucherVaultPanel(p,{
     loyaltySummary,
-    loyaltyConfig:data.loyaltyConfig||null,
+    loyaltyConfig:loyaltyCfg,
+    activeTiers:tierSchedule.activeTiers,
+    tierSchedule,
     voucherPrograms:data.voucherPrograms||DEFAULT_CTV_VOUCHER_PROGRAMS,
     vouchers:grants,
     nowMs,
     onRedeemVoucher:actions.redeemVoucher,
     onClaimWelcome:actions.claimWelcomeVoucher,
     onCopyCode:actions.copyCode,
+    onOpenLoyaltyRules:actions.openLoyaltyRules,
     showPointCounters:true
    });
   },activeVouchers],

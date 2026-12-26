@@ -17,6 +17,10 @@ import {
   getCompanyHotline,
   getCompanyZaloOa
 } from '../utils/CompanyContactsConfig.js';
+import {
+  CTV_OFFER_HELP_TEXT_MUC_E,
+  LOYALTY_RULES_LINK_LABEL
+} from '../FirestoreCatalog.js';
 
 export const SHARED_BOOKING_ENTRY_POINTS = Object.freeze([
   'hotel',
@@ -1077,7 +1081,7 @@ export function openSharedBookingRequestModal(options = {}) {
     vHead.className = 'tt-sbm-voucher-head';
     const vTitle = doc.createElement('span');
     vTitle.className = 'tt-sbm-field';
-    vTitle.textContent = 'Ưu đãi áp dụng trên Web (1 voucher hoặc 1 mức đổi điểm)';
+    vTitle.textContent = 'Áp dụng ưu đãi trên Web (1 voucher hoặc 1 mức đổi điểm)';
     const vHelpBtn = doc.createElement('button');
     vHelpBtn.type = 'button';
     vHelpBtn.className = 'tt-sbm-help-btn';
@@ -1092,7 +1096,28 @@ export function openSharedBookingRequestModal(options = {}) {
     vHelpPop.dataset.ttSbm = 'voucher-help-popover';
     vHelpPop.setAttribute('role', 'region');
     vHelpPop.hidden = true;
-    vHelpPop.textContent = 'Chỉ áp dụng khi CTV tự chọn trực tiếp lúc đặt trên Web (đơn qua Zalo không áp dụng ưu đãi hay đổi điểm). Tối đa 1 ưu đãi/đơn, không cộng dồn, không quy đổi tiền mặt hoặc trả lại tiền thừa. Voucher sinh nhật áp dụng đơn Khách sạn/Villa/Combo từ 1.000.000đ.';
+    const vHelpCopy = doc.createElement('p');
+    vHelpCopy.style.margin = '0 0 6px';
+    vHelpCopy.setAttribute('data-offer-help-copy', '1');
+    vHelpCopy.textContent = CTV_OFFER_HELP_TEXT_MUC_E;
+    const vRulesDetail = doc.createElement('div');
+    vRulesDetail.setAttribute('data-loyalty-rules-inline-detail', '1');
+    vRulesDetail.hidden = true;
+    vRulesDetail.style.cssText = 'margin-top:6px;padding-top:6px;border-top:1px dashed #c6d7cf;font-size:0.78rem;color:#3f5c53';
+    vRulesDetail.textContent = 'Quy chế điểm & hạng: Tối đa 1 ưu đãi/đơn, không cộng dồn, không quy đổi tiền mặt hoặc trả lại tiền thừa. Đơn ngoài Web/Zalo không áp dụng ưu đãi. Voucher sinh nhật áp dụng đơn Khách sạn/Villa/Combo từ 1.000.000đ trong 30 ngày.';
+    const vRulesLink = doc.createElement('button');
+    vRulesLink.type = 'button';
+    vRulesLink.className = 'tt-sbm-copy-btn';
+    vRulesLink.setAttribute('data-loyalty-rules-link', '1');
+    vRulesLink.textContent = LOYALTY_RULES_LINK_LABEL;
+    vRulesLink.addEventListener('click', () => {
+      if (typeof opts.onOpenLoyaltyRules === 'function') {
+        opts.onOpenLoyaltyRules();
+        return;
+      }
+      vRulesDetail.hidden = !vRulesDetail.hidden;
+    });
+    vHelpPop.append(vHelpCopy, vRulesLink, vRulesDetail);
 
     vHelpBtn.addEventListener('click', () => {
       const nextOpen = vHelpPop.hidden;
