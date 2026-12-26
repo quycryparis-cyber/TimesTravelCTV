@@ -47,14 +47,31 @@ import {
   computeCommission2027Engine
 } from '../_lib/opsFinanceSchema.js';
 import { projectSalesQrTingeeMonthlyReward } from '../_lib/loyaltyCore.js';
+import {
+  STAFF_IDENTITY_MAPPING_COLLECTION,
+  validateStaffIdentityMappingBatch,
+  buildDefaultT27HistoricalLockFixtures
+} from '../_lib/staffIdentityMapping.js';
+import {
+  THONG_SO_HOA_HONG_2027_COLUMNS,
+  THONG_SO_HOA_HONG_2027_TARGET_COLLECTION,
+  validateThongSoHoaHong2027Rows,
+  runCommission2027MockAcceptanceMatrix
+} from '../_lib/kpiSheetSync.js';
 
 export const COMMISSION_CLOSURES_COLLECTION = OPS_COLLECTIONS.COMMISSION_CLOSURES;
 export const COMMISSION_ADJUSTMENTS_COLLECTION = OPS_COLLECTIONS.COMMISSION_ADJUSTMENTS;
 export const COMMISSION_POLICIES_PRIVATE_COLLECTION = OPS_COLLECTIONS.COMMISSION_POLICIES_PRIVATE;
+export { STAFF_IDENTITY_MAPPING_COLLECTION };
 
 const NO_STORE_CACHE_CONTROL = 'no-store, private, max-age=0';
 const QR_TINGEE_LINE_LABEL = 'Thưởng điểm QR Tingee';
 const SETTINGS_DOC_TYPES = new Set(['mentorship_config', 'retention_config', 'company_net_profit']);
+const T27_AUDIT_ACTIONS = new Set([
+  'staff_identity_mapping_audit',
+  'validate_thong_so_hoa_hong_2027',
+  'run_commission_2027_mock_acceptance'
+]);
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -4482,6 +4499,363 @@ async function handleReviewAdjustment(env, saToken, actor, body, config, fetcher
   }, 200, corsHeaders);
 }
 
+/* ==================== T27-M02 AUDIT, 11-COLUMN VALIDATOR & MOCK ACCEPTANCE (v6.11.6) ==================== */
+
+async function handleStaffIdentityMappingAudit(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
+  if (rbac.role !== COMMISSION_RBAC_ROLES.FOUNDER) {
+    return commJson(
+      {
+        ok: false,
+        error: 'COMMISSION_RBAC_FORBIDDEN',
+        role: rbac.role,
+        message: 'Chỉ Founder / SuperAdmin mới được chạy kiểm định bảng định danh nhân sự (ops_staff_identity_mapping).'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+
+  const storedDocs = await listCollectionBounded(
+    env,
+    saToken,
+    OPS_COLLECTIONS.STAFF_IDENTITY_MAPPING,
+    fetcher,
+    3,
+    400
+  ).catch(() => []);
+
+  const storedMappings = storedDocs
+    .map((row) => ({ ...(row?.data || {}), docId: row?.id || '' }))
+    .filter((d) => !d.dataEnv || (d.dataEnv === 'live' ? 'live' : 'pilot') === targetEnv);
+
+  let inputRows;
+  let existingMappings;
+  let source;
+
+  if (Array.isArray(body?.rows)) {
+    inputRows = body.rows;
+    existingMappings = Array.isArray(body?.existingMappings) ? body.existingMappings : storedMappings;
+    source = 'request_rows_dry_run';
+  } else if (storedMappings.length > 0) {
+    inputRows = storedMappings;
+    existingMappings = [];
+    source = OPS_COLLECTIONS.STAFF_IDENTITY_MAPPING;
+  } else {
+    const fixtures = buildDefaultT27HistoricalLockFixtures();
+    inputRows = fixtures.allRecords;
+    existingMappings = [];
+    source = 't27_baseline_fixtures';
+  }
+
+  const audit = validateStaffIdentityMappingBatch(inputRows, existingMappings);
+
+  return commJson(
+    {
+      ok: true,
+      auditOk: audit.ok,
+      hasConflicts: audit.conflicts.length > 0,
+      action: 'staff_identity_mapping_audit',
+      dataEnv: targetEnv,
+      dryRun: true,
+      commission2027LiveEnabled: false,
+      requiresFounderApproval: true,
+      source,
+      collection: OPS_COLLECTIONS.STAFF_IDENTITY_MAPPING,
+      totalRows: audit.totalRows,
+      summary: audit.summary,
+      activeMappings: audit.activeVerifiedRecords,
+      historicalLocks: audit.lockedHistoricalRecords,
+      blockedRecords: audit.blockedRecords,
+      conflicts: audit.conflicts,
+      records: audit.records,
+      auditedBy: actor?.email || '',
+      auditedAt: new Date().toISOString()
+    },
+    200,
+    corsHeaders
+  );
+}
+
+async function handleValidateThongSoHoaHong2027(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
+  if (rbac.role !== COMMISSION_RBAC_ROLES.FOUNDER) {
+    return commJson(
+      {
+        ok: false,
+        error: 'COMMISSION_RBAC_FORBIDDEN',
+        role: rbac.role,
+        message: 'Chỉ Founder / SuperAdmin mới được kiểm định hoặc nạp bảng THONG_SO_HOA_HONG_2027.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  if (!Array.isArray(body?.rows)) {
+    return commJson(
+      {
+        ok: false,
+        error: 'ROWS_REQUIRED',
+        message: 'Cần truyền mảng rows theo chuẩn 11 cột THONG_SO_HOA_HONG_2027.'
+      },
+      400,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+
+  let identityMappings = [];
+  if (Array.isArray(body?.identityMappings)) {
+    identityMappings = body.identityMappings;
+  } else if (body?.useBaselineIdentityFixtures === true) {
+    identityMappings = buildDefaultT27HistoricalLockFixtures().allRecords;
+  } else {
+    const storedDocs = await listCollectionBounded(
+      env,
+      saToken,
+      OPS_COLLECTIONS.STAFF_IDENTITY_MAPPING,
+      fetcher,
+      3,
+      400
+    ).catch(() => []);
+    identityMappings = storedDocs
+      .map((row) => ({ ...(row?.data || {}), docId: row?.id || '' }))
+      .filter((d) => !d.dataEnv || (d.dataEnv === 'live' ? 'live' : 'pilot') === targetEnv);
+  }
+
+  const validation = validateThongSoHoaHong2027Rows(body.rows, { identityMappings });
+  const wantsCommit = body?.commitToPrivateStore === true && body?.dryRun !== true;
+
+  if (wantsCommit) {
+    const isPilotPersona = Boolean(actor?.pilotPersonaActive || isPilotPersonaReadOnly(actor));
+    if (isPilotPersona) {
+      return ensureNoStoreResponse(
+        assertNotReadOnlyPersona({ ...actor, isPersonaReadOnly: true }, corsHeaders),
+        corsHeaders
+      );
+    }
+    if (!canActorEditPoliciesStrict(actor, rbac)) {
+      return commJson(
+        {
+          ok: false,
+          error: 'COMMISSION_RBAC_FORBIDDEN',
+          message: 'Chỉ Founder thật (không ở chế độ Pilot Persona) mới được ghi vào ops_commission_policies_private.'
+        },
+        403,
+        corsHeaders
+      );
+    }
+    if (validation.errorCount > 0) {
+      return commJson(
+        {
+          ok: false,
+          error: 'VALIDATION_ERRORS_BLOCK_COMMIT',
+          message: `Phát hiện ${validation.errorCount} lỗi kiểm định, chặn ghi vào ops_commission_policies_private.`,
+          action: 'validate_thong_so_hoa_hong_2027',
+          dataEnv: targetEnv,
+          dryRun: true,
+          committed: false,
+          committedCount: 0,
+          commission2027LiveEnabled: false,
+          requiresFounderApproval: true,
+          targetCollection: THONG_SO_HOA_HONG_2027_TARGET_COLLECTION,
+          schemaColumns: [...THONG_SO_HOA_HONG_2027_COLUMNS],
+          missingColumns: validation.missingColumns,
+          ignoredFreeTextColumns: validation.ignoredFreeTextColumns,
+          validCount: validation.validCount,
+          pendingFormulaCount: validation.pendingFormulaCount,
+          errorCount: validation.errorCount,
+          validRows: validation.validRows,
+          pendingFormulaRows: validation.pendingFormulaRows,
+          rejectedRows: validation.rejectedRows,
+          errors: validation.errors
+        },
+        400,
+        corsHeaders
+      );
+    }
+
+    const rowsToCommit = [...validation.validRows, ...validation.pendingFormulaRows];
+    const nowIso = new Date().toISOString();
+    const committedPolicyIds = [];
+
+    if (rowsToCommit.length > 0) {
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        const prepared = rowsToCommit.map((row) => {
+          const effSlug = String(row.effectiveFrom || '2027-01-01').replace(/[^0-9]/g, '');
+          const policyId = cleanOpsDocId(`${targetEnv}__${row.staffId}__t27_${effSlug}`, 48);
+          return { row, policyId, docName: fsDocName(env, COMMISSION_POLICIES_PRIVATE_COLLECTION, policyId) };
+        });
+
+        const snapMap = await tx.batchGet(prepared.map((p) => p.docName));
+
+        for (const item of prepared) {
+          const existing = snapMap.get(item.docName)?.data || null;
+          const nextVersion = existing ? Math.max(1, Number(existing.version || 0) + 1) : 1;
+          const isPending = item.row.ruleStatus === 'PENDING_FORMULA' || item.row.policyMissing === true;
+          const policyDoc = {
+            docType: 'policy',
+            policyId: item.policyId,
+            dataEnv: targetEnv,
+            storageCollection: COMMISSION_POLICIES_PRIVATE_COLLECTION,
+            source: 'thong_so_hoa_hong_2027_import',
+            staffId: item.row.staffId,
+            webStaffUid: item.row.webStaffUid || '',
+            staffName: item.row.staffName,
+            role: item.row.role,
+            branchCode: item.row.branchCode,
+            branch: item.row.branchCode,
+            effectiveFrom: item.row.effectiveFrom,
+            effectiveTo: item.row.effectiveTo || '',
+            kpiGroup: item.row.kpiGroup || '',
+            profitTiers: isPending ? [] : (Array.isArray(item.row.tiers) ? item.row.tiers : []),
+            tiers: isPending ? [] : (Array.isArray(item.row.tiers) ? item.row.tiers : []),
+            flatRatePct: isPending ? null : item.row.flatRatePct,
+            effectiveRatePct: isPending ? null : item.row.effectiveRatePct,
+            retentionEnabled: item.row.retentionEnabled === true,
+            retentionPct: item.row.retentionPct,
+            exceptionCode: item.row.exceptionCode,
+            exceptionType: item.row.exceptionType,
+            policyMissing: isPending,
+            ruleStatus: isPending ? 'PENDING_FORMULA' : 'READY',
+            ruleStatusLabel: isPending ? 'Chờ công thức' : 'Sẵn sàng chốt',
+            version: nextVersion,
+            createdBy: existing?.createdBy || actor.email,
+            createdAt: existing?.createdAt || nowIso,
+            updatedBy: actor.email,
+            updatedByName: actor.name,
+            updatedAt: nowIso
+          };
+          tx.set(COMMISSION_POLICIES_PRIVATE_COLLECTION, item.policyId, policyDoc);
+          committedPolicyIds.push(item.policyId);
+        }
+
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'commit_thong_so_hoa_hong_2027',
+          entityType: 'commission_policy_private',
+          entityId: `${targetEnv}__t27_import_${Date.now()}`,
+          dataEnv: targetEnv,
+          detail: {
+            targetCollection: COMMISSION_POLICIES_PRIVATE_COLLECTION,
+            committedCount: committedPolicyIds.length,
+            validCount: validation.validCount,
+            pendingFormulaCount: validation.pendingFormulaCount,
+            committedPolicyIds
+          }
+        });
+      }, { fetcher });
+    }
+
+    return commJson(
+      {
+        ok: true,
+        validationOk: true,
+        action: 'validate_thong_so_hoa_hong_2027',
+        dataEnv: targetEnv,
+        dryRun: false,
+        committed: true,
+        committedCount: committedPolicyIds.length,
+        committedPolicyIds,
+        commission2027LiveEnabled: false,
+        requiresFounderApproval: true,
+        targetCollection: THONG_SO_HOA_HONG_2027_TARGET_COLLECTION,
+        schemaColumns: [...THONG_SO_HOA_HONG_2027_COLUMNS],
+        missingColumns: validation.missingColumns,
+        ignoredFreeTextColumns: validation.ignoredFreeTextColumns,
+        validCount: validation.validCount,
+        pendingFormulaCount: validation.pendingFormulaCount,
+        errorCount: validation.errorCount,
+        validRows: validation.validRows,
+        pendingFormulaRows: validation.pendingFormulaRows,
+        rejectedRows: validation.rejectedRows,
+        errors: validation.errors,
+        committedBy: actor?.email || '',
+        committedAt: nowIso
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  return commJson(
+    {
+      ok: true,
+      validationOk: validation.ok,
+      action: 'validate_thong_so_hoa_hong_2027',
+      dataEnv: targetEnv,
+      dryRun: true,
+      committed: false,
+      committedCount: 0,
+      commission2027LiveEnabled: false,
+      requiresFounderApproval: true,
+      targetCollection: THONG_SO_HOA_HONG_2027_TARGET_COLLECTION,
+      schemaColumns: [...THONG_SO_HOA_HONG_2027_COLUMNS],
+      missingColumns: validation.missingColumns,
+      ignoredFreeTextColumns: validation.ignoredFreeTextColumns,
+      validCount: validation.validCount,
+      pendingFormulaCount: validation.pendingFormulaCount,
+      errorCount: validation.errorCount,
+      validRows: validation.validRows,
+      pendingFormulaRows: validation.pendingFormulaRows,
+      rejectedRows: validation.rejectedRows,
+      errors: validation.errors,
+      validatedBy: actor?.email || '',
+      validatedAt: new Date().toISOString()
+    },
+    200,
+    corsHeaders
+  );
+}
+
+async function handleRunCommission2027MockAcceptance(actor, targetEnv, corsHeaders, rbac) {
+  const isFounder = rbac.role === COMMISSION_RBAC_ROLES.FOUNDER;
+  const isItPilot = rbac.role === COMMISSION_RBAC_ROLES.IT_PILOT && targetEnv === 'pilot' && rbac.canRunPilotSimulation === true;
+  if (!isFounder && !isItPilot) {
+    return commJson(
+      {
+        ok: false,
+        error: 'COMMISSION_RBAC_FORBIDDEN',
+        role: rbac.role,
+        dataEnv: targetEnv,
+        message: 'Chỉ Founder / SuperAdmin hoặc IT trên môi trường Pilot mới được chạy bộ nghiệm thu ca biên dữ liệu giả.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  // 100% Synthetic Mock Data — ZERO Firestore reads or writes!
+  const report = runCommission2027MockAcceptanceMatrix({
+    computeCommission2027Engine,
+    resolveCommissionRbacRole
+  });
+
+  return commJson(
+    {
+      ...report,
+      action: 'run_commission_2027_mock_acceptance',
+      dataEnv: targetEnv,
+      dryRun: true,
+      mockDataOnly: true,
+      dbTouched: false,
+      commission2027LiveEnabled: false,
+      requiresFounderApproval: true,
+      executedBy: actor?.email || '',
+      executedRole: rbac.role,
+      executedAt: new Date().toISOString()
+    },
+    200,
+    corsHeaders
+  );
+}
+
 /* ==================== ENTRYPOINT (7-ROLE DEFAULT-DENY RBAC + NO-STORE) ==================== */
 
 export async function onRequestPost(context) {
@@ -4516,7 +4890,9 @@ export async function onRequestPost(context) {
 
     // 1) Role DENIED (NV006 Tax Accountant, Product staff, CTV, unknown) -> 403 on 100% of actions!
     if (rbac.role === COMMISSION_RBAC_ROLES.DENIED) {
-      const errCode = isTaxAccountantActor(auth.actor) ? 'ACCOUNTING_SUBROLE_FORBIDDEN' : 'COMMISSION_RBAC_FORBIDDEN';
+      const errCode = (isTaxAccountantActor(auth.actor) && !T27_AUDIT_ACTIONS.has(action))
+        ? 'ACCOUNTING_SUBROLE_FORBIDDEN'
+        : 'COMMISSION_RBAC_FORBIDDEN';
       return commJson(
         {
           ok: false,
@@ -4540,7 +4916,7 @@ export async function onRequestPost(context) {
       return commJson(
         {
           ok: false,
-          error: 'ACCOUNTING_SUBROLE_FORBIDDEN',
+          error: T27_AUDIT_ACTIONS.has(action) ? 'COMMISSION_RBAC_FORBIDDEN' : 'ACCOUNTING_SUBROLE_FORBIDDEN',
           role: rbac.role,
           message: 'Kế toán thanh toán (NV007) chỉ được phép xem danh sách chi hoa hồng đã duyệt (payment_approved_payouts).'
         },
@@ -4549,22 +4925,26 @@ export async function onRequestPost(context) {
       );
     }
 
-    // 3) Role IT_PILOT -> 403 on 100% of actions in live; ONLY simulate_commission_2027 in pilot!
+    // 3) Role IT_PILOT -> 403 on 100% of actions in live; ONLY simulate_commission_2027 & run_commission_2027_mock_acceptance in pilot!
     if (rbac.role === COMMISSION_RBAC_ROLES.IT_PILOT) {
-      if (targetEnv !== 'pilot' || !rbac.canRunPilotSimulation || action !== 'simulate_commission_2027') {
-        return commJson(
-          {
-            ok: false,
-            error: 'COMMISSION_RBAC_FORBIDDEN',
-            role: rbac.role,
-            dataEnv: targetEnv,
-            message: 'Vai trò IT chỉ được chạy giả lập hoa hồng (simulate_commission_2027) trên môi trường Pilot.'
-          },
-          403,
-          corsHeaders
-        );
+      const itAllowedPilot = targetEnv === 'pilot' && rbac.canRunPilotSimulation === true;
+      if (itAllowedPilot && action === 'simulate_commission_2027') {
+        return await handleSimulateCommission2027(auth.actor, body, config, corsHeaders, rbac);
       }
-      return await handleSimulateCommission2027(auth.actor, body, config, corsHeaders, rbac);
+      if (itAllowedPilot && action === 'run_commission_2027_mock_acceptance') {
+        return await handleRunCommission2027MockAcceptance(auth.actor, targetEnv, corsHeaders, rbac);
+      }
+      return commJson(
+        {
+          ok: false,
+          error: 'COMMISSION_RBAC_FORBIDDEN',
+          role: rbac.role,
+          dataEnv: targetEnv,
+          message: 'Vai trò IT chỉ được chạy giả lập hoa hồng hoặc báo cáo ca biên dữ liệu giả trên môi trường Pilot.'
+        },
+        403,
+        corsHeaders
+      );
     }
 
     // KPI target mutation is Founder-only (and routed to ops-reports)
@@ -4644,6 +5024,15 @@ export async function onRequestPost(context) {
         ? body
         : { ...body, decision: action === 'approve' ? 'approved' : (action === 'reject' ? 'rejected' : 'pending') };
       return await handleSetCommissionDecision(env, auth.saToken, auth.actor, effectiveBody, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'staff_identity_mapping_audit') {
+      return await handleStaffIdentityMappingAudit(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'validate_thong_so_hoa_hong_2027') {
+      return await handleValidateThongSoHoaHong2027(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'run_commission_2027_mock_acceptance') {
+      return await handleRunCommission2027MockAcceptance(auth.actor, targetEnv, corsHeaders, rbac);
     }
     if (action === 'simulate_commission_2027') {
       if (!rbac.canRunPilotSimulation && rbac.role !== COMMISSION_RBAC_ROLES.FOUNDER && rbac.role !== COMMISSION_RBAC_ROLES.ACCOUNTANT_GENERAL) {

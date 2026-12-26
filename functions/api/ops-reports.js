@@ -126,7 +126,7 @@ import {
   isLegacyKpiOverwriteBlocked,
   parseCashflowKpiSheetRows,
   mergeKpiTargetsPreservingFounderEdits,
-  buildWebKpiSyncDryRunPlan
+  buildIdempotentWebKpiSyncPayload
 } from '../_lib/kpiSheetSync.js';
 
 const KPI_NO_STORE_HEADERS = Object.freeze({
@@ -2655,7 +2655,11 @@ async function handleDryRunKpiSheetSync(env, saToken, actor, body, config, fetch
     config?.financeLiveConfig?.kpiSheetWriteExt03Enabled === true
     && String(env?.OPS_KPI_SHEET_WRITE_EXT03_ENABLED || '').trim().toLowerCase() === 'true'
   );
-  // Fail-Closed: writeEnabled stays false until EXT-03 is explicitly approved in BOTH config & env
+  const commission2027LiveEnabled = Boolean(
+    config?.financeLiveConfig?.commission2027LiveEnabled === true
+  );
+  // Dual Fail-Closed Gate: writeEnabled stays false until EXT-03 is explicitly approved in BOTH config & env,
+  // AND canWrite additionally requires commission2027LiveEnabled === true and tab === '_WEB_KPI_SYNC_2027'.
   const writeEnabled = Boolean(body?.writeEnabled === true && ext03Approved && rbac.canSaveKpiTargets);
 
   let rowsForPlan = Array.isArray(body?.rows) ? body.rows : null;
@@ -2705,13 +2709,57 @@ async function handleDryRunKpiSheetSync(env, saToken, actor, body, config, fetch
     });
   }
 
-  const plan = buildWebKpiSyncDryRunPlan({
+  let existingSyncedKeys = Array.isArray(body?.existingSyncedKeys)
+    ? body.existingSyncedKeys.map((k) => String(k || '').trim()).filter(Boolean)
+    : [];
+  if (!Array.isArray(body?.existingSyncedKeys)) {
+    const priorSyncLogs = await listCollectionBounded(
+      env,
+      saToken,
+      OPS_COLLECTIONS.KPI_SHEET_SYNC_LOGS,
+      fetcher,
+      2,
+      200
+    ).catch(() => []);
+    const committedKeySet = new Set();
+    for (const logRow of priorSyncLogs) {
+      const ld = logRow?.data || {};
+      if ((ld.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      if (String(ld.periodYm || '') !== ym) continue;
+      if (ld.dryRun === false && ld.canWrite === true && Array.isArray(ld.syncedKeys)) {
+        for (const k of ld.syncedKeys) {
+          const clean = String(k || '').trim();
+          if (clean) committedKeySet.add(clean);
+        }
+      }
+    }
+    existingSyncedKeys = Array.from(committedKeySet);
+  }
+
+  const idempotentPlan = buildIdempotentWebKpiSyncPayload({
     periodYm: ym,
     rows: rowsForPlan,
+    existingSyncedKeys,
     writeEnabled,
+    commission2027LiveEnabled,
     tabName,
-    existingTargetSampleRows: Array.isArray(body?.existingTargetSampleRows) ? body.existingTargetSampleRows : []
+    existingTargetSampleRows: Array.isArray(body?.existingTargetSampleRows) ? body.existingTargetSampleRows : [],
+    targetColumns: Array.isArray(body?.targetColumns) ? body.targetColumns : [],
+    targetRange: String(body?.targetRange || '').trim(),
+    forbiddenColumnsTouched: Array.isArray(body?.forbiddenColumnsTouched) ? body.forbiddenColumnsTouched : []
   });
+
+  // Preserve legacy EXT_03_WRITE_LOCKED_DRY_RUN token alongside T27 dual-gate reasons for 100% backward compatibility
+  const blockedReasons = Array.from(new Set([
+    ...idempotentPlan.blockedReasons,
+    ...(writeEnabled !== true ? ['EXT_03_WRITE_LOCKED_DRY_RUN'] : [])
+  ]));
+  const idempotencyKeys = idempotentPlan.previewRows.map((r) => r.idempotencyKey).filter(Boolean);
+  const plan = {
+    ...idempotentPlan,
+    blockedReasons,
+    idempotencyKeys
+  };
 
   const nowIso = new Date().toISOString();
   const logId = cleanOpsDocId(`dryrun_${targetEnv}_${ym}_${Date.now()}`, 64);
@@ -2726,8 +2774,13 @@ async function handleDryRunKpiSheetSync(env, saToken, actor, body, config, fetch
     dryRun: plan.dryRun,
     canWrite: plan.canWrite,
     writeEnabled: plan.writeEnabled,
+    commission2027LiveEnabled: plan.commission2027LiveEnabled,
     rowCount: plan.rowCount,
-    blockedReasons: plan.blockedReasons,
+    newRowCount: plan.newRowCount,
+    dedupedCount: plan.dedupedCount,
+    idempotencyKeys,
+    skippedDuplicateKeys: plan.skippedDuplicateKeys,
+    blockedReasons,
     protectedColumns: plan.protectedColumns,
     actorEmail: actor.email || '',
     actorStaffId: actor.staffId || '',
@@ -2752,7 +2805,7 @@ async function handleDryRunKpiSheetSync(env, saToken, actor, body, config, fetch
   return kpiJson(
     {
       ok: plan.ok,
-      ...(plan.ok ? {} : { error: plan.blockedReasons[0] || 'KPI_SYNC_DRY_RUN_BLOCKED' }),
+      ...(plan.ok ? {} : { error: blockedReasons[0] || 'KPI_SYNC_DRY_RUN_BLOCKED' }),
       dataEnv: targetEnv,
       ym,
       periodYm: ym,
@@ -2762,11 +2815,18 @@ async function handleDryRunKpiSheetSync(env, saToken, actor, body, config, fetch
       dryRun: plan.dryRun,
       canWrite: plan.canWrite,
       writeEnabled: plan.writeEnabled,
+      commission2027LiveEnabled: plan.commission2027LiveEnabled,
       sheetId: plan.sheetId,
       targetTabName: plan.targetTabName,
       protectedColumns: plan.protectedColumns,
-      blockedReasons: plan.blockedReasons,
+      blockedReasons,
       rowCount: plan.rowCount,
+      newRowCount: plan.newRowCount,
+      idempotencyKeys,
+      newRows: plan.newRows,
+      skippedDuplicateKeys: plan.skippedDuplicateKeys,
+      dedupedCount: plan.dedupedCount,
+      nextSyncedKeys: plan.nextSyncedKeys,
       previewRows: plan.previewRows,
       items: paged.items,
       pagination: paged.pagination,
