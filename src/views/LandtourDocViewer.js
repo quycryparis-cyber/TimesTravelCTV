@@ -8,6 +8,12 @@
  */
 
 import { loadPdfJs, loadPdfLib } from '../utils/lazyVendor.js';
+import { formatPrice } from '../PortalData.js';
+import {
+  detectLandtourPriceSchema,
+  computeLandtourOrderTotals,
+  formatLandtourCellPrice
+} from '../utils/LandtourPricingSchema.js';
 import {
   openSharedBookingRequestModal,
   normalizeBookingTextNfc
@@ -1096,86 +1102,547 @@ function renderFallbackPreview(root, { previewUrl, downloadUrl, title }) {
  * Mounts the 1:1 Embedded Landtour Google Doc Viewer directly under a Landtour title.
  * Safe in happy-dom (zero network calls if options.autoLoad === false or no Worker/Canvas2D).
  */
+const landtourBookingDraftStore = new Map();
+
+export function clearLandtourBookingDraftsForTest() {
+  landtourBookingDraftStore.clear();
+}
+
+function resolveLandtourDraftKey(lt) {
+  return String(lt?.id || lt?.tourKey || lt?.title || lt?.name || 'landtour_default').trim() || 'landtour_default';
+}
+
+/**
+ * Adaptive 2-axis Landtour booking form (T24-M05):
+ * - Driven 100% by detectLandtourPriceSchema(lt) (variantAxis x paxCounters).
+ * - Rule [5.2 A]: Total shown beside 'Đặt tour & gửi Sales' & sent to Sales ALWAYS uses agencyPrice (markup = 0),
+ *   free infants = 0đ and included in totalPax.
+ * - LiveAutoSync protection: sets data-tt-live-sync-hold="1" on interaction & persists RAM draft per lt.id across re-mounts.
+ * - Backward-compatible proxy inputs for legacy selectors ([data-tt-lt-book-date/pickup/pax/price-group/cta]).
+ */
 function buildLandtourBookingBar(lt, opts = {}) {
+  const schema = detectLandtourPriceSchema(lt);
+  const draftKey = resolveLandtourDraftKey(lt);
+  const savedDraft = landtourBookingDraftStore.get(draftKey) || null;
+  const defaultPax = Math.max(1, Math.floor(Number(opts.defaultPax || 2)));
+  const safeMarkup = Math.max(0, Math.round(Number(opts.markup || 0)));
+
+  const buildInitialQuantities = () => {
+    const qtyMap = {};
+    const allKnownCounters = new Map();
+    for (const list of Object.values(schema.countersByVariant || {})) {
+      for (const c of list) allKnownCounters.set(c.key, c);
+    }
+    for (const c of (schema.mixedCounters || [])) {
+      allKnownCounters.set(c.key, c);
+    }
+    for (const [k, c] of allKnownCounters.entries()) {
+      qtyMap[k] = c.defaultQty > 0 ? defaultPax : 0;
+    }
+    return qtyMap;
+  };
+
+  const validVariantKeys = new Set(
+    schema.variantAxis.options.length
+      ? schema.variantAxis.options.map((o) => o.key)
+      : ['default']
+  );
+
+  const draft = {
+    dirty: Boolean(savedDraft?.dirty),
+    date: savedDraft ? String(savedDraft.date || '') : String(opts.defaultDate || '').trim(),
+    pickup: savedDraft ? String(savedDraft.pickup || '') : String(opts.defaultPickup || '').trim(),
+    variantKey: (savedDraft && validVariantKeys.has(savedDraft.variantKey))
+      ? savedDraft.variantKey
+      : schema.defaultVariantKey,
+    mixedMode: Boolean(schema.variantAxis.allowMixedSplit && savedDraft?.mixedMode),
+    quantities: {
+      ...buildInitialQuantities(),
+      ...(savedDraft?.quantities && typeof savedDraft.quantities === 'object' ? savedDraft.quantities : {})
+    }
+  };
+
   const wrap = el('div', undefined, 'tt-lt-doc-book-bar');
   wrap.setAttribute('data-tt-lt-booking-bar', '1');
-  wrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;padding:10px 12px;margin:8px 0;background:#F8F5F0;border:1px solid #E5DDD2;border-radius:10px;';
+  wrap.setAttribute('data-tt-lt-schema-axis', schema.variantAxis.kind);
+  wrap.setAttribute('data-tt-lt-tour-id', draftKey);
+  if (draft.dirty) wrap.setAttribute('data-tt-live-sync-hold', '1');
+  wrap.style.cssText = 'display:flex;flex-direction:column;gap:10px;padding:12px;margin:10px 0;background:#F8F5F0;border:1px solid #E5DDD2;border-radius:12px;';
 
-  const mkField = (labelText, inputEl) => {
+  const persistDraft = () => {
+    draft.dirty = true;
+    wrap.setAttribute('data-tt-live-sync-hold', '1');
+    landtourBookingDraftStore.set(draftKey, {
+      dirty: true,
+      date: draft.date,
+      pickup: draft.pickup,
+      variantKey: draft.variantKey,
+      mixedMode: draft.mixedMode,
+      quantities: { ...draft.quantities }
+    });
+  };
+
+  const clearDraftHold = () => {
+    draft.dirty = false;
+    wrap.removeAttribute('data-tt-live-sync-hold');
+    landtourBookingDraftStore.delete(draftKey);
+  };
+
+  const mkField = (labelText, inputEl, extraCss = '') => {
     const lbl = el('label', undefined, 'tt-lt-doc-book-field');
-    lbl.style.cssText = 'display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;color:#2E3A36;min-width:110px;flex:1 1 120px;';
+    lbl.style.cssText = `display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;color:#2E3A36;min-width:0;${extraCss}`;
     lbl.append(el('span', labelText), inputEl);
     return lbl;
   };
+
+  // Row 1: Ngày đi + Điểm đón on 1 compact row on Mobile when space permits
+  const topRow = el('div', undefined, 'tt-lt-book-top-row');
+  topRow.style.cssText = 'display:grid;grid-template-columns:minmax(130px,1fr) minmax(138px,1.25fr);gap:8px;width:100%;';
 
   const dateIn = el('input');
   dateIn.type = 'date';
   dateIn.setAttribute('aria-label', 'Ngày đi tour');
   dateIn.setAttribute('data-tt-lt-book-date', '1');
-  dateIn.value = String(opts.defaultDate || '').trim();
+  dateIn.style.cssText = 'width:100%;min-height:36px;padding:6px 8px;border:1px solid #CFD9D4;border-radius:8px;background:#FFFFFF;font:inherit;box-sizing:border-box;';
+  dateIn.value = draft.date;
+  const onDateUpdate = () => {
+    draft.date = String(dateIn.value || '').trim();
+    persistDraft();
+  };
+  dateIn.oninput = onDateUpdate;
+  dateIn.onchange = onDateUpdate;
 
   const pickupIn = el('input');
   pickupIn.type = 'text';
   pickupIn.placeholder = 'VD: KS Đà Nẵng / Hội An';
   pickupIn.setAttribute('aria-label', 'Điểm đón khách');
   pickupIn.setAttribute('data-tt-lt-book-pickup', '1');
-  pickupIn.value = String(opts.defaultPickup || '').trim();
+  pickupIn.style.cssText = 'width:100%;min-height:36px;padding:6px 8px;border:1px solid #CFD9D4;border-radius:8px;background:#FFFFFF;font:inherit;box-sizing:border-box;';
+  pickupIn.value = draft.pickup;
+  const onPickupUpdate = () => {
+    draft.pickup = normalizeBookingTextNfc(pickupIn.value || '').trim();
+    persistDraft();
+  };
+  pickupIn.oninput = onPickupUpdate;
+  pickupIn.onchange = onPickupUpdate;
 
+  topRow.append(mkField('Ngày đi', dateIn), mkField('Điểm đón', pickupIn));
+  wrap.append(topRow);
+
+  // Legacy proxy controls (visible for single-price tours; hidden synced proxies for 2-axis stepper UI)
   const paxIn = el('input');
   paxIn.type = 'number';
   paxIn.min = '1';
   paxIn.max = '99';
-  paxIn.value = String(Math.max(1, Number(opts.defaultPax || 2)));
   paxIn.setAttribute('aria-label', 'Số khách đi tour');
   paxIn.setAttribute('data-tt-lt-book-pax', '1');
-
-  const rawGroups = Array.isArray(lt?.priceGroups) && lt.priceGroups.length
-    ? lt.priceGroups.map((g) => ({
-      label: normalizeBookingTextNfc(g.label || 'Tiêu chuẩn'),
-      unitPrice: Number(g.minAgencyPrice || g.minRetailPrice || 0)
-    }))
-    : (Array.isArray(lt?.prices) && lt.prices.length
-      ? lt.prices.map((p) => ({
-        label: normalizeBookingTextNfc(p.label || 'Tiêu chuẩn'),
-        unitPrice: Number(p.agencyPrice || p.retailPrice || 0)
-      }))
-      : [{ label: 'Tiêu chuẩn (Sales báo giá)', unitPrice: 0 }]);
 
   const groupSel = el('select');
   groupSel.setAttribute('aria-label', 'Nhóm giá tour');
   groupSel.setAttribute('data-tt-lt-book-price-group', '1');
-  rawGroups.forEach((g, idx) => {
-    const o = el('option', g.unitPrice > 0 ? `${g.label} (${Math.round(g.unitPrice).toLocaleString('vi-VN')}đ)` : g.label);
+  groupSel.hidden = true;
+  groupSel.style.display = 'none';
+
+  const proxyGroupEntries = schema.variantAxis.options.length
+    ? schema.variantAxis.options.map((opt) => {
+      const counters = schema.getCountersForVariant(opt.key, false);
+      const primary = counters.find((c) => !c.isFree) || counters[0];
+      return {
+        variantKey: opt.key,
+        label: primary?.sourceLabel || opt.label
+      };
+    })
+    : [{
+      variantKey: 'default',
+      label: schema.paxCounters[0]?.sourceLabel || 'Tiêu chuẩn'
+    }];
+
+  proxyGroupEntries.forEach((entry, idx) => {
+    const o = el('option', entry.label);
     o.value = String(idx);
     groupSel.append(o);
   });
+
+  let lastSyncedProxyPax = '';
+  let lastSyncedProxyGroup = '';
+
+  const getActiveCounters = () => schema.getCountersForVariant(draft.variantKey, draft.mixedMode);
+
+  const getPrimaryCounter = (counters) => (
+    counters.find((c) => !c.isFree && (c.role === 'adult' || c.role === 'general'))
+    || counters.find((c) => !c.isFree)
+    || counters[0]
+  );
+
+  // Axis 1: Variant Selector (ONLY rendered when tour has meaningful distinct variants like VN/Intl or Pickup)
+  const variantHost = el('div', undefined, 'tt-lt-book-variant-host');
+  const countersHost = el('div', undefined, 'tt-lt-book-counters-host');
+  const summaryHost = el('div', undefined, 'tt-lt-book-footer');
+  summaryHost.style.cssText = 'display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding-top:8px;border-top:1px solid #E5DDD2;';
+
+  const totalWrap = el('div', undefined, 'tt-lt-book-total-wrap');
+  totalWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;min-width:170px;flex:1 1 200px;';
+  const totalTitle = el('span', 'Tổng CTV gửi Sales', 'tt-lt-book-total-lbl');
+  totalTitle.style.cssText = 'font-size:11px;font-weight:700;letter-spacing:0.03em;text-transform:uppercase;color:#52665E;';
+  const totalAmountEl = el('strong', '', 'tt-lt-book-total-val');
+  totalAmountEl.setAttribute('data-tt-lt-ctv-total', '1');
+  totalAmountEl.style.cssText = 'font-size:17px;font-weight:800;color:#143B31;font-variant-numeric:tabular-nums;';
+  const breakdownEl = el('span', '', 'tt-lt-book-breakdown');
+  breakdownEl.setAttribute('data-tt-lt-breakdown', '1');
+  breakdownEl.style.cssText = 'font-size:12px;color:#475953;';
+  const retailRefEl = el('span', '', 'tt-lt-book-retail-ref');
+  retailRefEl.setAttribute('data-tt-lt-retail-ref', '1');
+  retailRefEl.style.cssText = 'font-size:11.5px;color:#7A1638;';
+  retailRefEl.hidden = true;
+  totalWrap.append(totalTitle, totalAmountEl, breakdownEl, retailRefEl);
 
   const bookBtn = el('button', 'Đặt tour & gửi Sales', 'tt-lt-doc-btn tt-lt-doc-btn-primary');
   bookBtn.type = 'button';
   bookBtn.setAttribute('data-tt-lt-book-cta', '1');
   bookBtn.setAttribute('data-tt-booking-entry', 'landtour');
+  summaryHost.append(totalWrap, bookBtn);
+
+  const computeCurrentTotals = () => {
+    const activeCounters = getActiveCounters();
+    const selections = activeCounters.map((c) => {
+      const qty = Math.max(0, Math.floor(Number(draft.quantities[c.key] ?? 0)));
+      const displayLabel = draft.mixedMode
+        ? c.mixedLabel
+        : (activeCounters.length === 1 && schema.variantAxis.kind !== 'none' ? c.sourceLabel : c.label);
+      return {
+        ...c,
+        qty,
+        displayLabel
+      };
+    });
+    return {
+      activeCounters,
+      selections,
+      totals: computeLandtourOrderTotals({ selections, markup: safeMarkup })
+    };
+  };
+
+  const syncLegacyProxies = (activeCounters, totals) => {
+    const primary = getPrimaryCounter(activeCounters);
+    const paxVal = String(Math.max(1, totals.totalPax || (primary ? Number(draft.quantities[primary.key] || 0) : 1)));
+    paxIn.value = paxVal;
+    lastSyncedProxyPax = paxVal;
+
+    const grpIdx = Math.max(0, proxyGroupEntries.findIndex((e) => e.variantKey === draft.variantKey));
+    groupSel.value = String(grpIdx);
+    lastSyncedProxyGroup = String(grpIdx);
+  };
+
+  const reconcileLegacyProxyOverrides = () => {
+    const curGroupVal = String(groupSel.value || '0');
+    if (curGroupVal !== lastSyncedProxyGroup) {
+      const idx = Number(curGroupVal);
+      const entry = proxyGroupEntries[idx];
+      if (entry && validVariantKeys.has(entry.variantKey)) {
+        draft.variantKey = entry.variantKey;
+        draft.mixedMode = false;
+      }
+    }
+    const curPaxVal = String(paxIn.value || '').trim();
+    if (curPaxVal !== lastSyncedProxyPax && curPaxVal !== '') {
+      const parsedPax = Math.max(1, Math.floor(Number(curPaxVal) || 1));
+      const activeCounters = getActiveCounters();
+      const primary = getPrimaryCounter(activeCounters);
+      for (const c of activeCounters) {
+        draft.quantities[c.key] = (primary && c.key === primary.key) ? parsedPax : 0;
+      }
+    }
+  };
+
+  const refreshSummary = () => {
+    const { activeCounters, totals } = computeCurrentTotals();
+    syncLegacyProxies(activeCounters, totals);
+
+    if (totals.ctvNetTotal !== null) {
+      totalAmountEl.textContent = `${formatPrice(totals.ctvNetTotal)} (${totals.totalPax} khách)`;
+    } else if (totals.totalPax > 0) {
+      totalAmountEl.textContent = `Liên hệ Sales (${totals.totalPax} khách)`;
+    } else {
+      totalAmountEl.textContent = 'Chọn số khách';
+    }
+
+    if (totals.breakdownLines.length) {
+      breakdownEl.textContent = totals.breakdownLines.join(' · ');
+      breakdownEl.hidden = false;
+    } else {
+      breakdownEl.textContent = '';
+      breakdownEl.hidden = true;
+    }
+
+    if (safeMarkup > 0 && totals.customerQuoteTotal !== null && totals.totalPax > 0) {
+      retailRefEl.textContent = `Báo khách lẻ tham khảo (+${formatPrice(safeMarkup)}/khách tính phí): ${formatPrice(totals.customerQuoteTotal)} (không cộng vào đơn gửi Sales)`;
+      retailRefEl.hidden = false;
+    } else {
+      retailRefEl.textContent = '';
+      retailRefEl.hidden = true;
+    }
+
+    bookBtn.disabled = totals.totalPax <= 0;
+  };
+
+  const renderVariantControls = () => {
+    variantHost.replaceChildren();
+    if (schema.variantAxis.kind === 'none' || schema.variantAxis.options.length < 2) {
+      variantHost.hidden = true;
+      return;
+    }
+    variantHost.hidden = false;
+
+    const bar = el('div', undefined, 'tt-lt-book-variant-bar');
+    bar.setAttribute('data-tt-lt-variant-bar', schema.variantAxis.kind);
+    bar.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;';
+
+    const left = el('div', undefined, 'tt-lt-book-variant-group');
+    left.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;';
+    const axisLbl = el('span', `${schema.variantAxis.label}:`, 'tt-lt-book-axis-lbl');
+    axisLbl.style.cssText = 'font-size:12px;font-weight:700;color:#2E3A36;';
+    left.append(axisLbl);
+
+    for (const opt of schema.variantAxis.options) {
+      const active = !draft.mixedMode && draft.variantKey === opt.key;
+      const b = el('button', opt.label, 'tt-lt-book-variant-btn' + (active ? ' is-active' : ''));
+      b.type = 'button';
+      b.setAttribute('data-tt-lt-variant-opt', opt.key);
+      b.setAttribute('aria-pressed', String(active));
+      b.style.cssText = active
+        ? 'min-height:34px;padding:5px 12px;border-radius:8px;border:1px solid #163A32;background:#163A32;color:#FFFFFF;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer;'
+        : 'min-height:34px;padding:5px 12px;border-radius:8px;border:1px solid #C8D5CF;background:#FFFFFF;color:#243831;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;';
+      b.onclick = () => {
+        draft.variantKey = opt.key;
+        draft.mixedMode = false;
+        // Ensure target variant has at least 1 primary guest if all its counters are 0
+        const nextCounters = schema.getCountersForVariant(opt.key, false);
+        const totalInNext = nextCounters.reduce((sum, c) => sum + Math.max(0, Number(draft.quantities[c.key] || 0)), 0);
+        if (totalInNext === 0) {
+          const primary = getPrimaryCounter(nextCounters);
+          if (primary) draft.quantities[primary.key] = defaultPax;
+        }
+        persistDraft();
+        renderVariantControls();
+        renderCounters();
+        refreshSummary();
+      };
+      left.append(b);
+    }
+    bar.append(left);
+
+    if (schema.variantAxis.allowMixedSplit) {
+      const mixLbl = el('label', undefined, 'tt-lt-book-mixed-toggle');
+      mixLbl.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#2E3A36;cursor:pointer;';
+      const mixCb = el('input');
+      mixCb.type = 'checkbox';
+      mixCb.checked = draft.mixedMode;
+      mixCb.setAttribute('data-tt-lt-mixed-toggle', '1');
+      mixCb.onchange = () => {
+        draft.mixedMode = Boolean(mixCb.checked);
+        persistDraft();
+        renderVariantControls();
+        renderCounters();
+        refreshSummary();
+      };
+      mixLbl.append(mixCb, el('span', 'Đoàn hỗn hợp (VN + Quốc tế)'));
+      bar.append(mixLbl);
+    }
+
+    variantHost.append(bar);
+  };
+
+  const renderCounters = () => {
+    countersHost.replaceChildren();
+    const activeCounters = getActiveCounters();
+
+    if (schema.isSinglePrice) {
+      // Single-price tour: show ONLY 1 compact 'Số khách' row with stepper + numeric input (0 extra dropdown!)
+      const c = activeCounters[0];
+      const curQty = Math.max(1, Math.floor(Number(draft.quantities[c.key] ?? defaultPax)));
+      draft.quantities[c.key] = curQty;
+
+      const singleRow = el('div', undefined, 'tt-lt-book-single-pax');
+      singleRow.setAttribute('data-tt-lt-counters', '1');
+      singleRow.setAttribute('data-tt-lt-counter-row', c.key);
+      singleRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;background:#FFFFFF;border:1px solid #DFD7CC;border-radius:9px;';
+
+      const info = el('div');
+      info.style.cssText = 'display:flex;flex-direction:column;gap:2px;';
+      const unitStr = formatLandtourCellPrice(c.agencyPrice ?? c.retailPrice, { isFree: c.isFree, missingLabel: 'Liên hệ' });
+      info.append(
+        el('strong', 'Số khách', 'tt-lt-book-counter-name'),
+        el('span', c.isFree ? 'Miễn phí (0đ)' : (unitStr === 'Liên hệ' ? 'Sales báo giá' : `${unitStr}/${c.unit}`), 'tt-lt-book-counter-price')
+      );
+      info.firstChild.style.cssText = 'font-size:13px;color:#182C25;';
+      info.lastChild.style.cssText = 'font-size:11.5px;color:#566A62;';
+
+      const stepper = el('div', undefined, 'tt-lt-book-stepper');
+      stepper.style.cssText = 'display:inline-flex;align-items:center;gap:6px;';
+      const decBtn = el('button', '-', 'tt-lt-step-btn');
+      decBtn.type = 'button';
+      decBtn.setAttribute('aria-label', 'Giảm số khách');
+      decBtn.setAttribute('data-tt-lt-step-dec', c.key);
+      decBtn.style.cssText = 'width:32px;height:32px;border-radius:8px;border:1px solid #C8D5CF;background:#F4F7F5;color:#143B31;font-weight:800;cursor:pointer;';
+
+      paxIn.hidden = false;
+      paxIn.style.cssText = 'width:56px;min-height:32px;text-align:center;border:1px solid #CFD9D4;border-radius:8px;font:inherit;font-weight:700;background:#FFFFFF;';
+      paxIn.value = String(curQty);
+      const onSinglePaxInput = () => {
+        const nextVal = Math.max(1, Math.min(99, Math.floor(Number(paxIn.value || 1))));
+        draft.quantities[c.key] = nextVal;
+        persistDraft();
+        refreshSummary();
+      };
+      paxIn.oninput = onSinglePaxInput;
+      paxIn.onchange = onSinglePaxInput;
+
+      const incBtn = el('button', '+', 'tt-lt-step-btn');
+      incBtn.type = 'button';
+      incBtn.setAttribute('aria-label', 'Tăng số khách');
+      incBtn.setAttribute('data-tt-lt-step-inc', c.key);
+      incBtn.style.cssText = 'width:32px;height:32px;border-radius:8px;border:1px solid #163A32;background:#163A32;color:#FFFFFF;font-weight:800;cursor:pointer;';
+
+      decBtn.onclick = () => {
+        const next = Math.max(1, Number(draft.quantities[c.key] || 1) - 1);
+        draft.quantities[c.key] = next;
+        paxIn.value = String(next);
+        persistDraft();
+        refreshSummary();
+      };
+      incBtn.onclick = () => {
+        const next = Math.min(99, Number(draft.quantities[c.key] || 0) + 1);
+        draft.quantities[c.key] = next;
+        paxIn.value = String(next);
+        persistDraft();
+        refreshSummary();
+      };
+
+      stepper.append(decBtn, paxIn, incBtn);
+      singleRow.append(info, stepper);
+      countersHost.append(singleRow);
+      return;
+    }
+
+    // Multi-counter / 2-axis adaptive stepper rows
+    paxIn.hidden = true;
+    paxIn.style.display = 'none';
+
+    const listBox = el('div', undefined, 'tt-lt-book-counters');
+    listBox.setAttribute('data-tt-lt-counters', '1');
+    listBox.style.cssText = 'display:flex;flex-direction:column;gap:6px;';
+
+    for (const c of activeCounters) {
+      const curQty = Math.max(0, Math.floor(Number(draft.quantities[c.key] ?? 0)));
+      draft.quantities[c.key] = curQty;
+
+      const row = el('div', undefined, 'tt-lt-book-counter-row');
+      row.setAttribute('data-tt-lt-counter-row', c.key);
+      if (c.isFree) row.setAttribute('data-tt-lt-counter-free', '1');
+      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;background:#FFFFFF;border:1px solid #DFD7CC;border-radius:9px;';
+
+      const info = el('div');
+      info.style.cssText = 'display:flex;flex-direction:column;gap:2px;min-width:0;';
+      const lblText = draft.mixedMode ? c.mixedLabel : c.label;
+      const nameEl = el('strong', lblText, 'tt-lt-book-counter-name');
+      nameEl.style.cssText = 'font-size:13px;color:#182C25;';
+
+      const priceLabel = c.isFree
+        ? 'Miễn phí (0đ)'
+        : (() => {
+          const amt = c.agencyPrice ?? c.retailPrice;
+          return amt !== null && amt > 0 ? `${formatPrice(amt)}/${c.unit}` : 'Liên hệ';
+        })();
+      const priceEl = el('span', priceLabel, 'tt-lt-book-counter-price');
+      priceEl.style.cssText = c.isFree
+        ? 'font-size:11.5px;font-weight:700;color:#186A4B;'
+        : 'font-size:11.5px;color:#566A62;font-variant-numeric:tabular-nums;';
+      info.append(nameEl, priceEl);
+
+      const stepper = el('div', undefined, 'tt-lt-book-stepper');
+      stepper.style.cssText = 'display:inline-flex;align-items:center;gap:8px;flex-shrink:0;';
+
+      const decBtn = el('button', '-', 'tt-lt-step-btn');
+      decBtn.type = 'button';
+      decBtn.setAttribute('aria-label', `Giảm ${lblText}`);
+      decBtn.setAttribute('data-tt-lt-step-dec', c.key);
+      decBtn.style.cssText = 'width:32px;height:32px;border-radius:8px;border:1px solid #C8D5CF;background:#F4F7F5;color:#143B31;font-weight:800;cursor:pointer;';
+
+      const valSpan = el('span', String(curQty), 'tt-lt-step-val');
+      valSpan.setAttribute('data-tt-lt-step-val', c.key);
+      valSpan.style.cssText = 'min-width:24px;text-align:center;font-size:14px;font-weight:800;color:#142822;font-variant-numeric:tabular-nums;';
+
+      const incBtn = el('button', '+', 'tt-lt-step-btn');
+      incBtn.type = 'button';
+      incBtn.setAttribute('aria-label', `Tăng ${lblText}`);
+      incBtn.setAttribute('data-tt-lt-step-inc', c.key);
+      incBtn.style.cssText = 'width:32px;height:32px;border-radius:8px;border:1px solid #163A32;background:#163A32;color:#FFFFFF;font-weight:800;cursor:pointer;';
+
+      decBtn.onclick = () => {
+        const next = Math.max(0, Number(draft.quantities[c.key] || 0) - 1);
+        draft.quantities[c.key] = next;
+        valSpan.textContent = String(next);
+        persistDraft();
+        refreshSummary();
+      };
+      incBtn.onclick = () => {
+        const next = Math.min(99, Number(draft.quantities[c.key] || 0) + 1);
+        draft.quantities[c.key] = next;
+        valSpan.textContent = String(next);
+        persistDraft();
+        refreshSummary();
+      };
+
+      stepper.append(decBtn, valSpan, incBtn);
+      row.append(info, stepper);
+      listBox.append(row);
+    }
+
+    countersHost.append(listBox);
+  };
+
   bookBtn.onclick = () => {
+    reconcileLegacyProxyOverrides();
     const selectedDate = String(dateIn.value || '').trim();
     const pickup = normalizeBookingTextNfc(pickupIn.value || '').trim();
-    const pax = Math.max(1, Math.floor(Number(paxIn.value || 1)));
-    const selGrp = rawGroups[Number(groupSel.value) || 0] || rawGroups[0];
-    const unitPrice = Number(selGrp?.unitPrice || 0);
-    const markup = Number(opts.markup || 0);
-    const effectiveUnit = unitPrice > 0 ? unitPrice + markup : 0;
-    const totalVnd = effectiveUnit > 0 ? effectiveUnit * pax : null;
+    const { activeCounters, totals } = computeCurrentTotals();
+    const activeVariantObj = schema.variantAxis.options.find((o) => o.key === draft.variantKey) || null;
+
+    // Rule [5.2 A]: Sales booking total is ALWAYS ctvNetTotal (agencyPrice only, markup = 0, free = 0đ)
+    const totalVnd = totals.ctvNetTotal;
     const productTitle = normalizeBookingTextNfc(`[Tour] ${lt?.title || lt?.name || 'Landtour'}`).trim();
+
+    const activeNonZero = totals.breakdownItems || [];
+    const singleGroupLabel = activeNonZero.length === 1
+      ? (activeCounters.length === 1 ? (activeCounters[0]?.sourceLabel || activeNonZero[0].label) : activeNonZero[0].label)
+      : (draft.mixedMode ? 'Đoàn hỗn hợp (VN + Quốc tế)' : (activeVariantObj?.label || ''));
+
+    const paxSummary = activeNonZero.length > 1
+      ? `${totals.totalPax} khách (${totals.breakdownLines.join(', ')})`
+      : `${totals.totalPax} khách${singleGroupLabel ? ` · ${singleGroupLabel}` : ''}`;
+
+    const variantLine = schema.variantAxis.kind === 'pickup' && activeVariantObj
+      ? `Điểm đón tính giá: ${activeVariantObj.label}`
+      : (schema.variantAxis.kind === 'nationality'
+        ? `Nhóm khách: ${draft.mixedMode ? 'Đoàn hỗn hợp (VN + Quốc tế)' : (activeVariantObj?.label || '')}`
+        : '');
+
     const extraLines = [
       lt?.destination ? `Điểm đến: ${normalizeBookingTextNfc(lt.destination)}` : '',
       lt?.departure ? `Khởi hành: ${normalizeBookingTextNfc(lt.departure)}` : '',
       selectedDate ? `Ngày đi: ${selectedDate}` : '',
       pickup ? `Điểm đón: ${pickup}` : '',
-      `Số khách: ${pax} khách`,
-      selGrp?.label ? `Nhóm giá: ${selGrp.label}` : ''
+      variantLine,
+      `Số khách: ${totals.totalPax} khách`,
+      totals.breakdownLines.length ? `Chi tiết khách: ${totals.breakdownLines.join(', ')}` : '',
+      totalVnd !== null ? `Tổng tiền CTV gửi Sales: ${formatPrice(totalVnd)}` : ''
     ].filter(Boolean);
     const extraBody = extraLines.join('\n');
+
     const modalOpener = typeof opts.openBookingModal === 'function'
       ? opts.openBookingModal
       : openSharedBookingRequestModal;
+
     const fallbackPayload = {
       entryPoint: 'landtour',
       id: lt?.id || '',
@@ -1183,42 +1650,60 @@ function buildLandtourBookingBar(lt, opts = {}) {
       province: lt?.destination || '',
       departureDate: selectedDate,
       pickup,
-      pax,
-      priceGroupLabel: selGrp?.label || '',
+      pax: totals.totalPax,
+      priceGroupLabel: singleGroupLabel,
+      breakdownLines: totals.breakdownLines,
+      ctvNetTotal: totalVnd,
       totalVnd,
       extraBody
     };
+
     return modalOpener({
       entryPoint: 'landtour',
       quoteCode: String(opts.quoteCode || '').trim(),
       productTitle,
       stayDates: selectedDate || normalizeBookingTextNfc(lt?.departure || ''),
       useDate: selectedDate,
-      paxSummary: `${pax} khách${selGrp?.label ? ` · ${selGrp.label}` : ''}`,
+      paxSummary,
       totalVnd,
       assignedSalesEmail: String(opts.assignedSalesEmail || '').trim(),
       activeSalesList: Array.isArray(opts.activeSalesList) ? opts.activeSalesList : [],
       extraBody,
       onSubmit: async (modalPayload) => {
+        clearDraftHold();
         if (typeof opts.onBookTour === 'function') return opts.onBookTour({ ...fallbackPayload, ...(modalPayload || {}) }, lt);
         if (typeof opts.onAskSales === 'function') return opts.onAskSales({ ...fallbackPayload, ...(modalPayload || {}) });
         return modalPayload;
       },
-      onFallback: (draft) => {
-        if (typeof opts.onBookTour === 'function') return opts.onBookTour({ ...fallbackPayload, draft }, lt);
-        if (typeof opts.onAskSales === 'function') return opts.onAskSales({ ...fallbackPayload, draft });
-        return draft;
+      onFallback: (fbDraft) => {
+        clearDraftHold();
+        if (typeof opts.onBookTour === 'function') return opts.onBookTour({ ...fallbackPayload, draft: fbDraft }, lt);
+        if (typeof opts.onAskSales === 'function') return opts.onAskSales({ ...fallbackPayload, draft: fbDraft });
+        return fbDraft;
       }
     });
   };
 
-  wrap.append(
-    mkField('Ngày đi', dateIn),
-    mkField('Điểm đón', pickupIn),
-    mkField('Số khách', paxIn),
-    mkField('Nhóm giá', groupSel),
-    bookBtn
-  );
+  renderVariantControls();
+  renderCounters();
+  refreshSummary();
+
+  wrap.append(variantHost, countersHost);
+
+  // Display written child policy verbatim in notes section (NEVER infers % math!)
+  const writtenChildPolicy = String(lt?.childPolicy || '').normalize('NFC').trim();
+  if (writtenChildPolicy) {
+    const polBox = el('p', `Chính sách trẻ em: ${writtenChildPolicy}`, 'tt-lt-book-policy-note');
+    polBox.setAttribute('data-tt-lt-policy-note', '1');
+    polBox.style.cssText = 'margin:0;font-size:11.5px;color:#54655E;line-height:1.4;';
+    wrap.append(polBox);
+  }
+
+  // Keep hidden legacy proxies attached in DOM when using multi-counter layout
+  if (!schema.isSinglePrice) {
+    wrap.append(paxIn);
+  }
+  wrap.append(groupSel, summaryHost);
   return wrap;
 }
 
