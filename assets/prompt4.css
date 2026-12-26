@@ -7727,12 +7727,17 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   border:0;
   border-collapse:collapse;
   border-spacing:0;
+  table-layout:auto !important;
   margin:0;
   width:100%;
   min-width:100%;
   background:#FFFFFF;
   font-size:.88rem;
   line-height:1.35;
+}
+.tt-lt-article .tt-lt-price-table col{
+  width:auto !important;
+  min-width:0 !important;
 }
 .tt-lt-article .tt-lt-price-table th,
 .tt-lt-article .tt-lt-price-table td{
@@ -7756,9 +7761,11 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   background:#F4F7F5 !important;
   color:#133C31 !important;
   font-weight:750;
-  font-size:.82rem;
+  font-size:.8rem;
   text-align:left;
   white-space:normal;
+  word-break:normal;
+  overflow-wrap:normal;
 }
 .tt-lt-article .tt-lt-price-table thead th:nth-child(2),
 .tt-lt-article .tt-lt-price-table thead th:nth-child(3){
@@ -7812,7 +7819,7 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
 .tt-lt-article .tt-lt-unit-cell{
   text-align:center;
   color:#4A5F57;
-  min-width:56px;
+  min-width:46px;
 }
 .tt-lt-article .tt-lt-free-cell{
   color:#157347 !important;
@@ -7820,15 +7827,28 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
 }
 @media (max-width:639px){
   .tt-lt-article .tt-lt-price-table{
-    font-size:.82rem;
+    font-size:.76rem;
+  }
+  .tt-lt-article .tt-lt-price-table thead th{
+    font-size:.73rem;
+    padding:.48rem .38rem;
   }
   .tt-lt-article .tt-lt-price-table th,
   .tt-lt-article .tt-lt-price-table td{
-    padding:.52rem .5rem;
+    padding:.48rem .38rem;
   }
   .tt-lt-article .tt-lt-price-table tbody th:first-child{
-    min-width:112px;
-    max-width:148px;
+    min-width:92px;
+    max-width:124px;
+  }
+  .tt-lt-article .tt-lt-retail-cell,
+  .tt-lt-article .tt-lt-agency-cell{
+    min-width:74px;
+  }
+  .tt-lt-article .tt-lt-unit-cell,
+  .tt-lt-article .tt-lt-price-table td:last-child,
+  .tt-lt-article .tt-lt-price-table th:last-child{
+    min-width:44px;
   }
 }
 

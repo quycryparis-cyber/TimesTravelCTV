@@ -445,9 +445,10 @@ test('v6.10.5 [4/5] CSS contracts in assets/prompt4.css: scoped Landtour table, 
   assert.match(css, /\.tt-ve-fab\s*\{[\s\S]*?bottom:\s*30px\s*;/);
   assert.match(css, /\.tt-sheet-table\s*td:not\(\.tt-m1-price\)/);
 
-  // T24-M05 Landtour 4-col table single border + nowrap + sticky col 0 solid bg
+  // T24-M05 Landtour 4-col table single border + table-layout:auto + nowrap + sticky col 0 solid bg
   assert.match(css, /\.tt-lt-article\s+\.p4scroll\s*\{[\s\S]*?border:\s*1px\s+solid\s+#DCE5E1/);
-  assert.match(css, /\.tt-lt-article\s+\.tt-lt-price-table\s*\{[\s\S]*?border:\s*0[\s\S]*?border-collapse:\s*collapse/);
+  assert.match(css, /\.tt-lt-article\s+\.tt-lt-price-table\s*\{[\s\S]*?border:\s*0[\s\S]*?border-collapse:\s*collapse[\s\S]*?table-layout:\s*auto\s*!important/);
+  assert.match(css, /\.tt-lt-article\s+\.tt-lt-price-table\s+col\s*\{[\s\S]*?width:\s*auto\s*!important/);
   assert.match(css, /\.tt-lt-article\s+\.tt-lt-retail-cell[\s\S]*?\.tt-lt-agency-cell[\s\S]*?\.tt-lt-unit-cell\s*\{[\s\S]*?white-space:\s*nowrap[\s\S]*?font-variant-numeric:\s*tabular-nums/);
   assert.match(css, /\.tt-lt-article\s+\.tt-lt-price-table\s+tbody\s+th:first-child\s*\{[\s\S]*?white-space:\s*normal[\s\S]*?overflow-wrap:\s*break-word[\s\S]*?background:\s*#FFFFFF/);
 
