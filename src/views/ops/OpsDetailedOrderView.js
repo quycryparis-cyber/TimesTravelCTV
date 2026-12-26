@@ -43,13 +43,14 @@ import {
   createLookupSequencer
 } from '../../utils/OpsRoomPriceLookup.js';
 import {
-  canShowAddBedButton,
-  createBedSplitGroupId,
-  getOppositeBedType,
-  getBedSplitGroupIndices,
-  sumBedSplitGroupRooms,
-  reconcileBedSplitLines,
-  adjustBedSplitGroupTotal
+  normalizeBedConfigsForRoomLine,
+  collapseLegacyFlatRoomLinesToCategoryBlocks,
+  canAddBedConfigRow,
+  addBedConfigRowToLine,
+  removeBedConfigRowFromLine,
+  reconcileBedConfigsToTotalRooms,
+  validateBedConfigsSum,
+  formatBedConfigsSummaryVi
 } from './OpsBedSplitHelper.js';
 
 const SERVICE_TYPE_OPTIONS = Object.freeze([
@@ -69,8 +70,8 @@ const ORDER_TYPE_OPTIONS = Object.freeze([
 ]);
 
 const BED_TYPE_OPTIONS = Object.freeze([
-  { value: 'Double', label: 'Double (1 giường đôi)' },
-  { value: 'Twin', label: 'Twin (2 giường đơn)' }
+  { value: 'Double', label: 'Double' },
+  { value: 'Twin', label: 'Twin' }
 ]);
 
 function normalizeDetailedBedType(raw) {
@@ -305,13 +306,39 @@ function computeRoomLineSell(svc, rm, nights) {
   return { total: 0, missing, loading, hasPrice: false };
 }
 
+function syncDetailedLineBedFields(rm) {
+  if (!rm || typeof rm !== 'object') return;
+  const configs = Array.isArray(rm.bedConfigs) && rm.bedConfigs.length > 0
+    ? rm.bedConfigs
+    : normalizeBedConfigsForRoomLine(rm);
+  rm.bedConfigs = configs;
+  rm.bedType = normalizeDetailedBedType(configs[0]?.bedType || rm.bedType || 'Double');
+  const hasEb = configs.some((c) => c && c.extraBed === true);
+  rm.extraBed = hasEb;
+  rm.hasExtraBed = hasEb;
+  rm.extraBedQty = hasEb
+    ? Math.min(20, configs.reduce((acc, c) => acc + (c && c.extraBed ? Math.max(1, Math.floor(Number(c.qty) || 1)) : 0), 0))
+    : 0;
+}
+
 function createRoomLine(overrides = {}) {
-  const hasExtraBed = overrides.hasExtraBed === true || Number(overrides.extraBedQty || 0) > 0;
+  const initHasExtra = overrides.extraBed === true || overrides.hasExtraBed === true || Number(overrides.extraBedQty || 0) > 0;
   const prefilledSell = overrides.unitSell !== undefined && overrides.unitSell !== null && overrides.unitSell !== '';
   const manualSellOverride = overrides.manualSellOverride === true;
   const qtyParsed = overrides.qty === undefined
     ? { ok: true, value: 1, error: '' }
     : parseStrictRoomQty(overrides.qty);
+  const normalizedConfigs = normalizeBedConfigsForRoomLine({
+    qty: qtyParsed.ok ? qtyParsed.value : 1,
+    bedType: normalizeDetailedBedType(overrides.bedType),
+    bedConfigs: Array.isArray(overrides.bedConfigs) && overrides.bedConfigs.length > 0 ? overrides.bedConfigs : undefined,
+    extraBed: initHasExtra,
+    extraBedCount: initHasExtra ? Math.max(1, Math.floor(Number(overrides.extraBedQty) || 1)) : 0
+  }).map((c) => ({ qty: c.qty, qtyRaw: String(c.qty), bedType: c.bedType, extraBed: Boolean(c.extraBed) }));
+  const hasExtraBed = normalizedConfigs.some((c) => c.extraBed === true);
+  const extraBedQty = hasExtraBed
+    ? Math.min(20, normalizedConfigs.reduce((acc, c) => acc + (c.extraBed ? c.qty : 0), 0))
+    : 0;
   return {
     manualSellOverride,
     quoteSellLocked: !manualSellOverride && (overrides.quoteSellLocked === true || (prefilledSell && overrides.sellSource !== 'web')),
@@ -329,10 +356,12 @@ function createRoomLine(overrides = {}) {
     qtyRaw: overrides.qty === undefined ? '1' : String(overrides.qty),
     qtyInvalid: !qtyParsed.ok,
     qtyError: qtyParsed.error,
-    bedType: normalizeDetailedBedType(overrides.bedType),
-    bedSplitGroupId: String(overrides.bedSplitGroupId || ''),
+    bedConfigs: normalizedConfigs,
+    bedType: normalizedConfigs[0]?.bedType || normalizeDetailedBedType(overrides.bedType),
+    bedSplitGroupId: '',
+    extraBed: hasExtraBed,
     hasExtraBed,
-    extraBedQty: hasExtraBed ? Math.max(1, Math.floor(Number(overrides.extraBedQty) || 1)) : 0,
+    extraBedQty,
     isManualRoom: overrides.isManualRoom === true,
     unitSell: overrides.unitSell !== undefined && overrides.unitSell !== null && overrides.unitSell !== ''
       ? Math.max(0, Math.round(Number(overrides.unitSell) || 0))
@@ -368,8 +397,21 @@ function createServiceDraft(overrides = {}) {
   const nights = serviceType === 'hotel'
     ? Math.max(1, diffCalendarNights(checkIn, checkOut) || 1)
     : 1;
-  const rawRooms = Array.isArray(overrides.roomLines) && overrides.roomLines.length
-    ? overrides.roomLines.map((r) => createRoomLine(r))
+  const rawRoomsSource = Array.isArray(overrides.roomLines) && overrides.roomLines.length
+    ? (serviceType === 'hotel'
+      ? collapseLegacyFlatRoomLinesToCategoryBlocks(
+        overrides.roomLines.map((l) => (l && typeof l === 'object'
+          ? {
+            ...l,
+            extraBed: l.extraBed === true || l.hasExtraBed === true || Number(l.extraBedQty || l.extraBedCount || 0) > 0,
+            extraBedCount: Number(l.extraBedCount ?? l.extraBedQty ?? 0) || 0
+          }
+          : l))
+      )
+      : overrides.roomLines)
+    : null;
+  const rawRooms = rawRoomsSource
+    ? rawRoomsSource.map((r) => createRoomLine(r))
     : [createRoomLine({})];
   const rawSurcharges = Array.isArray(overrides.surcharges)
     ? overrides.surcharges.map((sc) => createSurchargeLine(sc))
@@ -3052,18 +3094,21 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           roomsHeadRight.appendChild(ldTag);
         }
 
-        const addRoomInlineBtn = doc.createElement('button');
-        addRoomInlineBtn.type = 'button';
-        addRoomInlineBtn.className = 'ops-room-mode-btn';
-        addRoomInlineBtn.setAttribute('data-action', 'add-room-line');
-        addRoomInlineBtn.textContent = svc.serviceType === 'hotel' ? '+ Thêm hạng phòng' : '+ Thêm dòng dịch vụ';
-        addRoomInlineBtn.addEventListener('click', () => {
-          svc.roomLines.push(createRoomLine({}));
-          resetSubmissionKey();
-          renderServices();
-          updateTotalsUi();
-        });
-        roomsHeadRight.appendChild(addRoomInlineBtn);
+        const isHotel = svc.serviceType === 'hotel';
+        if (!isHotel) {
+          const addRoomInlineBtn = doc.createElement('button');
+          addRoomInlineBtn.type = 'button';
+          addRoomInlineBtn.className = 'ops-room-mode-btn';
+          addRoomInlineBtn.setAttribute('data-action', 'add-room-line');
+          addRoomInlineBtn.textContent = '+ Thêm dòng dịch vụ';
+          addRoomInlineBtn.addEventListener('click', () => {
+            svc.roomLines.push(createRoomLine({}));
+            resetSubmissionKey();
+            renderServices();
+            updateTotalsUi();
+          });
+          roomsHeadRight.appendChild(addRoomInlineBtn);
+        }
 
         const addSurchargeInlineBtn = doc.createElement('button');
         addSurchargeInlineBtn.type = 'button';
@@ -3081,7 +3126,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         roomsHead.append(roomsTitle, roomsHeadRight);
         roomsSec.appendChild(roomsHead);
 
-        const isHotel = svc.serviceType === 'hotel';
         const hasCatalogRooms = isHotel && Array.isArray(svc.roomOptions) && svc.roomOptions.length > 0;
         const hasSupplierSelected = Boolean(svc.supplierCode || svc.supplierName.trim() || svc.tempSupplierName.trim());
 
@@ -3096,11 +3140,13 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         roomsSec.appendChild(bedSplitNoticeEl);
 
         svc.roomLines.forEach((rm, rmIdx) => {
+          if (isHotel) syncDetailedLineBedFields(rm);
+
           const rmBox = doc.createElement('div');
           rmBox.className = 'ops-do-room-row';
           rmBox.setAttribute('data-room-line-index', String(rmIdx));
 
-          // Room line top: Room picker (dropdown OR manual + reason) + remove button
+          // Room line top: Header row (Hạng phòng #N + Tổng phòng for hotel) + Room picker
           const rmTop = doc.createElement('div');
           rmTop.className = 'ops-do-room-top';
 
@@ -3108,12 +3154,23 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           rmNameField.className = 'ops-field ops-do-room-name-field';
           const rmNameLblRow = doc.createElement('div');
           rmNameLblRow.className = 'ops-room-label-row';
+          rmNameLblRow.style.display = 'flex';
+          rmNameLblRow.style.alignItems = 'center';
+          rmNameLblRow.style.justifyContent = 'space-between';
+          rmNameLblRow.style.gap = '8px';
+          rmNameLblRow.style.flexWrap = 'wrap';
+
+          const rmLblLeft = doc.createElement('div');
+          rmLblLeft.style.display = 'inline-flex';
+          rmLblLeft.style.alignItems = 'center';
+          rmLblLeft.style.gap = '6px';
           const rmNameLbl = doc.createElement('label');
           rmNameLbl.className = 'ops-label';
-          rmNameLbl.textContent = svc.roomLines.length > 1
-            ? (isHotel ? `Hạng phòng ${rmIdx + 1}` : `Mô tả dịch vụ ${rmIdx + 1}`)
-            : (isHotel ? 'Hạng phòng' : 'Mô tả dịch vụ');
-          rmNameLblRow.appendChild(rmNameLbl);
+          rmNameLbl.style.margin = '0';
+          rmNameLbl.textContent = isHotel
+            ? `Hạng phòng #${rmIdx + 1}`
+            : (svc.roomLines.length > 1 ? `Mô tả dịch vụ ${rmIdx + 1}` : 'Mô tả dịch vụ');
+          rmLblLeft.appendChild(rmNameLbl);
 
           const useCatalogCombo = isHotel && hasCatalogRooms && !rm.isManualRoom;
           const showManualBadge = isHotel && hasSupplierSelected && !svc.loadingRooms && !svc.roomLoadError && (rm.isManualRoom || !hasCatalogRooms);
@@ -3142,10 +3199,58 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
               });
               badgeGrp.appendChild(backCatBtn);
             }
-            rmNameLblRow.appendChild(badgeGrp);
+            rmLblLeft.appendChild(badgeGrp);
+          }
+
+          rmNameLblRow.appendChild(rmLblLeft);
+
+          // For hotel: put compact "Tổng phòng [ N ]" directly in block header
+          let hotelTotalQtyInp = null;
+          let hotelTotalQtyErr = null;
+          if (isHotel) {
+            const totalWrap = doc.createElement('div');
+            totalWrap.style.display = 'inline-flex';
+            totalWrap.style.alignItems = 'center';
+            totalWrap.style.gap = '6px';
+            const totalLbl = doc.createElement('label');
+            totalLbl.className = 'ops-label';
+            totalLbl.style.margin = '0';
+            totalLbl.style.fontSize = '12px';
+            totalLbl.textContent = 'Tổng phòng';
+            hotelTotalQtyInp = doc.createElement('input');
+            hotelTotalQtyInp.type = 'number';
+            hotelTotalQtyInp.min = '1';
+            hotelTotalQtyInp.max = '999';
+            hotelTotalQtyInp.step = '1';
+            hotelTotalQtyInp.className = 'ops-input';
+            hotelTotalQtyInp.setAttribute('data-field', 'roomQty');
+            hotelTotalQtyInp.setAttribute('aria-label', 'Tổng phòng');
+            hotelTotalQtyInp.style.width = '68px';
+            hotelTotalQtyInp.style.textAlign = 'center';
+            hotelTotalQtyInp.style.padding = '5px 8px';
+            hotelTotalQtyInp.value = rm.qtyRaw !== undefined ? String(rm.qtyRaw) : String(rm.qty);
+            if (rm.qtyInvalid) {
+              hotelTotalQtyInp.setAttribute('aria-invalid', 'true');
+              hotelTotalQtyInp.style.borderColor = '#DC2626';
+            }
+            totalWrap.append(totalLbl, hotelTotalQtyInp);
+            rmNameLblRow.appendChild(totalWrap);
           }
 
           rmNameField.appendChild(rmNameLblRow);
+
+          if (isHotel) {
+            hotelTotalQtyErr = doc.createElement('p');
+            hotelTotalQtyErr.className = 'ops-help';
+            hotelTotalQtyErr.setAttribute('data-room-qty-error', 'true');
+            hotelTotalQtyErr.setAttribute('role', 'alert');
+            hotelTotalQtyErr.style.color = '#DC2626';
+            hotelTotalQtyErr.style.fontWeight = '600';
+            hotelTotalQtyErr.style.margin = '0';
+            hotelTotalQtyErr.hidden = !rm.qtyInvalid;
+            hotelTotalQtyErr.textContent = rm.qtyInvalid ? (rm.qtyError || 'Số phòng phải lớn hơn 0.') : '';
+            rmNameField.appendChild(hotelTotalQtyErr);
+          }
 
           if (isHotel && !hasSupplierSelected) {
             const noHotelHint = doc.createElement('div');
@@ -3263,21 +3368,14 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
           rmTop.appendChild(rmNameField);
 
-          if (svc.roomLines.length > 1) {
+          if (!isHotel && svc.roomLines.length > 1) {
             const delRmBtn = doc.createElement('button');
             delRmBtn.type = 'button';
             delRmBtn.className = 'ops-do-del-btn ops-do-del-rm-btn';
-            delRmBtn.setAttribute('aria-label', 'Xóa dòng hạng phòng');
+            delRmBtn.setAttribute('aria-label', 'Xóa dòng dịch vụ');
             delRmBtn.textContent = '\u00d7';
             delRmBtn.addEventListener('click', () => {
-              const delGid = String(rm.bedSplitGroupId || '').trim();
               svc.roomLines.splice(rmIdx, 1);
-              if (delGid) {
-                const remIdxs = getBedSplitGroupIndices(svc.roomLines, delGid);
-                if (remIdxs.length === 1) {
-                  svc.roomLines[remIdxs[0]].bedSplitGroupId = '';
-                }
-              }
               svc.bedSplitNotice = '';
               resetSubmissionKey();
               renderServices();
@@ -3287,198 +3385,292 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           }
           rmBox.appendChild(rmTop);
 
-          const rmGid = isHotel ? String(rm.bedSplitGroupId || '').trim() : '';
-          const rmSplitGroupIndices = rmGid ? getBedSplitGroupIndices(svc.roomLines, rmGid) : [];
-          if (isHotel && rmGid && rmSplitGroupIndices.length >= 2 && rmIdx === rmSplitGroupIndices[0]) {
-            const groupBar = doc.createElement('div');
-            groupBar.setAttribute('data-bed-split-group-bar', 'true');
-            groupBar.setAttribute('data-bed-split-group', rmGid);
-            groupBar.style.display = 'flex';
-            groupBar.style.alignItems = 'center';
-            groupBar.style.justifyContent = 'space-between';
-            groupBar.style.gap = '8px';
-            groupBar.style.flexWrap = 'wrap';
-            groupBar.style.marginBottom = '6px';
-            const groupLbl = doc.createElement('label');
-            groupLbl.className = 'ops-label';
-            groupLbl.style.margin = '0';
-            groupLbl.textContent = 'Tổng số phòng (hạng này)';
-            const groupTotalInp = doc.createElement('input');
-            groupTotalInp.type = 'number';
-            groupTotalInp.min = '1';
-            groupTotalInp.max = '99';
-            groupTotalInp.step = '1';
-            groupTotalInp.className = 'ops-input';
-            groupTotalInp.setAttribute('data-field', 'bedSplitGroupTotal');
-            groupTotalInp.setAttribute('data-bed-split-group', rmGid);
-            groupTotalInp.style.width = '84px';
-            groupTotalInp.value = String(sumBedSplitGroupRooms(svc.roomLines, rmGid));
-            const onGroupTotalChanged = () => {
-              const parsedTotal = parseStrictRoomQty(groupTotalInp.value);
-              if (!parsedTotal.ok) return;
-              const curTotal = sumBedSplitGroupRooms(svc.roomLines, rmGid);
-              if (parsedTotal.value === curTotal) return;
-              const res = (parsedTotal.value === 1 || parsedTotal.value < curTotal)
-                ? reconcileBedSplitLines(svc.roomLines, parsedTotal.value, { groupId: rmGid })
-                : adjustBedSplitGroupTotal(svc.roomLines, parsedTotal.value, { groupId: rmGid });
-              if (res.adjusted) {
-                svc.roomLines = res.lines;
-                svc.bedSplitNotice = res.message || '';
-                if (res.message) ctx.onToast?.(res.message, 'info');
-                resetSubmissionKey();
-                renderServices();
-                updateTotalsUi();
-                syncSubmittingUi();
+          // For hotel: nested compact 3-col bedConfigs sub-table inside the SINGLE category block
+          if (isHotel) {
+            const bedTableWrap = doc.createElement('div');
+            bedTableWrap.setAttribute('data-bed-config-table', 'true');
+            bedTableWrap.style.display = 'flex';
+            bedTableWrap.style.flexDirection = 'column';
+            bedTableWrap.style.gap = '6px';
+            bedTableWrap.style.marginTop = '6px';
+
+            const bedHeadRow = doc.createElement('div');
+            bedHeadRow.style.display = 'grid';
+            bedHeadRow.style.gridTemplateColumns = 'minmax(56px, 0.72fr) minmax(0, 1.15fr) minmax(0, 1fr) 26px';
+            bedHeadRow.style.gap = '6px';
+            bedHeadRow.style.alignItems = 'center';
+            for (const hTxt of ['Số phòng', 'Loại giường', 'Giường phụ', '']) {
+              const hSpan = doc.createElement('span');
+              hSpan.className = 'ops-label';
+              hSpan.style.margin = '0';
+              hSpan.style.fontSize = '11.5px';
+              hSpan.textContent = hTxt;
+              bedHeadRow.appendChild(hSpan);
+            }
+
+            const bedRowsHost = doc.createElement('div');
+            bedRowsHost.style.display = 'flex';
+            bedRowsHost.style.flexDirection = 'column';
+            bedRowsHost.style.gap = '6px';
+
+            const bedConfigsErrEl = doc.createElement('p');
+            bedConfigsErrEl.className = 'ops-help';
+            bedConfigsErrEl.setAttribute('data-bed-configs-error', 'true');
+            bedConfigsErrEl.setAttribute('role', 'alert');
+            bedConfigsErrEl.style.color = '#DC2626';
+            bedConfigsErrEl.style.fontWeight = '600';
+            bedConfigsErrEl.style.margin = '0';
+            bedConfigsErrEl.hidden = true;
+
+            const addBedBtn = doc.createElement('button');
+            addBedBtn.type = 'button';
+            addBedBtn.className = 'ops-room-mode-btn';
+            addBedBtn.setAttribute('data-action', 'add-bed-row');
+            addBedBtn.style.alignSelf = 'flex-start';
+            addBedBtn.textContent = '+ Thêm loại giường';
+
+            const syncDetailedBedFeedback = () => {
+              if (rm.qtyInvalid === true) {
+                bedConfigsErrEl.hidden = true;
+                bedConfigsErrEl.textContent = '';
+                addBedBtn.hidden = true;
+                addBedBtn.disabled = true;
+                addBedBtn.setAttribute('aria-disabled', 'true');
+                return;
               }
+              const sumCheck = validateBedConfigsSum(rm);
+              bedConfigsErrEl.hidden = sumCheck.ok;
+              bedConfigsErrEl.textContent = sumCheck.ok ? '' : sumCheck.error;
+              const canSplit = sumCheck.ok && canAddBedConfigRow(rm);
+              addBedBtn.hidden = !canSplit;
+              addBedBtn.disabled = !canSplit;
+              addBedBtn.setAttribute('aria-disabled', canSplit ? 'false' : 'true');
             };
-            groupTotalInp.addEventListener('input', onGroupTotalChanged);
-            groupTotalInp.addEventListener('change', onGroupTotalChanged);
-            groupBar.append(groupLbl, groupTotalInp);
-            rmBox.appendChild(groupBar);
-          }
 
-          // Room details grid: SL + Loại giường + Giường phụ (+ SL) + Giá bán + Giá NET
-          const rmGrid = doc.createElement('div');
-          rmGrid.className = `ops-do-room-grid${isHotel ? '' : ' is-non-hotel'}`;
+            const renderDetailedBedRows = () => {
+              bedRowsHost.innerHTML = '';
+              syncDetailedLineBedFields(rm);
+              const configs = rm.bedConfigs;
+              const showRmBtn = configs.length > 1;
+              configs.forEach((cfg, cIdx) => {
+                const rEl = doc.createElement('div');
+                rEl.setAttribute('data-bed-config-row', String(cIdx));
+                rEl.style.display = 'grid';
+                rEl.style.gridTemplateColumns = 'minmax(56px, 0.72fr) minmax(0, 1.15fr) minmax(0, 1fr) 26px';
+                rEl.style.gap = '6px';
+                rEl.style.alignItems = 'center';
 
-          // Qty (chặn cứng <= 0 hoặc không nguyên, không tự tính thành 1 phòng)
-          const qtyF = doc.createElement('div');
-          qtyF.className = 'ops-field';
-          const qtyL = doc.createElement('label');
-          qtyL.className = 'ops-label';
-          qtyL.textContent = isHotel ? 'Số phòng' : 'Số lượng';
-          const qtyI = doc.createElement('input');
-          qtyI.type = 'number';
-          qtyI.min = '1';
-          qtyI.max = '999';
-          qtyI.step = '1';
-          qtyI.className = 'ops-input';
-          qtyI.setAttribute('data-field', 'roomQty');
-          qtyI.value = rm.qtyRaw !== undefined ? String(rm.qtyRaw) : String(rm.qty);
-          const qtyErr = doc.createElement('p');
-          qtyErr.className = 'ops-help';
-          qtyErr.setAttribute('data-room-qty-error', 'true');
-          qtyErr.setAttribute('role', 'alert');
-          qtyErr.style.color = '#DC2626';
-          qtyErr.style.fontWeight = '600';
-          qtyErr.hidden = !rm.qtyInvalid;
-          qtyErr.textContent = rm.qtyInvalid ? (rm.qtyError || 'Số phòng phải lớn hơn 0.') : '';
-          if (rm.qtyInvalid) {
-            qtyI.setAttribute('aria-invalid', 'true');
-            qtyI.style.borderColor = '#DC2626';
-          }
-          let syncDetailedAddBedBtn = () => {};
-          const onQtyChanged = () => {
-            const parsed = parseStrictRoomQty(qtyI.value);
-            rm.qtyRaw = qtyI.value;
-            rm.qty = parsed.value;
-            rm.qtyInvalid = !parsed.ok;
-            rm.qtyError = parsed.error;
-            qtyErr.hidden = parsed.ok;
-            qtyErr.textContent = parsed.error;
-            if (!parsed.ok) {
-              qtyI.setAttribute('aria-invalid', 'true');
-              qtyI.style.borderColor = '#DC2626';
-            } else {
-              qtyI.removeAttribute('aria-invalid');
-              qtyI.style.borderColor = '';
-              if (isHotel) {
-                const curGid = String(rm.bedSplitGroupId || '').trim();
-                if (curGid) {
-                  const gIdxs = getBedSplitGroupIndices(svc.roomLines, curGid);
-                  if (gIdxs.length <= 1 && parsed.value === 1) {
-                    rm.bedSplitGroupId = '';
-                  } else {
-                    const gInp = roomsSec.querySelector(`[data-field="bedSplitGroupTotal"][data-bed-split-group="${curGid}"]`);
-                    if (gInp) gInp.value = String(sumBedSplitGroupRooms(svc.roomLines, curGid));
-                  }
+                const subQtyI = doc.createElement('input');
+                subQtyI.type = 'number';
+                subQtyI.min = '1';
+                subQtyI.max = '999';
+                subQtyI.step = '1';
+                subQtyI.className = 'ops-input';
+                subQtyI.setAttribute('data-bed-field', 'qty');
+                subQtyI.setAttribute('aria-label', `Số phòng dòng giường ${cIdx + 1}`);
+                subQtyI.style.padding = '6px 8px';
+                subQtyI.value = cfg.qtyRaw !== undefined ? String(cfg.qtyRaw) : String(cfg.qty);
+                const onSubQtyChanged = () => {
+                  cfg.qtyRaw = subQtyI.value;
+                  const pSub = parseStrictRoomQty(subQtyI.value);
+                  cfg.qty = pSub.ok ? pSub.value : 0;
+                  syncDetailedLineBedFields(rm);
+                  syncDetailedBedFeedback();
+                  resetSubmissionKey();
+                  updateServiceLiveUi(svc);
+                  syncSubmittingUi();
+                };
+                subQtyI.addEventListener('input', onSubQtyChanged);
+                subQtyI.addEventListener('change', onSubQtyChanged);
+
+                const subBedSel = doc.createElement('select');
+                subBedSel.className = 'ops-select';
+                subBedSel.setAttribute('data-bed-field', 'bedType');
+                subBedSel.setAttribute('data-field', 'bedType');
+                subBedSel.setAttribute('aria-label', `Loại giường dòng ${cIdx + 1}`);
+                for (const bo of BED_TYPE_OPTIONS) {
+                  const o = doc.createElement('option');
+                  o.value = bo.value;
+                  o.textContent = bo.label;
+                  subBedSel.appendChild(o);
                 }
-                if (svc.bedSplitNotice) {
+                subBedSel.value = normalizeDetailedBedType(cfg.bedType);
+                subBedSel.addEventListener('change', () => {
+                  cfg.bedType = normalizeDetailedBedType(subBedSel.value);
+                  syncDetailedLineBedFields(rm);
+                  resetSubmissionKey();
+                  updateServiceLiveUi(svc);
+                });
+
+                const subEbSel = doc.createElement('select');
+                subEbSel.className = 'ops-select';
+                subEbSel.setAttribute('data-bed-field', 'extraBed');
+                subEbSel.setAttribute('data-field', 'hasExtraBed');
+                subEbSel.setAttribute('aria-label', `Giường phụ dòng ${cIdx + 1}`);
+                subEbSel.innerHTML = '<option value="no">Không</option><option value="yes">Có</option>';
+                subEbSel.value = cfg.extraBed ? 'yes' : 'no';
+                subEbSel.addEventListener('change', () => {
+                  cfg.extraBed = subEbSel.value === 'yes';
+                  syncDetailedLineBedFields(rm);
+                  resetSubmissionKey();
+                });
+
+                const rmSubBtn = doc.createElement('button');
+                rmSubBtn.type = 'button';
+                rmSubBtn.className = 'ops-back-link';
+                rmSubBtn.setAttribute('data-bed-action', 'remove-bed-config');
+                rmSubBtn.setAttribute('aria-label', `Xóa dòng loại giường ${cIdx + 1}`);
+                rmSubBtn.style.color = '#B91C1C';
+                rmSubBtn.style.fontSize = '16px';
+                rmSubBtn.style.fontWeight = '700';
+                rmSubBtn.style.padding = '0';
+                rmSubBtn.style.minWidth = '24px';
+                rmSubBtn.style.textAlign = 'center';
+                rmSubBtn.textContent = '\u00d7';
+                rmSubBtn.hidden = !showRmBtn;
+                rmSubBtn.addEventListener('click', () => {
+                  const nextRm = removeBedConfigRowFromLine(rm, cIdx);
+                  rm.bedConfigs = nextRm.bedConfigs.map((c) => ({ ...c, qtyRaw: String(c.qty) }));
+                  syncDetailedLineBedFields(rm);
                   svc.bedSplitNotice = '';
                   bedSplitNoticeEl.textContent = '';
                   bedSplitNoticeEl.hidden = true;
-                }
-              }
-            }
-            syncDetailedAddBedBtn();
-            resetSubmissionKey();
-            updateServiceLiveUi(svc);
-            updateTotalsUi();
-            syncSubmittingUi();
-          };
-          qtyI.addEventListener('input', onQtyChanged);
-          qtyI.addEventListener('change', onQtyChanged);
-          qtyF.append(qtyL, qtyI, qtyErr);
-          rmGrid.appendChild(qtyF);
+                  renderDetailedBedRows();
+                  resetSubmissionKey();
+                  updateServiceLiveUi(svc);
+                  updateTotalsUi();
+                  syncSubmittingUi();
+                });
 
-          if (isHotel) {
-            // Bed type: Chưa chọn / Twin / Double
-            const bedF = doc.createElement('div');
-            bedF.className = 'ops-field';
-            const bedL = doc.createElement('label');
-            bedL.className = 'ops-label';
-            bedL.textContent = 'Loại giường';
-            const bedSel = doc.createElement('select');
-            bedSel.className = 'ops-select';
-            bedSel.setAttribute('data-field', 'bedType');
-            for (const bo of BED_TYPE_OPTIONS) {
-              const o = doc.createElement('option');
-              o.value = bo.value;
-              o.textContent = bo.label;
-              bedSel.appendChild(o);
-            }
-            bedSel.value = normalizeDetailedBedType(rm.bedType);
-            bedSel.addEventListener('change', () => {
-              rm.bedType = normalizeDetailedBedType(bedSel.value);
+                rEl.append(subQtyI, subBedSel, subEbSel, rmSubBtn);
+                bedRowsHost.appendChild(rEl);
+              });
+              syncDetailedBedFeedback();
+            };
+
+            addBedBtn.addEventListener('click', () => {
+              if (rm.qtyInvalid === true || !validateBedConfigsSum(rm).ok || !canAddBedConfigRow(rm)) return;
+              const nextRm = addBedConfigRowToLine(rm);
+              if (!Array.isArray(nextRm.bedConfigs) || nextRm.bedConfigs.length <= rm.bedConfigs.length) return;
+              rm.bedConfigs = nextRm.bedConfigs.map((c) => ({ ...c, qtyRaw: String(c.qty) }));
+              syncDetailedLineBedFields(rm);
+              svc.bedSplitNotice = '';
+              bedSplitNoticeEl.textContent = '';
+              bedSplitNoticeEl.hidden = true;
+              renderDetailedBedRows();
               resetSubmissionKey();
               updateServiceLiveUi(svc);
+              updateTotalsUi();
+              syncSubmittingUi();
             });
-            bedF.append(bedL, bedSel);
-            rmGrid.appendChild(bedF);
 
-            // Extra bed: default Không thêm -> Có reveals qty input
-            const ebF = doc.createElement('div');
-            ebF.className = 'ops-field';
-            const ebL = doc.createElement('label');
-            ebL.className = 'ops-label';
-            ebL.textContent = 'Giường phụ';
-            const ebRow = doc.createElement('div');
-            ebRow.className = 'ops-do-extrabed-row';
-            const ebSel = doc.createElement('select');
-            ebSel.className = 'ops-select';
-            ebSel.setAttribute('data-field', 'hasExtraBed');
-            ebSel.innerHTML = '<option value="no">Không thêm</option><option value="yes">Có</option>';
-            ebSel.value = rm.hasExtraBed ? 'yes' : 'no';
-
-            const ebQty = doc.createElement('input');
-            ebQty.type = 'number';
-            ebQty.min = '1';
-            ebQty.max = '20';
-            ebQty.className = 'ops-input ops-do-extrabed-qty';
-            ebQty.setAttribute('data-field', 'extraBedQty');
-            ebQty.setAttribute('aria-label', 'Số lượng giường phụ');
-            ebQty.value = String(rm.extraBedQty || 1);
-            ebQty.hidden = !rm.hasExtraBed;
-
-            ebSel.addEventListener('change', () => {
-              rm.hasExtraBed = ebSel.value === 'yes';
-              if (rm.hasExtraBed) {
-                rm.extraBedQty = Math.max(1, rm.extraBedQty || 1);
-                ebQty.value = String(rm.extraBedQty);
+            const onHotelQtyChanged = () => {
+              const parsed = parseStrictRoomQty(hotelTotalQtyInp.value);
+              rm.qtyRaw = hotelTotalQtyInp.value;
+              rm.qty = parsed.value;
+              rm.qtyInvalid = !parsed.ok;
+              rm.qtyError = parsed.error;
+              hotelTotalQtyErr.hidden = parsed.ok;
+              hotelTotalQtyErr.textContent = parsed.error;
+              if (!parsed.ok) {
+                hotelTotalQtyInp.setAttribute('aria-invalid', 'true');
+                hotelTotalQtyInp.style.borderColor = '#DC2626';
               } else {
-                rm.extraBedQty = 0;
+                hotelTotalQtyInp.removeAttribute('aria-invalid');
+                hotelTotalQtyInp.style.borderColor = '';
+                const rec = reconcileBedConfigsToTotalRooms(rm, parsed.value);
+                rm.bedConfigs = rec.line.bedConfigs.map((c) => ({ ...c, qtyRaw: String(c.qty) }));
+                syncDetailedLineBedFields(rm);
+                svc.bedSplitNotice = rec.message || '';
+                bedSplitNoticeEl.textContent = svc.bedSplitNotice;
+                bedSplitNoticeEl.hidden = !svc.bedSplitNotice;
+                if (rec.message) ctx.onToast?.(rec.message, 'info');
               }
-              ebQty.hidden = !rm.hasExtraBed;
+              renderDetailedBedRows();
               resetSubmissionKey();
-            });
-            ebQty.addEventListener('input', () => {
-              rm.extraBedQty = Math.max(1, Math.min(20, Math.floor(Number(ebQty.value) || 1)));
-              resetSubmissionKey();
-            });
+              updateServiceLiveUi(svc);
+              updateTotalsUi();
+              syncSubmittingUi();
+            };
+            hotelTotalQtyInp.addEventListener('input', onHotelQtyChanged);
+            hotelTotalQtyInp.addEventListener('change', onHotelQtyChanged);
 
-            ebRow.append(ebSel, ebQty);
-            ebF.append(ebL, ebRow);
-            rmGrid.appendChild(ebF);
+            renderDetailedBedRows();
+            bedTableWrap.append(bedHeadRow, bedRowsHost, bedConfigsErrEl, addBedBtn);
+            rmBox.appendChild(bedTableWrap);
+
+            // 1 link "+ Thêm dịch vụ / phụ thu hạng này" per category block
+            const addRmSurchargeBtn = doc.createElement('button');
+            addRmSurchargeBtn.type = 'button';
+            addRmSurchargeBtn.className = 'ops-do-link-btn';
+            addRmSurchargeBtn.setAttribute('data-action', 'add-room-surcharge');
+            addRmSurchargeBtn.style.alignSelf = 'flex-start';
+            addRmSurchargeBtn.style.marginTop = '4px';
+            addRmSurchargeBtn.textContent = '+ Thêm dịch vụ / phụ thu hạng này';
+            addRmSurchargeBtn.addEventListener('click', () => {
+              svc.surcharges.push(createSurchargeLine({ nights: svc.nights }));
+              resetSubmissionKey();
+              renderServices();
+              updateTotalsUi();
+            });
+            rmBox.appendChild(addRmSurchargeBtn);
+          }
+
+          // Price grid: for hotel -> 2-col (Giá bán CTV / đêm + NET / đêm); for non-hotel -> SL + Giá bán + Giá NET
+          const rmGrid = doc.createElement('div');
+          rmGrid.className = isHotel ? 'ops-grid-2' : 'ops-do-room-grid is-non-hotel';
+          if (isHotel) rmGrid.style.marginTop = '6px';
+
+          if (!isHotel) {
+            const qtyF = doc.createElement('div');
+            qtyF.className = 'ops-field';
+            const qtyL = doc.createElement('label');
+            qtyL.className = 'ops-label';
+            qtyL.textContent = 'Số lượng';
+            const qtyI = doc.createElement('input');
+            qtyI.type = 'number';
+            qtyI.min = '1';
+            qtyI.max = '999';
+            qtyI.step = '1';
+            qtyI.className = 'ops-input';
+            qtyI.setAttribute('data-field', 'roomQty');
+            qtyI.value = rm.qtyRaw !== undefined ? String(rm.qtyRaw) : String(rm.qty);
+            const qtyErr = doc.createElement('p');
+            qtyErr.className = 'ops-help';
+            qtyErr.setAttribute('data-room-qty-error', 'true');
+            qtyErr.setAttribute('role', 'alert');
+            qtyErr.style.color = '#DC2626';
+            qtyErr.style.fontWeight = '600';
+            qtyErr.hidden = !rm.qtyInvalid;
+            qtyErr.textContent = rm.qtyInvalid ? (rm.qtyError || 'Số lượng phải lớn hơn 0.') : '';
+            if (rm.qtyInvalid) {
+              qtyI.setAttribute('aria-invalid', 'true');
+              qtyI.style.borderColor = '#DC2626';
+            }
+            const onQtyChanged = () => {
+              const parsed = parseStrictRoomQty(qtyI.value);
+              rm.qtyRaw = qtyI.value;
+              rm.qty = parsed.value;
+              rm.qtyInvalid = !parsed.ok;
+              rm.qtyError = parsed.error;
+              qtyErr.hidden = parsed.ok;
+              qtyErr.textContent = parsed.error;
+              if (!parsed.ok) {
+                qtyI.setAttribute('aria-invalid', 'true');
+                qtyI.style.borderColor = '#DC2626';
+              } else {
+                qtyI.removeAttribute('aria-invalid');
+                qtyI.style.borderColor = '';
+              }
+              resetSubmissionKey();
+              updateServiceLiveUi(svc);
+              updateTotalsUi();
+              syncSubmittingUi();
+            };
+            qtyI.addEventListener('input', onQtyChanged);
+            qtyI.addEventListener('change', onQtyChanged);
+            qtyF.append(qtyL, qtyI, qtyErr);
+            rmGrid.appendChild(qtyF);
           }
 
           // Unit Sell (VND dot formatted)
@@ -3486,7 +3678,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           sellF.className = 'ops-field';
           const sellL = doc.createElement('label');
           sellL.className = 'ops-label';
-          sellL.textContent = isHotel ? 'Giá bán / đêm' : 'Giá bán';
+          sellL.textContent = isHotel ? 'Giá bán CTV / đêm' : 'Giá bán';
           const sellI = doc.createElement('input');
           sellI.type = 'text';
           sellI.className = 'ops-input';
@@ -3556,68 +3748,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           netF.append(netL, netI);
           rmGrid.appendChild(netF);
 
-          let bedSplitActionsRow = null;
-          if (isHotel) {
-            bedSplitActionsRow = doc.createElement('div');
-            bedSplitActionsRow.style.display = 'flex';
-            bedSplitActionsRow.style.flexWrap = 'wrap';
-            bedSplitActionsRow.style.alignItems = 'center';
-            bedSplitActionsRow.style.gap = '8px';
-            bedSplitActionsRow.style.marginTop = '4px';
-
-            const addBedBtn = doc.createElement('button');
-            addBedBtn.type = 'button';
-            addBedBtn.className = 'ops-room-mode-btn';
-            addBedBtn.setAttribute('data-action', 'add-bed-row');
-            addBedBtn.textContent = '+ Thêm loại giường';
-
-            syncDetailedAddBedBtn = () => {
-              const canSplit = rm.qtyInvalid !== true && canShowAddBedButton(rm.qty);
-              addBedBtn.hidden = !canSplit;
-              addBedBtn.disabled = !canSplit;
-              addBedBtn.setAttribute('aria-disabled', canSplit ? 'false' : 'true');
-              bedSplitActionsRow.hidden = !canSplit;
-            };
-            syncDetailedAddBedBtn();
-
-            addBedBtn.addEventListener('click', () => {
-              if (rm.qtyInvalid === true || !canShowAddBedButton(rm.qty)) return;
-              const curQty = Math.floor(Number(rm.qty));
-              if (!Number.isSafeInteger(curQty) || curQty < 2) return;
-              const splitGroupId = String(rm.bedSplitGroupId || '').trim() || createBedSplitGroupId();
-              rm.bedSplitGroupId = splitGroupId;
-              rm.qty = curQty - 1;
-              rm.qtyRaw = String(rm.qty);
-              rm.qtyInvalid = false;
-              rm.qtyError = '';
-              const splitRm = createRoomLine({
-                roomName: rm.roomName,
-                qty: 1,
-                bedType: getOppositeBedType(rm.bedType),
-                bedSplitGroupId: splitGroupId,
-                hasExtraBed: false,
-                extraBedQty: 0,
-                isManualRoom: rm.isManualRoom,
-                unitSell: rm.unitSell,
-                unitNet: rm.unitNet,
-                manualSellOverride: rm.manualSellOverride === true,
-                quoteSellLocked: rm.quoteSellLocked === true,
-                sellSource: rm.sellSource,
-                selectedProgramKey: rm.selectedProgramKey || ''
-              });
-              splitRm.lookup = rm.lookup;
-              splitRm.lookupKey = rm.lookupKey;
-              splitRm.keepPriceNotice = Boolean(rm.keepPriceNotice);
-              svc.bedSplitNotice = '';
-              svc.roomLines.splice(rmIdx + 1, 0, splitRm);
-              resetSubmissionKey();
-              renderServices();
-              updateTotalsUi();
-            });
-
-            bedSplitActionsRow.appendChild(addBedBtn);
-          }
-
           const subLine = doc.createElement('div');
           subLine.className = 'ops-do-line-sub';
           roomSubtotals.set(rm.uid, subLine);
@@ -3629,10 +3759,54 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           serviceDomRefs.get(svc.uid).roomPriceUi.set(rm.uid, { noteEl: priceNote, sellInput: sellI, sellCtrl });
           renderRoomPriceNote(priceNote, svc, rm);
 
-          if (bedSplitActionsRow) rmBox.append(rmGrid, bedSplitActionsRow, subLine, priceNote);
-          else rmBox.append(rmGrid, subLine, priceNote);
+          rmBox.append(rmGrid, subLine, priceNote);
+
+          if (isHotel && svc.roomLines.length > 1) {
+            const rmFoot = doc.createElement('div');
+            rmFoot.style.display = 'flex';
+            rmFoot.style.justifyContent = 'flex-end';
+            rmFoot.style.marginTop = '4px';
+            const delCatBtn = doc.createElement('button');
+            delCatBtn.type = 'button';
+            delCatBtn.className = 'ops-back-link';
+            delCatBtn.setAttribute('data-action', 'remove-room-line');
+            delCatBtn.style.color = '#B91C1C';
+            delCatBtn.style.fontWeight = '600';
+            delCatBtn.textContent = 'Xóa hạng';
+            delCatBtn.addEventListener('click', () => {
+              svc.roomLines.splice(rmIdx, 1);
+              svc.bedSplitNotice = '';
+              resetSubmissionKey();
+              renderServices();
+              updateTotalsUi();
+            });
+            rmFoot.appendChild(delCatBtn);
+            rmBox.appendChild(rmFoot);
+          }
+
           roomsSec.appendChild(rmBox);
         });
+        if (isHotel) {
+          const hotelRoomsFooter = doc.createElement('div');
+          hotelRoomsFooter.style.display = 'flex';
+          hotelRoomsFooter.style.alignItems = 'center';
+          hotelRoomsFooter.style.justifyContent = 'space-between';
+          hotelRoomsFooter.style.gap = '8px';
+          hotelRoomsFooter.style.marginTop = '8px';
+          const addRoomBottomBtn = doc.createElement('button');
+          addRoomBottomBtn.type = 'button';
+          addRoomBottomBtn.className = 'ops-room-mode-btn';
+          addRoomBottomBtn.setAttribute('data-action', 'add-room-line');
+          addRoomBottomBtn.textContent = '+ Thêm hạng phòng';
+          addRoomBottomBtn.addEventListener('click', () => {
+            svc.roomLines.push(createRoomLine({}));
+            resetSubmissionKey();
+            renderServices();
+            updateTotalsUi();
+          });
+          hotelRoomsFooter.appendChild(addRoomBottomBtn);
+          roomsSec.appendChild(hotelRoomsFooter);
+        }
         editor.appendChild(roomsSec);
 
         // Row D: Surcharges
@@ -3932,8 +4106,23 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           renderServices();
           return { ok: false, message: `${supName}: Số phòng hạng #${rIdx + 1} phải là số nguyên lớn hơn 0.` };
         }
+        if (isHotel) {
+          syncDetailedLineBedFields(rm);
+          const bedCheck = validateBedConfigsSum(rm);
+          if (!bedCheck.ok) {
+            svc.expanded = true;
+            renderServices();
+            return { ok: false, message: `${supName} (Hạng #${rIdx + 1}): ${bedCheck.error}` };
+          }
+        }
         const qty = Number(rm.qty);
-        const mult = isHotel ? (qty * nights) : qty;
+        const cleanConfigs = isHotel
+          ? normalizeBedConfigsForRoomLine(rm).map((c) => ({ qty: c.qty, bedType: c.bedType, extraBed: Boolean(c.extraBed) }))
+          : null;
+        const hasEb = isHotel && cleanConfigs ? cleanConfigs.some((c) => c.extraBed === true) : false;
+        const ebQty = hasEb && cleanConfigs
+          ? Math.min(20, cleanConfigs.reduce((acc, c) => acc + (c.extraBed ? c.qty : 0), 0))
+          : 0;
         const unitNet = rm.unitNet !== null && rm.unitNet !== undefined ? Math.round(Number(rm.unitNet)) : null;
         const netStatus = unitNet === null ? 'missing' : (unitNet === 0 ? 'zero' : 'set');
         const unitSell = rm.unitSell !== null && rm.unitSell !== undefined ? Math.round(Number(rm.unitSell)) : 0;
@@ -3946,9 +4135,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           label: roomName || supName,
           qty,
           nights: isHotel ? nights : 1,
-          bedType: isHotel ? normalizeDetailedBedType(rm.bedType) : '',
-          hasExtraBed: isHotel ? Boolean(rm.hasExtraBed) : false,
-          extraBedQty: isHotel && rm.hasExtraBed ? Math.max(1, Math.floor(Number(rm.extraBedQty) || 1)) : 0,
+          bedType: isHotel ? (cleanConfigs?.[0]?.bedType || normalizeDetailedBedType(rm.bedType)) : '',
+          ...(isHotel && cleanConfigs ? { bedConfigs: cleanConfigs, extraBed: hasEb } : {}),
+          hasExtraBed: hasEb,
+          extraBedQty: ebQty,
           isManualRoom: Boolean(rm.isManualRoom),
           unitSell,
           sellTotal: lineSell.total,
@@ -4019,6 +4209,13 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         childAgesEntries,
         childAgesText,
         childAgesPublic,
+        roomSummary: isHotel
+          ? roomLines.map((r) => {
+            const hasSplitOrEb = Array.isArray(r.bedConfigs) && (r.bedConfigs.length > 1 || r.bedConfigs.some((c) => c.extraBed));
+            const cfgSummary = hasSplitOrEb ? formatBedConfigsSummaryVi(r) : '';
+            return cfgSummary ? `${r.roomName} (${cfgSummary})` : r.roomName;
+          }).filter(Boolean).join(', ')
+          : '',
         roomLines,
         surcharges,
         sellingAmount: m.sellTotal,

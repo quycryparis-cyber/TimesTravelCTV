@@ -3191,6 +3191,41 @@ export function buildKieuGiang23SheetValuesMatrix({ columns = KIEU_GIANG_23_COLU
   return [summaryValues, headerValues, ...dataValues];
 }
 
+function formatRoomLinesBedConfigsForExport(roomLines = []) {
+  if (!Array.isArray(roomLines) || !roomLines.length) return '';
+  const hasAnyBedConfigs = roomLines.some((rl) => Array.isArray(rl?.bedConfigs) && rl.bedConfigs.length > 0);
+  if (!hasAnyBedConfigs) return '';
+  return roomLines.map((rl) => {
+    if (!rl || typeof rl !== 'object') return '';
+    const rName = sanitizeOpsText(rl.roomName || rl.label || '', 80);
+    if (Array.isArray(rl.bedConfigs) && rl.bedConfigs.length > 0) {
+      const cfgTxt = rl.bedConfigs
+        .filter((c) => c && typeof c === 'object')
+        .map((c) => {
+          const q = Math.max(1, Math.floor(Number(c.qty ?? c.rooms ?? 1) || 1));
+          const bt = sanitizeOpsText(c.bedType || c.bedPreference || 'Double', 24) || 'Double';
+          const hasEb = c.extraBed === true || Number(c.extraBedCount || 0) > 0;
+          return `${q} ${bt}${hasEb ? ' (có giường phụ)' : ''}`;
+        })
+        .join(' + ');
+      if (rName && cfgTxt) return `${rName} (${cfgTxt})`;
+      return rName || cfgTxt;
+    }
+    const q = Math.max(1, Math.floor(Number(rl.qty ?? rl.rooms ?? 1) || 1));
+    const bt = sanitizeOpsText(rl.bedType || rl.bedPreference || '', 24);
+    const hasEb = rl.hasExtraBed === true || rl.extraBed === true || Number(rl.extraBedQty || 0) > 0;
+    const suffix = bt ? `${q} ${bt}${hasEb ? ' (có giường phụ)' : ''}` : (q > 1 ? `x${q}` : '');
+    return rName && suffix ? `${rName} (${suffix})` : (rName || suffix);
+  }).filter(Boolean).join(', ');
+}
+
+function formatItemRoomSummaryForExport(it) {
+  if (!it || typeof it !== 'object') return '';
+  const fromBedConfigs = formatRoomLinesBedConfigsForExport(it.roomLines);
+  if (fromBedConfigs) return sanitizeOpsText(fromBedConfigs, 180);
+  return sanitizeOpsText(it.roomSummary || it.roomType || it.roomName || it.detail || '', 120);
+}
+
 /**
  * v6.8.25 (#17): Shared 23-column A-W Kiều Giang export model for BOTH .xlsx & Google Sheets.
  * - Row 1: ONLY =SUM(...) formulas for money columns (0 'Còn X đơn Chờ NET' banner).
@@ -3276,8 +3311,11 @@ export function buildKieuGiang23ExportModel(orders = [], {
       : sanitizeOpsText(o.serviceName || o.primaryServiceName || o.orderTitle || '', 120);
 
     const roomSummary = activeItems.length
-      ? activeItems.map((it) => sanitizeOpsText(it.roomSummary || it.roomType || it.roomName || it.detail || '', 80)).filter(Boolean).join(' · ')
-      : sanitizeOpsText(o.roomSummary || o.roomType || '', 120);
+      ? activeItems.map((it) => formatItemRoomSummaryForExport(it)).filter(Boolean).join(' · ')
+      : sanitizeOpsText(
+        formatRoomLinesBedConfigsForExport(o.roomLines) || o.roomSummary || o.roomType || '',
+        180
+      );
 
     const itemCodes = Array.from(new Set(
       activeItems.map((it) => sanitizeOpsText(it.supplierCodeRef || '', 40)).filter(Boolean)
@@ -3286,7 +3324,13 @@ export function buildKieuGiang23ExportModel(orders = [], {
       ? itemCodes.join(', ')
       : sanitizeOpsText(o.supplierCodeRef || o.primarySupplierCodeRef || '', 80);
 
-    const qty = Math.max(0, Number(o.qty ?? o.totalRooms ?? o.quantity) || activeItems.length || 0);
+    const derivedItemsQty = activeItems.reduce((sum, it) => {
+      if (Array.isArray(it?.roomLines) && it.roomLines.length > 0) {
+        return sum + it.roomLines.reduce((rs, rl) => rs + Math.max(0, Number(rl?.qty ?? rl?.rooms ?? 0) || 0), 0);
+      }
+      return sum + Math.max(0, Number(it?.roomsCount ?? it?.qty ?? it?.quantity ?? 1) || 0);
+    }, 0);
+    const qty = Math.max(0, Number(o.qty ?? o.totalRooms ?? o.quantity) || derivedItemsQty || activeItems.length || 0);
     const roomNights = computeOrderRoomNights(o, activeItems, qty);
 
     const tr = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
