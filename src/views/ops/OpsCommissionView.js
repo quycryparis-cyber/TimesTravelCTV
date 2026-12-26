@@ -188,6 +188,16 @@ const V6110_SCOPED_CSS = `
 .ops-comm-my-order-card { background:#FFFFFF; border:1px solid #E2E7E4; border-radius:13px; padding:12px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; cursor:pointer; }
 .ops-comm-adj-card { background:#FFFFFF; border:1px solid #FDE68A; border-left:4px solid #D97706; border-radius:12px; padding:12px 14px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
 .ops-comm-inline-bar { width:92px; height:7px; background:#E5ECE8; border-radius:999px; overflow:hidden; display:inline-block; vertical-align:middle; }
+.ops-comm-t27-audit { background:#FFFFFF; border:1px solid #D8E2DD; border-radius:14px; padding:12px 14px; display:flex; flex-direction:column; gap:12px; }
+.ops-comm-t27-audit > summary { cursor:pointer; font-size:14px; font-weight:800; color:#113B2B; list-style:none; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.ops-comm-t27-audit > summary::-webkit-details-marker { display:none; }
+.ops-comm-t27-audit-body { display:flex; flex-direction:column; gap:12px; padding-top:10px; border-top:1px solid #E8EEEC; }
+.ops-comm-t27-lock-banner { background:#FEF3C7; border:1px solid #F59E0B; color:#92400E; border-radius:10px; padding:9px 12px; font-size:12.5px; font-weight:700; }
+.ops-comm-t27-summary-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px; }
+.ops-comm-t27-stat { background:#F8FAF9; border:1px solid #E2E8E5; border-radius:10px; padding:8px 10px; display:flex; flex-direction:column; gap:2px; }
+.ops-comm-t27-stat-lbl { font-size:11.5px; color:#5C6B66; font-weight:600; }
+.ops-comm-t27-stat-val { font-size:16px; font-weight:800; color:#113B2B; font-variant-numeric:tabular-nums; }
+.ops-comm-t27-stat-val.is-warn { color:#9F1239; }
 @media (max-width: 900px) {
   .ops-comm-kpi-grid-4 { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .ops-comm-policy-grid { grid-template-columns:1fr; }
@@ -353,11 +363,17 @@ function createCommSvgIcon(doc, kind) {
 
 /**
  * 7-Role UI Resolver mirroring backend resolveCommissionRbacRole (Default-Deny).
+ * IT is permitted strictly as 'it_pilot' on Pilot for mock acceptance verification;
+ * hard-denied on Live.
  */
-export function resolveCommissionUiRole(actor = {}) {
+export function resolveCommissionUiRole(actor = {}, opts = {}) {
   if (!actor || typeof actor !== 'object') return 'denied';
+  const dataEnv = String(opts?.dataEnv || actor.dataEnv || '').trim().toLowerCase();
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
-  if (persona === 'ctv' || persona === 'product' || persona === 'accountant_tax' || persona === 'it') {
+  if (persona === 'it') {
+    return dataEnv === 'pilot' ? 'it_pilot' : 'denied';
+  }
+  if (persona === 'ctv' || persona === 'product' || persona === 'accountant_tax') {
     return 'denied';
   }
   if (persona === 'accountant_payment') return 'accountant_payment';
@@ -370,7 +386,15 @@ export function resolveCommissionUiRole(actor = {}) {
   const sub = String(actor.accountingSubrole || '').trim().toLowerCase();
   const staffId = String(actor.staffId || actor.staffCode || '').trim().toUpperCase();
 
-  // Explicit CTV / Product / Tax Accountant / IT hard-deny
+  // Explicit IT / Tech: strictly Pilot-only mock acceptance ('it_pilot'), hard-denied on Live
+  const isItRole = actor.isIt === true
+    || actor.isTech === true
+    || ['it', 'tech', 'it_admin', 'developer'].includes(role);
+  if (isItRole) {
+    return dataEnv === 'pilot' ? 'it_pilot' : 'denied';
+  }
+
+  // Explicit CTV / Product / Tax Accountant hard-deny
   if (
     actor.isCtv === true
     || role === 'ctv'
@@ -380,14 +404,11 @@ export function resolveCommissionUiRole(actor = {}) {
     || sub === 'accountant_tax'
     || role === 'accountant_tax'
     || staffId === 'NV006'
-    || actor.isIt === true
-    || actor.isTech === true
-    || ['it', 'tech', 'it_admin', 'developer'].includes(role)
   ) {
     if (actor.isSuperAdmin !== true && actor.isFounderViewer !== true && actor.isFounder !== true) {
       return 'denied';
     }
-    if (role === 'it' || role === 'tech' || actor.isTaxAccountant === true || staffId === 'NV006') {
+    if (actor.isTaxAccountant === true || staffId === 'NV006') {
       return 'denied';
     }
   }
@@ -932,7 +953,10 @@ function normalizeKpiBoardRows(kpiRes, monthlyData) {
 export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   const doc = ctx.doc || document;
   const actor = ctx.actor || {};
-  const uiRole = resolveCommissionUiRole(actor);
+  const activeDataEnv = String(
+    params?.dataEnv || ctx.bootstrap?.config?.activeDataEnv || actor.dataEnv || ''
+  ).trim().toLowerCase();
+  const uiRole = resolveCommissionUiRole(actor, { dataEnv: activeDataEnv });
 
   hostEl.innerHTML = '';
   ensureScopedStyles(doc, hostEl);
@@ -940,7 +964,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   root.setAttribute('data-comm-role', uiRole);
   hostEl.appendChild(root);
 
-  // HARD ACCESS DENY for NV006 / Product / CTV / IT (0 API calls!)
+  // HARD ACCESS DENY for NV006 / Product / CTV / IT on Live (0 API calls!)
   if (uiRole === 'denied') {
     const denyBox = el(
       doc,
@@ -954,11 +978,13 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   }
 
   const isFounder = uiRole === 'founder';
+  const isItPilot = uiRole === 'it_pilot';
   const isGeneralAccountant = uiRole === 'accountant_general';
   const isManager = uiRole === 'manager';
   const isSales = uiRole === 'sales';
   const isPaymentAccountant = uiRole === 'accountant_payment';
   const isCompanyViewer = isFounder || isGeneralAccountant;
+  const canSeeT27Audit = isFounder || isItPilot;
   const canEditKpiTargets = isFounder && actor.isPersonaReadOnly !== true;
   const canEditPolicies = isFounder && actor.isPersonaReadOnly !== true;
   const canLockPeriod = (isFounder || isGeneralAccountant) && actor.isPersonaReadOnly !== true;
@@ -1045,6 +1071,15 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   let savingKpiTargets = false;
   let dryRunningSheetSync = false;
   let dryRunSheetSyncResult = null;
+
+  // T27-M02 Collapsible Audit & 10-Case Mock Acceptance state (Founder & IT Pilot only)
+  let t27AuditOpen = isItPilot;
+  let t27MappingAuditRunning = false;
+  let t27MappingAuditResult = null;
+  let t27MappingAuditError = '';
+  let t27MockAcceptanceRunning = false;
+  let t27MockAcceptanceResult = null;
+  let t27MockAcceptanceError = '';
 
   // Mentor – Mentee & Retention 5% / Company Net Profit setup state
   let settingsLoadedData = null;
@@ -2064,6 +2099,67 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       ctx.onToast?.(dryRunSheetSyncResult.error, 'error');
     } finally {
       dryRunningSheetSync = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleT27StaffIdentityMappingAudit() {
+    if (!isFounder || t27MappingAuditRunning) return;
+    t27AuditOpen = true;
+    t27MappingAuditRunning = true;
+    t27MappingAuditError = '';
+    render();
+    try {
+      const res = await callApi('auditStaffIdentityMapping', '/api/ops-commissions', {
+        action: 'staff_identity_mapping_audit',
+        ...(activeDataEnv ? { dataEnv: activeDataEnv } : {})
+      });
+      if (destroyed) return;
+      t27MappingAuditResult = res || null;
+      const conflictCount = Number(res?.summary?.conflictCount ?? res?.conflicts?.length ?? 0);
+      ctx.onToast?.(
+        conflictCount > 0
+          ? `Kiểm định Mapping NV hoàn tất: phát hiện ${conflictCount} xung đột/chặn cần rà soát.`
+          : 'Kiểm định Mapping NV hoàn tất: 0 xung đột.',
+        conflictCount > 0 ? 'warn' : 'success'
+      );
+    } catch (err) {
+      if (destroyed) return;
+      if (err?.payload && (err.payload.summary || Array.isArray(err.payload.conflicts))) {
+        t27MappingAuditResult = err.payload;
+        t27MappingAuditError = '';
+      } else {
+        t27MappingAuditError = err?.message || 'Không thể chạy kiểm định Mapping NV.';
+        ctx.onToast?.(t27MappingAuditError, 'error');
+      }
+    } finally {
+      t27MappingAuditRunning = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleT27RunMockAcceptance() {
+    if (!canSeeT27Audit || t27MockAcceptanceRunning) return;
+    t27AuditOpen = true;
+    t27MockAcceptanceRunning = true;
+    t27MockAcceptanceError = '';
+    render();
+    try {
+      const res = await callApi('runCommission2027MockAcceptance', '/api/ops-commissions', {
+        action: 'run_commission_2027_mock_acceptance',
+        dataEnv: activeDataEnv === 'live' && isFounder ? 'live' : 'pilot'
+      });
+      if (destroyed) return;
+      t27MockAcceptanceResult = res || null;
+      const passed = Number(res?.passedCases ?? 0);
+      const total = Number(res?.totalCases ?? (Array.isArray(res?.cases) ? res.cases.length : 0));
+      ctx.onToast?.(`Báo cáo Test Ca Biên (100% Dữ liệu giả): ${passed}/${total} ca đạt.`, passed === total && total > 0 ? 'success' : 'warn');
+    } catch (err) {
+      if (destroyed) return;
+      t27MockAcceptanceError = err?.message || 'Không thể chạy Báo cáo Test Ca Biên dữ liệu giả.';
+      ctx.onToast?.(t27MockAcceptanceError, 'error');
+    } finally {
+      t27MockAcceptanceRunning = false;
       if (!destroyed) render();
     }
   }
@@ -3994,15 +4090,27 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     syncBox.appendChild(syncTop);
 
     if (dryRunSheetSyncResult) {
+      const totalPrepared = dryRunSheetSyncResult.rowCount ?? dryRunSheetSyncResult.plan?.rowCount ?? 0;
+      const newCount = dryRunSheetSyncResult.newRowCount ?? (Array.isArray(dryRunSheetSyncResult.newRows) ? dryRunSheetSyncResult.newRows.length : totalPrepared);
+      const dedupedCount = Number(
+        dryRunSheetSyncResult.dedupedCount
+        ?? (Array.isArray(dryRunSheetSyncResult.skippedDuplicateKeys) ? dryRunSheetSyncResult.skippedDuplicateKeys.length : 0)
+      ) || 0;
+      const keyCount = Array.isArray(dryRunSheetSyncResult.idempotencyKeys) ? dryRunSheetSyncResult.idempotencyKeys.length : 0;
+      const writeModeText = (dryRunSheetSyncResult.canWrite === true && dryRunSheetSyncResult.writeEnabled === true)
+        ? 'Đã mở ghi'
+        : 'Fail-Closed Dry-Run (0 ghi Sheet)';
       const rBox = el(
         doc,
         'div',
         dryRunSheetSyncResult.ok ? 'ops-comm-preview-bar' : 'ops-alert ops-alert-red',
         dryRunSheetSyncResult.ok
-          ? `Dry-Run _WEB_KPI_SYNC_2027: ${dryRunSheetSyncResult.rowCount ?? dryRunSheetSyncResult.plan?.rowCount ?? 0} dòng chuẩn bị · Chế độ: ${dryRunSheetSyncResult.writeEnabled === true ? 'Đã mở ghi' : 'Fail-Closed Dry-Run (0 ghi Sheet)'}`
+          ? `Dry-Run _WEB_KPI_SYNC_2027: ${totalPrepared} dòng chuẩn bị (${newCount} mới · Chống trùng idempotencyKey: ${keyCount} khóa / bỏ qua ${dedupedCount} trùng) · Chế độ: ${writeModeText}`
           : dryRunSheetSyncResult.error
       );
       rBox.setAttribute('data-dry-run-sheet-result', 'true');
+      rBox.setAttribute('data-dry-run-deduped-count', String(dedupedCount));
+      rBox.setAttribute('data-dry-run-idempotency-count', String(keyCount));
       syncBox.appendChild(rBox);
     }
     wrap.appendChild(syncBox);
@@ -4530,6 +4638,234 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     return sec;
   }
 
+  /* ==================== T27-M02 COLLAPSIBLE ACCEPTANCE BLOCK (Founder & IT Pilot ONLY) ==================== */
+  function buildT27AuditCollapsibleSection() {
+    const details = el(doc, 'details', 'ops-comm-t27-audit');
+    details.setAttribute('data-tt-t27-comm-audit', '1');
+    if (t27AuditOpen) details.open = true;
+
+    const summary = el(doc, 'summary', '');
+    summary.setAttribute('data-action', 'toggle-t27-comm-audit');
+    const summaryTitle = el(
+      doc,
+      'span',
+      '',
+      'Nghiệm thu Thẻ 27 — Mapping Định danh, Quy chế 11 cột & Ca biên 2027 (Dữ liệu giả)'
+    );
+    const summaryToggleTag = el(doc, 'span', 'ops-comm-status-pill is-neutral', t27AuditOpen ? 'Thu gọn' : 'Mở rộng');
+    summary.append(summaryTitle, summaryToggleTag);
+    summary.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      t27AuditOpen = !t27AuditOpen;
+      details.open = t27AuditOpen;
+      summaryToggleTag.textContent = t27AuditOpen ? 'Thu gọn' : 'Mở rộng';
+    });
+    details.appendChild(summary);
+
+    const body = el(doc, 'div', 'ops-comm-t27-audit-body');
+
+    const lockBanner = el(
+      doc,
+      'div',
+      'ops-comm-t27-lock-banner',
+      'Đang khóa tiền thật (commission2027LiveEnabled = false) — Chỉ chạy thử nghiệm & chờ Founder duyệt'
+    );
+    lockBanner.setAttribute('data-t27-live-lock-status', '1');
+    body.appendChild(lockBanner);
+
+    const btnBar = el(doc, 'div', 'ops-comm-hero-actions');
+
+    if (isFounder) {
+      const auditBtn = el(
+        doc,
+        'button',
+        'ops-comm-btn is-forest is-sm',
+        t27MappingAuditRunning
+          ? 'Đang kiểm định Mapping NV...'
+          : 'Kiểm định Mapping NV (NV024 / 4 mã lịch sử / thiếu email)'
+      );
+      auditBtn.type = 'button';
+      auditBtn.setAttribute('data-action', 't27-staff-identity-mapping-audit');
+      auditBtn.disabled = t27MappingAuditRunning;
+      auditBtn.addEventListener('click', () => handleT27StaffIdentityMappingAudit());
+      btnBar.appendChild(auditBtn);
+    }
+
+    const mockBtn = el(
+      doc,
+      'button',
+      'ops-comm-btn is-burgundy is-sm',
+      t27MockAcceptanceRunning
+        ? 'Đang chạy Báo cáo Test Ca Biên...'
+        : 'Chạy Báo cáo Test Ca Biên (100% Dữ liệu giả)'
+    );
+    mockBtn.type = 'button';
+    mockBtn.setAttribute('data-action', 't27-run-mock-acceptance');
+    mockBtn.disabled = t27MockAcceptanceRunning;
+    mockBtn.addEventListener('click', () => handleT27RunMockAcceptance());
+    btnBar.appendChild(mockBtn);
+
+    body.appendChild(btnBar);
+
+    if (isItPilot) {
+      body.appendChild(el(
+        doc,
+        'div',
+        'ops-help',
+        'Chế độ IT Pilot: chỉ được phép chạy Báo cáo Test Ca Biên bằng 100% dữ liệu giả (0 đọc/ghi dữ liệu thật).'
+      ));
+    }
+
+    if (t27MappingAuditError) {
+      body.appendChild(el(doc, 'div', 'ops-alert ops-alert-red', t27MappingAuditError));
+    }
+
+    if (t27MappingAuditResult) {
+      const mWrap = el(doc, 'div', 'ops-form-stack');
+      mWrap.setAttribute('data-t27-mapping-audit-result', '1');
+      const s = t27MappingAuditResult.summary || {};
+      const srcLabel = String(t27MappingAuditResult.source || 'ops_staff_identity_mapping');
+      const collLabel = String(t27MappingAuditResult.collection || 'ops_staff_identity_mapping');
+
+      mWrap.appendChild(el(
+        doc,
+        'div',
+        'ops-help',
+        `Nguồn kiểm định: ${srcLabel} · Bảng: ${collLabel} · Tổng hồ sơ: ${s.total ?? t27MappingAuditResult.totalRows ?? 0}`
+      ));
+
+      const statGrid = el(doc, 'div', 'ops-comm-t27-summary-grid');
+      const addStat = (lbl, val, warn = false) => {
+        const box = el(doc, 'div', 'ops-comm-t27-stat');
+        box.append(
+          el(doc, 'span', 'ops-comm-t27-stat-lbl', lbl),
+          el(doc, 'strong', `ops-comm-t27-stat-val${warn ? ' is-warn' : ''}`, String(val ?? 0))
+        );
+        statGrid.appendChild(box);
+      };
+      addStat('NV hợp lệ (Active)', s.activeVerifiedCount ?? (t27MappingAuditResult.activeMappings?.length || 0));
+      addStat('Khóa nghỉ việc (NV024)', s.lockedHistoricalDepartedCount ?? 0);
+      addStat('Khóa mã Dòng tiền lịch sử', s.lockedHistoricalCashflowAliasCount ?? 0);
+      addStat('Thiếu email (Chặn quyền)', s.blockedMissingEmailCount ?? 0, Number(s.blockedMissingEmailCount || 0) > 0);
+      addStat('Trùng email', s.conflictDuplicateEmailCount ?? 0, Number(s.conflictDuplicateEmailCount || 0) > 0);
+      addStat('Tổng xung đột', s.conflictCount ?? (t27MappingAuditResult.conflicts?.length || 0), Number(s.conflictCount || t27MappingAuditResult.conflicts?.length || 0) > 0);
+      mWrap.appendChild(statGrid);
+
+      const histLocks = Array.isArray(t27MappingAuditResult.historicalLocks) ? t27MappingAuditResult.historicalLocks : [];
+      const conflicts = Array.isArray(t27MappingAuditResult.conflicts) ? t27MappingAuditResult.conflicts : [];
+      const tableRows = [
+        ...histLocks.map((h) => ({
+          staffId: h.staffId || h.historicalCashflowCode || '—',
+          category: h.status === 'LOCKED_HISTORICAL_DEPARTED' ? 'Khóa lịch sử nghỉ việc' : 'Khóa mã Dòng tiền lịch sử',
+          status: h.status || 'LOCKED',
+          detail: h.referenceCurrentStaffId
+            ? `Giữ riêng readOnlyHistory=true, allowAutoMerge=false (tham chiếu ${h.referenceCurrentStaffId})`
+            : 'Khóa cứng, cấm tái gán cho nhân sự mới (readOnlyHistory=true)'
+        })),
+        ...conflicts.map((c) => ({
+          staffId: c.staffId || '—',
+          category: 'Xung đột / Chặn cấp quyền',
+          status: c.code || c.status || 'CONFLICT',
+          detail: c.message || 'Chặn cấp quyền Fail-Closed (canGrantPermission=false)'
+        }))
+      ];
+
+      if (tableRows.length > 0) {
+        const tScroll = el(doc, 'div', 'ops-comm-table-scroll');
+        const tbl = el(doc, 'table', 'ops-comm-monthly-table');
+        tbl.setAttribute('data-t27-mapping-table', '1');
+        const thd = doc.createElement('thead');
+        const htr = doc.createElement('tr');
+        ['Mã NV / Mã lịch sử', 'Phân loại', 'Mã trạng thái', 'Diễn giải kiểm định'].forEach((h) => {
+          htr.appendChild(el(doc, 'th', '', h));
+        });
+        thd.appendChild(htr);
+        tbl.appendChild(thd);
+        const tbd = doc.createElement('tbody');
+        for (const r of tableRows) {
+          const tr = doc.createElement('tr');
+          tr.setAttribute('data-t27-mapping-row', r.staffId);
+          tr.append(
+            el(doc, 'td', '', r.staffId),
+            el(doc, 'td', '', r.category),
+            el(doc, 'td', '', r.status),
+            el(doc, 'td', '', r.detail)
+          );
+          tbd.appendChild(tr);
+        }
+        tbl.appendChild(tbd);
+        tScroll.appendChild(tbl);
+        mWrap.appendChild(tScroll);
+      }
+
+      body.appendChild(mWrap);
+    }
+
+    if (t27MockAcceptanceError) {
+      body.appendChild(el(doc, 'div', 'ops-alert ops-alert-red', t27MockAcceptanceError));
+    }
+
+    if (t27MockAcceptanceResult) {
+      const aWrap = el(doc, 'div', 'ops-form-stack');
+      aWrap.setAttribute('data-t27-mock-acceptance-result', '1');
+      const cases = Array.isArray(t27MockAcceptanceResult.cases) ? t27MockAcceptanceResult.cases : [];
+      const passedCases = Number(t27MockAcceptanceResult.passedCases ?? cases.filter((c) => c.passed).length);
+      const totalCases = Number(t27MockAcceptanceResult.totalCases ?? cases.length);
+
+      const summaryBar = el(
+        doc,
+        'div',
+        passedCases === totalCases && totalCases > 0 ? 'ops-comm-preview-bar' : 'ops-comm-amber-bar',
+        `Kết quả Nghiệm thu Ca Biên (100% Dữ liệu giả): ${passedCases}/${totalCases} ca biên ĐẠT · commission2027LiveEnabled = false · Chờ Founder duyệt`
+      );
+      summaryBar.setAttribute('data-t27-mock-summary', `${passedCases}/${totalCases}`);
+      aWrap.appendChild(summaryBar);
+
+      if (cases.length > 0) {
+        const tScroll = el(doc, 'div', 'ops-comm-table-scroll');
+        const tbl = el(doc, 'table', 'ops-comm-monthly-table');
+        tbl.setAttribute('data-t27-mock-table', '1');
+        const thd = doc.createElement('thead');
+        const htr = doc.createElement('tr');
+        ['STT', 'Ca biên kiểm định', 'Kết quả', 'Chi tiết kiểm chứng'].forEach((h) => {
+          htr.appendChild(el(doc, 'th', '', h));
+        });
+        thd.appendChild(htr);
+        tbl.appendChild(thd);
+        const tbd = doc.createElement('tbody');
+        for (const c of cases) {
+          const tr = doc.createElement('tr');
+          tr.setAttribute('data-t27-mock-case', String(c.key || c.id || ''));
+          tr.setAttribute('data-t27-mock-passed', c.passed === true ? 'true' : 'false');
+          const assertions = Array.isArray(c.assertions) ? c.assertions : [];
+          const okCount = assertions.filter((a) => a.passed === true).length;
+          const tdStatus = doc.createElement('td');
+          tdStatus.appendChild(el(
+            doc,
+            'span',
+            `ops-comm-status-pill ${c.passed === true ? 'is-mint' : 'is-burgundy'}`,
+            c.passed === true ? `ĐẠT (${okCount}/${assertions.length})` : `LỖI (${okCount}/${assertions.length})`
+          ));
+          tr.append(
+            el(doc, 'td', '', `#${c.id ?? ''}`),
+            el(doc, 'td', '', c.title || c.key || '—'),
+            tdStatus,
+            el(doc, 'td', '', assertions.map((a) => a.label).join(' | ') || '—')
+          );
+          tbd.appendChild(tr);
+        }
+        tbl.appendChild(tbd);
+        tScroll.appendChild(tbl);
+        aWrap.appendChild(tScroll);
+      }
+
+      body.appendChild(aWrap);
+    }
+
+    details.appendChild(body);
+    return details;
+  }
+
   /* ==================== MAIN RENDER ==================== */
   function render() {
     if (destroyed) return;
@@ -4543,6 +4879,20 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     // NV007 Payment Accountant: ONLY minimalist 7-column approved payouts screen!
     if (isPaymentAccountant) {
       renderPaymentAccountantScreen();
+      return;
+    }
+
+    // IT Pilot: ONLY the T27 100% Mock Acceptance Verification screen (0 real KPI / Commission data!)
+    if (isItPilot) {
+      const itHero = el(doc, 'div', 'ops-comm-hero');
+      const itLeft = el(doc, 'div', 'ops-comm-hero-left');
+      itLeft.append(
+        el(doc, 'h1', 'ops-comm-hero-title', 'KPI & Hoa hồng'),
+        el(doc, 'span', 'ops-comm-live-lock-badge', 'Live đang khóa (Pilot)')
+      );
+      itHero.appendChild(itLeft);
+      root.appendChild(itHero);
+      root.appendChild(buildT27AuditCollapsibleSection());
       return;
     }
 
@@ -4624,38 +4974,38 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     // Render active main tab content
     if (activeMainTab === 'setup' && isFounder) {
       root.appendChild(buildSetupTabSection(monthlyData));
-      return;
-    }
-
-    if (activeMainTab === 'kpi') {
+    } else if (activeMainTab === 'kpi') {
       if (isSales) {
         const kpiRows = normalizeKpiBoardRows(kpiResponse, monthlyData);
         root.appendChild(buildPersonalKpiSection(kpiRows[0] || null, { showBackBtn: false }));
       } else {
         root.appendChild(buildCompanyOrBranchKpiSection(monthlyData));
       }
-      return;
-    }
-
-    // activeMainTab === 'commission'
-    if (isSales || isManager) {
+    } else if (isSales || isManager) {
+      // activeMainTab === 'commission' for Sales / Manager (personal only)
       root.appendChild(buildPersonalCommissionSection(monthlyData));
       // Backward compatibility for v6828 legacy Dashboard drill-down when Manager passes explicit params.status
       if (isManager && rawStatusParam && boardResponse && Array.isArray(boardResponse.orders) && boardResponse.orders.length > 0) {
         root.appendChild(buildOrderLevelReconciliationSection());
       }
-      return;
+    } else {
+      // Founder & NV005: Company Monthly Board (M03-05) + Independent Order-Level Reconciliation
+      root.appendChild(buildMonthlyBoardSection(monthlyData));
+      if (boardResponse && (Array.isArray(boardResponse.orders) || Array.isArray(boardResponse.byStaff) || Array.isArray(boardResponse.items))) {
+        root.appendChild(buildOrderLevelReconciliationSection());
+      }
     }
 
-    // Founder & NV005: Company Monthly Board (M03-05) + Independent Order-Level Reconciliation
-    root.appendChild(buildMonthlyBoardSection(monthlyData));
-    if (boardResponse && (Array.isArray(boardResponse.orders) || Array.isArray(boardResponse.byStaff) || Array.isArray(boardResponse.items))) {
-      root.appendChild(buildOrderLevelReconciliationSection());
+    // T27-M02 Collapsible Acceptance Block: strictly Founder only here (IT Pilot handled above; hidden 100% for Sales/Manager/Accountant/Product/CTV)
+    if (isFounder) {
+      root.appendChild(buildT27AuditCollapsibleSection());
     }
   }
 
   if (isPaymentAccountant) {
     await loadPaymentApprovedPayouts();
+  } else if (isItPilot) {
+    render();
   } else if (activeMainTab === 'setup' && isFounder) {
     await Promise.all([loadBoard(), loadPolicies()]);
   } else {
