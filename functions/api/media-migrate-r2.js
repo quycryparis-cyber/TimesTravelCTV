@@ -34,6 +34,112 @@ const DRIVE_ID_PATTERNS = [
   /docs\.google\.com\/uc\?[^#\s]*\bid=([A-Za-z0-9_-]{12,})/i
 ];
 
+/**
+ * Times Travel CTV v6.10.0 — Isolated Media Lane (portal_vault/{vk}/meta/media_thumbs)
+ *
+ * Writes hotel thumbnail / albumCount / mediaStatus metadata into a dedicated Firestore document
+ * completely decoupled from `meta/index` (owned exclusively by the Hotels Price Lane).
+ * Uses Firestore CAS (currentDocument.updateTime, 3 retries) + strictly additive Zero-Wipe merge.
+ */
+export async function upsertMediaThumbsLaneDoc({
+  fsBase,
+  vaultKey,
+  updatesByHotelId,
+  saToken,
+  fetcher = fetch,
+  nowIso = new Date().toISOString()
+} = {}) {
+  const vk = String(vaultKey || '').trim();
+  if (!vk || !fsBase || !saToken || !updatesByHotelId || typeof updatesByHotelId !== 'object') {
+    return { ok: false, skipped: true, reason: 'MISSING_ARGS' };
+  }
+  const incomingKeys = Object.keys(updatesByHotelId).filter((k) => HOTEL_ID_RE.test(String(k || '').trim()));
+  if (!incomingKeys.length) {
+    return { ok: true, skipped: true, updatedCount: 0 };
+  }
+
+  const lanePath = `portal_vault/${encodeURIComponent(vk)}/meta/media_thumbs`;
+  for (let casTry = 0; casTry < 3; casTry++) {
+    const rawRes = await fetcher(`${fsBase}/${lanePath}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${saToken}` }
+    }).catch(() => null);
+    if (!rawRes) return { ok: false, error: 'NETWORK_ERROR' };
+    if (rawRes.status !== 200 && rawRes.status !== 404) {
+      return { ok: false, status: rawRes.status, error: `FS_READ_${rawRes.status}` };
+    }
+
+    let prevMap = {};
+    let updateTime = '';
+    if (rawRes.status === 200) {
+      const rawJson = await rawRes.json().catch(() => null);
+      updateTime = String(rawJson?.updateTime || '');
+      const parsedDoc = rawJson ? parseFirestoreDoc(rawJson) : null;
+      if (parsedDoc && typeof parsedDoc.thumbsJson === 'string' && parsedDoc.thumbsJson.trim()) {
+        try {
+          const obj = JSON.parse(parsedDoc.thumbsJson);
+          if (obj && typeof obj === 'object' && !Array.isArray(obj)) prevMap = obj;
+        } catch {
+          prevMap = {};
+        }
+      }
+    }
+
+    const nextMap = { ...prevMap };
+    for (const hid of incomingKeys) {
+      const inc = updatesByHotelId[hid];
+      if (!inc || typeof inc !== 'object') continue;
+      const prev = (prevMap[hid] && typeof prevMap[hid] === 'object') ? prevMap[hid] : {};
+      const merged = { ...prev };
+
+      if (inc.manualPhotoLock !== undefined) merged.manualPhotoLock = Boolean(inc.manualPhotoLock);
+      if (inc.cardThumbUrl !== undefined && String(inc.cardThumbUrl || '').trim()) {
+        merged.cardThumbUrl = String(inc.cardThumbUrl).trim().slice(0, 1000);
+      }
+      const locked = merged.manualPhotoLock === true && inc.respectManualLock === true;
+      if (!locked && inc.thumbnail && String(inc.thumbnail).trim()) {
+        merged.thumbnail = String(inc.thumbnail).trim().slice(0, 1000);
+      }
+      if (inc.albumCount !== undefined && Number.isFinite(Number(inc.albumCount))) {
+        const cnt = Math.max(0, Math.floor(Number(inc.albumCount)));
+        merged.albumCount = cnt;
+        merged.ac = cnt;
+      }
+      if (inc.hasAlbum !== undefined) merged.hasAlbum = Boolean(inc.hasAlbum);
+      if (inc.ms && String(inc.ms).trim()) merged.ms = String(inc.ms).trim().slice(0, 32);
+      if (inc.mh && String(inc.mh).trim()) merged.mh = String(inc.mh).trim().slice(0, 64);
+      merged.updatedAt = String(inc.updatedAt || nowIso).slice(0, 40);
+      nextMap[hid] = merged;
+    }
+
+    const totalKeys = Object.keys(nextMap).length;
+    if (totalKeys === 0) return { ok: false, skipped: true, reason: 'ZERO_WIPE_GUARD' };
+
+    const rev = `mt-${Date.now()}`;
+    const patchFields = {
+      thumbsJson: JSON.stringify(nextMap),
+      revision: rev,
+      count: totalKeys,
+      updatedAt: nowIso
+    };
+    const maskQs = Object.keys(patchFields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+    const casQs = updateTime ? `&currentDocument.updateTime=${encodeURIComponent(updateTime)}` : '';
+    const patchRes = await fetcher(`${fsBase}/${lanePath}?${maskQs}${casQs}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: toFsFields(patchFields) })
+    }).catch(() => null);
+
+    if (patchRes && patchRes.ok) {
+      return { ok: true, revision: rev, updatedCount: incomingKeys.length, totalCount: totalKeys };
+    }
+    if (!patchRes || (patchRes.status !== 409 && patchRes.status !== 400 && patchRes.status !== 412)) {
+      return { ok: false, status: patchRes?.status || 0, error: 'FS_PATCH_FAILED' };
+    }
+  }
+  return { ok: false, error: 'CAS_CONFLICT_EXHAUSTED' };
+}
+
 export function extractDriveFolderId(rawUrl) {
   const s = String(rawUrl || '').trim();
   if (!s) return '';
@@ -601,11 +707,60 @@ export async function onRequestPost(context) {
     await fsPatchDoc(fsBase, `portal_media/${encodeURIComponent(hotelId)}`, mediaPatch, saToken, fetcher);
 
     let indexUpdated = false;
+    let mediaThumbsUpdated = false;
     let publicHash = '';
     if (isFinalChunk) {
+      const hiddenSet = new Set(Array.isArray(existingMedia?.hiddenIds) ? existingMedia.hiddenIds.map(String) : []);
+      const visibleDrive = mergedDrivePhotos.filter((p) => {
+        const pid = String(p?.id || '');
+        const did = String(p?.driveId || '');
+        return !hiddenSet.has(pid) && (!did || !hiddenSet.has(did));
+      });
+      const customCount = Array.isArray(existingMedia?.customUploads) ? existingMedia.customUploads.length : 0;
+      const totalVisible = visibleDrive.length + customCount;
+      const hasManualCoverOverride = Boolean(
+        existingMedia?.manualPhotoLock === true
+        || String(existingMedia?.coverId || '').trim()
+        || String(existingMedia?.cardThumbUrl || '').trim()
+        || (Array.isArray(existingMedia?.orderedUrls) && existingMedia.orderedUrls.length > 0)
+      );
+      const firstCustom = Array.isArray(existingMedia?.customUploads) && existingMedia.customUploads[0];
+      const firstCustomUrl = typeof firstCustom === 'string'
+        ? firstCustom
+        : String(firstCustom?.thumb || firstCustom?.url || '');
+      const autoThumb = !hasManualCoverOverride
+        ? (firstCustomUrl || String(visibleDrive[0]?.thumb || visibleDrive[0]?.url || ''))
+        : '';
+
       if (vaultKey) {
+        // v6.10.0 Lane 1 (Isolated Media Lane): Write authoritatively to portal_vault/{vk}/meta/media_thumbs first
+        // so bulk photo/R2 migrations NEVER contend with concurrent hotel price updates on meta/index!
+        const laneRes = await upsertMediaThumbsLaneDoc({
+          fsBase,
+          vaultKey,
+          saToken,
+          fetcher,
+          nowIso,
+          updatesByHotelId: {
+            [hotelId]: {
+              albumCount: totalVisible,
+              hasAlbum: totalVisible > 0 || Boolean(effectiveSourceUrl),
+              ms: effectiveStatus,
+              mh: mediaRev,
+              ...(autoThumb ? { thumbnail: autoThumb } : {}),
+              ...(String(existingMedia?.cardThumbUrl || '').trim() ? { cardThumbUrl: String(existingMedia.cardThumbUrl).trim() } : {}),
+              manualPhotoLock: hasManualCoverOverride,
+              respectManualLock: true,
+              updatedAt: nowIso
+            }
+          }
+        }).catch(() => ({ ok: false }));
+        mediaThumbsUpdated = Boolean(laneRes && laneRes.ok);
+
+        // Non-blocking backward-compatible mirror into meta/index (single-shot CAS: if Hotels Price Lane is writing,
+        // skip cleanly without retrying because meta/media_thumbs ALREADY persisted the authoritative media update!)
         const indexPath = `portal_vault/${encodeURIComponent(vaultKey)}/meta/index`;
-        for (let casTry = 0; casTry < 3; casTry++) {
+        for (let casTry = 0; casTry < 2; casTry++) {
           const rawIdxRes = await fetcher(`${fsBase}/${indexPath}`, {
             method: 'GET',
             headers: { Authorization: `Bearer ${saToken}` }
@@ -617,37 +772,16 @@ export async function onRequestPost(context) {
           if (!indexDoc || typeof indexDoc.itemsJson !== 'string') break;
           let items = [];
           try { items = JSON.parse(indexDoc.itemsJson || '[]'); } catch { items = []; }
-          // Zero-Wipe guard: never overwrite meta/index with an empty/corrupt list
           if (!Array.isArray(items) || items.length === 0) break;
           const target = items.find((it) => it && String(it.id || '') === hotelId);
           if (!target) break;
 
-          const hiddenSet = new Set(Array.isArray(existingMedia?.hiddenIds) ? existingMedia.hiddenIds.map(String) : []);
-          const visibleDrive = mergedDrivePhotos.filter((p) => {
-            const pid = String(p?.id || '');
-            const did = String(p?.driveId || '');
-            return !hiddenSet.has(pid) && (!did || !hiddenSet.has(did));
-          });
-          const customCount = Array.isArray(existingMedia?.customUploads) ? existingMedia.customUploads.length : 0;
-          const totalVisible = visibleDrive.length + customCount;
           target.albumCount = totalVisible;
           target.ac = totalVisible;
           target.hasAlbum = totalVisible > 0 || Boolean(effectiveSourceUrl);
           target.ms = effectiveStatus;
-
-          const hasManualCoverOverride = Boolean(
-            existingMedia?.manualPhotoLock === true
-            || String(existingMedia?.coverId || '').trim()
-            || String(existingMedia?.cardThumbUrl || '').trim()
-            || (Array.isArray(existingMedia?.orderedUrls) && existingMedia.orderedUrls.length > 0)
-          );
-          if (!hasManualCoverOverride) {
-            const firstCustom = Array.isArray(existingMedia?.customUploads) && existingMedia.customUploads[0];
-            const firstCustomUrl = typeof firstCustom === 'string'
-              ? firstCustom
-              : String(firstCustom?.thumb || firstCustom?.url || '');
-            const autoThumb = firstCustomUrl || String(visibleDrive[0]?.thumb || visibleDrive[0]?.url || '');
-            if (autoThumb) target.thumbnail = autoThumb;
+          if (!hasManualCoverOverride && autoThumb) {
+            target.thumbnail = autoThumb;
           }
 
           const rev = `r2-${Date.now()}`;
@@ -704,6 +838,7 @@ export async function onRequestPost(context) {
       trackedFolderIds,
       mediaStatus: effectiveStatus,
       mediaRev,
+      mediaThumbsUpdated,
       indexUpdated,
       ...(publicHash ? { publicHash } : {})
     });
@@ -1321,6 +1456,32 @@ export async function onRequestPost(context) {
       if (parsedIndex && vaultKey) {
         const r = rewriteDriveUrlsInAnyObject(parsedIndex, mirroredMap);
         if (r.changed) {
+          const thumbUpdates = {};
+          for (const it of (Array.isArray(r.val) ? r.val : [])) {
+            const hid = String(it?.id || '').trim();
+            if (!hid || !HOTEL_ID_RE.test(hid)) continue;
+            if (it.thumbnail && isR2MediaUrl(it.thumbnail)) {
+              thumbUpdates[hid] = {
+                thumbnail: it.thumbnail,
+                ...(Number.isFinite(Number(it.albumCount ?? it.ac)) ? { albumCount: Number(it.albumCount ?? it.ac) } : {}),
+                hasAlbum: Boolean(it.hasAlbum),
+                ...(it.ms ? { ms: String(it.ms) } : {}),
+                respectManualLock: true,
+                updatedAt: nowIso
+              };
+            }
+          }
+          if (Object.keys(thumbUpdates).length) {
+            const laneRes = await upsertMediaThumbsLaneDoc({
+              fsBase,
+              vaultKey,
+              updatesByHotelId: thumbUpdates,
+              saToken,
+              fetcher,
+              nowIso
+            }).catch(() => ({ ok: false }));
+            if (laneRes && laneRes.ok) updatedDocs.push('meta/media_thumbs');
+          }
           const rev = `r2-${Date.now()}`;
           await fsPatchDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/index`, {
             itemsJson: JSON.stringify(r.val),

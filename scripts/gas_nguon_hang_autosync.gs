@@ -99,6 +99,41 @@ function timesNguonHangRetryOnce_() {
   return ttNguonHangSyncEmailsNow_('retry_once');
 }
 
+function ttNguonHangAcquireLaneLock_(laneName, waitMs, ttlSec) {
+  var lockKey = 'TT_NH_LANE_LOCK_' + String(laneName || 'EMAILS').toUpperCase();
+  var token = Utilities.getUuid();
+  var cache = CacheService.getScriptCache();
+  var deadline = Date.now() + Math.max(0, Number(waitMs || TT_NGUON_HANG_CFG.LOCK_WAIT_MS));
+  var ttl = Math.max(45, Number(ttlSec || 90));
+  while (true) {
+    var micro = LockService.getDocumentLock();
+    if (micro.tryLock(2000)) {
+      try {
+        if (!cache.get(lockKey)) {
+          cache.put(lockKey, token, ttl);
+          return { acquired: true, token: token, lockKey: lockKey };
+        }
+      } finally {
+        micro.releaseLock();
+      }
+    }
+    if (Date.now() >= deadline) return { acquired: false, token: '', lockKey: lockKey };
+    Utilities.sleep(400);
+  }
+}
+
+function ttNguonHangReleaseLaneLock_(lease) {
+  if (!lease || !lease.token || !lease.lockKey) return;
+  var micro = LockService.getDocumentLock();
+  if (micro.tryLock(2000)) {
+    try {
+      var cache = CacheService.getScriptCache();
+      if (cache.get(lease.lockKey) === lease.token) cache.remove(lease.lockKey);
+    } catch (_) {}
+    finally { micro.releaseLock(); }
+  }
+}
+
 function ttNguonHangSyncEmailsNow_(sourceTag) {
   var cache = CacheService.getScriptCache();
   var debounceKey = 'TT_NH_EMAIL_SYNC_DEBOUNCE';
@@ -106,10 +141,10 @@ function ttNguonHangSyncEmailsNow_(sourceTag) {
     ttNguonHangScheduleRetryOnce_();
     return { skipped: true, reason: 'DEBOUNCED_15S_RETRY_SCHEDULED' };
   }
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(TT_NGUON_HANG_CFG.LOCK_WAIT_MS)) {
+  var lease = ttNguonHangAcquireLaneLock_('SUPPLIER_EMAILS', TT_NGUON_HANG_CFG.LOCK_WAIT_MS, 90);
+  if (!lease.acquired) {
     ttNguonHangScheduleRetryOnce_();
-    return { skipped: true, reason: 'LOCK_BUSY_RETRY_SCHEDULED' };
+    return { skipped: true, reason: 'LANE_LOCK_BUSY_RETRY_SCHEDULED' };
   }
   try {
     cache.put(debounceKey, '1', TT_NGUON_HANG_CFG.DEBOUNCE_SEC);
@@ -121,7 +156,7 @@ function ttNguonHangSyncEmailsNow_(sourceTag) {
     Logger.log('[TT NguonHang EmailSync] ' + sourceTag + ' -> HTTP ' + res.status + ' ' + JSON.stringify(res.json || res.text));
     return res;
   } finally {
-    lock.releaseLock();
+    ttNguonHangReleaseLaneLock_(lease);
   }
 }
 

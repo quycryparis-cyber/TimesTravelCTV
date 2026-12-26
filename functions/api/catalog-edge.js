@@ -131,6 +131,36 @@ export function isIgnoredHiddenHotelItem(item, dynamicHiddenGidsSet = null) {
  * The 19 (#18 P1) + The 20 (#6) + v6.8.37 (#3.6): Filter out deprecated/hidden tabs (static + dynamic),
  * normalize compact effectiveRateWindows on index items, and align minPrice with active non-expired windows.
  */
+/**
+ * Times Travel CTV v6.10.0 — Merge Isolated Media Lane (`meta/media_thumbs`) on top of `meta/index`.
+ * Strictly additive & Zero-Wipe: never blanks an existing non-empty thumbnail; falls back cleanly to `meta/index`.
+ */
+export function mergeMediaThumbsIntoIndexItems(items = [], thumbsMap = null) {
+  if (!Array.isArray(items) || !thumbsMap || typeof thumbsMap !== 'object' || Array.isArray(thumbsMap)) {
+    return Array.isArray(items) ? items : [];
+  }
+  return items.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const id = String(item.id || item.publicId || '').trim();
+    const ov = id ? thumbsMap[id] : null;
+    if (!ov || typeof ov !== 'object') return item;
+    const nextThumb = String(ov.cardThumbUrl || ov.thumbnail || item.thumbnail || '').trim() || item.thumbnail || null;
+    const nextCount = Number.isFinite(Number(ov.albumCount ?? ov.ac))
+      ? Math.max(0, Math.floor(Number(ov.albumCount ?? ov.ac)))
+      : (item.albumCount ?? item.ac ?? 0);
+    return {
+      ...item,
+      thumbnail: nextThumb,
+      ...(ov.cardThumbUrl ? { cardThumbUrl: String(ov.cardThumbUrl) } : {}),
+      albumCount: nextCount,
+      ac: nextCount,
+      hasAlbum: ov.hasAlbum !== undefined ? Boolean(ov.hasAlbum) : (item.hasAlbum || nextCount > 0),
+      ms: ov.ms ? String(ov.ms) : item.ms,
+      mh: ov.mh ? String(ov.mh) : item.mh
+    };
+  });
+}
+
 export function normalizeIndexItemsWithEffectiveWindows(items = [], todayIso = todayVnIsoEdge(), dynamicHiddenGidsSet = null) {
   if (!Array.isArray(items)) return [];
   const today = ISO_DATE_RX.test(String(todayIso || '').slice(0, 10)) ? String(todayIso).slice(0, 10) : todayVnIsoEdge();
@@ -817,8 +847,9 @@ export async function onRequestGet(context) {
         bypassRead: allowFreshBypass,
         loader: async () => {
           const sa = await getSa();
-          const [doc, dynamicGids] = await Promise.all([
+          const [doc, mediaThumbsDoc, dynamicGids] = await Promise.all([
             fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/index`, sa, fetcher),
+            fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/media_thumbs`, sa, fetcher).catch(() => null),
             loadDynamicHiddenTabGids({
               fsBase,
               vaultKey,
@@ -831,15 +862,21 @@ export async function onRequestGet(context) {
           ]);
           if (!doc || typeof doc.itemsJson !== 'string') return { ok: false, error: 'INDEX_EMPTY' };
           const rawItems = JSON.parse(doc.itemsJson);
+          let mediaThumbsMap = null;
+          if (mediaThumbsDoc && typeof mediaThumbsDoc.thumbsJson === 'string' && mediaThumbsDoc.thumbsJson.trim()) {
+            try { mediaThumbsMap = JSON.parse(mediaThumbsDoc.thumbsJson); } catch { mediaThumbsMap = null; }
+          }
+          const mergedItems = mergeMediaThumbsIntoIndexItems(rawItems, mediaThumbsMap);
           const dynamicHiddenGidsSet = new Set([...dynamicGids, ...extractHiddenTabGidsFromDocs(doc)]);
           return {
             ok: true,
             revision: String(doc.revision || doc.updatedAt || 'fs-1'),
             indexHash: String(doc.indexHash || doc.revision || doc.updatedAt || ''),
+            mediaThumbsRevision: String(mediaThumbsDoc?.revision || ''),
             schemaVersion: Number(doc.schemaVersion || 0),
             updatedAt: doc.updatedAt || null,
             hiddenTabGids: Array.from(dynamicHiddenGidsSet),
-            items: normalizeIndexItemsWithEffectiveWindows(rawItems, todayVnIsoEdge(), dynamicHiddenGidsSet)
+            items: normalizeIndexItemsWithEffectiveWindows(mergedItems, todayVnIsoEdge(), dynamicHiddenGidsSet)
           };
         }
       });

@@ -18,6 +18,7 @@ import {
 } from '../_lib/edgeAuth.js';
 import { assertMediaWriteAuthorized } from '../_lib/opsPolicyGuards.js';
 import { invalidatePublicEdgeCaches } from './catalog-edge.js';
+import { upsertMediaThumbsLaneDoc } from './media-migrate-r2.js';
 
 const HOTEL_ID_RE = /^[a-z0-9_-]{1,80}$/i;
 const SPILLOVER_THRESHOLD_BYTES = 750 * 1024;
@@ -614,6 +615,27 @@ export async function onRequestPost(context) {
   }
 
   const vaultKey = String(env?.CTV_VAULT_KEY || '').trim();
+  // v6.10.0 Lane 1 (Isolated Media Lane): Mirror manual Web cover/thumb update into portal_vault/{vk}/meta/media_thumbs
+  if (vaultKey && finalSlimEntry) {
+    await upsertMediaThumbsLaneDoc({
+      fsBase,
+      vaultKey,
+      saToken,
+      fetcher,
+      nowIso,
+      updatesByHotelId: {
+        [hotelId]: {
+          ...(finalSlimEntry.thumbnail ? { thumbnail: finalSlimEntry.thumbnail } : {}),
+          ...(finalSlimEntry.cardThumbUrl ? { cardThumbUrl: finalSlimEntry.cardThumbUrl } : {}),
+          manualPhotoLock: finalSlimEntry.manualPhotoLock === true,
+          respectManualLock: false,
+          mh: mediaRev,
+          hasAlbum: true,
+          updatedAt: nowIso
+        }
+      }
+    }).catch(() => {});
+  }
   await invalidatePublicEdgeCaches({ edgeCache, vaultKey, hotelId });
 
   return jsonResponse({
