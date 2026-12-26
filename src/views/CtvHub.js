@@ -27,7 +27,79 @@ export const FAVORITE_COPY = Object.freeze({
   pushTemplate: (hotelName) => `${hotelName} có cập nhật mới. Mở Times để xem nhé.`
 });
 
+export const CTV_TIER_BENEFITS_V6107 = Object.freeze([
+  Object.freeze({
+    key: 'SILVER',
+    label: 'Bạc',
+    fullLabel: 'Hạng Bạc',
+    minPoints: 0,
+    minPointsText: '0 điểm',
+    webPointsPerNight: 5,
+    webRateText: '5 điểm/đêm',
+    birthdayVoucherVnd: 50000,
+    birthdayVoucherText: '50.000đ',
+    locked: false,
+    comingSoon: false
+  }),
+  Object.freeze({
+    key: 'GOLD',
+    label: 'Vàng',
+    fullLabel: 'Hạng Vàng',
+    minPoints: 200,
+    minPointsText: '200 điểm',
+    webPointsPerNight: 6,
+    webRateText: '6 điểm/đêm',
+    birthdayVoucherVnd: 100000,
+    birthdayVoucherText: '100.000đ',
+    locked: false,
+    comingSoon: false
+  }),
+  Object.freeze({
+    key: 'DIAMOND',
+    label: 'Kim cương',
+    fullLabel: 'Hạng Kim cương',
+    minPoints: 1000,
+    minPointsText: '1.000 điểm',
+    webPointsPerNight: 7,
+    webRateText: '7 điểm/đêm',
+    birthdayVoucherVnd: 200000,
+    birthdayVoucherText: '200.000đ',
+    locked: false,
+    comingSoon: false
+  }),
+  Object.freeze({
+    key: 'PLATINUM',
+    label: 'Platinum',
+    fullLabel: 'Hạng Platinum',
+    minPoints: null,
+    minPointsText: 'Sắp ra mắt',
+    webPointsPerNight: null,
+    webRateText: 'Sắp ra mắt',
+    birthdayVoucherVnd: null,
+    birthdayVoucherText: 'Sắp ra mắt',
+    locked: true,
+    comingSoon: true
+  })
+]);
+
+export const OUTSIDE_WEB_LOYALTY_NOTE_VI = 'Đặt ngoài Web: 1 điểm/đêm phòng, áp dụng cho mọi hạng.';
+
 export const DEFAULT_CTV_VOUCHER_PROGRAMS = Object.freeze({
+  BIRTHDAY: Object.freeze({
+    id: 'voucher_birthday_ctv',
+    sourceType: 'BIRTHDAY',
+    title: 'Voucher Sinh nhật CTV',
+    valueByTierVnd: Object.freeze({
+      SILVER: 50000,
+      GOLD: 100000,
+      DIAMOND: 200000
+    }),
+    minOrderVnd: 1000000,
+    expiryDays: 30,
+    productScope: 'HOTEL_VILLA_COMBO',
+    scopeLabel: 'Khách sạn / Villa / Combo · Đơn từ 1.000.000đ · Chỉ áp trên Web',
+    enabled: true
+  }),
   WELCOME: Object.freeze({
     id: 'voucher_welcome_200k',
     sourceType: 'WELCOME',
@@ -128,6 +200,10 @@ export function renderCtvVoucherVaultPanel(container, {
   const redeemLockedByDebt = pointDebt > 0;
 
   const vp = voucherPrograms && typeof voucherPrograms === 'object' ? voucherPrograms : {};
+  const birthdayCfg = {
+    ...DEFAULT_CTV_VOUCHER_PROGRAMS.BIRTHDAY,
+    ...(vp.BIRTHDAY || vp.birthday || {})
+  };
   const welcomeCfg = {
     ...DEFAULT_CTV_VOUCHER_PROGRAMS.WELCOME,
     ...(vp.WELCOME || vp.welcome || {})
@@ -148,18 +224,26 @@ export function renderCtvVoucherVaultPanel(container, {
 
   const head = mkNode('div', undefined, 'tt-vault-head');
   head.append(
-    mkNode('h3', 'Kho ưu đãi CTV'),
-    mkNode('p', `${tierLabel} · Tách riêng 2 nguồn ưu đãi (Voucher Chào mừng 60 ngày & Đổi điểm lấy Voucher 180 ngày).`, 'p4note')
+    mkNode('h3', 'Kho ưu đãi CTV (Chỉ áp dụng khi tự đặt trên Web)'),
+    mkNode('p', `${tierLabel} · Voucher Sinh nhật (30 ngày, đơn >= 1.000.000đ), Voucher Chào mừng (60 ngày) & Đổi điểm lấy Voucher (180 ngày).`, 'p4note')
   );
   vault.append(head);
+
+  const webOnlyRules = mkNode(
+    'p',
+    'Quy định áp dụng (Web-only): CTV đăng nhập tự chọn trực tiếp khi đặt trên Web · Tối đa 1 voucher/đơn · Không cộng dồn · Không quy đổi tiền mặt và không trả lại tiền thừa.',
+    'p4note tt-vault-web-rules'
+  );
+  webOnlyRules.setAttribute('data-ctv-voucher-rules', '1');
+  vault.append(webOnlyRules);
 
   if (showPointCounters) {
     const statGrid = mkNode('div', undefined, 'tt-loyalty-stats tt-vault-points-grid');
     statGrid.setAttribute('data-ctv-points-summary', '1');
     statGrid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:10px 0';
     for (const [statKey, statLabel, statValue, subHint] of [
-      ['tier-points', 'Điểm xét hạng', String(tierPoints), tierLabel],
-      ['usable', 'Điểm khả dụng', String(usablePoints), formatVndDot(usablePoints * pointValue)],
+      ['tier-points', 'Điểm xếp hạng', String(tierPoints), `${tierLabel} · Không giảm khi đổi điểm`],
+      ['usable', 'Điểm khả dụng', String(usablePoints), `${formatVndDot(usablePoints * pointValue)} · Đổi voucher 50/100/150/200đ`],
       ['pending', 'Điểm chờ', String(pendingPoints), 'Cộng sau check-out & thu đủ 100%']
     ]) {
       const box = mkNode('div', undefined, 'tt-loyalty-stat');
@@ -187,6 +271,17 @@ export function renderCtvVoucherVaultPanel(container, {
 
   const sourcesWrap = mkNode('div', undefined, 'tt-vault-sources');
   sourcesWrap.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin:12px 0';
+
+  // Source 0: Voucher Sinh nhật CTV (BDAY<YYYY>-<MaCTV>, 30 ngày, đơn >= 1.000.000đ, chỉ áp trên Web)
+  const bdayCard = mkNode('article', undefined, 'catalog-card tt-vault-source-card');
+  bdayCard.setAttribute('data-voucher-source', 'BIRTHDAY');
+  bdayCard.setAttribute('data-program-enabled', birthdayCfg.enabled === false ? 'false' : 'true');
+  bdayCard.append(
+    mkNode('strong', birthdayCfg.title || 'Voucher Sinh nhật CTV'),
+    mkNode('p', 'Bạc: 50.000đ · Vàng: 100.000đ · Kim cương: 200.000đ (Platinum: Sắp ra mắt).', 'p4note'),
+    mkNode('p', `Mã tự cấp theo định dạng BDAY<YYYY>-<MaCTV> · Hạn dùng ${Number(birthdayCfg.expiryDays || 30)} ngày từ ngày sinh · Đơn Khách sạn/Villa/Combo từ ${formatVndDot(birthdayCfg.minOrderVnd || 1000000)} · Chỉ CTV tự chọn trên Web (1 voucher/đơn, 1 lần/năm).`, 'p4note')
+  );
+  sourcesWrap.append(bdayCard);
 
   // Source 1: Voucher Chào mừng 200.000đ (60 ngày · Quỹ Commit/Voucher)
   const welcomeCard = mkNode('article', undefined, 'catalog-card tt-vault-source-card');
@@ -266,10 +361,16 @@ export function renderCtvVoucherVaultPanel(container, {
     for (const v of vList) {
       if (!v || typeof v !== 'object') continue;
       const st = resolveVoucherDisplayState(v, nowMs);
-      const srcType = String(v.sourceType || '').toUpperCase() === 'WELCOME' ? 'WELCOME' : 'POINT_REDEEM';
-      const srcBadge = srcType === 'WELCOME'
-        ? 'Chào mừng · 60 ngày · Quỹ Commit/Voucher'
-        : 'Đổi điểm · 180 ngày · Toàn hệ thống';
+      const codeStr = String(v.voucherCode || v.code || '').trim();
+      const rawSrc = String(v.sourceType || '').toUpperCase();
+      const srcType = (rawSrc === 'BIRTHDAY' || /^BDAY\d{4}-/i.test(codeStr))
+        ? 'BIRTHDAY'
+        : (rawSrc === 'WELCOME' ? 'WELCOME' : 'POINT_REDEEM');
+      const srcBadge = srcType === 'BIRTHDAY'
+        ? 'Sinh nhật · 30 ngày · Đơn >= 1.000.000đ · Chỉ áp trên Web'
+        : (srcType === 'WELCOME'
+          ? 'Chào mừng · 60 ngày · Quỹ Commit/Voucher'
+          : 'Đổi điểm · 180 ngày · Toàn hệ thống');
       const card = mkNode('article', undefined, 'catalog-card tt-voucher-item');
       card.setAttribute('data-voucher-id', String(v.id || v.voucherCode || v.code || ''));
       card.setAttribute('data-voucher-source', srcType);
@@ -277,7 +378,7 @@ export function renderCtvVoucherVaultPanel(container, {
 
       const top = mkNode('div', undefined, 'tt-fav-top');
       top.append(
-        mkNode('strong', v.title || v.name || (srcType === 'WELCOME' ? 'Voucher Chào mừng 200.000đ' : 'Voucher Times Travel')),
+        mkNode('strong', v.title || v.name || (srcType === 'BIRTHDAY' ? 'Voucher Sinh nhật CTV' : (srcType === 'WELCOME' ? 'Voucher Chào mừng 200.000đ' : 'Voucher Times Travel'))),
         mkNode('span', st.label, st.isUrgent ? 'quote-alert tt-voucher-status-pill' : 'tt-status-chip tt-voucher-status-pill')
       );
       card.append(top);
@@ -289,7 +390,6 @@ export function renderCtvVoucherVaultPanel(container, {
         card.append(holdEl);
       }
 
-      const codeStr = String(v.voucherCode || v.code || '').trim();
       if (codeStr) {
         const cRow = mkNode('div', undefined, 'p4controls');
         cRow.append(mkNode('span', codeStr, 'tt-voucher-code'));
@@ -1054,50 +1154,136 @@ export function renderCtvCorner(host, {
       const pointDebt = Math.max(0, Number(summary.pointDebt ?? 0));
       // v6.8.13 (#5): Điểm chờ = đã ghi nhận nhưng chỉ chuyển sang khả dụng sau check-out + đối soát thu đủ 100%.
       const pendingPoints = Math.max(0, Number(summary.pendingPoints ?? 0));
-      const tierInfo = summary.tierLabel
-        ? { key: String(summary.tierKey || summary.tier || 'SILVER'), label: String(summary.tierLabel) }
-        : (resolveCtvTier(tierPoints, cfg) || { key: 'SILVER', label: 'Hạng Bạc' });
-      const tierDisplayList = Array.isArray(summary.tiers) && summary.tiers.length
-        ? summary.tiers
-        : (Array.isArray(cfg.tiers) ? cfg.tiers : []);
-      const tierRuleText = tierDisplayList
-        .map((t) => `${t.label}: ${t.configured === false ? 'Chưa cấu hình' : (Number(t.minPoints) > 0 ? `>= ${t.minPoints} điểm` : '0 điểm')}`)
-        .join(' · ');
-      const unconfiguredTiers = tierDisplayList.filter((t) => t && t.key !== 'SILVER' && t.configured === false);
-      const nextTierInfo = summary.nextTier || null;
-      const progressText = nextTierInfo
-        ? `Còn ${Math.max(0, Number(summary.pointsToNextTier ?? 0))} điểm xét hạng nữa để lên ${nextTierInfo.label}.`
-        : (unconfiguredTiers.length
-          ? unconfiguredTiers.map((t) => `${t.label}: Chưa cấu hình`).join(' · ')
-          : 'Bạn đang ở hạng cao nhất hiện có.');
+      const activeUnlockedTiers = CTV_TIER_BENEFITS_V6107.filter((t) => !t.locked);
+      const resolvedTierObj = summary.tierLabel
+        ? { key: String(summary.tierKey || summary.tier || 'SILVER').toUpperCase(), label: String(summary.tierLabel) }
+        : (() => {
+            const matched = [...activeUnlockedTiers].reverse().find((t) => tierPoints >= t.minPoints) || activeUnlockedTiers[0];
+            return { key: matched.key, label: matched.fullLabel };
+          })();
+      const tierInfo = resolvedTierObj || resolveCtvTier(tierPoints, cfg) || { key: 'SILVER', label: 'Hạng Bạc' };
+      const nextUnlockedTier = summary.nextTier
+        || activeUnlockedTiers.find((t) => t.minPoints > tierPoints)
+        || null;
+      const pointsToNext = nextUnlockedTier
+        ? Math.max(0, Number(summary.pointsToNextTier ?? (Number(nextUnlockedTier.minPoints || 0) - tierPoints)))
+        : 0;
+      const progressText = nextUnlockedTier
+        ? `Còn ${pointsToNext} điểm xếp hạng nữa để lên ${nextUnlockedTier.fullLabel || nextUnlockedTier.label}.`
+        : 'Bạn đang ở hạng Kim cương cao nhất đang mở (Platinum: Sắp ra mắt).';
 
       const walletCard = el('article', undefined, 'p4block tt-loyalty-wallet');
       walletCard.setAttribute('data-ctv-loyalty-wallet', '1');
-      walletCard.append(
-        el('div', `${tierInfo.label} · ${usablePoints} điểm khả dụng`, 'tt-loyalty-wallet-head'),
-        el('p', `Giá trị quy đổi: ${formatVndDot(usablePoints * pointValue)} (1 điểm = ${formatVndDot(pointValue)} · Tích ${webPointsRate} điểm / đêm phòng cho đơn đặt qua Web từ ${webEffVi}, đơn trước ${webEffVi} giữ mức ${legacyWebPointsRate} điểm / đêm phòng không hồi tố, và ${outsideWebPointsRate} điểm / đêm phòng cho đơn đặt ngoài Web — chỉ tính phòng khách sạn/villa sau khi hoàn tất & đối soát thu đủ).`, 'p4note'),
-        el('p', `Điểm xét hạng: ${tierPoints} điểm (${tierRuleText || 'Hạng Bạc: 0 điểm'}).`, 'p4note')
+
+      const walletHeadRow = el('div', undefined, 'tt-loyalty-wallet-head');
+      walletHeadRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap';
+      walletHeadRow.append(el('strong', `${tierInfo.label} · ${usablePoints} điểm khả dụng`));
+
+      const helpWrap = el('span', undefined, 'tt-loyalty-help-wrap');
+      helpWrap.style.cssText = 'position:relative;display:inline-flex;align-items:center';
+      const helpBtn = btn('?', null, 'action soft tt-loyalty-help-btn');
+      helpBtn.setAttribute('data-ctv-loyalty-help-btn', '1');
+      helpBtn.setAttribute('aria-label', 'Giải thích quy tắc tích điểm và ưu đãi CTV');
+      helpBtn.setAttribute('aria-expanded', 'false');
+      helpBtn.style.cssText = 'width:26px;height:26px;min-width:26px;padding:0;border-radius:999px;font-weight:800;font-size:13px;line-height:1';
+      const helpPopover = el('div', undefined, 'tt-loyalty-help-popover');
+      helpPopover.setAttribute('data-ctv-loyalty-help-popover', '1');
+      helpPopover.setAttribute('role', 'region');
+      helpPopover.hidden = true;
+      helpPopover.style.cssText = 'margin:8px 0;padding:10px 12px;border:1px solid #D9CFC4;border-radius:10px;background:#FFFDF9;font-size:13px;line-height:1.5';
+      const helpList = el('ul', undefined, 'tt-policy-list');
+      helpList.append(
+        el('li', 'Tích điểm đặt trên Web theo hạng: Bạc 5 điểm/đêm · Vàng 6 điểm/đêm · Kim cương 7 điểm/đêm (Platinum sắp ra mắt).'),
+        el('li', OUTSIDE_WEB_LOYALTY_NOTE_VI),
+        el('li', 'Điểm xếp hạng không giảm khi đổi điểm; Điểm khả dụng dùng đổi voucher 50/100/150/200 điểm (1 điểm = 1.000đ).'),
+        el('li', 'Voucher sinh nhật (BDAY<YYYY>-<MaCTV>): hạn dùng 30 ngày kể từ ngày sinh, áp dụng đơn Khách sạn/Villa/Combo >= 1.000.000đ.'),
+        el('li', 'Ưu đãi chỉ do CTV tự chọn trực tiếp khi đặt trên Web; tối đa 1 voucher/đơn, không cộng dồn, không quy đổi tiền mặt hay trả lại tiền thừa.')
       );
+      helpPopover.append(el('strong', 'Hướng dẫn nhanh Điểm & Ưu đãi CTV'), helpList);
+      helpBtn.onclick = () => {
+        const nextOpen = helpPopover.hidden;
+        helpPopover.hidden = !nextOpen;
+        helpBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+      };
+      helpWrap.append(helpBtn);
+      walletHeadRow.append(helpWrap);
+
+      walletCard.append(
+        walletHeadRow,
+        helpPopover,
+        el('p', `Giá trị quy đổi: ${formatVndDot(usablePoints * pointValue)} (1 điểm = ${formatVndDot(pointValue)} · Tích ${webPointsRate}/6/7 điểm / đêm phòng theo hạng cho đơn đặt qua Web từ ${webEffVi}, đơn trước ${webEffVi} giữ mức ${legacyWebPointsRate} điểm / đêm phòng không hồi tố, và ${outsideWebPointsRate} điểm / đêm phòng cho đơn đặt ngoài Web — chỉ tính phòng khách sạn/villa sau khi hoàn tất & đối soát thu đủ).`, 'p4note'),
+        el('p', `Điểm xếp hạng: ${tierPoints} điểm (không giảm khi đổi điểm · Bạc 0 điểm · Vàng 200 điểm · Kim cương 1.000 điểm · Platinum: Sắp ra mắt).`, 'p4note')
+      );
+
+      // IMG_31: Bảng quyền lợi 4 cột (Bạc / Vàng / Kim cương / Platinum khóa "Sắp ra mắt")
+      const tierTableWrap = el('div', undefined, 'tt-loyalty-tier-benefits');
+      tierTableWrap.setAttribute('data-ctv-tier-benefits-table', '1');
+      tierTableWrap.style.cssText = 'margin:12px 0';
+      tierTableWrap.append(el('strong', 'Bảng quyền lợi theo hạng CTV'));
+      const tierColsGrid = el('div', undefined, 'tt-loyalty-tier-grid');
+      tierColsGrid.style.cssText = 'display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:8px';
+      for (const tCol of CTV_TIER_BENEFITS_V6107) {
+        const isCurrent = !tCol.locked && tierInfo.key === tCol.key;
+        const card = el('div', undefined, 'tt-loyalty-tier-col' + (isCurrent ? ' is-current' : '') + (tCol.locked ? ' is-locked' : ''));
+        card.setAttribute('data-tier-col', tCol.key);
+        card.setAttribute('data-tier-locked', tCol.locked ? 'true' : 'false');
+        card.style.cssText = tCol.locked
+          ? 'border:1px dashed #CBD5E1;border-radius:12px;padding:10px 12px;background:#F8FAFC;color:#475569'
+          : (isCurrent
+            ? 'border:2px solid #9F1239;border-radius:12px;padding:10px 12px;background:#FFF7F8'
+            : 'border:1px solid #E8E2DA;border-radius:12px;padding:10px 12px;background:#FFFFFF');
+        const colHead = el('div');
+        colHead.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px';
+        colHead.append(el('strong', tCol.label));
+        if (tCol.locked) {
+          const lockTag = el('span', 'Sắp ra mắt', 'tt-status-chip');
+          lockTag.setAttribute('data-tier-coming-soon', '1');
+          colHead.append(lockTag);
+        } else if (isCurrent) {
+          colHead.append(el('span', 'Hạng hiện tại', 'tt-status-chip'));
+        }
+        card.append(colHead);
+        if (tCol.locked) {
+          card.append(
+            el('div', 'Sắp ra mắt', 'p4note'),
+            el('div', 'Quyền lợi đang được hoàn thiện.', 'p4note')
+          );
+        } else {
+          card.append(
+            el('div', `Ngưỡng: ${tCol.minPointsText}`, 'p4note'),
+            el('div', `Đặt Web: ${tCol.webRateText}`),
+            el('div', `Voucher sinh nhật: ${tCol.birthdayVoucherText}`)
+          );
+        }
+        tierColsGrid.append(card);
+      }
+      tierTableWrap.append(tierColsGrid);
+      const outsideNote = el('p', OUTSIDE_WEB_LOYALTY_NOTE_VI, 'p4note tt-loyalty-outside-note');
+      outsideNote.setAttribute('data-ctv-outside-web-note', '1');
+      outsideNote.style.cssText = 'margin:8px 0 0;font-weight:600';
+      tierTableWrap.append(outsideNote);
+      walletCard.append(tierTableWrap);
+
       const pointsGuideBox = el('div', undefined, 'tt-loyalty-points-guide');
       pointsGuideBox.setAttribute('data-ctv-loyalty-points-guide', '1');
       pointsGuideBox.style.cssText = 'border:1px solid #E8E2DA;border-radius:10px;padding:10px 12px;background:#FAF8F5;margin:8px 0';
       const pointsGuideTitle = el('strong', 'Quy tắc tích điểm CTV');
       const pointsGuideList = el('ul', undefined, 'tt-policy-list');
       pointsGuideList.append(
-        el('li', `Đơn đặt qua Web từ ${webEffVi}: ${webPointsRate} điểm / đêm phòng (chỉ tính phòng khách sạn/villa; ví dụ 2 phòng × 3 đêm = ${sampleWebPts} điểm = ${formatVndDot(sampleWebPts * pointValue)}).`),
+        el('li', `Đơn đặt qua Web từ ${webEffVi}: ${webPointsRate} điểm / đêm phòng cho hạng Bạc (Vàng 6 điểm/đêm · Kim cương 7 điểm/đêm; chỉ tính phòng khách sạn/villa; ví dụ hạng Bạc 2 phòng × 3 đêm = ${sampleWebPts} điểm = ${formatVndDot(sampleWebPts * pointValue)}).`),
         el('li', `Đơn đặt qua Web trước ${webEffVi}: áp mức cũ ${legacyWebPointsRate} điểm / đêm phòng (bất biến, không hồi tố).`),
-        el('li', `Đơn đặt ngoài Web: ${outsideWebPointsRate} điểm / đêm phòng (chỉ tính phòng khách sạn/villa).`),
-        el('li', `Quy đổi giá trị tham chiếu: 1 điểm = ${formatVndDot(pointValue)}.`)
+        el('li', `Đơn đặt ngoài Web: ${outsideWebPointsRate} điểm / đêm phòng (áp dụng cho mọi hạng; chỉ tính phòng khách sạn/villa).`),
+        el('li', `Quy đổi giá trị tham chiếu: 1 điểm = ${formatVndDot(pointValue)} (đổi voucher 50/100/150/200 điểm từ Điểm khả dụng; Điểm xếp hạng không bị giảm khi đổi điểm).`)
       );
       pointsGuideBox.append(pointsGuideTitle, pointsGuideList);
       walletCard.append(pointsGuideBox);
       const statGrid = el('div', undefined, 'tt-loyalty-stats');
       statGrid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:10px 0';
-      for (const [statKey, statLabel, statValue] of [
-        ['usable', 'Điểm khả dụng', String(usablePoints)],
-        ['pending', 'Điểm chờ', String(pendingPoints)],
-        ['tier-points', 'Điểm xét hạng', String(tierPoints)],
-        ['tier', 'Hạng hiện tại', tierInfo.label]
+      for (const [statKey, statLabel, statValue, statHint] of [
+        ['tier-points', 'Điểm xếp hạng', String(tierPoints), 'Không giảm khi đổi điểm'],
+        ['usable', 'Điểm khả dụng', String(usablePoints), `Đổi voucher 50/100/150/200đ · 1 điểm = ${formatVndDot(pointValue)}`],
+        ['pending', 'Điểm chờ', String(pendingPoints), 'Cộng sau check-out & đối soát thu đủ'],
+        ['tier', 'Hạng hiện tại', tierInfo.label, 'Platinum: Sắp ra mắt']
       ]) {
         const box = el('div', undefined, 'tt-loyalty-stat');
         box.setAttribute('data-ctv-loyalty-stat', statKey);
@@ -1105,7 +1291,7 @@ export function renderCtvCorner(host, {
         const lbl = el('div', statLabel, 'p4note');
         const val = el('strong', statValue);
         val.style.cssText = 'display:block;font-size:18px;margin-top:2px';
-        box.append(lbl, val);
+        box.append(lbl, val, el('small', statHint, 'p4note'));
         statGrid.append(box);
       }
       walletCard.append(statGrid);
@@ -1113,7 +1299,11 @@ export function renderCtvCorner(host, {
       pendingNote.setAttribute('data-ctv-loyalty-pending-note', '1');
       const progressNote = el('p', `Tiến độ lên hạng: ${progressText}`, 'p4note');
       progressNote.setAttribute('data-ctv-loyalty-progress', '1');
-      walletCard.append(pendingNote, progressNote, el('p', 'Tính năng đổi điểm thành quà hoặc tiền chưa mở; điểm hiện chỉ dùng để tích lũy và xét hạng.', 'p4note'));
+      walletCard.append(
+        pendingNote,
+        progressNote,
+        el('p', 'Ưu đãi & đổi điểm chỉ áp dụng khi CTV đăng nhập và tự chọn trực tiếp khi đặt trên Web (1 voucher/đơn, không cộng dồn, không quy đổi tiền mặt/trả lại tiền thừa).', 'p4note')
+      );
       if (pointDebt > 0) {
         const debtEl = el('p', `Công nợ điểm đang khấu trừ (pointDebt): ${pointDebt} điểm — sẽ tự động trừ dần ở các đơn hoàn tất kế tiếp.`, 'tt-loyalty-debt-note');
         debtEl.setAttribute('data-ctv-point-debt', String(pointDebt));

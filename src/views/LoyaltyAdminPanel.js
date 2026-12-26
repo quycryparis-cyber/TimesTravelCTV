@@ -5,6 +5,80 @@
 import { DEFAULT_LOYALTY_CONFIG, computeRoomNights } from '../FirestoreCatalog.js';
 import { formatVndDot } from '../utils/CurrencyMarkupInput.js';
 
+export const DEFAULT_LOYALTY_EFFECTIVE_FROM = '2027-01-01';
+
+export const DEFAULT_ADMIN_TIERS_V6107 = Object.freeze([
+  Object.freeze({ key: 'SILVER', label: 'Hạng Bạc', minPoints: 0, webRatePerNight: 5, birthdayVoucherVnd: 50000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'GOLD', label: 'Hạng Vàng', minPoints: 200, webRatePerNight: 6, birthdayVoucherVnd: 100000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'DIAMOND', label: 'Hạng Kim cương', minPoints: 1000, webRatePerNight: 7, birthdayVoucherVnd: 200000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'PLATINUM', label: 'Hạng Platinum', minPoints: null, webRatePerNight: null, birthdayVoucherVnd: null, configured: false, locked: true, comingSoon: true })
+]);
+
+function buildDefaultAdminLoyaltyConfig() {
+  return {
+    ...structuredClone(DEFAULT_LOYALTY_CONFIG),
+    webPointsPerRoomNight: 5,
+    outsideWebPointsPerRoomNight: 1,
+    webPointsEffectiveFrom: DEFAULT_LOYALTY_EFFECTIVE_FROM,
+    tierWebRates: { SILVER: 5, GOLD: 6, DIAMOND: 7, PLATINUM: 8 },
+    platinumEnabled: false,
+    platinumMinPoints: null,
+    tiers: DEFAULT_ADMIN_TIERS_V6107.map((t) => ({ ...t }))
+  };
+}
+
+function normalizeAdminLoyaltyConfig(rawCfg) {
+  const base = buildDefaultAdminLoyaltyConfig();
+  if (!rawCfg || typeof rawCfg !== 'object') return base;
+  const merged = {
+    ...base,
+    ...structuredClone(rawCfg),
+    webPointsEffectiveFrom: /^\d{4}-\d{2}-\d{2}/.test(String(rawCfg.webPointsEffectiveFrom || rawCfg.effectiveFrom || ''))
+      ? String(rawCfg.webPointsEffectiveFrom || rawCfg.effectiveFrom).slice(0, 10)
+      : base.webPointsEffectiveFrom,
+    salesMilestones: {
+      ...base.salesMilestones,
+      ...(rawCfg.salesMilestones || {})
+    }
+  };
+  const incoming = Array.isArray(rawCfg.tiers) ? rawCfg.tiers : [];
+  const byKey = new Map(incoming.filter((t) => t && t.key).map((t) => [String(t.key).toUpperCase(), t]));
+  merged.tiers = DEFAULT_ADMIN_TIERS_V6107.map((defTier) => {
+    const inc = byKey.get(defTier.key);
+    if (defTier.key === 'PLATINUM') {
+      const unlocked = Boolean(
+        merged.platinumEnabled === true
+        || (inc && inc.locked === false && inc.comingSoon === false && Number(inc.minPoints) > 1000)
+      );
+      const minPts = unlocked
+        ? Math.max(1001, Math.round(Number(inc?.minPoints ?? merged.platinumMinPoints ?? 2000) || 2000))
+        : null;
+      merged.platinumEnabled = unlocked;
+      merged.platinumMinPoints = minPts;
+      return {
+        ...defTier,
+        ...(inc || {}),
+        key: 'PLATINUM',
+        label: inc?.label || defTier.label,
+        minPoints: minPts,
+        configured: unlocked,
+        locked: !unlocked,
+        comingSoon: !unlocked
+      };
+    }
+    return {
+      ...defTier,
+      ...(inc || {}),
+      key: defTier.key,
+      label: inc?.label || defTier.label,
+      minPoints: inc?.minPoints !== undefined && inc?.minPoints !== null
+        ? Math.max(0, Math.round(Number(inc.minPoints) || 0))
+        : defTier.minPoints
+    };
+  });
+  return merged;
+}
+
 export const DEFAULT_VOUCHER_CAMPAIGNS = Object.freeze({
   WELCOME: Object.freeze({
     id: 'voucher_welcome_200k',
@@ -284,10 +358,13 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
     loaded: false,
     includeCtvAdmin: false,
     statusMsg: '',
-    config: structuredClone(DEFAULT_LOYALTY_CONFIG),
+    config: buildDefaultAdminLoyaltyConfig(),
     orders: [],
     salesRewards: [],
     ctvSummaries: [],
+    impactReport: ctx.initialImpactReport || null,
+    impactLoading: false,
+    impactError: '',
     voucherCampaigns: mergeCampaigns(ctx.voucherCampaigns),
     dealPrograms: mergeDeals(ctx.dealPrograms)
   };
@@ -309,17 +386,7 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
           includeRoleplayTest: Boolean(state.includeCtvAdmin)
         });
         if (res?.config && typeof res.config === 'object') {
-          state.config = {
-            ...structuredClone(DEFAULT_LOYALTY_CONFIG),
-            ...res.config,
-            tiers: Array.isArray(res.config.tiers) && res.config.tiers.length
-              ? structuredClone(res.config.tiers)
-              : structuredClone(DEFAULT_LOYALTY_CONFIG.tiers),
-            salesMilestones: {
-              ...structuredClone(DEFAULT_LOYALTY_CONFIG.salesMilestones),
-              ...(res.config.salesMilestones || {})
-            }
-          };
+          state.config = normalizeAdminLoyaltyConfig(res.config);
         }
         state.orders = Array.isArray(res?.orders) ? res.orders : [];
         state.salesRewards = Array.isArray(res?.salesRewards) ? res.salesRewards : [];
@@ -465,27 +532,100 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
       root.append(toolsCard);
     }
 
-    // 2. Loyalty Tiers & 3 Sales Milestones Config Form (default amountVnd: 0 for Admin to configure)
+    // 2. Loyalty Tiers (0/200/1.000, Platinum locked "Sắp ra mắt", effective 01/01/2027) & 3 Sales Milestones Config Form
     if (isSuper) {
       const cfgCard = el('form', undefined, 'tt-admin-card tt-la-config-card');
       cfgCard.setAttribute('data-loyalty-config-form', '1');
+      const effIso = String(state.config.webPointsEffectiveFrom || DEFAULT_LOYALTY_EFFECTIVE_FROM).slice(0, 10);
+      const effParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(effIso);
+      const effVi = effParts ? `${effParts[3]}/${effParts[2]}/${effParts[1]}` : '01/01/2027';
       cfgCard.append(
-        el('h3', 'Cấu hình Hạng CTV & 3 Mốc thưởng Sales'),
-        el('p', 'Cố định: 1 điểm / đêm phòng · 1 điểm = 1.000đ. Ba mốc thưởng Sales mặc định 0đ (chờ Quản trị viên tự điền mức tiền và bật kích hoạt).', 'p4note')
+        el('h3', 'Cấu hình Hạng CTV (0 / 200 / 1.000 · Platinum khóa) & 3 Mốc thưởng Sales'),
+        el('p', `Quy chế hiệu lực từ ${effVi}: Đặt Web Bạc 5đ · Vàng 6đ · Kim cương 7đ / đêm phòng · Đặt ngoài Web 1đ / đêm phòng (mọi hạng) · 1 điểm = 1.000đ. Platinum mặc định khóa "Sắp ra mắt".`, 'p4note')
       );
+
+      const effRow = el('div', undefined, 'p4grid');
+      const effLbl = el('label', 'Ngày hiệu lực quy chế (mặc định 01/01/2027)');
+      const effInp = el('input');
+      effInp.type = 'date';
+      effInp.value = effIso;
+      effInp.setAttribute('data-loyalty-effective-from', '1');
+      effInp.onchange = () => {
+        state.config.webPointsEffectiveFrom = effInp.value || DEFAULT_LOYALTY_EFFECTIVE_FROM;
+      };
+      effLbl.append(effInp);
+      effRow.append(effLbl);
+      cfgCard.append(effRow);
 
       const tierGrid = el('div', undefined, 'p4grid');
       const tiers = state.config.tiers || [];
       for (const tier of tiers) {
-        const lbl = el('label', `${tier.label || tier.key} — Điểm tối thiểu`);
+        const tierKey = String(tier.key || '').toUpperCase();
+        if (tierKey === 'PLATINUM') {
+          const platBox = el('div', undefined, 'tt-la-ms-box');
+          platBox.setAttribute('data-tier-config-card', 'PLATINUM');
+          platBox.setAttribute('data-tier-locked', state.config.platinumEnabled ? 'false' : 'true');
+          const platHead = el('div', undefined, 'ds-sec-head');
+          platHead.append(
+            el('strong', `${tier.label || 'Hạng Platinum'}`),
+            el('span', state.config.platinumEnabled ? 'Đang mở nội bộ' : 'Sắp ra mắt', 'tt-status-chip')
+          );
+          platBox.append(platHead);
+
+          const platToggleLbl = el('label', undefined, 'tt-check-row');
+          const platToggle = el('input');
+          platToggle.type = 'checkbox';
+          platToggle.checked = state.config.platinumEnabled === true;
+          platToggle.setAttribute('data-platinum-unlock-toggle', '1');
+          platToggle.onchange = () => {
+            state.config.platinumEnabled = platToggle.checked;
+            tier.locked = !platToggle.checked;
+            tier.comingSoon = !platToggle.checked;
+            tier.configured = platToggle.checked;
+            if (!platToggle.checked) {
+              tier.minPoints = null;
+              state.config.platinumMinPoints = null;
+            } else if (!(Number(tier.minPoints) > 1000)) {
+              tier.minPoints = 2000;
+              state.config.platinumMinPoints = 2000;
+            }
+            draw();
+          };
+          platToggleLbl.append(platToggle, el('span', 'Mở khóa nội bộ Platinum (chỉ Founder, ngưỡng > 1.000 điểm)'));
+          platBox.append(platToggleLbl);
+
+          const platLbl = el('label', 'Ngưỡng điểm nội bộ Platinum (> 1.000)');
+          const platInp = el('input');
+          platInp.type = 'number';
+          platInp.min = '1001';
+          platInp.disabled = state.config.platinumEnabled !== true;
+          platInp.placeholder = 'Sắp ra mắt (mặc định khóa)';
+          platInp.value = state.config.platinumEnabled && Number(tier.minPoints) > 1000 ? String(tier.minPoints) : '';
+          platInp.setAttribute('data-tier-min', 'PLATINUM');
+          platInp.oninput = () => {
+            const v = Math.round(Number(platInp.value || 0));
+            tier.minPoints = v > 1000 ? v : null;
+            state.config.platinumMinPoints = tier.minPoints;
+          };
+          platLbl.append(platInp);
+          platBox.append(platLbl);
+          tierGrid.append(platBox);
+          continue;
+        }
+        const tCard = el('div', undefined, 'tt-la-ms-box');
+        tCard.setAttribute('data-tier-config-card', tierKey);
+        const rateHint = tier.webRatePerNight ? ` · Web ${tier.webRatePerNight}đ/đêm` : '';
+        const bdayHint = tier.birthdayVoucherVnd ? ` · SN ${formatVndDot(tier.birthdayVoucherVnd)}` : '';
+        const lbl = el('label', `${tier.label || tierKey} — Điểm tối thiểu${rateHint}${bdayHint}`);
         const inp = el('input');
         inp.type = 'number';
         inp.min = '0';
         inp.value = String(tier.minPoints ?? 0);
-        inp.setAttribute('data-tier-min', String(tier.key || ''));
+        inp.setAttribute('data-tier-min', tierKey);
         inp.oninput = () => { tier.minPoints = Math.max(0, Math.round(Number(inp.value || 0))); };
         lbl.append(inp);
-        tierGrid.append(lbl);
+        tCard.append(lbl);
+        tierGrid.append(tCard);
       }
       cfgCard.append(tierGrid);
 
@@ -531,6 +671,10 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
       cfgCard.lastChild.append(saveCfgBtn);
       cfgCard.onsubmit = async (ev) => {
         ev.preventDefault();
+        if (state.config.platinumEnabled && !(Number(state.config.platinumMinPoints) > 1000)) {
+          setStatus('Ngưỡng điểm nội bộ Platinum phải lớn hơn 1.000 điểm khi mở khóa.');
+          return;
+        }
         saveCfgBtn.disabled = true;
         setStatus('Đang lưu cấu hình điểm thưởng & mốc Sales…');
         try {
@@ -544,6 +688,112 @@ export function renderLoyaltyAdminPanel(host, ctx = {}) {
         }
       };
       root.append(cfgCard);
+
+      // 2B. Founder/Admin-only Báo cáo CTV ảnh hưởng chuyển ngưỡng (100→200 / 500→1.000)
+      const impactCard = el('section', undefined, 'tt-admin-card tt-la-impact-card');
+      impactCard.setAttribute('data-loyalty-threshold-impact', '1');
+      const impactHead = el('div', undefined, 'ds-sec-head');
+      impactHead.append(el('h3', 'Báo cáo CTV ảnh hưởng chuyển ngưỡng (100→200 / 500→1.000)'));
+      const loadImpactBtn = btn(
+        state.impactLoading ? 'Đang tải báo cáo…' : 'Báo cáo CTV ảnh hưởng chuyển ngưỡng (100→200 / 500→1.000)',
+        async () => {
+          if (state.impactLoading) return;
+          state.impactLoading = true;
+          state.impactError = '';
+          draw();
+          try {
+            let res = null;
+            if (typeof ctx.client?.getLoyaltyThresholdImpactReport === 'function') {
+              res = await ctx.client.getLoyaltyThresholdImpactReport({});
+            } else if (typeof ctx.onLoadThresholdImpactReport === 'function') {
+              res = await ctx.onLoadThresholdImpactReport({});
+            } else if (typeof ctx.firestore?.getLoyaltyThresholdImpactReport === 'function') {
+              const tok = await ctx.getAdminToken?.();
+              res = await ctx.firestore.getLoyaltyThresholdImpactReport(tok);
+            } else {
+              const tok = await ctx.getAdminToken?.();
+              const transport = typeof ctx.fetchFn === 'function' ? ctx.fetchFn : globalThis.fetch;
+              if (typeof transport !== 'function') throw new Error('Không tìm thấy kết nối mạng.');
+              const headers = { 'Content-Type': 'application/json' };
+              if (tok) headers.Authorization = `Bearer ${tok}`;
+              const resp = await transport('/api/loyalty-ledger', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ action: 'threshold_impact_report' })
+              });
+              res = await resp.json().catch(() => null);
+              if (!resp.ok || res?.ok === false) throw new Error(res?.message || res?.error || `HTTP ${resp.status}`);
+            }
+            state.impactReport = res?.report || res || { totalChecked: 0, affectedCount: 0, downgradedCount: 0, zeroRetroactiveDowngrade: true, affected: [] };
+          } catch (err) {
+            state.impactError = err?.message || 'Chưa tải được báo cáo ảnh hưởng chuyển ngưỡng.';
+          } finally {
+            state.impactLoading = false;
+            draw();
+          }
+        },
+        'action p4primary'
+      );
+      loadImpactBtn.disabled = state.impactLoading;
+      loadImpactBtn.setAttribute('data-action', 'load-threshold-impact-report');
+      impactHead.append(loadImpactBtn);
+      impactCard.append(
+        impactHead,
+        el('p', 'Kiểm tra danh sách CTV nằm trong vùng chuyển ngưỡng mới (Vàng 100→200, Kim cương 500→1.000) và cơ chế bảo lưu hạng cũ qua recognizedMinTierKey.', 'p4note')
+      );
+
+      if (state.impactError) {
+        impactCard.append(el('p', state.impactError, 'quote-alert'));
+      } else if (state.impactReport) {
+        const rep = state.impactReport;
+        const downgraded = Math.max(0, Number(rep.downgradedCount) || 0);
+        const totalChecked = Math.max(0, Number(rep.totalChecked) || 0);
+        const affectedList = Array.isArray(rep.affected) ? rep.affected : [];
+        const zeroBanner = el(
+          'div',
+          downgraded === 0
+            ? `Đã kiểm tra ${totalChecked} CTV · ${affectedList.length} CTV nằm trong vùng chuyển ngưỡng được bảo lưu hạng · 0 CTV bị hạ hạng cũ.`
+            : `Đã kiểm tra ${totalChecked} CTV · ${affectedList.length} CTV ảnh hưởng · ${downgraded} CTV cần rà soát hạng.`,
+          'tt-impact-summary-banner'
+        );
+        zeroBanner.setAttribute('data-impact-zero-downgrade', downgraded === 0 ? '1' : '0');
+        zeroBanner.style.cssText = 'padding:10px 12px;border-radius:10px;border:1px solid #A7F3D0;background:#ECFDF5;color:#065F46;font-weight:700;margin:8px 0';
+        impactCard.append(zeroBanner);
+
+        if (!affectedList.length) {
+          impactCard.append(el('p', 'Không có CTV nào nằm trong vùng chuyển ngưỡng — 0 CTV bị hạ hạng cũ.', 'p4note'));
+        } else {
+          const iWrap = el('div', undefined, 'p4scroll');
+          const iTbl = el('table', undefined, 'p4table tt-la-impact-tbl');
+          iTbl.setAttribute('data-impact-report-table', '1');
+          const iTh = el('thead');
+          const iHr = el('tr');
+          for (const hTxt of ['Mã CTV / Tên', 'Điểm xếp hạng', 'Hạng cũ (100/500)', 'Hạng bảo lưu (recognizedMinTierKey)', 'Điểm cần thêm']) {
+            iHr.append(el('th', hTxt));
+          }
+          iTh.append(iHr);
+          iTbl.append(iTh);
+          const iTb = el('tbody');
+          for (const row of affectedList) {
+            const tr = el('tr');
+            tr.setAttribute('data-impact-ctv-uid', String(row.ctvUid || ''));
+            const floorKey = String(row.recognizedMinTierKey || row.preservedTierKey || '').toUpperCase();
+            const floorLabel = row.preservedTierLabel || row.oldTierLabel || floorKey;
+            tr.append(
+              el('td', [row.ctvShortCode, row.ctvName].filter(Boolean).join(' · ') || row.ctvUid || 'CTV'),
+              el('td', String(row.tierPoints ?? 0)),
+              el('td', row.oldTierLabel || row.oldTierKey || '—'),
+              el('td', `${floorLabel} (${floorKey})`),
+              el('td', `+${Math.max(0, Number(row.pointsNeededForNewThreshold) || 0)} điểm`)
+            );
+            iTb.append(tr);
+          }
+          iTbl.append(iTb);
+          iWrap.append(iTbl);
+          impactCard.append(iWrap);
+        }
+      }
+      root.append(impactCard);
     }
 
     // 3. Order Reconciliation & Atomic Point Credit / Reversal Table (hides CTVAdmin by default)

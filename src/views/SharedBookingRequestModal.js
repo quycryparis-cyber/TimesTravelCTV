@@ -788,6 +788,45 @@ dialog.tt-sbm-dialog::backdrop {
   border: 1px solid #0068ff;
   color: #0052cc;
 }
+.tt-sbm-voucher-box {
+  border: 1px solid #d4e1db;
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: #f8fbf9;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tt-sbm-voucher-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tt-sbm-help-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid #9fc2b3;
+  background: #ffffff;
+  color: #12332b;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.tt-sbm-help-popover {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #c6d7cf;
+  background: #ffffff;
+  color: #254038;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.tt-sbm-help-popover[hidden] { display: none; }
 `;
 
 function ensureModalStyles(doc) {
@@ -840,6 +879,13 @@ function buildZaloDeepLink(salesRecord) {
   return 'https://chat.zalo.me/';
 }
 
+const DIRECT_REDEEM_TIERS = Object.freeze([
+  Object.freeze({ points: 50, valueVnd: 50000 }),
+  Object.freeze({ points: 100, valueVnd: 100000 }),
+  Object.freeze({ points: 150, valueVnd: 150000 }),
+  Object.freeze({ points: 200, valueVnd: 200000 })
+]);
+
 export function openSharedBookingRequestModal(options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
   const draft = buildSharedBookingRequestDraft(opts);
@@ -863,6 +909,43 @@ export function openSharedBookingRequestModal(options = {}) {
     opts.assignedSalesName || ''
   );
 
+  const rawVouchers = Array.isArray(opts.availableVouchers)
+    ? opts.availableVouchers
+    : (Array.isArray(opts.vouchers) ? opts.vouchers : []);
+  const usablePoints = Math.max(0, Math.floor(Number(opts.usablePoints ?? opts.loyaltySummary?.usablePoints ?? 0) || 0));
+  const pointDebt = Math.max(0, Math.floor(Number(opts.pointDebt ?? opts.loyaltySummary?.pointDebt ?? 0) || 0));
+  const isCtvLoggedIn = Boolean(
+    opts.isCtvLoggedIn === true
+    || String(opts.ctvUid || '').trim()
+    || String(opts.ctvCode || '').trim()
+    || String(opts.ctvEmail || '').trim()
+    || rawVouchers.length > 0
+    || usablePoints > 0
+  );
+  const eligibleVouchers = rawVouchers
+    .filter((v) => v && typeof v === 'object')
+    .map((v) => {
+      const code = String(v.voucherCode || v.code || '').trim().toUpperCase();
+      const rawSt = String(v.status || v.state || 'AVAILABLE').trim().toUpperCase();
+      const rawSrc = String(v.sourceType || '').trim().toUpperCase();
+      const sourceType = (rawSrc === 'BIRTHDAY' || /^BDAY\d{4}-/i.test(code))
+        ? 'BIRTHDAY'
+        : (rawSrc === 'WELCOME' ? 'WELCOME' : 'POINT_REDEEM');
+      const valueVnd = Math.max(0, Math.round(Number(v.valueVnd || 0) || 0));
+      const minOrderVnd = Math.max(0, Math.round(Number(v.minOrderVnd || (sourceType === 'BIRTHDAY' ? 1000000 : 0)) || 0));
+      const expMs = v.expiresAt ? Date.parse(String(v.expiresAt)) : NaN;
+      const expired = Number.isFinite(expMs) && expMs <= Date.now();
+      return {
+        code,
+        title: normalizeBookingTextNfc(v.title || v.name || (sourceType === 'BIRTHDAY' ? 'Voucher Sinh nhật' : 'Voucher đổi điểm')).trim(),
+        sourceType,
+        valueVnd,
+        minOrderVnd,
+        available: !expired && (rawSt === 'AVAILABLE' || rawSt === 'ACTIVE' || rawSt === '')
+      };
+    })
+    .filter((v) => v.code && v.available);
+
   const state = {
     requestId: draft.requestId,
     idempotencyKey: draft.idempotencyKey,
@@ -871,6 +954,12 @@ export function openSharedBookingRequestModal(options = {}) {
     guestName: draft.guestName,
     bodyText: draft.bodyText,
     selectedSalesEmail: salesState.defaultSelectedEmail,
+    selectedVoucherOption: '',
+    appliedVoucherCode: '',
+    appliedVoucherSourceType: '',
+    appliedVoucherValueVnd: 0,
+    directRedeemPoints: 0,
+    directRedeemValueVnd: 0,
     manualEditDiverged: false,
     mismatchReasons: [],
     channelsDispatched: [],
@@ -975,6 +1064,122 @@ export function openSharedBookingRequestModal(options = {}) {
 
   topGrid.append(salesField, guestField);
 
+  // v6.10.7 (T26-M02): Web-only CTV Self-Select Voucher / Direct Point-Redeem (max 1 per order)
+  let voucherSelect = null;
+  let voucherSelectedNote = null;
+  let voucherBox = null;
+  if (isCtvLoggedIn) {
+    voucherBox = doc.createElement('div');
+    voucherBox.className = 'tt-sbm-voucher-box';
+    voucherBox.dataset.ttSbm = 'ctv-voucher-box';
+
+    const vHead = doc.createElement('div');
+    vHead.className = 'tt-sbm-voucher-head';
+    const vTitle = doc.createElement('span');
+    vTitle.className = 'tt-sbm-field';
+    vTitle.textContent = 'Ưu đãi áp dụng trên Web (1 voucher hoặc 1 mức đổi điểm)';
+    const vHelpBtn = doc.createElement('button');
+    vHelpBtn.type = 'button';
+    vHelpBtn.className = 'tt-sbm-help-btn';
+    vHelpBtn.dataset.ttSbm = 'voucher-help-btn';
+    vHelpBtn.setAttribute('aria-label', 'Hướng dẫn áp dụng voucher và đổi điểm trên Web');
+    vHelpBtn.setAttribute('aria-expanded', 'false');
+    vHelpBtn.textContent = '?';
+    vHead.append(vTitle, vHelpBtn);
+
+    const vHelpPop = doc.createElement('div');
+    vHelpPop.className = 'tt-sbm-help-popover';
+    vHelpPop.dataset.ttSbm = 'voucher-help-popover';
+    vHelpPop.setAttribute('role', 'region');
+    vHelpPop.hidden = true;
+    vHelpPop.textContent = 'Chỉ áp dụng khi CTV tự chọn trực tiếp lúc đặt trên Web (đơn qua Zalo không áp dụng ưu đãi hay đổi điểm). Tối đa 1 ưu đãi/đơn, không cộng dồn, không quy đổi tiền mặt hoặc trả lại tiền thừa. Voucher sinh nhật áp dụng đơn Khách sạn/Villa/Combo từ 1.000.000đ.';
+
+    vHelpBtn.addEventListener('click', () => {
+      const nextOpen = vHelpPop.hidden;
+      vHelpPop.hidden = !nextOpen;
+      vHelpBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    });
+
+    voucherSelect = doc.createElement('select');
+    voucherSelect.dataset.ttSbm = 'voucher-select';
+    voucherSelect.style.cssText = 'width:100%;box-sizing:border-box;border:1px solid #c6d7cf;border-radius:10px;padding:8px 10px;font:inherit;font-size:0.88rem;background:#fff;color:#162621';
+
+    const noneOpt = doc.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = 'Không áp dụng ưu đãi';
+    voucherSelect.appendChild(noneOpt);
+
+    if (eligibleVouchers.length > 0) {
+      const vcGroup = doc.createElement('optgroup');
+      vcGroup.label = 'Voucher khả dụng (Sinh nhật / Đổi điểm)';
+      for (const vc of eligibleVouchers) {
+        const opt = doc.createElement('option');
+        opt.value = `voucher:${vc.code}`;
+        const belowMin = vc.minOrderVnd > 0 && draft.totalVnd !== null && draft.totalVnd < vc.minOrderVnd;
+        const valTxt = vc.valueVnd > 0 ? ` (-${formatVndPrice(vc.valueVnd)})` : '';
+        opt.textContent = `${vc.code} · ${vc.title}${valTxt}${belowMin ? ` [Cần đơn >= ${formatVndPrice(vc.minOrderVnd)}]` : ''}`;
+        if (belowMin) opt.disabled = true;
+        vcGroup.appendChild(opt);
+      }
+      voucherSelect.appendChild(vcGroup);
+    }
+
+    const rdGroup = doc.createElement('optgroup');
+    rdGroup.label = `Đổi điểm trực tiếp (Khả dụng: ${usablePoints} điểm · 1 điểm = 1.000đ)`;
+    for (const tier of DIRECT_REDEEM_TIERS) {
+      const opt = doc.createElement('option');
+      opt.value = `redeem:${tier.points}`;
+      const lockedDebt = pointDebt > 0;
+      const notEnough = usablePoints < tier.points;
+      let suffix = '';
+      if (lockedDebt) suffix = ` [Khóa do công nợ ${pointDebt} điểm]`;
+      else if (notEnough) suffix = ` [Cần thêm ${tier.points - usablePoints} điểm]`;
+      opt.textContent = `Đổi ${tier.points} điểm -> Giảm ${formatVndPrice(tier.valueVnd)}${suffix}`;
+      if (lockedDebt || notEnough) opt.disabled = true;
+      rdGroup.appendChild(opt);
+    }
+    voucherSelect.appendChild(rdGroup);
+
+    voucherSelectedNote = doc.createElement('p');
+    voucherSelectedNote.className = 'tt-sbm-hint';
+    voucherSelectedNote.dataset.ttSbm = 'voucher-selected-note';
+    voucherSelectedNote.textContent = 'Chỉ áp dụng khi bấm "Gửi trên Web"; đơn gửi qua Zalo không áp dụng ưu đãi.';
+
+    const syncVoucherChoice = () => {
+      const val = String(voucherSelect.value || '').trim();
+      state.selectedVoucherOption = val;
+      state.appliedVoucherCode = '';
+      state.appliedVoucherSourceType = '';
+      state.appliedVoucherValueVnd = 0;
+      state.directRedeemPoints = 0;
+      state.directRedeemValueVnd = 0;
+      if (val.startsWith('voucher:')) {
+        const code = val.slice('voucher:'.length);
+        const found = eligibleVouchers.find((v) => v.code === code);
+        if (found) {
+          state.appliedVoucherCode = found.code;
+          state.appliedVoucherSourceType = found.sourceType;
+          state.appliedVoucherValueVnd = found.valueVnd;
+          voucherSelectedNote.textContent = `Đã chọn voucher ${found.code} (-${formatVndPrice(found.valueVnd)}) cho đơn Web. Không cộng dồn, không áp khi gửi qua Zalo.`;
+          return;
+        }
+      } else if (val.startsWith('redeem:')) {
+        const pts = Number(val.slice('redeem:'.length));
+        const tier = DIRECT_REDEEM_TIERS.find((t) => t.points === pts);
+        if (tier && pointDebt === 0 && usablePoints >= tier.points) {
+          state.directRedeemPoints = tier.points;
+          state.directRedeemValueVnd = tier.valueVnd;
+          voucherSelectedNote.textContent = `Đã chọn đổi trực tiếp ${tier.points} điểm (-${formatVndPrice(tier.valueVnd)}) cho đơn Web. Không cộng dồn, không áp khi gửi qua Zalo.`;
+          return;
+        }
+      }
+      voucherSelectedNote.textContent = 'Chỉ áp dụng khi bấm "Gửi trên Web"; đơn gửi qua Zalo không áp dụng ưu đãi.';
+    };
+    voucherSelect.addEventListener('change', syncVoucherChoice);
+
+    voucherBox.append(vHead, vHelpPop, voucherSelect, voucherSelectedNote);
+  }
+
   // Editable Mail-Style Textarea
   const textField = doc.createElement('label');
   textField.className = 'tt-sbm-field';
@@ -1003,7 +1208,11 @@ export function openSharedBookingRequestModal(options = {}) {
   statusBox.setAttribute('role', 'status');
   statusBox.hidden = true;
 
-  body.append(topGrid, textField, warnBox, statusBox);
+  if (voucherBox) {
+    body.append(topGrid, voucherBox, textField, warnBox, statusBox);
+  } else {
+    body.append(topGrid, textField, warnBox, statusBox);
+  }
 
   // Footer with 3 delivery channel buttons
   const footer = doc.createElement('div');
@@ -1130,6 +1339,13 @@ export function openSharedBookingRequestModal(options = {}) {
     state.mismatchReasons = mismatch.reasons;
     const standardBodyText = buildStandardOutgoingText(cleanBody, salesRec, cleanGuest);
 
+    const canAttachWebVoucher = channel === 'web' && isCtvLoggedIn;
+    const appliedVoucherCode = canAttachWebVoucher ? state.appliedVoucherCode : '';
+    const appliedVoucherSourceType = canAttachWebVoucher ? state.appliedVoucherSourceType : '';
+    const appliedVoucherValueVnd = canAttachWebVoucher ? state.appliedVoucherValueVnd : 0;
+    const directRedeemPoints = canAttachWebVoucher ? state.directRedeemPoints : 0;
+    const directRedeemValueVnd = canAttachWebVoucher ? state.directRedeemValueVnd : 0;
+
     return {
       intent: opts.intent || opts.requestKind || 'CONFIRM_BOOKING',
       requestKind: opts.intent || opts.requestKind || 'CONFIRM_BOOKING',
@@ -1169,6 +1385,12 @@ export function openSharedBookingRequestModal(options = {}) {
       routeToAdminQueue: salesRec.isAdminQueue === true,
       totalVnd: draft.totalVnd,
       priceText: draft.priceText,
+      appliedVoucherCode,
+      appliedVoucherSourceType,
+      appliedVoucherValueVnd,
+      directRedeemPoints,
+      directRedeemValueVnd,
+      ctvWebVoucherSelfSelected: Boolean(appliedVoucherCode || directRedeemPoints > 0),
       manualEditDiverged: mismatch.diverged,
       structuredSnapshot: draft.structuredSnapshot,
       summary: cleanBody,
@@ -1378,6 +1600,11 @@ export function openSharedBookingRequestModal(options = {}) {
     selectSales: (emailOrQueue) => {
       salesSelect.value = emailOrQueue || ADMIN_QUEUE_VALUE;
       salesSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    },
+    selectVoucher: (val) => {
+      if (!voucherSelect) return;
+      voucherSelect.value = String(val || '');
+      voucherSelect.dispatchEvent(new Event('change', { bubbles: true }));
     }
   };
 }
