@@ -996,12 +996,95 @@ function resolveGasRelayUrl(env) {
   return DEFAULT_CONFIG_GAS_URL;
 }
 
+const ZALO_TPL_SCHEMA_RAM = new Map();
+const ZALO_TPL_SCHEMA_TTL_MS = 6 * 3600 * 1000;
+
+function buildZaloTemplateDataForParams(paramNames, { otpCode, fullName }) {
+  const safeName = String(fullName || '').trim().slice(0, 60) || 'CTV Times Travel';
+  const cleanNames = Array.isArray(paramNames) ? paramNames.map((n) => String(n || '').trim()).filter(Boolean) : [];
+  if (!cleanNames.length) {
+    return { otp: otpCode };
+  }
+  const out = {};
+  for (const name of cleanNames) {
+    const lower = name.toLowerCase();
+    if (lower === 'otp' || lower.includes('otp') || lower === 'code' || lower === 'ma_xac_minh' || lower === 'verify_code') {
+      out[name] = otpCode;
+    } else if (lower.includes('name') || lower.includes('ten') || lower.includes('customer') || lower.includes('khach')) {
+      out[name] = safeName;
+    } else if (lower.includes('time') || lower.includes('expire') || lower.includes('ttl') || lower.includes('phut')) {
+      out[name] = '15 phút';
+    } else {
+      out[name] = otpCode;
+    }
+  }
+  return out;
+}
+
+async function fetchZaloTemplateInfo({ templateId, accessToken, env, kv, fetcher, nowMs = Date.now(), bypassCache = false }) {
+  const tid = String(templateId || '').trim();
+  if (!tid || !accessToken) return null;
+  const cacheKey = `zalo_tpl_info_v1:${tid}`;
+  if (!bypassCache) {
+    const ramHit = ZALO_TPL_SCHEMA_RAM.get(cacheKey);
+    if (ramHit && ramHit.expiresAtMs > nowMs) return ramHit.value;
+    if (kv && typeof kv.get === 'function') {
+      try {
+        const raw = await kv.get(cacheKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.paramNames)) {
+            ZALO_TPL_SCHEMA_RAM.set(cacheKey, { value: parsed, expiresAtMs: nowMs + ZALO_TPL_SCHEMA_TTL_MS });
+            return parsed;
+          }
+        }
+      } catch {}
+    }
+  }
+  try {
+    const infoUrl = `https://business.openapi.zalo.me/template/info/v2?template_id=${encodeURIComponent(tid)}`;
+    const res = await fetcher(infoUrl, {
+      method: 'GET',
+      headers: { access_token: accessToken },
+      signal: AbortSignal.timeout(6000)
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data) {
+      return { ok: false, httpStatus: res.status, zaloError: data?.error ?? null, zaloMessage: String(data?.message || `HTTP_${res.status}`) };
+    }
+    if (data.error !== 0) {
+      return { ok: false, httpStatus: res.status, zaloError: data.error, zaloMessage: String(data.message || '') };
+    }
+    const tpl = data.data || {};
+    const listParams = Array.isArray(tpl.listParams) ? tpl.listParams : [];
+    const paramNames = listParams.map((p) => String(p?.name || '').trim()).filter(Boolean);
+    const info = {
+      ok: true,
+      httpStatus: res.status,
+      zaloError: 0,
+      zaloMessage: String(data.message || 'Success'),
+      templateStatus: String(tpl.status || ''),
+      templateName: String(tpl.templateName || ''),
+      templateQuality: String(tpl.templateQuality || ''),
+      price: tpl.price ?? null,
+      paramNames
+    };
+    ZALO_TPL_SCHEMA_RAM.set(cacheKey, { value: info, expiresAtMs: nowMs + ZALO_TPL_SCHEMA_TTL_MS });
+    if (kv && typeof kv.put === 'function') {
+      await kv.put(cacheKey, JSON.stringify(info), { expirationTtl: 6 * 3600 }).catch(() => {});
+    }
+    return info;
+  } catch (err) {
+    return { ok: false, httpStatus: 0, zaloError: null, zaloMessage: err?.name === 'TimeoutError' ? 'ZALO_TIMEOUT' : 'ZALO_NETWORK_ERROR' };
+  }
+}
+
 async function sendViaZaloZns({ phone, otpCode, fullName, targetHash, nowSec, nowMs = Date.now(), env, fetcher }) {
   const templateId = String(env?.ZALO_OTP_TEMPLATE_ID || '').trim();
   if (!templateId) return { delivered: false, reason: 'ZALO_NOT_CONFIGURED' };
   const timeoutMs = Math.max(1000, Number(env?.OTP_RELAY_TIMEOUT_MS || 8000));
 
-  const callZns = async (accessToken) => {
+  const callZns = async (accessToken, templateData) => {
     const res = await fetcher('https://business.openapi.zalo.me/message/template', {
       method: 'POST',
       headers: {
@@ -1011,10 +1094,7 @@ async function sendViaZaloZns({ phone, otpCode, fullName, targetHash, nowSec, no
       body: JSON.stringify({
         phone: '84' + phone.slice(1),
         template_id: templateId,
-        template_data: {
-          otp: otpCode,
-          full_name: String(fullName || '').slice(0, 60) || 'CTV Times Travel'
-        },
+        template_data: templateData,
         tracking_id: `tt_otp_${nowSec}_${targetHash.slice(0, 8)}`
       }),
       signal: AbortSignal.timeout(timeoutMs)
@@ -1027,7 +1107,11 @@ async function sendViaZaloZns({ phone, otpCode, fullName, targetHash, nowSec, no
     let accessToken = await resolveZaloZnsAccessToken(env, env?.TT_SEC_KV, fetcher, { forceRefresh: false, nowMs });
     if (!accessToken) return { delivered: false, reason: 'ZALO_NOT_CONFIGURED' };
 
-    let { res, data } = await callZns(accessToken);
+    // Send { otp } directly first (1 HTTP call, standard Zalo ZNS OTP schema); if Zalo rejects
+    // template_data (-108 / -105 / -135), dynamically inspect template/info/v2 & retry with exact listParams!
+    const primaryTemplateData = { otp: otpCode };
+
+    let { res, data } = await callZns(accessToken, primaryTemplateData);
     if (res.ok && (data?.error === 0 || data?.ok === true)) {
       return { delivered: true };
     }
@@ -1035,13 +1119,29 @@ async function sendViaZaloZns({ phone, otpCode, fullName, targetHash, nowSec, no
     if (data?.error === -216 || data?.error === -124 || res.status === 401) {
       const refreshed = await resolveZaloZnsAccessToken(env, env?.TT_SEC_KV, fetcher, { forceRefresh: true, nowMs });
       if (refreshed && refreshed !== accessToken) {
-        ({ res, data } = await callZns(refreshed));
+        accessToken = refreshed;
+        ({ res, data } = await callZns(accessToken, primaryTemplateData));
         if (res.ok && (data?.error === 0 || data?.ok === true)) {
           return { delivered: true };
         }
       }
     }
-    return { delivered: false, reason: String(data?.message || data?.error || `ZALO_HTTP_${res.status}`) };
+    // If Zalo reports template_data mismatch (-108 / -105 / -135), inspect exact approved params and retry once
+    const isParamMismatch = data?.error === -108 || data?.error === -105 || data?.error === -135
+      || /template.?data|param|invalid data/i.test(String(data?.message || ''));
+    if (isParamMismatch) {
+      const tplInfo = await fetchZaloTemplateInfo({ templateId, accessToken, env, kv: env?.TT_SEC_KV, fetcher, nowMs });
+      const altData = (tplInfo?.ok && Array.isArray(tplInfo.paramNames) && tplInfo.paramNames.length > 0)
+        ? buildZaloTemplateDataForParams(tplInfo.paramNames, { otpCode, fullName })
+        : { otp: otpCode, full_name: String(fullName || '').slice(0, 60) || 'CTV Times Travel' };
+      ({ res, data } = await callZns(accessToken, altData));
+      if (res.ok && (data?.error === 0 || data?.ok === true)) {
+        return { delivered: true };
+      }
+    }
+    const errCode = data?.error !== undefined && data?.error !== null ? `ZALO_ERR_${data.error}` : `ZALO_HTTP_${res.status}`;
+    const errMsg = String(data?.message || '').trim();
+    return { delivered: false, reason: errMsg ? `${errCode}:${errMsg}` : errCode };
   } catch (err) {
     return { delivered: false, reason: err?.name === 'TimeoutError' ? 'ZALO_TIMEOUT' : 'ZALO_NETWORK_ERROR' };
   }
@@ -1307,6 +1407,46 @@ export async function onRequestGet(context) {
       { 'Cache-Control': 'no-store' }
     );
   }
+  if (action === 'zalo_probe') {
+    const authHdr = String(request.headers.get('Authorization') || '').trim();
+    if (!authHdr.startsWith('Bearer ')) {
+      return jsonResponse({ ok: false, error: 'TECHNICAL_ADMIN_FORBIDDEN' }, 403, { 'Cache-Control': 'no-store' });
+    }
+    const auth = await resolveOpsActor(request, env, fetcher).catch(() => ({ ok: false, status: 403, error: 'TECHNICAL_ADMIN_FORBIDDEN' }));
+    if (!auth?.ok || auth.actor?.canViewTechnicalAdmin !== true) {
+      return jsonResponse({ ok: false, error: 'TECHNICAL_ADMIN_FORBIDDEN' }, 403, { 'Cache-Control': 'no-store' });
+    }
+    const templateId = String(env?.ZALO_OTP_TEMPLATE_ID || '').trim();
+    const nowMs = Date.now();
+    let accessToken = await resolveZaloZnsAccessToken(env, env?.TT_SEC_KV, fetcher, { forceRefresh: false, nowMs });
+    let info = await fetchZaloTemplateInfo({ templateId, accessToken, env, kv: env?.TT_SEC_KV, fetcher, nowMs, bypassCache: true });
+    let refreshedOnProbe = false;
+    if (info && (info.zaloError === -216 || info.zaloError === -124)) {
+      const refreshed = await resolveZaloZnsAccessToken(env, env?.TT_SEC_KV, fetcher, { forceRefresh: true, nowMs });
+      if (refreshed && refreshed !== accessToken) {
+        accessToken = refreshed;
+        refreshedOnProbe = true;
+        info = await fetchZaloTemplateInfo({ templateId, accessToken, env, kv: env?.TT_SEC_KV, fetcher, nowMs, bypassCache: true });
+      }
+    }
+    return jsonResponse(
+      {
+        ok: Boolean(info?.ok),
+        hasTemplateId: Boolean(templateId),
+        hasAccessToken: Boolean(accessToken),
+        refreshedOnProbe,
+        templateStatus: info?.templateStatus || null,
+        templateName: info?.templateName || null,
+        templateQuality: info?.templateQuality || null,
+        price: info?.price ?? null,
+        paramNames: Array.isArray(info?.paramNames) ? info.paramNames : [],
+        zaloError: info?.zaloError ?? null,
+        zaloMessage: info?.zaloMessage || null
+      },
+      200,
+      { 'Cache-Control': 'no-store' }
+    );
+  }
   return jsonResponse({ ok: false, error: 'INVALID_ACTION' }, 400);
 }
 
@@ -1328,7 +1468,47 @@ export async function onRequestPost(context) {
 
   const action = String(body?.action || '').trim().toLowerCase();
   if (action !== 'send' && action !== 'verify') {
-    return jsonResponse({ ok: false, error: 'INVALID_ACTION' }, 400);
+    if (action === 'zalo_probe') {
+    const authHdr = String(request.headers.get('Authorization') || '').trim();
+    if (!authHdr.startsWith('Bearer ')) {
+      return jsonResponse({ ok: false, error: 'TECHNICAL_ADMIN_FORBIDDEN' }, 403, { 'Cache-Control': 'no-store' });
+    }
+    const auth = await resolveOpsActor(request, env, fetcher).catch(() => ({ ok: false, status: 403, error: 'TECHNICAL_ADMIN_FORBIDDEN' }));
+    if (!auth?.ok || auth.actor?.canViewTechnicalAdmin !== true) {
+      return jsonResponse({ ok: false, error: 'TECHNICAL_ADMIN_FORBIDDEN' }, 403, { 'Cache-Control': 'no-store' });
+    }
+    const templateId = String(env?.ZALO_OTP_TEMPLATE_ID || '').trim();
+    const nowMs = Date.now();
+    let accessToken = await resolveZaloZnsAccessToken(env, env?.TT_SEC_KV, fetcher, { forceRefresh: false, nowMs });
+    let info = await fetchZaloTemplateInfo({ templateId, accessToken, env, kv: env?.TT_SEC_KV, fetcher, nowMs, bypassCache: true });
+    let refreshedOnProbe = false;
+    if (info && (info.zaloError === -216 || info.zaloError === -124)) {
+      const refreshed = await resolveZaloZnsAccessToken(env, env?.TT_SEC_KV, fetcher, { forceRefresh: true, nowMs });
+      if (refreshed && refreshed !== accessToken) {
+        accessToken = refreshed;
+        refreshedOnProbe = true;
+        info = await fetchZaloTemplateInfo({ templateId, accessToken, env, kv: env?.TT_SEC_KV, fetcher, nowMs, bypassCache: true });
+      }
+    }
+    return jsonResponse(
+      {
+        ok: Boolean(info?.ok),
+        hasTemplateId: Boolean(templateId),
+        hasAccessToken: Boolean(accessToken),
+        refreshedOnProbe,
+        templateStatus: info?.templateStatus || null,
+        templateName: info?.templateName || null,
+        templateQuality: info?.templateQuality || null,
+        price: info?.price ?? null,
+        paramNames: Array.isArray(info?.paramNames) ? info.paramNames : [],
+        zaloError: info?.zaloError ?? null,
+        zaloMessage: info?.zaloMessage || null
+      },
+      200,
+      { 'Cache-Control': 'no-store' }
+    );
+  }
+  return jsonResponse({ ok: false, error: 'INVALID_ACTION' }, 400);
   }
 
   const email = String(body?.email || '').trim().toLowerCase();

@@ -1880,6 +1880,7 @@ export async function initP5(opts={}){
  const gateTabs=[...document.querySelectorAll('[data-gate-tab]')];
  const gatePanels={signin:$('tt-gate-signin'),signup:$('tt-gate-signup'),code:$('tt-gate-code'),admin:$('tt-gate-admin')};
  let tsWidgetId=null, tsSignupWidgetId=null, tsScriptLoaded=false, cachedTurnstileSiteKey='';
+ const tsPendingBoxes=new Set();
  let signupFormOpenedAtMs=Date.now();
  let otpCooldownTimer=null;
  const resetSignupOtpState=()=>({email:'',phone:'',staffCode:'',channel:'zalo',deliveryMode:'',expiresInSec:900,phoneVerificationStatus:'',challengeToken:'',proofToken:'',fallbackToken:'',verified:false,fallbackManual:false});
@@ -1914,23 +1915,32 @@ export async function initP5(opts={}){
    }catch(_){}
   }
   if(!cachedTurnstileSiteKey)return;
-  const renderWidget=()=>{
+  const renderBox=(boxId)=>{
    if(typeof window.turnstile?.render!=='function')return;
-   if(targetBoxId==='tt-signup-turnstile-box'){
+   const targetEl=$(boxId);
+   if(!targetEl)return;
+   if(boxId==='tt-signup-turnstile-box'){
     if(tsSignupWidgetId!==null){try{window.turnstile.reset(tsSignupWidgetId);}catch(_){}return;}
-    tsSignupWidgetId=window.turnstile.render(box,{sitekey:cachedTurnstileSiteKey,theme:'light'});
+    tsSignupWidgetId=window.turnstile.render(targetEl,{sitekey:cachedTurnstileSiteKey,theme:'light'});
     return;
    }
    if(tsWidgetId!==null){try{window.turnstile.reset(tsWidgetId);}catch(_){}return;}
-   tsWidgetId=window.turnstile.render(box,{sitekey:cachedTurnstileSiteKey,theme:'light'});
+   tsWidgetId=window.turnstile.render(targetEl,{sitekey:cachedTurnstileSiteKey,theme:'light'});
   };
-  if(typeof window.turnstile?.render==='function'){renderWidget();return;}
+  const renderPending=()=>{
+   for(const id of Array.from(tsPendingBoxes)){
+    tsPendingBoxes.delete(id);
+    renderBox(id);
+   }
+  };
+  if(typeof window.turnstile?.render==='function'){renderBox(targetBoxId);return;}
+  tsPendingBoxes.add(targetBoxId);
   if(!tsScriptLoaded){
    tsScriptLoaded=true;
    const sc=document.createElement('script');
    sc.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
    sc.async=true;sc.defer=true;
-   sc.onload=renderWidget;
+   sc.onload=renderPending;
    document.head.appendChild(sc);
   }
  }
@@ -2097,7 +2107,9 @@ export async function initP5(opts={}){
    if(!res.ok||!data?.ok){
     const msg=(data?.error==='INVALID_STAFF_CODE'||data?.error==='STAFF_CODE_CONFLICT')
      ?(data?.message||'Mã nhân viên giới thiệu không tồn tại, đã nghỉ việc hoặc đang bị trùng. Vui lòng kiểm tra lại hoặc để trống để gửi hồ sơ chờ duyệt.')
-     :(data?.message||'Không gửi được mã OTP qua Zalo. Vui lòng kiểm tra lại số điện thoại.');
+     :(data?.error==='TURNSTILE_FAILED'
+      ?'Vui lòng hoàn tất xác minh bảo mật Cloudflare phía trên rồi bấm lại Đăng ký tài khoản CTV để nhận mã OTP Zalo.'
+      :(data?.message||'Không gửi được mã OTP qua Zalo. Vui lòng kiểm tra lại số điện thoại.'));
     say('gate-otp-status',msg);say('tt-gate-status',msg);
     if(res.status===429&&data?.retryAfterSec)startOtpCooldownUi(Math.min(60,Number(data.retryAfterSec)));
     else if(actionBtn)actionBtn.disabled=false;
