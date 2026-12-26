@@ -207,13 +207,13 @@ test('v6.10.0 [4/5]: scripts/gas_nguon_hang_autosync.gs uses isolated CacheServi
 
 test('v6.10.0 [5/5]: PWA 6-file version sync & zero Ops files in sw.js URLS', () => {
   const ver = JSON.parse(fs.readFileSync(resolveRepo('version.json'), 'utf8')).version;
-  assert.equal(ver, '6.10.0');
+  assert.match(ver, /^6\.10\.\d+$/);
   const sw = fs.readFileSync(resolveRepo('sw.js'), 'utf8');
-  assert.match(sw, /timestravel-ctv-vendor-v6\.10\.0/);
-  assert.match(sw, /'v6\.10\.0'/);
+  assert.ok(sw.includes(`timestravel-ctv-vendor-v${ver}`), `sw.js VENDOR_CACHE must match v${ver}`);
+  assert.ok(sw.includes(`'v${ver}'`), `sw.js VERSIONS must contain 'v${ver}'`);
   assert.doesNotMatch(sw, /src\/views\/ops\//, 'Zero Ops views allowed in public sw.js precache URLS');
-  assert.match(fs.readFileSync(resolveRepo('assets', 'pwa.js'), 'utf8'), /APP_VERSION='6\.10\.0'/);
-  assert.match(fs.readFileSync(resolveRepo('src', 'utils', 'lazyVendor.js'), 'utf8'), /VENDOR_VER = '6\.10\.0'/);
-  assert.match(fs.readFileSync(resolveRepo('index.html'), 'utf8'), /\?v=v6\.10\.0/);
-  assert.match(fs.readFileSync(resolveRepo('catalog.html'), 'utf8'), /\?v=v6\.10\.0/);
+  assert.ok(fs.readFileSync(resolveRepo('assets', 'pwa.js'), 'utf8').includes(`APP_VERSION='${ver}'`));
+  assert.ok(fs.readFileSync(resolveRepo('src', 'utils', 'lazyVendor.js'), 'utf8').includes(`VENDOR_VER = '${ver}'`));
+  assert.ok(fs.readFileSync(resolveRepo('index.html'), 'utf8').includes(`?v=v${ver}`));
+  assert.ok(fs.readFileSync(resolveRepo('catalog.html'), 'utf8').includes(`?v=v${ver}`));
 });

@@ -1196,22 +1196,42 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
       isExportFlat
     });
 
+    const compactMobileSticky = Boolean(stickyDecision.stickyActive && stickyDecision.compactMobile);
+    const effectiveColWidths = colWidths.slice();
+    if (compactMobileSticky && effectiveColWidths.length > 1) {
+      // Cap sticky column 0 at <= 30% of mobile viewport (88..116px) so it never swallows price columns
+      const col0Cap = Math.max(88, Math.min(116, Math.round(vpW * 0.30)));
+      if (effectiveColWidths[0] > col0Cap) {
+        effectiveColWidths[0] = col0Cap;
+      }
+      // Give scrolling columns clean horizontal breathing room at compact 10.5px font so VND digits never jam together
+      for (let j = 1; j < effectiveColWidths.length; j++) {
+        effectiveColWidths[j] = Math.max(66, effectiveColWidths[j] + 4);
+      }
+    }
+    const effectiveNaturalWidth = compactMobileSticky
+      ? effectiveColWidths.reduce((a, b) => a + b, 0)
+      : naturalWidth;
+
     const effectiveScale = stickyDecision.disableTransformScale ? 1 : scale;
-    const effectiveScaledWidth = stickyDecision.disableTransformScale ? naturalWidth : scaledWidth;
+    const effectiveScaledWidth = stickyDecision.disableTransformScale ? effectiveNaturalWidth : scaledWidth;
     const effectiveScrollable = stickyDecision.stickyActive ? true : scrollable;
 
     currentScale = effectiveScale;
-    currentNatW = naturalWidth;
+    currentNatW = effectiveNaturalWidth;
 
     colgroup.replaceChildren();
-    for (const w of colWidths) {
+    for (const w of effectiveColWidths) {
       const col = doc.createElement('col');
       col.style.width = `${w}px`;
       colgroup.appendChild(col);
     }
 
-    table.style.width = `${naturalWidth}px`;
+    table.style.width = `${effectiveNaturalWidth}px`;
     table.style.transform = effectiveScale < 0.999 ? `scale(${effectiveScale})` : 'none';
+    if (table.classList) {
+      table.classList.toggle('tt-sticky-compact', compactMobileSticky);
+    }
     sizer.style.width = `${effectiveScaledWidth}px`;
 
     if (stickyDecision.stickyActive) {
@@ -1235,16 +1255,18 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
 
     frame.setAttribute('data-scrollable', effectiveScrollable ? '1' : '0');
     frame.setAttribute('data-sticky-room', stickyDecision.stickyActive ? '1' : '0');
+    frame.setAttribute('data-sticky-compact', compactMobileSticky ? '1' : '0');
     scroll.style.overflowX = effectiveScrollable ? 'auto' : 'hidden';
     frame.classList.toggle('has-scroll-right', effectiveScrollable);
     return {
-      colWidths,
-      naturalWidth,
+      colWidths: effectiveColWidths,
+      naturalWidth: effectiveNaturalWidth,
       scale,
       scaledWidth,
       scrollable,
       logicalCols,
       stickyActive: stickyDecision.stickyActive,
+      compactMobile: compactMobileSticky,
       stickyReason: stickyDecision.reason,
       disableTransformScale: stickyDecision.disableTransformScale,
       effectiveScale,

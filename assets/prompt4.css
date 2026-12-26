@@ -7523,13 +7523,42 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   left:0;
   z-index:3;
   background-color:#FFFFFF;
-  box-shadow:2px 0 6px -2px rgba(15,23,42,.16);
+  border-right:1px solid #CBD5E1;
+  box-shadow:2px 0 6px -2px rgba(15,23,42,.18);
   background-clip:padding-box;
+  white-space:normal !important;
+  overflow-wrap:break-word;
+  word-break:normal;
+  box-sizing:border-box;
 }
 .tt-sticky-room-table thead .tt-sticky-room-col,
 .tt-sticky-room-table th.tt-sticky-room-col{
   z-index:4;
   background-color:#F8FAFC;
+}
+/* v6.10.1 Option 2: Compact native typography for ultra-wide 8+ col tables on Mobile (replaces 1.39x scale blow-up
+ * without CSS transform so iOS Safari position:sticky stays silky smooth & VND numbers never jam together) */
+.tt-sticky-room-table.tt-sticky-compact,
+.tt-sticky-room-table.tt-sticky-compact td,
+.tt-sticky-room-table.tt-sticky-compact th{
+  font-size:10.5px !important;
+  line-height:1.28 !important;
+  box-sizing:border-box;
+}
+.tt-sticky-room-table.tt-sticky-compact td,
+.tt-sticky-room-table.tt-sticky-compact th{
+  padding:4px 5px !important;
+}
+.tt-sticky-room-table.tt-sticky-compact td.tt-m1-price,
+.tt-sticky-room-table.tt-sticky-compact td.tt-price-nowrap,
+.tt-sticky-room-table.tt-sticky-compact th.tt-price-nowrap{
+  padding-left:6px !important;
+  padding-right:6px !important;
+}
+@media (max-width:767px){
+  .tt-sticky-room-table .tt-sticky-room-col{
+    max-width:32vw;
+  }
 }
 .tt-price-nowrap{
   white-space:nowrap !important;
@@ -7543,6 +7572,7 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   left:auto !important;
   z-index:auto !important;
   box-shadow:none !important;
+  max-width:none !important;
 }
 
 .tt-zalo-groups-inline{

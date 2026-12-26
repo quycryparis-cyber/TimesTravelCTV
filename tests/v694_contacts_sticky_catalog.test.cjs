@@ -38,7 +38,7 @@ function setupDom(t, html = '<!doctype html><html><head></head><body></body></ht
   return { win, doc: win.document };
 }
 
-test('v6.9.4 [1/7] StickyPriceTable.resolveStickyMirrorLayout: short tables fit without scroll, wide/5+ col tables activate sticky & disable scale, export flat disables sticky', async () => {
+test('v6.9.4 + v6.10.1 [1/7] StickyPriceTable.resolveStickyMirrorLayout: 1-7 col auto-fit tables keep scale & zero sticky, ONLY scrollable ultra-wide tables activate sticky (+ compactMobile on <768px), export flat disables sticky', async () => {
   const { resolveStickyMirrorLayout } = await importEsm('src', 'utils', 'StickyPriceTable.js');
 
   // Short 2-4 col tables fitting viewport -> stickyActive: false (0 extra scrollbar)
@@ -52,6 +52,7 @@ test('v6.9.4 [1/7] StickyPriceTable.resolveStickyMirrorLayout: short tables fit 
     });
     assert.equal(res.stickyActive, false, `${cols}-col fitting table must keep stickyActive=false`);
     assert.equal(res.disableTransformScale, false);
+    assert.equal(res.compactMobile, false);
     assert.equal(res.reason, 'fits_viewport');
   }
 
@@ -65,7 +66,23 @@ test('v6.9.4 [1/7] StickyPriceTable.resolveStickyMirrorLayout: short tables fit 
   assert.equal(borderline.stickyActive, false);
   assert.equal(borderline.reason, 'fits_viewport');
 
-  // Wide hotel table with scrollable=true -> stickyActive: true, disableTransformScale: true
+  // 5-7 col tables that fit via 1:1 mirror scale (scrollable: false) MUST stay compact_fit (0 sticky, 0 blow-up!)
+  for (const cols of [5, 6, 7]) {
+    const scaledFit = resolveStickyMirrorLayout({
+      naturalWidth: 500,
+      viewportWidth: 375,
+      logicalCols: cols,
+      scrollable: false
+    });
+    assert.deepEqual(scaledFit, {
+      stickyActive: false,
+      disableTransformScale: false,
+      compactMobile: false,
+      reason: 'compact_fit'
+    }, `${cols}-col mirror-scaled table must NOT hijack scale or force horizontal scroll`);
+  }
+
+  // Ultra-wide hotel table with scrollable=true on Mobile -> stickyActive: true, disableTransformScale: true, compactMobile: true
   const wideScroll = resolveStickyMirrorLayout({
     naturalWidth: 860,
     viewportWidth: 375,
@@ -75,19 +92,21 @@ test('v6.9.4 [1/7] StickyPriceTable.resolveStickyMirrorLayout: short tables fit 
   assert.deepEqual(wideScroll, {
     stickyActive: true,
     disableTransformScale: true,
+    compactMobile: true,
     reason: 'wide_hotel_table'
   });
 
-  // >= 5 columns with fitRatio < 0.80 (375/500 = 0.75) -> stickyActive: true, disableTransformScale: true
-  const denseFiveCol = resolveStickyMirrorLayout({
-    naturalWidth: 500,
-    viewportWidth: 375,
-    logicalCols: 5,
-    scrollable: false
+  // Ultra-wide table on Desktop (>=768px) -> stickyActive: true, compactMobile: false
+  const desktopWide = resolveStickyMirrorLayout({
+    naturalWidth: 1200,
+    viewportWidth: 820,
+    logicalCols: 11,
+    scrollable: true
   });
-  assert.deepEqual(denseFiveCol, {
+  assert.deepEqual(desktopWide, {
     stickyActive: true,
     disableTransformScale: true,
+    compactMobile: false,
     reason: 'wide_hotel_table'
   });
 
@@ -102,6 +121,7 @@ test('v6.9.4 [1/7] StickyPriceTable.resolveStickyMirrorLayout: short tables fit 
   assert.deepEqual(exportFlat, {
     stickyActive: false,
     disableTransformScale: false,
+    compactMobile: false,
     reason: 'export_flat'
   });
 });
@@ -224,8 +244,8 @@ test('v6.9.4 [3/7] sheetMirrorRenderer & tableAutoFit integration + buildSafeExp
   assert.equal(shortRendered.table.querySelectorAll('.tt-price-nowrap').length, 1);
   shortRendered.destroy();
 
-  // B. Wide 7-col hotel mirror table on 375px mobile -> sticky active, transform disabled, col 0 sticky only
-  const wideRows = [
+  // B1. Standard 5-7 col hotel mirror table on 375px mobile -> Option 2 keeps 1:1 mirror scale fit (0 sticky, 0 forced horizontal scroll!)
+  const sevenColRows = [
     [{ c: 0, t: 'HỢP ĐỒNG 2026', cs: 7 }],
     [
       { c: 0, t: 'Hạng phòng', rs: 2 },
@@ -258,21 +278,77 @@ test('v6.9.4 [3/7] sheetMirrorRenderer & tableAutoFit integration + buildSafeExp
       { c: 6, t: '5.100.000', m: 1, n: 5100000 }
     ]
   ];
-  const wideBlock = {
+  const sevenColBlock = {
     type: 'table',
     hr: 3,
     cw: [210, 100, 110, 110, 110, 110, 110],
+    rows: sevenColRows
+  };
+  const sevenColRendered = renderSheetMirrorTable(sevenColBlock, [{}], { document: doc, containerWidth: 375 });
+  assert.equal(sevenColRendered.metrics.stickyActive, false, '7-col table fits via mirror scale -> must NOT activate sticky or horizontal scroll');
+  assert.equal(sevenColRendered.metrics.effectiveScrollable, false);
+  assert.ok(sevenColRendered.metrics.effectiveScale < 1, '7-col table must preserve proportional scale to fit mobile screen');
+  assert.equal(sevenColRendered.table.querySelectorAll('.tt-sticky-room-col').length, 0);
+  sevenColRendered.destroy();
+
+  // B2. Ultra-wide 9-col Commitment mirror table (like Wyndham Grand) on 375px mobile -> compact sticky active, col 0 capped <= 30%, transform disabled
+  const wideRows = [
+    [{ c: 0, t: 'COMMITMENT 2026-2027', cs: 9 }],
+    [
+      { c: 0, t: 'Hạng phòng', rs: 2 },
+      { c: 1, t: 'Số khách', rs: 2 },
+      { c: 2, t: 'Mùa thấp', cs: 3 },
+      { c: 5, t: 'Mùa cao', cs: 4 }
+    ],
+    [
+      { c: 2, t: 'BB' },
+      { c: 3, t: 'HB' },
+      { c: 4, t: 'FB' },
+      { c: 5, t: 'BB' },
+      { c: 6, t: 'HB' },
+      { c: 7, t: 'HX1' },
+      { c: 8, t: 'AI' }
+    ],
+    [
+      { c: 0, t: 'Deluxe Ocean View Premier Balcony', rs: 2 },
+      { c: 1, t: '2A + 1C' },
+      { c: 2, t: '2.400.000', m: 1, n: 2400000 },
+      { c: 3, t: '3.200.000', m: 1, n: 3200000 },
+      { c: 4, t: '3.966.000', m: 1, n: 3966000 },
+      { c: 5, t: '4.284.000', m: 1, n: 4284000 },
+      { c: 6, t: '7.236.000', m: 1, n: 7236000 },
+      { c: 7, t: '7.554.000', m: 1, n: 7554000 },
+      { c: 8, t: '8.826.000', m: 1, n: 8826000 }
+    ],
+    [
+      { c: 1, t: '3A' },
+      { c: 2, t: '2.900.000', m: 1, n: 2900000 },
+      { c: 3, t: '3.700.000', m: 1, n: 3700000 },
+      { c: 4, t: '4.443.000', m: 1, n: 4443000 },
+      { c: 5, t: '4.761.000', m: 1, n: 4761000 },
+      { c: 6, t: '7.713.000', m: 1, n: 7713000 },
+      { c: 7, t: '8.031.000', m: 1, n: 8031000 },
+      { c: 8, t: '9.300.000', m: 1, n: 9300000 }
+    ]
+  ];
+  const wideBlock = {
+    type: 'table',
+    hr: 3,
+    cw: [220, 90, 100, 100, 100, 100, 100, 100, 100],
     rows: wideRows
   };
   const wideRendered = renderSheetMirrorTable(wideBlock, [{}], { document: doc, containerWidth: 375 });
   assert.equal(wideRendered.metrics.stickyActive, true);
+  assert.equal(wideRendered.metrics.compactMobile, true);
+  assert.ok(wideRendered.metrics.colWidths[0] <= 116, `Sticky col 0 on 375px mobile must be capped <= 116px, got ${wideRendered.metrics.colWidths[0]}`);
   assert.equal(wideRendered.table.style.transform, 'none');
   assert.equal(wideRendered.scroll.classList.contains('tt-sticky-room-wrap'), true);
   assert.equal(wideRendered.table.classList.contains('tt-sticky-room-table'), true);
+  assert.equal(wideRendered.table.classList.contains('tt-sticky-compact'), true);
 
   const stickyTexts = [...wideRendered.table.querySelectorAll('.tt-sticky-room-col')].map((n) => n.textContent.trim());
-  assert.deepEqual(stickyTexts, ['Hạng phòng', 'Deluxe Ocean View'], 'Only col 0 Hạng phòng cells may be sticky');
-  assert.equal(wideRendered.table.querySelectorAll('.tt-price-nowrap').length, 10);
+  assert.deepEqual(stickyTexts, ['Hạng phòng', 'Deluxe Ocean View Premier Balcony'], 'Only col 0 Hạng phòng cells may be sticky');
+  assert.equal(wideRendered.table.querySelectorAll('.tt-price-nowrap').length, 14);
   wideRendered.destroy();
 
   // C. buildSafeExportPages marks exportContainer with .tt-export-flat & renderSheetMirrorTable with isExportFlat disables sticky

@@ -17,7 +17,11 @@ export function isVndPriceText(raw) {
 
 /**
  * Decides whether a rendered price table should activate sticky first-column horizontal scrolling.
- * Preserves short tables (2-4 cols fitting viewport) with zero unnecessary scrollbars.
+ * v6.10.1 (Option 2):
+ * - Preserves 100% of 1-7 column tables (and any table that fits via 1:1 mirror auto-scale with scrollable=false)
+ *   with ZERO sticky override and ZERO forced horizontal scroll.
+ * - Activates sticky col 0 ONLY when the table genuinely overflows horizontally (`scrollable === true`,
+ *   e.g. 8-11+ col Commitment tables like Wyndham Grand or overflowing DOM tables).
  */
 export function resolveStickyMirrorLayout({
   naturalWidth = 0,
@@ -30,38 +34,29 @@ export function resolveStickyMirrorLayout({
     return {
       stickyActive: false,
       disableTransformScale: false,
+      compactMobile: false,
       reason: 'export_flat'
     };
   }
 
   const natW = Number(naturalWidth) || 0;
   const vpW = Number(viewportWidth) || 0;
-  const cols = Number(logicalCols) || 0;
   const isScrollable = scrollable === true;
 
-  if (!isScrollable && natW <= vpW + 2) {
+  if (!isScrollable) {
     return {
       stickyActive: false,
       disableTransformScale: false,
-      reason: 'fits_viewport'
-    };
-  }
-
-  if (
-    isScrollable ||
-    (cols >= 5 && vpW > 0 && natW > 0 && (vpW / natW) < 0.80)
-  ) {
-    return {
-      stickyActive: true,
-      disableTransformScale: true,
-      reason: 'wide_hotel_table'
+      compactMobile: false,
+      reason: natW <= vpW + 2 ? 'fits_viewport' : 'compact_fit'
     };
   }
 
   return {
-    stickyActive: false,
-    disableTransformScale: false,
-    reason: 'compact_fit'
+    stickyActive: true,
+    disableTransformScale: true,
+    compactMobile: vpW > 0 && vpW < 768,
+    reason: 'wide_hotel_table'
   };
 }
 
@@ -163,6 +158,9 @@ export function applyStickyFirstColumnToTable(
 
   if (tableEl.classList) {
     tableEl.classList.toggle('tt-sticky-room-table', effectiveSticky);
+    if (!effectiveSticky) {
+      tableEl.classList.remove('tt-sticky-compact');
+    }
   }
   if (effectiveSticky && tableEl.style) {
     tableEl.style.transform = 'none';
