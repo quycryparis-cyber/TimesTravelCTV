@@ -4037,7 +4037,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     offerTitle.textContent = 'Ưu đãi CTV (Chỉ đọc):';
 
     const ctvOfferCode = String(
-      order.ctvVoucherCode
+      order.voucherRefundReviewCode
+      || order.ctvVoucherCode
       || order.appliedVoucherCode
       || order.voucherCode
       || order.appliedOffer?.voucherCode
@@ -4057,6 +4058,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const ctvDirectRedeemPts = Math.max(0, Math.round(Number(order.directRedeemPoints || order.appliedOffer?.directRedeemPoints || 0) || 0));
     const ctvOfferStatus = String(
       order.ctvVoucherStatus
+      || order.voucherRefundReviewStatus
       || order.voucherStatus
       || order.appliedVoucherStatus
       || order.appliedOffer?.status

@@ -4809,11 +4809,13 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
 
     if (voucherRefundTransition?.transitioned === true) {
       computedOrder.voucherRefundReviewStatus = 'PENDING_REFUND_REVIEW';
+      computedOrder.ctvVoucherStatus = 'PENDING_REFUND_REVIEW';
       computedOrder.voucherRefundReviewAt = nowIso;
       computedOrder.voucherRefundReviewCode = voucherRefundTransition.voucherCode || '';
       computedOrder.voucherRefundCancelScope = voucherRefundTransition.cancelScope || '';
     } else if (voucherRefundTransition?.alreadyPendingReview === true) {
       computedOrder.voucherRefundReviewStatus = 'PENDING_REFUND_REVIEW';
+      computedOrder.ctvVoucherStatus = 'PENDING_REFUND_REVIEW';
     }
 
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: false });

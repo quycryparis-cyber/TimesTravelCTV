@@ -3444,10 +3444,11 @@ export async function onRequestPost(context) {
       } catch { /* best-effort */ }
     }
 
-    const [accList, rewList, ordList] = await Promise.all([
+    const [accList, rewList, ordList, vcList] = await Promise.all([
       fsListCollection(fsBase, 'portal_ctv_accounts', saToken, fetcher, 300),
       fsListCollection(fsBase, 'portal_ctv_rewards', saToken, fetcher, 300),
-      fsListCollection(fsBase, OPS_ORDERS_COLLECTION, saToken, fetcher, 300)
+      fsListCollection(fsBase, OPS_ORDERS_COLLECTION, saToken, fetcher, 300),
+      fsListCollection(fsBase, OPS_COLLECTIONS.CTV_VOUCHERS, saToken, fetcher, 300).catch(() => [])
     ]);
 
     const qFold = foldText(body.q);
@@ -3499,6 +3500,23 @@ export async function onRequestPost(context) {
       const acc = uid ? (accByUid.get(uid) || {}) : {};
       const pend = pendingByOrder.get(orderCode);
       const locked = o.isLocked === true;
+      const voucherRefundReviewStatus = String(o.voucherRefundReviewStatus || '').trim().toUpperCase();
+      const ctvVoucherCode = String(
+        o.voucherRefundReviewCode
+        || o.ctvVoucherCode
+        || o.appliedVoucherCode
+        || o.voucherCode
+        || o.appliedOffer?.voucherCode
+        || ''
+      ).trim().toUpperCase();
+      const ctvVoucherStatus = String(
+        o.ctvVoucherStatus
+        || voucherRefundReviewStatus
+        || o.voucherStatus
+        || o.appliedVoucherStatus
+        || o.appliedOffer?.status
+        || ''
+      ).trim().toUpperCase();
       scopedOrders.push({
         orderCode,
         ctvUid: uid,
@@ -3514,6 +3532,12 @@ export async function onRequestPost(context) {
         creditedRoomNights: Math.max(0, Math.floor(Number(o.creditedRoomNights) || 0)),
         pendingPoints: pend && pend.status === 'PENDING_CHECKOUT' ? Math.max(0, Number(pend.pendingPoints) || 0) : 0,
         loyaltySyncState: String(o.loyaltySyncState || 'NONE'),
+        ctvVoucherCode,
+        ctvVoucherStatus,
+        voucherRefundReviewStatus,
+        voucherRefundReviewCode: String(o.voucherRefundReviewCode || ctvVoucherCode || ''),
+        pendingRefundReason: String(o.pendingRefundReason || o.cancelReason || o.cancelRequestReason || ''),
+        ctvVoucherValueVnd: Math.max(0, Math.round(Number(o.ctvVoucherValueVnd ?? o.appliedVoucherValueVnd ?? o.appliedOffer?.valueVnd ?? 0) || 0)),
         status,
         statusLabel: STATUS_LABELS[status] || STATUS_LABELS.none,
         isLocked: locked,
@@ -3524,7 +3548,13 @@ export async function onRequestPost(context) {
     const orderMatches = (r) => {
       if (periodF && r.period !== periodF) return false;
       if (channelF && r.sourceChannel !== channelF) return false;
-      if (statusF && r.status !== statusF) return false;
+      if (statusF) {
+        if (statusF === 'pending_refund_review') {
+          if (r.ctvVoucherStatus !== 'PENDING_REFUND_REVIEW' && r.voucherRefundReviewStatus !== 'PENDING_REFUND_REVIEW') return false;
+        } else if (r.status !== statusF) {
+          return false;
+        }
+      }
       if (salesEmailF && r.salesEmail !== salesEmailF) return false;
       if (unassignedOnly && r.status !== 'unassigned') return false;
       if (needsAdjustmentOnly && r.status !== 'needs_adjustment') return false;
@@ -3624,6 +3654,41 @@ export async function onRequestPost(context) {
       .sort((a, b) => String(b.proposedAt).localeCompare(String(a.proposedAt)))
       .slice(0, 60);
 
+    const scopedOrderCodeSet = new Set(scopedOrders.map((r) => r.orderCode));
+    const pendingRefundVouchers = (Array.isArray(vcList) ? vcList : [])
+      .map((row) => ({ id: row.id, d: row.data || {} }))
+      .filter(({ id, d }) => {
+        const docEnv = d.dataEnv
+          ? (d.dataEnv === 'pilot' ? 'pilot' : 'live')
+          : (String(id).startsWith('pilot__') ? 'pilot' : 'live');
+        if (docEnv !== dataEnv) return false;
+        if (String(d.status || '').trim().toUpperCase() !== 'PENDING_REFUND_REVIEW') return false;
+        const vUid = cleanDocId(d.ctvUid || '');
+        const vOrd = String(d.pendingRefundOrderCode || d.usedOrderCode || '').trim().toUpperCase();
+        if (rbac.scope === 'all') return true;
+        return (vUid && visibleCtvUids.has(vUid)) || (vOrd && scopedOrderCodeSet.has(vOrd));
+      })
+      .map(({ id, d }) => {
+        const vUid = cleanDocId(d.ctvUid || '');
+        const acc = vUid ? (accByUid.get(vUid) || {}) : {};
+        const vCode = String(d.voucherCode || stripPilotPrefix(id) || '').trim().toUpperCase();
+        return {
+          voucherId: String(id),
+          voucherCode: vCode,
+          orderCode: String(d.pendingRefundOrderCode || d.usedOrderCode || '').trim().toUpperCase(),
+          ctvUid: vUid,
+          ctvShortCode: String(d.ctvShortCode || acc.ctvShortCode || acc.shortCode || ''),
+          ctvName: String(d.ctvName || acc.fullName || ''),
+          valueVnd: Math.max(0, Math.round(Number(d.valueVnd ?? d.discountVnd ?? 0) || 0)),
+          redeemedPoints: Math.max(0, Math.round(Number(d.pointsCost ?? d.redeemedPoints ?? 0) || 0)),
+          status: 'PENDING_REFUND_REVIEW',
+          pendingRefundReason: String(d.pendingRefundReason || ''),
+          pendingRefundCancelScope: String(d.pendingRefundCancelScope || ''),
+          pendingRefundReviewAt: String(d.pendingRefundReviewAt || d.updatedAt || '')
+        };
+      })
+      .sort((a, b) => String(b.pendingRefundReviewAt).localeCompare(String(a.pendingRefundReviewAt)));
+
     const totals = {
       ctvCount: finalCtvRows.length,
       usablePoints: finalCtvRows.reduce((s, r) => s + r.usablePoints, 0),
@@ -3632,7 +3697,8 @@ export async function onRequestPost(context) {
       orderCount: filteredOrders.length,
       unassignedOrders: scopedOrders.filter((r) => r.status === 'unassigned').length,
       needsAdjustmentOrders: scopedOrders.filter((r) => r.status === 'needs_adjustment').length,
-      pendingProposals: proposals.filter((p) => p.status === 'PROPOSED').length
+      pendingProposals: proposals.filter((p) => p.status === 'PROPOSED').length,
+      pendingRefundVouchersCount: pendingRefundVouchers.length
     };
 
     const boardConfig = attachTierScheduleToAdminConfig(config, nowMs);
@@ -3649,6 +3715,7 @@ export async function onRequestPost(context) {
         canManagePromos: rbac.canManagePromos,
         canPropose: rbac.canPropose,
         canApprove: rbac.canApprove,
+        canReviewVoucherRefund: canActorReviewVoucherRefund(actor, rbac, dataEnv),
         canMaturePending: rbac.canMaturePending,
         canReassignPreLock: rbac.canReassignPreLock,
         canReassignPostLock: rbac.canReassignPostLock,
@@ -3668,6 +3735,7 @@ export async function onRequestPost(context) {
       totals,
       ctvs: finalCtvRows.slice(0, BOARD_MAX_ROWS),
       orders: filteredOrders.slice(0, BOARD_MAX_ROWS),
+      pendingRefundVouchers,
       proposals,
       truncated: { ctvs: finalCtvRows.length > BOARD_MAX_ROWS, orders: filteredOrders.length > BOARD_MAX_ROWS },
       lazyMature: { matured: lazy.matured || 0, remaining: lazy.remaining || 0 }
@@ -6413,10 +6481,26 @@ export async function onRequestPost(context) {
           retryDelayMs: context._txRetryDelayMs ?? null
         },
         async ({ batchGet, dbName }) => {
-          const vcPath = `${OPS_COLLECTIONS.CTV_VOUCHERS}/${voucherCode}`;
+          const isolatedVcId = buildPilotIsolatedDocId(voucherCode, dataEnv);
+          const vcCandidates = isolatedVcId !== voucherCode
+            ? [`${OPS_COLLECTIONS.CTV_VOUCHERS}/${voucherCode}`, `${OPS_COLLECTIONS.CTV_VOUCHERS}/${isolatedVcId}`]
+            : [`${OPS_COLLECTIONS.CTV_VOUCHERS}/${voucherCode}`];
           const holdPath = `${OPS_COLLECTIONS.VOUCHER_HOLDS}/${voucherCode}`;
-          const snap = await batchGet([vcPath, holdPath]);
-          const vcSnap = snap.get(vcPath);
+          const snap = await batchGet([...vcCandidates, holdPath]);
+          let vcPath = '';
+          let vcSnap = null;
+          for (const candPath of vcCandidates) {
+            const candSnap = snap.get(candPath);
+            if (!candSnap?.exists || !candSnap.data) continue;
+            const candId = candPath.split('/').pop() || '';
+            const docEnv = candSnap.data.dataEnv
+              ? (candSnap.data.dataEnv === 'pilot' ? 'pilot' : 'live')
+              : (candId.startsWith('pilot__') ? 'pilot' : 'live');
+            if (docEnv !== dataEnv) continue;
+            vcPath = candPath;
+            vcSnap = candSnap;
+            break;
+          }
           const holdSnap = snap.get(holdPath);
           if (!vcSnap?.exists || !vcSnap.data) {
             return { abort: true, response: jsonResponse({ ok: false, error: 'VOUCHER_NOT_FOUND' }, 404) };
@@ -6658,10 +6742,26 @@ export async function onRequestPost(context) {
           retryDelayMs: context._txRetryDelayMs ?? null
         },
         async ({ batchGet, dbName }) => {
-          const vcPath = `${OPS_COLLECTIONS.CTV_VOUCHERS}/${voucherCode}`;
+          const isolatedVcId = buildPilotIsolatedDocId(voucherCode, dataEnv);
+          const vcCandidates = isolatedVcId !== voucherCode
+            ? [`${OPS_COLLECTIONS.CTV_VOUCHERS}/${voucherCode}`, `${OPS_COLLECTIONS.CTV_VOUCHERS}/${isolatedVcId}`]
+            : [`${OPS_COLLECTIONS.CTV_VOUCHERS}/${voucherCode}`];
           const holdPath = `${OPS_COLLECTIONS.VOUCHER_HOLDS}/${voucherCode}`;
-          const snap = await batchGet([vcPath, holdPath]);
-          const vcSnap = snap.get(vcPath);
+          const snap = await batchGet([...vcCandidates, holdPath]);
+          let vcPath = '';
+          let vcSnap = null;
+          for (const candPath of vcCandidates) {
+            const candSnap = snap.get(candPath);
+            if (!candSnap?.exists || !candSnap.data) continue;
+            const candId = candPath.split('/').pop() || '';
+            const docEnv = candSnap.data.dataEnv
+              ? (candSnap.data.dataEnv === 'pilot' ? 'pilot' : 'live')
+              : (candId.startsWith('pilot__') ? 'pilot' : 'live');
+            if (docEnv !== dataEnv) continue;
+            vcPath = candPath;
+            vcSnap = candSnap;
+            break;
+          }
           const holdSnap = snap.get(holdPath);
           if (!vcSnap?.exists || !vcSnap.data) {
             return { abort: true, response: jsonResponse({ ok: false, error: 'VOUCHER_NOT_FOUND' }, 404) };

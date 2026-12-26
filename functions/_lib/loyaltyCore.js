@@ -1734,10 +1734,25 @@ export async function transitionOrderVoucherToPendingRefundInTx(tx, env, {
 
   const envTag = (dataEnv || ord.dataEnv) === 'pilot' ? 'pilot' : 'live';
   const orderCode = String(ord.orderCode || ord.id || '').trim();
-  const vcDocId = buildPilotIsolatedDocId(rawCode, envTag);
-  const vcDocName = fsDocName(env, 'ctv_vouchers', vcDocId);
-  const snapMap = await tx.batchGet([vcDocName]);
-  const vcSnap = snapMap.get(vcDocName);
+  const isolatedDocId = buildPilotIsolatedDocId(rawCode, envTag);
+  const candidateIds = isolatedDocId !== rawCode ? [isolatedDocId, rawCode] : [rawCode];
+  const candidateNames = candidateIds.map((id) => fsDocName(env, 'ctv_vouchers', id));
+  const snapMap = await tx.batchGet(candidateNames);
+
+  let vcDocId = '';
+  let vcSnap = null;
+  for (let i = 0; i < candidateIds.length; i += 1) {
+    const snap = snapMap.get(candidateNames[i]);
+    if (!snap || !snap.exists || !snap.data) continue;
+    const docId = candidateIds[i];
+    const docEnv = snap.data.dataEnv
+      ? (snap.data.dataEnv === 'pilot' ? 'pilot' : 'live')
+      : (docId.startsWith('pilot__') ? 'pilot' : 'live');
+    if (docEnv !== envTag) continue;
+    vcDocId = docId;
+    vcSnap = snap;
+    break;
+  }
   if (!vcSnap || !vcSnap.exists || !vcSnap.data) {
     return { hasVoucher: true, transitioned: false, notFound: true, voucherCode: rawCode, nextStatus: '' };
   }

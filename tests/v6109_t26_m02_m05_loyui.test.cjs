@@ -426,7 +426,7 @@ test('T26-M02 & T26-M05 TC04 (OpsLoyaltyView): activeTiers schedule sync + PENDI
     assert.ok(revCall);
     assert.equal(revCall.body.voucherCode, 'BDAY2027-C0012');
     assert.equal(revCall.body.orderCode, 'TIMESBK2709');
-    assert.equal(revCall.body.decision, 'REFUND');
+    assert.equal(revCall.body.decision, 'APPROVE_RETURN_VOUCHER');
     assert.equal(revCall.body.refundCashVnd, 0);
     assert.equal(revCall.body.reason, 'Khách hủy do bão, duyệt hoàn lại mã cho CTV');
     handle.destroy();

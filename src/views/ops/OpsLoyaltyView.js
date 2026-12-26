@@ -374,7 +374,9 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
       status: '',
       unassignedOnly: false,
       needsAdjustmentOnly: false,
-      dataEnv: params?.dataEnv === 'live' || params?.dataEnv === 'pilot' ? params.dataEnv : bootEnv
+      dataEnv: (params?.dataEnv === 'live' || params?.dataEnv === 'pilot')
+        ? params.dataEnv
+        : ((ctx?.dataEnv === 'live' || ctx?.dataEnv === 'pilot') ? ctx.dataEnv : bootEnv)
     }
   };
   let destroyed = false;
@@ -820,9 +822,24 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     const byKey = new Map();
     const pushItem = (raw) => {
       if (!raw || typeof raw !== 'object') return;
-      const st = String(raw.status || raw.voucherStatus || raw.ctvVoucherStatus || raw.appliedVoucherStatus || '').trim().toUpperCase();
+      const st = String(
+        raw.status
+        || raw.voucherStatus
+        || raw.ctvVoucherStatus
+        || raw.voucherRefundReviewStatus
+        || raw.appliedVoucherStatus
+        || raw.appliedOffer?.status
+        || ''
+      ).trim().toUpperCase();
       if (st !== 'PENDING_REFUND_REVIEW') return;
-      const voucherCode = String(raw.voucherCode || raw.ctvVoucherCode || raw.appliedVoucherCode || raw.code || '').trim().toUpperCase();
+      const voucherCode = String(
+        raw.voucherCode
+        || raw.voucherRefundReviewCode
+        || raw.ctvVoucherCode
+        || raw.appliedVoucherCode
+        || raw.code
+        || ''
+      ).trim().toUpperCase();
       const orderCode = String(raw.pendingRefundOrderCode || raw.usedOrderCode || raw.orderCode || '').trim().toUpperCase();
       const key = `${voucherCode || raw.id || 'vc'}::${orderCode}`;
       if (byKey.has(key)) return;
@@ -849,8 +866,8 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
 
   function openReviewVoucherRefundModal(item) {
     const decSel = h('select', { class: 'ops-loy-select', 'data-field': 'refundDecision' },
-      h('option', { value: 'REFUND', text: 'Hoàn lại voucher / điểm cho CTV (không hoàn tiền mặt)' }),
-      h('option', { value: 'REVOKE', text: 'Thu hồi vĩnh viễn voucher / không hoàn lại' }));
+      h('option', { value: 'APPROVE_RETURN_VOUCHER', text: 'Hoàn lại voucher / điểm cho CTV (không hoàn tiền mặt)' }),
+      h('option', { value: 'REVOKE_VOUCHER', text: 'Thu hồi vĩnh viễn voucher / không hoàn lại' }));
     const reasonTa = h('textarea', {
       class: 'ops-loy-textarea',
       'data-field': 'refundReason',
@@ -870,7 +887,7 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
         if (reason.length < 5) {
           throw new Error('Vui lòng nhập lý do (tối thiểu 5 ký tự).');
         }
-        const decision = String(decSel.value || 'REFUND').toUpperCase();
+        const decision = String(decSel.value || 'APPROVE_RETURN_VOUCHER').toUpperCase();
         await invokeLoyaltyAction('review_voucher_refund', {
           voucherId: item.voucherId,
           voucherCode: item.voucherCode,
@@ -879,10 +896,10 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
           decision,
           reason,
           refundCashVnd: 0,
-          dataEnv: state.filters.dataEnv
+          dataEnv: state.board?.dataEnv || state.filters.dataEnv
         }, 'reviewVoucherRefund');
         toast(
-          decision === 'REFUND'
+          decision === 'APPROVE_RETURN_VOUCHER'
             ? `Đã hoàn lại voucher/điểm ${item.voucherCode || item.orderCode} cho CTV (không hoàn tiền mặt).`
             : `Đã thu hồi voucher ${item.voucherCode || item.orderCode} và ghi nhật ký kiểm toán.`,
           'success'
@@ -940,7 +957,14 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
   }
 
   function statusPill(o) {
-    const vcStatus = String(o?.ctvVoucherStatus || o?.voucherStatus || o?.appliedVoucherStatus || '').trim().toUpperCase();
+    const vcStatus = String(
+      o?.ctvVoucherStatus
+      || o?.voucherRefundReviewStatus
+      || o?.voucherStatus
+      || o?.appliedVoucherStatus
+      || o?.appliedOffer?.status
+      || ''
+    ).trim().toUpperCase();
     if (vcStatus === 'PENDING_REFUND_REVIEW' || o.status === 'pending_refund_review') {
       return h('span', {
         class: 'ops-loy-pill is-warn',
@@ -966,19 +990,33 @@ export async function renderOpsLoyaltyView(hostEl, ctx = {}, params = {}) {
     const head = h('thead', {}, h('tr', {}, ['Mã đơn', 'CTV', 'Nguồn', 'Sales', 'Check-out', 'Đêm phòng', 'Điểm chờ', 'Trạng thái', 'Chốt', 'Thao tác'].map((t) => h('th', { text: t }))));
     const body = h('tbody', {}, rows.map((o) => {
       const actions = h('div', { class: 'ops-loy-row-actions' });
-      const vcStatus = String(o?.ctvVoucherStatus || o?.voucherStatus || o?.appliedVoucherStatus || '').trim().toUpperCase();
+      const vcStatus = String(
+        o?.ctvVoucherStatus
+        || o?.voucherRefundReviewStatus
+        || o?.voucherStatus
+        || o?.appliedVoucherStatus
+        || o?.appliedOffer?.status
+        || ''
+      ).trim().toUpperCase();
+      const vcCodeForRow = String(
+        o.voucherRefundReviewCode
+        || o.ctvVoucherCode
+        || o.appliedVoucherCode
+        || o.voucherCode
+        || ''
+      ).toUpperCase();
       if (vcStatus === 'PENDING_REFUND_REVIEW') {
         if (roles.canReviewVoucherRefund) {
           actions.appendChild(h('button', {
             type: 'button',
             class: 'ops-loy-btn is-sm is-primary',
             'data-loy-action': 'review_voucher_refund',
-            'data-voucher-code': String(o.ctvVoucherCode || o.appliedVoucherCode || o.voucherCode || '').toUpperCase(),
+            'data-voucher-code': vcCodeForRow,
             'data-order-code': o.orderCode,
             text: 'Xử lý hoàn/thu hồi',
             onclick: () => openReviewVoucherRefundModal({
-              voucherId: String(o.ctvVoucherId || o.ctvVoucherCode || o.appliedVoucherCode || o.voucherCode || ''),
-              voucherCode: String(o.ctvVoucherCode || o.appliedVoucherCode || o.voucherCode || '').toUpperCase(),
+              voucherId: String(o.ctvVoucherId || vcCodeForRow || ''),
+              voucherCode: vcCodeForRow,
               orderCode: o.orderCode,
               ctvUid: o.ctvUid || '',
               valueVnd: Number(o.ctvVoucherValueVnd || o.appliedVoucherValueVnd || 0),
