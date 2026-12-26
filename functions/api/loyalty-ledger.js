@@ -3482,6 +3482,17 @@ export async function onRequestPost(context) {
       none: 'Chưa đủ điều kiện'
     };
 
+    const vcStatusByCode = new Map();
+    for (const vRow of (Array.isArray(vcList) ? vcList : [])) {
+      const vd = vRow?.data || {};
+      const vEnv = vd.dataEnv
+        ? (vd.dataEnv === 'pilot' ? 'pilot' : 'live')
+        : (String(vRow?.id || '').startsWith('pilot__') ? 'pilot' : 'live');
+      if (vEnv !== dataEnv) continue;
+      const vCode = String(vd.voucherCode || stripPilotPrefix(vRow?.id || '') || '').trim().toUpperCase();
+      if (vCode && vd.status) vcStatusByCode.set(vCode, String(vd.status).trim().toUpperCase());
+    }
+
     // Order rows (RBAC scoped)
     const scopedOrders = [];
     for (const row of ordList) {
@@ -3500,7 +3511,6 @@ export async function onRequestPost(context) {
       const acc = uid ? (accByUid.get(uid) || {}) : {};
       const pend = pendingByOrder.get(orderCode);
       const locked = o.isLocked === true;
-      const voucherRefundReviewStatus = String(o.voucherRefundReviewStatus || '').trim().toUpperCase();
       const ctvVoucherCode = String(
         o.voucherRefundReviewCode
         || o.ctvVoucherCode
@@ -3509,7 +3519,13 @@ export async function onRequestPost(context) {
         || o.appliedOffer?.voucherCode
         || ''
       ).trim().toUpperCase();
-      const ctvVoucherStatus = String(
+      const liveVcStatus = ctvVoucherCode ? (vcStatusByCode.get(ctvVoucherCode) || '') : '';
+      const voucherRefundReviewStatus = (liveVcStatus && liveVcStatus !== 'PENDING_REFUND_REVIEW')
+        ? (String(o.voucherRefundReviewStatus || '').trim().toUpperCase() === 'PENDING_REFUND_REVIEW'
+          ? (liveVcStatus === 'REVOKED' ? 'REVOKED' : 'REFUNDED')
+          : String(o.voucherRefundReviewStatus || '').trim().toUpperCase())
+        : String(o.voucherRefundReviewStatus || '').trim().toUpperCase();
+      const ctvVoucherStatus = liveVcStatus || String(
         o.ctvVoucherStatus
         || voucherRefundReviewStatus
         || o.voucherStatus
@@ -6868,6 +6884,34 @@ export async function onRequestPost(context) {
               createdAt: nowIso
             })
           ];
+
+          if (linkedOrderCode) {
+            const ordPath = `${OPS_ORDERS_COLLECTION}/${linkedOrderCode}`;
+            const ordSnap = (await batchGet([ordPath])).get(ordPath);
+            if (ordSnap?.exists && ordSnap.data) {
+              const ordEnv = ordSnap.data.dataEnv === 'live' ? 'live' : 'pilot';
+              if (ordEnv === dataEnv) {
+                const resolvedReviewStatus = decision === 'APPROVE_RETURN_VOUCHER' ? 'REFUNDED' : 'REVOKED';
+                writes.push(
+                  makeUpdateWrite(
+                    dbName,
+                    ordPath,
+                    {
+                      ...ordSnap.data,
+                      ctvVoucherStatus: nextStatus,
+                      voucherRefundReviewStatus: resolvedReviewStatus,
+                      voucherRefundReviewDecision: decision,
+                      voucherRefundReviewedBy: actor.email,
+                      voucherRefundReviewedAt: nowIso,
+                      voucherRefundReviewReason: reason,
+                      updatedAt: nowIso
+                    },
+                    { currentDocument: ordSnap.updateTime ? { updateTime: ordSnap.updateTime } : { exists: true } }
+                  )
+                );
+              }
+            }
+          }
 
           if (holdSnap?.exists && holdSnap.data) {
             const nextHoldStatus = decision === 'APPROVE_RETURN_VOUCHER'

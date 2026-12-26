@@ -436,6 +436,13 @@ test('v6.10.9 E2E FE<->BE Real Wiring (Live & Pilot): handleConfirmCancel -> ops
       assert.equal(lastReviewBody?.nextStatus, 'AVAILABLE');
       assert.equal(lastReviewBody?.refundCashVnd, 0);
       assert.equal(plat.getDoc(`ctv_vouchers/${voucherCode}`)?.status, 'AVAILABLE');
+      assert.equal(plat.getDoc(`ops_orders/${orderCode}`)?.ctvVoucherStatus, 'AVAILABLE');
+      assert.equal(plat.getDoc(`ops_orders/${orderCode}`)?.voucherRefundReviewStatus, 'REFUNDED');
+      assert.equal(
+        host.querySelector('[data-ops-pending-voucher-refunds]'),
+        null,
+        `[${dataEnv}] Pending refund queue card must clear after review + loadBoard()`
+      );
       h.destroy();
     });
   }
