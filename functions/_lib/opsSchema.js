@@ -40,6 +40,7 @@ export const OPS_COLLECTIONS = Object.freeze({
   KPI_TARGETS: 'ops_kpi_targets',
   OPERATING_CLOSURES: 'ops_operating_closures',
   STAFF_PROFILES: 'ops_staff_profiles',
+  STAFF_IDENTITY_MAPPING: 'ops_staff_identity_mapping',
   ACCOUNT_LOCKS: 'ops_account_locks',
   DELETE_REQUESTS: 'ops_delete_requests',
   SENDER_RECIPIENT_HISTORY: 'ops_sender_recipient_history',
