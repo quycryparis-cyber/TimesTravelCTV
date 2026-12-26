@@ -10,7 +10,8 @@ import { formatVndDot } from '../utils/CurrencyMarkupInput.js';
 import { ensureFontsLoaded } from '../utils/FontRegistry.js';
 import {
   formatComboHeaderDateRange,
-  formatComboGroupPriceLine
+  formatComboGroupPriceLine,
+  sanitizeClientQuoteDisplayText
 } from '../ComboEngine.js';
 import { stripPhonesFromQuoteText, isValidBgQuoteCode } from '../utils/QuoteShareClient.js';
 import { parseLandtourPriceValue } from '../utils/LandtourPricingSchema.js';
@@ -824,7 +825,7 @@ export async function compressLogoImageFile(file, { maxSide = LOGO_MAX_SIDE_PX, 
 }
 
 export function scrubPdfPublicText(raw) {
-  const t = stripPhonesFromQuoteText(String(raw ?? '').trim());
+  const t = sanitizeClientQuoteDisplayText(stripPhonesFromQuoteText(String(raw ?? '').trim()));
   if (!t) return '';
   const normalized = normalizeMoneyDisplayText(
     t
@@ -832,7 +833,7 @@ export function scrubPdfPublicText(raw) {
       .replace(/\s{2,}/g, ' ')
       .trim()
   );
-  if (/(?:\bnett?\b|\bctv\b|giá\s*(?:vốn|nhập|ctv|đại\s*lý|ta|sỉ|gốc)|lãi\s*(?:ctv|dự\s*kiến|người\s*lớn|trẻ\s*em|em\s*bé)|cộng\s*lãi|nội\s*bộ|hoa\s*hồng|chứng\s*từ|\/spreadsheets\/|zalo\.me|zalo\s*oa|nhóm\s*zalo|https?:|[\w.+-]+@[\w.-]+\.[a-z]{2,})/iu.test(normalized)) {
+  if (/(?:\bnett?\b|\bctv\b|giá\s*(?:vốn|nhập|ctv|đại\s*lý|ta|sỉ|gốc)|lãi\s*(?:ctv|dự\s*kiến|người\s*lớn|trẻ\s*em|em\s*bé)|cộng\s*lãi|nội\s*bộ|hoa\s*hồng|mẫu\s*minh\s*họa|chứng\s*từ|\/spreadsheets\/|zalo\.me|zalo\s*oa|nhóm\s*zalo|https?:|[\w.+-]+@[\w.-]+\.[a-z]{2,})/iu.test(normalized)) {
     return '';
   }
   return normalized;
@@ -1715,7 +1716,11 @@ export function buildComboQuotePdfDocument({
     : hotelTitle.toUpperCase();
   const docKind = p.isCombo ? 'BÁO GIÁ COMBO NGHỈ DƯỠNG' : 'BÁO GIÁ NGHỈ DƯỠNG';
 
-  const stripLocalTz = (s) => String(s || '').replace(/\s*(?:\(\s*giờ\s+địa\s+phương\s*\)|[,;–\-]\s*giờ\s+địa\s+phương\b|\bgiờ\s+địa\s+phương\b)/giu, '').trim();
+  const stripLocalTz = (s) => sanitizeClientQuoteDisplayText(
+    stripPhonesFromQuoteText(
+      String(s || '').replace(/\s*(?:\(\s*giờ\s+địa\s+phương\s*\)|[,;–\-]\s*giờ\s+địa\s+phương\b|\bgiờ\s+địa\s+phương\b)/giu, '')
+    )
+  ).trim();
   const rawItinerary = Array.isArray(p.flightItineraryLines)
     ? p.flightItineraryLines.map((l) => sanitizeCustom(scrubPdfPublicText(stripLocalTz(l)))).filter(Boolean)
     : [];

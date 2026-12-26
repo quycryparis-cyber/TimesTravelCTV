@@ -241,18 +241,18 @@ test('v6.9.4 [2/5] T23-M14: Independent 3-group profit (NL/TE/EB) with 6 presets
   });
   t.after(() => combo.destroy());
 
-  // 1. Verify 3 separated profit groups with exact labels & 6 presets (0, 50k, 100k, 200k, 300k, 500k)
+  // Superseded by T27-M05: Khối 3 Cộng lãi renders 3 compact side-by-side inputs (NL/TE/EB) + 1 shared strip of 6 presets targeting focused group
   const adultGroup = host.querySelector('[data-combo-profit-group="adult"]');
   const childGroup = host.querySelector('[data-combo-profit-group="child"]');
   const infantGroup = host.querySelector('[data-combo-profit-group="infant"]');
-  assert.ok(adultGroup && adultGroup.textContent.includes('Người lớn / khách'));
-  assert.ok(childGroup && childGroup.textContent.includes('Trẻ em / khách'));
-  assert.ok(infantGroup && infantGroup.textContent.includes('Em bé / khách'));
+  assert.ok(adultGroup && /NL \/ khách|Người lớn \/ khách/.test(adultGroup.textContent));
+  assert.ok(childGroup && /TE \/ khách|Trẻ em \/ khách/.test(childGroup.textContent));
+  assert.ok(infantGroup && /EB \/ khách|Em bé \/ khách/.test(infantGroup.textContent));
 
-  for (const [lbl, grp] of [['adult', adultGroup], ['child', childGroup], ['infant', infantGroup]]) {
-    const presetVals = [...grp.querySelectorAll('[data-cmi-chip]')].map((b) => Number(b.getAttribute('data-cmi-chip')));
-    assert.deepEqual(presetVals, [0, 50000, 100000, 200000, 300000, 500000], `${lbl} must show 6 quick presets`);
-  }
+  const sharedPresetStrip = host.querySelector('[data-combo-profit-presets="1"]');
+  assert.ok(sharedPresetStrip, 'Must render 1 shared strip of 6 quick presets');
+  const presetVals = [...sharedPresetStrip.querySelectorAll('[data-cmi-chip]')].map((b) => Number(b.getAttribute('data-cmi-chip')));
+  assert.deepEqual(presetVals, [0, 50000, 100000, 200000, 300000, 500000], 'Shared strip must show 6 quick presets');
 
   // 2. Base cost = 4.4M + 500k + 600k = 5.500.000đ (untouched); Profit = 2*300k + 1*100k + 1*0 = 700.000đ; Grand = 6.200.000đ
   const resBefore = combo.getComboResult();
@@ -277,9 +277,10 @@ test('v6.9.4 [2/5] T23-M14: Independent 3-group profit (NL/TE/EB) with 6 presets
   assert.match(infantRowBefore.textContent, /Miễn phí/);
   assert.equal(tableBefore.querySelector('[data-combo-alloc-total="1"]').textContent.trim(), '6.200.000đ');
 
-  // 3. Click +50.000đ preset chip on Em bé / khách -> updates total profit to 750.000đ, infant row to 50.000đ, grandTotal to 6.250.000đ
-  const infant50kChip = infantGroup.querySelector('[data-cmi-chip="50000"]');
-  assert.ok(infant50kChip, 'Infant group must have +50.000đ quick preset');
+  // Superseded by T27-M05: Focus Em bé group then click +50k on the shared 6-preset strip -> updates total profit to 750.000đ, infant row to 50.000đ, grandTotal to 6.250.000đ
+  infantGroup.click();
+  const infant50kChip = sharedPresetStrip.querySelector('[data-cmi-chip="50000"]');
+  assert.ok(infant50kChip, 'Shared preset strip must have +50k quick preset');
   infant50kChip.click();
 
   const resAfter = combo.getComboResult();

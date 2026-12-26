@@ -317,11 +317,11 @@ test('v6.8.28 [W1D-4] #18 P2 ([18.2]): Combo displays BG000xxx on preview identi
     assert.match(previewCodeEl.textContent, /BG000928/);
     assert.match(previewArea.value, /Mã báo giá:\s*BG000928/, 'Textarea preview must include BG000928');
 
-    // 2. Both Row 1 (preserved) and Row 2 (Chốt đơn & gửi Sales, Lưu báo giá, Xuất PDF) rendered
+    // Superseded by T27-M05: Desktop Panel right keeps 4 compact role-aware buttons; secondary actions consolidated inside single Xem trước báo giá screen
     const row1Labels = [...host.querySelectorAll('[data-combo-actions-row="1"] > button')].map((b) => b.textContent.trim());
-    const row2Labels = [...host.querySelectorAll('[data-combo-actions-secondary="1"] > button')].map((b) => b.textContent.trim());
-    assert.deepEqual(row1Labels, ['Sao chép báo giá', 'Gửi link báo giá', 'Hỏi Sales']);
-    assert.deepEqual(row2Labels, ['Chốt đơn & gửi Sales', 'Lưu báo giá', 'Xuất PDF', 'Thêm giỏ hàng']);
+    const previewActLabels = [...host.querySelectorAll('[data-combo-preview-actions="1"] > button')].map((b) => b.textContent.trim());
+    assert.deepEqual(row1Labels, ['Xem trước báo giá', 'Sao chép báo giá', 'Lưu báo giá', 'Chốt & gửi Sales']);
+    assert.deepEqual(previewActLabels, ['Sao chép báo giá', 'Xuất PDF', 'Gửi link báo giá', 'Thêm giỏ hàng', 'Hỏi Sales']);
     assert.ok(host.querySelector('[data-combo-add-service="1"]'), 'Must preserve data-combo-add-service="1" contract');
 
     // 3. STATE 1: Copy + Share Link -> ONLY attaches BG000928; 0 savedQuotes, 0 Sales requests!
