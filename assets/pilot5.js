@@ -14,6 +14,12 @@ import {
  getCompanyZaloOa,
  getCompanyZaloGroups
 } from '../src/utils/CompanyContactsConfig.js';
+import {
+ shouldShowGatePromoCard,
+ renderAuthGatePromoCard,
+ resolvePortalAudienceType,
+ shouldShowGuestPromoSlide
+} from '../src/utils/AuthGatePromoCard.js';
 
 export const PENDING_APPROVAL_MESSAGE='Tài khoản của bạn đã đăng ký thành công và đang chờ Quản trị viên (chị Linh) phê duyệt mở quyền xem bảng giá CTV';
 export const PENDING_REG_PROOF_KEY='tt_pending_reg_proof_v1';
@@ -245,9 +251,168 @@ const make=(tag,s,cls)=>{const n=document.createElement(tag);if(s!==undefined)n.
 const allowedActions=['Mới nhận','Đang xử lý','Đã báo giá','Đã xác nhận','Hoàn tất','Hủy'];
 const ROLE_LABELS={ctv:'CTV',sales:'Sales',product_staff:'Phòng Sản phẩm',cskh:'CSKH',team_lead:'Trưởng nhóm',admin:'Quản trị viên',super_admin:'Quản trị viên tối cao'};
 const errorText=(e)=>e?.status===401||e?.status===403?'Quyền không hợp lệ hoặc đã thu hồi.':e?.message==='REQUEST_NETWORK'?'Chưa kết nối được. Bấm thử lại, hệ thống giữ mã chống gửi trùng.':'Chưa xử lý được. Vui lòng kiểm tra thông tin hoặc hỏi Times.';
-let client,fallbackClient=null,profile=null,context=null,tabSeq=0,readGuest=()=>null,initOpts={},codeUnlocked=false,gateUserInteracting=false;
+let client,fallbackClient=null,profile=null,context=null,tabSeq=0,readGuest=()=>null,initOpts={},codeUnlocked=false,gateUserInteracting=false,openedFromGuestHero=false;
+let activeShowGateTab=null,activeClearSignupOtpFlow=null;
 export function getDefaultGateTab(){
  return isKlvEntryRoute()?'signin':'code';
+}
+
+function isQuickCodeUserGlobal(u){
+ return Boolean(u&&String(u.uid||'').startsWith('ctv_code_'));
+}
+
+function buildCurrentAudienceContext(){
+ const u=client?.auth?.currentUser||null;
+ const quickCodeUser=isQuickCodeUserGlobal(u);
+ const personalFbUser=Boolean(u&&!quickCodeUser);
+ const isRoleplay=Boolean(isRoleplayTab()||isPilotCtvPersonaActive());
+ const isDemo=Boolean(client?.isDemo);
+ const ap=computeApprovalState();
+ const userObj=personalFbUser
+  ? {
+     uid:String(u.uid||''),
+     email:String(adminAccess.email||u.email||'').trim().toLowerCase(),
+     isAdmin:Boolean(adminAccess.isSuperAdmin||adminAccess.isAdmin),
+     isSuperAdmin:Boolean(adminAccess.isSuperAdmin),
+     isStaff:Boolean(ap.isStaff),
+     staffRole:String(adminAccess.staffRole||profile?.role||'ctv')
+    }
+  : null;
+ return {
+  codeUnlocked:Boolean(codeUnlocked||quickCodeUser),
+  hasFirebaseUser:personalFbUser,
+  isRoleplayActive:isRoleplay,
+  isDemoMode:isDemo,
+  user:userObj
+ };
+}
+
+export function getPilotGateState(){
+ const audienceType=resolvePortalAudienceType(buildCurrentAudienceContext());
+ return {
+  activeGateTab,
+  codeUnlocked:Boolean(codeUnlocked),
+  gateUserInteracting:Boolean(gateUserInteracting),
+  openedFromGuestHero:Boolean(openedFromGuestHero),
+  hasSavedAccessCode:savedAccessCode(),
+  audienceType,
+  shouldShowGuestPromoSlide:audienceType==='guest_code'
+ };
+}
+
+function syncBackToCatalogButton(gate){
+ const root=gate||$('tt-auth-gate');
+ if(!root)return;
+ const btn=root.querySelector('[data-tt-gate-back-to-catalog="1"]');
+ if(!btn)return;
+ btn.hidden=!openedFromGuestHero;
+}
+
+function syncGatePromoCard(gate,tabName){
+ if(!gate)return;
+ const doc=gate.ownerDocument||globalThis.document;
+ let slot=gate.querySelector('[data-tt-gate-promo-slot="1"]')||doc?.getElementById?.('tt-gate-promo-slot')||null;
+ const installWrap=gate.querySelector('.tt-gate-install');
+ if(!slot&&installWrap&&installWrap.parentNode){
+  slot=doc.createElement('div');
+  slot.id='tt-gate-promo-slot';
+  slot.className='tt-gate-promo-slot';
+  slot.setAttribute('data-tt-gate-promo-slot','1');
+  installWrap.parentNode.insertBefore(slot,installWrap);
+ }
+ if(!slot)return;
+ const ap=computeApprovalState();
+ const show=!isKlvEntryRoute()&&!ap.isBlockedPendingOrRejected&&shouldShowGatePromoCard(tabName);
+ slot.hidden=!show;
+ if(show&&!slot.querySelector('[data-tt-gate-promo-card="1"]')){
+  const cardEl=renderAuthGatePromoCard({
+   doc,
+   onOpenSignup:()=>{
+    if(typeof activeShowGateTab==='function')activeShowGateTab('signup');
+    else{
+     gateUserInteracting=true;
+     activeGateTab='signup';
+     syncGateTabUi(gate,'signup');
+     syncGate();
+    }
+   }
+  });
+  if(cardEl)slot.replaceChildren(cardEl);
+ }
+}
+
+export function openSignupFromGuestHero(){
+ if(isKlvEntryRoute()||computeApprovalState().isBlockedPendingOrRejected){
+  return {ok:false,openedFromGuestHero:false,activeGateTab};
+ }
+ openedFromGuestHero=true;
+ if(typeof activeShowGateTab==='function'){
+  activeShowGateTab('signup');
+ }else{
+  gateUserInteracting=true;
+  activeGateTab='signup';
+  syncGateTabUi($('tt-auth-gate'),'signup');
+ }
+ syncBackToCatalogButton($('tt-auth-gate'));
+ syncGate();
+ return {
+  ok:true,
+  activeGateTab,
+  openedFromGuestHero,
+  codeUnlocked:Boolean(codeUnlocked),
+  gateUserInteracting:Boolean(gateUserInteracting)
+ };
+}
+
+export function closeSignupToCatalog(){
+ if(typeof activeClearSignupOtpFlow==='function'){
+  activeClearSignupOtpFlow({hideBox:true});
+ }
+ say('gate-otp-status','');
+ say('tt-gate-status','');
+ const signupForm=$('tt-gate-signup');
+ if(signupForm){
+  set(signupForm,'password','');
+  if($('gate-signup-otp'))$('gate-signup-otp').value='';
+ }
+ const gate=$('tt-auth-gate');
+ try{
+  const ae=document.activeElement;
+  if(ae&&gate&&gate.contains(ae)&&typeof ae.blur==='function')ae.blur();
+ }catch(_){}
+ gateUserInteracting=false;
+ openedFromGuestHero=false;
+ syncBackToCatalogButton(gate);
+ syncGate();
+ return {
+  ok:true,
+  gateHidden:Boolean(gate?.hidden),
+  codeUnlocked:Boolean(codeUnlocked),
+  gateUserInteracting:Boolean(gateUserInteracting),
+  openedFromGuestHero:Boolean(openedFromGuestHero),
+  hasSavedAccessCode:savedAccessCode()
+ };
+}
+
+function attachPilotGateGlobal(){
+ if(!globalThis.window)return;
+ globalThis.window.__ttPilotGate={
+  openSignupFromGuestHero,
+  closeSignupToCatalog,
+  showGateTab:(tab,opts={})=>{
+   if(typeof activeShowGateTab==='function')activeShowGateTab(tab,opts);
+   else{
+    gateUserInteracting=true;
+    activeGateTab=tab||getDefaultGateTab();
+    syncGateTabUi($('tt-auth-gate'),activeGateTab);
+    syncGate();
+   }
+  },
+  getState:getPilotGateState,
+  resolveAudienceType:()=>resolvePortalAudienceType(buildCurrentAudienceContext()),
+  shouldShowGuestPromoSlide:()=>shouldShowGuestPromoSlide(buildCurrentAudienceContext()),
+  syncGate
+ };
 }
 
 const PW_EYE_SVG_SHOW='<svg class="pw-eye-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -488,26 +653,56 @@ export function syncCompanyContactsUi(doc=globalThis.document,directory=DEFAULT_
    supportContacts.replaceChildren(buildPilotCompanyContactChannels(d,dir));
   }
 
-  // 3. Company strip (#tt-company-strip): upgrade single Zalo link -> 3 groups + add Zalo OA beside Hotline
+  // 3. Company strip (#tt-company-strip): sync Zalo OA + 3 Zalo groups + mobile dropdown toggle without duplication
   const strip=d.getElementById('tt-company-strip');
   if(strip){
-   const stripHot=d.getElementById('tt-cs-hotline');
-   if(stripHot&&!strip.querySelector('[data-tt-zalo-oa="1"]')){
-    const oaBtn=createPilotZaloOaAnchor(d,dir,'tt-cs-link tt-zalo-oa-btn');
-    const hotItem=stripHot.closest?.('.tt-cs-item')||stripHot;
-    if(hotItem.parentNode){
-     hotItem.parentNode.insertBefore(oaBtn,hotItem.nextSibling);
+   const existingOa=strip.querySelector('[data-tt-zalo-oa="1"]');
+   if(existingOa){
+    const oa=getCompanyZaloOa(dir);
+    existingOa.href=oa.url;
+    existingOa.textContent=oa.label;
+   }else{
+    const stripHot=d.getElementById('tt-cs-hotline');
+    if(stripHot){
+     const oaBtn=createPilotZaloOaAnchor(d,dir,'tt-cs-link tt-zalo-oa-btn');
+     const hotItem=stripHot.closest?.('.tt-cs-item')||stripHot;
+     if(hotItem.parentNode){
+      hotItem.parentNode.insertBefore(oaBtn,hotItem.nextSibling);
+     }
     }
    }
-   const oldStripZalo=d.getElementById('tt-cs-zalo');
-   if(oldStripZalo&&!strip.querySelector('[data-tt-hub-zalo-wrap="1"]')&&!strip.querySelector('[data-tt-zalo-groups="3"]')){
-    const inlineGroups=createPilotZaloGroupsInline(d,dir,{
-     firstLinkId:'tt-cs-zalo',
-     firstLinkSlot:'strip-zalo',
-     linkClass:'tt-cs-link tt-zalo-group-link'
+   const zaloWrap=strip.querySelector('[data-tt-hub-zalo-wrap="1"]');
+   if(zaloWrap){
+    const groups=getCompanyZaloGroups(dir);
+    const links=[...zaloWrap.querySelectorAll('a[data-tt-zalo-group]')];
+    groups.forEach((g,idx)=>{
+     const linkEl=links[idx];
+     if(linkEl){
+      linkEl.href=g.url;
+      linkEl.textContent=g.label;
+     }
     });
-    if(oldStripZalo.parentNode){
-     oldStripZalo.parentNode.replaceChild(inlineGroups,oldStripZalo);
+    const toggleBtn=zaloWrap.querySelector('[data-tt-zalo-groups-toggle="1"]');
+    if(toggleBtn&&!toggleBtn.dataset.ttZaloToggleBound){
+     toggleBtn.dataset.ttZaloToggleBound='1';
+     toggleBtn.onclick=(ev)=>{
+      if(ev&&typeof ev.stopPropagation==='function')ev.stopPropagation();
+      const nextOpen=!zaloWrap.classList.contains('is-open');
+      zaloWrap.classList.toggle('is-open',nextOpen);
+      toggleBtn.setAttribute('aria-expanded',String(nextOpen));
+     };
+    }
+   }else{
+    const oldStripZalo=d.getElementById('tt-cs-zalo');
+    if(oldStripZalo&&!strip.querySelector('[data-tt-zalo-groups="3"]')){
+     const inlineGroups=createPilotZaloGroupsInline(d,dir,{
+      firstLinkId:'tt-cs-zalo',
+      firstLinkSlot:'strip-zalo',
+      linkClass:'tt-cs-link tt-zalo-group-link'
+     });
+     if(oldStripZalo.parentNode){
+      oldStripZalo.parentNode.replaceChild(inlineGroups,oldStripZalo);
+     }
     }
    }
   }
@@ -844,6 +1039,8 @@ function syncGateTabUi(gate,tabName){
   const p=$(pid);
   if(p)p.hidden=pid!==('tt-gate-'+target);
  }
+ syncGatePromoCard(gate,target);
+ syncBackToCatalogButton(gate);
 }
 function syncGate(){
  const gate=$('tt-auth-gate');
@@ -866,6 +1063,7 @@ function syncGate(){
    }
    syncGateTabUi(gate,activeGateTab);
   }
+  syncGatePromoCard(gate,activeGateTab);
   if($('gate-demo-roles'))$('gate-demo-roles').hidden=!client?.isDemo;
   return;
  }
@@ -875,10 +1073,13 @@ function syncGate(){
  const panelIds=['tt-gate-signin','tt-gate-signup','tt-gate-code','tt-gate-admin'];
  if(ap.isBlockedPendingOrRejected){
   codeUnlocked=false;
+  openedFromGuestHero=false;
   gate.hidden=false;
   document.body.classList.add('auth-locked');
   if(tabStrip)tabStrip.hidden=true;
   for(const pid of panelIds){const p=$(pid);if(p)p.hidden=true;}
+  syncGatePromoCard(gate,'pending');
+  syncBackToCatalogButton(gate);
   if(pendingBox){
    pendingBox.hidden=false;
    if(ap.approvalStatus===AUTH_APPROVAL_STATUS.REJECTED){
@@ -1347,6 +1548,7 @@ function state(){
  }
  updateHeaderAndNav();
  syncGate();
+ const audienceType=resolvePortalAudienceType(buildCurrentAudienceContext());
  document.dispatchEvent(new CustomEvent('times-firebase-user',{detail:{
   logged,
   authBootDone,
@@ -1367,6 +1569,9 @@ function state(){
   isRoleplay:isRoleplayTab(),
   pilotPersonaActive:isPilotCtvPersonaActive()?'ctv':'',
   isPilotCtvPersona:isPilotCtvPersonaActive(),
+  codeUnlocked:Boolean(codeUnlocked),
+  audienceType,
+  isGuestCodeSession:audienceType==='guest_code',
   permissions:adminAccess.permissions||{},
   user:client.auth?.currentUser||null,
   profile,
@@ -1548,10 +1753,15 @@ async function triggerPush(statusId){
 
 export async function initP5(opts={}){
  initOpts=opts;readGuest=opts.readGuest??(()=>null);
+ if(typeof activeClearSignupOtpFlow==='function'){
+  try{activeClearSignupOtpFlow({hideBox:true});}catch(_){}
+ }
  authBootDone=false;
  gateUserInteracting=false;
  codeUnlocked=false;
+ openedFromGuestHero=false;
  activeGateTab=getDefaultGateTab();
+ attachPilotGateGlobal();
  const inRoleplay=detectAndPersistRoleplayFlag();
  if(opts.fsClient)fsAdminClient=opts.fsClient;
  if(inRoleplay)fsAdminClient.roleplay=true;
@@ -1717,13 +1927,29 @@ export async function initP5(opts={}){
    mountTurnstileIfNeeded('tt-signup-turnstile-box');
   }
  };
+ activeShowGateTab=showGateTab;
  activeGateTab=getDefaultGateTab();
  syncGateTabUi($('tt-auth-gate'),activeGateTab);
  for(const b of gateTabs)b.onclick=e=>{e.preventDefault();e.stopPropagation();showGateTab(b.dataset.gateTab);};
  const gateRoot=$('tt-auth-gate');
  if(gateRoot){
-  gateRoot.addEventListener('focusin',()=>{if(!computeApprovalState().isBlockedPendingOrRejected)gateUserInteracting=true;});
-  gateRoot.addEventListener('pointerdown',e=>{if(!computeApprovalState().isBlockedPendingOrRejected&&e.target?.closest?.('input,select,textarea,[data-gate-tab]'))gateUserInteracting=true;});
+  gateRoot.addEventListener('focusin',e=>{
+   if(e.target?.closest?.('[data-tt-gate-back-to-catalog="1"]'))return;
+   if(!computeApprovalState().isBlockedPendingOrRejected)gateUserInteracting=true;
+  });
+  gateRoot.addEventListener('pointerdown',e=>{
+   if(e.target?.closest?.('[data-tt-gate-back-to-catalog="1"]'))return;
+   if(!computeApprovalState().isBlockedPendingOrRejected&&e.target?.closest?.('input,select,textarea,[data-gate-tab]'))gateUserInteracting=true;
+  });
+  const backToCatalogBtn=gateRoot.querySelector('[data-tt-gate-back-to-catalog="1"]');
+  if(backToCatalogBtn){
+   backToCatalogBtn.hidden=!openedFromGuestHero;
+   backToCatalogBtn.onclick=e=>{
+    if(e&&typeof e.preventDefault==='function')e.preventDefault();
+    if(e&&typeof e.stopPropagation==='function')e.stopPropagation();
+    closeSignupToCatalog();
+   };
+  }
  }
  initPasswordEyeToggles(document);
  syncCompanyContactsUi(document,DEFAULT_COMPANY_DIRECTORY);
@@ -1745,6 +1971,7 @@ export async function initP5(opts={}){
   if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;
   if(hideBox&&$('gate-signup-otp-box'))$('gate-signup-otp-box').hidden=true;
  };
+ activeClearSignupOtpFlow=clearSignupOtpFlow;
 
  const startOtpCooldownUi=(sec=60)=>{
   const btn=getOtpActionBtn();
@@ -1999,6 +2226,7 @@ export async function initP5(opts={}){
   try{
    codeUnlocked=false;
    gateUserInteracting=false;
+   openedFromGuestHero=false;
    clearSessionHint();
    if(!client?.auth?.currentUser||isQuickCodeUser(client.auth.currentUser)){
     try{await client?.logout?.();}catch(_){}
@@ -2214,7 +2442,7 @@ export async function initP5(opts={}){
     clearAppState();
    }
    try{await client?.logout?.();}catch(_){}
-   tabSeq++;profile=null;codeUnlocked=false;gateUserInteracting=false;
+   tabSeq++;profile=null;codeUnlocked=false;gateUserInteracting=false;openedFromGuestHero=false;
    lastAuthenticatedUid='';wasLastStateUnlocked=false;
    adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
    await purgeSensitivePricingCache({deleteCookie:!rp,dispatchEvent:true,roleplaySafe:rp});
@@ -2281,7 +2509,7 @@ export async function initP5(opts={}){
    if($('tt-roleplay-banner'))$('tt-roleplay-banner').hidden=true;
   }
   try{await client.logout();}catch(_){}
-  tabSeq++;profile=null;codeUnlocked=false;gateUserInteracting=false;
+  tabSeq++;profile=null;codeUnlocked=false;gateUserInteracting=false;openedFromGuestHero=false;
   activeGateTab=getDefaultGateTab();
   lastAuthenticatedUid='';wasLastStateUnlocked=false;
   adminAccess={isSuperAdmin:false,isAdmin:false,staffRole:'ctv',pendingVerify:false,permissions:{},email:'',ctvAccount:null};
@@ -2469,6 +2697,7 @@ export async function initP5(opts={}){
     }
     clearSignupOtpFlow({hideBox:true});
     gateUserInteracting=false;
+    openedFromGuestHero=false;
     say('tt-gate-status','');
     state();
     return;
@@ -2510,6 +2739,7 @@ export async function initP5(opts={}){
    await purgeSensitivePricingCache({deleteCookie:!isRoleplayTab(),dispatchEvent:true,roleplaySafe:isRoleplayTab()});
    clearSignupOtpFlow({hideBox:true});
    gateUserInteracting=false;
+   openedFromGuestHero=false;
    say('tt-gate-status',PENDING_APPROVAL_MESSAGE);
    state();
   }catch(err){say('tt-gate-status',authError(err));}
@@ -2530,7 +2760,7 @@ export async function initP5(opts={}){
     const tsInput=f.querySelector('input[name="cf-turnstile-response"]');
     const turnstileToken=tsInput?.value||'';
     const res=await client.loginShortCodeEdge({code,turnstileToken,remember});
-    gateUserInteracting=false;codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');
+    gateUserInteracting=false;openedFromGuestHero=false;codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');
     document.dispatchEvent(new CustomEvent('times-edge-vault-unlocked',{detail:{vaultKey:res.vaultKey||'',group:res.group||'quick',source:'access_code',remember,getToken:async()=>{try{return await client.auth?.currentUser?.getIdToken()||null;}catch{return null;}}}}));
     state();
    }catch(err){
@@ -2542,7 +2772,7 @@ export async function initP5(opts={}){
   if(!/^[A-Za-z0-9_-]{24,160}$/.test(code)){say('tt-gate-status','Mã truy cập không hợp lệ. Vui lòng kiểm tra lại mã do Times Travel cung cấp.');return;}
   say('tt-gate-status','Đang kiểm tra mã truy cập…');
   document.dispatchEvent(new CustomEvent('times-access-code',{detail:{code,remember,done:ok=>{
-   if(ok){gateUserInteracting=false;codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');state();}
+   if(ok){gateUserInteracting=false;openedFromGuestHero=false;codeUnlocked=true;set(f,'accessCode','');say('tt-gate-status','');state();}
    else say('tt-gate-status','Mã truy cập không hợp lệ hoặc chưa kết nối được.');
   }}}));
  };

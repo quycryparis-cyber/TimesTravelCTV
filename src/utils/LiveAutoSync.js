@@ -97,8 +97,16 @@ export function isUserActivelyEditing(doc = globalThis.document) {
   try {
     if (doc.body?.classList?.contains('auth-locked')) return true;
     if (doc.body?.classList?.contains('tt-ve-editing') || doc.body?.classList?.contains('tt-ve-active')) return true;
-    if (doc.querySelector?.('dialog[open], .tt-modal-backdrop[data-open="1"], #tt-ve-overlay:not([hidden]), .tt-ds-shell:not([hidden])')) {
+    if (doc.querySelector?.('dialog[open], .tt-modal-backdrop[data-open="1"], #tt-ve-overlay:not([hidden]), .tt-ds-shell:not([hidden]), #tt-auth-gate:not([hidden])')) {
       return true;
+    }
+    const authGate = doc.getElementById?.('tt-auth-gate');
+    if (authGate && !authGate.hidden) return true;
+    const holdEls = doc.querySelectorAll?.('[data-tt-live-sync-hold="1"]');
+    if (holdEls && holdEls.length) {
+      for (const el of holdEls) {
+        if (!el.hidden && !el.closest?.('[hidden]')) return true;
+      }
     }
     const ae = doc.activeElement;
     if (ae && ae !== doc.body && ae !== doc.documentElement) {
