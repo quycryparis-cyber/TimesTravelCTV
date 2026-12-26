@@ -462,7 +462,9 @@ export async function reverseCtvLoyaltyInTx(tx, env, {
   verifiedNights = Math.max(0, verifiedNights - Math.max(0, Math.floor(Number(roomNights) || 0)));
   completedOrdersCount = Math.max(0, completedOrdersCount - 1);
 
-  const tier = resolveTierForPointsV6813(tierPoints, tiers);
+  const tier = resolveTierForPointsV6813(tierPoints, tiers, {
+    recognizedMinTierKey: String(rewardData.recognizedMinTierKey || rewardData.tierKey || '').trim().toUpperCase()
+  });
   const nowIso = new Date().toISOString();
 
   tx.set('portal_loyalty_ledger', revId, {
@@ -567,7 +569,9 @@ export async function adjustCtvLoyaltyDeltaInTx(tx, env, {
     verifiedNights = Math.max(0, verifiedNights - Math.abs(delta));
   }
 
-  const tier = resolveTierForPointsV6813(tierPoints, tiers);
+  const tier = resolveTierForPointsV6813(tierPoints, tiers, {
+    recognizedMinTierKey: String(rewardData.recognizedMinTierKey || rewardData.tierKey || '').trim().toUpperCase()
+  });
   const nowIso = new Date().toISOString();
 
   tx.set('portal_loyalty_ledger', entryId, {
@@ -618,6 +622,7 @@ export async function queuePendingLoyaltyInTx(tx, env, {
   checkOut = '',
   roomNights = 0,
   pointsPerRoomNight = 1,
+  tierPointsPerRoomNight = null,
   loyaltyCycle = 1,
   sourceChannel = 'web',
   salesEmail = '',
@@ -670,6 +675,7 @@ export async function queuePendingLoyaltyInTx(tx, env, {
     roomNights: nights,
     pendingPoints: pts,
     pointsPerRoomNight: Number(pointsPerRoomNight) || 1,
+    tierPointsPerRoomNight: Number(tierPointsPerRoomNight ?? pointsPerRoomNight) || 1,
     sourceChannel: sourceChannel === 'zalo' ? 'zalo' : 'web',
     salesEmail: String(salesEmail || '').toLowerCase(),
     branch: String(branch || ''),
@@ -725,6 +731,8 @@ export async function maturePendingLoyaltyInTx(tx, env, {
       sourceCtvRequestId: pendingDoc.sourceCtvRequestId || '',
       loyaltyCycle: pendingDoc.loyaltyCycle || 1,
       roomNights: pendingDoc.roomNights || 0,
+      usablePointsPerRoomNight: pendingDoc.pointsPerRoomNight || 1,
+      tierPointsPerRoomNight: pendingDoc.tierPointsPerRoomNight || pendingDoc.pointsPerRoomNight || 1,
       sourceChannel: pendingDoc.sourceChannel || 'web',
       ctvShortCode: pendingDoc.ctvShortCode || ''
     }],
@@ -1432,7 +1440,7 @@ export async function revokeOrderLoyaltyNoDebtInTx(tx, env, {
   const nextOrders = Math.max(0, prevOrders - 1);
 
   const tier = resolveTierForPointsV6813(nextTier, tiers, {
-    recognizedMinTierKey: rewardData.recognizedMinTierKey || ''
+    recognizedMinTierKey: String(rewardData.recognizedMinTierKey || rewardData.tierKey || '').trim().toUpperCase()
   });
   const nowIso = new Date().toISOString();
 

@@ -1592,6 +1592,13 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
     const adjustmentOrders = [];
     for (const o of liveOrders) {
       const state = o.loyaltySyncState || OPS_LOYALTY_STATES.NONE;
+      if (
+        o.ctvLoyaltyLocked === true
+        || state === OPS_LOYALTY_STATES.LOCKED_NO_POINTS
+        || state === OPS_LOYALTY_STATES.REVOKED
+      ) {
+        continue;
+      }
       const rn = getOrderRoomNights(o);
       const creditedRn = Math.max(0, Math.floor(Number(o.creditedRoomNights) || 0));
       if (state === OPS_LOYALTY_STATES.PENDING_CREDIT && rn > 0) {
@@ -1632,7 +1639,8 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
         sourceCtvRequestId: o.sourceCtvRequestId || '',
         checkOut: o.checkOut,
         roomNights: rn,
-        pointsPerRoomNight: rateInfo.ratePerNight,
+        pointsPerRoomNight: rateInfo.usableRatePerNight ?? rateInfo.ratePerNight,
+        tierPointsPerRoomNight: rateInfo.tierRatePerNight ?? rateInfo.ratePerNight,
         loyaltyCycle: Math.max(1, Math.floor(Number(o.loyaltyCycle) || 1)),
         sourceChannel: resolveOrderLoyaltyChannel(o),
         salesEmail: o.salesEmail || o.assignedSalesEmail || '',
@@ -1760,14 +1768,19 @@ async function processSingleCtvLoyaltyGroup(env, saToken, actor, { ctvUid, order
       for (const [ratePerNight, rateOrders] of groupsByRate.entries()) {
         const creditRes = await creditCtvLoyaltyBatchForSingleCtvInTx(tx, env, {
           ctvUid,
-          orders: rateOrders.map((o) => ({
-            orderCode: o.orderCode,
-            sourceCtvRequestId: o.sourceCtvRequestId || '',
-            loyaltyCycle: Math.max(1, Math.floor(Number(o.loyaltyCycle) || 1)),
-            roomNights: getOrderRoomNights(o),
-            sourceChannel: resolveOrderLoyaltyChannel(o),
-            ctvShortCode: o.ctvShortCode || ''
-          })),
+          orders: rateOrders.map((o) => {
+            const ri = rateByCode.get(o.orderCode) || {};
+            return {
+              orderCode: o.orderCode,
+              sourceCtvRequestId: o.sourceCtvRequestId || '',
+              loyaltyCycle: Math.max(1, Math.floor(Number(o.loyaltyCycle) || 1)),
+              roomNights: getOrderRoomNights(o),
+              usablePointsPerRoomNight: ri.usableRatePerNight ?? ri.ratePerNight ?? ratePerNight,
+              tierPointsPerRoomNight: ri.tierRatePerNight ?? ri.ratePerNight ?? ratePerNight,
+              sourceChannel: resolveOrderLoyaltyChannel(o),
+              ctvShortCode: o.ctvShortCode || ''
+            };
+          }),
           pointsPerRoomNight: ratePerNight,
           tiers: loyaltyCfg.tiers,
           actorEmail: actor.email,
@@ -4299,33 +4312,38 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
           if (isEligibleCtvUid(nextOrder.ctvUid)) {
             const rn = getOrderRoomNights(nextOrder);
             const curState = nextOrder.loyaltySyncState || OPS_LOYALTY_STATES.NONE;
-            const creditedRn = Math.max(0, Math.floor(Number(nextOrder.creditedRoomNights) || 0));
-            nextOrder.loyaltyCycle = Math.max(1, Math.floor(Number(nextOrder.loyaltyCycle) || 1));
-            nextOrder.canonicalLoyaltyKey = nextOrder.canonicalLoyaltyKey
-              || buildCanonicalLoyaltyKey(nextOrder.sourceCtvRequestId, nextOrder.orderCode);
+            const isLoyaltyBlocked = nextOrder.ctvLoyaltyLocked === true
+              || curState === OPS_LOYALTY_STATES.LOCKED_NO_POINTS
+              || curState === OPS_LOYALTY_STATES.REVOKED;
+            if (!isLoyaltyBlocked) {
+              const creditedRn = Math.max(0, Math.floor(Number(nextOrder.creditedRoomNights) || 0));
+              nextOrder.loyaltyCycle = Math.max(1, Math.floor(Number(nextOrder.loyaltyCycle) || 1));
+              nextOrder.canonicalLoyaltyKey = nextOrder.canonicalLoyaltyKey
+                || buildCanonicalLoyaltyKey(nextOrder.sourceCtvRequestId, nextOrder.orderCode);
 
-            if (rn > 0 && (curState === OPS_LOYALTY_STATES.NONE || curState === OPS_LOYALTY_STATES.PENDING_CREDIT)) {
-              nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.PENDING_CREDIT;
-            } else if (curState === OPS_LOYALTY_STATES.CREDITED && rn !== creditedRn) {
-              nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.ADJUSTMENT_PENDING;
-            } else if (curState === OPS_LOYALTY_STATES.ADJUSTMENT_PENDING && rn !== creditedRn) {
-              nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.ADJUSTMENT_PENDING;
-            } else if (curState === OPS_LOYALTY_STATES.REVERSAL_PENDING_REVIEW) {
-              nextOrder.graceUntilEpochSec = 0;
-              nextOrder.loyaltySyncState = rn !== creditedRn
-                ? OPS_LOYALTY_STATES.ADJUSTMENT_PENDING
-                : OPS_LOYALTY_STATES.CREDITED;
-            }
+              if (rn > 0 && (curState === OPS_LOYALTY_STATES.NONE || curState === OPS_LOYALTY_STATES.PENDING_CREDIT)) {
+                nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.PENDING_CREDIT;
+              } else if (curState === OPS_LOYALTY_STATES.CREDITED && rn !== creditedRn) {
+                nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.ADJUSTMENT_PENDING;
+              } else if (curState === OPS_LOYALTY_STATES.ADJUSTMENT_PENDING && rn !== creditedRn) {
+                nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.ADJUSTMENT_PENDING;
+              } else if (curState === OPS_LOYALTY_STATES.REVERSAL_PENDING_REVIEW) {
+                nextOrder.graceUntilEpochSec = 0;
+                nextOrder.loyaltySyncState = rn !== creditedRn
+                  ? OPS_LOYALTY_STATES.ADJUSTMENT_PENDING
+                  : OPS_LOYALTY_STATES.CREDITED;
+              }
 
-            if (
-              nextOrder.loyaltySyncState === OPS_LOYALTY_STATES.PENDING_CREDIT
-              || nextOrder.loyaltySyncState === OPS_LOYALTY_STATES.ADJUSTMENT_PENDING
-            ) {
-              loyaltyCandidates.push({
-                ctvUid: cleanLoyaltyDocId(nextOrder.ctvUid),
-                orderCode: nextOrder.orderCode,
-                pilotAllowed: isPilotIsolatedLoyaltyAllowed(nextOrder, config)
-              });
+              if (
+                nextOrder.loyaltySyncState === OPS_LOYALTY_STATES.PENDING_CREDIT
+                || nextOrder.loyaltySyncState === OPS_LOYALTY_STATES.ADJUSTMENT_PENDING
+              ) {
+                loyaltyCandidates.push({
+                  ctvUid: cleanLoyaltyDocId(nextOrder.ctvUid),
+                  orderCode: nextOrder.orderCode,
+                  pilotAllowed: isPilotIsolatedLoyaltyAllowed(nextOrder, config)
+                });
+              }
             }
           }
         }

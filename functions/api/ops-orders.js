@@ -4925,7 +4925,7 @@ async function resolveOrderLoyaltySnapshotInTx(tx, env, {
   const tiers = Array.isArray(loyaltyCfg.tiers) && loyaltyCfg.tiers.length ? loyaltyCfg.tiers : DEFAULT_TIERS;
   const rewardData = rewardDocName ? (snapMap.get(rewardDocName)?.data || {}) : {};
   const tier = resolveTierForPointsV6813(Number(rewardData.tierPoints) || 0, tiers, {
-    recognizedMinTierKey: String(rewardData.recognizedMinTierKey || '').trim().toUpperCase()
+    recognizedMinTierKey: String(rewardData.recognizedMinTierKey || rewardData.tierKey || '').trim().toUpperCase()
   });
 
   const explicitChannel = String(sourceChannel || '').trim().toLowerCase();

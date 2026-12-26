@@ -315,8 +315,17 @@ export function computeRoomNights(checkIn, checkOut, roomsCount = 1) {
 export function resolveCtvTier(tierPoints, config = DEFAULT_LOYALTY_CONFIG, opts = {}) {
   const cfg = normalizeLoyaltyConfig(config);
   const pts = Math.max(0, Number(tierPoints || 0));
+  let effectiveFloor = String(opts?.recognizedMinTierKey || opts?.tierKey || '').trim().toUpperCase();
+  const effectiveFrom = String(cfg.webPointsEffectiveFrom || '2027-01-01').slice(0, 10);
+  const todayIso = getVnTodayIso(Number.isFinite(Number(opts?.nowMs)) ? Number(opts.nowMs) : Date.now());
+  if (todayIso < effectiveFrom) {
+    const legacyTier = resolveTierForPointsV6813(pts, LEGACY_DEFAULT_TIERS_V2026);
+    if ((TIER_ORDER_RANK[legacyTier.key] || 1) > (TIER_ORDER_RANK[effectiveFloor] || 0)) {
+      effectiveFloor = legacyTier.key;
+    }
+  }
   const resolved = resolveTierForPointsV6813(pts, cfg.tiers, {
-    recognizedMinTierKey: opts?.recognizedMinTierKey || ''
+    recognizedMinTierKey: effectiveFloor
   });
   return {
     ...resolved,
@@ -405,7 +414,7 @@ function buildRewardsSummary(rewardsDoc, config, { isAdmin = false } = {}) {
   const usablePoints = Math.max(0, Number(rewardsDoc?.usablePoints || 0));
   const tierPoints = Math.max(0, Number(rewardsDoc?.tierPoints || 0));
   const pointDebt = Math.max(0, Number(rewardsDoc?.pointDebt || 0));
-  const recognizedMinTierKey = String(rewardsDoc?.recognizedMinTierKey || '').trim().toUpperCase();
+  const recognizedMinTierKey = String(rewardsDoc?.recognizedMinTierKey || rewardsDoc?.tierKey || '').trim().toUpperCase();
   const tier = resolveCtvTier(tierPoints, cfg, { recognizedMinTierKey });
   const recentNotifications = Array.isArray(rewardsDoc?.recentNotifications) ? rewardsDoc.recentNotifications.slice(0, 15) : [];
   const notificationsReadBeforeIso = String(rewardsDoc?.notificationsReadBeforeIso || '');
@@ -2401,7 +2410,7 @@ export async function onRequestPost(context) {
           const curDebt = Math.max(0, Number(rewards.pointDebt || 0));
           const curCompleted = Math.max(0, Number(rewards.completedOrdersCount || 0));
           const curRoomNights = Math.max(0, Number(rewards.totalRoomNights || 0));
-          const prevRecognizedFloor = String(rewards.recognizedMinTierKey || '').trim().toUpperCase();
+          const prevRecognizedFloor = String(rewards.recognizedMinTierKey || rewards.tierKey || '').trim().toUpperCase();
           const prevTier = resolveCtvTier(curTierPts, config, { recognizedMinTierKey: prevRecognizedFloor });
 
           const channelItems = Array.isArray(body.items) ? body.items : (Array.isArray(order.items) ? order.items : null);
@@ -2867,9 +2876,19 @@ export async function onRequestPost(context) {
           const nextUsablePoints = Math.max(0, curUsable - reversedPoints);
           const nextPointDebt = curDebt + shortfall;
           const nextTierPoints = Math.max(0, curTierPts - reversedPoints);
-          const prevTier = resolveCtvTier(curTierPts, config);
-          const nextTier = resolveCtvTier(nextTierPoints, config);
-          const tierDowngraded = nextTier.key !== prevTier.key && nextTier.minPoints < prevTier.minPoints;
+          const prevFloorKey = String(rewards.recognizedMinTierKey || rewards.tierKey || '').trim().toUpperCase();
+          const prevTier = resolveCtvTier(curTierPts, config, { recognizedMinTierKey: prevFloorKey });
+          const nextNaturalTier = resolveCtvTier(nextTierPoints, config, { nowMs: Date.UTC(2027, 0, 2) });
+          const legacyNextTier = resolveTierForPointsV6813(nextTierPoints, LEGACY_DEFAULT_TIERS_V2026);
+          const preservedFloor = (TIER_ORDER_RANK[legacyNextTier.key] || 1) >= (TIER_ORDER_RANK[prevFloorKey] || 1)
+            ? prevFloorKey
+            : legacyNextTier.key;
+          const nextTier = resolveCtvTier(nextTierPoints, config, {
+            recognizedMinTierKey: preservedFloor && (TIER_ORDER_RANK[preservedFloor] || 1) > (TIER_ORDER_RANK[nextNaturalTier.key] || 1)
+              ? preservedFloor
+              : ''
+          });
+          const tierDowngraded = nextTier.key !== prevTier.key && (TIER_ORDER_RANK[nextTier.key] || 1) < (TIER_ORDER_RANK[prevTier.key] || 1);
 
           const isTestCtvAdmin = isRoleplayTestRecord(creditDoc) || isRoleplayTestRecord(rewards);
           const orderCode = String(creditDoc.orderCode || order.orderCode || orderId);
@@ -3331,7 +3350,7 @@ export async function onRequestPost(context) {
       if (!(rbac.scope === 'all' || myOrders.length > 0 || isAccountInRbacScope(acc, rbac))) continue;
       if (hasOrderLevelFilter && !filteredCtvUidSet.has(uid)) continue;
       const tierPoints = Math.max(0, Number(rw.tierPoints || 0));
-      const tier = resolveCtvTier(tierPoints, config, { recognizedMinTierKey: rw.recognizedMinTierKey || '' });
+      const tier = resolveCtvTier(tierPoints, config, { recognizedMinTierKey: rw.recognizedMinTierKey || rw.tierKey || '' });
       const needsAdj = myOrders.some((r) => r.status === 'needs_adjustment') || Number(rw.pointDebt || 0) > 0;
       const row = {
         ctvUid: uid,
@@ -5387,7 +5406,8 @@ export async function onRequestPost(context) {
           const vcSnap = (await batchGet([vcPath])).get(vcPath);
 
           const tier = resolveCtvTier(Number(rewardsData.tierPoints) || 0, config, {
-            recognizedMinTierKey: rewardsData.recognizedMinTierKey || ''
+            recognizedMinTierKey: rewardsData.recognizedMinTierKey || rewardsData.tierKey || '',
+            nowMs
           });
           const effectiveTierKey = tier.key === 'PLATINUM' ? 'DIAMOND' : tier.key;
 
@@ -5400,7 +5420,7 @@ export async function onRequestPost(context) {
             ctvProfile: {
               uid: targetCtvUid,
               ctvCode,
-              birthDate: body.birthDate || accData.birthDate || accData.dob || ''
+              birthDate: accData.birthDate || accData.dob || ''
             },
             tierKey: effectiveTierKey,
             orderTotalVnd: body.orderTotalVnd !== undefined ? Number(body.orderTotalVnd) : 0,
