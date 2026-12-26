@@ -177,6 +177,7 @@ async function seedActors(edgeAuth, plat, pem, kid) {
   plat.setDoc('portal_admins/kt@timestravel.vn', {
     email: 'kt@timestravel.vn',
     name: 'Kế toán Lan Anh',
+    staffId: 'NV005',
     staffRole: 'ops_accountant',
     branch: 'Đà Nẵng',
     active: true,
@@ -298,7 +299,10 @@ test('v6.8.36 [TC01]: 30 categories & direction check, 4 real sources + separate
   assert.equal(okExp.voucher.benefitMonth, '2027-01');
   assert.equal(okExp.voucher.branchOffice, 'VPĐN');
   assert.equal(okExp.voucher.recipientName, 'Chủ nhà Đà Nẵng');
-  assert.equal(okExp.voucher.approvalStatus, 'approved');
+  // v6.10.7 (T25-M04): Outside-order PC ALWAYS forced to pending_approval + unpaid + empty statementDate on server
+  assert.equal(okExp.voucher.approvalStatus, 'pending_approval');
+  assert.equal(okExp.voucher.disbursementStatus, 'unpaid');
+  assert.equal(okExp.voucher.statementDate, '');
   assert.equal(okExp.voucher.allocationPeriods, 12);
   assert.equal(okExp.voucher.allocationStartMonth, '2027-01');
   assert.equal(okExp.voucher.allocationMonthlyAmount, 2000000);

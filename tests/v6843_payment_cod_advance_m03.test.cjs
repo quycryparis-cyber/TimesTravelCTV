@@ -759,9 +759,9 @@ test('v6.8.43 [TC05] 3-stage workflow + Advance lifecycle (0 double expense) + z
   assert.equal(hub.reconciledOnStatement.length, 1);
   assert.equal(hub.reconciledOnStatement[0].reconciledBankTxId, 'GD9001');
 
-  // 4) Staff Advance lifecycle: create -> approve (Founder) -> overdue check -> settle (noDoubleExpense: true)
+  // 4) Staff Advance lifecycle: create (NV005 outside-order) -> approve (Founder) -> overdue check -> settle (noDoubleExpense: true)
   const adv1 = await (await vouchersMod.onRequestPost({
-    request: makeReq(nv007Jwt, {
+    request: makeReq(nv005Jwt, {
       action: 'create_advance_request',
       advanceType: 'staff_advance',
       staffId: 'NV012',
