@@ -21,14 +21,82 @@ import { invalidatePublicEdgeCaches } from './catalog-edge.js';
 import { upsertMediaThumbsLaneDoc } from './media-migrate-r2.js';
 
 const HOTEL_ID_RE = /^[a-z0-9_-]{1,80}$/i;
+export const MAX_HOTEL_MEDIA_PAYLOAD_BYTES = 262_144;
 const SPILLOVER_THRESHOLD_BYTES = 750 * 1024;
 const MAX_SPILLOVER_DOCS = 10;
 const MAX_CAS_RETRIES = 3;
+const PORTAL_MEDIA_DRIVE_SOFT_MAX_BYTES = 650 * 1024;
+
+const DEFAULT_DRIVE_GROUPS = new Set([
+  '',
+  'ảnh khách sạn',
+  'album khách sạn',
+  'ảnh nổi bật'
+]);
 
 const enc = new TextEncoder();
 
 function utf8ByteLength(str) {
   return enc.encode(String(str || '')).length;
+}
+
+function canonicalMediaDedupeKey(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (/^gdrive:[A-Za-z0-9_-]{12,}$/i.test(s)) return `gdrive:${s.slice(7)}`;
+  const patterns = [
+    /\/api\/media-img\?[^#\s]*\bk=drive(?:%2F|\/)([A-Za-z0-9_-]{12,})\.(?:jpg|jpeg|webp|png)/i,
+    /\/api\/media-img\?[^#\s]*\bdriveId=([A-Za-z0-9_-]{12,})/i,
+    /lh3\.googleusercontent\.com\/d\/([A-Za-z0-9_-]{12,})/i,
+    /drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{12,})/i,
+    /drive\.google\.com\/(?:uc|thumbnail|open)\?[^#\s]*\bid=([A-Za-z0-9_-]{12,})/i,
+    /drive\.usercontent\.google\.com\/download\?[^#\s]*\bid=([A-Za-z0-9_-]{12,})/i,
+    /docs\.google\.com\/uc\?[^#\s]*\bid=([A-Za-z0-9_-]{12,})/i
+  ];
+  for (const rx of patterns) {
+    const m = s.match(rx);
+    if (m && m[1]) return `gdrive:${m[1]}`;
+  }
+  try {
+    const u = new URL(s);
+    const path = u.pathname.replace(/\/+$/, '') || '/';
+    return `${u.protocol.toLowerCase()}//${u.host.toLowerCase()}${path}${u.search}`;
+  } catch {
+    return s.replace(/#.*$/, '').trim();
+  }
+}
+
+function pruneRedundantDrivePhotos(existingDrivePhotos, orderedUrls) {
+  if (!Array.isArray(existingDrivePhotos) || !existingDrivePhotos.length) return [];
+  const urlByKey = new Map();
+  for (const u of (Array.isArray(orderedUrls) ? orderedUrls : [])) {
+    const k = canonicalMediaDedupeKey(u);
+    if (k && !urlByKey.has(k)) urlByKey.set(k, u);
+  }
+  const kept = [];
+  const seenKeys = new Set();
+  for (const item of existingDrivePhotos) {
+    if (!item || typeof item !== 'object') continue;
+    const rawUrl = String(item.url || item.thumb || '').trim();
+    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) continue;
+    const k = canonicalMediaDedupeKey(rawUrl);
+    if (!k || !urlByKey.has(k) || seenKeys.has(k)) continue;
+    const group = String(item.group || '').trim().slice(0, 100);
+    const folderPath = String(item.folderPath || '').trim().slice(0, 200);
+    // Drop entries carrying no folder grouping metadata (100% redundant with orderedUrls)
+    if (!folderPath && DEFAULT_DRIVE_GROUPS.has(group.toLowerCase())) continue;
+    seenKeys.add(k);
+    const compact = { url: urlByKey.get(k) };
+    const id = String(item.id || '').trim().slice(0, 120);
+    const name = String(item.name || '').trim().slice(0, 120);
+    if (id) compact.id = id;
+    if (name) compact.name = name;
+    if (group) compact.group = group;
+    if (folderPath) compact.folderPath = folderPath;
+    kept.push(compact);
+    if (kept.length >= 400) break;
+  }
+  return kept;
 }
 
 function getDefaultEdgeCache(context) {
@@ -169,7 +237,7 @@ function isHeavyHotelMediaEntry(entry) {
   return utf8ByteLength(JSON.stringify(entry)) > 220;
 }
 
-async function upsertPortalMediaDoc(fsBase, hotelId, patchFields, saToken, fetcher) {
+async function upsertPortalMediaDoc(fsBase, hotelId, patchFields, saToken, fetcher, { clearDrivePhotos = false } = {}) {
   const docUrl = `${fsBase}/portal_media/${encodeURIComponent(hotelId)}`;
   let existing = {};
   const getRes = await fetcher(docUrl, {
@@ -187,6 +255,19 @@ async function upsertPortalMediaDoc(fsBase, hotelId, patchFields, saToken, fetch
     ...patchFields,
     hotelId
   };
+  if (clearDrivePhotos) {
+    delete merged.drivePhotos;
+  } else if (Array.isArray(patchFields.orderedUrls) && Array.isArray(merged.drivePhotos)) {
+    const pruned = pruneRedundantDrivePhotos(merged.drivePhotos, patchFields.orderedUrls);
+    if (pruned.length > 0) {
+      merged.drivePhotos = pruned;
+      if (utf8ByteLength(JSON.stringify(merged)) > PORTAL_MEDIA_DRIVE_SOFT_MAX_BYTES) {
+        delete merged.drivePhotos;
+      }
+    } else {
+      delete merged.drivePhotos;
+    }
+  }
 
   const patchRes = await fetcher(docUrl, {
     method: 'PATCH',
@@ -256,6 +337,50 @@ export async function onRequestPost(context) {
     );
   }
 
+  // 3. Enforce real UTF-8 byte ceiling (anti-chunked bypass) & parse request body before upstream I/O
+  const headerCl = Number(request?.headers?.get?.('Content-Length') || 0);
+  if (Number.isFinite(headerCl) && headerCl > MAX_HOTEL_MEDIA_PAYLOAD_BYTES) {
+    return jsonResponse(
+      { ok: false, error: 'PAYLOAD_TOO_LARGE', maxBytes: MAX_HOTEL_MEDIA_PAYLOAD_BYTES },
+      413,
+      corsHeaders
+    );
+  }
+
+  let rawText = '';
+  try {
+    rawText = await request.text();
+  } catch {
+    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
+  }
+  if (utf8ByteLength(rawText) > MAX_HOTEL_MEDIA_PAYLOAD_BYTES) {
+    return jsonResponse(
+      { ok: false, error: 'PAYLOAD_TOO_LARGE', maxBytes: MAX_HOTEL_MEDIA_PAYLOAD_BYTES },
+      413,
+      corsHeaders
+    );
+  }
+
+  let body;
+  try {
+    body = JSON.parse(rawText);
+  } catch {
+    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
+  }
+
+  const hotelId = String(body.hotelId || '').trim();
+  if (!hotelId || !HOTEL_ID_RE.test(hotelId)) {
+    return jsonResponse({ ok: false, error: 'INVALID_HOTEL_ID' }, 400, corsHeaders);
+  }
+
+  // Strictly forbid storing data: Base64 URIs in Firestore
+  if (containsDataUri(body)) {
+    return jsonResponse({ ok: false, error: 'BASE64_FORBIDDEN' }, 400, corsHeaders);
+  }
+
   const emailLower = String(authz.actor?.email || '').trim().toLowerCase();
   const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
   const fsBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
@@ -266,37 +391,20 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'UPSTREAM_READ_FAILED' }, 503, corsHeaders);
   }
 
-  // 3. Parse & validate request body
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400);
-  }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400);
-  }
-
-  const hotelId = String(body.hotelId || '').trim();
-  if (!hotelId || !HOTEL_ID_RE.test(hotelId)) {
-    return jsonResponse({ ok: false, error: 'INVALID_HOTEL_ID' }, 400);
-  }
-
-  // Strictly forbid storing data: Base64 URIs in Firestore
-  if (containsDataUri(body)) {
-    return jsonResponse({ ok: false, error: 'BASE64_FORBIDDEN' }, 400);
-  }
-
   let cardThumbUrl;
   if (body.cardThumbUrl !== undefined) {
     const rawCardThumb = String(body.cardThumbUrl || '').trim();
     if (rawCardThumb) {
       if (!/^https?:\/\//i.test(rawCardThumb) || rawCardThumb.length > 1000) {
-        return jsonResponse({ ok: false, error: 'INVALID_CARD_THUMB_URL' }, 400);
+        return jsonResponse({ ok: false, error: 'INVALID_CARD_THUMB_URL' }, 400, corsHeaders);
       }
     }
     cardThumbUrl = rawCardThumb;
   }
+
+  const clearDrivePhotos = body.clearDrivePhotos === true
+    || body.drivePhotos === null
+    || (Array.isArray(body.drivePhotos) && body.drivePhotos.length === 0);
 
   const nowMs = Number(context.nowMs || Date.now());
   const nowIso = new Date(nowMs).toISOString();
@@ -359,7 +467,7 @@ export async function onRequestPost(context) {
 
   let mediaSave;
   try {
-    mediaSave = await upsertPortalMediaDoc(fsBase, hotelId, mediaPatch, saToken, fetcher);
+    mediaSave = await upsertPortalMediaDoc(fsBase, hotelId, mediaPatch, saToken, fetcher, { clearDrivePhotos });
   } catch {
     return jsonResponse({ ok: false, error: 'MEDIA_WRITE_FAILED' }, 502);
   }

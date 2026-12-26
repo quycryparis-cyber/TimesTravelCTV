@@ -2254,13 +2254,50 @@ export class FirestoreCatalog {
   async saveHotelMediaOrder(hotelId, payload, idToken, { endpoint = '/api/hotel-media' } = {}) {
     const cleanId = String(hotelId || '').trim();
     if (!cleanId || !VOUCHER_PUBLIC_ID_RE.test(cleanId)) throw Object.assign(Error('INVALID_HOTEL_ID'), { status: 400 });
-    const data = await this._postEdgeJson(endpoint, { hotelId: cleanId, ...(payload && typeof payload === 'object' ? payload : {}) }, idToken, { requireAuth: true });
+    const safePayload = (payload && typeof payload === 'object') ? payload : {};
+    const data = await this._postEdgeJson(endpoint, { hotelId: cleanId, ...safePayload }, idToken, { requireAuth: true });
+    if (!data || data.ok !== true) {
+      throw Object.assign(Error(data?.error || 'HOTEL_MEDIA_SAVE_UNCONFIRMED'), {
+        status: Number(data?.status || 502),
+        code: String(data?.error || 'HOTEL_MEDIA_SAVE_UNCONFIRMED')
+      });
+    }
     this._unifiedStampCache = null;
     if (this.edgeBase && idToken) {
-      this.syncCatalogWriteback('sync_hotel_media_to_sheet', {
+      const orderedArr = Array.isArray(safePayload.orderedUrls) ? safePayload.orderedUrls : null;
+      const customArr = Array.isArray(safePayload.customUploads) ? safePayload.customUploads : null;
+      const resolvedThumb = String(
+        safePayload.thumbnail
+        || (orderedArr && orderedArr[0])
+        || data?.entry?.thumbnail
+        || ''
+      ).trim().slice(0, 500);
+      const resolvedCardThumb = String(
+        safePayload.cardThumbUrl !== undefined
+          ? safePayload.cardThumbUrl
+          : (data?.cardThumbUrl || data?.entry?.cardThumbUrl || '')
+      ).trim().slice(0, 500);
+      const photoCount = orderedArr
+        ? orderedArr.length
+        : Math.max(0, Number(safePayload.photoCount ?? safePayload.orderedCount ?? 0) || 0);
+      const customUploadCount = customArr
+        ? customArr.length
+        : Math.max(0, Number(safePayload.customUploadCount ?? 0) || 0);
+      const writebackSummary = {
         hotelId: cleanId,
-        ...(payload && typeof payload === 'object' ? payload : {})
-      }, idToken).catch(() => {});
+        ...(safePayload.hotelName ? { hotelName: String(safePayload.hotelName).trim().slice(0, 200) } : {}),
+        thumbnail: resolvedThumb,
+        cardThumbUrl: resolvedCardThumb,
+        mediaRev: String(data?.mediaRev || safePayload.mediaRev || '').trim().slice(0, 60),
+        photoCount,
+        ...(customUploadCount > 0 ? { customUploadCount } : {}),
+        ...(safePayload.coverFit ? { coverFit: String(safePayload.coverFit).trim().slice(0, 20) } : {}),
+        ...(safePayload.coverPosition ? { coverPosition: String(safePayload.coverPosition).trim().slice(0, 40) } : {}),
+        manualPhotoLock: safePayload.manualPhotoLock === false
+          ? false
+          : (data?.manualPhotoLock !== undefined ? Boolean(data.manualPhotoLock) : true)
+      };
+      this.syncCatalogWriteback('sync_hotel_media_to_sheet', writebackSummary, idToken).catch(() => {});
     }
     return data;
   }

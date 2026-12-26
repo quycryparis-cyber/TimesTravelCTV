@@ -1119,12 +1119,26 @@ export async function onRequestPost(context) {
     const purged = await purgeAllPublicCaches(context, env, saToken, 'design', fetcher);
     let sheetsToken = '';
     try {
-      sheetsToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/spreadsheets', fetcher);
+      sheetsToken = await resolveScopeToken('https://www.googleapis.com/auth/spreadsheets');
     } catch {
+      return jsonResponse({ ok: true, action, cachePurged: true, ...purged, sheetWriteback: { ok: false, error: 'SHEETS_SA_NOT_CONFIGURED' } }, 200, corsHeaders);
+    }
+    if (!sheetsToken) {
       return jsonResponse({ ok: true, action, cachePurged: true, ...purged, sheetWriteback: { ok: false, error: 'SHEETS_SA_NOT_CONFIGURED' } }, 200, corsHeaders);
     }
     const orderedUrls = Array.isArray(body?.orderedUrls) ? body.orderedUrls : [];
     const customUploads = Array.isArray(body?.customUploads) ? body.customUploads : [];
+    const hasPhotoCount = body?.photoCount !== undefined && body?.photoCount !== null && body?.photoCount !== '' && Number.isFinite(Number(body.photoCount));
+    const hasOrderedCount = body?.orderedCount !== undefined && body?.orderedCount !== null && body?.orderedCount !== '' && Number.isFinite(Number(body.orderedCount));
+    const resolvedPhotoCount = hasPhotoCount
+      ? Math.max(0, Math.round(Number(body.photoCount)))
+      : (hasOrderedCount
+        ? Math.max(0, Math.round(Number(body.orderedCount)))
+        : orderedUrls.length);
+    const hasCustomCount = body?.customUploadCount !== undefined && body?.customUploadCount !== null && body?.customUploadCount !== '' && Number.isFinite(Number(body.customUploadCount));
+    const resolvedCustomUploadCount = hasCustomCount
+      ? Math.max(0, Math.round(Number(body.customUploadCount)))
+      : customUploads.length;
     const sheetId = String(env?.PRICE_MASTER_SHEET_ID || PRICE_MASTER_SHEET_ID).trim();
     const wb = await upsertRowByFirstColumnId({
       sheetId,
@@ -1136,8 +1150,8 @@ export async function onRequestPost(context) {
         cleanCellText(body?.hotelName || '', 200),
         cleanCellText(body?.cardThumbUrl || '', 500),
         cleanCellText(body?.thumbnail || orderedUrls[0] || '', 500),
-        String(orderedUrls.length),
-        String(customUploads.length),
+        String(resolvedPhotoCount),
+        String(resolvedCustomUploadCount),
         body?.manualPhotoLock === false ? 'NO' : 'YES',
         new Date().toISOString(),
         actorEmail
@@ -1145,7 +1159,7 @@ export async function onRequestPost(context) {
       sheetsToken,
       fetcher
     });
-    return jsonResponse({ ok: true, action, cachePurged: true, ...purged, sheetWriteback: wb }, 200, corsHeaders);
+    return jsonResponse({ ok: true, action, cachePurged: true, photoCount: resolvedPhotoCount, ...purged, sheetWriteback: wb }, 200, corsHeaders);
   }
 
   // Action 4: 2-Way Supplier Email (To + CC + Verified) Writeback -> NGUON HANG TIMES TRAVEL
