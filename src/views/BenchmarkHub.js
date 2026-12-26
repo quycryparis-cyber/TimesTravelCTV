@@ -4341,7 +4341,7 @@ export function createBenchmarkHub(host, opts) {
         body.append(tagSlot(el('h3', lt.title || 'Chương trình tour'), 'card-title'));
         const meta = [lt.destination, lt.departure].filter(Boolean).join(' · ');
         if (meta) body.append(tagSlot(el('p', meta, 'tt-lt-meta'), 'card-meta'));
-        if (lt.shortDesc) body.append(tagSlot(el('p', lt.shortDesc, 'tt-lt-desc'), 'card-desc'));
+        if (lt.shortDesc && lt.canonicalSource !== 'LANDTOUR_DN_CHUAN_MOI') body.append(tagSlot(el('p', lt.shortDesc, 'tt-lt-desc'), 'card-desc'));
         const prices = (lt.prices || []).map(p => Number(p.agencyPrice || p.retailPrice || 0)).filter(n => n > 0);
         const foot = el('div', undefined, 'tt-lt-foot');
         foot.append(
@@ -4709,7 +4709,8 @@ export function createBenchmarkHub(host, opts) {
       expAlert.setAttribute('data-tt-landtour-expired-alert', '1');
       card.append(expAlert);
     }
-    if (lt.shortDesc) card.append(tagSlot(el('p', lt.shortDesc), 'detail-desc'));
+    const ltDetailBlocks = normalizeCanonicalLandtourBlocks(lt);
+    if (lt.shortDesc && !ltDetailBlocks.isCanonicalSource) card.append(tagSlot(el('p', lt.shortDesc), 'detail-desc'));
 
     const acts = el('div', undefined, 'tt-quick-actions');
     const ltPdfStatus = el('span', '', 'p4note');
@@ -4728,8 +4729,8 @@ export function createBenchmarkHub(host, opts) {
       if (validInfo.isExpired) {
         notes.push('Bảng giá đã hết hiệu lực — vui lòng liên hệ Sales kiểm tra giá mới trước khi đặt.');
       }
-      if (lt.shortDesc) notes.push(lt.shortDesc);
       const pdfBlocks = normalizeCanonicalLandtourBlocks(lt);
+      if (lt.shortDesc && !pdfBlocks.isCanonicalSource) notes.push(lt.shortDesc);
       const pdfBlockOrder = pdfBlocks.isCanonicalSource
         ? [pdfBlocks.includes, pdfBlocks.excludes, pdfBlocks.notes]
         : [pdfBlocks.includes, pdfBlocks.excludes, pdfBlocks.childPolicy, pdfBlocks.surcharges, pdfBlocks.notes];

@@ -483,7 +483,7 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
     OLD_NHS_TIME_RE.lastIndex = 0;
   }
 
-  const cleanShortDesc = stripVersionLabels(lt.shortDesc || '');
+  const cleanShortDesc = isCanonicalNew ? '' : stripVersionLabels(lt.shortDesc || '');
   const scheduleImg = resolveLandtourItineraryImage(lt, designOverrides);
   const coverImg = resolveLandtourCoverImage(lt, designOverrides);
   const rawScheduleUrl = String(lt.scheduleImageUrl || '').trim();
