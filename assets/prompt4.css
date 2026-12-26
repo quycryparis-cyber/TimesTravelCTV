@@ -8343,3 +8343,715 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
     background:#DCE7E0;
   }
 }
+
+/* =====================================================================
+ * v6.10.6 (The 25 Dot 1 — T25-M02: Tickets V25 Mobile & Desktop M02-01..04)
+ * Strictly scoped to .tt-tkv25-* / [data-tt-tickets-v25="1"]
+ * ===================================================================== */
+.tt-tkv25-root{
+  max-width:100%;
+  overflow-x:clip;
+  box-sizing:border-box;
+}
+.tt-tkv25-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:nowrap;
+  margin-bottom:8px;
+}
+.tt-tkv25-title{
+  margin:0;
+  font-size:1.25rem;
+  font-weight:800;
+  color:#133C31;
+  line-height:1.22;
+  min-width:0;
+}
+.tt-tkv25-admin-btn{
+  flex:0 0 auto;
+  white-space:nowrap;
+  min-height:34px;
+  padding:5px 12px !important;
+  border-radius:10px !important;
+  font-size:.82rem !important;
+  font-weight:700 !important;
+}
+
+/* 1-row Contact Bar */
+.tt-tkv25-contact-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:nowrap;
+  padding:8px 10px;
+  border-radius:12px;
+  border:1px solid #D9E5DF;
+  background:#EEF3EF;
+  margin-bottom:10px;
+  box-sizing:border-box;
+}
+.tt-tkv25-contact-info{
+  display:flex;
+  flex-direction:column;
+  gap:1px;
+  min-width:0;
+  font-size:.84rem;
+  line-height:1.25;
+  color:#133C31;
+}
+.tt-tkv25-contact-prefix,
+.tt-tkv25-contact-sep,
+.tt-tkv25-desk-only{
+  display:none;
+}
+.tt-tkv25-contact-name{
+  font-weight:800;
+  color:#133C31;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.tt-tkv25-contact-phone{
+  font-size:.78rem;
+  color:#5A6C64;
+  font-variant-numeric:tabular-nums;
+}
+.tt-tkv25-contact-acts{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  flex:0 0 auto;
+}
+.tt-tkv25-contact-btn{
+  min-height:34px;
+  padding:5px 12px !important;
+  border-radius:10px !important;
+  font-size:.82rem !important;
+  font-weight:750 !important;
+  white-space:nowrap;
+}
+
+/* Controls Toolbar */
+.tt-tkv25-toolbar{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  margin:0 0 10px;
+  padding:0;
+  border:0;
+  background:transparent;
+  box-shadow:none;
+}
+.tt-tkv25-controls-row{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  width:100%;
+  min-width:0;
+}
+.tt-tkv25-search-date-row{
+  display:flex;
+  flex-wrap:nowrap;
+  align-items:stretch;
+  gap:8px;
+  width:100%;
+  min-width:0;
+}
+.tt-tkv25-search-col{
+  flex:1.55 1 0;
+  min-width:0;
+  display:flex;
+}
+.tt-tkv25-search{
+  width:100%;
+  min-width:0;
+  min-height:44px;
+  padding:8px 12px;
+  border-radius:12px;
+  border:1px solid #D9E2DD;
+  background:#FFFFFF;
+  color:#0F172A;
+  font-size:.86rem;
+  box-sizing:border-box;
+}
+.tt-tkv25-date-col{
+  flex:1 1 0;
+  min-width:0 !important;
+  max-width:48%;
+}
+.tt-tkv25-date-box{
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+  min-height:44px;
+  padding:4px 10px;
+  border-radius:12px;
+  border:1px solid #D9E2DD;
+  background:#FFFFFF;
+  box-sizing:border-box;
+  overflow:hidden;
+}
+.tt-tkv25-date-box.is-missing-date{
+  border-color:#DC2626 !important;
+  box-shadow:0 0 0 2px rgba(220,38,38,.22);
+  background:#FEF2F2;
+}
+.tt-tkv25-date-lbl{
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+  font-size:.7rem;
+  font-weight:700;
+  color:#5A6C64;
+  white-space:nowrap;
+  line-height:1.15;
+}
+.tt-tkv25-date-val-line{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:4px;
+  font-size:.84rem;
+  font-weight:800;
+  color:#0F172A;
+  line-height:1.25;
+  white-space:nowrap;
+}
+.tt-tkv25-date-display{
+  color:#64748B;
+  font-variant-numeric:tabular-nums;
+}
+.tt-tkv25-date-display.has-val{
+  color:#0F172A;
+}
+.tt-tkv25-date-caret{
+  font-size:.72rem;
+  color:#475569;
+  flex:0 0 auto;
+}
+.tt-tkv25-native-date{
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  opacity:0;
+  cursor:pointer;
+  margin:0;
+  padding:0;
+  border:0;
+}
+
+/* Pastel Pink Single-Row Markup Bar */
+.tt-tkv25-markup{
+  position:relative;
+  padding:6px 10px !important;
+  border-radius:12px !important;
+  border:1px solid #F3D4DD !important;
+  background:#FDF2F5 !important;
+  box-sizing:border-box;
+  width:100%;
+  min-width:0;
+}
+.tt-tkv25-markup-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  flex-wrap:nowrap;
+  width:100%;
+  min-width:0;
+}
+.tt-tkv25-markup-lbl-group{
+  display:inline-flex;
+  align-items:center;
+  gap:0;
+  white-space:nowrap;
+  font-size:.82rem;
+  font-weight:800;
+  color:#133C31;
+  flex:0 0 auto;
+}
+.tt-tkv25-markup-lbl-group .tt-markup-lbl,
+.tt-tkv25-markup-lbl-group .tt-markup-unit{
+  font-size:.82rem;
+  font-weight:800;
+  color:#133C31;
+  margin:0;
+}
+.tt-tkv25-markup-cluster{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  min-width:0;
+  flex:1 1 auto;
+  justify-content:flex-end;
+}
+.tt-tkv25-markup-step{
+  min-width:32px;
+  min-height:32px;
+  padding:2px 6px;
+  border-radius:9px;
+  border:1px solid #E2D5DA;
+  background:#FFFFFF;
+  color:#133C31;
+  font-weight:800;
+  flex:0 0 auto;
+}
+.tt-tkv25-cmi-host{
+  flex:1 1 82px;
+  min-width:68px;
+  max-width:132px;
+}
+.tt-tkv25-cmi-host .tt-cmi{
+  width:100%;
+}
+.tt-tkv25-cmi-host .tt-cmi-field{
+  background:#FFFFFF;
+  border:1px solid #E2D5DA;
+  border-radius:9px;
+  min-height:32px;
+}
+.tt-tkv25-cmi-host .tt-cmi-input{
+  text-align:center;
+  font-weight:800;
+  font-size:.84rem;
+  padding:4px 6px;
+  min-width:0;
+  width:100%;
+}
+.tt-tkv25-cmi-host .tt-cmi-steppers{
+  display:none;
+}
+.tt-tkv25-presets-btn{
+  display:inline-flex;
+  align-items:center;
+  gap:3px;
+  min-height:32px;
+  padding:4px 9px;
+  border-radius:9px;
+  border:1px solid #E2D5DA;
+  background:#FFFFFF;
+  color:#133C31;
+  font:inherit;
+  font-size:.78rem;
+  font-weight:800;
+  cursor:pointer;
+  white-space:nowrap;
+  flex:0 0 auto;
+}
+.tt-tkv25-presets-panel{
+  display:none;
+  position:absolute;
+  top:calc(100% + 6px);
+  right:0;
+  z-index:40;
+  padding:8px;
+  border-radius:12px;
+  border:1px solid #DCE5E0;
+  background:#FFFFFF;
+  box-shadow:0 12px 26px rgba(19,60,49,.16);
+  flex-wrap:wrap;
+  gap:6px;
+  max-width:min(320px, 92vw);
+}
+.tt-tkv25-markup.is-presets-open .tt-tkv25-presets-panel{
+  display:flex;
+}
+
+/* 4 Filter Chips + Summary Count (0 horizontal overflow on 320-430px) */
+.tt-tkv25-chips-summary-row{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  width:100%;
+  min-width:0;
+}
+.tt-tkv25-chip-bar{
+  display:flex;
+  flex-wrap:wrap;
+  gap:5px;
+  width:100%;
+  max-width:100%;
+  min-width:0;
+}
+.tt-tkv25-chip{
+  padding:5px 9px;
+  border-radius:999px;
+  border:1px solid #D5DFDA;
+  background:#FFFFFF;
+  color:#133C31;
+  font-size:.76rem;
+  font-weight:750;
+  line-height:1.2;
+  white-space:nowrap;
+  flex:0 1 auto;
+}
+.tt-tkv25-chip.active{
+  background:#133C31;
+  border-color:#133C31;
+  color:#FFFFFF;
+}
+.tt-tkv25-count-lbl{
+  margin:2px 0 0;
+  font-size:.86rem;
+  font-weight:800;
+  color:#133C31;
+}
+
+/* Park List Cards */
+.tt-tkv25-park-card{
+  border:1px solid #DCE6E1;
+  border-radius:14px;
+  background:#FFFFFF;
+}
+.tt-tkv25-park-card.active{
+  border-color:#133C31;
+  box-shadow:0 0 0 1.5px #133C31;
+}
+.tt-tkv25-park-trigger{
+  padding:12px 14px;
+  gap:5px;
+}
+.tt-tkv25-park-name{
+  font-size:.96rem;
+  font-weight:800;
+  color:#0F172A;
+}
+.tt-tkv25-park-foot{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-top:4px;
+}
+.tt-tkv25-park-from{
+  font-size:.84rem;
+  font-weight:750;
+  color:#133C31;
+}
+.tt-tkv25-park-cta{
+  font-size:.82rem;
+  font-weight:800;
+  color:#A65E42;
+  white-space:nowrap;
+  margin-left:auto;
+}
+.tt-tkv25-park-cta::after{
+  content:' \203A';
+}
+
+/* Mobile Focused Park Detail (M02-02 / M02-04) */
+.tt-tkv25-back-btn{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:4px 0;
+  margin:0 0 6px;
+  border:0;
+  background:transparent;
+  color:#133C31;
+  font:inherit;
+  font-size:.92rem;
+  font-weight:800;
+  cursor:pointer;
+}
+.tt-tkv25-park-eyebrow{
+  font-size:.74rem;
+  font-weight:800;
+  color:#5A6C64;
+  letter-spacing:.03em;
+}
+.tt-tkv25-park-title{
+  margin:2px 0 0;
+  font-size:1.3rem;
+  font-weight:800;
+  color:#133C31;
+  line-height:1.2;
+}
+.tt-tkv25-park-head-count{
+  font-size:.8rem;
+  font-weight:700;
+  color:#64748B;
+  white-space:nowrap;
+}
+.tt-tkv25-detail-controls{
+  display:grid;
+  grid-template-columns:repeat(2, minmax(0, 1fr));
+  gap:8px;
+  margin:8px 0 12px;
+}
+.tt-tkv25-detail-markup-box{
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+  min-height:44px;
+  padding:4px 10px;
+  border-radius:12px;
+  border:1px solid #F3D4DD;
+  background:#FDF2F5;
+  box-sizing:border-box;
+}
+.tt-tkv25-detail-markup-lbl{
+  font-size:.7rem;
+  font-weight:700;
+  color:#5A6C64;
+  line-height:1.15;
+}
+.tt-tkv25-detail-markup-line{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:4px;
+}
+.tt-tkv25-detail-markup-val{
+  font-size:.84rem;
+  font-weight:800;
+  color:#0F172A;
+  font-variant-numeric:tabular-nums;
+}
+.tt-tkv25-mini-step{
+  border:0;
+  background:transparent;
+  color:#133C31;
+  font:inherit;
+  font-size:.9rem;
+  font-weight:800;
+  padding:2px 4px;
+  cursor:pointer;
+}
+.tt-tkv25-detail-presets-popover{
+  display:none;
+  position:absolute;
+  top:calc(100% + 6px);
+  right:0;
+  z-index:45;
+  padding:8px;
+  border-radius:12px;
+  border:1px solid #DCE5E0;
+  background:#FFFFFF;
+  box-shadow:0 12px 26px rgba(19,60,49,.16);
+  flex-wrap:wrap;
+  gap:6px;
+  width:max-content;
+  max-width:min(280px, 88vw);
+}
+.tt-tkv25-detail-markup-box.is-presets-open .tt-tkv25-detail-presets-popover{
+  display:flex;
+}
+.tt-tkv25-choose-heading{
+  margin:0 0 8px;
+  font-size:.98rem;
+  font-weight:800;
+  color:#133C31;
+}
+
+/* Ticket Row + Inline Chi tiết (M02-02 / M02-04) */
+.tt-tkv25-row{
+  display:grid;
+  grid-template-columns:minmax(0, 1fr) auto;
+  grid-template-areas:
+    "info qty"
+    "price qty"
+    "detail detail";
+  gap:6px 10px;
+  align-items:center;
+  padding:11px 12px;
+  border-radius:14px;
+  border:1px solid #DCE6E1;
+  background:#FFFFFF;
+  box-sizing:border-box;
+}
+.tt-tkv25-row-info{
+  grid-area:info;
+  min-width:0;
+}
+.tt-tkv25-price-pair{
+  grid-area:price;
+  min-width:0;
+}
+.tt-tkv25-qty-ctrl{
+  grid-area:qty;
+  align-self:center;
+}
+.tt-tkv25-detail-body{
+  grid-area:detail;
+  grid-column:1 / -1;
+  margin:4px 0 0;
+  padding:9px 11px;
+  border-radius:10px;
+  border:1px solid #E5EAE7;
+  background:#F4F6F5;
+  color:#1E293B;
+  font-size:.82rem;
+  line-height:1.45;
+  white-space:pre-line;
+  overflow-wrap:break-word;
+}
+.tt-tkv25-detail-body.is-empty-note{
+  color:#5A6C64;
+  font-size:.8rem;
+}
+.tt-tkv25-open-general-link{
+  border:0;
+  padding:0;
+  background:transparent;
+  color:#A65E42;
+  font:inherit;
+  font-weight:750;
+  cursor:pointer;
+  text-decoration:underline;
+  text-underline-offset:2px;
+}
+.tt-tkv25-detail-toggle{
+  margin-top:3px;
+  color:#A65E42 !important;
+  text-decoration:none !important;
+  font-weight:750;
+}
+.tt-tkv25-detail-toggle:hover{
+  color:#133C31 !important;
+  text-decoration:underline !important;
+}
+.tt-tkv25-general-notes{
+  margin-top:10px;
+  padding:11px 13px;
+  border-radius:14px;
+  border:1px solid #DCE6E1;
+  background:#FFFFFF;
+}
+.tt-tkv25-general-notes-preview{
+  display:none;
+}
+.tt-tkv25-park-acts{
+  display:grid;
+  grid-template-columns:repeat(2, minmax(0, 1fr));
+  gap:8px;
+  margin-top:10px;
+}
+.tt-tkv25-park-acts .action{
+  justify-content:center;
+  text-align:center;
+  min-height:40px;
+  border-radius:12px;
+  font-size:.84rem;
+  font-weight:750;
+}
+.tt-tkv25-cart-acts{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.tt-tkv25-add-cart-cta{
+  background:#A65E42 !important;
+  border-color:#A65E42 !important;
+  color:#FFFFFF !important;
+  font-weight:800 !important;
+}
+.tt-tkv25-preview-cta{
+  background:rgba(255,255,255,.14) !important;
+  border-color:rgba(255,255,255,.32) !important;
+  color:#FFFFFF !important;
+}
+
+/* Desktop (M02-03: 1-row Controls, 1-row Contact, 2-column Master-Detail) */
+@media (min-width: 1024px){
+  .tt-tkv25-contact-info{
+    flex-direction:row;
+    align-items:center;
+    gap:0;
+    flex-wrap:wrap;
+  }
+  .tt-tkv25-contact-prefix,
+  .tt-tkv25-contact-sep,
+  .tt-tkv25-desk-only{
+    display:inline;
+  }
+  .tt-tkv25-contact-phone{
+    font-size:.84rem;
+    font-weight:750;
+    color:#133C31;
+  }
+  .tt-tkv25-controls-row{
+    flex-direction:row;
+    align-items:stretch;
+    gap:10px;
+  }
+  .tt-tkv25-search-date-row{
+    flex:1.15 1 0;
+    min-width:0;
+  }
+  .tt-tkv25-date-col{
+    max-width:210px;
+  }
+  .tt-tkv25-markup{
+    flex:1.45 1 0;
+    width:auto;
+    display:flex;
+    align-items:center;
+  }
+  .tt-tkv25-markup-row{
+    justify-content:flex-start;
+    gap:8px;
+  }
+  .tt-tkv25-markup-cluster{
+    flex:0 0 auto;
+  }
+  .tt-tkv25-cmi-host{
+    width:96px;
+    flex:0 0 96px;
+  }
+  .tt-tkv25-presets-btn{
+    display:none !important;
+  }
+  .tt-tkv25-presets-panel{
+    display:inline-flex !important;
+    position:static;
+    padding:0;
+    border:0;
+    background:transparent;
+    box-shadow:none;
+    flex-wrap:nowrap;
+    gap:5px;
+    max-width:none;
+  }
+  .tt-tkv25-presets-panel .tt-cmi-preset-chip{
+    padding:4px 9px;
+    font-size:.76rem;
+    white-space:nowrap;
+  }
+  .tt-tkv25-chips-summary-row{
+    flex-direction:row;
+    align-items:center;
+    justify-content:space-between;
+    gap:12px;
+  }
+  .tt-tkv25-chip-bar{
+    width:auto;
+  }
+  .tt-tkv25-count-lbl{
+    margin:0;
+    white-space:nowrap;
+  }
+  .tt-tkv25-park-acts{
+    display:flex;
+    flex-wrap:wrap;
+    gap:8px;
+    margin:0 0 12px;
+  }
+  .tt-tkv25-park-acts .action{
+    min-height:36px;
+    padding:6px 14px;
+  }
+  .tt-tkv25-row{
+    grid-template-columns:minmax(0, 1.45fr) minmax(210px, 1fr) auto;
+    grid-template-areas:
+      "info price qty"
+      "detail detail detail";
+  }
+}
