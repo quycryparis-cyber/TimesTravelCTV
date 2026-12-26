@@ -15,7 +15,8 @@ import {
   isExplicitFreeLandtourPrice,
   normalizeLandtourPriceRow,
   filterDuplicateLandtourRows,
-  isValidLandtourItineraryImageUrl
+  isValidLandtourItineraryImageUrl,
+  normalizeCanonicalLandtourBlocks
 } from '../utils/LandtourPricingSchema.js';
 import {
   resolveLandtourItineraryKey,
@@ -516,11 +517,21 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
     }
   }
 
-  const childPolicyLines = filterTourNotesForTour(cleanTitle, lt.childPolicy);
-  const noteLines = filterTourNotesForTour(cleanTitle, lt.notes);
+  const canonicalBlocks = isCanonicalNew ? normalizeCanonicalLandtourBlocks(lt) : null;
+  const childPolicyLines = isCanonicalNew ? [] : filterTourNotesForTour(cleanTitle, lt.childPolicy);
+  const noteLines = isCanonicalNew
+    ? canonicalBlocks.notes
+    : filterTourNotesForTour(cleanTitle, lt.notes);
 
   return {
     ...lt,
+    ...(isCanonicalNew ? {
+      includes: canonicalBlocks.includes.join('\n'),
+      excludes: canonicalBlocks.excludes.join('\n'),
+      notes: canonicalBlocks.notes.join('\n'),
+      childPolicy: '',
+      surcharges: ''
+    } : {}),
     id: String(lt.id || ''),
     kind: lt.kind === 'package' ? 'package' : 'landtour',
     tourKey,
