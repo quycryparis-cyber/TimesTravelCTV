@@ -13,6 +13,7 @@ import {
   formatComboGroupPriceLine
 } from '../ComboEngine.js';
 import { stripPhonesFromQuoteText, isValidBgQuoteCode } from '../utils/QuoteShareClient.js';
+import { parseLandtourPriceValue } from '../utils/LandtourPricingSchema.js';
 
 const A4_WIDTH_PX = 794;
 const A4_HEIGHT_PX = 1123;
@@ -2036,15 +2037,33 @@ export function buildGenericServiceQuotePdfDocument({
   addInfoCell('NGÀY BÁO GIÁ', reportDateSlash);
   sec01.append(infoGrid);
 
-  // Normalize rows for Section 02 (T23-M12: read sellingPrice/retailWithMarkup/price/unitPrice; never leak agencyPrice/markup or fabricate fake lineTotal)
-  const formatCellMoney = (v, emptyLabel = '—') => {
-    if (typeof v === 'number' && Number.isFinite(v)) return v > 0 ? formatVndDot(v) : 'Liên hệ';
-    const clean = sanitizeCustom(scrubPdfPublicText(v));
-    return clean || emptyLabel;
-  };
+  // Normalize rows for Section 02 (T23-M12 + T24-M05: read sellingPrice/retailWithMarkup/price/unitPrice;
+  // print 'Miễn phí' for explicit free rows without adding markup; print 'Liên hệ' for null/missing)
   const resolvePublicUnitPrice = (r) => {
     if (!r || typeof r !== 'object') return undefined;
     return r.sellingPrice ?? r.retailWithMarkup ?? r.price ?? r.unitPrice ?? r.retailPrice ?? r.adultPrice ?? r.amount;
+  };
+  const isFreeServiceRow = (r, rawVal) => {
+    if (!r || typeof r !== 'object') return false;
+    if (r.isFree === true) return true;
+    if (r.isFree === false) return false;
+    const rawStr = typeof rawVal === 'string' ? rawVal.normalize('NFC').trim() : '';
+    if (rawStr && /^(?:0\s*(?:đ|₫|vnđ|vnd)|mi[ễe]n\s*ph[íi]|free)$/iu.test(rawStr)) return true;
+    const labelStr = String(r.label || r.item || r.name || '').normalize('NFC').trim();
+    const parsedVal = parseLandtourPriceValue(rawVal);
+    if (isTour && (parsedVal.isFree || parsedVal.isMissing) && /\bmi[ễe]n\s*ph[íi]\b|\bfree\b/iu.test(labelStr)) {
+      return true;
+    }
+    return false;
+  };
+  const formatCellMoney = (v, emptyLabel = '—', { isFree = false } = {}) => {
+    if (isFree) return 'Miễn phí';
+    if (v === null || v === undefined || v === '') return emptyLabel;
+    if (typeof v === 'number' && Number.isFinite(v)) return v > 0 ? formatVndDot(v) : 'Liên hệ';
+    const clean = sanitizeCustom(scrubPdfPublicText(v));
+    if (!clean) return emptyLabel;
+    if (/^(?:0\s*(?:đ|₫|vnđ|vnd)|mi[ễe]n\s*ph[íi]|free)$/iu.test(clean)) return 'Miễn phí';
+    return clean;
   };
   const rawRows = Array.isArray(rows) ? rows : [];
   const hasAdultChildCols = rawRows.some(
@@ -2066,12 +2085,14 @@ export function buildGenericServiceQuotePdfDocument({
     if (!r || typeof r !== 'object') {
       return { item: sanitizeCustom(String(r || '')), qty: '—', unit: isTour ? 'khách' : '—', unitPrice: isTour ? 'Liên hệ' : '—', lineTotal: '—' };
     }
+    const rawUnit = resolvePublicUnitPrice(r);
+    const rowFree = isFreeServiceRow(r, rawUnit);
     if (hasAdultChildCols) {
       return {
         item: sanitizeCustom(scrubPdfPublicText(r.name || r.label || r.ticketType || 'Hạng mục')),
         qty: sanitizeCustom(scrubPdfPublicText(r.note || r.condition || r.duration || 'Tiêu chuẩn')),
-        unitPrice: formatCellMoney(r.adultPrice ?? r.sellingPrice ?? r.retailWithMarkup ?? r.price ?? r.amount),
-        lineTotal: formatCellMoney(r.childPrice ?? r.total ?? r.adultPrice ?? r.price ?? r.amount)
+        unitPrice: formatCellMoney(r.adultPrice ?? r.sellingPrice ?? r.retailWithMarkup ?? r.price ?? r.amount, '—', { isFree: rowFree }),
+        lineTotal: formatCellMoney(r.childPrice ?? r.total ?? r.adultPrice ?? r.price ?? r.amount, '—', { isFree: rowFree })
       };
     }
     if (hasExplicitLineTotals) {
@@ -2080,15 +2101,15 @@ export function buildGenericServiceQuotePdfDocument({
       return {
         item: sanitizeCustom(scrubPdfPublicText(r.item || r.label || r.name || 'Hạng mục')),
         qty: sanitizeCustom(scrubPdfPublicText(r.qty || r.quantity || r.detail || r.unit || '1')),
-        unitPrice: formatCellMoney(resolvePublicUnitPrice(r), isTour ? 'Liên hệ' : '—'),
-        lineTotal: hasRowLineTotal ? formatCellMoney(r.lineTotal ?? r.total, '—') : '—'
+        unitPrice: formatCellMoney(rawUnit, isTour ? 'Liên hệ' : '—', { isFree: rowFree }),
+        lineTotal: rowFree ? 'Miễn phí' : (hasRowLineTotal ? formatCellMoney(r.lineTotal ?? r.total, '—') : '—')
       };
     }
     return {
       item: sanitizeCustom(scrubPdfPublicText(r.label || r.item || r.name || r.ticketType || 'Hạng mục')),
       unit: sanitizeCustom(scrubPdfPublicText(r.unit || r.note || r.condition || r.duration || (isTour ? 'khách' : 'Tiêu chuẩn'))),
       qty: sanitizeCustom(scrubPdfPublicText(r.unit || r.note || r.condition || r.duration || (isTour ? 'khách' : 'Tiêu chuẩn'))),
-      unitPrice: formatCellMoney(resolvePublicUnitPrice(r), 'Liên hệ')
+      unitPrice: formatCellMoney(rawUnit, 'Liên hệ', { isFree: rowFree })
     };
   }).filter((r) => r.item);
 

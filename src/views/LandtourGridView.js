@@ -11,6 +11,12 @@
 
 import { formatPrice } from '../PortalData.js';
 import {
+  parseLandtourPriceValue,
+  isExplicitFreeLandtourPrice,
+  normalizeLandtourPriceRow,
+  filterDuplicateLandtourRows
+} from '../utils/LandtourPricingSchema.js';
+import {
   resolveLandtourItineraryKey,
   resolveLandtourItineraryImage,
   resolveLandtourCoverImage,
@@ -138,42 +144,36 @@ function cleanShortTourTitle(rawTitle) {
   return s || 'Chương trình tour';
 }
 
-function parseVndNumber(raw) {
-  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(0, Math.round(raw));
-  const s = String(raw || '').trim();
-  if (!s) return 0;
-  // Exclude date tokens like 1.1.25 / 20.09.2026 before reading currency
-  const noDates = s.replace(/\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b/g, ' ');
-  const m = noDates.match(/\b(\d{1,3}(?:[.,]\d{3})+|\d{5,8})\b/);
-  if (!m) return 0;
-  const n = Number(m[1].replace(/[.,]/g, ''));
-  return Number.isFinite(n) && n >= 10000 ? Math.round(n) : 0;
-}
-
-function classifyBaNaRow(label) {
+function classifyBaNaRow(label, row = null) {
   const f = foldAscii(label);
-  const isIntl = /\b(?:QUOC\s+TE|NUOC\s+NGOAI|INBOUND|FOREIGN|FOREIGNER|QT)\b/.test(f);
-  const isLocalDn = /\b(?:NGUOI\s+DA\s+NANG|KHACH\s+DA\s+NANG|NOI\s+TINH)\b/.test(f);
-  const isVn = !isIntl && (/\b(?:VIET\s+NAM|NOI\s+DIA|VN|DOMESTIC)\b/.test(f) || isLocalDn);
+  const isInfant = Boolean(
+    (row && isExplicitFreeLandtourPrice(row))
+    || /\b(?:EM\s+BE|DUOI\s+1\s*M|MIEN\s+PHI|INFANT|FREE)\b/.test(f)
+  );
+  const isIntl = !isInfant && /\b(?:QUOC\s+TE|NUOC\s+NGOAI|INBOUND|FOREIGN|FOREIGNER|QT)\b/.test(f);
+  const isLocalDn = !isInfant && /\b(?:NGUOI\s+DA\s+NANG|KHACH\s+DA\s+NANG|NOI\s+TINH)\b/.test(f);
+  const isVn = !isInfant && !isIntl && (/\b(?:VIET\s+NAM|NOI\s+DIA|VN|DOMESTIC)\b/.test(f) || isLocalDn);
   const isNoBuffet = /\b(?:KHONG\s+(?:AN\s+)?BUFFET|KO\s+BUFFET|CHUA\s+BUFFET|NO\s+BUFFET|KHONG\s+AN\s+TRUA)\b/.test(f);
   const isBuffet = !isNoBuffet && /\b(?:CO\s+(?:AN\s+)?BUFFET|BUFFET|AN\s+TRUA|TRON\s+GOI)\b/.test(f);
-  const isChild = /\b(?:TRE\s+EM|TE|1M\s*[-–]?\s*1M4|CHILD)\b/.test(f);
+  const fNoQuocTe = f.replace(/\bQUOC\s+TE\b/g, 'INTERNATIONAL');
+  const isChild = !isInfant && /\b(?:TRE\s+EM|TE|1M\s*[-–]?\s*1M4|CHILD)\b/.test(fNoQuocTe);
 
   let groupKey = 'other';
-  if (isIntl && isNoBuffet) groupKey = 'intl_no_buffet';
+  if (isInfant) groupKey = 'infant_free';
+  else if (isIntl && isNoBuffet) groupKey = 'intl_no_buffet';
   else if (isIntl) groupKey = 'intl_buffet';
   else if (isVn && isNoBuffet) groupKey = 'vn_no_buffet';
   else if (isVn) groupKey = 'vn_buffet';
   else if (isNoBuffet) groupKey = 'vn_no_buffet';
   else if (isBuffet) groupKey = 'vn_buffet';
 
-  return { groupKey, isIntl, isVn, isBuffet, isNoBuffet, isChild };
+  return { groupKey, isIntl, isVn, isBuffet, isNoBuffet, isChild, isInfant };
 }
 
 function splitGluedBaNaText(text) {
   const s = String(text || '').normalize('NFC').replace(VERSION_LABEL_RE, ' ').trim();
   if (!s) return [];
-  const segRegex = /(Khách\s+Việt\s+Nam|Khách\s+Quốc\s+tế|Khách\s+nước\s+ngoài|Khách\s+Đà\s+Nẵng|Trẻ\s+em(?:\s*1m\s*[-–]\s*1m4)?|Người\s+lớn)/giu;
+  const segRegex = /(Khách\s+Việt\s+Nam|Khách\s+Quốc\s+tế|Khách\s+nước\s+ngoài|Khách\s+Đà\s+Nẵng|Trẻ\s+em(?:\s*1m\s*[-–]\s*1m4)?|Em\s+bé(?:\s*dưới\s*1m)?|Người\s+lớn)/giu;
   const matches = [...s.matchAll(segRegex)];
   if (!matches.length) return [];
 
@@ -183,19 +183,20 @@ function splitGluedBaNaText(text) {
     const end = i + 1 < matches.length ? matches[i + 1].index : s.length;
     const chunk = s.slice(start, end).replace(/^[|·/;\-\s]+|[|·/;\-\s]+$/g, '').trim();
     if (!chunk) continue;
-    const price = parseVndNumber(chunk);
+    const parsedPrice = parseLandtourPriceValue(chunk);
     const label = chunk
       .replace(/[:\-–—]?\s*\d{1,3}(?:[.,]\d{3})+\s*(?:đ|vnd|vnđ)?(?:\s*\/\s*khách)?/giu, '')
       .replace(/\s+/g, ' ')
       .replace(/[-–—:|/\s]+$/g, '')
       .trim();
     if (!label) continue;
-    rows.push({
+    rows.push(normalizeLandtourPriceRow({
       label,
-      retailPrice: price,
-      agencyPrice: price,
+      retailPrice: parsedPrice.amount,
+      agencyPrice: parsedPrice.amount,
+      isFree: parsedPrice.isFree ? true : undefined,
       unit: 'khách'
-    });
+    }));
   }
   return rows;
 }
@@ -206,6 +207,7 @@ function splitGluedBaNaText(text) {
  * 2. Khách Việt Nam (Không Buffet)
  * 3. Khách Quốc tế (Có Buffet)
  * 4. Khách Quốc tế (Không Buffet)
+ * Preserves explicit free rows (e.g. Em bé dưới 1m = 0đ / isFree: true) and null (missing) without coercion.
  * Strips version markers like 'BÀ NÀ 1.1.25' and glued audience strings from the title.
  */
 export function splitBaNaPriceGroups(rawTitle, rawPrices = []) {
@@ -216,9 +218,6 @@ export function splitBaNaPriceGroups(rawTitle, rawPrices = []) {
   for (const row of inputPrices) {
     if (!row || typeof row !== 'object') continue;
     const rawLabel = String(row.label || '').normalize('NFC').replace(VERSION_LABEL_RE, ' ').replace(/\s+/g, ' ').trim();
-    const retailPrice = parseVndNumber(row.retailPrice);
-    const agencyPrice = parseVndNumber(row.agencyPrice);
-    const unit = String(row.unit || 'khách').trim() || 'khách';
 
     // If a single row glued multiple audience segments together without explicit distinct prices, split it
     const multiAudience = (rawLabel.match(/(?:Khách\s+Việt\s+Nam|Khách\s+Quốc\s+tế|Khách\s+nước\s+ngoài)/giu) || []).length > 1;
@@ -230,12 +229,10 @@ export function splitBaNaPriceGroups(rawTitle, rawPrices = []) {
       }
     }
 
-    flatRows.push({
-      label: rawLabel || 'Tiêu chuẩn',
-      retailPrice,
-      agencyPrice,
-      unit
-    });
+    flatRows.push(normalizeLandtourPriceRow({
+      ...row,
+      label: rawLabel || 'Tiêu chuẩn'
+    }));
   }
 
   // Also rescue glued segments from rawTitle ONLY if inputPrices was empty
@@ -258,13 +255,18 @@ export function splitBaNaPriceGroups(rawTitle, rawPrices = []) {
       minRetailPrice: null
     });
   }
+  const infantRows = [];
   const extraRows = [];
 
   // Track last market context for child rows like "Trẻ em 1m-1m4" following a market row
   let lastGroupKey = 'vn_buffet';
 
   for (const r of flatRows) {
-    const cls = classifyBaNaRow(r.label);
+    const cls = classifyBaNaRow(r.label, r);
+    if (cls.isInfant) {
+      infantRows.push(r);
+      continue;
+    }
     let targetKey = cls.groupKey;
     if (targetKey === 'other' && cls.isChild) {
       targetKey = lastGroupKey;
@@ -273,11 +275,13 @@ export function splitBaNaPriceGroups(rawTitle, rawPrices = []) {
       lastGroupKey = targetKey;
       const b = buckets.get(targetKey);
       b.rows.push(r);
-      const effAgency = r.agencyPrice > 0 ? r.agencyPrice : r.retailPrice;
-      if (effAgency > 0 && (b.minAgencyPrice === null || effAgency < b.minAgencyPrice)) {
+      const effAgency = (r.agencyPrice !== null && r.agencyPrice > 0)
+        ? r.agencyPrice
+        : ((r.retailPrice !== null && r.retailPrice > 0) ? r.retailPrice : null);
+      if (effAgency !== null && effAgency > 0 && (b.minAgencyPrice === null || effAgency < b.minAgencyPrice)) {
         b.minAgencyPrice = effAgency;
       }
-      if (r.retailPrice > 0 && (b.minRetailPrice === null || r.retailPrice < b.minRetailPrice)) {
+      if (r.retailPrice !== null && r.retailPrice > 0 && (b.minRetailPrice === null || r.retailPrice < b.minRetailPrice)) {
         b.minRetailPrice = r.retailPrice;
       }
     } else {
@@ -286,9 +290,27 @@ export function splitBaNaPriceGroups(rawTitle, rawPrices = []) {
   }
 
   const groups = [...buckets.values()].filter((g) => g.rows.length > 0);
+  if (infantRows.length) {
+    groups.push({
+      key: 'infant_free',
+      label: 'Em bé dưới 1m (Miễn phí)',
+      market: 'all',
+      buffet: null,
+      isFree: true,
+      rows: infantRows,
+      minAgencyPrice: 0,
+      minRetailPrice: 0
+    });
+  }
   if (extraRows.length) {
-    const agencyNums = extraRows.map((x) => x.agencyPrice || x.retailPrice).filter((n) => n > 0);
-    const retailNums = extraRows.map((x) => x.retailPrice).filter((n) => n > 0);
+    const agencyNums = extraRows
+      .filter((x) => !x.isFree)
+      .map((x) => (x.agencyPrice !== null && x.agencyPrice > 0 ? x.agencyPrice : x.retailPrice))
+      .filter((n) => typeof n === 'number' && n > 0);
+    const retailNums = extraRows
+      .filter((x) => !x.isFree)
+      .map((x) => x.retailPrice)
+      .filter((n) => typeof n === 'number' && n > 0);
     groups.push({
       key: 'other',
       label: 'Tùy chọn khác',
@@ -432,11 +454,9 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
 
   let cleanTitle = cleanShortTourTitle(rawTitle);
   let normalizedPrices = Array.isArray(lt.prices)
-    ? lt.prices.map((r) => ({
-        label: stripVersionLabels(r?.label || 'Tiêu chuẩn') || 'Tiêu chuẩn',
-        retailPrice: parseVndNumber(r?.retailPrice),
-        agencyPrice: parseVndNumber(r?.agencyPrice),
-        unit: String(r?.unit || 'khách').trim() || 'khách'
+    ? lt.prices.map((r) => normalizeLandtourPriceRow({
+        ...(r && typeof r === 'object' ? r : {}),
+        label: stripVersionLabels(r?.label || 'Tiêu chuẩn') || 'Tiêu chuẩn'
       }))
     : [];
   let priceGroups = [];
@@ -464,7 +484,7 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
   const scheduleImg = resolveLandtourItineraryImage(lt, designOverrides);
   const coverImg = resolveLandtourCoverImage(lt, designOverrides);
 
-  // Price computation + Rừng Dừa strict 'Cần kiểm giá' guard (NEVER auto-attach 750.000đ)
+  // Price computation + Rừng Dừa strict 'Cần kiểm giá' guard (NEVER auto-attach 750.000đ, NEVER turn null into Miễn phí)
   let minAgencyPrice = null;
   let priceStatus = 'CONTACT';
   let priceDisplay = 'Liên hệ';
@@ -480,8 +500,9 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
     canBookDirect = false;
   } else {
     const candidateNums = normalizedPrices
-      .map((p) => (p.agencyPrice > 0 ? p.agencyPrice : p.retailPrice))
-      .filter((n) => Number.isFinite(n) && n > 0);
+      .filter((p) => !p.isFree)
+      .map((p) => (p.agencyPrice !== null && p.agencyPrice > 0 ? p.agencyPrice : p.retailPrice))
+      .filter((n) => typeof n === 'number' && Number.isFinite(n) && n > 0);
     if (candidateNums.length) {
       minAgencyPrice = Math.min(...candidateNums);
       priceStatus = 'OK';
@@ -636,7 +657,7 @@ export function renderLandtourGridV2(container, items, opts = {}) {
     options = items && typeof items === 'object' ? items : {};
   }
 
-  const safeList = Array.isArray(list) ? list : [];
+  const safeList = filterDuplicateLandtourRows(Array.isArray(list) ? list : []);
   const canEditCover = canEditLandtourCover(options);
   const grid = el('div', undefined, 'tt-ltv2-grid');
   grid.setAttribute('data-tt-landtour-grid', 'v2');
@@ -762,10 +783,10 @@ export function renderLandtourGridV2(container, items, opts = {}) {
     addCartBtn.onclick = (ev) => {
       ev.stopPropagation();
       const firstGroup = Array.isArray(item.priceGroups) && item.priceGroups.length
-        ? item.priceGroups[0]
+        ? (item.priceGroups.find((g) => !g.isFree && Number(g.minAgencyPrice || 0) > 0) || item.priceGroups[0])
         : null;
       const firstPriceRow = Array.isArray(item.prices) && item.prices.length
-        ? item.prices[0]
+        ? (item.prices.find((p) => !p.isFree && Number(p.agencyPrice || p.retailPrice || 0) > 0) || item.prices[0])
         : null;
       const defaultGroupLabel = firstGroup?.label || firstPriceRow?.label || '';
       const defaultUnitPrice = item.canBookDirect
@@ -800,10 +821,10 @@ export function renderLandtourGridV2(container, items, opts = {}) {
     bookBtn.onclick = (ev) => {
       ev.stopPropagation();
       const firstGroup = Array.isArray(item.priceGroups) && item.priceGroups.length
-        ? item.priceGroups[0]
+        ? (item.priceGroups.find((g) => !g.isFree && Number(g.minAgencyPrice || 0) > 0) || item.priceGroups[0])
         : null;
       const firstPriceRow = Array.isArray(item.prices) && item.prices.length
-        ? item.prices[0]
+        ? (item.prices.find((p) => !p.isFree && Number(p.agencyPrice || p.retailPrice || 0) > 0) || item.prices[0])
         : null;
       const defaultGroupLabel = firstGroup?.label || firstPriceRow?.label || '';
       const defaultUnitPrice = item.canBookDirect

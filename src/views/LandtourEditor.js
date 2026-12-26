@@ -5,6 +5,11 @@ import { normalizeMediaUrl, dedupeLandtoursById } from '../FirestoreCatalog.js';
 import { compressAndUploadMedia } from '../utils/MediaUploader.js';
 import { loadDomPurify } from '../utils/lazyVendor.js';
 import {
+  parseLandtourPriceValue,
+  normalizeLandtourPriceRow,
+  formatLandtourCellPrice
+} from '../utils/LandtourPricingSchema.js';
+import {
   resolveLandtourItineraryKey,
   resolveLandtourItineraryImage,
   resolveLandtourCoverImage,
@@ -145,11 +150,22 @@ export function buildLandtourPostText(item, markup = 0) {
   if (Array.isArray(safeItem.prices) && safeItem.prices.length) {
     lines.push('', 'Bảng giá tham khảo:');
     for (const r of safeItem.prices) {
-      const base = Number(r?.retailPrice || 0);
+      const rawLabel = String(r?.label || 'Tiêu chuẩn').normalize('NFC').trim() || 'Tiêu chuẩn';
+      const retailParsed = parseLandtourPriceValue(r?.retailPrice);
+      const rawRetailStr = typeof r?.retailPrice === 'string' ? r.retailPrice.normalize('NFC').trim() : '';
+      const explicitFree = r?.isFree === true
+        || (rawRetailStr !== '' && /^(?:0\s*(?:đ|₫|vnđ|vnd)|mi[ễe]n\s*ph[íi]|free)$/iu.test(rawRetailStr))
+        || ((retailParsed.isFree || retailParsed.isMissing) && /\bmi[ễe]n\s*ph[íi]\b|\bfree\b/iu.test(rawLabel));
+      if (explicitFree) {
+        const cleanFreeLabel = rawLabel.replace(/\(\s*li[êe]n\s*h[ệe]\s*\)/giu, '(miễn phí)');
+        lines.push(`- ${cleanFreeLabel}: Miễn phí`);
+        continue;
+      }
+      const base = retailParsed.amount !== null && retailParsed.amount > 0 ? retailParsed.amount : 0;
       const finalPrice = base > 0 ? formatPrice(base + safeMarkup) : 'Liên hệ';
       lines.push(base > 0
-        ? `- ${r.label || 'Tiêu chuẩn'}: ${finalPrice}/${r.unit || 'khách'}`
-        : `- ${r.label || 'Tiêu chuẩn'}: Liên hệ`);
+        ? `- ${rawLabel}: ${finalPrice}/${r?.unit || 'khách'}`
+        : `- ${rawLabel}: Liên hệ`);
     }
   }
   if (safeItem.includes) lines.push('', 'Bao gồm:', safeItem.includes);
@@ -173,7 +189,7 @@ function makeEmptyTour() {
     shortDesc: '',
     departure: '',
     validPeriod: '',
-    prices: [{ label: 'Người lớn', retailPrice: 0, agencyPrice: 0, unit: 'khách' }],
+    prices: [{ label: 'Người lớn', retailPrice: null, agencyPrice: null, isFree: false, unit: 'khách' }],
     contentHtml: '<p>Nhập lịch trình chi tiết từng chặng tại đây. Có thể in đậm, thêm danh sách, chèn bảng lịch trình hoặc chèn ảnh minh họa.</p>',
     includes: '',
     childPolicy: '',
@@ -728,12 +744,16 @@ export function renderLandtourEditor(container, ctx) {
         departure: String(tour.departure || '').trim(),
         validPeriod: String(tour.validPeriod || '').trim(),
         contentHtml: sanitizeRichHtml(tour.contentHtml || ''),
-        prices: (tour.prices || []).filter(r => r.label || r.retailPrice || r.agencyPrice).map(r => ({
-          label: String(r.label || '').trim(),
-          retailPrice: Math.max(0, Math.round(Number(r.retailPrice || 0))),
-          agencyPrice: Math.max(0, Math.round(Number(r.agencyPrice || 0))),
-          unit: String(r.unit || 'khách').trim()
-        })),
+        prices: (tour.prices || [])
+          .filter((r) => r && (
+            String(r.label || '').trim()
+            || r.isFree === true
+            || r.retailPrice === 0
+            || r.agencyPrice === 0
+            || Number(r.retailPrice) > 0
+            || Number(r.agencyPrice) > 0
+          ))
+          .map((r) => normalizeLandtourPriceRow(r)),
         updatedAt: new Date().toISOString()
       };
       if (operation === 'delete') {
@@ -951,44 +971,141 @@ export function renderLandtourEditor(container, ctx) {
     lShort.append(iShort);
     form.append(lShort);
 
-    // Dynamic Price Table
+    // Dynamic Price Table (preserves 3-state pricing: positive VND vs 0/isFree Miễn phí vs empty/null Liên hệ)
     const priceSec = el('div', undefined, 'tt-admin-card');
     const pHead = el('div', undefined, 'ds-sec-head');
     pHead.append(
       el('h3', 'Bảng giá khách lẻ & giá đại lý / CTV'),
       btn('Thêm dòng giá', () => {
-        editing.prices.push({ label: '', retailPrice: 0, agencyPrice: 0, unit: 'khách' });
+        editing.prices.push({ label: '', retailPrice: null, agencyPrice: null, isFree: false, unit: 'khách' });
         renderPriceRows();
       })
     );
     priceSec.append(pHead);
+    priceSec.append(el('p', 'Nhập 0 hoặc tích "Miễn phí (0đ)" cho nhóm miễn phí (VD: Em bé dưới 1m); để trống nếu chưa có giá ("Liên hệ").', 'p4note'));
     const priceList = el('div');
+    const formatEditorInputVal = (val, isFreeFlag) => {
+      if (isFreeFlag === true) return '0';
+      if (val === 0) return '0';
+      if (typeof val === 'number' && Number.isFinite(val) && val > 0) return String(Math.round(val));
+      const parsed = parseLandtourPriceValue(val);
+      if (parsed.isFree) return '0';
+      if (parsed.amount !== null && parsed.amount > 0) return String(parsed.amount);
+      return '';
+    };
+    const parseEditorInputField = (rawStr) => {
+      const s = String(rawStr ?? '').trim();
+      if (s === '') return { value: null, isZero: false };
+      const parsed = parseLandtourPriceValue(s);
+      if (parsed.isFree) return { value: 0, isZero: true };
+      if (parsed.amount !== null && parsed.amount > 0) return { value: parsed.amount, isZero: false };
+      return { value: null, isZero: false };
+    };
     const renderPriceRows = () => {
       priceList.replaceChildren();
       editing.prices.forEach((row, idx) => {
         const rGrid = el('div', undefined, 'p4grid');
+        const rowIsFree = Boolean(row.isFree === true || (row.isFree !== false && (row.retailPrice === 0 || row.agencyPrice === 0) && !(Number(row.retailPrice) > 0 || Number(row.agencyPrice) > 0)));
+
         const la = el('label', 'Đối tượng / Tùy chọn');
-        const ia = el('input'); ia.value = row.label || ''; ia.placeholder = 'Vd: Có Buffet trưa / Không Buffet';
-        ia.oninput = () => { row.label = ia.value; }; la.append(ia);
+        const ia = el('input');
+        ia.value = row.label || '';
+        ia.placeholder = 'Vd: Có Buffet trưa / Em bé dưới 1m (miễn phí)';
+        ia.setAttribute('data-tt-lt-ed-label', String(idx));
+        ia.oninput = () => { row.label = ia.value; };
+        la.append(ia);
 
         const lb = el('label', 'Giá khách lẻ (VNĐ)');
-        const ib = el('input'); ib.type = 'number'; ib.min = '0'; ib.step = '1000'; ib.value = String(row.retailPrice || 0);
-        ib.oninput = () => { row.retailPrice = Number(ib.value || 0); }; lb.append(ib);
+        const ib = el('input');
+        ib.type = 'number';
+        ib.min = '0';
+        ib.step = '1000';
+        ib.placeholder = 'Trống = Liên hệ; 0 = Miễn phí';
+        ib.setAttribute('data-tt-lt-ed-retail', String(idx));
+        ib.value = formatEditorInputVal(row.retailPrice, rowIsFree);
+        lb.append(ib);
 
         const lc = el('label', 'Giá Đại lý / CTV (VNĐ)');
-        const ic = el('input'); ic.type = 'number'; ic.min = '0'; ic.step = '1000'; ic.value = String(row.agencyPrice || 0);
-        ic.oninput = () => { row.agencyPrice = Number(ic.value || 0); }; lc.append(ic);
+        const ic = el('input');
+        ic.type = 'number';
+        ic.min = '0';
+        ic.step = '1000';
+        ic.placeholder = 'Trống = Liên hệ; 0 = Miễn phí';
+        ic.setAttribute('data-tt-lt-ed-agency', String(idx));
+        ic.value = formatEditorInputVal(row.agencyPrice, rowIsFree);
+        lc.append(ic);
 
         const ld = el('label', 'Đơn vị');
-        const id = el('input'); id.value = row.unit || 'khách';
-        id.oninput = () => { row.unit = id.value; }; ld.append(id);
+        const id = el('input');
+        id.value = row.unit || 'khách';
+        id.setAttribute('data-tt-lt-ed-unit', String(idx));
+        id.oninput = () => { row.unit = id.value; };
+        ld.append(id);
 
+        const statusRow = el('div', undefined, 'p4controls');
+        const freeLbl = el('label');
+        freeLbl.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;cursor:pointer;';
+        const freeCb = el('input');
+        freeCb.type = 'checkbox';
+        freeCb.checked = rowIsFree;
+        freeCb.setAttribute('data-tt-lt-ed-free', String(idx));
+        freeLbl.append(freeCb, el('span', 'Miễn phí (0đ)'));
+
+        const statePill = el('span', '', 'tt-role-pill');
+        statePill.setAttribute('data-tt-lt-ed-price-badge', String(idx));
+
+        const syncRowBadge = () => {
+          const isFreeNow = row.isFree === true;
+          const rTxt = formatLandtourCellPrice(row.retailPrice, { isFree: isFreeNow });
+          const aTxt = formatLandtourCellPrice(row.agencyPrice, { isFree: isFreeNow });
+          if (isFreeNow) {
+            statePill.textContent = 'Hiển thị: Miễn phí (0đ)';
+          } else if (rTxt === 'Liên hệ' && aTxt === 'Liên hệ') {
+            statePill.textContent = 'Hiển thị: Liên hệ (bỏ trống)';
+          } else {
+            statePill.textContent = `Khách lẻ: ${rTxt} · CTV: ${aTxt}`;
+          }
+        };
+
+        const syncFromNumericInputs = () => {
+          const rParsed = parseEditorInputField(ib.value);
+          const aParsed = parseEditorInputField(ic.value);
+          row.retailPrice = rParsed.value;
+          row.agencyPrice = aParsed.value;
+          const hasPos = (rParsed.value !== null && rParsed.value > 0) || (aParsed.value !== null && aParsed.value > 0);
+          const hasZero = rParsed.isZero || aParsed.isZero;
+          row.isFree = !hasPos && hasZero;
+          freeCb.checked = row.isFree;
+          syncRowBadge();
+        };
+
+        ib.oninput = syncFromNumericInputs;
+        ic.oninput = syncFromNumericInputs;
+
+        freeCb.onchange = () => {
+          if (freeCb.checked) {
+            row.isFree = true;
+            row.retailPrice = 0;
+            row.agencyPrice = 0;
+            ib.value = '0';
+            ic.value = '0';
+          } else {
+            row.isFree = false;
+            if (row.retailPrice === 0) { row.retailPrice = null; ib.value = ''; }
+            if (row.agencyPrice === 0) { row.agencyPrice = null; ic.value = ''; }
+          }
+          syncRowBadge();
+        };
+
+        syncRowBadge();
         rGrid.append(la, lb, lc, ld);
-        const wrap = el('div', undefined, 'p4block');
-        wrap.append(rGrid);
+        statusRow.append(freeLbl, statePill);
         if (editing.prices.length > 1) {
-          wrap.append(btn('Xóa dòng này', () => { editing.prices.splice(idx, 1); renderPriceRows(); }));
+          statusRow.append(btn('Xóa dòng này', () => { editing.prices.splice(idx, 1); renderPriceRows(); }));
         }
+        const wrap = el('div', undefined, 'p4block');
+        wrap.setAttribute('data-tt-lt-ed-price-row', String(idx));
+        wrap.append(rGrid, statusRow);
         priceList.append(wrap);
       });
     };
