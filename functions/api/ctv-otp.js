@@ -1429,6 +1429,25 @@ export async function onRequestGet(context) {
         info = await fetchZaloTemplateInfo({ templateId, accessToken, env, kv: env?.TT_SEC_KV, fetcher, nowMs, bypassCache: true });
       }
     }
+    let allTemplates = [];
+    if (accessToken) {
+      try {
+        const listRes = await fetcher('https://business.openapi.zalo.me/template/all?offset=0&limit=50', {
+          method: 'GET',
+          headers: { access_token: accessToken },
+          signal: AbortSignal.timeout(6000)
+        });
+        const listJson = await listRes.json().catch(() => null);
+        if (listRes.ok && listJson?.error === 0 && Array.isArray(listJson.data)) {
+          allTemplates = listJson.data.map((t) => ({
+            templateId: String(t?.templateId || ''),
+            templateName: String(t?.templateName || ''),
+            status: String(t?.status || ''),
+            createdTime: t?.createdTime ?? null
+          }));
+        }
+      } catch {}
+    }
     return jsonResponse(
       {
         ok: Boolean(info?.ok),
@@ -1441,7 +1460,8 @@ export async function onRequestGet(context) {
         price: info?.price ?? null,
         paramNames: Array.isArray(info?.paramNames) ? info.paramNames : [],
         zaloError: info?.zaloError ?? null,
-        zaloMessage: info?.zaloMessage || null
+        zaloMessage: info?.zaloMessage || null,
+        allTemplates
       },
       200,
       { 'Cache-Control': 'no-store' }
@@ -1490,6 +1510,25 @@ export async function onRequestPost(context) {
         info = await fetchZaloTemplateInfo({ templateId, accessToken, env, kv: env?.TT_SEC_KV, fetcher, nowMs, bypassCache: true });
       }
     }
+    let allTemplates = [];
+    if (accessToken) {
+      try {
+        const listRes = await fetcher('https://business.openapi.zalo.me/template/all?offset=0&limit=50', {
+          method: 'GET',
+          headers: { access_token: accessToken },
+          signal: AbortSignal.timeout(6000)
+        });
+        const listJson = await listRes.json().catch(() => null);
+        if (listRes.ok && listJson?.error === 0 && Array.isArray(listJson.data)) {
+          allTemplates = listJson.data.map((t) => ({
+            templateId: String(t?.templateId || ''),
+            templateName: String(t?.templateName || ''),
+            status: String(t?.status || ''),
+            createdTime: t?.createdTime ?? null
+          }));
+        }
+      } catch {}
+    }
     return jsonResponse(
       {
         ok: Boolean(info?.ok),
@@ -1502,7 +1541,8 @@ export async function onRequestPost(context) {
         price: info?.price ?? null,
         paramNames: Array.isArray(info?.paramNames) ? info.paramNames : [],
         zaloError: info?.zaloError ?? null,
-        zaloMessage: info?.zaloMessage || null
+        zaloMessage: info?.zaloMessage || null,
+        allTemplates
       },
       200,
       { 'Cache-Control': 'no-store' }
