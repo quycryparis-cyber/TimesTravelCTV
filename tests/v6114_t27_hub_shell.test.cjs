@@ -56,15 +56,19 @@ function mountDom({ url = 'https://ctv.timestravel.vn/#hub', width = 1280, heigh
 }
 
 test('v6.11.4 [1/5] index.html & catalog.html load t27-compact.css immediately after prompt4.css while keeping hero banner HTML intact', () => {
+  const appVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'version.json'), 'utf8')).version;
+  const escapedVer = appVer.replace(/\./g, '\\.');
   for (const rel of ['index.html', 'catalog.html']) {
     const html = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-    const p4Idx = html.indexOf('./assets/prompt4.css?v=v6.11.4');
-    const t27Idx = html.indexOf('./assets/t27-compact.css?v=v6.11.4');
-    assert.ok(p4Idx >= 0, `${rel} must link prompt4.css?v=v6.11.4`);
-    assert.ok(t27Idx > p4Idx, `${rel} must link t27-compact.css?v=v6.11.4 right after prompt4.css`);
+    const p4Href = `./assets/prompt4.css?v=v${appVer}`;
+    const t27Href = `./assets/t27-compact.css?v=v${appVer}`;
+    const p4Idx = html.indexOf(p4Href);
+    const t27Idx = html.indexOf(t27Href);
+    assert.ok(p4Idx >= 0, `${rel} must link prompt4.css?v=v${appVer}`);
+    assert.ok(t27Idx > p4Idx, `${rel} must link t27-compact.css?v=v${appVer} right after prompt4.css`);
     assert.match(
       html,
-      /<link rel="stylesheet" href="\.\/assets\/prompt4\.css\?v=v6\.11\.4"><link rel="stylesheet" href="\.\/assets\/t27-compact\.css\?v=v6\.11\.4">/,
+      new RegExp(`<link rel="stylesheet" href="\\./assets/prompt4\\.css\\?v=v${escapedVer}"><link rel="stylesheet" href="\\./assets/t27-compact\\.css\\?v=v${escapedVer}">`),
       `${rel} must load t27-compact.css immediately after prompt4.css`
     );
     assert.match(
