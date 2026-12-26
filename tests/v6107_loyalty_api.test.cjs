@@ -417,6 +417,9 @@ test('TC01 (T25-M07): 5/6/7 Tier Policy, Platinum Locked & Hidden from CTV, Spli
   assert.equal(platCtv.webRatePerNight, undefined);
   assert.equal(platCtv.birthdayVoucherVnd, undefined);
   assert.equal(hdrJson.summary.outsideWebPolicyNoteVi, 'Đặt ngoài Web: 1 điểm/đêm phòng, áp dụng cho mọi hạng.');
+  assert.equal(hdrJson.summary.tierSchedule.activeSchedule, 'POLICY_2027');
+  assert.equal(hdrJson.summary.effectiveFrom, '2027-01-01');
+  assert.equal(hdrJson.summary.transitionBannerVi, '');
 
   // 2. Block activating Platinum if minPoints <= 1000
   const badPlat = await callLedger(tokens.founder, {

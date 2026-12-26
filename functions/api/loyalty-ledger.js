@@ -35,13 +35,14 @@ import {
 } from '../_lib/opsFirestore.js';
 import {
   DEFAULT_TIERS,
-  LEGACY_DEFAULT_TIERS_V2026,
+  LOYALTY_TIERS_2027_EFFECTIVE_FROM,
   TIER_ORDER_RANK,
   TIER_WEB_USABLE_RATES_2027,
   BIRTHDAY_VOUCHER_RULES,
   BIRTHDAY_VOUCHER_PROGRAM_DEFAULT,
   OUTSIDE_WEB_POLICY_NOTE_VI,
   resolveTierForPointsV6813,
+  resolveEffectiveLoyaltyTiersByDate,
   resolveUsableRateForTier2027,
   buildLoyaltyThresholdImpactReport,
   buildCanonicalLoyaltyKey,
@@ -64,7 +65,8 @@ import {
   resolveCtvPointRateForOrder,
   resolveOrderReversalPoints,
   evaluateLoyaltyAntiFraudQ1ToQ7,
-  evaluateVoucherCancelReturn
+  evaluateConfirmedOrderCancelVoucher,
+  projectSalesQrTingeeMonthlyReward
 } from '../_lib/loyaltyCore.js';
 import { resolveStrictLoyaltyRbac } from '../_lib/personaAllowlist.js';
 import {
@@ -190,6 +192,16 @@ export function normalizeLoyaltyConfig(raw) {
   const webPointsEffectiveFrom = /^\d{4}-\d{2}-\d{2}/.test(rawEff)
     ? rawEff.slice(0, 10)
     : DEFAULT_LOYALTY_CONFIG.webPointsEffectiveFrom;
+  const rawTiersEff = String(src.tiersEffectiveFrom || src.webPointsEffectiveFrom || src.effectiveFrom || '').trim();
+  const tiersEffectiveFrom = /^\d{4}-\d{2}-\d{2}/.test(rawTiersEff)
+    ? rawTiersEff.slice(0, 10)
+    : LOYALTY_TIERS_2027_EFFECTIVE_FROM;
+  const tierPolicyVersion = Number(src.tierPolicyVersion) > 0
+    ? Math.floor(Number(src.tierPolicyVersion))
+    : 0;
+  const legacyTiers = Array.isArray(src.legacyTiers) && src.legacyTiers.length
+    ? src.legacyTiers.filter((entry) => entry && typeof entry === 'object')
+    : null;
   const policyVersion = Number(src.policyVersion) > 0
     ? Math.floor(Number(src.policyVersion))
     : DEFAULT_LOYALTY_CONFIG.policyVersion;
@@ -280,7 +292,10 @@ export function normalizeLoyaltyConfig(raw) {
     legacyWebPointsPerRoomNight,
     outsideWebPointsPerRoomNight,
     webPointsEffectiveFrom,
+    tiersEffectiveFrom,
     effectiveFrom: webPointsEffectiveFrom,
+    tierPolicyVersion,
+    ...(legacyTiers ? { legacyTiers } : {}),
     policyVersion,
     policyHistory,
     pointValueVnd,
@@ -315,20 +330,21 @@ export function computeRoomNights(checkIn, checkOut, roomsCount = 1) {
 export function resolveCtvTier(tierPoints, config = DEFAULT_LOYALTY_CONFIG, opts = {}) {
   const cfg = normalizeLoyaltyConfig(config);
   const pts = Math.max(0, Number(tierPoints || 0));
-  let effectiveFloor = String(opts?.recognizedMinTierKey || opts?.tierKey || '').trim().toUpperCase();
-  const effectiveFrom = String(cfg.webPointsEffectiveFrom || '2027-01-01').slice(0, 10);
-  const todayIso = getVnTodayIso(Number.isFinite(Number(opts?.nowMs)) ? Number(opts.nowMs) : Date.now());
-  if (todayIso < effectiveFrom) {
-    const legacyTier = resolveTierForPointsV6813(pts, LEGACY_DEFAULT_TIERS_V2026);
-    if ((TIER_ORDER_RANK[legacyTier.key] || 1) > (TIER_ORDER_RANK[effectiveFloor] || 0)) {
-      effectiveFloor = legacyTier.key;
-    }
-  }
-  const resolved = resolveTierForPointsV6813(pts, cfg.tiers, {
+  const effectiveNowMs = Number.isFinite(Number(opts?.nowMs)) ? Number(opts.nowMs) : Date.now();
+  const schedule = resolveEffectiveLoyaltyTiersByDate(cfg, effectiveNowMs);
+  const effectiveFloor = String(opts?.recognizedMinTierKey || opts?.tierKey || '').trim().toUpperCase();
+  const resolved = resolveTierForPointsV6813(pts, schedule.activeTiers, {
     recognizedMinTierKey: effectiveFloor
   });
   return {
     ...resolved,
+    effectiveFrom: schedule.effectiveFrom,
+    activeSchedule: schedule.activeSchedule,
+    isPostEffectiveDate: schedule.isPostEffectiveDate,
+    tierSchedule: schedule,
+    activeTiers: schedule.activeTiers,
+    upcomingSchedule: schedule.upcomingSchedule,
+    transitionBannerVi: schedule.transitionBannerVi,
     unconfiguredTiers: (resolved.unconfiguredTiers || []).map((t) => ({
       key: t.key,
       label: t.label,
@@ -368,8 +384,22 @@ export function projectTiersForCtvResponse(tiers = []) {
   });
 }
 
-function sanitizeConfigForCtvResponse(config) {
+function sanitizeConfigForCtvResponse(config, nowMs = Date.now()) {
   const cfg = normalizeLoyaltyConfig(config);
+  const effectiveNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const rawSchedule = resolveEffectiveLoyaltyTiersByDate(cfg, effectiveNowMs);
+  const activeTiers = projectTiersForCtvResponse(rawSchedule.activeTiers);
+  const upcomingSchedule = rawSchedule.upcomingSchedule
+    ? {
+        effectiveFrom: rawSchedule.upcomingSchedule.effectiveFrom,
+        tiers: projectTiersForCtvResponse(rawSchedule.upcomingSchedule.tiers)
+      }
+    : null;
+  const tierSchedule = {
+    ...rawSchedule,
+    activeTiers,
+    upcomingSchedule
+  };
   const { platinumMinPoints: _hiddenPlatMin, ...rest } = cfg;
   const safeRates = {
     SILVER: cfg.tierWebRates?.SILVER ?? 5,
@@ -381,9 +411,29 @@ function sanitizeConfigForCtvResponse(config) {
   }
   return {
     ...rest,
+    effectiveFrom: rawSchedule.effectiveFrom,
     tierWebRates: safeRates,
-    tiers: projectTiersForCtvResponse(cfg.tiers),
+    tiers: activeTiers,
+    activeTiers,
+    tierSchedule,
+    upcomingSchedule,
+    transitionBannerVi: rawSchedule.transitionBannerVi,
     outsideWebPolicyNoteVi: OUTSIDE_WEB_POLICY_NOTE_VI
+  };
+}
+
+function attachTierScheduleToAdminConfig(config, nowMs = Date.now()) {
+  const cfg = normalizeLoyaltyConfig(config);
+  const effectiveNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const tierSchedule = resolveEffectiveLoyaltyTiersByDate(cfg, effectiveNowMs);
+  return {
+    ...cfg,
+    effectiveFrom: tierSchedule.effectiveFrom,
+    tiers: tierSchedule.activeTiers,
+    activeTiers: tierSchedule.activeTiers,
+    tierSchedule,
+    upcomingSchedule: tierSchedule.upcomingSchedule,
+    transitionBannerVi: tierSchedule.transitionBannerVi
   };
 }
 
@@ -409,13 +459,26 @@ function countUnreadNotifications(notifications, readBeforeIso) {
   return count;
 }
 
-function buildRewardsSummary(rewardsDoc, config, { isAdmin = false } = {}) {
+function buildRewardsSummary(rewardsDoc, config, { isAdmin = false, nowMs = Date.now() } = {}) {
   const cfg = normalizeLoyaltyConfig(config);
+  const effectiveNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const usablePoints = Math.max(0, Number(rewardsDoc?.usablePoints || 0));
   const tierPoints = Math.max(0, Number(rewardsDoc?.tierPoints || 0));
   const pointDebt = Math.max(0, Number(rewardsDoc?.pointDebt || 0));
   const recognizedMinTierKey = String(rewardsDoc?.recognizedMinTierKey || rewardsDoc?.tierKey || '').trim().toUpperCase();
-  const tier = resolveCtvTier(tierPoints, cfg, { recognizedMinTierKey });
+  const tier = resolveCtvTier(tierPoints, cfg, { recognizedMinTierKey, nowMs: effectiveNowMs });
+  const activeTiers = isAdmin ? tier.activeTiers : projectTiersForCtvResponse(tier.activeTiers);
+  const upcomingSchedule = tier.upcomingSchedule
+    ? {
+        effectiveFrom: tier.upcomingSchedule.effectiveFrom,
+        tiers: isAdmin ? tier.upcomingSchedule.tiers : projectTiersForCtvResponse(tier.upcomingSchedule.tiers)
+      }
+    : null;
+  const tierSchedule = {
+    ...tier.tierSchedule,
+    activeTiers,
+    upcomingSchedule
+  };
   const recentNotifications = Array.isArray(rewardsDoc?.recentNotifications) ? rewardsDoc.recentNotifications.slice(0, 15) : [];
   const notificationsReadBeforeIso = String(rewardsDoc?.notificationsReadBeforeIso || '');
   const unreadCount = countUnreadNotifications(recentNotifications, notificationsReadBeforeIso);
@@ -436,6 +499,7 @@ function buildRewardsSummary(rewardsDoc, config, { isAdmin = false } = {}) {
     outsideWebPointsPerRoomNight: cfg.outsideWebPointsPerRoomNight,
     outsideWebPolicyNoteVi: OUTSIDE_WEB_POLICY_NOTE_VI,
     webPointsEffectiveFrom: cfg.webPointsEffectiveFrom,
+    effectiveFrom: tierSchedule.effectiveFrom,
     policyVersion: cfg.policyVersion,
     tierKey: tier.key,
     tierLabel: tier.label,
@@ -444,7 +508,11 @@ function buildRewardsSummary(rewardsDoc, config, { isAdmin = false } = {}) {
     nextTier: tier.nextTier,
     pointsToNextTier: tier.pointsToNextTier,
     unconfiguredTiers: tier.unconfiguredTiers,
-    tiers: isAdmin ? cfg.tiers : projectTiersForCtvResponse(cfg.tiers),
+    tiers: activeTiers,
+    activeTiers,
+    tierSchedule,
+    upcomingSchedule,
+    transitionBannerVi: tierSchedule.transitionBannerVi,
     configVersion: cfg.configVersion,
     completedOrdersCount: Math.max(0, Number(rewardsDoc?.completedOrdersCount || 0)),
     totalRoomNights: Math.max(0, Number(rewardsDoc?.totalRoomNights || 0)),
@@ -1378,6 +1446,70 @@ function buildEmptySalesPointsSummary(staffId, salesEmail = '', salesName = '', 
   };
 }
 
+function buildSalesQrTingeeSummaryForStaff(summaryDoc = {}, ledgerEntries = [], periodKey = '', staffId = '') {
+  const sum = summaryDoc && typeof summaryDoc === 'object' ? summaryDoc : {};
+  const normStaff = normalizeCanonicalStaffId(staffId || sum.staffId || '') || String(staffId || sum.staffId || '').trim().toUpperCase();
+  const normPeriod = String(periodKey || sum.periodKey || '').trim().slice(0, 7);
+  const qrEntries = (Array.isArray(ledgerEntries) ? ledgerEntries : []).filter((row) => {
+    if (!row || typeof row !== 'object') return false;
+    const et = String(row.eventType || '').trim().toUpperCase();
+    const origEt = String(row.originalEventType || '').trim().toUpperCase();
+    const dk = String(row.dedupKey || row.entryId || row.id || '').trim().toUpperCase();
+    return et === 'QR_PAID' || origEt === 'QR_PAID' || dk.startsWith('QR_PAID__') || dk.includes('QR_PAID');
+  });
+
+  const qrPaidTotalInSummary = Math.max(0, Math.floor(Number(sum.qrPaidPoints) || 0));
+  const qrRedeemedInSummary = Math.max(0, Math.floor(Number(sum.qrRedeemedPoints) || 0));
+  const derivedQrAvailable = Math.max(0, qrPaidTotalInSummary - qrRedeemedInSummary);
+  const hasExplicitCarryIn = sum.qrPointsCarryIn !== undefined && sum.qrPointsCarryIn !== null;
+
+  let qrLedgerNetPrior = 0;
+  let qrLedgerNetCurrent = 0;
+  for (const row of qrEntries) {
+    const rp = String(row.periodKey || row.createdAt || '').trim().slice(0, 7);
+    const delta = Math.round(Number(row.pointsDelta ?? row.points ?? 0) || 0);
+    if (normPeriod && rp && rp < normPeriod) {
+      qrLedgerNetPrior += delta;
+    } else if (!normPeriod || !rp || rp === normPeriod) {
+      qrLedgerNetCurrent += delta;
+    }
+  }
+
+  const qrSummaryInput = {
+    ...sum,
+    staffId: normStaff,
+    periodKey: normPeriod,
+    availablePoints: derivedQrAvailable,
+    ...(hasExplicitCarryIn
+      ? { qrPointsCarryIn: Math.max(0, Math.floor(Number(sum.qrPointsCarryIn) || 0)) }
+      : (qrEntries.length > 0
+          ? {
+              qrPointsCarryIn: Math.max(
+                0,
+                qrLedgerNetPrior > 0
+                  ? (qrLedgerNetPrior - qrRedeemedInSummary)
+                  : Math.max(0, derivedQrAvailable - Math.max(0, qrLedgerNetCurrent))
+              )
+            }
+          : {}))
+  };
+
+  return projectSalesQrTingeeMonthlyReward({
+    summaryDoc: qrSummaryInput,
+    ledgerDocs: qrEntries,
+    periodKey: normPeriod,
+    staffId: normStaff
+  });
+}
+
+function canActorReviewVoucherRefund(actor, rbac, dataEnv = 'live') {
+  if (!actor || !rbac || rbac.personaActive) return false;
+  if (actor.isSuperAdmin === true || canActorActAsFounder(actor) || rbac.role === 'founder_admin') {
+    return true;
+  }
+  return isLanAnhGeneralAccountant(actor, { dataEnv });
+}
+
 export async function onRequestOptions(context) {
   const { request, env } = context || {};
   const origin = request?.headers?.get('Origin') || '';
@@ -1518,7 +1650,7 @@ export async function onRequestPost(context) {
       saToken: gasSaToken,
       fetcher,
       items: gasItems,
-      tiers: gasConfig.tiers,
+      tiers: resolveEffectiveLoyaltyTiersByDate(gasConfig, gasNowMs).activeTiers,
       actorEmail: 'system:gas_drain_matured_loyalty',
       nowMs: gasNowMs,
       limit: body.limit
@@ -1603,9 +1735,22 @@ export async function onRequestPost(context) {
     const targetUid = String(actor.uid || '');
     if (targetUid.startsWith('ctv_code_')) {
       const cfg = normalizeLoyaltyConfig(DEFAULT_LOYALTY_CONFIG);
-      const safeCfg = sanitizeConfigForCtvResponse(cfg);
-      const summary = buildRewardsSummary(null, cfg, { isAdmin: false });
-      return jsonResponse({ ok: true, uid: targetUid, isQuickCode: true, summary, recentNotifications: [], unreadCount: 0, config: safeCfg });
+      const safeCfg = sanitizeConfigForCtvResponse(cfg, nowMs);
+      const summary = buildRewardsSummary(null, cfg, { isAdmin: false, nowMs });
+      return jsonResponse({
+        ok: true,
+        uid: targetUid,
+        isQuickCode: true,
+        summary,
+        recentNotifications: [],
+        unreadCount: 0,
+        config: safeCfg,
+        tierSchedule: summary.tierSchedule,
+        activeTiers: summary.activeTiers,
+        upcomingSchedule: summary.upcomingSchedule,
+        transitionBannerVi: summary.transitionBannerVi,
+        effectiveFrom: summary.effectiveFrom
+      });
     }
     const [rwSnap, config] = await Promise.all([
       fsGetDoc(fsBase, `portal_ctv_rewards/${encodeURIComponent(targetUid)}`, saToken, fetcher).catch(() => null),
@@ -1614,13 +1759,21 @@ export async function onRequestPost(context) {
     let rewardsDoc = rwSnap?.data || null;
     // v6.8.13 (#5): Lazy-Mature 0 dong — only when this CTV has pending points (0 extra subrequests otherwise).
     if (rewardsDoc && Number(rewardsDoc.pendingPoints) > 0) {
-      const lazy = await lazyMatureForCtv({ env, fsBase, saToken, fetcher, uid: targetUid, tiers: config.tiers, nowMs });
+      const lazy = await lazyMatureForCtv({
+        env,
+        fsBase,
+        saToken,
+        fetcher,
+        uid: targetUid,
+        tiers: resolveEffectiveLoyaltyTiersByDate(config, nowMs).activeTiers,
+        nowMs
+      });
       if (lazy.changed) {
         const fresh = await fsGetDoc(fsBase, `portal_ctv_rewards/${encodeURIComponent(targetUid)}`, saToken, fetcher).catch(() => null);
         if (fresh?.data) rewardsDoc = fresh.data;
       }
     }
-    const summary = sanitizeCtvOutboundPayload(buildRewardsSummary(rewardsDoc, config, { isAdmin: false }));
+    const summary = sanitizeCtvOutboundPayload(buildRewardsSummary(rewardsDoc, config, { isAdmin: false, nowMs }));
     const recentNotifications = sanitizeCtvOutboundPayload(
       Array.isArray(rewardsDoc?.recentNotifications) ? rewardsDoc.recentNotifications.slice(0, 15) : []
     );
@@ -1630,7 +1783,12 @@ export async function onRequestPost(context) {
       summary,
       recentNotifications,
       unreadCount: summary.unreadCount,
-      config: sanitizeConfigForCtvResponse(config)
+      config: sanitizeConfigForCtvResponse(config, nowMs),
+      tierSchedule: summary.tierSchedule,
+      activeTiers: summary.activeTiers,
+      upcomingSchedule: summary.upcomingSchedule,
+      transitionBannerVi: summary.transitionBannerVi,
+      effectiveFrom: summary.effectiveFrom
     });
   }
 
@@ -1654,7 +1812,15 @@ export async function onRequestPost(context) {
     let rewardsDoc = rwSnap?.data || null;
     let pendingItems = [];
     if (rewardsDoc && Number(rewardsDoc.pendingPoints) > 0) {
-      const lazy = await lazyMatureForCtv({ env, fsBase, saToken, fetcher, uid: targetUid, tiers: config.tiers, nowMs });
+      const lazy = await lazyMatureForCtv({
+        env,
+        fsBase,
+        saToken,
+        fetcher,
+        uid: targetUid,
+        tiers: resolveEffectiveLoyaltyTiersByDate(config, nowMs).activeTiers,
+        nowMs
+      });
       const maturedCodes = new Set((lazy.result?.maturedOrders || []).map((m) => m.orderCode));
       pendingItems = summarizePendingItems(
         (lazy.pendingItems || []).filter((it) => !maturedCodes.has(String(it.data?.orderCode || ''))),
@@ -1665,7 +1831,7 @@ export async function onRequestPost(context) {
         if (fresh?.data) rewardsDoc = fresh.data;
       }
     }
-    const summary = sanitizeCtvOutboundPayload(buildRewardsSummary(rewardsDoc, config, { isAdmin: Boolean(actor.isAdmin && requestingOther) }));
+    const summary = sanitizeCtvOutboundPayload(buildRewardsSummary(rewardsDoc, config, { isAdmin: Boolean(actor.isAdmin && requestingOther), nowMs }));
     const recentLedger = sanitizeCtvOutboundPayload(
       Array.isArray(rewardsDoc?.recentLedger) ? rewardsDoc.recentLedger.slice(0, 20) : []
     );
@@ -1710,7 +1876,12 @@ export async function onRequestPost(context) {
       recentLedger,
       recentNotifications,
       unreadCount: summary.unreadCount,
-      config: actor.isAdmin ? config : sanitizeConfigForCtvResponse(config)
+      config: actor.isAdmin ? attachTierScheduleToAdminConfig(config, nowMs) : sanitizeConfigForCtvResponse(config, nowMs),
+      tierSchedule: summary.tierSchedule,
+      activeTiers: summary.activeTiers,
+      upcomingSchedule: summary.upcomingSchedule,
+      transitionBannerVi: summary.transitionBannerVi,
+      effectiveFrom: summary.effectiveFrom
     });
   }
 
@@ -1857,6 +2028,7 @@ export async function onRequestPost(context) {
       if (st === 'APPROVED' || st === 'PAID') approvedSalesRewardsVnd += Math.max(0, Number(sr.amountVnd || 0));
     }
 
+    const adminConfig = attachTierScheduleToAdminConfig(config, nowMs);
     return jsonResponse({
       ok: true,
       actorRole: rbac.role,
@@ -1873,7 +2045,12 @@ export async function onRequestPost(context) {
         canMaturePending: rbac.canMaturePending,
         canSaveConfig: rbac.canSaveConfig
       },
-      config,
+      config: adminConfig,
+      tierSchedule: adminConfig.tierSchedule,
+      activeTiers: adminConfig.activeTiers,
+      upcomingSchedule: adminConfig.upcomingSchedule,
+      transitionBannerVi: adminConfig.transitionBannerVi,
+      effectiveFrom: adminConfig.effectiveFrom,
       includeRoleplayTest,
       excludedRoleplayCount,
       totals: {
@@ -2411,7 +2588,7 @@ export async function onRequestPost(context) {
           const curCompleted = Math.max(0, Number(rewards.completedOrdersCount || 0));
           const curRoomNights = Math.max(0, Number(rewards.totalRoomNights || 0));
           const prevRecognizedFloor = String(rewards.recognizedMinTierKey || rewards.tierKey || '').trim().toUpperCase();
-          const prevTier = resolveCtvTier(curTierPts, config, { recognizedMinTierKey: prevRecognizedFloor });
+          const prevTier = resolveCtvTier(curTierPts, config, { recognizedMinTierKey: prevRecognizedFloor, nowMs });
 
           const channelItems = Array.isArray(body.items) ? body.items : (Array.isArray(order.items) ? order.items : null);
           const explicitChannelRaw = body.sourceChannel || order.sourceChannel || '';
@@ -2509,7 +2686,7 @@ export async function onRequestPost(context) {
           const nextUsablePoints = curUsable + usableDelta;
           const nextTierPoints = curTierPts + earnedTierPoints;
 
-          const nextTier = resolveCtvTier(nextTierPoints, config, { recognizedMinTierKey: prevRecognizedFloor || prevTier.key });
+          const nextTier = resolveCtvTier(nextTierPoints, config, { recognizedMinTierKey: prevRecognizedFloor || prevTier.key, nowMs });
           const nextRecognizedFloor = (TIER_ORDER_RANK[nextTier.key] || 1) >= (TIER_ORDER_RANK[prevRecognizedFloor || prevTier.key] || 1)
             ? nextTier.key
             : (prevRecognizedFloor || prevTier.key);
@@ -2771,7 +2948,7 @@ export async function onRequestPost(context) {
               tierUpgraded,
               ledgerId,
               salesRewardsCreated,
-              summary: buildRewardsSummary(nextRewardsDoc, config, { isAdmin: true })
+              summary: buildRewardsSummary(nextRewardsDoc, config, { isAdmin: true, nowMs })
             }
           };
         }
@@ -2877,13 +3054,16 @@ export async function onRequestPost(context) {
           const nextPointDebt = curDebt + shortfall;
           const nextTierPoints = Math.max(0, curTierPts - reversedPoints);
           const prevFloorKey = String(rewards.recognizedMinTierKey || rewards.tierKey || '').trim().toUpperCase();
-          const prevTier = resolveCtvTier(curTierPts, config, { recognizedMinTierKey: prevFloorKey });
-          const nextNaturalTier = resolveCtvTier(nextTierPoints, config, { nowMs: Date.UTC(2027, 0, 2) });
-          const legacyNextTier = resolveTierForPointsV6813(nextTierPoints, LEGACY_DEFAULT_TIERS_V2026);
+          const prevTier = resolveCtvTier(curTierPts, config, { recognizedMinTierKey: prevFloorKey, nowMs });
+          const activeScheduleAtRev = resolveEffectiveLoyaltyTiersByDate(config, nowMs);
+          const legacyScheduleAtRev = resolveEffectiveLoyaltyTiersByDate(config, Date.UTC(2026, 11, 31, 16, 0, 0));
+          const nextNaturalTier = resolveTierForPointsV6813(nextTierPoints, activeScheduleAtRev.activeTiers);
+          const legacyNextTier = resolveTierForPointsV6813(nextTierPoints, legacyScheduleAtRev.activeTiers);
           const preservedFloor = (TIER_ORDER_RANK[legacyNextTier.key] || 1) >= (TIER_ORDER_RANK[prevFloorKey] || 1)
             ? prevFloorKey
             : legacyNextTier.key;
           const nextTier = resolveCtvTier(nextTierPoints, config, {
+            nowMs,
             recognizedMinTierKey: preservedFloor && (TIER_ORDER_RANK[preservedFloor] || 1) > (TIER_ORDER_RANK[nextNaturalTier.key] || 1)
               ? preservedFloor
               : ''
@@ -3008,7 +3188,7 @@ export async function onRequestPost(context) {
               shortfall,
               tierDowngraded,
               ledgerId: revLedgerId,
-              summary: buildRewardsSummary(nextRewardsDoc, config)
+              summary: buildRewardsSummary(nextRewardsDoc, config, { nowMs })
             }
           };
         }
@@ -3053,11 +3233,18 @@ export async function onRequestPost(context) {
       ...prevCfg,
       ...rawPatch,
       webPointsEffectiveFrom: effectiveFrom,
+      tiersEffectiveFrom: rawPatch.tiersEffectiveFrom || effectiveFrom,
       effectiveFrom
     });
     if (!validateTiersForSave(normalized.tiers)) {
       return jsonResponse({ ok: false, error: 'INVALID_TIER_THRESHOLDS', message: 'Ngưỡng điểm các hạng đã cấu hình phải tăng dần và lớn hơn 0.' }, 400);
     }
+    const savedGoldMin = Number(normalized.tiers.find((t) => t.key === 'GOLD')?.minPoints) || 0;
+    const explicitV2Tiers = rawPatch.tierPolicyVersion !== undefined
+      ? Math.max(0, Math.floor(Number(rawPatch.tierPolicyVersion) || 0))
+      : (Array.isArray(rawPatch.tiers) && (savedGoldMin >= 200 || normalized.platinumEnabled === true)
+          ? Math.max(2, Number(prevCfg.tierPolicyVersion) || 2)
+          : (Number(prevCfg.tierPolicyVersion) || 0));
     const nextVersion = Math.max(0, Number(prevCfg.configVersion) || 0) + 1;
     const prevPolicyVer = Math.max(2, Number(prevCfg.policyVersion) || 2);
     const policyFieldsChanged = normalized.webPointsPerRoomNight !== prevCfg.webPointsPerRoomNight
@@ -3081,9 +3268,11 @@ export async function onRequestPost(context) {
     ].slice(-50);
     const versioned = {
       ...normalized,
+      tierPolicyVersion: explicitV2Tiers,
       configVersion: nextVersion,
       policyVersion: nextPolicyVersion,
       webPointsEffectiveFrom: effectiveFrom,
+      tiersEffectiveFrom: normalized.tiersEffectiveFrom || effectiveFrom,
       effectiveFrom,
       policyHistory: nextPolicyHistory
     };
@@ -3099,9 +3288,14 @@ export async function onRequestPost(context) {
     if (!portalRes.ok || !opsSysRes.ok) return jsonResponse({ ok: false, error: 'CONFIG_WRITE_FAILED' }, 502);
     // Immutable version archive: past orders keep the config version they were closed under (non-retroactive).
     await fsPatchDoc(fsBase, `portal_loyalty_config/v${nextVersion}`, payload, saToken, fetcher, { merge: false }).catch(() => null);
+    const scheduledCfg = attachTierScheduleToAdminConfig(versioned, nowMs);
     return jsonResponse({
       ok: true,
-      config: versioned,
+      config: scheduledCfg,
+      tierSchedule: scheduledCfg.tierSchedule,
+      activeTiers: scheduledCfg.activeTiers,
+      upcomingSchedule: scheduledCfg.upcomingSchedule,
+      transitionBannerVi: scheduledCfg.transitionBannerVi,
       configVersion: nextVersion,
       policyVersion: nextPolicyVersion,
       webPointsEffectiveFrom: effectiveFrom,
@@ -3159,17 +3353,25 @@ export async function onRequestPost(context) {
         ctvName: String(d.ctvName || d.fullName || acc.fullName || '')
       });
     }
+    const legacySchedule = resolveEffectiveLoyaltyTiersByDate(config, Date.UTC(2026, 11, 31, 16, 0, 0));
+    const policy2027Schedule = resolveEffectiveLoyaltyTiersByDate(config, Date.UTC(2027, 0, 1, 0, 0, 0));
+    const currentSchedule = resolveEffectiveLoyaltyTiersByDate(config, nowMs);
     const report = buildLoyaltyThresholdImpactReport(rewardsList, {
-      oldTiers: LEGACY_DEFAULT_TIERS_V2026,
-      newTiers: config.tiers
+      oldTiers: legacySchedule.activeTiers,
+      newTiers: policy2027Schedule.activeTiers
     });
     return jsonResponse({
       ok: true,
       dataEnv: filterEnv,
       ...report,
       report,
-      oldTiers: LEGACY_DEFAULT_TIERS_V2026,
-      newTiers: config.tiers
+      oldTiers: legacySchedule.activeTiers,
+      newTiers: policy2027Schedule.activeTiers,
+      tierSchedule: currentSchedule,
+      activeTiers: currentSchedule.activeTiers,
+      upcomingSchedule: currentSchedule.upcomingSchedule,
+      transitionBannerVi: currentSchedule.transitionBannerVi,
+      effectiveFrom: currentSchedule.effectiveFrom
     });
   }
 
@@ -3191,7 +3393,14 @@ export async function onRequestPost(context) {
     ).catch(() => []);
     const envItems = pendingAll.filter((it) => (it.data?.dataEnv === 'pilot' ? 'pilot' : 'live') === dataEnv);
     const out = await matureBoundedPendingItems({
-      env, saToken, fetcher, items: envItems, tiers: config.tiers, actorEmail: actor.email, nowMs, limit: body.limit
+      env,
+      saToken,
+      fetcher,
+      items: envItems,
+      tiers: resolveEffectiveLoyaltyTiersByDate(config, nowMs).activeTiers,
+      actorEmail: actor.email,
+      nowMs,
+      limit: body.limit
     });
     return jsonResponse({ ok: true, dataEnv, ...out, needsDrain: out.remaining > 0 });
   }
@@ -3214,7 +3423,14 @@ export async function onRequestPost(context) {
           && (it.data?.dataEnv === 'pilot' ? 'pilot' : 'live') === dataEnv);
         if (duePending.length) {
           lazy = await matureBoundedPendingItems({
-            env, saToken, fetcher, items: duePending, tiers: config.tiers, actorEmail: 'system:lazy_mature', nowMs, limit: 5
+            env,
+            saToken,
+            fetcher,
+            items: duePending,
+            tiers: resolveEffectiveLoyaltyTiersByDate(config, nowMs).activeTiers,
+            actorEmail: 'system:lazy_mature',
+            nowMs,
+            limit: 5
           });
           if (lazy.matured > 0) {
             const maturedCodes = new Set(lazy.maturedOrders.map((m) => m.orderCode));
@@ -3350,7 +3566,7 @@ export async function onRequestPost(context) {
       if (!(rbac.scope === 'all' || myOrders.length > 0 || isAccountInRbacScope(acc, rbac))) continue;
       if (hasOrderLevelFilter && !filteredCtvUidSet.has(uid)) continue;
       const tierPoints = Math.max(0, Number(rw.tierPoints || 0));
-      const tier = resolveCtvTier(tierPoints, config, { recognizedMinTierKey: rw.recognizedMinTierKey || rw.tierKey || '' });
+      const tier = resolveCtvTier(tierPoints, config, { recognizedMinTierKey: rw.recognizedMinTierKey || rw.tierKey || '', nowMs });
       const needsAdj = myOrders.some((r) => r.status === 'needs_adjustment') || Number(rw.pointDebt || 0) > 0;
       const row = {
         ctvUid: uid,
@@ -3419,6 +3635,7 @@ export async function onRequestPost(context) {
       pendingProposals: proposals.filter((p) => p.status === 'PROPOSED').length
     };
 
+    const boardConfig = attachTierScheduleToAdminConfig(config, nowMs);
     return jsonResponse({
       ok: true,
       dataEnv,
@@ -3438,7 +3655,12 @@ export async function onRequestPost(context) {
         canSaveConfig: rbac.canSaveConfig,
         readOnlyPersona: rbac.readOnly
       },
-      config,
+      config: boardConfig,
+      tierSchedule: boardConfig.tierSchedule,
+      activeTiers: boardConfig.activeTiers,
+      upcomingSchedule: boardConfig.upcomingSchedule,
+      transitionBannerVi: boardConfig.transitionBannerVi,
+      effectiveFrom: boardConfig.effectiveFrom,
       filters: {
         q: String(body.q || ''), period: periodF, tierKey: tierKeyF, salesEmail: salesEmailF,
         sourceChannel: channelF, status: statusF, unassignedOnly, needsAdjustmentOnly
@@ -3600,7 +3822,7 @@ export async function onRequestPost(context) {
             actor,
             reason: p.reason,
             dataEnv: envTag,
-            tiers: config.tiers,
+            tiers: resolveEffectiveLoyaltyTiersByDate(config, nowMs).activeTiers,
             pointsPerRoomNight: config.pointsPerRoomNight,
             config,
             nowMs,
@@ -3628,7 +3850,7 @@ export async function onRequestPost(context) {
             adjSeq: Number(p.adjSeq) || Number(String(nowMs).slice(-9)),
             deltaNights: Number(p.deltaNights) || 0,
             pointsPerRoomNight: effectiveAdjRate,
-            tiers: config.tiers,
+            tiers: resolveEffectiveLoyaltyTiersByDate(config, nowMs).activeTiers,
             reason: `Điều chỉnh được duyệt: ${p.reason}`,
             actorEmail: actor.email,
             dataEnv: envTag,
@@ -3706,7 +3928,7 @@ export async function onRequestPost(context) {
           actor,
           reason: reason || 'Gắn ID CTV cho đơn chưa xác định',
           dataEnv: envTag,
-          tiers: config.tiers,
+          tiers: resolveEffectiveLoyaltyTiersByDate(config, nowMs).activeTiers,
           pointsPerRoomNight: config.pointsPerRoomNight,
           config,
           nowMs,
@@ -4458,12 +4680,16 @@ export async function onRequestPost(context) {
 
     const verifiedCtvCount = Math.max(0, Number(summary.verifiedCtvCount) || 0);
     const milestoneDoc = msSnap?.data || null;
+    const periodKey = resolvePeriodKeyVn(body.periodKey, nowMs);
+    const salesQrTingeeSummary = buildSalesQrTingeeSummaryForStaff(summary, entries, periodKey, targetStaffId);
 
     return jsonResponse({
       ok: true,
       staffId: targetStaffId,
+      periodKey,
       summary,
       payoutPreview: computeSalesPayoutClosure(summary.availablePoints),
+      salesQrTingeeSummary,
       milestone100Ctv: {
         targetCount: SALES_POINTS_RULES.MILESTONE_100_CTV_COUNT,
         currentCount: verifiedCtvCount,
@@ -4492,11 +4718,20 @@ export async function onRequestPost(context) {
     }
 
     const periodKey = resolvePeriodKeyVn(body.periodKey, nowMs);
-    const [allSummaries, allPayouts, msSnap] = await Promise.all([
+    const [allSummaries, allLedger, allPayouts, msSnap] = await Promise.all([
       fsListCollection(fsBase, OPS_COLLECTIONS.SALES_POINTS_SUMMARY, saToken, fetcher, 300),
+      fsListCollection(fsBase, OPS_COLLECTIONS.SALES_POINTS_LEDGER, saToken, fetcher, 400),
       fsListCollection(fsBase, OPS_COLLECTIONS.SALES_POINTS_PAYOUTS, saToken, fetcher, 300),
       fsGetDoc(fsBase, `${OPS_COLLECTIONS.SALES_POINTS_PAYOUTS}/${MILESTONE_100_CTV_DOC_ID}`, saToken, fetcher).catch(() => null)
     ]);
+
+    const ledgerByStaff = new Map();
+    for (const entry of allLedger) {
+      const sid = normalizeCanonicalStaffId(entry.data?.staffId || '') || String(entry.data?.staffId || '').trim().toUpperCase();
+      if (!sid) continue;
+      if (!ledgerByStaff.has(sid)) ledgerByStaff.set(sid, []);
+      ledgerByStaff.get(sid).push({ id: entry.id, ...entry.data });
+    }
 
     const payoutByKey = new Map();
     const payoutHistory = [];
@@ -4511,6 +4746,7 @@ export async function onRequestPost(context) {
         const d = s.data || {};
         const staffId = normalizeCanonicalStaffId(d.staffId || s.id) || s.id;
         const preview = computeSalesPayoutClosure(d.availablePoints);
+        const salesQrTingeeSummary = buildSalesQrTingeeSummaryForStaff(d, ledgerByStaff.get(staffId) || [], periodKey, staffId);
         const periodDoc = payoutByKey.get(`${staffId}__${periodKey}`) || null;
         const isLocked = Boolean(periodDoc?.locked === true);
         const pendingRev = Math.max(0, Number(d.pendingReversalDebt) || 0);
@@ -4527,6 +4763,7 @@ export async function onRequestPost(context) {
           lifetimeReversedPoints: Math.max(0, Number(d.lifetimeReversedPoints) || 0),
           lifetimePayoutVnd: Math.max(0, Number(d.lifetimePayoutVnd) || 0),
           payoutPreview: preview,
+          salesQrTingeeSummary,
           periodLocked: isLocked,
           periodClosed: isLocked,
           payoutStatus: isLocked ? 'CLOSED' : 'OPEN',
@@ -4543,6 +4780,9 @@ export async function onRequestPost(context) {
       totalEligiblePayoutVnd: rows.reduce((acc, r) => acc + r.payoutPreview.payoutVnd, 0),
       totalCarriedForwardPoints: rows.reduce((acc, r) => acc + r.payoutPreview.carriedForwardPoints, 0),
       totalHistoricalPayoutVnd: payoutHistory.reduce((acc, p) => acc + Math.max(0, Number(p.payoutVnd) || 0), 0),
+      totalQrPointsAvailable: rows.reduce((acc, r) => acc + (r.salesQrTingeeSummary?.qrPointsTotalAvailable || 0), 0),
+      totalQrPayoutVnd: rows.reduce((acc, r) => acc + (r.salesQrTingeeSummary?.qrPayoutVnd || 0), 0),
+      totalQrCarryOutPoints: rows.reduce((acc, r) => acc + (r.salesQrTingeeSummary?.qrPointsCarryOut || 0), 0),
       expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
       deductedFromCommission: false
     };
@@ -4924,7 +5164,9 @@ export async function onRequestPost(context) {
 
   /* ===== 19. issue_welcome_voucher (200k / 60d / COMMIT_VOUCHER_ONLY / Default OFF / 100 max / 20M budget) ===== */
   if (rawAction === 'issue_welcome_voucher') {
-    const targetCtvUid = cleanDocId(actor.isAdmin && (body.ctvUid || body.uid) ? (body.ctvUid || body.uid) : actor.uid);
+    const webOnlyBlock = assertCtvWebOnlyVoucherCaller(actor, body);
+    if (webOnlyBlock) return webOnlyBlock;
+    const targetCtvUid = cleanDocId(actor.uid);
     if (!targetCtvUid || targetCtvUid.startsWith('ctv_code_')) {
       return jsonResponse({ ok: false, error: 'CTV_UID_REQUIRED' }, 400);
     }
@@ -6145,7 +6387,7 @@ export async function onRequestPost(context) {
     }
   }
 
-  /* ===== 24. return_voucher_on_cancel (Uses evaluateVoucherCancelReturn: exact code back or EXPIRED, 0 extra pts) ===== */
+  /* ===== 24. return_voucher_on_cancel (T26-M02: confirmed order -> PENDING_REFUND_REVIEW; unconfirmed -> auto-release) ===== */
   if (rawAction === 'return_voucher_on_cancel') {
     if (isPersonaReadOnly) return denyReadOnlyPersona();
     const canReturnVoucher = rbac.role === 'founder_admin'
@@ -6156,8 +6398,10 @@ export async function onRequestPost(context) {
     const voucherCode = cleanDocId(String(body.voucherCode || '').trim().toUpperCase());
     if (!voucherCode) return jsonResponse({ ok: false, error: 'MISSING_VOUCHER_CODE' }, 400);
     const isFullCancel = body.isFullCancel !== false;
+    const orderConfirmed = body.orderConfirmed !== false;
     const orderCode = cleanDocId(String(body.orderCode || '').trim().toUpperCase());
-    const reason = sanitizeReason(body.reason || 'Hủy đơn hoàn lại trạng thái voucher');
+    const dataEnv = resolveLoyaltyDataEnv(body.dataEnv || 'live');
+    const reason = sanitizeReason(body.reason || (orderConfirmed ? 'Hủy đơn hàng đã xác nhận' : 'Giải phóng giữ chỗ yêu cầu chưa thành đơn'));
 
     try {
       const txOut = await runFirestoreTransaction(
@@ -6178,14 +6422,89 @@ export async function onRequestPost(context) {
             return { abort: true, response: jsonResponse({ ok: false, error: 'VOUCHER_NOT_FOUND' }, 404) };
           }
           const vc = vcSnap.data;
-          const evalRes = evaluateVoucherCancelReturn(vc, { nowMs, isFullCancel });
+          const curStatus = String(vc.status || '').trim().toUpperCase();
+          const effectiveOrderCode = orderCode || String(vc.pendingRefundOrderCode || vc.usedOrderCode || '');
+
+          if (orderConfirmed) {
+            // Strictly idempotent when already PENDING_REFUND_REVIEW for this order (or already resolved)
+            if (
+              curStatus === 'PENDING_REFUND_REVIEW'
+              && (!effectiveOrderCode || String(vc.pendingRefundOrderCode || vc.usedOrderCode || '').trim().toUpperCase() === effectiveOrderCode.toUpperCase())
+            ) {
+              return {
+                abort: true,
+                response: jsonResponse({
+                  ok: true,
+                  idempotent: true,
+                  alreadyPendingReview: true,
+                  voucherCode,
+                  orderCode: effectiveOrderCode,
+                  orderConfirmed: true,
+                  isFullCancel,
+                  action: 'VOUCHER_PENDING_REFUND_REVIEW',
+                  nextStatus: 'PENDING_REFUND_REVIEW',
+                  requiresManualReview: true,
+                  refundPoints: 0,
+                  refundCashVnd: 0,
+                  voucher: vc
+                })
+              };
+            }
+            if (curStatus === 'REFUNDED' || curStatus === 'REVOKED' || curStatus === 'VOIDED') {
+              return {
+                abort: true,
+                response: jsonResponse({
+                  ok: true,
+                  idempotent: true,
+                  alreadyResolved: true,
+                  voucherCode,
+                  orderCode: effectiveOrderCode,
+                  orderConfirmed: true,
+                  isFullCancel,
+                  action: 'VOUCHER_ALREADY_RESOLVED',
+                  nextStatus: curStatus,
+                  requiresManualReview: false,
+                  refundPoints: 0,
+                  refundCashVnd: 0,
+                  voucher: vc
+                })
+              };
+            }
+          }
+
+          const evalRes = evaluateConfirmedOrderCancelVoucher(vc, {
+            orderConfirmed,
+            isEffectivelyFullCancel: isFullCancel,
+            activeReceivableAfterCancel: body.activeReceivableAfterCancel !== undefined ? Number(body.activeReceivableAfterCancel) : 0,
+            remainingEligibleServiceTypes: Array.isArray(body.remainingEligibleServiceTypes) ? body.remainingEligibleServiceTypes : undefined,
+            nowMs
+          });
+
+          const actionName = orderConfirmed
+            ? evalRes.auditAction
+            : (evalRes.nextStatus === 'AVAILABLE' ? 'RETURN_EXACT_VOUCHER_CODE' : 'MARK_EXPIRED_NO_POINT_REFUND');
+
           const nextVc = {
             ...vc,
             status: evalRes.nextStatus,
-            ...(evalRes.nextStatus === 'AVAILABLE' ? { usedOrderCode: '', usedAt: '', holdExpiresAt: '', holdRequestId: '' } : {}),
-            lastCancelAction: evalRes.action,
-            lastCancelOrderCode: orderCode || vc.usedOrderCode || '',
+            ...(evalRes.nextStatus === 'AVAILABLE'
+              ? { usedOrderCode: '', usedAt: '', holdExpiresAt: '', holdRequestId: '', holdLockDocId: '' }
+              : {}),
+            ...(evalRes.nextStatus === 'PENDING_REFUND_REVIEW'
+              ? {
+                  previousStatusBeforeRefundReview: curStatus || 'USED',
+                  pendingRefundReviewAt: nowIso,
+                  pendingRefundOrderCode: effectiveOrderCode,
+                  pendingRefundCancelScope: evalRes.cancelScope,
+                  pendingRefundReason: reason,
+                  pendingRefundRequestedBy: actor.email
+                }
+              : {}),
+            lastCancelAction: actionName,
+            lastCancelOrderCode: effectiveOrderCode,
             lastCancelReason: reason,
+            refundCashVnd: 0,
+            refundPoints: 0,
             updatedAt: nowIso
           };
 
@@ -6199,9 +6518,11 @@ export async function onRequestPost(context) {
           ];
 
           if (holdSnap?.exists && holdSnap.data) {
-            const nextHoldStatus = evalRes.nextStatus === 'AVAILABLE'
-              ? 'RELEASED_ORDER_CANCELLED'
-              : (evalRes.nextStatus === 'EXPIRED' ? 'EXPIRED' : 'CONSUMED');
+            const nextHoldStatus = evalRes.nextStatus === 'PENDING_REFUND_REVIEW'
+              ? 'PENDING_REFUND_REVIEW'
+              : (evalRes.nextStatus === 'AVAILABLE'
+                  ? 'RELEASED_ORDER_CANCELLED'
+                  : (evalRes.nextStatus === 'EXPIRED' ? 'EXPIRED' : 'CONSUMED'));
             writes.push(
               makeUpdateWrite(
                 dbName,
@@ -6212,15 +6533,67 @@ export async function onRequestPost(context) {
             );
           }
 
+          if (!orderConfirmed && evalRes.nextStatus === 'AVAILABLE') {
+            const lockDocId = cleanDocId(
+              vc.holdLockDocId
+              || holdSnap?.data?.holdLockDocId
+              || (vc.holdRequestId ? buildSingleVoucherOrderLockDocId(vc.holdDataEnv || dataEnv, vc.holdRequestId) : '')
+            );
+            if (lockDocId) {
+              const lockPath = `${LOOKUP_COLLECTION}/${lockDocId}`;
+              const lockSnap = (await batchGet([lockPath])).get(lockPath);
+              if (lockSnap?.exists && String(lockSnap.data?.voucherCode || '').toUpperCase() === voucherCode) {
+                writes.push(
+                  makeUpdateWrite(
+                    dbName,
+                    lockPath,
+                    { ...lockSnap.data, status: 'RELEASED_ORDER_CANCELLED', voucherCode: '', releasedAt: nowIso, updatedAt: nowIso },
+                    { currentDocument: lockSnap.updateTime ? { updateTime: lockSnap.updateTime } : { exists: true } }
+                  )
+                );
+              }
+            }
+          }
+
+          let auditId = '';
+          if (evalRes.nextStatus === 'PENDING_REFUND_REVIEW') {
+            auditId = cleanDocId(`vcref_${dataEnv}_${effectiveOrderCode || 'ord'}_${voucherCode}`);
+            writes.push(
+              makeUpdateWrite(dbName, `ops_audit_logs/${auditId}`, {
+                id: auditId,
+                dataEnv,
+                action: 'VOUCHER_PENDING_REFUND_REVIEW',
+                targetType: 'ctv_voucher',
+                targetId: voucherCode,
+                voucherCode,
+                orderCode: effectiveOrderCode,
+                ctvUid: String(vc.ctvUid || ''),
+                cancelScope: evalRes.cancelScope,
+                reason,
+                actorEmail: actor.email,
+                refundCashVnd: 0,
+                refundPoints: 0,
+                createdAt: nowIso
+              })
+            );
+          }
+
           return {
             writes,
             result: {
               ok: true,
+              idempotent: false,
               voucherCode,
-              orderCode: orderCode || vc.usedOrderCode || '',
+              orderCode: effectiveOrderCode,
+              orderConfirmed,
               isFullCancel,
-              ...evalRes,
+              action: actionName,
+              cancelScope: evalRes.cancelScope,
+              requiresManualReview: evalRes.requiresManualReview,
+              nextStatus: evalRes.nextStatus,
               refundPoints: 0,
+              refundCashVnd: 0,
+              ...(auditId ? { auditId } : {}),
               voucher: nextVc
             }
           };
@@ -6230,6 +6603,239 @@ export async function onRequestPost(context) {
       return jsonResponse(txOut.result, 200);
     } catch (err) {
       return jsonResponse({ ok: false, error: err?.message || 'RETURN_VOUCHER_FAILED' }, err?.status || 502);
+    }
+  }
+
+  /* ===== 24b. review_voucher_refund (T26-M02: Founder / NV005 Lan Anh ONLY, mandatory reason >= 5, audit log, 0 cash) ===== */
+  if (rawAction === 'review_voucher_refund') {
+    if (isPersonaReadOnly) return denyReadOnlyPersona();
+    const dataEnv = resolveLoyaltyDataEnv(body.dataEnv || 'live');
+    if (!canActorReviewVoucherRefund(actor, rbac, dataEnv)) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'REVIEW_VOUCHER_REFUND_FORBIDDEN',
+          message: 'Chỉ Founder hoặc Kế toán tổng hợp (Lan Anh NV005) được duyệt hoàn hoặc thu hồi voucher.'
+        },
+        403
+      );
+    }
+    const voucherCode = cleanDocId(String(body.voucherCode || '').trim().toUpperCase());
+    if (!voucherCode) {
+      return jsonResponse({ ok: false, error: 'MISSING_VOUCHER_CODE' }, 400);
+    }
+    const decision = String(body.decision || '').trim().toUpperCase();
+    if (decision !== 'APPROVE_RETURN_VOUCHER' && decision !== 'REVOKE_VOUCHER') {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'INVALID_DECISION',
+          message: 'Quyết định phải là APPROVE_RETURN_VOUCHER hoặc REVOKE_VOUCHER.'
+        },
+        400
+      );
+    }
+    const reason = sanitizeReason(body.reason);
+    if (reason.length < 5) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'REASON_REQUIRED',
+          message: 'Bắt buộc nhập lý do xử lý tối thiểu 5 ký tự.'
+        },
+        400
+      );
+    }
+    const idempotencyKey = cleanDocId(body.idempotencyKey || '');
+
+    try {
+      const txOut = await runFirestoreTransaction(
+        {
+          projectId,
+          saToken,
+          fetcher,
+          maxRetries: Number(context._txMaxRetries ?? 3),
+          retryDelayMs: context._txRetryDelayMs ?? null
+        },
+        async ({ batchGet, dbName }) => {
+          const vcPath = `${OPS_COLLECTIONS.CTV_VOUCHERS}/${voucherCode}`;
+          const holdPath = `${OPS_COLLECTIONS.VOUCHER_HOLDS}/${voucherCode}`;
+          const snap = await batchGet([vcPath, holdPath]);
+          const vcSnap = snap.get(vcPath);
+          const holdSnap = snap.get(holdPath);
+          if (!vcSnap?.exists || !vcSnap.data) {
+            return { abort: true, response: jsonResponse({ ok: false, error: 'VOUCHER_NOT_FOUND' }, 404) };
+          }
+          const vc = vcSnap.data;
+          const curStatus = String(vc.status || '').trim().toUpperCase();
+          const linkedOrderCode = cleanDocId(String(body.orderCode || vc.pendingRefundOrderCode || vc.usedOrderCode || '').trim().toUpperCase());
+
+          if (
+            curStatus !== 'PENDING_REFUND_REVIEW'
+            && idempotencyKey
+            && vc.refundReviewIdempotencyKey === idempotencyKey
+            && String(vc.refundReviewDecision || '').toUpperCase() === decision
+          ) {
+            return {
+              abort: true,
+              response: jsonResponse({
+                ok: true,
+                idempotent: true,
+                voucherCode,
+                orderCode: linkedOrderCode,
+                decision,
+                previousStatus: 'PENDING_REFUND_REVIEW',
+                nextStatus: curStatus,
+                reason: vc.refundReviewReason || reason,
+                refundCashVnd: 0,
+                refundPoints: 0,
+                auditId: vc.refundReviewAuditId || '',
+                reviewedBy: vc.refundReviewedBy || actor.email,
+                reviewedAt: vc.refundReviewedAt || nowIso,
+                voucher: vc
+              })
+            };
+          }
+
+          if (curStatus !== 'PENDING_REFUND_REVIEW') {
+            return {
+              abort: true,
+              response: jsonResponse(
+                {
+                  ok: false,
+                  error: 'VOUCHER_NOT_PENDING_REFUND_REVIEW',
+                  currentStatus: curStatus,
+                  message: 'Chỉ xử lý được voucher đang ở trạng thái Chờ duyệt hoàn/thu hồi (PENDING_REFUND_REVIEW).'
+                },
+                409
+              )
+            };
+          }
+
+          let nextStatus = 'REVOKED';
+          if (decision === 'APPROVE_RETURN_VOUCHER') {
+            const expMs = Date.parse(String(vc.expiresAt || ''));
+            const stillValid = !vc.expiresAt || (Number.isFinite(expMs) && expMs > nowMs);
+            nextStatus = stillValid ? 'AVAILABLE' : 'EXPIRED';
+          }
+
+          const actorStaffId = String(actor.staffId || (actor.isSuperAdmin ? DEFAULT_FOUNDER_STAFF_CODE : '')).trim().toUpperCase();
+          const auditId = cleanDocId(`vcrev_${dataEnv}_${voucherCode}_${nowMs}`);
+
+          const nextVc = {
+            ...vc,
+            status: nextStatus,
+            ...(nextStatus === 'AVAILABLE'
+              ? { usedOrderCode: '', usedAt: '', holdExpiresAt: '', holdRequestId: '', holdLockDocId: '' }
+              : {}),
+            refundReviewDecision: decision,
+            refundReviewReason: reason,
+            refundReviewedBy: actor.email,
+            refundReviewedByStaffId: actorStaffId,
+            refundReviewedAt: nowIso,
+            refundReviewAuditId: auditId,
+            refundReviewIdempotencyKey: idempotencyKey || auditId,
+            refundCashVnd: 0,
+            refundPoints: 0,
+            updatedAt: nowIso
+          };
+
+          const writes = [
+            makeUpdateWrite(
+              dbName,
+              vcPath,
+              nextVc,
+              { currentDocument: vcSnap.updateTime ? { updateTime: vcSnap.updateTime } : { exists: true } }
+            ),
+            makeUpdateWrite(dbName, `ops_audit_logs/${auditId}`, {
+              id: auditId,
+              dataEnv,
+              action: `VOUCHER_REFUND_REVIEW_${decision}`,
+              eventType: 'review_voucher_refund',
+              targetType: 'ctv_voucher',
+              targetId: voucherCode,
+              voucherCode,
+              orderCode: linkedOrderCode,
+              ctvUid: String(vc.ctvUid || ''),
+              decision,
+              previousStatus: 'PENDING_REFUND_REVIEW',
+              nextStatus,
+              reason,
+              refundCashVnd: 0,
+              refundPoints: 0,
+              actorEmail: actor.email,
+              actorStaffId,
+              createdAt: nowIso
+            })
+          ];
+
+          if (holdSnap?.exists && holdSnap.data) {
+            const nextHoldStatus = decision === 'APPROVE_RETURN_VOUCHER'
+              ? (nextStatus === 'AVAILABLE' ? 'RELEASED_REFUND_APPROVED' : 'EXPIRED')
+              : 'REVOKED';
+            writes.push(
+              makeUpdateWrite(
+                dbName,
+                holdPath,
+                { ...holdSnap.data, status: nextHoldStatus, updatedAt: nowIso },
+                { currentDocument: holdSnap.updateTime ? { updateTime: holdSnap.updateTime } : { exists: true } }
+              )
+            );
+          }
+
+          const lockDocId = cleanDocId(
+            vc.holdLockDocId
+            || holdSnap?.data?.holdLockDocId
+            || (vc.holdRequestId ? buildSingleVoucherOrderLockDocId(vc.holdDataEnv || dataEnv, vc.holdRequestId) : '')
+          );
+          if (lockDocId) {
+            const lockPath = `${LOOKUP_COLLECTION}/${lockDocId}`;
+            const lockSnap = (await batchGet([lockPath])).get(lockPath);
+            if (lockSnap?.exists && String(lockSnap.data?.voucherCode || '').toUpperCase() === voucherCode) {
+              const lockStatus = decision === 'APPROVE_RETURN_VOUCHER' ? 'RELEASED_REFUND_APPROVED' : 'REVOKED';
+              writes.push(
+                makeUpdateWrite(
+                  dbName,
+                  lockPath,
+                  {
+                    ...lockSnap.data,
+                    status: lockStatus,
+                    ...(decision === 'APPROVE_RETURN_VOUCHER' ? { voucherCode: '' } : {}),
+                    releasedAt: nowIso,
+                    updatedAt: nowIso
+                  },
+                  { currentDocument: lockSnap.updateTime ? { updateTime: lockSnap.updateTime } : { exists: true } }
+                )
+              );
+            }
+          }
+
+          return {
+            writes,
+            result: {
+              ok: true,
+              idempotent: false,
+              voucherCode,
+              orderCode: linkedOrderCode,
+              decision,
+              previousStatus: 'PENDING_REFUND_REVIEW',
+              nextStatus,
+              reason,
+              refundCashVnd: 0,
+              refundPoints: 0,
+              auditId,
+              reviewedBy: actor.email,
+              reviewedByStaffId: actorStaffId,
+              reviewedAt: nowIso,
+              voucher: nextVc
+            }
+          };
+        }
+      );
+      if (txOut.abort && txOut.response) return txOut.response;
+      return jsonResponse(txOut.result, 200);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'REVIEW_VOUCHER_REFUND_FAILED' }, err?.status || 502);
     }
   }
 
@@ -6362,6 +6968,8 @@ export async function onRequestPost(context) {
       available: vouchers.filter((v) => v.effectiveStatus === 'AVAILABLE').length,
       held: vouchers.filter((v) => v.effectiveStatus === 'HELD').length,
       used: vouchers.filter((v) => v.effectiveStatus === 'USED').length,
+      pendingRefundReview: vouchers.filter((v) => v.effectiveStatus === 'PENDING_REFUND_REVIEW').length,
+      revoked: vouchers.filter((v) => v.effectiveStatus === 'REVOKED').length,
       expired: vouchers.filter((v) => v.effectiveStatus === 'EXPIRED').length
     };
 
