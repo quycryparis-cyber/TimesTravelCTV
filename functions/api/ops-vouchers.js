@@ -76,6 +76,9 @@ import {
   canExportOfficialReceiptPdf,
   isVerifiedCashVoucher,
   UNVERIFIED_RECEIPT_PDF_REASON,
+  OUTSIDE_PC_APPROVAL_STATUSES,
+  OUTSIDE_PC_DISBURSEMENT_STATUSES,
+  OUTSIDE_VOUCHER_STATUS_LABELS,
   ACCOUNTING_SUBROLES,
   resolveAccountingSubrole,
   stripRestrictedFieldsForAccountingSubrole,
@@ -84,7 +87,16 @@ import {
   detectDuplicatePaymentRequest,
   checkBeneficiaryBankChanged
 } from '../_lib/opsFinanceSchema.js';
-import { assertAccountingSubroleAllowed } from '../_lib/opsPolicyGuards.js';
+import {
+  assertAccountingSubroleAllowed,
+  canActorActAsFounder,
+  canActorCreateOutsideVoucher,
+  canActorApproveOutsidePaymentVoucher,
+  canActorDisburseApprovedPc,
+  assertOutsideVoucherCreator,
+  assertFounderPaymentApprover,
+  assertApprovedPcDisburser
+} from '../_lib/opsPolicyGuards.js';
 import {
   resolveOpsActor,
   loadOpsSystemConfig,
@@ -130,7 +142,7 @@ const SALES_FORBIDDEN_CATEGORIES = new Set([
   BUSINESS_CATEGORIES.INTERNAL_FUND_MOVE
 ]);
 
-const VOUCHER_WRITE_ACTIONS = new Set([
+const LAN_ANH_OUTSIDE_VOUCHER_ACTIONS = new Set([
   'create',
   'create_receipt',
   'approve_pending_receipt',
@@ -144,6 +156,14 @@ const VOUCHER_WRITE_ACTIONS = new Set([
   'create_period_adjustment',
   'record_director_debt_movement',
   'split_reserve_fund_tx'
+]);
+
+const FOUNDER_PAYMENT_APPROVAL_ACTIONS = new Set([
+  'approve_payment_voucher'
+]);
+
+const NV007_DISBURSEMENT_ACTIONS = new Set([
+  'mark_pc_transferred'
 ]);
 
 const TAX_ACCOUNTANT_BLOCKED_ACTIONS = new Set([
@@ -275,12 +295,13 @@ function canActorApproveAdvanceRequest(actor) {
   );
 }
 
-const VALID_APPROVAL_STATUSES = new Set(['draft', 'pending_approval', 'approved', 'rejected']);
-
-function canActorActAsFounder(actor) {
-  if (!actor || isPilotPersonaReadOnly(actor) || actor.pilotPersonaActive) return false;
-  return Boolean(actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.staffRole === 'founder');
-}
+const VALID_APPROVAL_STATUSES = new Set([
+  'draft',
+  'pending_approval',
+  'approved_waiting_payment',
+  'approved',
+  'rejected'
+]);
 
 function canActorViewDirectorDebt(actor) {
   if (!actor) return false;
@@ -1016,6 +1037,14 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     );
     const fundAccountGroup = resolveCanonicalFundAccountGroup(v.fundAccountGroup || v.accountGroup || '', v.paymentMethod || '');
     const pendingLike = isPendingOrUnverifiedVoucher(v, vt);
+    const isOutsidePc = vt === VOUCHER_TYPES.PAYMENT && !String(v.orderCode || '').trim();
+    const normApprovalStatus = isOutsidePc
+      ? (String(v.approvalStatus || '').trim().toLowerCase() || OUTSIDE_PC_APPROVAL_STATUSES.PENDING_APPROVAL)
+      : String(v.approvalStatus || '').trim().toLowerCase();
+    const normDisbursementStatus = isOutsidePc
+      ? (String(v.disbursementStatus || '').trim().toLowerCase() || OUTSIDE_PC_DISBURSEMENT_STATUSES.UNPAID)
+      : String(v.disbursementStatus || '').trim().toLowerCase();
+    const normStatementDate = String(v.statementDate || '').trim();
     const enriched = {
       ...v,
       voucherType: vt,
@@ -1023,7 +1052,16 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
       fundAccountGroup,
       paymentMethodLabel: formatPaymentMethodVi(v.paymentMethod || '', fundAccountGroup, v.bankAccount || ''),
       qrEligibleAccountGroup: isQrEligibleAccountGroup(fundAccountGroup),
-      exportablePdf: computeVoucherExportablePdf({ ...v, voucherType: vt })
+      exportablePdf: computeVoucherExportablePdf({ ...v, voucherType: vt }),
+      statementDate: normStatementDate,
+      statementDateLabel: normStatementDate || OUTSIDE_VOUCHER_STATUS_LABELS.waiting_statement,
+      ...(isOutsidePc ? {
+        isOutsideOrderVoucher: true,
+        approvalStatus: normApprovalStatus,
+        approvalStatusLabel: OUTSIDE_VOUCHER_STATUS_LABELS[normApprovalStatus] || normApprovalStatus,
+        disbursementStatus: normDisbursementStatus,
+        disbursementStatusLabel: OUTSIDE_VOUCHER_STATUS_LABELS[normDisbursementStatus] || normDisbursementStatus
+      } : {})
     };
 
     // Backdoor #2 guard: completely strip PC, CQ, COST_ADJUST, operating_expense for Sales
@@ -1125,6 +1163,9 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     ok: true,
     dataEnv: targetEnv,
     canMutateVouchers: canActorMutateVouchers(actor),
+    canCreateOutsideVoucher: canActorCreateOutsideVoucher(actor, { dataEnv: targetEnv }),
+    canApprovePaymentVoucher: canActorApproveOutsidePaymentVoucher(actor),
+    canDisburseApprovedPayment: canActorDisburseApprovedPc(actor),
     canSeeActualPaid: canSeeActual,
     vouchers,
     closures,
@@ -1134,15 +1175,14 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
 }
 
 async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, corsHeaders) {
-  if (!canActorMutateVouchers(actor)) {
-    return forbiddenFinanceMutationResponse(
-      actor,
-      corsHeaders,
-      'Chi Ke toan nghiep vu moi co quyen lap phieu thu/chi (Founder chi xem).'
-    );
-  }
-
   const raw = (body?.voucher && typeof body.voucher === 'object') ? body.voucher : (body || {});
+  const creatorDataEnv = raw.dataEnv === 'live'
+    ? 'live'
+    : (raw.dataEnv === 'pilot'
+      ? 'pilot'
+      : (body?.dataEnv === 'live' ? 'live' : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv)));
+  const creatorDeny = assertOutsideVoucherCreator(actor, corsHeaders, { dataEnv: creatorDataEnv });
+  if (creatorDeny) return creatorDeny;
   const rawTypeStr = String(raw.voucherType || raw.type || '').trim().toUpperCase();
   const voucherType = normalizeVoucherType(rawTypeStr);
   if (voucherType === VOUCHER_TYPES.ADJUSTMENT) {
@@ -1236,8 +1276,15 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
   const fundAccountGroup = isNonCashOffsetDisbursement
     ? OPS_SUPPLIER_FUND_OFFSET_GROUP.key
     : resolveCanonicalFundAccountGroup(defaultOffsetRaw || accountGroup, paymentMethod);
-  const voucherAccountingImpact = isNonCashOffsetDisbursement ? 'NON_CASH_OFFSET' : ACCOUNTING_IMPACTS.CASH_ONLY;
-  const voucherCreatesBankStatement = !isNonCashOffsetDisbursement;
+  const isSupplierFundOffset = Boolean(
+    isNonCashOffsetDisbursement
+    || fundAccountGroup === OPS_SUPPLIER_FUND_OFFSET_GROUP.key
+    || accountGroup === ACCOUNT_GROUPS.SUPPLIER_FUND_OFFSET
+    || accountGroup === OPS_SUPPLIER_FUND_OFFSET_GROUP.key
+  );
+  const voucherAccountingImpact = isSupplierFundOffset ? 'NON_CASH_OFFSET' : ACCOUNTING_IMPACTS.CASH_ONLY;
+  const voucherCreatesBankStatement = !isSupplierFundOffset;
+  const voucherCreatesBankCashflow = !isSupplierFundOffset;
 
   if (
     (raw.isVerifiedDynamicQr === true || raw.qrChannel === true || String(raw.sourceTag || '').trim().toUpperCase() === 'QR_AUTO_RECEIPT')
@@ -1394,10 +1441,18 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
   const allocationStartMonth = normalizeMonthYm(raw.allocationStartMonth || body?.allocationStartMonth || benefitMonth, voucherDate.slice(0, 7));
   const allocationSchedule = allocationPeriods > 1 ? buildAllocationSchedule(amount, allocationPeriods, allocationStartMonth) : [];
   const allocationMonthlyAmount = allocationPeriods > 1 ? Math.round(amount / allocationPeriods) : amount;
+  // v6.10.7 (T25-M04): Server ALWAYS enforces pending_approval + unpaid + statementDate='' for outside-order PC vouchers (never trusts client approvalStatus)
+  const isOutsidePaymentVoucher = voucherType === VOUCHER_TYPES.PAYMENT && !orderCode;
+  const isOutsideReceiptVoucher = voucherType === VOUCHER_TYPES.RECEIPT && !orderCode;
   const rawApprovalStatus = String(raw.approvalStatus || body?.approvalStatus || '').trim().toLowerCase();
-  const approvalStatus = VALID_APPROVAL_STATUSES.has(rawApprovalStatus)
-    ? rawApprovalStatus
-    : (isPendingReceipt ? 'pending_approval' : 'approved');
+  const approvalStatus = isOutsidePaymentVoucher
+    ? OUTSIDE_PC_APPROVAL_STATUSES.PENDING_APPROVAL
+    : (VALID_APPROVAL_STATUSES.has(rawApprovalStatus)
+      ? rawApprovalStatus
+      : (isPendingReceipt ? 'pending_approval' : 'approved'));
+  const disbursementStatus = isOutsidePaymentVoucher
+    ? OUTSIDE_PC_DISBURSEMENT_STATUSES.UNPAID
+    : '';
   const partyName = sanitizeOpsText(
     raw.partyName || (voucherType === VOUCHER_TYPES.PAYMENT ? raw.receiverName : raw.payerName) || raw.recipientName || raw.counterpartyName || '',
     160
@@ -1720,6 +1775,10 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
 
     const finalPartyName = partyName || (order ? sanitizeOpsText(order.guestRepName || order.ctvName || '', 160) : '');
     const finalBranchOffice = explicitBranchOffice || normalizeBranchOffice2027(order ? String(order.branch || '') : String(actor.branch || ''));
+    const serverStatementDate = isOutsidePaymentVoucher
+      ? ''
+      : (linkedBankTx?.txDate ? normalizeIsoDate(linkedBankTx.txDate, '') : '');
+    const serverStatementDateLabel = serverStatementDate || OUTSIDE_VOUCHER_STATUS_LABELS.waiting_statement;
     const voucherDoc = {
       voucherNo,
       voucherType,
@@ -1732,6 +1791,8 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       fundAccountGroup,
       qrEligibleAccountGroup: isQrEligibleAccountGroup(fundAccountGroup),
       accountingImpact: voucherAccountingImpact,
+      isCostAllocationOnly: isSupplierFundOffset,
+      createsBankCashflow: voucherCreatesBankCashflow,
       ...(voucherType === VOUCHER_TYPES.PAYMENT ? {
         disbursementMethod,
         createsBankStatement: voucherCreatesBankStatement,
@@ -1740,6 +1801,7 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       } : {}),
       dataEnv,
       orderCode: order ? order.orderCode : '',
+      isOutsideOrderVoucher: Boolean(isOutsidePaymentVoucher || isOutsideReceiptVoucher),
       orderGuestRepName: order ? String(order.guestRepName || '') : '',
       salesEmail: order ? String(order.salesEmail || '') : '',
       branch: order ? String(order.branch || '') : String(actor.branch || ''),
@@ -1766,9 +1828,25 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       bankAccount,
       expenseCategory,
       voucherDate,
+      statementDate: serverStatementDate,
+      statementDateLabel: serverStatementDateLabel,
       paymentDate,
       benefitMonth,
-      approvalStatus: isCashApprovedReceipt && !approvalStatus ? 'approved' : approvalStatus,
+      approvalStatus: isOutsidePaymentVoucher
+        ? OUTSIDE_PC_APPROVAL_STATUSES.PENDING_APPROVAL
+        : (isCashApprovedReceipt && !approvalStatus ? 'approved' : approvalStatus),
+      ...(isOutsidePaymentVoucher ? {
+        approvalStatusLabel: OUTSIDE_VOUCHER_STATUS_LABELS.pending_approval,
+        disbursementStatus,
+        disbursementStatusLabel: OUTSIDE_VOUCHER_STATUS_LABELS.unpaid,
+        approvedBy: '',
+        approvedAt: '',
+        approvalNote: '',
+        transferredBy: '',
+        transferredAt: '',
+        uncRef: '',
+        uncFileId: ''
+      } : {}),
       allocationPeriods,
       allocationStartMonth,
       allocationMonthlyAmount,
@@ -6527,9 +6605,6 @@ async function handleCreateAdvanceRequest(env, saToken, actor, config, body, fet
     );
   }
 
-  const ksErr = await checkFinanceKillSwitchResponse(env, saToken, config, fetcher, corsHeaders);
-  if (ksErr) return ksErr;
-
   const raw = (body?.advanceRequest && typeof body.advanceRequest === 'object') ? body.advanceRequest : (body || {});
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
@@ -6543,12 +6618,32 @@ async function handleCreateAdvanceRequest(env, saToken, actor, config, body, fet
     );
   }
 
+  const orderCode = cleanOpsDocId(raw.orderCode || '', 48).toUpperCase();
+  const actorSubrole = resolveAccountingSubrole(actor);
+  const isNv007PaymentActor = Boolean(
+    actorSubrole === ACCOUNTING_SUBROLES.PAYMENT
+    || canActorDisburseApprovedPc(actor)
+  );
+  if (isNv007PaymentActor && advanceType === 'staff_advance' && !isStrictInternalOrderCode(orderCode)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'OUTSIDE_ADVANCE_FORBIDDEN_FOR_NV007',
+        message: 'Kế toán thanh toán Phương Linh (NV007) không được tạo đề nghị ứng tiền ngoài đơn (thiếu mã đơn hợp lệ).'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const ksErr = await checkFinanceKillSwitchResponse(env, saToken, config, fetcher, corsHeaders);
+  if (ksErr) return ksErr;
+
   const amountVnd = Math.round(Number(raw.amountVnd ?? raw.amount) || 0);
   if (!Number.isFinite(amountVnd) || amountVnd <= 0) {
     return jsonResponse({ ok: false, error: 'INVALID_AMOUNT', message: 'Số tiền ứng phải lớn hơn 0.' }, 400, corsHeaders);
   }
 
-  const orderCode = cleanOpsDocId(raw.orderCode || '', 48).toUpperCase();
   if (advanceType === 'booking_advance' && !orderCode) {
     return jsonResponse(
       { ok: false, error: 'ORDER_CODE_REQUIRED', message: 'Ứng tiền booking bắt buộc chọn mã đơn (orderCode).' },
@@ -6855,6 +6950,228 @@ async function handleSettleAdvanceRequest(env, saToken, actor, config, body, fet
   }, actor), 200, corsHeaders);
 }
 
+/**
+ * v6.10.7 (T25-M04): Founder ONLY approves or rejects outside-order PC vouchers.
+ * Valid transitions: pending_approval -> approved_waiting_payment | rejected.
+ */
+async function handleApprovePaymentVoucher(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const approverDeny = assertFounderPaymentApprover(actor, corsHeaders);
+  if (approverDeny) return approverDeny;
+
+  const voucherNo = cleanOpsDocId(body?.voucherNo || body?.id || '', 64).toUpperCase();
+  if (!voucherNo) {
+    return jsonResponse(
+      { ok: false, error: 'VOUCHER_NO_REQUIRED', message: 'Thiếu mã phiếu chi (voucherNo).' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const rawDecision = String(body?.decision || body?.approvalAction || 'approve').trim().toLowerCase();
+  const isApprove = rawDecision === 'approve' || rawDecision === 'approved' || rawDecision === 'approved_waiting_payment';
+  const isReject = rawDecision === 'reject' || rawDecision === 'rejected';
+  if (!isApprove && !isReject) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_DECISION', message: 'Quyết định duyệt phải là approve hoặc reject.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const approvalNote = sanitizeOpsText(body?.approvalNote || body?.note || body?.reason || '', 500);
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const nowIso = new Date().toISOString();
+
+  const updated = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, voucherNo);
+    const snapMap = await tx.batchGet([docName]);
+    const snap = snapMap.get(docName);
+    if (!snap?.exists || !snap.data) {
+      throw Object.assign(new Error(`Không tìm thấy phiếu chi ${voucherNo}.`), { status: 404, code: 'VOUCHER_NOT_FOUND' });
+    }
+    const prev = snap.data;
+    if ((prev.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+      throw Object.assign(new Error('Phiếu chi không thuộc môi trường dữ liệu hiện tại.'), { status: 404, code: 'VOUCHER_NOT_FOUND' });
+    }
+    if (normalizeVoucherType(prev.voucherType) !== VOUCHER_TYPES.PAYMENT) {
+      throw Object.assign(new Error(`Chứng từ ${voucherNo} không phải là Phiếu chi (PC).`), { status: 400, code: 'NOT_PAYMENT_VOUCHER' });
+    }
+    if (String(prev.status || '').trim().toLowerCase() === 'voided') {
+      throw Object.assign(new Error(`Phiếu chi ${voucherNo} đã bị hủy.`), { status: 409, code: 'VOUCHER_VOIDED' });
+    }
+    const prevApproval = String(prev.approvalStatus || '').trim().toLowerCase();
+    if (prevApproval !== OUTSIDE_PC_APPROVAL_STATUSES.PENDING_APPROVAL) {
+      throw Object.assign(
+        new Error(`Phiếu chi ${voucherNo} đang ở trạng thái ${prevApproval || 'unknown'}, không thể duyệt/từ chối lại.`),
+        { status: 409, code: 'INVALID_APPROVAL_TRANSITION' }
+      );
+    }
+
+    const nextApprovalStatus = isReject
+      ? OUTSIDE_PC_APPROVAL_STATUSES.REJECTED
+      : OUTSIDE_PC_APPROVAL_STATUSES.APPROVED_WAITING_PAYMENT;
+    const prevDisbursement = String(prev.disbursementStatus || OUTSIDE_PC_DISBURSEMENT_STATUSES.UNPAID).trim().toLowerCase();
+    const nextDoc = {
+      ...prev,
+      approvalStatus: nextApprovalStatus,
+      approvalStatusLabel: OUTSIDE_VOUCHER_STATUS_LABELS[nextApprovalStatus] || nextApprovalStatus,
+      disbursementStatus: prevDisbursement || OUTSIDE_PC_DISBURSEMENT_STATUSES.UNPAID,
+      disbursementStatusLabel: OUTSIDE_VOUCHER_STATUS_LABELS[prevDisbursement || OUTSIDE_PC_DISBURSEMENT_STATUSES.UNPAID] || prevDisbursement,
+      approvedBy: actor.email,
+      approvedByName: actor.name || actor.email,
+      approvedAt: nowIso,
+      approvalNote,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, voucherNo, nextDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'approve_payment_voucher',
+      entityType: 'voucher',
+      entityId: voucherNo,
+      dataEnv: targetEnv,
+      detail: {
+        voucherNo,
+        decision: isReject ? 'reject' : 'approve',
+        previousApprovalStatus: prevApproval,
+        nextApprovalStatus,
+        approvalNote,
+        amount: prev.amount
+      }
+    });
+    return nextDoc;
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    voucherNo,
+    decision: isReject ? 'reject' : 'approve',
+    approvalStatus: updated.approvalStatus,
+    disbursementStatus: updated.disbursementStatus,
+    voucher: updated
+  }, 200, corsHeaders);
+}
+
+/**
+ * v6.10.7 (T25-M04): Phuong Linh (NV007) ONLY disburses Founder-approved outside-order PC vouchers.
+ * Marks transferred_waiting_statement + UNC metadata; NEVER marks matched_paid or increments actualPaid.
+ */
+async function handleMarkPcTransferred(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const disburserDeny = assertApprovedPcDisburser(actor, corsHeaders);
+  if (disburserDeny) return disburserDeny;
+
+  const voucherNo = cleanOpsDocId(body?.voucherNo || body?.id || '', 64).toUpperCase();
+  if (!voucherNo) {
+    return jsonResponse(
+      { ok: false, error: 'VOUCHER_NO_REQUIRED', message: 'Thiếu mã phiếu chi (voucherNo).' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const uncRef = sanitizeOpsText(body?.uncRef || body?.bankRef || '', 120);
+  if (!uncRef) {
+    return jsonResponse(
+      { ok: false, error: 'UNC_REF_REQUIRED', message: 'Vui lòng nhập mã giao dịch / số UNC.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const uncFileId = sanitizeOpsText(body?.uncFileId || body?.uncUrl || '', 240);
+  const nowIso = new Date().toISOString();
+  const transferredAt = sanitizeOpsText(body?.transferredAt || nowIso, 64) || nowIso;
+  const transferNote = sanitizeOpsText(body?.transferNote || body?.note || '', 400);
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+
+  const updated = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, voucherNo);
+    const snapMap = await tx.batchGet([docName]);
+    const snap = snapMap.get(docName);
+    if (!snap?.exists || !snap.data) {
+      throw Object.assign(new Error(`Không tìm thấy phiếu chi ${voucherNo}.`), { status: 404, code: 'VOUCHER_NOT_FOUND' });
+    }
+    const prev = snap.data;
+    if ((prev.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+      throw Object.assign(new Error('Phiếu chi không thuộc môi trường dữ liệu hiện tại.'), { status: 404, code: 'VOUCHER_NOT_FOUND' });
+    }
+    if (normalizeVoucherType(prev.voucherType) !== VOUCHER_TYPES.PAYMENT) {
+      throw Object.assign(new Error(`Chứng từ ${voucherNo} không phải là Phiếu chi (PC).`), { status: 400, code: 'NOT_PAYMENT_VOUCHER' });
+    }
+    if (String(prev.status || '').trim().toLowerCase() === 'voided') {
+      throw Object.assign(new Error(`Phiếu chi ${voucherNo} đã bị hủy.`), { status: 409, code: 'VOUCHER_VOIDED' });
+    }
+
+    const prevApproval = String(prev.approvalStatus || '').trim().toLowerCase();
+    if (prevApproval !== OUTSIDE_PC_APPROVAL_STATUSES.APPROVED_WAITING_PAYMENT) {
+      throw Object.assign(
+        new Error(`Phiếu chi ${voucherNo} chưa được Founder duyệt (trạng thái hiện tại: ${prevApproval || 'pending_approval'}).`),
+        { status: 409, code: 'PC_NOT_APPROVED_BY_FOUNDER' }
+      );
+    }
+
+    const prevDisbursement = String(prev.disbursementStatus || OUTSIDE_PC_DISBURSEMENT_STATUSES.UNPAID).trim().toLowerCase();
+    if (prevDisbursement !== OUTSIDE_PC_DISBURSEMENT_STATUSES.UNPAID) {
+      throw Object.assign(
+        new Error(`Phiếu chi ${voucherNo} đã được chuyển tiền trước đó (${prevDisbursement}).`),
+        { status: 409, code: 'PC_ALREADY_TRANSFERRED' }
+      );
+    }
+
+    const nextDoc = {
+      ...prev,
+      disbursementStatus: OUTSIDE_PC_DISBURSEMENT_STATUSES.TRANSFERRED_WAITING_STATEMENT,
+      disbursementStatusLabel: OUTSIDE_VOUCHER_STATUS_LABELS.transferred_waiting_statement,
+      uncRef,
+      uncFileId,
+      transferredAt,
+      transferredBy: actor.email,
+      transferredByName: actor.name || actor.email,
+      transferNote,
+      waitingBankStatement: true,
+      statementDate: prev.statementDate || '',
+      statementDateLabel: prev.statementDate || OUTSIDE_VOUCHER_STATUS_LABELS.waiting_statement,
+      appliedToOrderCash: false,
+      actualPaidUpdated: false,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, voucherNo, nextDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'mark_pc_transferred',
+      entityType: 'voucher',
+      entityId: voucherNo,
+      dataEnv: targetEnv,
+      detail: {
+        voucherNo,
+        uncRef,
+        uncFileId,
+        transferredAt,
+        transferNote,
+        amount: prev.amount,
+        disbursementStatus: OUTSIDE_PC_DISBURSEMENT_STATUSES.TRANSFERRED_WAITING_STATEMENT,
+        waitingBankStatement: true,
+        actualPaidUpdated: false
+      }
+    });
+    return nextDoc;
+  }, { fetcher });
+
+  return jsonResponse(deepStripForAccountingSubrole({
+    ok: true,
+    voucherNo,
+    disbursementStatus: updated.disbursementStatus,
+    disbursementStatusLabel: updated.disbursementStatusLabel,
+    waitingBankStatement: true,
+    actualPaidUpdated: false,
+    voucher: updated
+  }, actor), 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -6890,13 +7207,28 @@ export async function onRequestPost(context) {
     }
 
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+    const guardDataEnv = (body?.voucher?.dataEnv || body?.dataEnv) === 'live'
+      ? 'live'
+      : ((body?.voucher?.dataEnv || body?.dataEnv) === 'pilot' ? 'pilot' : config.activeDataEnv);
 
-    // Founder Emergency Kill-Switch (423) for all finance write actions (reads & drafts still allowed).
-    // Strict RBAC (403 ACCOUNTANT_ONLY_MUTATION) is enforced first so Founder/Sales never bypass RBAC.
-    if (VOUCHER_WRITE_ACTIONS.has(action) && body?.saveAsDraft !== true) {
-      if (!canActorMutateVouchers(auth.actor)) {
-        return forbiddenFinanceMutationResponse(auth.actor, corsHeaders);
-      }
+    // v6.10.7 (T25-M04): 3 strictly segregated finance write action sets BEFORE dispatch.
+    // RBAC 403 is ALWAYS enforced BEFORE killSwitchFinanceWrite (423).
+    const isLanAnhOutsideWrite = LAN_ANH_OUTSIDE_VOUCHER_ACTIONS.has(action);
+    const isFounderApprovalWrite = FOUNDER_PAYMENT_APPROVAL_ACTIONS.has(action);
+    const isNv007DisbursementWrite = NV007_DISBURSEMENT_ACTIONS.has(action);
+
+    if (isLanAnhOutsideWrite) {
+      const denyCreator = assertOutsideVoucherCreator(auth.actor, corsHeaders, { dataEnv: guardDataEnv });
+      if (denyCreator) return denyCreator;
+    } else if (isFounderApprovalWrite) {
+      const denyApprover = assertFounderPaymentApprover(auth.actor, corsHeaders);
+      if (denyApprover) return denyApprover;
+    } else if (isNv007DisbursementWrite) {
+      const denyDisburser = assertApprovedPcDisburser(auth.actor, corsHeaders);
+      if (denyDisburser) return denyDisburser;
+    }
+
+    if ((isLanAnhOutsideWrite || isFounderApprovalWrite || isNv007DisbursementWrite) && body?.saveAsDraft !== true) {
       const ksCfg = await loadFinanceKillSwitchConfig(env, auth.saToken, config, fetcher);
       const ksCheck = assertFinanceWriteAllowed(ksCfg);
       if (!ksCheck.ok) {
@@ -6993,6 +7325,12 @@ export async function onRequestPost(context) {
     }
     if (action === 'settle_advance_request') {
       return await handleSettleAdvanceRequest(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'approve_payment_voucher') {
+      return await handleApprovePaymentVoucher(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'mark_pc_transferred') {
+      return await handleMarkPcTransferred(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {

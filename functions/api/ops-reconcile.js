@@ -57,9 +57,22 @@ import {
   evaluateDirectorBookingReceiptException,
   normalizeReserveFundCode,
   canExportOfficialReceiptPdf,
-  isVerifiedCashVoucher
+  isVerifiedCashVoucher,
+  OUTSIDE_PC_APPROVAL_STATUSES,
+  OUTSIDE_PC_DISBURSEMENT_STATUSES,
+  OUTSIDE_VOUCHER_STATUS_LABELS,
+  RECONCILE_2027_DYNAMIC_HEADER_SPECS,
+  resolveReconcile2027DynamicHeaders,
+  guardReconcile2027FormulaCells,
+  evaluateMultiOrderReimportSafety
 } from '../_lib/opsFinanceSchema.js';
-import { assertAccountingSubroleAllowed } from '../_lib/opsPolicyGuards.js';
+import {
+  assertAccountingSubroleAllowed,
+  resolveAccountingSubrole,
+  canActorActAsFounder,
+  canActorCreateOutsideVoucher,
+  canActorDisburseApprovedPc
+} from '../_lib/opsPolicyGuards.js';
 import {
   resolveOpsActor,
   loadOpsSystemConfig,
@@ -546,6 +559,109 @@ export async function onRequestOptions(context) {
 
 function canReconcile(actor) {
   return Boolean(actor?.isSuperAdmin || actor?.isAccountant || actor?.isFounderViewer);
+}
+
+function canActorProbeReconcile2027Headers(actor, dataEnv = 'pilot') {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.pilotPersonaActive || actor.isPersonaPreview === true || actor.isPersonaReadOnly === true) return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.TAX) return false;
+  if (canActorActAsFounder(actor)) return true;
+  if (canActorCreateOutsideVoucher(actor, { dataEnv })) return true;
+  if (canActorDisburseApprovedPc(actor)) return true;
+  return false;
+}
+
+function normalizeRefToken(raw) {
+  return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function findMatchingOutsidePcForBankDebit(bankTx, candidateOutsidePcs = [], explicitVoucherNo = '') {
+  if (!bankTx || normalizeDirection(bankTx.direction) !== BANK_TX_DIRECTIONS.OUT) return null;
+  const txAmt = Math.max(0, Math.round(Number(bankTx.amount) || 0));
+  if (txAmt <= 0) return null;
+  const wantVoucherNo = String(explicitVoucherNo || '').trim().toUpperCase();
+  const txRefNorm = normalizeRefToken(bankTx.txRef || bankTx.bankTxRef || '');
+  const descUpper = String(bankTx.description || bankTx.memo || '').trim().toUpperCase();
+  const descNorm = normalizeRefToken(descUpper);
+
+  for (const pc of candidateOutsidePcs) {
+    if (!pc || typeof pc !== 'object') continue;
+    const vNo = String(pc.voucherNo || '').trim().toUpperCase();
+    if (!vNo) continue;
+    if (String(pc.status || '').trim().toLowerCase() === 'voided') continue;
+    if (String(pc.orderCode || '').trim()) continue;
+    if (String(pc.disbursementStatus || '').trim().toLowerCase() !== OUTSIDE_PC_DISBURSEMENT_STATUSES.TRANSFERRED_WAITING_STATEMENT) {
+      continue;
+    }
+    const pcAmt = Math.max(0, Math.round(Number(pc.amount) || 0));
+    if (wantVoucherNo) {
+      if (vNo === wantVoucherNo && txAmt >= pcAmt) return pc;
+      continue;
+    }
+    if (pcAmt !== txAmt) continue;
+    const pcUncNorm = normalizeRefToken(pc.uncRef || '');
+    if (txRefNorm && pcUncNorm && (txRefNorm === pcUncNorm || txRefNorm.includes(pcUncNorm) || pcUncNorm.includes(txRefNorm))) {
+      return pc;
+    }
+    if (descUpper && descUpper.includes(vNo)) return pc;
+    if (pcUncNorm && pcUncNorm.length >= 4 && descNorm && descNorm.includes(pcUncNorm)) return pc;
+  }
+  return null;
+}
+
+function buildMatchedPaidOutsidePcUpdate(prevPc, bankTx, actor, nowIso) {
+  const rawTxDate = String(bankTx?.txDate || '').trim().slice(0, 10);
+  const statementDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTxDate) ? rawTxDate : nowIso.slice(0, 10);
+  return {
+    ...prevPc,
+    disbursementStatus: OUTSIDE_PC_DISBURSEMENT_STATUSES.MATCHED_PAID,
+    disbursementStatusLabel: OUTSIDE_VOUCHER_STATUS_LABELS.matched_paid,
+    statementDate,
+    statementDateLabel: statementDate,
+    waitingBankStatement: false,
+    linkedBankTxId: bankTx.txId,
+    bankTxId: bankTx.txId,
+    matchedStatementAt: nowIso,
+    matchedStatementBy: actor.email,
+    matchedStatementByName: actor.name || actor.email,
+    updatedAt: nowIso
+  };
+}
+
+async function fetchReconcile2027SheetHeaderAndFormulaSamples(env, sheetId, tabName, fetcher) {
+  if (!String(env?.FB_SA_CLIENT_EMAIL || '').trim() || !String(env?.FB_SA_PRIVATE_KEY || '').trim()) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'MISSING_SA_CREDENTIALS',
+      message: 'Chua cau hinh FB_SA_CLIENT_EMAIL / FB_SA_PRIVATE_KEY cho Google Sheets API.'
+    };
+  }
+  const sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+  const r1 = encodeURIComponent(`'${tabName}'!A1:AM2`);
+  const r2 = encodeURIComponent(`'${tabName}'!A3:AM7`);
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?ranges=${r1}&ranges=${r2}&valueRenderOption=FORMULA`;
+  const res = await fetcher(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${sheetsToken}` }
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    return {
+      ok: false,
+      status: 409,
+      error: 'SHEET_HEADER_DRIFT_BLOCKED',
+      upstreamStatus: res.status,
+      detail: detail.slice(0, 300),
+      message: `Khong doc duoc tieu de tab "${tabName}" tu Google Sheets — chan ghi Fail-Closed.`
+    };
+  }
+  const json = await res.json().catch(() => ({}));
+  const valueRanges = Array.isArray(json?.valueRanges) ? json.valueRanges : [];
+  const headerRows = Array.isArray(valueRanges[0]?.values) ? valueRanges[0].values : [];
+  const formulaSampleRows = Array.isArray(valueRanges[1]?.values) ? valueRanges[1].values : [];
+  return { ok: true, headerRows, formulaSampleRows };
 }
 
 /**
@@ -1956,6 +2072,7 @@ async function handleImportTransactions(env, saToken, actor, config, body, nowIs
       }
     }
     const specialScenario = classifyBankTxSpecialScenario(row);
+    const explicitOutsideVoucherNo = cleanOpsDocId(row?.voucherNo || row?.matchedVoucherNo || row?.outsideVoucherNo || '', 64).toUpperCase();
     normalized.push({
       txId,
       dataEnv: targetEnv,
@@ -1971,6 +2088,7 @@ async function handleImportTransactions(env, saToken, actor, config, body, nowIs
       txDate,
       description,
       sourceType,
+      ...(explicitOutsideVoucherNo ? { _explicitOutsideVoucherNo: explicitOutsideVoucherNo } : {}),
       ...(specialScenario ? {
         specialScenario,
         specialScenarioCode: specialScenario.code,
@@ -1994,15 +2112,43 @@ async function handleImportTransactions(env, saToken, actor, config, body, nowIs
     );
   }
 
+  // v6.10.7 (T25-M04): Pre-load transferred_waiting_statement outside-order PC vouchers for debit auto-matching
+  const hasOutTx = normalized.some((t) => t.direction === BANK_TX_DIRECTIONS.OUT);
+  let candidateOutsidePcs = [];
+  if (hasOutTx) {
+    const vList = await fsListCollection(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] }));
+    candidateOutsidePcs = (vList?.docs || [])
+      .map((r) => ({ ...(r?.data || {}), voucherNo: String(r?.data?.voucherNo || r?.id || '').trim().toUpperCase() }))
+      .filter((v) => (
+        (v.dataEnv === 'live' ? 'live' : 'pilot') === targetEnv
+        && v.voucherType === VOUCHER_TYPES.PAYMENT
+        && !String(v.orderCode || '').trim()
+        && String(v.status || '').trim().toLowerCase() !== 'voided'
+        && String(v.disbursementStatus || '').trim().toLowerCase() === OUTSIDE_PC_DISBURSEMENT_STATUSES.TRANSFERRED_WAITING_STATEMENT
+      ));
+  }
+
   const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
     const docNames = normalized.map((t) => fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, t.txId));
-    const existingMap = await tx.batchGet(docNames);
+    const pcDocNames = candidateOutsidePcs.map((p) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, p.voucherNo));
+    const existingMap = await tx.batchGet([...docNames, ...pcDocNames]);
+
+    const liveCandidatePcs = [];
+    for (const p of candidateOutsidePcs) {
+      const snap = existingMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, p.voucherNo));
+      if (snap?.exists && snap.data) {
+        liveCandidatePcs.push({ ...snap.data, voucherNo: snap.data.voucherNo || p.voucherNo });
+      }
+    }
 
     const imported = [];
     const skippedDuplicates = [];
+    const matchedOutsidePaymentVouchers = [];
+    const claimedPcNos = new Set();
     const seenInBatch = new Set();
 
-    for (const item of normalized) {
+    for (const rawItem of normalized) {
+      const { _explicitOutsideVoucherNo, ...item } = rawItem;
       if (seenInBatch.has(item.txId)) {
         skippedDuplicates.push(item.txId);
         continue;
@@ -2013,8 +2159,43 @@ async function handleImportTransactions(env, saToken, actor, config, body, nowIs
         skippedDuplicates.push(item.txId);
         continue;
       }
-      tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, item.txId, item);
-      imported.push(item);
+
+      let storedTx = item;
+      if (item.direction === BANK_TX_DIRECTIONS.OUT && liveCandidatePcs.length > 0) {
+        const availablePcs = liveCandidatePcs.filter((p) => !claimedPcNos.has(p.voucherNo));
+        const matchedPc = findMatchingOutsidePcForBankDebit(item, availablePcs, _explicitOutsideVoucherNo || '');
+        if (matchedPc) {
+          claimedPcNos.add(matchedPc.voucherNo);
+          const upgradedPc = buildMatchedPaidOutsidePcUpdate(matchedPc, item, actor, nowIso);
+          tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, matchedPc.voucherNo, upgradedPc);
+          matchedOutsidePaymentVouchers.push(upgradedPc);
+          storedTx = {
+            ...item,
+            linkedVoucherNo: matchedPc.voucherNo,
+            matchedOutsideVoucherNo: matchedPc.voucherNo,
+            allocatedAmount: item.amount,
+            remainingAmount: 0,
+            status: 'allocated'
+          };
+          appendOpsAuditInTx(tx, {
+            actor,
+            action: 'match_outside_pc_bank_statement',
+            entityType: 'voucher',
+            entityId: matchedPc.voucherNo,
+            dataEnv: targetEnv,
+            detail: {
+              voucherNo: matchedPc.voucherNo,
+              bankTxId: item.txId,
+              amount: matchedPc.amount,
+              statementDate: upgradedPc.statementDate,
+              disbursementStatus: upgradedPc.disbursementStatus
+            }
+          });
+        }
+      }
+
+      tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, storedTx.txId, storedTx);
+      imported.push(storedTx);
     }
 
     if (imported.length > 0) {
@@ -2026,12 +2207,13 @@ async function handleImportTransactions(env, saToken, actor, config, body, nowIs
         dataEnv: targetEnv,
         detail: {
           importedCount: imported.length,
-          skippedCount: skippedDuplicates.length
+          skippedCount: skippedDuplicates.length,
+          matchedOutsidePcCount: matchedOutsidePaymentVouchers.length
         }
       });
     }
 
-    return { imported, skippedDuplicates };
+    return { imported, skippedDuplicates, matchedOutsidePaymentVouchers };
   }, { fetcher });
 
   return jsonResponse({
@@ -2041,7 +2223,8 @@ async function handleImportTransactions(env, saToken, actor, config, body, nowIs
     skippedCount: txResult.skippedDuplicates.length,
     skippedDuplicates: txResult.skippedDuplicates,
     invalidRows,
-    transactions: txResult.imported
+    transactions: txResult.imported,
+    matchedOutsidePaymentVouchers: txResult.matchedOutsidePaymentVouchers
   }, 200, corsHeaders);
 }
 
@@ -2137,8 +2320,21 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const defaultSourceType = sanitizeOpsText(body?.sourceType || 'reconcile_sheet', 32).toLowerCase() || 'reconcile_sheet';
 
-  // Read existing bank transactions for 3-tier deduplication
-  const existingTxList = await fsListCollection(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] }));
+  // Read existing bank transactions & active payment allocations for 3-tier dedup + multi-order re-import safety
+  const [existingTxList, existingAllocList] = await Promise.all([
+    fsListCollection(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] })),
+    fsListCollection(env, saToken, OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] }))
+  ]);
+  const existingAllocationsByTxId = new Map();
+  for (const aRow of (existingAllocList?.docs || [])) {
+    const a = aRow?.data || {};
+    if ((a.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (a.status === ALLOCATION_STATUSES.REVERSED || a.isDeleted === true) continue;
+    const tid = String(a.txId || '').trim();
+    if (!tid) continue;
+    if (!existingAllocationsByTxId.has(tid)) existingAllocationsByTxId.set(tid, []);
+    existingAllocationsByTxId.get(tid).push(a);
+  }
   const existingByTier1 = new Map();
   const existingByTier2 = new Map();
   const existingByTier3 = new Map();
@@ -2172,8 +2368,10 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
   const seenTier1InBatch = new Set();
   const seenTier2InBatch = new Set();
   const occCounterMap = new Map();
+  let blockedOverAllocationError = null;
 
   rawRows.forEach((raw, idx) => {
+    if (blockedOverAllocationError) return;
     const amount = Math.round(Math.abs(Number(raw?.amount) || 0));
     if (!Number.isFinite(amount) || amount <= 0) {
       invalidRows.push({ index: idx, error: 'INVALID_AMOUNT' });
@@ -2210,13 +2408,56 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       orderCode: fpOrderKey === 'NONE' ? '' : fpOrderKey
     }, occurrenceIndex);
 
-    // Tier 1: exact bankTxRef / txKey duplicate
-    if (fp.tier1RefKey && (existingByTier1.has(fp.tier1RefKey) || seenTier1InBatch.has(fp.tier1RefKey))) {
+    // v6.10.7 (T25-M04): Multi-order re-import safety check on Tier 1 / Tier 2 existing tx matches
+    const existingMatchedEntry = (fp.tier1RefKey && existingByTier1.has(fp.tier1RefKey))
+      ? { entry: existingByTier1.get(fp.tier1RefKey), reason: 'TIER1_BANK_REF_DUPLICATE', key: fp.tier1RefKey }
+      : (existingByTier2.has(fp.tier2BatchKey)
+        ? { entry: existingByTier2.get(fp.tier2BatchKey), reason: 'TIER2_BATCH_DUPLICATE', key: fp.tier2BatchKey }
+        : null);
+
+    if (existingMatchedEntry) {
+      const existingAllocs = existingAllocationsByTxId.get(existingMatchedEntry.entry.txId) || [];
+      const explicitIncoming = Array.isArray(raw?.allocations) && raw.allocations.length
+        ? raw.allocations.map((a) => ({
+            orderCode: cleanOpsDocId(a?.orderCode || '', 48).toUpperCase(),
+            amount: Math.max(0, Math.round(Number(a?.amount) || 0))
+          })).filter((a) => a.orderCode && a.amount > 0)
+        : allocPlan.allocations;
+      if (existingAllocs.length > 0 && explicitIncoming.length > 0) {
+        const safety = evaluateMultiOrderReimportSafety(existingMatchedEntry.entry.data, existingAllocs, explicitIncoming);
+        if (!safety.ok) {
+          blockedOverAllocationError = {
+            status: safety.status || 409,
+            payload: {
+              ok: false,
+              error: safety.errorCode || 'REIMPORT_OVER_ALLOCATION_BLOCKED',
+              txId: existingMatchedEntry.entry.txId,
+              rowIndex: idx,
+              reimportSafety: safety,
+              message: safety.message
+            }
+          };
+          return;
+        }
+        skippedDuplicates.push({
+          index: idx,
+          reason: safety.action || existingMatchedEntry.reason,
+          existingTxId: existingMatchedEntry.entry.txId,
+          key: existingMatchedEntry.key,
+          reimportSafety: safety
+        });
+        return;
+      }
+      skippedDuplicates.push({ index: idx, reason: existingMatchedEntry.reason, key: existingMatchedEntry.key });
+      return;
+    }
+
+    // In-batch Tier 1 / Tier 2 duplicates
+    if (fp.tier1RefKey && seenTier1InBatch.has(fp.tier1RefKey)) {
       skippedDuplicates.push({ index: idx, reason: 'TIER1_BANK_REF_DUPLICATE', key: fp.tier1RefKey });
       return;
     }
-    // Tier 2: exact same source batch key + occurrence index
-    if (existingByTier2.has(fp.tier2BatchKey) || seenTier2InBatch.has(fp.tier2BatchKey)) {
+    if (seenTier2InBatch.has(fp.tier2BatchKey)) {
       skippedDuplicates.push({ index: idx, reason: 'TIER2_BATCH_DUPLICATE', key: fp.tier2BatchKey });
       return;
     }
@@ -2271,6 +2512,10 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       fingerprints: fp
     });
   });
+
+  if (blockedOverAllocationError) {
+    return blockedOverAllocationError;
+  }
 
   if (!acceptedRows.length && !crossSourceReviewRows.length) {
     return {
@@ -3688,7 +3933,97 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
     return jsonResponse({ ok: false, error: 'MISSING_TX_ID', message: 'Thieu ma giao dich sao ke (txId).' }, 400, corsHeaders);
   }
 
+  const explicitOutsideVoucherNo = cleanOpsDocId(body?.outsideVoucherNo || body?.voucherNo || '', 64).toUpperCase();
   const rawAllocations = Array.isArray(body?.allocations) ? body.allocations : [];
+
+  // v6.10.7 (T25-M04): Match bank statement Debit (OUT) to an outside-order PC in transferred_waiting_statement
+  if (explicitOutsideVoucherNo && rawAllocations.length === 0) {
+    const matchRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+      const txDocName = fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, txId);
+      const pcDocName = fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, explicitOutsideVoucherNo);
+      const snapMap = await tx.batchGet([txDocName, pcDocName]);
+      const txSnap = snapMap.get(txDocName);
+      const pcSnap = snapMap.get(pcDocName);
+      if (!txSnap?.exists || !txSnap.data) {
+        throw Object.assign(new Error('BANK_TX_NOT_FOUND'), { status: 404, code: 'BANK_TX_NOT_FOUND' });
+      }
+      if (!pcSnap?.exists || !pcSnap.data) {
+        throw Object.assign(new Error(`Khong tim thay phieu chi ${explicitOutsideVoucherNo}.`), { status: 404, code: 'VOUCHER_NOT_FOUND' });
+      }
+      const bankTx = { ...txSnap.data, txId: txSnap.data.txId || txId };
+      const pcDoc = { ...pcSnap.data, voucherNo: pcSnap.data.voucherNo || explicitOutsideVoucherNo };
+      const txEnv = bankTx.dataEnv === 'live' ? 'live' : 'pilot';
+      const pcEnv = pcDoc.dataEnv === 'live' ? 'live' : 'pilot';
+      if (txEnv !== pcEnv) {
+        throw Object.assign(new Error('DATA_ENV_MISMATCH'), { status: 409, code: 'DATA_ENV_MISMATCH' });
+      }
+      if (normalizeDirection(bankTx.direction) !== BANK_TX_DIRECTIONS.OUT) {
+        throw Object.assign(
+          new Error('Chi giao dich sao ke No (OUT) moi duoc khop vao phieu chi ngoai don.'),
+          { status: 409, code: 'OUTSIDE_PC_REQUIRES_BANK_DEBIT' }
+        );
+      }
+      if (pcDoc.voucherType !== VOUCHER_TYPES.PAYMENT || String(pcDoc.orderCode || '').trim()) {
+        throw Object.assign(
+          new Error(`Chung tu ${explicitOutsideVoucherNo} khong phai Phieu chi ngoai don (PC).`),
+          { status: 400, code: 'NOT_OUTSIDE_PAYMENT_VOUCHER' }
+        );
+      }
+      if (String(pcDoc.disbursementStatus || '').trim().toLowerCase() !== OUTSIDE_PC_DISBURSEMENT_STATUSES.TRANSFERRED_WAITING_STATEMENT) {
+        throw Object.assign(
+          new Error(`Phieu chi ${explicitOutsideVoucherNo} khong o trang thai Da chuyen - cho sao ke.`),
+          { status: 409, code: 'PC_NOT_WAITING_STATEMENT' }
+        );
+      }
+      const pcAmount = Math.max(0, Math.round(Number(pcDoc.amount) || 0));
+      const txRemaining = Math.max(0, Math.round(Number(bankTx.remainingAmount ?? bankTx.amount) || 0));
+      if (pcAmount > txRemaining) {
+        throw Object.assign(
+          new Error(`So tien phieu chi (${pcAmount}) vuot qua so du chua phan bo cua sao ke (${txRemaining}).`),
+          { status: 409, code: 'ALLOCATION_EXCEEDS_REMAINING' }
+        );
+      }
+
+      const updatedPc = buildMatchedPaidOutsidePcUpdate(pcDoc, bankTx, actor, nowIso);
+      const nextAllocated = Math.max(0, Math.round(Number(bankTx.allocatedAmount) || 0)) + pcAmount;
+      const nextRemaining = Math.max(0, Math.round(Number(bankTx.amount) || 0) - nextAllocated);
+      const updatedTx = {
+        ...bankTx,
+        allocatedAmount: nextAllocated,
+        remainingAmount: nextRemaining,
+        linkedVoucherNo: pcDoc.voucherNo,
+        matchedOutsideVoucherNo: pcDoc.voucherNo,
+        status: nextRemaining === 0 ? 'allocated' : 'partial',
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, pcDoc.voucherNo, updatedPc);
+      tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, txId, updatedTx);
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'match_outside_pc_bank_statement',
+        entityType: 'voucher',
+        entityId: pcDoc.voucherNo,
+        dataEnv: txEnv,
+        detail: {
+          voucherNo: pcDoc.voucherNo,
+          bankTxId: txId,
+          amount: pcAmount,
+          statementDate: updatedPc.statementDate,
+          disbursementStatus: updatedPc.disbursementStatus
+        }
+      });
+      return { txEnv, transaction: updatedTx, voucher: updatedPc };
+    }, { fetcher });
+
+    return jsonResponse({
+      ok: true,
+      dataEnv: matchRes.txEnv,
+      transaction: matchRes.transaction,
+      matchedOutsidePaymentVoucher: matchRes.voucher,
+      voucher: matchRes.voucher
+    }, 200, corsHeaders);
+  }
+
   if (!rawAllocations.length) {
     return jsonResponse({ ok: false, error: 'EMPTY_ALLOCATIONS', message: 'Can chon it nhat 1 don hang de phan bo.' }, 400, corsHeaders);
   }
@@ -3735,6 +4070,41 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
     ? body.rebindFromAllocationIds.map((id) => cleanOpsDocId(id, 120)).filter(Boolean)
     : [];
   const cfgPrefixPc = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPc, 'PC');
+
+  // v6.10.7 (T25-M04): Multi-order re-import safety guard on existing active allocations for txId
+  if (rebindFromAllocationIds.length === 0) {
+    const [existingTxSnap, allocListRes] = await Promise.all([
+      fsGetDoc(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, txId, fetcher).catch(() => null),
+      fsListCollection(env, saToken, OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] }))
+    ]);
+    if (existingTxSnap?.data) {
+      const activeExistingAllocs = (allocListRes?.docs || [])
+        .map((r) => r?.data)
+        .filter((a) => a && a.txId === txId && a.status !== ALLOCATION_STATUSES.REVERSED && a.isDeleted !== true);
+      if (activeExistingAllocs.length > 0) {
+        const reimportSafety = evaluateMultiOrderReimportSafety(existingTxSnap.data, activeExistingAllocs, mergedAllocations);
+        if (reimportSafety.action === 'SKIP_IDEMPOTENT_SAME_SPLIT') {
+          return jsonResponse({
+            ok: true,
+            idempotentSkip: true,
+            dataEnv: existingTxSnap.data.dataEnv === 'live' ? 'live' : 'pilot',
+            reimportSafety,
+            transaction: existingTxSnap.data,
+            allocations: activeExistingAllocs,
+            orders: []
+          }, 200, corsHeaders);
+        }
+        if (!reimportSafety.ok) {
+          return jsonResponse({
+            ok: false,
+            error: reimportSafety.errorCode || 'REIMPORT_OVER_ALLOCATION_BLOCKED',
+            reimportSafety,
+            message: reimportSafety.message
+          }, reimportSafety.status || 409, corsHeaders);
+        }
+      }
+    }
+  }
 
   // Phase 1: 1 ACID Firestore Transaction for bank tx + allocations + all orders + sharded index
   const phase1 = await runFirestoreTransaction(env, saToken, async (rawTx) => {
@@ -6206,6 +6576,152 @@ async function handlePreviewMultiCodeAllocation(env, saToken, config, body, fetc
   }, 200, corsHeaders);
 }
 
+/**
+ * v6.10.7 (T25-M04): Read-only 3-Step Fail-Closed Header Handshake & Formula-Cell Probe
+ * for the 4 real tabs of 'Doi soat 2027'. Allowed ONLY for Founder, NV005 (Lan Anh), and NV007 (Phuong Linh).
+ */
+async function handleProbeReconcile2027Headers(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  if (!canActorProbeReconcile2027Headers(actor, targetEnv)) {
+    const subrole = resolveAccountingSubrole(actor);
+    if (subrole === ACCOUNTING_SUBROLES.TAX) {
+      return assertAccountingSubroleAllowed(actor, [ACCOUNTING_SUBROLES.GENERAL, ACCOUNTING_SUBROLES.PAYMENT], corsHeaders);
+    }
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'RECONCILE_HEADER_PROBE_FORBIDDEN',
+        message: 'Chi Founder, Ke toan tong hop (NV005) hoac Ke toan thanh toan (NV007) duoc doc kiem dinh tieu de Sheet Doi soat 2027.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const tabMeta = resolveReconcile2027TabMeta(
+    body?.sheetTab || body?.tabName || body?.sourceGroup || body?.fundAccountGroup || body?.accountGroup || 'COMPANY_BANK'
+  );
+  if (!tabMeta) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'INVALID_SHEET_TAB',
+        message: 'Chi cho phep kiem dinh 4 tab nguon tien thuc: TK cong ty, TK PL, TK NTS, Nguon khac.'
+      },
+      400,
+      corsHeaders
+    );
+  }
+
+  let headerRows = Array.isArray(body?.headerRows) ? body.headerRows : null;
+  let formulaSampleRows = Array.isArray(body?.formulaSampleRows) ? body.formulaSampleRows : null;
+  let sheetId = '';
+
+  if (headerRows === null) {
+    const expectedEnvSheetId = resolveReconcile2027SheetId(env, config);
+    const requestedSheetId = sanitizeOpsText(body?.sheetId || '', 128);
+    const rawSheetId = requestedSheetId || expectedEnvSheetId;
+    if (!rawSheetId) {
+      return jsonResponse(
+        { ok: false, error: 'MISSING_RECONCILE_2027_SHEET_ID', message: 'Chua cau hinh RECONCILE_2027_SHEET_ID.' },
+        400,
+        corsHeaders
+      );
+    }
+    sheetId = assertNotForbiddenTemplateSheet(rawSheetId, env);
+    if (expectedEnvSheetId && requestedSheetId && requestedSheetId !== expectedEnvSheetId) {
+      return jsonResponse(
+        { ok: false, error: 'UNAUTHORIZED_RECONCILE_SHEET_ID', message: 'sheetId khong khop voi RECONCILE_2027_SHEET_ID da cau hinh.' },
+        403,
+        corsHeaders
+      );
+    }
+    const fetched = await fetchReconcile2027SheetHeaderAndFormulaSamples(env, sheetId, tabMeta.sheetTab, fetcher);
+    if (!fetched.ok) {
+      return jsonResponse(
+        { ok: false, error: fetched.error, message: fetched.message, detail: fetched.detail || '' },
+        fetched.status || 409,
+        corsHeaders
+      );
+    }
+    headerRows = fetched.headerRows;
+    if (formulaSampleRows === null) formulaSampleRows = fetched.formulaSampleRows;
+  }
+
+  const requiredKeys = Array.isArray(body?.requiredKeys) && body.requiredKeys.length
+    ? body.requiredKeys
+    : ['confirmCol', 'categoryCol', 'noteCol'];
+  const headerCheck = resolveReconcile2027DynamicHeaders(headerRows, {
+    tabName: tabMeta.sheetTab,
+    requiredKeys
+  });
+  if (!headerCheck.ok) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: headerCheck.errorCode || 'SHEET_HEADER_DRIFT_BLOCKED',
+        tabName: tabMeta.sheetTab,
+        sourceGroup: tabMeta.id,
+        headerCheck,
+        missingHeaders: headerCheck.missingHeaders,
+        duplicateHeaders: headerCheck.duplicateHeaders,
+        columns: headerCheck.columns,
+        message: headerCheck.message
+      },
+      409,
+      corsHeaders
+    );
+  }
+
+  const targetCols = Array.isArray(body?.targetCols) && body.targetCols.length
+    ? body.targetCols
+    : [
+        headerCheck.columns.confirmCol,
+        headerCheck.columns.categoryCol,
+        headerCheck.columns.noteCol,
+        headerCheck.columns.webVoucherCodeCol,
+        headerCheck.columns.webSyncStatusCol
+      ].filter(Boolean);
+
+  const formulaCheck = guardReconcile2027FormulaCells(formulaSampleRows || [], targetCols, {
+    tabName: tabMeta.sheetTab
+  });
+  if (!formulaCheck.ok) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: formulaCheck.errorCode || 'SHEET_FORMULA_CELL_PROTECTED',
+        tabName: tabMeta.sheetTab,
+        sourceGroup: tabMeta.id,
+        headerCheck,
+        formulaCheck,
+        blockedColumns: formulaCheck.blockedColumns,
+        columns: headerCheck.columns,
+        message: formulaCheck.message
+      },
+      409,
+      corsHeaders
+    );
+  }
+
+  return jsonResponse({
+    ok: true,
+    readOnly: true,
+    dataEnv: targetEnv,
+    sheetId,
+    sourceGroup: tabMeta.id,
+    tabName: tabMeta.sheetTab,
+    columnLayout: tabMeta.columnLayout,
+    columns: headerCheck.columns,
+    specs: RECONCILE_2027_DYNAMIC_HEADER_SPECS,
+    headerCheck,
+    formulaCheck,
+    safeToWrite: true
+  }, 200, corsHeaders);
+}
+
 async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
@@ -6263,8 +6779,78 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     );
   }
 
+  // v6.10.7 (T25-M04): 3-Step Fail-Closed Header Handshake + Formula-Cell Guard
+  const hasExplicitHeaderRows = body?.headerRows !== undefined;
+  const hasExplicitFormulaSamples = body?.formulaSampleRows !== undefined;
+  const shouldFetchLiveHandshake = body?.verifyLiveHeaders === true || body?.probeHeaders === true;
+  let headerRows = hasExplicitHeaderRows ? (Array.isArray(body.headerRows) ? body.headerRows : []) : null;
+  let formulaSampleRows = hasExplicitFormulaSamples ? (Array.isArray(body.formulaSampleRows) ? body.formulaSampleRows : []) : null;
+
+  if (shouldFetchLiveHandshake && headerRows === null) {
+    const fetched = await fetchReconcile2027SheetHeaderAndFormulaSamples(env, sheetId, tabMeta.sheetTab, fetcher);
+    if (!fetched.ok) {
+      return jsonResponse(
+        { ok: false, error: fetched.error, message: fetched.message, detail: fetched.detail || '' },
+        fetched.status || 409,
+        corsHeaders
+      );
+    }
+    headerRows = fetched.headerRows;
+    if (formulaSampleRows === null) formulaSampleRows = fetched.formulaSampleRows;
+  }
+
+  let headerCheck = null;
+  let dynamicColumns = null;
+  const dynamicWritableCols = new Set();
+  const dynamicReadonlyCols = new Set();
+
+  if (headerRows !== null) {
+    headerCheck = resolveReconcile2027DynamicHeaders(headerRows, {
+      tabName: tabMeta.sheetTab,
+      requiredKeys: Array.isArray(body?.requiredKeys) && body.requiredKeys.length
+        ? body.requiredKeys
+        : ['confirmCol', 'categoryCol', 'noteCol']
+    });
+    if (!headerCheck.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: headerCheck.errorCode || 'SHEET_HEADER_DRIFT_BLOCKED',
+          tabName: tabMeta.sheetTab,
+          sourceGroup: tabMeta.id,
+          missingHeaders: headerCheck.missingHeaders,
+          duplicateHeaders: headerCheck.duplicateHeaders,
+          columns: headerCheck.columns,
+          message: headerCheck.message
+        },
+        409,
+        corsHeaders
+      );
+    }
+    dynamicColumns = headerCheck.columns;
+    for (const k of ['confirmCol', 'categoryCol', 'noteCol', 'webVoucherCodeCol', 'webSyncStatusCol']) {
+      if (dynamicColumns[k]) dynamicWritableCols.add(dynamicColumns[k]);
+    }
+    dynamicWritableCols.add('AI');
+    dynamicWritableCols.add('AJ');
+    for (const k of ['suggestCol', 'descriptionCol', 'journalCol']) {
+      if (dynamicColumns[k]) dynamicReadonlyCols.add(dynamicColumns[k]);
+    }
+  }
+
   const isPlTab = tabMeta.columnLayout === 'PL';
-  const tabLayout = isPlTab ? RECONCILE_2027_V23_1_MAPPING.columns.pl : RECONCILE_2027_V23_1_MAPPING.columns.standard;
+  const baseLayout = isPlTab ? RECONCILE_2027_V23_1_MAPPING.columns.pl : RECONCILE_2027_V23_1_MAPPING.columns.standard;
+  const tabLayout = dynamicColumns
+    ? {
+        ...baseLayout,
+        confirmCol: dynamicColumns.confirmCol || baseLayout.confirmCol,
+        suggestCol: dynamicColumns.suggestCol || baseLayout.suggestCol,
+        categoryCol: dynamicColumns.categoryCol || baseLayout.categoryCol,
+        noteCol: dynamicColumns.noteCol || baseLayout.noteCol,
+        webVoucherCodeCol: dynamicColumns.webVoucherCodeCol || baseLayout.webVoucherCodeCol || '',
+        webSyncStatusCol: dynamicColumns.webSyncStatusCol || baseLayout.webSyncStatusCol || ''
+      }
+    : baseLayout;
   const cellsToWrite = new Map();
 
   // Check raw explicit cells map FIRST -> hard-block formula columns & non-whitelisted columns
@@ -6274,13 +6860,24 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     for (const [rawCol, val] of Object.entries(body.cells)) {
       const col = String(rawCol || '').trim().toUpperCase();
       if (!col) continue;
-      if (FORMULA_PROTECTED_COL_SET.has(col)) {
-        blockedFormulaCols.push(col);
-        continue;
-      }
-      if (!EDITABLE_SHEET_COL_SET.has(col) || (!isPlTab && (col === 'AC' || col === 'AD'))) {
-        nonWhitelistedCols.push(col);
-        continue;
+      if (dynamicColumns) {
+        if (dynamicReadonlyCols.has(col) || (!dynamicWritableCols.has(col) && FORMULA_PROTECTED_COL_SET.has(col))) {
+          blockedFormulaCols.push(col);
+          continue;
+        }
+        if (!dynamicWritableCols.has(col)) {
+          nonWhitelistedCols.push(col);
+          continue;
+        }
+      } else {
+        if (FORMULA_PROTECTED_COL_SET.has(col)) {
+          blockedFormulaCols.push(col);
+          continue;
+        }
+        if (!EDITABLE_SHEET_COL_SET.has(col) || (!isPlTab && (col === 'AC' || col === 'AD'))) {
+          nonWhitelistedCols.push(col);
+          continue;
+        }
       }
       cellsToWrite.set(col, val === null || val === undefined ? '' : String(val));
     }
@@ -6290,7 +6887,7 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
           ok: false,
           error: 'FORMULA_COLUMN_WRITE_FORBIDDEN',
           blockedColumns: blockedFormulaCols,
-          editableColumns: RECONCILE_2027_EDITABLE_SHEET_COLS,
+          editableColumns: dynamicColumns ? Array.from(dynamicWritableCols) : RECONCILE_2027_EDITABLE_SHEET_COLS,
           message: `Tuyet doi cam ghi de len cot cong thuc / goi y: ${blockedFormulaCols.join(', ')}.`
         },
         403,
@@ -6303,8 +6900,8 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
           ok: false,
           error: 'COLUMN_NOT_WHITELISTED',
           blockedColumns: nonWhitelistedCols,
-          editableColumns: RECONCILE_2027_EDITABLE_SHEET_COLS,
-          message: `Chi duoc phep ghi cac cot cho phep (${RECONCILE_2027_EDITABLE_SHEET_COLS.join(', ')}).`
+          editableColumns: dynamicColumns ? Array.from(dynamicWritableCols) : RECONCILE_2027_EDITABLE_SHEET_COLS,
+          message: `Chi duoc phep ghi cac cot cho phep (${(dynamicColumns ? Array.from(dynamicWritableCols) : RECONCILE_2027_EDITABLE_SHEET_COLS).join(', ')}).`
         },
         400,
         corsHeaders
@@ -6312,7 +6909,7 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     }
   }
 
-  // Also map semantic fields onto the tab's editable columns
+  // Also map semantic fields onto the tab's editable columns (dynamically resolved when headerRows provided)
   if (body?.confirmedCode !== undefined || body?.normalizedCellText !== undefined || body?.confirmedCodeCell !== undefined) {
     const codeVal = body.normalizedCellText !== undefined
       ? body.normalizedCellText
@@ -6338,11 +6935,11 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
   if (body?.note !== undefined) {
     cellsToWrite.set(tabLayout.noteCol, sanitizeOpsText(body.note ?? '', 500));
   }
-  if (isPlTab && (body?.webVoucherCode !== undefined || body?.voucherNo !== undefined)) {
+  if ((isPlTab || Boolean(tabLayout.webVoucherCodeCol)) && (body?.webVoucherCode !== undefined || body?.voucherNo !== undefined)) {
     const webCode = sanitizeOpsText(body.webVoucherCode ?? body.voucherNo ?? '', 64);
     cellsToWrite.set(tabLayout.webVoucherCodeCol || 'AC', webCode);
   }
-  if (isPlTab && (body?.webSyncStatus !== undefined || body?.syncStatus !== undefined)) {
+  if ((isPlTab || Boolean(tabLayout.webSyncStatusCol)) && (body?.webSyncStatus !== undefined || body?.syncStatus !== undefined)) {
     const syncSt = sanitizeOpsText(body.webSyncStatus ?? body.syncStatus ?? '', 64);
     cellsToWrite.set(tabLayout.webSyncStatusCol || 'AD', syncSt);
   }
@@ -6374,8 +6971,32 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     );
   }
 
-  // Normalize any category30/reserveFundCode supplied directly via cells[N/Y/AJ]
-  for (const catCol of ['N', 'Y']) {
+  // Step 3 Formula-Cell Guard: NEVER overwrite any target column containing a formula ('=...')
+  let formulaCheck = null;
+  if (formulaSampleRows !== null) {
+    formulaCheck = guardReconcile2027FormulaCells(formulaSampleRows, Array.from(cellsToWrite.keys()), {
+      tabName: tabMeta.sheetTab
+    });
+    if (!formulaCheck.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: formulaCheck.errorCode || 'SHEET_FORMULA_CELL_PROTECTED',
+          tabName: tabMeta.sheetTab,
+          sourceGroup: tabMeta.id,
+          blockedColumns: formulaCheck.blockedColumns,
+          headerCheck,
+          formulaCheck,
+          message: formulaCheck.message
+        },
+        409,
+        corsHeaders
+      );
+    }
+  }
+
+  // Normalize any category30/reserveFundCode supplied directly via cells[categoryCol/N/Y/AJ]
+  for (const catCol of Array.from(new Set(['N', 'Y', tabLayout.categoryCol].filter(Boolean)))) {
     if (cellsToWrite.has(catCol)) {
       const v = String(cellsToWrite.get(catCol) || '').trim();
       if (v) {
@@ -6420,6 +7041,9 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
       tabName: tabMeta.sheetTab,
       rowIndex,
       updatedColumns,
+      ...(dynamicColumns ? { resolvedColumns: dynamicColumns } : {}),
+      ...(headerCheck ? { headerCheck } : {}),
+      ...(formulaCheck ? { formulaCheck } : {}),
       batchUpdatePayload
     }, 200, corsHeaders);
   }
@@ -6498,6 +7122,9 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     tabName: tabMeta.sheetTab,
     rowIndex,
     updatedColumns,
+    ...(dynamicColumns ? { resolvedColumns: dynamicColumns } : {}),
+    ...(headerCheck ? { headerCheck } : {}),
+    ...(formulaCheck ? { formulaCheck } : {}),
     batchUpdatePayload,
     sheetsResponse
   }, 200, corsHeaders);
@@ -7235,11 +7862,27 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
   }
 
+  const action = String(body?.action || '').trim().toLowerCase();
+
+  // v6.10.7 (T25-M04): Read-only header probe allowed for Founder / NV005 / NV007 (blocks NV006, Sales, Manager, CTV, Pilot Persona)
+  if (action === 'probe_reconcile_2027_headers') {
+    try {
+      const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+      return await handleProbeReconcile2027Headers(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    } catch (err) {
+      const status = Number(err?.status) || 500;
+      const extra = (err?.payload && typeof err.payload === 'object') ? err.payload : {};
+      return jsonResponse(
+        { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR', ...extra },
+        status >= 400 && status < 600 ? status : 500,
+        corsHeaders
+      );
+    }
+  }
+
   // v6.8.43 (3-Role Accounting Isolation): NV006 (Tax) & NV007 (Payment) HARD-BLOCKED from general reconcile & period close
   const subroleDeny = assertAccountingSubroleAllowed(auth.actor, [ACCOUNTING_SUBROLES.GENERAL], corsHeaders);
   if (subroleDeny) return subroleDeny;
-
-  const action = String(body?.action || '').trim().toLowerCase();
 
   // Strict RBAC: mutations require isStrictAccountant (Founder, Persona & Sales receive 403 ACCOUNTANT_ONLY_MUTATION)
   if (MUTATION_ACTIONS.has(action) && !canActorMutateVouchers(auth.actor)) {
