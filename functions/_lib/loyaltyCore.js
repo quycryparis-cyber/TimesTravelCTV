@@ -1514,3 +1514,382 @@ export async function revokeOrderLoyaltyNoDebtInTx(tx, env, {
     reviewQueueId
   };
 }
+
+/* ============================================================================
+ * v6.10.9 (Thẻ 26 Đợt 1 — Wave 0 Pure Contracts: T26-M05 Date-Effective Tiers,
+ * T26-M02 Atomic PENDING_REFUND_REVIEW & Sales QR Tingee Monthly Projection)
+ * ============================================================================ */
+
+export const LOYALTY_TIERS_2027_EFFECTIVE_FROM = '2027-01-01';
+
+const LEGACY_TIERS_2026_ENRICHED = Object.freeze([
+  Object.freeze({ key: 'SILVER', label: 'Hạng Bạc', minPoints: 0, webRatePerNight: 5, birthdayVoucherVnd: 50000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'GOLD', label: 'Hạng Vàng', minPoints: 100, webRatePerNight: 6, birthdayVoucherVnd: 100000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'DIAMOND', label: 'Hạng Kim cương', minPoints: 500, webRatePerNight: 7, birthdayVoucherVnd: 200000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'PLATINUM', label: 'Hạng Platinum', minPoints: null, plannedWebRate: 8, webRatePerNight: null, birthdayVoucherVnd: null, configured: false, locked: true, comingSoon: true })
+]);
+
+function normalizeTierEntryForSchedule(raw, fallback) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const fb = fallback && typeof fallback === 'object' ? fallback : {};
+  const key = String(src.key || fb.key || 'SILVER').trim().toUpperCase();
+  const isPlat = key === 'PLATINUM';
+  const locked = isPlat ? (src.locked !== false) : (src.locked === true);
+  const comingSoon = isPlat ? (src.comingSoon !== false) : (src.comingSoon === true);
+  const configured = isPlat ? (src.configured === true && !locked) : (src.configured !== false);
+  const minPoints = isPlat && !configured
+    ? null
+    : Math.max(0, Number(src.minPoints ?? fb.minPoints ?? 0) || 0);
+  return {
+    key,
+    label: String(src.label || fb.label || key),
+    minPoints,
+    webRatePerNight: isPlat && !configured ? null : (Number(src.webRatePerNight ?? fb.webRatePerNight) || 5),
+    ...(isPlat ? { plannedWebRate: Number(src.plannedWebRate ?? fb.plannedWebRate) || 8 } : {}),
+    birthdayVoucherVnd: isPlat && !configured
+      ? null
+      : (Number(src.birthdayVoucherVnd ?? fb.birthdayVoucherVnd) || 50000),
+    configured,
+    locked,
+    comingSoon
+  };
+}
+
+/**
+ * T26-M05 Wave 0 Single Source of Truth for Loyalty Tier Thresholds by VN Date (UTC+7):
+ * - Before effectiveFrom (2027-01-01): activeSchedule = 'LEGACY_2026' (Silver 0, Gold 100, Diamond 500)
+ *   + upcomingSchedule (2027-01-01: Silver 0, Gold 200, Diamond 1.000) + explicit Vietnamese transition notice.
+ * - On/After effectiveFrom (2027-01-01T00:00:00+07:00): activeSchedule = 'POLICY_2027' (Silver 0, Gold 200, Diamond 1.000).
+ *   Ignores stale legacy Firestore config tiers (100/500) unless config.tierPolicyVersion >= 2.
+ */
+export function resolveEffectiveLoyaltyTiersByDate(config = {}, nowMs = Date.now()) {
+  const cfg = config && typeof config === 'object' ? config : {};
+  const rawEff = String(cfg.tiersEffectiveFrom || cfg.webPointsEffectiveFrom || cfg.effectiveFrom || '').trim().slice(0, 10);
+  const effectiveFrom = /^\d{4}-\d{2}-\d{2}$/.test(rawEff) ? rawEff : LOYALTY_TIERS_2027_EFFECTIVE_FROM;
+  const todayVnIso = getVnTodayIso(nowMs);
+  const isPostEffectiveDate = todayVnIso >= effectiveFrom;
+
+  const hasExplicitV2Tiers = Number(cfg.tierPolicyVersion) >= 2
+    && Array.isArray(cfg.tiers)
+    && cfg.tiers.length > 0;
+
+  const policy2027Tiers = hasExplicitV2Tiers
+    ? cfg.tiers.map((t) => {
+      const k = String(t?.key || '').trim().toUpperCase();
+      const fb = DEFAULT_TIERS.find((d) => d.key === k) || DEFAULT_TIERS[0];
+      return normalizeTierEntryForSchedule(t, fb);
+    })
+    : DEFAULT_TIERS.map((d) => ({ ...d }));
+
+  const legacy2026Tiers = Array.isArray(cfg.legacyTiers) && cfg.legacyTiers.length
+    ? cfg.legacyTiers.map((t) => {
+      const k = String(t?.key || '').trim().toUpperCase();
+      const fb = LEGACY_TIERS_2026_ENRICHED.find((d) => d.key === k) || LEGACY_TIERS_2026_ENRICHED[0];
+      return normalizeTierEntryForSchedule(t, fb);
+    })
+    : LEGACY_TIERS_2026_ENRICHED.map((d) => ({ ...d }));
+
+  if (isPostEffectiveDate) {
+    return {
+      effectiveFrom,
+      todayVnIso,
+      isPostEffectiveDate: true,
+      activeSchedule: 'POLICY_2027',
+      activeTiers: policy2027Tiers,
+      upcomingSchedule: null,
+      transitionBannerVi: ''
+    };
+  }
+
+  const effDisplay = `${effectiveFrom.slice(8, 10)}/${effectiveFrom.slice(5, 7)}/${effectiveFrom.slice(0, 4)}`;
+  const legGold = legacy2026Tiers.find((t) => t.key === 'GOLD')?.minPoints ?? 100;
+  const legDiamond = legacy2026Tiers.find((t) => t.key === 'DIAMOND')?.minPoints ?? 500;
+  const newGold = policy2027Tiers.find((t) => t.key === 'GOLD')?.minPoints ?? 200;
+  const newDiamond = policy2027Tiers.find((t) => t.key === 'DIAMOND')?.minPoints ?? 1000;
+
+  return {
+    effectiveFrom,
+    todayVnIso,
+    isPostEffectiveDate: false,
+    activeSchedule: 'LEGACY_2026',
+    activeTiers: legacy2026Tiers,
+    upcomingSchedule: {
+      effectiveFrom,
+      tiers: policy2027Tiers
+    },
+    transitionBannerVi: `Ngưỡng hiện hành trước ${effDisplay}: Hạng Vàng ${legGold.toLocaleString('vi-VN')} điểm · Hạng Kim cương ${legDiamond.toLocaleString('vi-VN')} điểm. Từ ${effDisplay} áp dụng ngưỡng mới: Hạng Vàng ${newGold.toLocaleString('vi-VN')} điểm · Hạng Kim cương ${newDiamond.toLocaleString('vi-VN')} điểm (không hạ hạng đã công nhận).`
+  };
+}
+
+/**
+ * T26-M02 Wave 0 Pure Evaluator for Voucher State on Confirmed Order Cancellation:
+ * - Confirmed order full cancel OR partial cancel breaching minOrderVnd / eligible service scope
+ *   -> PENDING_REFUND_REVIEW (manual review by Founder / NV005 with mandatory reason + audit, NEVER auto-cash refund).
+ * - Confirmed order partial cancel still meeting minOrderVnd + eligible service scope -> KEEP USED.
+ * - Unconfirmed draft / web request (orderConfirmed === false) -> auto-release back to AVAILABLE (or EXPIRED).
+ */
+export function evaluateConfirmedOrderCancelVoucher(voucher = {}, {
+  orderConfirmed = true,
+  isEffectivelyFullCancel = true,
+  activeReceivableAfterCancel = 0,
+  remainingEligibleServiceTypes = [],
+  nowMs = Date.now()
+} = {}) {
+  const vc = voucher && typeof voucher === 'object' ? voucher : {};
+  const curStatus = String(vc.status || 'USED').trim().toUpperCase();
+
+  if (orderConfirmed === false) {
+    const expMs = Date.parse(String(vc.expiresAt || ''));
+    const stillValid = !vc.expiresAt || (Number.isFinite(expMs) && expMs > nowMs);
+    return {
+      nextStatus: stillValid ? 'AVAILABLE' : 'EXPIRED',
+      cancelScope: 'UNCONFIRMED_RELEASE',
+      requiresManualReview: false,
+      refundPoints: 0,
+      refundCashVnd: 0,
+      auditAction: stillValid ? 'VOUCHER_HOLD_RELEASED' : 'VOUCHER_HOLD_EXPIRED'
+    };
+  }
+
+  if (isEffectivelyFullCancel === true) {
+    return {
+      nextStatus: 'PENDING_REFUND_REVIEW',
+      cancelScope: 'FULL_CANCEL',
+      requiresManualReview: true,
+      refundPoints: 0,
+      refundCashVnd: 0,
+      auditAction: 'VOUCHER_PENDING_REFUND_REVIEW'
+    };
+  }
+
+  const minOrderVnd = Math.max(0, Number(vc.minOrderVnd ?? (String(vc.sourceType || '').toUpperCase() === 'BIRTHDAY' ? BIRTHDAY_VOUCHER_RULES.MIN_ORDER_VND : 0)) || 0);
+  const remainingVnd = Math.max(0, Math.round(Number(activeReceivableAfterCancel) || 0));
+  if (minOrderVnd > 0 && remainingVnd < minOrderVnd) {
+    return {
+      nextStatus: 'PENDING_REFUND_REVIEW',
+      cancelScope: 'PARTIAL_CANCEL_BREACH_MIN_ORDER',
+      requiresManualReview: true,
+      refundPoints: 0,
+      refundCashVnd: 0,
+      auditAction: 'VOUCHER_PENDING_REFUND_REVIEW'
+    };
+  }
+
+  const requiredTypes = Array.isArray(vc.eligibleServiceTypes) && vc.eligibleServiceTypes.length
+    ? vc.eligibleServiceTypes.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
+    : (String(vc.sourceType || '').toUpperCase() === 'BIRTHDAY' ? Array.from(BIRTHDAY_VOUCHER_RULES.ELIGIBLE_SERVICE_TYPES) : []);
+  if (requiredTypes.length > 0 && Array.isArray(remainingEligibleServiceTypes)) {
+    const remNorm = remainingEligibleServiceTypes.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+    const hasEligible = remNorm.some((t) => requiredTypes.includes(t));
+    if (!hasEligible) {
+      return {
+        nextStatus: 'PENDING_REFUND_REVIEW',
+        cancelScope: 'PARTIAL_CANCEL_INELIGIBLE_SERVICE',
+        requiresManualReview: true,
+        refundPoints: 0,
+        refundCashVnd: 0,
+        auditAction: 'VOUCHER_PENDING_REFUND_REVIEW'
+      };
+    }
+  }
+
+  return {
+    nextStatus: curStatus === 'PENDING_REFUND_REVIEW' ? 'PENDING_REFUND_REVIEW' : 'USED',
+    cancelScope: 'PARTIAL_CANCEL_STILL_ELIGIBLE',
+    requiresManualReview: false,
+    refundPoints: 0,
+    refundCashVnd: 0,
+    auditAction: 'VOUCHER_KEEP_USED_PARTIAL_CANCEL'
+  };
+}
+
+/**
+ * T26-M02 Wave 0 Atomic Firestore Transaction Helper:
+ * Moves an order's consumed CTV voucher to PENDING_REFUND_REVIEW inside the same Firestore transaction
+ * as order cancellation (handleConfirmCancel), handling double-cancel & quick orders cleanly (100% idempotent).
+ */
+export async function transitionOrderVoucherToPendingRefundInTx(tx, env, {
+  orderDoc = {},
+  isEffectivelyFullCancel = true,
+  activeReceivableAfterCancel = 0,
+  remainingEligibleServiceTypes = [],
+  actor = {},
+  reason = '',
+  dataEnv = '',
+  nowMs = Date.now(),
+  nowIso = ''
+} = {}) {
+  const ord = orderDoc && typeof orderDoc === 'object' ? orderDoc : {};
+  const rawCode = String(
+    ord.ctvVoucherCode
+    || ord.appliedVoucherCode
+    || ord.voucherCode
+    || ord.appliedOffer?.voucherCode
+    || ord.loyaltyVoucherCode
+    || ''
+  ).trim().toUpperCase();
+  if (!rawCode) {
+    return { hasVoucher: false, transitioned: false, voucherCode: '', nextStatus: '' };
+  }
+
+  const envTag = (dataEnv || ord.dataEnv) === 'pilot' ? 'pilot' : 'live';
+  const orderCode = String(ord.orderCode || ord.id || '').trim();
+  const vcDocId = buildPilotIsolatedDocId(rawCode, envTag);
+  const vcDocName = fsDocName(env, 'ctv_vouchers', vcDocId);
+  const snapMap = await tx.batchGet([vcDocName]);
+  const vcSnap = snapMap.get(vcDocName);
+  if (!vcSnap || !vcSnap.exists || !vcSnap.data) {
+    return { hasVoucher: true, transitioned: false, notFound: true, voucherCode: rawCode, nextStatus: '' };
+  }
+
+  const vcData = vcSnap.data;
+  const curStatus = String(vcData.status || '').trim().toUpperCase();
+  const tsIso = nowIso || new Date(nowMs).toISOString();
+
+  // Strictly idempotent if already moved to PENDING_REFUND_REVIEW (or already reviewed) for this order
+  if (
+    curStatus === 'PENDING_REFUND_REVIEW'
+    && String(vcData.pendingRefundOrderCode || vcData.usedOrderCode || '').trim() === orderCode
+  ) {
+    return {
+      hasVoucher: true,
+      transitioned: false,
+      alreadyPendingReview: true,
+      voucherCode: rawCode,
+      nextStatus: 'PENDING_REFUND_REVIEW'
+    };
+  }
+  if (curStatus === 'REFUNDED' || curStatus === 'REVOKED' || curStatus === 'VOIDED') {
+    return {
+      hasVoucher: true,
+      transitioned: false,
+      alreadyResolved: true,
+      voucherCode: rawCode,
+      nextStatus: curStatus
+    };
+  }
+
+  const evalRes = evaluateConfirmedOrderCancelVoucher(vcData, {
+    orderConfirmed: true,
+    isEffectivelyFullCancel,
+    activeReceivableAfterCancel,
+    remainingEligibleServiceTypes,
+    nowMs
+  });
+
+  if (evalRes.nextStatus !== 'PENDING_REFUND_REVIEW') {
+    return {
+      hasVoucher: true,
+      transitioned: false,
+      voucherCode: rawCode,
+      nextStatus: evalRes.nextStatus,
+      cancelScope: evalRes.cancelScope
+    };
+  }
+
+  const actorEmail = String(actor?.email || '').trim().toLowerCase();
+  const cleanReason = String(reason || '').trim().slice(0, 300);
+
+  const nextVoucherDoc = {
+    ...vcData,
+    status: 'PENDING_REFUND_REVIEW',
+    previousStatusBeforeRefundReview: curStatus || 'USED',
+    pendingRefundReviewAt: tsIso,
+    pendingRefundOrderCode: orderCode,
+    pendingRefundCancelScope: evalRes.cancelScope,
+    pendingRefundReason: cleanReason || 'Hủy đơn hàng đã xác nhận',
+    pendingRefundRequestedBy: actorEmail,
+    refundCashVnd: 0,
+    updatedAt: tsIso
+  };
+  if (typeof tx.update === 'function' && vcSnap.updateTime) {
+    tx.set('ctv_vouchers', vcDocId, nextVoucherDoc, { currentUpdateTime: vcSnap.updateTime });
+  } else {
+    tx.set('ctv_vouchers', vcDocId, nextVoucherDoc);
+  }
+
+  const auditId = cleanLoyaltyDocId(`vcref_${envTag}_${orderCode || 'ord'}_${rawCode}`);
+  tx.set('ops_audit_logs', auditId, {
+    id: auditId,
+    dataEnv: envTag,
+    action: 'VOUCHER_PENDING_REFUND_REVIEW',
+    targetType: 'ctv_voucher',
+    targetId: vcDocId,
+    voucherCode: rawCode,
+    orderCode,
+    ctvUid: String(vcData.ctvUid || ord.ctvUid || ''),
+    cancelScope: evalRes.cancelScope,
+    reason: cleanReason || 'Hủy đơn hàng đã xác nhận',
+    actorEmail,
+    refundCashVnd: 0,
+    createdAt: tsIso
+  });
+
+  return {
+    hasVoucher: true,
+    transitioned: true,
+    voucherCode: rawCode,
+    voucherDocId: vcDocId,
+    nextStatus: 'PENDING_REFUND_REVIEW',
+    cancelScope: evalRes.cancelScope,
+    auditId
+  };
+}
+
+/**
+ * T26-M02 Wave 0 Pure Projection for Sales QR Tingee Monthly Reward:
+ * 1 point per eligible Tingee QR paid order (max 1/order), 100 pts = 100,000 VND, remainder carried forward.
+ * Strictly isolated from CTV voucher/loyalty wallet and NEVER subject to 5% year-end retention.
+ */
+export function projectSalesQrTingeeMonthlyReward({
+  summaryDoc = {},
+  ledgerDocs = [],
+  periodKey = '',
+  staffId = ''
+} = {}) {
+  const sum = summaryDoc && typeof summaryDoc === 'object' ? summaryDoc : {};
+  const rows = Array.isArray(ledgerDocs) ? ledgerDocs : [];
+  const normPeriod = String(periodKey || sum.periodKey || '').trim().slice(0, 7);
+  const normStaff = String(staffId || sum.staffId || sum.staffCode || '').trim().toUpperCase();
+
+  let qrOrdersCount = 0;
+  let qrPointsEarnedThisPeriod = 0;
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const rowPeriod = String(row.periodKey || row.createdAt || '').trim().slice(0, 7);
+    if (normPeriod && rowPeriod && rowPeriod !== normPeriod) continue;
+    const delta = Math.round(Number(row.pointsDelta ?? row.points ?? 0) || 0);
+    if (delta > 0) {
+      qrOrdersCount += 1;
+      qrPointsEarnedThisPeriod += delta;
+    } else if (delta < 0 && String(row.type || '').toUpperCase().includes('REVERSAL')) {
+      qrPointsEarnedThisPeriod += delta;
+    }
+  }
+  qrPointsEarnedThisPeriod = Math.max(0, qrPointsEarnedThisPeriod);
+
+  const hasExplicitCarryIn = sum.qrPointsCarryIn !== undefined && sum.qrPointsCarryIn !== null;
+  const qrPointsCarryIn = hasExplicitCarryIn
+    ? Math.max(0, Math.floor(Number(sum.qrPointsCarryIn) || 0))
+    : Math.max(0, Math.floor(Number(sum.availablePoints ?? sum.pointsBalance ?? 0) || 0) - qrPointsEarnedThisPeriod);
+
+  const qrPointsTotalAvailable = rows.length > 0 || hasExplicitCarryIn
+    ? Math.max(0, qrPointsCarryIn + qrPointsEarnedThisPeriod)
+    : Math.max(0, Math.floor(Number(sum.availablePoints ?? sum.pointsBalance ?? 0) || 0));
+
+  const closure = computeSalesPayoutClosure(qrPointsTotalAvailable);
+  return {
+    staffId: normStaff,
+    periodKey: normPeriod,
+    qrOrdersCount: qrOrdersCount || Math.max(0, Math.floor(Number(sum.qrOrdersCount) || 0)),
+    qrPointsEarnedThisPeriod,
+    qrPointsCarryIn,
+    qrPointsTotalAvailable: closure.availablePoints,
+    qrPointsRedeemed: closure.pointsRedeemed,
+    qrPayoutVnd: closure.payoutVnd,
+    qrPointsCarryOut: closure.carriedForwardPoints,
+    expenseGroup: 'MARKETING_EXPENSE',
+    deductedFromCommission: false,
+    subjectToRetention5Pct: false
+  };
+}

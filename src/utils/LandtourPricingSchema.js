@@ -1001,3 +1001,85 @@ export function detectLandtourFreeInfantPolicy(tour) {
   }
   return { hasFreeInfant: false, condition: '', label: 'Em bé' };
 }
+
+/* ============================================================================
+ * v6.10.9 (Thẻ 26 #4 / T26-M04 — Wave 0 Canonical 3-Block Landtour Normalizer)
+ * - Strictly separates Bao gồm (includes) | Không bao gồm (excludes) | Ghi chú & lưu ý (notes)
+ * - Hides unconfirmed placeholder lines (4.1 A) without moving lines across sections (4.2 A)
+ * - Never duplicates notes into childPolicy / surcharges for LANDTOUR_DN_CHUAN_MOI (gid=878309545)
+ * ============================================================================ */
+
+const UNCONFIRMED_LANDTOUR_PLACEHOLDER_RE = /^(?:ch[ưu]a\s*x[áa]c\s*nh[ậa]n\s*danh\s*s[áa]ch\s*ri[êe]ng(?:\s*c[ủu]a\s*ch[ưu][ơo]ng\s*tr[ìi]nh)?|ch[ưu]a\s*x[áa]c\s*nh[ậa]n|đang\s*c[ậa]p\s*nh[ậa]t)$/iu;
+
+function stripLandtourBulletPrefix(rawLine) {
+  return String(rawLine || '')
+    .normalize('NFC')
+    .replace(/^\s*(?:[\u2022\u25AA\u25CF\u25E6\u2023\u2219]+|[-–—*]+|\+)\s*/u, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function splitCleanLandtourBlockLines(rawVal) {
+  const joined = Array.isArray(rawVal) ? rawVal.join('\n') : String(rawVal || '');
+  if (!joined.trim()) return [];
+  const out = [];
+  const seen = new Set();
+  for (const rawLine of joined.split(/\r?\n/)) {
+    const clean = stripLandtourBulletPrefix(rawLine);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * True when a Landtour bullet line is an unconfirmed placeholder from the canonical Sheet
+ * (e.g. "Chưa xác nhận danh sách riêng của chương trình" on Ngũ Hành Sơn – Hội An).
+ */
+export function isUnconfirmedLandtourPlaceholder(line) {
+  const clean = stripLandtourBulletPrefix(line);
+  if (!clean) return true;
+  return UNCONFIRMED_LANDTOUR_PLACEHOLDER_RE.test(clean);
+}
+
+/**
+ * Normalizes the 3 independent policy blocks for a Landtour record:
+ * - For canonical LANDTOUR_DN_CHUAN_MOI (gid=878309545): returns ONLY 3 independent arrays
+ *   (includes | excludes | notes), hides unconfirmed placeholders in excludes, keeps lines
+ *   verbatim in their original Sheet section, and clears duplicated childPolicy / surcharges.
+ * - For non-canonical legacy tours: preserves includes, excludes, childPolicy, surcharges, notes.
+ */
+export function normalizeCanonicalLandtourBlocks(lt) {
+  const rec = lt && typeof lt === 'object' ? lt : {};
+  const isCanonicalSource = Boolean(
+    rec.canonicalSource === 'LANDTOUR_DN_CHUAN_MOI'
+    || String(rec.sourceGid || '') === String(CANONICAL_LANDTOUR_DN_TAB_GID)
+  );
+  const includes = splitCleanLandtourBlockLines(rec.includes);
+  const excludes = splitCleanLandtourBlockLines(rec.excludes)
+    .filter((ln) => !isUnconfirmedLandtourPlaceholder(ln));
+  const notes = splitCleanLandtourBlockLines(rec.notes);
+
+  if (isCanonicalSource) {
+    return {
+      isCanonicalSource: true,
+      includes,
+      excludes,
+      notes,
+      childPolicy: [],
+      surcharges: []
+    };
+  }
+
+  return {
+    isCanonicalSource: false,
+    includes,
+    excludes,
+    notes,
+    childPolicy: splitCleanLandtourBlockLines(rec.childPolicy),
+    surcharges: splitCleanLandtourBlockLines(rec.surcharges)
+  };
+}
