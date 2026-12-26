@@ -453,7 +453,9 @@ export const OPS_LOYALTY_STATES = Object.freeze({
   PENDING_CREDIT: 'PENDING_CREDIT',
   CREDITED: 'CREDITED',
   REVERSAL_PENDING_REVIEW: 'REVERSAL_PENDING_REVIEW',
-  ADJUSTMENT_PENDING: 'ADJUSTMENT_PENDING'
+  ADJUSTMENT_PENDING: 'ADJUSTMENT_PENDING',
+  LOCKED_NO_POINTS: 'LOCKED_NO_POINTS',
+  REVOKED: 'REVOKED'
 });
 
 export const OPS_LOYALTY_SHORT_CODES = Object.freeze({
@@ -461,7 +463,9 @@ export const OPS_LOYALTY_SHORT_CODES = Object.freeze({
   PENDING_CREDIT: 'PC',
   CREDITED: 'CR',
   REVERSAL_PENDING_REVIEW: 'GR',
-  ADJUSTMENT_PENDING: 'AP'
+  ADJUSTMENT_PENDING: 'AP',
+  LOCKED_NO_POINTS: 'LK',
+  REVOKED: 'RV'
 });
 
 export const OPS_FOUNDER_CC = 'founder@timestravel.vn';
@@ -2229,6 +2233,10 @@ export function buildDeterministicNotificationId(eventId, recipientKey, eventTyp
 }
 
 export const LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL = 'dieuhanh.timestravel@gmail.com';
+export const LAN_ANH_STAFF_ID = 'NV005';
+export const TAX_ACCOUNTANT_STAFF_ID = 'NV006';
+export const PAYMENT_ACCOUNTANT_STAFF_ID = 'NV007';
+export const FOUNDER_SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 
 export function isLanAnhInternalAccountant(actorOrEmail) {
   const email = typeof actorOrEmail === 'string'
@@ -2241,6 +2249,116 @@ export function isLanAnhInternalAccountant(actorOrEmail) {
     if (roleText.includes('noi bo') || roleText.includes('nội bộ')) return true;
   }
   return false;
+}
+
+/**
+ * v6.10.7 (T25-M04 & T25-M07 — Wave 0 Unified Strict RBAC):
+ * Identifies ONLY Lan Anh General Accountant (NV005) — NEVER matches Founder/SuperAdmin,
+ * NV006 Tax, NV007 Payment, Sales, Manager, Pilot Persona, or broad perms.ops_finance.
+ * - On live: strictly requires staffId === 'NV005' OR permissions.explicitLanAnhVoucherCreator === true.
+ * - On pilot: also matches PILOT_ONLY_ACCOUNTANT_EMAIL (dieuhanh.timestravel@gmail.com).
+ */
+export function isLanAnhGeneralAccountant(actor, opts = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.pilotPersonaActive || actor.isPersonaPreview === true || actor.isPersonaReadOnly === true) return false;
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return false;
+  if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return false;
+  const subrole = String(actor.accountingSubrole || '').trim().toLowerCase();
+  if (subrole === 'accountant_tax' || subrole === 'accountant_payment') return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (['super_admin', 'founder', 'manager', 'ops_manager', 'agm', 'director', 'team_lead', 'sales', 'product', 'operator', 'ctv', 'accountant_tax', 'accountant_payment', 'ops_vat_only', 'ops_payment_only'].includes(role)) {
+    return false;
+  }
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  if (staffId === TAX_ACCOUNTANT_STAFF_ID || staffId === PAYMENT_ACCOUNTANT_STAFF_ID) return false;
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  if (perms.ops_vat_only === true || perms.col_BK === true || perms.ops_payment_only === true || perms.col_BL === true) {
+    return false;
+  }
+  if (staffId === LAN_ANH_STAFF_ID || perms.explicitLanAnhVoucherCreator === true) {
+    return true;
+  }
+  const dataEnv = String(opts?.dataEnv || actor.dataEnv || 'pilot').trim().toLowerCase();
+  const email = String(actor.email || '').trim().toLowerCase();
+  if (dataEnv !== 'live' && email === LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * v6.10.7: Strict real Founder / SuperAdmin check (excludes Pilot Persona preview & accountants).
+ */
+export function canActorActAsFounder(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.pilotPersonaActive || actor.isPersonaPreview === true || actor.isPersonaReadOnly === true) return false;
+  if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true || actor.isGeneralAccountant === true) return false;
+  const email = String(actor.email || '').trim().toLowerCase();
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return Boolean(
+    actor.isSuperAdmin === true
+    || email === FOUNDER_SUPER_ADMIN_EMAIL
+    || role === 'super_admin'
+    || role === 'founder'
+    || actor.isFounderViewer === true
+  );
+}
+
+/**
+ * v6.10.7 (T25-M04): ONLY Lan Anh (NV005) can create outside-order PT / PC vouchers.
+ */
+export function canActorCreateOutsideVoucher(actor, opts = {}) {
+  return isLanAnhGeneralAccountant(actor, opts);
+}
+
+/**
+ * v6.10.7 (T25-M04): ONLY real Founder can approve/reject outside-order PC vouchers.
+ */
+export function canActorApproveOutsidePaymentVoucher(actor) {
+  return canActorActAsFounder(actor);
+}
+
+/**
+ * v6.10.7 (T25-M04): ONLY Phuong Linh Payment Accountant (NV007) can execute payment & upload UNC
+ * for Founder-approved outside-order PC vouchers (marks transferred_waiting_statement, NEVER paid).
+ */
+export function canActorDisburseApprovedPc(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.pilotPersonaActive || actor.isPersonaPreview === true || actor.isPersonaReadOnly === true) return false;
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return false;
+  if (actor.isTaxAccountant === true || actor.isGeneralAccountant === true) return false;
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  if (staffId === LAN_ANH_STAFF_ID || staffId === TAX_ACCOUNTANT_STAFF_ID) return false;
+  const subrole = String(actor.accountingSubrole || '').trim().toLowerCase();
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  return Boolean(
+    actor.isPaymentAccountant === true
+    || staffId === PAYMENT_ACCOUNTANT_STAFF_ID
+    || subrole === 'accountant_payment'
+    || role === 'accountant_payment'
+    || role === 'ops_payment_only'
+    || role === 'payment_accountant'
+    || perms.ops_payment_only === true
+    || perms.col_BL === true
+  );
+}
+
+/**
+ * v6.10.7 (T25-M07): ONLY Founder or Lan Anh (NV005, when not explicitly revoked by Founder)
+ * can Lock / Unlock / Revoke CTV order loyalty points from Order Detail 3-dot menu.
+ */
+export function canActorLockCtvOrderLoyalty(actor, opts = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.pilotPersonaActive || actor.isPersonaPreview === true || actor.isPersonaReadOnly === true) return false;
+  if (canActorActAsFounder(actor)) return true;
+  if (!isLanAnhGeneralAccountant(actor, opts)) return false;
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  if (actor.canLockCtvOrderLoyalty === false || perms.canLockCtvOrderLoyalty === false) return false;
+  if (opts?.requireExplicitFlag === true) {
+    return actor.canLockCtvOrderLoyalty === true || perms.canLockCtvOrderLoyalty === true;
+  }
+  return true;
 }
 
 export function canReceiveDepositReminder(actor) {

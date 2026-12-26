@@ -32,7 +32,13 @@ import {
   computeOrderCodeReturnState,
   formatPaymentMethodVi,
   sanitizeEmailSignatureHtml,
-  validateImageMagicBytes
+  validateImageMagicBytes,
+  isLanAnhGeneralAccountant,
+  canActorActAsFounder,
+  canActorCreateOutsideVoucher,
+  canActorApproveOutsidePaymentVoucher,
+  canActorDisburseApprovedPc,
+  canActorLockCtvOrderLoyalty
 } from './opsSchema.js';
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
@@ -919,6 +925,81 @@ export function sanitizeOrderPayloadForActor(record, actor) {
   return stripRestrictedFieldsForAccountingSubrole(record, actor);
 }
 
+/**
+ * 8. v6.10.7 (Thẻ 25 #4 & #7 — Wave 0 HTTP RBAC Guards for Outside Vouchers & Order CTV Loyalty Lock)
+ */
+export function assertOutsideVoucherCreator(actor, corsHeaders = {}, opts = {}) {
+  if (!actor || typeof actor !== 'object') {
+    return new Response(JSON.stringify({ ok: false, error: 'AUTH_REQUIRED', message: 'Vui lòng đăng nhập để tiếp tục.' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
+    });
+  }
+  if (canActorCreateOutsideVoucher(actor, opts)) return null;
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: 'OUTSIDE_VOUCHER_CREATOR_FORBIDDEN',
+      message: 'Chỉ Kế toán tổng hợp Lan Anh (NV005) mới có quyền lập phiếu thu/chi ngoài đơn.'
+    }),
+    { status: 403, headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) } }
+  );
+}
+
+export function assertFounderPaymentApprover(actor, corsHeaders = {}) {
+  if (!actor || typeof actor !== 'object') {
+    return new Response(JSON.stringify({ ok: false, error: 'AUTH_REQUIRED', message: 'Vui lòng đăng nhập để tiếp tục.' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
+    });
+  }
+  if (canActorApproveOutsidePaymentVoucher(actor)) return null;
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: 'PAYMENT_VOUCHER_APPROVAL_FOUNDER_ONLY',
+      message: 'Chỉ Founder mới có quyền duyệt hoặc từ chối phiếu chi ngoài đơn.'
+    }),
+    { status: 403, headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) } }
+  );
+}
+
+export function assertApprovedPcDisburser(actor, corsHeaders = {}) {
+  if (!actor || typeof actor !== 'object') {
+    return new Response(JSON.stringify({ ok: false, error: 'AUTH_REQUIRED', message: 'Vui lòng đăng nhập để tiếp tục.' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
+    });
+  }
+  if (canActorDisburseApprovedPc(actor)) return null;
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: 'PAYMENT_DISBURSEMENT_NV007_ONLY',
+      message: 'Chỉ Kế toán thanh toán Phương Linh (NV007) mới có quyền thực hiện chuyển tiền và tải UNC cho phiếu chi đã duyệt.'
+    }),
+    { status: 403, headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) } }
+  );
+}
+
+export function assertOrderLoyaltyLocker(actor, corsHeaders = {}, opts = {}) {
+  if (!actor || typeof actor !== 'object') {
+    return new Response(JSON.stringify({ ok: false, error: 'AUTH_REQUIRED', message: 'Vui lòng đăng nhập để tiếp tục.' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
+    });
+  }
+  if (canActorLockCtvOrderLoyalty(actor, opts)) return null;
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: 'ORDER_LOYALTY_LOCK_FORBIDDEN',
+      message: 'Chỉ Founder hoặc Kế toán tổng hợp Lan Anh (NV005) được cấp quyền mới được khóa, mở khóa hoặc thu hồi điểm tích lũy đơn hàng.'
+    }),
+    { status: 403, headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) } }
+  );
+}
+
 export {
   ACCOUNTING_SUBROLES,
   resolveAccountingSubrole,
@@ -933,5 +1014,11 @@ export {
   computeOrderCodeReturnState,
   formatPaymentMethodVi,
   sanitizeEmailSignatureHtml,
-  validateImageMagicBytes
+  validateImageMagicBytes,
+  isLanAnhGeneralAccountant,
+  canActorActAsFounder,
+  canActorCreateOutsideVoucher,
+  canActorApproveOutsidePaymentVoucher,
+  canActorDisburseApprovedPc,
+  canActorLockCtvOrderLoyalty
 };

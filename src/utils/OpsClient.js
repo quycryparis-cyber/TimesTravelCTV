@@ -1155,4 +1155,44 @@ export class OpsClient {
     const f = filter && typeof filter === 'object' ? { ...filter } : {};
     return this._request('/api/ops-reports', { method: 'POST', body: { action: 'role_dashboard_v696', ...f } });
   }
+
+  // v6.10.7 (Thẻ 25 Đợt 2 — #4 Outside Vouchers RBAC + Reconcile Dynamic Header & #7 Loyalty Lock/Birthday/Impact)
+  approvePaymentVoucher(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'approve_payment_voucher', ...p } });
+  }
+  markPcTransferred(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-vouchers', { method: 'POST', body: { action: 'mark_pc_transferred', ...p } });
+  }
+  probeReconcile2027Headers(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-reconcile', { method: 'POST', body: { action: 'probe_reconcile_2027_headers', ...p } });
+  }
+  lockOrderCtvLoyalty(orderCode, reason = '') {
+    return this._request('/api/ops-orders', {
+      method: 'POST',
+      body: { action: 'lock_order_ctv_loyalty', orderCode, reason }
+    });
+  }
+  unlockOrderCtvLoyalty(orderCode, reason = '') {
+    return this._request('/api/ops-orders', {
+      method: 'POST',
+      body: { action: 'unlock_order_ctv_loyalty', orderCode, reason }
+    });
+  }
+  revokeOrderCtvLoyalty(orderCode, reason = '') {
+    return this._request('/api/ops-orders', {
+      method: 'POST',
+      body: { action: 'revoke_order_ctv_loyalty', orderCode, reason }
+    });
+  }
+  getLoyaltyThresholdImpactReport(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/loyalty-ledger', { method: 'POST', body: { action: 'threshold_impact_report', ...f } });
+  }
+  issueBirthdayVoucher(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/loyalty-ledger', { method: 'POST', body: { action: 'issue_birthday_voucher', ...p } });
+  }
 }

@@ -3166,3 +3166,333 @@ export function createLockedPeriodAdjustment({
     createdAt: nowIso
   };
 }
+
+/* ============================================================================
+ * v6.10.7 (Thẻ 25 #4 — Wave 0 Outside-Order Voucher Workflow + 3-Step Fail-Closed
+ * Header Handshake & Formula-Cell Guard for 4 Tabs of 'Đối soát 2027')
+ * ============================================================================ */
+
+export const OUTSIDE_PC_APPROVAL_STATUSES = Object.freeze({
+  PENDING_APPROVAL: 'pending_approval',
+  APPROVED_WAITING_PAYMENT: 'approved_waiting_payment',
+  REJECTED: 'rejected'
+});
+
+export const OUTSIDE_PC_DISBURSEMENT_STATUSES = Object.freeze({
+  UNPAID: 'unpaid',
+  TRANSFERRED_WAITING_STATEMENT: 'transferred_waiting_statement',
+  MATCHED_PAID: 'matched_paid'
+});
+
+export const OUTSIDE_VOUCHER_STATUS_LABELS = Object.freeze({
+  pending_approval: 'Chờ Founder duyệt',
+  approved_waiting_payment: 'Chờ thanh toán',
+  rejected: 'Từ chối duyệt',
+  unpaid: 'Chưa chuyển tiền',
+  transferred_waiting_statement: 'Đã chuyển – chờ sao kê',
+  matched_paid: 'Đã chi (khớp sao kê)',
+  waiting_statement: 'Chờ sao kê'
+});
+
+export function colIndexToLetter(zeroBasedIndex) {
+  let n = Math.floor(Number(zeroBasedIndex));
+  if (!Number.isFinite(n) || n < 0) return '';
+  let out = '';
+  while (n >= 0) {
+    out = String.fromCharCode((n % 26) + 65) + out;
+    n = Math.floor(n / 26) - 1;
+  }
+  return out;
+}
+
+export function colLetterToIndex(colLetter) {
+  const s = String(colLetter || '').trim().toUpperCase().replace(/[^A-Z]/g, '');
+  if (!s) return -1;
+  let idx = 0;
+  for (let i = 0; i < s.length; i++) {
+    idx = idx * 26 + (s.charCodeAt(i) - 64);
+  }
+  return idx - 1;
+}
+
+function foldSheetHeaderText(raw) {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Semantic header matcher specs for the 4 real tabs of 'Đối soát 2027':
+ *   - TK công ty (standard): NỘI DUNG=I, BÚT TOÁN=J, confirm=L, suggest=M, category=N, note=O, webVoucherCode=U
+ *   - TK PL (2-row merged header): confirm=W, suggest=X, category=Y, note=Z, webVoucherCode=AC, webSyncStatus=AD
+ *   - TK NTS & Nguồn khác (standard layout)
+ */
+export const RECONCILE_2027_DYNAMIC_HEADER_SPECS = Object.freeze({
+  confirmCol: Object.freeze({
+    required: true,
+    aliases: Object.freeze(['MA XAC NHAN', 'MA DON XAC NHAN', 'MA BOOKING XAC NHAN', 'MA XAC NHAN DON', 'XAC NHAN MA', 'MA DON CHOT']),
+    defaultColByLayout: Object.freeze({ STANDARD: 'L', PL: 'W' })
+  }),
+  suggestCol: Object.freeze({
+    required: false,
+    readonly: true,
+    aliases: Object.freeze(['GOI Y', 'MA GOI Y', 'GOI Y MA', 'GOI Y TU DONG']),
+    defaultColByLayout: Object.freeze({ STANDARD: 'M', PL: 'X' })
+  }),
+  categoryCol: Object.freeze({
+    required: true,
+    aliases: Object.freeze(['MUC THU CHI', 'PHAN LOAI', 'PHAN LOAI THU CHI', 'HANG MUC', 'LOAI THU CHI', 'MUC']),
+    defaultColByLayout: Object.freeze({ STANDARD: 'N', PL: 'Y' })
+  }),
+  noteCol: Object.freeze({
+    required: true,
+    aliases: Object.freeze(['GHI CHU', 'GHI CHU KE TOAN', 'DIEN GIAI BO SUNG', 'NOTE']),
+    defaultColByLayout: Object.freeze({ STANDARD: 'O', PL: 'Z' })
+  }),
+  descriptionCol: Object.freeze({
+    required: false,
+    readonly: true,
+    aliases: Object.freeze(['NOI DUNG', 'NOI DUNG CK', 'NOI DUNG GIAO DICH', 'DIEN GIAI']),
+    defaultColByLayout: Object.freeze({ STANDARD: 'I', PL: 'I' })
+  }),
+  journalCol: Object.freeze({
+    required: false,
+    readonly: true,
+    aliases: Object.freeze(['BUT TOAN', 'SO BUT TOAN', 'MA BUT TOAN', 'MA GD']),
+    defaultColByLayout: Object.freeze({ STANDARD: 'J', PL: 'J' })
+  }),
+  webVoucherCodeCol: Object.freeze({
+    required: false,
+    aliases: Object.freeze(['MA PHIEU THU', 'MA PHIEU WEB', 'MA PHIEU THU CHI', 'SO PHIEU WEB', 'MA PT PC']),
+    defaultColByLayout: Object.freeze({ STANDARD: 'U', PL: 'AC' })
+  }),
+  webSyncStatusCol: Object.freeze({
+    required: false,
+    aliases: Object.freeze(['TRANG THAI DONG BO', 'TRANG THAI WEB', 'DONG BO WEB']),
+    defaultColByLayout: Object.freeze({ STANDARD: 'V', PL: 'AD' })
+  })
+});
+
+/**
+ * Step 1 & Step 2 of the 3-Step Fail-Closed Header Handshake for 'Đối soát 2027'.
+ * Accepts 1 or 2 header rows (handles merged 2-row headers on 'TK PL').
+ * Blocks with 409 SHEET_HEADER_DRIFT_BLOCKED whenever a required header is missing
+ * or ambiguously duplicated across multiple columns.
+ */
+export function resolveReconcile2027DynamicHeaders(headerRows = [], {
+  tabName = '',
+  requiredKeys = ['confirmCol', 'categoryCol', 'noteCol']
+} = {}) {
+  const rows = Array.isArray(headerRows) && Array.isArray(headerRows[0])
+    ? headerRows.slice(0, 3)
+    : (Array.isArray(headerRows) ? [headerRows] : []);
+  const maxCols = rows.reduce((mx, r) => Math.max(mx, Array.isArray(r) ? r.length : 0), 0);
+  if (maxCols === 0) {
+    return {
+      ok: false,
+      status: 409,
+      errorCode: 'SHEET_HEADER_DRIFT_BLOCKED',
+      tabName,
+      missingHeaders: [...requiredKeys],
+      duplicateHeaders: [],
+      columns: {},
+      message: `Không đọc được dòng tiêu đề của tab "${tabName || 'Đối soát 2027'}" — tạm khóa ghi để bảo vệ dữ liệu.`
+    };
+  }
+
+  // Combine 1-2 header rows per column (keeping distinct row labels for merged headers like TK PL)
+  const colHeaders = [];
+  for (let c = 0; c < maxCols; c++) {
+    const parts = [];
+    for (const row of rows) {
+      const val = foldSheetHeaderText(row?.[c] ?? '');
+      if (val && !parts.includes(val)) parts.push(val);
+    }
+    colHeaders.push({
+      index: c,
+      letter: colIndexToLetter(c),
+      parts,
+      combined: parts.join(' ').trim()
+    });
+  }
+
+  const matched = {};
+  const duplicateHeaders = [];
+  const missingHeaders = [];
+
+  for (const [key, spec] of Object.entries(RECONCILE_2027_DYNAMIC_HEADER_SPECS)) {
+    const exactHits = [];
+    const fuzzyHits = [];
+    for (const col of colHeaders) {
+      if (!col.combined) continue;
+      const isExact = spec.aliases.some((alias) => col.parts.includes(alias) || col.combined === alias);
+      if (isExact) {
+        exactHits.push(col);
+      } else {
+        const isFuzzy = spec.aliases.some((alias) => alias.length >= 6 && (col.combined.includes(alias) || col.parts.some((p) => p.includes(alias))));
+        if (isFuzzy) fuzzyHits.push(col);
+      }
+    }
+    const hits = exactHits.length > 0 ? exactHits : fuzzyHits;
+    if (hits.length === 1) {
+      matched[key] = hits[0].letter;
+    } else if (hits.length > 1) {
+      duplicateHeaders.push({
+        key,
+        columns: hits.map((h) => h.letter),
+        labels: hits.map((h) => h.combined)
+      });
+    } else if (requiredKeys.includes(key)) {
+      missingHeaders.push(key);
+    }
+  }
+
+  if (missingHeaders.length > 0 || duplicateHeaders.length > 0) {
+    return {
+      ok: false,
+      status: 409,
+      errorCode: 'SHEET_HEADER_DRIFT_BLOCKED',
+      tabName,
+      missingHeaders,
+      duplicateHeaders,
+      columns: matched,
+      message: `Tiêu đề tab "${tabName || 'Đối soát 2027'}" bị thiếu hoặc trùng cột (${missingHeaders.join(', ') || duplicateHeaders.map((d) => d.key).join(', ')}) — hệ thống chặn ghi Fail-Closed để tránh lệch cột.`
+    };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    errorCode: '',
+    tabName,
+    missingHeaders: [],
+    duplicateHeaders: [],
+    columns: matched,
+    message: ''
+  };
+}
+
+/**
+ * Step 3 of the 3-Step Fail-Closed Header Handshake: Formula-Cell Guard.
+ * Inspects sample data rows fetched with valueRenderOption=FORMULA.
+ * Blocks writing to ANY target column that contains a cell starting with '='.
+ */
+export function guardReconcile2027FormulaCells(formulaSampleRows = [], targetCols = [], { tabName = '' } = {}) {
+  const rows = Array.isArray(formulaSampleRows) ? formulaSampleRows : [];
+  const cols = Array.isArray(targetCols) ? targetCols : Object.values(targetCols || {});
+  const blockedColumns = [];
+
+  for (const rawCol of cols) {
+    const letter = String(rawCol || '').trim().toUpperCase();
+    const idx = colLetterToIndex(letter);
+    if (idx < 0) continue;
+    for (let r = 0; r < rows.length; r++) {
+      const cell = rows[r]?.[idx];
+      if (typeof cell === 'string' && cell.trim().startsWith('=')) {
+        blockedColumns.push({
+          col: letter,
+          sampleRowIndex: r,
+          formulaPreview: cell.trim().slice(0, 60)
+        });
+        break;
+      }
+    }
+  }
+
+  if (blockedColumns.length > 0) {
+    return {
+      ok: false,
+      status: 409,
+      errorCode: 'SHEET_FORMULA_CELL_PROTECTED',
+      tabName,
+      blockedColumns,
+      message: `Phát hiện cột công thức (${blockedColumns.map((b) => b.col).join(', ')}) trên tab "${tabName || 'Đối soát 2027'}" — chặn ghi đè để bảo vệ công thức bảng tính.`
+    };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    errorCode: '',
+    tabName,
+    blockedColumns: [],
+    message: ''
+  };
+}
+
+/**
+ * v6.10.7 (T25-M04): 3-tier anti-duplicate guard when re-importing bank statement transactions
+ * split across multiple orders (ops_payment_allocations).
+ */
+export function evaluateMultiOrderReimportSafety(txDoc = {}, existingAllocations = [], incomingAllocations = []) {
+  const txAmount = Math.max(0, Math.round(Number(txDoc?.amount ?? txDoc?.amountVnd) || 0));
+  const activeExisting = (Array.isArray(existingAllocations) ? existingAllocations : []).filter(
+    (a) => a && a.status !== 'REVERSED' && a.isDeleted !== true
+  );
+  const existingTotal = activeExisting.reduce((sum, a) => sum + Math.max(0, Math.round(Number(a.amount) || 0)), 0);
+  const existingByOrder = new Map();
+  for (const a of activeExisting) {
+    const code = String(a.orderCode || '').trim().toUpperCase();
+    if (!code) continue;
+    existingByOrder.set(code, (existingByOrder.get(code) || 0) + Math.max(0, Math.round(Number(a.amount) || 0)));
+  }
+
+  const incoming = Array.isArray(incomingAllocations) ? incomingAllocations : [];
+  if (incoming.length === 0) {
+    return {
+      ok: true,
+      action: existingTotal > 0 ? 'SKIP_ALREADY_ALLOCATED' : 'NO_INCOMING_ALLOCATIONS',
+      txAmount,
+      existingTotal,
+      incomingTotal: 0,
+      remainingAllocatable: Math.max(0, txAmount - existingTotal)
+    };
+  }
+
+  const incomingTotal = incoming.reduce((sum, a) => sum + Math.max(0, Math.round(Number(a?.amount) || 0)), 0);
+  // Check exact match with existing split -> idempotent skip
+  const isExactSameSplit = incoming.length === existingByOrder.size
+    && incomingTotal === existingTotal
+    && incoming.every((a) => {
+      const code = String(a?.orderCode || '').trim().toUpperCase();
+      return code && existingByOrder.get(code) === Math.max(0, Math.round(Number(a?.amount) || 0));
+    });
+  if (isExactSameSplit) {
+    return {
+      ok: true,
+      action: 'SKIP_IDEMPOTENT_SAME_SPLIT',
+      txAmount,
+      existingTotal,
+      incomingTotal,
+      remainingAllocatable: Math.max(0, txAmount - existingTotal)
+    };
+  }
+
+  if (existingTotal + incomingTotal > txAmount) {
+    return {
+      ok: false,
+      status: 409,
+      errorCode: 'REIMPORT_OVER_ALLOCATION_BLOCKED',
+      action: 'BLOCK_OVER_ALLOCATION',
+      txAmount,
+      existingTotal,
+      incomingTotal,
+      remainingAllocatable: Math.max(0, txAmount - existingTotal),
+      message: `Tổng phân bổ (${(existingTotal + incomingTotal).toLocaleString('vi-VN')}đ) vượt quá số tiền giao dịch sao kê (${txAmount.toLocaleString('vi-VN')}đ).`
+    };
+  }
+
+  return {
+    ok: true,
+    action: 'ALLOW_INCREMENTAL_ALLOCATION',
+    txAmount,
+    existingTotal,
+    incomingTotal,
+    remainingAllocatable: Math.max(0, txAmount - existingTotal - incomingTotal)
+  };
+}

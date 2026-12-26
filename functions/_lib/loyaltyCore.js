@@ -9,10 +9,51 @@
 import { fsDocName } from './opsFirestore.js';
 
 export const DEFAULT_TIERS = Object.freeze([
-  Object.freeze({ key: 'SILVER', label: 'Hạng Bạc', minPoints: 0 }),
-  Object.freeze({ key: 'GOLD', label: 'Hạng Vàng', minPoints: 100 }),
-  Object.freeze({ key: 'DIAMOND', label: 'Hạng Kim cương', minPoints: 500 })
+  Object.freeze({ key: 'SILVER', label: 'Hạng Bạc', minPoints: 0, webRatePerNight: 5, birthdayVoucherVnd: 50000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'GOLD', label: 'Hạng Vàng', minPoints: 200, webRatePerNight: 6, birthdayVoucherVnd: 100000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'DIAMOND', label: 'Hạng Kim cương', minPoints: 1000, webRatePerNight: 7, birthdayVoucherVnd: 200000, configured: true, locked: false, comingSoon: false }),
+  Object.freeze({ key: 'PLATINUM', label: 'Hạng Platinum', minPoints: null, plannedWebRate: 8, webRatePerNight: null, birthdayVoucherVnd: null, configured: false, locked: true, comingSoon: true })
 ]);
+
+export const LEGACY_DEFAULT_TIERS_V2026 = Object.freeze([
+  Object.freeze({ key: 'SILVER', label: 'Hạng Bạc', minPoints: 0, configured: true }),
+  Object.freeze({ key: 'GOLD', label: 'Hạng Vàng', minPoints: 100, configured: true }),
+  Object.freeze({ key: 'DIAMOND', label: 'Hạng Kim cương', minPoints: 500, configured: true })
+]);
+
+export const TIER_ORDER_RANK = Object.freeze({
+  SILVER: 1,
+  GOLD: 2,
+  DIAMOND: 3,
+  PLATINUM: 4
+});
+
+export const TIER_WEB_USABLE_RATES_2027 = Object.freeze({
+  SILVER: 5,
+  GOLD: 6,
+  DIAMOND: 7,
+  PLATINUM: 8
+});
+
+export const BIRTHDAY_VOUCHER_RULES = Object.freeze({
+  MIN_ORDER_VND: 1000000,
+  VALID_DAYS: 30,
+  MAX_PER_ORDER: 1,
+  MAX_PER_YEAR: 1,
+  ELIGIBLE_SERVICE_TYPES: Object.freeze(['hotel', 'villa', 'combo']),
+  VALUE_BY_TIER_VND: Object.freeze({
+    SILVER: 50000,
+    GOLD: 100000,
+    DIAMOND: 200000
+  }),
+  CTV_WEB_ONLY: true,
+  NO_STACKING: true,
+  NO_CASH_OR_CHANGE: true,
+  EXPENSE_GROUP: 'MARKETING_EXPENSE',
+  DEDUCTED_FROM_SALES_COMMISSION: false
+});
+
+export const OUTSIDE_WEB_POLICY_NOTE_VI = 'Đặt ngoài Web: 1 điểm/đêm phòng, áp dụng cho mọi hạng.';
 
 export function cleanLoyaltyDocId(raw) {
   return String(raw || '').trim().replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 128);
@@ -98,41 +139,128 @@ export function computeEligibleHotelRoomNights(items = []) {
 }
 
 /**
- * v6.8.13 (#5): Tier resolver respecting `configured: false` on Gold/Diamond.
- * Unconfigured tiers stay 'Chưa cấu hình' and never auto-upgrade CTV beyond configured tiers.
+ * v6.8.13 (#5) & v6.10.7 (T25-M07): Tier resolver respecting `configured: false`, `locked: true`, `comingSoon: true`,
+ * and `recognizedMinTierKey` (zero retroactive downgrade when moving 100->200 / 500->1000).
  */
-export function resolveTierForPointsV6813(tierPoints, tiers = DEFAULT_TIERS) {
+export function resolveTierForPointsV6813(tierPoints, tiers = DEFAULT_TIERS, opts = {}) {
   const pts = Math.max(0, Number(tierPoints) || 0);
   const rawList = Array.isArray(tiers) && tiers.length ? tiers : DEFAULT_TIERS;
   const configuredTiers = rawList
-    .filter((t) => t && (t.key === 'SILVER' || t.configured !== false))
+    .filter((t) => t && (
+      t.key === 'SILVER'
+      || (t.configured !== false && t.locked !== true && t.comingSoon !== true && t.minPoints !== null && t.minPoints !== undefined)
+    ))
     .slice()
     .sort((a, b) => (Number(a.minPoints) || 0) - (Number(b.minPoints) || 0));
-  const fallbackSilver = { key: 'SILVER', label: 'Hạng Bạc', minPoints: 0, configured: true };
+  const fallbackSilver = { key: 'SILVER', label: 'Hạng Bạc', minPoints: 0, webRatePerNight: 5, birthdayVoucherVnd: 50000, configured: true };
   let active = configuredTiers[0] || fallbackSilver;
   for (const t of configuredTiers) {
     if (pts >= (Number(t.minPoints) || 0)) active = t;
   }
+
+  let protectedByRecognizedFloor = false;
+  const floorKey = String(opts?.recognizedMinTierKey || '').trim().toUpperCase();
+  if (floorKey && TIER_ORDER_RANK[floorKey]) {
+    const floorTier = configuredTiers.find((t) => String(t.key || '').toUpperCase() === floorKey);
+    if (floorTier && (TIER_ORDER_RANK[floorKey] || 0) > (TIER_ORDER_RANK[active.key] || 0)) {
+      active = floorTier;
+      protectedByRecognizedFloor = true;
+    }
+  }
+
   const nextConfigured = configuredTiers.find((t) => (Number(t.minPoints) || 0) > (Number(active.minPoints) || 0)) || null;
-  const unconfiguredUpper = rawList.filter((t) => t && t.key !== 'SILVER' && t.configured === false);
+  const unconfiguredUpper = rawList.filter((t) => t && t.key !== 'SILVER' && (t.configured === false || t.locked === true || t.comingSoon === true));
   return {
     ...active,
+    protectedByRecognizedFloor,
+    recognizedMinTierKey: floorKey || active.key,
     nextTier: nextConfigured,
     pointsToNextTier: nextConfigured ? Math.max(0, (Number(nextConfigured.minPoints) || 0) - pts) : 0,
-    unconfiguredTiers: unconfiguredUpper.map((t) => ({ key: t.key, label: t.label || t.key, status: 'Chưa cấu hình' }))
+    unconfiguredTiers: unconfiguredUpper.map((t) => ({
+      key: t.key,
+      label: t.label || t.key,
+      status: t.comingSoon === true || t.locked === true ? 'Sắp ra mắt' : 'Chưa cấu hình',
+      locked: t.locked === true,
+      comingSoon: t.comingSoon === true
+    }))
   };
 }
 
-export function resolveTierForPoints(tierPoints, tiers = DEFAULT_TIERS) {
-  const pts = Math.max(0, Number(tierPoints) || 0);
-  const sorted = (Array.isArray(tiers) && tiers.length ? tiers : DEFAULT_TIERS)
-    .slice()
-    .sort((a, b) => (Number(a.minPoints) || 0) - (Number(b.minPoints) || 0));
-  let active = sorted[0] || DEFAULT_TIERS[0];
-  for (const t of sorted) {
-    if (pts >= (Number(t.minPoints) || 0)) active = t;
+export function resolveTierForPoints(tierPoints, tiers = DEFAULT_TIERS, opts = {}) {
+  return resolveTierForPointsV6813(tierPoints, tiers, opts);
+}
+
+/**
+ * v6.10.7 (T25-M07): Resolve usable rate/night for a CTV tier under 2027 5/6/7 policy.
+ * Platinum stays locked until an explicit threshold is configured by Founder.
+ */
+export function resolveUsableRateForTier2027(tierKey = 'SILVER', config = {}) {
+  const key = String(tierKey || 'SILVER').trim().toUpperCase();
+  const tierRates = config?.tierWebRates && typeof config.tierWebRates === 'object'
+    ? config.tierWebRates
+    : TIER_WEB_USABLE_RATES_2027;
+  if (key === 'PLATINUM') {
+    const platUnlocked = Boolean(config?.platinumEnabled === true && Number(config?.platinumMinPoints) > 1000);
+    if (!platUnlocked) return Math.max(1, Number(tierRates.DIAMOND) || 7);
+    return Math.max(1, Number(tierRates.PLATINUM) || 8);
   }
-  return active;
+  if (key === 'DIAMOND') return Math.max(1, Number(tierRates.DIAMOND) || 7);
+  if (key === 'GOLD') return Math.max(1, Number(tierRates.GOLD) || 6);
+  return Math.max(1, Number(config?.webPointsPerRoomNight ?? tierRates.SILVER) || 5);
+}
+
+/**
+ * v6.10.7 (T25-M07): Founder impact report when moving tier thresholds 100->200 & 500->1.000.
+ * Computes affected CTVs and proves 0 retroactive downgrades via recognizedMinTierKey.
+ */
+export function buildLoyaltyThresholdImpactReport(rewardsList = [], {
+  oldTiers = LEGACY_DEFAULT_TIERS_V2026,
+  newTiers = DEFAULT_TIERS
+} = {}) {
+  const affected = [];
+  let totalChecked = 0;
+  let downgradedCount = 0;
+
+  for (const rw of (Array.isArray(rewardsList) ? rewardsList : [])) {
+    if (!rw || typeof rw !== 'object') continue;
+    totalChecked += 1;
+    const tp = Math.max(0, Number(rw.tierPoints) || 0);
+    const oldTier = resolveTierForPointsV6813(tp, oldTiers);
+    const rawNewTier = resolveTierForPointsV6813(tp, newTiers);
+    const recognizedFloor = String(rw.recognizedMinTierKey || rw.tierKey || oldTier.key || 'SILVER').toUpperCase();
+    const effectiveFloor = (TIER_ORDER_RANK[oldTier.key] || 1) >= (TIER_ORDER_RANK[recognizedFloor] || 1)
+      ? oldTier.key
+      : recognizedFloor;
+    const protectedTier = resolveTierForPointsV6813(tp, newTiers, { recognizedMinTierKey: effectiveFloor });
+    const wouldDropWithoutProtection = (TIER_ORDER_RANK[rawNewTier.key] || 1) < (TIER_ORDER_RANK[oldTier.key] || 1);
+    if ((TIER_ORDER_RANK[protectedTier.key] || 1) < (TIER_ORDER_RANK[oldTier.key] || 1)) {
+      downgradedCount += 1;
+    }
+    if (wouldDropWithoutProtection) {
+      affected.push({
+        ctvUid: String(rw.ctvUid || rw.uid || ''),
+        ctvShortCode: String(rw.ctvShortCode || rw.ctvCode || ''),
+        ctvName: String(rw.ctvName || rw.name || ''),
+        tierPoints: tp,
+        oldTierKey: oldTier.key,
+        oldTierLabel: oldTier.label,
+        newRawTierKey: rawNewTier.key,
+        recognizedMinTierKey: effectiveFloor,
+        preservedTierKey: protectedTier.key,
+        preservedTierLabel: protectedTier.label,
+        protectedByRecognizedFloor: true,
+        pointsNeededForNewThreshold: Math.max(0, (Number(newTiers.find((t) => t.key === oldTier.key)?.minPoints) || 0) - tp)
+      });
+    }
+  }
+
+  return {
+    totalChecked,
+    affectedCount: affected.length,
+    downgradedCount,
+    zeroRetroactiveDowngrade: downgradedCount === 0,
+    affected
+  };
 }
 
 export function buildCreditEntryId(canonicalKey, cycle = 1) {
@@ -203,7 +331,10 @@ export async function creditCtvLoyaltyBatchForSingleCtvInTx(tx, env, {
       continue;
     }
     const nights = Math.max(0, Math.floor(Number(em.order.roomNights) || 0));
-    const rawPts = Math.round(nights * (Number(pointsPerRoomNight) || 1));
+    const usableRate = Number(em.order.usablePointsPerRoomNight ?? pointsPerRoomNight) || 1;
+    const tierRate = Number(em.order.tierPointsPerRoomNight ?? usableRate) || 1;
+    const rawPts = Math.round(nights * usableRate);
+    const rawTierPts = Math.round(nights * tierRate);
     if (rawPts <= 0) {
       skipped.push(em.order.orderCode);
       continue;
@@ -217,7 +348,7 @@ export async function creditCtvLoyaltyBatchForSingleCtvInTx(tx, env, {
       netUsableAdd -= debtReduced;
     }
     usablePoints += netUsableAdd;
-    tierPoints += rawPts;
+    tierPoints += rawTierPts;
     lifetimeEarnedPoints += rawPts;
     verifiedNights += nights;
     completedOrdersCount += 1;
@@ -232,17 +363,28 @@ export async function creditCtvLoyaltyBatchForSingleCtvInTx(tx, env, {
       type: 'CREDIT',
       roomNights: nights,
       pointsDelta: rawPts,
+      tierPointsDelta: rawTierPts,
+      usableRatePerNight: usableRate,
+      tierRatePerNight: tierRate,
       debtOffset: debtReduced,
       sourceChannel: em.order.sourceChannel || (em.order.sourceCtvRequestId ? 'web' : 'zalo'),
       ctvShortCode: em.order.ctvShortCode || '',
       actorEmail,
       createdAt: nowIso
     });
-    credited.push({ orderCode: em.order.orderCode, entryId: em.entryId, roomNights: nights, pointsAwarded: rawPts });
+    credited.push({
+      orderCode: em.order.orderCode,
+      entryId: em.entryId,
+      roomNights: nights,
+      pointsAwarded: rawPts,
+      tierPointsAwarded: rawTierPts
+    });
   }
 
   if (credited.length > 0) {
-    const tier = resolveTierForPointsV6813(tierPoints, tiers);
+    const prevFloor = String(rewardData.recognizedMinTierKey || rewardData.tierKey || '').trim().toUpperCase();
+    const tier = resolveTierForPointsV6813(tierPoints, tiers, { recognizedMinTierKey: prevFloor });
+    const nextFloor = (TIER_ORDER_RANK[tier.key] || 1) >= (TIER_ORDER_RANK[prevFloor] || 1) ? tier.key : prevFloor;
     const pendingPoints = Math.max(0, Number(rewardData.pendingPoints) || 0);
     tx.set('portal_ctv_rewards', rewardDocId, {
       ...rewardData,
@@ -260,6 +402,7 @@ export async function creditCtvLoyaltyBatchForSingleCtvInTx(tx, env, {
       lifetimeReversedPoints,
       tierKey: tier.key,
       tierLabel: tier.label,
+      recognizedMinTierKey: nextFloor,
       updatedAt: nowIso
     });
   }
@@ -678,9 +821,17 @@ export function resolveCtvPointRateForOrder({ order = {}, config = {}, sourceCha
   ) || CTV_POINTS_CHANNEL_RATES.DEFAULT_WEB_5PTS_EFFECTIVE_FROM;
 
   const snapRate = Number(order?.loyaltyPointsPerRoomNightSnapshot);
+  const snapTierRate = Number(order?.loyaltyTierPointsPerRoomNightSnapshot);
+  const lockedTierKey = String(order?.loyaltyTierSnapshot || order?.ctvTierAtBooking || '').trim().toUpperCase();
   if (Number.isFinite(snapRate) && snapRate > 0) {
+    const resolvedTierRate = Number.isFinite(snapTierRate) && snapTierRate > 0
+      ? Math.round(snapTierRate)
+      : (isWeb ? Math.min(Math.round(snapRate), CTV_POINTS_CHANNEL_RATES.WEB_POINTS_PER_ROOM_NIGHT) : Math.round(snapRate));
     return {
       ratePerNight: Math.round(snapRate),
+      usableRatePerNight: Math.round(snapRate),
+      tierRatePerNight: resolvedTierRate,
+      tierKey: lockedTierKey || 'SILVER',
       policyVersion: Math.max(1, Number(order?.loyaltyPolicyVersion) || 1),
       sourceChannel: channel,
       isWeb,
@@ -696,6 +847,9 @@ export function resolveCtvPointRateForOrder({ order = {}, config = {}, sourceCha
   if (!isWeb) {
     return {
       ratePerNight: outsideRate,
+      usableRatePerNight: outsideRate,
+      tierRatePerNight: outsideRate,
+      tierKey: lockedTierKey || 'SILVER',
       policyVersion: Math.max(1, Number(config?.policyVersion) || 2),
       sourceChannel: 'outside_web',
       isWeb: false,
@@ -722,14 +876,21 @@ export function resolveCtvPointRateForOrder({ order = {}, config = {}, sourceCha
     1,
     Math.round(Number(config?.legacyWebPointsPerRoomNight) || CTV_POINTS_CHANNEL_RATES.LEGACY_WEB_POINTS_PER_ROOM_NIGHT)
   );
-  const activeWebRate = Math.max(
+  const baseWebTierRate = Math.max(
     1,
     Math.round(Number(config?.webPointsPerRoomNight) || CTV_POINTS_CHANNEL_RATES.WEB_POINTS_PER_ROOM_NIGHT)
   );
+  const activeTierKey = lockedTierKey || 'SILVER';
+  const activeUsableRate = lockedTierKey
+    ? resolveUsableRateForTier2027(activeTierKey, config)
+    : baseWebTierRate;
 
   if (previewActivePolicy !== true && bookingDateIso && bookingDateIso < effectiveFrom) {
     return {
       ratePerNight: legacyWebRate,
+      usableRatePerNight: legacyWebRate,
+      tierRatePerNight: legacyWebRate,
+      tierKey: activeTierKey,
       policyVersion: 1,
       sourceChannel: 'web',
       isWeb: true,
@@ -740,7 +901,10 @@ export function resolveCtvPointRateForOrder({ order = {}, config = {}, sourceCha
   }
 
   return {
-    ratePerNight: activeWebRate,
+    ratePerNight: activeUsableRate,
+    usableRatePerNight: activeUsableRate,
+    tierRatePerNight: baseWebTierRate,
+    tierKey: activeTierKey,
     policyVersion: Math.max(2, Number(config?.policyVersion) || 2),
     sourceChannel: 'web',
     isWeb: true,
@@ -803,10 +967,30 @@ export const VOUCHER_PROGRAM_DEFAULTS = Object.freeze({
     expiryDays: 180,
     productScope: 'ALL_SYSTEM',
     holdHours: 24,
+    ctvWebOnly: true,
     enabled: false,
     expenseGroup: 'MARKETING_EXPENSE',
     policyVersion: 1
   })
+});
+
+export const BIRTHDAY_VOUCHER_PROGRAM_DEFAULT = Object.freeze({
+  id: 'voucher_birthday_ctv',
+  sourceType: 'BIRTHDAY',
+  title: 'Voucher Sinh nhật CTV',
+  valueByTierVnd: BIRTHDAY_VOUCHER_RULES.VALUE_BY_TIER_VND,
+  minOrderVnd: BIRTHDAY_VOUCHER_RULES.MIN_ORDER_VND,
+  expiryDays: BIRTHDAY_VOUCHER_RULES.VALID_DAYS,
+  eligibleServiceTypes: BIRTHDAY_VOUCHER_RULES.ELIGIBLE_SERVICE_TYPES,
+  maxPerOrder: 1,
+  maxPerYear: 1,
+  ctvWebOnly: true,
+  noStacking: true,
+  noCashOrChange: true,
+  enabled: true,
+  expenseGroup: 'MARKETING_EXPENSE',
+  deductedFromSalesCommission: false,
+  policyVersion: 2
 });
 
 export const DEAL_HOT_DEFAULT_TEMPLATES = Object.freeze([
@@ -922,14 +1106,20 @@ export function computeCtvPointsForOrder(items = [], sourceChannel = 'web', opts
     nowMs: opts?.nowMs,
     previewActivePolicy: opts?.previewActivePolicy === true
   });
-  const rate = rateInfo.ratePerNight;
+  const usableRate = rateInfo.usableRatePerNight ?? rateInfo.ratePerNight;
+  const tierRate = rateInfo.tierRatePerNight ?? rateInfo.ratePerNight;
   return {
     roomNights,
-    ratePerNight: rate,
+    ratePerNight: usableRate,
+    usableRatePerNight: usableRate,
+    tierRatePerNight: tierRate,
+    tierKey: rateInfo.tierKey || 'SILVER',
     policyVersion: rateInfo.policyVersion,
     effectiveFrom: rateInfo.effectiveFrom,
-    points: roomNights * rate,
-    valueVnd: roomNights * rate * CTV_POINTS_CHANNEL_RATES.POINT_VALUE_VND,
+    points: roomNights * usableRate,
+    usablePoints: roomNights * usableRate,
+    tierPoints: roomNights * tierRate,
+    valueVnd: roomNights * usableRate * CTV_POINTS_CHANNEL_RATES.POINT_VALUE_VND,
     sourceChannel: rateInfo.sourceChannel
   };
 }
@@ -1067,5 +1257,252 @@ export function validateDealHotPrePublish(program = {}, nowMs = Date.now()) {
     ok: warnings.length === 0,
     todayVn,
     warnings
+  };
+}
+
+/* ============================================================================
+ * v6.10.7 (Thẻ 25 #7 + T26-M02 — Wave 0 Birthday Voucher, Unclaimed Loyalty,
+ * Single-Voucher-Per-Order Lock & Zero-Debt Order Loyalty Revocation)
+ * ============================================================================ */
+
+export function buildBirthdayVoucherCode(year, ctvCode) {
+  const y = Math.max(2025, Math.min(2099, Math.floor(Number(year) || new Date().getUTCFullYear())));
+  const cleanCode = String(ctvCode || 'CTV').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 16) || 'CTV';
+  return `BDAY${y}-${cleanCode}`;
+}
+
+export function buildSingleVoucherOrderLockDocId(dataEnv = 'pilot', requestId = '') {
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  const cleanReq = cleanLoyaltyDocId(String(requestId || '').trim());
+  if (!cleanReq) return '';
+  return cleanLoyaltyDocId(`req_vc__${envTag}__${cleanReq}`);
+}
+
+export function buildUnclaimedLoyaltyDocId(dataEnv = 'pilot', canonicalKey = '') {
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  const cleanKey = cleanLoyaltyDocId(canonicalKey);
+  if (!cleanKey) return '';
+  return cleanLoyaltyDocId(`unclaimed_loyalty__${envTag}__${cleanKey}`);
+}
+
+/**
+ * Pure Birthday Voucher eligibility evaluator (T25-M07 + T26-M02):
+ *   - Silver 50k | Gold 100k | Diamond 200k (Platinum locked)
+ *   - Valid 30 days from birthday (UTC+7), 1 voucher/order, 1 time/year
+ *   - Order >= 1,000,000 VND, Hotel/Villa/Combo only, Web-only by CTV (no stacking, no cash/change)
+ */
+export function evaluateBirthdayVoucherEligibility({
+  ctvProfile = {},
+  tierKey = 'SILVER',
+  orderTotalVnd = 0,
+  serviceType = 'hotel',
+  channel = 'web',
+  existingVouchers = [],
+  nowMs = Date.now()
+} = {}) {
+  const normChannel = String(channel || 'web').trim().toLowerCase();
+  if (normChannel !== 'web' && normChannel !== 'ctv_web') {
+    return { eligible: false, errorCode: 'WEB_ONLY_VOUCHER', message: 'Ưu đãi sinh nhật chỉ áp dụng khi CTV tự đặt trên Web.' };
+  }
+  const birthRaw = String(ctvProfile?.birthDate || ctvProfile?.dob || '').trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(birthRaw);
+  if (!m) {
+    return { eligible: false, errorCode: 'MISSING_BIRTHDATE', message: 'Chưa có ngày sinh CTV để cấp voucher sinh nhật.' };
+  }
+  const bMonth = Number(m[2]);
+  const bDay = Number(m[3]);
+  const todayIso = getVnTodayIso(nowMs);
+  const currentYear = Number(todayIso.slice(0, 4));
+  const birthdayStartMs = Date.UTC(currentYear, bMonth - 1, bDay);
+  const birthdayEndMs = birthdayStartMs + BIRTHDAY_VOUCHER_RULES.VALID_DAYS * 86400000;
+  const todayParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayIso);
+  const todayMs = Date.UTC(Number(todayParts[1]), Number(todayParts[2]) - 1, Number(todayParts[3]));
+
+  if (todayMs < birthdayStartMs || todayMs > birthdayEndMs) {
+    return {
+      eligible: false,
+      errorCode: 'OUTSIDE_BIRTHDAY_WINDOW',
+      message: 'Voucher sinh nhật chỉ có hiệu lực trong vòng 30 ngày kể từ ngày sinh.'
+    };
+  }
+  const normSvc = String(serviceType || 'hotel').trim().toLowerCase();
+  if (!BIRTHDAY_VOUCHER_RULES.ELIGIBLE_SERVICE_TYPES.includes(normSvc)) {
+    return {
+      eligible: false,
+      errorCode: 'INELIGIBLE_SERVICE_SCOPE',
+      message: 'Voucher sinh nhật chỉ áp dụng cho đơn Khách sạn, Villa hoặc Combo.'
+    };
+  }
+  const totalVnd = Math.max(0, Math.round(Number(orderTotalVnd) || 0));
+  if (totalVnd > 0 && totalVnd < BIRTHDAY_VOUCHER_RULES.MIN_ORDER_VND) {
+    return {
+      eligible: false,
+      errorCode: 'BELOW_MIN_ORDER_VND',
+      minOrderVnd: BIRTHDAY_VOUCHER_RULES.MIN_ORDER_VND,
+      message: 'Đơn hàng phải từ 1.000.000đ trở lên để áp dụng voucher sinh nhật.'
+    };
+  }
+  const expectedCode = buildBirthdayVoucherCode(currentYear, ctvProfile?.ctvCode || ctvProfile?.shortCode || ctvProfile?.uid || '');
+  const alreadyHasYear = (Array.isArray(existingVouchers) ? existingVouchers : []).some((v) => {
+    if (!v || v.status === 'VOIDED') return false;
+    const isBday = String(v.sourceType || '').toUpperCase() === 'BIRTHDAY'
+      || String(v.voucherCode || '').toUpperCase().startsWith(`BDAY${currentYear}-`);
+    return isBday && Number(v.birthdayYear || currentYear) === currentYear;
+  });
+  if (alreadyHasYear) {
+    return {
+      eligible: false,
+      errorCode: 'BIRTHDAY_VOUCHER_ALREADY_ISSUED_THIS_YEAR',
+      voucherCode: expectedCode,
+      message: 'CTV đã nhận voucher sinh nhật trong năm nay (tối đa 1 lần/năm).'
+    };
+  }
+  const normTier = String(tierKey || 'SILVER').trim().toUpperCase();
+  const valueVnd = BIRTHDAY_VOUCHER_RULES.VALUE_BY_TIER_VND[normTier] || BIRTHDAY_VOUCHER_RULES.VALUE_BY_TIER_VND.SILVER;
+  return {
+    eligible: true,
+    errorCode: '',
+    voucherCode: expectedCode,
+    birthdayYear: currentYear,
+    tierKey: normTier,
+    valueVnd,
+    validFrom: new Date(birthdayStartMs).toISOString().slice(0, 10),
+    expiresAt: new Date(birthdayEndMs).toISOString(),
+    minOrderVnd: BIRTHDAY_VOUCHER_RULES.MIN_ORDER_VND,
+    eligibleServiceTypes: BIRTHDAY_VOUCHER_RULES.ELIGIBLE_SERVICE_TYPES
+  };
+}
+
+/**
+ * v6.10.7 (T25-M07): Order-level CTV Loyalty Revocation from 3-dot menu (Founder / Lan Anh NV005).
+ * STRICT INVARIANTS:
+ *   - Writes an append-only reversal ledger entry (NEVER deletes history).
+ *   - NEVER mutates financial totals / vouchers / receipts on the order.
+ *   - ZERO negative balance / ZERO pointDebt: if CTV already redeemed points (usablePoints < revokePts),
+ *     clamps usablePoints = 0 and queues LOYALTY_REVOKE_INSUFFICIENT_POINTS in ops_reconcile_review_queue for Founder.
+ */
+export async function revokeOrderLoyaltyNoDebtInTx(tx, env, {
+  ctvUid,
+  orderCode,
+  sourceCtvRequestId = '',
+  loyaltyCycle = 1,
+  roomNights = 0,
+  usablePointsToRevoke = 0,
+  tierPointsToRevoke = null,
+  tiers = DEFAULT_TIERS,
+  reason = '',
+  actorEmail = '',
+  dataEnv = 'live',
+  allowPilotIsolated = true
+} = {}) {
+  const envTag = dataEnv === 'pilot' ? 'pilot' : 'live';
+  if (envTag === 'pilot' && allowPilotIsolated !== true) {
+    throw Object.assign(new Error('PILOT_FIREWALL_BLOCKED:credit_live_loyalty'), { status: 403 });
+  }
+  const uid = cleanLoyaltyDocId(ctvUid);
+  const key = buildCanonicalLoyaltyKey(sourceCtvRequestId, orderCode);
+  const revId = buildPilotIsolatedDocId(`revoke_ctv_ord_${key}_c${Math.max(1, Number(loyaltyCycle) || 1)}`, envTag);
+  const rewardDocId = buildPilotIsolatedDocId(uid, envTag);
+  const rewardDocName = fsDocName(env, 'portal_ctv_rewards', rewardDocId);
+  const revDocName = fsDocName(env, 'portal_loyalty_ledger', revId);
+
+  const snapMap = await tx.batchGet([rewardDocName, revDocName]);
+  if (snapMap.get(revDocName)?.exists) {
+    return { alreadyRevoked: true, revId, shortfallPoints: 0 };
+  }
+
+  const rewardData = snapMap.get(rewardDocName)?.data || {};
+  const prevUsable = Math.max(0, Number(rewardData.usablePoints) || 0);
+  const prevTier = Math.max(0, Number(rewardData.tierPoints) || 0);
+  const existingDebt = Math.max(0, Number(rewardData.pointDebt) || 0);
+  const prevNights = Math.max(0, Number(rewardData.verifiedNights ?? rewardData.totalRoomNights) || 0);
+  const prevOrders = Math.max(0, Number(rewardData.completedOrdersCount) || 0);
+  const prevReversed = Math.max(0, Number(rewardData.lifetimeReversedPoints) || 0);
+
+  const revokeUsable = Math.max(0, Math.round(Number(usablePointsToRevoke) || 0));
+  const revokeTier = tierPointsToRevoke === null || tierPointsToRevoke === undefined
+    ? revokeUsable
+    : Math.max(0, Math.round(Number(tierPointsToRevoke) || 0));
+
+  const actualDeductedUsable = Math.min(prevUsable, revokeUsable);
+  const shortfallPoints = Math.max(0, revokeUsable - prevUsable);
+  const nextUsable = Math.max(0, prevUsable - revokeUsable);
+  const nextTier = Math.max(0, prevTier - revokeTier);
+  const nextNights = Math.max(0, prevNights - Math.max(0, Math.floor(Number(roomNights) || 0)));
+  const nextOrders = Math.max(0, prevOrders - 1);
+
+  const tier = resolveTierForPointsV6813(nextTier, tiers, {
+    recognizedMinTierKey: rewardData.recognizedMinTierKey || ''
+  });
+  const nowIso = new Date().toISOString();
+
+  tx.set('portal_loyalty_ledger', revId, {
+    entryId: revId,
+    ctvUid: uid,
+    dataEnv: envTag,
+    orderCode,
+    canonicalLoyaltyKey: key,
+    loyaltyCycle,
+    type: 'REVOKE_BY_ADMIN',
+    roomNights: -Math.abs(Math.floor(Number(roomNights) || 0)),
+    pointsDelta: -actualDeductedUsable,
+    requestedRevokePoints: revokeUsable,
+    tierPointsDelta: -revokeTier,
+    shortfallPoints,
+    reason: String(reason || '').slice(0, 300),
+    actorEmail,
+    createdAt: nowIso
+  });
+
+  // ZERO new pointDebt added — existingDebt preserved untouched!
+  tx.set('portal_ctv_rewards', rewardDocId, {
+    ...rewardData,
+    uid: rewardData.uid || uid,
+    ctvUid: uid,
+    dataEnv: envTag,
+    usablePoints: nextUsable,
+    tierPoints: nextTier,
+    pointDebt: existingDebt,
+    verifiedNights: nextNights,
+    totalRoomNights: nextNights,
+    completedOrdersCount: nextOrders,
+    lifetimeReversedPoints: prevReversed + actualDeductedUsable,
+    tierKey: tier.key,
+    tierLabel: tier.label,
+    updatedAt: nowIso
+  });
+
+  let reviewQueueId = '';
+  if (shortfallPoints > 0) {
+    reviewQueueId = cleanLoyaltyDocId(`loy_rev_short_${envTag}_${key}_c${Math.max(1, Number(loyaltyCycle) || 1)}`);
+    tx.set('ops_reconcile_review_queue', reviewQueueId, {
+      id: reviewQueueId,
+      dataEnv: envTag,
+      type: 'LOYALTY_REVOKE_INSUFFICIENT_POINTS',
+      status: 'OPEN',
+      priority: 'HIGH',
+      orderCode,
+      ctvUid: uid,
+      requestedRevokePoints: revokeUsable,
+      actualDeductedUsable,
+      shortfallPoints,
+      pointDebtCreated: 0,
+      reason: String(reason || '').slice(0, 300),
+      actorEmail,
+      targetRole: 'founder',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+  }
+
+  return {
+    alreadyRevoked: false,
+    revId,
+    usablePoints: nextUsable,
+    tierPoints: nextTier,
+    pointDebt: existingDebt,
+    actualDeductedUsable,
+    shortfallPoints,
+    reviewQueueId
   };
 }

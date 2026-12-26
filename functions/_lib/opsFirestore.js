@@ -28,6 +28,12 @@ import {
   formatCanonicalBranchCode,
   formatShortProfileCode,
   isLanAnhInternalAccountant,
+  isLanAnhGeneralAccountant,
+  canActorActAsFounder,
+  canActorCreateOutsideVoucher,
+  canActorApproveOutsidePaymentVoucher,
+  canActorDisburseApprovedPc,
+  canActorLockCtvOrderLoyalty,
   isTimesCompanyDomainEmail,
   normalizeCustomerTypeV6812,
   normalizeNotificationThresholds,
@@ -37,7 +43,15 @@ import {
   sanitizeOpsText
 } from './opsSchema.js';
 
-export { OPS_COLLECTIONS };
+export {
+  OPS_COLLECTIONS,
+  isLanAnhGeneralAccountant,
+  canActorActAsFounder,
+  canActorCreateOutsideVoucher,
+  canActorApproveOutsidePaymentVoucher,
+  canActorDisburseApprovedPc,
+  canActorLockCtvOrderLoyalty
+};
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 export const PILOT_ONLY_ACCOUNTANT_EMAIL = 'dieuhanh.timestravel@gmail.com';
@@ -473,6 +487,10 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         isPersonaPreview: false,
         isPersonaReadOnly: false,
         canMutateFinanceVouchers: true,
+        canCreateOutsideVoucher: true,
+        canApprovePaymentVoucher: false,
+        canDisburseApprovedPayment: false,
+        canLockCtvOrderLoyalty: laPerms.canLockCtvOrderLoyalty !== false,
         canResolveAccountingEditRequest: true,
         canSeeActualPaid: true,
         isProduct: false,
@@ -545,6 +563,22 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   const canIssueVat = Boolean(isSuperAdmin || isTaxAccountant || isGeneralAccountant);
   const canExecutePayment = Boolean(isSuperAdmin || isPaymentAccountant || isGeneralAccountant);
   const canApproveAdvance = Boolean(isSuperAdmin || isFounderViewer || isGeneralAccountant);
+  const draftActorForUnifiedRbac = {
+    email,
+    staffId: staffIdUpper,
+    staffRole,
+    accountingSubrole,
+    isSuperAdmin,
+    isFounderViewer,
+    isGeneralAccountant,
+    isTaxAccountant,
+    isPaymentAccountant,
+    permissions: perms
+  };
+  const canCreateOutsideVoucher = canActorCreateOutsideVoucher(draftActorForUnifiedRbac, { dataEnv: 'live' });
+  const canApprovePaymentVoucher = canActorApproveOutsidePaymentVoucher(draftActorForUnifiedRbac);
+  const canDisburseApprovedPayment = canActorDisburseApprovedPc(draftActorForUnifiedRbac);
+  const canLockCtvOrderLoyalty = canActorLockCtvOrderLoyalty(draftActorForUnifiedRbac, { dataEnv: 'live' });
 
   let actor = {
     uid: verified.uid,
@@ -566,6 +600,10 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     isPersonaPreview: false,
     isPersonaReadOnly: false,
     canMutateFinanceVouchers: isStrictAccountant,
+    canCreateOutsideVoucher,
+    canApprovePaymentVoucher,
+    canDisburseApprovedPayment,
+    canLockCtvOrderLoyalty,
     canResolveAccountingEditRequest: isStrictAccountant,
     canSeeActualPaid,
     canViewProfitAndCommission,
