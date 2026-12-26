@@ -1089,8 +1089,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   // Filters
   let searchQuery = '';
   let filterPanelOpen = false;
+  let reconcile2027ToolsOpen = false;
+  let reconcile2027GuideOpen = false;
   let voucherFilter = String(params?.voucherFilter || (params?.qrAutoOnly === true ? 'qr_auto_receipt' : 'ALL')).trim().toLowerCase();
-  if (!['all', 'qr_auto_receipt', 'pending_ptc'].includes(voucherFilter)) voucherFilter = 'all';
+  if (!['all', 'qr_auto_receipt'].includes(voucherFilter)) voucherFilter = 'all';
   let accountGroupFilter = String(params?.accountGroup || params?.fundAccountGroup || 'ALL').trim().toUpperCase() || 'ALL';
   let monthFilter = '';
   let debtFilter = ['ALL', 'OVERDUE', 'DUE_SOON', 'REFUND'].includes(String(params?.debtFilter || '').toUpperCase())
@@ -3499,46 +3501,167 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     return card;
   }
 
-  function buildReconcile2027StatusStrip(rowCountOverride = null) {
+  function buildReconcile2027StatusStrip(rowCountOverride = null, opts = {}) {
     const effectiveRows = rowCountOverride !== null
       ? Math.max(0, Math.floor(Number(rowCountOverride) || 0))
       : Math.max(reconcile2027RowCount, transactions.length);
     const st = computeReconcile2027BannerState(effectiveRows);
+    const extraTabs = Array.isArray(opts?.extraTabs) ? opts.extraTabs : [];
+    const hasToolsPanel = extraTabs.length > 0;
 
     const box = el(doc, 'section', 'ops-card ops-reconcile-2027-strip');
     box.setAttribute('data-reconcile-2027-strip', 'true');
-    box.style.margin = '10px 0';
-    box.style.padding = '12px 14px';
-    box.style.borderLeft = st.warnCapacity80 ? '4px solid #b45309' : '4px solid #0f766e';
+    box.style.margin = '8px 0';
+    box.style.padding = '8px 12px';
+    box.style.borderLeft = st.warnCapacity80 ? '3px solid #b45309' : '3px solid #0f766e';
     box.style.background = st.warnCapacity80 ? '#fffbeb' : '#f8fafc';
 
-    const headRow = el(doc, 'div', 'ops-fin-m-card-top');
-    headRow.append(
-      el(doc, 'strong', 'ops-fin-m-code', 'Đối soát 2027 (Tối đa 5.000 dòng)'),
-      el(doc, 'span', `ops-fin-pill-tag ${st.warnCapacity80 ? 'is-peach' : 'is-mint'}`, `${st.counterLabel} (${st.usagePct}%)`)
+    // Single compact bar row (closed by default on Desktop & iPhone so list starts immediately)
+    const compactBar = el(doc, 'div', 'ops-fin-m-card-top');
+    compactBar.setAttribute('data-reconcile-2027-compact-bar', 'true');
+    compactBar.style.display = 'flex';
+    compactBar.style.alignItems = 'center';
+    compactBar.style.justifyContent = 'space-between';
+    compactBar.style.gap = '8px';
+    compactBar.style.flexWrap = 'wrap';
+
+    const leftGroup = el(doc, 'div', 'ops-fin-inline-flex');
+    leftGroup.style.display = 'flex';
+    leftGroup.style.alignItems = 'center';
+    leftGroup.style.gap = '6px';
+    leftGroup.style.flexWrap = 'wrap';
+    const counterBadge = el(
+      doc,
+      'span',
+      `ops-fin-pill-tag ${st.warnCapacity80 ? 'is-peach' : 'is-mint'}`,
+      `${st.counterLabel} (${st.usagePct}%)`
     );
-    headRow.lastChild.setAttribute('data-reconcile-2027-counter', String(st.currentRows));
-    box.appendChild(headRow);
+    counterBadge.setAttribute('data-reconcile-2027-counter', String(st.currentRows));
+    leftGroup.append(
+      el(doc, 'strong', 'ops-fin-m-code', 'Đối soát 2027'),
+      counterBadge
+    );
+    if (st.warnCapacity80) {
+      const warnTag = el(doc, 'span', 'ops-fin-pill-tag is-peach', st.warningText);
+      warnTag.setAttribute('data-reconcile-2027-warn', 'true');
+      leftGroup.appendChild(warnTag);
+    }
+
+    const actionsGroup = el(doc, 'div', 'ops-fin-inline-flex');
+    actionsGroup.style.display = 'flex';
+    actionsGroup.style.alignItems = 'center';
+    actionsGroup.style.gap = '6px';
+    actionsGroup.style.flexWrap = 'wrap';
+
+    let toolsToggleBtn = null;
+    let toolsPanel = null;
+    if (hasToolsPanel) {
+      toolsToggleBtn = el(
+        doc,
+        'button',
+        `ops-btn ops-btn-outline ops-btn-sm${reconcile2027ToolsOpen ? ' is-active' : ''}`,
+        'Nhập sao kê · Đối soát 2027'
+      );
+      toolsToggleBtn.type = 'button';
+      toolsToggleBtn.setAttribute('data-action', 'toggle-reconcile-2027-tools');
+      toolsToggleBtn.setAttribute('aria-expanded', reconcile2027ToolsOpen ? 'true' : 'false');
+      actionsGroup.appendChild(toolsToggleBtn);
+    }
+
+    const guideToggleBtn = el(
+      doc,
+      'button',
+      `ops-btn ops-btn-outline ops-btn-sm${reconcile2027GuideOpen ? ' is-active' : ''}`,
+      'Hướng dẫn'
+    );
+    guideToggleBtn.type = 'button';
+    guideToggleBtn.setAttribute('data-action', 'toggle-reconcile-2027-guide');
+    guideToggleBtn.setAttribute('aria-expanded', reconcile2027GuideOpen ? 'true' : 'false');
+    actionsGroup.appendChild(guideToggleBtn);
+
+    compactBar.append(leftGroup, actionsGroup);
+    box.appendChild(compactBar);
+
+    // Collapsible Inline Tools Panel (closed by default: reconcile2027ToolsOpen === false)
+    if (hasToolsPanel) {
+      toolsPanel = el(doc, 'div', 'ops-reconcile-2027-tools-panel');
+      toolsPanel.setAttribute('data-reconcile-2027-tools-panel', 'true');
+      toolsPanel.setAttribute('data-open', reconcile2027ToolsOpen ? 'true' : 'false');
+      toolsPanel.hidden = !reconcile2027ToolsOpen;
+      toolsPanel.style.display = reconcile2027ToolsOpen ? '' : 'none';
+      toolsPanel.style.marginTop = '8px';
+      toolsPanel.style.paddingTop = '8px';
+      toolsPanel.style.borderTop = '1px solid #e2e8f0';
+
+      const utilPills = el(doc, 'div', 'ops-fin-pill-row');
+      utilPills.setAttribute('data-reconcile-2027-tool-pills', 'true');
+      for (const et of extraTabs) {
+        const p = el(doc, 'button', `ops-fin-pill-btn${thuchiTab === et.key ? ' is-active' : ''}`, et.label);
+        p.type = 'button';
+        p.setAttribute('data-thuchi-tool', et.key);
+        p.addEventListener('click', () => {
+          thuchiTab = et.key;
+          if (et.key === 'RECONCILE_2027' && !serverPageState.loadedOnce) {
+            loadServerPaginatedReconcile(1);
+          } else {
+            render();
+          }
+        });
+        utilPills.appendChild(p);
+      }
+
+      const quickBar = el(doc, 'div', 'ops-fin-inline-flex');
+      quickBar.style.marginTop = '6px';
+      quickBar.style.flexWrap = 'wrap';
+      quickBar.style.gap = '6px';
+      const quickPreCloseBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Việc cần xử lý trước khóa kỳ');
+      quickPreCloseBtn.type = 'button';
+      quickPreCloseBtn.setAttribute('data-action', 'jump-pre-close-checklist');
+      quickPreCloseBtn.addEventListener('click', () => {
+        thuchiTab = 'RECONCILE_2027';
+        loadPeriodPreCloseChecklist(preCloseChecklistState.ym);
+      });
+      const quickOpeningBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Số dư đầu kỳ 2027');
+      quickOpeningBtn.type = 'button';
+      quickOpeningBtn.setAttribute('data-action', 'quick-open-opening-2027');
+      quickOpeningBtn.addEventListener('click', () => openOpeningBalances2027Drawer());
+      quickBar.append(quickPreCloseBtn, quickOpeningBtn);
+
+      toolsPanel.append(utilPills, quickBar);
+      box.appendChild(toolsPanel);
+
+      toolsToggleBtn.addEventListener('click', () => {
+        reconcile2027ToolsOpen = !reconcile2027ToolsOpen;
+        toolsPanel.hidden = !reconcile2027ToolsOpen;
+        toolsPanel.style.display = reconcile2027ToolsOpen ? '' : 'none';
+        toolsPanel.setAttribute('data-open', reconcile2027ToolsOpen ? 'true' : 'false');
+        toolsToggleBtn.setAttribute('aria-expanded', reconcile2027ToolsOpen ? 'true' : 'false');
+        toolsToggleBtn.classList.toggle('is-active', reconcile2027ToolsOpen);
+      });
+    }
+
+    // Collapsible Inline Technical Guide Panel (closed by default: reconcile2027GuideOpen === false)
+    const guidePanel = el(doc, 'div', 'ops-reconcile-2027-guide-panel');
+    guidePanel.setAttribute('data-reconcile-2027-guide-panel', 'true');
+    guidePanel.setAttribute('data-open', reconcile2027GuideOpen ? 'true' : 'false');
+    guidePanel.hidden = !reconcile2027GuideOpen;
+    guidePanel.style.display = reconcile2027GuideOpen ? '' : 'none';
+    guidePanel.style.marginTop = '8px';
+    guidePanel.style.paddingTop = '8px';
+    guidePanel.style.borderTop = '1px solid #e2e8f0';
 
     const track = el(doc, 'div', '');
     track.style.height = '6px';
     track.style.borderRadius = '999px';
     track.style.background = '#e2e8f0';
-    track.style.margin = '8px 0';
+    track.style.margin = '4px 0 8px';
     track.style.overflow = 'hidden';
     const fill = el(doc, 'div', '');
     fill.style.height = '100%';
     fill.style.width = `${st.barWidthPct}%`;
     fill.style.background = st.overCapacity ? '#dc2626' : (st.warnCapacity80 ? '#d97706' : '#0f766e');
     track.appendChild(fill);
-    box.appendChild(track);
-
-    if (st.warnCapacity80) {
-      const warnBar = el(doc, 'div', 'ops-alert ops-alert-amber', st.warningText);
-      warnBar.setAttribute('data-reconcile-2027-warn', 'true');
-      warnBar.style.margin = '6px 0 8px';
-      box.appendChild(warnBar);
-    }
+    guidePanel.appendChild(track);
 
     const pasteNote = el(
       doc,
@@ -3590,23 +3713,19 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     ].forEach((b) => {
       colBadgeRow.appendChild(el(doc, 'span', `ops-fin-pill-tag ${b.cls}`, b.text));
     });
-    const quickBar = el(doc, 'div', 'ops-fin-inline-flex');
-    quickBar.style.marginTop = '8px';
-    quickBar.style.flexWrap = 'wrap';
-    quickBar.style.gap = '6px';
-    const quickPreCloseBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Việc cần xử lý trước khóa kỳ');
-    quickPreCloseBtn.type = 'button';
-    quickPreCloseBtn.setAttribute('data-action', 'jump-pre-close-checklist');
-    quickPreCloseBtn.addEventListener('click', () => {
-      thuchiTab = 'RECONCILE_2027';
-      loadPeriodPreCloseChecklist(preCloseChecklistState.ym);
+
+    guidePanel.append(pasteNote, sourcesGuide, yellowNote, colBadgeRow);
+    box.appendChild(guidePanel);
+
+    guideToggleBtn.addEventListener('click', () => {
+      reconcile2027GuideOpen = !reconcile2027GuideOpen;
+      guidePanel.hidden = !reconcile2027GuideOpen;
+      guidePanel.style.display = reconcile2027GuideOpen ? '' : 'none';
+      guidePanel.setAttribute('data-open', reconcile2027GuideOpen ? 'true' : 'false');
+      guideToggleBtn.setAttribute('aria-expanded', reconcile2027GuideOpen ? 'true' : 'false');
+      guideToggleBtn.classList.toggle('is-active', reconcile2027GuideOpen);
     });
-    const quickOpeningBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Số dư đầu kỳ 2027');
-    quickOpeningBtn.type = 'button';
-    quickOpeningBtn.setAttribute('data-action', 'quick-open-opening-2027');
-    quickOpeningBtn.addEventListener('click', () => openOpeningBalances2027Drawer());
-    quickBar.append(quickPreCloseBtn, quickOpeningBtn);
-    box.append(pasteNote, sourcesGuide, yellowNote, colBadgeRow, quickBar);
+
     return box;
   }
 
@@ -5653,11 +5772,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     kpi2.append(k1, k2);
     container.appendChild(kpi2);
 
-    // 3b. Reconcile 2027 Status Strip (X / 5.000 dòng, >= 80% warning, A:J / A:U & L/W rules)
-    container.appendChild(buildReconcile2027StatusStrip());
-
-    // 4. Secondary Extended Tools Pill Strip (Đối soát 2027 / GD / CQ / Sổ quỹ / Hàng chờ / Nhập File / Điểm QR nhân sự)
-    const utilPills = el(doc, 'div', 'ops-fin-pill-row');
+    // 3b & 4. T26-M06: Single Compact Collapsible Bar for 'Đối soát 2027' (Tools + Technical Guide, closed by default)
     const extraTabs = [
       { key: 'RECONCILE_2027', label: 'Đối soát 2027 (Mục 23.1)' },
       { key: 'UNALLOCATED', label: `Chưa phân bổ GD (${unallocTxs.length})` },
@@ -5669,29 +5784,14 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       extraTabs.push({ key: 'REVIEW_QUEUE', label: `Hàng chờ đối soát (${openReviewCount})` });
       extraTabs.push({ key: 'IMPORT_SHEET', label: 'Nhập File Đối soát / Vé MB' });
     }
-    for (const et of extraTabs) {
-      const p = el(doc, 'button', `ops-fin-pill-btn${thuchiTab === et.key ? ' is-active' : ''}`, et.label);
-      p.type = 'button';
-      p.setAttribute('data-thuchi-tool', et.key);
-      p.addEventListener('click', () => {
-        thuchiTab = et.key;
-        if (et.key === 'RECONCILE_2027' && !serverPageState.loadedOnce) {
-          loadServerPaginatedReconcile(1);
-        } else {
-          render();
-        }
-      });
-      utilPills.appendChild(p);
-    }
-    container.appendChild(utilPills);
+    container.appendChild(buildReconcile2027StatusStrip(null, { extraTabs }));
 
-    // 4b. Quick Filter Chips: QR tự lập phiếu | Phiếu thu chờ + 4 Account Groups (TK Công ty / TK PL / TK NTS / Nguồn khác)
+    // 4b. Quick Filter Chips: Tất cả phiếu | QR tự lập phiếu (removed duplicate Phiếu thu chờ chip) + 4 Account Groups
     const qrChipRow = el(doc, 'div', 'ops-fin-pill-row');
     qrChipRow.setAttribute('data-reconcile-qr-chips', 'true');
     [
       { key: 'all', label: 'Tất cả phiếu', targetTab: null },
-      { key: 'qr_auto_receipt', label: `QR tự lập phiếu (${qrAutoPtCount})`, targetTab: 'PT' },
-      { key: 'pending_ptc', label: `Phiếu thu chờ (${ptcList.length})`, targetTab: 'PTC' }
+      { key: 'qr_auto_receipt', label: `QR tự lập phiếu (${qrAutoPtCount})`, targetTab: 'PT' }
     ].forEach((chip) => {
       const isAct = voucherFilter === chip.key && (!chip.targetTab || thuchiTab === chip.targetTab);
       const b = el(doc, 'button', `ops-fin-pill-btn${isAct ? ' is-active' : ''}`, chip.label);
