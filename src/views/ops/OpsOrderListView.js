@@ -394,6 +394,68 @@ export const DESKTOP_ORDER_LIST_COLUMNS_BY_PRESET = Object.freeze({
 });
 
 const COMPACT_STYLE_ID = 'tt-ol-v695-compact-style';
+const HEADER_V6104_STYLE_ID = 'tt-ol-v6104-header-style';
+
+function ensureV6104HeaderStyles(doc) {
+  if (!doc || typeof doc.getElementById !== 'function') return;
+  if (doc.getElementById(HEADER_V6104_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = HEADER_V6104_STYLE_ID;
+  style.textContent = [
+    '.tt-ops-ls-wrap .tt-ol-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;}',
+    '.tt-ops-ls-wrap .tt-ol-head-main{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto;}',
+    '.tt-ops-ls-wrap .tt-ol-title-row{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:nowrap;}',
+    '.tt-ops-ls-wrap .tt-ol-title{margin:0;font-size:24px;line-height:1.2;font-weight:800;color:#14362B;letter-spacing:-0.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+    '.tt-ops-ls-wrap .tt-ol-live-pill-slot{display:inline-flex;align-items:center;flex-shrink:0;}',
+    '.tt-ops-ls-wrap .tt-ol-live-pill-slot:empty{display:none;}',
+    '.tt-ops-ls-wrap .tt-ol-head-actions{display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:nowrap;}',
+    '.tt-ops-ls-wrap .tt-ol-btn-reload{width:36px;min-width:36px;height:36px;min-height:36px;padding:0;border-radius:10px;border:1px solid #D1D5DB;background:#FFFFFF;color:#111827;}',
+    '.tt-ops-ls-wrap .tt-ol-btn-reload:hover:not(:disabled){background:#F9FAFB;border-color:#9CA3AF;}',
+    '.tt-ops-ls-wrap .tt-ol-btn-reload .tt-ol-icon-svg{width:17px;height:17px;}',
+    '.tt-ops-ls-wrap .tt-ol-btn-create{height:36px;min-height:36px;padding:0 14px;border-radius:10px;font-size:13.5px;font-weight:700;}',
+    '.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 6px;overflow-x:visible;padding:6px;border-radius:14px;background:#FFFFFF;border:1px solid #E5E7EB;margin-bottom:10px;}',
+    '.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab{flex:none;width:100%;min-width:0;min-height:36px;padding:6px 4px;border:0;border-radius:10px;background:transparent;color:#1F2937;font-size:13px;font-weight:700;line-height:1.25;white-space:normal;overflow-wrap:break-word;word-break:normal;display:inline-flex;align-items:center;justify-content:center;text-align:center;}',
+    '.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab:hover{background:#F9FAFB;color:#111827;}',
+    '.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab.is-active{background:#FCE7F3;color:#A3164B;font-weight:800;}',
+    '@media (min-width:769px){.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3{grid-template-columns:repeat(6,minmax(0,1fr));}.tt-ops-ls-wrap .tt-ol-title{font-size:26px;}}',
+    '.tt-ops-ls-wrap .tt-ol-toolbar{display:flex;align-items:center;gap:8px;margin-bottom:8px;}',
+    '.tt-ops-ls-wrap .tt-ol-search-input{height:40px;border-radius:12px;border:1px solid #D1D5DB;font-size:13.5px;}',
+    '.tt-ops-ls-wrap .tt-ol-filter-btn{height:40px;padding:0 14px;border-radius:12px;border:1px solid #D1D5DB;font-size:13.5px;font-weight:700;}',
+    '.tt-ops-ls-wrap .tt-ol-export-bar.is-v6104-compact{display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:0;margin:0 0 10px;background:transparent;border:0;border-radius:0;}',
+    '.tt-ops-ls-wrap .tt-ol-export-row{display:flex;align-items:center;gap:8px;width:100%;min-width:0;}',
+    '.tt-ops-ls-wrap .tt-ol-month-picker-wrap{position:relative;display:inline-flex;align-items:center;justify-content:space-between;gap:6px;height:40px;padding:0 10px 0 12px;border-radius:12px;border:1px solid #D1D5DB;background:#FFFFFF;color:#1F2937;font-size:13px;font-weight:700;flex:0 0 auto;cursor:pointer;white-space:nowrap;}',
+    '.tt-ops-ls-wrap .tt-ol-month-picker-wrap:focus-within{border-color:#A3164B;box-shadow:0 0 0 3px rgba(163,22,75,0.1);}',
+    '.tt-ops-ls-wrap .tt-ol-month-display{font-variant-numeric:tabular-nums;white-space:nowrap;}',
+    '.tt-ops-ls-wrap .tt-ol-month-chev{display:inline-flex;align-items:center;color:#4B5563;flex-shrink:0;}',
+    '.tt-ops-ls-wrap .tt-ol-export-month-native{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;margin:0;border:0;padding:0;}',
+    '.tt-ops-ls-wrap .tt-ol-export-menu-wrap{position:relative;flex:1 1 auto;min-width:0;}',
+    '.tt-ops-ls-wrap .tt-ol-export-trigger{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;height:40px;padding:0 11px;border-radius:12px;border:1px solid #D1D5DB;background:#FFFFFF;color:#111827;font-family:inherit;font-size:13px;font-weight:700;cursor:pointer;text-align:left;min-width:0;}',
+    '.tt-ops-ls-wrap .tt-ol-export-trigger:hover{background:#F9FAFB;border-color:#9CA3AF;}',
+    '.tt-ops-ls-wrap .tt-ol-export-trigger:focus-visible{outline:2px solid #A3164B;outline-offset:2px;}',
+    '.tt-ops-ls-wrap .tt-ol-export-trigger-main{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;}',
+    '.tt-ops-ls-wrap .tt-ol-export-trigger-lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+    '.tt-ops-ls-wrap .tt-ol-export-trigger-chev{display:inline-flex;align-items:center;color:#4B5563;flex-shrink:0;transition:transform 0.15s ease;}',
+    '.tt-ops-ls-wrap .tt-ol-export-trigger[aria-expanded="true"] .tt-ol-export-trigger-chev{transform:rotate(180deg);}',
+    '.tt-ops-ls-wrap .tt-ol-export-popover{position:absolute;top:calc(100% + 6px);right:0;left:0;min-width:220px;z-index:60;padding:6px;border-radius:12px;background:#FFFFFF;border:1px solid #E5E7EB;box-shadow:0 12px 28px rgba(15,23,42,0.14);display:flex;flex-direction:column;gap:4px;}',
+    '.tt-ops-ls-wrap .tt-ol-export-popover[hidden]{display:none !important;}',
+    '.tt-ops-ls-wrap .tt-ol-export-menu-item{display:flex;align-items:center;gap:8px;width:100%;min-height:38px;padding:8px 10px;border:0;border-radius:9px;background:transparent;color:#111827;font-family:inherit;font-size:13px;font-weight:600;text-align:left;cursor:pointer;white-space:nowrap;}',
+    '.tt-ops-ls-wrap .tt-ol-export-menu-item:hover:not(:disabled){background:#FFF1F5;color:#A3164B;}',
+    '.tt-ops-ls-wrap .tt-ol-export-menu-item:disabled{opacity:0.55;cursor:not-allowed;}',
+    '@media (min-width:769px){.tt-ops-ls-wrap .tt-ol-export-menu-wrap{flex:0 1 auto;min-width:255px;}}',
+    '.tt-ops-ls-wrap .tt-ol-meta-row{margin-bottom:10px;}',
+    '.tt-ops-ls-wrap .tt-ol-page-size-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 8px;margin:0;width:100%;}',
+    '.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-count{font-size:13.5px;font-weight:800;color:#111827;white-space:nowrap;}',
+    '.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}',
+    '.tt-ops-ls-wrap .tt-ol-meta-right{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto;max-width:100%;}',
+    '.tt-ops-ls-wrap .tt-ol-branch-select,.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-select{height:32px;min-height:32px;padding:0 10px;border-radius:999px;border:1px solid #D1D5DB;background:#FFFFFF;color:#374151;font-family:inherit;font-size:12.5px;font-weight:600;cursor:pointer;max-width:100%;}',
+    '.tt-ops-ls-wrap .tt-ol-branch-select:focus,.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-select:focus{outline:none;border-color:#A3164B;box-shadow:0 0 0 2px rgba(163,22,75,0.12);}',
+    '@media (max-width:768px){.tt-ops-ls-wrap .tt-ol-surface{background:transparent;border:0;padding:0;border-radius:0;}.tt-ops-ls-wrap .tt-ol-title{font-size:21px;}.tt-ops-ls-wrap .tt-ol-live-pill-slot .ops-live-pill-pop{left:50%;right:auto;transform:translateX(-55%);width:min(300px,calc(100vw - 24px));}}',
+    '@media (max-width:390px){.tt-ops-ls-wrap .tt-ol-title{font-size:18.5px;}.tt-ops-ls-wrap .tt-ol-btn-reload{width:34px;min-width:34px;height:34px;min-height:34px;}.tt-ops-ls-wrap .tt-ol-btn-create{height:34px;min-height:34px;padding:0 10px;font-size:12.5px;}.tt-ops-ls-wrap .tt-ol-live-pill-slot .ops-live-pill-btn{height:27px;padding:0 8px;font-size:11px;gap:4px;}}',
+    '@media (max-width:360px){.tt-ops-ls-wrap .tt-ol-tabs.tt-ol-tabs-grid-2x3 .tt-ol-tab{font-size:11.5px;padding:5px 2px;min-height:34px;}.tt-ops-ls-wrap .tt-ol-export-row{gap:6px;}.tt-ops-ls-wrap .tt-ol-month-picker-wrap{height:38px;padding:0 7px 0 9px;font-size:12px;}.tt-ops-ls-wrap .tt-ol-export-trigger{height:38px;padding:0 8px;font-size:11.5px;}.tt-ops-ls-wrap .tt-ol-branch-select,.tt-ops-ls-wrap .tt-ol-page-size-bar .ops-page-size-select{font-size:12px;padding:0 8px;}}'
+  ].join('\n');
+  const target = doc.head || doc.documentElement || doc.body;
+  if (target) target.appendChild(style);
+}
 
 function ensureCompactOrderListStyles(doc) {
   if (!doc || typeof doc.getElementById !== 'function') return;
@@ -538,13 +600,19 @@ export function buildSalesExport14WorkbookSpec(rawRows = [], { tabName = 'EXPORT
 }
 
 const ORDER_TABS = Object.freeze([
-  { key: 'ALL', label: 'Tất cả' },
-  { key: 'BOOKING', label: 'Booking' },
-  { key: 'RETAIL_SERVICE', label: 'Dịch vụ lẻ' },
-  { key: 'TOUR_GROUP', label: 'Tour' },
-  { key: 'CTV_REQUESTS', label: 'Yêu cầu CTV' },
-  { key: 'PENDING_ATTACH', label: 'Chờ gắn đơn' }
+  { key: 'ALL', dataTab: 'all', label: 'Tất cả' },
+  { key: 'BOOKING', dataTab: 'booking', label: 'Booking' },
+  { key: 'RETAIL_SERVICE', dataTab: 'retail-service', label: 'Dịch vụ lẻ' },
+  { key: 'TOUR_GROUP', dataTab: 'tour-group', label: 'Tour' },
+  { key: 'CTV_REQUESTS', dataTab: 'ctv-requests', label: 'Yêu cầu CTV' },
+  { key: 'PENDING_ATTACH', dataTab: 'pending-attach', label: 'Chờ gắn đơn' }
 ]);
+
+function formatExportMonthLabel(ym) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(ym || '').trim());
+  if (!m) return 'Chọn tháng';
+  return `Tháng ${m[2]}/${m[1]}`;
+}
 
 const ORDER_TYPE_LABELS = Object.freeze({
   BOOKING: 'Booking',
@@ -1135,6 +1203,8 @@ function createSvgIcon(doc, kind) {
   } else if (kind === 'sheet') {
     addPath('M4 4.5A1.5 1.5 0 0 1 5.5 3h9A1.5 1.5 0 0 1 16 4.5v11a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 4 15.5v-11z');
     addPath('M4 8h12M9 8v9');
+  } else if (kind === 'chevron-down') {
+    addPath('M5.5 8l4.5 4.5L14.5 8');
   } else if (kind === 'more') {
     for (const cy of ['4.5', '10', '15.5']) {
       const dot = doc.createElementNS(ns, 'circle');
@@ -1640,6 +1710,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
   const doc = ctx.doc || hostEl.ownerDocument || document;
   ensureCompactOrderListStyles(doc);
+  ensureV6104HeaderStyles(doc);
   const actor = ctx?.bootstrap?.actor || ctx?.actor || {};
   const client = ctx?.client || null;
   const roleFlags = resolveRoleContext(actor);
@@ -1760,7 +1831,15 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   let openMenuEl = null;
   let openQuickCodeEl = null;
   let activeModalEl = null;
+  let exportMenuWrapEl = null;
+  let exportMenuTriggerEl = null;
+  let exportPopoverEl = null;
   const busyCommCodes = new Set();
+
+  function closeExportMenu() {
+    if (exportPopoverEl) exportPopoverEl.hidden = true;
+    if (exportMenuTriggerEl) exportMenuTriggerEl.setAttribute('aria-expanded', 'false');
+  }
 
   function closeActionMenu() {
     if (openMenuEl && openMenuEl.parentNode) {
@@ -1799,11 +1878,15 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (openQuickCodeEl && !openQuickCodeEl.contains(ev.target)) {
       closeQuickCodePopover();
     }
+    if (exportPopoverEl && !exportPopoverEl.hidden && (!exportMenuWrapEl || !exportMenuWrapEl.contains(ev.target))) {
+      closeExportMenu();
+    }
   };
   const handleGlobalKeyDown = (ev) => {
     if (ev.key === 'Escape') {
       closeActionMenu();
       closeQuickCodePopover();
+      closeExportMenu();
       closeInlineModal();
     }
   };
@@ -1866,6 +1949,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     destroyCtvRequestsViewHandle();
     destroyFilterPickers();
     closeActionMenu();
+    closeQuickCodePopover();
+    closeExportMenu();
     closeInlineModal();
     doc.removeEventListener('click', handleGlobalDocClick);
     doc.removeEventListener('keydown', handleGlobalKeyDown);
@@ -2055,23 +2140,27 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   root.setAttribute('data-ops-contract', OPS_ORDER_LIST_CONTRACT_VER);
   hostEl.appendChild(root);
 
-  // Header
+  // Header — Row 1 (IMG_09): Title + Declarative LIVE pill portal slot + icon Refresh + "+ Tạo đơn"
   const head = el(doc, 'header', 'tt-ol-head');
   const headMain = el(doc, 'div', 'tt-ol-head-main');
-  headMain.appendChild(el(doc, 'p', 'tt-ol-eyebrow', 'TIMES TRAVEL / KHU LÀM VIỆC'));
-
+  const titleRow = el(doc, 'div', 'tt-ol-title-row');
   const h1El = el(doc, 'h1', 'tt-ol-title', roleFlags.pageTitle);
-  const subEl = el(doc, 'p', 'tt-ol-subtitle', roleFlags.pageSubtitle);
-  headMain.appendChild(h1El);
-  headMain.appendChild(subEl);
+  const livePillSlot = el(doc, 'span', 'tt-ol-live-pill-slot');
+  livePillSlot.setAttribute('data-ops-live-pill-slot', '1');
+  if (typeof ctx.renderLiveStatusPill === 'function') {
+    const initialPill = ctx.renderLiveStatusPill({ alignRight: false });
+    if (initialPill) livePillSlot.appendChild(initialPill);
+  }
+  titleRow.append(h1El, livePillSlot);
+  headMain.appendChild(titleRow);
   head.appendChild(headMain);
 
   const headActions = el(doc, 'div', 'tt-ol-head-actions');
   const refreshBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm tt-ol-btn-reload');
   refreshBtn.type = 'button';
   refreshBtn.setAttribute('aria-label', 'Tải lại danh sách đơn');
+  refreshBtn.setAttribute('title', 'Làm mới danh sách đơn');
   refreshBtn.appendChild(createSvgIcon(doc, 'refresh'));
-  refreshBtn.appendChild(el(doc, 'span', 'tt-ol-btn-reload-lbl', 'Tải lại'));
   refreshBtn.addEventListener('click', () => {
     if (state.orderType === 'PENDING_ATTACH') {
       loadPendingThreads();
@@ -2084,11 +2173,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   headActions.appendChild(refreshBtn);
 
   if (!roleFlags.isPersonaReadOnly && (typeof ctx.onOpenDetailedOrder === 'function' || typeof ctx.navigate === 'function')) {
-    const addBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm tt-ol-btn-create');
+    const addBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm tt-ol-btn-create', '+ Tạo đơn');
     addBtn.type = 'button';
     addBtn.setAttribute('data-action', 'open-create-order');
-    addBtn.appendChild(el(doc, 'span', 'tt-ol-btn-create-short', '+ Tạo đơn'));
-    addBtn.appendChild(el(doc, 'span', 'tt-ol-btn-create-full', '+ Tạo đơn'));
     addBtn.addEventListener('click', () => {
       state.scrollTop = readScrollPos(scroller);
       syncSharedState(ctx, state);
@@ -2111,17 +2198,21 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   const surface = el(doc, 'div', 'tt-ol-surface');
   root.appendChild(surface);
 
-  // Tabs
-  const tabsBar = el(doc, 'div', 'tt-ol-tabs');
+  // Row 2: Fixed 2x3 Tabs Grid on Mobile (6x1 clean on Desktop), 0 horizontal scroll
+  const tabsBar = el(doc, 'div', 'tt-ol-tabs tt-ol-tabs-grid-2x3');
   tabsBar.setAttribute('role', 'tablist');
   tabsBar.setAttribute('aria-label', 'Lọc theo loại đơn');
+  tabsBar.setAttribute('data-tabs-grid', '2x3');
   const tabButtons = new Map();
   for (const tab of ORDER_TABS) {
     const btn = el(doc, 'button', `tt-ol-tab${state.orderType === tab.key ? ' is-active' : ''}`, tab.label);
     btn.type = 'button';
     btn.setAttribute('role', 'tab');
+    btn.setAttribute('data-tab', tab.dataTab);
+    btn.setAttribute('data-tab-key', tab.key);
     btn.setAttribute('aria-selected', state.orderType === tab.key ? 'true' : 'false');
     btn.addEventListener('click', () => {
+      closeExportMenu();
       if (state.orderType === tab.key) return;
       state.orderType = tab.key;
       state.scrollTop = 0;
@@ -2160,6 +2251,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (!isCtvOnlyTab) {
       destroyCtvRequestsViewHandle();
     }
+    if (isCtvReqTab) closeExportMenu();
     if (typeof toolbar !== 'undefined') {
       toolbar.hidden = isCtvOnlyTab;
     }
@@ -2173,7 +2265,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         searchInput.setAttribute('aria-label', 'Tìm mã YC000001, TT-XXXXXX, mã cũ, tên CTV hoặc khách sạn');
       } else {
         searchInput.setAttribute('data-ctv-unified-search', '1');
-        searchInput.placeholder = 'Tìm mã đơn, CODE, tên khách hoặc SĐT';
+        searchInput.placeholder = 'Tìm mã đơn, CODE, tên khách';
         searchInput.setAttribute('aria-label', 'Tìm mã đơn, CODE, tên khách hoặc SĐT');
       }
     }
@@ -2185,7 +2277,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (typeof footDesktop !== 'undefined') footDesktop.hidden = isCtvReqTab;
   }
 
-  // Search + Filter button toolbar
+  // Row 3: Compact Search + Filter button toolbar
   const toolbar = el(doc, 'div', 'tt-ol-toolbar');
   const searchWrap = el(doc, 'div', 'tt-ol-search-wrap');
   const searchIcon = el(doc, 'span', 'tt-ol-search-icon');
@@ -2196,7 +2288,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   searchInput.type = 'search';
   searchInput.className = 'tt-ol-search-input';
   searchInput.setAttribute('data-ctv-unified-search', '1');
-  searchInput.placeholder = 'Tìm mã đơn, CODE, tên khách hoặc SĐT';
+  searchInput.placeholder = 'Tìm mã đơn, CODE, tên khách';
   searchInput.setAttribute('aria-label', 'Tìm mã đơn, CODE, tên khách hoặc SĐT');
   searchInput.value = state.q || '';
   searchWrap.appendChild(searchInput);
@@ -2258,31 +2350,82 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   const filterPanelSlot = el(doc, 'div', 'tt-ol-filter-slot');
   surface.appendChild(filterPanelSlot);
 
-  // Issue #7: Monthly "Xuất đơn của tôi" bar (Month YYYY-MM GMT+7 + Excel .xlsx + Google Sheets / Pilot Sheet Mirror)
-  const exportBar = el(doc, 'div', 'tt-ol-export-bar');
+  // Row 4 (IMG_09): Compact Month Selector (GMT+7) + Merged Export Dropdown (Excel .xlsx & Google Sheets)
+  const exportBar = el(doc, 'div', 'tt-ol-export-bar is-v6104-compact');
   exportBar.setAttribute('data-ops-monthly-export', 'true');
-  const exportMonthWrap = el(doc, 'label', 'tt-ol-export-month-wrap');
-  exportMonthWrap.appendChild(el(doc, 'span', 'tt-ol-export-lbl', 'Xuất đơn theo tháng'));
+
+  const exportRow = el(doc, 'div', 'tt-ol-export-row');
+  const exportMonthWrap = el(doc, 'label', 'tt-ol-month-picker-wrap');
+  const exportMonthDisplay = el(
+    doc,
+    'span',
+    'tt-ol-month-display',
+    formatExportMonthLabel(state.exportMonth || getCurrentVnYm())
+  );
+  exportMonthDisplay.setAttribute('data-export-month-display', '1');
+  const exportMonthChev = el(doc, 'span', 'tt-ol-month-chev');
+  exportMonthChev.appendChild(createSvgIcon(doc, 'chevron-down'));
+
   const exportMonthInput = doc.createElement('input');
   exportMonthInput.type = 'month';
-  exportMonthInput.className = 'tt-ol-input tt-ol-export-month';
+  exportMonthInput.className = 'tt-ol-export-month tt-ol-export-month-native';
   exportMonthInput.setAttribute('aria-label', 'Chọn tháng tạo đơn (GMT+7) để xuất');
   exportMonthInput.value = state.exportMonth || getCurrentVnYm();
-  exportMonthInput.addEventListener('change', () => {
+  const syncExportMonthValue = () => {
     state.exportMonth = exportMonthInput.value || getCurrentVnYm();
+    exportMonthDisplay.textContent = formatExportMonthLabel(state.exportMonth);
     syncSharedState(ctx, state);
+  };
+  exportMonthInput.addEventListener('change', syncExportMonthValue);
+  exportMonthInput.addEventListener('input', syncExportMonthValue);
+  exportMonthInput.addEventListener('click', () => {
+    try {
+      if (typeof exportMonthInput.showPicker === 'function') exportMonthInput.showPicker();
+    } catch (_) {}
   });
-  exportMonthWrap.appendChild(exportMonthInput);
+  exportMonthWrap.append(exportMonthDisplay, exportMonthChev, exportMonthInput);
 
-  const exportActions = el(doc, 'div', 'tt-ol-export-actions');
-  const exportXlsxBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm');
+  const exportMenuWrap = el(doc, 'div', 'tt-ol-export-menu-wrap');
+  exportMenuWrap.setAttribute('data-export-menu-wrap', '1');
+  exportMenuWrapEl = exportMenuWrap;
+
+  const exportMenuTrigger = el(doc, 'button', 'tt-ol-export-trigger');
+  exportMenuTrigger.type = 'button';
+  exportMenuTrigger.setAttribute('data-action', 'toggle-export-menu');
+  exportMenuTrigger.setAttribute('aria-haspopup', 'menu');
+  exportMenuTrigger.setAttribute('aria-expanded', 'false');
+  exportMenuTriggerEl = exportMenuTrigger;
+
+  const triggerMain = el(doc, 'span', 'tt-ol-export-trigger-main');
+  triggerMain.appendChild(createSvgIcon(doc, 'download'));
+  triggerMain.appendChild(el(doc, 'span', 'tt-ol-export-trigger-lbl', 'Xuất Excel / Google Trang tính'));
+  const triggerChev = el(doc, 'span', 'tt-ol-export-trigger-chev');
+  triggerChev.appendChild(createSvgIcon(doc, 'chevron-down'));
+  exportMenuTrigger.append(triggerMain, triggerChev);
+
+  const exportPopover = el(doc, 'div', 'tt-ol-export-popover');
+  exportPopover.setAttribute('role', 'menu');
+  exportPopover.setAttribute('data-export-menu-popover', '1');
+  exportPopover.hidden = true;
+  exportPopoverEl = exportPopover;
+
+  exportMenuTrigger.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const willOpen = exportPopover.hidden;
+    exportPopover.hidden = !willOpen;
+    exportMenuTrigger.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  });
+
+  const exportXlsxBtn = el(doc, 'button', 'tt-ol-export-menu-item');
   exportXlsxBtn.type = 'button';
+  exportXlsxBtn.setAttribute('role', 'menuitem');
   exportXlsxBtn.setAttribute('data-action', 'export-my-orders-xlsx');
   exportXlsxBtn.appendChild(createSvgIcon(doc, 'download'));
   exportXlsxBtn.appendChild(el(doc, 'span', '', 'Xuất Excel (.xlsx)'));
 
-  const exportSheetBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm');
+  const exportSheetBtn = el(doc, 'button', 'tt-ol-export-menu-item');
   exportSheetBtn.type = 'button';
+  exportSheetBtn.setAttribute('role', 'menuitem');
   exportSheetBtn.setAttribute('data-action', 'export-my-orders-gsheet');
   exportSheetBtn.appendChild(createSvgIcon(doc, 'sheet'));
   exportSheetBtn.appendChild(el(doc, 'span', '', 'Lưu Google Trang tính'));
@@ -2517,6 +2660,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   }
 
   exportXlsxBtn.addEventListener('click', async () => {
+    closeExportMenu();
     if (!client || typeof client.exportMyOrdersMonthly !== 'function') {
       ctx.onToast?.('Chưa sẵn sàng tính năng xuất Excel.', 'warn');
       return;
@@ -2586,6 +2730,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   });
 
   exportSheetBtn.addEventListener('click', async () => {
+    closeExportMenu();
     if (!client || typeof client.exportMyOrdersMonthly !== 'function') {
       ctx.onToast?.('Chưa sẵn sàng tính năng Lưu Google Trang tính.', 'warn');
       return;
@@ -2628,8 +2773,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
   });
 
-  exportActions.append(exportXlsxBtn, exportSheetBtn);
-  exportBar.append(exportMonthWrap, exportActions, exportStatusSlot);
+  exportPopover.append(exportXlsxBtn, exportSheetBtn);
+  exportMenuWrap.append(exportMenuTrigger, exportPopover);
+  exportRow.append(exportMonthWrap, exportMenuWrap);
+  exportBar.append(exportRow, exportStatusSlot);
   surface.appendChild(exportBar);
 
   function clearAllAdvancedFilters({ closePanel = false } = {}) {
@@ -3127,122 +3274,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     filterPanelSlot.appendChild(panel);
   }
 
-  // Meta hint, scope & OpsPaginationBar row (Issue #8)
+  // Row 5 (IMG_09): Compact meta row ("Hiển thị X / Y đơn" + branch dropdown/pill + OpsPaginationBar)
   const metaRow = el(doc, 'div', 'tt-ol-meta-row');
   surface.appendChild(metaRow);
-
-  // v6.9.2: QR Tingee Order Stats Panel (Sales / Văn phòng / Tháng)
-  const qrStatsSlot = el(doc, 'div', 'tt-ol-qr-stats-slot');
-  qrStatsSlot.setAttribute('data-qr-order-stats-panel', '1');
-  surface.appendChild(qrStatsSlot);
-  let qrStatsGroupBy = 'sales';
-  let qrStatsExpanded = false;
-
-  function renderQrStatsPanel(ordersList) {
-    qrStatsSlot.innerHTML = '';
-    const stats = computeQrOrderStats(ordersList);
-    const bar = el(doc, 'div', 'tt-ol-qr-stats-bar');
-    bar.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;margin:0 0 10px;border-radius:10px;background:#ecfdf5;border:1px solid #a7f3d0;font-size:12.5px;color:#065f46;';
-
-    const left = el(doc, 'div', '');
-    left.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:8px;';
-    const badge = el(doc, 'span', '', 'QR Tingee');
-    badge.style.cssText = 'display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;background:#065f46;color:#fff;font-weight:700;font-size:11px;';
-    const summaryTxt = el(
-      doc,
-      'span',
-      '',
-      `${stats.qrOrdersCount} đơn QR (${stats.qrAmountTotal.toLocaleString('vi-VN')}đ) · +${stats.qrPointsTotal} điểm QR${stats.mixedOrdersCount > 0 ? ` · ${stats.mixedOrdersCount} đơn hỗn hợp QR+CK` : ''}`
-    );
-    summaryTxt.style.fontWeight = '600';
-    left.append(badge, summaryTxt);
-
-    const right = el(doc, 'div', '');
-    right.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;';
-    const quickFilterBtn = el(
-      doc,
-      'button',
-      'tt-ol-btn tt-ol-btn-sm',
-      state.paymentChannel === 'has_qr' ? 'Đang lọc đơn QR (Bỏ lọc)' : 'Lọc chỉ đơn QR'
-    );
-    quickFilterBtn.type = 'button';
-    quickFilterBtn.setAttribute('data-action', 'toggle-qr-only-filter');
-    quickFilterBtn.addEventListener('click', () => {
-      state.paymentChannel = state.paymentChannel === 'has_qr' ? '' : 'has_qr';
-      state.scrollTop = 0;
-      pageSizeState.resetVisibleLimit();
-      syncSharedState(ctx, state);
-      renderFilterButtonLabel();
-      renderActiveFilterChips();
-      if (state.filterOpen) renderFilterPanel();
-      renderResults();
-    });
-
-    const toggleStatsBtn = el(
-      doc,
-      'button',
-      'tt-ol-btn tt-ol-btn-sm',
-      qrStatsExpanded ? 'Thu gọn thống kê QR' : 'Thống kê QR theo Sales / VP / Tháng'
-    );
-    toggleStatsBtn.type = 'button';
-    toggleStatsBtn.setAttribute('data-action', 'toggle-qr-stats-breakdown');
-    toggleStatsBtn.addEventListener('click', () => {
-      qrStatsExpanded = !qrStatsExpanded;
-      renderQrStatsPanel(ordersList);
-    });
-    right.append(quickFilterBtn, toggleStatsBtn);
-    bar.append(left, right);
-    qrStatsSlot.appendChild(bar);
-
-    if (!qrStatsExpanded) return;
-
-    const detailBox = el(doc, 'div', 'tt-ol-qr-stats-detail');
-    detailBox.style.cssText = 'padding:10px 12px;margin:-4px 0 12px;border-radius:10px;background:#fff;border:1px solid #a7f3d0;';
-
-    const tabRow = el(doc, 'div', '');
-    tabRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;';
-    [
-      { key: 'sales', label: `Theo Sales (${stats.bySales.length})` },
-      { key: 'branch', label: `Theo Văn phòng (${stats.byBranch.length})` },
-      { key: 'month', label: `Theo Tháng (${stats.byMonth.length})` }
-    ].forEach((t) => {
-      const tb = el(doc, 'button', `tt-ol-btn tt-ol-btn-sm${qrStatsGroupBy === t.key ? ' tt-ol-btn-primary' : ''}`, t.label);
-      tb.type = 'button';
-      tb.addEventListener('click', () => {
-        qrStatsGroupBy = t.key;
-        renderQrStatsPanel(ordersList);
-      });
-      tabRow.appendChild(tb);
-    });
-    detailBox.appendChild(tabRow);
-
-    const rowsData = qrStatsGroupBy === 'branch'
-      ? stats.byBranch
-      : (qrStatsGroupBy === 'month' ? stats.byMonth : stats.bySales);
-    if (!rowsData.length) {
-      detailBox.appendChild(el(doc, 'div', 'ops-help', 'Chưa có đơn phát sinh thanh toán QR Tingee trong tập đơn đang xem.'));
-    } else {
-      const tbl = doc.createElement('table');
-      tbl.className = 'ops-table';
-      tbl.style.cssText = 'width:100%;font-size:12.5px;border-collapse:collapse;';
-      const thLabel = qrStatsGroupBy === 'branch' ? 'Văn phòng' : (qrStatsGroupBy === 'month' ? 'Tháng' : 'Sales phụ trách');
-      tbl.innerHTML = `<thead><tr><th style="text-align:left;padding:6px 8px;border-bottom:1px solid #e2e8f0;">${thLabel}</th><th style="text-align:right;padding:6px 8px;border-bottom:1px solid #e2e8f0;">Số đơn QR</th><th style="text-align:right;padding:6px 8px;border-bottom:1px solid #e2e8f0;">Tiền thực nhận QR</th><th style="text-align:right;padding:6px 8px;border-bottom:1px solid #e2e8f0;">Điểm QR (+1/đơn)</th></tr></thead>`;
-      const tbody = doc.createElement('tbody');
-      for (const r of rowsData) {
-        const tr = doc.createElement('tr');
-        [r.label, String(r.count), `${r.amountVnd.toLocaleString('vi-VN')}đ`, `+${r.points} điểm`].forEach((val, idx) => {
-          const td = doc.createElement('td');
-          td.textContent = val;
-          td.style.cssText = `padding:6px 8px;border-bottom:1px solid #f1f5f9;text-align:${idx === 0 ? 'left' : 'right'};${idx === 3 ? 'font-weight:700;color:#065f46;' : ''}`;
-          tr.appendChild(td);
-        });
-        tbody.appendChild(tr);
-      }
-      tbl.appendChild(tbody);
-      detailBox.appendChild(tbl);
-    }
-    qrStatsSlot.appendChild(detailBox);
-  }
 
   // Content container (Mobile 3-role Cards + Desktop 3-role 1-row Table + Load More)
   const resultsSlot = el(doc, 'div', 'tt-ol-results-slot');
@@ -5475,10 +5509,9 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
     // Issue #8 Invariant: Filter FIRST, then slice by pageSize (10 default | 50 | 100 | Toàn bộ progressive)
     const filtered = filterOrdersLocally(allOrders, state, roleFlags);
-    renderQrStatsPanel(filtered);
     const page = pageSizeState.slice(filtered);
 
-    // Update meta row with OpsPaginationBar ("Hiển thị X / Y đơn" + page-size selector) + scope pill
+    // Row 5 (IMG_09): "Hiển thị X / Y đơn" + Branch dropdown/pill + Page-size selector on 1 compact row
     metaRow.innerHTML = '';
     const pagerBar = renderOpsPageSizeBar({
       doc,
@@ -5495,15 +5528,54 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       }
     });
 
-    if (!roleFlags.isSalesOnly && roleFlags.branchScopeLabel) {
-      const countEl = pagerBar.querySelector('.ops-page-size-count');
-      if (countEl) {
-        const leftWrap = el(doc, 'div', 'tt-ol-meta-left');
-        pagerBar.insertBefore(leftWrap, countEl);
-        leftWrap.appendChild(countEl);
-        leftWrap.appendChild(el(doc, 'span', 'tt-ol-scope-pill', roleFlags.branchScopeLabel));
+    const rightControls = el(doc, 'div', 'tt-ol-meta-right');
+    if (roleFlags.canFilterBranch) {
+      const quickBranchSel = doc.createElement('select');
+      quickBranchSel.className = 'tt-ol-branch-select';
+      quickBranchSel.setAttribute('data-action', 'quick-branch-filter');
+      quickBranchSel.setAttribute('aria-label', 'Chọn chi nhánh');
+
+      const allBrOpt = doc.createElement('option');
+      allBrOpt.value = '';
+      allBrOpt.textContent = 'Tất cả chi nhánh';
+      quickBranchSel.appendChild(allBrOpt);
+
+      const branchSet = new Set(DEFAULT_BRANCHES);
+      for (const ord of allOrders) {
+        if (ord.branch) branchSet.add(ord.branch.replace(/^VP\s+/i, '').trim());
       }
+      if (state.branch) branchSet.add(state.branch.replace(/^VP\s+/i, '').trim());
+      for (const br of branchSet) {
+        if (!br) continue;
+        const opt = doc.createElement('option');
+        opt.value = br;
+        opt.textContent = formatOfficeDisplay(br, br);
+        if (normalizeFold(state.branch).replace(/^vp\s+/, '') === normalizeFold(br)) {
+          opt.selected = true;
+        }
+        quickBranchSel.appendChild(opt);
+      }
+
+      quickBranchSel.addEventListener('change', () => {
+        state.branch = quickBranchSel.value;
+        state.scrollTop = 0;
+        pageSizeState.resetVisibleLimit();
+        syncSharedState(ctx, state);
+        renderFilterButtonLabel();
+        renderActiveFilterChips();
+        if (state.filterOpen) renderFilterPanel();
+        loadData({ keepScroll: false });
+      });
+      rightControls.appendChild(quickBranchSel);
+    } else if (!roleFlags.isSalesOnly && roleFlags.branchScopeLabel) {
+      rightControls.appendChild(el(doc, 'span', 'tt-ol-scope-pill', roleFlags.branchScopeLabel));
     }
+
+    const pageSizeCtrl = pagerBar.querySelector('.ops-page-size-ctrl');
+    if (pageSizeCtrl) {
+      rightControls.appendChild(pageSizeCtrl);
+    }
+    pagerBar.appendChild(rightControls);
     metaRow.appendChild(pagerBar);
 
     resultsSlot.innerHTML = '';
