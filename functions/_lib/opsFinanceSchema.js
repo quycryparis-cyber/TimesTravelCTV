@@ -4435,12 +4435,13 @@ export function computeCommission2027Engine(input = {}) {
     // QR Tingee reward added AFTER 5% retention (0% retention deducted from QR reward!)
     const netPayableThisPeriodVnd = Math.max(0, grossCommissionVnd - retained5PctVnd) + qrTingeeRewardVnd;
 
+    const isAllMissingNet = missingNetOrderCodes.length > 0 && currentOrders.length === 0;
     let statusCode = COMMISSION_2027_ENGINE_STATUSES.READY;
     if (String(rule.employmentStatus || '').toLowerCase() === 'resigned_mid_year') {
       statusCode = COMMISSION_2027_ENGINE_STATUSES.PENDING_DIRECTOR_DECISION;
     } else if (!kpiEval.gatePassed && currentOrders.length > 0) {
       statusCode = COMMISSION_2027_ENGINE_STATUSES.KPI_GATE_UNMET;
-    } else if (missingNetOrderCodes.length > 0 && currentOrders.length === 0) {
+    } else if (isAllMissingNet) {
       statusCode = COMMISSION_2027_ENGINE_STATUSES.MISSING_NET;
     }
 
@@ -4455,33 +4456,33 @@ export function computeCommission2027Engine(input = {}) {
       kpiGatePassed: kpiEval.gatePassed,
       kpiEvaluationNote: kpiEval.evaluationNote,
       orderProfitVnd: currentProfitVnd,
-      tierRatePct: currentTier.ratePct,
-      tierLabel: currentTier.tierLabel,
-      baseCommissionVnd: kpiEval.adjustedBaseCommissionVnd,
-      kpiPenaltyVnd: kpiEval.kpiPenaltyVnd,
-      kpiBonusVnd: kpiEval.kpiBonusVnd,
-      retroactiveAdjustmentVnd: totalRetroactiveDeltaVnd,
+      tierRatePct: isAllMissingNet ? null : currentTier.ratePct,
+      tierLabel: isAllMissingNet ? COMMISSION_2027_ENGINE_LABELS.MISSING_NET : currentTier.tierLabel,
+      baseCommissionVnd: isAllMissingNet ? null : kpiEval.adjustedBaseCommissionVnd,
+      kpiPenaltyVnd: isAllMissingNet ? null : kpiEval.kpiPenaltyVnd,
+      kpiBonusVnd: isAllMissingNet ? null : kpiEval.kpiBonusVnd,
+      retroactiveAdjustmentVnd: isAllMissingNet ? null : totalRetroactiveDeltaVnd,
       retroactiveDetails,
-      mentorBonusVnd: mentorInfo.totalVnd,
+      mentorBonusVnd: isAllMissingNet ? null : mentorInfo.totalVnd,
       mentorDetails: mentorInfo.details,
-      branchManagerBonusVnd,
+      branchManagerBonusVnd: isAllMissingNet ? null : branchManagerBonusVnd,
       branchManagerEligible,
       branchOfficialKpiHeadcount,
-      grossCommissionVnd,
-      retentionPct,
-      retained5PctVnd,
+      grossCommissionVnd: isAllMissingNet ? null : grossCommissionVnd,
+      retentionPct: isAllMissingNet ? null : retentionPct,
+      retained5PctVnd: isAllMissingNet ? null : retained5PctVnd,
       qrTingeeRewardVnd,
       qrTingeeLineLabel: 'Thưởng điểm QR Tingee',
       qrTingeePointsUsed,
       qrTingeeCarryOverPoints,
-      netPayableThisPeriodVnd,
+      netPayableThisPeriodVnd: isAllMissingNet ? null : netPayableThisPeriodVnd,
       missingNetCount: missingNetOrderCodes.length,
       missingNetOrderCodes,
       pendingAdjustments: staffAdj,
       lockedPeriodUntouched: true,
       statusCode,
       statusLabel: COMMISSION_2027_ENGINE_LABELS[statusCode],
-      warnings: []
+      warnings: isAllMissingNet ? ['ALL_ORDERS_MISSING_NET'] : []
     });
   }
 

@@ -638,7 +638,7 @@ test('v6.8.38 [TC04] Single-source KPI (`ops_kpi_targets`): missing KPI => "Chư
   const { pem, pubJwk, kid } = SHARED_RSA;
   const plat = makeMockPlatform(edgeAuth, pubJwk);
   const env = makeEnv(pem);
-  const { mgrJwt, sales1Jwt } = await seedActors(plat, pem, kid);
+  const { founderJwt, mgrJwt, sales1Jwt } = await seedActors(plat, pem, kid);
 
   plat.setDoc('ops_orders/TIMESBK9201', {
     orderCode: 'TIMESBK9201',
@@ -671,7 +671,7 @@ test('v6.8.38 [TC04] Single-source KPI (`ops_kpi_targets`): missing KPI => "Chư
   assert.equal(beforeData.kpis.kpiPercent, null);
   assert.equal(beforeData.kpis.kpiStatusLabel, 'Chưa giao KPI');
 
-  // 2. Sales attempting save_kpi_targets -> 403 KPI_FORBIDDEN
+  // 2. Sales & Manager attempting save_kpi_targets -> 403 KPI_TARGET_WRITE_FORBIDDEN (v6.11.0 SD-03 Founder-only lock)
   const salesSaveRes = await reportsMod.onRequestPost({
     request: makeReq('https://ctv.timestravel.vn/api/ops-reports', sales1Jwt, {
       action: 'save_kpi_targets',
@@ -684,10 +684,9 @@ test('v6.8.38 [TC04] Single-source KPI (`ops_kpi_targets`): missing KPI => "Chư
     fetcher: plat.fetcher
   });
   assert.equal(salesSaveRes.status, 403);
-  assert.equal((await salesSaveRes.json()).error, 'KPI_FORBIDDEN');
+  assert.equal((await salesSaveRes.json()).error, 'KPI_TARGET_WRITE_FORBIDDEN');
 
-  // 3. Manager saves KPI cleanly by (staffId, branch, periodYm, targetVnd) -> 200
-  const mgrSaveRes = await reportsMod.onRequestPost({
+  const mgrBlockedRes = await reportsMod.onRequestPost({
     request: makeReq('https://ctv.timestravel.vn/api/ops-reports', mgrJwt, {
       action: 'save_kpi_targets',
       staffId: 'NV010',
@@ -698,8 +697,23 @@ test('v6.8.38 [TC04] Single-source KPI (`ops_kpi_targets`): missing KPI => "Chư
     env,
     fetcher: plat.fetcher
   });
-  assert.equal(mgrSaveRes.status, 200);
-  const mgrSaved = await mgrSaveRes.json();
+  assert.equal(mgrBlockedRes.status, 403);
+  assert.equal((await mgrBlockedRes.json()).error, 'KPI_TARGET_WRITE_FORBIDDEN');
+
+  // 3. Founder saves KPI cleanly by (staffId, branch, periodYm, targetVnd) -> 200
+  const founderSaveRes = await reportsMod.onRequestPost({
+    request: makeReq('https://ctv.timestravel.vn/api/ops-reports', founderJwt, {
+      action: 'save_kpi_targets',
+      staffId: 'NV010',
+      branch: 'VPĐN',
+      periodYm: '2026-12',
+      targetVnd: 20000000
+    }),
+    env,
+    fetcher: plat.fetcher
+  });
+  assert.equal(founderSaveRes.status, 200);
+  const mgrSaved = await founderSaveRes.json();
   assert.equal(mgrSaved.periodYm, '2026-12');
   assert.equal(mgrSaved.targets.NV010.targetVnd, 20000000);
   assert.equal(mgrSaved.targets.NV010.branchCode, 'VPĐN');
