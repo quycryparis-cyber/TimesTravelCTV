@@ -20,6 +20,9 @@ export const CTV_REQUEST_TYPES = Object.freeze({
   FEEDBACK_SUPPORT: 'feedback_support'
 });
 
+export const CTV_WEB_ONLY_VOUCHER_HELP_TEXT =
+  'Ưu đãi & đổi điểm chỉ do CTV tự chọn khi đặt trên Web; đơn Zalo không áp dụng.';
+
 export const CTV_REQUEST_TYPE_LABELS = Object.freeze({
   booking_inquiry: 'Hỏi giá / Booking',
   urgent_support: 'Thông tin gấp',
@@ -141,6 +144,20 @@ function el(doc, tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined && text !== null) node.textContent = String(text);
   return node;
+}
+
+function formatVndCompact(amount) {
+  const n = Math.max(0, Math.round(Number(amount) || 0));
+  if (n <= 0) return '0đ';
+  return `${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.')}đ`;
+}
+
+function isWebChannelValue(rawChannel, rawSourceChannel) {
+  const explicit = String(rawSourceChannel || rawChannel || '').trim().toLowerCase();
+  if (!explicit) return true;
+  if (explicit === 'web' || explicit === 'ctv_web' || explicit === 'portal_web') return true;
+  if (explicit === 'zalo' || explicit === 'outside_web' || explicit === 'offline' || explicit === 'manual') return false;
+  return explicit.includes('web') && !explicit.includes('ngoai') && !explicit.includes('ngoài') && !explicit.includes('outside');
 }
 
 function formatCompactDateRange(checkIn, checkOut) {
@@ -266,6 +283,25 @@ export function normalizeCtvRequestItem(raw = {}) {
     adults > 0 ? `${adults} NL${children > 0 ? ` · ${children} TE` : ''}` : ''
   );
 
+  const rawChannel = String(raw.channel || raw.sourceChannel || 'Web').trim();
+  const isWebChannel = isWebChannelValue(raw.channel, raw.sourceChannel);
+  const appliedVoucherCode = String(
+    raw.appliedVoucherCode || raw.ctvAppliedVoucherCode || raw.voucherCode || ''
+  ).trim().toUpperCase();
+  const appliedVoucherTitle = String(raw.appliedVoucherTitle || raw.voucherTitle || '').trim();
+  const appliedVoucherValueVnd = Math.max(
+    0,
+    Math.round(Number(raw.appliedVoucherValueVnd ?? raw.voucherDiscountVnd ?? 0) || 0)
+  );
+  const appliedVoucherSourceType = String(
+    raw.appliedVoucherSourceType || raw.voucherSourceType || ''
+  ).trim().toUpperCase();
+  const directRedeemPoints = Math.max(0, Math.round(Number(raw.directRedeemPoints || 0) || 0));
+  const directRedeemValueVnd = Math.max(
+    0,
+    Math.round(Number(raw.directRedeemValueVnd ?? (directRedeemPoints * 1000)) || 0)
+  );
+
   return {
     ...raw,
     requestId: reqId,
@@ -277,7 +313,14 @@ export function normalizeCtvRequestItem(raw = {}) {
     requestCategory: isSupportFeedback ? 'SUPPORT' : 'BOOKING',
     requestKind,
     priority: String(raw.priority || (requestType === CTV_REQUEST_TYPES.URGENT_SUPPORT ? 'urgent' : 'normal')).trim().toLowerCase(),
-    channel: String(raw.channel || 'Web').trim(),
+    channel: rawChannel,
+    isWebChannel,
+    appliedVoucherCode,
+    appliedVoucherTitle,
+    appliedVoucherValueVnd,
+    appliedVoucherSourceType,
+    directRedeemPoints,
+    directRedeemValueVnd,
     status: statusText,
     supportStatus,
     isResolved,
@@ -495,6 +538,12 @@ function ensureCtvRequestsStyles(doc) {
 .tt-ctvr-tl-item.is-current .tt-ctvr-tl-dot { background: #9F1239; }
 .tt-ctvr-tl-item.is-current { color: #111827; font-weight: 700; }
 .tt-ctvr-helper { font-size: 12.5px; color: #6B7280; line-height: 1.45; }
+.tt-ctvr-voucher-ro-wrap { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.tt-ctvr-voucher-ro { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 10px; border-radius: 999px; background: #ECFDF5; border: 1px solid #A7F3D0; color: #065F46; font-size: 12px; font-weight: 700; width: fit-content; }
+.tt-ctvr-voucher-ro.is-outside { background: #F3F4F6; border-color: #E5E7EB; color: #4B5563; font-weight: 600; }
+.tt-ctvr-help-btn { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 999px; border: 1px solid #94A3B8; background: #FFFFFF; color: #1E293B; font-size: 11px; font-weight: 800; cursor: pointer; padding: 0; line-height: 1; }
+.tt-ctvr-help-pop { padding: 8px 10px; border-radius: 8px; border: 1px solid #CBD5E1; background: #FFFDF9; color: #334155; font-size: 12px; line-height: 1.45; max-width: 420px; }
+.tt-ctvr-help-pop[hidden] { display: none; }
 .tt-ctvr-empty { padding: 28px 18px; text-align: center; color: #6B7280; }
 @media (max-width: 860px) {
   .tt-ctvr-kpis { gap: 8px; }
@@ -1261,6 +1310,50 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     return box;
   }
 
+  function buildReadOnlyVoucherBadge(req, { showOutsideNote = false } = {}) {
+    if (!req || req.requestType !== CTV_REQUEST_TYPES.BOOKING_INQUIRY) return null;
+    const hasWebVoucher = req.isWebChannel && (Boolean(req.appliedVoucherCode) || req.directRedeemPoints > 0);
+    if (!hasWebVoucher && (!showOutsideNote || req.isWebChannel)) return null;
+
+    const wrap = el(doc, 'div', 'tt-ctvr-voucher-ro-wrap');
+    const pill = el(doc, 'span', hasWebVoucher ? 'tt-ctvr-voucher-ro' : 'tt-ctvr-voucher-ro is-outside');
+    if (hasWebVoucher) {
+      pill.setAttribute('data-ctv-voucher-readonly', '1');
+      if (req.appliedVoucherCode) {
+        pill.setAttribute('data-ctv-applied-voucher', req.appliedVoucherCode);
+      }
+      const labelTxt = req.appliedVoucherCode
+        ? `Mã voucher CTV đã áp: ${req.appliedVoucherCode}${req.appliedVoucherValueVnd > 0 ? ` (-${formatVndCompact(req.appliedVoucherValueVnd)})` : ''}`
+        : `Mã voucher CTV đã áp: Đổi ${req.directRedeemPoints} điểm${req.directRedeemValueVnd > 0 ? ` (-${formatVndCompact(req.directRedeemValueVnd)})` : ''}`;
+      pill.appendChild(el(doc, 'span', '', labelTxt));
+    } else {
+      pill.setAttribute('data-ctv-voucher-outside-note', '1');
+      pill.appendChild(el(doc, 'span', '', 'Đơn đặt ngoài Web / Zalo: không áp dụng ưu đãi & đổi điểm.'));
+    }
+
+    const helpBtn = el(doc, 'button', 'tt-ctvr-help-btn', '?');
+    helpBtn.type = 'button';
+    helpBtn.setAttribute('data-ctv-voucher-help-btn', '1');
+    helpBtn.setAttribute('aria-label', 'Quy định ưu đãi và đổi điểm Web-only');
+    helpBtn.setAttribute('aria-expanded', 'false');
+
+    const pop = el(doc, 'div', 'tt-ctvr-help-pop', CTV_WEB_ONLY_VOUCHER_HELP_TEXT);
+    pop.setAttribute('data-ctv-voucher-help-popover', '1');
+    pop.setAttribute('role', 'region');
+    pop.hidden = true;
+
+    helpBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const nextOpen = pop.hidden;
+      pop.hidden = !nextOpen;
+      helpBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    });
+
+    pill.appendChild(helpBtn);
+    wrap.append(pill, pop);
+    return wrap;
+  }
+
   function renderListContentOnly() {
     listBody.innerHTML = '';
 
@@ -1339,6 +1432,11 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
       }
       if (subParts.length > 0) {
         colMain.appendChild(el(doc, 'div', 'tt-ctvr-row-sub', subParts.join(' · ')));
+      }
+
+      const roVoucherBadge = buildReadOnlyVoucherBadge(req, { showOutsideNote: false });
+      if (roVoucherBadge) {
+        colMain.appendChild(roVoucherBadge);
       }
 
       if (!isReadOnly()) {
@@ -1549,6 +1647,11 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
       infoGrid.appendChild(cDiv);
     }
     infoPanel.appendChild(infoGrid);
+
+    const detailRoVoucher = buildReadOnlyVoucherBadge(req, { showOutsideNote: true });
+    if (detailRoVoucher) {
+      infoPanel.appendChild(detailRoVoucher);
+    }
 
     const callout = el(doc, 'div', 'tt-ctvr-note-callout');
     callout.append(

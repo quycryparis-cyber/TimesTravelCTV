@@ -1393,16 +1393,28 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   };
   let isMobileLayout = checkIsMobile();
 
+  let openOrderMoreMenuEl = null;
+
+  function closeOrderMoreMenu() {
+    if (openOrderMoreMenuEl && openOrderMoreMenuEl.parentNode) {
+      openOrderMoreMenuEl.parentNode.removeChild(openOrderMoreMenuEl);
+    }
+    openOrderMoreMenuEl = null;
+  }
+
   function closeCardMenu() {
     if (openCardMenuEl && openCardMenuEl.parentNode) {
       openCardMenuEl.parentNode.removeChild(openCardMenuEl);
     }
     openCardMenuEl = null;
+    closeOrderMoreMenu();
   }
 
   const onDocClickCloseMenu = (ev) => {
     if (openCardMenuEl && !openCardMenuEl.contains(ev.target)) {
       closeCardMenu();
+    } else if (openOrderMoreMenuEl && !openOrderMoreMenuEl.contains(ev.target)) {
+      closeOrderMoreMenu();
     }
   };
   doc.addEventListener('click', onDocClickCloseMenu);
@@ -1950,6 +1962,42 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       || a.canLockOrder === true
       || a.permissions?.canLockOrder === true
     );
+  }
+
+  function canLockCtvOrderLoyalty() {
+    if (isPersonaReadOnlyActor()) return false;
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    if (a.pilotPersonaActive === true || a.isPersonaPreview === true) return false;
+    if (a.canLockCtvOrderLoyalty === false || a.permissions?.canLockCtvOrderLoyalty === false) return false;
+    return Boolean(a.canLockCtvOrderLoyalty === true || a.permissions?.canLockCtvOrderLoyalty === true);
+  }
+
+  function resolveOrderCtvLoyaltyState(ord) {
+    const syncState = String(ord?.loyaltySyncState || '').trim().toUpperCase();
+    const isRevoked = Boolean(
+      syncState === 'REVOKED'
+      || ord?.ctvLoyaltyRevoked === true
+      || ord?.loyaltyRevoked === true
+    );
+    const isLocked = !isRevoked && Boolean(
+      syncState === 'LOCKED_NO_POINTS'
+      || syncState === 'LOCKED'
+      || ord?.ctvLoyaltyLocked === true
+      || ord?.loyaltyLocked === true
+      || ord?.loyaltyPointsLocked === true
+    );
+    const isCredited = !isRevoked && !isLocked && Boolean(
+      syncState === 'CREDITED'
+      || ord?.loyaltyCredited === true
+      || Number(ord?.loyaltyCreditedPoints || 0) > 0
+    );
+    const lockReason = String(
+      ord?.ctvLoyaltyLockReason || ord?.loyaltyLockReason || ord?.loyaltyLockedReason || ''
+    ).trim();
+    const revokeReason = String(
+      ord?.ctvLoyaltyRevokeReason || ord?.loyaltyRevokeReason || ord?.loyaltyRevokedReason || ''
+    ).trim();
+    return { syncState, isLocked, isCredited, isRevoked, lockReason, revokeReason };
   }
 
   function isAdminSoftDeleteEligibleOrder() {
@@ -3483,6 +3531,82 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     backBtn.addEventListener('click', () => ctx.navigate('orders'));
     topRight.appendChild(backBtn);
 
+    const ctvLoyaltySt = resolveOrderCtvLoyaltyState(order);
+
+    // v6.10.7 (T25-M07): Order-level 3-dot menu for CTV Loyalty Lock/Unlock/Revoke (ONLY Founder & NV005 Lan Anh)
+    if (canLockCtvOrderLoyalty()) {
+      const moreWrap = doc.createElement('div');
+      moreWrap.className = 'ops-order-more-wrap';
+      moreWrap.style.position = 'relative';
+      moreWrap.style.display = 'inline-flex';
+
+      const moreBtn = doc.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      moreBtn.setAttribute('data-action', 'order-more-menu');
+      moreBtn.setAttribute('aria-label', 'Tùy chọn tích điểm CTV');
+      moreBtn.setAttribute('aria-haspopup', 'menu');
+      moreBtn.setAttribute('aria-expanded', 'false');
+      moreBtn.title = 'Tùy chọn tích điểm CTV (Khóa / Mở khóa / Thu hồi điểm)';
+      moreBtn.style.display = 'inline-flex';
+      moreBtn.style.alignItems = 'center';
+      moreBtn.style.justifyContent = 'center';
+      moreBtn.style.minWidth = '32px';
+      moreBtn.style.padding = '4px 8px';
+      moreBtn.appendChild(createDetailSvgIcon(doc, 'more'));
+
+      moreBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (openOrderMoreMenuEl && openOrderMoreMenuEl.parentNode === moreWrap) {
+          closeOrderMoreMenu();
+          moreBtn.setAttribute('aria-expanded', 'false');
+          return;
+        }
+        closeCardMenu();
+        const menu = doc.createElement('div');
+        menu.className = 'ops-card-menu ops-order-more-menu';
+        menu.setAttribute('role', 'menu');
+        menu.setAttribute('data-menu', 'order-more-menu');
+        menu.style.cssText = 'position:absolute;top:calc(100% + 4px);right:0;min-width:220px;z-index:40;background:#fff;border:1px solid #d1d5db;border-radius:10px;box-shadow:0 10px 25px rgba(15,23,42,.12);padding:6px;display:flex;flex-direction:column;gap:4px';
+
+        const addMenuItem = (label, actionAttr, onClick, { danger = false, disabled = false } = {}) => {
+          const itemBtn = doc.createElement('button');
+          itemBtn.type = 'button';
+          itemBtn.setAttribute('role', 'menuitem');
+          itemBtn.setAttribute('data-action', actionAttr);
+          itemBtn.disabled = disabled;
+          itemBtn.style.cssText = `text-align:left;width:100%;padding:8px 10px;border:0;border-radius:7px;background:transparent;font-size:13px;font-weight:600;cursor:${disabled ? 'not-allowed' : 'pointer'};color:${disabled ? '#94a3b8' : (danger ? '#b91c1c' : '#111827')}`;
+          itemBtn.textContent = label;
+          if (!disabled) {
+            itemBtn.addEventListener('click', (clickEv) => {
+              clickEv.stopPropagation();
+              closeOrderMoreMenu();
+              moreBtn.setAttribute('aria-expanded', 'false');
+              onClick();
+            });
+          }
+          menu.appendChild(itemBtn);
+        };
+
+        if (ctvLoyaltySt.isRevoked) {
+          addMenuItem('Đã thu hồi điểm CTV', 'ctv-loyalty-revoked-info', () => {}, { disabled: true });
+        } else if (ctvLoyaltySt.isCredited) {
+          addMenuItem('Thu hồi điểm CTV đã cộng', 'revoke-order-ctv-loyalty', () => openOrderCtvLoyaltyModal('revoke'), { danger: true });
+        } else if (ctvLoyaltySt.isLocked) {
+          addMenuItem('Mở khóa tích điểm CTV', 'unlock-order-ctv-loyalty', () => openOrderCtvLoyaltyModal('unlock'));
+        } else {
+          addMenuItem('Khóa tích điểm CTV', 'lock-order-ctv-loyalty', () => openOrderCtvLoyaltyModal('lock'), { danger: true });
+        }
+
+        moreWrap.appendChild(menu);
+        openOrderMoreMenuEl = menu;
+        moreBtn.setAttribute('aria-expanded', 'true');
+      });
+
+      moreWrap.appendChild(moreBtn);
+      topRight.appendChild(moreWrap);
+    }
+
     topBar.append(crumb, topRight);
 
     const titleRow = doc.createElement('div');
@@ -3551,6 +3675,29 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       lockBadge.appendChild(createDetailSvgIcon(doc, 'lock'));
       lockBadge.appendChild(doc.createTextNode('Đã khóa'));
       titleRow.appendChild(lockBadge);
+    }
+
+    if (ctvLoyaltySt.isLocked) {
+      const loyLockBadge = doc.createElement('span');
+      loyLockBadge.className = 'ops-status-badge ops-ctv-loyalty-locked-badge';
+      loyLockBadge.setAttribute('data-ctv-loyalty-status', 'LOCKED_NO_POINTS');
+      loyLockBadge.style.cssText = 'display:inline-flex;align-items:center;gap:4px;background:#FEF3C7;color:#92400E;border:1px solid #F59E0B;font-weight:700';
+      loyLockBadge.appendChild(createDetailSvgIcon(doc, 'lock'));
+      loyLockBadge.appendChild(doc.createTextNode(
+        ctvLoyaltySt.lockReason
+          ? `Đã khóa tích điểm CTV · ${ctvLoyaltySt.lockReason}`
+          : 'Đã khóa tích điểm CTV'
+      ));
+      titleRow.appendChild(loyLockBadge);
+    } else if (ctvLoyaltySt.isRevoked) {
+      const loyRevBadge = doc.createElement('span');
+      loyRevBadge.className = 'ops-status-badge ops-ctv-loyalty-revoked-badge';
+      loyRevBadge.setAttribute('data-ctv-loyalty-status', 'REVOKED');
+      loyRevBadge.style.cssText = 'display:inline-flex;align-items:center;gap:4px;background:#FEE2E2;color:#991B1B;border:1px solid #DC2626;font-weight:700';
+      loyRevBadge.textContent = ctvLoyaltySt.revokeReason
+        ? `Đã thu hồi điểm CTV · ${ctvLoyaltySt.revokeReason}`
+        : 'Đã thu hồi điểm CTV';
+      titleRow.appendChild(loyRevBadge);
     }
 
     const subtitle = doc.createElement('p');
@@ -6756,6 +6903,145 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         } catch (err) {
           if (isRbacPermissionsUpdatedError(err)) showRbacPermissionsUpdatedBanner(err, modal);
           else ctx.onToast(err?.message || 'Không thể mở khóa đơn.', 'error');
+          okBtn.disabled = false;
+        }
+      });
+      btns.append(cancelBtn, okBtn);
+      modal.append(head, note, reasonField, btns);
+    });
+  }
+
+  function openOrderCtvLoyaltyModal(mode) {
+    if (!order || !canLockCtvOrderLoyalty()) return;
+    const isUnlock = mode === 'unlock';
+    const isRevoke = mode === 'revoke';
+    const modalKey = isRevoke ? 'revoke-ctv-loyalty' : (isUnlock ? 'unlock-ctv-loyalty' : 'lock-ctv-loyalty');
+    const titleText = isRevoke
+      ? `Thu hồi điểm CTV đã cộng · ${order.orderCode}`
+      : (isUnlock ? `Mở khóa tích điểm CTV · ${order.orderCode}` : `Khóa tích điểm CTV · ${order.orderCode}`);
+    const noteText = isRevoke
+      ? 'Cảnh báo: Thao tác ghi bút toán thu hồi bổ sung (không xóa lịch sử điểm) và không tạo số dư âm cho CTV (nếu CTV đã đổi điểm sẽ tự chuyển Founder xử lý chênh lệch). Không làm thay đổi tiền đơn hàng hay phiếu thu/chi.'
+      : (isUnlock
+        ? 'Mở khóa cho phép đơn này được xét tích điểm CTV trở lại theo đúng quy chế hiện hành và ghi vết vào nhật ký kiểm toán.'
+        : 'Khóa tích điểm CTV chặn hệ thống cộng điểm CTV cho đơn này (không làm thay đổi tổng thu, NET hay trạng thái khóa đơn) và ghi vết vào nhật ký kiểm toán.');
+    const btnLabel = isRevoke
+      ? 'Xác nhận thu hồi điểm CTV'
+      : (isUnlock ? 'Xác nhận mở khóa tích điểm CTV' : 'Xác nhận khóa tích điểm CTV');
+
+    showModal((modal, close) => {
+      modal.setAttribute('data-modal', modalKey);
+      const head = doc.createElement('div');
+      head.className = 'ops-modal-head';
+      const title = doc.createElement('h3');
+      title.className = 'ops-modal-title';
+      title.textContent = titleText;
+      const closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'ops-modal-close';
+      closeBtn.textContent = '\u00d7';
+      closeBtn.addEventListener('click', close);
+      head.append(title, closeBtn);
+
+      const note = doc.createElement('div');
+      note.className = 'ops-alert ops-alert-amber';
+      note.style.marginBottom = '0';
+      note.textContent = noteText;
+
+      const reasonField = doc.createElement('div');
+      reasonField.className = 'ops-field';
+      const lbl = doc.createElement('label');
+      lbl.className = 'ops-label';
+      lbl.textContent = 'Lý do thực hiện (bắt buộc, tối thiểu 3 ký tự) *';
+      const ta = doc.createElement('textarea');
+      ta.className = 'ops-textarea';
+      ta.setAttribute('data-field', 'ctvLoyaltyReason');
+      ta.placeholder = isRevoke
+        ? 'VD: Đơn vi phạm quy chế tích điểm hoặc cộng nhầm tài khoản CTV...'
+        : (isUnlock ? 'VD: Đã xác minh lại đơn hợp lệ tích điểm CTV...' : 'VD: Đơn giá đặc biệt không áp dụng tích điểm CTV...');
+      reasonField.append(lbl, ta);
+
+      const btns = doc.createElement('div');
+      btns.className = 'ops-action-row';
+      const cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'ops-btn ops-btn-outline';
+      cancelBtn.textContent = 'Đóng';
+      cancelBtn.addEventListener('click', close);
+
+      const okBtn = doc.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'ops-btn ops-btn-primary';
+      okBtn.setAttribute('data-action', `submit-${modalKey}`);
+      okBtn.textContent = btnLabel;
+      okBtn.addEventListener('click', async () => {
+        const reason = ta.value.trim();
+        if (reason.length < 3) {
+          ctx.onToast('Vui lòng nhập lý do tối thiểu 3 ký tự.', 'warn');
+          ta.focus();
+          return;
+        }
+        okBtn.disabled = true;
+        try {
+          let res = null;
+          if (isRevoke) {
+            if (typeof ctx.client?.revokeOrderCtvLoyalty === 'function') {
+              res = await ctx.client.revokeOrderCtvLoyalty(order.orderCode, reason);
+            } else if (typeof ctx.client?._request === 'function') {
+              res = await ctx.client._request('/api/ops-orders', {
+                method: 'POST',
+                body: { action: 'revoke_order_ctv_loyalty', orderCode: order.orderCode, reason }
+              });
+            } else {
+              throw new Error('Chưa kết nối API thu hồi điểm CTV.');
+            }
+            order.loyaltySyncState = res?.loyaltySyncState || 'REVOKED';
+            order.ctvLoyaltyRevoked = true;
+            order.loyaltyRevoked = true;
+            order.ctvLoyaltyRevokeReason = reason;
+            order.loyaltyRevokeReason = reason;
+            close();
+            ctx.onToast(`Đã thu hồi điểm CTV cho đơn ${order.orderCode}.`, 'success');
+          } else if (isUnlock) {
+            if (typeof ctx.client?.unlockOrderCtvLoyalty === 'function') {
+              res = await ctx.client.unlockOrderCtvLoyalty(order.orderCode, reason);
+            } else if (typeof ctx.client?._request === 'function') {
+              res = await ctx.client._request('/api/ops-orders', {
+                method: 'POST',
+                body: { action: 'unlock_order_ctv_loyalty', orderCode: order.orderCode, reason }
+              });
+            } else {
+              throw new Error('Chưa kết nối API mở khóa tích điểm CTV.');
+            }
+            order.loyaltySyncState = res?.loyaltySyncState || 'NONE';
+            order.ctvLoyaltyLocked = false;
+            order.loyaltyLocked = false;
+            order.ctvLoyaltyLockReason = '';
+            order.loyaltyLockReason = '';
+            close();
+            ctx.onToast(`Đã mở khóa tích điểm CTV cho đơn ${order.orderCode}.`, 'success');
+          } else {
+            if (typeof ctx.client?.lockOrderCtvLoyalty === 'function') {
+              res = await ctx.client.lockOrderCtvLoyalty(order.orderCode, reason);
+            } else if (typeof ctx.client?._request === 'function') {
+              res = await ctx.client._request('/api/ops-orders', {
+                method: 'POST',
+                body: { action: 'lock_order_ctv_loyalty', orderCode: order.orderCode, reason }
+              });
+            } else {
+              throw new Error('Chưa kết nối API khóa tích điểm CTV.');
+            }
+            order.loyaltySyncState = res?.loyaltySyncState || 'LOCKED_NO_POINTS';
+            order.ctvLoyaltyLocked = true;
+            order.loyaltyLocked = true;
+            order.ctvLoyaltyLockReason = reason;
+            order.loyaltyLockReason = reason;
+            close();
+            ctx.onToast(`Đã khóa tích điểm CTV cho đơn ${order.orderCode}.`, 'success');
+          }
+          renderAll();
+        } catch (err) {
+          if (isRbacPermissionsUpdatedError(err)) showRbacPermissionsUpdatedBanner(err, modal);
+          else ctx.onToast(err?.message || 'Không thể cập nhật trạng thái tích điểm CTV.', 'error');
           okBtn.disabled = false;
         }
       });
