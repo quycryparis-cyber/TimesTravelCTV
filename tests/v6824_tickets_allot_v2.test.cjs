@@ -181,8 +181,10 @@ test('v6.8.24 Mục #20 [2/7]: BenchmarkHub Tickets V2 renders immediately witho
   assert.match(host.querySelector('[data-tt-tkv2-cart-bar]').textContent, /Đã chọn 2 vé/);
   assert.match(host.querySelector('[data-tt-tkv2-cart-bar]').textContent, /Chọn ngày sử dụng/);
 
-  // Switch back to Đà Nẵng and set useDate
-  host.querySelector('[data-ticket-dest="Đà Nẵng"]').click();
+  // Switch back to Sun World (v6.10.6 T25-M02: 4 canonical chips Tất cả / Sa Pa / Sun World / VinWonders) and set useDate
+  const backPill = host.querySelector('[data-ticket-dest="Sun World"]') || host.querySelector('[data-ticket-dest="all"]');
+  assert.ok(backPill, 'Must find Sun World or Tất cả chip');
+  backPill.click();
   const dateIn = host.querySelector('[data-tt-tkv2-use-date="tk-bana"]');
   assert.ok(dateIn, 'requiresUseDate ticket must render useDate input');
   dateIn.value = '2026-12-26';

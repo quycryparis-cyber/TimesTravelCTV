@@ -354,15 +354,21 @@ test('v6.8.41 [4/6] T21-M17: Column I merged multi-line notes -> inline "Chi ti�
   });
   hub.setTab('tickets');
 
-  // Row 0 & Row 1 have detail notes -> render "Chi tiết" toggle; Row 2 has NO detail note -> NO "Chi tiết" toggle!
+  // v6.10.6 T25-M02 [2.2 A]: Every ticket row renders inline "Chi tiết" toggle; empty row expands concise "Không có ghi chú riêng"
   const rows = [...host.querySelectorAll('[data-tt-tkv2-row]')];
   assert.equal(rows.length, 3);
   const toggle0 = rows[0].querySelector('[data-tt-tkv2-detail-toggle]');
   const body0 = rows[0].querySelector('[data-tt-tkv2-detail-body]');
   const toggle2 = rows[2].querySelector('[data-tt-tkv2-detail-toggle]');
+  const body2 = rows[2].querySelector('[data-tt-tkv2-detail-body]');
   assert.ok(toggle0 && body0, 'Row with col I note must render inline Chi tiết toggle & body');
-  assert.equal(toggle2, null, 'Row without col I note must NOT render dead Chi tiết link');
+  assert.ok(toggle2 && body2, 'v6.10.6 [2.2 A]: Row without col I note renders inline Chi tiết toggle with fallback text');
   assert.equal(body0.hidden, true, 'Detail body starts collapsed');
+  toggle2.click();
+  assert.equal(body2.hidden, false);
+  assert.match(body2.textContent, /Không có ghi chú riêng/);
+  toggle2.click();
+  assert.equal(body2.hidden, true);
 
   // Select 2 tickets on row 0 first
   rows[0].querySelector('[data-tt-tkv2-add]').click();
@@ -382,10 +388,10 @@ test('v6.8.41 [4/6] T21-M17: Column I merged multi-line notes -> inline "Chi ti�
   assert.equal(body0.hidden, true);
   assert.equal(rows[0].querySelector('[data-tt-tkv2-qty]').textContent, '2');
 
-  // Park-level "Lưu ý nhanh" + "Chi tiết" is strictly scoped to Bà Nà (no Fansipan leakage!)
+  // Park-level "Điều kiện / Ghi chú chung" (v6.10.6 T25-M02) is strictly scoped to Bà Nà (no Fansipan leakage!)
   const quickCard = host.querySelector('[data-tt-tkv2-quick-notes="tk-bana"]');
-  assert.ok(quickCard, 'Must render Lưu ý nhanh card at bottom of park');
-  assert.match(quickCard.textContent, /Lưu ý nhanh/);
+  assert.ok(quickCard, 'Must render general conditions card at bottom of park');
+  assert.match(quickCard.textContent, /Điều kiện \/ Ghi chú chung|Lưu ý nhanh/);
   assert.equal(quickCard.textContent.includes('Lưu ý riêng Fansipan'), false, 'Must NOT mix notes from Fansipan into Bà Nà');
   const parkToggle = quickCard.querySelector('[data-tt-tkv2-park-notes-toggle="tk-bana"]');
   const parkFull = quickCard.querySelector('[data-tt-tkv2-park-notes-full="tk-bana"]');

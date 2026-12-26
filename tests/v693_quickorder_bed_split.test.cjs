@@ -196,7 +196,7 @@ test('v6.9.3 [QO-S01] Hygiene & static contracts: 0 Emoji, 0 CDN, renamed button
   assert.ok(src.includes('Email đặt dịch vụ (To)'), 'Non-hotel email To label must exist');
 });
 
-test('v6.9.3 [T23-M07] Split 2 Double (4.190.000đ x 2 x 2 = 16.760.000đ) -> 1 Double + 1 Twin keeps total rooms & price 100% invariant, does NOT copy extra bed/surcharges, and smooth-scrolls into view', async () => {
+test('v6.9.3 [T23-M07 -> superseded v6.10.6 T25-M03] Split 2 Double (4.190.000đ x 2 x 2 = 16.760.000đ) -> 1 Double + 1 Twin stays inside ONE category block with nested bedConfigs, 0 duplicate price/surcharges', async () => {
   const m = await mountQuickView({
     params: {
       roomLines: [{
@@ -209,11 +209,6 @@ test('v6.9.3 [T23-M07] Split 2 Double (4.190.000đ x 2 x 2 = 16.760.000đ) -> 1 
       }]
     }
   });
-  const scrollCalls = [];
-  const origScroll = m.win.HTMLElement.prototype.scrollIntoView;
-  m.win.HTMLElement.prototype.scrollIntoView = function patchedScrollIntoView(opts) {
-    scrollCalls.push({ attr: this.getAttribute('data-quick-room-line'), opts });
-  };
   try {
     await waitFor(() => m.q('[data-receivable-value="true"]').textContent.trim() === '16.760.000đ', { label: 'initial 16.760.000đ' });
 
@@ -221,65 +216,51 @@ test('v6.9.3 [T23-M07] Split 2 Double (4.190.000đ x 2 x 2 = 16.760.000đ) -> 1 
     assert.ok(btn0, 'split bed button exists');
     assert.equal(btn0.textContent.trim(), '+ Thêm loại giường');
     assert.equal(btn0.disabled, false, 'enabled when qty >= 2');
-    assert.equal(m.q('[data-room-bed-summary="true"]').textContent, '2 phòng · 1 giường phụ');
 
-    // Click "+ Thêm loại giường"
+    // Click "+ Thêm loại giường" -> adds nested bedConfig sub-row inside the SAME single category block!
     m.click(btn0);
 
-    // Immediately (synchronously!) total rooms & total price must remain 100% invariant
-    const rows = m.qa('[data-quick-room-line]');
-    assert.equal(rows.length, 2, 'split inserts 1 new row directly below');
+    const blocks = m.qa('[data-quick-room-line]');
+    const subRows = m.qa('[data-quick-room-line="0"] [data-bed-config-row]');
+    assert.equal(blocks.length, 1, 'T25-M03: split MUST keep exactly 1 category block (no duplicated room block #2)');
+    assert.equal(subRows.length, 2, 'T25-M03: split adds 2nd nested bedConfig row inside block #0');
     assert.equal(m.q('[data-receivable-value="true"]').textContent.trim(), '16.760.000đ', 'total receivable stays 16.760.000đ immediately');
-    assert.equal(m.q('[data-room-bed-summary="true"]').textContent, '2 phòng · 1 giường phụ', 'total rooms stays 2 and extra bed not duplicated');
+    assert.equal(m.q('[data-room-bed-summary="true"]').textContent, '2 phòng · 1 giường phụ', 'total rooms stays 2 and extra bed stays 1 on sub-row 0');
 
-    // Row 0: 1 Double, keeps its own extra bed & surcharge, button now disabled (qty=1)
-    assert.equal(rows[0].querySelector('[data-field="roomQty"]').value, '1');
-    assert.equal(rows[0].querySelector('[data-field="bedType"]').value, 'Double');
-    assert.equal(rows[0].querySelector('[data-field="hasExtraBed"]').value, 'yes');
-    assert.equal(rows[0].querySelector('[data-field="extraBedQty"]').value, '1');
-    assert.ok(rows[0].querySelector('[data-room-surcharges="0"]'), 'row 0 keeps its surcharges');
-    assert.equal(rows[0].querySelector('[data-quick-action="add-bed-row"]').disabled, true, 'row 0 disabled after qty drops to 1');
+    // Sub-row 0: 1 Double (extraBed=yes), Sub-row 1: 1 Twin (extraBed=no), single surcharge block preserved
+    assert.equal(subRows[0].querySelector('[data-bed-field="qty"]').value, '1');
+    assert.equal(subRows[0].querySelector('[data-bed-field="bedType"]').value, 'Double');
+    assert.equal(subRows[0].querySelector('[data-bed-field="extraBed"]').value, 'yes');
+    assert.equal(subRows[1].querySelector('[data-bed-field="qty"]').value, '1');
+    assert.equal(subRows[1].querySelector('[data-bed-field="bedType"]').value, 'Twin');
+    assert.equal(subRows[1].querySelector('[data-bed-field="extraBed"]').value, 'no');
+    assert.ok(blocks[0].querySelector('[data-room-surcharges="0"]'), 'block 0 keeps its single surcharges section');
+    assert.equal(blocks[0].querySelector('[data-quick-action="add-bed-row"]').hidden, true, 'button hidden once 2 rooms split into 2 rows');
 
-    // Row 1: 1 Twin, same room & price, NO extra bed, NO surcharges, button disabled (qty=1)
-    assert.equal(rows[1].querySelector('[data-field="roomQty"]').value, '1');
-    assert.equal(rows[1].querySelector('[data-field="bedType"]').value, 'Twin');
-    assert.equal(rows[1].querySelector('[data-field="hasExtraBed"]').value, 'no');
-    assert.equal(rows[1].querySelector('[data-room-surcharges="1"]'), null, 'row 1 must NOT copy surcharges');
-    assert.equal(rows[1].querySelector('[data-field="unitSell"]').value, '4.190.000');
-    assert.equal(rows[1].querySelector('[data-quick-action="add-bed-row"]').disabled, true, 'row 1 disabled because qty=1');
-
-    // Smooth scroll called for newly inserted row 1
-    assert.ok(
-      scrollCalls.some((c) => c.attr === '1' && c.opts?.behavior === 'smooth' && c.opts?.block === 'nearest'),
-      'newly inserted split row smooth-scrolls into view'
-    );
-
-    // Wait past debounce to confirm lookup does not alter total or price
     await tick(320);
     assert.equal(m.q('[data-receivable-value="true"]').textContent.trim(), '16.760.000đ');
 
-    // Save order and verify payload
+    // Save order and verify payload (1 roomLine block with qty=2 and 2 nested bedConfigs)
     m.click(m.q('[data-action="save-only"]'));
     await waitFor(() => m.createdPayloads.length === 1, { label: 'save split order' });
     const p = m.createdPayloads[0];
     assert.equal(p.totalReceivable, 16760000);
     assert.equal(p.item.roomsCount, 2);
-    assert.equal(p.item.roomLines.length, 2);
-    assert.equal(p.item.roomLines[0].qty, 1);
-    assert.equal(p.item.roomLines[0].bedType, 'Double');
-    assert.equal(p.item.roomLines[0].hasExtraBed, true);
-    assert.equal(p.item.roomLines[0].extraBedQty, 1);
-    assert.equal(p.item.roomLines[1].qty, 1);
-    assert.equal(p.item.roomLines[1].bedType, 'Twin');
-    assert.equal(p.item.roomLines[1].hasExtraBed, false);
-    assert.equal(p.item.roomLines[1].extraBedQty, 0);
+    assert.equal(p.item.roomLines.length, 1);
+    assert.equal(p.item.roomLines[0].qty, 2);
+    assert.equal(p.item.roomLines[0].bedConfigs.length, 2);
+    assert.equal(p.item.roomLines[0].bedConfigs[0].qty, 1);
+    assert.equal(p.item.roomLines[0].bedConfigs[0].bedType, 'Double');
+    assert.equal(p.item.roomLines[0].bedConfigs[0].extraBed, true);
+    assert.equal(p.item.roomLines[0].bedConfigs[1].qty, 1);
+    assert.equal(p.item.roomLines[0].bedConfigs[1].bedType, 'Twin');
+    assert.equal(p.item.roomLines[0].bedConfigs[1].extraBed, false);
   } finally {
-    m.win.HTMLElement.prototype.scrollIntoView = origScroll;
     await m.cleanup();
   }
 });
 
-test('v6.9.3 [T23-M07] Adding extra bed ONLY on split Twin row does not affect Double row; 3-room Twin splits cleanly to 2 Twin + 1 Double', async () => {
+test('v6.9.3 [T23-M07 -> v6.10.6 T25-M03] Adding extra bed ONLY on split Twin sub-row does not affect Double sub-row; 3-room Twin splits cleanly to 2 Twin + 1 Double inside 1 block', async () => {
   const m = await mountQuickView({
     params: {
       roomLines: [{ roomName: 'Deluxe Ocean View', qty: 2, bedType: 'Double', hasExtraBed: false, extraBedQty: 0 }]
@@ -288,29 +269,29 @@ test('v6.9.3 [T23-M07] Adding extra bed ONLY on split Twin row does not affect D
   try {
     await waitFor(() => m.q('[data-receivable-value="true"]').textContent.trim() === '16.760.000đ');
     m.click(m.q('[data-quick-room-line="0"] [data-quick-action="add-bed-row"]'));
-    const rows = m.qa('[data-quick-room-line]');
-    assert.equal(rows.length, 2);
+    const subRows = m.qa('[data-quick-room-line="0"] [data-bed-config-row]');
+    assert.equal(m.qa('[data-quick-room-line]').length, 1);
+    assert.equal(subRows.length, 2);
 
-    // Enable extra bed ONLY on Twin row (index 1)
-    const twinEbSel = rows[1].querySelector('[data-field="hasExtraBed"]');
+    // Enable extra bed ONLY on Twin sub-row (index 1)
+    const twinEbSel = subRows[1].querySelector('[data-bed-field="extraBed"]');
     twinEbSel.value = 'yes';
     m.fire(twinEbSel, 'change');
 
-    assert.equal(rows[0].querySelector('[data-field="hasExtraBed"]').value, 'no', 'Double row stays without extra bed');
-    assert.equal(rows[1].querySelector('[data-field="hasExtraBed"]').value, 'yes', 'Twin row has extra bed');
+    assert.equal(subRows[0].querySelector('[data-bed-field="extraBed"]').value, 'no', 'Double sub-row stays without extra bed');
+    assert.equal(subRows[1].querySelector('[data-bed-field="extraBed"]').value, 'yes', 'Twin sub-row has extra bed');
     assert.equal(m.q('[data-room-bed-summary="true"]').textContent, '2 phòng · 1 giường phụ');
 
     m.click(m.q('[data-action="save-only"]'));
     await waitFor(() => m.createdPayloads.length === 1);
-    assert.equal(m.createdPayloads[0].item.roomLines[0].hasExtraBed, false);
-    assert.equal(m.createdPayloads[0].item.roomLines[0].extraBedQty, 0);
-    assert.equal(m.createdPayloads[0].item.roomLines[1].hasExtraBed, true);
-    assert.equal(m.createdPayloads[0].item.roomLines[1].extraBedQty, 1);
+    assert.equal(m.createdPayloads[0].item.roomLines.length, 1);
+    assert.equal(m.createdPayloads[0].item.roomLines[0].bedConfigs[0].extraBed, false);
+    assert.equal(m.createdPayloads[0].item.roomLines[0].bedConfigs[1].extraBed, true);
   } finally {
     await m.cleanup();
   }
 
-  // 3-room Twin -> 2 Twin + 1 Double (total 3 rooms, row 0 stays enabled for further split)
+  // 3-room Twin -> 2 Twin + 1 Double inside 1 block (button stays visible for further split)
   const m3 = await mountQuickView({
     params: {
       roomLines: [{ roomName: 'Deluxe Ocean View', qty: 3, bedType: 'Twin' }]
@@ -319,14 +300,14 @@ test('v6.9.3 [T23-M07] Adding extra bed ONLY on split Twin row does not affect D
   try {
     await waitFor(() => m3.q('[data-receivable-value="true"]').textContent.trim() === '25.140.000đ');
     m3.click(m3.q('[data-quick-room-line="0"] [data-quick-action="add-bed-row"]'));
-    const rows3 = m3.qa('[data-quick-room-line]');
-    assert.equal(rows3.length, 2);
-    assert.equal(rows3[0].querySelector('[data-field="roomQty"]').value, '2');
-    assert.equal(rows3[0].querySelector('[data-field="bedType"]').value, 'Twin');
-    assert.equal(rows3[0].querySelector('[data-quick-action="add-bed-row"]').disabled, false, 'qty=2 remains split-enabled');
-    assert.equal(rows3[1].querySelector('[data-field="roomQty"]').value, '1');
-    assert.equal(rows3[1].querySelector('[data-field="bedType"]').value, 'Double');
-    assert.equal(rows3[1].querySelector('[data-quick-action="add-bed-row"]').disabled, true);
+    const subRows3 = m3.qa('[data-quick-room-line="0"] [data-bed-config-row]');
+    assert.equal(m3.qa('[data-quick-room-line]').length, 1);
+    assert.equal(subRows3.length, 2);
+    assert.equal(subRows3[0].querySelector('[data-bed-field="qty"]').value, '2');
+    assert.equal(subRows3[0].querySelector('[data-bed-field="bedType"]').value, 'Twin');
+    assert.equal(m3.q('[data-quick-room-line="0"] [data-quick-action="add-bed-row"]').hidden, false, '3 rooms with 2 sub-rows stays split-enabled');
+    assert.equal(subRows3[1].querySelector('[data-bed-field="qty"]').value, '1');
+    assert.equal(subRows3[1].querySelector('[data-bed-field="bedType"]').value, 'Double');
     assert.equal(m3.q('[data-receivable-value="true"]').textContent.trim(), '25.140.000đ');
     assert.equal(m3.q('[data-room-bed-summary="true"]').textContent, '3 phòng');
   } finally {
@@ -488,13 +469,13 @@ test('v6.9.3 [T23-M07] Manual price & throwing/missing scrollIntoView remain inv
     m.fire(sellInp0, 'input');
     assert.equal(m.q('[data-receivable-value="true"]').textContent.trim(), '16.760.000đ');
 
-    // Split with manual price + throwing scrollIntoView -> zero crash, manual price preserved on both rows
+    // Split with manual price + throwing scrollIntoView -> zero crash, manual price preserved on single block
     m.click(m.q('[data-quick-room-line="0"] [data-quick-action="add-bed-row"]'));
-    const rows = m.qa('[data-quick-room-line]');
-    assert.equal(rows.length, 2);
+    const blocks = m.qa('[data-quick-room-line]');
+    assert.equal(blocks.length, 1);
+    assert.equal(m.qa('[data-quick-room-line="0"] [data-bed-config-row]').length, 2);
     assert.equal(m.q('[data-receivable-value="true"]').textContent.trim(), '16.760.000đ');
-    assert.equal(rows[0].querySelector('[data-field="unitSell"]').value, '4.190.000');
-    assert.equal(rows[1].querySelector('[data-field="unitSell"]').value, '4.190.000');
+    assert.equal(blocks[0].querySelector('[data-field="unitSell"]').value.replace(/\./g, ''), '4190000');
     await tick(300);
     assert.equal(m.q('[data-receivable-value="true"]').textContent.trim(), '16.760.000đ');
   } finally {

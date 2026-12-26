@@ -278,10 +278,10 @@ test('v6.8 Mục 2, 5, 17: BenchmarkHub Tickets heading, Fansipan Cable Car pric
     });
     hub.setTab('tickets');
 
-    // Heading
+    // Heading (updated v6.10.6 T25-M02: compact heading 'Vé vui chơi & cáp treo')
     const heading = host.querySelector('[data-tt-scope="tickets"] [data-tt-slot="sec-title"]');
     assert.ok(heading, 'Tickets view must render heading');
-    assert.equal(heading.textContent.trim(), 'Bảng giá vé vui chơi & cáp treo Times Travel');
+    assert.equal(heading.textContent.trim(), 'Vé vui chơi & cáp treo');
 
     // Grouped 1 card per park (2 cards total, not 3) — Tickets V2 (v6.8.24 #20)
     const cards = [...host.querySelectorAll('.tt-tkv2-park-card')];
