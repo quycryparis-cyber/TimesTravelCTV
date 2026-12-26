@@ -2169,17 +2169,23 @@ function normalizeIsoMonth(raw) {
 
 function normalizeStructuredTiers(rawTiers, rowObj = {}) {
   const tiers = [];
-  if (Array.isArray(rawTiers)) {
-    for (const t of rawTiers) {
+  let srcList = rawTiers;
+  if (!Array.isArray(srcList) && typeof rowObj?.tierJson === 'string' && rowObj.tierJson.trim().startsWith('[')) {
+    try { srcList = JSON.parse(rowObj.tierJson); } catch (_) { srcList = null; }
+  }
+  if (Array.isArray(srcList)) {
+    for (const t of srcList) {
       if (!t || typeof t !== 'object') continue;
       const minProfitVnd = toFiniteNumberOrNull(t.minProfitVnd ?? t.min ?? t.minProfit);
       const maxProfitVnd = toFiniteNumberOrNull(t.maxProfitVnd ?? t.max ?? t.maxProfit);
       const ratePct = toFiniteNumberOrNull(t.ratePct ?? t.rate);
       if (minProfitVnd === null || ratePct === null || ratePct < 0 || ratePct > 100) continue;
+      const customerSource = sanitizeOpsText(t.customerSource || '', 32);
       tiers.push({
         minProfitVnd: Math.max(0, Math.round(minProfitVnd)),
         maxProfitVnd: maxProfitVnd === null ? null : Math.max(0, Math.round(maxProfitVnd)),
         ratePct,
+        ...(customerSource ? { customerSource } : {}),
         label: sanitizeOpsText(t.label || `${ratePct}%`, 60)
       });
     }
@@ -2284,6 +2290,7 @@ export function parseNormalizedCommissionSheetTab(rows = []) {
       flatRatePct: baseRatePct,
       kpiGroup,
       kpiTargetVnd: kpiTargetVnd !== null ? Math.max(0, Math.round(kpiTargetVnd)) : null,
+      kpiBonusPct: toFiniteNumberOrNull(raw.kpiBonusPct),
       kpiPenaltyThresholdPct: kpiPenaltyThresholdPct !== null ? Math.max(0, Math.min(100, kpiPenaltyThresholdPct)) : 95,
       kpiPenaltyRatePct: kpiPenaltyRatePct !== null ? Math.max(0, Math.min(100, kpiPenaltyRatePct)) : 5,
       noPenaltyException: toStrictBool(raw.noPenaltyException),
@@ -3263,6 +3270,7 @@ async function computeMonthlyCommissionDataset({
       orderCode,
       staffId: bucket.staffId,
       branch: bucket.branchCode || orderBranch,
+      customerSource: sanitizeOpsText(order.customerSource || order.source || '', 40),
       bookingDate: bookedDate,
       bookingMonth: bookingMonth || ym,
       eligibleDate: eligibleDate || bookedDate,
@@ -3402,6 +3410,7 @@ async function computeMonthlyCommissionDataset({
       branchCode: bucket.branchCode || policy?.branchCode || '',
       kpiGroup: policy?.noPenaltyException === true ? 'NO_KPI' : (policy?.kpiGroup || ''),
       kpiTargetVnd: effectiveKpiTarget,
+      kpiBonusPct: policy?.kpiBonusPct ?? null,
       kpiPenaltyThresholdPct: policy?.kpiPenaltyThresholdPct,
       kpiPenaltyRatePct: policy?.kpiPenaltyRatePct,
       tiers,

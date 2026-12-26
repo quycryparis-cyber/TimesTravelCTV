@@ -2103,7 +2103,10 @@ export async function initP5(opts={}){
     else if(actionBtn)actionBtn.disabled=false;
     return {ok:false};
    }
-   if(data.deliveryStatus==='FALLBACK_MANUAL_VERIFY'||data.phoneVerificationStatus==='PENDING_PHONE_VERIFY'){
+   const isManualFallback=data.deliveryStatus==='FALLBACK_MANUAL_VERIFY'
+    ||data.deliveryMode==='FALLBACK_PENDING_PHONE_VERIFY'
+    ||(data.deliveryStatus!=='SENT'&&!data.otpChallengeToken&&data.phoneVerificationStatus==='PENDING_PHONE_VERIFY');
+   if(isManualFallback){
     const fbMsg=data.message||'Zalo hiện chưa gửi được mã OTP. Hồ sơ sẽ được lưu ở trạng thái "Chờ xác thực số điện thoại" để Quản trị viên xác minh và duyệt mở quyền.';
     signupOtpState={email:normEmail,phone:normPhone,staffCode:cleanStaffCode,channel:String(data.channel||'zalo'),deliveryMode:String(data.deliveryMode||'FALLBACK_PENDING_PHONE'),expiresInSec:900,phoneVerificationStatus:'PENDING_PHONE_VERIFY',challengeToken:'',proofToken:'',fallbackToken:data.fallbackToken||'fallback',verified:false,fallbackManual:true};
     if($('gate-otp-verify-row'))$('gate-otp-verify-row').hidden=true;

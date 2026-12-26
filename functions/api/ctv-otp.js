@@ -29,6 +29,7 @@ import {
   verifyHmacToken,
   timingSafeEqualStr,
   getCachedGoogleSaAccessToken,
+  resolveActiveDataEnvCachedEdge,
   parseFirestoreDoc,
   jsonResponse
 } from '../_lib/edgeAuth.js';
@@ -374,45 +375,83 @@ async function resolveZaloZnsAccessToken(env, kv, fetcher = fetch, { forceRefres
   return staticToken;
 }
 
-export function resolveOtpDataEnv(request, env) {
+function isExplicitZaloPilotMode(env) {
+  const explicitPilot = String(env?.ZALO_OTP_PILOT_MODE || env?.OTP_PILOT_MODE || '').trim().toLowerCase();
+  return ['1', 'true', 'pilot', 'sim'].includes(explicitPilot);
+}
+
+function isProductionTimestravelHost(request) {
+  try {
+    const host = new URL(request.url).hostname.toLowerCase();
+    return host === 'ctv.timestravel.vn' || host.endsWith('.timestravel.vn');
+  } catch {
+    return false;
+  }
+}
+
+function isLocalOrPreviewHost(request) {
+  try {
+    const host = new URL(request.url).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host.endsWith('.pages.dev');
+  } catch {
+    return false;
+  }
+}
+
+export function resolveOtpDataEnv(request, env, opts = {}) {
   const rawEnvVals = [env?.DATA_ENV, env?.APP_ENV, env?.ENVIRONMENT]
     .map((v) => String(v || '').trim().toLowerCase())
     .filter(Boolean);
   if (rawEnvVals.some((v) => v === 'live' || v === 'production' || v === 'prod')) {
     return 'live';
   }
+  const explicitPilot = isExplicitZaloPilotMode(env);
+  const isProdHost = isProductionTimestravelHost(request);
+  const effectiveZaloLive = typeof opts.zaloLive === 'boolean'
+    ? opts.zaloLive
+    : hasZaloLiveCredentials(env, Boolean(opts.kvHasToken));
+  const cfgActiveEnv = String(opts.configActiveDataEnv || '').trim().toLowerCase();
+
+  // Production Live Guard: on ctv.timestravel.vn / *.timestravel.vn, when real Zalo ZNS
+  // credentials are active OR ops_system_config/default.activeDataEnv === 'live' and explicit
+  // Zalo pilot mode is NOT turned on ('off'/empty), ALWAYS resolve 'live' — never let
+  // unrelated OPS_GMAIL_SEND_MODE='preview_only' or lingering legacy DATA_ENV='pilot' downgrade OTP.
+  if (!explicitPilot && isProdHost && (effectiveZaloLive || cfgActiveEnv === 'live')) {
+    return 'live';
+  }
+  if (!explicitPilot && cfgActiveEnv === 'live' && !isLocalOrPreviewHost(request)) {
+    return 'live';
+  }
+
   if (rawEnvVals.some((v) => ['pilot', 'dev', 'development', 'preview', 'staging', 'test'].includes(v))) {
     return 'pilot';
   }
   const gmailMode = String(env?.OPS_GMAIL_SEND_MODE || '').trim().toLowerCase();
-  if (gmailMode === 'preview_only' || gmailMode === 'pilot') {
+  if ((gmailMode === 'preview_only' || gmailMode === 'pilot') && !effectiveZaloLive && !isProdHost) {
     return 'pilot';
   }
-  const explicitPilot = String(env?.ZALO_OTP_PILOT_MODE || env?.OTP_PILOT_MODE || '').trim().toLowerCase();
-  if (['1', 'true', 'pilot', 'sim'].includes(explicitPilot)) {
+  if (explicitPilot) {
     return 'pilot';
   }
-  try {
-    const host = new URL(request.url).hostname.toLowerCase();
-    if (host === 'ctv.timestravel.vn' || host.endsWith('.timestravel.vn')) {
-      return 'live';
-    }
-    if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.pages.dev')) {
-      return 'pilot';
-    }
-  } catch {
-    // Ignore invalid URL
+  if (isProdHost) {
+    return 'live';
+  }
+  if (isLocalOrPreviewHost(request)) {
+    return 'pilot';
   }
   return 'pilot';
 }
 
-export function isZaloPilotSimEnabled(request, env, rawChannel = '') {
-  // Hard production guard (#3.1 B): NEVER simulate or expose OTP when ZALO_ZNS_ACCESS_TOKEN is configured
-  if (String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim()) {
+export function isZaloPilotSimEnabled(request, env, rawChannel = '', opts = {}) {
+  const effectiveZaloLive = typeof opts.zaloLive === 'boolean'
+    ? opts.zaloLive
+    : hasZaloLiveCredentials(env, Boolean(opts.kvHasToken));
+  // Hard production guard (#3.1 B): NEVER simulate or expose OTP when live ZNS credentials are configured
+  if (String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim() || effectiveZaloLive) {
     return false;
   }
   // Hard Fail-Closed on Live: NEVER allow pilot_sim on Live, EVEN IF client sends channel='zalo_pilot_sim'
-  if (resolveOtpDataEnv(request, env) === 'live') {
+  if (resolveOtpDataEnv(request, env, { ...opts, zaloLive: effectiveZaloLive }) === 'live') {
     return false;
   }
   const explicitFlag = String(env?.ZALO_OTP_PILOT_MODE || env?.OTP_PILOT_MODE || '').trim().toLowerCase();
@@ -421,15 +460,49 @@ export function isZaloPilotSimEnabled(request, env, rawChannel = '') {
   const appEnv = String(env?.APP_ENV || env?.DATA_ENV || env?.ENVIRONMENT || '').trim().toLowerCase();
   if (['pilot', 'dev', 'development', 'preview', 'staging', 'test'].includes(appEnv)) return true;
   if (rawChannel === 'zalo_pilot_sim') return true;
-  try {
-    const host = new URL(request.url).hostname.toLowerCase();
-    if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.pages.dev')) {
-      return true;
-    }
-  } catch {
-    // Ignore invalid URL
+  if (isLocalOrPreviewHost(request)) {
+    return true;
   }
   return false;
+}
+
+export async function resolveOtpRuntimeEnv(request, env, fetcher = fetch, { rawChannel = 'zalo', skipKv = false } = {}) {
+  const kvTokenInfo = skipKv ? { hasToken: false, oaId: '' } : await readKvZaloTokenStatus(env);
+  const zaloLive = hasZaloLiveCredentials(env, kvTokenInfo.hasToken);
+  let configActiveDataEnv = '';
+  let dataEnv = resolveOtpDataEnv(request, env, {
+    zaloLive,
+    kvHasToken: kvTokenInfo.hasToken,
+    configActiveDataEnv
+  });
+  if (
+    dataEnv !== 'live'
+    && !isExplicitZaloPilotMode(env)
+    && !isLocalOrPreviewHost(request)
+    && env?.FB_SA_CLIENT_EMAIL
+    && env?.FB_SA_PRIVATE_KEY
+  ) {
+    configActiveDataEnv = await resolveActiveDataEnvCachedEdge(env, fetcher).catch(() => '');
+    if (configActiveDataEnv === 'live') {
+      dataEnv = resolveOtpDataEnv(request, env, {
+        zaloLive,
+        kvHasToken: kvTokenInfo.hasToken,
+        configActiveDataEnv
+      });
+    }
+  }
+  const zaloPilotSim = isZaloPilotSimEnabled(request, env, rawChannel, {
+    zaloLive,
+    kvHasToken: kvTokenInfo.hasToken,
+    configActiveDataEnv
+  });
+  return {
+    kvTokenInfo,
+    zaloLive,
+    dataEnv,
+    zaloPilotSim,
+    pilotSimBannedOnLive: dataEnv === 'live'
+  };
 }
 
 function setRamGate(gateKey, state) {
@@ -1169,17 +1242,19 @@ export async function onRequestGet(context) {
 
   const action = String(url.searchParams.get('action') || 'capabilities').toLowerCase();
   if (action === 'capabilities') {
-    const dataEnv = resolveOtpDataEnv(request, env);
-    const kvTokenInfo = await readKvZaloTokenStatus(env);
-    const zaloLive = hasZaloLiveCredentials(env, kvTokenInfo.hasToken);
-    const zaloPilotSim = isZaloPilotSimEnabled(request, env, 'zalo');
+    const { zaloLive, dataEnv, zaloPilotSim, pilotSimBannedOnLive } = await resolveOtpRuntimeEnv(
+      request,
+      env,
+      fetcher,
+      { rawChannel: 'zalo' }
+    );
     return jsonResponse({
       ok: true,
       email: true,
       zalo: zaloLive,
       zaloPilotSim,
       dataEnv,
-      pilotSimBannedOnLive: dataEnv === 'live',
+      pilotSimBannedOnLive,
       challengeTtlSec: OTP_CHALLENGE_TTL_SEC,
       cooldownSec: OTP_COOLDOWN_SEC
     });
@@ -1209,10 +1284,12 @@ export async function onRequestGet(context) {
         { 'Cache-Control': 'no-store' }
       );
     }
-    const dataEnv = resolveOtpDataEnv(request, env);
-    const kvTokenInfo = await readKvZaloTokenStatus(env);
-    const zaloLive = hasZaloLiveCredentials(env, kvTokenInfo.hasToken);
-    const zaloPilotSim = isZaloPilotSimEnabled(request, env, 'zalo');
+    const { kvTokenInfo, zaloLive, dataEnv, zaloPilotSim, pilotSimBannedOnLive } = await resolveOtpRuntimeEnv(
+      request,
+      env,
+      fetcher,
+      { rawChannel: 'zalo' }
+    );
     const zaloReadiness = buildZaloReadiness(env, zaloLive, kvTokenInfo);
     return jsonResponse(
       {
@@ -1221,7 +1298,7 @@ export async function onRequestGet(context) {
         zalo: zaloLive,
         zaloPilotSim,
         dataEnv,
-        pilotSimBannedOnLive: dataEnv === 'live',
+        pilotSimBannedOnLive,
         challengeTtlSec: OTP_CHALLENGE_TTL_SEC,
         cooldownSec: OTP_COOLDOWN_SEC,
         zaloReadiness
@@ -1276,11 +1353,14 @@ export async function onRequestPost(context) {
   if (action === 'send') {
     const fullName = String(body?.fullName || '').trim();
     const rawChannel = String(body?.channel || 'zalo').trim().toLowerCase();
-    const dataEnv = resolveOtpDataEnv(request, env);
     const isZaloFlow = rawChannel === 'zalo' || rawChannel === 'zalo_pilot_sim';
-    const kvTokenInfo = isZaloFlow ? await readKvZaloTokenStatus(env) : { hasToken: false };
-    const zaloLive = hasZaloLiveCredentials(env, kvTokenInfo.hasToken);
-    const pilotSimAllowed = isZaloFlow && isZaloPilotSimEnabled(request, env, rawChannel);
+    const { zaloLive, dataEnv, zaloPilotSim } = await resolveOtpRuntimeEnv(
+      request,
+      env,
+      fetcher,
+      { rawChannel, skipKv: !isZaloFlow }
+    );
+    const pilotSimAllowed = isZaloFlow && zaloPilotSim;
     const effectiveChannel = isZaloFlow
       ? (pilotSimAllowed ? 'zalo_pilot_sim' : 'zalo')
       : 'email';
@@ -1527,6 +1607,7 @@ export async function onRequestPost(context) {
 
     const exposePilotOtp = Boolean(
       dataEnv !== 'live'
+      && !zaloLive
       && effectiveChannel === 'zalo_pilot_sim'
       && delivery.simulated === true
       && !String(env?.ZALO_ZNS_ACCESS_TOKEN || '').trim()
@@ -1653,18 +1734,20 @@ export async function onRequestPost(context) {
     : (resolvedChannel === 'zalo' ? 'zalo_zns_live' : 'email_otp');
 
   // Defense-in-depth Fail-Closed on Live: NEVER accept a Pilot-simulated OTP challenge on Live
-  const verifyDataEnv = resolveOtpDataEnv(request, env);
-  if (verifyDataEnv === 'live' && otpVerificationOrigin === 'zalo_pilot_sim') {
-    return jsonResponse(
-      {
-        ok: false,
-        verified: false,
-        error: 'PILOT_OTP_BANNED_ON_LIVE',
-        pilotSimBannedOnLive: true,
-        message: 'Chưa cấu hình token Zalo ZNS trên Live — không thể gửi OTP thật'
-      },
-      503
-    );
+  if (otpVerificationOrigin === 'zalo_pilot_sim') {
+    const { dataEnv: verifyDataEnv } = await resolveOtpRuntimeEnv(request, env, fetcher, { rawChannel: resolvedChannel });
+    if (verifyDataEnv === 'live') {
+      return jsonResponse(
+        {
+          ok: false,
+          verified: false,
+          error: 'PILOT_OTP_BANNED_ON_LIVE',
+          pilotSimBannedOnLive: true,
+          message: 'Chưa cấu hình token Zalo ZNS trên Live — không thể gửi OTP thật'
+        },
+        503
+      );
+    }
   }
 
   const otpProofToken = await signHmacToken(

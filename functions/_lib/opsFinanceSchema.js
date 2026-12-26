@@ -3796,10 +3796,116 @@ function foldEngineText(s) {
     .trim();
 }
 
-function resolveFullProfitTierRateEngine(profitVnd, rule = {}) {
-  const tiers = Array.isArray(rule.tiers) && rule.tiers.length > 0
+function foldPlainAsciiEngine(s) {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeCommissionCustomerSource(raw, { defaultSource = 'company' } = {}) {
+  const folded = foldPlainAsciiEngine(raw);
+  if (!folded || folded === 'all' || folded === 'tat ca') return defaultSource;
+  const personalExact = new Set([
+    'personal',
+    'ca nhan',
+    'khach ca nhan',
+    'self',
+    'self found',
+    'ctv personal',
+    'tu tim',
+    'khach tu tim',
+    'khach rieng',
+    'canhan',
+    'personal customer'
+  ]);
+  if (
+    personalExact.has(folded)
+    || folded.includes('ca nhan')
+    || folded.includes('self found')
+    || folded.includes('ctv personal')
+    || folded.includes('tu tim')
+  ) {
+    return 'personal';
+  }
+  const companyExact = new Set([
+    'company',
+    'cong ty',
+    'khach cong ty',
+    'facebook',
+    'fb',
+    'page',
+    'fanpage',
+    'tiktok',
+    'zalo',
+    'zalo oa',
+    'website',
+    'web',
+    'hotline',
+    'marketing',
+    'ads',
+    'company lead'
+  ]);
+  if (
+    companyExact.has(folded)
+    || folded.includes('cong ty')
+    || folded.includes('facebook')
+    || folded.includes('zalo')
+    || folded.includes('tiktok')
+    || folded.includes('hotline')
+    || folded.includes('website')
+    || folded.includes('fanpage')
+  ) {
+    return 'company';
+  }
+  return defaultSource;
+}
+
+function normalizeTierCustomerSourceEngine(raw) {
+  const folded = foldPlainAsciiEngine(raw);
+  if (!folded || folded === 'all' || folded === 'tat ca') return 'all';
+  return normalizeCommissionCustomerSource(folded, { defaultSource: 'all' });
+}
+
+function getRuleTiersEngine(rule = {}) {
+  return Array.isArray(rule.tiers) && rule.tiers.length > 0
     ? rule.tiers
     : (Array.isArray(rule.profitTiers) ? rule.profitTiers : []);
+}
+
+function hasSplitCustomerSourceTiersEngine(rule = {}) {
+  const tiers = getRuleTiersEngine(rule).filter((t) => t && Number.isFinite(Number(t.ratePct)));
+  if (tiers.length < 2) return false;
+  let hasPersonal = false;
+  let hasCompany = false;
+  for (const t of tiers) {
+    const src = normalizeTierCustomerSourceEngine(t.customerSource ?? t.source ?? '');
+    if (src === 'personal') hasPersonal = true;
+    else if (src === 'company') hasCompany = true;
+  }
+  return hasPersonal && hasCompany;
+}
+
+function resolveFullProfitTierRateEngine(profitVnd, rule = {}, customerSource = null) {
+  const rawTiers = getRuleTiersEngine(rule);
+  let tiers = rawTiers;
+  if (customerSource === 'personal' || customerSource === 'company') {
+    const matched = rawTiers.filter(
+      (t) => t && normalizeTierCustomerSourceEngine(t.customerSource ?? t.source ?? '') === customerSource
+    );
+    if (matched.length > 0) {
+      tiers = matched;
+    } else {
+      const generic = rawTiers.filter(
+        (t) => t && normalizeTierCustomerSourceEngine(t.customerSource ?? t.source ?? '') === 'all'
+      );
+      if (generic.length > 0) tiers = generic;
+    }
+  }
   if (tiers.length > 0) {
     const sorted = tiers
       .filter((t) => t && Number.isFinite(Number(t.ratePct)))
@@ -3835,6 +3941,85 @@ function resolveFullProfitTierRateEngine(profitVnd, rule = {}) {
   return { ratePct: null, tierLabel: COMMISSION_2027_ENGINE_LABELS.PENDING_FORMULA };
 }
 
+function computeOrdersBaseCommissionEngine(ordersList = [], rule = {}) {
+  const list = Array.isArray(ordersList) ? ordersList : [];
+  if (!hasSplitCustomerSourceTiersEngine(rule)) {
+    const profitVnd = list.reduce((s, o) => s + o.orderProfitVnd, 0);
+    const tier = resolveFullProfitTierRateEngine(profitVnd, rule);
+    const commissionVnd = profitVnd > 0 && tier.ratePct !== null
+      ? Math.round((profitVnd * tier.ratePct) / 100)
+      : 0;
+    return {
+      splitByCustomerSource: false,
+      profitVnd,
+      commissionVnd,
+      ratePct: tier.ratePct,
+      tierLabel: tier.tierLabel,
+      sourceBreakdown: null
+    };
+  }
+
+  const personalOrders = [];
+  const companyOrders = [];
+  for (const o of list) {
+    const src = normalizeCommissionCustomerSource(o?.customerSource ?? o?.source ?? '', { defaultSource: 'company' });
+    if (src === 'personal') personalOrders.push(o);
+    else companyOrders.push(o);
+  }
+
+  const personalProfitVnd = personalOrders.reduce((s, o) => s + o.orderProfitVnd, 0);
+  const companyProfitVnd = companyOrders.reduce((s, o) => s + o.orderProfitVnd, 0);
+  const personalTier = resolveFullProfitTierRateEngine(personalProfitVnd, rule, 'personal');
+  const companyTier = resolveFullProfitTierRateEngine(companyProfitVnd, rule, 'company');
+
+  const personalCommissionVnd = personalProfitVnd > 0 && personalTier.ratePct !== null
+    ? Math.round((personalProfitVnd * personalTier.ratePct) / 100)
+    : 0;
+  const companyCommissionVnd = companyProfitVnd > 0 && companyTier.ratePct !== null
+    ? Math.round((companyProfitVnd * companyTier.ratePct) / 100)
+    : 0;
+
+  const profitVnd = personalProfitVnd + companyProfitVnd;
+  const commissionVnd = personalCommissionVnd + companyCommissionVnd;
+
+  let ratePct = null;
+  if (personalProfitVnd > 0 && companyProfitVnd === 0) {
+    ratePct = personalTier.ratePct;
+  } else if (companyProfitVnd > 0 && personalProfitVnd === 0) {
+    ratePct = companyTier.ratePct;
+  } else if (profitVnd > 0) {
+    ratePct = Number(((commissionVnd / profitVnd) * 100).toFixed(2));
+  } else {
+    ratePct = companyTier.ratePct ?? personalTier.ratePct;
+  }
+
+  const pRateStr = personalTier.ratePct !== null ? `${personalTier.ratePct}%` : '-';
+  const cRateStr = companyTier.ratePct !== null ? `${companyTier.ratePct}%` : '-';
+  const tierLabel = `Cá nhân ${pRateStr} / Công ty ${cRateStr}`;
+
+  return {
+    splitByCustomerSource: true,
+    profitVnd,
+    commissionVnd,
+    ratePct,
+    tierLabel,
+    sourceBreakdown: {
+      personal: {
+        orderCount: personalOrders.length,
+        profitVnd: personalProfitVnd,
+        ratePct: personalTier.ratePct,
+        commissionVnd: personalCommissionVnd
+      },
+      company: {
+        orderCount: companyOrders.length,
+        profitVnd: companyProfitVnd,
+        ratePct: companyTier.ratePct,
+        commissionVnd: companyCommissionVnd
+      }
+    }
+  };
+}
+
 function evaluateKpiPenaltyOrGateEngine(baseCommissionVnd, eligibleProfitVnd, rule = {}) {
   const kpiTargetVnd = Number(rule.kpiTargetVnd);
   const hasKpi = Number.isFinite(kpiTargetVnd) && kpiTargetVnd > 0;
@@ -3853,6 +4038,15 @@ function evaluateKpiPenaltyOrGateEngine(baseCommissionVnd, eligibleProfitVnd, ru
   }
 
   const kpiPct = Number(((eligibleProfitVnd / kpiTargetVnd) * 100).toFixed(2));
+  const rawKpiBonusPct = (rule.kpiBonusPct === null || rule.kpiBonusPct === undefined || rule.kpiBonusPct === '')
+    ? 0
+    : Number(rule.kpiBonusPct);
+  const kpiBonusPct = Number.isFinite(rawKpiBonusPct) && rawKpiBonusPct > 0
+    ? Math.min(100, rawKpiBonusPct)
+    : 0;
+  const kpiBonusVnd = (eligibleProfitVnd > kpiTargetVnd && kpiBonusPct > 0)
+    ? Math.round(((eligibleProfitVnd - kpiTargetVnd) * kpiBonusPct) / 100)
+    : 0;
 
   // Rule [3.3] NV021 (HARD_GATE_100): < 100% KPI loses current-period order commission ONLY
   // (keeps retroactive catch-up, mentor bonus, and QR Tingee reward!)
@@ -3874,8 +4068,10 @@ function evaluateKpiPenaltyOrGateEngine(baseCommissionVnd, eligibleProfitVnd, ru
       gatePassed: true,
       adjustedBaseCommissionVnd: baseCommissionVnd,
       kpiPenaltyVnd: 0,
-      kpiBonusVnd: 0,
-      evaluationNote: `Đạt ${kpiPct}% KPI`
+      kpiBonusVnd,
+      evaluationNote: kpiBonusVnd > 0
+        ? `Đạt ${kpiPct}% KPI (+ thưởng vượt KPI ${kpiBonusPct}%)`
+        : `Đạt ${kpiPct}% KPI`
     };
   }
 
@@ -3913,8 +4109,10 @@ function evaluateKpiPenaltyOrGateEngine(baseCommissionVnd, eligibleProfitVnd, ru
       gatePassed: true,
       adjustedBaseCommissionVnd: baseCommissionVnd,
       kpiPenaltyVnd: 0,
-      kpiBonusVnd: 0,
-      evaluationNote: `Đạt ${kpiPct}% KPI (>= ${penaltyThresholdPct}%, không phạt)`
+      kpiBonusVnd,
+      evaluationNote: kpiBonusVnd > 0
+        ? `Đạt ${kpiPct}% KPI (>= ${penaltyThresholdPct}%, không phạt + thưởng vượt KPI ${kpiBonusPct}%)`
+        : `Đạt ${kpiPct}% KPI (>= ${penaltyThresholdPct}%, không phạt)`
     };
   }
 
@@ -3924,8 +4122,10 @@ function evaluateKpiPenaltyOrGateEngine(baseCommissionVnd, eligibleProfitVnd, ru
     gatePassed: true,
     adjustedBaseCommissionVnd: baseCommissionVnd,
     kpiPenaltyVnd: 0,
-    kpiBonusVnd: 0,
-    evaluationNote: `Đạt ${kpiPct}% KPI`
+    kpiBonusVnd,
+    evaluationNote: kpiBonusVnd > 0
+      ? `Đạt ${kpiPct}% KPI (+ thưởng vượt KPI ${kpiBonusPct}%)`
+      : `Đạt ${kpiPct}% KPI`
   };
 }
 
@@ -4215,9 +4415,18 @@ export function computeCommission2027Engine(input = {}) {
       continue;
     }
 
-    // Special Case: NV005 Lan Anh (+1% confirmed prior-month company net profit, 0% retention)
+    // Special Case: NV005 Lan Anh (+1% confirmed prior-month company net profit + any personal/company booking commission, 0% retention)
     if (rule.exceptionType === 'COMPANY_NET_PROFIT_1PCT') {
       const pct = Number.isFinite(Number(rule.exceptionRatePct)) ? Number(rule.exceptionRatePct) : 1;
+      const hasBookingRate = getRuleTiersEngine(rule).some((t) => t && Number.isFinite(Number(t.ratePct)))
+        || (Number.isFinite(Number(rule.flatRatePct ?? rule.ratePct)) && Number(rule.flatRatePct ?? rule.ratePct) > 0);
+      const nv005EligibleOrders = staffOrders.filter((o) => o.eligibleMonth === payoutPeriod);
+      const bookingCalc = (hasBookingRate && nv005EligibleOrders.length > 0)
+        ? computeOrdersBaseCommissionEngine(nv005EligibleOrders, rule)
+        : null;
+      const bookingProfitVnd = bookingCalc ? bookingCalc.profitVnd : 0;
+      const bookingCommissionVnd = bookingCalc ? bookingCalc.commissionVnd : 0;
+
       if (!companyNetProfitConfirmed) {
         rows.push({
           staffId: sid,
@@ -4228,6 +4437,11 @@ export function computeCommission2027Engine(input = {}) {
           kpiTargetVnd: null,
           kpiPct: null,
           orderProfitVnd: null,
+          bookingProfitVnd,
+          bookingCommissionVnd,
+          companyNetProfitBonusVnd: null,
+          splitByCustomerSource: Boolean(bookingCalc?.splitByCustomerSource),
+          sourceBreakdown: bookingCalc?.sourceBreakdown || null,
           tierRatePct: pct,
           tierLabel: `${pct}% LN ròng công ty tháng trước`,
           baseCommissionVnd: null,
@@ -4247,8 +4461,8 @@ export function computeCommission2027Engine(input = {}) {
           qrTingeePointsUsed,
           qrTingeeCarryOverPoints,
           netPayableThisPeriodVnd: null,
-          missingNetCount: 0,
-          missingNetOrderCodes: [],
+          missingNetCount: missingNetOrderCodes.length,
+          missingNetOrderCodes,
           pendingAdjustments: staffAdj,
           statusCode: COMMISSION_2027_ENGINE_STATUSES.PENDING_CONFIRMATION,
           statusLabel: COMMISSION_2027_ENGINE_LABELS.PENDING_CONFIRMATION,
@@ -4256,7 +4470,8 @@ export function computeCommission2027Engine(input = {}) {
         });
         continue;
       }
-      const baseVnd = Math.round((Math.max(0, confirmedCompanyNetProfitPrevMonth) * pct) / 100);
+      const companyProfitBonusVnd = Math.round((Math.max(0, confirmedCompanyNetProfitPrevMonth) * pct) / 100);
+      const totalBaseVnd = companyProfitBonusVnd + bookingCommissionVnd;
       rows.push({
         staffId: sid,
         staffName: sanitizeOpsText(rule.staffName || sid, 80),
@@ -4266,9 +4481,16 @@ export function computeCommission2027Engine(input = {}) {
         kpiTargetVnd: null,
         kpiPct: null,
         orderProfitVnd: confirmedCompanyNetProfitPrevMonth,
+        bookingProfitVnd,
+        bookingCommissionVnd,
+        companyNetProfitBonusVnd: companyProfitBonusVnd,
+        splitByCustomerSource: Boolean(bookingCalc?.splitByCustomerSource),
+        sourceBreakdown: bookingCalc?.sourceBreakdown || null,
         tierRatePct: pct,
-        tierLabel: `${pct}% LN ròng công ty tháng trước`,
-        baseCommissionVnd: baseVnd,
+        tierLabel: bookingCommissionVnd > 0
+          ? `${pct}% LN ròng công ty tháng trước + HH booking (${bookingCalc.tierLabel})`
+          : `${pct}% LN ròng công ty tháng trước`,
+        baseCommissionVnd: totalBaseVnd,
         kpiPenaltyVnd: 0,
         kpiBonusVnd: 0,
         retroactiveAdjustmentVnd: 0,
@@ -4277,16 +4499,16 @@ export function computeCommission2027Engine(input = {}) {
         mentorDetails: [],
         branchManagerBonusVnd: 0,
         branchOfficialKpiHeadcount: 0,
-        grossCommissionVnd: baseVnd,
+        grossCommissionVnd: totalBaseVnd,
         retentionPct: 0,
         retained5PctVnd: 0,
         qrTingeeRewardVnd,
         qrTingeeLineLabel: 'Thưởng điểm QR Tingee',
         qrTingeePointsUsed,
         qrTingeeCarryOverPoints,
-        netPayableThisPeriodVnd: baseVnd + qrTingeeRewardVnd,
-        missingNetCount: 0,
-        missingNetOrderCodes: [],
+        netPayableThisPeriodVnd: totalBaseVnd + qrTingeeRewardVnd,
+        missingNetCount: missingNetOrderCodes.length,
+        missingNetOrderCodes,
         pendingAdjustments: staffAdj,
         statusCode: COMMISSION_2027_ENGINE_STATUSES.READY,
         statusLabel: COMMISSION_2027_ENGINE_LABELS.READY,
@@ -4304,6 +4526,7 @@ export function computeCommission2027Engine(input = {}) {
     }
 
     if (!nextBookingMonthLedger[sid]) nextBookingMonthLedger[sid] = {};
+    const isSplitSourceRule = hasSplitCustomerSourceTiersEngine(rule);
 
     // Retroactive catch-up for prior bookingMonths with late payments eligible in payoutPeriod
     // Anti-double-count via bookingMonthLedger[staffId][bookingMonth]
@@ -4320,31 +4543,110 @@ export function computeCommission2027Engine(input = {}) {
 
       let prevProfitVnd = 0;
       let prevCreditedVnd = 0;
-      if (ledgerEntry && Number.isFinite(Number(ledgerEntry.cumulativeProfitVnd))) {
-        prevProfitVnd = Math.max(0, Math.round(Number(ledgerEntry.cumulativeProfitVnd)));
-        prevCreditedVnd = Math.max(0, Math.round(Number(ledgerEntry.cumulativeCreditedVnd || 0)));
-      } else {
-        const earlierOrders = bmOrders.filter((o) => o.eligibleMonth && o.eligibleMonth < payoutPeriod);
-        prevProfitVnd = earlierOrders.reduce((s, o) => s + o.orderProfitVnd, 0);
-        const prevTier = resolveFullProfitTierRateEngine(prevProfitVnd, rule);
-        prevCreditedVnd = prevProfitVnd > 0 && prevTier.ratePct !== null
-          ? Math.round((prevProfitVnd * prevTier.ratePct) / 100)
-          : 0;
-      }
+      let newTotalProfitVnd = 0;
+      let newTotalCreditedVnd = 0;
+      let appliedRatePct = null;
+      let deltaVnd = 0;
+      let nextBySource = null;
 
-      const newTotalProfitVnd = prevProfitVnd + lateProfitVnd;
-      const newTier = resolveFullProfitTierRateEngine(newTotalProfitVnd, rule);
-      const newTotalCreditedVnd = newTotalProfitVnd > 0 && newTier.ratePct !== null
-        ? Math.round((newTotalProfitVnd * newTier.ratePct) / 100)
-        : 0;
-      const deltaVnd = newTotalCreditedVnd - prevCreditedVnd;
+      if (isSplitSourceRule) {
+        const lateCalc = computeOrdersBaseCommissionEngine(lateOrders, rule);
+        if (ledgerEntry?.bySource && typeof ledgerEntry.bySource === 'object') {
+          const prevPersProfit = Math.max(0, Math.round(Number(ledgerEntry.bySource.personal?.cumulativeProfitVnd || 0)));
+          const prevPersCredited = Math.max(0, Math.round(Number(ledgerEntry.bySource.personal?.cumulativeCreditedVnd || 0)));
+          const prevCompProfit = Math.max(0, Math.round(Number(ledgerEntry.bySource.company?.cumulativeProfitVnd || 0)));
+          const prevCompCredited = Math.max(0, Math.round(Number(ledgerEntry.bySource.company?.cumulativeCreditedVnd || 0)));
+
+          const newPersProfit = prevPersProfit + lateCalc.sourceBreakdown.personal.profitVnd;
+          const newCompProfit = prevCompProfit + lateCalc.sourceBreakdown.company.profitVnd;
+          const newPersTier = resolveFullProfitTierRateEngine(newPersProfit, rule, 'personal');
+          const newCompTier = resolveFullProfitTierRateEngine(newCompProfit, rule, 'company');
+          const newPersCredited = newPersProfit > 0 && newPersTier.ratePct !== null
+            ? Math.round((newPersProfit * newPersTier.ratePct) / 100)
+            : 0;
+          const newCompCredited = newCompProfit > 0 && newCompTier.ratePct !== null
+            ? Math.round((newCompProfit * newCompTier.ratePct) / 100)
+            : 0;
+
+          prevProfitVnd = prevPersProfit + prevCompProfit;
+          prevCreditedVnd = prevPersCredited + prevCompCredited;
+          newTotalProfitVnd = newPersProfit + newCompProfit;
+          newTotalCreditedVnd = newPersCredited + newCompCredited;
+          deltaVnd = newTotalCreditedVnd - prevCreditedVnd;
+          appliedRatePct = newTotalProfitVnd > 0
+            ? Number(((newTotalCreditedVnd / newTotalProfitVnd) * 100).toFixed(2))
+            : lateCalc.ratePct;
+          nextBySource = {
+            personal: {
+              cumulativeProfitVnd: newPersProfit,
+              cumulativeCreditedVnd: newPersCredited,
+              appliedRatePct: newPersTier.ratePct
+            },
+            company: {
+              cumulativeProfitVnd: newCompProfit,
+              cumulativeCreditedVnd: newCompCredited,
+              appliedRatePct: newCompTier.ratePct
+            }
+          };
+        } else if (ledgerEntry && Number.isFinite(Number(ledgerEntry.cumulativeProfitVnd))) {
+          prevProfitVnd = Math.max(0, Math.round(Number(ledgerEntry.cumulativeProfitVnd)));
+          prevCreditedVnd = Math.max(0, Math.round(Number(ledgerEntry.cumulativeCreditedVnd || 0)));
+          deltaVnd = lateCalc.commissionVnd;
+          newTotalProfitVnd = prevProfitVnd + lateProfitVnd;
+          newTotalCreditedVnd = prevCreditedVnd + deltaVnd;
+          appliedRatePct = lateCalc.ratePct;
+        } else {
+          const earlierOrders = bmOrders.filter((o) => o.eligibleMonth && o.eligibleMonth < payoutPeriod);
+          const earlierCalc = computeOrdersBaseCommissionEngine(earlierOrders, rule);
+          const combinedCalc = computeOrdersBaseCommissionEngine([...earlierOrders, ...lateOrders], rule);
+          prevProfitVnd = earlierCalc.profitVnd;
+          prevCreditedVnd = earlierCalc.commissionVnd;
+          newTotalProfitVnd = combinedCalc.profitVnd;
+          newTotalCreditedVnd = combinedCalc.commissionVnd;
+          deltaVnd = newTotalCreditedVnd - prevCreditedVnd;
+          appliedRatePct = combinedCalc.ratePct;
+          nextBySource = {
+            personal: {
+              cumulativeProfitVnd: combinedCalc.sourceBreakdown.personal.profitVnd,
+              cumulativeCreditedVnd: combinedCalc.sourceBreakdown.personal.commissionVnd,
+              appliedRatePct: combinedCalc.sourceBreakdown.personal.ratePct
+            },
+            company: {
+              cumulativeProfitVnd: combinedCalc.sourceBreakdown.company.profitVnd,
+              cumulativeCreditedVnd: combinedCalc.sourceBreakdown.company.commissionVnd,
+              appliedRatePct: combinedCalc.sourceBreakdown.company.ratePct
+            }
+          };
+        }
+      } else {
+        if (ledgerEntry && Number.isFinite(Number(ledgerEntry.cumulativeProfitVnd))) {
+          prevProfitVnd = Math.max(0, Math.round(Number(ledgerEntry.cumulativeProfitVnd)));
+          prevCreditedVnd = Math.max(0, Math.round(Number(ledgerEntry.cumulativeCreditedVnd || 0)));
+        } else {
+          const earlierOrders = bmOrders.filter((o) => o.eligibleMonth && o.eligibleMonth < payoutPeriod);
+          prevProfitVnd = earlierOrders.reduce((s, o) => s + o.orderProfitVnd, 0);
+          const prevTier = resolveFullProfitTierRateEngine(prevProfitVnd, rule);
+          prevCreditedVnd = prevProfitVnd > 0 && prevTier.ratePct !== null
+            ? Math.round((prevProfitVnd * prevTier.ratePct) / 100)
+            : 0;
+        }
+
+        newTotalProfitVnd = prevProfitVnd + lateProfitVnd;
+        const newTier = resolveFullProfitTierRateEngine(newTotalProfitVnd, rule);
+        newTotalCreditedVnd = newTotalProfitVnd > 0 && newTier.ratePct !== null
+          ? Math.round((newTotalProfitVnd * newTier.ratePct) / 100)
+          : 0;
+        appliedRatePct = newTier.ratePct;
+        deltaVnd = newTotalCreditedVnd - prevCreditedVnd;
+      }
 
       totalRetroactiveDeltaVnd += deltaVnd;
       nextBookingMonthLedger[sid][bm] = {
         bookingMonth: bm,
         cumulativeProfitVnd: newTotalProfitVnd,
         cumulativeCreditedVnd: newTotalCreditedVnd,
-        appliedRatePct: newTier.ratePct,
+        appliedRatePct,
+        ...(nextBySource ? { bySource: nextBySource } : {}),
         lastUpdatedPayoutPeriod: payoutPeriod
       };
 
@@ -4354,7 +4656,7 @@ export function computeCommission2027Engine(input = {}) {
         prevProfitVnd,
         lateProfitVnd,
         newTotalProfitVnd,
-        appliedRatePct: newTier.ratePct,
+        appliedRatePct,
         prevCreditedVnd,
         newTotalCreditedVnd,
         deltaVnd,
@@ -4364,11 +4666,10 @@ export function computeCommission2027Engine(input = {}) {
 
     // Current payoutPeriod orders (bookingMonth === payoutPeriod && eligibleMonth === payoutPeriod)
     const currentOrders = (byBookingMonth.get(payoutPeriod) || []).filter((o) => o.eligibleMonth === payoutPeriod);
-    const currentProfitVnd = currentOrders.reduce((s, o) => s + o.orderProfitVnd, 0);
-    const currentTier = resolveFullProfitTierRateEngine(currentProfitVnd, rule);
-    const rawCurrentBaseVnd = currentProfitVnd > 0 && currentTier.ratePct !== null
-      ? Math.round((currentProfitVnd * currentTier.ratePct) / 100)
-      : 0;
+    const currentCalc = computeOrdersBaseCommissionEngine(currentOrders, rule);
+    const currentProfitVnd = currentCalc.profitVnd;
+    const currentTier = { ratePct: currentCalc.ratePct, tierLabel: currentCalc.tierLabel };
+    const rawCurrentBaseVnd = currentCalc.commissionVnd;
 
     // Update current bookingMonth entry in ledger for future catch-ups
     if (currentProfitVnd > 0) {
@@ -4377,6 +4678,20 @@ export function computeCommission2027Engine(input = {}) {
         cumulativeProfitVnd: currentProfitVnd,
         cumulativeCreditedVnd: rawCurrentBaseVnd,
         appliedRatePct: currentTier.ratePct,
+        ...(currentCalc.sourceBreakdown ? {
+          bySource: {
+            personal: {
+              cumulativeProfitVnd: currentCalc.sourceBreakdown.personal.profitVnd,
+              cumulativeCreditedVnd: currentCalc.sourceBreakdown.personal.commissionVnd,
+              appliedRatePct: currentCalc.sourceBreakdown.personal.ratePct
+            },
+            company: {
+              cumulativeProfitVnd: currentCalc.sourceBreakdown.company.profitVnd,
+              cumulativeCreditedVnd: currentCalc.sourceBreakdown.company.commissionVnd,
+              appliedRatePct: currentCalc.sourceBreakdown.company.ratePct
+            }
+          }
+        } : {}),
         lastUpdatedPayoutPeriod: payoutPeriod
       };
     }
@@ -4456,6 +4771,8 @@ export function computeCommission2027Engine(input = {}) {
       kpiGatePassed: kpiEval.gatePassed,
       kpiEvaluationNote: kpiEval.evaluationNote,
       orderProfitVnd: currentProfitVnd,
+      splitByCustomerSource: currentCalc.splitByCustomerSource,
+      sourceBreakdown: isAllMissingNet ? null : currentCalc.sourceBreakdown,
       tierRatePct: isAllMissingNet ? null : currentTier.ratePct,
       tierLabel: isAllMissingNet ? COMMISSION_2027_ENGINE_LABELS.MISSING_NET : currentTier.tierLabel,
       baseCommissionVnd: isAllMissingNet ? null : kpiEval.adjustedBaseCommissionVnd,

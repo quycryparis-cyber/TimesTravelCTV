@@ -937,9 +937,11 @@ export function mountOpsGmailConnectGuideView(container, ctx = {}, _params = {})
     badgeRow.appendChild(createBlockedSummaryBadge(doc, zr.blockedAtStep || (capData.zalo ? 'NONE_READY' : 'PENDING_CONFIG')));
     zaloAcceptCard.appendChild(badgeRow);
 
+    const otpEnvLabel = String(capData.dataEnv || (zr.liveDeliveryReady ? 'live' : 'pilot')).trim().toUpperCase();
     const meta = doc.createElement('p');
     meta.className = 'ops-gmail-guide-muted';
-    meta.textContent = `Môi trường OTP: ${capData.dataEnv || 'pilot'} · Pilot Mode: ${zr.zaloPilotMode || 'off'} · Gửi ZNS thật: ${zr.liveDeliveryReady ? 'Sẵn sàng' : 'Đang tắt'}`;
+    meta.setAttribute('data-zalo-otp-meta', 'true');
+    meta.textContent = `Môi trường OTP: ${otpEnvLabel} · Pilot Mode: ${zr.zaloPilotMode || 'off'} · Gửi ZNS thật: ${zr.liveDeliveryReady ? 'Sẵn sàng' : 'Đang tắt'}`;
     zaloAcceptCard.appendChild(meta);
 
     zaloAcceptCard.appendChild(createAcceptanceStepsList(doc, Array.isArray(zr.steps) ? zr.steps : []));

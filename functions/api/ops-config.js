@@ -685,7 +685,7 @@ function normalizeExpenseCategories(raw) {
   return out;
 }
 
-function normalizeFinanceLiveConfig(prevCfg = {}, patch = {}) {
+export function normalizeFinanceLiveConfig(prevCfg = {}, patch = {}) {
   const merged = { ...(prevCfg && typeof prevCfg === 'object' ? prevCfg : {}), ...(patch && typeof patch === 'object' ? patch : {}) };
   const rawVat = Number(merged.vatRate);
   let vatRate = 0;
@@ -730,7 +730,8 @@ function normalizeFinanceLiveConfig(prevCfg = {}, patch = {}) {
     lockApproverEmails: approvers,
     expenseCategories: normalizeExpenseCategories(merged.expenseCategories),
     mstLookupUrl: sanitizeOpsText(merged.mstLookupUrl || '', 300),
-    allowPreviewOnlyOnGoLive: merged.allowPreviewOnlyOnGoLive === true
+    allowPreviewOnlyOnGoLive: merged.allowPreviewOnlyOnGoLive === true,
+    commission2027LiveEnabled: merged.commission2027LiveEnabled === true
   };
 }
 
