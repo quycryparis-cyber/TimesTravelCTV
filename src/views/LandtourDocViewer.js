@@ -1850,8 +1850,15 @@ function buildLandtourBookingBar(lt, opts = {}) {
 
   wrap.append(variantHost, countersHost);
 
-  // Display written child policy verbatim in notes section (NEVER infers % math!)
-  const writtenChildPolicy = String(lt?.childPolicy || '').normalize('NFC').trim();
+  // Display written child policy verbatim for non-canonical tours only (NEVER infers % math!).
+  // Canonical LANDTOUR_DN_CHUAN_MOI (gid=878309545) already lists conditions in the price table & GHI CHÚ & LƯU Ý block.
+  const isCanonicalNewSource = Boolean(
+    lt?.canonicalSource === 'LANDTOUR_DN_CHUAN_MOI'
+    || String(lt?.sourceGid || '') === '878309545'
+  );
+  const writtenChildPolicy = isCanonicalNewSource
+    ? ''
+    : String(lt?.childPolicy || '').normalize('NFC').trim();
   if (writtenChildPolicy) {
     const polBox = el('p', `Chính sách trẻ em: ${writtenChildPolicy}`, 'tt-lt-book-policy-note');
     polBox.setAttribute('data-tt-lt-policy-note', '1');

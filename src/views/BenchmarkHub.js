@@ -69,7 +69,8 @@ import {
 import {
   filterDuplicateLandtourRows,
   normalizeLandtourPriceRow,
-  formatLandtourCellPrice
+  formatLandtourCellPrice,
+  normalizeCanonicalLandtourBlocks
 } from '../utils/LandtourPricingSchema.js';
 import {
   shouldShowGuestPromoSlide,
@@ -4728,9 +4729,12 @@ export function createBenchmarkHub(host, opts) {
         notes.push('Bảng giá đã hết hiệu lực — vui lòng liên hệ Sales kiểm tra giá mới trước khi đặt.');
       }
       if (lt.shortDesc) notes.push(lt.shortDesc);
-      for (const field of ['includes', 'childPolicy', 'surcharges', 'notes']) {
-        const rawVal = Array.isArray(lt[field]) ? lt[field].join('\n') : String(lt[field] || '').trim();
-        if (rawVal) notes.push(...rawVal.split(/\r?\n/).map(s => stripLeadingBullet(s.trim())).filter(Boolean));
+      const pdfBlocks = normalizeCanonicalLandtourBlocks(lt);
+      const pdfBlockOrder = pdfBlocks.isCanonicalSource
+        ? [pdfBlocks.includes, pdfBlocks.excludes, pdfBlocks.notes]
+        : [pdfBlocks.includes, pdfBlocks.excludes, pdfBlocks.childPolicy, pdfBlocks.surcharges, pdfBlocks.notes];
+      for (const lines of pdfBlockOrder) {
+        if (Array.isArray(lines) && lines.length) notes.push(...lines);
       }
       openGenericPdfExport({
         kind: 'landtour',
@@ -4874,13 +4878,28 @@ export function createBenchmarkHub(host, opts) {
       card.append(rich);
     }
 
+    const policyBlocks = normalizeCanonicalLandtourBlocks(lt);
     const tourPolWrap = el('div', undefined, 'tt-sheet-policies tt-tour-open-policies');
-    for (const [field, title] of [['includes', 'GIÁ BAO GỒM'], ['childPolicy', 'CHÍNH SÁCH TRẺ EM'], ['surcharges', 'PHỤ THU'], ['notes', 'GHI CHÚ & LƯU Ý']]) {
-      const rawVal = Array.isArray(lt[field]) ? lt[field].join('\n') : String(lt[field] || '').trim();
-      if (!rawVal) continue;
-      tourPolWrap.append(el('div', title, 'tt-sheet-sec-bar'));
-      const lines = rawVal.split(/\r?\n/).map(s => stripLeadingBullet(s.trim())).filter(Boolean);
+    const blockDefs = policyBlocks.isCanonicalSource
+      ? [
+          ['includes', 'GIÁ BAO GỒM', policyBlocks.includes],
+          ['excludes', 'KHÔNG BAO GỒM', policyBlocks.excludes],
+          ['notes', 'GHI CHÚ & LƯU Ý', policyBlocks.notes]
+        ]
+      : [
+          ['includes', 'GIÁ BAO GỒM', policyBlocks.includes],
+          ['excludes', 'KHÔNG BAO GỒM', policyBlocks.excludes],
+          ['childPolicy', 'CHÍNH SÁCH TRẺ EM', policyBlocks.childPolicy],
+          ['surcharges', 'PHỤ THU', policyBlocks.surcharges],
+          ['notes', 'GHI CHÚ & LƯU Ý', policyBlocks.notes]
+        ];
+    for (const [blockKey, title, lines] of blockDefs) {
+      if (!Array.isArray(lines) || !lines.length) continue;
+      const bar = el('div', title, 'tt-sheet-sec-bar');
+      bar.setAttribute('data-tt-lt-policy-block', blockKey);
+      tourPolWrap.append(bar);
       const ul = el('ul', undefined, 'tt-sheet-sec-rows tt-policy-list');
+      ul.setAttribute('data-tt-lt-policy-list', blockKey);
       for (const ln of lines) ul.append(el('li', ln));
       tourPolWrap.append(ul);
     }

@@ -412,10 +412,21 @@ test('v6.10.6 [2/6] GAS SyncEngine: canonical 4-col Landtour parser yields exact
   }
 
   // NHS-Hoi An (16h-21h) has "Đang cập nhật ảnh đúng tour" -> scheduleImageUrl MUST stay '' (0 wrong image!)
+  // and placeholder excludes line MUST be filtered out (T26-M04 4.1 A)
   const nhs = byId.get('lt-edd626bd7a73');
   assert.equal(nhs.scheduleImageUrl, '');
   assert.equal(nhs.itineraryImageStatus, 'PENDING_UPDATE');
   assert.equal(nhs.departure, '16h00 – 21h00');
+  assert.equal(nhs.excludes, '', 'Placeholder excludes on NHS-Hoi An must be hidden');
+  assert.equal(nhs.childPolicy, '', 'Canonical Landtour must NOT duplicate notes into childPolicy');
+  assert.equal(nhs.surcharges, '', 'Canonical Landtour must NOT duplicate notes into surcharges');
+
+  // Ba Na Hills keeps excludes & notes cleanly separated (0 duplication into childPolicy/surcharges)
+  const baNaItem = byId.get('lt-53e9fce8a4ed');
+  assert.equal(baNaItem.childPolicy, '');
+  assert.equal(baNaItem.surcharges, '');
+  assert.match(baNaItem.excludes, /Chi phí cá nhân/);
+  assert.match(baNaItem.notes, /Phụ thu đón tiễn/);
 
   // Linh Ung (14h-21h) keeps its exact https:// image & 302.500 / 277.500 prices
   const linhUng = byId.get('lt-73ed46823fd7');
