@@ -301,9 +301,10 @@ export function resolveLandtourItineraryImage(tourRow, designOverrides = null) {
     }
   }
 
-  const explicitScheduleUrl = String(tourRow.scheduleImageUrl || '').trim();
-  const isSafeLocalAsset = (u) => /^assets\/[^\s"'<>]+$/i.test(String(u || '').trim());
-  const isValidExplicitImg = isValidLandtourItineraryImageUrl(explicitScheduleUrl) || isSafeLocalAsset(explicitScheduleUrl);
+  const hasExplicitImgProp = Object.prototype.hasOwnProperty.call(tourRow, 'scheduleImageUrl')
+    || Object.prototype.hasOwnProperty.call(tourRow, 'itineraryImageUrl');
+  const explicitScheduleUrl = String(tourRow.scheduleImageUrl || tourRow.itineraryImageUrl || '').trim();
+  const isValidExplicitImg = isSafeLandtourImgUrl(explicitScheduleUrl);
   if (explicitScheduleUrl && isValidExplicitImg) {
     return {
       tourKey: pilotKey || explicitKey || idKey,
@@ -315,12 +316,13 @@ export function resolveLandtourItineraryImage(tourRow, designOverrides = null) {
     };
   }
 
-  // T25-M06 guard: NEVER attach another tour's image when canonical Sheet explicitly has non-URL text
-  // (e.g. "Đang cập nhật ảnh đúng tour") or PENDING_UPDATE status on NHS-Hoi An (lt-edd626bd7a73).
+  // T25-M06 / T27-M04 guard: NEVER attach another tour's image when canonical Sheet explicitly has non-URL text
+  // (e.g. "Đang cập nhật ảnh đúng tour"), PENDING_UPDATE status, or an explicitly empty scheduleImageUrl / itineraryImageUrl column.
   const isCanonicalNew = tourRow.canonicalSource === 'LANDTOUR_DN_CHUAN_MOI' || String(tourRow.sourceGid || '') === '878309545';
+  const isPendingStatus = String(tourRow.itineraryImageStatus || '').trim().toUpperCase() === 'PENDING_UPDATE';
   if (
-    tourRow.itineraryImageStatus === 'PENDING_UPDATE'
-    || (explicitScheduleUrl && !isValidExplicitImg)
+    isPendingStatus
+    || (hasExplicitImgProp && !isValidExplicitImg)
     || (isCanonicalNew && !isValidExplicitImg)
     || (idKey === 'lt-edd626bd7a73' && !isValidExplicitImg)
   ) {
@@ -668,18 +670,76 @@ export function extractGoogleDocId(url) {
   return null;
 }
 
+function isSafeLandtourImgUrl(url) {
+  const s = String(url || '').trim();
+  if (!s) return false;
+  return isValidLandtourItineraryImageUrl(s) || /^assets\/[^\s"'<>]+$/i.test(s);
+}
+
+function isMasterDnDocSourceRef(docSource) {
+  if (!docSource || typeof docSource !== 'object') return false;
+  return Boolean(
+    docSource.originDocId === MASTER_DN_DOC_ID
+    || docSource.mirrorDocId === MASTER_DN_DOC_ID
+    || String(docSource.fallbackPreviewUrl || '').includes(MASTER_DN_DOC_ID)
+    || String(docSource.directDownloadUrl || '').includes(MASTER_DN_DOC_ID)
+  );
+}
+
+function inspectLandtourDocFallbackGuard(lt) {
+  if (!lt || typeof lt !== 'object') {
+    return {
+      isCanonicalNew: false,
+      isPendingStatus: false,
+      hasEmptyOrInvalidImgCol: false,
+      isPendingNhsId: false,
+      shouldBlockMasterFallback: false,
+      shouldShowPendingNotice: false
+    };
+  }
+  const isCanonicalNew = Boolean(
+    lt.canonicalSource === 'LANDTOUR_DN_CHUAN_MOI'
+    || String(lt.sourceGid || '') === '878309545'
+  );
+  const isPendingStatus = String(lt.itineraryImageStatus || '').trim().toUpperCase() === 'PENDING_UPDATE';
+  const hasExplicitImgProp = Object.prototype.hasOwnProperty.call(lt, 'scheduleImageUrl')
+    || Object.prototype.hasOwnProperty.call(lt, 'itineraryImageUrl');
+  const rawImgVal = String(lt.scheduleImageUrl || lt.itineraryImageUrl || '').trim();
+  const hasValidImg = isSafeLandtourImgUrl(rawImgVal);
+  const hasEmptyOrInvalidImgCol = hasExplicitImgProp && !hasValidImg;
+  const isPendingNhsId = String(lt.id || '').trim() === 'lt-edd626bd7a73' && !hasValidImg;
+
+  return {
+    isCanonicalNew,
+    isPendingStatus,
+    hasEmptyOrInvalidImgCol,
+    isPendingNhsId,
+    shouldBlockMasterFallback: Boolean(isCanonicalNew || isPendingStatus || hasEmptyOrInvalidImgCol || isPendingNhsId),
+    shouldShowPendingNotice: Boolean(isPendingStatus || hasEmptyOrInvalidImgCol || isPendingNhsId || (isCanonicalNew && !hasValidImg))
+  };
+}
+
 /**
  * Resolves normalized docSource & sectionHint for a Landtour record.
- * Fully compatible with GAS v6.1 schema AND provides Phase A transitional adapter for the 5 linked Đà Nẵng tours.
+ * Fully compatible with GAS v6.1 schema AND provides Phase A transitional adapter for legacy Đà Nẵng tours,
+ * while strictly blocking fallback to MASTER_DN_DOC_ID for canonical source / PENDING_UPDATE / empty itinerary image columns.
  */
 export function resolveTourDocSource(lt) {
   if (!lt) return { status: 'NO_LINK', docSource: null, sectionHint: null };
+
+  const docGuard = inspectLandtourDocFallbackGuard(lt);
+  if (docGuard.isPendingStatus || docGuard.isPendingNhsId) {
+    return { status: 'NO_LINK', docSource: null, sectionHint: null };
+  }
 
   if (lt.docSyncStatus && lt.docSyncStatus !== 'OK' && !lt.docSource) {
     return { status: lt.docSyncStatus, docSource: null, sectionHint: lt.sectionHint || null };
   }
 
   if (lt.docSource && (lt.docSource.mirrorDocId || lt.docSource.originDocId || lt.docSource.pdfDriveId)) {
+    if (docGuard.shouldBlockMasterFallback && (isMasterDnDocSourceRef(lt.docSource) || docGuard.isCanonicalNew)) {
+      return { status: 'NO_LINK', docSource: null, sectionHint: null };
+    }
     return {
       status: lt.docSyncStatus || 'OK',
       docSource: lt.docSource,
@@ -692,6 +752,9 @@ export function resolveTourDocSource(lt) {
   const parsed = extractGoogleDocId(rawUrl);
   if (parsed && parsed.sourceType === 'GOOGLE_DOC') {
     const isMasterDn = parsed.id === MASTER_DN_DOC_ID;
+    if (docGuard.shouldBlockMasterFallback && (isMasterDn || docGuard.isCanonicalNew)) {
+      return { status: 'NO_LINK', docSource: null, sectionHint: null };
+    }
     return {
       status: 'OK',
       docSource: {
@@ -709,6 +772,9 @@ export function resolveTourDocSource(lt) {
   }
 
   if (parsed && parsed.sourceType === 'DRIVE_PDF') {
+    if (docGuard.isCanonicalNew) {
+      return { status: 'NO_LINK', docSource: null, sectionHint: null };
+    }
     return {
       status: 'OK',
       docSource: {
@@ -722,6 +788,11 @@ export function resolveTourDocSource(lt) {
       },
       sectionHint: lt.sectionHint || null
     };
+  }
+
+  // T27-M04 hard lock: NEVER fallback to MASTER_DN_DOC_ID for canonical source, PENDING_UPDATE, or empty image columns
+  if (docGuard.shouldBlockMasterFallback) {
+    return { status: 'NO_LINK', docSource: null, sectionHint: null };
   }
 
   // Phase A transitional adapter: 5 linked tours in LAND TOUR ĐÀ NẴNG before GAS v6.1 syncs docSource
@@ -2058,6 +2129,10 @@ export function mountLandtourDocViewer(container, lt, opts = {}) {
           downloadUrl: resolvedDocFallback.docSource.directDownloadUrl || resolvedDocFallback.docSource.fallbackPreviewUrl,
           title: normalizedTour?.title || normalizedTour?.name
         });
+      } else {
+        const notice = el('div', 'Lịch trình đang cập nhật', 'tt-lt-doc-empty');
+        notice.setAttribute('data-tt-itinerary-pending', '1');
+        stage.replaceChildren(notice);
       }
     };
 
@@ -2084,16 +2159,12 @@ export function mountLandtourDocViewer(container, lt, opts = {}) {
   const resolved = resolveTourDocSource(lt);
 
   if (resolved.status === 'NO_LINK' || !resolved.docSource) {
-    const isPendingImg = Boolean(
-      lt?.itineraryImageStatus === 'PENDING_UPDATE'
-      || lt?.canonicalSource === 'LANDTOUR_DN_CHUAN_MOI'
-      || String(lt?.sourceGid || '') === '878309545'
-    );
-    if (isPendingImg) {
+    const docGuard = inspectLandtourDocFallbackGuard(lt);
+    if (docGuard.shouldShowPendingNotice) {
       const rootPending = el('section', undefined, 'tt-lt-doc-viewer tt-lt-img-pending');
       rootPending.setAttribute('data-tt-itinerary-mode', 'pending_image');
       rootPending.setAttribute('data-tt-itinerary-pending', '1');
-      const notice = el('div', 'Ảnh lịch trình đúng tour đang được cập nhật.', 'tt-lt-doc-empty');
+      const notice = el('div', 'Lịch trình đang cập nhật', 'tt-lt-doc-empty');
       rootPending.append(buildLandtourBookingBar(lt, opts), notice);
       container.append(rootPending);
       return { status: 'PENDING_IMAGE', mode: 'pending_image', root: rootPending, destroy() { rootPending.remove(); } };

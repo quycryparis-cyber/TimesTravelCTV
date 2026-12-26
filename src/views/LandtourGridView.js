@@ -406,6 +406,44 @@ function resolveKindBadgeLabel(lt) {
 }
 
 /**
+ * Formats a concise guest-group label for the lowest positive price row shown next to "Giá CTV từ ..."
+ * on Landtour catalog cards (T27-M04).
+ */
+export function formatCompactLandtourGuestGroupLabel(row) {
+  if (!row || typeof row !== 'object') return '';
+  let label = String(row.label || row.item || row.name || '')
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const rawCondition = String(row.condition || '')
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!label || /^tiêu\s*chuẩn$/iu.test(label)) {
+    return rawCondition ? rawCondition.split(/\s*[·|]\s*/)[0].trim() : '';
+  }
+
+  label = label
+    .replace(/\bViệt\s+Nam\b/giu, 'VN')
+    .replace(/\s*[·|]\s*/g, ' · ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (rawCondition) {
+    const primaryCond = rawCondition.split(/\s*[·|]\s*/)[0].trim();
+    const isChildOrInfant = /(?:trẻ\s*em|em\s*bé)/iu.test(label);
+    const hasAgeOrHeightInLabel = /(?:\d+\s*[-–]\s*<?\d+|\b\d+\s*tuổi\b|\b1[.,]4\s*m\b|dưới\s*1)/iu.test(label);
+    const isConciseRange = /^(?:(?:\d+(?:[.,]\d+)?\s*[-–]\s*<?\s*\d+(?:[.,]\d+)?\s*(?:tuổi|m))|(?:dưới|trên|từ(?:\s*đủ)?)\s+\d+(?:[.,]\d+)?\s*(?:tuổi|m)|5\s*[-–]\s*dưới\s*9\s*tuổi)$/iu.test(primaryCond);
+    if (isChildOrInfant && !hasAgeOrHeightInLabel && isConciseRange) {
+      label = `${label} · ${primaryCond}`;
+    }
+  }
+
+  return label;
+}
+
+/**
  * Pure Landtour V2 normalizer (#11 + #18 P1):
  * - Separates Linh Ung - Ngu Hanh Son - Hoi An (13:30-21:00) from DN - Ngu Hanh Son - Hoi An
  * - Splits Ba Na Hills 4 price groups & strips 'BÀ NÀ 1.1.25' / glued audience strings
@@ -433,8 +471,10 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
       prices: [],
       priceGroups: [],
       minAgencyPrice: null,
+      minAgencyPriceGuestLabel: '',
       priceStatus: 'CONTACT',
       priceDisplay: 'Liên hệ',
+      priceDisplayWithGuest: 'Liên hệ',
       canBookDirect: true,
       childPolicyLines: [],
       noteLines: []
@@ -493,6 +533,7 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
 
   // Price computation + Rừng Dừa strict 'Cần kiểm giá' guard (unlocked when priceVerified === true or canonical File Chuẩn)
   let minAgencyPrice = null;
+  let minAgencyPriceGuestLabel = '';
   let priceStatus = 'CONTACT';
   let priceDisplay = 'Liên hệ';
   let canBookDirect = true;
@@ -506,12 +547,20 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
     priceDisplay = 'Cần kiểm giá';
     canBookDirect = false;
   } else {
-    const candidateNums = normalizedPrices
-      .filter((p) => !p.isFree)
-      .map((p) => (p.agencyPrice !== null && p.agencyPrice > 0 ? p.agencyPrice : p.retailPrice))
-      .filter((n) => typeof n === 'number' && Number.isFinite(n) && n > 0);
-    if (candidateNums.length) {
-      minAgencyPrice = Math.min(...candidateNums);
+    const pricedCandidates = [];
+    for (const p of normalizedPrices) {
+      if (!p || p.isFree) continue;
+      const eff = (typeof p.agencyPrice === 'number' && Number.isFinite(p.agencyPrice) && p.agencyPrice > 0)
+        ? p.agencyPrice
+        : ((typeof p.retailPrice === 'number' && Number.isFinite(p.retailPrice) && p.retailPrice > 0) ? p.retailPrice : null);
+      if (eff !== null && eff > 0) {
+        pricedCandidates.push({ price: eff, row: p });
+      }
+    }
+    if (pricedCandidates.length) {
+      pricedCandidates.sort((a, b) => a.price - b.price);
+      minAgencyPrice = pricedCandidates[0].price;
+      minAgencyPriceGuestLabel = formatCompactLandtourGuestGroupLabel(pricedCandidates[0].row);
       priceStatus = 'OK';
       priceDisplay = formatPrice(minAgencyPrice);
     }
@@ -549,8 +598,12 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
     prices: normalizedPrices,
     priceGroups,
     minAgencyPrice,
+    minAgencyPriceGuestLabel,
     priceStatus,
     priceDisplay,
+    priceDisplayWithGuest: (minAgencyPrice && minAgencyPrice > 0 && minAgencyPriceGuestLabel)
+      ? `${priceDisplay} (${minAgencyPriceGuestLabel})`
+      : priceDisplay,
     canBookDirect,
     childPolicyLines,
     noteLines
@@ -756,16 +809,25 @@ export function renderLandtourGridV2(container, items, opts = {}) {
     if (item.priceStatus === 'NEEDS_PRICE_CHECK') {
       priceWrap.append(
         el('span', 'Giá CTV từ', 'tt-ltv2-price-label'),
+        ' ',
         el('strong', 'Cần kiểm giá', 'tt-ltv2-price is-check-price')
       );
     } else if (item.minAgencyPrice && item.minAgencyPrice > 0) {
       priceWrap.append(
         el('span', 'Giá CTV từ', 'tt-ltv2-price-label'),
+        ' ',
         el('strong', item.priceDisplay, 'tt-ltv2-price')
       );
+      if (item.minAgencyPriceGuestLabel) {
+        const guestEl = el('span', `(${item.minAgencyPriceGuestLabel})`, 'tt-ltv2-price-guest');
+        guestEl.setAttribute('data-tt-lt-price-guest', '1');
+        guestEl.style.cssText = 'font-size:11.5px;font-weight:500;color:#52635D;line-height:1.3;';
+        priceWrap.append(' ', guestEl);
+      }
     } else {
       priceWrap.append(
         el('span', 'Giá CTV', 'tt-ltv2-price-label'),
+        ' ',
         el('strong', 'Liên hệ', 'tt-ltv2-price is-contact')
       );
     }
