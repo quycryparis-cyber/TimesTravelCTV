@@ -28,15 +28,23 @@ import {
 } from '../_lib/edgeAuth.js';
 import {
   fsDocName,
+  fsGetDoc,
+  fsBatchGetDocs,
+  fsRunQuery,
   runFirestoreTransaction
 } from '../_lib/opsFirestore.js';
 import {
   formatCanonicalCdkCode,
   isCanonicalCdkCode,
-  evaluateLoyaltyAntiFraudQ1ToQ7
+  evaluateLoyaltyAntiFraudQ1ToQ7,
+  resolveTierForPointsV6813,
+  DEFAULT_TIERS,
+  TIER_ORDER_RANK
 } from '../_lib/loyaltyCore.js';
 import {
-  OPS_COLLECTIONS
+  OPS_COLLECTIONS,
+  cleanOpsDocId,
+  normalizeCustomerTypeV6812
 } from '../_lib/opsSchema.js';
 import {
   computeOtpTargetHash,
@@ -106,6 +114,431 @@ function findOtherActiveCtvUidInPhoneIndex(phoneIdxDoc, currentUid) {
 
 function buildUpdateMaskQuery(keys) {
   return keys.map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+}
+
+function extractPhoneDigitsSimple(raw) {
+  return normalizeVnPhone(raw || '').replace(/\D/g, '');
+}
+
+/**
+ * v6.10.8 (T26-M01 & ST-01): Reconcile unverified CRM customer profiles on verified OTP registration.
+ * - Exactly 1 unverified C/D profile -> link ctvUid, set verified=true, activationStatus=ACTIVATED,
+ *   and atomically release unclaimed_loyalty__{dataEnv}__* exactly once (idempotent).
+ * - >= 2 unverified C/D profiles (ST-01) -> immediately create official CUS_VERIFIED_{uid} so CTV logs in right away,
+ *   preserve all unclaimed loyalty docs as PENDING_FOUNDER_MERGE_CLAIM, and queue high-priority
+ *   CRM_MULTI_UNVERIFIED_CLAIM_CONFLICT ticket in ops_reconcile_review_queue for Founder (Zero-Leak to CTV).
+ */
+async function reconcileCrmUnverifiedOnOtpEdge({
+  env,
+  saToken,
+  uid,
+  email,
+  fullName,
+  normalizedPhone,
+  resolvedCtvCode,
+  legacyCustomerCodes,
+  willApprove,
+  crmDataEnv,
+  nowIso,
+  fetcher
+}) {
+  const phoneDigits = extractPhoneDigitsSimple(normalizedPhone);
+  if (phoneDigits.length < 8) return { mode: 'NONE', customerId: '' };
+
+  const v2IdxId = `phone_v2__${crmDataEnv}__${phoneDigits}`;
+  const [v2Doc, custQuery] = await Promise.all([
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.LOOKUP_INDEX, v2IdxId, fetcher).catch(() => null),
+    fsRunQuery(
+      env,
+      saToken,
+      OPS_COLLECTIONS.CUSTOMERS,
+      { fieldPath: 'phone', op: 'EQUAL', value: normalizedPhone, limit: 50, fallbackToBounded: false },
+      fetcher
+    ).catch(() => ({ docs: [] }))
+  ]);
+
+  const candIds = new Set();
+  const v2Data = v2Doc?.data || null;
+  if (v2Data && (!v2Data.dataEnv || v2Data.dataEnv === crmDataEnv)) {
+    if (Array.isArray(v2Data.customerIds)) {
+      for (const cid of v2Data.customerIds) if (cid) candIds.add(String(cid));
+    }
+    if (Array.isArray(v2Data.profiles)) {
+      for (const p of v2Data.profiles) {
+        if (p?.customerId) candIds.add(String(p.customerId));
+      }
+    }
+  }
+  const directDocsMap = new Map();
+  for (const row of (custQuery?.docs || [])) {
+    if (row?.id && row?.data) {
+      candIds.add(row.id);
+      directDocsMap.set(row.id, row.data);
+    }
+  }
+
+  const verifiedSelfId = cleanOpsDocId(`CUS_VERIFIED_${uid}`, 64);
+  candIds.delete(verifiedSelfId);
+
+  if (candIds.size === 0) return { mode: 'NONE', customerId: '' };
+
+  const missingToFetch = Array.from(candIds).filter((cid) => !directDocsMap.has(cid));
+  if (missingToFetch.length > 0) {
+    const names = missingToFetch.map((cid) => fsDocName(env, OPS_COLLECTIONS.CUSTOMERS, cid));
+    const snap = await fsBatchGetDocs(env, saToken, names, null, fetcher).catch(() => new Map());
+    for (const cid of missingToFetch) {
+      const hit = snap.get(fsDocName(env, OPS_COLLECTIONS.CUSTOMERS, cid));
+      if (hit?.exists && hit.data) directDocsMap.set(cid, hit.data);
+    }
+  }
+
+  const unverifiedCandidates = [];
+  for (const cid of candIds) {
+    const d = directDocsMap.get(cid);
+    if (!d || d.active === false) continue;
+    const recEnv = d.dataEnv === 'live' ? 'live' : (d.dataEnv === 'pilot' ? 'pilot' : crmDataEnv);
+    if (recEnv !== crmDataEnv) continue;
+    if (d.verified === true || String(d.ctvUid || '').trim()) continue;
+    const cType = normalizeCustomerTypeV6812(d.customerType);
+    if (cType !== 'CTV' && cType !== 'AGENCY') continue;
+
+    const phonesMatch = extractPhoneDigitsSimple(d.phone) === phoneDigits
+      || (Array.isArray(d.phones) && d.phones.some((p) => extractPhoneDigitsSimple(typeof p === 'string' ? p : (p?.raw || p?.digits || '')) === phoneDigits));
+    if (!phonesMatch) continue;
+    unverifiedCandidates.push({ customerId: d.customerId || cid, data: d });
+  }
+
+  if (unverifiedCandidates.length === 0) {
+    return { mode: 'NONE', customerId: '' };
+  }
+
+  // Locate matching unclaimed_loyalty__{crmDataEnv}__* docs (single-field query, 0 composite index)
+  const unclaimedQ = await fsRunQuery(
+    env,
+    saToken,
+    OPS_COLLECTIONS.LOOKUP_INDEX,
+    { fieldPath: 'kind', op: 'EQUAL', value: 'unclaimed_loyalty', limit: 200, fallbackToBounded: false },
+    fetcher
+  ).catch(() => ({ docs: [] }));
+
+  const candIdSet = new Set(unverifiedCandidates.map((c) => c.customerId));
+  const candCodeSet = new Set(
+    unverifiedCandidates
+      .flatMap((c) => [c.data.profileCode, c.data.customerCode])
+      .map((x) => String(x || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const matchedUnclaimed = [];
+  for (const row of (unclaimedQ?.docs || [])) {
+    const u = row?.data || {};
+    if (!row?.id || !String(row.id).startsWith(`unclaimed_loyalty__${crmDataEnv}__`)) continue;
+    if ((u.dataEnv === 'live' ? 'live' : 'pilot') !== crmDataEnv) continue;
+    const st = String(u.status || '').trim().toUpperCase();
+    if (st !== 'PENDING_CTV_ACTIVATION' && st !== 'PENDING_FOUNDER_MERGE_CLAIM') continue;
+    const phoneHit = extractPhoneDigitsSimple(u.ctvPhone || '') === phoneDigits;
+    const codeHit = Boolean(u.ctvCode && candCodeSet.has(String(u.ctvCode).trim().toUpperCase()));
+    const custHit = Boolean(u.customerId && candIdSet.has(String(u.customerId)));
+    if (phoneHit || codeHit || custHit) {
+      matchedUnclaimed.push({ id: row.id, data: u });
+    }
+  }
+
+  // CASE A: Exactly 1 unverified C/D profile -> direct verified link + atomic 1-time unclaimed loyalty release
+  if (unverifiedCandidates.length === 1) {
+    const target = unverifiedCandidates[0];
+    const targetCid = target.customerId;
+    const targetActivation = willApprove ? 'ACTIVATED' : 'PENDING_ACTIVATION';
+
+    const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+      const custName = fsDocName(env, OPS_COLLECTIONS.CUSTOMERS, targetCid);
+      const v2Name = fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, v2IdxId);
+      const rwName = fsDocName(env, 'portal_ctv_rewards', uid);
+      const unclReads = matchedUnclaimed.map((u) => {
+        const ledgerId = cleanOpsDocId(crmDataEnv === 'pilot' ? `pilot__claim_${u.id}` : `claim_${u.id}`, 128);
+        return {
+          uId: u.id,
+          uName: fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, u.id),
+          ledgerId,
+          ledgerName: fsDocName(env, 'portal_loyalty_ledger', ledgerId)
+        };
+      });
+      const snap = await tx.batchGet([
+        custName,
+        v2Name,
+        rwName,
+        ...unclReads.map((x) => x.uName),
+        ...unclReads.map((x) => x.ledgerName)
+      ]);
+
+      const curCust = snap.get(custName)?.data || target.data;
+      const curPhones = Array.isArray(curCust.phones) && curCust.phones.length
+        ? curCust.phones.map((p) => {
+            const pDig = extractPhoneDigitsSimple(typeof p === 'string' ? p : (p?.raw || p?.digits || ''));
+            if (pDig === phoneDigits) {
+              return {
+                ...(typeof p === 'object' ? p : {}),
+                digits: phoneDigits,
+                raw: normalizedPhone,
+                verified: true,
+                verifiedAt: nowIso
+              };
+            }
+            return p;
+          })
+        : [{ digits: phoneDigits, raw: normalizedPhone, verified: true, addedAt: nowIso }];
+
+      const updatedCust = {
+        ...curCust,
+        customerId: targetCid,
+        ctvUid: uid,
+        ctvName: fullName,
+        officialName: fullName,
+        defaultGuestRepName: fullName,
+        email: curCust.email || email,
+        phone: normalizedPhone,
+        phones: curPhones,
+        verified: true,
+        activationStatus: targetActivation,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.CUSTOMERS, targetCid, updatedCust);
+
+      const curV2 = snap.get(v2Name)?.data || {};
+      const prevV2Profiles = Array.isArray(curV2.profiles) ? curV2.profiles : [];
+      const nextV2Profiles = [
+        ...prevV2Profiles.filter((p) => p && p.customerId !== targetCid),
+        {
+          customerId: targetCid,
+          profileCode: updatedCust.profileCode || resolvedCtvCode || '',
+          customerType: normalizeCustomerTypeV6812(updatedCust.customerType),
+          ctvUid: uid,
+          verified: true,
+          activationStatus: targetActivation,
+          updatedAt: nowIso
+        }
+      ];
+      tx.set(OPS_COLLECTIONS.LOOKUP_INDEX, v2IdxId, {
+        ...curV2,
+        indexId: v2IdxId,
+        kind: 'phone_v2',
+        dataEnv: crmDataEnv,
+        digits: phoneDigits,
+        phone: normalizedPhone,
+        verifiedCustomerId: targetCid,
+        verifiedCtvUid: uid,
+        customerIds: Array.from(new Set(nextV2Profiles.map((p) => p.customerId))),
+        profiles: nextV2Profiles,
+        updatedAt: nowIso
+      });
+
+      const curRw = snap.get(rwName)?.data || {
+        uid,
+        ctvUid: uid,
+        email,
+        fullName,
+        usablePoints: 0,
+        tierPoints: 0,
+        pointDebt: 0,
+        verifiedNights: 0,
+        totalRoomNights: 0,
+        completedOrdersCount: 0,
+        lifetimeEarnedPoints: 0,
+        lifetimeReversedPoints: 0,
+        tierKey: 'SILVER',
+        tierLabel: 'Hạng Bạc',
+        createdAt: nowIso
+      };
+      let usablePoints = Math.max(0, Number(curRw.usablePoints) || 0);
+      let tierPoints = Math.max(0, Number(curRw.tierPoints) || 0);
+      let verifiedNights = Math.max(0, Number(curRw.verifiedNights ?? curRw.totalRoomNights) || 0);
+      let completedOrdersCount = Math.max(0, Number(curRw.completedOrdersCount) || 0);
+      let lifetimeEarnedPoints = Math.max(0, Number(curRw.lifetimeEarnedPoints) || 0);
+      let claimedCount = 0;
+      let claimedUsable = 0;
+
+      for (const item of unclReads) {
+        const uSnap = snap.get(item.uName);
+        if (!uSnap?.exists || !uSnap.data) continue;
+        if (String(uSnap.data.status || '').toUpperCase() !== 'PENDING_CTV_ACTIVATION') continue;
+        if (snap.get(item.ledgerName)?.exists) continue; // Idempotent 1-time credit
+
+        const uData = uSnap.data;
+        const addUsable = Math.max(0, Math.round(Number(uData.usablePoints) || 0));
+        const addTier = Math.max(0, Math.round(Number(uData.tierPoints ?? addUsable) || 0));
+        const addNights = Math.max(0, Math.floor(Number(uData.verifiedRoomNights) || 0));
+
+        usablePoints += addUsable;
+        tierPoints += addTier;
+        lifetimeEarnedPoints += addUsable;
+        verifiedNights += addNights;
+        completedOrdersCount += 1;
+        claimedCount += 1;
+        claimedUsable += addUsable;
+
+        tx.set('portal_loyalty_ledger', item.ledgerId, {
+          entryId: item.ledgerId,
+          ctvUid: uid,
+          dataEnv: crmDataEnv,
+          orderCode: uData.orderCode || '',
+          canonicalLoyaltyKey: uData.canonicalLoyaltyKey || '',
+          type: 'UNCLAIMED_OTP_RELEASE',
+          roomNights: addNights,
+          pointsDelta: addUsable,
+          tierPointsDelta: addTier,
+          sourceUnclaimedDocId: item.uId,
+          createdAt: nowIso
+        });
+        tx.set(OPS_COLLECTIONS.LOOKUP_INDEX, item.uId, {
+          ...uData,
+          status: 'CLAIMED',
+          claimedByUid: uid,
+          claimedCustomerId: targetCid,
+          claimedLedgerEntryId: item.ledgerId,
+          claimedAt: nowIso,
+          updatedAt: nowIso
+        });
+      }
+
+      if (claimedCount > 0) {
+        const prevFloor = String(curRw.recognizedMinTierKey || curRw.tierKey || '').toUpperCase();
+        const tier = resolveTierForPointsV6813(tierPoints, DEFAULT_TIERS, { recognizedMinTierKey: prevFloor });
+        const nextFloor = (TIER_ORDER_RANK[tier.key] || 1) >= (TIER_ORDER_RANK[prevFloor] || 1) ? tier.key : prevFloor;
+        tx.set('portal_ctv_rewards', uid, {
+          ...curRw,
+          uid,
+          ctvUid: uid,
+          email: curRw.email || email,
+          fullName: curRw.fullName || fullName,
+          usablePoints,
+          tierPoints,
+          verifiedNights,
+          totalRoomNights: verifiedNights,
+          completedOrdersCount,
+          lifetimeEarnedPoints,
+          tierKey: tier.key,
+          tierLabel: tier.label,
+          recognizedMinTierKey: nextFloor,
+          updatedAt: nowIso
+        });
+      }
+
+      return { claimedCount, claimedUsable };
+    }, { fetcher });
+
+    return {
+      mode: 'SINGLE_UNVERIFIED_CLAIMED',
+      customerId: targetCid,
+      claimedLoyaltyCount: txRes.claimedCount,
+      claimedUsablePoints: txRes.claimedUsable
+    };
+  }
+
+  // CASE B (ST-01): >= 2 unverified C/D profiles ->
+  // Create official CUS_VERIFIED_{uid} immediately for CTV login,
+  // preserve all unclaimed points with status='PENDING_FOUNDER_MERGE_CLAIM',
+  // and queue CRM_MULTI_UNVERIFIED_CLAIM_CONFLICT ticket for Founder (Zero-Leak to CTV!).
+  const ticketId = cleanOpsDocId(`crm_st01_${crmDataEnv}_${phoneDigits}_${uid}`, 96);
+  const targetActivation = willApprove ? 'ACTIVATED' : 'PENDING_ACTIVATION';
+  const unverifiedIds = unverifiedCandidates.map((c) => c.customerId);
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    const verCustName = fsDocName(env, OPS_COLLECTIONS.CUSTOMERS, verifiedSelfId);
+    const v2Name = fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, v2IdxId);
+    const unclNames = matchedUnclaimed.map((u) => fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, u.id));
+    const snap = await tx.batchGet([verCustName, v2Name, ...unclNames]);
+    const prevVer = snap.get(verCustName)?.data || null;
+
+    const officialVerifiedDoc = {
+      ...(prevVer || {}),
+      customerId: verifiedSelfId,
+      profileCode: resolvedCtvCode || prevVer?.profileCode || '',
+      customerCode: resolvedCtvCode || prevVer?.customerCode || '',
+      legacyCustomerCodes: Array.isArray(legacyCustomerCodes) ? legacyCustomerCodes : [],
+      dataEnv: crmDataEnv,
+      customerType: 'CTV',
+      officialName: fullName,
+      defaultGuestRepName: fullName,
+      ctvUid: uid,
+      ctvName: fullName,
+      phone: normalizedPhone,
+      phones: [{ digits: phoneDigits, raw: normalizedPhone, verified: true, addedBySalesEmail: 'system:otp', addedAt: nowIso }],
+      email,
+      verified: true,
+      activationStatus: targetActivation,
+      active: true,
+      createdBy: prevVer?.createdBy || 'system:ctv_register',
+      createdAt: prevVer?.createdAt || nowIso,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.CUSTOMERS, verifiedSelfId, officialVerifiedDoc);
+
+    const curV2 = snap.get(v2Name)?.data || {};
+    const prevV2Profiles = Array.isArray(curV2.profiles) ? curV2.profiles : [];
+    const nextV2Profiles = [
+      ...prevV2Profiles.filter((p) => p && p.customerId !== verifiedSelfId),
+      {
+        customerId: verifiedSelfId,
+        profileCode: officialVerifiedDoc.profileCode,
+        customerType: 'CTV',
+        ctvUid: uid,
+        verified: true,
+        activationStatus: targetActivation,
+        updatedAt: nowIso
+      }
+    ];
+    tx.set(OPS_COLLECTIONS.LOOKUP_INDEX, v2IdxId, {
+      ...curV2,
+      indexId: v2IdxId,
+      kind: 'phone_v2',
+      dataEnv: crmDataEnv,
+      digits: phoneDigits,
+      phone: normalizedPhone,
+      verifiedCustomerId: verifiedSelfId,
+      verifiedCtvUid: uid,
+      customerIds: Array.from(new Set([...nextV2Profiles.map((p) => p.customerId), ...unverifiedIds])),
+      profiles: nextV2Profiles,
+      updatedAt: nowIso
+    });
+
+    const preservedUnclaimedIds = [];
+    for (const u of matchedUnclaimed) {
+      const uSnap = snap.get(fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, u.id));
+      if (!uSnap?.exists || !uSnap.data) continue;
+      if (String(uSnap.data.status || '').toUpperCase() === 'CLAIMED') continue;
+      preservedUnclaimedIds.push(u.id);
+      tx.set(OPS_COLLECTIONS.LOOKUP_INDEX, u.id, {
+        ...uSnap.data,
+        status: 'PENDING_FOUNDER_MERGE_CLAIM',
+        conflictCtvUid: uid,
+        conflictVerifiedCustomerId: verifiedSelfId,
+        conflictTicketId: ticketId,
+        updatedAt: nowIso
+      });
+    }
+
+    tx.set(OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE, ticketId, {
+      id: ticketId,
+      dataEnv: crmDataEnv,
+      type: 'CRM_MULTI_UNVERIFIED_CLAIM_CONFLICT',
+      status: 'OPEN',
+      priority: 'HIGH',
+      targetRole: 'founder',
+      phoneDigits,
+      phone: normalizedPhone,
+      verifiedCustomerId: verifiedSelfId,
+      ctvUid: uid,
+      ctvCode: resolvedCtvCode || '',
+      unverifiedCustomerIds: unverifiedIds,
+      pendingUnclaimedDocIds: preservedUnclaimedIds,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+  }, { fetcher });
+
+  return {
+    mode: 'MULTI_UNVERIFIED_ST01_QUEUED',
+    customerId: verifiedSelfId
+  };
 }
 
 function toFsDocBody(obj) {
@@ -704,6 +1137,45 @@ export async function onRequestPost(context) {
     }
   }
 
+  // 6c. v6.10.8 (T26-M01 + ST-01): Reconcile unverified CRM profiles on verified OTP (Zero-Leak to CTV)
+  let crmClaimResult = { mode: 'NONE', customerId: '' };
+  if (isPhoneVerified) {
+    let crmDataEnv = regDataEnv;
+    try {
+      const cfgRes = await fetcher(`${fsBase}/${OPS_COLLECTIONS.SYSTEM_CONFIG}/default`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${saToken}` }
+      });
+      if (cfgRes.ok) {
+        const cfgDoc = parseFirestoreDoc(await cfgRes.json().catch(() => null)) || {};
+        if (cfgDoc.activeDataEnv === 'pilot' || cfgDoc.activeDataEnv === 'live') {
+          crmDataEnv = cfgDoc.activeDataEnv;
+        }
+      }
+    } catch {
+      // keep regDataEnv fallback
+    }
+    try {
+      crmClaimResult = await reconcileCrmUnverifiedOnOtpEdge({
+        env,
+        saToken,
+        uid,
+        email,
+        fullName: accountDoc.fullName,
+        normalizedPhone,
+        resolvedCtvCode,
+        legacyCustomerCodes,
+        willApprove,
+        crmDataEnv,
+        nowIso,
+        fetcher
+      });
+    } catch {
+      // Non-fatal so CTV login is never blocked by optional CRM index lookup on legacy mocks
+      crmClaimResult = { mode: 'NONE', customerId: '' };
+    }
+  }
+
   // 7. Update Firebase Auth Custom Claims
   const claims = {
     role: 'ctv',
@@ -797,6 +1269,7 @@ export async function onRequestPost(context) {
       assignedSalesName: resolvedAssignedName,
       rewardsInitialized,
       salesActivationRewardId,
+      ...(crmClaimResult.customerId ? { customerId: crmClaimResult.customerId } : {}),
       idempotentRetry: isIdempotentRetry,
       claims,
       account: accountDoc,

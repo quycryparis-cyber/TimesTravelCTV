@@ -2517,6 +2517,39 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
 
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: true });
 
+    // v6.10.8 (T25-M01 + T26-M01): Additive CRM customer-sales link sync when order carries customerId
+    if (finalOrder.customerId && finalOrder.salesEmail) {
+      const salesKey = cleanOpsDocId(String(finalOrder.salesEmail).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_'), 64);
+      const linkId = salesKey ? `${dataEnv}__${cleanOpsDocId(finalOrder.customerId, 64)}__${salesKey}` : '';
+      if (linkId) {
+        const linkDocName = fsDocName(env, OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, linkId);
+        const linkSnap = await tx.batchGet([linkDocName]);
+        const prevLink = linkSnap.get(linkDocName)?.exists ? linkSnap.get(linkDocName).data : {};
+        const orderRev = Math.max(0, Math.round(Number(finalOrder.totalReceivable) || 0));
+        const orderProfit = Math.round(Number(finalOrder.orderProfit) || 0);
+        const orderDebt = Math.max(0, Math.round(Number(finalOrder.remainingReceivable ?? (orderRev - (Number(finalOrder.actualReceived) || 0))) || 0));
+        tx.set(OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, linkId, {
+          ...prevLink,
+          linkId,
+          dataEnv,
+          customerId: finalOrder.customerId,
+          salesEmail: finalOrder.salesEmail,
+          salesName: finalOrder.salesName || prevLink.salesName || '',
+          aliasName: prevLink.aliasName || finalOrder.ctvName || finalOrder.guestRepName || '',
+          sourceChannel: prevLink.sourceChannel || finalOrder.sourceChannel || (finalOrder.sourceCtvRequestId ? 'web' : 'outside_web'),
+          ordersCount: Math.max(0, Number(prevLink.ordersCount) || 0) + 1,
+          totalRevenueVnd: Math.round(Number(prevLink.totalRevenueVnd) || 0) + orderRev,
+          totalProfitVnd: Math.round(Number(prevLink.totalProfitVnd) || 0) + orderProfit,
+          remainingDebtVnd: Math.round(Number(prevLink.remainingDebtVnd) || 0) + orderDebt,
+          lastOrderAt: nowIso,
+          lastOrderCode: orderCode,
+          linkedAt: prevLink.linkedAt || nowIso,
+          updatedAt: nowIso,
+          active: true
+        });
+      }
+    }
+
     if (sourceQuoteCode && quoteIdxDocId) {
       const prevLinked = Array.isArray(prevQuoteIdx?.linkedOrderCodes) ? prevQuoteIdx.linkedOrderCodes.filter(Boolean) : [];
       const linkedOrderCodes = Array.from(new Set([...(existingQuoteOrderCode ? [existingQuoteOrderCode] : []), ...prevLinked, orderCode]));
@@ -2847,6 +2880,39 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
     }
 
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: true });
+
+    // v6.10.8 (T25-M01 + T26-M01): Additive CRM customer-sales link sync when order carries customerId
+    if (finalOrder.customerId && finalOrder.salesEmail) {
+      const salesKey = cleanOpsDocId(String(finalOrder.salesEmail).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_'), 64);
+      const linkId = salesKey ? `${dataEnv}__${cleanOpsDocId(finalOrder.customerId, 64)}__${salesKey}` : '';
+      if (linkId) {
+        const linkDocName = fsDocName(env, OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, linkId);
+        const linkSnap = await tx.batchGet([linkDocName]);
+        const prevLink = linkSnap.get(linkDocName)?.exists ? linkSnap.get(linkDocName).data : {};
+        const orderRev = Math.max(0, Math.round(Number(finalOrder.totalReceivable) || 0));
+        const orderProfit = Math.round(Number(finalOrder.orderProfit) || 0);
+        const orderDebt = Math.max(0, Math.round(Number(finalOrder.remainingReceivable ?? (orderRev - (Number(finalOrder.actualReceived) || 0))) || 0));
+        tx.set(OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, linkId, {
+          ...prevLink,
+          linkId,
+          dataEnv,
+          customerId: finalOrder.customerId,
+          salesEmail: finalOrder.salesEmail,
+          salesName: finalOrder.salesName || prevLink.salesName || '',
+          aliasName: prevLink.aliasName || finalOrder.ctvName || finalOrder.guestRepName || '',
+          sourceChannel: prevLink.sourceChannel || finalOrder.sourceChannel || (finalOrder.sourceCtvRequestId ? 'web' : 'outside_web'),
+          ordersCount: Math.max(0, Number(prevLink.ordersCount) || 0) + 1,
+          totalRevenueVnd: Math.round(Number(prevLink.totalRevenueVnd) || 0) + orderRev,
+          totalProfitVnd: Math.round(Number(prevLink.totalProfitVnd) || 0) + orderProfit,
+          remainingDebtVnd: Math.round(Number(prevLink.remainingDebtVnd) || 0) + orderDebt,
+          lastOrderAt: nowIso,
+          lastOrderCode: orderCode,
+          linkedAt: prevLink.linkedAt || nowIso,
+          updatedAt: nowIso,
+          active: true
+        });
+      }
+    }
 
     if (sourceQuoteCode && quoteIdxDocId) {
       const prevLinked = Array.isArray(prevQuoteIdx?.linkedOrderCodes) ? prevQuoteIdx.linkedOrderCodes.filter(Boolean) : [];
