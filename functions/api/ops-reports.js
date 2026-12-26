@@ -86,6 +86,8 @@ import {
 import {
   ACCOUNTING_SUBROLES,
   resolveAccountingSubrole,
+  COMMISSION_RBAC_ROLES,
+  resolveCommissionRbacRole,
   VOUCHER_TYPES,
   EXTENDED_VOUCHER_TYPES,
   VOUCHER_SCOPES,
@@ -116,6 +118,128 @@ import {
   isVerifiedCashVoucher,
   classifyCodPriorityBucketVn
 } from '../_lib/opsFinanceSchema.js';
+import {
+  CASHFLOW_2026_2027_SHEET_ID,
+  CASHFLOW_KPI_TAB_GID,
+  WEB_KPI_SYNC_TAB_NAME,
+  shouldUseCashflowKpiSource,
+  isLegacyKpiOverwriteBlocked,
+  parseCashflowKpiSheetRows,
+  mergeKpiTargetsPreservingFounderEdits,
+  buildWebKpiSyncDryRunPlan
+} from '../_lib/kpiSheetSync.js';
+
+const KPI_NO_STORE_HEADERS = Object.freeze({
+  'Cache-Control': 'no-store, private, max-age=0'
+});
+
+const KPI_ACTIONS = new Set([
+  'list_kpi_targets',
+  'kpi',
+  'save_kpi_targets',
+  'dry_run_kpi_sheet_sync'
+]);
+
+function withKpiNoStoreHeaders(corsHeaders = {}) {
+  return {
+    ...(corsHeaders && typeof corsHeaders === 'object' ? corsHeaders : {}),
+    ...KPI_NO_STORE_HEADERS
+  };
+}
+
+function kpiJson(payload, status = 200, corsHeaders = {}) {
+  return jsonResponse(payload, status, withKpiNoStoreHeaders(corsHeaders));
+}
+
+export function resolveKpiRbacForActor(actor, dataEnv = 'pilot') {
+  if (!actor || typeof actor !== 'object') {
+    return resolveCommissionRbacRole(null, { dataEnv });
+  }
+  const staffRole = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const isFounderOrSuperAdmin = Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounder === true
+    || actor.isFounderViewer === true
+    || staffRole === 'super_admin'
+    || staffRole === 'founder'
+  );
+  const isExplicitManagerRole = ['manager', 'ops_manager', 'branch_manager', 'team_lead'].includes(staffRole);
+  const isProductRole = !isFounderOrSuperAdmin && (
+    actor.isProduct === true
+    || staffRole === 'product'
+    || staffRole === 'ops_product'
+    || staffRole === 'product_staff'
+    || staffRole === 'san_pham'
+  );
+  const normalizedActor = {
+    ...actor,
+    // Guard against opsFirestore.js setting isProduct=true on SuperAdmin
+    isProduct: isProductRole,
+    // Strictly neutralize canViewAllBranches so Manager/Product/IT/Sales can NEVER escalate to company
+    canViewAllBranches: false,
+    // Mirror opsFirestore.js: explicit manager role without accountant flags is NEVER NV005 General Accountant
+    staffId: (
+      isExplicitManagerRole
+      && !actor.isAccountant
+      && !actor.isGeneralAccountant
+      && !actor.isStrictAccountant
+      && String(actor.staffId || '').trim().toUpperCase() === 'NV005'
+    )
+      ? ''
+      : actor.staffId
+  };
+  return resolveCommissionRbacRole(normalizedActor, { dataEnv });
+}
+
+function parseServerPageSize(rawPageSize) {
+  if (rawPageSize === undefined || rawPageSize === null || rawPageSize === '') {
+    return 'all';
+  }
+  const str = String(rawPageSize).trim().toLowerCase();
+  if (str === 'all' || str === 'tat_ca' || str === 'tất cả' || str === '0') {
+    return 'all';
+  }
+  const num = Number(str);
+  if (num === 10 || num === 50) return num;
+  if (Number.isFinite(num) && num <= 0) return 'all';
+  if (Number.isFinite(num) && num > 0) {
+    return num <= 10 ? 10 : (num <= 50 ? 50 : Math.min(500, Math.floor(num)));
+  }
+  return 10;
+}
+
+function paginateServerList(allItems = [], body = {}) {
+  const list = Array.isArray(allItems) ? allItems : [];
+  const totalItems = list.length;
+  const requestedPageSize = parseServerPageSize(body?.pageSize ?? body?.limit);
+  const rawPage = Math.floor(Number(body?.page) || 1);
+
+  if (requestedPageSize === 'all') {
+    return {
+      items: list,
+      pagination: {
+        page: 1,
+        pageSize: 'all',
+        totalItems,
+        totalPages: 1
+      }
+    };
+  }
+
+  const pageSize = requestedPageSize;
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const page = Math.max(1, Math.min(totalPages, rawPage));
+  const start = (page - 1) * pageSize;
+  return {
+    items: list.slice(start, start + pageSize),
+    pagination: {
+      page,
+      pageSize,
+      totalItems,
+      totalPages
+    }
+  };
+}
 
 const CANONICAL_BRANCH_META = Object.freeze([
   { code: 'HQ', label: 'Trụ sở (HQ)' },
@@ -210,9 +334,23 @@ function containsForbiddenTemplateSheet(value, depth = 0) {
   return false;
 }
 
-function resolveActorScope(actor) {
-  if (actor?.isSuperAdmin || actor?.isAccountant || actor?.canViewAllBranches) return 'company';
-  if (actor?.isManager) return 'branch';
+export function resolveActorScope(actor) {
+  if (!actor || typeof actor !== 'object') return 'self';
+  const staffRole = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const isFounderOrSa = Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounder === true
+    || actor.isFounderViewer === true
+    || staffRole === 'super_admin'
+    || staffRole === 'founder'
+  );
+  if (isFounderOrSa) return 'company';
+  const subrole = resolveAccountingSubrole(actor);
+  const isTaxOrPay = subrole === ACCOUNTING_SUBROLES.TAX || subrole === ACCOUNTING_SUBROLES.PAYMENT;
+  if (actor.isAccountant === true && !isTaxOrPay) return 'company';
+  if (actor.isManager === true || ['manager', 'ops_manager', 'branch_manager', 'team_lead'].includes(staffRole)) {
+    return 'branch';
+  }
   return 'self';
 }
 
@@ -1596,13 +1734,29 @@ function normalizeKpiTargetsToMap(rawTargets, fallbackYm = '') {
       targetVnd: kpiVal,
       targetProfitVnd: kpiVal,
       targetOrdersCount,
+      manualOverride: rec.manualOverride === true,
+      editedByFounder: rec.editedByFounder === true,
+      source: sanitizeOpsText(rec.source || '', 48),
+      sourceSheetId: sanitizeOpsText(rec.sourceSheetId || '', 80),
+      sourceGid: sanitizeOpsText(rec.sourceGid || '', 32),
+      updatedAt: sanitizeOpsText(rec.updatedAt || '', 40),
+      updatedBy: sanitizeOpsText(rec.updatedBy || '', 120),
       note: sanitizeOpsText(rec.note || '', 200)
     };
   }
   return out;
 }
 
-async function maybeRunLazyBackgroundKpiSync({
+function isFounderManualKpiEntry(rec) {
+  if (!rec || typeof rec !== 'object') return false;
+  return Boolean(
+    rec.manualOverride === true
+    || rec.editedByFounder === true
+    || String(rec.source || '').trim().toLowerCase() === 'founder_manual'
+  );
+}
+
+export async function maybeRunLazyBackgroundKpiSync({
   env,
   saToken,
   targetEnv,
@@ -1610,15 +1764,28 @@ async function maybeRunLazyBackgroundKpiSync({
   initialKpiDoc,
   metaDoc,
   config,
-  fetcher
+  fetcher,
+  sheetIdOverride = ''
 }) {
-  const metaDocId = cleanOpsDocId(`kpi_bg_sync_meta_${targetEnv}`, 64);
-  const kpiSheetId = String(env?.OPS_KPI_SHEET_ID || config?.financeLiveConfig?.kpiSheetId || DEFAULT_KPI_SHEET_ID).trim();
+  const useCashflow2027 = shouldUseCashflowKpiSource(requestedYm);
+  const metaDocId = cleanOpsDocId(
+    useCashflow2027 ? `kpi_bg_sync_meta_cf2027_${targetEnv}` : `kpi_bg_sync_meta_${targetEnv}`,
+    64
+  );
+  const configuredLegacySheetId = String(env?.OPS_KPI_SHEET_ID || config?.financeLiveConfig?.kpiSheetId || DEFAULT_KPI_SHEET_ID).trim();
+  const kpiSheetId = String(
+    sheetIdOverride || (useCashflow2027 ? CASHFLOW_2026_2027_SHEET_ID : configuredLegacySheetId)
+  ).trim();
   const bgSync = {
     attempted: false,
     status: 'skipped',
+    source: useCashflow2027 ? 'cashflow_sheet_2026_2027' : 'legacy_kpi_sheet_2026',
+    sheetId: kpiSheetId,
+    gid: useCashflow2027 ? CASHFLOW_KPI_TAB_GID : '',
     syncedMonthsCount: 0,
     rejectedCount: 0,
+    blockedLegacy2027Count: 0,
+    skippedManualOverridesCount: 0,
     skippedByTtl: false,
     skippedByHash: false,
     skippedByCooldown: false
@@ -1626,6 +1793,14 @@ async function maybeRunLazyBackgroundKpiSync({
 
   if (!kpiSheetId || !env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
     bgSync.status = 'skipped_unconfigured';
+    return { kpiDoc: initialKpiDoc, bgSync };
+  }
+
+  // Hard Write-Collision Guard: NEVER allow legacy sheet to overwrite >= 2027-01
+  if (isLegacyKpiOverwriteBlocked(requestedYm, kpiSheetId, DEFAULT_KPI_SHEET_ID)) {
+    bgSync.status = 'blocked_legacy_overwrite';
+    bgSync.blockedByGuard = true;
+    bgSync.blockedReason = 'LEGACY_KPI_OVERWRITE_BLOCKED';
     return { kpiDoc: initialKpiDoc, bgSync };
   }
 
@@ -1663,6 +1838,7 @@ async function maybeRunLazyBackgroundKpiSync({
         metaId: metaDocId,
         dataEnv: targetEnv,
         sheetId: kpiSheetId,
+        gid: useCashflow2027 ? CASHFLOW_KPI_TAB_GID : '',
         lastErrorAt: nowIso,
         lastErrorAtMs: nowMs,
         lastErrorStatus: Number(httpStatus) || 0,
@@ -1676,6 +1852,181 @@ async function maybeRunLazyBackgroundKpiSync({
 
   try {
     const googleToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+
+    /* ---------- BRANCH 1: >= 2027-01 CASHFLOW 2026-2027 SHEET (gid=2026102601) ---------- */
+    if (useCashflow2027) {
+      const metaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CASHFLOW_2026_2027_SHEET_ID)}?fields=sheets.properties(sheetId,title)`;
+      const metaRes = await fetcher(metaUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${googleToken}` }
+      });
+      if (!metaRes.ok) {
+        await recordSoftErrorCooldown(metaRes.status, `CASHFLOW_META_${metaRes.status}`);
+        bgSync.status = 'failed_soft';
+        bgSync.httpStatus = metaRes.status;
+        return { kpiDoc: initialKpiDoc, bgSync };
+      }
+      const metaJson = await metaRes.json().catch(() => ({}));
+      const sheetList = Array.isArray(metaJson?.sheets) ? metaJson.sheets : [];
+      const targetSheet = sheetList.find(
+        (s) => String(s?.properties?.sheetId ?? '') === String(CASHFLOW_KPI_TAB_GID)
+      );
+      if (!targetSheet?.properties?.title) {
+        await recordSoftErrorCooldown(404, 'CASHFLOW_KPI_GID_NOT_FOUND');
+        bgSync.status = 'failed_soft';
+        bgSync.errorCode = 'CASHFLOW_KPI_GID_NOT_FOUND';
+        return { kpiDoc: initialKpiDoc, bgSync };
+      }
+
+      const tabTitle = String(targetSheet.properties.title);
+      const readRange = `'${tabTitle.replace(/'/g, "''")}'!A1:Z300`;
+      const readUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CASHFLOW_2026_2027_SHEET_ID)}/values/${encodeURIComponent(readRange)}?valueRenderOption=FORMATTED_VALUE`;
+      const res = await fetcher(readUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${googleToken}` }
+      });
+      if (!res.ok) {
+        await recordSoftErrorCooldown(res.status, `CASHFLOW_READ_${res.status}`);
+        bgSync.status = 'failed_soft';
+        bgSync.httpStatus = res.status;
+        return { kpiDoc: initialKpiDoc, bgSync };
+      }
+
+      const valJson = await res.json().catch(() => ({}));
+      const rawValues = Array.isArray(valJson?.values) ? valJson.values : [];
+      const contentSha256 = await sha256HexEdge(JSON.stringify(rawValues));
+
+      if (metaDoc?.lastContentSha256 && metaDoc.lastContentSha256 === contentSha256) {
+        await fsPatchDoc(
+          env,
+          saToken,
+          OPS_COLLECTIONS.SYSTEM_CONFIG,
+          metaDocId,
+          {
+            metaId: metaDocId,
+            dataEnv: targetEnv,
+            sheetId: CASHFLOW_2026_2027_SHEET_ID,
+            gid: CASHFLOW_KPI_TAB_GID,
+            lastSyncedAt: nowIso,
+            lastSyncedAtMs: nowMs,
+            lastContentSha256: contentSha256,
+            lastErrorAt: '',
+            lastErrorAtMs: 0,
+            updatedAt: nowIso
+          },
+          null,
+          fetcher
+        ).catch(() => null);
+        bgSync.status = 'skipped_unchanged_hash';
+        bgSync.skippedByHash = true;
+        return { kpiDoc: initialKpiDoc, bgSync };
+      }
+
+      const targetYear = Math.max(2027, Number(String(requestedYm || '').slice(0, 4)) || 2027);
+      const parsed = parseCashflowKpiSheetRows(rawValues, {
+        targetYear,
+        sheetId: CASHFLOW_2026_2027_SHEET_ID,
+        gid: CASHFLOW_KPI_TAB_GID
+      });
+      if (!parsed.ok) {
+        await recordSoftErrorCooldown(422, parsed.errorCode || 'CASHFLOW_KPI_PARSE_FAILED');
+        bgSync.status = 'failed_soft';
+        bgSync.errorCode = parsed.errorCode || 'CASHFLOW_KPI_PARSE_FAILED';
+        return { kpiDoc: initialKpiDoc, bgSync };
+      }
+
+      const candidateMonths = Object.keys(parsed.monthsByYm || {})
+        .filter((m) => shouldUseCashflowKpiSource(m))
+        .sort();
+      const existingDocsByYm = {};
+      const existingRawDocsByYm = {};
+
+      if (candidateMonths.length > 0) {
+        const monthDocNames = candidateMonths.map((m) =>
+          fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, cleanOpsDocId(`${targetEnv}_${m}`, 48))
+        );
+        const existingSnapMap = await fsBatchGetDocs(env, saToken, monthDocNames, null, fetcher);
+        for (const m of candidateMonths) {
+          const mDocId = cleanOpsDocId(`${targetEnv}_${m}`, 48);
+          const snap = existingSnapMap.get(fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, mDocId));
+          const prevData = snap?.exists && snap.data ? snap.data : {};
+          existingRawDocsByYm[m] = prevData;
+          existingDocsByYm[m] = {
+            ...prevData,
+            ym: m,
+            periodYm: m,
+            targetsByStaff: normalizeKpiTargetsToMap(prevData.targets, m)
+          };
+        }
+      }
+
+      const merged = mergeKpiTargetsPreservingFounderEdits(parsed.monthsByYm, existingDocsByYm);
+      const docsToWrite = new Map();
+      const syncedMonths = [];
+
+      for (const m of candidateMonths) {
+        if (!shouldUseCashflowKpiSource(m)) continue;
+        const prevDoc = existingRawDocsByYm[m] || {};
+        if (prevDoc.manualOverride === true || prevDoc.editedByFounder === true) {
+          continue;
+        }
+        const mergedMonthDoc = merged.mergedByYm[m];
+        if (!mergedMonthDoc) continue;
+        const targetsMap = mergedMonthDoc.targetsByStaff || {};
+        const mDocId = cleanOpsDocId(`${targetEnv}_${m}`, 48);
+        const hasManualStaff = Object.values(targetsMap).some((t) => isFounderManualKpiEntry(t));
+        docsToWrite.set(m, {
+          ...prevDoc,
+          docId: mDocId,
+          dataEnv: targetEnv,
+          ym: m,
+          periodYm: m,
+          targets: targetsMap,
+          targetCount: Object.keys(targetsMap).length,
+          sourceSheetId: CASHFLOW_2026_2027_SHEET_ID,
+          sourceGid: CASHFLOW_KPI_TAB_GID,
+          source: 'cashflow_sheet_2026_2027',
+          hasFounderManualOverrides: hasManualStaff,
+          updatedBy: 'system:kpi_bg_sync_cf2027',
+          updatedAt: nowIso
+        });
+        syncedMonths.push(m);
+      }
+
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        for (const [, docPayload] of docsToWrite.entries()) {
+          tx.set(OPS_COLLECTIONS.KPI_TARGETS, docPayload.docId, docPayload);
+        }
+        tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId, {
+          metaId: metaDocId,
+          dataEnv: targetEnv,
+          sheetId: CASHFLOW_2026_2027_SHEET_ID,
+          gid: CASHFLOW_KPI_TAB_GID,
+          lastSyncedAt: nowIso,
+          lastSyncedAtMs: nowMs,
+          lastContentSha256: contentSha256,
+          syncedMonths,
+          skippedManualOverridesCount: merged.skippedManualOverrides.length,
+          skippedPre2027Count: merged.skippedPre2027.length,
+          warnings: parsed.warnings || [],
+          lastErrorAt: '',
+          lastErrorAtMs: 0,
+          updatedAt: nowIso
+        });
+      }, { maxRetries: 1, fetcher });
+
+      bgSync.status = 'synced';
+      bgSync.syncedMonthsCount = syncedMonths.length;
+      bgSync.skippedManualOverridesCount = merged.skippedManualOverrides.length;
+      bgSync.skippedManualOverrides = merged.skippedManualOverrides;
+      bgSync.skippedPre2027 = merged.skippedPre2027;
+      bgSync.warnings = parsed.warnings || [];
+
+      const updatedDocForYm = docsToWrite.has(requestedYm) ? docsToWrite.get(requestedYm) : initialKpiDoc;
+      return { kpiDoc: updatedDocForYm, bgSync };
+    }
+
+    /* ---------- BRANCH 2: < 2027-01 LEGACY 2026 SHEET (STRICTLY BLOCKS >= 2027-01) ---------- */
     const readUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(kpiSheetId)}/values/${encodeURIComponent(KPI_SHEET_READ_RANGE)}?valueRenderOption=FORMATTED_VALUE`;
     const res = await fetcher(readUrl, {
       method: 'GET',
@@ -1736,7 +2087,14 @@ async function maybeRunLazyBackgroundKpiSync({
       if (!ymVal && !staffId && !branchCode && !rawKpi) continue;
       const candidate = { ym: ymVal, staffId, branchCode, kpiTargetVnd: rawKpi };
       const probe = normalizeKpiTargetRow(candidate);
-      if (probe.ok) candidateMonthsSet.add(probe.ym);
+      if (probe.ok) {
+        // Hard guard: legacy sheet MUST NEVER write or overwrite any >= 2027-01 period
+        if (isLegacyKpiOverwriteBlocked(probe.ym, kpiSheetId, DEFAULT_KPI_SHEET_ID)) {
+          bgSync.blockedLegacy2027Count += 1;
+          continue;
+        }
+        candidateMonthsSet.add(probe.ym);
+      }
       sheetRows.push(candidate);
     }
 
@@ -1768,33 +2126,58 @@ async function maybeRunLazyBackgroundKpiSync({
 
     const merged = mergeKpiRowsPreservingValid(sheetRows, existingDocsByYm);
     const docsToWrite = new Map();
+    const writtenMonths = [];
     for (const m of merged.syncedMonths) {
+      if (isLegacyKpiOverwriteBlocked(m, kpiSheetId, DEFAULT_KPI_SHEET_ID)) {
+        bgSync.blockedLegacy2027Count += 1;
+        continue;
+      }
       const mDocId = cleanOpsDocId(`${targetEnv}_${m}`, 48);
       const prevDoc = existingRawDocsByYm[m] || {};
+      if (prevDoc.manualOverride === true || prevDoc.editedByFounder === true) {
+        bgSync.skippedManualOverridesCount += 1;
+        continue;
+      }
       const prevMeta = existingTargetsMetaByYm[m] || {};
       const nextArr = Array.isArray(merged.nextDocsByYm[m]?.targets) ? merged.nextDocsByYm[m].targets : [];
       const targetsMap = {};
       for (const t of nextArr) {
         const prevRec = prevMeta[t.staffId] || {};
+        if (isFounderManualKpiEntry(prevRec)) {
+          targetsMap[t.staffId] = { ...prevRec, ym: m, periodYm: m, staffId: t.staffId };
+          bgSync.skippedManualOverridesCount += 1;
+          continue;
+        }
         targetsMap[t.staffId] = {
           ym: m,
+          periodYm: m,
           staffId: t.staffId,
           staffName: prevRec.staffName || '',
           staffEmail: prevRec.staffEmail || '',
           branchCode: t.branchCode || prevRec.branchCode || '',
           branch: t.branch || prevRec.branch || t.branchCode || '',
           kpiTargetVnd: t.kpiTargetVnd,
+          targetVnd: t.kpiTargetVnd,
           targetProfitVnd: t.targetProfitVnd,
           targetOrdersCount: prevRec.targetOrdersCount ?? null,
+          manualOverride: false,
+          source: 'lazy_bg_kpi_sync',
           note: prevRec.note || '',
           updatedAt: nowIso
         };
+      }
+      // Preserve any Founder-manual staff entries that were not present in sheet rows
+      for (const [prevSid, prevRec] of Object.entries(prevMeta)) {
+        if (!targetsMap[prevSid] && isFounderManualKpiEntry(prevRec)) {
+          targetsMap[prevSid] = { ...prevRec, ym: m, periodYm: m, staffId: prevSid };
+        }
       }
       docsToWrite.set(m, {
         ...prevDoc,
         docId: mDocId,
         dataEnv: targetEnv,
         ym: m,
+        periodYm: m,
         targets: targetsMap,
         targetCount: Object.keys(targetsMap).length,
         sourceSheetId: kpiSheetId,
@@ -1802,6 +2185,7 @@ async function maybeRunLazyBackgroundKpiSync({
         updatedBy: 'system:kpi_bg_sync',
         updatedAt: nowIso
       });
+      writtenMonths.push(m);
     }
 
     // Write all synced months + sync meta in 1 atomic transaction (maxRetries: 1 keeps subrequests <= 13 even on 409)
@@ -1816,9 +2200,10 @@ async function maybeRunLazyBackgroundKpiSync({
         lastSyncedAt: nowIso,
         lastSyncedAtMs: nowMs,
         lastContentSha256: contentSha256,
-        syncedMonths: merged.syncedMonths,
+        syncedMonths: writtenMonths,
         totalValidRows: merged.totalValidRows,
         rejectedCount: merged.rejectedRows.length,
+        blockedLegacy2027Count: bgSync.blockedLegacy2027Count,
         lastErrorAt: '',
         lastErrorAtMs: 0,
         updatedAt: nowIso
@@ -1826,7 +2211,7 @@ async function maybeRunLazyBackgroundKpiSync({
     }, { maxRetries: 1, fetcher });
 
     bgSync.status = 'synced';
-    bgSync.syncedMonthsCount = merged.syncedMonths.length;
+    bgSync.syncedMonthsCount = writtenMonths.length;
     bgSync.totalValidRows = merged.totalValidRows;
     bgSync.rejectedCount = merged.rejectedRows.length;
 
@@ -1846,22 +2231,100 @@ async function maybeRunLazyBackgroundKpiSync({
   }
 }
 
+function buildKpiResponseRows(scopedTargets = {}, scopedStaffList = [], ym = '', fallbackSource = '') {
+  const byStaffId = new Map();
+  const staffById = new Map();
+  for (const s of (Array.isArray(scopedStaffList) ? scopedStaffList : [])) {
+    if (s?.staffId) staffById.set(String(s.staffId).toUpperCase(), s);
+  }
+  for (const [sid, t] of Object.entries(scopedTargets || {})) {
+    const cleanSid = String(sid || t?.staffId || '').trim().toUpperCase();
+    if (!cleanSid) continue;
+    const staffRec = staffById.get(cleanSid);
+    const val = t?.kpiTargetVnd ?? t?.targetVnd ?? t?.targetProfitVnd ?? null;
+    byStaffId.set(cleanSid, {
+      ym,
+      periodYm: ym,
+      staffId: cleanSid,
+      staffName: t?.staffName || staffRec?.staffName || cleanSid,
+      staffEmail: t?.staffEmail || staffRec?.staffEmail || '',
+      branchCode: t?.branchCode || staffRec?.branchCode || '',
+      branch: t?.branch || t?.branchCode || staffRec?.branchCode || '',
+      kpiTargetVnd: val,
+      targetVnd: val,
+      targetProfitVnd: val,
+      targetOrdersCount: t?.targetOrdersCount ?? null,
+      manualOverride: t?.manualOverride === true,
+      editedByFounder: t?.editedByFounder === true,
+      source: t?.source || fallbackSource || '',
+      note: t?.note || '',
+      hasKpi: val !== null && val !== undefined && Number(val) > 0
+    });
+  }
+  for (const s of (Array.isArray(scopedStaffList) ? scopedStaffList : [])) {
+    const cleanSid = String(s?.staffId || '').trim().toUpperCase();
+    if (!cleanSid || byStaffId.has(cleanSid)) continue;
+    if (s.active === false) continue;
+    byStaffId.set(cleanSid, {
+      ym,
+      periodYm: ym,
+      staffId: cleanSid,
+      staffName: s.staffName || cleanSid,
+      staffEmail: s.staffEmail || '',
+      branchCode: s.branchCode || '',
+      branch: s.branchCode || '',
+      kpiTargetVnd: null,
+      targetVnd: null,
+      targetProfitVnd: null,
+      targetOrdersCount: null,
+      manualOverride: false,
+      editedByFounder: false,
+      source: fallbackSource || '',
+      note: '',
+      hasKpi: false
+    });
+  }
+  return Array.from(byStaffId.values()).sort((a, b) => String(a.staffId).localeCompare(String(b.staffId)));
+}
+
 async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, corsHeaders) {
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
-  const ym = normalizeYm(body?.ym || body?.month);
+  const rbac = resolveKpiRbacForActor(actor, targetEnv);
+
+  // Strict 7-role Default-Deny gate: NV007, NV006, Product, CTV, IT -> 403
+  if (!rbac.canReadKpi || rbac.kpiScope === 'none') {
+    return kpiJson(
+      {
+        ok: false,
+        error: 'KPI_READ_FORBIDDEN',
+        rbacRole: rbac.role,
+        kpiScope: rbac.kpiScope,
+        message: 'Tai khoan nay khong co quyen xem du lieu KPI.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const ym = normalizeYm(body?.periodYm || body?.ym || body?.month);
+  const useCashflow2027 = shouldUseCashflowKpiSource(ym);
   const docId = cleanOpsDocId(`${targetEnv}_${ym}`, 48);
-  const metaDocId = cleanOpsDocId(`kpi_bg_sync_meta_${targetEnv}`, 64);
-  const isManagerView = Boolean(actor.isSuperAdmin || actor.isManager || actor.isAccountant);
-  const isCompanyScope = Boolean(actor.isSuperAdmin || actor.isAccountant || actor.canViewAllBranches);
+  const metaDocId = cleanOpsDocId(
+    useCashflow2027 ? `kpi_bg_sync_meta_cf2027_${targetEnv}` : `kpi_bg_sync_meta_${targetEnv}`,
+    64
+  );
+  const isCompanyScope = rbac.kpiScope === 'company';
+  const isBranchScope = rbac.kpiScope === 'branch';
+  const isStaffListReadable = isCompanyScope || isBranchScope;
 
   const kpiDocName = fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, docId);
   const metaDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId);
 
   const [initialBatchMap, staffRows] = await Promise.all([
     fsBatchGetDocs(env, saToken, [kpiDocName, metaDocName], null, fetcher).catch(() => new Map()),
-    isManagerView
+    isStaffListReadable
       ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => [])
       : Promise.resolve([])
   ]);
@@ -1885,26 +2348,49 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
   const staff = buildStaffLookups(staffRows);
   const periodHasData = Object.keys(allTargets).length > 0;
   const periodMessage = periodHasData ? '' : 'Chưa có dữ liệu KPI kỳ này';
-  const canEdit = Boolean(
-    !isPilotPersonaReadOnly(actor)
-    && (actor.isSuperAdmin || actor.isFounderViewer || actor.isFounder || actor.isManager || actor.isAdmin)
+  const canEdit = Boolean(!isPilotPersonaReadOnly(actor) && rbac.canSaveKpiTargets);
+  const canDryRunSync = Boolean(
+    rbac.role === COMMISSION_RBAC_ROLES.FOUNDER || rbac.role === COMMISSION_RBAC_ROLES.ACCOUNTANT_GENERAL
   );
+  const sourceSheetId = useCashflow2027 ? CASHFLOW_2026_2027_SHEET_ID : DEFAULT_KPI_SHEET_ID;
+  const sourceGid = useCashflow2027 ? CASHFLOW_KPI_TAB_GID : '';
 
-  if (!isManagerView) {
+  if (rbac.kpiScope === 'self') {
     const mySid = String(actor.staffId || '').trim().toUpperCase();
-    const myTarget = (mySid && allTargets[mySid]) ? { [mySid]: allTargets[mySid] } : {};
-    return jsonResponse({
+    const myEmail = String(actor.email || '').trim().toLowerCase();
+    let myTarget = {};
+    if (mySid && allTargets[mySid]) {
+      myTarget = { [mySid]: allTargets[mySid] };
+    } else if (myEmail) {
+      const hit = Object.values(allTargets).find((t) => String(t?.staffEmail || '').toLowerCase() === myEmail);
+      if (hit?.staffId) myTarget = { [hit.staffId]: hit };
+    }
+    const allSelfRows = buildKpiResponseRows(myTarget, [], ym, effectiveKpiDoc?.source || '');
+    const pagedSelf = paginateServerList(allSelfRows, body);
+    return kpiJson({
       ok: true,
       dataEnv: targetEnv,
       ym,
+      periodYm: ym,
       docId,
+      rbacRole: rbac.role,
+      kpiScope: rbac.kpiScope,
       canEdit: false,
+      canDryRunSync: false,
       periodHasData,
       periodMessage,
       missingKpiLabel: 'Chưa giao KPI',
+      sourceSheetId,
+      sourceGid,
+      webKpiSyncTabName: WEB_KPI_SYNC_TAB_NAME,
       targets: myTarget,
       targetCount: Object.keys(myTarget).length,
       staffList: [],
+      items: pagedSelf.items,
+      rows: pagedSelf.items,
+      staffRows: pagedSelf.items,
+      kpiRows: pagedSelf.items,
+      pagination: pagedSelf.pagination,
       branchFilter: '',
       bgSync,
       updatedAt: effectiveKpiDoc?.updatedAt || '',
@@ -1916,11 +2402,14 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
   let scopedTargets = allTargets;
   let branchFilter = '';
 
-  // Hard branch isolation for branch Managers
-  if (actor.isManager && !isCompanyScope) {
+  // Fail-closed branch isolation for Branch Managers (NEVER bypassed by canViewAllBranches!)
+  if (isBranchScope) {
     const mgrBranch = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
     branchFilter = mgrBranch;
-    if (mgrBranch) {
+    if (!mgrBranch) {
+      scopedStaffList = [];
+      scopedTargets = {};
+    } else {
       scopedStaffList = staff.list.filter((s) => formatCanonicalBranchCode(s.branchCode || '') === mgrBranch);
       const allowedStaffIds = new Set(scopedStaffList.map((s) => s.staffId).filter(Boolean));
       scopedTargets = {};
@@ -1933,20 +2422,51 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
         }
       }
     }
+  } else if (isCompanyScope) {
+    const reqBranch = formatCanonicalBranchCode(body?.branchCode || body?.branch || '');
+    if (reqBranch) {
+      branchFilter = reqBranch;
+      scopedStaffList = staff.list.filter((s) => formatCanonicalBranchCode(s.branchCode || '') === reqBranch);
+      const allowedStaffIds = new Set(scopedStaffList.map((s) => s.staffId).filter(Boolean));
+      scopedTargets = {};
+      for (const [sid, t] of Object.entries(allTargets)) {
+        const tBranch = formatCanonicalBranchCode(t?.branchCode || t?.branch || '');
+        const staffRec = staff.byId.get(sid);
+        const resolvedBranch = tBranch || formatCanonicalBranchCode(staffRec?.branchCode || '');
+        if ((resolvedBranch && resolvedBranch === reqBranch) || allowedStaffIds.has(sid)) {
+          scopedTargets[sid] = t;
+        }
+      }
+    }
   }
 
-  return jsonResponse({
+  const allScopedRows = buildKpiResponseRows(scopedTargets, scopedStaffList, ym, effectiveKpiDoc?.source || '');
+  const paged = paginateServerList(allScopedRows, body);
+
+  return kpiJson({
     ok: true,
     dataEnv: targetEnv,
     ym,
+    periodYm: ym,
     docId,
+    rbacRole: rbac.role,
+    kpiScope: rbac.kpiScope,
     canEdit,
+    canDryRunSync,
     periodHasData,
     periodMessage,
     missingKpiLabel: 'Chưa giao KPI',
+    sourceSheetId,
+    sourceGid,
+    webKpiSyncTabName: WEB_KPI_SYNC_TAB_NAME,
     targets: scopedTargets,
     targetCount: Object.keys(scopedTargets).length,
     staffList: scopedStaffList,
+    items: paged.items,
+    rows: paged.items,
+    staffRows: paged.items,
+    kpiRows: paged.items,
+    pagination: paged.pagination,
     branchFilter,
     bgSync,
     updatedAt: effectiveKpiDoc?.updatedAt || '',
@@ -1955,26 +2475,30 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
 }
 
 async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, corsHeaders) {
-  const personaBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  const personaBlock = assertNotReadOnlyPersona(actor, withKpiNoStoreHeaders(corsHeaders));
   if (personaBlock) return personaBlock;
 
-  if (!actor.isSuperAdmin && !actor.isFounderViewer && !actor.isFounder && !actor.isManager && !actor.isAdmin) {
-    return jsonResponse(
-      { ok: false, error: 'KPI_FORBIDDEN', message: 'Chi Founder, Quan ly hoac SuperAdmin moi duoc giao chi tieu KPI (Ke toan va Sales khong duoc sua KPI).' },
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const rbac = resolveKpiRbacForActor(actor, targetEnv);
+
+  // Hard-lock save_kpi_targets EXCLUSIVELY to Founder / SuperAdmin
+  if (!rbac.canSaveKpiTargets) {
+    return kpiJson(
+      {
+        ok: false,
+        error: 'KPI_TARGET_WRITE_FORBIDDEN',
+        rbacRole: rbac.role,
+        message: 'Chi Founder hoac SuperAdmin moi duoc giao hoac chinh sua chi tieu KPI.'
+      },
       403,
       corsHeaders
     );
   }
 
-  const targetEnv = body?.dataEnv === 'live'
-    ? 'live'
-    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const ym = normalizeYm(body?.periodYm || body?.ym || body?.month);
   const docId = cleanOpsDocId(`${targetEnv}_${ym}`, 48);
-  const isCompanyScope = Boolean(actor.isSuperAdmin || actor.isFounderViewer || actor.isFounder || actor.isAdmin || actor.canViewAllBranches);
-  const mgrBranch = (!isCompanyScope && actor.isManager)
-    ? formatCanonicalBranchCode(actor.branchCode || actor.branch || '')
-    : '';
 
   const rawInput = body?.targets;
   const normalizedTargets = {};
@@ -2002,6 +2526,7 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
     }];
   }
 
+  const nowIso = new Date().toISOString();
   for (const item of entries) {
     // Strictly preserve leading zeros in staffId (e.g. '003', '012', 'NV001')
     const staffId = String(item?.staffId ?? '').trim().toUpperCase().slice(0, 32);
@@ -2019,8 +2544,7 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
     const targetOrdersCount = hasOrders ? Math.max(0, Math.round(Number(rawOrders) || 0)) : null;
 
     if (kpiVal === null && targetOrdersCount === null) continue;
-    const itemBranch = formatCanonicalBranchCode(item?.branchCode || item?.branch || '') || mgrBranch || '';
-    if (mgrBranch && itemBranch && itemBranch !== mgrBranch) continue;
+    const itemBranch = formatCanonicalBranchCode(item?.branchCode || item?.branch || '') || '';
 
     normalizedTargets[staffId] = {
       ym,
@@ -2034,33 +2558,27 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
       targetVnd: kpiVal,
       targetProfitVnd: kpiVal,
       targetOrdersCount,
+      manualOverride: true,
+      editedByFounder: true,
+      source: 'founder_manual',
+      updatedBy: actor.email || '',
+      updatedAt: nowIso,
       note: sanitizeOpsText(item?.note || '', 200)
     };
   }
 
-  const nowIso = new Date().toISOString();
   const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
     const docName = fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, docId);
     const snapMap = await tx.batchGet([docName]);
     const prevDoc = snapMap.get(docName)?.exists ? (snapMap.get(docName).data || {}) : {};
     const prevTargets = normalizeKpiTargetsToMap(prevDoc.targets, ym);
 
-    let finalTargets = normalizedTargets;
-    if (mgrBranch) {
-      // Branch manager preserves all other branches' KPI targets untouched
-      finalTargets = {};
-      for (const [sid, t] of Object.entries(prevTargets)) {
-        const b = formatCanonicalBranchCode(t?.branchCode || t?.branch || '');
-        if (b && b !== mgrBranch) {
-          finalTargets[sid] = t;
-        }
-      }
-      Object.assign(finalTargets, normalizedTargets);
-    } else if (!rawInput && body?.staffId) {
-      // Single-row upsert merges cleanly into existing targets for that periodYm
-      finalTargets = { ...prevTargets, ...normalizedTargets };
-    }
+    const shouldMerge = (!rawInput && Boolean(body?.staffId)) || body?.merge === true;
+    const finalTargets = shouldMerge
+      ? { ...prevTargets, ...normalizedTargets }
+      : normalizedTargets;
 
+    const lockWholeMonth = body?.lockWholeMonth === true;
     const doc = {
       ...prevDoc,
       docId,
@@ -2069,6 +2587,9 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
       periodYm: ym,
       targets: finalTargets,
       targetCount: Object.keys(finalTargets).length,
+      source: 'founder_manual',
+      hasFounderManualOverrides: true,
+      ...(lockWholeMonth ? { manualOverride: true, editedByFounder: true } : {}),
       updatedBy: actor.email,
       updatedByName: actor.name,
       updatedAt: nowIso
@@ -2080,22 +2601,181 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
       entityType: 'kpi_targets',
       entityId: docId,
       dataEnv: targetEnv,
-      detail: { ym, periodYm: ym, staffCount: Object.keys(finalTargets).length, branchFilter: mgrBranch }
+      detail: {
+        ym,
+        periodYm: ym,
+        staffCount: Object.keys(finalTargets).length,
+        manualOverride: true,
+        editedByFounder: true,
+        source: 'founder_manual'
+      }
     });
     return doc;
   }, { fetcher });
 
-  return jsonResponse({
+  return kpiJson({
     ok: true,
     dataEnv: targetEnv,
     ym,
     periodYm: ym,
     docId,
+    source: 'founder_manual',
+    manualOverride: true,
+    editedByFounder: true,
     targets: saved.targets,
     targetCount: Object.keys(saved.targets || {}).length,
     updatedAt: saved.updatedAt,
     updatedBy: saved.updatedBy
   }, 200, corsHeaders);
+}
+
+async function handleDryRunKpiSheetSync(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const rbac = resolveKpiRbacForActor(actor, targetEnv);
+
+  const canDryRun = rbac.role === COMMISSION_RBAC_ROLES.FOUNDER || rbac.role === COMMISSION_RBAC_ROLES.ACCOUNTANT_GENERAL;
+  if (!canDryRun) {
+    return kpiJson(
+      {
+        ok: false,
+        error: 'KPI_SYNC_DRY_RUN_FORBIDDEN',
+        rbacRole: rbac.role,
+        message: 'Chi Founder hoac Ke toan tong hop (NV005) moi duoc chay Dry-Run dong bo KPI Sheet.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const ym = normalizeYm(body?.periodYm || body?.ym || body?.month);
+  const tabName = String(body?.tabName || WEB_KPI_SYNC_TAB_NAME).trim();
+  const ext03Approved = Boolean(
+    config?.financeLiveConfig?.kpiSheetWriteExt03Enabled === true
+    && String(env?.OPS_KPI_SHEET_WRITE_EXT03_ENABLED || '').trim().toLowerCase() === 'true'
+  );
+  // Fail-Closed: writeEnabled stays false until EXT-03 is explicitly approved in BOTH config & env
+  const writeEnabled = Boolean(body?.writeEnabled === true && ext03Approved && rbac.canSaveKpiTargets);
+
+  let rowsForPlan = Array.isArray(body?.rows) ? body.rows : null;
+  if (!rowsForPlan) {
+    const kpiDocId = cleanOpsDocId(`${targetEnv}_${ym}`, 48);
+    const [kpiSnap, staffRows, orderRows] = await Promise.all([
+      fsGetDoc(env, saToken, OPS_COLLECTIONS.KPI_TARGETS, kpiDocId, fetcher).catch(() => null),
+      listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => []),
+      listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher, 3, 300).catch(() => [])
+    ]);
+    const targetsMap = normalizeKpiTargetsToMap(kpiSnap?.data?.targets, ym);
+    const staff = buildStaffLookups(staffRows);
+    const profitByStaff = new Map();
+
+    for (const row of orderRows) {
+      const o = row?.data || {};
+      const recEnv = o.dataEnv === 'live' ? 'live' : 'pilot';
+      if (recEnv !== targetEnv) continue;
+      if (isOrderExcludedFromReporting(o)) continue;
+      const refDate = toVnIsoDate(o.bookedDate || o.createdAt || o.orderDate || o.checkIn || '');
+      if (!refDate || refDate.slice(0, 7) !== ym) continue;
+      if (isOrderMissingNetForParity(o)) continue;
+      const oEmail = String(o.salesEmail || o.createdBy || '').trim().toLowerCase();
+      const sid = sanitizeOpsText(o.salesStaffId || staff.byEmail.get(oEmail)?.staffId || '', 24).toUpperCase();
+      if (!sid) continue;
+      const profit = Math.max(0, Math.round(Number(o.orderProfit) || 0));
+      profitByStaff.set(sid, (profitByStaff.get(sid) || 0) + profit);
+    }
+
+    const allSids = new Set([...Object.keys(targetsMap), ...profitByStaff.keys()]);
+    rowsForPlan = Array.from(allSids).sort().map((sid) => {
+      const t = targetsMap[sid] || null;
+      const sp = staff.byId.get(sid) || null;
+      const kpiTargetVnd = t?.kpiTargetVnd ?? null;
+      const eligibleProfitVnd = profitByStaff.get(sid) || 0;
+      const kpiPct = kpiTargetVnd && kpiTargetVnd > 0
+        ? Math.round((eligibleProfitVnd / kpiTargetVnd) * 10000) / 100
+        : null;
+      return {
+        staffId: sid,
+        staffName: t?.staffName || sp?.staffName || sid,
+        branchCode: t?.branchCode || sp?.branchCode || '',
+        kpiTargetVnd,
+        eligibleProfitVnd,
+        kpiPct
+      };
+    });
+  }
+
+  const plan = buildWebKpiSyncDryRunPlan({
+    periodYm: ym,
+    rows: rowsForPlan,
+    writeEnabled,
+    tabName,
+    existingTargetSampleRows: Array.isArray(body?.existingTargetSampleRows) ? body.existingTargetSampleRows : []
+  });
+
+  const nowIso = new Date().toISOString();
+  const logId = cleanOpsDocId(`dryrun_${targetEnv}_${ym}_${Date.now()}`, 64);
+  const logDoc = {
+    logId,
+    action: 'dry_run_kpi_sheet_sync',
+    dataEnv: targetEnv,
+    periodYm: ym,
+    sheetId: plan.sheetId,
+    targetTabName: plan.targetTabName,
+    ok: plan.ok,
+    dryRun: plan.dryRun,
+    canWrite: plan.canWrite,
+    writeEnabled: plan.writeEnabled,
+    rowCount: plan.rowCount,
+    blockedReasons: plan.blockedReasons,
+    protectedColumns: plan.protectedColumns,
+    actorEmail: actor.email || '',
+    actorStaffId: actor.staffId || '',
+    actorRole: rbac.role,
+    createdAt: nowIso
+  };
+
+  const logSkippedReadOnlyPersona = isPilotPersonaReadOnly(actor);
+  if (!logSkippedReadOnlyPersona) {
+    await fsPatchDoc(
+      env,
+      saToken,
+      OPS_COLLECTIONS.KPI_SHEET_SYNC_LOGS,
+      logId,
+      logDoc,
+      null,
+      fetcher
+    );
+  }
+
+  const paged = paginateServerList(plan.previewRows, body);
+  return kpiJson(
+    {
+      ok: plan.ok,
+      ...(plan.ok ? {} : { error: plan.blockedReasons[0] || 'KPI_SYNC_DRY_RUN_BLOCKED' }),
+      dataEnv: targetEnv,
+      ym,
+      periodYm: ym,
+      logId,
+      logCollection: OPS_COLLECTIONS.KPI_SHEET_SYNC_LOGS,
+      logSkippedReadOnlyPersona,
+      dryRun: plan.dryRun,
+      canWrite: plan.canWrite,
+      writeEnabled: plan.writeEnabled,
+      sheetId: plan.sheetId,
+      targetTabName: plan.targetTabName,
+      protectedColumns: plan.protectedColumns,
+      blockedReasons: plan.blockedReasons,
+      rowCount: plan.rowCount,
+      previewRows: plan.previewRows,
+      items: paged.items,
+      pagination: paged.pagination,
+      plan,
+      syncedAt: nowIso
+    },
+    plan.ok ? 200 : 400,
+    corsHeaders
+  );
 }
 
 async function handleWorkspaceDashboard(env, saToken, actor, body, config, fetcher, corsHeaders) {
@@ -4081,7 +4761,7 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
   }
   const requestedStaffId = sanitizeOpsText(body?.staffIdOverride || '', 16).toUpperCase();
   const actorStaffId = sanitizeOpsText(actor?.staffId || '', 16).toUpperCase();
-  const isPrivileged = Boolean(actor?.isSuperAdmin || actor?.isAccountant || actor?.isManager || actor?.canViewAllBranches);
+  const isPrivileged = Boolean(actor?.isSuperAdmin || actor?.isFounder || actor?.isFounderViewer || actor?.isAccountant || actor?.isManager);
 
   if (requestedStaffId && requestedStaffId !== actorStaffId && !isPrivileged) {
     return jsonResponse(
@@ -4157,7 +4837,7 @@ async function handleExportMyOrdersMonthly(env, saToken, actor, body, config, fe
   ).trim().toLowerCase();
   if (requestedStaffId) {
     targetStaffEmail = String(targetStaffProfile?.email || targetStaffProfile?.staffEmail || '').trim().toLowerCase();
-    if (actor.isManager && !actor.canViewAllBranches && targetStaffProfile) {
+    if (actor.isManager && !actor.isSuperAdmin && !actor.isFounder && !actor.isFounderViewer && !actor.isAccountant && targetStaffProfile) {
       const targetBranch = formatCanonicalBranchCode(targetStaffProfile.branchCode || targetStaffProfile.branch || '');
       if (targetBranch && actor.branchCode && targetBranch !== actor.branchCode) {
         return jsonResponse(
@@ -6183,10 +6863,10 @@ export function buildSmartDashboardPayload({
     [DASHBOARD_SMART_ROLES.SALES]: 'Sales cá nhân'
   };
 
-  // T22-M02 RBAC fix: Accountant & Sales MUST NEVER have canEditKpi === true
+  // T26-M03 RBAC lock: ONLY Founder/SuperAdmin has canEditKpi === true
   const canEditKpi = Boolean(
     !isPilotPersonaReadOnly(actor)
-    && (actor?.isSuperAdmin || actor?.isFounderViewer || actor?.isFounder || actor?.isManager || actor?.isAdmin)
+    && resolveKpiRbacForActor(actor, dataEnv).canSaveKpiTargets
   );
 
   const isSalesSmartView = smartRole === DASHBOARD_SMART_ROLES.SALES;
@@ -8784,9 +9464,12 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
   }
 
+  const action = String(body?.action || '').trim().toLowerCase();
+  const effectiveHeaders = KPI_ACTIONS.has(action) ? withKpiNoStoreHeaders(corsHeaders) : corsHeaders;
+
   const auth = await resolveOpsActor(request, env, fetcher);
   if (!auth.ok) {
-    return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+    return jsonResponse({ ok: false, error: auth.error }, auth.status, effectiveHeaders);
   }
 
   // Hard guard: reject any reference to FORBIDDEN_PRICE_SHEET_ID or FORBIDDEN_TEMPLATE_SHEET_IDS across all input fields
@@ -8798,7 +9481,7 @@ export async function onRequestPost(context) {
         message: 'Cam tuyet doi truy cap hoac xuat du lieu lien quan den Sheet Gia goc.'
       },
       403,
-      corsHeaders
+      effectiveHeaders
     );
   }
   if (containsForbiddenTemplateSheet(body)) {
@@ -8809,15 +9492,14 @@ export async function onRequestPost(context) {
         message: 'Cam tuyet doi ghi hoac chinh sua file Google Trang tinh mau goc Kieu Giang.'
       },
       403,
-      corsHeaders
+      effectiveHeaders
     );
   }
 
-  const action = String(body?.action || '').trim().toLowerCase();
-
-  // v6.8.43 (3-Role Accounting Isolation): Block NV006 (Tax) & NV007 (Payment) from P&L / general finance / KPI / 7-group reports & exports
-  if (action !== 'accounting_3role_summary' && action !== 'role_dashboard_v696') {
-    const subroleDeny = assertAccountingSubroleAllowed(auth.actor, [ACCOUNTING_SUBROLES.GENERAL], corsHeaders);
+  // v6.8.43 (3-Role Accounting Isolation): Block NV006 (Tax) & NV007 (Payment) from P&L / general finance / KPI read / 7-group reports & exports
+  // (save_kpi_targets & dry_run_kpi_sheet_sync enforce stricter 7-role Default-Deny RBAC inside their handlers)
+  if (action !== 'accounting_3role_summary' && action !== 'role_dashboard_v696' && action !== 'save_kpi_targets' && action !== 'dry_run_kpi_sheet_sync') {
+    const subroleDeny = assertAccountingSubroleAllowed(auth.actor, [ACCOUNTING_SUBROLES.GENERAL], effectiveHeaders);
     if (subroleDeny) return subroleDeny;
   }
 
@@ -8850,11 +9532,14 @@ export async function onRequestPost(context) {
     if (action === 'workspace_dashboard') {
       return await handleWorkspaceDashboard(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
-    if (action === 'list_kpi_targets') {
+    if (action === 'list_kpi_targets' || action === 'kpi') {
       return await handleListKpiTargets(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     if (action === 'save_kpi_targets') {
       return await handleSaveKpiTargets(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'dry_run_kpi_sheet_sync') {
+      return await handleDryRunKpiSheetSync(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     if (action === 'export_my_orders_monthly') {
       return await handleExportMyOrdersMonthly(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
@@ -8887,13 +9572,13 @@ export async function onRequestPost(context) {
     if (action === 'report_2027_seven_groups') {
       return await handleReport2027SevenGroups(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
-    return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
+    return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, effectiveHeaders);
   } catch (err) {
     const status = Number(err?.status) || 500;
     return jsonResponse(
       { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR' },
       status >= 400 && status < 600 ? status : 500,
-      corsHeaders
+      effectiveHeaders
     );
   }
 }
