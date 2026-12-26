@@ -1,0 +1,557 @@
+/* TimesTravelCTV v6.11.4 (The 27 Batch 1) — Sidecar Compact UI & Top-Layer Stylesheet
+ * Strictly additive sidecar loaded right after assets/prompt4.css (ZERO edits to prompt4.css).
+ * Covers:
+ * 1) Hide redundant pink hero banner & duplicate sub-nav inside #p4-quote while preserving DOM for v64-hub-ui.
+ * 2) Mobile Tickets (IMG_01 / IMG_02): equal-height Search + Date row, nowrap "Ngày sử dụng *",
+ *    compact 1-2 row inline markup presets, compact safe-area cart bar, and #tt-ve-fab avoidance.
+ * 3) Landtour age/height condition badge (.tt-lt-row-cond) in column 1 of .tt-lt-price-table.
+ * 4) Top-Layer <dialog class="tt-quote-share-dialog"> (A6) with transparent ::backdrop.
+ * 5) Compact Combo 3-block (IMG_07 / IMG_08 / IMG_09) & Stay Quote (IMG_10 / IMG_11) responsive rules.
+ * Hygiene: Zero Unicode Emoji, Zero external CDN.
+ */
+
+/* ============================================================================
+ * 1. Hide Pink Hero Banner & Redundant Back/Home Sub-Nav inside #p4-quote
+ *    (HTML elements stay in index.html & catalog.html for v64-hub-ui parity)
+ * ============================================================================ */
+#p4-quote > header.entry-home.tt-hero-banner,
+#p4-quote > .tt-hero-banner {
+  display: none !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  overflow: hidden !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+#p4-quote > .tt-sub-nav {
+  display: none !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+}
+
+#p4-quote {
+  padding-top: 4px;
+}
+
+#p4-quote > #p4-selected:empty {
+  display: none;
+  margin: 0;
+}
+
+/* ============================================================================
+ * 2. Mobile & Desktop Tickets UI (IMG_01 & IMG_02) + #tt-ve-fab Avoidance
+ * ============================================================================ */
+.tt-tkv2-search-date-row,
+.tt-tkv25-search-date-row,
+.tt-t27-tk-search-date-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch !important;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.tt-tkv2-search-col,
+.tt-tkv25-search-col,
+.tt-tkv2-date-col,
+.tt-tkv25-date-col {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.tt-tkv25-search {
+  min-height: 46px;
+  height: 100%;
+  align-self: stretch;
+  box-sizing: border-box;
+}
+
+.tt-tkv25-date-box {
+  width: 100%;
+  min-height: 46px;
+  height: 100%;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+.tt-tkv2-top-date-lbl,
+.tt-tkv25-date-lbl,
+.tt-tkv25-detail-date-lbl {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 2px;
+  white-space: nowrap !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.tt-tkv2-top-date-lbl .tt-req-star,
+.tt-tkv25-date-lbl .tt-req-star,
+.tt-tkv25-detail-date-lbl .tt-req-star {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+/* Direct 1-2 row compact Cộng lãi/vé bar with inline quick presets on Mobile */
+@media (max-width: 1023px) {
+  .tt-tkv25-search-date-row,
+  .tt-t27-tk-search-date-row {
+    align-items: stretch !important;
+    gap: 8px;
+  }
+
+  .tt-tkv25-search-col {
+    flex: 1.35 1 0;
+  }
+
+  .tt-tkv25-date-col {
+    flex: 1 1 0;
+    min-width: 132px !important;
+    max-width: 48%;
+  }
+
+  .tt-tkv25-markup,
+  .tt-tkv25-markup-direct {
+    padding: 7px 10px !important;
+  }
+
+  .tt-tkv25-markup-row,
+  .tt-tkv25-markup-direct .tt-tkv25-markup-row {
+    flex-wrap: wrap !important;
+    align-items: center;
+    row-gap: 6px;
+    column-gap: 6px;
+  }
+
+  .tt-tkv25-markup-cluster {
+    flex: 1 1 auto;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+
+  .tt-tkv25-presets-btn {
+    display: none !important;
+  }
+
+  .tt-tkv25-presets-panel,
+  .tt-tkv25-markup .tt-cmi-presets,
+  .tt-tkv25-markup-direct .tt-cmi-presets {
+    display: flex !important;
+    position: static !important;
+    top: auto !important;
+    right: auto !important;
+    z-index: auto !important;
+    width: 100%;
+    max-width: 100% !important;
+    padding: 2px 0 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .tt-tkv25-presets-panel .tt-cmi-preset-chip,
+  .tt-tkv25-markup .tt-cmi-preset-chip,
+  .tt-tkv25-markup-direct .tt-cmi-preset-chip {
+    flex: 1 1 auto;
+    min-height: 28px;
+    padding: 3px 7px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    text-align: center;
+    white-space: nowrap;
+  }
+}
+
+/* Staff-only expired toggle & muted expired / closed-season rows */
+.tt-tkv25-expired-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px dashed #CBD5E1;
+  background: #F8FAFC;
+  color: #334155;
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+.tt-tkv25-row.is-expired {
+  opacity: 0.62;
+  background: #F8FAFC;
+  border-style: dashed;
+  border-color: #CBD5E1;
+}
+
+.tt-tkv25-expired-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #FEE2E2;
+  border: 1px solid #FECACA;
+  color: #991B1B;
+  font-size: 0.72rem;
+  font-weight: 750;
+}
+
+.tt-tkv25-closed-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #FEF2F2;
+  border: 1px solid #FECACA;
+  border-left: 4px solid #DC2626;
+  color: #991B1B;
+  font-size: 0.82rem;
+  font-weight: 650;
+}
+
+/* Compact Mobile Cart Bar + Safe-Area Padding */
+.tt-tkv2-cart-bar,
+.tt-tkv25-cart-bar,
+.tt-t27-compact-cart-bar,
+.tt-combo-mobile-bar {
+  padding: 8px 14px calc(8px + env(safe-area-inset-bottom, 0px)) !important;
+  box-sizing: border-box;
+}
+
+.tt-tkv2-root.has-sticky-bar,
+.tt-tkv25-root.has-sticky-bar {
+  padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+}
+
+.tt-combo-wrap.has-mobile-bar {
+  padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+}
+
+@media (max-width: 767px) {
+  .tt-tkv2-cart-bar,
+  .tt-tkv25-cart-bar,
+  .tt-t27-compact-cart-bar {
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px)) !important;
+    gap: 6px 10px !important;
+  }
+
+  .tt-tkv2-cart-bar .tt-tkv2-cart-info,
+  .tt-tkv25-cart-bar .tt-tkv2-cart-info,
+  .tt-t27-compact-cart-bar .tt-tkv2-cart-info {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+
+  .tt-tkv2-cart-bar .tt-tkv2-cart-lbl,
+  .tt-t27-compact-cart-bar .tt-tkv2-cart-lbl {
+    font-size: 0.74rem;
+    line-height: 1.2;
+    opacity: 0.92;
+  }
+
+  .tt-tkv2-cart-bar .tt-tkv2-cart-total,
+  .tt-t27-compact-cart-bar .tt-tkv2-cart-total {
+    font-size: 0.96rem;
+    line-height: 1.2;
+  }
+
+  .tt-tkv25-cart-acts {
+    width: 100%;
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .tt-tkv25-cart-acts .action {
+    width: 100%;
+    min-height: 36px;
+    padding: 6px 8px;
+    font-size: 0.78rem;
+    white-space: nowrap;
+    justify-content: center;
+  }
+}
+
+/* Move / hide #tt-ve-fab ("Sửa web") when any bottom cart / mobile action bar is open */
+body.tt-has-bottom-bar #tt-ve-fab,
+body:has(.tt-tkv2-cart-bar:not([hidden])) #tt-ve-fab,
+body:has(.tt-t27-compact-cart-bar:not([hidden])) #tt-ve-fab,
+body:has(.tt-combo-mobile-bar:not([hidden])) #tt-ve-fab {
+  bottom: calc(92px + env(safe-area-inset-bottom, 0px)) !important;
+}
+
+@media (max-width: 767px) {
+  body.tt-has-bottom-bar #tt-ve-fab,
+  body:has(.tt-tkv2-cart-bar:not([hidden])) #tt-ve-fab,
+  body:has(.tt-t27-compact-cart-bar:not([hidden])) #tt-ve-fab,
+  body:has(.tt-combo-mobile-bar:not([hidden])) #tt-ve-fab {
+    display: none !important;
+  }
+}
+
+/* ============================================================================
+ * 3. Landtour Age / Height Condition Badge in Column 1 (.tt-lt-row-cond)
+ * ============================================================================ */
+.tt-lt-article .tt-lt-price-table tbody th:first-child {
+  max-width: 248px;
+}
+
+.tt-lt-row-label {
+  display: inline;
+  font-weight: 700;
+  color: #162E27;
+}
+
+.tt-lt-row-cond {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #EEF4F1;
+  border: 1px solid #CFE0D8;
+  color: #163A32;
+  font-size: 0.76em;
+  font-weight: 650;
+  line-height: 1.3;
+  white-space: normal;
+  vertical-align: middle;
+}
+
+@media (max-width: 639px) {
+  .tt-lt-article .tt-lt-price-table tbody th:first-child {
+    max-width: 196px;
+  }
+
+  .tt-lt-row-cond {
+    display: block;
+    width: fit-content;
+    margin-left: 0;
+    margin-top: 3px;
+    padding: 1px 6px;
+    font-size: 0.71rem;
+  }
+}
+
+/* ============================================================================
+ * 4. Top-Layer Quote Share Dialog (A6 — <dialog class="tt-quote-share-dialog">)
+ * ============================================================================ */
+dialog.tt-quote-share-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  padding: 16px;
+  border: 0;
+  background: rgba(15, 23, 42, 0.58);
+  color: #111827;
+  box-sizing: border-box;
+  overflow: auto;
+}
+
+dialog.tt-quote-share-dialog[open] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+dialog.tt-quote-share-dialog:not([open]) {
+  display: none !important;
+}
+
+dialog.tt-quote-share-dialog::backdrop {
+  background: transparent;
+}
+
+/* ============================================================================
+ * 5. Compact 3-Block Combo (IMG_07 / IMG_08 / IMG_09) & Stay Quote (IMG_10 / IMG_11)
+ * ============================================================================ */
+#p4-quote .search.search-body {
+  margin-top: 4px;
+  padding: 12px 14px;
+  border-radius: 14px;
+}
+
+#p4-quote .tt-mode-switch-bar {
+  margin-bottom: 10px;
+}
+
+.tt-combo-desktop-split,
+.tt-combo-workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.tt-combo-left-col,
+.tt-combo-right-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.tt-combo-step-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #163A32;
+  color: #FFFFFF;
+  font-size: 0.76rem;
+  font-weight: 800;
+  flex: 0 0 auto;
+}
+
+.tt-combo-service-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid #DCE7E1;
+  background: #F8FBFA;
+}
+
+.tt-combo-add-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tt-combo-actions-4 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.tt-combo-actions-4 > button {
+  min-height: 40px;
+  padding: 7px 10px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  justify-content: center;
+  text-align: center;
+}
+
+.tt-combo-mobile-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 950;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #114B3C;
+  color: #FAF8F3;
+  box-shadow: 0 -8px 24px rgba(17, 75, 60, 0.26);
+}
+
+.tt-combo-mobile-bar[hidden] {
+  display: none !important;
+}
+
+@media (min-width: 1024px) {
+  .tt-combo-desktop-split,
+  .tt-combo-workspace-grid {
+    grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.95fr);
+    gap: 16px;
+    align-items: start;
+  }
+
+  .tt-combo-right-col {
+    position: sticky;
+    top: 72px;
+  }
+
+  .tt-combo-mobile-bar {
+    display: none !important;
+  }
+
+  .tt-qb-form-v68 {
+    gap: 10px 12px;
+  }
+
+  [data-tt-stay-row="1"] {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 12px;
+  }
+
+  [data-tt-stay-row="2"] {
+    display: grid;
+    grid-template-columns: minmax(200px, 1.4fr) repeat(3, minmax(0, 1fr));
+    gap: 10px 12px;
+    align-items: end;
+  }
+}
+
+@media (max-width: 767px) {
+  #p4-quote .search.search-body {
+    padding: 10px;
+  }
+
+  #p4-quote #form.fields {
+    gap: 8px;
+  }
+
+  .tt-combo-card {
+    padding: 11px 12px;
+    gap: 8px;
+  }
+
+  .tt-combo-add-bar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .tt-combo-add-bar > button {
+    width: 100%;
+    min-height: 36px;
+    padding: 6px 8px;
+    font-size: 0.8rem;
+  }
+
+  .tt-combo-profit-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .tt-combo-actions-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+}
