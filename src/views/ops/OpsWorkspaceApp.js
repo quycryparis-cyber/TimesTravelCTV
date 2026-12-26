@@ -1055,7 +1055,9 @@ export function canAccessManagementRoute(route, actor, sysConfig = null) {
     return actor?.canViewStaff === true;
   }
   if (r === 'go-live') {
-    return Boolean(actor?.isSuperAdmin || actor?.isAccountant || actor?.isFounderViewer);
+    const role = String(actor?.staffRole || actor?.role || '').trim().toLowerCase();
+    const isItOrTech = actor?.isIt === true || actor?.isTech === true || ['it', 'tech', 'it_admin', 'developer'].includes(role);
+    return Boolean(actor?.isSuperAdmin || actor?.isAccountant || actor?.isFounderViewer || isItOrTech);
   }
   if (r === 'kpi') {
     return canAccessKpiMenuRoute(actor);

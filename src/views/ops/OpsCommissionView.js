@@ -1047,6 +1047,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   let dryRunSheetSyncResult = null;
 
   // Mentor – Mentee & Retention 5% / Company Net Profit setup state
+  let settingsLoadedData = null;
   let mentorPairsDraft = [];
   let savingMentorPairs = false;
   let retentionConfigDraft = {}; // staffId -> { enabled: boolean, pct: number }
@@ -1130,7 +1131,8 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     return buildFallbackMonthlyFromLegacyBoard(boardResponse || {}, filters.month, ruleConfigured);
   }
 
-  function syncDraftsFromLoadedData() {
+  function syncDraftsFromLoadedData(opts = {}) {
+    const forceSettings = opts?.forceFromSettings === true;
     const monthlyData = getEffectiveMonthlyData();
     const kpiRows = normalizeKpiBoardRows(kpiResponse, monthlyData);
 
@@ -1147,32 +1149,44 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     }
     kpiTargetDrafts = nextTargets;
 
-    // Populate Retention drafts from policies + directory
+    // Populate Retention drafts from get_commission_settings first, then policies + directory
+    const settingsRet = (settingsLoadedData?.retentionByStaff && typeof settingsLoadedData.retentionByStaff === 'object')
+      ? settingsLoadedData.retentionByStaff
+      : {};
     const dir = Array.isArray(monthlyData?.staffDirectory) && monthlyData.staffDirectory.length
       ? monthlyData.staffDirectory
       : kpiRows;
-    for (const st of dir) {
-      const sid = String(st.staffId || '').trim().toUpperCase();
-      if (!sid || sid === 'ALL') continue;
-      if (!retentionConfigDraft[sid]) {
+    const allStaffIds = new Set([
+      ...dir.map((st) => String(st.staffId || '').trim().toUpperCase()).filter((sid) => sid && sid !== 'ALL'),
+      ...Object.keys(settingsRet).map((sid) => String(sid || '').trim().toUpperCase()).filter((sid) => sid && sid !== 'ALL')
+    ]);
+    for (const sid of allStaffIds) {
+      const st = dir.find((x) => String(x.staffId || '').trim().toUpperCase() === sid) || { staffId: sid, staffName: sid };
+      const sCfg = settingsRet[sid];
+      if (!retentionConfigDraft[sid] || (forceSettings && sCfg)) {
         const pol = policiesList.find((p) => String(p.staffId || '').toUpperCase() === sid);
-        const pct = pol ? Number(pol.retentionPct ?? 0) : 0;
+        const pct = sCfg ? Number(sCfg.retentionPct ?? 0) : (pol ? Number(pol.retentionPct ?? 0) : 0);
+        const enabled = sCfg
+          ? (sCfg.retentionEnabled === true || pct > 0)
+          : (pol ? (pol.retentionEnabled === true || pct > 0) : false);
         retentionConfigDraft[sid] = {
           staffName: st.staffName || sid,
           branchLabel: st.branchLabel || st.branchCode || '',
-          enabled: pol ? (pol.retentionEnabled === true || pct > 0) : false,
+          enabled,
           pct: pct > 0 ? pct : 5
         };
       }
     }
 
-    // Populate Mentor pairs from policiesList if not yet edited
-    if (mentorPairsDraft.length === 0 && policiesList.length > 0) {
+    // Populate Mentor pairs from get_commission_settings first, then fallback to policiesList
+    const settingsPairs = Array.isArray(settingsLoadedData?.mentorshipPairs) ? settingsLoadedData.mentorshipPairs : [];
+    if ((forceSettings && settingsPairs.length > 0) || (mentorPairsDraft.length === 0 && (settingsPairs.length > 0 || policiesList.length > 0))) {
       const seen = new Set();
-      for (const p of policiesList) {
-        const list = Array.isArray(p.mentorshipConfigs)
-          ? p.mentorshipConfigs
-          : (Array.isArray(p.mentorshipPairs) ? p.mentorshipPairs : []);
+      const rebuilt = [];
+      const sources = settingsPairs.length > 0
+        ? [settingsPairs]
+        : policiesList.map((p) => (Array.isArray(p.mentorshipConfigs) ? p.mentorshipConfigs : (Array.isArray(p.mentorshipPairs) ? p.mentorshipPairs : [])));
+      for (const list of sources) {
         for (const m of list) {
           const mId = String(m.mentorStaffId || '').trim().toUpperCase();
           const eId = String(m.menteeStaffId || '').trim().toUpperCase();
@@ -1180,16 +1194,23 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
           const k = `${mId}__${eId}`;
           if (seen.has(k)) continue;
           seen.add(k);
-          mentorPairsDraft.push({
+          rebuilt.push({
             mentorStaffId: mId,
             menteeStaffId: eId,
-            startDate: String(m.startDate || '2027-01-01').slice(0, 10)
+            startDate: String(m.startDate || m.mentorStartDate || '2027-01-01').slice(0, 10)
           });
         }
       }
+      if (rebuilt.length > 0 || forceSettings) {
+        mentorPairsDraft = rebuilt;
+      }
     }
 
-    if (companyNetProfitPrevMonthDraft === '' && monthlyData?.confirmedCompanyNetProfitPrevMonth !== undefined && monthlyData?.confirmedCompanyNetProfitPrevMonth !== null) {
+    const cnpCfg = settingsLoadedData?.companyNetProfitConfig;
+    if (cnpCfg && cnpCfg.confirmedCompanyNetProfitPrevMonth !== undefined && cnpCfg.confirmedCompanyNetProfitPrevMonth !== null && (forceSettings || companyNetProfitPrevMonthDraft === '')) {
+      companyNetProfitPrevMonthDraft = String(cnpCfg.confirmedCompanyNetProfitPrevMonth);
+      companyNetProfitConfirmedDraft = cnpCfg.confirmed !== false;
+    } else if (companyNetProfitPrevMonthDraft === '' && monthlyData?.confirmedCompanyNetProfitPrevMonth !== undefined && monthlyData?.confirmedCompanyNetProfitPrevMonth !== null) {
       companyNetProfitPrevMonthDraft = String(monthlyData.confirmedCompanyNetProfitPrevMonth);
       companyNetProfitConfirmedDraft = monthlyData.companyNetProfitPrevMonthConfirmed !== false;
     }
@@ -1229,16 +1250,26 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     policiesLoading = true;
     render();
     try {
-      const res = await callApi('getCommissionPolicies', '/api/ops-commissions', { action: 'list_policies' });
+      const [res, settingsRes] = await Promise.all([
+        callApi('getCommissionPolicies', '/api/ops-commissions', { action: 'list_policies' }),
+        callApi('getCommissionSettings', '/api/ops-commissions', {
+          action: 'get_commission_settings',
+          ym: filters.month,
+          periodKey: filters.month
+        }).catch(() => null)
+      ]);
       if (destroyed) return;
       policiesList = Array.isArray(res?.policies) ? res.policies : (Array.isArray(res?.items) ? res.items : []);
+      if (settingsRes && settingsRes.ok !== false) {
+        settingsLoadedData = settingsRes;
+      }
       const matched = policiesList.find((p) => String(p.staffId || 'ALL').toUpperCase() === selectedPolicyStaffId)
         || (selectedPolicyStaffId === 'ALL' ? policiesList[0] : null);
       if (matched) {
         policyDraft = createPolicyDraftForStaff(matched, { staffId: selectedPolicyStaffId });
       }
       policiesLoaded = true;
-      syncDraftsFromLoadedData();
+      syncDraftsFromLoadedData({ forceFromSettings: Boolean(settingsRes && settingsRes.ok !== false) });
     } catch (err) {
       if (destroyed) return;
       ctx.onToast?.(`Chưa tải được cấu hình quy chế: ${err?.message || 'Lỗi máy chủ'}`, 'warn');
@@ -1974,6 +2005,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
         action: 'save_kpi_targets',
         ym: filters.month,
         periodYm: filters.month,
+        merge: true,
         targets
       });
       ctx.onToast?.(`Đã lưu chỉ tiêu KPI ${formatMonthLabelVi(filters.month)} (bản sửa tay Founder được bảo vệ khỏi ghi đè Sheet).`, 'success');
@@ -2201,18 +2233,10 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
           secondYearRatePct: 5,
           minMonthlyProfitVnd: 6000000
         }));
-      const payload = {
-        staffId: 'ALL',
-        effectiveFrom: '2027-01-01',
-        mentorshipPairs: cleanPairs,
-        mentorshipConfigs: cleanPairs,
-        section: 'mentor_mentee'
-      };
-      if (typeof ctx.client?.saveCommissionPolicy === 'function') {
-        await ctx.client.saveCommissionPolicy(payload);
-      } else {
-        await callApi('saveCommissionPolicy', '/api/ops-commissions', { action: 'save_policy', policy: payload });
-      }
+      await callApi('saveMentorshipConfig', '/api/ops-commissions', {
+        action: 'save_mentorship_config',
+        mentorshipPairs: cleanPairs
+      });
       ctx.onToast?.(`Đã lưu ${cleanPairs.length} cặp Mentor – Mentee (có phiên bản & nhật ký kiểm toán).`, 'success');
       await loadPolicies();
     } catch (err) {
@@ -2235,23 +2259,23 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
           retentionPct: cfg.enabled === true ? Math.max(0, Math.min(50, Number(cfg.pct) || 5)) : 0
         };
       }
+      await callApi('saveRetentionConfig', '/api/ops-commissions', {
+        action: 'save_retention_config',
+        retentionByStaff
+      });
       const rawProfit = String(companyNetProfitPrevMonthDraft || '').replace(/[.,\sđvnd]/gi, '').trim();
       const parsedProfit = rawProfit ? Number(rawProfit) : null;
-      const payload = {
-        staffId: 'ALL',
-        periodKey: filters.month,
-        effectiveFrom: '2027-01-01',
-        section: 'retention_and_company_profit',
-        retentionByStaff,
-        confirmedCompanyNetProfitPrevMonth: Number.isFinite(parsedProfit) ? Math.round(parsedProfit) : null,
-        companyNetProfitPrevMonthConfirmed: companyNetProfitConfirmedDraft === true && Number.isFinite(parsedProfit)
-      };
-      if (typeof ctx.client?.saveCommissionPolicy === 'function') {
-        await ctx.client.saveCommissionPolicy(payload);
-      } else {
-        await callApi('saveCommissionPolicy', '/api/ops-commissions', { action: 'save_policy', policy: payload });
+      if (parsedProfit !== null && Number.isFinite(parsedProfit) && parsedProfit >= 0) {
+        await callApi('saveCompanyNetProfit', '/api/ops-commissions', {
+          action: 'save_company_net_profit',
+          periodKey: filters.month,
+          ym: filters.month,
+          confirmedCompanyNetProfitPrevMonth: Math.round(parsedProfit),
+          confirmed: companyNetProfitConfirmedDraft === true
+        });
       }
       ctx.onToast?.('Đã lưu cấu hình Giữ lại cuối năm 5% & LN ròng công ty tháng trước đã chốt KT.', 'success');
+      await loadPolicies();
       await loadBoard();
     } catch (err) {
       ctx.onToast?.(`Lưu cấu hình thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
@@ -3208,6 +3232,8 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       if (filters.statusFilter && filters.statusFilter !== 'ALL') {
         if (filters.statusFilter === 'PENDING_FORMULA') {
           if (!isRowPendingFormula(r)) return false;
+        } else if (filters.statusFilter === 'READY_TO_LOCK') {
+          if (r.statusCode !== 'READY' && r.statusCode !== 'READY_TO_LOCK') return false;
         } else if (filters.statusFilter === 'PAID') {
           if (r.statusCode !== 'PAID' && Number(r.paidCommission || 0) <= 0) return false;
         } else if (r.statusCode !== filters.statusFilter) {
@@ -3227,7 +3253,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       : paginateRowsClientFallback(visibleStaffRows, commPage, commPageSize);
 
     sec.appendChild(renderServerPaginationBar({
-      totalItems: paged.pagination.totalItems,
+      totalItems: paged.pagination.totalItems ?? paged.pagination.totalRows ?? visibleStaffRows.length,
       page: paged.pagination.page,
       pageSize: commPageSize,
       totalPages: paged.pagination.totalPages,

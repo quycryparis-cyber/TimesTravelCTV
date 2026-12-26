@@ -3855,6 +3855,7 @@ async function handleMonthlyBoard(env, saToken, actor, body, config, fetcher, co
     pagination: {
       page: pag.page,
       pageSize: pag.pageSize,
+      totalItems: pag.totalRows,
       totalRows: pag.totalRows,
       totalPages: pag.totalPages,
       hasPrev: pag.hasPrev,
