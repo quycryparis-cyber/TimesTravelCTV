@@ -385,19 +385,31 @@ test('v6.9.4 [3/7] T23-M05: ServiceCartStore & ServiceCartDrawer per-line indepe
   drawer.close();
 });
 
-test('v6.9.4 [4/7] T23-M15 + [15.1] & T23-M17 + [17.1]: Hub top contact strip renders 3 Zalo groups & Zalo OA HTTPS button beside Hotline (both #tt-company-strip & standalone)', async (t) => {
+test('v6.9.4 [4/7] T23-M15 + T24-M08 (Superseded v6.10.5): Hub top contact strip preserves v6105 3-line Mobile / 2-line Desktop layout (3 direct Zalo groups + right-aligned Zalo OA under website) & standalone fallback', async (t) => {
   const dom = mountDom();
   t.after(dom.cleanup);
 
   const { createBenchmarkHub, syncHubHeaderContactStrip } = await importEsm('src', 'views', 'BenchmarkHub.js');
 
-  // 1. Hydrating real index.html #tt-company-strip
+  // 1. Hydrating real v6.10.5 #tt-company-strip[data-tt-strip-layout="v6105"]
   dom.doc.body.innerHTML = `
-    <div class="tt-company-strip" id="tt-company-strip">
+    <div class="tt-company-strip" id="tt-company-strip" data-tt-strip-layout="v6105">
       <div class="wrap tt-company-strip-inner">
-        <span class="tt-cs-item"><strong>Hotline:</strong> <a id="tt-cs-hotline" href="tel:0969024222">0969.024.222</a></span>
-        <a class="tt-cs-link" id="tt-cs-zalo" href="https://zalo.me/g/hhqzzj354">Nhóm Zalo CTV</a>
-        <button type="button" class="tt-cs-dir-btn" id="tt-cs-dir-open">Danh sách liên hệ (23)</button>
+        <span class="tt-cs-item tt-cs-hotline-item" data-tt-cs-part="hotline">Hotline: <a id="tt-cs-hotline" href="tel:0969024222">0969.024.222</a></span>
+        <span class="tt-cs-item tt-cs-offices-item" data-tt-cs-part="offices"><strong>VP:</strong> <span id="tt-cs-offices">Hà Nội · Phú Thọ · Đà Nẵng</span></span>
+        <span class="tt-cs-item tt-cs-web-item" data-tt-cs-part="website"><a id="tt-cs-web" href="https://timestravel.vn">timestravel.vn</a></span>
+        <div class="tt-cs-actions-group" data-tt-cs-part="actions">
+          <button type="button" class="tt-cs-dir-btn" id="tt-cs-dir-open">Liên hệ (23)</button>
+          <span class="tt-hub-zalo-wrap" data-tt-hub-zalo-wrap="1" data-tt-zalo-groups-count="3">
+            <button type="button" class="tt-zalo-groups-toggle-btn" data-tt-zalo-groups-toggle="1" aria-expanded="false"><span>Nhóm Zalo</span></button>
+            <span class="tt-zalo-groups-inline" data-tt-zalo-groups="3">
+              <a class="tt-cs-link tt-zalo-group-link" id="tt-cs-zalo" data-tt-zalo-group="1" data-zalo-group-direct="1" href="https://zalo.me/g/hhqzzj354">Nhóm Zalo 1</a>
+              <a class="tt-cs-link tt-zalo-group-link" data-tt-zalo-group="2" data-zalo-group-direct="2" href="https://zalo.me/g/mrnlbq266">Nhóm Zalo 2</a>
+              <a class="tt-cs-link tt-zalo-group-link" data-tt-zalo-group="3" data-zalo-group-direct="3" href="https://zalo.me/g/shnhwq822">Nhóm Zalo 3</a>
+            </span>
+          </span>
+        </div>
+        <a class="tt-cs-link tt-zalo-oa-btn tt-cs-zalo-oa-right" id="tt-cs-zalo-oa" data-tt-zalo-oa="1" data-tt-cs-part="zalo-oa" href="https://zalo.me/1876348467505639140?src=qr">Zalo OA</a>
       </div>
     </div>
     <div id="hub-host"></div>
@@ -405,15 +417,17 @@ test('v6.9.4 [4/7] T23-M15 + [15.1] & T23-M17 + [17.1]: Hub top contact strip re
 
   const syncRes = syncHubHeaderContactStrip({ doc: dom.doc, isMobile: false });
   assert.equal(syncRes.hydrated, true);
+  assert.equal(syncRes.layout, 'v6105');
 
   const oaLink = dom.doc.querySelector('#tt-company-strip [data-tt-zalo-oa="1"]');
-  assert.ok(oaLink, 'Zalo OA button must render in #tt-company-strip');
+  assert.ok(oaLink, 'Zalo OA link must render in #tt-company-strip');
   assert.equal(oaLink.textContent.trim(), 'Zalo OA');
   assert.equal(oaLink.getAttribute('href'), 'https://zalo.me/1876348467505639140?src=qr');
-  assert.equal(oaLink.previousElementSibling?.id, 'tt-cs-hotline', 'Zalo OA must be placed right beside Hotline');
+  assert.equal(oaLink.getAttribute('data-tt-cs-part'), 'zalo-oa', 'Zalo OA must stay in its right-aligned grid slot under website');
 
   const groupLinks = [...dom.doc.querySelectorAll('#tt-company-strip [data-tt-zalo-group]')];
   assert.equal(groupLinks.length, 3, 'Must render exactly 3 Zalo CTV group links');
+  assert.deepEqual(groupLinks.map((a) => a.getAttribute('data-zalo-group-direct')), ['1', '2', '3']);
   assert.deepEqual(groupLinks.map((a) => a.textContent.trim()), ['Nhóm Zalo 1', 'Nhóm Zalo 2', 'Nhóm Zalo 3']);
   assert.deepEqual(groupLinks.map((a) => a.getAttribute('href')), [
     'https://zalo.me/g/hhqzzj354',
@@ -421,7 +435,7 @@ test('v6.9.4 [4/7] T23-M15 + [15.1] & T23-M17 + [17.1]: Hub top contact strip re
     'https://zalo.me/g/shnhwq822'
   ]);
 
-  // Narrow toggle button opens/closes the 3-group compact menu
+  // Mobile dropdown toggle opens/closes the 3-group compact menu without duplicating links
   const toggleBtn = dom.doc.querySelector('#tt-company-strip [data-tt-zalo-groups-toggle="1"]');
   const wrap = dom.doc.querySelector('#tt-company-strip [data-tt-hub-zalo-wrap="1"]');
   assert.ok(toggleBtn && wrap);
@@ -442,11 +456,11 @@ test('v6.9.4 [4/7] T23-M15 + [15.1] & T23-M17 + [17.1]: Hub top contact strip re
   assert.equal(strip.querySelectorAll('[data-tt-zalo-group]').length, 3);
 });
 
-test('v6.9.4 [5/7] T23-M11.05: Market filter (Tất cả | Nội địa | Inbound) filters accurately without hiding shared hotels', async (t) => {
+test('v6.9.4 [5/7] T24-M08 (Superseded v6.10.5): CTV hotel list removes .tt-market-filter-bar while keeping all hotels visible & PricingEngine market helpers intact', async (t) => {
   const dom = mountDom();
   t.after(dom.cleanup);
 
-  const { createBenchmarkHub } = await importEsm('src', 'views', 'BenchmarkHub.js');
+  const { createBenchmarkHub, matchesHotelMarketFilter } = await importEsm('src', 'views', 'BenchmarkHub.js');
   const host = dom.doc.createElement('div');
   dom.doc.body.appendChild(host);
 
@@ -456,37 +470,27 @@ test('v6.9.4 [5/7] T23-M11.05: Market filter (Tất cả | Nội địa | Inboun
     siteContent: { design: { heroEnabled: false }, deals: [], inventory: [], landtours: [], tickets: [], incentives: {} }
   });
 
-  const marketBtns = [...host.querySelectorAll('[data-market-filter]')];
-  assert.deepEqual(marketBtns.map((b) => b.getAttribute('data-market-filter')), ['all', 'domestic', 'inbound']);
-  assert.deepEqual(marketBtns.map((b) => b.textContent.trim()), ['Tất cả', 'Nội địa', 'Inbound']);
+  // T24-M08: Market filter bar is removed from CTV hotel list
+  assert.equal(host.querySelector('.tt-market-filter-bar'), null, 'CTV hotel list must NOT render .tt-market-filter-bar');
+  assert.equal(host.querySelectorAll('[data-market-filter]').length, 0, 'CTV hotel list must NOT render [data-market-filter] buttons');
 
-  const visibleIds = () => [...host.querySelectorAll('[data-tt-hotel-card]')].map((c) => c.getAttribute('data-tt-hotel-card'));
+  // Default 'all' market never hides any hotel on CTV list
+  const visibleIds = [...host.querySelectorAll('[data-tt-hotel-card]')].map((c) => c.getAttribute('data-tt-hotel-card'));
+  assert.equal(visibleIds.length, 4);
+  assert.equal(hub.getState().market, 'all');
 
-  // Tất cả -> all 4 hotels
-  assert.equal(visibleIds().length, 4);
-
-  // Nội địa -> keeps domestic-only + explicit shared + default shared (3); excludes inbound-only
-  host.querySelector('[data-market-filter="domestic"]').click();
-  const domIds = visibleIds();
-  assert.equal(domIds.includes('h-dom-only'), true);
-  assert.equal(domIds.includes('h-shared-explicit'), true, 'Must NOT hide explicit shared hotel on Nội địa filter');
-  assert.equal(domIds.includes('h-shared-default'), true, 'Must NOT hide unspecified shared hotel on Nội địa filter');
-  assert.equal(domIds.includes('h-inb-only'), false, 'Must hide Inbound-only hotel on Nội địa filter');
-
-  // Inbound -> keeps inbound-only + explicit shared + default shared (3); excludes domestic-only
-  host.querySelector('[data-market-filter="inbound"]').click();
-  const inbIds = visibleIds();
-  assert.equal(inbIds.includes('h-inb-only'), true);
-  assert.equal(inbIds.includes('h-shared-explicit'), true, 'Must NOT hide explicit shared hotel on Inbound filter');
-  assert.equal(inbIds.includes('h-shared-default'), true, 'Must NOT hide unspecified shared hotel on Inbound filter');
-  assert.equal(inbIds.includes('h-dom-only'), false, 'Must hide Domestic-only hotel on Inbound filter');
-
-  // Back to Tất cả -> all 4 visible again
-  host.querySelector('[data-market-filter="all"]').click();
-  assert.equal(visibleIds().length, 4);
+  // Underlying market scope helper remains accurate for hotel pricing/stay logic
+  assert.equal(matchesHotelMarketFilter(SAMPLE_HOTELS[0], 'domestic'), true);
+  assert.equal(matchesHotelMarketFilter(SAMPLE_HOTELS[0], 'inbound'), false);
+  assert.equal(matchesHotelMarketFilter(SAMPLE_HOTELS[1], 'inbound'), true);
+  assert.equal(matchesHotelMarketFilter(SAMPLE_HOTELS[1], 'domestic'), false);
+  assert.equal(matchesHotelMarketFilter(SAMPLE_HOTELS[2], 'domestic'), true);
+  assert.equal(matchesHotelMarketFilter(SAMPLE_HOTELS[2], 'inbound'), true);
+  assert.equal(matchesHotelMarketFilter(SAMPLE_HOTELS[3], 'domestic'), true);
+  assert.equal(matchesHotelMarketFilter(SAMPLE_HOTELS[3], 'inbound'), true);
 });
 
-test('v6.9.4 [6/7] T23-M11.04 & T23-M11.12: Stay->Combo handoff (tt_combo_handoff_v694) and HotelCompareModal (2-3 hotels + Xem chi tiết)', async (t) => {
+test('v6.9.4 [6/7] T23-M11.04 & T24-M08 (Superseded v6.10.5): CTV cards omit compare toggle/bar (keep Thích), while HotelCompareModal & Stay->Combo handoff (tt_combo_handoff_v694) stay 100% intact', async (t) => {
   const dom = mountDom();
   t.after(dom.cleanup);
 
@@ -508,7 +512,7 @@ test('v6.9.4 [6/7] T23-M11.04 & T23-M11.12: Stay->Combo handoff (tt_combo_handof
   const priceRow = matrix.rows.find((r) => r.key === 'best_price');
   assert.equal(priceRow.highlights[0], true, 'Lowest price (2.800.000đ among first 3) must be highlighted');
 
-  // 2. BenchmarkHub card compare toggle -> compare bar -> openHotelCompareModal -> Xem chi tiết opens hotel
+  // 2. BenchmarkHub CTV hotel cards omit compare toggle & compare bar while preserving Thích button
   const host = dom.doc.createElement('div');
   dom.doc.body.appendChild(host);
   const comboReceived = [];
@@ -535,14 +539,13 @@ test('v6.9.4 [6/7] T23-M11.04 & T23-M11.12: Stay->Combo handoff (tt_combo_handof
     childAges: [7, 4]
   });
 
-  // Select 2 hotels for comparison via card buttons
-  host.querySelector('[data-tt-compare-toggle="h-dom-only"]').click();
-  assert.equal(host.querySelector('[data-tt-open-compare="1"]').disabled, true, 'Need at least 2 hotels to compare');
-  host.querySelector('[data-tt-compare-toggle="h-inb-only"]').click();
-  const openCmpBtn = host.querySelector('[data-tt-open-compare="1"]');
-  assert.equal(openCmpBtn.disabled, false);
+  assert.equal(host.querySelectorAll('[data-tt-compare-toggle]').length, 0, 'CTV hotel cards must NOT render [data-tt-compare-toggle]');
+  assert.equal(host.querySelector('.tt-card-compare-btn'), null, 'CTV hotel cards must NOT render .tt-card-compare-btn');
+  assert.equal(host.querySelector('[data-tt-compare-bar="1"]'), null, 'CTV hotel list must NOT render .tt-compare-bar');
+  assert.equal(host.querySelectorAll('.tt-card-fav').length, 4, 'CTV hotel cards must preserve Thích button');
 
-  openCmpBtn.click();
+  // Programmatic HotelCompareModal remains fully functional
+  hub.openCompareModal(['h-dom-only', 'h-inb-only']);
   const cmpModal = dom.doc.querySelector('[data-tt-hotel-compare-modal="1"]');
   assert.ok(cmpModal, 'HotelCompareModal must open');
   assert.equal(cmpModal.querySelectorAll('[data-compare-col-hotel]').length, 2);

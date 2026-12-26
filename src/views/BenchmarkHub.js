@@ -74,11 +74,19 @@ import {
   buildZaloOaLinkMarkup
 } from '../utils/CompanyContactsConfig.js';
 import {
+  filterDuplicateLandtourRows,
+  normalizeLandtourPriceRow,
+  formatLandtourCellPrice
+} from '../utils/LandtourPricingSchema.js';
+import {
+  shouldShowGuestPromoSlide,
+  renderGuestHeroPromoSlide
+} from '../utils/AuthGatePromoCard.js';
+import {
   openHotelCompareModal,
   buildHotelCompareMatrix,
   detectHotelMarketScope,
   matchesHotelMarketFilter,
-  HOTEL_COMPARE_MIN,
   HOTEL_COMPARE_MAX
 } from './HotelCompareModal.js';
 
@@ -124,7 +132,7 @@ const HUB_V694_CSS = `
   text-decoration: none;
   white-space: nowrap;
 }
-.tt-company-strip-inner {
+.tt-company-strip:not([data-tt-strip-layout="v6105"]) .tt-company-strip-inner {
   flex-wrap: nowrap;
   overflow: visible;
 }
@@ -193,11 +201,13 @@ const HUB_V694_CSS = `
   cursor: pointer;
   white-space: nowrap;
 }
-@media (max-width: 768px) {
-  .tt-hub-zalo-wrap .tt-zalo-groups-toggle-btn {
+@media (max-width: 767px) {
+  .tt-company-strip:not([data-tt-strip-layout="v6105"]) .tt-hub-zalo-wrap .tt-zalo-groups-toggle-btn,
+  .tt-hub-contact-strip .tt-hub-zalo-wrap .tt-zalo-groups-toggle-btn {
     display: inline-flex;
   }
-  .tt-hub-zalo-wrap .tt-zalo-groups-inline {
+  .tt-company-strip:not([data-tt-strip-layout="v6105"]) .tt-hub-zalo-wrap .tt-zalo-groups-inline,
+  .tt-hub-contact-strip .tt-hub-zalo-wrap .tt-zalo-groups-inline {
     display: none;
     position: absolute;
     top: calc(100% + 4px);
@@ -212,10 +222,12 @@ const HUB_V694_CSS = `
     border: 1px solid #CBD9D2;
     box-shadow: 0 10px 24px rgba(15, 36, 30, 0.18);
   }
-  .tt-hub-zalo-wrap.is-open .tt-zalo-groups-inline {
+  .tt-company-strip:not([data-tt-strip-layout="v6105"]) .tt-hub-zalo-wrap.is-open .tt-zalo-groups-inline,
+  .tt-hub-contact-strip .tt-hub-zalo-wrap.is-open .tt-zalo-groups-inline {
     display: flex;
   }
-  .tt-hub-zalo-wrap .tt-zalo-sep {
+  .tt-company-strip:not([data-tt-strip-layout="v6105"]) .tt-hub-zalo-wrap .tt-zalo-sep,
+  .tt-hub-contact-strip .tt-hub-zalo-wrap .tt-zalo-sep {
     display: none;
   }
 }
@@ -303,69 +315,6 @@ const HUB_V694_CSS = `
   box-shadow: 0 -8px 24px rgba(17, 75, 60, 0.26);
   box-sizing: border-box;
 }
-.tt-market-filter-bar {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-top: 6px;
-}
-.tt-market-pill {
-  min-height: 30px;
-  padding: 4px 11px;
-  border-radius: 999px;
-  border: 1px solid #CBD9D2;
-  background: #FFFFFF;
-  color: #214037;
-  font: inherit;
-  font-size: 0.78rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-.tt-market-pill.active {
-  background: #114B3C;
-  border-color: #114B3C;
-  color: #FFFFFF;
-}
-.tt-compare-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 8px 10px;
-  margin-bottom: 8px;
-  border-radius: 10px;
-  background: #EDF5F1;
-  border: 1px solid #BDD4C9;
-  font-size: 0.79rem;
-  color: #114B3C;
-}
-.tt-compare-bar-acts {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.tt-card-compare-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  margin-top: 4px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  border: 1px solid #BDD4C9;
-  background: #FFFFFF;
-  color: #114B3C;
-  font-size: 0.68rem;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.tt-card-compare-btn.is-selected {
-  background: #114B3C;
-  border-color: #114B3C;
-  color: #FFFFFF;
-}
 `;
 
 export function ensureHubV694Styles(doc = globalThis.document) {
@@ -382,6 +331,30 @@ function parseTrustedContactMarkup(doc, htmlStr) {
   return holder.firstElementChild || null;
 }
 
+function bindHubZaloToggleOnce(zaloWrap, toggleBtn, doc) {
+  if (!zaloWrap || !toggleBtn) return;
+  if (!toggleBtn.dataset.ttZaloToggleBound) {
+    toggleBtn.dataset.ttZaloToggleBound = '1';
+    toggleBtn.onclick = (ev) => {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      const nextOpen = !zaloWrap.classList.contains('is-open');
+      zaloWrap.classList.toggle('is-open', nextOpen);
+      toggleBtn.setAttribute('aria-expanded', String(nextOpen));
+    };
+  }
+  if (doc && typeof doc.addEventListener === 'function' && !doc.__ttZaloOutsideCloseBound) {
+    doc.__ttZaloOutsideCloseBound = true;
+    doc.addEventListener('click', (ev) => {
+      for (const openWrap of [...(doc.querySelectorAll?.('[data-tt-hub-zalo-wrap="1"].is-open') || [])]) {
+        if (ev?.target && openWrap.contains(ev.target)) continue;
+        openWrap.classList.remove('is-open');
+        const btnEl = openWrap.querySelector?.('[data-tt-zalo-groups-toggle="1"]');
+        if (btnEl) btnEl.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+}
+
 function buildHubZaloGroupsWidget(doc, directory = null, isMobile = false) {
   const groups = getCompanyZaloGroups(directory);
   const wrap = doc.createElement('span');
@@ -394,18 +367,19 @@ function buildHubZaloGroupsWidget(doc, directory = null, isMobile = false) {
   toggleBtn.className = 'tt-zalo-groups-toggle-btn';
   toggleBtn.setAttribute('data-tt-zalo-groups-toggle', '1');
   toggleBtn.setAttribute('aria-expanded', 'false');
-  toggleBtn.textContent = `Nhóm Zalo (${groups.length})`;
-  toggleBtn.onclick = (ev) => {
-    ev.stopPropagation();
-    const nextOpen = !wrap.classList.contains('is-open');
-    wrap.classList.toggle('is-open', nextOpen);
-    toggleBtn.setAttribute('aria-expanded', String(nextOpen));
-  };
+  toggleBtn.setAttribute('aria-haspopup', 'menu');
+  toggleBtn.textContent = 'Nhóm Zalo';
+  bindHubZaloToggleOnce(wrap, toggleBtn, doc);
 
   const inlineNode = parseTrustedContactMarkup(
     doc,
     buildZaloGroupsCompactMarkup(directory, { className: 'tt-zalo-groups-inline' })
   );
+  if (inlineNode) {
+    [...inlineNode.querySelectorAll('a[data-tt-zalo-group]')].forEach((a, idx) => {
+      a.setAttribute('data-zalo-group-direct', String(idx + 1));
+    });
+  }
   if (isMobile) wrap.setAttribute('data-mobile-compact', '1');
   wrap.append(toggleBtn);
   if (inlineNode) wrap.append(inlineNode);
@@ -413,10 +387,10 @@ function buildHubZaloGroupsWidget(doc, directory = null, isMobile = false) {
 }
 
 /**
- * T23-M15 + [15.1] & T23-M17 + [17.1]:
- * Syncs the Hub top contact strip (#tt-company-strip) to display all 3 Zalo CTV groups
- * ("Nhóm Zalo 1 | Nhóm Zalo 2 | Nhóm Zalo 3") and the HTTPS "Zalo OA" button beside Hotline
- * without increasing header height, adding extra rows, or causing horizontal overflow.
+ * T23-M15 + T24-M08:
+ * Syncs the Hub top contact strip (#tt-company-strip) while preserving the v6.10.5 semantic grid layout
+ * (Mobile 3 lines / Desktop 2 lines with 3 direct Zalo groups + right-aligned Zalo OA under website)
+ * and remaining 100% idempotent when invoked in either order with pilot5.syncCompanyContactsUi.
  */
 export function syncHubHeaderContactStrip({
   doc = globalThis.document,
@@ -434,8 +408,114 @@ export function syncHubHeaderContactStrip({
   }
 
   const inner = strip.querySelector?.('.tt-company-strip-inner') || strip;
+  const isV6105Layout = strip.getAttribute?.('data-tt-strip-layout') === 'v6105';
 
-  // 1. Mount / sync "Zalo OA" button right beside Hotline
+  if (isV6105Layout) {
+    // 1. Sync hotline link without disturbing grid placement
+    const hotlineLink = doc.getElementById?.('tt-cs-hotline') || inner.querySelector?.('a[href^="tel:"]') || null;
+    if (hotlineLink && hotline) {
+      hotlineLink.href = hotline.href;
+      hotlineLink.textContent = hotline.display;
+    }
+
+    // 2. Sync right-aligned Zalo OA under website ([data-tt-cs-part="zalo-oa"]), deduplicating any extras
+    const allOa = [...(inner.querySelectorAll?.('[data-tt-zalo-oa="1"]') || [])];
+    let oaEl = allOa[0] || null;
+    for (let i = 1; i < allOa.length; i++) allOa[i].remove();
+    if (oaEl) {
+      oaEl.href = oa.url;
+      oaEl.textContent = oa.label;
+      if (!oaEl.getAttribute('data-tt-cs-part')) oaEl.setAttribute('data-tt-cs-part', 'zalo-oa');
+    } else {
+      const createdOa = parseTrustedContactMarkup(
+        doc,
+        buildZaloOaLinkMarkup(directory, { className: 'tt-cs-link tt-zalo-oa-btn tt-cs-zalo-oa-right', label: oa.label })
+      );
+      if (createdOa) {
+        createdOa.id = 'tt-cs-zalo-oa';
+        createdOa.setAttribute('data-tt-cs-part', 'zalo-oa');
+        inner.appendChild(createdOa);
+        oaEl = createdOa;
+      }
+    }
+
+    // 3. Sync 3 direct Zalo groups + Mobile dropdown toggle inside [data-tt-cs-part="actions"]
+    const actionsBox = inner.querySelector?.('[data-tt-cs-part="actions"]') || inner;
+    let zaloWrap = actionsBox.querySelector?.('[data-tt-hub-zalo-wrap="1"]')
+      || inner.querySelector?.('[data-tt-hub-zalo-wrap="1"]')
+      || null;
+    if (!zaloWrap) {
+      zaloWrap = buildHubZaloGroupsWidget(doc, directory, isMobile);
+      actionsBox.appendChild(zaloWrap);
+    } else {
+      zaloWrap.setAttribute('data-tt-zalo-groups-count', String(groups.length));
+      if (isMobile) zaloWrap.setAttribute('data-mobile-compact', '1');
+      else zaloWrap.removeAttribute('data-mobile-compact');
+
+      let inlineEl = zaloWrap.querySelector?.('.tt-zalo-groups-inline, [data-tt-zalo-groups]') || null;
+      if (!inlineEl) {
+        inlineEl = doc.createElement('span');
+        inlineEl.className = 'tt-zalo-groups-inline';
+        zaloWrap.appendChild(inlineEl);
+      }
+      inlineEl.setAttribute('data-tt-zalo-groups', String(groups.length));
+      const existingLinks = [...inlineEl.querySelectorAll('a[data-tt-zalo-group]')];
+      if (existingLinks.length !== groups.length) {
+        inlineEl.replaceChildren();
+        groups.forEach((g, idx) => {
+          const a = doc.createElement('a');
+          a.className = 'tt-cs-link tt-zalo-group-link';
+          if (idx === 0) {
+            a.id = 'tt-cs-zalo';
+            a.setAttribute('data-tt-slot', 'strip-zalo');
+          }
+          a.setAttribute('data-tt-zalo-group', String(idx + 1));
+          a.setAttribute('data-zalo-group-direct', String(idx + 1));
+          a.href = g.url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = g.label;
+          inlineEl.appendChild(a);
+        });
+      } else {
+        groups.forEach((g, idx) => {
+          const a = existingLinks[idx];
+          if (!a) return;
+          if (idx === 0) {
+            a.id = 'tt-cs-zalo';
+            a.setAttribute('data-tt-slot', 'strip-zalo');
+          }
+          a.setAttribute('data-tt-zalo-group', String(idx + 1));
+          a.setAttribute('data-zalo-group-direct', String(idx + 1));
+          a.href = g.url;
+          a.textContent = g.label;
+        });
+      }
+      for (const sep of [...inlineEl.querySelectorAll('.tt-zalo-sep')]) sep.remove();
+      const toggleBtn = zaloWrap.querySelector?.('[data-tt-zalo-groups-toggle="1"]') || null;
+      bindHubZaloToggleOnce(zaloWrap, toggleBtn, doc);
+    }
+
+    for (const extra of [...(inner.querySelectorAll?.('[data-tt-zalo-groups]') || [])]) {
+      if (!zaloWrap.contains(extra)) extra.remove();
+    }
+    for (const extraLink of [...(inner.querySelectorAll?.('a[data-tt-zalo-group]') || [])]) {
+      if (!zaloWrap.contains(extraLink)) extraLink.remove();
+    }
+
+    return {
+      hydrated: true,
+      layout: 'v6105',
+      groups,
+      oa,
+      hotline,
+      strip,
+      zaloOaEl: oaEl,
+      zaloWrapEl: zaloWrap
+    };
+  }
+
+  // Legacy strip fallback (non-v6105 fixtures)
   const hotlineLink = doc.getElementById?.('tt-cs-hotline') || inner.querySelector?.('a[href^="tel:"]') || null;
   const existingOa = inner.querySelector?.('[data-tt-zalo-oa="1"]') || null;
   const oaNode = parseTrustedContactMarkup(
@@ -453,7 +533,6 @@ export function syncHubHeaderContactStrip({
     }
   }
 
-  // 2. Mount / sync all 3 Zalo groups ("Nhóm Zalo 1 | Nhóm Zalo 2 | Nhóm Zalo 3") + narrow toggle
   const oldWrap = inner.querySelector?.('[data-tt-hub-zalo-wrap="1"]') || null;
   const nextWrap = buildHubZaloGroupsWidget(doc, directory, isMobile);
   const firstGroupLink = nextWrap.querySelector?.('a[data-tt-zalo-group="1"]') || nextWrap.querySelector?.('a') || null;
@@ -479,13 +558,13 @@ export function syncHubHeaderContactStrip({
       inner.appendChild(nextWrap);
     }
   }
-  // Dedup safety: remove any orphan [data-tt-zalo-groups] outside nextWrap inside #tt-company-strip
   for (const extra of [...(inner.querySelectorAll?.('[data-tt-zalo-groups]') || [])]) {
     if (!nextWrap.contains(extra)) extra.remove();
   }
 
   return {
     hydrated: true,
+    layout: 'legacy',
     groups,
     oa,
     hotline,
@@ -1026,6 +1105,35 @@ export function mergeHotelPhotoMeta(hmObj = null, mediaDocObj = null) {
 const TRI_AN_SLIDE_RX = /tri\s*ân\s*cuối\s*năm/iu;
 const TANG_500K_LINE_RX = /^\s*tặng\s*500(?:\s*k|\.?000\s*(?:đ|vnd)?)\b/iu;
 const HYATT_GOLD_LINE_RX = /tặng\s*500(?:\.?000|k)\s*(?:đ|vnd)?(?:\s*tín\s*dụng\s*ẩm\s*thực)?/iu;
+
+const LANDTOUR_FREE_STRING_RE = /^(?:0\s*(?:đ|₫|vnđ|vnd)|mi[ễe]n\s*ph[íi]|free|foc)$/iu;
+const LANDTOUR_EXPLICIT_FREE_LABEL_RE = /(?:\bmi[ễe]n\s*ph[íi]\b|\bfree\b|(?:em\s*b[ée]|tr[ẻe]\s*(?:em\s*)?)\s*d[ưu][ớo]i\s*1\s*m\s*\(\s*li[êe]n\s*h[ệe]\s*\))/iu;
+
+function resolveLandtourDisplayRow(rawRow) {
+  const src = rawRow && typeof rawRow === 'object' ? rawRow : {};
+  const norm = normalizeLandtourPriceRow(src);
+  const rawLabel = String(src.label || src.item || src.name || '').normalize('NFC').trim();
+  const rawRetailStr = typeof src.retailPrice === 'string' ? src.retailPrice.normalize('NFC').trim() : '';
+  const rawAgencyStr = typeof src.agencyPrice === 'string' ? src.agencyPrice.normalize('NFC').trim() : '';
+  const hasExplicitFreeSignal = src.isFree === true
+    || (rawRetailStr !== '' && LANDTOUR_FREE_STRING_RE.test(rawRetailStr))
+    || (rawAgencyStr !== '' && LANDTOUR_FREE_STRING_RE.test(rawAgencyStr))
+    || (rawLabel !== '' && LANDTOUR_EXPLICIT_FREE_LABEL_RE.test(rawLabel));
+
+  if (norm.isFree && hasExplicitFreeSignal) {
+    return norm;
+  }
+  if (norm.isFree && !hasExplicitFreeSignal) {
+    // Preserve v6.9.3 compatibility for legacy unflagged sentinel rows ({ label: 'Em bé dưới 1m', retailPrice: 0, agencyPrice: 0 })
+    return {
+      ...norm,
+      retailPrice: null,
+      agencyPrice: null,
+      isFree: false
+    };
+  }
+  return norm;
+}
 
 let sharedFirebaseUserState = null;
 if (typeof globalThis.document !== 'undefined' && typeof globalThis.document.addEventListener === 'function') {
@@ -1740,7 +1848,7 @@ export function createBenchmarkHub(host, opts) {
       draw();
       return true;
     }
-    const lt = (state.siteContent.landtours || []).find(x => x && x.active !== false && x.id === ltId);
+    const lt = getDedupedLandtours().find(x => x && x.active !== false && x.id === ltId);
     if (!lt) return false;
     lastLeftScrollTop = 0;
     state.tab = 'landtours';
@@ -1911,18 +2019,19 @@ export function createBenchmarkHub(host, opts) {
     }
     return pill;
   };
+  const getDedupedLandtours = () => filterDuplicateLandtourRows(state.siteContent.landtours || []);
   const getNormalizedTickets = () => normalizeTicketsCatalogV68(state.siteContent.tickets || []);
   const computeNavCounts = () => ({
     hotels: state.hotels.length,
     inventory: (state.siteContent.inventory || []).length + allotmentFundCount,
     voucher: getAllVoucherCatalogHotels().length,
-    landtours: (state.siteContent.landtours || []).filter(x => x && x.active !== false).length,
+    landtours: getDedupedLandtours().filter(x => x && x.active !== false).length,
     tickets: getNormalizedTickets().length
   });
   const resolveSelectedTitle = () => {
     if (state.selectedId) {
       if (state.selectedItemKind === 'inv') return (state.siteContent.inventory || []).find(x => x.id === state.selectedId)?.title || 'Quỹ phòng';
-      if (state.selectedItemKind === 'landtour') return (state.siteContent.landtours || []).find(x => x.id === state.selectedId)?.title || 'Landtour / Tour';
+      if (state.selectedItemKind === 'landtour') return getDedupedLandtours().find(x => x.id === state.selectedId)?.title || 'Landtour / Tour';
       return state.hotels.find(x => x.id === state.selectedId)?.hotelName || 'Khách sạn';
     }
     if (state.tab === 'tickets' && ticketSelectedId) {
@@ -2033,9 +2142,6 @@ export function createBenchmarkHub(host, opts) {
     const sourceList = state.tab === 'voucher' ? getAllVoucherCatalogHotels() : state.hotels;
     const out = sourceList.filter(h => {
       if (state.province && h.province !== state.province) return false;
-      if (state.market && state.market !== 'all' && !matchesHotelMarketFilter(h, state.market, state.detailCache.get(h.id))) {
-        return false;
-      }
       if (qk && !normalize([h.hotelName, h.province, h.address].filter(Boolean).join(' ')).includes(qk)) return false;
       return true;
     });
@@ -2129,11 +2235,83 @@ export function createBenchmarkHub(host, opts) {
     return bar;
   }
 
+  function isGuestCodePromoSlideEnabled() {
+    if (typeof opts.shouldShowGuestPromoSlide === 'function') {
+      return Boolean(opts.shouldShowGuestPromoSlide());
+    }
+    const effUser = getEffectiveUser();
+    const pilotGate = globalThis.window?.__ttPilotGate;
+    const explicitOptsCtx = opts.codeUnlocked !== undefined
+      || opts.hasFirebaseUser !== undefined
+      || opts.isRoleplayActive !== undefined
+      || opts.isDemoMode !== undefined
+      || typeof opts.getAudienceContext === 'function';
+
+    if (!explicitOptsCtx && typeof pilotGate?.shouldShowGuestPromoSlide === 'function') {
+      if (!pilotGate.shouldShowGuestPromoSlide()) return false;
+      const hasExplicitOptUser = Boolean(opts.user || typeof opts.getUser === 'function');
+      if (!hasExplicitOptUser || !effUser) return true;
+      return shouldShowGuestPromoSlide({
+        codeUnlocked: true,
+        hasFirebaseUser: Boolean(effUser?.uid || effUser?.email || (effUser?.logged && !effUser?.isGuestCodeSession)),
+        isRoleplayActive: Boolean(effUser?.isRoleplay || effUser?.isPilotCtvPersona),
+        isDemoMode: Boolean(effUser?.isDemo),
+        user: effUser
+      });
+    }
+
+    const extraCtx = typeof opts.getAudienceContext === 'function' ? (opts.getAudienceContext() || {}) : {};
+    const isRoleplay = Boolean(
+      extraCtx.isRoleplayActive
+      ?? opts.isRoleplayActive
+      ?? effUser?.isRoleplay
+      ?? effUser?.isPilotCtvPersona
+      ?? (typeof globalThis.sessionStorage?.getItem === 'function'
+        && (globalThis.sessionStorage.getItem('tt_ops_pilot_persona') || globalThis.sessionStorage.getItem('tt_ctv_roleplay_v1')))
+    );
+    const isDemo = Boolean(
+      extraCtx.isDemoMode
+      ?? opts.isDemoMode
+      ?? effUser?.isDemo
+      ?? (typeof document !== 'undefined' && document.getElementById('demo-banner') && !document.getElementById('demo-banner').hidden)
+    );
+    const hasFirebaseUser = Boolean(
+      extraCtx.hasFirebaseUser
+      ?? opts.hasFirebaseUser
+      ?? (effUser && (effUser.uid || effUser.email || (effUser.logged && !effUser.isGuestCodeSession)))
+    );
+    const codeUnlocked = Boolean(
+      extraCtx.codeUnlocked
+      ?? opts.codeUnlocked
+      ?? effUser?.codeUnlocked
+      ?? effUser?.isGuestCodeSession
+      ?? false
+    );
+    const userForCheck = effUser && effUser.isGuestCodeSession
+      && !effUser.uid && !effUser.email && !effUser.isAdmin && !effUser.isSuperAdmin && !effUser.isStaff
+      ? null
+      : effUser;
+
+    return shouldShowGuestPromoSlide({
+      codeUnlocked,
+      hasFirebaseUser,
+      isRoleplayActive: isRoleplay,
+      isDemoMode: isDemo,
+      user: userForCheck
+    });
+  }
+
   function renderHeroSlider() {
     const design = state.siteContent.design || {};
-    const slides = (design.heroSlides || []).filter(Boolean);
+    const baseSlides = (design.heroSlides || []).filter(Boolean);
+    const showGuestPromo = isGuestCodePromoSlideEnabled();
+    const slides = showGuestPromo
+      ? [{ __guestPromoSlide: true, id: 'guest-member-promo' }, ...baseSlides]
+      : baseSlides;
     if (design.heroEnabled === false || !slides.length) return null;
-    if (state.slideIndex >= slides.length) state.slideIndex = 0;
+    if (!Number.isInteger(state.slideIndex) || state.slideIndex < 0 || state.slideIndex >= slides.length) {
+      state.slideIndex = 0;
+    }
 
     const wrap = tagSlot(el('section', undefined, `tt-slider effect-${design.heroEffect || 'slide'}`), 'hero-slider');
     const stage = el('div', undefined, 'tt-slider-stage');
@@ -2143,6 +2321,24 @@ export function createBenchmarkHub(host, opts) {
       stage.replaceChildren();
       ensureFontsLoaded(['be_vietnam_pro', ...collectDesignFontTokens(design)], document);
       const s = slides[state.slideIndex] || slides[0];
+      if (s && s.__guestPromoSlide) {
+        const promoSlide = renderGuestHeroPromoSlide({
+          doc: document,
+          onOpenSignup: () => {
+            if (typeof opts.onOpenSignupFromGuestHero === 'function') {
+              opts.onOpenSignupFromGuestHero();
+            } else if (typeof globalThis.window?.__ttPilotGate?.openSignupFromGuestHero === 'function') {
+              globalThis.window.__ttPilotGate.openSignupFromGuestHero();
+            }
+          }
+        });
+        if (promoSlide) {
+          tagSlot(promoSlide, 'hero-slide', 'guest-member-promo');
+          stage.append(promoSlide);
+        }
+        applyStructuralOverrides(stage, state.siteContent?.design?.layerOverrides || {}, { scope: 'home' });
+        return;
+      }
       const isTriAn = classifyHeroSlideTriAn(s);
       const isHyatt = !isTriAn && classifyHeroSlideHyatt(s);
       const slide = tagSlot(el('div', undefined, 'tt-slide active'), 'hero-slide', s.id || ('slide_' + state.slideIndex));
@@ -3020,7 +3216,7 @@ export function createBenchmarkHub(host, opts) {
   let ticketShowPreview = false;
   let ticketInquiryInFlight = false;
 
-  async function openGenericPdfExport({ kind = 'ticket', title = '', subtitle = '', destination = '', rows = [], notes = [], statusEl = null } = {}) {
+  async function openGenericPdfExport({ kind = 'ticket', title = '', subtitle = '', destination = '', validPeriod = '', rows = [], notes = [], statusEl = null } = {}) {
     if (statusEl) statusEl.textContent = 'Đang chuẩn bị xem trước PDF…';
     try {
       const pdfMod = await import('./QuotePdfBuilder.js');
@@ -3043,6 +3239,7 @@ export function createBenchmarkHub(host, opts) {
             title,
             subtitle,
             destination,
+            validPeriod,
             rows,
             notes,
             branding,
@@ -5108,7 +5305,7 @@ export function createBenchmarkHub(host, opts) {
 
   function getFilteredLandtours() {
     const qk = normalize(state.q);
-    return (state.siteContent.landtours || []).filter(lt => {
+    return getDedupedLandtours().filter(lt => {
       if (!lt || lt.active === false) return false;
       if (state.tab === 'landtours' && state.landtourFilter !== 'all' && lt.kind !== state.landtourFilter) return false;
       if (state.province && lt.destination && normalize(lt.destination) !== normalize(state.province)) return false;
@@ -5545,11 +5742,12 @@ export function createBenchmarkHub(host, opts) {
     const btnLtPdf = tagSlot(btn('Xuất PDF', () => {
       const safeMarkup = Math.max(0, Number(state.markup || 0) || 0);
       const rows = (Array.isArray(lt.prices) ? lt.prices : []).map((r) => {
-        const retail = Number(r?.retailPrice || 0);
+        const norm = resolveLandtourDisplayRow(r);
         return {
-          label: r?.label || 'Tiêu chuẩn',
-          sellingPrice: retail > 0 ? retail + safeMarkup : 0,
-          unit: r?.unit || 'khách'
+          label: norm.label,
+          sellingPrice: norm.isFree ? 0 : (norm.retailPrice !== null && norm.retailPrice > 0 ? norm.retailPrice + safeMarkup : null),
+          isFree: norm.isFree,
+          unit: norm.unit
         };
       });
       const notes = [`Hiệu lực áp dụng: ${validInfo.display}`];
@@ -5566,6 +5764,7 @@ export function createBenchmarkHub(host, opts) {
         title: lt.title || 'Chương trình tour',
         subtitle: [lt.destination, lt.departure].filter(Boolean).join(' · '),
         destination: lt.destination || '',
+        validPeriod: validInfo.display,
         rows,
         notes,
         statusEl: ltPdfStatus
@@ -5592,7 +5791,12 @@ export function createBenchmarkHub(host, opts) {
         opts.onCopy?.(url);
       }, 'action soft'), 'detail-link-btn'),
       btnLtPdf,
-      tagSlot(btn('Tạo bài gửi khách', () => openPostModal('Bài gửi khách · ' + lt.title, buildLandtourPostText(lt, state.markup)), 'action soft'), 'detail-post-btn')
+      tagSlot(btn('Tạo bài gửi khách', () => {
+        const postTour = Array.isArray(lt.prices)
+          ? { ...lt, prices: lt.prices.map(resolveLandtourDisplayRow) }
+          : lt;
+        openPostModal('Bài gửi khách · ' + lt.title, buildLandtourPostText(postTour, state.markup));
+      }, 'action soft'), 'detail-post-btn')
     );
     const ltAddCartBtn = btn(validInfo.isExpired ? 'Đã khóa chốt đơn (Hết hiệu lực)' : 'Thêm giỏ hàng', () => {
       if (validInfo.isExpired) return;
@@ -5651,19 +5855,25 @@ export function createBenchmarkHub(host, opts) {
       thead.append(hr); tbl.append(thead);
       const tb = el('tbody');
       for (const r of lt.prices) {
+        const norm = resolveLandtourDisplayRow(r);
         const tr = el('tr');
-        const retail = Number(r.retailPrice || 0);
-        const agency = Number(r.agencyPrice || 0);
-        const retailWithMarkup = retail > 0 ? retail + safeMarkup : 0;
-        const tdRetail = el('td', retailWithMarkup > 0 ? formatPrice(retailWithMarkup) : 'Liên hệ', 'tt-price-cell tt-lt-retail-cell');
-        tdRetail.setAttribute('data-tt-lt-retail-price', String(retailWithMarkup));
-        const tdAgency = el('td', agency > 0 ? formatPrice(agency) : 'Liên hệ', 'tt-lt-agency-cell');
-        tdAgency.setAttribute('data-tt-lt-agency-price', String(agency));
+        const retailVal = norm.isFree ? 0 : (norm.retailPrice !== null && norm.retailPrice > 0 ? norm.retailPrice + safeMarkup : 0);
+        const agencyVal = norm.isFree ? 0 : (norm.agencyPrice !== null && norm.agencyPrice > 0 ? norm.agencyPrice : 0);
+        const retailText = formatLandtourCellPrice(norm.retailPrice, { isFree: norm.isFree, markup: safeMarkup, missingLabel: 'Liên hệ' });
+        const agencyText = formatLandtourCellPrice(norm.agencyPrice, { isFree: norm.isFree, markup: 0, missingLabel: 'Liên hệ' });
+        const tdRetail = el('td', retailText, 'tt-price-cell tt-lt-retail-cell' + (norm.isFree ? ' tt-lt-free-cell' : ''));
+        tdRetail.setAttribute('data-tt-lt-retail-price', String(retailVal));
+        const tdAgency = el('td', agencyText, 'tt-lt-agency-cell' + (norm.isFree ? ' tt-lt-free-cell' : ''));
+        tdAgency.setAttribute('data-tt-lt-agency-price', String(agencyVal));
+        if (norm.isFree) {
+          tdRetail.setAttribute('data-tt-lt-free', '1');
+          tdAgency.setAttribute('data-tt-lt-free', '1');
+        }
         tr.append(
-          el('th', r.label || 'Tiêu chuẩn'),
+          el('th', norm.label),
           tdRetail,
           tdAgency,
-          el('td', r.unit || 'khách', 'tt-lt-unit-cell')
+          el('td', norm.unit, 'tt-lt-unit-cell')
         );
         tb.append(tr);
       }
@@ -8117,39 +8327,6 @@ export function createBenchmarkHub(host, opts) {
       tagSlot(searchIn, 'search-input');
       tagSlot(provSel, 'province-select');
       bar.append(searchIn, provSel);
-      if (state.tab !== 'landtours' && state.tab !== 'inventory') {
-        const marketBar = el('div', undefined, 'tt-market-filter-bar');
-        marketBar.setAttribute('role', 'group');
-        marketBar.setAttribute('aria-label', 'Lọc thị trường áp dụng');
-        marketBar.setAttribute('data-market-filter-bar', '1');
-        const marketChoices = [
-          { key: 'all', label: 'Tất cả' },
-          { key: 'domestic', label: 'Nội địa' },
-          { key: 'inbound', label: 'Inbound' }
-        ];
-        const renderMarketButtons = () => {
-          marketBar.replaceChildren();
-          for (const mc of marketChoices) {
-            const active = (state.market || 'all') === mc.key;
-            const mBtn = btn(mc.label, () => {
-              state.market = mc.key;
-              renderMarketButtons();
-              renderLeftList();
-              if (state.selectedId && state.selectedItemKind === 'hotel') {
-                const openH = state.hotels.find((x) => x.id === state.selectedId);
-                if (openH) renderHotelDetail(right, openH);
-              }
-              emitStateChange();
-              opts.onFilterChange?.({ q: state.q, province: state.province, market: state.market });
-            }, `tt-market-pill${active ? ' active' : ''}`);
-            mBtn.setAttribute('data-market-filter', mc.key);
-            mBtn.setAttribute('aria-pressed', String(active));
-            marketBar.append(mBtn);
-          }
-        };
-        renderMarketButtons();
-        bar.append(marketBar);
-      }
       host.append(bar);
       hydratePaneOverrides(bar, 'left-list', { notifyZones: false });
     }
@@ -8235,35 +8412,10 @@ export function createBenchmarkHub(host, opts) {
         tab: state.tab,
         q: state.q,
         province: state.province,
-        market: state.market,
+        market: 'all',
         voucherCatalogHotels: activeVoucherCatalogForMobileHome,
         todayIso
       });
-      if (state.tab !== 'landtours' && state.tab !== 'inventory' && state.compareIds.length > 0) {
-        const cmpBar = el('div', undefined, 'tt-compare-bar');
-        cmpBar.setAttribute('data-tt-compare-bar', '1');
-        const cmpNames = state.compareIds
-          .map((cid) => state.hotels.find((x) => x.id === cid)?.hotelName || cid)
-          .join(' · ');
-        const cmpInfo = el('div', `So sánh (${state.compareIds.length}/${HOTEL_COMPARE_MAX}): ${cmpNames}`, 'tt-compare-bar-info');
-        const cmpActs = el('div', undefined, 'tt-compare-bar-acts');
-        const clearCmpBtn = btn('Bỏ chọn', () => {
-          state.compareIds = [];
-          emitStateChange();
-          renderLeftList();
-        }, 'action soft');
-        clearCmpBtn.setAttribute('data-tt-compare-clear', '1');
-        const openCmpBtn = btn(
-          state.compareIds.length >= HOTEL_COMPARE_MIN ? `So sánh ngay (${state.compareIds.length})` : 'Chọn thêm 1 KS',
-          () => openHubCompareModal(),
-          'action p4primary'
-        );
-        openCmpBtn.disabled = state.compareIds.length < HOTEL_COMPARE_MIN;
-        openCmpBtn.setAttribute('data-tt-open-compare', '1');
-        cmpActs.append(clearCmpBtn, openCmpBtn);
-        cmpBar.append(cmpInfo, cmpActs);
-        left.append(cmpBar);
-      }
       if (state.tab !== 'landtours' && state.tab !== 'inventory') {
         const metaTxt = isMobileCapped
           ? `Hiển thị ${displayHotels.length} / ${totalHotelsCount} khách sạn đầu tiên`
@@ -8359,19 +8511,6 @@ export function createBenchmarkHub(host, opts) {
         heartMini.onclick = (ev) => { ev.stopPropagation(); opts.onToggleFavorite?.(h); };
         priceCol.append(heartMini);
 
-        const inCompare = state.compareIds.includes(h.id);
-        const cmpMini = el('span', inCompare ? 'Đã so sánh' : 'So sánh', `tt-card-compare-btn${inCompare ? ' is-selected' : ''}`);
-        cmpMini.setAttribute('role', 'button');
-        cmpMini.setAttribute('data-tt-compare-toggle', h.id);
-        cmpMini.setAttribute('aria-pressed', String(inCompare));
-        cmpMini.setAttribute('aria-label', inCompare ? `Bỏ so sánh ${h.hotelName}` : `Chọn so sánh ${h.hotelName}`);
-        cmpMini.onclick = (ev) => {
-          ev.stopPropagation();
-          toggleCompareHotel(h.id);
-          renderLeftList();
-        };
-        priceCol.append(cmpMini);
-
         card.append(thumb, info, priceCol);
         card.onclick = () => selectHotel(h.id);
         left.append(card);
@@ -8409,7 +8548,7 @@ export function createBenchmarkHub(host, opts) {
       const inv = (state.siteContent.inventory || []).find(x => x.id === state.selectedId);
       if (inv) renderInventoryDetail(right, inv); else renderHomeRight(right);
     } else if (state.selectedId && state.selectedItemKind === 'landtour') {
-      const lt = (state.siteContent.landtours || []).find(x => x.id === state.selectedId);
+      const lt = getDedupedLandtours().find(x => x.id === state.selectedId);
       if (lt) renderLandtourDetail(right, lt); else renderLandtoursGrid(right);
     } else if (state.selectedId) {
       const h = state.hotels.find(x => x.id === state.selectedId);
@@ -8431,6 +8570,7 @@ export function createBenchmarkHub(host, opts) {
 
   return {
     setData({ hotels, siteContent, allotmentCount }) {
+      const preservedSlideIndex = state.slideIndex;
       if (Array.isArray(hotels)) {
         const todayIsoNow = todayVnIsoHub();
         for (const h of hotels) {
@@ -8442,11 +8582,16 @@ export function createBenchmarkHub(host, opts) {
         }
         state.hotels = hotels;
       }
-      if (siteContent) state.siteContent = siteContent;
+      if (siteContent) {
+        state.siteContent = Array.isArray(siteContent.landtours)
+          ? { ...siteContent, landtours: filterDuplicateLandtourRows(siteContent.landtours) }
+          : siteContent;
+      }
       if (Number.isInteger(allotmentCount) && allotmentCount >= 0) {
         allotmentFundCount = allotmentCount;
         allotmentLoaded = true;
       }
+      state.slideIndex = preservedSlideIndex;
       draw();
     },
     setAllotmentCount(n) {
@@ -8570,7 +8715,7 @@ export function createBenchmarkHub(host, opts) {
       if (snap.hubTab && validTabs.includes(snap.hubTab)) state.tab = snap.hubTab;
       if (typeof snap.q === 'string') state.q = snap.q;
       if (typeof snap.province === 'string') state.province = snap.province;
-      if (typeof snap.market === 'string' && ['all', 'domestic', 'inbound'].includes(snap.market)) state.market = snap.market;
+      state.market = 'all';
       if (snap.detailView === 'album' || snap.detailView === 'rates') state.detailView = snap.detailView;
       if (snap.ticketSelectedId && (state.siteContent.tickets || []).some(x => x && x.active !== false && x.id === snap.ticketSelectedId)) {
         state.tab = 'tickets';
@@ -8578,7 +8723,7 @@ export function createBenchmarkHub(host, opts) {
         state.selectedId = null;
         state.selectedItemKind = null;
       } else if (snap.selectedId) {
-        if (snap.selectedItemKind === 'landtour' && (state.siteContent.landtours || []).some(x => x.id === snap.selectedId)) {
+        if (snap.selectedItemKind === 'landtour' && getDedupedLandtours().some(x => x.id === snap.selectedId)) {
           state.selectedId = snap.selectedId;
           state.selectedItemKind = 'landtour';
         } else if (snap.selectedItemKind === 'inv' && (state.siteContent.inventory || []).some(x => x.id === snap.selectedId)) {
@@ -8606,7 +8751,7 @@ export function createBenchmarkHub(host, opts) {
       }
       draw();
     },
-    getState() { return { tab: state.tab, selectedId: state.selectedId, selectedItemKind: state.selectedItemKind, ticketSelectedId, detailView: state.detailView, q: state.q, province: state.province, market: state.market, compareIds: [...state.compareIds] }; },
+    getState() { return { tab: state.tab, selectedId: state.selectedId, selectedItemKind: state.selectedItemKind, ticketSelectedId, detailView: state.detailView, q: state.q, province: state.province, market: state.market, slideIndex: state.slideIndex, compareIds: [...state.compareIds] }; },
     clearCache() { state.detailCache.clear(); state.mediaCache.clear(); state.ticketMirrorCache.clear(); },
     redraw: draw
   };
