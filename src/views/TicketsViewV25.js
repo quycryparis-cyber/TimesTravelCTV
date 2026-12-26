@@ -1,12 +1,15 @@
-/* TimesTravelCTV v6.10.6 (T25-M02) — Sidecar CTV-Pure Tickets View (M02-01..M02-04)
+/* TimesTravelCTV v6.11.4 (T27-M03) — Sidecar CTV-Pure Tickets View (M02-01..M02-04 + T27-M03)
  * - Strictly CTV-pure: ZERO imports from src/views/ops/* or VisualEditor, ZERO Unicode Emoji, ZERO external CDN
- * - Mobile (M02-01, M02-02, M02-04): compact header, 1-line contact bar, 1-row Search + Date (dd/mm/yyyy, * no-wrap),
- *   4 dynamic group chips (Tất cả / Sa Pa / Sun World / VinWonders via computeTicketChipCounts, 0 horizontal scroll),
- *   pastel pink 1-row Cộng lãi/vé bar with Mức popover (0..+200k), focused park detail with inline Chi tiết -> Thu gọn
- * - Desktop (M02-03): 1-row controls (Search + Date + Cộng lãi/vé + inline presets), 1-line contact, 2-col Master-Detail
- * - Inline Chi tiết ([2.2 A]): verbatim resolveTicketRowDetailNote(row) right below that ticket row (0 modal, 0 re-render,
- *   0 auto-scroll, preserves qty/date/markup/cart); empty row shows "Không có ghi chú riêng" + link to Điều kiện / Ghi chú chung
- * - Cart summary bar strictly hidden when totalQty === 0; 0 markup on FREE rows, 0 fake 0đ on unpriced rows, 0 NET exposure
+ * - Anti-race mirror hydration: tk.prices is primary when present; mirrorRowsCache only hydrates empty parks;
+ *   every row evaluated via evaluateTicketRowAvailability(row, useDateIso, todayIso)
+ * - Role-gated expired filter ([3.1 B]): CTV / ctv_pilot / accountant / viewer / guest get 0-DOM expired rows,
+ *   0-DOM 100%-expired parks, and 0-DOM expired toggle; verified internal staff get read-only toggle
+ *   [data-tt-tkv25-expired-toggle="1"] (default OFF, hard-disabled +/- when ON, immutable 4-chip counts)
+ * - Closed-season guard ([3.2]): changing Ngày sử dụng * into blackoutMonths preserves qty, excludes from total,
+ *   renders red alert + "Gỡ vé tạm đóng", and locks "+ Thêm vào giỏ hàng" & "Xem trước & Hỏi Sales"
+ * - Mobile IMG_01 & IMG_02: stretched equal-height Search + Date row (single-line "Ngày sử dụng *"),
+ *   direct inline Cộng lãi/vé presets (0 / +20k / +50k / +100k / +200k without Mức popover),
+ *   compact bottom cart bar toggling doc.body.classList('tt-has-bottom-bar') to clear #tt-ve-fab
  */
 
 import { normalize, viDate, CLOSING } from '../PortalData.js';
@@ -15,6 +18,8 @@ import { formatVndDot, MARKUP_PRESETS_TICKET, mountCurrencyMarkupInput } from '.
 import { buildCanonicalProductUrl } from '../utils/ProductShareLinks.js';
 import { normalizeSheetMirrorPayload, renderMirrorTextBlock } from '../utils/sheetMirrorRenderer.js';
 import {
+  getTodayIsoVn,
+  evaluateTicketRowAvailability,
   pickTicketCardFromPrice,
   extractTicketPriceRowsFromMirror,
   computeTicketCartSummary,
@@ -30,10 +35,73 @@ import { addServiceToSharedCart, resolveServiceCartScopeKey } from './ServiceCar
 
 export const TICKET_CHIP_GROUPS = Object.freeze(['', 'Sa Pa', 'Sun World', 'VinWonders']);
 export const TICKET_V25_EMPTY_NOTE_LABEL = 'Không có ghi chú riêng';
+export const TICKET_V25_EXPIRED_LABEL = 'Hết hiệu lực — Không bán giá cũ';
+export const TICKET_V25_EXPIRED_TOGGLE_LABEL = 'Hiện vé hết hạn để cập nhật giá';
+
+const NON_INTERNAL_ROLES = new Set([
+  'ctv', 'ctv_pilot', 'pilot_ctv', 'accountant', 'ke_toan', 'ketoan', 'viewer', 'guest', 'customer', 'client'
+]);
+const INTERNAL_STAFF_ROLES = new Set([
+  'founder', 'admin', 'superadmin', 'super_admin',
+  'product', 'product_staff', 'ops_product',
+  'sales', 'sales_staff', 'manager', 'director', 'ops', 'ops_staff', 'staff', 'internal'
+]);
 
 const TICKET_CONTACT_NAME = 'Mr. Phùng Đức Toàn';
 const TICKET_CONTACT_PHONE_DISPLAY = '0348.191.188';
 const TICKET_CONTACT_PHONE_RAW = '0348191188';
+
+function readSessionPilotPersona() {
+  try {
+    return String(globalThis?.sessionStorage?.getItem?.('tt_ops_pilot_persona') || '').trim().toLowerCase();
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
+ * T27-M03 [3.1 B]: Strict fail-closed role gate for read-only expired tickets toggle.
+ * - Returns false for ctv, ctv_pilot, accountant, viewer, guest (including impersonated pilotPersona).
+ * - Returns true only for verified internal staff (founder, admin, superadmin, product, sales, manager, ops)
+ *   or canWriteContent() === true when NOT impersonated as a non-internal persona.
+ */
+export function canViewExpiredTicketsInternal(ctxOrOpts = {}) {
+  const src = ctxOrOpts && typeof ctxOrOpts === 'object' ? ctxOrOpts : {};
+  const opts = src.opts && typeof src.opts === 'object' ? src.opts : src;
+
+  const explicitPersona = src.pilotPersona !== undefined
+    ? src.pilotPersona
+    : (opts.pilotPersona !== undefined
+      ? opts.pilotPersona
+      : (typeof opts.getPilotPersona === 'function'
+        ? opts.getPilotPersona()
+        : (typeof src.getPilotPersona === 'function' ? src.getPilotPersona() : '')));
+  const persona = String(explicitPersona || readSessionPilotPersona() || '').trim().toLowerCase();
+  if (persona) {
+    if (NON_INTERNAL_ROLES.has(persona)) return false;
+    return INTERNAL_STAFF_ROLES.has(persona);
+  }
+
+  const user = src.user
+    || (typeof opts.getUser === 'function' ? opts.getUser() : null)
+    || opts.user
+    || (typeof src.getEffectiveUser === 'function' ? src.getEffectiveUser() : null)
+    || null;
+  const userRole = String(user?.staffRole || user?.role || user?.userRole || user?.persona || '').trim().toLowerCase();
+  if (userRole && NON_INTERNAL_ROLES.has(userRole)) return false;
+  if (user && (user.isSuperAdmin === true || user.isAdmin === true || user.isStaff === true)) return true;
+  if (userRole && INTERNAL_STAFF_ROLES.has(userRole)) return true;
+
+  const isStaffFlag = typeof opts.isStaff === 'function' ? Boolean(opts.isStaff()) : opts.isStaff === true;
+  if (isStaffFlag) return true;
+
+  const canWrite = typeof src.canWriteContent === 'function'
+    ? Boolean(src.canWriteContent())
+    : (typeof opts.canWriteContent === 'function' ? Boolean(opts.canWriteContent()) : opts.canWriteContent === true);
+  if (canWrite) return true;
+
+  return false;
+}
 
 export function formatTicketDateDisplayVi(isoDate) {
   const raw = String(isoDate || '').trim();
@@ -43,28 +111,42 @@ export function formatTicketDateDisplayVi(isoDate) {
   return String(viDate(raw) || raw).trim();
 }
 
-export function filterTicketsForV25(tickets = [], { query = '', chipGroup = '', getRowsForPark = null, ticketMirrorCache = null } = {}) {
+export function filterTicketsForV25(tickets = [], {
+  query = '',
+  chipGroup = '',
+  getRowsForPark = null,
+  ticketMirrorCache = null,
+  includeExpired = false,
+  todayIso = getTodayIsoVn(),
+  useDateIso = ''
+} = {}) {
   const list = Array.isArray(tickets) ? tickets : [];
   const qk = normalize(query || '');
   const grp = String(chipGroup || '').trim();
 
   return list.filter((t) => {
     if (!t || t.active === false || isTicketHeaderRowTitle(t.title || '')) return false;
-    const parkRows = typeof getRowsForPark === 'function'
+    const rawRows = typeof getRowsForPark === 'function'
       ? getRowsForPark(t)
       : (Array.isArray(t.prices) ? t.prices : []);
+    const activeRows = rawRows.filter((r) => !evaluateTicketRowAvailability(r, useDateIso, todayIso).isExpired);
+    const visibleRows = includeExpired ? rawRows : activeRows;
+
     const mirrorFinishedEmpty = ticketMirrorCache && ticketMirrorCache.has(t.id)
       && ticketMirrorCache.get(t.id) !== null
-      && parkRows.length === 0;
+      && rawRows.length === 0;
     if (mirrorFinishedEmpty) return false;
-    if (parkRows.length === 0 && !t.mirrorDocId) return false;
+    if (rawRows.length === 0 && !t.mirrorDocId) return false;
+    // T27-M03 [3.1 B]: Hide park completely when 100% of its rows are expired and includeExpired is false
+    if (rawRows.length > 0 && visibleRows.length === 0) return false;
+
     if (grp && classifyTicketChipGroup(t) !== grp) return false;
     if (qk) {
       const hay = normalize([
         t.title,
         t.destination,
         t.shortDesc,
-        ...(Array.isArray(parkRows) ? parkRows.map((p) => p?.label) : [])
+        ...(Array.isArray(visibleRows) ? visibleRows.map((p) => p?.label) : [])
       ].filter(Boolean).join(' '));
       if (!hay.includes(qk)) return false;
     }
@@ -167,14 +249,56 @@ export function renderTicketsViewV25(rightPane, ctx) {
   overviewChrome.append(contactBar, makeDynAnchor('tickets:after-callout'));
 
   const normalizedTickets = getNormalizedTickets();
-  const chipCounts = computeTicketChipCounts(normalizedTickets);
+  const isInternalStaff = canViewExpiredTicketsInternal({ ...ctx, opts });
+  if (!isInternalStaff) {
+    ticketState.showExpiredForStaff = false;
+  } else if (typeof ticketState.showExpiredForStaff !== 'boolean') {
+    ticketState.showExpiredForStaff = false;
+  }
 
-  const getTicketRowsForPark = (tk) => {
+  const resolveTodayIso = () => String(
+    ctx.todayIso
+    || opts.todayIso
+    || (typeof opts.getTodayIso === 'function' ? opts.getTodayIso() : '')
+    || ''
+  ).trim() || getTodayIsoVn();
+
+  const setBodyBottomBarClass = (isOpen) => {
+    try {
+      doc?.body?.classList?.toggle('tt-has-bottom-bar', Boolean(isOpen));
+    } catch (_) {}
+  };
+  detachImg.push(() => setBodyBottomBarClass(false));
+
+  // T27-M03: Prioritize tk.prices over mirrorRowsCache to prevent 300ms mirror hydration from resurrecting expired rows
+  const getRawRowsForPark = (tk) => {
     if (!tk) return [];
+    if (Array.isArray(tk.prices) && tk.prices.length) return tk.prices;
     const cached = ticketState.mirrorRowsCache.get(tk.id);
     if (Array.isArray(cached) && cached.length) return cached;
-    return Array.isArray(tk.prices) ? tk.prices : [];
+    return [];
   };
+
+  const getTicketRowsForPark = (tk, { includeExpired = false, useDateIso = '' } = {}) => {
+    const todayIso = resolveTodayIso();
+    const rawRows = getRawRowsForPark(tk);
+    if (includeExpired) return rawRows;
+    return rawRows.filter((row) => !evaluateTicketRowAvailability(row, useDateIso, todayIso).isExpired);
+  };
+
+  // 4 group chip counts are computed strictly from active (non-100%-expired) parks and NEVER change when staff toggles expired view
+  const computeActiveChipCounts = () => {
+    const todayIso = resolveTodayIso();
+    const activeParks = filterTicketsForV25(normalizedTickets, {
+      getRowsForPark: getRawRowsForPark,
+      ticketMirrorCache: state.ticketMirrorCache,
+      includeExpired: false,
+      todayIso
+    });
+    return computeTicketChipCounts(activeParks);
+  };
+  const chipCounts = computeActiveChipCounts();
+  let renderedRowControllers = [];
 
   const makeCartKey = (parkId, row, idx) => `${String(parkId || '')}::${String(row.group || '')}::${String(row.label || '')}::${idx}`;
 
@@ -259,16 +383,17 @@ export function renderTicketsViewV25(rightPane, ctx) {
   const tkToolbar = el('div', undefined, 'tt-tkv2-toolbar tt-tkv25-toolbar p4input');
   const controlsRow = el('div', undefined, 'tt-tkv25-controls-row');
 
-  const tkTopRow = el('div', undefined, 'tt-tkv2-search-date-row tt-tkv25-search-date-row');
+  const tkTopRow = el('div', undefined, 'tt-tkv2-search-date-row tt-tkv25-search-date-row tt-t27-tk-search-date-row');
   tkTopRow.setAttribute('data-tt-tkv2-search-date-row', '1');
   tkTopRow.style.display = 'flex';
   tkTopRow.style.flexWrap = 'nowrap';
-  tkTopRow.style.alignItems = 'flex-end';
+  tkTopRow.style.alignItems = 'stretch';
   tkTopRow.style.gap = '8px';
 
   const tkSearchCol = el('div', undefined, 'tt-tkv2-search-col tt-tkv25-search-col');
   tkSearchCol.style.flex = '1.6 1 0';
   tkSearchCol.style.minWidth = '0';
+  tkSearchCol.style.display = 'flex';
   const tkSearchIn = el('input', undefined, 'tt-tkv2-search tt-ticket-search tt-tkv25-search');
   tkSearchIn.type = 'search';
   tkSearchIn.placeholder = 'Tìm khu vui chơi...';
@@ -280,9 +405,12 @@ export function renderTicketsViewV25(rightPane, ctx) {
   tkDateCol.setAttribute('data-tt-tkv2-top-date-field', '1');
   tkDateCol.style.flex = '1 1 0';
   tkDateCol.style.minWidth = '124px';
+  tkDateCol.style.display = 'flex';
   const tkDateBox = el('div', undefined, 'tt-tkv25-date-box');
+  tkDateBox.style.width = '100%';
   const tkDateLbl = el('label', undefined, 'tt-tkv2-top-date-lbl tt-tkv25-date-lbl');
   tkDateLbl.setAttribute('for', 'tt-tkv2-global-use-date');
+  tkDateLbl.style.whiteSpace = 'nowrap';
   tkDateLbl.append(doc.createTextNode('Ngày sử dụng '), el('span', '*', 'tt-req-star'));
 
   const tkDateValueLine = el('div', undefined, 'tt-tkv25-date-val-line');
@@ -329,11 +457,51 @@ export function renderTicketsViewV25(rightPane, ctx) {
     }
   };
 
+  const refreshRowAvailabilityInPlace = () => {
+    const todayIso = resolveTodayIso();
+    for (const ctrl of renderedRowControllers) {
+      const activeUseDate = ticketState.parkUseDate.get(ctrl.parkId) || ticketState.globalUseDate || '';
+      const avail = evaluateTicketRowAvailability(ctrl.pr, activeUseDate, todayIso);
+      const isExp = Boolean(ctrl.isExpiredToday || avail.isExpired);
+      const isClosed = Boolean(!isExp && avail.isClosedSeason);
+      const curItem = ticketState.cart.get(ctrl.cartKey);
+      const curQty = curItem ? curItem.qty : 0;
+
+      ctrl.rowEl.classList.toggle('is-expired', isExp);
+      ctrl.rowEl.classList.toggle('tt-tkv25-row-expired', isExp);
+      ctrl.rowEl.classList.toggle('is-closed-season', isClosed);
+      ctrl.rowEl.classList.toggle('tt-tkv25-row-closed', isClosed);
+      ctrl.rowEl.classList.toggle('selected', curQty > 0);
+      if (isExp) ctrl.rowEl.setAttribute('data-tt-tkv25-row-expired', '1');
+      else ctrl.rowEl.removeAttribute('data-tt-tkv25-row-expired');
+      if (isClosed) ctrl.rowEl.setAttribute('data-tt-tkv25-row-closed', '1');
+      else ctrl.rowEl.removeAttribute('data-tt-tkv25-row-closed');
+
+      ctrl.qtyValEl.textContent = String(curQty);
+      ctrl.minusBtn.disabled = isExp || curQty <= 0;
+      ctrl.plusBtn.disabled = isExp || isClosed;
+
+      if (ctrl.availAlertEl) {
+        if (isClosed) {
+          ctrl.availAlertEl.textContent = avail.reason || 'Tạm đóng theo giai đoạn — Liên hệ Sales.';
+          ctrl.availAlertEl.hidden = false;
+        } else if (!ctrl.isExpiredToday && avail.isExpired) {
+          ctrl.availAlertEl.textContent = avail.reason || TICKET_V25_EXPIRED_LABEL;
+          ctrl.availAlertEl.hidden = false;
+        } else {
+          ctrl.availAlertEl.textContent = '';
+          ctrl.availAlertEl.hidden = true;
+        }
+      }
+    }
+  };
+
   const syncGlobalTicketDate = (nextDateRaw) => {
     const nextDate = String(nextDateRaw || '').trim();
     ticketState.globalUseDate = nextDate;
     if (tkGlobalDateIn.value !== nextDate) tkGlobalDateIn.value = nextDate;
     updateAllDateDisplays(nextDate);
+    // T27-M03 [3.2]: Keep 100% selected qty intact when changing useDate (never silently delete)
     for (const item of ticketState.cart.values()) {
       item.useDate = nextDate;
       if (item.parkId) ticketState.parkUseDate.set(item.parkId, nextDate);
@@ -343,7 +511,12 @@ export function renderTicketsViewV25(rightPane, ctx) {
       if (parkDateIn.value !== nextDate) parkDateIn.value = nextDate;
     }
     if (nextDate) clearTicketDateRemind();
-    renderCartBar();
+    refreshRowAvailabilityInPlace();
+    if (ticketState.showPreview) {
+      renderPreviewMode();
+    } else {
+      renderCartBar();
+    }
   };
   tkGlobalDateIn.onchange = () => syncGlobalTicketDate(tkGlobalDateIn.value);
   tkGlobalDateIn.oninput = () => syncGlobalTicketDate(tkGlobalDateIn.value);
@@ -382,21 +555,18 @@ export function renderTicketsViewV25(rightPane, ctx) {
     return false;
   };
 
-  // 4. Pastel Pink Single-Row Markup Bar (Mobile: Mức popover; Desktop: 5 inline quick chips)
-  const mkBar = el('div', undefined, 'tt-markup-bar tt-markup-compact tt-tkv2-markup tt-tkv25-markup');
+  // 4. Pastel Pink Direct Inline Markup Bar (T27-M03 IMG_01: 0đ default, manual input, -/+, 5 direct quick chips — NO Mức popover)
+  const mkBar = el('div', undefined, 'tt-markup-bar tt-markup-compact tt-tkv2-markup tt-tkv25-markup tt-tkv25-markup-direct tt-t27-tk-markup');
   mkBar.setAttribute('data-tt-tkv25-markup-bar', '1');
-  const mkRow = el('div', undefined, 'tt-markup-row tt-tkv25-markup-row');
+  mkBar.setAttribute('data-tt-tkv25-direct-presets', '1');
+  const mkRow = el('div', undefined, 'tt-markup-row tt-tkv25-markup-row tt-tkv25-markup-row-direct');
+  mkRow.style.flexWrap = 'wrap';
 
   const mkLblGroup = el('span', undefined, 'tt-tkv25-markup-lbl-group');
   const mkLblEl = el('span', 'Cộng lãi:', 'tt-markup-lbl');
   mkLblEl.setAttribute('data-tt-ticket-markup-label', '1');
   const mkUnitEl = el('span', '/vé', 'tt-markup-unit');
   mkLblGroup.append(mkLblEl, mkUnitEl);
-
-  const closeMarkupPopover = () => {
-    mkBar.classList.remove('is-presets-open');
-    mkPresetsToggleBtn.setAttribute('aria-expanded', 'false');
-  };
 
   const stepTicketMarkup = (direction) => {
     const presets = MARKUP_PRESETS_TICKET;
@@ -420,18 +590,6 @@ export function renderTicketsViewV25(rightPane, ctx) {
   mkIncBtn.setAttribute('aria-label', 'Tăng mức cộng lãi');
   mkIncBtn.setAttribute('data-tt-tk-markup-inc', '1');
 
-  const mkPresetsToggleBtn = el('button', undefined, 'tt-tkv25-presets-btn');
-  mkPresetsToggleBtn.type = 'button';
-  mkPresetsToggleBtn.setAttribute('data-tt-tk-markup-presets-toggle', '1');
-  mkPresetsToggleBtn.setAttribute('aria-expanded', 'false');
-  mkPresetsToggleBtn.append(el('span', 'Mức'), el('span', '▾', 'tt-tkv25-presets-caret'));
-  mkPresetsToggleBtn.onclick = (ev) => {
-    ev.stopPropagation();
-    const nextOpen = !mkBar.classList.contains('is-presets-open');
-    mkBar.classList.toggle('is-presets-open', nextOpen);
-    mkPresetsToggleBtn.setAttribute('aria-expanded', String(nextOpen));
-  };
-
   const tkCmiHost = el('div', undefined, 'tt-markup-cmi-host tt-tkv25-cmi-host');
   const tkCmi = mountCurrencyMarkupInput(tkCmiHost, {
     doc,
@@ -442,55 +600,41 @@ export function renderTicketsViewV25(rightPane, ctx) {
     ariaLabel: 'Cộng lãi vé vui chơi',
     onChange: (nextVal) => {
       ticketState.markup = Math.max(0, Number(nextVal || 0));
-      closeMarkupPopover();
       refreshPricesInPlace();
     }
   });
-  // Ensure clicking a preset chip inside the mobile popover closes it even if same value re-selected
-  for (const chip of tkCmiHost.querySelectorAll('[data-cmi-chip]')) {
-    chip.addEventListener('click', () => closeMarkupPopover());
-  }
-  const onDocClickClosePopover = (ev) => {
-    if (mkBar.classList.contains('is-presets-open') && !mkBar.contains(ev.target)) {
-      closeMarkupPopover();
-    }
-    for (const openMini of sec.querySelectorAll('.tt-tkv25-detail-markup-box.is-presets-open')) {
-      if (!openMini.contains(ev.target)) {
-        openMini.classList.remove('is-presets-open');
-        const tBtn = openMini.querySelector('[data-tt-tkv25-detail-presets-toggle]');
-        if (tBtn) tBtn.setAttribute('aria-expanded', 'false');
-      }
-    }
-  };
-  doc.addEventListener('click', onDocClickClosePopover);
   detachImg.push(() => {
     tkCmi.destroy();
-    doc.removeEventListener('click', onDocClickClosePopover);
   });
 
-  // Separate .tt-cmi-presets into an explicit popover/inline slot inside mkBar so stepper order is [-][input][+][Mức][presets]
+  // Render 5 direct quick preset chips directly visible (0 / +20k / +50k / +100k / +200k) without Mức popover
   const cmiPresetsEl = tkCmiHost.querySelector('[data-tt-cmi-presets="1"]');
   const mkInputCluster = el('div', undefined, 'tt-tkv25-markup-cluster');
-  mkInputCluster.append(mkDecBtn, tkCmiHost, mkIncBtn, mkPresetsToggleBtn);
+  mkInputCluster.append(mkDecBtn, tkCmiHost, mkIncBtn);
   mkRow.append(mkLblGroup, mkInputCluster);
   if (cmiPresetsEl) {
-    cmiPresetsEl.classList.add('tt-tkv25-presets-panel');
-    cmiPresetsEl.setAttribute('data-tt-tkv25-presets-panel', '1');
+    cmiPresetsEl.className = 'tt-cmi-presets tt-tkv25-presets-direct';
+    cmiPresetsEl.setAttribute('data-tt-tkv25-presets-direct', '1');
+    cmiPresetsEl.style.display = 'flex';
+    cmiPresetsEl.style.flexWrap = 'wrap';
+    cmiPresetsEl.style.alignItems = 'center';
+    cmiPresetsEl.style.gap = '5px';
     mkRow.append(cmiPresetsEl);
   }
   mkBar.append(mkRow);
 
-  // 5. 4 Dynamic Group Chips (Tất cả / Sa Pa / Sun World / VinWonders) + Summary Count Row
+  // 5. 4 Dynamic Group Chips (Tất cả / Sa Pa / Sun World / VinWonders) + Summary Count Row (+ Staff-only Expired Toggle)
   const chipsRow = el('div', undefined, 'tt-tkv25-chips-summary-row');
   const destBar = el('div', undefined, 'tt-tkv2-dest-bar tt-tkv25-chip-bar');
   destBar.setAttribute('data-tt-tkv2-dest-bar', '1');
   const renderDestPills = () => {
+    const activeChipCounts = computeActiveChipCounts();
     destBar.replaceChildren();
     const chipSpecs = [
-      { key: '', label: `Tất cả (${chipCounts.all})` },
-      { key: 'Sa Pa', label: `Sa Pa (${chipCounts['Sa Pa']})` },
-      { key: 'Sun World', label: `Sun World (${chipCounts['Sun World']})` },
-      { key: 'VinWonders', label: `VinWonders (${chipCounts.VinWonders})` }
+      { key: '', label: `Tất cả (${activeChipCounts.all})` },
+      { key: 'Sa Pa', label: `Sa Pa (${activeChipCounts['Sa Pa']})` },
+      { key: 'Sun World', label: `Sun World (${activeChipCounts['Sun World']})` },
+      { key: 'VinWonders', label: `VinWonders (${activeChipCounts.VinWonders})` }
     ];
     for (const sp of chipSpecs) {
       const isActive = String(ticketState.chipGroup || '') === sp.key;
@@ -508,6 +652,30 @@ export function renderTicketsViewV25(rightPane, ctx) {
 
   const filterSummary = el('p', '', 'p4note tt-ticket-filter-summary tt-tkv25-count-lbl');
   chipsRow.append(destBar, filterSummary);
+
+  // T27-M03 [3.1 B]: Read-only expired tickets toggle strictly for verified internal staff (0-DOM for CTV/ctv_pilot/accountant/viewer/guest)
+  if (isInternalStaff) {
+    const expiredToggleWrap = el('label', undefined, 'tt-tkv25-expired-toggle-wrap');
+    expiredToggleWrap.setAttribute('data-tt-tkv25-expired-toggle-wrap', '1');
+    expiredToggleWrap.style.display = 'inline-flex';
+    expiredToggleWrap.style.alignItems = 'center';
+    expiredToggleWrap.style.gap = '6px';
+    expiredToggleWrap.style.fontSize = '.8rem';
+    expiredToggleWrap.style.fontWeight = '700';
+    expiredToggleWrap.style.color = '#5A6C64';
+    expiredToggleWrap.style.cursor = 'pointer';
+    const expiredToggleIn = el('input', undefined, 'tt-tkv25-expired-toggle-input');
+    expiredToggleIn.type = 'checkbox';
+    expiredToggleIn.checked = Boolean(ticketState.showExpiredForStaff);
+    expiredToggleIn.setAttribute('data-tt-tkv25-expired-toggle', '1');
+    expiredToggleIn.setAttribute('aria-label', TICKET_V25_EXPIRED_TOGGLE_LABEL);
+    expiredToggleIn.onchange = () => {
+      ticketState.showExpiredForStaff = Boolean(expiredToggleIn.checked);
+      renderV2Content();
+    };
+    expiredToggleWrap.append(expiredToggleIn, el('span', TICKET_V25_EXPIRED_TOGGLE_LABEL));
+    chipsRow.append(expiredToggleWrap);
+  }
 
   controlsRow.append(tkTopRow, mkBar);
   tkToolbar.append(controlsRow, dateRemindEl, chipsRow);
@@ -533,10 +701,12 @@ export function renderTicketsViewV25(rightPane, ctx) {
     }
     for (const fromEl of sec.querySelectorAll('[data-tt-tkv2-park-from-base]')) {
       const base = Number(fromEl.getAttribute('data-tt-tkv2-park-from-base') || 0);
-      fromEl.textContent = base > 0 ? `Giá CTV từ ${formatVndDot(base + mk)}` : '';
+      const isExpPark = Boolean(fromEl.closest('[data-tt-tkv25-park-expired="1"]'));
+      fromEl.textContent = base > 0 ? `Giá CTV từ ${formatVndDot(base + mk)}` : (isExpPark ? 'Hết hiệu lực' : '');
     }
     for (const miniVal of sec.querySelectorAll('[data-tt-tkv25-detail-markup-val]')) {
-      miniVal.textContent = formatVndDot(mk);
+      if (miniVal.tagName === 'INPUT') miniVal.value = formatVndDot(mk);
+      else miniVal.textContent = formatVndDot(mk);
     }
     for (const miniChip of sec.querySelectorAll('[data-tt-tkv25-detail-preset]')) {
       const pVal = Number(miniChip.getAttribute('data-tt-tkv25-detail-preset') || 0);
@@ -557,18 +727,65 @@ export function renderTicketsViewV25(rightPane, ctx) {
     Promise.resolve(opts.loadTicketMirror(tk.mirrorDocId)).then((mDoc) => {
       if (!mDoc) return;
       state.ticketMirrorCache.set(tk.id, mDoc);
+      // T27-M03 anti-race condition: NEVER overwrite tk.prices with mirror hydration when tk.prices already has rows
+      if (Array.isArray(tk.prices) && tk.prices.length > 0) return;
       const norm = normalizeSheetMirrorPayload(mDoc?.sheetMirror || mDoc);
       const extracted = extractTicketPriceRowsFromMirror(norm, tk);
       if (extracted.length) {
         ticketState.mirrorRowsCache.set(tk.id, extracted);
+        renderDestPills();
         renderV2Content();
       }
     }).catch(() => {});
   };
 
+  const removeUnavailableCartItems = () => {
+    const todayIso = resolveTodayIso();
+    const affectedParkIds = new Set();
+    for (const [k, item] of [...ticketState.cart.entries()]) {
+      const avail = evaluateTicketRowAvailability(item, item.useDate || ticketState.globalUseDate || '', todayIso);
+      if (avail.isClosedSeason || avail.isExpired) {
+        ticketState.cart.delete(k);
+        if (item.parkId) affectedParkIds.add(item.parkId);
+      }
+    }
+    refreshRowAvailabilityInPlace();
+    for (const pid of affectedParkIds) {
+      const parkObj = normalizedTickets.find((t) => t.id === pid);
+      const parkCardBadge = sec.querySelector(`[data-tt-tkv2-park="${String(pid)}"] [data-tt-tkv25-park-count-badge]`);
+      if (parkCardBadge && parkObj) {
+        const parkTotal = [...ticketState.cart.values()]
+          .filter((x) => x.parkId === pid)
+          .reduce((acc, x) => acc + x.qty, 0);
+        const activeCount = getTicketRowsForPark(parkObj, { includeExpired: false }).length;
+        if (parkTotal > 0) {
+          parkCardBadge.textContent = `Đã chọn ${parkTotal}`;
+          parkCardBadge.className = 'tt-tkv2-park-picked';
+        } else {
+          parkCardBadge.textContent = activeCount > 0 ? `${activeCount} loại vé` : 'Hết hiệu lực';
+          parkCardBadge.className = 'tt-tkv2-park-count';
+        }
+      }
+    }
+    if (ticketState.showPreview) {
+      renderPreviewMode();
+    } else {
+      renderCartBar();
+    }
+  };
+
   const addCurrentCartToSharedCart = (feedbackEl = null, feedbackBtn = null) => {
     if (!requireTicketUseDateOrFocus()) return false;
-    const freshSummary = computeTicketCartSummary([...ticketState.cart.values()], { markup: ticketState.markup });
+    const freshSummary = computeTicketCartSummary([...ticketState.cart.values()], {
+      markup: ticketState.markup,
+      todayIso: resolveTodayIso()
+    });
+    if (freshSummary.hasClosedSeasonBlocked || freshSummary.hasExpiredBlocked) {
+      if (feedbackEl) {
+        feedbackEl.textContent = 'Không thể thêm vào giỏ khi còn vé tạm đóng hoặc hết hiệu lực theo ngày đã chọn.';
+      }
+      return false;
+    }
     if (!freshSummary.lines.length) return false;
     const scopeKey = resolveServiceCartScopeKey(getEffectiveUser?.());
     for (const ln of freshSummary.lines) {
@@ -607,16 +824,18 @@ export function renderTicketsViewV25(rightPane, ctx) {
     return true;
   };
 
-  const buildParkActionButtons = (tk, rows, getParkMirrorNorm) => {
+  const buildParkActionButtons = (tk, sellableRows, getParkMirrorNorm) => {
     const pActs = el('div', undefined, 'p4controls tt-tkv2-park-acts tt-tkv25-park-acts');
     const copyBtn = btn('Sao chép báo giá', () => {
+      const todayIso = resolveTodayIso();
       const parkSelected = [...ticketState.cart.values()].filter((x) => x.parkId === tk.id && x.qty > 0);
       const lines = [`BÁO GIÁ VÉ VUI CHƠI · ${tk.title}`, tk.destination ? `Địa điểm: ${tk.destination}` : ''];
       const parkDate = ticketState.parkUseDate.get(tk.id) || ticketState.globalUseDate || parkSelected.find((x) => x.useDate)?.useDate || '';
       if (parkDate) lines.push(`Ngày sử dụng vé: ${formatTicketDateDisplayVi(parkDate)}`);
       if (parkSelected.length) {
-        const parkSum = computeTicketCartSummary(parkSelected, { markup: ticketState.markup });
+        const parkSum = computeTicketCartSummary(parkSelected, { markup: ticketState.markup, todayIso });
         for (const ln of parkSum.lines) {
+          if (ln.availabilityStatus === 'EXPIRED' || ln.availabilityStatus === 'CLOSED_SEASON') continue;
           const pTxt = ln.priceStatus === 'FREE'
             ? 'Miễn phí (0đ)'
             : (ln.unitCtvPrice !== null ? `${formatVndDot(ln.unitCtvPrice)}/vé` : 'Chờ Sales xác nhận');
@@ -630,7 +849,8 @@ export function renderTicketsViewV25(rightPane, ctx) {
           lines.push(`${parkSum.summaryLabel}: ${formatVndDot(parkSum.confirmedTotal)}`);
         }
       } else {
-        for (const pr of rows) {
+        for (const pr of sellableRows) {
+          if (evaluateTicketRowAvailability(pr, parkDate, todayIso).isExpired) continue;
           const eff = resolveEffectiveCtv(pr);
           const pTxt = eff.priceStatus === 'FREE'
             ? 'Miễn phí (0đ)'
@@ -652,8 +872,16 @@ export function renderTicketsViewV25(rightPane, ctx) {
     }, 'action p4primary tt-tkv25-act-copy');
 
     const pdfBtn = btn('Xuất PDF', () => {
-      const parkSelected = [...ticketState.cart.values()].filter((x) => x.parkId === tk.id && x.qty > 0);
-      const sourceRows = parkSelected.length ? parkSelected : rows;
+      const todayIso = resolveTodayIso();
+      const parkDate = ticketState.parkUseDate.get(tk.id) || ticketState.globalUseDate || '';
+      const parkSelected = [...ticketState.cart.values()].filter((x) => {
+        if (x.parkId !== tk.id || x.qty <= 0) return false;
+        const av = evaluateTicketRowAvailability(x, x.useDate || parkDate, todayIso);
+        return !av.isExpired && !av.isClosedSeason;
+      });
+      const sourceRows = parkSelected.length
+        ? parkSelected
+        : sellableRows.filter((pr) => !evaluateTicketRowAvailability(pr, parkDate, todayIso).isExpired);
       const pdfRows = sourceRows.map((pr) => {
         const eff = resolveEffectiveCtv(pr);
         const qtySuffix = pr.qty > 0 ? ` (×${pr.qty})` : '';
@@ -702,9 +930,13 @@ export function renderTicketsViewV25(rightPane, ctx) {
 
   const renderParkTicketRows = (tk, container, { isMobile = false } = {}) => {
     container.replaceChildren();
+    renderedRowControllers = [];
     ensureMirrorLoaded(tk);
-    const rows = getTicketRowsForPark(tk);
-    const parkNeedsDate = Boolean(tk.requiresUseDate) || rows.some((r) => Boolean(r.requiresUseDate) || detectTicketRequiresUseDate(r));
+    const todayIso = resolveTodayIso();
+    const includeExpiredRows = Boolean(isInternalStaff && ticketState.showExpiredForStaff);
+    const activeRows = getTicketRowsForPark(tk, { includeExpired: false });
+    const rows = getTicketRowsForPark(tk, { includeExpired: includeExpiredRows });
+    const parkNeedsDate = Boolean(tk.requiresUseDate) || activeRows.some((r) => Boolean(r.requiresUseDate) || detectTicketRequiresUseDate(r));
     const getParkMirrorNorm = () => {
       const cm = state.ticketMirrorCache.get(tk.id);
       return cm ? normalizeSheetMirrorPayload(cm?.sheetMirror || cm) : null;
@@ -742,30 +974,31 @@ export function renderTicketsViewV25(rightPane, ctx) {
     }
 
     const parkEyebrowText = isMobile
-      ? `${String(tk.destination || 'VÉ VUI CHƠI').toUpperCase()}${rows.length ? ` · ${rows.length} loại vé` : ''}`
+      ? `${String(tk.destination || 'VÉ VUI CHƠI').toUpperCase()}${activeRows.length ? ` · ${activeRows.length} loại vé` : ''}`
       : String(tk.destination || 'VÉ VUI CHƠI').toUpperCase();
     pInfo.append(
       el('span', parkEyebrowText, 'tt-eyebrow-dark tt-tkv25-park-eyebrow'),
       el('h3', tk.title || 'Bảng giá vé', 'tt-tkv2-park-title tt-tkv25-park-title')
     );
 
-    const pCountRight = el('span', `${rows.length} loại vé`, 'tt-tkv25-park-head-count');
+    const pCountRight = el('span', activeRows.length ? `${activeRows.length} loại vé` : 'Hết hiệu lực', 'tt-tkv25-park-head-count');
     pHead.append(pInfo);
     if (!isMobile) pHead.append(pCountRight);
     container.append(pHead);
 
-    const pActs = buildParkActionButtons(tk, rows, getParkMirrorNorm);
+    const pActs = buildParkActionButtons(tk, activeRows, getParkMirrorNorm);
     if (!isMobile) {
       container.append(pActs);
     }
 
-    // Mobile Detail Compact 2-box bar: Ngày sử dụng * (left) + Pastel pink Cộng lãi/vé (right) — M02-02 / M02-04
+    // Mobile Detail Compact controls: Ngày sử dụng * (1-line nowrap) + Direct Cộng lãi/vé (manual + -/+ + direct chips) — IMG_02
     if (isMobile) {
-      const mobControls = el('div', undefined, 'tt-tkv25-detail-controls');
+      const mobControls = el('div', undefined, 'tt-tkv25-detail-controls tt-t27-detail-controls');
       mobControls.setAttribute('data-tt-tkv25-detail-controls', '1');
 
       const dBox = el('div', undefined, 'tt-tkv25-date-box tt-tkv25-detail-date-box');
       const dLbl = el('span', undefined, 'tt-tkv25-date-lbl');
+      dLbl.style.whiteSpace = 'nowrap';
       dLbl.append(doc.createTextNode('Ngày sử dụng '), el('span', '*', 'tt-req-star'));
       const curDateVal = ticketState.parkUseDate.get(tk.id) || ticketState.globalUseDate || '';
       const dValLine = el('div', undefined, 'tt-tkv25-date-val-line');
@@ -782,40 +1015,44 @@ export function renderTicketsViewV25(rightPane, ctx) {
       dIn.oninput = () => syncGlobalTicketDate(dIn.value);
       dBox.append(dLbl, dValLine, dIn);
 
-      const mBox = el('div', undefined, 'tt-tkv25-detail-markup-box');
+      const mBox = el('div', undefined, 'tt-tkv25-detail-markup-box tt-tkv25-detail-markup-direct');
       mBox.append(el('span', 'Cộng lãi/vé', 'tt-tkv25-detail-markup-lbl'));
       const mLine = el('div', undefined, 'tt-tkv25-detail-markup-line');
       const mDec = btn('−', () => stepTicketMarkup(-1), 'tt-tkv25-mini-step');
       mDec.setAttribute('aria-label', 'Giảm cộng lãi');
-      const mVal = el('strong', formatVndDot(ticketState.markup || 0), 'tt-tkv25-detail-markup-val');
+      const mVal = el('input', undefined, 'tt-tkv25-detail-markup-val');
+      mVal.type = 'text';
+      mVal.inputMode = 'numeric';
+      mVal.value = formatVndDot(ticketState.markup || 0);
+      mVal.setAttribute('aria-label', 'Cộng lãi mỗi vé');
       mVal.setAttribute('data-tt-tkv25-detail-markup-val', '1');
+      mVal.style.width = '84px';
+      mVal.style.textAlign = 'center';
+      mVal.style.border = '0';
+      mVal.style.background = 'transparent';
+      mVal.style.fontWeight = '800';
+      mVal.onchange = () => tkCmi.setValue(mVal.value, { silent: false });
       const mInc = btn('+', () => stepTicketMarkup(1), 'tt-tkv25-mini-step');
       mInc.setAttribute('aria-label', 'Tăng cộng lãi');
-      const mPopToggle = btn('▾', (ev) => {
-        ev.stopPropagation();
-        const nextOpen = !mBox.classList.contains('is-presets-open');
-        mBox.classList.toggle('is-presets-open', nextOpen);
-        mPopToggle.setAttribute('aria-expanded', String(nextOpen));
-      }, 'tt-tkv25-mini-step');
-      mPopToggle.setAttribute('data-tt-tkv25-detail-presets-toggle', '1');
-      mPopToggle.setAttribute('aria-label', 'Chọn mức cộng lãi');
-      mPopToggle.setAttribute('aria-expanded', 'false');
-      mLine.append(mDec, mVal, mInc, mPopToggle);
+      mLine.append(mDec, mVal, mInc);
+      mBox.append(mLine);
 
-      const mPop = el('div', undefined, 'tt-tkv25-detail-presets-popover');
+      const mPresetsDirect = el('div', undefined, 'tt-cmi-presets tt-tkv25-detail-presets-direct');
+      mPresetsDirect.setAttribute('data-tt-tkv25-detail-presets-direct', '1');
+      mPresetsDirect.style.display = 'flex';
+      mPresetsDirect.style.flexWrap = 'wrap';
+      mPresetsDirect.style.gap = '5px';
+      mPresetsDirect.style.gridColumn = '1 / -1';
       for (const pVal of MARKUP_PRESETS_TICKET) {
         const chip = btn(pVal === 0 ? '0đ' : `+${formatVndDot(pVal)}`, (ev) => {
           ev.stopPropagation();
           tkCmi.setValue(pVal, { silent: false });
-          mBox.classList.remove('is-presets-open');
-          mPopToggle.setAttribute('aria-expanded', 'false');
         }, 'tt-cmi-preset-chip' + (ticketState.markup === pVal ? ' is-active' : ''));
         chip.setAttribute('data-tt-tkv25-detail-preset', String(pVal));
         chip.setAttribute('aria-pressed', String(ticketState.markup === pVal));
-        mPop.append(chip);
+        mPresetsDirect.append(chip);
       }
-      mBox.append(mLine, mPop);
-      mobControls.append(dBox, mBox);
+      mobControls.append(dBox, mBox, mPresetsDirect);
       container.append(mobControls);
     } else if (parkNeedsDate) {
       // Desktop: keep a clean synced date hook if park requires useDate
@@ -855,12 +1092,33 @@ export function renderTicketsViewV25(rightPane, ctx) {
         const pubVal = pr.publicPrice !== undefined ? pr.publicPrice : (Number(pr.retailPrice || 0) > 0 ? Number(pr.retailPrice) : null);
         const threshold = pr.audienceThreshold || extractAudienceThreshold(pr.label, pr.condition, `${tk.title || ''} ${tk.parkGroupKey || ''}`);
         const rowNeedsDate = parkNeedsDate || Boolean(pr.requiresUseDate);
+        const activeUseDate = ticketState.parkUseDate.get(tk.id) || ticketState.globalUseDate || '';
+        const availToday = evaluateTicketRowAvailability(pr, '', todayIso);
+        const availCurrent = evaluateTicketRowAvailability(pr, activeUseDate, todayIso);
+        const isExpiredToday = availToday.isExpired;
+        const isRowExpired = isExpiredToday || availCurrent.isExpired;
+        const isRowClosed = !isRowExpired && availCurrent.isClosedSeason;
+
         // [2.2 A]: Verbatim GHI CHÚ resolved strictly per-row via Wave 0 helper
         const rowDetailText = resolveTicketRowDetailNote(pr);
         const isOpen = ticketState.expandedDetails.has(cartKey);
 
-        const rowEl = el('div', undefined, 'tt-tkv2-row tt-tkv25-row' + (curQty > 0 ? ' selected' : ''));
+        const rowClasses = [
+          'tt-tkv2-row',
+          'tt-tkv25-row',
+          curQty > 0 ? 'selected' : '',
+          isRowExpired ? 'is-expired tt-tkv25-row-expired' : '',
+          isRowClosed ? 'is-closed-season tt-tkv25-row-closed' : ''
+        ].filter(Boolean).join(' ');
+        const rowEl = el('div', undefined, rowClasses);
         rowEl.setAttribute('data-tt-tkv2-row', cartKey);
+        if (isRowExpired) {
+          rowEl.setAttribute('data-tt-tkv25-row-expired', '1');
+          rowEl.style.opacity = '0.62';
+        }
+        if (isRowClosed) {
+          rowEl.setAttribute('data-tt-tkv25-row-closed', '1');
+        }
 
         const infoCol = el('div', undefined, 'tt-tkv2-row-info tt-tkv25-row-info');
         const titleLine = el('div', pr.label || 'Giá vé', 'tt-tkv2-row-title tt-tkv25-row-title');
@@ -877,10 +1135,34 @@ export function renderTicketsViewV25(rightPane, ctx) {
         infoCol.append(detailBtn);
 
         const metaLine = el('div', undefined, 'tt-tkv2-row-meta');
+        if (isExpiredToday) {
+          const expTag = el('span', TICKET_V25_EXPIRED_LABEL, 'tt-tkv2-tag warn tt-tkv25-tag-expired');
+          expTag.setAttribute('data-tt-tkv25-expired-badge', '1');
+          metaLine.append(expTag);
+        }
         if (threshold) metaLine.append(el('span', threshold, 'tt-tkv2-tag'));
         if (pr.timeSlot) metaLine.append(el('span', pr.timeSlot, 'tt-tkv2-tag'));
         if (rowNeedsDate) metaLine.append(el('span', 'Theo ngày sử dụng', 'tt-tkv2-tag warn'));
         if (metaLine.childElementCount) infoCol.append(metaLine);
+
+        // Live availability alert (CLOSED_SEASON or expired-by-use-date)
+        const availAlertEl = el('div', '', 'tt-tkv25-row-avail-alert');
+        availAlertEl.setAttribute('data-tt-tkv25-row-avail-alert', cartKey);
+        availAlertEl.setAttribute('role', 'alert');
+        availAlertEl.style.color = '#B91C1C';
+        availAlertEl.style.fontSize = '.78rem';
+        availAlertEl.style.fontWeight = '750';
+        availAlertEl.style.marginTop = '4px';
+        if (isRowClosed) {
+          availAlertEl.textContent = availCurrent.reason || 'Tạm đóng theo giai đoạn — Liên hệ Sales.';
+          availAlertEl.hidden = false;
+        } else if (!isExpiredToday && availCurrent.isExpired) {
+          availAlertEl.textContent = availCurrent.reason || TICKET_V25_EXPIRED_LABEL;
+          availAlertEl.hidden = false;
+        } else {
+          availAlertEl.hidden = true;
+        }
+        infoCol.append(availAlertEl);
 
         // Price pair (CTV vs Công bố) — preserves .tt-ticket-price-pair & data-ticket-price-pair="1"
         const pricePair = el('div', undefined, `tt-tkv2-price-pair ${pricePairClass} tt-tkv25-price-pair`);
@@ -904,6 +1186,13 @@ export function renderTicketsViewV25(rightPane, ctx) {
         // Quantity Stepper
         const qtyCol = el('div', undefined, 'tt-tkv2-qty-ctrl tt-tkv25-qty-ctrl');
         const updateQty = (delta) => {
+          const liveUseDate = ticketState.parkUseDate.get(tk.id) || ticketState.globalUseDate || '';
+          const liveAvail = evaluateTicketRowAvailability(pr, liveUseDate, resolveTodayIso());
+          // T27-M03 [3.1 B]: Hard-lock expired rows (cannot add or mutate cart)
+          if (isExpiredToday || liveAvail.isExpired) return;
+          // T27-M03 [3.2]: Block adding new qty on closed-season rows (decrement allowed to remove)
+          if (delta > 0 && liveAvail.isClosedSeason) return;
+
           const prev = ticketState.cart.get(cartKey);
           const nextQty = Math.max(0, (prev ? prev.qty : 0) + delta);
           if (nextQty <= 0) {
@@ -921,17 +1210,24 @@ export function renderTicketsViewV25(rightPane, ctx) {
               audienceThreshold: threshold,
               condition: rowDetailText,
               detailNote: rowDetailText,
+              applyPeriodRaw: pr.applyPeriodRaw || pr.applyPeriod || '',
+              validFrom: pr.validFrom || availToday.validFrom || '',
+              validTo: pr.validTo || availToday.validTo || '',
+              isExpiredSource: Boolean(pr.isExpiredSource || pr.isExpired),
+              blackoutMonths: Array.isArray(pr.blackoutMonths) && pr.blackoutMonths.length
+                ? [...pr.blackoutMonths]
+                : [...(availToday.blackoutMonths || [])],
               ctvPrice: eff.ctvPrice,
               publicPrice: pubVal,
               priceStatus: eff.priceStatus,
               requiresUseDate: rowNeedsDate,
-              useDate: ticketState.parkUseDate.get(tk.id) || ticketState.globalUseDate || '',
+              useDate: liveUseDate,
               qty: nextQty,
               note: prev?.note || ''
             });
           }
           qtyValEl.textContent = String(nextQty);
-          minusBtn.disabled = nextQty <= 0;
+          minusBtn.disabled = isExpiredToday || liveAvail.isExpired || nextQty <= 0;
           rowEl.classList.toggle('selected', nextQty > 0);
           // Update park badge count on left list card in-place (zero re-render)
           const parkCardBadge = sec.querySelector(`[data-tt-tkv2-park="${String(tk.id || '')}"] [data-tt-tkv25-park-count-badge]`);
@@ -943,7 +1239,7 @@ export function renderTicketsViewV25(rightPane, ctx) {
               parkCardBadge.textContent = `Đã chọn ${parkTotal}`;
               parkCardBadge.className = 'tt-tkv2-park-picked';
             } else {
-              parkCardBadge.textContent = `${rows.length} loại vé`;
+              parkCardBadge.textContent = activeRows.length ? `${activeRows.length} loại vé` : 'Hết hiệu lực';
               parkCardBadge.className = 'tt-tkv2-park-count';
             }
           }
@@ -951,13 +1247,26 @@ export function renderTicketsViewV25(rightPane, ctx) {
         };
         const minusBtn = btn('−', () => updateQty(-1), 'tt-tkv2-qty-btn');
         minusBtn.setAttribute('aria-label', `Giảm số lượng ${pr.label}`);
-        minusBtn.disabled = curQty <= 0;
+        minusBtn.disabled = isRowExpired || curQty <= 0;
         const qtyValEl = el('span', String(curQty), 'tt-tkv2-qty-val');
         qtyValEl.setAttribute('data-tt-tkv2-qty', cartKey);
         const plusBtn = btn('+', () => updateQty(1), 'tt-tkv2-qty-btn');
         plusBtn.setAttribute('aria-label', `Tăng số lượng ${pr.label}`);
         plusBtn.setAttribute('data-tt-tkv2-add', cartKey);
+        plusBtn.disabled = isRowExpired || isRowClosed;
         qtyCol.append(minusBtn, qtyValEl, plusBtn);
+
+        renderedRowControllers.push({
+          parkId: tk.id,
+          pr,
+          cartKey,
+          rowEl,
+          availAlertEl,
+          minusBtn,
+          plusBtn,
+          qtyValEl,
+          isExpiredToday
+        });
 
         // [2.2 A] & M02-04: Inline full-width detail drawer right inside this row (auto height, no modal, no scroll jump)
         const detailBody = el('div', undefined, 'tt-tkv2-detail-body tt-tkv2-row-cond tt-tkv25-detail-body');
@@ -1077,7 +1386,11 @@ export function renderTicketsViewV25(rightPane, ctx) {
     overviewChrome.hidden = false;
     mainHost.replaceChildren();
     cartBarHost.replaceChildren();
-    const summary = computeTicketCartSummary([...ticketState.cart.values()], { markup: ticketState.markup });
+    sec.classList.remove('has-sticky-bar');
+    setBodyBottomBarClass(false);
+    const todayIso = resolveTodayIso();
+    const summary = computeTicketCartSummary([...ticketState.cart.values()], { markup: ticketState.markup, todayIso });
+    const hasBlocked = Boolean(summary.hasClosedSeasonBlocked || summary.hasExpiredBlocked);
     const prevWrap = el('article', undefined, 'p4block tt-tkv2-preview');
     prevWrap.setAttribute('data-tt-tkv2-preview', '1');
 
@@ -1154,9 +1467,13 @@ export function renderTicketsViewV25(rightPane, ctx) {
         desc.append(detEl);
       }
       const priceCol = el('div', undefined, 'tt-tkv2-prev-item-price');
-      const unitLabel = ln.priceStatus === 'FREE'
-        ? 'Miễn phí (0đ)'
-        : (ln.unitCtvPrice !== null ? `${formatVndDot(ln.unitCtvPrice)} × ${ln.qty}` : `Chờ Sales xác nhận × ${ln.qty}`);
+      const unitLabel = ln.availabilityStatus === 'CLOSED_SEASON'
+        ? `Tạm đóng theo ngày chọn × ${ln.qty}`
+        : (ln.availabilityStatus === 'EXPIRED'
+          ? `Hết hiệu lực × ${ln.qty}`
+          : (ln.priceStatus === 'FREE'
+            ? 'Miễn phí (0đ)'
+            : (ln.unitCtvPrice !== null ? `${formatVndDot(ln.unitCtvPrice)} × ${ln.qty}` : `Chờ Sales xác nhận × ${ln.qty}`)));
       priceCol.append(el('strong', unitLabel));
       if (ln.lineTotal !== null) {
         priceCol.append(el('small', formatVndDot(ln.lineTotal), 'p4note'));
@@ -1186,11 +1503,33 @@ export function renderTicketsViewV25(rightPane, ctx) {
     }
     prevWrap.append(linesList);
 
+    if (hasBlocked) {
+      const prevBlockedBox = el('div', undefined, 'tt-tkv25-cart-blocked-alert');
+      prevBlockedBox.setAttribute('data-tt-tkv25-closed-alert', '1');
+      prevBlockedBox.setAttribute('role', 'alert');
+      prevBlockedBox.style.color = '#B91C1C';
+      prevBlockedBox.style.background = '#FEF2F2';
+      prevBlockedBox.style.border = '1px solid #FECACA';
+      prevBlockedBox.style.borderRadius = '10px';
+      prevBlockedBox.style.padding = '8px 10px';
+      prevBlockedBox.style.margin = '8px 0';
+      const blockedMsg = summary.hasClosedSeasonBlocked
+        ? `Có ${summary.blockedUnavailableCount} vé tạm đóng theo ngày đã chọn (đã loại khỏi tổng). Vui lòng đổi ngày hoặc gỡ vé tạm đóng.`
+        : `Có ${summary.blockedUnavailableCount} vé đã hết hiệu lực theo ngày đã chọn (đã loại khỏi tổng).`;
+      prevBlockedBox.append(el('span', blockedMsg));
+      const rmClosedPrevBtn = btn('Gỡ vé tạm đóng', () => removeUnavailableCartItems(), 'action soft tt-tkv25-remove-closed-btn');
+      rmClosedPrevBtn.setAttribute('data-tt-tkv25-remove-closed', '1');
+      prevBlockedBox.append(rmClosedPrevBtn);
+      prevWrap.append(prevBlockedBox);
+    }
+
     const totBox = el('div', undefined, 'tt-tkv2-prev-total');
     totBox.append(el('span', summary.summaryLabel, 'tt-tkv2-summary-lbl'));
     const totalAmtText = summary.missingUseDate
       ? 'Chưa chọn ngày sử dụng'
-      : (summary.hasPriced ? formatVndDot(summary.confirmedTotal) : 'Chờ Sales xác nhận');
+      : (summary.hasPriced
+        ? formatVndDot(summary.confirmedTotal)
+        : (summary.hasClosedSeasonBlocked ? 'Tạm đóng theo ngày chọn' : (summary.hasExpiredBlocked ? 'Hết hiệu lực' : 'Chờ Sales xác nhận')));
     totBox.append(el('strong', totalAmtText, 'tt-tkv2-summary-val'));
     prevWrap.append(totBox);
 
@@ -1199,7 +1538,11 @@ export function renderTicketsViewV25(rightPane, ctx) {
 
     const submitBtn = btn('Gửi yêu cầu', async () => {
       if (ticketState.inquiryInFlight) return;
-      const freshSummary = computeTicketCartSummary([...ticketState.cart.values()], { markup: ticketState.markup });
+      const freshSummary = computeTicketCartSummary([...ticketState.cart.values()], { markup: ticketState.markup, todayIso: resolveTodayIso() });
+      if (freshSummary.hasClosedSeasonBlocked || freshSummary.hasExpiredBlocked) {
+        statusMsg.textContent = 'Vui lòng đổi ngày hoặc gỡ vé tạm đóng / hết hiệu lực trước khi gửi yêu cầu.';
+        return;
+      }
       if (freshSummary.missingUseDate) {
         statusMsg.textContent = 'Vui lòng chọn ngày sử dụng cho các vé yêu cầu ngày trước khi gửi.';
         return;
@@ -1207,7 +1550,7 @@ export function renderTicketsViewV25(rightPane, ctx) {
       for (const item of ticketState.cart.values()) {
         const park = normalizedTickets.find((t) => t.id === item.parkId);
         if (!park) continue;
-        const rows = getTicketRowsForPark(park);
+        const rows = getRawRowsForPark(park);
         const match = rows.find((r) => r.label === item.label && String(r.group || '') === String(item.group || ''));
         if (match) {
           const eff = resolveEffectiveCtv(match);
@@ -1215,7 +1558,11 @@ export function renderTicketsViewV25(rightPane, ctx) {
           item.priceStatus = eff.priceStatus;
         }
       }
-      const verifiedSummary = computeTicketCartSummary([...ticketState.cart.values()], { markup: ticketState.markup });
+      const verifiedSummary = computeTicketCartSummary([...ticketState.cart.values()], { markup: ticketState.markup, todayIso: resolveTodayIso() });
+      if (verifiedSummary.hasClosedSeasonBlocked || verifiedSummary.hasExpiredBlocked) {
+        statusMsg.textContent = 'Vui lòng đổi ngày hoặc gỡ vé tạm đóng / hết hiệu lực trước khi gửi yêu cầu.';
+        return;
+      }
       const message = buildTicketInquiryMessage(verifiedSummary);
       const firstLine = verifiedSummary.lines[0];
       const firstPark = normalizedTickets.find((t) => t.id === firstLine?.parkId) || normalizedTickets[0];
@@ -1288,11 +1635,11 @@ export function renderTicketsViewV25(rightPane, ctx) {
     }, 'action p4primary tt-tkv2-submit-btn');
     submitBtn.setAttribute('data-tt-tkv2-submit', '1');
     submitBtn.setAttribute('data-tt-booking-entry', 'ticket');
-    if (summary.missingUseDate) submitBtn.disabled = true;
+    if (summary.missingUseDate || hasBlocked) submitBtn.disabled = true;
 
     const footActs = el('div', undefined, 'p4controls tt-tkv2-prev-acts');
     const copyPrevBtn = btn('Sao chép báo giá', () => {
-      const freshSummary = computeTicketCartSummary([...ticketState.cart.values()], { markup: ticketState.markup });
+      const freshSummary = computeTicketCartSummary([...ticketState.cart.values()], { markup: ticketState.markup, todayIso: resolveTodayIso() });
       opts.onCopy?.(buildTicketInquiryMessage(freshSummary));
     }, 'action soft');
     copyPrevBtn.setAttribute('data-tt-tkv2-copy-preview', '1');
@@ -1300,6 +1647,10 @@ export function renderTicketsViewV25(rightPane, ctx) {
       addCurrentCartToSharedCart(statusMsg);
     }, 'action soft tt-add-to-cart-btn');
     addTkPrevCartBtn.setAttribute('data-tt-add-to-cart', 'ticket');
+    if (hasBlocked) {
+      addTkPrevCartBtn.disabled = true;
+      addTkPrevCartBtn.setAttribute('aria-disabled', 'true');
+    }
     footActs.append(
       btn('Sửa vé', () => { ticketState.showPreview = false; renderV2Content(); }, 'action soft'),
       copyPrevBtn,
@@ -1314,16 +1665,24 @@ export function renderTicketsViewV25(rightPane, ctx) {
     cartBarHost.replaceChildren();
     if (ticketState.showPreview) {
       sec.classList.remove('has-sticky-bar');
+      setBodyBottomBarClass(false);
       return;
     }
-    const summary = computeTicketCartSummary([...ticketState.cart.values()], { markup: ticketState.markup });
+    const summary = computeTicketCartSummary([...ticketState.cart.values()], {
+      markup: ticketState.markup,
+      todayIso: resolveTodayIso()
+    });
     if (summary.totalQty <= 0) {
       sec.classList.remove('has-sticky-bar');
+      setBodyBottomBarClass(false);
       return;
     }
 
+    const hasBlocked = Boolean(summary.hasClosedSeasonBlocked || summary.hasExpiredBlocked);
     sec.classList.add('has-sticky-bar');
-    const bar = el('div', undefined, 'tt-tkv2-cart-bar tt-ticket-sticky-bar tt-tkv25-cart-bar');
+    setBodyBottomBarClass(true);
+
+    const bar = el('div', undefined, 'tt-tkv2-cart-bar tt-ticket-sticky-bar tt-tkv25-cart-bar tt-t27-compact-cart-bar' + (hasBlocked ? ' is-blocked' : ''));
     bar.setAttribute('data-tt-tkv2-cart-bar', '1');
     bar.setAttribute('data-ticket-sticky-bar', '1');
     bar.style.position = 'fixed';
@@ -1331,27 +1690,69 @@ export function renderTicketsViewV25(rightPane, ctx) {
     bar.style.right = '0';
     bar.style.bottom = '0';
     bar.style.zIndex = '950';
-    bar.style.paddingBottom = 'calc(10px + env(safe-area-inset-bottom, 0px))';
+    bar.style.paddingBottom = 'calc(8px + env(safe-area-inset-bottom, 0px))';
+
+    if (hasBlocked) {
+      const blockedBanner = el('div', undefined, 'tt-tkv25-cart-blocked-alert');
+      blockedBanner.setAttribute('data-tt-tkv25-closed-alert', '1');
+      blockedBanner.setAttribute('role', 'alert');
+      blockedBanner.style.display = 'flex';
+      blockedBanner.style.alignItems = 'center';
+      blockedBanner.style.justifyContent = 'space-between';
+      blockedBanner.style.gap = '8px';
+      blockedBanner.style.flexWrap = 'wrap';
+      blockedBanner.style.width = '100%';
+      blockedBanner.style.padding = '6px 10px';
+      blockedBanner.style.borderRadius = '8px';
+      blockedBanner.style.background = '#FEF2F2';
+      blockedBanner.style.border = '1px solid #FECACA';
+      blockedBanner.style.color = '#B91C1C';
+      blockedBanner.style.fontSize = '.8rem';
+      blockedBanner.style.fontWeight = '750';
+      const msgText = summary.hasClosedSeasonBlocked
+        ? `Có ${summary.blockedUnavailableCount} vé tạm đóng theo ngày đã chọn (đã loại khỏi tổng, vẫn giữ số lượng).`
+        : `Có ${summary.blockedUnavailableCount} vé hết hiệu lực theo ngày đã chọn (đã loại khỏi tổng).`;
+      blockedBanner.append(el('span', msgText));
+      const removeClosedBtn = btn('Gỡ vé tạm đóng', () => removeUnavailableCartItems(), 'action soft tt-tkv25-remove-closed-btn');
+      removeClosedBtn.setAttribute('data-tt-tkv25-remove-closed', '1');
+      blockedBanner.append(removeClosedBtn);
+      bar.append(blockedBanner);
+    }
 
     const leftInfo = el('div', undefined, 'tt-tkv2-cart-info');
+    const totalValueTxt = summary.missingUseDate
+      ? 'Chọn ngày sử dụng'
+      : (summary.hasPriced
+        ? formatVndDot(summary.confirmedTotal)
+        : (summary.hasClosedSeasonBlocked
+          ? 'Tạm đóng theo ngày chọn'
+          : (summary.hasExpiredBlocked ? 'Hết hiệu lực' : 'Chờ Sales xác nhận')));
     leftInfo.append(
       el('span', `Đã chọn ${summary.totalQty} vé · ${summary.summaryLabel}`, 'tt-tkv2-cart-lbl'),
-      el('strong', summary.missingUseDate
-        ? 'Chọn ngày sử dụng'
-        : (summary.hasPriced ? formatVndDot(summary.confirmedTotal) : 'Chờ Sales xác nhận'), 'tt-tkv2-cart-total')
+      el('strong', totalValueTxt, 'tt-tkv2-cart-total')
     );
 
     const addTkBarCartBtn = btn('+ Thêm vào giỏ hàng', () => {
+      if (hasBlocked) return;
       addCurrentCartToSharedCart(null, addTkBarCartBtn);
     }, 'action p4primary tt-add-to-cart-btn tt-tkv25-add-cart-cta');
     addTkBarCartBtn.setAttribute('data-tt-add-to-cart', 'ticket');
+    if (hasBlocked) {
+      addTkBarCartBtn.disabled = true;
+      addTkBarCartBtn.setAttribute('aria-disabled', 'true');
+    }
 
     const previewBtn = btn('Xem trước & Hỏi Sales', () => {
+      if (hasBlocked) return;
       if (!requireTicketUseDateOrFocus()) return;
       ticketState.showPreview = true;
       renderV2Content();
     }, 'action soft tt-tkv2-open-preview tt-tkv25-preview-cta');
     previewBtn.setAttribute('data-tt-tkv2-open-preview', '1');
+    if (hasBlocked) {
+      previewBtn.disabled = true;
+      previewBtn.setAttribute('aria-disabled', 'true');
+    }
 
     const barActs = el('div', undefined, 'p4controls tt-tkv25-cart-acts');
     barActs.append(addTkBarCartBtn, previewBtn);
@@ -1365,17 +1766,23 @@ export function renderTicketsViewV25(rightPane, ctx) {
       return;
     }
     mainHost.replaceChildren();
+    renderedRowControllers = [];
+    const todayIso = resolveTodayIso();
+    const includeExpired = Boolean(isInternalStaff && ticketState.showExpiredForStaff);
     const items = filterTicketsForV25(normalizedTickets, {
       query: ticketState.query || state.q || '',
       chipGroup: ticketState.chipGroup || '',
-      getRowsForPark: getTicketRowsForPark,
-      ticketMirrorCache: state.ticketMirrorCache
+      getRowsForPark: getRawRowsForPark,
+      ticketMirrorCache: state.ticketMirrorCache,
+      includeExpired,
+      todayIso
     });
 
     const hasFilter = Boolean(ticketState.chipGroup || normalize(ticketState.query || state.q || ''));
+    const activeTotalParks = computeActiveChipCounts().all;
     filterSummary.textContent = hasFilter
-      ? `Đang hiển thị ${items.length} / ${normalizedTickets.length} khu vui chơi${ticketState.chipGroup ? ` · Nhóm: ${ticketState.chipGroup}` : ''}`
-      : `${normalizedTickets.length} khu vui chơi & cáp treo`;
+      ? `Đang hiển thị ${items.length} / ${activeTotalParks} khu vui chơi${ticketState.chipGroup ? ` · Nhóm: ${ticketState.chipGroup}` : ''}`
+      : `${activeTotalParks} khu vui chơi & cáp treo`;
 
     if (!items.length) {
       overviewChrome.hidden = false;
@@ -1406,19 +1813,29 @@ export function renderTicketsViewV25(rightPane, ctx) {
 
     for (const tk of items) {
       const isSelected = Boolean(activePark && activePark.id === tk.id);
-      const parkRows = getTicketRowsForPark(tk);
+      const rawParkRows = getRawRowsForPark(tk);
+      const activeParkRows = getTicketRowsForPark(tk, { includeExpired: false });
+      const isParkAllExpired = rawParkRows.length > 0 && activeParkRows.length === 0;
       const selectedQtyInPark = [...ticketState.cart.values()]
         .filter((x) => x.parkId === tk.id)
         .reduce((acc, x) => acc + x.qty, 0);
 
-      const parkItem = el('article', undefined, 'tt-tkv2-park-card tt-tkv25-park-card' + (isSelected ? ' active' : ''));
+      const parkItem = el(
+        'article',
+        undefined,
+        'tt-tkv2-park-card tt-tkv25-park-card' + (isSelected ? ' active' : '') + (isParkAllExpired ? ' is-expired tt-tkv25-park-expired' : '')
+      );
       parkItem.setAttribute('data-tt-entity-id', String(tk.id || ''));
       parkItem.setAttribute('data-tt-tkv2-park', String(tk.id || ''));
+      if (isParkAllExpired) parkItem.setAttribute('data-tt-tkv25-park-expired', '1');
 
       const parkBtn = el('button', undefined, 'tt-tkv2-park-trigger tt-tkv25-park-trigger');
       parkBtn.type = 'button';
       parkBtn.setAttribute('aria-expanded', String(isSelected));
-      const cardFrom = Number(tk.cardFromPrice || pickTicketCardFromPrice(tk) || 0);
+      // T27-M03: Recompute cardFromPrice strictly from non-expired rows (ignore stale expired cardFromPrice)
+      const cardFrom = rawParkRows.length > 0
+        ? Number(pickTicketCardFromPrice({ ...tk, prices: activeParkRows }, { todayIso }) || 0)
+        : Number(tk.cardFromPrice || 0);
       const groupBadgeLabel = classifyTicketChipGroup(tk) !== 'Khác'
         ? classifyTicketChipGroup(tk)
         : (tk.destination || 'Vé vui chơi');
@@ -1426,7 +1843,7 @@ export function renderTicketsViewV25(rightPane, ctx) {
       const topRow = el('div', undefined, 'tt-tkv2-park-top');
       const countBadge = selectedQtyInPark > 0
         ? el('span', `Đã chọn ${selectedQtyInPark}`, 'tt-tkv2-park-picked')
-        : el('span', parkRows.length ? `${parkRows.length} loại vé` : '', 'tt-tkv2-park-count');
+        : el('span', activeParkRows.length ? `${activeParkRows.length} loại vé` : (isParkAllExpired ? 'Hết hiệu lực' : ''), 'tt-tkv2-park-count');
       countBadge.setAttribute('data-tt-tkv25-park-count-badge', '1');
       topRow.append(
         el('span', groupBadgeLabel, 'tt-tkv2-park-dest'),
@@ -1436,7 +1853,7 @@ export function renderTicketsViewV25(rightPane, ctx) {
       const footRow = el('div', undefined, 'tt-tkv25-park-foot');
       const fromPriceEl = guardPrice(el(
         'span',
-        cardFrom > 0 ? `Giá CTV từ ${formatVndDot(cardFrom + ticketState.markup)}` : '',
+        cardFrom > 0 ? `Giá CTV từ ${formatVndDot(cardFrom + ticketState.markup)}` : (isParkAllExpired ? 'Hết hiệu lực' : ''),
         'tt-tkv2-park-from tt-lt-price tt-tkv25-park-from'
       ));
       fromPriceEl.setAttribute('data-tt-tkv2-park-from-base', String(cardFrom));
