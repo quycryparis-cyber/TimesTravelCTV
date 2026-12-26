@@ -166,7 +166,109 @@ function normalizeEmailListField(raw) {
   return out;
 }
 
-function normalizeRoomLinesInput(rawLines, serviceType = 'hotel', prevRoomLines = []) {
+function formatCanonicalBedConfigLabel(raw, fallback = 'Double') {
+  const norm = normalizeBedType(raw);
+  if (norm === 'twin') return 'Twin';
+  if (norm === 'double') return 'Double';
+  const clean = sanitizeOpsText(raw || '', 24);
+  return clean || fallback;
+}
+
+function normalizeBedConfigsForServer(rawConfigs, targetQty = 0, fallbackBedType = 'Double') {
+  if (!Array.isArray(rawConfigs) || rawConfigs.length === 0) return null;
+  const fallbackBed = formatCanonicalBedConfigLabel(fallbackBedType, 'Double');
+  const rows = [];
+  for (const raw of rawConfigs) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rawQty = Number(raw.qty ?? raw.rooms ?? 1);
+    const qty = Number.isSafeInteger(rawQty) && rawQty >= 1 ? Math.min(99, rawQty) : 1;
+    const bedType = formatCanonicalBedConfigLabel(raw.bedType || raw.bedPreference || '', fallbackBed);
+    const ebRaw = String(raw.extraBed || '').trim().toLowerCase();
+    const extraBed = raw.extraBed === true
+      || ebRaw === 'yes'
+      || ebRaw === 'có'
+      || ebRaw === 'co'
+      || Number(raw.extraBedCount || 0) > 0;
+    rows.push({ qty, bedType, extraBed });
+  }
+  if (!rows.length) return null;
+  const safeTarget = Number.isSafeInteger(Number(targetQty)) && Number(targetQty) >= 1
+    ? Math.floor(Number(targetQty))
+    : rows.reduce((s, r) => s + r.qty, 0);
+  if (safeTarget === 1) {
+    return [{ qty: 1, bedType: rows[0].bedType, extraBed: Boolean(rows[0].extraBed) }];
+  }
+  const sum = rows.reduce((s, r) => s + r.qty, 0);
+  if (sum < safeTarget) {
+    rows[0] = { ...rows[0], qty: rows[0].qty + (safeTarget - sum) };
+  } else if (sum > safeTarget) {
+    let excess = sum - safeTarget;
+    for (let i = rows.length - 1; i >= 0 && excess > 0; i -= 1) {
+      if (rows[i].qty <= excess) {
+        excess -= rows[i].qty;
+        rows.splice(i, 1);
+      } else {
+        rows[i] = { ...rows[i], qty: rows[i].qty - excess };
+        excess = 0;
+      }
+    }
+    if (!rows.length) {
+      rows.push({ qty: safeTarget, bedType: fallbackBed, extraBed: false });
+    }
+  }
+  return rows;
+}
+
+export function validateRoomLinesBedConfigs(rawLines, serviceType = 'hotel') {
+  if (serviceType !== 'hotel' || !Array.isArray(rawLines) || !rawLines.length) {
+    return { ok: true, errors: [] };
+  }
+  const errors = [];
+  rawLines.forEach((line, idx) => {
+    if (!line || typeof line !== 'object' || !Array.isArray(line.bedConfigs) || !line.bedConfigs.length) return;
+    const totalRooms = Math.floor(Number(line.qty ?? line.rooms ?? 0) || 0);
+    if (!Number.isSafeInteger(totalRooms) || totalRooms < 1) {
+      errors.push(`Hạng phòng #${idx + 1}: Tổng số phòng phải tối thiểu là 1.`);
+      return;
+    }
+    let allocated = 0;
+    for (const c of line.bedConfigs) {
+      const q = Number(c?.qty ?? c?.rooms);
+      if (!Number.isSafeInteger(q) || q < 1) {
+        errors.push(`Hạng phòng #${idx + 1}: Số phòng ở mỗi dòng loại giường phải >= 1.`);
+        return;
+      }
+      allocated += q;
+    }
+    if (allocated !== totalRooms) {
+      errors.push(`Hạng phòng #${idx + 1}: Tổng phân bổ giường (${allocated}) chưa khớp tổng số phòng (${totalRooms}).`);
+    }
+  });
+  return { ok: errors.length === 0, errors };
+}
+
+export function formatBedConfigsSummaryViServer(line = {}) {
+  if (!line || typeof line !== 'object') return '';
+  if (Array.isArray(line.bedConfigs) && line.bedConfigs.length > 0) {
+    return line.bedConfigs
+      .filter((c) => c && typeof c === 'object')
+      .map((c) => {
+        const q = Math.max(1, Math.floor(Number(c.qty ?? c.rooms ?? 1) || 1));
+        const bt = formatCanonicalBedConfigLabel(c.bedType || c.bedPreference || '', 'Double');
+        const hasEb = c.extraBed === true || Number(c.extraBedCount || 0) > 0;
+        return `${q} ${bt}${hasEb ? ' (có giường phụ)' : ''}`;
+      })
+      .join(' + ');
+  }
+  const q = Math.max(1, Math.floor(Number(line.qty ?? line.rooms ?? 1) || 1));
+  const rawBt = normalizeBedType(line.bedType || line.bedPreference || '');
+  const bt = rawBt ? formatCanonicalBedConfigLabel(rawBt, 'Double') : '';
+  const hasEb = line.hasExtraBed === true || line.extraBed === true || Number(line.extraBedQty || 0) > 0;
+  if (!bt && !hasEb) return '';
+  return `${q} ${bt || 'Double'}${hasEb ? ' (có giường phụ)' : ''}`;
+}
+
+export function normalizeRoomLinesInput(rawLines, serviceType = 'hotel', prevRoomLines = []) {
   if (!Array.isArray(rawLines)) return [];
   const prevList = Array.isArray(prevRoomLines) ? prevRoomLines : [];
   const defaultHotelBed = normalizeBedType(DEFAULT_ROOM_BED_TYPE);
@@ -189,10 +291,25 @@ function normalizeRoomLinesInput(rawLines, serviceType = 'hotel', prevRoomLines 
         preservedBed = normalizeBedType(matchedPrev.bedType || matchedPrev.bedPreference || '');
       }
     }
-    const bedType = explicitBed || preservedBed || (serviceType === 'hotel' ? defaultHotelBed : '');
-    const explicitExtraBedOff = src.hasExtraBed === false;
-    const hasExtraBed = !explicitExtraBedOff && (src.hasExtraBed === true || Number(src.extraBedQty || 0) > 0);
-    const extraBedQty = hasExtraBed ? Math.max(1, Math.min(20, Math.floor(Number(src.extraBedQty) || 1))) : 0;
+    const baseBedType = explicitBed || preservedBed || (serviceType === 'hotel' ? defaultHotelBed : '');
+    const normalizedBedConfigs = serviceType === 'hotel' && Array.isArray(src.bedConfigs) && src.bedConfigs.length > 0
+      ? normalizeBedConfigsForServer(src.bedConfigs, qty, baseBedType)
+      : null;
+
+    let bedType = baseBedType;
+    let hasExtraBed = false;
+    let extraBedQty = 0;
+    if (normalizedBedConfigs && normalizedBedConfigs.length > 0) {
+      bedType = normalizeBedType(normalizedBedConfigs[0].bedType) || baseBedType || defaultHotelBed;
+      hasExtraBed = normalizedBedConfigs.some((c) => c.extraBed === true);
+      extraBedQty = hasExtraBed
+        ? Math.min(20, normalizedBedConfigs.reduce((sum, c) => sum + (c.extraBed ? c.qty : 0), 0))
+        : 0;
+    } else {
+      const explicitExtraBedOff = src.hasExtraBed === false;
+      hasExtraBed = !explicitExtraBedOff && (src.hasExtraBed === true || src.extraBed === true || Number(src.extraBedQty || 0) > 0);
+      extraBedQty = hasExtraBed ? Math.max(1, Math.min(20, Math.floor(Number(src.extraBedQty) || 1))) : 0;
+    }
     const manualRoomReason = sanitizeOpsText(src.manualRoomReason || '', 200);
     const isManualRoom = Boolean(src.isManualRoom === true || manualRoomReason);
     const normalized = {
@@ -201,11 +318,15 @@ function normalizeRoomLinesInput(rawLines, serviceType = 'hotel', prevRoomLines 
       label: roomName,
       qty,
       bedType,
+      extraBed: hasExtraBed,
       hasExtraBed,
       extraBedQty,
       isManualRoom,
       manualRoomReason
     };
+    if (normalizedBedConfigs) {
+      normalized.bedConfigs = normalizedBedConfigs;
+    }
     if (serviceType === 'hotel' && src.checkIn !== undefined) {
       normalized.checkIn = normalizeIsoDate(src.checkIn);
     }
@@ -543,19 +664,24 @@ function extractHotelCheckInDatesFromItems(items = []) {
   };
 }
 
-function summarizeRoomLinesForDiff(roomLines = []) {
+export function summarizeRoomLinesForDiff(roomLines = []) {
   return (Array.isArray(roomLines) ? roomLines : []).map((ln) => {
     const name = sanitizeOpsText(ln?.roomName || ln?.label || '', 60);
     const qty = Math.max(0, Number(ln?.qty ?? ln?.rooms ?? 1) || 0);
     const nights = Math.max(1, Number(ln?.nights) || 1);
     const bed = normalizeBedType(ln?.bedType || ln?.bedPreference || '');
-    const eb = (ln?.hasExtraBed === true || Number(ln?.extraBedQty || 0) > 0)
+    const eb = (ln?.hasExtraBed === true || ln?.extraBed === true || Number(ln?.extraBedQty || 0) > 0)
       ? Math.max(1, Math.floor(Number(ln?.extraBedQty) || 1))
       : 0;
+    const bedCfgSig = Array.isArray(ln?.bedConfigs) && ln.bedConfigs.length > 0
+      ? formatBedConfigsSummaryViServer(ln)
+      : '';
     const net = ln?.netStatus === 'missing' || ln?.unitNet === null || ln?.unitNet === undefined || ln?.unitNet === ''
       ? 'Chờ NET'
       : String(Math.round(Number(ln.unitNet) || 0));
-    return `${name}|${qty}|${nights}|${bed}|${eb}|${net}`;
+    return bedCfgSig
+      ? `${name}|${qty}|${nights}|${bed}|${eb}|${net}|cfg:${bedCfgSig}`
+      : `${name}|${qty}|${nights}|${bed}|${eb}|${net}`;
   }).join(';');
 }
 
@@ -635,6 +761,25 @@ function computeCanonicalOrderDiffs({ prevOrder = null, nextOrder = {}, prevItem
     const oldNetLabel = Number(prevIt.netMissingCount || 0) > 0 ? 'Chờ NET' : formatVndOps(prevIt.itemNetTotal || 0);
     const newNetLabel = Number(nextIt.netMissingCount || 0) > 0 ? 'Chờ NET' : formatVndOps(nextIt.itemNetTotal || 0);
     if (oldRoomsSig !== newRoomsSig || oldNetLabel !== newNetLabel) {
+      const oldBedsDesc = (Array.isArray(prevIt.roomLines) ? prevIt.roomLines : [])
+        .map((ln) => {
+          const cfg = formatBedConfigsSummaryViServer(ln);
+          const rn = sanitizeOpsText(ln?.roomName || ln?.label || '', 40);
+          return cfg ? `${rn ? `${rn}: ` : ''}${cfg}` : '';
+        })
+        .filter(Boolean)
+        .join('; ');
+      const newBedsDesc = (Array.isArray(nextIt.roomLines) ? nextIt.roomLines : [])
+        .map((ln) => {
+          const cfg = formatBedConfigsSummaryViServer(ln);
+          const rn = sanitizeOpsText(ln?.roomName || ln?.label || '', 40);
+          return cfg ? `${rn ? `${rn}: ` : ''}${cfg}` : '';
+        })
+        .filter(Boolean)
+        .join('; ');
+      if (oldBedsDesc !== newBedsDesc && (oldBedsDesc || newBedsDesc)) {
+        diffs.push(`Cấu hình giường (${svcLabel}): ${oldBedsDesc || 'Mặc định'} -> ${newBedsDesc || 'Mặc định'}`);
+      }
       diffs.push(`Hạng phòng / NET (${svcLabel}): ${oldNetLabel} -> ${newNetLabel}`);
     }
     const oldScSig = summarizeSurchargesForDiff(prevIt.surcharges);
@@ -1050,6 +1195,15 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
   const rawRoomLines = raw.roomLines !== undefined
     ? (Array.isArray(raw.roomLines) ? raw.roomLines : [])
     : prevRoomLines;
+  if (raw.roomLines !== undefined && serviceType === 'hotel') {
+    const bedCfgCheck = validateRoomLinesBedConfigs(rawRoomLines, serviceType);
+    if (!bedCfgCheck.ok) {
+      throw Object.assign(
+        new Error(bedCfgCheck.errors[0] || 'Tổng phân bổ loại giường chưa khớp tổng số phòng.'),
+        { status: 400, code: 'INVALID_BED_CONFIGS_SUM', extra: { errors: bedCfgCheck.errors } }
+      );
+    }
+  }
   const roomLines = normalizeRoomLinesInput(rawRoomLines, serviceType, prevRoomLines);
   const surcharges = raw.surcharges !== undefined
     ? (Array.isArray(raw.surcharges) ? raw.surcharges : [])

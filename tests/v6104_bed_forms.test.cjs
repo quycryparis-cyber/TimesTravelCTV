@@ -350,54 +350,59 @@ test('v6.10.4 [T24-M03-03] OpsQuickOrderView: 1 -> 2 (split Double/Twin) -> 3 ->
     assert.equal(q('[data-room-bed-summary="true"]').textContent, '2 phòng');
     assert.equal(q('[data-receivable-value="true"]').textContent.trim(), '12.000.000đ');
 
-    // Split 2 Double -> 1 Double + 1 Twin (still 2 rooms, 12.000.000đ)
+    // Split 2 Double -> 1 Double + 1 Twin INSIDE THE SAME SINGLE CATEGORY BLOCK (still 1 category block, 2 rooms, 12.000.000đ)
     click(addBtn0);
-    assert.equal(qa('[data-quick-room-line]').length, 2);
+    assert.equal(qa('[data-quick-room-line]').length, 1, 'stays in 1 single category block');
+    assert.equal(qa('[data-quick-room-line="0"] [data-bed-config-row]').length, 2, '2 bed config sub-rows inside block 0');
     assert.equal(q('[data-room-bed-summary="true"]').textContent, '2 phòng');
     assert.equal(q('[data-receivable-value="true"]').textContent.trim(), '12.000.000đ');
-    const grpTotalInp = q('[data-field="bedSplitGroupTotal"]');
-    assert.ok(grpTotalInp, 'group total input rendered for active split group');
-    assert.equal(grpTotalInp.value, '2');
+    assert.equal(addBtn0.hidden, true, 'hidden when all 2 rooms are already allocated across 2 sub-rows');
 
-    // Step 2 -> 3 rooms via group total input -> 2 Double + 1 Twin (18.000.000đ)
-    grpTotalInp.value = '3';
-    fire(grpTotalInp, 'input');
-    assert.equal(qa('[data-quick-room-line]').length, 2);
-    assert.equal(q('[data-quick-room-line="0"] [data-field="roomQty"]').value, '2');
-    assert.equal(q('[data-quick-room-line="1"] [data-field="roomQty"]').value, '1');
+    // Step 2 -> 3 rooms via Tổng phòng input -> 2 Double + 1 Twin (18.000.000đ)
+    qty0.value = '3';
+    fire(qty0, 'input');
+    assert.equal(qa('[data-quick-room-line]').length, 1);
+    let subRows = qa('[data-quick-room-line="0"] [data-bed-config-row]');
+    assert.equal(subRows.length, 2);
+    assert.equal(subRows[0].querySelector('[data-bed-field="qty"]').value, '2');
+    assert.equal(subRows[1].querySelector('[data-bed-field="qty"]').value, '1');
+    assert.equal(q('[data-room-bed-summary="true"]').textContent, '3 phòng');
+    assert.equal(q('[data-receivable-value="true"]').textContent.trim(), '18.000.000đ');
+    assert.equal(addBtn0.hidden, false, 'reappears when 3 rooms can be split further');
+
+    // Split again to 3 sub-rows (1 Double + 1 Twin + 1 Double) so 3 -> 2 tests trimming 3rd sub-row, then 2 -> 1 tests collapse
+    click(addBtn0);
+    assert.equal(qa('[data-quick-room-line]').length, 1);
+    assert.equal(qa('[data-quick-room-line="0"] [data-bed-config-row]').length, 3);
     assert.equal(q('[data-room-bed-summary="true"]').textContent, '3 phòng');
     assert.equal(q('[data-receivable-value="true"]').textContent.trim(), '18.000.000đ');
 
-    // Split again to 3 lines (1 Double + 1 Twin + 1 Twin) so 3 -> 2 tests trimming 3rd line, then 2 -> 1 tests collapse
-    click(q('[data-quick-room-line="0"] [data-quick-action="add-bed-row"]'));
-    assert.equal(qa('[data-quick-room-line]').length, 3);
-    assert.equal(q('[data-room-bed-summary="true"]').textContent, '3 phòng');
-    assert.equal(q('[data-receivable-value="true"]').textContent.trim(), '18.000.000đ');
-
-    // Step 3 -> 2 rooms -> trims 3rd line, leaves 1 Double + 1 Twin (12.000.000đ) + non-blocking notice
-    const grp3 = q('[data-field="bedSplitGroupTotal"]');
-    grp3.value = '2';
-    fire(grp3, 'input');
-    assert.equal(qa('[data-quick-room-line]').length, 2);
-    assert.equal(q('[data-quick-room-line="0"] [data-field="bedType"]').value, 'Double');
-    assert.equal(q('[data-quick-room-line="1"] [data-field="bedType"]').value, 'Twin');
+    // Step 3 -> 2 rooms -> trims 3rd sub-row, leaves 1 Double + 1 Twin (12.000.000đ) + non-blocking notice
+    qty0.value = '2';
+    fire(qty0, 'input');
+    assert.equal(qa('[data-quick-room-line]').length, 1);
+    subRows = qa('[data-quick-room-line="0"] [data-bed-config-row]');
+    assert.equal(subRows.length, 2);
+    assert.equal(subRows[0].querySelector('[data-bed-field="bedType"]').value, 'Double');
+    assert.equal(subRows[1].querySelector('[data-bed-field="bedType"]').value, 'Twin');
     assert.equal(q('[data-room-bed-summary="true"]').textContent, '2 phòng');
     assert.equal(q('[data-receivable-value="true"]').textContent.trim(), '12.000.000đ');
     assert.equal(q('[data-bed-split-notice="true"]').hidden, false);
     assert.match(q('[data-bed-split-notice="true"]').textContent, /khớp 2 phòng/);
 
-    // Step 2 -> 1 room -> collapses to 1 line (1 Double), hides "+ Thêm loại giường", 6.000.000đ, notice does NOT block save
-    const grp2 = q('[data-field="bedSplitGroupTotal"]');
-    grp2.value = '1';
-    fire(grp2, 'input');
+    // Step 2 -> 1 room -> collapses to 1 sub-row (1 Double), hides "+ Thêm loại giường", 6.000.000đ, notice does NOT block save
+    qty0.value = '1';
+    fire(qty0, 'input');
     assert.equal(qa('[data-quick-room-line]').length, 1);
-    assert.equal(q('[data-quick-room-line="0"] [data-field="roomQty"]').value, '1');
-    assert.equal(q('[data-quick-room-line="0"] [data-field="bedType"]').value, 'Double');
-    assert.equal(q('[data-quick-room-line="0"] [data-quick-action="add-bed-row"]').hidden, true);
-    assert.equal(q('[data-field="bedSplitGroupTotal"]'), null, 'group total bar removed after collapse');
+    subRows = qa('[data-quick-room-line="0"] [data-bed-config-row]');
+    assert.equal(subRows.length, 1);
+    assert.equal(qty0.value, '1');
+    assert.equal(subRows[0].querySelector('[data-bed-field="qty"]').value, '1');
+    assert.equal(subRows[0].querySelector('[data-bed-field="bedType"]').value, 'Double');
+    assert.equal(addBtn0.hidden, true);
     assert.equal(q('[data-room-bed-summary="true"]').textContent, '1 phòng');
     assert.equal(q('[data-receivable-value="true"]').textContent.trim(), '6.000.000đ');
-    assert.match(q('[data-bed-split-notice="true"]').textContent, /Đã gộp về 1 phòng/);
+    assert.match(q('[data-bed-split-notice="true"]').textContent, /1 phòng/);
 
     // Save succeeds cleanly despite notice (non-blocking)
     click(q('[data-action="save-only"]'));
@@ -408,7 +413,8 @@ test('v6.10.4 [T24-M03-03] OpsQuickOrderView: 1 -> 2 (split Double/Twin) -> 3 ->
     assert.equal(created[0].item.roomLines[0].qty, 1);
     assert.equal(created[0].item.roomLines[0].bedType, 'Double');
     assert.equal(created[0].item.roomLines[0].hasExtraBed, false);
-    assert.ok(toasts.some((t) => t.msg.includes('Đã gộp về 1 phòng')));
+    assert.deepEqual(created[0].item.roomLines[0].bedConfigs, [{ qty: 1, bedType: 'Double', extraBed: false }]);
+    assert.ok(toasts.some((t) => t.msg.includes('1 phòng')));
   });
 });
 
@@ -486,64 +492,67 @@ test('v6.10.4 [T24-M03-04] OpsDetailedOrderView: 1 -> 2 -> 3 -> 2 -> 1 bed split
     assert.equal(initRows[1].querySelector('[data-action="add-bed-row"]').hidden, true);
     assert.equal(mobileTotal(), '22.000.000đ');
 
-    // Click "+ Thêm loại giường" on Deluxe -> 1 Deluxe Double + 1 Deluxe Twin + 1 Premier Suite Twin (total 3 rooms, 22M)
-    click(initRows[0].querySelector('[data-action="add-bed-row"]'));
+    // Click "+ Thêm loại giường" on Deluxe -> stays 2 category blocks (Deluxe has 2 sub-rows: 1 Double + 1 Twin; Premier Suite untouched)
+    const deluxAddBedBtn = initRows[0].querySelector('[data-action="add-bed-row"]');
+    click(deluxAddBedBtn);
     let rows = qa('[data-room-line-index]');
-    assert.equal(rows.length, 3);
-    assert.equal(rows[0].querySelector('[data-field="roomQty"]').value, '1');
-    assert.equal(rows[0].querySelector('[data-field="bedType"]').value, 'Double');
+    assert.equal(rows.length, 2, 'Deluxe stays 1 category block + Premier Suite stays 2nd category block');
+    let dSubs = Array.from(rows[0].querySelectorAll('[data-bed-config-row]'));
+    assert.equal(dSubs.length, 2);
+    assert.equal(dSubs[0].querySelector('[data-bed-field="qty"]').value, '1');
+    assert.equal(dSubs[0].querySelector('[data-bed-field="bedType"]').value, 'Double');
+    assert.equal(dSubs[1].querySelector('[data-bed-field="qty"]').value, '1');
+    assert.equal(dSubs[1].querySelector('[data-bed-field="bedType"]').value, 'Twin');
+    assert.equal(rows[1].querySelector('[data-field="roomTypeSelect"]').value, 'Premier Suite');
     assert.equal(rows[1].querySelector('[data-field="roomQty"]').value, '1');
-    assert.equal(rows[1].querySelector('[data-field="bedType"]').value, 'Twin');
-    assert.equal(rows[2].querySelector('[data-field="roomTypeSelect"]').value, 'Premier Suite');
-    assert.equal(rows[2].querySelector('[data-field="roomQty"]').value, '1');
-    assert.equal(rows[2].querySelector('[data-field="bedType"]').value, 'Twin');
+    assert.equal(rows[1].querySelector('[data-bed-field="bedType"]').value, 'Twin');
     assert.equal(mobileTotal(), '22.000.000đ');
 
-    // Deluxe 2 -> 3 rooms via group total => 2 Deluxe Double + 1 Deluxe Twin + 1 Suite (28.000.000đ)
-    const grpInp = q('[data-field="bedSplitGroupTotal"]');
-    assert.ok(grpInp);
-    assert.equal(grpInp.value, '2');
-    grpInp.value = '3';
-    fire(grpInp, 'input');
+    // Deluxe 2 -> 3 rooms via Tổng phòng => 2 Deluxe Double + 1 Deluxe Twin + 1 Suite (28.000.000đ)
+    deluxQty.value = '3';
+    fire(deluxQty, 'input');
     rows = qa('[data-room-line-index]');
-    assert.equal(rows.length, 3);
-    assert.equal(rows[0].querySelector('[data-field="roomQty"]').value, '2');
+    assert.equal(rows.length, 2);
+    dSubs = Array.from(rows[0].querySelectorAll('[data-bed-config-row]'));
+    assert.equal(dSubs.length, 2);
+    assert.equal(dSubs[0].querySelector('[data-bed-field="qty"]').value, '2');
+    assert.equal(dSubs[1].querySelector('[data-bed-field="qty"]').value, '1');
+    assert.equal(rows[1].querySelector('[data-field="roomTypeSelect"]').value, 'Premier Suite');
+    assert.equal(mobileTotal(), '28.000.000đ');
+
+    // Split Deluxe again -> 1 Double + 1 Twin + 1 Double inside block 0 + 1 Suite in block 1 (28M)
+    click(deluxAddBedBtn);
+    assert.equal(qa('[data-room-line-index]').length, 2);
+    assert.equal(rows[0].querySelectorAll('[data-bed-config-row]').length, 3);
+    assert.equal(mobileTotal(), '28.000.000đ');
+
+    // Deluxe 3 -> 2 rooms -> trims 3rd Deluxe sub-row ONLY; Premier Suite untouched (22M)
+    deluxQty.value = '2';
+    fire(deluxQty, 'input');
+    rows = qa('[data-room-line-index]');
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].querySelectorAll('[data-bed-config-row]').length, 2);
+    assert.equal(rows[1].querySelector('[data-field="roomTypeSelect"]').value, 'Premier Suite');
     assert.equal(rows[1].querySelector('[data-field="roomQty"]').value, '1');
-    assert.equal(rows[2].querySelector('[data-field="roomTypeSelect"]').value, 'Premier Suite');
-    assert.equal(mobileTotal(), '28.000.000đ');
-
-    // Split Deluxe row 0 again -> 1 Double + 1 Twin + 1 Twin + 1 Suite (4 lines, 28M)
-    click(rows[0].querySelector('[data-action="add-bed-row"]'));
-    assert.equal(qa('[data-room-line-index]').length, 4);
-    assert.equal(mobileTotal(), '28.000.000đ');
-
-    // Deluxe 3 -> 2 rooms -> trims 3rd Deluxe line ONLY; Premier Suite untouched (22M)
-    const grp3 = q('[data-field="bedSplitGroupTotal"]');
-    grp3.value = '2';
-    fire(grp3, 'input');
-    rows = qa('[data-room-line-index]');
-    assert.equal(rows.length, 3);
-    assert.equal(rows[2].querySelector('[data-field="roomTypeSelect"]').value, 'Premier Suite');
-    assert.equal(rows[2].querySelector('[data-field="roomQty"]').value, '1');
-    assert.equal(rows[2].querySelector('[data-field="bedType"]').value, 'Twin');
+    assert.equal(rows[1].querySelector('[data-bed-field="bedType"]').value, 'Twin');
     assert.equal(mobileTotal(), '22.000.000đ');
     assert.match(q('[data-bed-split-notice="true"]').textContent, /khớp 2 phòng/);
 
     // Deluxe 2 -> 1 room -> collapses Deluxe to 1 Double, hides Deluxe split button, Premier Suite STILL 100% intact (16M)
-    const grp2 = q('[data-field="bedSplitGroupTotal"]');
-    grp2.value = '1';
-    fire(grp2, 'input');
+    deluxQty.value = '1';
+    fire(deluxQty, 'input');
     rows = qa('[data-room-line-index]');
-    assert.equal(rows.length, 2, 'Deluxe collapsed to 1 row + Premier Suite preserved');
+    assert.equal(rows.length, 2, 'Deluxe stays 1 category block + Premier Suite preserved');
     assert.equal(rows[0].querySelector('[data-field="roomTypeSelect"]').value, 'Deluxe Ocean View');
     assert.equal(rows[0].querySelector('[data-field="roomQty"]').value, '1');
-    assert.equal(rows[0].querySelector('[data-field="bedType"]').value, 'Double');
-    assert.equal(rows[0].querySelector('[data-action="add-bed-row"]').hidden, true);
+    assert.equal(rows[0].querySelectorAll('[data-bed-config-row]').length, 1);
+    assert.equal(rows[0].querySelector('[data-bed-field="bedType"]').value, 'Double');
+    assert.equal(deluxAddBedBtn.hidden, true);
     assert.equal(rows[1].querySelector('[data-field="roomTypeSelect"]').value, 'Premier Suite');
     assert.equal(rows[1].querySelector('[data-field="roomQty"]').value, '1');
-    assert.equal(rows[1].querySelector('[data-field="bedType"]').value, 'Twin');
+    assert.equal(rows[1].querySelector('[data-bed-field="bedType"]').value, 'Twin');
     assert.equal(mobileTotal(), '16.000.000đ');
-    assert.match(q('[data-bed-split-notice="true"]').textContent, /Đã gộp về 1 phòng/);
+    assert.match(q('[data-bed-split-notice="true"]').textContent, /1 phòng/);
 
     // Save detailed order succeeds cleanly with 2 rooms (1 Deluxe Double + 1 Premier Suite Twin) = 16.000.000đ
     click(q('[data-action="save-order-mobile"]'));
