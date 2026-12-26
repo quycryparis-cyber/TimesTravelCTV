@@ -978,6 +978,51 @@ export function resolveHotelCardThumbUrl(h = {}, hm = {}, mediaDoc = null) {
   return resolveHotelCardThumbCandidates(h, hm, mediaDoc)[0] || '';
 }
 
+function normalizePhotoMetaKey(rawKey) {
+  const s = String(rawKey || '').trim();
+  if (!s) return '';
+  if (/^gdrive:[A-Za-z0-9_-]{12,}$/i.test(s)) return `gdrive:${s.slice(7)}`;
+  return canonicalPhotoDedupeKey(s) || s;
+}
+
+/**
+ * T24-M01 (v6.10.4): Merge hotel photoMeta from slimmed design.hotelMedia (hm)
+ * and authoritative portal_media/{hotelId} (mediaDoc), prioritizing mediaDoc
+ * so room labels survive Auto-Spillover Slimming & repeated modal saves.
+ */
+export function mergeHotelPhotoMeta(hmObj = null, mediaDocObj = null) {
+  const merged = {};
+  const applySource = (src) => {
+    if (!src || typeof src !== 'object' || Array.isArray(src)) return;
+    for (const [rawKey, rawVal] of Object.entries(src)) {
+      if (!rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) continue;
+      const cleanKey = normalizePhotoMetaKey(rawKey);
+      if (!cleanKey) continue;
+      for (const existingKey of Object.keys(merged)) {
+        if (existingKey !== cleanKey && normalizePhotoMetaKey(existingKey) === cleanKey) {
+          delete merged[existingKey];
+        }
+      }
+      const prev = merged[cleanKey] && typeof merged[cleanKey] === 'object' ? merged[cleanKey] : {};
+      const roomLabel = rawVal.roomLabel !== undefined
+        ? String(rawVal.roomLabel || '').trim()
+        : String(prev.roomLabel || '').trim();
+      const roomLabelVerified = rawVal.roomLabelVerified !== undefined
+        ? rawVal.roomLabelVerified === true
+        : prev.roomLabelVerified === true;
+      merged[cleanKey] = {
+        ...prev,
+        ...rawVal,
+        roomLabel,
+        roomLabelVerified
+      };
+    }
+  };
+  applySource(hmObj?.photoMeta);
+  applySource(mediaDocObj?.photoMeta);
+  return merged;
+}
+
 const TRI_AN_SLIDE_RX = /tri\s*ân\s*cuối\s*năm/iu;
 const TANG_500K_LINE_RX = /^\s*tặng\s*500(?:\s*k|\.?000\s*(?:đ|vnd)?)\b/iu;
 const HYATT_GOLD_LINE_RX = /tặng\s*500(?:\.?000|k)\s*(?:đ|vnd)?(?:\s*tín\s*dụng\s*ẩm\s*thực)?/iu;
@@ -6118,7 +6163,9 @@ export function createBenchmarkHub(host, opts) {
       }
       if (!full || typeof full !== 'object') throw Error('EMPTY_HOTEL_DETAIL');
 
-      const viewCtx = buildHotelViewContext(hotel, full, mediaDoc);
+      const effectiveMediaDoc = mediaDoc || state.mediaCache.get(hotel.id) || null;
+      const viewCtx = buildHotelViewContext(hotel, full, effectiveMediaDoc);
+      const mergedHotelPhotoMeta = mergeHotelPhotoMeta(hm, effectiveMediaDoc);
       const { canManagePhotos, isStaffViewer, albumPhotos, hasAlbum, mediaStatus, effectiveAlbumUrl, updatedStamp } = viewCtx;
 
       const normalizedFullHotelName = normalizeHotelPromoTextNfc(full.fullHotelName || '');
@@ -6180,16 +6227,25 @@ export function createBenchmarkHub(host, opts) {
       const body = el('div', undefined, 'compare-body tt-photo-mgr-body');
       let working = currentList.map(p => ({ ...p }));
       const hmInit = state.siteContent.design?.hotelMedia?.[hotelObj.id] || {};
-      const mediaDocInit = state.mediaCache.get(hotelObj.id) || null;
+      const mediaDocInit = state.mediaCache.get(hotelObj.id) || effectiveMediaDoc || null;
+      const initialFirstUrl = normalizeMediaUrl(working[0]?.url || '') || String(working[0]?.url || '').trim();
+      let initialFirstKey = canonicalPhotoDedupeKey(initialFirstUrl);
       let draftCardThumbUrl = normalizeMediaUrl(hmInit.cardThumbUrl || mediaDocInit?.cardThumbUrl || hotelObj.cardThumbUrl || '') || '';
-      let focal = normalizeCoverFocal(hmInit);
+      let cardThumbExplicitlyEdited = false;
+      let focal = normalizeCoverFocal({
+        coverFit: hmInit.coverFit || mediaDocInit?.coverFit,
+        coverPosition: hmInit.coverPosition || mediaDocInit?.coverPosition
+      });
       const draftPhotoMeta = {};
-      if (hmInit.photoMeta && typeof hmInit.photoMeta === 'object') {
-        for (const [k, v] of Object.entries(hmInit.photoMeta)) {
-          if (v && typeof v === 'object') {
+      const mergedInitMeta = mergeHotelPhotoMeta(hmInit, mediaDocInit);
+      for (const [k, v] of Object.entries(mergedInitMeta)) {
+        if (v && typeof v === 'object') {
+          const cleanLabel = String(v.roomLabel || '').trim();
+          const isVerified = v.roomLabelVerified === true;
+          if (cleanLabel || isVerified) {
             draftPhotoMeta[k] = {
-              roomLabel: String(v.roomLabel || '').trim(),
-              roomLabelVerified: v.roomLabelVerified === true
+              roomLabel: cleanLabel,
+              roomLabelVerified: isVerified
             };
           }
         }
@@ -6197,10 +6253,10 @@ export function createBenchmarkHub(host, opts) {
 
       const readDraftMeta = (url) => findPhotoMetaEntry(draftPhotoMeta, url);
       const writeDraftMeta = (url, nextMeta) => {
-        const key = canonicalPhotoDedupeKey(url) || url;
+        const key = normalizePhotoMetaKey(url);
         // Remove any legacy duplicate key pointing to the same photo
         for (const existingKey of Object.keys(draftPhotoMeta)) {
-          if (existingKey !== key && canonicalPhotoDedupeKey(existingKey) === key) {
+          if (existingKey !== key && normalizePhotoMetaKey(existingKey) === key) {
             delete draftPhotoMeta[existingKey];
           }
         }
@@ -6213,22 +6269,35 @@ export function createBenchmarkHub(host, opts) {
         }
       };
 
+      const resolveEffectiveCardThumbForDraft = (orderedList = []) => {
+        const firstUrl = (Array.isArray(orderedList) && orderedList[0]) ? String(orderedList[0]).trim() : '';
+        const firstKey = canonicalPhotoDedupeKey(firstUrl);
+        if (!cardThumbExplicitlyEdited && firstUrl && firstKey && firstKey !== initialFirstKey) {
+          return firstUrl;
+        }
+        const cleanDraft = normalizeMediaUrl(draftCardThumbUrl) || String(draftCardThumbUrl || '').trim();
+        return /^https?:\/\//i.test(cleanDraft) ? cleanDraft : '';
+      };
+
       const buildEntryPatch = () => {
-        const orderedUrls = dedupePhotoUrls(working.map(x => x.url));
+        const orderedUrls = dedupePhotoUrls(working.map(x => x.url))
+          .filter((u) => /^https?:\/\//i.test(u));
         const cleanMeta = {};
         for (const u of orderedUrls) {
           const entry = readDraftMeta(u);
-          if (entry.roomLabel) {
+          const cleanLabel = String(entry.roomLabel || '').trim();
+          if (cleanLabel) {
             cleanMeta[canonicalPhotoDedupeKey(u) || u] = {
-              roomLabel: entry.roomLabel,
-              roomLabelVerified: entry.roomLabelVerified === true
+              roomLabel: cleanLabel,
+              ...(entry.roomLabelVerified === true ? { roomLabelVerified: true } : {})
             };
           }
         }
+        const effectiveCardThumb = resolveEffectiveCardThumbForDraft(orderedUrls);
         return {
           orderedUrls,
           thumbnail: orderedUrls[0] || '',
-          cardThumbUrl: draftCardThumbUrl,
+          cardThumbUrl: effectiveCardThumb,
           coverFit: focal.coverFit,
           coverPosition: focal.coverPosition,
           photoMeta: cleanMeta
@@ -6236,6 +6305,7 @@ export function createBenchmarkHub(host, opts) {
       };
 
       const commitLocalHotelMedia = (entryPatch) => {
+        if (!entryPatch || typeof entryPatch !== 'object') return;
         state.siteContent.design ||= {};
         state.siteContent.design.hotelMedia ||= {};
         const prevEntry = state.siteContent.design.hotelMedia[hotelObj.id] || {};
@@ -6243,11 +6313,64 @@ export function createBenchmarkHub(host, opts) {
           ...prevEntry,
           ...entryPatch
         };
+        const prevMedia = state.mediaCache.get(hotelObj.id) || mediaDocInit || null;
+        const nextMediaDoc = {
+          ...(prevMedia && typeof prevMedia === 'object' ? prevMedia : { hotelId: hotelObj.id }),
+          ...(Array.isArray(entryPatch.orderedUrls) ? { orderedUrls: entryPatch.orderedUrls.slice() } : {}),
+          ...(entryPatch.photoMeta && typeof entryPatch.photoMeta === 'object' ? { photoMeta: { ...entryPatch.photoMeta } } : {}),
+          ...(entryPatch.cardThumbUrl !== undefined ? { cardThumbUrl: entryPatch.cardThumbUrl } : {}),
+          ...(entryPatch.thumbnail !== undefined ? { thumbnail: entryPatch.thumbnail } : {}),
+          ...(entryPatch.coverFit !== undefined ? { coverFit: entryPatch.coverFit } : {}),
+          ...(entryPatch.coverPosition !== undefined ? { coverPosition: entryPatch.coverPosition } : {}),
+          ...(entryPatch.mediaRev ? { mediaRev: String(entryPatch.mediaRev) } : {})
+        };
+        state.mediaCache.set(hotelObj.id, nextMediaDoc);
+
+        const listHit = state.hotels.find(x => x.id === hotelObj.id);
         if (entryPatch.thumbnail) {
           hotelObj.thumbnail = entryPatch.thumbnail;
-          const listHit = state.hotels.find(x => x.id === hotelObj.id);
           if (listHit) listHit.thumbnail = entryPatch.thumbnail;
         }
+        if (entryPatch.cardThumbUrl !== undefined) {
+          hotelObj.cardThumbUrl = entryPatch.cardThumbUrl;
+          if (listHit) listHit.cardThumbUrl = entryPatch.cardThumbUrl;
+        }
+        if (entryPatch.mediaRev) {
+          hotelObj.mh = String(entryPatch.mediaRev);
+          if (listHit) listHit.mh = String(entryPatch.mediaRev);
+        }
+      };
+
+      const formatMediaSaveError = (err) => {
+        const code = String(err?.code || err?.message || '').trim();
+        const status = Number(err?.status || 0);
+        if (status === 409 || /DESIGN_CAS_CONFLICT/i.test(code)) {
+          return 'Dữ liệu vừa được người khác cập nhật cùng lúc (409). Vui lòng bấm Lưu thứ tự ảnh để thử lại.';
+        }
+        if (status === 413 || /PAYLOAD_TOO_LARGE/i.test(code)) {
+          return 'Gói dữ liệu ảnh vượt giới hạn máy chủ (413). Vui lòng rút gọn nhãn phòng hoặc bớt ảnh dư và thử lại.';
+        }
+        if (/BASE64_FORBIDDEN/i.test(code)) {
+          return 'Phát hiện dữ liệu ảnh nội tuyến không hợp lệ (BASE64_FORBIDDEN).';
+        }
+        return String(err?.message || 'Lỗi kết nối.');
+      };
+
+      const assertSaveConfirmed = (savedRes) => {
+        if (savedRes === false || (savedRes && typeof savedRes === 'object' && savedRes.ok === false)) {
+          throw Object.assign(
+            Error(savedRes?.message || savedRes?.error || 'Máy chủ chưa xác nhận lưu thành công.'),
+            { status: Number(savedRes?.status || 0), code: String(savedRes?.error || '') }
+          );
+        }
+      };
+
+      const measureJsonPayloadBytes = (obj) => {
+        const str = JSON.stringify(obj || {});
+        try {
+          if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str).length;
+        } catch (_) {}
+        return str.length;
       };
 
       const stat = el('p', '', 'p4note');
@@ -6269,25 +6392,51 @@ export function createBenchmarkHub(host, opts) {
           existingAlbumUrl: fullObj.albumUrl || ''
         });
       }, 'action soft');
+
+      let isMediaMutationInFlight = false;
+      let driveImportBtn = null;
+      let changeCardThumbBtn = null;
+      const setMediaMutationBusy = (busy) => {
+        isMediaMutationInFlight = Boolean(busy);
+        saveOrderBtn.disabled = isMediaMutationInFlight;
+        uploadBtn.disabled = isMediaMutationInFlight;
+        if (driveImportBtn) driveImportBtn.disabled = isMediaMutationInFlight;
+        if (changeCardThumbBtn) changeCardThumbBtn.disabled = isMediaMutationInFlight;
+        for (const b of dlg.querySelectorAll('.tt-pm-del')) {
+          b.disabled = isMediaMutationInFlight;
+        }
+      };
+
       const saveOrderBtn = btn('Lưu thứ tự ảnh', async () => {
         if (typeof opts.onSaveHotelPhotoOrder !== 'function') return;
-        saveOrderBtn.disabled = true;
+        if (isMediaMutationInFlight) return;
+        setMediaMutationBusy(true);
         stat.textContent = 'Đang lưu thứ tự ảnh, tâm ảnh bìa & nhãn phòng lên Web…';
         try {
           const entryPatch = buildEntryPatch();
+          const payloadBytes = measureJsonPayloadBytes({ hotelId: hotelObj.id, ...entryPatch });
+          if (payloadBytes > 262_144) {
+            throw Object.assign(
+              Error(`Gói dữ liệu vượt giới hạn 256 KB (${Math.round(payloadBytes / 1024)} KB).`),
+              { status: 413, code: 'PAYLOAD_TOO_LARGE' }
+            );
+          }
           const savedRes = await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
+          assertSaveConfirmed(savedRes);
           const mergedPatch = savedRes && typeof savedRes === 'object'
             ? { ...entryPatch, ...(savedRes.mediaRev ? { mediaRev: String(savedRes.mediaRev) } : {}) }
             : entryPatch;
+          draftCardThumbUrl = mergedPatch.cardThumbUrl || '';
+          initialFirstKey = canonicalPhotoDedupeKey(mergedPatch.orderedUrls?.[0] || '');
           commitLocalHotelMedia(mergedPatch);
           stat.textContent = 'Đã lưu thứ tự ảnh và cài đặt hiển thị.';
           draw();
           dlg.close();
         } catch (err) {
-          // Mục 16: Giữ nguyên 100% trạng thái đang chỉnh trên màn hình nếu mạng lỗi để lưu lại ngay
-          stat.textContent = 'Chưa lưu được thứ tự ảnh: ' + (err?.message || 'Lỗi kết nối.') + ' (Các thay đổi của bạn vẫn được giữ nguyên — bấm Lưu thứ tự ảnh để thử lại.)';
+          // Mục 16 + T24-M01: Giữ nguyên 100% trạng thái đang chỉnh trên màn hình nếu mạng/server lỗi để lưu lại ngay
+          stat.textContent = 'Chưa lưu được thứ tự ảnh: ' + formatMediaSaveError(err) + ' (Các thay đổi của bạn vẫn được giữ nguyên — bấm Lưu thứ tự ảnh để thử lại.)';
         } finally {
-          saveOrderBtn.disabled = false;
+          setMediaMutationBusy(false);
         }
       }, 'action p4primary');
       topBar.append(fileIn, uploadBtn, aiBtn, saveOrderBtn);
@@ -6301,15 +6450,14 @@ export function createBenchmarkHub(host, opts) {
       driveLinkIn.setAttribute('data-tt-pm-drive-input', '1');
       driveLinkIn.style.flex = '1';
       driveLinkIn.style.minWidth = '240px';
-      const driveImportBtn = btn('Nhập link Drive vào R2', async () => {
+      driveImportBtn = btn('Nhập link Drive vào R2', async () => {
+        if (isMediaMutationInFlight) return;
         const rawLink = String(driveLinkIn.value || '').trim();
         if (!rawLink) {
           stat.textContent = 'Vui lòng dán đường dẫn file ảnh Google Drive hoặc HTTPS.';
           return;
         }
-        driveImportBtn.disabled = true;
-        uploadBtn.disabled = true;
-        saveOrderBtn.disabled = true;
+        setMediaMutationBusy(true);
         stat.textContent = 'Đang kéo ảnh từ Google Drive / HTTPS lưu vào Cloudflare R2…';
         try {
           const imported = await importDriveImageToMedia(rawLink, {
@@ -6334,8 +6482,14 @@ export function createBenchmarkHub(host, opts) {
           const entryPatch = buildEntryPatch();
           if (typeof opts.onSaveHotelPhotoOrder === 'function') {
             try {
-              await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
-              commitLocalHotelMedia(entryPatch);
+              const savedRes = await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
+              assertSaveConfirmed(savedRes);
+              const mergedPatch = savedRes && typeof savedRes === 'object'
+                ? { ...entryPatch, ...(savedRes.mediaRev ? { mediaRev: String(savedRes.mediaRev) } : {}) }
+                : entryPatch;
+              draftCardThumbUrl = mergedPatch.cardThumbUrl || '';
+              initialFirstKey = canonicalPhotoDedupeKey(mergedPatch.orderedUrls?.[0] || '');
+              commitLocalHotelMedia(mergedPatch);
             } catch (saveErr) {
               working = prevWorkingBeforeDrive;
               throw saveErr;
@@ -6348,9 +6502,7 @@ export function createBenchmarkHub(host, opts) {
         } catch (err) {
           stat.textContent = 'Chưa nhập được ảnh Drive: ' + localizeMediaError(err?.message || err?.code || '', Number(err?.status || 0));
         } finally {
-          driveImportBtn.disabled = false;
-          uploadBtn.disabled = false;
-          saveOrderBtn.disabled = false;
+          setMediaMutationBusy(false);
         }
       }, 'action soft');
       driveImportBtn.setAttribute('data-tt-pm-drive-import-btn', '1');
@@ -6391,29 +6543,40 @@ export function createBenchmarkHub(host, opts) {
       const cardThumbStatus = el('p', '', 'p4note');
 
       const saveCardThumbOnly = async (nextUrl) => {
+        if (isMediaMutationInFlight) return;
         const cleanUrl = normalizeMediaUrl(nextUrl) || String(nextUrl || '').trim();
+        const prevCardThumb = draftCardThumbUrl;
+        const prevExplicit = cardThumbExplicitlyEdited;
+        cardThumbExplicitlyEdited = true;
         draftCardThumbUrl = cleanUrl;
         renderCardThumbPreview();
         renderMobilePreview();
         if (typeof opts.onSaveHotelPhotoOrder !== 'function') return;
+        setMediaMutationBusy(true);
         cardThumbStatus.textContent = 'Đang lưu ảnh nhỏ trên thẻ…';
         try {
           const savedRes = await opts.onSaveHotelPhotoOrder(hotelObj.id, { cardThumbUrl: cleanUrl });
+          assertSaveConfirmed(savedRes);
           commitLocalHotelMedia({
             cardThumbUrl: cleanUrl,
             ...(savedRes?.mediaRev ? { mediaRev: String(savedRes.mediaRev) } : {})
           });
-          const mDoc = state.mediaCache.get(hotelObj.id);
-          if (mDoc && typeof mDoc === 'object') mDoc.cardThumbUrl = cleanUrl;
           cardThumbStatus.textContent = cleanUrl ? 'Đã lưu ảnh nhỏ trên thẻ (không đổi ảnh bìa).' : 'Đã khôi phục về ảnh bìa mặc định.';
         } catch (err) {
-          cardThumbStatus.textContent = 'Chưa lưu được ảnh nhỏ: ' + (err?.message || 'Lỗi kết nối.');
+          draftCardThumbUrl = prevCardThumb;
+          cardThumbExplicitlyEdited = prevExplicit;
+          renderCardThumbPreview();
+          renderMobilePreview();
+          cardThumbStatus.textContent = 'Chưa lưu được ảnh nhỏ: ' + formatMediaSaveError(err);
+        } finally {
+          setMediaMutationBusy(false);
         }
       };
 
       const renderCardThumbPreview = () => {
         cardThumbSquare.replaceChildren();
-        const effectiveUrl = draftCardThumbUrl || working[0]?.thumb || working[0]?.url || '';
+        const firstDraftUrl = normalizeMediaUrl(working[0]?.url || working[0]?.thumb || '') || String(working[0]?.url || working[0]?.thumb || '').trim();
+        const effectiveUrl = resolveEffectiveCardThumbForDraft([firstDraftUrl]) || firstDraftUrl;
         if (effectiveUrl) {
           const im = el('img');
           im.src = effectiveUrl;
@@ -6493,7 +6656,7 @@ export function createBenchmarkHub(host, opts) {
         }
       };
 
-      const changeCardThumbBtn = btn('Thay ảnh', () => {
+      changeCardThumbBtn = btn('Thay ảnh', () => {
         cardThumbPicker.hidden = !cardThumbPicker.hidden;
         if (!cardThumbPicker.hidden) renderCardThumbPicker();
       }, 'action soft tt-pm-change-cardthumb');
@@ -6556,7 +6719,8 @@ export function createBenchmarkHub(host, opts) {
         prevCardHost.append(el('span', 'Khung 1 · Thẻ danh sách Mobile', 'tt-pm-prev-label'));
         const mockCard = el('div', undefined, 'tt-pm-mock-card');
         const mockThumb = el('div', undefined, 'tt-lc-thumb tt-pm-mock-thumb');
-        const effectiveCardThumb = draftCardThumbUrl || working[0]?.thumb || working[0]?.url || '';
+        const firstDraftUrl = normalizeMediaUrl(working[0]?.url || working[0]?.thumb || '') || String(working[0]?.url || working[0]?.thumb || '').trim();
+        const effectiveCardThumb = resolveEffectiveCardThumbForDraft([firstDraftUrl]) || firstDraftUrl;
         if (effectiveCardThumb) {
           const im = el('img');
           im.src = effectiveCardThumb;
@@ -6619,6 +6783,7 @@ export function createBenchmarkHub(host, opts) {
         destroySortable();
         grid.replaceChildren();
         syncFocalButtons();
+        renderCardThumbPreview();
         renderMobilePreview();
         if (!working.length) {
           grid.append(el('p', 'Khách sạn chưa có ảnh nào. Bấm "Thêm ảnh từ máy" để tải ảnh lên.', 'p4note'));
@@ -6686,9 +6851,11 @@ export function createBenchmarkHub(host, opts) {
             );
           }
           const delBtn = btn('Xóa', async () => {
+            if (isMediaMutationInFlight) return;
             if (!window.confirm('Xóa ảnh này khỏi Web (và xóa file trên R2 / chuyển Thùng rác Drive nếu có)?')) return;
-            delBtn.disabled = true;
+            setMediaMutationBusy(true);
             stat.textContent = 'Đang xóa ảnh trên Web & kho lưu trữ…';
+            const prevWorkingBeforeDel = working.slice();
             try {
               const isR2Photo = /\/api\/media-img\?(?:[^#]*&)?k=/i.test(String(p.url || ''));
               if (isR2Photo) {
@@ -6719,15 +6886,23 @@ export function createBenchmarkHub(host, opts) {
               }
               const entryPatch = buildEntryPatch();
               if (typeof opts.onSaveHotelPhotoOrder === 'function') {
-                await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
-                commitLocalHotelMedia(entryPatch);
+                const savedRes = await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
+                assertSaveConfirmed(savedRes);
+                const mergedPatch = savedRes && typeof savedRes === 'object'
+                  ? { ...entryPatch, ...(savedRes.mediaRev ? { mediaRev: String(savedRes.mediaRev) } : {}) }
+                  : entryPatch;
+                draftCardThumbUrl = mergedPatch.cardThumbUrl || '';
+                initialFirstKey = canonicalPhotoDedupeKey(mergedPatch.orderedUrls?.[0] || '');
+                commitLocalHotelMedia(mergedPatch);
               }
               stat.textContent = isR2Photo ? 'Đã xóa ảnh khỏi Web và kho Cloudflare R2.' : 'Đã xóa ảnh khỏi Web (file Drive đã chuyển vào Thùng rác nếu có quyền).';
               drawGrid();
               renderHotelDetail(rightPane, hotelObj);
             } catch (err) {
-              delBtn.disabled = false;
-              stat.textContent = 'Không xóa được ảnh: ' + (err?.message || 'Kiểm tra quyền hoặc kết nối.');
+              working = prevWorkingBeforeDel;
+              stat.textContent = 'Không xóa được ảnh: ' + formatMediaSaveError(err);
+            } finally {
+              setMediaMutationBusy(false);
             }
           }, 'action tt-pm-del');
           acts.append(delBtn);
@@ -6816,14 +6991,12 @@ export function createBenchmarkHub(host, opts) {
       };
 
       const runStagedBatchUpload = async (inputFiles) => {
-        if (uploadInFlight) return;
+        if (uploadInFlight || isMediaMutationInFlight) return;
         const files = [...(inputFiles || [])].slice(0, 12);
         if (!files.length) return;
         uploadInFlight = true;
         pendingUploadFiles = files;
-        uploadBtn.disabled = true;
-        saveOrderBtn.disabled = true;
-        driveImportBtn.disabled = true;
+        setMediaMutationBusy(true);
         syncUploadRetryUi(false);
 
         const prevWorkingSnapshot = working.slice();
@@ -6913,8 +7086,14 @@ export function createBenchmarkHub(host, opts) {
           working = nextWorking;
           const entryPatch = buildEntryPatch();
           if (typeof opts.onSaveHotelPhotoOrder === 'function') {
-            await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
-            commitLocalHotelMedia(entryPatch);
+            const savedRes = await opts.onSaveHotelPhotoOrder(hotelObj.id, entryPatch);
+            assertSaveConfirmed(savedRes);
+            const mergedPatch = savedRes && typeof savedRes === 'object'
+              ? { ...entryPatch, ...(savedRes.mediaRev ? { mediaRev: String(savedRes.mediaRev) } : {}) }
+              : entryPatch;
+            draftCardThumbUrl = mergedPatch.cardThumbUrl || '';
+            initialFirstKey = canonicalPhotoDedupeKey(mergedPatch.orderedUrls?.[0] || '');
+            commitLocalHotelMedia(mergedPatch);
           }
           pendingUploadFiles = [];
           stagedUploads.clear();
@@ -6930,9 +7109,7 @@ export function createBenchmarkHub(host, opts) {
         } finally {
           fileIn.value = '';
           uploadInFlight = false;
-          uploadBtn.disabled = false;
-          saveOrderBtn.disabled = false;
-          driveImportBtn.disabled = false;
+          setMediaMutationBusy(false);
           if (!uploadRetryRow.hidden) {
             const rb = uploadRetryRow.querySelector('[data-tt-pm-retry-upload="1"]');
             if (rb) {
@@ -7245,7 +7422,7 @@ export function createBenchmarkHub(host, opts) {
                 im.alt = item.name || groupName;
                 im.loading = 'lazy';
                 tile.append(im);
-                const verifiedRoom = getVerifiedRoomLabel(hm.photoMeta, item.url);
+                const verifiedRoom = getVerifiedRoomLabel(mergedHotelPhotoMeta, item.url);
                 if (verifiedRoom) tile.append(el('span', verifiedRoom, 'tt-photo-room-chip'));
                 else if (item.name && item.name !== hotel.hotelName) tile.append(el('span', item.name, 'tt-album-cap'));
                 tile.onclick = () => {
@@ -7326,7 +7503,10 @@ export function createBenchmarkHub(host, opts) {
       if (albumPhotos.length > 0) {
         const allUrls = albumPhotos.map(p => p.url);
         const previewList = albumPhotos.slice(0, 5);
-        const coverFocal = normalizeCoverFocal(hm);
+        const coverFocal = normalizeCoverFocal({
+          coverFit: hm.coverFit || effectiveMediaDoc?.coverFit,
+          coverPosition: hm.coverPosition || effectiveMediaDoc?.coverPosition
+        });
         const bento = tagSlot(el('div', undefined, `tt-bento-gallery tt-bento-n${previewList.length}`), 'bento-gallery');
         previewList.forEach((photo, idx) => {
           const tile = el('button', undefined, 'tt-bento-tile' + (idx === 0 ? ' main' : ''));
@@ -7341,7 +7521,7 @@ export function createBenchmarkHub(host, opts) {
           }
           tile.append(im);
           if (idx >= 2 && idx <= 4) {
-            const verifiedRoom = getVerifiedRoomLabel(hm.photoMeta, photo.url);
+            const verifiedRoom = getVerifiedRoomLabel(mergedHotelPhotoMeta, photo.url);
             if (verifiedRoom) {
               tile.append(el('span', verifiedRoom, 'tt-photo-room-chip'));
             }

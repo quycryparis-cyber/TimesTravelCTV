@@ -2,7 +2,7 @@
  * (1) Global Cloudflare Edge Firewall Middleware (functions/_middleware.js)
  * - 301 canonical redirect from main *.pages.dev host to https://ctv.timestravel.vn (allows preview hash subdomains)
  * - Strict CORS origin whitelist for /api/*
- * - Request size ceiling guard (<= 16 KB for standard API, <= 2.2 MB for /api/media-upload)
+ * - Request size ceiling guard (<= 16 KB standard API, <= 256 KB /api/hotel-media, <= 2.2 MB /api/media-upload)
  */
 import { PROD_ORIGIN, isAllowedOrigin, jsonResponse } from './_lib/edgeAuth.js';
 
@@ -65,6 +65,7 @@ export async function onRequest(context) {
     || url.pathname === '/api/ops-staff'
     || url.pathname === '/api/ops-sheet-bridge'
   ) maxBytes = 512_000;
+  else if (url.pathname === '/api/hotel-media') maxBytes = 262_144;
   else if (url.pathname === '/api/ops-orders' || url.pathname === '/api/ops-email' || url.pathname === '/api/ops-reports') maxBytes = 131_072;
   else if (
     url.pathname === '/api/ops-vouchers'
@@ -74,6 +75,7 @@ export async function onRequest(context) {
     || url.pathname === '/api/ops-config'
     || url.pathname === '/api/ops-comments'
     || url.pathname === '/api/quote-share'
+    || url.pathname === '/api/catalog-writeback'
   ) maxBytes = 65_536;
   if (cl > maxBytes) {
     return jsonResponse({ ok: false, error: 'PAYLOAD_TOO_LARGE', maxBytes }, 413, corsHeaders);
