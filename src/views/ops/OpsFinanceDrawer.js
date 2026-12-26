@@ -2325,7 +2325,7 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
 }
 
 /**
- * Finance Hub Sub-tab 5: Chỉ tiêu KPI theo Mã NV (NVxxx) & Công cụ chuẩn hóa mã hiển thị KH0001/CTV0001.
+ * Finance Hub Sub-tab 5: Chỉ tiêu KPI theo Mã NV (NVxxx).
  * Strictly adheres to [31.1] B: ZERO manual sync button on UI; background read-through populates data automatically.
  * Clearly distinguishes missing period ("Chưa có dữ liệu KPI kỳ này") vs unassigned staff ("Chưa giao KPI").
  */
@@ -2345,7 +2345,6 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
   let ym = params?.ym || currentYmIso();
   let loading = true;
   let saving = false;
-  let backfilling = false;
   let loadError = '';
   let rows = [];
   let updatedMeta = '';
@@ -2495,24 +2494,6 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
       toast(`Lưu KPI thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
     } finally {
       saving = false;
-      if (!destroyed) render();
-    }
-  }
-
-  async function handleBackfillCodes() {
-    if (backfilling || !canEdit()) return;
-    backfilling = true;
-    render();
-    try {
-      const res = await ctx.client.backfillDisplayCodes({ chunkSize: 100 });
-      toast(
-        `Chuẩn hóa mã hoàn tất: +${res?.updatedCustomers || 0} mã KH, +${res?.updatedCtvs || 0} mã CTV${res?.hasMore ? ' (còn dữ liệu, bấm chạy tiếp).' : '.'}`,
-        'success'
-      );
-    } catch (err) {
-      toast(`Chuẩn hóa mã thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
-    } finally {
-      backfilling = false;
       if (!destroyed) render();
     }
   }
@@ -2737,22 +2718,6 @@ export async function renderOpsKpiTargetsView(hostEl, ctx, params = {}) {
       card.appendChild(wrap);
     }
     root.appendChild(card);
-
-    // Compact Display Code Backfill Tool (KH0001 / CTV0001)
-    if (editable) {
-      const bfCard = el(doc, 'section', 'ops-card ops-fin-page-head');
-      const bfInfo = el(doc, 'div', '');
-      bfInfo.append(
-        el(doc, 'h2', 'ops-section-title', 'Chuẩn hóa mã hiển thị Khách lẻ (KH0001) & CTV (CTV0001)'),
-        el(doc, 'p', 'ops-help', 'Cấp bổ sung mã hiển thị theo lô 100 hồ sơ, giữ nguyên tuyệt đối khóa kỹ thuật CUS_... và uid lịch sử.')
-      );
-      const bfBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', backfilling ? 'Đang chuẩn hóa...' : 'Chạy chuẩn hóa mã KH/CTV');
-      bfBtn.type = 'button';
-      bfBtn.disabled = backfilling;
-      bfBtn.addEventListener('click', () => handleBackfillCodes());
-      bfCard.append(bfInfo, bfBtn);
-      root.appendChild(bfCard);
-    }
   }
 
   await loadKpi();

@@ -46,6 +46,50 @@ const BATCH4_ROLE_CHECKLIST_SPECS = Object.freeze([
   }
 ]);
 
+const TECH_TOOLS_ALLOWED_ROLES = Object.freeze([
+  'super_admin',
+  'founder',
+  'it',
+  'tech',
+  'it_admin',
+  'developer'
+]);
+
+const COMMISSION_2027_SEVEN_STEPS = Object.freeze([
+  'Bước 1 (KPI 95% — NV016/017/018): Đạt dưới 95% KPI phạt 5% phần thiếu; đạt từ 95% không phạt.',
+  'Bước 2 (Cổng KPI 100% — NV021): Chưa đạt 100% KPI mất hoa hồng đơn kỳ này, vẫn giữ truy lĩnh, thưởng hướng dẫn và QR Tingee.',
+  'Bước 3 (Lũy tiến toàn phần — NV019): Từ 100 triệu áp 25% toàn phần (<100 triệu áp 20%), chống cộng trùng theo sổ tháng đặt.',
+  'Bước 4 (Hướng dẫn Mentor -> Mentee): Chỉ tính khi lợi nhuận Mentee vượt 6.000.000 đ (năm 1: 10%, năm 2: 5%, từ tháng 24: 0%).',
+  'Bước 5 (Kế toán tổng hợp — NV005 Lan Anh): +1% lợi nhuận ròng công ty tháng trước đã xác nhận (0% giữ lại).',
+  'Bước 6 (Quản lý VP Đà Nẵng — NV013 Kiều Giang): +2% tổng LN VPĐN khi vượt KPI chi nhánh và đủ >= 6 nhân sự chính thức có KPI.',
+  'Bước 7 (Giữ lại 5% cuối năm & Khóa Live): Giữ 5% nhóm Sales cấu hình (không áp lên QR Tingee), thiếu quy tắc hiển thị "Chờ công thức".'
+]);
+
+function canAccessTechTools(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.pilotPersonaActive || actor.isPersonaReadOnly === true) return false;
+  if (
+    actor.isSuperAdmin === true
+    || actor.isFounder === true
+    || actor.isFounderViewer === true
+    || actor.isIt === true
+    || actor.isTech === true
+  ) {
+    return true;
+  }
+  const roleCandidates = [actor.staffRole, actor.role]
+    .map((r) => String(r || '').trim().toLowerCase())
+    .filter(Boolean);
+  return roleCandidates.some((r) => TECH_TOOLS_ALLOWED_ROLES.includes(r));
+}
+
+function formatVndVi(val) {
+  if (val === null || val === undefined || val === '') return '—';
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '—';
+  return `${Math.round(n).toLocaleString('vi-VN')} đ`;
+}
+
 function normalizeThresholdInputs(raw = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const clamp = (v, min, max, fallback) => {
@@ -113,6 +157,7 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
     || actor.isFounderViewer === true
     || String(actor.staffRole || '').trim().toLowerCase() === 'founder'
   );
+  const canSeeTechTools = canAccessTechTools(actor);
 
   let destroyed = false;
   let goLiveRes = null;
@@ -128,6 +173,12 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
   let cleanupExecBusy = false;
   let cleanupExecResult = null;
   let cleanupConfirmPhrase = '';
+  let backfillCodesBusy = false;
+  let backfillCodesResult = null;
+  let backfillCodesError = '';
+  let sim2027Busy = false;
+  let sim2027Result = null;
+  let sim2027Error = '';
   const roleChecklistState = {
     ctv_real: false,
     sales: false,
@@ -393,6 +444,68 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       ctx.onToast?.(`Dọn dữ liệu TEST thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
     } finally {
       cleanupExecBusy = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleBackfillCustomerDisplayCodes() {
+    if (!canSeeTechTools || backfillCodesBusy) return;
+    backfillCodesBusy = true;
+    backfillCodesError = '';
+    render();
+    try {
+      let res = null;
+      if (typeof ctx.client?.backfillDisplayCodes === 'function') {
+        res = await ctx.client.backfillDisplayCodes({ chunkSize: 100 });
+      } else if (typeof ctx.client?._request === 'function') {
+        res = await ctx.client._request('/api/ops-customers', {
+          method: 'POST',
+          body: { action: 'backfill_display_codes', chunkSize: 100 }
+        });
+      } else {
+        throw new Error('BACKFILL_DISPLAY_CODES_CLIENT_UNAVAILABLE');
+      }
+      if (destroyed) return;
+      backfillCodesResult = res || {};
+      const msg = `Chuẩn hóa mã hoàn tất: +${Number(res?.updatedCustomers) || 0} mã KH, +${Number(res?.updatedCtvs) || 0} mã CTV${res?.hasMore ? ' (còn dữ liệu, bấm chạy tiếp).' : '.'}`;
+      ctx.onToast?.(msg, 'success');
+    } catch (err) {
+      if (destroyed) return;
+      backfillCodesError = err?.message || 'Lỗi máy chủ khi chuẩn hóa mã KH/CTV.';
+      ctx.onToast?.(`Chuẩn hóa mã thất bại: ${backfillCodesError}`, 'error');
+    } finally {
+      backfillCodesBusy = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleSimulateCommission2027() {
+    if (!canSeeTechTools || sim2027Busy) return;
+    sim2027Busy = true;
+    sim2027Error = '';
+    render();
+    try {
+      let res = null;
+      if (typeof ctx.client?.simulateCommission2027 === 'function') {
+        res = await ctx.client.simulateCommission2027({ dataEnv: 'pilot', mode: 'simulation' });
+      } else if (typeof ctx.client?._request === 'function') {
+        res = await ctx.client._request('/api/ops-commissions', {
+          method: 'POST',
+          body: { action: 'simulate_commission_2027', dataEnv: 'pilot', mode: 'simulation' }
+        });
+      } else {
+        throw new Error('SIMULATE_COMMISSION_2027_CLIENT_UNAVAILABLE');
+      }
+      if (destroyed) return;
+      sim2027Result = res || {};
+      const rowCount = Array.isArray(res?.rows) ? res.rows.length : (Number(res?.summary?.staffRowsCount) || 0);
+      ctx.onToast?.(`Đã chạy mô phỏng Hoa hồng 2027 (Pilot — 7 bước Mục I): ${rowCount} dòng đối soát.`, 'success');
+    } catch (err) {
+      if (destroyed) return;
+      sim2027Error = err?.message || 'Lỗi máy chủ khi chạy mô phỏng Hoa hồng 2027.';
+      ctx.onToast?.(`Mô phỏng Hoa hồng 2027 thất bại: ${sim2027Error}`, 'error');
+    } finally {
+      sim2027Busy = false;
       if (!destroyed) render();
     }
   }
@@ -1805,6 +1918,219 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
     b4Panel.appendChild(roleBox);
 
     root.appendChild(b4Panel);
+
+    // ==================== SECTION 6: TECHNICAL TOOLS & PILOT SIMULATION (FOUNDER / IT ONLY) ====================
+    if (canSeeTechTools) {
+      const techSec = doc.createElement('section');
+      techSec.className = 'ops-card ops-gl-section';
+      techSec.setAttribute('data-section', 'tech-tools-panel');
+      techSec.setAttribute('data-tech-tools-panel', 'true');
+
+      const techHead = doc.createElement('div');
+      techHead.className = 'ops-gl-sec-head';
+      const techTitleWrap = doc.createElement('div');
+      const techTitle = doc.createElement('h2');
+      techTitle.className = 'ops-section-title';
+      techTitle.textContent = 'Công cụ kỹ thuật & Dữ liệu mẫu (Chỉ Founder / IT)';
+      const techSub = doc.createElement('p');
+      techSub.className = 'ops-help';
+      techSub.textContent = 'Khu vực tách riêng cho Founder / SuperAdmin và IT / Tech. Ẩn hoàn toàn với Sales, Quản lý, Kế toán, Sản phẩm và CTV.';
+      techTitleWrap.append(techTitle, techSub);
+      const techBadge = doc.createElement('span');
+      techBadge.className = 'ops-fin-badge is-amber';
+      techBadge.textContent = 'CHỈ FOUNDER / IT';
+      techHead.append(techTitleWrap, techBadge);
+
+      const techList = doc.createElement('div');
+      techList.className = 'ops-gl-gates-list';
+
+      // Tool 1: Backfill Customer / CTV display codes
+      const bfRow = doc.createElement('div');
+      bfRow.className = 'ops-gl-gate-row';
+      bfRow.setAttribute('data-tech-tool', 'backfill-customer-display-codes');
+
+      const bfMain = doc.createElement('div');
+      bfMain.className = 'ops-gl-gate-main';
+      const bfLbl = doc.createElement('div');
+      bfLbl.className = 'ops-gl-gate-label';
+      bfLbl.textContent = 'Chuẩn hóa mã hiển thị Khách lẻ (KH0001) & CTV (CTV0001)';
+      const bfDesc = doc.createElement('div');
+      bfDesc.className = 'ops-help';
+      bfDesc.textContent = 'Cấp bổ sung mã hiển thị theo lô 100 hồ sơ qua /api/ops-customers, giữ nguyên tuyệt đối khóa kỹ thuật CUS_... và uid lịch sử.';
+      bfMain.append(bfLbl, bfDesc);
+
+      const bfMeta = doc.createElement('div');
+      bfMeta.className = 'ops-gl-gate-meta';
+      const bfBtn = doc.createElement('button');
+      bfBtn.type = 'button';
+      bfBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      bfBtn.setAttribute('data-action', 'backfill-customer-display-codes');
+      bfBtn.disabled = backfillCodesBusy;
+      bfBtn.textContent = backfillCodesBusy ? 'Đang chuẩn hóa...' : 'Chạy chuẩn hóa mã KH/CTV';
+      bfBtn.addEventListener('click', () => handleBackfillCustomerDisplayCodes());
+      bfMeta.appendChild(bfBtn);
+      bfRow.append(bfMain, bfMeta);
+      techList.appendChild(bfRow);
+
+      if (backfillCodesError) {
+        const bfErrBox = doc.createElement('div');
+        bfErrBox.className = 'ops-alert ops-alert-red';
+        bfErrBox.setAttribute('data-tech-error', 'backfill-customer-display-codes');
+        bfErrBox.textContent = `Chuẩn hóa mã thất bại: ${backfillCodesError}`;
+        techList.appendChild(bfErrBox);
+      } else if (backfillCodesResult) {
+        const bfResBox = doc.createElement('div');
+        bfResBox.className = 'ops-alert ops-alert-blue';
+        bfResBox.setAttribute('data-tech-result', 'backfill-customer-display-codes');
+        const updKh = Number(backfillCodesResult.updatedCustomers) || 0;
+        const updCtv = Number(backfillCodesResult.updatedCtvs) || 0;
+        const remKh = Number(backfillCodesResult.remainingCustomers) || 0;
+        const remCtv = Number(backfillCodesResult.remainingCtvs) || 0;
+        const moreNote = backfillCodesResult.hasMore
+          ? ` Còn lại ${remKh} KH và ${remCtv} CTV — bấm chạy tiếp để xử lý lô kế tiếp.`
+          : ' Đã hoàn tất 100% mã hiển thị hiện có.';
+        bfResBox.textContent = `Kết quả chuẩn hóa mã KH/CTV: +${updKh} mã KH, +${updCtv} mã CTV.${moreNote}`;
+        techList.appendChild(bfResBox);
+      }
+
+      // Tool 2: Simulate Commission 2027 (Pilot — 7 steps Mục I)
+      const simRow = doc.createElement('div');
+      simRow.className = 'ops-gl-gate-row';
+      simRow.setAttribute('data-tech-tool', 'simulate-commission-2027');
+
+      const simMain = doc.createElement('div');
+      simMain.className = 'ops-gl-gate-main';
+      const simLbl = doc.createElement('div');
+      simLbl.className = 'ops-gl-gate-label';
+      simLbl.textContent = 'Mô phỏng Hoa hồng 2027 (Pilot — 7 bước Mục I)';
+      const simDesc = doc.createElement('div');
+      simDesc.className = 'ops-help';
+      simDesc.textContent = 'Gọi /api/ops-commissions (action simulate_commission_2027, dataEnv: pilot) để đối soát toàn bộ 7 bước Mục I mà không ghi đè dữ liệu Live.';
+      simMain.append(simLbl, simDesc);
+
+      const simMeta = doc.createElement('div');
+      simMeta.className = 'ops-gl-gate-meta';
+      const simBtn = doc.createElement('button');
+      simBtn.type = 'button';
+      simBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      simBtn.setAttribute('data-action', 'simulate-commission-2027');
+      simBtn.disabled = sim2027Busy;
+      simBtn.textContent = sim2027Busy ? 'Đang chạy mô phỏng 2027...' : 'Chạy mô phỏng Hoa hồng 2027 (Pilot)';
+      simBtn.addEventListener('click', () => handleSimulateCommission2027());
+      simMeta.appendChild(simBtn);
+      simRow.append(simMain, simMeta);
+      techList.appendChild(simRow);
+
+      if (sim2027Error) {
+        const simErrBox = doc.createElement('div');
+        simErrBox.className = 'ops-alert ops-alert-red';
+        simErrBox.setAttribute('data-tech-error', 'simulate-commission-2027');
+        simErrBox.textContent = `Mô phỏng Hoa hồng 2027 thất bại: ${sim2027Error}`;
+        techList.appendChild(simErrBox);
+      } else if (sim2027Result) {
+        const simResWrap = doc.createElement('div');
+        simResWrap.className = 'ops-gl-subblock';
+        simResWrap.setAttribute('data-tech-result', 'simulate-commission-2027');
+
+        const simRows = Array.isArray(sim2027Result.rows) ? sim2027Result.rows : [];
+        const simSummary = sim2027Result.summary && typeof sim2027Result.summary === 'object'
+          ? sim2027Result.summary
+          : {};
+        const simAdjustments = Array.isArray(sim2027Result.adjustments) ? sim2027Result.adjustments : [];
+
+        const resHead = doc.createElement('h3');
+        resHead.className = 'ops-gl-sub-title';
+        resHead.textContent = `Kết quả mô phỏng Hoa hồng 2027 (Pilot · Kỳ chi: ${sim2027Result.payoutPeriod || '2027-02'})`;
+        simResWrap.appendChild(resHead);
+
+        const summaryLine = doc.createElement('div');
+        summaryLine.className = 'ops-alert ops-alert-blue';
+        summaryLine.setAttribute('data-sim-2027-summary', 'true');
+        const rowsCnt = Number(simSummary.staffRowsCount) || simRows.length;
+        const grossTotal = simSummary.totalGrossCommissionVnd ?? simRows.reduce((s, r) => s + (Number(r.grossCommissionVnd) || 0), 0);
+        const retainTotal = simSummary.totalRetained5PctVnd ?? simRows.reduce((s, r) => s + (Number(r.retained5PctVnd) || 0), 0);
+        const netTotal = simSummary.totalNetPayableVnd ?? simRows.reduce((s, r) => s + (Number(r.netPayableThisPeriodVnd) || 0), 0);
+        summaryLine.textContent = `Tổng quan 7 bước Mục I: ${rowsCnt} dòng nhân sự · Tổng hoa hồng gộp: ${formatVndVi(grossTotal)} · Giữ lại 5%: ${formatVndVi(retainTotal)} · Thực chi kỳ này: ${formatVndVi(netTotal)}.`;
+        simResWrap.appendChild(summaryLine);
+
+        const stepsList = doc.createElement('ol');
+        stepsList.className = 'ops-help';
+        stepsList.setAttribute('data-sim-2027-steps', 'true');
+        stepsList.style.margin = '8px 0 12px 18px';
+        stepsList.style.padding = '0';
+        for (const stepText of COMMISSION_2027_SEVEN_STEPS) {
+          const li = doc.createElement('li');
+          li.textContent = stepText;
+          stepsList.appendChild(li);
+        }
+        simResWrap.appendChild(stepsList);
+
+        if (simRows.length > 0) {
+          const tableWrap = doc.createElement('div');
+          tableWrap.className = 'ops-table-wrap';
+          const tbl = doc.createElement('table');
+          tbl.className = 'ops-table';
+          tbl.setAttribute('data-sim-2027-table', 'true');
+          const theadSim = doc.createElement('thead');
+          const htrSim = doc.createElement('tr');
+          for (const colLbl of [
+            'Mã NV',
+            'Quy chế / Tháng đặt',
+            'Lợi nhuận đơn',
+            'Nhóm KPI / Bậc',
+            'Thưởng / Phạt',
+            'Giữ lại 5%',
+            'Thực chi kỳ này',
+            'Trạng thái'
+          ]) {
+            const th = doc.createElement('th');
+            th.textContent = colLbl;
+            htrSim.appendChild(th);
+          }
+          theadSim.appendChild(htrSim);
+          tbl.appendChild(theadSim);
+
+          const tbodySim = doc.createElement('tbody');
+          for (const r of simRows) {
+            const tr = doc.createElement('tr');
+            tr.setAttribute('data-sim-staff-id', String(r.staffId || ''));
+
+            const cells = [
+              `${r.staffId || '—'}${r.staffName ? ` · ${r.staffName}` : ''}`,
+              `${r.regimeLabel || (r.regime === 'LEGACY_2026' ? '2026 cũ' : '2027 mới')} · ${r.bookingMonth || '—'}`,
+              formatVndVi(r.orderProfitVnd),
+              [r.kpiGroup || 'NO_KPI', r.tierLabel || (r.tierRatePct !== null && r.tierRatePct !== undefined ? `${r.tierRatePct}%` : '—')].join(' · '),
+              `Vượt: ${formatVndVi(r.kpiBonusVnd || 0)} · Phạt: ${formatVndVi(r.kpiPenaltyVnd || 0)} · HD: ${formatVndVi(r.mentorBonusVnd || 0)} · QLVP: ${formatVndVi(r.branchManagerBonusVnd || 0)}`,
+              formatVndVi(r.retained5PctVnd),
+              formatVndVi(r.netPayableThisPeriodVnd),
+              String(r.statusLabel || r.statusCode || '—')
+            ];
+            for (const cText of cells) {
+              const td = doc.createElement('td');
+              td.textContent = cText;
+              tr.appendChild(td);
+            }
+            tbodySim.appendChild(tr);
+          }
+          tbl.appendChild(tbodySim);
+          tableWrap.appendChild(tbl);
+          simResWrap.appendChild(tableWrap);
+        }
+
+        if (simAdjustments.length > 0) {
+          const adjBox = doc.createElement('div');
+          adjBox.className = 'ops-alert ops-alert-amber';
+          adjBox.style.marginTop = '8px';
+          adjBox.textContent = `Điều chỉnh kỳ sau: ${simAdjustments.map((a) => `${a.orderCode || '—'} (${a.staffId || '—'}): ${formatVndVi(a.deltaCommissionVnd)}`).join(' · ')}`;
+          simResWrap.appendChild(adjBox);
+        }
+
+        techList.appendChild(simResWrap);
+      }
+
+      techSec.append(techHead, techList);
+      root.appendChild(techSec);
+    }
   }
 
   await loadAll();
