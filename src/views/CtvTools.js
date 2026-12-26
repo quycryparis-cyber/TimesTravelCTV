@@ -67,6 +67,10 @@ import {
   CHILD_AGE_INPUT_PLACEHOLDER,
   CHILD_AGE_INPUT_HINT
 } from '../utils/ChildAgeBirthdateParser.js';
+import {
+  evaluateStayQuoteViaAdapter,
+  STAY_PRICING_MODE
+} from '../utils/StayPricingAdapter.js';
 
 export { formatQuotePdfFilename };
 
@@ -88,6 +92,34 @@ const QUOTE_MODAL_V68_CSS = `
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px 12px;
   align-items: start;
+}
+.tt-qb-row1-t27 {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 10px 12px;
+  align-items: start;
+}
+.tt-qb-row2-t27 {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(210px, 1.45fr) minmax(0, 1.55fr);
+  gap: 8px 10px;
+  align-items: end;
+}
+.tt-qb-row2-t27 .tt-qb-pax-row {
+  grid-column: auto;
+}
+.tt-qb-prog-field .tt-qb-room-prog-sub {
+  min-height: 38px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.tt-qb-prog-field .tt-qb-prog-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
 }
 .tt-qb-field-v68 {
   display: flex;
@@ -348,6 +380,15 @@ const QUOTE_MODAL_V68_CSS = `
   }
   .tt-qb-form-v68 {
     grid-template-columns: 1fr;
+  }
+  .tt-qb-row1-t27,
+  .tt-qb-row2-t27 {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .tt-qb-pax-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
   }
   .p4input .tt-qb-multi-wrap {
     margin: 0;
@@ -1008,7 +1049,7 @@ function matchesColumnCondition(cond, { rooms = 1, leadDays = 0 } = {}) {
   return true;
 }
 
-function evaluateStayWithViewFallback(ro, fromDate, toDate, {
+function evaluateStayLegacyV6(ro, fromDate, toDate, {
   detail = null,
   stayPeriod = '',
   rooms = 1,
@@ -1117,6 +1158,77 @@ function evaluateStayWithViewFallback(ro, fromDate, toDate, {
   }
 
   return res;
+}
+
+function evaluateStayWithViewFallback(ro, fromDate, toDate, {
+  hotel = null,
+  detail = null,
+  stayPeriod = '',
+  rooms = 1,
+  adults = 2,
+  children = 0,
+  bookingDateIso = ''
+} = {}) {
+  const adapterOut = evaluateStayQuoteViaAdapter({
+    hotel: hotel || detail || null,
+    program: ro?.prog || null,
+    roomOption: ro || null,
+    roomRow: ro?.row || null,
+    roomName: ro?.room || '',
+    fromDate,
+    toDate,
+    rooms,
+    adults,
+    children,
+    bookingDateIso,
+    stayPeriod,
+    detail,
+    legacyEvaluator: () => evaluateStayLegacyV6(ro, fromDate, toDate, {
+      detail,
+      stayPeriod,
+      rooms,
+      adults,
+      children,
+      bookingDateIso
+    })
+  });
+  const baseRes = adapterOut?.result && typeof adapterOut.result === 'object'
+    ? { ...adapterOut.result }
+    : {};
+  baseRes.pricingMode = adapterOut?.mode || STAY_PRICING_MODE.LEGACY_V6;
+  baseRes.adapterVer = adapterOut?.adapterVer || '';
+  if (adapterOut?.blocked) {
+    baseRes.blocked = true;
+    baseRes.blockQuoteActions = true;
+    if (!baseRes.blockCode && adapterOut.blockCode) baseRes.blockCode = adapterOut.blockCode;
+    if (!baseRes.unconfirmedReason && adapterOut.blockReason) baseRes.unconfirmedReason = adapterOut.blockReason;
+  }
+  return baseRes;
+}
+
+/**
+ * Resolves the default room index from real hotel room options:
+ * - Prefers exact match (with valid EXACT rate first) when preferredRoomName actually exists in roomOptions
+ * - Otherwise picks the first room option with a valid EXACT rate, falling back to index 0 (never fabricating 'Deluxe').
+ */
+export function resolveDefaultStayRoomIndex(roomOptions = [], evalFn = null, preferredRoomName = '') {
+  const list = Array.isArray(roomOptions) ? roomOptions : [];
+  if (!list.length) return 0;
+  const safeEval = typeof evalFn === 'function' ? evalFn : () => ({ status: 'NO_RATE_FOR_DATES' });
+  const pref = String(preferredRoomName || '').trim();
+  if (pref) {
+    const wantKey = canonicalRoomKey(pref);
+    const exactPriced = list.findIndex(
+      (r) => r && (r.room === pref || canonicalRoomKey(r.room) === wantKey) && safeEval(r)?.status === 'EXACT'
+    );
+    if (exactPriced >= 0) return exactPriced;
+    const exactNamed = list.findIndex(
+      (r) => r && (r.room === pref || canonicalRoomKey(r.room) === wantKey)
+    );
+    if (exactNamed >= 0) return exactNamed;
+  }
+  const firstPriced = list.findIndex((r) => r && safeEval(r)?.status === 'EXACT');
+  return firstPriced >= 0 ? firstPriced : 0;
 }
 
 function checkOccupancyCompatibility({ row, roomName, program, rooms = 1, adults = 2, children = 0 } = {}) {
@@ -1471,6 +1583,11 @@ export function buildClientQuoteModel({
   stopSaleBlocked = false,
   stopSaleNights = [],
   stopSaleReason = '',
+  adapterBlocked = false,
+  adapterBlockCode = null,
+  adapterBlockReason = '',
+  pricingMode = STAY_PRICING_MODE.LEGACY_V6,
+  adapterVer = '',
   rawMarketLabel = '',
   marketLabel = '',
   programDisplayTitle = ''
@@ -1741,14 +1858,19 @@ export function buildClientQuoteModel({
   vm.mandatorySurchargeLines = mandatorySurchargeLines;
   vm.galaNotes = Array.isArray(galaNotes) && galaNotes.length ? galaNotes : (Array.isArray(vm.galaNotes) ? vm.galaNotes : []);
   vm.hasUnconfirmedMandatorySurcharge = Boolean(hasUnconfirmedMandatory);
+  vm.pricingMode = pricingMode || STAY_PRICING_MODE.LEGACY_V6;
+  vm.adapterVer = adapterVer || '';
+  vm.blockCode = adapterBlocked ? (adapterBlockCode || 'BLOCK_UNSTRUCTURED_RULE') : null;
   vm.unconfirmedReason = hasUnconfirmedMandatory
     ? (unconfirmedReason || 'Cần Sales kiểm phụ thu')
-    : (effStopSaleBlocked
-      ? `Dừng bán (Stop Sale)${effStopSaleReason ? `: ${effStopSaleReason}` : ''}`
-      : (fitCheck.exceeded
-        ? fitCheck.message
-        : (occCheck.exceeded ? occCheck.message : '')));
-  vm.blockQuoteActions = Boolean(hasUnconfirmedMandatory || effStopSaleBlocked || fitCheck.exceeded || occCheck.exceeded);
+    : (adapterBlocked && adapterBlockReason
+      ? adapterBlockReason
+      : (effStopSaleBlocked
+        ? `Dừng bán (Stop Sale)${effStopSaleReason ? `: ${effStopSaleReason}` : ''}`
+        : (fitCheck.exceeded
+          ? fitCheck.message
+          : (occCheck.exceeded ? occCheck.message : ''))));
+  vm.blockQuoteActions = Boolean(hasUnconfirmedMandatory || adapterBlocked || effStopSaleBlocked || fitCheck.exceeded || occCheck.exceeded);
   vm.mandatorySurchargeVerification = evaluatedStaySurcharges?.mandatorySurchargeVerification
     || (hasUnconfirmedMandatory ? 'UNCONFIRMED' : (mandatorySurchargeTotal > 0 ? 'VERIFIED_CTV' : 'NONE'));
   vm.optionalSurchargeNotes = optionalSurchargeNotes;
@@ -2279,6 +2401,7 @@ export function openClientQuoteModal({
 
   const activeRooms = collectRoomOptions(false);
   const roomOptions = activeRooms.length ? activeRooms : collectRoomOptions(true);
+  const hasRealRoomOptions = roomOptions.length > 0;
   const roomNameCounts = new Map();
   const roomProgCounts = new Map();
   const marketSet = new Set();
@@ -2300,14 +2423,19 @@ export function openClientQuoteModal({
     }
   }
   if (!roomOptions.length) {
+    const fallbackInitRoom = cleanRoomNameForQuote(initial.roomName) || String(initial.roomName || '').trim();
+    const safePlaceholderRoom = (fallbackInitRoom && fallbackInitRoom.toLowerCase() !== 'deluxe')
+      ? fallbackInitRoom
+      : 'Hạng phòng tiêu chuẩn';
     roomOptions.push({
-      room: initial.roomName || 'Hạng phòng tiêu chuẩn',
+      room: safePlaceholderRoom,
       program: 'Bảng giá tham khảo',
       programId: '',
       programKind: '',
       expired: false,
       rates: [],
       row: null,
+      isPlaceholder: true,
       isVilla: /\b(?:villa|biệt\s*thự)\b/i.test(hotel?.hotelName || ''),
       childFee: null,
       childRules: null,
@@ -2344,6 +2472,7 @@ export function openClientQuoteModal({
   };
 
   const evalRoStay = (ro) => evaluateStayWithViewFallback(ro, st.fromDate, st.toDate, {
+    hotel,
     detail,
     stayPeriod: detail?.stayPeriod,
     rooms: st.rooms,
@@ -2352,19 +2481,7 @@ export function openClientQuoteModal({
     bookingDateIso: st.bookingDateIso
   });
 
-  if (initial.roomName) {
-    const wantKey = canonicalRoomKey(initial.roomName);
-    const exactPriced = roomOptions.findIndex(
-      (r) => (r.room === initial.roomName || canonicalRoomKey(r.room) === wantKey) && evalRoStay(r).status === 'EXACT'
-    );
-    const exactNamed = exactPriced >= 0
-      ? exactPriced
-      : roomOptions.findIndex((r) => r.room === initial.roomName || canonicalRoomKey(r.room) === wantKey);
-    if (exactNamed >= 0) st.roomIdx = exactNamed;
-  } else {
-    const firstPriced = roomOptions.findIndex((r) => evalRoStay(r).status === 'EXACT');
-    if (firstPriced >= 0) st.roomIdx = firstPriced;
-  }
+  st.roomIdx = resolveDefaultStayRoomIndex(roomOptions, evalRoStay, initial.roomName);
 
   const uniquePrograms = [...new Set(roomOptions.map((r) => r.programDisplayTitle || r.program).filter(Boolean))];
   const progChipBar = el('div', undefined, 'tt-qb-prog-chips');
@@ -2392,8 +2509,20 @@ export function openClientQuoteModal({
   drawProgChips();
 
   const grid = el('div', undefined, 'p4grid tt-qb-form-v68');
+  grid.setAttribute('data-tt-stay-form-grid', 't27-compact');
 
-  const lRoom = el('label', undefined, 'tt-qb-field-v68');
+  const row1 = el('div', undefined, 'tt-qb-row1-t27');
+  row1.setAttribute('data-tt-stay-row', '1');
+
+  const lProg = el('div', undefined, 'tt-qb-field-v68 tt-qb-prog-field');
+  lProg.setAttribute('data-tt-quote-program-field', '1');
+  lProg.append(el('span', 'Chương trình'));
+  const roomProgSub = el('div', '', 'tt-qb-room-prog-sub');
+  roomProgSub.setAttribute('data-tt-quote-program-badge', '1');
+  lProg.append(roomProgSub, progChipBar);
+
+  const lRoom = el('label', undefined, 'tt-qb-field-v68 tt-qb-room-field');
+  lRoom.setAttribute('data-tt-quote-room-field', '1');
   const mainRoomLbl = el('span', undefined, 'tt-room-main-label');
   mainRoomLbl.append(
     document.createTextNode('Hạng phòng chính '),
@@ -2401,8 +2530,6 @@ export function openClientQuoteModal({
   );
   lRoom.append(mainRoomLbl);
   const sRoom = el('select');
-  const roomProgSub = el('div', '', 'tt-qb-room-prog-sub');
-  roomProgSub.setAttribute('data-tt-quote-program-badge', '1');
   const multiRoomWrap = el('div', undefined, 'tt-qb-multi-wrap');
 
   const syncRoomDropdownLabels = () => {
@@ -2430,7 +2557,7 @@ export function openClientQuoteModal({
     const mainRo = roomOptions[st.roomIdx] || roomOptions[0];
     const mainRoomKey = canonicalRoomKey(mainRo?.room || '');
     const mainProgDisplay = mainRo?.programDisplayTitle || mainRo?.program || '';
-    roomProgSub.textContent = mainProgDisplay ? `Chương trình: ${mainProgDisplay}` : '';
+    roomProgSub.textContent = mainProgDisplay;
     roomProgSub.hidden = !mainProgDisplay;
 
     sRoom.replaceChildren();
@@ -2535,10 +2662,14 @@ export function openClientQuoteModal({
     }
     sRoom.value = curVal;
   };
-  lRoom.append(sRoom, roomProgSub);
+  lRoom.append(sRoom);
+  row1.append(lProg, lRoom);
+
+  const row2 = el('div', undefined, 'tt-qb-row2-t27');
+  row2.setAttribute('data-tt-stay-row', '2');
 
   // Unified 1-box DateRangePicker (Mục 1) keeping 2 sr-only proxy <input type="date"> for v6.6 compatibility
-  const lDates = el('div', undefined, 'tt-qb-field-v68');
+  const lDates = el('div', undefined, 'tt-qb-field-v68 tt-qb-date-field');
   lDates.setAttribute('data-tt-quote-date-box', '1');
   lDates.append(el('span', 'Ngày nhận – trả phòng'));
   const datePickerHost = el('div');
@@ -2567,10 +2698,10 @@ export function openClientQuoteModal({
     iTo.value = st.toDate;
   }
 
-  // Same-row 3-column pax bar (Số phòng + Người lớn + Trẻ em)
+  // Same-row 3-column pax bar (Phòng/villa + Người lớn + Trẻ em)
   const paxRow = el('div', undefined, 'tt-qb-pax-row');
   const lRooms = el('label', undefined, 'tt-qb-field-v68');
-  lRooms.append(el('span', 'Số phòng'));
+  lRooms.append(el('span', 'Phòng/villa'));
   const iRooms = el('input'); iRooms.type = 'number'; iRooms.min = '1'; iRooms.max = '20'; iRooms.value = String(st.rooms);
   lRooms.append(iRooms);
 
@@ -2679,7 +2810,8 @@ export function openClientQuoteModal({
     return res;
   };
 
-  grid.append(lRoom, lDates, paxRow, lAges);
+  row2.append(lDates, paxRow);
+  grid.append(row1, row2, lAges);
 
   const priceBox = el('div', undefined, 'tt-ctv-private-price');
   priceBox.setAttribute('data-tt-ctv-private-box', '1');
@@ -2736,7 +2868,7 @@ export function openClientQuoteModal({
 
   const previewLabel = el('label', undefined, 'tt-qb-field-v68 tt-qb-preview-field');
   previewLabel.setAttribute('data-tt-quote-preview-wrap', '1');
-  previewLabel.append(el('span', 'Nội dung báo giá gửi khách'));
+  previewLabel.append(el('span', 'Báo giá gửi khách'));
   const salesQrHost = el('div', undefined, 'tt-sales-quote-qr-host');
   salesQrHost.setAttribute('data-stay-sales-qr-host', '1');
   let staySalesQrCtrl = null;
@@ -3022,7 +3154,19 @@ export function openClientQuoteModal({
       : '';
     const paxSummary = vm ? formatGuestSummaryLine(vm) : '';
     const pricingLines = vm ? formatPublicPricingLines(vm) : [];
-    const grandTotalVal = vm?.showGrandTotal && Number.isSafeInteger(vm?.grandTotal) ? vm.grandTotal : null;
+    const hasValidStayPrice = Boolean(
+      vm
+      && vm.showRoomTotal === true
+      && !vm.hasUnconfirmedMandatorySurcharge
+      && !vm.blockQuoteActions
+      && (
+        (vm.showGrandTotal && Number.isSafeInteger(vm.grandTotal) && vm.grandTotal > 0)
+        || (Number.isSafeInteger(vm.roomTotal) && vm.roomTotal > 0)
+      )
+    );
+    const grandTotalVal = hasValidStayPrice
+      ? (vm?.showGrandTotal && Number.isSafeInteger(vm?.grandTotal) ? vm.grandTotal : vm.roomTotal)
+      : null;
     const displayGrandTotal = grandTotalVal !== null ? money(grandTotalVal) : '';
     const safeAlbumUrl = extractSafeCustomerAlbumUrl(
       detail?.albumUrl,
@@ -3075,7 +3219,9 @@ export function openClientQuoteModal({
       includes: Array.isArray(pol.includes) ? pol.includes.map(normalizeMoneyDisplay) : [],
       childPolicies: Array.isArray(pol.childrenAndSurcharges) ? pol.childrenAndSurcharges.map(normalizeMoneyDisplay) : [],
       grandTotal: grandTotalVal,
+      roomTotal: hasValidStayPrice ? vm.roomTotal : null,
       displayGrandTotal,
+      canFinalizeClientQuote: hasValidStayPrice,
       quoteText: stripPhonesFromQuoteText(previewArea.value),
       disclaimer: 'Chưa giữ phòng, vui lòng xác nhận với Sales tại thời điểm đặt.',
       senderName,
@@ -3429,7 +3575,7 @@ export function openClientQuoteModal({
     addToCartBtn.disabled = invalidDates;
     confirmBookingBtn.disabled = invalidDates;
     const roProgDisplay = ro?.programDisplayTitle || ro?.program || '';
-    roomProgSub.textContent = roProgDisplay ? `Chương trình: ${roProgDisplay}` : '';
+    roomProgSub.textContent = roProgDisplay;
     roomProgSub.hidden = !roProgDisplay;
 
     if (invalidDates) {
@@ -3534,7 +3680,12 @@ export function openClientQuoteModal({
       blackoutNights: stayEval.blackoutNights || [],
       stopSaleBlocked: Boolean(stayEval.stopSaleBlocked || stayEval.status === 'STOP_SALE'),
       stopSaleNights: stayEval.stopSaleNights || [],
-      stopSaleReason: stayEval.stopSaleReason || ''
+      stopSaleReason: stayEval.stopSaleReason || '',
+      adapterBlocked: Boolean(stayEval.blocked || stayEval.blockQuoteActions),
+      adapterBlockCode: stayEval.blockCode || null,
+      adapterBlockReason: stayEval.unconfirmedReason || stayEval.blockReason || '',
+      pricingMode: stayEval.pricingMode || STAY_PRICING_MODE.LEGACY_V6,
+      adapterVer: stayEval.adapterVer || ''
     });
 
     const vm = mainModel.vm;
@@ -3806,7 +3957,7 @@ export function openClientQuoteModal({
 
   ctaBar.append(actions, shareBar);
 
-  stayPane.append(progChipBar, grid, multiRoomWrap, priceBox, surchargeLockBanner, stayBgCodeBanner, previewLabel, ctaBar, confirmPanel, statLine);
+  stayPane.append(grid, multiRoomWrap, priceBox, surchargeLockBanner, stayBgCodeBanner, previewLabel, ctaBar, confirmPanel, statLine);
   resolveChildAges({ autoPromoteAdults: true });
   syncRoomDropdownLabels();
   recalc(false);
@@ -3878,12 +4029,50 @@ export function openClientQuoteModal({
 
     if (isCombo && (!comboInstance || inheritStay)) {
       comboInstance?.destroy?.();
-      const ro = currentQuoteState?.ro || roomOptions[st.roomIdx] || roomOptions[0];
-      const stayEval = currentQuoteState?.stayEval;
+      const firstValidRealRoom = hasRealRoomOptions
+        ? (roomOptions.find((r) => r && evalRoStay(r).status === 'EXACT') || roomOptions[0])
+        : null;
+      const ro = currentQuoteState?.ro || roomOptions[st.roomIdx] || firstValidRealRoom || roomOptions[0];
+      const stayEval = currentQuoteState?.stayEval || (ro ? evalRoStay(ro) : null);
       const nightsCount = Math.max(1, calcNights(st.fromDate, st.toDate) || 1);
       const perRoomCtvCost = (stayEval?.status === 'EXACT' && stayEval.baseTotalPerRoom > 0)
         ? stayEval.baseTotalPerRoom
         : undefined;
+      const perNightCtvRate = (stayEval?.status === 'EXACT' && stayEval.minNightRate > 0)
+        ? stayEval.minNightRate
+        : undefined;
+      const extractNightlyRates = (ev) => {
+        if (ev?.status !== 'EXACT') return undefined;
+        if (Array.isArray(ev.nights) && ev.nights.length) {
+          return ev.nights.map((n) => ({
+            date: n.date || '',
+            amount: Number(n.amount || 0),
+            label: n.label || ''
+          }));
+        }
+        if (Array.isArray(ev.segments) && ev.segments.length) {
+          return ev.segments.map((s) => ({
+            from: s.from || '',
+            to: s.to || '',
+            nights: Number(s.nights || 1),
+            amount: Number(s.amount || 0),
+            label: s.label || ''
+          }));
+        }
+        return undefined;
+      };
+      const resolveRealRoomName = (opt) => {
+        const direct = cleanRoomNameForQuote(opt?.room) || String(opt?.room || '').trim();
+        if (direct) return direct;
+        if (firstValidRealRoom?.room) {
+          return cleanRoomNameForQuote(firstValidRealRoom.room) || String(firstValidRealRoom.room).trim();
+        }
+        if (!hasRealRoomOptions) {
+          const initRoom = cleanRoomNameForQuote(initial.roomName) || String(initial.roomName || '').trim();
+          if (initRoom && initRoom.toLowerCase() !== 'deluxe') return initRoom;
+        }
+        return '';
+      };
       const initialSelectedRoomOptions = Array.isArray(initial.selectedRoomOptions)
         ? initial.selectedRoomOptions
         : (Array.isArray(initial.comboInitial?.selectedRoomOptions) ? initial.comboInitial.selectedRoomOptions : undefined);
@@ -3897,8 +4086,9 @@ export function openClientQuoteModal({
           (i) => i !== st.roomIdx && roomOptions[i] && canonicalRoomKey(roomOptions[i].room) !== canonicalRoomKey(ro?.room || '')
         );
         const buildStayOption = (opt, evalRes) => ({
-          roomName: cleanRoomNameForQuote(opt?.room) || opt?.room || 'Deluxe',
+          roomName: resolveRealRoomName(opt),
           programTitle: opt?.programDisplayTitle || opt?.program || '',
+          programDisplayTitle: opt?.programDisplayTitle || opt?.program || '',
           programId: opt?.programId || '',
           market: opt?.market || '',
           marketCode: opt?.marketCode || '',
@@ -3908,6 +4098,7 @@ export function openClientQuoteModal({
           adults: Math.max(0, Number(st.adults) || 0),
           roomCost: (evalRes?.status === 'EXACT' && evalRes.baseTotalPerRoom > 0) ? evalRes.baseTotalPerRoom : undefined,
           nightlyPrice: (evalRes?.status === 'EXACT' && evalRes.minNightRate > 0) ? evalRes.minNightRate : undefined,
+          nightlyRates: extractNightlyRates(evalRes),
           markupPerNight: Math.max(0, Number(st.markupPerNight) || 0),
           optionMode: extraCheckedIdxs.length > 0 ? 'alternative' : 'combined'
         });
@@ -3933,15 +4124,22 @@ export function openClientQuoteModal({
         }
       }
 
+      const resolvedMainRoomName = String(ro?.room || '').trim() || resolveRealRoomName(ro);
+      const baseComboInit = inheritStay
+        ? Object.fromEntries(
+          Object.entries(initial.comboInitial || {}).filter(([k]) => k !== 'profit' && k !== 'roomName' && k !== 'selectedRoomOptions')
+        )
+        : { ...(initial.comboInitial || {}) };
+
       const comboInitialPayload = {
-        ...(initial.comboInitial || {}),
+        ...baseComboInit,
         hotelId: hotel?.id || initial.hotelId || '',
         hotelName: hotelLabel || initial.hotelName || '',
         fromDate: st.fromDate,
         toDate: st.toDate,
-        roomName: ro?.room || initial.roomName || 'Deluxe',
+        roomName: resolvedMainRoomName,
         programTitle: ro?.programDisplayTitle || ro?.program || initial.programTitle || '',
-        programDisplayTitle: ro?.programDisplayTitle || ro?.program || initial.programTitle || '',
+        programDisplayTitle: ro?.programDisplayTitle || ro?.program || initial.programDisplayTitle || initial.programTitle || '',
         programId: ro?.programId || initial.programId || '',
         market: ro?.market || initial.market || '',
         marketCode: ro?.marketCode || initial.marketCode || '',
@@ -3956,6 +4154,8 @@ export function openClientQuoteModal({
         childAges: st.childAges,
         childAgesRaw: String(st.childAges || ''),
         roomCost: perRoomCtvCost,
+        nightlyPrice: perNightCtvRate,
+        nightlyRates: extractNightlyRates(stayEval),
         stayMarkupPerNight: Math.max(0, Number(st.markupPerNight) || 0),
         inheritedFromStay: Boolean(inheritStay || stayContext || initial.inheritedFromStay),
         ...(inheritedProfit ? { profit: inheritedProfit } : {}),
