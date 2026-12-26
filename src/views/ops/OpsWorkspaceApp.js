@@ -296,7 +296,7 @@ export const OPS_ROLE_GUIDES_V696 = Object.freeze({
       'Mở Dashboard Sales để xem Kết quả kinh doanh cá nhân, Tiến độ KPI tháng, Lịch khởi hành và 4 thứ hạng riêng.',
       'Nhấn Yêu cầu CTV để tiếp nhận (nhấn Nhận & phản hồi), trả lời nhanh tại dòng và chỉ Tạo booking khi khách chốt.',
       'Dùng Tạo nhanh để lên đơn phòng/vé/tour, tách loại giường bằng nút + Thêm loại giường mà không tăng tổng phòng.',
-      'Theo dõi Hoa hồng của tôi tại Tài chính và tạo yêu cầu xuất Hóa đơn VAT trong chi tiết đơn hàng.'
+      'Theo dõi KPI & Hoa hồng tại Tài chính và tạo yêu cầu xuất Hóa đơn VAT trong chi tiết đơn hàng.'
     ]
   }),
   accountant_tax: Object.freeze({
@@ -369,7 +369,9 @@ const FINANCE_SUBTAB_SPECS = Object.freeze([
   { key: 'vouchers', label: 'Thu/Chi', desc: 'Phiếu thu chờ (PTC), Phiếu thu (PT), Phiếu chi (PC) & Chuyển quỹ (CQ)' },
   { key: 'reconcile', label: 'Đối soát', desc: 'Đối soát 2027 (4 nguồn tiền + Bù trừ quỹ) & Hóa đơn VAT' },
   { key: 'invoices', label: 'Hóa đơn', desc: 'Hồ sơ hóa đơn VAT 1-1 thuộc khu Đối soát' },
-  { key: 'commissions', label: 'Lương & hoa hồng', desc: 'Hoa hồng Sales/CTV, lương bảo hiểm & phân bổ chi phí nhiều kỳ' },
+  { key: 'commissions', label: 'KPI & Hoa hồng', desc: 'KPI tháng, Hoa hồng 2027 & Thiết lập quy chế' },
+  { key: 'payroll', label: 'Lương & bảo hiểm', desc: 'Lương, bảo hiểm và phân bổ chi phí nhiều kỳ' },
+  { key: 'commission_payouts', label: 'Chi hoa hồng đã duyệt', desc: 'Danh sách chi hoa hồng đã duyệt theo mã PC' },
   { key: 'reports', label: 'Báo cáo', desc: 'Tổng hợp chỉ xem: Dòng tiền, Báo cáo 2027 & Quỹ Dự phòng 5 mã DP' }
 ]);
 
@@ -698,6 +700,8 @@ const ALL_OPS_ROUTES = new Set([
   'director_debt',
   'reserve_funds',
   'commissions',
+  'payroll',
+  'commission_payouts',
   'reports',
   'kpi',
   'go-live',
@@ -905,6 +909,21 @@ export function resolveFinanceDeepLink(route, routeParams = {}) {
   return null;
 }
 
+function isProductOrCtvActor(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === 'product' || persona === 'ctv') return true;
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.isFounder === true) {
+    return false;
+  }
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return Boolean(
+    actor.isProduct === true
+    || actor.isCtv === true
+    || ['product', 'product_staff', 'ops_product', 'san_pham', 'ctv', 'guest'].includes(role)
+  );
+}
+
 export function canAccessFinanceSubTab(subTab, actor) {
   const k = String(subTab || '').toLowerCase();
   const accSubrole = resolveUiAccountingSubrole(actor);
@@ -912,7 +931,18 @@ export function canAccessFinanceSubTab(subTab, actor) {
     return k === 'invoices' || k === 'vat';
   }
   if (accSubrole === 'accountant_payment') {
-    return k === 'vouchers' || k === 'congno' || k === 'debts';
+    return k === 'vouchers' || k === 'congno' || k === 'debts' || k === 'commission_payouts';
+  }
+  if (k === 'commission_payouts') {
+    return false;
+  }
+  if (k === 'commissions') {
+    if (isProductOrCtvActor(actor)) return false;
+    return true;
+  }
+  if (k === 'payroll') {
+    if (isProductOrCtvActor(actor)) return false;
+    return Boolean(actor?.isSuperAdmin || actor?.isAccountant || actor?.isFounderViewer || actor?.isFounder);
   }
   if (k === 'director_debt' || k === 'director-debt') {
     return canAccessDirectorDebtRoute(actor);
@@ -925,6 +955,7 @@ export function canAccessFinanceSubTab(subTab, actor) {
 
 export function canAccessKpiMenuRoute(actor) {
   if (!actor || typeof actor !== 'object') return false;
+  if (isProductOrCtvActor(actor)) return false;
   const accSubrole = resolveUiAccountingSubrole(actor);
   if (accSubrole === 'accountant_tax' || accSubrole === 'accountant_payment' || accSubrole === 'accountant_general') {
     return false;
@@ -1057,6 +1088,7 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
       || r === 'order-detail'
       || r === 'finance'
       || r === 'vouchers'
+      || r === 'commission_payouts'
       || r === 'debts'
       || r === 'congno'
       || r === 'suppliers'
@@ -3102,10 +3134,17 @@ export async function openOpsWorkspace({
       const mod = await import('./OpsInvoiceView.js');
       if (seq !== routeSeq || isClosed) return null;
       maybeCleanup = await mod.renderOpsInvoiceView(subHost, ctx, routeParams);
-    } else if (activeFinanceSubTab === 'commissions') {
+    } else if (activeFinanceSubTab === 'commissions' || activeFinanceSubTab === 'commission_payouts') {
       const mod = await import('./OpsCommissionView.js');
       if (seq !== routeSeq || isClosed) return null;
       maybeCleanup = await mod.renderOpsCommissionView(subHost, ctx, routeParams);
+    } else if (activeFinanceSubTab === 'payroll') {
+      const mod = await import('./OpsFinanceHubView.js');
+      if (seq !== routeSeq || isClosed) return null;
+      const fn = mod?.renderOpsFinanceHubView || mod?.mountOpsFinanceHubView;
+      if (typeof fn === 'function') {
+        maybeCleanup = await fn(subHost, ctx, { ...routeParams, section: 'payroll_commissions', subTab: 'payroll_multi_period' });
+      }
     } else if (activeFinanceSubTab === 'reports') {
       const mod = await import('./OpsDashboardView.js');
       if (seq !== routeSeq || isClosed) return null;
@@ -3214,7 +3253,9 @@ export async function openOpsWorkspace({
       deny.setAttribute('data-ops-access-denied', currentRoute);
       deny.textContent = currentRoute === 'staff'
         ? 'Tài khoản của bạn không có quyền truy cập mục Nhân viên nội bộ.'
-        : 'Tài khoản của bạn không có quyền truy cập phân hệ này.';
+        : (currentRoute === 'commissions' || currentRoute === 'kpi'
+          ? 'Tài khoản của bạn không có quyền truy cập KPI & Hoa hồng.'
+          : 'Tài khoản của bạn không có quyền truy cập phân hệ này.');
       viewHost.appendChild(deny);
       if (currentRoute === 'staff') {
         const backDashBtn = doc.createElement('button');
@@ -3334,11 +3375,14 @@ export async function openOpsWorkspace({
       } else if (FINANCE_SUBTAB_SET.has(currentRoute)) {
         maybeCleanup = await mountFinanceSubView(currentRoute, routeParams, seq);
       } else if (currentRoute === 'kpi') {
-        const mod = await import('./OpsFinanceDrawer.js');
+        const mod = await import('./OpsCommissionView.js');
         if (seq !== routeSeq || isClosed) return;
-        if (typeof mod.renderOpsKpiTargetsView === 'function') {
-          maybeCleanup = await mod.renderOpsKpiTargetsView(viewHost, ctx, routeParams);
-        }
+        const isFounderActor = Boolean(effectiveActor?.isSuperAdmin || effectiveActor?.isFounder || effectiveActor?.isFounderViewer);
+        maybeCleanup = await mod.renderOpsCommissionView(viewHost, ctx, {
+          ...routeParams,
+          screen: isFounderActor ? 'setup' : 'kpi',
+          setupPill: 'targets'
+        });
       } else if (currentRoute === 'go-live') {
         const mod = await import('./OpsGoLiveSettingsView.js');
         if (seq !== routeSeq || isClosed) return;

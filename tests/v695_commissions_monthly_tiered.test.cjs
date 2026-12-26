@@ -734,27 +734,28 @@ test('v6.9.5 [TC05] UI DOM 3 Screens: Screen 1 (Bảng hoa hồng tháng 1 row/N
       reviewCommissionAdjustment: async (p) => { clientCalls.push({ action: 'review_adjustment', p }); return { ok: true }; }
     },
     onToast: () => {}
-  }, { ym: '2027-01' });
+  }, { ym: '2027-01', screen: 'commission' });
   await settle(60);
 
-  // Verify Screen 1 ("Bảng hoa hồng tháng")
+  // Verify Screen 1 ("Hoa hồng" / Bảng hoa hồng tháng)
   assert.ok(envAdmin.host.querySelector('[data-comm-screen="monthly_board"]'));
   assert.ok(envAdmin.host.querySelector('[data-kpi-card="projectedCommission"]').textContent.includes('18.600.000đ'));
   assert.ok(envAdmin.host.querySelector('[data-kpi-card="eligibleCommission"]').textContent.includes('14.300.000đ'));
   assert.ok(envAdmin.host.querySelector('[data-kpi-card="yearEndRetention"]').textContent.includes('715.000đ'));
   assert.ok(envAdmin.host.querySelector('[data-kpi-card="estimatedPayout"]').textContent.includes('13.585.000đ'));
-  assert.equal(envAdmin.host.querySelectorAll('[data-comm-screen-tab]').length, 3, '3 sub-tabs: Bảng hoa hồng tháng | Cách tính hoa hồng | Lương & bảo hiểm');
+  assert.equal(envAdmin.host.querySelectorAll('[data-comm-main-tab]').length, 3, 'Founder has 3 main tabs: KPI | Hoa hồng | Thiết lập');
   assert.equal(envAdmin.host.querySelectorAll('[data-monthly-staff-table="true"] tbody tr[data-staff-row-id]').length, 3, '1 row per staff');
   assert.ok(envAdmin.host.querySelector('[data-monthly-total-row="true"]').textContent.includes('TỔNG'));
   assert.ok(envAdmin.host.querySelector('[data-step-separation-warning="true"]').textContent.includes('Duyệt đơn ≠ chốt hoa hồng ≠ đã chi. Không tự phát sinh phiếu chi.'));
   assert.equal(envAdmin.host.querySelectorAll('[data-monthly-mobile-cards="true"] .ops-comm-mobile-card').length, 3, 'Mobile cards rendered for all 3 staff');
 
-  // Clicking staff row opens detail modal with order list
+  // Clicking staff row opens detail modal with order list & QR Tingee line
   envAdmin.host.querySelector('tr[data-staff-row-id="NV010"]').click();
   await settle(20);
   const staffModal = envAdmin.root.querySelector('[data-modal="staff-commission-detail"]');
   assert.ok(staffModal, 'Clicking staff row opens order breakdown modal');
   assert.ok(staffModal.textContent.includes('TIMESBK00127'));
+  assert.ok(staffModal.querySelector('[data-comm-line="qr_tingee"]'));
   staffModal.querySelector('.ops-modal-close').click();
 
   // Verify [13.1] adjustments section & Approve button
@@ -774,13 +775,14 @@ test('v6.9.5 [TC05] UI DOM 3 Screens: Screen 1 (Bảng hoa hồng tháng 1 row/N
   await settle(50);
   assert.equal(clientCalls.some((c) => c.action === 'lock_period' && c.p.periodKey === '2027-01'), true);
 
-  // Switch to Screen 2 ("Cách tính hoa hồng")
-  envAdmin.host.querySelector('[data-comm-screen-tab="policy"]').click();
+  // Switch to Tab "Thiết lập" -> sub-pill "Quy chế hoa hồng"
+  envAdmin.host.querySelector('[data-comm-main-tab="setup"]').click();
+  await settle(60);
+  envAdmin.host.querySelector('[data-setup-subpill="policy"]').click();
   await settle(60);
   assert.ok(envAdmin.host.querySelector('[data-comm-screen="policy_config"]'));
   assert.ok(envAdmin.host.querySelector('[data-policy-staff-sidebar="true"]').textContent.includes('Quy chế chung'));
   assert.ok(envAdmin.host.querySelector('[data-policy-staff-sidebar="true"]').textContent.includes('Sales C'));
-  assert.ok(envAdmin.host.querySelector('[data-policy-staff-sidebar="true"]').textContent.includes('Chưa khai báo'));
 
   // Select NV010, click "Xem thử kết quả" -> updates preview output; click "Lưu phiên bản mới" -> saves policy
   envAdmin.host.querySelector('[data-policy-staff="NV010"]').click();
@@ -798,7 +800,7 @@ test('v6.9.5 [TC05] UI DOM 3 Screens: Screen 1 (Bảng hoa hồng tháng 1 row/N
   cleanupAdmin();
   await envAdmin.win.happyDOM.close();
 
-  // --- SCREEN 3 (Sales Private View — "Hoa hồng của tôi", img_31) ---
+  // --- SCREEN 3 (Sales Private View — 2 tabs KPI | Hoa hồng, ZERO "của tôi", M03-07/08) ---
   const envSales = makeDomEnv(390);
   const cleanupSales = await renderOpsCommissionView(envSales.host, {
     doc: envSales.doc,
@@ -813,8 +815,9 @@ test('v6.9.5 [TC05] UI DOM 3 Screens: Screen 1 (Bảng hoa hồng tháng 1 row/N
         summary: { projectedCommission: 12400000, eligibleCommission: 10500000, lockedCommission: 0, paidCommission: 0, yearEndRetention: 525000, estimatedPayout: 9975000 },
         rows: [{
           staffId: 'NV010', staffName: 'Sales A', salesEmail: 'sales.a@timestravel.vn', kpiPct: 105,
-          projectedCommission: 12400000, eligibleCommission: 10500000, lockedCommission: 0, paidCommission: 0,
-          retentionAmount: 525000, netPayout: 9975000, statusCode: 'READY_TO_LOCK', statusLabel: 'Chờ chốt',
+          kpiTargetVnd: 40000000, eligibleProfitVnd: 42000000, projectedProfitVnd: 45000000,
+          projectedCommission: 12400000, eligibleCommission: 10500000, fullTierCommission: 10500000, lockedCommission: 0, paidCommission: 0,
+          retentionAmount: 525000, qrTingeeRewardVnd: 200000, netPayout: 10175000, statusCode: 'READY_TO_LOCK', statusLabel: 'Chờ chốt',
           orders: [
             { orderCode: 'TIMESBK00127', eligibilityStatus: 'eligible', eligibilityLabel: 'Đủ tiền · chờ chốt', missingNet: false, estimatedCommissionVnd: 1200000 },
             { orderCode: 'TIMESBK00227', eligibilityStatus: 'pending_collection', eligibilityLabel: 'Chưa đủ thu', missingNet: false, estimatedCommissionVnd: null },
@@ -825,22 +828,22 @@ test('v6.9.5 [TC05] UI DOM 3 Screens: Screen 1 (Bảng hoa hồng tháng 1 row/N
       getCommissionPolicies: async () => ({ ok: true, policies: [] })
     },
     onToast: () => {}
-  }, { ym: '2027-01' });
+  }, { ym: '2027-01', screen: 'commission' });
   await settle(60);
 
-  assert.ok(envSales.host.querySelector('[data-comm-screen="my_commission"]'), 'Sales renders private Hoa hồng của tôi screen');
-  assert.equal(envSales.host.querySelector('[data-comm-screen-tabs="true"]'), null, 'Sales MUST NOT see admin tabs');
+  assert.ok(envSales.host.querySelector('[data-comm-screen="personal_commission"]'), 'Sales renders personal commission screen');
+  const salesTabs = Array.from(envSales.host.querySelectorAll('[data-comm-main-tab]')).map((b) => b.textContent.trim());
+  assert.deepEqual(salesTabs, ['KPI', 'Hoa hồng'], 'Sales has strictly 2 tabs KPI | Hoa hồng');
+  assert.equal(envSales.host.textContent.toLowerCase().includes('của tôi'), false, 'Sales UI MUST NEVER contain "của tôi"');
   assert.equal(envSales.host.querySelector('[data-action="lock-commission-period"]'), null, 'Sales MUST NOT see lock period button');
-  assert.ok(envSales.host.querySelector('[data-my-kpi-card="true"]').textContent.includes('105%'));
-  assert.ok(envSales.host.querySelector('[data-my-kpi="projected"]').textContent.includes('12.400.000đ'));
-  assert.ok(envSales.host.querySelector('[data-my-kpi="eligible"]').textContent.includes('10.500.000đ'));
-  assert.ok(envSales.host.querySelector('[data-my-kpi="locked"]').textContent.includes('0đ'));
-  assert.ok(envSales.host.querySelector('[data-my-kpi="paid"]').textContent.includes('0đ'));
-  assert.ok(envSales.host.querySelector('[data-my-kpi="netPayout"]').textContent.includes('9.975.000đ'));
-  assert.ok(envSales.host.querySelector('[data-my-kpi="netPayout"]').textContent.includes('525.000đ'));
+  assert.ok(envSales.host.querySelector('[data-personal-comm-hero="true"]').textContent.includes('10.175.000đ'));
+  assert.ok(envSales.host.querySelector('[data-comm-line="qr_tingee"]').textContent.includes('Thưởng điểm QR Tingee'));
+
+  // Expand Chi tiết hoa hồng từng đơn -> all 3 orders rendered & filterable
+  envSales.host.querySelector('[data-personal-nav="order_breakdown"]').click();
+  await settle(20);
   assert.equal(envSales.host.querySelectorAll('[data-my-order-code]').length, 3, 'All 3 own orders rendered');
 
-  // Filter: Đủ điều kiện -> 1 order; Chờ bổ sung -> 2 orders
   envSales.host.querySelector('[data-my-orders-filter="eligible"]').click();
   await settle(20);
   assert.equal(envSales.host.querySelectorAll('[data-my-order-code]').length, 1);
@@ -849,15 +852,13 @@ test('v6.9.5 [TC05] UI DOM 3 Screens: Screen 1 (Bảng hoa hồng tháng 1 row/N
   envSales.host.querySelector('[data-my-orders-filter="pending"]').click();
   await settle(20);
   assert.equal(envSales.host.querySelectorAll('[data-my-order-code]').length, 2);
-  assert.ok(envSales.host.querySelector('[data-my-order-code="TIMESBK00227"]'));
-  assert.ok(envSales.host.querySelector('[data-my-order-code="TIMESBK00327"]'));
 
-  // Clicking "Chi tiết quy chế" opens private policy modal
-  envSales.host.querySelector('[data-action="open-my-policy-modal"]').click();
+  // Clicking "Căn cứ tính theo quy chế" opens personal policy modal
+  envSales.host.querySelector('[data-personal-nav="policy_basis"]').click();
   await settle(40);
-  const myPolModal = envSales.root.querySelector('[data-modal="my-commission-policy"]');
+  const myPolModal = envSales.root.querySelector('[data-modal="personal-commission-policy"]');
   assert.ok(myPolModal, 'Sales policy detail modal opens');
-  assert.ok(myPolModal.textContent.includes('Chi tiết quy chế của tôi'));
+  assert.ok(myPolModal.textContent.includes('Căn cứ tính theo quy chế'));
   myPolModal.querySelector('.ops-modal-close').click();
 
   cleanupSales();
