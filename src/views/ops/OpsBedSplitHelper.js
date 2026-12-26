@@ -244,3 +244,275 @@ export function adjustBedSplitGroupTotal(roomLines, targetRooms, { groupId = nul
     message: ''
   };
 }
+
+/**
+ * v6.10.6 (T25-M03 [3.1 A]) — Nested bedConfigs helpers (1 category block = N sub-rows).
+ * Strictly additive: legacy roomLines without bedConfigs continue working identically.
+ */
+
+export function normalizeBedConfigRow(cfg = {}, fallbackBedType = 'Double') {
+  const rawQty = Number(cfg?.qty ?? cfg?.rooms ?? 1);
+  const qty = Number.isSafeInteger(rawQty) && rawQty >= 1 ? rawQty : 1;
+  const rawBed = String(cfg?.bedType ?? fallbackBedType ?? 'Double').trim();
+  const low = rawBed.toLowerCase();
+  let bedType = rawBed || 'Double';
+  if (low === 'twin' || low === 'twn') bedType = 'Twin';
+  else if (low === 'double' || low === 'dbl' || low === 'king' || low === 'queen') {
+    bedType = low === 'double' || low === 'dbl' ? 'Double' : rawBed;
+  }
+  const extraBed = cfg?.extraBed === true
+    || String(cfg?.extraBed || '').trim().toLowerCase() === 'yes'
+    || String(cfg?.extraBed || '').trim().toLowerCase() === 'có'
+    || String(cfg?.extraBed || '').trim().toLowerCase() === 'co'
+    || Number(cfg?.extraBedCount || 0) > 0;
+  return { qty, bedType, extraBed };
+}
+
+export function normalizeBedConfigsForRoomLine(line = {}) {
+  const safeTotal = Math.max(1, normalizeValidLineQty(line) || 1);
+  if (Array.isArray(line?.bedConfigs) && line.bedConfigs.length > 0) {
+    return line.bedConfigs
+      .filter((c) => c && typeof c === 'object')
+      .map((c) => normalizeBedConfigRow(c, line?.bedType || 'Double'));
+  }
+  return [
+    normalizeBedConfigRow({
+      qty: safeTotal,
+      bedType: line?.bedType || 'Double',
+      extraBed: Boolean(line?.extraBed || Number(line?.extraBedCount || 0) > 0)
+    })
+  ];
+}
+
+export function collapseLegacyFlatRoomLinesToCategoryBlocks(roomLines = []) {
+  if (!Array.isArray(roomLines) || !roomLines.length) return [];
+  const out = [];
+  const groupIdxById = new Map();
+  for (const rawLine of roomLines) {
+    if (!rawLine || typeof rawLine !== 'object') continue;
+    const gid = String(rawLine.bedSplitGroupId || '').trim();
+    if (gid && groupIdxById.has(gid)) {
+      const targetIdx = groupIdxById.get(gid);
+      const host = out[targetIdx];
+      const existingConfigs = normalizeBedConfigsForRoomLine(host);
+      const addedConfigs = normalizeBedConfigsForRoomLine(rawLine);
+      const mergedConfigs = [...existingConfigs, ...addedConfigs];
+      const nextTotal = mergedConfigs.reduce((acc, c) => acc + (Number(c.qty) || 0), 0);
+      out[targetIdx] = cloneLineWithQty(
+        {
+          ...host,
+          bedConfigs: mergedConfigs,
+          bedType: mergedConfigs[0]?.bedType || host.bedType || 'Double',
+          extraBed: mergedConfigs.some((c) => c.extraBed === true)
+        },
+        nextTotal
+      );
+      continue;
+    }
+    const configs = normalizeBedConfigsForRoomLine(rawLine);
+    const totalQty = normalizeValidLineQty(rawLine) || configs.reduce((acc, c) => acc + c.qty, 0) || 1;
+    const normalizedBlock = {
+      ...rawLine,
+      qty: totalQty,
+      bedConfigs: configs,
+      bedType: configs[0]?.bedType || rawLine.bedType || 'Double',
+      extraBed: configs.some((c) => c.extraBed === true)
+    };
+    if (Object.prototype.hasOwnProperty.call(rawLine, 'qtyRaw')) {
+      normalizedBlock.qtyRaw = String(totalQty);
+    }
+    if (gid) groupIdxById.set(gid, out.length);
+    out.push(normalizedBlock);
+  }
+  return out;
+}
+
+export function canAddBedConfigRow(line = {}) {
+  if (!line || line.qtyInvalid === true) return false;
+  const total = normalizeValidLineQty(line);
+  if (!canShowAddBedButton(total)) return false;
+  const configs = normalizeBedConfigsForRoomLine(line);
+  return configs.length < total;
+}
+
+export function addBedConfigRowToLine(line = {}) {
+  const total = normalizeValidLineQty(line);
+  if (!canShowAddBedButton(total)) return line;
+  const configs = normalizeBedConfigsForRoomLine(line).map((c) => ({ ...c }));
+  if (configs.length >= total) return line;
+  const donorIdx = configs.findIndex((c) => c.qty >= 2);
+  if (donorIdx < 0) return line;
+  configs[donorIdx] = { ...configs[donorIdx], qty: configs[donorIdx].qty - 1 };
+  const lastBed = configs[configs.length - 1]?.bedType || 'Double';
+  configs.push({
+    qty: 1,
+    bedType: getOppositeBedType(lastBed),
+    extraBed: false
+  });
+  return {
+    ...line,
+    qty: total,
+    bedConfigs: configs,
+    bedType: configs[0]?.bedType || line.bedType || 'Double',
+    extraBed: configs.some((c) => c.extraBed === true)
+  };
+}
+
+export function removeBedConfigRowFromLine(line = {}, removeIndex = -1) {
+  const configs = normalizeBedConfigsForRoomLine(line).map((c) => ({ ...c }));
+  if (configs.length <= 1 || removeIndex < 0 || removeIndex >= configs.length) {
+    return line;
+  }
+  const [removed] = configs.splice(removeIndex, 1);
+  const reclaimed = Math.max(0, Number(removed?.qty) || 0);
+  const targetTotal = Math.max(1, normalizeValidLineQty(line) || configs.reduce((a, c) => a + c.qty, 0) + reclaimed);
+  configs[0] = { ...configs[0], qty: configs[0].qty + reclaimed };
+  return {
+    ...line,
+    qty: targetTotal,
+    bedConfigs: configs,
+    bedType: configs[0]?.bedType || line.bedType || 'Double',
+    extraBed: configs.some((c) => c.extraBed === true)
+  };
+}
+
+export function reconcileBedConfigsToTotalRooms(line = {}, nextTotalRooms) {
+  if (!line || typeof line !== 'object') {
+    return { line, adjusted: false, collapsedToSingle: false, message: '' };
+  }
+  if (nextTotalRooms === null || nextTotalRooms === undefined || typeof nextTotalRooms === 'boolean') {
+    return { line, adjusted: false, collapsedToSingle: false, message: '' };
+  }
+  const target = Number(nextTotalRooms);
+  if (!Number.isSafeInteger(target) || target < 1) {
+    return { line, adjusted: false, collapsedToSingle: false, message: '' };
+  }
+  const configs = normalizeBedConfigsForRoomLine(line).map((c) => ({ ...c }));
+  const sum = configs.reduce((acc, c) => acc + c.qty, 0);
+
+  if (target === 1) {
+    const hadMultiple = configs.length > 1 || sum !== 1;
+    const single = [{
+      qty: 1,
+      bedType: configs[0]?.bedType || line.bedType || 'Double',
+      extraBed: Boolean(configs[0]?.extraBed)
+    }];
+    const nextLine = cloneLineWithQty(
+      { ...line, bedConfigs: single, bedType: single[0].bedType, extraBed: single[0].extraBed },
+      1,
+      { clearGroup: true }
+    );
+    return {
+      line: nextLine,
+      adjusted: hadMultiple,
+      collapsedToSingle: hadMultiple,
+      message: hadMultiple ? 'Đã gộp cấu hình giường về 1 phòng' : ''
+    };
+  }
+
+  if (target === sum) {
+    const nextLine = cloneLineWithQty({ ...line, bedConfigs: configs }, target);
+    return { line: nextLine, adjusted: false, collapsedToSingle: false, message: '' };
+  }
+
+  if (target > sum) {
+    const delta = target - sum;
+    configs[0] = { ...configs[0], qty: configs[0].qty + delta };
+    const nextLine = cloneLineWithQty(
+      {
+        ...line,
+        bedConfigs: configs,
+        bedType: configs[0].bedType,
+        extraBed: configs.some((c) => c.extraBed === true)
+      },
+      target
+    );
+    return { line: nextLine, adjusted: true, collapsedToSingle: false, message: '' };
+  }
+
+  let excess = sum - target;
+  for (let i = configs.length - 1; i >= 0 && excess > 0; i -= 1) {
+    if (configs[i].qty <= excess) {
+      excess -= configs[i].qty;
+      configs.splice(i, 1);
+    } else {
+      configs[i] = { ...configs[i], qty: configs[i].qty - excess };
+      excess = 0;
+    }
+  }
+  if (!configs.length) {
+    configs.push({ qty: target, bedType: line.bedType || 'Double', extraBed: false });
+  }
+  const nextLine = cloneLineWithQty(
+    {
+      ...line,
+      bedConfigs: configs,
+      bedType: configs[0].bedType,
+      extraBed: configs.some((c) => c.extraBed === true)
+    },
+    target
+  );
+  return {
+    line: nextLine,
+    adjusted: true,
+    collapsedToSingle: false,
+    message: `Đã điều chỉnh cấu hình giường khớp ${target} phòng`
+  };
+}
+
+export function validateBedConfigsSum(line = {}) {
+  const totalRooms = normalizeValidLineQty(line);
+  if (totalRooms < 1) {
+    return {
+      ok: false,
+      totalRooms: 0,
+      allocatedRooms: 0,
+      diff: 0,
+      error: 'Tổng số phòng phải tối thiểu là 1'
+    };
+  }
+  const configs = Array.isArray(line?.bedConfigs) && line.bedConfigs.length > 0
+    ? line.bedConfigs
+    : normalizeBedConfigsForRoomLine(line);
+  let allocatedRooms = 0;
+  for (const c of configs) {
+    const q = Number(c?.qty);
+    if (!Number.isSafeInteger(q) || q < 1) {
+      return {
+        ok: false,
+        totalRooms,
+        allocatedRooms,
+        diff: totalRooms - allocatedRooms,
+        error: 'Số phòng ở mỗi dòng giường phải >= 1'
+      };
+    }
+    allocatedRooms += q;
+  }
+  if (allocatedRooms > totalRooms) {
+    return {
+      ok: false,
+      totalRooms,
+      allocatedRooms,
+      diff: totalRooms - allocatedRooms,
+      error: `Tổng phân bổ giường (${allocatedRooms}) vượt tổng số phòng (${totalRooms})`
+    };
+  }
+  if (allocatedRooms < totalRooms) {
+    return {
+      ok: false,
+      totalRooms,
+      allocatedRooms,
+      diff: totalRooms - allocatedRooms,
+      error: `Chưa phân bổ đủ giường (${allocatedRooms}/${totalRooms} phòng)`
+    };
+  }
+  return { ok: true, totalRooms, allocatedRooms, diff: 0, error: '' };
+}
+
+export function formatBedConfigsSummaryVi(line = {}) {
+  const configs = normalizeBedConfigsForRoomLine(line);
+  if (!configs.length) return '';
+  return configs
+    .map((c) => `${c.qty} ${c.bedType}${c.extraBed ? ' (có giường phụ)' : ''}`)
+    .join(' + ');
+}

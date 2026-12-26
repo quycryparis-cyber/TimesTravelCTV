@@ -179,10 +179,12 @@ export function normalizeLandtourPriceRow(row) {
   }
 
   const unit = String(src.unit || 'khách').normalize('NFC').trim() || 'khách';
+  const condition = String(src.condition || '').normalize('NFC').replace(/\s+/g, ' ').trim();
 
   if (isFree) {
     return {
       label: label || 'Em bé dưới 1m (miễn phí)',
+      ...(condition ? { condition } : {}),
       retailPrice: 0,
       agencyPrice: 0,
       isFree: true,
@@ -194,6 +196,7 @@ export function normalizeLandtourPriceRow(row) {
   const agency = parseLandtourPriceValue(src.agencyPrice);
   return {
     label: label || 'Tiêu chuẩn',
+    ...(condition ? { condition } : {}),
     retailPrice: retail.amount !== null && retail.amount > 0 ? retail.amount : null,
     agencyPrice: agency.amount !== null && agency.amount > 0 ? agency.amount : null,
     isFree: false,
@@ -591,10 +594,75 @@ export function detectLandtourPriceSchema(tour) {
   const hasNoBuffet = realRows.some((r) => r.buffetKey === 'no_buffet');
 
   let variantAxis = { kind: 'none', label: '', options: [], allowMixedSplit: false };
+  let pickupAxis = { kind: 'none', label: '', options: [] };
   const countersByVariant = {};
+  const countersByPickupAndVariant = {};
   const mixedCounters = [];
 
-  if (hasVn && hasIntl) {
+  if (hasVn && hasIntl && pickupMap.size >= 2) {
+    // Dual-axis tour (e.g. Cù Lao Chàm on LANDTOUR ĐÀ NẴNG – CHUẨN MỚI: 2 pickup points × VN/Intl × age tiers)
+    const pickupOptions = [...pickupMap.entries()].map(([key, label]) => ({ key, label }));
+    pickupAxis = {
+      kind: 'pickup',
+      label: 'Điểm đón tính giá',
+      options: pickupOptions
+    };
+    variantAxis = {
+      kind: 'nationality',
+      label: 'Nhóm khách',
+      options: [
+        { key: 'vn', label: 'Khách Việt Nam' },
+        { key: 'intl', label: 'Khách Quốc tế' }
+      ],
+      allowMixedSplit: true
+    };
+    const sharedGlobalRows = realRows.filter((r) => !r.nationalityKey && !r.pickupKey);
+    const sharedGlobalDefs = sharedGlobalRows.map((r, i) => makeCounterDef(r, {
+      key: `shared_${r.role}_${i}`,
+      variantKey: 'shared',
+      sharedAcrossVariants: true,
+      axisKind: 'nationality'
+    }));
+
+    for (const pOpt of pickupOptions) {
+      const pRows = realRows.filter((r) => r.pickupKey === pOpt.key);
+      const vnRows = pRows.filter((r) => r.nationalityKey === 'vn');
+      const intlRows = pRows.filter((r) => r.nationalityKey === 'intl');
+      const pShared = pRows.filter((r) => !r.nationalityKey);
+
+      const pSharedDefs = [
+        ...pShared.map((r, i) => makeCounterDef(r, {
+          key: `${pOpt.key}_shared_${r.role}_${i}`,
+          variantKey: 'shared',
+          sharedAcrossVariants: true,
+          axisKind: 'nationality'
+        })),
+        ...sharedGlobalDefs
+      ];
+      const vnDefs = vnRows.map((r, i) => makeCounterDef(r, {
+        key: `${pOpt.key}_vn_${r.role}_${i}`,
+        variantKey: 'vn',
+        sharedAcrossVariants: false,
+        axisKind: 'nationality'
+      }));
+      const intlDefs = intlRows.map((r, i) => makeCounterDef(r, {
+        key: `${pOpt.key}_intl_${r.role}_${i}`,
+        variantKey: 'intl',
+        sharedAcrossVariants: false,
+        axisKind: 'nationality'
+      }));
+      countersByPickupAndVariant[pOpt.key] = {
+        vn: assignDefaultQuantities([...vnDefs, ...pSharedDefs]),
+        intl: assignDefaultQuantities([...intlDefs, ...pSharedDefs]),
+        mixed: assignDefaultQuantities([...vnDefs, ...intlDefs, ...pSharedDefs])
+      };
+    }
+
+    const firstPickup = pickupOptions[0].key;
+    countersByVariant.vn = countersByPickupAndVariant[firstPickup].vn;
+    countersByVariant.intl = countersByPickupAndVariant[firstPickup].intl;
+    mixedCounters.push(...countersByPickupAndVariant[firstPickup].mixed);
+  } else if (hasVn && hasIntl) {
     variantAxis = {
       kind: 'nationality',
       label: 'Nhóm khách',
@@ -706,19 +774,33 @@ export function detectLandtourPriceSchema(tour) {
   }
 
   const defaultVariantKey = variantAxis.options.length ? variantAxis.options[0].key : 'default';
+  const defaultPickupKey = pickupAxis.options.length ? pickupAxis.options[0].key : '';
   const defaultCounters = countersByVariant[defaultVariantKey] || [];
-  const isSinglePrice = variantAxis.kind === 'none' && defaultCounters.length === 1;
+  const isSinglePrice = variantAxis.kind === 'none' && pickupAxis.kind === 'none' && defaultCounters.length === 1;
 
   return {
     hasNumericPrices: true,
     isSinglePrice,
     variantAxis,
+    pickupAxis,
     defaultVariantKey,
+    defaultPickupKey,
     paxCounters: defaultCounters,
     countersByVariant,
+    countersByPickupAndVariant,
     mixedCounters,
     normalizedPrices,
-    getCountersForVariant(variantKey, mixedMode = false) {
+    getCountersForVariant(variantKey, mixedMode = false, pickupKey = '') {
+      if (pickupAxis.kind === 'pickup') {
+        const effPickup = (pickupKey && countersByPickupAndVariant[pickupKey])
+          ? pickupKey
+          : defaultPickupKey;
+        const bucket = countersByPickupAndVariant[effPickup];
+        if (bucket) {
+          if (mixedMode && variantAxis.allowMixedSplit) return bucket.mixed;
+          return bucket[variantKey] || bucket.vn || defaultCounters;
+        }
+      }
       if (mixedMode && variantAxis.allowMixedSplit) {
         return mixedCounters;
       }
@@ -829,4 +911,93 @@ export function computeLandtourOrderTotals({ selections = [], markup = 0 } = {})
     breakdownItems,
     hasUnpricedSelection: hasUnpriced
   };
+}
+
+/**
+ * v6.10.6 (T25-M06 [6.1]) — Canonical 7 Landtours on File Chuẩn tab
+ * 'LANDTOUR ĐÀ NẴNG – CHUẨN MỚI' (gid=878309545, 7 tours / 40 numeric price rows / 80 prices).
+ */
+export const CANONICAL_LANDTOUR_DN_TAB_NAME = 'LANDTOUR ĐÀ NẴNG – CHUẨN MỚI';
+export const CANONICAL_LANDTOUR_DN_TAB_GID = 878309545;
+export const LEGACY_LANDTOUR_DN_TAB_GID = 414894054;
+
+export const CANONICAL_LANDTOUR_DN_7_TOURS = Object.freeze([
+  Object.freeze({
+    id: 'lt-53e9fce8a4ed',
+    canonicalTitle: 'ĐÀ NẴNG – BÀ NÀ HILLS',
+    expectedRows: 5,
+    freeInfantCondition: 'Dưới 1m',
+    freeInfantIsZero: true
+  }),
+  Object.freeze({
+    id: 'lt-edd626bd7a73',
+    canonicalTitle: 'ĐÀ NẴNG – NGŨ HÀNH SƠN – HỘI AN',
+    expectedRows: 4,
+    freeInfantCondition: '1–4 tuổi',
+    freeInfantIsZero: true
+  }),
+  Object.freeze({
+    id: 'lt-db1b04d7c908',
+    canonicalTitle: 'ĐÀ NẴNG – SUỐI KHOÁNG THẦN TÀI',
+    expectedRows: 5,
+    freeInfantCondition: 'Dưới 1m',
+    freeInfantIsZero: true
+  }),
+  Object.freeze({
+    id: 'lt-95c77a8b5d80',
+    canonicalTitle: 'ĐÀ NẴNG – CÙ LAO CHÀM',
+    expectedRows: 12,
+    freeInfantCondition: 'Dưới 1 tuổi',
+    freeInfantIsZero: true
+  }),
+  Object.freeze({
+    id: 'lt-c323a92b6ee2',
+    canonicalTitle: 'ĐÀ NẴNG – HUẾ',
+    expectedRows: 4,
+    freeInfantCondition: '1–4 tuổi',
+    freeInfantIsZero: true
+  }),
+  Object.freeze({
+    id: 'lt-73ed46823fd7',
+    canonicalTitle: 'LINH ỨNG – NGŨ HÀNH SƠN – HỘI AN',
+    expectedRows: 4,
+    freeInfantCondition: '1–4 tuổi',
+    freeInfantIsZero: true
+  }),
+  Object.freeze({
+    id: 'lt-59259559f13a',
+    canonicalTitle: 'NGŨ HÀNH SƠN – RỪNG DỪA – HỘI AN',
+    expectedRows: 6,
+    freeInfantCondition: 'Dưới 1 tuổi',
+    freeInfantIsZero: true
+  })
+]);
+
+export function isValidLandtourItineraryImageUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return false;
+  return /^https:\/\/[^\s"'<>]+$/i.test(s);
+}
+
+export function detectLandtourFreeInfantPolicy(tour) {
+  const id = String(tour?.id || '').trim();
+  const byId = CANONICAL_LANDTOUR_DN_7_TOURS.find((t) => t.id === id);
+  if (byId) {
+    return {
+      hasFreeInfant: byId.freeInfantIsZero === true,
+      condition: byId.freeInfantCondition,
+      label: `Em bé (${byId.freeInfantCondition})`
+    };
+  }
+  const titleFold = foldAscii(tour?.title || tour?.name || '');
+  if (/\bBA\s+NA\b|\bTHAN\s+TAI\b/.test(titleFold)) {
+    return { hasFreeInfant: true, condition: 'Dưới 1m', label: 'Em bé (Dưới 1m)' };
+  }
+  if (/\bCU\s+LAO\s+CHAM\b|\bRUNG\s+DUA\b/.test(titleFold)) {
+    return { hasFreeInfant: true, condition: 'Dưới 1 tuổi', label: 'Em bé (Dưới 1 tuổi)' };
+  }
+  if (/\bNGU\s+HANH\s+SON\b|\bHOI\s+AN\b|\bHUE\b|\bLINH\s+UNG\b/.test(titleFold)) {
+    return { hasFreeInfant: true, condition: '1–4 tuổi', label: 'Em bé (1–4 tuổi)' };
+  }
+  return { hasFreeInfant: false, condition: '', label: 'Em bé' };
 }

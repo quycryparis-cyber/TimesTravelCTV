@@ -466,7 +466,7 @@ function isPurePriceCellValue(raw) {
 function sanitizePriceRow(pr, fallbackLabel = '', collectedConditions = null, parkContext = '') {
   if (!pr || typeof pr !== 'object') return null;
   const rawLbl = cleanTicketTitle(pr.label || '');
-  const rawDetailInput = pr.detailNote ?? pr.ghiChu ?? pr.colINote ?? pr.note ?? pr.condition ?? pr.audience ?? '';
+  const rawDetailInput = pr.detailNote ?? pr.ghiChu ?? pr.colJNote ?? pr.colINote ?? pr.note ?? pr.condition ?? pr.audience ?? '';
   const rawDetailMulti = normalizeTicketMultilineText(rawDetailInput);
   const rawCondMulti = isPurePriceCellValue(rawDetailMulti) ? '' : rawDetailMulti;
   const rawCond = rawCondMulti && !isBoilerplateNote(rawCondMulti) ? rawCondMulti : '';
@@ -1190,4 +1190,40 @@ export function extractTicketPriceRowsFromMirror(mirrorPayload, fallbackTicket =
       ...(pr.detailNote ? { detailNote: pr.detailNote } : {}),
       ...(pr.pricePairAnomaly ? { pricePairAnomaly: true, priceGuardReason: pr.priceGuardReason || 'CTV_EXCEEDS_PUBLIC' } : {})
     }));
+}
+
+/**
+ * v6.10.6 (T25-M02 [2.1]/[2.2 A]) — Verbatim per-row GHI CHÚ resolver & dynamic chip group counts.
+ * NEVER fabricates text or mixes park-level general notes into per-row detailNote.
+ */
+export function resolveTicketRowDetailNote(row) {
+  if (!row || typeof row !== 'object') return '';
+  const raw = row.detailNote ?? row.ghiChu ?? row.colJNote ?? row.colINote ?? row.note ?? row.condition ?? '';
+  const cleaned = normalizeTicketMultilineText(raw);
+  if (!cleaned || isBoilerplateNote(cleaned) || isPurePriceCellValue(cleaned)) return '';
+  return cleaned;
+}
+
+export function classifyTicketChipGroup(ticket) {
+  const hay = stripDiacritics(`${ticket?.parkGroupKey || ''} ${ticket?.title || ''} ${ticket?.destination || ''} ${ticket?.brand || ''}`);
+  if (/\bfansipan\b|\bsa\s*pa\b|\bsapa\b|\bmuong\s*hoa\b/.test(hay)) return 'Sa Pa';
+  if (/\bvinwonders?\b|\bvinpearl\b|\bsafari\b|\bgrand\s*world\b/.test(hay)) return 'VinWonders';
+  if (/\bsun\s*world\b|\bsunworld\b|\bba\s*na\b|\bhon\s*thom\b|\bha\s*long\b|\bba\s*den\b|\bcat\s*ba\b/.test(hay)) return 'Sun World';
+  return 'Khác';
+}
+
+export function computeTicketChipCounts(tickets = []) {
+  const list = (Array.isArray(tickets) ? tickets : []).filter((t) => t && t.active !== false);
+  const counts = {
+    all: list.length,
+    'Sa Pa': 0,
+    'Sun World': 0,
+    VinWonders: 0,
+    'Khác': 0
+  };
+  for (const tk of list) {
+    const grp = classifyTicketChipGroup(tk);
+    counts[grp] = (counts[grp] || 0) + 1;
+  }
+  return counts;
 }
