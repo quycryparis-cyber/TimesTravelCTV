@@ -693,6 +693,48 @@ test('v6.11.6 [TC04] ops-reports.js dry_run_kpi_sheet_sync: idempotencyKey anti-
   assert.equal(rBadCols.status, 400);
   assertNoStore(rBadCols, 'dry_run_kpi_sheet_sync bad cols');
   assert.ok((await rBadCols.json()).blockedReasons.some((b) => b.startsWith('FORBIDDEN_COLUMNS_F_TO_I')));
+
+  // 4. Verifier R1 Regression: When BOTH EXT-03 & commission2027LiveEnabled=true & writeEnabled=true,
+  // logDoc persists syncedKeys -> subsequent call WITHOUT body.existingSyncedKeys auto-deduplicates 100% from server KPI_SHEET_SYNC_LOGS!
+  seedActors(plat, {
+    activeDataEnv: 'pilot',
+    financeLiveConfig: {
+      kpiSheetWriteExt03Enabled: true,
+      commission2027LiveEnabled: true
+    }
+  });
+  const rLive1 = await reportsMod.onRequestPost({
+    request: makeReq('/api/ops-reports', tok.founder, {
+      action: 'dry_run_kpi_sheet_sync',
+      periodYm: '2027-02',
+      writeEnabled: true,
+      rows: sampleRows.slice(0, 2)
+    }),
+    env,
+    fetcher: plat.fetcher
+  });
+  assert.equal(rLive1.status, 200);
+  const jLive1 = await rLive1.json();
+  assert.equal(jLive1.dryRun, false);
+  assert.equal(jLive1.canWrite, true);
+  assert.equal(jLive1.newRows.length, 2);
+
+  // Second call omits body.existingSyncedKeys -> server reads syncedKeys from ops_kpi_sheet_sync_logs and dedups both!
+  const rLive2 = await reportsMod.onRequestPost({
+    request: makeReq('/api/ops-reports', tok.founder, {
+      action: 'dry_run_kpi_sheet_sync',
+      periodYm: '2027-02',
+      writeEnabled: true,
+      rows: sampleRows.slice(0, 2)
+    }),
+    env,
+    fetcher: plat.fetcher
+  });
+  assert.equal(rLive2.status, 200);
+  const jLive2 = await rLive2.json();
+  assert.equal(jLive2.newRows.length, 0, 'Server KPI_SHEET_SYNC_LOGS syncedKeys MUST auto-deduplicate repeat run');
+  assert.equal(jLive2.dedupedCount, 2);
+  assert.deepEqual(jLive2.skippedDuplicateKeys, ['2027-02::NV016::VPĐN', '2027-02::NV017::VPĐN']);
 });
 
 test('v6.11.6 [TC05] OpsCommissionView.js Happy DOM: Founder & IT Pilot T27 collapsible block, Mapping Audit, 10/10 Mock Acceptance, Dry-Run dedupedCount, Sales hidden & Zero Emoji/CDN', async () => {

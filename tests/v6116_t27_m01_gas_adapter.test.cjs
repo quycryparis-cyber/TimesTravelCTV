@@ -812,6 +812,18 @@ test('v6.11.6 [7/8] GAS VM (SyncEngine.gs & MergedCode.gs): Zero source sheet mu
   }
 });
 
+test('v6.11.6 [9/9] Verifier R1 Regression: GAS detectModel04UnstructuredNote_ catches Unicode vnđ/đ without thousand separators on both SyncEngine.gs & MergedCode.gs', () => {
+  for (const useMerged of [false, true]) {
+    const tag = useMerged ? 'MergedCode.gs' : 'SyncEngine.gs';
+    const ctx = loadGasVm(useMerged);
+    for (const note of ['Phí 300000 vnđ', 'Thu thêm 500000đ', 'Đóng 200000đ/đêm']) {
+      const det = ctx.CTVSync.detectModel04UnstructuredNote_(note);
+      assert.equal(det.hasUnstructuredRule, true, `${tag}: must flag "${note}"`);
+      assert.equal(det.blockCode, 'BLOCK_UNSTRUCTURED_RULE', `${tag}: blockCode for "${note}"`);
+    }
+  }
+});
+
 test('v6.11.6 [8/8] Byte-Exact Parity (SyncEngine.gs <-> MergedCode.gs), No Sheet Write APIs in Model 04 Block & Static Hygiene', () => {
   const syncSrc = fs.readFileSync(path.join(GAS_DIR, 'SyncEngine.gs'), 'utf8');
   const mergedSrc = fs.readFileSync(path.join(GAS_DIR, 'MergedCode.gs'), 'utf8');

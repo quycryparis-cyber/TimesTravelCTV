@@ -208,7 +208,7 @@ const AMBIGUOUS_UNITS_SET = new Set([
 
 const ON_REQUEST_TEXT_RE = /^(?:xxx|từ\s*\d*x+|tu\s*\d*x+|from\s*\d*x+|on\s*request|liên\s*hệ\s*sales?|lien\s*he\s*sales?|liên\s*hệ|lien\s*he|kxd|tba|chưa\s*có\s*giá|chua\s*co\s*gia|thông\s*báo\s*sau|thong\s*bao\s*sau|\?+|-+)$/iu;
 const FROM_TEXT_RE = /^(?:từ|tu|from)\s*(?:\d+[.,\d]*\s*x+|\d*x+)/iu;
-const NET_LEAK_TEXT_RE = /\b(?:nett?|giá\s*vốn|giá\s*nhập|nội\s*bộ|bản\s*duyệt|ai\s*xác\s*minh\s*nguồn|source_ref|evidence_cell)\b/iu;
+const NET_LEAK_TEXT_RE = /(?<![\p{L}\p{N}_])(?:nett?|giá\s*vốn|giá\s*nhập|nội\s*bộ|bản\s*duyệt|ai\s*xác\s*minh\s*nguồn|source_ref|evidence_cell)(?![\p{L}\p{N}_])/iu;
 
 const STRIPPED_KEYS_CTV = new Set([
   'netPrice',
@@ -704,7 +704,7 @@ export function detectUnstructuredRuleText(text) {
   }
 
   // 2. Shorthand money (400k, 500k, 1.5tr, 2 triệu, 300000đ, 500000 VND)
-  const moneyShortMatches = cleaned.match(/\b\d+(?:[.,]\d+)?\s*(?:k|nghìn|nghin|ngàn|ngan|triệu|trieu|tr|vnđ|vnd|đồng|dong|đ)\b/giu);
+  const moneyShortMatches = cleaned.match(/(?<![\p{L}\p{N}_])\d+(?:[.,]\d+)?\s*(?:k|nghìn|nghin|ngàn|ngan|triệu|trieu|tr|vnđ|vnd|đồng|dong|đ)(?=$|[^\p{L}\p{N}_])/giu);
   if (moneyShortMatches) {
     signals.push({ type: 'MONEY_SHORTHAND', matches: moneyShortMatches });
   }
@@ -1333,9 +1333,9 @@ function scrubTextForRole(str, isRestrictedRole) {
   if (!isRestrictedRole || typeof str !== 'string') return str;
   if (!NET_LEAK_TEXT_RE.test(str)) return str;
   return str
-    .replace(/\bgiá\s*nett?\b/giu, 'giá tham khảo')
-    .replace(/\bnett?\b/giu, '')
-    .replace(/\b(?:giá\s*vốn|giá\s*nhập|nội\s*bộ|bản\s*duyệt|ai\s*xác\s*minh\s*nguồn|source_ref|evidence_cell)\b/giu, '')
+    .replace(/(?<![\p{L}\p{N}_])giá\s*nett?(?![\p{L}\p{N}_])/giu, 'giá tham khảo')
+    .replace(/(?<![\p{L}\p{N}_])nett?(?![\p{L}\p{N}_])/giu, '')
+    .replace(/(?<![\p{L}\p{N}_])(?:giá\s*vốn|giá\s*nhập|nội\s*bộ|bản\s*duyệt|ai\s*xác\s*minh\s*nguồn|source_ref|evidence_cell)(?![\p{L}\p{N}_])/giu, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
@@ -2445,10 +2445,13 @@ export function evaluateStayModel04(request = {}, catalogOrRules = {}) {
     let roomChildSurchargeVnd = 0;
     let roomOtherSurchargeVnd = 0;
 
-    // Evaluate each minor child in THIS room
+    // Evaluate each minor child in THIS room (bucketed night-by-night so sum(lineItems) === ctvGrandTotalVnd across mixed seasons)
     for (let ci = 0; ci < minorChildren.length; ci += 1) {
       const age = minorChildren[ci];
       let childUsesPaidOverflow = false;
+      let childCountedAsFree = false;
+      const childBuckets = new Map();
+
       for (const n of nights) {
         const matchedChildRules = childAddonsAll.filter((r) => nightMatchesRecord(n, r) && ageMatchesRule(age, r));
         if (!matchedChildRules.length) {
@@ -2462,7 +2465,7 @@ export function evaluateStayModel04(request = {}, catalogOrRules = {}) {
         }
 
         let matchedRule = matchedChildRules[0];
-        if (n.index === 0 && foldUpper(matchedRule.charge_mode ?? matchedRule.chargeMode) === MODEL04_CHARGE_MODES.FREE) {
+        if (!childCountedAsFree && !childUsesPaidOverflow && foldUpper(matchedRule.charge_mode ?? matchedRule.chargeMode) === MODEL04_CHARGE_MODES.FREE) {
           if (maxFreePerRoom !== null && freeChildrenUsedInRoom >= Number(maxFreePerRoom)) {
             const paidFallback = matchedChildRules.find((r) => foldUpper(r.charge_mode ?? r.chargeMode) === MODEL04_CHARGE_MODES.AUTO_ADD);
             if (!paidFallback) {
@@ -2477,6 +2480,7 @@ export function evaluateStayModel04(request = {}, catalogOrRules = {}) {
             childUsesPaidOverflow = true;
           } else {
             freeChildrenUsedInRoom += 1;
+            childCountedAsFree = true;
           }
         }
         if (childUsesPaidOverflow) {
@@ -2495,18 +2499,20 @@ export function evaluateStayModel04(request = {}, catalogOrRules = {}) {
 
         const cMode = foldUpper(matchedRule.charge_mode ?? matchedRule.chargeMode);
         const pInfo = classifyRecordPrice(matchedRule);
+        const ruleId = matchedRule.rule_id ?? matchedRule.ruleId;
 
         if (cMode === MODEL04_CHARGE_MODES.FREE && pInfo.isFreeVerified) {
-          if (n.index === 0) {
-            roomLineItems.push({
+          const bKey = `FREE|${ruleId}|0`;
+          if (!childBuckets.has(bKey)) {
+            childBuckets.set(bKey, {
               type: 'CHILD_SURCHARGE',
               roomIndex: rm.roomIndex,
-              ruleId: matchedRule.rule_id ?? matchedRule.ruleId,
+              ruleId,
               label: `${matchedRule.display_name ?? matchedRule.displayName ?? 'Ăn sáng trẻ em'} (${age} tuổi — Miễn phí)`,
               childAge: age,
               chargeUnit: MODEL04_CHARGE_UNITS.CHILD_NIGHT,
               chargeMode: MODEL04_CHARGE_MODES.FREE,
-              nights: totalNights,
+              nights: 0,
               unitPriceVnd: 0,
               totalVnd: 0,
               isChildSurcharge: true,
@@ -2514,6 +2520,7 @@ export function evaluateStayModel04(request = {}, catalogOrRules = {}) {
               priceBasis: 'CTV'
             });
           }
+          childBuckets.get(bKey).nights += 1;
         } else if (pInfo.priceStatus === MODEL04_PRICE_STATUS.EXACT && pInfo.amount !== null) {
           roomChildSurchargeVnd += pInfo.amount;
           const agg = nightsBreakdownMap.get(n.date);
@@ -2522,29 +2529,33 @@ export function evaluateStayModel04(request = {}, catalogOrRules = {}) {
           agg.totalVnd += pInfo.amount;
           agg.items.push({
             roomIndex: rm.roomIndex,
-            ruleId: matchedRule.rule_id ?? matchedRule.ruleId,
+            ruleId,
             label: `${matchedRule.display_name ?? matchedRule.displayName ?? 'Phụ thu trẻ em'} (${age} tuổi)`,
             amountVnd: pInfo.amount,
             isChildSurcharge: true
           });
-          if (n.index === totalNights - 1) {
-            roomLineItems.push({
+          const bKey = `${cMode}|${ruleId}|${pInfo.amount}`;
+          if (!childBuckets.has(bKey)) {
+            childBuckets.set(bKey, {
               type: 'CHILD_SURCHARGE',
               roomIndex: rm.roomIndex,
-              ruleId: matchedRule.rule_id ?? matchedRule.ruleId,
+              ruleId,
               label: `${matchedRule.display_name ?? matchedRule.displayName ?? 'Phụ thu trẻ em'} (${age} tuổi)`,
               childAge: age,
               chargeUnit: MODEL04_CHARGE_UNITS.CHILD_NIGHT,
               chargeMode: cMode,
-              nights: totalNights,
+              nights: 0,
               unitPriceVnd: pInfo.amount,
-              totalVnd: pInfo.amount * totalNights,
+              totalVnd: 0,
               isChildSurcharge: true,
               markupExempt: true,
               ctvDisplayApproved: true,
               priceBasis: 'CTV'
             });
           }
+          const b = childBuckets.get(bKey);
+          b.nights += 1;
+          b.totalVnd += pInfo.amount;
         } else {
           return buildBlockedResponse({ ...baseCtx, roomTotalVnd, roomAndSurchargeTotalVnd: roomTotalVnd }, {
             status: MODEL04_QUOTE_STATUS.CONTACT_SALES,
@@ -2554,6 +2565,10 @@ export function evaluateStayModel04(request = {}, catalogOrRules = {}) {
             extra: { revisionChanged }
           });
         }
+      }
+
+      for (const bucket of childBuckets.values()) {
+        roomLineItems.push(bucket);
       }
     }
 

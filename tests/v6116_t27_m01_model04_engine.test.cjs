@@ -1972,6 +1972,98 @@ test('Adapter Bridge: createModel04AdapterEvaluator() tương thích 100% với 
   Adapter.registerStayPricingModel04Evaluator(null);
 });
 
+test('Verifier R1 Regression: Unicode vnđ/đ BLOCK_UNSTRUCTURED_RULE, Unicode "nội bộ" scrubber & multi-season child lineItems sum invariant', () => {
+  // 1) Unicode đ / vnđ without thousand separators MUST trigger BLOCK_UNSTRUCTURED_RULE
+  for (const note of ['Phí 300000 vnđ', 'Thu thêm 500000đ', 'Đóng 200000đ/đêm']) {
+    const det = M04.detectUnstructuredRuleText(note);
+    assert.equal(det.hasUnstructuredRule, true, `Must detect unstructured money in "${note}"`);
+    assert.equal(det.blockCode, M04.MODEL04_BLOCK_CODES.BLOCK_UNSTRUCTURED_RULE);
+    assert.ok(det.signals.length > 0);
+  }
+
+  // 2) Unicode "nội bộ" / "giá vốn" stripped for CTV/client while preserving "Internet Wi-Fi"
+  const scrubbed = M04.sanitizeModel04QuoteForRole({
+    note: 'Thông tin nội bộ cho nhân viên',
+    benefit: 'Internet Wi-Fi miễn phí toàn khu nghỉ dưỡng',
+    displayNote: 'Bản duyệt giá vốn 2.000.000đ'
+  }, 'ctv');
+  assert.equal(scrubbed.note.includes('nội bộ'), false, 'Must strip "nội bộ" for CTV');
+  assert.equal(scrubbed.benefit, 'Internet Wi-Fi miễn phí toàn khu nghỉ dưỡng', 'Must NOT corrupt "Internet"');
+  assert.equal(scrubbed.displayNote.includes('giá vốn'), false, 'Must strip "giá vốn"');
+  assert.equal(scrubbed.displayNote.includes('Bản duyệt'), false, 'Must strip "Bản duyệt"');
+
+  // 3) Multi-season & mixed FREE/PAID child surcharge lineItems sum MUST equal ctvGrandTotalVnd
+  const makeMixedCatalog = (night1Rule, night2Rule) => ({
+    hotel_id: 'MIXED-HTL',
+    revision_id: 'rev-mixed-r1',
+    programs: [{ program_id: 'P-MIX', market: 'DOM', segment: 'FIT' }],
+    rooms: [{ room_id: 'DLX', room_name: 'Deluxe', included_adults: 2, max_free_children_per_room: 2 }],
+    records: [
+      {
+        block_type: 'ROOM_PRICE', hotel_id: 'MIXED-HTL', program_id: 'P-MIX', room_id: 'DLX', rule_id: 'R-BASE',
+        revision_id: 'rev-mixed-r1', stay_from: '2027-07-01', stay_to: '2027-07-05', weekdays: 'ALL',
+        market: 'DOM', charge_unit: 'ROOM_NIGHT', amount: 2000000, charge_mode: 'BASE', price_status: 'EXACT'
+      },
+      {
+        block_type: 'ADDON', hotel_id: 'MIXED-HTL', program_id: 'P-MIX', room_scope: 'ALL', rule_id: 'C-N1',
+        revision_id: 'rev-mixed-r1', stay_from: '2027-07-01', stay_to: '2027-07-01', weekdays: 'ALL',
+        age_min: 6, age_max: 12, market: 'DOM', charge_unit: 'CHILD_NIGHT',
+        charge_key: 'child_breakfast', display_name: 'Ăn sáng trẻ em',
+        ...night1Rule
+      },
+      {
+        block_type: 'ADDON', hotel_id: 'MIXED-HTL', program_id: 'P-MIX', room_scope: 'ALL', rule_id: 'C-N2',
+        revision_id: 'rev-mixed-r1', stay_from: '2027-07-02', stay_to: '2027-07-02', weekdays: 'ALL',
+        age_min: 6, age_max: 12, market: 'DOM', charge_unit: 'CHILD_NIGHT',
+        charge_key: 'child_breakfast', display_name: 'Ăn sáng trẻ em',
+        ...night2Rule
+      }
+    ]
+  });
+
+  const cases = [
+    {
+      name: '300k night 1 + 500k night 2',
+      n1: { amount: 300000, charge_mode: 'AUTO_ADD', price_status: 'EXACT' },
+      n2: { amount: 500000, charge_mode: 'AUTO_ADD', price_status: 'EXACT' },
+      expectedChild: 800000,
+      expectedGrand: 4800000
+    },
+    {
+      name: '500k night 1 + FREE night 2',
+      n1: { amount: 500000, charge_mode: 'AUTO_ADD', price_status: 'EXACT' },
+      n2: { amount: 0, charge_mode: 'FREE', price_status: 'EXACT' },
+      expectedChild: 500000,
+      expectedGrand: 4500000
+    },
+    {
+      name: 'FREE night 1 + 500k night 2',
+      n1: { amount: 0, charge_mode: 'FREE', price_status: 'EXACT' },
+      n2: { amount: 500000, charge_mode: 'AUTO_ADD', price_status: 'EXACT' },
+      expectedChild: 500000,
+      expectedGrand: 4500000
+    }
+  ];
+
+  for (const tc of cases) {
+    const res = M04.evaluateStayModel04({
+      hotelId: 'MIXED-HTL',
+      programId: 'P-MIX',
+      roomId: 'DLX',
+      checkIn: '2027-07-01',
+      checkOut: '2027-07-03',
+      bookingDate: '2027-06-01',
+      market: 'DOM',
+      rooms: [{ roomId: 'DLX', adults: 2, childrenAges: [8] }]
+    }, makeMixedCatalog(tc.n1, tc.n2));
+    assert.equal(res.blocked, false, tc.name);
+    assert.equal(res.childSurchargeTotalVnd, tc.expectedChild, `${tc.name}: childSurchargeTotalVnd`);
+    assert.equal(res.ctvGrandTotalVnd, tc.expectedGrand, `${tc.name}: ctvGrandTotalVnd`);
+    const sumLines = res.lineItems.reduce((acc, it) => acc + Number(it.totalVnd || 0), 0);
+    assert.equal(sumLines, res.ctvGrandTotalVnd, `${tc.name}: sum(lineItems)=${sumLines} MUST equal ctvGrandTotalVnd=${res.ctvGrandTotalVnd}`);
+  }
+});
+
 test('Static Hygiene: ZERO DOM, ZERO Unicode Emoji, ZERO external CDN, ZERO Ops/VisualEditor imports in owned files', () => {
   const emojiRx = /\p{Extended_Pictographic}/u;
   const cdnRx = /fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com/i;

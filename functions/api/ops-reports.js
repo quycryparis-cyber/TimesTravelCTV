@@ -2779,6 +2779,7 @@ async function handleDryRunKpiSheetSync(env, saToken, actor, body, config, fetch
     newRowCount: plan.newRowCount,
     dedupedCount: plan.dedupedCount,
     idempotencyKeys,
+    syncedKeys: (plan.canWrite && !plan.dryRun) ? plan.nextSyncedKeys : [],
     skippedDuplicateKeys: plan.skippedDuplicateKeys,
     blockedReasons,
     protectedColumns: plan.protectedColumns,
