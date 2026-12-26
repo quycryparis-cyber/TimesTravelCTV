@@ -1195,4 +1195,77 @@ export class OpsClient {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/loyalty-ledger', { method: 'POST', body: { action: 'issue_birthday_voucher', ...p } });
   }
+
+  // v6.10.8 (Đợt 3 — #1 T25-M01 + T26-M01 CRM Khách hàng 4 Tab, Zero-Leak Multi-Sales, Khóa TK CTV & Báo cáo 0-PII)
+  listCrmCustomers(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-customers', { method: 'POST', body: { action: 'crm_list', ...f } });
+  }
+  getCrmCustomerDetail(customerId, filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-customers', { method: 'POST', body: { action: 'crm_detail', customerId, ...f } });
+  }
+  createCrmCustomer(customer = {}) {
+    const c = customer && typeof customer === 'object' ? { ...customer } : {};
+    return this._request('/api/ops-customers', {
+      method: 'POST',
+      body: {
+        action: 'create',
+        customer: c,
+        ...(c.confirmDuplicatePhone === true ? { confirmDuplicatePhone: true } : {})
+      }
+    });
+  }
+  updateCrmCustomerAlias(customerId, aliasName) {
+    return this._request('/api/ops-customers', {
+      method: 'POST',
+      body: { action: 'crm_update_alias', customerId, aliasName }
+    });
+  }
+  addCrmCustomerPhone(customerId, phone) {
+    return this._request('/api/ops-customers', {
+      method: 'POST',
+      body: { action: 'crm_add_phone', customerId, phone }
+    });
+  }
+  updateCrmCustomerProfile(customerId, patch = {}) {
+    const p = patch && typeof patch === 'object' ? { ...patch } : {};
+    return this._request('/api/ops-customers', {
+      method: 'POST',
+      body: { action: 'crm_update_profile', customerId, patch: p }
+    });
+  }
+  addCrmCareLog(customerId, payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-customers', {
+      method: 'POST',
+      body: { action: 'crm_add_care_log', customerId, ...p }
+    });
+  }
+  lockCtvAccountFromCrm(customerId, ctvUid, reason = '') {
+    return this._request('/api/ops-customers', {
+      method: 'POST',
+      body: { action: 'crm_lock_ctv_account', customerId, ctvUid, reason }
+    });
+  }
+  unlockCtvAccountFromCrm(customerId, ctvUid, reason = '') {
+    return this._request('/api/ops-customers', {
+      method: 'POST',
+      body: { action: 'crm_unlock_ctv_account', customerId, ctvUid, reason }
+    });
+  }
+  getCrmFounderMonthlyReport(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-customers', {
+      method: 'POST',
+      body: { action: 'crm_founder_monthly_report', ...f }
+    });
+  }
+  resolveCrmFounderMergeClaim(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-customers', {
+      method: 'POST',
+      body: { action: 'crm_founder_merge_claim', ...p }
+    });
+  }
 }

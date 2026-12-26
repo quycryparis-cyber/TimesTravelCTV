@@ -269,7 +269,7 @@ async function createIsolatedPilotSampleRequest(env, client) {
   }
 }
 
-const PRIMARY_NAV_SPECS = Object.freeze([
+export const PRIMARY_NAV_SPECS = Object.freeze([
   { route: 'dashboard', label: 'Dashboard', mobileLabel: 'Dashboard', icon: 'dashboard' },
   { route: 'suppliers', label: 'Nhà cung cấp', mobileLabel: 'NCC', icon: 'suppliers' },
   { route: 'orders', label: 'Đơn hàng', mobileLabel: 'Đơn hàng', icon: 'orders' },
@@ -408,15 +408,201 @@ export const OPS_FINANCE_4ZONE_DEEP_LINKS = Object.freeze({
   reserve_funds: Object.freeze({ section: 'reports', subTab: 'reserve_funds', readOnly: true, requiresReportsRbac: true })
 });
 
-const MANAGEMENT_MENU_SPECS = Object.freeze([
+export const MANAGEMENT_MENU_SPECS = Object.freeze([
   { route: 'allotment-rooming', label: 'Quỹ Ôm & Rooming' },
   { route: 'kpi', label: 'Thiết lập KPI tháng' },
   { route: 'go-live', label: 'Cài đặt & Go-Live' },
   { route: 'staff', label: 'Nhân viên' },
+  { route: 'customers', label: 'Khách hàng' },
   { route: 'loyalty', label: 'Điểm & Hạng CTV' },
   { route: 'email-signature', label: 'Chữ ký email', group: 'Cài đặt cá nhân' },
   { route: 'gmail-connect', label: 'Kết nối Gmail & Hướng dẫn', group: 'Cài đặt cá nhân' }
 ]);
+
+export const CRM_LIVE_LOCKED_MESSAGE_VI = 'Phân hệ Khách hàng (CRM) đang tạm tắt trên Live chờ Founder phê duyệt bảo mật Pilot';
+
+/**
+ * v6.10.8 (T25-M01 + T26-M01): Strict CRM access evaluation on UI.
+ * - Completely hidden & locked on Live when crmEnabledLive !== true.
+ * - Completely hidden for 3 Accountant subroles (NV005/NV006/NV007), Product, IT, CTV, and inactive/departed staff.
+ * - Visible ONLY for Founder (scope: 'all', canExportReport, canLockCtv) and Sales/Manager (scope: 'self').
+ */
+export function resolveCrmAccessUi(actor, sysConfig = null) {
+  const cfg = sysConfig && typeof sysConfig === 'object' ? sysConfig : null;
+  const activeDataEnv = String(cfg?.activeDataEnv || 'pilot').trim().toLowerCase();
+  const crmEnabledLive = cfg?.crmEnabledLive === true;
+  if (activeDataEnv === 'live' && !crmEnabledLive) {
+    return {
+      allowed: false,
+      liveDisabled: true,
+      scope: 'none',
+      canExportReport: false,
+      canLockCtv: false,
+      reason: 'CRM_LIVE_DISABLED_AWAITING_FOUNDER_SIGNOFF',
+      message: CRM_LIVE_LOCKED_MESSAGE_VI
+    };
+  }
+  if (!actor || typeof actor !== 'object') {
+    return {
+      allowed: false,
+      liveDisabled: false,
+      scope: 'none',
+      canExportReport: false,
+      canLockCtv: false,
+      reason: 'AUTH_REQUIRED',
+      message: 'Tài khoản chưa đăng nhập.'
+    };
+  }
+  const statusLower = String(actor.status || actor.trangThai || '').trim().toLowerCase();
+  if (
+    actor.active === false
+    || actor.departed === true
+    || actor.isDeleted === true
+    || actor.loginLocked === true
+    || ['inactive', 'departed', 'resigned', 'locked', 'deleted', 'disabled', 'nghi viec', 'nghỉ việc'].includes(statusLower)
+  ) {
+    return {
+      allowed: false,
+      liveDisabled: false,
+      scope: 'none',
+      canExportReport: false,
+      canLockCtv: false,
+      reason: 'CRM_STAFF_INACTIVE_FORBIDDEN',
+      message: 'Tài khoản nhân sự đã khóa hoặc nghỉ việc không có quyền truy cập Khách hàng (CRM).'
+    };
+  }
+
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const email = String(actor.email || '').trim().toLowerCase();
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  const accSub = resolveUiAccountingSubrole(actor);
+
+  // Explicit Pilot persona checks take priority
+  if (persona) {
+    if (['accountant', 'accountant_tax', 'accountant_payment', 'product', 'it', 'ctv'].includes(persona)) {
+      return {
+        allowed: false,
+        liveDisabled: false,
+        scope: 'none',
+        canExportReport: false,
+        canLockCtv: false,
+        reason: 'CRM_FORBIDDEN',
+        message: 'Vai trò hiện tại không có quyền truy cập phân hệ Khách hàng (CRM).'
+      };
+    }
+    if (persona === 'founder') {
+      return {
+        allowed: true,
+        liveDisabled: false,
+        scope: 'all',
+        readOnly: activeDataEnv === 'pilot',
+        canExportReport: true,
+        canLockCtv: false,
+        reason: '',
+        message: ''
+      };
+    }
+    if (persona === 'sales' || persona === 'manager') {
+      return {
+        allowed: true,
+        liveDisabled: false,
+        scope: 'self',
+        readOnly: actor.isPersonaReadOnly === true || actor.isPilotPersonaReadOnly === true,
+        canExportReport: false,
+        canLockCtv: false,
+        reason: '',
+        message: ''
+      };
+    }
+  }
+
+  // Block 3 accounting subroles, Product, IT, CTV strictly
+  const isBlockedRole = Boolean(
+    accSub
+    || actor.isAccountant === true
+    || actor.isStrictAccountant === true
+    || actor.isGeneralAccountant === true
+    || actor.isTaxAccountant === true
+    || actor.isPaymentAccountant === true
+    || staffId === 'NV005'
+    || staffId === 'NV006'
+    || staffId === 'NV007'
+    || actor.isProduct === true
+    || actor.isCtv === true
+    || ['accountant', 'ops_accountant', 'accountant_general', 'accountant_tax', 'accountant_payment', 'ops_vat_only', 'ops_payment_only', 'ke_toan', 'product', 'product_staff', 'ops_product', 'it', 'admin_it', 'ctv', 'guest', 'quick_code', 'access_code'].includes(role)
+  );
+  if (isBlockedRole && actor.isSuperAdmin !== true && email !== SUPER_ADMIN_EMAIL && role !== 'founder' && actor.isFounderViewer !== true) {
+    return {
+      allowed: false,
+      liveDisabled: false,
+      scope: 'none',
+      canExportReport: false,
+      canLockCtv: false,
+      reason: 'CRM_FORBIDDEN',
+      message: 'Vai trò hiện tại không có quyền truy cập phân hệ Khách hàng (CRM).'
+    };
+  }
+  if (role === 'it' || role === 'admin_it') {
+    return {
+      allowed: false,
+      liveDisabled: false,
+      scope: 'none',
+      canExportReport: false,
+      canLockCtv: false,
+      reason: 'CRM_FORBIDDEN',
+      message: 'Vai trò IT không có quyền truy cập phân hệ Khách hàng (CRM).'
+    };
+  }
+
+  // Real Founder / SuperAdmin
+  if (
+    actor.isSuperAdmin === true
+    || email === SUPER_ADMIN_EMAIL
+    || role === 'super_admin'
+    || role === 'founder'
+    || actor.isFounderViewer === true
+  ) {
+    return {
+      allowed: true,
+      liveDisabled: false,
+      scope: 'all',
+      readOnly: false,
+      canExportReport: true,
+      canLockCtv: true,
+      reason: '',
+      message: ''
+    };
+  }
+
+  // Sales / Manager -> strictly self scope ONLY
+  if (
+    actor.isSales === true
+    || actor.isManager === true
+    || ['sales', 'ops_sales', 'sale', 'manager', 'ops_manager', 'agm', 'team_lead', 'operator', 'ops_operator'].includes(role)
+  ) {
+    return {
+      allowed: true,
+      liveDisabled: false,
+      scope: 'self',
+      readOnly: false,
+      canExportReport: false,
+      canLockCtv: false,
+      reason: '',
+      message: ''
+    };
+  }
+
+  return {
+    allowed: false,
+    liveDisabled: false,
+    scope: 'none',
+    canExportReport: false,
+    canLockCtv: false,
+    reason: 'CRM_FORBIDDEN',
+    message: 'Tài khoản không có quyền truy cập phân hệ Khách hàng (CRM).'
+  };
+}
 
 export const PILOT_PERSONA_SPECS = Object.freeze([
   { value: '', label: 'Mặc định (Founder)' },
@@ -501,6 +687,7 @@ const ALL_OPS_ROUTES = new Set([
   'quick-order',
   'finance',
   'staff',
+  'customers',
   'email-preview',
   'order-detail',
   'vouchers',
@@ -780,8 +967,11 @@ export function canAccessKpiMenuRoute(actor) {
   );
 }
 
-export function canAccessManagementRoute(route, actor) {
+export function canAccessManagementRoute(route, actor, sysConfig = null) {
   const r = String(route || '').toLowerCase();
+  if (r === 'customers') {
+    return resolveCrmAccessUi(actor, sysConfig).allowed;
+  }
   const persona = String(actor?.pilotPersonaActive || '').trim().toLowerCase();
   if (persona === 'ctv') return false;
   const accSubrole = resolveUiAccountingSubrole(actor);
@@ -842,8 +1032,11 @@ export function canAccessManagementRoute(route, actor) {
   return false;
 }
 
-export function canAccessOpsRoute(route, actor) {
+export function canAccessOpsRoute(route, actor, sysConfig = null) {
   const r = String(route || '').toLowerCase();
+  if (r === 'customers') {
+    return resolveCrmAccessUi(actor, sysConfig).allowed;
+  }
   const accSubrole = resolveUiAccountingSubrole(actor);
   if (accSubrole === 'accountant_tax') {
     return (
@@ -886,7 +1079,7 @@ export function canAccessOpsRoute(route, actor) {
     return canAccessFinanceSubTab('invoices', actor);
   }
   if (MANAGEMENT_ROUTE_SET.has(r)) {
-    return canAccessManagementRoute(r, actor);
+    return canAccessManagementRoute(r, actor, sysConfig);
   }
   if (FINANCE_SUBTAB_SET.has(r)) {
     return canAccessFinanceSubTab(r, actor);
@@ -1166,10 +1359,13 @@ function normalizeRoute(route) {
   const cleaned = String(route || 'dashboard')
     .trim()
     .replace(/^\/?(?:klv)?\/?#?\/?/i, '')
+    .replace(/^route=/i, '')
+    .split(/[?&]/)[0]
     .trim()
     .toLowerCase();
   const r = cleaned || 'dashboard';
   if (r === 'nhan-vien' || r === 'nhan_vien' || r === 'ops-staff' || r === 'staff-directory') return 'staff';
+  if (r === 'khach-hang' || r === 'khach_hang' || r === 'crm' || r === 'ops-customers') return 'customers';
   if (r === 'settings') return 'go-live';
   if (r === 'golive') return 'go-live';
   if (r === 'quy-om' || r === 'quyom' || r === 'rooming' || r === 'allotment' || r === 'allotments' || r === 'allotment-rooming') {
@@ -2309,7 +2505,7 @@ export async function openOpsWorkspace({
   function syncManagementMenu() {
     managePop.innerHTML = '';
     manageLbl.textContent = resolveHeaderRolePillLabel(effectiveActor);
-    const allowedItems = MANAGEMENT_MENU_SPECS.filter((spec) => canAccessManagementRoute(spec.route, effectiveActor));
+    const allowedItems = MANAGEMENT_MENU_SPECS.filter((spec) => canAccessManagementRoute(spec.route, effectiveActor, bootstrapData?.config));
     const isCtvPersona = String(effectiveActor?.pilotPersonaActive || '').trim().toLowerCase() === 'ctv';
     manageWrap.hidden = isCtvPersona && allowedItems.length === 0;
     if (manageWrap.hidden) {
@@ -2405,7 +2601,7 @@ export async function openOpsWorkspace({
       const fallbackRoute = accSub === 'accountant_tax'
         ? 'invoices'
         : (accSub === 'accountant_payment' ? 'finance' : 'dashboard');
-      const targetRoute = canAccessOpsRoute(currentRoute, effectiveActor) ? currentRoute : fallbackRoute;
+      const targetRoute = canAccessOpsRoute(currentRoute, effectiveActor, bootstrapData?.config) ? currentRoute : fallbackRoute;
       await navigate(
         targetRoute,
         accSub === 'accountant_payment' && targetRoute === 'finance' ? { subTab: 'vouchers' } : {},
@@ -2560,10 +2756,10 @@ export async function openOpsWorkspace({
 
     let visibleBottomCount = 0;
     for (const [r, btn] of desktopNavBtns.entries()) {
-      btn.hidden = !canAccessOpsRoute(r, effectiveActor);
+      btn.hidden = !canAccessOpsRoute(r, effectiveActor, bootstrapData?.config);
     }
     for (const [r, btn] of bottomNavBtns.entries()) {
-      const allowed = canAccessOpsRoute(r, effectiveActor);
+      const allowed = canAccessOpsRoute(r, effectiveActor, bootstrapData?.config);
       btn.hidden = !allowed;
       if (allowed) visibleBottomCount += 1;
     }
@@ -2982,8 +3178,32 @@ export async function openOpsWorkspace({
       return;
     }
 
+    if (currentRoute === 'customers') {
+      const crmAccess = resolveCrmAccessUi(effectiveActor, bootstrapData?.config);
+      if (!crmAccess.allowed) {
+        viewHost.removeAttribute('data-ops-finance-section');
+        viewHost.removeAttribute('data-ops-finance-subtab');
+        viewHost.innerHTML = '';
+        const box = doc.createElement('div');
+        box.className = crmAccess.liveDisabled ? 'ops-alert ops-alert-amber' : 'ops-alert ops-alert-red';
+        box.setAttribute(crmAccess.liveDisabled ? 'data-ops-crm-live-locked' : 'data-ops-access-denied', 'customers');
+        box.textContent = crmAccess.liveDisabled
+          ? CRM_LIVE_LOCKED_MESSAGE_VI
+          : (crmAccess.message || 'Tài khoản của bạn không có quyền truy cập phân hệ Khách hàng (CRM).');
+        const backDashBtn = doc.createElement('button');
+        backDashBtn.type = 'button';
+        backDashBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+        backDashBtn.setAttribute('data-action', 'crm-denied-back-dashboard');
+        backDashBtn.style.marginTop = '10px';
+        backDashBtn.textContent = 'Quay về Tổng quan';
+        backDashBtn.addEventListener('click', () => navigate('dashboard', {}, { replaceHistory: true }));
+        viewHost.append(box, backDashBtn);
+        return;
+      }
+    }
+
     if (
-      !canAccessOpsRoute(currentRoute, effectiveActor)
+      !canAccessOpsRoute(currentRoute, effectiveActor, bootstrapData?.config)
       || (financeDeepLink?.requiresReportsRbac && !canAccessFinanceSubTab('reports', effectiveActor))
     ) {
       viewHost.removeAttribute('data-ops-finance-section');
@@ -3195,6 +3415,27 @@ export async function openOpsWorkspace({
           viewHost.appendChild(fallback);
           return;
         }
+      } else if (currentRoute === 'customers') {
+        doc.body.classList?.remove?.('auth-locked');
+        try {
+          const mod = await import('./OpsCustomersView.js');
+          if (seq !== routeSeq || isClosed) return;
+          const fn = mod?.renderOpsCustomersView || mod?.mountOpsCustomersView || mod?.default;
+          if (typeof fn === 'function') {
+            maybeCleanup = await fn(viewHost, ctx, routeParams);
+          } else {
+            throw new Error('CUSTOMERS_VIEW_UNAVAILABLE');
+          }
+        } catch (crmErr) {
+          if (seq !== routeSeq || isClosed) return;
+          viewHost.innerHTML = '';
+          const fallback = doc.createElement('div');
+          fallback.className = 'ops-alert ops-alert-amber';
+          fallback.setAttribute('data-ops-customers-fallback', 'true');
+          fallback.textContent = `Phân hệ Khách hàng (CRM) đang được đồng bộ (${crmErr?.message || 'module tạm thời chưa sẵn sàng'}).`;
+          viewHost.appendChild(fallback);
+          return;
+        }
       } else if (currentRoute === 'staff') {
         try {
           const { mountOpsStaffView } = await import('./OpsStaffView.js');
@@ -3306,7 +3547,7 @@ export async function openOpsWorkspace({
     const rawHash = String(globalThis?.window?.location?.hash || '').trim();
     if (!rawHash) return;
     const hashRoute = normalizeRoute(rawHash);
-    if (hashRoute === 'staff' || !canAccessOpsRoute(hashRoute, effectiveActor)) {
+    if (hashRoute === 'staff' || hashRoute === 'customers' || !canAccessOpsRoute(hashRoute, effectiveActor, bootstrapData?.config)) {
       navigate(hashRoute, {}, { replaceHistory: true });
     }
   };
@@ -3442,7 +3683,7 @@ export async function openOpsWorkspace({
     let effectiveRoute = desiredRoute;
     let effectiveParams = desiredParams;
 
-    if (!canAccessOpsRoute(desiredRoute, effectiveActor)) {
+    if (!canAccessOpsRoute(desiredRoute, effectiveActor, bootstrapData?.config)) {
       accessChanged = true;
       effectiveRoute = 'dashboard';
       effectiveParams = {};
@@ -3518,8 +3759,8 @@ export async function openOpsWorkspace({
       if (!restored && !isClosed) {
         const rawInitialHash = String(globalThis?.window?.location?.hash || '').trim();
         const hashTarget = rawInitialHash ? normalizeRoute(rawInitialHash) : '';
-        const resolvedInitialRoute = (normalizeRoute(initialRoute) === 'dashboard' && hashTarget === 'staff')
-          ? 'staff'
+        const resolvedInitialRoute = (normalizeRoute(initialRoute) === 'dashboard' && (hashTarget === 'staff' || hashTarget === 'customers'))
+          ? hashTarget
           : initialRoute;
         await navigate(resolvedInitialRoute, params);
       }
