@@ -152,6 +152,7 @@ const DEBT_COLUMNS = Object.freeze([
 function extractRawPerformanceRows(payload) {
   if (!payload || typeof payload !== 'object') return [];
   const candidates = [
+    payload.tabs?.performance?.rows,
     payload.performanceRows,
     payload.effectivenessRows,
     payload.hieuQuaRows,
@@ -171,6 +172,8 @@ function extractRawPerformanceRows(payload) {
 function extractRawDebtRows(payload, fallbackPerfRows) {
   if (!payload || typeof payload !== 'object') return [];
   const candidates = [
+    payload.tabs?.debts?.rows,
+    payload.tabs?.debt?.rows,
     payload.debtRows,
     payload.congNoRows,
     payload.sheets?.debt,
@@ -197,7 +200,7 @@ function extractRawDebtRows(payload, fallbackPerfRows) {
 export function buildFounderMonthlyReportWorkbookData(reportPayload = {}) {
   const payload = reportPayload && typeof reportPayload === 'object' ? reportPayload : {};
   const defaultPeriod = safeReportTextCell(
-    payload.periodLabel || payload.period || payload.ym || payload.month || new Date().toISOString().slice(0, 7),
+    payload.periodLabel || payload.periodValue || payload.period || payload.ym || payload.month || new Date().toISOString().slice(0, 7),
     { maxLen: 32 }
   );
 

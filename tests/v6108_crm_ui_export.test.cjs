@@ -675,3 +675,105 @@ test('v6.10.8 [5/5] Hygiene & Zero-KB CTV Isolation: 0 CTV imports, 0 sw.js bloa
   assert.equal(/^import\s+.*OpsCustomersView/m.test(wsSrc), false, 'OpsCustomersView must NOT be statically imported');
   assert.ok(wsSrc.includes("import('./OpsCustomersView.js')"), 'OpsCustomersView must be lazy-imported on route customers');
 });
+
+test('v6.10.8 [6/6] E2E FE<->BE Contract Parity: Backend tabs.performance/debts XLSX + crm_detail Object careLogs/debts[]/suggestions', async () => {
+  const { buildFounderMonthlyReportWorkbookData, exportFounderCrmMonthlyXlsx } = await importEsm('src', 'views', 'ops', 'OpsCustomerReportExport.js');
+  const { renderOpsCustomersView } = await importEsm('src', 'views', 'ops', 'OpsCustomersView.js');
+
+  // 1. Exact backend handleFounderMonthlyReport payload shape (`tabs.performance.rows`, `tabs.debts.rows`, `periodValue`)
+  const backendReportPayload = {
+    ok: true,
+    periodType: 'month',
+    periodValue: '2026-12',
+    tabs: {
+      performance: {
+        rows: [
+          { profileCode: 'C0001', customerType: 'CTV', sourceLabel: 'Web', activationStatus: 'ACTIVATED', salesCount: 2, ordersCount: 5, roomNights: 12, totalRevenueVnd: 95000000, totalProfitVnd: 11000000 }
+        ]
+      },
+      debts: {
+        rows: [
+          { profileCode: 'C0001', customerType: 'CTV', activationStatus: 'ACTIVATED', ordersCount: 1, totalReceivableVnd: 30000000, totalReceivedVnd: 15000000, remainingDebtVnd: 15000000, overdueDebtVnd: 0 }
+        ]
+      }
+    }
+  };
+  const wbData = buildFounderMonthlyReportWorkbookData(backendReportPayload);
+  assert.equal(wbData.sheets[0].rows.length, 1, 'Hiệu quả tab MUST read payload.tabs.performance.rows');
+  assert.equal(wbData.sheets[1].rows.length, 1, 'Công nợ tab MUST read payload.tabs.debts.rows');
+  assert.equal(wbData.sheets[0].rows[0].periodLabel, '2026-12', 'periodLabel MUST read payload.periodValue');
+  const xlsxRes = exportFounderCrmMonthlyXlsx(backendReportPayload, { download: false });
+  assert.ok(xlsxRes.bytes.length > 500);
+
+  // 2. Exact backend crm_detail payload shape (careLogs object, suggestions, debts array, debtSummary, *Vnd fields)
+  const win = new Window({ url: 'https://ctv.timestravel.vn/KLV', width: 1280, height: 900 });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  globalThis.window = win;
+  globalThis.document = win.document;
+  try {
+    const container = win.document.createElement('div');
+    win.document.body.appendChild(container);
+    const mockClient = {
+      async listCrmCustomers() {
+        return {
+          ok: true,
+          total: 1,
+          customers: [{
+            customerId: 'CUS_E2E_1',
+            profileCode: 'C0099',
+            customerType: 'CTV',
+            officialName: 'CTV Tích Hợp',
+            aliasName: 'CTV Tích Hợp',
+            activationStatus: 'ACTIVATED',
+            ordersCount: 1,
+            totalRevenueVnd: 40000000,
+            totalProfitVnd: 5000000,
+            remainingDebtVnd: 10000000,
+            phones: [{ digits: '0909111222', raw: '0909111222', verified: true }]
+          }]
+        };
+      },
+      async getCrmCustomerDetail() {
+        return {
+          ok: true,
+          profile: { customerId: 'CUS_E2E_1', profileCode: 'C0099', customerType: 'CTV', officialName: 'CTV Tích Hợp', activationStatus: 'ACTIVATED', birthDate: '1991-06-15' },
+          orders: [{ orderCode: 'TIMESBK9926', status: 'confirmed', totalReceivableVnd: 40000000, actualReceivedVnd: 30000000, orderProfitVnd: 5000000 }],
+          debts: [{ orderCode: 'TIMESBK9926', totalReceivableVnd: 40000000, actualReceivedVnd: 30000000, remainingDebtVnd: 10000000 }],
+          debtSummary: { totalReceivableVnd: 40000000, actualReceivedVnd: 30000000, remainingDebtVnd: 10000000 },
+          careLogs: {
+            items: [{ logId: 'CL1', careType: 'zalo', note: 'Hỏi thăm lịch đoàn Tết', hasReminder: true, reminderAt: '2026-12-30T09:00', createdAt: '2026-12-26T08:00:00Z' }],
+            upcomingReminders: [{ logId: 'CL1', careType: 'zalo', note: 'Hỏi thăm lịch đoàn Tết', hasReminder: true, reminderAt: '2026-12-30T09:00' }],
+            history: []
+          },
+          suggestions: [{ kind: 'debt', text: 'Khách còn công nợ 10.000.000đ cần theo dõi nội bộ.' }]
+        };
+      }
+    };
+    const cleanup = renderOpsCustomersView(container, {
+      client: mockClient,
+      actor: { isSuperAdmin: true, email: 'book.timestravel@gmail.com', staffRole: 'super_admin' },
+      sysConfig: { activeDataEnv: 'pilot', crmEnabledLive: false },
+      toast: () => {}
+    });
+    await tick(60);
+    container.querySelector('[data-crm-customer-row="CUS_E2E_1"]')?.click();
+    await tick(60);
+    assert.ok(container.textContent.includes('40.000.000'), 'Orders tab MUST render backend totalReceivableVnd');
+    assert.ok(container.textContent.includes('5.000.000'), 'Orders tab MUST render backend orderProfitVnd');
+    container.querySelector('[data-crm-tab="debts"]')?.click();
+    await tick(30);
+    assert.ok(container.textContent.includes('30.000.000'), 'Debts tab MUST render backend actualReceivedVnd');
+    assert.ok(container.textContent.includes('10.000.000'), 'Debts tab MUST render backend remainingDebtVnd');
+    container.querySelector('[data-crm-tab="care"]')?.click();
+    await tick(30);
+    assert.ok(container.textContent.includes('Hỏi thăm lịch đoàn Tết'), 'Care tab MUST unwrap backend careLogs.items / upcomingReminders');
+    assert.ok(container.textContent.includes('công nợ 10.000.000đ'), 'Care tab MUST read backend res.suggestions');
+    if (typeof cleanup === 'function') cleanup();
+    else cleanup?.destroy?.();
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    win.close();
+  }
+});

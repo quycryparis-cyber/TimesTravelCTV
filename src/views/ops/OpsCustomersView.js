@@ -694,7 +694,7 @@ function buildInternalCareSuggestions(profile, debtsSummary, serverSuggestions =
     return serverSuggestions.map((s) => ({
       code: String(s.code || s.type || 'HINT'),
       title: String(s.title || s.label || 'Gợi ý chăm sóc'),
-      detail: String(s.detail || s.message || s.reason || '')
+      detail: String(s.detail || s.message || s.reason || s.text || '')
     }));
   }
   const hints = [];
@@ -900,24 +900,35 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
       const profileRaw = res?.profile || res?.customer || baseFromList;
       const profile = normalizeCustomerRow({ ...baseFromList, ...profileRaw });
       const orders = Array.isArray(res?.orders) ? res.orders : [];
-      const debtsObj = (res?.debts && typeof res.debts === 'object') ? res.debts : {};
-      const careLogs = Array.isArray(res?.careLogs)
-        ? res.careLogs
-        : (Array.isArray(res?.careHistory) ? res.careHistory : []);
+      const debtsArr = Array.isArray(res?.debts) ? res.debts : null;
+      const debtsObj = (res?.debtSummary && typeof res.debtSummary === 'object')
+        ? res.debtSummary
+        : ((!debtsArr && res?.debts && typeof res.debts === 'object') ? res.debts : {});
+      const rawCare = res?.careLogs;
+      const careLogs = Array.isArray(rawCare)
+        ? rawCare
+        : (Array.isArray(rawCare?.items)
+          ? rawCare.items
+          : (Array.isArray(res?.careHistory) ? res.careHistory : []));
       const careSchedules = Array.isArray(res?.careSchedules)
         ? res.careSchedules
-        : careLogs.filter((l) => l && (l.hasReminder === true || Boolean(l.reminderAt)));
-      const careSuggestions = Array.isArray(res?.careSuggestions) ? res.careSuggestions : null;
+        : (Array.isArray(rawCare?.upcomingReminders)
+          ? rawCare.upcomingReminders
+          : careLogs.filter((l) => l && (l.hasReminder === true || Boolean(l.reminderAt))));
+      const careSuggestions = Array.isArray(res?.suggestions)
+        ? res.suggestions
+        : (Array.isArray(res?.careSuggestions) ? res.careSuggestions : null);
       state.detail = {
         profile,
         orders,
         debts: {
           totalReceivableVnd: Math.round(Number(debtsObj.totalReceivableVnd ?? profile.totalRevenueVnd ?? 0) || 0),
-          totalReceivedVnd: Math.round(Number(debtsObj.totalReceivedVnd ?? Math.max(0, profile.totalRevenueVnd - profile.remainingDebtVnd)) || 0),
+          totalReceivedVnd: Math.round(Number(debtsObj.totalReceivedVnd ?? debtsObj.actualReceivedVnd ?? Math.max(0, profile.totalRevenueVnd - profile.remainingDebtVnd)) || 0),
           remainingDebtVnd: Math.max(0, Math.round(Number(debtsObj.remainingDebtVnd ?? profile.remainingDebtVnd ?? 0) || 0)),
-          items: Array.isArray(debtsObj.items)
-            ? debtsObj.items
-            : orders.filter((o) => Number(o?.remainingReceivable ?? o?.remainingDebtVnd ?? 0) > 0)
+          items: debtsArr
+            || (Array.isArray(debtsObj.items)
+              ? debtsObj.items
+              : orders.filter((o) => Number(o?.remainingDebtVnd ?? o?.remainingReceivable ?? 0) > 0))
         },
         careLogs,
         careSchedules,
@@ -942,8 +953,8 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
     try {
       const period = new Date().toISOString().slice(0, 7);
       const reportPayload = typeof client.getCrmFounderMonthlyReport === 'function'
-        ? await client.getCrmFounderMonthlyReport({ period })
-        : { period, performanceRows: state.customers, debtRows: state.customers };
+        ? await client.getCrmFounderMonthlyReport({ periodType: 'month', periodValue: period, period })
+        : { periodType: 'month', periodValue: period, period, performanceRows: state.customers, debtRows: state.customers };
       if (destroyed) return;
       const exportMod = await import('./OpsCustomerReportExport.js');
       const result = exportMod.exportFounderCrmMonthlyXlsx(reportPayload, {
@@ -1332,7 +1343,7 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
 
       const money = doc.createElement('div');
       money.className = 'ops-crm-card-meta';
-      money.textContent = `Tổng thu: ${formatVnd(ord.totalReceivable ?? ord.totalRevenueVnd ?? 0)} · LN: ${formatVnd(ord.orderProfit ?? ord.profitVnd ?? 0)}`;
+      money.textContent = `Tổng thu: ${formatVnd(ord.totalReceivableVnd ?? ord.totalReceivable ?? ord.totalRevenueVnd ?? 0)} · LN: ${formatVnd(ord.orderProfitVnd ?? ord.orderProfit ?? ord.profitVnd ?? 0)}`;
 
       row.append(top, desc, money);
       if (ord.orderCode && typeof ctx.onOpenOrderDetail === 'function') {
@@ -1385,8 +1396,8 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
       const title = doc.createElement('strong');
       title.textContent = String(item.orderCode || 'Khoản công nợ');
       const info = doc.createElement('div');
-      const rem = Number(item.remainingReceivable ?? item.remainingDebtVnd ?? 0) || 0;
-      info.textContent = `Tổng: ${formatVnd(item.totalReceivable ?? 0)} · Đã thu: ${formatVnd(item.actualReceived ?? 0)} · Còn lại: ${formatVnd(rem)}`;
+      const rem = Number(item.remainingDebtVnd ?? item.remainingReceivable ?? 0) || 0;
+      info.textContent = `Tổng: ${formatVnd(item.totalReceivableVnd ?? item.totalReceivable ?? 0)} · Đã thu: ${formatVnd(item.actualReceivedVnd ?? item.actualReceived ?? 0)} · Còn lại: ${formatVnd(rem)}`;
       row.append(title, info);
       wrap.appendChild(row);
     }
@@ -1728,10 +1739,19 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
       const typeSel = doc.createElement('select');
       typeSel.className = 'ops-crm-select';
       typeSel.setAttribute('data-crm-care-type', '1');
-      for (const optText of ['Gọi điện', 'Nhắn Zalo', 'Gửi ưu đãi', 'Chúc sinh nhật', 'Hỏi thăm sau chuyến đi', 'Khác']) {
+      const careTypeOptions = [
+        { value: 'call', label: 'Gọi điện' },
+        { value: 'zalo', label: 'Nhắn Zalo' },
+        { value: 'email', label: 'Gửi email' },
+        { value: 'meeting', label: 'Gặp trực tiếp' },
+        { value: 'birthday', label: 'Chúc sinh nhật' },
+        { value: 'debt_follow_up', label: 'Nhắc công nợ' },
+        { value: 'other', label: 'Khác' }
+      ];
+      for (const optDef of careTypeOptions) {
         const o = doc.createElement('option');
-        o.value = optText;
-        o.textContent = optText;
+        o.value = optDef.value;
+        o.textContent = optDef.label;
         typeSel.appendChild(o);
       }
 

@@ -805,7 +805,8 @@ test('TC03: All 8 T26-M01 Cases (1 Root ID / Multi-Sales / Multi-Phone / Zero-Le
   assert.equal(claimedCust.verified, true);
   assert.equal(claimedCust.activationStatus, 'ACTIVATED');
   assert.equal(platform.getDoc('ops_lookup_index/unclaimed_loyalty__pilot__ORD_SINGLE_1').status, 'CLAIMED');
-  assert.equal(platform.getDoc(`portal_ctv_rewards/${singleUid}`).usablePoints, 20);
+  assert.equal(platform.getDoc(`portal_ctv_rewards/pilot__${singleUid}`).usablePoints, 20);
+  assert.equal(platform.getDoc(`portal_ctv_rewards/${singleUid}`).usablePoints, 0, 'Pilot Firewall: Live portal_ctv_rewards usablePoints MUST stay 0 on Pilot claim');
 
   // Retry registration a 2nd time -> points MUST remain 20 (strictly idempotent 1x!)
   const regSingle2 = await regMod.onRequestPost({
@@ -825,7 +826,7 @@ test('TC03: All 8 T26-M01 Cases (1 Root ID / Multi-Sales / Multi-Phone / Zero-Le
     nowMs: tNow + 5000
   });
   assert.equal(regSingle2.status, 200);
-  assert.equal(platform.getDoc(`portal_ctv_rewards/${singleUid}`).usablePoints, 20, 'Retry MUST NOT double-credit unclaimed loyalty');
+  assert.equal(platform.getDoc(`portal_ctv_rewards/pilot__${singleUid}`).usablePoints, 20, 'Retry MUST NOT double-credit unclaimed loyalty');
 
   // --- CASE 8: Founder crm_founder_monthly_report -> 2 tabs (performance & debts), STRICTLY 0 BYTE PII ---
   const repRes = await callCust(tokens.founder, {
@@ -901,7 +902,7 @@ test('TC04: 4-Layer Hybrid O(1) CTV Lock (Pilot Firewall vs Live Identity Toolki
   assert.equal(platform.identityToolkitCalls.length, 0, 'Pilot lock MUST NOT call Identity Toolkit');
   assert.equal(platform.getDoc('ops_account_locks/pilot_registry'), null, 'Must NOT bloat pilot_registry');
   assert.equal(platform.getDoc(`ops_account_locks/ctv_pilot__${ctvUid}`).locked, true);
-  assert.equal(platform.getDoc(`portal_ctv_accounts/${ctvUid}`).approvalStatus, 'LOCKED');
+  assert.equal(platform.getDoc(`portal_ctv_accounts/${ctvUid}`).approvalStatus, 'APPROVED', 'Pilot Firewall: Pilot lock MUST NOT overwrite global Live portal_ctv_accounts doc');
   assert.equal(platform.getDoc('ops_customers/CUS_LOCK_1').activationStatus, 'LOCKED');
 
   // 2. Immediately call /api/ctv-refresh -> 403 ACCOUNT_LOGIN_LOCKED with exact VI message + Set-Cookie clear!
@@ -946,6 +947,33 @@ test('TC04: 4-Layer Hybrid O(1) CTV Lock (Pilot Firewall vs Live Identity Toolki
   });
   assert.equal(refOutage.status, 503);
   assert.equal((await refOutage.json()).error, 'AUTH_LOCK_CHECK_UNAVAILABLE');
+
+  // 3b. Fail-Closed 503 on resolveOpsActor & authenticateEdgeReader too!
+  const opsFirestore = await import(__pUrl('functions', '_lib', 'opsFirestore.js'));
+  const opsOutageRes = await opsFirestore.resolveOpsActor(
+    new Request('https://ctv.timestravel.vn/api/ops-customers', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokens.founder}` }
+    }),
+    env,
+    platform.fetcher
+  );
+  assert.equal(opsOutageRes.ok, false);
+  assert.equal(opsOutageRes.status, 503);
+  assert.equal(opsOutageRes.error, 'AUTH_LOCK_CHECK_UNAVAILABLE');
+
+  edgeAuth.clearEdgeAuthCachesForTest();
+  const readerOutageRes = await edgeAuth.authenticateEdgeReader(
+    new Request('https://ctv.timestravel.vn/api/catalog-edge?type=index', {
+      method: 'GET',
+      headers: { Cookie: `${edgeAuth.SESSION_COOKIE_NAME}=${encodeURIComponent(sessCookieVal)}` }
+    }),
+    env,
+    platform.fetcher
+  );
+  assert.equal(readerOutageRes.ok, false);
+  assert.equal(readerOutageRes.status, 503);
+  assert.equal(readerOutageRes.error, 'AUTH_LOCK_CHECK_UNAVAILABLE');
   platform.setFailLocks(false);
 
   // 4. Switch to LIVE with crmEnabledLive: true -> Lock MUST call Identity Toolkit disableUser: true!
@@ -970,6 +998,7 @@ test('TC04: 4-Layer Hybrid O(1) CTV Lock (Pilot Firewall vs Live Identity Toolki
   }, tNow + 10000);
   assert.equal(lockLive.status, 200);
   assert.equal(platform.getDoc(`ops_account_locks/ctv_live__${ctvUid}`).locked, true);
+  assert.equal(platform.getDoc(`portal_ctv_accounts/${ctvUid}`).approvalStatus, 'LOCKED');
   assert.equal(platform.getDoc('ops_account_locks/live_registry'), null, 'Must NOT bloat live_registry');
   assert.equal(platform.identityToolkitCalls.length, 1);
   assert.equal(platform.identityToolkitCalls[0].payload.localId, ctvUid);

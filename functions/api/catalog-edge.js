@@ -596,6 +596,12 @@ export async function onRequestGet(context) {
       auth.clearCookieHeader ? { 'Set-Cookie': auth.clearCookieHeader } : {}
     );
   }
+  if (auth.error === 'AUTH_LOCK_CHECK_UNAVAILABLE') {
+    return jsonResponse(
+      { ok: false, error: 'AUTH_LOCK_CHECK_UNAVAILABLE', message: auth.reason || 'Không thể xác minh trạng thái tài khoản lúc này.' },
+      503
+    );
+  }
   if (auth.error === 'ACCOUNT_LOGIN_LOCKED') {
     return jsonResponse(
       { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: auth.reason || 'Tài khoản đã bị khóa đăng nhập.' },

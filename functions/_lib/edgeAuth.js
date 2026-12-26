@@ -1090,9 +1090,18 @@ export async function verifyFirebaseIdTokenAndLockEdge(
   if (!verified) return { ok: false, status: 401, error: 'AUTH_REQUIRED', verified: null };
   const lock = await assertNotLoginLockedEdge(
     env,
-    { email: verified.email, uid: verified.uid, iatSec: verified.iat, dataEnv, bypassCache },
+    { email: verified.email, uid: verified.uid, iatSec: verified.iat, dataEnv, bypassCache, failClosed },
     fetcher
   );
+  if (lock.unavailable) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'AUTH_LOCK_CHECK_UNAVAILABLE',
+      reason: lock.reason,
+      verified
+    };
+  }
   if (lock.locked) {
     return {
       ok: false,
@@ -1290,9 +1299,19 @@ export async function authenticateEdgeReader(request, env, fetcher = fetch) {
             if (!bearerConflictsCookie) {
               const lockCheck = await assertNotLoginLockedEdge(
                 env,
-                { email: String(sess.email || '').toLowerCase(), uid: sess.uid, iatSec: Number(sess.iat || 0), bypassCache: false },
+                { email: String(sess.email || '').toLowerCase(), uid: sess.uid, iatSec: Number(sess.iat || 0), bypassCache: false, failClosed: true },
                 fetcher
               );
+              if (lockCheck.unavailable) {
+                return {
+                  ok: false,
+                  status: 503,
+                  error: 'AUTH_LOCK_CHECK_UNAVAILABLE',
+                  reason: lockCheck.reason,
+                  uid: sess.uid,
+                  email: String(sess.email || '').toLowerCase()
+                };
+              }
               if (lockCheck.locked) {
                 return {
                   ok: false,
@@ -1399,9 +1418,19 @@ export async function authenticateEdgeReader(request, env, fetcher = fetch) {
       }
       const bearerLock = await assertNotLoginLockedEdge(
         env,
-        { email: verified.email, uid: verified.uid, iatSec: verified.iat, bypassCache: false },
+        { email: verified.email, uid: verified.uid, iatSec: verified.iat, bypassCache: false, failClosed: true },
         fetcher
       );
+      if (bearerLock.unavailable) {
+        return {
+          ok: false,
+          status: 503,
+          error: 'AUTH_LOCK_CHECK_UNAVAILABLE',
+          reason: bearerLock.reason,
+          uid: verified.uid,
+          email: verified.email
+        };
+      }
       if (bearerLock.locked) {
         return {
           ok: false,

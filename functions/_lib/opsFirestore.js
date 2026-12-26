@@ -437,7 +437,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   const resolvedLockEnv = await resolveActiveDataEnvCachedEdge(env, fetcher).catch(() => 'pilot');
   const lockCheck = await assertNotLoginLockedEdge(
     env,
-    { email, uid: verified.uid, iatSec: verified.iat, dataEnv: resolvedLockEnv, bypassCache: true },
+    { email, uid: verified.uid, iatSec: verified.iat, dataEnv: resolvedLockEnv, bypassCache: true, failClosed: true },
     fetcher
   );
   if (lockCheck.unavailable) {

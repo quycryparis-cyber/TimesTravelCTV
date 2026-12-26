@@ -252,7 +252,8 @@ async function reconcileCrmUnverifiedOnOtpEdge({
     const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
       const custName = fsDocName(env, OPS_COLLECTIONS.CUSTOMERS, targetCid);
       const v2Name = fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, v2IdxId);
-      const rwName = fsDocName(env, 'portal_ctv_rewards', uid);
+      const rewardDocId = crmDataEnv === 'pilot' ? `pilot__${uid}` : uid;
+      const rwName = fsDocName(env, 'portal_ctv_rewards', rewardDocId);
       const unclReads = matchedUnclaimed.map((u) => {
         const ledgerId = cleanOpsDocId(crmDataEnv === 'pilot' ? `pilot__claim_${u.id}` : `claim_${u.id}`, 128);
         return {
@@ -403,10 +404,11 @@ async function reconcileCrmUnverifiedOnOtpEdge({
         const prevFloor = String(curRw.recognizedMinTierKey || curRw.tierKey || '').toUpperCase();
         const tier = resolveTierForPointsV6813(tierPoints, DEFAULT_TIERS, { recognizedMinTierKey: prevFloor });
         const nextFloor = (TIER_ORDER_RANK[tier.key] || 1) >= (TIER_ORDER_RANK[prevFloor] || 1) ? tier.key : prevFloor;
-        tx.set('portal_ctv_rewards', uid, {
+        tx.set('portal_ctv_rewards', rewardDocId, {
           ...curRw,
           uid,
           ctvUid: uid,
+          dataEnv: crmDataEnv,
           email: curRw.email || email,
           fullName: curRw.fullName || fullName,
           usablePoints,
@@ -602,9 +604,15 @@ export async function onRequestPost(context) {
 
   const lockCheck = await assertNotLoginLockedEdge(
     env,
-    { email, uid, iatSec: verified.iat, bypassCache: true },
+    { email, uid, iatSec: verified.iat, bypassCache: true, failClosed: true },
     fetcher
   );
+  if (lockCheck.unavailable) {
+    return jsonResponse(
+      { ok: false, error: 'AUTH_LOCK_CHECK_UNAVAILABLE', message: lockCheck.reason },
+      503
+    );
+  }
   if (lockCheck.locked) {
     return jsonResponse(
       { ok: false, error: 'ACCOUNT_LOGIN_LOCKED', message: lockCheck.reason },

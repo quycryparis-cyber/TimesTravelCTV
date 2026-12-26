@@ -292,7 +292,11 @@ function filterPhonesForScope(phones = [], scope = 'self', actorEmail = '') {
     }));
   }
   const selfLower = String(actorEmail || '').trim().toLowerCase();
-  const visible = list.filter((p) => p.verified === true || !p.addedBySalesEmail || p.addedBySalesEmail === selfLower);
+  const visible = list.filter((p) => {
+    if (p.verified === true || !p.addedBySalesEmail) return true;
+    if (p.addedBySalesEmail === selfLower) return true;
+    return Array.isArray(p.addedBySalesEmails) && p.addedBySalesEmails.includes(selfLower);
+  });
   return visible.map((p) => ({
     digits: p.digits,
     raw: p.raw,
@@ -1136,6 +1140,8 @@ async function handleCrmList(env, saToken, actor, crmAccess, body, dataEnv, fetc
     }
     if (profitFilter && profitFilter !== 'all') {
       if (profitFilter === 'positive' && !(item.totalProfitVnd > 0)) return false;
+      if (profitFilter === 'high_10m' && !(item.totalProfitVnd >= 10000000)) return false;
+      if (profitFilter === 'high_50m' && !(item.totalProfitVnd >= 50000000)) return false;
       if (profitFilter === 'zero' && item.totalProfitVnd !== 0) return false;
       if (profitFilter === 'negative' && !(item.totalProfitVnd < 0)) return false;
       if (profitFilter === 'has_debt' && !(item.remainingDebtVnd > 0)) return false;
@@ -1571,15 +1577,24 @@ async function handleCrmAddPhone(env, saToken, actor, crmAccess, body, dataEnv, 
       throw Object.assign(new Error('CUSTOMER_NOT_FOUND'), { status: 404, code: 'CUSTOMER_NOT_FOUND' });
     }
     const phones = normalizeCustomerPhonesList(cur);
-    const existsAlready = phones.some((p) => p.digits === digits);
+    const existingPhone = phones.find((p) => p.digits === digits);
+    const existsAlready = Boolean(existingPhone);
     if (!existsAlready) {
       phones.push({
         digits,
         raw: phone,
         verified: false, // Extra phones stay unverified until OTP verified
         addedBySalesEmail: actor.email,
+        addedBySalesEmails: [actor.email],
         addedAt: nowIso
       });
+    } else if (existingPhone && existingPhone.verified !== true) {
+      const prevEmails = Array.isArray(existingPhone.addedBySalesEmails)
+        ? existingPhone.addedBySalesEmails
+        : (existingPhone.addedBySalesEmail ? [existingPhone.addedBySalesEmail] : []);
+      if (!prevEmails.includes(actor.email)) {
+        existingPhone.addedBySalesEmails = [...prevEmails, actor.email];
+      }
     }
     const next = {
       ...cur,
@@ -1624,8 +1639,25 @@ async function handleCrmAddCareLog(env, saToken, actor, crmAccess, body, dataEnv
   }
 
   const careTypeRaw = String(body?.careType || 'other').trim().toLowerCase();
+  const careTypeViMap = {
+    'gọi điện': 'call',
+    'goi dien': 'call',
+    'nhắn zalo': 'zalo',
+    'nhan zalo': 'zalo',
+    'gửi email': 'email',
+    'gui email': 'email',
+    'gặp trực tiếp': 'meeting',
+    'gap truc tiep': 'meeting',
+    'chúc sinh nhật': 'birthday',
+    'chuc sinh nhat': 'birthday',
+    'nhắc công nợ': 'debt_follow_up',
+    'nhac cong no': 'debt_follow_up',
+    'gửi ưu đãi': 'other',
+    'hỏi thăm sau chuyến đi': 'call'
+  };
+  const mappedCareType = careTypeViMap[careTypeRaw] || careTypeRaw;
   const allowedTypes = new Set(['call', 'zalo', 'email', 'meeting', 'birthday', 'debt_follow_up', 'other']);
-  const careType = allowedTypes.has(careTypeRaw) ? careTypeRaw : 'other';
+  const careType = allowedTypes.has(mappedCareType) ? mappedCareType : 'other';
   const note = sanitizeOpsText(body?.note || '', 1500);
   const hasReminder = Boolean(body?.hasReminder === true || body?.reminderAt);
   const reminderAt = hasReminder ? sanitizeOpsText(body?.reminderAt || '', 40) : '';
@@ -1882,18 +1914,21 @@ async function handleCrmLockUnlockCtvAccount(env, saToken, actor, crmAccess, bod
     // Layer 1: O(1) Per-CTV Lock Doc
     tx.set(OPS_COLLECTIONS.ACCOUNT_LOCKS, lockDocId, lockPayload);
 
-    // Layer 2: portal_ctv_accounts/{ctvUid}
+    // Layer 2: portal_ctv_accounts/{ctvUid} — Pilot Firewall: NEVER overwrite Live global CTV doc from Pilot!
     const accSnap = snap.get(fsDocName(env, 'portal_ctv_accounts', ctvUid));
-    const accBase = accSnap?.exists && accSnap.data ? accSnap.data : { uid: ctvUid };
-    tx.set('portal_ctv_accounts', ctvUid, {
-      ...accBase,
-      uid: ctvUid,
-      approvalStatus: isLock ? 'LOCKED' : 'APPROVED',
-      ctvApproved: !isLock,
-      loginLocked: isLock,
-      ...(isLock ? { lockedBy: actor.email, lockedAt: nowIso, lockReason: internalReason } : { unlockedBy: actor.email, unlockedAt: nowIso }),
-      updatedAt: nowIso
-    });
+    const accBase = accSnap?.exists && accSnap.data ? accSnap.data : null;
+    const isPilotOwnedAcc = Boolean(accBase && String(accBase.dataEnv || '').toLowerCase() === 'pilot');
+    if (dataEnv === 'live' || isPilotOwnedAcc) {
+      tx.set('portal_ctv_accounts', ctvUid, {
+        ...(accBase || { uid: ctvUid }),
+        uid: ctvUid,
+        approvalStatus: isLock ? 'LOCKED' : 'APPROVED',
+        ctvApproved: !isLock,
+        loginLocked: isLock,
+        ...(isLock ? { lockedBy: actor.email, lockedAt: nowIso, lockReason: internalReason } : { unlockedBy: actor.email, unlockedAt: nowIso }),
+        updatedAt: nowIso
+      });
+    }
 
     // Layer 3: ops_customers/{customerId}
     for (const cid of matchedCustomerIds) {
