@@ -424,16 +424,17 @@ test('v6.10.5 [4/6] LiveAutoSync: isUserActivelyEditing() defers 100% across foc
   });
 });
 
-test('v6.10.5 [5/6] index.html & catalog.html: Gate title/default code tab/promo slot/back button, #tt-company-strip (Mobile 3-row & Desktop 2-row 3 direct Zalo groups), combovere.net & ?v=v6.10.4 intact', async () => {
+test('v6.10.5 [5/6] index.html & catalog.html: Gate title/default code tab/promo slot/back button, #tt-company-strip (Mobile 3-row & Desktop 2-row 3 direct Zalo groups), combovere.net & version.json ?v= parity', async () => {
   const pilotMod = await importEsm('assets', 'pilot5.js');
+  const expectedVer = JSON.parse(readText('version.json')).version;
 
   for (const htmlFile of ['index.html', 'catalog.html']) {
     const raw = readText(htmlFile);
 
-    // Must NOT modify ?v=v6.10.4 release query strings
-    assert.ok(raw.includes('./assets/prompt4.css?v=v6.10.4'), `${htmlFile} must preserve ?v=v6.10.4`);
-    assert.ok(raw.includes('./assets/prompt4.js?v=v6.10.4'), `${htmlFile} must preserve ?v=v6.10.4`);
-    assert.ok(raw.includes('./assets/pwa.js?v=v6.10.4'), `${htmlFile} must preserve ?v=v6.10.4`);
+    // Must stay synchronized with version.json query strings
+    assert.ok(raw.includes(`./assets/prompt4.css?v=v${expectedVer}`), `${htmlFile} must match ?v=v${expectedVer}`);
+    assert.ok(raw.includes(`./assets/prompt4.js?v=v${expectedVer}`), `${htmlFile} must match ?v=v${expectedVer}`);
+    assert.ok(raw.includes(`./assets/pwa.js?v=v${expectedVer}`), `${htmlFile} must match ?v=v${expectedVer}`);
 
     // Must preserve combovere.net link
     assert.match(raw, /combovere\.net/, `${htmlFile} must preserve combovere.net link`);
