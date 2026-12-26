@@ -12,7 +12,9 @@ import { formatPrice } from '../PortalData.js';
 import {
   detectLandtourPriceSchema,
   computeLandtourOrderTotals,
-  formatLandtourCellPrice
+  formatLandtourCellPrice,
+  isValidLandtourItineraryImageUrl,
+  detectLandtourFreeInfantPolicy
 } from '../utils/LandtourPricingSchema.js';
 import {
   openSharedBookingRequestModal,
@@ -189,8 +191,11 @@ export function resolveLandtourCoverImage(tourRow, designOverrides = null) {
   const idKey = String(tourRow.id || '').trim();
   if (idKey && !candidateKeys.includes(idKey)) candidateKeys.push(idKey);
 
+  const isSafeLocalAsset = (u) => /^assets\/[^\s"'<>]+$/i.test(String(u || '').trim());
+  const isUsableImgUrl = (u) => isValidLandtourItineraryImageUrl(u) || isSafeLocalAsset(u);
+
   const directCover = String(tourRow.coverUrl || '').trim();
-  if (directCover) {
+  if (directCover && isUsableImgUrl(directCover)) {
     return {
       tourKey: pilotKey || explicitKey || idKey,
       url: directCover,
@@ -212,7 +217,7 @@ export function resolveLandtourCoverImage(tourRow, designOverrides = null) {
       const rawEntry = coverMap[key];
       if (!rawEntry) continue;
       const rawUrl = typeof rawEntry === 'string' ? rawEntry.trim() : String(rawEntry.url || '').trim();
-      if (!rawUrl || /^data:/i.test(rawUrl)) continue;
+      if (!rawUrl || /^data:/i.test(rawUrl) || !isUsableImgUrl(rawUrl)) continue;
       const rev = typeof rawEntry === 'object' ? String(rawEntry.rev || rawEntry.updatedAt || '').trim() : '';
       return {
         tourKey: key,
@@ -226,7 +231,7 @@ export function resolveLandtourCoverImage(tourRow, designOverrides = null) {
   }
 
   const legacyThumb = String(tourRow.thumbnail || '').trim();
-  if (legacyThumb) {
+  if (legacyThumb && isUsableImgUrl(legacyThumb)) {
     return {
       tourKey: pilotKey || explicitKey || idKey,
       url: legacyThumb,
@@ -297,7 +302,9 @@ export function resolveLandtourItineraryImage(tourRow, designOverrides = null) {
   }
 
   const explicitScheduleUrl = String(tourRow.scheduleImageUrl || '').trim();
-  if (explicitScheduleUrl && !/^data:/i.test(explicitScheduleUrl)) {
+  const isSafeLocalAsset = (u) => /^assets\/[^\s"'<>]+$/i.test(String(u || '').trim());
+  const isValidExplicitImg = isValidLandtourItineraryImageUrl(explicitScheduleUrl) || isSafeLocalAsset(explicitScheduleUrl);
+  if (explicitScheduleUrl && isValidExplicitImg) {
     return {
       tourKey: pilotKey || explicitKey || idKey,
       url: explicitScheduleUrl,
@@ -306,6 +313,18 @@ export function resolveLandtourItineraryImage(tourRow, designOverrides = null) {
       source: 'tour_schedule_url',
       label: PILOT_LANDTOUR_ITINERARY_IMAGES[pilotKey]?.label || String(tourRow.title || tourRow.name || 'Chương trình tour')
     };
+  }
+
+  // T25-M06 guard: NEVER attach another tour's image when canonical Sheet explicitly has non-URL text
+  // (e.g. "Đang cập nhật ảnh đúng tour") or PENDING_UPDATE status on NHS-Hoi An (lt-edd626bd7a73).
+  const isCanonicalNew = tourRow.canonicalSource === 'LANDTOUR_DN_CHUAN_MOI' || String(tourRow.sourceGid || '') === '878309545';
+  if (
+    tourRow.itineraryImageStatus === 'PENDING_UPDATE'
+    || (explicitScheduleUrl && !isValidExplicitImg)
+    || (isCanonicalNew && !isValidExplicitImg)
+    || (idKey === 'lt-edd626bd7a73' && !isValidExplicitImg)
+  ) {
+    return null;
   }
 
   if (pilotKey && PILOT_LANDTOUR_ITINERARY_IMAGES[pilotKey]) {
@@ -329,13 +348,16 @@ function replaceOldNhsTimeString(val) {
 }
 
 /**
- * Pure schedule normalizer: ONLY for Đà Nẵng – Ngũ Hành Sơn – Hội An (Chùa Linh Ứng),
- * converts 16:00–21:00 (and variants 16:00 - 21:00, 16h00 - 21h00) to 13:30–21:00.
- * Never alters other tours and preserves 100% of price numbers intact.
+ * Pure schedule normalizer: ONLY for legacy Đà Nẵng – Ngũ Hành Sơn – Hội An (Chùa Linh Ứng),
+ * converts 16:00–21:00 to 13:30–21:00. Preserves locked File Chuẩn canonical schedules verbatim.
  */
 export function normalizeLandtourScheduleDisplay(tourRow) {
   if (!tourRow || typeof tourRow !== 'object') return tourRow;
   const copy = structuredClone(tourRow);
+  const isCanonicalNew = copy.canonicalSource === 'LANDTOUR_DN_CHUAN_MOI' || String(copy.sourceGid || '') === '878309545';
+  if (isCanonicalNew || String(copy.id || '').trim() === 'lt-edd626bd7a73') {
+    return copy;
+  }
   if (resolveLandtourItineraryKey(copy) !== 'dn-ngu-hanh-son-hoi-an') {
     return copy;
   }
@@ -1127,17 +1149,37 @@ function buildLandtourBookingBar(lt, opts = {}) {
   const defaultPax = Math.max(1, Math.floor(Number(opts.defaultPax || 2)));
   const safeMarkup = Math.max(0, Math.round(Number(opts.markup || 0)));
 
+  const hasPickupAxis = Boolean(
+    schema.pickupAxis
+    && schema.pickupAxis.kind === 'pickup'
+    && Array.isArray(schema.pickupAxis.options)
+    && schema.pickupAxis.options.length >= 2
+  );
+  const isCanonicalNew = Boolean(
+    lt?.canonicalSource === 'LANDTOUR_DN_CHUAN_MOI'
+    || String(lt?.sourceGid || '') === '878309545'
+  );
+  const freeInfantPolicy = isCanonicalNew ? detectLandtourFreeInfantPolicy(lt) : { hasFreeInfant: false, condition: '', label: 'Em bé' };
+
   const buildInitialQuantities = () => {
     const qtyMap = {};
     const allKnownCounters = new Map();
     for (const list of Object.values(schema.countersByVariant || {})) {
       for (const c of list) allKnownCounters.set(c.key, c);
     }
+    for (const bucket of Object.values(schema.countersByPickupAndVariant || {})) {
+      for (const list of Object.values(bucket || {})) {
+        for (const c of (Array.isArray(list) ? list : [])) allKnownCounters.set(c.key, c);
+      }
+    }
     for (const c of (schema.mixedCounters || [])) {
       allKnownCounters.set(c.key, c);
     }
     for (const [k, c] of allKnownCounters.entries()) {
       qtyMap[k] = c.defaultQty > 0 ? defaultPax : 0;
+    }
+    if (freeInfantPolicy.hasFreeInfant) {
+      qtyMap.policy_free_infant = 0;
     }
     return qtyMap;
   };
@@ -1147,11 +1189,17 @@ function buildLandtourBookingBar(lt, opts = {}) {
       ? schema.variantAxis.options.map((o) => o.key)
       : ['default']
   );
+  const validPickupKeys = new Set(
+    hasPickupAxis ? schema.pickupAxis.options.map((o) => o.key) : []
+  );
 
   const draft = {
     dirty: Boolean(savedDraft?.dirty),
     date: savedDraft ? String(savedDraft.date || '') : String(opts.defaultDate || '').trim(),
     pickup: savedDraft ? String(savedDraft.pickup || '') : String(opts.defaultPickup || '').trim(),
+    pickupKey: (hasPickupAxis && savedDraft && validPickupKeys.has(savedDraft.pickupKey))
+      ? savedDraft.pickupKey
+      : (hasPickupAxis ? (schema.defaultPickupKey || schema.pickupAxis.options[0].key) : ''),
     variantKey: (savedDraft && validVariantKeys.has(savedDraft.variantKey))
       ? savedDraft.variantKey
       : schema.defaultVariantKey,
@@ -1164,7 +1212,7 @@ function buildLandtourBookingBar(lt, opts = {}) {
 
   const wrap = el('div', undefined, 'tt-lt-doc-book-bar');
   wrap.setAttribute('data-tt-lt-booking-bar', '1');
-  wrap.setAttribute('data-tt-lt-schema-axis', schema.variantAxis.kind);
+  wrap.setAttribute('data-tt-lt-schema-axis', hasPickupAxis ? 'pickup_x_nationality' : schema.variantAxis.kind);
   wrap.setAttribute('data-tt-lt-tour-id', draftKey);
   if (draft.dirty) wrap.setAttribute('data-tt-live-sync-hold', '1');
   wrap.style.cssText = 'display:flex;flex-direction:column;gap:10px;padding:12px;margin:10px 0;background:#F8F5F0;border:1px solid #E5DDD2;border-radius:12px;';
@@ -1176,6 +1224,7 @@ function buildLandtourBookingBar(lt, opts = {}) {
       dirty: true,
       date: draft.date,
       pickup: draft.pickup,
+      pickupKey: draft.pickupKey,
       variantKey: draft.variantKey,
       mixedMode: draft.mixedMode,
       quantities: { ...draft.quantities }
@@ -1266,7 +1315,61 @@ function buildLandtourBookingBar(lt, opts = {}) {
   let lastSyncedProxyPax = '';
   let lastSyncedProxyGroup = '';
 
-  const getActiveCounters = () => schema.getCountersForVariant(draft.variantKey, draft.mixedMode);
+  const lookupCounterCondition = (counter) => {
+    if (counter?.condition) return String(counter.condition).trim();
+    const normRows = Array.isArray(schema.normalizedPrices) ? schema.normalizedPrices : [];
+    const hit = normRows.find((r) => (
+      String(r?.label || '') === String(counter?.sourceLabel || '')
+      && r?.retailPrice === counter?.retailPrice
+      && r?.agencyPrice === counter?.agencyPrice
+      && Boolean(r?.isFree) === Boolean(counter?.isFree)
+    ));
+    return String(hit?.condition || '').trim();
+  };
+
+  const sanitizeCounterLabel = (counter, text) => {
+    const s = String(text || '').trim();
+    if (!counter?.isFree && (Number(counter?.agencyPrice || 0) > 0 || Number(counter?.retailPrice || 0) > 0)) {
+      return s.replace(/\s*\(\s*mi[ễe]n\s*ph[íi]\s*\)\s*/giu, '').trim() || String(counter.sourceLabel || s);
+    }
+    return s;
+  };
+
+  const getActiveCounters = () => {
+    const base = schema.getCountersForVariant(draft.variantKey, draft.mixedMode, draft.pickupKey) || [];
+    const enriched = base.map((c) => {
+      const condition = lookupCounterCondition(c);
+      return {
+        ...c,
+        label: sanitizeCounterLabel(c, c.label),
+        mixedLabel: sanitizeCounterLabel(c, c.mixedLabel),
+        ...(condition ? { condition } : {})
+      };
+    });
+    if (
+      isCanonicalNew
+      && !schema.isSinglePrice
+      && freeInfantPolicy.hasFreeInfant
+      && !enriched.some((c) => c.isFree === true)
+    ) {
+      enriched.push({
+        key: 'policy_free_infant',
+        label: freeInfantPolicy.label,
+        mixedLabel: freeInfantPolicy.label,
+        sourceLabel: freeInfantPolicy.label,
+        condition: freeInfantPolicy.condition,
+        role: 'infant',
+        variantKey: 'shared',
+        sharedAcrossVariants: true,
+        retailPrice: 0,
+        agencyPrice: 0,
+        isFree: true,
+        unit: 'khách',
+        defaultQty: 0
+      });
+    }
+    return enriched;
+  };
 
   const getPrimaryCounter = (counters) => (
     counters.find((c) => !c.isFree && (c.role === 'adult' || c.role === 'general'))
@@ -1387,69 +1490,112 @@ function buildLandtourBookingBar(lt, opts = {}) {
 
   const renderVariantControls = () => {
     variantHost.replaceChildren();
-    if (schema.variantAxis.kind === 'none' || schema.variantAxis.options.length < 2) {
+    const hasVariantAxis = schema.variantAxis.kind !== 'none' && schema.variantAxis.options.length >= 2;
+    if (!hasPickupAxis && !hasVariantAxis) {
       variantHost.hidden = true;
       return;
     }
     variantHost.hidden = false;
 
-    const bar = el('div', undefined, 'tt-lt-book-variant-bar');
-    bar.setAttribute('data-tt-lt-variant-bar', schema.variantAxis.kind);
-    bar.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;';
+    const stack = el('div', undefined, 'tt-lt-book-axes-stack');
+    stack.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
 
-    const left = el('div', undefined, 'tt-lt-book-variant-group');
-    left.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;';
-    const axisLbl = el('span', `${schema.variantAxis.label}:`, 'tt-lt-book-axis-lbl');
-    axisLbl.style.cssText = 'font-size:12px;font-weight:700;color:#2E3A36;';
-    left.append(axisLbl);
+    if (hasPickupAxis) {
+      const pBar = el('div', undefined, 'tt-lt-book-variant-bar tt-lt-book-pickup-bar');
+      pBar.setAttribute('data-tt-lt-pickup-bar', 'pickup');
+      pBar.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;';
+      const pLbl = el('span', `${schema.pickupAxis.label || 'Điểm đón tính giá'}:`, 'tt-lt-book-axis-lbl');
+      pLbl.style.cssText = 'font-size:12px;font-weight:700;color:#2E3A36;';
+      pBar.append(pLbl);
 
-    for (const opt of schema.variantAxis.options) {
-      const active = !draft.mixedMode && draft.variantKey === opt.key;
-      const b = el('button', opt.label, 'tt-lt-book-variant-btn' + (active ? ' is-active' : ''));
-      b.type = 'button';
-      b.setAttribute('data-tt-lt-variant-opt', opt.key);
-      b.setAttribute('aria-pressed', String(active));
-      b.style.cssText = active
-        ? 'min-height:34px;padding:5px 12px;border-radius:8px;border:1px solid #163A32;background:#163A32;color:#FFFFFF;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer;'
-        : 'min-height:34px;padding:5px 12px;border-radius:8px;border:1px solid #C8D5CF;background:#FFFFFF;color:#243831;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;';
-      b.onclick = () => {
-        draft.variantKey = opt.key;
-        draft.mixedMode = false;
-        // Ensure target variant has at least 1 primary guest if all its counters are 0
-        const nextCounters = schema.getCountersForVariant(opt.key, false);
-        const totalInNext = nextCounters.reduce((sum, c) => sum + Math.max(0, Number(draft.quantities[c.key] || 0)), 0);
-        if (totalInNext === 0) {
-          const primary = getPrimaryCounter(nextCounters);
-          if (primary) draft.quantities[primary.key] = defaultPax;
-        }
-        persistDraft();
-        renderVariantControls();
-        renderCounters();
-        refreshSummary();
-      };
-      left.append(b);
-    }
-    bar.append(left);
-
-    if (schema.variantAxis.allowMixedSplit) {
-      const mixLbl = el('label', undefined, 'tt-lt-book-mixed-toggle');
-      mixLbl.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#2E3A36;cursor:pointer;';
-      const mixCb = el('input');
-      mixCb.type = 'checkbox';
-      mixCb.checked = draft.mixedMode;
-      mixCb.setAttribute('data-tt-lt-mixed-toggle', '1');
-      mixCb.onchange = () => {
-        draft.mixedMode = Boolean(mixCb.checked);
-        persistDraft();
-        renderVariantControls();
-        renderCounters();
-        refreshSummary();
-      };
-      mixLbl.append(mixCb, el('span', 'Đoàn hỗn hợp (VN + Quốc tế)'));
-      bar.append(mixLbl);
+      for (const pOpt of schema.pickupAxis.options) {
+        const pActive = draft.pickupKey === pOpt.key;
+        const pb = el('button', pOpt.label, 'tt-lt-book-variant-btn' + (pActive ? ' is-active' : ''));
+        pb.type = 'button';
+        pb.setAttribute('data-tt-lt-pickup-opt', pOpt.key);
+        pb.setAttribute('aria-pressed', String(pActive));
+        pb.style.cssText = pActive
+          ? 'min-height:34px;padding:5px 12px;border-radius:8px;border:1px solid #163A32;background:#163A32;color:#FFFFFF;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer;'
+          : 'min-height:34px;padding:5px 12px;border-radius:8px;border:1px solid #C8D5CF;background:#FFFFFF;color:#243831;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;';
+        pb.onclick = () => {
+          draft.pickupKey = pOpt.key;
+          const nextCounters = schema.getCountersForVariant(draft.variantKey, draft.mixedMode, pOpt.key);
+          const totalInNext = nextCounters.reduce((sum, c) => sum + Math.max(0, Number(draft.quantities[c.key] || 0)), 0);
+          if (totalInNext === 0) {
+            const primary = getPrimaryCounter(nextCounters);
+            if (primary) draft.quantities[primary.key] = defaultPax;
+          }
+          persistDraft();
+          renderVariantControls();
+          renderCounters();
+          refreshSummary();
+        };
+        pBar.append(pb);
+      }
+      stack.append(pBar);
     }
 
-    variantHost.append(bar);
+    if (hasVariantAxis) {
+      const bar = el('div', undefined, 'tt-lt-book-variant-bar');
+      bar.setAttribute('data-tt-lt-variant-bar', schema.variantAxis.kind);
+      bar.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;';
+
+      const left = el('div', undefined, 'tt-lt-book-variant-group');
+      left.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;';
+      const axisLbl = el('span', `${schema.variantAxis.label}:`, 'tt-lt-book-axis-lbl');
+      axisLbl.style.cssText = 'font-size:12px;font-weight:700;color:#2E3A36;';
+      left.append(axisLbl);
+
+      for (const opt of schema.variantAxis.options) {
+        const active = !draft.mixedMode && draft.variantKey === opt.key;
+        const b = el('button', opt.label, 'tt-lt-book-variant-btn' + (active ? ' is-active' : ''));
+        b.type = 'button';
+        b.setAttribute('data-tt-lt-variant-opt', opt.key);
+        b.setAttribute('aria-pressed', String(active));
+        b.style.cssText = active
+          ? 'min-height:34px;padding:5px 12px;border-radius:8px;border:1px solid #163A32;background:#163A32;color:#FFFFFF;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer;'
+          : 'min-height:34px;padding:5px 12px;border-radius:8px;border:1px solid #C8D5CF;background:#FFFFFF;color:#243831;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;';
+        b.onclick = () => {
+          draft.variantKey = opt.key;
+          draft.mixedMode = false;
+          // Ensure target variant has at least 1 primary guest if all its counters are 0
+          const nextCounters = schema.getCountersForVariant(opt.key, false, draft.pickupKey);
+          const totalInNext = nextCounters.reduce((sum, c) => sum + Math.max(0, Number(draft.quantities[c.key] || 0)), 0);
+          if (totalInNext === 0) {
+            const primary = getPrimaryCounter(nextCounters);
+            if (primary) draft.quantities[primary.key] = defaultPax;
+          }
+          persistDraft();
+          renderVariantControls();
+          renderCounters();
+          refreshSummary();
+        };
+        left.append(b);
+      }
+      bar.append(left);
+
+      if (schema.variantAxis.allowMixedSplit) {
+        const mixLbl = el('label', undefined, 'tt-lt-book-mixed-toggle');
+        mixLbl.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#2E3A36;cursor:pointer;';
+        const mixCb = el('input');
+        mixCb.type = 'checkbox';
+        mixCb.checked = draft.mixedMode;
+        mixCb.setAttribute('data-tt-lt-mixed-toggle', '1');
+        mixCb.onchange = () => {
+          draft.mixedMode = Boolean(mixCb.checked);
+          persistDraft();
+          renderVariantControls();
+          renderCounters();
+          refreshSummary();
+        };
+        mixLbl.append(mixCb, el('span', 'Đoàn hỗn hợp (VN + Quốc tế)'));
+        bar.append(mixLbl);
+      }
+
+      stack.append(bar);
+    }
+
+    variantHost.append(stack);
   };
 
   const renderCounters = () => {
@@ -1546,6 +1692,14 @@ function buildLandtourBookingBar(lt, opts = {}) {
       const lblText = draft.mixedMode ? c.mixedLabel : c.label;
       const nameEl = el('strong', lblText, 'tt-lt-book-counter-name');
       nameEl.style.cssText = 'font-size:13px;color:#182C25;';
+      info.append(nameEl);
+
+      if (c.condition) {
+        const condEl = el('span', c.condition, 'tt-lt-book-counter-cond');
+        condEl.setAttribute('data-tt-lt-counter-cond', '1');
+        condEl.style.cssText = 'font-size:11px;color:#5A6D65;line-height:1.3;';
+        info.append(condEl);
+      }
 
       const priceLabel = c.isFree
         ? 'Miễn phí (0đ)'
@@ -1557,7 +1711,7 @@ function buildLandtourBookingBar(lt, opts = {}) {
       priceEl.style.cssText = c.isFree
         ? 'font-size:11.5px;font-weight:700;color:#186A4B;'
         : 'font-size:11.5px;color:#566A62;font-variant-numeric:tabular-nums;';
-      info.append(nameEl, priceEl);
+      info.append(priceEl);
 
       const stepper = el('div', undefined, 'tt-lt-book-stepper');
       stepper.style.cssText = 'display:inline-flex;align-items:center;gap:8px;flex-shrink:0;';
@@ -1607,6 +1761,9 @@ function buildLandtourBookingBar(lt, opts = {}) {
     const pickup = normalizeBookingTextNfc(pickupIn.value || '').trim();
     const { activeCounters, totals } = computeCurrentTotals();
     const activeVariantObj = schema.variantAxis.options.find((o) => o.key === draft.variantKey) || null;
+    const activePickupObj = hasPickupAxis
+      ? (schema.pickupAxis.options.find((o) => o.key === draft.pickupKey) || null)
+      : null;
 
     // Rule [5.2 A]: Sales booking total is ALWAYS ctvNetTotal (agencyPrice only, markup = 0, free = 0đ)
     const totalVnd = totals.ctvNetTotal;
@@ -1621,6 +1778,7 @@ function buildLandtourBookingBar(lt, opts = {}) {
       ? `${totals.totalPax} khách (${totals.breakdownLines.join(', ')})`
       : `${totals.totalPax} khách${singleGroupLabel ? ` · ${singleGroupLabel}` : ''}`;
 
+    const pickupAxisLine = activePickupObj ? `Điểm đón tính giá: ${activePickupObj.label}` : '';
     const variantLine = schema.variantAxis.kind === 'pickup' && activeVariantObj
       ? `Điểm đón tính giá: ${activeVariantObj.label}`
       : (schema.variantAxis.kind === 'nationality'
@@ -1632,6 +1790,7 @@ function buildLandtourBookingBar(lt, opts = {}) {
       lt?.departure ? `Khởi hành: ${normalizeBookingTextNfc(lt.departure)}` : '',
       selectedDate ? `Ngày đi: ${selectedDate}` : '',
       pickup ? `Điểm đón: ${pickup}` : '',
+      pickupAxisLine,
       variantLine,
       `Số khách: ${totals.totalPax} khách`,
       totals.breakdownLines.length ? `Chi tiết khách: ${totals.breakdownLines.join(', ')}` : '',
@@ -1650,6 +1809,7 @@ function buildLandtourBookingBar(lt, opts = {}) {
       province: lt?.destination || '',
       departureDate: selectedDate,
       pickup,
+      pickupAxisLabel: activePickupObj?.label || '',
       pax: totals.totalPax,
       priceGroupLabel: singleGroupLabel,
       breakdownLines: totals.breakdownLines,
@@ -1732,7 +1892,11 @@ export function mountLandtourDocViewer(container, lt, opts = {}) {
 
   if (shouldRenderImage) {
     const normalizedTour = normalizeLandtourScheduleDisplay(lt);
-    if (itineraryImg.tourKey === 'dn-ngu-hanh-son-hoi-an') {
+    const isCanonicalImgTour = Boolean(
+      normalizedTour?.canonicalSource === 'LANDTOUR_DN_CHUAN_MOI'
+      || String(normalizedTour?.sourceGid || '') === '878309545'
+    );
+    if (itineraryImg.tourKey === 'dn-ngu-hanh-son-hoi-an' && !isCanonicalImgTour) {
       normalizeParentCardNhsScheduleDom(container);
     }
 
@@ -1834,7 +1998,8 @@ export function mountLandtourDocViewer(container, lt, opts = {}) {
     const leftGrp = el('div', undefined, 'tt-lt-doc-tb-group');
     leftGrp.append(el('span', 'Chương trình tour', 'tt-lt-doc-title'));
     if (itineraryImg.tourKey === 'dn-ngu-hanh-son-hoi-an') {
-      leftGrp.append(el('span', NEW_NHS_SCHEDULE, 'tt-lt-doc-sub-note'));
+      const subTime = isCanonicalImgTour ? (normalizedTour?.departure || '') : NEW_NHS_SCHEDULE;
+      if (subTime) leftGrp.append(el('span', subTime, 'tt-lt-doc-sub-note'));
     }
 
     const rightGrp = el('div', undefined, 'tt-lt-doc-tb-group');
@@ -1912,6 +2077,20 @@ export function mountLandtourDocViewer(container, lt, opts = {}) {
   const resolved = resolveTourDocSource(lt);
 
   if (resolved.status === 'NO_LINK' || !resolved.docSource) {
+    const isPendingImg = Boolean(
+      lt?.itineraryImageStatus === 'PENDING_UPDATE'
+      || lt?.canonicalSource === 'LANDTOUR_DN_CHUAN_MOI'
+      || String(lt?.sourceGid || '') === '878309545'
+    );
+    if (isPendingImg) {
+      const rootPending = el('section', undefined, 'tt-lt-doc-viewer tt-lt-img-pending');
+      rootPending.setAttribute('data-tt-itinerary-mode', 'pending_image');
+      rootPending.setAttribute('data-tt-itinerary-pending', '1');
+      const notice = el('div', 'Ảnh lịch trình đúng tour đang được cập nhật.', 'tt-lt-doc-empty');
+      rootPending.append(buildLandtourBookingBar(lt, opts), notice);
+      container.append(rootPending);
+      return { status: 'PENDING_IMAGE', mode: 'pending_image', root: rootPending, destroy() { rootPending.remove(); } };
+    }
     const box = el('div', 'Chưa gắn tài liệu Google Doc cho chương trình tour này.', 'tt-lt-doc-empty');
     container.append(box);
     return { status: 'NO_LINK', destroy() { box.remove(); } };

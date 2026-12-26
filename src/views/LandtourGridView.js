@@ -14,7 +14,8 @@ import {
   parseLandtourPriceValue,
   isExplicitFreeLandtourPrice,
   normalizeLandtourPriceRow,
-  filterDuplicateLandtourRows
+  filterDuplicateLandtourRows,
+  isValidLandtourItineraryImageUrl
 } from '../utils/LandtourPricingSchema.js';
 import {
   resolveLandtourItineraryKey,
@@ -448,6 +449,7 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
 
   const rawTitle = String(lt.title || lt.name || '').normalize('NFC').trim();
   const tourKey = resolveLandtourItineraryKey(lt) || String(lt.tourKey || '').trim();
+  const isCanonicalNew = lt.canonicalSource === 'LANDTOUR_DN_CHUAN_MOI' || String(lt.sourceGid || '') === '878309545';
   const isBaNa = tourKey === 'dn-ba-na-hills';
   const isRungDua = tourKey === 'dn-rung-dua-hoi-an';
   const nhsVariant = detectLinhUngVsNhsVariant(lt);
@@ -468,9 +470,9 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
     priceGroups = baNa.groups;
   }
 
-  // Departure time handling: strictly separate Linh Ung (13:30–21:00) vs plain Ngu Hanh Son – Hoi An
+  // Departure time handling: preserve locked canonical Sheet times; rewrite legacy Linh Ung 16:00-21:00 -> 13:30-21:00
   let departure = String(lt.departure || lt.schedule || lt.timeSlot || '').normalize('NFC').trim();
-  if (nhsVariant === 'linh-ung-nhs-hoi-an') {
+  if (nhsVariant === 'linh-ung-nhs-hoi-an' && !isCanonicalNew) {
     if (!departure || OLD_NHS_TIME_RE.test(departure)) {
       OLD_NHS_TIME_RE.lastIndex = 0;
       departure = departure ? departure.replace(OLD_NHS_TIME_RE, LINH_UNG_TIME) : LINH_UNG_TIME;
@@ -483,14 +485,18 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
   const cleanShortDesc = stripVersionLabels(lt.shortDesc || '');
   const scheduleImg = resolveLandtourItineraryImage(lt, designOverrides);
   const coverImg = resolveLandtourCoverImage(lt, designOverrides);
+  const rawScheduleUrl = String(lt.scheduleImageUrl || '').trim();
+  const safeFallbackScheduleUrl = (isValidLandtourItineraryImageUrl(rawScheduleUrl) || /^assets\/[^\s"'<>]+$/i.test(rawScheduleUrl))
+    ? rawScheduleUrl
+    : '';
 
-  // Price computation + Rừng Dừa strict 'Cần kiểm giá' guard (NEVER auto-attach 750.000đ, NEVER turn null into Miễn phí)
+  // Price computation + Rừng Dừa strict 'Cần kiểm giá' guard (unlocked when priceVerified === true or canonical File Chuẩn)
   let minAgencyPrice = null;
   let priceStatus = 'CONTACT';
   let priceDisplay = 'Liên hệ';
   let canBookDirect = true;
 
-  if (isRungDua && lt.priceVerified !== true) {
+  if (isRungDua && lt.priceVerified !== true && !isCanonicalNew) {
     // Strip any unverified / mismatched 750.000đ price from display until verified on File Chuẩn
     normalizedPrices = [];
     priceGroups = [];
@@ -528,7 +534,7 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
     coverUrl: coverImg?.url || '',
     coverSource: coverImg?.source || 'none',
     isCroppedFromItinerary: Boolean(coverImg?.isCroppedFromItinerary),
-    scheduleImageUrl: scheduleImg?.url || String(lt.scheduleImageUrl || '').trim(),
+    scheduleImageUrl: scheduleImg?.url || safeFallbackScheduleUrl,
     prices: normalizedPrices,
     priceGroups,
     minAgencyPrice,
