@@ -3404,6 +3404,7 @@ table[data-autofit="1"] tbody tr.tt-period-group-row th{
   overflow-y:hidden;
   -webkit-overflow-scrolling:touch;
   -webkit-text-size-adjust:100%;
+  touch-action:pan-x pan-y pinch-zoom;
 }
 .tt-sheet-sizer{
   position:relative;

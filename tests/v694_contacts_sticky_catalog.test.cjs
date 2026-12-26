@@ -291,7 +291,7 @@ test('v6.9.4 [3/7] sheetMirrorRenderer & tableAutoFit integration + buildSafeExp
   assert.equal(sevenColRendered.table.querySelectorAll('.tt-sticky-room-col').length, 0);
   sevenColRendered.destroy();
 
-  // B2. Ultra-wide 9-col Commitment mirror table (like Wyndham Grand) on 375px mobile -> compact sticky active, col 0 capped <= 30%, transform disabled
+  // B2. Ultra-wide 9-col Commitment mirror table (like Wyndham Grand) on 375px mobile -> v6.10.2 fits 100% inside mobile viewport (0 horizontal scroll, 0 sticky, native pinch-zoom)
   const wideRows = [
     [{ c: 0, t: 'COMMITMENT 2026-2027', cs: 9 }],
     [
@@ -338,18 +338,30 @@ test('v6.9.4 [3/7] sheetMirrorRenderer & tableAutoFit integration + buildSafeExp
     rows: wideRows
   };
   const wideRendered = renderSheetMirrorTable(wideBlock, [{}], { document: doc, containerWidth: 375 });
-  assert.equal(wideRendered.metrics.stickyActive, true);
-  assert.equal(wideRendered.metrics.compactMobile, true);
-  assert.ok(wideRendered.metrics.colWidths[0] <= 116, `Sticky col 0 on 375px mobile must be capped <= 116px, got ${wideRendered.metrics.colWidths[0]}`);
-  assert.equal(wideRendered.table.style.transform, 'none');
-  assert.equal(wideRendered.scroll.classList.contains('tt-sticky-room-wrap'), true);
-  assert.equal(wideRendered.table.classList.contains('tt-sticky-room-table'), true);
-  assert.equal(wideRendered.table.classList.contains('tt-sticky-compact'), true);
-
-  const stickyTexts = [...wideRendered.table.querySelectorAll('.tt-sticky-room-col')].map((n) => n.textContent.trim());
-  assert.deepEqual(stickyTexts, ['Hạng phòng', 'Deluxe Ocean View Premier Balcony'], 'Only col 0 Hạng phòng cells may be sticky');
+  assert.equal(wideRendered.metrics.stickyActive, false, 'v6.10.2: 9-col table on mobile must fit 100% in frame without sticky/horizontal scroll');
+  assert.equal(wideRendered.metrics.effectiveScrollable, false);
+  assert.ok(wideRendered.metrics.effectiveScale > 0.25 && wideRendered.metrics.effectiveScale < 1);
+  assert.equal(wideRendered.table.querySelectorAll('.tt-sticky-room-col').length, 0);
   assert.equal(wideRendered.table.querySelectorAll('.tt-price-nowrap').length, 14);
   wideRendered.destroy();
+
+  // B3. Ultra-wide 12-col table overflowing Desktop (800px) still activates sticky col 0 cleanly
+  const deskWideRows = [
+    [{ c: 0, t: 'Hạng phòng' }, ...Array.from({ length: 11 }, (_, i) => ({ c: i + 1, t: `Gói ${i + 1}` }))],
+    [{ c: 0, t: 'Deluxe Ocean View' }, ...Array.from({ length: 11 }, (_, i) => ({ c: i + 1, t: '7.236.000', m: 1, n: 7236000 }))]
+  ];
+  const deskWideBlock = {
+    type: 'table',
+    hr: 1,
+    cw: [220, ...Array(11).fill(110)],
+    rows: deskWideRows
+  };
+  const deskWideRendered = renderSheetMirrorTable(deskWideBlock, [{}], { document: doc, containerWidth: 800 });
+  assert.equal(deskWideRendered.metrics.stickyActive, true);
+  assert.equal(deskWideRendered.table.style.transform, 'none');
+  const stickyTexts = [...deskWideRendered.table.querySelectorAll('.tt-sticky-room-col')].map((n) => n.textContent.trim());
+  assert.deepEqual(stickyTexts, ['Hạng phòng', 'Deluxe Ocean View'], 'Only col 0 Hạng phòng cells may be sticky');
+  deskWideRendered.destroy();
 
   // C. buildSafeExportPages marks exportContainer with .tt-export-flat & renderSheetMirrorTable with isExportFlat disables sticky
   const exportHost = doc.createElement('div');

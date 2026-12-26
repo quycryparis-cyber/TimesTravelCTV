@@ -152,7 +152,7 @@ test('v5.2 [4/11]: Weighted Soft-Compression fits 7-column rate tables on 375px 
   assert.ok(scale >= 0.68 && scale <= 1, `Expected crisp scale >= 0.68 on 7-col @375px, got ${scale} (W_nat=${naturalWidth})`);
 });
 
-test('v5.2 [5/11]: Ultra-wide 11-column table (Wyndham Grand) enforces s_floor = 0.72 and exact-pixel horizontal scroll', async () => {
+test('v5.2 + v6.10.2 [5/11]: Ultra-wide 11-column table (Wyndham Grand) fits 100% inside 375px mobile (0 horizontal scroll, native pinch-zoom) and keeps s_floor=0.72 on wide desktop overflow', async () => {
   const { computeMirrorColWidths, computeMirrorScale } = await importEsm('src/utils/sheetMirrorRenderer.js');
   const hdr = [{ c: 0, t: 'Giai đoạn' }, { c: 1, t: 'Hạng phòng' }];
   const body = [{ c: 0, t: '01/11/2026 - 19/12/2026' }, { c: 1, t: '03-Bedroom Villa Ocean View' }];
@@ -163,9 +163,15 @@ test('v5.2 [5/11]: Ultra-wide 11-column table (Wyndham Grand) enforces s_floor =
   const { naturalWidth, logicalCols } = computeMirrorColWidths([hdr, body], null, 375);
   const res = computeMirrorScale(naturalWidth, 375, logicalCols);
   assert.equal(logicalCols, 11);
-  assert.equal(res.scale, 0.72, '11-col wide table must never crush text below s_floor = 0.72');
-  assert.equal(res.scrollable, true);
-  assert.equal(res.scaledWidth, Math.ceil(naturalWidth * 0.72), 'Sizer scaledWidth must equal ceil(naturalWidth * scale) with 0 phantom scrollbar');
+  assert.equal(res.scrollable, false, 'v6.10.2: 11-col wide table on mobile must fit 100% inside viewport with 0 horizontal scroll');
+  assert.equal(res.scaledWidth, 375, 'Sizer width on mobile must equal viewport width (0 overflow)');
+  assert.ok(res.scale >= 0.25 && res.scale <= 1 && Math.floor(naturalWidth * res.scale) <= 375, `Expected clean fit scale <= 1 with 0 right-edge clipping, got scale=${res.scale} (W_nat=${naturalWidth})`);
+
+  // Desktop (>= 768px) with ultra-wide table still enforces s_floor = 0.72 when overflowing
+  const deskRes = computeMirrorScale(1400, 800, 11);
+  assert.equal(deskRes.scale, 0.72);
+  assert.equal(deskRes.scrollable, true);
+  assert.equal(deskRes.scaledWidth, Math.ceil(1400 * 0.72));
 });
 
 test('v5.2 [6/11]: 2-Tier Hue-Preserving Palette Contrast Guard keeps brand colors legible & fixes 4 real Sheet 1 unreadable pairs', async () => {
