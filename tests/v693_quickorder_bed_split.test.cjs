@@ -334,7 +334,7 @@ test('v6.9.3 [T23-M07] Adding extra bed ONLY on split Twin row does not affect D
   }
 });
 
-test('v6.9.3 [7.1] When qty === 1: "+ Thêm loại giường" is disabled with hint, handler guard blocks accidental 2nd room, and live qty edits toggle state', async () => {
+test('v6.9.3 [7.1] When qty === 1 (T24-M03 [3.1 A]): "+ Thêm loại giường" is hidden with 0 hint text, handler guard blocks accidental 2nd room, and live qty edits toggle state', async () => {
   const m = await mountQuickView({
     params: {
       roomLines: [{ roomName: 'Deluxe Ocean View', qty: 1, bedType: 'Double' }]
@@ -345,31 +345,33 @@ test('v6.9.3 [7.1] When qty === 1: "+ Thêm loại giường" is disabled with h
     const btn = m.q('[data-quick-room-line="0"] [data-quick-action="add-bed-row"]');
     const hint = m.q('[data-quick-room-line="0"] [data-split-bed-hint="true"]');
     assert.equal(btn.textContent.trim(), '+ Thêm loại giường');
-    assert.equal(btn.disabled, true, 'must be disabled when qty === 1');
+    assert.equal(btn.hidden, true, 'must be hidden when qty === 1 (T24-M03 [3.1 A])');
+    assert.equal(btn.disabled, true, 'must remain disabled when qty === 1');
     assert.equal(btn.getAttribute('aria-disabled'), 'true');
-    assert.match(btn.title, /2 phòng/);
-    assert.equal(hint.hidden, false);
+    assert.equal(hint, null, 'redundant split-bed hint must be removed (T24-M03 [3.1 A])');
+    assert.equal(m.host.textContent.includes('Cần từ 2 phòng trở lên'), false);
 
-    // Even if disabled is forcibly bypassed in DOM, handler guard MUST prevent creating room #2
+    // Even if hidden/disabled is forcibly bypassed in DOM, handler guard MUST prevent creating room #2
+    btn.hidden = false;
     btn.disabled = false;
     m.click(btn);
     assert.equal(m.qa('[data-quick-room-line]').length, 1, 'guard blocks split on qty === 1');
     assert.equal(m.q('[data-room-bed-summary="true"]').textContent, '1 phòng');
     assert.equal(m.q('[data-receivable-value="true"]').textContent.trim(), '8.380.000đ');
 
-    // Live edit roomQty 1 -> 2 enables button & hides hint
+    // Live edit roomQty 1 -> 2 reveals & enables button
     const qtyInp = m.q('[data-quick-room-line="0"] [data-field="roomQty"]');
     qtyInp.value = '2';
     m.fire(qtyInp, 'input');
+    assert.equal(btn.hidden, false, 'live edit to qty=2 shows split button');
     assert.equal(btn.disabled, false, 'live edit to qty=2 unlocks split button');
-    assert.equal(hint.hidden, true);
     assert.equal(m.q('[data-room-bed-summary="true"]').textContent, '2 phòng');
 
-    // Live edit roomQty 2 -> 1 re-disables button & restores hint
+    // Live edit roomQty 2 -> 1 re-hides & locks button
     qtyInp.value = '1';
     m.fire(qtyInp, 'input');
+    assert.equal(btn.hidden, true, 'live edit back to qty=1 hides split button');
     assert.equal(btn.disabled, true, 'live edit back to qty=1 locks split button');
-    assert.equal(hint.hidden, false);
     assert.equal(m.q('[data-room-bed-summary="true"]').textContent, '1 phòng');
   } finally {
     await m.cleanup();
