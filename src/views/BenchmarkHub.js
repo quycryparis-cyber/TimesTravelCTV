@@ -411,11 +411,16 @@ export function syncHubHeaderContactStrip({
   const isV6105Layout = strip.getAttribute?.('data-tt-strip-layout') === 'v6105';
 
   if (isV6105Layout) {
-    // 1. Sync hotline link without disturbing grid placement
+    // 1. Sync hotline link & defensive compact label on #tt-cs-dir-open without disturbing grid placement
     const hotlineLink = doc.getElementById?.('tt-cs-hotline') || inner.querySelector?.('a[href^="tel:"]') || null;
     if (hotlineLink && hotline) {
       hotlineLink.href = hotline.href;
       hotlineLink.textContent = hotline.display;
+    }
+    const dirBtn = doc.getElementById?.('tt-cs-dir-open') || inner.querySelector?.('.tt-cs-dir-btn') || null;
+    if (dirBtn && typeof dirBtn.textContent === 'string') {
+      const mDir = dirBtn.textContent.trim().match(/^Danh\s+sách\s+liên\s+hệ\s*(\(\d+\))$/i);
+      if (mDir) dirBtn.textContent = `Liên hệ ${mDir[1]}`;
     }
 
     // 2. Sync right-aligned Zalo OA under website ([data-tt-cs-part="zalo-oa"]), deduplicating any extras
@@ -1107,7 +1112,7 @@ const TANG_500K_LINE_RX = /^\s*tặng\s*500(?:\s*k|\.?000\s*(?:đ|vnd)?)\b/iu;
 const HYATT_GOLD_LINE_RX = /tặng\s*500(?:\.?000|k)\s*(?:đ|vnd)?(?:\s*tín\s*dụng\s*ẩm\s*thực)?/iu;
 
 const LANDTOUR_FREE_STRING_RE = /^(?:0\s*(?:đ|₫|vnđ|vnd)|mi[ễe]n\s*ph[íi]|free|foc)$/iu;
-const LANDTOUR_EXPLICIT_FREE_LABEL_RE = /(?:\bmi[ễe]n\s*ph[íi]\b|\bfree\b|(?:em\s*b[ée]|tr[ẻe]\s*(?:em\s*)?)\s*d[ưu][ớo]i\s*1\s*m\s*\(\s*li[êe]n\s*h[ệe]\s*\))/iu;
+const LANDTOUR_EXPLICIT_FREE_LABEL_RE = /(?:(?:^|[^\p{L}\p{N}_])mi[ễe]n\s*ph[íi](?=$|[^\p{L}\p{N}_])|\bfree\b|(?:em\s*b[ée]|tr[ẻe]\s*(?:em\s*)?)\s*d[ưu][ớo]i\s*1\s*m\s*\(\s*li[êe]n\s*h[ệe]\s*\))/iu;
 
 function resolveLandtourDisplayRow(rawRow) {
   const src = rawRow && typeof rawRow === 'object' ? rawRow : {};
@@ -2247,13 +2252,21 @@ export function createBenchmarkHub(host, opts) {
       || opts.isDemoMode !== undefined
       || typeof opts.getAudienceContext === 'function';
 
+    const isQuickCodeUidUser = (u) => Boolean(
+      u && typeof u === 'object'
+      && String(u.uid || '').trim().toLowerCase().startsWith('ctv_code_')
+      && !String(u.email || '').trim()
+      && !u.isAdmin && !u.isSuperAdmin && !u.isStaff
+    );
+    const effQuickCode = isQuickCodeUidUser(effUser);
+
     if (!explicitOptsCtx && typeof pilotGate?.shouldShowGuestPromoSlide === 'function') {
       if (!pilotGate.shouldShowGuestPromoSlide()) return false;
       const hasExplicitOptUser = Boolean(opts.user || typeof opts.getUser === 'function');
       if (!hasExplicitOptUser || !effUser) return true;
       return shouldShowGuestPromoSlide({
         codeUnlocked: true,
-        hasFirebaseUser: Boolean(effUser?.uid || effUser?.email || (effUser?.logged && !effUser?.isGuestCodeSession)),
+        hasFirebaseUser: Boolean((effUser?.uid && !effQuickCode) || effUser?.email || (effUser?.logged && !effUser?.isGuestCodeSession && !effQuickCode)),
         isRoleplayActive: Boolean(effUser?.isRoleplay || effUser?.isPilotCtvPersona),
         isDemoMode: Boolean(effUser?.isDemo),
         user: effUser
@@ -2278,17 +2291,18 @@ export function createBenchmarkHub(host, opts) {
     const hasFirebaseUser = Boolean(
       extraCtx.hasFirebaseUser
       ?? opts.hasFirebaseUser
-      ?? (effUser && (effUser.uid || effUser.email || (effUser.logged && !effUser.isGuestCodeSession)))
+      ?? (effUser && ((effUser.uid && !effQuickCode) || effUser.email || (effUser.logged && !effUser.isGuestCodeSession && !effQuickCode)))
     );
     const codeUnlocked = Boolean(
       extraCtx.codeUnlocked
       ?? opts.codeUnlocked
       ?? effUser?.codeUnlocked
       ?? effUser?.isGuestCodeSession
+      ?? effQuickCode
       ?? false
     );
-    const userForCheck = effUser && effUser.isGuestCodeSession
-      && !effUser.uid && !effUser.email && !effUser.isAdmin && !effUser.isSuperAdmin && !effUser.isStaff
+    const userForCheck = effUser && (effUser.isGuestCodeSession || effQuickCode)
+      && (!effUser.uid || effQuickCode) && !effUser.email && !effUser.isAdmin && !effUser.isSuperAdmin && !effUser.isStaff
       ? null
       : effUser;
 

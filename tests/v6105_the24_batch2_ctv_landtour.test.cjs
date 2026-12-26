@@ -488,3 +488,109 @@ test('v6.10.5 [5/5] Hygiene & Zero-KB CTV Isolation across all 4 owned files: Ze
     }
   }
 });
+
+test('v6.10.5 [6/6] Verifier Round 1 Regressions: Unicode VN miễn phí (0 duplicate), prompt4.js v6105 Liên hệ (23) & real ctv_code_* UID Slide #1', async () => {
+  const {
+    detectLandtourPriceSchema,
+    computeLandtourOrderTotals,
+    isExplicitFreeLandtourPrice
+  } = await importEsm('src', 'utils', 'LandtourPricingSchema.js');
+  const { resolvePortalAudienceType, shouldShowGuestPromoSlide } = await importEsm('src', 'utils', 'AuthGatePromoCard.js');
+  const { buildLandtourPostText } = await importEsm('src', 'views', 'LandtourEditor.js');
+  const { buildGenericServiceQuotePdfDocument } = await importEsm('src', 'views', 'QuotePdfBuilder.js');
+  const { createBenchmarkHub, syncHubHeaderContactStrip } = await importEsm('src', 'views', 'BenchmarkHub.js');
+
+  // Regression 1: Live Ba Na Hills JSON label with Vietnamese diacritics must NEVER repeat (Miễn phí)
+  const liveBaNa = {
+    id: 'lt-53e9fce8a4ed',
+    title: 'ĐN – BÀ NÀ HILLS',
+    validPeriod: '20/09/2026 – 31/12/2026',
+    prices: [
+      { label: 'Khách Việt Nam', retailPrice: 1320000, agencyPrice: 1270000, unit: 'khách' },
+      { label: 'Khách Quốc tế', retailPrice: 1370000, agencyPrice: 1320000, unit: 'khách' },
+      { label: 'Trẻ em Việt Nam', retailPrice: 1110000, agencyPrice: 1060000, unit: 'khách' },
+      { label: 'Trẻ em Quốc tế', retailPrice: 1150000, agencyPrice: 1100000, unit: 'khách' },
+      { label: 'Em bé dưới 1m (miễn phí)', retailPrice: 0, agencyPrice: 0, unit: 'khách', isFree: true }
+    ]
+  };
+  const schema = detectLandtourPriceSchema(liveBaNa);
+  const infantCounter = schema.paxCounters.find((c) => c.role === 'infant' || c.isFree);
+  assert.ok(infantCounter, 'Infant counter must be detected on live Ba Na JSON');
+  const countFreeTags = (s) => (String(s).match(/mi[ễe]n\s*ph[íi]/giu) || []).length;
+  assert.equal(countFreeTags(infantCounter.label), 1, `Counter label must not repeat Miễn phí: "${infantCounter.label}"`);
+  const totals = computeLandtourOrderTotals({
+    selections: [
+      { label: 'Người lớn', qty: 2, agencyPrice: 1270000, retailPrice: 1320000 },
+      { label: infantCounter.label, qty: 1, agencyPrice: 0, retailPrice: 0, isFree: true }
+    ],
+    markup: 0
+  });
+  assert.equal(totals.ctvNetTotal, 2540000);
+  assert.equal(totals.totalPax, 3);
+  assert.equal(countFreeTags(totals.breakdownLines[1]), 1, `Breakdown must not repeat Miễn phí: "${totals.breakdownLines[1]}"`);
+
+  // Fallback without explicit isFree flag must STILL detect Vietnamese "miễn phí" across schema, post text, PDF & BenchmarkHub
+  const noFlagBaNa = {
+    ...liveBaNa,
+    prices: liveBaNa.prices.map((p, idx) => (idx === 4 ? { label: 'Em bé dưới 1m (miễn phí)', retailPrice: 0, agencyPrice: 0, unit: 'khách' } : p))
+  };
+  assert.equal(isExplicitFreeLandtourPrice(noFlagBaNa.prices[4]), true);
+  assert.match(buildLandtourPostText(noFlagBaNa, 100000), /Em bé dưới 1m \(miễn phí\): Miễn phí/);
+
+  // Regression 2: prompt4.js v6105 strip check + syncHubHeaderContactStrip defensive normalization
+  const prompt4Src = readText('assets', 'prompt4.js');
+  assert.match(prompt4Src, /data-tt-strip-layout[\s\S]*?v6105[\s\S]*?Liên hệ \(\$\{staffCount7\}\)/);
+
+  const dom = mountDom({ html: readText('index.html'), width: 390, height: 844 });
+  try {
+    const pdfDocEl = buildGenericServiceQuotePdfDocument({
+      kind: 'landtour',
+      title: noFlagBaNa.title,
+      rows: [{ label: 'Em bé dưới 1m (miễn phí)', sellingPrice: 0, unit: 'khách' }]
+    });
+    const pdfText = typeof pdfDocEl === 'string' ? pdfDocEl : String(pdfDocEl?.textContent || pdfDocEl?.innerHTML || '');
+    assert.match(pdfText, /Miễn phí/);
+
+    const dirBtn = dom.doc.getElementById('tt-cs-dir-open');
+    assert.ok(dirBtn);
+    dirBtn.textContent = 'Danh sách liên hệ (23)';
+    syncHubHeaderContactStrip(dom.doc, {}, { isMobile: true });
+    assert.equal(dirBtn.textContent, 'Liên hệ (23)');
+
+    // Regression 3: Real Firebase quick-code custom token uid = 'ctv_code_quick' MUST resolve to guest_code & render Slide #1
+    assert.equal(
+      resolvePortalAudienceType({ codeUnlocked: true, hasFirebaseUser: false, user: { uid: 'ctv_code_quick', email: '' } }),
+      'guest_code'
+    );
+    assert.equal(
+      shouldShowGuestPromoSlide({ codeUnlocked: true, hasFirebaseUser: true, user: { uid: 'ctv_code_vip', email: '' } }),
+      true
+    );
+    assert.equal(
+      resolvePortalAudienceType({ codeUnlocked: true, hasFirebaseUser: true, user: { uid: 'real_member_uid_99', email: 'ctv@demo.vn' } }),
+      'member'
+    );
+
+    const host = dom.doc.createElement('div');
+    dom.doc.body.appendChild(host);
+    const hub = createBenchmarkHub(host, {
+      getUser: () => ({ uid: 'ctv_code_quick', email: '', logged: true, codeUnlocked: true }),
+      codeUnlocked: true
+    });
+    hub.setData({
+      hotels: [],
+      siteContent: {
+        design: { heroEnabled: true, heroSlides: [{ id: 's1', title: 'Slide 2' }] },
+        deals: [], inventory: [], landtours: [noFlagBaNa], tickets: [], incentives: {}
+      }
+    });
+    assert.ok(host.querySelector('[data-tt-hero-guest-promo="1"]'), 'Real ctv_code_* UID must render Hero Slide #1');
+
+    hub.openLandtour('lt-53e9fce8a4ed');
+    const infantRow = [...host.querySelectorAll('.tt-lt-price-table tbody tr')][4];
+    assert.equal(infantRow.querySelector('.tt-lt-retail-cell').textContent, 'Miễn phí');
+    assert.equal(infantRow.querySelector('.tt-lt-agency-cell').textContent, 'Miễn phí');
+  } finally {
+    dom.cleanup();
+  }
+});

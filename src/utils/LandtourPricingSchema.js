@@ -11,11 +11,12 @@ import { formatPrice } from '../PortalData.js';
 
 const DATE_TOKEN_RE = /\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b/g;
 const VERSION_LABEL_RE = /\b(?:BÀ\s*NÀ|BA\s*NA|NGŨ\s*HÀNH\s*SƠN|NGU\s*HANH\s*SON|NÚI\s*THẦN\s*TÀI|NUI\s*THAN\s*TAI|CÙ\s*LAO\s*CHÀM|CU\s*LAO\s*CHAM|HUẾ|HUE|RỪNG\s*DỪA|RUNG\s*DUA)\s*\d{1,2}\.\d{1,2}\.\d{2,4}\b/giu;
-const GLUED_AUDIENCE_RE = /\s*(?:[-–—|/·:]*\s*)?(?:Khách\s+Việt\s+Nam|Khách\s+Quốc\s+tế|Khách\s+Đà\s+Nẵng|Khách\s+nước\s+ngoài|Người\s+lớn|Trẻ\s+em|Có\s+buffet|Không\s+buffet)\b[\s\S]*$/iu;
+const GLUED_AUDIENCE_RE = /\s*(?:[-–—|/·:]*\s*)?(?:Khách\s+Việt\s+Nam|Khách\s+Quốc\s+tế|Khách\s+Đà\s+Nẵng|Khách\s+nước\s+ngoài|Người\s+lớn|Trẻ\s+em|Có\s+buffet|Không\s+buffet)(?=$|[^\p{L}\p{N}_])[\s\S]*$/iu;
 
 const EXPLICIT_FREE_VALUE_RE = /^(?:0\s*(?:đ|₫|vnđ|vnd)?|mi[ễe]n\s*ph[íi]|free|foc)$/iu;
 const EXPLICIT_MISSING_VALUE_RE = /^(?:li[êe]n\s*h[ệe]|c[ầa]n\s*ki[ểe]m\s*gi[áa]|[-–—]+|n\/a|null|undefined|nan|tba|tbd|ch[ưu]a\s*c[óo]\s*gi[áa])$/iu;
-const EXPLICIT_FREE_LABEL_RE = /(?:em\s*b[ée].*(?:d[ưu][ớo]i\s*1\s*m|mi[ễe]n\s*ph[íi])|tr[ẻe]\s*(?:em\s*)?d[ưu][ớo]i\s*1\s*m.*(?:mi[ễe]n\s*ph[íi]|li[êe]n\s*h[ệe])|\(\s*mi[ễe]n\s*ph[íi]\s*\)|\bmi[ễe]n\s*ph[íi]\b|\bfree\b)/iu;
+const FREE_WORD_RE = /(?:^|[^\p{L}\p{N}_])mi[ễe]n\s*ph[íi](?=$|[^\p{L}\p{N}_])/iu;
+const EXPLICIT_FREE_LABEL_RE = /(?:em\s*b[ée].*(?:d[ưu][ớo]i\s*1\s*m|mi[ễe]n\s*ph[íi])|tr[ẻe]\s*(?:em\s*)?d[ưu][ớo]i\s*1\s*m.*(?:mi[ễe]n\s*ph[íi]|li[êe]n\s*h[ệe])|\(\s*mi[ễe]n\s*ph[íi]\s*\)|(?:^|[^\p{L}\p{N}_])mi[ễe]n\s*ph[íi](?=$|[^\p{L}\p{N}_])|\bfree\b)/iu;
 const PLACEHOLDER_PERIOD_RE = /^cập\s+nhật\s+từ\s+google\s+sheet$/iu;
 
 function foldAscii(raw) {
@@ -449,7 +450,7 @@ function classifyRowMetadata(row, idx) {
 function buildFriendlyCounterLabels(meta, axisKind) {
   const srcLabel = meta.norm.label;
   if (meta.role === 'infant' || meta.norm.isFree) {
-    const base = /\bmi[ễe]n\s*ph[íi]\b/iu.test(srcLabel)
+    const base = FREE_WORD_RE.test(srcLabel)
       ? srcLabel
       : `${srcLabel} (Miễn phí)`;
     return { label: base, mixedLabel: base };
@@ -761,7 +762,7 @@ export function computeLandtourOrderTotals({ selections = [], markup = 0 } = {})
 
     if (isFree) {
       hasPriced = true;
-      const cleanFreeLbl = /\bmi[ễe]n\s*ph[íi]\b/iu.test(rawLbl)
+      const cleanFreeLbl = FREE_WORD_RE.test(rawLbl)
         ? rawLbl.replace(/\(\s*li[êe]n\s*h[ệe]\s*\)/giu, '(Miễn phí)')
         : `${rawLbl} (Miễn phí)`;
       breakdownLines.push(`${qty} ${cleanFreeLbl}`);

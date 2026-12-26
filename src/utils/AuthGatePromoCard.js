@@ -480,18 +480,22 @@ export function resolvePortalAudienceType({
   if (isStaff) {
     return 'staff';
   }
-  if (Boolean(hasFirebaseUser) || Boolean(user?.uid) || Boolean(user?.email)) {
+  const uidStr = String(user?.uid || '').trim();
+  const emailStr = String(user?.email || '').trim();
+  const isQuickCodeUid = uidStr.toLowerCase().startsWith('ctv_code_') && !emailStr;
+  const hasRealMemberUid = Boolean(uidStr) && !isQuickCodeUid;
+  const hasRealMemberAuth = (Boolean(hasFirebaseUser) && !isQuickCodeUid)
+    || hasRealMemberUid
+    || Boolean(emailStr);
+  if (hasRealMemberAuth) {
     return 'member';
   }
   if (
-    Boolean(codeUnlocked)
-    && !hasFirebaseUser
+    (Boolean(codeUnlocked) || isQuickCodeUid)
+    && !hasRealMemberAuth
     && !isRoleplayActive
     && !isDemoMode
-    && !user?.uid
-    && !user?.email
-    && !user?.isAdmin
-    && !user?.isSuperAdmin
+    && !isStaff
   ) {
     return 'guest_code';
   }

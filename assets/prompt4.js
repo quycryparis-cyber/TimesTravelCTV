@@ -732,7 +732,8 @@ function applyDesignHeader(){
  if($('tt-cs-zalo')&&dir.zaloGroup)$('tt-cs-zalo').href=dir.zaloGroup;
  if($('tt-cs-offices')&&Array.isArray(dir.offices)&&dir.offices.length)$('tt-cs-offices').textContent=dir.offices.map(o=>o.city).join(' · ');
  const staffCount7=getPortalStaffDirectoryV68(dir.staff||DEFAULT_COMPANY_DIRECTORY.staff).length;
- if($('tt-cs-dir-open'))$('tt-cs-dir-open').textContent=`Danh sách liên hệ (${staffCount7})`;
+ const isV6105Strip=$('tt-company-strip')?.getAttribute?.('data-tt-strip-layout')==='v6105';
+ if($('tt-cs-dir-open'))$('tt-cs-dir-open').textContent=isV6105Strip?`Liên hệ (${staffCount7})`:`Danh sách liên hệ (${staffCount7})`;
  if($('tt-contacts-open'))$('tt-contacts-open').textContent=`Danh sách liên hệ (${staffCount7})`;
  renderCtvHeaderBar();
  const favCnt=ctvStore.favoriteIds().length, unrd=ctvStore.unreadCount();

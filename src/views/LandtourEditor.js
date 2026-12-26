@@ -155,7 +155,7 @@ export function buildLandtourPostText(item, markup = 0) {
       const rawRetailStr = typeof r?.retailPrice === 'string' ? r.retailPrice.normalize('NFC').trim() : '';
       const explicitFree = r?.isFree === true
         || (rawRetailStr !== '' && /^(?:0\s*(?:đ|₫|vnđ|vnd)|mi[ễe]n\s*ph[íi]|free)$/iu.test(rawRetailStr))
-        || ((retailParsed.isFree || retailParsed.isMissing) && /\bmi[ễe]n\s*ph[íi]\b|\bfree\b/iu.test(rawLabel));
+        || ((retailParsed.isFree || retailParsed.isMissing) && /(?:^|[^\p{L}\p{N}_])mi[ễe]n\s*ph[íi](?=$|[^\p{L}\p{N}_])|\bfree\b/iu.test(rawLabel));
       if (explicitFree) {
         const cleanFreeLabel = rawLabel.replace(/\(\s*li[êe]n\s*h[ệe]\s*\)/giu, '(miễn phí)');
         lines.push(`- ${cleanFreeLabel}: Miễn phí`);

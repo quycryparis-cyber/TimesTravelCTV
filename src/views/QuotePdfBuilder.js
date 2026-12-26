@@ -2051,7 +2051,7 @@ export function buildGenericServiceQuotePdfDocument({
     if (rawStr && /^(?:0\s*(?:đ|₫|vnđ|vnd)|mi[ễe]n\s*ph[íi]|free)$/iu.test(rawStr)) return true;
     const labelStr = String(r.label || r.item || r.name || '').normalize('NFC').trim();
     const parsedVal = parseLandtourPriceValue(rawVal);
-    if (isTour && (parsedVal.isFree || parsedVal.isMissing) && /\bmi[ễe]n\s*ph[íi]\b|\bfree\b/iu.test(labelStr)) {
+    if (isTour && (parsedVal.isFree || parsedVal.isMissing) && /(?:^|[^\p{L}\p{N}_])mi[ễe]n\s*ph[íi](?=$|[^\p{L}\p{N}_])|\bfree\b/iu.test(labelStr)) {
       return true;
     }
     return false;
