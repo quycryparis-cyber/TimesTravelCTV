@@ -1890,7 +1890,7 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
         label: 'KPI & Hoa hồng',
         icon: 'bars',
         tone: 'copper',
-        onClick: () => callNavigate('finance', { subTab: 'commissions', ym: state.ym, branchCode: state.branch, branch: state.branch })
+        onClick: () => callNavigate('finance', { subTab: 'commissions', screen: 'kpi', ym: state.ym, branchCode: state.branch, branch: state.branch })
       },
       {
         key: 'supplier_funds',
@@ -2508,7 +2508,7 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     root.appendChild(renderShortcutCard([
       { key: 'reconcile', label: 'Đối soát', icon: 'doc', tone: 'blue', onClick: () => callNavigate('finance', { section: 'reconcile', subTab: 'reconcile_2027' }) },
       { key: 'debts', label: 'Công nợ', icon: 'card', tone: 'green', onClick: () => callNavigate('finance', { section: 'debts', subTab: 'debts' }) },
-      { key: 'approve_commissions', label: 'Duyệt hoa hồng', icon: 'bars', tone: 'copper', onClick: () => callNavigate('finance', { subTab: 'commissions', status: 'pending', ym: state.ym }) },
+      { key: 'approve_commissions', label: 'Duyệt hoa hồng', icon: 'bars', tone: 'copper', onClick: () => callNavigate('finance', { subTab: 'commissions', screen: 'commission', status: 'pending', ym: state.ym }) },
       { key: 'monthly_report', label: 'Báo cáo tháng', icon: 'doc', tone: 'purple', onClick: () => callNavigate('finance', { section: 'reports', subTab: 'bi_dashboard' }) },
       { key: 'ptc', label: 'Phiếu thu chờ', icon: 'clock', tone: 'copper', onClick: () => callNavigate('finance', { subTab: 'vouchers', voucherType: 'PTC' }) },
       { key: 'pt', label: 'Phiếu thu', icon: 'doc', tone: 'green', onClick: () => callNavigate('finance', { subTab: 'vouchers', voucherType: 'PT' }) },
@@ -2965,8 +2965,8 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
       { key: 'quotes', label: 'Báo giá', icon: 'doc', tone: 'blue', onClick: () => callNavigate('orders', { tab: 'ctv_requests', orderType: 'CTV_REQUESTS', category: 'quote' }) },
       { key: 'create_order', label: 'Tạo đơn', icon: 'plus', tone: 'copper', onClick: () => callNavigate('quick-order', {}) },
       { key: 'customers', label: 'Khách hàng', icon: 'users', tone: 'green', onClick: () => callNavigate('orders', { tab: 'all', scope: 'mine' }) },
-      { key: 'commissions', label: 'Hoa hồng', icon: 'card', tone: 'copper', onClick: () => callNavigate('finance', { subTab: 'commissions', ym: state.ym }) },
-      { key: 'kpi', label: 'KPI', icon: 'bars', tone: 'green', onClick: () => callNavigate('finance', { subTab: 'commissions', ym: state.ym }) },
+      { key: 'commissions', label: 'Hoa hồng', icon: 'card', tone: 'copper', onClick: () => callNavigate('finance', { subTab: 'commissions', screen: 'commission', ym: state.ym }) },
+      { key: 'kpi', label: 'KPI', icon: 'bars', tone: 'green', onClick: () => callNavigate('finance', { subTab: 'commissions', screen: 'kpi', ym: state.ym }) },
       { key: 'debts', label: 'Công nợ', icon: 'card', tone: 'blue', onClick: () => callNavigate('orders', { tab: 'all', todoFilter: 'unpaid', scope: 'mine' }) },
       { key: 'loyalty', label: 'Điểm thưởng', icon: 'clock', tone: 'purple', onClick: () => callNavigate('loyalty', {}) }
     ]));
@@ -3031,7 +3031,7 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     const kpiHead = el(doc, 'div', 'ops-r696-sec-head');
     kpiHead.append(
       el(doc, 'h2', 'ops-r696-sec-title', 'Tiến độ KPI tháng'),
-      makeLinkActionBtn('Chi tiết >', () => callNavigate('finance', { subTab: 'commissions', ym: state.ym }))
+      makeLinkActionBtn('Chi tiết >', () => callNavigate('finance', { subTab: 'commissions', screen: 'kpi', ym: state.ym }))
     );
     kpiSec.appendChild(kpiHead);
     const kpiCard = el(doc, 'div', 'ops-r696-card');
