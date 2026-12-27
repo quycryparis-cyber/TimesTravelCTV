@@ -117,6 +117,19 @@ function crmJson(data, status = 200, corsHeaders = {}, extraHeaders = {}) {
   });
 }
 
+async function assertCrmWritable(actor, crmAccess, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return crmJson(await roBlock.json(), roBlock.status, corsHeaders);
+  if (crmAccess?.readOnly === true || crmAccess?.crmPermissionTier === 'BP_READ_ONLY') {
+    return crmJson({
+      ok: false,
+      error: 'CRM_READ_ONLY_FORBIDDEN',
+      message: 'Tài khoản chỉ có quyền xem CRM toàn công ty (BP), không được thêm, sửa, xóa hoặc gộp hồ sơ khách.'
+    }, 403, corsHeaders);
+  }
+  return null;
+}
+
 export async function onRequestOptions(context) {
   const { request, env } = context || {};
   const origin = request?.headers?.get('Origin') || '';
@@ -742,10 +755,8 @@ async function handleSearch(env, saToken, actor, crmAccess, body, dataEnv, fetch
  *   - Case 4: Multi-phone support (extra phones saved with verified: false until OTP verified)
  */
 async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetcher, corsHeaders) {
-  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) {
-    return crmJson(await roBlock.json(), roBlock.status, corsHeaders);
-  }
+  const roBlock = await assertCrmWritable(actor, crmAccess, corsHeaders);
+  if (roBlock) return roBlock;
   const src = (body?.customer && typeof body.customer === 'object') ? body.customer : body;
   const customerType = normalizeCustomerType(src?.customerType);
   const aliasInput = sanitizeOpsText(src?.aliasName || src?.defaultGuestRepName || src?.name || '', 120);
@@ -780,9 +791,11 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
     : actor.name;
   const salesKey = cleanSalesEmailKey(targetSalesEmail);
 
-  const candidateIds = phoneDigits.length >= 8
+  const explicitCustomerId = cleanOpsDocId(src?.customerId || '', 64);
+  const candidateIdsRaw = phoneDigits.length >= 8
     ? await findCandidateCustomerIdsByPhone(env, saToken, dataEnv, phone, phoneDigits, fetcher)
     : [];
+  const candidateIds = Array.from(new Set([...(explicitCustomerId ? [explicitCustomerId] : []), ...candidateIdsRaw]));
 
   const nowIso = new Date().toISOString();
   const legacyCustomerCodes = collectLegacyCustomerCodes(
@@ -859,8 +872,9 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
       if (cEnv !== dataEnv) continue;
 
       const cPhones = normalizeCustomerPhonesList(cData);
+      const hasIdMatch = Boolean(explicitCustomerId && cData.customerId === explicitCustomerId);
       const hasPhoneMatch = cPhones.some((p) => p.digits === phoneDigits) || extractPhoneDigits(cData.phone) === phoneDigits;
-      if (!hasPhoneMatch) continue;
+      if (!hasPhoneMatch && !hasIdMatch) continue;
 
       matchingCustomers.push(cData);
       const lid = buildCustomerSalesLinkDocId(dataEnv, cid, targetSalesEmail);
@@ -870,7 +884,7 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
 
       if (hasOwnLink || isLegacyOwnCreator) {
         if (!ownExistingCustomer) ownExistingCustomer = cData;
-      } else if (isCustomerVerifiedForPhone(cData, phoneDigits)) {
+      } else if (hasIdMatch || isCustomerVerifiedForPhone(cData, phoneDigits)) {
         if (!verifiedExistingCustomer) verifiedExistingCustomer = cData;
       } else {
         unverifiedOthers.push(cData);
@@ -944,7 +958,13 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
         createdAt: nowIso,
         updatedAt: nowIso
       };
-      return { conflictOwn: false, customer: safeCustomer, link: newLink };
+      return {
+        conflictOwn: false,
+        linkedToExistingMaster: true,
+        notice: 'Đã có hồ sơ khách trong hệ thống — đã tự động liên kết với tên riêng của bạn.',
+        customer: safeCustomer,
+        link: newLink
+      };
     }
 
     // CASE 3 (unverified match on another Sales) OR Normal Brand-New Customer:
@@ -1064,7 +1084,12 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
     );
   }
 
-  return crmJson({ ok: true, customer: txOutcome.customer, link: txOutcome.link }, 200, corsHeaders);
+  return crmJson({
+    ok: true,
+    customer: txOutcome.customer,
+    link: txOutcome.link,
+    ...(txOutcome.linkedToExistingMaster ? { linkedToExistingMaster: true, notice: txOutcome.notice } : {})
+  }, 200, corsHeaders);
 }
 
 /**
@@ -1570,8 +1595,8 @@ async function assertSalesOwnsCustomerOrFounder(env, saToken, actor, crmAccess, 
 }
 
 async function handleCrmUpdateAlias(env, saToken, actor, crmAccess, body, dataEnv, fetcher, corsHeaders) {
-  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return crmJson(await roBlock.json(), roBlock.status, corsHeaders);
+  const roBlock = await assertCrmWritable(actor, crmAccess, corsHeaders);
+  if (roBlock) return roBlock;
 
   const customerId = cleanOpsDocId(body?.customerId || '', 64);
   if (!customerId) return crmJson({ ok: false, error: 'CUSTOMER_ID_REQUIRED' }, 400, corsHeaders);
@@ -1613,15 +1638,16 @@ async function handleCrmUpdateAlias(env, saToken, actor, crmAccess, body, dataEn
 }
 
 async function handleCrmAddPhone(env, saToken, actor, crmAccess, body, dataEnv, fetcher, corsHeaders) {
-  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return crmJson(await roBlock.json(), roBlock.status, corsHeaders);
+  const roBlock = await assertCrmWritable(actor, crmAccess, corsHeaders);
+  if (roBlock) return roBlock;
 
   const customerId = cleanOpsDocId(body?.customerId || '', 64);
   if (!customerId) return crmJson({ ok: false, error: 'CUSTOMER_ID_REQUIRED' }, 400, corsHeaders);
-  const phone = normalizeVnPhone(body?.phone || '');
+  const rawPhoneInput = String(body?.phone || '').trim();
+  const phone = normalizeVnPhone(rawPhoneInput);
   const digits = extractPhoneDigits(phone);
-  if (digits.length < 8) {
-    return crmJson({ ok: false, error: 'INVALID_PHONE', message: 'Số điện thoại không hợp lệ.' }, 400, corsHeaders);
+  if (!rawPhoneInput || /[a-zA-Z]/.test(rawPhoneInput) || digits.length < 9 || digits.length > 15) {
+    return crmJson({ ok: false, error: 'INVALID_PHONE', message: 'Số điện thoại không đúng định dạng hợp lệ.' }, 400, corsHeaders);
   }
 
   const ownCheck = await assertSalesOwnsCustomerOrFounder(env, saToken, actor, crmAccess, dataEnv, customerId, fetcher);
@@ -1629,10 +1655,18 @@ async function handleCrmAddPhone(env, saToken, actor, crmAccess, body, dataEnv, 
     return crmJson({ ok: false, error: ownCheck.error, message: ownCheck.message }, ownCheck.status, corsHeaders);
   }
 
+  // Rule #2 (Founder 27/12/2026): 1 normalized phone belongs to AT MOST 1 active Master customerId.
+  // If phone already belongs to another active Master ID -> block duplicate (409) & route Founder (BW) review ticket!
+  const existingOwners = await findCandidateCustomerIdsByPhone(env, saToken, dataEnv, phone, digits, fetcher);
+  const foreignCandidates = existingOwners.filter((cid) => cid && cid !== customerId);
+
   const nowIso = new Date().toISOString();
-  const updated = await runFirestoreTransaction(env, saToken, async (tx) => {
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
     const custName = fsDocName(env, OPS_COLLECTIONS.CUSTOMERS, customerId);
-    const snap = await tx.batchGet([custName]);
+    const v2IdxId = buildPhoneV2IndexId(dataEnv, digits);
+    const v2Name = fsDocName(env, OPS_COLLECTIONS.LOOKUP_INDEX, v2IdxId);
+    const readNames = [custName, v2Name, ...foreignCandidates.map((cid) => fsDocName(env, OPS_COLLECTIONS.CUSTOMERS, cid))];
+    const snap = await tx.batchGet(readNames);
     const hit = snap.get(custName);
     if (!hit?.exists || !hit.data) {
       throw Object.assign(new Error('CUSTOMER_NOT_FOUND'), { status: 404, code: 'CUSTOMER_NOT_FOUND' });
@@ -1641,6 +1675,67 @@ async function handleCrmAddPhone(env, saToken, actor, crmAccess, body, dataEnv, 
     if ((cur.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) {
       throw Object.assign(new Error('CUSTOMER_NOT_FOUND'), { status: 404, code: 'CUSTOMER_NOT_FOUND' });
     }
+
+    const v2Data = snap.get(v2Name)?.exists ? snap.get(v2Name).data : null;
+    const txForeignIds = new Set(foreignCandidates);
+    if (v2Data && (!v2Data.dataEnv || v2Data.dataEnv === dataEnv)) {
+      if (v2Data.verifiedCustomerId && v2Data.verifiedCustomerId !== customerId) txForeignIds.add(String(v2Data.verifiedCustomerId));
+      if (v2Data.customerId && v2Data.customerId !== customerId) txForeignIds.add(String(v2Data.customerId));
+      if (Array.isArray(v2Data.customerIds)) {
+        for (const cid of v2Data.customerIds) {
+          if (cid && cid !== customerId) txForeignIds.add(String(cid));
+        }
+      }
+    }
+
+    let conflictOtherId = '';
+    for (const fId of txForeignIds) {
+      const fSnap = snap.get(fsDocName(env, OPS_COLLECTIONS.CUSTOMERS, fId));
+      if (!fSnap?.exists || !fSnap.data || fSnap.data.active === false) {
+        if (v2Data && (v2Data.verifiedCustomerId === fId || v2Data.customerId === fId)) {
+          conflictOtherId = fId;
+          break;
+        }
+        continue;
+      }
+      const fEnv = fSnap.data.dataEnv === 'live' ? 'live' : (fSnap.data.dataEnv === 'pilot' ? 'pilot' : dataEnv);
+      if (fEnv !== dataEnv) continue;
+      const fPhones = normalizeCustomerPhonesList(fSnap.data);
+      if (fPhones.some((p) => p.digits === digits) || extractPhoneDigits(fSnap.data.phone) === digits) {
+        conflictOtherId = fId;
+        break;
+      }
+    }
+
+    if (conflictOtherId) {
+      const ticketId = cleanOpsDocId(`crm_phone_conflict_${dataEnv}_${digits}_${customerId}`, 96);
+      tx.set(OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE, ticketId, {
+        id: ticketId,
+        dataEnv,
+        type: 'CRM_DUPLICATE_SUSPECT',
+        reason: 'PHONE_BELONGS_TO_OTHER_CUSTOMER',
+        status: 'OPEN',
+        priority: 'HIGH',
+        targetRole: 'founder',
+        requiredPermission: 'BW',
+        phoneDigits: digits,
+        phone,
+        customerIds: Array.from(new Set([customerId, conflictOtherId])),
+        requestedByEmail: actor.email,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'crm_add_phone_blocked_duplicate',
+        entityType: 'customer',
+        entityId: customerId,
+        dataEnv,
+        detail: { digitsLast4: digits.slice(-4), reviewTicketId: ticketId }
+      });
+      return { phoneConflict: true, reviewTicketId: ticketId };
+    }
+
     const phones = normalizeCustomerPhonesList(cur);
     const existingPhone = phones.find((p) => p.digits === digits);
     const existsAlready = Boolean(existingPhone);
@@ -1649,7 +1744,7 @@ async function handleCrmAddPhone(env, saToken, actor, crmAccess, body, dataEnv, 
       phones.push({
         digits,
         raw: phone,
-        verified: false, // Extra phones stay unverified until OTP verified
+        verified: Boolean(crmAccess.canManageMasterCrm === true && body?.verified === true),
         addedBySalesEmail: actorEmailLower,
         addedBySalesEmails: actorEmailLower ? [actorEmailLower] : [],
         addedAt: nowIso
@@ -1678,10 +1773,19 @@ async function handleCrmAddPhone(env, saToken, actor, crmAccess, body, dataEnv, 
       entityType: 'customer',
       entityId: customerId,
       dataEnv,
-      detail: { digitsLast4: digits.slice(-4), verified: false, addedNew: !existsAlready }
+      detail: { digitsLast4: digits.slice(-4), verified: Boolean(crmAccess.canManageMasterCrm === true && body?.verified === true), addedNew: !existsAlready }
     });
-    return next;
+    return { phoneConflict: false, updated: next };
   }, { fetcher });
+
+  if (txRes?.phoneConflict) {
+    return crmJson({
+      ok: false,
+      error: 'PHONE_BELONGS_TO_OTHER_CUSTOMER',
+      message: 'Số điện thoại này đã thuộc một hồ sơ khách khác trong hệ thống. Hệ thống đã chặn tạo trùng và chuyển Founder kiểm tra ghép ID.'
+    }, 409, corsHeaders);
+  }
+  const updated = txRes.updated;
 
   return crmJson({
     ok: true,
@@ -1694,8 +1798,8 @@ async function handleCrmAddPhone(env, saToken, actor, crmAccess, body, dataEnv, 
 }
 
 async function handleCrmAddCareLog(env, saToken, actor, crmAccess, body, dataEnv, fetcher, corsHeaders) {
-  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return crmJson(await roBlock.json(), roBlock.status, corsHeaders);
+  const roBlock = await assertCrmWritable(actor, crmAccess, corsHeaders);
+  if (roBlock) return roBlock;
 
   const customerId = cleanOpsDocId(body?.customerId || '', 64);
   if (!customerId) return crmJson({ ok: false, error: 'CUSTOMER_ID_REQUIRED' }, 400, corsHeaders);
@@ -1768,8 +1872,8 @@ async function handleCrmAddCareLog(env, saToken, actor, crmAccess, body, dataEnv
 }
 
 async function handleUpdate(env, saToken, actor, crmAccess, body, dataEnv, fetcher, corsHeaders) {
-  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return crmJson(await roBlock.json(), roBlock.status, corsHeaders);
+  const roBlock = await assertCrmWritable(actor, crmAccess, corsHeaders);
+  if (roBlock) return roBlock;
   const customerId = cleanOpsDocId(body?.customerId || '', 96);
   if (!customerId) {
     return crmJson({ ok: false, error: 'CUSTOMER_ID_REQUIRED' }, 400, corsHeaders);
@@ -2275,15 +2379,15 @@ async function handleFounderMonthlyReport(env, saToken, crmAccess, body, dataEnv
  * Founder-only Merge Claim handler for ST-01 (CRM_MULTI_UNVERIFIED_CLAIM_CONFLICT) & CRM_DUPLICATE_SUSPECT.
  */
 async function handleFounderMergeClaim(env, saToken, actor, crmAccess, body, dataEnv, fetcher, corsHeaders) {
-  if (!crmAccess.canManageMergeQueue) {
+  if (!crmAccess.canManageMergeQueue || crmAccess.canManageMasterCrm === false) {
     return crmJson(
-      { ok: false, error: 'CRM_FOUNDER_ONLY', message: 'Chỉ Founder mới có quyền xử lý gộp hồ sơ trùng lặp.' },
+      { ok: false, error: 'CRM_FOUNDER_ONLY', requiredPermission: 'BW', message: 'Chỉ Founder (quyền BW) mới có quyền xử lý gộp hồ sơ trùng lặp.' },
       403,
       corsHeaders
     );
   }
-  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
-  if (roBlock) return crmJson(await roBlock.json(), roBlock.status, corsHeaders);
+  const roBlock = await assertCrmWritable(actor, crmAccess, corsHeaders);
+  if (roBlock) return roBlock;
 
   const ticketId = cleanOpsDocId(body?.ticketId || '', 96);
   const targetCustomerId = cleanOpsDocId(body?.targetCustomerId || '', 64);
@@ -3320,7 +3424,14 @@ export async function onRequestPost(context) {
           isDeleted: adminSnap.data.isDeleted,
           loginLocked: adminSnap.data.loginLocked,
           status: adminSnap.data.status,
-          trangThai: adminSnap.data.trangThai
+          trangThai: adminSnap.data.trangThai,
+          permissions: {
+            ...(auth.actor.permissions || {}),
+            ...(adminSnap.data.permissions && typeof adminSnap.data.permissions === 'object' ? adminSnap.data.permissions : {})
+          },
+          ...(adminSnap.data.canUsePersonalCrm !== undefined ? { canUsePersonalCrm: adminSnap.data.canUsePersonalCrm } : {}),
+          ...(adminSnap.data.canReadCompanyCrm !== undefined ? { canReadCompanyCrm: adminSnap.data.canReadCompanyCrm } : {}),
+          ...(adminSnap.data.canManageMasterCrm !== undefined ? { canManageMasterCrm: adminSnap.data.canManageMasterCrm } : {})
         };
       }
     }

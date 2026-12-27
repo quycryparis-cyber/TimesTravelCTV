@@ -2200,6 +2200,71 @@ export const PHAN_QUYEN_EXTRA_FLAGS_BK_BN = Object.freeze([
   Object.freeze({ col: 'BN', key: 'canManageSupplierCreditOffset', label: 'Cấn trừ NCC', groupCol: 'O' })
 ]);
 
+// v6.11.13 (Founder Final Sign-Off 27/12/2026): 9 independent columns BO..BW extending PHÂN QUYỀN to 75 columns (A:BW)
+export const PHAN_QUYEN_75_RANGE = 'A:BW';
+export const PHAN_QUYEN_75_COL_COUNT = 75;
+export const IT_TECHNICAL_ACTOR_EMAILS = Object.freeze(['quycryparis@gmail.com']);
+
+export const PHAN_QUYEN_EXTRA_FLAGS_BO_BW = Object.freeze([
+  Object.freeze({ col: 'BO', key: 'canUsePersonalCrm', label: 'CRM cá nhân (xem/sửa)' }),
+  Object.freeze({ col: 'BP', key: 'canReadCompanyCrm', label: 'CRM toàn công ty (chỉ xem)' }),
+  Object.freeze({ col: 'BQ', key: 'canManageSupplierFundDeposit', label: 'Quản lý quỹ tiền NCC & cọc Commit' }),
+  Object.freeze({ col: 'BR', key: 'canCreateEditSupplier', label: 'Tạo / sửa NCC' }),
+  Object.freeze({ col: 'BS', key: 'canManageDutySchedule', label: 'Quản lý lịch trực' }),
+  Object.freeze({ col: 'BT', key: 'canApproveDisbursement', label: 'Duyệt chi' }),
+  Object.freeze({ col: 'BU', key: 'canManageCtvPromotions', label: 'Quản trị ưu đãi CTV' }),
+  Object.freeze({ col: 'BV', key: 'canLockUnlockCtvPoints', label: 'Khóa / mở điểm CTV' }),
+  Object.freeze({ col: 'BW', key: 'canManageMasterCrm', label: 'CRM toàn công ty (quản lý hồ sơ gốc)' })
+]);
+
+export const PHAN_QUYEN_75_GROUP_COLS = Object.freeze([
+  Object.freeze({ col: 'F', key: 'grp_login', label: 'ĐĂNG NHẬP' }),
+  Object.freeze({ col: 'G', key: 'grp_booking', label: 'Tạo / sửa booking' }),
+  Object.freeze({ col: 'H', key: 'grp_supplier_email', label: 'Gửi email NCC', requireCompanyDomain: true }),
+  Object.freeze({ col: 'I', key: 'grp_reports', label: 'Báo cáo' }),
+  Object.freeze({ col: 'J', key: 'grp_content_tour', label: 'Nội dung / Tour' }),
+  Object.freeze({ col: 'K', key: 'grp_price_promo', label: 'Giá / Ưu đãi' }),
+  Object.freeze({ col: 'L', key: 'grp_fund_commit', label: 'Quỹ / Commit' }),
+  Object.freeze({ col: 'M', key: 'grp_ctv_cskh', label: 'CTV / CSKH' }),
+  Object.freeze({ col: 'N', key: 'grp_collect_reconcile', label: 'Thu & Đối soát' }),
+  Object.freeze({ col: 'O', key: 'grp_disburse', label: 'Chi' }),
+  Object.freeze({ col: 'P', key: 'grp_lock_unlock', label: 'Khóa / Mở đơn' }),
+  Object.freeze({ col: 'Q', key: 'grp_approve_commission', label: 'Duyệt hoa hồng' }),
+  Object.freeze({ col: 'R', key: 'grp_ai_gmail', label: 'AI / Gmail' }),
+  Object.freeze({ col: 'S', key: 'chotQuyen', label: 'CHỐT QUYỀN' })
+]);
+
+// Exact 1:1 parent-child mapping from live 75-column PHÂN QUYỀN (A:BW) & GIẢI THÍCH PHÂN QUYỀN
+export const PHAN_QUYEN_75_CHILD_FLAGS = Object.freeze([
+  Object.freeze({ col: 'AL', key: 'canCreateEditOrder', label: 'Tạo / sửa đơn', groupCol: 'G' }),
+  Object.freeze({ col: 'AM', key: 'canSendSupplierEmail', label: 'Gửi NCC', groupCol: 'H', requireCompanyDomain: true }),
+  Object.freeze({ col: 'AN', key: 'canCreateReceiptVoucher', label: 'Lập phiếu thu', groupCol: 'N' }),
+  Object.freeze({ col: 'AO', key: 'canCreatePaymentVoucher', label: 'Lập phiếu chi', groupCol: 'O' }),
+  Object.freeze({ col: 'AP', key: 'canReconcileBank', label: 'Đối soát', groupCol: 'N' }),
+  Object.freeze({ col: 'AQ', key: 'canLockUnlockOrder', label: 'Khóa / mở đơn', groupCol: 'P' }),
+  Object.freeze({ col: 'AR', key: 'canApproveCommission', label: 'Duyệt hoa hồng', groupCol: 'Q' }),
+  Object.freeze({ col: 'AS', key: 'canExportReports', label: 'Xuất báo cáo', groupCol: 'I' }),
+  Object.freeze({ col: 'AT', key: 'canEditVisualMedia', label: 'Giao diện / ảnh', groupCol: 'J' }),
+  Object.freeze({ col: 'AU', key: 'canManagePromoStopSales', label: 'Khuyến mãi / Stop Sales', groupCol: 'K' }),
+  Object.freeze({ col: 'AV', key: 'canManageRoomFundLandtour', label: 'Quỹ phòng / Landtour', groupCol: 'L' }),
+  Object.freeze({ col: 'AW', key: 'canWriteEditTour', label: 'Viết / sửa tour', groupCol: 'J' }),
+  Object.freeze({ col: 'AX', key: 'canEditPriceMapping', label: 'Sửa giá / ánh xạ', groupCol: 'K' }),
+  Object.freeze({ col: 'AY', key: 'canApproveCtvAssignSales', label: 'Duyệt CTV / phân Sales', groupCol: 'M' }),
+  Object.freeze({ col: 'AZ', key: 'canUseBusinessAiGmail', label: 'AI & Gmail', groupCol: 'R', neverGrantsSecrets: true }),
+  Object.freeze({ col: 'BA', key: 'canReceiveCtvRequestsCskh', label: 'Nhận đơn / CSKH', groupCol: 'M' }),
+  Object.freeze({ col: 'BB', key: 'canViewDutySchedule', label: 'Lịch trực', groupCol: 'M' }),
+  Object.freeze({ col: 'BC', key: 'canViewCtvVoucherReport', label: 'CTV / Voucher / Báo cáo', groupCol: 'M' }),
+  Object.freeze({ col: 'BD', key: 'canManageCommitCatalog', label: 'Danh mục Commit / Voucher', groupCol: 'L' })
+]);
+
+export const PHAN_QUYEN_75_SPECIAL_FLAGS = Object.freeze([
+  Object.freeze({ col: 'BK', key: 'canManageVatInvoice', label: 'VAT / Hóa đơn', independent: true }),
+  Object.freeze({ col: 'BL', key: 'canManagePaymentUnc', label: 'Thanh toán / UNC', independent: true }),
+  Object.freeze({ col: 'BM', key: 'canManageSupplierVouchers', label: 'Quản lý Voucher NCC', independent: true }),
+  Object.freeze({ col: 'BN', key: 'canManageSupplierCreditOffset', label: 'Cấn trừ NCC', independent: true }),
+  ...PHAN_QUYEN_EXTRA_FLAGS_BO_BW.map((d) => Object.freeze({ ...d, independent: true }))
+]);
+
 export const PHAN_QUYEN_ALL_DETAIL_FLAGS = Object.freeze([
   ...PHAN_QUYEN_DETAIL_FLAGS,
   ...PHAN_QUYEN_EXTRA_FLAGS_BK_BN
@@ -2252,6 +2317,19 @@ export const PHAN_QUYEN_66_COLUMNS = Object.freeze([
   Object.freeze({ index: 60, col: 'BI', key: 'metaBI', header: 'BI', layer: 'meta' }),
   Object.freeze({ index: 61, col: 'BJ', key: 'metaBJ', header: 'BJ', layer: 'meta' }),
   ...PHAN_QUYEN_EXTRA_FLAGS_BK_BN.map((d, i) => Object.freeze({ index: 62 + i, col: d.col, key: d.key, header: d.label, layer: 'detail' }))
+]);
+
+export const PHAN_QUYEN_75_COLUMNS = Object.freeze([
+  ...PHAN_QUYEN_66_COLUMNS.slice(0, 36),
+  Object.freeze({ index: 36, col: 'AK', key: 'stableKey', header: 'KHÓA HỒ SƠ', layer: 'identity' }),
+  ...PHAN_QUYEN_75_CHILD_FLAGS.map((d, i) => Object.freeze({ index: 37 + i, col: d.col, key: d.key, header: d.label, layer: 'detail', groupCol: d.groupCol })),
+  Object.freeze({ index: 56, col: 'BE', key: 'legacyRoleBE', header: 'VAI TRÒ CŨ', layer: 'legacy_readonly' }),
+  Object.freeze({ index: 57, col: 'BF', key: 'legacyBookingBF', header: 'TẠO BOOKING CŨ', layer: 'legacy_readonly' }),
+  Object.freeze({ index: 58, col: 'BG', key: 'legacyTourkitBG', header: 'TOURKIT CŨ', layer: 'legacy_readonly' }),
+  Object.freeze({ index: 59, col: 'BH', key: 'legacyUncGuestBH', header: 'UNC KHÁCH CŨ', layer: 'legacy_readonly' }),
+  Object.freeze({ index: 60, col: 'BI', key: 'legacyUncSupplierBI', header: 'UNC NCC CŨ', layer: 'legacy_readonly' }),
+  Object.freeze({ index: 61, col: 'BJ', key: 'legacyEmailV6BJ', header: 'EMAIL V6 CŨ', layer: 'legacy_readonly' }),
+  ...PHAN_QUYEN_75_SPECIAL_FLAGS.map((d, i) => Object.freeze({ index: 62 + i, col: d.col, key: d.key, header: d.label, layer: 'independent_special' }))
 ]);
 
 function foldPhanQuyenHeaderToken(raw) {
@@ -2321,13 +2399,23 @@ export function resolvePhanQuyen66HeaderMap(headerRow = []) {
     ['email cong ty', 'companyEmail'],
     ['email ho tro', 'supportEmail'],
     ['khoa on dinh', 'stableKey'],
+    ['khoa ho so', 'stableKey'],
     ['cho duyet vai tro', 'pendingRoleVerification'],
     ['vat hoa don', 'canManageVatInvoice'],
     ['hoa don vat', 'canManageVatInvoice'],
     ['thanh toan unc', 'canManagePaymentUnc'],
     ['quan ly voucher ncc', 'canManageSupplierVouchers'],
     ['voucher ncc', 'canManageSupplierVouchers'],
-    ['can tru ncc', 'canManageSupplierCreditOffset']
+    ['can tru ncc', 'canManageSupplierCreditOffset'],
+    ['crm ca nhan xem sua', 'canUsePersonalCrm'],
+    ['crm toan cong ty chi xem', 'canReadCompanyCrm'],
+    ['quan ly quy tien ncc coc commit', 'canManageSupplierFundDeposit'],
+    ['tao sua ncc', 'canCreateEditSupplier'],
+    ['quan ly lich truc', 'canManageDutySchedule'],
+    ['duyet chi', 'canApproveDisbursement'],
+    ['quan tri uu dai ctv', 'canManageCtvPromotions'],
+    ['khoa mo diem ctv', 'canLockUnlockCtvPoints'],
+    ['crm toan cong ty quan ly ho so goc', 'canManageMasterCrm']
   ]);
   for (const def of PHAN_QUYEN_ALL_DETAIL_FLAGS) {
     aliasToKey.set(def.col.toLowerCase(), def.key);
@@ -2337,7 +2425,7 @@ export function resolvePhanQuyen66HeaderMap(headerRow = []) {
     const rawCell = String(row[i] ?? '').trim();
     if (!rawCell) continue;
     const folded = foldPhanQuyenHeaderToken(rawCell);
-    const colDef = PHAN_QUYEN_66_COLUMNS[i];
+    const colDef = PHAN_QUYEN_75_COLUMNS[i] || PHAN_QUYEN_66_COLUMNS[i];
     if (colDef) {
       byCol[colDef.col] = i;
       headerByCol[colDef.col] = rawCell;
@@ -2348,6 +2436,263 @@ export function resolvePhanQuyen66HeaderMap(headerRow = []) {
     }
   }
   return { byKey, byCol, headerByCol, columnCount: row.length };
+}
+
+/**
+ * Pure dynamic header-driven resolver for the 75-column PHÂN QUYỀN (A:BW) sheet (v6.11.13).
+ * Never hard-codes fixed column indices when matching headers are present; falls back gracefully
+ * to canonical index only when a header cell is blank.
+ */
+export function resolvePhanQuyen75HeaderMap(headerRow = []) {
+  const row = Array.isArray(headerRow) ? headerRow : [];
+  const byKey = {};
+  const byCol = {};
+  const headerByCol = {};
+  const headerToMeta = new Map([
+    ['phong ban', { key: 'department', col: 'A' }],
+    ['nhan vien ma nv', { key: 'staffLabelOrId', col: 'B' }],
+    ['chuc vu', { key: 'title', col: 'C' }],
+    ['email dang nhap', { key: 'loginEmail', col: 'D' }],
+    ['trang thai', { key: 'status', col: 'E' }],
+    ['dang nhap', { key: 'grp_login', col: 'F' }],
+    ['tao sua booking', { key: 'grp_booking', col: 'G' }],
+    ['gui email ncc', { key: 'grp_supplier_email', col: 'H' }],
+    ['bao cao', { key: 'grp_reports', col: 'I' }],
+    ['noi dung tour', { key: 'grp_content_tour', col: 'J' }],
+    ['gia uu dai', { key: 'grp_price_promo', col: 'K' }],
+    ['quy commit', { key: 'grp_fund_commit', col: 'L' }],
+    ['ctv cskh', { key: 'grp_ctv_cskh', col: 'M' }],
+    ['thu doi soat', { key: 'grp_collect_reconcile', col: 'N' }],
+    ['thu va doi soat', { key: 'grp_collect_reconcile', col: 'N' }],
+    ['chi', { key: 'grp_disburse', col: 'O' }],
+    ['khoa mo don', { key: 'grp_lock_unlock', col: 'P' }],
+    ['duyet hoa hong', { key: 'grp_approve_commission', col: 'Q' }],
+    ['ai gmail', { key: 'grp_ai_gmail', col: 'R' }],
+    ['chot quyen', { key: 'chotQuyen', col: 'S' }],
+    ['ma nv', { key: 'staffId', col: 'T' }],
+    ['ho ten', { key: 'fullName', col: 'U' }],
+    ['ho va ten', { key: 'fullName', col: 'U' }],
+    ['van phong', { key: 'branch', col: 'V' }],
+    ['email klv', { key: 'klvEmail', col: 'W' }],
+    ['email ctv', { key: 'ctvEmail', col: 'X' }],
+    ['vai tro klv', { key: 'layoutRole', col: 'Y' }],
+    ['pham vi don', { key: 'orderScope', col: 'Z' }],
+    ['vai tro ctv', { key: 'ctvRole', col: 'AA' }],
+    ['ma gioi thieu', { key: 'referralCode', col: 'AB' }],
+    ['email cong ty', { key: 'companyEmail', col: 'AC' }],
+    ['email ho tro', { key: 'supportEmail', col: 'AD' }],
+    ['link file sales', { key: 'salesFileLink', col: 'AE' }],
+    ['moc ban giao', { key: 'handoverDate', col: 'AF' }],
+    ['ghi chu', { key: 'note', col: 'AG' }],
+    ['can cu tinh trang', { key: 'basisStatus', col: 'AH' }],
+    ['loi can doi soat', { key: 'reconcileErrors', col: 'AI' }],
+    ['dong bo web luc', { key: 'syncedWebAt', col: 'AJ' }],
+    ['khoa ho so', { key: 'stableKey', col: 'AK' }],
+    ['khoa on dinh', { key: 'stableKey', col: 'AK' }],
+    ['tao sua don', { key: 'canCreateEditOrder', col: 'AL' }],
+    ['gui ncc', { key: 'canSendSupplierEmail', col: 'AM' }],
+    ['lap phieu thu', { key: 'canCreateReceiptVoucher', col: 'AN' }],
+    ['lap phieu chi', { key: 'canCreatePaymentVoucher', col: 'AO' }],
+    ['doi soat', { key: 'canReconcileBank', col: 'AP' }],
+    ['xuat bao cao', { key: 'canExportReports', col: 'AS' }],
+    ['giao dien anh', { key: 'canEditVisualMedia', col: 'AT' }],
+    ['khuyen mai stop sales', { key: 'canManagePromoStopSales', col: 'AU' }],
+    ['quy phong landtour', { key: 'canManageRoomFundLandtour', col: 'AV' }],
+    ['viet sua tour', { key: 'canWriteEditTour', col: 'AW' }],
+    ['sua gia anh xa', { key: 'canEditPriceMapping', col: 'AX' }],
+    ['duyet ctv phan sales', { key: 'canApproveCtvAssignSales', col: 'AY' }],
+    ['nhan don cskh', { key: 'canReceiveCtvRequestsCskh', col: 'BA' }],
+    ['lich truc', { key: 'canViewDutySchedule', col: 'BB' }],
+    ['ctv voucher bao cao', { key: 'canViewCtvVoucherReport', col: 'BC' }],
+    ['danh muc commit voucher', { key: 'canManageCommitCatalog', col: 'BD' }],
+    ['vat hoa don', { key: 'canManageVatInvoice', col: 'BK' }],
+    ['thanh toan unc', { key: 'canManagePaymentUnc', col: 'BL' }],
+    ['quan ly voucher ncc', { key: 'canManageSupplierVouchers', col: 'BM' }],
+    ['can tru ncc', { key: 'canManageSupplierCreditOffset', col: 'BN' }],
+    ['crm ca nhan xem sua', { key: 'canUsePersonalCrm', col: 'BO' }],
+    ['crm toan cong ty chi xem', { key: 'canReadCompanyCrm', col: 'BP' }],
+    ['quan ly quy tien ncc coc commit', { key: 'canManageSupplierFundDeposit', col: 'BQ' }],
+    ['tao sua ncc', { key: 'canCreateEditSupplier', col: 'BR' }],
+    ['quan ly lich truc', { key: 'canManageDutySchedule', col: 'BS' }],
+    ['duyet chi', { key: 'canApproveDisbursement', col: 'BT' }],
+    ['quan tri uu dai ctv', { key: 'canManageCtvPromotions', col: 'BU' }],
+    ['khoa mo diem ctv', { key: 'canLockUnlockCtvPoints', col: 'BV' }],
+    ['crm toan cong ty quan ly ho so goc', { key: 'canManageMasterCrm', col: 'BW' }]
+  ]);
+
+  // Disambiguate duplicated headers between Group (P/Q/R) and Child (AQ/AR/AZ):
+  // First occurrence in left section (< 30) maps to group, second occurrence (>= 30) maps to detail child.
+  for (let i = 0; i < row.length; i += 1) {
+    const rawCell = String(row[i] ?? '').trim();
+    if (!rawCell) continue;
+    const folded = foldPhanQuyenHeaderToken(rawCell);
+    if (folded === 'khoa mo don') {
+      const meta = i < 30 ? { key: 'grp_lock_unlock', col: 'P' } : { key: 'canLockUnlockOrder', col: 'AQ' };
+      byKey[meta.key] = i;
+      byCol[meta.col] = i;
+      headerByCol[meta.col] = rawCell;
+      continue;
+    }
+    if (folded === 'duyet hoa hong') {
+      const meta = i < 30 ? { key: 'grp_approve_commission', col: 'Q' } : { key: 'canApproveCommission', col: 'AR' };
+      byKey[meta.key] = i;
+      byCol[meta.col] = i;
+      headerByCol[meta.col] = rawCell;
+      continue;
+    }
+    if (folded === 'ai gmail' || folded === 'ai va gmail') {
+      const meta = i < 30 ? { key: 'grp_ai_gmail', col: 'R' } : { key: 'canUseBusinessAiGmail', col: 'AZ' };
+      byKey[meta.key] = i;
+      byCol[meta.col] = i;
+      headerByCol[meta.col] = rawCell;
+      continue;
+    }
+    const matched = headerToMeta.get(folded);
+    if (matched) {
+      if (byKey[matched.key] === undefined) byKey[matched.key] = i;
+      if (byCol[matched.col] === undefined) byCol[matched.col] = i;
+      headerByCol[matched.col] = rawCell;
+    } else if (PHAN_QUYEN_75_COLUMNS[i]) {
+      const c = PHAN_QUYEN_75_COLUMNS[i];
+      if (byCol[c.col] === undefined) byCol[c.col] = i;
+      headerByCol[c.col] = rawCell;
+    }
+  }
+  return { byKey, byCol, headerByCol, columnCount: row.length };
+}
+
+/**
+ * Founder-approved IT technical capability boundary (27/12/2026):
+ * Separate technical inspection/TEST/preview/dry-run role with mandatory audit log;
+ * NEVER hard-codes unrestricted Live operational money transactions or Live RBAC sync without Founder approval.
+ */
+export function resolveItTechnicalCapability(actor = {}) {
+  const email = String(actor?.email || '').trim().toLowerCase();
+  const isItTechnical = Boolean(
+    IT_TECHNICAL_ACTOR_EMAILS.includes(email)
+    || String(actor?.staffRole || actor?.role || '').trim().toLowerCase() === 'it'
+  );
+  return {
+    isItTechnical,
+    requiresAuditLog: isItTechnical,
+    canInspectAllModulesOnTest: isItTechnical,
+    canRunParserPreviewDryRun: isItTechnical,
+    canAutoRunLiveMoney: false,
+    canAutoSyncLiveRbacWithoutFounderApproval: false
+  };
+}
+
+/**
+ * 1:1 Checkbox-driven 75-column (A:BW) RBAC evaluator (v6.11.13 — Founder Final Sign-Off 27/12/2026):
+ * - Eliminates all 11 legacy hardcoded roles: EVERY button/API right is evaluated 1:1 from Sheet checkboxes.
+ * - Parent group OFF blocks children; Parent group ON NEVER auto-enables children.
+ * - Independent special columns BK..BW (13 columns) are evaluated strictly 1:1 from their own checkboxes.
+ * - Business AI/Gmail (R + AZ) NEVER grants connection/secret admin or Live RBAC sync.
+ * - TẠM NGHỈ (AK = NVxxx): revokes login, hides from Directory, keeps staffId & history, reopenable under same NV code.
+ * - ĐÃ NGHỈ (AK = HIST:...): permanently frozen, non-reusable staffId.
+ * - Empty KLV email (W): blocked from login regardless of F/S checkboxes (e.g. NV023 until official email filled).
+ */
+export function resolveEffectivePhanQuyen75Permissions(row = {}) {
+  const src = row && typeof row === 'object' ? row : {};
+  const klvEmail = String(src.klvEmail || src.W || '').trim().toLowerCase();
+  const ctvEmail = String(src.ctvEmail || src.X || '').trim().toLowerCase();
+  const staffId = normalizeCanonicalStaffId(src.staffId || src.T || '') || String(src.staffId || src.T || '').trim().toUpperCase();
+  const stableKey = sanitizeOpsText(src.stableKey || src.AK || staffId, 80);
+  const rawStatus = String(src.status || src.E || '').trim();
+  const foldedStatus = foldPhanQuyenHeaderToken(rawStatus);
+  const isPaused = foldedStatus.includes('tam nghi') || foldedStatus === 'paused';
+  const isFrozenHist = /^HIST:/i.test(stableKey);
+  const isDeparted = isFrozenHist || foldedStatus.includes('da nghi') || foldedStatus === 'departed';
+  const isWorking = !isPaused && !isDeparted && (foldedStatus.includes('dang lam') || foldedStatus === 'active');
+  const hasValidKlvEmail = Boolean(klvEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(klvEmail));
+
+  const groups = (src.groups && typeof src.groups === 'object') ? src.groups : {};
+  const details = (src.detailFlags && typeof src.detailFlags === 'object') ? src.detailFlags : {};
+  const specials = (src.specialFlags && typeof src.specialFlags === 'object') ? src.specialFlags : {};
+
+  const isLoginF = parseSheetBoolStrict(groups.F ?? src.F);
+  const isApprovedS = parseSheetBoolStrict(groups.S ?? src.S ?? src.chotQuyen);
+  const baseEligible = Boolean(isWorking && hasValidKlvEmail && isLoginF && isApprovedS && !isFrozenHist);
+
+  const layoutRole = sanitizeOpsText(src.layoutRole || src.Y || '', 60);
+  const orderScopeRaw = sanitizeOpsText(src.orderScope || src.Z || '', 80);
+  const dataScope = normalizePhanQuyenDataScope(orderScopeRaw);
+  const isPendingVerification = foldPhanQuyenHeaderToken(layoutRole).includes('cho xac nhan')
+    || foldPhanQuyenHeaderToken(orderScopeRaw).includes('cho xac nhan')
+    || !hasValidKlvEmail;
+
+  const effectiveGroups = {};
+  for (const g of PHAN_QUYEN_75_GROUP_COLS) {
+    const rawVal = groups[g.col] ?? src[g.col];
+    effectiveGroups[g.col] = Boolean(baseEligible && parseSheetBoolStrict(rawVal));
+  }
+
+  const effective = {
+    canLoginKlv: baseEligible,
+    canManageConnectionSecrets: false,
+    canSyncLiveRbac: false
+  };
+  const groupChildConflicts = [];
+
+  for (const def of PHAN_QUYEN_75_CHILD_FLAGS) {
+    const parentOn = parseSheetBoolStrict(groups[def.groupCol] ?? src[def.groupCol]);
+    const childOn = parseSheetBoolStrict(details[def.col] ?? details[def.key] ?? src[def.col] ?? src[def.key]);
+    if (!parentOn && childOn) {
+      groupChildConflicts.push(`${def.groupCol}=FALSE_BLOCKS_${def.col}`);
+    }
+    const domainOk = def.requireCompanyDomain ? isTimesCompanyDomainEmail(klvEmail) : true;
+    effective[def.key] = Boolean(baseEligible && parentOn && childOn && domainOk);
+    effective[`col_${def.col}`] = effective[def.key];
+  }
+
+  // Personal view-only report (e.g. NV015 Hà Nhân: I=TRUE, AS=FALSE -> can view personal report without export)
+  effective.canViewPersonalReports = Boolean(baseEligible && effectiveGroups.I);
+
+  const effectiveSpecials = {};
+  for (const def of PHAN_QUYEN_75_SPECIAL_FLAGS) {
+    const cellOn = parseSheetBoolStrict(
+      specials[def.col] ?? specials[def.key] ?? details[def.col] ?? details[def.key] ?? src[def.col] ?? src[def.key]
+    );
+    const val = Boolean(baseEligible && cellOn);
+    effectiveSpecials[def.col] = val;
+    effective[def.key] = val;
+    effective[`col_${def.col}`] = val;
+  }
+
+  // Founder-locked safety invariants:
+  // - AI/Gmail (R + AZ) NEVER grants connection secrets or Live RBAC sync
+  // - BW (Master CRM management) requires BP + BW (or explicit BW with active session)
+  effective.canManageConnectionSecrets = false;
+  effective.canSyncLiveRbac = false;
+  effective.canManageMasterCrm = Boolean(effective.canManageMasterCrm && effective.canReadCompanyCrm);
+
+  return {
+    schemaVersion: 'phan_quyen_75col_a_bw',
+    staffId,
+    stableKey,
+    klvEmail,
+    ctvEmail,
+    status: rawStatus,
+    employmentStatus: isDeparted ? 'departed' : (isPaused ? 'paused' : (isWorking ? 'active' : 'unknown')),
+    isWorking,
+    isPaused,
+    isDeparted,
+    isFrozenHist,
+    canReopenSameStaffId: Boolean(isPaused && !isFrozenHist && /^NV\d{3,}$/.test(stableKey)),
+    hiddenFromDirectory: !isWorking,
+    hasValidKlvEmail,
+    isLoginF,
+    isApprovedS,
+    loginAllowed: baseEligible,
+    isPendingVerification,
+    layoutRole,
+    orderScopeRaw,
+    dataScope: dataScope || (baseEligible ? 'own' : 'none'),
+    effectiveGroups,
+    effectiveSpecials,
+    effective,
+    groupChildConflicts
+  };
 }
 
 export const PHAN_QUYEN_WORK_DIRECTORY_FIELDS = Object.freeze([
@@ -2719,14 +3064,29 @@ export function canActorAccessCrm(actor, { dataEnv = 'pilot', crmEnabledLive = f
     };
   }
 
-  // Real Founder / SuperAdmin (full CRM + 0-PII export + CTV lock)
-  if (canActorActAsFounder(actor)) {
+  const perms = (actor.permissions && typeof actor.permissions === 'object') ? actor.permissions : {};
+  const explicitBW = actor.canManageMasterCrm === true || perms.canManageMasterCrm === true || perms.col_BW === true;
+  const explicitBP = actor.canReadCompanyCrm === true || perms.canReadCompanyCrm === true || perms.col_BP === true;
+  const explicitBO = actor.canUsePersonalCrm === true || perms.canUsePersonalCrm === true || perms.col_BO === true;
+  const hasExplicit75CrmFlags = (
+    actor.canUsePersonalCrm !== undefined
+    || actor.canReadCompanyCrm !== undefined
+    || actor.canManageMasterCrm !== undefined
+    || perms.col_BO !== undefined
+    || perms.col_BP !== undefined
+    || perms.col_BW !== undefined
+  );
+
+  // Real Founder / SuperAdmin OR explicit BW+BP Master CRM Manager (75-column A:BW)
+  if (canActorActAsFounder(actor) || (explicitBW && explicitBP)) {
     return {
       allowed: true,
       scope: 'all',
       status: 200,
       error: '',
       readOnly: false,
+      crmPermissionTier: 'BW_MASTER',
+      canManageMasterCrm: true,
       canExportReport: true,
       canLockCtv: true,
       canManageMergeQueue: true
@@ -2740,9 +3100,57 @@ export function canActorAccessCrm(actor, { dataEnv = 'pilot', crmEnabledLive = f
       status: 200,
       error: '',
       readOnly: true,
+      crmPermissionTier: 'FOUNDER_PREVIEW',
+      canManageMasterCrm: false,
       canExportReport: true,
       canLockCtv: false,
       canManageMergeQueue: false
+    };
+  }
+
+  // 75-column A:BW explicit BP (KTTH Company-Wide CRM Read-Only — ZERO edit/delete/merge/bulk-export!)
+  if (explicitBP && !explicitBW) {
+    return {
+      allowed: true,
+      scope: 'all',
+      status: 200,
+      error: '',
+      readOnly: true,
+      crmPermissionTier: 'BP_READ_ONLY',
+      canManageMasterCrm: false,
+      canExportReport: false,
+      canLockCtv: false,
+      canManageMergeQueue: false
+    };
+  }
+
+  // 75-column A:BW explicit BO (Personal CRM Read/Write ONLY for own ops_customer_sales_links)
+  if (explicitBO) {
+    return {
+      allowed: true,
+      scope: 'self',
+      status: 200,
+      error: '',
+      readOnly: actor.isPersonaReadOnly === true,
+      crmPermissionTier: 'BO_PERSONAL',
+      canManageMasterCrm: false,
+      canExportReport: false,
+      canLockCtv: false,
+      canManageMergeQueue: false
+    };
+  }
+
+  // If explicit 75-col CRM flags are present and ALL of BO/BP/BW are FALSE -> strict deny (e.g. CEO, KTTT, Tax, Hà Nhân)
+  if (hasExplicit75CrmFlags && !explicitBO && !explicitBP && !explicitBW) {
+    return {
+      allowed: false,
+      scope: 'none',
+      status: 403,
+      error: 'CRM_FORBIDDEN',
+      message: 'Tài khoản không được cấp quyền CRM (BO / BP / BW đều đang tắt).',
+      canManageMasterCrm: false,
+      canExportReport: false,
+      canLockCtv: false
     };
   }
 
@@ -2890,17 +3298,32 @@ export function canActorActAsFounder(actor) {
 }
 
 /**
- * v6.10.7 (T25-M04): ONLY Lan Anh (NV005) can create outside-order PT / PC vouchers.
+ * v6.10.7 (T25-M04) & v6.11.13 (75-col A:BW):
+ * General Accountant (NV005) can create outside-order PT / PC vouchers;
+ * Founder can also step in when explicitly granted AO (`canCreatePaymentVoucher` / `col_AO`) per 27/12 sign-off.
  */
 export function canActorCreateOutsideVoucher(actor, opts = {}) {
-  return isLanAnhGeneralAccountant(actor, opts);
+  if (isLanAnhGeneralAccountant(actor, opts)) return true;
+  if (canActorActAsFounder(actor)) {
+    const perms = actor?.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+    if (actor?.canCreatePaymentVoucher === true || perms.canCreatePaymentVoucher === true || perms.col_AO === true) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
- * v6.10.7 (T25-M04): ONLY real Founder can approve/reject outside-order PC vouchers.
+ * v6.10.7 (T25-M04) & v6.11.13 (75-col A:BW):
+ * Founder approves outside-order PC vouchers; KTTH also approves when explicitly granted BT (`canApproveDisbursement` / `col_BT`).
  */
 export function canActorApproveOutsidePaymentVoucher(actor) {
-  return canActorActAsFounder(actor);
+  if (canActorActAsFounder(actor)) return true;
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.pilotPersonaActive || actor.isPersonaPreview === true || actor.isPersonaReadOnly === true) return false;
+  if (actor.isPaymentAccountant === true || actor.isTaxAccountant === true || actor.isCeo === true) return false;
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  return Boolean(actor.canApproveDisbursement === true || perms.canApproveDisbursement === true || perms.col_BT === true);
 }
 
 /**

@@ -37,12 +37,19 @@ import {
   OPS_COLLECTIONS,
   OPS_BRANCH_LABELS,
   PHAN_QUYEN_66_COLUMNS,
+  PHAN_QUYEN_75_CHILD_FLAGS,
+  PHAN_QUYEN_75_COLUMNS,
+  PHAN_QUYEN_75_COL_COUNT,
+  PHAN_QUYEN_75_GROUP_COLS,
+  PHAN_QUYEN_75_RANGE,
+  PHAN_QUYEN_75_SPECIAL_FLAGS,
   PHAN_QUYEN_ALL_DETAIL_FLAGS,
   PHAN_QUYEN_COL_COUNT,
   PHAN_QUYEN_DETAIL_FLAGS,
   PHAN_QUYEN_EXPLAIN_TAB_GID,
   PHAN_QUYEN_EXPLAIN_TAB_NAME,
   PHAN_QUYEN_EXTRA_FLAGS_BK_BN,
+  PHAN_QUYEN_EXTRA_FLAGS_BO_BW,
   PHAN_QUYEN_GROUP_COLS,
   PHAN_QUYEN_LIVE_SYNC_DEFAULT_LOCKED,
   PHAN_QUYEN_RANGE,
@@ -62,8 +69,11 @@ import {
   isTimesCompanyDomainEmail,
   normalizeCanonicalStaffId,
   normalizePhanQuyenDataScope,
+  resolveEffectivePhanQuyen75Permissions,
   resolveEffectivePhanQuyenPermissions,
+  resolveItTechnicalCapability,
   resolvePhanQuyen66HeaderMap,
+  resolvePhanQuyen75HeaderMap,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
@@ -420,8 +430,10 @@ export const STAFF_SYNC_MAX_ROWS = 1000;
 export const STAFF_SYNC_CHUNK_SIZE = 160;
 export const PHAN_QUYEN_RANGE_A_BL = 'A:BL';
 export const PHAN_QUYEN_RANGE_A_BN = PHAN_QUYEN_RANGE;
+export const PHAN_QUYEN_RANGE_A_BW = PHAN_QUYEN_75_RANGE;
 export const PHAN_QUYEN_MAX_COLS = 64;
 export const PHAN_QUYEN_66_MAX_COLS = PHAN_QUYEN_COL_COUNT;
+export const PHAN_QUYEN_75_MAX_COLS = PHAN_QUYEN_75_COL_COUNT;
 export const RBAC_LIVE_SYNC_LOCK_CODE = 'RBAC_LIVE_SYNC_LOCKED_PENDING_APPROVAL';
 export const STAFF_HQ_DEFAULT_IDS = Object.freeze(['NV001', 'NV002', 'NV005', 'NV006', 'NV007', 'NV009']);
 export const FAST_MAP_CORE_STAFF_IDS = Object.freeze(['NV001', 'NV002', 'NV005', 'NV006', 'NV007']);
@@ -756,7 +768,7 @@ function stripLeadingStaffIdFromLabel(rawVal = '') {
     .trim();
 }
 
-const TECHNICAL_STOP_LINE_RE = /^(?:bang\s*quy\s*uoc|quy\s*uoc|huong\s*dan|giai\s*thich|ghi\s*chu\s*ky\s*thuat|bang\s*ky\s*thuat|bang\s*ma|bang\s*mapping|thong\s*so\s*ky\s*thuat|phan\s*nhom\s*quyen|danh\s*muc\s*quyen|chu\s*thich|legend|technical|cau\s*hinh\s*he\s*thong|tham\s*so|bang\s*tong\s*hop|quy\s*tac\s*phan\s*quyen|mo\s*ta\s*cot|ten\s*cot|ma\s*nhom|bang\s*tra\s*cuu|luu\s*y\s*ky\s*thuat)/i;
+const TECHNICAL_STOP_LINE_RE = /^(?:bang\s*quy\s*uoc|quy\s*uoc|huong\s*dan|giai\s*thich|ghi\s*chu\s*ky\s*thuat|bang\s*ky\s*thuat|bang\s*ma|bang\s*mapping|thong\s*so\s*ky\s*thuat|phan\s*nhom\s*quyen|danh\s*muc\s*quyen|chu\s*thich|legend|technical|cau\s*hinh\s*he\s*thong|tham\s*so|bang\s*tong\s*hop|quy\s*tac\s*phan\s*quyen|mo\s*ta\s*cot|ten\s*cot|ma\s*nhom|bang\s*tra\s*cuu|luu\s*y\s*ky\s*thuat|phan\s*quyen\s*[•·\-–—|:]?\s*tai\s*khoan\s*va\s*quyen\s*day\s*du|tai\s*khoan\s*va\s*quyen\s*day\s*du)/i;
 
 /**
  * Semantic stop detector for PHÂN QUYỀN (T29-M07):
@@ -1135,6 +1147,238 @@ export function parsePhanQuyen66SheetValues(values = [], opts = {}) {
     headerRowIndex: headerIdx,
     headerMap,
     columns: PHAN_QUYEN_66_COLUMNS,
+    rows,
+    rescuedRows,
+    semanticStoppedAtRow,
+    ignoredTrailingRowsCount
+  };
+}
+
+/**
+ * Dynamic header-based 75-column (A:BW+) PHÂN QUYỀN parser (v6.11.13 — Founder Final Sign-Off 27/12/2026):
+ *   - Reads columns dynamically by Row 4 header names (never hard-codes A:BL/A:BN/A:BV or fixed row indices)
+ *   - Rescues valid staff rows above header row (Row 3 NV023 Đỗ Hải Anh — blocked from login until valid W email)
+ *   - Semantically stops before technical reference tables (Row 35+)
+ *   - Evaluates 100% of permissions 1:1 via resolveEffectivePhanQuyen75Permissions (NO legacy 11 hardcoded roles)
+ *   - Preserves TẠM NGHỈ (AK=NV028, reopenable under exact old code) vs ĐÃ NGHỈ (AK=HIST:..., permanently frozen)
+ */
+export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
+  const list = Array.isArray(values) ? values : [];
+  if (!list.length) {
+    return {
+      schemaVersion: 'phan_quyen_75col_a_bw',
+      headerRowNumber: 0,
+      headerRowIndex: -1,
+      headerMap: { byKey: {}, byCol: {}, headerByCol: {}, columnCount: 0 },
+      columns: PHAN_QUYEN_75_COLUMNS,
+      rows: [],
+      rescuedRows: [],
+      semanticStoppedAtRow: null,
+      ignoredTrailingRowsCount: 0
+    };
+  }
+
+  let headerIdx = Number.isInteger(opts?.headerRowIndex) ? opts.headerRowIndex : detectPhanQuyenHeaderRowIndex(list);
+  if (headerIdx < 0) headerIdx = list.length >= 4 ? 3 : 0;
+
+  const headerRow = Array.isArray(list[headerIdx]) ? list[headerIdx] : [];
+  const headerMap = resolvePhanQuyen75HeaderMap(headerRow);
+  const byKey = headerMap.byKey || {};
+  const byCol = headerMap.byCol || {};
+  const idxOf = (key, col, fallbackIdx) => (
+    byKey[key] !== undefined ? byKey[key] : (byCol[col] !== undefined ? byCol[col] : fallbackIdx)
+  );
+
+  const idxDept = idxOf('department', 'A', 0);
+  const idxStaffLabel = idxOf('staffLabelOrId', 'B', 1);
+  const idxTitle = idxOf('title', 'C', 2);
+  const idxLoginEmail = idxOf('loginEmail', 'D', 3);
+  const idxStatus = idxOf('status', 'E', 4);
+  const idxStaffId = idxOf('staffId', 'T', 19);
+  const idxFullName = idxOf('fullName', 'U', 20);
+  const idxBranch = idxOf('branch', 'V', 21);
+  const idxKlvEmail = idxOf('klvEmail', 'W', 22);
+  const idxCtvEmail = idxOf('ctvEmail', 'X', 23);
+  const idxLayoutRole = idxOf('layoutRole', 'Y', 24);
+  const idxOrderScope = idxOf('orderScope', 'Z', 25);
+  const idxCtvRole = idxOf('ctvRole', 'AA', 26);
+  const idxRefCode = idxOf('referralCode', 'AB', 27);
+  const idxCompanyEmail = idxOf('companyEmail', 'AC', 28);
+  const idxSupportEmail = idxOf('supportEmail', 'AD', 29);
+  const idxBasisStatus = idxOf('basisStatus', 'AH', 33);
+  const idxReconcileErrors = idxOf('reconcileErrors', 'AI', 34);
+  const idxSyncedWebAt = idxOf('syncedWebAt', 'AJ', 35);
+  const idxStableKey = idxOf('stableKey', 'AK', 36);
+
+  const parseSingle75Row = (row, sheetRowNumber, { rescuedAboveHeader = false } = {}) => {
+    if (!Array.isArray(row) || !row.length) return null;
+    const cell = (i) => (i >= 0 && i < row.length ? row[i] : '');
+    const rawDept = sanitizeOpsText(cell(idxDept), 80);
+    const rawStaffLabel = sanitizeOpsText(cell(idxStaffLabel), 120);
+    const rawStaffIdCell = sanitizeOpsText(cell(idxStaffId), 40);
+    const sid = extractStaffIdFromCellOrLabel(rawStaffIdCell) || extractStaffIdFromCellOrLabel(rawStaffLabel);
+    const rawStableKey = sanitizeOpsText(cell(idxStableKey), 80);
+    const rawFullName = sanitizeOpsText(cell(idxFullName), 120) || stripLeadingStaffIdFromLabel(rawStaffLabel);
+    const rawTitle = sanitizeOpsText(cell(idxTitle), 120);
+    const rawStatus = sanitizeOpsText(cell(idxStatus), 60);
+    const rawBranch = sanitizeOpsText(cell(idxBranch), 60);
+    if (!sid && !rawStableKey && !rawFullName) return null;
+
+    const resolvedStaffId = sid || rawStaffIdCell.toUpperCase();
+    const stableKey = rawStableKey || resolvedStaffId;
+    const branchCode = resolveDefaultBranchForStaffId(resolvedStaffId, rawBranch);
+    const branchLabel = branchCode ? (OPS_BRANCH_LABELS[branchCode] || formatBranchDisplayLabel(branchCode)) : rawBranch;
+
+    const extractFirstEmail = (rawCell) => extractEmailsFromRawCell(rawCell).tokens[0] || '';
+    const loginEmail = extractFirstEmail(cell(idxLoginEmail));
+    const klvEmail = extractFirstEmail(cell(idxKlvEmail));
+    const ctvEmail = extractFirstEmail(cell(idxCtvEmail));
+    const companyEmail = extractFirstEmail(cell(idxCompanyEmail));
+    const supportEmail = extractFirstEmail(cell(idxSupportEmail));
+    const verifiedWorkEmail = [companyEmail, supportEmail, klvEmail].find((e) => isVerifiedBusinessContactEmail(e)) || '';
+
+    const groups = {};
+    for (const g of PHAN_QUYEN_75_GROUP_COLS) {
+      const colPos = idxOf(g.key, g.col, -1);
+      if (colPos >= 0 && colPos < row.length) groups[g.col] = row[colPos];
+    }
+    const detailFlags = {};
+    for (const d of PHAN_QUYEN_75_CHILD_FLAGS) {
+      const colPos = idxOf(d.key, d.col, -1);
+      if (colPos >= 0 && colPos < row.length) {
+        detailFlags[d.col] = row[colPos];
+        detailFlags[d.key] = row[colPos];
+      }
+    }
+    const specialFlags = {};
+    for (const s of PHAN_QUYEN_75_SPECIAL_FLAGS) {
+      const colPos = idxOf(s.key, s.col, -1);
+      if (colPos >= 0 && colPos < row.length) {
+        specialFlags[s.col] = row[colPos];
+        specialFlags[s.key] = row[colPos];
+      }
+    }
+
+    const perm75 = resolveEffectivePhanQuyen75Permissions({
+      staffId: resolvedStaffId,
+      stableKey,
+      status: rawStatus,
+      klvEmail,
+      ctvEmail,
+      layoutRole: sanitizeOpsText(cell(idxLayoutRole), 60),
+      orderScope: sanitizeOpsText(cell(idxOrderScope), 80),
+      groups,
+      detailFlags,
+      specialFlags
+    });
+
+    return stripForbiddenStaffFields({
+      schemaVersion: 'phan_quyen_75col_a_bw',
+      sourceTab: PHAN_QUYEN_TAB_NAME,
+      rowNumber: sheetRowNumber,
+      sheetRowNumber,
+      rescuedAboveHeader,
+      department: rawDept,
+      staffId: resolvedStaffId,
+      stableKey,
+      AK: stableKey,
+      fullName: rawFullName,
+      name: rawFullName,
+      title: rawTitle,
+      branch: branchLabel,
+      branchCode,
+      branchLabel,
+      status: rawStatus,
+      employmentStatus: perm75.employmentStatus,
+      isWorking: perm75.isWorking,
+      isPaused: perm75.isPaused,
+      isDeparted: perm75.isDeparted,
+      isFrozenHist: perm75.isFrozenHist,
+      readOnlyHistory: perm75.isFrozenHist,
+      canReopenSameStaffId: perm75.canReopenSameStaffId,
+      hiddenFromDirectory: perm75.hiddenFromDirectory,
+      email: klvEmail,
+      loginEmail,
+      klvEmail,
+      ctvEmail,
+      companyEmail,
+      supportEmail,
+      verifiedWorkEmail,
+      workEmail: verifiedWorkEmail,
+      needsEmailSupplement: !perm75.isFrozenHist && !perm75.hasValidKlvEmail,
+      loginAllowed: perm75.loginAllowed,
+      isLoginF: perm75.isLoginF,
+      isApprovedS: perm75.isApprovedS,
+      layoutRole: perm75.layoutRole,
+      orderScope: perm75.orderScopeRaw,
+      dataScope: perm75.dataScope,
+      ctvRole: sanitizeOpsText(cell(idxCtvRole), 60),
+      referralCode: sanitizeOpsText(cell(idxRefCode), 32),
+      basisStatus: sanitizeOpsText(cell(idxBasisStatus), 160),
+      reconcileErrors: sanitizeOpsText(cell(idxReconcileErrors), 400),
+      syncedWebAt: sanitizeOpsText(cell(idxSyncedWebAt), 60),
+      groups,
+      detailFlags,
+      specialFlags,
+      effectiveGroups: perm75.effectiveGroups,
+      effectiveSpecials: perm75.effectiveSpecials,
+      effectivePermissions: perm75.effective,
+      groupChildConflicts: perm75.groupChildConflicts,
+      isPendingVerification: perm75.isPendingVerification
+    });
+  };
+
+  const rows = [];
+  const rescuedRows = [];
+
+  for (let rIdx = 0; rIdx < headerIdx; rIdx += 1) {
+    const row = Array.isArray(list[rIdx]) ? list[rIdx] : [];
+    if (!row.length) continue;
+    const hasSid = Boolean(extractStaffIdFromCellOrLabel(row[idxStaffId]) || extractStaffIdFromCellOrLabel(row[idxStaffLabel]));
+    if (!hasSid) continue;
+    const parsed = parseSingle75Row(row, rIdx + 1, { rescuedAboveHeader: true });
+    if (parsed) {
+      rescuedRows.push(parsed);
+      rows.push(parsed);
+    }
+  }
+
+  let semanticStoppedAtRow = null;
+  let ignoredTrailingRowsCount = 0;
+  let blankRun = 0;
+  for (let rIdx = headerIdx + 1; rIdx < list.length; rIdx += 1) {
+    const row = Array.isArray(list[rIdx]) ? list[rIdx] : [];
+    const isEmpty = !row.length || row.every((c) => !String(c ?? '').trim());
+    if (isEmpty) {
+      blankRun += 1;
+      continue;
+    }
+    if (isPhanQuyenTechnicalStopRow(row)) {
+      semanticStoppedAtRow = rIdx + 1;
+      ignoredTrailingRowsCount = list.length - rIdx;
+      break;
+    }
+    const hasSidOrKey = Boolean(
+      extractStaffIdFromCellOrLabel(row[idxStaffId])
+      || extractStaffIdFromCellOrLabel(row[idxStaffLabel])
+      || /^HIST:/i.test(String(row[idxStableKey] ?? '').trim())
+    );
+    if (blankRun >= 3 && !hasSidOrKey) {
+      semanticStoppedAtRow = rIdx + 1;
+      ignoredTrailingRowsCount = list.length - rIdx;
+      break;
+    }
+    blankRun = 0;
+    const parsed = parseSingle75Row(row, rIdx + 1, { rescuedAboveHeader: false });
+    if (parsed) rows.push(parsed);
+  }
+
+  return {
+    schemaVersion: 'phan_quyen_75col_a_bw',
+    headerRowNumber: headerIdx + 1,
+    headerRowIndex: headerIdx,
+    headerMap,
+    columns: PHAN_QUYEN_75_COLUMNS,
     rows,
     rescuedRows,
     semanticStoppedAtRow,
@@ -4293,7 +4537,7 @@ async function handlePreviewPhanQuyen66(env, saToken, actor, config, body, fetch
         const pqTab = sheets.find((s) => String(s?.properties?.sheetId || '') === PHAN_QUYEN_TAB_GID)
           || sheets.find((s) => /^phan\s*quyen$/i.test(foldVi(s?.properties?.title || '')));
         if (pqTab?.properties?.title) tabTitle = String(pqTab.properties.title).trim();
-        const rangeRef = `'${tabTitle}'!A1:BN80`;
+        const rangeRef = `'${tabTitle}'!A1:ZZ120`;
         const valRes = await fetcher(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(rangeRef)}`, {
           headers: { Authorization: `Bearer ${sheetsTok}` }
         });
@@ -4450,7 +4694,7 @@ async function handleSyncStaffBranchesFromSheet(env, saToken, actor, body, fetch
   let parallelBatchUsed = false;
 
   if (pqTabTitle && ttTabTitle && pqTabTitle !== ttTabTitle) {
-    const pqRange = `'${pqTabTitle}'!A1:BN80`;
+    const pqRange = `'${pqTabTitle}'!A1:ZZ120`;
     const ttRange = `'${ttTabTitle}'!A1:N250`;
     const batchUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?ranges=${encodeURIComponent(pqRange)}&ranges=${encodeURIComponent(ttRange)}`;
     const batchRes = await fetcher(batchUrl, { headers: { Authorization: `Bearer ${sheetsTok}` } });
@@ -4480,7 +4724,7 @@ async function handleSyncStaffBranchesFromSheet(env, saToken, actor, body, fetch
     }
   } else {
     const singleTitle = pqTabTitle || ttTabTitle;
-    const singleRange = pqTabTitle ? `'${pqTabTitle}'!A1:BN80` : `'${ttTabTitle}'!A1:N250`;
+    const singleRange = pqTabTitle ? `'${pqTabTitle}'!A1:ZZ120` : `'${ttTabTitle}'!A1:N250`;
     const valUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(singleRange)}`;
     const valRes = await fetcher(valUrl, { headers: { Authorization: `Bearer ${sheetsTok}` } });
     if (!valRes.ok) {
