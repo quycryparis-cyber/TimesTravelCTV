@@ -147,15 +147,146 @@ function extractCounterMap(goLiveRes) {
   return map;
 }
 
+const BRAND_LOGO_MAX_SIDE_PX = 400;
+const BRAND_LOGO_MAX_BYTES = 200 * 1024;
+const BRAND_LOGO_SAFE_MIME_RE = /^data:image\/(png|webp|jpeg|jpg|svg\+xml);(base64|utf8|charset=utf-8),([\s\S]+)$/i;
+const BRAND_LOGO_SVG_UNSAFE_RE = /<script\b|<iframe\b|<object\b|<embed\b|<foreignObject\b|\bon[a-z]+\s*=|javascript\s*:/i;
+
+function estimateDataUrlBytes(dataUrl) {
+  const m = BRAND_LOGO_SAFE_MIME_RE.exec(String(dataUrl || '').trim());
+  if (!m) return -1;
+  const enc = m[2].toLowerCase();
+  const payload = m[3];
+  if (enc === 'base64') {
+    const clean = payload.replace(/\s+/g, '');
+    const pad = clean.endsWith('==') ? 2 : (clean.endsWith('=') ? 1 : 0);
+    return Math.max(0, Math.floor((clean.length * 3) / 4) - pad);
+  }
+  try {
+    return new TextEncoder().encode(decodeURIComponent(payload)).length;
+  } catch {
+    return new TextEncoder().encode(payload).length;
+  }
+}
+
+async function compressCompanyBrandLogoFile(file, doc = globalThis.document) {
+  if (!file) return '';
+  const dataUrl = await new Promise((resolve, reject) => {
+    if (typeof FileReader === 'undefined') {
+      reject(new Error('FILE_READER_UNAVAILABLE'));
+      return;
+    }
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result || ''));
+    fr.onerror = () => reject(new Error('LOGO_READ_FAILED'));
+    fr.readAsDataURL(file);
+  });
+
+  const cleanRaw = String(dataUrl || '').trim();
+  const m = BRAND_LOGO_SAFE_MIME_RE.exec(cleanRaw);
+  if (!m) throw new Error('Chỉ hỗ trợ ảnh PNG, SVG hoặc WebP.');
+  const subtype = m[1].toLowerCase();
+
+  if (subtype === 'svg+xml') {
+    const bytes = estimateDataUrlBytes(cleanRaw);
+    if (bytes <= 0 || bytes > BRAND_LOGO_MAX_BYTES) {
+      throw new Error('Logo SVG vượt quá giới hạn tối đa 200KB.');
+    }
+    let decoded = '';
+    try {
+      decoded = m[2].toLowerCase() === 'base64' ? atob(m[3].replace(/\s+/g, '')) : decodeURIComponent(m[3]);
+    } catch {
+      throw new Error('Logo SVG không hợp lệ.');
+    }
+    if (!/<svg[\s>]/i.test(decoded) || BRAND_LOGO_SVG_UNSAFE_RE.test(decoded)) {
+      throw new Error('Logo SVG chứa mã không an toàn.');
+    }
+    return cleanRaw;
+  }
+
+  const rawBytes = estimateDataUrlBytes(cleanRaw);
+  if (!doc || typeof Image === 'undefined') {
+    if (rawBytes <= 0 || rawBytes > BRAND_LOGO_MAX_BYTES) {
+      throw new Error('Logo vượt quá giới hạn tối đa 200KB.');
+    }
+    return cleanRaw;
+  }
+
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error('Không thể đọc tệp ảnh logo.'));
+      im.src = cleanRaw;
+    });
+    const natW = Math.max(1, Number(img.naturalWidth || img.width || BRAND_LOGO_MAX_SIDE_PX));
+    const natH = Math.max(1, Number(img.naturalHeight || img.height || BRAND_LOGO_MAX_SIDE_PX));
+    const ratio = Math.min(1, BRAND_LOGO_MAX_SIDE_PX / Math.max(natW, natH));
+    const outW = Math.max(1, Math.round(natW * ratio));
+    const outH = Math.max(1, Math.round(natH * ratio));
+
+    const canvas = doc.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx2d = canvas.getContext?.('2d');
+    if (!ctx2d) {
+      if (rawBytes > BRAND_LOGO_MAX_BYTES) throw new Error('Logo vượt quá giới hạn tối đa 200KB.');
+      return cleanRaw;
+    }
+    ctx2d.clearRect(0, 0, outW, outH);
+    ctx2d.drawImage(img, 0, 0, outW, outH);
+
+    // Prefer compact crisp PNG/WebP (keeps well within 200KB limit and Edge 64KB payload ceiling)
+    const targetBytes = Math.min(BRAND_LOGO_MAX_BYTES, 44 * 1024);
+    let candidate = subtype === 'png' ? canvas.toDataURL('image/png') : canvas.toDataURL('image/webp', 0.88);
+    if (estimateDataUrlBytes(candidate) > targetBytes) {
+      for (const q of [0.85, 0.76, 0.65, 0.52]) {
+        const webp = canvas.toDataURL('image/webp', q);
+        if (webp.startsWith('data:image/webp;') && estimateDataUrlBytes(webp) <= targetBytes) {
+          candidate = webp;
+          break;
+        }
+        const jpg = canvas.toDataURL('image/jpeg', q);
+        if (estimateDataUrlBytes(jpg) <= targetBytes) {
+          candidate = jpg;
+          break;
+        }
+        candidate = jpg;
+      }
+    }
+    canvas.width = 0;
+    canvas.height = 0;
+    if (estimateDataUrlBytes(candidate) > BRAND_LOGO_MAX_BYTES) {
+      throw new Error('Logo sau nén vẫn vượt quá 200KB. Vui lòng chọn ảnh gọn hơn.');
+    }
+    return candidate;
+  } catch (err) {
+    if (rawBytes > 0 && rawBytes <= BRAND_LOGO_MAX_BYTES && !/vượt quá|không an toàn/i.test(String(err?.message || ''))) {
+      return cleanRaw;
+    }
+    throw err;
+  }
+}
+
 export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
   const doc = ctx.doc || document;
   const actor = ctx.actor || {};
   const isPersonaReadOnly = Boolean(actor.pilotPersonaActive || actor.isPersonaReadOnly === true);
   const canEdit = !isPersonaReadOnly && Boolean(actor.isSuperAdmin === true || actor.isStrictAccountant === true || actor.isAccountant === true);
+  const staffRoleLower = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   const canToggleKillSwitches = !isPersonaReadOnly && Boolean(
     actor.isSuperAdmin === true
     || actor.isFounderViewer === true
-    || String(actor.staffRole || '').trim().toLowerCase() === 'founder'
+    || staffRoleLower === 'founder'
+  );
+  const canManageBrandLogo = !isPersonaReadOnly && Boolean(
+    actor.isSuperAdmin === true
+    || actor.isAdmin === true
+    || actor.isFounder === true
+    || actor.isFounderViewer === true
+    || staffRoleLower === 'super_admin'
+    || staffRoleLower === 'admin'
+    || staffRoleLower === 'founder'
   );
   const canSeeTechTools = canAccessTechTools(actor);
 
@@ -163,6 +294,14 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
   let goLiveRes = null;
   let allowPreviewOnlyOnGoLive = false;
   let savingConfig = false;
+  let savingBrandLogo = false;
+  let savedBrandLogoUrl = '';
+  let savedBrandLogoUpdatedAt = '';
+  let savedBrandLogoUpdatedBy = '';
+  let draftBrandLogoUrl = '';
+  let brandLogoDirty = false;
+  let brandLogoMessage = '';
+  let brandLogoError = '';
   let savingThresholds = false;
   let savingKillSwitch = false;
   let savingBatch4Switch = false;
@@ -275,6 +414,22 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       if (destroyed) return;
       goLiveRes = statusData || {};
       const cfg = boot?.config || ctx.bootstrap?.config || statusData?.config || {};
+      const brandLogoObj = cfg?.companyBrandLogo || boot?.companyBrandLogo || statusData?.companyBrandLogo || {};
+      const serverLogoUrl = String(
+        brandLogoObj?.logoDataUrl
+        ?? cfg?.companyBrandLogoDataUrl
+        ?? boot?.companyBrandLogoDataUrl
+        ?? ''
+      ).trim();
+      savedBrandLogoUrl = serverLogoUrl;
+      savedBrandLogoUpdatedAt = String(brandLogoObj?.updatedAt || cfg?.companyBrandLogoUpdatedAt || '');
+      savedBrandLogoUpdatedBy = String(brandLogoObj?.updatedBy || cfg?.companyBrandLogoUpdatedBy || '');
+      if (!brandLogoDirty) {
+        draftBrandLogoUrl = serverLogoUrl;
+      }
+      try {
+        if (globalThis.window) globalThis.window.__ttCompanyBrandLogoDataUrl = serverLogoUrl;
+      } catch (_) {}
       const ksFromServer = statusData?.killSwitches || cfg?.killSwitches || {};
       if (!preserveForm || !killSwitchReasonDraft) {
         killSwitchReasonDraft = String(ksFromServer.killSwitchReason || cfg.killSwitchReason || '');
@@ -344,6 +499,43 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       });
     }
     throw new Error('OPS_CONFIG_CLIENT_UNAVAILABLE');
+  }
+
+  async function handleSaveCompanyBrandLogo({ reset = false } = {}) {
+    if (!canManageBrandLogo || savingBrandLogo) return;
+    savingBrandLogo = true;
+    brandLogoError = '';
+    brandLogoMessage = '';
+    render();
+    try {
+      const nextUrl = reset ? '' : String(draftBrandLogoUrl || '').trim();
+      let res;
+      if (typeof ctx.client?.saveCompanyBrandLogo === 'function') {
+        res = await ctx.client.saveCompanyBrandLogo({ logoDataUrl: nextUrl, reset: Boolean(reset) });
+      } else {
+        res = await callOpsConfigAction('save_company_brand_logo', { logoDataUrl: nextUrl, reset: Boolean(reset) });
+      }
+      const persistedUrl = String(res?.companyBrandLogoDataUrl ?? res?.companyBrandLogo?.logoDataUrl ?? nextUrl);
+      savedBrandLogoUrl = persistedUrl;
+      draftBrandLogoUrl = persistedUrl;
+      savedBrandLogoUpdatedAt = String(res?.companyBrandLogo?.updatedAt || new Date().toISOString());
+      savedBrandLogoUpdatedBy = String(res?.companyBrandLogo?.updatedBy || actor.email || '');
+      brandLogoDirty = false;
+      brandLogoMessage = reset
+        ? 'Đã khôi phục Logo Times Travel mặc định cho báo giá gửi khách.'
+        : 'Đã lưu Logo Times Travel mới và đồng bộ ra Xem trước, PDF và Link báo giá.';
+      try {
+        if (globalThis.window) globalThis.window.__ttCompanyBrandLogoDataUrl = persistedUrl;
+      } catch (_) {}
+      ctx.onToast?.(brandLogoMessage, 'success');
+      savingBrandLogo = false;
+      await loadAll({ preserveForm: true });
+    } catch (err) {
+      savingBrandLogo = false;
+      brandLogoError = err?.message || 'Không thể lưu Logo Times Travel.';
+      ctx.onToast?.(brandLogoError, 'error');
+      render();
+    }
   }
 
   async function handleToggleBatch4SafetySwitch(field, nextValue) {
@@ -790,6 +982,134 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
         : 'Bạn đang xem ở chế độ chỉ đọc. Chỉ Kế toán hoặc Quản trị hệ thống mới có quyền lưu cấu hình, khóa bộ đếm và kích hoạt Go-Live.';
       root.appendChild(ro);
     }
+
+    // ==================== SECTION 0A: COMPANY BRAND LOGO (TIMES TRAVEL — FOUNDER/ADMIN ONLY) ====================
+    const brandSec = doc.createElement('section');
+    brandSec.className = 'ops-card ops-gl-section';
+    brandSec.setAttribute('data-section', 'company-brand-logo');
+
+    const brandHead = doc.createElement('div');
+    brandHead.className = 'ops-gl-sec-head';
+    const brandTitleWrap = doc.createElement('div');
+    const brandTitle = doc.createElement('h2');
+    brandTitle.className = 'ops-section-title';
+    brandTitle.textContent = 'Logo thương hiệu Times Travel (Báo giá gửi khách)';
+    const brandSub = doc.createElement('p');
+    brandSub.className = 'ops-help';
+    brandSub.textContent = canManageBrandLogo
+      ? 'Chọn ảnh PNG, SVG hoặc WebP (tự nén <= 400px & <= 200KB). Logo lưu tại đây sẽ tự động đồng bộ ra Xem trước, file PDF A4 và link /q/<token> khi dùng thương hiệu mặc định Times Travel.'
+      : 'Chỉ Founder / Admin mới có quyền cập nhật hoặc khôi phục Logo Times Travel. Dưới đây là bản xem trước logo hiện hành.';
+    brandTitleWrap.append(brandTitle, brandSub);
+
+    const brandBadge = doc.createElement('span');
+    brandBadge.className = `ops-fin-badge ${savedBrandLogoUrl ? 'is-green' : 'is-amber'}`;
+    brandBadge.setAttribute('data-company-brand-logo-status', savedBrandLogoUrl ? 'custom' : 'default');
+    brandBadge.textContent = savedBrandLogoUrl ? 'ĐANG DÙNG LOGO TÙY CHỈNH' : 'MẶC ĐỊNH (TIMES TRAVEL)';
+    brandHead.append(brandTitleWrap, brandBadge);
+
+    const brandPreviewWrap = doc.createElement('div');
+    brandPreviewWrap.setAttribute('data-company-brand-logo-preview', '1');
+    brandPreviewWrap.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:16px 20px;margin:12px 0;background:#FFFFFF;border:1px solid #D4E1DB;border-radius:10px;';
+
+    const brandPreviewLeft = doc.createElement('div');
+    brandPreviewLeft.style.cssText = 'display:flex;align-items:center;gap:12px;min-height:46px;';
+    const activePreviewLogo = draftBrandLogoUrl || savedBrandLogoUrl;
+    if (activePreviewLogo) {
+      const logoImg = doc.createElement('img');
+      logoImg.src = activePreviewLogo;
+      logoImg.alt = 'Logo Times Travel xem trước';
+      logoImg.setAttribute('data-company-brand-logo-img', '1');
+      logoImg.style.cssText = 'display:block;max-height:48px;max-width:200px;width:auto;height:auto;object-fit:contain;';
+      brandPreviewLeft.appendChild(logoImg);
+    } else {
+      const wordmark = doc.createElement('span');
+      wordmark.setAttribute('data-company-brand-logo-wordmark', '1');
+      wordmark.style.cssText = 'font-size:20px;font-weight:800;letter-spacing:0.06em;color:#133C31;';
+      wordmark.textContent = 'TIMES TRAVEL';
+      brandPreviewLeft.appendChild(wordmark);
+    }
+
+    const brandPreviewRight = doc.createElement('div');
+    brandPreviewRight.style.cssText = 'text-align:right;font-size:12px;color:#556960;';
+    const previewRightKind = doc.createElement('div');
+    previewRightKind.style.cssText = 'font-weight:700;color:#133C31;letter-spacing:0.05em;';
+    previewRightKind.textContent = 'BÁO GIÁ NGHỈ DƯỠNG';
+    const previewRightHint = doc.createElement('div');
+    previewRightHint.textContent = savedBrandLogoUpdatedAt
+      ? `Cập nhật: ${formatDateTimeVi(savedBrandLogoUpdatedAt)}${savedBrandLogoUpdatedBy ? ` · ${savedBrandLogoUpdatedBy}` : ''}`
+      : 'Xem trước trực tiếp trên nền trắng A4 (#FFFFFF)';
+    brandPreviewRight.append(previewRightKind, previewRightHint);
+    brandPreviewWrap.append(brandPreviewLeft, brandPreviewRight);
+
+    brandSec.append(brandHead, brandPreviewWrap);
+
+    if (canManageBrandLogo) {
+      const brandControls = doc.createElement('div');
+      brandControls.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;';
+
+      const fileLbl = doc.createElement('label');
+      fileLbl.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      fileLbl.style.cursor = 'pointer';
+      fileLbl.textContent = 'Chọn ảnh Logo (PNG / SVG / WebP)';
+      const fileInp = doc.createElement('input');
+      fileInp.type = 'file';
+      fileInp.accept = 'image/png,image/svg+xml,image/webp,image/jpeg';
+      fileInp.style.display = 'none';
+      fileInp.disabled = savingBrandLogo;
+      fileInp.setAttribute('data-field', 'company-brand-logo-file');
+      fileInp.addEventListener('change', async () => {
+        const file = fileInp.files?.[0];
+        if (!file) return;
+        brandLogoError = '';
+        brandLogoMessage = '';
+        try {
+          draftBrandLogoUrl = await compressCompanyBrandLogoFile(file, doc);
+          brandLogoDirty = true;
+          brandLogoMessage = 'Đã tải ảnh xem trước. Bấm "Lưu Logo" để áp dụng cho toàn bộ báo giá.';
+        } catch (err) {
+          brandLogoError = err?.message || 'Logo không hợp lệ hoặc vượt quá 200KB.';
+        }
+        render();
+      });
+      fileLbl.appendChild(fileInp);
+
+      const saveLogoBtn = doc.createElement('button');
+      saveLogoBtn.type = 'button';
+      saveLogoBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+      saveLogoBtn.setAttribute('data-action', 'save-company-brand-logo');
+      saveLogoBtn.disabled = savingBrandLogo || !draftBrandLogoUrl;
+      saveLogoBtn.textContent = savingBrandLogo ? 'Đang lưu Logo...' : 'Lưu Logo';
+      saveLogoBtn.addEventListener('click', () => handleSaveCompanyBrandLogo({ reset: false }));
+
+      const resetLogoBtn = doc.createElement('button');
+      resetLogoBtn.type = 'button';
+      resetLogoBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+      resetLogoBtn.setAttribute('data-action', 'reset-company-brand-logo');
+      resetLogoBtn.disabled = savingBrandLogo || (!savedBrandLogoUrl && !draftBrandLogoUrl);
+      resetLogoBtn.textContent = 'Khôi phục mặc định';
+      resetLogoBtn.addEventListener('click', () => handleSaveCompanyBrandLogo({ reset: true }));
+
+      brandControls.append(fileLbl, saveLogoBtn, resetLogoBtn);
+      brandSec.appendChild(brandControls);
+    }
+
+    if (brandLogoError) {
+      const errNote = doc.createElement('div');
+      errNote.className = 'ops-alert ops-alert-red';
+      errNote.style.marginTop = '10px';
+      errNote.setAttribute('data-company-brand-logo-error', '1');
+      errNote.textContent = brandLogoError;
+      brandSec.appendChild(errNote);
+    } else if (brandLogoMessage) {
+      const okNote = doc.createElement('div');
+      okNote.className = 'ops-alert ops-alert-blue';
+      okNote.style.marginTop = '10px';
+      okNote.setAttribute('data-company-brand-logo-message', '1');
+      okNote.textContent = brandLogoMessage;
+      brandSec.appendChild(okNote);
+    }
+
+    root.appendChild(brandSec);
 
     // ==================== SECTION 0: FOUNDER EMERGENCY KILL-SWITCHES ====================
     const ks = goLiveRes?.killSwitches || cfg?.killSwitches || {

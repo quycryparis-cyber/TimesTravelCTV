@@ -384,9 +384,29 @@ export class OpsClient {
     return data;
   }
 
-  // Config & Index + Go-Live 7 Gates (v6.8.2 / v6.8.29 notificationThresholds)
+  // Config & Index + Go-Live 7 Gates (v6.8.2 / v6.8.29 notificationThresholds / v6.11.10 companyBrandLogo)
   getBootstrap() { return this._request('/api/ops-config', { method: 'POST', body: { action: 'bootstrap' } }); }
   getSystemConfig() { return this._request('/api/ops-config', { method: 'POST', body: { action: 'get_config' } }); }
+  saveCompanyBrandLogo(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-config', {
+      method: 'POST',
+      body: { action: 'save_company_brand_logo', ...p }
+    });
+  }
+  async getPublicBrandLogo() {
+    const url = `${this.baseUrl}/api/ops-config?action=get_public_brand_logo`;
+    const res = await this.transport(url, { method: 'GET', credentials: 'omit', cache: 'no-store' });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      throw Object.assign(new Error(data?.message || data?.error || `HTTP_${res.status}`), {
+        status: res.status,
+        code: data?.error || `HTTP_${res.status}`,
+        payload: data
+      });
+    }
+    return data;
+  }
   saveSystemConfig(configPatch = {}) {
     const payload = configPatch && typeof configPatch === 'object' ? { ...configPatch } : {};
     return this._request('/api/ops-config', {
