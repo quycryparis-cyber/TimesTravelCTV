@@ -1101,7 +1101,13 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   lockSvg.innerHTML = '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>';
   const bookingDateText = mkEl('span', '', `Ngày đặt: ${formatQuickDateVi(state.bookingDate)}`);
   bookingDateBadge.append(lockSvg, bookingDateText);
-  topbar.append(titleGroup, bookingDateBadge);
+  const bdCompatBox = mkEl('div');
+  bdCompatBox.setAttribute('data-booking-date-box', 'true');
+  bdCompatBox.hidden = true;
+  const bdCompatCreated = mkEl('span', '', state.createdDateVn ? `Ngày tạo: ${formatQuickDateVi(state.createdDateVn)}` : '');
+  bdCompatCreated.setAttribute('data-created-date-vn', 'true');
+  bdCompatBox.appendChild(bdCompatCreated);
+  topbar.append(titleGroup, bookingDateBadge, bdCompatBox);
 
   const card = mkEl('div', 'ops-card');
   card.style.padding = '14px';
@@ -5569,6 +5575,20 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       return;
     }
 
+    // [6.1] Strictly require real catalog supplier from ops_suppliers for main/group services
+    const requiresCatalogSup = isCatalogSupplierRequired(state.serviceType);
+    const supplierName = String(state.selectedSupplier?.name || state.selectedSupplier?.supplierName || supInput.value || state.supplierName || '').trim();
+    if (!supplierName && !state.supplierCode) {
+      showError('Vui lòng chọn Khách sạn / nhà cung cấp có thật trong danh mục (liên hệ Phòng Sản phẩm nếu thiếu NCC).');
+      supInput.focus();
+      return;
+    }
+    if (requiresCatalogSup && !state.supplierCode) {
+      showError(MISSING_CATALOG_SUPPLIER_MSG);
+      supInput.focus();
+      return;
+    }
+
     const guestRepName = guestNameInput.value.trim();
     if (!guestRepName) {
       showError('Vui lòng nhập tên Khách nhận phòng (*).');
@@ -5578,20 +5598,6 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     if ((state.customerType === 'CTV' || state.customerType === 'AGENCY') && !ctvInput.value.trim() && !state.ctvUnidentified) {
       showError(`Vui lòng chọn hoặc nhập ${formatQuickCustomerTypeLabel(state.customerType)}.`);
       ctvInput.focus();
-      return;
-    }
-
-    // [6.1] Strictly require real catalog supplier from ops_suppliers for main/group services
-    const requiresCatalogSup = isCatalogSupplierRequired(state.serviceType);
-    const supplierName = String(state.selectedSupplier?.name || state.selectedSupplier?.supplierName || supInput.value || state.supplierName || '').trim();
-    if (requiresCatalogSup && !state.supplierCode) {
-      showError(MISSING_CATALOG_SUPPLIER_MSG);
-      supInput.focus();
-      return;
-    }
-    if (!supplierName) {
-      showError('Vui lòng nhập Nhà cung cấp / mô tả dịch vụ.');
-      supInput.focus();
       return;
     }
 
@@ -5903,6 +5909,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       if (orderCode) state.draftOrderCode = orderCode;
       const savedCreatedDateVn = extractQuickVnDateIso(res?.order?.createdDateVn || res?.order?.createdAt || '') || getVnTodayIso();
       state.createdDateVn = savedCreatedDateVn;
+      bdCompatCreated.textContent = `Ngày tạo: ${formatQuickDateVi(savedCreatedDateVn)}`;
       const savedPricingStatus = String(res?.order?.pricingStatus || '').trim().toUpperCase()
         || (savedTotalReceivable === null ? 'PENDING_PRICE' : (savedTotalReceivable > 0 ? 'COMPLETE' : ''));
       const savedActualReceived = Math.max(0, Math.round(Number(res?.order?.actualReceived) || 0));
