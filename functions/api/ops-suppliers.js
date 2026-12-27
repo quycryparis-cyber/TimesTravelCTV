@@ -71,21 +71,25 @@ import {
   isLegacyOrCanonicalSupplierCode,
   matchesSupplierFundGroupFilter,
   normalizeCatalogMatchName,
-  normalizeCommit2027Category,
   normalizeFundGroupTokenV6820,
   normalizeSupplierFundGroupsV6820,
-  parseNullableCommitNumber,
   prefixForSupplierType,
   formatSupplierCodeByType,
   isValidSupplierCodeV684,
   cleanOpsDocId,
   diffIsoNights,
-  sanitizeOpsText
+  sanitizeOpsText,
+  validateCommit2027ContractFundId
 } from '../_lib/opsSchema.js';
 import {
+  COMMIT_2027_SHEET_URL,
+  COMMIT_2027_TAB_META,
+  COMMIT_2027_V3_READ_RANGES,
   buildCommit2027EngineBoard,
+  buildCommit2027MappingPreview,
   loadCommit2027OrdersFromIndex,
-  normalizeCommit2027UnitStrict
+  mergeCommit2027ContractsFromSheet,
+  parseCommit2027V3ValueRanges
 } from '../_lib/commit2027Engine.js';
 import {
   ACCOUNTING_SUBROLES,
@@ -130,14 +134,11 @@ export const MIGRATE_CHUNK_SIZE = 100; // <= 100 * 3 + 6 + 1 = 307 writes/tx (st
 const AMBIGUOUS_QUEUE_DOC_ID = 'ambiguous_sync_queue';
 const COMMIT_2027_SNAPSHOT_DOC_ID = 'commit_2027_snapshot';
 const COMMIT_2027_MAPPINGS_DOC_ID = 'commit_2027_mappings';
+const COMMIT_2027_CONTRACTS_DOC_ID = 'commit_2027_contracts';
 const COMMIT_2027_TTL_MS = 30 * 60 * 1000; // 30 minutes read-through TTL
 const COMMIT_2027_ERROR_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes cooldown after Sheets API error
 const SHEETS_READONLY_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly';
-const COMMIT_2027_SHEET_RANGES = Object.freeze([
-  "'Tổng hợp'!A4:K200",
-  "'Theo tháng'!A4:P200",
-  "'Mốc HĐ'!A4:I200"
-]);
+const COMMIT_2027_SHEET_RANGES = COMMIT_2027_V3_READ_RANGES;
 const SEED_CHUNK_SIZE = 180; // <= 180 * 2 + 6 + 2 = 368 writes/tx (< 500 cap)
 const IMPORT_CHUNK_SIZE = 180; // <= 180 + 1 = 181 writes/tx (< 500 cap)
 const VALID_COMMIT_UNITS = new Set(['room', 'villa', 'voucher']);
@@ -1129,23 +1130,6 @@ export function buildUnpricedSuppliersSheetPayload({
 function canMapCommit2027Product(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
   return canManageSuppliers(actor);
-}
-
-function parseNullableDecimal(raw) {
-  if (raw === null || raw === undefined) return null;
-  const s = String(raw).trim();
-  if (!s || s === '-' || s === '—' || s === '–' || s.toLowerCase() === 'n/a') return null;
-  let cleaned = s.replace(/[^\d.,-]/g, '');
-  if (!cleaned || cleaned === '-' || cleaned === '.' || cleaned === ',') return null;
-  if (/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(cleaned)) {
-    cleaned = cleaned.replace(/\./g, '').replace(',', '.');
-  } else if (/^-?\d+,\d+$/.test(cleaned)) {
-    cleaned = cleaned.replace(',', '.');
-  } else {
-    cleaned = cleaned.replace(/,/g, '');
-  }
-  const n = Number(cleaned);
-  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
 }
 
 function canUpdateSuppliers(actor) {
@@ -4598,121 +4582,8 @@ async function handleApproveCommit(env, saToken, actor, body, fetcher, corsHeade
   return jsonResponse({ ok: true, contract: updated }, 200, corsHeaders);
 }
 
-function parseCommitSheetInt(raw) {
-  if (raw === null || raw === undefined) return null;
-  if (typeof raw === 'number') return Number.isFinite(raw) ? Math.round(raw) : null;
-  const s = String(raw).trim();
-  if (!s || s === '-' || s === '—' || s === '–' || s.toLowerCase() === 'n/a') return null;
-  let cleaned = s.replace(/[^\d.,-]/g, '');
-  if (!cleaned || cleaned === '-' || cleaned === '.' || cleaned === ',') return null;
-  if (/^-?\d{1,3}(\.\d{3})+$/.test(cleaned)) {
-    cleaned = cleaned.replace(/\./g, '');
-  } else if (/^-?\d{1,3}(,\d{3})+$/.test(cleaned)) {
-    cleaned = cleaned.replace(/,/g, '');
-  } else {
-    cleaned = cleaned.replace(/,/g, '');
-  }
-  return parseNullableCommitNumber(cleaned);
-}
-
 function parseCommit2027SheetsValueRanges(valueRanges = [], sheetId = COMMIT_2027_SHEET_ID, nowIso = new Date().toISOString()) {
-  const sumVals = Array.isArray(valueRanges[0]?.values) ? valueRanges[0].values : [];
-  const monVals = Array.isArray(valueRanges[1]?.values) ? valueRanges[1].values : [];
-  const milVals = Array.isArray(valueRanges[2]?.values) ? valueRanges[2].values : [];
-
-  const summaryRows = [];
-  const seenSp = new Set();
-  for (let i = 1; i < sumVals.length; i++) {
-    const r = Array.isArray(sumVals[i]) ? sumVals[i] : [];
-    const productCode = sanitizeOpsText(r[0] || '', 64).toUpperCase();
-    const hotelName = sanitizeOpsText(r[1] || '', 160);
-    const tourkitCode = sanitizeOpsText(r[2] || '', 64).toUpperCase();
-    if (!productCode || productCode === 'MÃ SP' || productCode === 'MA SP') continue;
-    if (seenSp.has(productCode)) continue;
-    seenSp.add(productCode);
-
-    const rawCommit = parseCommitSheetInt(r[3]);
-    const soldAmount = parseCommitSheetInt(r[4]);
-    const remainingAmount = parseCommitSheetInt(r[5]);
-    const contractStatus = sanitizeOpsText(r[7] || '', 80);
-    const sourceLabel = sanitizeOpsText(r[8] || '', 80);
-    const note = sanitizeOpsText(r[9] || '', 300);
-    const unitInfo = normalizeCommit2027UnitStrict(r[10] || '');
-    const unit = unitInfo.unit;
-    const category = normalizeCommit2027Category('', rawCommit, `${note} ${sourceLabel} ${unitInfo.rawUnit}`, contractStatus);
-    const isTopAcc = category === 'top_acc';
-
-    summaryRows.push({
-      productCode,
-      hotelName: hotelName || productCode,
-      supplierName: hotelName || productCode,
-      tourkitCode,
-      category,
-      unit,
-      unitDisplay: unitInfo.unitDisplay,
-      commitAmount: isTopAcc ? null : rawCommit,
-      soldAmount,
-      remainingAmount: isTopAcc ? null : remainingAmount,
-      contractStatus,
-      sourceLabel,
-      note
-    });
-  }
-
-  const monthlyRows = [];
-  for (let i = 1; i < monVals.length; i++) {
-    const r = Array.isArray(monVals[i]) ? monVals[i] : [];
-    const productCode = sanitizeOpsText(r[0] || '', 64).toUpperCase();
-    if (!productCode || productCode === 'MÃ SP' || productCode === 'MA SP') continue;
-    const monthsByStayDate = {};
-    for (let m = 1; m <= 12; m++) {
-      monthsByStayDate[`T${m}`] = parseCommitSheetInt(r[2 + m]);
-    }
-    const mUnitInfo = normalizeCommit2027UnitStrict(r[15] || '');
-    monthlyRows.push({
-      productCode,
-      hotelName: sanitizeOpsText(r[1] || productCode, 160),
-      soldYear: parseCommitSheetInt(r[2]),
-      unit: mUnitInfo.unit,
-      unitDisplay: mUnitInfo.unitDisplay,
-      monthsByStayDate
-    });
-  }
-
-  const milestones = [];
-  for (let i = 1; i < milVals.length; i++) {
-    const k = Array.isArray(milVals[i]) ? milVals[i] : [];
-    const hotelName = sanitizeOpsText(k[0] || '', 160);
-    if (!hotelName) continue;
-    milestones.push({
-      hotelName,
-      period: sanitizeOpsText(k[1] || '', 80),
-      baseTargetMillion: parseNullableDecimal(k[2]),
-      carryShortfallMillion: parseNullableDecimal(k[3]),
-      effectiveTargetMillion: parseNullableDecimal(k[4]),
-      soldMillion: parseNullableDecimal(k[5]),
-      projectedGapMillion: parseNullableDecimal(k[6]),
-      hotelReconciledVnd: parseCommitSheetInt(k[7]),
-      postReconcileGapMillion: parseNullableDecimal(k[8])
-    });
-  }
-
-  return {
-    snapshotId: COMMIT_2027_SNAPSHOT_DOC_ID,
-    sourceSheetId: sheetId,
-    source: 'sheets_v4_read_through',
-    syncedAt: nowIso,
-    lastSyncedAt: nowIso,
-    lastSyncErrorAt: '',
-    lastSyncErrorCode: '',
-    summaryRows,
-    monthlyRows,
-    milestones,
-    summaryCount: summaryRows.length,
-    monthlyCount: monthlyRows.length,
-    milestoneCount: milestones.length,
-    updatedAt: nowIso
-  };
+  return parseCommit2027V3ValueRanges(valueRanges, { sheetId, nowIso });
 }
 
 async function recordCommit2027ReadThroughError({ env, saToken, existingSnapshot, errorCode, errorMessage, fetcher }) {
@@ -4994,6 +4865,9 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
   const mappingsByProductCode = mappingsDoc?.data?.mappings && typeof mappingsDoc.data.mappings === 'object'
     ? mappingsDoc.data.mappings
     : (mappingsDoc?.data?.byProductCode && typeof mappingsDoc.data.byProductCode === 'object' ? mappingsDoc.data.byProductCode : {});
+  const mappingsByContractFundId = mappingsDoc?.data?.byContractFundId && typeof mappingsDoc.data.byContractFundId === 'object'
+    ? mappingsDoc.data.byContractFundId
+    : {};
 
   // v6.8.13 (#13): accumulate activeDeductionsByEnv[dataEnv] WITHOUT double counting confirmed orders/items
   const coveredAnchors = new Set();
@@ -5023,6 +4897,7 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
   const vm = buildCommit2027EngineBoard({
     snapshot: activeSnapshot,
     mappingsByProductCode,
+    mappingsByContractFundId,
     suppliersByCode,
     suppliersByFacilityId,
     aliasToCanonical,
@@ -5044,6 +4919,7 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     ok: true,
     ...vm,
     canMapProduct: canMapCommit2027Product(actor),
+    canApproveMapping: canMapCommit2027Product(actor),
     readThroughStatus,
     lastSyncErrorCode: sheetErrorCode || activeSnapshot?.lastSyncErrorCode || '',
     dataEnv: targetDataEnv
@@ -5163,6 +5039,441 @@ async function handleMapCommit2027Product(env, saToken, actor, body, fetcher, co
     mapping: saved.entry,
     supplierCode: canonicalCode,
     fundGroups: saved.nextFundGroups
+  }, 200, corsHeaders);
+}
+
+async function loadActiveSuppliersIndexForCommit2027(env, saToken, fetcher) {
+  const allSupplierDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.SUPPLIERS,
+    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+    fetcher
+  );
+  const suppliersByCode = {};
+  const suppliersByFacilityId = {};
+  const aliasToCanonical = new Map();
+  for (const d of (Array.isArray(allSupplierDocs) ? allSupplierDocs : [])) {
+    const data = d?.data || {};
+    const code = cleanOpsDocId(d?.id || data.supplierCode || '', 40).toUpperCase();
+    if (!code) continue;
+    if (data.isAliasRedirect === true && data.supersededByCode) {
+      aliasToCanonical.set(code, cleanOpsDocId(data.supersededByCode, 40).toUpperCase());
+      continue;
+    }
+    if (data.isAliasRedirect === true || data.active === false) continue;
+    const sup = { supplierCode: code, ...data };
+    suppliersByCode[code] = sup;
+    if (data.legacySupplierCode) {
+      aliasToCanonical.set(cleanOpsDocId(data.legacySupplierCode, 40).toUpperCase(), code);
+    }
+    const fid = cleanOpsDocId(data.facilityId || '', 96);
+    if (fid && !suppliersByFacilityId[fid]) suppliersByFacilityId[fid] = sup;
+  }
+  return { suppliersByCode, suppliersByFacilityId, aliasToCanonical };
+}
+
+/**
+ * [T29-M03] Preview 24-NCC mapping reconciliation (Web canonical code vs Sheet code + contractFundId).
+ * Strictly READ_ONLY on Google Sheet; blocks Sales/CTV (403); highlights mismatches & missing codes awaiting approval.
+ */
+async function handlePreviewCommit2027Mapping(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canManageSuppliers(actor) && !actor?.isFounderViewer) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Founder hoặc Phòng Sản phẩm mới có quyền xem bảng đối chiếu 24 NCC Commit 2027.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const [snapshotDoc, mappingsDoc, supIdx] = await Promise.all([
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_SNAPSHOT_DOC_ID, fetcher).catch(() => null),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID, fetcher).catch(() => null),
+    loadActiveSuppliersIndexForCommit2027(env, saToken, fetcher)
+  ]);
+
+  let activeSnapshot = snapshotDoc?.data || null;
+  let sheetDegraded = false;
+  let zeroWipeProtected = false;
+  let sheetErrorCode = '';
+
+  if (body?.forceRefresh === true) {
+    const refreshed = await refreshCommit2027SnapshotFromSheets({
+      env,
+      saToken,
+      existingSnapshot: activeSnapshot,
+      forceRefresh: true,
+      fetcher
+    });
+    if (refreshed?.snapshot) activeSnapshot = refreshed.snapshot;
+    if (!refreshed?.ok) {
+      sheetDegraded = true;
+      zeroWipeProtected = Boolean(refreshed?.zeroWipeProtected);
+      sheetErrorCode = refreshed?.errorCode || 'SHEETS_READ_FAILED';
+    }
+  }
+
+  const mappingsByProductCode = mappingsDoc?.data?.mappings && typeof mappingsDoc.data.mappings === 'object'
+    ? mappingsDoc.data.mappings
+    : {};
+  const mappingsByContractFundId = mappingsDoc?.data?.byContractFundId && typeof mappingsDoc.data.byContractFundId === 'object'
+    ? mappingsDoc.data.byContractFundId
+    : {};
+
+  const summaryRows = Array.isArray(body?.summaryRows)
+    ? body.summaryRows
+    : (Array.isArray(activeSnapshot?.summaryRows) ? activeSnapshot.summaryRows : []);
+
+  const preview = buildCommit2027MappingPreview({
+    summaryRows,
+    suppliersByCode: supIdx.suppliersByCode,
+    suppliersByFacilityId: supIdx.suppliersByFacilityId,
+    aliasToCanonical: supIdx.aliasToCanonical,
+    mappingsByProductCode,
+    mappingsByContractFundId
+  });
+
+  const sheetId = String(env?.OPS_COMMIT_2027_SHEET_ID || activeSnapshot?.sourceSheetId || COMMIT_2027_SHEET_ID);
+  return jsonResponse({
+    ok: true,
+    preview,
+    tabsMeta: COMMIT_2027_TAB_META,
+    sheetUrl: `https://docs.google.com/spreadsheets/d/${sheetId}/edit`,
+    accessLevel: 'READ_ONLY',
+    sheetWritebackAllowed: false,
+    canApproveMapping: canMapCommit2027Product(actor),
+    sheetDegraded,
+    zeroWipeProtected,
+    lastSyncErrorCode: sheetErrorCode
+  }, 200, corsHeaders);
+}
+
+/**
+ * [T29-M03] One-way Sheet -> Web sync for THEO DÕI COMMIT 2027 (3 tabs A1:P250, spreadsheets.readonly ONLY).
+ * - Deduplicates idempotently by `contractFundId` (running 2x creates 0 duplicates).
+ * - Supports multiple profiles (Commit / Voucher / Top ACC) per NCC without creating a 2nd supplier code.
+ * - Preserves Web sold figures completely untouched; ZERO writeback to Sheet; Zero-Wipe on Sheet error.
+ */
+async function handleSyncCommit2027FromSheet(env, saToken, actor, body, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canMapCommit2027Product(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Founder hoặc Phòng Sản phẩm mới có quyền đồng bộ 1 chiều từ Sheet Commit 2027.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const [snapshotDoc, mappingsDoc, contractsDoc, supIdx] = await Promise.all([
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_SNAPSHOT_DOC_ID, fetcher).catch(() => null),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID, fetcher).catch(() => null),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_CONTRACTS_DOC_ID, fetcher).catch(() => null),
+    loadActiveSuppliersIndexForCommit2027(env, saToken, fetcher)
+  ]);
+
+  const existingSnapshot = snapshotDoc?.data || null;
+  const existingContracts = contractsDoc?.data?.contracts && typeof contractsDoc.data.contracts === 'object'
+    ? contractsDoc.data.contracts
+    : {};
+
+  const refreshed = await refreshCommit2027SnapshotFromSheets({
+    env,
+    saToken,
+    existingSnapshot,
+    forceRefresh: true,
+    fetcher
+  });
+
+  if (!refreshed?.ok) {
+    return jsonResponse({
+      ok: false,
+      degraded: true,
+      zeroWipeProtected: Boolean(refreshed?.zeroWipeProtected || Object.keys(existingContracts).length > 0),
+      error: refreshed?.errorCode || 'SHEETS_READ_FAILED',
+      message: refreshed?.errorMessage || 'Không thể đọc Google Sheet THEO DÕI COMMIT 2027; giữ nguyên dữ liệu cũ (Zero-Wipe).',
+      accessLevel: 'READ_ONLY',
+      sheetWritebackAllowed: false,
+      totalContracts: Object.keys(existingContracts).length
+    }, 200, corsHeaders);
+  }
+
+  const parsedSnapshot = refreshed.snapshot;
+  const mappingsByProductCode = mappingsDoc?.data?.mappings && typeof mappingsDoc.data.mappings === 'object'
+    ? mappingsDoc.data.mappings
+    : {};
+  const mappingsByContractFundId = mappingsDoc?.data?.byContractFundId && typeof mappingsDoc.data.byContractFundId === 'object'
+    ? mappingsDoc.data.byContractFundId
+    : {};
+
+  const nowIso = new Date().toISOString();
+  const merged = mergeCommit2027ContractsFromSheet(existingContracts, parsedSnapshot.summaryRows || [], {
+    approvedMappingsByContractFundId: mappingsByContractFundId,
+    nowIso
+  });
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_CONTRACTS_DOC_ID, {
+      docId: COMMIT_2027_CONTRACTS_DOC_ID,
+      sourceSheetId: parsedSnapshot.sourceSheetId || COMMIT_2027_SHEET_ID,
+      accessLevel: 'READ_ONLY',
+      sheetWritebackAllowed: false,
+      contracts: merged.contracts,
+      totalContracts: merged.totalContracts,
+      skippedInvalidCount: merged.skippedInvalidRows.length,
+      lastSyncedBy: actor.email || '',
+      lastSyncedAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'sync_commit_2027_from_sheet',
+      entityType: 'commit_2027_sync',
+      entityId: COMMIT_2027_CONTRACTS_DOC_ID,
+      dataEnv: 'shared',
+      detail: {
+        tabsRead: parsedSnapshot.tabsRead || null,
+        totalContracts: merged.totalContracts,
+        createdCount: merged.createdCount,
+        updatedCount: merged.updatedCount,
+        unchangedCount: merged.unchangedCount,
+        skippedInvalidCount: merged.skippedInvalidRows.length,
+        accessLevel: 'READ_ONLY',
+        sheetWritebackAllowed: false
+      }
+    });
+  }, { fetcher });
+
+  const preview = buildCommit2027MappingPreview({
+    summaryRows: parsedSnapshot.summaryRows || [],
+    suppliersByCode: supIdx.suppliersByCode,
+    suppliersByFacilityId: supIdx.suppliersByFacilityId,
+    aliasToCanonical: supIdx.aliasToCanonical,
+    mappingsByProductCode,
+    mappingsByContractFundId
+  });
+
+  return jsonResponse({
+    ok: true,
+    accessLevel: 'READ_ONLY',
+    sheetWritebackAllowed: false,
+    webProductionUntouched: true,
+    zeroWipeProtected: false,
+    syncedAt: parsedSnapshot.syncedAt || nowIso,
+    sheetUrl: COMMIT_2027_SHEET_URL,
+    tabsRead: parsedSnapshot.tabsRead || null,
+    contractIdAudit: parsedSnapshot.contractIdAudit || null,
+    syncResult: {
+      totalContracts: merged.totalContracts,
+      createdCount: merged.createdCount,
+      updatedCount: merged.updatedCount,
+      unchangedCount: merged.unchangedCount,
+      skippedInvalidRows: merged.skippedInvalidRows
+    },
+    contracts: merged.contracts,
+    preview
+  }, 200, corsHeaders);
+}
+
+/**
+ * [T29-M03] Approve 24-NCC mapping batch (strictly Founder & Phòng Sản phẩm ONLY; Sales/Manager/Accountants -> 403).
+ * Persists canonical Web supplier mapping by `contractFundId` (and legacy `productCode` for traceability),
+ * never writes back to Google Sheet, never creates a second supplier code.
+ */
+async function handleApproveCommit2027Mapping(env, saToken, actor, body, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canMapCommit2027Product(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Founder hoặc Phòng Sản phẩm mới có quyền duyệt mapping Commit 2027.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const rawList = Array.isArray(body?.approvals)
+    ? body.approvals
+    : ((body?.supplierCode && (body?.contractFundId || body?.productCode)) ? [body] : []);
+
+  if (rawList.length === 0) {
+    return jsonResponse(
+      { ok: false, error: 'APPROVALS_REQUIRED', message: 'Vui lòng chọn ít nhất 1 dòng đối chiếu cần duyệt.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const normalizedEntries = [];
+  for (const rawItem of rawList) {
+    const rawSupCode = cleanOpsDocId(rawItem?.supplierCode || '', 40).toUpperCase();
+    const productCode = sanitizeOpsText(rawItem?.productCode || rawItem?.legacyProductCode || '', 64).toUpperCase();
+    const rawCfId = sanitizeOpsText(rawItem?.contractFundId || '', 96);
+    if (!rawSupCode) {
+      return jsonResponse(
+        { ok: false, error: 'SUPPLIER_CODE_REQUIRED', message: 'Thiếu Mã NCC Web chính thức trong danh sách duyệt.' },
+        400,
+        corsHeaders
+      );
+    }
+    if (!rawCfId && !productCode) {
+      return jsonResponse(
+        { ok: false, error: 'CONTRACT_OR_PRODUCT_REQUIRED', message: 'Mỗi dòng duyệt phải có ID hợp đồng/quỹ hoặc Mã SP.' },
+        400,
+        corsHeaders
+      );
+    }
+    let contractFundId = '';
+    if (rawCfId) {
+      const cfCheck = validateCommit2027ContractFundId(rawCfId, { supplierCode: rawSupCode });
+      if (!cfCheck.ok) {
+        return jsonResponse(
+          { ok: false, error: cfCheck.code, message: cfCheck.warning, contractFundId: rawCfId },
+          400,
+          corsHeaders
+        );
+      }
+      contractFundId = cfCheck.contractFundId;
+    }
+
+    const supplier = await resolveCanonicalSupplierDoc(env, saToken, rawSupCode, fetcher);
+    if (!supplier || supplier.isAliasRedirect === true) {
+      return jsonResponse(
+        { ok: false, error: 'SUPPLIER_NOT_FOUND', message: `Không tìm thấy Mã NCC Web hợp lệ: ${rawSupCode}` },
+        404,
+        corsHeaders
+      );
+    }
+    normalizedEntries.push({
+      contractFundId,
+      productCode,
+      canonicalCode: supplier.supplierCode,
+      facilityId: cleanOpsDocId(rawItem?.facilityId || supplier.facilityId || '', 96),
+      supplierName: sanitizeOpsText(supplier.name || supplier.supplierName || supplier.supplierCode, 160),
+      note: sanitizeOpsText(rawItem?.note || '', 240)
+    });
+  }
+
+  const nowIso = new Date().toISOString();
+  const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const mapDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID);
+    const contractsDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_CONTRACTS_DOC_ID);
+    const uniqueSupCodes = Array.from(new Set(normalizedEntries.map((e) => e.canonicalCode)));
+    const supDocNames = uniqueSupCodes.map((c) => fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, c));
+    const snapMap = await tx.batchGet([mapDocName, contractsDocName, ...supDocNames]);
+
+    const prevMapDoc = snapMap.get(mapDocName)?.data || {};
+    const nextMappings = { ...(prevMapDoc.mappings && typeof prevMapDoc.mappings === 'object' ? prevMapDoc.mappings : {}) };
+    const nextByCfId = { ...(prevMapDoc.byContractFundId && typeof prevMapDoc.byContractFundId === 'object' ? prevMapDoc.byContractFundId : {}) };
+    const prevContractsDoc = snapMap.get(contractsDocName)?.data || null;
+    const nextContracts = prevContractsDoc?.contracts && typeof prevContractsDoc.contracts === 'object'
+      ? { ...prevContractsDoc.contracts }
+      : null;
+
+    const applied = [];
+    for (const item of normalizedEntries) {
+      const supSnap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, item.canonicalCode));
+      if (!supSnap?.exists || !supSnap.data || supSnap.data.isAliasRedirect === true) {
+        throw Object.assign(new Error(`Không tìm thấy NCC ${item.canonicalCode}`), { status: 404, code: 'SUPPLIER_NOT_FOUND' });
+      }
+      const entry = {
+        contractFundId: item.contractFundId,
+        productCode: item.productCode,
+        supplierCode: item.canonicalCode,
+        facilityId: item.facilityId || cleanOpsDocId(supSnap.data.facilityId || '', 96),
+        supplierName: item.supplierName,
+        approvedBy: actor.email || '',
+        approvedByName: actor.name || '',
+        approvedAt: nowIso,
+        note: item.note
+      };
+      if (item.contractFundId) {
+        nextByCfId[item.contractFundId] = entry;
+        if (nextContracts && nextContracts[item.contractFundId]) {
+          nextContracts[item.contractFundId] = {
+            ...nextContracts[item.contractFundId],
+            canonicalSupplierCode: item.canonicalCode,
+            approvedBy: actor.email || '',
+            approvedAt: nowIso,
+            updatedAt: nowIso
+          };
+        }
+      }
+      if (item.productCode) {
+        nextMappings[item.productCode] = entry;
+      }
+      applied.push(entry);
+    }
+
+    tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID, {
+      ...prevMapDoc,
+      docId: COMMIT_2027_MAPPINGS_DOC_ID,
+      mappings: nextMappings,
+      byContractFundId: nextByCfId,
+      mappingCount: Object.keys(nextMappings).length,
+      contractMappingCount: Object.keys(nextByCfId).length,
+      approvedBy: actor.email || '',
+      approvedByName: actor.name || '',
+      approvedAt: nowIso,
+      updatedBy: actor.email || '',
+      updatedAt: nowIso
+    });
+
+    if (prevContractsDoc && nextContracts) {
+      tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_CONTRACTS_DOC_ID, {
+        ...prevContractsDoc,
+        contracts: nextContracts,
+        updatedAt: nowIso
+      });
+    }
+
+    for (const supCode of uniqueSupCodes) {
+      const curSup = snapMap.get(fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, supCode))?.data;
+      if (!curSup) continue;
+      const curNorm = normalizeSupplierFundGroupsV6820(curSup);
+      const nextNorm = normalizeSupplierFundGroupsV6820(
+        { ...curNorm, hasCommitVoucher: true },
+        { legacyCommitVoucher: true, preserveLegacyPending: true }
+      );
+      tx.set(OPS_COLLECTIONS.SUPPLIERS, supCode, {
+        ...curSup,
+        supplierCode: supCode,
+        hasCommit: nextNorm.hasCommit,
+        hasVoucher: nextNorm.hasVoucher,
+        hasTopAccount: nextNorm.hasTopAccount,
+        hasQuyOm: nextNorm.hasQuyOm,
+        hasCommitVoucher: true,
+        legacyCommitVoucherPending: nextNorm.legacyCommitVoucherPending,
+        fundGroups: nextNorm.fundGroups,
+        updatedBy: actor.email || '',
+        updatedAt: nowIso
+      });
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'approve_commit_2027_mapping',
+      entityType: 'commit_2027_mapping',
+      entityId: COMMIT_2027_MAPPINGS_DOC_ID,
+      dataEnv: 'shared',
+      detail: {
+        approvedCount: applied.length,
+        supplierCodes: uniqueSupCodes,
+        contractFundIds: applied.map((a) => a.contractFundId).filter(Boolean),
+        sheetWritebackAllowed: false
+      }
+    });
+
+    return { applied, contractMappingCount: Object.keys(nextByCfId).length, mappingCount: Object.keys(nextMappings).length };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    approvedCount: saved.applied.length,
+    approvals: saved.applied,
+    mappingCount: saved.mappingCount,
+    contractMappingCount: saved.contractMappingCount,
+    sheetWritebackAllowed: false
   }, 200, corsHeaders);
 }
 
@@ -10669,6 +10980,15 @@ export async function onRequestPost(context) {
     }
     if (action === 'map_commit_2027_product') {
       return await handleMapCommit2027Product(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'preview_commit_2027_mapping') {
+      return await handlePreviewCommit2027Mapping(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'sync_commit_2027_from_sheet') {
+      return await handleSyncCommit2027FromSheet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'approve_commit_2027_mapping') {
+      return await handleApproveCommit2027Mapping(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'auto_link_catalog_hotels') {
       return await handleAutoLinkCatalogHotels(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
