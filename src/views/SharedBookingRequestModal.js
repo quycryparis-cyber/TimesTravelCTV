@@ -52,10 +52,19 @@ export const ENTRY_POINT_LABELS = Object.freeze({
 });
 
 export const CHANNEL_LABELS = Object.freeze({
-  web: 'Gửi trên Web',
-  email: 'Gửi Email Sales',
+  web: 'Gửi yêu cầu trên Web',
+  email: 'Gửi email Sales',
   zalo: 'Gửi qua Zalo'
 });
+
+export const OFFER_WEB_ONLY_CAPTION =
+  'Chỉ áp dụng trên Web: 1 voucher hoặc đổi điểm.';
+
+export const OFFER_STRIPPED_EMAIL_NOTICE =
+  'Ưu đãi chỉ áp dụng khi gửi trực tiếp trên Web nên đã được tự động bỏ khỏi nội dung Email (giữ nguyên giá gốc).';
+
+export const OFFER_STRIPPED_ZALO_NOTICE =
+  'Ưu đãi chỉ áp dụng khi gửi trực tiếp trên Web nên đã được tự động bỏ khỏi nội dung Zalo (giữ nguyên giá gốc).';
 
 export const MANUAL_EDIT_MISMATCH_WARNING =
   'Nội dung chỉnh tay khác dữ liệu báo giá gốc — Sales sẽ kiểm tra lại trước khi chốt';
@@ -74,8 +83,10 @@ export function buildCtvRequestStandardText({
   ctvPhone = '',
   salesLabel = '',
   guestName = '',
+  salesNote = '',
   quoteCode = '',
-  cartLines = null
+  cartLines = null,
+  webOfferLabel = ''
 } = {}) {
   const cleanBody = stripNetPriceLinesFromBookingText(bodyText || '')
     .replace(/\r\n/g, '\n')
@@ -109,6 +120,14 @@ export function buildCtvRequestStandardText({
   if (ctvPhone) metaLines.push(`- SĐT liên hệ: ${normalizeBookingTextNfc(ctvPhone).trim().slice(0, 32)}`);
   if (salesLabel) metaLines.push(`- Sales tiếp nhận: ${normalizeBookingTextNfc(salesLabel).trim().slice(0, 120)}`);
   if (guestName) metaLines.push(`- Tên khách: ${normalizeBookingTextNfc(guestName).trim().slice(0, 120)}`);
+  const cleanNote = stripNetPriceLinesFromBookingText(salesNote || '').replace(/\r?\n/g, ' ').trim();
+  if (cleanNote && !cleanBody.toLowerCase().includes(`ghi chú cho sales: ${cleanNote.toLowerCase()}`)) {
+    metaLines.push(`- Ghi chú cho Sales: ${cleanNote.slice(0, 500)}`);
+  }
+  const cleanWebOffer = stripNetPriceLinesFromBookingText(webOfferLabel || '').replace(/\r?\n/g, ' ').trim();
+  if (cleanWebOffer) {
+    metaLines.push(`- Ưu đãi Web: ${cleanWebOffer.slice(0, 160)}`);
+  }
 
   if (metaLines.length === 0) return headerAndBody;
   return `${headerAndBody}\n\n---\n${metaLines.join('\n')}`;
@@ -139,6 +158,23 @@ const INLINE_NET_CLAUSE_PATTERN =
 
 const FORBIDDEN_NET_OBJECT_KEY =
   /^(?:unitnet|itemnettotal|linenettotal|totalnet|netprice|netcost|suppliernet|nccnet|net_price|unit_net|item_net|profit|margin|internalnet|basecost|gianet)$/i;
+
+const OFFER_LINE_PATTERN =
+  /^\s*(?:[-*•]\s*)?(?:ưu\s*đãi(?:\s*(?:web|áp\s*dụng))?|voucher(?:\s*(?:áp\s*dụng|ctv|sinh\s*nhật|đổi\s*điểm))?|mã\s*voucher|đổi\s*điểm(?:\s*trực\s*tiếp)?|giảm\s*giá\s*(?:ưu\s*đãi|voucher)|tổng\s*(?:tiền\s*)?sau\s*(?:ưu\s*đãi|giảm))\s*:/i;
+
+export function stripOfferLinesFromBookingText(raw, extraVoucherCode = '') {
+  const code = String(extraVoucherCode || '').trim().toUpperCase();
+  return normalizeBookingTextNfc(raw || '')
+    .split(/\r?\n/)
+    .filter((line) => {
+      if (OFFER_LINE_PATTERN.test(line)) return false;
+      if (code && line.toUpperCase().includes(code)) return false;
+      return true;
+    })
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 
 export function normalizeBookingTextNfc(raw) {
   return String(raw ?? '').normalize('NFC');
@@ -335,6 +371,26 @@ export function syncGuestNameInBookingText(currentText, guestName) {
   return lines.join('\n').trim();
 }
 
+export function syncSalesNoteInBookingText(currentText, salesNote) {
+  const cleanNote = stripNetPriceLinesFromBookingText(salesNote || '').replace(/\r?\n/g, ' ').trim();
+  const text = normalizeBookingTextNfc(currentText || '');
+  const lines = text ? text.split(/\r?\n/) : [];
+  const noteIdx = lines.findIndex((ln) => /^\s*Ghi\s*ch[uú]\s*cho\s*Sales\s*:/i.test(ln));
+
+  if (!cleanNote) {
+    if (noteIdx >= 0) lines.splice(noteIdx, 1);
+    return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  const nextLine = `Ghi chú cho Sales: ${cleanNote}`;
+  if (noteIdx >= 0) {
+    lines[noteIdx] = nextLine;
+    return lines.join('\n').trim();
+  }
+  lines.push(nextLine);
+  return lines.join('\n').trim();
+}
+
 function normalizeForCompare(str) {
   return normalizeBookingTextNfc(str || '')
     .toLowerCase()
@@ -353,19 +409,30 @@ export function detectManualEditMismatch(editedText, structuredSnapshot = {}) {
     reasons.push('quoteCode');
   }
 
-  const productTitle = normalizeForCompare(snap.productTitle || '');
-  if (productTitle && !normText.includes(productTitle)) {
-    reasons.push('productTitle');
-  }
+  const hasCartLines = Array.isArray(snap.cartLines) && snap.cartLines.length > 0;
+  if (hasCartLines) {
+    const missingLineName = snap.cartLines.some((ln) => {
+      const nm = normalizeForCompare(ln?.productName || '');
+      return Boolean(nm && !normText.includes(nm));
+    });
+    if (missingLineName) {
+      reasons.push('productTitle');
+    }
+  } else {
+    const productTitle = normalizeForCompare(snap.productTitle || '');
+    if (productTitle && !normText.includes(productTitle)) {
+      reasons.push('productTitle');
+    }
 
-  const dateText = normalizeForCompare(snap.stayDates || snap.useDate || '');
-  if (dateText && !normText.includes(dateText)) {
-    reasons.push('date');
-  }
+    const dateText = normalizeForCompare(snap.stayDates || snap.useDate || '');
+    if (dateText && !normText.includes(dateText)) {
+      reasons.push('date');
+    }
 
-  const paxText = normalizeForCompare(snap.paxSummary || '');
-  if (paxText && !normText.includes(paxText)) {
-    reasons.push('pax');
+    const paxText = normalizeForCompare(snap.paxSummary || '');
+    if (paxText && !normText.includes(paxText)) {
+      reasons.push('pax');
+    }
   }
 
   const totalVnd = Number(snap.totalVnd);
@@ -541,150 +608,402 @@ export function buildSharedBookingRequestDraft(input = {}) {
 
 const MODAL_CSS = `
 dialog.tt-sbm-dialog {
-  width: min(620px, calc(100vw - 24px));
+  width: min(540px, calc(100vw - 20px));
   max-width: 100%;
-  max-height: calc(100dvh - 24px);
+  max-height: calc(100dvh - 20px);
   margin: auto;
   padding: 0;
-  border: 1px solid #d4e1db;
-  border-radius: 16px;
+  border: 1px solid #dce6e1;
+  border-radius: 20px;
   background: #ffffff;
   color: #162621;
-  box-shadow: 0 20px 50px rgba(15, 36, 30, 0.24);
+  box-shadow: 0 22px 54px rgba(15, 36, 30, 0.24);
   overflow: hidden;
   font-family: inherit;
 }
 dialog.tt-sbm-dialog::backdrop {
-  background: rgba(15, 36, 30, 0.48);
+  background: rgba(15, 36, 30, 0.52);
   backdrop-filter: blur(2px);
 }
 .tt-sbm-shell {
   display: flex;
   flex-direction: column;
-  max-height: calc(100dvh - 24px);
+  max-height: calc(100dvh - 20px);
+  background: #ffffff;
 }
 .tt-sbm-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px 18px 10px;
+  background: #ffffff;
+}
+.tt-sbm-header-top {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 18px 12px;
-  background: #f3f8f6;
-  border-bottom: 1px solid #dce8e2;
+}
+.tt-sbm-eyebrow {
+  margin: 0 0 2px;
+  font-size: 0.72rem;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #9c4a35;
 }
 .tt-sbm-title {
   margin: 0;
-  font-size: 1.05rem;
-  font-weight: 700;
-  color: #12332b;
-  line-height: 1.3;
+  font-size: 1.32rem;
+  font-weight: 800;
+  color: #11382e;
+  line-height: 1.24;
+}
+.tt-sbm-subtitle {
+  margin: 4px 0 0;
+  font-size: 0.85rem;
+  color: #5e706a;
+  line-height: 1.35;
+}
+.tt-sbm-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .tt-sbm-badges {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
-  margin-top: 6px;
 }
 .tt-sbm-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
+  padding: 4px 11px;
   border-radius: 999px;
-  font-size: 0.76rem;
+  font-size: 0.78rem;
   font-weight: 700;
-  background: #e2efe9;
-  color: #163a32;
+  background: #eaf4ef;
+  color: #14493b;
 }
 .tt-sbm-badge--quote {
   background: #fef3c7;
   color: #92400e;
+}
+.tt-sbm-req-id {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: #63756f;
+  white-space: nowrap;
 }
 .tt-sbm-close {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
-  border: 1px solid #cbd9d2;
-  background: #ffffff;
-  color: #314b43;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid #dbe5e0;
+  background: #f9fbfa;
+  color: #213d35;
   cursor: pointer;
 }
 .tt-sbm-body {
-  padding: 14px 18px;
+  padding: 6px 18px 12px;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.tt-sbm-info-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tt-sbm-info-title {
+  font-size: 0.94rem;
+  font-weight: 750;
+  color: #132d26;
+}
+.tt-sbm-copy-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: #144b3d;
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 8px;
+}
+.tt-sbm-copy-inline:hover {
+  background: #eef6f2;
+}
+.tt-sbm-summary-card {
+  border: 1px solid #dfe8e3;
+  border-radius: 14px;
+  background: #ffffff;
+  overflow: hidden;
+}
+.tt-sbm-svc-list {
+  display: flex;
+  flex-direction: column;
+}
+.tt-sbm-svc-item {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tt-sbm-svc-item + .tt-sbm-svc-item {
+  border-top: 1px solid #eaf0ed;
+}
+.tt-sbm-svc-cat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #5b6f68;
+}
+.tt-sbm-svc-name {
+  font-size: 1.04rem;
+  font-weight: 800;
+  color: #113028;
+  line-height: 1.28;
+  overflow-wrap: anywhere;
+}
+.tt-sbm-svc-variant {
+  font-size: 0.85rem;
+  color: #5d706a;
+  line-height: 1.35;
+}
+.tt-sbm-svc-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  padding-top: 8px;
+  margin-top: 2px;
+  border-top: 1px solid #edf2ef;
+}
+.tt-sbm-svc-meta-lbl {
+  font-size: 0.76rem;
+  color: #6a7d77;
+  line-height: 1.3;
+}
+.tt-sbm-svc-meta-val {
+  font-size: 0.84rem;
+  font-weight: 750;
+  color: #162e27;
+  line-height: 1.35;
+  margin-top: 2px;
+}
+.tt-sbm-svc-item-price {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.8rem;
+  color: #4f665f;
+  padding-top: 4px;
+}
+.tt-sbm-svc-item-price strong {
+  color: #14493b;
+  font-weight: 750;
+}
+.tt-sbm-total-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  background: #eaf4ef;
+  color: #1c4439;
+}
+.tt-sbm-total-lbl {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: #26483e;
+}
+.tt-sbm-total-val {
+  font-size: 1.18rem;
+  font-weight: 800;
+  color: #113d32;
+  text-align: right;
+  white-space: nowrap;
 }
 .tt-sbm-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
 }
-@media (max-width: 600px) {
-  .tt-sbm-grid { grid-template-columns: 1fr; }
-  dialog.tt-sbm-dialog {
-    width: calc(100vw - 12px);
-    max-height: calc(100dvh - 12px);
-    border-radius: 14px;
-  }
-}
 .tt-sbm-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: #254038;
+  gap: 5px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: #142f28;
+}
+.tt-sbm-field-lbl {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 0.88rem;
+  font-weight: 750;
+  color: #142f28;
+}
+.tt-sbm-opt-tag {
+  font-weight: 400;
+  color: #6a7d77;
+  font-size: 0.83rem;
 }
 .tt-sbm-field input,
 .tt-sbm-field select,
 .tt-sbm-field textarea {
   width: 100%;
   box-sizing: border-box;
-  border: 1px solid #c6d7cf;
-  border-radius: 10px;
-  padding: 9px 11px;
+  border: 1px solid #d5e0db;
+  border-radius: 12px;
+  padding: 10px 12px;
   font: inherit;
   font-weight: 400;
   font-size: 0.9rem;
   color: #162621;
   background: #ffffff;
 }
+.tt-sbm-field input.tt-sbm-note-input {
+  border-width: 0 0 1px 0;
+  border-radius: 0;
+  border-color: #dce5e0;
+  padding: 6px 2px 8px;
+  background: transparent;
+}
+.tt-sbm-field input.tt-sbm-note-input:focus {
+  outline: none;
+  border-bottom-color: #14493b;
+}
 .tt-sbm-field textarea {
-  min-height: 168px;
+  min-height: 140px;
   resize: vertical;
   line-height: 1.48;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.85rem;
+  font-size: 0.84rem;
+}
+.tt-sbm-offer-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tt-sbm-voucher-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tt-sbm-help-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid #c9d8d1;
+  background: #ffffff;
+  color: #163a32;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.tt-sbm-help-popover {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid #d1dfd8;
+  background: #f8fbf9;
+  color: #254038;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.tt-sbm-help-popover[hidden] { display: none; }
+.tt-sbm-offer-select {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #d5e0db;
+  border-radius: 12px;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 0.9rem;
+  background: #ffffff;
+  color: #162621;
 }
 .tt-sbm-hint {
   margin: 0;
   font-size: 0.78rem;
   font-weight: 400;
-  color: #4f6b62;
+  color: #5c706a;
+  line-height: 1.38;
+}
+.tt-sbm-advanced {
+  border-top: 1px dashed #e2eae6;
+  padding-top: 8px;
+}
+.tt-sbm-advanced > summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  color: #5b716a;
+  font-weight: 600;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.tt-sbm-advanced > summary::-webkit-details-marker { display: none; }
+.tt-sbm-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
 }
 .tt-sbm-warning {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 9px 11px;
   border-radius: 10px;
   background: #fffbeb;
   border: 1px solid #f59e0b;
   color: #92400e;
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   line-height: 1.4;
 }
 .tt-sbm-warning[hidden] { display: none; }
-.tt-sbm-status {
-  padding: 10px 12px;
+.tt-sbm-offer-notice {
+  padding: 9px 11px;
   border-radius: 10px;
-  font-size: 0.85rem;
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.tt-sbm-offer-notice[hidden] { display: none; }
+.tt-sbm-status {
+  padding: 9px 11px;
+  border-radius: 10px;
+  font-size: 0.83rem;
   line-height: 1.4;
   background: #eef6f2;
   border: 1px solid #bdd8cb;
@@ -702,62 +1021,60 @@ dialog.tt-sbm-dialog::backdrop {
   color: #92400e;
 }
 .tt-sbm-footer {
-  padding: 12px 18px 16px;
-  border-top: 1px solid #dce8e2;
-  background: #fafcfb;
+  padding: 10px 18px 16px;
+  background: #ffffff;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
 }
-.tt-sbm-actions {
+.tt-sbm-actions-primary {
+  display: flex;
+  width: 100%;
+}
+.tt-sbm-actions-secondary {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-@media (max-width: 600px) {
-  .tt-sbm-actions { grid-template-columns: 1fr; }
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
 }
 .tt-sbm-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 42px;
-  padding: 8px 12px;
-  border-radius: 10px;
-  border: 1px solid #c6d7cf;
+  gap: 7px;
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid #d4dfda;
   background: #ffffff;
   color: #163a32;
   font: inherit;
-  font-size: 0.87rem;
+  font-size: 0.88rem;
   font-weight: 700;
   cursor: pointer;
+  white-space: nowrap;
 }
 .tt-sbm-btn:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
 .tt-sbm-btn--web {
-  background: #163a32;
-  border-color: #163a32;
+  min-height: 48px;
+  border-radius: 14px;
+  background: #113d32;
+  border-color: #113d32;
   color: #ffffff;
+  font-size: 0.94rem;
 }
 .tt-sbm-btn--email {
-  background: #edf5f1;
-  border-color: #9fc2b3;
+  background: #ffffff;
+  border-color: #cfdcd6;
   color: #12332b;
 }
 .tt-sbm-btn--zalo {
-  background: #0068ff;
-  border-color: #0068ff;
-  color: #ffffff;
-}
-.tt-sbm-secondary-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  background: #ffffff;
+  border-color: #cfdcd6;
+  color: #0068ff;
 }
 .tt-sbm-copy-btn {
   border: 0;
@@ -774,85 +1091,64 @@ dialog.tt-sbm-dialog::backdrop {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding-top: 8px;
-  border-top: 1px dashed #d4e1db;
+  gap: 10px;
+  flex-wrap: nowrap;
+  padding-top: 4px;
 }
 .tt-sbm-hotline-label {
-  font-size: 0.8rem;
-  color: #3f5c53;
-  font-weight: 600;
+  font-size: 0.86rem;
+  color: #163a32;
+  font-weight: 750;
+  white-space: nowrap;
 }
 .tt-sbm-hotline-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 14px;
+  flex-wrap: nowrap;
 }
 .tt-sbm-hotline-link,
 .tt-sbm-zalo-oa-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  min-height: 34px;
-  padding: 5px 12px;
-  border-radius: 999px;
-  font-size: 0.82rem;
+  min-height: 32px;
+  padding: 2px 2px;
+  font-size: 0.85rem;
   font-weight: 700;
   text-decoration: none;
   white-space: nowrap;
 }
 .tt-sbm-hotline-link {
-  background: #163a32;
-  border: 1px solid #163a32;
-  color: #ffffff;
+  color: #14493b;
 }
 .tt-sbm-zalo-oa-link {
-  background: #eff6ff;
-  border: 1px solid #0068ff;
-  color: #0052cc;
+  color: #0068ff;
 }
-.tt-sbm-voucher-box {
-  border: 1px solid #d4e1db;
-  border-radius: 12px;
-  padding: 10px 12px;
-  background: #f8fbf9;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+@media (max-width: 600px) {
+  .tt-sbm-grid { grid-template-columns: 1fr; }
+  dialog.tt-sbm-dialog {
+    width: calc(100vw - 14px);
+    max-height: calc(100dvh - 14px);
+    border-radius: 18px;
+  }
+  .tt-sbm-header {
+    padding: 15px 15px 8px;
+  }
+  .tt-sbm-body {
+    padding: 4px 15px 10px;
+  }
+  .tt-sbm-footer {
+    padding: 8px 15px 14px;
+  }
+  .tt-sbm-title {
+    font-size: 1.24rem;
+  }
+  .tt-sbm-btn {
+    font-size: 0.84rem;
+    padding: 8px 8px;
+  }
 }
-.tt-sbm-voucher-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.tt-sbm-help-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 999px;
-  border: 1px solid #9fc2b3;
-  background: #ffffff;
-  color: #12332b;
-  font-size: 0.78rem;
-  font-weight: 800;
-  cursor: pointer;
-}
-.tt-sbm-help-popover {
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid #c6d7cf;
-  background: #ffffff;
-  color: #254038;
-  font-size: 0.8rem;
-  line-height: 1.45;
-}
-.tt-sbm-help-popover[hidden] { display: none; }
 `;
 
 function ensureModalStyles(doc) {
@@ -863,12 +1159,12 @@ function ensureModalStyles(doc) {
   doc.head.appendChild(st);
 }
 
-function makeSvgIcon(doc, kind) {
+function makeSvgIcon(doc, kind, size = 16) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = doc.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('width', '16');
-  svg.setAttribute('height', '16');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
   svg.setAttribute('stroke-width', '2');
@@ -895,8 +1191,161 @@ function makeSvgIcon(doc, kind) {
     add('path', { d: 'm22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7' });
   } else if (kind === 'zalo') {
     add('path', { d: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z' });
+  } else if (kind === 'copy') {
+    add('rect', { x: '9', y: '9', width: '13', height: '13', rx: '2' });
+    add('path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' });
+  } else if (kind === 'building') {
+    add('rect', { x: '4', y: '2', width: '16', height: '20', rx: '2' });
+    add('path', { d: 'M9 22v-4h6v4' });
+    add('line', { x1: '8', y1: '6', x2: '8.01', y2: '6' });
+    add('line', { x1: '12', y1: '6', x2: '12.01', y2: '6' });
+    add('line', { x1: '16', y1: '6', x2: '16.01', y2: '6' });
+    add('line', { x1: '8', y1: '10', x2: '8.01', y2: '10' });
+    add('line', { x1: '12', y1: '10', x2: '12.01', y2: '10' });
+    add('line', { x1: '16', y1: '10', x2: '16.01', y2: '10' });
+    add('line', { x1: '8', y1: '14', x2: '8.01', y2: '14' });
+    add('line', { x1: '12', y1: '14', x2: '12.01', y2: '14' });
+    add('line', { x1: '16', y1: '14', x2: '16.01', y2: '14' });
   }
   return svg;
+}
+
+function parseSimpleDateParts(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return { d: m[3].padStart(2, '0'), m: m[2].padStart(2, '0'), y: m[1] };
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (m) return { d: m[1].padStart(2, '0'), m: m[2].padStart(2, '0'), y: m[3] };
+  return null;
+}
+
+function formatCompactDateRange(checkIn, checkOut, nights, fallbackText = '') {
+  const p1 = parseSimpleDateParts(checkIn);
+  const p2 = parseSimpleDateParts(checkOut);
+  const nVal = Math.max(0, Math.floor(Number(nights) || 0));
+  if (p1 && p2) {
+    let range = '';
+    if (p1.y === p2.y && p1.m === p2.m) {
+      range = `${p1.d} – ${p2.d}/${p2.m}/${p2.y}`;
+    } else if (p1.y === p2.y) {
+      range = `${p1.d}/${p1.m} – ${p2.d}/${p2.m}/${p2.y}`;
+    } else {
+      range = `${p1.d}/${p1.m}/${p1.y} – ${p2.d}/${p2.m}/${p2.y}`;
+    }
+    return nVal > 0 ? `${range} · ${nVal} đêm` : range;
+  }
+  if (p1) {
+    return `${p1.d}/${p1.m}/${p1.y}`;
+  }
+  const cleanFallback = normalizeBookingTextNfc(fallbackText || '').trim();
+  if (!cleanFallback) return 'Theo yêu cầu';
+  if (nVal > 0 && !/đêm/i.test(cleanFallback)) {
+    return `${cleanFallback} · ${nVal} đêm`;
+  }
+  return cleanFallback;
+}
+
+function buildDisplayServiceCards(draft, opts) {
+  if (Array.isArray(draft.cartLines) && draft.cartLines.length > 0) {
+    return draft.cartLines.map((ln) => {
+      const sType = String(ln.serviceType || 'other').toLowerCase();
+      const isStay = sType === 'hotel' || sType === 'combo' || sType === 'allotment';
+      const catLabel = normalizeBookingTextNfc(
+        ln.serviceLabel || ENTRY_POINT_LABELS[sType] || 'Dịch vụ'
+      ).toUpperCase();
+      const dateHeading = (ln.checkIn && ln.checkOut) || isStay ? 'Nhận – trả phòng' : 'Ngày sử dụng';
+      const dateDisplay = formatCompactDateRange(
+        ln.checkIn || ln.useDate || '',
+        ln.checkOut || '',
+        ln.nights,
+        ln.useDate || ln.checkIn || ''
+      );
+      const paxHeading = isStay ? 'Số phòng & khách' : 'Số lượng & khách';
+      const qtyNum = Math.max(1, Number(ln.qty) || 1);
+      let paxDisplay = '';
+      if (isStay) {
+        if (ln.paxSummary && /phòng/i.test(ln.paxSummary)) {
+          paxDisplay = ln.paxSummary;
+        } else if (ln.paxSummary) {
+          paxDisplay = `${qtyNum} phòng · ${ln.paxSummary}`;
+        } else {
+          paxDisplay = `${qtyNum} phòng`;
+        }
+      } else {
+        paxDisplay = ln.paxSummary ? `${qtyNum} × ${ln.paxSummary}` : `SL: ${qtyNum}`;
+      }
+      const hasPrice = ln.priceConfirmed !== false && Number.isFinite(Number(ln.totalVnd)) && Number(ln.totalVnd) > 0;
+      const priceDisplay = hasPrice
+        ? formatVndPrice(ln.totalVnd)
+        : normalizeBookingTextNfc(ln.priceStatusLabel || 'Cần Sales kiểm');
+      return {
+        categoryLabel: catLabel,
+        title: normalizeBookingTextNfc(ln.productName || 'Dịch vụ').trim(),
+        variant: normalizeBookingTextNfc(ln.roomOrVariant || '').trim(),
+        dateHeading,
+        dateDisplay,
+        paxHeading,
+        paxDisplay: normalizeBookingTextNfc(paxDisplay).trim(),
+        priceDisplay,
+        hasPrice,
+        totalVnd: hasPrice ? Math.round(Number(ln.totalVnd)) : null
+      };
+    });
+  }
+
+  if (!draft.directCornerMode && draft.productTitle) {
+    const isStay = draft.entryPoint === 'hotel' || draft.entryPoint === 'combo' || draft.entryPoint === 'allotment' || draft.entryPoint === 'commit_voucher';
+    const checkIn = String(opts.checkIn || opts.fromDate || '').trim();
+    const checkOut = String(opts.checkOut || opts.toDate || '').trim();
+    const nights = Number(opts.nightsCount || opts.nights || 0) || 0;
+    const rooms = Number(opts.roomsCount || opts.rooms || 0) || 0;
+    const dateHeading = (checkIn && checkOut) || draft.stayDates ? 'Nhận – trả phòng' : 'Ngày sử dụng';
+    const dateDisplay = formatCompactDateRange(checkIn || draft.useDate, checkOut, nights, draft.stayDates || draft.useDate);
+    const paxHeading = isStay ? 'Số phòng & khách' : 'Số lượng & khách';
+    let paxDisplay = draft.paxSummary || '';
+    if (isStay && rooms > 0 && paxDisplay && !/phòng/i.test(paxDisplay)) {
+      paxDisplay = `${rooms} phòng · ${paxDisplay}`;
+    } else if (!paxDisplay && rooms > 0) {
+      paxDisplay = `${rooms} phòng`;
+    }
+    return [{
+      categoryLabel: normalizeBookingTextNfc(draft.entryPointLabel || 'Dịch vụ').toUpperCase(),
+      title: draft.productTitle,
+      variant: draft.roomName || '',
+      dateHeading,
+      dateDisplay,
+      paxHeading,
+      paxDisplay: paxDisplay || 'Theo yêu cầu',
+      priceDisplay: draft.priceText,
+      hasPrice: draft.totalVnd !== null,
+      totalVnd: draft.totalVnd
+    }];
+  }
+
+  return [];
+}
+
+function computeSummaryTotalDisplay(draft, displayCards) {
+  if (Array.isArray(draft.cartLines) && draft.cartLines.length > 0) {
+    let confirmedSum = 0;
+    let confirmedCount = 0;
+    let pendingCount = 0;
+    for (const c of displayCards) {
+      if (c.hasPrice && c.totalVnd > 0) {
+        confirmedSum += c.totalVnd;
+        confirmedCount += 1;
+      } else {
+        pendingCount += 1;
+      }
+    }
+    if (confirmedCount > 0 && pendingCount > 0) {
+      return `${formatVndPrice(confirmedSum)} (+ ${pendingCount} mục Cần Sales kiểm)`;
+    }
+    if (confirmedCount > 0) return formatVndPrice(confirmedSum);
+    return 'Nhờ Sales xác nhận';
+  }
+  return draft.priceText;
 }
 
 function buildZaloDeepLink(salesRecord) {
@@ -972,13 +1421,20 @@ export function openSharedBookingRequestModal(options = {}) {
     })
     .filter((v) => v.code && v.available);
 
+  const isCompactServiceMode = !draft.directCornerMode;
+  const displayCards = buildDisplayServiceCards(draft, opts);
+  const initialSalesNote = stripNetPriceLinesFromBookingText(opts.salesNote || '').replace(/\r?\n/g, ' ').trim();
+
   const state = {
     requestId: draft.requestId,
     idempotencyKey: draft.idempotencyKey,
     entryPoint: draft.entryPoint,
     quoteCode: draft.quoteCode,
     guestName: draft.guestName,
-    bodyText: draft.bodyText,
+    salesNote: initialSalesNote,
+    bodyText: initialSalesNote && isCompactServiceMode
+      ? syncSalesNoteInBookingText(draft.bodyText, initialSalesNote)
+      : draft.bodyText,
     selectedSalesEmail: salesState.defaultSelectedEmail,
     selectedVoucherOption: '',
     appliedVoucherCode: '',
@@ -990,7 +1446,8 @@ export function openSharedBookingRequestModal(options = {}) {
     mismatchReasons: [],
     channelsDispatched: [],
     submitting: false,
-    lastResponse: null
+    lastResponse: null,
+    lastOfferStripNotice: ''
   };
 
   const dialog = doc.createElement('dialog');
@@ -998,25 +1455,56 @@ export function openSharedBookingRequestModal(options = {}) {
   dialog.className = 'tt-sbm-dialog';
   dialog.dataset.entryPoint = draft.entryPoint;
   dialog.dataset.requestId = state.requestId;
-  dialog.setAttribute('aria-label', `Gửi yêu cầu đặt dịch vụ - ${draft.entryPointLabel}`);
+  dialog.dataset.layoutMode = isCompactServiceMode ? 'compact_cart_v28' : 'direct_corner';
+  dialog.setAttribute('aria-label', 'Gửi yêu cầu tới Sales');
 
   const shell = doc.createElement('div');
   shell.className = 'tt-sbm-shell';
 
-  // Header
+  // Header (IMG_09)
   const header = doc.createElement('div');
   header.className = 'tt-sbm-header';
+  const headerTop = doc.createElement('div');
+  headerTop.className = 'tt-sbm-header-top';
+
   const headLeft = doc.createElement('div');
+  const eyebrowEl = doc.createElement('p');
+  eyebrowEl.className = 'tt-sbm-eyebrow';
+  eyebrowEl.dataset.ttSbm = 'eyebrow';
+  eyebrowEl.textContent = 'ĐẶT DỊCH VỤ';
+
   const titleEl = doc.createElement('h3');
   titleEl.className = 'tt-sbm-title';
-  titleEl.textContent = `Gửi yêu cầu đặt dịch vụ · ${draft.entryPointLabel}`;
+  titleEl.dataset.ttSbm = 'title';
+  titleEl.textContent = 'Gửi yêu cầu tới Sales';
+
+  const subtitleEl = doc.createElement('p');
+  subtitleEl.className = 'tt-sbm-subtitle';
+  subtitleEl.dataset.ttSbm = 'subtitle';
+  subtitleEl.textContent = 'Kiểm tra thông tin trước khi gửi yêu cầu nhé!';
+  headLeft.append(eyebrowEl, titleEl, subtitleEl);
+
+  const closeBtn = doc.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'tt-sbm-close';
+  closeBtn.dataset.ttSbm = 'btn-close';
+  closeBtn.setAttribute('aria-label', 'Đóng');
+  closeBtn.appendChild(makeSvgIcon(doc, 'close', 18));
+  headerTop.append(headLeft, closeBtn);
+
+  const metaRow = doc.createElement('div');
+  metaRow.className = 'tt-sbm-meta-row';
   const badges = doc.createElement('div');
   badges.className = 'tt-sbm-badges';
-  const reqBadge = doc.createElement('span');
-  reqBadge.className = 'tt-sbm-badge';
-  reqBadge.dataset.ttSbm = 'request-id-badge';
-  reqBadge.textContent = `Mã YC: ${state.requestId}`;
-  badges.appendChild(reqBadge);
+
+  const countPill = doc.createElement('span');
+  countPill.className = 'tt-sbm-badge';
+  countPill.dataset.ttSbm = 'cart-count-badge';
+  countPill.textContent = draft.serviceCount > 0
+    ? `${draft.serviceCount} dịch vụ`
+    : draft.entryPointLabel;
+  badges.appendChild(countPill);
+
   if (draft.quoteCode) {
     const quoteBadge = doc.createElement('span');
     quoteBadge.className = 'tt-sbm-badge tt-sbm-badge--quote';
@@ -1024,30 +1512,20 @@ export function openSharedBookingRequestModal(options = {}) {
     quoteBadge.textContent = `Báo giá: ${draft.quoteCode}`;
     badges.appendChild(quoteBadge);
   }
-  if (Array.isArray(draft.cartLines) && draft.cartLines.length > 0) {
-    const cartBadge = doc.createElement('span');
-    cartBadge.className = 'tt-sbm-badge';
-    cartBadge.dataset.ttSbm = 'cart-count-badge';
-    cartBadge.textContent = `${draft.cartLines.length} dịch vụ từ giỏ`;
-    badges.appendChild(cartBadge);
-  }
-  headLeft.append(titleEl, badges);
 
-  const closeBtn = doc.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.className = 'tt-sbm-close';
-  closeBtn.setAttribute('aria-label', 'Đóng');
-  closeBtn.appendChild(makeSvgIcon(doc, 'close'));
-  header.append(headLeft, closeBtn);
+  const reqBadge = doc.createElement('span');
+  reqBadge.className = 'tt-sbm-req-id';
+  reqBadge.dataset.ttSbm = 'request-id-badge';
+  reqBadge.textContent = `Mã yêu cầu: ${state.requestId}`;
+
+  metaRow.append(badges, reqBadge);
+  header.append(headerTop, metaRow);
 
   // Body
   const body = doc.createElement('div');
   body.className = 'tt-sbm-body';
 
-  const topGrid = doc.createElement('div');
-  topGrid.className = 'tt-sbm-grid';
-
-  // Sales Selector
+  // Sales Selector (always mounted for StaffDirectoryRules normalization & Sales switching)
   const salesField = doc.createElement('label');
   salesField.className = 'tt-sbm-field';
   salesField.textContent = 'Sales tiếp nhận';
@@ -1065,45 +1543,61 @@ export function openSharedBookingRequestModal(options = {}) {
   salesSelect.appendChild(adminOpt);
   salesSelect.value = state.selectedSalesEmail;
   salesField.appendChild(salesSelect);
-  const salesHint = doc.createElement('p');
-  salesHint.className = 'tt-sbm-hint';
-  salesHint.textContent = salesState.hasAssignedActiveSales
-    ? 'Mặc định gửi Sales phụ trách của bạn; có thể đổi sang Sales khác.'
-    : 'Chưa gán Sales cố định — chọn Sales phụ trách hoặc Hàng chờ Quản trị.';
-  salesField.appendChild(salesHint);
 
-  // Optional Guest Name (T21-M16E: exact 3 visible fields)
+  // Editable raw textarea (directly visible in directCornerMode; synced & inside collapsed details in compact mode)
+  const textField = doc.createElement('label');
+  textField.className = 'tt-sbm-field';
+  textField.textContent = 'Nội dung gửi Sales';
+  const textarea = doc.createElement('textarea');
+  textarea.dataset.ttSbm = 'body-textarea';
+  textarea.maxLength = 4000;
+  textarea.placeholder = CTV_DIRECT_REQUEST_PLACEHOLDER;
+  textarea.value = state.bodyText;
+  textField.appendChild(textarea);
+
+  // Copy button (positioned in Thông tin gửi Sales header matching IMG_09)
+  const copyBtn = doc.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'tt-sbm-copy-inline';
+  copyBtn.dataset.ttSbm = 'btn-copy';
+  const copyLbl = doc.createElement('span');
+  copyLbl.textContent = 'Sao chép';
+  copyBtn.append(makeSvgIcon(doc, 'copy', 15), copyLbl);
+
+  // Optional Guest Name (IMG_09: direct clean input, zero pink box)
   const guestField = doc.createElement('label');
   guestField.className = 'tt-sbm-field';
-  guestField.textContent = 'Tên khách (tùy chọn)';
+  const guestLblRow = doc.createElement('span');
+  guestLblRow.className = 'tt-sbm-field-lbl';
+  const guestStrong = doc.createElement('span');
+  guestStrong.textContent = 'Tên khách';
+  const guestOptTag = doc.createElement('span');
+  guestOptTag.className = 'tt-sbm-opt-tag';
+  guestOptTag.textContent = '(tùy chọn)';
+  guestLblRow.append(guestStrong, guestOptTag);
   const guestInput = doc.createElement('input');
   guestInput.type = 'text';
   guestInput.maxLength = 120;
   guestInput.value = state.guestName;
-  guestInput.placeholder = 'VD: Anh Nguyễn Minh Quân';
+  guestInput.placeholder = 'Nhập tên khách';
   guestInput.dataset.ttSbm = 'guest-name';
-  guestField.appendChild(guestInput);
-  const guestHint = doc.createElement('p');
-  guestHint.className = 'tt-sbm-hint';
-  guestHint.textContent = 'Tự động đính kèm vào yêu cầu gửi Sales.';
-  guestField.appendChild(guestHint);
+  guestField.append(guestLblRow, guestInput);
 
-  topGrid.append(salesField, guestField);
-
-  // v6.10.7 (T26-M02): Web-only CTV Self-Select Voucher / Direct Point-Redeem (max 1 per order)
+  // Voucher / Point-redeem selector (IMG_09 + T26-M02 + [5.1])
   let voucherSelect = null;
   let voucherSelectedNote = null;
   let voucherBox = null;
-  if (isCtvLoggedIn) {
+  const shouldRenderOfferSelector = isCompactServiceMode || opts.showOfferSelector === true;
+  if (shouldRenderOfferSelector) {
     voucherBox = doc.createElement('div');
-    voucherBox.className = 'tt-sbm-voucher-box';
+    voucherBox.className = 'tt-sbm-offer-block';
     voucherBox.dataset.ttSbm = 'ctv-voucher-box';
 
     const vHead = doc.createElement('div');
     vHead.className = 'tt-sbm-voucher-head';
     const vTitle = doc.createElement('span');
-    vTitle.className = 'tt-sbm-field';
-    vTitle.textContent = 'Áp dụng ưu đãi trên Web (1 voucher hoặc 1 mức đổi điểm)';
+    vTitle.className = 'tt-sbm-field-lbl';
+    vTitle.textContent = 'Ưu đãi';
     const vHelpBtn = doc.createElement('button');
     vHelpBtn.type = 'button';
     vHelpBtn.className = 'tt-sbm-help-btn';
@@ -1148,8 +1642,9 @@ export function openSharedBookingRequestModal(options = {}) {
     });
 
     voucherSelect = doc.createElement('select');
+    voucherSelect.className = 'tt-sbm-offer-select';
     voucherSelect.dataset.ttSbm = 'voucher-select';
-    voucherSelect.style.cssText = 'width:100%;box-sizing:border-box;border:1px solid #c6d7cf;border-radius:10px;padding:8px 10px;font:inherit;font-size:0.88rem;background:#fff;color:#162621';
+    voucherSelect.setAttribute('aria-label', 'Ưu đãi');
 
     const noneOpt = doc.createElement('option');
     noneOpt.value = '';
@@ -1171,26 +1666,28 @@ export function openSharedBookingRequestModal(options = {}) {
       voucherSelect.appendChild(vcGroup);
     }
 
-    const rdGroup = doc.createElement('optgroup');
-    rdGroup.label = `Đổi điểm trực tiếp (Khả dụng: ${usablePoints} điểm · 1 điểm = 1.000đ)`;
-    for (const tier of DIRECT_REDEEM_TIERS) {
-      const opt = doc.createElement('option');
-      opt.value = `redeem:${tier.points}`;
-      const lockedDebt = pointDebt > 0;
-      const notEnough = usablePoints < tier.points;
-      let suffix = '';
-      if (lockedDebt) suffix = ` [Khóa do công nợ ${pointDebt} điểm]`;
-      else if (notEnough) suffix = ` [Cần thêm ${tier.points - usablePoints} điểm]`;
-      opt.textContent = `Đổi ${tier.points} điểm -> Giảm ${formatVndPrice(tier.valueVnd)}${suffix}`;
-      if (lockedDebt || notEnough) opt.disabled = true;
-      rdGroup.appendChild(opt);
+    if (isCtvLoggedIn) {
+      const rdGroup = doc.createElement('optgroup');
+      rdGroup.label = `Đổi điểm trực tiếp (Khả dụng: ${usablePoints} điểm · 1 điểm = 1.000đ)`;
+      for (const tier of DIRECT_REDEEM_TIERS) {
+        const opt = doc.createElement('option');
+        opt.value = `redeem:${tier.points}`;
+        const lockedDebt = pointDebt > 0;
+        const notEnough = usablePoints < tier.points;
+        let suffix = '';
+        if (lockedDebt) suffix = ` [Khóa do công nợ ${pointDebt} điểm]`;
+        else if (notEnough) suffix = ` [Cần thêm ${tier.points - usablePoints} điểm]`;
+        opt.textContent = `Đổi ${tier.points} điểm -> Giảm ${formatVndPrice(tier.valueVnd)}${suffix}`;
+        if (lockedDebt || notEnough) opt.disabled = true;
+        rdGroup.appendChild(opt);
+      }
+      voucherSelect.appendChild(rdGroup);
     }
-    voucherSelect.appendChild(rdGroup);
 
     voucherSelectedNote = doc.createElement('p');
     voucherSelectedNote.className = 'tt-sbm-hint';
     voucherSelectedNote.dataset.ttSbm = 'voucher-selected-note';
-    voucherSelectedNote.textContent = 'Chỉ áp dụng khi bấm "Gửi trên Web"; đơn gửi qua Zalo không áp dụng ưu đãi.';
+    voucherSelectedNote.textContent = OFFER_WEB_ONLY_CAPTION;
 
     const syncVoucherChoice = () => {
       const val = String(voucherSelect.value || '').trim();
@@ -1207,8 +1704,6 @@ export function openSharedBookingRequestModal(options = {}) {
           state.appliedVoucherCode = found.code;
           state.appliedVoucherSourceType = found.sourceType;
           state.appliedVoucherValueVnd = found.valueVnd;
-          voucherSelectedNote.textContent = `Đã chọn voucher ${found.code} (-${formatVndPrice(found.valueVnd)}) cho đơn Web. Không cộng dồn, không áp khi gửi qua Zalo.`;
-          return;
         }
       } else if (val.startsWith('redeem:')) {
         const pts = Number(val.slice('redeem:'.length));
@@ -1216,27 +1711,38 @@ export function openSharedBookingRequestModal(options = {}) {
         if (tier && pointDebt === 0 && usablePoints >= tier.points) {
           state.directRedeemPoints = tier.points;
           state.directRedeemValueVnd = tier.valueVnd;
-          voucherSelectedNote.textContent = `Đã chọn đổi trực tiếp ${tier.points} điểm (-${formatVndPrice(tier.valueVnd)}) cho đơn Web. Không cộng dồn, không áp khi gửi qua Zalo.`;
-          return;
         }
       }
-      voucherSelectedNote.textContent = 'Chỉ áp dụng khi bấm "Gửi trên Web"; đơn gửi qua Zalo không áp dụng ưu đãi.';
+      voucherSelectedNote.textContent = OFFER_WEB_ONLY_CAPTION;
     };
     voucherSelect.addEventListener('change', syncVoucherChoice);
 
     voucherBox.append(vHead, vHelpPop, voucherSelect, voucherSelectedNote);
   }
 
-  // Editable Mail-Style Textarea
-  const textField = doc.createElement('label');
-  textField.className = 'tt-sbm-field';
-  textField.textContent = 'Nội dung gửi Sales';
-  const textarea = doc.createElement('textarea');
-  textarea.dataset.ttSbm = 'body-textarea';
-  textarea.maxLength = 4000;
-  textarea.placeholder = CTV_DIRECT_REQUEST_PLACEHOLDER;
-  textarea.value = state.bodyText;
-  textField.appendChild(textarea);
+  // Optional direct Sales Note (IMG_09: direct input, zero pink box)
+  let salesNoteInput = null;
+  let salesNoteField = null;
+  if (isCompactServiceMode) {
+    salesNoteField = doc.createElement('label');
+    salesNoteField.className = 'tt-sbm-field';
+    const noteLblRow = doc.createElement('span');
+    noteLblRow.className = 'tt-sbm-field-lbl';
+    const noteStrong = doc.createElement('span');
+    noteStrong.textContent = 'Ghi chú cho Sales';
+    const noteOptTag = doc.createElement('span');
+    noteOptTag.className = 'tt-sbm-opt-tag';
+    noteOptTag.textContent = '(tùy chọn)';
+    noteLblRow.append(noteStrong, noteOptTag);
+    salesNoteInput = doc.createElement('input');
+    salesNoteInput.type = 'text';
+    salesNoteInput.className = 'tt-sbm-note-input';
+    salesNoteInput.maxLength = 500;
+    salesNoteInput.value = state.salesNote;
+    salesNoteInput.placeholder = 'Nhập ghi chú...';
+    salesNoteInput.dataset.ttSbm = 'sales-note';
+    salesNoteField.append(noteLblRow, salesNoteInput);
+  }
 
   // Manual-Edit Mismatch Warning (non-blocking)
   const warnBox = doc.createElement('div');
@@ -1248,6 +1754,13 @@ export function openSharedBookingRequestModal(options = {}) {
   warnTextEl.textContent = MANUAL_EDIT_MISMATCH_WARNING;
   warnBox.append(makeSvgIcon(doc, 'warn'), warnTextEl);
 
+  // [5.1] Inline concise notice when offer is stripped on Email/Zalo
+  const offerStripNotice = doc.createElement('div');
+  offerStripNotice.className = 'tt-sbm-offer-notice';
+  offerStripNotice.dataset.ttSbm = 'offer-strip-notice';
+  offerStripNotice.setAttribute('role', 'status');
+  offerStripNotice.hidden = true;
+
   // Delivery Status Box
   const statusBox = doc.createElement('div');
   statusBox.className = 'tt-sbm-status';
@@ -1255,17 +1768,146 @@ export function openSharedBookingRequestModal(options = {}) {
   statusBox.setAttribute('role', 'status');
   statusBox.hidden = true;
 
-  if (voucherBox) {
-    body.append(topGrid, voucherBox, textField, warnBox, statusBox);
+  const getSelectedSalesRecord = () => {
+    const val = salesSelect.value;
+    if (!val || val === ADMIN_QUEUE_VALUE) {
+      return { email: '', name: 'Chờ Quản trị phân công', zaloPhone: '', phone: '', isAdminQueue: true };
+    }
+    const found = salesState.sales.find((s) => s.email === val);
+    return found ? { ...found, isAdminQueue: false } : { email: val, name: val, zaloPhone: '', phone: '', isAdminQueue: false };
+  };
+
+  let advancedSummaryEl = null;
+
+  if (isCompactServiceMode) {
+    // Upper section: Thông tin gửi Sales + Sao chép + Service Card(s) + Tổng tiền dự kiến
+    const infoHead = doc.createElement('div');
+    infoHead.className = 'tt-sbm-info-head';
+    const infoTitle = doc.createElement('span');
+    infoTitle.className = 'tt-sbm-info-title';
+    infoTitle.dataset.ttSbm = 'info-heading';
+    infoTitle.textContent = 'Thông tin gửi Sales';
+    infoHead.append(infoTitle, copyBtn);
+    body.appendChild(infoHead);
+
+    if (displayCards.length > 0) {
+      const summaryCard = doc.createElement('div');
+      summaryCard.className = 'tt-sbm-summary-card';
+      summaryCard.dataset.ttSbm = 'service-summary-card';
+
+      const svcList = doc.createElement('div');
+      svcList.className = 'tt-sbm-svc-list';
+      for (const item of displayCards) {
+        const cardItem = doc.createElement('div');
+        cardItem.className = 'tt-sbm-svc-item';
+        cardItem.dataset.ttSbm = 'service-item';
+
+        const catRow = doc.createElement('div');
+        catRow.className = 'tt-sbm-svc-cat';
+        catRow.append(makeSvgIcon(doc, 'building', 14), doc.createTextNode(item.categoryLabel));
+        cardItem.appendChild(catRow);
+
+        const nameEl = doc.createElement('div');
+        nameEl.className = 'tt-sbm-svc-name';
+        nameEl.textContent = item.title;
+        cardItem.appendChild(nameEl);
+
+        if (item.variant) {
+          const varEl = doc.createElement('div');
+          varEl.className = 'tt-sbm-svc-variant';
+          varEl.textContent = item.variant;
+          cardItem.appendChild(varEl);
+        }
+
+        const metaGrid = doc.createElement('div');
+        metaGrid.className = 'tt-sbm-svc-meta-grid';
+
+        const colDate = doc.createElement('div');
+        const colDateLbl = doc.createElement('div');
+        colDateLbl.className = 'tt-sbm-svc-meta-lbl';
+        colDateLbl.textContent = item.dateHeading;
+        const colDateVal = doc.createElement('div');
+        colDateVal.className = 'tt-sbm-svc-meta-val';
+        colDateVal.textContent = item.dateDisplay;
+        colDate.append(colDateLbl, colDateVal);
+
+        const colPax = doc.createElement('div');
+        const colPaxLbl = doc.createElement('div');
+        colPaxLbl.className = 'tt-sbm-svc-meta-lbl';
+        colPaxLbl.textContent = item.paxHeading;
+        const colPaxVal = doc.createElement('div');
+        colPaxVal.className = 'tt-sbm-svc-meta-val';
+        colPaxVal.textContent = item.paxDisplay;
+        colPax.append(colPaxLbl, colPaxVal);
+
+        metaGrid.append(colDate, colPax);
+        cardItem.appendChild(metaGrid);
+
+        if (displayCards.length > 1) {
+          const itemPriceRow = doc.createElement('div');
+          itemPriceRow.className = 'tt-sbm-svc-item-price';
+          const pLbl = doc.createElement('span');
+          pLbl.textContent = 'Tạm tính mục này';
+          const pVal = doc.createElement('strong');
+          pVal.textContent = item.priceDisplay;
+          itemPriceRow.append(pLbl, pVal);
+          cardItem.appendChild(itemPriceRow);
+        }
+
+        svcList.appendChild(cardItem);
+      }
+
+      const totalBar = doc.createElement('div');
+      totalBar.className = 'tt-sbm-total-bar';
+      totalBar.dataset.ttSbm = 'total-bar';
+      const totalLbl = doc.createElement('span');
+      totalLbl.className = 'tt-sbm-total-lbl';
+      totalLbl.textContent = 'Tổng tiền dự kiến';
+      const totalVal = doc.createElement('strong');
+      totalVal.className = 'tt-sbm-total-val';
+      totalVal.dataset.ttSbm = 'total-price';
+      totalVal.textContent = computeSummaryTotalDisplay(draft, displayCards);
+      totalBar.append(totalLbl, totalVal);
+
+      summaryCard.append(svcList, totalBar);
+      body.appendChild(summaryCard);
+    }
+
+    // Lower compact section: Tên khách -> Ưu đãi -> Ghi chú cho Sales
+    body.appendChild(guestField);
+    if (voucherBox) body.appendChild(voucherBox);
+    if (salesNoteField) body.appendChild(salesNoteField);
+
+    // Collapsed subtle options for switching Sales / inspecting raw text (preserves v6.11.8 & v6.8.29 contracts)
+    const advDetails = doc.createElement('details');
+    advDetails.className = 'tt-sbm-advanced';
+    advDetails.dataset.ttSbm = 'advanced-options';
+    advancedSummaryEl = doc.createElement('summary');
+    const initSalesRec = getSelectedSalesRecord();
+    advancedSummaryEl.textContent = `Sales tiếp nhận: ${initSalesRec.name} · Đổi Sales / sửa nội dung`;
+    const advBody = doc.createElement('div');
+    advBody.className = 'tt-sbm-advanced-body';
+    advBody.append(salesField, textField);
+    advDetails.append(advancedSummaryEl, advBody);
+    body.append(advDetails, warnBox, offerStripNotice, statusBox);
   } else {
-    body.append(topGrid, textField, warnBox, statusBox);
+    // Direct Góc làm việc mode: exact 3 visible inputs (salesSelect, guestInput, textarea)
+    const topGrid = doc.createElement('div');
+    topGrid.className = 'tt-sbm-grid';
+    topGrid.append(salesField, guestField);
+    const infoHead = doc.createElement('div');
+    infoHead.className = 'tt-sbm-info-head';
+    const infoTitle = doc.createElement('span');
+    infoTitle.className = 'tt-sbm-info-title';
+    infoTitle.dataset.ttSbm = 'info-heading';
+    infoTitle.textContent = 'Thông tin gửi Sales';
+    infoHead.append(infoTitle, copyBtn);
+    body.append(topGrid, infoHead, textField, warnBox, offerStripNotice, statusBox);
   }
 
-  // Footer with 3 delivery channel buttons
+  // Footer: Primary full-width Web CTA + 2-column Email/Zalo row + 1-line Hotline/Zalo OA (IMG_09)
   const footer = doc.createElement('div');
   footer.className = 'tt-sbm-footer';
-  const actionsRow = doc.createElement('div');
-  actionsRow.className = 'tt-sbm-actions';
 
   const makeChannelBtn = (channel, label, cls) => {
     const btn = doc.createElement('button');
@@ -1275,26 +1917,21 @@ export function openSharedBookingRequestModal(options = {}) {
     btn.dataset.channel = channel;
     const span = doc.createElement('span');
     span.textContent = label;
-    btn.append(makeSvgIcon(doc, channel), span);
+    btn.append(makeSvgIcon(doc, channel, 16), span);
     return btn;
   };
 
   const btnWeb = makeChannelBtn('web', CHANNEL_LABELS.web, 'tt-sbm-btn--web');
   const btnEmail = makeChannelBtn('email', CHANNEL_LABELS.email, 'tt-sbm-btn--email');
   const btnZalo = makeChannelBtn('zalo', CHANNEL_LABELS.zalo, 'tt-sbm-btn--zalo');
-  actionsRow.append(btnWeb, btnEmail, btnZalo);
 
-  const secondaryRow = doc.createElement('div');
-  secondaryRow.className = 'tt-sbm-secondary-row';
-  const idHint = doc.createElement('span');
-  idHint.className = 'tt-sbm-hint';
-  idHint.textContent = 'Cả 3 kênh dùng chung 1 Mã yêu cầu & đều bật chuông thông báo cho Sales.';
-  const copyBtn = doc.createElement('button');
-  copyBtn.type = 'button';
-  copyBtn.className = 'tt-sbm-copy-btn';
-  copyBtn.dataset.ttSbm = 'btn-copy';
-  copyBtn.textContent = 'Sao chép nội dung';
-  secondaryRow.append(idHint, copyBtn);
+  const primaryActions = doc.createElement('div');
+  primaryActions.className = 'tt-sbm-actions-primary';
+  primaryActions.appendChild(btnWeb);
+
+  const secondaryActions = doc.createElement('div');
+  secondaryActions.className = 'tt-sbm-actions-secondary';
+  secondaryActions.append(btnEmail, btnZalo);
 
   const hotlineCfg = getCompanyHotline(opts.directory || null);
   const zaloOaCfg = getCompanyZaloOa(opts.directory || null);
@@ -1303,7 +1940,8 @@ export function openSharedBookingRequestModal(options = {}) {
   hotlineRow.dataset.ttSbm = 'hotline-oa-row';
   const hotlineLabel = doc.createElement('span');
   hotlineLabel.className = 'tt-sbm-hotline-label';
-  hotlineLabel.textContent = `Hỗ trợ trực tiếp (${hotlineCfg.display}):`;
+  hotlineLabel.dataset.ttSbm = 'hotline-number';
+  hotlineLabel.textContent = hotlineCfg.display;
   const hotlineActions = doc.createElement('div');
   hotlineActions.className = 'tt-sbm-hotline-actions';
   const hotlineLink = doc.createElement('a');
@@ -1322,7 +1960,7 @@ export function openSharedBookingRequestModal(options = {}) {
   hotlineActions.append(hotlineLink, zaloOaLink);
   hotlineRow.append(hotlineLabel, hotlineActions);
 
-  footer.append(actionsRow, secondaryRow, hotlineRow);
+  footer.append(primaryActions, secondaryActions, hotlineRow);
   shell.append(header, body, footer);
   dialog.appendChild(shell);
 
@@ -1346,52 +1984,84 @@ export function openSharedBookingRequestModal(options = {}) {
     statusBox.textContent = normalizeBookingTextNfc(msg);
   };
 
+  const showOfferStripNotice = (msg) => {
+    const clean = normalizeBookingTextNfc(msg || '').trim();
+    state.lastOfferStripNotice = clean;
+    if (!clean) {
+      offerStripNotice.hidden = true;
+      offerStripNotice.textContent = '';
+      return;
+    }
+    offerStripNotice.hidden = false;
+    offerStripNotice.textContent = clean;
+  };
+
   const setButtonsDisabled = (flag) => {
     btnWeb.disabled = flag;
     btnEmail.disabled = flag;
     btnZalo.disabled = flag;
   };
 
-  const getSelectedSalesRecord = () => {
-    const val = salesSelect.value;
-    if (!val || val === ADMIN_QUEUE_VALUE) {
-      return { email: '', name: 'Chờ Quản trị phân công', zaloPhone: '', phone: '', isAdminQueue: true };
+  const hasSelectedOffer = () => Boolean(state.appliedVoucherCode || state.directRedeemPoints > 0);
+
+  const getSelectedWebOfferLabel = () => {
+    if (state.appliedVoucherCode) {
+      const valTxt = state.appliedVoucherValueVnd > 0 ? ` (-${formatVndPrice(state.appliedVoucherValueVnd)})` : '';
+      return `Voucher ${state.appliedVoucherCode}${valTxt}`;
     }
-    const found = salesState.sales.find((s) => s.email === val);
-    return found ? { ...found, isAdminQueue: false } : { email: val, name: val, zaloPhone: '', phone: '', isAdminQueue: false };
+    if (state.directRedeemPoints > 0) {
+      return `Đổi ${state.directRedeemPoints} điểm (-${formatVndPrice(state.directRedeemValueVnd)})`;
+    }
+    return '';
   };
 
-  const buildStandardOutgoingText = (rawBody, salesRec, cleanGuest) => {
+  const buildStandardOutgoingText = (rawBody, salesRec, cleanGuest, { channel = 'copy', cleanNote = '' } = {}) => {
+    const isWeb = channel === 'web';
+    const sanitizedBody = isWeb
+      ? stripNetPriceLinesFromBookingText(rawBody)
+      : stripOfferLinesFromBookingText(stripNetPriceLinesFromBookingText(rawBody), state.appliedVoucherCode);
+    const webOfferLabel = (isWeb && isCtvLoggedIn) ? getSelectedWebOfferLabel() : '';
     return buildCtvRequestStandardText({
-      bodyText: rawBody,
+      bodyText: sanitizedBody,
       requestId: state.requestId,
       ctvName: normalizeBookingTextNfc(opts.ctvName || opts.name || '').trim(),
       ctvCode: String(opts.ctvCode || '').trim(),
       ctvPhone: String(opts.phone || opts.ctvPhone || '').trim(),
       salesLabel: salesRec?.name || '',
       guestName: cleanGuest,
+      salesNote: cleanNote,
       quoteCode: draft.quoteCode,
-      cartLines: draft.cartLines
+      cartLines: draft.cartLines,
+      webOfferLabel
     });
   };
 
   const buildPayloadForChannel = (channel) => {
-    const cleanBody = stripNetPriceLinesFromBookingText(textarea.value);
+    const isWeb = channel === 'web';
+    const rawCleanBody = stripNetPriceLinesFromBookingText(textarea.value);
+    const cleanBody = isWeb
+      ? rawCleanBody
+      : stripOfferLinesFromBookingText(rawCleanBody, state.appliedVoucherCode);
     const salesRec = getSelectedSalesRecord();
     const cleanGuest = stripNetPriceLinesFromBookingText(guestInput.value).replace(/\r?\n/g, ' ').trim();
+    const cleanNote = salesNoteInput
+      ? stripNetPriceLinesFromBookingText(salesNoteInput.value).replace(/\r?\n/g, ' ').trim()
+      : '';
     const mismatch = draft.directCornerMode
       ? { diverged: false, reasons: [] }
       : detectManualEditMismatch(cleanBody, draft.structuredSnapshot);
     state.manualEditDiverged = mismatch.diverged;
     state.mismatchReasons = mismatch.reasons;
-    const standardBodyText = buildStandardOutgoingText(cleanBody, salesRec, cleanGuest);
+    const standardBodyText = buildStandardOutgoingText(cleanBody, salesRec, cleanGuest, { channel, cleanNote });
 
-    const canAttachWebVoucher = channel === 'web' && isCtvLoggedIn;
+    const offerSelectedNow = hasSelectedOffer();
+    const canAttachWebVoucher = isWeb && isCtvLoggedIn && offerSelectedNow;
     const appliedVoucherCode = canAttachWebVoucher ? state.appliedVoucherCode : '';
     const appliedVoucherSourceType = canAttachWebVoucher ? state.appliedVoucherSourceType : '';
     const appliedVoucherValueVnd = canAttachWebVoucher ? state.appliedVoucherValueVnd : 0;
     const directRedeemPoints = canAttachWebVoucher ? state.directRedeemPoints : 0;
     const directRedeemValueVnd = canAttachWebVoucher ? state.directRedeemValueVnd : 0;
+    const offerStrippedForNonWebChannel = !isWeb && offerSelectedNow;
 
     return {
       intent: opts.intent || opts.requestKind || 'CONFIRM_BOOKING',
@@ -1421,6 +2091,7 @@ export function openSharedBookingRequestModal(options = {}) {
       children: Number(opts.children || 0) || 0,
       childAges: opts.childAges || opts.childrenAges || '',
       guestName: cleanGuest,
+      salesNote: cleanNote,
       name: normalizeBookingTextNfc(opts.name || opts.ctvName || cleanGuest || '').trim(),
       ctvUid: String(opts.ctvUid || '').trim(),
       ctvCode: String(opts.ctvCode || '').trim(),
@@ -1438,6 +2109,7 @@ export function openSharedBookingRequestModal(options = {}) {
       directRedeemPoints,
       directRedeemValueVnd,
       ctvWebVoucherSelfSelected: Boolean(appliedVoucherCode || directRedeemPoints > 0),
+      offerStrippedForNonWebChannel,
       manualEditDiverged: mismatch.diverged,
       structuredSnapshot: draft.structuredSnapshot,
       summary: cleanBody,
@@ -1471,9 +2143,28 @@ export function openSharedBookingRequestModal(options = {}) {
 
     const payload = buildPayloadForChannel(channel);
     const salesRec = getSelectedSalesRecord();
+    const offerStripped = payload.offerStrippedForNonWebChannel === true;
+    const stripNoticeText = offerStripped
+      ? (channel === 'email' ? OFFER_STRIPPED_EMAIL_NOTICE : OFFER_STRIPPED_ZALO_NOTICE)
+      : '';
+    showOfferStripNotice(stripNoticeText);
+
     let result = null;
 
     try {
+      // [5.1] STRICT GUARD: Hold/deduct offer callback may ONLY fire on Web channel, NEVER on Email or Zalo!
+      if (channel === 'web' && payload.ctvWebVoucherSelfSelected && typeof opts.onHoldOffer === 'function') {
+        await opts.onHoldOffer({
+          requestId: state.requestId,
+          channel: 'web',
+          appliedVoucherCode: payload.appliedVoucherCode,
+          appliedVoucherSourceType: payload.appliedVoucherSourceType,
+          appliedVoucherValueVnd: payload.appliedVoucherValueVnd,
+          directRedeemPoints: payload.directRedeemPoints,
+          directRedeemValueVnd: payload.directRedeemValueVnd
+        });
+      }
+
       if (typeof opts.onSubmit === 'function') {
         const customRes = await opts.onSubmit(payload);
         result = customRes && typeof customRes === 'object'
@@ -1508,28 +2199,33 @@ export function openSharedBookingRequestModal(options = {}) {
         state.requestId = String(result.requestId);
         state.idempotencyKey = state.requestId;
         dialog.dataset.requestId = state.requestId;
-        reqBadge.textContent = `Mã YC: ${state.requestId}`;
+        reqBadge.textContent = `Mã yêu cầu: ${state.requestId}`;
       }
       if (!state.channelsDispatched.includes(channel)) {
         state.channelsDispatched.push(channel);
       }
+      result.offerStripped = offerStripped;
+      result.offerStripNotice = stripNoticeText;
       state.lastResponse = result;
 
       if (channel === 'web') {
-        showStatus(`Đã gửi yêu cầu trên Web & bật chuông Sales · Mã YC: ${state.requestId}`, 'ok');
+        showStatus(`Đã gửi yêu cầu trên Web & bật chuông Sales · Mã yêu cầu: ${state.requestId}`, 'ok');
       } else if (channel === 'email') {
         const emailSent = Boolean(result?.emailDelivery?.sent ?? result?.emailSent);
         const emailReason = String(result?.emailDelivery?.reason || result?.emailReason || '').trim();
         if (emailSent) {
-          showStatus(`Đã gửi Email cho Sales & bật chuông thông báo · Mã YC: ${state.requestId}`, 'ok');
+          showStatus(`Đã gửi Email cho Sales & bật chuông thông báo · Mã yêu cầu: ${state.requestId}`, 'ok');
         } else {
           showStatus(
-            `Đã tạo mã YC ${state.requestId} & bật chuông Sales (Email chưa gửi được${emailReason ? `: ${emailReason}` : ''}).`,
+            `Đã tạo mã yêu cầu ${state.requestId} & bật chuông Sales (Email chưa gửi được${emailReason ? `: ${emailReason}` : ''}).`,
             'warn'
           );
         }
       } else if (channel === 'zalo') {
-        const zaloText = buildStandardOutgoingText(payload.bodyText, salesRec, payload.guestName);
+        const zaloText = buildStandardOutgoingText(payload.bodyText, salesRec, payload.guestName, {
+          channel: 'zalo',
+          cleanNote: payload.salesNote
+        });
         const copied = await copyTextSafe(zaloText);
         const zaloUrl = buildZaloDeepLink(salesRec);
         if (typeof opts.openUrl === 'function') {
@@ -1541,7 +2237,7 @@ export function openSharedBookingRequestModal(options = {}) {
         result.copiedText = copied;
         result.zaloDeliveryStatus = 'opened_client_handoff';
         showStatus(
-          `${ZALO_HANDOFF_HONEST_STATUS} (Mã YC: ${state.requestId}${copied ? ', đã sao chép nội dung' : ''})`,
+          `${ZALO_HANDOFF_HONEST_STATUS} (Mã yêu cầu: ${state.requestId}${copied ? ', đã sao chép nội dung' : ''})`,
           'warn'
         );
       }
@@ -1561,6 +2257,10 @@ export function openSharedBookingRequestModal(options = {}) {
 
   salesSelect.addEventListener('change', () => {
     state.selectedSalesEmail = salesSelect.value;
+    if (advancedSummaryEl) {
+      const rec = getSelectedSalesRecord();
+      advancedSummaryEl.textContent = `Sales tiếp nhận: ${rec.name} · Đổi Sales / sửa nội dung`;
+    }
   });
 
   guestInput.addEventListener('input', () => {
@@ -1572,6 +2272,16 @@ export function openSharedBookingRequestModal(options = {}) {
       updateMismatchUi();
     }
   });
+
+  if (salesNoteInput) {
+    salesNoteInput.addEventListener('input', () => {
+      state.salesNote = normalizeBookingTextNfc(salesNoteInput.value).trim();
+      const synced = syncSalesNoteInBookingText(textarea.value, state.salesNote);
+      textarea.value = synced;
+      state.bodyText = synced;
+      updateMismatchUi();
+    });
+  }
 
   textarea.addEventListener('input', () => {
     state.bodyText = normalizeBookingTextNfc(textarea.value);
@@ -1589,11 +2299,17 @@ export function openSharedBookingRequestModal(options = {}) {
     }
     const salesRec = getSelectedSalesRecord();
     const cleanGuest = stripNetPriceLinesFromBookingText(guestInput.value).replace(/\r?\n/g, ' ').trim();
-    const formatted = buildStandardOutgoingText(textarea.value, salesRec, cleanGuest);
+    const cleanNote = salesNoteInput
+      ? stripNetPriceLinesFromBookingText(salesNoteInput.value).replace(/\r?\n/g, ' ').trim()
+      : '';
+    const formatted = buildStandardOutgoingText(textarea.value, salesRec, cleanGuest, {
+      channel: 'copy',
+      cleanNote
+    });
     const ok = await copyTextSafe(formatted);
     showStatus(
       ok
-        ? 'Đã sao chép nội dung chuẩn (chưa gửi hệ thống — bấm Gửi trên Web/Email/Zalo để ghi nhận yêu cầu).'
+        ? 'Đã sao chép nội dung chuẩn (chưa tạo yêu cầu — bấm gửi để ghi nhận hệ thống).'
         : 'Không thể sao chép tự động — vui lòng bôi đen nội dung ở trên.',
       ok ? 'ok' : 'warn'
     );
@@ -1639,6 +2355,11 @@ export function openSharedBookingRequestModal(options = {}) {
     setGuestName: (name) => {
       guestInput.value = String(name ?? '');
       guestInput.dispatchEvent(new Event('input', { bubbles: true }));
+    },
+    setSalesNote: (note) => {
+      if (!salesNoteInput) return;
+      salesNoteInput.value = String(note ?? '');
+      salesNoteInput.dispatchEvent(new Event('input', { bubbles: true }));
     },
     setBodyText: (txt) => {
       textarea.value = String(txt ?? '');
