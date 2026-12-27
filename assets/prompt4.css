@@ -1420,10 +1420,11 @@ body.prompt4.auth-locked > main{display:none!important}
 .tt-qd-row .action{min-height:30px;padding:.18rem .58rem;font-size:.79rem;text-decoration:none}
 .tt-contact-search-wrap{margin:.65rem 0}
 .tt-contact-search-wrap input{width:100%}
-.tt-contact-list{display:grid;gap:.45rem;max-height:46vh;overflow:auto;padding-right:.15rem}
+.tt-contact-list{display:grid;gap:.45rem;max-height:54vh;overflow-y:auto;overflow-x:hidden;padding-right:.15rem}
 .tt-contact-row{
-  display:flex;align-items:center;justify-content:space-between;gap:.65rem;
-  padding:.58rem .72rem;border-radius:.68rem;border:1px solid var(--tt-border);background:#fff;
+  display:flex;align-items:center;justify-content:space-between;gap:.5rem;
+  min-height:58px;padding:.45rem .65rem;border-radius:.72rem;border:1px solid #e2ece7;background:#fff;
+  box-sizing:border-box;max-width:100%;
 }
 .tt-contact-info{min-width:0}
 .tt-contact-info strong{display:block;font-size:.92rem;color:var(--tt-ink)}
@@ -1431,13 +1432,94 @@ body.prompt4.auth-locked > main{display:none!important}
 .tt-contact-acts{display:flex;align-items:center;gap:.38rem;flex:none}
 .tt-zalo-btn,.tt-call-btn{min-height:36px!important;padding:.28rem .72rem!important;font-size:.83rem!important;text-decoration:none!important}
 
+/* v6.11.8 (T28-M04) Unified Compact Directory Component (IMG_08 layout) */
+.tt-dir-host{display:grid;gap:.65rem;width:100%;min-width:0;overflow-x:hidden}
+.tt-dir-group{display:grid;gap:.35rem;min-width:0}
+.tt-dir-group-title{
+  margin:0;padding:.28rem .6rem;border-radius:.45rem;
+  background:#f1f7f4;border-left:3px solid #163a32;
+  font-size:.73rem;font-weight:800;letter-spacing:.04em;color:#163a32;text-transform:uppercase;
+}
+.tt-dir-group[data-dir-group="back_office"] .tt-dir-group-title{
+  background:#f3f5f7;border-left-color:#5b6b7a;color:#41505e;
+}
+.tt-dir-list{display:grid;gap:.36rem;min-width:0}
+.tt-dir-row{
+  display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:.5rem;
+  min-height:58px;padding:.42rem .6rem;border-radius:.72rem;
+  border:1px solid #e2ebe7;background:#ffffff;
+  box-shadow:0 1px 2px rgba(15,36,30,.04);
+  box-sizing:border-box;width:100%;max-width:100%;min-width:0;
+}
+.tt-dir-info{
+  display:flex;flex-direction:column;justify-content:center;gap:1px;
+  flex:1 1 auto;min-width:0;overflow:hidden;
+}
+.tt-dir-name{
+  font-size:.89rem;font-weight:750;line-height:1.22;color:#142823;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.tt-dir-role{
+  font-size:.74rem;font-weight:500;line-height:1.22;color:#5d6f69;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.tt-dir-phone{
+  font-size:.74rem;font-weight:650;line-height:1.22;color:#1f4b40;
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.tt-dir-acts{
+  display:flex;align-items:center;justify-content:flex-end;gap:5px;
+  flex:0 0 auto;
+}
+.tt-dir-act{
+  display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  min-width:44px;min-height:44px;padding:4px 6px;border-radius:11px;
+  text-decoration:none!important;box-sizing:border-box;
+  border:1px solid #d5e6df;background:#eef7f3;color:#165241;
+  box-shadow:0 1px 3px rgba(18,51,43,.07);
+  transition:transform .12s ease,box-shadow .12s ease,background-color .12s ease;
+}
+.tt-dir-act:hover{transform:translateY(-1px);box-shadow:0 3px 7px rgba(18,51,43,.12)}
+.tt-dir-act:active{transform:translateY(0)}
+.tt-dir-act-call{
+  background:#ecf8f2;border-color:#c9e6d8;color:#145a43;
+}
+.tt-dir-act-zalo{
+  background:#eaf3ff;border-color:#c4ddff;color:#0068ff;
+  box-shadow:0 1px 3px rgba(0,104,255,.09);
+}
+.tt-dir-act-email{
+  background:#f1f6f5;border-color:#d4e2df;color:#2b4d46;
+}
+.tt-dir-act-ico{
+  display:inline-flex;align-items:center;justify-content:center;line-height:0;
+}
+.tt-dir-act-ico svg{width:16px;height:16px;display:block}
+.tt-dir-act-lbl{
+  font-size:.64rem;font-weight:700;line-height:1;letter-spacing:.01em;white-space:nowrap;
+}
+.tt-dir-move-btn{
+  display:inline-flex;align-items:center;justify-content:center;
+  min-width:30px;min-height:34px;padding:0 5px;border-radius:8px;
+  border:1px solid #cbd9d2;background:#f7faf8;color:#1c3d35;
+  font-size:.78rem;font-weight:700;cursor:pointer;
+}
+.tt-dir-move-btn:disabled{opacity:.38;cursor:not-allowed}
+.tt-dir-empty{padding:.85rem;text-align:center;font-size:.88rem;color:#5d6f69}
+
 @media(max-width:650px){
   .tt-company-strip-inner{font-size:.76rem;gap:.25rem .45rem}
   .tt-cs-dir-btn{margin-left:0}
   .tt-sticky-backbar{top:58px}
-  .tt-contact-row{flex-direction:column;align-items:flex-start}
-  .tt-contact-acts{width:100%}
-  .tt-zalo-btn,.tt-call-btn{flex:1;justify-content:center}
+  .tt-contact-row,.tt-dir-row{
+    flex-direction:row;align-items:center;gap:.4rem;
+    min-height:58px;padding:.38rem .5rem;
+  }
+  .tt-dir-name{font-size:.84rem}
+  .tt-dir-role,.tt-dir-phone{font-size:.72rem}
+  .tt-dir-acts{gap:4px}
+  .tt-dir-act{min-width:44px;min-height:44px;padding:3px 4px;border-radius:10px}
   .tt-album-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 

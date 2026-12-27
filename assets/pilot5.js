@@ -1,7 +1,8 @@
 import {RequestClient,requestConfig,requestIdOk} from '../src/RequestClient.js';
 import {DemoWorkflowClient} from '../src/DemoWorkflowAdapter.js';
 import {enablePush} from '../src/PushManager.js';
-import {FirestoreCatalog,SUPER_ADMIN_EMAIL,STAFF_ROLE_LABELS,AUTH_APPROVAL_STATUS,isCtvAccountApproved,canUnlockCtvVault,defaultAdminPermissions,DEFAULT_COMPANY_DIRECTORY,getPortalStaffDirectoryV68,computeRoomNights} from '../src/FirestoreCatalog.js';
+import {FirestoreCatalog,SUPER_ADMIN_EMAIL,STAFF_ROLE_LABELS,AUTH_APPROVAL_STATUS,isCtvAccountApproved,canUnlockCtvVault,defaultAdminPermissions,DEFAULT_COMPANY_DIRECTORY,computeRoomNights} from '../src/FirestoreCatalog.js';
+import {normalizeDirectoryStaffList} from '../src/utils/StaffDirectoryRules.js';
 import {renderCtvDashboard} from '../src/views/CtvDashboard.js';
 import {renderSalesDashboard} from '../src/views/SalesDashboard.js';
 import {renderAdminDashboard} from '../src/views/AdminDashboard.js';
@@ -1236,12 +1237,10 @@ export function syncPilotBannerCssOffset(doc=globalThis.document){
 
 function getPilotSampleSalesOptions(){
  try{
-  const list=getPortalStaffDirectoryV68(DEFAULT_COMPANY_DIRECTORY.staff||[]);
+  const list=normalizeDirectoryStaffList(DEFAULT_COMPANY_DIRECTORY.staff||[],{includeInactive:false,ensureVerifiedActiveStaff:true});
   return list.filter(s=>
    Boolean(s?.email)
-   &&s.active!==false
-   &&!s.departed
-   &&s.portalGroupKey==='sales'
+   &&s.groupKey==='sales_product'
   );
  }catch(_){
   return [];
@@ -3079,12 +3078,10 @@ export async function initP5(opts={}){
  const clearClientRequestId=(fpKey)=>{try{sessionStorage.removeItem(fpKey);}catch{}};
  const getSalesDirectoryList=()=>{
   const staff=context?.directory?.staff||DEFAULT_COMPANY_DIRECTORY.staff||[];
-  return getPortalStaffDirectoryV68(staff).filter(s=>
+  return normalizeDirectoryStaffList(staff,{includeInactive:false,ensureVerifiedActiveStaff:true}).filter(s=>
    Boolean(s?.email)
-   &&s.active!==false
-   &&!s.departed
    &&s.acceptingOrders!==false
-   &&(s.portalGroupKey==='sales'||s.acceptingOrders===true)
+   &&(s.groupKey==='sales_product'||s.acceptingOrders===true)
   );
  };
  const syncContactSummaryUi=(form,contact)=>{
@@ -3116,8 +3113,9 @@ export async function initP5(opts={}){
   const opts=[make('option',defaultLabel)];
   opts[0].value='';
   for(const s of getSalesDirectoryList()){
-   const branchLabel=String(s.branch||s.office||s.area||'').trim();
-   const label=s.name+(s.role?' — '+s.role:'')+(branchLabel?' ('+branchLabel+')':'');
+   const branchLabel=String(s.branchShort||s.branch||s.office||s.area||'').trim();
+   const roleLabel=String(s.roleDisplay||s.role||'').trim();
+   const label=s.name+(roleLabel?' — '+roleLabel:'')+(branchLabel&&!roleLabel.includes(branchLabel)?' ('+branchLabel+')':'');
    const opt=make('option',label);
    opt.value=String(s.email).trim().toLowerCase();
    opts.push(opt);
