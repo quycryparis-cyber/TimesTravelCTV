@@ -660,6 +660,12 @@ test('v6.11.8 #7 [7/7 Verifier R1 Regression]: sanitizeCtvAllotmentExport preser
   assert.equal(cards[0].roomGroups[0].nights.length, 1, 'Duplicate night rows must be deduplicated');
   assert.equal(cards[0].roomGroups[0].nights[0].ctvPriceVnd, 3500000, 'Merged night row must retain valid ctvPriceVnd');
   assert.equal(normalizeAllotmentOccasion('Khác').occasionLabel, 'Khác');
+
+  // Verify BenchmarkHub.drawFunds merges bundle.visibility using vis.found (not dead matchedDocId)
+  const bhSrc = fs.readFileSync(__pRepo('src', 'views', 'BenchmarkHub.js'), 'utf8');
+  assert.match(bhSrc, /resolveAllotmentVisibilityEntry\(f,\s*visMap,\s*rawFunds\)/);
+  assert.match(bhSrc, /if\s*\(!vis\s*\|\|\s*!vis\.found\)/);
+  assert.equal(/matchedDocId/.test(bhSrc), false, 'BenchmarkHub must never check nonexistent vis.matchedDocId');
 });
 
 test('v6.11.8 #7 [6/6]: portal.css styles room group heading in terracotta #A35338 & zero emoji across owned files', () => {

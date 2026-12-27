@@ -3944,7 +3944,7 @@ export function createBenchmarkHub(host, opts) {
 
       const mergedFunds = rawFunds.map((f) => {
         const vis = resolveAllotmentVisibilityEntry(f, visMap, rawFunds);
-        if (!vis || !vis.matchedDocId) return { ...f };
+        if (!vis || !vis.found) return { ...f };
         const effectiveOcc = vis.occasionLabel ? vis.occasionLabel : (f.occasionLabel || f.occasion || '');
         return {
           ...f,
