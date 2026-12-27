@@ -36,8 +36,27 @@ const HSP_CSS = `
 }
 .tt-hsp-item:hover, .tt-hsp-item.is-active { background: #f1f5f9; }
 .tt-hsp-item.is-selected { background: #ecfdf5; color: #064e3b; font-weight: 600; }
+.tt-hsp-item-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tt-hsp-item-code {
+  font-size: 0.72rem; font-weight: 700; color: #163A32; background: #E8F2EE;
+  border: 1px solid #C6DDD3; border-radius: 999px; padding: 1px 7px; flex-shrink: 0;
+}
 .tt-hsp-item-region { font-size: 0.76rem; color: #64748b; font-weight: 400; }
 .tt-hsp-empty { padding: 10px; text-align: center; font-size: 0.84rem; color: #64748b; }
+.tt-hsp-combo-box { position: relative; display: flex; align-items: center; width: 100%; }
+.tt-hsp-combo-input {
+  width: 100%; min-height: 40px; padding: 7px 32px 7px 11px; border: 1px solid #C5D3CC;
+  border-radius: 10px; background: #ffffff; color: #0f172a; font: inherit; font-size: 0.9rem;
+  font-weight: 600; box-sizing: border-box;
+}
+.tt-hsp-combo-input:focus { outline: 2px solid #163A32; outline-offset: 1px; border-color: #163A32; }
+.tt-hsp-combo-toggle {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 28px; height: 28px; border: 0; background: transparent; color: #64748b;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  border-radius: 6px; padding: 0;
+}
+.tt-hsp-combo-toggle:hover { background: #f1f5f9; color: #0f172a; }
 `;
 
 export function ensureHotelSearchPickerStyles(doc = globalThis.document) {
@@ -74,30 +93,85 @@ export function resolveHotelRegionLabel(hotel) {
   return parts.join(', ');
 }
 
+export function resolveHotelSupplierCode(hotel) {
+  if (!hotel || typeof hotel !== 'object') return '';
+  return String(
+    hotel.supplierCode
+    || hotel.nccCode
+    || hotel.hotelCode
+    || hotel.shortCode
+    || hotel.code
+    || ''
+  ).trim();
+}
+
+export function resolveHotelDisplayName(hotel) {
+  if (!hotel || typeof hotel !== 'object') return '';
+  return String(
+    hotel.fullHotelName
+    || hotel.hotelName
+    || hotel.name
+    || hotel.title
+    || hotel.id
+    || ''
+  ).trim();
+}
+
 export function formatHotelOptionLabel(hotel) {
   if (!hotel || typeof hotel !== 'object') return '';
-  const name = String(hotel.hotelName || hotel.name || hotel.title || hotel.id || '').trim();
+  const name = resolveHotelDisplayName(hotel);
   const region = resolveHotelRegionLabel(hotel);
   return region ? `${name} · ${region}` : name;
 }
 
+function buildHotelAcronym(normText) {
+  return String(normText || '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w[0])
+    .join('');
+}
+
 export function filterHotelsByQuery(hotels = [], query = '') {
-  const list = Array.isArray(hotels) ? hotels.filter((h) => h && (h.id || h.hotelId)) : [];
+  const list = Array.isArray(hotels)
+    ? hotels.filter((h) => h && (h.id || h.hotelId || h.code || h.supplierCode || h.hotelName || h.fullHotelName || h.name))
+    : [];
   const normQ = normalizeHotelSearchText(query);
   if (!normQ) return list;
+  const compactQ = normQ.replace(/\s+/g, '');
   const tokens = normQ.split(/\s+/).filter(Boolean);
   const scored = [];
   for (const h of list) {
-    const name = String(h.hotelName || h.name || h.title || '');
+    const name = resolveHotelDisplayName(h);
+    const shortName = String(h.hotelName || h.shortName || h.brand || '').trim();
     const region = resolveHotelRegionLabel(h);
     const area = String(h.area || '');
+    const address = String(h.address || '');
+    const code = resolveHotelSupplierCode(h);
+    const idStr = String(h.id || h.hotelId || '');
     const gid = String(h.gid || '');
-    const hayName = normalizeHotelSearchText(name);
-    const hayFull = normalizeHotelSearchText(`${name} ${region} ${area} ${h.tabName || ''} ${gid}`);
-    if (!tokens.every((tk) => hayFull.includes(tk))) continue;
+    const aliases = Array.isArray(h.aliases)
+      ? h.aliases.join(' ')
+      : String(h.aliases || h.keywords || h.tags || '');
+    const hayName = normalizeHotelSearchText(`${name} ${shortName}`);
+    const hayCode = normalizeHotelSearchText(`${code} ${gid} ${idStr}`);
+    const hayAliases = normalizeHotelSearchText(aliases);
+    const acronym = buildHotelAcronym(normalizeHotelSearchText(name));
+    const shortAcronym = buildHotelAcronym(normalizeHotelSearchText(shortName));
+    const hayFull = `${hayName} ${hayCode} ${hayAliases} ${normalizeHotelSearchText(`${region} ${area} ${address} ${h.tabName || ''}`)} ${acronym} ${shortAcronym}`;
+
+    const tokenMatch = tokens.every((tk) => hayFull.includes(tk));
+    const acronymMatch = compactQ.length >= 2 && (acronym.startsWith(compactQ) || shortAcronym.startsWith(compactQ));
+    if (!tokenMatch && !acronymMatch) continue;
+
     let score = 0;
-    if (hayName.startsWith(normQ)) score += 30;
+    const normCode = normalizeHotelSearchText(code);
+    if (normCode && normCode === normQ) score += 60;
+    else if (normCode && normCode.startsWith(normQ)) score += 45;
+    if (hayName.startsWith(normQ)) score += 35;
+    else if (hayName.split(/\s+/).some((w) => w.startsWith(normQ))) score += 28;
     else if (hayName.includes(normQ)) score += 20;
+    if (acronymMatch || (hayAliases && hayAliases.includes(normQ))) score += 18;
     if (normalizeHotelSearchText(region).includes(normQ)) score += 12;
     scored.push({ h, score, name });
   }
@@ -108,10 +182,14 @@ export function filterHotelsByQuery(hotels = [], query = '') {
 export function mountHotelSearchPicker(container, {
   hotels = [],
   value = '',
+  initialText = '',
+  mode = 'select',
   emptyLabel = 'Không gắn khách sạn',
   placeholder = 'Gõ tên khách sạn hoặc khu vực (có dấu / không dấu)...',
   ariaLabel = 'Chọn khách sạn gắn vào banner',
-  onChange = null
+  inputAttrs = null,
+  onChange = null,
+  onTextInput = null
 } = {}) {
   const doc = container?.ownerDocument || globalThis.document;
   if (!container || !doc) throw new Error('HOTEL_PICKER_CONTAINER_REQUIRED');
@@ -121,56 +199,105 @@ export function mountHotelSearchPicker(container, {
   let currentVal = String(value || '');
   let isOpen = false;
   let activeIdx = 0;
+  const isCombobox = mode === 'combobox';
 
   const wrap = doc.createElement('div');
   wrap.className = 'tt-hsp-wrap';
   wrap.setAttribute('data-tt-hotel-picker', '1');
+  if (isCombobox) wrap.setAttribute('data-tt-hotel-picker-mode', 'combobox');
 
   const hiddenInput = doc.createElement('input');
   hiddenInput.type = 'hidden';
   hiddenInput.className = 'tt-hsp-value';
   hiddenInput.value = currentVal;
 
-  const trigger = doc.createElement('button');
-  trigger.type = 'button';
-  trigger.className = 'tt-hsp-trigger';
-  trigger.setAttribute('aria-haspopup', 'listbox');
-  trigger.setAttribute('aria-expanded', 'false');
-  trigger.setAttribute('aria-label', ariaLabel);
+  function getHotelId(h) {
+    return String(h?.id || h?.hotelId || resolveHotelSupplierCode(h) || '');
+  }
 
-  const triggerLabel = doc.createElement('span');
-  triggerLabel.className = 'tt-hsp-trigger-label';
-  const triggerCaret = doc.createElement('span');
-  triggerCaret.className = 'tt-hsp-trigger-caret';
-  triggerCaret.setAttribute('aria-hidden', 'true');
-  triggerCaret.innerHTML = '<svg width="10" height="6" viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1l4 4 4-4"/></svg>';
-  trigger.append(triggerLabel, triggerCaret);
+  let trigger = null;
+  let triggerLabel = null;
+  let comboInput = null;
+  let comboToggleBtn = null;
 
   const dropdown = doc.createElement('div');
   dropdown.className = 'tt-hsp-dropdown';
   dropdown.hidden = true;
 
-  const searchInput = doc.createElement('input');
-  searchInput.type = 'search';
-  searchInput.className = 'tt-hsp-search';
-  searchInput.placeholder = placeholder;
-  searchInput.autocomplete = 'off';
-  searchInput.setAttribute('aria-label', placeholder);
+  let searchInput = null;
+
+  if (isCombobox) {
+    const comboBox = doc.createElement('div');
+    comboBox.className = 'tt-hsp-combo-box';
+
+    comboInput = doc.createElement('input');
+    comboInput.type = 'text';
+    comboInput.className = 'tt-hsp-combo-input';
+    comboInput.placeholder = placeholder;
+    comboInput.autocomplete = 'off';
+    comboInput.setAttribute('role', 'combobox');
+    comboInput.setAttribute('aria-autocomplete', 'list');
+    comboInput.setAttribute('aria-expanded', 'false');
+    comboInput.setAttribute('aria-label', ariaLabel);
+    if (inputAttrs && typeof inputAttrs === 'object') {
+      for (const [k, v] of Object.entries(inputAttrs)) {
+        if (v !== undefined && v !== null) comboInput.setAttribute(k, String(v));
+      }
+    }
+    const initFound = currentVal ? allHotels.find((h) => getHotelId(h) === currentVal) : null;
+    comboInput.value = String(initialText || (initFound ? resolveHotelDisplayName(initFound) : ''));
+
+    comboToggleBtn = doc.createElement('button');
+    comboToggleBtn.type = 'button';
+    comboToggleBtn.className = 'tt-hsp-combo-toggle';
+    comboToggleBtn.setAttribute('aria-label', 'Mở danh sách khách sạn');
+    comboToggleBtn.innerHTML = '<svg width="12" height="7" viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1l4 4 4-4"/></svg>';
+
+    comboBox.append(comboInput, comboToggleBtn);
+    searchInput = comboInput;
+    wrap.append(hiddenInput, comboBox, dropdown);
+  } else {
+    trigger = doc.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'tt-hsp-trigger';
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.setAttribute('aria-label', ariaLabel);
+
+    triggerLabel = doc.createElement('span');
+    triggerLabel.className = 'tt-hsp-trigger-label';
+    const triggerCaret = doc.createElement('span');
+    triggerCaret.className = 'tt-hsp-trigger-caret';
+    triggerCaret.setAttribute('aria-hidden', 'true');
+    triggerCaret.innerHTML = '<svg width="10" height="6" viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1l4 4 4-4"/></svg>';
+    trigger.append(triggerLabel, triggerCaret);
+
+    searchInput = doc.createElement('input');
+    searchInput.type = 'search';
+    searchInput.className = 'tt-hsp-search';
+    searchInput.placeholder = placeholder;
+    searchInput.autocomplete = 'off';
+    searchInput.setAttribute('aria-label', placeholder);
+    dropdown.append(searchInput);
+    wrap.append(hiddenInput, trigger, dropdown);
+  }
 
   const listEl = doc.createElement('ul');
   listEl.className = 'tt-hsp-list';
   listEl.setAttribute('role', 'listbox');
+  dropdown.append(listEl);
 
-  dropdown.append(searchInput, listEl);
-  wrap.append(hiddenInput, trigger, dropdown);
   container.innerHTML = '';
   container.appendChild(wrap);
 
-  function getHotelId(h) {
-    return String(h?.id || h?.hotelId || '');
-  }
-
   function updateTriggerText() {
+    if (isCombobox) {
+      if (currentVal) {
+        const found = allHotels.find((h) => getHotelId(h) === currentVal);
+        if (found) comboInput.value = resolveHotelDisplayName(found);
+      }
+      return;
+    }
     if (!currentVal) {
       triggerLabel.textContent = emptyLabel;
       return;
@@ -182,7 +309,11 @@ export function mountHotelSearchPicker(container, {
   function selectValue(nextId, hotelObj = null, notify = true) {
     currentVal = String(nextId || '');
     hiddenInput.value = currentVal;
-    updateTriggerText();
+    if (isCombobox && comboInput) {
+      comboInput.value = hotelObj ? resolveHotelDisplayName(hotelObj) : (currentVal ? comboInput.value : '');
+    } else {
+      updateTriggerText();
+    }
     closeDropdown();
     if (notify && typeof onChange === 'function') {
       onChange(currentVal, hotelObj);
@@ -193,25 +324,26 @@ export function mountHotelSearchPicker(container, {
     const q = searchInput.value || '';
     const filtered = filterHotelsByQuery(allHotels, q);
     listEl.innerHTML = '';
-    const entries = [{ id: '', hotel: null, title: emptyLabel, region: '' }];
+    const entries = isCombobox ? [] : [{ id: '', hotel: null, title: emptyLabel, code: '', region: '' }];
     for (const h of filtered) {
       const id = getHotelId(h);
       if (!id) continue;
       entries.push({
         id,
         hotel: h,
-        title: String(h.hotelName || h.name || h.title || id).trim(),
+        title: resolveHotelDisplayName(h) || id,
+        code: resolveHotelSupplierCode(h),
         region: resolveHotelRegionLabel(h)
       });
     }
 
-    if (entries.length === 1 && q.trim()) {
-      // Keep "Không gắn khách sạn" + show no match notice
-      const liEmpty = buildOptionNode(entries[0], 0);
-      listEl.appendChild(liEmpty);
+    if ((isCombobox && entries.length === 0) || (!isCombobox && entries.length === 1 && q.trim())) {
+      if (!isCombobox) listEl.appendChild(buildOptionNode(entries[0], 0));
       const msg = doc.createElement('li');
       msg.className = 'tt-hsp-empty';
-      msg.textContent = 'Không tìm thấy khách sạn phù hợp';
+      msg.textContent = q.trim()
+        ? 'Không thấy NCC khớp trong danh mục — giữ nguyên tên đang nhập'
+        : 'Chưa có danh sách khách sạn trong danh mục';
       listEl.appendChild(msg);
       return;
     }
@@ -225,16 +357,35 @@ export function mountHotelSearchPicker(container, {
   function buildOptionNode(entry, idx) {
     const li = doc.createElement('li');
     li.className = 'tt-hsp-item'
-      + (entry.id === currentVal ? ' is-selected' : '')
+      + (entry.id && entry.id === currentVal ? ' is-selected' : '')
       + (idx === activeIdx ? ' is-active' : '');
     li.setAttribute('role', 'option');
     li.setAttribute('data-hotel-id', entry.id);
+    if (entry.code) li.setAttribute('data-hotel-code', entry.code);
     li.setAttribute('aria-selected', entry.id === currentVal ? 'true' : 'false');
 
+    const mainRow = doc.createElement('div');
+    mainRow.className = 'tt-hsp-item-main';
     const titleSpan = doc.createElement('span');
     titleSpan.className = 'tt-hsp-item-title';
-    titleSpan.textContent = entry.region ? `${entry.title} · ${entry.region}` : entry.title;
-    li.appendChild(titleSpan);
+    titleSpan.textContent = isCombobox
+      ? entry.title
+      : (entry.region ? `${entry.title} · ${entry.region}` : entry.title);
+    mainRow.appendChild(titleSpan);
+    if (entry.code) {
+      const codeBadge = doc.createElement('span');
+      codeBadge.className = 'tt-hsp-item-code';
+      codeBadge.textContent = entry.code;
+      mainRow.appendChild(codeBadge);
+    }
+    li.appendChild(mainRow);
+
+    if (isCombobox && entry.region) {
+      const regSpan = doc.createElement('span');
+      regSpan.className = 'tt-hsp-item-region';
+      regSpan.textContent = entry.region;
+      li.appendChild(regSpan);
+    }
 
     li.addEventListener('mousedown', (ev) => {
       ev.preventDefault();
@@ -249,34 +400,81 @@ export function mountHotelSearchPicker(container, {
     return li;
   }
 
-  function openDropdown() {
-    if (isOpen) return;
+  function openDropdown({ clearSearch = !isCombobox } = {}) {
+    if (isOpen) {
+      renderOptions();
+      return;
+    }
     isOpen = true;
     dropdown.hidden = false;
-    trigger.setAttribute('aria-expanded', 'true');
-    searchInput.value = '';
+    if (trigger) trigger.setAttribute('aria-expanded', 'true');
+    if (comboInput) comboInput.setAttribute('aria-expanded', 'true');
+    if (clearSearch && searchInput) searchInput.value = '';
     activeIdx = 0;
     renderOptions();
-    try { searchInput.focus(); } catch (_) {}
+    if (!isCombobox) {
+      try { searchInput.focus(); } catch (_) {}
+    }
   }
 
   function closeDropdown() {
     if (!isOpen) return;
     isOpen = false;
     dropdown.hidden = true;
-    trigger.setAttribute('aria-expanded', 'false');
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    if (comboInput) comboInput.setAttribute('aria-expanded', 'false');
   }
 
-  trigger.addEventListener('click', (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    if (isOpen) closeDropdown();
-    else openDropdown();
-  });
+  if (trigger) {
+    trigger.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (isOpen) closeDropdown();
+      else openDropdown();
+    });
+  }
+
+  if (comboToggleBtn) {
+    comboToggleBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (isOpen) closeDropdown();
+      else {
+        openDropdown({ clearSearch: false });
+        try { comboInput.focus(); } catch (_) {}
+      }
+    });
+  }
+
+  if (comboInput) {
+    comboInput.addEventListener('focus', () => {
+      if (allHotels.length > 0) openDropdown({ clearSearch: false });
+    });
+    comboInput.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (allHotels.length > 0) openDropdown({ clearSearch: false });
+    });
+  }
 
   searchInput.addEventListener('input', () => {
     activeIdx = 0;
-    renderOptions();
+    if (isCombobox) {
+      currentVal = '';
+      hiddenInput.value = '';
+      if (allHotels.length > 0) {
+        if (!isOpen) {
+          isOpen = true;
+          dropdown.hidden = false;
+          comboInput.setAttribute('aria-expanded', 'true');
+        }
+        renderOptions();
+      }
+      if (typeof onTextInput === 'function') {
+        onTextInput(comboInput.value);
+      }
+    } else {
+      renderOptions();
+    }
   });
 
   searchInput.addEventListener('keydown', (ev) => {
@@ -284,13 +482,20 @@ export function mountHotelSearchPicker(container, {
     if (ev.key === 'Escape') {
       ev.preventDefault();
       closeDropdown();
-      try { trigger.focus(); } catch (_) {}
+      try { (trigger || comboInput)?.focus(); } catch (_) {}
       return;
     }
-    if (ev.key === 'ArrowDown' && items.length) {
-      ev.preventDefault();
-      activeIdx = (activeIdx + 1) % items.length;
-      renderOptions();
+    if (ev.key === 'ArrowDown') {
+      if (!isOpen && isCombobox && allHotels.length > 0) {
+        ev.preventDefault();
+        openDropdown({ clearSearch: false });
+        return;
+      }
+      if (items.length) {
+        ev.preventDefault();
+        activeIdx = (activeIdx + 1) % items.length;
+        renderOptions();
+      }
       return;
     }
     if (ev.key === 'ArrowUp' && items.length) {
@@ -299,7 +504,7 @@ export function mountHotelSearchPicker(container, {
       renderOptions();
       return;
     }
-    if (ev.key === 'Enter' && items.length) {
+    if (ev.key === 'Enter' && isOpen && items.length) {
       ev.preventDefault();
       const target = items[activeIdx] || items[0];
       const chosenId = target?.getAttribute('data-hotel-id') ?? '';
@@ -318,8 +523,17 @@ export function mountHotelSearchPicker(container, {
 
   return {
     root: wrap,
+    input: isCombobox ? comboInput : searchInput,
+    dropdown,
+    listEl,
     getValue() {
       return currentVal;
+    },
+    getText() {
+      return isCombobox ? String(comboInput?.value || '') : String(triggerLabel?.textContent || '');
+    },
+    setText(nextText = '') {
+      if (isCombobox && comboInput) comboInput.value = String(nextText || '');
     },
     setValue(nextId, { silent = true } = {}) {
       const id = String(nextId || '');
@@ -328,7 +542,7 @@ export function mountHotelSearchPicker(container, {
     },
     setHotels(nextHotels = []) {
       allHotels = Array.isArray(nextHotels) ? [...nextHotels] : [];
-      updateTriggerText();
+      if (!isCombobox) updateTriggerText();
       if (isOpen) renderOptions();
     },
     open: openDropdown,

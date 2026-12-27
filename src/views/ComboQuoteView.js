@@ -11,8 +11,11 @@ import {
   COMBO_QUOTE_STATUS,
   parseVndInteger,
   formatVndDisplay,
+  formatComboDateDdMm,
   formatComboHeaderDateRange,
   formatComboGroupPriceLine,
+  summarizeNightlyRateGroups,
+  formatProfitCalculationLine,
   computeComboQuote,
   applyManualAllocationOverrides,
   buildAllocationTransparencyReport,
@@ -39,10 +42,8 @@ import {
 import { mountHotelSearchPicker } from '../utils/HotelSearchPicker.js';
 import { mountDateRangePicker, diffCalendarNights } from '../utils/DateRangePicker.js';
 import {
-  mountCurrencyMarkupInput,
   bindVndMoneyInput,
-  formatVndDot,
-  MARKUP_PRESETS_ROOM
+  formatVndDot
 } from '../utils/CurrencyMarkupInput.js';
 import {
   parseChildAgesAndBirthdates,
@@ -989,23 +990,32 @@ const COMBO_VIEW_CSS = `
     font-size: 0.83rem;
   }
 }
-/* T27-M05: 3-Block Compact Combo Layout (IMG_07 iPhone, IMG_08 Desktop, IMG_09 Single Preview) */
+/* T28-M03: Approved Mobile (IMG_04) & Desktop 2-Column (IMG_05) Combo Layout */
+.tt-combo-wrap input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+.tt-combo-wrap input[type="number"]::-webkit-inner-spin-button,
+.tt-combo-wrap input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
 .tt-combo-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.42fr) minmax(320px, 0.98fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.95fr);
+  gap: 18px;
   align-items: start;
 }
 .tt-combo-main-col {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
 }
 .tt-combo-side-col {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
   position: sticky;
   top: 12px;
@@ -1029,23 +1039,27 @@ const COMBO_VIEW_CSS = `
   justify-content: center;
   flex-shrink: 0;
 }
-.tt-combo-k1-grid {
+.tt-combo-k1-top {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.05fr) minmax(0, 1.25fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   align-items: end;
 }
 .tt-combo-pax-4 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: 8px;
 }
 .tt-combo-pax-4 .tt-combo-field {
   font-size: 0.78rem;
+  color: #526760;
 }
 .tt-combo-pax-4 input {
   text-align: center;
-  padding: 6px 4px;
+  padding: 7px 6px;
+  font-weight: 700;
+  background: #F6F8F7;
+  border-color: #DCE4E0;
 }
 .tt-combo-te-wrap {
   display: flex;
@@ -1053,9 +1067,9 @@ const COMBO_VIEW_CSS = `
   gap: 3px;
 }
 .tt-combo-te-plus {
-  min-width: 28px;
+  min-width: 26px;
   min-height: 36px;
-  padding: 0 6px;
+  padding: 0 5px;
   border: 1px solid #C5D3CC;
   border-radius: 8px;
   background: #EDF4F1;
@@ -1083,32 +1097,64 @@ const COMBO_VIEW_CSS = `
 .tt-combo-child-inline-row > label {
   flex: 1 1 220px;
 }
+.tt-combo-svc-colhead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 12px;
+  border-radius: 9px;
+  background: #EDF4F0;
+  color: #2B453C;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
 .tt-combo-svc-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 .tt-combo-svc-item {
-  background: #F7FAF8;
-  border: 1px solid #DCE7E1;
-  border-radius: 10px;
-  overflow: hidden;
+  background: #FFFFFF;
+  border: 1px solid #E1EAE5;
+  border-radius: 12px;
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
 }
 .tt-combo-svc-item.is-disabled {
   opacity: 0.65;
   background: #F4F5F6;
 }
-.tt-combo-svc-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
+.tt-combo-svc-direct-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(200px, 0.9fr);
+  gap: 10px 14px;
+  align-items: start;
 }
-.tt-combo-svc-left {
+.tt-combo-svc-left-col {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.tt-combo-svc-right-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  align-items: stretch;
+  min-width: 0;
+}
+.tt-combo-svc-head-line {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tt-combo-svc-head-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -1133,85 +1179,253 @@ const COMBO_VIEW_CSS = `
   flex: 1 1 auto;
 }
 .tt-combo-svc-title {
-  font-size: 0.88rem;
-  font-weight: 700;
+  font-size: 0.94rem;
+  font-weight: 800;
   color: #162621;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.28;
 }
 .tt-combo-svc-sub {
   font-size: 0.78rem;
-  color: #4D625A;
+  color: #5A6F67;
   line-height: 1.35;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  margin-top: 2px;
 }
-.tt-combo-svc-right {
+.tt-combo-svc-del-btn {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: #B42318;
+  font: inherit;
+  font-size: 1.1rem;
+  font-weight: 800;
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
   flex-shrink: 0;
 }
-.tt-combo-svc-price {
-  font-size: 0.9rem;
+.tt-combo-svc-del-btn:hover {
+  background: #FFF1F0;
+}
+.tt-combo-svc-room-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 84px;
+  gap: 8px;
+  align-items: end;
+}
+.tt-combo-price-lbl {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #5A6F67;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.tt-combo-price-box {
+  width: 100%;
+  min-height: 40px;
+  padding: 7px 11px;
+  border: 1px solid #D5E0DA;
+  border-radius: 9px;
+  background: #F4F7F5;
+  color: #14241F;
+  font: inherit;
+  font-size: 0.96rem;
   font-weight: 800;
-  color: #163A32;
   font-variant-numeric: tabular-nums;
+  text-align: right;
+  box-sizing: border-box;
+}
+.tt-combo-price-box:focus {
+  outline: 2px solid #163A32;
+  background: #FFFFFF;
+}
+.tt-combo-price-box.is-missing {
+  border-color: #C2402C;
+  background: #FFF7F5;
+}
+.tt-combo-formula-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: #3E554D;
+  font-variant-numeric: tabular-nums;
+  padding-top: 2px;
+}
+.tt-combo-formula-expr {
+  color: #4D625A;
+  font-weight: 600;
+}
+.tt-combo-formula-total {
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: #162621;
   white-space: nowrap;
 }
-.tt-combo-svc-price.is-missing {
+.tt-combo-formula-total.is-missing {
   color: #9E2A1A;
   font-size: 0.78rem;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
   background: #FCEAE7;
   border: 1px solid #E8B5AC;
 }
-.tt-combo-svc-mini-btn {
-  min-height: 30px;
-  padding: 4px 9px;
+.tt-combo-nightly-tiers {
+  font-size: 0.76rem;
+  color: #2B453C;
+  background: #F3F8F5;
+  border: 1px solid #D6E4DD;
   border-radius: 7px;
-  border: 1px solid #C5D3CC;
+  padding: 5px 8px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.tt-combo-ks-footer-links {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding-top: 4px;
+  border-top: 1px dashed #E5EDE9;
+}
+.tt-combo-inline-link-btn {
+  border: 0;
+  background: transparent;
+  padding: 4px 2px;
+  color: #163A32;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 750;
+  cursor: pointer;
+}
+.tt-combo-inline-link-btn:hover {
+  text-decoration: underline;
+}
+.tt-combo-flight-legs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tt-combo-flight-leg-row {
+  display: grid;
+  grid-template-columns: 50px minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+.tt-combo-flight-leg-date {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #4D625A;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tt-combo-flight-leg-pill {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+  background: #F5F7F6;
+  border: 1px solid #DCE4E0;
+  border-radius: 9px;
+  padding: 4px 8px;
+}
+.tt-combo-flight-leg-pill input {
+  border: 0;
+  background: transparent;
+  min-height: 28px;
+  padding: 2px 4px;
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #162621;
+  min-width: 0;
+}
+.tt-combo-flight-leg-pill input:focus {
+  outline: none;
+}
+.tt-combo-flight-time-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.tt-combo-flight-time-pair input {
+  width: 68px;
+  text-align: center;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #354C44;
+  border: 1px solid #DCE4E0;
+  border-radius: 6px;
   background: #FFFFFF;
+  min-height: 26px;
+  padding: 2px 3px;
+  font-size: 0.78rem;
+}
+.tt-combo-flight-head-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tt-combo-flight-trip-select {
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 1px solid #CBD7D1;
+  border-radius: 999px;
+  background: #F4F8F6;
   color: #163A32;
   font: inherit;
   font-size: 0.78rem;
   font-weight: 700;
-  cursor: pointer;
 }
-.tt-combo-svc-del-btn {
-  min-width: 30px;
-  min-height: 30px;
-  padding: 0 7px;
-  border-radius: 7px;
-  border: 1px solid #E4C6C0;
-  background: #FFF7F5;
-  color: #9E2A1A;
-  font: inherit;
-  font-size: 0.92rem;
-  font-weight: 800;
-  cursor: pointer;
-}
-.tt-combo-svc-editor {
-  border-top: 1px solid #DCE7E1;
-  background: #FFFFFF;
-  padding: 12px;
+.tt-combo-surcharge-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed #E1EAE5;
 }
-.tt-combo-svc-editor[hidden] {
-  display: none;
+.tt-combo-surcharge-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(105px, 0.9fr) 54px auto;
+  gap: 6px;
+  align-items: center;
 }
-.tt-combo-svc-editor-foot {
+.tt-combo-surcharge-row input {
+  min-height: 34px;
+  padding: 4px 8px;
+  border: 1px solid #C5D3CC;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 0.82rem;
+  box-sizing: border-box;
+  width: 100%;
+}
+.tt-combo-svc-subtotal-row {
   display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding-top: 4px;
-  border-top: 1px solid #EDF3F0;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  padding-top: 10px;
+  margin-top: 2px;
+  border-top: 1px solid #E2EAE6;
+  font-size: 0.92rem;
+  color: #2B453C;
+}
+.tt-combo-svc-subtotal-val {
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: #162621;
+  font-variant-numeric: tabular-nums;
 }
 .tt-combo-add-bar {
   display: grid;
@@ -1223,6 +1437,10 @@ const COMBO_VIEW_CSS = `
   padding: 6px 8px;
   font-size: 0.82rem;
   font-weight: 700;
+  background: #F1F5F3;
+  border: 1px solid #DCE6E1;
+  color: #163A32;
+  border-radius: 10px;
 }
 .tt-combo-k3-title-btn {
   border: 0;
@@ -1230,10 +1448,15 @@ const COMBO_VIEW_CSS = `
   padding: 0;
   margin: 0;
   font: inherit;
-  font-size: 0.95rem;
-  font-weight: 750;
-  color: #163A32;
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: #162621;
   cursor: pointer;
+}
+.tt-combo-profit-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
 }
 .tt-combo-profit-3col {
   display: grid;
@@ -1241,98 +1464,157 @@ const COMBO_VIEW_CSS = `
   gap: 8px;
 }
 .tt-combo-profit-cell {
-  background: #FFFFFF;
-  border: 1.5px solid #D5E2DC;
-  border-radius: 9px;
-  padding: 8px;
   display: flex;
   flex-direction: column;
   gap: 4px;
   cursor: pointer;
-}
-.tt-combo-profit-cell.is-active-target {
-  border-color: #163A32;
-  background: #F4F9F6;
-  box-shadow: 0 0 0 2px rgba(22, 58, 50, 0.12);
+  min-width: 0;
 }
 .tt-combo-profit-cell-lbl {
   font-size: 0.78rem;
   font-weight: 700;
-  color: #2B3F38;
+  color: #526760;
+}
+.tt-combo-profit-input {
+  width: 100%;
+  min-height: 40px;
+  padding: 7px 6px;
+  border: 1.5px solid #E5CFD7;
+  border-radius: 10px;
+  background: #FBF2F5;
+  color: #162621;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  box-sizing: border-box;
+}
+.tt-combo-profit-cell.is-active-target .tt-combo-profit-input {
+  border-color: #163A32;
+  box-shadow: 0 0 0 2px rgba(22, 58, 50, 0.14);
 }
 .tt-combo-profit-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 5px;
   align-items: center;
 }
 .tt-combo-profit-preset-chip {
-  min-height: 30px;
-  padding: 4px 10px;
+  min-height: 32px;
+  padding: 4px 2px;
   border-radius: 999px;
-  border: 1px solid #C3D5CC;
-  background: #FFFFFF;
+  border: 1px solid #DCE4E0;
+  background: #F4F7F5;
   color: #163A32;
   font: inherit;
-  font-size: 0.78rem;
-  font-weight: 700;
+  font-size: 0.76rem;
+  font-weight: 750;
   cursor: pointer;
+  text-align: center;
+  white-space: nowrap;
 }
 .tt-combo-profit-preset-chip.is-active {
   background: #163A32;
   border-color: #163A32;
   color: #FFFFFF;
 }
+.tt-combo-profit-formula {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: #526760;
+  font-variant-numeric: tabular-nums;
+  padding-top: 2px;
+}
+.tt-combo-profit-formula-val {
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: #162621;
+  white-space: nowrap;
+}
 .tt-combo-summary-card {
   background: #FFFFFF;
-  border: 1.5px solid #BBD0C7;
+  border: 1px solid #D8E3DD;
   border-radius: 14px;
   padding: 15px;
   display: flex;
   flex-direction: column;
   gap: 11px;
 }
-.tt-combo-breakdown-list {
+.tt-combo-price-rows {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid #E3ECE7;
-  font-size: 0.85rem;
+  gap: 6px;
 }
-.tt-combo-breakdown-row {
+.tt-combo-price-row {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
   gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #EEF5F1;
+  color: #162621;
+  font-size: 0.88rem;
   font-variant-numeric: tabular-nums;
 }
-.tt-combo-breakdown-row.is-subtotal {
-  padding-top: 5px;
-  margin-top: 2px;
-  border-top: 1px dashed #D4E1DB;
+.tt-combo-price-row-lbl {
   font-weight: 700;
-  color: #163A32;
+  color: #233831;
 }
-.tt-combo-breakdown-row.is-profit {
-  color: #0F5132;
-  font-weight: 600;
+.tt-combo-price-row-val {
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: #162621;
+  white-space: nowrap;
 }
-.tt-combo-panel-actions-4 {
+.tt-combo-grand-bar {
+  background: #163A32;
+  color: #FFFFFF;
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tt-combo-grand-bar-top {
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  opacity: 0.88;
+  text-transform: uppercase;
+}
+.tt-combo-grand-val {
+  font-size: 1.56rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  line-height: 1.15;
+}
+.tt-combo-panel-actions-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
-.tt-combo-panel-actions-4 > button {
-  min-height: 44px;
-  padding: 8px 10px;
-  font-size: 0.85rem;
-  font-weight: 700;
+.tt-combo-panel-actions-2 > button {
+  min-height: 46px;
+  padding: 9px 12px;
+  font-size: 0.9rem;
+  font-weight: 750;
+  border-radius: 11px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   text-align: center;
   line-height: 1.25;
+}
+.tt-combo-confirm-btn {
+  background: #A63A64;
+  border-color: #A63A64;
+  color: #FFFFFF;
 }
 .tt-combo-mobile-bar {
   display: none;
@@ -1433,15 +1715,21 @@ body.tt-has-bottom-bar #tt-ve-fab {
 @media (max-width: 959px) {
   .tt-combo-layout {
     grid-template-columns: 1fr;
-    padding-bottom: 88px;
+    padding-bottom: 92px;
   }
   .tt-combo-side-col {
     position: static;
   }
-  .tt-combo-k1-grid {
+  .tt-combo-k1-top {
     grid-template-columns: 1fr;
   }
-  .tt-combo-mobile-bar {
+  .tt-combo-svc-colhead {
+    display: none;
+  }
+  .tt-combo-svc-direct-grid {
+    grid-template-columns: 1fr;
+  }
+  .tt-combo-wrap .tt-combo-mobile-bar {
     display: flex;
     position: fixed;
     left: 0;
@@ -1449,8 +1737,9 @@ body.tt-has-bottom-bar #tt-ve-fab {
     bottom: 0;
     z-index: 99990;
     background: #FFFFFF;
-    border-top: 1px solid #D4E1DB;
-    box-shadow: 0 -8px 24px rgba(15, 36, 30, 0.14);
+    color: #162621;
+    border-top: 1px solid #D8E3DD;
+    box-shadow: 0 -8px 24px rgba(15, 36, 30, 0.12);
     padding: 9px 14px calc(9px + env(safe-area-inset-bottom, 0px));
     align-items: center;
     justify-content: space-between;
@@ -1470,36 +1759,44 @@ body.tt-has-bottom-bar #tt-ve-fab {
     text-transform: uppercase;
   }
   .tt-combo-mobile-bar-val {
-    font-size: 1.05rem;
+    font-size: 1.12rem;
     font-weight: 800;
-    color: #163A32;
+    color: #162621;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-  }
-  .tt-combo-mobile-bar-meta {
-    font-size: 0.72rem;
-    color: #4D625A;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   .tt-combo-mobile-bar-btns {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     flex-shrink: 0;
   }
   .tt-combo-mobile-bar-btns > button {
-    min-height: 40px;
-    padding: 6px 12px;
-    font-size: 0.82rem;
-    font-weight: 700;
+    min-height: 42px;
+    padding: 7px 13px;
+    font-size: 0.84rem;
+    font-weight: 750;
+    border-radius: 10px;
     white-space: nowrap;
+  }
+  .tt-combo-summary-card .tt-combo-grand-bar,
+  .tt-combo-summary-card .tt-combo-panel-actions-2 {
+    display: none;
   }
 }
 @media (max-width: 520px) {
   .tt-combo-add-bar {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tt-combo-profit-presets {
+    gap: 4px;
+  }
+  .tt-combo-profit-preset-chip {
+    font-size: 0.72rem;
+    padding: 4px 1px;
+  }
+  .tt-combo-flight-leg-row {
+    grid-template-columns: 44px minmax(0, 1fr);
   }
 }
 `;
@@ -1781,9 +2078,18 @@ function autoEvaluateRoomCost(roomCatalog, roomEntry, fromDate, toDate, detail, 
           }
         } catch (_) {}
       }
+      const extractedNightly = Array.isArray(res.nights)
+        ? res.nights
+          .map((n) => ({
+            date: String(n?.date || ''),
+            rate: parseVndInteger(n?.amount ?? n?.baseAmount ?? n?.rate ?? n?.price)
+          }))
+          .filter((n) => n.rate !== null && n.rate > 0)
+        : [];
       return {
         cost: total,
         unitCost: perRoomTotal,
+        nightlyRates: extractedNightly,
         status: 'READY',
         invalidReason: '',
         matchedOption: cand,
@@ -1943,6 +2249,8 @@ function buildInitialRooms(initial = {}, roomCatalog = [], { alternativeMode = f
         roomsCount,
         adults: opt?.adults !== undefined ? Math.max(0, Math.floor(Number(opt.adults))) : null,
         unitRoomCost,
+        nightlyRates: Array.isArray(opt?.nightlyRates) ? opt.nightlyRates.map((n) => (typeof n === 'object' ? { ...n } : { date: '', rate: n })) : [],
+        surcharges: Array.isArray(opt?.surcharges) ? opt.surcharges.map((sc) => ({ ...sc })) : [],
         roomCost: totalLineCost !== null ? formatVndInputString(totalLineCost) : '',
         manualRoomCost: Boolean(opt?.manualRoomCost || (totalLineCost !== null && !roomCatalog.length)),
         roomStatus: 'READY',
@@ -2048,7 +2356,11 @@ function buildInitialRooms(initial = {}, roomCatalog = [], { alternativeMode = f
     return initial.rooms.map((r, idx) => {
       const explicitQty = Number(r.roomsCount ?? r.qty);
       const roomsCount = Number.isInteger(explicitQty) && explicitQty >= 1 ? explicitQty : 1;
-      const parsedCost = parseVndInteger(r.roomCost);
+      const initNightly = Array.isArray(r.nightlyRates)
+        ? r.nightlyRates.map((n) => (typeof n === 'object' ? { ...n } : { date: '', rate: n }))
+        : [];
+      const nightlySum = initNightly.length > 0 ? summarizeNightlyRateGroups(initNightly, roomsCount) : null;
+      const parsedCost = parseVndInteger(r.roomCost) ?? (nightlySum?.hasRates ? nightlySum.grandTotal : null);
       return {
         id: r.id || `rm-${idx + 1}`,
         optionKey: String(r.optionKey || ''),
@@ -2064,8 +2376,10 @@ function buildInitialRooms(initial = {}, roomCatalog = [], { alternativeMode = f
         roomsCount,
         adults: r.adults !== undefined ? Math.max(0, Math.floor(Number(r.adults))) : 2,
         unitRoomCost: parsedCost !== null ? Math.round(parsedCost / roomsCount) : null,
-        roomCost: r.roomCost !== undefined && r.roomCost !== null ? formatVndInputString(r.roomCost) : '',
-        manualRoomCost: Boolean(r.manualRoomCost || (r.roomCost !== undefined && !roomCatalog.length)),
+        nightlyRates: initNightly,
+        surcharges: Array.isArray(r.surcharges) ? r.surcharges.map((sc) => ({ ...sc })) : [],
+        roomCost: parsedCost !== null ? formatVndInputString(parsedCost) : '',
+        manualRoomCost: Boolean(r.manualRoomCost || (parsedCost !== null && !roomCatalog.length)),
         roomStatus: String(r.roomStatus || 'READY'),
         invalidReason: '',
         singleSupplementEnabled: Boolean(r.singleSupplementEnabled),
@@ -2108,7 +2422,13 @@ function buildInitialRooms(initial = {}, roomCatalog = [], { alternativeMode = f
     market: String(initial.market || ''),
     marketCode: String(initial.marketCode || '')
   })[0] || null;
-  const parsedPerRoomCost = initial.roomCost ? parseVndInteger(initial.roomCost) : null;
+  const initNightlyPrimary = Array.isArray(initial.nightlyRates)
+    ? initial.nightlyRates.map((n) => (typeof n === 'object' ? { ...n } : { date: '', rate: n }))
+    : [];
+  const primaryNightlySum = initNightlyPrimary.length > 0 ? summarizeNightlyRateGroups(initNightlyPrimary, roomCount) : null;
+  const parsedPerRoomCost = initial.roomCost
+    ? parseVndInteger(initial.roomCost)
+    : (primaryNightlySum?.hasRates ? primaryNightlySum.perRoomTotal : null);
   const totalInitialLineCost = parsedPerRoomCost !== null ? parsedPerRoomCost * roomCount : null;
 
   // M19A: Keep 1 primary room entry synced with exact `roomsCount: roomCount` (e.g. 3 phòng = 1 card showing Số phòng = 3)
@@ -2129,6 +2449,8 @@ function buildInitialRooms(initial = {}, roomCatalog = [], { alternativeMode = f
     _fromDefaultOrCache: roomFromDefaultOrCache,
     adults: totalAdults,
     unitRoomCost: parsedPerRoomCost,
+    nightlyRates: initNightlyPrimary,
+    surcharges: [],
     roomCost: totalInitialLineCost !== null ? formatVndInputString(totalInitialLineCost) : '',
     manualRoomCost: Boolean(initial.manualRoomCost),
     roomStatus: 'READY',
@@ -2199,7 +2521,13 @@ export function mountComboQuoteView(container, opts = {}) {
     return true;
   };
 
-  const hotelsList = Array.isArray(opts.hotels) ? opts.hotels : [];
+  const catalogBridge = doc?.defaultView?.__ttComboCatalogBridge || globalThis?.window?.__ttComboCatalogBridge || null;
+  let hotelsList = (Array.isArray(opts.hotels) && opts.hotels.length > 0)
+    ? [...opts.hotels]
+    : (typeof catalogBridge?.getHotels === 'function' ? [...(catalogBridge.getHotels() || [])] : []);
+  const resolveLoadDetail = () => (typeof opts.loadDetail === 'function'
+    ? opts.loadDetail
+    : (typeof catalogBridge?.loadDetail === 'function' ? catalogBridge.loadDetail : null));
   const { merged: init, inheritedFromStay, roomNameFromCache } = normalizeComboInitialInput(opts, doc);
   const initWithCacheFlag = roomNameFromCache ? { ...init, _roomNameFromCache: true } : init;
   const actorRole = resolveComboActorRole(opts, doc);
@@ -2258,6 +2586,7 @@ export function mountComboQuoteView(container, opts = {}) {
       tripType: init.flight?.tripType === 'oneway' ? 'oneway' : 'roundtrip',
       airline: String(init.flight?.airline || ''),
       route: String(init.flight?.route || ''),
+      returnRoute: String(init.flight?.returnRoute || ''),
       outboundDate: String(init.flight?.outboundDate || ''),
       returnDate: String(init.flight?.returnDate || ''),
       outboundDepTime: String(init.flight?.outboundDepTime || ''),
@@ -2450,6 +2779,7 @@ export function mountComboQuoteView(container, opts = {}) {
       if (evaluated && evaluated.status === 'READY' && Number.isSafeInteger(evaluated.cost)) {
           rm.roomCost = formatVndInputString(evaluated.cost);
           rm.unitRoomCost = Number.isSafeInteger(evaluated.unitCost) ? evaluated.unitCost : Math.round(evaluated.cost / Math.max(1, Number(rm.roomsCount || 1)));
+          rm.nightlyRates = Array.isArray(evaluated.nightlyRates) ? evaluated.nightlyRates : [];
           rm.roomStatus = 'READY';
           rm.invalidReason = '';
           rm.galaNotes = Array.isArray(evaluated.galaNotes) ? evaluated.galaNotes : [];
@@ -2471,6 +2801,7 @@ export function mountComboQuoteView(container, opts = {}) {
           }
         } else if (evaluated) {
           rm.roomCost = '';
+          rm.nightlyRates = [];
           rm.roomStatus = evaluated.status || 'MISSING';
           rm.invalidReason = evaluated.invalidReason || `Hạng phòng "${rm.roomName}" không còn khả dụng — vui lòng chọn lại.`;
           rm.galaNotes = Array.isArray(evaluated.galaNotes) ? evaluated.galaNotes : [];
@@ -2552,8 +2883,11 @@ export function mountComboQuoteView(container, opts = {}) {
         id: rm.id,
         roomName: rm.roomName,
         hasRoom: rm.hasRoom !== false,
+        roomsCount: Math.max(1, Math.floor(Number(rm.roomsCount || 1))),
         adults: rm.adults,
         roomCost: rm.roomCost,
+        nightlyRates: Array.isArray(rm.nightlyRates) ? rm.nightlyRates : [],
+        surcharges: Array.isArray(rm.surcharges) ? rm.surcharges : [],
         roomStatus: rm.roomStatus || 'READY',
         singleSupplementEnabled: Boolean(rm.singleSupplementEnabled),
         singleSupplement: rm.singleSupplement,
@@ -2665,88 +2999,21 @@ export function mountComboQuoteView(container, opts = {}) {
     return { row, badge };
   };
 
-  // Root T27-M05 3-Block + Desktop 2-Column + Mobile Bar Layout
+  // Root T28-M03 Desktop 2-Column (IMG_05) + Mobile 1-Column & Fixed Bottom Bar (IMG_04)
   const root = mk('div', undefined, 'tt-combo-wrap tt-combo-unified-v68 tt-combo-3blocks');
   root.setAttribute('data-tt-combo-view', '1');
   root.setAttribute('data-combo-actor-role', actorRole);
 
-  let activeEditorKey = null;
-  let editorDraftBackup = null;
   let servicePriceRefs = [];
 
-  const captureEditorBackup = (key) => {
-    if (!key) return null;
-    if (key === 'flight') return structuredClone(state.flight);
-    if (key === 'transfer') return structuredClone(state.transfer);
-    if (key.startsWith('room:')) {
-      const idx = Number(key.slice(5));
-      return state.rooms[idx] ? structuredClone(state.rooms[idx]) : null;
-    }
-    if (key.startsWith('service:')) {
-      const idx = Number(key.slice(8));
-      return state.services[idx] ? structuredClone(state.services[idx]) : null;
-    }
-    return null;
-  };
-
-  const openInlineEditor = (key, { isNew = false } = {}) => {
-    if (activeEditorKey === key && !isNew) {
-      activeEditorKey = null;
-      editorDraftBackup = null;
-    } else {
-      activeEditorKey = key;
-      editorDraftBackup = isNew ? { __isNew: true, key } : captureEditorBackup(key);
-    }
-    renderRoomsSection();
-    renderAddonsSection();
-    recalculate();
-  };
-
-  const saveInlineEditor = () => {
-    activeEditorKey = null;
-    editorDraftBackup = null;
-    renderRoomsSection();
-    renderAddonsSection();
-    recalculate();
-  };
-
-  const cancelInlineEditor = (key) => {
-    if (editorDraftBackup && editorDraftBackup.__isNew && editorDraftBackup.key === key) {
-      if (key === 'flight') state.flight.enabled = false;
-      else if (key === 'transfer') state.transfer.enabled = false;
-      else if (key.startsWith('service:')) {
-        const idx = Number(key.slice(8));
-        if (idx >= 0 && idx < state.services.length) state.services.splice(idx, 1);
-      } else if (key.startsWith('room:')) {
-        const idx = Number(key.slice(5));
-        if (state.rooms.length > 1 && idx >= 0 && idx < state.rooms.length) state.rooms.splice(idx, 1);
-      }
-    } else if (editorDraftBackup) {
-      if (key === 'flight') Object.assign(state.flight, editorDraftBackup);
-      else if (key === 'transfer') Object.assign(state.transfer, editorDraftBackup);
-      else if (key.startsWith('room:')) {
-        const idx = Number(key.slice(5));
-        if (state.rooms[idx]) state.rooms[idx] = editorDraftBackup;
-      } else if (key.startsWith('service:')) {
-        const idx = Number(key.slice(8));
-        if (state.services[idx]) state.services[idx] = editorDraftBackup;
-      }
-    }
-    activeEditorKey = null;
-    editorDraftBackup = null;
-    renderRoomsSection();
-    renderAddonsSection();
-    recalculate();
-  };
-
   // =========================================================================
-  // KHỐI 1 — 1 Kỳ nghỉ (Điểm đến, Ngày nhận–trả gộp, Phòng & NL/TE/EB + tuổi tại chỗ)
+  // KHỐI 1 — Kỳ nghỉ (Khách sạn/Điểm đến gợi ý NCC trực tiếp, Ngày nhận–trả, hàng Phòng | NL | TE | EB)
   // =========================================================================
   const stayCard = mk('section', undefined, 'tt-combo-card');
   stayCard.setAttribute('data-combo-block', '1');
   const stayHead = mk('div', undefined, 'tt-combo-card-head');
   const stayTitleWrap = mk('div', undefined, 'tt-combo-step-head');
-  stayTitleWrap.append(mk('span', '1', 'tt-combo-step-num'), mk('h3', 'Kỳ nghỉ'));
+  stayTitleWrap.append(mk('h3', 'Kỳ nghỉ'));
   if (inheritedFromStay && (state.hotelName || state.hotelId)) {
     const inhBadge = mk('span', 'Đã kế thừa từ Tra kỳ nghỉ', 'tt-combo-inherited-pill');
     inhBadge.setAttribute('data-combo-inherited-badge', '1');
@@ -2755,66 +3022,57 @@ export function mountComboQuoteView(container, opts = {}) {
   stayHead.append(stayTitleWrap);
   const stayHeadBtns = mk('div', undefined, 'tt-combo-actions');
   if (typeof opts.onSwitchToStay === 'function') {
-    stayHeadBtns.append(mkBtn('Quay về Tra kỳ nghỉ', () => opts.onSwitchToStay(), 'action soft'));
+    stayHeadBtns.append(mkBtn('Tra kỳ nghỉ >', () => opts.onSwitchToStay(), 'tt-combo-inline-link-btn'));
   }
   if (stayHeadBtns.childNodes.length) stayHead.append(stayHeadBtns);
   stayCard.append(stayHead);
 
-  const k1Grid = mk('div', undefined, 'tt-combo-k1-grid');
-  const destCol = mk('div', undefined, 'tt-combo-wrap');
-  destCol.style.gap = '6px';
-  if (hotelsList.length > 0) {
-    const pickerField = mk('div', undefined, 'tt-combo-field');
-    pickerField.append(mk('span', 'Khách sạn hệ thống'));
-    const pickerHost = mk('div');
-    pickerField.append(pickerHost);
-    pickerInst = mountHotelSearchPicker(pickerHost, {
-      hotels: hotelsList,
-      value: state.hotelId,
-      emptyLabel: 'Nhập tay điểm đến / khách sạn',
-      ariaLabel: 'Chọn khách sạn tính combo',
-      onChange: async (nextId, hotelObj) => {
-        state.hotelId = nextId || '';
-        if (hotelObj) {
-          currentHotel = hotelObj;
-          state.hotelName = hotelObj.fullHotelName || hotelObj.hotelName || '';
-          iHotelName.value = state.hotelName;
-          if (typeof opts.loadDetail === 'function') {
-            try {
-              currentDetail = await opts.loadDetail(nextId);
-              roomCatalog = extractRoomCatalogFromDetail(currentDetail);
-              state.rooms.forEach((rm) => {
-                rm.manualRoomCost = false;
-                rm.catalogKey = '';
-                rm.programId = '';
-                rm.programTitle = '';
-                rm.invalidReason = '';
-              });
-              sanitizeFakeDeluxeOnCatalogLoad();
-              syncAutoRoomRates();
-            } catch (_) {}
-          }
+  const k1Top = mk('div', undefined, 'tt-combo-k1-top');
+  const destCol = mk('div', undefined, 'tt-combo-field');
+  destCol.append(mk('span', 'Khách sạn / Điểm đến'));
+  const pickerHost = mk('div');
+  destCol.append(pickerHost);
+  pickerInst = mountHotelSearchPicker(pickerHost, {
+    mode: 'combobox',
+    hotels: hotelsList,
+    value: state.hotelId,
+    initialText: state.hotelName,
+    placeholder: 'Gõ tên hoặc mã khách sạn (VD: Banyan)...',
+    ariaLabel: 'Khách sạn / Điểm đến',
+    inputAttrs: { 'data-combo-hotel-name': '1' },
+    onTextInput: (rawText) => {
+      state.hotelName = rawText;
+      state.hotelId = '';
+      recalculate();
+    },
+    onChange: async (nextId, hotelObj) => {
+      state.hotelId = nextId || '';
+      if (hotelObj) {
+        currentHotel = hotelObj;
+        state.hotelName = hotelObj.fullHotelName || hotelObj.hotelName || hotelObj.name || '';
+        const loadDet = resolveLoadDetail();
+        if (typeof loadDet === 'function') {
+          try {
+            currentDetail = await loadDet(nextId);
+            roomCatalog = extractRoomCatalogFromDetail(currentDetail);
+            state.rooms.forEach((rm) => {
+              rm.manualRoomCost = false;
+              rm.nightlyRates = [];
+              rm.catalogKey = '';
+              rm.programId = '';
+              rm.programTitle = '';
+              rm.programDisplayTitle = '';
+              rm.invalidReason = '';
+            });
+            sanitizeFakeDeluxeOnCatalogLoad();
+            syncAutoRoomRates();
+          } catch (_) {}
         }
-        renderRoomsSection();
-        recalculate();
       }
-    });
-    destCol.append(pickerField);
-  }
-
-  const lHotelName = mk('label', undefined, 'tt-combo-field');
-  lHotelName.append(mk('span', 'Điểm đến / Khách sạn'));
-  const iHotelName = mk('input');
-  iHotelName.type = 'text';
-  iHotelName.value = state.hotelName;
-  iHotelName.placeholder = 'VD: Phú Quốc · Banyan Tree Lăng Cô';
-  iHotelName.setAttribute('data-combo-hotel-name', '1');
-  iHotelName.oninput = () => {
-    state.hotelName = iHotelName.value;
-    recalculate();
-  };
-  lHotelName.append(iHotelName);
-  destCol.append(lHotelName);
+      renderRoomsSection();
+      recalculate();
+    }
+  });
 
   // Unified 1-box DateRangePicker preserving proxy <input type="date" data-combo-from="1" / data-combo-to="1">
   const dateField = mk('div', undefined, 'tt-combo-field');
@@ -2870,9 +3128,10 @@ export function mountComboQuoteView(container, opts = {}) {
   nightStatusNote.hidden = true;
   dateField.append(nightStatusNote);
 
+  k1Top.append(destCol, dateField);
+
   const tripPaxHost = mk('div', undefined, 'tt-combo-pax-4');
   tripPaxHost.setAttribute('data-combo-trip-pax', '1');
-  k1Grid.append(destCol, dateField, tripPaxHost);
 
   const tripAgesHost = mk('div', undefined, 'tt-combo-wrap');
   tripAgesHost.setAttribute('data-combo-trip-ages', '1');
@@ -2930,6 +3189,19 @@ export function mountComboQuoteView(container, opts = {}) {
       if (ref.costInput && !ref.rm.manualRoomCost) {
         ref.costInput.value = ref.rm.roomCost || '';
       }
+      if (ref.nightlyInput && !ref.rm.manualRoomCost) {
+        const nightsNow = Math.max(1, calcComboNights(state.fromDate, state.toDate));
+        const ns = Array.isArray(ref.rm.nightlyRates) && ref.rm.nightlyRates.length > 0
+          ? summarizeNightlyRateGroups(ref.rm.nightlyRates, ref.rm.roomsCount || 1)
+          : null;
+        if (ns?.hasRates && ns.isUniform) {
+          ref.nightlyInput.value = formatVndInputString(ns.uniformRate);
+        } else if (!ns?.hasRates) {
+          const parsedTot = parseVndInteger(ref.rm.roomCost);
+          const qty = Math.max(1, Math.floor(Number(ref.rm.roomsCount || 1)));
+          ref.nightlyInput.value = parsedTot !== null ? formatVndInputString(Math.round(parsedTot / (qty * nightsNow))) : '';
+        }
+      }
     }
     for (const ref of childAgeErrRefs) {
       ref.el.textContent = ref.rm.childAgesError || '';
@@ -2939,26 +3211,35 @@ export function mountComboQuoteView(container, opts = {}) {
     syncRoomAllocationAndInvalidBanners();
   };
 
-  stayCard.append(k1Grid, tripAgesHost, allocationBanner, invalidRoomsBanner);
+  stayCard.append(k1Top, tripPaxHost, tripAgesHost, allocationBanner, invalidRoomsBanner);
 
   // =========================================================================
-  // KHỐI 2 — 2 Dịch vụ đã chọn (1 dòng/mục + Sửa mở form tại chỗ + 4 nút gọn)
+  // KHỐI 2 — Dịch vụ đã chọn (Danh sách gọn sửa trực tiếp, cộng tay rõ ràng + 4 nút thêm + Tổng dịch vụ)
   // =========================================================================
   const addonsCard = mk('section', undefined, 'tt-combo-card');
   addonsCard.setAttribute('data-combo-block', '2');
 
   const addonsHead = mk('div', undefined, 'tt-combo-card-head');
   const addonsStepHead = mk('div', undefined, 'tt-combo-step-head');
-  addonsStepHead.append(mk('span', '2', 'tt-combo-step-num'), mk('h3', 'Dịch vụ đã chọn'));
+  addonsStepHead.append(mk('h3', 'Dịch vụ đã chọn'));
   const svcCountPill = mk('span', '1 dịch vụ', 'tt-combo-inherited-pill');
   svcCountPill.setAttribute('data-combo-svc-count', '1');
   addonsHead.append(addonsStepHead, svcCountPill);
+
+  const svcColHead = mk('div', undefined, 'tt-combo-svc-colhead');
+  svcColHead.append(mk('span', 'Dịch vụ / Hành trình'), mk('span', 'Đơn giá & thành tiền'));
 
   const servicesListWrap = mk('div', undefined, 'tt-combo-svc-list');
   servicesListWrap.setAttribute('data-combo-services-list', '1');
   const roomsServiceListHost = mk('div', undefined, 'tt-combo-svc-list');
   const addonsServiceListHost = mk('div', undefined, 'tt-combo-svc-list');
   servicesListWrap.append(roomsServiceListHost, addonsServiceListHost);
+
+  const svcSubtotalRow = mk('div', undefined, 'tt-combo-svc-subtotal-row');
+  svcSubtotalRow.setAttribute('data-combo-services-subtotal', '1');
+  const svcSubtotalVal = mk('strong', '0đ', 'tt-combo-svc-subtotal-val');
+  svcSubtotalVal.setAttribute('data-combo-services-subtotal-val', '1');
+  svcSubtotalRow.append(mk('span', 'Tổng dịch vụ'), svcSubtotalVal);
 
   const getPassengerCountsNow = () => {
     let adults = 0;
@@ -2981,7 +3262,6 @@ export function mountComboQuoteView(container, opts = {}) {
     const defaultName = presetDef?.defaultName
       ? presetDef.defaultName
       : `Dịch vụ #${idxNum}`;
-    const newIdx = state.services.length;
     state.services.push({
       id: `srv-${Date.now()}-${idxNum}`,
       preset: presetDef?.id || 'other',
@@ -2999,8 +3279,6 @@ export function mountComboQuoteView(container, opts = {}) {
       applyInfants: false,
       infantPrice: ''
     });
-    activeEditorKey = `service:${newIdx}`;
-    editorDraftBackup = { __isNew: true, key: activeEditorKey };
     renderRoomsSection();
     renderAddonsSection();
     recalculate();
@@ -3015,13 +3293,6 @@ export function mountComboQuoteView(container, opts = {}) {
   flCbCompat.onchange = () => {
     clearManualAllocationOverrides();
     state.flight.enabled = flCbCompat.checked;
-    if (state.flight.enabled) {
-      activeEditorKey = 'flight';
-      editorDraftBackup = { __isNew: true, key: 'flight' };
-    } else if (activeEditorKey === 'flight') {
-      activeEditorKey = null;
-      editorDraftBackup = null;
-    }
     renderRoomsSection();
     renderAddonsSection();
     recalculate();
@@ -3033,13 +3304,6 @@ export function mountComboQuoteView(container, opts = {}) {
   trCbCompat.onchange = () => {
     clearManualAllocationOverrides();
     state.transfer.enabled = trCbCompat.checked;
-    if (state.transfer.enabled) {
-      activeEditorKey = 'transfer';
-      editorDraftBackup = { __isNew: true, key: 'transfer' };
-    } else if (activeEditorKey === 'transfer') {
-      activeEditorKey = null;
-      editorDraftBackup = null;
-    }
     renderRoomsSection();
     renderAddonsSection();
     recalculate();
@@ -3054,52 +3318,19 @@ export function mountComboQuoteView(container, opts = {}) {
     clearManualAllocationOverrides();
     if (state.rooms.length === 1 && state.rooms[0].hasRoom === false) {
       state.rooms[0].hasRoom = true;
-      activeEditorKey = 'room:0';
-      editorDraftBackup = captureEditorBackup('room:0');
-    } else {
-      const firstOpt = roomCatalog[0] || null;
-      const nextIdx = state.rooms.length;
-      state.rooms.push({
-        id: `rm-${Date.now()}-${nextIdx + 1}`,
-        optionKey: firstOpt?.optionKey || '',
-        catalogKey: firstOpt?.key || '',
-        roomName: firstOpt?.roomName || state.rooms[0]?.roomName || '',
-        programTitle: firstOpt?.programTitle || '',
-        programDisplayTitle: firstOpt?.programDisplayTitle || firstOpt?.programTitle || '',
-        programId: firstOpt?.programId || '',
-        roomsCount: 1,
-        hasRoom: true,
-        adults: 2,
-        unitRoomCost: null,
-        roomCost: '',
-        manualRoomCost: !roomCatalog.length,
-        roomStatus: 'READY',
-        invalidReason: '',
-        singleSupplementEnabled: false,
-        singleSupplement: '',
-        children: [],
-        infants: 0,
-        infantDobs: []
-      });
-      activeEditorKey = `room:${nextIdx}`;
-      editorDraftBackup = { __isNew: true, key: activeEditorKey };
+      renderRoomsSection();
+      renderAddonsSection();
+      recalculate();
+      return;
     }
-    state.flight.staleAcknowledged = false;
-    state.transfer.staleAcknowledged = false;
-    syncAutoRoomRates();
-    renderRoomsSection();
-    renderAddonsSection();
-    recalculate();
+    addRoomCategoryInSameHotel();
   }, 'action soft');
   addHotelBtn.setAttribute('data-combo-add-room', '1');
 
   const addFlightBtn = mkBtn('+ Vé máy bay', () => {
     clearManualAllocationOverrides();
-    const wasEnabled = state.flight.enabled;
     state.flight.enabled = true;
     flCbCompat.checked = true;
-    activeEditorKey = 'flight';
-    editorDraftBackup = wasEnabled ? captureEditorBackup('flight') : { __isNew: true, key: 'flight' };
     renderRoomsSection();
     renderAddonsSection();
     recalculate();
@@ -3108,11 +3339,8 @@ export function mountComboQuoteView(container, opts = {}) {
 
   const addTransferBtn = mkBtn('+ Xe', () => {
     clearManualAllocationOverrides();
-    const wasEnabled = state.transfer.enabled;
     state.transfer.enabled = true;
     trCbCompat.checked = true;
-    activeEditorKey = 'transfer';
-    editorDraftBackup = wasEnabled ? captureEditorBackup('transfer') : { __isNew: true, key: 'transfer' };
     renderRoomsSection();
     renderAddonsSection();
     recalculate();
@@ -3137,20 +3365,14 @@ export function mountComboQuoteView(container, opts = {}) {
       presetBar.hidden = true;
       addMenuBtn.setAttribute('aria-expanded', 'false');
       if (preset.kind === 'flight') {
-        const wasEnabled = state.flight.enabled;
         state.flight.enabled = true;
         flCbCompat.checked = true;
-        activeEditorKey = 'flight';
-        editorDraftBackup = wasEnabled ? captureEditorBackup('flight') : { __isNew: true, key: 'flight' };
         renderRoomsSection();
         renderAddonsSection();
         recalculate();
       } else if (preset.kind === 'transfer') {
-        const wasEnabled = state.transfer.enabled;
         state.transfer.enabled = true;
         trCbCompat.checked = true;
-        activeEditorKey = 'transfer';
-        editorDraftBackup = wasEnabled ? captureEditorBackup('transfer') : { __isNew: true, key: 'transfer' };
         renderRoomsSection();
         renderAddonsSection();
         recalculate();
@@ -3166,7 +3388,7 @@ export function mountComboQuoteView(container, opts = {}) {
   }
 
   addBar.append(addHotelBtn, addFlightBtn, addTransferBtn, addMenuBtn);
-  addonsCard.append(addonsHead, servicesListWrap, compatToggleBar, addBar, presetBar);
+  addonsCard.append(addonsHead, svcColHead, servicesListWrap, compatToggleBar, addBar, presetBar, svcSubtotalRow);
 
   const computeServiceRowDisplay = (srv) => {
     if (!srv || srv.enabled === false) return { text: 'Tạm tắt', missing: false };
@@ -3197,14 +3419,49 @@ export function mountComboQuoteView(container, opts = {}) {
     return miss ? { text: 'Chưa nhập', missing: true } : { text: formatVndDisplay(sum), missing: false };
   };
 
-  const makeEditorFooter = (key) => {
-    const foot = mk('div', undefined, 'tt-combo-svc-editor-foot');
-    const cancelBtn = mkBtn('Hủy', () => cancelInlineEditor(key), 'action soft');
-    cancelBtn.setAttribute('data-combo-editor-cancel', '1');
-    const saveBtn = mkBtn('Lưu', () => saveInlineEditor(), 'action p4primary');
-    saveBtn.setAttribute('data-combo-editor-save', '1');
-    foot.append(cancelBtn, saveBtn);
-    return foot;
+  const addRoomCategoryInSameHotel = () => {
+    clearManualAllocationOverrides();
+    const usedKeys = new Set(state.rooms.map((r) => r.catalogKey || r.roomName));
+    const nextOpt = roomCatalog.find((c) => !usedKeys.has(c.key) && !usedKeys.has(c.roomName)) || roomCatalog[0] || null;
+    const nextIdx = state.rooms.length;
+    state.rooms.push({
+      id: `rm-${Date.now()}-${nextIdx + 1}`,
+      optionKey: nextOpt?.optionKey || '',
+      catalogKey: nextOpt?.key || '',
+      roomName: nextOpt?.roomName || state.rooms[0]?.roomName || '',
+      programTitle: nextOpt?.programTitle || '',
+      programDisplayTitle: nextOpt?.programDisplayTitle || nextOpt?.programTitle || '',
+      programId: nextOpt?.programId || '',
+      roomsCount: 1,
+      hasRoom: true,
+      adults: 2,
+      unitRoomCost: null,
+      nightlyRates: [],
+      surcharges: [],
+      roomCost: '',
+      manualRoomCost: !roomCatalog.length,
+      roomStatus: 'READY',
+      invalidReason: '',
+      singleSupplementEnabled: false,
+      singleSupplement: '',
+      children: [],
+      infants: 0,
+      infantDobs: []
+    });
+    state.flight.staleAcknowledged = false;
+    state.transfer.staleAcknowledged = false;
+    syncAutoRoomRates();
+    renderRoomsSection();
+    renderAddonsSection();
+    recalculate();
+  };
+
+  const deriveReturnRoute = (rawRoute) => {
+    const clean = String(rawRoute || '').trim();
+    if (!clean) return '';
+    const parts = clean.split(/\s*(?:→|->|–|-)\s*/).filter(Boolean);
+    if (parts.length >= 2) return `${parts[1]} → ${parts[0]}`;
+    return clean;
   };
 
   const renderAddonsSection = () => {
@@ -3217,57 +3474,20 @@ export function mountComboQuoteView(container, opts = {}) {
       if (!key.startsWith('room_')) missingIndicators.delete(key);
     }
 
-    // 1. Flight compact row + collapsible inline editor
+    // 1. Vé máy bay — Direct inline edit (1 chiều / Khứ hồi + giờ bay tùy chọn + Giá vé/người + phép nhân)
     if (state.flight.enabled) {
-      const isEditingFlight = activeEditorKey === 'flight';
       const itemWrap = mk('div', undefined, 'tt-combo-svc-item');
       itemWrap.setAttribute('data-combo-flight-section', '1');
       itemWrap.setAttribute('data-combo-service-row', 'flight');
 
-      const row = mk('div', undefined, 'tt-combo-svc-row');
-      const left = mk('div', undefined, 'tt-combo-svc-left');
-      left.append(mk('span', 'MB', 'tt-combo-svc-ico is-mb'));
-      const info = mk('div', undefined, 'tt-combo-svc-info');
-      const flTitle = mk(
-        'div',
-        `Vé máy bay ${state.flight.tripType === 'oneway' ? 'một chiều' : 'khứ hồi'}${state.flight.route ? ` · ${state.flight.route}` : ''}`,
-        'tt-combo-svc-title'
-      );
-      const flSub = mk('div', state.flight.airline || 'Hành trình & giờ bay tùy chọn', 'tt-combo-svc-sub');
-      info.append(flTitle, flSub);
-      left.append(info);
-
-      const right = mk('div', undefined, 'tt-combo-svc-right');
-      const flPriceEl = mk('span', 'Chưa nhập', 'tt-combo-svc-price');
-      const editBtn = mkBtn(isEditingFlight ? 'Thu gọn' : 'Sửa', () => openInlineEditor('flight'), 'tt-combo-svc-mini-btn');
-      editBtn.setAttribute('data-combo-svc-edit', 'flight');
-      const delBtn = mkBtn('×', () => {
-        clearManualAllocationOverrides();
-        state.flight.enabled = false;
-        flCbCompat.checked = false;
-        if (activeEditorKey === 'flight') { activeEditorKey = null; editorDraftBackup = null; }
-        renderAddonsSection();
-        recalculate();
-      }, 'tt-combo-svc-del-btn');
-      delBtn.setAttribute('data-combo-svc-delete', 'flight');
-      delBtn.setAttribute('aria-label', 'Xóa vé máy bay');
-      right.append(flPriceEl, editBtn, delBtn);
-      row.append(left, right);
-      itemWrap.append(row);
-
-      servicePriceRefs.push({ kind: 'flight', priceEl: flPriceEl, subEl: flSub, titleEl: flTitle });
-
-      const flightBox = mk('div', undefined, 'tt-combo-svc-editor');
-      flightBox.setAttribute('data-combo-editor-key', 'flight');
-      flightBox.setAttribute('data-combo-editor-open', isEditingFlight ? '1' : '0');
-      flightBox.hidden = !isEditingFlight;
-
-      // Optional itinerary & local times row
-      const itinGrid = mk('div', undefined, 'tt-combo-grid-3');
-      const lTripType = mk('label', undefined, 'tt-combo-field');
-      lTripType.append(mk('span', 'Loại chặng'));
-      const sTripType = mk('select');
+      const headLine = mk('div', undefined, 'tt-combo-svc-head-line');
+      const headLeft = mk('div', undefined, 'tt-combo-svc-head-left');
+      headLeft.append(mk('span', 'MB', 'tt-combo-svc-ico is-mb'));
+      const headCtrl = mk('div', undefined, 'tt-combo-flight-head-ctrl');
+      const flTitle = mk('div', `Vé máy bay · ${state.flight.tripType === 'oneway' ? 'Một chiều' : 'Khứ hồi'}`, 'tt-combo-svc-title');
+      const sTripType = mk('select', undefined, 'tt-combo-flight-trip-select');
       sTripType.setAttribute('data-combo-flight-triptype', '1');
+      sTripType.setAttribute('aria-label', 'Loại chặng vé máy bay');
       for (const [val, txt] of [['roundtrip', 'Khứ hồi'], ['oneway', 'Một chiều']]) {
         const o = mk('option', txt);
         o.value = val;
@@ -3280,136 +3500,148 @@ export function mountComboQuoteView(container, opts = {}) {
         renderAddonsSection();
         recalculate();
       };
-      lTripType.append(sTripType);
+      headCtrl.append(flTitle, sTripType);
+      headLeft.append(headCtrl);
 
-      const lRoute = mk('label', undefined, 'tt-combo-field');
-      lRoute.append(mk('span', 'Chặng bay (tùy chọn)'));
+      const delBtn = mkBtn('×', () => {
+        clearManualAllocationOverrides();
+        state.flight.enabled = false;
+        flCbCompat.checked = false;
+        renderAddonsSection();
+        recalculate();
+      }, 'tt-combo-svc-del-btn');
+      delBtn.setAttribute('data-combo-svc-delete', 'flight');
+      delBtn.setAttribute('aria-label', 'Xóa vé máy bay');
+      headLine.append(headLeft, delBtn);
+      itemWrap.append(headLine);
+
+      const directGrid = mk('div', undefined, 'tt-combo-svc-direct-grid');
+      const leftCol = mk('div', undefined, 'tt-combo-svc-left-col');
+      const rightCol = mk('div', undefined, 'tt-combo-svc-right-col');
+
+      // Legs list (Outbound + optional Return)
+      const legsWrap = mk('div', undefined, 'tt-combo-flight-legs');
+      const outDateShort = formatComboDateDdMm(state.flight.outboundDate || state.fromDate) || 'Ngày đi';
+      const outRow = mk('div', undefined, 'tt-combo-flight-leg-row');
+      const outDateLbl = mk('span', outDateShort, 'tt-combo-flight-leg-date');
+      const outPill = mk('div', undefined, 'tt-combo-flight-leg-pill');
       const iRoute = mk('input');
       iRoute.type = 'text';
-      iRoute.placeholder = 'VD: HAN - DAD - HAN';
+      iRoute.placeholder = 'HAN → DAD';
       iRoute.value = state.flight.route;
       iRoute.setAttribute('data-combo-flight-route', '1');
+      iRoute.setAttribute('aria-label', 'Chặng bay chiều đi');
       iRoute.oninput = () => {
         state.flight.route = iRoute.value;
         state.flight.staleAcknowledged = false;
         recalculate();
       };
-      lRoute.append(iRoute);
-
-      const lAirline = mk('label', undefined, 'tt-combo-field');
-      lAirline.append(mk('span', 'Hãng bay (tùy chọn)'));
-      const iAirline = mk('input');
-      iAirline.type = 'text';
-      iAirline.placeholder = 'VD: Vietnam Airlines / Vietjet';
-      iAirline.value = state.flight.airline;
-      iAirline.setAttribute('data-combo-flight-airline', '1');
-      iAirline.oninput = () => {
-        state.flight.airline = iAirline.value;
-        recalculate();
-      };
-      lAirline.append(iAirline);
-      itinGrid.append(lTripType, lRoute, lAirline);
-      flightBox.append(itinGrid);
-
-      // Outbound schedule (optional, local time + +1 ngày)
-      const outGrid = mk('div', undefined, 'tt-combo-grid-4');
-      const lOutDate = mk('label', undefined, 'tt-combo-field');
-      lOutDate.append(mk('span', 'Ngày bay đi'));
-      const iOutDate = mk('input');
-      iOutDate.type = 'date';
-      iOutDate.value = state.flight.outboundDate || state.fromDate;
-      iOutDate.setAttribute('data-combo-flight-out', '1');
-      iOutDate.onchange = () => {
-        state.flight.outboundDate = iOutDate.value;
-        state.flight.staleAcknowledged = false;
-        recalculate();
-      };
-      lOutDate.append(iOutDate);
-
-      const lOutDep = mk('label', undefined, 'tt-combo-field');
-      lOutDep.append(mk('span', 'Giờ cất cánh'));
+      const outTimes = mk('div', undefined, 'tt-combo-flight-time-pair');
       const iOutDep = mk('input');
       iOutDep.type = 'time';
       iOutDep.value = state.flight.outboundDepTime;
       iOutDep.setAttribute('data-combo-flight-out-dep', '1');
+      iOutDep.setAttribute('aria-label', 'Giờ cất cánh chiều đi');
       iOutDep.oninput = () => { state.flight.outboundDepTime = iOutDep.value; recalculate(); };
-      lOutDep.append(iOutDep);
-
-      const lOutArr = mk('label', undefined, 'tt-combo-field');
-      lOutArr.append(mk('span', 'Giờ hạ cánh'));
       const iOutArr = mk('input');
       iOutArr.type = 'time';
       iOutArr.value = state.flight.outboundArrTime;
       iOutArr.setAttribute('data-combo-flight-out-arr', '1');
+      iOutArr.setAttribute('aria-label', 'Giờ hạ cánh chiều đi');
       iOutArr.oninput = () => { state.flight.outboundArrTime = iOutArr.value; recalculate(); };
-      lOutArr.append(iOutArr);
-
-      const lOutNext = mk('label', undefined, 'tt-combo-check');
-      const cbOutNext = mk('input');
-      cbOutNext.type = 'checkbox';
-      cbOutNext.checked = state.flight.outboundNextDay;
-      cbOutNext.setAttribute('data-combo-flight-out-nextday', '1');
-      cbOutNext.onchange = () => { state.flight.outboundNextDay = cbOutNext.checked; recalculate(); };
-      lOutNext.append(cbOutNext, mk('span', '+1 ngày'));
-      outGrid.append(lOutDate, lOutDep, lOutArr, lOutNext);
-      flightBox.append(outGrid);
+      outTimes.append(iOutDep, mk('span', '–'), iOutArr);
+      outPill.append(iRoute, outTimes);
+      outRow.append(outDateLbl, outPill);
+      legsWrap.append(outRow);
 
       if (state.flight.tripType !== 'oneway') {
-        const retGrid = mk('div', undefined, 'tt-combo-grid-4');
-        const lRetDate = mk('label', undefined, 'tt-combo-field');
-        lRetDate.append(mk('span', 'Ngày bay về'));
-        const iRetDate = mk('input');
-        iRetDate.type = 'date';
-        iRetDate.value = state.flight.returnDate || state.toDate;
-        iRetDate.setAttribute('data-combo-flight-ret', '1');
-        iRetDate.onchange = () => {
-          state.flight.returnDate = iRetDate.value;
-          state.flight.staleAcknowledged = false;
+        const retDateShort = formatComboDateDdMm(state.flight.returnDate || state.toDate) || 'Ngày về';
+        const retRow = mk('div', undefined, 'tt-combo-flight-leg-row');
+        const retDateLbl = mk('span', retDateShort, 'tt-combo-flight-leg-date');
+        const retPill = mk('div', undefined, 'tt-combo-flight-leg-pill');
+        const iRetRoute = mk('input');
+        iRetRoute.type = 'text';
+        iRetRoute.placeholder = 'DAD → HAN';
+        iRetRoute.value = state.flight.returnRoute || deriveReturnRoute(state.flight.route);
+        iRetRoute.setAttribute('data-combo-flight-return-route', '1');
+        iRetRoute.setAttribute('aria-label', 'Chặng bay chiều về');
+        iRetRoute.oninput = () => {
+          state.flight.returnRoute = iRetRoute.value;
           recalculate();
         };
-        lRetDate.append(iRetDate);
-
-        const lRetDep = mk('label', undefined, 'tt-combo-field');
-        lRetDep.append(mk('span', 'Giờ cất cánh (về)'));
+        const retTimes = mk('div', undefined, 'tt-combo-flight-time-pair');
         const iRetDep = mk('input');
         iRetDep.type = 'time';
         iRetDep.value = state.flight.returnDepTime;
         iRetDep.setAttribute('data-combo-flight-ret-dep', '1');
+        iRetDep.setAttribute('aria-label', 'Giờ cất cánh chiều về');
         iRetDep.oninput = () => { state.flight.returnDepTime = iRetDep.value; recalculate(); };
-        lRetDep.append(iRetDep);
-
-        const lRetArr = mk('label', undefined, 'tt-combo-field');
-        lRetArr.append(mk('span', 'Giờ hạ cánh (về)'));
         const iRetArr = mk('input');
         iRetArr.type = 'time';
         iRetArr.value = state.flight.returnArrTime;
         iRetArr.setAttribute('data-combo-flight-ret-arr', '1');
+        iRetArr.setAttribute('aria-label', 'Giờ hạ cánh chiều về');
         iRetArr.oninput = () => { state.flight.returnArrTime = iRetArr.value; recalculate(); };
-        lRetArr.append(iRetArr);
-
-        const lRetNext = mk('label', undefined, 'tt-combo-check');
-        const cbRetNext = mk('input');
-        cbRetNext.type = 'checkbox';
-        cbRetNext.checked = state.flight.returnNextDay;
-        cbRetNext.setAttribute('data-combo-flight-ret-nextday', '1');
-        cbRetNext.onchange = () => { state.flight.returnNextDay = cbRetNext.checked; recalculate(); };
-        lRetNext.append(cbRetNext, mk('span', '+1 ngày'));
-        retGrid.append(lRetDate, lRetDep, lRetArr, lRetNext);
-        flightBox.append(retGrid);
+        retTimes.append(iRetDep, mk('span', '–'), iRetArr);
+        retPill.append(iRetRoute, retTimes);
+        retRow.append(retDateLbl, retPill);
+        legsWrap.append(retRow);
       }
 
-      // Dynamic fare inputs per active passenger bracket
+      // Compact optional details (Hãng bay, ngày đi/về riêng)
+      const flOptRow = mk('div', undefined, 'tt-combo-grid-3');
+      const iAirline = mk('input');
+      iAirline.type = 'text';
+      iAirline.placeholder = 'Hãng bay (tùy chọn)';
+      iAirline.value = state.flight.airline;
+      iAirline.setAttribute('data-combo-flight-airline', '1');
+      iAirline.style.cssText = 'min-height:32px;padding:4px 8px;border:1px solid #DCE4E0;border-radius:7px;font:inherit;font-size:0.8rem;';
+      iAirline.oninput = () => { state.flight.airline = iAirline.value; recalculate(); };
+
+      const iOutDate = mk('input');
+      iOutDate.type = 'date';
+      iOutDate.value = state.flight.outboundDate || state.fromDate;
+      iOutDate.setAttribute('data-combo-flight-out', '1');
+      iOutDate.setAttribute('aria-label', 'Ngày bay đi');
+      iOutDate.style.cssText = 'min-height:32px;padding:3px 6px;border:1px solid #DCE4E0;border-radius:7px;font:inherit;font-size:0.78rem;';
+      iOutDate.onchange = () => {
+        state.flight.outboundDate = iOutDate.value;
+        state.flight.staleAcknowledged = false;
+        outDateLbl.textContent = formatComboDateDdMm(iOutDate.value || state.fromDate) || 'Ngày đi';
+        recalculate();
+      };
+      flOptRow.append(iAirline, iOutDate);
+      if (state.flight.tripType !== 'oneway') {
+        const iRetDate = mk('input');
+        iRetDate.type = 'date';
+        iRetDate.value = state.flight.returnDate || state.toDate;
+        iRetDate.setAttribute('data-combo-flight-ret', '1');
+        iRetDate.setAttribute('aria-label', 'Ngày bay về');
+        iRetDate.style.cssText = 'min-height:32px;padding:3px 6px;border:1px solid #DCE4E0;border-radius:7px;font:inherit;font-size:0.78rem;';
+        iRetDate.onchange = () => {
+          state.flight.returnDate = iRetDate.value;
+          state.flight.staleAcknowledged = false;
+          renderAddonsSection();
+          recalculate();
+        };
+        flOptRow.append(iRetDate);
+      }
+      leftCol.append(legsWrap, flOptRow);
+
+      // Right column: manual-style "Giá vé/người" inputs for active passenger brackets + multiplication formula
       const counts = getPassengerCountsNow();
-      const bandGrid = mk('div', undefined, 'tt-combo-grid-3');
+      const activeBandCount = (counts.adults > 0 ? 1 : 0) + (counts.children > 0 ? 1 : 0) + (counts.infants > 0 ? 1 : 0);
       const addBandControl = (count, bandKey, freeKey, title, attrName, missingCode) => {
         if (count <= 0) return;
         const box = mk('div', undefined, 'tt-combo-field');
-        const { row: lblRow, badge } = makeFieldLabelWithBadge(`${title} (${count} khách)`, missingCode);
+        const lblText = activeBandCount === 1 ? 'Giá vé/người' : `Giá vé/người (${title})`;
+        const { row: lblRow, badge } = makeFieldLabelWithBadge(lblText, missingCode);
+        lblRow.className = 'tt-combo-price-lbl';
         box.append(lblRow);
-        const inp = mk('input');
+        const inp = mk('input', undefined, 'tt-combo-price-box');
         inp.type = 'text';
         inp.inputMode = 'numeric';
-        inp.placeholder = 'Nhập đơn giá / người';
+        inp.placeholder = 'Nhập giá vé / người';
         inp.value = state.flight[bandKey];
         inp.disabled = state.flight[freeKey];
         inp.setAttribute(attrName, '1');
@@ -3438,93 +3670,80 @@ export function mountComboQuoteView(container, opts = {}) {
         };
         registerMissingTarget(missingCode, inp, badge);
 
-        const freeLbl = mk('label', undefined, 'tt-combo-check');
-        const freeCb = mk('input');
-        freeCb.type = 'checkbox';
-        freeCb.checked = state.flight[freeKey];
-        freeCb.setAttribute(`${attrName}-free`, '1');
-        freeCb.onchange = () => {
-          state.flight[freeKey] = freeCb.checked;
-          renderAddonsSection();
-          recalculate();
-        };
-        freeLbl.append(freeCb, mk('span', 'Miễn phí / Đã gồm'));
-        box.append(inp, vndErr, freeLbl);
-        bandGrid.append(box);
+        if (activeBandCount > 1 || bandKey !== 'adultFare') {
+          const freeLbl = mk('label', undefined, 'tt-combo-check');
+          const freeCb = mk('input');
+          freeCb.type = 'checkbox';
+          freeCb.checked = state.flight[freeKey];
+          freeCb.setAttribute(`${attrName}-free`, '1');
+          freeCb.onchange = () => {
+            state.flight[freeKey] = freeCb.checked;
+            renderAddonsSection();
+            recalculate();
+          };
+          freeLbl.append(freeCb, mk('span', 'Miễn phí / Đã gồm'));
+          box.append(inp, vndErr, freeLbl);
+        } else {
+          box.append(inp, vndErr);
+        }
+        rightCol.append(box);
       };
 
-      addBandControl(counts.adults, 'adultFare', 'adultFree', 'Người lớn >= 12 tuổi', 'data-combo-flight-adult', 'flight_adult');
-      addBandControl(counts.children, 'childFare', 'childFree', 'Trẻ em 2 - < 12 tuổi', 'data-combo-flight-child', 'flight_child');
-      addBandControl(counts.infants, 'infantFare', 'infantFree', 'Em bé < 2 tuổi', 'data-combo-flight-infant', 'flight_infant');
+      addBandControl(counts.adults, 'adultFare', 'adultFree', 'NL', 'data-combo-flight-adult', 'flight_adult');
+      addBandControl(counts.children, 'childFare', 'childFree', 'TE', 'data-combo-flight-child', 'flight_child');
+      addBandControl(counts.infants, 'infantFare', 'infantFree', 'EB', 'data-combo-flight-infant', 'flight_infant');
 
-      flightBox.append(bandGrid, makeEditorFooter('flight'));
-      itemWrap.append(flightBox);
+      const flFormulaRow = mk('div', undefined, 'tt-combo-formula-row');
+      flFormulaRow.setAttribute('data-combo-flight-formula', '1');
+      const flFormulaExpr = mk('span', '', 'tt-combo-formula-expr');
+      const flPriceEl = mk('strong', 'Chưa nhập', 'tt-combo-formula-total');
+      flFormulaRow.append(flFormulaExpr, flPriceEl);
+      rightCol.append(flFormulaRow);
+
+      directGrid.append(leftCol, rightCol);
+      itemWrap.append(directGrid);
       addonsServiceListHost.append(itemWrap);
+
+      servicePriceRefs.push({
+        kind: 'flight',
+        priceEl: flPriceEl,
+        formulaExprEl: flFormulaExpr,
+        titleEl: flTitle
+      });
     }
 
-    // 2. Transfer compact row + collapsible inline editor
+    // 2. Xe đưa đón — Direct inline edit
     if (state.transfer.enabled) {
-      const isEditingTransfer = activeEditorKey === 'transfer';
       const trWrap = mk('div', undefined, 'tt-combo-svc-item');
       trWrap.setAttribute('data-combo-transfer-section', '1');
       trWrap.setAttribute('data-combo-service-row', 'transfer');
 
-      const trRow = mk('div', undefined, 'tt-combo-svc-row');
-      const trLeft = mk('div', undefined, 'tt-combo-svc-left');
-      trLeft.append(mk('span', 'XE', 'tt-combo-svc-ico is-xe'));
-      const trInfo = mk('div', undefined, 'tt-combo-svc-info');
+      const trHeadLine = mk('div', undefined, 'tt-combo-svc-head-line');
+      const trHeadLeft = mk('div', undefined, 'tt-combo-svc-head-left');
+      trHeadLeft.append(mk('span', 'XE', 'tt-combo-svc-ico is-xe'));
       const trTitle = mk(
         'div',
-        `Xe đưa đón ${state.transfer.direction === 'roundtrip' ? 'khứ hồi' : (state.transfer.direction === 'pickup' ? 'đón sân bay' : 'tiễn sân bay')}`,
+        `Xe đưa đón · ${state.transfer.direction === 'roundtrip' ? 'Khứ hồi' : (state.transfer.direction === 'pickup' ? 'Đón sân bay' : 'Tiễn sân bay')}`,
         'tt-combo-svc-title'
       );
-      const trSub = mk(
-        'div',
-        `${state.transfer.route || 'Sân bay - Khách sạn'} · ${state.transfer.includedInRoom ? 'Đã bao gồm' : (state.transfer.bearerMode === 'adults_children' ? 'Chia NL + TE' : 'Chia NL')}`,
-        'tt-combo-svc-sub'
-      );
-      trInfo.append(trTitle, trSub);
-      trLeft.append(trInfo);
-
-      const trRight = mk('div', undefined, 'tt-combo-svc-right');
-      const trPriceEl = mk('span', state.transfer.includedInRoom ? '0đ' : 'Chưa nhập', 'tt-combo-svc-price');
-      const trEditBtn = mkBtn(isEditingTransfer ? 'Thu gọn' : 'Sửa', () => openInlineEditor('transfer'), 'tt-combo-svc-mini-btn');
-      trEditBtn.setAttribute('data-combo-svc-edit', 'transfer');
+      trHeadLeft.append(trTitle);
       const trDelBtn = mkBtn('×', () => {
         clearManualAllocationOverrides();
         state.transfer.enabled = false;
         trCbCompat.checked = false;
-        if (activeEditorKey === 'transfer') { activeEditorKey = null; editorDraftBackup = null; }
         renderAddonsSection();
         recalculate();
       }, 'tt-combo-svc-del-btn');
       trDelBtn.setAttribute('data-combo-svc-delete', 'transfer');
       trDelBtn.setAttribute('aria-label', 'Xóa xe đưa đón');
-      trRight.append(trPriceEl, trEditBtn, trDelBtn);
-      trRow.append(trLeft, trRight);
-      trWrap.append(trRow);
+      trHeadLine.append(trHeadLeft, trDelBtn);
+      trWrap.append(trHeadLine);
 
-      servicePriceRefs.push({ kind: 'transfer', priceEl: trPriceEl, subEl: trSub, titleEl: trTitle });
+      const trGrid = mk('div', undefined, 'tt-combo-svc-direct-grid');
+      const trLeftCol = mk('div', undefined, 'tt-combo-svc-left-col');
+      const trRightCol = mk('div', undefined, 'tt-combo-svc-right-col');
 
-      const trBox = mk('div', undefined, 'tt-combo-svc-editor');
-      trBox.setAttribute('data-combo-editor-key', 'transfer');
-      trBox.setAttribute('data-combo-editor-open', isEditingTransfer ? '1' : '0');
-      trBox.hidden = !isEditingTransfer;
-      const trHead = mk('div', undefined, 'tt-combo-card-head');
-      trHead.append(mk('h4', 'Chi tiết xe đưa đón'));
-      const bearerText = state.transfer.bearerMode === 'adults_children'
-        ? 'Chia: Người lớn + Trẻ em (bấm đổi)'
-        : 'Chia: Người lớn (bấm đổi)';
-      const bearerBtn = mkBtn(bearerText, () => {
-        state.transfer.bearerMode = state.transfer.bearerMode === 'adults' ? 'adults_children' : 'adults';
-        renderAddonsSection();
-        recalculate();
-      }, 'tt-combo-bearer-btn');
-      bearerBtn.setAttribute('data-combo-transfer-bearer', '1');
-      trHead.append(bearerBtn);
-      trBox.append(trHead);
-
-      const grid = mk('div', undefined, 'tt-combo-grid-3');
+      const trMetaRow = mk('div', undefined, 'tt-combo-grid-2');
       const lDir = mk('label', undefined, 'tt-combo-field');
       lDir.append(mk('span', 'Chiều đưa đón'));
       const sDir = mk('select');
@@ -3535,7 +3754,11 @@ export function mountComboQuoteView(container, opts = {}) {
         sDir.append(opt);
       }
       sDir.value = state.transfer.direction;
-      sDir.onchange = () => { state.transfer.direction = sDir.value; recalculate(); };
+      sDir.onchange = () => {
+        state.transfer.direction = sDir.value;
+        trTitle.textContent = `Xe đưa đón · ${state.transfer.direction === 'roundtrip' ? 'Khứ hồi' : (state.transfer.direction === 'pickup' ? 'Đón sân bay' : 'Tiễn sân bay')}`;
+        recalculate();
+      };
       lDir.append(sDir);
 
       const lRoute = mk('label', undefined, 'tt-combo-field');
@@ -3546,11 +3769,37 @@ export function mountComboQuoteView(container, opts = {}) {
       iRoute.setAttribute('data-combo-transfer-route', '1');
       iRoute.oninput = () => { state.transfer.route = iRoute.value; recalculate(); };
       lRoute.append(iRoute);
+      trMetaRow.append(lDir, lRoute);
+
+      const trOptsRow = mk('div', undefined, 'tt-combo-quick-toggles');
+      const bearerText = state.transfer.bearerMode === 'adults_children'
+        ? 'Chia: NL + TE (đổi)'
+        : 'Chia: NL (đổi)';
+      const bearerBtn = mkBtn(bearerText, () => {
+        state.transfer.bearerMode = state.transfer.bearerMode === 'adults' ? 'adults_children' : 'adults';
+        renderAddonsSection();
+        recalculate();
+      }, 'tt-combo-bearer-btn');
+      bearerBtn.setAttribute('data-combo-transfer-bearer', '1');
+      const incLbl = mk('label', undefined, 'tt-combo-check');
+      const incCb = mk('input');
+      incCb.type = 'checkbox';
+      incCb.checked = state.transfer.includedInRoom;
+      incCb.setAttribute('data-combo-transfer-included', '1');
+      incCb.onchange = () => {
+        state.transfer.includedInRoom = incCb.checked;
+        renderAddonsSection();
+        recalculate();
+      };
+      incLbl.append(incCb, mk('span', 'Đã bao gồm (0đ)'));
+      trOptsRow.append(bearerBtn, incLbl);
+      trLeftCol.append(trMetaRow, trOptsRow);
 
       const lAmt = mk('label', undefined, 'tt-combo-field');
-      const { row: amtLbl, badge: amtBadge } = makeFieldLabelWithBadge('Tổng tiền xe (VND)', 'transfer_amount');
+      const { row: amtLbl, badge: amtBadge } = makeFieldLabelWithBadge('Giá xe/chuyến (VND)', 'transfer_amount');
+      amtLbl.className = 'tt-combo-price-lbl';
       lAmt.append(amtLbl);
-      const iAmt = mk('input');
+      const iAmt = mk('input', undefined, 'tt-combo-price-box');
       iAmt.type = 'text';
       iAmt.inputMode = 'numeric';
       iAmt.placeholder = 'VD: 1.200.000';
@@ -3582,74 +3831,31 @@ export function mountComboQuoteView(container, opts = {}) {
       };
       registerMissingTarget('transfer_amount', iAmt, amtBadge);
       lAmt.append(iAmt, amtVndErr);
-      grid.append(lDir, lRoute, lAmt);
 
-      const incLbl = mk('label', undefined, 'tt-combo-check');
-      const incCb = mk('input');
-      incCb.type = 'checkbox';
-      incCb.checked = state.transfer.includedInRoom;
-      incCb.setAttribute('data-combo-transfer-included', '1');
-      incCb.onchange = () => {
-        state.transfer.includedInRoom = incCb.checked;
-        renderAddonsSection();
-        recalculate();
-      };
-      incLbl.append(incCb, mk('span', 'Đã bao gồm trong gói phòng (0đ)'));
+      const trFormulaRow = mk('div', undefined, 'tt-combo-formula-row');
+      const trFormulaExpr = mk('span', '× 1 chuyến =', 'tt-combo-formula-expr');
+      const trPriceEl = mk('strong', state.transfer.includedInRoom ? '0đ' : 'Chưa nhập', 'tt-combo-formula-total');
+      trFormulaRow.append(trFormulaExpr, trPriceEl);
+      trRightCol.append(lAmt, trFormulaRow);
 
-      trBox.append(grid, incLbl, makeEditorFooter('transfer'));
-      trWrap.append(trBox);
+      trGrid.append(trLeftCol, trRightCol);
+      trWrap.append(trGrid);
       addonsServiceListHost.append(trWrap);
+
+      servicePriceRefs.push({ kind: 'transfer', priceEl: trPriceEl, formulaExprEl: trFormulaExpr, titleEl: trTitle });
     }
 
-    // 3. Extra Services compact rows + collapsible inline editors
+    // 3. Dịch vụ thêm — Direct inline edit
     state.services.forEach((srv, sIdx) => {
       const editorKey = `service:${sIdx}`;
-      const isEditingSrv = activeEditorKey === editorKey;
       const srvWrap = mk('div', undefined, srv.enabled ? 'tt-combo-svc-item' : 'tt-combo-svc-item is-disabled');
       srvWrap.setAttribute('data-combo-service-idx', String(sIdx));
       srvWrap.setAttribute('data-combo-service-row', editorKey);
 
-      const srvRow = mk('div', undefined, 'tt-combo-svc-row');
-      const srvLeft = mk('div', undefined, 'tt-combo-svc-left');
+      const headLine = mk('div', undefined, 'tt-combo-svc-head-line');
+      const headLeft = mk('div', undefined, 'tt-combo-svc-head-left');
       const isTicketIco = srv.preset === 'ticket' || /vé|cáp|tour/i.test(String(srv.name || ''));
-      srvLeft.append(mk('span', isTicketIco ? 'VÉ' : 'DV', 'tt-combo-svc-ico is-ve'));
-      const srvInfo = mk('div', undefined, 'tt-combo-svc-info');
-      const srvTitle = mk('div', `${srv.name || `Dịch vụ #${sIdx + 1}`}${srv.enabled ? '' : ' (Tạm tắt)'}`, 'tt-combo-svc-title');
-      const srvSub = mk(
-        'div',
-        `${srv.included ? 'Đã bao gồm' : (srv.pricingMode === 'package' ? 'Theo gói cả đoàn' : 'Theo người')}${srv.quantity > 1 ? ` · ${srv.quantity} lượt` : ''}`,
-        'tt-combo-svc-sub'
-      );
-      srvInfo.append(srvTitle, srvSub);
-      srvLeft.append(srvInfo);
-
-      const srvDisp = computeServiceRowDisplay(srv);
-      const srvRight = mk('div', undefined, 'tt-combo-svc-right');
-      const srvPriceEl = mk('span', srvDisp.text, srvDisp.missing ? 'tt-combo-svc-price is-missing' : 'tt-combo-svc-price');
-      const srvEditBtn = mkBtn(isEditingSrv ? 'Thu gọn' : 'Sửa', () => openInlineEditor(editorKey), 'tt-combo-svc-mini-btn');
-      srvEditBtn.setAttribute('data-combo-svc-edit', editorKey);
-      const delBtn = mkBtn('×', () => {
-        clearManualAllocationOverrides();
-        state.services.splice(sIdx, 1);
-        if (activeEditorKey === editorKey) { activeEditorKey = null; editorDraftBackup = null; }
-        renderAddonsSection();
-        recalculate();
-      }, 'tt-combo-svc-del-btn');
-      delBtn.setAttribute('data-combo-srv-remove', '1');
-      delBtn.setAttribute('data-combo-svc-delete', editorKey);
-      delBtn.setAttribute('aria-label', `Xóa ${srv.name || 'dịch vụ'}`);
-      srvRight.append(srvPriceEl, srvEditBtn, delBtn);
-      srvRow.append(srvLeft, srvRight);
-      srvWrap.append(srvRow);
-
-      servicePriceRefs.push({ kind: 'service', idx: sIdx, srv, priceEl: srvPriceEl, subEl: srvSub, titleEl: srvTitle });
-
-      const box = mk('div', undefined, 'tt-combo-svc-editor');
-      box.setAttribute('data-combo-editor-key', editorKey);
-      box.setAttribute('data-combo-editor-open', isEditingSrv ? '1' : '0');
-      box.hidden = !isEditingSrv;
-
-      const topRow = mk('div', undefined, 'tt-combo-card-head');
+      headLeft.append(mk('span', isTicketIco ? 'VÉ' : 'DV', 'tt-combo-svc-ico is-ve'));
       const enLbl = mk('label', undefined, 'tt-combo-check');
       const enCb = mk('input');
       enCb.type = 'checkbox';
@@ -3661,9 +3867,21 @@ export function mountComboQuoteView(container, opts = {}) {
         renderAddonsSection();
         recalculate();
       };
-      enLbl.append(enCb, mk('strong', srv.enabled ? 'Đang tính vào combo' : 'Tạm tắt (giữ số nháp)'));
-      topRow.append(enLbl);
-      box.append(topRow);
+      const srvTitle = mk('strong', `${srv.name || `Dịch vụ #${sIdx + 1}`}${srv.enabled ? '' : ' (Tạm tắt)'}`);
+      enLbl.append(enCb, srvTitle);
+      headLeft.append(enLbl);
+
+      const delBtn = mkBtn('×', () => {
+        clearManualAllocationOverrides();
+        state.services.splice(sIdx, 1);
+        renderAddonsSection();
+        recalculate();
+      }, 'tt-combo-svc-del-btn');
+      delBtn.setAttribute('data-combo-srv-remove', '1');
+      delBtn.setAttribute('data-combo-svc-delete', editorKey);
+      delBtn.setAttribute('aria-label', `Xóa ${srv.name || 'dịch vụ'}`);
+      headLine.append(headLeft, delBtn);
+      srvWrap.append(headLine);
 
       const metaGrid = mk('div', undefined, 'tt-combo-grid-3');
       const lName = mk('label', undefined, 'tt-combo-field');
@@ -3676,7 +3894,7 @@ export function mountComboQuoteView(container, opts = {}) {
       lName.append(iName);
 
       const lQty = mk('label', undefined, 'tt-combo-field');
-      lQty.append(mk('span', 'Số lượt / ngày'));
+      lQty.append(mk('span', 'SL / lượt'));
       const iQty = mk('input');
       iQty.type = 'number';
       iQty.min = '1';
@@ -3687,10 +3905,10 @@ export function mountComboQuoteView(container, opts = {}) {
       lQty.append(iQty);
 
       const lMode = mk('label', undefined, 'tt-combo-field');
-      lMode.append(mk('span', 'Cách tính giá'));
+      lMode.append(mk('span', 'Đơn vị tính'));
       const sMode = mk('select');
       sMode.setAttribute('data-combo-srv-mode', '1');
-      for (const [v, t] of [['per_person', 'Theo người (tách NL/TE/EB)'], ['package', 'Theo gói cả đoàn']]) {
+      for (const [v, t] of [['per_person', 'Theo người (NL/TE/EB)'], ['package', 'Theo gói cả đoàn']]) {
         const o = mk('option', t);
         o.value = v;
         sMode.append(o);
@@ -3703,7 +3921,7 @@ export function mountComboQuoteView(container, opts = {}) {
       };
       lMode.append(sMode);
       metaGrid.append(lName, lQty, lMode);
-      box.append(metaGrid);
+      srvWrap.append(metaGrid);
 
       const incLbl = mk('label', undefined, 'tt-combo-check');
       const incCb = mk('input');
@@ -3716,7 +3934,7 @@ export function mountComboQuoteView(container, opts = {}) {
         recalculate();
       };
       incLbl.append(incCb, mk('span', 'Đã bao gồm (0đ)'));
-      box.append(incLbl);
+      srvWrap.append(incLbl);
 
       if (!srv.included) {
         if (srv.pricingMode === 'package') {
@@ -3724,8 +3942,9 @@ export function mountComboQuoteView(container, opts = {}) {
           const lPkg = mk('label', undefined, 'tt-combo-field');
           const pkgCode = `service_${sIdx}_amount`;
           const { row: pkgLbl, badge: pkgBadge } = makeFieldLabelWithBadge('Đơn giá gói / lượt (VND)', pkgCode);
+          pkgLbl.className = 'tt-combo-price-lbl';
           lPkg.append(pkgLbl);
-          const iPkg = mk('input');
+          const iPkg = mk('input', undefined, 'tt-combo-price-box');
           iPkg.type = 'text';
           iPkg.inputMode = 'numeric';
           iPkg.placeholder = 'VD: 1.500.000';
@@ -3757,10 +3976,10 @@ export function mountComboQuoteView(container, opts = {}) {
           lPkg.append(iPkg, pkgVndErr);
 
           const bWrap = mk('div', undefined, 'tt-combo-field');
-          bWrap.append(mk('span', 'Nhóm khách chịu phí gói'));
+          bWrap.append(mk('span', 'Nhóm chịu phí gói'));
           const bTxt = srv.bearerMode === 'adults_children'
-            ? 'Chia cho Người lớn + Trẻ em (bấm đổi)'
-            : 'Chia cho Người lớn (bấm đổi)';
+            ? 'Chia: NL + TE (đổi)'
+            : 'Chia: NL (đổi)';
           const bBtn = mkBtn(bTxt, () => {
             srv.bearerMode = srv.bearerMode === 'adults' ? 'adults_children' : 'adults';
             renderAddonsSection();
@@ -3769,7 +3988,7 @@ export function mountComboQuoteView(container, opts = {}) {
           bBtn.setAttribute('data-combo-srv-bearer', '1');
           bWrap.append(bBtn);
           pkgRow.append(lPkg, bWrap);
-          box.append(pkgRow);
+          srvWrap.append(pkgRow);
         } else {
           const ppGrid = mk('div', undefined, 'tt-combo-grid-3');
           const makeGroupCell = (applyKey, priceKey, labelTxt, attrKey, missingCode) => {
@@ -3786,10 +4005,10 @@ export function mountComboQuoteView(container, opts = {}) {
             missBadge.hidden = !missingFieldCodeSet.has(missingCode);
             headRow.append(chk, missBadge);
 
-            const inp = mk('input');
+            const inp = mk('input', undefined, 'tt-combo-price-box');
             inp.type = 'text';
             inp.inputMode = 'numeric';
-            inp.placeholder = cbGrp.checked ? 'Nhập đơn giá (VND)' : 'Không tính / Miễn phí';
+            inp.placeholder = cbGrp.checked ? 'Đơn giá (VND)' : 'Không tính';
             inp.value = srv[priceKey];
             inp.disabled = !cbGrp.checked;
             inp.setAttribute(attrKey, '1');
@@ -3805,7 +4024,7 @@ export function mountComboQuoteView(container, opts = {}) {
             cbGrp.onchange = () => {
               srv[applyKey] = cbGrp.checked;
               inp.disabled = !cbGrp.checked;
-              inp.placeholder = cbGrp.checked ? 'Nhập đơn giá (VND)' : 'Không tính / Miễn phí';
+              inp.placeholder = cbGrp.checked ? 'Đơn giá (VND)' : 'Không tính';
               recalculate();
             };
             inp.oninput = (ev) => {
@@ -3826,17 +4045,23 @@ export function mountComboQuoteView(container, opts = {}) {
             return cell;
           };
           ppGrid.append(
-            makeGroupCell('applyAdults', 'adultPrice', 'Người lớn', 'data-combo-srv-adult', `service_${sIdx}_adult`),
-            makeGroupCell('applyChildren', 'childPrice', 'Trẻ em', 'data-combo-srv-child', `service_${sIdx}_child`),
-            makeGroupCell('applyInfants', 'infantPrice', 'Em bé', 'data-combo-srv-infant', `service_${sIdx}_infant`)
+            makeGroupCell('applyAdults', 'adultPrice', 'NL', 'data-combo-srv-adult', `service_${sIdx}_adult`),
+            makeGroupCell('applyChildren', 'childPrice', 'TE', 'data-combo-srv-child', `service_${sIdx}_child`),
+            makeGroupCell('applyInfants', 'infantPrice', 'EB', 'data-combo-srv-infant', `service_${sIdx}_infant`)
           );
-          box.append(ppGrid);
+          srvWrap.append(ppGrid);
         }
       }
 
-      box.append(makeEditorFooter(editorKey));
-      srvWrap.append(box);
+      const srvDisp = computeServiceRowDisplay(srv);
+      const srvFormulaRow = mk('div', undefined, 'tt-combo-formula-row');
+      const srvFormulaExpr = mk('span', srv.pricingMode === 'package' ? `× ${srv.quantity} gói =` : `Thành tiền (${srv.quantity} lượt) =`, 'tt-combo-formula-expr');
+      const srvPriceEl = mk('strong', srvDisp.text, srvDisp.missing ? 'tt-combo-formula-total is-missing' : 'tt-combo-formula-total');
+      srvFormulaRow.append(srvFormulaExpr, srvPriceEl);
+      srvWrap.append(srvFormulaRow);
+
       addonsServiceListHost.append(srvWrap);
+      servicePriceRefs.push({ kind: 'service', idx: sIdx, srv, priceEl: srvPriceEl, formulaExprEl: srvFormulaExpr, titleEl: srvTitle });
     });
   };
 
@@ -3851,6 +4076,12 @@ export function mountComboQuoteView(container, opts = {}) {
       const sup = parseVndInteger(rm.singleSupplement);
       if (sup === null) return { text: 'Chưa nhập', missing: true, total: null };
       sum += sup;
+    }
+    for (const sc of (Array.isArray(rm.surcharges) ? rm.surcharges : [])) {
+      if (!sc || sc.enabled === false) continue;
+      const scAmt = parseVndInteger(sc.amount);
+      if (scAmt === null) return { text: 'Chưa nhập', missing: true, total: null };
+      sum += scAmt * Math.max(1, Math.floor(Number(sc.qty || 1)));
     }
     for (const ch of (Array.isArray(rm.children) ? rm.children : [])) {
       const cs = parseVndInteger(ch.roomSurcharge ?? 0);
@@ -3874,15 +4105,45 @@ export function mountComboQuoteView(container, opts = {}) {
     }
     svcCountPill.textContent = `${activeCount} dịch vụ`;
 
+    const baseTotalNum = Number(latestComboResult?.componentTotals?.baseTotal || 0);
+    svcSubtotalVal.textContent = formatVndDisplay(baseTotalNum);
+
     for (const ref of servicePriceRefs) {
       if (ref.kind === 'room' && ref.rm) {
         const info = computeRoomRowTotal(ref.rm);
         ref.priceEl.textContent = info.text;
         ref.priceEl.classList.toggle('is-missing', info.missing);
+        const qty = Math.max(1, Math.floor(Number(ref.rm.roomsCount || 1)));
+        const safeNights = Math.max(1, nights || 1);
+        const ns = Array.isArray(ref.rm.nightlyRates) && ref.rm.nightlyRates.length > 0
+          ? summarizeNightlyRateGroups(ref.rm.nightlyRates, qty)
+          : null;
+        if (ref.formulaExprEl) {
+          if (ns?.hasRates && !ns.isUniform) {
+            ref.formulaExprEl.textContent = ns.formulaLeft;
+          } else {
+            ref.formulaExprEl.textContent = `× ${qty} phòng × ${nights > 0 ? nights : '?'} đêm =`;
+          }
+        }
+        if (ref.nightlyTiersEl) {
+          if (ns?.hasRates && !ns.isUniform) {
+            ref.nightlyTiersEl.hidden = false;
+            ref.nightlyTiersEl.textContent = ns.groups
+              .map((g) => `${formatVndDisplay(g.rate)}/đêm × ${g.nights} đêm${qty > 1 ? ` × ${qty} phòng` : ''} = ${formatVndDisplay(g.subtotal)}`)
+              .join(' · ');
+          } else {
+            ref.nightlyTiersEl.hidden = true;
+            ref.nightlyTiersEl.textContent = '';
+          }
+        }
         if (ref.subEl) {
-          const qty = Math.max(1, Math.floor(Number(ref.rm.roomsCount || 1)));
+          const rangeStr = formatComboHeaderDateRange(state.fromDate, state.toDate);
           const prog = ref.rm.programDisplayTitle || ref.rm.programTitle || '';
-          ref.subEl.textContent = `${qty} phòng × ${nights > 0 ? nights : '?'} đêm${prog ? ` · ${prog}` : ''}`;
+          const paxBits = [];
+          if (ref.rm.adults) paxBits.push(`${ref.rm.adults} NL`);
+          if (ref.rm.children?.length) paxBits.push(`${ref.rm.children.length} TE`);
+          if (ref.rm.infants) paxBits.push(`${ref.rm.infants} EB`);
+          ref.subEl.textContent = [rangeStr, `${safeNights} đêm`, paxBits.join(', '), prog].filter(Boolean).join(' · ');
         }
       } else if (ref.kind === 'flight') {
         const flMissing = missingFieldCodeSet.has('flight_adult')
@@ -3891,12 +4152,12 @@ export function mountComboQuoteView(container, opts = {}) {
         const flTotal = latestComboResult?.componentTotals?.flight ?? 0;
         ref.priceEl.textContent = flMissing ? 'Chưa nhập' : formatVndDisplay(flTotal);
         ref.priceEl.classList.toggle('is-missing', flMissing);
-        if (ref.subEl) {
-          const paxBits = [];
-          if (counts.adults) paxBits.push(`${counts.adults} NL`);
-          if (counts.children) paxBits.push(`${counts.children} TE`);
-          if (counts.infants) paxBits.push(`${counts.infants} EB`);
-          ref.subEl.textContent = [state.flight.airline, paxBits.join(', ')].filter(Boolean).join(' · ') || 'Hành trình & giờ bay tùy chọn';
+        if (ref.formulaExprEl) {
+          const flParts = [];
+          if (counts.adults > 0) flParts.push(`${counts.adults} NL`);
+          if (counts.children > 0) flParts.push(`${counts.children} TE`);
+          if (counts.infants > 0) flParts.push(`${counts.infants} EB`);
+          ref.formulaExprEl.textContent = flParts.length ? `× ${flParts.join(' + ')} =` : 'Thành tiền =';
         }
       } else if (ref.kind === 'transfer') {
         const trMissing = !state.transfer.includedInRoom && missingFieldCodeSet.has('transfer_amount');
@@ -4118,7 +4379,7 @@ export function mountComboQuoteView(container, opts = {}) {
     }
   }
 
-  // Render Rooms inside Khối 2 (1 compact line per room + collapsible inline editor) + Khối 1 pax bar
+  // Render Rooms inside Khối 2 (Direct-edit T28-M03: Giá phòng/đêm + phép nhân + + Thêm hạng phòng + + Phụ thu) + Khối 1 pax bar
   function renderRoomsSection() {
     destroyCtrlList(roomVndCtrls);
     roomRowRefs = [];
@@ -4140,7 +4401,7 @@ export function mountComboQuoteView(container, opts = {}) {
       const compareBar = mk('div', undefined, 'tt-mode-switch-bar');
       compareBar.setAttribute('data-combo-room-compare-bar', '1');
       const altBtn = mkBtn(
-        'Tách phương án thay thế (chọn 1)',
+        'Phương án thay thế (tách tổng, chọn 1)',
         () => {
           state.roomCompareMode = 'alternative';
           renderRoomsSection();
@@ -4151,7 +4412,7 @@ export function mountComboQuoteView(container, opts = {}) {
       );
       altBtn.setAttribute('data-combo-room-mode-btn', 'alternative');
       const combBtn = mkBtn(
-        'Đặt gộp nhiều phòng cùng lúc',
+        'Đặt gộp (cộng tổng dịch vụ)',
         () => {
           state.roomCompareMode = 'combined';
           renderRoomsSection();
@@ -4167,16 +4428,16 @@ export function mountComboQuoteView(container, opts = {}) {
       state.roomCompareMode = 'combined';
     }
 
-    const nightsNow = calcComboNights(state.fromDate, state.toDate);
+    const nightsNow = Math.max(1, calcComboNights(state.fromDate, state.toDate) || 1);
     const isMultiRoomEntry = state.rooms.length >= 2;
 
     state.rooms.forEach((rm, rIdx) => {
       if (rm.hasRoom === false) return;
+      if (!Array.isArray(rm.surcharges)) rm.surcharges = [];
       const roomNum = rIdx + 1;
       const isPrimary = rIdx === 0;
       const isAlt = state.roomCompareMode === 'alternative' && state.rooms.length >= 2;
       const editorKey = `room:${rIdx}`;
-      const isEditingRoom = activeEditorKey === editorKey;
 
       const itemWrap = mk('div', undefined, 'tt-combo-svc-item');
       itemWrap.setAttribute('data-combo-room-idx', String(rIdx));
@@ -4184,29 +4445,30 @@ export function mountComboQuoteView(container, opts = {}) {
       itemWrap.setAttribute('data-combo-room-mode', isAlt ? 'alternative' : 'combined');
       itemWrap.setAttribute('data-combo-service-row', editorKey);
 
-      const svcRow = mk('div', undefined, 'tt-combo-svc-row');
-      const svcLeft = mk('div', undefined, 'tt-combo-svc-left');
-      svcLeft.append(mk('span', 'KS', 'tt-combo-svc-ico is-ks'));
+      const headLine = mk('div', undefined, 'tt-combo-svc-head-line');
+      const headLeft = mk('div', undefined, 'tt-combo-svc-head-left');
+      headLeft.append(mk('span', 'KS', 'tt-combo-svc-ico is-ks'));
       const svcInfo = mk('div', undefined, 'tt-combo-svc-info');
+      const hotelTitleTxt = state.hotelName || (isAlt ? `Phương án ${roomNum}` : 'Khách sạn');
       const rmDisplayTitle = isAlt
-        ? `Phương án ${roomNum} · ${rm.roomName || 'Chưa chọn hạng phòng'}`
-        : (rm.roomName || 'Chưa chọn hạng phòng');
+        ? `Phương án ${roomNum} · ${hotelTitleTxt}`
+        : hotelTitleTxt;
       const rmTitleEl = mk('div', rmDisplayTitle, 'tt-combo-svc-title');
       const qtyNow = Math.max(1, Math.floor(Number(rm.roomsCount || 1)));
       const progNow = rm.programDisplayTitle || rm.programTitle || '';
+      const rangeStr = formatComboHeaderDateRange(state.fromDate, state.toDate);
+      const paxBits = [];
+      if (rm.adults) paxBits.push(`${rm.adults} NL`);
+      if (rm.children?.length) paxBits.push(`${rm.children.length} TE`);
+      if (rm.infants) paxBits.push(`${rm.infants} EB`);
       const rmSubEl = mk(
         'div',
-        `${qtyNow} phòng × ${nightsNow > 0 ? nightsNow : '?'} đêm${progNow ? ` · ${progNow}` : ''}`,
+        [rangeStr, `${nightsNow} đêm`, paxBits.join(', '), progNow].filter(Boolean).join(' · '),
         'tt-combo-svc-sub'
       );
       svcInfo.append(rmTitleEl, rmSubEl);
-      svcLeft.append(svcInfo);
+      headLeft.append(svcInfo);
 
-      const rmPriceInfo = computeRoomRowTotal(rm);
-      const svcRight = mk('div', undefined, 'tt-combo-svc-right');
-      const rmPriceEl = mk('span', rmPriceInfo.text, rmPriceInfo.missing ? 'tt-combo-svc-price is-missing' : 'tt-combo-svc-price');
-      const editBtn = mkBtn(isEditingRoom ? 'Thu gọn' : 'Sửa', () => openInlineEditor(editorKey), 'tt-combo-svc-mini-btn');
-      editBtn.setAttribute('data-combo-svc-edit', editorKey);
       const delBtn = mkBtn('×', () => {
         clearManualAllocationOverrides();
         if (state.rooms.length > 1) {
@@ -4214,9 +4476,9 @@ export function mountComboQuoteView(container, opts = {}) {
         } else {
           rm.hasRoom = false;
           rm.roomCost = '';
+          rm.nightlyRates = [];
           rm.invalidReason = '';
         }
-        if (activeEditorKey === editorKey) { activeEditorKey = null; editorDraftBackup = null; }
         state.flight.staleAcknowledged = false;
         state.transfer.staleAcknowledged = false;
         syncAutoRoomRates();
@@ -4227,31 +4489,22 @@ export function mountComboQuoteView(container, opts = {}) {
       delBtn.setAttribute('data-combo-remove-room', '1');
       delBtn.setAttribute('data-combo-svc-delete', editorKey);
       delBtn.setAttribute('aria-label', 'Xóa hạng phòng');
-      svcRight.append(rmPriceEl, editBtn, delBtn);
-      svcRow.append(svcLeft, svcRight);
-      itemWrap.append(svcRow);
-
-      servicePriceRefs.push({ kind: 'room', idx: rIdx, rm, priceEl: rmPriceEl, subEl: rmSubEl, titleEl: rmTitleEl });
-
-      const box = mk('div', undefined, 'tt-combo-svc-editor');
-      box.setAttribute('data-combo-editor-key', editorKey);
-      box.setAttribute('data-combo-editor-open', isEditingRoom ? '1' : '0');
-      box.hidden = !isEditingRoom;
+      headLine.append(headLeft, delBtn);
+      itemWrap.append(headLine);
 
       const invalidEl = mk('div', rm.invalidReason || '', 'tt-combo-room-invalid-banner');
       invalidEl.setAttribute('data-combo-room-invalid', String(rIdx));
       invalidEl.hidden = !rm.invalidReason;
-      box.append(invalidEl);
+      itemWrap.append(invalidEl);
 
-      const rGrid = mk('div', undefined, 'tt-combo-grid-2');
+      // Direct 2-column grid: Left (Hạng phòng + Số phòng + links) | Right (Giá phòng/đêm + formula + total)
+      const directGrid = mk('div', undefined, 'tt-combo-svc-direct-grid');
+      const leftCol = mk('div', undefined, 'tt-combo-svc-left-col');
+      const rightCol = mk('div', undefined, 'tt-combo-svc-right-col');
+
+      const roomBar = mk('div', undefined, 'tt-combo-svc-room-bar');
       const lRoomName = mk('label', undefined, 'tt-combo-field');
-      if (isPrimary) {
-        const primaryLbl = mk('span', undefined, 'tt-room-main-label');
-        primaryLbl.append(doc.createTextNode('Hạng phòng chính '), mk('span', '(bấm để thay đổi)', 'tt-label-hint'));
-        lRoomName.append(primaryLbl);
-      } else {
-        lRoomName.append(mk('span', 'Hạng phòng bổ sung'));
-      }
+      lRoomName.append(mk('span', isPrimary ? 'Hạng phòng' : `Hạng phòng #${roomNum}`));
       if (roomCatalog.length > 0) {
         const sel = mk('select');
         sel.setAttribute('data-combo-room-select', '1');
@@ -4291,6 +4544,7 @@ export function mountComboQuoteView(container, opts = {}) {
             rm.catalogKey = picked.key;
             rm.optionKey = picked.optionKey || '';
             rm.manualRoomCost = false;
+            rm.nightlyRates = [];
             rm.invalidReason = '';
             syncAutoRoomRates();
             renderRoomsSection();
@@ -4301,93 +4555,53 @@ export function mountComboQuoteView(container, opts = {}) {
       } else {
         const iRn = mk('input');
         iRn.type = 'text';
+        iRn.placeholder = 'Nhập hạng phòng';
         iRn.value = rm.roomName;
         iRn.setAttribute('data-combo-room-name', '1');
         iRn.oninput = () => { rm.roomName = iRn.value; recalculate(); };
         lRoomName.append(iRn);
       }
-      const dispProgTag = rm.programDisplayTitle || rm.programTitle || '';
-      if (dispProgTag) {
-        const progTag = mk('span', `Chương trình: ${dispProgTag}`, 'tt-combo-room-prog-tag');
-        progTag.setAttribute('data-combo-room-program', '1');
-        lRoomName.append(progTag);
-      }
 
-      const lCost = mk('label', undefined, 'tt-combo-field');
-      const costCode = `room_${roomNum}_cost`;
-      const { row: costLbl, badge: costBadge } = makeFieldLabelWithBadge('Giá phòng CTV cả kỳ (VND — ẩn với khách)', costCode);
-      lCost.append(costLbl);
-      const iCost = mk('input');
-      iCost.type = 'text';
-      iCost.inputMode = 'numeric';
-      iCost.placeholder = 'VD: 4.400.000';
-      iCost.value = rm.roomCost;
-      iCost.setAttribute('data-combo-room-cost', '1');
-      const costVndErr = mk('span', '', 'p4note');
-      costVndErr.style.color = '#B91C1C';
-      costVndErr.hidden = true;
-      const costVndCtrl = bindVndMoneyInput(iCost, {
-        allowEmpty: true,
-        errorEl: costVndErr,
-        attachInputListener: false
-      });
-      roomVndCtrls.push(costVndCtrl);
-      iCost.oninput = (ev) => {
-        clearManualAllocationOverrides();
-        costVndCtrl.handleInput(ev);
-        rm.roomCost = costVndCtrl.hasError ? '' : iCost.value;
-        const parsedManual = parseVndInteger(rm.roomCost);
-        if (parsedManual !== null) {
-          rm.unitRoomCost = Math.round(parsedManual / Math.max(1, Number(rm.roomsCount || 1)));
+      const lQtyInline = mk('label', undefined, 'tt-combo-field');
+      lQtyInline.append(mk('span', 'Số phòng'));
+      const iRoomQty = mk('input');
+      iRoomQty.type = 'number';
+      iRoomQty.min = '1';
+      iRoomQty.max = '20';
+      iRoomQty.value = String(qtyNow);
+      if (isMultiRoomEntry) iRoomQty.setAttribute('data-combo-room-qty', '1');
+      else iRoomQty.setAttribute('data-combo-room-qty-inline', '1');
+      iRoomQty.oninput = () => {
+        const nextQty = Math.max(1, Math.floor(Number(iRoomQty.value || 1)));
+        rm.roomsCount = nextQty;
+        state.flight.staleAcknowledged = false;
+        state.transfer.staleAcknowledged = false;
+        const nsCur = Array.isArray(rm.nightlyRates) && rm.nightlyRates.length > 0
+          ? summarizeNightlyRateGroups(rm.nightlyRates, nextQty)
+          : null;
+        if (!rm.manualRoomCost && roomCatalog.length > 0) {
+          syncAutoRoomRates();
+        } else if (nsCur?.hasRates) {
+          rm.roomCost = formatVndInputString(nsCur.grandTotal);
+          rm.unitRoomCost = nsCur.perRoomTotal;
+          iCost.value = rm.roomCost;
+        } else if (Number.isFinite(rm.unitRoomCost) && rm.unitRoomCost > 0) {
+          rm.roomCost = formatVndInputString(rm.unitRoomCost * nextQty);
+          iCost.value = rm.roomCost;
         }
-        rm.manualRoomCost = true;
-        rm.roomStatus = 'READY';
-        rm.invalidReason = '';
+        if (!isMultiRoomEntry) {
+          const k1Qty = tripPaxHost.querySelector('[data-combo-room-qty="1"]');
+          if (k1Qty) k1Qty.value = String(nextQty);
+        }
         syncRoomInlineStates();
         recalculate();
       };
-      iCost.onblur = () => {
-        costVndCtrl.handleBlur();
-        if (!costVndCtrl.hasError && parseVndInteger(iCost.value) !== null) {
-          rm.roomCost = formatVndInputString(iCost.value);
-          iCost.value = rm.roomCost;
-        }
-      };
-      registerMissingTarget(costCode, iCost, costBadge);
-      lCost.append(iCost, costVndErr);
-      rGrid.append(lRoomName, lCost);
-      box.append(rGrid);
+      lQtyInline.append(iRoomQty);
+      roomBar.append(lRoomName, lQtyInline);
+      leftCol.append(roomBar);
 
       if (isMultiRoomEntry) {
-        const paxGrid = mk('div', undefined, 'tt-combo-grid-3');
-        const lRoomQty = mk('label', undefined, 'tt-combo-field');
-        lRoomQty.append(mk('span', 'Số phòng'));
-        const iRoomQty = mk('input');
-        iRoomQty.type = 'number';
-        iRoomQty.min = '1';
-        iRoomQty.max = '20';
-        iRoomQty.value = String(Math.max(1, Math.floor(Number(rm.roomsCount || 1))));
-        iRoomQty.setAttribute('data-combo-room-qty', '1');
-        iRoomQty.oninput = () => {
-          const nextQty = Math.max(1, Math.floor(Number(iRoomQty.value || 1)));
-          rm.roomsCount = nextQty;
-          state.flight.staleAcknowledged = false;
-          state.transfer.staleAcknowledged = false;
-          if (!rm.manualRoomCost) {
-            if (roomCatalog.length > 0) {
-              syncAutoRoomRates();
-            } else if (Number.isFinite(rm.unitRoomCost) && rm.unitRoomCost > 0) {
-              rm.roomCost = formatVndInputString(rm.unitRoomCost * nextQty);
-            }
-          } else if (Number.isFinite(rm.unitRoomCost) && rm.unitRoomCost > 0 && roomCatalog.length === 0) {
-            rm.roomCost = formatVndInputString(rm.unitRoomCost * nextQty);
-            iCost.value = rm.roomCost;
-          }
-          syncRoomInlineStates();
-          recalculate();
-        };
-        lRoomQty.append(iRoomQty);
-
+        const paxSubGrid = mk('div', undefined, 'tt-combo-grid-2');
         const lAdults = mk('label', undefined, 'tt-combo-field');
         lAdults.append(mk('span', 'Người lớn (>= 12 tuổi)'));
         const iAdults = mk('input');
@@ -4431,130 +4645,289 @@ export function mountComboQuoteView(container, opts = {}) {
           recalculate();
         };
         lInfants.append(iInfants);
-        paxGrid.append(lRoomQty, lAdults, lInfants);
-        box.append(paxGrid);
+        paxSubGrid.append(lAdults, lInfants);
+        leftCol.append(paxSubGrid);
       }
-      roomRowRefs.push({ rm, invalidEl, costInput: iCost });
 
-      // Optional manual Single-Room Supplement (NEVER auto-added for 1 adult / odd pax!)
-      const supWrap = mk('div', undefined, 'tt-combo-field');
-      const supToggleLbl = mk('label', undefined, 'tt-combo-check');
-      const supCb = mk('input');
-      supCb.type = 'checkbox';
-      supCb.checked = Boolean(rm.singleSupplementEnabled);
-      supCb.setAttribute('data-combo-room-single-toggle', '1');
-      supCb.onchange = () => {
-        rm.singleSupplementEnabled = supCb.checked;
-        renderRoomsSection();
+      // Right column: manual-style "Giá phòng/đêm" + formula line + multi-night tier breakdown
+      const costCode = `room_${roomNum}_cost`;
+      const { row: nightlyLbl, badge: costBadge } = makeFieldLabelWithBadge('Giá phòng/đêm', costCode);
+      nightlyLbl.className = 'tt-combo-price-lbl';
+
+      const nsInit = Array.isArray(rm.nightlyRates) && rm.nightlyRates.length > 0
+        ? summarizeNightlyRateGroups(rm.nightlyRates, qtyNow)
+        : null;
+      const parsedTotalNow = parseVndInteger(rm.roomCost);
+      let initNightlyStr = '';
+      if (nsInit?.hasRates && nsInit.isUniform) {
+        initNightlyStr = formatVndInputString(nsInit.uniformRate);
+      } else if (!nsInit?.hasRates && parsedTotalNow !== null) {
+        initNightlyStr = formatVndInputString(Math.round(parsedTotalNow / (qtyNow * nightsNow)));
+      }
+
+      const iNightly = mk('input', undefined, 'tt-combo-price-box');
+      iNightly.type = 'text';
+      iNightly.inputMode = 'numeric';
+      iNightly.placeholder = nsInit?.hasRates && !nsInit.isUniform ? 'Nhiều mức giá theo đêm' : 'VD: 3.700.000';
+      iNightly.value = initNightlyStr;
+      iNightly.setAttribute('data-combo-room-nightly-rate', '1');
+      iNightly.setAttribute('aria-label', 'Giá phòng mỗi đêm (VND)');
+
+      const costVndErr = mk('span', '', 'p4note');
+      costVndErr.style.color = '#B91C1C';
+      costVndErr.hidden = true;
+      const nightlyVndCtrl = bindVndMoneyInput(iNightly, {
+        allowEmpty: true,
+        errorEl: costVndErr,
+        attachInputListener: false
+      });
+      roomVndCtrls.push(nightlyVndCtrl);
+
+      // Hidden/compat total roomCost input keeping backward-compatibility with [data-combo-room-cost="1"]
+      const iCost = mk('input', undefined, 'tt-combo-sr-only');
+      iCost.type = 'text';
+      iCost.value = rm.roomCost;
+      iCost.setAttribute('data-combo-room-cost', '1');
+      iCost.setAttribute('aria-hidden', 'true');
+      iCost.tabIndex = -1;
+      iCost.oninput = () => {
+        clearManualAllocationOverrides();
+        const parsedManual = parseVndInteger(iCost.value);
+        rm.roomCost = parsedManual !== null ? formatVndInputString(parsedManual) : '';
+        rm.nightlyRates = [];
+        const curQty = Math.max(1, Math.floor(Number(rm.roomsCount || 1)));
+        const curNights = Math.max(1, calcComboNights(state.fromDate, state.toDate) || 1);
+        if (parsedManual !== null) {
+          rm.unitRoomCost = Math.round(parsedManual / curQty);
+          iNightly.value = formatVndInputString(Math.round(parsedManual / (curQty * curNights)));
+        } else {
+          rm.unitRoomCost = null;
+          iNightly.value = '';
+        }
+        rm.manualRoomCost = true;
+        rm.roomStatus = 'READY';
+        rm.invalidReason = '';
+        syncRoomInlineStates();
         recalculate();
       };
-      supToggleLbl.append(supCb, mk('span', 'Phụ thu phòng đơn (chỉ nhập khi phát sinh thực tế)'));
-      supWrap.append(supToggleLbl);
-      if (rm.singleSupplementEnabled) {
-        const supCode = `room_${roomNum}_single_supplement`;
-        const { row: supRow, badge: supBadge } = makeFieldLabelWithBadge('Số tiền phụ thu phòng đơn (VND)', supCode);
-        supWrap.append(supRow);
-        const iSup = mk('input');
-        iSup.type = 'text';
-        iSup.inputMode = 'numeric';
-        iSup.placeholder = 'VD: 800.000';
-        iSup.value = rm.singleSupplement;
-        iSup.setAttribute('data-combo-room-single-sup', '1');
-        const supVndErr = mk('span', '', 'p4note');
-        supVndErr.style.color = '#B91C1C';
-        supVndErr.hidden = true;
-        const supVndCtrl = bindVndMoneyInput(iSup, {
-          allowEmpty: true,
-          errorEl: supVndErr,
-          attachInputListener: false
-        });
-        roomVndCtrls.push(supVndCtrl);
-        iSup.oninput = (ev) => {
-          supVndCtrl.handleInput(ev);
-          rm.singleSupplement = supVndCtrl.hasError ? '' : iSup.value;
-          recalculate();
-        };
-        iSup.onblur = () => {
-          supVndCtrl.handleBlur();
-          if (!supVndCtrl.hasError && parseVndInteger(iSup.value) !== null) {
-            rm.singleSupplement = formatVndInputString(iSup.value);
-            iSup.value = rm.singleSupplement;
-          }
-        };
-        registerMissingTarget(supCode, iSup, supBadge);
-        supWrap.append(iSup, supVndErr);
-      }
-      box.append(supWrap);
 
-      if (rm.children.length > 0) {
-        const childWrap = mk('div', undefined, 'tt-combo-wrap');
-        childWrap.append(mk('span', `Phụ thu phòng trẻ em (${rm.children.length} bé)`, 'p4note'));
+      iNightly.oninput = (ev) => {
+        clearManualAllocationOverrides();
+        nightlyVndCtrl.handleInput(ev);
+        const perNight = nightlyVndCtrl.hasError ? null : parseVndInteger(iNightly.value);
+        const curQty = Math.max(1, Math.floor(Number(rm.roomsCount || 1)));
+        const curNights = Math.max(1, calcComboNights(state.fromDate, state.toDate) || 1);
+        if (perNight !== null) {
+          rm.nightlyRates = Array.from({ length: curNights }, () => ({ date: '', rate: perNight }));
+          const totalLine = perNight * curQty * curNights;
+          rm.unitRoomCost = perNight * curNights;
+          rm.roomCost = formatVndInputString(totalLine);
+          iCost.value = rm.roomCost;
+          rm.roomStatus = 'READY';
+          rm.invalidReason = '';
+        } else {
+          rm.nightlyRates = [];
+          rm.unitRoomCost = null;
+          rm.roomCost = '';
+          iCost.value = '';
+        }
+        rm.manualRoomCost = true;
+        syncRoomInlineStates();
+        recalculate();
+      };
+      iNightly.onblur = () => {
+        nightlyVndCtrl.handleBlur();
+        if (!nightlyVndCtrl.hasError && parseVndInteger(iNightly.value) !== null) {
+          iNightly.value = formatVndInputString(iNightly.value);
+        }
+      };
+      registerMissingTarget(costCode, iNightly, costBadge);
 
-        rm.children.forEach((ch, cIdx) => {
-          const cRow = mk('div', undefined, 'tt-combo-child-row');
+      const nightlyTiersEl = mk('div', '', 'tt-combo-nightly-tiers');
+      nightlyTiersEl.setAttribute('data-combo-room-nightly-breakdown', '1');
+      nightlyTiersEl.hidden = true;
 
-          const lSur = mk('label', undefined, 'tt-combo-field');
-          lSur.append(mk('span', `Phụ thu phòng TE ${cIdx + 1} cả kỳ (VND)`));
-          const iSur = mk('input');
-          iSur.type = 'text';
-          iSur.inputMode = 'numeric';
-          iSur.placeholder = '0 hoặc số tiền';
-          iSur.value = ch.roomSurcharge;
-          iSur.setAttribute('data-combo-child-surcharge', '1');
-          const surVndErr = mk('span', '', 'p4note');
-          surVndErr.style.color = '#B91C1C';
-          surVndErr.hidden = true;
-          const surVndCtrl = bindVndMoneyInput(iSur, {
-            allowEmpty: true,
-            errorEl: surVndErr,
-            attachInputListener: false
-          });
-          roomVndCtrls.push(surVndCtrl);
-          iSur.oninput = (ev) => {
+      const rmPriceInfo = computeRoomRowTotal(rm);
+      const rmFormulaRow = mk('div', undefined, 'tt-combo-formula-row');
+      rmFormulaRow.setAttribute('data-combo-room-formula', '1');
+      const rmFormulaExpr = mk('span', `× ${qtyNow} phòng × ${nightsNow} đêm =`, 'tt-combo-formula-expr');
+      const rmPriceEl = mk('strong', rmPriceInfo.text, rmPriceInfo.missing ? 'tt-combo-formula-total is-missing' : 'tt-combo-formula-total');
+      rmFormulaRow.append(rmFormulaExpr, rmPriceEl);
+
+      rightCol.append(nightlyLbl, iNightly, iCost, costVndErr, nightlyTiersEl, rmFormulaRow);
+      directGrid.append(leftCol, rightCol);
+      itemWrap.append(directGrid);
+
+      // Inline surcharges list (+ Phụ thu, single supplement, child surcharges)
+      const hasAnySurcharges = rm.surcharges.length > 0 || rm.singleSupplementEnabled || rm.children.length > 0;
+      if (hasAnySurcharges) {
+        const scWrap = mk('div', undefined, 'tt-combo-surcharge-list');
+        scWrap.setAttribute('data-combo-room-surcharges', String(rIdx));
+
+        rm.surcharges.forEach((sc, scIdx) => {
+          const scRow = mk('div', undefined, 'tt-combo-surcharge-row');
+          const iScName = mk('input');
+          iScName.type = 'text';
+          iScName.placeholder = 'Tên phụ thu (VD: Giường phụ)';
+          iScName.value = sc.name || '';
+          iScName.setAttribute('data-combo-surcharge-name', String(scIdx));
+          iScName.oninput = () => { sc.name = iScName.value; recalculate(); };
+
+          const iScAmt = mk('input');
+          iScAmt.type = 'text';
+          iScAmt.inputMode = 'numeric';
+          iScAmt.placeholder = 'Đơn giá VND';
+          iScAmt.value = sc.amount || '';
+          iScAmt.setAttribute('data-combo-surcharge-amount', String(scIdx));
+          const scVndCtrl = bindVndMoneyInput(iScAmt, { allowEmpty: true, attachInputListener: false });
+          roomVndCtrls.push(scVndCtrl);
+          iScAmt.oninput = (ev) => {
             clearManualAllocationOverrides();
-            surVndCtrl.handleInput(ev);
-            ch.roomSurcharge = surVndCtrl.hasError ? '' : iSur.value;
-            ch.manualSurcharge = true;
-            ch.surchargeUnconfirmed = false;
+            scVndCtrl.handleInput(ev);
+            sc.amount = scVndCtrl.hasError ? '' : iScAmt.value;
             recalculate();
           };
-          iSur.onblur = () => {
-            surVndCtrl.handleBlur();
-            if (!surVndCtrl.hasError && parseVndInteger(iSur.value) !== null) {
-              ch.roomSurcharge = formatVndInputString(iSur.value);
-              iSur.value = ch.roomSurcharge;
-            }
+
+          const iScQty = mk('input');
+          iScQty.type = 'number';
+          iScQty.min = '1';
+          iScQty.max = '30';
+          iScQty.value = String(Math.max(1, Math.floor(Number(sc.qty || 1))));
+          iScQty.setAttribute('data-combo-surcharge-qty', String(scIdx));
+          iScQty.oninput = () => {
+            sc.qty = Math.max(1, Math.floor(Number(iScQty.value || 1)));
+            recalculate();
           };
-          lSur.append(iSur, surVndErr);
 
-          const asAdLbl = mk('label', undefined, 'tt-combo-check');
-          const asAdCb = mk('input');
-          asAdCb.type = 'checkbox';
-          asAdCb.checked = Boolean(ch.chargedAsAdult);
-          asAdCb.setAttribute('data-combo-child-as-adult', '1');
-          asAdCb.onchange = () => { ch.chargedAsAdult = asAdCb.checked; recalculate(); };
-          asAdLbl.append(asAdCb, mk('span', 'Suất NL'));
-
-          cRow.append(lSur, asAdLbl);
-          childWrap.append(cRow);
+          const scDelBtn = mkBtn('×', () => {
+            clearManualAllocationOverrides();
+            rm.surcharges.splice(scIdx, 1);
+            renderRoomsSection();
+            recalculate();
+          }, 'tt-combo-svc-del-btn');
+          scDelBtn.setAttribute('aria-label', 'Xóa phụ thu');
+          scRow.append(iScName, iScAmt, iScQty, scDelBtn);
+          scWrap.append(scRow);
         });
 
-        box.append(childWrap);
+        if (rm.singleSupplementEnabled) {
+          const supRowWrap = mk('div', undefined, 'tt-combo-field');
+          const supCode = `room_${roomNum}_single_supplement`;
+          const { row: supRow, badge: supBadge } = makeFieldLabelWithBadge('Phụ thu phòng đơn (VND)', supCode);
+          supRowWrap.append(supRow);
+          const iSup = mk('input');
+          iSup.type = 'text';
+          iSup.inputMode = 'numeric';
+          iSup.placeholder = 'VD: 800.000';
+          iSup.value = rm.singleSupplement;
+          iSup.setAttribute('data-combo-room-single-sup', '1');
+          const supVndErr = mk('span', '', 'p4note');
+          supVndErr.style.color = '#B91C1C';
+          supVndErr.hidden = true;
+          const supVndCtrl = bindVndMoneyInput(iSup, {
+            allowEmpty: true,
+            errorEl: supVndErr,
+            attachInputListener: false
+          });
+          roomVndCtrls.push(supVndCtrl);
+          iSup.oninput = (ev) => {
+            supVndCtrl.handleInput(ev);
+            rm.singleSupplement = supVndCtrl.hasError ? '' : iSup.value;
+            recalculate();
+          };
+          registerMissingTarget(supCode, iSup, supBadge);
+          supRowWrap.append(iSup, supVndErr);
+          scWrap.append(supRowWrap);
+        }
+
+        if (rm.children.length > 0) {
+          rm.children.forEach((ch, cIdx) => {
+            const cRow = mk('div', undefined, 'tt-combo-child-row');
+            const lSur = mk('label', undefined, 'tt-combo-field');
+            lSur.append(mk('span', `Phụ thu phòng TE ${cIdx + 1} cả kỳ (VND)`));
+            const iSur = mk('input');
+            iSur.type = 'text';
+            iSur.inputMode = 'numeric';
+            iSur.placeholder = '0 hoặc số tiền';
+            iSur.value = ch.roomSurcharge;
+            iSur.setAttribute('data-combo-child-surcharge', '1');
+            const surVndErr = mk('span', '', 'p4note');
+            surVndErr.style.color = '#B91C1C';
+            surVndErr.hidden = true;
+            const surVndCtrl = bindVndMoneyInput(iSur, {
+              allowEmpty: true,
+              errorEl: surVndErr,
+              attachInputListener: false
+            });
+            roomVndCtrls.push(surVndCtrl);
+            iSur.oninput = (ev) => {
+              clearManualAllocationOverrides();
+              surVndCtrl.handleInput(ev);
+              ch.roomSurcharge = surVndCtrl.hasError ? '' : iSur.value;
+              ch.manualSurcharge = true;
+              ch.surchargeUnconfirmed = false;
+              recalculate();
+            };
+            iSur.onblur = () => {
+              surVndCtrl.handleBlur();
+              if (!surVndCtrl.hasError && parseVndInteger(iSur.value) !== null) {
+                ch.roomSurcharge = formatVndInputString(iSur.value);
+                iSur.value = ch.roomSurcharge;
+              }
+            };
+            lSur.append(iSur, surVndErr);
+
+            const asAdLbl = mk('label', undefined, 'tt-combo-check');
+            const asAdCb = mk('input');
+            asAdCb.type = 'checkbox';
+            asAdCb.checked = Boolean(ch.chargedAsAdult);
+            asAdCb.setAttribute('data-combo-child-as-adult', '1');
+            asAdCb.onchange = () => { ch.chargedAsAdult = asAdCb.checked; recalculate(); };
+            asAdLbl.append(asAdCb, mk('span', 'Suất NL'));
+
+            cRow.append(lSur, asAdLbl);
+            scWrap.append(cRow);
+          });
+        }
+        itemWrap.append(scWrap);
       }
 
-      box.append(makeEditorFooter(editorKey));
-      itemWrap.append(box);
+      // Footer action links inside Hotel item: + Thêm hạng phòng (left) | + Phụ thu (right)
+      const ksFoot = mk('div', undefined, 'tt-combo-ks-footer-links');
+      const addRoomCatBtn = mkBtn('+ Thêm hạng phòng', addRoomCategoryInSameHotel, 'tt-combo-inline-link-btn');
+      addRoomCatBtn.setAttribute('data-combo-add-room-category', '1');
+      const addSurchargeBtn = mkBtn('+ Phụ thu', () => {
+        clearManualAllocationOverrides();
+        rm.surcharges.push({ id: `sc-${Date.now()}`, name: 'Phụ thu', amount: '', qty: 1, enabled: true });
+        renderRoomsSection();
+        recalculate();
+      }, 'tt-combo-inline-link-btn');
+      addSurchargeBtn.setAttribute('data-combo-add-room-surcharge', '1');
+      ksFoot.append(addRoomCatBtn, addSurchargeBtn);
+      itemWrap.append(ksFoot);
+
+      roomRowRefs.push({ rm, invalidEl, costInput: iCost, nightlyInput: iNightly });
+      servicePriceRefs.push({
+        kind: 'room',
+        idx: rIdx,
+        rm,
+        priceEl: rmPriceEl,
+        formulaExprEl: rmFormulaExpr,
+        nightlyTiersEl,
+        subEl: rmSubEl,
+        titleEl: rmTitleEl
+      });
       roomsServiceListHost.append(itemWrap);
     });
   }
 
   // =========================================================================
-  // KHỐI 3 — 3 Cộng lãi (Mở sẵn, tiêu đề focus-only giữ xanh v66, 3 ô NL/TE/EB + 1 dải 6 mức nhanh chung)
+  // KHỐI 3 — Cộng lãi/khách ([3.1]: Bỏ hoàn toàn %, 3 ô VND NL/TE/EB 1 hàng không spinner, 6 mức 0đ..+500k, đúng 1 dòng phép tính lãi)
   // =========================================================================
   const profitCard = mk('section', undefined, 'tt-combo-card');
   profitCard.setAttribute('data-combo-block', '3');
-  let profitSummaryEl = null;
-  let profitTotalPillEl = null;
+  let profitFormulaExprEl = null;
+  let profitFormulaValEl = null;
   let activeProfitGroup = 'adult';
   let profitInputMap = { adult: null, child: null, infant: null };
   let profitCellMap = { adult: null, child: null, infant: null };
@@ -4584,7 +4957,7 @@ export function mountComboQuoteView(container, opts = {}) {
       profitCellMap[k]?.classList?.toggle('is-active-target', activeProfitGroup === k);
     }
     const activeRaw = state.profit[activeProfitGroup];
-    const activeVal = activeRaw === '' ? null : parseVndInteger(activeRaw);
+    const activeVal = activeRaw === '' ? (activeProfitGroup === 'adult' ? null : 0) : parseVndInteger(activeRaw);
     for (const { value, btn } of profitChipEls) {
       btn.classList.toggle('is-active', activeVal !== null && activeVal === value);
     }
@@ -4593,44 +4966,23 @@ export function mountComboQuoteView(container, opts = {}) {
   const syncProfitSummary = () => {
     if (!resolveProfitPermission()) return;
     const res = latestComboResult;
-    const gs = res?.groupSummary || null;
-    const totals = res?.componentTotals || { baseTotal: 0, profitTotal: 0 };
-    const adultCount = gs?.adult?.count ?? getPassengerCountsNow().adults;
-    const childCount = gs?.child?.count ?? getPassengerCountsNow().children;
-    const infantCount = gs?.infant?.count ?? getPassengerCountsNow().infants;
-    const adultPer = gs?.adult?.profitPerPax ?? (parseVndInteger(state.profit.adult) ?? 0);
-    const childPer = gs?.child?.profitPerPax ?? (parseVndInteger(state.profit.child) ?? 0);
-    const infantPer = gs?.infant?.profitPerPax ?? (parseVndInteger(state.profit.infant) ?? 0);
-    const adultTot = gs?.adult?.profitTotal ?? (adultCount * adultPer);
-    const childTot = gs?.child?.profitTotal ?? (childCount * childPer);
-    const infantTot = gs?.infant?.profitTotal ?? (infantCount * infantPer);
-    const profitTot = Number.isFinite(Number(totals.profitTotal)) ? Number(totals.profitTotal) : (adultTot + childTot + infantTot);
-
-    if (profitTotalPillEl) {
-      profitTotalPillEl.textContent = `Tổng lãi: ${formatVndDisplay(profitTot)}`;
-    }
-    if (!profitSummaryEl) return;
-    profitSummaryEl.replaceChildren();
-    const sumHead = mk('div', undefined, 'tt-combo-profit-summary-head');
-    sumHead.append(
-      mk('strong', 'Tổng cộng lãi theo nhóm'),
-      mk('span', formatVndDisplay(profitTot), 'tt-combo-profit-summary-val')
-    );
-    const groupParts = mk('div', undefined, 'tt-combo-profit-summary-groups');
-    groupParts.append(
-      mk('span', `Người lớn: ${adultCount} × ${formatVndDisplay(adultPer)} = ${formatVndDisplay(adultTot)}`),
-      mk('span', `Trẻ em: ${childCount} × ${formatVndDisplay(childPer)} = ${formatVndDisplay(childTot)}`),
-      mk('span', `Em bé: ${infantCount} × ${formatVndDisplay(infantPer)} = ${formatVndDisplay(infantTot)}`)
-    );
-    profitSummaryEl.append(sumHead, groupParts);
+    const countsNow = getPassengerCountsNow();
+    const gs = res?.groupSummary || {
+      adult: { count: countsNow.adults, profitPerPax: parseVndInteger(state.profit.adult) ?? 0 },
+      child: { count: countsNow.children, profitPerPax: parseVndInteger(state.profit.child) ?? 0 },
+      infant: { count: countsNow.infants, profitPerPax: parseVndInteger(state.profit.infant) ?? 0 }
+    };
+    const calcLine = formatProfitCalculationLine(gs);
+    if (profitFormulaExprEl) profitFormulaExprEl.textContent = calcLine.formulaLeft;
+    if (profitFormulaValEl) profitFormulaValEl.textContent = calcLine.displayTotal;
     syncActiveProfitHighlight();
   };
 
   const renderProfitSection = () => {
     destroyProfitCmis();
     profitCard.replaceChildren();
-    profitSummaryEl = null;
-    profitTotalPillEl = null;
+    profitFormulaExprEl = null;
+    profitFormulaValEl = null;
     if (!resolveProfitPermission()) {
       profitCard.hidden = true;
       return;
@@ -4639,11 +4991,8 @@ export function mountComboQuoteView(container, opts = {}) {
     state.profitOpen = true;
 
     const head = mk('div', undefined, 'tt-combo-card-head');
-    const stepHead = mk('div', undefined, 'tt-combo-step-head');
-    stepHead.append(mk('span', '3', 'tt-combo-step-num'));
-    // Focus-only title toggle preserving [data-combo-profit-toggle="1"] for v66_pdf_and_combo.test.cjs
     const toggleBtn = mkBtn(
-      'Cộng lãi',
+      'Cộng lãi/khách',
       () => {
         state.profitOpen = true;
         const targetInp = profitInputMap[activeProfitGroup] || profitInputMap.adult;
@@ -4654,11 +5003,7 @@ export function mountComboQuoteView(container, opts = {}) {
     );
     toggleBtn.setAttribute('data-combo-profit-toggle', '1');
     toggleBtn.setAttribute('aria-expanded', 'true');
-    stepHead.append(toggleBtn);
-
-    profitTotalPillEl = mk('span', 'Tổng lãi: 0đ', 'tt-combo-inherited-pill');
-    profitTotalPillEl.setAttribute('data-combo-profit-total-pill', '1');
-    head.append(stepHead, profitTotalPillEl);
+    head.append(toggleBtn);
     profitCard.append(head);
 
     const panel = mk('div', undefined, 'tt-combo-profit-panel');
@@ -4669,46 +5014,55 @@ export function mountComboQuoteView(container, opts = {}) {
       const cell = mk('div', undefined, 'tt-combo-profit-cell');
       cell.setAttribute('data-combo-profit-group', key);
       cell.append(mk('span', shortLbl, 'tt-combo-profit-cell-lbl'));
-      const host = mk('div');
-      cell.append(host);
 
-      const initialVal = state.profit[key] === '' ? null : parseVndInteger(state.profit[key]);
-      const cmi = mountCurrencyMarkupInput(host, {
-        value: initialVal,
-        presets: MARKUP_PRESETS_ROOM,
-        showPresets: false,
-        allowEmpty: true,
-        placeholder: key === 'infant' ? '0đ' : '0đ',
-        ariaLabel: ariaLbl,
-        inputAttrs: { [attr]: '1' },
-        doc,
-        onChange: (val) => {
-          clearManualAllocationOverrides();
-          state.profit[key] = val === null ? '' : formatVndDot(val);
-          recalculate();
-        }
-      });
-      cmi.input.oninput = () => {
+      const inp = mk('input', undefined, 'tt-combo-profit-input');
+      inp.type = 'text';
+      inp.inputMode = 'numeric';
+      inp.autocomplete = 'off';
+      inp.placeholder = '0đ';
+      inp.setAttribute('aria-label', ariaLbl);
+      inp.setAttribute(attr, '1');
+      const initVal = state.profit[key] === '' ? null : parseVndInteger(state.profit[key]);
+      inp.value = initVal === null ? '' : formatVndDot(initVal);
+
+      const vndCtrl = bindVndMoneyInput(inp, { allowEmpty: true, attachInputListener: false });
+      if (initVal !== null) inp.value = formatVndDot(initVal);
+      profitCmiInsts.push(vndCtrl);
+
+      inp.oninput = (ev) => {
         clearManualAllocationOverrides();
-        state.profit[key] = cmi.input.value;
+        if (ev) vndCtrl.handleInput(ev);
+        const parsed = parseVndInteger(inp.value);
+        state.profit[key] = parsed === null ? '' : formatVndDot(parsed);
+        syncActiveProfitHighlight();
         recalculate();
       };
+      inp.onblur = () => {
+        const parsed = parseVndInteger(inp.value);
+        if (parsed !== null) {
+          const fmt = formatVndDot(parsed);
+          state.profit[key] = fmt;
+          inp.value = fmt;
+        }
+      };
+
       const activateGroup = () => {
         activeProfitGroup = key;
         syncActiveProfitHighlight();
       };
       cell.addEventListener('click', activateGroup);
-      cmi.input.addEventListener('focus', activateGroup);
-      profitCmiInsts.push(cmi);
-      profitInputMap[key] = cmi.input;
+      inp.addEventListener('focus', activateGroup);
+
+      cell.append(inp);
+      profitInputMap[key] = inp;
       profitCellMap[key] = cell;
       return cell;
     };
 
     pGrid.append(
-      makeProfitField('adult', 'NL / khách', 'Người lớn / khách', 'data-combo-profit-adult'),
-      makeProfitField('child', 'TE / khách', 'Trẻ em / khách', 'data-combo-profit-child'),
-      makeProfitField('infant', 'EB / khách', 'Em bé / khách', 'data-combo-profit-infant')
+      makeProfitField('adult', 'NL', 'Cộng lãi Người lớn (VND)', 'data-combo-profit-adult'),
+      makeProfitField('child', 'TE', 'Cộng lãi Trẻ em (VND)', 'data-combo-profit-child'),
+      makeProfitField('infant', 'EB', 'Cộng lãi Em bé (VND)', 'data-combo-profit-infant')
     );
 
     const presetStrip = mk('div', undefined, 'tt-combo-profit-presets');
@@ -4730,16 +5084,20 @@ export function mountComboQuoteView(container, opts = {}) {
       presetStrip.append(chip);
     }
 
-    profitSummaryEl = mk('div', undefined, 'tt-combo-profit-summary');
-    profitSummaryEl.setAttribute('data-combo-profit-summary', '1');
+    const formulaRow = mk('div', undefined, 'tt-combo-profit-formula');
+    formulaRow.setAttribute('data-combo-profit-formula', '1');
+    formulaRow.setAttribute('data-combo-profit-summary', '1');
+    profitFormulaExprEl = mk('span', '0đ =');
+    profitFormulaValEl = mk('strong', '0đ', 'tt-combo-profit-formula-val');
+    formulaRow.append(profitFormulaExprEl, profitFormulaValEl);
 
-    panel.append(pGrid, presetStrip, profitSummaryEl);
+    panel.append(pGrid, presetStrip, formulaRow);
     profitCard.append(panel);
     syncActiveProfitHighlight();
     syncProfitSummary();
   };
 
-  // C2. Bảng "Giá theo đối tượng" + "Sửa phân bổ" ([14.1] — khớp tuyệt đối 100% với TỔNG BÁO GIÁ)
+  // C2. "Giá combo" ([3.1]: đổi nhãn thành "Giá combo", không lặp dòng tổng trùng thừa, giữ "Sửa phân bổ" khớp tổng 100%)
   const allocationCard = mk('div', undefined, 'tt-combo-wrap');
   allocationCard.setAttribute('data-combo-allocation-section', '1');
   let allocEditorVndCtrls = [];
@@ -4750,13 +5108,13 @@ export function mountComboQuoteView(container, opts = {}) {
     if (line.group === 'child') {
       const agesText = String(line.ageLabel || '').trim()
         || (Array.isArray(line.ages) && line.ages.length > 0 ? `${line.ages.join(', ')} tuổi` : '');
-      const base = agesText ? `Trẻ em (${agesText})` : 'Trẻ em (2 - dưới 12 tuổi)';
-      return isAdj ? `${base} — điều chỉnh chẵn gói` : base;
+      const base = agesText ? `Trẻ em (${agesText})` : 'Trẻ em';
+      return isAdj ? `${base} — điều chỉnh` : base;
     }
     if (line.group === 'infant') {
-      return 'Em bé (< 2 tuổi)';
+      return 'Em bé';
     }
-    return isAdj ? 'Người lớn (điều chỉnh chẵn gói)' : 'Người lớn';
+    return isAdj ? 'Người lớn (điều chỉnh)' : 'Người lớn';
   };
 
   const getAutomaticBaselineForAllocation = () => {
@@ -4783,7 +5141,9 @@ export function mountComboQuoteView(container, opts = {}) {
 
     const head = mk('div', undefined, 'tt-combo-card-head');
     const titleBox = mk('div', undefined, 'tt-combo-actions');
-    titleBox.append(mk('h3', 'Giá theo đối tượng'));
+    const priceTitle = mk('h3', 'Giá combo');
+    priceTitle.setAttribute('data-combo-price-section-title', '1');
+    titleBox.append(priceTitle);
     if (res?.allocationReport?.manualOverrideApplied) {
       const manualBadge = mk('span', 'Đã sửa phân bổ', 'tt-combo-inherited-pill');
       manualBadge.setAttribute('data-combo-manual-alloc-badge', '1');
@@ -4797,70 +5157,60 @@ export function mountComboQuoteView(container, opts = {}) {
         state.manualAllocationOverrides = null;
         state.allocationEditorOpen = false;
         recalculate();
-      }, 'action soft');
+      }, 'tt-combo-inline-link-btn');
       resetQuickBtn.setAttribute('data-combo-reset-allocation', '1');
       headActs.append(resetQuickBtn);
     }
-    const editAllocBtn = mkBtn(state.allocationEditorOpen ? 'Đóng sửa phân bổ' : 'Sửa phân bổ', () => {
-      if (!hasTotal) return;
-      state.allocationEditorOpen = !state.allocationEditorOpen;
-      syncAllocationCard();
-    }, 'action soft');
-    editAllocBtn.setAttribute('data-combo-edit-allocation', '1');
-    editAllocBtn.disabled = !hasTotal;
-    headActs.append(editAllocBtn);
+    if (lines.length > 1 || res?.allocationReport?.manualOverrideApplied) {
+      const editAllocBtn = mkBtn(state.allocationEditorOpen ? 'Đóng phân bổ' : 'Sửa phân bổ', () => {
+        if (!hasTotal) return;
+        state.allocationEditorOpen = !state.allocationEditorOpen;
+        syncAllocationCard();
+      }, 'tt-combo-inline-link-btn');
+      editAllocBtn.setAttribute('data-combo-edit-allocation', '1');
+      editAllocBtn.disabled = !hasTotal;
+      headActs.append(editAllocBtn);
+    }
     head.append(headActs);
     allocationCard.append(head);
 
     if (!hasTotal) {
-      const noteMsg = isAltMode
-        ? 'Đang ở chế độ tách phương án thay thế — chuyển sang đặt gộp hoặc chọn 1 phương án để xem bảng Giá theo đối tượng.'
-        : 'Hoàn tất thông tin giá dịch vụ và cộng lãi để hiển thị bảng Giá theo đối tượng.';
-      allocationCard.append(mk('p', noteMsg, 'p4note'));
+      if (isAltMode && Array.isArray(latestSanitizedPayload?.roomPricingLines) && latestSanitizedPayload.roomPricingLines.length > 0) {
+        const altList = mk('div', undefined, 'tt-combo-price-rows');
+        for (const rl of latestSanitizedPayload.roomPricingLines) {
+          const row = mk('div', undefined, 'tt-combo-price-row');
+          row.append(
+            mk('span', rl.label, 'tt-combo-price-row-lbl'),
+            mk('strong', rl.displayTotal, 'tt-combo-price-row-val')
+          );
+          altList.append(row);
+        }
+        allocationCard.append(altList);
+        return;
+      }
+      allocationCard.append(mk('p', 'Nhập đủ giá dịch vụ và cộng lãi để xem Giá combo.', 'p4note'));
       return;
     }
 
-    const table = mk('table', undefined, 'tt-combo-alloc-table');
-    table.setAttribute('data-combo-allocation-table', '1');
-    const thead = mk('thead');
-    const hRow = mk('tr');
-    hRow.append(
-      mk('th', 'Nhóm khách'),
-      mk('th', 'SL × giá/người', 'is-num'),
-      mk('th', 'Thành tiền', 'is-num')
-    );
-    thead.append(hRow);
-    table.append(thead);
-
-    const tbody = mk('tbody');
+    const priceRows = mk('div', undefined, 'tt-combo-price-rows');
+    priceRows.setAttribute('data-combo-allocation-table', '1');
     lines.forEach((line, idx) => {
-      const tr = mk('tr', undefined, 'tt-combo-alloc-row');
-      tr.setAttribute('data-alloc-group', line.group);
-      tr.setAttribute('data-alloc-index', String(idx));
+      const row = mk('div', undefined, 'tt-combo-price-row');
+      row.setAttribute('data-alloc-group', line.group);
+      row.setAttribute('data-alloc-index', String(idx));
       const isFree = Boolean(line.isFreeDisplay || (line.group === 'infant' && Number(line.unitPrice) === 0));
-      const qtyUnitStr = isFree ? 'Miễn phí' : `${line.count} × ${formatVndDisplay(line.unitPrice)}`;
-      const totalStr = isFree ? 'Miễn phí' : formatVndDisplay(line.lineTotal);
-      tr.append(
-        mk('td', formatAllocationGroupCellLabel(line)),
-        mk('td', qtyUnitStr, 'is-num'),
-        mk('td', totalStr, 'is-num')
+      const suffix = line.group === 'child' ? '/trẻ' : (line.group === 'infant' ? '/bé' : '/người');
+      const unitStr = isFree ? 'Miễn phí' : `${formatVndDisplay(line.unitPrice)}${suffix}`;
+      const lbl = lines.length === 1
+        ? formatAllocationGroupCellLabel(line)
+        : `${formatAllocationGroupCellLabel(line)} (${line.count})`;
+      row.append(
+        mk('span', lbl, 'tt-combo-price-row-lbl'),
+        mk('strong', unitStr, 'tt-combo-price-row-val')
       );
-      tbody.append(tr);
+      priceRows.append(row);
     });
-    table.append(tbody);
-
-    const tfoot = mk('tfoot');
-    const fRow = mk('tr');
-    const totalCell = mk('td', formatVndDisplay(res.grandTotal), 'is-num');
-    totalCell.setAttribute('data-combo-alloc-total', '1');
-    fRow.append(
-      mk('td', 'TỔNG BÁO GIÁ'),
-      mk('td', `${res.counts?.totalPax || 0} khách`, 'is-num'),
-      totalCell
-    );
-    tfoot.append(fRow);
-    table.append(tfoot);
-    allocationCard.append(table);
+    allocationCard.append(priceRows);
 
     const report = res.allocationReport || buildAllocationTransparencyReport({
       perPersonLines: lines,
@@ -5045,15 +5395,9 @@ export function mountComboQuoteView(container, opts = {}) {
   resultCard.setAttribute('data-combo-public-result', '1');
   resultCard.setAttribute('data-combo-summary-panel', '1');
 
-  const resultHead = mk('div', undefined, 'tt-combo-card-head');
-  resultHead.append(mk('h3', 'Tổng tiền combo'));
   const holdBadge = mk('span', 'Tạm tính, chưa giữ chỗ', 'tt-combo-hold-pill');
   holdBadge.setAttribute('data-combo-provisional-badge', '1');
   holdBadge.hidden = true;
-  resultHead.append(holdBadge);
-
-  const summaryBreakdownEl = mk('div', undefined, 'tt-combo-breakdown-list');
-  summaryBreakdownEl.setAttribute('data-combo-service-breakdown', '1');
 
   const alertBox = mk('div', undefined, 'tt-combo-alert-box');
   alertBox.setAttribute('data-combo-alert-box', '1');
@@ -5061,15 +5405,9 @@ export function mountComboQuoteView(container, opts = {}) {
 
   const grandBar = mk('div', undefined, 'tt-combo-grand-bar');
   grandBar.setAttribute('data-combo-grand-total', '1');
-  const grandLeftWrap = mk('div');
-  grandLeftWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;';
-  const grandEyebrow = mk('span', 'TỔNG BÁO GIÁ');
-  grandEyebrow.style.cssText = 'font-size:0.74rem;font-weight:800;letter-spacing:0.05em;opacity:0.86;';
-  const grandLabel = mk('span', 'Tổng: ');
-  grandLabel.style.cssText = 'font-size:0.8rem;opacity:0.9;';
-  grandLeftWrap.append(grandEyebrow, grandLabel);
+  const grandEyebrow = mk('span', 'TỔNG BÁO GIÁ', 'tt-combo-grand-bar-top');
   const grandVal = mk('strong', '', 'tt-combo-grand-val');
-  grandBar.append(grandLeftWrap, grandVal);
+  grandBar.append(grandEyebrow, grandVal);
 
   const galaNotesBox = mk('div', undefined, 'tt-combo-gala-notes');
   galaNotesBox.setAttribute('data-combo-gala-notes', '1');
@@ -5713,18 +6051,37 @@ export function mountComboQuoteView(container, opts = {}) {
   copyBtn.setAttribute('data-combo-copy-zalo', '1');
   copyBtn.setAttribute('aria-label', 'Sao chép báo giá');
 
+  // [3.2] Gửi link (A6) mở dạng hộp thoại nổi (<dialog> overlay) giữ nguyên 100% state & chặn khi thiếu giá hợp lệ
   const openShareFlow = () => {
-    if (!latestSanitizedPayload?.canFinalizeClientQuote) return;
-    safeCloseModal(previewDialog);
-    openQuoteShareSheet({
+    const sp = latestSanitizedPayload || {};
+    const hasValidPrice = Boolean(
+      sp.canFinalizeClientQuote
+      && (
+        (sp.roomCompareMode === 'alternative' && Array.isArray(sp.roomPricingLines) && sp.roomPricingLines.some((rl) => Number(rl?.total || 0) > 0))
+        || (Number.isFinite(Number(sp.grandTotal)) && Number(sp.grandTotal) > 0)
+      )
+    );
+    if (!hasValidPrice) {
+      statusLine.textContent = 'Chưa đủ dữ liệu giá hợp lệ (> 0đ) để tạo link báo giá — vui lòng nhập đầy đủ giá dịch vụ.';
+    }
+    return openQuoteShareSheet({
       doc,
       getSnapshot: () => {
-        if (isValidBgQuoteCode(shareStateRef.quoteCode)) {
+        if (hasValidPrice && isValidBgQuoteCode(shareStateRef.quoteCode)) {
           syncPreviewQuoteCode(shareStateRef.quoteCode);
         }
         const base = buildShareSnapshot();
+        const guarded = hasValidPrice
+          ? base
+          : {
+            ...base,
+            canFinalizeClientQuote: false,
+            grandTotal: null,
+            displayGrandTotal: '',
+            perPersonLines: []
+          };
         const activeQr = comboSalesQrCtrl?.getPaymentQr?.() || null;
-        return activeQr ? { ...base, paymentQr: activeQr } : base;
+        return activeQr ? { ...guarded, paymentQr: activeQr } : guarded;
       },
       getInternalMeta: buildComboInternalMeta,
       onDownloadPdf: openComboPdfExportModal,
@@ -6078,44 +6435,40 @@ export function mountComboQuoteView(container, opts = {}) {
     safeShowModal(previewDialog);
   };
 
-  const openPreviewBtn = mkBtn('Xem trước báo giá', openPreviewModal, 'action soft');
+  const openPreviewBtn = mkBtn('Xem trước', openPreviewModal, 'action soft');
   openPreviewBtn.setAttribute('data-combo-open-preview', '1');
 
   const previewCopyBtn = mkBtn('Sao chép báo giá', () => copyBtn.onclick(), 'action p4primary');
   previewCopyBtn.setAttribute('data-combo-preview-copy', '1');
 
-  // Desktop Panel phải (IMG_08): ĐÚNG 4 NÚT GỌN phân vai
-  // Sales: Xem trước báo giá | Sao chép báo giá | Lưu báo giá | Gửi báo giá cho khách [STATE 1]
-  // CTV:   Xem trước báo giá | Sao chép báo giá | Lưu báo giá | Chốt & gửi Sales [STATE 3]
-  const actionsRow = mk('div', undefined, 'tt-combo-panel-actions-4');
+  // Desktop Panel phải (IMG_05): 2 nút chính gọn gàng: Xem trước | Chốt & gửi Sales (hoặc Gửi báo giá cho khách cho Sales)
+  const actionsRow = mk('div', undefined, 'tt-combo-panel-actions-2');
   actionsRow.setAttribute('data-combo-actions-row', '1');
-  actionsRow.append(openPreviewBtn, copyBtn, saveQuoteBtn, isSalesRole ? salesSendBtn : confirmBookingBtn);
+  actionsRow.append(openPreviewBtn, isSalesRole ? salesSendBtn : confirmBookingBtn);
 
-  // Consolidated secondary actions inside single Xem trước báo giá screen (IMG_09 — [5.1 A])
+  // Thao tác phụ gom gọn trong hộp thoại Xem trước báo giá (Sao chép, Gửi link A6, PDF, Lưu, Giỏ, Hỏi Sales)
   const previewActionsBar = mk('div', undefined, 'tt-combo-preview-actions-bar');
   previewActionsBar.setAttribute('data-combo-preview-actions', '1');
   if (isSalesRole) {
     salesBtn.hidden = true;
     addToCartBtn.hidden = true;
   }
-  previewActionsBar.append(previewCopyBtn, pdfBtn, shareBtn, addToCartBtn, salesBtn);
+  previewActionsBar.append(copyBtn, shareBtn, pdfBtn, saveQuoteBtn, addToCartBtn, salesBtn);
 
   previewModalBody.append(brandSwitchBar, customBrandFields, previewCard, previewTextDetails);
   previewShell.append(previewModalHead, previewModalBody, previewActionsBar);
   previewDialog.append(previewShell);
 
-  resultCard.append(resultHead, summaryBreakdownEl, allocationCard, grandBar, alertBox, galaNotesBox, actionsRow, confirmPanel, statusLine);
+  resultCard.append(holdBadge, allocationCard, grandBar, alertBox, galaNotesBox, actionsRow, confirmPanel, statusLine);
 
-  // Mobile Fixed Bottom Bar (IMG_07 — duy nhất 1 thanh đáy cố định)
+  // Mobile Fixed Bottom Bar (IMG_04 — duy nhất 1 thanh đáy cố định nền trắng)
   const mobileBar = mk('div', undefined, 'tt-combo-mobile-bar');
   mobileBar.setAttribute('data-combo-mobile-bar', '1');
   const mobileLeft = mk('div', undefined, 'tt-combo-mobile-bar-total');
   mobileLeft.append(mk('span', 'TỔNG BÁO GIÁ', 'tt-combo-mobile-bar-eyebrow'));
   const mobileGrandVal = mk('strong', '—', 'tt-combo-mobile-bar-val');
   mobileGrandVal.setAttribute('data-combo-mobile-total', '1');
-  const mobileMetaEl = mk('span', '', 'tt-combo-mobile-bar-meta');
-  mobileMetaEl.setAttribute('data-combo-mobile-summary', '1');
-  mobileLeft.append(mobileGrandVal, mobileMetaEl);
+  mobileLeft.append(mobileGrandVal);
 
   const mobileBtnsWrap = mk('div', undefined, 'tt-combo-mobile-bar-btns');
   const mobilePreviewBtn = mkBtn('Xem trước', openPreviewModal, 'action soft');
@@ -6128,36 +6481,6 @@ export function mountComboQuoteView(container, opts = {}) {
   mobilePrimaryBtn.setAttribute('data-combo-mobile-primary', '1');
   mobileBtnsWrap.append(mobilePreviewBtn, mobilePrimaryBtn);
   mobileBar.append(mobileLeft, mobileBtnsWrap);
-
-  const syncSummaryBreakdown = () => {
-    summaryBreakdownEl.replaceChildren();
-    const res = latestComboResult;
-    const comp = res?.componentTotals || { room: 0, flight: 0, transfer: 0, services: 0, baseTotal: 0, profitTotal: 0 };
-    const addLine = (lbl, valTxt, cls = '') => {
-      const r = mk('div', undefined, `tt-combo-breakdown-row${cls ? ` ${cls}` : ''}`);
-      r.append(mk('span', lbl), mk('span', valTxt));
-      summaryBreakdownEl.append(r);
-    };
-    const hasActiveRoom = state.rooms.some((rm) => rm && rm.hasRoom !== false);
-    if (hasActiveRoom) {
-      addLine('Khách sạn', comp.room > 0 ? formatVndDisplay(comp.room) : (missingFieldCodeSet.has('room_1_cost') ? 'Chưa nhập' : '0đ'));
-    }
-    if (state.flight.enabled) {
-      const flMiss = missingFieldCodeSet.has('flight_adult') || missingFieldCodeSet.has('flight_child') || missingFieldCodeSet.has('flight_infant');
-      addLine('Vé máy bay', flMiss ? 'Chưa nhập' : formatVndDisplay(comp.flight || 0));
-    }
-    if (state.transfer.enabled) {
-      const trMiss = !state.transfer.includedInRoom && missingFieldCodeSet.has('transfer_amount');
-      addLine('Xe đưa đón', trMiss ? 'Chưa nhập' : formatVndDisplay(comp.transfer || 0));
-    }
-    if (state.services.some((s) => s && s.enabled !== false)) {
-      addLine('Dịch vụ thêm', formatVndDisplay(comp.services || 0));
-    }
-    addLine('Tổng dịch vụ', formatVndDisplay(comp.baseTotal || 0), 'is-subtotal');
-    if (resolveProfitPermission()) {
-      addLine('Tổng lãi', formatVndDisplay(comp.profitTotal || 0), 'is-profit');
-    }
-  };
 
   function recalculate() {
     refreshAllRoomChildAges();
@@ -6481,7 +6804,6 @@ export function mountComboQuoteView(container, opts = {}) {
       } else {
         const formattedGrand = sp.displayGrandTotal || formatVndDisplay(sp.grandTotal);
         grandBar.hidden = false;
-        grandLabel.textContent = 'Tổng: ';
         grandVal.textContent = formattedGrand;
         previewGrandLine.hidden = false;
         previewGrandVal.textContent = formattedGrand;
@@ -6534,19 +6856,16 @@ export function mountComboQuoteView(container, opts = {}) {
     const effectiveFinalize = Boolean(canFinalize && balanceState.balanced);
     copyBtn.disabled = !effectiveFinalize;
     previewCopyBtn.disabled = !effectiveFinalize;
-    shareBtn.disabled = !effectiveFinalize;
-    salesSendBtn.disabled = !effectiveFinalize;
+    shareBtn.disabled = false;
+    salesSendBtn.disabled = false;
     confirmBookingBtn.disabled = !effectiveFinalize;
     saveQuoteBtn.disabled = !effectiveFinalize;
     pdfBtn.disabled = !effectiveFinalize;
-    mobilePrimaryBtn.disabled = !effectiveFinalize;
+    mobilePrimaryBtn.disabled = !isSalesRole && !effectiveFinalize;
 
-    const countsNow = latestComboResult?.counts || getPassengerCountsNow();
-    const totalPaxNow = Number(countsNow.totalPax ?? ((countsNow.adults || 0) + (countsNow.children || 0) + (countsNow.infants || 0)));
     mobileGrandVal.textContent = (effectiveFinalize && Number.isFinite(latestSanitizedPayload.grandTotal))
       ? (latestSanitizedPayload.displayGrandTotal || formatVndDisplay(latestSanitizedPayload.grandTotal))
       : 'Chưa đủ giá';
-    mobileMetaEl.textContent = `${totalPaxNow} khách · ${nights > 0 ? `${nights} đêm` : '0 đêm'}`;
     if (!effectiveFinalize) {
       confirmPanel.hidden = true;
     } else if (!isValidBgQuoteCode(shareStateRef.quoteCode) && hasComboQuoteAuthOrTransport()) {
@@ -6568,7 +6887,6 @@ export function mountComboQuoteView(container, opts = {}) {
     }
 
     syncServiceRowPrices();
-    syncSummaryBreakdown();
     syncProfitSummary();
     syncAllocationCard();
     return latestComboResult;
@@ -6581,8 +6899,8 @@ export function mountComboQuoteView(container, opts = {}) {
   const layoutWrap = mk('div', undefined, 'tt-combo-layout');
   const mainCol = mk('div', undefined, 'tt-combo-main-col');
   const sideCol = mk('div', undefined, 'tt-combo-side-col');
-  mainCol.append(stayCard, addonsCard, profitCard, staleBanner);
-  sideCol.append(resultCard);
+  mainCol.append(stayCard, addonsCard, staleBanner);
+  sideCol.append(profitCard, resultCard);
   layoutWrap.append(mainCol, sideCol);
 
   root.append(layoutWrap, mobileBar, previewDialog);
@@ -6590,9 +6908,10 @@ export function mountComboQuoteView(container, opts = {}) {
   doc.body?.classList?.add('tt-has-bottom-bar');
   recalculate();
 
-  if (inheritedFromStay && !currentDetail && state.hotelId && typeof opts.loadDetail === 'function') {
+  const initialLoadDetail = resolveLoadDetail();
+  if (inheritedFromStay && !currentDetail && state.hotelId && typeof initialLoadDetail === 'function') {
     Promise.resolve()
-      .then(() => opts.loadDetail(state.hotelId))
+      .then(() => initialLoadDetail(state.hotelId))
       .then((loadedDetail) => {
         if (isDestroyed || !loadedDetail) return;
         currentDetail = loadedDetail;
@@ -6608,6 +6927,10 @@ export function mountComboQuoteView(container, opts = {}) {
   return {
     root,
     recalculate,
+    setHotels: (nextHotels = []) => {
+      hotelsList = Array.isArray(nextHotels) ? [...nextHotels] : [];
+      pickerInst?.setHotels?.(hotelsList);
+    },
     openPreviewModal,
     closePreviewModal: () => safeCloseModal(previewDialog),
     getState: () => {
