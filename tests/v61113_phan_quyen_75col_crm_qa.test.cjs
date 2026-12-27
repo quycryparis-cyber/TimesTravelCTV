@@ -281,11 +281,12 @@ test('v6.11.13 [QA01..QA10 + IT-01] 75-column A:BW dynamic header parser, 1:1 ch
       T: 'NV007', U: 'Nguyễn Thị Phương Linh', V: 'TRỤ SỞ', W: 'ados@timestravel.vn', Y: 'Kế toán thanh toán', Z: 'Toàn công ty · thanh toán theo phân công', AK: 'NV007',
       F: 'TRUE', S: 'TRUE', BL: 'TRUE', BN: 'TRUE'
     }),
-    // NV015 Hà Nhân — ONLY view personal reports (I=TRUE, AS=FALSE, G=FALSE)
+    // NV015 Hà Nhân (UPDATED BY FOUNDER 27/12): Sales + create/edit order (G+AL), reports (I+AS), CTV/CSKH (M+BA), personal CRM (BO), H=FALSE blocks AM=TRUE
     make75Row({
       A: 'Phòng Sales (chờ xác minh)', B: 'Huỳnh Thị Hà Nhân\nNV015 · ĐÀ NẴNG', C: 'Sales', E: 'ĐANG LÀM',
-      T: 'NV015', U: 'Huỳnh Thị Hà Nhân', V: 'ĐÀ NẴNG', W: 'sales30.timestravel@gmail.com', Y: 'Chờ xác nhận', Z: 'Chờ xác nhận', AK: 'NV015',
-      F: 'TRUE', I: 'TRUE', S: 'TRUE'
+      T: 'NV015', U: 'Huỳnh Thị Hà Nhân', V: 'ĐÀ NẴNG', W: 'sales30.timestravel@gmail.com', Y: 'Sales', Z: 'Cá nhân / được giao', AK: 'NV015',
+      F: 'TRUE', G: 'TRUE', H: 'FALSE', I: 'TRUE', M: 'TRUE', S: 'TRUE',
+      AL: 'TRUE', AM: 'TRUE', AS: 'TRUE', BA: 'TRUE', BO: 'TRUE'
     }),
     // NV024 Thu Hiền — Sales + ONLY AT (CTV photo edit), NO AU/AX/BR
     make75Row({
@@ -374,11 +375,14 @@ test('v6.11.13 [QA01..QA10 + IT-01] 75-column A:BW dynamic header parser, 1:1 ch
   assert.equal(nv006.effectivePermissions.canReadCompanyCrm, false);
   assert.equal(nv006.effectivePermissions.canCreateReceiptVoucher, false);
 
-  // NV015 Hà Nhân: personal report view ON, export OFF, create order OFF
+  // NV015 Hà Nhân (UPDATED BY FOUNDER 27/12): create/edit order ON (G+AL), reports ON (I+AS), CSKH ON (M+BA), BO ON, H=FALSE blocks AM=TRUE
   const nv015 = byId.get('NV015');
-  assert.equal(nv015.effectivePermissions.canViewPersonalReports, true);
-  assert.equal(nv015.effectivePermissions.canExportReports, false);
-  assert.equal(nv015.effectivePermissions.canCreateEditOrder, false);
+  assert.equal(nv015.effectivePermissions.canCreateEditOrder, true);
+  assert.equal(nv015.effectivePermissions.canExportReports, true);
+  assert.equal(nv015.effectivePermissions.canReceiveCtvRequestsCskh, true);
+  assert.equal(nv015.effectivePermissions.canUsePersonalCrm, true);
+  assert.equal(nv015.effectivePermissions.canSendSupplierEmail, false, 'H=FALSE must block AM=TRUE on NV015');
+  assert.ok(nv015.groupChildConflicts.includes('H=FALSE_BLOCKS_AM'));
 
   // NV024 Thu Hiền: Sales + ONLY AT (CTV photo), AM blocked because Gmail (not @timestravel.vn)
   const nv024 = byId.get('NV024');
@@ -599,4 +603,173 @@ test('v6.11.13 [QA11 + KTTH-01] CRM 5-Rule Verification: 1 Master ID, multi-phon
 
   const salesMerge = await callCrm(tokSalesA, { action: 'crm_founder_merge_claim', ticketId: dupTickets[0].id, targetCustomerId: masterId, sourceCustomerIds: [cust2Id] });
   assert.equal(salesMerge.status, 403);
+});
+
+test('v6.11.14 [SYNC-E2E] 100% Tick/Untick Sync, NV015 Hà Nhân Create Order, Brand-New Staff NV029 Info+Title+Perms, Email Change Revoke & TẠM NGHỈ Reopen', async () => {
+  const edgeAuth = await import(__pUrl('functions/_lib/edgeAuth.js'));
+  const opsStaff = await import(__pUrl('functions/api/ops-staff.js'));
+  const opsFirestore = await import(__pUrl('functions/_lib/opsFirestore.js'));
+  edgeAuth.clearEdgeAuthCachesForTest();
+
+  const platform = createMockPlatform(edgeAuth);
+  const env = {
+    FB_PROJECT_ID: 'timestravelctv',
+    FB_SA_CLIENT_EMAIL: 'sa@timestravelctv.iam.gserviceaccount.com',
+    FB_SA_PRIVATE_KEY: RSA.pem,
+    ALLOWED_ORIGINS: 'https://ctv.timestravel.vn'
+  };
+
+  platform.setDoc('ops_system_config/runtime', { activeDataEnv: 'pilot', phanQuyenLiveSyncApproved: false });
+  platform.setDoc('ops_system_config/default', { activeDataEnv: 'pilot', phanQuyenLiveSyncApproved: false });
+  platform.setDoc('portal_admins/book.timestravel@gmail.com', {
+    email: 'book.timestravel@gmail.com', staffId: 'NV001', staffRole: 'founder', active: true, permissions: { ops_access: true }
+  });
+  platform.setDoc('portal_private/directory', { json: JSON.stringify({ companyName: 'TIMES TRAVEL', staff: [] }) });
+
+  const tokFounder = await mintJwt(edgeAuth, { uid: 'u_founder', email: 'book.timestravel@gmail.com', role: 'founder', isSuperAdmin: true });
+  const callStaff = async (body) => {
+    const req = new Request('https://ctv.timestravel.vn/api/ops-staff', {
+      method: 'POST',
+      headers: { Origin: 'https://ctv.timestravel.vn', 'Content-Type': 'application/json', Authorization: `Bearer ${tokFounder}` },
+      body: JSON.stringify(body)
+    });
+    const res = await opsStaff.onRequestPost({ request: req, env, fetcher: platform.fetcher });
+    return { status: res.status, json: await res.json() };
+  };
+
+  const resolveActorByEmail = async (uid, email) => {
+    const tok = await mintJwt(edgeAuth, { uid, email, role: 'sales' });
+    const req = new Request('https://ctv.timestravel.vn/api/ops-orders', {
+      method: 'POST',
+      headers: { Origin: 'https://ctv.timestravel.vn', Authorization: `Bearer ${tok}` }
+    });
+    return await opsFirestore.resolveOpsActor(req, env, platform.fetcher);
+  };
+
+  const buildSheet = (rows) => [
+    ['PHÂN QUYỀN NHÂN SỰ'],
+    ['Ghi chú'],
+    [],
+    build75HeaderRow(),
+    ...rows,
+    ['PHÂN QUYỀN • TÀI KHOẢN VÀ QUYỀN ĐẦY ĐỦ']
+  ];
+
+  // 0. Live target without Founder approval MUST remain locked 403
+  const liveLocked = await callStaff({ action: 'sync_phan_quyen_75', targetEnv: 'live', sheetValues: buildSheet([]) });
+  assert.equal(liveLocked.status, 403);
+  assert.equal(liveLocked.json.error, 'RBAC_LIVE_SYNC_LOCKED_PENDING_APPROVAL');
+
+  // 1. Sync Round 1: NV015 Hà Nhân (TICKED G+AL+I+AS+M+BA+BO, H=FALSE blocks AM=TRUE) + Brand-New Employee NV029 (Trần Minh Khôi)
+  const nv015Row = make75Row({
+    A: 'Phòng Sales', B: 'Huỳnh Thị Hà Nhân\nNV015 · ĐÀ NẴNG', C: 'Sales', E: 'ĐANG LÀM',
+    T: 'NV015', U: 'Huỳnh Thị Hà Nhân', V: 'ĐÀ NẴNG', W: 'sales30.timestravel@gmail.com', Y: 'Sales', Z: 'Cá nhân / được giao', AK: 'NV015',
+    F: 'TRUE', G: 'TRUE', H: 'FALSE', I: 'TRUE', M: 'TRUE', S: 'TRUE',
+    AL: 'TRUE', AM: 'TRUE', AS: 'TRUE', BA: 'TRUE', BO: 'TRUE'
+  });
+  const nv029RowTicked = make75Row({
+    A: 'Phòng sản phẩm', B: 'Trần Minh Khôi\nNV029 · ĐÀ NẴNG', C: 'Sales Executive', E: 'ĐANG LÀM',
+    T: 'NV029', U: 'Trần Minh Khôi', V: 'ĐÀ NẴNG', W: 'sales29@timestravel.vn', AC: 'sales29@timestravel.vn',
+    Y: 'Sales', Z: 'Cá nhân / được giao', AK: 'NV029',
+    F: 'TRUE', G: 'TRUE', H: 'TRUE', I: 'TRUE', J: 'TRUE', M: 'TRUE', S: 'TRUE',
+    AL: 'TRUE', AM: 'TRUE', AS: 'TRUE', AT: 'TRUE', BA: 'TRUE', BO: 'TRUE', BR: 'TRUE'
+  });
+
+  const sync1 = await callStaff({
+    action: 'sync_phan_quyen_75',
+    sheetValues: buildSheet([nv015Row, nv029RowTicked])
+  });
+  assert.equal(sync1.status, 200);
+  assert.equal(sync1.json.ok, true);
+  assert.equal(sync1.json.createdProfiles, 2, 'Must auto-create ops_staff_profiles for NV015 & brand-new NV029');
+  assert.equal(sync1.json.syncedAdmins, 2);
+
+  // Verify NV015 Hà Nhân in resolveOpsActor (create order ON, CRM BO ON, send supplier email OFF due to H=FALSE)
+  const a15 = await resolveActorByEmail('u_nv015', 'sales30.timestravel@gmail.com');
+  assert.equal(a15.ok, true);
+  assert.equal(a15.actor.staffId, 'NV015');
+  assert.equal(a15.actor.canCreateEditOrder, true, 'NV015 Hà Nhân must be allowed to create/edit Sales orders');
+  assert.equal(a15.actor.canUsePersonalCrm, true);
+  assert.equal(a15.actor.canExportReports, true);
+  assert.equal(a15.actor.canSendSupplierEmail, false, 'H=FALSE must block AM=TRUE');
+
+  // Verify brand-new NV029 profile + directory + live permissions in resolveOpsActor
+  const prof29 = platform.getDoc('ops_staff_profiles/NV029');
+  assert.equal(prof29.fullName, 'Trần Minh Khôi');
+  assert.equal(prof29.title, 'Sales Executive');
+  assert.equal(prof29.department, 'Phòng sản phẩm');
+  assert.equal(prof29.branchCode, 'VPĐN');
+  const dir1 = JSON.parse(platform.getDoc('portal_private/directory').json);
+  const dir29 = dir1.staff.find((s) => s.name === 'Trần Minh Khôi');
+  assert.ok(dir29, 'Brand-new staff NV029 must appear in public directory automatically');
+  assert.equal(dir29.role, 'Sales Executive');
+  assert.equal(dir29.branch, 'VP Đà Nẵng');
+
+  const a29On = await resolveActorByEmail('u_nv029', 'sales29@timestravel.vn');
+  assert.equal(a29On.ok, true);
+  assert.equal(a29On.actor.canCreateEditOrder, true);
+  assert.equal(a29On.actor.canSendSupplierEmail, true);
+  assert.equal(a29On.actor.canEditVisualMedia, true);
+  assert.equal(a29On.actor.canUsePersonalCrm, true);
+  assert.equal(a29On.actor.canCreateEditSupplier, true);
+
+  // 2. Sync Round 2 (UNTICK): Untick G, AT, BO, BR on NV029 -> resolveOpsActor MUST flip ALL 4 to false immediately!
+  const nv029RowUnticked = make75Row({
+    A: 'Phòng sản phẩm', B: 'Trần Minh Khôi\nNV029 · ĐÀ NẴNG', C: 'SALES MANAGER', E: 'ĐANG LÀM',
+    T: 'NV029', U: 'Trần Minh Khôi', V: 'ĐÀ NẴNG', W: 'sales29@timestravel.vn', AC: 'sales29@timestravel.vn',
+    Y: 'Quản lý Sales', Z: 'Chi nhánh', AK: 'NV029',
+    F: 'TRUE', G: 'FALSE', H: 'TRUE', I: 'TRUE', J: 'TRUE', M: 'TRUE', S: 'TRUE',
+    AL: 'TRUE', AM: 'TRUE', AS: 'TRUE', AT: 'FALSE', BA: 'TRUE', BO: 'FALSE', BR: 'FALSE'
+  });
+  const sync2 = await callStaff({
+    action: 'sync_phan_quyen_75',
+    sheetValues: buildSheet([nv015Row, nv029RowUnticked])
+  });
+  assert.equal(sync2.status, 200);
+  const a29Off = await resolveActorByEmail('u_nv029', 'sales29@timestravel.vn');
+  assert.equal(a29Off.ok, true);
+  assert.equal(a29Off.actor.title, 'SALES MANAGER', 'Updated title must sync 100%');
+  assert.equal(a29Off.actor.canCreateEditOrder, false, 'Unticking G must immediately revoke AL/canCreateEditOrder');
+  assert.equal(a29Off.actor.canEditVisualMedia, false, 'Unticking AT must immediately revoke canEditVisualMedia');
+  assert.equal(a29Off.actor.canUsePersonalCrm, false, 'Unticking BO must immediately revoke canUsePersonalCrm');
+  assert.equal(a29Off.actor.canCreateEditSupplier, false, 'Unticking BR must immediately revoke canCreateEditSupplier');
+  assert.equal(a29Off.actor.canSendSupplierEmail, true, 'Still-ticked H+AM must remain true');
+
+  // 3. Sync Round 3 (EMAIL CHANGE): Change NV029 email sales29@ -> sales29new@ -> old revoked 403, new works keeping NV029!
+  const nv029EmailChanged = make75Row({
+    A: 'Phòng sản phẩm', B: 'Trần Minh Khôi\nNV029 · ĐÀ NẴNG', C: 'SALES MANAGER', E: 'ĐANG LÀM',
+    T: 'NV029', U: 'Trần Minh Khôi', V: 'ĐÀ NẴNG', W: 'sales29new@timestravel.vn', AC: 'sales29new@timestravel.vn',
+    Y: 'Quản lý Sales', Z: 'Chi nhánh', AK: 'NV029',
+    F: 'TRUE', G: 'TRUE', H: 'TRUE', I: 'TRUE', S: 'TRUE', AL: 'TRUE', AM: 'TRUE', AS: 'TRUE', BO: 'TRUE'
+  });
+  const sync3 = await callStaff({
+    action: 'sync_phan_quyen_75',
+    sheetValues: buildSheet([nv015Row, nv029EmailChanged])
+  });
+  assert.equal(sync3.status, 200);
+  assert.equal(sync3.json.revokedOldEmails, 1);
+  const oldAuth = await resolveActorByEmail('u_nv029_old', 'sales29@timestravel.vn');
+  assert.equal(oldAuth.ok, false);
+  assert.equal(oldAuth.status, 403, 'Old email MUST be revoked immediately upon email change');
+  const newAuth = await resolveActorByEmail('u_nv029_new', 'sales29new@timestravel.vn');
+  assert.equal(newAuth.ok, true);
+  assert.equal(newAuth.actor.staffId, 'NV029', 'Staff ID NV029 must be preserved on email change');
+  assert.equal(newAuth.actor.canCreateEditOrder, true);
+
+  // 4. Sync Round 4 (TẠM NGHỈ -> REOPEN): Pause NV029 (AK=NV029) -> 403 + hidden from Directory -> Return -> works again!
+  const nv029Paused = make75Row({
+    A: 'Phòng sản phẩm', B: 'Trần Minh Khôi\nNV029 · ĐÀ NẴNG', C: 'SALES MANAGER', E: 'TẠM NGHỈ',
+    T: 'NV029', U: 'Trần Minh Khôi', V: 'ĐÀ NẴNG', W: 'sales29new@timestravel.vn', AK: 'NV029'
+  });
+  await callStaff({ action: 'sync_phan_quyen_75', sheetValues: buildSheet([nv015Row, nv029Paused]) });
+  const pausedAuth = await resolveActorByEmail('u_nv029_new', 'sales29new@timestravel.vn');
+  assert.equal(pausedAuth.ok, false);
+  assert.equal(pausedAuth.status, 403, 'TẠM NGHỈ must immediately block login');
+  const dirPaused = JSON.parse(platform.getDoc('portal_private/directory').json);
+  assert.equal(dirPaused.staff.some((s) => s.name === 'Trần Minh Khôi'), false, 'TẠM NGHỈ must hide from public directory');
+
+  await callStaff({ action: 'sync_phan_quyen_75', sheetValues: buildSheet([nv015Row, nv029EmailChanged]) });
+  const reopenAuth = await resolveActorByEmail('u_nv029_new', 'sales29new@timestravel.vn');
+  assert.equal(reopenAuth.ok, true);
+  assert.equal(reopenAuth.actor.staffId, 'NV029', 'Returning from TẠM NGHỈ must reopen under exact old NV029');
 });

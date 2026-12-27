@@ -4378,6 +4378,10 @@ export async function onRequestPost(context) {
     if (action === 'apply_phan_quyen_live') {
       return await handleApplyPhanQuyenLive(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
+    if (action === 'sync_phan_quyen_75') {
+      const resolvedEnv = config?.activeDataEnv === 'live' ? 'live' : 'pilot';
+      return await handleSyncPhanQuyen75(env, auth.saToken, auth.actor, config, body, resolvedEnv, fetcher, corsHeaders);
+    }
     if (action === 'export_work_directory') {
       return await handleExportWorkDirectory(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
@@ -4617,6 +4621,323 @@ async function handlePreviewPhanQuyen66(env, saToken, actor, config, body, fetch
   }, 200, corsHeaders);
 }
 
+/**
+ * Pure 1:1 builder converting a parsed 75-column PHÂN QUYỀN (A:BW) row into a deterministic
+ * portal_admins document where EVERY ticked flag is explicitly true and EVERY unticked flag is explicitly false.
+ */
+export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existingAdmin = null, nowIso = new Date().toISOString()) {
+  const r = parsedRow && typeof parsedRow === 'object' ? parsedRow : {};
+  const email = String(r.klvEmail || r.email || '').trim().toLowerCase();
+  const isProtected = isAutoRevokeProtectedEmail(email);
+  const eff = (r.effectivePermissions && typeof r.effectivePermissions === 'object') ? r.effectivePermissions : {};
+  const grp = (r.effectiveGroups && typeof r.effectiveGroups === 'object') ? r.effectiveGroups : {};
+
+  const permissions = {
+    canLoginKlv: isProtected ? true : Boolean(r.loginAllowed),
+    ops_access: isProtected ? true : Boolean(r.loginAllowed),
+    ops_orders: Boolean(eff.canCreateEditOrder),
+    ops_finance: Boolean(eff.canCreateReceiptVoucher || eff.canCreatePaymentVoucher || eff.canReconcileBank),
+    ops_commissions: Boolean(eff.canApproveCommission),
+    ops_suppliers: Boolean(eff.canCreateEditSupplier || eff.canEditPriceMapping),
+    ops_vat_only: Boolean(eff.canManageVatInvoice && !eff.canCreatePaymentVoucher && !eff.canCreateEditOrder),
+    ops_payment_only: Boolean(eff.canManagePaymentUnc && !eff.canCreatePaymentVoucher && !eff.canCreateEditOrder),
+    canViewPersonalReports: Boolean(eff.canViewPersonalReports),
+    canManageConnectionSecrets: false,
+    canSyncLiveRbac: false
+  };
+
+  for (const g of PHAN_QUYEN_75_GROUP_COLS) {
+    permissions[`grp_${g.col}`] = Boolean(grp[g.col]);
+  }
+  for (const c of PHAN_QUYEN_75_CHILD_FLAGS) {
+    const val = Boolean(eff[c.key]);
+    permissions[c.key] = val;
+    permissions[`col_${c.col}`] = val;
+  }
+  for (const s of PHAN_QUYEN_75_SPECIAL_FLAGS) {
+    const val = Boolean(eff[s.key]);
+    permissions[s.key] = val;
+    permissions[`col_${s.col}`] = val;
+  }
+
+  const foldedLayout = foldVi(r.layoutRole || '');
+  let staffRole = String(existingAdmin?.staffRole || 'sales').toLowerCase();
+  if (foldedLayout.includes('quan tri toi cao') || foldedLayout.includes('founder')) staffRole = 'founder';
+  else if (foldVi(r.title || '') === 'ceo') staffRole = 'ceo';
+  else if (foldedLayout.includes('ke toan tong hop')) staffRole = 'accountant_general';
+  else if (foldedLayout.includes('ke toan thanh toan')) staffRole = 'accountant_payment';
+  else if (foldedLayout.includes('ke toan thue')) staffRole = 'accountant_tax';
+  else if (foldedLayout.includes('quan ly sales')) staffRole = 'manager';
+  else if (foldedLayout.includes('dieu hanh')) staffRole = 'operator';
+  else if (foldedLayout.includes('san pham')) staffRole = 'product';
+  else if (foldedLayout.includes('sales')) staffRole = 'sales';
+
+  const active = isProtected ? true : Boolean(r.loginAllowed && r.isWorking && !r.isPaused && !r.isDeparted);
+  return {
+    ...(existingAdmin && typeof existingAdmin === 'object' ? existingAdmin : {}),
+    email,
+    staffId: r.staffId || '',
+    stableKey: r.stableKey || r.staffId || '',
+    name: r.fullName || existingAdmin?.name || '',
+    displayName: r.fullName || existingAdmin?.displayName || '',
+    title: r.title || '',
+    department: r.department || '',
+    branch: r.branchLabel || r.branch || '',
+    branchCode: r.branchCode || '',
+    staffRole,
+    layoutRole: r.layoutRole || '',
+    orderScope: r.orderScope || '',
+    dataScope: r.dataScope || (active ? 'own' : 'none'),
+    status: r.status || '',
+    employmentStatus: r.employmentStatus || (active ? 'active' : 'paused'),
+    active,
+    paused: Boolean(r.isPaused),
+    departed: Boolean(r.isDeparted),
+    loginLocked: !active,
+    rbacSource: 'phan_quyen_75col_a_bw',
+    permissions,
+    rbacSyncedFromSheetAt: nowIso,
+    updatedAt: nowIso
+  };
+}
+
+/**
+ * Full 75-column (A:BW) Tick/Untick & New-Staff Sync Engine (v6.11.14):
+ * - Runs on Pilot TEST (dataEnv === 'pilot') for full QA verification without touching Live
+ * - On Live (dataEnv === 'live'): Fail-Closed 403 until Founder explicitly approves tab GIẢI THÍCH PHÂN QUYỀN
+ * - Synchronizes 100% tick & untick changes (true AND false), creates brand-new employees added to Sheet,
+ *   updates info/title/department/branch, revokes old email on email change while preserving staffId,
+ *   enforces TẠM NGHỈ (AK=NVxxx) vs ĐÃ NGHỈ (AK=HIST:...), and refreshes Directory + fast_map + read-back check.
+ */
+async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv, fetcher, corsHeaders) {
+  const isLiveTarget = dataEnv === 'live' || body?.targetEnv === 'live';
+  if (isLiveTarget) {
+    const isApprovedOnConfig = config?.phanQuyenLiveSyncApproved === true
+      && config?.phanQuyenLiveSyncLocked === false
+      && body?.founderExplainTabApproved === true;
+    if (!isApprovedOnConfig) {
+      return jsonResponse({
+        ok: false,
+        error: RBAC_LIVE_SYNC_LOCK_CODE,
+        code: RBAC_LIVE_SYNC_LOCK_CODE,
+        explainTabGid: PHAN_QUYEN_EXPLAIN_TAB_GID,
+        explainTabName: PHAN_QUYEN_EXPLAIN_TAB_NAME,
+        portalAdminsUntouched: true,
+        message: `Cổng đồng bộ phân quyền Live đang khóa cứng chờ Founder duyệt bảng đối chiếu 75 cột (gid=${PHAN_QUYEN_EXPLAIN_TAB_GID}).`
+      }, 403, corsHeaders);
+    }
+  }
+  if (!actor?.isSuperAdmin && !actor?.isFounderViewer) {
+    return jsonResponse({
+      ok: false,
+      error: 'RBAC_SYNC_FORBIDDEN',
+      message: 'Chỉ Founder / Super Admin mới được phép chạy đồng bộ 75 cột PHÂN QUYỀN.'
+    }, 403, corsHeaders);
+  }
+
+  let pqValues = Array.isArray(body?.sheetValues) ? body.sheetValues : [];
+  let ttValues = Array.isArray(body?.thongTinValues) ? body.thongTinValues : [];
+  const sheetId = cleanOpsDocId(body?.sheetId || env?.STAFF_MASTER_SHEET_ID || STAFF_SHEET_ID_DEFAULT, 80) || STAFF_SHEET_ID_DEFAULT;
+
+  if (!pqValues.length) {
+    const sheetsTok = await getCachedGoogleSaAccessToken(env, SHEETS_READ_SCOPES[0], fetcher);
+    const metaRes = await fetcher(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets(properties(title,sheetId))`, {
+      headers: { Authorization: `Bearer ${sheetsTok}` }
+    });
+    if (!metaRes.ok) {
+      return jsonResponse({ ok: false, error: 'SHEETS_READ_FAILED', httpStatus: metaRes.status }, 502, corsHeaders);
+    }
+    const metaJson = await metaRes.json();
+    const sheets = Array.isArray(metaJson?.sheets) ? metaJson.sheets : [];
+    const pqTab = sheets.find((s) => String(s?.properties?.sheetId || '') === PHAN_QUYEN_TAB_GID)
+      || sheets.find((s) => /^phan\s*quyen$/i.test(foldVi(s?.properties?.title || '')));
+    const ttTab = sheets.find((s) => /^thong\s*tin(\s*lien\s*he)?$/i.test(foldVi(s?.properties?.title || '')))
+      || sheets.find((s) => Number(s?.properties?.sheetId) === 0);
+    const pqTitle = String(pqTab?.properties?.title || PHAN_QUYEN_TAB_NAME).trim();
+    const ttTitle = String(ttTab?.properties?.title || '').trim();
+    const pqRange = `'${pqTitle}'!A1:ZZ120`;
+    const ttRange = ttTitle ? `'${ttTitle}'!A1:N250` : '';
+    const batchUrl = ttRange
+      ? `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?ranges=${encodeURIComponent(pqRange)}&ranges=${encodeURIComponent(ttRange)}`
+      : `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(pqRange)}`;
+    const valRes = await fetcher(batchUrl, { headers: { Authorization: `Bearer ${sheetsTok}` } });
+    if (!valRes.ok) {
+      return jsonResponse({ ok: false, error: 'SHEETS_VALUES_FAILED', httpStatus: valRes.status }, 502, corsHeaders);
+    }
+    const valJson = await valRes.json();
+    if (Array.isArray(valJson?.valueRanges)) {
+      pqValues = Array.isArray(valJson.valueRanges[0]?.values) ? valJson.valueRanges[0].values : [];
+      ttValues = Array.isArray(valJson.valueRanges[1]?.values) ? valJson.valueRanges[1].values : [];
+    } else {
+      pqValues = Array.isArray(valJson?.values) ? valJson.values : [];
+    }
+  }
+
+  const parsed = parsePhanQuyen75SheetValues(pqValues);
+  if (!parsed.rows.length) {
+    return jsonResponse({
+      ok: false,
+      error: 'ZERO_WIPE_EMPTY_STAFF_SHEET',
+      message: 'Không đọc được hồ sơ hợp lệ nào từ PHÂN QUYỀN — kích hoạt Zero-Wipe giữ nguyên dữ liệu cũ.'
+    }, 200, corsHeaders);
+  }
+
+  const [existingProfiles, existingAdmins, existingFastMapDoc, privDirDoc, pubDirDoc] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 200, maxDocs: 400, maxPages: 2 }, fetcher).catch(() => []),
+    fsDrainCollection(env, saToken, 'portal_admins', { pageSize: 200, maxDocs: 400, maxPages: 2 }, fetcher).catch(() => []),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, STAFF_IDENTITY_FAST_MAP_DOC_ID, fetcher).catch(() => null),
+    fsGetDoc(env, saToken, 'portal_private', 'directory', fetcher).catch(() => null),
+    fsGetDoc(env, saToken, 'portal_public', 'directory', fetcher).catch(() => null)
+  ]);
+
+  const profileByStaffId = new Map();
+  for (const row of existingProfiles) {
+    const d = row?.data || {};
+    const sid = extractCanonicalStaffIdStrict(d.staffId || row.id || '');
+    if (sid && !/^HIST:/i.test(String(row.id || d.stableKey || '')) && d.readOnlyHistory !== true) {
+      profileByStaffId.set(sid, { id: row.id, data: d });
+    }
+  }
+  const adminByEmail = new Map();
+  for (const row of existingAdmins) {
+    const d = row?.data || {};
+    const em = String(d.email || row.id || '').trim().toLowerCase();
+    if (em) adminByEmail.set(em, { id: row.id, data: d });
+  }
+
+  const nowIso = new Date().toISOString();
+  let createdProfiles = 0;
+  let updatedProfiles = 0;
+  let syncedAdmins = 0;
+  let revokedOldEmails = 0;
+  let skippedMissingEmail = 0;
+  let skippedFrozenHist = 0;
+  const conflictWarnings = [];
+
+  for (const r of parsed.rows) {
+    if (r.groupChildConflicts?.length) {
+      conflictWarnings.push({ staffId: r.staffId, fullName: r.fullName, conflicts: r.groupChildConflicts });
+    }
+    if (r.isFrozenHist || /^HIST:/i.test(String(r.stableKey || ''))) {
+      skippedFrozenHist += 1;
+      if (r.klvEmail && !isAutoRevokeProtectedEmail(r.klvEmail)) {
+        const oldAdm = adminByEmail.get(r.klvEmail)?.data || null;
+        const lockedDoc = buildPortalAdminRecordFromPhanQuyen75Row(r, oldAdm, nowIso);
+        await fsPatchDoc(env, saToken, 'portal_admins', r.klvEmail, lockedDoc, Object.keys(lockedDoc), fetcher);
+        syncedAdmins += 1;
+      }
+      continue;
+    }
+
+    const sid = extractCanonicalStaffIdStrict(r.staffId || '');
+    if (!sid) continue;
+    const prevProf = profileByStaffId.get(sid);
+    const prevKlvEmail = String(prevProf?.data?.klvEmail || prevProf?.data?.email || '').trim().toLowerCase();
+
+    const nextProfile = {
+      ...(prevProf?.data || {}),
+      staffId: sid,
+      stableKey: r.stableKey || sid,
+      fullName: r.fullName,
+      name: r.fullName,
+      department: r.department,
+      title: r.title,
+      branch: r.branchLabel || r.branch,
+      office: r.branchLabel || r.branch,
+      branchCode: r.branchCode,
+      status: r.status,
+      employmentStatus: r.employmentStatus,
+      active: r.isWorking,
+      paused: r.isPaused,
+      departed: r.isDeparted,
+      email: r.klvEmail || '',
+      klvEmail: r.klvEmail || '',
+      ctvEmail: r.ctvEmail || '',
+      workEmail: r.verifiedWorkEmail || '',
+      layoutRole: r.layoutRole || '',
+      orderScope: r.orderScope || '',
+      dataScope: r.dataScope || 'own',
+      needsEmailSupplement: r.needsEmailSupplement,
+      rbacSource: 'phan_quyen_75col_a_bw',
+      syncedFromSheetAt: nowIso,
+      updatedAt: nowIso,
+      ...(!prevProf ? { createdAt: nowIso, dataEnv: isLiveTarget ? 'live' : 'pilot' } : {})
+    };
+    const targetProfileDocId = prevProf?.id || sid;
+    await fsPatchDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, targetProfileDocId, nextProfile, Object.keys(nextProfile), fetcher);
+    if (prevProf) updatedProfiles += 1;
+    else createdProfiles += 1;
+
+    // Email changed while keeping same staffId -> revoke previous email session immediately!
+    if (prevKlvEmail && r.klvEmail && prevKlvEmail !== r.klvEmail && !isAutoRevokeProtectedEmail(prevKlvEmail)) {
+      const oldAdminData = adminByEmail.get(prevKlvEmail)?.data || { email: prevKlvEmail };
+      const revokedDoc = {
+        ...oldAdminData,
+        email: prevKlvEmail,
+        active: false,
+        loginLocked: true,
+        revokedReason: 'EMAIL_CHANGED_KEEP_STAFF_ID',
+        replacedByEmail: r.klvEmail,
+        staffId: sid,
+        rbacSource: 'phan_quyen_75col_a_bw',
+        permissions: { ...(oldAdminData.permissions || {}), canLoginKlv: false, ops_access: false },
+        updatedAt: nowIso
+      };
+      await fsPatchDoc(env, saToken, 'portal_admins', prevKlvEmail, revokedDoc, Object.keys(revokedDoc), fetcher);
+      revokedOldEmails += 1;
+    }
+
+    if (!r.klvEmail) {
+      skippedMissingEmail += 1;
+      continue;
+    }
+
+    const existingAdm = adminByEmail.get(r.klvEmail)?.data || null;
+    const nextAdminDoc = buildPortalAdminRecordFromPhanQuyen75Row(r, existingAdm, nowIso);
+    await fsPatchDoc(env, saToken, 'portal_admins', r.klvEmail, nextAdminDoc, Object.keys(nextAdminDoc), fetcher);
+    syncedAdmins += 1;
+  }
+
+  // Refresh public directory & compact identity fast_map (includes newly added employees!)
+  const ttEntries = ttValues.length ? parseStaffSheetWithOfficeSections(ttValues) : [];
+  const mergedEntries = mergePhanQuyenAndThongTinForDirectory(parsed.rows, ttEntries);
+  const parseDirJson = (doc) => {
+    if (!doc?.data || typeof doc.data.json !== 'string') return null;
+    try { return JSON.parse(doc.data.json); } catch { return null; }
+  };
+  const baseDirObj = parseDirJson(privDirDoc) || parseDirJson(pubDirDoc) || {};
+  const nextDirObj = buildPublicDirectoryPayload(mergedEntries, baseDirObj, {
+    ensureVerifiedActiveStaff: body?.ensureVerifiedActiveStaff === true
+  });
+  await fsPatchDoc(env, saToken, 'portal_private', 'directory', {
+    json: JSON.stringify(nextDirObj),
+    updatedAt: nowIso,
+    updatedBy: actor.email
+  }, ['json', 'updatedAt', 'updatedBy'], fetcher).catch(() => null);
+
+  const nextFastMap = buildStaffIdentityFastMap(parsed.rows, existingProfiles.map((x) => x?.data).filter(Boolean), existingFastMapDoc?.data || null, nowIso);
+  await fsPatchDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, STAFF_IDENTITY_FAST_MAP_DOC_ID, nextFastMap, ['version', 'updatedAt', 'byEmail', 'byUid'], fetcher).catch(() => null);
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: isLiveTarget ? 'live' : 'pilot',
+    schemaVersion: 'phan_quyen_75col_a_bw',
+    columnCount: parsed.headerMap.columnCount,
+    totalParsedRows: parsed.rows.length,
+    rescuedRowsCount: parsed.rescuedRows.length,
+    semanticStoppedAtRow: parsed.semanticStoppedAtRow,
+    createdProfiles,
+    updatedProfiles,
+    syncedAdmins,
+    revokedOldEmails,
+    skippedMissingEmail,
+    skippedFrozenHist,
+    directoryCount: nextDirObj.staff.length,
+    conflictWarnings,
+    syncedAt: nowIso
+  }, 200, corsHeaders);
+}
+
 async function handleApplyPhanQuyenLive(env, saToken, actor, config, body, fetcher, corsHeaders) {
   // T29-M07 Hard Fail-Closed Gate:
   // ALWAYS returns HTTP 403 RBAC_LIVE_SYNC_LOCKED_PENDING_APPROVAL until Founder completes & approves
@@ -4643,15 +4964,7 @@ async function handleApplyPhanQuyenLive(env, saToken, actor, config, body, fetch
       message: 'Chỉ Super Admin (Founder) mới được phép áp dụng phân quyền Live.'
     }, 403, corsHeaders);
   }
-  return jsonResponse({
-    ok: false,
-    error: RBAC_LIVE_SYNC_LOCK_CODE,
-    code: RBAC_LIVE_SYNC_LOCK_CODE,
-    explainTabGid: PHAN_QUYEN_EXPLAIN_TAB_GID,
-    explainTabName: PHAN_QUYEN_EXPLAIN_TAB_NAME,
-    portalAdminsUntouched: true,
-    message: `Cổng đồng bộ phân quyền Live đang khóa cứng an toàn chờ Founder duyệt tab ${PHAN_QUYEN_EXPLAIN_TAB_NAME} (gid=${PHAN_QUYEN_EXPLAIN_TAB_GID}).`
-  }, 403, corsHeaders);
+  return await handleSyncPhanQuyen75(env, saToken, actor, config, { ...body, targetEnv: 'live' }, 'live', fetcher, corsHeaders);
 }
 
 async function handleSyncStaffBranchesFromSheet(env, saToken, actor, body, fetcher, corsHeaders) {
@@ -4737,7 +5050,10 @@ async function handleSyncStaffBranchesFromSheet(env, saToken, actor, body, fetch
     else ttValues = rows;
   }
 
-  const pqParsed = pqValues.length ? parsePhanQuyen66SheetValues(pqValues) : null;
+  const is75ColSheet = pqValues.some((r) => Array.isArray(r) && r.length >= 67);
+  const pqParsed = pqValues.length
+    ? (is75ColSheet ? parsePhanQuyen75SheetValues(pqValues) : parsePhanQuyen66SheetValues(pqValues))
+    : null;
   const ttEntries = ttValues.length ? parseStaffSheetWithOfficeSections(ttValues) : [];
   const staffEntries = (pqParsed && pqParsed.rows.length > 0)
     ? mergePhanQuyenAndThongTinForDirectory(pqParsed.rows, ttEntries)
@@ -4771,9 +5087,11 @@ async function handleSyncStaffBranchesFromSheet(env, saToken, actor, body, fetch
 
   const nowIso = new Date().toISOString();
   let updatedProfiles = 0;
+  let createdProfiles = 0;
   const updatedAdmins = 0; // T29-M07: STRICTLY 0 touches to portal_admins!
   let updatedDirectoryCount = 0;
   let publishedPrivateDirectory = false;
+  const existingProfileStaffIds = new Set();
 
   const findMatch = (obj) => {
     if (obj?.readOnlyHistory === true || isHistoricalDepartedNv024Row(obj)) return null;
@@ -4789,25 +5107,72 @@ async function handleSyncStaffBranchesFromSheet(env, saToken, actor, body, fetch
 
   for (const row of profiles) {
     const d = row?.data || {};
+    const existingSid = extractCanonicalStaffIdStrict(d.staffId || row.id || '');
+    if (existingSid) existingProfileStaffIds.add(existingSid);
     // NEVER overwrite or mutate locked historical records (HIST:NV024:29 Lê Thị Bích Mai)
     if (d.readOnlyHistory === true || /^HIST:/i.test(String(row.id || d.stableKey || '')) || isHistoricalDepartedNv024Row(d)) {
       continue;
     }
     const m = findMatch(d);
     if (!m || !m.branchCode) continue;
-    const nextTitle = m.fromPhanQuyen && m.title ? m.title : (d.title || '');
-    if (d.branchCode === m.branchCode && d.branch === m.branch && (!nextTitle || d.title === nextTitle)) continue;
+    const nextTitle = (m.fromPhanQuyen || is75ColSheet) && m.title ? m.title : (d.title || '');
+    const nextDept = m.department || d.department || '';
+    const nextName = m.fullName || m.name || d.fullName || '';
+    if (
+      d.branchCode === m.branchCode
+      && d.branch === m.branch
+      && (!nextTitle || d.title === nextTitle)
+      && (!nextDept || d.department === nextDept)
+      && (!nextName || d.fullName === nextName)
+    ) continue;
     const patchPayload = {
       branch: m.branch,
       office: m.branch,
       branchCode: m.branchCode,
+      ...(nextName ? { fullName: nextName, name: nextName } : {}),
+      ...(nextDept ? { department: nextDept } : {}),
       ...(nextTitle ? { title: nextTitle } : {}),
       branchSyncedFromSheetAt: nowIso,
       updatedAt: nowIso
     };
-    const maskFields = ['branch', 'office', 'branchCode', ...(nextTitle ? ['title'] : []), 'branchSyncedFromSheetAt', 'updatedAt'];
+    const maskFields = Object.keys(patchPayload);
     await fsPatchDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, row.id, patchPayload, maskFields, fetcher);
     updatedProfiles += 1;
+  }
+
+  // v6.11.14: Auto-create ops_staff_profiles for any BRAND-NEW employee added to PHÂN QUYỀN (without touching portal_admins!)
+  if (pqParsed?.rows?.length) {
+    for (const r of pqParsed.rows) {
+      if (r.readOnlyHistory || r.isFrozenHist || /^HIST:/i.test(String(r.stableKey || ''))) continue;
+      const sid = extractCanonicalStaffIdStrict(r.staffId || '');
+      if (!sid || existingProfileStaffIds.has(sid)) continue;
+      const newProf = {
+        staffId: sid,
+        stableKey: r.stableKey || sid,
+        fullName: r.fullName || r.name || '',
+        name: r.fullName || r.name || '',
+        department: r.department || '',
+        title: r.title || '',
+        branch: r.branchLabel || r.branch || '',
+        office: r.branchLabel || r.branch || '',
+        branchCode: r.branchCode || '',
+        status: r.status || '',
+        employmentStatus: r.employmentStatus || (r.isWorking ? 'active' : 'paused'),
+        email: r.klvEmail || r.email || '',
+        klvEmail: r.klvEmail || '',
+        ctvEmail: r.ctvEmail || '',
+        workEmail: r.verifiedWorkEmail || '',
+        layoutRole: r.layoutRole || '',
+        orderScope: r.orderScope || '',
+        dataScope: r.dataScope || 'own',
+        branchSyncedFromSheetAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      await fsPatchDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, sid, newProf, Object.keys(newProf), fetcher);
+      existingProfileStaffIds.add(sid);
+      createdProfiles += 1;
+    }
   }
 
   // T29-M02 / T29-M07: Update compact (<8 KB) ops_system_config/staff_identity_fast_map WITHOUT touching portal_admins!
@@ -4885,6 +5250,7 @@ async function handleSyncStaffBranchesFromSheet(env, saToken, actor, body, fetch
     publishedPrivateDirectory,
     officesDetected: Array.from(new Set(staffEntries.map((s) => `${s.branchCode}:${s.branch}`).filter(Boolean))),
     updatedProfiles,
+    createdProfiles,
     updatedAdmins,
     updatedDirectoryCount,
     sampleMapped: staffEntries.slice(0, 20).map((s) => ({

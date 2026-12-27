@@ -16,6 +16,7 @@ import {
   parseFirestoreDoc,
   toFirestoreValue,
   isAllowedPilotPersona,
+  isAutoRevokeProtectedEmail,
   readPilotPersonaHeader,
   readPilotTestModeHeader,
   PILOT_TEST_MODES
@@ -811,6 +812,73 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     pilotPersonaActive: '',
     permissions: perms
   };
+
+  // v6.11.14: 1:1 Checkbox-driven RBAC hydration when portal_admins record was synced from 75-column PHÂN QUYỀN (A:BW).
+  // Tick => TRUE, Untick => FALSE immediately with ZERO legacy role override!
+  if (rec && rec.rbacSource === 'phan_quyen_75col_a_bw') {
+    const isProtected = isAutoRevokeProtectedEmail(email);
+    if (!isProtected && (rec.active === false || rec.loginLocked === true || perms.canLoginKlv === false)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'OPS_ACCESS_DENIED',
+        message: 'Tài khoản đã bị thu hồi hoặc tạm ngưng quyền truy cập theo Sheet PHÂN QUYỀN.'
+      };
+    }
+    const p75 = perms;
+    const scope75 = String(rec.dataScope || 'own').trim().toLowerCase();
+    actor = {
+      ...actor,
+      rbacSource: 'phan_quyen_75col_a_bw',
+      staffId: staffIdUpper || String(rec.staffId || '').toUpperCase(),
+      stableKey: String(rec.stableKey || staffIdUpper || ''),
+      title: sanitizeOpsText(rec.title || '', 120),
+      department: sanitizeOpsText(rec.department || '', 80),
+      layoutRole: sanitizeOpsText(rec.layoutRole || '', 60),
+      dataScope: scope75,
+      canViewAllBranches: scope75 === 'all',
+      canCreateEditOrder: p75.canCreateEditOrder === true,
+      canSendSupplierEmail: p75.canSendSupplierEmail === true,
+      canCreateReceiptVoucher: p75.canCreateReceiptVoucher === true,
+      canCreatePaymentVoucher: p75.canCreatePaymentVoucher === true,
+      canCreateOutsideVoucher: Boolean(p75.canCreatePaymentVoucher === true || p75.canCreateReceiptVoucher === true),
+      canCollectReconcile: p75.canReconcileBank === true,
+      canLockOrder: p75.canLockUnlockOrder === true,
+      canApproveCommission: p75.canApproveCommission === true,
+      canExportReports: p75.canExportReports === true,
+      canViewPersonalReports: p75.canViewPersonalReports === true,
+      canEditVisualMedia: p75.canEditVisualMedia === true,
+      canManagePromoStopSales: p75.canManagePromoStopSales === true,
+      canManageRoomFundLandtour: p75.canManageRoomFundLandtour === true,
+      canWriteEditTour: p75.canWriteEditTour === true,
+      canEditPriceMapping: p75.canEditPriceMapping === true,
+      canApproveCtvAssignSales: p75.canApproveCtvAssignSales === true,
+      canUseAiGmail: p75.canUseBusinessAiGmail === true,
+      canManageConnectionSecrets: false,
+      canReceiveCtvRequestsCskh: p75.canReceiveCtvRequestsCskh === true,
+      canViewDutySchedule: p75.canViewDutySchedule === true,
+      canViewCtvVoucherReport: p75.canViewCtvVoucherReport === true,
+      canManageCommitCatalog: p75.canManageCommitCatalog === true,
+      canManageVatInvoice: p75.canManageVatInvoice === true,
+      canIssueVat: p75.canManageVatInvoice === true,
+      canManagePaymentUnc: p75.canManagePaymentUnc === true,
+      canExecutePayment: p75.canManagePaymentUnc === true,
+      canManageSupplierVouchers: p75.canManageSupplierVouchers === true,
+      canManageSupplierCreditOffset: p75.canManageSupplierCreditOffset === true,
+      canUsePersonalCrm: p75.canUsePersonalCrm === true,
+      canReadCompanyCrm: p75.canReadCompanyCrm === true,
+      canManageSupplierFundDeposit: p75.canManageSupplierFundDeposit === true,
+      canCreateEditSupplier: p75.canCreateEditSupplier === true,
+      canManageSuppliers: p75.canCreateEditSupplier === true,
+      canManageDutySchedule: p75.canManageDutySchedule === true,
+      canApproveDisbursement: p75.canApproveDisbursement === true,
+      canApprovePaymentVoucher: p75.canApproveDisbursement === true,
+      canManageCtvPromotions: p75.canManageCtvPromotions === true,
+      canLockUnlockCtvPoints: p75.canLockUnlockCtvPoints === true,
+      canLockCtvOrderLoyalty: p75.canLockUnlockCtvPoints === true,
+      canManageMasterCrm: Boolean(p75.canManageMasterCrm === true && p75.canReadCompanyCrm === true)
+    };
+  }
 
   // v6.8.5 / v6.8.6 (#7, #28) & v6.9.3 (T23-M03, T23-M08, T23-M16) & v6.11.11 (T29-M02 Dual-Header Pilot Sandbox):
   // Fail-Closed strict config read whenever X-TT-Pilot-Persona OR X-TT-Pilot-Test-Mode is present.
