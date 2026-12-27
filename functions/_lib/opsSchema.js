@@ -438,13 +438,60 @@ export const OPS_ORDER_PREFIXES = Object.freeze({
 
 export const OPS_SERVICE_TYPES = Object.freeze([
   'hotel',
-  'flight',
+  'voucher',
   'car',
   'ticket',
-  'landtour',
   'restaurant',
+  'flight',
+  'ticket_series',
+  'landtour',
+  'tour_guide',
+  'water',
+  'mc',
+  'team_building',
+  'gala_dinner',
+  'group_commission',
+  'surcharge',
   'other'
 ]);
+
+/**
+ * v6.11.9 (T28-M06 V10): Canonical 16 service types grouped into Main (8), Group (6), Supplement (2).
+ */
+export const OPS_SERVICE_TYPE_CATALOG_V10 = Object.freeze([
+  // DỊCH VỤ CHÍNH (8)
+  Object.freeze({ id: 'hotel', group: 'main', groupLabel: 'DỊCH VỤ CHÍNH', label: 'Khách sạn', requiresCatalogSupplier: true, isOrderCostOnly: false }),
+  Object.freeze({ id: 'voucher', group: 'main', groupLabel: 'DỊCH VỤ CHÍNH', label: 'Voucher', requiresCatalogSupplier: true, isOrderCostOnly: false }),
+  Object.freeze({ id: 'car', group: 'main', groupLabel: 'DỊCH VỤ CHÍNH', label: 'Hãng xe', requiresCatalogSupplier: true, isOrderCostOnly: false }),
+  Object.freeze({ id: 'ticket', group: 'main', groupLabel: 'DỊCH VỤ CHÍNH', label: 'Vé tham quan', requiresCatalogSupplier: true, isOrderCostOnly: false }),
+  Object.freeze({ id: 'restaurant', group: 'main', groupLabel: 'DỊCH VỤ CHÍNH', label: 'Nhà hàng', requiresCatalogSupplier: true, isOrderCostOnly: false }),
+  Object.freeze({ id: 'flight', group: 'main', groupLabel: 'DỊCH VỤ CHÍNH', label: 'Vé máy bay', requiresCatalogSupplier: true, isOrderCostOnly: false }),
+  Object.freeze({ id: 'ticket_series', group: 'main', groupLabel: 'DỊCH VỤ CHÍNH', label: 'Series vé', requiresCatalogSupplier: true, isOrderCostOnly: false }),
+  Object.freeze({ id: 'landtour', group: 'main', groupLabel: 'DỊCH VỤ CHÍNH', label: 'Landtour', requiresCatalogSupplier: true, isOrderCostOnly: false }),
+  // DỊCH VỤ ĐOÀN (6)
+  Object.freeze({ id: 'tour_guide', group: 'group', groupLabel: 'DỊCH VỤ ĐOÀN', label: 'Hướng dẫn viên', requiresCatalogSupplier: true, isOrderCostOnly: false }),
+  Object.freeze({ id: 'water', group: 'group', groupLabel: 'DỊCH VỤ ĐOÀN', label: 'Nước', requiresCatalogSupplier: true, isOrderCostOnly: false }),
+  Object.freeze({ id: 'mc', group: 'group', groupLabel: 'DỊCH VỤ ĐOÀN', label: 'MC', requiresCatalogSupplier: true, isOrderCostOnly: false }),
+  Object.freeze({ id: 'team_building', group: 'group', groupLabel: 'DỊCH VỤ ĐOÀN', label: 'Team Building', requiresCatalogSupplier: true, isOrderCostOnly: false }),
+  Object.freeze({ id: 'gala_dinner', group: 'group', groupLabel: 'DỊCH VỤ ĐOÀN', label: 'Gala Dinner', requiresCatalogSupplier: true, isOrderCostOnly: false }),
+  Object.freeze({ id: 'group_commission', group: 'group', groupLabel: 'DỊCH VỤ ĐOÀN', label: 'Hoa hồng cho đoàn', requiresCatalogSupplier: false, isOrderCostOnly: true }),
+  // BỔ SUNG (2)
+  Object.freeze({ id: 'surcharge', group: 'supplement', groupLabel: 'BỔ SUNG', label: 'Phụ thu', requiresCatalogSupplier: false, isOrderCostOnly: false }),
+  Object.freeze({ id: 'other', group: 'supplement', groupLabel: 'BỔ SUNG', label: 'Dịch vụ khác', requiresCatalogSupplier: false, isOrderCostOnly: false })
+]);
+
+export const OPS_SUPPLIER_REQUIRED_SERVICE_TYPES = Object.freeze(
+  OPS_SERVICE_TYPE_CATALOG_V10.filter((item) => item.requiresCatalogSupplier).map((item) => item.id)
+);
+
+export function isCatalogSupplierRequiredForServiceType(serviceType) {
+  const key = String(serviceType || '').trim().toLowerCase();
+  return OPS_SUPPLIER_REQUIRED_SERVICE_TYPES.includes(key);
+}
+
+export function isGroupCommissionServiceType(serviceType) {
+  return String(serviceType || '').trim().toLowerCase() === 'group_commission';
+}
 
 export const OPS_ITEM_STATUSES = Object.freeze({
   DRAFT_UNSENT: 'draft_unsent',
@@ -483,22 +530,29 @@ export const OPS_DEFAULT_CC = Object.freeze([
 ]);
 
 export const OPS_SURCHARGE_PRESETS = Object.freeze([
-  'Phụ thu trẻ em',
+  'Trẻ em',
+  'Người lớn thứ 3',
   'Giường phụ',
-  'Bữa ăn',
-  'Phụ thu cuối tuần / lễ',
-  'Đưa đón / Xe',
+  'Nhận phòng sớm',
+  'Trả phòng muộn',
+  'Bữa ăn / Gala',
+  'Lễ / Tết',
+  'Set up phòng',
   'Khác'
 ]);
 
+export const OPS_SURCHARGE_PRESETS_V10 = OPS_SURCHARGE_PRESETS;
+
 export const OPS_SURCHARGE_CATALOG = Object.freeze([
-  { id: 'sc_child', category: 'Trẻ em', label: 'Phụ thu trẻ em', defaultUnit: 'trẻ/đêm', keywords: 'tre em child kid be' },
-  { id: 'sc_extra_bed', category: 'Giường phụ', label: 'Giường phụ (Extra bed)', defaultUnit: 'đêm', keywords: 'giuong phu extra bed ke giuong' },
-  { id: 'sc_meal', category: 'Bữa ăn', label: 'Phụ thu bữa ăn / Gala dinner', defaultUnit: 'khách', keywords: 'bua an an sang trua toi buffet gala dinner' },
-  { id: 'sc_holiday', category: 'Lễ / Tết', label: 'Phụ thu cuối tuần / lễ Tết', defaultUnit: 'phòng/đêm', keywords: 'le tet cuoi tuan weekend peak cao diem' },
-  { id: 'sc_transfer', category: 'Đưa đón / Xe', label: 'Phụ thu đưa đón / Xe riêng', defaultUnit: 'chuyến', keywords: 'dua don xe san bay transfer' },
-  { id: 'sc_early_late', category: 'Phụ thu khác', label: 'Nhận phòng sớm / Trả phòng muộn', defaultUnit: 'phòng', keywords: 'nhan phong som tra phong muon early check in late out' },
-  { id: 'sc_other', category: 'Phụ thu khác', label: 'Phụ thu khác', defaultUnit: 'lần', keywords: 'khac other tuy chon' }
+  { id: 'sc_child', category: 'Trẻ em', label: 'Trẻ em', defaultUnit: 'đêm', keywords: 'tre em child kid be' },
+  { id: 'sc_third_adult', category: 'Người lớn thứ 3', label: 'Người lớn thứ 3', defaultUnit: 'đêm', keywords: 'nguoi lon thu 3 extra adult' },
+  { id: 'sc_extra_bed', category: 'Giường phụ', label: 'Giường phụ', defaultUnit: 'đêm', keywords: 'giuong phu extra bed ke giuong' },
+  { id: 'sc_early_in', category: 'Nhận phòng sớm', label: 'Nhận phòng sớm', defaultUnit: 'đêm', keywords: 'nhan phong som early check in' },
+  { id: 'sc_late_out', category: 'Trả phòng muộn', label: 'Trả phòng muộn', defaultUnit: 'đêm', keywords: 'tra phong muon late check out' },
+  { id: 'sc_meal_gala', category: 'Bữa ăn / Gala', label: 'Bữa ăn / Gala', defaultUnit: 'đêm', keywords: 'bua an an sang trua toi buffet gala dinner' },
+  { id: 'sc_holiday', category: 'Lễ / Tết', label: 'Lễ / Tết', defaultUnit: 'đêm', keywords: 'le tet cuoi tuan weekend peak cao diem' },
+  { id: 'sc_setup', category: 'Set up phòng', label: 'Set up phòng', defaultUnit: 'đêm', keywords: 'set up phong decor trang tri honeymoon' },
+  { id: 'sc_other', category: 'Khác', label: 'Khác', defaultUnit: 'đêm', keywords: 'khac other tuy chon' }
 ]);
 
 export function sanitizeOpsText(raw, maxLen = 500) {
@@ -912,6 +966,10 @@ export function computeItemFinancials(item = {}) {
     const unitLabel = sanitizeOpsText(sc?.unitLabel || 'đêm', 24);
     const { unitNet, netStatus } = normalizeNetStatus(sc?.unitNet, sc?.netStatus);
     const lineTotal = netStatus === 'missing' ? null : Math.round(unitNet * qty * nights);
+    const rawUnitSell = sc?.unitSell ?? sc?.sellPrice ?? sc?.unitPrice;
+    const hasSell = rawUnitSell !== undefined && rawUnitSell !== null && rawUnitSell !== '' && Number.isFinite(Number(rawUnitSell));
+    const unitSell = hasSell ? Math.max(0, Math.round(Number(rawUnitSell))) : 0;
+    const sellTotal = Math.round(unitSell * qty * nights);
     if (netStatus === 'missing') {
       missingLines.push(`${sanitizeOpsText(item.supplierName || item.title || 'Dịch vụ', 60)} · ${label}`);
     } else {
@@ -923,6 +981,8 @@ export function computeItemFinancials(item = {}) {
       qty,
       nights,
       unitLabel,
+      unitSell,
+      sellTotal,
       unitNet,
       netStatus,
       lineTotal
@@ -939,10 +999,15 @@ export function computeItemFinancials(item = {}) {
     }
   }
 
+  const isGroupCommission = isGroupCommissionServiceType(serviceType);
+  const groupCommissionCostVnd = isGroupCommission ? itemNetTotal : 0;
+
   return {
     roomLines,
     surcharges,
     itemNetTotal,
+    isGroupCommission,
+    groupCommissionCostVnd,
     netMissingCount: missingLines.length,
     missingLines,
     totalRooms,
@@ -954,10 +1019,13 @@ export function computeItemFinancials(item = {}) {
 /**
  * Pure order-level calculation: Total Receivable - Total NET = Order Profit.
  * Strictly distinguishes missing NET (`orderProfit: null`, `hasCompleteNet: false`) from genuine 0 VND NET.
+ * v6.11.9 ([6.3]): `group_commission` (Hoa hồng cho đoàn) is included in totalNet / totalPayable
+ * (reduces orderProfit once), NEVER added to totalReceivable, NEVER deducted twice from Sales commission.
  */
 export function computeOrderNetAndProfit(order = {}, items = []) {
   const totalReceivable = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
   let totalNet = 0;
+  let groupCommissionCostVnd = 0;
   let netMissingCount = 0;
   const missingLines = [];
   let totalRooms = 0;
@@ -972,13 +1040,20 @@ export function computeOrderNetAndProfit(order = {}, items = []) {
       totalNet += cancelFee;
     } else {
       totalNet += fin.itemNetTotal;
+      if (fin.isGroupCommission) {
+        groupCommissionCostVnd += fin.groupCommissionCostVnd;
+      }
       netMissingCount += fin.netMissingCount;
       missingLines.push(...fin.missingLines);
       totalRooms += fin.totalRooms;
       totalRoomNights += fin.totalRoomNights;
       if (Object.keys(fin.roomNightByMonth).length) monthMaps.push(fin.roomNightByMonth);
     }
-    return { ...it, ...fin };
+    return {
+      ...it,
+      ...fin,
+      ...(fin.isGroupCommission ? { sellingAmount: 0 } : {})
+    };
   });
 
   const activeItems = computedItems.filter((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED);
@@ -1008,6 +1083,7 @@ export function computeOrderNetAndProfit(order = {}, items = []) {
     customerRefundRemaining,
     totalNet,
     totalPayable,
+    groupCommissionCostVnd,
     actualPaid,
     netMissingCount,
     missingLines,
@@ -1133,6 +1209,10 @@ export function buildBookingEmailPayload({ order = {}, item = {}, urgent = false
     lines.push(`- Tuổi trẻ em: ${childAgesFormatted}`);
   }
   lines.push(`- Ngày check in: ${formatShortViDate(item.checkIn, true)} · Ngày check out: ${formatShortViDate(item.checkOut, true)}`);
+  const voucherEmailLine = buildSupplierVoucherEmailLine(item.supplierVouchers || item.attachedSupplierVouchers || []);
+  if (voucherEmailLine) {
+    lines.push(`- ${voucherEmailLine}`);
+  }
   if (noteText) {
     lines.push('', '#Note', noteText);
   }
@@ -3449,6 +3529,44 @@ export const SUPPLIER_VOUCHER_STATUSES = Object.freeze({
   EXPIRED: 'EXPIRED',
   CANCELLED: 'CANCELLED'
 });
+
+/**
+ * v6.11.9 ([6.2]): Strictly additive status when an order with attached supplier vouchers is cancelled.
+ * Kept outside frozen SUPPLIER_VOUCHER_STATUSES to preserve backward-compatibility with legacy contract tests.
+ */
+export const SUPPLIER_VOUCHER_CANCELLED_REVIEW_STATUS = 'CANCELLED_PENDING_REFUND_REVIEW';
+export const SUPPLIER_VOUCHER_CANCELLED_REVIEW_LABEL = 'Đơn đã hủy – Chờ kiểm tra hoàn kho';
+
+export const SUPPLIER_VOUCHER_STATUS_LABELS = Object.freeze({
+  AVAILABLE: 'Khả dụng',
+  HELD_24H: 'Đang giữ 24h',
+  ISSUED: 'Đã cấp cho đơn',
+  USED: 'Đã sử dụng',
+  EXPIRED: 'Hết hạn',
+  CANCELLED: 'Đã hủy',
+  CANCELLED_PENDING_REFUND_REVIEW: SUPPLIER_VOUCHER_CANCELLED_REVIEW_LABEL
+});
+
+/**
+ * Builds the standardized supplier-email-only voucher line (`Áp dụng voucher số: ...`).
+ * Preserves leading zeros verbatim; NEVER injected into customer emails.
+ */
+export function buildSupplierVoucherEmailLine(vouchers = []) {
+  const arr = Array.isArray(vouchers) ? vouchers : [];
+  const seen = new Set();
+  const codes = [];
+  for (const entry of arr) {
+    const raw = (entry && typeof entry === 'object')
+      ? (entry.voucherCode ?? entry.code ?? '')
+      : entry;
+    const clean = normalizeSupplierVoucherCode(raw);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    codes.push(clean);
+  }
+  if (!codes.length) return '';
+  return `Áp dụng voucher số: ${codes.join(', ')}`;
+}
 
 export const SUPPLIER_VOUCHER_HOLD_TTL_MS = 24 * 60 * 60 * 1000;
 export const SUPPLIER_VOUCHER_HOLD_WARN_MS = 4 * 60 * 60 * 1000;

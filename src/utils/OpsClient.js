@@ -933,6 +933,22 @@ export class OpsClient {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'issue_supplier_voucher', ...p } });
   }
+  reviewCancelledSupplierVoucher(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'review_cancelled_supplier_voucher', ...p } });
+  }
+  listSupplierProducts(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'list_supplier_products', ...p } });
+  }
+  upsertSupplierProduct(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'upsert_supplier_product', ...p } });
+  }
+  deleteSupplierProduct(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'delete_supplier_product', ...p } });
+  }
   listCommitPoolContracts(params = {}) {
     const p = params && typeof params === 'object' ? { ...params } : {};
     return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'list_commit_pool_contracts', ...p } });
