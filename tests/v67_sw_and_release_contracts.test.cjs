@@ -374,3 +374,18 @@ test('v6.7 Verifier QA Fixes [7/7]: AI Photo Staging forwards currentPhotos + wr
   ]);
   assert.equal(safeUrls.some((u) => u.includes('[object Object]')), false, 'dedupePhotoUrls must NEVER coerce objects to [object Object]');
 });
+
+test('v6.11.12 Web Push SW Contract [8/8]: sw.js handles ops_order deep-link & iOS 16.4+ anti-silent-drop while keeping Zero-KB CTV Isolation', () => {
+  const swSrc = read('sw.js');
+  const pushMgrSrc = read('src/PushManager.js');
+
+  assert.ok(swSrc.includes("ttView==='ops_order'"), 'sw.js must support ttView ops_order');
+  assert.ok(swSrc.includes('#ops/order/'), 'sw.js notificationclick must deep-link to /#ops/order/<orderCode>');
+  assert.ok(swSrc.includes("tag:'tt-generic-update'"), 'sw.js must call showNotification on fallback push events for iOS 16.4+ Safari compliance');
+  const pushImports = extractStaticImports('src/PushManager.js', new Set());
+  const pilotImports = extractStaticImports('assets/pilot5.js', new Set());
+  for (const rel of [...pushImports, ...pilotImports]) {
+    assert.ok(!/OpsClient\.js|src\/views\/ops\//i.test(rel), `Zero-KB CTV Isolation violated by static import: ${rel}`);
+  }
+  assert.ok(pushMgrSrc.includes('/api/ops-push'), 'src/PushManager.js must call /api/ops-push directly via fetch');
+});

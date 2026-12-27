@@ -1,6 +1,12 @@
 import {RequestClient,requestConfig,requestIdOk} from '../src/RequestClient.js';
 import {DemoWorkflowClient} from '../src/DemoWorkflowAdapter.js';
-import {enablePush} from '../src/PushManager.js';
+import {
+ enablePush,
+ fetchWebPushConfig,
+ registerOpsPushDevice,
+ unregisterOpsPushDevice,
+ PUSH_TOKEN_STORAGE_KEY
+} from '../src/PushManager.js';
 import {FirestoreCatalog,SUPER_ADMIN_EMAIL,STAFF_ROLE_LABELS,AUTH_APPROVAL_STATUS,isCtvAccountApproved,canUnlockCtvVault,defaultAdminPermissions,DEFAULT_COMPANY_DIRECTORY,computeRoomNights} from '../src/FirestoreCatalog.js';
 import {normalizeDirectoryStaffList} from '../src/utils/StaffDirectoryRules.js';
 import {renderCtvDashboard} from '../src/views/CtvDashboard.js';
@@ -76,17 +82,24 @@ function getActivePilotUidHint(){
  return 'anon';
 }
 
+export function parseOpsOrderDeepLinkHash(rawHash=''){
+ const m=/^#\/?ops\/order\/([A-Za-z0-9_-]{3,48})(?:[/?#]|$)/i.exec(String(rawHash||'').trim());
+ return m?String(m[1]).trim().toUpperCase():'';
+}
+
 export function isKlvEntryRoute(){
  try{
   if(typeof document!=='undefined'&&document.documentElement?.dataset?.entry==='klv')return true;
  }catch(_){}
+ if(parseOpsOrderDeepLinkHash(globalThis.location?.hash||''))return true;
  return /^\/klv\/?$/i.test(String(globalThis.location?.pathname||''));
 }
 
 export function captureKlvTargetFromLocation(uidOverride=''){
  try{
   const sp=new URLSearchParams(String(globalThis.location?.search||''));
-  const rawOrder=String(sp.get('order')||'').trim();
+  const hashOrder=parseOpsOrderDeepLinkHash(globalThis.location?.hash||'');
+  const rawOrder=String(sp.get('order')||hashOrder||'').trim();
   const rawComment=String(sp.get('comment')||'').trim();
   const order=/^[A-Za-z0-9_-]{3,48}$/.test(rawOrder)?rawOrder.toUpperCase():'';
   const comment=/^[A-Za-z0-9_-]{3,64}$/.test(rawComment)?rawComment:'';
@@ -1544,17 +1557,34 @@ function state(){
  });
  if((lastAuthenticatedUid&&lastAuthenticatedUid!==currentUid)||(wasLastStateUnlocked&&!canUnlock)){
   const rp=isRoleplayTab();
+  if(lastAuthenticatedUid&&lastAuthenticatedUid!==currentUid&&!rp){
+   try{
+    const prevTok=globalThis.localStorage?.getItem(PUSH_TOKEN_STORAGE_KEY)||'';
+    if(prevTok){
+     globalThis.localStorage?.removeItem(PUSH_TOKEN_STORAGE_KEY);
+    }
+   }catch(_){}
+  }
   purgeSensitivePricingCache({deleteCookie:!rp&&!canUnlock,dispatchEvent:!canUnlock,roleplaySafe:rp}).catch(()=>{});
  }
  lastAuthenticatedUid=currentUid;
  wasLastStateUnlocked=canUnlock;
  const unverified=logged&&!client.isDemo&&client.auth.currentUser?.emailVerified===false;
+ const isOpsPushEligible=Boolean(logged&&!ap.isBlockedPendingOrRejected&&(ap.isStaff||adminAccess.isAdmin||adminAccess.isSuperAdmin));
  if($('p5-auth-form'))$('p5-auth-form').hidden=logged;
  if($('p5-demo-roles'))$('p5-demo-roles').hidden=logged||!client.isDemo;
  if($('p5-enroll'))$('p5-enroll').hidden=!logged||Boolean(profile?.role)||ap.isBlockedPendingOrRejected;
  if($('p5-signed'))$('p5-signed').hidden=!logged;
  if($('p5-list'))$('p5-list').hidden=!profile?.role||ap.isBlockedPendingOrRejected;
- if($('p5-push'))$('p5-push').hidden=!profile?.role||!client.config.vapidKey||profile.role==='guest_code'||ap.isBlockedPendingOrRejected;
+ if($('p5-push')){
+  const canShowPush=isOpsPushEligible||Boolean(profile?.role&&client.config.vapidKey&&profile.role!=='guest_code'&&!ap.isBlockedPendingOrRejected);
+  $('p5-push').hidden=!canShowPush;
+  if(canShowPush){
+   const hasRegToken=(()=>{try{return Boolean(globalThis.localStorage?.getItem(PUSH_TOKEN_STORAGE_KEY));}catch(_){return false;}})();
+   $('p5-push').textContent=hasRegToken?'Đã bật thông báo (kiểm tra lại)':'Bật thông báo';
+  }
+ }
+ syncBellPaymentAndPushControls(isOpsPushEligible);
  if($('p5-resend-verify'))$('p5-resend-verify').hidden=!unverified;
  if(ap.isBlockedPendingOrRejected){
   say('p5-role',PENDING_APPROVAL_MESSAGE);
@@ -1763,16 +1793,169 @@ function openSupport(requestId){
  $('p6-support').showModal();
 }
 
+async function resolveActivePushVapidKey(idToken){
+ const staticKey=typeof client?.config?.vapidKey==='string'?client.config.vapidKey.trim():'';
+ if(staticKey)return staticKey;
+ if(!idToken)return '';
+ const cfg=await fetchWebPushConfig({idToken});
+ return cfg?.enabled&&cfg.vapidPublicKey?cfg.vapidPublicKey:'';
+}
+
 async function triggerPush(statusId){
  try{
   if(client.isDemo){
    const r=await client.rpc('registerPush',{device:{platform:'preview'}},{guest:false});
-   say(statusId,r.message);return;
+   say(statusId,r.message);return r;
   }
-  const result=await enablePush({firebaseApp:client.app,vapidKey:client.config.vapidKey,
-   register:input=>client.rpc('registerPush',{device:input},{guest:false})});
+  const idToken=await client?.auth?.currentUser?.getIdToken?.().catch(()=>'')||'';
+  const vapidKey=await resolveActivePushVapidKey(idToken);
+  if(!vapidKey){
+   const msg='Thông báo đẩy đang chờ cấu hình VAPID Key trên máy chủ.';
+   say(statusId,msg);
+   return {ok:false,reason:'PUSH_NOT_CONFIGURED',message:msg};
+  }
+  const isOpsStaff=Boolean(adminAccess?.isAdmin||adminAccess?.isSuperAdmin||['sales','accountant','manager','operator','product','cskh','team_lead','admin','super_admin'].includes(String(adminAccess?.staffRole||'').toLowerCase()));
+  const registerFn=isOpsStaff&&idToken
+   ?input=>registerOpsPushDevice({...input,idToken})
+   :input=>client.rpc('registerPush',{device:input},{guest:false});
+  const result=await enablePush({
+   firebaseApp:client.app,
+   vapidKey,
+   register:registerFn,
+   deviceName:'Times Travel App'
+  });
   say(statusId,result?.message??'Thiết bị đã được kiểm tra.');
- }catch{say(statusId,'Chưa bật được thông báo trên máy này.');}
+  if(result?.ok&&$('p5-push'))$('p5-push').textContent='Đã bật thông báo (kiểm tra lại)';
+  return result;
+ }catch{
+  const msg='Chưa bật được thông báo trên máy này.';
+  say(statusId,msg);
+  return {ok:false,message:msg};
+ }
+}
+
+let bellActiveGroup='all';
+function syncBellPaymentAndPushControls(isOpsEligible){
+ const pop=$('tt-hdr-noti-pop');
+ if(!pop||typeof document==='undefined')return;
+ const existingBar=$('tt-bell-t29-bar');
+ if(!isOpsEligible||isPilotCtvPersonaActive()){
+  if(existingBar)existingBar.hidden=true;
+  bellActiveGroup='all';
+  return;
+ }
+ let bar=existingBar;
+ if(!bar){
+  bar=document.createElement('div');
+  bar.id='tt-bell-t29-bar';
+  bar.className='tt-bell-t29-bar';
+  bar.style.cssText='display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid #e5e7eb;flex-wrap:wrap;';
+  const tabAll=document.createElement('button');
+  tabAll.type='button';
+  tabAll.id='tt-bell-tab-all';
+  tabAll.className='action soft';
+  tabAll.dataset.bellGroup='all';
+  tabAll.textContent='Tất cả';
+  tabAll.style.cssText='padding:3px 8px;font-size:12px;';
+  const tabPay=document.createElement('button');
+  tabPay.type='button';
+  tabPay.id='tt-bell-tab-payment';
+  tabPay.className='action soft';
+  tabPay.dataset.bellGroup='payment';
+  tabPay.textContent='Thanh toán';
+  tabPay.style.cssText='padding:3px 8px;font-size:12px;';
+  const pushBtn=document.createElement('button');
+  pushBtn.type='button';
+  pushBtn.id='tt-bell-push-btn';
+  pushBtn.className='action soft';
+  pushBtn.textContent='Bật thông báo';
+  pushBtn.style.cssText='margin-left:auto;padding:3px 8px;font-size:12px;';
+  const statusLine=document.createElement('div');
+  statusLine.id='tt-bell-push-status';
+  statusLine.style.cssText='width:100%;font-size:11px;color:#4b5563;display:none;';
+  const loadGroupList=async(grp)=>{
+   bellActiveGroup=grp;
+   tabAll.setAttribute('aria-pressed',grp==='all'?'true':'false');
+   tabPay.setAttribute('aria-pressed',grp==='payment'?'true':'false');
+   const listEl=$('tt-hdr-noti-list');
+   if(!listEl)return;
+   try{
+    const tok=await client?.auth?.currentUser?.getIdToken?.().catch(()=>'')||'';
+    if(!tok)return;
+    const headers={Authorization:'Bearer '+tok,'Content-Type':'application/json'};
+    const activePersona=(()=>{try{return String(globalThis.sessionStorage?.getItem(OPS_PILOT_PERSONA_KEY)||'').trim().toLowerCase();}catch(_){return '';}})();
+    if(activePersona&&activePersona!=='ctv')headers['X-TT-Pilot-Persona']=activePersona;
+    const res=await fetch('/api/ops-comments',{
+     method:'POST',
+     headers,
+     credentials:'omit',
+     cache:'no-store',
+     body:JSON.stringify({action:'list_notifications',group:grp,limit:30})
+    });
+    if(!res.ok)return;
+    const data=await res.json().catch(()=>null);
+    if(!data?.ok)return;
+    const payUnread=Number(data?.unreadByGroup?.payment||0);
+    tabPay.textContent=payUnread>0?`Thanh toán (${payUnread})`:'Thanh toán';
+    const items=Array.isArray(data.notifications)?data.notifications:[];
+    if(grp==='payment'){
+     listEl.replaceChildren();
+     if(!items.length){
+      const p=document.createElement('p');
+      p.className='p4note';
+      p.style.cssText='padding:10px;margin:0;';
+      p.textContent='Chưa có thông báo thanh toán nào.';
+      listEl.appendChild(p);
+      return;
+     }
+     for(const it of items){
+      const row=document.createElement('button');
+      row.type='button';
+      row.className='tt-noti-payment-item'+(it.isRead?'':' is-unread');
+      row.style.cssText='display:block;width:100%;text-align:left;padding:8px 10px;border:0;border-bottom:1px solid #f1f5f9;background:'+(it.isRead?'#fff':'#ecfdf5')+';cursor:pointer;';
+      const titleEl=document.createElement('strong');
+      titleEl.style.cssText='display:block;font-size:12.5px;color:#0f172a;';
+      titleEl.textContent=String(it.title||'Đã nhận tiền');
+      const bodyEl=document.createElement('div');
+      bodyEl.style.cssText='font-size:12px;color:#334155;white-space:pre-line;margin-top:2px;';
+      bodyEl.textContent=String(it.message||'');
+      row.append(titleEl,bodyEl);
+      row.onclick=async()=>{
+       try{
+        await fetch('/api/ops-comments',{
+         method:'POST',
+         headers,
+         credentials:'omit',
+         cache:'no-store',
+         body:JSON.stringify({action:'mark_notifications_read',ids:it.notificationId?[it.notificationId]:[],orderCode:it.orderCode||''})
+        });
+       }catch(_){}
+       if(it.orderCode){
+        const code=String(it.orderCode).trim().toUpperCase();
+        try{globalThis.location.hash='#ops/order/'+encodeURIComponent(code);}catch(_){}
+        try{globalThis.location.assign('/KLV?order='+encodeURIComponent(code));}catch(_){}
+       }
+      };
+      listEl.appendChild(row);
+     }
+    }
+   }catch(_){}
+  };
+  tabAll.onclick=()=>loadGroupList('all');
+  tabPay.onclick=()=>loadGroupList('payment');
+  pushBtn.onclick=async()=>{
+   pushBtn.disabled=true;
+   statusLine.style.display='block';
+   const r=await triggerPush('tt-bell-push-status');
+   if(r?.ok)pushBtn.textContent='Đã bật thông báo';
+   pushBtn.disabled=false;
+  };
+  bar.append(tabAll,tabPay,pushBtn,statusLine);
+  const headEl=pop.querySelector('.tt-hdr-noti-head');
+  if(headEl&&headEl.nextSibling)pop.insertBefore(bar,headEl.nextSibling);
+  else pop.prepend(bar);
+ }
+ bar.hidden=false;
 }
 
 export async function initP5(opts={}){
@@ -2268,8 +2451,8 @@ export async function initP5(opts={}){
    openedFromGuestHero=false;
    clearSessionHint();
    if(!client?.auth?.currentUser||isQuickCodeUser(client.auth.currentUser)){
-    try{await client?.logout?.();}catch(_){}
-    profile=null;
+   try{await client?.logout?.();}catch(_){}
+   profile=null;
     lastAuthenticatedUid='';
     wasLastStateUnlocked=false;
    }
@@ -2483,6 +2666,10 @@ export async function initP5(opts={}){
      broadcastAccountLockedToOtherTabs(msg);
     }
    }
+   const lockIdToken=!rp?(await client?.auth?.currentUser?.getIdToken?.().catch(()=>'')||''):'';
+   if(!rp){
+    await unregisterOpsPushDevice({idToken:lockIdToken,firebaseApp:client?.app}).catch(()=>{});
+   }
    try{await client?.logout?.();}catch(_){}
    tabSeq++;profile=null;codeUnlocked=false;gateUserInteracting=false;openedFromGuestHero=false;
    lastAuthenticatedUid='';wasLastStateUnlocked=false;
@@ -2582,6 +2769,10 @@ export async function initP5(opts={}){
     sessionStorage.removeItem(ROLEPLAY_NONCE_KEY);
    }catch(_){}
    if($('tt-roleplay-banner'))$('tt-roleplay-banner').hidden=true;
+  }
+  const logoutIdToken=!rp?(await client?.auth?.currentUser?.getIdToken?.().catch(()=>'')||''):'';
+  if(!rp){
+   await unregisterOpsPushDevice({idToken:logoutIdToken,firebaseApp:client?.app}).catch(()=>{});
   }
   try{await client.logout();}catch(_){}
   tabSeq++;profile=null;codeUnlocked=false;gateUserInteracting=false;openedFromGuestHero=false;
@@ -3290,4 +3481,30 @@ export async function initP5(opts={}){
  }
 
  if(signedLink()||new URLSearchParams(location.search).get('view')==='vouchers')$('p5-account-open').click();
+
+ const openOpsOrderFromDeepLink=(rawOrderCode)=>{
+  const code=String(rawOrderCode||'').trim().toUpperCase();
+  if(!/^[A-Za-z0-9_-]{3,48}$/.test(code))return;
+  captureKlvTargetFromLocation();
+  try{
+   const curPath=String(globalThis.location?.pathname||'');
+   const curSearch=new URLSearchParams(String(globalThis.location?.search||''));
+   if(!/^\/klv\/?$/i.test(curPath)||String(curSearch.get('order')||'').toUpperCase()!==code){
+    globalThis.location.assign('/KLV?order='+encodeURIComponent(code));
+   }
+  }catch(_){}
+ };
+ if(typeof globalThis.window?.addEventListener==='function'){
+  globalThis.window.addEventListener('hashchange',()=>{
+   const hashOrder=parseOpsOrderDeepLinkHash(globalThis.location?.hash||'');
+   if(hashOrder)openOpsOrderFromDeepLink(hashOrder);
+  });
+ }
+ if(typeof globalThis.navigator?.serviceWorker?.addEventListener==='function'){
+  globalThis.navigator.serviceWorker.addEventListener('message',ev=>{
+   if(ev?.data?.type==='TT_PUSH_OPEN_OPS_ORDER'&&ev?.data?.orderCode){
+    openOpsOrderFromDeepLink(ev.data.orderCode);
+   }
+  });
+ }
 }

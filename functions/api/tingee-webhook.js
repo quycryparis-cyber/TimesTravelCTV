@@ -72,6 +72,10 @@ import {
   resolveTingeeEnvConfig,
   verifyTingeeWebhookSignature
 } from '../_lib/tingeeClient.js';
+import {
+  buildTingeePushNotificationDoc,
+  sendTingeePaymentWebPush
+} from '../_lib/fcmEdgePush.js';
 
 const CANONICAL_ORDER_CODE_RE = /\b((?:TIMESBK|TIMESDVL|TIMESTD)\d{3,10})\b/i;
 const TINGEE_SHEET_SYNC_TAB_NAME = 'ĐỐI SOÁT QR TINGEE';
@@ -669,10 +673,11 @@ export async function onRequestPost(context) {
     const sd = sRow?.data || {};
     const sid = normalizeCanonicalStaffId(sd.staffId || sRow.id || '');
     if (!sid) continue;
+    const primaryUid = String(sd.uid || (Array.isArray(sd.linkedUids) ? sd.linkedUids[0] : '') || '').trim();
     const ems = [sd.email, sd.workEmail, sd.loginEmail, ...(Array.isArray(sd.linkedEmails) ? sd.linkedEmails : [])]
       .map((x) => String(x || '').trim().toLowerCase())
       .filter(Boolean);
-    for (const em of ems) staffByEmailMap.set(em, { staffId: sid, branch: sd.branch || '', branchCode: sd.branchCode || '', fullName: sd.fullName || sd.name || '' });
+    for (const em of ems) staffByEmailMap.set(em, { staffId: sid, uid: primaryUid, branch: sd.branch || '', branchCode: sd.branchCode || '', fullName: sd.fullName || sd.name || '' });
   }
 
   try {
@@ -1206,6 +1211,24 @@ export async function onRequestPost(context) {
         createdAt: nowIso
       });
 
+      const ownerUid = String(order.salesUid || order.ownerUid || matchedStaff?.uid || '').trim();
+      const pushNotifDoc = buildTingeePushNotificationDoc({
+        dataEnv,
+        ptNo,
+        orderCode: order.orderCode,
+        ownerUid,
+        ownerEmail: salesEmailLower,
+        ownerStaffId: staffId,
+        branchCode: resolvedBranchCode,
+        amountReceived: amount,
+        remainingReceivable: remainingReceivableAfter,
+        paidFull: remainingReceivableAfter === 0 && amount > 0,
+        source: 'tingee_webhook',
+        txCode,
+        nowIso
+      });
+      tx.set(OPS_COLLECTIONS.NOTIFICATIONS, pushNotifDoc.notificationId, pushNotifDoc);
+
       appendOpsAuditInTx(tx, {
         actor: SYSTEM_TINGEE_ACTOR,
         action: 'tingee_webhook_auto_pt',
@@ -1219,7 +1242,8 @@ export async function onRequestPost(context) {
           amount,
           remainingReceivableAfter,
           qrPointAwarded,
-          txCode
+          txCode,
+          pushNotificationId: pushNotifDoc.notificationId
         }
       });
 
@@ -1237,6 +1261,19 @@ export async function onRequestPost(context) {
         remainingReceivableAfter,
         qrPointAwarded,
         qrPointDedupKey: qrPointAwarded ? qrDedupKey : '',
+        pushNotificationId: pushNotifDoc.notificationId,
+        pushPayload: {
+          dataEnv,
+          ptNo,
+          orderCode: order.orderCode,
+          ownerUid,
+          ownerEmail: salesEmailLower,
+          ownerStaffId: staffId,
+          amountReceived: amount,
+          remainingReceivable: remainingReceivableAfter,
+          paidFull: remainingReceivableAfter === 0 && amount > 0,
+          source: 'tingee_webhook'
+        },
         sheetSyncRowPayload: {
           txDate,
           orderCode: order.orderCode,
@@ -1281,8 +1318,22 @@ export async function onRequestPost(context) {
       }
     }
 
-    const { sheetSyncRowPayload: _omitPayload, ...publicResult } = txResult || {};
-    return jsonResponse({ ok: true, dataEnv, ...publicResult, sheetSync }, 200, corsHeaders);
+    // Web Push notification strictly AFTER PT commit (never on PTC / duplicate code '02' / invalid HMAC).
+    // Fail-Closed via context.waitUntil so push errors or missing VAPID NEVER break HTTP 200 to Tingee!
+    let webPushStatus = { skipped: true };
+    if (txResult && txResult.idempotent !== true && txResult.autoIssuedPt === true && txResult.pushPayload) {
+      const pushPromise = sendTingeePaymentWebPush(env, saToken, txResult.pushPayload, { fetcher, nowIso })
+        .catch((e) => ({ ok: false, error: 'PUSH_SEND_ERROR', message: e?.message || 'PUSH_SEND_ERROR' }));
+      if (typeof context.waitUntil === 'function') {
+        context.waitUntil(pushPromise);
+        webPushStatus = { queued: true, deliveryId: txResult.pushNotificationId || '' };
+      } else {
+        webPushStatus = await pushPromise;
+      }
+    }
+
+    const { sheetSyncRowPayload: _omitPayload, pushPayload: _omitPushPayload, ...publicResult } = txResult || {};
+    return jsonResponse({ ok: true, dataEnv, ...publicResult, sheetSync, webPush: webPushStatus }, 200, corsHeaders);
   } catch (err) {
     const status = Number(err?.status) || 500;
     return jsonResponse(

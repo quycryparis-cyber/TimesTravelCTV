@@ -42,6 +42,10 @@ import {
 } from '../_lib/opsSchema.js';
 import { SALES_POINTS_RULES } from '../_lib/loyaltyCore.js';
 import {
+  buildTingeePushNotificationDoc,
+  sendTingeePaymentWebPush
+} from '../_lib/fcmEdgePush.js';
+import {
   VOUCHER_TYPES,
   EXTENDED_VOUCHER_TYPES,
   ACCOUNT_GROUPS,
@@ -2102,7 +2106,7 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
   }, 200, corsHeaders);
 }
 
-async function handleApprovePendingReceipt(env, saToken, actor, config, body, fetcher, corsHeaders) {
+async function handleApprovePendingReceipt(env, saToken, actor, config, body, fetcher, corsHeaders, waitUntil = null) {
   if (!canActorMutateVouchers(actor)) {
     return forbiddenFinanceMutationResponse(
       actor,
@@ -2476,6 +2480,7 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
     }
 
     let updatedOrder = order;
+    let pushPayload = null;
     if (order) {
       const nextOrder = { ...order };
       const groupBit = ACCOUNT_GROUP_BITS[accountGroup] || 0;
@@ -2499,6 +2504,48 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
         nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;
       }
       updatedOrder = await syncOrderAndIndexInTx(tx, env, nextOrder);
+
+      const ownerEmail = String(updatedOrder.salesEmail || updatedOrder.createdBy || '').trim().toLowerCase();
+      const ownerStaffId = normalizeCanonicalStaffId(updatedOrder.salesStaffId || updatedOrder.staffId || '');
+      let ownerUid = String(updatedOrder.salesUid || updatedOrder.ownerUid || '').trim();
+      if (!ownerUid && ownerStaffId) {
+        const spName = fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, ownerStaffId);
+        const spSnap = (await tx.batchGet([spName]).catch(() => new Map())).get(spName);
+        ownerUid = String(spSnap?.data?.uid || (Array.isArray(spSnap?.data?.linkedUids) ? spSnap.data.linkedUids[0] : '') || '').trim();
+      }
+      if (ownerUid || ownerEmail || ownerStaffId) {
+        const remainingAfter = Math.max(0, Math.round(Number(updatedOrder.remainingReceivable) || 0));
+        const notifDoc = buildTingeePushNotificationDoc({
+          dataEnv,
+          ptNo: ptVoucherNo,
+          orderCode: updatedOrder.orderCode,
+          ownerUid,
+          ownerEmail,
+          ownerStaffId,
+          branchCode: formatCanonicalBranchCode(updatedOrder.branchCode || updatedOrder.branch || ''),
+          amountReceived: amount,
+          remainingReceivable: remainingAfter,
+          paidFull: remainingAfter === 0 && amount > 0,
+          source: 'ptc_allocation',
+          txCode: String(ptc.bankRef || bankTxRef || ''),
+          actorEmail: actor.email,
+          actorName: actor.name || 'Kế toán tổng hợp',
+          nowIso
+        });
+        tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notifDoc.notificationId, notifDoc);
+        pushPayload = {
+          dataEnv,
+          ptNo: ptVoucherNo,
+          orderCode: updatedOrder.orderCode,
+          ownerUid,
+          ownerEmail,
+          ownerStaffId,
+          amountReceived: amount,
+          remainingReceivable: remainingAfter,
+          paidFull: remainingAfter === 0 && amount > 0,
+          source: 'ptc_allocation'
+        };
+      }
     }
 
     const orderSnap = toOrderFinanceSnapshot(updatedOrder, actor);
@@ -2552,9 +2599,20 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       bankTransaction: bankTxDoc,
       order: updatedOrder,
       orderSnapshot: orderSnap,
-      carryForward
+      carryForward,
+      pushPayload
     };
   }, { fetcher });
+
+  if (!txResult.idempotentReplay && !txResult.holdPending && txResult.pushPayload) {
+    const pushPromise = sendTingeePaymentWebPush(env, saToken, txResult.pushPayload, { fetcher, nowIso })
+      .catch(() => ({ ok: false, error: 'PUSH_SEND_ERROR' }));
+    if (typeof waitUntil === 'function') {
+      waitUntil(pushPromise);
+    } else {
+      await pushPromise;
+    }
+  }
 
   return jsonResponse({
     ok: true,
@@ -2583,7 +2641,7 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
  * - 2-Layer Idempotency: vreq_* inside TX before counter allocation + txalloc_* (txKey + orderCode).
  * - 2-Tier Overpayment Guard: returns 409 OVERPAYMENT_CONFIRMATION_REQUIRED unless confirmOverpayment === true.
  */
-async function handleConvertPendingToOrder(env, saToken, actor, config, body, fetcher, corsHeaders) {
+async function handleConvertPendingToOrder(env, saToken, actor, config, body, fetcher, corsHeaders, waitUntil = null) {
   if (!canActorMutateVouchers(actor)) {
     return forbiddenFinanceMutationResponse(
       actor,
@@ -2845,6 +2903,7 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
     const createdVouchers = [];
     const updatedOrderSnapshots = [];
     const carryForwards = [];
+    const pushPayloads = [];
     const stamp = Date.now();
     const willExhaustPtc = Math.max(0, ptcTotal - (ptcAllocatedBefore + batchTotal)) === 0;
 
@@ -2995,6 +3054,48 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
 
       const syncedOrder = await syncOrderAndIndexInTx(tx, env, nextOrder);
       updatedOrderSnapshots.push(toOrderFinanceSnapshot(syncedOrder, actor));
+
+      const ownerEmail = String(syncedOrder.salesEmail || syncedOrder.createdBy || '').trim().toLowerCase();
+      const ownerStaffId = normalizeCanonicalStaffId(syncedOrder.salesStaffId || syncedOrder.staffId || '');
+      let ownerUid = String(syncedOrder.salesUid || syncedOrder.ownerUid || '').trim();
+      if (!ownerUid && ownerStaffId) {
+        const spName = fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, ownerStaffId);
+        const spSnap = (await tx.batchGet([spName]).catch(() => new Map())).get(spName);
+        ownerUid = String(spSnap?.data?.uid || (Array.isArray(spSnap?.data?.linkedUids) ? spSnap.data.linkedUids[0] : '') || '').trim();
+      }
+      if (ownerUid || ownerEmail || ownerStaffId) {
+        const remainingAfter = Math.max(0, Math.round(Number(syncedOrder.remainingReceivable) || 0));
+        const notifDoc = buildTingeePushNotificationDoc({
+          dataEnv,
+          ptNo,
+          orderCode: syncedOrder.orderCode,
+          ownerUid,
+          ownerEmail,
+          ownerStaffId,
+          branchCode: formatCanonicalBranchCode(syncedOrder.branchCode || syncedOrder.branch || ''),
+          amountReceived: alloc.amount,
+          remainingReceivable: remainingAfter,
+          paidFull: remainingAfter === 0 && alloc.amount > 0,
+          source: 'ptc_allocation',
+          txCode: String(ptc.bankRef || ptc.bankTxRef || ''),
+          actorEmail: actor.email,
+          actorName: actor.name || 'Kế toán tổng hợp',
+          nowIso
+        });
+        tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notifDoc.notificationId, notifDoc);
+        pushPayloads.push({
+          dataEnv,
+          ptNo,
+          orderCode: syncedOrder.orderCode,
+          ownerUid,
+          ownerEmail,
+          ownerStaffId,
+          amountReceived: alloc.amount,
+          remainingReceivable: remainingAfter,
+          paidFull: remainingAfter === 0 && alloc.amount > 0,
+          source: 'ptc_allocation'
+        });
+      }
     }
 
     // Update existing GDxxxx (or create 1 if PTC was manual with no linkedBankTxId)
@@ -3111,12 +3212,30 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
       createdVouchers,
       bankTransaction: bankTxDoc,
       orders: updatedOrderSnapshots,
-      carryForwards
+      carryForwards,
+      pushPayloads
     };
   }, { fetcher });
 
+  let webPushResults = [];
+  if (!txResult.idempotentReplay && Array.isArray(txResult.pushPayloads) && txResult.pushPayloads.length > 0) {
+    const pushPromise = Promise.all(
+      txResult.pushPayloads.map((p) =>
+        sendTingeePaymentWebPush(env, saToken, p, { fetcher, nowIso })
+          .catch(() => ({ ok: false, error: 'PUSH_SEND_ERROR', orderCode: p.orderCode }))
+      )
+    );
+    if (typeof waitUntil === 'function') {
+      waitUntil(pushPromise);
+      webPushResults = txResult.pushPayloads.map((p) => ({ queued: true, orderCode: p.orderCode, ptNo: p.ptNo }));
+    } else {
+      webPushResults = await pushPromise;
+    }
+  }
+
   return jsonResponse({
     ok: true,
+    webPushResults,
     idempotentReplay: Boolean(txResult.idempotentReplay),
     ptc: txResult.ptc,
     pendingVoucher: txResult.ptc,
@@ -7255,10 +7374,10 @@ export async function onRequestPost(context) {
       return await handleCreateVoucher(env, auth.saToken, auth.actor, config, effectiveBody, fetcher, corsHeaders);
     }
     if (action === 'approve_pending_receipt' || action === 'confirm_pending_receipt') {
-      return await handleApprovePendingReceipt(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+      return await handleApprovePendingReceipt(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders, context.waitUntil);
     }
     if (action === 'convert_pending_to_order') {
-      return await handleConvertPendingToOrder(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+      return await handleConvertPendingToOrder(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders, context.waitUntil);
     }
     if (action === 'void_voucher' || action === 'cancel_pending_receipt') {
       return await handleVoidVoucher(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
