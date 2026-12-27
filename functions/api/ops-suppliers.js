@@ -47,6 +47,9 @@ import {
   SUPPLIER_VOUCHER_HOLD_TTL_MS,
   SUPPLIER_VOUCHER_HOLD_WARN_MS,
   SUPPLIER_VOUCHER_STATUSES,
+  SUPPLIER_VOUCHER_CANCELLED_REVIEW_STATUS,
+  SUPPLIER_VOUCHER_CANCELLED_REVIEW_LABEL,
+  SUPPLIER_VOUCHER_STATUS_LABELS,
   buildCommitDeductIdempotencyKey,
   buildSupplierCodeMappingPreview,
   buildSupplierVoucherKey,
@@ -93,6 +96,11 @@ import {
 import {
   assertAccountingSubroleAllowed
 } from '../_lib/opsPolicyGuards.js';
+import {
+  canActorManageSupplierCatalog,
+  canActorReviewSupplierVoucherRefund,
+  reviewCancelledSupplierVoucherInTx
+} from '../_lib/supplierVoucherTx.js';
 import {
   assertNotForbiddenTemplateSheet,
   assertNotReadOnlyPersona,
@@ -706,14 +714,45 @@ function normalizeRoomTypeNames(raw) {
 }
 
 function canManageSuppliers(actor) {
-  if (!actor || typeof actor !== 'object' || isPilotPersonaReadOnly(actor)) return false;
-  const role = String(actor?.staffRole || actor?.role || '').trim().toLowerCase();
-  return Boolean(
-    actor?.isSuperAdmin
-    || actor?.isAdmin
-    || actor?.isProduct
-    || ['super_admin', 'admin', 'founder', 'director', 'agm', 'product', 'ops_product'].includes(role)
+  return canActorManageSupplierCatalog(actor);
+}
+
+function normalizeSupplierCatalogProduct(raw = {}, existing = null, { supplierServiceType = 'hotel', nowIso = '', actor = {} } = {}) {
+  const prev = existing && typeof existing === 'object' ? existing : {};
+  const productId = cleanOpsDocId(
+    raw.productId || raw.id || prev.productId || `sp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    64
   );
+  const name = sanitizeOpsText(raw.name ?? raw.productName ?? raw.title ?? prev.name ?? '', 160);
+  const code = sanitizeOpsText(raw.code ?? raw.productCode ?? prev.code ?? '', 48);
+  const serviceType = normalizeServiceType(raw.serviceType ?? prev.serviceType ?? supplierServiceType, 'hotel');
+  const unit = sanitizeOpsText(raw.unit ?? prev.unit ?? '', 40);
+  const description = sanitizeOpsText(raw.description ?? raw.note ?? prev.description ?? '', 500);
+  const parseOptionalVnd = (val, fallback) => {
+    if (val === undefined) return fallback;
+    if (val === null || String(val).trim() === '') return null;
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+  };
+  const defaultNetVnd = parseOptionalVnd(raw.defaultNetVnd ?? raw.unitNet, prev.defaultNetVnd ?? null);
+  const defaultSellVnd = parseOptionalVnd(raw.defaultSellVnd ?? raw.unitSell, prev.defaultSellVnd ?? null);
+  const active = raw.active !== undefined ? Boolean(raw.active) : (prev.active !== false);
+
+  return {
+    productId,
+    name,
+    code,
+    serviceType,
+    unit,
+    description,
+    defaultNetVnd,
+    defaultSellVnd,
+    active,
+    createdAt: prev.createdAt || nowIso,
+    createdBy: prev.createdBy || String(actor?.email || ''),
+    updatedAt: nowIso,
+    updatedBy: String(actor?.email || '')
+  };
 }
 
 function canEditNoPriceNeeded(actor) {
@@ -2719,6 +2758,355 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     ccWarnings,
     ...(portalFundSync ? { portalFundSync } : {}),
     ...(sheetWriteback ? { sheetWriteback } : {})
+  }, 200, corsHeaders);
+}
+
+async function handleDeleteSupplier(env, saToken, actor, body, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canActorManageSupplierCatalog(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SUPPLIER_CATALOG_FORBIDDEN',
+        message: 'Chỉ Founder/Quản trị và Phòng Sản phẩm mới được xóa Nhà cung cấp.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+  const requestedCode = cleanOpsDocId(body?.supplierCode || body?.code || '', 40).toUpperCase();
+  if (!requestedCode) {
+    return jsonResponse({ ok: false, error: 'SUPPLIER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+  const nowIso = new Date().toISOString();
+  const reason = sanitizeOpsText(body?.reason || '', 300);
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    let targetCode = requestedCode;
+    let docName = fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, targetCode);
+    let snapMap = await tx.batchGet([docName]);
+    let existing = snapMap.get(docName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('SUPPLIER_NOT_FOUND'), { status: 404, code: 'SUPPLIER_NOT_FOUND' });
+    }
+    if (existing.data.isAliasRedirect === true && existing.data.supersededByCode) {
+      targetCode = cleanOpsDocId(existing.data.supersededByCode, 40).toUpperCase();
+      docName = fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, targetCode);
+      snapMap = await tx.batchGet([docName]);
+      existing = snapMap.get(docName);
+      if (!existing?.exists || !existing.data) {
+        throw Object.assign(new Error('SUPPLIER_NOT_FOUND'), { status: 404, code: 'SUPPLIER_NOT_FOUND' });
+      }
+    }
+    const next = {
+      ...existing.data,
+      supplierCode: targetCode,
+      active: false,
+      deletedAt: nowIso,
+      deletedBy: actor.email,
+      deleteReason: reason,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.SUPPLIERS, targetCode, next);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'delete_supplier',
+      entityType: 'supplier',
+      entityId: targetCode,
+      dataEnv: 'shared',
+      detail: { supplierCode: targetCode, reason }
+    });
+    return { supplierCode: targetCode, supplier: next };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, deleted: true, ...txRes }, 200, corsHeaders);
+}
+
+async function handleListSupplierProducts(env, saToken, actor, body, fetcher, corsHeaders) {
+  const includeInactive = body?.includeInactive === true;
+  const singleCode = cleanOpsDocId(body?.supplierCode || body?.code || '', 40).toUpperCase();
+  const multiCodes = Array.isArray(body?.supplierCodes)
+    ? Array.from(new Set(body.supplierCodes.map((c) => cleanOpsDocId(c || '', 40).toUpperCase()).filter(Boolean)))
+    : [];
+  const canManageCatalog = canActorManageSupplierCatalog(actor);
+
+  const filterActive = (rawList, supCode, supName) => (Array.isArray(rawList) ? rawList : [])
+    .filter((p) => p && typeof p === 'object' && (includeInactive || p.active !== false))
+    .map((p) => ({
+      ...p,
+      supplierCode: supCode,
+      supplierName: supName
+    }));
+
+  if (singleCode) {
+    const doc = await resolveCanonicalSupplierDoc(env, saToken, singleCode, fetcher);
+    if (!doc) {
+      return jsonResponse({ ok: false, error: 'SUPPLIER_NOT_FOUND' }, 404, corsHeaders);
+    }
+    const code = cleanOpsDocId(doc.supplierCode || singleCode, 40).toUpperCase();
+    const products = filterActive(doc.catalogProducts, code, sanitizeOpsText(doc.name || '', 160));
+    return jsonResponse({
+      ok: true,
+      supplierCode: code,
+      supplierName: sanitizeOpsText(doc.name || '', 160),
+      products,
+      totalCount: products.length,
+      canManageCatalog
+    }, 200, corsHeaders);
+  }
+
+  let supplierDocs = [];
+  if (multiCodes.length > 0) {
+    const names = multiCodes.map((c) => fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, c));
+    const snapMap = await fsBatchGetDocs(env, saToken, names, null, fetcher);
+    for (const c of multiCodes) {
+      const snap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, c));
+      if (snap?.exists && snap.data && snap.data.isAliasRedirect !== true) {
+        supplierDocs.push({ id: c, data: { supplierCode: c, ...snap.data } });
+      }
+    }
+  } else {
+    const allDocs = await fsDrainCollection(
+      env,
+      saToken,
+      OPS_COLLECTIONS.SUPPLIERS,
+      { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+      fetcher
+    ).catch(() => []);
+    supplierDocs = (Array.isArray(allDocs) ? allDocs : []).filter(
+      (d) => d?.data && d.data.isAliasRedirect !== true && (includeInactive || d.data.active !== false)
+    );
+  }
+
+  const products = [];
+  const productsBySupplier = {};
+  for (const row of supplierDocs) {
+    const d = row?.data || {};
+    const code = cleanOpsDocId(d.supplierCode || row.id || '', 40).toUpperCase();
+    if (!code) continue;
+    const supName = sanitizeOpsText(d.name || '', 160);
+    const list = filterActive(d.catalogProducts, code, supName);
+    if (list.length > 0 || multiCodes.includes(code)) {
+      productsBySupplier[code] = list;
+    }
+    for (const item of list) products.push(item);
+  }
+
+  return jsonResponse({
+    ok: true,
+    products,
+    productsBySupplier,
+    totalCount: products.length,
+    canManageCatalog
+  }, 200, corsHeaders);
+}
+
+async function handleUpsertSupplierProduct(env, saToken, actor, body, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canActorManageSupplierCatalog(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SUPPLIER_CATALOG_FORBIDDEN',
+        message: 'Chỉ Founder/Quản trị và Phòng Sản phẩm mới được thêm hoặc sửa sản phẩm thuộc Nhà cung cấp.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const requestedCode = cleanOpsDocId(body?.supplierCode || body?.code || body?.product?.supplierCode || '', 40).toUpperCase();
+  if (!requestedCode) {
+    return jsonResponse({ ok: false, error: 'SUPPLIER_CODE_REQUIRED', message: 'Vui lòng chọn Nhà cung cấp.' }, 400, corsHeaders);
+  }
+  const rawProd = (body?.product && typeof body.product === 'object') ? body.product : body;
+  const prodName = sanitizeOpsText(rawProd?.name ?? rawProd?.productName ?? rawProd?.title ?? '', 160);
+  if (!prodName) {
+    return jsonResponse({ ok: false, error: 'PRODUCT_NAME_REQUIRED', message: 'Vui lòng nhập tên sản phẩm thuộc NCC.' }, 400, corsHeaders);
+  }
+
+  const nowIso = new Date().toISOString();
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    let targetCode = requestedCode;
+    let docName = fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, targetCode);
+    let snapMap = await tx.batchGet([docName]);
+    let existing = snapMap.get(docName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('SUPPLIER_NOT_FOUND'), { status: 404, code: 'SUPPLIER_NOT_FOUND' });
+    }
+    if (existing.data.isAliasRedirect === true && existing.data.supersededByCode) {
+      targetCode = cleanOpsDocId(existing.data.supersededByCode, 40).toUpperCase();
+      docName = fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, targetCode);
+      snapMap = await tx.batchGet([docName]);
+      existing = snapMap.get(docName);
+      if (!existing?.exists || !existing.data) {
+        throw Object.assign(new Error('SUPPLIER_NOT_FOUND'), { status: 404, code: 'SUPPLIER_NOT_FOUND' });
+      }
+    }
+
+    const cur = existing.data;
+    const prevList = Array.isArray(cur.catalogProducts) ? cur.catalogProducts.slice() : [];
+    const reqProdId = cleanOpsDocId(rawProd?.productId || rawProd?.id || '', 64);
+    const existingIdx = reqProdId ? prevList.findIndex((p) => p && String(p.productId || p.id || '') === reqProdId) : -1;
+    const isCreate = existingIdx < 0;
+    if (isCreate && prevList.filter((p) => p && p.active !== false).length >= 200) {
+      throw Object.assign(
+        new Error('Mỗi Nhà cung cấp tối đa 200 sản phẩm con trong danh mục.'),
+        { status: 400, code: 'TOO_MANY_SUPPLIER_PRODUCTS' }
+      );
+    }
+
+    const savedProduct = normalizeSupplierCatalogProduct(rawProd, isCreate ? null : prevList[existingIdx], {
+      supplierServiceType: cur.serviceType || 'hotel',
+      nowIso,
+      actor
+    });
+
+    if (isCreate) {
+      prevList.push(savedProduct);
+    } else {
+      prevList[existingIdx] = savedProduct;
+    }
+
+    const nextSupplier = {
+      ...cur,
+      supplierCode: targetCode,
+      catalogProducts: prevList,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.SUPPLIERS, targetCode, nextSupplier);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: isCreate ? 'create_supplier_product' : 'update_supplier_product',
+      entityType: 'supplier_product',
+      entityId: `${targetCode}__${savedProduct.productId}`,
+      dataEnv: 'shared',
+      detail: {
+        supplierCode: targetCode,
+        productId: savedProduct.productId,
+        name: savedProduct.name,
+        serviceType: savedProduct.serviceType
+      }
+    });
+
+    return {
+      isCreate,
+      supplierCode: targetCode,
+      product: savedProduct,
+      products: prevList.filter((p) => p && p.active !== false)
+    };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    supplierCode: txRes.supplierCode,
+    product: txRes.product,
+    products: txRes.products,
+    totalCount: txRes.products.length
+  }, txRes.isCreate ? 201 : 200, corsHeaders);
+}
+
+async function handleDeleteSupplierProduct(env, saToken, actor, body, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canActorManageSupplierCatalog(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SUPPLIER_CATALOG_FORBIDDEN',
+        message: 'Chỉ Founder/Quản trị và Phòng Sản phẩm mới được xóa sản phẩm thuộc Nhà cung cấp.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const requestedCode = cleanOpsDocId(body?.supplierCode || body?.code || '', 40).toUpperCase();
+  const productId = cleanOpsDocId(body?.productId || body?.id || '', 64);
+  if (!requestedCode) {
+    return jsonResponse({ ok: false, error: 'SUPPLIER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+  if (!productId) {
+    return jsonResponse({ ok: false, error: 'PRODUCT_ID_REQUIRED' }, 400, corsHeaders);
+  }
+  const hardDelete = body?.hardDelete === true;
+  const nowIso = new Date().toISOString();
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    let targetCode = requestedCode;
+    let docName = fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, targetCode);
+    let snapMap = await tx.batchGet([docName]);
+    let existing = snapMap.get(docName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('SUPPLIER_NOT_FOUND'), { status: 404, code: 'SUPPLIER_NOT_FOUND' });
+    }
+    if (existing.data.isAliasRedirect === true && existing.data.supersededByCode) {
+      targetCode = cleanOpsDocId(existing.data.supersededByCode, 40).toUpperCase();
+      docName = fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, targetCode);
+      snapMap = await tx.batchGet([docName]);
+      existing = snapMap.get(docName);
+      if (!existing?.exists || !existing.data) {
+        throw Object.assign(new Error('SUPPLIER_NOT_FOUND'), { status: 404, code: 'SUPPLIER_NOT_FOUND' });
+      }
+    }
+
+    const cur = existing.data;
+    const prevList = Array.isArray(cur.catalogProducts) ? cur.catalogProducts.slice() : [];
+    const idx = prevList.findIndex((p) => p && String(p.productId || p.id || '') === productId);
+    if (idx < 0) {
+      throw Object.assign(new Error('SUPPLIER_PRODUCT_NOT_FOUND'), { status: 404, code: 'SUPPLIER_PRODUCT_NOT_FOUND' });
+    }
+
+    let nextList;
+    if (hardDelete) {
+      nextList = prevList.filter((_, i) => i !== idx);
+    } else {
+      nextList = prevList.slice();
+      nextList[idx] = {
+        ...prevList[idx],
+        active: false,
+        deletedAt: nowIso,
+        deletedBy: actor.email,
+        updatedAt: nowIso,
+        updatedBy: actor.email
+      };
+    }
+
+    tx.set(OPS_COLLECTIONS.SUPPLIERS, targetCode, {
+      ...cur,
+      supplierCode: targetCode,
+      catalogProducts: nextList,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    });
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'delete_supplier_product',
+      entityType: 'supplier_product',
+      entityId: `${targetCode}__${productId}`,
+      dataEnv: 'shared',
+      detail: { supplierCode: targetCode, productId, hardDelete }
+    });
+
+    return {
+      supplierCode: targetCode,
+      productId,
+      products: nextList.filter((p) => p && p.active !== false)
+    };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    deleted: true,
+    hardDeleted: hardDelete,
+    supplierCode: txRes.supplierCode,
+    productId: txRes.productId,
+    products: txRes.products,
+    totalCount: txRes.products.length
   }, 200, corsHeaders);
 }
 
@@ -6450,6 +6838,10 @@ export function maskSupplierVoucherForActor(voucher = {}, actor = null, nowMs = 
     && remainingHoldMs <= SUPPLIER_VOUCHER_HOLD_WARN_MS
   );
 
+  const statusLabel = SUPPLIER_VOUCHER_STATUS_LABELS[effectiveStatus]
+    || (effectiveStatus === SUPPLIER_VOUCHER_CANCELLED_REVIEW_STATUS ? SUPPLIER_VOUCHER_CANCELLED_REVIEW_LABEL : effectiveStatus);
+  const canReviewRefund = canActorReviewSupplierVoucherRefund(actor);
+
   const base = {
     voucherKey: String(v.voucherKey || v.id || ''),
     supplierId: String(v.supplierId || v.supplierCode || ''),
@@ -6458,6 +6850,7 @@ export function maskSupplierVoucherForActor(voucher = {}, actor = null, nowMs = 
     voucherCode: rawCode,
     displayLabel,
     status: effectiveStatus,
+    statusLabel,
     rawStatus,
     expiryDate: String(v.expiryDate || ''),
     heldByOrderCode: effectiveStatus === SUPPLIER_VOUCHER_STATUSES.HELD_24H ? String(v.heldByOrderCode || '') : '',
@@ -6472,6 +6865,12 @@ export function maskSupplierVoucherForActor(voucher = {}, actor = null, nowMs = 
     canAutoRelease: autoReleasable,
     issuedToOrderCode: String(v.issuedToOrderCode || ''),
     sentToSupplierAt: String(v.sentToSupplierAt || ''),
+    cancelledFromOrderCode: String(v.cancelledFromOrderCode || ''),
+    cancelledAt: String(v.cancelledAt || ''),
+    cancelledBy: String(v.cancelledBy || ''),
+    cancelReason: sanitizeOpsText(v.cancelReason || '', 400),
+    isPendingRefundReview: effectiveStatus === SUPPLIER_VOUCHER_CANCELLED_REVIEW_STATUS,
+    canReviewRefund,
     note: sanitizeOpsText(v.note || '', 300),
     updatedAt: String(v.updatedAt || v.createdAt || ''),
     salesMaskedView: !canViewFinancial
@@ -7100,7 +7499,11 @@ async function handleListSupplierVouchers(env, saToken, actor, body, nowMs, fetc
         (actor?.email && String(item.heldByEmail || '').toLowerCase() === String(actor.email).toLowerCase())
         || (actor?.uid && String(d.heldByUid || '') === String(actor.uid))
       );
-      if (!isAvail && !isOwnHold) continue;
+      const isReviewableCancelled = Boolean(
+        item.canReviewRefund === true
+        && item.status === SUPPLIER_VOUCHER_CANCELLED_REVIEW_STATUS
+      );
+      if (!isAvail && !isOwnHold && !isReviewableCancelled) continue;
     }
 
     if (q) {
@@ -7706,6 +8109,48 @@ async function handleIssueSupplierVoucher(env, saToken, actor, body, nowMs, fetc
     sentToSupplierAt: txRes.sentToSupplierAt,
     autoReleaseLocked: true,
     voucher: maskSupplierVoucherForActor(txRes.voucher, actor, nowMs)
+  }, 200, corsHeaders);
+}
+
+async function handleReviewCancelledSupplierVoucher(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canActorReviewSupplierVoucherRefund(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'VOUCHER_REFUND_REVIEW_FORBIDDEN',
+        message: 'Chỉ Founder, Phòng Sản phẩm hoặc Kế toán mới có quyền xác nhận hoàn kho Voucher NCC.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const voucherKey = cleanOpsDocId(String(body?.voucherKey || ''), 128);
+  const decision = String(body?.decision || '').trim().toLowerCase();
+  const note = sanitizeOpsText(body?.note || body?.reason || '', 400);
+  const nowIso = new Date(Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now()).toISOString();
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    return await reviewCancelledSupplierVoucherInTx(tx, env, {
+      voucherKey,
+      decision,
+      note,
+      actor,
+      nowIso
+    });
+  }, { fetcher });
+
+  const masked = maskSupplierVoucherForActor(txRes.voucher, actor, nowMs);
+  return jsonResponse({
+    ok: true,
+    voucherKey: txRes.voucherKey,
+    decision: txRes.decision,
+    nextStatus: txRes.nextStatus,
+    status: txRes.nextStatus,
+    statusLabel: masked.statusLabel,
+    voucher: masked
   }, 200, corsHeaders);
 }
 
@@ -10089,6 +10534,18 @@ export async function onRequestPost(context) {
     if (action === 'issue_supplier_voucher') {
       return await handleIssueSupplierVoucher(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
     }
+    if (action === 'review_cancelled_supplier_voucher') {
+      return await handleReviewCancelledSupplierVoucher(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'list_supplier_products') {
+      return await handleListSupplierProducts(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'upsert_supplier_product') {
+      return await handleUpsertSupplierProduct(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'delete_supplier_product') {
+      return await handleDeleteSupplierProduct(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
     if (action === 'list_commit_pool_contracts') {
       return await handleListCommitPoolContracts(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
@@ -10151,6 +10608,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'update') {
       return await handleUpdateSupplier(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'delete' || action === 'delete_supplier') {
+      return await handleDeleteSupplier(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'resolve_ambiguous') {
       return await handleResolveAmbiguous(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
