@@ -90,32 +90,102 @@ self.addEventListener('fetch',event=>{
   }
 });
 // Standard Push event (FCM data-only) in the existing worker; no secondary worker competes for this scope.
+// Apple iOS 16.4+ Safari Web Push strictly requires calling showNotification() on EVERY push event to prevent subscription revocation.
 const NOTICE='Times Travel có cập nhật';
 const BODY='Mở ứng dụng và đăng nhập để kiểm tra.';
 const isRequestId=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(id);
 const isNoticeId=id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);
+const isOpsOrderCode=code=>typeof code==='string'&&/^[A-Za-z0-9_-]{3,48}$/.test(code);
+const sanitizePushText=(raw,fallback,maxLen=160)=>{
+  const s=String(raw??'').replace(/[\x00-\x09\x0B\x0C\x0E-\x1F\x7F]/g,'').trim();
+  if(!s)return fallback;
+  return s.length>maxLen?s.slice(0,maxLen):s;
+};
+const ALLOWED_OPS_PUSH_TITLES=new Set(['Đã nhận tiền','Đã thanh toán đủ']);
 self.addEventListener('push',event=>{
-  let p;try{p=event.data?.json();}catch(_){return;}
+  const iconUrl=new URL('icons/icon-192.png',SCOPE).href;
+  let p=null;
+  try{p=event.data?.json();}catch(_){p=null;}
   const d=p?.data??p;
-  if(d?.ttPush!=='1'||d.ttView!=='vouchers'&&!isRequestId(d.requestId)||!isNoticeId(d.noticeId))return;
-  event.waitUntil(self.registration.showNotification(NOTICE,{body:BODY,
-    tag:d.noticeId,renotify:false,icon:new URL('icons/icon-192.png',SCOPE).href,
-    data:d.ttView==='vouchers'?{ttView:'vouchers',noticeId:d.noticeId}:{requestId:d.requestId,noticeId:d.noticeId}}));
+  if(d?.ttPush==='1'&&d?.ttView==='ops_order'&&isOpsOrderCode(d?.orderCode)){
+    const orderCode=String(d.orderCode).trim().toUpperCase();
+    const rawTitle=sanitizePushText(d.title,'Đã nhận tiền',64);
+    const title=ALLOWED_OPS_PUSH_TITLES.has(rawTitle)?rawTitle:'Đã nhận tiền';
+    const body=sanitizePushText(d.body,`${orderCode}: Đã ghi nhận thanh toán mới`,160);
+    const tag=sanitizePushText(d.deliveryId||d.noticeId||`ops_order_${orderCode}`,`ops_order_${orderCode}`,128);
+    event.waitUntil(self.registration.showNotification(title,{
+      body,
+      tag,
+      renotify:false,
+      icon:iconUrl,
+      badge:iconUrl,
+      data:{
+        ttView:'ops_order',
+        orderCode,
+        noticeId:isNoticeId(d.noticeId)?d.noticeId:'',
+        deliveryId:sanitizePushText(d.deliveryId||'', '', 128),
+        url:`/#ops/order/${encodeURIComponent(orderCode)}`
+      }
+    }));
+    return;
+  }
+  if(d?.ttPush==='1'&&(d.ttView==='vouchers'||isRequestId(d.requestId))&&isNoticeId(d.noticeId)){
+    event.waitUntil(self.registration.showNotification(NOTICE,{
+      body:BODY,
+      tag:d.noticeId,
+      renotify:false,
+      icon:iconUrl,
+      badge:iconUrl,
+      data:d.ttView==='vouchers'?{ttView:'vouchers',noticeId:d.noticeId}:{requestId:d.requestId,noticeId:d.noticeId}
+    }));
+    return;
+  }
+  // iOS 16.4+ anti-silent-drop fallback: always show a generic notification rather than dropping the push silently.
+  event.waitUntil(self.registration.showNotification(NOTICE,{
+    body:BODY,
+    tag:'tt-generic-update',
+    renotify:false,
+    icon:iconUrl,
+    badge:iconUrl,
+    data:{ttView:'home'}
+  }));
 });
 self.addEventListener('notificationclick',event=>{
   event.notification?.close();
-  const d=event.notification?.data;
-  if(!isNoticeId(d?.noticeId)||d.ttView!=='vouchers'&&!isRequestId(d?.requestId))return;
-  const url=new URL('./',SCOPE);
-  url.searchParams.set('view',d.ttView==='vouchers'?'vouchers':'request');
-  if(d.ttView!=='vouchers')url.searchParams.set('id',d.requestId);
+  const d=event.notification?.data||{};
+  let url=null;
+  if(d.ttView==='ops_order'&&isOpsOrderCode(d.orderCode)){
+    const orderCode=String(d.orderCode).trim().toUpperCase();
+    url=new URL('./',SCOPE);
+    url.hash=`#ops/order/${encodeURIComponent(orderCode)}`;
+  }else if(isNoticeId(d?.noticeId)&&(d.ttView==='vouchers'||isRequestId(d?.requestId))){
+    url=new URL('./',SCOPE);
+    url.searchParams.set('view',d.ttView==='vouchers'?'vouchers':'request');
+    if(d.ttView!=='vouchers')url.searchParams.set('id',d.requestId);
+  }else if(d.ttView==='home'){
+    url=new URL('./',SCOPE);
+  }
+  if(!url)return;
   event.waitUntil((async()=>{
     const clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});
     const current=clients.find(c=>{
       try{const u=new URL(c.url);return u.origin===SCOPE.origin&&u.pathname.startsWith(SCOPE.pathname);}catch(_){return false;}
     });
-    if(current?.navigate){
-      try{const next=await current.navigate(url.href);if(next?.focus){await next.focus();return;}}catch(_){}
+    if(current){
+      try{
+        if(d.ttView==='ops_order'&&isOpsOrderCode(d.orderCode)&&typeof current.postMessage==='function'){
+          current.postMessage({type:'TT_PUSH_OPEN_OPS_ORDER',orderCode:String(d.orderCode).trim().toUpperCase()});
+        }
+      }catch(_){}
+      if(typeof current.navigate==='function'){
+        try{
+          const next=await current.navigate(url.href);
+          if(next?.focus){await next.focus();return;}
+        }catch(_){}
+      }
+      if(typeof current.focus==='function'){
+        try{await current.focus();return;}catch(_){}
+      }
     }
     if(self.clients.openWindow)await self.clients.openWindow(url.href);
   })());

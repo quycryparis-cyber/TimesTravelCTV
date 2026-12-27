@@ -20,6 +20,7 @@ import {
 import {
   OPS_COLLECTIONS,
   DEFAULT_NOTIFICATION_THRESHOLDS,
+  PUSH_NOTIFICATION_GROUP_PAYMENT,
   buildCommentDocId,
   buildDeterministicNotificationId,
   canReceiveDepositReminder,
@@ -27,6 +28,7 @@ import {
   formatCanonicalBranchCode,
   isLanAnhInternalAccountant,
   isNotificationVisibleToCtv,
+  normalizeCanonicalStaffId,
   normalizeNotificationThresholds,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
@@ -68,12 +70,30 @@ const PILOT_ACCOUNTANT_COMMENT_ACTIONS = new Set([
 ]);
 
 const DEPOSIT_NOTIFICATION_TYPES = new Set(['deposit_reminder', 'payment_reminder']);
+const PAYMENT_NOTIFICATION_TYPES = new Set([
+  'tingee_payment_received',
+  'payment_received',
+  'qr_auto_match',
+  'qr_confirmed'
+]);
 const SELF_ECHO_SUPPRESSED_TYPES = new Set([
   'order_comment',
   'edit_request_open',
   'edit_request_recheck',
   'edit_request_resolved'
 ]);
+
+export function resolveNotificationGroup(notif = {}) {
+  const explicit = String(notif?.group || '').trim().toLowerCase();
+  if (explicit === PUSH_NOTIFICATION_GROUP_PAYMENT || explicit === 'payment') {
+    return PUSH_NOTIFICATION_GROUP_PAYMENT;
+  }
+  const t = String(notif?.type || notif?.kind || '').trim().toLowerCase();
+  if (PAYMENT_NOTIFICATION_TYPES.has(t)) {
+    return PUSH_NOTIFICATION_GROUP_PAYMENT;
+  }
+  return 'general';
+}
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -291,6 +311,24 @@ export function isNotificationTargetedToActor(notif, actor, dataEnv, opts = {}) 
     return false;
   }
 
+  // 3b. STRICT OWNER ISOLATION for Tingee / PTC payment notifications (Sales A MUST NEVER see Sales B's payment alerts)
+  if (type === 'tingee_payment_received' || (String(notif.group || '').trim().toLowerCase() === PUSH_NOTIFICATION_GROUP_PAYMENT && !targetRole)) {
+    const actorUid = String(actor.uid || '').trim();
+    const targetUid = String(notif.targetUid || '').trim();
+    const actorStaffId = normalizeCanonicalStaffId(actor.staffId || '');
+    const targetStaffId = normalizeCanonicalStaffId(notif.targetStaffId || '');
+    if (targetUid && actorUid) {
+      return targetUid === actorUid;
+    }
+    if (targetEmail && actorEmail) {
+      return targetEmail === actorEmail;
+    }
+    if (!targetUid && !targetEmail && targetStaffId && actorStaffId) {
+      return targetStaffId === actorStaffId;
+    }
+    return false;
+  }
+
   // 4. FAIL-CLOSED Branch Isolation for Manager escalations (unassigned_request_escalation / targetRole='manager')
   if (type === 'unassigned_request_escalation' || targetRole === 'manager') {
     if (actor.isSuperAdmin === true) return true;
@@ -335,10 +373,17 @@ export function isNotificationTargetedToActor(notif, actor, dataEnv, opts = {}) 
   return false;
 }
 
-export function isNotificationReadByActor(notif, actorEmail) {
+export function isNotificationReadByActor(notif, actorEmail, actorUid = '') {
   if (!notif) return true;
   const email = String(actorEmail || '').trim().toLowerCase();
+  const uid = String(actorUid || '').trim();
   if (notif.targetEmail && String(notif.targetEmail).toLowerCase() === email && notif.isRead === true) {
+    return true;
+  }
+  if (uid && notif.targetUid && String(notif.targetUid).trim() === uid && notif.isRead === true) {
+    return true;
+  }
+  if (uid && Array.isArray(notif.readByUids) && notif.readByUids.includes(uid)) {
     return true;
   }
   return Array.isArray(notif.readBy) && notif.readBy.includes(email);
@@ -830,35 +875,53 @@ async function handleListNotifications(env, saToken, actor, body, config, fetche
     : '';
   const limit = Math.min(100, Math.max(1, Math.floor(Number(body?.limit) || 40)));
   const unreadOnly = body?.unreadOnly === true;
+  const rawGroup = String(body?.group || 'all').trim().toLowerCase();
+  const filterGroup = (rawGroup === PUSH_NOTIFICATION_GROUP_PAYMENT || rawGroup === 'general') ? rawGroup : 'all';
 
   const docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher);
   const matched = [];
   let unreadCount = 0;
+  const unreadByGroup = { all: 0, payment: 0, general: 0 };
+  const totalByGroup = { all: 0, payment: 0, general: 0 };
 
   const effectiveActorEmail = ctvEmail || actorEmail;
+  const effectiveActorUid = String(actor.uid || '').trim();
   for (const d of docs) {
     const n = { notificationId: d.id, ...d.data };
     if (!isNotificationTargetedToActor(n, actor, dataEnv, { audience: audienceMode, ctvEmail })) continue;
     if (isNotificationDismissedByActor(n, effectiveActorEmail)) continue;
-    const read = isNotificationReadByActor(n, effectiveActorEmail);
-    if (!read) unreadCount += 1;
+    const read = isNotificationReadByActor(n, effectiveActorEmail, effectiveActorUid);
+    const group = resolveNotificationGroup(n);
+    totalByGroup.all += 1;
+    totalByGroup[group] = (totalByGroup[group] || 0) + 1;
+    if (!read) {
+      unreadCount += 1;
+      unreadByGroup.all += 1;
+      unreadByGroup[group] = (unreadByGroup[group] || 0) + 1;
+    }
     matched.push({
       ...n,
+      group,
+      groupLabel: group === PUSH_NOTIFICATION_GROUP_PAYMENT ? 'Thanh toán' : 'Chung',
       linkUrl: normalizeNotificationLinkUrl(n),
       isRead: read
     });
   }
 
   matched.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-  const items = (unreadOnly ? matched.filter((x) => !x.isRead) : matched).slice(0, limit);
+  const groupFiltered = filterGroup === 'all' ? matched : matched.filter((x) => x.group === filterGroup);
+  const items = (unreadOnly ? groupFiltered.filter((x) => !x.isRead) : groupFiltered).slice(0, limit);
 
   return jsonResponse({
     ok: true,
     dataEnv,
     audience: audienceMode,
+    group: filterGroup,
     notifications: items,
     unreadCount,
-    total: matched.length
+    unreadByGroup,
+    totalByGroup,
+    total: groupFiltered.length
   }, 200, corsHeaders);
 }
 
@@ -878,26 +941,30 @@ async function handleMarkNotificationsRead(env, saToken, actor, body, config, fe
   const markAll = body?.all === true || idsArg === 'all' || idsObj?.all === true;
   const targetOrderCode = cleanOpsDocId(body?.orderCode || idsObj?.orderCode || '', 40).toUpperCase();
   const targetRequestId = cleanOpsDocId(body?.requestId || idsObj?.requestId || '', 64);
+  const targetGroupRaw = String(body?.group || idsObj?.group || '').trim().toLowerCase();
+  const targetGroup = (targetGroupRaw === PUSH_NOTIFICATION_GROUP_PAYMENT || targetGroupRaw === 'general') ? targetGroupRaw : '';
   const rawIdList = Array.isArray(idsArg) ? idsArg : (Array.isArray(idsObj?.ids) ? idsObj.ids : []);
   const idSet = new Set(
     rawIdList.map((x) => cleanOpsDocId(x, 120)).filter(Boolean)
   );
 
-  if (!markAll && !targetOrderCode && !targetRequestId && idSet.size === 0) {
+  if (!markAll && !targetOrderCode && !targetRequestId && !targetGroup && idSet.size === 0) {
     return jsonResponse({ ok: true, dataEnv, audience: audienceMode, markedCount: 0 }, 200, corsHeaders);
   }
 
   const docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher);
   const toUpdate = [];
   let totalUnreadBefore = 0;
+  const actorUid = String(actor.uid || '').trim();
   for (const d of docs) {
     const n = { notificationId: d.id, ...d.data };
     if (!isNotificationTargetedToActor(n, actor, dataEnv, { audience: audienceMode, ctvEmail })) continue;
     if (isNotificationDismissedByActor(n, actorEmail)) continue;
-    if (isNotificationReadByActor(n, actorEmail)) continue;
+    if (isNotificationReadByActor(n, actorEmail, actorUid)) continue;
     totalUnreadBefore += 1;
     if (
       markAll
+      || (targetGroup && resolveNotificationGroup(n) === targetGroup)
       || (targetOrderCode && String(n.orderCode || '').toUpperCase() === targetOrderCode)
       || (targetRequestId && String(n.requestId || '') === targetRequestId)
       || idSet.has(n.notificationId)
@@ -913,10 +980,17 @@ async function handleMarkNotificationsRead(env, saToken, actor, body, config, fe
     await runFirestoreTransaction(env, saToken, async (tx) => {
       for (const n of chunk) {
         const readBy = Array.isArray(n.readBy) ? Array.from(new Set([...n.readBy, actorEmail])) : [actorEmail];
-        const isPersonal = Boolean(n.targetEmail && String(n.targetEmail).toLowerCase() === actorEmail);
+        const readByUids = actorUid
+          ? (Array.isArray(n.readByUids) ? Array.from(new Set([...n.readByUids, actorUid])) : [actorUid])
+          : (Array.isArray(n.readByUids) ? n.readByUids : []);
+        const isPersonal = Boolean(
+          (n.targetEmail && String(n.targetEmail).toLowerCase() === actorEmail)
+          || (actorUid && n.targetUid && String(n.targetUid).trim() === actorUid)
+        );
         tx.set(OPS_COLLECTIONS.NOTIFICATIONS, n.notificationId, {
           ...n,
           readBy,
+          ...(readByUids.length ? { readByUids } : {}),
           isRead: isPersonal ? true : Boolean(n.isRead),
           readAt: nowIso
         });

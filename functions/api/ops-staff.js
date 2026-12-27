@@ -30,6 +30,7 @@ import {
   jsonResponse,
   timingSafeEqualStr
 } from '../_lib/edgeAuth.js';
+import { revokeUidPushDevices } from '../_lib/fcmEdgePush.js';
 import {
   FILE_CHUAN_CONTACT_TAB_GID,
   FILE_CHUAN_CONTACT_TAB_NAME,
@@ -4006,6 +4007,28 @@ async function handleToggleLoginLock(env, saToken, actor, config, body, isLock, 
   // Immediately invalidate local Edge lock cache so 0ms/2s caches refresh cleanly
   invalidateAccountLockCache(dataEnv);
 
+  // Immediately revoke all registered Web Push devices for locked account so 0 push leaks to locked staff
+  let revokedPushDevicesCount = 0;
+  if (isLock) {
+    const revokeUids = Array.from(new Set([
+      ...linkedUids,
+      ...(profile.uid ? [String(profile.uid).trim()] : [])
+    ].filter(Boolean)));
+    const pushRevoke = await revokeUidPushDevices(
+      env,
+      saToken,
+      {
+        uids: revokeUids,
+        emails: linkedEmails,
+        staffId,
+        reason: 'account_login_locked',
+        actorEmail: actor.email
+      },
+      fetcher
+    ).catch(() => ({ ok: false, deletedCount: 0 }));
+    revokedPushDevicesCount = Number(pushRevoke?.deletedCount || 0);
+  }
+
   const merged = mergeProfileWithLockRegistry(updatedProfile.nextProf, updatedProfile.regOut);
   return jsonResponse({
     ok: true,
@@ -4014,6 +4037,7 @@ async function handleToggleLoginLock(env, saToken, actor, config, body, isLock, 
     locked: isLock,
     minIatSec: nowSec,
     lockEntry,
+    revokedPushDevicesCount,
     staff: sanitizeStaffProfileForActor(merged, actor)
   }, 200, corsHeaders);
 }
