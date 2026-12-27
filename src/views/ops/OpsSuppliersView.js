@@ -19,12 +19,21 @@ export const OPS_SUPPLIERS_CONTRACT_VER = OPS_UI_CONTRACT_VER;
 
 const SERVICE_TYPES = Object.freeze([
   { value: 'hotel', label: 'Khách sạn' },
-  { value: 'flight', label: 'Vé máy bay' },
-  { value: 'car', label: 'Xe' },
-  { value: 'ticket', label: 'Vé vui chơi' },
-  { value: 'landtour', label: 'Landtour' },
+  { value: 'voucher', label: 'Voucher' },
+  { value: 'car', label: 'Hãng xe' },
+  { value: 'ticket', label: 'Vé tham quan' },
   { value: 'restaurant', label: 'Nhà hàng' },
-  { value: 'other', label: 'Khác' }
+  { value: 'flight', label: 'Vé máy bay' },
+  { value: 'ticket_series', label: 'Series vé' },
+  { value: 'landtour', label: 'Landtour' },
+  { value: 'tour_guide', label: 'Hướng dẫn viên' },
+  { value: 'water', label: 'Nước' },
+  { value: 'mc', label: 'MC' },
+  { value: 'team_building', label: 'Team Building' },
+  { value: 'gala_dinner', label: 'Gala Dinner' },
+  { value: 'group_commission', label: 'Hoa hồng cho đoàn' },
+  { value: 'surcharge', label: 'Phụ thu' },
+  { value: 'other', label: 'Dịch vụ khác' }
 ]);
 
 const SERVICE_TYPE_MAP = Object.freeze(
@@ -183,6 +192,30 @@ export function formatSupplierVoucherLabel(v = {}) {
   return code || String(v.voucherKey || v.key || v.id || '');
 }
 
+export function canReviewCancelledSupplierVoucher(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isCtv === true) return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === 'sales' || persona === 'ctv') return false;
+  if (
+    actor.isPilotPersonaReadOnly === true
+    || actor.isPersonaReadOnly === true
+    || Boolean(persona)
+  ) {
+    return false;
+  }
+  const role = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
+  if (role === 'sales' || role === 'ctv') return false;
+  return Boolean(
+    canManageSuppliers(actor)
+    || canAccessSupplierFundFinance(actor)
+    || actor.isProduct === true
+    || actor.isAccountant === true
+    || actor.isStrictAccountant === true
+    || ['product', 'ops_product', 'product_manager', 'phong_san_pham', 'accountant', 'ops_accountant', 'accountant_general', 'ke_toan', 'ketoan'].includes(role)
+  );
+}
+
 export function getSupplierVoucherStatusMeta(v = {}, nowMs = Date.now()) {
   const st = String(v?.status || 'AVAILABLE').trim().toUpperCase();
   if (st === 'AVAILABLE') return { status: 'AVAILABLE', label: 'Còn trống', cls: 'st-confirmed' };
@@ -193,6 +226,14 @@ export function getSupplierVoucherStatusMeta(v = {}, nowMs = Date.now()) {
     return isSoon
       ? { status: 'HELD_24H', label: 'Sắp hết hạn giữ', cls: 'st-waiting_supplier', expiringSoon: true }
       : { status: 'HELD_24H', label: 'Giữ 24h', cls: 'st-waiting_supplier', expiringSoon: false };
+  }
+  if (st === 'CANCELLED_PENDING_REFUND_REVIEW') {
+    return {
+      status: 'CANCELLED_PENDING_REFUND_REVIEW',
+      label: 'Đơn đã hủy – Chờ kiểm tra hoàn kho',
+      cls: 'st-waiting_supplier is-refund-review',
+      tone: 'amber'
+    };
   }
   if (st === 'ISSUED') return { status: 'ISSUED', label: 'Đã cấp', cls: 'st-confirmed' };
   if (st === 'USED') return { status: 'USED', label: 'Đã dùng', cls: 'st-draft_unsent' };
@@ -1713,12 +1754,26 @@ function getVerificationStatus(sup) {
 
 export function canManageSuppliers(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
-  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (actor.isCtv === true) return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === 'sales' || persona === 'ctv' || persona === 'accountant' || persona === 'accountant_tax' || persona === 'accountant_payment') {
+    return false;
+  }
+  const role = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
+  if (
+    (role === 'sales' || role === 'ctv')
+    && actor.isSuperAdmin !== true
+    && actor.isAdmin !== true
+    && actor.isProduct !== true
+  ) {
+    return false;
+  }
   return Boolean(
     actor.isSuperAdmin === true ||
     actor.isAdmin === true ||
+    actor.isFounder === true ||
     actor.isProduct === true ||
-    ['super_admin', 'admin', 'founder', 'director', 'agm', 'product', 'ops_product'].includes(role) ||
+    ['super_admin', 'admin', 'founder', 'director', 'agm', 'product', 'ops_product', 'product_manager', 'phong_san_pham'].includes(role) ||
     actor.permissions?.ops_suppliers === true ||
     actor.permissions?.edit_hotel_sync === true
   );
@@ -1842,6 +1897,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   );
   const canViewFundFinance = canAccessSupplierFundFinance(actor);
   const canMutateFundFinance = canViewFundFinance && !isPersonaReadOnly;
+  const canReviewVoucherRefund = canReviewCancelledSupplierVoucher(actor) && !isPersonaReadOnly;
   const canViewSupplierCredits = canAccessSupplierCreditUi(actor);
   const canProposeSupplierCredits = canProposeSupplierCreditOffsetUi(actor);
   const canApproveSupplierCredits = canApproveSupplierCreditOffsetUi(actor);
@@ -2912,9 +2968,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       detBtn.type = 'button';
       detBtn.addEventListener('click', () => openSupplierDetailModal(sup));
       actWrap.appendChild(detBtn);
-      if (canEdit) {
+      if (canCreateSupplier) {
         const editBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Sửa');
         editBtn.type = 'button';
+        editBtn.setAttribute('data-sup-action', 'edit');
         editBtn.addEventListener('click', () => openSupplierModal(sup));
         actWrap.appendChild(editBtn);
       }
@@ -3574,9 +3631,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       detailBtn.addEventListener('click', () => openSupplierDetailModal(sup));
       actWrap.appendChild(detailBtn);
 
-      if (canEdit) {
+      if (canCreateSupplier) {
         const editBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Sửa');
         editBtn.type = 'button';
+        editBtn.setAttribute('data-sup-action', 'edit');
         editBtn.addEventListener('click', () => openSupplierModal(sup));
         actWrap.appendChild(editBtn);
       }
@@ -3690,7 +3748,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       detailBtn.addEventListener('click', () => openSupplierDetailModal(sup));
       actWrap.appendChild(detailBtn);
 
-      if (canEdit) {
+      if (canCreateSupplier) {
         if (sup.bookingEmail) {
           const vBtn = el(
             doc,
@@ -3704,6 +3762,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         }
         const editBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Sửa');
         editBtn.type = 'button';
+        editBtn.setAttribute('data-sup-action', 'edit');
         editBtn.addEventListener('click', () => openSupplierModal(sup));
         actWrap.appendChild(editBtn);
       }
@@ -5033,7 +5092,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       });
       vFilterRow.append(vqInp, holdOrderInp);
 
-      if (canViewFundFinance) {
+      if (canViewFundFinance || canReviewVoucherRefund) {
         const vsSel = doc.createElement('select');
         vsSel.className = 'tt-ol-select';
         vsSel.setAttribute('data-sfv-voucher-filter', 'status');
@@ -5041,6 +5100,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           { v: 'all', l: 'Tất cả trạng thái Voucher' },
           { v: 'AVAILABLE', l: 'Còn trống' },
           { v: 'HELD_24H', l: 'Giữ 24h / Sắp hết hạn giữ' },
+          { v: 'CANCELLED_PENDING_REFUND_REVIEW', l: 'Đơn đã hủy – Chờ kiểm tra hoàn kho' },
           { v: 'ISSUED', l: 'Đã cấp' },
           { v: 'USED', l: 'Đã dùng' }
         ].forEach((opt) => {
@@ -5060,10 +5120,11 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
       const allVouchers = Array.isArray(sfvState.vouchers) ? sfvState.vouchers : [];
       const vqFold = normalizeFold(state.sfvVoucherQuery);
+      const canSeeReviewQueue = canViewFundFinance || canReviewVoucherRefund;
       const visibleVouchers = allVouchers.filter((v) => {
         if (!v) return false;
         const st = String(v.status || 'AVAILABLE').toUpperCase();
-        if (!canViewFundFinance) {
+        if (!canSeeReviewQueue) {
           // Sales safe mode: ONLY AVAILABLE or HELD_24H held by current Sales user
           if (st === 'AVAILABLE') {
             // allowed
@@ -5074,8 +5135,13 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           } else {
             return false;
           }
-        } else if (state.sfvVoucherStatus !== 'all' && st !== state.sfvVoucherStatus) {
-          return false;
+        } else {
+          if (!canViewFundFinance && st !== 'AVAILABLE' && st !== 'HELD_24H' && st !== 'CANCELLED_PENDING_REFUND_REVIEW') {
+            return false;
+          }
+          if (state.sfvVoucherStatus !== 'all' && st !== state.sfvVoucherStatus) {
+            return false;
+          }
         }
         if (vqFold) {
           const hay = normalizeFold(`${formatSupplierVoucherLabel(v)} ${v.supplierCode || ''} ${v.voucherKey || ''}`);
@@ -5119,13 +5185,24 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           }
 
           const tdSt = doc.createElement('td');
-          tdSt.appendChild(el(doc, 'span', `tt-ol-status ${stMeta.cls}`, stMeta.label));
+          const stBadge = el(doc, 'span', `tt-ol-status ${stMeta.cls}`, stMeta.label);
+          if (stMeta.status === 'CANCELLED_PENDING_REFUND_REVIEW') {
+            stBadge.style.background = '#FEF3C7';
+            stBadge.style.color = '#9A3412';
+            stBadge.style.border = '1px solid #F59E0B';
+            stBadge.style.fontWeight = '700';
+          }
+          tdSt.appendChild(stBadge);
+          if (stMeta.status === 'CANCELLED_PENDING_REFUND_REVIEW' && v.cancelledFromOrderCode) {
+            tdSt.appendChild(el(doc, 'div', 'tt-ol-meta-hint', `Đơn hủy: ${v.cancelledFromOrderCode}`));
+          }
           tr.appendChild(tdSt);
 
           if (canViewFundFinance) {
             const infoParts = [];
             if (v.heldByEmail || v.heldByName) infoParts.push(`Giữ: ${v.heldByName || v.heldByEmail}`);
             if (v.issuedToOrderCode) infoParts.push(`Đơn: ${v.issuedToOrderCode}`);
+            if (v.cancelledFromOrderCode) infoParts.push(`Hủy: ${v.cancelledFromOrderCode}`);
             tr.appendChild(el(doc, 'td', '', infoParts.join(' · ') || '—'));
           }
 
@@ -5208,6 +5285,45 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
               issueBtn.setAttribute('data-voucher-key', vKey);
               issueBtn.addEventListener('click', () => openIssueVoucherModal(v));
               actBtns.append(relBtn, issueBtn);
+            }
+          } else if (stMeta.status === 'CANCELLED_PENDING_REFUND_REVIEW') {
+            if (canReviewVoucherRefund) {
+              const restoreBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Xác nhận hoàn kho');
+              restoreBtn.type = 'button';
+              restoreBtn.setAttribute('data-voucher-action', 'restore-to-stock');
+              restoreBtn.setAttribute('data-voucher-key', vKey);
+              restoreBtn.addEventListener('click', async () => {
+                if (typeof client?.reviewCancelledSupplierVoucher !== 'function') return;
+                restoreBtn.disabled = true;
+                try {
+                  await client.reviewCancelledSupplierVoucher({ voucherKey: vKey, decision: 'restore_to_stock' });
+                  toast(`Đã xác nhận hoàn kho mã ${formatSupplierVoucherLabel(v)} về trạng thái Còn trống.`, 'success');
+                  await loadFundVoucherData();
+                } catch (err) {
+                  toast(err?.message || 'Không thể xác nhận hoàn kho Voucher NCC.', 'error');
+                  restoreBtn.disabled = false;
+                }
+              });
+
+              const forfeitBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Đánh dấu đã dùng / không hoàn');
+              forfeitBtn.type = 'button';
+              forfeitBtn.setAttribute('data-voucher-action', 'forfeit-used');
+              forfeitBtn.setAttribute('data-voucher-key', vKey);
+              forfeitBtn.addEventListener('click', async () => {
+                if (typeof client?.reviewCancelledSupplierVoucher !== 'function') return;
+                forfeitBtn.disabled = true;
+                try {
+                  await client.reviewCancelledSupplierVoucher({ voucherKey: vKey, decision: 'forfeit_used' });
+                  toast(`Đã đánh dấu mã ${formatSupplierVoucherLabel(v)} là đã dùng / không hoàn.`, 'success');
+                  await loadFundVoucherData();
+                } catch (err) {
+                  toast(err?.message || 'Không thể cập nhật trạng thái Voucher NCC.', 'error');
+                  forfeitBtn.disabled = false;
+                }
+              });
+              actBtns.append(restoreBtn, forfeitBtn);
+            } else {
+              actBtns.appendChild(el(doc, 'span', 'tt-ol-meta-hint', 'Chờ Founder / Sản phẩm / Kế toán xác nhận'));
             }
           } else {
             actBtns.appendChild(el(doc, 'span', 'tt-ol-meta-hint', 'Không tự nhả mã đã cấp / đã dùng'));
@@ -6257,7 +6373,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     headInfo.appendChild(emailLine);
     headTop.appendChild(headInfo);
 
-    if (canEdit) {
+    if (canCreateSupplier) {
       const editProfileBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm tt-sup-v2-edit-btn', 'Sửa hồ sơ');
       editProfileBtn.type = 'button';
       editProfileBtn.setAttribute('data-sup-detail-action', 'edit-profile');
@@ -6268,6 +6384,265 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
     headCard.appendChild(headTop);
     mBody.appendChild(headCard);
+
+    // 1.5. [6.1] Danh mục Sản phẩm thuộc NCC (READ-ONLY cho Sales; Thêm/Sửa/Xóa CHỈ cho Founder / Admin / Phòng SP)
+    const productsCard = el(doc, 'section', 'tt-sup-v2-card tt-sup-products-card');
+    productsCard.setAttribute('data-supplier-products-section', 'true');
+    productsCard.setAttribute('data-supplier-code', sup.supplierCode);
+    productsCard.style.marginTop = '10px';
+    mBody.appendChild(productsCard);
+
+    let supProducts = Array.isArray(sup.catalogProducts) ? sup.catalogProducts.map((p) => ({ ...p })) : [];
+    let supProductsLoading = Boolean(client && typeof client.listSupplierProducts === 'function');
+    let supProductsError = '';
+    let editingProduct = null; // null = closed, {} = new, { productId, ... } = edit
+
+    function renderSupplierProductsSection() {
+      productsCard.innerHTML = '';
+      const pHead = el(doc, 'div', 'tt-sup-v2-card-head');
+      pHead.style.display = 'flex';
+      pHead.style.alignItems = 'center';
+      pHead.style.justifyContent = 'space-between';
+      pHead.style.gap = '8px';
+      pHead.appendChild(el(doc, 'h3', 'tt-commit-title', 'Danh mục Sản phẩm thuộc NCC'));
+      if (canCreateSupplier) {
+        const addProdBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', '+ Thêm sản phẩm');
+        addProdBtn.type = 'button';
+        addProdBtn.setAttribute('data-supplier-product-action', 'add');
+        addProdBtn.addEventListener('click', () => {
+          editingProduct = { productId: '', name: '', code: '', unit: '', defaultSellVnd: '', description: '' };
+          renderSupplierProductsSection();
+        });
+        pHead.appendChild(addProdBtn);
+      }
+      productsCard.appendChild(pHead);
+
+      if (supProductsError) {
+        const eBox = el(doc, 'div', 'tt-ol-meta-hint', supProductsError);
+        eBox.style.color = '#B91C1C';
+        productsCard.appendChild(eBox);
+      }
+
+      if (canCreateSupplier && editingProduct) {
+        const formBox = el(doc, 'div', 'tt-commit-editor');
+        formBox.setAttribute('data-supplier-product-form', 'true');
+        formBox.style.marginTop = '8px';
+        formBox.style.marginBottom = '8px';
+
+        const gridF = el(doc, 'div', 'tt-commit-editor-grid');
+        const pNameInp = doc.createElement('input');
+        pNameInp.type = 'text';
+        pNameInp.className = 'tt-ol-input';
+        pNameInp.placeholder = 'VD: Vé Bà Nà Hills Người lớn / Xe 16 chỗ đón sân bay';
+        pNameInp.value = String(editingProduct.name || '');
+        pNameInp.setAttribute('data-product-field', 'name');
+
+        const pCodeInp = doc.createElement('input');
+        pCodeInp.type = 'text';
+        pCodeInp.className = 'tt-ol-input';
+        pCodeInp.placeholder = 'Mã SP / phân loại (tùy chọn)';
+        pCodeInp.value = String(editingProduct.code || '');
+        pCodeInp.setAttribute('data-product-field', 'code');
+
+        const pUnitInp = doc.createElement('input');
+        pUnitInp.type = 'text';
+        pUnitInp.className = 'tt-ol-input';
+        pUnitInp.placeholder = 'Đơn vị (Vé, Chuyến, Suất, Gói...)';
+        pUnitInp.value = String(editingProduct.unit || '');
+        pUnitInp.setAttribute('data-product-field', 'unit');
+
+        const pPriceInp = doc.createElement('input');
+        pPriceInp.type = 'number';
+        pPriceInp.min = '0';
+        pPriceInp.className = 'tt-ol-input';
+        pPriceInp.placeholder = 'Giá bán gợi ý VND (tùy chọn)';
+        pPriceInp.value = editingProduct.defaultSellVnd ? String(editingProduct.defaultSellVnd) : '';
+        pPriceInp.setAttribute('data-product-field', 'defaultSellVnd');
+
+        const mkPField = (lbl, inp) => {
+          const w = el(doc, 'label', 'tt-ol-field');
+          w.append(el(doc, 'span', 'tt-ol-label', lbl), inp);
+          gridF.appendChild(w);
+        };
+        mkPField('Tên sản phẩm *', pNameInp);
+        mkPField('Mã / Phân loại', pCodeInp);
+        mkPField('Đơn vị tính', pUnitInp);
+        mkPField('Giá bán gợi ý (VND)', pPriceInp);
+        formBox.appendChild(gridF);
+
+        const pDescInp = doc.createElement('input');
+        pDescInp.type = 'text';
+        pDescInp.className = 'tt-ol-input';
+        pDescInp.placeholder = 'Mô tả ngắn / quy cách áp dụng...';
+        pDescInp.value = String(editingProduct.description || '');
+        pDescInp.setAttribute('data-product-field', 'description');
+        const descWrap = el(doc, 'label', 'tt-ol-field');
+        descWrap.append(el(doc, 'span', 'tt-ol-label', 'Mô tả sản phẩm'), pDescInp);
+        formBox.appendChild(descWrap);
+
+        const fActs = el(doc, 'div', 'tt-ol-head-actions');
+        fActs.style.marginTop = '8px';
+        const cancelPBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Hủy');
+        cancelPBtn.type = 'button';
+        cancelPBtn.addEventListener('click', () => {
+          editingProduct = null;
+          renderSupplierProductsSection();
+        });
+        const savePBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', editingProduct.productId ? 'Lưu sản phẩm' : 'Thêm vào danh mục');
+        savePBtn.type = 'button';
+        savePBtn.setAttribute('data-supplier-product-action', 'save');
+        savePBtn.addEventListener('click', async () => {
+          const cleanPName = pNameInp.value.trim();
+          if (!cleanPName) {
+            toast('Vui lòng nhập Tên sản phẩm thuộc NCC.', 'warning');
+            pNameInp.focus();
+            return;
+          }
+          if (!client || typeof client.upsertSupplierProduct !== 'function') {
+            toast('OpsClient chưa hỗ trợ upsertSupplierProduct.', 'error');
+            return;
+          }
+          savePBtn.disabled = true;
+          try {
+            const defaultSellNum = pPriceInp.value.trim() ? Math.max(0, Math.round(Number(pPriceInp.value) || 0)) : null;
+            await client.upsertSupplierProduct({
+              supplierCode: sup.supplierCode,
+              ...(editingProduct.productId ? { productId: editingProduct.productId } : {}),
+              name: cleanPName,
+              code: pCodeInp.value.trim(),
+              unit: pUnitInp.value.trim(),
+              defaultSellVnd: defaultSellNum,
+              description: pDescInp.value.trim()
+            });
+            editingProduct = null;
+            toast(`Đã lưu sản phẩm "${cleanPName}" cho NCC ${shortCode}.`, 'success');
+            await loadSupplierProducts();
+          } catch (err) {
+            toast(err?.message || 'Không thể lưu sản phẩm NCC.', 'error');
+            savePBtn.disabled = false;
+          }
+        });
+        fActs.append(cancelPBtn, savePBtn);
+        formBox.appendChild(fActs);
+        productsCard.appendChild(formBox);
+      }
+
+      if (supProductsLoading) {
+        productsCard.appendChild(el(doc, 'div', 'tt-ol-meta-hint', 'Đang tải danh mục sản phẩm thuộc NCC...'));
+        return;
+      }
+
+      if (!supProducts.length) {
+        productsCard.appendChild(
+          el(
+            doc,
+            'div',
+            'tt-ol-meta-hint',
+            canCreateSupplier
+              ? 'Chưa có sản phẩm con trong danh mục NCC. Nhấn "+ Thêm sản phẩm" để bổ sung.'
+              : 'Chưa có sản phẩm con trong danh mục NCC (khi tạo đơn, mô tả dịch vụ sẽ chỉ lưu trên đơn).'
+          )
+        );
+        return;
+      }
+
+      const pList = el(doc, 'div', 'tt-sup-products-list');
+      pList.style.display = 'flex';
+      pList.style.flexDirection = 'column';
+      pList.style.gap = '6px';
+      pList.style.marginTop = '6px';
+      for (const prod of supProducts) {
+        const pid = String(prod.productId || prod.id || '');
+        const pRow = el(doc, 'div', 'tt-sup-v2-order-row');
+        pRow.setAttribute('data-supplier-product-row', pid || prod.name || '');
+        pRow.style.display = 'flex';
+        pRow.style.alignItems = 'center';
+        pRow.style.justifyContent = 'space-between';
+        pRow.style.gap = '8px';
+
+        const pInfo = el(doc, 'div');
+        const pTitle = el(doc, 'strong', '', String(prod.name || prod.productName || 'Sản phẩm'));
+        pInfo.appendChild(pTitle);
+        const metaParts = [
+          prod.code ? `Mã: ${prod.code}` : '',
+          prod.unit ? `ĐVT: ${prod.unit}` : '',
+          Number(prod.defaultSellVnd) > 0 ? `Giá gợi ý: ${formatFundVnd(prod.defaultSellVnd)}` : '',
+          prod.description || ''
+        ].filter(Boolean);
+        if (metaParts.length) {
+          pInfo.appendChild(el(doc, 'div', 'tt-ol-meta-hint', metaParts.join(' · ')));
+        }
+        pRow.appendChild(pInfo);
+
+        if (canCreateSupplier) {
+          const pActs = el(doc, 'div', 'tt-ol-head-actions');
+          const eBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Sửa');
+          eBtn.type = 'button';
+          eBtn.setAttribute('data-supplier-product-action', 'edit');
+          eBtn.setAttribute('data-product-id', pid);
+          eBtn.addEventListener('click', () => {
+            editingProduct = {
+              productId: pid,
+              name: prod.name || prod.productName || '',
+              code: prod.code || '',
+              unit: prod.unit || '',
+              defaultSellVnd: prod.defaultSellVnd || '',
+              description: prod.description || ''
+            };
+            renderSupplierProductsSection();
+          });
+          const dBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Xóa');
+          dBtn.type = 'button';
+          dBtn.setAttribute('data-supplier-product-action', 'delete');
+          dBtn.setAttribute('data-product-id', pid);
+          dBtn.style.color = '#B91C1C';
+          dBtn.addEventListener('click', async () => {
+            if (!client || typeof client.deleteSupplierProduct !== 'function') return;
+            dBtn.disabled = true;
+            try {
+              await client.deleteSupplierProduct({ supplierCode: sup.supplierCode, productId: pid });
+              toast(`Đã xóa sản phẩm "${prod.name || ''}".`, 'success');
+              await loadSupplierProducts();
+            } catch (err) {
+              toast(err?.message || 'Không thể xóa sản phẩm NCC.', 'error');
+              dBtn.disabled = false;
+            }
+          });
+          pActs.append(eBtn, dBtn);
+          pRow.appendChild(pActs);
+        }
+        pList.appendChild(pRow);
+      }
+      productsCard.appendChild(pList);
+    }
+
+    async function loadSupplierProducts() {
+      if (!client || typeof client.listSupplierProducts !== 'function') {
+        supProductsLoading = false;
+        renderSupplierProductsSection();
+        return;
+      }
+      supProductsLoading = true;
+      supProductsError = '';
+      renderSupplierProductsSection();
+      try {
+        const res = await client.listSupplierProducts({ supplierCode: sup.supplierCode });
+        if (destroyed || !activeModal) return;
+        const rows = Array.isArray(res?.products)
+          ? res.products
+          : (Array.isArray(res?.catalogProducts) ? res.catalogProducts : (Array.isArray(res?.items) ? res.items : []));
+        supProducts = rows.filter((p) => p && p.isDeleted !== true);
+        sup.catalogProducts = supProducts;
+        supProductsLoading = false;
+        renderSupplierProductsSection();
+      } catch (err) {
+        if (destroyed || !activeModal) return;
+        supProductsLoading = false;
+        supProductsError = err?.message || 'Không thể tải danh mục sản phẩm NCC.';
+        renderSupplierProductsSection();
+      }
+    }
+    loadSupplierProducts();
 
     // 2. Hotel Order Statistics + Independent Room Fund Block + Compact Orders in Period
     if (sup.serviceType === 'hotel') {
