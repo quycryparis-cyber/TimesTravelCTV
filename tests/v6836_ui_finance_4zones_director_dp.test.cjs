@@ -190,7 +190,13 @@ test('v6.8.36 [TC03] Báo cáo zone is strictly read-only (5 DP codes + 7x5 Repo
   for (const dpCode of ['DP-DULICH', 'DP-YEP', 'DP-THUONG', 'DP-PHUCLOI', 'DP-KHAC']) {
     assert.ok(hostRep.querySelector(`[data-dp-code="${dpCode}"]`), `Missing reserve fund row ${dpCode}`);
   }
-  assert.ok(hostRep.textContent.includes('0 chi phí ảo'));
+  assert.ok(hostRep.querySelector('[data-reserve-design="m02-03-04"]'), 'Reserve fund panel must render M02-03/M02-04 layout');
+  assert.equal(hostRep.querySelectorAll('[data-reserve-kpi]').length, 4, 'Must render 4 compact KPI summary cards');
+  assert.ok(hostRep.textContent.includes('Chưa đặt ngân sách'), 'Unconfigured funds must show Chưa đặt ngân sách');
+  assert.equal(hostRep.textContent.includes('DP-DULICH'), false, 'UI text must NOT expose technical DP-* codes');
+  assert.equal(hostRep.textContent.includes('Cột AJ'), false, 'UI text must NOT expose Cột AJ');
+  assert.equal(hostRep.textContent.includes('0 chi phí ảo'), false, 'UI text must NOT expose 0 chi phí ảo');
+  assert.equal(hostRep.textContent.includes('Thực thu quỹ'), false, 'UI text must NOT expose Thực thu quỹ');
   assert.ok(hostRep.querySelector('[data-lan-anh-formula-banner="true"]').textContent.includes('Chờ Lan Anh xác nhận công thức chính thức'));
   assert.equal(hostRep.querySelectorAll('[data-report-col]').length, 5, 'Must render 5 office/total columns');
   assert.equal(hostRep.querySelectorAll('[data-report-group]').length, 7, 'Must render 7 report groups');

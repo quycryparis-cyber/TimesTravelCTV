@@ -19,12 +19,15 @@ import {
   isForbiddenTargetSheetId,
   isAllowedOrigin,
   jsonResponse,
-  sha256HexEdge
+  sha256HexEdge,
+  getCachedGoogleSaAccessToken
 } from '../_lib/edgeAuth.js';
 import {
   OPS_COLLECTIONS,
   OPS_CONSTANTS,
   OPS_ITEM_STATUSES,
+  CEO_STAFF_ID,
+  CEO_EMAIL,
   OPS_CANONICAL_BRANCH_CODES,
   OPS_BRANCH_LABELS,
   OPS_FUND_ACCOUNT_GROUPS,
@@ -128,6 +131,11 @@ import {
   mergeKpiTargetsPreservingFounderEdits,
   buildIdempotentWebKpiSyncPayload
 } from '../_lib/kpiSheetSync.js';
+import {
+  RESERVE_FUND_2027_SHEET_SCOPE,
+  computeReserveFund2027Report,
+  loadReserveFund2027BudgetsReadThrough
+} from '../_lib/reserveFund2027Engine.js';
 
 const KPI_NO_STORE_HEADERS = Object.freeze({
   'Cache-Control': 'no-store, private, max-age=0'
@@ -262,7 +270,7 @@ function buildCorsHeaders(origin) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona, X-TT-Pilot-Test-Mode',
     Vary: 'Origin'
   };
 }
@@ -7760,7 +7768,7 @@ export function resolveRoleDashboardV696RoleKey(actor = null) {
   if (!actor || typeof actor !== 'object') return 'sales';
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   if (persona) {
-    if (persona === 'founder') return 'founder';
+    if (persona === 'founder' || persona === 'ceo') return 'founder';
     if (persona === 'manager') return 'manager';
     if (persona === 'accountant_tax') return 'accountant_tax';
     if (persona === 'accountant_payment') return 'accountant_payment';
@@ -7772,7 +7780,17 @@ export function resolveRoleDashboardV696RoleKey(actor = null) {
   if (subrole === ACCOUNTING_SUBROLES.PAYMENT) return 'accountant_payment';
   if (subrole === ACCOUNTING_SUBROLES.GENERAL) return 'accountant_general';
 
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  const email = String(actor.email || '').trim().toLowerCase();
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  // T29-M02: Verified CEO Phạm Quang Huy (NV002) gets Founder-layout dashboard ONLY (no CRM/accounting mutation grants)
+  if (
+    actor.isCeo === true
+    || staffId === CEO_STAFF_ID
+    || (email && email === CEO_EMAIL)
+  ) {
+    return 'founder';
+  }
   if (
     actor.isSuperAdmin === true
     || actor.isFounderViewer === true
@@ -7882,8 +7900,21 @@ export function resolveRoleDashboardV696Filters(body = {}, roleKey = 'sales', ac
   const rawStatus = String(f.status || '').trim().toLowerCase();
   const status = (!rawStatus || rawStatus === 'all') ? '' : rawStatus;
 
-  const rawTopSalesSort = String(f.topSalesSort || 'realizedProfit').trim().toLowerCase();
-  const topSalesSort = (rawTopSalesSort === 'revenue' || rawTopSalesSort === 'doanh_thu') ? 'revenue' : 'realizedProfit';
+  const rawTopSalesSort = String(f.topSalesSort || 'actual_profit').trim().toLowerCase();
+  let topSalesSort = 'actual_profit';
+  if (rawTopSalesSort === 'revenue' || rawTopSalesSort === 'doanh_thu') {
+    topSalesSort = 'revenue';
+  } else if (
+    rawTopSalesSort === 'expected_profit'
+    || rawTopSalesSort === 'expectedprofit'
+    || rawTopSalesSort === 'projected_profit'
+    || rawTopSalesSort === 'projectedprofit'
+    || rawTopSalesSort === 'lai_du_kien'
+  ) {
+    topSalesSort = 'expected_profit';
+  } else {
+    topSalesSort = 'actual_profit';
+  }
 
   const rawTopCustomersSort = String(f.topCustomersSort || 'revenue').trim().toLowerCase();
   const topCustomersSort = (rawTopCustomersSort === 'orders' || rawTopCustomersSort === 'ordercount' || rawTopCustomersSort === 'count')
@@ -8315,12 +8346,21 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
     branchLabel: actorBranchCode ? formatBranchDisplayLabel(actorBranchCode) : ''
   };
 
+  const isCeoDashboard = Boolean(
+    actor?.isCeo === true
+    || actorStaffId === CEO_STAFF_ID
+    || (actorEmail && actorEmail === CEO_EMAIL)
+    || String(actor?.pilotPersonaActive || '').trim().toLowerCase() === 'ceo'
+  );
+
   const baseEnvelope = () => ({
     ok: true,
     action: 'role_dashboard_v696',
     dataEnv: targetEnv,
     roleKey,
-    roleLabel: V696_ROLE_LABELS[roleKey] || V696_ROLE_LABELS.sales,
+    dashboardRole: roleKey,
+    isCeoDashboard,
+    roleLabel: isCeoDashboard ? 'CEO' : (V696_ROLE_LABELS[roleKey] || V696_ROLE_LABELS.sales),
     subrequestsUsed: getSubrequestsUsed(),
     maxSubrequests: V696_MAX_SUBREQUESTS,
     filters: {
@@ -9413,24 +9453,35 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
     const sKey = sid || oEmail || sanitizeOpsText(o.salesName || '', 60);
     if (sKey) {
       if (!salesAggMap.has(sKey)) {
+        const displayName = sanitizeOpsText(o.salesName || oProfile?.staffName || oEmail.split('@')[0] || sid || 'Sales', 80);
         salesAggMap.set(sKey, {
           staffId: sid,
-          name: sanitizeOpsText(o.salesName || oProfile?.staffName || oEmail.split('@')[0] || sid || 'Sales', 80),
+          name: displayName,
+          salesName: displayName,
           email: oEmail || oProfile?.staffEmail || '',
           branchCode: oBranch,
           branchLabel: oBranch ? formatBranchDisplayLabel(oBranch) : '',
           ordersCount: 0,
+          missingNetOrdersCount: 0,
           revenue: 0,
+          revenueVnd: 0,
           projectedProfit: 0,
-          realizedProfit: 0
+          expectedProfitVnd: 0,
+          realizedProfit: 0,
+          actualProfitVnd: 0
         });
       }
       const sRec = salesAggMap.get(sKey);
       sRec.ordersCount += 1;
       sRec.revenue += m.totalReceivable;
-      if (!m.hasMissingNet && !m.isPendingPrice) {
+      sRec.revenueVnd += m.totalReceivable;
+      if (m.hasMissingNet) {
+        sRec.missingNetOrdersCount += 1;
+      } else if (!m.isPendingPrice) {
         sRec.projectedProfit += m.projectedProfit;
+        sRec.expectedProfitVnd += m.projectedProfit;
         sRec.realizedProfit += m.realizedProfit;
+        sRec.actualProfitVnd += m.realizedProfit;
       }
     }
   }
@@ -9440,7 +9491,10 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
       if (filters.topSalesSort === 'revenue') {
         return (b.revenue - a.revenue) || (b.realizedProfit - a.realizedProfit) || a.name.localeCompare(b.name, 'vi');
       }
-      return (b.realizedProfit - a.realizedProfit) || (b.projectedProfit - a.projectedProfit) || (b.revenue - a.revenue);
+      if (filters.topSalesSort === 'expected_profit') {
+        return (b.projectedProfit - a.projectedProfit) || (b.realizedProfit - a.realizedProfit) || (b.revenue - a.revenue) || a.name.localeCompare(b.name, 'vi');
+      }
+      return (b.realizedProfit - a.realizedProfit) || (b.projectedProfit - a.projectedProfit) || (b.revenue - a.revenue) || a.name.localeCompare(b.name, 'vi');
     })
     .slice(0, 5);
 
@@ -9493,6 +9547,134 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
       serviceCalendar: buildV696Calendar(calendarOrders, filters.calendarYm),
       topSales,
       topLoyalCustomers: buildV696TopCustomers(periodOrders, filters.topCustomersSort, 5)
+    },
+    200,
+    corsHeaders
+  );
+}
+
+/* ==================== RESERVE FUND 2027 (T29-M02 — READ-THROUGH SNAPSHOT, 0 MUTATE B2) ==================== */
+
+async function handleReserveFund2027(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const staffId = String(actor?.staffId || '').trim().toUpperCase();
+  const email = String(actor?.email || '').trim().toLowerCase();
+  const role = String(actor?.staffRole || actor?.role || '').trim().toLowerCase();
+  const subrole = resolveAccountingSubrole(actor);
+  const canViewReserve = Boolean(
+    actor?.isSuperAdmin === true
+    || actor?.isFounderViewer === true
+    || actor?.isFounder === true
+    || actor?.isCeo === true
+    || staffId === CEO_STAFF_ID
+    || (email && email === CEO_EMAIL)
+    || subrole === ACCOUNTING_SUBROLES.GENERAL
+    || actor?.isGeneralAccountant === true
+    || actor?.isStrictAccountant === true
+    || ['founder', 'super_admin', 'ceo', 'accountant', 'ops_accountant', 'accountant_general'].includes(role)
+  );
+  if (!canViewReserve || subrole === ACCOUNTING_SUBROLES.TAX || subrole === ACCOUNTING_SUBROLES.PAYMENT) {
+    return jsonResponse(
+      { ok: false, error: 'RESERVE_FUND_FORBIDDEN', message: 'Chỉ Founder, CEO và Kế toán tổng hợp mới được xem Quỹ dự phòng.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const nowMs = Number.isFinite(Number(body?.nowMs)) ? Number(body.nowMs) : Date.now();
+  const vnNow = getVnDateParts(nowMs);
+  const rawYm = String(body?.ym || body?.targetMonth || '').trim();
+  const ymMatch = /^(\d{4})-(\d{1,2})/.exec(rawYm);
+  const year = Math.max(2026, Math.min(2099, Math.floor(Number(body?.year || (ymMatch ? ymMatch[1] : 2027)) || 2027)));
+  const month = Math.max(1, Math.min(12, Math.floor(Number(body?.month || (ymMatch ? ymMatch[2] : vnNow.mm)) || Number(vnNow.mm) || 6)));
+
+  const reserveCfgDocId = cleanOpsDocId(`reserve_fund_2027_${targetEnv}`, 64);
+  const [sheetSnap, legacyCfgDoc, bankTxRows, fundLedgerRows, voucherRows] = await Promise.all([
+    loadReserveFund2027BudgetsReadThrough({
+      env,
+      saToken,
+      dataEnv: targetEnv,
+      year,
+      sheetId: body?.sheetId || config?.financeLiveConfig?.reconcile2027SheetId || '',
+      forceRefresh: body?.forceRefresh === true,
+      nowMs,
+      fetcher,
+      getReadOnlyToken: (e, f, scope) => getCachedGoogleSaAccessToken(e, scope || RESERVE_FUND_2027_SHEET_SCOPE, f),
+      fsGetDocFn: fsGetDoc,
+      fsPatchDocFn: fsPatchDoc
+    }),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, reserveCfgDocId, fetcher).catch(() => null),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, fetcher, 2, 300).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.FUND_LEDGERS, fetcher, 2, 300).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher, 2, 300).catch(() => [])
+  ]);
+
+  let effectiveBudgets = { ...(sheetSnap?.budgetsByCode || {}) };
+  const hasAnySheetBudget = Object.values(effectiveBudgets).some((v) => Number(v) > 0);
+  if (!hasAnySheetBudget && legacyCfgDoc?.exists && legacyCfgDoc.data) {
+    const legacyRaw = legacyCfgDoc.data.budgetsByCode || legacyCfgDoc.data.budgets || legacyCfgDoc.data;
+    if (legacyRaw && typeof legacyRaw === 'object') {
+      effectiveBudgets = legacyRaw;
+    }
+  }
+
+  // Collect actual reserve fund rows across bank statements, fund ledgers, and verified vouchers (deduplicated by txId/voucherNo)
+  const actualTxRows = [];
+  const seenKeys = new Set();
+  const pushRowIfReserve = (raw, fallbackId = '') => {
+    if (!raw || typeof raw !== 'object') return;
+    if ((raw.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) return;
+    const st = String(raw.status || '').trim().toLowerCase();
+    if (raw.isDeleted === true || st === 'voided' || st === 'cancelled' || st === 'deleted' || st === 'pending') return;
+    const hasCode = Boolean(raw.reserveFundCode || raw.dpCode || (Array.isArray(raw.splits) && raw.splits.length > 0) || String(raw.ledgerType || '').toUpperCase() === 'RESERVE_FUND_DP');
+    if (!hasCode) return;
+    const dedupKey = String(raw.linkedBankTxId || raw.bankTxId || raw.txId || raw.voucherNo || raw.ledgerEntryId || fallbackId || '').trim().toUpperCase();
+    if (dedupKey) {
+      if (seenKeys.has(dedupKey)) return;
+      seenKeys.add(dedupKey);
+    }
+    actualTxRows.push({
+      ...raw,
+      txId: String(raw.txId || raw.voucherNo || raw.ledgerEntryId || fallbackId || '')
+    });
+  };
+
+  for (const r of bankTxRows) pushRowIfReserve(r?.data, r?.id);
+  for (const r of fundLedgerRows) pushRowIfReserve(r?.data, r?.id);
+  for (const r of voucherRows) pushRowIfReserve(r?.data, r?.id);
+
+  const report = computeReserveFund2027Report({
+    annualBudgets: effectiveBudgets,
+    actualTxRows,
+    year,
+    month
+  });
+
+  return jsonResponse(
+    {
+      ok: true,
+      action: 'reserve_fund_2027',
+      dataEnv: targetEnv,
+      year: report.year,
+      month: report.month,
+      targetMonth: report.targetMonth,
+      snapshot: {
+        source: sheetSnap.source,
+        stale: sheetSnap.stale === true,
+        warning: sheetSnap.warning || '',
+        fetchedAt: sheetSnap.fetchedAt || '',
+        sheetId: sheetSnap.sheetId,
+        tabGid: sheetSnap.tabGid,
+        tabName: sheetSnap.tabName,
+        range: sheetSnap.range,
+        scope: sheetSnap.scope,
+        mutatedSheetB2: false
+      },
+      summary: report,
+      items: report.items,
+      totals: report.totals
     },
     200,
     corsHeaders
@@ -9632,6 +9814,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'report_2027_seven_groups') {
       return await handleReport2027SevenGroups(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'reserve_fund_2027') {
+      return await handleReserveFund2027(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, effectiveHeaders);
   } catch (err) {

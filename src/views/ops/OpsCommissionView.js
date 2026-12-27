@@ -984,11 +984,25 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   const isSales = uiRole === 'sales';
   const isPaymentAccountant = uiRole === 'accountant_payment';
   const isCompanyViewer = isFounder || isGeneralAccountant;
-  const canSeeT27Audit = isFounder || isItPilot;
+  const canSeeTechnicalBlocks = Boolean(
+    isItPilot
+    || (
+      isFounder
+      && actor.isPersonaReadOnly !== true
+      && actor.canViewTechnicalAdmin !== false
+      && !(actor.pilotPersonaActive && actor.isPilotInteractiveTest !== true)
+    )
+  );
+  const canSeeT27Audit = canSeeTechnicalBlocks;
   const canEditKpiTargets = isFounder && actor.isPersonaReadOnly !== true;
   const canEditPolicies = isFounder && actor.isPersonaReadOnly !== true;
   const canLockPeriod = (isFounder || isGeneralAccountant) && actor.isPersonaReadOnly !== true;
   const canMutate = canActorMutateFinanceVouchers(actor);
+
+  function isHistoricalKpiMonthLocked(ym) {
+    const clean = String(ym || '').trim();
+    return Boolean(/^\d{4}-\d{2}$/.test(clean) && clean <= '2026-12');
+  }
 
   let destroyed = false;
   let activeModalBackdrop = null;
@@ -2011,6 +2025,10 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
 
   async function handleSaveKpiTargets() {
     if (!canEditKpiTargets || savingKpiTargets) return;
+    if (isHistoricalKpiMonthLocked(filters.month)) {
+      ctx.onToast?.('Kỳ lịch sử 12/2026 đã khóa — không được chỉnh sửa chỉ tiêu KPI lịch sử.', 'warn');
+      return;
+    }
     savingKpiTargets = true;
     render();
     try {
@@ -2018,6 +2036,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       const kpiRows = normalizeKpiBoardRows(kpiResponse, monthlyData);
       const targets = [];
       for (const r of kpiRows) {
+        if (String(r.staffId || '').trim().toUpperCase() === 'NV007') continue;
         const rawMillion = String(kpiTargetDrafts[r.staffId] ?? '').trim().replace(',', '.');
         if (!rawMillion) continue;
         const n = Number(rawMillion);
@@ -2055,6 +2074,10 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
 
   async function handleCopyPreviousKpiTargets() {
     if (!canEditKpiTargets) return;
+    if (isHistoricalKpiMonthLocked(filters.month)) {
+      ctx.onToast?.('Kỳ lịch sử 12/2026 đã khóa — không được ghi đè chỉ tiêu lịch sử.', 'warn');
+      return;
+    }
     const prevYm = shiftMonthYm(filters.month, -1);
     try {
       const prevRes = await callApi('getKpiReport', '/api/ops-reports', { action: 'kpi', ym: prevYm, month: prevYm })
@@ -2062,6 +2085,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       const prevRows = normalizeKpiBoardRows(prevRes, { rows: [] });
       let copied = 0;
       for (const pr of prevRows) {
+        if (String(pr.staffId || '').trim().toUpperCase() === 'NV007') continue;
         if (pr.kpiTargetVnd !== null && pr.kpiTargetVnd > 0) {
           kpiTargetDrafts[pr.staffId] = String(Math.round((pr.kpiTargetVnd / 1_000_000) * 100) / 100);
           copied += 1;
@@ -3988,8 +4012,24 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     fRow.append(iMonth, sBranch, iSearch);
     wrap.appendChild(fRow);
 
+    const isHistLocked = isHistoricalKpiMonthLocked(filters.month);
     const q = filters.kpiQuery.trim().toLowerCase();
-    const shown = kpiRows.filter((r) => !q || `${r.staffName} ${r.staffId} ${r.branchLabel}`.toLowerCase().includes(q));
+    // Do NOT default-assign KPI targets to NV007 (Payment Accountant)
+    const shown = kpiRows.filter((r) => {
+      if (String(r.staffId || '').trim().toUpperCase() === 'NV007') return false;
+      return !q || `${r.staffName} ${r.staffId} ${r.branchLabel}`.toLowerCase().includes(q);
+    });
+
+    if (isHistLocked) {
+      const lockNotice = el(
+        doc,
+        'div',
+        'ops-alert ops-alert-amber',
+        'Kỳ lịch sử 12/2026 đã khóa — chỉ xem, không chỉnh sửa dữ liệu lịch sử.'
+      );
+      lockNotice.setAttribute('data-kpi-history-locked', '2026-12');
+      wrap.appendChild(lockNotice);
+    }
 
     const metaRow = el(doc, 'div', 'ops-comm-meta-bar');
     metaRow.append(
@@ -4030,7 +4070,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
         inp.value = curStr;
         inp.setAttribute('data-kpi-target-input', r.staffId);
         inp.setAttribute('aria-label', `Chỉ tiêu KPI (trđ) cho ${r.staffName}`);
-        inp.disabled = !canEditKpiTargets;
+        inp.disabled = !canEditKpiTargets || isHistLocked;
         inp.addEventListener('input', () => {
           kpiTargetDrafts[r.staffId] = inp.value;
           const totalEl = card.querySelector('[data-kpi-targets-total="true"]');
@@ -4061,59 +4101,62 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const copyBtn = el(doc, 'button', 'ops-comm-btn', 'Sao chép kỳ cũ');
     copyBtn.type = 'button';
     copyBtn.setAttribute('data-action', 'copy-prev-kpi-targets');
-    copyBtn.disabled = !canEditKpiTargets;
+    copyBtn.disabled = !canEditKpiTargets || isHistLocked;
     copyBtn.addEventListener('click', () => handleCopyPreviousKpiTargets());
 
     const saveBtn = el(doc, 'button', 'ops-comm-btn is-burgundy', savingKpiTargets ? 'Đang lưu...' : 'Lưu chỉ tiêu');
     saveBtn.type = 'button';
     saveBtn.setAttribute('data-action', 'save-kpi-targets');
-    saveBtn.disabled = !canEditKpiTargets || savingKpiTargets;
+    saveBtn.disabled = !canEditKpiTargets || isHistLocked || savingKpiTargets;
     saveBtn.addEventListener('click', () => handleSaveKpiTargets());
     btnRow.append(copyBtn, saveBtn);
     wrap.appendChild(btnRow);
 
-    // Cashflow 2026-2027 Sheet Source Status + Fail-Closed Dry-Run _WEB_KPI_SYNC_2027
-    const syncBox = el(doc, 'section', 'ops-comm-sheet-box');
-    syncBox.setAttribute('data-kpi-sheet-sync-box', 'true');
-    const syncTop = el(doc, 'div', 'ops-comm-hero');
-    const syncLeft = el(doc, 'div', '');
-    syncLeft.append(
-      el(doc, 'strong', '', 'Nguồn File Dòng tiền 2026-2027 (gid=2026102601)'),
-      el(doc, 'div', 'ops-help', 'Từ 01/2027 chỉ đọc chỉ tiêu KPI từ File Dòng tiền 2026-2027 (chặn ghi đè từ file cũ, bảo toàn 100% lịch sử 2026 & bản sửa tay của Founder). Ghi ngược sang tab riêng _WEB_KPI_SYNC_2027 mặc định khóa Dry-Run.')
-    );
-    const syncBtn = el(doc, 'button', 'ops-comm-btn is-forest is-sm', dryRunningSheetSync ? 'Đang chạy Dry-Run...' : 'Dry-Run đồng bộ _WEB_KPI_SYNC_2027');
-    syncBtn.type = 'button';
-    syncBtn.setAttribute('data-action', 'dry-run-kpi-sheet-sync');
-    syncBtn.disabled = dryRunningSheetSync;
-    syncBtn.addEventListener('click', () => handleDryRunKpiSheetSync());
-    syncTop.append(syncLeft, syncBtn);
-    syncBox.appendChild(syncTop);
-
-    if (dryRunSheetSyncResult) {
-      const totalPrepared = dryRunSheetSyncResult.rowCount ?? dryRunSheetSyncResult.plan?.rowCount ?? 0;
-      const newCount = dryRunSheetSyncResult.newRowCount ?? (Array.isArray(dryRunSheetSyncResult.newRows) ? dryRunSheetSyncResult.newRows.length : totalPrepared);
-      const dedupedCount = Number(
-        dryRunSheetSyncResult.dedupedCount
-        ?? (Array.isArray(dryRunSheetSyncResult.skippedDuplicateKeys) ? dryRunSheetSyncResult.skippedDuplicateKeys.length : 0)
-      ) || 0;
-      const keyCount = Array.isArray(dryRunSheetSyncResult.idempotencyKeys) ? dryRunSheetSyncResult.idempotencyKeys.length : 0;
-      const writeModeText = (dryRunSheetSyncResult.canWrite === true && dryRunSheetSyncResult.writeEnabled === true)
-        ? 'Đã mở ghi'
-        : 'Fail-Closed Dry-Run (0 ghi Sheet)';
-      const rBox = el(
-        doc,
-        'div',
-        dryRunSheetSyncResult.ok ? 'ops-comm-preview-bar' : 'ops-alert ops-alert-red',
-        dryRunSheetSyncResult.ok
-          ? `Dry-Run _WEB_KPI_SYNC_2027: ${totalPrepared} dòng chuẩn bị (${newCount} mới · Chống trùng idempotencyKey: ${keyCount} khóa / bỏ qua ${dedupedCount} trùng) · Chế độ: ${writeModeText}`
-          : dryRunSheetSyncResult.error
+    // Cashflow 2026-2027 Sheet Source Status + Fail-Closed Technical Dry-Run (Founder / IT Technical Admin ONLY)
+    if (canSeeTechnicalBlocks) {
+      const syncBox = el(doc, 'section', 'ops-comm-sheet-box');
+      syncBox.setAttribute('data-kpi-sheet-sync-box', 'true');
+      syncBox.setAttribute('data-comm-tech-section', 'true');
+      const syncTop = el(doc, 'div', 'ops-comm-hero');
+      const syncLeft = el(doc, 'div', '');
+      syncLeft.append(
+        el(doc, 'strong', '', 'Khu kỹ thuật · Nguồn File Dòng tiền 2026-2027 (gid=2026102601)'),
+        el(doc, 'div', 'ops-help', 'Từ 01/2027 chỉ đọc chỉ tiêu KPI từ File Dòng tiền 2026-2027 (chặn ghi đè từ file cũ, bảo toàn 100% lịch sử 2026 & bản sửa tay của Founder). Ghi ngược sang tab riêng _WEB_KPI_SYNC_2027 mặc định khóa Dry-Run.')
       );
-      rBox.setAttribute('data-dry-run-sheet-result', 'true');
-      rBox.setAttribute('data-dry-run-deduped-count', String(dedupedCount));
-      rBox.setAttribute('data-dry-run-idempotency-count', String(keyCount));
-      syncBox.appendChild(rBox);
+      const syncBtn = el(doc, 'button', 'ops-comm-btn is-forest is-sm', dryRunningSheetSync ? 'Đang chạy Dry-Run...' : 'Dry-Run đồng bộ _WEB_KPI_SYNC_2027');
+      syncBtn.type = 'button';
+      syncBtn.setAttribute('data-action', 'dry-run-kpi-sheet-sync');
+      syncBtn.disabled = dryRunningSheetSync;
+      syncBtn.addEventListener('click', () => handleDryRunKpiSheetSync());
+      syncTop.append(syncLeft, syncBtn);
+      syncBox.appendChild(syncTop);
+
+      if (dryRunSheetSyncResult) {
+        const totalPrepared = dryRunSheetSyncResult.rowCount ?? dryRunSheetSyncResult.plan?.rowCount ?? 0;
+        const newCount = dryRunSheetSyncResult.newRowCount ?? (Array.isArray(dryRunSheetSyncResult.newRows) ? dryRunSheetSyncResult.newRows.length : totalPrepared);
+        const dedupedCount = Number(
+          dryRunSheetSyncResult.dedupedCount
+          ?? (Array.isArray(dryRunSheetSyncResult.skippedDuplicateKeys) ? dryRunSheetSyncResult.skippedDuplicateKeys.length : 0)
+        ) || 0;
+        const keyCount = Array.isArray(dryRunSheetSyncResult.idempotencyKeys) ? dryRunSheetSyncResult.idempotencyKeys.length : 0;
+        const writeModeText = (dryRunSheetSyncResult.canWrite === true && dryRunSheetSyncResult.writeEnabled === true)
+          ? 'Đã mở ghi'
+          : 'Fail-Closed Dry-Run (0 ghi Sheet)';
+        const rBox = el(
+          doc,
+          'div',
+          dryRunSheetSyncResult.ok ? 'ops-comm-preview-bar' : 'ops-alert ops-alert-red',
+          dryRunSheetSyncResult.ok
+            ? `Dry-Run _WEB_KPI_SYNC_2027: ${totalPrepared} dòng chuẩn bị (${newCount} mới · Chống trùng idempotencyKey: ${keyCount} khóa / bỏ qua ${dedupedCount} trùng) · Chế độ: ${writeModeText}`
+            : dryRunSheetSyncResult.error
+        );
+        rBox.setAttribute('data-dry-run-sheet-result', 'true');
+        rBox.setAttribute('data-dry-run-deduped-count', String(dedupedCount));
+        rBox.setAttribute('data-dry-run-idempotency-count', String(keyCount));
+        syncBox.appendChild(rBox);
+      }
+      wrap.appendChild(syncBox);
     }
-    wrap.appendChild(syncBox);
 
     return wrap;
   }
@@ -4996,9 +5039,12 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       }
     }
 
-    // T27-M02 Collapsible Acceptance Block: strictly Founder only here (IT Pilot handled above; hidden 100% for Sales/Manager/Accountant/Product/CTV)
-    if (isFounder) {
-      root.appendChild(buildT27AuditCollapsibleSection());
+    // T27-M02 Collapsible Acceptance Block: strictly Founder/IT Technical Admin only (hidden 100% for Accountant/Sales/Manager/CEO/Read-Only Persona)
+    if (canSeeTechnicalBlocks) {
+      const techSection = el(doc, 'section', 'ops-comm-tech-section');
+      techSection.setAttribute('data-comm-tech-section', 'true');
+      techSection.appendChild(buildT27AuditCollapsibleSection());
+      root.appendChild(techSection);
     }
   }
 

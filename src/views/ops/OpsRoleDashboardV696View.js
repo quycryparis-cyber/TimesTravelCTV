@@ -863,7 +863,7 @@ export function resolveV696DashboardRoleKey(actor = {}, serverRoleKey = '') {
   if (persona === 'accountant' || persona === 'accountant_general') return V696_DASHBOARD_ROLES.ACCOUNTANT_GENERAL;
   if (persona === 'sales') return V696_DASHBOARD_ROLES.SALES;
   if (persona === 'manager') return V696_DASHBOARD_ROLES.MANAGER;
-  if (persona === 'founder') return V696_DASHBOARD_ROLES.FOUNDER;
+  if (persona === 'founder' || persona === 'ceo') return V696_DASHBOARD_ROLES.FOUNDER;
 
   const explicitSub = String(a.accountingSubrole || '').trim().toLowerCase();
   if (explicitSub === 'accountant_tax') return V696_DASHBOARD_ROLES.ACCOUNTANT_TAX;
@@ -872,7 +872,18 @@ export function resolveV696DashboardRoleKey(actor = {}, serverRoleKey = '') {
 
   const role = String(a.staffRole || a.role || a.opsRole || '').trim().toLowerCase();
   const staffId = String(a.staffId || '').trim().toUpperCase();
+  const email = String(a.email || '').trim().toLowerCase();
   const perms = a.permissions && typeof a.permissions === 'object' ? a.permissions : {};
+
+  // T29-M02: Verified CEO Phạm Quang Huy (NV002) renders exact Founder dashboard layout
+  if (
+    a.isCeo === true
+    || staffId === 'NV002'
+    || email === 'ceo@timestravel.vn'
+    || String(a.dashboardMode || '').trim().toLowerCase() === 'founder'
+  ) {
+    return V696_DASHBOARD_ROLES.FOUNDER;
+  }
 
   if (
     a.isSuperAdmin === true
@@ -1478,7 +1489,14 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     fundSource: String(params.fundSource || params.fundAccountGroup || ''),
     status: String(params.status || ''),
     trendRange: String(params.trendRange || (initialPeriod === 'last_month' || initialPeriod === 'this_month' ? initialPeriod : 'this_year')),
-    topSalesSort: String(params.topSalesSort || 'profit'),
+    topSalesSort: (() => {
+      const raw = String(params.topSalesSort || 'actual_profit').trim().toLowerCase();
+      if (raw === 'revenue' || raw === 'doanh_thu') return 'revenue';
+      if (raw === 'expected_profit' || raw === 'expectedprofit' || raw === 'projected_profit' || raw === 'projectedprofit') {
+        return 'expected_profit';
+      }
+      return 'actual_profit';
+    })(),
     topCustomersSort: String(params.topCustomersSort || 'revenue'),
     cashflowPeriod: String(params.cashflowPeriod || initialSubPeriod),
     salesRankPeriod: String(params.salesRankPeriod || initialSubPeriod)
@@ -2144,7 +2162,7 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
       scopeMine: false
     }));
 
-    // Top Sales (Founder & Manager ONLY)
+    // Top Sales (Founder, CEO & Manager ONLY — 3 separated metrics sharing top period/branch filter)
     const topSalesSec = el(doc, 'section', 'ops-r696-section');
     topSalesSec.setAttribute('data-v696-section', 'top_sales');
     const tsHead = el(doc, 'div', 'ops-r696-sec-head');
@@ -2152,7 +2170,12 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     const tsSel = doc.createElement('select');
     tsSel.className = 'ops-r696-sec-select';
     tsSel.setAttribute('aria-label', 'Sắp xếp Top Sales');
-    for (const [val, lbl] of [['profit', 'Theo lãi đơn'], ['revenue', 'Theo doanh thu']]) {
+    tsSel.setAttribute('data-top-sales-sort', 'true');
+    for (const [val, lbl] of [
+      ['actual_profit', 'Lãi đơn thực tế'],
+      ['expected_profit', 'Lãi đơn dự kiến'],
+      ['revenue', 'Doanh thu']
+    ]) {
       const o = doc.createElement('option');
       o.value = val;
       o.textContent = lbl;
@@ -2180,13 +2203,15 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
         const left = el(doc, 'div', 'ops-r696-row-left');
         left.appendChild(el(doc, 'span', 'ops-r696-rank-badge', String(idx + 1)));
         const txt = el(doc, 'div', 'ops-r696-row-text');
-        txt.appendChild(el(doc, 'span', 'ops-r696-row-title', String(s.name || s.staffName || 'Sales')));
+        txt.appendChild(el(doc, 'span', 'ops-r696-row-title', String(s.name || s.salesName || s.staffName || 'Sales')));
         const brTxt = formatBranchShortLabel(s.branchCode || s.branch, s.branchLabel || '');
         if (brTxt) txt.appendChild(el(doc, 'span', 'ops-r696-row-sub', brTxt));
         left.appendChild(txt);
         const amount = state.topSalesSort === 'revenue'
-          ? num(s.revenue ?? s.totalReceivable ?? s.value, 0)
-          : num(s.realizedProfit ?? s.orderProfit ?? s.profit ?? s.value, 0);
+          ? num(s.revenueVnd ?? s.revenue ?? s.totalReceivable ?? s.value, 0)
+          : (state.topSalesSort === 'expected_profit'
+              ? num(s.expectedProfitVnd ?? s.projectedProfit ?? s.orderProfit ?? s.value, 0)
+              : num(s.actualProfitVnd ?? s.realizedProfit ?? s.orderProfit ?? s.profit ?? s.value, 0));
         row.append(left, el(doc, 'span', `ops-r696-row-val ${amount < 0 ? 'is-red' : 'is-green'}`, formatVnd(amount)));
         row.addEventListener('click', () => {
           if (s.email || s.staffEmail) {

@@ -472,16 +472,75 @@ const PENDING_REASON_LABELS = Object.freeze({
   INVALID_ALLOCATION_LINE: 'Dòng phân bổ không hợp lệ'
 });
 
-const ACCOUNT_GROUP_OPTIONS = Object.freeze([
-  { value: 'COMPANY_BANK', label: 'TK Công ty' },
-  { value: 'PL_ACCOUNT', label: 'TK PL' },
-  { value: 'NTS_ACCOUNT', label: 'TK NTS' },
-  { value: 'OTHER_SOURCE', label: 'Nguồn khác' },
-  { value: 'SUPPLIER_FUND_OFFSET', label: 'Bù trừ Quỹ/Công nợ NCC (tách riêng 4 nguồn tiền)' },
-  { value: 'COMPANY_ACCOUNT', label: 'Tài khoản công ty (mặc định cũ)' },
-  { value: 'PERSONAL_ACCOUNT', label: 'Tài khoản cá nhân' },
-  { value: 'CASH', label: 'Tiền mặt' }
+export const RECONCILE_PAGE_SIZE_OPTIONS = Object.freeze([
+  Object.freeze({ value: '10', label: '10 dòng' }),
+  Object.freeze({ value: '50', label: '50 dòng' }),
+  Object.freeze({ value: 'all', label: 'Tất cả' })
 ]);
+
+export const REAL_4_ACCOUNT_OPTIONS = Object.freeze([
+  Object.freeze({ value: 'COMPANY_BANK', label: 'TK Công ty' }),
+  Object.freeze({ value: 'PL_ACCOUNT', label: 'TK PL' }),
+  Object.freeze({ value: 'NTS_ACCOUNT', label: 'TK NTS' }),
+  Object.freeze({ value: 'OTHER_SOURCE', label: 'Nguồn khác' })
+]);
+
+export const OFFSET_OPERATION_OPTION = Object.freeze({
+  value: 'SUPPLIER_FUND_OFFSET',
+  label: 'Bù trừ Quỹ/NCC'
+});
+
+const ACCOUNT_GROUP_OPTIONS = Object.freeze([
+  ...REAL_4_ACCOUNT_OPTIONS,
+  OFFSET_OPERATION_OPTION
+]);
+
+function normalizeSelectedAccountSourceValue(rawVal, fallback = 'COMPANY_BANK') {
+  const u = String(rawVal || '').trim().toUpperCase();
+  if (u === 'COMPANY_ACCOUNT' || u === 'COMPANY_BANK') return 'COMPANY_BANK';
+  if (u === 'PERSONAL_ACCOUNT' || u === 'PL_ACCOUNT') return 'PL_ACCOUNT';
+  if (u === 'NTS_ACCOUNT') return 'NTS_ACCOUNT';
+  if (u === 'CASH' || u === 'OTHER_SOURCE') return 'OTHER_SOURCE';
+  if (u === 'SUPPLIER_FUND_OFFSET') return 'SUPPLIER_FUND_OFFSET';
+  if (u === 'ALL') return 'ALL';
+  return fallback;
+}
+
+function populateGroupedAccountSelect(doc, selectEl, {
+  selectedValue = 'COMPANY_BANK',
+  includeAll = false,
+  includeOffset = true
+} = {}) {
+  const normSel = normalizeSelectedAccountSourceValue(selectedValue, includeAll ? 'ALL' : 'COMPANY_BANK');
+  if (includeAll) {
+    const allOpt = doc.createElement('option');
+    allOpt.value = 'ALL';
+    allOpt.textContent = 'Tất cả tài khoản';
+    if (normSel === 'ALL') allOpt.selected = true;
+    selectEl.appendChild(allOpt);
+  }
+  const realGroup = doc.createElement('optgroup');
+  realGroup.label = '4 nguồn tiền chuẩn';
+  for (const ag of REAL_4_ACCOUNT_OPTIONS) {
+    const o = doc.createElement('option');
+    o.value = ag.value;
+    o.textContent = ag.label;
+    if (normSel === ag.value) o.selected = true;
+    realGroup.appendChild(o);
+  }
+  selectEl.appendChild(realGroup);
+
+  if (includeOffset) {
+    const offsetGroup = doc.createElement('optgroup');
+    offsetGroup.label = 'Nghiệp vụ bù trừ (không phải TK ngân hàng)';
+    const offOpt = doc.createElement('option');
+    offOpt.value = OFFSET_OPERATION_OPTION.value;
+    offOpt.textContent = OFFSET_OPERATION_OPTION.label;
+    if (normSel === OFFSET_OPERATION_OPTION.value) offOpt.selected = true;
+    offsetGroup.appendChild(offOpt);
+    selectEl.appendChild(offsetGroup);
+  }
+}
 
 const FUND_ACCOUNT_GROUP_CHIPS = Object.freeze([
   { value: 'ALL', label: 'Tất cả TK' },
@@ -747,9 +806,24 @@ function extractPendingPtcNosFromPayload(info = {}) {
 
 function canActorMutateFinanceVouchers(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
-  if (actor.pilotPersonaActive || actor.isPersonaReadOnly === true) return false;
-  if (actor.isFounderViewer === true || actor.isSuperAdmin === true) return false;
-  return actor.canMutateFinanceVouchers === true && actor.isStrictAccountant === true;
+  if (actor.isPersonaReadOnly === true) return false;
+  if (actor.pilotPersonaActive) {
+    const isInteractiveGeneralAcc = Boolean(
+      actor.isPilotInteractiveTest === true
+      && actor.isPersonaReadOnly === false
+      && (actor.pilotPersonaActive === 'accountant' || actor.pilotPersonaActive === 'accountant_general')
+    );
+    if (!isInteractiveGeneralAcc) return false;
+  }
+  if (actor.isFounderViewer === true || actor.isSuperAdmin === true || actor.isCeo === true) return false;
+  if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return false;
+  const sub = String(actor.accountingSubrole || '').trim().toLowerCase();
+  if (sub === 'accountant_tax' || sub === 'accountant_payment') return false;
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  return Boolean(
+    actor.canMutateFinanceVouchers === true
+    && (actor.isStrictAccountant === true || actor.isGeneralAccountant === true || staffId === 'NV005')
+  );
 }
 
 function canActorSeeActualPaid(actor = {}) {
@@ -995,10 +1069,17 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   const canMutate = canActorMutateFinanceVouchers(ctx.actor);
   const canSeeActualPaid = canActorSeeActualPaid(ctx.actor);
   const activeEnv = String(ctx.bootstrap?.config?.activeDataEnv || 'pilot').trim().toLowerCase();
-  const canCreateOutsideVoucher = canActorCreateOutsideVoucherUi(ctx.actor, { dataEnv: activeEnv });
+  const actorStaffId = String(ctx.actor?.staffId || '').trim().toUpperCase();
+  const canCreateOutsideVoucher = Boolean(
+    canActorCreateOutsideVoucherUi(ctx.actor, { dataEnv: activeEnv })
+    || (canMutate && (ctx.actor?.canCreateOutsideVoucher === true || ctx.actor?.isGeneralAccountant === true || actorStaffId === 'NV005'))
+  );
   const canApprovePaymentVoucher = canActorApprovePaymentVoucherUi(ctx.actor);
   const canDisburseApprovedPayment = canActorDisburseApprovedPaymentUi(ctx.actor);
-  const isPersonaReadOnly = Boolean(ctx.actor?.pilotPersonaActive || ctx.actor?.isPersonaReadOnly === true);
+  const isPersonaReadOnly = Boolean(
+    ctx.actor?.isPersonaReadOnly === true
+    || (ctx.actor?.pilotPersonaActive && ctx.actor?.isPilotInteractiveTest !== true)
+  );
   const isRealFounder = !isPersonaReadOnly && Boolean(
     ctx.actor?.isSuperAdmin === true
     || ctx.actor?.isFounderViewer === true
@@ -2185,29 +2266,25 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     const accGrpSel = doc.createElement('select');
     accGrpSel.className = 'ops-select';
     accGrpSel.setAttribute('data-field', 'accountGroup');
-    for (const ag of ACCOUNT_GROUP_OPTIONS) {
-      const o = doc.createElement('option');
-      o.value = ag.value;
-      o.textContent = ag.label;
-      if ((prefill.accountGroup || 'COMPANY_ACCOUNT') === ag.value) o.selected = true;
-      accGrpSel.appendChild(o);
-    }
+    populateGroupedAccountSelect(doc, accGrpSel, {
+      selectedValue: prefill.accountGroup || 'COMPANY_BANK',
+      includeAll: false,
+      includeOffset: true
+    });
     fAccGrp.appendChild(accGrpSel);
     sepGrid.append(fCat, fAccGrp);
     form.appendChild(sepGrid);
 
-    // Second account selector for CQ (toAccountGroup)
+    // Second account selector for CQ (toAccountGroup — 4 real sources ONLY)
     const cqToWrap = el(doc, 'label', 'ops-field');
     cqToWrap.appendChild(el(doc, 'span', 'ops-label', 'Tài khoản đích nhận tiền (Chuyển quỹ CQ) *'));
     const toAccGrpSel = doc.createElement('select');
     toAccGrpSel.className = 'ops-select';
-    for (const ag of ACCOUNT_GROUP_OPTIONS.filter((x) => x.value !== 'SUPPLIER_FUND_OFFSET')) {
-      const o = doc.createElement('option');
-      o.value = ag.value;
-      o.textContent = ag.label;
-      if (ag.value === 'COMPANY_ACCOUNT') o.selected = true;
-      toAccGrpSel.appendChild(o);
-    }
+    populateGroupedAccountSelect(doc, toAccGrpSel, {
+      selectedValue: 'COMPANY_BANK',
+      includeAll: false,
+      includeOffset: false
+    });
     cqToWrap.appendChild(toAccGrpSel);
     form.appendChild(cqToWrap);
 
@@ -4110,7 +4187,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     const previewCard = el(doc, 'section', 'ops-card');
     previewCard.setAttribute('data-multi-code-preview-box', 'true');
     previewCard.append(
-      el(doc, 'h2', 'ops-section-title', 'Xem trước phân bổ nhiều mã (Mục 23.1 · Hỗ trợ :, =, xuống dòng và ;)'),
+      el(doc, 'h2', 'ops-section-title', 'Xem trước phân bổ nhiều mã (Hỗ trợ :, =, xuống dòng và ;)'),
       el(doc, 'p', 'ops-help', 'Kiểm tra tức thời phân bổ nhiều mã đơn (L/W), lọc tự động 30 Mục Thu/Chi theo chiều Báo Có (Thu) / Báo Nợ (Chi) và tách rõ phần tiền dư giữ tại Phiếu thu/chi chờ.')
     );
 
@@ -4428,15 +4505,20 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     sizeSel.className = 'ops-select';
     sizeSel.style.width = 'auto';
     sizeSel.setAttribute('data-server-page-size', 'true');
-    [50, 100, 200].forEach((sz) => {
+    [
+      { value: '10', label: '10 dòng' },
+      { value: '50', label: '50 dòng' },
+      { value: 'all', label: 'Tất cả' }
+    ].forEach((opt) => {
       const o = doc.createElement('option');
-      o.value = String(sz);
-      o.textContent = `${sz} dòng / trang`;
-      if (serverPageState.pageSize === sz) o.selected = true;
+      o.value = opt.value;
+      o.textContent = opt.label;
+      const curStr = serverPageState.pageSize >= 5000 ? 'all' : String(serverPageState.pageSize);
+      if (curStr === opt.value) o.selected = true;
       sizeSel.appendChild(o);
     });
     sizeSel.addEventListener('change', () => {
-      serverPageState.pageSize = Number(sizeSel.value) || 50;
+      serverPageState.pageSize = sizeSel.value === 'all' ? 5000 : (Number(sizeSel.value) || 50);
       loadServerPaginatedReconcile(1);
     });
     pgLeft.append(dirFiltSel, sizeSel);
@@ -4905,15 +4987,14 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       const isFlight = importSubTab === 'flight_ticket_sheet';
 
       const fAccGrp = el(doc, 'label', 'ops-field');
-      fAccGrp.appendChild(el(doc, 'span', 'ops-label', 'Nhóm tài khoản mặc định'));
+      fAccGrp.appendChild(el(doc, 'span', 'ops-label', 'Nguồn tiền ngân hàng mặc định (4 nguồn chuẩn)'));
       const agSel = doc.createElement('select');
       agSel.className = 'ops-select';
-      for (const ag of ACCOUNT_GROUP_OPTIONS) {
-        const o = doc.createElement('option');
-        o.value = ag.value;
-        o.textContent = ag.label;
-        agSel.appendChild(o);
-      }
+      populateGroupedAccountSelect(doc, agSel, {
+        selectedValue: 'COMPANY_BANK',
+        includeAll: false,
+        includeOffset: false
+      });
       fAccGrp.appendChild(agSel);
 
       const fArea = el(doc, 'label', 'ops-field');
@@ -5245,6 +5326,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         shownCount: slicedFunds.shownCount,
         unitLabel: 'phiếu',
         pageSize: slicedFunds.pageSize,
+        options: RECONCILE_PAGE_SIZE_OPTIONS,
         extraClass: 'ops-fin-page-size-bar',
         onPageSizeChange: (nextSize) => {
           pageStates.FUND_LEDGER.setPageSize(nextSize);
@@ -5348,6 +5430,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         shownCount: slicedReview.shownCount,
         unitLabel: 'giao dịch',
         pageSize: slicedReview.pageSize,
+        options: RECONCILE_PAGE_SIZE_OPTIONS,
         extraClass: 'ops-fin-page-size-bar',
         onPageSizeChange: (nextSize) => {
           pageStates.REVIEW_QUEUE.setPageSize(nextSize);
@@ -5774,7 +5857,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
 
     // 3b & 4. T26-M06: Single Compact Collapsible Bar for 'Đối soát 2027' (Tools + Technical Guide, closed by default)
     const extraTabs = [
-      { key: 'RECONCILE_2027', label: 'Đối soát 2027 (Mục 23.1)' },
+      { key: 'RECONCILE_2027', label: 'Đối soát 2027' },
       { key: 'UNALLOCATED', label: `Chưa phân bổ GD (${unallocTxs.length})` },
       { key: 'QR_STAFF_POINTS', label: `Điểm QR nhân sự (${qrStaffPointsData.totals?.qrPointsTotal || 0})` }
     ];
@@ -5870,12 +5953,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       fAg.appendChild(el(doc, 'span', 'ops-label', 'Nguồn / Đích tiền'));
       const agSel = doc.createElement('select');
       agSel.className = 'ops-select';
-      [{ value: 'ALL', label: 'Tất cả tài khoản' }, ...ACCOUNT_GROUP_OPTIONS].forEach((opt) => {
-        const o = doc.createElement('option');
-        o.value = opt.value;
-        o.textContent = opt.label;
-        if (accountGroupFilter === opt.value) o.selected = true;
-        agSel.appendChild(o);
+      populateGroupedAccountSelect(doc, agSel, {
+        selectedValue: accountGroupFilter,
+        includeAll: true,
+        includeOffset: true
       });
       agSel.addEventListener('change', () => { accountGroupFilter = agSel.value; resetAllVisibleLimits(); render(); });
       fAg.appendChild(agSel);
@@ -5914,6 +5995,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           shownCount: slicedPtc.shownCount,
           unitLabel: 'phiếu',
           pageSize: slicedPtc.pageSize,
+          options: RECONCILE_PAGE_SIZE_OPTIONS,
           extraClass: 'ops-fin-page-size-bar',
           onPageSizeChange: (nextSize) => {
             pageStates.PTC.setPageSize(nextSize);
@@ -6053,6 +6135,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           shownCount: sliced.shownCount,
           unitLabel: 'phiếu',
           pageSize: sliced.pageSize,
+          options: RECONCILE_PAGE_SIZE_OPTIONS,
           extraClass: 'ops-fin-page-size-bar',
           onPageSizeChange: (nextSize) => {
             ps.setPageSize(nextSize);
@@ -6226,6 +6309,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
             shownCount: slicedAlloc.shownCount,
             unitLabel: 'giao dịch',
             pageSize: slicedAlloc.pageSize,
+            options: RECONCILE_PAGE_SIZE_OPTIONS,
             extraClass: 'ops-fin-page-size-bar',
             onPageSizeChange: (nextSize) => {
               pageStates.UNALLOCATED.setPageSize(nextSize);
@@ -6291,6 +6375,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           shownCount: slicedCq.shownCount,
           unitLabel: 'phiếu',
           pageSize: slicedCq.pageSize,
+          options: RECONCILE_PAGE_SIZE_OPTIONS,
           extraClass: 'ops-fin-page-size-bar',
           onPageSizeChange: (nextSize) => {
             pageStates.CQ.setPageSize(nextSize);
@@ -6599,6 +6684,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           shownCount: slicedRecv.shownCount,
           unitLabel: 'phiếu',
           pageSize: slicedRecv.pageSize,
+          options: RECONCILE_PAGE_SIZE_OPTIONS,
           extraClass: 'ops-fin-page-size-bar',
           onPageSizeChange: (nextSize) => {
             pageStates.RECEIVABLE.setPageSize(nextSize);
@@ -6725,6 +6811,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           shownCount: slicedPay.shownCount,
           unitLabel: 'phiếu',
           pageSize: slicedPay.pageSize,
+          options: RECONCILE_PAGE_SIZE_OPTIONS,
           extraClass: 'ops-fin-page-size-bar',
           onPageSizeChange: (nextSize) => {
             pageStates.PAYABLE.setPageSize(nextSize);
