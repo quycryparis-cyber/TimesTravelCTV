@@ -520,10 +520,21 @@ export async function transitionSupplierVouchersOnOrderCancelInTx(tx, env, {
     if (!vSnap?.exists || !vSnap.data) continue;
     const vData = { ...vSnap.data, voucherKey: vSnap.data.voucherKey || vk };
     const status = String(vData.status || '').trim().toUpperCase();
+    const issuedOrder = String(vData.issuedToOrderCode || '').trim().toUpperCase();
+    const heldOrder = String(vData.heldByOrderCode || '').trim().toUpperCase();
+    const cancelledFromOrder = String(vData.cancelledFromOrderCode || '').trim().toUpperCase();
 
-    // Idempotent if already in pending refund review
-    if (status === SUPPLIER_VOUCHER_CANCELLED_REVIEW_STATUS) {
+    // Idempotent ONLY if already in pending refund review for THIS SAME order
+    if (status === SUPPLIER_VOUCHER_CANCELLED_REVIEW_STATUS && (!cleanOrderCode || cancelledFromOrder === cleanOrderCode)) {
       transitionedKeys.push(vk);
+      continue;
+    }
+
+    // Ownership + active-lifecycle guard: NEVER hijack a voucher that was restored to AVAILABLE,
+    // forfeited as USED, or re-attached/issued to a DIFFERENT order!
+    const belongsToThisOrder = Boolean(cleanOrderCode && (issuedOrder === cleanOrderCode || heldOrder === cleanOrderCode));
+    const isActiveForCancel = status === SUPPLIER_VOUCHER_STATUSES.HELD_24H || status === SUPPLIER_VOUCHER_STATUSES.ISSUED;
+    if (!belongsToThisOrder || !isActiveForCancel) {
       continue;
     }
 

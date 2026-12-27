@@ -5101,11 +5101,18 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
       computedOrder.ctvVoucherStatus = 'PENDING_REFUND_REVIEW';
     }
 
-    // v6.11.9 ([6.2]): Atomically transition attached Supplier Vouchers on cancelled items
-    // to CANCELLED_PENDING_REFUND_REVIEW ("Đơn đã hủy – Chờ kiểm tra hoàn kho") — NEVER auto-restore to AVAILABLE!
+    // v6.11.9 ([6.2]): Atomically transition attached Supplier Vouchers ONLY on items newly
+    // transitioning into CANCELLED in this transaction — NEVER touch vouchers from previously
+    // cancelled items that may already have been restored & re-attached to another order!
+    const prevCancelledItemIdSet = new Set(
+      (Array.isArray(items) ? items : [])
+        .filter((it) => it && it.itemStatus === OPS_ITEM_STATUSES.CANCELLED)
+        .map((it) => it.itemId)
+    );
     const cancelledItemsForSupplierVouchers = nextItems.filter((it) => (
       it
       && it.itemStatus === OPS_ITEM_STATUSES.CANCELLED
+      && !prevCancelledItemIdSet.has(it.itemId)
       && (requestedItemIds.length === 0 || targetIdSet.has(it.itemId))
     ));
     const supplierVoucherCancelTransition = await transitionSupplierVouchersOnOrderCancelInTx(tx, env, {
@@ -5115,7 +5122,7 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
       reason: reason || refundNote || '',
       nowIso
     });
-    if (supplierVoucherCancelTransition?.hasSupplierVouchers) {
+    if (supplierVoucherCancelTransition?.hasSupplierVouchers && supplierVoucherCancelTransition.transitionedKeys.length > 0) {
       computedOrder.supplierVoucherRefundReviewStatus = supplierVoucherCancelTransition.status;
       computedOrder.supplierVoucherRefundReviewLabel = supplierVoucherCancelTransition.statusLabel;
       computedOrder.supplierVoucherCancelledKeys = supplierVoucherCancelTransition.transitionedKeys;

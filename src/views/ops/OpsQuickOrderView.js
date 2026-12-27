@@ -2103,29 +2103,33 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       chip.type = 'button';
       chip.setAttribute('data-catalog-product-pick', pName);
       chip.addEventListener('click', () => {
+        const rawSell = prod?.defaultSellVnd ?? prod?.defaultSell ?? prod?.unitSell;
+        const rawNet = prod?.defaultNetVnd ?? prod?.defaultNet ?? prod?.unitNet;
+        const hasValidSell = rawSell !== undefined && rawSell !== null && rawSell !== '' && Number(rawSell) > 0;
+        const hasValidNet = rawNet !== undefined && rawNet !== null && rawNet !== '' && Number.isFinite(Number(rawNet));
         if (state.orderType === 'BOOKING') {
           if (state.roomLines[0]) {
             state.roomLines[0].roomName = pName;
             state.roomName = pName;
-            if (Number(prod?.defaultSell || prod?.unitSell) > 0) {
-              state.roomLines[0].unitSell = Math.round(Number(prod.defaultSell || prod.unitSell));
+            if (hasValidSell) {
+              state.roomLines[0].unitSell = Math.round(Number(rawSell));
               state.roomLines[0].sellSource = 'manual';
               state.roomLines[0].manualSellOverride = true;
             }
-            if (Number.isFinite(Number(prod?.defaultNet ?? prod?.unitNet)) && prod?.defaultNet !== null && prod?.defaultNet !== '') {
-              state.roomLines[0].unitNet = Math.max(0, Math.round(Number(prod.defaultNet ?? prod.unitNet)));
+            if (hasValidNet) {
+              state.roomLines[0].unitNet = Math.max(0, Math.round(Number(rawNet)));
             }
             renderHotelRoomLines();
           }
         } else {
           state.roomName = pName;
           nonHotelDescInput.value = pName;
-          if (Number(prod?.defaultSell || prod?.unitSell) > 0) {
-            state.nonHotelSell = Math.round(Number(prod.defaultSell || prod.unitSell));
+          if (hasValidSell) {
+            state.nonHotelSell = Math.round(Number(rawSell));
             nonHotelSellInput.value = formatVndNumberDots(state.nonHotelSell);
           }
-          if (Number.isFinite(Number(prod?.defaultNet ?? prod?.unitNet)) && prod?.defaultNet !== null && prod?.defaultNet !== '') {
-            state.nonHotelNet = Math.max(0, Math.round(Number(prod.defaultNet ?? prod.unitNet)));
+          if (hasValidNet) {
+            state.nonHotelNet = Math.max(0, Math.round(Number(rawNet)));
             nonHotelNetInput.value = formatVndNumberDots(state.nonHotelNet);
           }
           syncFinancialUi();

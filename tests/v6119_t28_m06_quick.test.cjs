@@ -469,3 +469,40 @@ test('v6.11.9 [Q6] [6.2] "+ Voucher NCC" hidden without AVAILABLE stock; multi-s
     await m.cleanup();
   }
 });
+
+test('v6.11.9 [Q7] Catalog sub-product quick-pick populates defaultSellVnd & defaultNetVnd from ops-suppliers API', async () => {
+  const supEmptyInline = { ...SUP_NO_VOUCHER, catalogProducts: [] };
+  const m = await mountQuickV10({
+    suppliers: [supEmptyInline],
+    params: {
+      orderType: 'BOOKING',
+      serviceType: 'hotel',
+      supplier: supEmptyInline,
+      supplierCode: 'KS_SHILLA',
+      supplierName: 'Shilla Monogram Đà Nẵng',
+      checkIn: '2026-12-29',
+      checkOut: '2026-12-31'
+    },
+    clientOverrides: {
+      listSupplierProducts: async () => ({
+        ok: true,
+        products: [
+          {
+            productId: 'PRD01',
+            name: 'Ocean Suite V10',
+            defaultSellVnd: 5200000,
+            defaultNetVnd: 4600000
+          }
+        ]
+      })
+    }
+  });
+  try {
+    await waitFor(() => Boolean(m.q('[data-catalog-product-pick="Ocean Suite V10"]')), { label: 'catalog chip' });
+    m.click(m.q('[data-catalog-product-pick="Ocean Suite V10"]'));
+    assert.equal(m.q('[data-field="unitSell"]').value, '5.200.000');
+    assert.equal(m.q('[data-field="unitNet"]').value, '4.600.000');
+  } finally {
+    await m.cleanup();
+  }
+});

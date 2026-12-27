@@ -702,3 +702,102 @@ test('v6.11.9 [T28-M06 (e) & (f)] Email NCC vs Email Khách isolation, ISSUED lo
   assert.equal(accForfeit.body.nextStatus, 'USED');
   assert.equal(plat.getDoc('ops_supplier_commits/SVCH__KS0001__A12').status, 'USED');
 });
+
+test('v6.11.9 [T28-M06 (g)] Partial cancel -> restore -> reattach to Order B -> full cancel Order A MUST NOT hijack Order B voucher', async () => {
+  const { ordersMod, suppliersMod, plat, tokens, call } = await setupFullContext();
+
+  for (const code of ['V001', 'V002']) {
+    plat.setDoc(`ops_supplier_commits/SVCH__KS0001__${code}`, {
+      voucherKey: `SVCH__KS0001__${code}`,
+      recordKind: 'SUPPLIER_VOUCHER_ITEM',
+      dataEnv: 'pilot',
+      supplierId: 'KS0001',
+      supplierCode: 'KS0001',
+      supplierName: 'Sheraton Grand Đà Nẵng',
+      voucherCode: code,
+      status: 'AVAILABLE',
+      purchasePriceVnd: 2000000
+    });
+  }
+
+  // Order A has Item 1 (V001) + Item 2 (V002)
+  const orderARes = await call(ordersMod, ORDERS_URL, tokens.sales1, {
+    action: 'create_detailed',
+    order: { guestRepName: 'Khách Đơn A' },
+    items: [
+      {
+        serviceType: 'hotel',
+        supplierCode: 'KS0001',
+        checkIn: '2026-12-29',
+        checkOut: '2026-12-30',
+        sellingAmount: 5000000,
+        roomLines: [{ roomName: 'Deluxe 1', qty: 1, nights: 1, unitNet: 4000000 }],
+        supplierVouchers: ['V001']
+      },
+      {
+        serviceType: 'hotel',
+        supplierCode: 'KS0001',
+        checkIn: '2026-12-29',
+        checkOut: '2026-12-30',
+        sellingAmount: 5000000,
+        roomLines: [{ roomName: 'Deluxe 2', qty: 1, nights: 1, unitNet: 4000000 }],
+        supplierVouchers: ['V002']
+      }
+    ]
+  });
+  assert.equal(orderARes.status, 201);
+  const orderACode = orderARes.body.orderCode;
+  const item1Id = orderARes.body.items[0].itemId;
+
+  // 1. Partial cancel Item 1 -> ONLY V001 moves to CANCELLED_PENDING_REFUND_REVIEW; V002 stays HELD_24H on Order A
+  const partialCancel = await call(ordersMod, ORDERS_URL, tokens.accountant, {
+    action: 'confirm_cancel',
+    orderCode: orderACode,
+    itemIds: [item1Id],
+    reason: 'Hủy bớt 1 phòng'
+  });
+  assert.equal(partialCancel.status, 200);
+  assert.equal(plat.getDoc('ops_supplier_commits/SVCH__KS0001__V001').status, 'CANCELLED_PENDING_REFUND_REVIEW');
+  assert.equal(plat.getDoc('ops_supplier_commits/SVCH__KS0001__V002').status, 'HELD_24H');
+
+  // 2. Accountant restores V001 to AVAILABLE
+  const restoreRes = await call(suppliersMod, SUPPLIERS_URL, tokens.accountant, {
+    action: 'review_cancelled_supplier_voucher',
+    voucherKey: 'SVCH__KS0001__V001',
+    decision: 'restore_to_stock',
+    note: 'NCC hoàn V001'
+  });
+  assert.equal(restoreRes.status, 200);
+  assert.equal(plat.getDoc('ops_supplier_commits/SVCH__KS0001__V001').status, 'AVAILABLE');
+
+  // 3. Sales 2 attaches V001 to Order B
+  const orderBRes = await call(ordersMod, ORDERS_URL, tokens.sales2, {
+    action: 'create_quick',
+    order: { guestRepName: 'Khách Đơn B', totalReceivable: 5000000 },
+    item: {
+      serviceType: 'hotel',
+      supplierCode: 'KS0001',
+      checkIn: '2026-12-30',
+      checkOut: '2026-12-31',
+      sellingAmount: 5000000,
+      roomLines: [{ roomName: 'Deluxe B', qty: 1, nights: 1, unitNet: 4000000 }],
+      supplierVouchers: ['V001']
+    }
+  });
+  assert.equal(orderBRes.status, 201);
+  const orderBCode = orderBRes.body.orderCode;
+  assert.equal(plat.getDoc('ops_supplier_commits/SVCH__KS0001__V001').status, 'HELD_24H');
+  assert.equal(plat.getDoc('ops_supplier_commits/SVCH__KS0001__V001').heldByOrderCode, orderBCode);
+
+  // 4. Full cancel Order A -> V002 moves to CANCELLED_PENDING_REFUND_REVIEW, while V001 STAYS HELD_24H on Order B!
+  const fullCancelA = await call(ordersMod, ORDERS_URL, tokens.accountant, {
+    action: 'confirm_cancel',
+    orderCode: orderACode,
+    reason: 'Hủy nốt đơn A'
+  });
+  assert.equal(fullCancelA.status, 200);
+  assert.equal(plat.getDoc('ops_supplier_commits/SVCH__KS0001__V002').status, 'CANCELLED_PENDING_REFUND_REVIEW');
+  assert.equal(plat.getDoc('ops_supplier_commits/SVCH__KS0001__V002').cancelledFromOrderCode, orderACode);
+  assert.equal(plat.getDoc('ops_supplier_commits/SVCH__KS0001__V001').status, 'HELD_24H', 'V001 belongs to Order B and MUST NOT be hijacked');
+  assert.equal(plat.getDoc('ops_supplier_commits/SVCH__KS0001__V001').heldByOrderCode, orderBCode);
+});
