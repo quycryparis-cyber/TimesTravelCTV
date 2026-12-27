@@ -665,7 +665,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     && !isActiveNv005
     && !isFastInactive
     && perms.revokeCeo !== true
-    && (email === CEO_EMAIL || (staffIdUpper === CEO_STAFF_ID && staffRole !== 'founder'))
+    && (email === CEO_EMAIL || (staffIdUpper === CEO_STAFF_ID && !['founder', 'product', 'ops_product', 'operator', 'ops_operator'].includes(staffRole)))
   );
   const isExplicitNonAccountantRole = ['manager', 'ops_manager', 'agm', 'director', 'founder', 'team_lead', 'ceo'].includes(staffRole);
   if (isActiveNv005 && isExplicitNonAccountantRole) {

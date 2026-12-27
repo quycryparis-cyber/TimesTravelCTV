@@ -1046,9 +1046,11 @@ test('v6.8.43 VAT [8/8]: OpsOrderListView renders white bordered vs red VAT badg
   await tick(60);
 
   const taxHeaders = Array.from(hostTax.querySelectorAll('table thead th')).map((th) => th.textContent.trim());
-  assert.ok(taxHeaders.includes('Phải thu'), 'NV006 must see Phải thu');
-  assert.ok(taxHeaders.includes('Đã thu'), 'NV006 must see Đã thu');
+  const taxBodyText = hostTax.querySelector('table tbody')?.textContent || '';
+  assert.ok(taxHeaders.includes('Phải thu') || (taxHeaders.includes('Thu khách') && taxBodyText.includes('Phải thu')), 'NV006 must see Phải thu');
+  assert.ok(taxHeaders.includes('Đã thu') || (taxHeaders.includes('Thu khách') && taxBodyText.includes('Đã thu')), 'NV006 must see Đã thu');
   assert.equal(taxHeaders.includes('Tổng chi'), false, 'NV006 must NOT see Tổng chi (NET)');
+  assert.equal(taxHeaders.includes('Chi NCC'), false, 'NV006 must NOT see Chi NCC (NET)');
   assert.equal(taxHeaders.includes('Đã chi'), false, 'NV006 must NOT see Đã chi (Thực chi)');
   assert.equal(taxHeaders.includes('Lợi nhuận'), false, 'NV006 must NOT see Lợi nhuận');
   assert.equal(hostTax.querySelectorAll('[data-comm-status]').length, 0, 'NV006 must NOT see commission badges');
@@ -1063,7 +1065,7 @@ test('v6.8.43 VAT [8/8]: OpsOrderListView renders white bordered vs red VAT badg
   assert.ok(redBadge && redBadge.textContent === 'VAT', 'Issued VAT order with real invoiceNumber must show red VAT badge');
   hTax.destroy();
 
-  // 8b. Render as NV007 Payment Accountant
+  // 8b. Render as NV007 Payment Accountant (T29-M04 M04-04 7-column 1316px layout)
   resetOpsOrderListState();
   const hostPay = doc.createElement('div');
   doc.body.appendChild(hostPay);
@@ -1083,10 +1085,10 @@ test('v6.8.43 VAT [8/8]: OpsOrderListView renders white bordered vs red VAT badg
   await tick(60);
 
   const payHeaders = Array.from(hostPay.querySelectorAll('table thead th')).map((th) => th.textContent.trim());
-  assert.ok(payHeaders.includes('Phải thu'), 'NV007 must see Phải thu');
-  assert.ok(payHeaders.includes('Đã thu'), 'NV007 must see Đã thu');
-  assert.ok(payHeaders.includes('Phải trả NCC') || payHeaders.includes('Tổng chi'), 'NV007 must see Phải trả NCC / Tổng chi');
-  assert.ok(payHeaders.includes('Đã chi'), 'NV007 must see Đã chi (Thực chi)');
+  const payBodyText = hostPay.querySelector('table tbody')?.textContent || '';
+  assert.ok(payHeaders.includes('Thu khách') && payBodyText.includes('Phải thu') && payBodyText.includes('Đã thu'), 'NV007 must see Thu khách (Phải thu & Đã thu)');
+  assert.ok(payHeaders.includes('Chi NCC') && payBodyText.includes('Phải chi') && payBodyText.includes('Đã chi'), 'NV007 must see Chi NCC (Phải chi & Đã chi)');
+  assert.ok(payHeaders.includes('Hạn thanh toán'), 'NV007 must see Hạn thanh toán');
   assert.equal(payHeaders.includes('Lợi nhuận'), false, 'NV007 must NOT see Lợi nhuận');
   assert.equal(hostPay.querySelectorAll('[data-comm-status]').length, 0, 'NV007 must NOT see commission badges');
   assert.equal(hostPay.querySelectorAll('.tt-ol-net-warn-chip').length, 0, 'NV007 must NOT see Thiếu NET chip');
