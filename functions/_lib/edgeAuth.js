@@ -5,9 +5,25 @@
 
 export const PROD_ORIGIN = 'https://ctv.timestravel.vn';
 export const PILOT_PERSONA_HEADER = 'X-TT-Pilot-Persona';
+export const PILOT_TEST_MODE_HEADER = 'X-TT-Pilot-Test-Mode';
+export const PILOT_TEST_MODES = Object.freeze({
+  PREVIEW: 'preview',
+  INTERACTIVE: 'interactive'
+});
+export const PILOT_TEST_7_ROLES = Object.freeze([
+  'founder',
+  'ceo',
+  'accountant_general',
+  'accountant_payment',
+  'accountant_tax',
+  'sales',
+  'ctv'
+]);
 export const ALLOWED_PILOT_PERSONAS = Object.freeze([
   'founder',
+  'ceo',
   'accountant',
+  'accountant_general',
   'accountant_tax',
   'accountant_payment',
   'manager',
@@ -16,10 +32,17 @@ export const ALLOWED_PILOT_PERSONAS = Object.freeze([
   'sales',
   'ctv'
 ]);
-export const DEFAULT_CORS_ALLOW_HEADERS = 'Content-Type, Authorization, X-TT-Pilot-Persona';
+export const DEFAULT_CORS_ALLOW_HEADERS = 'Content-Type, Authorization, X-TT-Pilot-Persona, X-TT-Pilot-Test-Mode';
 
 export function normalizePilotPersona(raw) {
   return String(raw || '').trim().toLowerCase();
+}
+
+export function normalizePilotTestMode(raw) {
+  const norm = String(raw || '').trim().toLowerCase();
+  if (norm === PILOT_TEST_MODES.INTERACTIVE) return PILOT_TEST_MODES.INTERACTIVE;
+  if (norm === PILOT_TEST_MODES.PREVIEW) return PILOT_TEST_MODES.PREVIEW;
+  return norm;
 }
 
 export function isAllowedPilotPersona(raw) {
@@ -30,6 +53,11 @@ export function isAllowedPilotPersona(raw) {
 export function readPilotPersonaHeader(request) {
   if (!request || typeof request.headers?.get !== 'function') return '';
   return normalizePilotPersona(request.headers.get(PILOT_PERSONA_HEADER) || '');
+}
+
+export function readPilotTestModeHeader(request) {
+  if (!request || typeof request.headers?.get !== 'function') return '';
+  return normalizePilotTestMode(request.headers.get(PILOT_TEST_MODE_HEADER) || '');
 }
 
 export function buildStandardCorsHeaders(origin, methods = 'GET, POST, OPTIONS') {

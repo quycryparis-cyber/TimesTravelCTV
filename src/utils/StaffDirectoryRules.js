@@ -170,17 +170,38 @@ export function normalizeVerifiedPhone(rawPhone, nameKey = '') {
   };
 }
 
-export function normalizeDirectoryEmail(rawEmail, nameKey = '') {
+export const VERIFIED_WORK_GMAIL_EMAILS = new Set([
+  'dieuhanh.timestravel@gmail.com',
+  'timestravelvietnam@gmail.com',
+  'sales1timestravelhn@gmail.com'
+]);
+
+export function isVerifiedBusinessContactEmail(email = '', { allowExplicitVerified = false } = {}) {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) return false;
+  if (clean.endsWith('@timestravel.vn')) return true;
+  if (VERIFIED_WORK_GMAIL_EMAILS.has(clean)) return true;
+  return Boolean(allowExplicitVerified && !clean.endsWith('@gmail.com'));
+}
+
+export function normalizeDirectoryEmail(rawEmail, nameKey = '', opts = {}) {
   const override = VERIFIED_DIRECTORY_OVERRIDES_BY_NAME[nameKey];
   if (override && Object.prototype.hasOwnProperty.call(override, 'email')) {
     return String(override.email || '').trim().toLowerCase();
   }
   const src = String(rawEmail || '').trim();
   if (!src) return '';
+  const loginEmailNorm = String(opts?.loginEmail || '').trim().toLowerCase();
+  const allowVerifiedNonCompany = opts?.verified === true || opts?.allowExplicitVerified === true;
   const candidates = src
     .split(/[\r\n,;\s|]+/)
     .map((s) => s.trim().toLowerCase())
-    .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s));
+    .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s))
+    .filter((s) => {
+      // Never leak personal loginEmail as public business email unless it is an official verified work address
+      if (loginEmailNorm && s === loginEmailNorm && !isVerifiedBusinessContactEmail(s)) return false;
+      return isVerifiedBusinessContactEmail(s, { allowExplicitVerified: allowVerifiedNonCompany });
+    });
   if (!candidates.length) return '';
   const companyFirst = candidates.find((e) => e.endsWith('@timestravel.vn'));
   return companyFirst || candidates[0];
@@ -188,9 +209,11 @@ export function normalizeDirectoryEmail(rawEmail, nameKey = '') {
 
 export function extractBranchShort(branchRaw = '', branchCodeRaw = '') {
   const f = foldViName(`${branchRaw} ${branchCodeRaw}`);
+  if (f.includes('tru so') || f === 'hq' || f === 'ho' || f === 'head office') return 'Trụ sở';
   if (f.includes('da nang') || f.includes('vpdn') || f === 'dn') return 'Đà Nẵng';
   if (f.includes('ha noi') || f.includes('vphn') || f === 'hn') return 'Hà Nội';
-  if (f.includes('phu tho') || f.includes('vppt') || f.includes('tru so') || f === 'hq') return 'Phú Thọ';
+  if (f.includes('phu tho') || f.includes('vppt') || f === 'pt') return 'Phú Thọ';
+  if (f.includes('ho chi minh') || f.includes('vphcm') || f === 'hcm') return 'Hồ Chí Minh';
   if (f.includes('online')) return 'Online';
   return String(branchRaw || '').replace(/^VP\s+/i, '').trim();
 }
@@ -202,13 +225,15 @@ export function cleanStaffDisplayName(rawName = '') {
     .trim();
 }
 
-export function normalizePublicStaffRole(rawRole = '', branchShort = '', nameKey = '') {
-  const override = VERIFIED_DIRECTORY_OVERRIDES_BY_NAME[nameKey];
-  if (override && override.roleDisplay) {
-    return override.roleDisplay;
-  }
+export function normalizePublicStaffRole(rawRole = '', branchShort = '', nameKey = '', opts = {}) {
   const clean = String(rawRole || '').replace(/\s+/g, ' ').trim();
   const folded = foldViName(clean);
+  const override = VERIFIED_DIRECTORY_OVERRIDES_BY_NAME[nameKey];
+  const preferSheetRole = opts?.preferSheetRole === true && Boolean(clean)
+    && !folded.includes('thu viec') && !folded.includes('probation') && !folded.includes('thuc tap');
+  if (!preferSheetRole && override && override.roleDisplay) {
+    return override.roleDisplay;
+  }
   // [4.2] Never expose "thử việc" on Web; show "Sales · [Văn phòng]" for active probationary Sales
   if (folded.includes('thu viec') || folded.includes('probation') || folded.includes('thuc tap')) {
     return branchShort ? `Sales · ${branchShort}` : 'Sales';
@@ -226,7 +251,8 @@ export function normalizePublicStaffRole(rawRole = '', branchShort = '', nameKey
   if (/^tour\s*operator$/i.test(clean)) {
     return branchShort ? `Tour Operator · ${branchShort}` : 'Tour Operator';
   }
-  return clean || (branchShort ? `Sales · ${branchShort}` : 'Nhân sự');
+  // T29-M07: NEVER fallback empty role to "Sales · Phú Thọ" or "Sales · [branch]"!
+  return clean || 'Nhân sự';
 }
 
 export function isStaffActiveForPublicDirectory(entry = {}) {
@@ -297,20 +323,35 @@ export function normalizeSingleDirectoryContact(entry = {}) {
   const rawName = cleanStaffDisplayName(entry.name || entry.fullName || entry.staffName || '');
   const nameKey = foldViName(rawName);
   const override = VERIFIED_DIRECTORY_OVERRIDES_BY_NAME[nameKey] || null;
-  const branchShort = override?.branchShort || extractBranchShort(entry.branch || entry.office || '', entry.branchCode || '');
-  const roleDisplay = normalizePublicStaffRole(entry.role || entry.position || entry.title || '', branchShort, nameKey);
+  const fromPhanQuyen = entry.fromPhanQuyen === true || String(entry.sourceTab || '').trim().toUpperCase() === 'PHÂN QUYỀN';
+  const parsedBranchShort = extractBranchShort(entry.branch || entry.office || '', entry.branchCode || '');
+  const branchShort = (fromPhanQuyen && parsedBranchShort)
+    ? parsedBranchShort
+    : (override?.branchShort || parsedBranchShort);
+  const roleDisplay = normalizePublicStaffRole(
+    entry.role || entry.position || entry.title || '',
+    branchShort,
+    nameKey,
+    { preferSheetRole: fromPhanQuyen }
+  );
   const phoneNorm = normalizeVerifiedPhone(entry.phone || entry.zaloPhone || entry.sdt || '', nameKey);
   const zaloDigits = override?.phoneRaw
     ? override.phoneRaw
     : (normalizeVerifiedPhone(entry.zaloPhone || entry.phone || entry.sdt || '', nameKey).raw || phoneNorm.raw);
   const email = normalizeDirectoryEmail(
-    entry.companyEmail || entry.email || entry.workEmail || '',
-    nameKey
+    entry.verifiedWorkEmail || entry.companyEmail || entry.workEmail || entry.email || '',
+    nameKey,
+    {
+      loginEmail: entry.loginEmail || '',
+      verified: entry.workEmailVerified === true || Boolean(entry.verifiedWorkEmail)
+    }
   );
   const groupKey = classifyDirectoryGroup({ ...entry, name: rawName, roleDisplay });
   const groupMeta = DIRECTORY_GROUP_ORDER.find((g) => g.key === groupKey) || DIRECTORY_GROUP_ORDER[1];
   const staffId = String(override?.staffId || entry.staffId || entry.maNv || '').trim().toUpperCase();
   const zaloUrl = buildZaloHref(zaloDigits, entry.zaloUrl || '');
+  const formattedBranch = entry.branch
+    || (branchShort ? (branchShort === 'Trụ sở' || branchShort === 'Online' ? branchShort : `VP ${branchShort}`) : '');
 
   return {
     ...entry,
@@ -319,7 +360,7 @@ export function normalizeSingleDirectoryContact(entry = {}) {
     nameKey,
     role: roleDisplay,
     roleDisplay,
-    branch: entry.branch || (branchShort ? `VP ${branchShort}` : ''),
+    branch: formattedBranch,
     branchShort,
     groupKey,
     groupLabel: groupMeta.label,

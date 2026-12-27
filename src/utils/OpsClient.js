@@ -12,6 +12,17 @@ export const OPS_UI_EVENTS = Object.freeze({
 });
 
 const PILOT_PERSONA_STORAGE_KEY = 'tt_ops_pilot_persona';
+const PILOT_TEST_MODE_STORAGE_KEY = 'tt_ops_pilot_test_mode';
+
+export const PILOT_TEST_7_ROLES = Object.freeze([
+  Object.freeze({ key: 'founder', label: 'Founder', staffId: 'NV001', role: 'founder' }),
+  Object.freeze({ key: 'ceo', label: 'CEO', staffId: 'NV002', role: 'ceo' }),
+  Object.freeze({ key: 'accountant_general', label: 'KT tổng hợp', staffId: 'NV005', role: 'accountant_general' }),
+  Object.freeze({ key: 'accountant_payment', label: 'KT thanh toán', staffId: 'NV007', role: 'accountant_payment' }),
+  Object.freeze({ key: 'accountant_tax', label: 'KT thuế', staffId: 'NV006', role: 'accountant_tax' }),
+  Object.freeze({ key: 'sales', label: 'Sales', staffId: '', role: 'sales' }),
+  Object.freeze({ key: 'ctv', label: 'CTV', staffId: '', role: 'ctv' })
+]);
 
 export function getPilotPersona() {
   try {
@@ -21,20 +32,70 @@ export function getPilotPersona() {
   }
 }
 
-export function setPilotPersona(persona = '') {
-  const clean = String(persona || '').trim().toLowerCase();
+export function getPilotTestMode() {
+  try {
+    const raw = String(globalThis?.sessionStorage?.getItem(PILOT_TEST_MODE_STORAGE_KEY) || '').trim().toLowerCase();
+    return raw === 'interactive' ? 'interactive' : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+export function setPilotTestMode(mode = '') {
+  const clean = String(mode || '').trim().toLowerCase() === 'interactive' ? 'interactive' : '';
   try {
     if (globalThis?.sessionStorage) {
-      if (clean) globalThis.sessionStorage.setItem(PILOT_PERSONA_STORAGE_KEY, clean);
-      else globalThis.sessionStorage.removeItem(PILOT_PERSONA_STORAGE_KEY);
+      if (clean) globalThis.sessionStorage.setItem(PILOT_TEST_MODE_STORAGE_KEY, clean);
+      else globalThis.sessionStorage.removeItem(PILOT_TEST_MODE_STORAGE_KEY);
     }
   } catch (_) {}
   try {
     if (globalThis?.window && typeof globalThis.window.dispatchEvent === 'function' && typeof globalThis.window.CustomEvent === 'function') {
-      globalThis.window.dispatchEvent(new globalThis.window.CustomEvent(OPS_UI_EVENTS.PILOT_PERSONA_CHANGED, { detail: { persona: clean } }));
+      globalThis.window.dispatchEvent(new globalThis.window.CustomEvent(OPS_UI_EVENTS.PILOT_PERSONA_CHANGED, {
+        detail: { persona: getPilotPersona(), testMode: clean }
+      }));
     }
   } catch (_) {}
   return clean;
+}
+
+export function setPilotPersona(persona = '', { testMode = undefined } = {}) {
+  const clean = String(persona || '').trim().toLowerCase();
+  try {
+    if (globalThis?.sessionStorage) {
+      if (clean) {
+        globalThis.sessionStorage.setItem(PILOT_PERSONA_STORAGE_KEY, clean);
+        if (testMode !== undefined) {
+          const cleanMode = String(testMode || '').trim().toLowerCase() === 'interactive' ? 'interactive' : '';
+          if (cleanMode) globalThis.sessionStorage.setItem(PILOT_TEST_MODE_STORAGE_KEY, cleanMode);
+          else globalThis.sessionStorage.removeItem(PILOT_TEST_MODE_STORAGE_KEY);
+        }
+      } else {
+        globalThis.sessionStorage.removeItem(PILOT_PERSONA_STORAGE_KEY);
+        globalThis.sessionStorage.removeItem(PILOT_TEST_MODE_STORAGE_KEY);
+      }
+    }
+  } catch (_) {}
+  try {
+    if (globalThis?.window && typeof globalThis.window.dispatchEvent === 'function' && typeof globalThis.window.CustomEvent === 'function') {
+      globalThis.window.dispatchEvent(new globalThis.window.CustomEvent(OPS_UI_EVENTS.PILOT_PERSONA_CHANGED, {
+        detail: { persona: clean, testMode: getPilotTestMode() }
+      }));
+    }
+  } catch (_) {}
+  return clean;
+}
+
+function attachPilotHeaders(headers = {}) {
+  const activePersona = getPilotPersona();
+  if (activePersona) {
+    headers['X-TT-Pilot-Persona'] = activePersona;
+    const testMode = getPilotTestMode();
+    if (testMode === 'interactive') {
+      headers['X-TT-Pilot-Test-Mode'] = 'interactive';
+    }
+  }
+  return headers;
 }
 
 export const OPS_STYLESHEET_URLS = Object.freeze([
@@ -352,11 +413,7 @@ export class OpsClient {
       const qStr = qs.toString();
       if (qStr) url += `?${qStr}`;
     }
-    const headers = { Authorization: `Bearer ${token}` };
-    const activePersona = getPilotPersona();
-    if (activePersona) {
-      headers['X-TT-Pilot-Persona'] = activePersona;
-    }
+    const headers = attachPilotHeaders({ Authorization: `Bearer ${token}` });
     const init = { method, headers, credentials: 'omit', cache: 'no-store' };
     if (body !== null && method !== 'GET') {
       headers['Content-Type'] = 'application/json';
@@ -482,9 +539,7 @@ export class OpsClient {
     const token = await this.getToken();
     if (!token) return [];
     const url = `${this.baseUrl}/api/catalog-edge?type=index`;
-    const headers = { Authorization: `Bearer ${token}` };
-    const activePersona = getPilotPersona();
-    if (activePersona) headers['X-TT-Pilot-Persona'] = activePersona;
+    const headers = attachPilotHeaders({ Authorization: `Bearer ${token}` });
     const res = await this.transport(url, {
       method: 'GET',
       headers,
@@ -504,9 +559,7 @@ export class OpsClient {
     const token = await this.getToken();
     if (!token) return null;
     const url = `${this.baseUrl}/api/catalog-edge?type=hotel_full&id=${encodeURIComponent(cleanId)}`;
-    const headers = { Authorization: `Bearer ${token}` };
-    const activePersona = getPilotPersona();
-    if (activePersona) headers['X-TT-Pilot-Persona'] = activePersona;
+    const headers = attachPilotHeaders({ Authorization: `Bearer ${token}` });
     const res = await this.transport(url, {
       method: 'GET',
       headers,
@@ -658,9 +711,7 @@ export class OpsClient {
     const token = await this.getToken();
     if (!token) throw Object.assign(new Error('AUTH_REQUIRED'), { status: 401 });
     const url = `${this.baseUrl}/api/ops-media?orderCode=${encodeURIComponent(orderCode)}&fileId=${encodeURIComponent(fileId)}`;
-    const headers = { Authorization: `Bearer ${token}` };
-    const activePersona = getPilotPersona();
-    if (activePersona) headers['X-TT-Pilot-Persona'] = activePersona;
+    const headers = attachPilotHeaders({ Authorization: `Bearer ${token}` });
     const res = await this.transport(url, { method: 'GET', headers, credentials: 'omit', cache: 'no-store' });
     if (!res.ok) throw Object.assign(new Error(`UNC_FETCH_${res.status}`), { status: res.status });
     const blob = await res.blob();
@@ -1302,6 +1353,68 @@ export class OpsClient {
     return this._request('/api/ops-customers', {
       method: 'POST',
       body: { action: 'crm_founder_merge_claim', ...p }
+    });
+  }
+
+  // v6.11.11 (Thẻ 29 Đợt 1 — Wave 0 Frozen Client Contracts for w1-staff-dir, w2-orders-kttt, w3-finance-ceo)
+  previewPhanQuyen66(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-staff', {
+      method: 'POST',
+      body: { action: 'preview_phan_quyen_66', ...p }
+    });
+  }
+  applyPhanQuyenLive(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-staff', {
+      method: 'POST',
+      body: { action: 'apply_phan_quyen_live', ...p }
+    });
+  }
+  syncDirectoryFromSheets(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-staff', {
+      method: 'POST',
+      body: { action: 'sync_public_directory_from_sheets', ...p }
+    });
+  }
+  normalizeOrderBranchHq(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-orders', {
+      method: 'POST',
+      body: { action: 'normalize_order_branch_hq', dryRun: p.dryRun !== false, ...p }
+    });
+  }
+  savePaymentSchedule(orderCodeOrPayload = {}, payload = {}) {
+    if (orderCodeOrPayload && typeof orderCodeOrPayload === 'object') {
+      const p = { ...orderCodeOrPayload };
+      return this._request('/api/ops-orders', {
+        method: 'POST',
+        body: { action: 'save_payment_schedule', ...p }
+      });
+    }
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-orders', {
+      method: 'POST',
+      body: { action: 'save_payment_schedule', orderCode: orderCodeOrPayload, ...p }
+    });
+  }
+  proposeCreditOffset(payload = {}) {
+    return this.proposeSupplierCreditOffset(payload);
+  }
+  getReserveFund2027(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-reports', {
+      method: 'POST',
+      body: { action: 'reserve_fund_2027', ...f }
+    });
+  }
+  importDebitStatementAutoPc(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `dbpc_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-reconcile', {
+      method: 'POST',
+      body: { action: 'import_debit_auto_pc', ...p, clientRequestId }
     });
   }
 }

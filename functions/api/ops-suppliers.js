@@ -17,6 +17,7 @@
  *   - Never matches or deduplicates suppliers by name or sheet row index
  */
 import {
+  DEFAULT_CORS_ALLOW_HEADERS,
   getCachedGoogleSaAccessToken,
   isAllowedOrigin,
   isForbiddenTargetSheetId,
@@ -31,6 +32,8 @@ import {
   COMMIT_POOL_SETTLEMENT_OUTCOMES,
   COMMIT_POOL_SHEET_PLAN_B,
   FORBIDDEN_PRICE_SHEET_SHA256,
+  LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL,
+  LAN_ANH_STAFF_ID,
   NGUON_HANG_4TABS_SYNC_SPEC,
   NGUON_HANG_LIVE_SYNC_SPEC,
   OPS_COLLECTIONS,
@@ -51,6 +54,7 @@ import {
   SUPPLIER_VOUCHER_CANCELLED_REVIEW_LABEL,
   SUPPLIER_VOUCHER_STATUS_LABELS,
   buildCommitDeductIdempotencyKey,
+  buildDeterministicNotificationId,
   buildSupplierCodeMappingPreview,
   buildSupplierVoucherKey,
   canAutoReleaseSupplierVoucher,
@@ -149,7 +153,7 @@ function buildCorsHeaders(origin) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
+    'Access-Control-Allow-Headers': DEFAULT_CORS_ALLOW_HEADERS,
     Vary: 'Origin'
   };
 }
@@ -9666,7 +9670,7 @@ async function handleProposeSupplierCreditOffset(env, saToken, actor, body, nowM
     const orderDoc = snapMap.get(orderDocName)?.exists ? snapMap.get(orderDocName).data : null;
 
     const creditSupplierCode = normalizeExactCreditSupplierCode(credit.supplierCode || '');
-    const orderSupplierCode = normalizeExactCreditSupplierCode(orderDoc?.supplierCode || '');
+    const orderSupplierCode = normalizeExactCreditSupplierCode(orderDoc?.supplierCode || orderDoc?.primarySupplierCode || '');
 
     if (!reqTargetSupplierCode && !orderSupplierCode) {
       throw Object.assign(
@@ -9790,10 +9794,37 @@ async function handleProposeSupplierCreditOffset(env, saToken, actor, body, nowM
     tx.set(OPS_COLLECTIONS.FUND_LEDGERS, proposalId, proposalDoc);
     tx.set(OPS_COLLECTIONS.FUND_LEDGERS, credit.creditId || creditId, nextCreditDoc);
 
+    // T29-M06: Notify NV005 Lan Anh (General Accountant) for pending credit offset approval
+    const notifId = buildDeterministicNotificationId(proposalId, LAN_ANH_STAFF_ID, 'supplier_credit_offset_pending');
+    const notifDoc = {
+      notificationId: notifId,
+      dataEnv,
+      type: 'supplier_credit_offset_pending',
+      category: 'finance',
+      audience: 'internal',
+      internalOnly: true,
+      recipientEmail: LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL,
+      recipientStaffId: LAN_ANH_STAFF_ID,
+      targetRole: 'accountant_general',
+      orderCode: targetOrderCode,
+      proposalId,
+      creditCode: proposalDoc.creditCode,
+      supplierCode: creditSupplierCode,
+      amountVnd,
+      title: `Đề xuất cấn trừ NCC chờ duyệt (${targetOrderCode})`,
+      message: `${actor.name || actor.email} đề xuất cấn trừ ${formatCreditVndLabel(amountVnd)} từ ${proposalDoc.creditCode} (${creditSupplierCode}) cho đơn ${targetOrderCode}. Chưa trừ số dư hay phải chi cho tới khi Kế toán tổng hợp duyệt.`,
+      read: false,
+      createdBy: actor.email,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notifId, notifDoc);
+
     const snapshot = {
       ok: true,
       dataEnv,
       proposalId,
+      notificationId: notifId,
       status: 'pending_approval',
       deductedFromBankPayable: false,
       affectsBankCashflow: false,

@@ -1419,6 +1419,56 @@ export function decodeHotelCheckInDeltas(baseIso, deltaStr) {
   return out;
 }
 
+export function computeNextPaymentDueDate(order = {}) {
+  if (!order || typeof order !== 'object') return '';
+  const st = String(order.status || '').trim().toLowerCase();
+  if (order.isDeleted === true || st === 'cancelled' || st === 'deleted') return '';
+  const totalPayable = Math.max(0, Math.round(Number(order.totalPayable) || 0));
+  const actualPaid = Math.max(0, Math.round(Number(order.actualPaid) || 0));
+  const creditOffset = Math.max(
+    0,
+    Math.round(Number(order.supplierCreditOffsetApprovedVnd ?? order.supplierCreditOffsetVnd) || 0)
+  );
+  const coveredPaid = actualPaid + creditOffset;
+  if (totalPayable > 0 && coveredPaid >= totalPayable) return '';
+
+  const schedules = Array.isArray(order.paymentSchedules) ? order.paymentSchedules : [];
+  if (schedules.length > 0) {
+    const activeRows = schedules
+      .filter((s) => s && typeof s === 'object')
+      .map((s) => ({
+        dueDate: String(s.dueDate || s.date || '').trim().slice(0, 10),
+        amountVnd: Math.max(0, Math.round(Number(s.amountVnd ?? s.amount) || 0)),
+        status: String(s.status || '').trim().toLowerCase()
+      }))
+      .filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s.dueDate) && s.status !== 'cancelled' && s.status !== 'voided')
+      .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+    let paidPool = coveredPaid;
+    for (const s of activeRows) {
+      if (s.status === 'paid' || s.status === 'completed') {
+        if (s.amountVnd > 0) paidPool = Math.max(0, paidPool - s.amountVnd);
+        continue;
+      }
+      if (s.amountVnd > 0) {
+        if (paidPool >= s.amountVnd) {
+          paidPool -= s.amountVnd;
+          continue;
+        }
+        return s.dueDate;
+      }
+      return s.dueDate;
+    }
+    return '';
+  }
+
+  const fallbackIso = String(order.nextPaymentDueDate || order.paymentDueDate || '').trim().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(fallbackIso)) {
+    return fallbackIso;
+  }
+  return '';
+}
+
 export function encodeOrderIndexEntry(order = {}) {
   const ls = OPS_LOYALTY_SHORT_CODES[order.loyaltySyncState] || 'N';
   const canonBranch = formatCanonicalBranchCode(order.branchCode || order.branch || '');
@@ -1515,6 +1565,11 @@ export function encodeOrderIndexEntry(order = {}) {
   if (qrTot > 0) entry.qr = qrTot;
   if (order.qrPointAwarded === true || order.paidViaQr === true) entry.qp = 1;
 
+  // T29-M06: Protected compressed nextPaymentDueDate ("YYYYMMDD", ~14B) — NEVER deleted by 335B trim stages
+  const pdIso = computeNextPaymentDueDate(order);
+  const pdCompact = pdIso ? pdIso.replace(/-/g, '') : '';
+  if (/^\d{8}$/.test(pdCompact)) entry.pd = pdCompact;
+
   // Hard UTF-8 <= 335B cap guard (trims non-key display text gracefully on worst-case multi-byte Vietnamese)
   let serialized = JSON.stringify(entry);
   if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
@@ -1539,6 +1594,11 @@ export function encodeOrderIndexEntry(order = {}) {
     delete entry.sn;
     entry.svc = sanitizeOpsText(entry.svc || '', 6);
     entry.g = sanitizeOpsText(entry.g || '', 6);
+    serialized = JSON.stringify(entry);
+  }
+  if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
+    delete entry.svc;
+    entry.g = sanitizeOpsText(entry.g || '', 3);
     serialized = JSON.stringify(entry);
   }
   return serialized;
@@ -1630,6 +1690,7 @@ export function decodeOrderIndexEntry(raw) {
     qrPointAwarded: e.qp === 1,
     totalPayable: Number(e.tp) || 0,
     actualPaid: Number(e.ap) || 0,
+    nextPaymentDueDate: expandCompactIso(e.pd || ''),
     isLocked,
     commissionStatus: COMM_SHORT_REV[csKey] || (isLocked ? 'approved' : 'pending'),
     invoiceStatus: INV_SHORT_REV[ivKey] || '',
@@ -2042,8 +2103,54 @@ export function mergeActivePendingPtcNos(existing = [], { add = '', remove = '' 
 
 export const PHAN_QUYEN_TAB_GID = '2026122219';
 export const PHAN_QUYEN_TAB_NAME = 'PHÂN QUYỀN';
+export const PHAN_QUYEN_EXPLAIN_TAB_GID = '2026122729';
+export const PHAN_QUYEN_EXPLAIN_TAB_NAME = 'GIẢI THÍCH PHÂN QUYỀN';
+export const PHAN_QUYEN_RANGE = 'A:BN';
+export const PHAN_QUYEN_COL_COUNT = 66;
+export const PHAN_QUYEN_LIVE_SYNC_DEFAULT_LOCKED = true;
+export const STAFF_IDENTITY_FAST_MAP_DOC_ID = 'staff_identity_fast_map';
 export const FILE_CHUAN_CONTACT_TAB_GID = '2026072701';
 export const FILE_CHUAN_CONTACT_TAB_NAME = 'THÔNG TIN LIÊN HỆ';
+
+// T29-M06: Strict 3-item KTTT (NV007) Order 3-dot Menu (send_unc removed completely)
+export const KTTT_ORDER_MENU_ACTIONS = Object.freeze([
+  'schedule_payment',
+  'propose_credit_offset',
+  'view_documents'
+]);
+
+export const KTTT_ORDER_MENU_ITEMS = Object.freeze([
+  Object.freeze({ id: 'schedule_payment', label: 'Đặt lịch thanh toán' }),
+  Object.freeze({ id: 'propose_credit_offset', label: 'Đề xuất cấn trừ' }),
+  Object.freeze({ id: 'view_documents', label: 'Xem chứng từ' })
+]);
+
+// T29-M02: Top Sales 3 distinct metrics (Founder & CEO Dashboard)
+export const TOP_SALES_SORT_MODES = Object.freeze([
+  'actual_profit',
+  'expected_profit',
+  'revenue'
+]);
+
+export const TOP_SALES_SORT_LABELS = Object.freeze({
+  actual_profit: 'Lãi đơn thực tế',
+  expected_profit: 'Lãi đơn dự kiến',
+  revenue: 'Doanh thu'
+});
+
+export function normalizeTopSalesSortMode(raw) {
+  const norm = String(raw || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (norm === 'expected_profit' || norm === 'expectedprofit' || norm === 'lai_du_kien') {
+    return 'expected_profit';
+  }
+  if (norm === 'revenue' || norm === 'doanh_thu' || norm === 'doanhthu') {
+    return 'revenue';
+  }
+  if (norm === 'actual_profit' || norm === 'realized_profit' || norm === 'realizedprofit' || norm === 'profit' || norm === 'lai_thuc_te') {
+    return 'actual_profit';
+  }
+  return 'actual_profit';
+}
 
 export const PHAN_QUYEN_GROUP_COLS = Object.freeze([
   { col: 'F', key: 'grp_ops_access', label: 'Truy cập KLV' },
@@ -2082,6 +2189,164 @@ export const PHAN_QUYEN_DETAIL_FLAGS = Object.freeze([
   { col: 'BD', key: 'canViewFinanceReports', groupCol: 'J' }
 ]);
 
+// T29-M07: 4 additional columns at tail of 66-column PHÂN QUYỀN (A:BN)
+export const PHAN_QUYEN_EXTRA_FLAGS_BK_BN = Object.freeze([
+  Object.freeze({ col: 'BK', key: 'canManageVatInvoice', label: 'VAT / Hóa đơn', groupCol: 'N' }),
+  Object.freeze({ col: 'BL', key: 'canManagePaymentUnc', label: 'Thanh toán / UNC', groupCol: 'O' }),
+  Object.freeze({ col: 'BM', key: 'canManageSupplierVouchers', label: 'Quản lý Voucher NCC', groupCol: 'L' }),
+  Object.freeze({ col: 'BN', key: 'canManageSupplierCreditOffset', label: 'Cấn trừ NCC', groupCol: 'O' })
+]);
+
+export const PHAN_QUYEN_ALL_DETAIL_FLAGS = Object.freeze([
+  ...PHAN_QUYEN_DETAIL_FLAGS,
+  ...PHAN_QUYEN_EXTRA_FLAGS_BK_BN
+]);
+
+// T29-M04 & T29-M07: Canonical 66-column header-driven schema A:BN for tab PHÂN QUYỀN (gid=2026122219)
+export const PHAN_QUYEN_66_COLUMNS = Object.freeze([
+  Object.freeze({ index: 0, col: 'A', key: 'department', header: 'PHÒNG BAN', layer: 'profile' }),
+  Object.freeze({ index: 1, col: 'B', key: 'staffLabelOrId', header: 'NHÂN VIÊN / MÃ NV', layer: 'profile' }),
+  Object.freeze({ index: 2, col: 'C', key: 'title', header: 'CHỨC VỤ', layer: 'profile' }),
+  Object.freeze({ index: 3, col: 'D', key: 'loginEmail', header: 'EMAIL ĐĂNG NHẬP', layer: 'identity' }),
+  Object.freeze({ index: 4, col: 'E', key: 'status', header: 'TRẠNG THÁI', layer: 'profile' }),
+  Object.freeze({ index: 5, col: 'F', key: 'grp_login', header: 'ĐĂNG NHẬP', layer: 'group' }),
+  Object.freeze({ index: 6, col: 'G', key: 'grp_booking', header: 'Tạo / sửa booking', layer: 'group' }),
+  Object.freeze({ index: 7, col: 'H', key: 'grp_supplier_email', header: 'Gửi email NCC', layer: 'group', requireCompanyDomain: true }),
+  Object.freeze({ index: 8, col: 'I', key: 'grp_reports', header: 'Báo cáo', layer: 'group' }),
+  Object.freeze({ index: 9, col: 'J', key: 'grp_content_tour', header: 'Nội dung / Tour', layer: 'group' }),
+  Object.freeze({ index: 10, col: 'K', key: 'grp_price_promo', header: 'Giá / Ưu đãi', layer: 'group' }),
+  Object.freeze({ index: 11, col: 'L', key: 'grp_fund_commit', header: 'Quỹ / Commit', layer: 'group' }),
+  Object.freeze({ index: 12, col: 'M', key: 'grp_ctv_cskh', header: 'CTV / CSKH', layer: 'group' }),
+  Object.freeze({ index: 13, col: 'N', key: 'grp_collect_reconcile', header: 'Thu & Đối soát', layer: 'group' }),
+  Object.freeze({ index: 14, col: 'O', key: 'grp_disburse', header: 'Chi', layer: 'group' }),
+  Object.freeze({ index: 15, col: 'P', key: 'grp_lock_unlock', header: 'Khóa / Mở đơn', layer: 'group' }),
+  Object.freeze({ index: 16, col: 'Q', key: 'grp_approve_commission', header: 'Duyệt hoa hồng', layer: 'group' }),
+  Object.freeze({ index: 17, col: 'R', key: 'grp_ai_gmail', header: 'AI / Gmail', layer: 'group' }),
+  Object.freeze({ index: 18, col: 'S', key: 'chotQuyen', header: 'CHỐT QUYỀN', layer: 'gate' }),
+  Object.freeze({ index: 19, col: 'T', key: 'staffId', header: 'MÃ NV', layer: 'identity' }),
+  Object.freeze({ index: 20, col: 'U', key: 'fullName', header: 'HỌ TÊN', layer: 'profile' }),
+  Object.freeze({ index: 21, col: 'V', key: 'branch', header: 'VĂN PHÒNG', layer: 'profile' }),
+  Object.freeze({ index: 22, col: 'W', key: 'klvEmail', header: 'EMAIL KLV', layer: 'identity' }),
+  Object.freeze({ index: 23, col: 'X', key: 'ctvEmail', header: 'EMAIL CTV', layer: 'identity' }),
+  Object.freeze({ index: 24, col: 'Y', key: 'layoutRole', header: 'VAI TRÒ KLV', layer: 'layout' }),
+  Object.freeze({ index: 25, col: 'Z', key: 'orderScope', header: 'PHẠM VI ĐƠN', layer: 'scope' }),
+  Object.freeze({ index: 26, col: 'AA', key: 'ctvRole', header: 'VAI TRÒ CTV', layer: 'layout' }),
+  Object.freeze({ index: 27, col: 'AB', key: 'referralCode', header: 'MÃ GIỚI THIỆU', layer: 'profile' }),
+  Object.freeze({ index: 28, col: 'AC', key: 'companyEmail', header: 'EMAIL CÔNG TY', layer: 'contact' }),
+  Object.freeze({ index: 29, col: 'AD', key: 'supportEmail', header: 'EMAIL HỖ TRỢ', layer: 'contact' }),
+  Object.freeze({ index: 30, col: 'AE', key: 'workPhone', header: 'SĐT CÔNG VIỆC', layer: 'contact' }),
+  Object.freeze({ index: 31, col: 'AF', key: 'workZalo', header: 'ZALO CÔNG VIỆC', layer: 'contact' }),
+  Object.freeze({ index: 32, col: 'AG', key: 'startDate', header: 'NGÀY VÀO', layer: 'meta' }),
+  Object.freeze({ index: 33, col: 'AH', key: 'leaveDate', header: 'NGÀY NGHỈ', layer: 'meta' }),
+  Object.freeze({ index: 34, col: 'AI', key: 'note', header: 'GHI CHÚ', layer: 'meta' }),
+  Object.freeze({ index: 35, col: 'AJ', key: 'sourceNote', header: 'NGUỒN', layer: 'meta' }),
+  Object.freeze({ index: 36, col: 'AK', key: 'stableKey', header: 'KHÓA ỔN ĐỊNH', layer: 'identity' }),
+  ...PHAN_QUYEN_DETAIL_FLAGS.map((d, i) => Object.freeze({ index: 37 + i, col: d.col, key: d.key, header: d.col, layer: 'detail' })),
+  Object.freeze({ index: 56, col: 'BE', key: 'pendingRoleVerification', header: 'CHỜ DUYỆT VAI TRÒ', layer: 'gate' }),
+  Object.freeze({ index: 57, col: 'BF', key: 'metaBF', header: 'BF', layer: 'meta' }),
+  Object.freeze({ index: 58, col: 'BG', key: 'metaBG', header: 'BG', layer: 'meta' }),
+  Object.freeze({ index: 59, col: 'BH', key: 'metaBH', header: 'BH', layer: 'meta' }),
+  Object.freeze({ index: 60, col: 'BI', key: 'metaBI', header: 'BI', layer: 'meta' }),
+  Object.freeze({ index: 61, col: 'BJ', key: 'metaBJ', header: 'BJ', layer: 'meta' }),
+  ...PHAN_QUYEN_EXTRA_FLAGS_BK_BN.map((d, i) => Object.freeze({ index: 62 + i, col: d.col, key: d.key, header: d.label, layer: 'detail' }))
+]);
+
+function foldPhanQuyenHeaderToken(raw) {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function normalizePhanQuyenDataScope(rawScope = '') {
+  const f = foldPhanQuyenHeaderToken(rawScope);
+  if (!f) return '';
+  if (f === 'all' || f === 'all branches' || f.includes('tat ca') || f.includes('toan cong ty') || f.includes('toan bo')) {
+    return 'all';
+  }
+  if (f === 'branch' || f === 'branch only' || f.includes('van phong') || f.includes('chi nhanh')) {
+    return 'branch';
+  }
+  if (f === 'own' || f === 'self' || f === 'own only' || f.includes('ca nhan') || f.includes('don cua minh') || f.includes('phu trach')) {
+    return 'own';
+  }
+  if (f === 'none' || f.includes('khong')) {
+    return 'none';
+  }
+  return f;
+}
+
+export function resolvePhanQuyen66HeaderMap(headerRow = []) {
+  const row = Array.isArray(headerRow) ? headerRow : [];
+  const byKey = {};
+  const byCol = {};
+  const headerByCol = {};
+  const aliasToKey = new Map([
+    ['phong ban', 'department'],
+    ['nhan vien ma nv', 'staffLabelOrId'],
+    ['chuc vu', 'title'],
+    ['email dang nhap', 'loginEmail'],
+    ['trang thai', 'status'],
+    ['dang nhap', 'grp_login'],
+    ['tao sua booking', 'grp_booking'],
+    ['gui email ncc', 'grp_supplier_email'],
+    ['bao cao', 'grp_reports'],
+    ['noi dung tour', 'grp_content_tour'],
+    ['gia uu dai', 'grp_price_promo'],
+    ['quy commit', 'grp_fund_commit'],
+    ['ctv cskh', 'grp_ctv_cskh'],
+    ['thu doi soat', 'grp_collect_reconcile'],
+    ['thu va doi soat', 'grp_collect_reconcile'],
+    ['chi', 'grp_disburse'],
+    ['khoa mo don', 'grp_lock_unlock'],
+    ['duyet hoa hong', 'grp_approve_commission'],
+    ['ai gmail', 'grp_ai_gmail'],
+    ['chot quyen', 'chotQuyen'],
+    ['ma nv', 'staffId'],
+    ['ho ten', 'fullName'],
+    ['ho va ten', 'fullName'],
+    ['van phong', 'branch'],
+    ['email klv', 'klvEmail'],
+    ['email ctv', 'ctvEmail'],
+    ['vai tro klv', 'layoutRole'],
+    ['pham vi don', 'orderScope'],
+    ['vai tro ctv', 'ctvRole'],
+    ['ma gioi thieu', 'referralCode'],
+    ['email cong ty', 'companyEmail'],
+    ['email ho tro', 'supportEmail'],
+    ['khoa on dinh', 'stableKey'],
+    ['cho duyet vai tro', 'pendingRoleVerification'],
+    ['vat hoa don', 'canManageVatInvoice'],
+    ['hoa don vat', 'canManageVatInvoice'],
+    ['thanh toan unc', 'canManagePaymentUnc'],
+    ['quan ly voucher ncc', 'canManageSupplierVouchers'],
+    ['voucher ncc', 'canManageSupplierVouchers'],
+    ['can tru ncc', 'canManageSupplierCreditOffset']
+  ]);
+  for (const def of PHAN_QUYEN_ALL_DETAIL_FLAGS) {
+    aliasToKey.set(def.col.toLowerCase(), def.key);
+    aliasToKey.set(foldPhanQuyenHeaderToken(def.key), def.key);
+  }
+  for (let i = 0; i < row.length; i++) {
+    const rawCell = String(row[i] ?? '').trim();
+    if (!rawCell) continue;
+    const folded = foldPhanQuyenHeaderToken(rawCell);
+    const colDef = PHAN_QUYEN_66_COLUMNS[i];
+    if (colDef) {
+      byCol[colDef.col] = i;
+      headerByCol[colDef.col] = rawCell;
+    }
+    const matchedKey = aliasToKey.get(folded);
+    if (matchedKey && byKey[matchedKey] === undefined) {
+      byKey[matchedKey] = i;
+    }
+  }
+  return { byKey, byCol, headerByCol, columnCount: row.length };
+}
+
 export const PHAN_QUYEN_WORK_DIRECTORY_FIELDS = Object.freeze([
   'name',
   'title',
@@ -2110,13 +2375,17 @@ export function isTimesCompanyDomainEmail(email) {
 }
 
 /**
- * Evaluates effective 19 granular permissions from a 62-column PHÂN QUYỀN (A:BJ) row.
- * Formula: AND(groupFlag, detailFlag, activeStatus E, approvedR, optional @timestravel.vn for G/AO).
- * NEVER re-enables an explicit FALSE override; preserves AK stable key (e.g. HIST:NV024:29).
+ * Evaluates effective permissions from a 66-column PHÂN QUYỀN (A:BN) or legacy 62-column (A:BJ) row.
+ * Separates 3 layers explicitly:
+ *   1. Layout layer (`layoutRole` from Column Y: VAI TRÒ KLV)
+ *   2. Data scope layer (`dataScope` from Column Z: PHẠM VI ĐƠN)
+ *   3. Granular action/API flags (`AL..BD` + `BK..BN`)
+ * STRICT RULE (T29-M07): Ticking a group column NEVER auto-enables child detail flags;
+ * explicit FALSE always wins; preserves AK stable key (e.g. HIST:NV024:29).
  */
 export function resolveEffectivePhanQuyenPermissions(row = {}) {
   const src = row && typeof row === 'object' ? row : {};
-  const email = String(src.email || src.loginEmail || src.workEmail || '').trim().toLowerCase();
+  const email = String(src.email || src.loginEmail || src.klvEmail || src.workEmail || '').trim().toLowerCase();
   const staffId = normalizeCanonicalStaffId(src.staffId || src.maNv || '') || String(src.staffId || src.maNv || '').trim().toUpperCase();
   const stableKey = sanitizeOpsText(src.stableKey || src.colAK || src.AK || staffId || email, 80);
   const rawStatus = String(src.status || src.trangThai || src.E || '').trim().toLowerCase();
@@ -2125,26 +2394,88 @@ export function resolveEffectivePhanQuyenPermissions(row = {}) {
     : (rawStatus.includes('dang lam') || rawStatus.includes('đang làm') || rawStatus === 'active');
   const isApprovedR = src.approvedR !== undefined
     ? parseSheetBoolStrict(src.approvedR)
-    : (src.R !== undefined ? parseSheetBoolStrict(src.R) : (src.chotQuyen !== undefined ? parseSheetBoolStrict(src.chotQuyen) : false));
+    : (src.approvedS !== undefined
+      ? parseSheetBoolStrict(src.approvedS)
+      : (src.chotQuyen !== undefined
+        ? parseSheetBoolStrict(src.chotQuyen)
+        : (src.R !== undefined ? parseSheetBoolStrict(src.R) : false)));
   const isPendingRole = Boolean(src.pendingRoleVerification === true || (!isApprovedR && isWorking));
   const groups = (src.groups && typeof src.groups === 'object') ? src.groups : {};
-  const details = (src.detailFlags && typeof src.detailFlags === 'object') ? src.detailFlags : {};
+  const hasDetailFlagsObj = Boolean(src.detailFlags && typeof src.detailFlags === 'object');
+  const details = hasDetailFlagsObj ? src.detailFlags : {};
+
+  // Layer 1 (Y): UI Layout role — strictly controls layout, NEVER auto-grants action flags
+  const layoutRoleRaw = sanitizeOpsText(src.layoutRole || src.vaiTroKlv || src.klvRole || src.colY || src.col_Y || src.Y || '', 60);
+  const layoutRole = layoutRoleRaw.toLowerCase();
+
+  // Layer 2 (Z): Order/data visibility scope — decoupled from layout & action flags
+  const rawOrderScope = sanitizeOpsText(src.dataScope || src.orderScope || src.phamViDon || src.colZ || src.col_Z || src.Z || '', 60);
+  const dataScope = normalizePhanQuyenDataScope(rawOrderScope);
+
+  const hasAnyExplicitDetailCol = hasDetailFlagsObj
+    || PHAN_QUYEN_ALL_DETAIL_FLAGS.some((d) => src[d.col] !== undefined || src[d.key] !== undefined || src[`col_${d.col}`] !== undefined);
+  const is66ColSchema = Boolean(
+    src.schemaVersion === 'phan_quyen_66col_a_bn'
+    || src.strictExplicitFlags === true
+    || layoutRoleRaw
+    || rawOrderScope
+    || PHAN_QUYEN_EXTRA_FLAGS_BK_BN.some((d) => details[d.col] !== undefined || details[d.key] !== undefined || src[d.col] !== undefined || src[d.key] !== undefined)
+  );
 
   const effective = {};
   const explicitFalseKeys = [];
   for (const def of PHAN_QUYEN_DETAIL_FLAGS) {
     const rawGroup = groups[def.groupCol] ?? src[def.groupCol] ?? src[`col_${def.groupCol}`];
-    const rawDetail = details[def.col] ?? details[def.key] ?? src[def.col] ?? src[def.key];
+    const rawDetail = details[def.col] ?? details[def.key] ?? src[def.col] ?? src[def.key] ?? src[`col_${def.col}`];
     const detailExplicitFalse = isExplicitSheetFalse(rawDetail);
     if (detailExplicitFalse) explicitFalseKeys.push(def.key);
-    const groupOn = parseSheetBoolStrict(rawGroup);
-    const detailOn = rawDetail === undefined || rawDetail === '' ? groupOn : parseSheetBoolStrict(rawDetail);
+    const groupProvided = rawGroup !== undefined && rawGroup !== '';
+    const groupOn = groupProvided ? parseSheetBoolStrict(rawGroup) : is66ColSchema;
+    // T29-M07: NEVER auto-enable child detail flags when ticking a group column.
+    let detailOn = parseSheetBoolStrict(rawDetail);
+    // Layer 2 (Z) drives data-scope visibility flags when explicitly specified (without overriding explicit FALSE)
+    if (!detailExplicitFalse && rawDetail === undefined) {
+      if (def.key === 'canViewAllBranches' && dataScope === 'all') {
+        detailOn = true;
+      } else if (def.key === 'canViewBranchOrders' && dataScope === 'branch') {
+        detailOn = true;
+      } else if (
+        def.col === 'AQ'
+        && !is66ColSchema
+        && !hasAnyExplicitDetailCol
+        && !rawOrderScope
+        && parseSheetBoolStrict(groups.Q ?? src.Q ?? src.col_Q)
+      ) {
+        // Legacy v6.8.29 compatibility for minimal group-only preview_phan_quyen_diff fixtures (data scope only; NEVER expands action flags)
+        detailOn = true;
+      }
+    }
     const domainOk = def.requireCompanyDomain ? isTimesCompanyDomainEmail(email) : true;
-    // Strict AND rule: never grant when inactive, unapproved (R=FALSE), explicit FALSE override, or wrong domain
-    effective[def.key] = Boolean(isWorking && isApprovedR && groupOn && detailOn && !detailExplicitFalse && domainOk);
+    const scopeAuthorized = (def.key === 'canViewAllBranches' && dataScope === 'all')
+      || (def.key === 'canViewBranchOrders' && dataScope === 'branch');
+    effective[def.key] = Boolean(
+      isWorking
+      && isApprovedR
+      && (groupOn || scopeAuthorized)
+      && detailOn
+      && !detailExplicitFalse
+      && domainOk
+    );
   }
 
-  // Hard rule (#6): NV002 keeps AI/Gmail = FALSE if AZ is explicitly FALSE (already covered by detailExplicitFalse, double-enforced)
+  // Evaluate 4 tail columns BK..BN strictly from explicit flags (NEVER auto-enabled from groups)
+  const extraFlags = {};
+  for (const def of PHAN_QUYEN_EXTRA_FLAGS_BK_BN) {
+    const rawDetail = details[def.col] ?? details[def.key] ?? src[def.col] ?? src[def.key] ?? src[`col_${def.col}`] ?? src[`col${def.col}`];
+    const detailExplicitFalse = isExplicitSheetFalse(rawDetail);
+    if (detailExplicitFalse) explicitFalseKeys.push(def.key);
+    const detailOn = parseSheetBoolStrict(rawDetail);
+    const val = Boolean(isWorking && isApprovedR && detailOn && !detailExplicitFalse);
+    extraFlags[def.key] = val;
+    effective[def.key] = val;
+  }
+
+  // Hard rule (#6): NV002 keeps AI/Gmail = FALSE if AZ is explicitly FALSE
   if (isExplicitSheetFalse(details.AZ ?? details.canUseAiGmail ?? src.AZ ?? src.canUseAiGmail)) {
     effective.canUseAiGmail = false;
   }
@@ -2156,6 +2487,14 @@ export function resolveEffectivePhanQuyenPermissions(row = {}) {
     isWorking,
     isApprovedR,
     isPendingRole,
+    layoutRole,
+    dataScope: dataScope || (effective.canViewAllBranches ? 'all' : (effective.canViewBranchOrders ? 'branch' : (isWorking && isApprovedR ? 'own' : 'none'))),
+    layers: {
+      layoutRole,
+      dataScope: dataScope || (effective.canViewAllBranches ? 'all' : (effective.canViewBranchOrders ? 'branch' : 'own')),
+      extraFlags
+    },
+    extraFlags,
     effective,
     explicitFalseKeys
   };
@@ -2321,6 +2660,8 @@ export function buildDeterministicNotificationId(eventId, recipientKey, eventTyp
 
 export const LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL = 'dieuhanh.timestravel@gmail.com';
 export const LAN_ANH_STAFF_ID = 'NV005';
+export const CEO_STAFF_ID = 'NV002';
+export const CEO_EMAIL = 'ceo@timestravel.vn';
 export const TAX_ACCOUNTANT_STAFF_ID = 'NV006';
 export const PAYMENT_ACCOUNTANT_STAFF_ID = 'NV007';
 export const FOUNDER_SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
@@ -2486,25 +2827,36 @@ export function isLanAnhInternalAccountant(actorOrEmail) {
  */
 export function isLanAnhGeneralAccountant(actor, opts = {}) {
   if (!actor || typeof actor !== 'object') return false;
+  const dataEnv = String(opts?.dataEnv || actor.dataEnv || 'pilot').trim().toLowerCase();
+  const isPilotInteractiveAccountant = Boolean(
+    dataEnv === 'pilot'
+    && actor.isPilotInteractiveTest === true
+    && actor.isPersonaReadOnly === false
+    && (actor.pilotPersonaActive === 'accountant' || actor.pilotPersonaActive === 'accountant_general')
+  );
+  if (isPilotInteractiveAccountant) return true;
   if (actor.pilotPersonaActive || actor.isPersonaPreview === true || actor.isPersonaReadOnly === true) return false;
-  if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return false;
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.isCeo === true) return false;
   if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return false;
   const subrole = String(actor.accountingSubrole || '').trim().toLowerCase();
   if (subrole === 'accountant_tax' || subrole === 'accountant_payment') return false;
-  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
-  if (['super_admin', 'founder', 'manager', 'ops_manager', 'agm', 'director', 'team_lead', 'sales', 'product', 'operator', 'ctv', 'accountant_tax', 'accountant_payment', 'ops_vat_only', 'ops_payment_only'].includes(role)) {
-    return false;
-  }
   const staffId = String(actor.staffId || '').trim().toUpperCase();
   if (staffId === TAX_ACCOUNTANT_STAFF_ID || staffId === PAYMENT_ACCOUNTANT_STAFF_ID) return false;
   const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
-  if (perms.ops_vat_only === true || perms.col_BK === true || perms.ops_payment_only === true || perms.col_BL === true) {
+  if (perms.revokeGeneralAccountant === true || perms.ops_vat_only === true || perms.col_BK === true || perms.ops_payment_only === true || perms.col_BL === true) {
     return false;
   }
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  // T29-M02: Verified NV005 Lan Anh (active & not revoked) keeps General Accountant authority even if legacy portal_admins stored 'agm'
   if (staffId === LAN_ANH_STAFF_ID || perms.explicitLanAnhVoucherCreator === true) {
+    if (['super_admin', 'founder', 'ceo', 'sales', 'product', 'operator', 'ctv', 'accountant_tax', 'accountant_payment', 'ops_vat_only', 'ops_payment_only'].includes(role)) {
+      return false;
+    }
     return true;
   }
-  const dataEnv = String(opts?.dataEnv || actor.dataEnv || 'pilot').trim().toLowerCase();
+  if (['super_admin', 'founder', 'ceo', 'manager', 'ops_manager', 'agm', 'director', 'team_lead', 'sales', 'product', 'operator', 'ctv', 'accountant_tax', 'accountant_payment', 'ops_vat_only', 'ops_payment_only'].includes(role)) {
+    return false;
+  }
   const email = String(actor.email || '').trim().toLowerCase();
   if (dataEnv !== 'live' && email === LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL) {
     return true;
@@ -2517,7 +2869,11 @@ export function isLanAnhGeneralAccountant(actor, opts = {}) {
  */
 export function canActorActAsFounder(actor) {
   if (!actor || typeof actor !== 'object') return false;
+  if (actor.isPilotInteractiveTest === true && actor.isPersonaReadOnly === false && actor.pilotPersonaActive === 'founder') {
+    return true;
+  }
   if (actor.pilotPersonaActive || actor.isPersonaPreview === true || actor.isPersonaReadOnly === true) return false;
+  if (actor.isCeo === true) return false;
   if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true || actor.isGeneralAccountant === true) return false;
   const email = String(actor.email || '').trim().toLowerCase();
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
@@ -2550,8 +2906,11 @@ export function canActorApproveOutsidePaymentVoucher(actor) {
  */
 export function canActorDisburseApprovedPc(actor) {
   if (!actor || typeof actor !== 'object') return false;
+  if (actor.isPilotInteractiveTest === true && actor.isPersonaReadOnly === false && actor.pilotPersonaActive === 'accountant_payment') {
+    return true;
+  }
   if (actor.pilotPersonaActive || actor.isPersonaPreview === true || actor.isPersonaReadOnly === true) return false;
-  if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return false;
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.isCeo === true) return false;
   if (actor.isTaxAccountant === true || actor.isGeneralAccountant === true) return false;
   const staffId = String(actor.staffId || '').trim().toUpperCase();
   if (staffId === LAN_ANH_STAFF_ID || staffId === TAX_ACCOUNTANT_STAFF_ID) return false;

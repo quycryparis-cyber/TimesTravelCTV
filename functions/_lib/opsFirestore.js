@@ -16,12 +16,21 @@ import {
   parseFirestoreDoc,
   toFirestoreValue,
   isAllowedPilotPersona,
-  readPilotPersonaHeader
+  readPilotPersonaHeader,
+  readPilotTestModeHeader,
+  PILOT_TEST_MODES
 } from './edgeAuth.js';
 import {
   OPS_COLLECTIONS,
   OPS_CONSTANTS,
   OPS_ITEM_STATUSES,
+  CEO_EMAIL,
+  CEO_STAFF_ID,
+  LAN_ANH_STAFF_ID,
+  TAX_ACCOUNTANT_STAFF_ID,
+  PAYMENT_ACCOUNTANT_STAFF_ID,
+  PHAN_QUYEN_LIVE_SYNC_DEFAULT_LOCKED,
+  STAFF_IDENTITY_FAST_MAP_DOC_ID,
   buildDeterministicNotificationId,
   canReceiveDepositReminder,
   encodeOrderIndexEntry,
@@ -375,12 +384,37 @@ export async function runFirestoreTransaction(env, saToken, callback, { maxRetri
   throw lastErr || Object.assign(new Error('FS_TX_RETRIES_EXHAUSTED'), { status: 409 });
 }
 
-/**
- * Load ops_system_config/default with fail-safe pilot defaults.
- */
-export async function loadOpsSystemConfig(env, saToken, fetcher = fetch) {
-  const doc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
-  const d = doc?.data || {};
+const STAFF_IDENTITY_FAST_MAP_CACHE = new Map();
+const STAFF_IDENTITY_FAST_MAP_TTL_MS = 60_000;
+
+export function clearStaffIdentityFastMapCacheForTest() {
+  STAFF_IDENTITY_FAST_MAP_CACHE.clear();
+}
+
+export async function loadStaffIdentityFastMap(env, saToken, fetcher = fetch, { bypassCache = false } = {}) {
+  const projectId = getProjectId(env);
+  const now = Date.now();
+  if (!bypassCache) {
+    const cached = STAFF_IDENTITY_FAST_MAP_CACHE.get(projectId);
+    if (cached && cached.expMs > now) {
+      return cached.map;
+    }
+  }
+  const doc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, STAFF_IDENTITY_FAST_MAP_DOC_ID, fetcher).catch(() => null);
+  const data = doc?.data && typeof doc.data === 'object' ? doc.data : null;
+  const normalized = data
+    ? {
+        version: Number(data.version) || 1,
+        updatedAt: String(data.updatedAt || ''),
+        byEmail: data.byEmail && typeof data.byEmail === 'object' ? data.byEmail : {},
+        byUid: data.byUid && typeof data.byUid === 'object' ? data.byUid : {}
+      }
+    : null;
+  STAFF_IDENTITY_FAST_MAP_CACHE.set(projectId, { map: normalized, expMs: now + STAFF_IDENTITY_FAST_MAP_TTL_MS });
+  return normalized;
+}
+
+function buildNormalizedOpsSystemConfig(d = {}, env = {}) {
   const hasOauthMasterKey = Boolean(String(env?.OPS_OAUTH_MASTER_KEY || '').trim());
   const rawGmailMode = String(d.gmailSendMode || env?.OPS_GMAIL_SEND_MODE || 'preview_only').trim();
   const activeDataEnv = d.activeDataEnv === 'live' ? 'live' : 'pilot';
@@ -391,10 +425,15 @@ export async function loadOpsSystemConfig(env, saToken, fetcher = fetch) {
   } else if (activeDataEnv === 'pilot' && gmailSendMode === 'live') {
     gmailSendMode = 'preview_only';
   }
+  const phanQuyenLiveSyncApproved = d.phanQuyenLiveSyncApproved === true && !PHAN_QUYEN_LIVE_SYNC_DEFAULT_LOCKED
+    ? true
+    : d.phanQuyenLiveSyncApproved === true;
   return {
     activeDataEnv,
     allowLiveQuoteShare: d.allowLiveQuoteShare !== false,
     supplierSyncLiveApproved: d.supplierSyncLiveApproved === true,
+    phanQuyenLiveSyncApproved,
+    phanQuyenLiveSyncLocked: !phanQuyenLiveSyncApproved,
     tingeeAutoReceiptLiveEnabled: d.tingeeAutoReceiptLiveEnabled === true || d.financeLiveConfig?.tingeeAutoReceiptLiveEnabled === true,
     mbAutoReceiptLiveEnabled: d.mbAutoReceiptLiveEnabled === true || d.financeLiveConfig?.mbAutoReceiptLiveEnabled === true,
     crmEnabledLive: d.crmEnabledLive === true,
@@ -419,6 +458,36 @@ export async function loadOpsSystemConfig(env, saToken, fetcher = fetch) {
     },
     goLiveVerifiedAt: d.goLiveVerifiedAt || ''
   };
+}
+
+/**
+ * Strict Fail-Closed ops_system_config/default loader (T29-M02):
+ * NEVER silently falls back to 'pilot' when Firestore read fails or times out!
+ * Throws HTTP 503 CONFIG_UNAVAILABLE_FAIL_CLOSED so Pilot Persona / Interactive Test cannot bypass Live guard.
+ */
+export async function loadOpsSystemConfigStrict(env, saToken, fetcher = fetch) {
+  let doc = null;
+  try {
+    doc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher);
+  } catch (err) {
+    throw Object.assign(
+      new Error('Không thể đọc cấu hình môi trường hệ thống (Fail-Closed). Vui lòng thử lại.'),
+      {
+        status: 503,
+        code: 'CONFIG_UNAVAILABLE_FAIL_CLOSED',
+        cause: err
+      }
+    );
+  }
+  return buildNormalizedOpsSystemConfig(doc?.data || {}, env);
+}
+
+/**
+ * Load ops_system_config/default with fail-safe pilot defaults.
+ */
+export async function loadOpsSystemConfig(env, saToken, fetcher = fetch) {
+  const doc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+  return buildNormalizedOpsSystemConfig(doc?.data || {}, env);
 }
 
 /**
@@ -531,13 +600,45 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
   }
 
   const perms = { ...(rec?.permissions && typeof rec.permissions === 'object' ? rec.permissions : {}) };
-  const staffRole = isSuperAdmin ? 'super_admin' : String(rec?.staffRole || rec?.role || 'sales').toLowerCase();
-  const staffIdUpper = sanitizeOpsText(rec?.staffId || (isSuperAdmin ? 'NV001' : ''), 16).toUpperCase();
+  let staffRole = isSuperAdmin ? 'super_admin' : String(rec?.staffRole || rec?.role || 'sales').toLowerCase();
+  let staffIdUpper = sanitizeOpsText(rec?.staffId || (isSuperAdmin ? 'NV001' : ''), 16).toUpperCase();
+  let fastMapEntry = null;
+
+  // T29-M02: Lightweight staff_identity_fast_map lookup (60s isolate cache, <8KB, 0 portal_admins mutation)
+  // Recovers NV005 Lan Anh on Live, uniquely identifies NV002 CEO, and maps NV006/NV007 when portal_admins lacks staffId.
+  const shouldCheckFastMap = !isSuperAdmin && (
+    !staffIdUpper
+    || email === PILOT_ONLY_ACCOUNTANT_EMAIL
+    || email === CEO_EMAIL
+    || staffIdUpper === LAN_ANH_STAFF_ID
+    || staffIdUpper === CEO_STAFF_ID
+    || staffIdUpper === TAX_ACCOUNTANT_STAFF_ID
+    || staffIdUpper === PAYMENT_ACCOUNTANT_STAFF_ID
+  );
+  if (shouldCheckFastMap) {
+    const fastMap = await loadStaffIdentityFastMap(env, saToken, fetcher);
+    if (fastMap) {
+      fastMapEntry = fastMap.byEmail?.[email] || fastMap.byUid?.[verified.uid] || null;
+      const mappedSid = sanitizeOpsText(fastMapEntry?.staffId || '', 16).toUpperCase();
+      if (!staffIdUpper && mappedSid) {
+        staffIdUpper = mappedSid;
+      }
+    }
+    if (!staffIdUpper && email === PILOT_ONLY_ACCOUNTANT_EMAIL && rec && rec.active !== false && perms.revokeGeneralAccountant !== true) {
+      staffIdUpper = LAN_ANH_STAFF_ID;
+    }
+    if (!staffIdUpper && email === CEO_EMAIL && rec && rec.active !== false && perms.revokeCeo !== true) {
+      staffIdUpper = CEO_STAFF_ID;
+    }
+  }
+
+  const fastStatusLower = String(fastMapEntry?.status || '').trim().toLowerCase();
+  const isFastInactive = ['departed', 'inactive', 'paused', 'revoked', 'da nghi', 'đã nghỉ', 'tam nghi', 'tạm nghỉ'].includes(fastStatusLower);
   const isTaxAccountant = !isSuperAdmin && (
     staffRole === 'accountant_tax'
     || staffRole === 'ops_vat_only'
     || staffRole === 'vat_accountant'
-    || staffIdUpper === 'NV006'
+    || (staffIdUpper === TAX_ACCOUNTANT_STAFF_ID && !isFastInactive)
     || perms.ops_vat_only === true
     || perms.col_BK === true
   );
@@ -545,62 +646,95 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     staffRole === 'accountant_payment'
     || staffRole === 'ops_payment_only'
     || staffRole === 'payment_accountant'
-    || staffIdUpper === 'NV007'
+    || (staffIdUpper === PAYMENT_ACCOUNTANT_STAFF_ID && !isFastInactive)
     || perms.ops_payment_only === true
     || perms.col_BL === true
   );
-  const isExplicitNonAccountantRole = ['manager', 'ops_manager', 'agm', 'director', 'founder', 'team_lead'].includes(staffRole);
-  const isGeneralAccountant = !isSuperAdmin && !isTaxAccountant && !isPaymentAccountant && (
-    staffRole === 'accountant'
+  const isActiveNv005 = Boolean(
+    !isSuperAdmin
+    && !isTaxAccountant
+    && !isPaymentAccountant
+    && !isFastInactive
+    && perms.revokeGeneralAccountant !== true
+    && (staffIdUpper === LAN_ANH_STAFF_ID || email === PILOT_ONLY_ACCOUNTANT_EMAIL)
+  );
+  const isCeo = Boolean(
+    !isSuperAdmin
+    && !isTaxAccountant
+    && !isPaymentAccountant
+    && !isActiveNv005
+    && !isFastInactive
+    && perms.revokeCeo !== true
+    && (staffIdUpper === CEO_STAFF_ID || email === CEO_EMAIL)
+  );
+  const isExplicitNonAccountantRole = ['manager', 'ops_manager', 'agm', 'director', 'founder', 'team_lead', 'ceo'].includes(staffRole);
+  if (isActiveNv005 && isExplicitNonAccountantRole) {
+    staffRole = 'accountant_general';
+  } else if (isCeo && staffRole !== 'ceo') {
+    staffRole = 'ceo';
+  }
+  const isGeneralAccountant = !isSuperAdmin && !isTaxAccountant && !isPaymentAccountant && !isCeo && (
+    isActiveNv005
+    || staffRole === 'accountant'
     || staffRole === 'ops_accountant'
     || staffRole === 'accountant_general'
-    || (staffIdUpper === 'NV005' && !isExplicitNonAccountantRole)
+    || (staffIdUpper === LAN_ANH_STAFF_ID && !isExplicitNonAccountantRole)
     || perms.ops_finance === true
   );
   const accountingSubrole = isTaxAccountant
     ? 'accountant_tax'
     : (isPaymentAccountant ? 'accountant_payment' : (isGeneralAccountant ? 'accountant_general' : ''));
   const isRealAccountantStaff = isGeneralAccountant || isTaxAccountant || isPaymentAccountant;
-  const isFounderViewer = isSuperAdmin || (staffRole === 'founder' && !isRealAccountantStaff);
-  const isManager = isSuperAdmin || ['manager', 'ops_manager', 'agm', 'director', 'founder', 'team_lead'].includes(staffRole);
+  const isFounderViewer = isSuperAdmin || (staffRole === 'founder' && !isRealAccountantStaff && !isCeo);
+  const isManager = isSuperAdmin || isCeo || ['manager', 'ops_manager', 'agm', 'director', 'founder', 'team_lead'].includes(staffRole);
   const isAccountant = isSuperAdmin || isRealAccountantStaff;
   const isStrictAccountant = Boolean(isGeneralAccountant && !isSuperAdmin);
   const isProduct = isSuperAdmin || staffRole === 'product' || staffRole === 'ops_product' || perms.ops_suppliers === true || perms.edit_hotel_sync === true;
   const isOperator = isSuperAdmin || staffRole === 'operator' || staffRole === 'ops_operator' || perms.manage_requests === true;
-  const canAccessOps = isSuperAdmin || isManager || isAccountant || isProduct || isOperator || perms.ops_access === true || perms.ops_orders === true || Boolean(rec);
+  const canAccessOps = isSuperAdmin || isCeo || isManager || isAccountant || isProduct || isOperator || perms.ops_access === true || perms.ops_orders === true || Boolean(rec);
 
   if (!canAccessOps) {
     return { ok: false, status: 403, error: 'OPS_ACCESS_DENIED' };
   }
 
-  const branchRaw = sanitizeOpsText(rec?.branch || rec?.office || 'Đà Nẵng', 40);
-  const branchCode = formatCanonicalBranchCode(rec?.branchCode || branchRaw) || 'VPĐN';
+  const defaultBranchForActor = (isSuperAdmin || isCeo) ? 'Trụ sở' : 'Đà Nẵng';
+  const branchRaw = sanitizeOpsText(rec?.branch || rec?.office || fastMapEntry?.branchCode || defaultBranchForActor, 40);
+  const branchCode = formatCanonicalBranchCode(rec?.branchCode || fastMapEntry?.branchCode || branchRaw) || (isCeo ? 'HQ' : 'VPĐN');
   const canApproveCommission = isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && perms.ops_commissions === true);
   const canDeleteOrder = isSuperAdmin || staffRole === 'admin' || staffRole === 'founder' || (isGeneralAccountant && (perms.ops_commissions === true || perms.ops_delete_orders === true));
   const canViewStaff = isSuperAdmin || perms.ops_staff_view === true || staffRole === 'founder';
   const canViewStaffSensitive = isSuperAdmin || perms.ops_staff_sensitive === true;
-  const canSeeActualPaid = Boolean(isSuperAdmin || isGeneralAccountant || isPaymentAccountant || isManager);
-  const canViewProfitAndCommission = Boolean(!isTaxAccountant && !isPaymentAccountant && (isSuperAdmin || isGeneralAccountant || isManager || isFounderViewer || staffRole === 'sales'));
-  const canViewNetCost = Boolean(!isTaxAccountant && (isSuperAdmin || isGeneralAccountant || isManager || isFounderViewer || isOperator || isProduct || staffRole === 'sales'));
+  const canSeeActualPaid = Boolean(isSuperAdmin || isGeneralAccountant || isPaymentAccountant || isManager || isCeo);
+  const canViewProfitAndCommission = Boolean(!isTaxAccountant && !isPaymentAccountant && (isSuperAdmin || isGeneralAccountant || isManager || isFounderViewer || isCeo || staffRole === 'sales'));
+  const canViewNetCost = Boolean(!isTaxAccountant && (isSuperAdmin || isGeneralAccountant || isManager || isFounderViewer || isCeo || isOperator || isProduct || staffRole === 'sales'));
   const canIssueVat = Boolean(isSuperAdmin || isTaxAccountant || isGeneralAccountant);
   const canExecutePayment = Boolean(isSuperAdmin || isPaymentAccountant || isGeneralAccountant);
   const canApproveAdvance = Boolean(isSuperAdmin || isFounderViewer || isGeneralAccountant);
+  const resolvedDataEnv = resolvedLockEnv === 'live' ? 'live' : 'pilot';
   const draftActorForUnifiedRbac = {
     email,
     staffId: staffIdUpper,
     staffRole,
     accountingSubrole,
+    dataEnv: resolvedDataEnv,
     isSuperAdmin,
     isFounderViewer,
+    isCeo,
     isGeneralAccountant,
     isTaxAccountant,
     isPaymentAccountant,
     permissions: perms
   };
-  const canCreateOutsideVoucher = canActorCreateOutsideVoucher(draftActorForUnifiedRbac, { dataEnv: 'live' });
+  const canCreateOutsideVoucher = Boolean(isActiveNv005 || canActorCreateOutsideVoucher(draftActorForUnifiedRbac, { dataEnv: resolvedDataEnv }));
   const canApprovePaymentVoucher = canActorApproveOutsidePaymentVoucher(draftActorForUnifiedRbac);
   const canDisburseApprovedPayment = canActorDisburseApprovedPc(draftActorForUnifiedRbac);
-  const canLockCtvOrderLoyalty = canActorLockCtvOrderLoyalty(draftActorForUnifiedRbac, { dataEnv: 'live' });
+  const canLockCtvOrderLoyalty = canActorLockCtvOrderLoyalty(draftActorForUnifiedRbac, { dataEnv: resolvedDataEnv });
+  const dashboardMode = isSuperAdmin || isFounderViewer || isCeo
+    ? 'founder'
+    : (isGeneralAccountant ? 'accountant_general' : (isPaymentAccountant ? 'accountant_payment' : (isTaxAccountant ? 'accountant_tax' : (staffRole || 'sales'))));
+  const orderListMode = isSuperAdmin || isFounderViewer
+    ? 'founder'
+    : (isCeo ? 'sales' : (isGeneralAccountant ? 'accountant_general' : (isPaymentAccountant ? 'accountant_payment' : (isTaxAccountant ? 'accountant_tax' : 'sales'))));
 
   let actor = {
     uid: verified.uid,
@@ -609,9 +743,12 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     staffId: staffIdUpper,
     staffRole,
     accountingSubrole,
+    dashboardMode,
+    orderListMode,
     isTaxAccountant,
     isPaymentAccountant,
     isGeneralAccountant,
+    isCeo,
     branch: branchRaw,
     branchCode,
     isSuperAdmin,
@@ -621,6 +758,8 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     isStrictAccountant,
     isPersonaPreview: false,
     isPersonaReadOnly: false,
+    isPilotInteractiveTest: false,
+    pilotTestMode: '',
     canMutateFinanceVouchers: isStrictAccountant,
     canCreateOutsideVoucher,
     canApprovePaymentVoucher,
@@ -635,9 +774,9 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     canApproveAdvance,
     isProduct,
     isOperator,
-    canViewAllBranches: isSuperAdmin || isAccountant || staffRole === 'agm' || staffRole === 'director' || staffRole === 'founder',
-    canViewFinancialColumns: !isTaxAccountant && !isPaymentAccountant && (isSuperAdmin || isGeneralAccountant || isManager),
-    canLockOrder: isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && (perms.canLockOrder === true || perms.ops_commissions === true || canApproveCommission)),
+    canViewAllBranches: isSuperAdmin || isAccountant || isCeo || staffRole === 'agm' || staffRole === 'director' || staffRole === 'founder',
+    canViewFinancialColumns: !isTaxAccountant && !isPaymentAccountant && (isSuperAdmin || isGeneralAccountant || isManager || isCeo),
+    canLockOrder: isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && !isCeo && (perms.canLockOrder === true || perms.ops_commissions === true || canApproveCommission)) || (isCeo && perms.canLockOrder === true),
     canApproveCommission,
     canApproveCancel: isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && perms.canApproveCancel === true),
     canRequestCancel: isSuperAdmin || perms.canRequestCancel !== false,
@@ -652,7 +791,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         : (isSuperAdmin || perms.canUseAiGmail === true || staffRole === 'it' || staffRole === 'admin')
     ),
     canDisbursePayment: Boolean(
-      isLanAnhInternalAccountant(email) || isTaxAccountant
+      isLanAnhInternalAccountant(email) || isTaxAccountant || isCeo
         ? false
         : (isPaymentAccountant || perms.canDisbursePayment === true || (isStrictAccountant && perms.canDisbursePayment !== false))
     ),
@@ -673,17 +812,34 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     permissions: perms
   };
 
-  // v6.8.5 / v6.8.6 (#7, #28) & v6.9.3 (T23-M03, T23-M08, T23-M16):
-  // Lazy Config Read for X-TT-Pilot-Persona (0 extra subrequests for normal traffic; hard-disabled on Live).
+  // v6.8.5 / v6.8.6 (#7, #28) & v6.9.3 (T23-M03, T23-M08, T23-M16) & v6.11.11 (T29-M02 Dual-Header Pilot Sandbox):
+  // Fail-Closed strict config read whenever X-TT-Pilot-Persona OR X-TT-Pilot-Test-Mode is present.
   // STRICT NON-SPREAD ALLOWLIST: Persona preview NEVER inherits SuperAdmin flags or permissions!
   const rawPersona = readPilotPersonaHeader(request);
-  if (rawPersona) {
+  const rawTestMode = readPilotTestModeHeader(request);
+  if (rawPersona || rawTestMode) {
     if (!isSuperAdmin) {
       return { ok: false, status: 403, error: 'PILOT_PERSONA_FORBIDDEN' };
     }
-    const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher);
+    let sysCfg;
+    try {
+      sysCfg = await loadOpsSystemConfigStrict(env, saToken, fetcher);
+    } catch (cfgErr) {
+      return {
+        ok: false,
+        status: cfgErr?.status || 503,
+        error: cfgErr?.code || 'CONFIG_UNAVAILABLE_FAIL_CLOSED',
+        message: cfgErr?.message || 'Không thể xác minh cấu hình môi trường hệ thống (Fail-Closed).'
+      };
+    }
     if (sysCfg.activeDataEnv === 'live') {
       return { ok: false, status: 403, error: 'PILOT_PERSONA_DISABLED_ON_LIVE' };
+    }
+    if (rawTestMode && rawTestMode !== PILOT_TEST_MODES.INTERACTIVE && rawTestMode !== PILOT_TEST_MODES.PREVIEW) {
+      return { ok: false, status: 400, error: 'INVALID_PILOT_TEST_MODE' };
+    }
+    if (!rawPersona) {
+      return { ok: false, status: 400, error: 'INVALID_PILOT_PERSONA' };
     }
     if (!isAllowedPilotPersona(rawPersona)) {
       return { ok: false, status: 400, error: 'INVALID_PILOT_PERSONA' };
@@ -691,7 +847,10 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     if (rawPersona === 'ctv') {
       return { ok: false, status: 403, error: 'OPS_FORBIDDEN', pilotPersonaActive: 'ctv' };
     }
-    actor = buildStrictPersonaActor(actor, rawPersona, { activeDataEnv: sysCfg.activeDataEnv });
+    actor = buildStrictPersonaActor(actor, rawPersona, {
+      activeDataEnv: sysCfg.activeDataEnv,
+      pilotTestMode: rawTestMode
+    });
   }
 
   return {
@@ -702,14 +861,18 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
 }
 
 export function isPilotPersonaReadOnly(actor) {
+  if (!actor) return false;
+  if (actor.isPilotInteractiveTest === true && actor.isPersonaReadOnly === false) {
+    return false;
+  }
   return Boolean(
-    actor && (
-      actor.isPersonaReadOnly === true
-      || actor.pilotPersonaActive === 'accountant'
-      || actor.pilotPersonaActive === 'accountant_tax'
-      || actor.pilotPersonaActive === 'accountant_payment'
-      || actor.pilotPersonaActive === 'founder'
-    )
+    actor.isPersonaReadOnly === true
+    || actor.pilotPersonaActive === 'accountant'
+    || actor.pilotPersonaActive === 'accountant_general'
+    || actor.pilotPersonaActive === 'accountant_tax'
+    || actor.pilotPersonaActive === 'accountant_payment'
+    || actor.pilotPersonaActive === 'founder'
+    || actor.pilotPersonaActive === 'ceo'
   );
 }
 
@@ -741,13 +904,16 @@ export function canActorSeeActualPaid(actor) {
 }
 
 export function canActorMutateVouchers(actor) {
+  if (!actor || actor.isPersonaReadOnly || actor.isSuperAdmin || actor.isFounderViewer || actor.isCeo) return false;
+  if (actor.pilotPersonaActive) {
+    return Boolean(
+      actor.isPilotInteractiveTest === true
+      && actor.canMutateFinanceVouchers === true
+      && actor.isStrictAccountant === true
+    );
+  }
   return Boolean(
-    actor
-    && !actor.pilotPersonaActive
-    && !actor.isPersonaReadOnly
-    && !actor.isSuperAdmin
-    && !actor.isFounderViewer
-    && actor.canMutateFinanceVouchers === true
+    actor.canMutateFinanceVouchers === true
     && actor.isStrictAccountant === true
   );
 }

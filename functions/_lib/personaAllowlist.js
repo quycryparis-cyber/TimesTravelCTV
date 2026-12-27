@@ -7,6 +7,7 @@ export const PERSONA_FLAG_DEFAULTS = Object.freeze({
   accountingSubrole: '',
   isSuperAdmin: false,
   isFounderViewer: false,
+  isCeo: false,
   isManager: false,
   isAccountant: false,
   isStrictAccountant: false,
@@ -18,9 +19,17 @@ export const PERSONA_FLAG_DEFAULTS = Object.freeze({
   isInternalAccountantNoDeposit: false,
   isPersonaPreview: false,
   isPersonaReadOnly: false,
+  isPilotInteractiveTest: false,
+  pilotTestMode: '',
+  dashboardMode: '',
+  orderListMode: '',
   canPilotTestVatIssue: false,
   canViewTechnicalAdmin: false,
   canMutateFinanceVouchers: false,
+  canCreateOutsideVoucher: false,
+  canApprovePaymentVoucher: false,
+  canDisburseApprovedPayment: false,
+  canLockCtvOrderLoyalty: false,
   canResolveAccountingEditRequest: false,
   canSeeActualPaid: false,
   canViewProfitAndCommission: false,
@@ -65,12 +74,19 @@ export function computeRealActorTechnicalAdmin({
 
 /**
  * Build a strictly allowlisted Persona actor without spreading SuperAdmin flags or permissions.
- * Preserves `isPersonaReadOnly: true` for accountant/founder personas while exposing explicit
- * `canPilotTestVatIssue` ONLY when `activeDataEnv === 'pilot'` AND persona is `accountant_tax` or `accountant`.
+ * - Default (without `pilotTestMode === 'interactive'`): preserves `isPersonaReadOnly: true` for
+ *   accountant/founder/ceo personas while exposing `canPilotTestVatIssue` ONLY on `activeDataEnv === 'pilot'`
+ *   for `accountant_tax` or `accountant`/`accountant_general`.
+ * - Dual-Header Pilot Sandbox (`activeDataEnv === 'pilot'` AND `pilotTestMode === 'interactive'`):
+ *   enables Pilot-only interactive testing across all 7 TEST roles (`founder`, `ceo`, `accountant_general`,
+ *   `accountant_payment`, `accountant_tax`, `sales`, `ctv`) with `isSuperAdmin: false` always enforced
+ *   and `canViewTechnicalAdmin: false` for all 6 non-founder roles.
  */
-export function buildStrictPersonaActor(baseIdentity = {}, rawPersona = '', { activeDataEnv = 'pilot' } = {}) {
-  const persona = String(rawPersona || '').trim().toLowerCase();
+export function buildStrictPersonaActor(baseIdentity = {}, rawPersona = '', { activeDataEnv = 'pilot', pilotTestMode = '' } = {}) {
+  const rawNorm = String(rawPersona || '').trim().toLowerCase();
+  const persona = rawNorm === 'accountant_general' ? 'accountant' : rawNorm;
   const isPilotEnv = String(activeDataEnv || '').trim().toLowerCase() === 'pilot';
+  const isInteractive = Boolean(isPilotEnv && String(pilotTestMode || '').trim().toLowerCase() === 'interactive');
 
   const cleanIdentity = {
     uid: String(baseIdentity?.uid || ''),
@@ -86,6 +102,8 @@ export function buildStrictPersonaActor(baseIdentity = {}, rawPersona = '', { ac
     ...PERSONA_FLAG_DEFAULTS,
     staffRole: 'sales',
     isPersonaPreview: true,
+    isPilotInteractiveTest: isInteractive,
+    pilotTestMode: isInteractive ? 'interactive' : '',
     pilotPersonaActive: persona,
     permissions: {}
   };
@@ -93,59 +111,118 @@ export function buildStrictPersonaActor(baseIdentity = {}, rawPersona = '', { ac
   if (persona === 'accountant') {
     return {
       ...base,
+      staffId: isInteractive ? 'NV005' : cleanIdentity.staffId,
       staffRole: 'ops_accountant',
       accountingSubrole: 'accountant_general',
+      dashboardMode: 'accountant_general',
+      orderListMode: 'accountant_general',
       isAccountant: true,
       isGeneralAccountant: true,
-      isPersonaReadOnly: true,
+      isStrictAccountant: isInteractive,
+      isPersonaReadOnly: !isInteractive,
       canSeeActualPaid: true,
       canViewProfitAndCommission: true,
       canViewNetCost: true,
       canViewAllBranches: true,
       canViewFinancialColumns: true,
-      canPilotTestVatIssue: isPilotEnv
+      canPilotTestVatIssue: isPilotEnv,
+      canMutateFinanceVouchers: isInteractive,
+      canCreateOutsideVoucher: isInteractive,
+      canCollectReconcile: isInteractive,
+      canLockOrder: isInteractive,
+      canApproveCommission: isInteractive,
+      canResolveAccountingEditRequest: isInteractive,
+      canLockCtvOrderLoyalty: isInteractive,
+      canViewTechnicalAdmin: false
     };
   }
 
   if (persona === 'accountant_tax') {
     return {
       ...base,
+      staffId: isInteractive ? 'NV006' : cleanIdentity.staffId,
       staffRole: 'accountant_tax',
       accountingSubrole: 'accountant_tax',
+      dashboardMode: 'accountant_tax',
+      orderListMode: 'accountant_tax',
       isAccountant: true,
       isTaxAccountant: true,
-      isPersonaReadOnly: true,
+      isPersonaReadOnly: !isInteractive,
       canViewAllBranches: true,
-      canPilotTestVatIssue: isPilotEnv
+      canPilotTestVatIssue: isPilotEnv,
+      canIssueVat: isInteractive,
+      canViewTechnicalAdmin: false
     };
   }
 
   if (persona === 'accountant_payment') {
     return {
       ...base,
+      staffId: isInteractive ? 'NV007' : cleanIdentity.staffId,
       staffRole: 'accountant_payment',
       accountingSubrole: 'accountant_payment',
+      dashboardMode: 'accountant_payment',
+      orderListMode: 'accountant_payment',
       isAccountant: true,
       isPaymentAccountant: true,
-      isPersonaReadOnly: true,
+      isPersonaReadOnly: !isInteractive,
       canSeeActualPaid: true,
-      canViewAllBranches: true
+      canViewNetCost: isInteractive,
+      canViewAllBranches: true,
+      canExecutePayment: isInteractive,
+      canDisbursePayment: isInteractive,
+      canDisburseApprovedPayment: isInteractive,
+      canViewTechnicalAdmin: false
     };
   }
 
   if (persona === 'founder') {
     return {
       ...base,
+      staffId: isInteractive ? 'NV001' : cleanIdentity.staffId,
+      branch: isInteractive ? 'Trụ sở' : cleanIdentity.branch,
+      branchCode: isInteractive ? 'HQ' : cleanIdentity.branchCode,
       staffRole: 'founder',
+      dashboardMode: 'founder',
+      orderListMode: 'founder',
       isFounderViewer: true,
       isManager: true,
-      isPersonaReadOnly: true,
+      isPersonaReadOnly: !isInteractive,
       canSeeActualPaid: true,
       canViewProfitAndCommission: true,
       canViewNetCost: true,
       canViewAllBranches: true,
       canViewFinancialColumns: true,
-      canViewStaff: true
+      canViewStaff: true,
+      canApproveAdvance: isInteractive,
+      canApprovePaymentVoucher: isInteractive,
+      canLockOrder: isInteractive,
+      canApproveCommission: isInteractive,
+      canApproveCancel: isInteractive,
+      canLockCtvOrderLoyalty: isInteractive,
+      canViewTechnicalAdmin: isInteractive
+    };
+  }
+
+  if (persona === 'ceo') {
+    return {
+      ...base,
+      staffId: 'NV002',
+      branch: 'Trụ sở',
+      branchCode: 'HQ',
+      staffRole: 'ceo',
+      dashboardMode: 'founder',
+      orderListMode: 'sales',
+      isCeo: true,
+      isFounderViewer: false,
+      isManager: true,
+      isPersonaReadOnly: !isInteractive,
+      canSeeActualPaid: true,
+      canViewProfitAndCommission: true,
+      canViewNetCost: true,
+      canViewAllBranches: true,
+      canViewFinancialColumns: true,
+      canViewTechnicalAdmin: false
     };
   }
 
@@ -153,6 +230,8 @@ export function buildStrictPersonaActor(baseIdentity = {}, rawPersona = '', { ac
     return {
       ...base,
       staffRole: 'manager',
+      dashboardMode: 'manager',
+      orderListMode: 'sales',
       isManager: true,
       isPersonaReadOnly: false,
       canSeeActualPaid: true,
@@ -168,6 +247,8 @@ export function buildStrictPersonaActor(baseIdentity = {}, rawPersona = '', { ac
     return {
       ...base,
       staffRole: 'sales',
+      dashboardMode: 'sales',
+      orderListMode: 'sales',
       isPersonaReadOnly: false,
       canViewProfitAndCommission: true,
       canViewNetCost: true,
@@ -180,6 +261,8 @@ export function buildStrictPersonaActor(baseIdentity = {}, rawPersona = '', { ac
     return {
       ...base,
       staffRole: 'operator',
+      dashboardMode: 'operator',
+      orderListMode: 'sales',
       isOperator: true,
       isPersonaReadOnly: false,
       canViewNetCost: true,
@@ -193,11 +276,24 @@ export function buildStrictPersonaActor(baseIdentity = {}, rawPersona = '', { ac
     return {
       ...base,
       staffRole: 'product',
+      dashboardMode: 'product',
+      orderListMode: 'sales',
       isProduct: true,
       isPersonaReadOnly: false,
       canViewNetCost: true,
       canManageSuppliers: true,
       canRequestCancel: true
+    };
+  }
+
+  if (persona === 'ctv') {
+    return {
+      ...base,
+      staffRole: 'ctv',
+      dashboardMode: 'ctv',
+      orderListMode: 'ctv',
+      isPersonaReadOnly: !isInteractive,
+      canViewTechnicalAdmin: false
     };
   }
 
@@ -285,21 +381,25 @@ export function resolveStrictLoyaltyRbac(actor, personaRaw = '') {
 
   const persona = String(personaRaw || actor?.pilotPersonaActive || '').trim().toLowerCase();
   const canApplyPersona = Boolean(persona && (actor?.isSuperAdmin || actor?.isPersonaPreview));
+  const isInteractivePilot = Boolean(actor?.isPilotInteractiveTest === true && actor?.isPersonaReadOnly === false);
   if (canApplyPersona) {
     readOnly = false;
     if (persona === 'sales' || persona === 'operator' || persona === 'product') {
       role = 'sales';
     } else if (persona === 'manager') {
       role = 'manager';
-    } else if (persona === 'accountant') {
+    } else if (persona === 'ceo') {
+      role = 'manager';
+      readOnly = !isInteractivePilot;
+    } else if (persona === 'accountant' || persona === 'accountant_general') {
       role = 'accountant';
-      readOnly = true;
+      readOnly = !isInteractivePilot;
     } else if (persona === 'accountant_tax' || persona === 'accountant_payment') {
       role = 'accountant_restricted';
       readOnly = true;
     } else if (persona === 'founder') {
       role = 'founder_admin';
-      readOnly = true;
+      readOnly = !isInteractivePilot;
     } else if (persona === 'ctv') {
       role = 'none';
       readOnly = true;

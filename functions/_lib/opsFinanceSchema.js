@@ -1919,61 +1919,115 @@ export function normalizeReserveFundCode(raw) {
   return RESERVE_FUND_CODE_LOOKUP.get(norm) || '';
 }
 
-export function computeReserveFundSummary(budgets = [], actualTxRows = [], targetMonth = '') {
-  const cleanTargetMonth = String(targetMonth || '').trim();
+function parseTargetMonthParts(targetMonth = '', explicitMonth = null) {
+  const clean = String(targetMonth || '').trim();
+  const ymMatch = /^(\d{4})-(\d{1,2})/.exec(clean);
+  let year = ymMatch ? Number(ymMatch[1]) : null;
+  let month = ymMatch ? Number(ymMatch[2]) : null;
+  if (explicitMonth !== null && explicitMonth !== undefined && explicitMonth !== '') {
+    const mNum = Math.floor(Number(explicitMonth));
+    if (Number.isFinite(mNum) && mNum >= 1 && mNum <= 12) month = mNum;
+  }
+  if (month !== null && (month < 1 || month > 12)) month = null;
+  return { cleanTargetMonth: clean, targetYear: year, selectedMonth: month };
+}
+
+function parseTxYearMonth(rawPeriod = '') {
+  const s = String(rawPeriod || '').trim();
+  const m = /^(\d{4})-(\d{1,2})/.exec(s);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) return null;
+  return { year, month, ym: `${year}-${String(month).padStart(2, '0')}` };
+}
+
+export function computeReserveFundSummary(budgets = [], actualTxRows = [], targetMonth = '', options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const { cleanTargetMonth, targetYear, selectedMonth } = parseTargetMonthParts(targetMonth, opts.month);
   const byCode = {};
   for (const def of RESERVE_FUND_CODES_5) {
     byCode[def.code] = {
       code: def.code,
       label: def.label,
       budgetConfigured: false,
+      annualBudget: null,
+      monthlyAccrual: null,
+      accruedYtd: null,
+      accruedToDate: null,
       plannedBudget: 0,
       actualIn: 0,
       actualOut: 0,
       actualNetSpend: 0,
-      remainingBudget: 0
+      remainingBudget: null
     };
   }
 
-  const matchesPeriod = (rawPeriod) => {
+  let hasAnnualBudgetMode = opts.cumulative === true || opts.ytd === true;
+
+  const matchesExactPeriod = (rawPeriod) => {
     if (!cleanTargetMonth) return true;
     const p = String(rawPeriod || '').trim();
     if (!p) return true;
     return p.slice(0, cleanTargetMonth.length) === cleanTargetMonth;
   };
 
+  const ingestBudgetEntry = (code, rawAnnual, rawPlanned, period = '') => {
+    if (!code || !byCode[code]) return;
+    if (rawAnnual !== null && rawAnnual !== undefined && String(rawAnnual).trim() !== '') {
+      const annualAmt = Math.round(Number(rawAnnual) || 0);
+      if (annualAmt > 0) {
+        hasAnnualBudgetMode = true;
+        byCode[code].budgetConfigured = true;
+        byCode[code].annualBudget = (byCode[code].annualBudget || 0) + annualAmt;
+        byCode[code].plannedBudget += annualAmt;
+        return;
+      }
+    }
+    if (cleanTargetMonth && period && !matchesExactPeriod(period)) return;
+    if (rawPlanned === null || rawPlanned === undefined || String(rawPlanned).trim() === '') return;
+    const amt = Math.max(0, Math.round(Number(rawPlanned) || 0));
+    byCode[code].budgetConfigured = true;
+    byCode[code].plannedBudget += amt;
+  };
+
   if (Array.isArray(budgets)) {
     for (const b of budgets) {
       if (!b || typeof b !== 'object') continue;
-      const period = b.ym || b.month || b.period || '';
-      if (cleanTargetMonth && period && !matchesPeriod(period)) continue;
       const code = normalizeReserveFundCode(b.code || b.reserveFundCode || b.fundCode || '');
-      if (!code || !byCode[code]) continue;
-      const rawVal = b.plannedBudget ?? b.budgetAmount ?? b.accrualAmount ?? b.monthlyBudget ?? b.amount;
-      if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') continue;
-      const amt = Math.max(0, Math.round(Number(rawVal) || 0));
-      byCode[code].budgetConfigured = true;
-      byCode[code].plannedBudget += amt;
+      const period = b.ym || b.month || b.period || '';
+      const rawAnnual = b.annualBudget ?? b.yearlyBudget ?? b.nganSachNam;
+      const rawPlanned = b.plannedBudget ?? b.budgetAmount ?? b.accrualAmount ?? b.monthlyBudget ?? b.amount;
+      ingestBudgetEntry(code, rawAnnual, rawPlanned, period);
     }
   } else if (budgets && typeof budgets === 'object') {
     for (const [k, v] of Object.entries(budgets)) {
       const code = normalizeReserveFundCode(k);
-      if (!code || !byCode[code]) continue;
-      const rawVal = (v && typeof v === 'object')
+      const isObj = Boolean(v && typeof v === 'object');
+      const rawAnnual = isObj ? (v.annualBudget ?? v.yearlyBudget ?? v.nganSachNam) : null;
+      const rawPlanned = isObj
         ? (v.plannedBudget ?? v.budgetAmount ?? v.accrualAmount ?? v.monthlyBudget ?? v.amount)
         : v;
-      if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') continue;
-      const amt = Math.max(0, Math.round(Number(rawVal) || 0));
-      byCode[code].budgetConfigured = true;
-      byCode[code].plannedBudget += amt;
+      ingestBudgetEntry(code, rawAnnual, rawPlanned, isObj ? (v.ym || v.month || v.period || '') : '');
     }
   }
+
+  const matchesTxPeriod = (rawPeriod) => {
+    if (!cleanTargetMonth && !selectedMonth) return true;
+    if (hasAnnualBudgetMode && selectedMonth) {
+      const parsed = parseTxYearMonth(rawPeriod);
+      if (!parsed) return false;
+      if (targetYear && parsed.year !== targetYear) return false;
+      return parsed.month <= selectedMonth;
+    }
+    return matchesExactPeriod(rawPeriod);
+  };
 
   for (const tx of (Array.isArray(actualTxRows) ? actualTxRows : [])) {
     if (!tx || typeof tx !== 'object') continue;
     if (tx.status === 'voided' || tx.status === 'cancelled' || tx.isDeleted === true) continue;
     const txPeriod = tx.ym || tx.txDate || tx.date || '';
-    if (cleanTargetMonth && (!txPeriod || !matchesPeriod(txPeriod))) continue;
+    if ((cleanTargetMonth || selectedMonth) && (!txPeriod || !matchesTxPeriod(txPeriod))) continue;
     const dir = normalizeReconcileDirection(tx.direction || 'OUT') || BANK_TX_DIRECTIONS.OUT;
     const splitList = Array.isArray(tx.splits) && tx.splits.length
       ? tx.splits
@@ -1991,37 +2045,69 @@ export function computeReserveFundSummary(budgets = [], actualTxRows = [], targe
     }
   }
 
+  let totalAnnualBudget = 0;
   let totalPlannedBudget = 0;
+  let totalAccruedYtd = 0;
   let totalActualIn = 0;
   let totalActualOut = 0;
   let totalActualNetSpend = 0;
   let totalRemainingBudget = 0;
+  let unbudgetedActualSpendVnd = 0;
 
   const items = RESERVE_FUND_CODES_5.map((def) => {
     const rec = byCode[def.code];
     rec.actualNetSpend = rec.actualOut - rec.actualIn;
-    rec.remainingBudget = rec.plannedBudget - rec.actualNetSpend;
-    totalPlannedBudget += rec.plannedBudget;
+    if (rec.budgetConfigured) {
+      const annualBase = rec.annualBudget !== null ? rec.annualBudget : rec.plannedBudget;
+      if (rec.annualBudget !== null && rec.annualBudget > 0) {
+        rec.monthlyAccrual = Math.round(rec.annualBudget / 12);
+        rec.accruedYtd = selectedMonth ? Math.round((rec.annualBudget * selectedMonth) / 12) : rec.annualBudget;
+        rec.accruedToDate = rec.accruedYtd;
+      } else if (rec.plannedBudget > 0) {
+        rec.accruedYtd = selectedMonth ? Math.round((rec.plannedBudget * selectedMonth) / 12) : rec.plannedBudget;
+        rec.accruedToDate = rec.accruedYtd;
+      } else {
+        rec.accruedYtd = 0;
+        rec.accruedToDate = 0;
+      }
+      rec.remainingBudget = annualBase - rec.actualNetSpend;
+      totalAnnualBudget += annualBase;
+      totalPlannedBudget += rec.plannedBudget;
+      totalAccruedYtd += rec.accruedYtd || 0;
+      totalRemainingBudget += rec.remainingBudget;
+    } else {
+      rec.annualBudget = null;
+      rec.monthlyAccrual = null;
+      rec.accruedYtd = null;
+      rec.accruedToDate = null;
+      rec.remainingBudget = null;
+      unbudgetedActualSpendVnd += rec.actualNetSpend;
+    }
     totalActualIn += rec.actualIn;
     totalActualOut += rec.actualOut;
     totalActualNetSpend += rec.actualNetSpend;
-    totalRemainingBudget += rec.remainingBudget;
     return rec;
   });
 
   return {
     targetMonth: cleanTargetMonth,
+    selectedMonth: selectedMonth || null,
+    cumulativeYtd: hasAnnualBudgetMode,
     affectsAccountingProfit: false,
     affectsLanAnhCommission: false,
     virtualCostWhenEmpty: 0,
     items,
     byCode,
     totals: {
+      totalAnnualBudget,
       totalPlannedBudget,
+      totalAccruedYtd,
+      totalAccruedToDate: totalAccruedYtd,
       totalActualIn,
       totalActualOut,
       totalActualNetSpend,
-      totalRemainingBudget
+      totalRemainingBudget,
+      unbudgetedActualSpendVnd
     }
   };
 }
