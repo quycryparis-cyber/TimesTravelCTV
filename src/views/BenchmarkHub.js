@@ -2034,7 +2034,7 @@ export function createBenchmarkHub(host, opts) {
     return pill;
   };
   const getDedupedLandtours = () => filterDuplicateLandtourRows(state.siteContent.landtours || []);
-  const getNormalizedTickets = () => normalizeTicketsCatalogV68(state.siteContent.tickets || []);
+  const getNormalizedTickets = (customRaw = null) => normalizeTicketsCatalogV68(Array.isArray(customRaw) ? customRaw : (state.siteContent.tickets || []));
   const computeNavCounts = () => ({
     hotels: state.hotels.length,
     inventory: (state.siteContent.inventory || []).length + allotmentFundCount,
@@ -3308,8 +3308,7 @@ export function createBenchmarkHub(host, opts) {
     })();
     const effectiveUser = getEffectiveUser();
     const effectiveRole = String(
-      activePersona
-      || effectiveUser?.staffRole
+      effectiveUser?.staffRole
       || effectiveUser?.role
       || (effectiveUser?.isSuperAdmin ? 'superadmin' : (effectiveUser?.isAdmin ? 'admin' : ''))
       || ''

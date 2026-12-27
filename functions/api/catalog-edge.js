@@ -83,7 +83,9 @@ const EXPIRED_TICKET_ALLOWED_ROLES_EDGE = new Set([
  * T28-M02: Strict fail-closed API RBAC gate for expired tickets.
  * Only Founder / Admin / Manager (manager, agm, director) / Product (product, product_staff, ops_product)
  * may inspect expired tickets (and only when explicitly requesting includeExpired=1).
- * CTV, Sales, Accountant, Operator, ReadOnly, Public/Anon, or impersonated non-allowed personas ALWAYS return false.
+ * CTV, Sales, Accountant, Operator, ReadOnly, Public/Anon ALWAYS return false.
+ * Security invariant: `pilotPersona` can ONLY narrow permissions of an already-authorized SuperAdmin/Founder;
+ * it can NEVER escalate a CTV, Sales, or unauthorized caller.
  */
 export function canViewExpiredTicketsInternal(actor = null) {
   if (typeof actor === 'string') {
@@ -92,13 +94,7 @@ export function canViewExpiredTicketsInternal(actor = null) {
     return EXPIRED_TICKET_ALLOWED_ROLES_EDGE.has(r);
   }
   if (!actor || typeof actor !== 'object') return false;
-  if (actor.ok === false || actor.readOnly === true) return false;
-
-  const persona = String(actor.pilotPersona || actor.user?.pilotPersona || '').trim().toLowerCase();
-  if (persona) {
-    if (EXPIRED_TICKET_BLOCKED_ROLES_EDGE.has(persona)) return false;
-    return EXPIRED_TICKET_ALLOWED_ROLES_EDGE.has(persona);
-  }
+  if (actor.ok === false || actor.readOnly === true || actor.user?.readOnly === true) return false;
 
   const candidates = [
     actor.staffRole,
@@ -110,11 +106,23 @@ export function canViewExpiredTicketsInternal(actor = null) {
   ].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean);
 
   if (candidates.some((r) => EXPIRED_TICKET_BLOCKED_ROLES_EDGE.has(r))) return false;
-  if (candidates.some((r) => EXPIRED_TICKET_ALLOWED_ROLES_EDGE.has(r))) return true;
-  if (actor.isSuperAdmin === true || actor.isAdmin === true || actor.user?.isSuperAdmin === true || actor.user?.isAdmin === true) {
-    return true;
+  const baseAllowed = Boolean(
+    candidates.some((r) => EXPIRED_TICKET_ALLOWED_ROLES_EDGE.has(r))
+    || actor.isSuperAdmin === true
+    || actor.isAdmin === true
+    || actor.user?.isSuperAdmin === true
+    || actor.user?.isAdmin === true
+  );
+  if (!baseAllowed) return false;
+
+  // Persona impersonation is strictly monotonic-downward (narrowing only, never escalation)
+  const persona = String(actor.pilotPersona || actor.user?.pilotPersona || '').trim().toLowerCase();
+  if (persona) {
+    if (EXPIRED_TICKET_BLOCKED_ROLES_EDGE.has(persona)) return false;
+    return EXPIRED_TICKET_ALLOWED_ROLES_EDGE.has(persona);
   }
-  return false;
+
+  return true;
 }
 
 function isParkRecordExpiredEdge(park, todayIso) {
@@ -818,8 +826,16 @@ export async function onRequestGet(context) {
     && auth.ok
     && STAFF_FRESH_GROUPS.has(String(auth.group || ''));
   const reqIncludeExpired = ['1', 'true', 'yes'].includes(String(url.searchParams.get('includeExpired') || '').trim().toLowerCase());
-  const pilotPersona = readPilotPersonaHeader(request);
-  const ticketActor = { ...auth, pilotPersona };
+  const rawPilotPersona = readPilotPersonaHeader(request);
+  const isRealFounderOrSuperAdmin = Boolean(
+    auth.ok
+    && (
+      auth.isSuperAdmin === true
+      || ['super_admin', 'superadmin', 'founder', 'admin'].includes(String(auth.group || auth.role || '').trim().toLowerCase())
+    )
+  );
+  const effectivePilotPersona = isRealFounderOrSuperAdmin ? rawPilotPersona : '';
+  const ticketActor = { ...auth, pilotPersona: effectivePilotPersona };
   const canIncludeExpired = Boolean(reqIncludeExpired && auth.ok && canViewExpiredTicketsInternal(ticketActor));
   const ticketExpScope = canIncludeExpired ? 'exp1' : 'exp0';
   const globalEpoch = await readGlobalCatalogEpoch(env?.TT_SEC_KV);

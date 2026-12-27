@@ -173,7 +173,8 @@ export function resolveDynamicTicketContact(directoryOrContacts = null) {
 /**
  * T28-M02: Strict fail-closed RBAC gate for internal expired tickets inspection.
  * - Returns true ONLY for Founder / Admin / Manager (manager, agm, director) / Product (product, product_staff, ops_product).
- * - Returns false HARD for CTV, Sales, Accountant, Operations/Operator, ReadOnly/Viewer/Guest, and impersonated non-allowed personas.
+ * - Returns false HARD for CTV, Sales, Accountant, Operations/Operator, ReadOnly/Viewer/Guest.
+ * - Security invariant: `pilotPersona` can ONLY narrow an already-authorized user's access, NEVER escalate CTV/Sales.
  */
 export function canViewExpiredTicketsInternal(actor = {}) {
   if (typeof actor === 'string') {
@@ -185,21 +186,6 @@ export function canViewExpiredTicketsInternal(actor = {}) {
   const opts = src.opts && typeof src.opts === 'object' ? src.opts : src;
 
   if (src.readOnly === true || opts.readOnly === true || src.ok === false) return false;
-
-  const explicitPersona = src.pilotPersona !== undefined
-    ? src.pilotPersona
-    : (opts.pilotPersona !== undefined
-      ? opts.pilotPersona
-      : (typeof opts.getPilotPersona === 'function'
-        ? opts.getPilotPersona()
-        : (typeof src.getPilotPersona === 'function'
-          ? src.getPilotPersona()
-          : (src.user?.pilotPersona || ''))));
-  const persona = String(explicitPersona || readSessionPilotPersona() || '').trim().toLowerCase();
-  if (persona) {
-    if (EXPIRED_TICKET_BLOCKED_ROLES.has(persona)) return false;
-    return EXPIRED_TICKET_ALLOWED_ROLES.has(persona);
-  }
 
   const user = src.user
     || (typeof opts.getUser === 'function' ? opts.getUser() : null)
@@ -224,25 +210,39 @@ export function canViewExpiredTicketsInternal(actor = {}) {
   ].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean);
 
   if (roleCandidates.some((r) => EXPIRED_TICKET_BLOCKED_ROLES.has(r))) return false;
-  if (roleCandidates.some((r) => EXPIRED_TICKET_ALLOWED_ROLES.has(r))) return true;
-
-  if (
-    src.isSuperAdmin === true
+  let baseAllowed = Boolean(
+    roleCandidates.some((r) => EXPIRED_TICKET_ALLOWED_ROLES.has(r))
+    || src.isSuperAdmin === true
     || src.isAdmin === true
+    || opts.isSuperAdmin === true
+    || opts.isAdmin === true
     || user?.isSuperAdmin === true
     || user?.isAdmin === true
-  ) {
-    return true;
-  }
-
-  if (roleCandidates.length === 0) {
+  );
+  if (!baseAllowed && roleCandidates.length === 0) {
     const canWrite = typeof src.canWriteContent === 'function'
       ? Boolean(src.canWriteContent())
       : (typeof opts.canWriteContent === 'function' ? Boolean(opts.canWriteContent()) : opts.canWriteContent === true);
-    if (canWrite) return true;
+    if (canWrite) baseAllowed = true;
+  }
+  if (!baseAllowed) return false;
+
+  const explicitPersona = src.pilotPersona !== undefined
+    ? src.pilotPersona
+    : (opts.pilotPersona !== undefined
+      ? opts.pilotPersona
+      : (typeof opts.getPilotPersona === 'function'
+        ? opts.getPilotPersona()
+        : (typeof src.getPilotPersona === 'function'
+          ? src.getPilotPersona()
+          : (src.user?.pilotPersona || ''))));
+  const persona = String(explicitPersona || readSessionPilotPersona() || '').trim().toLowerCase();
+  if (persona) {
+    if (EXPIRED_TICKET_BLOCKED_ROLES.has(persona)) return false;
+    return EXPIRED_TICKET_ALLOWED_ROLES.has(persona);
   }
 
-  return false;
+  return true;
 }
 
 export function formatTicketDateDisplayVi(isoDate) {
@@ -407,13 +407,32 @@ export function renderTicketsViewV25(rightPane, ctx) {
     overviewChrome.append(makeDynAnchor('tickets:after-callout'));
   }
 
-  const normalizedTickets = getNormalizedTickets();
   const isInternalStaff = canViewExpiredTicketsInternal({ ...ctx, opts });
   if (!isInternalStaff) {
     ticketState.showExpiredForStaff = false;
   } else if (typeof ticketState.showExpiredForStaff !== 'boolean') {
     ticketState.showExpiredForStaff = false;
   }
+
+  const buildMergedTicketsForCurrentToggle = () => {
+    const baseList = getNormalizedTickets();
+    if (!isInternalStaff || !ticketState.showExpiredForStaff) return baseList;
+    const extraRaw = Array.isArray(ticketState._expiredRawTickets) ? ticketState._expiredRawTickets : [];
+    if (!extraRaw.length) return baseList;
+    const rawFromState = Array.isArray(state?.siteContent?.tickets) ? state.siteContent.tickets : [];
+    const byId = new Map();
+    for (const item of rawFromState) {
+      if (item && item.id) byId.set(String(item.id), item);
+    }
+    for (const item of extraRaw) {
+      if (item && item.id) byId.set(String(item.id), item);
+    }
+    const mergedRaw = [...byId.values()];
+    const normalizedMerged = getNormalizedTickets(mergedRaw);
+    return Array.isArray(normalizedMerged) && normalizedMerged.length ? normalizedMerged : baseList;
+  };
+
+  let normalizedTickets = buildMergedTicketsForCurrentToggle();
 
   const resolveTodayIso = () => String(
     ctx.todayIso
@@ -836,9 +855,58 @@ export function renderTicketsViewV25(rightPane, ctx) {
     expiredToggleIn.checked = Boolean(ticketState.showExpiredForStaff);
     expiredToggleIn.setAttribute('data-tt-tkv25-expired-toggle', '1');
     expiredToggleIn.setAttribute('aria-label', TICKET_V25_EXPIRED_TOGGLE_LABEL);
-    expiredToggleIn.onchange = () => {
-      ticketState.showExpiredForStaff = Boolean(expiredToggleIn.checked);
+    expiredToggleIn.onchange = async () => {
+      const wantsOn = Boolean(expiredToggleIn.checked);
+      ticketState.showExpiredForStaff = wantsOn;
+      // Render immediately with any already-loaded data so UI responds synchronously (0ms latency)
+      normalizedTickets = buildMergedTicketsForCurrentToggle();
+      renderDestPills();
       renderV2Content();
+
+      // Lazy-fetch expired tickets from Edge API on first toggle ON (public_bundle strips expired tickets)
+      if (wantsOn && !ticketState._expiredTicketsLoaded && !ticketState._expiredTicketsLoading) {
+        ticketState._expiredTicketsLoading = true;
+        try {
+          let fetchedTickets = null;
+          const customLoader = ctx.onLoadExpiredTickets || opts.onLoadExpiredTickets;
+          if (typeof customLoader === 'function') {
+            const res = await customLoader();
+            fetchedTickets = Array.isArray(res) ? res : (Array.isArray(res?.tickets) ? res.tickets : null);
+          } else if (typeof globalThis.fetch === 'function') {
+            const headers = { Accept: 'application/json' };
+            try {
+              const tokenGetter = opts.getAuthToken || opts.getIdToken || ctx.getAuthToken || globalThis.__ttGetFirebaseIdToken;
+              if (typeof tokenGetter === 'function') {
+                const tok = await tokenGetter();
+                if (tok) headers.Authorization = `Bearer ${tok}`;
+              }
+            } catch (_) { /* fall back to session cookie */ }
+            const resp = await globalThis.fetch('/api/catalog-edge?type=tickets&includeExpired=1&fresh=1', {
+              method: 'GET',
+              credentials: 'include',
+              headers
+            });
+            if (resp && resp.ok) {
+              const json = await resp.json().catch(() => null);
+              const rawList = json?.tickets || json?.data?.tickets || (Array.isArray(json) ? json : null);
+              if (Array.isArray(rawList)) fetchedTickets = rawList;
+            }
+          }
+          if (Array.isArray(fetchedTickets)) {
+            ticketState._expiredRawTickets = fetchedTickets;
+            ticketState._expiredTicketsLoaded = true;
+            if (ticketState.showExpiredForStaff) {
+              normalizedTickets = buildMergedTicketsForCurrentToggle();
+              renderDestPills();
+              renderV2Content();
+            }
+          }
+        } catch (_) {
+          // Fail gracefully to already-loaded tickets
+        } finally {
+          ticketState._expiredTicketsLoading = false;
+        }
+      }
     };
     expiredToggleWrap.append(expiredToggleIn, el('span', TICKET_V25_EXPIRED_TOGGLE_LABEL));
     chipsRow.append(expiredToggleWrap);

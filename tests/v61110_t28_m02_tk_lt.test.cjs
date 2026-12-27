@@ -662,3 +662,95 @@ test('v6.11.10 T28-M02 [5/5]: Static Hygiene — 0 hardcoded ticket contact name
     assert.equal(cdnRx.test(src), false, `Zero External CDN required in ${rel.join('/')}`);
   }
 });
+
+test('v6.11.10 T28-M02 [6/6] Security & Wiring Regression: X-TT-Pilot-Persona NEVER escalates CTV/Sales & toggle ON lazy-fetches includeExpired=1', async () => {
+  const edgeMod = await importEsm('functions', 'api', 'catalog-edge.js');
+  const tkMod = await importEsm('src', 'views', 'TicketsViewV25.js');
+
+  // 1) Anti-escalation guard: CTV/Sales spoofing pilotPersona='founder' or 'product' MUST return false on BOTH API & UI
+  const ctvSpoof = { ok: true, group: 'ctv', role: 'ctv', uid: 'ctv_1', pilotPersona: 'founder' };
+  const salesSpoof = { ok: true, group: 'sales', role: 'sales', uid: 'sales_1', pilotPersona: 'product' };
+  assert.equal(edgeMod.canViewExpiredTicketsInternal(ctvSpoof), false, 'Edge RBAC MUST reject CTV spoofing founder persona');
+  assert.equal(edgeMod.canViewExpiredTicketsInternal(salesSpoof), false, 'Edge RBAC MUST reject Sales spoofing product persona');
+  assert.equal(tkMod.canViewExpiredTicketsInternal(ctvSpoof), false, 'UI RBAC MUST reject CTV spoofing founder persona');
+  assert.equal(tkMod.canViewExpiredTicketsInternal(salesSpoof), false, 'UI RBAC MUST reject Sales spoofing product persona');
+
+  // Filtering payload for spoofed actors MUST strip all expired tickets even with includeExpired=true
+  const sampleParks = [
+    {
+      id: 'pk-active',
+      title: 'Active Park',
+      validTo: '2028-12-31',
+      rows: [{ id: 'r1', label: 'NL', ctvPrice: 500000, validTo: '2028-12-31' }]
+    },
+    {
+      id: 'pk-exp',
+      title: 'Expired Park',
+      validTo: '2025-01-01',
+      expired: true,
+      rows: [{ id: 'r2', label: 'NL Old', ctvPrice: 400000, validTo: '2025-01-01', expired: true }]
+    }
+  ];
+  assert.equal(edgeMod.filterTicketsPayloadForActor(sampleParks, ctvSpoof, { includeExpired: true, todayIso: '2026-12-27' }).length, 1);
+  assert.equal(edgeMod.filterTicketsPayloadForActor(sampleParks, salesSpoof, { includeExpired: true, todayIso: '2026-12-27' }).length, 1);
+
+  // Downward narrowing for real Founder impersonating Sales MUST still return false
+  const founderAsSales = { ok: true, isSuperAdmin: true, group: 'super_admin', pilotPersona: 'sales' };
+  assert.equal(edgeMod.canViewExpiredTicketsInternal(founderAsSales), false, 'Founder impersonating Sales narrows down to false');
+  assert.equal(tkMod.canViewExpiredTicketsInternal(founderAsSales), false, 'UI Founder impersonating Sales narrows down to false');
+
+  // 2) Lazy-fetch wiring: Founder starts with active-only bundle (0 expired parks), toggles ON -> calls /api/catalog-edge?type=tickets&includeExpired=1&fresh=1 and renders expired park locked!
+  const fetchCalls = [];
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    fetchCalls.push(String(url));
+    return {
+      ok: true,
+      json: async () => ({
+        ok: true,
+        tickets: SAMPLE_TICKETS
+      })
+    };
+  };
+  try {
+    const win = new Window({ url: 'https://ctv.timestravel.vn/' });
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    globalThis.document = win.document;
+    globalThis.window = win;
+    try {
+      const host = win.document.createElement('div');
+      win.document.body.appendChild(host);
+      const hubMod = await importEsm('src', 'views', 'BenchmarkHub.js');
+      const hub = hubMod.createBenchmarkHub(host, {
+        getUser: () => ({ role: 'founder', isSuperAdmin: true, email: 'founder@timestravel.vn' }),
+        todayIso: '2026-05-01'
+      });
+      hub.setData({
+        hotels: [],
+        siteContent: { design: { heroEnabled: false }, deals: [], inventory: [], landtours: [], tickets: [SAMPLE_TICKETS[0]], incentives: {} }
+      });
+      hub.setTab('tickets');
+      assert.equal(host.textContent.includes('Sun World Promo Hết Hạn'), false, 'Initially 0 expired parks before toggle ON');
+
+      const toggle = host.querySelector('[data-tt-tkv25-expired-toggle="1"]');
+      assert.ok(toggle, 'Founder sees Hiện vé hết hạn toggle');
+      toggle.checked = true;
+      await toggle.onchange();
+      assert.equal(fetchCalls.length, 1, 'Toggling ON MUST lazy-fetch /api/catalog-edge?type=tickets&includeExpired=1');
+      assert.match(fetchCalls[0], /\/api\/catalog-edge\?type=tickets&includeExpired=1/);
+      assert.equal(host.textContent.includes('Sun World Promo Hết Hạn'), true, 'Expired Park appears after lazy-fetch');
+
+      // Toggle OFF hides expired park again
+      toggle.checked = false;
+      await toggle.onchange();
+      assert.equal(host.textContent.includes('Sun World Promo Hết Hạn'), false, 'Expired Park hides again when toggled OFF');
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      win.close();
+    }
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
