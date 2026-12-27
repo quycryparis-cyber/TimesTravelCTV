@@ -572,6 +572,10 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
     ? canonicalBlocks.notes
     : filterTourNotesForTour(cleanTitle, lt.notes);
 
+  const todayIso = String(opts.todayIso || new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10)).slice(0, 10);
+  const validToIso = /^\d{4}-\d{2}-\d{2}$/.test(String(lt.validTo || '').trim()) ? String(lt.validTo).trim() : '';
+  const isExpired = Boolean(lt.isExpired === true || (validToIso && todayIso && validToIso < todayIso));
+
   return {
     ...lt,
     ...(isCanonicalNew ? {
@@ -604,7 +608,8 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
     priceDisplayWithGuest: (minAgencyPrice && minAgencyPrice > 0 && minAgencyPriceGuestLabel)
       ? `${priceDisplay} (${minAgencyPriceGuestLabel})`
       : priceDisplay,
-    canBookDirect,
+    canBookDirect: isExpired ? false : canBookDirect,
+    isExpired,
     childPolicyLines,
     noteLines
   };
@@ -892,11 +897,12 @@ export function renderLandtourGridV2(container, items, opts = {}) {
 
     secActs.append(copyLinkBtn, addCartBtn, cta);
 
-    const bookLabel = item.canBookDirect === false ? 'Hỏi phòng Sale' : 'Đặt tour';
+    const bookLabel = item.isExpired ? 'Hỏi Sales kiểm tra giá mới' : 'Hỏi Sales / Đặt tour';
     const bookBtn = el('button', bookLabel, 'tt-ltv2-book-btn');
     bookBtn.type = 'button';
     bookBtn.setAttribute('data-tt-booking-entry', 'landtour');
     bookBtn.setAttribute('data-tt-landtour-book', item.id || item.tourKey || '1');
+    if (item.isExpired) bookBtn.setAttribute('data-tt-ask-sales-new-price', '1');
     bookBtn.onclick = (ev) => {
       ev.stopPropagation();
       const firstGroup = Array.isArray(item.priceGroups) && item.priceGroups.length

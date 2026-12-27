@@ -3309,15 +3309,26 @@ export function createBenchmarkHub(host, opts) {
     const effectiveUser = getEffectiveUser();
     const effectiveRole = String(
       activePersona
+      || effectiveUser?.staffRole
       || effectiveUser?.role
       || (effectiveUser?.isSuperAdmin ? 'superadmin' : (effectiveUser?.isAdmin ? 'admin' : ''))
       || ''
     ).trim().toLowerCase();
+    const hubDirectory = state.siteContent?.directory
+      || state.siteContent?.companyDirectory
+      || opts.directory
+      || opts.companyDirectory
+      || null;
+    const directoryContacts = Array.isArray(opts.directoryContacts)
+      ? opts.directoryContacts
+      : (Array.isArray(hubDirectory?.staff) ? hubDirectory.staff : null);
     const ticketsOpts = {
       ...opts,
       pilotPersona: activePersona,
       role: effectiveRole,
-      user: effectiveUser
+      user: effectiveUser,
+      directory: hubDirectory,
+      directoryContacts
     };
     return renderTicketsViewV25(rightPane, {
       doc: document,
@@ -3327,6 +3338,8 @@ export function createBenchmarkHub(host, opts) {
       pilotPersona: activePersona,
       role: effectiveRole,
       user: effectiveUser,
+      directory: hubDirectory,
+      directoryContacts,
       domContracts: {
         pricePairClass: 'tt-ticket-price-pair',
         pricePairAttr: 'data-ticket-price-pair',
@@ -5037,7 +5050,7 @@ export function createBenchmarkHub(host, opts) {
       });
     }, 'action soft'), 'detail-pdf-btn');
     btnLtPdf.setAttribute('data-tt-export-landtour-pdf', '1');
-    const ltAskLabel = validInfo.isExpired ? 'Hỏi Sales kiểm tra giá mới' : 'Hỏi phòng Sale / Đặt tour';
+    const ltAskLabel = validInfo.isExpired ? 'Hỏi Sales kiểm tra giá mới' : 'Hỏi Sales / Đặt tour';
     const ltAskBtn = tagSlot(btn(ltAskLabel, () => openHubBookingModal({
       entryPoint: 'landtour',
       productTitle: '[Tour] ' + (lt.title || ''),
@@ -5050,7 +5063,7 @@ export function createBenchmarkHub(host, opts) {
     }, () => opts.onAskSales?.({ id: lt.id, hotelName: '[Tour] ' + lt.title, province: lt.destination || '' })), 'action p4primary'), 'card-ask');
     ltAskBtn.setAttribute('data-tt-booking-entry', 'landtour');
     if (validInfo.isExpired) ltAskBtn.setAttribute('data-tt-ask-sales-new-price', '1');
-    // T21-M04.4: Secondary actions (Sao chép liên kết / PDF / Bài gửi khách) on LEFT, primary CTA (Hỏi phòng Sale / Đặt tour) on RIGHT
+    // T28-M02 [2.1]: Secondary actions (Sao chép liên kết / PDF / Bài gửi khách) on LEFT, primary CTA (Hỏi Sales / Đặt tour) on RIGHT
     acts.append(
       tagSlot(btn('Sao chép liên kết', () => {
         const url = buildCanonicalProductUrl('landtours', lt.id) || location.href;
@@ -5098,11 +5111,72 @@ export function createBenchmarkHub(host, opts) {
     acts.append(ltAddCartBtn, ltAskBtn);
     card.append(acts, ltPdfStatus);
 
-    const ltMarkupBar = renderMarkupBar('/khách', () => renderLandtourDetail(rightPane, lt));
-    const ltMarkupLbl = ltMarkupBar.querySelector('.tt-markup-lbl');
-    if (ltMarkupLbl) ltMarkupLbl.textContent = 'Cộng lãi / khách lẻ:';
-    const ltMarkupGroup = ltMarkupBar.querySelector('[role="group"]');
-    if (ltMarkupGroup) ltMarkupGroup.setAttribute('aria-label', 'Chọn hoặc nhập mức cộng lãi / khách lẻ');
+    // T28-M02 IMG_05: Compact 2-row Cộng lãi/khách (Row 1: label + stepper - | 0đ | +; Row 2: 6 quick chips 0đ..+500k; NO duplicate /khách)
+    const ltMarkupBar = el('div', undefined, 'tt-markup-bar tt-markup-compact tt-lt-markup-2row');
+    ltMarkupBar.setAttribute('data-tt-lt-markup-bar', '1');
+    const ltMkRow1 = el('div', undefined, 'tt-markup-row tt-lt-markup-row1');
+    ltMkRow1.setAttribute('data-tt-lt-markup-row', '1');
+    const ltMkLbl = el('strong', 'Cộng lãi/khách', 'tt-markup-lbl tt-lt-markup-lbl');
+    ltMkLbl.setAttribute('data-tt-lt-markup-label', '1');
+
+    const ltPresets = MARKUP_PRESETS_ROOM;
+    const ltCmiHost = el('div', undefined, 'tt-markup-pills tt-markup-cmi-host tt-lt-markup-cmi-host');
+    ltCmiHost.setAttribute('role', 'group');
+    ltCmiHost.setAttribute('aria-label', 'Chọn hoặc nhập mức cộng lãi mỗi khách');
+    const ltCmi = mountCurrencyMarkupInput(ltCmiHost, {
+      value: state.markup || 0,
+      presets: ltPresets,
+      showPresets: true,
+      placeholder: '0đ',
+      ariaLabel: 'Cộng lãi mỗi khách',
+      inputAttrs: { class: 'tt-markup-pill tt-markup-custom' },
+      onChange: (nextVal) => {
+        const val = Math.max(0, Number(nextVal || 0));
+        state.markup = val;
+        state.customMarkup = val > 0 ? String(Math.round(val / 1000)) : '';
+        renderLandtourDetail(rightPane, lt);
+      }
+    });
+    detachImg.push(() => ltCmi.destroy());
+
+    const stepLandtourMarkup = (dir) => {
+      const cur = Math.max(0, Number(state.markup || 0));
+      let next = cur;
+      if (dir > 0) {
+        const higher = ltPresets.find((p) => p > cur);
+        next = higher !== undefined ? higher : cur + 50000;
+      } else {
+        const lower = [...ltPresets].reverse().find((p) => p < cur);
+        next = lower !== undefined ? lower : 0;
+      }
+      ltCmi.setValue(next, { silent: false });
+    };
+    const ltMkDec = btn('−', () => stepLandtourMarkup(-1), 'tt-tkv2-markup-step tt-lt-markup-step');
+    ltMkDec.setAttribute('aria-label', 'Giảm mức cộng lãi');
+    ltMkDec.setAttribute('data-tt-lt-markup-dec', '1');
+    const ltMkInc = btn('+', () => stepLandtourMarkup(1), 'tt-tkv2-markup-step tt-lt-markup-step');
+    ltMkInc.setAttribute('aria-label', 'Tăng mức cộng lãi');
+    ltMkInc.setAttribute('data-tt-lt-markup-inc', '1');
+
+    const ltMkCluster = el('div', undefined, 'tt-lt-markup-cluster');
+    ltMkCluster.append(ltMkDec, ltCmiHost, ltMkInc);
+    ltMkRow1.append(ltMkLbl, ltMkCluster);
+    ltMarkupBar.append(ltMkRow1);
+
+    const ltPresetsEl = ltCmiHost.querySelector('[data-tt-cmi-presets="1"]');
+    if (ltPresetsEl) {
+      ltPresetsEl.className = 'tt-cmi-presets tt-lt-markup-row2';
+      ltPresetsEl.setAttribute('data-tt-lt-markup-row', '2');
+      ltPresetsEl.style.display = 'grid';
+      ltPresetsEl.style.gridTemplateColumns = 'repeat(6, minmax(0, 1fr))';
+      ltPresetsEl.style.gap = '4px';
+      ltPresetsEl.style.width = '100%';
+      for (const chipBtn of ltPresetsEl.querySelectorAll('[data-cmi-chip]')) {
+        const pVal = Number(chipBtn.getAttribute('data-cmi-chip') || 0);
+        chipBtn.textContent = pVal <= 0 ? '0đ' : `+${Math.round(pVal / 1000)}k`;
+      }
+      ltMarkupBar.append(ltPresetsEl);
+    }
     card.append(ltMarkupBar);
 
     const imgUrl = normalizeMediaUrl(lt.thumbnail);
@@ -5116,6 +5190,7 @@ export function createBenchmarkHub(host, opts) {
       const safeMarkup = Math.max(0, Number(state.markup || 0) || 0);
       const w = el('div', undefined, 'p4scroll');
       const tbl = guardPrice(el('table', undefined, 'p4table tt-lt-price-table'));
+      tbl.setAttribute('data-tt-lt-price-table-expanded', '1');
       const thead = el('thead'), hr = el('tr');
       for (const h of ['Đối tượng / Tùy chọn', 'Giá khách lẻ', 'Giá Đại lý / CTV', 'Đơn vị']) { const th = el('th', h); th.scope = 'col'; hr.append(th); }
       thead.append(hr); tbl.append(thead);
@@ -5156,13 +5231,16 @@ export function createBenchmarkHub(host, opts) {
       enhanceDomTableAutoFit(tbl);
     }
 
-    // Embedded 1:1 Google Doc Program Viewer (PA5+ Zero-PAT) immediately below Landtour title & rate table
+    // Embedded 1:1 Google Doc / Itinerary Image Viewer open 100% by default immediately below Landtour rate table
     const docHost = el('div', undefined, 'tt-lt-doc-host');
+    docHost.setAttribute('data-tt-lt-itinerary-host', '1');
     card.append(docHost);
     const ltSales = resolveHubSalesContext();
     mountLandtourDocViewer(docHost, lt, {
       gasExecUrl: opts.gasExecUrl || '',
       markup: state.markup,
+      isExpired: validInfo.isExpired,
+      useItineraryImage: opts.useItineraryImage !== false,
       quoteCode: ltSales.quoteCode,
       assignedSalesEmail: ltSales.assignedSalesEmail,
       activeSalesList: ltSales.activeSalesList,
@@ -5178,6 +5256,7 @@ export function createBenchmarkHub(host, opts) {
 
     const policyBlocks = normalizeCanonicalLandtourBlocks(lt);
     const tourPolWrap = el('div', undefined, 'tt-sheet-policies tt-tour-open-policies');
+    tourPolWrap.setAttribute('data-tt-lt-policies-open', '1');
     const blockDefs = policyBlocks.isCanonicalSource
       ? [
           ['includes', 'GIÁ BAO GỒM', policyBlocks.includes],
@@ -7511,7 +7590,7 @@ export function createBenchmarkHub(host, opts) {
 
     // T23-M15 + [15.1] & T23-M17 + [17.1]: Sync #tt-company-strip (3 Zalo groups + Zalo OA beside Hotline)
     // or mount a compact single-row contact bar when running standalone without #tt-company-strip.
-    const hubDirectory = state.siteContent?.companyDirectory || opts.companyDirectory || null;
+    const hubDirectory = state.siteContent?.directory || state.siteContent?.companyDirectory || opts.directory || opts.companyDirectory || null;
     const contactSync = syncHubHeaderContactStrip({
       doc: document,
       directory: hubDirectory,
@@ -7563,16 +7642,31 @@ export function createBenchmarkHub(host, opts) {
     });
 
     // 1. Unified Search + Destination Dropdown Bar (Single top navigation lives in #p4nav!)
-    const bar = el('div', undefined, 'tt-bm-searchbar p4input');
+    const isLandtourTab = state.tab === 'landtours';
+    const bar = el('div', undefined, 'tt-bm-searchbar p4input' + (isLandtourTab ? ' tt-bm-searchbar-landtour' : ''));
     bar.setAttribute('data-tt-home-searchbar', '1');
+    if (isLandtourTab) {
+      bar.setAttribute('data-tt-lt-searchbar', '1');
+      bar.style.display = 'flex';
+      bar.style.flexWrap = 'nowrap';
+      bar.style.alignItems = 'stretch';
+      bar.style.gap = '8px';
+    }
     const searchIn = el('input', undefined, 'tt-bm-search');
     searchIn.type = 'search';
-    searchIn.setAttribute('aria-label', 'Tìm khách sạn hoặc điểm đến');
-    searchIn.placeholder = state.tab === 'landtours'
-      ? 'Tìm tên Landtour, Tour trọn gói hoặc điểm đến (vd: Bà Nà, Hội An, Đà Nẵng)…'
+    searchIn.setAttribute('aria-label', isLandtourTab ? 'Tìm tour' : 'Tìm khách sạn hoặc điểm đến');
+    searchIn.placeholder = isLandtourTab
+      ? 'Tìm tour...'
       : state.tab === 'inventory'
         ? 'Tìm quỹ phòng sẵn theo tên khách sạn hoặc tỉnh thành…'
         : 'Tìm tên khách sạn, Landtour hoặc tỉnh thành (vd: Phú Quốc, PQ, Đà Nẵng, D)…';
+    if (isLandtourTab) {
+      searchIn.style.flex = '1.35 1 0';
+      searchIn.style.minWidth = '0';
+      searchIn.style.height = '46px';
+      searchIn.style.minHeight = '44px';
+      searchIn.style.maxHeight = '48px';
+    }
     searchIn.value = state.q;
     searchIn.oninput = () => {
       state.q = searchIn.value;
@@ -7588,12 +7682,34 @@ export function createBenchmarkHub(host, opts) {
     };
 
     const provSel = el('select', undefined, 'tt-bm-prov');
+    provSel.setAttribute('aria-label', 'Điểm đến');
     const provMap = new Map();
-    for (const h of state.hotels) {
-      if (!h.province) continue;
-      provMap.set(h.province, (provMap.get(h.province) || 0) + 1);
+    if (isLandtourTab) {
+      for (const lt of getDedupedLandtours()) {
+        if (!lt || lt.active === false) continue;
+        const dest = String(lt.destination || '').trim();
+        if (!dest) continue;
+        provMap.set(dest, (provMap.get(dest) || 0) + 1);
+      }
+      if (!provMap.size) {
+        for (const h of state.hotels) {
+          if (!h.province) continue;
+          provMap.set(h.province, (provMap.get(h.province) || 0) + 1);
+        }
+      }
+      provSel.style.flex = '0.95 1 0';
+      provSel.style.minWidth = '116px';
+      provSel.style.height = '46px';
+      provSel.style.minHeight = '44px';
+      provSel.style.maxHeight = '48px';
+    } else {
+      for (const h of state.hotels) {
+        if (!h.province) continue;
+        provMap.set(h.province, (provMap.get(h.province) || 0) + 1);
+      }
     }
-    const allOpt = el('option', `Tất cả điểm đến (${provMap.size})`); allOpt.value = '';
+    const allOpt = el('option', isLandtourTab ? `Tất cả (${provMap.size})` : `Tất cả điểm đến (${provMap.size})`);
+    allOpt.value = '';
     provSel.append(allOpt);
     for (const [p, c] of [...provMap.entries()].sort((a, b) => a[0].localeCompare(b[0], 'vi'))) {
       const o = el('option', `${p} (${c})`); o.value = p; provSel.append(o);
@@ -7608,6 +7724,7 @@ export function createBenchmarkHub(host, opts) {
         requestAnimationFrame(() => { left.scrollTop = lastLeftScrollTop; });
       }
     }
+      if (state.tab === 'landtours' && !state.selectedId) renderLandtoursGrid(right);
       opts.onFilterChange?.({ q: state.q, province: state.province });
     };
     // v4.10: Ẩn hoàn toàn khung tìm kiếm khách sạn & cột trái "0 khách sạn" khi mở tab Vé máy bay hoặc Vé vui chơi!
