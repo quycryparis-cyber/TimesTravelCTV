@@ -772,4 +772,54 @@ test('v6.11.14 [SYNC-E2E] 100% Tick/Untick Sync, NV015 Hà Nhân Create Order, B
   const reopenAuth = await resolveActorByEmail('u_nv029_new', 'sales29new@timestravel.vn');
   assert.equal(reopenAuth.ok, true);
   assert.equal(reopenAuth.actor.staffId, 'NV029', 'Returning from TẠM NGHỈ must reopen under exact old NV029');
+
+  // 5. Gap #1 + #2 + #3 + #4 verification:
+  // - Gap #2: Y="Chờ xác nhận" -> staffRole='pending' (NEVER 'sales')
+  // - Gap #3: Missing THÔNG TIN row -> reported in missingThongTinContactStaffIds
+  // - Gap #1: Manager/KTTH with G/AL/P/AQ/N/AP unticked -> legacy isGeneralAccountant=false, canLockOrder=false, ops-orders create_quick=403 ORDER_CREATE_FORBIDDEN
+  // - Gap #4: Bridge-secret signed sync_phan_quyen_75 succeeds on targetEnv='live'
+  const nv030Pending = make75Row({
+    A: 'Phòng Sales', B: 'Lê Chờ Duyệt\nNV030 · HÀ NỘI', C: 'Sales', E: 'ĐANG LÀM',
+    T: 'NV030', U: 'Lê Chờ Duyệt', V: 'HÀ NỘI', W: 'sales30new@gmail.com', Y: 'Chờ xác nhận', Z: 'Cá nhân / được giao', AK: 'NV030',
+    F: 'TRUE', G: 'FALSE', I: 'TRUE', S: 'TRUE'
+  });
+  const envWithBridge = { ...env, TT_BRIDGE_HMAC_SECRET: 'bridge-secret-v61115' };
+  const bridgeReq = new Request('https://ctv.timestravel.vn/api/ops-staff', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://ctv.timestravel.vn',
+      'Content-Type': 'application/json',
+      'X-TT-Bridge-Secret': 'bridge-secret-v61115'
+    },
+    body: JSON.stringify({
+      action: 'sync_phan_quyen_75',
+      targetEnv: 'live',
+      source: 'gas_phan_quyen_75_trigger',
+      sheetValues: buildSheet([nv030Pending])
+    })
+  });
+  const bridgeRes = await opsStaff.onRequestPost({ request: bridgeReq, env: envWithBridge, fetcher: platform.fetcher });
+  assert.equal(bridgeRes.status, 200, 'Gap #4: Bridge-secret GAS trigger must sync 75-col Live');
+  const bridgeJson = await bridgeRes.json();
+  assert.equal(bridgeJson.ok, true);
+  assert.ok(bridgeJson.missingThongTinContactStaffIds.includes('NV030'), 'Gap #3: Must report NV030 missing THÔNG TIN contact');
+  const adm30 = platform.getDoc('portal_admins/sales30new@gmail.com');
+  assert.equal(adm30.staffRole, 'pending', 'Gap #2: Y="Chờ xác nhận" must map to pending, NEVER sales');
+
+  const actor30 = await resolveActorByEmail('u_nv030', 'sales30new@gmail.com');
+  assert.equal(actor30.ok, true);
+  assert.equal(actor30.actor.canCreateEditOrder, false);
+  assert.equal(actor30.actor.canLockOrder, false);
+  assert.equal(actor30.actor.isGeneralAccountant, false);
+
+  const opsOrders = await import(__pUrl('functions/api/ops-orders.js'));
+  const tok30 = await mintJwt(edgeAuth, { uid: 'u_nv030', email: 'sales30new@gmail.com', role: 'pending' });
+  const createOrderReq = new Request('https://ctv.timestravel.vn/api/ops-orders', {
+    method: 'POST',
+    headers: { Origin: 'https://ctv.timestravel.vn', 'Content-Type': 'application/json', Authorization: `Bearer ${tok30}` },
+    body: JSON.stringify({ action: 'create_quick', guestRepName: 'Khách Test' })
+  });
+  const createOrderRes = await opsOrders.onRequestPost({ request: createOrderReq, env: envWithBridge, fetcher: platform.fetcher });
+  assert.equal(createOrderRes.status, 403, 'Gap #1: Unticked G/AL must block ops-orders create_quick with 403');
+  assert.equal((await createOrderRes.json()).error, 'ORDER_CREATE_FORBIDDEN');
 });

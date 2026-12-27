@@ -4306,12 +4306,22 @@ export async function onRequestPost(context) {
   const bridgeSecretHdr = String(request.headers.get('X-TT-Bridge-Secret') || '').trim();
   const expectedBridgeSecret = String(env?.TT_BRIDGE_HMAC_SECRET || env?.OPS_BRIDGE_HMAC_SECRET || env?.OPS_GAS_WEBHOOK_SECRET || '').trim();
   if (
-    (preAction === 'sync_staff_branches_from_sheet' || preAction === 'sync_public_directory_from_sheets' || preAction === 'sync_directory_from_sheets')
+    (
+      preAction === 'sync_staff_branches_from_sheet'
+      || preAction === 'sync_public_directory_from_sheets'
+      || preAction === 'sync_directory_from_sheets'
+      || preAction === 'sync_phan_quyen_75'
+    )
     && bridgeSecretHdr && expectedBridgeSecret && timingSafeEqualStr(bridgeSecretHdr, expectedBridgeSecret)
   ) {
     try {
       const saToken = await getSaToken(env, fetcher);
-      const bridgeActor = { email: 'gas-staff-bridge@timestravel.vn', name: 'GAS Staff VP Bridge', staffRole: 'bridge_sync', isSuperAdmin: true };
+      const bridgeActor = { email: 'gas-staff-bridge@timestravel.vn', name: 'GAS Staff VP Bridge', staffRole: 'bridge_sync', isSuperAdmin: true, isBridgeSync: true };
+      if (preAction === 'sync_phan_quyen_75') {
+        const config = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'live' }));
+        const targetEnv = body?.targetEnv === 'pilot' ? 'pilot' : (config?.activeDataEnv === 'live' ? 'live' : 'live');
+        return await handleSyncPhanQuyen75(env, saToken, bridgeActor, config, body, targetEnv, fetcher, corsHeaders);
+      }
       return await handleSyncStaffBranchesFromSheet(env, saToken, bridgeActor, body, fetcher, corsHeaders);
     } catch (err) {
       const status = Number(err?.status) || 500;
@@ -4661,16 +4671,40 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
   }
 
   const foldedLayout = foldVi(r.layoutRole || '');
-  let staffRole = String(existingAdmin?.staffRole || 'sales').toLowerCase();
-  if (foldedLayout.includes('quan tri toi cao') || foldedLayout.includes('founder')) staffRole = 'founder';
-  else if (foldVi(r.title || '') === 'ceo') staffRole = 'ceo';
-  else if (foldedLayout.includes('ke toan tong hop')) staffRole = 'accountant_general';
-  else if (foldedLayout.includes('ke toan thanh toan')) staffRole = 'accountant_payment';
-  else if (foldedLayout.includes('ke toan thue')) staffRole = 'accountant_tax';
-  else if (foldedLayout.includes('quan ly sales')) staffRole = 'manager';
-  else if (foldedLayout.includes('dieu hanh')) staffRole = 'operator';
-  else if (foldedLayout.includes('san pham')) staffRole = 'product';
-  else if (foldedLayout.includes('sales')) staffRole = 'sales';
+  const foldedTitle = foldVi(r.title || '');
+  // v6.11.15 (Gap #2 fix): NEVER fallback to 'sales' when Y is empty or "Chờ xác nhận" -> default 'pending'!
+  let staffRole = 'pending';
+  if (foldedLayout.includes('cho xac nhan') || foldedLayout.includes('cho duyet')) {
+    staffRole = 'pending';
+  } else if (foldedLayout.includes('quan tri toi cao') || foldedLayout.includes('founder')) {
+    staffRole = 'founder';
+  } else if (foldedTitle === 'ceo' || foldedLayout === 'ceo') {
+    staffRole = 'ceo';
+  } else if (foldedLayout.includes('ke toan tong hop')) {
+    staffRole = 'accountant_general';
+  } else if (foldedLayout.includes('ke toan thanh toan')) {
+    staffRole = 'accountant_payment';
+  } else if (foldedLayout.includes('ke toan thue')) {
+    staffRole = 'accountant_tax';
+  } else if (foldedLayout.includes('quan ly sales') || foldedLayout.includes('quan ly')) {
+    staffRole = 'manager';
+  } else if (foldedLayout.includes('dieu hanh')) {
+    staffRole = 'operator';
+  } else if (foldedLayout.includes('san pham')) {
+    staffRole = 'product';
+  } else if (foldedLayout.includes('sales')) {
+    staffRole = 'sales';
+  } else if (foldedTitle) {
+    // Fallback layout hint from Column C's 11 canonical dropdown titles ONLY when Y is blank (not "Chờ xác nhận")
+    if (foldedTitle.includes('founder')) staffRole = 'founder';
+    else if (foldedTitle === 'ceo') staffRole = 'ceo';
+    else if (foldedTitle.includes('ke toan tong hop')) staffRole = 'accountant_general';
+    else if (foldedTitle.includes('ke toan thanh toan') || foldedTitle.includes('agm')) staffRole = 'accountant_payment';
+    else if (foldedTitle.includes('ke toan thue')) staffRole = 'accountant_tax';
+    else if (foldedTitle.includes('director') || foldedTitle.includes('sales manager')) staffRole = 'manager';
+    else if (foldedTitle === 'op' || foldedTitle.includes('tour operator')) staffRole = 'operator';
+    else if (foldedTitle.includes('sales')) staffRole = 'sales';
+  }
 
   const active = isProtected ? true : Boolean(r.loginAllowed && r.isWorking && !r.isPaused && !r.isDeparted);
   return {
@@ -4712,10 +4746,10 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
 async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv, fetcher, corsHeaders) {
   const isLiveTarget = dataEnv === 'live' || body?.targetEnv === 'live';
   if (isLiveTarget) {
-    const isApprovedOnConfig = config?.phanQuyenLiveSyncApproved === true
-      && config?.phanQuyenLiveSyncLocked === false
-      && body?.founderExplainTabApproved === true;
-    if (!isApprovedOnConfig) {
+    const isBridgeLiveAuthorized = Boolean(actor?.isBridgeSync === true);
+    const isFounderDirectLiveApproved = Boolean(actor?.isSuperAdmin === true && body?.founderExplainTabApproved === true);
+    const isConfigLiveApproved = Boolean(config?.phanQuyenLiveSyncApproved === true && config?.phanQuyenLiveSyncLocked !== true);
+    if (!isBridgeLiveAuthorized && !isFounderDirectLiveApproved && !isConfigLiveApproved) {
       return jsonResponse({
         ok: false,
         error: RBAC_LIVE_SYNC_LOCK_CODE,
@@ -4901,6 +4935,10 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
   // Refresh public directory & compact identity fast_map (includes newly added employees!)
   const ttEntries = ttValues.length ? parseStaffSheetWithOfficeSections(ttValues) : [];
   const mergedEntries = mergePhanQuyenAndThongTinForDirectory(parsed.rows, ttEntries);
+  const missingThongTinContactStaffIds = mergedEntries
+    .filter((m) => m.activeForPublicDirectory && !m.phone && !m.email)
+    .map((m) => m.staffId)
+    .filter(Boolean);
   const parseDirJson = (doc) => {
     if (!doc?.data || typeof doc.data.json !== 'string') return null;
     try { return JSON.parse(doc.data.json); } catch { return null; }
@@ -4933,6 +4971,7 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
     skippedMissingEmail,
     skippedFrozenHist,
     directoryCount: nextDirObj.staff.length,
+    missingThongTinContactStaffIds,
     conflictWarnings,
     syncedAt: nowIso
   }, 200, corsHeaders);

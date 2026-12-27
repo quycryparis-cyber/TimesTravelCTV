@@ -7485,6 +7485,13 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
 
 function canTagCommitPoolBankTx(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
+    return Boolean(
+      actor.isSuperAdmin === true
+      || actor.canCollectReconcile === true
+      || actor.canManageSupplierFundDeposit === true
+    );
+  }
   return Boolean(actor.isAccountant === true || actor.isSuperAdmin === true || actor.isManager === true);
 }
 

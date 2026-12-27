@@ -416,6 +416,9 @@ function canActorViewOrder(actor, order, opts = {}) {
 
 function canActorConfirmCancel(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
+    return Boolean(actor.isSuperAdmin === true || actor.canApproveCancel === true);
+  }
   if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return false;
   return Boolean(
     actor.isSuperAdmin === true
@@ -429,6 +432,9 @@ function canActorConfirmCancel(actor) {
 
 function canActorLockOrder(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
+    return Boolean(actor.isSuperAdmin === true || actor.canLockOrder === true);
+  }
   if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return false;
   if (actor.isCeo === true && actor.permissions?.canLockOrder !== true) return false;
   return Boolean(
@@ -2044,14 +2050,14 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
   }
 
   // T29-M06: Tag pending supplier credit offset proposals on list rows (especially for NV007 M04-04 badge)
-  if (actor.isSuperAdmin || actor.isGeneralAccountant || isActorPaymentAccountantRole(actor)) {
+  if (hydrateCtx?.env && hydrateCtx?.saToken && (actor.isSuperAdmin || actor.isGeneralAccountant || isActorPaymentAccountantRole(actor))) {
     try {
       const pendingOffRes = await fsRunQuery(
-        env,
-        saToken,
+        hydrateCtx.env,
+        hydrateCtx.saToken,
         OPS_COLLECTIONS.FUND_LEDGERS,
         { fieldPath: 'status', op: 'EQUAL', value: 'pending_approval', limit: 200, fallbackToBounded: true, maxFallbackDocs: 300 },
-        fetcher
+        hydrateCtx.fetcher
       ).catch(() => ({ docs: [] }));
       const pendingByOrder = new Map();
       for (const row of (pendingOffRes?.docs || [])) {
@@ -2461,6 +2467,13 @@ async function handleLookupOrderOrQuote(env, saToken, actor, body, config, fetch
 }
 
 async function handleCreateQuick(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
+  if (actor.rbacSource === 'phan_quyen_75col_a_bw' && !actor.isSuperAdmin && actor.canCreateEditOrder !== true) {
+    return jsonResponse(
+      { ok: false, error: 'ORDER_CREATE_FORBIDDEN', message: 'Tài khoản chưa được tích quyền Tạo / sửa đơn (G+AL) trên Sheet PHÂN QUYỀN.' },
+      403,
+      corsHeaders
+    );
+  }
   if (isActorPaymentAccountantRole(actor) || actor.isTaxAccountant === true) {
     return jsonResponse(
       { ok: false, error: 'ACCOUNTING_SUBROLE_FORBIDDEN', message: 'Kế toán thanh toán / thuế không được tạo đơn hàng.' },
@@ -3027,6 +3040,13 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
 async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (roBlock) return roBlock;
+  if (actor.rbacSource === 'phan_quyen_75col_a_bw' && !actor.isSuperAdmin && actor.canCreateEditOrder !== true) {
+    return jsonResponse(
+      { ok: false, error: 'ORDER_CREATE_FORBIDDEN', message: 'Tài khoản chưa được tích quyền Tạo / sửa đơn (G+AL) trên Sheet PHÂN QUYỀN.' },
+      403,
+      corsHeaders
+    );
+  }
   if (isActorPaymentAccountantRole(actor) || actor.isTaxAccountant === true) {
     return jsonResponse(
       { ok: false, error: 'ACCOUNTING_SUBROLE_FORBIDDEN', message: 'Kế toán thanh toán / thuế không được tạo đơn hàng.' },
