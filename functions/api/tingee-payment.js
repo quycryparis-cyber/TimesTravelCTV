@@ -348,9 +348,24 @@ export async function onRequestPost(context) {
           );
         }
         const remCalc = computeOrderRemainingVnd(order);
+        const isPendingPrice = String(order.pricingStatus || '').trim().toUpperCase() === 'PENDING_PRICE'
+          || order.totalReceivable === null
+          || order.totalReceivable === undefined
+          || (remCalc.netPayable <= 0 && remCalc.netReceived <= 0);
+        if (isPendingPrice) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: 'ORDER_PENDING_PRICE',
+              message: `Đơn ${rawOrderCode} chưa có Tổng phải thu (Chờ giá bán / 0đ) — vui lòng cập nhật giá bán trước khi tạo mã QR động Tingee.`
+            },
+            400,
+            corsHeaders
+          );
+        }
         // When Sales creates QR at CTV price on a converted CTV order, cap at order remaining receivable
         remainingReceivableVnd = remCalc.remainingReceivableVnd;
-        if (remainingReceivableVnd <= 0) {
+        if (remCalc.netPayable > 0 && remainingReceivableVnd <= 0) {
           return jsonResponse(
             { ok: false, error: 'ORDER_ALREADY_PAID', message: `Đơn ${rawOrderCode} đã thu đủ tiền (còn phải thu 0đ).` },
             400,

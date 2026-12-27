@@ -53,6 +53,7 @@ import {
   fsGetDoc,
   fsPatchDoc,
   listCollectionBounded,
+  loadOpsSystemConfig,
   fsDocName,
   resolveReconcile2027SheetId,
   runFirestoreTransaction,
@@ -550,8 +551,8 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, code: '99', error: err?.message || 'SA_TOKEN_ERROR' }, 500, corsHeaders);
   }
 
-  const sysCfgSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
-  const sysCfg = sysCfgSnap?.data && typeof sysCfgSnap.data === 'object' ? sysCfgSnap.data : {};
+  const loadedSysCfg = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => null);
+  const sysCfg = loadedSysCfg && typeof loadedSysCfg === 'object' ? loadedSysCfg : {};
   const finCfg = sysCfg.financeLiveConfig && typeof sysCfg.financeLiveConfig === 'object' ? sysCfg.financeLiveConfig : {};
   const cfg = resolveTingeeEnvConfig(env, sysCfg, matchedTingeeEnv || 'uat');
 
@@ -604,7 +605,9 @@ export async function onRequestPost(context) {
 
   // Rule #6: Hard Live Safety Gate — NEVER auto-issue receipts on Live unless Founder explicitly turned ON
   // (or an explicit Pre-2027 small acceptance test QR intent <= 20.000đ is being live-verified).
-  const tingeeAutoReceiptLiveEnabled = sysCfg.tingeeAutoReceiptLiveEnabled === true || finCfg.tingeeAutoReceiptLiveEnabled === true;
+  const tingeeAutoReceiptLiveEnabled = cfg.tingeeAutoReceiptLiveEnabled === true
+    || sysCfg.tingeeAutoReceiptLiveEnabled === true
+    || finCfg.tingeeAutoReceiptLiveEnabled === true;
   const allowPre2027AcceptanceTest = Boolean(
     nowMs < Date.parse('2027-01-01T00:00:00+07:00')
     && (matchedIntentIsAcceptanceTest || (matchedIntentDocId && matchedIntentAmount > 0 && matchedIntentAmount <= 20000))
