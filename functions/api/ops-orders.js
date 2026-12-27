@@ -13,6 +13,7 @@
  *   - unc_alerts: 24h & 2h missing-UNC reminders (notifyManager ONLY at <= 2h)
  */
 import {
+  DEFAULT_CORS_ALLOW_HEADERS,
   isAllowedOrigin,
   getGoogleSaAccessToken,
   normalizeVnPhone,
@@ -28,6 +29,10 @@ import {
   ORDER_PRICING_STATUSES,
   CTV_REQUEST_CATEGORIES,
   DEFAULT_ROOM_BED_TYPE,
+  FOUNDER_SUPER_ADMIN_EMAIL,
+  CEO_STAFF_ID,
+  CEO_EMAIL,
+  PAYMENT_ACCOUNTANT_STAFF_ID,
   cleanOpsDocId,
   sanitizeOpsText,
   normalizeOrderType,
@@ -41,6 +46,7 @@ import {
   isValidInternalOrderCode,
   diffIsoNights,
   computeOrderNetAndProfit,
+  computeNextPaymentDueDate,
   deriveOrderStatusFromItems,
   decodeOrderIndexEntry,
   computeUncReminders,
@@ -144,7 +150,7 @@ function buildCorsHeaders(origin) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
+    'Access-Control-Allow-Headers': DEFAULT_CORS_ALLOW_HEADERS,
     Vary: 'Origin'
   };
 }
@@ -424,6 +430,7 @@ function canActorConfirmCancel(actor) {
 function canActorLockOrder(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
   if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return false;
+  if (actor.isCeo === true && actor.permissions?.canLockOrder !== true) return false;
   return Boolean(
     actor.isSuperAdmin === true
     || actor.canLockOrder === true
@@ -431,6 +438,77 @@ function canActorLockOrder(actor) {
     || actor.isGeneralAccountant === true
     || actor.isStrictAccountant === true
     || actor.isAccountant === true
+  );
+}
+
+function isActorCeoRole(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  return Boolean(
+    actor.isCeo === true
+    || String(actor.staffRole || '').trim().toLowerCase() === 'ceo'
+    || String(actor.staffId || '').trim().toUpperCase() === CEO_STAFF_ID
+    || String(actor.email || '').trim().toLowerCase() === CEO_EMAIL
+  );
+}
+
+function isActorPaymentAccountantRole(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  const sub = String(actor.accountingSubrole || '').trim().toLowerCase();
+  const role = String(actor.staffRole || '').trim().toLowerCase();
+  const sid = String(actor.staffId || '').trim().toUpperCase();
+  return Boolean(
+    !actor.isSuperAdmin
+    && (
+      actor.isPaymentAccountant === true
+      || sub === 'accountant_payment'
+      || role === 'accountant_payment'
+      || role === 'ops_payment_only'
+      || sid === PAYMENT_ACCOUNTANT_STAFF_ID
+    )
+  );
+}
+
+function canActorEditOrderStrict(actor, order) {
+  if (!actor || !order || isPilotPersonaReadOnly(actor)) return false;
+  if (order.isDeleted === true || order.status === 'deleted') return false;
+  // T29-M06: KTTT (NV007) & Tax Accountant (NV006) NEVER edit/mutate orders directly
+  if (isActorPaymentAccountantRole(actor) || actor.isTaxAccountant === true) return false;
+  // T29-M04: CEO (NV002) can view all branches but CANNOT edit another staff member's order unless explicitly granted
+  if (isActorCeoRole(actor) && !actor.isSuperAdmin && actor.permissions?.canEditAllOrders !== true) {
+    if (order.isLocked === true) return false;
+    const actorEmail = String(actor.email || '').trim().toLowerCase();
+    const orderSalesEmail = String(order.salesEmail || order.createdBy || '').trim().toLowerCase();
+    const orderStaffId = String(order.salesStaffId || '').trim().toUpperCase();
+    return Boolean(
+      (actorEmail && orderSalesEmail && actorEmail === orderSalesEmail)
+      || (orderStaffId && orderStaffId === CEO_STAFF_ID)
+    );
+  }
+  return canActorEditOrder(actor, order);
+}
+
+function canActorSavePaymentSchedule(actor) {
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  if (actor.isTaxAccountant === true) return false;
+  if (isActorCeoRole(actor) && !actor.isSuperAdmin) return false;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
+    || isActorPaymentAccountantRole(actor)
+    || actor.canExecutePayment === true
+    || actor.permissions?.col_BL === true
+    || actor.permissions?.ops_payment_only === true
+  );
+}
+
+function canActorNormalizeOrderBranchHq(actor) {
+  if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  if (isActorCeoRole(actor) && !actor.isSuperAdmin) return false;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || String(actor.staffRole || '').trim().toLowerCase() === 'founder'
   );
 }
 
@@ -475,7 +553,7 @@ async function hasActiveVouchersForOrder(env, saToken, orderCode, dataEnv, fetch
 }
 
 function assertActorCanEditAndNotLocked(actor, order) {
-  if (!canActorEditOrder(actor, { ...order, isLocked: false })) {
+  if (!canActorEditOrderStrict(actor, { ...order, isLocked: false })) {
     throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
   }
   enforceOrderNotLocked(order);
@@ -1663,8 +1741,16 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
     orderProfit: resolvedOrderProfit,
     totalRooms: fin.totalRooms,
     totalRoomNights: fin.totalRoomNights,
-    roomNightByMonth: fin.roomNightByMonth
+    roomNightByMonth: fin.roomNightByMonth,
+    ...(Array.isArray(orderBase.paymentSchedules) ? { paymentSchedules: orderBase.paymentSchedules } : {})
   };
+  const computedDue = computeNextPaymentDueDate(mergedOrder);
+  if (computedDue) {
+    mergedOrder.nextPaymentDueDate = computedDue;
+    if (!mergedOrder.supplierPaymentDueDate) mergedOrder.supplierPaymentDueDate = computedDue;
+  } else if (Array.isArray(orderBase.paymentSchedules)) {
+    mergedOrder.nextPaymentDueDate = '';
+  }
 
   return { order: mergedOrder, items, fin };
 }
@@ -1945,11 +2031,56 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
           ...(d.missingCodeCount !== undefined ? { missingCodeCount: Number(d.missingCodeCount) || 0 } : {}),
           ...(Array.isArray(d.serviceCodeSummaries) ? { serviceCodeSummaries: d.serviceCodeSummaries } : {}),
           ...(d.codeReturnedToCustomer !== undefined ? { codeReturnedToCustomer: d.codeReturnedToCustomer === true } : {}),
-          ...(d.unreturnedCodeItemsCount !== undefined ? { unreturnedCodeItemsCount: Math.max(0, Number(d.unreturnedCodeItemsCount) || 0) } : {})
+          ...(d.unreturnedCodeItemsCount !== undefined ? { unreturnedCodeItemsCount: Math.max(0, Number(d.unreturnedCodeItemsCount) || 0) } : {}),
+          ...(Array.isArray(d.paymentSchedules) ? { paymentSchedules: d.paymentSchedules } : {}),
+          ...(d.nextPaymentDueDate !== undefined ? { nextPaymentDueDate: String(d.nextPaymentDueDate || '') } : {}),
+          ...(d.supplierPaymentDueDate !== undefined ? { supplierPaymentDueDate: String(d.supplierPaymentDueDate || '') } : {}),
+          ...(d.supplierCreditOffsetApprovedVnd !== undefined ? { supplierCreditOffsetApprovedVnd: Math.max(0, Math.round(Number(d.supplierCreditOffsetApprovedVnd) || 0)) } : {})
         };
       });
     } catch {
       // Non-fatal: continue with index data
+    }
+  }
+
+  // T29-M06: Tag pending supplier credit offset proposals on list rows (especially for NV007 M04-04 badge)
+  if (actor.isSuperAdmin || actor.isGeneralAccountant || isActorPaymentAccountantRole(actor)) {
+    try {
+      const pendingOffRes = await fsRunQuery(
+        env,
+        saToken,
+        OPS_COLLECTIONS.FUND_LEDGERS,
+        { fieldPath: 'status', op: 'EQUAL', value: 'pending_approval', limit: 200, fallbackToBounded: true, maxFallbackDocs: 300 },
+        fetcher
+      ).catch(() => ({ docs: [] }));
+      const pendingByOrder = new Map();
+      for (const row of (pendingOffRes?.docs || [])) {
+        const d = row?.data || {};
+        const rk = String(d.recordKind || '').trim().toUpperCase();
+        if (rk !== 'SUPPLIER_CREDIT_OFFSET_PROPOSAL') continue;
+        const pEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+        if (pEnv !== dataEnv) continue;
+        const targetOc = cleanOpsDocId(d.targetOrderCode || d.orderCode || '', 40).toUpperCase();
+        if (!targetOc) continue;
+        const curEntry = pendingByOrder.get(targetOc) || { count: 0, totalVnd: 0 };
+        curEntry.count += 1;
+        curEntry.totalVnd += Math.max(0, Math.round(Number(d.amountVnd) || 0));
+        pendingByOrder.set(targetOc, curEntry);
+      }
+      if (pendingByOrder.size > 0) {
+        candidateOrders = candidateOrders.map((o) => {
+          const hit = pendingByOrder.get(o.orderCode);
+          if (!hit) return o;
+          return {
+            ...o,
+            hasPendingCreditOffset: true,
+            pendingCreditOffsetCount: hit.count,
+            pendingCreditOffsetTotalVnd: hit.totalVnd
+          };
+        });
+      }
+    } catch {
+      // Non-fatal
     }
   }
 
@@ -2105,11 +2236,36 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
     return jsonResponse({ ok: false, error: 'FORBIDDEN', message: 'Ban khong co quyen xem don hang nay.' }, 403, corsHeaders);
   }
 
-  const [items, staffDirectory] = await Promise.all([
+  const [items, staffDirectory, creditOffsetRes] = await Promise.all([
     loadOrderItemsFromSnap(env, saToken, rawOrder, fetcher, null),
-    staffDirectoryPromise
+    staffDirectoryPromise,
+    fsRunQuery(
+      env,
+      saToken,
+      OPS_COLLECTIONS.FUND_LEDGERS,
+      { fieldPath: 'targetOrderCode', op: 'EQUAL', value: orderCode, limit: 50, fallbackToBounded: true, maxFallbackDocs: 200 },
+      fetcher
+    ).catch(() => ({ docs: [] }))
   ]);
-  const order = sanitizeOrderForActor(hydrateOrderStaffFields(rawOrder, staffDirectory), actor);
+  const orderDataEnv = rawOrder.dataEnv === 'live' ? 'live' : 'pilot';
+  const creditOffsetProposals = (creditOffsetRes?.docs || [])
+    .map((r) => ({ id: r.id, ...(r.data || {}) }))
+    .filter((d) => String(d.recordKind || '').toUpperCase() === 'SUPPLIER_CREDIT_OFFSET_PROPOSAL'
+      && (d.dataEnv === 'live' ? 'live' : 'pilot') === orderDataEnv)
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const pendingCreditOffsets = creditOffsetProposals.filter((p) => String(p.status || '').toLowerCase() === 'pending_approval');
+  const computedDue = computeNextPaymentDueDate(rawOrder);
+  const enrichedRawOrder = {
+    ...rawOrder,
+    paymentSchedules: Array.isArray(rawOrder.paymentSchedules) ? rawOrder.paymentSchedules : [],
+    nextPaymentDueDate: computedDue || String(rawOrder.nextPaymentDueDate || ''),
+    creditOffsetProposals,
+    pendingCreditOffsets,
+    hasPendingCreditOffset: pendingCreditOffsets.length > 0,
+    pendingCreditOffsetCount: pendingCreditOffsets.length,
+    pendingCreditOffsetTotalVnd: pendingCreditOffsets.reduce((s, p) => s + Math.max(0, Math.round(Number(p.amountVnd) || 0)), 0)
+  };
+  const order = sanitizeOrderForActor(hydrateOrderStaffFields(enrichedRawOrder, staffDirectory), actor);
   const safeItems = sanitizeOrderPayloadForActor(items, actor);
   const uncReminders = computeUncReminders(order, safeItems);
 
@@ -2117,7 +2273,9 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
     ok: true,
     order,
     items: safeItems,
-    uncReminders
+    uncReminders,
+    paymentSchedules: enrichedRawOrder.paymentSchedules,
+    creditOffsetProposals
   }, 200, corsHeaders);
 }
 
@@ -2303,6 +2461,13 @@ async function handleLookupOrderOrQuote(env, saToken, actor, body, config, fetch
 }
 
 async function handleCreateQuick(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
+  if (isActorPaymentAccountantRole(actor) || actor.isTaxAccountant === true) {
+    return jsonResponse(
+      { ok: false, error: 'ACCOUNTING_SUBROLE_FORBIDDEN', message: 'Kế toán thanh toán / thuế không được tạo đơn hàng.' },
+      403,
+      corsHeaders
+    );
+  }
   const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
   // v6.8.41 (T22-M04): Never auto-replace guestRepName with ctvName; guestRepName is OPTIONAL for room_inquiry!
   const guestRepName = sanitizeOpsText(body?.guestRepName || body?.customer?.defaultGuestRepName || '', 120);
@@ -2862,6 +3027,13 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
 async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (roBlock) return roBlock;
+  if (isActorPaymentAccountantRole(actor) || actor.isTaxAccountant === true) {
+    return jsonResponse(
+      { ok: false, error: 'ACCOUNTING_SUBROLE_FORBIDDEN', message: 'Kế toán thanh toán / thuế không được tạo đơn hàng.' },
+      403,
+      corsHeaders
+    );
+  }
 
   const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
   const orderIn = (body?.order && typeof body.order === 'object') ? body.order : {};
@@ -3326,25 +3498,25 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
         nextBase.totalReceivable = nextRec > 0 ? nextRec : null;
       }
     }
-    if (patch.actualReceived !== undefined && !actor.isTaxAccountant && (actor.isSuperAdmin || actor.isAccountant || actor.isManager)) {
+    if (patch.actualReceived !== undefined && !actor.isTaxAccountant && !isActorCeoRole(actor) && (actor.isSuperAdmin || actor.isAccountant || actor.isManager)) {
       nextBase.actualReceived = Math.max(0, Math.round(Number(patch.actualReceived) || 0));
     }
-    if (patch.actualPaid !== undefined && !actor.isTaxAccountant && (actor.canSeeActualPaid === true || actor.isSuperAdmin || actor.isGeneralAccountant || actor.isPaymentAccountant || actor.isManager)) {
+    if (patch.actualPaid !== undefined && !actor.isTaxAccountant && !isActorCeoRole(actor) && (actor.canSeeActualPaid === true || actor.isSuperAdmin || actor.isGeneralAccountant || actor.isPaymentAccountant || actor.isManager)) {
       nextBase.actualPaid = Math.max(0, Math.round(Number(patch.actualPaid) || 0));
     }
     if (patch.allotmentTag !== undefined) nextBase.allotmentTag = sanitizeOpsText(patch.allotmentTag, 40);
     if (patch.tourGroupName !== undefined) nextBase.tourGroupName = sanitizeOpsText(patch.tourGroupName, 120);
     if (patch.internalNote !== undefined) nextBase.internalNote = sanitizeOpsText(patch.internalNote, 1200);
     if (patch.orderType !== undefined) nextBase.orderType = normalizeOrderType(patch.orderType, items);
-    if (patch.branch !== undefined && (actor.isSuperAdmin || actor.isManager)) {
+    if (patch.branch !== undefined && !isActorCeoRole(actor) && (actor.isSuperAdmin || actor.isManager)) {
       nextBase.branch = sanitizeOpsText(patch.branch, 40);
       nextBase.branchCode = formatCanonicalBranchCode(patch.branchCode || patch.branch || '');
     }
-    if (patch.salesEmail !== undefined && (actor.isSuperAdmin || actor.isManager)) {
+    if (patch.salesEmail !== undefined && !isActorCeoRole(actor) && (actor.isSuperAdmin || actor.isManager)) {
       const nextSales = normalizeEmail(patch.salesEmail);
       if (nextSales) nextBase.salesEmail = nextSales;
     }
-    if (patch.salesName !== undefined && (actor.isSuperAdmin || actor.isManager)) {
+    if (patch.salesName !== undefined && !isActorCeoRole(actor) && (actor.isSuperAdmin || actor.isManager)) {
       nextBase.salesName = sanitizeOpsText(patch.salesName, 80);
     }
 
@@ -3530,7 +3702,7 @@ async function handleQuickSaveSupplierCode(env, saToken, actor, body, fetcher, c
     }
     const cur = { orderCode, ...existing.data };
     // T21-M10: Allowed for assigned Sales EVEN on locked orders or orders missing NET (edits ONLY CODE fields — NEVER unlocks money/commission/dates!)
-    if (!canActorEditOrder(actor, { ...cur, isLocked: false })) {
+    if (!canActorEditOrderStrict(actor, { ...cur, isLocked: false })) {
       throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
     }
     if (cur.isDeleted === true || String(cur.status || '').toLowerCase() === 'deleted') {
@@ -3931,7 +4103,7 @@ async function handleDeductSupplierCommit(env, saToken, actor, body, fetcher, co
         throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
       }
       const cur = { orderCode, ...existing.data };
-      if (!canActorEditOrder(actor, cur)) {
+      if (!canActorEditOrderStrict(actor, cur)) {
         throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
       }
       enforceOrderNotLocked(cur);
@@ -4097,7 +4269,7 @@ async function handleAttachPendingThread(env, saToken, actor, body, fetcher, cor
     if (thread.pendingAttach !== true) {
       throw Object.assign(new Error('THREAD_NOT_PENDING_ATTACH'), { status: 409, code: 'THREAD_NOT_PENDING_ATTACH' });
     }
-    if (!canActorEditOrder(actor, cur)) {
+    if (!canActorEditOrderStrict(actor, cur)) {
       throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
     }
     enforceOrderNotLocked(cur);
@@ -4482,8 +4654,8 @@ async function handleWithdrawCancel(env, saToken, actor, body, fetcher, corsHead
     }
     const cur = { orderCode, ...existing.data };
     const canWithdraw = Boolean(
-      canActorEditOrder(actor, { ...cur, isLocked: false })
-      || actor.isManager === true
+      canActorEditOrderStrict(actor, { ...cur, isLocked: false })
+      || (actor.isManager === true && !isActorCeoRole(actor))
       || actor.isSuperAdmin === true
     );
     if (!canWithdraw) {
@@ -6721,7 +6893,7 @@ async function handleRequestDeleteOrder(env, saToken, actor, body, fetcher, cors
     if (cur.status === 'deleted' || cur.isDeleted === true) {
       throw Object.assign(new Error('Đơn hàng đã bị xóa trước đó.'), { status: 409, code: 'ORDER_ALREADY_DELETED' });
     }
-    if (!canActorEditOrder(actor, cur)) {
+    if (!canActorEditOrderStrict(actor, cur)) {
       throw Object.assign(
         new Error('Bạn không có quyền gửi yêu cầu xóa cho đơn hàng này.'),
         { status: 403, code: 'FORBIDDEN' }
@@ -9529,6 +9701,383 @@ async function handleUpdateCtvRequestMeta(env, saToken, actor, body, config, fet
   return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
 }
 
+/**
+ * T29-M06: Multi-installment Supplier Payment Schedule (FIFO Waterfall -> nextPaymentDueDate -> index pd)
+ * Allowed for KTTT (NV007), KTTH (NV005), and Founder/SuperAdmin.
+ */
+async function handleSavePaymentSchedule(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canActorSavePaymentSchedule(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'PAYMENT_SCHEDULE_FORBIDDEN', message: 'Bạn không có quyền đặt lịch thanh toán NCC cho đơn hàng này.' },
+      403,
+      corsHeaders
+    );
+  }
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  if (!orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+  const rawList = Array.isArray(body?.schedules)
+    ? body.schedules
+    : (Array.isArray(body?.paymentSchedules) ? body.paymentSchedules : null);
+  if (!rawList) {
+    return jsonResponse(
+      { ok: false, error: 'SCHEDULES_REQUIRED', message: 'Danh sách các đợt thanh toán không hợp lệ.' },
+      400,
+      corsHeaders
+    );
+  }
+  if (rawList.length > 24) {
+    return jsonResponse(
+      { ok: false, error: 'TOO_MANY_SCHEDULES', message: 'Tối đa 24 đợt thanh toán trên một đơn hàng.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const normalizedSchedules = [];
+  for (let i = 0; i < rawList.length; i += 1) {
+    const raw = rawList[i];
+    if (!raw || typeof raw !== 'object') continue;
+    const dueDate = normalizeIsoDate(raw.dueDate || raw.date || '');
+    if (!dueDate) {
+      return jsonResponse(
+        { ok: false, error: 'INVALID_SCHEDULE_DATE', message: `Đợt #${i + 1}: Vui lòng nhập ngày hạn thanh toán hợp lệ (YYYY-MM-DD).` },
+        400,
+        corsHeaders
+      );
+    }
+    const amountVnd = Math.max(0, Math.round(Number(raw.amountVnd ?? raw.amount) || 0));
+    const stRaw = String(raw.status || 'pending').trim().toLowerCase();
+    const status = ['pending', 'partial', 'paid', 'completed', 'cancelled', 'voided'].includes(stRaw) ? stRaw : 'pending';
+    const label = sanitizeOpsText(raw.label || `Đợt ${i + 1}`, 80) || `Đợt ${i + 1}`;
+    const note = sanitizeOpsText(raw.note || '', 240);
+    const id = cleanOpsDocId(raw.id || `ps_${i + 1}`, 48) || `ps_${i + 1}`;
+    normalizedSchedules.push({ id, label, dueDate, amountVnd, status, note });
+  }
+  normalizedSchedules.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.id.localeCompare(b.id));
+  const nowIso = new Date().toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const snapMap = await tx.batchGet([orderName]);
+    const existing = snapMap.get(orderName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+    const cur = { orderCode, ...existing.data };
+    const curSt = String(cur.status || '').trim().toLowerCase();
+    if (cur.isDeleted === true || curSt === 'deleted' || curSt === 'cancelled') {
+      throw Object.assign(
+        new Error('Không thể đặt lịch thanh toán cho đơn đã hủy hoặc đã xóa.'),
+        { status: 409, code: 'ORDER_CANCELLED_OR_DELETED' }
+      );
+    }
+
+    const actualPaid = Math.max(0, Math.round(Number(cur.actualPaid) || 0));
+    const creditOffset = Math.max(
+      0,
+      Math.round(Number(cur.supplierCreditOffsetApprovedVnd ?? cur.supplierCreditOffsetVnd) || 0)
+    );
+    let paidPool = actualPaid + creditOffset;
+    const fifoSchedules = normalizedSchedules.map((row, idx) => {
+      const base = { ...row, installmentNo: idx + 1 };
+      if (base.status === 'cancelled' || base.status === 'voided') {
+        return { ...base, paidAppliedVnd: 0, remainingVnd: 0 };
+      }
+      if (base.status === 'paid' || base.status === 'completed') {
+        const applied = base.amountVnd;
+        paidPool = Math.max(0, paidPool - applied);
+        return { ...base, status: 'paid', paidAppliedVnd: applied, remainingVnd: 0 };
+      }
+      if (base.amountVnd > 0) {
+        const applied = Math.min(paidPool, base.amountVnd);
+        paidPool = Math.max(0, paidPool - applied);
+        const rem = Math.max(0, base.amountVnd - applied);
+        const st = rem === 0 ? 'paid' : (applied > 0 ? 'partial' : 'pending');
+        return { ...base, status: st, paidAppliedVnd: applied, remainingVnd: rem };
+      }
+      return { ...base, paidAppliedVnd: 0, remainingVnd: 0 };
+    });
+
+    const nextBase = {
+      ...cur,
+      orderCode,
+      paymentSchedules: fifoSchedules,
+      paymentScheduleUpdatedBy: actor.email,
+      paymentScheduleUpdatedAt: nowIso,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    const nextPaymentDueDate = computeNextPaymentDueDate(nextBase);
+    nextBase.nextPaymentDueDate = nextPaymentDueDate;
+    nextBase.supplierPaymentDueDate = nextPaymentDueDate;
+
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, nextBase, { isNew: false });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_payment_schedule',
+      entityType: 'order',
+      entityId: orderCode,
+      dataEnv: finalOrder.dataEnv === 'live' ? 'live' : 'pilot',
+      detail: {
+        installmentsCount: fifoSchedules.length,
+        nextPaymentDueDate,
+        pd: nextPaymentDueDate ? nextPaymentDueDate.replace(/-/g, '') : ''
+      }
+    });
+
+    return {
+      orderCode,
+      paymentSchedules: fifoSchedules,
+      nextPaymentDueDate,
+      pd: nextPaymentDueDate ? nextPaymentDueDate.replace(/-/g, '') : '',
+      order: sanitizeOrderForActor(finalOrder, actor)
+    };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+}
+
+/**
+ * T29-M04: Normalize branch VP Đà Nẵng -> Trụ sở (HQ) for NV001's 2 orders (TIMESBK2226 & TIMESBK2126)
+ * across all 6 collections:
+ *   1. ops_orders
+ *   2. ops_order_index
+ *   3. ops_vouchers_cash
+ *   4. ops_commissions
+ *   5. ops_invoice_requests
+ *   6. ops_sales_points_ledger
+ * STRICT SAFETY: Founder/SuperAdmin ONLY; defaults to dryRun: true; verifies owner === NV001;
+ * preserves 100% orderCode, selling price, NET, vouchers, and history.
+ */
+const NORMALIZE_HQ_DEFAULT_ORDERS = Object.freeze(['TIMESBK2226', 'TIMESBK2126']);
+const NORMALIZE_HQ_TARGET_BRANCH = 'Trụ sở';
+const NORMALIZE_HQ_TARGET_BRANCH_CODE = 'HQ';
+const NORMALIZE_HQ_6_COLLECTIONS = Object.freeze([
+  OPS_COLLECTIONS.ORDERS,
+  OPS_COLLECTIONS.ORDER_INDEX,
+  OPS_COLLECTIONS.VOUCHERS_CASH,
+  OPS_COLLECTIONS.COMMISSIONS,
+  OPS_COLLECTIONS.INVOICE_REQUESTS,
+  OPS_COLLECTIONS.SALES_POINTS_LEDGER
+]);
+
+function isOrderOwnedByExpectedStaff(order = {}, expectedStaffId = 'NV001', staffDirectory = null) {
+  const targetId = String(expectedStaffId || 'NV001').trim().toUpperCase();
+  const orderStaffId = String(order.salesStaffId || '').trim().toUpperCase();
+  if (orderStaffId && orderStaffId === targetId) return true;
+  const salesEmail = normalizeEmail(order.salesEmail || order.createdBy || '');
+  if (targetId === 'NV001' && salesEmail === FOUNDER_SUPER_ADMIN_EMAIL) return true;
+  if (salesEmail && staffDirectory?.byEmail instanceof Map) {
+    const entry = staffDirectory.byEmail.get(salesEmail);
+    if (entry && String(entry.staffId || '').trim().toUpperCase() === targetId) return true;
+  }
+  return false;
+}
+
+async function handleNormalizeOrderBranchHq(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  if (!canActorNormalizeOrderBranchHq(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FOUNDER_ONLY_ACTION', message: 'Chỉ Founder / SuperAdmin mới được chuẩn hóa văn phòng Trụ sở (HQ).' },
+      403,
+      corsHeaders
+    );
+  }
+  // Fail-Closed default: dryRun = true unless explicitly passed false
+  const dryRun = body?.dryRun !== false;
+  const expectedOwnerStaffId = sanitizeOpsText(body?.expectedOwnerStaffId || 'NV001', 16).toUpperCase() || 'NV001';
+  const rawCodes = Array.isArray(body?.orderCodes) && body.orderCodes.length > 0
+    ? body.orderCodes
+    : NORMALIZE_HQ_DEFAULT_ORDERS;
+  const orderCodes = Array.from(
+    new Set(rawCodes.map((c) => cleanOpsDocId(c, 40).toUpperCase()).filter(Boolean))
+  ).slice(0, 20);
+
+  if (orderCodes.length === 0) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODES_REQUIRED' }, 400, corsHeaders);
+  }
+
+  const staffDirectory = await loadStaffDirectoryForHydration(env, saToken, fetcher).catch(() => null);
+  const nowIso = new Date().toISOString();
+  const secondaryCollections = [
+    OPS_COLLECTIONS.VOUCHERS_CASH,
+    OPS_COLLECTIONS.COMMISSIONS,
+    OPS_COLLECTIONS.INVOICE_REQUESTS,
+    OPS_COLLECTIONS.SALES_POINTS_LEDGER
+  ];
+
+  const results = [];
+  let totalDocsToUpdate = 0;
+  let totalDocsUpdated = 0;
+
+  for (const orderCode of orderCodes) {
+    const orderDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDERS, orderCode, fetcher).catch(() => null);
+    if (!orderDoc || !orderDoc.data) {
+      results.push({
+        orderCode,
+        eligible: false,
+        status: 'NOT_FOUND',
+        ownerVerified: false,
+        diffs: []
+      });
+      continue;
+    }
+    const order = { orderCode, ...orderDoc.data };
+    const ownerVerified = isOrderOwnedByExpectedStaff(order, expectedOwnerStaffId, staffDirectory);
+    if (!ownerVerified) {
+      results.push({
+        orderCode,
+        eligible: false,
+        status: 'OWNER_MISMATCH',
+        ownerVerified: false,
+        actualOwner: {
+          salesStaffId: String(order.salesStaffId || ''),
+          salesEmail: String(order.salesEmail || order.createdBy || '')
+        },
+        expectedOwnerStaffId,
+        reason: `Chủ sở hữu đơn không khớp ${expectedOwnerStaffId} — từ chối chỉnh sửa.`,
+        diffs: []
+      });
+      continue;
+    }
+
+    const diffs = [];
+    const orderNeedsUpdate = String(order.branch || '').trim() !== NORMALIZE_HQ_TARGET_BRANCH
+      || formatCanonicalBranchCode(order.branchCode || order.branch || '') !== NORMALIZE_HQ_TARGET_BRANCH_CODE;
+    diffs.push({
+      collection: OPS_COLLECTIONS.ORDERS,
+      docId: orderCode,
+      before: { branch: String(order.branch || ''), branchCode: String(order.branchCode || '') },
+      after: { branch: NORMALIZE_HQ_TARGET_BRANCH, branchCode: NORMALIZE_HQ_TARGET_BRANCH_CODE },
+      willUpdate: orderNeedsUpdate
+    });
+    diffs.push({
+      collection: OPS_COLLECTIONS.ORDER_INDEX,
+      docId: String(order.indexMonthShard || order.indexActiveBucket || `${order.dataEnv === 'live' ? 'live' : 'pilot'}_index`),
+      before: { branchCode: String(order.branchCode || '') },
+      after: { branchCode: NORMALIZE_HQ_TARGET_BRANCH_CODE },
+      willUpdate: orderNeedsUpdate
+    });
+
+    const secondaryMatches = [];
+    for (const colName of secondaryCollections) {
+      const qRes = await fsRunQuery(
+        env,
+        saToken,
+        colName,
+        { fieldPath: 'orderCode', op: 'EQUAL', value: orderCode, limit: 100, fallbackToBounded: true, maxFallbackDocs: 500 },
+        fetcher
+      ).catch(() => ({ docs: [] }));
+      for (const row of (qRes?.docs || [])) {
+        const docId = String(row.id || '').trim();
+        const d = row.data || {};
+        if (!docId) continue;
+        if (String(d.orderCode || '').trim().toUpperCase() !== orderCode) continue;
+        const needsUpd = String(d.branch || '').trim() !== NORMALIZE_HQ_TARGET_BRANCH
+          || formatCanonicalBranchCode(d.branchCode || d.branch || '') !== NORMALIZE_HQ_TARGET_BRANCH_CODE;
+        diffs.push({
+          collection: colName,
+          docId,
+          before: { branch: String(d.branch || ''), branchCode: String(d.branchCode || '') },
+          after: { branch: NORMALIZE_HQ_TARGET_BRANCH, branchCode: NORMALIZE_HQ_TARGET_BRANCH_CODE },
+          willUpdate: needsUpd
+        });
+        if (needsUpd) {
+          secondaryMatches.push({ collection: colName, docId, data: d });
+        }
+      }
+    }
+
+    const orderDiffCount = diffs.filter((d) => d.willUpdate).length;
+    totalDocsToUpdate += orderDiffCount;
+
+    if (!dryRun && orderDiffCount > 0) {
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+        const snapMap = await tx.batchGet([orderName]);
+        const freshSnap = snapMap.get(orderName);
+        if (!freshSnap?.exists || !freshSnap.data) {
+          throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+        }
+        const freshOrder = { orderCode, ...freshSnap.data };
+        if (!isOrderOwnedByExpectedStaff(freshOrder, expectedOwnerStaffId, staffDirectory)) {
+          throw Object.assign(new Error('OWNER_MISMATCH'), { status: 409, code: 'OWNER_MISMATCH' });
+        }
+        // Preserve 100% orderCode, selling price, NET, items, vouchers, history — ONLY update branch & branchCode
+        const nextOrder = {
+          ...freshOrder,
+          orderCode,
+          branch: NORMALIZE_HQ_TARGET_BRANCH,
+          branchCode: NORMALIZE_HQ_TARGET_BRANCH_CODE,
+          branchNormalizedAt: nowIso,
+          branchNormalizedBy: actor.email,
+          updatedAt: nowIso
+        };
+        await syncOrderAndIndexInTx(tx, env, nextOrder, { isNew: false });
+
+        for (const item of secondaryMatches) {
+          tx.set(item.collection, item.docId, {
+            ...item.data,
+            branch: NORMALIZE_HQ_TARGET_BRANCH,
+            branchCode: NORMALIZE_HQ_TARGET_BRANCH_CODE,
+            branchNormalizedAt: nowIso,
+            branchNormalizedBy: actor.email,
+            updatedAt: nowIso
+          });
+        }
+
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'normalize_order_branch_hq',
+          entityType: 'order',
+          entityId: orderCode,
+          dataEnv: freshOrder.dataEnv === 'live' ? 'live' : 'pilot',
+          detail: {
+            expectedOwnerStaffId,
+            fromBranch: freshOrder.branch || '',
+            fromBranchCode: freshOrder.branchCode || '',
+            toBranch: NORMALIZE_HQ_TARGET_BRANCH,
+            toBranchCode: NORMALIZE_HQ_TARGET_BRANCH_CODE,
+            updatedDocsCount: orderDiffCount
+          }
+        });
+      }, { fetcher });
+      totalDocsUpdated += orderDiffCount;
+    }
+
+    results.push({
+      orderCode,
+      eligible: true,
+      status: dryRun ? 'DRY_RUN_PREVIEW' : (orderDiffCount > 0 ? 'UPDATED' : 'ALREADY_HQ'),
+      ownerVerified: true,
+      preservedInvariants: {
+        orderCode: order.orderCode,
+        totalReceivable: order.totalReceivable ?? null,
+        totalNet: order.totalNet ?? 0,
+        totalPayable: order.totalPayable ?? 0,
+        actualReceived: order.actualReceived ?? 0,
+        actualPaid: order.actualPaid ?? 0
+      },
+      diffs,
+      docsAffected: orderDiffCount
+    });
+  }
+
+  return jsonResponse({
+    ok: true,
+    dryRun,
+    expectedOwnerStaffId,
+    targetBranch: NORMALIZE_HQ_TARGET_BRANCH,
+    targetBranchCode: NORMALIZE_HQ_TARGET_BRANCH_CODE,
+    collectionsScanned: [...NORMALIZE_HQ_6_COLLECTIONS],
+    totalDocsToUpdate,
+    totalDocsUpdated,
+    results
+  }, 200, corsHeaders);
+}
+
 const ORDER_MUTATION_ACTIONS = new Set([
   'create_quick',
   'create_detailed',
@@ -9538,6 +10087,8 @@ const ORDER_MUTATION_ACTIONS = new Set([
   'quick_save_supplier_code',
   'update_supplier_code',
   'mark_code_returned',
+  'save_payment_schedule',
+  'normalize_order_branch_hq',
   'request_cancel',
   'withdraw_cancel',
   'confirm_cancel',
@@ -9636,6 +10187,12 @@ export async function onRequestPost(context) {
     }
     if (action === 'mark_code_returned') {
       return await handleMarkCodeReturned(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'save_payment_schedule') {
+      return await handleSavePaymentSchedule(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'normalize_order_branch_hq') {
+      return await handleNormalizeOrderBranchHq(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     if (action === 'deduct_supplier_commit') {
       return await handleDeductSupplierCommit(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

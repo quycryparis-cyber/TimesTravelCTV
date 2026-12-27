@@ -1414,6 +1414,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   let linkedVouchersLoading = false;
   let linkedVouchersLoaded = false;
   let linkedVouchersSlotRef = null;
+  let paymentSchedules = [];
+  let creditOffsetProposals = [];
   let rbacBannerSlotRef = null;
   let lockActionBusy = false;
   const vndControllers = [];
@@ -2193,8 +2195,41 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     return Boolean(a.canSeeActualPaid === true || a.isSuperAdmin || a.isAccountant || a.isManager);
   }
 
+  function isPaymentAccountantActor() {
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    if (a.isSuperAdmin === true) return false;
+    const sub = String(a.accountingSubrole || '').trim().toLowerCase();
+    const role = String(a.staffRole || a.role || '').trim().toLowerCase();
+    const sid = String(a.staffId || '').trim().toUpperCase();
+    const persona = String(a.pilotPersonaActive || '').trim().toLowerCase();
+    return Boolean(
+      a.isPaymentAccountant === true
+      || sub === 'accountant_payment'
+      || role === 'accountant_payment'
+      || role === 'ops_payment_only'
+      || sid === 'NV007'
+      || persona === 'accountant_payment'
+    );
+  }
+
+  function canManagePaymentScheduleActor() {
+    if (isPersonaReadOnlyActor()) return false;
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    if (a.isTaxAccountant === true || String(a.staffId || '').toUpperCase() === 'NV006') return false;
+    return Boolean(
+      a.isSuperAdmin === true
+      || a.isGeneralAccountant === true
+      || a.isStrictAccountant === true
+      || isPaymentAccountantActor()
+      || a.canExecutePayment === true
+    );
+  }
+
   function canViewNet() {
     const a = ctx.actor || ctx.bootstrap?.actor || {};
+    if (isPaymentAccountantActor() || a.isTaxAccountant === true || String(a.staffId || '').toUpperCase() === 'NV006') {
+      return false;
+    }
     if (a.canViewNet === false || a.hideNet === true || a.permissions?.canViewNet === false || a.permissions?.ops_net === false) {
       return false;
     }
@@ -2847,6 +2882,449 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     }
 
     linkedVouchersSlotRef.appendChild(card);
+  }
+
+  function openDetailPaymentScheduleModal() {
+    if (!order || !canManagePaymentScheduleActor()) return;
+    showModal((modal, close) => {
+      const head = doc.createElement('div');
+      head.className = 'ops-modal-head';
+      const title = doc.createElement('h3');
+      title.className = 'ops-modal-title';
+      title.textContent = `Đặt lịch thanh toán NCC nhiều đợt · ${order.orderCode}`;
+      const closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'ops-modal-close';
+      closeBtn.textContent = '\u00d7';
+      closeBtn.addEventListener('click', close);
+      head.append(title, closeBtn);
+
+      const form = doc.createElement('form');
+      form.className = 'ops-form-stack';
+      form.setAttribute('data-detail-payment-schedule-modal', 'true');
+
+      const draftRows = (Array.isArray(paymentSchedules) && paymentSchedules.length > 0
+        ? paymentSchedules.map((s, idx) => ({
+            id: s.id || `ps_${idx + 1}`,
+            label: s.label || `Đợt ${idx + 1}`,
+            dueDate: String(s.dueDate || '').slice(0, 10),
+            amountVnd: Math.max(0, Math.round(Number(s.amountVnd ?? s.amount) || 0)),
+            note: String(s.note || '')
+          }))
+        : [{ id: 'ps_1', label: 'Đợt 1', dueDate: String(order.nextPaymentDueDate || order.supplierPaymentDueDate || '').slice(0, 10), amountVnd: Math.max(0, Math.round(Number(order.totalPayable) || 0)), note: '' }]
+      );
+
+      const rowsHost = doc.createElement('div');
+      rowsHost.style.cssText = 'display:flex;flex-direction:column;gap:8px';
+
+      const renderDraftRows = () => {
+        rowsHost.innerHTML = '';
+        draftRows.forEach((r, idx) => {
+          const row = doc.createElement('div');
+          row.setAttribute('data-schedule-draft-row', String(idx));
+          row.style.cssText = 'display:grid;grid-template-columns:1.1fr 1fr 1fr 1.2fr auto;gap:6px;align-items:center';
+          const lblInp = doc.createElement('input');
+          lblInp.type = 'text';
+          lblInp.className = 'ops-input';
+          lblInp.placeholder = `Đợt ${idx + 1}`;
+          lblInp.value = r.label || `Đợt ${idx + 1}`;
+          lblInp.addEventListener('input', () => { r.label = lblInp.value; });
+
+          const dateInp = doc.createElement('input');
+          dateInp.type = 'date';
+          dateInp.className = 'ops-input';
+          dateInp.setAttribute('data-field', 'schedule-due-date');
+          dateInp.value = r.dueDate || '';
+          dateInp.addEventListener('input', () => { r.dueDate = dateInp.value; });
+
+          const amtInp = doc.createElement('input');
+          amtInp.type = 'number';
+          amtInp.min = '0';
+          amtInp.className = 'ops-input';
+          amtInp.setAttribute('data-field', 'schedule-amount');
+          amtInp.placeholder = 'Số tiền (VND)';
+          amtInp.value = r.amountVnd > 0 ? String(r.amountVnd) : '';
+          amtInp.addEventListener('input', () => { r.amountVnd = Math.max(0, Math.round(Number(amtInp.value) || 0)); });
+
+          const noteInp = doc.createElement('input');
+          noteInp.type = 'text';
+          noteInp.className = 'ops-input';
+          noteInp.placeholder = 'Ghi chú đợt';
+          noteInp.value = r.note || '';
+          noteInp.addEventListener('input', () => { r.note = noteInp.value; });
+
+          const rmBtn = doc.createElement('button');
+          rmBtn.type = 'button';
+          rmBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+          rmBtn.textContent = '\u00d7';
+          rmBtn.disabled = draftRows.length <= 1;
+          rmBtn.addEventListener('click', () => {
+            if (draftRows.length <= 1) return;
+            draftRows.splice(idx, 1);
+            renderDraftRows();
+          });
+
+          row.append(lblInp, dateInp, amtInp, noteInp, rmBtn);
+          rowsHost.appendChild(row);
+        });
+      };
+      renderDraftRows();
+
+      const addRowBtn = doc.createElement('button');
+      addRowBtn.type = 'button';
+      addRowBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      addRowBtn.setAttribute('data-action', 'add-schedule-installment');
+      addRowBtn.textContent = '+ Thêm đợt thanh toán';
+      addRowBtn.addEventListener('click', () => {
+        draftRows.push({
+          id: `ps_${draftRows.length + 1}`,
+          label: `Đợt ${draftRows.length + 1}`,
+          dueDate: '',
+          amountVnd: 0,
+          note: ''
+        });
+        renderDraftRows();
+      });
+
+      const errBox = doc.createElement('div');
+      errBox.className = 'ops-alert ops-alert-red';
+      errBox.hidden = true;
+
+      const actions = doc.createElement('div');
+      actions.className = 'ops-fin-modal-actions';
+      const cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+      cancelBtn.textContent = 'Hủy';
+      cancelBtn.addEventListener('click', close);
+      const saveBtn = doc.createElement('button');
+      saveBtn.type = 'submit';
+      saveBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+      saveBtn.setAttribute('data-action', 'submit-payment-schedule');
+      saveBtn.textContent = 'Lưu lịch thanh toán';
+      actions.append(cancelBtn, saveBtn);
+
+      form.append(rowsHost, addRowBtn, errBox, actions);
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        errBox.hidden = true;
+        const clean = draftRows.filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(String(r.dueDate || '').trim()));
+        if (!clean.length) {
+          errBox.textContent = 'Vui lòng nhập ít nhất 1 đợt có ngày hạn hợp lệ.';
+          errBox.hidden = false;
+          return;
+        }
+        saveBtn.disabled = true;
+        try {
+          if (typeof ctx.client?.savePaymentSchedule !== 'function') {
+            throw new Error('Chưa kết nối API lưu lịch thanh toán.');
+          }
+          const res = await ctx.client.savePaymentSchedule(order.orderCode, { schedules: clean });
+          paymentSchedules = Array.isArray(res?.paymentSchedules) ? res.paymentSchedules : clean;
+          order.paymentSchedules = paymentSchedules;
+          order.nextPaymentDueDate = String(res?.nextPaymentDueDate || '');
+          ctx.onToast?.('Đã lưu lịch thanh toán NCC.', 'success');
+          close();
+          renderAll();
+        } catch (err) {
+          errBox.textContent = err?.message || 'Không thể lưu lịch thanh toán.';
+          errBox.hidden = false;
+          saveBtn.disabled = false;
+        }
+      });
+
+      modal.append(head, form);
+    });
+  }
+
+  function openDetailCreditOffsetModal() {
+    if (!order || !canManagePaymentScheduleActor()) return;
+    showModal((modal, close) => {
+      const head = doc.createElement('div');
+      head.className = 'ops-modal-head';
+      const title = doc.createElement('h3');
+      title.className = 'ops-modal-title';
+      title.textContent = `Đề xuất cấn trừ NCC · ${order.orderCode}`;
+      const closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'ops-modal-close';
+      closeBtn.textContent = '\u00d7';
+      closeBtn.addEventListener('click', close);
+      head.append(title, closeBtn);
+
+      const form = doc.createElement('form');
+      form.className = 'ops-form-stack';
+      form.setAttribute('data-detail-credit-offset-modal', 'true');
+
+      const hint = doc.createElement('div');
+      hint.className = 'ops-alert ops-alert-amber';
+      hint.textContent = 'Đề xuất cấn trừ sẽ gửi Kế toán tổng hợp (NV005) duyệt. Chưa trừ số dư hay phải chi trước khi được duyệt.';
+
+      const fCredit = doc.createElement('label');
+      fCredit.className = 'ops-field';
+      const fCreditLbl = doc.createElement('span');
+      fCreditLbl.className = 'ops-label';
+      fCreditLbl.textContent = 'Mã khoản dư NCC (Credit ID / Code) *';
+      const creditInp = doc.createElement('input');
+      creditInp.type = 'text';
+      creditInp.className = 'ops-input';
+      creditInp.setAttribute('data-field', 'offset-credit-id');
+      creditInp.placeholder = 'VD: CT000001';
+      fCredit.append(fCreditLbl, creditInp);
+
+      const fAmt = doc.createElement('label');
+      fAmt.className = 'ops-field';
+      const fAmtLbl = doc.createElement('span');
+      fAmtLbl.className = 'ops-label';
+      fAmtLbl.textContent = 'Số tiền đề xuất cấn trừ (VND) *';
+      const amtInp = doc.createElement('input');
+      amtInp.type = 'number';
+      amtInp.min = '1';
+      amtInp.className = 'ops-input';
+      amtInp.setAttribute('data-field', 'offset-amount-vnd');
+      const remPay = Math.max(0, Math.round((Number(order.totalPayable) || 0) - (Number(order.actualPaid) || 0)));
+      amtInp.value = remPay > 0 ? String(remPay) : '';
+      fAmt.append(fAmtLbl, amtInp);
+
+      const fNote = doc.createElement('label');
+      fNote.className = 'ops-field';
+      const fNoteLbl = doc.createElement('span');
+      fNoteLbl.className = 'ops-label';
+      fNoteLbl.textContent = 'Ghi chú gửi NV005 duyệt';
+      const noteInp = doc.createElement('input');
+      noteInp.type = 'text';
+      noteInp.className = 'ops-input';
+      noteInp.setAttribute('data-field', 'offset-note');
+      fNote.append(fNoteLbl, noteInp);
+
+      const errBox = doc.createElement('div');
+      errBox.className = 'ops-alert ops-alert-red';
+      errBox.hidden = true;
+
+      const actions = doc.createElement('div');
+      actions.className = 'ops-fin-modal-actions';
+      const cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+      cancelBtn.textContent = 'Hủy';
+      cancelBtn.addEventListener('click', close);
+      const saveBtn = doc.createElement('button');
+      saveBtn.type = 'submit';
+      saveBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+      saveBtn.setAttribute('data-action', 'submit-credit-offset');
+      saveBtn.textContent = 'Gửi NV005 duyệt cấn trừ';
+      actions.append(cancelBtn, saveBtn);
+
+      form.append(hint, fCredit, fAmt, fNote, errBox, actions);
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        errBox.hidden = true;
+        const creditId = creditInp.value.trim().toUpperCase();
+        const amountVnd = Math.round(Number(amtInp.value) || 0);
+        if (!creditId || amountVnd <= 0) {
+          errBox.textContent = 'Vui lòng nhập mã khoản dư NCC và số tiền đề xuất > 0.';
+          errBox.hidden = false;
+          return;
+        }
+        saveBtn.disabled = true;
+        try {
+          const fn = ctx.client?.proposeCreditOffset || ctx.client?.proposeSupplierCreditOffset;
+          if (typeof fn !== 'function') throw new Error('Chưa kết nối API đề xuất cấn trừ NCC.');
+          const res = await fn.call(ctx.client, {
+            creditId,
+            targetOrderCode: order.orderCode,
+            targetSupplierCode: order.primarySupplierCode || order.supplierCode || '',
+            amountVnd,
+            note: noteInp.value.trim()
+          });
+          creditOffsetProposals = [
+            {
+              proposalId: res?.proposalId || `CTOFF_${Date.now()}`,
+              creditCode: creditId,
+              amountVnd,
+              status: 'pending_approval',
+              note: noteInp.value.trim(),
+              createdAt: new Date().toISOString()
+            },
+            ...creditOffsetProposals
+          ];
+          order.hasPendingCreditOffset = true;
+          ctx.onToast?.('Đã gửi đề xuất cấn trừ tới Kế toán tổng hợp (NV005) duyệt.', 'success');
+          close();
+          renderAll();
+        } catch (err) {
+          errBox.textContent = err?.message || 'Không thể gửi đề xuất cấn trừ.';
+          errBox.hidden = false;
+          saveBtn.disabled = false;
+        }
+      });
+
+      modal.append(head, form);
+    });
+  }
+
+  function buildPaymentSchedulesAndOffsetSection() {
+    const showBlock = isPaymentAccountantActor()
+      || canManagePaymentScheduleActor()
+      || paymentSchedules.length > 0
+      || creditOffsetProposals.length > 0;
+    if (!showBlock || !order) return null;
+
+    const container = doc.createElement('div');
+    container.style.cssText = 'display:flex;flex-direction:column;gap:12px';
+
+    // A. Payment Schedules (multi-installment FIFO)
+    const schedCard = doc.createElement('section');
+    schedCard.className = 'ops-linked-vouchers-card';
+    schedCard.style.marginBottom = '0';
+    schedCard.setAttribute('data-ops-payment-schedules-section', 'true');
+
+    const sHead = doc.createElement('div');
+    sHead.className = 'ops-linked-vouchers-head';
+    const sLeft = doc.createElement('div');
+    sLeft.style.cssText = 'display:flex;align-items:center;flex-wrap:wrap;gap:8px';
+    const sTitle = doc.createElement('h2');
+    sTitle.className = 'ops-section-title';
+    sTitle.style.margin = '0';
+    sTitle.textContent = `Lịch thanh toán NCC (${paymentSchedules.length} đợt)`;
+    const tp = Math.max(0, Math.round(Number(order.totalPayable) || 0));
+    const ap = Math.max(0, Math.round(Number(order.actualPaid) || 0));
+    const offApp = Math.max(0, Math.round(Number(order.supplierCreditOffsetApprovedVnd ?? order.supplierCreditOffsetVnd) || 0));
+    const dueSummary = (tp > 0 && (ap + offApp) >= tp)
+      ? 'Đã đủ'
+      : (order.nextPaymentDueDate ? `Hạn gần nhất: ${formatDateDdMmYyyy(order.nextPaymentDueDate)}` : 'Chưa có hạn');
+    const duePill = doc.createElement('span');
+    duePill.className = 'ops-linked-v-pill';
+    duePill.setAttribute('data-detail-next-due', dueSummary);
+    duePill.textContent = dueSummary;
+    sLeft.append(sTitle, duePill);
+
+    const sRight = doc.createElement('div');
+    if (canManagePaymentScheduleActor() && order.status !== 'cancelled' && !order.isDeleted) {
+      const btnSched = doc.createElement('button');
+      btnSched.type = 'button';
+      btnSched.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      btnSched.setAttribute('data-action', 'open-detail-payment-schedule');
+      btnSched.textContent = 'Đặt lịch thanh toán';
+      btnSched.addEventListener('click', openDetailPaymentScheduleModal);
+      sRight.appendChild(btnSched);
+    }
+    sHead.append(sLeft, sRight);
+    schedCard.appendChild(sHead);
+
+    if (paymentSchedules.length === 0) {
+      const emp = doc.createElement('div');
+      emp.className = 'ops-help';
+      emp.textContent = 'Chưa có lịch thanh toán nhiều đợt cho đơn này.';
+      schedCard.appendChild(emp);
+    } else {
+      const list = doc.createElement('div');
+      list.className = 'ops-linked-v-list';
+      paymentSchedules.forEach((ps, idx) => {
+        const row = doc.createElement('div');
+        row.className = 'ops-linked-v-row';
+        row.setAttribute('data-payment-schedule-row', String(ps.id || idx));
+        const info = doc.createElement('div');
+        info.className = 'ops-linked-v-info';
+        const lbl = doc.createElement('strong');
+        lbl.textContent = ps.label || `Đợt ${idx + 1}`;
+        const dateEl = doc.createElement('span');
+        dateEl.textContent = formatDateDdMmYyyy(ps.dueDate) || String(ps.dueDate || '—');
+        const amtEl = doc.createElement('span');
+        amtEl.className = 'ops-linked-v-amt';
+        amtEl.textContent = formatVnd(ps.amountVnd ?? ps.amount ?? 0);
+        const stNorm = String(ps.status || 'pending').toLowerCase();
+        const stPill = doc.createElement('span');
+        stPill.className = 'ops-linked-v-pill';
+        stPill.setAttribute('data-schedule-status', stNorm);
+        stPill.textContent = stNorm === 'paid' || stNorm === 'completed'
+          ? 'Đã chi đủ'
+          : (stNorm === 'partial' ? 'Chi một phần' : 'Chưa chi');
+        info.append(lbl, dateEl, amtEl, stPill);
+        if (ps.note) {
+          const noteEl = doc.createElement('span');
+          noteEl.className = 'ops-linked-v-meta';
+          noteEl.textContent = String(ps.note);
+          info.appendChild(noteEl);
+        }
+        row.appendChild(info);
+        list.appendChild(row);
+      });
+      schedCard.appendChild(list);
+    }
+    container.appendChild(schedCard);
+
+    // B. Credit Offset Proposals (pending NV005 approval status)
+    if (creditOffsetProposals.length > 0 || isPaymentAccountantActor()) {
+      const offCard = doc.createElement('section');
+      offCard.className = 'ops-linked-vouchers-card';
+      offCard.style.marginBottom = '0';
+      offCard.setAttribute('data-ops-credit-offset-section', 'true');
+
+      const oHead = doc.createElement('div');
+      oHead.className = 'ops-linked-vouchers-head';
+      const oTitle = doc.createElement('h2');
+      oTitle.className = 'ops-section-title';
+      oTitle.style.margin = '0';
+      oTitle.textContent = `Đề xuất cấn trừ NCC (${creditOffsetProposals.length})`;
+      oHead.appendChild(oTitle);
+      if (canManagePaymentScheduleActor() && order.status !== 'cancelled' && !order.isDeleted) {
+        const btnOff = doc.createElement('button');
+        btnOff.type = 'button';
+        btnOff.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        btnOff.setAttribute('data-action', 'open-detail-credit-offset');
+        btnOff.textContent = 'Đề xuất cấn trừ';
+        btnOff.addEventListener('click', openDetailCreditOffsetModal);
+        oHead.appendChild(btnOff);
+      }
+      offCard.appendChild(oHead);
+
+      if (creditOffsetProposals.length === 0) {
+        const emp = doc.createElement('div');
+        emp.className = 'ops-help';
+        emp.textContent = 'Chưa có đề xuất cấn trừ NCC nào cho đơn này.';
+        offCard.appendChild(emp);
+      } else {
+        const list = doc.createElement('div');
+        list.className = 'ops-linked-v-list';
+        for (const prop of creditOffsetProposals) {
+          const stNorm = String(prop.status || 'pending_approval').toLowerCase();
+          const row = doc.createElement('div');
+          row.className = 'ops-linked-v-row';
+          row.setAttribute('data-credit-offset-proposal-row', String(prop.proposalId || prop.id || ''));
+          row.setAttribute('data-credit-offset-status', stNorm);
+          const info = doc.createElement('div');
+          info.className = 'ops-linked-v-info';
+          const codeEl = doc.createElement('strong');
+          codeEl.textContent = String(prop.creditCode || prop.creditId || prop.proposalId || 'Cấn trừ');
+          const amtEl = doc.createElement('span');
+          amtEl.className = 'ops-linked-v-amt';
+          amtEl.textContent = formatVnd(prop.amountVnd || 0);
+          const badge = doc.createElement('span');
+          badge.className = 'ops-linked-v-pill';
+          badge.style.cssText = stNorm === 'approved'
+            ? 'background:#DCFCE7;color:#166534;border:1px solid #86EFAC;'
+            : (stNorm === 'rejected'
+                ? 'background:#FEE2E2;color:#B91C1C;border:1px solid #FCA5A5;'
+                : 'background:#FEF3C7;color:#B45309;border:1px solid #F59E0B;');
+          badge.textContent = stNorm === 'approved'
+            ? 'Đã duyệt cấn trừ'
+            : (stNorm === 'rejected' ? 'Từ chối cấn trừ' : 'Chờ duyệt cấn trừ (NV005)');
+          const metaEl = doc.createElement('span');
+          metaEl.className = 'ops-linked-v-meta';
+          metaEl.textContent = stNorm === 'pending_approval'
+            ? `Chưa trừ số dư/phải chi trước khi NV005 duyệt${prop.note ? ` · ${prop.note}` : ''}`
+            : String(prop.note || '');
+          info.append(codeEl, amtEl, badge, metaEl);
+          row.appendChild(info);
+          list.appendChild(row);
+        }
+        offCard.appendChild(list);
+      }
+      container.appendChild(offCard);
+    }
+
+    return container;
   }
 
   function openEditOrderInfoModal() {
@@ -4423,8 +4901,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     kpiRefs = { recVal, remVal, qrBtn, netVal, profitCard, profitVal, missingBox, missingList };
     shellCard.appendChild(finSec);
 
-    // UNC Alerts banner if any
-    if (uncAlerts.length) {
+    // UNC Alerts banner if any (T29-M06: hidden for NV007 Payment Accountant — no mandatory UNC upload on orders)
+    if (uncAlerts.length && !isPaymentAccountantActor()) {
       const alertEl = doc.createElement('div');
       alertEl.className = 'ops-alert ops-alert-amber';
       alertEl.style.marginBottom = '0';
@@ -4493,7 +4971,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       }
     }
 
-    if (!isPersonaReadOnlyActor()) {
+    if (!isPersonaReadOnlyActor() && !isPaymentAccountantActor()) {
       const addSvcBtn = doc.createElement('button');
       addSvcBtn.type = 'button';
       addSvcBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
@@ -4573,6 +5051,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     svcSec.appendChild(svcFootRow);
 
     shellCard.appendChild(svcSec);
+
+    // 3b. T29-M06: Lịch thanh toán NCC nhiều đợt & Đề xuất cấn trừ NCC (chờ NV005 duyệt)
+    const paySchedBlock = buildPaymentSchedulesAndOffsetSection();
+    if (paySchedBlock) {
+      shellCard.appendChild(paySchedBlock);
+    }
 
     // 4. Chứng từ của đơn (PTC / PT / PC / ADJ — hides PC for Sales)
     const linkedVouchersSlot = doc.createElement('div');
@@ -4899,19 +5383,21 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         menu.appendChild(supMenuBtn);
       }
 
-      // 4. Chứng từ UNC
-      const uncItemBtn = doc.createElement('button');
-      uncItemBtn.type = 'button';
-      uncItemBtn.className = 'tt-ol-action-item';
-      uncItemBtn.setAttribute('data-action', 'item-unc');
-      uncItemBtn.textContent = `Chứng từ UNC (${uncFiles.length})`;
-      uncItemBtn.addEventListener('click', () => {
-        closeCardMenu();
-        if (openUncItemIds.has(item.itemId)) openUncItemIds.delete(item.itemId);
-        else openUncItemIds.add(item.itemId);
-        renderAll();
-      });
-      menu.appendChild(uncItemBtn);
+      // 4. Chứng từ UNC (T29-M06: hidden for NV007 — no "Gửi UNC đã chuyển" / mandatory UNC upload on order)
+      if (!isPaymentAccountantActor()) {
+        const uncItemBtn = doc.createElement('button');
+        uncItemBtn.type = 'button';
+        uncItemBtn.className = 'tt-ol-action-item';
+        uncItemBtn.setAttribute('data-action', 'item-unc');
+        uncItemBtn.textContent = `Chứng từ UNC (${uncFiles.length})`;
+        uncItemBtn.addEventListener('click', () => {
+          closeCardMenu();
+          if (openUncItemIds.has(item.itemId)) openUncItemIds.delete(item.itemId);
+          else openUncItemIds.add(item.itemId);
+          renderAll();
+        });
+        menu.appendChild(uncItemBtn);
+      }
 
       // 5. Xác nhận chuyển Đã hủy (nếu đã có yêu cầu #HUY & có quyền)
       if (cancelHist.length > 0 && st !== 'cancelled' && canConfirmCancel() && !isLocked) {
@@ -6328,7 +6814,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       uncTitle.textContent = `Chứng từ UNC riêng tư (${uncFiles.length}) · Ảnh/PDF tối đa 4MB`;
       uncHead.appendChild(uncTitle);
 
-      if (!isLocked) {
+      if (!isLocked && !isPaymentAccountantActor()) {
         const fileInput = doc.createElement('input');
         fileInput.type = 'file';
         fileInput.accept = 'application/pdf,image/png,image/jpeg,image/webp';
@@ -8806,6 +9292,14 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         uncFiles: Array.isArray(it.uncFiles) ? it.uncFiles : []
       }));
       uncAlerts = Array.isArray(res?.uncAlerts) ? res.uncAlerts : [];
+      paymentSchedules = Array.isArray(res?.paymentSchedules)
+        ? res.paymentSchedules
+        : (Array.isArray(order?.paymentSchedules) ? order.paymentSchedules : []);
+      creditOffsetProposals = Array.isArray(res?.creditOffsetProposals)
+        ? res.creditOffsetProposals
+        : (Array.isArray(order?.creditOffsetProposals)
+            ? order.creditOffsetProposals
+            : (Array.isArray(order?.pendingCreditOffsets) ? order.pendingCreditOffsets : []));
       if (!order) throw new Error('Không tìm thấy dữ liệu đơn hàng.');
       renderAll();
       fetchComments({ markRead: commentsOpen });

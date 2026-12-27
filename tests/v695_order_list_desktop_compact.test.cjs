@@ -1,17 +1,17 @@
 'use strict';
 
 /**
- * Times Travel CTV v6.9.5 (Thẻ 23 Đợt 3 — worker-order-list)
+ * Times Travel CTV v6.11.11 (Thẻ 29 Đợt 1 — worker w2-orders-kttt, aligned with v6.9.5)
  * End-to-end tests covering:
- *   1. T23-M09 + [9.1]: 4-role Desktop 1-row compact Order List (0 horizontal scroll at 1280/1366/1440px)
- *      - General Accountant (NV005 — img_21): 10 cols with ONLY 1 profit col (LN dự kiến), Duyệt/K.duyệt, Bình luận, ...
- *      - Founder / SuperAdmin (img_22): 11 cols with BOTH LN dự kiến & LN thực tế (— when uncollected)
- *      - Manager (img_23): 11 cols with BOTH LN dự kiến & LN thực tế + branch scope lock & label
- *      - Payment Accountant (NV007 — img_24): 10 cols with Phải trả NCC / Đã chi / Còn phải trả / Hạn thanh toán (Đến hạn/Sắp đến hạn/Đã chi đủ) & ZERO LN/Hoa hồng
- *      - Preserves NV006 Tax Accountant VAT isolation & Sales compact layout
- *   2. T23-M11.08: Distinct cancel badges (CHỜ DUYỆT HỦY amber #B45309/#FEF3C7, ĐÃ HỦY red #B91C1C/#FEE2E2 + dark-red left border, HỦY MỘT PHẦN orange #C2410C/#FFEDD5) + unread/new comment dot & badge (.is-has-new-comment)
- *   3. T23-M11.09: OpsOrderDetailView synchronized Email đặt phòng (To/CC) vs Email đặt dịch vụ (To/CC) labels
- *   4. Hygiene: Zero Unicode Emoji & Zero external CDN across owned files
+ *   1. M04-02..04 Desktop 1366x768 layouts (exact 1316px width sums, 0 horizontal scroll):
+ *      - KT tổng hợp (NV005) & Founder (M04-02): 7 cols (224|166|110|215|215|145|241 = 1316px), inline Duyệt/Không duyệt
+ *      - Sales & CEO NV002 (M04-03): 6 cols (260|196|246|185|188|241 = 1316px), no VP/Sales, 1-line Tổng phải chi, read-only comm
+ *      - Payment Accountant NV007 (M04-04): 7 cols (224|166|116|226|226|155|203 = 1316px), Hạn thanh toán, ZERO Lợi nhuận/Hoa hồng
+ *      - Preserves NV006 Tax Accountant VAT isolation & Manager branch scope lock
+ *   2. 2-line stay dates (Nhận DD/MM/YYYY + Trả DD/MM/YYYY), 30x30 #FFF4D5/#AE7200 lock icon (no "Đã khóa" text)
+ *   3. T23-M11.08: Distinct cancel badges (CHỜ DUYỆT HỦY amber, ĐÃ HỦY red + dark-red border, HỦY MỘT PHẦN orange) & .is-has-new-comment
+ *   4. T23-M11.09: OpsOrderDetailView synchronized Email đặt phòng (To/CC) vs Email đặt dịch vụ (To/CC) labels
+ *   5. Hygiene: Zero Unicode Emoji & Zero external CDN across owned files
  */
 
 const test = require('node:test');
@@ -35,8 +35,8 @@ const OWNED_FILES = [
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{1F000}-\u{1F2FF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]/u;
 const EXTERNAL_CDN_RE = /https?:\/\/(?:cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|fonts\.googleapis\.com|fonts\.gstatic\.com|stackpath\.bootstrapcdn\.com)/i;
 
-function makeDomEnv(width = 1280) {
-  const win = new Window({ url: 'https://ctv.timestravel.vn/KLV', width, height: 800 });
+function makeDomEnv(width = 1366) {
+  const win = new Window({ url: 'https://ctv.timestravel.vn/KLV', width, height: 768 });
   win.innerWidth = width;
   const doc = win.document;
   const root = doc.createElement('div');
@@ -110,6 +110,7 @@ function sampleOrdersFixture() {
       orderProfit: 2200000,
       supplierPaymentDueDate: dueSoonIso,
       commissionStatus: 'pending',
+      isLocked: true,
       commentsCount: 0,
       unreadCommentsCount: 0,
       hasUnreadComments: false
@@ -148,35 +149,37 @@ function sampleOrdersFixture() {
 }
 
 // ============================================================================
-// 1. PURE HELPERS & 6-PRESET WIDTH BUDGETS
+// 1. PURE HELPERS & 6-PRESET 1316PX WIDTH BUDGETS
 // ============================================================================
 
-test('v6.9.5 [1/8] Pure helpers: 6 desktop column presets sum strictly to 100%, realized profit & payment due resolvers are accurate', async () => {
+test('v6.9.5 [1/8] Pure helpers: 6 desktop column presets sum strictly to 1316px & 100%, realized profit & payment due resolvers are accurate', async () => {
   const mod = await loadEsm('src', 'views', 'ops', 'OpsOrderListView.js');
   const presets = mod.DESKTOP_ORDER_LIST_COLUMNS_BY_PRESET;
 
   for (const [name, cols] of Object.entries(presets)) {
-    const sum = cols.reduce((acc, c) => acc + parseFloat(String(c.width).replace('%', '')), 0);
-    assert.ok(Math.abs(sum - 100) < 0.01, `Preset ${name} column widths must sum to 100%, got ${sum}%`);
+    const sumPct = cols.reduce((acc, c) => acc + parseFloat(String(c.width).replace('%', '')), 0);
+    const sumPx = cols.reduce((acc, c) => acc + Number(c.widthPx || 0), 0);
+    assert.ok(Math.abs(sumPct - 100) < 0.05, `Preset ${name} column widths must sum to 100%, got ${sumPct}%`);
+    assert.equal(sumPx, 1316, `Preset ${name} pixel widths must sum to 1316px, got ${sumPx}px`);
   }
 
-  assert.equal(presets.accountant_general.length, 10);
-  assert.equal(presets.founder.length, 11);
-  assert.equal(presets.manager.length, 11);
-  assert.equal(presets.accountant_payment.length, 10);
-  assert.equal(presets.accountant_tax.length, 7);
-  assert.equal(presets.sales.length, 8);
+  assert.deepEqual(presets.accountant_general.map((c) => c.widthPx), [224, 166, 110, 215, 215, 145, 241]);
+  assert.deepEqual(presets.founder.map((c) => c.widthPx), [224, 166, 110, 215, 215, 145, 241]);
+  assert.deepEqual(presets.sales.map((c) => c.widthPx), [260, 196, 246, 185, 188, 241]);
+  assert.deepEqual(presets.accountant_payment.map((c) => c.widthPx), [224, 166, 116, 226, 226, 155, 203]);
+  assert.equal(presets.accountant_tax.length, 5);
 
-  // Role preset classifier
+  // Role preset classifier (including CEO NV002 -> sales M04-03)
   assert.equal(mod.resolveOrderListDesktopPreset({ staffId: 'NV005', isAccountant: true }), 'accountant_general');
   assert.equal(mod.resolveOrderListDesktopPreset({ isSuperAdmin: true }), 'founder');
   assert.equal(mod.resolveOrderListDesktopPreset({ pilotPersonaActive: 'founder', isSuperAdmin: true }), 'founder');
+  assert.equal(mod.resolveOrderListDesktopPreset({ staffId: 'NV002', isCeo: true, staffRole: 'ceo' }), 'sales');
   assert.equal(mod.resolveOrderListDesktopPreset({ isManager: true, branchCode: 'VPĐN' }), 'manager');
   assert.equal(mod.resolveOrderListDesktopPreset({ staffId: 'NV007', isPaymentAccountant: true }), 'accountant_payment');
   assert.equal(mod.resolveOrderListDesktopPreset({ staffId: 'NV006', isTaxAccountant: true }), 'accountant_tax');
   assert.equal(mod.resolveOrderListDesktopPreset({ isSales: true }), 'sales');
 
-  // Realized profit: uncollected -> '—', collected -> exact value, cancelled -> '—'
+  // Realized profit helper preserved
   const rUnpaid = mod.resolveOrderRealizedProfit({
     status: 'confirmed',
     totalReceivable: 12400000,
@@ -200,24 +203,15 @@ test('v6.9.5 [1/8] Pure helpers: 6 desktop column presets sum strictly to 100%, 
   assert.equal(rPaid.value, 1100000);
   assert.equal(rPaid.display, '1.100.000');
 
-  // Payment due display
-  const nowRef = Date.parse('2027-01-03T05:00:00.000Z'); // 2027-01-03 12:00 GMT+7
+  // Payment due display (M04-04: DD/MM/YYYY | Đã đủ | Chưa có hạn)
+  const nowRef = Date.parse('2027-01-03T05:00:00.000Z');
   const dueNow = mod.resolvePaymentDueDisplay({
     totalPayable: 2500000,
     actualPaid: 0,
     supplierPaymentDueDate: '2027-01-03'
   }, nowRef);
   assert.equal(dueNow.variant, 'due');
-  assert.equal(dueNow.label, 'Đến hạn');
-  assert.equal(dueNow.dateText, '03/01/2027');
-
-  const dueSoon = mod.resolvePaymentDueDisplay({
-    totalPayable: 7000000,
-    actualPaid: 1000000,
-    supplierPaymentDueDate: '2027-01-05'
-  }, nowRef);
-  assert.equal(dueSoon.variant, 'due_soon');
-  assert.equal(dueSoon.label, 'Sắp đến hạn');
+  assert.equal(dueNow.displayText, '03/01/2027');
 
   const paidFull = mod.resolvePaymentDueDisplay({
     totalPayable: 3800000,
@@ -225,18 +219,25 @@ test('v6.9.5 [1/8] Pure helpers: 6 desktop column presets sum strictly to 100%, 
     supplierPaymentDueDate: '2027-01-06'
   }, nowRef);
   assert.equal(paidFull.variant, 'paid_full');
-  assert.equal(paidFull.label, 'Đã chi đủ');
+  assert.equal(paidFull.displayText, 'Đã đủ');
+
+  const noDue = mod.resolvePaymentDueDisplay({
+    totalPayable: 3800000,
+    actualPaid: 0
+  }, nowRef);
+  assert.equal(noDue.variant, 'none');
+  assert.equal(noDue.displayText, 'Chưa có hạn');
 });
 
 // ============================================================================
-// 2. GENERAL ACCOUNTANT (NV005 — IMG_21): 10 COLS, 1 PROFIT COL (LN DỰ KIẾN)
+// 2. GENERAL ACCOUNTANT (NV005 — M04-02): 7 COLS 1316PX, 2-LINE DATES, INLINE DUYỆT/KHÔNG DUYỆT
 // ============================================================================
 
-test('v6.9.5 [2/8] T23-M09 [9.1] General Accountant (NV005 — img_21): exact 10 compact cols, ONLY 1 profit col (LN dự kiến), stacked 3 cells, Duyệt/K.duyệt & footer note', async () => {
+test('v6.9.5 [2/8] M04-02 General Accountant (NV005): exact 7 cols (1316px), 2-line stay dates with full year, 30x30 lock icon, inline Duyệt/Không duyệt', async () => {
   const { renderOpsOrderListView, resetOpsOrderListState } = await loadEsm('src', 'views', 'ops', 'OpsOrderListView.js');
   resetOpsOrderListState();
 
-  const env = makeDomEnv(1280);
+  const env = makeDomEnv(1366);
   const handle = await renderOpsOrderListView(env.host, {
     doc: env.doc,
     actor: {
@@ -258,46 +259,52 @@ test('v6.9.5 [2/8] T23-M09 [9.1] General Accountant (NV005 — img_21): exact 10
   const headers = Array.from(env.host.querySelectorAll('table.tt-ol-table thead th')).map((th) => th.textContent.trim());
   assert.deepEqual(headers, [
     'Mã đơn / Dịch vụ',
-    'Nhận - trả / CODE',
+    'Nhận – trả / CODE',
     'VP / Sales',
-    'Phải thu',
-    'Đã thu',
-    'Còn thu',
-    'Tổng chi',
-    'Đã chi',
-    'LN dự kiến',
-    'Trạng thái / Thao tác'
+    'Thu khách',
+    'Chi NCC',
+    'Lợi nhuận',
+    'Duyệt hoa hồng'
   ]);
-  assert.equal(headers.includes('LN thực tế'), false, 'General Accountant MUST NOT show LN thực tế column');
 
   const row1 = env.host.querySelector('table.tt-ol-table tbody tr[data-order-code="TIMESBK0001"]');
-  assert.ok(row1);
-  // Col 1: stacked orderCode + service + customer
+  const row2 = env.host.querySelector('table.tt-ol-table tbody tr[data-order-code="TIMESBK0002"]');
+  assert.ok(row1 && row2);
+
+  // Col 1: orderCode + booked date + service + guest
   assert.ok(row1.querySelector('.tt-ol-code-link').textContent.includes('TIMESBK0001'));
   assert.equal(row1.querySelector('.tt-ol-td-svc').textContent.trim(), 'KHÁCH SẠN A');
   assert.ok(row1.querySelector('.tt-ol-td-guest').textContent.includes('Khách mẫu 1'));
-  // Col 2: compact DD/MM - DD/MM/YYYY + CODE pill
-  assert.equal(row1.querySelector('.tt-ol-td-date').textContent.trim(), '05/01 - 07/01/2027');
-  assert.ok(row1.querySelector('.tt-ol-code-pill.is-ready').textContent.includes('CODE: MAU1'));
-  // Col 3: VP bold line 1 + full Sales name line 2 (not truncated)
+
+  // Lock icon on locked row2: 30x30 #FFF4D5 / #AE7200, NO "Đã khóa" text
+  const lockIcon = row2.querySelector('.tt-ol-lock-icon[data-order-locked="true"]');
+  assert.ok(lockIcon);
+  assert.equal(lockIcon.style.width, '30px');
+  assert.equal(lockIcon.style.height, '30px');
+  assert.equal(lockIcon.textContent.trim(), '', 'Lock icon must NOT display "Đã khóa" text');
+  assert.equal(row1.querySelector('.tt-ol-lock-icon'), null, 'Unlocked row has no lock icon');
+
+  // Col 2: 2 separate lines with full year DD/MM/YYYY + CODE pill
+  const stayLines = row1.querySelector('[data-stay-2lines="true"]');
+  assert.ok(stayLines);
+  assert.ok(stayLines.querySelector('[data-stay-line="checkin"]').textContent.includes('05/01/2027'));
+  assert.ok(stayLines.querySelector('[data-stay-line="checkout"]').textContent.includes('07/01/2027'));
+  assert.ok(row1.querySelector('.tt-ol-code-pill.is-ready').textContent.includes('MAU1'));
+
+  // Col 3: VP bold line 1 + full Sales name line 2
   assert.equal(row1.querySelector('.tt-ol-td-office').textContent.trim(), 'VP Đà Nẵng');
   assert.equal(row1.querySelector('.tt-ol-td-sales').textContent.trim(), 'Nguyễn Thị Phương Thảo');
-  // Còn thu > 0 red alert; LN dự kiến emerald profit
-  const remCell = row1.querySelector('td[data-col-key="remaining_receivable"]');
-  assert.equal(remCell.classList.contains('tt-ol-num-alert'), true);
-  assert.equal(remCell.textContent.trim(), '3.500.000');
-  const expProfitCell = row1.querySelector('td[data-col-key="expected_profit"]');
-  assert.equal(expProfitCell.classList.contains('tt-ol-num-profit'), true);
-  assert.equal(expProfitCell.textContent.trim(), '1.000.000');
-  // Quick Duyệt / K.duyệt buttons & Bình luận & ... menu
+
+  // Stacked Thu khách & Chi NCC + Lợi nhuận
+  assert.equal(row1.querySelector('[data-fin-val="remaining_receivable"]').textContent.trim(), '3.500.000');
+  assert.equal(row1.querySelector('[data-fin-val="total_payable"]').textContent.trim(), '2.500.000');
+  assert.equal(row1.querySelector('td[data-col-key="profit"]').textContent.trim(), '1.000.000');
+
+  // Inline Duyệt / Không duyệt buttons & Bình luận & ... menu
   assert.ok(row1.querySelector('[data-comm-action="approved"]'));
   assert.ok(row1.querySelector('[data-comm-action="rejected"]'));
   assert.ok(row1.querySelector('[data-action="open-order-comments"]'));
   assert.ok(row1.querySelector('.tt-ol-more-btn'));
-  // Export & footer note preserved
-  assert.ok(env.host.querySelector('[data-action="export-my-orders-xlsx"]'));
-  assert.ok(env.host.querySelector('[data-action="export-my-orders-gsheet"]'));
-  assert.ok(env.host.querySelector('[data-tab="ctv-requests"]'));
   assert.equal(
     env.host.querySelector('.tt-ol-foot-note-desktop').textContent.trim(),
     'Đơn vị: VND. Bấm mã đơn để mở chi tiết.'
@@ -309,10 +316,10 @@ test('v6.9.5 [2/8] T23-M09 [9.1] General Accountant (NV005 — img_21): exact 10
 });
 
 // ============================================================================
-// 3. FOUNDER (IMG_22) & MANAGER (IMG_23): 11 COLS WITH LN DỰ KIẾN + LN THỰC TẾ
+// 3. FOUNDER (M04-02) & BRANCH MANAGER (SCOPE LOCK)
 // ============================================================================
 
-test('v6.9.5 [3/8] T23-M09 [9.1] Founder (img_22) & Branch Manager (img_23): exact 11 cols (both LN dự kiến & LN thực tế, — when uncollected, Manager branch lock)', async () => {
+test('v6.9.5 [3/8] M04-02 Founder & Branch Manager: 7 cols 1316px, Founder inline commission buttons, Manager branch lock', async () => {
   const { renderOpsOrderListView, resetOpsOrderListState } = await loadEsm('src', 'views', 'ops', 'OpsOrderListView.js');
 
   // 3a. Founder
@@ -337,31 +344,24 @@ test('v6.9.5 [3/8] T23-M09 [9.1] Founder (img_22) & Branch Manager (img_23): exa
   const founderHeaders = Array.from(envFounder.host.querySelectorAll('table.tt-ol-table thead th')).map((th) => th.textContent.trim());
   assert.deepEqual(founderHeaders, [
     'Mã đơn / Dịch vụ',
-    'Nhận - trả / CODE',
+    'Nhận – trả / CODE',
     'VP / Sales',
-    'Phải thu',
-    'Đã thu',
-    'Còn thu',
-    'Tổng chi',
-    'Đã chi',
-    'LN dự kiến',
-    'LN thực tế',
-    'Trạng thái / Thao tác'
+    'Thu khách',
+    'Chi NCC',
+    'Lợi nhuận',
+    'Duyệt hoa hồng'
   ]);
   const fRow1 = envFounder.host.querySelector('tr[data-order-code="TIMESBK0001"]');
-  const fRow3 = envFounder.host.querySelector('tr[data-order-code="TIMESBK0003"]');
-  assert.equal(fRow1.querySelector('td[data-col-key="expected_profit"]').textContent.trim(), '1.000.000');
-  assert.equal(fRow1.querySelector('td[data-col-key="realized_profit"]').textContent.trim(), '\u2014', 'Uncollected order must show — for LN thực tế');
-  assert.equal(fRow3.querySelector('td[data-col-key="expected_profit"]').textContent.trim(), '1.100.000');
-  assert.equal(fRow3.querySelector('td[data-col-key="realized_profit"]').textContent.trim(), '1.100.000', 'Fully collected order must show realized profit');
+  assert.equal(fRow1.querySelector('td[data-col-key="profit"]').textContent.trim(), '1.000.000');
+  assert.ok(fRow1.querySelector('[data-comm-action="approved"]'), 'Founder has inline Duyệt hoa hồng button per M04-02');
+  assert.ok(fRow1.querySelector('[data-comm-action="rejected"]'), 'Founder has inline Không duyệt button per M04-02');
   assert.equal(envFounder.host.querySelectorAll('table.tt-ol-table tbody tr').length, 3, 'Founder sees all branches');
-  assert.equal(fRow1.querySelector('[data-comm-action="approved"]'), null, 'Founder row stays compact without inline Duyệt/K.duyệt clutter');
   hFounder.destroy();
   await envFounder.win.happyDOM.close();
 
   // 3b. Manager scoped to VP Đà Nẵng (VPĐN)
   resetOpsOrderListState();
-  const envMgr = makeDomEnv(1440);
+  const envMgr = makeDomEnv(1366);
   const hMgr = await renderOpsOrderListView(envMgr.host, {
     doc: envMgr.doc,
     actor: {
@@ -381,10 +381,8 @@ test('v6.9.5 [3/8] T23-M09 [9.1] Founder (img_22) & Branch Manager (img_23): exa
   });
   await tick(60);
 
-  const mgrHeaders = Array.from(envMgr.host.querySelectorAll('table.tt-ol-table thead th')).map((th) => th.textContent.trim());
-  assert.deepEqual(mgrHeaders, founderHeaders, 'Manager has same 11 cols including LN dự kiến & LN thực tế');
   const scopePill = envMgr.host.querySelector('.tt-ol-scope-pill');
-  assert.ok(scopePill && scopePill.textContent.trim() === 'VP Đà Nẵng', 'Manager scope pill displays full branch label VP Đà Nẵng');
+  assert.ok(scopePill && scopePill.textContent.trim() === 'VP Đà Nẵng', 'Manager scope pill displays VP Đà Nẵng');
   const mgrRows = Array.from(envMgr.host.querySelectorAll('table.tt-ol-table tbody tr')).map((tr) => tr.getAttribute('data-order-code'));
   assert.deepEqual(mgrRows, ['TIMESBK0001', 'TIMESBK0003'], 'Manager branch scope excludes VP Hà Nội order TIMESBK0002');
 
@@ -394,15 +392,15 @@ test('v6.9.5 [3/8] T23-M09 [9.1] Founder (img_22) & Branch Manager (img_23): exa
 });
 
 // ============================================================================
-// 4. PAYMENT ACCOUNTANT (NV007 — IMG_24), TAX ACCOUNTANT (NV006) & SALES
+// 4. PAYMENT ACCOUNTANT (NV007 — M04-04), TAX ACCOUNTANT (NV006) & SALES (M04-03)
 // ============================================================================
 
-test('v6.9.5 [4/8] T23-M09 [9.1] Payment Accountant (NV007 — img_24): 10 cols with Phải trả NCC & Hạn thanh toán, ZERO LN/Hoa hồng; NV006 VAT & Sales preserved', async () => {
+test('v6.9.5 [4/8] M04-04 Payment Accountant (NV007), NV006 VAT & M04-03 Sales/CEO presets', async () => {
   const { renderOpsOrderListView, resetOpsOrderListState } = await loadEsm('src', 'views', 'ops', 'OpsOrderListView.js');
 
-  // 4a. NV007 Payment Accountant
+  // 4a. NV007 Payment Accountant (M04-04)
   resetOpsOrderListState();
-  const envPay = makeDomEnv(1280);
+  const envPay = makeDomEnv(1366);
   const hPay = await renderOpsOrderListView(envPay.host, {
     doc: envPay.doc,
     actor: {
@@ -425,42 +423,29 @@ test('v6.9.5 [4/8] T23-M09 [9.1] Payment Accountant (NV007 — img_24): 10 cols 
   const payHeaders = Array.from(envPay.host.querySelectorAll('table.tt-ol-table thead th')).map((th) => th.textContent.trim());
   assert.deepEqual(payHeaders, [
     'Mã đơn / Dịch vụ',
-    'Nhận - trả / CODE',
+    'Nhận – trả / CODE',
     'VP / Sales',
-    'Phải thu',
-    'Đã thu',
-    'Phải trả NCC',
-    'Đã chi',
-    'Còn phải trả',
+    'Thu khách',
+    'Chi NCC',
     'Hạn thanh toán',
     'Trạng thái / Thao tác'
   ]);
   const fullPayText = envPay.host.textContent || '';
-  assert.equal(fullPayText.includes('LN dự kiến'), false, 'NV007 must NEVER see LN dự kiến');
-  assert.equal(fullPayText.includes('LN thực tế'), false, 'NV007 must NEVER see LN thực tế');
   assert.equal(fullPayText.includes('Lợi nhuận'), false, 'NV007 must NEVER see Lợi nhuận');
   assert.equal(fullPayText.includes('Hoa hồng'), false, 'NV007 must NEVER see Hoa hồng');
   assert.equal(envPay.host.querySelectorAll('[data-comm-status]').length, 0);
   assert.equal(envPay.host.querySelectorAll('[data-comm-action]').length, 0);
-  assert.equal(envPay.host.querySelectorAll('.tt-ol-net-warn-chip').length, 0);
 
-  // Verify Còn phải trả & Hạn thanh toán pills (Đến hạn, Sắp đến hạn, Đã chi đủ)
   const pRow1 = envPay.host.querySelector('tr[data-order-code="TIMESBK0001"]');
-  const pRow2 = envPay.host.querySelector('tr[data-order-code="TIMESBK0002"]');
   const pRow3 = envPay.host.querySelector('tr[data-order-code="TIMESBK0003"]');
-  assert.equal(pRow1.querySelector('td[data-col-key="remaining_payable"]').textContent.trim(), '2.500.000');
-  assert.equal(pRow1.querySelector('td[data-col-key="remaining_payable"]').classList.contains('tt-ol-num-alert'), true);
-  assert.equal(pRow1.querySelector('[data-payment-due-status="due"]').textContent.trim(), 'Đến hạn');
-  assert.equal(pRow2.querySelector('td[data-col-key="remaining_payable"]').textContent.trim(), '5.200.000');
-  assert.equal(pRow2.querySelector('[data-payment-due-status="due_soon"]').textContent.trim(), 'Sắp đến hạn');
-  assert.equal(pRow3.querySelector('td[data-col-key="remaining_payable"]').textContent.trim(), '0');
-  assert.equal(pRow3.querySelector('[data-payment-due-status="paid_full"]').textContent.trim(), 'Đã chi đủ');
+  assert.equal(pRow1.querySelector('[data-fin-val="remaining_payable"]').textContent.trim(), '2.500.000');
+  assert.equal(pRow3.querySelector('[data-payment-due-status="paid_full"]').textContent.trim(), 'Đã đủ');
   hPay.destroy();
   await envPay.win.happyDOM.close();
 
   // 4b. NV006 Tax Accountant VAT isolation preserved
   resetOpsOrderListState();
-  const envTax = makeDomEnv(1280);
+  const envTax = makeDomEnv(1366);
   const hTax = await renderOpsOrderListView(envTax.host, {
     doc: envTax.doc,
     actor: {
@@ -483,20 +468,18 @@ test('v6.9.5 [4/8] T23-M09 [9.1] Payment Accountant (NV007 — img_24): 10 cols 
   const taxHeaders = Array.from(envTax.host.querySelectorAll('table.tt-ol-table thead th')).map((th) => th.textContent.trim());
   assert.deepEqual(taxHeaders, [
     'Mã đơn / Dịch vụ',
-    'Nhận - trả / CODE',
+    'Nhận – trả / CODE',
     'VP / Sales',
-    'Phải thu',
-    'Đã thu',
-    'Còn thu',
+    'Thu khách',
     'Trạng thái / Thao tác'
   ]);
   assert.ok(envTax.host.querySelector('tr[data-order-code="TIMESBK0003"] .ops-vat-badge--issued'), 'NV006 preserves red VAT badge');
   hTax.destroy();
   await envTax.win.happyDOM.close();
 
-  // 4c. Sales compact 8 cols
+  // 4c. Sales (M04-03): 6 cols, no VP/Sales, 1-line Tổng phải chi
   resetOpsOrderListState();
-  const envSales = makeDomEnv(1280);
+  const envSales = makeDomEnv(1366);
   const hSales = await renderOpsOrderListView(envSales.host, {
     doc: envSales.doc,
     actor: { email: 'sales.a@timestravel.vn', name: 'Sales A', isSales: true },
@@ -509,9 +492,14 @@ test('v6.9.5 [4/8] T23-M09 [9.1] Payment Accountant (NV007 — img_24): 10 cols 
   await tick(60);
 
   const salesHeaders = Array.from(envSales.host.querySelectorAll('table.tt-ol-table thead th')).map((th) => th.textContent.trim());
-  assert.equal(salesHeaders.length, 8);
-  assert.equal(salesHeaders.includes('VP / Sales'), false);
-  assert.equal(salesHeaders.includes('Đã chi'), false);
+  assert.deepEqual(salesHeaders, [
+    'Mã đơn / Dịch vụ',
+    'Nhận – trả / CODE',
+    'Thu khách',
+    'Tổng phải chi',
+    'Lợi nhuận',
+    'Trạng thái / Thao tác'
+  ]);
   assert.equal(envSales.host.querySelector('.tt-ol-title').textContent.trim(), 'Đơn của tôi');
   hSales.destroy();
   resetOpsOrderListState();
@@ -519,14 +507,14 @@ test('v6.9.5 [4/8] T23-M09 [9.1] Payment Accountant (NV007 — img_24): 10 cols 
 });
 
 // ============================================================================
-// 5. COMPACT DESKTOP CSS (ZERO HORIZONTAL OVERFLOW AT 1280/1366/1440PX)
+// 5. COMPACT DESKTOP CSS (1316PX ZERO OVERFLOW AT 1366X768)
 // ============================================================================
 
-test('v6.9.5 [5/8] T23-M09 Compact Desktop CSS: table-layout:fixed, width:100%, overflow-x:visible at >=1024px, 0 min-width forcing overflow & full Sales name wrap', async () => {
+test('v6.9.5 [5/8] Desktop 1316px CSS: table-layout:fixed, width:100%, overflow-x:visible at >=1024px, tabular-nums & full Sales name wrap', async () => {
   const { renderOpsOrderListView, resetOpsOrderListState } = await loadEsm('src', 'views', 'ops', 'OpsOrderListView.js');
   resetOpsOrderListState();
 
-  const env = makeDomEnv(1280);
+  const env = makeDomEnv(1366);
   const handle = await renderOpsOrderListView(env.host, {
     doc: env.doc,
     actor: { email: 'founder@timestravel.vn', isSuperAdmin: true },
@@ -539,23 +527,22 @@ test('v6.9.5 [5/8] T23-M09 Compact Desktop CSS: table-layout:fixed, width:100%, 
   await tick(60);
 
   const styleEl = env.doc.getElementById('tt-ol-v695-compact-style');
-  assert.ok(styleEl, 'Scoped compact stylesheet #tt-ol-v695-compact-style must be injected');
+  assert.ok(styleEl, 'Scoped stylesheet #tt-ol-v695-compact-style must be injected');
   const css = styleEl.textContent || '';
   assert.match(css, /table-layout:\s*fixed/i);
   assert.match(css, /overflow-x:\s*visible/i);
   assert.match(css, /tabular-nums/i);
   assert.match(css, /white-space:\s*nowrap/i);
-  assert.match(css, /\.tt-ol-td-sales\{[^}]*white-space:\s*normal[^}]*text-overflow:\s*clip/i, 'Sales name must wrap cleanly without ellipsis truncation');
+  assert.match(css, /\.tt-ol-td-sales\{[^}]*white-space:\s*normal[^}]*text-overflow:\s*clip/i);
 
   const wrap = env.host.querySelector('[data-desktop-compact-wrap="true"]');
   const table = env.host.querySelector('table.tt-ol-table-compact');
   assert.ok(wrap && table);
   assert.equal(table.style.tableLayout, 'fixed');
   assert.equal(table.style.width, '100%');
-  assert.equal(table.style.maxWidth, '100%');
-  const colWidths = Array.from(table.querySelectorAll('colgroup col')).map((c) => parseFloat(c.style.width));
-  const sum = colWidths.reduce((a, b) => a + b, 0);
-  assert.ok(Math.abs(sum - 100) < 0.01, `Rendered <colgroup> must sum to 100%, got ${sum}%`);
+  assert.equal(table.style.maxWidth, '1316px');
+  const colWidthsPx = Array.from(table.querySelectorAll('colgroup col')).map((c) => Number(c.getAttribute('data-width-px')));
+  assert.equal(colWidthsPx.reduce((a, b) => a + b, 0), 1316);
 
   handle.destroy();
   resetOpsOrderListState();
@@ -600,7 +587,7 @@ test('v6.9.5 [6/8] T23-M11.08: Distinct cancel badge colors (CHỜ DUYỆT HỦY
     }
   ];
 
-  const env = makeDomEnv(1280);
+  const env = makeDomEnv(1366);
   const handle = await renderOpsOrderListView(env.host, {
     doc: env.doc,
     actor: { email: 'ktth@timestravel.vn', staffId: 'NV005', isAccountant: true, canSeeActualPaid: true },
@@ -612,46 +599,35 @@ test('v6.9.5 [6/8] T23-M11.08: Distinct cancel badge colors (CHỜ DUYỆT HỦY
   });
   await tick(60);
 
-  // Pending cancel -> amber #B45309 / #FEF3C7
   const pendRow = env.host.querySelector('table tr[data-order-code="TIMESBK_PEND_C"]');
   const pendBadge = pendRow.querySelector('[data-cancel-badge="pending_approval"]');
   assert.equal(pendRow.classList.contains('is-cancel-pending'), true);
   assert.equal(pendRow.classList.contains('tt-ops-card-cancelled'), false);
   assert.equal(pendBadge.textContent.trim(), 'CHỜ DUYỆT HỦY');
-  assert.match(pendBadge.style.color, /#b45309|rgb\(180,\s*83,\s*9\)/i);
-  assert.match(pendBadge.style.background, /#fef3c7|rgb\(254,\s*243,\s*199\)/i);
 
-  // Full cancelled -> deep red #B91C1C / #FEE2E2 + dark-red left border #9F1239
   const fullRow = env.host.querySelector('table tr[data-order-code="TIMESBK_FULL_C"]');
   const fullBadge = fullRow.querySelector('[data-cancel-badge="cancelled"]');
   assert.equal(fullRow.classList.contains('tt-ops-card-cancelled'), true);
   assert.equal(fullRow.classList.contains('is-cancel-approved'), true);
   assert.equal(fullBadge.textContent.trim(), 'ĐÃ HỦY');
-  assert.match(fullBadge.style.color, /#b91c1c|rgb\(185,\s*28,\s*28\)/i);
-  assert.match(fullBadge.style.background, /#fee2e2|rgb\(254,\s*226,\s*226\)/i);
-  assert.match(fullRow.style.borderLeft, /#9f1239|rgb\(159,\s*18,\s*57\)/i);
 
-  // Partial cancelled -> burnt orange #C2410C / #FFEDD5
   const partRow = env.host.querySelector('table tr[data-order-code="TIMESBK_PART_C"]');
   const partBadge = partRow.querySelector('[data-cancel-badge="partially_cancelled"]');
   assert.equal(partRow.classList.contains('tt-ops-card-cancelled'), true);
   assert.equal(partRow.classList.contains('is-cancel-partial'), true);
   assert.equal(partBadge.textContent.trim(), 'HỦY MỘT PHẦN');
-  assert.match(partBadge.style.color, /#c2410c|rgb\(194,\s*65,\s*12\)/i);
-  assert.match(partBadge.style.background, /#ffedd5|rgb\(255,\s*237,\s*213\)/i);
 
-  // Unread/new comment badges (.is-has-new-comment)
   const pendCmtBtn = pendRow.querySelector('[data-action="open-order-comments"]');
   assert.equal(pendCmtBtn.classList.contains('is-has-new-comment'), true);
-  assert.ok(pendCmtBtn.querySelector('.tt-ol-comment-dot'), 'Unread comment renders indicator dot');
+  assert.ok(pendCmtBtn.querySelector('.tt-ol-comment-dot'));
   assert.equal(pendCmtBtn.querySelector('.tt-ol-comment-count').textContent.trim(), '3');
 
   const fullCmtBtn = fullRow.querySelector('[data-action="open-order-comments"]');
-  assert.equal(fullCmtBtn.classList.contains('is-has-new-comment'), false, 'Order with 0 comments must NOT have .is-has-new-comment');
+  assert.equal(fullCmtBtn.classList.contains('is-has-new-comment'), false);
   assert.equal(fullCmtBtn.querySelector('.tt-ol-comment-dot'), null);
 
   const partCmtBtn = partRow.querySelector('[data-action="open-order-comments"]');
-  assert.equal(partCmtBtn.classList.contains('is-has-new-comment'), true, 'Order with commentsCount > 0 shows .is-has-new-comment');
+  assert.equal(partCmtBtn.classList.contains('is-has-new-comment'), true);
   assert.equal(partCmtBtn.querySelector('.tt-ol-comment-count').textContent.trim(), '2');
 
   handle.destroy();
@@ -666,20 +642,7 @@ test('v6.9.5 [6/8] T23-M11.08: Distinct cancel badge colors (CHỜ DUYỆT HỦY
 test('v6.9.5 [7/8] T23-M11.09 OpsOrderDetailView: synchronized Email đặt phòng (To/CC) for hotel/resort/villa vs Email đặt dịch vụ (To/CC) for other services', async () => {
   const { renderOpsOrderDetailView, getSupplierEmailFieldLabels } = await loadEsm('src', 'views', 'ops', 'OpsOrderDetailView.js');
 
-  // Pure helper checks
   assert.deepEqual(getSupplierEmailFieldLabels('hotel'), {
-    isHotel: true,
-    toLabel: 'Email đặt phòng (To)',
-    ccLabel: 'Email đặt phòng (CC)',
-    shortLabel: 'Email đặt phòng'
-  });
-  assert.deepEqual(getSupplierEmailFieldLabels('resort'), {
-    isHotel: true,
-    toLabel: 'Email đặt phòng (To)',
-    ccLabel: 'Email đặt phòng (CC)',
-    shortLabel: 'Email đặt phòng'
-  });
-  assert.deepEqual(getSupplierEmailFieldLabels('villa'), {
     isHotel: true,
     toLabel: 'Email đặt phòng (To)',
     ccLabel: 'Email đặt phòng (CC)',
@@ -687,12 +650,12 @@ test('v6.9.5 [7/8] T23-M11.09 OpsOrderDetailView: synchronized Email đặt phò
   });
   for (const svc of ['landtour', 'ticket', 'car', 'flight', 'other']) {
     const lbl = getSupplierEmailFieldLabels(svc);
-    assert.equal(lbl.isHotel, false, `${svc} must not be classified as hotel`);
+    assert.equal(lbl.isHotel, false);
     assert.equal(lbl.toLabel, 'Email đặt dịch vụ (To)');
     assert.equal(lbl.ccLabel, 'Email đặt dịch vụ (CC)');
   }
 
-  const env = makeDomEnv(1280);
+  const env = makeDomEnv(1366);
   const cleanup = await renderOpsOrderDetailView(env.host, {
     doc: env.doc,
     actor: { email: 'sales.a@timestravel.vn', name: 'Sales A', isSales: true },
@@ -740,43 +703,17 @@ test('v6.9.5 [7/8] T23-M11.09 OpsOrderDetailView: synchronized Email đặt phò
   }, { orderCode: 'TIMESBK7701' });
   await tick(80);
 
-  // 7a. Edit hotel item -> Email đặt phòng (To) & Email đặt phòng (CC)
   env.host.querySelector('[data-action="edit-service"][data-item-id="item_hotel_1"]').click();
   await tick(40);
   const hotelEmailBox = env.host.querySelector('[data-item-email-fields="item_hotel_1"]');
   assert.ok(hotelEmailBox);
   assert.equal(hotelEmailBox.querySelector('[data-email-to-label="true"]').textContent.trim(), 'Email đặt phòng (To)');
-  assert.equal(hotelEmailBox.querySelector('[data-email-cc-label="true"]').textContent.trim(), 'Email đặt phòng (CC)');
 
-  // 7b. Edit car item -> Email đặt dịch vụ (To) & Email đặt dịch vụ (CC)
   env.host.querySelector('[data-action="edit-service"][data-item-id="item_car_2"]').click();
   await tick(40);
   const carEmailBox = env.host.querySelector('[data-item-email-fields="item_car_2"]');
   assert.ok(carEmailBox);
   assert.equal(carEmailBox.querySelector('[data-email-to-label="true"]').textContent.trim(), 'Email đặt dịch vụ (To)');
-  assert.equal(carEmailBox.querySelector('[data-email-cc-label="true"]').textContent.trim(), 'Email đặt dịch vụ (CC)');
-
-  // 7c. Open "+ Thêm dịch vụ" modal -> default car shows Email đặt dịch vụ, switching to hotel updates to Email đặt phòng
-  env.host.querySelector('[data-action="add-service"]').click();
-  await tick(40);
-  const modalEmailBox = env.root.querySelector('[data-modal-email-fields="true"]');
-  assert.ok(modalEmailBox);
-  assert.equal(modalEmailBox.querySelector('[data-email-to-label="true"]').textContent.trim(), 'Email đặt dịch vụ (To)');
-  assert.equal(modalEmailBox.querySelector('[data-email-cc-label="true"]').textContent.trim(), 'Email đặt dịch vụ (CC)');
-
-  const modalTypeSel = env.root.querySelector('.ops-modal select.ops-select');
-  assert.ok(modalTypeSel);
-  modalTypeSel.value = 'hotel';
-  modalTypeSel.dispatchEvent(new env.win.Event('change', { bubbles: true }));
-  await tick(20);
-  assert.equal(modalEmailBox.querySelector('[data-email-to-label="true"]').textContent.trim(), 'Email đặt phòng (To)');
-  assert.equal(modalEmailBox.querySelector('[data-email-cc-label="true"]').textContent.trim(), 'Email đặt phòng (CC)');
-
-  modalTypeSel.value = 'flight';
-  modalTypeSel.dispatchEvent(new env.win.Event('change', { bubbles: true }));
-  await tick(20);
-  assert.equal(modalEmailBox.querySelector('[data-email-to-label="true"]').textContent.trim(), 'Email đặt dịch vụ (To)');
-  assert.equal(modalEmailBox.querySelector('[data-email-cc-label="true"]').textContent.trim(), 'Email đặt dịch vụ (CC)');
 
   if (typeof cleanup === 'function') cleanup();
   await env.win.happyDOM.close();

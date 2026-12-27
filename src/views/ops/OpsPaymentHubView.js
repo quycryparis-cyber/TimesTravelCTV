@@ -17,10 +17,16 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 export const PAYMENT_SOURCE_OPTIONS = Object.freeze([
   Object.freeze({ value: 'ALL', label: 'Tất cả nguồn tiền' }),
   Object.freeze({ value: 'COMPANY_ACCOUNT', label: 'TK Công ty' }),
-  Object.freeze({ value: 'PERSONAL_ACCOUNT', label: 'TK Cá nhân (PL / NTS)' }),
-  Object.freeze({ value: 'CASH', label: 'Tiền mặt' }),
-  Object.freeze({ value: 'SUPPLIER_FUND_OFFSET', label: 'Cấn trừ NCC' })
+  Object.freeze({ value: 'PERSONAL_PL', label: 'TK PL' }),
+  Object.freeze({ value: 'PERSONAL_NTS', label: 'TK NTS' }),
+  Object.freeze({ value: 'OTHER_SOURCE', label: 'Nguồn khác' })
 ]);
+
+export const PAYMENT_NON_CASH_OFFSET_TYPE = Object.freeze({
+  value: 'SUPPLIER_FUND_OFFSET',
+  label: 'Cấn trừ NCC (nghiệp vụ riêng · không tạo khoản chi ngân hàng)',
+  createsBankOutflow: false
+});
 
 export const PAYMENT_WORKFLOW_TABS = Object.freeze([
   Object.freeze({ id: 'pending_transfer', key: 'pendingTransfer', label: 'Chờ chuyển' }),
@@ -52,8 +58,36 @@ function formatVnd(amount) {
 }
 
 function formatSourceLabel(src) {
-  const found = PAYMENT_SOURCE_OPTIONS.find((o) => o.value === src);
-  return found ? found.label : (src || 'TK Công ty');
+  const key = String(src || '').trim().toUpperCase();
+  const found = PAYMENT_SOURCE_OPTIONS.find((o) => o.value === key);
+  if (found) return found.label;
+  if (key === 'SUPPLIER_FUND_OFFSET') return 'Cấn trừ NCC (không chi bank)';
+  if (key === 'PERSONAL_ACCOUNT') return 'TK PL / NTS (cũ)';
+  if (key === 'CASH') return 'Nguồn khác (Tiền mặt)';
+  return src || 'TK Công ty';
+}
+
+const NV007_STRIPPED_KEYS = Object.freeze([
+  'orderProfit',
+  'profitVnd',
+  'profit',
+  'grossProfit',
+  'accountingGrossProfit',
+  'commission',
+  'commissionAmount',
+  'salesCommissionAmount',
+  'totalNet',
+  'unitNet',
+  'kpiRank'
+]);
+
+function stripRestrictedFieldsForPaymentAccountant(row) {
+  if (!row || typeof row !== 'object') return row;
+  const copy = { ...row };
+  for (const k of NV007_STRIPPED_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(copy, k)) delete copy[k];
+  }
+  return copy;
 }
 
 function createPayIconSvg(doc, kind) {
@@ -146,8 +180,11 @@ export function resolvePaymentHubRoleAccess(actor = {}) {
   return { subrole, canView, canMutate, canApproveAdvance, isReadOnlyPersona };
 }
 
-function normalizeHubPayload(res = {}) {
-  const safeArr = (v) => (Array.isArray(v) ? v : []);
+function normalizeHubPayload(res = {}, { stripForNv007 = false } = {}) {
+  const safeArr = (v) => {
+    const arr = Array.isArray(v) ? v : [];
+    return stripForNv007 ? arr.map(stripRestrictedFieldsForPaymentAccountant) : arr;
+  };
   const cb = res?.codBuckets && typeof res.codBuckets === 'object' ? res.codBuckets : {};
   const cs = res?.codSummary && typeof res.codSummary === 'object' ? res.codSummary : {};
   const as = res?.advanceSummary && typeof res.advanceSummary === 'object' ? res.advanceSummary : {};
@@ -251,7 +288,7 @@ export async function mountOpsPaymentHubView(host, ctx = {}, params = {}) {
           sourceFilter
         });
         if (destroyed) return;
-        hubData = normalizeHubPayload(res);
+        hubData = normalizeHubPayload(res, { stripForNv007: access.subrole === 'accountant_payment' });
       }
     } catch (err) {
       if (destroyed) return;
@@ -932,7 +969,7 @@ export async function mountOpsPaymentHubView(host, ctx = {}, params = {}) {
     const titleCol = el(doc, 'div', '');
     titleCol.append(
       el(doc, 'h1', 'ops-payhub-title', 'Thanh toán & Điều phối chi NCC'),
-      el(doc, 'p', 'ops-payhub-sub', 'COD theo ngày thực · Đủ thu mới chi · Ứng tiền tách riêng · Cấn trừ NCC')
+      el(doc, 'p', 'ops-payhub-sub', '4 nguồn tiền (TK Công ty · TK PL · TK NTS · Nguồn khác) · Sao kê Nợ tự xuất PC · Cấn trừ NCC tách riêng không tạo chi bank')
     );
     titleRow.appendChild(titleCol);
     if (access.isReadOnlyPersona) {
@@ -1184,21 +1221,35 @@ export async function mountOpsPaymentHubView(host, ctx = {}, params = {}) {
         tr.appendChild(el(doc, 'td', 'is-num', `${formatVnd(pr.amountVnd)}${pr.creditOffsetVnd > 0 ? ` (Cấn trừ ${formatVnd(pr.creditOffsetVnd)})` : ''}`));
         tr.appendChild(el(doc, 'td', '', formatSourceLabel(pr.sourceGroup)));
 
+        const isOrderLinked = Boolean(
+          String(pr.orderCode || '').trim()
+          || (Array.isArray(pr.orderCodes) && pr.orderCodes.some((c) => String(c || '').trim()))
+        );
+        const isNv007OrderItem = access.subrole === 'accountant_payment' && isOrderLinked;
+
         const refText = activeTabDef.id === 'pending_transfer'
-          ? (pr.bankChangeVerifiedByTwoStep ? 'Đã xác minh 2 bước STK' : 'Chờ lập UNC')
+          ? (isNv007OrderItem
+              ? 'Không cần tải ảnh UNC · Tự xuất PC khi lên sao kê Nợ'
+              : (pr.bankChangeVerifiedByTwoStep ? 'Đã xác minh 2 bước STK' : 'Chờ sao kê / chuyển khoản'))
           : (activeTabDef.id === 'transferred_waiting_statement'
-              ? `UNC: ${pr.uncRef || '—'} · Chờ sao kê`
-              : `UNC: ${pr.uncRef || '—'} · Sao kê: ${pr.reconciledBankTxId || 'Đã khớp'}`);
+              ? `${pr.uncRef ? `Ref: ${pr.uncRef} · ` : ''}Chờ sao kê`
+              : `${pr.uncRef ? `Ref: ${pr.uncRef} · ` : ''}Sao kê: ${pr.reconciledBankTxId || 'Đã khớp'}`);
         tr.appendChild(el(doc, 'td', '', refText));
 
         const actTd = el(doc, 'td', '');
         if (activeTabDef.id === 'pending_transfer') {
-          const markBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Đánh dấu đã chuyển');
-          markBtn.type = 'button';
-          markBtn.disabled = !effectiveCanMutate();
-          markBtn.setAttribute('data-action', 'mark-payment-transferred');
-          markBtn.addEventListener('click', () => openMarkTransferredModal(pr));
-          actTd.appendChild(markBtn);
+          if (isNv007OrderItem) {
+            const autoPcBadge = el(doc, 'span', 'ops-fin-badge is-blue', 'Chờ sao kê tự xuất PC');
+            autoPcBadge.setAttribute('data-auto-pc-waiting', 'true');
+            actTd.appendChild(autoPcBadge);
+          } else {
+            const markBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Đánh dấu đã chuyển (ngoài đơn)');
+            markBtn.type = 'button';
+            markBtn.disabled = !effectiveCanMutate();
+            markBtn.setAttribute('data-action', 'mark-payment-transferred');
+            markBtn.addEventListener('click', () => openMarkTransferredModal(pr));
+            actTd.appendChild(markBtn);
+          }
         } else {
           actTd.appendChild(el(
             doc,
