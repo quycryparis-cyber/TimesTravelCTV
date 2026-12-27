@@ -384,24 +384,25 @@ test('v6.10.6 [TC02] Desktop Summary (M05-01): 3 KPI groups, ZERO unit filter, 1
   assert.equal(host.querySelector('[data-commit2027-unit-filter]'), null);
   assert.equal(host.textContent.includes('Tất cả Đ.vị'), false, 'Old unit filter label must be completely removed');
 
-  // Desktop 1-row filter controls: Search + Year + Group + Region + Export Excel
+  // Desktop 1-row filter controls: Search + Group + Region + Status + Export Excel, Year select in header
   const fDesk = host.querySelector('[data-commit2027-filters="desktop"]');
   assert.ok(fDesk.querySelector('[data-commit2027-filter="search"]'));
-  assert.ok(fDesk.querySelector('[data-commit2027-filter="year"]'));
+  assert.ok(host.querySelector('[data-commit2027-filter="year"]'));
   assert.ok(fDesk.querySelector('[data-commit2027-filter="group"]'));
   assert.ok(fDesk.querySelector('[data-commit2027-filter="region"]'));
+  assert.ok(fDesk.querySelector('[data-commit2027-filter="status"]'));
   assert.ok(fDesk.querySelector('[data-commit2027-action="export-excel"]'));
 
   // Default page size on Desktop = 50
   assert.equal(state.commitPageSize, '50');
   assert.equal(host.querySelector('[data-commit2027-page-size="desktop"]').value, '50');
 
-  // Desktop 12-col table with ZERO inline <select> or "Ghép mã" buttons inside rows
+  // Desktop V3 dual-source table with ZERO inline <select> or "Ghép mã" buttons inside rows
   const tbl = host.querySelector('[data-commit2027-desktop-table="true"]');
   const headers = Array.from(tbl.querySelectorAll('thead th')).map((t) => t.textContent.trim());
   assert.deepEqual(headers, [
-    'Khách sạn / NCC', 'Commit / Mua', 'Đã bán', 'Còn lại', '% đạt',
-    'Quý I', 'Quý II', 'Quý III', 'Quý IV', 'Tình trạng', 'Đ.vị', 'Chi tiết'
+    'Khách sạn / NCC', 'Đơn vị', 'Commit / Mua', 'Đã bán', 'Còn lại', 'Chênh lệch', '',
+    'Web', 'Sheet', 'Web', 'Sheet'
   ]);
   assert.equal(tbl.querySelectorAll('tbody select').length, 0, 'MUST have 0 <select> dropdowns inside summary rows');
   assert.equal(tbl.querySelectorAll('tbody [data-commit2027-map-btn]').length, 0, 'MUST have 0 inline Ghép mã buttons');
