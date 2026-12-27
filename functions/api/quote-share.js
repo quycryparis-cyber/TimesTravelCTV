@@ -41,15 +41,84 @@ import {
 } from '../_lib/opsFirestore.js';
 
 export const SHARED_QUOTES_COLLECTION = 'portal_shared_quotes';
+export const CTV_PROFILES_COLLECTION = 'portal_ctv_profiles';
 export const UNAVAILABLE_QUOTE_MESSAGE = 'Báo giá không còn khả dụng. Vui lòng liên hệ người gửi.';
 export const DEFAULT_QUOTE_TTL_DAYS = 7;
 export const MAX_QUOTE_TTL_DAYS = 30;
+const BRAND_LOGO_MAX_BYTES = 250 * 1024;
+const ALLOWED_BRAND_LOGO_RE = /^data:image\/(png|webp|jpeg|jpg|svg\+xml);(base64|utf8|charset=utf-8),([\s\S]+)$/i;
+const SVG_UNSAFE_RE = /<script\b|<iframe\b|<object\b|<embed\b|<foreignObject\b|\bon[a-z]+\s*=|javascript\s*:/i;
 
 const FORBIDDEN_SENSITIVE_KEY_RE = /(?:ctv|unitnet|totalnet|profit|markup|actualpaid|commission|roomcost|basecost|internalnote|purchase|wholesale|payable)|(?:^|_|(?=[A-Z]))(?:net|cost)(?:$|_|(?=[A-Z0-9]))/i;
-const FORBIDDEN_SENSITIVE_TEXT_RE = /(?<![\p{L}\p{N}_])(?:giá\s*ctv|giá\s*vốn|giá\s*gốc|giá\s*net|tiền\s*lãi|cộng\s*lãi|hoa\s*hồng|thực\s*chi|nội\s*bộ|chiết\s*khấu\s*ctv|markup|actual\s*paid|actualpaid|commission|profit|unit\s*net|unitnet|total\s*net|totalnet)(?![\p{L}\p{N}_])/iu;
+const FORBIDDEN_SENSITIVE_TEXT_RE = /(?<![\p{L}\p{N}_])(?:giá\s*ctv|giá\s*vốn|giá\s*gốc|giá\s*net|tiền\s*lãi|cộng\s*lãi|hoa\s*hồng|thực\s*chi|nội\s*bộ|chiết\s*khấu\s*ctv|commitment|commit\s*20\d\d|quỹ\s*ôm|quy\s*om|ctkm|markup|actual\s*paid|actualpaid|commission|profit|unit\s*net|unitnet|total\s*net|totalnet)(?![\p{L}\p{N}_])/iu;
 const QUOTE_ADVISORY_LINE_RE = /^\s*(?:tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ|liên\s*hệ\s*tư\s*vấn|hotline\s*(?:\/|&)?\s*zalo|zalo\s*\/\s*hotline|điện\s*thoại\s*liên\s*hệ|sđt\s*liên\s*hệ)\s*[:：\-]/iu;
 const QUOTE_PHONE_INLINE_RE = /(?:\+?\s*84[\s.\-()]*(?:\(0\)[\s.\-]*)?[1-9](?:[\s.\-]*\d){7,9}|(?<![\d.,:/-])0[1-9](?:[\s.\-]*\d){8,9}(?![\dđ₫%])|(?<![\d.,:/-])1[89]00[\s.\-]*\d{4,6}(?![\dđ₫%]))/giu;
 const QUOTE_CONTACT_PREFIX_RE = /(?:hotline|zalo|sđt|đt|tel|phone|liên\s*hệ|tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ)\s*[:：\-]?\s*$/iu;
+
+function stripTimesTravelIdentityServer(raw) {
+  return String(raw ?? '')
+    .replace(/https?:\/\/(?:[\w-]+\.)*timestravel\.vn\S*/gi, '')
+    .replace(/\b(?:ctv\.)?timestravel\.vn\b/gi, '')
+    .replace(/times\s*travel/gi, '')
+    .replace(/du\s*lịch\s*nâng\s*tầm\s*trải\s*nghiệm/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s·\-–—|:,]+|[\s·\-–—|:,]+$/g, '')
+    .trim();
+}
+
+export function sanitizeBrandLogoDataUrlServer(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const m = ALLOWED_BRAND_LOGO_RE.exec(s);
+  if (!m) return '';
+  const subtype = m[1].toLowerCase();
+  const enc = m[2].toLowerCase();
+  const payload = m[3];
+  if (enc === 'base64') {
+    const clean = payload.replace(/\s+/g, '');
+    if (!/^[A-Za-z0-9+/=]+$/.test(clean)) return '';
+    const pad = clean.endsWith('==') ? 2 : (clean.endsWith('=') ? 1 : 0);
+    const bytes = Math.max(0, Math.floor((clean.length * 3) / 4) - pad);
+    if (bytes <= 0 || bytes > BRAND_LOGO_MAX_BYTES) return '';
+    if (subtype === 'svg+xml') {
+      try {
+        const decoded = atob(clean);
+        if (!/<svg[\s>]/i.test(decoded) || SVG_UNSAFE_RE.test(decoded)) return '';
+      } catch {
+        return '';
+      }
+    }
+    return `data:image/${subtype};base64,${clean}`;
+  }
+  if (subtype !== 'svg+xml') return '';
+  let decoded = '';
+  try { decoded = decodeURIComponent(payload); } catch { decoded = payload; }
+  if (!/<svg[\s>]/i.test(decoded) || SVG_UNSAFE_RE.test(decoded)) return '';
+  if (new TextEncoder().encode(decoded).length > BRAND_LOGO_MAX_BYTES) return '';
+  return s;
+}
+
+function sanitizeCustomBrandContacts(rawContacts = null, fallbackContact = '') {
+  const src = rawContacts && typeof rawContacts === 'object' ? rawContacts : {};
+  const cleanField = (val, maxLen = 100) => {
+    const s = stripTimesTravelIdentityServer(sanitizeOpsText(val || '', maxLen)).replace(/\n+/g, ' ').trim();
+    if (!s || FORBIDDEN_SENSITIVE_TEXT_RE.test(s)) return '';
+    return s;
+  };
+  const phone = cleanField(src.phone || src.contactPhone || '', 48);
+  const zalo = cleanField(src.zalo || src.contactZalo || '', 64);
+  const website = cleanField(src.website || src.contactWebsite || '', 120);
+  const email = cleanField(src.email || src.contactEmail || '', 120);
+  const out = {};
+  if (phone) out.phone = phone;
+  if (zalo) out.zalo = zalo;
+  if (website) out.website = website;
+  if (email) out.email = email;
+  const legacyFooter = Object.keys(out).length === 0
+    ? stripTimesTravelIdentityServer(scrubLineText(fallbackContact || '', 180))
+    : '';
+  return { contacts: out, legacyFooter };
+}
 
 export function stripPhonesFromQuoteText(raw) {
   const input = String(raw ?? '').replace(/\r\n/g, '\n');
@@ -205,33 +274,91 @@ function canUserAttachPaymentQr(user = null) {
  */
 export function sanitizePublicQuoteSnapshot(raw = {}, { allowPaymentQr = false } = {}) {
   const src = stripForbiddenKeysDeep(raw && typeof raw === 'object' ? raw : {});
-  const quoteType = String(src.quoteType || 'combo').trim().toLowerCase() === 'hotel' ? 'hotel' : 'combo';
-  const brandName = scrubLineText(src.brandName || '', 80);
+  const rawType = String(src.quoteType || 'combo').trim().toLowerCase();
+  const quoteType = (rawType === 'hotel' || rawType === 'stay') ? 'hotel' : 'combo';
+  const brandMode = String(src.brandMode || src.branding?.mode || '').trim().toLowerCase() === 'custom' ? 'custom' : 'times';
+  const isCustomBrand = brandMode === 'custom';
+  const cleanCustomText = (txt) => (isCustomBrand ? stripTimesTravelIdentityServer(txt) : txt);
+
+  const rawBrandName = scrubLineText(src.brandName || src.branding?.brandName || '', 80);
+  const brandName = isCustomBrand ? stripTimesTravelIdentityServer(rawBrandName) : rawBrandName;
+  const brandLogoDataUrl = isCustomBrand
+    ? sanitizeBrandLogoDataUrlServer(src.brandLogoDataUrl || src.branding?.logoDataUrl || '')
+    : '';
+  const { contacts: brandContacts, legacyFooter: brandContact } = isCustomBrand
+    ? sanitizeCustomBrandContacts(
+        src.brandContacts || src.branding || null,
+        src.brandContact || src.contactFooter || src.branding?.contactFooter || ''
+      )
+    : { contacts: {}, legacyFooter: '' };
   const previewTitle = brandName || 'Báo giá du lịch';
 
   const rooms = (Array.isArray(src.rooms) ? src.rooms : [])
     .slice(0, 20)
     .map((r) => ({
-      roomName: scrubLineText(r?.roomName || r?.name || '', 140),
+      roomName: cleanCustomText(scrubLineText(r?.roomName || r?.name || '', 140)),
       qty: Math.max(1, Math.min(50, Math.floor(Number(r?.qty ?? r?.rooms ?? 1) || 1))),
       nights: Math.max(1, Math.min(90, Math.floor(Number(r?.nights) || 1))),
-      summary: scrubLineText(r?.summary || '', 240)
+      summary: cleanCustomText(scrubLineText(r?.summary || '', 240))
     }))
     .filter((r) => r.roomName);
 
+  const costRows = (Array.isArray(src.costRows) ? src.costRows : [])
+    .slice(0, 40)
+    .map((r) => {
+      if (!r || typeof r !== 'object') return null;
+      const item = cleanCustomText(scrubLineText(r.item || r.label || r.roomName || '', 180));
+      if (!item) return null;
+      const qty = cleanCustomText(scrubLineText(r.qty || r.quantity || '', 80));
+      const unitNum = Number(r.unitPrice);
+      const totalNum = Number(r.lineTotal ?? r.total);
+      return {
+        item,
+        qty,
+        unitPrice: Number.isFinite(unitNum) && unitNum >= 0 ? Math.round(unitNum) : null,
+        lineTotal: Number.isFinite(totalNum) && totalNum >= 0 ? Math.round(totalNum) : null,
+        displayUnitPrice: sanitizeOpsText(r.displayUnitPrice || '', 60),
+        displayLineTotal: sanitizeOpsText(r.displayLineTotal || '', 60),
+        isFree: r.isFree === true
+      };
+    })
+    .filter(Boolean);
+
+  const upgradeOptions = (Array.isArray(src.upgradeOptions) ? src.upgradeOptions : [])
+    .slice(0, 20)
+    .map((u) => {
+      if (!u || typeof u !== 'object') return null;
+      const roomName = cleanCustomText(scrubLineText(u.roomName || u.name || u.label || '', 160));
+      if (!roomName) return null;
+      const unitNum = Number(u.unitPricePerNight ?? u.unitPrice ?? u.roomPerNight);
+      const totalNum = Number(u.totalPrice ?? u.grandTotal ?? u.roomTotal ?? u.total);
+      const diffNum = Number(u.diffPerNight);
+      const validUnit = Number.isFinite(unitNum) && unitNum > 0 ? Math.round(unitNum) : null;
+      const validTotal = Number.isFinite(totalNum) && totalNum > 0 ? Math.round(totalNum) : null;
+      if (validUnit === null && validTotal === null) return null;
+      return {
+        roomName,
+        unitPricePerNight: validUnit,
+        totalPrice: validTotal,
+        diffPerNight: Number.isFinite(diffNum) ? Math.round(diffNum) : null,
+        nights: Math.max(0, Math.min(90, Math.floor(Number(u.nights || src.nights || 0) || 0)))
+      };
+    })
+    .filter(Boolean);
+
   const services = (Array.isArray(src.services) ? src.services : (Array.isArray(src.includedScope) ? src.includedScope : []))
     .slice(0, 30)
-    .map((s) => (typeof s === 'string' ? scrubLineText(s, 220) : scrubLineText(s?.label || s?.name || '', 220)))
+    .map((s) => cleanCustomText(typeof s === 'string' ? scrubLineText(s, 220) : scrubLineText(s?.label || s?.name || '', 220)))
     .filter(Boolean);
 
   const flightItineraryLines = (Array.isArray(src.flightItineraryLines) ? src.flightItineraryLines : [])
     .slice(0, 12)
-    .map((l) => scrubLineText(l, 220))
+    .map((l) => cleanCustomText(scrubLineText(l, 220)))
     .filter(Boolean);
 
   const pricingLines = (Array.isArray(src.pricingLines) ? src.pricingLines : [])
     .slice(0, 30)
-    .map((l) => scrubLineText(l, 260))
+    .map((l) => cleanCustomText(scrubLineText(l, 260)))
     .filter(Boolean);
 
   const perPersonLines = (Array.isArray(src.perPersonLines) ? src.perPersonLines : [])
@@ -247,24 +374,24 @@ export function sanitizePublicQuoteSnapshot(raw = {}, { allowPaymentQr = false }
 
   const includes = (Array.isArray(src.includes) ? src.includes : [])
     .slice(0, 30)
-    .map((l) => scrubLineText(l, 280))
+    .map((l) => cleanCustomText(scrubLineText(l, 280)))
     .filter(Boolean);
 
   const childPolicies = (Array.isArray(src.childPolicies) ? src.childPolicies : [])
     .slice(0, 20)
-    .map((l) => scrubLineText(l, 280))
+    .map((l) => cleanCustomText(scrubLineText(l, 280)))
     .filter(Boolean);
 
   const galaNotes = (Array.isArray(src.galaNotes) ? src.galaNotes : [])
     .slice(0, 12)
     .map((g) => {
       if (typeof g === 'string') {
-        const noteText = scrubLineText(g, 320);
+        const noteText = cleanCustomText(scrubLineText(g, 320));
         return noteText ? { label: '', dates: [], includedInPackage: false, noteText } : null;
       }
       if (!g || typeof g !== 'object') return null;
-      const noteText = scrubLineText(g.noteText || g.text || g.summary || '', 320);
-      const label = scrubLineText(g.label || g.name || '', 160);
+      const noteText = cleanCustomText(scrubLineText(g.noteText || g.text || g.summary || '', 320));
+      const label = cleanCustomText(scrubLineText(g.label || g.name || '', 160));
       if (!noteText && !label) return null;
       return {
         label,
@@ -272,30 +399,58 @@ export function sanitizePublicQuoteSnapshot(raw = {}, { allowPaymentQr = false }
         adultAmount: Number.isFinite(Number(g.adultAmount)) ? Math.max(0, Math.round(Number(g.adultAmount))) : null,
         adultsCount: Number.isFinite(Number(g.adultsCount)) ? Math.max(0, Math.floor(Number(g.adultsCount))) : null,
         adultTotalForStay: Number.isFinite(Number(g.adultTotalForStay)) ? Math.max(0, Math.round(Number(g.adultTotalForStay))) : null,
-        childPolicySummary: scrubLineText(g.childPolicySummary || '', 240),
+        childPolicySummary: cleanCustomText(scrubLineText(g.childPolicySummary || '', 240)),
         includedInPackage: g.includedInPackage === true,
         noteText
       };
     })
     .filter(Boolean);
 
-  const grandTotalNum = Number(src.grandTotal);
+  const grandTotalRaw = src.grandTotal;
+  const grandTotalNum = (grandTotalRaw === null || grandTotalRaw === undefined || grandTotalRaw === '')
+    ? NaN
+    : Number(grandTotalRaw);
   const grandTotal = Number.isFinite(grandTotalNum) && grandTotalNum >= 0 ? Math.round(grandTotalNum) : null;
+
+  const starsNum = Math.floor(Number(src.stars || 0));
+  const stars = starsNum >= 1 && starsNum <= 5 ? starsNum : null;
+  const vatIncluded = Boolean(
+    src.vatIncluded === true
+    || src.taxAndServiceIncluded === true
+    || src.sourceVatIncluded === true
+  );
+  const rawQuoteText = scrubMultiLineQuoteText(src.quoteText || '');
+  const quoteText = isCustomBrand ? stripTimesTravelIdentityServer(rawQuoteText) : rawQuoteText;
+  const rawDisclaimer = scrubLineText(
+    src.disclaimer || 'Tạm tính, chưa giữ chỗ — vui lòng xác nhận tình trạng phòng và dịch vụ tại thời điểm đặt.',
+    300
+  ) || 'Tạm tính, chưa giữ chỗ — vui lòng xác nhận tình trạng phòng và dịch vụ tại thời điểm đặt.';
 
   return {
     quoteType,
+    brandMode,
+    brandLogoDataUrl,
+    brandContacts,
+    brandContact,
     previewTitle,
     brandName,
     brandHotline: '',
-    hotelName: scrubLineText(src.hotelName || src.title || '', 160),
-    address: scrubLineText(src.address || '', 200),
+    hotelName: cleanCustomText(scrubLineText(src.hotelName || src.title || '', 160)),
+    stars,
+    address: cleanCustomText(scrubLineText(src.address || '', 200)),
     fromDate: sanitizeOpsText(src.fromDate || '', 24),
     toDate: sanitizeOpsText(src.toDate || '', 24),
     nights: Math.max(0, Math.min(90, Math.floor(Number(src.nights) || 0))),
     dateRangeLabel: sanitizeOpsText(src.dateRangeLabel || '', 100),
-    paxSummary: scrubLineText(src.paxSummary || '', 140),
-    roomsSummary: scrubLineText(src.roomsSummary || '', 240),
+    reportDate: sanitizeOpsText(src.reportDate || '', 24),
+    roomName: cleanCustomText(scrubLineText(src.roomName || rooms[0]?.roomName || '', 160)),
+    roomsCount: Math.max(1, Math.min(50, Math.floor(Number(src.roomsCount ?? src.rooms?.[0]?.qty ?? 1) || 1))),
+    paxSummary: cleanCustomText(scrubLineText(src.paxSummary || '', 140)),
+    roomsSummary: cleanCustomText(scrubLineText(src.roomsSummary || '', 240)),
     rooms,
+    costRows,
+    upgradeOptions,
+    vatIncluded,
     services,
     flightItineraryLines,
     pricingLines,
@@ -305,15 +460,76 @@ export function sanitizePublicQuoteSnapshot(raw = {}, { allowPaymentQr = false }
     galaNotes,
     grandTotal,
     displayGrandTotal: sanitizeOpsText(src.displayGrandTotal || '', 60),
-    quoteText: scrubMultiLineQuoteText(src.quoteText || ''),
-    disclaimer: scrubLineText(
-      src.disclaimer || 'Tạm tính, chưa giữ chỗ — vui lòng xác nhận tình trạng phòng và dịch vụ tại thời điểm đặt.',
-      300
-    ) || 'Tạm tính, chưa giữ chỗ — vui lòng xác nhận tình trạng phòng và dịch vụ tại thời điểm đặt.',
-    senderName: scrubLineText(src.senderName || '', 80),
+    quoteText,
+    disclaimer: cleanCustomText(rawDisclaimer) || 'Tạm tính, chưa giữ chỗ — vui lòng xác nhận tình trạng phòng và dịch vụ tại thời điểm đặt.',
+    senderName: isCustomBrand ? '' : scrubLineText(src.senderName || '', 80),
     senderPhone: '',
     albumUrl: sanitizeOpsText(src.albumUrl || '', 300),
     paymentQr: sanitizePaymentQrBlock(raw?.paymentQr, allowPaymentQr)
+  };
+}
+
+function parsePositiveVndFromText(text) {
+  const s = String(text || '');
+  const matches = s.match(/\b\d{1,3}(?:[.,]\d{3})+\s*(?:đ|₫|vnd|vnđ)?\b|\b\d{4,}\s*(?:đ|₫|vnd|vnđ)\b/giu);
+  if (!matches) return 0;
+  for (const m of matches) {
+    const digits = m.replace(/[^\d]/g, '');
+    const n = Number(digits);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return 0;
+}
+
+export function validateSnapshotPricingComplete(snapshot = {}, rawInput = {}) {
+  const raw = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  if (raw.canFinalizeClientQuote === false || snapshot.canFinalizeClientQuote === false) {
+    return {
+      ok: false,
+      error: 'QUOTE_PRICE_INCOMPLETE',
+      message: 'Thiếu giá phòng/dịch vụ bắt buộc — không thể tạo link báo giá.'
+    };
+  }
+  if (raw.grandTotal !== undefined && raw.grandTotal !== null && raw.grandTotal !== '') {
+    const gt = Number(raw.grandTotal);
+    if (!Number.isFinite(gt) || gt <= 0) {
+      return {
+        ok: false,
+        error: 'QUOTE_PRICE_INCOMPLETE',
+        message: 'Tổng giá báo giá không hợp lệ (<= 0đ hoặc NaN) — không thể tạo link báo giá.'
+      };
+    }
+  }
+  if (Array.isArray(raw.costRows) && raw.costRows.length > 0) {
+    for (const row of raw.costRows) {
+      if (!row || typeof row !== 'object' || row.isFree === true) continue;
+      const lt = row.lineTotal ?? row.total;
+      const up = row.unitPrice;
+      const ltNum = (lt === null || lt === undefined || lt === '') ? NaN : Number(lt);
+      const upNum = (up === null || up === undefined || up === '') ? NaN : Number(up);
+      if ((!Number.isFinite(ltNum) || ltNum <= 0) && (!Number.isFinite(upNum) || upNum <= 0)) {
+        return {
+          ok: false,
+          error: 'QUOTE_PRICE_INCOMPLETE',
+          message: 'Có dòng dịch vụ thiếu đơn giá/thành tiền hợp lệ (> 0đ) — không thể tạo link báo giá.'
+        };
+      }
+    }
+  }
+  if (Number.isFinite(snapshot.grandTotal) && snapshot.grandTotal > 0) return { ok: true };
+  if (Array.isArray(snapshot.costRows) && snapshot.costRows.some((r) => (r.lineTotal > 0 || r.unitPrice > 0))) return { ok: true };
+  if (Array.isArray(snapshot.perPersonLines) && snapshot.perPersonLines.some((r) => Number(r?.count || 0) > 0 && Number(r?.unitPrice || 0) > 0)) {
+    return { ok: true };
+  }
+  if (parsePositiveVndFromText(snapshot.displayGrandTotal) > 0) return { ok: true };
+  if (Array.isArray(snapshot.pricingLines) && snapshot.pricingLines.some((ln) => parsePositiveVndFromText(ln) > 0)) {
+    return { ok: true };
+  }
+  if (parsePositiveVndFromText(snapshot.quoteText) > 0) return { ok: true };
+  return {
+    ok: false,
+    error: 'QUOTE_PRICE_INCOMPLETE',
+    message: 'Thiếu giá phòng/dịch vụ hợp lệ (> 0đ) — không thể tạo link báo giá.'
   };
 }
 
@@ -510,8 +726,9 @@ function buildLookupQuoteResponsePayload(docData, fallbackShareToken = '', nowMs
 }
 
 function buildPublicShareUrl(request, env, shareToken) {
-  const origin = String(env?.PUBLIC_ORIGIN || PROD_ORIGIN || (request ? new URL(request.url).origin : PROD_ORIGIN)).replace(/\/$/, '');
-  return `${origin}/q/${encodeURIComponent(shareToken)}`;
+  const candidate = String(env?.PUBLIC_ORIGIN || PROD_ORIGIN || (request ? new URL(request.url).origin : PROD_ORIGIN)).replace(/\/$/, '');
+  const safeOrigin = /github\.io/i.test(candidate) ? String(PROD_ORIGIN || 'https://ctv.timestravel.vn').replace(/\/$/, '') : candidate;
+  return `${safeOrigin}/q/${encodeURIComponent(shareToken)}`;
 }
 
 function computeExpiresAtIso(days, fromMs = Date.now()) {
@@ -560,6 +777,16 @@ export async function loadPublicSharedQuoteByToken(env, rawToken, fetcher = fetc
   }
   const d = doc.data;
   const snapshot = sanitizePublicQuoteSnapshot(d.snapshot || {});
+  let companyBrandLogoDataUrl = '';
+  if (snapshot.brandMode !== 'custom') {
+    const cfgDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+    const rawLogo = String(
+      cfgDoc?.data?.companyBrandLogoDataUrl
+      || cfgDoc?.data?.companyBrandLogo?.logoDataUrl
+      || ''
+    ).trim();
+    companyBrandLogoDataUrl = sanitizeBrandLogoDataUrlServer(rawLogo);
+  }
   return {
     ok: true,
     status: 200,
@@ -571,6 +798,7 @@ export async function loadPublicSharedQuoteByToken(env, rawToken, fetcher = fetc
       version: Math.max(1, Math.floor(Number(d.version) || 1)),
       publishedAt: String(d.publishedAt || d.updatedAt || d.createdAt || ''),
       expiresAt: String(d.expiresAt || ''),
+      companyBrandLogoDataUrl,
       snapshot
     }
   };
@@ -797,6 +1025,98 @@ export async function onRequestPost(context) {
       );
     }
 
+    if (action === 'get_my_branding') {
+      if (user.isQuickCode || !user.uid) {
+        return jsonResponse(
+          { ok: false, error: 'CTV_AUTH_REQUIRED', message: 'Vui lòng đăng nhập tài khoản CTV để xem cấu hình thương hiệu riêng.' },
+          401,
+          corsHeaders
+        );
+      }
+      const requestedUid = String(body?.ctvUid || body?.ownerUid || '').trim();
+      if (requestedUid && requestedUid !== user.uid) {
+        return jsonResponse(
+          { ok: false, error: 'BRAND_OWNER_MISMATCH', message: 'Không được phép truy cập cấu hình thương hiệu của CTV khác.' },
+          403,
+          corsHeaders
+        );
+      }
+      const profileDoc = await fsGetDoc(env, saToken, CTV_PROFILES_COLLECTION, user.uid, fetcher).catch(() => null);
+      const rawBranding = profileDoc?.data?.quoteBranding && typeof profileDoc.data.quoteBranding === 'object'
+        ? profileDoc.data.quoteBranding
+        : null;
+      const mode = rawBranding?.mode === 'custom' ? 'custom' : 'times';
+      const { contacts, legacyFooter } = sanitizeCustomBrandContacts(rawBranding, rawBranding?.contactFooter || '');
+      const branding = {
+        mode,
+        ownerUid: user.uid,
+        brandName: mode === 'custom' ? stripTimesTravelIdentityServer(scrubLineText(rawBranding?.brandName || '', 80)) : '',
+        logoDataUrl: mode === 'custom' ? sanitizeBrandLogoDataUrlServer(rawBranding?.logoDataUrl || '') : '',
+        phone: contacts.phone || '',
+        zalo: contacts.zalo || '',
+        website: contacts.website || '',
+        email: contacts.email || '',
+        contactFooter: legacyFooter,
+        updatedAt: String(rawBranding?.updatedAt || '')
+      };
+      return jsonResponse({ ok: true, ownerUid: user.uid, branding }, 200, corsHeaders);
+    }
+
+    if (action === 'save_my_branding') {
+      if (user.isQuickCode || !user.uid) {
+        return jsonResponse(
+          { ok: false, error: 'CTV_AUTH_REQUIRED', message: 'Vui lòng đăng nhập tài khoản CTV để lưu cấu hình thương hiệu riêng.' },
+          401,
+          corsHeaders
+        );
+      }
+      const requestedUid = String(body?.ctvUid || body?.ownerUid || body?.branding?.ownerUid || '').trim();
+      if (requestedUid && requestedUid !== user.uid) {
+        return jsonResponse(
+          { ok: false, error: 'BRAND_OWNER_MISMATCH', message: 'Không được phép chỉnh sửa thương hiệu của CTV khác.' },
+          403,
+          corsHeaders
+        );
+      }
+      const rawB = body?.branding && typeof body.branding === 'object' ? body.branding : body;
+      const mode = rawB?.mode === 'custom' ? 'custom' : 'times';
+      const rawLogo = String(rawB?.logoDataUrl || '').trim();
+      const safeLogo = rawLogo ? sanitizeBrandLogoDataUrlServer(rawLogo) : '';
+      if (rawLogo && !safeLogo) {
+        return jsonResponse(
+          { ok: false, error: 'INVALID_BRAND_LOGO', message: 'Logo thương hiệu không hợp lệ hoặc vượt quá 250KB.' },
+          400,
+          corsHeaders
+        );
+      }
+      const { contacts, legacyFooter } = sanitizeCustomBrandContacts(rawB, rawB?.contactFooter || '');
+      const nowIso = new Date().toISOString();
+      const cleanBranding = {
+        mode,
+        ownerUid: user.uid,
+        brandName: mode === 'custom' ? stripTimesTravelIdentityServer(scrubLineText(rawB?.brandName || '', 80)) : '',
+        logoDataUrl: mode === 'custom' ? safeLogo : '',
+        phone: mode === 'custom' ? (contacts.phone || '') : '',
+        zalo: mode === 'custom' ? (contacts.zalo || '') : '',
+        website: mode === 'custom' ? (contacts.website || '') : '',
+        email: mode === 'custom' ? (contacts.email || '') : '',
+        contactFooter: mode === 'custom' ? legacyFooter : '',
+        updatedAt: nowIso
+      };
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        const pName = fsDocName(env, CTV_PROFILES_COLLECTION, user.uid);
+        const snapMap = await tx.batchGet([pName]);
+        const existing = snapMap.get(pName)?.data || {};
+        tx.set(CTV_PROFILES_COLLECTION, user.uid, {
+          ...existing,
+          uid: user.uid,
+          quoteBranding: cleanBranding,
+          updatedAt: nowIso
+        });
+      }, { fetcher });
+      return jsonResponse({ ok: true, ownerUid: user.uid, branding: cleanBranding }, 200, corsHeaders);
+    }
+
     if (action === 'issue_code') {
       const snapshot = sanitizePublicQuoteSnapshot(body?.snapshot || body?.quote || {}, { allowPaymentQr: canUserAttachPaymentQr(user) });
       const internalMeta = sanitizeInternalQuoteMeta(body?.internalMeta || body?.meta, body, snapshot, user);
@@ -961,11 +1281,28 @@ export async function onRequestPost(context) {
     }
 
     if (action === 'create_or_publish') {
-      const snapshot = sanitizePublicQuoteSnapshot(body?.snapshot || body?.quote || {}, { allowPaymentQr: canUserAttachPaymentQr(user) });
+      const rawSnapshotInput = body?.snapshot || body?.quote || {};
+      const requestedBrandOwner = String(body?.brandOwnerUid || rawSnapshotInput?.brandOwnerUid || rawSnapshotInput?.branding?.ownerUid || '').trim();
+      if (requestedBrandOwner && !user.isSuperAdmin && requestedBrandOwner !== user.uid) {
+        return jsonResponse(
+          { ok: false, error: 'BRAND_OWNER_MISMATCH', message: 'Không được phép sử dụng thương hiệu của CTV khác.' },
+          403,
+          corsHeaders
+        );
+      }
+      const snapshot = sanitizePublicQuoteSnapshot(rawSnapshotInput, { allowPaymentQr: canUserAttachPaymentQr(user) });
       const internalMeta = sanitizeInternalQuoteMeta(body?.internalMeta || body?.meta, body, snapshot, user);
-      if (!snapshot.quoteText && !snapshot.hotelName && !snapshot.rooms.length) {
+      if (!snapshot.quoteText && !snapshot.hotelName && !snapshot.rooms.length && !snapshot.costRows.length) {
         return jsonResponse(
           { ok: false, error: 'EMPTY_QUOTE_SNAPSHOT', message: 'Nội dung báo giá đang trống, không thể tạo link.' },
+          400,
+          corsHeaders
+        );
+      }
+      const priceCheck = validateSnapshotPricingComplete(snapshot, rawSnapshotInput);
+      if (!priceCheck.ok) {
+        return jsonResponse(
+          { ok: false, error: priceCheck.error, message: priceCheck.message },
           400,
           corsHeaders
         );
@@ -1114,7 +1451,24 @@ export async function onRequestPost(context) {
       if (!shareToken) {
         return jsonResponse({ ok: false, error: 'SHARE_TOKEN_REQUIRED' }, 400, corsHeaders);
       }
-      const nextSnapshot = sanitizePublicQuoteSnapshot(body?.snapshot || body?.quote || {}, { allowPaymentQr: canUserAttachPaymentQr(user) });
+      const rawUpdateInput = body?.snapshot || body?.quote || {};
+      const requestedBrandOwner = String(body?.brandOwnerUid || rawUpdateInput?.brandOwnerUid || rawUpdateInput?.branding?.ownerUid || '').trim();
+      if (requestedBrandOwner && !user.isSuperAdmin && requestedBrandOwner !== user.uid) {
+        return jsonResponse(
+          { ok: false, error: 'BRAND_OWNER_MISMATCH', message: 'Không được phép sử dụng thương hiệu của CTV khác.' },
+          403,
+          corsHeaders
+        );
+      }
+      const nextSnapshot = sanitizePublicQuoteSnapshot(rawUpdateInput, { allowPaymentQr: canUserAttachPaymentQr(user) });
+      const updatePriceCheck = validateSnapshotPricingComplete(nextSnapshot, rawUpdateInput);
+      if (!updatePriceCheck.ok) {
+        return jsonResponse(
+          { ok: false, error: updatePriceCheck.error, message: updatePriceCheck.message },
+          400,
+          corsHeaders
+        );
+      }
       const nowIso = new Date().toISOString();
 
       const updated = await runFirestoreTransaction(env, saToken, async (tx) => {

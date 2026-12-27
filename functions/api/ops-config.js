@@ -46,6 +46,7 @@ import {
   isPilotPersonaReadOnly,
   assertNotReadOnlyPersona,
   loadOpsSystemConfig,
+  getSaToken,
   fsGetDoc,
   fsListCollection,
   fsDrainCollection,
@@ -55,12 +56,139 @@ import {
   appendOpsAuditInTx
 } from '../_lib/opsFirestore.js';
 
+export const COMPANY_BRAND_LOGO_MAX_BYTES = 250 * 1024;
+const ALLOWED_BRAND_LOGO_MIME_RE = /^data:image\/(png|webp|jpeg|jpg|svg\+xml);(base64|utf8|charset=utf-8),([\s\S]+)$/i;
+const SVG_DANGEROUS_RE = /<script\b|<iframe\b|<object\b|<embed\b|<foreignObject\b|\bon[a-z]+\s*=|javascript\s*:/i;
+
+function decodeBase64BytesCount(b64) {
+  const clean = String(b64 || '').replace(/\s+/g, '');
+  if (!clean || !/^[A-Za-z0-9+/=]+$/.test(clean)) return -1;
+  const padding = clean.endsWith('==') ? 2 : (clean.endsWith('=') ? 1 : 0);
+  return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+}
+
+export function validateCompanyBrandLogoDataUrl(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return { ok: true, logoDataUrl: '', bytes: 0, mimeType: '' };
+  const m = ALLOWED_BRAND_LOGO_MIME_RE.exec(s);
+  if (!m) {
+    return {
+      ok: false,
+      error: 'INVALID_BRAND_LOGO_FORMAT',
+      message: 'Logo không hợp lệ. Chỉ chấp nhận PNG, SVG hoặc WebP (Data URL hợp lệ).'
+    };
+  }
+  const subtype = m[1].toLowerCase();
+  const encoding = m[2].toLowerCase();
+  const payload = m[3];
+  let byteLen = 0;
+
+  if (encoding === 'base64') {
+    byteLen = decodeBase64BytesCount(payload);
+    if (byteLen <= 0) {
+      return {
+        ok: false,
+        error: 'INVALID_BRAND_LOGO_FORMAT',
+        message: 'Dữ liệu Base64 của logo không hợp lệ.'
+      };
+    }
+    if (byteLen > COMPANY_BRAND_LOGO_MAX_BYTES) {
+      return {
+        ok: false,
+        error: 'BRAND_LOGO_TOO_LARGE',
+        message: 'Logo vượt quá giới hạn tối đa 250KB. Vui lòng nén nhỏ hơn.'
+      };
+    }
+    if (subtype === 'svg+xml') {
+      let decodedSvg = '';
+      try {
+        decodedSvg = atob(payload.replace(/\s+/g, ''));
+      } catch {
+        return {
+          ok: false,
+          error: 'INVALID_BRAND_LOGO_FORMAT',
+          message: 'Logo SVG không thể giải mã.'
+        };
+      }
+      if (!/<svg[\s>]/i.test(decodedSvg) || SVG_DANGEROUS_RE.test(decodedSvg)) {
+        return {
+          ok: false,
+          error: 'INVALID_BRAND_LOGO_SVG',
+          message: 'Logo SVG chứa nội dung không an toàn hoặc không đúng chuẩn SVG.'
+        };
+      }
+    }
+    const cleanDataUrl = `data:image/${subtype};base64,${payload.replace(/\s+/g, '')}`;
+    return { ok: true, logoDataUrl: cleanDataUrl, bytes: byteLen, mimeType: `image/${subtype}` };
+  }
+
+  if (subtype !== 'svg+xml') {
+    return {
+      ok: false,
+      error: 'INVALID_BRAND_LOGO_FORMAT',
+      message: 'Ảnh PNG/WebP phải ở định dạng Data URL base64 hợp lệ.'
+    };
+  }
+  let decodedUtf8 = '';
+  try {
+    decodedUtf8 = decodeURIComponent(payload);
+  } catch {
+    decodedUtf8 = payload;
+  }
+  byteLen = new TextEncoder().encode(decodedUtf8).length;
+  if (byteLen <= 0 || !/<svg[\s>]/i.test(decodedUtf8) || SVG_DANGEROUS_RE.test(decodedUtf8)) {
+    return {
+      ok: false,
+      error: 'INVALID_BRAND_LOGO_SVG',
+      message: 'Logo SVG chứa nội dung không an toàn hoặc không đúng chuẩn SVG.'
+    };
+  }
+  if (byteLen > COMPANY_BRAND_LOGO_MAX_BYTES) {
+    return {
+      ok: false,
+      error: 'BRAND_LOGO_TOO_LARGE',
+      message: 'Logo vượt quá giới hạn tối đa 250KB. Vui lòng nén nhỏ hơn.'
+    };
+  }
+  return { ok: true, logoDataUrl: s, bytes: byteLen, mimeType: 'image/svg+xml' };
+}
+
+export function canManageCompanyBrandLogo(actor) {
+  if (!actor || isPilotPersonaReadOnly(actor) || actor.pilotPersonaActive || actor.isPersonaPreview === true) {
+    return false;
+  }
+  if (
+    actor.isSuperAdmin === true
+    || actor.isAdmin === true
+    || actor.isFounder === true
+    || actor.isFounderViewer === true
+  ) {
+    return true;
+  }
+  const roleStr = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return roleStr === 'super_admin' || roleStr === 'admin' || roleStr === 'founder';
+}
+
+export function extractCompanyBrandLogoFromDocs(config = {}, rawDocData = {}) {
+  const raw = rawDocData && typeof rawDocData === 'object' ? rawDocData : {};
+  const nested = raw.companyBrandLogo && typeof raw.companyBrandLogo === 'object'
+    ? raw.companyBrandLogo
+    : (config?.companyBrandLogo && typeof config.companyBrandLogo === 'object' ? config.companyBrandLogo : {});
+  const rawUrl = String(raw.companyBrandLogoDataUrl ?? nested.logoDataUrl ?? config?.companyBrandLogoDataUrl ?? '').trim();
+  const validated = validateCompanyBrandLogoDataUrl(rawUrl);
+  return {
+    logoDataUrl: validated.ok ? validated.logoDataUrl : '',
+    updatedAt: String(raw.companyBrandLogoUpdatedAt || nested.updatedAt || ''),
+    updatedBy: String(raw.companyBrandLogoUpdatedBy || nested.updatedBy || '')
+  };
+}
+
 function buildCorsHeaders(origin) {
   if (!origin) return {};
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
     Vary: 'Origin'
   };
@@ -227,6 +355,7 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
   const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
   const notificationThresholds = extractNotificationThresholdsFromDocs(config, rawCfgDoc?.data || {});
   const batch4SafetySwitches = extractBatch4SafetySwitchesFromDocs(config, rawCfgDoc?.data || {});
+  const companyBrandLogo = extractCompanyBrandLogoFromDocs(config, rawCfgDoc?.data || {});
   const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
   const enrichedConfig = {
     ...config,
@@ -235,6 +364,8 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
     killSwitches,
     batch4SafetySwitches,
     notificationThresholds,
+    companyBrandLogo,
+    companyBrandLogoDataUrl: companyBrandLogo.logoDataUrl,
     liveAccessPolicy,
     separateCommissionToggleRemoved: true,
     vatIncludedInSalePrice: true
@@ -280,6 +411,8 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
     ...batch4SafetySwitches,
     batch4SafetySwitches,
     notificationThresholds,
+    companyBrandLogo,
+    companyBrandLogoDataUrl: companyBrandLogo.logoDataUrl,
     liveAccessPolicy,
     separateCommissionToggleRemoved: true,
     vatIncludedInSalePrice: true,
@@ -298,6 +431,7 @@ async function handleGetConfig(env, saToken, actor, fetcher, corsHeaders) {
   const killSwitches = extractKillSwitchesFromDocs(config, rawCfgDoc?.data || {});
   const notificationThresholds = extractNotificationThresholdsFromDocs(config, rawCfgDoc?.data || {});
   const batch4SafetySwitches = extractBatch4SafetySwitchesFromDocs(config, rawCfgDoc?.data || {});
+  const companyBrandLogo = extractCompanyBrandLogoFromDocs(config, rawCfgDoc?.data || {});
   const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
   return jsonResponse({
     ok: true,
@@ -309,6 +443,8 @@ async function handleGetConfig(env, saToken, actor, fetcher, corsHeaders) {
       killSwitches,
       batch4SafetySwitches,
       notificationThresholds,
+      companyBrandLogo,
+      companyBrandLogoDataUrl: companyBrandLogo.logoDataUrl,
       liveAccessPolicy,
       separateCommissionToggleRemoved: true,
       vatIncludedInSalePrice: true
@@ -317,9 +453,107 @@ async function handleGetConfig(env, saToken, actor, fetcher, corsHeaders) {
     ...batch4SafetySwitches,
     batch4SafetySwitches,
     notificationThresholds,
+    companyBrandLogo,
+    companyBrandLogoDataUrl: companyBrandLogo.logoDataUrl,
     liveAccessPolicy,
     separateCommissionToggleRemoved: true,
     vatIncludedInSalePrice: true
+  }, 200, corsHeaders);
+}
+
+async function handleGetPublicBrandLogo(env, fetcher, corsHeaders) {
+  try {
+    const saToken = await getSaToken(env, fetcher);
+    const rawCfgDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+    const brandLogo = extractCompanyBrandLogoFromDocs({}, rawCfgDoc?.data || {});
+    return jsonResponse(
+      {
+        ok: true,
+        companyBrandLogo: {
+          logoDataUrl: brandLogo.logoDataUrl,
+          updatedAt: brandLogo.updatedAt
+        },
+        companyBrandLogoDataUrl: brandLogo.logoDataUrl
+      },
+      200,
+      { ...corsHeaders, 'Cache-Control': 'no-store' }
+    );
+  } catch (err) {
+    return jsonResponse(
+      { ok: false, error: err?.code || 'BRAND_LOGO_LOAD_ERROR', companyBrandLogoDataUrl: '' },
+      500,
+      corsHeaders
+    );
+  }
+}
+
+async function handleSaveCompanyBrandLogo(env, saToken, actor, body, fetcher, corsHeaders) {
+  const personaBlock = assertNotAnyPilotPersonaForConfigWrite(actor, corsHeaders);
+  if (personaBlock) return personaBlock;
+  if (!canManageCompanyBrandLogo(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'BRAND_LOGO_FORBIDDEN',
+        message: 'Chỉ Founder / Admin mới có quyền cập nhật hoặc khôi phục Logo Times Travel.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+  const rawInput = body?.reset === true ? '' : String(body?.logoDataUrl ?? body?.companyBrandLogoDataUrl ?? '');
+  const validation = validateCompanyBrandLogoDataUrl(rawInput);
+  if (!validation.ok) {
+    return jsonResponse(
+      { ok: false, error: validation.error, message: validation.message },
+      400,
+      corsHeaders
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const logoRecord = {
+    logoDataUrl: validation.logoDataUrl,
+    updatedAt: nowIso,
+    updatedBy: String(actor.email || '')
+  };
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    const cfgName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default');
+    const snapMap = await tx.batchGet([cfgName]);
+    const existing = snapMap.get(cfgName)?.data || {};
+
+    tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', {
+      ...existing,
+      companyBrandLogoDataUrl: validation.logoDataUrl,
+      companyBrandLogoUpdatedAt: nowIso,
+      companyBrandLogoUpdatedBy: String(actor.email || ''),
+      companyBrandLogo: logoRecord,
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_company_brand_logo',
+      entityType: 'system_config',
+      entityId: 'default',
+      dataEnv: existing.activeDataEnv === 'live' ? 'live' : 'pilot',
+      detail: {
+        cleared: !validation.logoDataUrl,
+        bytes: validation.bytes,
+        mimeType: validation.mimeType
+      }
+    });
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    companyBrandLogo: logoRecord,
+    companyBrandLogoDataUrl: validation.logoDataUrl,
+    message: validation.logoDataUrl
+      ? 'Đã lưu Logo thương hiệu Times Travel mới cho toàn bộ báo giá gửi khách.'
+      : 'Đã khôi phục Logo Times Travel mặc định.'
   }, 200, corsHeaders);
 }
 
@@ -3828,6 +4062,22 @@ async function handleResetPre2027TestData(env, saToken, actor, body, fetcher, co
   }, 200, corsHeaders);
 }
 
+export async function onRequestGet(context) {
+  const { request, env } = context || {};
+  const fetcher = context?.fetcher || fetch;
+  const origin = request?.headers?.get('Origin') || '';
+  if (origin && !isAllowedOrigin(origin, env)) {
+    return jsonResponse({ ok: false, error: 'ORIGIN_FORBIDDEN' }, 403);
+  }
+  const corsHeaders = buildCorsHeaders(origin);
+  const url = new URL(request.url);
+  const action = String(url.searchParams.get('action') || '').trim().toLowerCase();
+  if (action === 'get_public_brand_logo') {
+    return handleGetPublicBrandLogo(env, fetcher, corsHeaders);
+  }
+  return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -3844,6 +4094,11 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
   }
 
+  const action = String(body?.action || '').trim().toLowerCase();
+  if (action === 'get_public_brand_logo') {
+    return handleGetPublicBrandLogo(env, fetcher, corsHeaders);
+  }
+
   const auth = await resolveOpsActor(request, env, fetcher);
   if (!auth.ok) {
     const errHeaders = auth.clearCookieHeader
@@ -3852,13 +4107,15 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: auth.error, message: auth.message || auth.error }, auth.status, errHeaders);
   }
 
-  const action = String(body?.action || '').trim().toLowerCase();
   try {
     if (action === 'bootstrap') {
       return await handleBootstrap(env, auth.saToken, auth.actor, fetcher, corsHeaders);
     }
     if (action === 'get_config' || action === 'get') {
       return await handleGetConfig(env, auth.saToken, auth.actor, fetcher, corsHeaders);
+    }
+    if (action === 'save_company_brand_logo') {
+      return await handleSaveCompanyBrandLogo(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'save_system_config' || action === 'update' || action === 'update_config' || action === 'save_notification_thresholds' || action === 'update_notification_thresholds') {
       return await handleSaveSystemConfig(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
