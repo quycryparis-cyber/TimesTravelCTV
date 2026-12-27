@@ -1,6 +1,7 @@
-/* Times Travel CTV v6.9.4 — Wave 0 Single Source of Truth for Company Contact Links (T23-M15 + [15.1], T23-M17 + [17.1])
+/* Times Travel CTV v6.11.8 — Single Source of Truth for Company Contact Links & Normalized Staff Directory
  * Zero-DOM runtime dependency, Zero-Emoji, Zero-CDN, 0-KB Ops isolation safe.
  */
+import { normalizeDirectoryStaffList } from './StaffDirectoryRules.js';
 
 export const COMPANY_HOTLINE = Object.freeze({
   display: '0969.024.222',
@@ -126,4 +127,27 @@ export function buildZaloGroupsCompactMarkup(directory = null, { className = 'tt
 export function buildZaloOaLinkMarkup(directory = null, { className = 'action soft tt-zalo-oa-btn', label = COMPANY_ZALO_OA.label } = {}) {
   const oa = getCompanyZaloOa(directory);
   return `<a class="${escapeAttr(className)}" data-tt-zalo-oa="1" href="${escapeAttr(oa.url)}" target="_blank" rel="noopener noreferrer">${escapeAttr(label || oa.label)}</a>`;
+}
+
+/**
+ * Returns the canonical active public staff list normalized through StaffDirectoryRules
+ * (hides departed/paused staff, strips "thử việc", enforces verified phones/emails).
+ */
+export function getNormalizedDirectoryStaff(directory = null, options = {}) {
+  const rawStaff = Array.isArray(directory)
+    ? directory
+    : (Array.isArray(directory?.staff) ? directory.staff : []);
+  return normalizeDirectoryStaffList(rawStaff, {
+    includeInactive: false,
+    ensureVerifiedActiveStaff: true,
+    ...(options && typeof options === 'object' ? options : {})
+  });
+}
+
+/**
+ * Returns normalized active Sales contacts with valid email for Sales dropdown selectors.
+ */
+export function getVerifiedSalesContacts(directory = null) {
+  return getNormalizedDirectoryStaff(directory, { includeInactive: false, ensureVerifiedActiveStaff: true })
+    .filter((s) => Boolean(s.email) && s.groupKey === 'sales_product');
 }

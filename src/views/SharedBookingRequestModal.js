@@ -18,6 +18,11 @@ import {
   getCompanyZaloOa
 } from '../utils/CompanyContactsConfig.js';
 import {
+  isStaffActiveForPublicDirectory,
+  normalizeDirectoryEmail,
+  normalizeDirectoryStaffList
+} from '../utils/StaffDirectoryRules.js';
+import {
   CTV_OFFER_HELP_TEXT_MUC_E,
   LOYALTY_RULES_LINK_LABEL
 } from '../FirestoreCatalog.js';
@@ -207,70 +212,87 @@ function normalizePhoneDigits(raw) {
   return digits;
 }
 
+function isSalesEntryInactive(item) {
+  if (!item || typeof item !== 'object') return false;
+  if (item.active === false || item.departed === true) return true;
+  const st = String(item.status || '').trim().toUpperCase();
+  if (st === 'INACTIVE' || st === 'DEPARTED' || st === 'REVOKED' || st === 'LEFT' || st === 'PAUSED') return true;
+  if (!isStaffActiveForPublicDirectory(item)) return true;
+  return false;
+}
+
 function normalizeSalesList(activeSalesList, assignedSalesEmail = '', assignedSalesName = '') {
   const seen = new Set();
   const out = [];
-  const pushEntry = (item, isDefault = false) => {
-    if (!item) return;
-    if (typeof item === 'string') {
-      const email = normalizeBookingTextNfc(item).trim().toLowerCase();
-      if (!email || !email.includes('@') || seen.has(email)) return;
-      seen.add(email);
-      out.push({ email, name: email.split('@')[0], zaloPhone: '', phone: '', isDefault });
-      return;
-    }
-    if (typeof item !== 'object') return;
-    if (item.active === false || item.departed === true) return;
-    const st = String(item.status || '').trim().toUpperCase();
-    if (st === 'INACTIVE' || st === 'DEPARTED' || st === 'REVOKED' || st === 'LEFT') return;
-    const email = normalizeBookingTextNfc(item.email || item.salesEmail || '').trim().toLowerCase();
-    if (!email || !email.includes('@') || seen.has(email)) return;
-    seen.add(email);
-    const name = normalizeBookingTextNfc(item.name || item.displayName || item.salesName || email.split('@')[0]).trim();
-    const zaloPhone = normalizePhoneDigits(item.zaloPhone || item.zalo || item.phone || '');
-    out.push({
-      email,
-      name: name || email,
-      zaloPhone,
-      phone: normalizePhoneDigits(item.phone || item.zaloPhone || ''),
-      branchCode: normalizeBookingTextNfc(item.branchCode || '').trim(),
-      isDefault
-    });
-  };
-
   const normAssigned = normalizeBookingTextNfc(assignedSalesEmail || '').trim().toLowerCase();
   const rawList = Array.isArray(activeSalesList) ? activeSalesList : [];
   let assignedFoundActive = false;
 
+  const pushNormalized = (entry, isDefault = false) => {
+    const email = normalizeBookingTextNfc(entry.email || '').trim().toLowerCase();
+    if (!email || !email.includes('@') || seen.has(email)) return;
+    seen.add(email);
+    const name = normalizeBookingTextNfc(entry.name || email.split('@')[0]).trim() || email;
+    const zaloPhone = normalizePhoneDigits(entry.zaloPhone || entry.phoneRaw || entry.phone || '');
+    const phone = normalizePhoneDigits(entry.phoneRaw || entry.phone || entry.zaloPhone || '');
+    out.push({
+      email,
+      name,
+      role: entry.roleDisplay || entry.role || '',
+      zaloPhone,
+      phone,
+      branchCode: normalizeBookingTextNfc(entry.branchCode || '').trim(),
+      isDefault
+    });
+  };
+
   for (const s of rawList) {
-    const sEmail = typeof s === 'string'
-      ? s.trim().toLowerCase()
-      : String(s?.email || s?.salesEmail || '').trim().toLowerCase();
-    const isMatch = Boolean(normAssigned && sEmail === normAssigned);
-    if (isMatch) {
-      const inactive = typeof s === 'object' && (
-        s.active === false
-        || s.departed === true
-        || ['INACTIVE', 'DEPARTED', 'REVOKED', 'LEFT'].includes(String(s.status || '').trim().toUpperCase())
-      );
-      if (!inactive) assignedFoundActive = true;
+    if (!s) continue;
+    if (typeof s === 'string') {
+      const email = normalizeBookingTextNfc(s).trim().toLowerCase();
+      if (!email || !email.includes('@')) continue;
+      const isMatch = Boolean(normAssigned && email === normAssigned);
+      if (isMatch) assignedFoundActive = true;
+      pushNormalized({ email, name: email.split('@')[0], zaloPhone: '', phone: '', branchCode: '' }, isMatch);
+      continue;
     }
-    pushEntry(s, isMatch);
+    if (typeof s !== 'object') continue;
+    if (isSalesEntryInactive(s)) continue;
+    const rawEmail = normalizeBookingTextNfc(s.email || s.salesEmail || '').trim().toLowerCase();
+    const candidate = {
+      ...s,
+      name: s.name || s.displayName || s.salesName || (rawEmail ? rawEmail.split('@')[0] : ''),
+      email: rawEmail,
+      phone: s.phone || s.zaloPhone || s.zalo || '',
+      zaloPhone: s.zaloPhone || s.zalo || s.phone || ''
+    };
+    const [norm] = normalizeDirectoryStaffList([candidate], {
+      includeInactive: false,
+      ensureVerifiedActiveStaff: false
+    });
+    if (!norm) continue;
+    const finalEmail = norm.email || rawEmail;
+    if (!finalEmail || !finalEmail.includes('@')) continue;
+    const isMatch = Boolean(normAssigned && (finalEmail === normAssigned || rawEmail === normAssigned));
+    if (isMatch) assignedFoundActive = true;
+    pushNormalized({ ...norm, email: finalEmail }, isMatch);
   }
 
   if (normAssigned && normAssigned.includes('@') && !seen.has(normAssigned)) {
-    // Only inject assignedSalesEmail if it was not explicitly excluded as inactive in activeSalesList
     const explicitlyInactive = rawList.some((s) => {
       if (!s || typeof s !== 'object') return false;
       const e = String(s.email || s.salesEmail || '').trim().toLowerCase();
       if (e !== normAssigned) return false;
-      const st = String(s.status || '').trim().toUpperCase();
-      return s.active === false || s.departed === true || ['INACTIVE', 'DEPARTED', 'REVOKED', 'LEFT'].includes(st);
+      return isSalesEntryInactive(s);
     });
-    if (!explicitlyInactive) {
+    const assignedNameCandidate = normalizeBookingTextNfc(assignedSalesName || normAssigned.split('@')[0]).trim() || normAssigned;
+    const assignedAllowed = !explicitlyInactive && isStaffActiveForPublicDirectory({ name: assignedNameCandidate, email: normAssigned });
+    if (assignedAllowed) {
+      const verifiedEmail = normalizeDirectoryEmail(normAssigned, '');
       out.unshift({
-        email: normAssigned,
-        name: normalizeBookingTextNfc(assignedSalesName || normAssigned.split('@')[0]).trim() || normAssigned,
+        email: verifiedEmail || normAssigned,
+        name: assignedNameCandidate,
+        role: '',
         zaloPhone: '',
         phone: '',
         branchCode: '',
@@ -282,7 +304,7 @@ function normalizeSalesList(activeSalesList, assignedSalesEmail = '', assignedSa
 
   return {
     sales: out,
-    defaultSelectedEmail: assignedFoundActive ? normAssigned : (out[0]?.email || ADMIN_QUEUE_VALUE),
+    defaultSelectedEmail: assignedFoundActive ? (out.find((x) => x.isDefault)?.email || normAssigned) : (out[0]?.email || ADMIN_QUEUE_VALUE),
     hasAssignedActiveSales: assignedFoundActive
   };
 }

@@ -1,6 +1,7 @@
 /* TimesTravelCTV v3.0 | Thiết kế giao diện, Soạn bài Landtour/Tour, Duyệt CTV & Đơn hàng, Kết nối mọi AI & Email, và Phân quyền Nhân sự (5 vai trò / 10 quyền).
  * Chuẩn giao diện chữ thuần — 0 icon emoji. */
 import { normalizeMediaUrl, SUPER_ADMIN_EMAIL, STAFF_ROLES, STAFF_ROLE_LABELS, ADMIN_PERMISSIONS, DEFAULT_THEME, DEFAULT_INCENTIVES, defaultAdminPermissions, defaultPermsForRole, DEFAULT_COMPANY_DIRECTORY, getPortalStaffDirectoryV68 } from '../FirestoreCatalog.js';
+import { isStaffActiveForPublicDirectory, normalizeDirectoryStaffList } from '../utils/StaffDirectoryRules.js';
 import { renderLandtourEditor } from './LandtourEditor.js';
 import { compressAndUploadMedia } from '../utils/MediaUploader.js';
 import { mountHotelSearchPicker } from '../utils/HotelSearchPicker.js';
@@ -1738,8 +1739,9 @@ export function renderDesignStudio(container, ctx) {
       return box;
     }
 
-    // Build staff email set & Sales choices
-    const dirStaff = getPortalStaffDirectoryV68(ctx.siteContent?.directory?.staff || DEFAULT_COMPANY_DIRECTORY.staff);
+    // Build staff email set & Sales choices (normalized via StaffDirectoryRules to exclude departed/paused & "thử việc")
+    const rawDirStaff = getPortalStaffDirectoryV68(ctx.siteContent?.directory?.staff || DEFAULT_COMPANY_DIRECTORY.staff);
+    const dirStaff = normalizeDirectoryStaffList(rawDirStaff, { includeInactive: false, ensureVerifiedActiveStaff: true });
     const staffEmailsSet = new Set([SUPER_ADMIN_EMAIL.toLowerCase()]);
     for (const s of dirStaff) {
       if (s.email) staffEmailsSet.add(String(s.email).trim().toLowerCase());
@@ -1751,12 +1753,12 @@ export function renderDesignStudio(container, ctx) {
     const salesChoicesMap = new Map();
     salesChoicesMap.set(SUPER_ADMIN_EMAIL, { email: SUPER_ADMIN_EMAIL, name: 'Quản trị viên tối cao (' + SUPER_ADMIN_EMAIL + ')' });
     for (const s of dirStaff) {
-      if (s.email && s.portalGroupKey === 'sales' && !salesChoicesMap.has(s.email)) {
-        salesChoicesMap.set(s.email, { email: s.email, name: `${s.name}${s.staffCode ? ' [' + s.staffCode + ']' : ''} · ${s.role || 'Sales'}` });
+      if (s.email && (s.portalGroupKey === 'sales' || s.groupKey === 'sales_product') && !salesChoicesMap.has(s.email)) {
+        salesChoicesMap.set(s.email, { email: s.email, name: `${s.name}${s.staffCode ? ' [' + s.staffCode + ']' : ''} · ${s.roleDisplay || s.role || 'Sales'}` });
       }
     }
     for (const a of (state.adminsList || [])) {
-      if (a.email && !salesChoicesMap.has(a.email)) {
+      if (a.email && isStaffActiveForPublicDirectory(a) && !salesChoicesMap.has(a.email)) {
         salesChoicesMap.set(a.email, { email: a.email, name: `${a.name || a.email} · ${STAFF_ROLE_LABELS[a.staffRole] || 'Sales'}` });
       }
     }

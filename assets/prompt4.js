@@ -2,7 +2,9 @@ import {AREAS,catalogView,suggestCatalog,publicId,validConfig,PortalSource,publi
 import {DemoSource} from '../src/PortalDemo.js';
 import * as pricing from '../src/PricingEngine.js';
 import {bindTableImageButton} from '../src/TableImageExporter.js';
-import {FirestoreCatalog,DEFAULT_COMPANY_DIRECTORY,DEFAULT_THEME,DEFAULT_TICKETS,DEFAULT_INCENTIVES,ADMIN_PERMISSIONS,STAFF_ROLE_LABELS,getPortalStaffDirectoryV68,resolveCtvTier,DEFAULT_LOYALTY_CONFIG,normalizeMediaUrl,canUnlockCtvVault,canManageVoucherCatalog,normalizeVoucherCatalogConfig} from '../src/FirestoreCatalog.js';
+import {FirestoreCatalog,DEFAULT_COMPANY_DIRECTORY,DEFAULT_THEME,DEFAULT_TICKETS,DEFAULT_INCENTIVES,ADMIN_PERMISSIONS,STAFF_ROLE_LABELS,resolveCtvTier,DEFAULT_LOYALTY_CONFIG,normalizeMediaUrl,canUnlockCtvVault,canManageVoucherCatalog,normalizeVoucherCatalogConfig} from '../src/FirestoreCatalog.js';
+import {renderSharedDirectoryList} from '../src/utils/DirectoryComponent.js';
+import {normalizeDirectoryStaffList} from '../src/utils/StaffDirectoryRules.js';
 import {createBenchmarkHub} from '../src/views/BenchmarkHub.js';
 import {renderDesignStudio} from '../src/views/DesignStudio.js';
 import {openAiPhotoModal} from '../src/views/AiPhotoHelper.js';
@@ -346,6 +348,29 @@ const canManagePhotos=()=>Boolean(
   ||(fbUserState.staffRole==='product_staff'&&(fbUserState.permissions?.design_media||fbUserState.permissions?.edit_hotel_sync))
  )
 );
+const canViewStaffAllotment=()=>{
+ if(!isEffectiveAdminSession())return false;
+ const r=String(fbUserState.staffRole||'').trim().toLowerCase();
+ return Boolean(
+  fbUserState.isSuperAdmin
+  ||fbUserState.isAdmin
+  ||fbUserState.isStaff
+  ||['founder','super_admin','admin','director','manager','team_lead','product','product_staff','ops_product','sales','ops_sales','sale','ops','operator','ops_operator','accountant','cskh'].includes(r)
+  ||fbUserState.permissions?.inventory_flights
+  ||fbUserState.permissions?.design_media
+  ||fbUserState.permissions?.edit_hotel_sync
+  ||fbUserState.permissions?.ops_access
+  ||fbUserState.permissions?.ops_orders
+ );
+};
+const canManageAllotmentVisibility=()=>{
+ if(!isEffectiveAdminSession())return false;
+ if(fbUserState.isSuperAdmin)return true;
+ const r=String(fbUserState.staffRole||'').trim().toLowerCase();
+ if(['founder','super_admin','admin','product','product_staff','ops_product'].includes(r))return true;
+ if(fbUserState.isAdmin&&!['sales','ops_sales','sale','ctv','accountant','manager','team_lead','director'].includes(r)&&fbUserState.permissions?.inventory_flights)return true;
+ return false;
+};
 const canOpenOpsWorkspace=()=>Boolean(
  isEffectiveAdminSession()
  &&(
@@ -731,7 +756,7 @@ function applyDesignHeader(){
  if($('tt-cs-flight')&&dir.flightWeb)$('tt-cs-flight').href=dir.flightWeb;
  if($('tt-cs-zalo')&&dir.zaloGroup)$('tt-cs-zalo').href=dir.zaloGroup;
  if($('tt-cs-offices')&&Array.isArray(dir.offices)&&dir.offices.length)$('tt-cs-offices').textContent=dir.offices.map(o=>o.city).join(' · ');
- const staffCount7=getPortalStaffDirectoryV68(dir.staff||DEFAULT_COMPANY_DIRECTORY.staff).length;
+ const staffCount7=normalizeDirectoryStaffList(dir.staff||DEFAULT_COMPANY_DIRECTORY.staff,{includeInactive:false,ensureVerifiedActiveStaff:true}).length;
  const isV6105Strip=$('tt-company-strip')?.getAttribute?.('data-tt-strip-layout')==='v6105';
  if($('tt-cs-dir-open'))$('tt-cs-dir-open').textContent=isV6105Strip?`Liên hệ (${staffCount7})`:`Danh sách liên hệ (${staffCount7})`;
  if($('tt-contacts-open'))$('tt-contacts-open').textContent=`Danh sách liên hệ (${staffCount7})`;
@@ -1384,11 +1409,20 @@ function renderContactList(filter=''){
  const dir=siteContent?.directory||DEFAULT_COMPANY_DIRECTORY;
  const q=normalize(filter);
  const isAdminSortMode=canEditDirectory()&&!q;
- const staff=getPortalStaffDirectoryV68(dir.staff||DEFAULT_COMPANY_DIRECTORY.staff).filter(s=>!q||normalize([s.name,s.role,s.phone,s.email,s.staffCode,s.portalGroupLabel].filter(Boolean).join(' ')).includes(q));
+ const rawStaff=Array.isArray(dir.staff)&&dir.staff.length?dir.staff:DEFAULT_COMPANY_DIRECTORY.staff;
+ const orderedSource=[...rawStaff].sort((a,b)=>{
+  const sa=Number.isFinite(Number(a?.sortOrder))?Number(a.sortOrder):Number.MAX_SAFE_INTEGER;
+  const sb=Number.isFinite(Number(b?.sortOrder))?Number(b.sortOrder):Number.MAX_SAFE_INTEGER;
+  if(sa!==sb)return sa-sb;
+  const ta=Number.isFinite(Number(a?.stt))?Number(a.stt):Number.MAX_SAFE_INTEGER;
+  const tb=Number.isFinite(Number(b?.stt))?Number(b.stt):Number.MAX_SAFE_INTEGER;
+  return ta-tb;
+ });
+ const sanitizedStaff=orderedSource.map(s=>s&&typeof s==='object'?{...s,role:formatPublicStaffTitle(s.role||s.title||'',s.staffRole||s.portalGroupKey||'')}:s);
  box.replaceChildren();
  if(isAdminSortMode){
   const adminBar=node('div',undefined,'tt-contact-admin-bar');
-  adminBar.append(node('span','Chế độ Admin: Kéo thả để sắp xếp & Lưu thứ tự'));
+  adminBar.append(node('span','Chế độ Admin: Kéo thả hoặc bấm mũi tên để sắp xếp & Lưu thứ tự'));
   const statusEl=node('span','','p4note');
   const saveOrderBtn=button('Lưu thứ tự danh bạ',async()=>{
    saveOrderBtn.disabled=true;
@@ -1402,7 +1436,7 @@ function renderContactList(filter=''){
       if(key)orderMap.set(key,idx+1);
      });
     }
-    const nextStaff=(dir.staff||[]).map(s=>{
+    const nextStaff=rawStaff.map(s=>{
      const key=staffIdentityKey(s);
      return orderMap.has(key)?{...s,sortOrder:orderMap.get(key)}:{...s};
     });
@@ -1420,51 +1454,58 @@ function renderContactList(filter=''){
   adminBar.append(saveOrderBtn,statusEl);
   box.append(adminBar);
  }
- if(!staff.length){box.append(node('p','Không tìm thấy nhân sự phù hợp.','p4note'));return;}
- let lastGroupKey='',curGroupBox=null;
- for(const s of staff){
-  const gKey=s.portalGroupKey||'back_office';
-  const gLabel=s.portalGroupLabel||'Back Office';
-  if(gKey!==lastGroupKey){
-   lastGroupKey=gKey;
-   box.append(node('div',gLabel,'tt-contact-group-title'+(gKey==='back_office'?' backoffice':'')));
-   curGroupBox=node('div',undefined,'tt-contact-group-list');
-   curGroupBox.dataset.groupKey=gKey;
-   box.append(curGroupBox);
-  }
-  const row=node('div',undefined,'tt-contact-row');
-  row.dataset.staffKey=staffIdentityKey(s);
-  if(isAdminSortMode){
-   const handle=node('button','⋮⋮','tt-drag-handle');
-   handle.type='button';
-   handle.setAttribute('aria-label','Kéo để sắp xếp');
-   row.append(handle);
-  }
-  const info=node('div',undefined,'tt-contact-info');
-  const publicRole=formatPublicStaffTitle(s.role||s.title||'',s.staffRole||s.portalGroupKey||'');
-  const nameLine=s.name+(publicRole?' – '+publicRole:'')+(s.staffCode?' · Mã: '+s.staffCode:'');
-  const metaLine=[s.phone,s.email].filter(Boolean).join(' · ');
-  info.append(node('strong',nameLine),node('small',metaLine||'Đang cập nhật liên hệ'));
-  const acts=node('div',undefined,'tt-contact-acts');
-  const zaloNum=String(s.zaloPhone||s.phone||'').replace(/[^\d]/g,'');
-  if(zaloNum){
-   const zaloBtn=button('Chat Zalo',async()=>{
+ const listHost=node('div',undefined,'tt-dir-host');
+ box.append(listHost);
+ const moveStaffByDelta=(person,delta)=>{
+  if(!canEditDirectory()||!person)return;
+  const activeList=normalizeDirectoryStaffList(sanitizedStaff,{includeInactive:false,ensureVerifiedActiveStaff:true});
+  const grpMembers=activeList.filter(m=>m.groupKey===person.groupKey);
+  const curIdx=grpMembers.findIndex(m=>m.nameKey===person.nameKey);
+  const targetIdx=curIdx+delta;
+  if(curIdx<0||targetIdx<0||targetIdx>=grpMembers.length)return;
+  const reordered=[...grpMembers];
+  const [moved]=reordered.splice(curIdx,1);
+  reordered.splice(targetIdx,0,moved);
+  const rankByKey=new Map(reordered.map((m,i)=>[m.nameKey,i+1]));
+  const nextStaff=rawStaff.map(s=>{
+   const normOne=normalizeDirectoryStaffList([s],{includeInactive:true,ensureVerifiedActiveStaff:false})[0];
+   const r=normOne?rankByKey.get(normOne.nameKey):undefined;
+   return r!==undefined?{...s,sortOrder:r}:{...s};
+  });
+  siteContent={...siteContent,directory:{...dir,staff:nextStaff}};
+  renderContactList(filter);
+ };
+ const rendered=renderSharedDirectoryList({
+  container:listHost,
+  staffList:sanitizedStaff,
+  query:filter,
+  canReorder:isAdminSortMode,
+  onMove:isAdminSortMode?moveStaffByDelta:null,
+  onSelectContact:(person,action)=>{
+   if(action==='zalo'){
     const msg=$('tt-contact-msg')?.value||'';
-    if(msg)await copy(msg);
-    window.open('https://zalo.me/'+zaloNum,'_blank','noopener');
-   },'action p4primary tt-zalo-btn');
-   const callLink=node('a','Gọi','action soft tt-call-btn');
-   callLink.href='tel:'+zaloNum;
-   acts.append(zaloBtn,callLink);
+    if(msg)copy(msg);
+   }
+  },
+  doc:document
+ });
+ if(isAdminSortMode&&rendered.items.length){
+  const byName=new Map(rendered.items.map(p=>[p.name,p]));
+  for(const grpEl of listHost.querySelectorAll('.tt-dir-list')){
+   grpEl.classList.add('tt-contact-group-list');
+   for(const row of grpEl.querySelectorAll('.tt-contact-row')){
+    const hit=byName.get(row.getAttribute('data-dir-name')||'');
+    if(hit)row.dataset.staffKey=staffIdentityKey(hit);
+    const handle=node('button','⋮⋮','tt-drag-handle');
+    handle.type='button';
+    handle.setAttribute('aria-label','Kéo để sắp xếp');
+    row.prepend(handle);
+   }
   }
-  row.append(info,acts);
-  (curGroupBox||box).append(row);
- }
- if(isAdminSortMode){
   import('./vendor/editor/sortable.esm.js').then(mod=>{
    const SortableCls=mod?.Sortable||mod?.default;
    if(!SortableCls)return;
-   for(const grpEl of box.querySelectorAll('.tt-contact-group-list')){
+   for(const grpEl of listHost.querySelectorAll('.tt-contact-group-list')){
     contactSortableInstances.push(SortableCls.create(grpEl,{
      handle:'.tt-drag-handle',
      animation:150,
@@ -1815,7 +1856,7 @@ async function loadSiteContentNow({force=false}={}){
         fsClient.fetchAllotmentSyncStatus().catch(()=>null),
         fsClient.fetchAllotmentVisibilityMap().catch(()=>({}))
        ]);
-    const isStaff=canManagePhotos();
+    const isStaff=canViewStaffAllotment();
     const liveAllotCount=isStaff
      ? Math.max(0,Number(alSync?.fundCount||0))
      : Object.values(alVis||{}).filter(v=>v&&v.ctvVisible===true).length;
@@ -3382,8 +3423,8 @@ function ensureBenchmarkHubInstance(){
   canEditHotel:()=>canEditHotel(),
   canManagePhotos:()=>canManagePhotos(),
   canManageVoucherCatalog:()=>isEffectiveAdminSession()&&canManageVoucherCatalog(fbUserState),
-  canViewPilotAllotment:()=>canManagePhotos(),
-  canManageAllotmentVisibility:()=>Boolean(isEffectiveAdminSession()&&(fbUserState.isSuperAdmin||(fbUserState.isAdmin&&fbUserState.permissions?.inventory_flights))),
+  canViewPilotAllotment:()=>canViewStaffAllotment(),
+  canManageAllotmentVisibility:()=>canManageAllotmentVisibility(),
   onSaveVoucherCatalog:async(cfg)=>{
    const tok=await fbUserState.getToken();
    if(!tok)throw Error('Vui lòng đăng nhập lại bằng tài khoản được cấp quyền chỉnh danh mục Commit / Voucher.');
@@ -3401,7 +3442,7 @@ function ensureBenchmarkHubInstance(){
    }
   },
   loadAllotmentHub:async()=>{
-   const isStaff=canManagePhotos();
+   const isStaff=canViewStaffAllotment();
    const [syncStatus,visibility]=await Promise.all([
     fsClient.fetchAllotmentSyncStatus(),
     fsClient.fetchAllotmentVisibilityMap()
@@ -3415,10 +3456,68 @@ function ensureBenchmarkHubInstance(){
    }
    return {syncStatus,visibility,funds};
   },
+  onUpdateAllotmentConfig:async(fundOrPayload,patch=null,ctvSafeDoc=null)=>{
+   const tok=await fbUserState.getToken();
+   if(!tok)throw Error('Vui lòng đăng nhập lại bằng tài khoản Founder hoặc Phòng Sản phẩm.');
+   const base=fundOrPayload&&typeof fundOrPayload==='object'?fundOrPayload:{};
+   const extra=patch&&typeof patch==='object'?patch:{};
+   const payload={
+    fundId:String(extra.fundId||base.fundId||'').trim(),
+    hotelId:String(extra.hotelId||base.hotelId||'').trim(),
+    hotelName:String(extra.hotelName||base.hotelName||'').trim(),
+    fundName:String(extra.fundName||base.fundName||base.hotelName||base.fundId||'').trim(),
+    ...(extra.ctvVisible!==undefined?{ctvVisible:Boolean(extra.ctvVisible)}:(base.ctvVisible!==undefined&&!patch?{ctvVisible:Boolean(base.ctvVisible)}:{})),
+    ...(extra.occasionLabel!==undefined?{occasionLabel:extra.occasionLabel}:(base.occasionLabel!==undefined&&!patch?{occasionLabel:base.occasionLabel}:{})),
+    ...(extra.ctvNote!==undefined?{ctvNote:extra.ctvNote}:(base.ctvNote!==undefined&&!patch?{ctvNote:base.ctvNote}:{})),
+    ...(extra.internalNote!==undefined?{internalNote:extra.internalNote}:(base.internalNote!==undefined&&!patch?{internalNote:base.internalNote}:{})),
+    ...(ctvSafeDoc?{ctvSafeDoc}:(extra.ctvSafeDoc?{ctvSafeDoc:extra.ctvSafeDoc}:(base.ctvSafeDoc?{ctvSafeDoc:base.ctvSafeDoc}:{})))
+   };
+   const res=await fsClient.syncCatalogWriteback('update_allotment_visibility',payload,tok);
+   if(!res||res.ok===false){
+    const err=Error(res?.message||res?.error||'ALLOTMENT_VISIBILITY_UPDATE_FAILED');
+    err.status=res?.status||0;
+    err.code=res?.error||'';
+    throw err;
+   }
+   return res;
+  },
   onToggleAllotmentCtvVisibility:async(fundDoc,nextVisible,ctvSafeDoc)=>{
    const tok=await fbUserState.getToken();
-   if(!tok)throw Error('Cần đăng nhập Quản trị viên.');
-   return fsClient.setAllotmentCtvVisibility(fundDoc,nextVisible,ctvSafeDoc,tok,fbUserState.email||'');
+   if(!tok)throw Error('Vui lòng đăng nhập lại bằng tài khoản Founder hoặc Phòng Sản phẩm.');
+   const payload={
+    fundId:String(fundDoc?.fundId||'').trim(),
+    hotelId:String(fundDoc?.hotelId||'').trim(),
+    hotelName:String(fundDoc?.hotelName||'').trim(),
+    fundName:String(fundDoc?.fundName||fundDoc?.hotelName||fundDoc?.fundId||'').trim(),
+    ctvVisible:Boolean(nextVisible),
+    ...(ctvSafeDoc?{ctvSafeDoc}:{})
+   };
+   const res=await fsClient.syncCatalogWriteback('update_allotment_visibility',payload,tok);
+   if(!res||res.ok===false){
+    const err=Error(res?.message||res?.error||'ALLOTMENT_VISIBILITY_UPDATE_FAILED');
+    err.status=res?.status||0;
+    err.code=res?.error||'';
+    throw err;
+   }
+   return res;
+  },
+  onSaveAllotmentNotes:async(fundId,notes={},fundDoc=null)=>{
+   const tok=await fbUserState.getToken();
+   if(!tok)throw Error('Vui lòng đăng nhập để lưu ghi chú quỹ phòng.');
+   const payload={
+    fundId:String(fundId||fundDoc?.fundId||'').trim(),
+    hotelId:String(fundDoc?.hotelId||notes?.hotelId||'').trim(),
+    hotelName:String(fundDoc?.hotelName||notes?.hotelName||'').trim(),
+    ...(notes&&typeof notes==='object'?{internalNote:notes.internalNote,ctvNote:notes.ctvNote}:{})
+   };
+   const res=await fsClient.syncCatalogWriteback('update_allotment_notes',payload,tok);
+   if(!res||res.ok===false){
+    const err=Error(res?.message||res?.error||'ALLOTMENT_NOTES_UPDATE_FAILED');
+    err.status=res?.status||0;
+    err.code=res?.error||'';
+    throw err;
+   }
+   return res;
   },
   loadPilotAllotment:async id=>{
    if(!fbUserState.logged)return null;
