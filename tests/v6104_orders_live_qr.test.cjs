@@ -719,11 +719,11 @@ test('v6.10.4 [6/6] Invariant preservation: Mobile cards & Desktop table structu
   assert.equal(cancCard.classList.contains('is-cancel-approved'), true);
   assert.equal(cancCard.querySelector('[data-cancel-badge="cancelled"]').textContent.trim(), 'ĐÃ HỦY');
 
-  // Desktop compact table preserves exact 10 columns for NV005 General Accountant
+  // Desktop compact table uses approved T29-M04 M04-02 7-column (1316px) layout for NV005 General Accountant
   const deskHeaders = Array.from(host.querySelectorAll('table.tt-ol-table-compact thead th')).map((th) => th.textContent.trim());
-  assert.equal(deskHeaders.length, 10);
+  assert.equal(deskHeaders.length, 7);
   assert.equal(deskHeaders[0], 'Mã đơn / Dịch vụ');
-  assert.equal(deskHeaders[9], 'Trạng thái / Thao tác');
+  assert.equal(deskHeaders[6], 'Duyệt hoa hồng');
 
   handle.destroy();
   resetOpsOrderListState();
