@@ -120,6 +120,23 @@ import {
   recomputeOrderPaymentSchedulesFifo,
   buildAutoPcVoucherDoc
 } from '../_lib/debitAutoPcEngine.js';
+import {
+  AGKK_DEFAULT_SHEET_ID,
+  AGKK_SUPPLIERS,
+  AGKK_TX_TYPES,
+  normalizeAgKkSupplierCode,
+  getAgKkSupplierMeta,
+  normalizeAgKkPeriod,
+  evaluateAgKkBankVerificationGate,
+  parseAgKkSheetSnapshot,
+  validateAgKkOpeningBalanceUniqueness,
+  validateAgKkTransactionInput,
+  computeAgKkLedgerSummary,
+  deduplicateAgKkSupplierReportRows,
+  reconcileAgKkOrdersWithReport,
+  buildAgKkSheetBatchUpdate,
+  assertAgKkBatchUpdateSafety
+} from '../_lib/agKkFundEngine.js';
 
 const MAX_IMPORT_TX_PER_CALL = 100;
 const MAX_RECONCILE_ROWS_PER_CALL = 10;
@@ -8023,6 +8040,728 @@ async function handleSaveOpeningBalances2027(env, saToken, actor, config, body, 
   }, 200, corsHeaders);
 }
 
+/* ============================================================================
+ * v6.11.12 (Thẻ 29 Đợt 2 — #5 [T29-M05]): Quỹ & Đối soát NCC AG / KK
+ * 4 Actions:
+ *   - get_agkk_fund_ledger
+ *   - submit_agkk_transaction
+ *   - import_agkk_supplier_report
+ *   - reconcile_agkk_sheet
+ * ============================================================================ */
+
+const AGKK_ALL_ACTIONS = new Set([
+  'get_agkk_fund_ledger',
+  'submit_agkk_transaction',
+  'import_agkk_supplier_report',
+  'reconcile_agkk_sheet'
+]);
+
+const AGKK_WRITE_ACTIONS = new Set([
+  'submit_agkk_transaction',
+  'import_agkk_supplier_report',
+  'reconcile_agkk_sheet'
+]);
+
+function canActorReadAgKkFund(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isCtv === true) return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona === 'sales' || persona === 'ctv' || persona === 'accountant_tax' || persona === 'accountant_payment') {
+    return false;
+  }
+  const role = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
+  if (role === 'sales' || role === 'ctv') return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.TAX || subrole === ACCOUNTING_SUBROLES.PAYMENT) return false;
+  return Boolean(
+    canReconcile(actor)
+    || canActorActAsFounder(actor)
+    || actor.isFounderViewer === true
+    || actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
+    || actor.isSuperAdmin === true
+  );
+}
+
+function canActorWriteAgKkFund(actor) {
+  if (!canActorReadAgKkFund(actor)) return false;
+  if (isPilotPersonaReadOnly(actor) || actor.isPersonaReadOnly === true) return false;
+  if (actor.readOnly === true || actor.isReadOnly === true || actor.isReadOnlyViewer === true) return false;
+  if (actor.permissions?.agkk_read_only === true || actor.permissions?.readOnly === true) return false;
+  if (actor.isCeo === true) return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (role === 'viewer' || role === 'read_only' || role === 'founder_viewer') return false;
+  return Boolean(canActorMutateVouchers(actor) || canActorActAsFounder(actor));
+}
+
+function resolveAgKkSheetId(env = {}, config = {}, requestedSheetId = '') {
+  const explicit = sanitizeOpsText(requestedSheetId || '', 128);
+  const envConfigured = resolveReconcile2027SheetId(env, config);
+  const chosen = explicit || envConfigured || AGKK_DEFAULT_SHEET_ID;
+  return assertNotForbiddenTemplateSheet(chosen, env);
+}
+
+async function loadAgKkLedgerDocs(env, saToken, targetEnv, supplierCode, fetcher) {
+  const listRes = await fsListCollection(env, saToken, OPS_COLLECTIONS.AGKK_LEDGER, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] }));
+  const allDocs = Array.isArray(listRes?.docs) ? listRes.docs : (Array.isArray(listRes) ? listRes : []);
+  const transactions = [];
+  const reportsByPeriod = new Map();
+  for (const doc of (Array.isArray(allDocs) ? allDocs : [])) {
+    const d = doc?.data && typeof doc.data === 'object' ? doc.data : null;
+    if (!d) continue;
+    const docEnv = String(d.dataEnv || 'pilot').trim().toLowerCase() === 'live' ? 'live' : 'pilot';
+    if (docEnv !== targetEnv) continue;
+    if (normalizeAgKkSupplierCode(d.supplierCode) !== supplierCode) continue;
+    if (d.recordType === 'supplier_report') {
+      const per = normalizeAgKkPeriod(d.period || '');
+      reportsByPeriod.set(per, { ...d, id: doc.id });
+    } else if (d.recordType === 'tx' || d.txType) {
+      transactions.push({ ...d, id: doc.id });
+    }
+  }
+  return { transactions, reportsByPeriod };
+}
+
+async function loadAgKkBankProfile(env, saToken, targetEnv, supplierCode, fetcher) {
+  const candidates = [
+    `SUPFUND_${targetEnv}_${supplierCode}`,
+    `SUPFUND__${targetEnv}__${supplierCode}`,
+    `AGKK_BANK__${targetEnv}__${supplierCode}`
+  ];
+  for (const docId of candidates) {
+    const doc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.FUND_LEDGERS, docId, fetcher).catch(() => null);
+    if (doc?.data && typeof doc.data === 'object') return doc.data;
+  }
+  return null;
+}
+
+async function fetchAgKkSheetRows(env, sheetId, tabName, fetcher) {
+  if (!String(env?.FB_SA_CLIENT_EMAIL || '').trim() || !String(env?.FB_SA_PRIVATE_KEY || '').trim()) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'MISSING_SA_CREDENTIALS',
+      message: 'Chua cau hinh FB_SA_CLIENT_EMAIL / FB_SA_PRIVATE_KEY cho Google Sheets API.'
+    };
+  }
+  const sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+  const range = encodeURIComponent(`'${tabName}'!A1:M250`);
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${range}`;
+  const res = await fetcher(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${sheetsToken}` }
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    return {
+      ok: false,
+      status: res.status >= 400 && res.status < 500 ? res.status : 502,
+      error: 'SHEETS_API_READ_FAILED',
+      message: `Khong the doc tab ${tabName} tu Google Sheet.`,
+      detail: detail.slice(0, 300)
+    };
+  }
+  const data = await res.json().catch(() => ({}));
+  return {
+    ok: true,
+    rows: Array.isArray(data?.values) ? data.values : []
+  };
+}
+
+async function handleGetAgKkFundLedger(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const supplierCode = normalizeAgKkSupplierCode(body?.supplierCode || body?.supplier || 'AG');
+  if (!supplierCode) {
+    return jsonResponse({ ok: false, error: 'INVALID_AGKK_SUPPLIER', message: 'Mã NCC quỹ tiền chỉ hỗ trợ AG hoặc KK.' }, 400, corsHeaders);
+  }
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const period = normalizeAgKkPeriod(body?.period || body?.month || '');
+  const sheetId = resolveAgKkSheetId(env, config, body?.sheetId || '');
+  const supplierMeta = getAgKkSupplierMeta(supplierCode, sheetId);
+
+  const [{ transactions, reportsByPeriod }, bankProfile] = await Promise.all([
+    loadAgKkLedgerDocs(env, saToken, targetEnv, supplierCode, fetcher),
+    loadAgKkBankProfile(env, saToken, targetEnv, supplierCode, fetcher)
+  ]);
+
+  let sheetA4Text = sanitizeOpsText(body?.sheetA4Text || '', 240);
+  let sheetSnapshot = null;
+  if (Array.isArray(body?.sheetRows) || Array.isArray(body?.sheetSnapshotRows)) {
+    sheetSnapshot = parseAgKkSheetSnapshot(body.sheetRows || body.sheetSnapshotRows, { supplierCode });
+    if (!sheetA4Text) sheetA4Text = sheetSnapshot.a4Text;
+  } else if (body?.readSheet === true) {
+    const fetched = await fetchAgKkSheetRows(env, sheetId, supplierMeta.tabName, fetcher);
+    if (fetched.ok) {
+      sheetSnapshot = parseAgKkSheetSnapshot(fetched.rows, { supplierCode });
+      if (!sheetA4Text) sheetA4Text = sheetSnapshot.a4Text;
+    }
+  }
+
+  if (sheetSnapshot?.duplicateOpeningBalance) {
+    return jsonResponse({
+      ok: false,
+      error: 'DUPLICATE_OPENING_BALANCE_ROW',
+      code: 'DUPLICATE_OPENING_BALANCE_ROW',
+      supplierCode,
+      openingBalanceRowCount: sheetSnapshot.openingBalanceCount,
+      message: `Tab ${supplierMeta.tabName} có ${sheetSnapshot.openingBalanceCount} dòng "Số dư đầu kỳ". Vui lòng giữ duy nhất 1 dòng nghiệp vụ "Số dư đầu kỳ" (không ghi đè ô A3).`
+    }, 409, corsHeaders);
+  }
+
+  const supplierReport = reportsByPeriod.get(period) || null;
+  const ledgerSummary = computeAgKkLedgerSummary({
+    supplierCode,
+    period,
+    transactions,
+    supplierReport
+  });
+  if (!ledgerSummary.ok) {
+    return jsonResponse({
+      ok: false,
+      error: ledgerSummary.code,
+      code: ledgerSummary.code,
+      message: ledgerSummary.message
+    }, ledgerSummary.status || 409, corsHeaders);
+  }
+
+  const reconcileResult = reconcileAgKkOrdersWithReport({
+    supplierCode,
+    period,
+    transactions,
+    reportRows: Array.isArray(supplierReport?.rows) ? supplierReport.rows : []
+  });
+
+  const bankGate = evaluateAgKkBankVerificationGate({
+    supplierCode,
+    dataEnv: targetEnv,
+    sheetA4Text,
+    bankProfile: body?.bankProfile || bankProfile,
+    config
+  });
+
+  const canMutateRole = canActorWriteAgKkFund(actor);
+  const canMutateNow = canMutateRole && bankGate.allowedWrite;
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    supplier: supplierMeta,
+    period,
+    hasData: ledgerSummary.hasData,
+    emptyStateLabel: ledgerSummary.emptyStateLabel,
+    summary: {
+      ...ledgerSummary.summary,
+      pendingReconcileCount: reconcileResult.pendingCount,
+      matchedReconcileCount: reconcileResult.matchedCount
+    },
+    bankVerification: {
+      isBankUnverified: bankGate.isBankUnverified,
+      liveWriteLocked: bankGate.liveWriteLocked,
+      pilotBypass: bankGate.pilotBypass,
+      verificationStatus: bankGate.verificationStatus,
+      sheetA4Text: bankGate.sheetA4Text,
+      warningMessage: bankGate.warningMessage
+    },
+    canMutate: canMutateNow,
+    canMutateRole,
+    transactions: ledgerSummary.periodTransactions,
+    reconcileItems: reconcileResult.items,
+    reconcileCounts: {
+      total: reconcileResult.totalCount,
+      matched: reconcileResult.matchedCount,
+      pending: reconcileResult.pendingCount
+    },
+    supplierReport: supplierReport
+      ? {
+          period,
+          reportedBalanceVnd: supplierReport.reportedBalanceVnd ?? null,
+          importedAt: supplierReport.updatedAt || supplierReport.createdAt || '',
+          importedBy: supplierReport.updatedBy || supplierReport.createdBy || '',
+          rowCount: Array.isArray(supplierReport.rows) ? supplierReport.rows.length : 0
+        }
+      : null
+  }, 200, corsHeaders);
+}
+
+async function handleSubmitAgKkTransaction(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
+  const supplierCode = normalizeAgKkSupplierCode(body?.supplierCode || body?.supplier || '');
+  if (!supplierCode) {
+    return jsonResponse({ ok: false, error: 'INVALID_AGKK_SUPPLIER', message: 'Mã NCC quỹ tiền chỉ hỗ trợ AG hoặc KK.' }, 400, corsHeaders);
+  }
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const sheetId = resolveAgKkSheetId(env, config, body?.sheetId || '');
+  const supplierMeta = getAgKkSupplierMeta(supplierCode, sheetId);
+
+  const [{ transactions, reportsByPeriod }, bankProfile] = await Promise.all([
+    loadAgKkLedgerDocs(env, saToken, targetEnv, supplierCode, fetcher),
+    loadAgKkBankProfile(env, saToken, targetEnv, supplierCode, fetcher)
+  ]);
+
+  let sheetA4Text = sanitizeOpsText(body?.sheetA4Text || '', 240);
+  if (!sheetA4Text && Array.isArray(body?.sheetSnapshotRows)) {
+    const snap = parseAgKkSheetSnapshot(body.sheetSnapshotRows, { supplierCode });
+    sheetA4Text = snap.a4Text;
+  }
+
+  // Fail-Closed Gate: Live write blocked 423 when STK unverified (A4 = "CHƯA XÁC MINH" or unverified profile)
+  const bankGate = evaluateAgKkBankVerificationGate({
+    supplierCode,
+    dataEnv: targetEnv,
+    sheetA4Text,
+    bankProfile: body?.bankProfile || bankProfile,
+    config
+  });
+  if (!bankGate.allowedWrite) {
+    return jsonResponse({
+      ok: false,
+      error: bankGate.code,
+      code: bankGate.code,
+      supplierCode,
+      dataEnv: targetEnv,
+      liveWriteLocked: true,
+      message: bankGate.message
+    }, bankGate.status || 423, corsHeaders);
+  }
+
+  const validation = validateAgKkTransactionInput(
+    { ...body, supplierCode },
+    { existingTransactions: transactions, dataEnv: targetEnv }
+  );
+  if (!validation.ok) {
+    return jsonResponse({
+      ok: false,
+      error: validation.code,
+      code: validation.code,
+      message: validation.message
+    }, validation.status || 400, corsHeaders);
+  }
+
+  const docId = cleanOpsDocId(`AGKK_TX__${validation.idemKey}`, 128);
+  const existingDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.AGKK_LEDGER, docId, fetcher).catch(() => null);
+  if (existingDoc?.data) {
+    const per = validation.normalized.period;
+    const summaryRes = computeAgKkLedgerSummary({
+      supplierCode,
+      period: per,
+      transactions,
+      supplierReport: reportsByPeriod.get(per) || null
+    });
+    return jsonResponse({
+      ok: true,
+      idempotent: true,
+      docId,
+      dataEnv: targetEnv,
+      supplier: supplierMeta,
+      transaction: { ...existingDoc.data, id: docId },
+      summary: summaryRes.ok ? summaryRes.summary : null
+    }, 200, corsHeaders);
+  }
+
+  const txDoc = {
+    ...validation.normalized,
+    id: docId,
+    docId,
+    createdAt: nowIso,
+    createdBy: actor.email,
+    createdByName: actor.name || actor.email,
+    createdByStaffId: actor.staffId || '',
+    updatedAt: nowIso
+  };
+
+  const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, OPS_COLLECTIONS.AGKK_LEDGER, docId);
+    const snapMap = await tx.batchGet([docName]);
+    const prev = snapMap.get(docName)?.data || null;
+    if (prev) return { idempotent: true, doc: prev };
+
+    tx.set(OPS_COLLECTIONS.AGKK_LEDGER, docId, txDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'submit_agkk_transaction',
+      entityType: 'agkk_fund_ledger',
+      entityId: docId,
+      dataEnv: targetEnv,
+      detail: {
+        supplierCode,
+        txType: txDoc.txType,
+        period: txDoc.period,
+        amountVnd: txDoc.amountVnd,
+        signedAmountVnd: txDoc.signedAmountVnd,
+        orderCode: txDoc.orderCode,
+        createsBankDebit: txDoc.createsBankDebit,
+        createsBankCredit: txDoc.createsBankCredit,
+        linksPcOnce: txDoc.linksPcOnce
+      }
+    });
+    return { idempotent: false, doc: txDoc };
+  }, { fetcher });
+
+  const updatedTransactions = saved.idempotent ? transactions : [...transactions, saved.doc];
+  const per = txDoc.period;
+  const summaryRes = computeAgKkLedgerSummary({
+    supplierCode,
+    period: per,
+    transactions: updatedTransactions,
+    supplierReport: reportsByPeriod.get(per) || null
+  });
+
+  return jsonResponse({
+    ok: true,
+    idempotent: saved.idempotent,
+    docId,
+    dataEnv: targetEnv,
+    supplier: supplierMeta,
+    period: per,
+    transaction: saved.doc,
+    summary: summaryRes.ok ? summaryRes.summary : null
+  }, 200, corsHeaders);
+}
+
+async function handleImportAgKkSupplierReport(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
+  const supplierCode = normalizeAgKkSupplierCode(body?.supplierCode || body?.supplier || '');
+  if (!supplierCode) {
+    return jsonResponse({ ok: false, error: 'INVALID_AGKK_SUPPLIER', message: 'Mã NCC quỹ tiền chỉ hỗ trợ AG hoặc KK.' }, 400, corsHeaders);
+  }
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const period = normalizeAgKkPeriod(body?.period || body?.month || '');
+  const sheetId = resolveAgKkSheetId(env, config, body?.sheetId || '');
+  const supplierMeta = getAgKkSupplierMeta(supplierCode, sheetId);
+
+  const [{ transactions, reportsByPeriod }, bankProfile] = await Promise.all([
+    loadAgKkLedgerDocs(env, saToken, targetEnv, supplierCode, fetcher),
+    loadAgKkBankProfile(env, saToken, targetEnv, supplierCode, fetcher)
+  ]);
+
+  let sheetA4Text = sanitizeOpsText(body?.sheetA4Text || '', 240);
+  if (!sheetA4Text && Array.isArray(body?.sheetSnapshotRows)) {
+    const snap = parseAgKkSheetSnapshot(body.sheetSnapshotRows, { supplierCode });
+    sheetA4Text = snap.a4Text;
+  }
+
+  const bankGate = evaluateAgKkBankVerificationGate({
+    supplierCode,
+    dataEnv: targetEnv,
+    sheetA4Text,
+    bankProfile: body?.bankProfile || bankProfile,
+    config
+  });
+  if (!bankGate.allowedWrite) {
+    return jsonResponse({
+      ok: false,
+      error: bankGate.code,
+      code: bankGate.code,
+      supplierCode,
+      dataEnv: targetEnv,
+      liveWriteLocked: true,
+      message: bankGate.message
+    }, bankGate.status || 423, corsHeaders);
+  }
+
+  const reportDocId = cleanOpsDocId(`AGKK_RPT__${targetEnv}__${supplierCode}__${period}`, 128);
+  const prevReport = reportsByPeriod.get(period) || null;
+  const incomingRows = Array.isArray(body?.rows) ? body.rows : [];
+  const dedup = deduplicateAgKkSupplierReportRows({
+    supplierCode,
+    period,
+    existingRows: Array.isArray(prevReport?.rows) ? prevReport.rows : [],
+    incomingRows
+  });
+
+  const hasReportedBalance = body?.reportedBalanceVnd !== undefined && body?.reportedBalanceVnd !== null && body?.reportedBalanceVnd !== '';
+  const reportedBalanceVnd = hasReportedBalance
+    ? Math.round(Number(body.reportedBalanceVnd))
+    : (prevReport?.reportedBalanceVnd ?? null);
+
+  if (hasReportedBalance && !Number.isFinite(reportedBalanceVnd)) {
+    return jsonResponse({ ok: false, error: 'INVALID_REPORTED_BALANCE', message: 'Số dư NCC báo không hợp lệ.' }, 400, corsHeaders);
+  }
+
+  const reportDoc = {
+    recordType: 'supplier_report',
+    id: reportDocId,
+    docId: reportDocId,
+    dataEnv: targetEnv,
+    supplierCode,
+    period,
+    reportedBalanceVnd,
+    sourceFileName: sanitizeOpsText(body?.sourceFileName || prevReport?.sourceFileName || '', 160),
+    rows: dedup.rows,
+    createdAt: prevReport?.createdAt || nowIso,
+    createdBy: prevReport?.createdBy || actor.email,
+    updatedAt: nowIso,
+    updatedBy: actor.email
+  };
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    tx.set(OPS_COLLECTIONS.AGKK_LEDGER, reportDocId, reportDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'import_agkk_supplier_report',
+      entityType: 'agkk_supplier_report',
+      entityId: reportDocId,
+      dataEnv: targetEnv,
+      detail: {
+        supplierCode,
+        period,
+        reportedBalanceVnd,
+        importedCount: dedup.importedCount,
+        skippedDuplicates: dedup.skippedDuplicates,
+        totalRows: dedup.totalCount
+      }
+    });
+  }, { fetcher });
+
+  const summaryRes = computeAgKkLedgerSummary({
+    supplierCode,
+    period,
+    transactions,
+    supplierReport: reportDoc
+  });
+  const reconcileResult = reconcileAgKkOrdersWithReport({
+    supplierCode,
+    period,
+    transactions,
+    reportRows: dedup.rows
+  });
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    supplier: supplierMeta,
+    period,
+    importedCount: dedup.importedCount,
+    skippedDuplicates: dedup.skippedDuplicates,
+    totalReportRows: dedup.totalCount,
+    summary: summaryRes.ok
+      ? {
+          ...summaryRes.summary,
+          pendingReconcileCount: reconcileResult.pendingCount,
+          matchedReconcileCount: reconcileResult.matchedCount
+        }
+      : null,
+    reconcileItems: reconcileResult.items,
+    supplierReport: {
+      period,
+      reportedBalanceVnd,
+      rowCount: dedup.totalCount,
+      updatedAt: nowIso
+    }
+  }, 200, corsHeaders);
+}
+
+async function handleReconcileAgKkSheet(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
+  const supplierCode = normalizeAgKkSupplierCode(body?.supplierCode || body?.supplier || '');
+  if (!supplierCode) {
+    return jsonResponse({ ok: false, error: 'INVALID_AGKK_SUPPLIER', message: 'Mã NCC quỹ tiền chỉ hỗ trợ AG hoặc KK.' }, 400, corsHeaders);
+  }
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const dryRun = body?.dryRun === true;
+  const sheetId = resolveAgKkSheetId(env, config, body?.sheetId || '');
+  const supplierMeta = getAgKkSupplierMeta(supplierCode, sheetId);
+
+  const bankProfile = await loadAgKkBankProfile(env, saToken, targetEnv, supplierCode, fetcher);
+
+  // Read live Sheet (or supplied test snapshot) for A4 check, Opening Balance check, and Pre-write Anchor Check
+  let rawSheetRows = Array.isArray(body?.sheetSnapshotRows) ? body.sheetSnapshotRows : null;
+  if (!rawSheetRows) {
+    const fetched = await fetchAgKkSheetRows(env, sheetId, supplierMeta.tabName, fetcher);
+    if (!fetched.ok) {
+      return jsonResponse({
+        ok: false,
+        error: fetched.error,
+        message: fetched.message,
+        detail: fetched.detail || ''
+      }, fetched.status || 502, corsHeaders);
+    }
+    rawSheetRows = fetched.rows;
+  }
+
+  const snapshot = parseAgKkSheetSnapshot(rawSheetRows, { supplierCode });
+  const effectiveA4 = sanitizeOpsText(body?.sheetA4Text || snapshot.a4Text || '', 240);
+
+  // Fail-Closed Gate 1: Live write blocked 423 when A4 = "CHƯA XÁC MINH" or bank unverified
+  const bankGate = evaluateAgKkBankVerificationGate({
+    supplierCode,
+    dataEnv: targetEnv,
+    sheetA4Text: effectiveA4,
+    bankProfile: body?.bankProfile || bankProfile,
+    config
+  });
+  if (!bankGate.allowedWrite) {
+    return jsonResponse({
+      ok: false,
+      error: bankGate.code,
+      code: bankGate.code,
+      supplierCode,
+      dataEnv: targetEnv,
+      liveWriteLocked: true,
+      message: bankGate.message
+    }, bankGate.status || 423, corsHeaders);
+  }
+
+  // Fail-Closed Gate 2: Duplicate "Số dư đầu kỳ" row on Sheet -> 409 DUPLICATE_OPENING_BALANCE_ROW
+  if (snapshot.duplicateOpeningBalance) {
+    return jsonResponse({
+      ok: false,
+      error: 'DUPLICATE_OPENING_BALANCE_ROW',
+      code: 'DUPLICATE_OPENING_BALANCE_ROW',
+      supplierCode,
+      openingBalanceRowCount: snapshot.openingBalanceCount,
+      message: `Tab ${supplierMeta.tabName} có ${snapshot.openingBalanceCount} dòng "Số dư đầu kỳ". Dừng đồng bộ để bảo toàn công thức hàng 3.`
+    }, 409, corsHeaders);
+  }
+
+  // Normalize rowWrites from body.rows or single row fields
+  const rawWrites = Array.isArray(body?.rows) && body.rows.length > 0
+    ? body.rows
+    : (body?.rowIndex !== undefined ? [body] : []);
+
+  if (rawWrites.length === 0) {
+    return jsonResponse({ ok: false, error: 'NO_SHEET_ROWS_TO_WRITE', message: 'Không có hàng đối soát cần ghi trả.' }, 400, corsHeaders);
+  }
+
+  const rowMap = new Map(snapshot.dataRows.map((r) => [r.rowIndex, r]));
+  const preparedWrites = [];
+
+  for (const rw of rawWrites) {
+    const rIdx = Math.floor(Number(rw?.rowIndex));
+    const existingRow = rowMap.get(rIdx) || null;
+    const rawRowArr = Array.isArray(rawSheetRows[rIdx - 1]) ? rawSheetRows[rIdx - 1] : [];
+    const actualRowAG = existingRow ? existingRow.colsAG : rawRowArr.slice(0, 7);
+
+    // Server-side duplicate sync key guard: NCC + Col L (allocationId) + Col M (statementRowId)
+    const allocId = sanitizeOpsText(rw?.allocationId ?? rw?.valuesLM?.[0] ?? '', 120);
+    const stmtId = sanitizeOpsText(rw?.statementRowId ?? rw?.valuesLM?.[1] ?? '', 120);
+    if (allocId || stmtId) {
+      const syncKey = `${supplierCode}__${allocId.toUpperCase()}__${stmtId.toUpperCase()}`;
+      const existingOwnerRow = snapshot.existingSyncKeys.get(syncKey);
+      if (existingOwnerRow && existingOwnerRow !== rIdx) {
+        return jsonResponse({
+          ok: false,
+          error: 'DUPLICATE_AGKK_SYNC_KEY',
+          code: 'DUPLICATE_AGKK_SYNC_KEY',
+          rowIndex: rIdx,
+          existingRowIndex: existingOwnerRow,
+          message: `Khóa đối soát (${supplierCode} / ${allocId} / ${stmtId}) đã tồn tại ở hàng ${existingOwnerRow}.`
+        }, 409, corsHeaders);
+      }
+    }
+
+    preparedWrites.push({
+      rowIndex: rIdx,
+      actualRowAG,
+      expectedAnchor: rw?.expectedAnchor || null,
+      webStatus: rw?.webStatus ?? rw?.valuesHJ?.[0] ?? '',
+      pcVoucherNo: rw?.pcVoucherNo ?? rw?.valuesHJ?.[1] ?? '',
+      checkStatus: rw?.checkStatus ?? rw?.valuesHJ?.[2] ?? '',
+      allocationId: allocId,
+      statementRowId: stmtId
+    });
+  }
+
+  const built = buildAgKkSheetBatchUpdate({
+    supplierCode,
+    sheetTab: supplierMeta.tabName,
+    rowWrites: preparedWrites
+  });
+  if (!built.ok) {
+    return jsonResponse({
+      ok: false,
+      error: built.code,
+      code: built.code,
+      rowIndex: built.rowIndex,
+      diffs: built.diffs,
+      message: built.message
+    }, built.status || 400, corsHeaders);
+  }
+
+  assertAgKkBatchUpdateSafety(built.batchUpdatePayload);
+
+  if (dryRun) {
+    return jsonResponse({
+      ok: true,
+      dryRun: true,
+      pushed: false,
+      dataEnv: targetEnv,
+      supplier: supplierMeta,
+      verifiedAnchors: built.verifiedAnchors,
+      batchUpdatePayload: built.batchUpdatePayload
+    }, 200, corsHeaders);
+  }
+
+  if (!String(env?.FB_SA_CLIENT_EMAIL || '').trim() || !String(env?.FB_SA_PRIVATE_KEY || '').trim()) {
+    return jsonResponse({
+      ok: false,
+      error: 'MISSING_SA_CREDENTIALS',
+      message: 'Chua cau hinh FB_SA_CLIENT_EMAIL / FB_SA_PRIVATE_KEY cho Google Sheets API.',
+      batchUpdatePayload: built.batchUpdatePayload
+    }, 503, corsHeaders);
+  }
+
+  const sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+  const sheetsUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`;
+  const sheetsRes = await fetcher(sheetsUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${sheetsToken}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(built.batchUpdatePayload)
+  });
+
+  if (!sheetsRes.ok) {
+    const detail = await sheetsRes.text().catch(() => '');
+    return jsonResponse({
+      ok: false,
+      error: 'SHEETS_API_WRITE_FAILED',
+      upstreamStatus: sheetsRes.status,
+      detail: detail.slice(0, 300),
+      sheetId,
+      tabName: supplierMeta.tabName,
+      batchUpdatePayload: built.batchUpdatePayload
+    }, sheetsRes.status >= 400 && sheetsRes.status < 500 ? sheetsRes.status : 502, corsHeaders);
+  }
+
+  const sheetsResponse = await sheetsRes.json().catch(() => ({}));
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'reconcile_agkk_sheet',
+      entityType: 'agkk_sheet_sync',
+      entityId: cleanOpsDocId(`${supplierCode}_${nowIso.slice(0, 10)}_${preparedWrites.map((w) => w.rowIndex).join('_')}`, 64),
+      dataEnv: targetEnv,
+      detail: {
+        supplierCode,
+        sheetId,
+        tabName: supplierMeta.tabName,
+        gid: supplierMeta.gid,
+        rows: preparedWrites.map((w) => w.rowIndex),
+        ranges: built.batchUpdatePayload.data.map((d) => d.range),
+        syncedAt: nowIso
+      }
+    });
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    dryRun: false,
+    pushed: true,
+    dataEnv: targetEnv,
+    supplier: supplierMeta,
+    verifiedAnchors: built.verifiedAnchors,
+    batchUpdatePayload: built.batchUpdatePayload,
+    sheetsResponse
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -8065,6 +8804,85 @@ export async function onRequestPost(context) {
   // v6.8.43 (3-Role Accounting Isolation): NV006 (Tax) & NV007 (Payment) HARD-BLOCKED from general reconcile & period close
   const subroleDeny = assertAccountingSubroleAllowed(auth.actor, [ACCOUNTING_SUBROLES.GENERAL], corsHeaders);
   if (subroleDeny) return subroleDeny;
+
+  // v6.11.12 (T29-M05): Dedicated RBAC & routing for AG / KK Supplier Fund & Reconciliation actions
+  if (AGKK_ALL_ACTIONS.has(action)) {
+    if (!canActorReadAgKkFund(auth.actor)) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'AGKK_FUND_FORBIDDEN',
+          message: 'Chỉ Kế toán tổng hợp (NV005) hoặc Founder mới được truy cập Quỹ & Đối soát AG / KK.'
+        },
+        403,
+        corsHeaders
+      );
+    }
+    if (AGKK_WRITE_ACTIONS.has(action) && !canActorWriteAgKkFund(auth.actor)) {
+      if (isPilotPersonaReadOnly(auth.actor)) {
+        return assertNotReadOnlyPersona(auth.actor, corsHeaders, {
+          errorCode: 'AGKK_READONLY_FORBIDDEN',
+          message: 'Vai trò chỉ xem không được ghi sổ hoặc đồng bộ Quỹ AG / KK.'
+        });
+      }
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'AGKK_READONLY_FORBIDDEN',
+          message: 'Chỉ Kế toán tổng hợp (NV005) hoặc Founder có quyền ghi mới được thao tác trên Quỹ AG / KK.'
+        },
+        403,
+        corsHeaders
+      );
+    }
+    const agkkNowMs = Number(context.nowMs || Date.now());
+    const agkkNowIso = new Date(agkkNowMs).toISOString();
+    try {
+      const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+      if (AGKK_WRITE_ACTIONS.has(action) && body?.dryRun !== true) {
+        const rawCfgDoc = await fsGetDoc(env, auth.saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+        const rawCfg = rawCfgDoc?.data && typeof rawCfgDoc.data === 'object' ? rawCfgDoc.data : {};
+        const finCfg = config?.financeLiveConfig && typeof config.financeLiveConfig === 'object' ? config.financeLiveConfig : {};
+        const ksCheck = assertFinanceWriteAllowed({
+          ...finCfg,
+          ...rawCfg,
+          killSwitchFinanceWrite: rawCfg.killSwitchFinanceWrite === true || finCfg.killSwitchFinanceWrite === true
+        });
+        if (!ksCheck.ok) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: ksCheck.error,
+              message: ksCheck.message,
+              killSwitch: 'killSwitchFinanceWrite'
+            },
+            ksCheck.status || 423,
+            corsHeaders
+          );
+        }
+      }
+      if (action === 'get_agkk_fund_ledger') {
+        return await handleGetAgKkFundLedger(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+      }
+      if (action === 'submit_agkk_transaction') {
+        return await handleSubmitAgKkTransaction(env, auth.saToken, auth.actor, config, body, agkkNowIso, fetcher, corsHeaders);
+      }
+      if (action === 'import_agkk_supplier_report') {
+        return await handleImportAgKkSupplierReport(env, auth.saToken, auth.actor, config, body, agkkNowIso, fetcher, corsHeaders);
+      }
+      if (action === 'reconcile_agkk_sheet') {
+        return await handleReconcileAgKkSheet(env, auth.saToken, auth.actor, config, body, agkkNowIso, fetcher, corsHeaders);
+      }
+    } catch (err) {
+      const status = Number(err?.status) || 500;
+      const extra = (err?.payload && typeof err.payload === 'object') ? err.payload : {};
+      return jsonResponse(
+        { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR', ...extra },
+        status >= 400 && status < 600 ? status : 500,
+        corsHeaders
+      );
+    }
+  }
 
   // Strict RBAC: mutations require isStrictAccountant (Founder, Persona & Sales receive 403 ACCOUNTANT_ONLY_MUTATION)
   if (MUTATION_ACTIONS.has(action) && !canActorMutateVouchers(auth.actor)) {
