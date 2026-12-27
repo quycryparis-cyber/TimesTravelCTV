@@ -15,13 +15,15 @@
 import {
   getCachedGoogleSaAccessToken,
   parseFirestoreDoc,
+  readPilotPersonaHeader,
   sha256HexEdge,
   toFirestoreValue,
   isAllowedOrigin,
   jsonResponse
 } from '../_lib/edgeAuth.js';
-import { assertMediaWriteAuthorized, SUPER_ADMIN_EMAIL } from '../_lib/opsPolicyGuards.js';
+import { assertMediaWriteAuthorized, verifyStrictFirebaseBearer, SUPER_ADMIN_EMAIL } from '../_lib/opsPolicyGuards.js';
 import { invalidatePublicEdgeCaches } from './catalog-edge.js';
+import { buildAllotmentVisibilityDocId } from '../../src/AllotmentEngine.js';
 import { dedupeLandtoursById as baseDedupeLandtoursById } from '../../src/FirestoreCatalog.js';
 
 /**
@@ -78,6 +80,157 @@ function isStrictFounderActor(actor) {
   const email = String(actor.email || '').trim().toLowerCase();
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   return actor.isSuperAdmin === true || email === SUPER_ADMIN_EMAIL || role === 'super_admin' || role === 'founder';
+}
+
+const ALLOTMENT_VISIBILITY_ROLES = new Set(['super_admin', 'founder', 'admin', 'product', 'product_staff', 'ops_product']);
+const ALLOTMENT_INTERNAL_NOTE_ROLES = new Set([
+  'super_admin',
+  'founder',
+  'admin',
+  'product',
+  'product_staff',
+  'ops_product',
+  'sales',
+  'ops_sales',
+  'sale',
+  'manager',
+  'ops_manager',
+  'director',
+  'agm',
+  'team_lead',
+  'operator',
+  'ops_operator',
+  'ops',
+  'staff',
+  'accountant',
+  'ops_accountant',
+  'ke_toan'
+]);
+
+export function canActorManageAllotmentVisibility(actor) {
+  if (!actor || typeof actor !== 'object' || actor.active === false) return false;
+  if (isStrictFounderActor(actor)) return true;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return ALLOTMENT_VISIBILITY_ROLES.has(role);
+}
+
+export function canActorEditAllotmentNotes(actor) {
+  if (!actor || typeof actor !== 'object' || actor.active === false) return false;
+  if (canActorManageAllotmentVisibility(actor)) return true;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return ALLOTMENT_INTERNAL_NOTE_ROLES.has(role);
+}
+
+async function resolveAllotmentWriteActor(request, env, { fetcher, verifyFn, loadAdminFn, resolveScopeToken, fsBase }) {
+  const auth = await verifyStrictFirebaseBearer(request, env, { verifyFn, fetcher });
+  if (!auth.ok) return auth;
+
+  const pilotPersona = readPilotPersonaHeader(request);
+  if (pilotPersona) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'ALLOTMENT_VISIBILITY_FORBIDDEN',
+      reason: 'PILOT_PERSONA_BLOCKED',
+      message: 'Vai trò xem thử hiện tại không có quyền cập nhật cấu hình Quỹ phòng sẵn.'
+    };
+  }
+
+  const hasSa = Boolean(env?.FB_SA_CLIENT_EMAIL && env?.FB_SA_PRIVATE_KEY);
+  const allowTestBypass = env?.TT_ALLOW_MEDIA_NO_SA_TEST === '1';
+  if (!loadAdminFn && !hasSa && !allowTestBypass) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'EDGE_SA_NOT_CONFIGURED',
+      message: 'Dịch vụ xác thực quản trị chưa được cấu hình trên máy chủ.'
+    };
+  }
+
+  const email = auth.email;
+  if (auth.verified.isSuperAdmin === true || email === SUPER_ADMIN_EMAIL) {
+    return {
+      ok: true,
+      status: 200,
+      actor: {
+        uid: auth.uid,
+        email,
+        role: 'super_admin',
+        staffRole: 'super_admin',
+        isSuperAdmin: true,
+        active: true,
+        permissions: {}
+      }
+    };
+  }
+
+  let adminDoc = null;
+  if (loadAdminFn) {
+    try {
+      adminDoc = await loadAdminFn(email, env);
+    } catch {
+      return {
+        ok: false,
+        status: 503,
+        error: 'UPSTREAM_READ_FAILED',
+        message: 'Không thể kiểm tra quyền quản trị lúc này. Vui lòng thử lại.'
+      };
+    }
+  } else if (hasSa) {
+    let saToken = '';
+    try {
+      saToken = await resolveScopeToken('https://www.googleapis.com/auth/datastore');
+    } catch {
+      return {
+        ok: false,
+        status: 503,
+        error: 'UPSTREAM_READ_FAILED',
+        message: 'Không thể kết nối dịch vụ xác thực quyền quản trị.'
+      };
+    }
+    const readAdmin = await readFirestoreDocRaw(fsBase, `portal_admins/${encodeURIComponent(email)}`, saToken, fetcher);
+    if (!readAdmin.ok) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'UPSTREAM_READ_FAILED',
+        message: 'Không thể kiểm tra quyền quản trị lúc này.'
+      };
+    }
+    adminDoc = readAdmin.doc;
+  }
+
+  if (!adminDoc || typeof adminDoc !== 'object' || adminDoc.active === false) {
+    return {
+      ok: true,
+      status: 200,
+      actor: {
+        uid: auth.uid,
+        email,
+        role: 'ctv',
+        staffRole: 'ctv',
+        isSuperAdmin: false,
+        active: adminDoc ? adminDoc.active !== false : true,
+        permissions: {}
+      }
+    };
+  }
+
+  const role = String(adminDoc.staffRole || adminDoc.role || '').trim().toLowerCase() || 'ctv';
+  return {
+    ok: true,
+    status: 200,
+    actor: {
+      uid: auth.uid,
+      email,
+      role,
+      staffRole: role,
+      isSuperAdmin: role === 'super_admin' || adminDoc.isSuperAdmin === true,
+      active: adminDoc.active !== false,
+      permissions: adminDoc.permissions && typeof adminDoc.permissions === 'object' ? adminDoc.permissions : {},
+      adminDoc
+    }
+  };
 }
 
 function hasAnyActorPerm(actor, permKeys = []) {
@@ -549,6 +702,271 @@ export async function onRequestPost(context) {
   }
   const corsHeaders = buildCorsHeaders(origin);
 
+  const authHdr = request.headers.get('Authorization') || '';
+  if (!authHdr.startsWith('Bearer ')) {
+    return jsonResponse(
+      { ok: false, error: 'AUTH_REQUIRED', message: 'Vui lòng đăng nhập để tiếp tục.' },
+      401,
+      corsHeaders
+    );
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
+  }
+
+  const action = String(body?.action || '').trim().toLowerCase();
+  const saEmailHint = String(env?.FB_SA_CLIENT_EMAIL || '').trim();
+  const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
+  const fsBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
+
+  const resolveScopeToken = async (scope) => {
+    if (typeof context.saTokenProvider === 'function') {
+      return String((await context.saTokenProvider(scope)) || '');
+    }
+    if (scope === 'https://www.googleapis.com/auth/datastore' && context.saToken) {
+      return String(context.saToken);
+    }
+    if (scope === 'https://www.googleapis.com/auth/spreadsheets' && context.sheetsToken) {
+      return String(context.sheetsToken);
+    }
+    return getCachedGoogleSaAccessToken(env, scope, fetcher);
+  };
+
+  // Action A & B (The 28 #7): Dedicated Edge RBAC for Allotment visibility/occasion (Founder/Admin/Product ONLY)
+  // and internal staff notes (Sales + Internal Staff ONLY, strictly forbidding ctvVisible/occasionLabel edits)
+  if (action === 'update_allotment_visibility' || action === 'update_allotment_notes') {
+    const actorRes = await resolveAllotmentWriteActor(request, env, {
+      fetcher,
+      verifyFn: context.verifyFn,
+      loadAdminFn: context.loadAdminFn,
+      resolveScopeToken,
+      fsBase
+    });
+    if (!actorRes.ok) {
+      const extraHeaders = actorRes.clearCookieHeader
+        ? { ...corsHeaders, 'Set-Cookie': actorRes.clearCookieHeader }
+        : corsHeaders;
+      return jsonResponse(
+        { ok: false, error: actorRes.error || 'FORBIDDEN', message: actorRes.message },
+        actorRes.status || 403,
+        extraHeaders
+      );
+    }
+
+    const actor = actorRes.actor;
+    const actorEmail = String(actor?.email || '').trim().toLowerCase();
+
+    if (action === 'update_allotment_visibility') {
+      if (!canActorManageAllotmentVisibility(actor)) {
+        return jsonResponse({
+          ok: false,
+          error: 'ALLOTMENT_VISIBILITY_FORBIDDEN',
+          message: 'Chỉ Founder, Quản trị viên hoặc Phòng Sản phẩm mới được bật/tắt Hiển thị CTV và đặt Dịp áp dụng cho Quỹ phòng sẵn.'
+        }, 403, corsHeaders);
+      }
+
+      const fundId = cleanCellText(body?.fundId || '', 120);
+      const hotelId = cleanCellText(body?.hotelId || '', 120);
+      if (!fundId) {
+        return jsonResponse({ ok: false, error: 'MISSING_FUND_ID', message: 'Thiếu mã quỹ phòng (fundId).' }, 400, corsHeaders);
+      }
+      const compositeKey = buildAllotmentVisibilityDocId(hotelId, fundId);
+      if (!compositeKey) {
+        return jsonResponse({ ok: false, error: 'INVALID_FUND_KEY', message: 'Khóa quỹ phòng không hợp lệ.' }, 400, corsHeaders);
+      }
+
+      const hasCtvVisible = typeof body?.ctvVisible === 'boolean';
+      const hasOccasionLabel = typeof body?.occasionLabel === 'string';
+      const hasCtvNote = typeof body?.ctvNote === 'string';
+      if (!hasCtvVisible && !hasOccasionLabel && !hasCtvNote) {
+        return jsonResponse({ ok: false, error: 'MISSING_ALLOTMENT_PATCH', message: 'Thiếu dữ liệu cập nhật quỹ phòng.' }, 400, corsHeaders);
+      }
+
+      let saToken = '';
+      try {
+        saToken = await resolveScopeToken('https://www.googleapis.com/auth/datastore');
+      } catch {
+        saToken = '';
+      }
+      if (!saToken) {
+        return jsonResponse({ ok: false, error: 'FIRESTORE_SA_NOT_CONFIGURED' }, 503, corsHeaders);
+      }
+
+      const nowIso = new Date().toISOString();
+      const hotelName = cleanCellText(body?.hotelName || '', 200);
+      const fundName = cleanCellText(body?.fundName || hotelName || fundId, 200);
+      const patchObj = {
+        compositeKey,
+        hotelId,
+        fundId,
+        ...(hotelName ? { hotelName } : {}),
+        ...(fundName ? { fundName } : {}),
+        ...(hasCtvVisible ? { ctvVisible: body.ctvVisible } : {}),
+        ...(hasOccasionLabel ? { occasionLabel: cleanCellText(body.occasionLabel, 120) } : {}),
+        ...(hasCtvNote ? { ctvNote: cleanCellText(body.ctvNote, 500) } : {}),
+        updatedBy: actorEmail,
+        updatedAt: nowIso
+      };
+
+      const writeVis = await patchFirestoreDocFields(
+        fsBase,
+        `portal_allotment_visibility/${encodeURIComponent(compositeKey)}`,
+        patchObj,
+        saToken,
+        fetcher
+      );
+      if (!writeVis.ok) {
+        return jsonResponse({ ok: false, error: writeVis.error || 'FIRESTORE_WRITE_FAILED' }, 502, corsHeaders);
+      }
+
+      // Sync optional CTV safe snapshot without ever deleting/affecting other hotels or funds
+      if (hasCtvVisible && body.ctvVisible === true && body?.ctvSafeDoc && typeof body.ctvSafeDoc === 'object') {
+        await patchFirestoreDocFields(
+          fsBase,
+          `portal_allotment_ctv/${encodeURIComponent(compositeKey)}`,
+          {
+            compositeKey,
+            hotelId,
+            fundId,
+            fundName,
+            ctvVisible: true,
+            ...(hasOccasionLabel ? { occasionLabel: cleanCellText(body.occasionLabel, 120) } : {}),
+            updatedAt: nowIso,
+            json: JSON.stringify(body.ctvSafeDoc)
+          },
+          saToken,
+          fetcher
+        ).catch(() => {});
+      }
+
+      const purged = await purgeAllPublicCaches(context, env, saToken, 'allotment', fetcher);
+      return jsonResponse({
+        ok: true,
+        action,
+        docId: compositeKey,
+        compositeKey,
+        hotelId,
+        fundId,
+        ...(hasCtvVisible ? { ctvVisible: body.ctvVisible } : {}),
+        ...(hasOccasionLabel ? { occasionLabel: cleanCellText(body.occasionLabel, 120) } : {}),
+        ...(hasCtvNote ? { ctvNote: cleanCellText(body.ctvNote, 500) } : {}),
+        updatedBy: actorEmail,
+        updatedAt: nowIso,
+        cachePurged: true,
+        ...purged
+      }, 200, corsHeaders);
+    }
+
+    // action === 'update_allotment_notes'
+    if (!canActorEditAllotmentNotes(actor)) {
+      return jsonResponse({
+        ok: false,
+        error: 'FORBIDDEN',
+        message: 'Chỉ nhân sự nội bộ mới được lưu ghi chú Quỹ phòng sẵn.'
+      }, 403, corsHeaders);
+    }
+
+    if (
+      body?.ctvVisible !== undefined
+      || body?.occasionLabel !== undefined
+      || body?.occasion !== undefined
+      || body?.occasionType !== undefined
+    ) {
+      return jsonResponse({
+        ok: false,
+        error: 'ALLOTMENT_VISIBILITY_FORBIDDEN',
+        message: 'Không được phép thay đổi Hiển thị CTV hoặc Dịp áp dụng qua thao tác lưu ghi chú.'
+      }, 403, corsHeaders);
+    }
+
+    const fundId = cleanCellText(body?.fundId || '', 120);
+    const hotelId = cleanCellText(body?.hotelId || '', 120);
+    if (!fundId) {
+      return jsonResponse({ ok: false, error: 'MISSING_FUND_ID', message: 'Thiếu mã quỹ phòng (fundId).' }, 400, corsHeaders);
+    }
+    const compositeKey = buildAllotmentVisibilityDocId(hotelId, fundId);
+    const hasInternalNote = typeof body?.internalNote === 'string';
+    const hasCtvNote = typeof body?.ctvNote === 'string';
+    if (!hasInternalNote && !hasCtvNote) {
+      return jsonResponse({ ok: false, error: 'MISSING_ALLOTMENT_NOTES', message: 'Thiếu nội dung ghi chú cần lưu.' }, 400, corsHeaders);
+    }
+
+    let saToken = '';
+    try {
+      saToken = await resolveScopeToken('https://www.googleapis.com/auth/datastore');
+    } catch {
+      saToken = '';
+    }
+    if (!saToken) {
+      return jsonResponse({ ok: false, error: 'FIRESTORE_SA_NOT_CONFIGURED' }, 503, corsHeaders);
+    }
+
+    const nowIso = new Date().toISOString();
+    const cleanCtvNote = hasCtvNote ? cleanCellText(body.ctvNote, 500) : undefined;
+    const cleanInternalNote = hasInternalNote ? cleanCellText(body.internalNote, 1000) : undefined;
+
+    // Strictly separate ctvNote (visibility doc, NEVER touches ctvVisible/occasionLabel) vs internalNote (staff-only doc)
+    if (cleanCtvNote !== undefined) {
+      const writeCtvNote = await patchFirestoreDocFields(
+        fsBase,
+        `portal_allotment_visibility/${encodeURIComponent(compositeKey)}`,
+        {
+          compositeKey,
+          hotelId,
+          fundId,
+          ctvNote: cleanCtvNote,
+          notesUpdatedBy: actorEmail,
+          notesUpdatedAt: nowIso
+        },
+        saToken,
+        fetcher
+      );
+      if (!writeCtvNote.ok) {
+        return jsonResponse({ ok: false, error: writeCtvNote.error || 'FIRESTORE_WRITE_FAILED' }, 502, corsHeaders);
+      }
+    }
+
+    if (cleanInternalNote !== undefined) {
+      const writeIntNote = await patchFirestoreDocFields(
+        fsBase,
+        `portal_allotment_staff/${encodeURIComponent(compositeKey)}`,
+        {
+          compositeKey,
+          hotelId,
+          fundId,
+          internalNote: cleanInternalNote,
+          notesUpdatedBy: actorEmail,
+          notesUpdatedAt: nowIso
+        },
+        saToken,
+        fetcher
+      );
+      if (!writeIntNote.ok) {
+        return jsonResponse({ ok: false, error: writeIntNote.error || 'FIRESTORE_WRITE_FAILED' }, 502, corsHeaders);
+      }
+    }
+
+    const purged = await purgeAllPublicCaches(context, env, saToken, 'allotment', fetcher);
+    return jsonResponse({
+      ok: true,
+      action,
+      docId: compositeKey,
+      compositeKey,
+      hotelId,
+      fundId,
+      ...(cleanCtvNote !== undefined ? { ctvNote: cleanCtvNote } : {}),
+      ...(cleanInternalNote !== undefined ? { internalNote: cleanInternalNote } : {}),
+      updatedBy: actorEmail,
+      updatedAt: nowIso,
+      cachePurged: true,
+      ...purged
+    }, 200, corsHeaders);
+  }
+
   const authz = await assertMediaWriteAuthorized(request, env, {
     fetcher,
     verifyFn: context.verifyFn,
@@ -566,31 +984,7 @@ export async function onRequestPost(context) {
     );
   }
 
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
-  }
-
-  const action = String(body?.action || '').trim().toLowerCase();
   const actorEmail = String(authz.actor?.email || '').trim().toLowerCase();
-  const saEmailHint = String(env?.FB_SA_CLIENT_EMAIL || '').trim();
-  const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
-  const fsBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
-
-  const resolveScopeToken = async (scope) => {
-    if (typeof context.saTokenProvider === 'function') {
-      return String((await context.saTokenProvider(scope)) || '');
-    }
-    if (scope === 'https://www.googleapis.com/auth/datastore' && context.saToken) {
-      return String(context.saToken);
-    }
-    if (scope === 'https://www.googleapis.com/auth/spreadsheets' && context.sheetsToken) {
-      return String(context.sheetsToken);
-    }
-    return getCachedGoogleSaAccessToken(env, scope, fetcher);
-  };
 
   let saToken = '';
   try {

@@ -19,7 +19,13 @@ import {
   timingSafeEqualStr,
   jsonResponse
 } from '../_lib/edgeAuth.js';
-import { filterCtvSellableAllotment } from '../../src/AllotmentEngine.js';
+import {
+  buildAllotmentVisibilityDocId,
+  resolveAllotmentVisibilityEntry,
+  normalizeAllotmentOccasion,
+  filterCtvSellableAllotment
+} from '../../src/AllotmentEngine.js';
+import { normalizeDirectoryStaffList } from '../../src/utils/StaffDirectoryRules.js';
 import { dedupeLandtoursById as baseDedupeLandtoursById } from '../../src/FirestoreCatalog.js';
 
 /**
@@ -450,18 +456,35 @@ async function fsGetDoc(base, docPath, saToken, fetcher) {
   return parseFirestoreDoc(await res.json());
 }
 
-async function fsListCollection(base, colPath, saToken, fetcher, pageSize = 100) {
-  const res = await fetcher(`${base}/${colPath}?pageSize=${pageSize}`, {
-    method: 'GET',
-    headers: { Authorization: 'Bearer ' + saToken }
-  });
-  if (res.status === 404) return [];
-  if (!res.ok) return [];
-  const data = await res.json().catch(() => null);
-  return (data?.documents || []).map((d) => ({
-    id: String(d.name || '').split('/').pop() || '',
-    fields: parseFirestoreDoc(d) || {}
-  }));
+async function fsListCollection(base, colPath, saToken, fetcher, pageSize = 100, { maxPages = 1 } = {}) {
+  const safePageSize = Math.max(1, Math.min(300, Math.floor(Number(pageSize) || 100)));
+  const safeMaxPages = Math.max(1, Math.min(5, Math.floor(Number(maxPages) || 1)));
+  const out = [];
+  let pageToken = '';
+
+  for (let page = 0; page < safeMaxPages; page++) {
+    const qs = pageToken
+      ? `pageSize=${safePageSize}&pageToken=${encodeURIComponent(pageToken)}`
+      : `pageSize=${safePageSize}`;
+    const res = await fetcher(`${base}/${colPath}?${qs}`, {
+      method: 'GET',
+      headers: { Authorization: 'Bearer ' + saToken }
+    });
+    if (res.status === 404) break;
+    if (!res.ok) break;
+    const data = await res.json().catch(() => null);
+    const docs = Array.isArray(data?.documents) ? data.documents : [];
+    for (const d of docs) {
+      out.push({
+        id: String(d.name || '').split('/').pop() || '',
+        fields: parseFirestoreDoc(d) || {}
+      });
+    }
+    pageToken = String(data?.nextPageToken || '').trim();
+    if (!pageToken) break;
+  }
+
+  return out;
 }
 
 function parseJsonField(doc, fallback) {
@@ -477,19 +500,24 @@ const DANANG_CANONICAL_ADDRESS = '485 Trần Hưng Đạo, Phường An Hải, �
 
 function normalizeEdgeDirectory(dir) {
   if (!dir || typeof dir !== 'object') return dir;
-  if (!Array.isArray(dir.offices)) return dir;
-  const offices = dir.offices.map((off) => {
-    if (!off || typeof off !== 'object') return off;
-    const city = String(off.city || '').trim();
-    const addr = String(off.address || '').trim();
-    const isDaNang = /đà\s*nẵng|da\s*nang/i.test(city) || /trần\s*hưng\s*đạo|tran\s*hung\s*dao/i.test(addr);
-    if (!isDaNang) return { ...off };
-    if (/^465\s+trần\s*hưng\s*đạo/i.test(addr) || /^465\s+tran\s*hung\s*dao/i.test(addr)) {
-      return { ...off, address: DANANG_CANONICAL_ADDRESS };
-    }
-    return { ...off };
-  });
-  return { ...dir, offices };
+  const next = { ...dir };
+  if (Array.isArray(dir.offices)) {
+    next.offices = dir.offices.map((off) => {
+      if (!off || typeof off !== 'object') return off;
+      const city = String(off.city || '').trim();
+      const addr = String(off.address || '').trim();
+      const isDaNang = /đà\s*nẵng|da\s*nang/i.test(city) || /trần\s*hưng\s*đạo|tran\s*hung\s*dao/i.test(addr);
+      if (!isDaNang) return { ...off };
+      if (/^465\s+trần\s*hưng\s*đạo/i.test(addr) || /^465\s+tran\s*hung\s*dao/i.test(addr)) {
+        return { ...off, address: DANANG_CANONICAL_ADDRESS };
+      }
+      return { ...off };
+    });
+  }
+  if (Array.isArray(dir.staff)) {
+    next.staff = normalizeDirectoryStaffList(dir.staff, { ensureVerifiedActiveStaff: true });
+  }
+  return next;
 }
 
 function cleanRev(raw) {
@@ -519,26 +547,33 @@ export function sanitizeAllotmentFundForCtv(fund = {}, visMeta = {}) {
         else if (avail <= 0) status = 'SOLD_OUT';
         else status = 'AVAILABLE';
       }
+      const isInquiryOnly = status === 'NEED_SALES_CHECK' || avail === null || (status === 'AVAILABLE' && ctvPriceVnd === null);
+      const isDirectSellable = status === 'AVAILABLE' && avail !== null && avail > 0 && ctvPriceVnd !== null;
       return {
         date: String(n.date).slice(0, 10),
         roomType: String(n.roomType || fund.roomType || '').trim(),
-        available: avail,
+        available: status === 'NEED_SALES_CHECK' ? null : avail,
         status,
-        ctvPriceVnd
+        ctvPriceVnd,
+        directSellable: isDirectSellable,
+        inquiryOnly: isInquiryOnly
       };
     });
   const ctvNote = String(visMeta?.ctvNote ?? fund.ctvNote ?? '').trim();
-  const occasionLabel = String(fund.occasionLabel || fund.occasion || '').trim();
-  const occasionType = String(fund.occasionType || (occasionLabel && !/^ng[aà]y\s*th[uư][oờ]ng$/i.test(occasionLabel) ? 'holiday' : 'weekday')).trim();
+  const resolvedOccasionRaw = String(visMeta?.occasionLabel || fund.occasionLabel || fund.occasion || '').trim();
+  const occ = normalizeAllotmentOccasion(resolvedOccasionRaw);
+  const hotelId = String(fund.hotelId || visMeta?.hotelId || '').trim();
+  const fundId = String(fund.fundId || visMeta?.fundId || '').trim();
   return {
-    fundId: String(fund.fundId || visMeta?.fundId || '').trim(),
-    hotelId: String(fund.hotelId || '').trim(),
+    compositeKey: buildAllotmentVisibilityDocId(hotelId, fundId),
+    fundId,
+    hotelId,
     hotelName: String(fund.hotelName || fund.fundName || '').trim(),
     fundName: String(fund.fundName || fund.hotelName || '').trim(),
     roomType: String(fund.roomType || (Array.isArray(fund.roomTypes) ? fund.roomTypes[0] : '') || '').trim(),
     roomTypes: Array.isArray(fund.roomTypes) ? fund.roomTypes.map((r) => String(r || '').trim()).filter(Boolean) : [],
-    occasionLabel: occasionLabel || '',
-    occasionType,
+    occasionLabel: occ.occasionLabel,
+    occasionType: occ.occasionType,
     checkIn: String(fund.checkIn || nights[0]?.date || '').slice(0, 10),
     checkOut: String(fund.checkOut || '').slice(0, 10),
     nights,
@@ -648,18 +683,22 @@ export async function onRequestGet(context) {
             tasks.push(
               fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/stamp`, sa, fetcher),
               fsGetDoc(fsBase, 'portal_public/allotment_sync_status', sa, fetcher),
-              fsListCollection(fsBase, 'portal_allotment_visibility', sa, fetcher, 100)
+              fsListCollection(fsBase, 'portal_allotment_visibility', sa, fetcher, 300, { maxPages: 2 })
             );
           }
           const [pubDoc, metaDoc, alSyncDoc, alVisDocs] = await Promise.all(tasks);
           const alVisMap = {};
           for (const d of (alVisDocs || [])) {
-            const fid = d.fields.fundId || d.id;
-            if (fid) {
-              alVisMap[fid] = {
-                ctvVisible: d.fields.ctvVisible === true,
-                updatedBy: String(d.fields.updatedBy || ''),
-                updatedAt: String(d.fields.updatedAt || '')
+            const docKey = String(d.id || buildAllotmentVisibilityDocId(d.fields?.hotelId, d.fields?.fundId) || '').trim();
+            if (docKey) {
+              alVisMap[docKey] = {
+                docId: docKey,
+                hotelId: String(d.fields?.hotelId || '').trim(),
+                fundId: String(d.fields?.fundId || d.id || '').trim(),
+                ctvVisible: d.fields?.ctvVisible === true,
+                occasionLabel: String(d.fields?.occasionLabel || '').trim(),
+                updatedBy: String(d.fields?.updatedBy || ''),
+                updatedAt: String(d.fields?.updatedAt || '')
               };
             }
           }
@@ -716,7 +755,7 @@ export async function onRequestGet(context) {
               fsGetDoc(fsBase, 'portal_private/directory', sa, fetcher),
               fsGetDoc(fsBase, 'portal_public/directory', sa, fetcher),
               fsGetDoc(fsBase, 'portal_public/allotment_sync_status', sa, fetcher),
-              fsListCollection(fsBase, 'portal_allotment_visibility', sa, fetcher, 100)
+              fsListCollection(fsBase, 'portal_allotment_visibility', sa, fetcher, 300, { maxPages: 2 })
             );
           }
           const [designDoc, dealsDoc, invDoc, ltDoc, tkDoc, incDoc, privDirDoc, pubDirDoc, alSyncDoc, alVisDocs] = await Promise.all(reads);
@@ -726,12 +765,16 @@ export async function onRequestGet(context) {
           const directory = normalizeEdgeDirectory(rawDirectory);
           const alVisMap = {};
           for (const d of (alVisDocs || [])) {
-            const fid = d.fields.fundId || d.id;
-            if (fid) {
-              alVisMap[fid] = {
-                ctvVisible: d.fields.ctvVisible === true,
-                updatedBy: String(d.fields.updatedBy || ''),
-                updatedAt: String(d.fields.updatedAt || '')
+            const docKey = String(d.id || buildAllotmentVisibilityDocId(d.fields?.hotelId, d.fields?.fundId) || '').trim();
+            if (docKey) {
+              alVisMap[docKey] = {
+                docId: docKey,
+                hotelId: String(d.fields?.hotelId || '').trim(),
+                fundId: String(d.fields?.fundId || d.id || '').trim(),
+                ctvVisible: d.fields?.ctvVisible === true,
+                occasionLabel: String(d.fields?.occasionLabel || '').trim(),
+                updatedBy: String(d.fields?.updatedBy || ''),
+                updatedAt: String(d.fields?.updatedAt || '')
               };
             }
           }
@@ -768,47 +811,105 @@ export async function onRequestGet(context) {
           const sa = await getSa();
           const [alSyncDoc, alVisDocs, fundDocs] = await Promise.all([
             fsGetDoc(fsBase, 'portal_public/allotment_sync_status', sa, fetcher),
-            fsListCollection(fsBase, 'portal_allotment_visibility', sa, fetcher, 100),
-            fsListCollection(fsBase, isStaff ? 'portal_allotment_staff' : 'portal_allotment_ctv', sa, fetcher, 100)
+            fsListCollection(fsBase, 'portal_allotment_visibility', sa, fetcher, 300, { maxPages: 2 }),
+            fsListCollection(fsBase, isStaff ? 'portal_allotment_staff' : 'portal_allotment_ctv', sa, fetcher, 300, { maxPages: 2 })
           ]);
-          const visById = new Map();
+          const visByKey = new Map();
           for (const d of (alVisDocs || [])) {
-            const fid = String(d.fields?.fundId || d.id || '').trim();
-            if (fid) {
-              visById.set(fid, {
-                fundId: fid,
-                ctvVisible: d.fields?.ctvVisible === true,
-                ctvNote: String(d.fields?.ctvNote || '').trim(),
-                updatedBy: String(d.fields?.updatedBy || ''),
-                updatedAt: String(d.fields?.updatedAt || '')
-              });
+            const docId = String(d.id || '').trim();
+            const hotelId = String(d.fields?.hotelId || '').trim();
+            const fundId = String(d.fields?.fundId || docId || '').trim();
+            const compositeKey = String(d.fields?.compositeKey || buildAllotmentVisibilityDocId(hotelId, fundId) || docId).trim();
+            const meta = {
+              docId: docId || compositeKey,
+              compositeKey,
+              hotelId,
+              fundId,
+              hotelName: String(d.fields?.hotelName || '').trim(),
+              fundName: String(d.fields?.fundName || '').trim(),
+              ctvVisible: d.fields?.ctvVisible === true,
+              occasionLabel: String(d.fields?.occasionLabel || '').trim(),
+              ctvNote: String(d.fields?.ctvNote || '').trim(),
+              updatedBy: String(d.fields?.updatedBy || ''),
+              updatedAt: String(d.fields?.updatedAt || '')
+            };
+            if (docId) visByKey.set(docId, meta);
+            if (hotelId && compositeKey && !visByKey.has(compositeKey)) {
+              visByKey.set(compositeKey, meta);
             }
           }
-          const rawFunds = [];
+
+          // Separate actual fund documents from note-only staff overlays (written under compositeKey)
+          const parsedFunds = [];
+          const staffNoteOverlays = new Map();
           for (const d of (fundDocs || [])) {
             const parsed = parseJsonField(d.fields, null);
+            const hasPayload = Boolean(
+              (parsed && typeof parsed === 'object')
+              || Array.isArray(d.fields?.nights)
+            );
+            if (!hasPayload) {
+              if (isStaff && typeof d.fields?.internalNote === 'string') {
+                const nKey = String(d.id || d.fields?.compositeKey || buildAllotmentVisibilityDocId(d.fields?.hotelId, d.fields?.fundId) || '').trim();
+                if (nKey) staffNoteOverlays.set(nKey, String(d.fields.internalNote).trim());
+              }
+              continue;
+            }
             const rawFund = parsed && typeof parsed === 'object' ? parsed : d.fields;
             const fid = String(rawFund?.fundId || d.fields?.fundId || d.id || '').trim();
             if (!fid) continue;
-            const vis = visById.get(fid) || { fundId: fid, ctvVisible: rawFund?.ctvVisible === true, ctvNote: '' };
+            const hid = String(rawFund?.hotelId || d.fields?.hotelId || '').trim();
+            parsedFunds.push({
+              rawFund: { ...rawFund, fundId: fid, hotelId: hid },
+              docFields: d.fields || {},
+              docId: String(d.id || '').trim()
+            });
+          }
+
+          const allFundHeaders = parsedFunds.map((x) => x.rawFund);
+          const rawFunds = [];
+          for (const { rawFund, docFields } of parsedFunds) {
+            const fid = rawFund.fundId;
+            const hid = rawFund.hotelId;
+            const compositeKey = buildAllotmentVisibilityDocId(hid, fid);
+            // Dual-Read Fail-Closed: NO fallback to rawFund.ctvVisible === true (new funds default OFF)
+            const vis = resolveAllotmentVisibilityEntry(rawFund, visByKey, allFundHeaders);
+            const resolvedOcc = normalizeAllotmentOccasion(
+              vis.occasionLabel || rawFund.occasionLabel || rawFund.occasion || ''
+            );
+
             if (!isStaff) {
-              if (!vis.ctvVisible) continue;
-              const safe = sanitizeAllotmentFundForCtv({ ...rawFund, fundId: fid }, vis);
-              if (safe) rawFunds.push(safe);
-            } else {
-              rawFunds.push({
+              if (vis.ctvVisible !== true) continue;
+              const safe = sanitizeAllotmentFundForCtv({
                 ...rawFund,
                 fundId: fid,
+                hotelId: hid,
+                occasionLabel: resolvedOcc.occasionLabel,
+                occasionType: resolvedOcc.occasionType
+              }, vis);
+              if (safe) rawFunds.push(safe);
+            } else {
+              const overlayNote = staffNoteOverlays.get(compositeKey) ?? staffNoteOverlays.get(fid);
+              const resolvedInternalNote = overlayNote !== undefined
+                ? overlayNote
+                : String(docFields?.internalNote ?? rawFund?.internalNote ?? '').trim();
+              rawFunds.push({
+                ...rawFund,
+                compositeKey,
+                fundId: fid,
+                hotelId: hid,
+                occasionLabel: resolvedOcc.occasionLabel,
+                occasionType: resolvedOcc.occasionType,
                 ctvVisible: vis.ctvVisible === true,
                 ctvNote: String(vis.ctvNote || rawFund?.ctvNote || '').trim(),
-                internalNote: String(d.fields?.internalNote ?? rawFund?.internalNote ?? '').trim()
+                internalNote: resolvedInternalNote
               });
             }
           }
           const funds = !isStaff
             ? (alSyncDoc?.ok === false
               ? []
-              : filterCtvSellableAllotment(rawFunds, { todayIso: todayVnIsoEdge(), roomsNeeded: 1 }))
+              : filterCtvSellableAllotment(rawFunds, { todayIso: todayVnIsoEdge(), roomsNeeded: 1, keepInquiryOnly: true }))
             : rawFunds;
           funds.sort((a, b) => String(a.hotelName || a.fundName || '').localeCompare(String(b.hotelName || b.fundName || ''), 'vi'));
           return {
@@ -835,7 +936,8 @@ export async function onRequestGet(context) {
                 checkIn: ISO_DATE_RX.test(qCheckIn) ? qCheckIn : '',
                 checkOut: ISO_DATE_RX.test(qCheckOut) ? qCheckOut : '',
                 roomsNeeded: qRooms,
-                todayIso: todayVnIsoEdge()
+                todayIso: todayVnIsoEdge(),
+                keepInquiryOnly: false
               });
               result = { ...result, body: JSON.stringify(parsedRes) };
             }

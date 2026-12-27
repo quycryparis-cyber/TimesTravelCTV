@@ -286,24 +286,152 @@ export function sanitizeAllotmentExport(doc) {
   };
 }
 
+function cleanAllotKeyPart(raw, maxLen = 80) {
+  return String(raw || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, maxLen);
+}
+
+function formatViDateCompact(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : String(iso || '');
+}
+
+/**
+ * Build canonical Firestore document ID for portal_allotment_visibility: `${hotelId}__${fundId}`.
+ * Falls back to `fundId` only when hotelId is absent.
+ */
+export function buildAllotmentVisibilityDocId(hotelId, fundId) {
+  const h = cleanAllotKeyPart(hotelId, 64);
+  const f = cleanAllotKeyPart(fundId, 80);
+  if (h && f) return `${h}__${f}`;
+  return f || h || '';
+}
+
+/**
+ * Normalize occasion label according to The 28 (#7 [7.2]):
+ * - Missing / blank / 'Khác' -> { occasionLabel: 'Khác', occasionType: 'other', occasionKey: 'other' }
+ * - Explicit 'Ngày thường' -> { occasionLabel: 'Ngày thường', occasionType: 'weekday', occasionKey: 'weekday' }
+ * - Any other source label -> { occasionLabel: rawLabel, occasionType: 'holiday', occasionKey: normKey(rawLabel) }
+ * NEVER guesses 'Ngày thường' when occasionLabel is missing!
+ */
+export function normalizeAllotmentOccasion(rawLabel) {
+  const clean = String(rawLabel || '').trim();
+  if (!clean || normKey(clean) === 'KHAC') {
+    return { occasionLabel: 'Khác', occasionType: 'other', occasionKey: 'other' };
+  }
+  if (/^ng[aà]y\s*th[uư][oờ]ng$/i.test(clean)) {
+    return { occasionLabel: 'Ngày thường', occasionType: 'weekday', occasionKey: 'weekday' };
+  }
+  return { occasionLabel: clean, occasionType: 'holiday', occasionKey: normKey(clean) };
+}
+
+/**
+ * Dual-Read Fail-Closed resolver for portal_allotment_visibility (The 28 #7 [7.1]):
+ * 1. Prefer exact composite key `${hotelId}__${fundId}`.
+ * 2. Fallback to legacy key `fundId` ONLY when:
+ *    - legacy doc has hotelId matching fund.hotelId, OR
+ *    - legacy doc lacks hotelId AND matches fund hotelName/fundName, OR
+ *    - legacy doc has neither hotelId nor hotelName/fundName AND no other hotel shares this fundId.
+ * 3. NEVER falls back to `rawFund.ctvVisible === true`: new/unmatched funds default to `ctvVisible: false`.
+ */
+export function resolveAllotmentVisibilityEntry(fund = {}, visByKey = null, allFunds = []) {
+  const fundId = String(fund?.fundId || '').trim();
+  const hotelId = String(fund?.hotelId || '').trim();
+  const compositeKey = buildAllotmentVisibilityDocId(hotelId, fundId);
+  const cleanFid = cleanAllotKeyPart(fundId, 80);
+  const fallbackEmpty = {
+    found: false,
+    matchedBy: 'none',
+    docId: compositeKey || cleanFid || fundId,
+    compositeKey,
+    hotelId,
+    fundId,
+    ctvVisible: false,
+    occasionLabel: '',
+    ctvNote: '',
+    internalNote: '',
+    updatedBy: '',
+    updatedAt: ''
+  };
+
+  if (!visByKey || (!compositeKey && !fundId)) return fallbackEmpty;
+  const getEntry = (k) => {
+    if (!k) return null;
+    if (visByKey instanceof Map) return visByKey.get(k) || null;
+    return Object.prototype.hasOwnProperty.call(visByKey, k) ? visByKey[k] : null;
+  };
+
+  const toResolved = (entry, matchedBy) => ({
+    found: true,
+    matchedBy,
+    docId: String(entry.docId || compositeKey || fundId),
+    compositeKey: compositeKey || String(entry.compositeKey || ''),
+    hotelId: hotelId || String(entry.hotelId || '').trim(),
+    fundId: fundId || String(entry.fundId || '').trim(),
+    ctvVisible: entry.ctvVisible === true,
+    occasionLabel: String(entry.occasionLabel || '').trim(),
+    ctvNote: String(entry.ctvNote || '').trim(),
+    internalNote: String(entry.internalNote || '').trim(),
+    updatedBy: String(entry.updatedBy || ''),
+    updatedAt: String(entry.updatedAt || '')
+  });
+
+  if (hotelId && compositeKey) {
+    const exact = getEntry(compositeKey);
+    if (exact && typeof exact === 'object') {
+      return toResolved(exact, 'composite');
+    }
+  }
+
+  const legacy = getEntry(fundId) || (cleanFid && cleanFid !== fundId ? getEntry(cleanFid) : null);
+  if (!legacy || typeof legacy !== 'object') return fallbackEmpty;
+
+  const legacyHotelId = String(legacy.hotelId || '').trim();
+  if (legacyHotelId) {
+    if (hotelId && normKey(legacyHotelId) !== normKey(hotelId)) {
+      return fallbackEmpty;
+    }
+    if (!hotelId || normKey(legacyHotelId) === normKey(hotelId)) {
+      return toResolved(legacy, 'legacy_hotelId');
+    }
+  }
+
+  const fundNameNorm = normKey(fund?.hotelName || fund?.fundName || '');
+  const legacyNameNorm = normKey(legacy.hotelName || legacy.fundName || '');
+  if (legacyNameNorm) {
+    if (fundNameNorm && (legacyNameNorm === fundNameNorm || legacyNameNorm.includes(fundNameNorm) || fundNameNorm.includes(legacyNameNorm))) {
+      return toResolved(legacy, 'legacy_name');
+    }
+    return fallbackEmpty;
+  }
+
+  const peers = (Array.isArray(allFunds) ? allFunds : []).filter((f) => String(f?.fundId || '').trim() === fundId);
+  const distinctHotels = new Set(
+    peers.map((f) => normKey(f?.hotelId || f?.hotelName || f?.fundName || '')).filter(Boolean)
+  );
+  if (distinctHotels.size > 1) {
+    return fallbackEmpty;
+  }
+  return toResolved(legacy, 'legacy_unique');
+}
+
 /**
  * Extract unique occasion filter options directly from source funds without fabricating labels.
+ * Missing occasion labels map to 'Khác' (NEVER forced to 'Ngày thường').
  */
 export function extractAllotmentOccasions(funds = [], { isStaff = false } = {}) {
   const seen = new Map();
   let hasWeekday = false;
+  let hasOther = false;
   for (const f of (Array.isArray(funds) ? funds : [])) {
     if (!f || typeof f !== 'object') continue;
     if (!isStaff && f.ctvVisible === false) continue;
-    const rawLabel = String(f.occasionLabel || f.occasion || '').trim();
-    const isWeekday = !rawLabel || /^ng[aà]y\s*th[uư][oờ]ng$/i.test(rawLabel) || f.occasionType === 'weekday';
-    if (isWeekday && !rawLabel) {
+    const norm = normalizeAllotmentOccasion(f.occasionLabel || f.occasion || '');
+    if (norm.occasionType === 'weekday') {
       hasWeekday = true;
-    } else if (/^ng[aà]y\s*th[uư][oờ]ng$/i.test(rawLabel)) {
-      hasWeekday = true;
-    } else if (rawLabel) {
-      const k = normKey(rawLabel);
-      if (!seen.has(k)) seen.set(k, rawLabel);
+    } else if (norm.occasionType === 'other') {
+      hasOther = true;
+    } else {
+      if (!seen.has(norm.occasionKey)) seen.set(norm.occasionKey, norm.occasionLabel);
     }
   }
   const options = [{ key: 'all', label: 'Tất cả' }];
@@ -311,60 +439,128 @@ export function extractAllotmentOccasions(funds = [], { isStaff = false } = {}) 
   for (const [k, label] of seen.entries()) {
     options.push({ key: k, label });
   }
+  if (hasOther) options.push({ key: 'other', label: 'Khác' });
   return options;
 }
 
 /**
- * Allotment V2 Card Normalizer (Mục #23):
- * - Default filter 'all' shows both 'Ngày thường' and source-defined occasions (never guesses missing occasion labels)
- * - Same hotel with multiple funds/occasions stays as SEPARATE cards (NEVER cross-summed)
+ * Allotment V2 Card Normalizer (The 28 #7):
+ * - Groups strictly by (hotelId + fundId) into 1 card with vertical `roomGroups[]`
+ *   while preserving all legacy top-level flat fields for backward compatibility
+ * - Same hotel with different fundId/occasion stays as SEPARATE cards (NEVER cross-summed)
+ * - Missing occasion label -> 'Khác' (occasionType: 'other'); NEVER defaults to 'Ngày thường'
  * - Only counts stay nights (excludes checkOut date when provided); >3 nights shows 3 first + hiddenNightsCount
+ * - Independent per-roomGroup evaluation (`directSellable` vs `inquiryOnly`):
+ *   - Multi-night checkIn..checkOut requires roomsNeeded on EVERY night within THAT exact (hotelId, fundId, roomType)
+ *   - Unverified room/nights stay marked `inquiryOnly: true` without hiding verified roomGroups in the same card
  * - Strict RBAC:
- *   - CTV (isStaff === false): only ctvVisible !== false; night statuses: missing -> 'Cần Sales kiểm',
- *     available === 0 -> 'Hết quỹ Times', >0 -> available + ctvPriceVnd; ZERO leak of totalQuota/sold/held/releaseDate/internalNote/netPrice;
+ *   - CTV (isStaff === false): only ctvVisible !== false; ZERO leak of totalQuota/sold/held/releaseDate/internalNote/netPrice;
  *     blank ctvNote -> showCtvNote: false (hidden)
  *   - Staff (isStaff === true): full operational stats + unpublished funds + internalNote & ctvNote
  */
-export function buildAllotmentCardsV2(funds = [], { isStaff = false, filterOccasion = 'all', todayIso = '' } = {}) {
+export function buildAllotmentCardsV2(funds = [], {
+  isStaff = false,
+  filterOccasion = 'all',
+  todayIso = '',
+  checkIn = '',
+  checkOut = '',
+  roomsNeeded = 1
+} = {}) {
   const list = Array.isArray(funds) ? funds : [];
   const filterNorm = normKey(filterOccasion || 'all');
   const today = /^\d{4}-\d{2}-\d{2}$/.test(String(todayIso || '')) ? String(todayIso) : '';
-  const cards = [];
+  const needRooms = Math.max(1, Math.floor(Number(roomsNeeded) || 1));
+  const stayNights = (checkIn && checkOut) ? listStayDates(checkIn, checkOut) : [];
+  const hasStayRange = stayNights.length > 0;
+  const staySet = hasStayRange ? new Set(stayNights) : null;
 
+  const grouped = new Map();
   for (let idx = 0; idx < list.length; idx++) {
     const fund = list[idx];
     if (!fund || typeof fund !== 'object') continue;
     if (!isStaff && fund.ctvVisible === false) continue;
 
-    const rawOccasion = String(fund.occasionLabel || fund.occasion || '').trim();
-    const isExplicitWeekday = /^ng[aà]y\s*th[uư][oờ]ng$/i.test(rawOccasion);
-    const occasionType = isExplicitWeekday
-      ? 'weekday'
-      : (rawOccasion ? String(fund.occasionType || 'holiday') : (fund.occasionType === 'holiday' ? 'holiday' : 'weekday'));
-    // Never invent a holiday label when source omits occasionLabel
-    const occasionLabel = rawOccasion || (occasionType === 'weekday' ? 'Ngày thường' : '');
+    const fundId = String(fund.fundId || `${fund.hotelId || fund.hotelCode || 'fund'}_${idx}`).trim();
+    const hotelId = String(fund.hotelId || '').trim();
+    const compositeKey = String(fund.compositeKey || buildAllotmentVisibilityDocId(hotelId, fundId) || fundId).trim();
 
-    if (filterNorm && filterNorm !== 'ALL') {
-      if (filterNorm === 'WEEKDAY' || filterNorm === 'NGAY THUONG') {
-        if (occasionType !== 'weekday') continue;
-      } else if (normKey(occasionLabel) !== filterNorm) {
-        continue;
-      }
+    if (!grouped.has(compositeKey)) {
+      grouped.set(compositeKey, {
+        compositeKey,
+        fundId,
+        hotelId,
+        hotelName: String(fund.hotelName || fund.fundName || '').trim(),
+        fundName: String(fund.fundName || fund.hotelName || '').trim(),
+        rawOccasion: String(fund.occasionLabel || fund.occasion || '').trim(),
+        checkIn: String(fund.checkIn || '').slice(0, 10),
+        checkOut: /^\d{4}-\d{2}-\d{2}$/.test(String(fund.checkOut || '').slice(0, 10)) ? String(fund.checkOut).slice(0, 10) : '',
+        ctvVisible: fund.ctvVisible === true,
+        ctvNote: String(fund.ctvNote || '').trim(),
+        internalNote: String(fund.internalNote || '').trim(),
+        totalQuota: fund.totalQuota !== undefined && fund.totalQuota !== null && Number.isFinite(Number(fund.totalQuota)) ? Number(fund.totalQuota) : null,
+        sold: fund.sold !== undefined && fund.sold !== null && Number.isFinite(Number(fund.sold)) ? Number(fund.sold) : null,
+        held: fund.held !== undefined && fund.held !== null && Number.isFinite(Number(fund.held)) ? Number(fund.held) : null,
+        releaseDate: fund.releaseDate ? String(fund.releaseDate).slice(0, 10) : null,
+        netPrice: fund.netPrice !== undefined && fund.netPrice !== null && Number.isFinite(Number(fund.netPrice)) ? Math.round(Number(fund.netPrice)) : null,
+        updatedAt: String(fund.updatedAt || ''),
+        syncHealthy: fund.syncHealthy !== false,
+        roomTypeOrder: [],
+        rawNightPairs: []
+      });
     }
 
-    const checkOut = /^\d{4}-\d{2}-\d{2}$/.test(String(fund.checkOut || '').slice(0, 10))
+    const bucket = grouped.get(compositeKey);
+    if (!bucket.hotelName && fund.hotelName) bucket.hotelName = String(fund.hotelName).trim();
+    if (!bucket.fundName && fund.fundName) bucket.fundName = String(fund.fundName).trim();
+    if (!bucket.rawOccasion && (fund.occasionLabel || fund.occasion)) {
+      bucket.rawOccasion = String(fund.occasionLabel || fund.occasion || '').trim();
+    }
+    if (!bucket.ctvNote && fund.ctvNote) bucket.ctvNote = String(fund.ctvNote).trim();
+    if (!bucket.internalNote && fund.internalNote) bucket.internalNote = String(fund.internalNote).trim();
+    if (fund.ctvVisible === true) bucket.ctvVisible = true;
+    if (fund.syncHealthy === false) bucket.syncHealthy = false;
+    if (fund.updatedAt && String(fund.updatedAt) > bucket.updatedAt) bucket.updatedAt = String(fund.updatedAt);
+
+    const fundCheckOut = /^\d{4}-\d{2}-\d{2}$/.test(String(fund.checkOut || '').slice(0, 10))
       ? String(fund.checkOut).slice(0, 10)
       : '';
+    const defaultRt = String(fund.roomType || (Array.isArray(fund.roomTypes) ? fund.roomTypes[0] : '') || '').trim();
+    if (Array.isArray(fund.roomTypes)) {
+      for (const r of fund.roomTypes) {
+        const cleanR = String(r || '').trim();
+        if (cleanR && !bucket.roomTypeOrder.includes(cleanR)) bucket.roomTypeOrder.push(cleanR);
+      }
+    }
+    if (defaultRt && !bucket.roomTypeOrder.includes(defaultRt)) bucket.roomTypeOrder.push(defaultRt);
+
     const rawNights = Array.isArray(fund.nights) ? fund.nights : [];
-    const nights = [];
     for (const n of rawNights) {
       if (!n || !n.date) continue;
       const dt = String(n.date).slice(0, 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) continue;
-      // Only stay nights: strictly exclude check-out date!
-      if (checkOut && dt >= checkOut) continue;
+      if (fundCheckOut && dt >= fundCheckOut) continue;
       if (today && dt < today) continue;
+      bucket.rawNightPairs.push({ n, fallbackRoomType: defaultRt });
+    }
+  }
 
+  const cards = [];
+
+  for (const bucket of grouped.values()) {
+    const occ = normalizeAllotmentOccasion(bucket.rawOccasion);
+    if (filterNorm && filterNorm !== 'ALL') {
+      if (filterNorm === 'WEEKDAY' || filterNorm === 'NGAY THUONG') {
+        if (occ.occasionType !== 'weekday') continue;
+      } else if (filterNorm === 'OTHER' || filterNorm === 'KHAC') {
+        if (occ.occasionType !== 'other') continue;
+      } else if (normKey(occ.occasionLabel) !== filterNorm) {
+        continue;
+      }
+    }
+
+    const nights = [];
+    for (const { n, fallbackRoomType } of bucket.rawNightPairs) {
+      const dt = String(n.date).slice(0, 10);
       const availRaw = n.available;
       const hasAvailInt = availRaw !== null && availRaw !== undefined && availRaw !== '' && Number.isInteger(Number(availRaw)) && Number(availRaw) >= 0;
       const avail = hasAvailInt ? Number(availRaw) : null;
@@ -372,7 +568,7 @@ export function buildAllotmentCardsV2(funds = [], { isStaff = false, filterOccas
 
       let status = 'NEED_SALES_CHECK';
       let statusLabel = 'Cần Sales kiểm';
-      if (rawStatus === 'NEED_SALES_CHECK' || avail === null) {
+      if (rawStatus === 'NEED_SALES_CHECK' || avail === null || n.inquiryOnly === true) {
         status = 'NEED_SALES_CHECK';
         statusLabel = 'Cần Sales kiểm';
       } else if (rawStatus === 'SOLD_OUT' || avail === 0) {
@@ -388,13 +584,19 @@ export function buildAllotmentCardsV2(funds = [], { isStaff = false, filterOccas
         ? Math.round(Number(ctvPriceRaw))
         : null;
 
+      const roomType = String(n.roomType || fallbackRoomType || '').trim();
+      const isNightDirectSellable = status === 'AVAILABLE' && avail >= needRooms && ctvPriceVnd !== null;
+      const isNightInquiryOnly = status === 'NEED_SALES_CHECK' || (status === 'AVAILABLE' && ctvPriceVnd === null);
+
       const baseNight = {
         date: dt,
-        roomType: String(n.roomType || fund.roomType || '').trim(),
+        roomType,
         available: status === 'NEED_SALES_CHECK' ? null : (status === 'SOLD_OUT' ? 0 : avail),
         status,
         statusLabel,
-        ctvPriceVnd
+        ctvPriceVnd,
+        directSellable: isNightDirectSellable,
+        inquiryOnly: isNightInquiryOnly
       };
 
       if (isStaff) {
@@ -414,42 +616,161 @@ export function buildAllotmentCardsV2(funds = [], { isStaff = false, filterOccas
 
     nights.sort((a, b) => a.date.localeCompare(b.date) || a.roomType.localeCompare(b.roomType, 'vi'));
 
+    const byRoomMap = new Map();
+    for (const n of nights) {
+      const rt = n.roomType || bucket.roomTypeOrder[0] || 'Hạng phòng tiêu chuẩn';
+      if (!byRoomMap.has(rt)) byRoomMap.set(rt, []);
+      byRoomMap.get(rt).push(n);
+    }
+
+    const orderedRoomNames = [];
+    for (const rt of bucket.roomTypeOrder) {
+      if (byRoomMap.has(rt) && !orderedRoomNames.includes(rt)) orderedRoomNames.push(rt);
+    }
+    for (const rt of byRoomMap.keys()) {
+      if (!orderedRoomNames.includes(rt)) orderedRoomNames.push(rt);
+    }
+
+    const roomGroups = orderedRoomNames.map((rt) => {
+      const rNights = (byRoomMap.get(rt) || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+      const rVisible = rNights.length > 3 ? rNights.slice(0, 3) : rNights.slice();
+      const rHidden = rNights.length > 3 ? (rNights.length - 3) : 0;
+      const dateRangeText = rNights.length > 1
+        ? `${formatViDateCompact(rNights[0].date)} – ${formatViDateCompact(rNights[rNights.length - 1].date)}`
+        : (rNights.length === 1 ? formatViDateCompact(rNights[0].date) : '');
+
+      const verifiedAvail = rNights.filter((x) => x.status === 'AVAILABLE' && Number.isInteger(x.available) && x.available >= needRooms);
+      const pricedAvail = verifiedAvail.filter((x) => Number.isFinite(x.ctvPriceVnd) && x.ctvPriceVnd > 0);
+      const hasUnverifiedNight = rNights.some((x) => x.status === 'NEED_SALES_CHECK');
+
+      let directSellable = false;
+      let inquiryOnly = false;
+      let inquiryReason = '';
+
+      if (hasStayRange) {
+        const byDate = new Map();
+        for (const x of rNights) {
+          if (staySet.has(x.date) && !byDate.has(x.date)) byDate.set(x.date, x);
+        }
+        let allVerifiedEnough = true;
+        let allPriced = true;
+        let anyUnverified = false;
+        let anyInsufficientOrSoldOut = false;
+
+        for (const d of stayNights) {
+          const row = byDate.get(d);
+          if (!row) {
+            allVerifiedEnough = false;
+            anyInsufficientOrSoldOut = true;
+            continue;
+          }
+          if (row.status === 'NEED_SALES_CHECK' || row.available === null) {
+            allVerifiedEnough = false;
+            anyUnverified = true;
+            continue;
+          }
+          if (row.status !== 'AVAILABLE' || row.available < needRooms) {
+            allVerifiedEnough = false;
+            anyInsufficientOrSoldOut = true;
+            continue;
+          }
+          if (!Number.isFinite(row.ctvPriceVnd) || row.ctvPriceVnd <= 0) {
+            allPriced = false;
+          }
+        }
+
+        if (allVerifiedEnough && allPriced) {
+          directSellable = true;
+          inquiryOnly = false;
+        } else if (anyUnverified || (allVerifiedEnough && !allPriced)) {
+          directSellable = false;
+          inquiryOnly = true;
+          inquiryReason = anyUnverified ? 'UNVERIFIED_NIGHTS' : 'MISSING_PRICE';
+        } else {
+          directSellable = false;
+          inquiryOnly = anyInsufficientOrSoldOut ? false : true;
+          inquiryReason = 'INSUFFICIENT_ALL_NIGHTS';
+        }
+      } else {
+        if (pricedAvail.length > 0) {
+          directSellable = true;
+          inquiryOnly = false;
+        } else if (hasUnverifiedNight) {
+          directSellable = false;
+          inquiryOnly = true;
+          inquiryReason = 'UNVERIFIED_NIGHTS';
+        } else if (verifiedAvail.length > 0) {
+          directSellable = false;
+          inquiryOnly = true;
+          inquiryReason = 'MISSING_PRICE';
+        } else {
+          directSellable = false;
+          inquiryOnly = false;
+          inquiryReason = 'SOLD_OUT';
+        }
+      }
+
+      const minCtvPriceVnd = pricedAvail.length
+        ? Math.min(...pricedAvail.map((x) => x.ctvPriceVnd))
+        : null;
+
+      return {
+        roomType: rt,
+        dateRangeText,
+        nights: rNights,
+        visibleNights: rVisible,
+        hiddenNightsCount: rHidden,
+        hasMoreNights: rHidden > 0,
+        directSellable,
+        inquiryOnly,
+        hasUnverifiedNight,
+        inquiryReason,
+        minCtvPriceVnd
+      };
+    });
+
     const visibleNights = nights.length > 3 ? nights.slice(0, 3) : nights.slice();
     const hiddenNightsCount = nights.length > 3 ? (nights.length - 3) : 0;
-    const ctvNote = String(fund.ctvNote || '').trim();
+    const ctvNote = bucket.ctvNote;
+    const cardDirectSellable = roomGroups.some((rg) => rg.directSellable);
+    const hasUnverifiedRoomGroup = roomGroups.some((rg) => rg.inquiryOnly || rg.hasUnverifiedNight);
 
     const baseCard = {
-      fundId: String(fund.fundId || `${fund.hotelId || fund.hotelCode || 'fund'}_${idx}`).trim(),
-      hotelId: String(fund.hotelId || '').trim(),
-      hotelName: String(fund.hotelName || fund.fundName || '').trim(),
-      fundName: String(fund.fundName || fund.hotelName || '').trim(),
-      roomType: String(fund.roomType || (Array.isArray(fund.roomTypes) ? fund.roomTypes[0] : '') || nights[0]?.roomType || '').trim(),
-      roomTypes: Array.isArray(fund.roomTypes) && fund.roomTypes.length
-        ? [...new Set(fund.roomTypes.map((r) => String(r || '').trim()).filter(Boolean))]
-        : [...new Set(nights.map((n) => n.roomType).filter(Boolean))],
-      occasionLabel,
-      occasionType,
-      checkIn: String(fund.checkIn || nights[0]?.date || '').slice(0, 10),
-      checkOut,
+      compositeKey: bucket.compositeKey,
+      fundId: bucket.fundId,
+      hotelId: bucket.hotelId,
+      hotelName: bucket.hotelName,
+      fundName: bucket.fundName,
+      roomType: orderedRoomNames[0] || bucket.roomTypeOrder[0] || '',
+      roomTypes: orderedRoomNames.length ? orderedRoomNames : bucket.roomTypeOrder.slice(),
+      roomGroups,
+      occasionLabel: occ.occasionLabel,
+      occasionType: occ.occasionType,
+      checkIn: bucket.checkIn || nights[0]?.date || '',
+      checkOut: bucket.checkOut,
       nights,
       visibleNights,
       hiddenNightsCount,
       hasMoreNights: hiddenNightsCount > 0,
+      directSellable: cardDirectSellable,
+      inquiryOnly: !cardDirectSellable && hasUnverifiedRoomGroup,
+      hasUnverifiedRoomGroup,
       ctvNote,
       showCtvNote: Boolean(ctvNote),
-      updatedAt: String(fund.updatedAt || '')
+      syncHealthy: bucket.syncHealthy,
+      updatedAt: bucket.updatedAt
     };
 
     if (isStaff) {
       cards.push({
         ...baseCard,
-        ctvVisible: fund.ctvVisible === true,
-        internalNote: String(fund.internalNote || '').trim(),
-        totalQuota: fund.totalQuota !== undefined && Number.isFinite(Number(fund.totalQuota)) ? Number(fund.totalQuota) : null,
-        sold: fund.sold !== undefined && Number.isFinite(Number(fund.sold)) ? Number(fund.sold) : null,
-        held: fund.held !== undefined && Number.isFinite(Number(fund.held)) ? Number(fund.held) : null,
-        releaseDate: fund.releaseDate ? String(fund.releaseDate).slice(0, 10) : null,
-        netPrice: fund.netPrice !== undefined && Number.isFinite(Number(fund.netPrice)) ? Math.round(Number(fund.netPrice)) : null
+        ctvVisible: bucket.ctvVisible === true,
+        internalNote: bucket.internalNote,
+        totalQuota: bucket.totalQuota,
+        sold: bucket.sold,
+        held: bucket.held,
+        releaseDate: bucket.releaseDate,
+        netPrice: bucket.netPrice
       });
     } else {
       cards.push(baseCard);
@@ -466,7 +787,13 @@ export function buildAllotmentCardsV2(funds = [], { isStaff = false, filterOccas
  * - Automatically hides 0-room categories, empty pools, and empty hotels on CTV view.
  * - Never modifies Sales/Admin full inventory views.
  */
-export function filterCtvSellableAllotment(cards = [], { checkIn = '', checkOut = '', roomsNeeded = 1, todayIso = '' } = {}) {
+export function filterCtvSellableAllotment(cards = [], {
+  checkIn = '',
+  checkOut = '',
+  roomsNeeded = 1,
+  todayIso = '',
+  keepInquiryOnly = false
+} = {}) {
   const list = Array.isArray(cards) ? cards : [];
   const needRooms = Math.max(1, Math.floor(Number(roomsNeeded) || 1));
   const stayNights = (checkIn && checkOut) ? listStayDates(checkIn, checkOut) : [];
@@ -479,20 +806,42 @@ export function filterCtvSellableAllotment(cards = [], { checkIn = '', checkOut 
     if (!card || typeof card !== 'object') continue;
     if (card.syncHealthy === false) continue;
     const rawNights = Array.isArray(card.nights) ? card.nights : [];
-    const sellableNights = rawNights.filter((n) => {
-      if (!n || !n.date) return false;
+    const candidateNights = [];
+    for (const n of rawNights) {
+      if (!n || !n.date) continue;
       const dt = String(n.date).slice(0, 10);
-      if (today && dt < today) return false;
-      if (staySet && !staySet.has(dt)) return false;
+      if (today && dt < today) continue;
+      if (staySet && !staySet.has(dt)) continue;
       const st = String(n.status || '').toUpperCase();
-      const avail = Number(n.available);
-      return st === 'AVAILABLE' && Number.isInteger(avail) && avail >= needRooms;
-    });
-    if (!sellableNights.length) continue;
+      const avail = n.available !== null && n.available !== undefined && n.available !== '' ? Number(n.available) : null;
+      const isAvailOk = st === 'AVAILABLE' && Number.isInteger(avail) && avail >= needRooms;
+      const isInquiry = keepInquiryOnly && !hasStayRange && (st === 'NEED_SALES_CHECK' || avail === null || n.inquiryOnly === true);
+      if (isAvailOk) {
+        const priceOk = Number.isFinite(Number(n.ctvPriceVnd)) && Number(n.ctvPriceVnd) > 0;
+        candidateNights.push({
+          ...n,
+          date: dt,
+          available: avail,
+          status: 'AVAILABLE',
+          directSellable: priceOk,
+          inquiryOnly: !priceOk
+        });
+      } else if (isInquiry) {
+        candidateNights.push({
+          ...n,
+          date: dt,
+          available: null,
+          status: 'NEED_SALES_CHECK',
+          statusLabel: n.statusLabel || 'Cần Sales kiểm',
+          directSellable: false,
+          inquiryOnly: true
+        });
+      }
+    }
+    if (!candidateNights.length) continue;
 
-    // Group by roomType to ensure multi-night range covers ALL nights per room category
     const byRoom = new Map();
-    for (const n of sellableNights) {
+    for (const n of candidateNights) {
       const rt = String(n.roomType || card.roomType || '').trim();
       if (!byRoom.has(rt)) byRoom.set(rt, []);
       byRoom.get(rt).push(n);
@@ -500,29 +849,64 @@ export function filterCtvSellableAllotment(cards = [], { checkIn = '', checkOut 
 
     const keptNights = [];
     const keptRoomTypes = [];
+    const keptRoomGroups = [];
     for (const [rt, rNights] of byRoom.entries()) {
+      rNights.sort((a, b) => String(a.date).localeCompare(String(b.date)));
       if (hasStayRange) {
-        const coveredDates = new Set(rNights.map((x) => String(x.date).slice(0, 10)));
-        const coversAll = stayNights.every((d) => coveredDates.has(d));
+        const verifiedDates = new Set(
+          rNights
+            .filter((x) => x.status === 'AVAILABLE' && Number.isInteger(x.available) && x.available >= needRooms)
+            .map((x) => String(x.date).slice(0, 10))
+        );
+        const coversAll = stayNights.every((d) => verifiedDates.has(d));
         if (!coversAll) continue;
       }
+      const pricedAvail = rNights.filter((x) => x.status === 'AVAILABLE' && Number.isFinite(Number(x.ctvPriceVnd)) && Number(x.ctvPriceVnd) > 0);
+      const hasUnverifiedNight = rNights.some((x) => x.status === 'NEED_SALES_CHECK' || x.inquiryOnly === true);
+      const rgDirectSellable = pricedAvail.length > 0 && (!hasStayRange || stayNights.every((d) => pricedAvail.some((x) => x.date === d)));
+      const rgInquiryOnly = !rgDirectSellable && (hasUnverifiedNight || rNights.some((x) => x.status === 'AVAILABLE'));
+      const rgVisible = rNights.length > 3 ? rNights.slice(0, 3) : rNights.slice();
+      const rgHidden = rNights.length > 3 ? (rNights.length - 3) : 0;
+      const dateRangeText = rNights.length > 1
+        ? `${formatViDateCompact(rNights[0].date)} – ${formatViDateCompact(rNights[rNights.length - 1].date)}`
+        : (rNights.length === 1 ? formatViDateCompact(rNights[0].date) : '');
+
       keptRoomTypes.push(rt);
       keptNights.push(...rNights);
+      keptRoomGroups.push({
+        roomType: rt || 'Hạng phòng tiêu chuẩn',
+        dateRangeText,
+        nights: rNights,
+        visibleNights: rgVisible,
+        hiddenNightsCount: rgHidden,
+        hasMoreNights: rgHidden > 0,
+        directSellable: rgDirectSellable,
+        inquiryOnly: rgInquiryOnly,
+        hasUnverifiedNight,
+        inquiryReason: rgInquiryOnly ? (hasUnverifiedNight ? 'UNVERIFIED_NIGHTS' : 'MISSING_PRICE') : '',
+        minCtvPriceVnd: pricedAvail.length ? Math.min(...pricedAvail.map((x) => Number(x.ctvPriceVnd))) : null
+      });
     }
     if (!keptNights.length) continue;
 
     keptNights.sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.roomType || '').localeCompare(String(b.roomType || ''), 'vi'));
     const visibleNights = keptNights.length > 3 ? keptNights.slice(0, 3) : keptNights.slice();
     const hiddenNightsCount = keptNights.length > 3 ? (keptNights.length - 3) : 0;
+    const cardDirectSellable = keptRoomGroups.some((rg) => rg.directSellable);
+    const hasUnverifiedRoomGroup = keptRoomGroups.some((rg) => rg.inquiryOnly || rg.hasUnverifiedNight);
 
     out.push({
       ...card,
       roomType: keptRoomTypes[0] || card.roomType || '',
       roomTypes: keptRoomTypes.filter(Boolean),
+      roomGroups: keptRoomGroups,
       nights: keptNights,
       visibleNights,
       hiddenNightsCount,
-      hasMoreNights: hiddenNightsCount > 0
+      hasMoreNights: hiddenNightsCount > 0,
+      directSellable: cardDirectSellable,
+      inquiryOnly: !cardDirectSellable && hasUnverifiedRoomGroup,
+      hasUnverifiedRoomGroup
     });
   }
   return out;
