@@ -1000,9 +1000,12 @@ test('v6.9.5 [5/6] OpsCommit2027View sidecar UI: 4 KPI cards, 3 sub-tabs, filter
   assert.ok(c27.querySelector('[data-commit2027-action="export-excel"]'));
   assert.equal(c27.querySelector('[data-commit2027-unit-filter]'), null, 'Unit filter must be completely removed');
 
-  // Desktop 12-col table & Mobile compact cards
+  // Desktop V3 grouped table (M03-01: Web | Sheet independent columns) & Mobile compact cards
   const deskHeaders = Array.from(c27.querySelectorAll('[data-commit2027-desktop-table="true"] thead th')).map((t) => t.textContent.trim());
-  assert.deepEqual(deskHeaders, ['Khách sạn / NCC', 'Commit / Mua', 'Đã bán', 'Còn lại', '% đạt', 'Quý I', 'Quý II', 'Quý III', 'Quý IV', 'Tình trạng', 'Đ.vị', 'Chi tiết']);
+  assert.deepEqual(deskHeaders, [
+    'Khách sạn / NCC', 'Đơn vị', 'Commit / Mua', 'Đã bán', 'Còn lại', 'Chênh lệch', '',
+    'Web', 'Sheet', 'Web', 'Sheet'
+  ]);
   const mobCards = Array.from(c27.querySelectorAll('[data-commit2027-mobile-card]'));
   assert.equal(mobCards.length, 5);
 
