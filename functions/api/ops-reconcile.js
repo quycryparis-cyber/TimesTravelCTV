@@ -114,6 +114,12 @@ import {
   resolveCtvPointRateForOrder,
   resolveOrderReversalPoints
 } from '../_lib/loyaltyCore.js';
+import {
+  buildDebitTxAllocOutIdemKey,
+  evaluateDebitStatementRowForAutoPc,
+  recomputeOrderPaymentSchedulesFifo,
+  buildAutoPcVoucherDoc
+} from '../_lib/debitAutoPcEngine.js';
 
 const MAX_IMPORT_TX_PER_CALL = 100;
 const MAX_RECONCILE_ROWS_PER_CALL = 10;
@@ -203,6 +209,7 @@ const FORMULA_PROTECTED_COL_SET = new Set(RECONCILE_2027_FORMULA_PROTECTED_COLS)
 const MUTATION_ACTIONS = new Set([
   'import_transactions',
   'import_reconcile_sheet',
+  'import_debit_auto_pc',
   'reconcile_confirm_yellow_cell',
   'sync_reconcile_2027_sheet_row',
   'simulate_pilot_bank_movement',
@@ -543,7 +550,7 @@ function buildCorsHeaders(origin) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TT-Pilot-Persona, X-TT-Pilot-Test-Mode',
     Vary: 'Origin'
   };
 }
@@ -2398,7 +2405,8 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
     const description = sanitizeOpsText(raw?.description || raw?.memo || '', 500);
     const statusColumnLabel = sanitizeOpsText(raw?.statusColumnLabel || raw?.tinhTrang || raw?.fundLabel || '', 120);
     const supplierCode = cleanOpsDocId(raw?.supplierCode || '', 24).toUpperCase();
-    const { accountGroup, bit: accountGroupBit } = resolveAccountGroupBit(raw?.accountGroup || '');
+    const rawSourceInput = String(raw?.fundAccountGroup || raw?.accountGroup || '').trim();
+    const { accountGroup, fundAccountGroup, bit: accountGroupBit } = resolveAccountGroupBit(rawSourceInput);
     const allocPlan = preParsedPlans[idx];
     const rawOrderCodeStr = Array.isArray(raw?.orderCode)
       ? raw.orderCode.join(', ')
@@ -2515,6 +2523,8 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       statusColumnLabel,
       supplierCode,
       accountGroup,
+      fundAccountGroup,
+      rawSourceInput,
       accountGroupBit,
       rawOrderCodeStr,
       candidateCodes,
@@ -2540,6 +2550,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         importedCount: 0,
         autoAllocatedCount: 0,
         createdPtCount: 0,
+        createdPcCount: 0,
         createdPtcCount: 0,
         fundLedgerCount: 0,
         reviewQueueCount: 0,
@@ -2547,6 +2558,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         transactions: [],
         allocations: [],
         createdVouchers: [],
+        createdPaymentVouchers: [],
         pendingReceipts: [],
         fundLedgerEntries: [],
         reviewQueueItems: [],
@@ -2558,6 +2570,9 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
   }
 
   const cfgPrefixPt = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPt, 'PT');
+  const cfgPrefixPc = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPc, 'PC');
+  const strictDebitSource = body?.strictDebitSource === true;
+  const requirePositivePayable = body?.requirePositivePayable === true;
   const confirmIndependentInstallment = body?.confirmIndependentInstallment === true;
   const independentInstallmentReason = sanitizeOpsText(
     body?.independentInstallmentReason || body?.reason || '',
@@ -2618,13 +2633,20 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
           if (c) uniqueOrderCodeSet.add(c);
         }
       }
-      if (r.cleanOrderCode) uniqueOrderCodeSet.add(r.cleanOrderCode);
+      if (r.cleanOrderCode) {
+        uniqueOrderCodeSet.add(r.cleanOrderCode);
+        if (r.direction === BANK_TX_DIRECTIONS.OUT) {
+          const outKey = buildDebitTxAllocOutIdemKey(targetEnv, r.txKey, r.cleanOrderCode);
+          if (outKey) txAllocDocNames.add(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, outKey));
+        }
+      }
     }
     const uniqueOrderCodes = Array.from(uniqueOrderCodeSet);
     const orderDocNames = uniqueOrderCodes.map((c) => fsDocName(env, OPS_COLLECTIONS.ORDERS, c));
     const counterDocNames = [
       fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_GD`),
       fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_${cfgPrefixPt}`),
+      fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_${cfgPrefixPc}`),
       fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_PTC`)
     ];
     const initialReads = [...orderDocNames, ...Array.from(txAllocDocNames), ...counterDocNames];
@@ -2671,10 +2693,12 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       if (wOrd) wOrd.activePendingPtcNos = postH.activePendingPtcNos;
     }
 
-    // Pass 1: Evaluate all rows All-or-Nothing (7 conditions for IN) to compute exact counter batch sizes
+    // Pass 1: Evaluate all rows All-or-Nothing (7 conditions for IN; Auto-PC + idempotency for OUT)
     const claimedTxAllocInBatch = new Set();
+    const claimedOutTxAllocInBatch = new Set();
     const rowPlans = [];
     let totalPtNeeded = 0;
+    let totalPcNeeded = 0;
     let totalPtcNeeded = 0;
 
     for (const r of acceptedRows) {
@@ -2771,44 +2795,70 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
           rowPlans.push({ kind: 'FAIL_IN_PTC', r, failReason });
         }
       } else {
-        // Direction OUT: preserve v6.8.5 single-order actualPaid + RCQ fallback
-        let reviewReason = '';
-        let matchedOutOrderCode = '';
-        if (r.ambiguousOrderCode) {
-          reviewReason = 'AMBIGUOUS_ORDER_CODE';
-        } else if (r.cleanOrderCode) {
-          const ord = evalOrderState.get(r.cleanOrderCode);
-          if (!ord || ord.isDeleted === true || ord.status === 'deleted') {
-            reviewReason = 'ORDER_NOT_FOUND';
-          } else if ((ord.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
-            reviewReason = 'DATA_ENV_MISMATCH';
-          } else if (ord.isLocked === true) {
-            reviewReason = 'ORDER_LOCKED';
-          } else {
-            matchedOutOrderCode = ord.orderCode;
+        // Direction OUT (T29 #6): 2-Pass Atomic Auto-PC engine with txalloc_out_{env}_{txKey}_{orderCode} idempotency
+        const claimedForRow = new Set(claimedOutTxAllocInBatch);
+        if (r.cleanOrderCode) {
+          const outIdemKey = buildDebitTxAllocOutIdemKey(targetEnv, r.txKey, r.cleanOrderCode);
+          if (outIdemKey) {
+            const existingOutLock = initialSnapMap.get(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, outIdemKey));
+            if (existingOutLock?.exists) claimedForRow.add(outIdemKey);
           }
-        } else if (!r.statusColumnLabel) {
-          reviewReason = 'MISSING_ORDER_CODE';
         }
-        rowPlans.push({ kind: 'OUT', r, matchedOutOrderCode, reviewReason });
+        const evalRes = evaluateDebitStatementRowForAutoPc(
+          {
+            ...r,
+            accountGroup: r.rawSourceInput || r.accountGroup,
+            fundAccountGroup: r.rawSourceInput || r.fundAccountGroup
+          },
+          evalOrderState,
+          claimedForRow,
+          {
+            dataEnv: targetEnv,
+            strictSource: strictDebitSource,
+            requirePositivePayable
+          }
+        );
+        if (evalRes.matched) {
+          const ord = evalOrderState.get(evalRes.orderCode);
+          if (ord) {
+            ord.actualPaid = evalRes.actualPaidAfter;
+            ord.remainingPayable = evalRes.remainingPayableAfter;
+          }
+          if (evalRes.txAllocOutKey) claimedOutTxAllocInBatch.add(evalRes.txAllocOutKey);
+          totalPcNeeded += 1;
+          rowPlans.push({ kind: 'OUT_AUTO_PC', r, evalRes });
+        } else {
+          rowPlans.push({
+            kind: 'OUT_HOLD',
+            r,
+            evalRes,
+            reviewReason: evalRes.reviewReason || '',
+            holdInReviewQueue: evalRes.holdInReviewQueue === true
+          });
+        }
       }
     }
 
-    // Pass 2: Batch-allocate GD, PT (1001), PTC counters in 0 extra subrequests (cached by coalescing proxy!)
+    // Pass 2: Batch-allocate GD, PT (1001), PC (1001), PTC counters in 0 extra subrequests (cached by coalescing proxy!)
     const gdCodes = await allocateCounterBatchInTx(tx, env, targetEnv, 'GD', rowPlans.length, { defaultStart: 1, padWidth: 4 });
     const ptCodes = totalPtNeeded > 0
       ? await allocateCounterBatchInTx(tx, env, targetEnv, cfgPrefixPt, totalPtNeeded, { defaultStart: 1001 })
+      : [];
+    const pcCodes = totalPcNeeded > 0
+      ? await allocateCounterBatchInTx(tx, env, targetEnv, cfgPrefixPc, totalPcNeeded, { defaultStart: 1001 })
       : [];
     const ptcCodes = totalPtcNeeded > 0
       ? await allocateCounterBatchInTx(tx, env, targetEnv, 'PTC', totalPtcNeeded, { defaultStart: 1, padWidth: 4 })
       : [];
 
     let ptCursor = 0;
+    let pcCursor = 0;
     let ptcCursor = 0;
 
     const transactions = [];
     const allocations = [];
     const createdVouchers = [];
+    const createdPaymentVouchers = [];
     const pendingReceipts = [];
     const fundLedgerEntries = [];
     const reviewQueueItems = [];
@@ -3112,26 +3162,141 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         };
         tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, gdCode, bankTxDoc);
         transactions.push(bankTxDoc);
-      } else {
-        // OUT row (preserved v6.8.5 behavior)
-        const matchedOrder = planItem.matchedOutOrderCode ? writeOrderState.get(planItem.matchedOutOrderCode) : null;
-        const isAutoAllocated = Boolean(matchedOrder);
+      } else if (planItem.kind === 'OUT_AUTO_PC') {
+        // OUT Auto-PC row (T29 #6): Atomic 1x PC creation + txalloc_out lock + FIFO paymentSchedules + index `pd`
+        const { evalRes } = planItem;
+        const matchedOrder = writeOrderState.get(evalRes.orderCode);
+        const pcNo = pcCodes[pcCursor++];
+        const actualPaidBefore = Math.max(0, Math.round(Number(matchedOrder.actualPaid) || 0));
+        const actualPaidAfter = actualPaidBefore + evalRes.amount;
+        const fifo = recomputeOrderPaymentSchedulesFifo(matchedOrder, actualPaidAfter);
+
         const bankTxDoc = {
           txId: gdCode,
           canonicalTxCode: gdCode,
           dataEnv: targetEnv,
           direction: BANK_TX_DIRECTIONS.OUT,
           amount: r.amount,
-          allocatedAmount: isAutoAllocated ? r.amount : 0,
-          remainingAmount: isAutoAllocated ? 0 : r.amount,
-          status: isAutoAllocated ? 'allocated' : 'unallocated',
-          accountGroup: r.accountGroup,
+          allocatedAmount: evalRes.amount,
+          remainingAmount: Math.max(0, r.amount - evalRes.amount),
+          status: 'allocated',
+          accountGroup: evalRes.accountGroup,
+          fundAccountGroup: evalRes.fundAccountGroup,
           bankAccount: r.bankAccount,
           txRef: r.bankTxRef,
           txDate: r.txDate,
           description: r.description,
           sourceType: r.sourceType,
-          orderCode: matchedOrder ? matchedOrder.orderCode : r.cleanOrderCode,
+          orderCode: matchedOrder.orderCode,
+          allocatedOrderCodes: [matchedOrder.orderCode],
+          linkedVoucherNo: pcNo,
+          linkedVoucherNos: [pcNo],
+          statusColumnLabel: r.statusColumnLabel,
+          supplierCode: r.supplierCode || String(matchedOrder.primarySupplierCode || ''),
+          occurrenceIndex: r.occurrenceIndex,
+          tier1RefKey: r.fingerprints.tier1RefKey,
+          tier2BatchKey: r.fingerprints.tier2BatchKey,
+          tier3CrossSourceKey: r.fingerprints.tier3CrossSourceKey,
+          importedBy: actor.email,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, gdCode, bankTxDoc);
+        transactions.push(bankTxDoc);
+
+        const allocId = cleanOpsDocId(`alloc_${gdCode}_${matchedOrder.orderCode}_${stamp}_${i}`, 120);
+        const allocDoc = {
+          allocationId: allocId,
+          txId: gdCode,
+          voucherNo: pcNo,
+          orderCode: matchedOrder.orderCode,
+          dataEnv: targetEnv,
+          direction: BANK_TX_DIRECTIONS.OUT,
+          amount: evalRes.amount,
+          status: ALLOCATION_STATUSES.ACTIVE,
+          accountGroup: evalRes.accountGroup,
+          fundAccountGroup: evalRes.fundAccountGroup,
+          bankAccount: r.bankAccount,
+          txRef: r.bankTxRef,
+          txDate: r.txDate,
+          sourceType: r.sourceType,
+          note: r.description || `Tự động xuất PC từ sao kê Nợ (${r.sourceType})`,
+          allocatedBy: actor.email,
+          allocatedAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, allocId, allocDoc);
+        allocations.push(allocDoc);
+
+        const pcDoc = buildAutoPcVoucherDoc({
+          pcNo,
+          gdCode,
+          txKey: r.txKey,
+          dataEnv: targetEnv,
+          order: matchedOrder,
+          row: r,
+          evalResult: {
+            ...evalRes,
+            actualPaidBefore,
+            actualPaidAfter: fifo.actualPaid,
+            remainingPayableAfter: fifo.remainingPayable
+          },
+          actor,
+          nowIso
+        });
+        tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, pcNo, pcDoc);
+        createdVouchers.push(pcDoc);
+        createdPaymentVouchers.push(pcDoc);
+
+        if (evalRes.txAllocOutKey) {
+          tx.set(OPS_COLLECTIONS.IDEMPOTENCY, evalRes.txAllocOutKey, {
+            idempotencyKey: evalRes.txAllocOutKey,
+            action: 'tx_order_out_auto_pc',
+            dataEnv: targetEnv,
+            direction: BANK_TX_DIRECTIONS.OUT,
+            txKey: r.txKey,
+            txId: gdCode,
+            orderCode: matchedOrder.orderCode,
+            voucherNo: pcNo,
+            amount: evalRes.amount,
+            sourceType: r.sourceType,
+            createdBy: actor.email,
+            createdAt: nowIso
+          });
+        }
+
+        const nextOrder = { ...matchedOrder };
+        const prevMask = Math.max(0, Math.min(63, Math.floor(Number(matchedOrder.confirmedAccountMask ?? matchedOrder.accountMask) || 0)));
+        nextOrder.actualPaid = fifo.actualPaid;
+        nextOrder.remainingPayable = fifo.remainingPayable;
+        nextOrder.paymentSchedules = fifo.paymentSchedules;
+        nextOrder.nextPaymentDueDate = fifo.nextPaymentDueDate;
+        nextOrder.confirmedAccountMask = prevMask | (evalRes.accountGroupBit << 3);
+        const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
+        writeOrderState.set(synced.orderCode, synced);
+        updatedOrdersByCode.set(synced.orderCode, synced);
+      } else {
+        // OUT unmatched / invalid row -> hold strictly as Chờ đối soát (0 PC created, 0 actualPaid mutation!)
+        const bankTxDoc = {
+          txId: gdCode,
+          canonicalTxCode: gdCode,
+          dataEnv: targetEnv,
+          direction: BANK_TX_DIRECTIONS.OUT,
+          amount: r.amount,
+          allocatedAmount: 0,
+          remainingAmount: r.amount,
+          status: 'unallocated',
+          reviewStatusLabel: planItem.evalRes?.statusLabel || 'Chờ đối soát',
+          pendingReason: planItem.reviewReason || '',
+          accountGroup: r.accountGroup,
+          fundAccountGroup: r.fundAccountGroup || r.accountGroup,
+          bankAccount: r.bankAccount,
+          txRef: r.bankTxRef,
+          txDate: r.txDate,
+          description: r.description,
+          sourceType: r.sourceType,
+          orderCode: r.cleanOrderCode,
           statusColumnLabel: r.statusColumnLabel,
           supplierCode: r.supplierCode,
           occurrenceIndex: r.occurrenceIndex,
@@ -3145,45 +3310,13 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, gdCode, bankTxDoc);
         transactions.push(bankTxDoc);
 
-        if (matchedOrder) {
-          const allocId = cleanOpsDocId(`alloc_${gdCode}_${matchedOrder.orderCode}_${stamp}_${i}`, 120);
-          const allocDoc = {
-            allocationId: allocId,
-            txId: gdCode,
-            orderCode: matchedOrder.orderCode,
-            dataEnv: targetEnv,
-            direction: BANK_TX_DIRECTIONS.OUT,
-            amount: r.amount,
-            status: ALLOCATION_STATUSES.ACTIVE,
-            accountGroup: r.accountGroup,
-            bankAccount: r.bankAccount,
-            txRef: r.bankTxRef,
-            txDate: r.txDate,
-            sourceType: r.sourceType,
-            note: r.description || `Tu dong doi soat (${r.sourceType})`,
-            allocatedBy: actor.email,
-            allocatedAt: nowIso,
-            createdAt: nowIso,
-            updatedAt: nowIso
-          };
-          tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, allocId, allocDoc);
-          allocations.push(allocDoc);
-
-          const nextOrder = { ...matchedOrder };
-          const prevMask = Math.max(0, Math.min(63, Math.floor(Number(matchedOrder.confirmedAccountMask ?? matchedOrder.accountMask) || 0)));
-          nextOrder.actualPaid = Math.max(0, Math.round(Number(matchedOrder.actualPaid) || 0)) + r.amount;
-          nextOrder.confirmedAccountMask = prevMask | (r.accountGroupBit << 3);
-          const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
-          writeOrderState.set(synced.orderCode, synced);
-          updatedOrdersByCode.set(synced.orderCode, synced);
-        }
-
-        if (planItem.reviewReason) {
+        if (planItem.holdInReviewQueue && planItem.reviewReason) {
           const queueId = cleanOpsDocId(`RCQ_${gdCode}_${i}`, 96);
           const qDoc = {
             itemId: queueId,
             dataEnv: targetEnv,
             status: 'pending',
+            reviewStatusLabel: 'Chờ đối soát',
             reason: planItem.reviewReason,
             sourceType: r.sourceType,
             txId: gdCode,
@@ -3193,6 +3326,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
             bankTxRef: r.bankTxRef,
             bankAccount: r.bankAccount,
             accountGroup: r.accountGroup,
+            fundAccountGroup: r.fundAccountGroup || r.accountGroup,
             rawOrderCode: r.rawOrderCodeStr,
             candidateOrderCodes: r.candidateCodes,
             statusColumnLabel: r.statusColumnLabel,
@@ -3277,7 +3411,8 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         sourceType: defaultSourceType,
         importedCount: transactions.length,
         autoAllocatedCount: allocations.length,
-        createdPtCount: createdVouchers.length,
+        createdPtCount: createdVouchers.length - createdPaymentVouchers.length,
+        createdPcCount: createdPaymentVouchers.length,
         createdPtcCount: pendingReceipts.length,
         fundLedgerCount: fundLedgerEntries.length,
         reviewQueueCount: reviewQueueItems.length,
@@ -3290,6 +3425,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       transactions,
       allocations,
       createdVouchers,
+      createdPaymentVouchers,
       pendingReceipts,
       fundLedgerEntries,
       reviewQueueItems,
@@ -3305,7 +3441,8 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       sourceType: defaultSourceType,
       importedCount: txResult.transactions.length,
       autoAllocatedCount: txResult.allocations.length,
-      createdPtCount: txResult.createdVouchers.length,
+      createdPtCount: txResult.createdVouchers.length - txResult.createdPaymentVouchers.length,
+      createdPcCount: txResult.createdPaymentVouchers.length,
       createdPtcCount: txResult.pendingReceipts.length,
       fundLedgerCount: txResult.fundLedgerEntries.length,
       reviewQueueCount: txResult.reviewQueueItems.length,
@@ -3313,6 +3450,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       transactions: txResult.transactions,
       allocations: txResult.allocations,
       createdVouchers: txResult.createdVouchers,
+      createdPaymentVouchers: txResult.createdPaymentVouchers,
       pendingReceipts: txResult.pendingReceipts,
       fundLedgerEntries: txResult.fundLedgerEntries,
       reviewQueueItems: txResult.reviewQueueItems,
@@ -3325,6 +3463,32 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
 
 async function handleImportReconcileSheet(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
   const res = await executeImportReconcileSheetCore(env, saToken, actor, config, body, nowIso, fetcher);
+  return jsonResponse(res.payload, res.status, corsHeaders);
+}
+
+async function handleImportDebitAutoPc(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
+  const rawInput = Array.isArray(body?.rows)
+    ? body.rows
+    : (Array.isArray(body?.transactions) ? body.transactions : (body?.row ? [body.row] : []));
+  const forcedOutRows = rawInput.map((row) => ({
+    ...(row && typeof row === 'object' ? row : {}),
+    direction: BANK_TX_DIRECTIONS.OUT
+  }));
+  const res = await executeImportReconcileSheetCore(
+    env,
+    saToken,
+    actor,
+    config,
+    {
+      ...body,
+      rows: forcedOutRows,
+      sourceType: body?.sourceType || 'bank_debit_statement',
+      strictDebitSource: body?.strictDebitSource !== false,
+      requirePositivePayable: body?.requirePositivePayable !== false
+    },
+    nowIso,
+    fetcher
+  );
   return jsonResponse(res.payload, res.status, corsHeaders);
 }
 
@@ -7982,6 +8146,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'import_reconcile_sheet') {
       return await handleImportReconcileSheet(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
+    }
+    if (action === 'import_debit_auto_pc') {
+      return await handleImportDebitAutoPc(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
     }
     if (action === 'reconcile_confirm_yellow_cell') {
       return await handleConfirmYellowCell(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);

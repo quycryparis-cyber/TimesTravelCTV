@@ -19,6 +19,8 @@ import {
   OPS_UI_EVENTS,
   getPilotPersona,
   setPilotPersona,
+  getPilotTestMode,
+  setPilotTestMode,
   resolveHotelRoomTypeOptions
 } from '../../utils/OpsClient.js';
 import { renderOpsQuickOrderView } from './OpsQuickOrderView.js';
@@ -607,13 +609,13 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
 }
 
 export const PILOT_PERSONA_SPECS = Object.freeze([
-  { value: '', label: 'Mặc định (Founder)' },
-  { value: 'accountant', label: 'Kế toán Tổng hợp (NV005)' },
-  { value: 'accountant_tax', label: 'Kế toán Thuế (NV006)' },
-  { value: 'accountant_payment', label: 'Kế toán Thanh toán (NV007)' },
-  { value: 'manager', label: 'Quản lý' },
-  { value: 'sales', label: 'Sales' },
-  { value: 'ctv', label: 'CTV' }
+  { value: '', label: 'Founder', testRoleKey: 'founder', staffId: 'NV001' },
+  { value: 'ceo', label: 'CEO (NV002)', testRoleKey: 'ceo', staffId: 'NV002' },
+  { value: 'accountant', label: 'KT tổng hợp (NV005)', testRoleKey: 'accountant_general', staffId: 'NV005' },
+  { value: 'accountant_payment', label: 'KT thanh toán (NV007)', testRoleKey: 'accountant_payment', staffId: 'NV007' },
+  { value: 'accountant_tax', label: 'KT thuế (NV006)', testRoleKey: 'accountant_tax', staffId: 'NV006' },
+  { value: 'sales', label: 'Sales', testRoleKey: 'sales', staffId: '' },
+  { value: 'ctv', label: 'CTV', testRoleKey: 'ctv', staffId: '' }
 ]);
 
 export function resolveUiAccountingSubrole(actor) {
@@ -2621,14 +2623,18 @@ export async function openOpsWorkspace({
     renderUnifiedCtvReqBadgeUi();
   }
 
-  async function handlePilotPersonaSwitch(nextPersona, label) {
-    setPilotPersona(nextPersona);
+  async function handlePilotPersonaSwitch(nextPersona, label, { nextTestMode = undefined } = {}) {
+    setPilotPersona(nextPersona, nextTestMode !== undefined ? { testMode: nextTestMode } : {});
+    if (nextTestMode !== undefined && !nextPersona) {
+      setPilotTestMode(nextTestMode);
+    }
     resetWorkspaceRoleScopedCaches();
     syncPilotPersonaBar();
     try {
       await refreshBootstrap();
       if (isClosed) return;
-      showToast(`Chế độ xem thử Pilot: ${label}`, 'info');
+      const modeSuffix = getPilotTestMode() === 'interactive' ? ' · Tương tác Pilot' : ' · Chỉ xem';
+      showToast(`Môi trường TEST Pilot: ${label}${modeSuffix}`, 'info');
       refreshOpsNotifications();
       refreshUnifiedCtvReqBadge();
       const accSub = resolveUiAccountingSubrole(effectiveActor);
@@ -2736,6 +2742,7 @@ export async function openOpsWorkspace({
     const activePersona = getPilotPersona() || String(effectiveActor?.pilotPersonaActive || '').toLowerCase();
     if (env === 'live') {
       if (activePersona) setPilotPersona('');
+      if (getPilotTestMode()) setPilotTestMode('');
       personaBar.hidden = true;
       personaBar.innerHTML = '';
       return;
@@ -2753,19 +2760,22 @@ export async function openOpsWorkspace({
       return;
     }
     personaBar.innerHTML = '';
+    personaBar.setAttribute('data-pilot-test-7roles', 'true');
     const lbl = doc.createElement('span');
     lbl.className = 'ops-persona-lbl';
-    lbl.textContent = 'Chế độ xem thử Pilot (Persona):';
+    lbl.textContent = 'Môi trường TEST 7 vai (Pilot):';
     const pills = doc.createElement('div');
     pills.className = 'ops-persona-pills';
     pills.setAttribute('role', 'group');
-    pills.setAttribute('aria-label', 'Chuyển vai trò xem thử Pilot');
+    pills.setAttribute('aria-label', 'Chuyển vai trò TEST 7 vai trên Pilot');
+    const currentTestMode = getPilotTestMode();
     for (const spec of PILOT_PERSONA_SPECS) {
       const btn = doc.createElement('button');
       btn.type = 'button';
       const isSelected = activePersona === spec.value;
       btn.className = `ops-persona-pill${isSelected ? ' is-active' : ''}`;
       btn.setAttribute('data-pilot-persona', spec.value || 'default');
+      btn.setAttribute('data-pilot-role-key', spec.testRoleKey || spec.value || 'founder');
       btn.setAttribute('aria-pressed', String(isSelected));
       btn.textContent = spec.label;
       btn.addEventListener('click', () => {
@@ -2774,7 +2784,23 @@ export async function openOpsWorkspace({
       });
       pills.appendChild(btn);
     }
-    personaBar.append(lbl, pills);
+
+    // Interactive mode switch (X-TT-Pilot-Test-Mode: interactive) — STRICTLY Pilot-only, 0-DOM on Live!
+    const modeBtn = doc.createElement('button');
+    modeBtn.type = 'button';
+    const isInteractive = currentTestMode === 'interactive';
+    modeBtn.className = `ops-persona-pill ops-persona-mode-toggle${isInteractive ? ' is-active' : ''}`;
+    modeBtn.setAttribute('data-pilot-interactive-toggle', 'true');
+    modeBtn.setAttribute('data-pilot-test-mode', isInteractive ? 'interactive' : 'readonly');
+    modeBtn.setAttribute('aria-pressed', String(isInteractive));
+    modeBtn.textContent = isInteractive ? 'Tương tác Pilot: BẬT' : 'Tương tác Pilot: TẮT (Chỉ xem)';
+    modeBtn.addEventListener('click', () => {
+      const nextMode = getPilotTestMode() === 'interactive' ? '' : 'interactive';
+      const curSpec = PILOT_PERSONA_SPECS.find((s) => s.value === (getPilotPersona() || '')) || PILOT_PERSONA_SPECS[0];
+      handlePilotPersonaSwitch(curSpec.value, curSpec.label, { nextTestMode: nextMode });
+    });
+
+    personaBar.append(lbl, pills, modeBtn);
   }
 
   function updateHeaderAndBanner() {

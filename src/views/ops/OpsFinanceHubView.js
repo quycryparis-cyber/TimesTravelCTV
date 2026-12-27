@@ -34,10 +34,10 @@ export const FINANCE_HUB_4_ZONES = Object.freeze([
     id: 'reconcile',
     legacyKey: 'thuchi',
     label: 'Đối soát',
-    desc: 'Thu/Chi, đối soát 2027, sao kê ngân hàng và Hóa đơn VAT',
+    desc: 'Thu/Chi, đối soát sao kê ngân hàng và Hóa đơn VAT',
     readOnly: false,
     subTabs: Object.freeze([
-      Object.freeze({ id: 'reconcile_2027', label: 'Đối soát 2027 & Thu/Chi' }),
+      Object.freeze({ id: 'reconcile_2027', label: 'Đối soát & Thu/Chi' }),
       Object.freeze({ id: 'vat_invoices', label: 'Hóa đơn VAT', legacyKey: 'invoices' })
     ])
   }),
@@ -67,10 +67,10 @@ export const FINANCE_HUB_4_ZONES = Object.freeze([
     id: 'reports',
     legacyKey: 'reports',
     label: 'Báo cáo',
-    desc: 'Chỉ đọc tổng hợp: Báo cáo (Mẫu 6) + Xuất Excel, Quỹ dự phòng (5 mã DP) & Báo cáo 2027 (7 nhóm x 5 cột)',
+    desc: 'Quỹ dự phòng, Báo cáo (Mẫu 6) & Xuất Excel và Báo cáo 2027',
     readOnly: true,
     subTabs: Object.freeze([
-      Object.freeze({ id: 'report_2027_dp', label: 'Báo cáo 2027 & Quỹ dự phòng' }),
+      Object.freeze({ id: 'report_2027_dp', label: 'Quỹ dự phòng & Báo cáo 2027' }),
       Object.freeze({ id: 'bi_dashboard', label: 'Báo cáo (Mẫu 6) & Xuất Excel' })
     ])
   })
@@ -78,11 +78,90 @@ export const FINANCE_HUB_4_ZONES = Object.freeze([
 
 const RESERVE_FUND_CODES_5_UI = Object.freeze([
   Object.freeze({ code: 'DP-DULICH', label: 'Du lịch nhân sự' }),
-  Object.freeze({ code: 'DP-YEP', label: 'YEP / tổng kết năm' }),
+  Object.freeze({ code: 'DP-YEP', label: 'YEP / Tổng kết năm' }),
   Object.freeze({ code: 'DP-THUONG', label: 'Thưởng dự kiến' }),
   Object.freeze({ code: 'DP-PHUCLOI', label: 'Phúc lợi nhân sự' }),
   Object.freeze({ code: 'DP-KHAC', label: 'Dự phòng khác' })
 ]);
+
+const RESERVE_FUND_M02_STYLE_ID = 'ops-reserve-fund-m02-style';
+const RESERVE_FUND_M02_CSS = `
+.ops-rf-wrap { display: flex; flex-direction: column; gap: 14px; }
+.ops-rf-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ops-rf-title { margin: 0; font-size: 26px; font-weight: 800; color: #103E2E; letter-spacing: -0.02em; line-height: 1.2; }
+.ops-rf-sub { margin: 2px 0 0; font-size: 13px; color: #64748B; font-weight: 500; }
+.ops-rf-picker-wrap { position: relative; display: inline-flex; align-items: center; }
+.ops-rf-picker-btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 12px; border: 1px solid #D9E2EC; background: #FFFFFF; color: #102A43; font-size: 14px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ops-rf-picker-btn:hover { border-color: #136B42; }
+.ops-rf-picker-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; min-width: 210px; max-height: 280px; overflow-y: auto; background: #FFFFFF; border: 1px solid #D9E2EC; border-radius: 12px; box-shadow: 0 10px 28px rgba(16, 42, 67, 0.14); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.ops-rf-picker-opt { width: 100%; text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: 8px; font-size: 13.5px; font-weight: 600; color: #102A43; cursor: pointer; }
+.ops-rf-picker-opt:hover { background: #F1F5F9; }
+.ops-rf-picker-opt.is-active { background: #EAF6EE; color: #136B42; font-weight: 700; }
+.ops-rf-kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (min-width: 768px) { .ops-rf-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; } }
+.ops-rf-kpi-card { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+.ops-rf-kpi-card.is-highlight { background: #EAF6EE; border-color: #C7E6D2; }
+.ops-rf-kpi-lbl { font-size: 13px; color: #52606D; font-weight: 500; }
+.ops-rf-kpi-val { font-size: 22px; font-weight: 800; color: #136B42; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.ops-rf-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ops-rf-sec-title { margin: 0; font-size: 18px; font-weight: 800; color: #103E2E; }
+.ops-rf-sec-meta { font-size: 13px; color: #64748B; font-weight: 500; }
+.ops-rf-desktop-wrap { display: none; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 14px; overflow: hidden; }
+.ops-rf-table { width: 100%; border-collapse: collapse; }
+.ops-rf-table th { text-align: left; font-size: 13px; font-weight: 600; color: #52606D; background: #F8FAFC; padding: 12px 16px; border-bottom: 1px solid #E2E8F0; }
+.ops-rf-table td { padding: 14px 16px; border-bottom: 1px solid #EDF2F7; font-size: 14px; color: #102A43; vertical-align: middle; font-variant-numeric: tabular-nums; }
+.ops-rf-table tr:last-child td { border-bottom: 0; }
+.ops-rf-name-btn { border: 0; background: transparent; padding: 0; text-align: left; cursor: pointer; display: inline-flex; flex-direction: column; gap: 2px; color: #102A43; }
+.ops-rf-name-btn:hover .ops-rf-name-txt { color: #136B42; text-decoration: underline; }
+.ops-rf-name-txt { font-size: 14.5px; font-weight: 700; color: #102A43; }
+.ops-rf-monthly-sub { font-size: 12.5px; color: #64748B; font-weight: 500; }
+.ops-rf-val-bold { font-weight: 700; color: #102A43; }
+.ops-rf-val-green { font-weight: 800; color: #136B42; }
+.ops-rf-val-muted { color: #7B8794; font-weight: 500; }
+.ops-rf-val-warn { color: #B45309; font-weight: 700; }
+.ops-rf-mobile-list { display: flex; flex-direction: column; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 14px; overflow: hidden; }
+.ops-rf-m-row { padding: 14px 16px; border-bottom: 1px solid #EDF2F7; display: flex; flex-direction: column; gap: 10px; }
+.ops-rf-m-row:last-child { border-bottom: 0; }
+.ops-rf-m-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.ops-rf-m-grid2x2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+.ops-rf-m-cell { display: flex; flex-direction: column; gap: 2px; }
+.ops-rf-m-cell-lbl { font-size: 12px; color: #64748B; }
+.ops-rf-m-cell-val { font-size: 14.5px; font-weight: 700; color: #102A43; font-variant-numeric: tabular-nums; }
+.ops-rf-m-cell-val.is-green { color: #136B42; font-weight: 800; }
+.ops-rf-m-compact { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ops-rf-m-warn-line { font-size: 12.5px; color: #B45309; background: #FEF3C7; border-radius: 8px; padding: 6px 10px; font-weight: 600; }
+.ops-rf-footnote { font-size: 13px; color: #64748B; line-height: 1.5; margin: 2px 0 0; }
+@media (min-width: 768px) {
+  .ops-rf-desktop-wrap { display: block; }
+  .ops-rf-mobile-list { display: none; }
+}
+`;
+
+function ensureReserveFundM02Styles(doc) {
+  if (!doc || !doc.head) return;
+  if (doc.getElementById(RESERVE_FUND_M02_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = RESERVE_FUND_M02_STYLE_ID;
+  style.textContent = RESERVE_FUND_M02_CSS;
+  doc.head.appendChild(style);
+}
+
+function formatCompactMillionsVnd(amount) {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return '0đ';
+  const rounded = Math.round(n);
+  const abs = Math.abs(rounded);
+  const sign = rounded < 0 ? '-' : '';
+  if (abs >= 1_000_000_000) {
+    const val = Math.round((abs / 1_000_000_000) * 100) / 100;
+    return `${sign}${String(val).replace('.', ',')} tỷ`;
+  }
+  if (abs >= 1_000_000) {
+    const val = Math.round((abs / 1_000_000) * 10) / 10;
+    return `${sign}${String(val).replace('.', ',')} triệu`;
+  }
+  return formatVnd(rounded);
+}
 
 const REPORT_2027_COLS_5_UI = Object.freeze([
   Object.freeze({ key: 'VPPT', label: 'VPPT' }),
@@ -425,9 +504,22 @@ function isRealFounderActor(actor = {}) {
 
 function canActorMutateFinanceVouchers(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
-  if (actor.pilotPersonaActive || actor.isPersonaReadOnly === true) return false;
-  if (actor.isFounderViewer === true || actor.isSuperAdmin === true) return false;
-  return actor.canMutateFinanceVouchers === true && actor.isStrictAccountant === true;
+  if (actor.isPersonaReadOnly === true) return false;
+  if (actor.pilotPersonaActive) {
+    const isInteractiveGeneralAcc = Boolean(
+      actor.isPilotInteractiveTest === true
+      && actor.isPersonaReadOnly === false
+      && (actor.pilotPersonaActive === 'accountant' || actor.pilotPersonaActive === 'accountant_general')
+    );
+    if (!isInteractiveGeneralAcc) return false;
+  }
+  if (actor.isFounderViewer === true || actor.isSuperAdmin === true || actor.isCeo === true) return false;
+  if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return false;
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  return Boolean(
+    actor.canMutateFinanceVouchers === true
+    && (actor.isStrictAccountant === true || actor.isGeneralAccountant === true || staffId === 'NV005')
+  );
 }
 
 function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}) {
@@ -639,10 +731,17 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   const rootModalHost = doc.getElementById('tt-ops-root') || doc.body;
 
   const activeEnv = String(ctx.bootstrap?.config?.activeDataEnv || 'pilot').trim().toLowerCase();
-  const isPersonaReadOnly = Boolean(actor.pilotPersonaActive || actor.isPersonaReadOnly === true);
+  const isPersonaReadOnly = Boolean(
+    actor.isPersonaReadOnly === true
+    || (actor.pilotPersonaActive && actor.isPilotInteractiveTest !== true)
+  );
   const canSeedPilot = activeEnv === 'pilot' && !isPersonaReadOnly && Boolean(actor.isSuperAdmin || actor.isStrictAccountant);
   const canMutate = canActorMutateFinanceVouchers(actor);
-  const canCreateOutsideVoucher = canActorCreateOutsideVoucherUi(actor, { dataEnv: activeEnv });
+  const canCreateOutsideVoucher = Boolean(
+    canActorCreateOutsideVoucherUi(actor, { dataEnv: activeEnv })
+    || (canMutate && (actor.canCreateOutsideVoucher === true || actor.isGeneralAccountant === true || String(actor.staffId || '').trim().toUpperCase() === 'NV005'))
+  );
+  const canViewTechnicalGuide = Boolean(actor.canViewTechnicalAdmin === true || isRealFounderActor(actor));
   const allowDirectorDebt = canViewDirectorDebtUi(actor);
   const isFounder = isRealFounderActor(actor);
   const accountingSubrole = resolveAccountingSubroleUi(actor);
@@ -688,22 +787,44 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     legacyMigratedCount: 0
   };
 
-  // Reports 2027 & Reserve Funds state (STRICTLY READ-ONLY)
+  // Reports 2027 & Reserve Funds state (STRICTLY READ-ONLY, M02-03/M02-04)
+  const initRfYear = Number(params?.year) >= 2026 ? Math.floor(Number(params.year)) : 2027;
+  const initRfMonth = (Number(params?.month) >= 1 && Number(params?.month) <= 12) ? Math.floor(Number(params.month)) : 6;
   let reportsReadOnlyState = {
     loading: false,
     mode: 'ACTUAL', // 'ACTUAL' | 'PLANNED'
+    reserveYear: initRfYear,
+    reserveMonth: initRfMonth,
+    monthMenuOpen: false,
     reserveFunds: {
+      stale: false,
       items: RESERVE_FUND_CODES_5_UI.map((d) => ({
         code: d.code,
         label: d.label,
         budgetConfigured: false,
+        annualBudget: null,
+        monthlyAccrual: null,
+        accruedYtd: null,
         plannedBudget: 0,
         actualIn: 0,
         actualOut: 0,
         actualNetSpend: 0,
-        remainingBudget: 0
+        remainingBudget: null,
+        accrualMinusSpend: null,
+        hasUnbudgetedSpendAlert: false,
+        monthlyBreakdown: [],
+        transactions: []
       })),
-      totals: { totalPlannedBudget: 0, totalActualIn: 0, totalActualOut: 0, totalActualNetSpend: 0, totalRemainingBudget: 0 }
+      totals: {
+        totalAnnualBudget: 0,
+        totalPlannedBudget: 0,
+        totalAccruedYtd: 0,
+        totalActualIn: 0,
+        totalActualOut: 0,
+        totalActualNetSpend: 0,
+        totalRemainingBudget: 0,
+        unbudgetedActualSpendVnd: 0
+      }
     },
     report2027: {
       formulaPendingLanAnh: true,
@@ -1201,7 +1322,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         const nameCol = el(doc, 'div', '');
         nameCol.append(
           el(doc, 'strong', 'ops-fin-m-code', party.partyName),
-          el(doc, 'div', 'ops-help', party.active ? 'Đang theo dõi (cột AI)' : 'Đã ẩn khỏi chọn mới (vẫn giữ nguyên lịch sử)')
+          el(doc, 'div', 'ops-help', party.active ? 'Đang theo dõi' : 'Đã ẩn khỏi chọn mới (vẫn giữ nguyên lịch sử)')
         );
         const isVerified = party.openingStatus === 'VERIFIED';
         const stBadge = el(
@@ -1542,36 +1663,220 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   }
 
   // --------------------------------------------------------------------------
-  // Zone 4 Sub-tab: Báo cáo 2027 (7 nhóm x 5 cột) & Quỹ Dự phòng (5 mã DP)
+  // Zone 4 Sub-tab: Quỹ dự phòng (M02-03 Mobile 2x2 / M02-04 Desktop 5-col) & Báo cáo 2027
   // STRICTLY READ-ONLY AGGREGATION — ZERO <form>, ZERO data-entry inputs!
   // --------------------------------------------------------------------------
+  function normalizeReserveFundItemForUi(it, selectedMonth) {
+    const code = String(it?.code || '');
+    const defLabel = RESERVE_FUND_CODES_5_UI.find((d) => d.code === code)?.label || code;
+    const rawAnnual = it?.annualBudget ?? it?.yearlyBudget ?? (it?.budgetConfigured ? it?.plannedBudget : null);
+    const annualNum = (rawAnnual !== null && rawAnnual !== undefined && Number(rawAnnual) > 0)
+      ? Math.round(Number(rawAnnual))
+      : null;
+    const budgetConfigured = Boolean(it?.budgetConfigured === true && annualNum !== null && annualNum > 0)
+      || (annualNum !== null && annualNum > 0);
+    const monthlyAccrual = budgetConfigured
+      ? Math.round(Number(it?.monthlyAccrual ?? Math.round(annualNum / 12)))
+      : null;
+    const accruedYtd = budgetConfigured
+      ? Math.round(Number(it?.accruedYtd ?? it?.accruedToDate ?? Math.round((annualNum * selectedMonth) / 12)))
+      : null;
+    const actualIn = Math.max(0, Math.round(Number(it?.actualIn ?? it?.actualRefund ?? 0) || 0));
+    const actualOut = Math.max(0, Math.round(Number(it?.actualOut ?? it?.actualSpend ?? it?.actualOutNet ?? 0) || 0));
+    const actualNetSpend = it?.actualNetSpend !== undefined && it?.actualNetSpend !== null
+      ? Math.round(Number(it.actualNetSpend) || 0)
+      : (it?.spentYtd !== undefined && it?.spentYtd !== null ? Math.round(Number(it.spentYtd) || 0) : (actualOut - actualIn));
+    const remainingBudget = budgetConfigured
+      ? (it?.remainingBudget !== null && it?.remainingBudget !== undefined
+          ? Math.round(Number(it.remainingBudget) || 0)
+          : (annualNum - actualNetSpend))
+      : null;
+    const accrualMinusSpend = budgetConfigured ? (accruedYtd - actualNetSpend) : null;
+
+    return {
+      code,
+      label: String(it?.label || defLabel),
+      budgetConfigured,
+      annualBudget: budgetConfigured ? annualNum : null,
+      plannedBudget: budgetConfigured ? annualNum : 0,
+      monthlyAccrual,
+      accruedYtd,
+      actualIn,
+      actualOut,
+      actualNetSpend,
+      remainingBudget,
+      accrualMinusSpend,
+      hasUnbudgetedSpendAlert: !budgetConfigured && actualNetSpend > 0,
+      monthlyBreakdown: Array.isArray(it?.monthlyBreakdown) ? it.monthlyBreakdown : [],
+      transactions: Array.isArray(it?.transactions) ? it.transactions : []
+    };
+  }
+
+  function openReserveFundDetailModal(item) {
+    closeModal();
+    const backdrop = el(doc, 'div', 'ops-modal-backdrop');
+    activeModalBackdrop = backdrop;
+
+    const modal = el(doc, 'div', 'ops-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('data-reserve-detail-modal', item.code);
+
+    const head = el(doc, 'div', 'ops-modal-head');
+    head.appendChild(el(doc, 'h3', 'ops-modal-title', `${item.label} · Lũy kế đến tháng ${reportsReadOnlyState.reserveMonth}/${reportsReadOnlyState.reserveYear}`));
+    const xBtn = el(doc, 'button', 'ops-modal-close', '\u00d7');
+    xBtn.type = 'button';
+    xBtn.setAttribute('aria-label', 'Đóng chi tiết quỹ');
+    xBtn.addEventListener('click', closeModal);
+    head.appendChild(xBtn);
+
+    const bodyWrap = el(doc, 'div', 'ops-form-stack');
+
+    const kpiGrid = el(doc, 'div', 'ops-grid-2');
+    const summaryRows = [
+      { lbl: 'Ngân sách năm', val: item.budgetConfigured ? formatVnd(item.annualBudget) : 'Chưa đặt ngân sách' },
+      { lbl: 'Đã trích lũy kế', val: item.budgetConfigured ? formatVnd(item.accruedYtd) : '—' },
+      { lbl: 'Thực chi lũy kế', val: formatVnd(item.actualNetSpend) },
+      { lbl: 'Chênh lệch trích – chi', val: item.budgetConfigured ? formatVnd(item.accrualMinusSpend, { showPlus: true }) : '—' },
+      { lbl: 'Còn ngân sách', val: item.budgetConfigured ? formatVnd(item.remainingBudget) : '—' },
+      { lbl: 'Trích mỗi tháng', val: item.budgetConfigured ? formatVnd(item.monthlyAccrual) : '—' }
+    ];
+    for (const sr of summaryRows) {
+      const box = el(doc, 'div', 'ops-inline-panel');
+      box.append(el(doc, 'div', 'ops-help', sr.lbl), el(doc, 'strong', '', sr.val));
+      kpiGrid.appendChild(box);
+    }
+    bodyWrap.appendChild(kpiGrid);
+
+    if (item.hasUnbudgetedSpendAlert) {
+      bodyWrap.appendChild(el(
+        doc,
+        'div',
+        'ops-alert ops-alert-amber',
+        `Quỹ này chưa đặt ngân sách năm nhưng đã phát sinh thực chi ${formatVnd(item.actualNetSpend)}.`
+      ));
+    }
+
+    // Monthly breakdown table
+    const mbRows = Array.isArray(item.monthlyBreakdown) && item.monthlyBreakdown.length > 0
+      ? item.monthlyBreakdown
+      : Array.from({ length: reportsReadOnlyState.reserveMonth }, (_, idx) => {
+          const m = idx + 1;
+          const curAcc = item.budgetConfigured ? Math.round((item.annualBudget * m) / 12) : null;
+          const prevAcc = item.budgetConfigured && m > 1 ? Math.round((item.annualBudget * (m - 1)) / 12) : 0;
+          return {
+            month: m,
+            ym: `${reportsReadOnlyState.reserveYear}-${String(m).padStart(2, '0')}`,
+            accruedMonth: item.budgetConfigured ? (curAcc - prevAcc) : null,
+            actualNetSpend: 0,
+            cumulativeNetSpend: 0
+          };
+        });
+
+    const mbTitle = el(doc, 'h4', 'ops-section-title', 'Chi tiết theo từng tháng');
+    const mbWrap = el(doc, 'div', 'ops-table-wrap');
+    const mbTable = el(doc, 'table', 'ops-table');
+    const mbHead = doc.createElement('thead');
+    const mbHr = doc.createElement('tr');
+    ['Tháng', 'Trích tháng', 'Thực chi tháng', 'Lũy kế thực chi'].forEach((h) => mbHr.appendChild(el(doc, 'th', '', h)));
+    mbHead.appendChild(mbHr);
+    mbTable.appendChild(mbHead);
+    const mbBody = doc.createElement('tbody');
+    for (const mb of mbRows) {
+      const tr = doc.createElement('tr');
+      tr.append(
+        el(doc, 'td', '', `Tháng ${mb.month}/${reportsReadOnlyState.reserveYear}`),
+        el(doc, 'td', '', mb.accruedMonth !== null ? formatVnd(mb.accruedMonth) : '—'),
+        el(doc, 'td', '', formatVnd(mb.actualNetSpend || 0)),
+        el(doc, 'td', '', formatVnd(mb.cumulativeNetSpend || 0))
+      );
+      mbBody.appendChild(tr);
+    }
+    mbTable.appendChild(mbBody);
+    mbWrap.appendChild(mbTable);
+    bodyWrap.append(mbTitle, mbWrap);
+
+    // Transaction history
+    const txTitle = el(doc, 'h4', 'ops-section-title', `Lịch sử giao dịch (${item.transactions.length})`);
+    bodyWrap.appendChild(txTitle);
+    if (!item.transactions.length) {
+      bodyWrap.appendChild(el(doc, 'div', 'ops-help', 'Chưa phát sinh giao dịch thực chi nào đến tháng đã chọn.'));
+    } else {
+      const txList = el(doc, 'div', 'ops-form-stack');
+      for (const tx of item.transactions) {
+        const row = el(doc, 'div', 'ops-inline-panel');
+        row.append(
+          el(doc, 'strong', '', `${tx.txDate || tx.ym || '—'} · ${formatVnd(tx.signedSpend ?? tx.amount)}`),
+          el(doc, 'div', 'ops-help', `${tx.txId ? `${tx.txId} · ` : ''}${tx.description || 'Chi quỹ dự phòng'}`)
+        );
+        txList.appendChild(row);
+      }
+      bodyWrap.appendChild(txList);
+    }
+
+    const actions = el(doc, 'div', 'ops-fin-modal-actions');
+    const closeBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Đóng');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', closeModal);
+    actions.appendChild(closeBtn);
+    bodyWrap.appendChild(actions);
+
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeModal();
+    });
+    modal.append(head, bodyWrap);
+    backdrop.appendChild(modal);
+    rootModalHost.appendChild(backdrop);
+  }
+
   async function loadReportsReadOnlyData() {
     reportsReadOnlyState.loading = true;
+    const selYear = reportsReadOnlyState.reserveYear;
+    const selMonth = reportsReadOnlyState.reserveMonth;
+    const selYm = `${selYear}-${String(selMonth).padStart(2, '0')}`;
     try {
+      const fetchReservePromise = ctx.client && typeof ctx.client.getReserveFund2027 === 'function'
+        ? ctx.client.getReserveFund2027({ year: selYear, month: selMonth, ym: selYm }).catch(() => null)
+        : (ctx.client && typeof ctx.client.listReserveFunds === 'function'
+            ? ctx.client.listReserveFunds({ year: selYear, month: selMonth, ym: selYm }).catch(() => null)
+            : Promise.resolve(null));
+
       const [rfRes, repRes] = await Promise.all([
-        ctx.client && typeof ctx.client.listReserveFunds === 'function'
-          ? ctx.client.listReserveFunds({}).catch(() => null)
-          : Promise.resolve(null),
+        fetchReservePromise,
         ctx.client && typeof ctx.client.getReport2027SevenGroups === 'function'
-          ? ctx.client.getReport2027SevenGroups({ mode: reportsReadOnlyState.mode }).catch(() => null)
+          ? ctx.client.getReport2027SevenGroups({ mode: reportsReadOnlyState.mode, ym: selYm }).catch(() => null)
           : Promise.resolve(null)
       ]);
       if (destroyed) return;
-      const rfItems = Array.isArray(rfRes?.summary?.items)
+      const rfItemsRaw = Array.isArray(rfRes?.summary?.items)
         ? rfRes.summary.items
         : (Array.isArray(rfRes?.items) ? rfRes.items : []);
-      if (rfItems.length > 0) {
+      if (rfItemsRaw.length > 0) {
+        const normalizedItems = rfItemsRaw.map((it) => normalizeReserveFundItemForUi(it, selMonth));
+        const serverTotals = rfRes?.summary?.totals || rfRes?.totals || null;
+        const calcTotals = {
+          totalAnnualBudget: normalizedItems.reduce((s, x) => s + (x.budgetConfigured ? (x.annualBudget || 0) : 0), 0),
+          totalPlannedBudget: normalizedItems.reduce((s, x) => s + (x.budgetConfigured ? (x.annualBudget || 0) : 0), 0),
+          totalAccruedYtd: normalizedItems.reduce((s, x) => s + (x.budgetConfigured ? (x.accruedYtd || 0) : 0), 0),
+          totalActualIn: normalizedItems.reduce((s, x) => s + (x.actualIn || 0), 0),
+          totalActualOut: normalizedItems.reduce((s, x) => s + (x.actualOut || 0), 0),
+          totalActualNetSpend: normalizedItems.reduce((s, x) => s + (x.actualNetSpend || 0), 0),
+          totalRemainingBudget: normalizedItems.reduce((s, x) => s + (x.budgetConfigured ? (x.remainingBudget || 0) : 0), 0),
+          unbudgetedActualSpendVnd: normalizedItems.reduce((s, x) => s + (!x.budgetConfigured ? (x.actualNetSpend || 0) : 0), 0)
+        };
         reportsReadOnlyState.reserveFunds = {
-          items: rfItems.map((it) => ({
-            code: String(it.code || ''),
-            label: String(it.label || it.code || ''),
-            budgetConfigured: it.budgetConfigured === true || (it.annualBudget !== null && it.annualBudget !== undefined) || (it.plannedBudget !== null && it.plannedBudget !== undefined && Number(it.plannedBudget) > 0),
-            plannedBudget: Number(it.plannedBudget ?? it.annualBudget ?? 0) || 0,
-            actualIn: Number(it.actualIn ?? it.actualRefund ?? 0) || 0,
-            actualOut: Number(it.actualOut ?? it.actualSpend ?? it.actualOutNet ?? 0) || 0,
-            remainingBudget: Number(it.remainingBudget ?? it.remaining ?? 0) || 0
-          })),
-          totals: rfRes?.summary?.totals || rfRes?.totals || reportsReadOnlyState.reserveFunds.totals
+          stale: rfRes?.snapshot?.stale === true,
+          items: normalizedItems,
+          totals: {
+            ...calcTotals,
+            ...(serverTotals && serverTotals.totalAnnualBudget !== undefined ? {
+              totalAnnualBudget: Number(serverTotals.totalAnnualBudget) || 0,
+              totalAccruedYtd: Number(serverTotals.totalAccruedYtd ?? serverTotals.totalAccruedToDate ?? calcTotals.totalAccruedYtd) || 0,
+              totalActualNetSpend: Number(serverTotals.totalActualNetSpend ?? serverTotals.totalSpentYtd ?? calcTotals.totalActualNetSpend) || 0,
+              totalRemainingBudget: Number(serverTotals.totalRemainingBudget ?? calcTotals.totalRemainingBudget) || 0,
+              unbudgetedActualSpendVnd: Number(serverTotals.unbudgetedActualSpendVnd ?? calcTotals.unbudgetedActualSpendVnd) || 0
+            } : {})
+          }
         };
       }
       if (repRes && Array.isArray(repRes.groups) && repRes.groups.length > 0) {
@@ -1587,76 +1892,268 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   }
 
   async function renderReports2027AndReservePanel(subHost) {
+    ensureReserveFundM02Styles(doc);
     const paint = () => {
       if (destroyed) return;
       subHost.innerHTML = '';
       const wrap = el(doc, 'div', 'ops-form-stack');
       wrap.setAttribute('data-reports-readonly', 'true');
 
-      // Strictly Read-Only aggregation notice
-      const roStrip = el(doc, 'div', 'ops-fin-readonly-strip');
-      roStrip.setAttribute('data-reports-readonly-banner', 'true');
-      roStrip.append(
-        createHubIconSvg(doc, 'shield'),
-        el(doc, 'span', '', 'Khu vực Báo cáo chỉ đọc tổng hợp — không có biểu mẫu nhập liệu tại đây. Mọi chứng từ được ghi nhận từ khu Đối soát, Công nợ hoặc Lương & hoa hồng.')
-      );
-      wrap.appendChild(roStrip);
+      // 1. Quỹ dự phòng — Approved M02-03 (Mobile 2x2) & M02-04 (Desktop 5 columns)
+      const dpSection = el(doc, 'section', 'ops-rf-wrap');
+      dpSection.setAttribute('data-reserve-funds-panel', 'true');
+      dpSection.setAttribute('data-reserve-design', 'm02-03-04');
 
-      // 1. Quỹ Dự phòng nội bộ (5 mã DP) — Read-Only Table
-      const dpCard = el(doc, 'section', 'ops-card');
-      dpCard.setAttribute('data-reserve-funds-panel', 'true');
-      dpCard.append(
-        el(doc, 'h2', 'ops-section-title', 'Quỹ Dự phòng nội bộ (5 mã DP · Cột AJ)'),
-        el(
+      // Header row: Title on left + Month/Year dropdown pill on right (SAME LINE!)
+      const rfHead = el(doc, 'div', 'ops-rf-header');
+      const rfTitleCol = el(doc, 'div', '');
+      rfTitleCol.append(
+        el(doc, 'h2', 'ops-rf-title', 'Quỹ dự phòng'),
+        el(doc, 'p', 'ops-rf-sub', 'Chi phí quản trị')
+      );
+
+      const pickerWrap = el(doc, 'div', 'ops-rf-picker-wrap');
+      const pickerBtn = el(doc, 'button', 'ops-rf-picker-btn');
+      pickerBtn.type = 'button';
+      pickerBtn.setAttribute('data-reserve-month-picker', 'true');
+      pickerBtn.setAttribute('aria-haspopup', 'listbox');
+      pickerBtn.setAttribute('aria-expanded', reportsReadOnlyState.monthMenuOpen ? 'true' : 'false');
+      pickerBtn.append(
+        el(doc, 'span', '', `Tháng ${reportsReadOnlyState.reserveMonth}/${reportsReadOnlyState.reserveYear}`),
+        el(doc, 'span', '', '\u25BE')
+      );
+      pickerBtn.addEventListener('click', () => {
+        reportsReadOnlyState.monthMenuOpen = !reportsReadOnlyState.monthMenuOpen;
+        paint();
+      });
+      pickerWrap.appendChild(pickerBtn);
+
+      if (reportsReadOnlyState.monthMenuOpen) {
+        const menu = el(doc, 'div', 'ops-rf-picker-menu');
+        menu.setAttribute('role', 'listbox');
+        menu.setAttribute('data-reserve-month-menu', 'true');
+        for (let m = 1; m <= 12; m += 1) {
+          const isCur = m === reportsReadOnlyState.reserveMonth;
+          const optBtn = el(
+            doc,
+            'button',
+            `ops-rf-picker-opt${isCur ? ' is-active' : ''}`,
+            `Tháng ${m}/${reportsReadOnlyState.reserveYear}`
+          );
+          optBtn.type = 'button';
+          optBtn.setAttribute('role', 'option');
+          optBtn.setAttribute('aria-selected', String(isCur));
+          optBtn.setAttribute('data-reserve-month-opt', String(m));
+          optBtn.addEventListener('click', async () => {
+            reportsReadOnlyState.reserveMonth = m;
+            reportsReadOnlyState.monthMenuOpen = false;
+            await loadReportsReadOnlyData();
+            paint();
+          });
+          menu.appendChild(optBtn);
+        }
+        pickerWrap.appendChild(menu);
+      }
+      rfHead.append(rfTitleCol, pickerWrap);
+      dpSection.appendChild(rfHead);
+
+      // 4 Compact Summary KPI Cards
+      const totals = reportsReadOnlyState.reserveFunds.totals || {};
+      const kpiGrid = el(doc, 'div', 'ops-rf-kpi-grid');
+      kpiGrid.setAttribute('data-reserve-kpi-grid', '4');
+      const kpiSpecs = [
+        { key: 'annual', label: 'Ngân sách năm', val: totals.totalAnnualBudget || 0, highlight: false },
+        { key: 'accrued', label: 'Đã trích lũy kế', val: totals.totalAccruedYtd || 0, highlight: false },
+        { key: 'spent', label: 'Thực chi lũy kế', val: totals.totalActualNetSpend || 0, highlight: false },
+        { key: 'remaining', label: 'Còn ngân sách', val: totals.totalRemainingBudget || 0, highlight: true }
+      ];
+      for (const k of kpiSpecs) {
+        const card = el(doc, 'div', `ops-rf-kpi-card${k.highlight ? ' is-highlight' : ''}`);
+        card.setAttribute('data-reserve-kpi', k.key);
+        card.title = formatVnd(k.val);
+        card.append(
+          el(doc, 'div', 'ops-rf-kpi-lbl', k.label),
+          el(doc, 'div', 'ops-rf-kpi-val', formatCompactMillionsVnd(k.val))
+        );
+        kpiGrid.appendChild(card);
+      }
+      dpSection.appendChild(kpiGrid);
+
+      if ((totals.unbudgetedActualSpendVnd || 0) > 0) {
+        const warnBox = el(
           doc,
-          'p',
-          'ops-help',
-          'Mặc định để trống định mức = 0 chi phí ảo. Trích lập quản trị tách biệt hoàn toàn khỏi thực chi ngân hàng; KHÔNG tự trừ lợi nhuận kế toán hay hoa hồng 1% của Lan Anh cho đến khi chốt công thức chính thức.'
-        )
-      );
+          'div',
+          'ops-alert ops-alert-amber',
+          `Cảnh báo: Đã phát sinh ${formatVnd(totals.unbudgetedActualSpendVnd)} thực chi tại quỹ chưa đặt ngân sách.`
+        );
+        warnBox.setAttribute('data-reserve-unbudgeted-alert', 'true');
+        dpSection.appendChild(warnBox);
+      }
 
-      const dpWrap = el(doc, 'div', 'ops-table-wrap');
-      const dpTable = el(doc, 'table', 'ops-table');
+      // Section Header: "5 quỹ dự phòng" + "VND · Lũy kế đến tháng M"
+      const secHead = el(doc, 'div', 'ops-rf-sec-head');
+      secHead.append(
+        el(doc, 'h3', 'ops-rf-sec-title', '5 quỹ dự phòng'),
+        el(doc, 'span', 'ops-rf-sec-meta', `VND \u00b7 Lũy kế đến tháng ${reportsReadOnlyState.reserveMonth}`)
+      );
+      dpSection.appendChild(secHead);
+
+      const dpItems = reportsReadOnlyState.reserveFunds.items || [];
+
+      // M02-04 Desktop 5-Column Table (Tên quỹ | Ngân sách năm | Đã trích | Thực chi | Còn ngân sách)
+      const desktopWrap = el(doc, 'div', 'ops-rf-desktop-wrap');
+      desktopWrap.setAttribute('data-reserve-desktop-table-wrap', 'true');
+      const dpTable = el(doc, 'table', 'ops-rf-table');
       dpTable.setAttribute('data-reserve-funds-table', 'true');
       const dpThead = doc.createElement('thead');
       const dpHr = doc.createElement('tr');
-      ['Mã DP', 'Tên quỹ dự phòng', 'Định mức kế hoạch', 'Thực thu quỹ', 'Thực chi ngân hàng', 'Còn lại'].forEach((h) => {
+      ['Tên quỹ', 'Ngân sách năm', 'Đã trích', 'Thực chi', 'Còn ngân sách'].forEach((h) => {
         dpHr.appendChild(el(doc, 'th', '', h));
       });
       dpThead.appendChild(dpHr);
       dpTable.appendChild(dpThead);
 
       const dpTbody = doc.createElement('tbody');
-      const dpItems = reportsReadOnlyState.reserveFunds.items || [];
       for (const item of dpItems) {
         const tr = doc.createElement('tr');
         tr.setAttribute('data-dp-code', item.code);
-        const budgetText = item.budgetConfigured
-          ? formatVnd(item.plannedBudget)
-          : 'Chưa đặt định mức (0 chi phí ảo)';
-        [
-          item.code,
-          item.label,
-          budgetText,
-          formatVnd(item.actualIn || 0),
-          formatVnd(item.actualOut || 0),
-          formatVnd(item.remainingBudget || 0)
-        ].forEach((val) => {
-          tr.appendChild(el(doc, 'td', '', val));
-        });
+        tr.setAttribute('data-reserve-fund-row', item.code);
+
+        // Col 1: Fund Name button (+ Trích tháng subtitle when configured)
+        const tdName = doc.createElement('td');
+        const nameBtn = el(doc, 'button', 'ops-rf-name-btn');
+        nameBtn.type = 'button';
+        nameBtn.setAttribute('data-action', 'open-reserve-fund-detail');
+        nameBtn.setAttribute('data-fund-code', item.code);
+        nameBtn.appendChild(el(doc, 'span', 'ops-rf-name-txt', item.label));
+        if (item.budgetConfigured && item.monthlyAccrual !== null) {
+          nameBtn.appendChild(el(doc, 'span', 'ops-rf-monthly-sub', `Trích tháng: ${formatCompactMillionsVnd(item.monthlyAccrual)}`));
+        }
+        nameBtn.addEventListener('click', () => openReserveFundDetailModal(item));
+        tdName.appendChild(nameBtn);
+
+        // Col 2: Ngân sách năm
+        const tdBudget = el(
+          doc,
+          'td',
+          item.budgetConfigured ? 'ops-rf-val-bold' : 'ops-rf-val-muted',
+          item.budgetConfigured ? formatVnd(item.annualBudget) : 'Chưa đặt ngân sách'
+        );
+
+        // Col 3: Đã trích
+        const tdAccrued = el(
+          doc,
+          'td',
+          item.budgetConfigured ? 'ops-rf-val-bold' : 'ops-rf-val-muted',
+          item.budgetConfigured ? formatVnd(item.accruedYtd) : '—'
+        );
+
+        // Col 4: Thực chi
+        const tdSpent = el(
+          doc,
+          'td',
+          item.hasUnbudgetedSpendAlert ? 'ops-rf-val-warn' : 'ops-rf-val-bold',
+          formatVnd(item.actualNetSpend || 0)
+        );
+        if (item.hasUnbudgetedSpendAlert) {
+          tdSpent.appendChild(el(doc, 'div', 'ops-rf-monthly-sub', 'Cảnh báo: chưa đặt ngân sách'));
+        }
+
+        // Col 5: Còn ngân sách
+        const tdRemain = el(
+          doc,
+          'td',
+          item.budgetConfigured ? 'ops-rf-val-green' : 'ops-rf-val-muted',
+          item.budgetConfigured ? formatVnd(item.remainingBudget) : '—'
+        );
+
+        tr.append(tdName, tdBudget, tdAccrued, tdSpent, tdRemain);
         dpTbody.appendChild(tr);
       }
       dpTable.appendChild(dpTbody);
-      dpWrap.appendChild(dpTable);
-      dpCard.appendChild(dpWrap);
-      wrap.appendChild(dpCard);
+      desktopWrap.appendChild(dpTable);
+      dpSection.appendChild(desktopWrap);
+
+      // M02-03 Mobile 2x2 Cards (budgeted) + 1-line rows (unbudgeted)
+      const mobileList = el(doc, 'div', 'ops-rf-mobile-list');
+      mobileList.setAttribute('data-reserve-mobile-list', 'true');
+      for (const item of dpItems) {
+        const mRow = el(doc, 'div', 'ops-rf-m-row');
+        mRow.setAttribute('data-reserve-mobile-item', item.code);
+
+        if (item.budgetConfigured) {
+          const mTop = el(doc, 'div', 'ops-rf-m-top');
+          const mNameBtn = el(doc, 'button', 'ops-rf-name-btn');
+          mNameBtn.type = 'button';
+          mNameBtn.setAttribute('data-action', 'open-reserve-fund-detail-mobile');
+          mNameBtn.setAttribute('data-fund-code', item.code);
+          mNameBtn.appendChild(el(doc, 'span', 'ops-rf-name-txt', item.label));
+          mNameBtn.addEventListener('click', () => openReserveFundDetailModal(item));
+          mTop.append(
+            mNameBtn,
+            el(doc, 'span', 'ops-rf-monthly-sub', `Trích tháng: ${formatCompactMillionsVnd(item.monthlyAccrual)}`)
+          );
+          mRow.appendChild(mTop);
+
+          const g2x2 = el(doc, 'div', 'ops-rf-m-grid2x2');
+          g2x2.setAttribute('data-reserve-mobile-grid', '2x2');
+          [
+            { lbl: 'Ngân sách năm', val: formatVnd(item.annualBudget), green: false },
+            { lbl: 'Đã trích', val: formatVnd(item.accruedYtd), green: false },
+            { lbl: 'Thực chi', val: formatVnd(item.actualNetSpend || 0), green: false },
+            { lbl: 'Còn ngân sách', val: formatVnd(item.remainingBudget), green: true }
+          ].forEach((cell) => {
+            const c = el(doc, 'div', 'ops-rf-m-cell');
+            c.append(
+              el(doc, 'span', 'ops-rf-m-cell-lbl', cell.lbl),
+              el(doc, 'span', `ops-rf-m-cell-val${cell.green ? ' is-green' : ''}`, cell.val)
+            );
+            g2x2.appendChild(c);
+          });
+          mRow.appendChild(g2x2);
+        } else {
+          const mCompact = el(doc, 'div', 'ops-rf-m-compact');
+          mCompact.setAttribute('data-reserve-mobile-unbudgeted', 'true');
+          const mNameBtn = el(doc, 'button', 'ops-rf-name-btn');
+          mNameBtn.type = 'button';
+          mNameBtn.setAttribute('data-action', 'open-reserve-fund-detail-mobile');
+          mNameBtn.setAttribute('data-fund-code', item.code);
+          mNameBtn.appendChild(el(doc, 'span', 'ops-rf-name-txt', item.label));
+          mNameBtn.addEventListener('click', () => openReserveFundDetailModal(item));
+          mCompact.append(
+            mNameBtn,
+            el(doc, 'span', 'ops-rf-val-muted', 'Chưa đặt ngân sách')
+          );
+          mRow.appendChild(mCompact);
+
+          if (item.hasUnbudgetedSpendAlert) {
+            mRow.appendChild(el(
+              doc,
+              'div',
+              'ops-rf-m-warn-line',
+              `Cảnh báo: Đã chi thực tế ${formatVnd(item.actualNetSpend)} dù chưa đặt ngân sách`
+            ));
+          }
+        }
+        mobileList.appendChild(mRow);
+      }
+      dpSection.appendChild(mobileList);
+
+      dpSection.appendChild(el(
+        doc,
+        'p',
+        'ops-rf-footnote',
+        'Trích dự phòng là phân bổ quản trị, không phải tiền ngân hàng đã chi. Chưa đặt ngân sách thì không tự sinh chi phí.'
+      ));
+
+      wrap.appendChild(dpSection);
 
       // 2. Báo cáo 2027 (7 nhóm x 5 cột) — Read-Only Preview
       const repCard = el(doc, 'section', 'ops-card');
       repCard.setAttribute('data-report-2027-panel', 'true');
 
       const repHead = el(doc, 'div', 'ops-fin-m-card-top');
-      repHead.appendChild(el(doc, 'h2', 'ops-section-title', 'Báo cáo 2027 (7 nhóm x 5 cột · Xem trước chỉ đọc)'));
+      repHead.appendChild(el(doc, 'h2', 'ops-section-title', 'Báo cáo 2027'));
 
       // View-mode switch buttons (purely read-only filter, NOT a data-entry form)
       const modeRow = el(doc, 'div', 'ops-fin-pill-row');
@@ -1681,7 +2178,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         doc,
         'div',
         'ops-alert ops-alert-amber',
-        `${reportsReadOnlyState.report2027.bannerText || 'Chờ Lan Anh xác nhận công thức chính thức'} — Khung 7 nhóm x 5 cột chỉ đọc (Marketing tách riêng Hoa hồng Sales/CTV; Quỹ dự phòng không tự giảm lợi nhuận kế toán).`
+        `${reportsReadOnlyState.report2027.bannerText || 'Chờ Lan Anh xác nhận công thức chính thức'}`
       );
       lanAnhBanner.setAttribute('data-lan-anh-formula-banner', 'true');
       lanAnhBanner.style.margin = '8px 0 10px';
@@ -1692,7 +2189,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       repTable.setAttribute('data-report-2027-table', 'true');
       const rThead = doc.createElement('thead');
       const rHr = doc.createElement('tr');
-      rHr.appendChild(el(doc, 'th', '', 'Nhóm chỉ tiêu (7 nhóm)'));
+      rHr.appendChild(el(doc, 'th', '', 'Nhóm chỉ tiêu'));
       for (const col of REPORT_2027_COLS_5_UI) {
         const th = el(doc, 'th', '', col.label);
         th.setAttribute('data-report-col', col.key);
@@ -1721,7 +2218,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       subHost.appendChild(wrap);
     };
 
-    subHost.innerHTML = '<div class="ops-loading-box">Đang tải Báo cáo 2027 và Quỹ dự phòng...</div>';
+    subHost.innerHTML = '<div class="ops-loading-box">Đang tải Quỹ dự phòng và Báo cáo 2027...</div>';
     await loadReportsReadOnlyData();
     paint();
   }
@@ -1737,28 +2234,18 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       : (FINANCE_HUB_4_ZONES.find((z) => z.id === zoneKey) || FINANCE_HUB_4_ZONES[0]);
     const effectiveSubTab = subTabKey || zoneDef.subTabs[0].id;
 
-    // Top breadcrumb + back bar
-    const crumbBar = el(doc, 'div', 'ops-fin-crumb-bar');
-    const backBtn = el(doc, 'button', 'ops-fin-crumb-back');
-    backBtn.type = 'button';
-    backBtn.setAttribute('data-action', 'back-to-finance-hub');
-    backBtn.append(createHubIconSvg(doc, 'back'), el(doc, 'span', '', 'Quay lại Tổng quan Tài chính'));
-    backBtn.addEventListener('click', () => openSection('hub', {}));
-
-    const trail = el(doc, 'div', 'ops-fin-crumb-trail');
-    const trailRoot = el(doc, 'button', 'ops-fin-crumb-root', 'TÀI CHÍNH');
-    trailRoot.type = 'button';
-    trailRoot.addEventListener('click', () => openSection('hub', {}));
-    const sep = createHubIconSvg(doc, 'chevron');
-    sep.setAttribute('class', 'ops-fin-crumb-sep');
-    const trailCur = el(doc, 'span', 'ops-fin-crumb-cur', zoneDef.label);
-    trail.append(trailRoot, sep, trailCur);
-
-    crumbBar.append(trail);
+    // Compact top navigation bar (no duplicate "TÀI CHÍNH > Báo cáo" breadcrumb inside subscreens)
     if (accountingSubrole !== 'accountant_payment' && accountingSubrole !== 'accountant_tax') {
+      const crumbBar = el(doc, 'div', 'ops-fin-crumb-bar');
+      crumbBar.setAttribute('data-finance-sub-header', 'true');
+      const backBtn = el(doc, 'button', 'ops-fin-crumb-back');
+      backBtn.type = 'button';
+      backBtn.setAttribute('data-action', 'back-to-finance-hub');
+      backBtn.append(createHubIconSvg(doc, 'back'), el(doc, 'span', '', 'Tổng quan'));
+      backBtn.addEventListener('click', () => openSection('hub', {}));
       crumbBar.append(backBtn);
+      root.appendChild(crumbBar);
     }
-    root.appendChild(crumbBar);
 
     // Role-scoped Finance Navigation Strip:
     // - General Accountant / Founder / SuperAdmin: 4 zones + dedicated Thanh toán tab
@@ -1912,9 +2399,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     const head = el(doc, 'div', 'ops-fin-m1-head');
     const headLeft = el(doc, 'div', 'ops-fin-m1-head-left');
     headLeft.append(
-      el(doc, 'p', 'ops-fin-m1-eyebrow', 'TÀI CHÍNH · 4 KHU CHUẨN 2027'),
       el(doc, 'h1', 'ops-fin-m1-title', 'Tài chính'),
-      el(doc, 'p', 'ops-fin-m1-sub', '4 khu chức năng hiển thị theo quyền của tài khoản')
+      el(doc, 'p', 'ops-fin-m1-sub', 'Quản lý đối soát, công nợ, lương hoa hồng và báo cáo theo quyền tài khoản')
     );
 
     const headRight = el(doc, 'div', 'ops-fin-m1-head-actions');
@@ -2130,8 +2616,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       root.appendChild(warn);
     }
 
-    // 3. EXACTLY 4 Approved Top Finance Zones (#21)
-    root.appendChild(el(doc, 'div', 'ops-fin-m1-sec-label', '4 KHU TÀI CHÍNH CHUẨN 2027'));
+    // 3. 4 Top Finance Zones
+    root.appendChild(el(doc, 'div', 'ops-fin-m1-sec-label', 'PHÂN HỆ TÀI CHÍNH'));
 
     const navList = el(doc, 'div', 'ops-fin-m1-cards');
     navList.setAttribute('data-finance-zones-count', '4');
@@ -2141,7 +2627,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         zoneId: 'reconcile',
         legacyModuleKey: 'thuchi',
         title: 'Đối soát',
-        desc: 'Thu/Chi, Đối soát 2027 (Mục 23.1), sao kê và Hóa đơn VAT',
+        desc: 'Thu/Chi, đối soát sao kê ngân hàng và Hóa đơn VAT',
         badgeText: summary.pendingReceiptsCount > 0 ? `${summary.pendingReceiptsCount} phiếu chờ` : 'Mở Đối soát',
         badgeTone: 'is-terracotta',
         iconTone: 'is-peach',
@@ -2201,7 +2687,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         zoneId: 'reports',
         legacyModuleKey: 'reports',
         title: 'Báo cáo',
-        desc: 'Chỉ đọc tổng hợp: Báo cáo (Mẫu 6) + Xuất Excel, Quỹ dự phòng (5 mã DP) & Báo cáo 2027',
+        desc: 'Quỹ dự phòng, Báo cáo (Mẫu 6) & Xuất Excel và Báo cáo 2027',
         badgeText: 'Chỉ đọc',
         badgeTone: 'is-emerald',
         iconTone: 'is-mint',
@@ -2389,13 +2875,16 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     qrSection.appendChild(qrTableWrap);
     root.appendChild(qrSection);
 
-    // 4. Bottom Soft Mint Note Box
-    const noteBox = el(doc, 'div', 'ops-fin-mint-note');
-    noteBox.append(
-      el(doc, 'div', 'ops-fin-mint-note-title', 'Tài chính gọn đúng 4 khu chuẩn 2027'),
-      el(doc, 'div', 'ops-fin-mint-note-desc', 'Đối soát (gồm Hóa đơn VAT) · Công nợ (gồm Công nợ Giám đốc) · Lương & hoa hồng · Báo cáo (chỉ đọc).')
-    );
-    root.appendChild(noteBox);
+    // 4. Technical Guide Note Box — moved strictly to Founder / IT Technical Admin view
+    if (canViewTechnicalGuide) {
+      const noteBox = el(doc, 'div', 'ops-fin-mint-note');
+      noteBox.setAttribute('data-finance-tech-guide', 'true');
+      noteBox.append(
+        el(doc, 'div', 'ops-fin-mint-note-title', 'Ghi chú cấu trúc Tài chính (Khu IT / Quản trị)'),
+        el(doc, 'div', 'ops-fin-mint-note-desc', 'Đối soát (gồm Hóa đơn VAT) · Công nợ (gồm Công nợ Giám đốc) · Lương & hoa hồng · Báo cáo (chỉ đọc).')
+      );
+      root.appendChild(noteBox);
+    }
   }
 
   if (activeZone === 'hub') {
