@@ -20,6 +20,47 @@ export const STAFF_ID_CANONICAL_REGEX = /^NV\d{3,}$/;
 
 export const LOCKED_HISTORICAL_STAFF_IDS = Object.freeze(['NV024']);
 
+/**
+ * v6.11.8 (T28-M04 [4.1]): Founder-approved Composite Key split for NV024.
+ * - Departed historical record Lê Thị Bích Mai stays immutable under HIST:NV024:29 (uid_hist_nv024_row29, readOnlyHistory=true, allowAutoMerge=false).
+ * - Active staff Nguyễn Thị Thu Hiền keeps canonical code NV024 under distinct webStaffUid (staff_uid_nv024_active).
+ * - Any other unauthorized active hire trying to take NV024 or overwrite HIST:NV024:29 remains hard-blocked with HISTORICAL_CODE_REASSIGN_FORBIDDEN.
+ */
+export const HISTORICAL_COMPOSITE_SPLIT_RULES = Object.freeze({
+  NV024: Object.freeze({
+    historicalStableKey: 'HIST:NV024:29',
+    historicalWebStaffUid: 'uid_hist_nv024_row29',
+    historicalDepartedNameNorm: 'le thi bich mai',
+    approvedActiveNameNorm: 'nguyen thi thu hien',
+    approvedActiveWebStaffUid: 'staff_uid_nv024_active'
+  })
+});
+
+function foldStaffNameNorm(raw) {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function isFounderApprovedCompositeActiveSplit(row = {}) {
+  if (!row || typeof row !== 'object') return false;
+  const sid = normalizeCanonicalStaffId(row.staffId ?? row.staff_id ?? row.maNv ?? row.code ?? '');
+  if (!sid) return false;
+  const rule = HISTORICAL_COMPOSITE_SPLIT_RULES[sid];
+  if (!rule) return false;
+  const stableKey = cleanText(row.stableKey || '', 64).toUpperCase();
+  if (stableKey && stableKey === rule.historicalStableKey) return false;
+  const uid = cleanText(row.webStaffUid ?? row.immutableStaffUid ?? row.staffUid ?? '', 80);
+  if (uid && uid === rule.historicalWebStaffUid) return false;
+  const nameNorm = foldStaffNameNorm(row.staffName ?? row.staff_name ?? row.fullName ?? row.name ?? '');
+  if (!nameNorm || nameNorm === rule.historicalDepartedNameNorm) return false;
+  return nameNorm === rule.approvedActiveNameNorm;
+}
+
 export const MAPPING_RECORD_STATUS = Object.freeze({
   ACTIVE_VERIFIED: 'ACTIVE_VERIFIED',
   LOCKED_HISTORICAL_DEPARTED: 'LOCKED_HISTORICAL_DEPARTED',
@@ -220,7 +261,8 @@ export function validateStaffIdentityMappingBatch(rows = [], existingMappings = 
     const stableKey = cleanText(r.stableKey ?? '', 64);
     const suppliedWebUid = cleanText(r.webStaffUid ?? r.immutableStaffUid ?? r.staffUid ?? '', 80);
 
-    if (isActiveCandidate && canonicalStaffId && !lockedHistoricalCodes.has(canonicalStaffId)) {
+    const isApprovedCompositeSplit = isActiveCandidate && isFounderApprovedCompositeActiveSplit(r);
+    if (isActiveCandidate && canonicalStaffId && (!lockedHistoricalCodes.has(canonicalStaffId) || isApprovedCompositeSplit)) {
       batchActiveStaffIdCounts.set(canonicalStaffId, (batchActiveStaffIdCounts.get(canonicalStaffId) || 0) + 1);
       for (const em of allEmails) {
         if (!batchActiveEmailOwners.has(em)) batchActiveEmailOwners.set(em, new Set());
@@ -239,6 +281,7 @@ export function validateStaffIdentityMappingBatch(rows = [], existingMappings = 
       isHistDeparted,
       isHistCashflowAlias,
       isActiveCandidate,
+      isApprovedCompositeSplit,
       multipleInCell,
       effectiveEmail,
       allEmails,
@@ -365,7 +408,9 @@ export function validateStaffIdentityMappingBatch(rows = [], existingMappings = 
     }
 
     // 3. Active candidate attempting to reuse NV024 or any locked historical code -> HARD BLOCK
-    if (d.upperStaffId && lockedHistoricalCodes.has(d.upperStaffId)) {
+    //    (Exception: Founder-approved composite active split [4.1] for Nguyễn Thị Thu Hiền on NV024,
+    //     kept strictly separate from Lê Thị Bích Mai's immutable HIST:NV024:29 record.)
+    if (d.upperStaffId && lockedHistoricalCodes.has(d.upperStaffId) && !d.isApprovedCompositeSplit) {
       const existingHist = existingHistoricalByCode.get(d.upperStaffId);
       const rec = {
         collection: STAFF_IDENTITY_MAPPING_COLLECTION,
@@ -731,7 +776,10 @@ export function resolveVerifiedStaffIdentity(actorEmailOrId, mappings = []) {
     };
   }
 
-  const rec = matched[0];
+  const rec = matched.find(
+    (m) => cleanText(m.status || '', 48).toUpperCase() === MAPPING_RECORD_STATUS.ACTIVE_VERIFIED
+      && isFounderApprovedCompositeActiveSplit(m)
+  ) || matched[0];
   const recStatus = cleanText(rec.status || '', 48).toUpperCase();
   const recSid = cleanText(rec.staffId || rec.staff_id || '', 48).toUpperCase();
   const recEmail = normalizeMappingEmail(rec.email || collectRowEmails(rec)[0] || '');
@@ -739,7 +787,7 @@ export function resolveVerifiedStaffIdentity(actorEmailOrId, mappings = []) {
 
   if (
     recStatus === MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_DEPARTED
-    || LOCKED_HISTORICAL_STAFF_IDS.includes(recSid)
+    || (LOCKED_HISTORICAL_STAFF_IDS.includes(recSid) && !isFounderApprovedCompositeActiveSplit(rec))
   ) {
     return {
       ok: false,
