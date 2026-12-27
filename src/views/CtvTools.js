@@ -229,16 +229,44 @@ const QUOTE_MODAL_V68_CSS = `
   font-weight: 700;
   cursor: pointer;
 }
+.p4input .tt-qb-multi-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+.p4input label.tt-qb-multi-chip,
 .p4input .tt-qb-multi-chip {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
   align-items: center;
+  justify-items: start;
   gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+  margin: 0;
+  box-sizing: border-box;
+}
+.p4input label.tt-qb-multi-chip input[type="checkbox"],
+.p4input .tt-qb-multi-chip input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  margin: 0;
+  padding: 0;
+  flex: 0 0 18px;
+  justify-self: start;
 }
 .tt-qb-multi-room-name {
   min-width: 0;
   font-weight: 650;
   line-height: 1.3;
   overflow-wrap: break-word;
+  text-align: left;
 }
 .tt-qb-multi-room-price {
   white-space: nowrap;
@@ -246,6 +274,8 @@ const QUOTE_MODAL_V68_CSS = `
   font-weight: 750;
   color: #7D2D48;
   font-variant-numeric: tabular-nums;
+  justify-self: end;
+  text-align: right;
 }
 .tt-qb-preview-field {
   width: 100%;
@@ -2239,11 +2269,23 @@ export function mountInlineStayComboModeSwitch(quoteSection = null) {
       };
       writeComboStayHandoff(stayPayload, doc?.defaultView?.sessionStorage || globalThis?.sessionStorage);
 
+      const bridge = globalThis?.window?.__ttComboCatalogBridge || null;
+      const bridgeHotels = typeof bridge?.getHotels === 'function' ? bridge.getHotels() : [];
+      const bridgeLoadDetail = typeof bridge?.loadDetail === 'function' ? bridge.loadDetail : null;
+
       comboInst = mountComboQuoteView(comboHost, {
+        hotels: Array.isArray(bridgeHotels) ? bridgeHotels : [],
+        loadDetail: bridgeLoadDetail,
         stayContext: stayPayload,
         initial: stayPayload,
         onSwitchToStay: () => switchMode('stay')
       });
+    } else if (isCombo && comboInst) {
+      const bridge = globalThis?.window?.__ttComboCatalogBridge || null;
+      const bridgeHotels = typeof bridge?.getHotels === 'function' ? bridge.getHotels() : [];
+      if (Array.isArray(bridgeHotels) && bridgeHotels.length > 0 && typeof comboInst.setHotels === 'function') {
+        comboInst.setHotels(bridgeHotels);
+      }
     }
   }
 
@@ -4171,11 +4213,19 @@ export function openClientQuoteModal({
         writeComboStayHandoff(comboInitialPayload, document?.defaultView?.sessionStorage || globalThis?.sessionStorage);
       }
 
+      const catalogBridge = globalThis?.window?.__ttComboCatalogBridge || null;
+      const effectiveHotels = (Array.isArray(hotels) && hotels.length > 0)
+        ? hotels
+        : (typeof catalogBridge?.getHotels === 'function' ? catalogBridge.getHotels() : []);
+      const effectiveLoadDetail = typeof loadDetail === 'function'
+        ? loadDetail
+        : (typeof catalogBridge?.loadDetail === 'function' ? catalogBridge.loadDetail : null);
+
       comboInstance = mountComboQuoteView(comboPane, {
         hotel,
         detail,
-        hotels,
-        loadDetail,
+        hotels: Array.isArray(effectiveHotels) ? effectiveHotels : [],
+        loadDetail: effectiveLoadDetail,
         authState,
         assignedSalesEmail,
         activeSalesList,

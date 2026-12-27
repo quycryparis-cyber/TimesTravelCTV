@@ -2192,6 +2192,8 @@ async function openCtvHub(initialTab='favorites'){
    try{det=await source.detail(h.id);}catch(_){}
    openClientQuoteModal({
     hotel:h,detail:det,initial:q,
+    hotels:Array.isArray(list)?list:[],
+    loadDetail:id=>(typeof source?.detail==='function'?source.detail(id):null),
     mediaDoc:source?.mediaCache?.get?.(h.id)||null,
     loadMedia:()=>(typeof source?.media==='function'?source.media(h.id):null),
     onCopy:text=>copy(text),
@@ -3400,6 +3402,8 @@ function ensureBenchmarkHubInstance(){
   },
   onOpenClientQuote:({hotel,detail,markup,mediaDoc,initialMode='',initialTab='',initial=null,stayContext=null})=>openClientQuoteModal({
    hotel,detail,
+   hotels:Array.isArray(list)?list:[],
+   loadDetail:id=>(typeof source?.detail==='function'?source.detail(id):null),
    initialMode,
    initialTab,
    stayContext,
@@ -4460,14 +4464,22 @@ function renderQuotes(view){
 
   const hm=siteContent?.design?.hotelMedia?.[hotel.id]||{};
   const thumbUrl=normalizeMediaUrl(hm.orderedUrls?.[0]||hm.thumbnail||hotel.thumbnail||'');
-  const cardTop=node('div',undefined,'tt-stay-card-top');
-  const thumbBox=node('div',undefined,'tt-stay-thumb');
+  const cardTop=node('div',undefined,'tt-stay-card-top'+(thumbUrl?'':' no-thumb'));
+  if(!thumbUrl){
+   d.classList.add('no-thumb');
+   d.setAttribute('data-stay-no-thumb','1');
+  }
+  let thumbBox=null;
   if(thumbUrl){
+   thumbBox=node('div',undefined,'tt-stay-thumb');
    const im=node('img');im.src=thumbUrl;im.alt=hotel.hotelName||'';im.loading='lazy';
+   im.onerror=()=>{
+    thumbBox?.remove?.();
+    cardTop.classList.add('no-thumb');
+    d.classList.add('no-thumb');
+    d.setAttribute('data-stay-no-thumb','1');
+   };
    thumbBox.append(im);
-  }else{
-   thumbBox.classList.add('monogram');
-   thumbBox.append(node('span',hotel.stars?hotel.stars+'★':'TT'));
   }
 
   const infoBox=node('div',undefined,'tt-stay-card-info');
@@ -4503,7 +4515,8 @@ function renderQuotes(view){
    ctaBox.append(askBtn);
   }
 
-  cardTop.append(thumbBox,infoBox,priceBox,ctaBox);
+  if(thumbBox)cardTop.append(thumbBox,infoBox,priceBox,ctaBox);
+  else cardTop.append(infoBox,priceBox,ctaBox);
   d.append(cardTop);
 
   // Collapsible "Xem chi tiết" holds nightly breakdown, room options, combo handoff & full sheet link
@@ -4629,6 +4642,12 @@ ensureLayerActionCaptureInstalled({
   else if(type==='copy'){copy(target);}
  }
 });
+if(typeof window!=='undefined'){
+ window.__ttComboCatalogBridge={
+  getHotels:()=>Array.isArray(list)?list:[],
+  loadDetail:id=>(typeof source?.detail==='function'?source.detail(id):null)
+ };
+}
 if(!isKlvEntryMode())start();
 import('./pilot5.js?v=v3.3').then(m=>m.initP5({readGuest:()=>mode==='live'&&!stale?source?.code:null,priceStatus:()=>mode==='live'&&!stale?'Đang đọc được nguồn giá đã duyệt trong phiên này.':'Không có nguồn giá đã xác minh cho phiên này.',onDraft:async d=>{
  if(d.hotelPublicId&&list.some(x=>x.id===d.hotelPublicId))go('stay',d.hotelPublicId);

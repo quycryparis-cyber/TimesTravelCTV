@@ -57,6 +57,134 @@ export function formatVndDisplay(amount) {
   return formatVndDot(Math.round(n));
 }
 
+/**
+ * T28-M03: Groups actual nightly room rates so multi-night stays with differing rates
+ * are summed and displayed honestly per actual rate tier (NEVER averaged or using min rate).
+ */
+export function summarizeNightlyRateGroups(nightlyRates = [], roomsCount = 1) {
+  const safeRooms = Math.max(1, Math.floor(Number(roomsCount || 1)));
+  const rawList = Array.isArray(nightlyRates) ? nightlyRates : [];
+  const parsedNights = [];
+  for (const item of rawList) {
+    if (item === null || item === undefined) continue;
+    const rawRate = (typeof item === 'object')
+      ? (item.rate ?? item.amount ?? item.baseAmount ?? item.price ?? item.unitPrice)
+      : item;
+    const rate = parseVndInteger(rawRate);
+    if (rate === null || rate <= 0) continue;
+    parsedNights.push({
+      date: (typeof item === 'object' && item.date) ? String(item.date) : '',
+      rate
+    });
+  }
+  if (!parsedNights.length) {
+    return {
+      hasRates: false,
+      isUniform: false,
+      roomsCount: safeRooms,
+      totalNights: 0,
+      uniformRate: null,
+      perRoomTotal: 0,
+      grandTotal: 0,
+      groups: [],
+      formulaLeft: '',
+      formulaFull: ''
+    };
+  }
+  const groupMap = new Map();
+  for (const n of parsedNights) {
+    if (!groupMap.has(n.rate)) {
+      groupMap.set(n.rate, { rate: n.rate, nights: 0, dates: [] });
+    }
+    const g = groupMap.get(n.rate);
+    g.nights += 1;
+    if (n.date) g.dates.push(n.date);
+  }
+  const groups = Array.from(groupMap.values()).map((g) => ({
+    ...g,
+    perRoomSubtotal: g.rate * g.nights,
+    subtotal: g.rate * g.nights * safeRooms
+  }));
+  const totalNights = parsedNights.length;
+  const perRoomTotal = parsedNights.reduce((s, n) => s + n.rate, 0);
+  const grandTotal = perRoomTotal * safeRooms;
+  const isUniform = groups.length === 1;
+  const uniformRate = isUniform ? groups[0].rate : null;
+
+  let formulaLeft = '';
+  let formulaFull = '';
+  if (isUniform) {
+    formulaLeft = `× ${safeRooms} phòng × ${totalNights} đêm =`;
+    formulaFull = `${formatVndDisplay(uniformRate)} × ${safeRooms} phòng × ${totalNights} đêm = ${formatVndDisplay(grandTotal)}`;
+  } else {
+    const tierExpr = groups.map((g) => `${formatVndDisplay(g.rate)} × ${g.nights} đêm`).join(' + ');
+    formulaLeft = safeRooms > 1
+      ? `(${tierExpr}) × ${safeRooms} phòng =`
+      : `${tierExpr} =`;
+    formulaFull = `${formulaLeft} ${formatVndDisplay(grandTotal)}`;
+  }
+
+  return {
+    hasRates: true,
+    isUniform,
+    roomsCount: safeRooms,
+    totalNights,
+    uniformRate,
+    perRoomTotal,
+    grandTotal,
+    groups,
+    formulaLeft,
+    formulaFull
+  };
+}
+
+/**
+ * T28-M03 [3.1]: Formats a single concise profit calculation line (e.g. "50.000đ × 4 NL =" | "200.000đ")
+ * strictly in VND (zero % mode) without duplicating totals.
+ */
+export function formatProfitCalculationLine(groupSummary = null) {
+  const gs = groupSummary && typeof groupSummary === 'object' ? groupSummary : {};
+  const specs = [
+    { key: 'adult', short: 'NL' },
+    { key: 'child', short: 'TE' },
+    { key: 'infant', short: 'EB' }
+  ];
+  const nonZeroParts = [];
+  const activeCountParts = [];
+  let total = 0;
+
+  for (const s of specs) {
+    const info = gs[s.key] || {};
+    const cnt = Math.max(0, Math.floor(Number(info.count || 0)));
+    const per = Math.max(0, Math.round(Number(info.profitPerPax || 0)));
+    const sub = Number.isFinite(Number(info.profitTotal)) ? Math.round(Number(info.profitTotal)) : (cnt * per);
+    if (cnt > 0) {
+      total += sub;
+      activeCountParts.push({ short: s.short, cnt, per });
+      if (per > 0) {
+        nonZeroParts.push(`${formatVndDisplay(per)} × ${cnt} ${s.short}`);
+      }
+    }
+  }
+
+  let formulaLeft = '';
+  if (nonZeroParts.length > 0) {
+    formulaLeft = `${nonZeroParts.join(' + ')} =`;
+  } else if (activeCountParts.length > 0) {
+    const first = activeCountParts[0];
+    formulaLeft = `0đ × ${first.cnt} ${first.short} =`;
+  } else {
+    formulaLeft = '0đ =';
+  }
+
+  return {
+    formulaLeft,
+    total,
+    displayTotal: formatVndDisplay(total),
+    fullLine: `${formulaLeft} ${formatVndDisplay(total)}`
+  };
+}
+
 export function hasConfirmedFlightSchedule(flight) {
   if (!flight || !flight.enabled) return true;
   if (flight.scheduleConfirmed === true) return true;
@@ -388,7 +516,10 @@ function buildPassengerSlots(roomsInput = []) {
       if (explicitNonReady) {
         roomIncomplete = true;
       }
-      const rc = parseVndInteger(rm?.roomCost);
+      const nightlySummary = Array.isArray(rm?.nightlyRates) && rm.nightlyRates.length > 0
+        ? summarizeNightlyRateGroups(rm.nightlyRates, rm.roomsCount || 1)
+        : null;
+      const rc = parseVndInteger(rm?.roomCost) ?? (nightlySummary?.hasRates ? nightlySummary.grandTotal : null);
       if (rc === null) {
         roomIncomplete = true;
         const statusMsg = rm?.roomStatus === 'STOP_SALE'
@@ -425,6 +556,23 @@ function buildPassengerSlots(roomsInput = []) {
         } else {
           parsedRoomCost += supVal;
         }
+      }
+      // T28-M03: Optional manual room surcharges (+ Phụ thu)
+      if (Array.isArray(rm?.surcharges) && rm.surcharges.length > 0) {
+        rm.surcharges.forEach((sc, scIdx) => {
+          if (!sc || sc.enabled === false) return;
+          const scAmt = parseVndInteger(sc.amount);
+          const scQty = Math.max(1, Math.floor(Number(sc.qty || 1)));
+          if (scAmt === null) {
+            missingFields.push({
+              code: `room_${roomIndex}_surcharge_${scIdx}`,
+              fieldStatus: 'Chưa nhập',
+              message: `${roomLabel}: Chưa nhập số tiền cho phụ thu "${sc.name || `#${scIdx + 1}`}".`
+            });
+          } else {
+            parsedRoomCost += scAmt * scQty;
+          }
+        });
       }
     }
 
