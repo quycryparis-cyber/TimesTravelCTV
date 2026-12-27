@@ -68,7 +68,10 @@ export const OPS_COLLECTIONS = Object.freeze({
   QR_WEBHOOK_EVENTS: 'ops_qr_webhook_events',
   TEST_CLEANUP_BACKUPS: 'ops_test_cleanup_backups',
   OPS_PILOT_CTV_REQUESTS: 'ops_pilot_ctv_requests',
-  PILOT_CTV_REQUESTS: 'ops_pilot_ctv_requests'
+  PILOT_CTV_REQUESTS: 'ops_pilot_ctv_requests',
+  PUSH_DEVICES: 'ops_push_devices',
+  PUSH_DELIVERIES: 'ops_push_deliveries',
+  AGKK_LEDGER: 'ops_agkk_fund_ledger'
 });
 
 export const FORBIDDEN_PRICE_SHEET_SHA256 = '7d4eb14915a5a1eb9c1d5cb932ca838c5b98a93ab17d8f73ac3c3cf560c7921a';
@@ -4780,3 +4783,164 @@ export function buildCtvRequestStandardText({
   if (metaLines.length === 0) return headerAndBody;
   return `${headerAndBody}\n\n---\n${metaLines.join('\n')}`;
 }
+
+/* ============================================================================
+ * v6.11.12 (Thẻ 29 Đợt 2 — Wave 0 Frozen Shared Contracts):
+ * - #1 Web Push QR Tingee: device caps, notification ID & zero-PII copy builder
+ * - #3 Commit 2027 V3 & 1 Mã NCC: tab gids, stay year, contractFundId normalizer/validator
+ * - #5 Quỹ & Đối soát AG/KK: tab metadata, opening balance label, write & protected columns
+ * ============================================================================ */
+
+export const PUSH_DEVICE_MAX_PER_UID = 6;
+export const PUSH_NOTIFICATION_GROUP_PAYMENT = 'payment';
+
+export function buildPushTingeeNotificationId(ptNo, ownerUid) {
+  const cleanPt = cleanOpsDocId(String(ptNo || '').trim().toUpperCase(), 48) || 'PT_UNKNOWN';
+  const cleanUid = cleanOpsDocId(String(ownerUid || '').trim(), 64) || 'UID_UNKNOWN';
+  return `PUSH_TINGEE__${cleanPt}__${cleanUid}`;
+}
+
+/**
+ * Compact Web Push copy for Tingee QR / PTC payment allocation.
+ * Strictly zero customer PII (no guest name, no phone) and zero MB bank balance.
+ */
+export function buildTingeePushCopy({
+  orderCode = '',
+  amountReceived = 0,
+  remainingReceivable = 0,
+  paidFull
+} = {}) {
+  const cleanOrderCode = sanitizeOpsText(String(orderCode || '').trim().toUpperCase(), 32) || 'ĐƠN HÀNG';
+  const receivedVnd = Math.max(0, Math.round(Number(amountReceived) || 0));
+  const remainingVnd = Math.max(0, Math.round(Number(remainingReceivable) || 0));
+  const isPaidFull = typeof paidFull === 'boolean'
+    ? paidFull
+    : (remainingVnd === 0 && receivedVnd > 0);
+  const title = isPaidFull ? 'Đã thanh toán đủ' : 'Đã nhận tiền';
+  const amountLine = `${cleanOrderCode}: +${formatVndOps(receivedVnd)}`;
+  const remainingLine = `Còn phải thu: ${formatVndOps(remainingVnd)}`;
+  const body = `${amountLine}\n${remainingLine}`;
+  return {
+    title,
+    body,
+    amountLine,
+    remainingLine,
+    lines: [amountLine, remainingLine],
+    orderCode: cleanOrderCode,
+    amountReceivedVnd: receivedVnd,
+    remainingReceivableVnd: remainingVnd,
+    paidFull: isPaidFull,
+    group: PUSH_NOTIFICATION_GROUP_PAYMENT
+  };
+}
+
+export const COMMIT_2027_SHEET_TABS = Object.freeze({
+  summary: 202701,
+  monthly: 202702,
+  milestones: 202706
+});
+
+export const COMMIT_2027_STAY_YEAR = 2027;
+
+export const COMMIT_2027_V3 = Object.freeze({
+  sheetId: COMMIT_2027_SHEET_ID,
+  stayYear: COMMIT_2027_STAY_YEAR,
+  tabs: COMMIT_2027_SHEET_TABS,
+  readRange: 'A1:P250',
+  accessLevel: 'READ_ONLY',
+  sources: Object.freeze(['web', 'sheet'])
+});
+
+const COMMIT_2027_BARE_SUPPLIER_CODE_RE = /^(?:KS|XE|VE|MB|LT|KHAC)\d{2,8}$|^NCC[-_]?\d{2,8}$/;
+const COMMIT_2027_INVALID_CONTRACT_IDS = new Set(['', '-', '--', 'NA', 'N-A', 'NONE', 'NULL', 'UNDEFINED']);
+
+function foldCommit2027ContractFundIdRaw(raw) {
+  return sanitizeOpsText(raw ?? '', 96)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toUpperCase()
+    .replace(/[\s/\\]+/g, '-')
+    .replace(/[^A-Z0-9_-]/g, '')
+    .replace(/-{2,}/g, '-')
+    .replace(/_{2,}/g, '_')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, 64);
+}
+
+/**
+ * Normalize stable Commit 2027 contract/fund ID from the rightmost Sheet column.
+ * Strictly separated from canonical Web Supplier Codes (returns '' if blank or if it matches a Web supplier code).
+ */
+export function normalizeCommit2027ContractFundId(raw, { supplierCode = '' } = {}) {
+  const folded = foldCommit2027ContractFundIdRaw(raw);
+  if (!folded || COMMIT_2027_INVALID_CONTRACT_IDS.has(folded)) return '';
+  if (isValidSupplierCodeV684(folded) || COMMIT_2027_BARE_SUPPLIER_CODE_RE.test(folded)) return '';
+  const cleanSup = cleanOpsDocId(String(supplierCode || '').trim().toUpperCase(), 40);
+  if (cleanSup && folded === cleanSup) return '';
+  return folded;
+}
+
+export function validateCommit2027ContractFundId(raw, { supplierCode = '' } = {}) {
+  const rawTrim = sanitizeOpsText(raw ?? '', 96);
+  if (!rawTrim || rawTrim === '-' || rawTrim === '—' || rawTrim === '–' || /^n\/?a$/i.test(rawTrim)) {
+    return {
+      ok: false,
+      contractFundId: '',
+      code: 'MISSING_CONTRACT_ID',
+      warning: 'Thiếu ID hợp đồng/quỹ ở cột cuối Sheet Commit 2027.'
+    };
+  }
+  const candidate = foldCommit2027ContractFundIdRaw(rawTrim);
+  const cleanSup = cleanOpsDocId(String(supplierCode || '').trim().toUpperCase(), 40);
+  if (
+    isValidSupplierCodeV684(candidate)
+    || COMMIT_2027_BARE_SUPPLIER_CODE_RE.test(candidate)
+    || (cleanSup && candidate === cleanSup)
+  ) {
+    return {
+      ok: false,
+      contractFundId: '',
+      code: 'CONTRACT_ID_CONFLICTS_SUPPLIER_CODE',
+      warning: 'ID hợp đồng/quỹ phải tách biệt hoàn toàn Mã NCC Web.'
+    };
+  }
+  if (!candidate || COMMIT_2027_INVALID_CONTRACT_IDS.has(candidate)) {
+    return {
+      ok: false,
+      contractFundId: '',
+      code: 'MISSING_CONTRACT_ID',
+      warning: 'ID hợp đồng/quỹ không hợp lệ.'
+    };
+  }
+  return {
+    ok: true,
+    contractFundId: candidate,
+    code: 'OK',
+    warning: ''
+  };
+}
+
+export const AGKK_SHEET_TABS = Object.freeze({
+  AG: Object.freeze({
+    gid: 2026122303,
+    name: 'ĐỐI SOÁT AG',
+    legalName: 'CÔNG TY TNHH THẾ GIỚI VÉ RẺ'
+  }),
+  KK: Object.freeze({
+    gid: 2026122304,
+    name: 'ĐỐI SOÁT KK',
+    legalName: 'CÔNG TY TNHH KKDAY VIỆT NAM'
+  })
+});
+
+export const AG_KK_SHEET_GIDS = Object.freeze({
+  AG: AGKK_SHEET_TABS.AG.gid,
+  KK: AGKK_SHEET_TABS.KK.gid
+});
+
+export const AGKK_OPENING_BALANCE_LABEL = 'Số dư đầu kỳ';
+export const AGKK_SYSTEM_WRITE_RANGES = Object.freeze(['H', 'I', 'J', 'L', 'M']);
+export const AGKK_PROTECTED_COLS = Object.freeze(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'K']);
+export const AGKK_MIN_DATA_ROW = 7;
+export const AGKK_BANK_UNVERIFIED_MARKER = 'CHƯA XÁC MINH';

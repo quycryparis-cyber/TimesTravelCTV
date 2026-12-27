@@ -275,6 +275,24 @@ export const DEFAULT_BATCH4_SAFETY_SWITCHES = Object.freeze({
   mbAutoReceiptLiveEnabled: false
 });
 
+export function buildWebPushClientConfig(env = {}) {
+  const rawKey = typeof env?.FCM_WEB_PUSH_VAPID_KEY === 'string'
+    ? env.FCM_WEB_PUSH_VAPID_KEY.trim()
+    : '';
+  // Read-only public Web Push VAPID key strictly from env.FCM_WEB_PUSH_VAPID_KEY (Fail-Closed, 0 private key/secret exposure)
+  const isSafePublicKey = Boolean(
+    rawKey
+    && /^[A-Za-z0-9_=-]{8,256}$/.test(rawKey)
+    && !/PRIVATE|BEGIN|SECRET/i.test(rawKey)
+  );
+  const vapidPublicKey = isSafePublicKey ? rawKey : '';
+  return {
+    enabled: Boolean(vapidPublicKey),
+    vapidPublicKey,
+    mode: vapidPublicKey ? 'configured' : 'not_configured'
+  };
+}
+
 function extractBatch4SafetySwitchesFromDocs(config = {}, rawDocData = {}) {
   const fin = config?.financeLiveConfig && typeof config.financeLiveConfig === 'object'
     ? config.financeLiveConfig
@@ -357,6 +375,7 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
   const batch4SafetySwitches = extractBatch4SafetySwitchesFromDocs(config, rawCfgDoc?.data || {});
   const companyBrandLogo = extractCompanyBrandLogoFromDocs(config, rawCfgDoc?.data || {});
   const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
+  const webPush = buildWebPushClientConfig(env);
   const enrichedConfig = {
     ...config,
     ...killSwitches,
@@ -367,6 +386,7 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
     companyBrandLogo,
     companyBrandLogoDataUrl: companyBrandLogo.logoDataUrl,
     liveAccessPolicy,
+    webPush,
     separateCommissionToggleRemoved: true,
     vatIncludedInSalePrice: true
   };
@@ -414,6 +434,7 @@ async function handleBootstrap(env, saToken, actor, fetcher, corsHeaders) {
     companyBrandLogo,
     companyBrandLogoDataUrl: companyBrandLogo.logoDataUrl,
     liveAccessPolicy,
+    webPush,
     separateCommissionToggleRemoved: true,
     vatIncludedInSalePrice: true,
     indexStamp,
@@ -433,6 +454,7 @@ async function handleGetConfig(env, saToken, actor, fetcher, corsHeaders) {
   const batch4SafetySwitches = extractBatch4SafetySwitchesFromDocs(config, rawCfgDoc?.data || {});
   const companyBrandLogo = extractCompanyBrandLogoFromDocs(config, rawCfgDoc?.data || {});
   const liveAccessPolicy = evaluateLiveAccessPolicy({ ...config, ...killSwitches });
+  const webPush = buildWebPushClientConfig(env);
   return jsonResponse({
     ok: true,
     actor,
@@ -446,6 +468,7 @@ async function handleGetConfig(env, saToken, actor, fetcher, corsHeaders) {
       companyBrandLogo,
       companyBrandLogoDataUrl: companyBrandLogo.logoDataUrl,
       liveAccessPolicy,
+      webPush,
       separateCommissionToggleRemoved: true,
       vatIncludedInSalePrice: true
     },
@@ -456,6 +479,7 @@ async function handleGetConfig(env, saToken, actor, fetcher, corsHeaders) {
     companyBrandLogo,
     companyBrandLogoDataUrl: companyBrandLogo.logoDataUrl,
     liveAccessPolicy,
+    webPush,
     separateCommissionToggleRemoved: true,
     vatIncludedInSalePrice: true
   }, 200, corsHeaders);

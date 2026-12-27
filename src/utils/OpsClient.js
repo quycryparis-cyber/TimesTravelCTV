@@ -1417,4 +1417,77 @@ export class OpsClient {
       body: { action: 'import_debit_auto_pc', ...p, clientRequestId }
     });
   }
+
+  // v6.11.12 (Thẻ 29 Đợt 2 — Wave 0 Frozen Client Contracts for w4-webpush-tingee, w5-commit2027, w6-agkk-fund)
+  registerPushDevice(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-push', {
+      method: 'POST',
+      body: { action: 'register_device', ...p }
+    });
+  }
+  unregisterPushDevice(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-push', {
+      method: 'POST',
+      body: { action: 'unregister_device', ...p }
+    });
+  }
+  testPushSimulation(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-push', {
+      method: 'POST',
+      body: { action: 'test_push_simulation', ...p }
+    });
+  }
+  previewCommit2027Mapping(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'preview_commit_2027_mapping', ...p }
+    });
+  }
+  syncCommit2027FromSheet(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'sync_commit_2027_from_sheet', ...p }
+    });
+  }
+  approveCommit2027Mapping(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'approve_commit_2027_mapping', ...p }
+    });
+  }
+  getAgKkFundLedger(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-reconcile', {
+      method: 'POST',
+      body: { action: 'get_agkk_fund_ledger', ...p }
+    });
+  }
+  submitAgKkTransaction(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `agkk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-reconcile', {
+      method: 'POST',
+      body: { action: 'submit_agkk_transaction', ...p, clientRequestId }
+    });
+  }
+  reconcileAgKkSheet(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-reconcile', {
+      method: 'POST',
+      body: { action: 'reconcile_agkk_sheet', ...p }
+    });
+  }
+  importAgKkSupplierReport(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-reconcile', {
+      method: 'POST',
+      body: { action: 'import_agkk_supplier_report', ...p }
+    });
+  }
 }
