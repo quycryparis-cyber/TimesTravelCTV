@@ -105,5 +105,5 @@ test('v4.1 MergedCode.gs & Sales-Only Web Gate: AllotmentSync wired, Dream Drago
 
   // Strictly Sales/Admin gated on Web (never shown to regular CTVs)
   assert.match(bh, /opts\.canViewPilotAllotment\?\.\(\)/);
-  assert.match(p4, /canViewPilotAllotment:\(\)=>canManagePhotos\(\)/);
+  assert.match(p4, /canViewPilotAllotment:\(\)=>canViewStaffAllotment\(\)/);
 });
