@@ -2256,7 +2256,7 @@ export class FirestoreCatalog {
     try {
       const tok = await this._resolveAuthToken(idToken);
       const headers = tok ? { Authorization: 'Bearer ' + tok } : {};
-      const res = await this.fetcher(`${this.base}/portal_allotment_visibility?pageSize=100`, {
+      const res = await this.fetcher(`${this.base}/portal_allotment_visibility?pageSize=300`, {
         method: 'GET', headers, mode: 'cors', cache: 'no-store', signal: AbortSignal.timeout(this.signalMs)
       });
       if (!res.ok) return {};
@@ -2264,8 +2264,25 @@ export class FirestoreCatalog {
       const map = {};
       for (const d of (data.documents || [])) {
         const parsed = parseDocFields(d);
-        const fid = parsed.fundId || String(d.name || '').split('/').pop();
-        if (fid) map[fid] = { ctvVisible: parsed.ctvVisible === true, updatedBy: parsed.updatedBy || '', updatedAt: parsed.updatedAt || '' };
+        const docId = String(d.name || '').split('/').pop() || '';
+        const fid = String(parsed.fundId || docId || '').trim();
+        const hid = String(parsed.hotelId || '').trim();
+        const compositeKey = String(parsed.compositeKey || (hid && fid ? `${hid}__${fid}` : docId || fid)).trim();
+        const meta = {
+          docId: docId || compositeKey,
+          compositeKey,
+          hotelId: hid,
+          fundId: fid,
+          hotelName: String(parsed.hotelName || '').trim(),
+          fundName: String(parsed.fundName || '').trim(),
+          ctvVisible: parsed.ctvVisible === true,
+          occasionLabel: String(parsed.occasionLabel || '').trim(),
+          ctvNote: String(parsed.ctvNote || '').trim(),
+          updatedBy: String(parsed.updatedBy || ''),
+          updatedAt: String(parsed.updatedAt || '')
+        };
+        if (docId) map[docId] = meta;
+        if (compositeKey && !map[compositeKey]) map[compositeKey] = meta;
       }
       return map;
     } catch (_) { return {}; }
@@ -2274,7 +2291,7 @@ export class FirestoreCatalog {
   async fetchStaffAllotmentFunds(idToken) {
     const tok = await this._resolveAuthToken(idToken);
     if (!tok) return [];
-    const res = await this.fetcher(`${this.base}/portal_allotment_staff?pageSize=100`, {
+    const res = await this.fetcher(`${this.base}/portal_allotment_staff?pageSize=300`, {
       method: 'GET',
       headers: { Authorization: 'Bearer ' + tok },
       mode: 'cors', cache: 'no-store', signal: AbortSignal.timeout(this.signalMs)
@@ -2283,26 +2300,72 @@ export class FirestoreCatalog {
     if (!res.ok) throw Object.assign(Error('ALLOTMENT_STAFF_DENIED'), { status: res.status });
     const data = await res.json();
     const out = [];
+    const noteOverlays = new Map();
     for (const d of (data.documents || [])) {
       const parsed = parseDocFields(d);
-      if (!parsed.json) continue;
-      try { out.push(JSON.parse(parsed.json)); } catch (_) {}
+      const docId = String(d.name || '').split('/').pop() || '';
+      if (!parsed.json) {
+        if (typeof parsed.internalNote === 'string') {
+          const nKey = String(parsed.compositeKey || docId || '').trim();
+          if (nKey) noteOverlays.set(nKey, parsed.internalNote.trim());
+        }
+        continue;
+      }
+      try {
+        const obj = JSON.parse(parsed.json);
+        const fid = String(obj.fundId || parsed.fundId || docId || '').trim();
+        const hid = String(obj.hotelId || parsed.hotelId || '').trim();
+        const compositeKey = String(obj.compositeKey || parsed.compositeKey || (hid && fid ? `${hid}__${fid}` : fid)).trim();
+        out.push({
+          ...obj,
+          fundId: fid,
+          hotelId: hid,
+          compositeKey,
+          internalNote: String(parsed.internalNote ?? obj.internalNote ?? '').trim()
+        });
+      } catch (_) {}
     }
-    return out.sort((a, b) => String(a.fundName || a.hotelName || '').localeCompare(String(b.fundName || b.hotelName || ''), 'vi'));
+    const merged = out.map((f) => {
+      const overlay = noteOverlays.get(f.compositeKey) ?? noteOverlays.get(f.fundId);
+      return overlay !== undefined ? { ...f, internalNote: overlay } : f;
+    });
+    return merged.sort((a, b) => String(a.fundName || a.hotelName || '').localeCompare(String(b.fundName || b.hotelName || ''), 'vi'));
   }
 
   async fetchCtvVisibleAllotmentFunds(idToken = null) {
     const tok = await this._resolveAuthToken(idToken);
     const vis = await this.fetchAllotmentVisibilityMap(tok);
-    const allowedIds = Object.entries(vis).filter(([, v]) => v.ctvVisible === true).map(([k]) => k);
-    if (!allowedIds.length) return [];
-    const fetched = await Promise.all(allowedIds.map(async fid => {
+    const allowedEntries = Object.entries(vis).filter(([, v]) => v && v.ctvVisible === true);
+    if (!allowedEntries.length) return [];
+    const seenComposite = new Set();
+    const fetched = await Promise.all(allowedEntries.map(async ([docKey, v]) => {
       try {
-        const doc = await this._getDoc(`portal_allotment_ctv/${encodeURIComponent(fid)}`, tok);
-        return doc && typeof doc.json === 'string' ? JSON.parse(doc.json) : null;
+        const doc = await this._getDoc(`portal_allotment_ctv/${encodeURIComponent(docKey)}`, tok)
+          || (v.fundId && v.fundId !== docKey ? await this._getDoc(`portal_allotment_ctv/${encodeURIComponent(v.fundId)}`, tok) : null);
+        if (!doc || typeof doc.json !== 'string') return null;
+        const obj = JSON.parse(doc.json);
+        const hid = String(obj.hotelId || v.hotelId || '').trim();
+        const fid = String(obj.fundId || v.fundId || docKey).trim();
+        const cKey = String(v.compositeKey || (hid && fid ? `${hid}__${fid}` : fid)).trim();
+        return {
+          ...obj,
+          hotelId: hid,
+          fundId: fid,
+          compositeKey: cKey,
+          ctvVisible: true,
+          occasionLabel: String(v.occasionLabel || obj.occasionLabel || obj.occasion || '').trim(),
+          ctvNote: String(v.ctvNote || obj.ctvNote || '').trim()
+        };
       } catch (_) { return null; }
     }));
-    return fetched.filter(Boolean).sort((a, b) => String(a.fundName || a.hotelName || '').localeCompare(String(b.fundName || b.hotelName || ''), 'vi'));
+    const unique = [];
+    for (const item of fetched) {
+      if (!item) continue;
+      if (seenComposite.has(item.compositeKey)) continue;
+      seenComposite.add(item.compositeKey);
+      unique.push(item);
+    }
+    return unique.sort((a, b) => String(a.fundName || a.hotelName || '').localeCompare(String(b.fundName || b.hotelName || ''), 'vi'));
   }
 
   async setAllotmentCtvVisibility(fundDoc, ctvVisible, ctvSafeDoc, idToken, actorEmail = '') {

@@ -610,6 +610,56 @@ test('v6.11.8 #7 [5/6]: BenchmarkHub renders 3-role UI (CTV clean vertical roomG
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(configCalls.length, 2);
   assert.deepEqual(configCalls[1], { hotelId: 'ks_hyatt', fundId: 'f_draft_off', patch: { occasionLabel: 'Tết Âm' } });
+
+  // Reset Dịp áp dụng back to 'Khác' -> MUST persist explicit 'Khác' so reload overrides Sheet default
+  occSel.value = '';
+  occSel.dispatchEvent(new dom.win.Event('change', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(configCalls.length, 3);
+  assert.deepEqual(configCalls[2], { hotelId: 'ks_hyatt', fundId: 'f_draft_off', patch: { occasionLabel: 'Khác' } });
+});
+
+test('v6.11.8 #7 [7/7 Verifier R1 Regression]: sanitizeCtvAllotmentExport preserves ctvPriceVnd & strips releaseDate; dual legacy+composite docs never duplicate nights', async () => {
+  const { pathToFileURL } = require('node:url');
+  const { sanitizeCtvAllotmentExport, buildAllotmentCardsV2, normalizeAllotmentOccasion } = await import(pathToFileURL(__pRepo('src', 'AllotmentEngine.js')).href);
+  const safe = sanitizeCtvAllotmentExport({
+    hotelId: 'ks_marriott',
+    fundId: 'f_304',
+    hotelName: 'Marriott Non Nước',
+    occasionLabel: '30/4',
+    ctvNote: 'Gồm ăn sáng',
+    nights: [
+      { date: '2027-04-30', roomType: 'Deluxe', available: 2, status: 'AVAILABLE', ctvPriceVnd: 3500000, releaseDate: '2027-04-20' }
+    ]
+  });
+  assert.equal(safe.nights[0].ctvPriceVnd, 3500000, 'sanitizeCtvAllotmentExport MUST preserve ctvPriceVnd');
+  assert.equal('releaseDate' in safe.nights[0], false, 'sanitizeCtvAllotmentExport MUST strip internal releaseDate');
+  assert.equal(safe.occasionLabel, '30/4');
+
+  // Dual legacy + composite fund docs in buildAllotmentCardsV2 must produce 1 night row, preserving price
+  const cards = buildAllotmentCardsV2([
+    {
+      hotelId: 'ks_marriott',
+      fundId: 'f_304',
+      hotelName: 'Marriott Non Nước',
+      ctvVisible: true,
+      occasionLabel: 'Khác',
+      nights: [{ date: '2027-04-30', roomType: 'Deluxe', available: 2, status: 'AVAILABLE', ctvPriceVnd: 3500000 }]
+    },
+    {
+      hotelId: 'ks_marriott',
+      fundId: 'f_304',
+      hotelName: 'Marriott Non Nước',
+      ctvVisible: true,
+      occasionLabel: 'Khác',
+      nights: [{ date: '2027-04-30', roomType: 'Deluxe', available: 2, status: 'AVAILABLE', ctvPriceVnd: null }]
+    }
+  ], { isStaff: false, todayIso: '2027-04-01' });
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].roomGroups.length, 1);
+  assert.equal(cards[0].roomGroups[0].nights.length, 1, 'Duplicate night rows must be deduplicated');
+  assert.equal(cards[0].roomGroups[0].nights[0].ctvPriceVnd, 3500000, 'Merged night row must retain valid ctvPriceVnd');
+  assert.equal(normalizeAllotmentOccasion('Khác').occasionLabel, 'Khác');
 });
 
 test('v6.11.8 #7 [6/6]: portal.css styles room group heading in terracotta #A35338 & zero emoji across owned files', () => {

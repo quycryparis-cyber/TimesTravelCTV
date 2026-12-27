@@ -15,6 +15,7 @@ import {
   sanitizeCtvAllotmentExport,
   buildAllotmentVisibilityDocId,
   normalizeAllotmentOccasion,
+  resolveAllotmentVisibilityEntry,
   buildAllotmentCardsV2,
   extractAllotmentOccasions,
   filterCtvSellableAllotment
@@ -3942,18 +3943,15 @@ export function createBenchmarkHub(host, opts) {
       const visMap = bundle?.visibility || {};
 
       const mergedFunds = rawFunds.map((f) => {
-        const fid = String(f?.fundId || '').trim();
-        const hid = String(f?.hotelId || '').trim();
-        const cKey = buildAllotmentVisibilityDocId(hid, fid);
-        const vis = (cKey && visMap[cKey]) || (fid && visMap[fid] && (!visMap[fid].hotelId || visMap[fid].hotelId === hid) ? visMap[fid] : null);
-        return vis
-          ? {
-              ...f,
-              ctvVisible: vis.ctvVisible ?? f.ctvVisible,
-              occasionLabel: vis.occasionLabel || f.occasionLabel || f.occasion || '',
-              ctvNote: vis.ctvNote ?? f.ctvNote
-            }
-          : { ...f };
+        const vis = resolveAllotmentVisibilityEntry(f, visMap, rawFunds);
+        if (!vis || !vis.matchedDocId) return { ...f };
+        const effectiveOcc = vis.occasionLabel ? vis.occasionLabel : (f.occasionLabel || f.occasion || '');
+        return {
+          ...f,
+          ctvVisible: vis.ctvVisible === true,
+          occasionLabel: effectiveOcc,
+          ctvNote: vis.ctvNote !== undefined && vis.ctvNote !== '' ? vis.ctvNote : (f.ctvNote || '')
+        };
       });
 
       const computeAllCards = () => {
@@ -4164,7 +4162,8 @@ export function createBenchmarkHub(host, opts) {
             const applyOccasionSave = async (nextLabelRaw) => {
               const cleanOcc = String(nextLabelRaw || '').trim();
               const normalized = normalizeAllotmentOccasion(cleanOcc);
-              const persistedLabel = normalized.occasionType === 'other' ? '' : normalized.occasionLabel;
+              // Persist explicit 'Khác' so reload overrides any Sheet default occasion instead of falling back
+              const persistedLabel = normalized.occasionType === 'other' ? 'Khác' : normalized.occasionLabel;
               occSel.disabled = true;
               occInput.disabled = true;
               occSaveBtn.disabled = true;

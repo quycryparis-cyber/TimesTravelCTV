@@ -243,24 +243,37 @@ export function evaluateMultiNightStay(allotmentDoc, { roomType, fromDate, toDat
  * Defense-in-depth sanitizer ensuring zero NET / Tourkit / deposit / guest fields ever leave the server.
  */
 export function sanitizeCtvAllotmentExport(doc) {
+  const hid = String(doc?.hotelId || '').trim();
+  const fid = String(doc?.fundId || doc?.hotelCode || '').trim();
+  const compositeKey = String(doc?.compositeKey || buildAllotmentVisibilityDocId(hid, fid) || fid).trim();
+  const occ = normalizeAllotmentOccasion(doc?.occasionLabel || doc?.occasion || '');
   return {
-    fundId: String(doc?.fundId || doc?.hotelCode || ''),
+    compositeKey,
+    fundId: fid,
     fundName: String(doc?.fundName || doc?.hotelName || ''),
     fundType: doc?.fundType === 'lock_pool' ? 'lock_pool' : 'allotment',
     hotelCode: String(doc?.hotelCode || ''),
-    hotelId: String(doc?.hotelId || ''),
+    hotelId: hid,
     hotelName: String(doc?.hotelName || doc?.fundName || ''),
+    occasionLabel: occ.occasionLabel,
+    occasionType: occ.occasionType,
+    ctvNote: String(doc?.ctvNote || '').trim(),
     reconciledAt: doc?.reconciledAt || null,
     updatedAt: doc?.updatedAt || new Date().toISOString(),
     roomTypes: Array.isArray(doc?.roomTypes) ? [...new Set(doc.roomTypes.map(String))] : [],
-    nights: (Array.isArray(doc?.nights) ? doc.nights : []).map(n => ({
-      date: String(n.date || '').slice(0, 10),
-      roomType: String(n.roomType || ''),
-      poolKind: n.poolKind === 'lock' ? 'lock' : 'contract',
-      available: Number.isInteger(n.available) ? n.available : null,
-      status: ['AVAILABLE', 'SOLD_OUT', 'NEED_SALES_CHECK'].includes(n.status) ? n.status : 'NEED_SALES_CHECK',
-      releaseDate: n.releaseDate ? String(n.releaseDate).slice(0, 10) : null
-    }))
+    nights: (Array.isArray(doc?.nights) ? doc.nights : []).map((n) => {
+      const priceNum = n?.ctvPriceVnd !== null && n?.ctvPriceVnd !== undefined && n?.ctvPriceVnd !== '' && Number.isFinite(Number(n.ctvPriceVnd)) && Number(n.ctvPriceVnd) > 0
+        ? Math.round(Number(n.ctvPriceVnd))
+        : null;
+      return {
+        date: String(n.date || '').slice(0, 10),
+        roomType: String(n.roomType || ''),
+        poolKind: n.poolKind === 'lock' ? 'lock' : 'contract',
+        available: Number.isInteger(n.available) ? n.available : null,
+        status: ['AVAILABLE', 'SOLD_OUT', 'NEED_SALES_CHECK'].includes(n.status) ? n.status : 'NEED_SALES_CHECK',
+        ctvPriceVnd: priceNum
+      };
+    })
   };
 }
 
@@ -540,7 +553,23 @@ export function buildAllotmentCardsV2(funds = [], {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) continue;
       if (fundCheckOut && dt >= fundCheckOut) continue;
       if (today && dt < today) continue;
-      bucket.rawNightPairs.push({ n, fallbackRoomType: defaultRt });
+      const rtKey = normKey(n.roomType || defaultRt || 'Hạng phòng tiêu chuẩn');
+      const dedupKey = `${dt}|${rtKey}`;
+      const existingIdx = bucket.rawNightPairs.findIndex((p) => p._dedupKey === dedupKey);
+      if (existingIdx >= 0) {
+        const prev = bucket.rawNightPairs[existingIdx].n;
+        const prevHasPrice = prev?.ctvPriceVnd !== null && prev?.ctvPriceVnd !== undefined && Number(prev.ctvPriceVnd) > 0;
+        const nextHasPrice = n?.ctvPriceVnd !== null && n?.ctvPriceVnd !== undefined && Number(n.ctvPriceVnd) > 0;
+        const mergedNight = {
+          ...prev,
+          ...n,
+          ctvPriceVnd: nextHasPrice ? n.ctvPriceVnd : (prevHasPrice ? prev.ctvPriceVnd : (n.ctvPriceVnd ?? prev.ctvPriceVnd ?? null)),
+          available: Number.isInteger(Number(n.available)) ? n.available : prev.available
+        };
+        bucket.rawNightPairs[existingIdx] = { n: mergedNight, fallbackRoomType: defaultRt, _dedupKey: dedupKey };
+      } else {
+        bucket.rawNightPairs.push({ n, fallbackRoomType: defaultRt, _dedupKey: dedupKey });
+      }
     }
   }
 

@@ -866,9 +866,44 @@ export async function onRequestGet(context) {
             });
           }
 
-          const allFundHeaders = parsedFunds.map((x) => x.rawFund);
+          // Dedupe legacy docId=fundId vs new docId=hotelId__fundId by compositeKey (prefer compositeKey doc, preserve ctvPriceVnd)
+          const dedupByComposite = new Map();
+          for (const entry of parsedFunds) {
+            const cKey = buildAllotmentVisibilityDocId(entry.rawFund.hotelId, entry.rawFund.fundId) || entry.rawFund.fundId;
+            const prev = dedupByComposite.get(cKey);
+            if (!prev) {
+              dedupByComposite.set(cKey, entry);
+              continue;
+            }
+            const prevIsComposite = prev.docId === cKey;
+            const currIsComposite = entry.docId === cKey;
+            const primary = currIsComposite && !prevIsComposite ? entry : prev;
+            const secondary = primary === entry ? prev : entry;
+            const secPriceMap = new Map();
+            for (const sn of (Array.isArray(secondary.rawFund.nights) ? secondary.rawFund.nights : [])) {
+              if (!sn?.date) continue;
+              const pVal = Number(sn.ctvPriceVnd);
+              if (Number.isFinite(pVal) && pVal > 0) {
+                secPriceMap.set(`${String(sn.date).slice(0, 10)}|${String(sn.roomType || '').trim().toUpperCase()}`, Math.round(pVal));
+              }
+            }
+            const mergedNights = (Array.isArray(primary.rawFund.nights) ? primary.rawFund.nights : []).map((pn) => {
+              const pVal = Number(pn?.ctvPriceVnd);
+              if (Number.isFinite(pVal) && pVal > 0) return pn;
+              const k = `${String(pn?.date || '').slice(0, 10)}|${String(pn?.roomType || '').trim().toUpperCase()}`;
+              const backfilled = secPriceMap.get(k);
+              return backfilled ? { ...pn, ctvPriceVnd: backfilled } : pn;
+            });
+            dedupByComposite.set(cKey, {
+              ...primary,
+              rawFund: { ...secondary.rawFund, ...primary.rawFund, nights: mergedNights }
+            });
+          }
+          const uniqueParsedFunds = Array.from(dedupByComposite.values());
+
+          const allFundHeaders = uniqueParsedFunds.map((x) => x.rawFund);
           const rawFunds = [];
-          for (const { rawFund, docFields } of parsedFunds) {
+          for (const { rawFund, docFields } of uniqueParsedFunds) {
             const fid = rawFund.fundId;
             const hid = rawFund.hotelId;
             const compositeKey = buildAllotmentVisibilityDocId(hid, fid);
