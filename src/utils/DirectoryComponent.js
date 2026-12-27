@@ -1,10 +1,11 @@
 /**
- * Times Travel CTV v6.11.8 (T28-M04) — Unified Shared Directory Component
+ * Times Travel CTV v6.11.11 (T29-M07 & T29-M04) — Unified Shared Directory Component
  * Single UI component across ALL directory call-sites on the Web:
  *   - Compact horizontal row (~58–62px on iPhone 375–430px, 4–5 visible contacts per screen)
- *   - Left: bold Name, Role · Office (never "thử việc"), verified Phone
+ *   - Left: bold Name, Role · Office (1:1 from PHÂN QUYỀN, never "thử việc", never fallback "Sales · Phú Thọ"),
+ *     verified Phone text ("SĐT: ...") and verified Work Email text ("Email: ...", hidden when absent)
  *   - Right: thin-stroke SVG icon + label pastel pills (Gọi / Zalo / Email), >= 44x44px touch target
- *   - Automatically hides Call/Zalo when phone is missing, hides Email when company email is missing
+ *   - Automatically hides Call/Zalo when phone is missing, hides Email text & pill when verified work email is missing
  *   - Zero Unicode Emoji, Zero CDN, Zero auto-send on click
  */
 import {
@@ -12,6 +13,50 @@ import {
   foldViName,
   normalizeDirectoryStaffList
 } from './StaffDirectoryRules.js';
+
+const LEGACY_HQ_FALLBACK_BY_NAME = Object.freeze({
+  'mai khanh linh': Object.freeze({ branch: 'Trụ sở', branchCode: 'HQ', branchShort: 'Trụ sở', roleFallback: 'Founder & DOS' }),
+  'pham quang huy': Object.freeze({ branch: 'Trụ sở', branchCode: 'HQ', branchShort: 'Trụ sở', roleFallback: 'CEO' }),
+  'nguyen thi lan anh': Object.freeze({ branch: 'Trụ sở', branchCode: 'HQ', branchShort: 'Trụ sở', roleFallback: 'Kế toán tổng hợp' }),
+  'do thi bich thom': Object.freeze({ branch: 'Trụ sở', branchCode: 'HQ', branchShort: 'Trụ sở', roleFallback: 'Kế toán thuế' })
+});
+
+function sanitizeLegacyFallbackStaffList(staffList = []) {
+  if (!Array.isArray(staffList)) return [];
+  return staffList.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    if (item.fromPhanQuyen === true || String(item.sourceTab || '').trim().toUpperCase() === 'PHÂN QUYỀN') {
+      return item;
+    }
+    const nk = foldViName(item.name || item.fullName || item.staffName || '');
+    const hqDef = LEGACY_HQ_FALLBACK_BY_NAME[nk];
+    if (!hqDef) return item;
+    const rawBranchFold = foldViName(`${item.branch || ''} ${item.branchCode || ''}`);
+    const isLegacyVppt = !rawBranchFold || rawBranchFold.includes('phu tho') || rawBranchFold === 'vppt';
+    const rawRoleFold = foldViName(item.role || item.roleDisplay || item.title || '');
+    const isGenericAccountant = rawRoleFold === 'accountant' || rawRoleFold === 'ke toan';
+    return {
+      ...item,
+      ...(isLegacyVppt ? { branch: hqDef.branch, branchCode: hqDef.branchCode } : {}),
+      ...((!rawRoleFold || isGenericAccountant) ? { role: hqDef.roleFallback } : {})
+    };
+  });
+}
+
+export function formatDirectoryRoleOfficeLabel(person = {}) {
+  const baseRole = String(person.roleDisplay || person.role || '').replace(/\s+/g, ' ').trim();
+  const branchShort = String(person.branchShort || '').replace(/\s+/g, ' ').trim();
+  if (!baseRole) {
+    return branchShort ? `Nhân sự · ${branchShort}` : 'Nhân sự';
+  }
+  if (!branchShort) return baseRole;
+  const roleFold = foldViName(baseRole);
+  const branchFold = foldViName(branchShort);
+  if (branchFold && roleFold.includes(branchFold)) {
+    return baseRole;
+  }
+  return `${baseRole} · ${branchShort}`;
+}
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -93,7 +138,7 @@ export function renderSharedDirectoryList({
 } = {}) {
   if (!container || !doc) return { count: 0, groups: 0, items: [] };
 
-  const normalized = normalizeDirectoryStaffList(staffList, {
+  const normalized = normalizeDirectoryStaffList(sanitizeLegacyFallbackStaffList(staffList), {
     includeInactive: false,
     ensureVerifiedActiveStaff: true
   });
@@ -143,15 +188,27 @@ export function renderSharedDirectoryList({
 
       const roleEl = doc.createElement('div');
       roleEl.className = 'tt-dir-role';
-      roleEl.textContent = person.roleDisplay;
+      roleEl.textContent = formatDirectoryRoleOfficeLabel(person);
 
       left.append(nameEl, roleEl);
 
       if (person.phone) {
         const phoneEl = doc.createElement('div');
         phoneEl.className = 'tt-dir-phone';
-        phoneEl.textContent = person.phone;
+        phoneEl.setAttribute('data-dir-phone-text', person.phone);
+        phoneEl.textContent = `SĐT: ${person.phone}`;
         left.appendChild(phoneEl);
+      }
+
+      if (person.canEmail && person.email) {
+        const emailEl = doc.createElement('div');
+        emailEl.className = 'tt-dir-email';
+        emailEl.setAttribute('data-dir-email-text', person.email);
+        emailEl.style.fontSize = '0.78rem';
+        emailEl.style.color = 'var(--tt-muted, #5d6f69)';
+        emailEl.style.overflowWrap = 'anywhere';
+        emailEl.textContent = `Email: ${person.email}`;
+        left.appendChild(emailEl);
       }
 
       const right = doc.createElement('div');

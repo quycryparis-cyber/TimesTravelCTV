@@ -4,7 +4,7 @@ import * as pricing from '../src/PricingEngine.js';
 import {bindTableImageButton} from '../src/TableImageExporter.js';
 import {FirestoreCatalog,DEFAULT_COMPANY_DIRECTORY,DEFAULT_THEME,DEFAULT_TICKETS,DEFAULT_INCENTIVES,ADMIN_PERMISSIONS,STAFF_ROLE_LABELS,resolveCtvTier,DEFAULT_LOYALTY_CONFIG,normalizeMediaUrl,canUnlockCtvVault,canManageVoucherCatalog,normalizeVoucherCatalogConfig} from '../src/FirestoreCatalog.js';
 import {renderSharedDirectoryList} from '../src/utils/DirectoryComponent.js';
-import {normalizeDirectoryStaffList} from '../src/utils/StaffDirectoryRules.js';
+import {isVerifiedBusinessContactEmail,normalizeDirectoryStaffList} from '../src/utils/StaffDirectoryRules.js';
 import {createBenchmarkHub} from '../src/views/BenchmarkHub.js';
 import {renderDesignStudio} from '../src/views/DesignStudio.js';
 import {openAiPhotoModal} from '../src/views/AiPhotoHelper.js';
@@ -1725,11 +1725,61 @@ export function openContactModal(ctx=null){
   if(linksRow.childElementCount)meta.append(linksRow);
   if(Array.isArray(dir.quickDesk)&&dir.quickDesk.length){
    const qd=node('div',undefined,'tt-quick-desk');
+   const activeStaffList=normalizeDirectoryStaffList(
+    Array.isArray(dir.staff)&&dir.staff.length?dir.staff:DEFAULT_COMPANY_DIRECTORY.staff,
+    {includeInactive:false,ensureVerifiedActiveStaff:true}
+   );
+   const findQuickDeskStaff=(item)=>{
+    const itemDigits=String(item?.phone||'').replace(/\D/g,'');
+    if(itemDigits.length>=9){
+     const byPhone=activeStaffList.find(s=>s.phoneRaw===itemDigits);
+     if(byPhone)return byPhone;
+    }
+    const cNorm=normalize(item?.contact||'');
+    if(cNorm){
+     return activeStaffList.find(s=>cNorm.includes(normalize(s.name))||normalize(s.name).includes(cNorm.replace(/^(?:ms|mr|mrs)\.?\s*/i,'').trim()))||null;
+    }
+    return null;
+   };
    for(const item of dir.quickDesk){
     const dRow=node('div',undefined,'tt-qd-row');
-    dRow.append(node('span',item.label+': '+item.contact+' ('+item.phone+')'));
-    const a=node('a','Gọi','action soft');a.href='tel:'+String(item.phone||'').replace(/[^\d]/g,'');
-    dRow.append(a);
+    const matchedStaff=findQuickDeskStaff(item);
+    const phoneDisplay=matchedStaff?.phone||String(item.phone||'').trim();
+    const phoneDigits=matchedStaff?.phoneRaw||String(item.phone||'').replace(/[^\d]/g,'');
+    const rawItemEmail=String(item.email||'').trim().toLowerCase();
+    const verifiedEmail=matchedStaff?.email||(isVerifiedBusinessContactEmail(rawItemEmail)?rawItemEmail:'');
+    const infoWrap=node('div',undefined,'tt-qd-info');
+    infoWrap.style.minWidth='0';
+    const titleSpan=node('div',`${item.label}: ${item.contact}`);
+    titleSpan.style.fontWeight='600';
+    infoWrap.append(titleSpan);
+    const contactParts=[];
+    if(phoneDisplay)contactParts.push(`SĐT: ${phoneDisplay}`);
+    if(verifiedEmail)contactParts.push(`Email: ${verifiedEmail}`);
+    if(contactParts.length){
+     const detailLine=node('small',contactParts.join(' · '),'tt-qd-detail');
+     detailLine.setAttribute('data-qd-contact-detail','1');
+     detailLine.style.display='block';
+     detailLine.style.overflowWrap='anywhere';
+     infoWrap.append(detailLine);
+    }
+    dRow.append(infoWrap);
+    const actWrap=node('div',undefined,'tt-qd-acts');
+    actWrap.style.display='flex';
+    actWrap.style.gap='6px';
+    actWrap.style.flex='none';
+    if(phoneDigits){
+     const a=node('a','Gọi','action soft');
+     a.href='tel:'+phoneDigits;
+     actWrap.append(a);
+    }
+    if(verifiedEmail){
+     const mailA=node('a','Email','action soft');
+     mailA.href='mailto:'+verifiedEmail;
+     mailA.setAttribute('data-qd-email-link',verifiedEmail);
+     actWrap.append(mailA);
+    }
+    if(actWrap.childElementCount)dRow.append(actWrap);
     qd.append(dRow);
    }
    meta.append(qd);

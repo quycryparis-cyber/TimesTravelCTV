@@ -131,14 +131,32 @@ test('v6.11.8 [1/7] DirectoryComponent renders single unified component with ver
   assert.doesNotMatch(fullText, /Lê Thị Bích Mai/i, 'ĐÃ NGHỈ historical staff Lê Thị Bích Mai must be hidden');
   assert.doesNotMatch(fullText, /Nhân sự Tạm Nghỉ Test/i, 'Generic TẠM NGHỈ staff must be hidden');
 
-  // Verify Phương Linh (NV007): 0342.973.982 (NOT stale 0398.424.077)
+  // Verify Phương Linh (NV007): 0342.973.982 (NOT stale 0398.424.077), visible SĐT & verified Email text
   const linhRow = host.querySelector('[data-dir-name="Nguyễn Thị Phương Linh"]');
   assert.ok(linhRow, 'Phương Linh row must be rendered');
   assert.match(linhRow.textContent, /0342\.973\.982/);
   assert.doesNotMatch(linhRow.textContent, /0398\.424\.077/);
+  assert.match(linhRow.querySelector('[data-dir-phone-text]')?.textContent || '', /SĐT:\s*0342\.973\.982/);
+  assert.match(linhRow.querySelector('[data-dir-email-text]')?.textContent || '', /Email:\s*ados@timestravel\.vn/);
   assert.equal(linhRow.querySelector('[data-dir-action="call"]')?.getAttribute('href'), 'tel:0342973982');
   assert.equal(linhRow.querySelector('[data-dir-action="zalo"]')?.getAttribute('href'), 'https://zalo.me/0342973982');
   assert.equal(linhRow.querySelector('[data-dir-action="email"]')?.getAttribute('href'), 'mailto:ados@timestravel.vn');
+
+  // Verify Leadership & HQ normalization: Founder & DOS · Trụ sở, CEO · Trụ sở, Kế toán tổng hợp · Trụ sở
+  const founderRow = host.querySelector('[data-dir-name="Mai Khánh Linh"]');
+  assert.ok(founderRow, 'Mai Khánh Linh row must be rendered');
+  assert.equal(founderRow.querySelector('.tt-dir-role')?.textContent.trim(), 'Founder & DOS · Trụ sở');
+  assert.match(founderRow.querySelector('[data-dir-email-text]')?.textContent || '', /founder@timestravel\.vn/);
+
+  const ceoRow = host.querySelector('[data-dir-name="Phạm Quang Huy"]');
+  assert.ok(ceoRow, 'Phạm Quang Huy row must be rendered');
+  assert.equal(ceoRow.querySelector('.tt-dir-role')?.textContent.trim(), 'CEO · Trụ sở');
+  assert.match(ceoRow.querySelector('[data-dir-email-text]')?.textContent || '', /ceo@timestravel\.vn/);
+
+  const lanAnhRow = host.querySelector('[data-dir-name="Nguyễn Thị Lan Anh"]');
+  assert.ok(lanAnhRow, 'Nguyễn Thị Lan Anh row must be rendered');
+  assert.equal(lanAnhRow.querySelector('.tt-dir-role')?.textContent.trim(), 'Kế toán tổng hợp · Trụ sở');
+  assert.match(lanAnhRow.querySelector('[data-dir-email-text]')?.textContent || '', /dieuhanh\.timestravel@gmail\.com/);
 
   // Verify Lệ Trinh (NV014): sales12@timestravel.vn
   const trinhRow = host.querySelector('[data-dir-name="Nguyễn Thị Lệ Trinh"]');

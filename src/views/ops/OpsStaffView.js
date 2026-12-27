@@ -19,6 +19,7 @@ import {
 } from '../../utils/OpsPaginationBar.js';
 
 const BRANCH_OPTIONS = Object.freeze([
+  { code: 'HQ', label: 'HQ — Trụ sở' },
   { code: 'VPĐN', label: 'VPĐN — Văn phòng Đà Nẵng' },
   { code: 'VPPT', label: 'VPPT — Văn phòng Phú Thọ' },
   { code: 'VPHN', label: 'VPHN — Văn phòng Hà Nội' },
@@ -358,6 +359,7 @@ export async function mountOpsStaffView(container, ctx = {}) {
   let staffList = [];
   let syncStatus = null;
   let syncingNow = false;
+  let syncingDirectoryNow = false;
   let syncBannerMsg = '';
   let loading = false;
   let loadError = '';
@@ -496,6 +498,45 @@ export async function mountOpsStaffView(container, ctx = {}) {
     throw new Error('Phiên bản máy khách chưa hỗ trợ Đối chiếu PHÂN QUYỀN (A:BJ).');
   }
 
+  async function invokePreviewPhanQuyen66() {
+    if (typeof ctx.client?.previewPhanQuyen66 === 'function') {
+      return ctx.client.previewPhanQuyen66();
+    }
+    if (typeof ctx.client?._request === 'function') {
+      return ctx.client._request('/api/ops-staff', {
+        method: 'POST',
+        body: { action: 'preview_phan_quyen_66' }
+      });
+    }
+    throw new Error('Phiên bản máy khách chưa hỗ trợ Xem trước 66 cột PHÂN QUYỀN (A:BN).');
+  }
+
+  async function invokeSyncDirectoryFromSheets() {
+    if (typeof ctx.client?.syncDirectoryFromSheets === 'function') {
+      return ctx.client.syncDirectoryFromSheets();
+    }
+    if (typeof ctx.client?._request === 'function') {
+      return ctx.client._request('/api/ops-staff', {
+        method: 'POST',
+        body: { action: 'sync_public_directory_from_sheets' }
+      });
+    }
+    throw new Error('Phiên bản máy khách chưa hỗ trợ Đồng bộ Danh bạ công khai từ Sheet.');
+  }
+
+  async function invokeApplyPhanQuyenLive() {
+    if (typeof ctx.client?.applyPhanQuyenLive === 'function') {
+      return ctx.client.applyPhanQuyenLive();
+    }
+    if (typeof ctx.client?._request === 'function') {
+      return ctx.client._request('/api/ops-staff', {
+        method: 'POST',
+        body: { action: 'apply_phan_quyen_live' }
+      });
+    }
+    throw new Error('Cổng đồng bộ phân quyền Live đang khóa cứng chờ Founder duyệt.');
+  }
+
   async function invokeExportWorkDirectory() {
     if (typeof ctx.client?.exportWorkDirectory === 'function') {
       return ctx.client.exportWorkDirectory();
@@ -507,6 +548,277 @@ export async function mountOpsStaffView(container, ctx = {}) {
       });
     }
     throw new Error('Phiên bản máy khách chưa hỗ trợ xuất Danh bạ liên hệ 6 cột.');
+  }
+
+  function openPhanQuyen66PreviewModal() {
+    openModal('Xem trước 66 cột PHÂN QUYỀN (A:BN · gid=2026122219)', (body) => {
+      const lockBanner = doc.createElement('div');
+      lockBanner.className = 'ops-staff-banner';
+      lockBanner.style.marginBottom = '12px';
+      lockBanner.setAttribute('data-ops-pq66-lock-banner', 'true');
+      const lockIco = doc.createElement('span');
+      lockIco.innerHTML = svgIcon('lock');
+      const lockTxt = doc.createElement('div');
+      lockTxt.textContent = 'Cổng đồng bộ Live RBAC đang khóa cứng an toàn (HTTP 403 RBAC_LIVE_SYNC_LOCKED_PENDING_APPROVAL) chờ Founder hoàn tất & duyệt tab GIẢI THÍCH PHÂN QUYỀN (gid=2026122729). Bản xem trước dưới đây chỉ đọc (spreadsheets.readonly), 0 chạm portal_admins.';
+      lockBanner.append(lockIco, lockTxt);
+      body.appendChild(lockBanner);
+
+      const host = doc.createElement('div');
+      host.textContent = 'Đang đọc & phân tích 66 cột PHÂN QUYỀN (A:BN)...';
+      body.appendChild(host);
+
+      const foot = doc.createElement('div');
+      foot.className = 'ops-staff-modal-foot';
+
+      const applyLockedBtn = doc.createElement('button');
+      applyLockedBtn.type = 'button';
+      applyLockedBtn.className = 'ops-staff-btn is-danger';
+      applyLockedBtn.setAttribute('data-ops-pq66-apply-live', 'true');
+      applyLockedBtn.innerHTML = `${svgIcon('lock')}<span>Áp dụng Live RBAC (Đang khóa chờ duyệt)</span>`;
+      applyLockedBtn.addEventListener('click', async () => {
+        applyLockedBtn.disabled = true;
+        try {
+          await invokeApplyPhanQuyenLive();
+        } catch (err) {
+          ctx.onToast?.(
+            err?.message || 'Cổng đồng bộ Live RBAC đang khóa cứng (403 RBAC_LIVE_SYNC_LOCKED_PENDING_APPROVAL) chờ Founder duyệt tab GIẢI THÍCH PHÂN QUYỀN (gid=2026122729).',
+            'warning'
+          );
+        } finally {
+          applyLockedBtn.disabled = false;
+        }
+      });
+
+      const closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'ops-staff-btn';
+      closeBtn.textContent = 'Đóng';
+      closeBtn.addEventListener('click', closeModal);
+      foot.append(applyLockedBtn, closeBtn);
+      body.appendChild(foot);
+
+      invokePreviewPhanQuyen66().then((res) => {
+        if (destroyed) return;
+        host.innerHTML = '';
+        const sum = res?.summary || {};
+        const rows = Array.isArray(res?.rows) ? res.rows : [];
+        const cols = Array.isArray(res?.columns) ? res.columns : [];
+        const rescued = Array.isArray(res?.rescuedRows) ? res.rescuedRows : [];
+
+        const metaRow = doc.createElement('div');
+        metaRow.style.display = 'flex';
+        metaRow.style.flexWrap = 'wrap';
+        metaRow.style.gap = '6px';
+        metaRow.style.marginBottom = '10px';
+        const metaItems = [
+          `Dải cột: ${res?.range || 'A:BN'} (${Number(res?.columnCount || cols.length || 66)} cột)`,
+          `Dòng tiêu đề: Hàng ${Number(res?.headerRowNumber || 4)}`,
+          res?.semanticStoppedAtRow ? `Dừng ngữ nghĩa bảng kỹ thuật: Hàng ${res.semanticStoppedAtRow}` : 'Chưa gặp bảng kỹ thuật',
+          `Khóa Live RBAC: ${res?.liveSyncLocked !== false ? 'ĐANG KHÓA (gid=2026122729)' : 'Đã duyệt'}`
+        ];
+        for (const txt of metaItems) {
+          const p = doc.createElement('span');
+          p.className = 'ops-staff-pill is-branch';
+          p.textContent = txt;
+          metaRow.appendChild(p);
+        }
+        host.appendChild(metaRow);
+
+        const grid = doc.createElement('div');
+        grid.className = 'ops-staff-bucket-grid';
+        for (const sp of [
+          { key: 'total', label: 'Tổng nhân sự', cls: 'is-keep', count: sum.total || rows.length || 0 },
+          { key: 'verified_active', label: 'Đã chốt (S=TRUE)', cls: 'is-new', count: sum.verifiedActive || 0 },
+          { key: 'needs_email', label: 'Cần bổ sung email', cls: 'is-upd', count: sum.needsEmailSupplementCount || 0 },
+          { key: 'historical', label: 'Đã nghỉ / HIST', cls: 'is-rec', count: sum.historicalKeyCount || sum.departed || 0 }
+        ]) {
+          const card = doc.createElement('div');
+          card.className = `ops-staff-bucket ${sp.cls}`;
+          card.setAttribute('data-pq66-summary', sp.key);
+          const num = doc.createElement('div');
+          num.className = 'ops-staff-bucket-num';
+          num.textContent = String(sp.count);
+          const lbl = doc.createElement('div');
+          lbl.className = 'ops-staff-bucket-lbl';
+          lbl.textContent = sp.label;
+          card.append(num, lbl);
+          grid.appendChild(card);
+        }
+        host.appendChild(grid);
+
+        if (rescued.length > 0) {
+          const rNote = doc.createElement('div');
+          rNote.className = 'ops-staff-policy-bar';
+          rNote.style.marginBottom = '10px';
+          rNote.setAttribute('data-ops-pq66-rescued', 'true');
+          const names = rescued.map((r) => `Hàng ${r.rowNumber}: ${r.staffId || 'NV'} ${r.fullName || ''}${r.needsEmailSupplement ? ' (cần bổ sung email, 0 tự tạo TK)' : ''}`).join('; ');
+          rNote.textContent = `Đã giữ an toàn ${rescued.length} dòng nằm phía trên Hàng tiêu đề: ${names}`;
+          host.appendChild(rNote);
+        }
+
+        if (cols.length > 0) {
+          const detailsEl = doc.createElement('details');
+          detailsEl.style.marginBottom = '12px';
+          const sumEl = doc.createElement('summary');
+          sumEl.style.cursor = 'pointer';
+          sumEl.style.fontWeight = '700';
+          sumEl.style.fontSize = '13px';
+          sumEl.textContent = `Bảng ánh xạ 66 cột A:BN (${cols.length} cột · bấm để mở/đóng)`;
+          detailsEl.appendChild(sumEl);
+
+          const colWrap = doc.createElement('div');
+          colWrap.className = 'ops-staff-table-wrap';
+          colWrap.style.marginTop = '8px';
+          const colTbl = doc.createElement('table');
+          colTbl.className = 'ops-staff-table';
+          colTbl.setAttribute('data-ops-pq66-columns-table', 'true');
+          colTbl.style.minWidth = '520px';
+          colTbl.innerHTML = '<thead><tr><th>Cột</th><th>Tiêu đề nhận diện</th><th>Khóa hệ thống</th><th>Lớp</th></tr></thead>';
+          const colTbody = doc.createElement('tbody');
+          for (const col of cols) {
+            const tr = doc.createElement('tr');
+            const tdC = doc.createElement('td');
+            tdC.textContent = col.col || '';
+            const tdH = doc.createElement('td');
+            tdH.textContent = col.detectedHeader || col.header || '';
+            const tdK = doc.createElement('td');
+            tdK.textContent = col.key || '';
+            const tdL = doc.createElement('td');
+            tdL.textContent = col.layer || '';
+            tr.append(tdC, tdH, tdK, tdL);
+            colTbody.appendChild(tr);
+          }
+          colTbl.appendChild(colTbody);
+          colWrap.appendChild(colTbl);
+          detailsEl.appendChild(colWrap);
+          host.appendChild(detailsEl);
+        }
+
+        if (!rows.length) {
+          const empty = doc.createElement('div');
+          empty.style.color = 'var(--ops-muted)';
+          empty.style.fontSize = '13px';
+          empty.textContent = 'Chưa có dòng nhân sự từ tab PHÂN QUYỀN (A:BN).';
+          host.appendChild(empty);
+          return;
+        }
+
+        const wrap = doc.createElement('div');
+        wrap.className = 'ops-staff-table-wrap';
+        const tbl = doc.createElement('table');
+        tbl.className = 'ops-staff-table';
+        tbl.setAttribute('data-ops-pq66-staff-table', 'true');
+        tbl.style.minWidth = '720px';
+        tbl.innerHTML = '<thead><tr><th>Hàng / Mã NV</th><th>Họ tên · Chức vụ (C) · VP (V)</th><th>Email (W/X/AC/AD)</th><th>Vai trò KLV (Y) & Phạm vi (Z)</th><th>Cờ chi tiết (AL:BD + BK:BN)</th></tr></thead>';
+        const tbody = doc.createElement('tbody');
+
+        for (const r of rows) {
+          const tr = doc.createElement('tr');
+          tr.setAttribute('data-pq66-staff-key', r.stableKey || r.staffId || '');
+          if (r.rescuedAboveHeader) tr.setAttribute('data-pq66-rescued-row', 'true');
+
+          const tdId = doc.createElement('td');
+          const idBadge = doc.createElement('span');
+          idBadge.className = 'ops-staff-pill is-id';
+          idBadge.textContent = r.staffId || '(Thiếu mã)';
+          tdId.appendChild(idBadge);
+          const rowInfo = doc.createElement('div');
+          rowInfo.style.fontSize = '11.5px';
+          rowInfo.style.color = 'var(--ops-muted)';
+          rowInfo.style.marginTop = '3px';
+          rowInfo.textContent = `Hàng ${r.rowNumber || '—'}${r.stableKey && r.stableKey !== r.staffId ? ` · AK: ${r.stableKey}` : ''}`;
+          tdId.appendChild(rowInfo);
+
+          const tdWho = doc.createElement('td');
+          const nDiv = doc.createElement('div');
+          nDiv.style.fontWeight = '700';
+          nDiv.textContent = r.fullName || '—';
+          const tDiv = doc.createElement('div');
+          tDiv.style.fontSize = '12px';
+          tDiv.style.color = 'var(--ops-muted)';
+          tDiv.textContent = [r.title || '—', r.branchLabel || r.branchCode || '—', r.status || ''].filter(Boolean).join(' · ');
+          tdWho.append(nDiv, tDiv);
+
+          const tdMail = doc.createElement('td');
+          tdMail.style.wordBreak = 'break-word';
+          if (r.needsEmailSupplement) {
+            const needPill = doc.createElement('span');
+            needPill.className = 'ops-staff-pill is-dummy';
+            needPill.textContent = 'Cần bổ sung email (0 tự tạo TK)';
+            tdMail.appendChild(needPill);
+          } else {
+            const lines = [];
+            if (r.klvEmail) lines.push(`KLV(W): ${r.klvEmail}`);
+            if (r.ctvEmail && r.ctvEmail !== r.klvEmail) lines.push(`CTV(X): ${r.ctvEmail}`);
+            if (r.companyEmail) lines.push(`Cty(AC): ${r.companyEmail}`);
+            if (r.supportEmail) lines.push(`HT(AD): ${r.supportEmail}`);
+            tdMail.textContent = lines.length ? lines.join(' · ') : (r.email || '—');
+          }
+
+          const tdYZ = doc.createElement('td');
+          const yPill = doc.createElement('span');
+          yPill.className = 'ops-staff-pill is-branch';
+          yPill.textContent = `Y: ${r.layoutRole || '—'}`;
+          const zDiv = doc.createElement('div');
+          zDiv.style.fontSize = '11.5px';
+          zDiv.style.color = 'var(--ops-muted)';
+          zDiv.style.marginTop = '3px';
+          zDiv.textContent = `Z: ${r.dataScope || r.orderScope || '—'}`;
+          tdYZ.append(yPill, zDiv);
+
+          const tdFlags = doc.createElement('td');
+          const cnt = doc.createElement('div');
+          cnt.style.fontWeight = '700';
+          cnt.textContent = `${Number(r.grantedCount || 0)}/${Number(r.totalFlagsCount || 23)} cờ`;
+          tdFlags.appendChild(cnt);
+          if (Array.isArray(r.grantedKeys) && r.grantedKeys.length > 0) {
+            const gDiv = doc.createElement('div');
+            gDiv.style.fontSize = '11.5px';
+            gDiv.style.color = 'var(--ops-muted)';
+            gDiv.textContent = r.grantedKeys.slice(0, 6).join(', ') + (r.grantedKeys.length > 6 ? ` (+${r.grantedKeys.length - 6})` : '');
+            tdFlags.appendChild(gDiv);
+          }
+
+          tr.append(tdId, tdWho, tdMail, tdYZ, tdFlags);
+          tbody.appendChild(tr);
+        }
+
+        tbl.appendChild(tbody);
+        wrap.appendChild(tbl);
+        host.appendChild(wrap);
+      }).catch((err) => {
+        if (destroyed) return;
+        host.innerHTML = '';
+        const errEl = doc.createElement('div');
+        errEl.className = 'ops-alert ops-alert-red';
+        errEl.textContent = err?.message || 'Không thể tải bản xem trước 66 cột PHÂN QUYỀN (A:BN).';
+        host.appendChild(errEl);
+      });
+    });
+  }
+
+  async function handleSyncDirectoryClick() {
+    if (destroyed || syncingDirectoryNow || !canSyncStaff || isReadOnly) return;
+    syncingDirectoryNow = true;
+    syncBannerMsg = '';
+    render();
+    try {
+      const res = await invokeSyncDirectoryFromSheets();
+      if (destroyed) return;
+      const activeCnt = Number(res?.activePublicStaffCount ?? res?.updatedDirectoryCount ?? 0);
+      const hiddenCnt = Number(res?.hiddenInactiveCount ?? 0);
+      syncBannerMsg = `Đã đồng bộ Danh bạ công khai từ PHÂN QUYỀN + THÔNG TIN: ${activeCnt} nhân sự ĐANG LÀM (ẩn ${hiddenCnt} nghỉ/tạm nghỉ), cập nhật staff_identity_fast_map, 0 chạm portal_admins.`;
+      ctx.onToast?.(syncBannerMsg, 'success');
+      syncingDirectoryNow = false;
+      await loadStaff();
+    } catch (err) {
+      if (destroyed) return;
+      syncingDirectoryNow = false;
+      const msg = err?.message || 'Không thể đồng bộ Danh bạ công khai từ Sheet — dữ liệu hiện tại vẫn được giữ nguyên.';
+      syncBannerMsg = msg;
+      ctx.onToast?.(msg, 'error');
+      render();
+    }
   }
 
   function openPhanQuyenDiffModal() {
@@ -1365,6 +1677,24 @@ export async function mountOpsStaffView(container, ctx = {}) {
       actions.append(addBtn, importBtn);
     }
 
+    const pq66Btn = doc.createElement('button');
+    pq66Btn.type = 'button';
+    pq66Btn.className = 'ops-staff-btn';
+    pq66Btn.setAttribute('data-ops-staff-preview-pq66', 'true');
+    pq66Btn.innerHTML = `${svgIcon('shield')}<span>Xem trước 66 cột PHÂN QUYỀN (A:BN)</span>`;
+    pq66Btn.addEventListener('click', () => openPhanQuyen66PreviewModal());
+
+    if (canSyncStaff && !isReadOnly) {
+      const syncDirBtn = doc.createElement('button');
+      syncDirBtn.type = 'button';
+      syncDirBtn.className = 'ops-staff-btn is-success';
+      syncDirBtn.setAttribute('data-ops-staff-sync-directory', 'true');
+      syncDirBtn.disabled = syncingDirectoryNow;
+      syncDirBtn.innerHTML = `${svgIcon('refresh')}<span>${syncingDirectoryNow ? 'Đang đồng bộ danh bạ...' : 'Đồng bộ Danh bạ công khai'}</span>`;
+      syncDirBtn.addEventListener('click', () => handleSyncDirectoryClick());
+      actions.append(syncDirBtn);
+    }
+
     const diffBtn = doc.createElement('button');
     diffBtn.type = 'button';
     diffBtn.className = 'ops-staff-btn';
@@ -1385,9 +1715,20 @@ export async function mountOpsStaffView(container, ctx = {}) {
     refreshBtn.innerHTML = `${svgIcon('refresh')}<span>Tải lại</span>`;
     refreshBtn.addEventListener('click', () => loadStaff());
 
-    actions.append(diffBtn, dirBtn, refreshBtn);
+    actions.append(pq66Btn, diffBtn, dirBtn, refreshBtn);
     head.append(titleWrap, actions);
     root.appendChild(head);
+
+    // 1b. Live RBAC Safety Lock Banner (T29-M07: locked until Founder approves GIẢI THÍCH PHÂN QUYỀN gid=2026122729)
+    const rbacLockBanner = doc.createElement('div');
+    rbacLockBanner.className = 'ops-staff-banner';
+    rbacLockBanner.setAttribute('data-ops-staff-rbac-lock-banner', 'true');
+    const rbacLockIc = doc.createElement('span');
+    rbacLockIc.innerHTML = svgIcon('lock');
+    const rbacLockTxt = doc.createElement('div');
+    rbacLockTxt.textContent = 'Trạng thái khóa an toàn Live RBAC: Cổng áp dụng phân quyền Live (apply_phan_quyen_live) đang khóa cứng (HTTP 403 RBAC_LIVE_SYNC_LOCKED_PENDING_APPROVAL) chờ Founder hoàn tất & duyệt tab GIẢI THÍCH PHÂN QUYỀN (gid=2026122729). Nút "Đồng bộ Danh bạ công khai" và "Xem trước 66 cột PHÂN QUYỀN" hoạt động độc lập, 0 chạm portal_admins.';
+    rbacLockBanner.append(rbacLockIc, rbacLockTxt);
+    root.appendChild(rbacLockBanner);
 
     // 2. Pilot safety notice
     if (activeDataEnv === 'pilot') {
