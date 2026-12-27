@@ -31,6 +31,7 @@ import {
   OPS_ITEM_STATUSES,
   ORDER_PRICING_STATUSES,
   buildBookingEmailPayload,
+  buildSupplierVoucherEmailLine,
   buildGasWatchIndexDocId,
   buildSenderHistoryDocId,
   cleanOpsDocId,
@@ -94,6 +95,7 @@ import {
   buildCommitDocIdCandidates,
   computeItemRoomNights
 } from './ops-suppliers.js';
+import { issueSupplierVouchersOnSendInTx } from '../_lib/supplierVoucherTx.js';
 import { assertRealEmailSendAllowed } from '../_lib/opsFinanceSchema.js';
 import { formatChildrenEmailLine } from '../../src/utils/ChildAgeBirthdateParser.js';
 
@@ -445,6 +447,47 @@ async function checkSignatureUploadRateLimit(env, staffId) {
   MEMORY_SIG_UPLOAD_RL.set(key, cur + 1);
   if (MEMORY_SIG_UPLOAD_RL.size > 500) MEMORY_SIG_UPLOAD_RL.clear();
   return { allowed: true, count: cur + 1, limit: SIGNATURE_UPLOAD_MAX_PER_HOUR };
+}
+
+/**
+ * v6.11.9 ([6.2]): Ensures `Áp dụng voucher số: <code1, code2>` appears EXACTLY ONCE
+ * in supplier booking emails when the item carries attached supplier vouchers.
+ * NEVER duplicates if already present in bodyText.
+ */
+export function ensureSupplierVoucherLineInBody(bodyText, item = {}) {
+  const text = String(bodyText ?? '');
+  const rawList = Array.isArray(item?.supplierVouchers) && item.supplierVouchers.length > 0
+    ? item.supplierVouchers
+    : (Array.isArray(item?.attachedSupplierVouchers) && item.attachedSupplierVouchers.length > 0
+      ? item.attachedSupplierVouchers
+      : (Array.isArray(item?.supplierVoucherCodes) ? item.supplierVoucherCodes : []));
+  const voucherLine = buildSupplierVoucherEmailLine(rawList);
+  if (!voucherLine) return text;
+  if (text.includes(voucherLine) || /(?:^|\n)\s*-?\s*Áp dụng voucher số\s*:/iu.test(text)) {
+    return text;
+  }
+  const lines = text.split('\n');
+  const checkInIdx = lines.findIndex((ln) => /^-\s*Ngày check in:/iu.test(ln.trim()));
+  if (checkInIdx >= 0) {
+    lines.splice(checkInIdx + 1, 0, `- ${voucherLine}`);
+    return lines.join('\n');
+  }
+  const noteIdx = lines.findIndex((ln) => /^#Note\b/iu.test(ln.trim()));
+  if (noteIdx >= 0) {
+    lines.splice(noteIdx, 0, `- ${voucherLine}`, '');
+    return lines.join('\n');
+  }
+  return `${text.trimEnd()}\n- ${voucherLine}`;
+}
+
+/**
+ * v6.11.9 ([6.2]): Defense-in-depth guard so supplier voucher numbers can NEVER leak into customer emails.
+ */
+export function stripSupplierVoucherLinesFromCustomerText(bodyText) {
+  return String(bodyText ?? '')
+    .split('\n')
+    .filter((ln) => !/^\s*-?\s*Áp dụng voucher số\s*:/iu.test(ln))
+    .join('\n');
 }
 
 function buildCustomerEmailTemplate({ order = {}, items = [], includeQr = false, qrAmount = 0, remainingReceivable = 0 } = {}) {
@@ -852,12 +895,17 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
 
   const previewChildAgesRaw = String(body.childAgesRaw ?? targetItem.childAgesRaw ?? '').trim().slice(0, 240);
   const previewChildAgesEntries = body.childAgesRaw !== undefined ? null : targetItem.childAgesEntries;
+  const previewSupplierVouchers = Array.isArray(body.supplierVouchers)
+    ? body.supplierVouchers
+    : (Array.isArray(targetItem.supplierVouchers) ? targetItem.supplierVouchers : []);
+  const previewVoucherEmailLine = buildSupplierVoucherEmailLine(previewSupplierVouchers);
   const builtBase = buildBookingEmailPayload({
     order,
     item: {
       ...targetItem,
       roomLines: previewRoomLines,
       childAgesText: previewChildAgesText,
+      supplierVouchers: previewSupplierVouchers,
       bookingEmailOverride: finalTo,
       verifiedSupplierEmail: verifiedRec.verified ? verifiedRec.to : ''
     },
@@ -866,13 +914,17 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
     ccList: mergedSupplierCc
   });
   const emailPurpose = resolveSupplierEmailPurpose(body, order);
+  const builtWithChildren = applyChildrenEmailLineToBody(builtBase.bodyText, {
+    ...targetItem,
+    childAgesText: previewChildAgesText,
+    childAgesRaw: previewChildAgesRaw,
+    childAgesEntries: previewChildAgesEntries
+  });
   const builtRaw = {
     ...builtBase,
-    bodyText: applyChildrenEmailLineToBody(builtBase.bodyText, {
+    bodyText: ensureSupplierVoucherLineInBody(builtWithChildren, {
       ...targetItem,
-      childAgesText: previewChildAgesText,
-      childAgesRaw: previewChildAgesRaw,
-      childAgesEntries: previewChildAgesEntries
+      supplierVouchers: previewSupplierVouchers
     })
   };
   const built = adaptBookingEmailForRoomInquiry(builtRaw, order, emailPurpose);
@@ -924,6 +976,7 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
     roomLines: previewRoomLines,
     subject: built.subject,
     bodyText: built.bodyText,
+    voucherEmailLine: previewVoucherEmailLine,
     emailPurpose,
     missingConfirmFields,
     hasSalesSignature: Boolean(sigRec?.signature?.enabled && sigRec?.signature?.html),
@@ -1373,6 +1426,13 @@ async function completePilotSimulatedBookingSend({
   const simThreadId = existingThreadDoc?.data?.gmailThreadId || `pilot_thr_${threadDocId}`;
   const simMessageId = `pilot_msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
+  const safeBodyText = ensureSupplierVoucherLineInBody(bodyText, targetItem);
+  const targetVouchers = Array.isArray(targetItem.supplierVouchers) && targetItem.supplierVouchers.length > 0
+    ? targetItem.supplierVouchers
+    : (Array.isArray(targetItem.attachedSupplierVouchers) && targetItem.attachedSupplierVouchers.length > 0
+      ? targetItem.attachedSupplierVouchers
+      : (Array.isArray(targetItem.supplierVoucherKeys) ? targetItem.supplierVoucherKeys : []));
+
   const nextMessageEntry = {
     direction: 'outbound',
     kind: 'booking',
@@ -1384,7 +1444,7 @@ async function completePilotSimulatedBookingSend({
     to: toEmail,
     cc: forcedCc,
     subject,
-    bodyText,
+    bodyText: safeBodyText,
     actualActorLoginEmail: actor.email,
     senderCompanyEmail,
     sentAt: nowIso
@@ -1393,6 +1453,14 @@ async function completePilotSimulatedBookingSend({
   const updatedItem = {
     ...targetItem,
     itemStatus: OPS_ITEM_STATUSES.WAITING_SUPPLIER,
+    ...(Array.isArray(targetItem.supplierVouchers) && targetItem.supplierVouchers.length > 0
+      ? {
+          supplierVouchers: targetItem.supplierVouchers.map((v) => ({
+            ...v,
+            status: 'ISSUED'
+          }))
+        }
+      : {}),
     emailThreadDocId: threadDocId,
     gmailThreadId: simThreadId,
     lastSentAt: nowIso,
@@ -1403,7 +1471,19 @@ async function completePilotSimulatedBookingSend({
     updatedAt: nowIso
   };
 
+  let issuedVoucherKeys = [];
   await runFirestoreTransaction(env, saToken, async (tx) => {
+    if (targetVouchers.length > 0) {
+      const issuedRes = await issueSupplierVouchersOnSendInTx(tx, env, {
+        orderCode: order.orderCode,
+        itemId: targetItem.itemId,
+        vouchers: targetVouchers,
+        actor,
+        nowIso
+      });
+      issuedVoucherKeys = issuedRes.issuedVoucherKeys || [];
+    }
+
     tx.set(OPS_COLLECTIONS.OUTBOUND_OUTBOX, outboxId, {
       outboxId,
       dataEnv: 'pilot',
@@ -1413,7 +1493,7 @@ async function completePilotSimulatedBookingSend({
       to: toEmail,
       cc: forcedCc,
       subject,
-      bodyText,
+      bodyText: safeBodyText,
       sendMode: 'pilot_simulated',
       deliveryMode: 'PILOT_SIMULATED',
       simulated: true,
@@ -1528,6 +1608,8 @@ async function completePilotSimulatedBookingSend({
     to: toEmail,
     cc: forcedCc,
     subject,
+    bodyText: safeBodyText,
+    issuedVoucherKeys,
     senderCompanyEmail,
     actualActorLoginEmail: actor.email,
     delegationMode,
@@ -1591,7 +1673,7 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
   // v6.8.41 (T22-M04): ALWAYS enforce all 3 mandatory internal CCs (founder@, agm., dieuhanh.) on supplier emails!
   const forcedCc = enforceMandatoryCc(body.cc !== undefined ? body.cc : []);
   const subject = sanitizeOpsText(normalizeUrgentSubject(body.subject || fallbackBuilt.subject, typeof body.urgent === 'boolean' ? body.urgent : undefined), 500);
-  const bodyText = String(body.bodyText ?? fallbackBuilt.bodyText);
+  const bodyText = ensureSupplierVoucherLineInBody(String(body.bodyText ?? fallbackBuilt.bodyText), targetItem);
   const dataEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
   const sendMode = config.gmailSendMode;
   const nowIso = new Date().toISOString();
@@ -1840,7 +1922,25 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     sentAt: nowIso
   };
 
+  const realSendVouchers = Array.isArray(targetItem.supplierVouchers) && targetItem.supplierVouchers.length > 0
+    ? targetItem.supplierVouchers
+    : (Array.isArray(targetItem.attachedSupplierVouchers) && targetItem.attachedSupplierVouchers.length > 0
+      ? targetItem.attachedSupplierVouchers
+      : (Array.isArray(targetItem.supplierVoucherKeys) ? targetItem.supplierVoucherKeys : []));
+
+  let issuedVoucherKeys = [];
   await runFirestoreTransaction(env, saToken, async (tx) => {
+    if (realSendVouchers.length > 0) {
+      const issuedRes = await issueSupplierVouchersOnSendInTx(tx, env, {
+        orderCode: order.orderCode,
+        itemId: targetItem.itemId,
+        vouchers: realSendVouchers,
+        actor,
+        nowIso
+      });
+      issuedVoucherKeys = issuedRes.issuedVoucherKeys || [];
+    }
+
     tx.set(OPS_COLLECTIONS.OUTBOUND_OUTBOX, outboxId, {
       outboxId,
       dataEnv,
@@ -1887,6 +1987,14 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     const updatedItem = {
       ...targetItem,
       itemStatus: OPS_ITEM_STATUSES.WAITING_SUPPLIER,
+      ...(Array.isArray(targetItem.supplierVouchers) && targetItem.supplierVouchers.length > 0
+        ? {
+            supplierVouchers: targetItem.supplierVouchers.map((v) => ({
+              ...v,
+              status: 'ISSUED'
+            }))
+          }
+        : {}),
       emailThreadDocId: threadDocId,
       gmailThreadId: gmailResult.threadId,
       lastSentAt: nowIso,
@@ -1969,6 +2077,8 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
     gmailThreadId: gmailResult.threadId,
     to: toEmail,
     cc: builtMime.cc,
+    bodyText,
+    issuedVoucherKeys,
     senderCompanyEmail: cred.companyEmail,
     actualActorLoginEmail: actor.email,
     delegationMode,
@@ -3731,6 +3841,7 @@ async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, f
   ]);
 
   const built = buildCustomerEmailTemplate({ order, items, includeQr, qrAmount, remainingReceivable });
+  const safeCustomerBody = stripSupplierVoucherLinesFromCustomerText(built.bodyText);
   const toEmail = normalizeValidEmail(body.to || order.customerEmail || order.ctvEmail || '');
   const ccList = ensureFounderInCc(body.cc || []);
 
@@ -3742,7 +3853,7 @@ async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, f
     cc: ccList,
     mandatoryCc: ensureFounderInCc([]),
     subject: built.subject,
-    bodyText: built.bodyText,
+    bodyText: safeCustomerBody,
     pricingStatus,
     totalReceivable,
     actualReceived,
@@ -3834,7 +3945,7 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
     remainingReceivable
   });
   const subject = sanitizeOpsText(body.subject || builtTpl.subject, 500);
-  const bodyText = String(body.bodyText ?? builtTpl.bodyText);
+  const bodyText = stripSupplierVoucherLinesFromCustomerText(String(body.bodyText ?? builtTpl.bodyText));
 
   const extraInlineImages = [];
   let htmlBody = bytesToSimpleHtml(bodyText);

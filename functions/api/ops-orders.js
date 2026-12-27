@@ -62,8 +62,16 @@ import {
   computeActiveOrderMetricsForReporting,
   computeLockCommissionCombo,
   normalizeSupplierCodesList,
-  formatSupplierCodesDisplay
+  formatSupplierCodesDisplay,
+  isCatalogSupplierRequiredForServiceType,
+  isGroupCommissionServiceType,
+  buildSupplierVoucherEmailLine
 } from '../_lib/opsSchema.js';
+import {
+  attachSupplierVouchersInTx,
+  transitionSupplierVouchersOnOrderCancelInTx,
+  normalizeAttachedSupplierVoucherList
+} from '../_lib/supplierVoucherTx.js';
 import {
   verifyStrictFirebaseBearer,
   isCtvRequestVisibleToSales,
@@ -1165,6 +1173,161 @@ function carryCtvChildAges(primary, ctvReq, checkIn) {
   return out;
 }
 
+async function assertCatalogSuppliersForItemsInTx(env, saToken, fetcher, {
+  body = {},
+  rawItemsInput = [],
+  prevItemsById = new Map(),
+  supplierLookup = new Map()
+} = {}) {
+  if (body?.strictCatalogSupplier === false) return;
+  const items = Array.isArray(rawItemsInput) ? rawItemsInput : [];
+  if (!items.length) return;
+
+  const missingErrors = [];
+  const notFoundErrors = [];
+
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const raw = items[idx];
+    if (!raw || typeof raw !== 'object') continue;
+    const reqItemId = cleanOpsDocId(raw.itemId || '', 96);
+    const prevItem = (reqItemId && prevItemsById instanceof Map) ? (prevItemsById.get(reqItemId) || null) : null;
+    const svcType = normalizeServiceType(raw.serviceType ?? prevItem?.serviceType, 'hotel');
+    if (!isCatalogSupplierRequiredForServiceType(svcType)) continue;
+
+    const supCode = cleanOpsDocId(raw.supplierCode ?? prevItem?.supplierCode ?? '', 40).toUpperCase();
+    const allowLegacy = Boolean(body?.allowLegacyTempSupplier === true || raw.allowLegacyTempSupplier === true);
+    const isUnchangedLegacyTemp = Boolean(
+      prevItem
+      && !prevItem.supplierCode
+      && prevItem.tempSupplierName
+      && !supCode
+      && (raw.tempSupplierName === undefined || sanitizeOpsText(raw.tempSupplierName, 160) === sanitizeOpsText(prevItem.tempSupplierName, 160))
+    );
+
+    if (!supCode) {
+      if (!allowLegacy && !isUnchangedLegacyTemp) {
+        missingErrors.push({ index: idx, serviceType: svcType });
+      }
+      continue;
+    }
+
+    const foundSup = supplierLookup instanceof Map ? supplierLookup.get(supCode) : null;
+    if (!foundSup || foundSup.active === false) {
+      notFoundErrors.push({ index: idx, serviceType: svcType, supplierCode: supCode });
+    }
+  }
+
+  if (missingErrors.length === 0 && notFoundErrors.length === 0) return;
+
+  let shouldEnforce = body?.strictCatalogSupplier === true || (supplierLookup instanceof Map && supplierLookup.size > 0);
+  if (!shouldEnforce) {
+    const probe = await fsListCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 1 }, fetcher)
+      .catch(() => ({ docs: [] }));
+    shouldEnforce = Array.isArray(probe?.docs) && probe.docs.length > 0;
+  }
+  if (!shouldEnforce) return;
+
+  if (missingErrors.length > 0) {
+    throw Object.assign(
+      new Error('Dịch vụ chính/đoàn bắt buộc chọn Nhà cung cấp có thật trong danh mục. Vui lòng nhờ Phòng Sản phẩm bổ sung NCC trước.'),
+      {
+        status: 400,
+        code: 'SUPPLIER_CATALOG_REQUIRED',
+        extra: { serviceType: missingErrors[0].serviceType, itemIndex: missingErrors[0].index }
+      }
+    );
+  }
+
+  const firstMissing = notFoundErrors[0];
+  throw Object.assign(
+    new Error(`Không tìm thấy Nhà cung cấp mã ${firstMissing.supplierCode} trong danh mục. Vui lòng nhờ Phòng Sản phẩm bổ sung NCC trước.`),
+    {
+      status: 400,
+      code: 'SUPPLIER_NOT_FOUND_IN_CATALOG',
+      extra: { supplierCode: firstMissing.supplierCode, serviceType: firstMissing.serviceType, itemIndex: firstMissing.index }
+    }
+  );
+}
+
+async function applySupplierVouchersToItemsInTx(tx, env, {
+  orderCode = '',
+  rawItemsInput = [],
+  normalizedItems = [],
+  prevItemsById = new Map(),
+  actor = {},
+  dataEnv = 'pilot',
+  nowMs = Date.now(),
+  nowIso = new Date(nowMs).toISOString()
+} = {}) {
+  const claimedInTx = new Set();
+  const out = [];
+
+  for (let idx = 0; idx < normalizedItems.length; idx += 1) {
+    const item = normalizedItems[idx];
+    const raw = (Array.isArray(rawItemsInput) && rawItemsInput[idx] && typeof rawItemsInput[idx] === 'object')
+      ? rawItemsInput[idx]
+      : {};
+    const prevItem = (prevItemsById instanceof Map && item?.itemId)
+      ? (prevItemsById.get(item.itemId) || null)
+      : null;
+
+    const hasExplicitVoucherInput = (
+      raw.supplierVouchers !== undefined
+      || raw.supplierVoucherKeys !== undefined
+      || raw.attachedSupplierVouchers !== undefined
+    );
+
+    if (!hasExplicitVoucherInput) {
+      out.push(item);
+      continue;
+    }
+
+    const rawVoucherList = raw.supplierVouchers !== undefined
+      ? raw.supplierVouchers
+      : (raw.attachedSupplierVouchers !== undefined ? raw.attachedSupplierVouchers : raw.supplierVoucherKeys);
+
+    const normalizedReq = normalizeAttachedSupplierVoucherList(rawVoucherList, item.supplierCode || '');
+    for (const reqV of normalizedReq) {
+      if (claimedInTx.has(reqV.voucherKey)) {
+        throw Object.assign(
+          new Error(`Mã Voucher ${reqV.voucherCode || reqV.voucherKey} bị chọn trùng trên nhiều dịch vụ trong cùng đơn.`),
+          { status: 409, code: 'SUPPLIER_VOUCHER_CONFLICT', payload: { voucherKey: reqV.voucherKey } }
+        );
+      }
+      claimedInTx.add(reqV.voucherKey);
+    }
+
+    const prevVouchers = prevItem
+      ? (prevItem.supplierVouchers || prevItem.attachedSupplierVouchers || prevItem.supplierVoucherKeys || [])
+      : [];
+
+    const attachRes = await attachSupplierVouchersInTx(tx, env, {
+      orderCode,
+      itemId: item.itemId,
+      supplierCode: item.supplierCode || '',
+      vouchers: rawVoucherList,
+      prevVouchers,
+      actor,
+      dataEnv,
+      nowMs,
+      nowIso
+    });
+
+    out.push({
+      ...item,
+      supplierVouchers: attachRes.attachedVouchers,
+      supplierVoucherKeys: attachRes.voucherKeys,
+      supplierVoucherCodes: attachRes.voucherCodes,
+      voucherEmailLine: attachRes.voucherEmailLine,
+      createsBankStatement: false,
+      addsToReceivable: false,
+      ...(attachRes.disbursementMethod ? { disbursementMethod: attachRes.disbursementMethod } : {})
+    });
+  }
+
+  return out;
+}
+
 function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supplierLookup = null, nowIso }) {
   const prev = existing && typeof existing === 'object' ? existing : {};
   const serviceType = normalizeServiceType(raw.serviceType ?? prev.serviceType, 'hotel');
@@ -1226,9 +1389,44 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
   const childLayers = resolveChildAgesLayers(raw, prev, checkIn);
   const childAgesText = childLayers.childAgesText;
 
-  const sellingAmount = raw.sellingAmount !== undefined
-    ? Math.max(0, Math.round(Number(raw.sellingAmount) || 0))
-    : Math.max(0, Math.round(Number(prev.sellingAmount) || 0));
+  const isGroupCommission = isGroupCommissionServiceType(serviceType);
+  const sellingAmount = isGroupCommission
+    ? 0
+    : (raw.sellingAmount !== undefined
+      ? Math.max(0, Math.round(Number(raw.sellingAmount) || 0))
+      : Math.max(0, Math.round(Number(prev.sellingAmount) || 0)));
+
+  const resolvedNetAmount = raw.netAmount !== undefined
+    ? raw.netAmount
+    : (isGroupCommission && (raw.commissionAmount !== undefined || raw.groupCommissionVnd !== undefined)
+      ? (raw.commissionAmount ?? raw.groupCommissionVnd)
+      : prev.netAmount);
+  const resolvedUnitNet = raw.unitNet !== undefined
+    ? raw.unitNet
+    : (isGroupCommission && resolvedNetAmount !== undefined && prev.unitNet === undefined
+      ? resolvedNetAmount
+      : prev.unitNet);
+
+  const catalogProductId = raw.catalogProductId !== undefined
+    ? cleanOpsDocId(raw.catalogProductId, 64)
+    : cleanOpsDocId(prev.catalogProductId || '', 64);
+  const catalogProductName = raw.catalogProductName !== undefined
+    ? sanitizeOpsText(raw.catalogProductName, 160)
+    : sanitizeOpsText(prev.catalogProductName || '', 160);
+  const productDescription = raw.productDescription !== undefined
+    ? sanitizeOpsText(raw.productDescription, 500)
+    : sanitizeOpsText(prev.productDescription || '', 500);
+
+  const preservedVouchers = Array.isArray(prev.supplierVouchers) ? prev.supplierVouchers : [];
+  const preservedVoucherKeys = Array.isArray(prev.supplierVoucherKeys)
+    ? prev.supplierVoucherKeys
+    : preservedVouchers.map((v) => v?.voucherKey).filter(Boolean);
+  const preservedVoucherCodes = Array.isArray(prev.supplierVoucherCodes)
+    ? prev.supplierVoucherCodes
+    : preservedVouchers.map((v) => v?.voucherCode).filter(Boolean);
+  const preservedVoucherEmailLine = typeof prev.voucherEmailLine === 'string' && prev.voucherEmailLine
+    ? prev.voucherEmailLine
+    : buildSupplierVoucherEmailLine(preservedVouchers);
 
   const validStatuses = Object.values(OPS_ITEM_STATUSES);
   const requestedStatus = String(raw.itemStatus ?? prev.itemStatus ?? OPS_ITEM_STATUSES.DRAFT_UNSENT).trim().toLowerCase();
@@ -1245,6 +1443,9 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
     supplierPendingMapping,
     supplierName,
     title,
+    catalogProductId,
+    catalogProductName,
+    productDescription,
     checkIn,
     checkOut,
     nights,
@@ -1263,9 +1464,16 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
     roomLines,
     surcharges,
     sellingAmount,
-    netAmount: raw.netAmount !== undefined ? raw.netAmount : prev.netAmount,
-    unitNet: raw.unitNet !== undefined ? raw.unitNet : prev.unitNet,
+    isGroupCommission,
+    netAmount: resolvedNetAmount,
+    unitNet: resolvedUnitNet,
     netStatus: raw.netStatus !== undefined ? raw.netStatus : prev.netStatus,
+    supplierVouchers: preservedVouchers,
+    supplierVoucherKeys: preservedVoucherKeys,
+    supplierVoucherCodes: preservedVoucherCodes,
+    voucherEmailLine: preservedVoucherEmailLine,
+    createsBankStatement: false,
+    addsToReceivable: false,
     bookingEmailOverride,
     bookingCcOverride,
     verifiedSupplierEmail,
@@ -1447,6 +1655,7 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
     remainingReceivable: resolvedRemainingReceivable,
     totalNet: fin.totalNet,
     totalPayable: fin.totalPayable,
+    groupCommissionCostVnd: fin.groupCommissionCostVnd || 0,
     actualPaid: fin.actualPaid,
     netMissingCount: fin.netMissingCount,
     missingLines: fin.missingLines,
@@ -2158,7 +2367,14 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       bookingCcOverride: body?.bookingCcOverride,
       verifiedSupplierEmail: body?.verifiedSupplierEmail || '',
       supplierNote: body?.supplierNote || '',
-      uncDueAt: body?.uncDueAt || ''
+      uncDueAt: body?.uncDueAt || '',
+      catalogProductId: body?.catalogProductId,
+      catalogProductName: body?.catalogProductName,
+      productDescription: body?.productDescription,
+      supplierVouchers: body?.supplierVouchers,
+      supplierVoucherKeys: body?.supplierVoucherKeys,
+      attachedSupplierVouchers: body?.attachedSupplierVouchers,
+      allowLegacyTempSupplier: body?.allowLegacyTempSupplier
     }];
   }
 
@@ -2184,6 +2400,7 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
   const parsedExplicitRec = hasExplicitRecInput ? Math.round(Number(body.totalReceivable)) : NaN;
   const itemsSellSum = rawItemsInput.reduce((sum, it) => {
     if (!it || typeof it !== 'object') return sum;
+    if (isGroupCommissionServiceType(it.serviceType)) return sum;
     const direct = Number(it.sellingAmount);
     if (Number.isFinite(direct) && direct > 0) return sum + Math.round(direct);
     if (Array.isArray(it.roomLines) && it.roomLines.length) {
@@ -2332,15 +2549,31 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       }
       const prevItems = await loadOrderItemsFromSnap(env, saToken, prevDraft, fetcher, tx);
       const prevItemById = new Map(prevItems.map((it) => [it.itemId, it]));
-      const normalizedItems = rawItemsInput.map((raw, idx) => {
+      await assertCatalogSuppliersForItemsInTx(env, saToken, fetcher, {
+        body,
+        rawItemsInput,
+        prevItemsById: prevItemById,
+        supplierLookup
+      });
+      const baseNormalizedItems = rawItemsInput.map((raw, idx) => {
         const itemId = cleanOpsDocId(raw?.itemId || prevItems[idx]?.itemId || `${draftOrderCode}_i${idx + 1}`, 96);
         return normalizeItemInput(raw, {
           orderCode: draftOrderCode,
           itemId,
           supplierLookup,
-          existingItem: prevItemById.get(itemId) || null,
+          existing: prevItemById.get(itemId) || null,
           nowIso
         });
+      });
+      const normalizedItems = await applySupplierVouchersToItemsInTx(tx, env, {
+        orderCode: draftOrderCode,
+        rawItemsInput,
+        normalizedItems: baseNormalizedItems,
+        prevItemsById: prevItemById,
+        actor,
+        dataEnv,
+        nowMs,
+        nowIso
       });
 
       const updatedBase = {
@@ -2420,6 +2653,12 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       return { idempotent: true, updatedDraft: true, orderCode: draftOrderCode, order: finalOrder, items: computedItems };
     }
 
+    await assertCatalogSuppliersForItemsInTx(env, saToken, fetcher, {
+      body,
+      rawItemsInput,
+      supplierLookup
+    });
+
     const orderCode = requestedCode || (
       orderType === OPS_ORDER_TYPES.BOOKING
         ? await allocateBookingOrderCodeInTx(tx, env, dataEnv, nowMs)
@@ -2436,9 +2675,18 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
     const branch = sanitizeOpsText(body?.branch || actor.branch || 'Đà Nẵng', 40);
     const branchCode = formatCanonicalBranchCode(body?.branchCode || branch || actor.branchCode || '');
 
-    const normalizedItems = rawItemsInput.map((raw, idx) => {
+    const baseNormalizedItems = rawItemsInput.map((raw, idx) => {
       const itemId = cleanOpsDocId(raw?.itemId || `${orderCode}_i${idx + 1}`, 96);
       return normalizeItemInput(raw, { orderCode, itemId, supplierLookup, nowIso });
+    });
+    const normalizedItems = await applySupplierVouchersToItemsInTx(tx, env, {
+      orderCode,
+      rawItemsInput,
+      normalizedItems: baseNormalizedItems,
+      actor,
+      dataEnv,
+      nowMs,
+      nowIso
     });
 
     const quickCtvUid = cleanOpsDocId(body?.ctvUid || '', 128);
@@ -2758,6 +3006,12 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       if (snap?.exists && snap.data) supplierLookup.set(sc, snap.data);
     }
 
+    await assertCatalogSuppliersForItemsInTx(env, saToken, fetcher, {
+      body,
+      rawItemsInput,
+      supplierLookup
+    });
+
     const orderCode = requestedCode || (
       orderType === OPS_ORDER_TYPES.BOOKING
         ? await allocateBookingOrderCodeInTx(tx, env, dataEnv, nowMs)
@@ -2774,14 +3028,25 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
     const branch = sanitizeOpsText(header.branch || actor.branch || 'Đà Nẵng', 40);
     const branchCode = formatCanonicalBranchCode(header.branchCode || branch || actor.branchCode || '');
 
-    const normalizedItems = rawItemsInput.map((raw, idx) => {
+    const baseNormalizedItems = rawItemsInput.map((raw, idx) => {
       const itemId = cleanOpsDocId(raw?.itemId || `${orderCode}_i${idx + 1}`, 96);
       const itemInput = { ...(raw && typeof raw === 'object' ? raw : {}), itemStatus: OPS_ITEM_STATUSES.DRAFT_UNSENT };
       return normalizeItemInput(itemInput, { orderCode, itemId, supplierLookup, nowIso });
     });
+    const normalizedItems = await applySupplierVouchersToItemsInTx(tx, env, {
+      orderCode,
+      rawItemsInput,
+      normalizedItems: baseNormalizedItems,
+      actor,
+      dataEnv,
+      nowMs,
+      nowIso
+    });
 
     const servicesSellingTotal = normalizedItems.reduce(
-      (sum, it) => sum + Math.max(0, Math.round(Number(it.sellingAmount) || 0)),
+      (sum, it) => (isGroupCommissionServiceType(it.serviceType)
+        ? sum
+        : sum + Math.max(0, Math.round(Number(it.sellingAmount) || 0))),
       0
     );
     const discountAmount = Math.round(Number(header.discountAmount ?? 0) || 0);
@@ -3160,11 +3425,29 @@ async function handleUpsertItem(env, saToken, actor, body, fetcher, corsHeaders)
     }
 
     const prevItem = existingIdx >= 0 ? items[existingIdx] : null;
-    const normalized = normalizeItemInput(rawItem, {
+    const prevItemsById = new Map(prevItem ? [[itemId, prevItem]] : []);
+    await assertCatalogSuppliersForItemsInTx(env, saToken, fetcher, {
+      body,
+      rawItemsInput: [{ ...rawItem, itemId }],
+      prevItemsById,
+      supplierLookup
+    });
+
+    const baseNormalized = normalizeItemInput(rawItem, {
       orderCode,
       itemId,
       existing: prevItem,
       supplierLookup,
+      nowIso
+    });
+    const [normalized] = await applySupplierVouchersToItemsInTx(tx, env, {
+      orderCode,
+      rawItemsInput: [rawItem],
+      normalizedItems: [baseNormalized],
+      prevItemsById,
+      actor,
+      dataEnv: cur.dataEnv === 'live' ? 'live' : 'pilot',
+      nowMs: Date.now(),
       nowIso
     });
 
@@ -4818,6 +5101,26 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
       computedOrder.ctvVoucherStatus = 'PENDING_REFUND_REVIEW';
     }
 
+    // v6.11.9 ([6.2]): Atomically transition attached Supplier Vouchers on cancelled items
+    // to CANCELLED_PENDING_REFUND_REVIEW ("Đơn đã hủy – Chờ kiểm tra hoàn kho") — NEVER auto-restore to AVAILABLE!
+    const cancelledItemsForSupplierVouchers = nextItems.filter((it) => (
+      it
+      && it.itemStatus === OPS_ITEM_STATUSES.CANCELLED
+      && (requestedItemIds.length === 0 || targetIdSet.has(it.itemId))
+    ));
+    const supplierVoucherCancelTransition = await transitionSupplierVouchersOnOrderCancelInTx(tx, env, {
+      orderCode,
+      cancelledItems: cancelledItemsForSupplierVouchers,
+      actor,
+      reason: reason || refundNote || '',
+      nowIso
+    });
+    if (supplierVoucherCancelTransition?.hasSupplierVouchers) {
+      computedOrder.supplierVoucherRefundReviewStatus = supplierVoucherCancelTransition.status;
+      computedOrder.supplierVoucherRefundReviewLabel = supplierVoucherCancelTransition.statusLabel;
+      computedOrder.supplierVoucherCancelledKeys = supplierVoucherCancelTransition.transitionedKeys;
+    }
+
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: false });
 
     const autoDiffComment = await appendAutoDiffCommentInTx(tx, env, {
@@ -4883,6 +5186,8 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
         orderStatus: finalOrder.status,
         voucherRefundReviewStatus: finalOrder.voucherRefundReviewStatus || '',
         voucherRefundTransitioned: Boolean(voucherRefundTransition?.transitioned),
+        supplierVoucherRefundReviewStatus: finalOrder.supplierVoucherRefundReviewStatus || '',
+        supplierVoucherCancelledKeys: supplierVoucherCancelTransition?.transitionedKeys || [],
         autoDiffCommentId: autoDiffComment?.commentId || ''
       }
     });
@@ -4893,6 +5198,7 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
       refundTask,
       inventoryReleaseMeta,
       voucherRefundTransition,
+      supplierVoucherCancelTransition,
       autoDiffComment
     };
   }, { fetcher });
@@ -9406,9 +9712,10 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {
     const status = Number(err?.status) || 500;
+    const payloadExtra = err?.payload && typeof err.payload === 'object' ? err.payload : {};
     const extra = err?.extra && typeof err.extra === 'object' ? err.extra : {};
     return jsonResponse(
-      { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR', ...extra },
+      { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR', ...payloadExtra, ...extra },
       status >= 400 && status < 600 ? status : 500,
       corsHeaders
     );
