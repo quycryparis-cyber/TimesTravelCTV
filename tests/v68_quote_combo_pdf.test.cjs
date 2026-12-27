@@ -536,10 +536,9 @@ test('v6.8 INV-7 [5/6]: ComboQuoteView 1-screen — 6 presets (data-combo-add-se
     const otherPresetBtn = presetMenu.querySelector('[data-combo-preset="other"]');
     assert.equal(otherPresetBtn.getAttribute('data-combo-add-service'), '1');
 
-    // 4. Enable Flight via preset -> flight itinerary is shown ONLY now, NOT required for copying!
+    // 4. Enable Flight via preset -> flight itinerary is shown ONLY now, NOT required for copying! (T28-M03 compact flight row)
     presetMenu.querySelector('[data-combo-preset="flight"]').onclick();
     assert.ok(host.querySelector('[data-combo-flight-triptype="1"]'));
-    assert.ok(host.querySelector('[data-combo-flight-out-nextday="1"]'));
 
     // Adult fare blank -> "Chưa nhập" badge visible AND copy button locked!
     const flightMissingBadge = host.querySelector('[data-combo-missing-badge="flight_adult"]');

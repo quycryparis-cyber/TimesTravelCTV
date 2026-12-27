@@ -365,15 +365,15 @@ test('v6.8.9 [TC03] #14 & #16 Multi-room selection from Tra kỳ nghỉ -> Combo
     const allocWarn = host.querySelector('[data-combo-room-allocation-warning="1"]');
     assert.ok(allocWarn && !allocWarn.hidden, 'Must show room allocation mismatch warning when sum(2) != searchedRoomsCount(3)');
 
-    // Superseded by T27-M05: 4 compact buttons on Desktop Panel right + Gửi link / Hỏi Sales consolidated in Xem trước báo giá (still NO "Thêm" drawer)
+    // Superseded by T28-M03 (IMG_06/IMG_07): 2 clean actions ['Xem trước', 'Chốt & gửi Sales'] with Copy/Share/Ask Sales consolidated inside preview modal (still NO "Thêm" drawer)
     const actionsRow = host.querySelector('[data-combo-actions-row="1"]');
     assert.ok(actionsRow, 'Must render [data-combo-actions-row="1"]');
     assert.equal(host.querySelector('[data-combo-more-toggle="1"]'), null, 'Must remove "Thêm" toggle completely');
     assert.equal(host.querySelector('[data-combo-more-menu="1"]'), null, 'Must remove expandable drawer completely');
     const btns = Array.from(actionsRow.querySelectorAll('button')).map((b) => b.textContent.trim());
-    assert.deepEqual(btns, ['Xem trước báo giá', 'Sao chép báo giá', 'Lưu báo giá', 'Chốt & gửi Sales']);
-    assert.ok(host.querySelector('[data-combo-preview-modal="1"] [data-combo-share-link="1"]'), 'Gửi link báo giá consolidated inside Xem trước báo giá');
-    assert.ok(host.querySelector('[data-combo-preview-modal="1"] [data-combo-ask-sales="1"]'), 'Hỏi Sales consolidated inside Xem trước báo giá');
+    assert.deepEqual(btns, ['Xem trước', 'Chốt & gửi Sales']);
+    assert.ok(host.querySelector('[data-combo-preview-modal="1"] [data-combo-share-link="1"]'), 'Gửi link báo giá consolidated inside Xem trước');
+    assert.ok(host.querySelector('[data-combo-preview-modal="1"] [data-combo-ask-sales="1"]'), 'Hỏi Sales consolidated inside Xem trước');
 
     view.destroy();
   } finally {
