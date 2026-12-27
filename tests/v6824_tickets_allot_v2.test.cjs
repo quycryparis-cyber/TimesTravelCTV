@@ -236,7 +236,7 @@ test('v6.8.24 Mục #23 [3/7]: AllotmentEngine buildAllotmentCardsV2 separates f
       hotelName: 'Marriott Non Nước 5*',
       roomType: 'Deluxe Ocean',
       occasionType: 'weekday',
-      occasionLabel: '',
+      occasionLabel: 'Ngày thường',
       checkIn: '2026-12-20',
       checkOut: '2026-12-25',
       ctvVisible: true,
@@ -272,6 +272,17 @@ test('v6.8.24 Mục #23 [3/7]: AllotmentEngine buildAllotmentCardsV2 separates f
       ]
     },
     {
+      fundId: 'f-mnn-unlabeled',
+      hotelId: 'mnn',
+      hotelName: 'Marriott Non Nước 5*',
+      roomType: 'Suite Ocean',
+      occasionLabel: '',
+      ctvVisible: true,
+      nights: [
+        { date: '2027-02-10', roomType: 'Suite Ocean', available: 2, status: 'AVAILABLE', ctvPriceVnd: 5100000 }
+      ]
+    },
+    {
       fundId: 'f-hidden-draft',
       hotelId: 'shilla',
       hotelName: 'Shilla Monogram',
@@ -281,13 +292,17 @@ test('v6.8.24 Mục #23 [3/7]: AllotmentEngine buildAllotmentCardsV2 separates f
     }
   ];
 
-  // Occasion filter options include 'Tất cả', 'Ngày thường', and source 'Tết Dương lịch'
+  // Occasion filter options include 'Tất cả', 'Ngày thường', source 'Tết Dương lịch', and 'Khác' for missing occasionLabel
   const occOpts = extractAllotmentOccasions(sampleFunds, { isStaff: false });
-  assert.deepEqual(occOpts.map((o) => o.label), ['Tất cả', 'Ngày thường', 'Tết Dương lịch']);
+  assert.deepEqual(occOpts.map((o) => o.label), ['Tất cả', 'Ngày thường', 'Tết Dương lịch', 'Khác']);
 
-  // CTV view: default 'all' keeps both Marriott funds as 2 SEPARATE cards, hides unpublished draft
+  // CTV view: default 'all' keeps Marriott funds as SEPARATE cards by (hotelId+fundId), hides unpublished draft
   const ctvCards = buildAllotmentCardsV2(sampleFunds, { isStaff: false, filterOccasion: 'all' });
-  assert.equal(ctvCards.length, 2, 'Same hotel with 2 funds/occasions must stay as 2 separate cards');
+  assert.equal(ctvCards.length, 3, 'Same hotel with 3 distinct fundIds must stay as 3 separate cards');
+
+  const unlabeled = ctvCards.find((c) => c.fundId === 'f-mnn-unlabeled');
+  assert.equal(unlabeled.occasionLabel, 'Khác', 'Missing occasionLabel must map to Khác (NEVER default to Ngày thường)');
+  assert.equal(unlabeled.occasionType, 'other');
 
   const wk = ctvCards.find((c) => c.fundId === 'f-mnn-weekday');
   assert.equal(wk.occasionLabel, 'Ngày thường');
@@ -315,7 +330,7 @@ test('v6.8.24 Mục #23 [3/7]: AllotmentEngine buildAllotmentCardsV2 separates f
 
   // Staff view sees unpublished fund + full operational metrics + internalNote
   const staffCards = buildAllotmentCardsV2(sampleFunds, { isStaff: true, filterOccasion: 'all' });
-  assert.equal(staffCards.length, 3);
+  assert.equal(staffCards.length, 4);
   const staffWk = staffCards.find((c) => c.fundId === 'f-mnn-weekday');
   assert.equal(staffWk.totalQuota, 20);
   assert.equal(staffWk.sold, 10);
@@ -345,13 +360,12 @@ test('v6.8.24 Mục #23 [4/7]: BenchmarkHub Allotment V2 hides "Xem quỹ" for C
       held: 1,
       netPrice: 2500000,
       nights: [
-        // Updated per The 19 (#14): CTV Allotment only displays verified AVAILABLE (> 0) nights;
-        // 5 AVAILABLE nights preserve the >3-nights collapse/expand test while #14 filtering is tested in v6828_hub_allotment.test.cjs.
-        { date: '2026-12-26', roomType: 'Deluxe Ocean', available: 4, status: 'AVAILABLE', ctvPriceVnd: 3200000 },
-        { date: '2026-12-27', roomType: 'Deluxe Ocean', available: 2, status: 'AVAILABLE', ctvPriceVnd: 3200000 },
-        { date: '2026-12-28', roomType: 'Deluxe Ocean', available: 1, status: 'AVAILABLE', ctvPriceVnd: 3200000 },
-        { date: '2026-12-29', roomType: 'Deluxe Ocean', available: 6, status: 'AVAILABLE', ctvPriceVnd: 3200000 },
-        { date: '2026-12-30', roomType: 'Deluxe Ocean', available: 3, status: 'AVAILABLE', ctvPriceVnd: 3200000 }
+        // Updated per The 19 (#14) & future-proofed beyond 2026-12-27: 5 AVAILABLE nights preserve the >3-nights collapse/expand test.
+        { date: '2027-12-26', roomType: 'Deluxe Ocean', available: 4, status: 'AVAILABLE', ctvPriceVnd: 3200000 },
+        { date: '2027-12-27', roomType: 'Deluxe Ocean', available: 2, status: 'AVAILABLE', ctvPriceVnd: 3200000 },
+        { date: '2027-12-28', roomType: 'Deluxe Ocean', available: 1, status: 'AVAILABLE', ctvPriceVnd: 3200000 },
+        { date: '2027-12-29', roomType: 'Deluxe Ocean', available: 6, status: 'AVAILABLE', ctvPriceVnd: 3200000 },
+        { date: '2027-12-30', roomType: 'Deluxe Ocean', available: 3, status: 'AVAILABLE', ctvPriceVnd: 3200000 }
       ]
     }
   ];

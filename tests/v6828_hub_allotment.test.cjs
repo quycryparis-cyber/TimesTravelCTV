@@ -117,14 +117,16 @@ test('v6.8.28 W1B [1/6]: catalog-edge type=allotment_v2 enforces >0 filter for C
     if (s.includes('oauth2.googleapis.com/token')) {
       return new Response(JSON.stringify({ access_token: 'mock-sa-token', expires_in: 3600 }), { status: 200 });
     }
-    fsCalls += 1;
     if (s.includes('portal_public/allotment_sync_status')) {
+      fsCalls += 1;
       return new Response(JSON.stringify(makeFsDoc('sync', { ok: true, lastSuccessAt: '2027-06-01T08:00:00Z', fundCount: 3 })), { status: 200 });
     }
     if (s.includes('portal_allotment_visibility')) {
+      fsCalls += 1;
       return new Response(JSON.stringify({ documents: visDocs }), { status: 200 });
     }
     if (s.includes('portal_allotment_ctv') || s.includes('portal_allotment_staff')) {
+      fsCalls += 1;
       const docs = rawFundList.map((f) => makeFsDoc(`col/${f.fundId}`, { fundId: f.fundId, json: JSON.stringify(f), internalNote: f.internalNote || '' }));
       return new Response(JSON.stringify({ documents: docs }), { status: 200 });
     }
@@ -134,7 +136,8 @@ test('v6.8.28 W1B [1/6]: catalog-edge type=allotment_v2 enforces >0 filter for C
   const ctvCookie = await makeSignedEdgeCookie(env, { uid: 'ctv-1', group: 'ctv' });
   const staffCookie = await makeSignedEdgeCookie(env, { uid: 'sales-1', group: 'sales' });
 
-  // 1. CTV base fetch: removes f_zero (0 rooms), f_hidden (unpublished), Pool Villa (0 rooms), and 2027-06-12 (NEED_SALES_CHECK)
+  // 1. CTV base fetch: removes f_zero (0 rooms), f_hidden (unpublished), Pool Villa (0 rooms);
+  //    keeps verified AVAILABLE nights directSellable=true AND marks NEED_SALES_CHECK night inquiryOnly=true (The 28 #7)
   const ctvResp = await catalogEdge.onRequestGet({
     request: new Request('https://ctv.timestravel.vn/api/catalog-edge?type=allotment_v2', { headers: { Cookie: ctvCookie } }),
     env,
@@ -143,11 +146,18 @@ test('v6.8.28 W1B [1/6]: catalog-edge type=allotment_v2 enforces >0 filter for C
   assert.equal(ctvResp.status, 200);
   const ctvJson = await ctvResp.json();
   assert.equal(ctvJson.roleScope, 'ctv');
-  assert.equal(ctvJson.funds.length, 1, 'CTV must only receive hotels/funds with sellable rooms > 0');
+  assert.equal(ctvJson.funds.length, 1, 'CTV must hide 0-room and unpublished funds');
   assert.equal(ctvJson.funds[0].fundId, 'f_mixed');
+  assert.equal(ctvJson.funds[0].occasionLabel, 'Khác', 'Unlabeled fund must map to Khác (NEVER Ngày thường)');
   assert.deepEqual(ctvJson.funds[0].roomTypes, ['Deluxe Ocean']);
-  assert.equal(ctvJson.funds[0].nights.length, 2);
-  assert.ok(ctvJson.funds[0].nights.every((n) => n.status === 'AVAILABLE' && n.available > 0));
+  assert.equal(ctvJson.funds[0].nights.length, 3);
+  const directNights = ctvJson.funds[0].nights.filter((n) => n.directSellable === true);
+  const inquiryNights = ctvJson.funds[0].nights.filter((n) => n.inquiryOnly === true);
+  assert.equal(directNights.length, 2);
+  assert.ok(directNights.every((n) => n.status === 'AVAILABLE' && n.available > 0));
+  assert.equal(inquiryNights.length, 1);
+  assert.equal(inquiryNights[0].date, '2027-06-12');
+  assert.equal(inquiryNights[0].status, 'NEED_SALES_CHECK');
 
   // 2. CTV stay-range query with roomsNeeded=3 (2027-06-11 only has 2 rooms -> filtered out with 0 extra Firestore reads!)
   const beforeRangeCalls = fsCalls;
@@ -213,13 +223,19 @@ test('v6.8.28 W1B [2/6]: catalog-edge type=index returns compact effectiveRateWi
     if (s.includes('oauth2.googleapis.com/token')) {
       return new Response(JSON.stringify({ access_token: 'mock-sa-token', expires_in: 3600 }), { status: 200 });
     }
-    fsGetCount += 1;
-    return new Response(JSON.stringify(makeFsDoc('meta/index', {
-      revision: 'rev-6828',
-      indexHash: 'hash-6828',
-      schemaVersion: 6,
-      itemsJson: JSON.stringify(rawItems)
-    })), { status: 200 });
+    if (s.includes('meta/index')) {
+      fsGetCount += 1;
+      return new Response(JSON.stringify(makeFsDoc('meta/index', {
+        revision: 'rev-6828',
+        indexHash: 'hash-6828',
+        schemaVersion: 6,
+        itemsJson: JSON.stringify(rawItems)
+      })), { status: 200 });
+    }
+    if (s.includes('meta/media_thumbs') || s.includes('portal_public/stamp') || s.includes('meta/stamp')) {
+      return new Response('{}', { status: 404 });
+    }
+    return new Response('{}', { status: 404 });
   };
 
   const ctvCookie = await makeSignedEdgeCookie(env, { uid: 'ctv-2', group: 'ctv' });
@@ -389,26 +405,37 @@ test('v6.8.28 W1B [4/6]: BenchmarkHub Allotment CTV shows "Đang tải..." while
   });
   await new Promise((r) => setTimeout(r, 30));
 
-  // Sold-out hotel and 0-room night are completely hidden for CTV
+  // Sold-out hotel and 0-room night are completely hidden for CTV; NO pre-date-selection stay bar on CTV view (The 28 #7)
+  assert.equal(host.querySelector('[data-tt-allot-stay-bar="1"]'), null, 'CTV view must NOT show pre-date-selection stay bar');
+  assert.ok(host.querySelector('[data-tt-allot-occasion-bar="1"]'), 'CTV view must immediately show real occasion chips');
+  assert.ok(host.querySelector('[data-tt-allot-occ="other"]'), 'Unlabeled fund must create Khác occasion chip');
   assert.ok(host.querySelector('[data-tt-allot-fund="f-open"]'));
   assert.equal(host.querySelector('[data-tt-allot-fund="f-soldout"]'), null);
   assert.equal(host.querySelector('[data-tt-allot-nights="f-open"]').querySelectorAll('.tt-allotv2-night-row').length, 1);
 
-  // Filter stay range covering 2027-07-01 -> 2027-07-03 (missing 07-02) -> polite empty message + button to Hotels tab
-  const inFrom = host.querySelector('[data-tt-allot-checkin="1"]');
-  const inTo = host.querySelector('[data-tt-allot-checkout="1"]');
-  inFrom.value = '2027-07-01';
-  inFrom.dispatchEvent(new dom.win.Event('change', { bubbles: true }));
-  inTo.value = '2027-07-03';
-  inTo.dispatchEvent(new dom.win.Event('change', { bubbles: true }));
+  // Empty state (when no funds available for CTV) -> polite empty message + Tra giá Khách sạn CTA
+  const hostEmpty = dom.doc.createElement('div');
+  dom.doc.body.appendChild(hostEmpty);
+  const hubEmpty = createBenchmarkHub(hostEmpty, {
+    canViewPilotAllotment: () => false,
+    getCatalog: () => ({
+      fetchAllotmentFundsV2: async () => ({ roleScope: 'ctv', syncStatus: { ok: true }, funds: [] })
+    })
+  });
+  hubEmpty.setData({
+    hotels: [{ id: 'h1', hotelName: 'Bliss Hội An', province: 'Quảng Nam', minPrice: 2100000 }],
+    siteContent: { design: { heroEnabled: false }, deals: [], inventory: [], landtours: [], tickets: [], incentives: {} }
+  });
+  hubEmpty.setTab('inventory');
+  await new Promise((r) => setTimeout(r, 30));
 
-  const emptyBox = host.querySelector('[data-tt-allot-empty="1"]');
+  const emptyBox = hostEmpty.querySelector('[data-tt-allot-empty="1"]');
   assert.ok(emptyBox);
   assert.match(emptyBox.textContent, /Hiện chưa có quỹ phòng giữ chỗ phù hợp trong khoảng ngày bạn chọn/);
   const gotoHotels = emptyBox.querySelector('[data-tt-allot-goto-hotels="1"]');
   assert.ok(gotoHotels);
   gotoHotels.click();
-  assert.ok(host.querySelector('[data-tt-hotel-card="h1"]'), 'Clicking Tra giá Khách sạn must switch back to Hotels catalog');
+  assert.ok(hostEmpty.querySelector('[data-tt-hotel-card="h1"]'), 'Clicking Tra giá Khách sạn must switch back to Hotels catalog');
 });
 
 test('v6.8.28 W1B [5/6]: Ticket Preview always exposes dedicated Ngày sử dụng vé input & fills date, destination, lines, total, ID CTV/BG without TIMESBK', async (t) => {
