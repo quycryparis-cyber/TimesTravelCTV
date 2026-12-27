@@ -17,6 +17,7 @@ import { normalizeMediaUrl } from '../FirestoreCatalog.js';
 import { formatVndDot, MARKUP_PRESETS_TICKET, mountCurrencyMarkupInput } from '../utils/CurrencyMarkupInput.js';
 import { buildCanonicalProductUrl } from '../utils/ProductShareLinks.js';
 import { normalizeSheetMirrorPayload, renderMirrorTextBlock } from '../utils/sheetMirrorRenderer.js';
+import { foldViName, normalizeDirectoryStaffList } from '../utils/StaffDirectoryRules.js';
 import {
   getTodayIsoVn,
   evaluateTicketRowAvailability,
@@ -36,20 +37,20 @@ import { addServiceToSharedCart, resolveServiceCartScopeKey } from './ServiceCar
 export const TICKET_CHIP_GROUPS = Object.freeze(['', 'Sa Pa', 'Sun World', 'VinWonders']);
 export const TICKET_V25_EMPTY_NOTE_LABEL = 'Không có ghi chú riêng';
 export const TICKET_V25_EXPIRED_LABEL = 'Hết hiệu lực — Không bán giá cũ';
-export const TICKET_V25_EXPIRED_TOGGLE_LABEL = 'Hiện vé hết hạn để cập nhật giá';
+export const TICKET_V25_EXPIRED_TOGGLE_LABEL = 'Hiện vé hết hạn';
 
-const NON_INTERNAL_ROLES = new Set([
-  'ctv', 'ctv_pilot', 'pilot_ctv', 'accountant', 'ke_toan', 'ketoan', 'viewer', 'guest', 'customer', 'client'
+const EXPIRED_TICKET_BLOCKED_ROLES = new Set([
+  'ctv', 'ctv_pilot', 'pilot_ctv', 'quick', 'general', 'partner',
+  'sales', 'sales_staff', 'sales_executive', 'sales_pilot', 'telesales',
+  'accountant', 'accountant_tax', 'accountant_payment', 'ke_toan', 'ketoan',
+  'ops', 'ops_staff', 'operator', 'tour_operator', 'dieu_hanh', 'dieuhanh', 'op',
+  'readonly', 'read_only', 'readonly_pilot', 'viewer', 'guest', 'customer', 'client'
 ]);
-const INTERNAL_STAFF_ROLES = new Set([
+const EXPIRED_TICKET_ALLOWED_ROLES = new Set([
   'founder', 'admin', 'superadmin', 'super_admin',
-  'product', 'product_staff', 'ops_product',
-  'sales', 'sales_staff', 'manager', 'director', 'ops', 'ops_staff', 'staff', 'internal'
+  'manager', 'agm', 'director',
+  'product', 'product_staff', 'ops_product'
 ]);
-
-const TICKET_CONTACT_NAME = 'Mr. Phùng Đức Toàn';
-const TICKET_CONTACT_PHONE_DISPLAY = '0348.191.188';
-const TICKET_CONTACT_PHONE_RAW = '0348191188';
 
 function readSessionPilotPersona() {
   try {
@@ -59,15 +60,131 @@ function readSessionPilotPersona() {
   }
 }
 
+function formatCompactMarkupChipLabel(val) {
+  const n = Math.max(0, Number(val || 0));
+  if (n <= 0) return '0đ';
+  if (n % 1000 === 0) return `+${Math.round(n / 1000)}k`;
+  return `+${formatVndDot(n)}`;
+}
+
+function createCalendarSvg(doc) {
+  if (!doc || typeof doc.createElementNS !== 'function') return null;
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '15');
+  svg.setAttribute('height', '15');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  svg.setAttribute('class', 'tt-tkv25-cal-ico');
+  svg.setAttribute('data-tt-tkv25-cal-svg', '1');
+  const rect = doc.createElementNS(ns, 'rect');
+  rect.setAttribute('x', '2');
+  rect.setAttribute('y', '3.5');
+  rect.setAttribute('width', '12');
+  rect.setAttribute('height', '10.5');
+  rect.setAttribute('rx', '2');
+  rect.setAttribute('fill', 'none');
+  rect.setAttribute('stroke', 'currentColor');
+  rect.setAttribute('stroke-width', '1.4');
+  const lines = doc.createElementNS(ns, 'path');
+  lines.setAttribute('d', 'M5.2 2v2.6M10.8 2v2.6M2 6.8h12');
+  lines.setAttribute('fill', 'none');
+  lines.setAttribute('stroke', 'currentColor');
+  lines.setAttribute('stroke-width', '1.4');
+  lines.setAttribute('stroke-linecap', 'round');
+  svg.append(rect, lines);
+  return svg;
+}
+
 /**
- * T27-M03 [3.1 B]: Strict fail-closed role gate for read-only expired tickets toggle.
- * - Returns false for ctv, ctv_pilot, accountant, viewer, guest (including impersonated pilotPersona).
- * - Returns true only for verified internal staff (founder, admin, superadmin, product, sales, manager, ops)
- *   or canWriteContent() === true when NOT impersonated as a non-internal persona.
+ * T28-M02 [2.2]: Dynamically resolves the verified active Ticket specialist contact
+ * strictly from normalized Staff Directory contacts (ZERO hardcoded fallback names/phones).
+ * Returns null if no verified active contact exists in the directory.
  */
-export function canViewExpiredTicketsInternal(ctxOrOpts = {}) {
-  const src = ctxOrOpts && typeof ctxOrOpts === 'object' ? ctxOrOpts : {};
+export function resolveDynamicTicketContact(directoryOrContacts = null) {
+  if (!directoryOrContacts) return null;
+  const isDirObj = !Array.isArray(directoryOrContacts) && typeof directoryOrContacts === 'object';
+  const rawStaff = Array.isArray(directoryOrContacts)
+    ? directoryOrContacts
+    : (Array.isArray(directoryOrContacts.staff)
+      ? directoryOrContacts.staff
+      : (Array.isArray(directoryOrContacts.contacts) ? directoryOrContacts.contacts : []));
+  if (!rawStaff.length) return null;
+
+  const activeStaff = normalizeDirectoryStaffList(rawStaff, {
+    includeInactive: false,
+    ensureVerifiedActiveStaff: false
+  });
+  if (!activeStaff.length) return null;
+
+  const isTicketSpecialist = (s) => {
+    if (!s || typeof s !== 'object') return false;
+    if (s.isTicketContact === true || s.ticketLead === true) return true;
+    const probe = foldViName([
+      s.roleDisplay,
+      s.role,
+      s.department,
+      s.specialty,
+      s.responsibilities,
+      s.note,
+      Array.isArray(s.tags) ? s.tags.join(' ') : s.tags
+    ].filter(Boolean).join(' '));
+    return /\b(?:ve vui choi|cap treo|khu vui choi|ticket park|ticket contact|phu trach ve)\b/.test(probe);
+  };
+
+  let picked = activeStaff.find(isTicketSpecialist) || null;
+
+  if (!picked && isDirObj && Array.isArray(directoryOrContacts.quickDesk)) {
+    const deskHit = directoryOrContacts.quickDesk.find((d) => {
+      if (!d || typeof d !== 'object') return false;
+      const lbl = foldViName(d.label || d.title || '');
+      return /\b(?:cap treo|ve vui choi|fansipan|ba na|vinwonders|khu vui choi)\b/.test(lbl);
+    });
+    if (deskHit) {
+      const deskNameKey = foldViName(String(deskHit.contact || deskHit.name || '').replace(/^(?:mr|ms|mrs|anh|chi)\.?\s+/i, ''));
+      const deskDigits = String(deskHit.phone || '').replace(/\D/g, '');
+      picked = activeStaff.find((s) => (
+        (deskNameKey && (s.nameKey === deskNameKey || s.nameKey.includes(deskNameKey) || deskNameKey.includes(s.nameKey)))
+        || (deskDigits && s.phoneRaw && s.phoneRaw === deskDigits)
+      )) || null;
+    }
+  }
+
+  if (!picked) {
+    picked = activeStaff.find((s) => String(s.staffId || '').toUpperCase() === 'NV004') || null;
+  }
+  if (!picked || !picked.name) return null;
+
+  return {
+    staffId: picked.staffId || '',
+    name: picked.name,
+    role: picked.roleDisplay || picked.role || '',
+    phone: picked.phone || '',
+    phoneRaw: picked.phoneRaw || '',
+    telHref: picked.telHref || '',
+    zaloUrl: picked.zaloUrl || '',
+    email: picked.email || '',
+    canCall: Boolean(picked.canCall && picked.telHref),
+    canZalo: Boolean(picked.canZalo && picked.zaloUrl)
+  };
+}
+
+/**
+ * T28-M02: Strict fail-closed RBAC gate for internal expired tickets inspection.
+ * - Returns true ONLY for Founder / Admin / Manager (manager, agm, director) / Product (product, product_staff, ops_product).
+ * - Returns false HARD for CTV, Sales, Accountant, Operations/Operator, ReadOnly/Viewer/Guest, and impersonated non-allowed personas.
+ */
+export function canViewExpiredTicketsInternal(actor = {}) {
+  if (typeof actor === 'string') {
+    const r = actor.trim().toLowerCase();
+    if (!r || EXPIRED_TICKET_BLOCKED_ROLES.has(r)) return false;
+    return EXPIRED_TICKET_ALLOWED_ROLES.has(r);
+  }
+  const src = actor && typeof actor === 'object' ? actor : {};
   const opts = src.opts && typeof src.opts === 'object' ? src.opts : src;
+
+  if (src.readOnly === true || opts.readOnly === true || src.ok === false) return false;
 
   const explicitPersona = src.pilotPersona !== undefined
     ? src.pilotPersona
@@ -75,11 +192,13 @@ export function canViewExpiredTicketsInternal(ctxOrOpts = {}) {
       ? opts.pilotPersona
       : (typeof opts.getPilotPersona === 'function'
         ? opts.getPilotPersona()
-        : (typeof src.getPilotPersona === 'function' ? src.getPilotPersona() : '')));
+        : (typeof src.getPilotPersona === 'function'
+          ? src.getPilotPersona()
+          : (src.user?.pilotPersona || ''))));
   const persona = String(explicitPersona || readSessionPilotPersona() || '').trim().toLowerCase();
   if (persona) {
-    if (NON_INTERNAL_ROLES.has(persona)) return false;
-    return INTERNAL_STAFF_ROLES.has(persona);
+    if (EXPIRED_TICKET_BLOCKED_ROLES.has(persona)) return false;
+    return EXPIRED_TICKET_ALLOWED_ROLES.has(persona);
   }
 
   const user = src.user
@@ -87,18 +206,41 @@ export function canViewExpiredTicketsInternal(ctxOrOpts = {}) {
     || opts.user
     || (typeof src.getEffectiveUser === 'function' ? src.getEffectiveUser() : null)
     || null;
-  const userRole = String(user?.staffRole || user?.role || user?.userRole || user?.persona || '').trim().toLowerCase();
-  if (userRole && NON_INTERNAL_ROLES.has(userRole)) return false;
-  if (user && (user.isSuperAdmin === true || user.isAdmin === true || user.isStaff === true)) return true;
-  if (userRole && INTERNAL_STAFF_ROLES.has(userRole)) return true;
 
-  const isStaffFlag = typeof opts.isStaff === 'function' ? Boolean(opts.isStaff()) : opts.isStaff === true;
-  if (isStaffFlag) return true;
+  if (user?.readOnly === true) return false;
 
-  const canWrite = typeof src.canWriteContent === 'function'
-    ? Boolean(src.canWriteContent())
-    : (typeof opts.canWriteContent === 'function' ? Boolean(opts.canWriteContent()) : opts.canWriteContent === true);
-  if (canWrite) return true;
+  const roleCandidates = [
+    src.staffRole,
+    src.role,
+    src.group,
+    opts.staffRole,
+    opts.role,
+    opts.group,
+    user?.staffRole,
+    user?.role,
+    user?.userRole,
+    user?.group,
+    user?.persona
+  ].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean);
+
+  if (roleCandidates.some((r) => EXPIRED_TICKET_BLOCKED_ROLES.has(r))) return false;
+  if (roleCandidates.some((r) => EXPIRED_TICKET_ALLOWED_ROLES.has(r))) return true;
+
+  if (
+    src.isSuperAdmin === true
+    || src.isAdmin === true
+    || user?.isSuperAdmin === true
+    || user?.isAdmin === true
+  ) {
+    return true;
+  }
+
+  if (roleCandidates.length === 0) {
+    const canWrite = typeof src.canWriteContent === 'function'
+      ? Boolean(src.canWriteContent())
+      : (typeof opts.canWriteContent === 'function' ? Boolean(opts.canWriteContent()) : opts.canWriteContent === true);
+    if (canWrite) return true;
+  }
 
   return false;
 }
@@ -219,34 +361,51 @@ export function renderTicketsViewV25(rightPane, ctx) {
   }
   overviewChrome.append(head, makeDynAnchor('tickets:top'));
 
-  // 2. Compact 1-row Contact Bar (Mobile: Name+Phone left, Zalo/Gọi right; Desktop: 1 inline row)
-  const contactBar = tagSlot(el('div', undefined, 'tt-desk-callout tt-tkv25-contact-bar'), 'callout-bar');
-  contactBar.setAttribute('data-tt-tkv25-contact-bar', '1');
-  const contactInfo = tagSlot(el('div', undefined, 'tt-desk-callout-text tt-tkv25-contact-info'), 'callout-text');
-  contactInfo.append(
-    el('span', 'Đặt vé nhanh · ', 'tt-tkv25-contact-prefix'),
-    el('strong', TICKET_CONTACT_NAME, 'tt-tkv25-contact-name'),
-    el('span', ' – ', 'tt-tkv25-contact-sep'),
-    el('span', TICKET_CONTACT_PHONE_DISPLAY, 'tt-tkv25-contact-phone')
-  );
-  const contactActs = el('div', undefined, 'tt-tkv25-contact-acts');
-  const zaloLink = tagSlot(el('a', undefined, 'action p4primary tt-tkv25-contact-btn tt-tkv25-zalo-btn'), 'callout-zalo');
-  zaloLink.href = `https://zalo.me/${TICKET_CONTACT_PHONE_RAW}`;
-  zaloLink.target = '_blank';
-  zaloLink.rel = 'noopener';
-  zaloLink.append(
-    el('span', 'Chat ', 'tt-tkv25-desk-only'),
-    el('span', 'Zalo')
-  );
-  const callLink = tagSlot(el('a', undefined, 'action soft tt-tkv25-contact-btn tt-tkv25-call-btn'), 'callout-phone');
-  callLink.href = `tel:${TICKET_CONTACT_PHONE_RAW}`;
-  callLink.append(
-    el('span', 'Gọi'),
-    el('span', ' điện', 'tt-tkv25-desk-only')
-  );
-  contactActs.append(zaloLink, callLink);
-  contactBar.append(contactInfo, contactActs);
-  overviewChrome.append(contactBar, makeDynAnchor('tickets:after-callout'));
+  // 2. [2.2] Dynamic 1-row Contact Bar read from Staff Directory via StaffDirectoryRules (0 hardcoded names/phones)
+  const directorySource = ctx.directory
+    || ctx.directoryContacts
+    || ctx.contacts
+    || state?.siteContent?.directory
+    || state?.siteContent?.companyDirectory
+    || opts.directory
+    || opts.companyDirectory
+    || opts.directoryContacts
+    || opts.contacts
+    || null;
+  const dynamicTicketContact = resolveDynamicTicketContact(directorySource);
+  if (dynamicTicketContact) {
+    const contactBar = tagSlot(el('div', undefined, 'tt-desk-callout tt-tkv25-contact-bar'), 'callout-bar');
+    contactBar.setAttribute('data-tt-tkv25-contact-bar', '1');
+    contactBar.setAttribute('data-tt-tkv25-contact-dynamic', '1');
+    const contactInfo = tagSlot(el('div', undefined, 'tt-desk-callout-text tt-tkv25-contact-info'), 'callout-text');
+    contactInfo.append(el('strong', dynamicTicketContact.name, 'tt-tkv25-contact-name'));
+    if (dynamicTicketContact.phone) {
+      contactInfo.append(
+        el('span', ' · ', 'tt-tkv25-contact-sep'),
+        el('span', dynamicTicketContact.phone, 'tt-tkv25-contact-phone')
+      );
+    }
+    const contactActs = el('div', undefined, 'tt-tkv25-contact-acts');
+    if (dynamicTicketContact.canZalo && dynamicTicketContact.zaloUrl) {
+      const zaloLink = tagSlot(el('a', 'Zalo', 'action p4primary tt-tkv25-contact-btn tt-tkv25-zalo-btn'), 'callout-zalo');
+      zaloLink.href = dynamicTicketContact.zaloUrl;
+      zaloLink.target = '_blank';
+      zaloLink.rel = 'noopener';
+      zaloLink.setAttribute('data-tt-tkv25-contact-zalo', '1');
+      contactActs.append(zaloLink);
+    }
+    if (dynamicTicketContact.canCall && dynamicTicketContact.telHref) {
+      const callLink = tagSlot(el('a', 'Gọi', 'action soft tt-tkv25-contact-btn tt-tkv25-call-btn'), 'callout-phone');
+      callLink.href = dynamicTicketContact.telHref;
+      callLink.setAttribute('data-tt-tkv25-contact-call', '1');
+      contactActs.append(callLink);
+    }
+    contactBar.append(contactInfo);
+    if (contactActs.childElementCount) contactBar.append(contactActs);
+    overviewChrome.append(contactBar, makeDynAnchor('tickets:after-callout'));
+  } else {
+    overviewChrome.append(makeDynAnchor('tickets:after-callout'));
+  }
 
   const normalizedTickets = getNormalizedTickets();
   const isInternalStaff = canViewExpiredTicketsInternal({ ...ctx, opts });
@@ -404,16 +563,20 @@ export function renderTicketsViewV25(rightPane, ctx) {
   const tkDateCol = el('div', undefined, 'tt-tkv2-date-col tt-tkv25-date-col');
   tkDateCol.setAttribute('data-tt-tkv2-top-date-field', '1');
   tkDateCol.style.flex = '1 1 0';
-  tkDateCol.style.minWidth = '124px';
+  tkDateCol.style.minWidth = '136px';
   tkDateCol.style.display = 'flex';
-  const tkDateBox = el('div', undefined, 'tt-tkv25-date-box');
+  const tkDateBox = el('div', undefined, 'tt-tkv25-date-box tt-tkv25-date-box-inline');
+  tkDateBox.setAttribute('data-tt-tkv25-date-box', '1');
+  tkDateBox.setAttribute('title', 'Ngày sử dụng');
   tkDateBox.style.width = '100%';
-  const tkDateLbl = el('label', undefined, 'tt-tkv2-top-date-lbl tt-tkv25-date-lbl');
-  tkDateLbl.setAttribute('for', 'tt-tkv2-global-use-date');
-  tkDateLbl.style.whiteSpace = 'nowrap';
-  tkDateLbl.append(doc.createTextNode('Ngày sử dụng '), el('span', '*', 'tt-req-star'));
+  tkDateBox.style.height = '46px';
+  tkDateBox.style.minHeight = '44px';
+  tkDateBox.style.maxHeight = '48px';
 
-  const tkDateValueLine = el('div', undefined, 'tt-tkv25-date-val-line');
+  const tkDateValueLine = el('div', undefined, 'tt-tkv25-date-val-line tt-tkv25-date-val-single');
+  tkDateValueLine.style.whiteSpace = 'nowrap';
+  const tkCalSvg = createCalendarSvg(doc);
+  if (tkCalSvg) tkDateValueLine.append(tkCalSvg);
   const tkDateDisplay = el('span', formatTicketDateDisplayVi(ticketState.globalUseDate) || 'dd/mm/yyyy', 'tt-tkv25-date-display' + (ticketState.globalUseDate ? ' has-val' : ''));
   tkDateDisplay.setAttribute('data-tt-tkv25-date-display', '1');
   tkDateValueLine.append(tkDateDisplay, el('span', '▾', 'tt-tkv25-date-caret'));
@@ -427,7 +590,7 @@ export function renderTicketsViewV25(rightPane, ctx) {
   // Chốt [5.1]: NEVER default to today — leave blank until user selects
   tkGlobalDateIn.value = ticketState.globalUseDate || '';
 
-  tkDateBox.append(tkDateLbl, tkDateValueLine, tkGlobalDateIn);
+  tkDateBox.append(tkDateValueLine, tkGlobalDateIn);
   tkDateCol.append(tkDateBox);
   tkTopRow.append(tkSearchCol, tkDateCol);
 
@@ -555,18 +718,17 @@ export function renderTicketsViewV25(rightPane, ctx) {
     return false;
   };
 
-  // 4. Pastel Pink Direct Inline Markup Bar (T27-M03 IMG_01: 0đ default, manual input, -/+, 5 direct quick chips — NO Mức popover)
-  const mkBar = el('div', undefined, 'tt-markup-bar tt-markup-compact tt-tkv2-markup tt-tkv25-markup tt-tkv25-markup-direct tt-t27-tk-markup');
+  // 4. Pastel Pink Compact 2-Row Markup Bar (T28-M02 IMG_04):
+  //    Row 1: "Cộng lãi/vé" left + stepper - | 0đ | + right
+  //    Row 2: 5 direct quick chips on 1 row (0đ, +20k, +50k, +100k, +200k) — direct replace, NO accumulate
+  const mkBar = el('div', undefined, 'tt-markup-bar tt-markup-compact tt-tkv2-markup tt-tkv25-markup tt-tkv25-markup-direct tt-tkv25-markup-2row tt-t27-tk-markup');
   mkBar.setAttribute('data-tt-tkv25-markup-bar', '1');
   mkBar.setAttribute('data-tt-tkv25-direct-presets', '1');
-  const mkRow = el('div', undefined, 'tt-markup-row tt-tkv25-markup-row tt-tkv25-markup-row-direct');
-  mkRow.style.flexWrap = 'wrap';
+  const mkRow = el('div', undefined, 'tt-markup-row tt-tkv25-markup-row tt-tkv25-markup-line1');
+  mkRow.setAttribute('data-tt-tkv25-markup-row', '1');
 
-  const mkLblGroup = el('span', undefined, 'tt-tkv25-markup-lbl-group');
-  const mkLblEl = el('span', 'Cộng lãi:', 'tt-markup-lbl');
+  const mkLblEl = el('span', 'Cộng lãi/vé', 'tt-markup-lbl tt-tkv25-markup-lbl');
   mkLblEl.setAttribute('data-tt-ticket-markup-label', '1');
-  const mkUnitEl = el('span', '/vé', 'tt-markup-unit');
-  mkLblGroup.append(mkLblEl, mkUnitEl);
 
   const stepTicketMarkup = (direction) => {
     const presets = MARKUP_PRESETS_TICKET;
@@ -607,21 +769,26 @@ export function renderTicketsViewV25(rightPane, ctx) {
     tkCmi.destroy();
   });
 
-  // Render 5 direct quick preset chips directly visible (0 / +20k / +50k / +100k / +200k) without Mức popover
+  // Row 2: 5 direct quick preset chips on 1 horizontal row (0đ / +20k / +50k / +100k / +200k)
   const cmiPresetsEl = tkCmiHost.querySelector('[data-tt-cmi-presets="1"]');
   const mkInputCluster = el('div', undefined, 'tt-tkv25-markup-cluster');
   mkInputCluster.append(mkDecBtn, tkCmiHost, mkIncBtn);
-  mkRow.append(mkLblGroup, mkInputCluster);
-  if (cmiPresetsEl) {
-    cmiPresetsEl.className = 'tt-cmi-presets tt-tkv25-presets-direct';
-    cmiPresetsEl.setAttribute('data-tt-tkv25-presets-direct', '1');
-    cmiPresetsEl.style.display = 'flex';
-    cmiPresetsEl.style.flexWrap = 'wrap';
-    cmiPresetsEl.style.alignItems = 'center';
-    cmiPresetsEl.style.gap = '5px';
-    mkRow.append(cmiPresetsEl);
-  }
+  mkRow.append(mkLblEl, mkInputCluster);
   mkBar.append(mkRow);
+  if (cmiPresetsEl) {
+    cmiPresetsEl.className = 'tt-cmi-presets tt-tkv25-presets-direct tt-tkv25-markup-line2';
+    cmiPresetsEl.setAttribute('data-tt-tkv25-presets-direct', '1');
+    cmiPresetsEl.setAttribute('data-tt-tkv25-markup-row', '2');
+    cmiPresetsEl.style.display = 'grid';
+    cmiPresetsEl.style.gridTemplateColumns = 'repeat(5, minmax(0, 1fr))';
+    cmiPresetsEl.style.gap = '5px';
+    cmiPresetsEl.style.width = '100%';
+    for (const chipBtn of cmiPresetsEl.querySelectorAll('[data-cmi-chip]')) {
+      const pVal = Number(chipBtn.getAttribute('data-cmi-chip') || 0);
+      chipBtn.textContent = formatCompactMarkupChipLabel(pVal);
+    }
+    mkBar.append(cmiPresetsEl);
+  }
 
   // 5. 4 Dynamic Group Chips (Tất cả / Sa Pa / Sun World / VinWonders) + Summary Count Row (+ Staff-only Expired Toggle)
   const chipsRow = el('div', undefined, 'tt-tkv25-chips-summary-row');
@@ -826,7 +993,9 @@ export function renderTicketsViewV25(rightPane, ctx) {
 
   const buildParkActionButtons = (tk, sellableRows, getParkMirrorNorm) => {
     const pActs = el('div', undefined, 'p4controls tt-tkv2-park-acts tt-tkv25-park-acts');
+    const isParkAllExpired = !Array.isArray(sellableRows) || sellableRows.length === 0;
     const copyBtn = btn('Sao chép báo giá', () => {
+      if (isParkAllExpired) return;
       const todayIso = resolveTodayIso();
       const parkSelected = [...ticketState.cart.values()].filter((x) => x.parkId === tk.id && x.qty > 0);
       const lines = [`BÁO GIÁ VÉ VUI CHƠI · ${tk.title}`, tk.destination ? `Địa điểm: ${tk.destination}` : ''];
@@ -870,8 +1039,14 @@ export function renderTicketsViewV25(rightPane, ctx) {
       lines.push('', CLOSING);
       opts.onCopy?.(lines.filter(Boolean).join('\n'));
     }, 'action p4primary tt-tkv25-act-copy');
+    if (isParkAllExpired) {
+      copyBtn.disabled = true;
+      copyBtn.setAttribute('aria-disabled', 'true');
+      copyBtn.setAttribute('data-tt-expired-locked', '1');
+    }
 
     const pdfBtn = btn('Xuất PDF', () => {
+      if (isParkAllExpired) return;
       const todayIso = resolveTodayIso();
       const parkDate = ticketState.parkUseDate.get(tk.id) || ticketState.globalUseDate || '';
       const parkSelected = [...ticketState.cart.values()].filter((x) => {
@@ -914,6 +1089,11 @@ export function renderTicketsViewV25(rightPane, ctx) {
       });
     }, 'action soft tt-tkv25-act-pdf');
     pdfBtn.setAttribute('data-tt-export-ticket-pdf', '1');
+    if (isParkAllExpired) {
+      pdfBtn.disabled = true;
+      pdfBtn.setAttribute('aria-disabled', 'true');
+      pdfBtn.setAttribute('data-tt-expired-locked', '1');
+    }
 
     const linkBtn = btn('Sao chép liên kết', () => {
       const shareUrl = buildCanonicalProductUrl('tickets', tk.id);
@@ -921,8 +1101,14 @@ export function renderTicketsViewV25(rightPane, ctx) {
     }, 'action soft tt-tkv25-act-link');
 
     const askSalesParkBtn = btn('Hỏi vé với Sales', () => {
+      if (isParkAllExpired) return;
       opts.onAskSales?.(buildTicketAskPayload(tk));
     }, 'action soft tt-tkv25-act-sales');
+    if (isParkAllExpired) {
+      askSalesParkBtn.disabled = true;
+      askSalesParkBtn.setAttribute('aria-disabled', 'true');
+      askSalesParkBtn.setAttribute('data-tt-expired-locked', '1');
+    }
 
     pActs.append(copyBtn, askSalesParkBtn, pdfBtn, linkBtn);
     return pActs;
@@ -991,17 +1177,18 @@ export function renderTicketsViewV25(rightPane, ctx) {
       container.append(pActs);
     }
 
-    // Mobile Detail Compact controls: Ngày sử dụng * (1-line nowrap) + Direct Cộng lãi/vé (manual + -/+ + direct chips) — IMG_02
+    // Mobile Detail Compact controls: inline Date pill (SVG + dd/mm/yyyy + caret) + 2-Row Cộng lãi/vé (0đ / +20k / +50k / +100k / +200k)
     if (isMobile) {
       const mobControls = el('div', undefined, 'tt-tkv25-detail-controls tt-t27-detail-controls');
       mobControls.setAttribute('data-tt-tkv25-detail-controls', '1');
 
-      const dBox = el('div', undefined, 'tt-tkv25-date-box tt-tkv25-detail-date-box');
-      const dLbl = el('span', undefined, 'tt-tkv25-date-lbl');
-      dLbl.style.whiteSpace = 'nowrap';
-      dLbl.append(doc.createTextNode('Ngày sử dụng '), el('span', '*', 'tt-req-star'));
+      const dBox = el('div', undefined, 'tt-tkv25-date-box tt-tkv25-date-box-inline tt-tkv25-detail-date-box');
+      dBox.setAttribute('title', 'Ngày sử dụng');
       const curDateVal = ticketState.parkUseDate.get(tk.id) || ticketState.globalUseDate || '';
-      const dValLine = el('div', undefined, 'tt-tkv25-date-val-line');
+      const dValLine = el('div', undefined, 'tt-tkv25-date-val-line tt-tkv25-date-val-single');
+      dValLine.style.whiteSpace = 'nowrap';
+      const dCalSvg = createCalendarSvg(doc);
+      if (dCalSvg) dValLine.append(dCalSvg);
       const dDisp = el('span', formatTicketDateDisplayVi(curDateVal) || 'dd/mm/yyyy', 'tt-tkv25-date-display' + (curDateVal ? ' has-val' : ''));
       dDisp.setAttribute('data-tt-tkv25-detail-date-display', '1');
       dValLine.append(dDisp, el('span', '▾', 'tt-tkv25-date-caret'));
@@ -1013,7 +1200,7 @@ export function renderTicketsViewV25(rightPane, ctx) {
       dIn.setAttribute('aria-label', 'Ngày sử dụng');
       dIn.onchange = () => syncGlobalTicketDate(dIn.value);
       dIn.oninput = () => syncGlobalTicketDate(dIn.value);
-      dBox.append(dLbl, dValLine, dIn);
+      dBox.append(dValLine, dIn);
 
       const mBox = el('div', undefined, 'tt-tkv25-detail-markup-box tt-tkv25-detail-markup-direct');
       mBox.append(el('span', 'Cộng lãi/vé', 'tt-tkv25-detail-markup-lbl'));
@@ -1039,12 +1226,12 @@ export function renderTicketsViewV25(rightPane, ctx) {
 
       const mPresetsDirect = el('div', undefined, 'tt-cmi-presets tt-tkv25-detail-presets-direct');
       mPresetsDirect.setAttribute('data-tt-tkv25-detail-presets-direct', '1');
-      mPresetsDirect.style.display = 'flex';
-      mPresetsDirect.style.flexWrap = 'wrap';
+      mPresetsDirect.style.display = 'grid';
+      mPresetsDirect.style.gridTemplateColumns = 'repeat(5, minmax(0, 1fr))';
       mPresetsDirect.style.gap = '5px';
       mPresetsDirect.style.gridColumn = '1 / -1';
       for (const pVal of MARKUP_PRESETS_TICKET) {
-        const chip = btn(pVal === 0 ? '0đ' : `+${formatVndDot(pVal)}`, (ev) => {
+        const chip = btn(formatCompactMarkupChipLabel(pVal), (ev) => {
           ev.stopPropagation();
           tkCmi.setValue(pVal, { silent: false });
         }, 'tt-cmi-preset-chip' + (ticketState.markup === pVal ? ' is-active' : ''));

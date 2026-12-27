@@ -70,18 +70,140 @@
 }
 
 .tt-tkv25-search {
-  min-height: 46px;
-  height: 100%;
+  height: 46px;
+  min-height: 44px;
+  max-height: 48px;
   align-self: stretch;
   box-sizing: border-box;
 }
 
-.tt-tkv25-date-box {
+.tt-tkv25-date-box,
+.tt-tkv25-date-box-inline {
+  position: relative;
   width: 100%;
-  min-height: 46px;
-  height: 100%;
-  justify-content: center;
+  height: 46px;
+  min-height: 44px;
+  max-height: 48px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 10px;
   box-sizing: border-box;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.tt-tkv25-date-val-single {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  flex-wrap: nowrap;
+  white-space: nowrap !important;
+}
+
+.tt-tkv25-cal-ico {
+  flex: 0 0 auto;
+  color: #163A32;
+}
+
+.tt-tkv25-date-display {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.84rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.tt-tkv25-date-caret {
+  flex: 0 0 auto;
+  font-size: 0.78rem;
+  opacity: 0.78;
+}
+
+/* T28-M02 IMG_04: Strictly 2-row Cộng lãi/vé (Row 1: label + stepper - | 0đ | +; Row 2: 5 chips on 1 row) */
+.tt-tkv25-markup-2row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px !important;
+}
+
+.tt-tkv25-markup-line1 {
+  display: flex;
+  flex-wrap: nowrap !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.tt-tkv25-markup-lbl {
+  white-space: nowrap;
+  font-weight: 800;
+  flex: 0 0 auto;
+}
+
+.tt-tkv25-markup-2row .tt-cmi-steppers {
+  display: none !important;
+}
+
+.tt-tkv25-markup-line2,
+.tt-tkv25-detail-presets-direct {
+  display: grid !important;
+  grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+  gap: 5px !important;
+  width: 100%;
+}
+
+.tt-tkv25-markup-line2 .tt-cmi-preset-chip,
+.tt-tkv25-detail-presets-direct .tt-cmi-preset-chip {
+  min-height: 30px;
+  padding: 3px 4px;
+  font-size: 0.76rem;
+  font-weight: 750;
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* T28-M02 [2.2]: Compact 1-row dynamic Ticket Contact Bar */
+.tt-tkv25-contact-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+}
+
+.tt-tkv25-contact-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.tt-tkv25-contact-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.tt-tkv25-contact-btn {
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: 0.8rem;
+  white-space: nowrap;
 }
 
 .tt-tkv2-top-date-lbl,
@@ -129,14 +251,15 @@
 
   .tt-tkv25-markup-row,
   .tt-tkv25-markup-direct .tt-tkv25-markup-row {
-    flex-wrap: wrap !important;
+    flex-wrap: nowrap !important;
     align-items: center;
+    justify-content: space-between;
     row-gap: 6px;
     column-gap: 6px;
   }
 
   .tt-tkv25-markup-cluster {
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     justify-content: flex-end;
     gap: 4px;
   }
@@ -148,7 +271,8 @@
   .tt-tkv25-presets-panel,
   .tt-tkv25-markup .tt-cmi-presets,
   .tt-tkv25-markup-direct .tt-cmi-presets {
-    display: flex !important;
+    display: grid !important;
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
     position: static !important;
     top: auto !important;
     right: auto !important;
@@ -160,16 +284,15 @@
     border-radius: 0 !important;
     background: transparent !important;
     box-shadow: none !important;
-    flex-wrap: wrap;
-    gap: 5px;
+    gap: 5px !important;
   }
 
   .tt-tkv25-presets-panel .tt-cmi-preset-chip,
   .tt-tkv25-markup .tt-cmi-preset-chip,
   .tt-tkv25-markup-direct .tt-cmi-preset-chip {
-    flex: 1 1 auto;
+    width: 100%;
     min-height: 28px;
-    padding: 3px 7px;
+    padding: 3px 4px;
     font-size: 0.75rem;
     font-weight: 700;
     text-align: center;
@@ -312,8 +435,90 @@ body:has(.tt-combo-mobile-bar:not([hidden])) #tt-ve-fab {
 }
 
 /* ============================================================================
- * 3. Landtour Age / Height Condition Badge in Column 1 (.tt-lt-row-cond)
+ * 3. Landtour IMG_05: 1-Row Search + Destination (44-48px), 2-Row Cộng lãi/khách,
+ *    Open-by-default Price Table & Policies, Age/Height Condition Badge
  * ============================================================================ */
+#tt-benchmark-hub .tt-bm-searchbar.tt-bm-searchbar-landtour,
+.tt-bm-searchbar.tt-bm-searchbar-landtour {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: stretch !important;
+  gap: 8px !important;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+#tt-benchmark-hub .tt-bm-searchbar.tt-bm-searchbar-landtour .tt-bm-search,
+.tt-bm-searchbar.tt-bm-searchbar-landtour .tt-bm-search {
+  flex: 1.35 1 0;
+  min-width: 0;
+  height: 46px !important;
+  min-height: 44px !important;
+  max-height: 48px !important;
+  box-sizing: border-box;
+}
+
+#tt-benchmark-hub .tt-bm-searchbar.tt-bm-searchbar-landtour .tt-bm-prov,
+.tt-bm-searchbar.tt-bm-searchbar-landtour .tt-bm-prov {
+  flex: 0.95 1 0;
+  min-width: 116px;
+  max-width: 46%;
+  height: 46px !important;
+  min-height: 44px !important;
+  max-height: 48px !important;
+  box-sizing: border-box;
+}
+
+.tt-lt-markup-2row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px !important;
+}
+
+.tt-lt-markup-row1 {
+  display: flex;
+  flex-wrap: nowrap !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.tt-lt-markup-lbl {
+  white-space: nowrap;
+  font-weight: 800;
+  flex: 0 0 auto;
+}
+
+.tt-lt-markup-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+}
+
+.tt-lt-markup-2row .tt-cmi-steppers {
+  display: none !important;
+}
+
+.tt-lt-markup-row2 {
+  display: grid !important;
+  grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+  gap: 4px !important;
+  width: 100%;
+}
+
+.tt-lt-markup-row2 .tt-cmi-preset-chip {
+  width: 100%;
+  min-height: 29px;
+  padding: 3px 2px;
+  font-size: 0.73rem;
+  font-weight: 750;
+  text-align: center;
+  white-space: nowrap;
+}
+
 .tt-lt-article .tt-lt-price-table tbody th:first-child {
   max-width: 248px;
 }

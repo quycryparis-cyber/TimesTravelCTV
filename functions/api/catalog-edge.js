@@ -14,6 +14,7 @@ import {
   authenticateEdgeReader,
   getCachedGoogleSaAccessToken,
   parseFirestoreDoc,
+  readPilotPersonaHeader,
   sha256HexEdge,
   hmacSha256HexEdge,
   timingSafeEqualStr,
@@ -27,6 +28,7 @@ import {
 } from '../../src/AllotmentEngine.js';
 import { normalizeDirectoryStaffList } from '../../src/utils/StaffDirectoryRules.js';
 import { dedupeLandtoursById as baseDedupeLandtoursById } from '../../src/FirestoreCatalog.js';
+import { evaluateTicketRowAvailability } from '../../src/utils/TicketCatalogNormalizer.js';
 
 /**
  * T23-M18 (v6.9.3): Consistent Landtour deduplication at Edge layer, backed by Wave 0
@@ -63,6 +65,158 @@ function todayVnIsoEdge() {
 }
 
 const ISO_DATE_RX = /^\d{4}-\d{2}-\d{2}$/;
+
+const EXPIRED_TICKET_BLOCKED_ROLES_EDGE = new Set([
+  'ctv', 'ctv_pilot', 'pilot_ctv', 'quick', 'general', 'partner',
+  'sales', 'sales_staff', 'sales_executive', 'sales_pilot', 'telesales',
+  'accountant', 'accountant_tax', 'accountant_payment', 'ke_toan', 'ketoan',
+  'ops', 'ops_staff', 'operator', 'tour_operator', 'dieu_hanh', 'dieuhanh', 'op',
+  'readonly', 'read_only', 'readonly_pilot', 'viewer', 'guest', 'customer', 'client'
+]);
+const EXPIRED_TICKET_ALLOWED_ROLES_EDGE = new Set([
+  'founder', 'admin', 'superadmin', 'super_admin',
+  'manager', 'agm', 'director',
+  'product', 'product_staff', 'ops_product'
+]);
+
+/**
+ * T28-M02: Strict fail-closed API RBAC gate for expired tickets.
+ * Only Founder / Admin / Manager (manager, agm, director) / Product (product, product_staff, ops_product)
+ * may inspect expired tickets (and only when explicitly requesting includeExpired=1).
+ * CTV, Sales, Accountant, Operator, ReadOnly, Public/Anon, or impersonated non-allowed personas ALWAYS return false.
+ */
+export function canViewExpiredTicketsInternal(actor = null) {
+  if (typeof actor === 'string') {
+    const r = actor.trim().toLowerCase();
+    if (!r || EXPIRED_TICKET_BLOCKED_ROLES_EDGE.has(r)) return false;
+    return EXPIRED_TICKET_ALLOWED_ROLES_EDGE.has(r);
+  }
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.ok === false || actor.readOnly === true) return false;
+
+  const persona = String(actor.pilotPersona || actor.user?.pilotPersona || '').trim().toLowerCase();
+  if (persona) {
+    if (EXPIRED_TICKET_BLOCKED_ROLES_EDGE.has(persona)) return false;
+    return EXPIRED_TICKET_ALLOWED_ROLES_EDGE.has(persona);
+  }
+
+  const candidates = [
+    actor.staffRole,
+    actor.role,
+    actor.group,
+    actor.user?.staffRole,
+    actor.user?.role,
+    actor.user?.group
+  ].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean);
+
+  if (candidates.some((r) => EXPIRED_TICKET_BLOCKED_ROLES_EDGE.has(r))) return false;
+  if (candidates.some((r) => EXPIRED_TICKET_ALLOWED_ROLES_EDGE.has(r))) return true;
+  if (actor.isSuperAdmin === true || actor.isAdmin === true || actor.user?.isSuperAdmin === true || actor.user?.isAdmin === true) {
+    return true;
+  }
+  return false;
+}
+
+function isParkRecordExpiredEdge(park, todayIso) {
+  if (!park || typeof park !== 'object') return false;
+  if (park.expired === true || park.isExpired === true || park.isExpiredSource === true) return true;
+  const vTo = String(park.validTo || '').slice(0, 10);
+  if (ISO_DATE_RX.test(vTo) && ISO_DATE_RX.test(todayIso) && todayIso > vTo) return true;
+  return false;
+}
+
+/**
+ * T28-M02: Filters tickets payload at Edge API layer.
+ * - Unauthorized callers (CTV / Sales / Public / ReadOnly / Accountant / Ops) NEVER receive expired ticket rows or 100%-expired parks,
+ *   even if they pass `?includeExpired=1`.
+ * - Authorized callers (Founder / Admin / Manager / Product) ONLY receive expired tickets when `includeExpired === true`,
+ *   marked explicitly with `{ expired: true, sellable: false }`.
+ */
+export function filterTicketsPayloadForActor(rawTickets, {
+  actor = null,
+  includeExpired = false,
+  todayIso = todayVnIsoEdge()
+} = {}) {
+  if (rawTickets === null || rawTickets === undefined) return rawTickets;
+  const safeToday = ISO_DATE_RX.test(String(todayIso || '').slice(0, 10))
+    ? String(todayIso).slice(0, 10)
+    : todayVnIsoEdge();
+  const allowExpired = Boolean(includeExpired && canViewExpiredTicketsInternal(actor));
+
+  const filterList = (list) => {
+    const out = [];
+    for (const park of list) {
+      if (!park || typeof park !== 'object') continue;
+      const parkLevelExpired = isParkRecordExpiredEdge(park, safeToday);
+      const rawPrices = Array.isArray(park.prices) ? park.prices : null;
+
+      if (!rawPrices) {
+        if (parkLevelExpired) {
+          if (allowExpired) out.push({ ...park, expired: true, sellable: false });
+        } else {
+          out.push(park);
+        }
+        continue;
+      }
+
+      const nextPrices = [];
+      let activeCount = 0;
+      let minActivePrice = Infinity;
+
+      for (const row of rawPrices) {
+        if (!row || typeof row !== 'object') continue;
+        const av = evaluateTicketRowAvailability(row, '', safeToday);
+        const rowExpired = Boolean(parkLevelExpired || av.isExpired || row.expired === true);
+        if (rowExpired) {
+          if (allowExpired) {
+            nextPrices.push({ ...row, expired: true, sellable: false });
+          }
+          continue;
+        }
+        activeCount += 1;
+        const effPrice = Number(row.ctvPrice ?? row.agencyPrice ?? 0);
+        if (Number.isFinite(effPrice) && effPrice > 0 && effPrice < minActivePrice) {
+          minActivePrice = effPrice;
+        }
+        nextPrices.push(row);
+      }
+
+      const parkAllExpired = parkLevelExpired || (rawPrices.length > 0 && activeCount === 0);
+      if (parkAllExpired) {
+        if (allowExpired) {
+          out.push({
+            ...park,
+            prices: nextPrices,
+            expired: true,
+            sellable: false
+          });
+        }
+        continue;
+      }
+
+      const nextPark = { ...park, prices: nextPrices };
+      if (!allowExpired && Number.isFinite(minActivePrice) && nextPark.cardFromPrice !== undefined) {
+        const curCardFrom = Number(nextPark.cardFromPrice || 0);
+        if (curCardFrom <= 0 || curCardFrom < minActivePrice) {
+          nextPark.cardFromPrice = minActivePrice;
+        }
+      }
+      out.push(nextPark);
+    }
+    return out;
+  };
+
+  if (Array.isArray(rawTickets)) return filterList(rawTickets);
+  if (typeof rawTickets === 'object') {
+    if (Array.isArray(rawTickets.tickets)) {
+      return { ...rawTickets, tickets: filterList(rawTickets.tickets) };
+    }
+    if (Array.isArray(rawTickets.items)) {
+      return { ...rawTickets, items: filterList(rawTickets.items) };
+    }
+  }
+  return rawTickets;
+}
 
 /**
  * The 20 (#6): Hidden/deprecated sheet tab GIDs that must NEVER be served from stale Firestore/Edge cache.
@@ -299,6 +453,7 @@ export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = 
     const isStampKey = key.startsWith('stamp:');
     const isHiddenGidsKey = key.startsWith('hidden_gids:');
     const isPublicBundleKey = key.startsWith('public_bundle:');
+    const isTicketsKey = key.startsWith('tickets:');
     const isAllotmentKey = key.startsWith('allotment_v2:');
     const isIndexKey = Boolean(allIndex && key.startsWith('index:'));
     const isAnyHotelKey = Boolean(
@@ -315,9 +470,9 @@ export async function invalidatePublicEdgeCaches({ edgeCache = null, vaultKey = 
         || key.startsWith(`media:${cleanHotelId}:`)
       )
     );
-    if (isStampKey || isHiddenGidsKey || isPublicBundleKey || isAllotmentKey || isIndexKey || isHotelKey || isAnyHotelKey) {
+    if (isStampKey || isHiddenGidsKey || isPublicBundleKey || isTicketsKey || isAllotmentKey || isIndexKey || isHotelKey || isAnyHotelKey) {
       MEM_CACHE.delete(key);
-      if (allIndex || isHotelKey || isAllotmentKey || isAnyHotelKey) clearedSet.add(key);
+      if (allIndex || isHotelKey || isAllotmentKey || isTicketsKey || isAnyHotelKey) clearedSet.add(key);
     }
   }
 
@@ -619,7 +774,7 @@ export async function onRequestGet(context) {
   const fsBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
   const vaultKey = String(env?.CTV_VAULT_KEY || '').trim();
 
-  if (!['stamp', 'public_bundle', 'index', 'hotel_full', 'hotel', 'media', 'allotment_v2'].includes(type)) {
+  if (!['stamp', 'public_bundle', 'tickets', 'index', 'hotel_full', 'hotel', 'media', 'allotment_v2'].includes(type)) {
     return jsonResponse({ ok: false, error: 'INVALID_TYPE' }, 400);
   }
 
@@ -662,6 +817,11 @@ export async function onRequestGet(context) {
   const allowFreshBypass = wantsFresh
     && auth.ok
     && STAFF_FRESH_GROUPS.has(String(auth.group || ''));
+  const reqIncludeExpired = ['1', 'true', 'yes'].includes(String(url.searchParams.get('includeExpired') || '').trim().toLowerCase());
+  const pilotPersona = readPilotPersonaHeader(request);
+  const ticketActor = { ...auth, pilotPersona };
+  const canIncludeExpired = Boolean(reqIncludeExpired && auth.ok && canViewExpiredTicketsInternal(ticketActor));
+  const ticketExpScope = canIncludeExpired ? 'exp1' : 'exp0';
   const globalEpoch = await readGlobalCatalogEpoch(env?.TT_SEC_KV);
   const epochSuffix = globalEpoch && globalEpoch !== '0' ? `:e${globalEpoch}` : '';
 
@@ -733,7 +893,7 @@ export async function onRequestGet(context) {
         }
       });
     } else if (type === 'public_bundle') {
-      const cacheKey = `public_bundle:${auth.ok ? 'authed' : 'anon'}:${rev || 'latest'}${epochSuffix}`;
+      const cacheKey = `public_bundle:${auth.ok ? 'authed' : 'anon'}:${ticketExpScope}:${rev || 'latest'}${epochSuffix}`;
       result = await readWithEdgeCache({
         cacheKey,
         ttlSec: rev ? 1800 : 120,
@@ -778,6 +938,11 @@ export async function onRequestGet(context) {
               };
             }
           }
+          const filteredTickets = filterTicketsPayloadForActor(parseJsonField(tkDoc, null), {
+            actor: ticketActor,
+            includeExpired: canIncludeExpired,
+            todayIso: todayVnIsoEdge()
+          });
           return {
             ok: true,
             authed: auth.ok,
@@ -785,7 +950,7 @@ export async function onRequestGet(context) {
             deals: parseJsonField(dealsDoc, []),
             inventory: parseJsonField(invDoc, []),
             landtours: dedupeLandtoursById(parseJsonField(ltDoc, [])),
-            tickets: parseJsonField(tkDoc, null),
+            tickets: filteredTickets,
             incentives: parseJsonField(incDoc, null),
             directory: auth.ok ? directory : null,
             allotmentSync: alSyncDoc ? {
@@ -794,6 +959,30 @@ export async function onRequestGet(context) {
               fundCount: Number(alSyncDoc.fundCount || 0)
             } : null,
             allotmentVisibility: auth.ok ? alVisMap : null
+          };
+        }
+      });
+    } else if (type === 'tickets') {
+      const cacheKey = `tickets:${ticketExpScope}:${rev || 'latest'}${epochSuffix}`;
+      result = await readWithEdgeCache({
+        cacheKey,
+        ttlSec: rev ? 1800 : 120,
+        swrSec: 300,
+        edgeCache,
+        bypassRead: allowFreshBypass,
+        loader: async () => {
+          const sa = await getSa();
+          const tkDoc = await fsGetDoc(fsBase, 'portal_public/tickets_index', sa, fetcher);
+          const filteredTickets = filterTicketsPayloadForActor(parseJsonField(tkDoc, []), {
+            actor: ticketActor,
+            includeExpired: canIncludeExpired,
+            todayIso: todayVnIsoEdge()
+          });
+          return {
+            ok: true,
+            authed: auth.ok,
+            includeExpired: canIncludeExpired,
+            tickets: filteredTickets
           };
         }
       });

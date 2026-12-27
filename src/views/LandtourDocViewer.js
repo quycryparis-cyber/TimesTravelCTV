@@ -1470,10 +1470,15 @@ function buildLandtourBookingBar(lt, opts = {}) {
   retailRefEl.hidden = true;
   totalWrap.append(totalTitle, totalAmountEl, breakdownEl, retailRefEl);
 
-  const bookBtn = el('button', 'Đặt tour & gửi Sales', 'tt-lt-doc-btn tt-lt-doc-btn-primary');
+  const bookBtn = el(
+    'button',
+    opts.isExpired ? 'Hỏi Sales kiểm tra giá mới' : 'Hỏi Sales / Đặt tour',
+    'tt-lt-doc-btn tt-lt-doc-btn-primary'
+  );
   bookBtn.type = 'button';
   bookBtn.setAttribute('data-tt-lt-book-cta', '1');
   bookBtn.setAttribute('data-tt-booking-entry', 'landtour');
+  if (opts.isExpired) bookBtn.setAttribute('data-tt-ask-sales-new-price', '1');
   summaryHost.append(totalWrap, bookBtn);
 
   const computeCurrentTotals = () => {
@@ -1980,8 +1985,9 @@ export function mountLandtourDocViewer(container, lt, opts = {}) {
 
     const root = el('section', undefined, 'tt-lt-doc-viewer tt-lt-img-viewer');
     root.setAttribute('data-tt-itinerary-mode', 'image');
+    root.setAttribute('data-tt-lt-itinerary-open', '1');
     root.setAttribute('data-tt-tour-key', itineraryImg.tourKey);
-    root.setAttribute('aria-label', `Chương trình tour ${normalizedTour?.title || normalizedTour?.name || ''}`);
+    root.setAttribute('aria-label', `Lịch trình tour ${normalizedTour?.title || normalizedTour?.name || ''}`);
 
     const canNativeShareImg = () => {
       try {
@@ -2074,7 +2080,7 @@ export function mountLandtourDocViewer(container, lt, opts = {}) {
 
     const toolbar = el('div', undefined, 'tt-lt-doc-toolbar');
     const leftGrp = el('div', undefined, 'tt-lt-doc-tb-group');
-    leftGrp.append(el('span', 'Chương trình tour', 'tt-lt-doc-title'));
+    leftGrp.append(el('span', 'Lịch trình tour', 'tt-lt-doc-title'));
     if (itineraryImg.tourKey === 'dn-ngu-hanh-son-hoi-an') {
       const subTime = isCanonicalImgTour ? (normalizedTour?.departure || '') : NEW_NHS_SCHEDULE;
       if (subTime) leftGrp.append(el('span', subTime, 'tt-lt-doc-sub-note'));
