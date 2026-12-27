@@ -598,3 +598,131 @@ test('v6.11.6 [TC08] Backward compatibility of legacy kpiSheetSync exports + Zer
     assert.equal(cdnRe.test(src), false, `Zero-CDN violation in ${rel}`);
   }
 });
+
+test('v6.11.8 [TC09] T28-M04 [4.1] Founder-approved NV024 composite split: Thu Hien active NV024 vs Bich Mai immutable HIST:NV024:29 while blocking unauthorized NV024 reuse', async () => {
+  const sim = await importEsm('functions', '_lib', 'staffIdentityMapping.js');
+
+  assert.ok(sim.HISTORICAL_COMPOSITE_SPLIT_RULES?.NV024);
+  assert.equal(sim.HISTORICAL_COMPOSITE_SPLIT_RULES.NV024.historicalStableKey, 'HIST:NV024:29');
+  assert.equal(sim.HISTORICAL_COMPOSITE_SPLIT_RULES.NV024.historicalWebStaffUid, 'uid_hist_nv024_row29');
+  assert.equal(sim.HISTORICAL_COMPOSITE_SPLIT_RULES.NV024.historicalDepartedNameNorm, 'le thi bich mai');
+  assert.equal(sim.HISTORICAL_COMPOSITE_SPLIT_RULES.NV024.approvedActiveNameNorm, 'nguyen thi thu hien');
+  assert.equal(sim.HISTORICAL_COMPOSITE_SPLIT_RULES.NV024.approvedActiveWebStaffUid, 'staff_uid_nv024_active');
+
+  // Predicate checks
+  assert.equal(sim.isFounderApprovedCompositeActiveSplit({
+    staffId: 'NV024',
+    staffName: 'Nguyễn Thị Thu Hiền',
+    webStaffUid: 'staff_uid_nv024_active'
+  }), true);
+  assert.equal(sim.isFounderApprovedCompositeActiveSplit({
+    staffId: 'NV024',
+    staffName: 'Lê Thị Bích Mai',
+    stableKey: 'HIST:NV024:29'
+  }), false);
+  assert.equal(sim.isFounderApprovedCompositeActiveSplit({
+    staffId: 'NV024',
+    staffName: 'Nguyễn Thị Thu Hiền',
+    stableKey: 'HIST:NV024:29'
+  }), false, 'Must NEVER allow active split to touch HIST:NV024:29');
+  assert.equal(sim.isFounderApprovedCompositeActiveSplit({
+    staffId: 'NV024',
+    staffName: 'Mock Unauthorized Stranger'
+  }), false);
+
+  // Batch validation with historical Lê Thị Bích Mai + active Nguyễn Thị Thu Hiền
+  const existingHist = [
+    {
+      staffId: 'NV024',
+      webStaffUid: 'uid_hist_nv024_row29',
+      stableKey: 'HIST:NV024:29',
+      staffName: 'Lê Thị Bích Mai',
+      status: sim.MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_DEPARTED,
+      canGrantPermission: false,
+      readOnlyHistory: true,
+      allowReassign: false,
+      allowAutoMerge: false
+    }
+  ];
+
+  const cleanSplitBatch = sim.validateStaffIdentityMappingBatch([
+    {
+      staffId: 'NV024',
+      recordType: 'historical_departed',
+      stableKey: 'HIST:NV024:29',
+      webStaffUid: 'uid_hist_nv024_row29',
+      staffName: 'Lê Thị Bích Mai',
+      branchCode: 'VPĐN'
+    },
+    {
+      staffId: 'NV024',
+      webStaffUid: 'staff_uid_nv024_active',
+      staffName: 'Nguyễn Thị Thu Hiền',
+      branchCode: 'VPHN',
+      email: 'thuhien.nv024@pilot.timestravel.test',
+      emailVerified: true
+    }
+  ], existingHist);
+
+  assert.equal(cleanSplitBatch.ok, true, 'Approved NV024 composite split must produce 0 conflicts');
+  assert.equal(cleanSplitBatch.lockedHistoricalRecords.length, 1);
+  assert.equal(cleanSplitBatch.activeVerifiedRecords.length, 1);
+
+  const histRec = cleanSplitBatch.lockedHistoricalRecords[0];
+  assert.equal(histRec.staffId, 'NV024');
+  assert.equal(histRec.stableKey, 'HIST:NV024:29');
+  assert.equal(histRec.webStaffUid, 'uid_hist_nv024_row29');
+  assert.equal(histRec.status, sim.MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_DEPARTED);
+  assert.equal(histRec.readOnlyHistory, true);
+  assert.equal(histRec.allowAutoMerge, false);
+  assert.equal(histRec.allowReassign, false);
+  assert.equal(histRec.canGrantPermission, false);
+
+  const activeRec = cleanSplitBatch.activeVerifiedRecords[0];
+  assert.equal(activeRec.staffId, 'NV024');
+  assert.equal(activeRec.webStaffUid, 'staff_uid_nv024_active');
+  assert.equal(activeRec.staffName, 'Nguyễn Thị Thu Hiền');
+  assert.equal(activeRec.status, sim.MAPPING_RECORD_STATUS.ACTIVE_VERIFIED);
+  assert.equal(activeRec.canGrantPermission, true);
+  assert.equal(activeRec.readOnlyHistory, false);
+
+  // Verify resolveVerifiedStaffIdentity resolves Thu Hien by email/uid while keeping raw NV024 & Bich Mai locked
+  const allSplitMappings = [...cleanSplitBatch.lockedHistoricalRecords, ...cleanSplitBatch.activeVerifiedRecords];
+  const byEmail = sim.resolveVerifiedStaffIdentity('thuhien.nv024@pilot.timestravel.test', allSplitMappings);
+  assert.equal(byEmail.ok, true);
+  assert.equal(byEmail.allowed, true);
+  assert.equal(byEmail.staffId, 'NV024');
+  assert.equal(byEmail.webStaffUid, 'staff_uid_nv024_active');
+
+  const byActiveUid = sim.resolveVerifiedStaffIdentity('staff_uid_nv024_active', allSplitMappings);
+  assert.equal(byActiveUid.ok, true);
+  assert.equal(byActiveUid.allowed, true);
+  assert.equal(byActiveUid.staffId, 'NV024');
+
+  const byHistUid = sim.resolveVerifiedStaffIdentity('uid_hist_nv024_row29', allSplitMappings);
+  assert.equal(byHistUid.allowed, false);
+  assert.equal(byHistUid.status, sim.MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_DEPARTED);
+
+  // Unauthorized stranger trying NV024 OR trying to reactivate HIST:NV024:29 remains hard-blocked!
+  const blockedBatch = sim.validateStaffIdentityMappingBatch([
+    {
+      staffId: 'NV024',
+      staffName: 'Mock Stranger Reassigning NV024',
+      branchCode: 'VPHN',
+      email: 'stranger.nv024@pilot.timestravel.test',
+      emailVerified: true
+    },
+    {
+      staffId: 'NV024',
+      recordType: 'historical_departed',
+      stableKey: 'HIST:NV024:29',
+      staffName: 'Lê Thị Bích Mai',
+      allowReassign: true
+    }
+  ], existingHist);
+
+  assert.equal(blockedBatch.ok, false);
+  assert.equal(blockedBatch.activeVerifiedRecords.length, 0);
+  const reassignErrs = blockedBatch.conflicts.filter((c) => c.code === sim.MAPPING_CONFLICT_CODES.HISTORICAL_CODE_REASSIGN_FORBIDDEN);
+  assert.equal(reassignErrs.length, 2);
+});
