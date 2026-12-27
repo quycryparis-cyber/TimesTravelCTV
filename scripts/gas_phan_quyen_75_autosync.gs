@@ -149,6 +149,7 @@ function syncPhanQuyen75ToLiveWebNow() {
   }
 
   // Write timestamp to Column AJ (col 36) ONLY when HTTP 200 read-back succeeds
+  // Wrap in try/catch because tab PHÂN QUYỀN is protected for non-owner accounts
   if (code === 200 && parsed && parsed.ok === true) {
     var stamp = Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'dd/MM/yyyy HH:mm');
     var headerRow = pqValues[3] || [];
@@ -161,9 +162,45 @@ function syncPhanQuyen75ToLiveWebNow() {
       }
     }
     var countSynced = Number(parsed.syncedAdmins || 0);
-    pqSheet.getRange(2, colAj).setValue('Live OK ' + stamp + ' (' + countSynced + ' TK)');
+    Logger.log('PQ75 Live Sync HTTP 200 OK | syncedAdmins=' + countSynced + ' | missingThongTin=' + JSON.stringify(parsed.missingThongTinContactStaffIds || []));
+    var canWriteAj = pq75CanWriteCell_(pqSheet, 2, colAj);
+    if (canWriteAj) {
+      try {
+        pqSheet.getRange(2, colAj).setValue('Live OK ' + stamp + ' (' + countSynced + ' TK)');
+        SpreadsheetApp.flush();
+      } catch (writeErr) {
+        Logger.log('PQ75 AJ2 write skipped (protected range): ' + writeErr);
+      }
+    } else {
+      Logger.log('PQ75 AJ2 write skipped (protected range)');
+    }
+  } else {
+    Logger.log('PQ75 Live Sync FAILED | HTTP ' + code + ' | body=' + JSON.stringify(parsed));
   }
   return parsed;
+}
+
+function pq75CanWriteCell_(sheet, row, col) {
+  try {
+    var protections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];
+    for (var i = 0; i < protections.length; i++) {
+      var p = protections[i];
+      if (p.canEdit && p.canEdit()) continue;
+      var unprotected = (p.getUnprotectedRanges && p.getUnprotectedRanges()) || [];
+      var isUnprotected = false;
+      for (var u = 0; u < unprotected.length; u++) {
+        var r = unprotected[u];
+        if (row >= r.getRow() && row <= r.getLastRow() && col >= r.getColumn() && col <= r.getLastColumn()) {
+          isUnprotected = true;
+          break;
+        }
+      }
+      if (!isUnprotected) return false;
+    }
+    return true;
+  } catch (err) {
+    return false;
+  }
 }
 
 function runHourlyPhanQuyen75Reconcile() {
