@@ -270,7 +270,8 @@ function isOrderPendingPrice(ord) {
   if (!ord || typeof ord !== 'object') return false;
   const ps = String(ord.pricingStatus || '').trim().toUpperCase();
   if (ps === 'PENDING_PRICE') return true;
-  return ord.totalReceivable === null && ps !== 'COMPLETE';
+  if (ord.totalReceivable === null || ord.totalReceivable === undefined) return ps !== 'COMPLETE';
+  return false;
 }
 
 function computeOrderLive(order, items) {
@@ -3376,19 +3377,20 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const remainingReceivable = calc.isPendingPrice
       ? 0
       : computeOrderRemainingReceivable(order, calc.totalReceivable);
+    const noReceivablePrice = calc.isPendingPrice || (calc.totalReceivable ?? 0) <= 0;
     if (kpiRefs.remVal) {
-      if (calc.isPendingPrice) {
+      if (noReceivablePrice) {
         kpiRefs.remVal.textContent = 'Chờ bổ sung giá';
-        kpiRefs.remVal.className = 'ops-kpi-rec-val is-settled';
+        kpiRefs.remVal.className = 'ops-kpi-rec-val';
       } else {
         kpiRefs.remVal.textContent = formatVnd(remainingReceivable);
         kpiRefs.remVal.className = `ops-kpi-rec-val ${remainingReceivable > 0 ? 'is-due' : 'is-settled'}`;
       }
     }
     if (kpiRefs.qrBtn) {
-      kpiRefs.qrBtn.disabled = calc.isPendingPrice || remainingReceivable <= 0;
-      kpiRefs.qrBtn.title = calc.isPendingPrice
-        ? 'Đơn đang chờ bổ sung giá bán — chưa thể tạo mã QR'
+      kpiRefs.qrBtn.disabled = noReceivablePrice || remainingReceivable <= 0;
+      kpiRefs.qrBtn.title = noReceivablePrice
+        ? 'Đơn chưa có Tổng phải thu (Chờ giá bán / 0đ) — vui lòng cập nhật giá bán trước khi tạo mã QR'
         : (remainingReceivable > 0
           ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
           : 'Đơn đã thu đủ tiền');
@@ -4241,6 +4243,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           const nextRec = strict.value ?? 0;
           await ctx.client.updateOrderHeader(order.orderCode, { totalReceivable: nextRec });
           order.totalReceivable = nextRec;
+          if (nextRec > 0 && String(order.pricingStatus || '').trim().toUpperCase() === 'PENDING_PRICE') {
+            order.pricingStatus = 'COMPLETE';
+          }
           editingReceivable = false;
           ctx.onToast('Đã cập nhật Tổng thu.', 'success');
           renderAll();
@@ -4295,6 +4300,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     // Receivable strip (Thực thu | Còn phải thu | QR thanh toán)
     const actualReceivedInit = Math.max(0, Math.round(Number(order.actualReceived) || 0));
     const remainingInit = calc.isPendingPrice ? 0 : computeOrderRemainingReceivable(order, calc.totalReceivable);
+    const noReceivablePriceInit = calc.isPendingPrice || (calc.totalReceivable ?? 0) <= 0;
     const recStrip = doc.createElement('div');
     recStrip.className = 'ops-kpi-receivable-strip';
     recStrip.setAttribute('data-ops-receivable-strip', 'true');
@@ -4318,9 +4324,11 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     remLbl.className = 'ops-kpi-rec-lbl';
     remLbl.textContent = 'Còn phải thu';
     const remVal = doc.createElement('span');
-    remVal.className = `ops-kpi-rec-val ${!calc.isPendingPrice && remainingInit > 0 ? 'is-due' : 'is-settled'}`;
+    remVal.className = noReceivablePriceInit
+      ? 'ops-kpi-rec-val'
+      : `ops-kpi-rec-val ${remainingInit > 0 ? 'is-due' : 'is-settled'}`;
     remVal.setAttribute('data-ops-remaining-receivable', 'true');
-    remVal.textContent = calc.isPendingPrice ? 'Chờ bổ sung giá' : formatVnd(remainingInit);
+    remVal.textContent = noReceivablePriceInit ? 'Chờ bổ sung giá' : formatVnd(remainingInit);
     remBox.append(remLbl, remVal);
 
     recMetrics.append(paidBox, remBox);
@@ -4341,16 +4349,17 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       qrBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
       qrBtn.setAttribute('data-action', 'open-payment-qr');
       qrBtn.textContent = 'QR thanh toán';
-      qrBtn.disabled = calc.isPendingPrice || remainingInit <= 0;
-      qrBtn.title = calc.isPendingPrice
-        ? 'Đơn đang chờ bổ sung giá bán — chưa thể tạo mã QR'
+      qrBtn.disabled = noReceivablePriceInit || remainingInit <= 0;
+      qrBtn.title = noReceivablePriceInit
+        ? 'Đơn chưa có Tổng phải thu (Chờ giá bán / 0đ) — vui lòng cập nhật giá bán trước khi tạo mã QR'
         : (remainingInit > 0
           ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
           : 'Đơn đã thu đủ tiền');
       qrBtn.addEventListener('click', async () => {
         const curCalc = computeOrderLive(order, items);
-        if (curCalc.isPendingPrice) {
-          ctx.onToast?.('Đơn đang chờ bổ sung giá bán — chưa thể tạo mã QR.', 'warn');
+        const curNoPrice = curCalc.isPendingPrice || (curCalc.totalReceivable ?? 0) <= 0;
+        if (curNoPrice) {
+          ctx.onToast?.('Đơn chưa có Tổng phải thu (Chờ giá bán / 0đ) — vui lòng cập nhật giá bán trước khi tạo mã QR.', 'warn');
           return;
         }
         const curRem = computeOrderRemainingReceivable(order, curCalc.totalReceivable);
@@ -4369,7 +4378,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           openOrderPaymentQrModal({
             order: {
               ...order,
-              totalReceivable: curCalc.totalReceivable,
+              pricingStatus: order.pricingStatus || (curCalc.isPendingPrice ? 'PENDING_PRICE' : ''),
+              totalReceivable: curCalc.isPendingPrice ? null : curCalc.totalReceivable,
               actualReceived: Math.max(0, Math.round(Number(order.actualReceived) || 0)),
               remainingReceivable: curRem
             },
@@ -4385,7 +4395,11 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         } catch (err) {
           ctx.onToast?.(err?.message || 'Không thể mở hộp thoại QR thanh toán.', 'error');
         } finally {
-          if (!destroyed) qrBtn.disabled = computeOrderRemainingReceivable(order, computeOrderLive(order, items).totalReceivable) <= 0;
+          if (!destroyed) {
+            const latestCalc = computeOrderLive(order, items);
+            const latestNoPrice = latestCalc.isPendingPrice || (latestCalc.totalReceivable ?? 0) <= 0;
+            qrBtn.disabled = latestNoPrice || computeOrderRemainingReceivable(order, latestCalc.totalReceivable) <= 0;
+          }
         }
       });
       recStrip.appendChild(qrBtn);

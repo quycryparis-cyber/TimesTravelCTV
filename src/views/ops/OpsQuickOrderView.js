@@ -4016,8 +4016,15 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     const openBtn = mkAct('Mở chi tiết', 'open-saved-order');
     const newBtn = mkAct('Tạo đơn mới', 'new-order');
     newBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+    const svIsPendingPrice = String(sv.pricingStatus || '').trim().toUpperCase() === 'PENDING_PRICE'
+      || sv.totalReceivable === null
+      || sv.totalReceivable === undefined
+      || (Number(sv.totalReceivable) || 0) <= 0;
     copyBtn.disabled = !sv.orderCode;
-    qrBtn.disabled = !sv.orderCode || (Number(sv.remainingReceivable) || 0) <= 0;
+    qrBtn.disabled = !sv.orderCode || svIsPendingPrice || (Number(sv.remainingReceivable) || 0) <= 0;
+    if (svIsPendingPrice) {
+      qrBtn.title = 'Đơn chưa có Tổng phải thu (Chờ giá bán / 0đ) — vui lòng cập nhật giá bán trước khi tạo mã QR';
+    }
     openBtn.disabled = !sv.orderCode;
     copyBtn.addEventListener('click', async () => {
       const ok = await copyTextToClipboard(sv.orderCode);
@@ -4032,12 +4039,19 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
           || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
           || [];
+        const rawTotal = sv.totalReceivable === null || sv.totalReceivable === undefined
+          ? null
+          : Math.max(0, Math.round(Number(sv.totalReceivable) || 0));
+        const actualReceived = sv.actualReceived !== undefined && sv.actualReceived !== null
+          ? Math.max(0, Math.round(Number(sv.actualReceived) || 0))
+          : (rawTotal === null ? 0 : Math.max(0, rawTotal - (Number(sv.remainingReceivable) || 0)));
         openOrderPaymentQrModal({
           order: {
             orderCode: sv.orderCode,
-            totalReceivable: sv.totalReceivable,
-            actualReceived: Math.max(0, (Number(sv.totalReceivable) || 0) - (Number(sv.remainingReceivable) || 0)),
-            remainingReceivable: sv.remainingReceivable,
+            pricingStatus: sv.pricingStatus || (rawTotal === null ? 'PENDING_PRICE' : ''),
+            totalReceivable: rawTotal,
+            actualReceived,
+            remainingReceivable: rawTotal === null ? 0 : sv.remainingReceivable,
             customerType: state.customerType
           },
           dataEnv,
@@ -4461,6 +4475,16 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       const linkedSt = String(linkedItem.itemStatus || 'draft_unsent');
       const threadMode = linkedSt === 'waiting_supplier' || linkedSt === 'confirmed' || linkedSt === 'completed';
       ctx.onToast(`Mở email cho dịch vụ trong đơn ${state.existingOrderCode}.`, 'info');
+      const linkedRawTotal = state.linkedOrder?.totalReceivable;
+      const linkedPricingStatus = String(state.linkedOrder?.pricingStatus || '').trim().toUpperCase()
+        || (linkedRawTotal === null ? 'PENDING_PRICE' : '');
+      const linkedTotalReceivable = linkedPricingStatus === 'PENDING_PRICE' || linkedRawTotal === null
+        ? null
+        : (linkedRawTotal === undefined ? 0 : Math.max(0, Math.round(Number(linkedRawTotal) || 0)));
+      const linkedActualReceived = Math.max(0, Math.round(Number(state.linkedOrder?.actualReceived) || 0));
+      const linkedRemainingReceivable = linkedTotalReceivable === null
+        ? 0
+        : Math.max(0, Math.round(Number(state.linkedOrder?.remainingReceivable ?? (linkedTotalReceivable - linkedActualReceived)) || 0));
       ctx.onOpenEmailPreview({
         orderCode: state.existingOrderCode,
         itemId: linkedItem.itemId,
@@ -4472,8 +4496,10 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         returnTo: 'order-detail',
         fromQuickOrder: true,
         pendingAttach: false,
-        totalReceivable: Math.max(0, Math.round(Number(state.linkedOrder?.totalReceivable) || 0)),
-        remainingReceivable: Math.max(0, Math.round(Number(state.linkedOrder?.remainingReceivable ?? ((Number(state.linkedOrder?.totalReceivable) || 0) - (Number(state.linkedOrder?.actualReceived) || 0))) || 0))
+        pricingStatus: linkedPricingStatus,
+        totalReceivable: linkedTotalReceivable,
+        actualReceived: linkedActualReceived,
+        remainingReceivable: linkedRemainingReceivable
       });
       return;
     }
@@ -4789,12 +4815,16 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         const parsedTs = Date.parse(res.order.createdAt);
         if (Number.isFinite(parsedTs)) state.bookingDateTimeVn = formatQuickVnDateTime(parsedTs);
       }
+      const savedPricingStatus = String(res?.order?.pricingStatus || '').trim().toUpperCase()
+        || (savedTotalReceivable === null ? 'PENDING_PRICE' : (savedTotalReceivable > 0 ? 'COMPLETE' : ''));
+      const savedActualReceived = Math.max(0, Math.round(Number(res?.order?.actualReceived) || 0));
       state.savedSuccess = {
         orderCode,
         idempotencyKey: payload.idempotencyKey,
         totalReceivable: savedTotalReceivable,
+        actualReceived: savedActualReceived,
         remainingReceivable: savedRemainingReceivable,
-        pricingStatus: res?.order?.pricingStatus || (savedTotalReceivable === null ? 'PENDING_PRICE' : 'COMPLETE'),
+        pricingStatus: savedPricingStatus,
         createdDateVn: savedCreatedDateVn
       };
       syncBookingDateUi();
@@ -4814,7 +4844,9 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
           returnTo: 'order-detail',
           fromQuickOrder: true,
           pendingAttach: false,
+          pricingStatus: savedPricingStatus,
           totalReceivable: savedTotalReceivable,
+          actualReceived: savedActualReceived,
           remainingReceivable: savedRemainingReceivable
         });
       } else {

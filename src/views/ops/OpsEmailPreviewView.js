@@ -1136,10 +1136,16 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       customerPanel.style.flexDirection = 'column';
       customerPanel.style.gap = '12px';
 
+      const resolvedCustTotalReceivable = detailOrderObj.totalReceivable !== undefined
+        ? detailOrderObj.totalReceivable
+        : params.totalReceivable;
+      const resolvedCustPricingStatus = detailOrderObj.pricingStatus
+        || params.pricingStatus
+        || (resolvedCustTotalReceivable === null ? 'PENDING_PRICE' : '');
       const custOrderMeta = {
         orderCode,
-        pricingStatus: detailOrderObj.pricingStatus || (detailOrderObj.totalReceivable === null ? 'PENDING_PRICE' : ''),
-        totalReceivable: detailOrderObj.totalReceivable !== undefined ? detailOrderObj.totalReceivable : params.totalReceivable,
+        pricingStatus: resolvedCustPricingStatus,
+        totalReceivable: resolvedCustTotalReceivable,
         actualReceived: detailOrderObj.actualReceived ?? params.actualReceived ?? 0,
         remainingReceivable: detailOrderObj.remainingReceivable !== undefined ? detailOrderObj.remainingReceivable : params.remainingReceivable
       };
@@ -1479,8 +1485,23 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         try {
           const detailOrder = detailRes?.order || (detailRes && detailRes.orderCode ? detailRes : null) || params.order || {};
           const qrOrderCode = String(detailOrder.orderCode || orderCode || '').trim().toUpperCase();
-          const totalReceivable = Math.max(0, Math.round(Number(detailOrder.totalReceivable ?? params.totalReceivable ?? 0) || 0));
+          const rawTotalReceivable = detailOrder.totalReceivable !== undefined
+            ? detailOrder.totalReceivable
+            : params.totalReceivable;
+          const rawPricingStatus = String(detailOrder.pricingStatus || params.pricingStatus || '').trim().toUpperCase();
+          const totalReceivable = rawTotalReceivable === null || rawPricingStatus === 'PENDING_PRICE'
+            ? null
+            : (rawTotalReceivable === undefined || rawTotalReceivable === ''
+              ? 0
+              : Math.max(0, Math.round(Number(rawTotalReceivable) || 0)));
+          const pricingStatus = rawPricingStatus || (totalReceivable === null ? 'PENDING_PRICE' : '');
           const actualReceived = Math.max(0, Math.round(Number(detailOrder.actualReceived ?? params.actualReceived ?? 0) || 0));
+          const rawRemaining = detailOrder.remainingReceivable !== undefined
+            ? detailOrder.remainingReceivable
+            : params.remainingReceivable;
+          const remainingReceivable = totalReceivable === null
+            ? 0
+            : Math.max(0, Math.round(Number(rawRemaining !== undefined && rawRemaining !== null ? rawRemaining : (totalReceivable - actualReceived)) || 0));
           const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
             || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
             || [];
@@ -1488,9 +1509,12 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             container: qrHost,
             order: {
               orderCode: qrOrderCode,
+              pricingStatus,
               totalReceivable,
               actualReceived,
-              remainingReceivable: Math.max(0, Math.round(Number(detailOrder.remainingReceivable ?? params.remainingReceivable ?? (totalReceivable - actualReceived)) || 0)),
+              voucherDiscountVnd: detailOrder.voucherDiscountVnd ?? params.voucherDiscountVnd ?? 0,
+              customerRefundPaid: detailOrder.customerRefundPaid ?? params.customerRefundPaid ?? 0,
+              remainingReceivable,
               pendingAttach: params.pendingAttach === true || detailOrder.pendingAttach === true
             },
             dataEnv,
