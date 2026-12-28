@@ -28,7 +28,11 @@ import {
 } from '../../src/AllotmentEngine.js';
 import { normalizeDirectoryStaffList } from '../../src/utils/StaffDirectoryRules.js';
 import { dedupeLandtoursById as baseDedupeLandtoursById } from '../../src/FirestoreCatalog.js';
-import { evaluateTicketRowAvailability } from '../../src/utils/TicketCatalogNormalizer.js';
+import {
+  evaluateTicketRowAvailability,
+  isTicketHeaderRowTitle,
+  parseTicketValidityWindow
+} from '../../src/utils/TicketCatalogNormalizer.js';
 
 /**
  * T23-M18 (v6.9.3): Consistent Landtour deduplication at Edge layer, backed by Wave 0
@@ -224,6 +228,723 @@ export function filterTicketsPayloadForActor(rawTickets, {
     }
   }
   return rawTickets;
+}
+
+/**
+ * T30-M07 (Chốt 23:40 ICT): Public supplier fund-group membership sync (`portal_public/supplier_memberships`)
+ * - Strict allow-list: ONLY public `{ fundGroups, publicEligible, updatedAt }` (+ optional `facilityId`/`supplierCode`).
+ * - Zero-Wipe fallback `{}` when doc is missing/corrupt/unreadable.
+ * - Strictly strips all sensitive fields (`net*`, `fundBalance*`, `costVnd`, `buyPrice*`, internal emails/notes/bank).
+ */
+export const PUBLIC_SUPPLIER_FUND_GROUP_KEYS = Object.freeze(['commit', 'voucher', 'top_account']);
+
+const SENSITIVE_CATALOG_KEY_RX = /^(?:net(?:[A-Z0-9_].*)?$|costVnd$|cost(?:Price|Rate|Amount|Total|Vnd)|buyPrice|purchasePrice|fundBalance|fund_balance|balanceVnd|creditLimit|credit_limit|creditOpening|credit_opening|openingBalance|walletBalance|bankAccount|bank_account|bankNumber|stk$|internalEmail|internal_email|internalNote|internal_note|staffEmail|staff_email|supplierEmail|supplier_email|updatedByEmail|createdByEmail|actualPaid|actual_paid|payableVnd|netPayable|marginVnd|profitVnd|commissionInternal)/i;
+
+function normalizeSinglePublicFundGroupToken(raw) {
+  const s = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (!s) return '';
+  if (s === 'commit') return 'commit';
+  if (s === 'voucher') return 'voucher';
+  if (s === 'top_account' || s === 'topaccount') return 'top_account';
+  return '';
+}
+
+export function normalizePublicSupplierFundGroups(raw) {
+  const tokens = new Set();
+  const collect = (val) => {
+    if (!val) return;
+    if (Array.isArray(val)) {
+      for (const item of val) collect(item);
+      return;
+    }
+    if (typeof val === 'string') {
+      const k = normalizeSinglePublicFundGroupToken(val);
+      if (k) tokens.add(k);
+      return;
+    }
+    if (typeof val === 'object') {
+      if (Array.isArray(val.fundGroups)) collect(val.fundGroups);
+      if (Array.isArray(val.supplierFundGroups)) collect(val.supplierFundGroups);
+      if (typeof val.fundGroup === 'string') collect(val.fundGroup);
+      if (val.commit === true || val.hasCommit === true || val.isCommit === true) tokens.add('commit');
+      if (val.voucher === true || val.hasVoucher === true || val.isVoucher === true) tokens.add('voucher');
+      if (val.top_account === true || val.topAccount === true || val.hasTopAccount === true || val.isTopAccount === true) tokens.add('top_account');
+    }
+  };
+  collect(raw);
+  return PUBLIC_SUPPLIER_FUND_GROUP_KEYS.filter((k) => tokens.has(k));
+}
+
+export function stripSensitiveCatalogFields(obj, depth = 0) {
+  if (obj === null || obj === undefined || typeof obj !== 'object' || depth > 5) return obj;
+  if (Array.isArray(obj)) {
+    return obj.map((el) => stripSensitiveCatalogFields(el, depth + 1));
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (SENSITIVE_CATALOG_KEY_RX.test(k)) continue;
+    out[k] = (v && typeof v === 'object') ? stripSensitiveCatalogFields(v, depth + 1) : v;
+  }
+  return out;
+}
+
+function sanitizeSingleMembershipEntry(rawEntry, keyHint = '') {
+  if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return null;
+  const fundGroups = normalizePublicSupplierFundGroups(
+    rawEntry.fundGroups !== undefined
+      ? rawEntry.fundGroups
+      : (rawEntry.supplierFundGroups !== undefined ? rawEntry.supplierFundGroups : rawEntry)
+  );
+  let publicEligible = true;
+  if (typeof rawEntry.publicEligible === 'boolean') {
+    publicEligible = rawEntry.publicEligible;
+  } else if (
+    rawEntry.ctvVisible === false
+    || rawEntry.published === false
+    || rawEntry.isPublished === false
+    || rawEntry.active === false
+    || rawEntry.hidden === true
+  ) {
+    publicEligible = false;
+  }
+  const updatedAt = typeof rawEntry.updatedAt === 'string' ? rawEntry.updatedAt.trim().slice(0, 64) : '';
+  const facilityId = String(rawEntry.facilityId || rawEntry.catalogHotelId || '').trim().slice(0, 96);
+  const supplierCode = String(rawEntry.supplierCode || '').trim().toUpperCase().slice(0, 40);
+  const entry = {
+    fundGroups,
+    publicEligible,
+    updatedAt
+  };
+  if (facilityId) entry.facilityId = facilityId;
+  else if (keyHint && !supplierCode) {
+    const cleanKey = String(keyHint).trim().slice(0, 96);
+    if (cleanKey) entry.facilityId = cleanKey;
+  }
+  if (supplierCode) entry.supplierCode = supplierCode;
+  return entry;
+}
+
+const MEMBERSHIP_DOC_META_KEYS = new Set([
+  'updatedAt', 'updatedBy', 'createdAt', 'createdBy', 'version', 'schemaVersion',
+  'hash', 'publicHash', 'ok', 'json', 'membershipsJson', 'memberships', 'byFacilityId', 'bySupplierCode', 'items', 'entries'
+]);
+
+export function sanitizeSupplierMembershipMap(rawDoc) {
+  if (!rawDoc || typeof rawDoc !== 'object') return {};
+  let source = rawDoc;
+  if (typeof rawDoc.json === 'string' && rawDoc.json.trim()) {
+    try {
+      const parsed = JSON.parse(rawDoc.json);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) source = parsed;
+      else return {};
+    } catch {
+      return {};
+    }
+  } else if (typeof rawDoc.membershipsJson === 'string' && rawDoc.membershipsJson.trim()) {
+    try {
+      const parsed = JSON.parse(rawDoc.membershipsJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) source = parsed;
+      else return {};
+    } catch {
+      return {};
+    }
+  }
+
+  const out = {};
+  const ingestObjectMap = (mapObj) => {
+    if (!mapObj || typeof mapObj !== 'object' || Array.isArray(mapObj)) return;
+    for (const [rawKey, rawVal] of Object.entries(mapObj)) {
+      if (MEMBERSHIP_DOC_META_KEYS.has(rawKey)) continue;
+      const cleanKey = String(rawKey || '').trim().slice(0, 96);
+      if (!cleanKey) continue;
+      const cleanEntry = sanitizeSingleMembershipEntry(rawVal, cleanKey);
+      if (!cleanEntry) continue;
+      out[cleanKey] = cleanEntry;
+      if (cleanEntry.facilityId && !out[cleanEntry.facilityId]) {
+        out[cleanEntry.facilityId] = cleanEntry;
+      }
+      if (cleanEntry.supplierCode && !out[cleanEntry.supplierCode]) {
+        out[cleanEntry.supplierCode] = cleanEntry;
+      }
+    }
+  };
+
+  if (source.memberships && typeof source.memberships === 'object' && !Array.isArray(source.memberships)) {
+    ingestObjectMap(source.memberships);
+  }
+  if (source.byFacilityId && typeof source.byFacilityId === 'object' && !Array.isArray(source.byFacilityId)) {
+    ingestObjectMap(source.byFacilityId);
+  }
+  if (source.bySupplierCode && typeof source.bySupplierCode === 'object' && !Array.isArray(source.bySupplierCode)) {
+    ingestObjectMap(source.bySupplierCode);
+  }
+  if (source.items && typeof source.items === 'object' && !Array.isArray(source.items)) {
+    ingestObjectMap(source.items);
+  }
+  if (Array.isArray(source.entries)) {
+    for (const row of source.entries) {
+      if (!row || typeof row !== 'object') continue;
+      const k = String(row.facilityId || row.catalogHotelId || row.id || row.supplierCode || '').trim().slice(0, 96);
+      if (!k) continue;
+      const cleanEntry = sanitizeSingleMembershipEntry(row, k);
+      if (!cleanEntry) continue;
+      out[k] = cleanEntry;
+      if (cleanEntry.facilityId) out[cleanEntry.facilityId] = cleanEntry;
+      if (cleanEntry.supplierCode) out[cleanEntry.supplierCode] = cleanEntry;
+    }
+  }
+  ingestObjectMap(source);
+  return out;
+}
+
+export function resolveSupplierMembershipForItem(item, membershipMap = null) {
+  if (!item || typeof item !== 'object' || !membershipMap || typeof membershipMap !== 'object') return null;
+  const candidateKeys = [];
+  const pushKey = (v) => {
+    const s = String(v || '').trim();
+    if (s && !candidateKeys.includes(s)) candidateKeys.push(s);
+  };
+  pushKey(item.facilityId);
+  pushKey(item.catalogHotelId);
+  pushKey(item.id);
+  pushKey(item.hotelId);
+  if (item.supplierCode) {
+    const code = String(item.supplierCode).trim();
+    pushKey(code);
+    pushKey(code.toUpperCase());
+    pushKey(code.toLowerCase());
+  }
+  for (const key of candidateKeys) {
+    const hit = membershipMap instanceof Map ? membershipMap.get(key) : membershipMap[key];
+    if (hit && typeof hit === 'object') return hit;
+  }
+  return null;
+}
+
+export function mergeSupplierMembershipsIntoItems(items = [], membershipMap = null) {
+  if (!Array.isArray(items)) return [];
+  const hasMap = Boolean(
+    membershipMap
+    && typeof membershipMap === 'object'
+    && (membershipMap instanceof Map ? membershipMap.size > 0 : Object.keys(membershipMap).length > 0)
+  );
+  return items.map((raw) => {
+    if (!raw || typeof raw !== 'object') return raw;
+    const clean = stripSensitiveCatalogFields(raw);
+    if (!hasMap) return clean;
+    const entry = resolveSupplierMembershipForItem(clean, membershipMap);
+    if (!entry) return clean;
+    const groups = normalizePublicSupplierFundGroups(entry.fundGroups);
+    return {
+      ...clean,
+      supplierFundGroups: groups,
+      fundGroups: groups,
+      supplierMembershipManaged: true,
+      supplierPublicEligible: entry.publicEligible !== false,
+      ...(entry.updatedAt ? { supplierMembershipUpdatedAt: entry.updatedAt } : {})
+    };
+  });
+}
+
+export function mergeSupplierMembershipIntoProduct(product, membershipMap = null) {
+  if (!product || typeof product !== 'object') return product;
+  const merged = mergeSupplierMembershipsIntoItems([product], membershipMap);
+  return merged[0] || product;
+}
+
+/**
+ * T30-M07 (Chốt 22:20): KKDAY CTV Ticket Pricing Normalizer
+ * - True sources:
+ *   * VÉ SUNWORLD (gid=1577846474): F:H = NL / TE / NCT (NEVER rewrite NCT to TE/EB)
+ *   * VÉ VIN      (gid=590596868) : F:H = >=140cm / 100-<140cm / >=60 tuổi
+ * - NEVER infer free (0đ) from blank cells (blank -> null PENDING_PRICE_VERIFY; 0 ONLY with explicit source free confirmation).
+ * - NEVER use 0 price from `_WEB_TICKETS_SYNC` (gid=426931927) as CTV sell price.
+ * - NEVER substitute Public price (C:E) for Agency CTV price (F:H).
+ * - NEVER extrapolate 2026 prices into 2027 without verified 2027 period.
+ * - Preserves productId/ticketId + priceId/period/audience, filters out `LOẠI VÉ` header rows,
+ *   and retains all existing parks (Fansipan, Bà Nà Hills, Hòn Thơm, Ký ức Hội An, Sun World Hạ Long,
+ *   Bà Đen, VinWonders Phú Quốc, Grand World Phú Quốc, VinWonders Nha Trang, VinWonders Nam Hội An, ...).
+ */
+export const KKDAY_CTV_TICKET_SOURCES = Object.freeze({
+  SUNWORLD: Object.freeze({
+    key: 'SUNWORLD',
+    tabName: 'VÉ SUNWORLD',
+    gid: '1577846474',
+    audienceColumns: Object.freeze({
+      F: Object.freeze({ key: 'adult', label: 'NL' }),
+      G: Object.freeze({ key: 'child', label: 'TE' }),
+      H: Object.freeze({ key: 'senior', label: 'NCT' })
+    })
+  }),
+  VINWONDERS: Object.freeze({
+    key: 'VINWONDERS',
+    tabName: 'VÉ VIN',
+    gid: '590596868',
+    audienceColumns: Object.freeze({
+      F: Object.freeze({ key: 'adult', label: '>=140cm' }),
+      G: Object.freeze({ key: 'child', label: '100-<140cm' }),
+      H: Object.freeze({ key: 'senior', label: '>=60 tuổi' })
+    })
+  }),
+  FORBIDDEN_WEB_SYNC_GID: '426931927',
+  FORBIDDEN_WEB_SYNC_TAB: '_WEB_TICKETS_SYNC'
+});
+
+function stripDiacriticsEdge(raw) {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isWebTicketsSyncOrigin(rowOrPark = {}) {
+  const gid = String(rowOrPark.sourceGid ?? rowOrPark.gid ?? rowOrPark.sheetGid ?? '').trim();
+  const tab = String(rowOrPark.sourceTab ?? rowOrPark.sheetTab ?? rowOrPark.source ?? '').trim().toUpperCase();
+  return gid === KKDAY_CTV_TICKET_SOURCES.FORBIDDEN_WEB_SYNC_GID || tab === KKDAY_CTV_TICKET_SOURCES.FORBIDDEN_WEB_SYNC_TAB;
+}
+
+function detectKkdaySourceFamily(park = {}, row = {}) {
+  const gid = String(row.sourceGid ?? row.gid ?? row.sheetGid ?? park.sourceGid ?? park.gid ?? park.sheetGid ?? '').trim();
+  if (gid === KKDAY_CTV_TICKET_SOURCES.VINWONDERS.gid) return KKDAY_CTV_TICKET_SOURCES.VINWONDERS;
+  if (gid === KKDAY_CTV_TICKET_SOURCES.SUNWORLD.gid) return KKDAY_CTV_TICKET_SOURCES.SUNWORLD;
+
+  const tabNorm = stripDiacriticsEdge(row.sourceTab || row.sheetTab || park.sourceTab || park.sheetTab || '');
+  if (/\bve\s*vin\b|\bvinwonders?\b/.test(tabNorm)) return KKDAY_CTV_TICKET_SOURCES.VINWONDERS;
+  if (/\bve\s*sun\s*world\b|\bsun\s*world\b|\bsunworld\b/.test(tabNorm)) return KKDAY_CTV_TICKET_SOURCES.SUNWORLD;
+
+  const hay = stripDiacriticsEdge([park.title, park.name, park.destination, row.label, row.group].filter(Boolean).join(' '));
+  if (/\bvinwonders?\b|\bvinpearl\b|\bgrand\s*world\b|\bsafari\b/.test(hay)) {
+    return KKDAY_CTV_TICKET_SOURCES.VINWONDERS;
+  }
+  return KKDAY_CTV_TICKET_SOURCES.SUNWORLD;
+}
+
+function parseKkdayVndCell(raw) {
+  if (raw === null || raw === undefined) return { kind: 'BLANK', amount: null };
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return { kind: 'BLANK', amount: null };
+    const rounded = Math.round(raw);
+    if (rounded === 0) return { kind: 'ZERO', amount: 0 };
+    if (rounded > 0) return { kind: 'PRICE', amount: rounded };
+    return { kind: 'BLANK', amount: null };
+  }
+  const s = String(raw).trim();
+  if (!s || /^[-–—]+$/.test(s) || /^(?:n\/a|na|null|undefined|chưa có|chua co|liên hệ|lien he|chờ xác minh|cho xac minh)$/i.test(s)) {
+    return { kind: 'BLANK', amount: null };
+  }
+  const norm = stripDiacriticsEdge(s);
+  if (/\b(?:mien\s*phi|free|foc)\b/.test(norm)) {
+    return { kind: 'EXPLICIT_FREE', amount: 0 };
+  }
+  const digitsOnly = s.replace(/[^\d]/g, '');
+  if (!digitsOnly) return { kind: 'BLANK', amount: null };
+  const num = Number(digitsOnly);
+  if (!Number.isSafeInteger(num)) return { kind: 'BLANK', amount: null };
+  if (num === 0) return { kind: 'ZERO', amount: 0 };
+  return { kind: 'PRICE', amount: num };
+}
+
+function parseKkdayPeriodWindow(rawPeriod = '', explicitFrom = '', explicitTo = '') {
+  const fromClean = ISO_DATE_RX.test(String(explicitFrom || '').slice(0, 10)) ? String(explicitFrom).slice(0, 10) : '';
+  const toClean = ISO_DATE_RX.test(String(explicitTo || '').slice(0, 10)) ? String(explicitTo).slice(0, 10) : '';
+  const periodStr = String(rawPeriod || '').trim();
+  const normalizedPeriod = periodStr.replace(/[—–~]/g, '-');
+  const parsed = parseTicketValidityWindow(normalizedPeriod, '', '');
+  let validFrom = fromClean || parsed.validFrom || '';
+  let validTo = toClean || parsed.validTo || '';
+
+  if ((!validFrom || !validTo) && normalizedPeriod) {
+    const mShort = /\b(0?[1-9]|[12]\d|3[01])[/.-](0?[1-9]|1[0-2])\s*-\s*(0?[1-9]|[12]\d|3[01])[/.-](0?[1-9]|1[0-2])[/.-](20\d{2})\b/.exec(normalizedPeriod);
+    if (mShort) {
+      const y = mShort[5];
+      validFrom = validFrom || `${y}-${String(mShort[2]).padStart(2, '0')}-${String(mShort[1]).padStart(2, '0')}`;
+      validTo = validTo || `${y}-${String(mShort[4]).padStart(2, '0')}-${String(mShort[3]).padStart(2, '0')}`;
+    }
+  }
+  return { validFrom, validTo, periodRaw: periodStr };
+}
+
+function inferKkdayAudienceSlot(rawAudience, label, sourceFamily) {
+  const rawStr = String(rawAudience || '').trim();
+  const combined = stripDiacriticsEdge(`${rawStr} ${label || ''}`);
+  const cols = sourceFamily.audienceColumns;
+
+  // NEVER rewrite NCT to TE/EB — check senior / NCT / >=60 FIRST!
+  if (/\bnct\b|\bnguoi\s*(?:cao|lon)\s*tuoi\b|>=?\s*60\s*(?:tuoi|t\b)|\bsenior\b|\belderly\b/.test(combined)) {
+    return { slot: 'H', key: cols.H.key, label: cols.H.label };
+  }
+  if (/\b100\s*[-–~]\s*<?\s*140\s*cm\b|\b1m\s*[-–~]\s*1m4\b|\btre\s*em\b|\bte\b|\bchild\b/.test(combined)) {
+    return { slot: 'G', key: cols.G.key, label: cols.G.label };
+  }
+  if (/>=?\s*140\s*cm\b|>=?\s*1m4\b|\bnguoi\s*lon\b|\bnl\b|\badult\b/.test(combined)) {
+    return { slot: 'F', key: cols.F.key, label: cols.F.label };
+  }
+  return { slot: 'F', key: cols.F.key, label: rawStr || cols.F.label };
+}
+
+function evaluateKkdayDateVerification(validFrom, validTo, useDateIso, row = {}) {
+  const cleanUse = ISO_DATE_RX.test(String(useDateIso || '').slice(0, 10)) ? String(useDateIso).slice(0, 10) : '';
+  if (!cleanUse) {
+    return { verified: true, reason: '' };
+  }
+  const useYear = Number(cleanUse.slice(0, 4));
+  const verifiedYears = Array.isArray(row.verifiedYears) ? row.verifiedYears.map(Number) : [];
+  const explicitlyVerifiedForYear = verifiedYears.includes(useYear)
+    || (useYear === 2027 && row.verifiedFor2027 === true);
+
+  if (validTo && cleanUse > validTo) {
+    const validToYear = Number(validTo.slice(0, 4));
+    if (useYear >= 2027 && validToYear <= 2026 && !explicitlyVerifiedForYear) {
+      return { verified: false, reason: 'YEAR_2027_UNVERIFIED' };
+    }
+    return { verified: false, reason: 'OUTSIDE_VALID_PERIOD' };
+  }
+  if (validFrom && cleanUse < validFrom) {
+    return { verified: false, reason: 'BEFORE_VALID_FROM' };
+  }
+  if (useYear >= 2027 && !validTo && !explicitlyVerifiedForYear) {
+    return { verified: false, reason: 'YEAR_2027_UNVERIFIED' };
+  }
+  return { verified: true, reason: '' };
+}
+
+function buildNormalizedKkdayRow({
+  park,
+  row,
+  sourceFamily,
+  slotMeta,
+  rawAgencyCell,
+  rawPublicCell,
+  periodInfo,
+  fromWebSync,
+  useDateIso
+}) {
+  const cleanRow = stripSensitiveCatalogFields(row);
+  const agencyParsed = parseKkdayVndCell(rawAgencyCell);
+  const publicParsed = parseKkdayVndCell(rawPublicCell);
+  const publicPrice = publicParsed.kind === 'PRICE' ? publicParsed.amount : null;
+
+  const explicitSourceFree = !fromWebSync && (
+    cleanRow.freeConfirmedBySource === true
+    || cleanRow.explicitFree === true
+    || cleanRow.isFree === true
+    || agencyParsed.kind === 'EXPLICIT_FREE'
+  );
+
+  const dateEval = evaluateKkdayDateVerification(periodInfo.validFrom, periodInfo.validTo, useDateIso, cleanRow);
+
+  let ctvPrice = null;
+  let priceStatus = 'PENDING_PRICE_VERIFY';
+  let sellable = false;
+  let priceVerifyReason = '';
+  let isFree = false;
+
+  if (!dateEval.verified) {
+    ctvPrice = null;
+    priceStatus = 'PENDING_PRICE_VERIFY';
+    sellable = false;
+    priceVerifyReason = dateEval.reason;
+  } else if (fromWebSync && (agencyParsed.kind === 'ZERO' || agencyParsed.kind === 'BLANK' || agencyParsed.amount === 0)) {
+    ctvPrice = null;
+    priceStatus = 'PENDING_PRICE_VERIFY';
+    sellable = false;
+    priceVerifyReason = 'WEB_SYNC_ZERO_PRICE_BLOCKED';
+  } else if (explicitSourceFree && (agencyParsed.amount === 0 || agencyParsed.kind === 'EXPLICIT_FREE')) {
+    ctvPrice = 0;
+    priceStatus = 'FREE';
+    sellable = true;
+    isFree = true;
+  } else if (agencyParsed.kind === 'PRICE' && agencyParsed.amount > 0) {
+    ctvPrice = agencyParsed.amount;
+    priceStatus = 'CONFIRMED';
+    sellable = true;
+  } else {
+    ctvPrice = null;
+    priceStatus = 'PENDING_PRICE_VERIFY';
+    sellable = false;
+    priceVerifyReason = agencyParsed.kind === 'ZERO'
+      ? 'UNVERIFIED_ZERO_PRICE'
+      : 'BLANK_AGENCY_PRICE';
+  }
+
+  const basePriceId = String(cleanRow.priceId || cleanRow.id || '').trim();
+  const audienceSuffix = slotMeta.slot.toLowerCase();
+  const resolvedPriceId = basePriceId
+    ? (cleanRow._expandedWideSlot ? `${basePriceId}_${audienceSuffix}` : basePriceId)
+    : '';
+
+  const baseLabel = String(cleanRow.label || cleanRow.ticketName || '').trim();
+  const normalizedLabel = cleanRow._expandedWideSlot
+    ? (baseLabel ? `${baseLabel} (${slotMeta.label})` : slotMeta.label)
+    : baseLabel;
+
+  const out = {
+    ...cleanRow,
+    ...(resolvedPriceId ? { priceId: resolvedPriceId } : {}),
+    label: normalizedLabel,
+    audienceKey: slotMeta.key,
+    audienceLabel: slotMeta.label,
+    audienceColumn: slotMeta.slot,
+    sourceGid: fromWebSync ? KKDAY_CTV_TICKET_SOURCES.FORBIDDEN_WEB_SYNC_GID : sourceFamily.gid,
+    sourceTab: fromWebSync ? KKDAY_CTV_TICKET_SOURCES.FORBIDDEN_WEB_SYNC_TAB : sourceFamily.tabName,
+    sourceFamily: sourceFamily.key,
+    ctvPrice,
+    agencyPrice: ctvPrice,
+    publicPrice,
+    retailPrice: publicPrice !== null ? publicPrice : (Number(cleanRow.retailPrice) > 0 ? Number(cleanRow.retailPrice) : 0),
+    priceStatus,
+    sellable,
+    isFree,
+    periodVerified: dateEval.verified,
+    requiresPriceVerification: priceStatus === 'PENDING_PRICE_VERIFY'
+  };
+  delete out._expandedWideSlot;
+  delete out.F; delete out.G; delete out.H;
+  delete out.C; delete out.D; delete out.E;
+  delete out.colF; delete out.colG; delete out.colH;
+  delete out.colC; delete out.colD; delete out.colE;
+  delete out.agencyPrices; delete out.publicPrices;
+
+  if (periodInfo.periodRaw) out.applyPeriodRaw = periodInfo.periodRaw;
+  if (periodInfo.validFrom) out.validFrom = periodInfo.validFrom;
+  if (periodInfo.validTo) out.validTo = periodInfo.validTo;
+  if (priceVerifyReason) out.priceVerifyReason = priceVerifyReason;
+  if (park?.id && !out.ticketId) out.ticketId = String(park.id);
+  if (park?.productId && !out.productId) out.productId = String(park.productId);
+  return out;
+}
+
+function hasWideAgencyColumns(row) {
+  if (!row || typeof row !== 'object') return false;
+  return (
+    row.F !== undefined || row.G !== undefined || row.H !== undefined
+    || row.colF !== undefined || row.colG !== undefined || row.colH !== undefined
+    || (row.agencyPrices && typeof row.agencyPrices === 'object')
+  );
+}
+
+export function normalizeKkdayCtvTicketPricing(rawTickets, opts = {}) {
+  if (rawTickets === null || rawTickets === undefined) return rawTickets;
+  const useDateIso = ISO_DATE_RX.test(String(opts?.useDate || '').slice(0, 10))
+    ? String(opts.useDate).slice(0, 10)
+    : '';
+
+  const normalizeParkList = (list) => {
+    const outParks = [];
+    for (const rawPark of list) {
+      if (!rawPark || typeof rawPark !== 'object') continue;
+      const cleanPark = stripSensitiveCatalogFields(rawPark);
+      const parkTitle = String(cleanPark.title || cleanPark.name || '').trim();
+      if (parkTitle && isTicketHeaderRowTitle(parkTitle)) continue;
+
+      const sourceFamily = detectKkdaySourceFamily(cleanPark, {});
+      const parkFromWebSync = isWebTicketsSyncOrigin(cleanPark);
+      const parkId = String(cleanPark.id || cleanPark.ticketId || cleanPark.productId || '').trim();
+      const productId = String(cleanPark.productId || cleanPark.id || cleanPark.ticketId || '').trim();
+      const ticketId = String(cleanPark.ticketId || cleanPark.id || cleanPark.productId || '').trim();
+
+      const rawPrices = Array.isArray(cleanPark.prices)
+        ? cleanPark.prices
+        : (hasWideAgencyColumns(cleanPark) ? [cleanPark] : null);
+      if (!rawPrices) {
+        outParks.push({
+          ...cleanPark,
+          ...(parkId ? { id: parkId } : {}),
+          ...(productId ? { productId } : {}),
+          ...(ticketId ? { ticketId } : {}),
+          sourceFamily: sourceFamily.key,
+          sourceGid: parkFromWebSync ? KKDAY_CTV_TICKET_SOURCES.FORBIDDEN_WEB_SYNC_GID : sourceFamily.gid,
+          sourceTab: parkFromWebSync ? KKDAY_CTV_TICKET_SOURCES.FORBIDDEN_WEB_SYNC_TAB : sourceFamily.tabName
+        });
+        continue;
+      }
+
+      const nextPrices = [];
+      for (const rawRow of rawPrices) {
+        if (!rawRow || typeof rawRow !== 'object') continue;
+        const rowTitle = String(rawRow.label || rawRow.ticketName || '').trim();
+        if (rowTitle && isTicketHeaderRowTitle(rowTitle)) continue;
+
+        const rowFamily = detectKkdaySourceFamily(cleanPark, rawRow);
+        const rowFromWebSync = isWebTicketsSyncOrigin(rawRow) || (parkFromWebSync && !rawRow.sourceGid && !rawRow.gid && !rawRow.sourceTab);
+        const periodInfo = parseKkdayPeriodWindow(
+          rawRow.applyPeriodRaw || rawRow.period || rawRow.applyPeriod || cleanPark.applyPeriodRaw || cleanPark.period || '',
+          rawRow.validFrom || cleanPark.validFrom || '',
+          rawRow.validTo || cleanPark.validTo || ''
+        );
+
+        if (hasWideAgencyColumns(rawRow)) {
+          const agMap = (rawRow.agencyPrices && typeof rawRow.agencyPrices === 'object') ? rawRow.agencyPrices : {};
+          const pubMap = (rawRow.publicPrices && typeof rawRow.publicPrices === 'object') ? rawRow.publicPrices : {};
+          const wideSlots = [
+            {
+              slot: 'F',
+              ag: rawRow.F !== undefined ? rawRow.F : (rawRow.colF !== undefined ? rawRow.colF : (agMap.F ?? agMap.adult ?? agMap.NL ?? agMap['>=140cm'])),
+              pub: rawRow.C !== undefined ? rawRow.C : (rawRow.colC !== undefined ? rawRow.colC : (pubMap.C ?? pubMap.adult ?? pubMap.NL ?? pubMap['>=140cm']))
+            },
+            {
+              slot: 'G',
+              ag: rawRow.G !== undefined ? rawRow.G : (rawRow.colG !== undefined ? rawRow.colG : (agMap.G ?? agMap.child ?? agMap.TE ?? agMap['100-<140cm'])),
+              pub: rawRow.D !== undefined ? rawRow.D : (rawRow.colD !== undefined ? rawRow.colD : (pubMap.D ?? pubMap.child ?? pubMap.TE ?? pubMap['100-<140cm']))
+            },
+            {
+              slot: 'H',
+              ag: rawRow.H !== undefined ? rawRow.H : (rawRow.colH !== undefined ? rawRow.colH : (agMap.H ?? agMap.senior ?? agMap.NCT ?? agMap['>=60 tuổi'])),
+              pub: rawRow.E !== undefined ? rawRow.E : (rawRow.colE !== undefined ? rawRow.colE : (pubMap.E ?? pubMap.senior ?? pubMap.NCT ?? pubMap['>=60 tuổi']))
+            }
+          ];
+          for (const ws of wideSlots) {
+            const colDef = rowFamily.audienceColumns[ws.slot];
+            nextPrices.push(buildNormalizedKkdayRow({
+              park: { id: parkId, productId, ticketId },
+              row: { ...rawRow, _expandedWideSlot: true },
+              sourceFamily: rowFamily,
+              slotMeta: { slot: ws.slot, key: colDef.key, label: colDef.label },
+              rawAgencyCell: ws.ag,
+              rawPublicCell: ws.pub,
+              periodInfo,
+              fromWebSync: rowFromWebSync,
+              useDateIso
+            }));
+          }
+        } else {
+          const slotMeta = inferKkdayAudienceSlot(
+            rawRow.audienceLabel || rawRow.audience || rawRow.audienceKey || '',
+            rowTitle,
+            rowFamily
+          );
+          const rawAgencyVal = rawRow.ctvPrice !== undefined
+            ? rawRow.ctvPrice
+            : (rawRow.agencyPrice !== undefined ? rawRow.agencyPrice : undefined);
+          const rawPublicVal = rawRow.publicPrice !== undefined
+            ? rawRow.publicPrice
+            : (rawRow.retailPrice !== undefined ? rawRow.retailPrice : undefined);
+          nextPrices.push(buildNormalizedKkdayRow({
+            park: { id: parkId, productId, ticketId },
+            row: rawRow,
+            sourceFamily: rowFamily,
+            slotMeta,
+            rawAgencyCell: rawAgencyVal,
+            rawPublicCell: rawPublicVal,
+            periodInfo,
+            fromWebSync: rowFromWebSync,
+            useDateIso
+          }));
+        }
+      }
+
+      const confirmedPrices = nextPrices
+        .filter((r) => r.sellable && typeof r.ctvPrice === 'number' && r.ctvPrice > 0)
+        .map((r) => r.ctvPrice);
+      const nextPark = {
+        ...cleanPark,
+        ...(parkId ? { id: parkId } : {}),
+        ...(productId ? { productId } : {}),
+        ...(ticketId ? { ticketId } : {}),
+        sourceFamily: sourceFamily.key,
+        sourceGid: parkFromWebSync ? KKDAY_CTV_TICKET_SOURCES.FORBIDDEN_WEB_SYNC_GID : sourceFamily.gid,
+        sourceTab: parkFromWebSync ? KKDAY_CTV_TICKET_SOURCES.FORBIDDEN_WEB_SYNC_TAB : sourceFamily.tabName,
+        prices: nextPrices
+      };
+      if (confirmedPrices.length > 0) {
+        const minConfirmed = Math.min(...confirmedPrices);
+        if (nextPark.cardFromPrice === undefined || Number(nextPark.cardFromPrice) <= 0) {
+          nextPark.cardFromPrice = minConfirmed;
+        }
+      }
+      outParks.push(nextPark);
+    }
+    return outParks;
+  };
+
+  if (Array.isArray(rawTickets)) return normalizeParkList(rawTickets);
+  if (typeof rawTickets === 'object') {
+    if (Array.isArray(rawTickets.tickets)) {
+      return { ...rawTickets, tickets: normalizeParkList(rawTickets.tickets) };
+    }
+    if (Array.isArray(rawTickets.items)) {
+      return { ...rawTickets, items: normalizeParkList(rawTickets.items) };
+    }
+  }
+  return rawTickets;
+}
+
+/**
+ * Pure CTV total quote calculator on top of normalized KKDAY ticket pricing:
+ * - Uses ONLY verified F:H CTV agency prices (ZERO extra markup added on top).
+ * - Returns PENDING_PRICE_VERIFY (totalCtvVnd: null) if any selected guest falls on an unverified date (e.g. 2027) or blank/blocked row.
+ */
+export function calculateKkdayCtvTicketQuote(parkOrPrices, guests = [], opts = {}) {
+  const useDateIso = ISO_DATE_RX.test(String(opts?.useDate || '').slice(0, 10))
+    ? String(opts.useDate).slice(0, 10)
+    : '';
+  const normalizedList = Array.isArray(parkOrPrices)
+    ? normalizeKkdayCtvTicketPricing([{ id: 'quote-park', title: 'Ticket Quote', prices: parkOrPrices }], { useDate: useDateIso })
+    : normalizeKkdayCtvTicketPricing([parkOrPrices], { useDate: useDateIso });
+  const rows = Array.isArray(normalizedList?.[0]?.prices) ? normalizedList[0].prices : [];
+
+  const guestItems = Array.isArray(guests) ? guests : [];
+  let totalCtvVnd = 0;
+  let pendingReason = '';
+  const lines = [];
+
+  for (const g of guestItems) {
+    if (!g || typeof g !== 'object') continue;
+    const qty = Math.max(0, Math.floor(Number(g.qty || 0)));
+    if (qty <= 0) continue;
+    const wantAudience = String(g.audienceLabel || g.audience || g.audienceKey || '').trim();
+    const wantPriceId = String(g.priceId || '').trim();
+    const matched = rows.find((r) => {
+      if (wantPriceId && r.priceId === wantPriceId) return true;
+      if (!wantAudience) return false;
+      return r.audienceLabel === wantAudience
+        || r.audienceKey === wantAudience
+        || stripDiacriticsEdge(r.audienceLabel) === stripDiacriticsEdge(wantAudience);
+    }) || null;
+
+    if (!matched || matched.priceStatus === 'PENDING_PRICE_VERIFY' || matched.ctvPrice === null || !matched.sellable) {
+      pendingReason = pendingReason || matched?.priceVerifyReason || 'PENDING_PRICE_VERIFY';
+      lines.push({
+        audienceLabel: matched?.audienceLabel || wantAudience,
+        qty,
+        unitCtvVnd: null,
+        lineTotalVnd: null,
+        priceStatus: 'PENDING_PRICE_VERIFY',
+        reason: matched?.priceVerifyReason || 'PENDING_PRICE_VERIFY'
+      });
+      continue;
+    }
+
+    const unit = Number(matched.ctvPrice);
+    const lineTotal = unit * qty;
+    totalCtvVnd += lineTotal;
+    lines.push({
+      priceId: matched.priceId || '',
+      audienceLabel: matched.audienceLabel,
+      audienceKey: matched.audienceKey,
+      qty,
+      unitCtvVnd: unit,
+      lineTotalVnd: lineTotal,
+      priceStatus: matched.priceStatus
+    });
+  }
+
+  const hasPending = Boolean(pendingReason) || lines.some((l) => l.priceStatus === 'PENDING_PRICE_VERIFY');
+  return {
+    ok: !hasPending,
+    status: hasPending ? 'PENDING_PRICE_VERIFY' : 'CONFIRMED',
+    requiresPriceVerification: hasPending,
+    reason: hasPending ? (pendingReason || 'PENDING_PRICE_VERIFY') : '',
+    useDate: useDateIso,
+    totalCtvVnd: hasPending ? null : totalCtvVnd,
+    lines
+  };
 }
 
 /**
@@ -924,7 +1645,8 @@ export async function onRequestGet(context) {
             fsGetDoc(fsBase, 'portal_public/inventory_index', sa, fetcher),
             fsGetDoc(fsBase, 'portal_public/landtours_index', sa, fetcher),
             fsGetDoc(fsBase, 'portal_public/tickets_index', sa, fetcher),
-            fsGetDoc(fsBase, 'portal_public/incentives_index', sa, fetcher)
+            fsGetDoc(fsBase, 'portal_public/incentives_index', sa, fetcher),
+            fsGetDoc(fsBase, 'portal_public/supplier_memberships', sa, fetcher).catch(() => null)
           ];
           if (auth.ok) {
             reads.push(
@@ -934,11 +1656,17 @@ export async function onRequestGet(context) {
               fsListCollection(fsBase, 'portal_allotment_visibility', sa, fetcher, 300, { maxPages: 2 })
             );
           }
-          const [designDoc, dealsDoc, invDoc, ltDoc, tkDoc, incDoc, privDirDoc, pubDirDoc, alSyncDoc, alVisDocs] = await Promise.all(reads);
+          const [designDoc, dealsDoc, invDoc, ltDoc, tkDoc, incDoc, membershipDoc, privDirDoc, pubDirDoc, alSyncDoc, alVisDocs] = await Promise.all(reads);
           const privDir = auth.ok ? parseJsonField(privDirDoc, null) : null;
           const pubDir = auth.ok ? parseJsonField(pubDirDoc, null) : null;
           const rawDirectory = (privDir && Array.isArray(privDir.staff) && privDir.staff.length) ? privDir : pubDir;
           const directory = normalizeEdgeDirectory(rawDirectory);
+          const supplierMemberships = sanitizeSupplierMembershipMap(membershipDoc);
+          const hasSupplierMemberships = Object.keys(supplierMemberships).length > 0;
+          const parsedDesign = parseJsonField(designDoc, null);
+          const safeDesign = (parsedDesign && typeof parsedDesign === 'object' && !Array.isArray(parsedDesign))
+            ? (hasSupplierMemberships ? { ...stripSensitiveCatalogFields(parsedDesign), supplierMemberships } : parsedDesign)
+            : parsedDesign;
           const alVisMap = {};
           for (const d of (alVisDocs || [])) {
             const docKey = String(d.id || buildAllotmentVisibilityDocId(d.fields?.hotelId, d.fields?.fundId) || '').trim();
@@ -954,7 +1682,8 @@ export async function onRequestGet(context) {
               };
             }
           }
-          const filteredTickets = filterTicketsPayloadForActor(parseJsonField(tkDoc, null), {
+          const normalizedTickets = normalizeKkdayCtvTicketPricing(parseJsonField(tkDoc, null));
+          const filteredTickets = filterTicketsPayloadForActor(normalizedTickets, {
             actor: ticketActor,
             includeExpired: canIncludeExpired,
             todayIso: todayVnIsoEdge()
@@ -962,12 +1691,13 @@ export async function onRequestGet(context) {
           return {
             ok: true,
             authed: auth.ok,
-            design: parseJsonField(designDoc, null),
-            deals: parseJsonField(dealsDoc, []),
-            inventory: parseJsonField(invDoc, []),
+            design: safeDesign,
+            deals: mergeSupplierMembershipsIntoItems(parseJsonField(dealsDoc, []), supplierMemberships),
+            inventory: mergeSupplierMembershipsIntoItems(parseJsonField(invDoc, []), supplierMemberships),
             landtours: dedupeLandtoursById(parseJsonField(ltDoc, [])),
             tickets: filteredTickets,
             incentives: parseJsonField(incDoc, null),
+            supplierMemberships,
             directory: auth.ok ? directory : null,
             allotmentSync: alSyncDoc ? {
               ok: alSyncDoc.ok === true ? true : (alSyncDoc.ok === false ? false : null),
@@ -989,7 +1719,8 @@ export async function onRequestGet(context) {
         loader: async () => {
           const sa = await getSa();
           const tkDoc = await fsGetDoc(fsBase, 'portal_public/tickets_index', sa, fetcher);
-          const filteredTickets = filterTicketsPayloadForActor(parseJsonField(tkDoc, []), {
+          const normalizedTickets = normalizeKkdayCtvTicketPricing(parseJsonField(tkDoc, []));
+          const filteredTickets = filterTicketsPayloadForActor(normalizedTickets, {
             actor: ticketActor,
             includeExpired: canIncludeExpired,
             todayIso: todayVnIsoEdge()
@@ -1195,7 +1926,7 @@ export async function onRequestGet(context) {
         bypassRead: allowFreshBypass,
         loader: async () => {
           const sa = await getSa();
-          const [doc, mediaThumbsDoc, dynamicGids] = await Promise.all([
+          const [doc, mediaThumbsDoc, dynamicGids, membershipDoc] = await Promise.all([
             fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/index`, sa, fetcher),
             fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/meta/media_thumbs`, sa, fetcher).catch(() => null),
             loadDynamicHiddenTabGids({
@@ -1206,7 +1937,8 @@ export async function onRequestGet(context) {
               edgeCache,
               fetcher,
               bypassRead: allowFreshBypass
-            })
+            }),
+            fsGetDoc(fsBase, 'portal_public/supplier_memberships', sa, fetcher).catch(() => null)
           ]);
           if (!doc || typeof doc.itemsJson !== 'string') return { ok: false, error: 'INDEX_EMPTY' };
           const rawItems = JSON.parse(doc.itemsJson);
@@ -1214,8 +1946,10 @@ export async function onRequestGet(context) {
           if (mediaThumbsDoc && typeof mediaThumbsDoc.thumbsJson === 'string' && mediaThumbsDoc.thumbsJson.trim()) {
             try { mediaThumbsMap = JSON.parse(mediaThumbsDoc.thumbsJson); } catch { mediaThumbsMap = null; }
           }
+          const supplierMemberships = sanitizeSupplierMembershipMap(membershipDoc);
           const mergedItems = mergeMediaThumbsIntoIndexItems(rawItems, mediaThumbsMap);
           const dynamicHiddenGidsSet = new Set([...dynamicGids, ...extractHiddenTabGidsFromDocs(doc)]);
+          const normalizedIndexItems = normalizeIndexItemsWithEffectiveWindows(mergedItems, todayVnIsoEdge(), dynamicHiddenGidsSet);
           return {
             ok: true,
             revision: String(doc.revision || doc.updatedAt || 'fs-1'),
@@ -1224,7 +1958,8 @@ export async function onRequestGet(context) {
             schemaVersion: Number(doc.schemaVersion || 0),
             updatedAt: doc.updatedAt || null,
             hiddenTabGids: Array.from(dynamicHiddenGidsSet),
-            items: normalizeIndexItemsWithEffectiveWindows(mergedItems, todayVnIsoEdge(), dynamicHiddenGidsSet)
+            supplierMemberships,
+            items: mergeSupplierMembershipsIntoItems(normalizedIndexItems, supplierMemberships)
           };
         }
       });
@@ -1247,7 +1982,7 @@ export async function onRequestGet(context) {
         bypassRead: allowFreshBypass,
         loader: async () => {
           const sa = await getSa();
-          const [hotelDoc, mediaDoc, dynamicHiddenGidsSet] = await Promise.all([
+          const [hotelDoc, mediaDoc, dynamicHiddenGidsSet, membershipDoc] = await Promise.all([
             (type === 'hotel' || type === 'hotel_full')
               ? fsGetDoc(fsBase, `portal_vault/${encodeURIComponent(vaultKey)}/hotels/${encodeURIComponent(hotelId)}`, sa, fetcher)
               : Promise.resolve(null),
@@ -1264,7 +1999,10 @@ export async function onRequestGet(context) {
                   fetcher,
                   bypassRead: allowFreshBypass
                 })
-              : Promise.resolve(new Set())
+              : Promise.resolve(new Set()),
+            (type === 'hotel' || type === 'hotel_full')
+              ? fsGetDoc(fsBase, 'portal_public/supplier_memberships', sa, fetcher).catch(() => null)
+              : Promise.resolve(null)
           ]);
           const rawProduct = hotelDoc && typeof hotelDoc.productJson === 'string' ? JSON.parse(hotelDoc.productJson) : null;
           const visibilityProbe = rawProduct
@@ -1282,7 +2020,11 @@ export async function onRequestGet(context) {
               message: 'Cơ sở lưu trú này hiện đang tạm ẩn trên File Chuẩn.'
             };
           }
-          const product = rawProduct && (isStaffReader || !isHidden) ? rawProduct : null;
+          const supplierMemberships = sanitizeSupplierMembershipMap(membershipDoc);
+          const rawVisibleProduct = rawProduct && (isStaffReader || !isHidden) ? rawProduct : null;
+          const product = rawVisibleProduct
+            ? mergeSupplierMembershipIntoProduct(rawVisibleProduct, supplierMemberships)
+            : null;
           const media = mediaDoc ? {
             hotelId: String(mediaDoc.hotelId || hotelId),
             gid: String(mediaDoc.gid || ''),
