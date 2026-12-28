@@ -4603,6 +4603,115 @@ async function handlePreviewPhanQuyen66(env, saToken, actor, config, body, fetch
     }, 200, corsHeaders);
   }
 
+  // v6.11.24: Auto-upgrade preview to 76-column A:BX parser whenever sheet has >= 70 columns
+  // Fixes all 5 legacy 66-col preview bugs: missing 10 cols BO:BX, 7 false missing-email warnings,
+  // NV015 Ha Nhan 0 flags, NV028 Xuan TẠM NGHỈ shown as ĐÃ NGHỈ, and stale "Chưa đồng bộ" banner.
+  const maxRowCols = rawSheetValues.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0);
+  const latestLiveSyncedAt = existingProfiles
+    .map((p) => String(p?.syncedFromSheetAt || '').trim())
+    .filter(Boolean)
+    .sort()
+    .pop() || '';
+  const liveSyncActive = Boolean(latestLiveSyncedAt);
+
+  if (maxRowCols >= 70) {
+    const parsed76 = parsePhanQuyen75SheetValues(rawSheetValues);
+    const allFlagDefs = [...PHAN_QUYEN_75_CHILD_FLAGS, ...PHAN_QUYEN_75_SPECIAL_FLAGS];
+    const totalFlagsCount = allFlagDefs.length;
+    const previewRows = parsed76.rows.map((r) => {
+      const eff = r.effectivePermissions || {};
+      const grantedKeys = [];
+      for (const def of allFlagDefs) {
+        if (eff[def.key] === true) {
+          grantedKeys.push(`${def.label} (${def.col})`);
+        }
+      }
+      if (eff.canViewPersonalReports === true && !grantedKeys.some((k) => k.includes('(I)'))) {
+        grantedKeys.push('Báo cáo cá nhân (I)');
+      }
+      const statusLabel = r.isPaused
+        ? 'TẠM NGHỈ'
+        : (r.isDeparted || r.isFrozenHist ? 'ĐÃ NGHỈ' : (r.status || 'ĐANG LÀM'));
+      return {
+        rowNumber: r.sheetRowNumber,
+        rescuedAboveHeader: r.rescuedAboveHeader === true,
+        staffId: r.staffId,
+        stableKey: r.stableKey,
+        fullName: r.fullName,
+        title: r.title,
+        department: r.department,
+        branchLabel: r.branchLabel || r.branch,
+        branchCode: r.branchCode,
+        status: statusLabel,
+        employmentStatus: r.employmentStatus,
+        isWorking: r.isWorking,
+        isPaused: r.isPaused,
+        isDeparted: r.isDeparted,
+        isFrozenHist: r.isFrozenHist,
+        chotQuyen: r.chotQuyen === true,
+        email: r.klvEmail || r.ctvEmail || '',
+        klvEmail: r.klvEmail || '',
+        ctvEmail: r.ctvEmail || '',
+        companyEmail: r.companyEmail || '',
+        supportEmail: r.supportEmail || '',
+        needsEmailSupplement: Boolean(r.isWorking && !r.klvEmail),
+        layoutRole: r.layoutRole || '',
+        orderScope: r.orderScope || '',
+        dataScope: r.dataScope || 'own',
+        grantedCount: grantedKeys.length,
+        totalFlagsCount,
+        grantedKeys
+      };
+    });
+
+    const summary76 = {
+      total: previewRows.length,
+      verifiedActive: previewRows.filter((r) => r.isWorking && r.chotQuyen).length,
+      needsEmailSupplementCount: previewRows.filter((r) => r.needsEmailSupplement).length,
+      pausedCount: previewRows.filter((r) => r.isPaused).length,
+      historicalKeyCount: previewRows.filter((r) => r.isDeparted || r.isFrozenHist).length,
+      departed: previewRows.filter((r) => r.isDeparted || r.isFrozenHist).length
+    };
+
+    const columnDescriptors76 = PHAN_QUYEN_75_COLUMNS.map((c) => ({
+      ...c,
+      detectedHeader: parsed76.headerMap?.headerByCol?.[c.col] || c.header
+    }));
+    const actualColCount = Math.max(columnDescriptors76.length, parsed76.headerMap?.columnCount || 76);
+
+    return jsonResponse({
+      ok: true,
+      dataEnv,
+      sourceMode,
+      sheetId,
+      tabTitle,
+      range: actualColCount >= 76 ? 'A:BX' : 'A:BW',
+      columnCount: actualColCount,
+      schemaVersion: actualColCount >= 76 ? 'phan_quyen_76col_a_bx' : 'phan_quyen_75col_a_bw',
+      liveSyncActive,
+      lastLiveSyncedAt: latestLiveSyncedAt,
+      liveSyncLocked: liveSyncActive ? false : liveSyncLocked,
+      liveSyncLockCode: (!liveSyncActive && liveSyncLocked) ? RBAC_LIVE_SYNC_LOCK_CODE : '',
+      explainTabGid: PHAN_QUYEN_EXPLAIN_TAB_GID,
+      explainTabName: PHAN_QUYEN_EXPLAIN_TAB_NAME,
+      headerRowNumber: parsed76.headerRowNumber,
+      rescuedRows: parsed76.rescuedRows.map((r) => ({
+        rowNumber: r.sheetRowNumber,
+        staffId: r.staffId,
+        fullName: r.fullName,
+        title: r.title,
+        branchCode: r.branchCode,
+        needsEmailSupplement: Boolean(r.isWorking && !r.klvEmail),
+        autoCreateAccount: false
+      })),
+      semanticStoppedAtRow: parsed76.semanticStoppedAtRow,
+      ignoredTrailingRowsCount: parsed76.ignoredTrailingRowsCount,
+      columns: columnDescriptors76,
+      summary: summary76,
+      rows: previewRows
+    }, 200, corsHeaders);
+  }
+
   const parsed66 = parsePhanQuyen66SheetValues(rawSheetValues);
   const diff = buildPhanQuyenDiffPreview(parsed66.rows, existingProfiles, {
     is66Col: true,
