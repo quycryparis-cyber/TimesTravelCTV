@@ -201,6 +201,10 @@ function classifyDayDescriptorTag(rawTag) {
         if (cur === endCode) break;
         cur = (cur + 1) % 7;
       }
+      // Handle trailing/leading joined day e.g. "T2-T5 & CN", "CN & T2-T5", "T2-T5, CN"
+      if (!codes.includes(0) && /(?:(?:[,&+/]|VA)\s*(?:CN|CHU\s*NHAT|SUNDAY|SUN)\b|\b(?:CN|CHU\s*NHAT|SUNDAY|SUN)\s*(?:[,&+/]|VA))/.test(n)) {
+        codes.push(0);
+      }
       if (codes.length > 0 && codes.length < 7) {
         const isWknd = codes.every(c => c === 5 || c === 6) || (codes.includes(5) && codes.includes(6) && codes.length <= 3);
         const kind = isWknd ? 'weekend' : 'weekday';
@@ -550,9 +554,24 @@ export function parseFlexibleDateSpans(text, opts = {}) {
 
     // 4. Vietnamese month ranges: "THÁNG 6 - 8/2027", "Tháng 9 - tháng 12 năm 2026", "T9 - T12/2026"
     const sNorm = normFold(lbl);
-    const mRange = /(?:THANG|T)\s*(\d{1,2})\s*(?:-|DEN|TOI|TO)\s*(?:THANG|T)?\s*(\d{1,2})(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
+    const isWeekdayTokenNotMonth = (prefix, bodyText, hasExplicitYear, matchIdx, fullNorm) => {
+      if (prefix !== 'T') return false;
+      const before = fullNorm.slice(Math.max(0, matchIdx - 6), matchIdx);
+      if (/(?:CN|CHU\s*NHAT)\s*[-/&,]\s*$/.test(before)) return true;
+      const nums = [...String(bodyText || '').matchAll(/\d{1,2}/g)].map(x => Number(x[0]));
+      if (!nums.length) return true;
+      const allInWeekdayRange = nums.every(n => n >= 2 && n <= 7);
+      const hasZeroPad = /\b0\d\b/.test(String(bodyText || ''));
+      if (allInWeekdayRange && !hasZeroPad) {
+        if (!hasExplicitYear) return true;
+        if (nums.length === 2 && nums[0] >= 2 && nums[1] <= 7) return true;
+      }
+      return false;
+    };
+    const mRange = /\b(THANG|T)\s*(\d{1,2})\s*(?:-|DEN|TOI|TO)\s*(?:THANG|T)?\s*(\d{1,2})(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
     while ((mm = mRange.exec(sNorm))) {
-      const m1 = +mm[1], m2 = +mm[2], y = mm[3] ? expandYearToken(mm[3]) : defY;
+      if (isWeekdayTokenNotMonth(mm[1], `${mm[2]}-${mm[3]}`, Boolean(mm[4]), mm.index, sNorm)) continue;
+      const m1 = +mm[2], m2 = +mm[3], y = mm[4] ? expandYearToken(mm[4]) : defY;
       if (y && m1 >= 1 && m1 <= 12 && m2 >= 1 && m2 <= 12 && m1 <= m2) {
         const from = validIsoStr(1, m1, y), to = monthEndIsoStr(m2, y);
         if (from && to) inferred.push({ from, to, conflict: false });
@@ -578,11 +597,12 @@ export function parseFlexibleDateSpans(text, opts = {}) {
 
     // 5b. English abbreviated month day lists: "AUG: 29+30+31 SEP: 01 DEC: 31" (with Y-2026 / defY)
     // 5b. BUG-08: Comma-separated month lists e.g. "THÁNG 1-5, 12" or "THÁNG 3, 4, 5, 9, 10"
-    const mListRx = /(?:THANG|T)\s*((?:\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?(?:\s*[,&]\s*|\s+VA\s+))+\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?)(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
+    const mListRx = /\b(THANG|T)\s*((?:\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?(?:\s*[,&]\s*|\s+VA\s+))+\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?)(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
     while ((mm = mListRx.exec(sNorm))) {
-      const yy = mm[2] ? expandYearToken(mm[2]) : (defY || seq.lastYear);
+      if (isWeekdayTokenNotMonth(mm[1], mm[2], Boolean(mm[3]), mm.index, sNorm)) continue;
+      const yy = mm[3] ? expandYearToken(mm[3]) : (defY || seq.lastYear);
       if (!yy) continue;
-      const parts = String(mm[1]).split(/\s*(?:[,&]|VA)\s*/).map(x => x.trim()).filter(Boolean);
+      const parts = String(mm[2]).split(/\s*(?:[,&]|VA)\s*/).map(x => x.trim()).filter(Boolean);
       for (const part of parts) {
         const rm = /^(\d{1,2})(?:\s*(?:-|DEN|TOI|TO)\s*(\d{1,2}))?$/.exec(part);
         if (!rm) continue;
@@ -2131,22 +2151,140 @@ function applyModel04ProgramHeals(programs, hotelStayWins = []) {
       const spans = parseFlexibleDateSpans(mLeg[2], { fallbackYear: defYear, stayWindows: hotelStayWins }).filter(sp => sp && !sp.conflict);
       if (keyNorm && spans.length) legends.push({ keyNorm, spans });
     }
-    if (!legends.length) continue;
-    p.prices = p.prices.map((tbl) => ({
-      ...tbl,
-      rows: (tbl.rows || []).map((row) => ({
-        ...row,
-        rates: (row.rates || []).map((r) => {
-          if (!r || (Array.isArray(r.period?.periods) && r.period.periods.length)) return r;
-          const colN = normFold(r.colLabel || '').replace(/\s+/g, ' ').trim();
-          if (!colN) return r;
-          const hit = legends.find(leg => colN === leg.keyNorm || colN.includes(leg.keyNorm));
-          if (!hit) return r;
+    if (legends.length) {
+      p.prices = p.prices.map((tbl) => ({
+        ...tbl,
+        rows: (tbl.rows || []).map((row) => ({
+          ...row,
+          rates: (row.rates || []).map((r) => {
+            if (!r || (Array.isArray(r.period?.periods) && r.period.periods.length)) return r;
+            const colN = normFold(r.colLabel || '').replace(/\s+/g, ' ').trim();
+            if (!colN) return r;
+            const hit = legends.find(leg => colN === leg.keyNorm || colN.includes(leg.keyNorm));
+            if (!hit) return r;
+            changed = true;
+            return { ...r, period: { ...(r.period || {}), periods: hit.spans } };
+          })
+        }))
+      }));
+    }
+
+    // QĐ04 5-column child & holiday surcharge extraction into structured childRules & mandatoryFees
+    const childLines = [
+      ...(Array.isArray(p.children) ? p.children : []),
+      ...(Array.isArray(p.surcharges) ? p.surcharges : [])
+    ].map(x => String(typeof x === 'string' ? x : (x?.text || '')).trim()).filter(Boolean);
+
+    if (!Array.isArray(p.childRules) && !p.childFee?.bands && childLines.length) {
+      const derivedBands = [];
+      for (const ln of childLines) {
+        if (!ln.includes('·')) continue;
+        const parts = ln.split(/\s*·\s*/).map(s => s.trim());
+        if (parts.length < 4) continue;
+        const [subj, item, priceRaw, unitRaw, noteRaw = ''] = parts;
+        const subjN = normFold(subj);
+        const itemN = normFold(item);
+        const unitN = normFold(unitRaw);
+        const noteN = normFold(noteRaw);
+        if (!/\b(?:TRE\s*\/\s*DEM|BE\s*\/\s*DEM|CHILD\s*\/\s*NIGHT)\b/.test(unitN)) continue;
+        if (/\b(?:THU\s*HAI|THU\s*2|BE\s*THU\s*2|TRE\s*THU\s*2|GALA|TIEC\s*TOI)\b/.test(`${subjN} ${itemN}`)) continue;
+        if (/\b(?:LIEN\s*HE|TBA|CHUA\s*CONG\s*BO)\b/.test(normFold(priceRaw))) continue;
+
+        let minAge = null, maxAge = null;
+        const mRange = /(?:TU\s*)?(\d{1,2})\s*(?:[-–—]|DEN|TO)\s*(?:(DUOI|<)\s*)?(\d{1,2})\s*TUOI/.exec(subjN);
+        const mUnder = /(?:DUOI|NHO\s*HON|<)\s*(\d{1,2})\s*TUOI/.exec(subjN);
+        if (mRange) {
+          const a = Number(mRange[1]), b = Number(mRange[3]);
+          const hi = mRange[2] ? b - 1 : b;
+          if (a >= 0 && hi >= a && hi <= 17) { minAge = a; maxAge = hi; }
+        } else if (mUnder) {
+          const u = Number(mUnder[1]);
+          if (u >= 1 && u <= 18) { minAge = 0; maxAge = u - 1; }
+        }
+        if (minAge === null || maxAge === null) continue;
+        const priceClean = priceRaw.replace(/[^\d]/g, '');
+        if (!priceClean) continue;
+        const amt = Number(priceClean);
+        if (!Number.isSafeInteger(amt) || amt < 0 || amt > limit) continue;
+        if (!derivedBands.some(b => b.minAge === minAge && b.maxAge === maxAge)) {
+          derivedBands.push({ minAge, maxAge, amount: amt, unit: 'VND/child/night', note: noteN ? noteRaw : '' });
+        }
+      }
+      if (derivedBands.length) {
+        derivedBands.sort((a, b) => a.minAge - b.minAge || a.maxAge - b.maxAge);
+        let overlap = false;
+        for (let i = 1; i < derivedBands.length; i++) {
+          if (derivedBands[i].minAge <= derivedBands[i - 1].maxAge) { overlap = true; break; }
+        }
+        if (!overlap) {
+          p.childRules = derivedBands;
           changed = true;
-          return { ...r, period: { ...(r.period || {}), periods: hit.spans } };
-        })
-      }))
-    }));
+        }
+      }
+    }
+
+    const surLines = (Array.isArray(p.surcharges) ? p.surcharges : [])
+      .map(x => String(typeof x === 'string' ? x : (x?.text || '')).trim()).filter(Boolean);
+    if ((!Array.isArray(p.mandatoryFees) || !p.mandatoryFees.length) && surLines.length) {
+      const derivedFees = [];
+      const seenFeeKey = new Set();
+      for (const ln of surLines) {
+        if (!ln.includes('·')) continue;
+        const parts = ln.split(/\s*·\s*/).map(s => s.trim());
+        if (parts.length < 4) continue;
+        const [subj, item, priceRaw, unitRaw, noteRaw = ''] = parts;
+        const allN = normFold(`${subj} ${item} ${unitRaw} ${noteRaw}`);
+        if (/\b(?:TRE\s*EM|TRE\s*DUOI|DUOI\s*\d+\s*TUOI|\d+\s*[-–—]\s*<?\s*\d+\s*TUOI|GIUONG\s*PHU|EXTRA\s*BED|GALA|TIEC\s*TOI|PHAO\s*HOA|DIFF|CHUA\s*CONG\s*BO|CAP\s*NHAP\s*SAU|LIEN\s*HE)\b/.test(allN)) continue;
+        const unitN = normFold(unitRaw);
+        let feeUnit = null;
+        if (/\b(?:PHONG\s*NGU\s*\/\s*DEM|PN\s*\/\s*DEM|BEDROOM\s*\/\s*NIGHT|BR\s*\/\s*NIGHT)\b/.test(unitN)) feeUnit = 'VND/bedroom/night';
+        else if (/\b(?:VILLA\s*\/\s*DEM|CAN\s*\/\s*DEM)\b/.test(unitN)) feeUnit = 'VND/villa/night';
+        else if (/\b(?:PHONG\s*\/\s*DEM|ROOM\s*\/\s*NIGHT)\b/.test(unitN)) feeUnit = 'VND/room/night';
+        if (!feeUnit) continue;
+
+        const priceClean = priceRaw.replace(/[^\d]/g, '');
+        if (!priceClean) continue;
+        const amt = Number(priceClean);
+        if (!integer(amt, 10000, limit)) continue;
+
+        const dateSpans = parseFlexibleDateSpans(`${item} ${noteRaw}`, { fallbackYear: defYear, stayWindows: hotelStayWins })
+          .filter(sp => sp && !sp.conflict && sp.from && sp.to);
+        if (!dateSpans.length) continue;
+
+        const dates = [];
+        for (const sp of dateSpans) {
+          const t0 = stamp(sp.from), t1 = stamp(sp.to);
+          if (t0 === null || t1 === null || t1 < t0 || (t1 - t0) / DAY > 31) continue;
+          for (let t = t0; t <= t1; t += DAY) dates.push(iso(t));
+        }
+        const uniqDates = [...new Set(dates)];
+        if (!uniqDates.length) continue;
+
+        const noteN = normFold(noteRaw);
+        let feeMarket = null;
+        if (/\b(?:CHI\s*AP\s*DUNG\s*(?:THI\s*TRUONG\s*)?NOI\s*DIA|RIENG\s*NOI\s*DIA|DOMESTIC\s*ONLY)\b/.test(noteN)) feeMarket = 'domestic';
+        else if (/\b(?:CHI\s*AP\s*DUNG\s*(?:THI\s*TRUONG\s*)?(?:INBOUND|QUOC\s*TE)|RIENG\s*(?:INBOUND|QUOC\s*TE)|INBOUND\s*ONLY)\b/.test(noteN)) feeMarket = 'inbound';
+
+        const subjN = normFold(subj);
+        const isAllScope = !subjN || /\b(?:TAT\s*CA|ALL|MOI\s*HANG|TOAN\s*BO)\b/.test(subjN);
+        const roomScope = isAllScope ? null : subj;
+        const fk = `${uniqDates.join(',')}|${amt}|${feeUnit}|${feeMarket || ''}|${roomScope || ''}`;
+        if (seenFeeKey.has(fk)) continue;
+        seenFeeKey.add(fk);
+        derivedFees.push({
+          label: `Phụ thu Lễ/Tết (${item})`,
+          dates: uniqDates,
+          amount: amt,
+          unit: feeUnit,
+          ...(feeMarket ? { market: feeMarket } : {}),
+          ...(roomScope ? { roomScope } : {})
+        });
+      }
+      if (derivedFees.length) {
+        p.mandatoryFees = derivedFees;
+        changed = true;
+      }
+    }
   }
 
   return { programs: next, changed };
@@ -2408,7 +2546,11 @@ function classifyRateCardEligibility({ program = null, row = null, rate = null, 
     || (minRooms !== null && minRooms >= 5)
     || /\b(?:GIT|KHACH\s*DOAN|DOAN\s*KHACH|GROUP\s*RATE)\b/.test(normFold(`${pTitle} ${tableTitle} ${rate?.colLabel || ''}`))
   );
-  const isEarlyBird = Boolean(
+  const colNormForEb = normFold(rate?.colLabel || '');
+  const isExplicitNormalRateCol = /\b(?:GIA\s*THUONG|GIA\s*CO\s*BAN|STANDARD\s*RATE|BASE\s*RATE|NORMAL\s*RATE)\b/.test(colNormForEb)
+    && !colCond.minLeadDays
+    && !/\b(?:EARLY\s*BIRD|DAT\s*SOM)\b/.test(colNormForEb);
+  const isEarlyBird = !isExplicitNormalRateCol && Boolean(
     minLeadDays > 0
     || rate?.earlyBird === true
     || program?.earlyBird === true
@@ -5795,6 +5937,8 @@ export function quoteStay(hotel, job = {}, options = {}) {
           }
           const onNight = fees.filter(f => f.dates.includes(date));
           for (const [j, f] of onNight.entries()) {
+            if (f.market && f.market !== params.market) continue;
+            if (f.roomScope && normalizeRoomKey(room) !== normalizeRoomKey(f.roomScope)) continue;
             const label = clean(f.label ?? f.text, 160);
             if (isGalaMealSurcharge(f, f.unit || '')) {
               if (label) {
@@ -5802,8 +5946,11 @@ export function quoteStay(hotel, job = {}, options = {}) {
               }
               continue;
             }
-            const qty = f.unit === 'VND/person/night' ? params.adults + params.childAges.length :
-              f.unit === 'VND/adult/night' ? params.adults : f.unit === 'VND/child/night' ? params.childAges.length : f.unit === unit ? params.rooms : null;
+            const brCount = f.unit === 'VND/bedroom/night' ? defaultBedroomCountFromRoomName(room) : null;
+            const qty = f.unit === 'VND/bedroom/night' ? (brCount ? params.rooms * brCount : null) :
+              f.unit === 'VND/person/night' ? params.adults + params.childAges.length :
+              f.unit === 'VND/adult/night' ? params.adults : f.unit === 'VND/child/night' ? params.childAges.length :
+              (f.unit === unit || (f.unit === 'VND/room/night' && unit === 'VND/villa/night')) ? params.rooms : null;
             if (!label || qty === null || !integer(f.amount, 0, limit) || onNight.slice(0, j).some(x => (x.label ?? x.text) === label)) {
               issue('GALA_REQUIRED', { ...context, date }); fail = true; continue;
             }
