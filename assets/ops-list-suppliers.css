@@ -2622,3 +2622,257 @@
     max-height: 46dvh;
   }
 }
+
+/* ---------- T30-M08: Desktop Order List V2 & Filter V2 (.tt-ol-* ONLY) ---------- */
+
+.ops-view-host.tt-ol-host-wide,
+.ops-view-host:has(.tt-ol-root) {
+  max-width: none !important;
+  width: 100% !important;
+}
+
+.tt-ops-ls-wrap.tt-ol-root.has-desktop-table {
+  max-width: none;
+  width: 100%;
+  font-family: 'Inter', var(--ops-font-sans, 'Be Vietnam Pro', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif);
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-table-wrap.is-v2-desktop {
+  width: 100%;
+  max-width: none;
+  margin: 0 auto;
+  overflow-x: visible;
+  border-radius: 14px;
+  background: #FFFFFF;
+  border: 1px solid #E5E7EB;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-table.tt-ol-table-compact {
+  table-layout: fixed;
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-table.tt-ol-table-compact thead th {
+  height: 44px;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #2D4A3E;
+  background: #EBF3F0;
+  border-bottom: 1px solid #DCE7E2;
+  white-space: nowrap;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-table.tt-ol-table-compact thead th.is-more-col,
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-table.tt-ol-table-compact td.is-more-col {
+  padding-left: 4px;
+  padding-right: 4px;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-table.tt-ol-table-compact tbody tr {
+  height: 136px;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-table.tt-ol-table-compact td.is-profit-col {
+  padding-left: 4px;
+  padding-right: 8px;
+  white-space: normal;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-table.tt-ol-table-compact .tt-ol-num-profit {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #0F6B50;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-stay-lines {
+  overflow: visible;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-stay-line-row {
+  grid-template-columns: 24px 1fr;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-stay-line-val {
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 {
+  background: #FFFFFF;
+  border: 1px solid #D1D5DB;
+  border-radius: 16px;
+  padding: 16px 18px;
+  margin-bottom: 12px;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.12);
+  overflow: visible;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-filter-panel-head {
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid #EEF2F0;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-filter-grid-v2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-field-sources {
+  grid-column: 1 / -1;
+  order: 11;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-field-collection {
+  order: 10;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-source-checks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-source-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid #D1D5DB;
+  background: #FFFFFF;
+  color: #111827;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-source-check.is-selected {
+  background: #EBF3F0;
+  border-color: #0F6B50;
+  color: #0F5132;
+  font-weight: 600;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-source-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: #0F5132;
+  flex-shrink: 0;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-filter-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #EEF2F0;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-filter-actions-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-filter-clear-btn {
+  border: 0;
+  background: transparent;
+  color: #A3164B;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn {
+  height: 38px;
+  min-height: 38px;
+  padding: 0 18px;
+  border-radius: 10px;
+  border: 1px solid #0F5132;
+  background: #0F5132;
+  color: #FFFFFF;
+  font-weight: 700;
+}
+
+@media (min-width: 769px) {
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 {
+    max-width: 860px;
+    margin-left: auto;
+  }
+
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-filter-grid-v2 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px 16px;
+  }
+
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-field-sources {
+    grid-column: span 2;
+    order: 0;
+  }
+
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-field-collection {
+    order: 0;
+  }
+
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-source-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .tt-ops-ls-wrap.tt-ol-root .tt-ol-filter-panel.is-v2 .tt-ol-source-check {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+  }
+}
+
+@media (min-width: 1024px) {
+  .ops-main.tt-ol-main-wide,
+  .ops-main:has(.tt-ol-root) {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+
+  .tt-ops-ls-wrap.tt-ol-root.has-desktop-table .tt-ol-surface {
+    padding: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+  }
+}
+
+@media (min-width: 1024px) and (max-width: 1365px) {
+  .tt-ops-ls-wrap.tt-ol-root.has-desktop-table {
+    padding: 16px 20px 28px;
+  }
+}
+
+@media (min-width: 1366px) {
+  .tt-ops-ls-wrap.tt-ol-root.has-desktop-table {
+    padding: 16px 24px 28px;
+  }
+}
