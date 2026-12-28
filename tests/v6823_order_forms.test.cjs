@@ -214,8 +214,8 @@ const { Window } = loadHappyDom();
 
   await new Promise((r) => setTimeout(r, 80));
 
-  // #14: Mã nội bộ card is at the very top of leftCol BEFORE guest-info, with Dán mã báo giá right beneath it
-  const sections = Array.from(host.querySelectorAll('.ops-do-main > section'));
+  // #14 & T30-M02: Mã nội bộ section (Clean Flex Topbar) precedes guest-info in document order, with Dán mã báo giá inside it
+  const sections = Array.from(host.querySelectorAll('section[data-section="internal-code"], section[data-section="guest-info"]'));
   assert.equal(sections[0].getAttribute('data-section'), 'internal-code');
   assert.equal(sections[1].getAttribute('data-section'), 'guest-info');
   assert.ok(sections[0].querySelector('[data-existing-order-box="true"]'));

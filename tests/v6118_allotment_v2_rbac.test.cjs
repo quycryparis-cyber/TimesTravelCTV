@@ -534,12 +534,11 @@ test('v6.11.8 #7 [5/6]: BenchmarkHub renders 3-role UI (CTV clean vertical roomG
   const shillaCard = hostCtv.querySelector('[data-tt-allot-fund="f_summer"]');
   assert.equal(shillaCard.querySelectorAll('.tt-allotv2-hotel').length, 1, 'Hotel name shown exactly ONCE per card');
   const rgs = shillaCard.querySelectorAll('[data-tt-allot-room-group]');
-  assert.equal(rgs.length, 2, '1 card renders 2 vertical roomGroups');
+  assert.equal(rgs.length, 1, 'T30-M03: CTV hides unverified NEED_SALES_CHECK Ocean Suite and renders only verified Deluxe Garden');
   const rgDeluxeEl = shillaCard.querySelector('[data-tt-allot-room-group="Deluxe Garden"]');
   const rgSuiteEl = shillaCard.querySelector('[data-tt-allot-room-group="Ocean Suite"]');
   assert.equal(rgDeluxeEl.querySelectorAll('.tt-allotv2-night-row').length, 3, 'Deluxe Garden collapses to first 3 nights');
-  assert.equal(rgSuiteEl.getAttribute('data-tt-allot-inquiry-only'), '1', 'Ocean Suite marked inquiryOnly');
-  assert.ok(rgSuiteEl.querySelector('[data-tt-allot-rg-inquiry-badge="1"]'), 'Unverified roomGroup shows Chỉ Hỏi Sales badge');
+  assert.equal(rgSuiteEl, null, 'Unverified NEED_SALES_CHECK Ocean Suite must be hidden on CTV view');
 
   // Click "Xem thêm 2 đêm" expands right inside the card!
   const expBtn = rgDeluxeEl.querySelector('[data-tt-allot-toggle-rg="Deluxe Garden"]');
@@ -551,7 +550,7 @@ test('v6.11.8 #7 [5/6]: BenchmarkHub renders 3-role UI (CTV clean vertical roomG
   );
   assert.equal(hostCtv.querySelector('[data-tt-allot-toggle-rg="Deluxe Garden"]').textContent, 'Thu gọn');
 
-  // B) Sales View: sees BOTH cards (including unpublished), 6-column table, dual notes, NO visibility toggle / occasion control
+  // B) Sales View: sees BOTH cards (including unpublished), BOTH roomGroups (including NEED_SALES_CHECK Ocean Suite), dual notes accordion, NO visibility toggle / occasion control
   const noteSaves = [];
   const hostSales = dom.doc.createElement('div');
   dom.doc.body.appendChild(hostSales);
@@ -566,6 +565,8 @@ test('v6.11.8 #7 [5/6]: BenchmarkHub renders 3-role UI (CTV clean vertical roomG
   await new Promise((r) => setTimeout(r, 30));
 
   assert.equal(hostSales.querySelectorAll('[data-tt-allot-fund]').length, 2, 'Sales sees both published and unpublished funds');
+  assert.equal(hostSales.querySelector('[data-tt-allot-fund="f_summer"]').querySelectorAll('[data-tt-allot-room-group]').length, 2, 'Sales sees both verified Deluxe Garden and unverified Ocean Suite');
+  assert.ok(hostSales.querySelector('[data-tt-allot-room-group="Ocean Suite"] [data-tt-allot-rg-inquiry-badge="1"]'), 'Sales keeps Chỉ Hỏi Sales badge on unverified roomGroup');
   assert.equal(hostSales.querySelector('[data-tt-allot-visibility-controls]'), null, 'Sales MUST NOT see Hiển thị CTV toggle or Dịp áp dụng control');
   assert.match(hostSales.textContent, /Hạn nhả/);
   assert.match(hostSales.textContent, /Ghi chú nội bộ · CTV không thấy/);

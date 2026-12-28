@@ -35,15 +35,18 @@ import {
   LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL,
   LAN_ANH_STAFF_ID,
   NGUON_HANG_4TABS_SYNC_SPEC,
+  NGUON_HANG_11BLOCKS_SYNC_SPEC_T30,
   NGUON_HANG_LIVE_SYNC_SPEC,
   OPS_COLLECTIONS,
   OPS_NIGHT_DATE_BASIS,
   OPS_NIGHT_PERIOD_MODES,
+  PILOT_SUPPLIER_CODE_RE,
   SHORT_SUPPLIER_CODE_RE,
   SUPPLIER_FUND_GROUP_KEYS,
   SUPPLIER_FUND_RECORD_KINDS,
   SUPPLIER_FUND_SHARED_SHEET_TABS,
   SUPPLIER_FUND_UNVERIFIED_PROFILES,
+  SUPPLIER_PREFIX_RULES_T30,
   SUPPLIER_PRICE_SHEET_LABELS,
   SUPPLIER_PRICE_SHEET_STATUSES,
   SUPPLIER_PUBLIC_COMMIT_VOUCHER_GROUPS,
@@ -58,14 +61,20 @@ import {
   buildSupplierCodeMappingPreview,
   buildSupplierVoucherKey,
   canAutoReleaseSupplierVoucher,
+  classifySupplierEmailGroupT30,
   computeCommitPoolCashflowImpact,
+  evaluateProgramDateEligibilityT30,
   evaluateSupplierPriceSheetStatus,
   formatShortSupplierCodeV6826,
+  formatSupplierCodeT30,
   formatSupplierVoucherDisplay,
+  isPilotSupplierRecord,
   isSupplierVoucherHoldExpired,
   normalizeShortSupplierCode,
+  normalizeSupplierCcSemicolonT30,
   normalizeSupplierVoucherCode,
   prefixForShortSupplierType,
+  resolveSupplierPrefixRuleT30,
   OPS_SERVICE_TYPES,
   SUPPLIER_TYPE_PREFIXES,
   isLegacyOrCanonicalSupplierCode,
@@ -211,6 +220,9 @@ const STRICT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const LEGACY_NCC_RE = /^NCC-\d{3,8}$/i;
 const INTEGRATED_CHUNK_SIZE = 175; // <= 175 + 2 = 177 writes/tx (strictly <= 180)
 const PILOT_SYNC_CHUNK_SIZE = 80; // <= 80 * 2 + 6 + 2 = 168 writes/tx (< 500 cap)
+const PRICE_AUDIT_DOC_ID = 'supplier_price_audit_v1';
+const PRICE_AUDIT_CHUNK_MAX = 20;
+const PRICE_AUDIT_MAX_BYTES = 780 * 1024; // Hard guard strictly < 780 KB (well under 1 MiB Firestore cap)
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -244,7 +256,7 @@ function foldVi(str) {
 
 function normalizeServiceType(raw, fallback = 'hotel') {
   const v = String(raw || '').trim().toLowerCase();
-  if (OPS_SERVICE_TYPES.includes(v)) return v;
+  if (OPS_SERVICE_TYPES.includes(v) || Object.prototype.hasOwnProperty.call(SUPPLIER_PREFIX_RULES_T30, v)) return v;
   return fallback;
 }
 
@@ -901,28 +913,548 @@ export function mergeSupplierLegacyCodes(existingList = [], activeCode = '', ...
   return out;
 }
 
-function buildCatalogLookupMap(catalogInput = null) {
-  const map = new Map();
-  if (!catalogInput) return map;
-  if (Array.isArray(catalogInput)) {
-    for (const entry of catalogInput) {
-      if (!entry || typeof entry !== 'object') continue;
-      const fid = cleanOpsDocId(entry.facilityId || entry.id || entry.hotelId || entry.publicId || '', 96);
-      if (fid) map.set(fid, entry);
-    }
-  } else if (typeof catalogInput === 'object') {
-    for (const [k, v] of Object.entries(catalogInput)) {
-      const fid = cleanOpsDocId(k || v?.facilityId || v?.id || '', 96);
-      if (fid && v && typeof v === 'object') map.set(fid, v);
+const ISO_DATE_RE_T30 = /^\d{4}-\d{2}-\d{2}$/;
+
+export function extractSheetGidFromUrl(raw) {
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  if (/^\d{4,15}$/.test(str)) return str;
+  const m = /[#?&]gid=(\d{1,15})/i.exec(str);
+  return m ? m[1] : '';
+}
+
+function parseViOrIsoDateToken(raw, fallbackYear = null) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const isoM = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s);
+  if (isoM) {
+    const y = Number(isoM[1]);
+    const mo = Number(isoM[2]);
+    const d = Number(isoM[3]);
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     }
   }
+  const dmyM = /^(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2,4}))?$/.exec(s);
+  if (dmyM) {
+    const d = Number(dmyM[1]);
+    const mo = Number(dmyM[2]);
+    let y = dmyM[3] ? Number(dmyM[3]) : Number(fallbackYear || 0);
+    if (y > 0 && y < 100) y += 2000;
+    if (y >= 2000 && y <= 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+  return '';
+}
+
+function extractDateSpansFromTextT30(rawText = '') {
+  const text = String(rawText || '').replace(/\u00A0/g, ' ');
+  if (!text.trim()) return [];
+  const spans = [];
+  const seen = new Set();
+  const pushSpan = (from, to) => {
+    const f = ISO_DATE_RE_T30.test(from) ? from : '';
+    const t = ISO_DATE_RE_T30.test(to) ? to : '';
+    if (!f && !t) return;
+    const key = `${f}|${t}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    spans.push({ from: f, to: t });
+  };
+
+  // ISO range: 2026-01-01 - 2027-01-31
+  const isoRangeRx = /(\d{4}-\d{2}-\d{2})\s*(?:[-–—~]|đến|den|to)\s*(\d{4}-\d{2}-\d{2})/gi;
+  let m;
+  while ((m = isoRangeRx.exec(text))) {
+    pushSpan(m[1], m[2]);
+  }
+
+  // DD/MM[/YYYY] - DD/MM/YYYY (also supports dots)
+  const dmyRangeRx = /(\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?)\s*(?:[-–—~]|đến hết|den het|đến ngày|den ngay|đến|den|to)\s*(\d{1,2}[./-]\d{1,2}[./-]\d{2,4})/gi;
+  while ((m = dmyRangeRx.exec(text))) {
+    const endIso = parseViOrIsoDateToken(m[2]);
+    const endYear = endIso ? Number(endIso.slice(0, 4)) : null;
+    const startIso = parseViOrIsoDateToken(m[1], endYear);
+    if (endIso) pushSpan(startIso, endIso);
+  }
+
+  // Single upper-bound date: "đến hết 31/01/2027", "hết hạn 31.12.2026"
+  if (spans.length === 0) {
+    const untilRx = /(?:đến hết|den het|đến ngày|den ngay|đến|den|hết hạn|het han|until|valid to|book by|truoc ngay|trước ngày)\s*:?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})/gi;
+    while ((m = untilRx.exec(text))) {
+      const endIso = parseViOrIsoDateToken(m[1]);
+      if (endIso) pushSpan('', endIso);
+    }
+  }
+  return spans;
+}
+
+export function parseEarlyBirdMinDaysFromText(rawText = '') {
+  const f = foldVi(rawText || '').toUpperCase().replace(/\s+/g, ' ').trim();
+  if (!f) return 0;
+  const mRange = /(?:DAT\s*)?(\d{1,3})\s*[-–—]\s*(\d{1,3})\s*NGAY\s*TRUOC/.exec(f);
+  if (mRange) {
+    const n = Number(mRange[1]);
+    if (Number.isFinite(n) && n > 0 && n <= 365) return Math.floor(n);
+  }
+  const mVi = /(?:DAT\s*(?:PHONG\s*)?TRUOC\s*(?:IT\s*NHAT\s*|TOI\s*THIEU\s*)?|DAT\s*SOM\s*(?:TRUOC\s*|IT\s*NHAT\s*)?|TRUOC\s*NGAY\s*(?:NHAN\s*PHONG|CHECK\s*-?\s*IN)\s*(?:IT\s*NHAT\s*)?)(\d{1,3})\s*NGAY/.exec(f);
+  if (mVi) {
+    const n = Number(mVi[1]);
+    if (Number.isFinite(n) && n > 0 && n <= 365) return Math.floor(n);
+  }
+  const mEn = /(?:EARLY\s*BIRD|EB|BOOK\s*(?:AT\s*LEAST\s*)?)[\s:(-]*(\d{1,3})\s*(?:DAYS?|NGAY|D\b)/.exec(f);
+  if (mEn) {
+    const n = Number(mEn[1]);
+    if (Number.isFinite(n) && n > 0 && n <= 365) return Math.floor(n);
+  }
+  return 0;
+}
+
+function collectSlotTexts(program = {}) {
+  const lines = [];
+  const slots = program?.slots && typeof program.slots === 'object' ? program.slots : {};
+  for (const key of ['period', 'promo', 'contract', 'commit', 'package', 'terms', 'notes']) {
+    const rows = Array.isArray(slots[key]?.rows) ? slots[key].rows : [];
+    for (const r of rows) {
+      const cells = Array.isArray(r?.cells) ? r.cells : [];
+      const line = cells.map((c) => String(c?.text || '').trim()).filter(Boolean).join(' ');
+      if (line) lines.push(line);
+    }
+  }
+  return lines;
+}
+
+export function parseProductJsonProgramWindows(productObj = null) {
+  const prod = productObj && typeof productObj === 'object' ? productObj : null;
+  if (!prod) {
+    return { programs: [], sheetUrl: '', gid: '', hotelId: '', name: '', hasConflict: true, noPricePrograms: false };
+  }
+
+  const hotelId = cleanOpsDocId(prod.id || prod.hotelId || prod.facilityId || prod.publicId || '', 96);
+  const gid = extractSheetGidFromUrl(prod.gid || prod.sheetGid || prod.sheetUrl || prod.priceSheetUrl || '');
+  const sheetUrl = sanitizeOpsText(prod.sheetUrl || prod.priceSheetUrl || prod.productLink || '', 400);
+  const name = sanitizeOpsText(prod.hotelName || prod.name || prod.title || '', 160);
+
+  // Extract prelude-level fallback booking/stay windows (e.g. B6/B7)
+  const preludeLines = [];
+  if (Array.isArray(prod.prelude)) {
+    for (const row of prod.prelude) {
+      const items = Array.isArray(row?.items) ? row.items : [];
+      const line = items.map((c) => String(c?.text || '').trim()).filter(Boolean).join(' ');
+      if (line) preludeLines.push(line);
+    }
+  }
+  let preludeBook = null;
+  let preludeStay = null;
+  for (const line of preludeLines) {
+    const folded = foldVi(line);
+    const spans = extractDateSpansFromTextT30(line);
+    if (!spans.length) continue;
+    const isBookLine = /\b(dat phong|thoi gian dat|giai doan dat|booking|book from|book to|han dat|dat tu)\b/.test(folded);
+    const isStayLine = /\b(luu tru|thoi gian o|giai doan o|stay|nhan phong|check in|hieu luc)\b/.test(folded);
+    if (isBookLine && !isStayLine) {
+      preludeBook = spans[0];
+    } else if (isStayLine || !preludeStay) {
+      preludeStay = spans[0];
+    }
+  }
+
+  const extractedPrograms = [];
+  const rawPrograms = Array.isArray(prod.programs) ? prod.programs : [];
+  let sawAnyPriceRows = false;
+
+  for (const p of rawPrograms) {
+    if (!p || typeof p !== 'object') continue;
+    const title = sanitizeOpsText(p.title || p.label || p.name || '', 64);
+    const slotLines = collectSlotTexts(p);
+    const allMetaText = [title, p.bookingPeriod, p.stayPeriod, p.conditions, p.earlyBirdCondition, ...slotLines]
+      .filter(Boolean)
+      .join(' | ');
+
+    let bookFrom = parseViOrIsoDateToken(p.bookFrom || p.bookingFrom || '');
+    let bookTo = parseViOrIsoDateToken(p.bookTo || p.bookingTo || '');
+    let stayFrom = parseViOrIsoDateToken(p.stayFrom || p.validFrom || p.fromDate || '');
+    let stayTo = parseViOrIsoDateToken(p.stayTo || p.validTo || p.toDate || p.expiresAt || '');
+    const explicitEb = Number(p.earlyBirdMinDays ?? p.minAdvanceDays ?? p.earlyBirdDays ?? 0);
+    let earlyBirdMinDays = Number.isFinite(explicitEb) && explicitEb > 0 ? Math.floor(explicitEb) : 0;
+
+    if (!earlyBirdMinDays) {
+      earlyBirdMinDays = parseEarlyBirdMinDaysFromText(allMetaText);
+    }
+
+    if (p.bookingPeriod && (!bookFrom || !bookTo)) {
+      const bSpans = extractDateSpansFromTextT30(p.bookingPeriod);
+      if (bSpans[0]) {
+        if (!bookFrom) bookFrom = bSpans[0].from;
+        if (!bookTo) bookTo = bSpans[0].to;
+      }
+    }
+    if (p.stayPeriod && (!stayFrom || !stayTo)) {
+      const sSpans = extractDateSpansFromTextT30(p.stayPeriod);
+      if (sSpans[0]) {
+        if (!stayFrom) stayFrom = sSpans[0].from;
+        if (!stayTo) stayTo = sSpans[0].to;
+      }
+    }
+
+    const slotStaySpans = [];
+    for (const line of slotLines) {
+      const folded = foldVi(line);
+      const spans = extractDateSpansFromTextT30(line);
+      if (!spans.length) continue;
+      const isBookLine = /\b(dat phong|thoi gian dat|giai doan dat|booking|book from|book to|han dat|dat tu)\b/.test(folded);
+      const isStayLine = /\b(luu tru|thoi gian o|giai doan o|stay|nhan phong|check in|hieu luc)\b/.test(folded);
+      if (isBookLine && !isStayLine) {
+        if (!bookFrom && spans[0].from) bookFrom = spans[0].from;
+        if (!bookTo && spans[0].to) bookTo = spans[0].to;
+      } else {
+        for (const sp of spans) slotStaySpans.push(sp);
+      }
+    }
+
+    // 1) Explicit nested p.periods[]
+    if (Array.isArray(p.periods) && p.periods.length > 0) {
+      sawAnyPriceRows = true;
+      for (const per of p.periods) {
+        if (!per || typeof per !== 'object') continue;
+        const pbf = parseViOrIsoDateToken(per.bookFrom || per.bookingFrom || '') || bookFrom;
+        const pbt = parseViOrIsoDateToken(per.bookTo || per.bookingTo || '') || bookTo;
+        const psf = parseViOrIsoDateToken(per.stayFrom || per.validFrom || per.fromDate || per.f || '') || stayFrom;
+        const pst = parseViOrIsoDateToken(per.stayTo || per.validTo || per.toDate || per.expiresAt || per.t || '') || stayTo;
+        const pebRaw = Number(per.earlyBirdMinDays ?? per.minAdvanceDays ?? per.eb ?? earlyBirdMinDays);
+        const peb = Number.isFinite(pebRaw) && pebRaw > 0 ? Math.floor(pebRaw) : 0;
+        if (pst || pbt) {
+          extractedPrograms.push({ title, bookFrom: pbf, bookTo: pbt, stayFrom: psf, stayTo: pst, earlyBirdMinDays: peb });
+        }
+      }
+      continue;
+    }
+
+    // 2) Parser.js price matrices (p.prices[].columns[] & rows[])
+    const matrices = Array.isArray(p.prices) ? p.prices : [];
+    const colWindows = [];
+    let progHasPriceRows = false;
+    for (const mat of matrices) {
+      if (!mat || typeof mat !== 'object') continue;
+      if (Array.isArray(mat.rows) && mat.rows.length > 0) {
+        progHasPriceRows = true;
+        sawAnyPriceRows = true;
+      }
+      const cols = Array.isArray(mat.columns) ? mat.columns : [];
+      for (const col of cols) {
+        const lblText = Array.isArray(col?.labels) ? col.labels.join(' ') : String(col?.label || '');
+        if (!lblText.trim()) continue;
+        const colEb = parseEarlyBirdMinDaysFromText(lblText) || earlyBirdMinDays;
+        const spans = extractDateSpansFromTextT30(lblText);
+        for (const sp of spans) {
+          colWindows.push({
+            title,
+            bookFrom: bookFrom || preludeBook?.from || '',
+            bookTo: bookTo || preludeBook?.to || '',
+            stayFrom: sp.from || stayFrom || '',
+            stayTo: sp.to || stayTo || '',
+            earlyBirdMinDays: colEb
+          });
+        }
+      }
+    }
+
+    if (colWindows.length > 0) {
+      for (const cw of colWindows) extractedPrograms.push(cw);
+      continue;
+    }
+
+    // 3) Program-level dates (direct fields, title dates, slot dates, or prelude fallback when priced)
+    if (!stayTo && slotStaySpans.length > 0) {
+      for (const sp of slotStaySpans) {
+        extractedPrograms.push({
+          title,
+          bookFrom: bookFrom || preludeBook?.from || '',
+          bookTo: bookTo || preludeBook?.to || '',
+          stayFrom: sp.from,
+          stayTo: sp.to,
+          earlyBirdMinDays
+        });
+      }
+      continue;
+    }
+
+    if (!stayTo && title) {
+      const titleSpans = extractDateSpansFromTextT30(title);
+      if (titleSpans[0]) {
+        if (!stayFrom) stayFrom = titleSpans[0].from;
+        stayTo = titleSpans[0].to;
+      }
+    }
+
+    if (stayTo || bookTo) {
+      sawAnyPriceRows = true;
+      extractedPrograms.push({
+        title,
+        bookFrom: bookFrom || '',
+        bookTo: bookTo || '',
+        stayFrom: stayFrom || '',
+        stayTo: stayTo || '',
+        earlyBirdMinDays
+      });
+    } else if (progHasPriceRows && (preludeStay?.to || preludeBook?.to)) {
+      extractedPrograms.push({
+        title,
+        bookFrom: bookFrom || preludeBook?.from || '',
+        bookTo: bookTo || preludeBook?.to || '',
+        stayFrom: preludeStay?.from || '',
+        stayTo: preludeStay?.to || '',
+        earlyBirdMinDays
+      });
+    }
+  }
+
+  // Fallback to top-level effectiveRateWindows / periods / validTo if no programs parsed
+  if (extractedPrograms.length === 0) {
+    const rawFallback = Array.isArray(prod.effectiveRateWindows)
+      ? prod.effectiveRateWindows
+      : (Array.isArray(prod.erw)
+        ? prod.erw
+        : (Array.isArray(prod.periods) ? prod.periods : []));
+    for (const w of rawFallback) {
+      if (!w || typeof w !== 'object') continue;
+      const bf = parseViOrIsoDateToken(w.bookFrom || w.bookingFrom || w.bf || '');
+      const bt = parseViOrIsoDateToken(w.bookTo || w.bookingTo || w.b || w.bt || '');
+      const sf = parseViOrIsoDateToken(w.stayFrom || w.validFrom || w.fromDate || w.f || w.sf || '');
+      const st = parseViOrIsoDateToken(w.stayTo || w.validTo || w.toDate || w.expiresAt || w.t || w.st || '');
+      const eb = Math.max(0, Math.floor(Number(w.earlyBirdMinDays ?? w.eb ?? 0) || 0));
+      if (st || bt) {
+        extractedPrograms.push({ title: sanitizeOpsText(w.k || w.title || '', 48), bookFrom: bf, bookTo: bt, stayFrom: sf, stayTo: st, earlyBirdMinDays: eb });
+      }
+    }
+    if (extractedPrograms.length === 0) {
+      const topStayTo = parseViOrIsoDateToken(prod.stayTo || prod.validTo || prod.expiresAt || '');
+      const topBookTo = parseViOrIsoDateToken(prod.bookTo || '');
+      if (topStayTo || topBookTo) {
+        extractedPrograms.push({
+          title: '',
+          bookFrom: parseViOrIsoDateToken(prod.bookFrom || ''),
+          bookTo: topBookTo,
+          stayFrom: parseViOrIsoDateToken(prod.stayFrom || prod.validFrom || ''),
+          stayTo: topStayTo,
+          earlyBirdMinDays: Math.max(0, Math.floor(Number(prod.earlyBirdMinDays || 0) || 0))
+        });
+      }
+    }
+  }
+
+  // Deduplicate identical windows
+  const deduped = [];
+  const seenWin = new Set();
+  for (const w of extractedPrograms) {
+    const k = `${w.bookFrom}|${w.bookTo}|${w.stayFrom}|${w.stayTo}|${w.earlyBirdMinDays}`;
+    if (seenWin.has(k)) continue;
+    seenWin.add(k);
+    deduped.push(w);
+  }
+
+  const noPricePrograms = Boolean(
+    prod.noPricePrograms === true
+    || (rawPrograms.length === 0 && !sawAnyPriceRows && deduped.length === 0 && !(Number(prod.minPrice) > 0))
+  );
+
+  return {
+    programs: deduped,
+    sheetUrl,
+    gid,
+    hotelId,
+    name,
+    hasConflict: false,
+    noPricePrograms
+  };
+}
+
+function normalizeCatalogEntryForEval(raw = {}, sourceKind = 'catalog') {
+  if (!raw || typeof raw !== 'object') return null;
+  const sheetUrl = sanitizeOpsText(raw.sheetUrl || raw.priceSheetUrl || raw.productLink || raw.url || '', 400);
+  const gid = extractSheetGidFromUrl(raw.gid || raw.sheetGid || raw.tabGid || sheetUrl);
+  const periods = [];
+
+  const rawList = Array.isArray(raw.periods)
+    ? raw.periods
+    : (Array.isArray(raw.programs)
+      ? raw.programs
+      : (Array.isArray(raw.pr)
+        ? raw.pr
+        : (Array.isArray(raw.effectiveRateWindows)
+          ? raw.effectiveRateWindows
+          : (Array.isArray(raw.erw) ? raw.erw : (Array.isArray(raw.pw) ? raw.pw : [])))));
+
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const bookFrom = String(item.bookFrom || item.bookingFrom || item.bf || '').trim().slice(0, 10);
+    const bookTo = String(item.bookTo || item.bookingTo || item.bt || item.b || '').trim().slice(0, 10);
+    const stayFrom = String(item.stayFrom || item.validFrom || item.fromDate || item.sf || item.f || '').trim().slice(0, 10);
+    const stayTo = String(item.stayTo || item.validTo || item.toDate || item.expiresAt || item.st || item.t || '').trim().slice(0, 10);
+    const eb = Math.max(0, Math.floor(Number(item.earlyBirdMinDays ?? item.minAdvanceDays ?? item.earlyBirdDays ?? item.eb ?? 0) || 0));
+    periods.push({
+      ...(bookFrom ? { bookFrom } : {}),
+      ...(bookTo ? { bookTo } : {}),
+      ...(stayFrom ? { stayFrom } : {}),
+      ...(stayTo ? { stayTo } : {}),
+      ...(eb > 0 ? { earlyBirdMinDays: eb } : {})
+    });
+  }
+
+  if (periods.length === 0) {
+    const directStayTo = String(raw.stayTo || raw.validTo || raw.toDate || raw.expiresAt || raw.endDate || '').trim().slice(0, 10);
+    const directBookTo = String(raw.bookTo || raw.bookingTo || '').trim().slice(0, 10);
+    if (directStayTo || directBookTo) {
+      periods.push({
+        ...(raw.bookFrom ? { bookFrom: String(raw.bookFrom).slice(0, 10) } : {}),
+        ...(directBookTo ? { bookTo: directBookTo } : {}),
+        ...(raw.stayFrom || raw.validFrom ? { stayFrom: String(raw.stayFrom || raw.validFrom).slice(0, 10) } : {}),
+        ...(directStayTo ? { stayTo: directStayTo } : {})
+      });
+    } else if (
+      (sourceKind === 'tickets_index' || sourceKind === 'landtours_index')
+      && raw.active !== false
+      && (Number(raw.minPrice) > 0 || Number(raw.price) > 0 || Number(raw.adultPrice) > 0 || (Array.isArray(raw.variants) && raw.variants.length > 0))
+    ) {
+      periods.push({ stayTo: '2099-12-31' });
+    }
+  }
+
+  return {
+    ...raw,
+    facilityId: cleanOpsDocId(raw.facilityId || raw.id || raw.hotelId || raw.catalogHotelId || raw.publicId || '', 96),
+    gid,
+    sheetUrl,
+    periods,
+    noPricePrograms: raw.noPricePrograms === true || raw.np === true,
+    sourceKind
+  };
+}
+
+function registerCatalogEntryInMap(map, entry, { preferExisting = false } = {}) {
+  if (!entry || typeof entry !== 'object') return;
+  const setKey = (k) => {
+    if (!k) return;
+    if (preferExisting && map.has(k)) {
+      const existing = map.get(k);
+      if (Array.isArray(existing?.periods) && existing.periods.length > 0) {
+        if (!existing.sheetUrl && entry.sheetUrl) existing.sheetUrl = entry.sheetUrl;
+        if (!existing.gid && entry.gid) existing.gid = entry.gid;
+        return;
+      }
+    }
+    map.set(k, entry);
+  };
+
+  const idCandidates = [
+    entry.facilityId,
+    entry.catalogHotelId,
+    entry.hotelId,
+    entry.id,
+    entry.publicId
+  ].map((v) => cleanOpsDocId(v || '', 96)).filter(Boolean);
+  for (const idVal of idCandidates) {
+    setKey(idVal);
+    setKey(`id:${idVal}`);
+  }
+
+  const codeCandidates = [
+    entry.supplierCode,
+    entry.shortSupplierCode,
+    entry.code
+  ].map((v) => cleanOpsDocId(v || '', 40).toUpperCase()).filter(Boolean);
+  for (const cVal of codeCandidates) {
+    setKey(`code:${cVal}`);
+  }
+
+  const gidVal = extractSheetGidFromUrl(entry.gid || entry.sheetGid || entry.tabGid || entry.sheetUrl || entry.priceSheetUrl || entry.productLink || '');
+  if (gidVal) {
+    setKey(`gid:${gidVal}`);
+  }
+}
+
+export function buildCatalogLookupMap(catalogInput = null, extraSources = null) {
+  const map = new Map();
+  const ingestOne = (raw, sourceKind = 'catalog', opts = {}) => {
+    const norm = normalizeCatalogEntryForEval(raw, sourceKind);
+    if (norm) registerCatalogEntryInMap(map, norm, opts);
+  };
+
+  // 1) Explicit caller-supplied catalog (highest priority for tests & direct API calls)
+  if (catalogInput) {
+    if (Array.isArray(catalogInput)) {
+      for (const entry of catalogInput) {
+        ingestOne(entry, 'inline');
+      }
+    } else if (typeof catalogInput === 'object') {
+      for (const [k, v] of Object.entries(catalogInput)) {
+        if (!v || typeof v !== 'object') continue;
+        ingestOne({ facilityId: k, ...v }, 'inline');
+      }
+    }
+  }
+
+  // 2) Tier-2 deep audit snapshot (productJson programs with bookFrom/bookTo/earlyBirdMinDays)
+  if (extraSources && typeof extraSources === 'object') {
+    if (extraSources.auditEntries && typeof extraSources.auditEntries === 'object') {
+      for (const [hid, entry] of Object.entries(extraSources.auditEntries)) {
+        if (!entry || typeof entry !== 'object') continue;
+        ingestOne({
+          facilityId: hid,
+          hotelId: hid,
+          gid: entry.g || entry.gid || '',
+          sheetUrl: entry.u || entry.sheetUrl || '',
+          pr: Array.isArray(entry.pr) ? entry.pr : (Array.isArray(entry.programs) ? entry.programs : []),
+          noPricePrograms: entry.np === true || entry.noPricePrograms === true
+        }, 'price_audit_v1', { preferExisting: true });
+      }
+    }
+    for (const [prop, kind] of [
+      ['metaIndexItems', 'meta_index'],
+      ['ticketsItems', 'tickets_index'],
+      ['landtoursItems', 'landtours_index']
+    ]) {
+      const list = Array.isArray(extraSources[prop]) ? extraSources[prop] : [];
+      for (const item of list) {
+        ingestOne(item, kind, { preferExisting: true });
+      }
+    }
+  }
+
   return map;
 }
 
-function resolveSupplierCatalogEntry(supplier = {}, catalogMap = null) {
-  const fid = cleanOpsDocId(supplier?.facilityId || supplier?.catalogHotelId || supplier?.hotelId || '', 96);
-  if (fid && catalogMap instanceof Map && catalogMap.has(fid)) {
-    return catalogMap.get(fid);
+export function resolveSupplierCatalogEntry(supplier = {}, catalogMap = null) {
+  if (catalogMap instanceof Map && catalogMap.size > 0) {
+    const idKeys = [
+      cleanOpsDocId(supplier?.facilityId || '', 96),
+      cleanOpsDocId(supplier?.catalogHotelId || '', 96),
+      cleanOpsDocId(supplier?.hotelId || '', 96)
+    ].filter(Boolean);
+    for (const k of idKeys) {
+      if (catalogMap.has(k)) return catalogMap.get(k);
+      if (catalogMap.has(`id:${k}`)) return catalogMap.get(`id:${k}`);
+    }
+
+    const codeKeys = [
+      cleanOpsDocId(supplier?.supplierCode || '', 40).toUpperCase(),
+      cleanOpsDocId(supplier?.shortSupplierCode || '', 40).toUpperCase()
+    ].filter(Boolean);
+    for (const c of codeKeys) {
+      if (catalogMap.has(`code:${c}`)) return catalogMap.get(`code:${c}`);
+    }
+
+    const gidKeys = [
+      extractSheetGidFromUrl(supplier?.gid || ''),
+      extractSheetGidFromUrl(supplier?.sheetGid || ''),
+      extractSheetGidFromUrl(supplier?.priceSheetUrl || ''),
+      extractSheetGidFromUrl(supplier?.productLink || ''),
+      extractSheetGidFromUrl(supplier?.productSheetUrl || '')
+    ].filter(Boolean);
+    for (const g of gidKeys) {
+      if (catalogMap.has(`gid:${g}`)) return catalogMap.get(`gid:${g}`);
+    }
   }
   if (supplier?.priceSheetCatalogEntry && typeof supplier.priceSheetCatalogEntry === 'object') {
     return supplier.priceSheetCatalogEntry;
@@ -942,16 +1474,65 @@ function resolveSupplierCatalogEntry(supplier = {}, catalogMap = null) {
   return null;
 }
 
-export function resolveSupplierPriceSheetInfo(supplier = {}, catalogMap = null, nowIso = '') {
+export function resolveSupplierPriceSheetInfo(supplier = {}, catalogMap = null, nowIso = '', options = null) {
+  const opts = options && typeof options === 'object' ? options : {};
   const cat = resolveSupplierCatalogEntry(supplier, catalogMap);
-  const ev = evaluateSupplierPriceSheetStatus(supplier, cat, nowIso);
+  let effectiveOpts = opts;
+  if (!cat && opts.autoLoadedCatalog === true) {
+    if (opts.catalogAvailable === false) {
+      effectiveOpts = { ...opts, catalogAvailable: false };
+    } else if (supplier?.priceSheetConfirmedUnpriced !== true && supplier?.hasUnlinkedPriceSheet !== true) {
+      // Fail-Closed in Live auto-loaded mode: unmatched suppliers go to PRICE_SOURCE_UNKNOWN
+      // (Technical Reconciliation Queue) instead of falsely defaulting to NOT_PRICED_YET
+      effectiveOpts = { ...opts, catalogAvailable: false };
+    }
+  }
+  const ev = evaluateSupplierPriceSheetStatus(supplier, cat, nowIso, effectiveOpts);
   return {
     priceSheetStatus: ev.status,
     priceSheetLabel: ev.label,
     priceSheetNeedsCheck: Boolean(ev.needsCheck),
-    priceSheetUrl: String(ev.link || supplier?.priceSheetUrl || ''),
-    noPriceNeeded: ev.status === SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED || supplier?.noPriceNeeded === true
+    priceSheetUrl: String(ev.link || supplier?.priceSheetUrl || supplier?.productLink || ''),
+    noPriceNeeded: ev.status === SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED || supplier?.noPriceNeeded === true,
+    matchedCatalogSource: cat?.sourceKind || ''
   };
+}
+
+function parseIndexDocItems(docData, fallbackKeys = ['items', 'hotels', 'tickets', 'landtours', 'tours']) {
+  if (!docData || typeof docData !== 'object') return [];
+  for (const jsonField of ['itemsJson', 'dataJson', 'ticketsJson', 'landtoursJson', 'entriesJson']) {
+    if (typeof docData[jsonField] === 'string' && docData[jsonField].trim()) {
+      try {
+        const parsed = JSON.parse(docData[jsonField]);
+        if (Array.isArray(parsed)) return parsed;
+        for (const k of fallbackKeys) {
+          if (Array.isArray(parsed?.[k])) return parsed[k];
+        }
+      } catch {
+        return [];
+      }
+    }
+  }
+  for (const k of fallbackKeys) {
+    if (Array.isArray(docData[k])) return docData[k];
+  }
+  return [];
+}
+
+function parsePriceAuditDocEntries(docData) {
+  if (!docData || typeof docData !== 'object') return {};
+  if (typeof docData.entriesJson === 'string' && docData.entriesJson.trim()) {
+    try {
+      const parsed = JSON.parse(docData.entriesJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch {
+      return {};
+    }
+  }
+  if (docData.entries && typeof docData.entries === 'object' && !Array.isArray(docData.entries)) {
+    return docData.entries;
+  }
+  return {};
 }
 
 const FUND_GROUP_DISPLAY_LABELS = Object.freeze({
@@ -1746,14 +2327,75 @@ async function resolveCanonicalSupplierDoc(env, saToken, rawCode, fetcher) {
 /* ==================== ACTION HANDLERS ==================== */
 
 async function handleList(env, saToken, body, fetcher, corsHeaders) {
-  const [allDocs, queueDoc, commitDocs, allotStaffDocs, allotCtvDocs, commit2027MappingsDoc] = await Promise.all([
-    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher),
-    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID, fetcher).catch(() => null),
-    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIER_COMMITS, { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher).catch(() => []),
-    fsDrainCollection(env, saToken, 'portal_allotment_staff', { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher).catch(() => []),
-    fsDrainCollection(env, saToken, 'portal_allotment_ctv', { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher).catch(() => []),
-    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID, fetcher).catch(() => null)
+  const hasInlineCatalog = Boolean(body?.catalogByFacilityId || body?.catalogHotels);
+  const vaultKey = String(body?.vaultKey || env?.CTV_VAULT_KEY || '').trim();
+  const batchDocNames = [
+    fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID),
+    fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID)
+  ];
+  const priceAuditDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, PRICE_AUDIT_DOC_ID);
+  const vaultMetaDocName = vaultKey ? fsDocName(env, `portal_vault/${encodeURIComponent(vaultKey)}/meta`, 'index') : '';
+  const publicCatalogDocName = fsDocName(env, 'portal_public', 'catalog_index');
+  const ticketsDocName = fsDocName(env, 'portal_public', 'tickets_index');
+  const landtoursDocName = fsDocName(env, 'portal_public', 'landtours_index');
+
+  if (!hasInlineCatalog) {
+    batchDocNames.push(priceAuditDocName);
+    if (vaultMetaDocName) batchDocNames.push(vaultMetaDocName);
+    batchDocNames.push(publicCatalogDocName, ticketsDocName, landtoursDocName);
+  }
+
+  let subrequestCount = 0;
+  const countedFetcher = (u, init) => {
+    subrequestCount += 1;
+    return fetcher(u, init);
+  };
+
+  async function loadSingleDocsConsolidated() {
+    try {
+      const bMap = await fsBatchGetDocs(env, saToken, batchDocNames, null, countedFetcher);
+      if (bMap instanceof Map && bMap.size > 0) {
+        return {
+          queueDoc: bMap.get(batchDocNames[0])?.exists ? { data: bMap.get(batchDocNames[0]).data } : null,
+          commit2027MappingsDoc: bMap.get(batchDocNames[1])?.exists ? { data: bMap.get(batchDocNames[1]).data } : null,
+          priceAuditDoc: !hasInlineCatalog && bMap.get(priceAuditDocName)?.exists ? { data: bMap.get(priceAuditDocName).data } : null,
+          vaultMetaDoc: !hasInlineCatalog && vaultMetaDocName && bMap.get(vaultMetaDocName)?.exists ? { data: bMap.get(vaultMetaDocName).data } : null,
+          publicCatalogDoc: !hasInlineCatalog && bMap.get(publicCatalogDocName)?.exists ? { data: bMap.get(publicCatalogDocName).data } : null,
+          ticketsDoc: !hasInlineCatalog && bMap.get(ticketsDocName)?.exists ? { data: bMap.get(ticketsDocName).data } : null,
+          landtoursDoc: !hasInlineCatalog && bMap.get(landtoursDocName)?.exists ? { data: bMap.get(landtoursDocName).data } : null
+        };
+      }
+    } catch {
+      // Fallback for minimal test mocks without :batchGet
+    }
+    const [qD, mD, aD, vD, pD, tD, lD] = await Promise.all([
+      fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID, countedFetcher).catch(() => null),
+      fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID, countedFetcher).catch(() => null),
+      hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, PRICE_AUDIT_DOC_ID, countedFetcher).catch(() => null),
+      (hasInlineCatalog || !vaultKey) ? Promise.resolve(null) : fsGetDoc(env, saToken, `portal_vault/${encodeURIComponent(vaultKey)}/meta`, 'index', countedFetcher).catch(() => null),
+      hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, 'portal_public', 'catalog_index', countedFetcher).catch(() => null),
+      hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, 'portal_public', 'tickets_index', countedFetcher).catch(() => null),
+      hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, 'portal_public', 'landtours_index', countedFetcher).catch(() => null)
+    ]);
+    return { queueDoc: qD, commit2027MappingsDoc: mD, priceAuditDoc: aD, vaultMetaDoc: vD, publicCatalogDoc: pD, ticketsDoc: tD, landtoursDoc: lD };
+  }
+
+  const [allDocs, commitDocs, allotStaffDocs, allotCtvDocs, singleDocs] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 500, maxDocs: 2000, maxPages: 6 }, countedFetcher),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIER_COMMITS, { pageSize: 500, maxDocs: 1000, maxPages: 3 }, countedFetcher).catch(() => []),
+    fsDrainCollection(env, saToken, 'portal_allotment_staff', { pageSize: 500, maxDocs: 1000, maxPages: 3 }, countedFetcher).catch(() => []),
+    fsDrainCollection(env, saToken, 'portal_allotment_ctv', { pageSize: 500, maxDocs: 1000, maxPages: 3 }, countedFetcher).catch(() => []),
+    loadSingleDocsConsolidated()
   ]);
+  const {
+    queueDoc,
+    commit2027MappingsDoc,
+    priceAuditDoc,
+    vaultMetaDoc,
+    publicCatalogDoc,
+    ticketsDoc,
+    landtoursDoc
+  } = singleDocs;
 
   const rawQueue = Array.isArray(queueDoc?.data?.entries) ? queueDoc.data.entries : [];
   const pendingQueue = rawQueue.filter((e) => e && e.status !== 'resolved');
@@ -1859,11 +2501,30 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
   const selectedPriceStatuses = Array.isArray(rawPriceFilter)
     ? rawPriceFilter.map((v) => String(v || '').trim().toUpperCase()).filter((v) => Boolean(SUPPLIER_PRICE_SHEET_STATUSES[v]))
     : String(rawPriceFilter || '').split(/[,;]/).map((v) => v.trim().toUpperCase()).filter((v) => Boolean(SUPPLIER_PRICE_SHEET_STATUSES[v]));
-  const catalogMap = buildCatalogLookupMap(body?.catalogByFacilityId || body?.catalogHotels || null);
+  const auditEntries = hasInlineCatalog ? {} : parsePriceAuditDocEntries(priceAuditDoc?.data);
+  const metaIndexItems = hasInlineCatalog
+    ? []
+    : (parseIndexDocItems(vaultMetaDoc?.data).length > 0
+      ? parseIndexDocItems(vaultMetaDoc?.data)
+      : parseIndexDocItems(publicCatalogDoc?.data));
+  const ticketsItems = hasInlineCatalog ? [] : parseIndexDocItems(ticketsDoc?.data);
+  const landtoursItems = hasInlineCatalog ? [] : parseIndexDocItems(landtoursDoc?.data);
+
+  const catalogMap = buildCatalogLookupMap(
+    body?.catalogByFacilityId || body?.catalogHotels || null,
+    hasInlineCatalog ? null : { auditEntries, metaIndexItems, ticketsItems, landtoursItems }
+  );
+  const catalogAvailable = hasInlineCatalog
+    ? true
+    : (Object.keys(auditEntries).length > 0 || metaIndexItems.length > 0 || ticketsItems.length > 0 || landtoursItems.length > 0);
+  const priceEvalOpts = hasInlineCatalog
+    ? { catalogAvailable: true, autoLoadedCatalog: false }
+    : { catalogAvailable, autoLoadedCatalog: true };
   const evalNowIso = String(body?.nowIso || new Date().toISOString());
   const hasEmailVerifiedFilter = body?.emailVerified !== undefined && body?.emailVerified !== null && body?.emailVerified !== '';
   const wantEmailVerified = body?.emailVerified === true || body?.emailVerified === 'true';
   const includeInactive = body?.includeInactive === true;
+  const includePilot = body?.includePilot === true;
 
   const normalizedAll = (Array.isArray(allDocs) ? allDocs : []).map((d) => {
     const base = {
@@ -1881,7 +2542,9 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
       facilityId: cleanFacId,
       catalogHotelId: cleanCatId,
       shortSupplierCode
-    }, catalogMap, evalNowIso);
+    }, catalogMap, evalNowIso, priceEvalOpts);
+    const emailGroup = classifySupplierEmailGroupT30(base);
+    const isPilot = isPilotSupplierRecord(base);
     return {
       ...base,
       shortSupplierCode,
@@ -1891,7 +2554,10 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
       catalogHotelName: sanitizeOpsText(base.catalogHotelName || '', 160),
       facilityLinkStatus,
       bookingCcEmails: Array.isArray(base.bookingCcEmails) ? base.bookingCcEmails : [],
-      emailVerifiedStatus: base.emailVerifiedStatus || base.emailStatus || (base.emailVerified && normalizeEmail(base.bookingEmail) ? 'Đã xác minh' : (normalizeEmail(base.bookingEmail) ? 'Chờ xác minh' : 'Chưa có email')),
+      bookingCcText: normalizeSupplierCcSemicolonT30(base.bookingCcEmails || [], base.bookingEmail || ''),
+      emailVerifiedStatus: base.emailVerifiedStatus || base.emailStatus || (emailGroup === 'verified' ? 'Đã xác minh' : (emailGroup === 'needs_review' ? 'Chờ xác minh' : 'Chưa có email')),
+      emailGroup,
+      isPilot,
       fundGroups: resolvedFunds.fundGroups,
       hasCommit: resolvedFunds.hasCommit,
       hasVoucher: resolvedFunds.hasVoucher,
@@ -1911,15 +2577,23 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     };
   });
 
-  // Exclude alias redirects from active 328 facility directory
-  const activeDirectory = normalizedAll.filter((s) => s.isAliasRedirect !== true && s.active !== false);
+  // Exclude alias redirects AND filter out Pilot records (KS9001..KS9005) from real Live stats
+  const activeDirectoryWithPilot = normalizedAll.filter((s) => s.isAliasRedirect !== true && s.active !== false);
+  const pilotExcludedCount = activeDirectoryWithPilot.filter((s) => s.isPilot === true).length;
+  const activeDirectory = activeDirectoryWithPilot.filter((s) => s.isPilot !== true);
 
   const totalFacilities = activeDirectory.length;
   const schemeCCount = activeDirectory.filter((s) => isValidSupplierCodeV684(s.supplierCode)).length;
   const legacyCodeCount = activeDirectory.filter((s) => LEGACY_NCC_RE.test(s.supplierCode)).length;
   const codedCount = activeDirectory.filter((s) => isLegacyOrCanonicalSupplierCode(s.supplierCode)).length;
-  const missingBookingEmailCount = activeDirectory.filter((s) => !normalizeEmail(s.bookingEmail)).length;
-  const verifiedEmailCount = activeDirectory.filter((s) => s.emailVerified === true && Boolean(normalizeEmail(s.bookingEmail))).length;
+  const verifiedEmailCount = activeDirectory.filter((s) => s.emailGroup === 'verified').length;
+  const needsReviewEmailCount = activeDirectory.filter((s) => s.emailGroup === 'needs_review').length;
+  const missingBookingEmailCount = activeDirectory.filter((s) => s.emailGroup === 'missing_to').length;
+  const emailGroupCounts = {
+    verified: verifiedEmailCount,
+    needs_review: needsReviewEmailCount,
+    missing_to: missingBookingEmailCount
+  };
 
   const priceSheetStatusCounts = {};
   for (const stKey of Object.values(SUPPLIER_PRICE_SHEET_STATUSES)) {
@@ -1944,6 +2618,7 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
   let suppliers = normalizedAll.filter((s) => {
     if (s.isAliasRedirect === true) return false;
     if (!includeInactive && s.active === false) return false;
+    if (!includePilot && s.isPilot === true) return false;
     if (seenCodes.has(s.supplierCode)) return false;
     seenCodes.add(s.supplierCode);
     if (forOrderCreate && isPaymentServiceOnlySupplier(s)) {
@@ -2005,7 +2680,8 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     excludedPaymentServiceOnlyCount,
     totalFacilities,
     realSupplierCount: auditMeta.scopeExplanation.realSupplierScope,
-    pilotExcludedCount: auditMeta.pilotExcludedCount,
+    totalIncludingPilot: activeDirectoryWithPilot.length,
+    pilotExcludedCount: typeof pilotExcludedCount === 'number' ? pilotExcludedCount : auditMeta.pilotExcludedCount,
     codedCount,
     schemeCCount,
     legacyCodeCount,
@@ -2014,6 +2690,8 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     missingToCount: auditMeta.email.missingToCount,
     unverifiedToCount: auditMeta.email.unverifiedToCount,
     verifiedToCount: auditMeta.email.verifiedToCount,
+    needsReviewEmailCount,
+    emailGroupCounts,
     pricingEmailAuditSummary: {
       pricing: {
         evaluatedHotelCount: auditMeta.pricing.evaluatedHotelCount,
@@ -2035,6 +2713,16 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     fundGroupCounts,
     priceSheetStatusCounts,
     priceSheetLabels: SUPPLIER_PRICE_SHEET_LABELS,
+    catalogAvailable,
+    catalogSourcesMeta: {
+      hasInlineCatalog,
+      auditCount: Object.keys(auditEntries).length,
+      auditUpdatedAt: String(priceAuditDoc?.data?.updatedAt || ''),
+      metaIndexCount: metaIndexItems.length,
+      ticketsCount: ticketsItems.length,
+      landtoursCount: landtoursItems.length,
+      subrequestCount
+    },
     appliedFundGroups: selectedFundGroups,
     appliedPriceSheetStatuses: selectedPriceStatuses,
     nextPageToken: '',
@@ -2283,20 +2971,38 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
   }
 
   const serviceType = normalizeServiceType(src?.serviceType, 'hotel');
-  const prefix = prefixForSupplierType(serviceType);
+  const useT30CodeFlow = Boolean(
+    body?.codeFormat === 't30'
+    || src?.codeFormat === 't30'
+    || body?.t30Atomic === true
+    || src?.t30Atomic === true
+  );
+  const t30Rule = useT30CodeFlow ? resolveSupplierPrefixRuleT30(serviceType) : null;
+  const prefix = t30Rule ? t30Rule.prefix : prefixForSupplierType(serviceType);
   const region = sanitizeOpsText(src?.region || src?.location || '', 80);
-  const facilityId = cleanOpsDocId(src?.facilityId || '', 96);
-  const catalogHotelId = cleanOpsDocId(src?.catalogHotelId || facilityId || '', 96);
+  const rawFacilityIdInput = cleanOpsDocId(src?.facilityId || '', 96);
+  const catalogHotelId = cleanOpsDocId(src?.catalogHotelId || rawFacilityIdInput || '', 96);
   const catalogHotelName = sanitizeOpsText(src?.catalogHotelName || '', 160);
-  const facilityLinkStatus = (facilityId || catalogHotelId) ? 'linked' : 'unlinked';
+  const facilityLinkStatus = (rawFacilityIdInput || catalogHotelId) ? 'linked' : 'unlinked';
   const customCode = cleanOpsDocId(src?.supplierCode || '', 40).toUpperCase();
-  const useShortCodeV6826 = Boolean(
+  if (useT30CodeFlow && customCode) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'MANUAL_SUPPLIER_CODE_DISABLED_T30',
+        message: 'Luồng T30 tự cấp mã nguyên tử theo loại dịch vụ, không cho phép nhập mã NCC thủ công.'
+      },
+      400,
+      corsHeaders
+    );
+  }
+  const useShortCodeV6826 = !useT30CodeFlow && Boolean(
     body?.codeFormat === 'short_v6826'
     || src?.codeFormat === 'short_v6826'
     || body?.useShortCode === true
     || src?.useShortCode === true
   );
-  const MANUAL_EXTENDED_SUPPLIER_CODE_RE = /^(?:KS|XE|VE|DV|MB|VMB|LT|KHAC|AG|KK|V|TOUR)\d{2,8}$/;
+  const MANUAL_EXTENDED_SUPPLIER_CODE_RE = /^(?:KS|XE|VE|DV|MB|VMB|LT|KHAC|AG|KK|V|TOUR|NH|DT|TT)\d{2,8}$/;
   if (
     customCode
     && !isValidSupplierCodeV684(customCode)
@@ -2351,16 +3057,60 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
       )
     : normalizeSupplierFundGroupsV6820({}, { preserveLegacyPending: false });
 
+  const rawIdemKey = cleanOpsDocId(
+    body?.idempotencyKey || src?.idempotencyKey || body?.clientRequestId || src?.clientRequestId || '',
+    100
+  );
+  const idemKey = rawIdemKey ? `sup_create_${rawIdemKey}` : '';
+  if (idemKey && useT30CodeFlow) {
+    const existingIdem = await fsGetDoc(env, saToken, OPS_COLLECTIONS.IDEMPOTENCY, idemKey, fetcher).catch(() => null);
+    if (existingIdem?.data) {
+      let prevSupplier = null;
+      try {
+        prevSupplier = JSON.parse(existingIdem.data.responseSnapshotJson || 'null');
+      } catch {
+        prevSupplier = null;
+      }
+      return jsonResponse({
+        ok: true,
+        supplier: prevSupplier || { supplierCode: existingIdem.data.supplierCode || '' },
+        idempotentReplay: true,
+        sameNameDifferentRegionWarning: false,
+        ccWarnings: ccParsed.warnings
+      }, 200, corsHeaders);
+    }
+  }
+
   // Prevent duplicate manual unlinked suppliers with same normalized name + same normalized region + same serviceType.
-  // Same name in a DIFFERENT non-empty region is explicitly allowed (NEVER auto-merge/guess across regions).
+  // Also scan highest non-Pilot sequence for T30 atomic counter so KS9001..KS9005 NEVER push next code to KS9006.
   let sameNameDifferentRegionWarning = false;
+  let existingSuppliersSnapshot = null;
+  if ((facilityLinkStatus === 'unlinked' && src?.allowDuplicateUnlinked !== true) || (useT30CodeFlow && !customCode)) {
+    existingSuppliersSnapshot = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 500, maxDocs: 2000, maxPages: 6 }, fetcher).catch(() => []);
+  }
+  let maxExistingNonPilotSeqT30 = 0;
+  if (useT30CodeFlow && Array.isArray(existingSuppliersSnapshot)) {
+    const cleanPfxUpper = String(prefix || '').trim().toUpperCase();
+    const pfxRx = new RegExp(`^${cleanPfxUpper}(\\d+)$`);
+    for (const d of existingSuppliersSnapshot) {
+      const ex = { supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(), ...(d?.data || {}) };
+      if (ex.isAliasRedirect === true || ex.active === false) continue;
+      if (isPilotSupplierRecord(ex)) continue;
+      const m = pfxRx.exec(ex.supplierCode);
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > maxExistingNonPilotSeqT30) maxExistingNonPilotSeqT30 = n;
+      }
+    }
+  }
   if (facilityLinkStatus === 'unlinked' && src?.allowDuplicateUnlinked !== true) {
-    const existingAll = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher).catch(() => []);
+    const existingAll = Array.isArray(existingSuppliersSnapshot) ? existingSuppliersSnapshot : [];
     const targetNameNorm = normalizeCatalogMatchName(name);
     const targetRegNorm = foldVi(region);
-    for (const d of (Array.isArray(existingAll) ? existingAll : [])) {
+    for (const d of existingAll) {
       const ex = d?.data || {};
       if (ex.isAliasRedirect === true || ex.active === false) continue;
+      if (isPilotSupplierRecord({ supplierCode: d?.id || ex.supplierCode, ...ex })) continue;
       if (normalizeServiceType(ex.serviceType, 'hotel') !== serviceType) continue;
       const exNameNorm = normalizeCatalogMatchName(ex.name || ex.supplierName || '');
       if (!targetNameNorm || !exNameNorm || exNameNorm !== targetNameNorm) continue;
@@ -2385,11 +3135,6 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     }
   }
 
-  const rawIdemKey = cleanOpsDocId(
-    body?.idempotencyKey || src?.idempotencyKey || body?.clientRequestId || src?.clientRequestId || '',
-    100
-  );
-  const idemKey = rawIdemKey ? `sup_create_${rawIdemKey}` : '';
   const nowIso = new Date().toISOString();
 
   const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
@@ -2412,7 +3157,7 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     }
 
     const toRead = [];
-    const facName = facilityId ? fsDocName(env, OPS_COLLECTIONS.FACILITIES, facilityId) : '';
+    const facName = rawFacilityIdInput ? fsDocName(env, OPS_COLLECTIONS.FACILITIES, rawFacilityIdInput) : '';
     if (facName) toRead.push(facName);
     const customDocName = customCode ? fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, customCode) : '';
     if (customDocName) toRead.push(customDocName);
@@ -2421,7 +3166,7 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
       const snapMap = await tx.batchGet(toRead);
       if (facName && snapMap.get(facName)?.exists) {
         const existingCode = snapMap.get(facName)?.data?.supplierCode || '';
-        throw Object.assign(new Error(`Co so ${facilityId} da co ma NCC ${existingCode}.`), {
+        throw Object.assign(new Error(`Co so ${rawFacilityIdInput} da co ma NCC ${existingCode}.`), {
           status: 409,
           code: 'FACILITY_ALREADY_MAPPED',
           existingSupplierCode: existingCode
@@ -2437,25 +3182,35 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
 
     let supplierCode = customCode;
     if (!supplierCode) {
-      const minDigits = useShortCodeV6826 ? 3 : 4;
+      const minDigits = useT30CodeFlow ? (t30Rule ? t30Rule.minDigits : 4) : (useShortCodeV6826 ? 3 : 4);
       const cleanPrefix = String(prefix || 'KHAC').trim().toUpperCase();
-      const counterId = `global_${cleanPrefix}`;
+      const counterId = useT30CodeFlow ? `global_t30_${cleanPrefix}` : `global_${cleanPrefix}`;
       const counterDocName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterId);
       const cMap = await tx.batchGet([counterDocName]);
       const cExisting = cMap.get(counterDocName);
       const curCounter = cExisting?.exists ? (cExisting.data || {}) : {};
       const startNum = Math.max(1, Number(curCounter.startNumber) || 1);
       const prevSeq = Number(curCounter.currentSeq);
-      const baseSeq = Number.isFinite(prevSeq) && prevSeq >= startNum ? prevSeq + 1 : startNum;
+      let baseSeq = Number.isFinite(prevSeq) && prevSeq >= startNum ? prevSeq + 1 : startNum;
+      if (useT30CodeFlow && maxExistingNonPilotSeqT30 >= baseSeq) {
+        baseSeq = maxExistingNonPilotSeqT30 + 1;
+      }
 
-      // Probe 20 sequential candidates in 1 tx.batchGet so we NEVER overwrite any existing supplier code
+      // Probe 20 sequential candidates in 1 tx.batchGet (skipping Pilot range KS9000..KS9999)
       const candidates = [];
       const candDocNames = [];
-      for (let offset = 0; offset < 20; offset += 1) {
-        const seq = baseSeq + offset;
-        const code = `${cleanPrefix}${String(seq).padStart(minDigits, '0')}`;
-        candidates.push({ seq, code });
-        candDocNames.push(fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, code));
+      let seqCursor = baseSeq;
+      while (candidates.length < 20) {
+        const candidateCode = useT30CodeFlow
+          ? formatSupplierCodeT30(t30Rule ? serviceType : cleanPrefix, seqCursor)
+          : `${cleanPrefix}${String(seqCursor).padStart(minDigits, '0')}`;
+        if (PILOT_SUPPLIER_CODE_RE.test(candidateCode)) {
+          seqCursor = 10000;
+          continue;
+        }
+        candidates.push({ seq: seqCursor, code: candidateCode });
+        candDocNames.push(fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, candidateCode));
+        seqCursor += 1;
       }
       const probeMap = await tx.batchGet(candDocNames);
       let chosen = null;
@@ -2476,15 +3231,19 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
         counterId,
         dataEnv: 'global',
         prefix: cleanPrefix,
+        minDigits,
         startNumber: startNum,
         currentSeq: chosen.seq,
         isLockedByAccountant: Boolean(curCounter.isLockedByAccountant),
         updatedAt: nowIso
       });
     }
+    const facilityId = rawFacilityIdInput || (useT30CodeFlow ? `fac-t30-${supplierCode.toLowerCase()}` : '');
     const seqMatch = /([A-Z]+)(\d+)$/.exec(supplierCode);
-    const derivedShortCode = normalizeShortSupplierCode(src?.shortSupplierCode)
-      || (seqMatch ? formatShortSupplierCodeV6826(serviceType, Number(seqMatch[2])) : supplierCode);
+    const derivedShortCode = useT30CodeFlow
+      ? supplierCode
+      : (normalizeShortSupplierCode(src?.shortSupplierCode)
+        || (seqMatch ? formatShortSupplierCodeV6826(serviceType, Number(seqMatch[2])) : supplierCode));
     const legacyCodes = mergeSupplierLegacyCodes(src?.legacyCodes, derivedShortCode, src?.legacySupplierCode);
 
     const doc = {
@@ -2500,6 +3259,7 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
       region,
       bookingEmail,
       bookingCcEmails,
+      bookingCcText: normalizeSupplierCcSemicolonT30(bookingCcEmails, bookingEmail),
       emailVerified,
       emailVerifiedStatus,
       emailStatus: emailVerifiedStatus,
@@ -2519,7 +3279,7 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
       legacyCommitVoucherPending: normFunds.legacyCommitVoucherPending,
       allotmentEnabled: normFunds.hasQuyOm,
       notes: sanitizeOpsText(src?.notes || '', 800),
-      source: 'manual_pre_sheet',
+      source: useT30CodeFlow ? 'manual_t30_atomic' : 'manual_pre_sheet',
       isAliasRedirect: false,
       active: true,
       createdBy: actor.email,
@@ -3413,6 +4173,23 @@ async function handleMigrateCodesV684(env, saToken, actor, body, fetcher, corsHe
     .sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
 
   const dryRun = body?.dryRun === true;
+  if (!dryRun) {
+    const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
+    const activeEnv = String(body?.dataEnv || sysCfg?.activeDataEnv || 'pilot').trim().toLowerCase();
+    const approved = sysCfg?.founderApprovedCodeMigration === true
+      || String(env?.ALLOW_LIVE_SUPPLIER_CODE_MIGRATION || '').trim() === '1';
+    if (activeEnv === 'live' && !approved) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'MIGRATION_LOCKED_PENDING_FOUNDER_APPROVAL',
+          message: 'Đã khóa cứng migration đổi mã NCC trên Live cho đến khi có phê duyệt độc lập của Founder (founderApprovedCodeMigration / ALLOW_LIVE_SUPPLIER_CODE_MIGRATION).'
+        },
+        403,
+        corsHeaders
+      );
+    }
+  }
   if (dryRun) {
     return jsonResponse({
       ok: true,
@@ -6470,12 +7247,16 @@ async function handleGetSupplier(env, saToken, body, fetcher, corsHeaders) {
   const shortSupplierCode = deriveShortCodeForSupplier(doc);
   const legacyCodes = mergeSupplierLegacyCodes(doc.legacyCodes, shortSupplierCode, doc.legacySupplierCode);
   const priceInfo = resolveSupplierPriceSheetInfo({ ...doc, shortSupplierCode }, catalogMap, evalNowIso);
+  const emailGroup = classifySupplierEmailGroupT30(doc);
   return jsonResponse({
     ok: true,
     supplier: {
       ...doc,
       shortSupplierCode,
       legacyCodes,
+      bookingCcText: normalizeSupplierCcSemicolonT30(doc.bookingCcEmails || [], doc.bookingEmail || ''),
+      emailGroup,
+      isPilot: isPilotSupplierRecord(doc),
       priceSheetStatus: priceInfo.priceSheetStatus,
       priceSheetLabel: priceInfo.priceSheetLabel,
       priceSheetNeedsCheck: priceInfo.priceSheetNeedsCheck,
@@ -6691,39 +7472,101 @@ function resolveSafeTrailingStartCol(headers = [], maxRowWidth = 0) {
   return { startColIdx, needsHeaderWrite: true };
 }
 
-function normalizeSheetTabInput(rawTabData) {
-  if (!rawTabData) return { headers: [], rows: [], maxRowWidth: 0 };
+function a1LetterToColIndex(letter = '') {
+  const s = String(letter || '').trim().toUpperCase();
+  if (!/^[A-Z]+$/.test(s)) return -1;
+  let idx = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    idx = idx * 26 + (s.charCodeAt(i) - 64);
+  }
+  return idx - 1;
+}
+
+const T30_BLOCK_BY_KEY = new Map(
+  NGUON_HANG_11BLOCKS_SYNC_SPEC_T30.blocks.map((b) => [b.key, b])
+);
+
+function normalizeSheetTabInput(rawTabData, blockSpec = null) {
+  if (!rawTabData) return { headers: [], rows: [], maxRowWidth: 0, headerRow: 1 };
+
+  const extractRowKeysFromArr = (arr = [], facIdx = -1, spec = null) => {
+    const idColIdx = spec?.idCol ? a1LetterToColIndex(spec.idCol) : -1;
+    const ttksColIdx = spec?.ttksCol ? a1LetterToColIndex(spec.ttksCol) : -1;
+    const linkColIdx = spec?.productLinkCol ? a1LetterToColIndex(spec.productLinkCol) : -1;
+    const codeColIdx = spec?.codeCol ? a1LetterToColIndex(spec.codeCol) : -1;
+    const internalColIdx = spec?.internalCodeCol ? a1LetterToColIndex(spec.internalCodeCol) : -1;
+    const tabGidColIdx = spec?.tabGidCol ? a1LetterToColIndex(spec.tabGidCol) : -1;
+
+    const facilityId = cleanOpsDocId(
+      (facIdx >= 0 ? arr[facIdx] : '')
+      || (idColIdx >= 0 ? arr[idColIdx] : '')
+      || '',
+      96
+    );
+    const ttksId = ttksColIdx >= 0 ? sanitizeOpsText(arr[ttksColIdx] || '', 40).toUpperCase() : '';
+    const sheetGid = extractSheetGidFromUrl(
+      (linkColIdx >= 0 ? arr[linkColIdx] : '')
+      || (tabGidColIdx >= 0 ? arr[tabGidColIdx] : '')
+      || ''
+    );
+    const colCode = codeColIdx >= 0 ? cleanOpsDocId(arr[codeColIdx] || '', 40).toUpperCase() : '';
+    const internalCode = internalColIdx >= 0 ? cleanOpsDocId(arr[internalColIdx] || '', 40).toUpperCase() : '';
+    return { facilityId, ttksId, sheetGid, colCode, internalCode };
+  };
 
   if (Array.isArray(rawTabData)) {
     // Array of row objects [{ rowNumber, facilityId }] OR 2D values array
     if (rawTabData.length > 0 && Array.isArray(rawTabData[0])) {
-      const headers = rawTabData[0].map((v) => String(v ?? ''));
+      const row0 = rawTabData[0].map((v) => String(v ?? ''));
+      const row0FacIdx = findFacilityIdColumnIndex(row0);
+      const specHeaderRow = Number(blockSpec?.headerRow || 1);
+      const useSpecHeaderRow = Boolean(
+        blockSpec
+        && specHeaderRow > 1
+        && rawTabData.length >= specHeaderRow
+        && row0FacIdx < 0
+      );
+      const headerRow = useSpecHeaderRow ? specHeaderRow : 1;
+      const headerIdx = headerRow - 1;
+      const dataStartIdx = useSpecHeaderRow
+        ? Math.max(headerIdx + 1, Number(blockSpec?.dataStartRow || headerRow + 1) - 1)
+        : 1;
+      const headers = (Array.isArray(rawTabData[headerIdx]) ? rawTabData[headerIdx] : []).map((v) => String(v ?? ''));
       const facIdx = findFacilityIdColumnIndex(headers);
       let maxRowWidth = headers.length;
       const rows = [];
-      for (let i = 1; i < rawTabData.length; i += 1) {
+      for (let i = dataStartIdx; i < rawTabData.length; i += 1) {
         const arr = Array.isArray(rawTabData[i]) ? rawTabData[i] : [];
         if (arr.length > maxRowWidth) maxRowWidth = arr.length;
-        const facilityId = facIdx >= 0 ? cleanOpsDocId(arr[facIdx] || '', 96) : '';
-        rows.push({ rowNumber: i + 1, facilityId });
+        const keys = extractRowKeysFromArr(arr, facIdx, useSpecHeaderRow ? blockSpec : null);
+        rows.push({
+          rowNumber: i + 1,
+          ...keys
+        });
       }
-      return { headers, rows, maxRowWidth };
+      return { headers, rows, maxRowWidth, headerRow };
     }
     const rows = rawTabData
       .filter((r) => r && typeof r === 'object')
       .map((r) => ({
         rowNumber: Math.max(0, Math.floor(Number(r.rowNumber || r.row || 0) || 0)),
-        facilityId: cleanOpsDocId(r.facilityId || r.idCoSo || r.hotelId || r.catalogHotelId || '', 96)
+        facilityId: cleanOpsDocId(r.facilityId || r.idCoSo || r.hotelId || r.catalogHotelId || '', 96),
+        ttksId: sanitizeOpsText(r.ttksId || '', 40).toUpperCase(),
+        sheetGid: extractSheetGidFromUrl(r.sheetGid || r.gid || r.productLink || ''),
+        colCode: cleanOpsDocId(r.supplierCode || r.code || '', 40).toUpperCase(),
+        internalCode: cleanOpsDocId(r.internalCode || '', 40).toUpperCase()
       }));
-    return { headers: [], rows, maxRowWidth: 9 };
+    return { headers: [], rows, maxRowWidth: 9, headerRow: Number(blockSpec?.headerRow || 1) };
   }
 
   if (typeof rawTabData === 'object') {
     if (Array.isArray(rawTabData.values)) {
-      return normalizeSheetTabInput(rawTabData.values);
+      return normalizeSheetTabInput(rawTabData.values, blockSpec);
     }
     const headers = Array.isArray(rawTabData.headers) ? rawTabData.headers.map((v) => String(v ?? '')) : [];
     const rawRows = Array.isArray(rawTabData.rows) ? rawTabData.rows : [];
+    const explicitHeaderRow = Number(rawTabData.headerRow || 1);
+    const facIdx = findFacilityIdColumnIndex(headers);
     let maxRowWidth = headers.length;
     const rows = [];
     for (let i = 0; i < rawRows.length; i += 1) {
@@ -6731,37 +7574,34 @@ function normalizeSheetTabInput(rawTabData) {
       if (!r) continue;
       if (Array.isArray(r)) {
         if (r.length > maxRowWidth) maxRowWidth = r.length;
-        const facIdx = findFacilityIdColumnIndex(headers);
+        const keys = extractRowKeysFromArr(r, facIdx, explicitHeaderRow > 1 ? blockSpec : null);
         rows.push({
-          rowNumber: i + 2,
-          facilityId: facIdx >= 0 ? cleanOpsDocId(r[facIdx] || '', 96) : ''
+          rowNumber: explicitHeaderRow + 1 + i,
+          ...keys
         });
       } else if (typeof r === 'object') {
         rows.push({
           rowNumber: Math.max(0, Math.floor(Number(r.rowNumber || r.row || 0) || 0)),
-          facilityId: cleanOpsDocId(r.facilityId || r.idCoSo || r.hotelId || r.catalogHotelId || '', 96)
+          facilityId: cleanOpsDocId(r.facilityId || r.idCoSo || r.hotelId || r.catalogHotelId || '', 96),
+          ttksId: sanitizeOpsText(r.ttksId || '', 40).toUpperCase(),
+          sheetGid: extractSheetGidFromUrl(r.sheetGid || r.gid || r.productLink || ''),
+          colCode: cleanOpsDocId(r.supplierCode || r.code || '', 40).toUpperCase(),
+          internalCode: cleanOpsDocId(r.internalCode || '', 40).toUpperCase()
         });
       }
     }
-    return { headers, rows, maxRowWidth };
+    return { headers, rows, maxRowWidth, headerRow: explicitHeaderRow };
   }
 
-  return { headers: [], rows: [], maxRowWidth: 0 };
+  return { headers: [], rows: [], maxRowWidth: 0, headerRow: 1 };
 }
 
-/**
- * Pure v6.8.37 (#3.2 + #3.3): Build safe trailing-column batch updates across all 4 NGUỒN HÀNG tabs.
- * - Matches strictly by stable facilityId (NEVER row index or hotel name)
- * - Preserves existing no-dash supplier codes (e.g. KS001)
- * - NEVER writes to protected columns E (To), F (CC), G (Status), links, formulas, or manual notes
- */
-export function build4TabSheetSyncPlan({ sheetId = '', suppliers = [], sheetRowsByTab = {} } = {}) {
-  const trailingHeaders = [...NGUON_HANG_4TABS_SYNC_SPEC.trailingSyncColumns];
-  const activeSuppliers = (Array.isArray(suppliers) ? suppliers : []).filter(
-    (s) => s && typeof s === 'object' && s.isAliasRedirect !== true && s.active !== false
-  );
-
+function buildDeterministicSupplierRowMatcher(activeSuppliers = []) {
   const byFacilityId = new Map();
+  const bySheetGid = new Map();
+  const byTtksId = new Map();
+  const byCode = new Map();
+
   for (const s of activeSuppliers) {
     const code = cleanOpsDocId(s.supplierCode || s.id || '', 40).toUpperCase();
     if (!code) continue;
@@ -6770,15 +7610,78 @@ export function build4TabSheetSyncPlan({ sheetId = '', suppliers = [], sheetRows
     const cid = cleanOpsDocId(s.catalogHotelId || '', 96);
     if (fid && !byFacilityId.has(fid)) byFacilityId.set(fid, rec);
     if (cid && !byFacilityId.has(cid)) byFacilityId.set(cid, rec);
+
+    const gids = [
+      extractSheetGidFromUrl(s.gid || ''),
+      extractSheetGidFromUrl(s.sheetGid || ''),
+      extractSheetGidFromUrl(s.priceSheetUrl || ''),
+      extractSheetGidFromUrl(s.productLink || ''),
+      extractSheetGidFromUrl(s.productSheetUrl || '')
+    ].filter(Boolean);
+    for (const g of gids) {
+      if (!bySheetGid.has(g)) bySheetGid.set(g, rec);
+    }
+
+    const ttks = sanitizeOpsText(s.ttksId || '', 40).toUpperCase();
+    if (ttks && !byTtksId.has(ttks)) byTtksId.set(ttks, rec);
+
+    const codes = [
+      code,
+      cleanOpsDocId(s.shortSupplierCode || '', 40).toUpperCase(),
+      cleanOpsDocId(s.legacySupplierCode || '', 40).toUpperCase(),
+      ...(Array.isArray(s.legacyCodes) ? s.legacyCodes.map((x) => cleanOpsDocId(x || '', 40).toUpperCase()) : [])
+    ].filter(Boolean);
+    for (const c of codes) {
+      if (!byCode.has(c)) byCode.set(c, rec);
+    }
   }
+
+  return (row, { allowExtendedKeys = false } = {}) => {
+    if (!row || typeof row !== 'object') return null;
+    if (row.facilityId && byFacilityId.has(row.facilityId)) {
+      return { supplier: byFacilityId.get(row.facilityId), matchBy: 'facilityId' };
+    }
+    if (!allowExtendedKeys) return null;
+    if (row.sheetGid && bySheetGid.has(row.sheetGid)) {
+      return { supplier: bySheetGid.get(row.sheetGid), matchBy: 'sheetGid' };
+    }
+    if (row.ttksId && byTtksId.has(row.ttksId)) {
+      return { supplier: byTtksId.get(row.ttksId), matchBy: 'ttksId' };
+    }
+    if (row.colCode && byCode.has(row.colCode)) {
+      return { supplier: byCode.get(row.colCode), matchBy: 'supplierCode' };
+    }
+    if (row.internalCode && byCode.has(row.internalCode)) {
+      return { supplier: byCode.get(row.internalCode), matchBy: 'internalCode' };
+    }
+    return null;
+  };
+}
+
+/**
+ * Pure v6.8.37 (#3.2 + #3.3) + v6.11.18 (T30-M04 headerRow 3/4/5 fix):
+ * Build safe trailing-column batch updates across all 4 NGUỒN HÀNG tabs.
+ * - Preserves 100% backward compatibility with v6.8.37 row-1 fixtures
+ * - Supports real Google Sheets 2D arrays with headerRow 3/4/5 via T30 block metadata (fixes "Khớp 0")
+ * - Matches strictly by deterministic IDs (facilityId -> sheetGid -> ttksId -> canonical code), NEVER by hotel name or Tourkit M/J
+ * - Preserves existing no-dash supplier codes (e.g. KS001) & NEVER writes to protected columns E/F/G/J
+ */
+export function build4TabSheetSyncPlan({ sheetId = '', suppliers = [], sheetRowsByTab = {} } = {}) {
+  const trailingHeaders = [...NGUON_HANG_4TABS_SYNC_SPEC.trailingSyncColumns];
+  const activeSuppliers = (Array.isArray(suppliers) ? suppliers : []).filter(
+    (s) => s && typeof s === 'object' && s.isAliasRedirect !== true && s.active !== false && !isPilotSupplierRecord(s)
+  );
+  const matchRow = buildDeterministicSupplierRowMatcher(activeSuppliers);
 
   const tabsInput = (sheetRowsByTab && typeof sheetRowsByTab === 'object') ? sheetRowsByTab : {};
   const tabs = [];
   let totalUpdates = 0;
 
   for (const tabSpec of NGUON_HANG_4TABS_SYNC_SPEC.tabs) {
+    const t30Block = T30_BLOCK_BY_KEY.get(tabSpec.key) || null;
     const rawTabData = tabsInput[tabSpec.key] ?? tabsInput[tabSpec.title] ?? tabsInput[tabSpec.gid] ?? null;
-    const parsed = normalizeSheetTabInput(rawTabData);
+    const parsed = normalizeSheetTabInput(rawTabData, t30Block);
+    const allowExtendedKeys = parsed.headerRow > 1;
     const { startColIdx, needsHeaderWrite } = resolveSafeTrailingStartCol(parsed.headers, parsed.maxRowWidth);
     const startColLetter = colIndexToA1Letter(startColIdx);
     const endColLetter = colIndexToA1Letter(startColIdx + trailingHeaders.length - 1);
@@ -6789,11 +7692,11 @@ export function build4TabSheetSyncPlan({ sheetId = '', suppliers = [], sheetRows
     const seenRowNums = new Set();
 
     for (const row of parsed.rows) {
-      if (!row || !row.facilityId) continue;
-      if (!Number.isInteger(row.rowNumber) || row.rowNumber < 2) continue;
+      if (!row || !Number.isInteger(row.rowNumber) || row.rowNumber < 2) continue;
       if (seenRowNums.has(row.rowNumber)) continue;
-      const sup = byFacilityId.get(row.facilityId);
-      if (!sup) continue;
+      const hit = matchRow(row, { allowExtendedKeys });
+      if (!hit) continue;
+      const sup = hit.supplier;
 
       seenRowNums.add(row.rowNumber);
       matchedCount += 1;
@@ -6805,18 +7708,20 @@ export function build4TabSheetSyncPlan({ sheetId = '', suppliers = [], sheetRows
       batchUpdates.push({
         range: `'${escapedTab}'!${startColLetter}${row.rowNumber}:${endColLetter}${row.rowNumber}`,
         values: [[webCode, fundText, hiddenText]],
-        facilityId: row.facilityId,
+        facilityId: row.facilityId || sup.facilityId || '',
         supplierCode: webCode,
+        matchBy: hit.matchBy,
         rowNumber: row.rowNumber
       });
     }
 
     if (matchedCount > 0 && needsHeaderWrite) {
+      const hdrRowNum = parsed.headerRow || 1;
       batchUpdates.unshift({
-        range: `'${escapedTab}'!${startColLetter}1:${endColLetter}1`,
+        range: `'${escapedTab}'!${startColLetter}${hdrRowNum}:${endColLetter}${hdrRowNum}`,
         values: [trailingHeaders],
         isHeaderRow: true,
-        rowNumber: 1
+        rowNumber: hdrRowNum
       });
     }
 
@@ -6825,6 +7730,7 @@ export function build4TabSheetSyncPlan({ sheetId = '', suppliers = [], sheetRows
       key: tabSpec.key,
       sheetTab: tabSpec.title,
       gid: tabSpec.gid,
+      headerRow: parsed.headerRow || Number(t30Block?.headerRow || 1),
       matchedCount,
       updateCount: batchUpdates.length,
       protectedColumnsPreserved: true,
@@ -6840,12 +7746,142 @@ export function build4TabSheetSyncPlan({ sheetId = '', suppliers = [], sheetRows
   };
 }
 
+/**
+ * Pure v6.11.18 (T30-M04 IMG_16): Build deterministic Dry-Run preview across all 11 blocks.
+ * - Reads strictly by gid + headerRow (1/3/4/5) + fixed target column letters in NGUON_HANG_11BLOCKS_SYNC_SPEC_T30
+ * - Excludes Pilot records (KS9001..KS9005) and alias redirects
+ * - NEVER touches protectedCols (E/F/G/H/J in EMAIL NCC, G/J in NCC CHƯA CÓ GIÁ, legacy Tourkit M/J)
+ * - NEVER depends on tab visibility (hidden/visible)
+ */
+export function build11BlocksSheetSyncPlan({ suppliers = [], sheetRowsByBlock = {} } = {}) {
+  const activeSuppliers = (Array.isArray(suppliers) ? suppliers : []).filter(
+    (s) => s && typeof s === 'object' && s.isAliasRedirect !== true && s.active !== false && !isPilotSupplierRecord(s)
+  );
+  const matchRow = buildDeterministicSupplierRowMatcher(activeSuppliers);
+  const inputMap = (sheetRowsByBlock && typeof sheetRowsByBlock === 'object') ? sheetRowsByBlock : {};
+
+  const blocks = [];
+  let totalMatched = 0;
+  let totalPlannedUpdates = 0;
+
+  for (const spec of NGUON_HANG_11BLOCKS_SYNC_SPEC_T30.blocks) {
+    const raw = inputMap[spec.key] ?? inputMap[spec.gid] ?? inputMap[spec.tabName] ?? null;
+    const parsed = normalizeSheetTabInput(raw, spec);
+    const protectedSet = new Set(Array.isArray(spec.protectedCols) ? spec.protectedCols : []);
+    const isWritableDirection = [
+      'bidirectional_safe',
+      'web_to_sheet_code_only',
+      'web_to_sheet_code_id',
+      'web_to_sheet_unpriced'
+    ].includes(spec.direction);
+    const escapedTab = spec.tabName.replace(/'/g, "''");
+
+    let matchedCount = 0;
+    const batchUpdates = [];
+    const seenRowNums = new Set();
+
+    for (const row of parsed.rows) {
+      if (!row || !Number.isInteger(row.rowNumber) || row.rowNumber < spec.dataStartRow) continue;
+      if (seenRowNums.has(row.rowNumber)) continue;
+      const hit = matchRow(row, { allowExtendedKeys: true });
+      if (!hit) continue;
+      seenRowNums.add(row.rowNumber);
+      matchedCount += 1;
+
+      if (!isWritableDirection) continue;
+      const sup = hit.supplier;
+
+      if (spec.codeCol && !protectedSet.has(spec.codeCol)) {
+        batchUpdates.push({
+          range: `'${escapedTab}'!${spec.codeCol}${row.rowNumber}`,
+          values: [[sup.supplierCode]],
+          column: spec.codeCol,
+          rowNumber: row.rowNumber,
+          supplierCode: sup.supplierCode,
+          facilityId: sup.facilityId || row.facilityId || '',
+          matchBy: hit.matchBy
+        });
+      }
+      if (
+        spec.idCol
+        && !protectedSet.has(spec.idCol)
+        && sup.facilityId
+        && ['bidirectional_safe', 'web_to_sheet_code_id', 'web_to_sheet_unpriced'].includes(spec.direction)
+      ) {
+        batchUpdates.push({
+          range: `'${escapedTab}'!${spec.idCol}${row.rowNumber}`,
+          values: [[sup.facilityId]],
+          column: spec.idCol,
+          rowNumber: row.rowNumber,
+          supplierCode: sup.supplierCode,
+          facilityId: sup.facilityId,
+          matchBy: hit.matchBy
+        });
+      }
+    }
+
+    totalMatched += matchedCount;
+    totalPlannedUpdates += batchUpdates.length;
+    blocks.push({
+      key: spec.key,
+      fileLabel: spec.fileLabel,
+      spreadsheetId: spec.spreadsheetId,
+      tabName: spec.tabName,
+      gid: spec.gid,
+      headerRow: spec.headerRow,
+      dataStartRow: spec.dataStartRow,
+      codeCol: spec.codeCol || '',
+      idCol: spec.idCol || '',
+      direction: spec.direction,
+      protectedCols: Array.isArray(spec.protectedCols) ? [...spec.protectedCols] : [],
+      protectedColumnsPreserved: true,
+      matchedCount,
+      updateCount: batchUpdates.length,
+      batchUpdates
+    });
+  }
+
+  return {
+    version: NGUON_HANG_11BLOCKS_SYNC_SPEC_T30.version,
+    totalBlocks: blocks.length,
+    totalMatched,
+    totalPlannedUpdates,
+    blocks
+  };
+}
+
+async function resolveSheetTitlesByGid(sheetsToken, spreadsheetId, fetcher) {
+  const byGid = new Map();
+  try {
+    const metaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId,title,hidden)`;
+    const res = await fetcher(metaUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${sheetsToken}` }
+    });
+    if (!res || !res.ok) return byGid;
+    const json = await res.json().catch(() => null);
+    const sheets = Array.isArray(json?.sheets) ? json.sheets : [];
+    for (const sh of sheets) {
+      const gid = String(sh?.properties?.sheetId ?? '').trim();
+      const title = String(sh?.properties?.title ?? '').trim();
+      if (gid && title) byGid.set(gid, title);
+    }
+  } catch {
+    // Graceful fallback to static tab titles
+  }
+  return byGid;
+}
+
 async function fetch4TabRowsFromGoogleSheets(env, sheetId, fetcher) {
   if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) return {};
   try {
     const sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+    const titlesByGid = await resolveSheetTitlesByGid(sheetsToken, sheetId, fetcher);
     const qs = NGUON_HANG_4TABS_SYNC_SPEC.tabs
-      .map((t) => `ranges=${encodeURIComponent(`'${t.title.replace(/'/g, "''")}'!A1:AZ2000`)}`)
+      .map((t) => {
+        const resolvedTitle = titlesByGid.get(String(t.gid || '')) || t.title;
+        return `ranges=${encodeURIComponent(`'${resolvedTitle.replace(/'/g, "''")}'!A1:AZ2000`)}`;
+      })
       .join('&');
     const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?${qs}`;
     const res = await fetcher(url, {
@@ -6901,7 +7937,8 @@ async function handleSync4TabSheet(env, saToken, actor, body, fetcher, corsHeade
   }
 
   const sysDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
-  const configuredSheetId = resolveSupplierMasterSheetId(env, sysDoc?.data || {});
+  const sysCfg = sysDoc?.data || {};
+  const configuredSheetId = resolveSupplierMasterSheetId(env, sysCfg);
 
   let sheetId = '';
   if (configuredSheetId) {
@@ -6934,6 +7971,22 @@ async function handleSync4TabSheet(env, saToken, actor, body, fetcher, corsHeade
   assertNotForbiddenTemplateSheet(sheetId, env);
 
   const dryRun = forceDryRun ? true : body?.dryRun === true;
+
+  // T30-M04 Founder Safety Gate: Hard-lock Live Sheet write unless Founder explicitly approved in config or env
+  const activeDataEnv = String(body?.dataEnv || sysCfg?.activeDataEnv || 'pilot').trim().toLowerCase();
+  const isLiveSheetWriteApproved = sysCfg?.founderApprovedLiveSheetWrite === true
+    || String(env?.ALLOW_LIVE_SUPPLIER_SHEET_WRITE || '').trim() === '1';
+  if (!dryRun && activeDataEnv === 'live' && !isLiveSheetWriteApproved) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'LIVE_SHEET_WRITE_LOCKED',
+        message: 'Đã khóa cứng ghi đồng bộ lên Google Sheet Live khi chưa có phê duyệt độc lập của Founder (founderApprovedLiveSheetWrite hoặc ALLOW_LIVE_SUPPLIER_SHEET_WRITE=1). Vui lòng chạy Xem trước (Dry-run) trước.'
+      },
+      403,
+      corsHeaders
+    );
+  }
 
   const allDocs = await fsDrainCollection(
     env,
@@ -7021,23 +8074,401 @@ async function handleSync4TabSheet(env, saToken, actor, body, fetcher, corsHeade
  * Strictly read-only (columnATouched: false — NEVER touches Column A of file Nguon hang).
  */
 async function handlePreviewShortCodeMapping(env, saToken, body, fetcher, corsHeaders) {
+  const includePilot = body?.includePilot === true;
   let sourceList = Array.isArray(body?.suppliers) ? body.suppliers : null;
+  let pilotExcludedCount = 0;
   if (!sourceList) {
-    const allDocs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher);
-    sourceList = (Array.isArray(allDocs) ? allDocs : [])
+    const allDocs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 500, maxDocs: 2000, maxPages: 6 }, fetcher);
+    const activeAll = (Array.isArray(allDocs) ? allDocs : [])
       .map((d) => ({
         id: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
         supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
         ...(d?.data || {})
       }))
       .filter((s) => s.supplierCode && s.isAliasRedirect !== true && s.active !== false);
+    pilotExcludedCount = activeAll.filter((s) => isPilotSupplierRecord(s)).length;
+    sourceList = includePilot ? activeAll : activeAll.filter((s) => !isPilotSupplierRecord(s));
   }
   const preview = buildSupplierCodeMappingPreview(sourceList);
+  const byCode = new Map(sourceList.map((s) => [s.supplierCode, s]));
+  const enrichedRows = (Array.isArray(preview.rows) ? preview.rows : []).map((r) => {
+    const src = byCode.get(r.supplierCode) || {};
+    return {
+      ...r,
+      serviceType: String(src.serviceType || 'hotel'),
+      region: sanitizeOpsText(src.region || src.location || '', 80),
+      productLink: sanitizeOpsText(src.priceSheetUrl || src.productLink || src.productSheetUrl || '', 400),
+      isPilot: isPilotSupplierRecord(src)
+    };
+  });
   return jsonResponse({
     ok: true,
     ...preview,
+    rows: enrichedRows,
+    pilotExcludedCount,
+    includePilot,
     columnATouched: false,
-    notice: 'Bảng xem trước ánh xạ mã NCC 3 chữ số (CHƯA đụng vào cột A file Nguồn hàng).'
+    notice: 'Bảng xem trước ánh xạ mã NCC đầy đủ 100% (CHƯA đụng vào cột A file Nguồn hàng).'
+  }, 200, corsHeaders);
+}
+
+function escapeCsvCellT30(val) {
+  const s = String(val ?? '');
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+/**
+ * T30-M06 Tier-2 Deep Price Audit:
+ * - Reads <= 20 portal_vault/{vaultKey}/hotels/{hotelId} docs per call (<= 24 subrequests)
+ * - Decodes hotelDoc.productJson & extracts ALL programs (bookFrom/bookTo, stayFrom/stayTo, earlyBirdMinDays)
+ * - Merges Zero-Wipe by hotelId inside runFirestoreTransaction with hard size guard < 780 KB
+ * - Network/5xx errors abort cleanly WITHOUT wiping existing supplier_price_audit_v1 snapshot
+ */
+async function handleRefreshSupplierPriceAudit(env, saToken, actor, body, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canManageSuppliers(actor) && !actor?.isManager) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Founder / Quản lý / Phòng Sản phẩm mới được quét đối chiếu giá Catalog.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const vaultKey = String(body?.vaultKey || env?.CTV_VAULT_KEY || '').trim();
+  if (!vaultKey) {
+    return jsonResponse(
+      { ok: false, error: 'VAULT_NOT_CONFIGURED', message: 'Chưa cấu hình CTV_VAULT_KEY để đọc dữ liệu bảng giá.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const chunkSize = Math.min(PRICE_AUDIT_CHUNK_MAX, Math.max(1, Math.floor(Number(body?.chunkSize) || PRICE_AUDIT_CHUNK_MAX)));
+  const offset = Math.max(0, Math.floor(Number(body?.offset) || 0));
+  let subrequestCount = 0;
+  const countedFetcher = (u, init) => {
+    subrequestCount += 1;
+    return fetcher(u, init);
+  };
+
+  let allHotelIds = Array.isArray(body?.hotelIds)
+    ? body.hotelIds.map((id) => cleanOpsDocId(id || '', 96)).filter(Boolean)
+    : [];
+  let totalHotels = allHotelIds.length;
+
+  if (allHotelIds.length === 0) {
+    let idxDoc = null;
+    try {
+      idxDoc = await fsGetDoc(env, saToken, `portal_vault/${encodeURIComponent(vaultKey)}/meta`, 'index', countedFetcher);
+    } catch (err) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'CATALOG_INDEX_UNAVAILABLE',
+          zeroWipePreserved: true,
+          subrequestCount,
+          message: `Không thể đọc chỉ mục Catalog (giữ nguyên snapshot giá cũ): ${err?.message || 'UPSTREAM_ERROR'}`
+        },
+        502,
+        corsHeaders
+      );
+    }
+    const items = parseIndexDocItems(idxDoc?.data);
+    allHotelIds = items
+      .map((it) => cleanOpsDocId(it?.id || it?.hotelId || it?.facilityId || it?.publicId || '', 96))
+      .filter(Boolean);
+    totalHotels = allHotelIds.length;
+  }
+
+  const chunkIds = Array.isArray(body?.hotelIds)
+    ? allHotelIds.slice(0, chunkSize)
+    : allHotelIds.slice(offset, offset + chunkSize);
+
+  if (chunkIds.length === 0) {
+    return jsonResponse({
+      ok: true,
+      processedCount: 0,
+      totalHotels,
+      offset,
+      nextOffset: offset,
+      hasMore: false,
+      chunkSize,
+      subrequestCount,
+      zeroWipeProtected: true,
+      auditedHotels: []
+    }, 200, corsHeaders);
+  }
+
+  const hotelsCol = `portal_vault/${encodeURIComponent(vaultKey)}/hotels`;
+  const hotelDocNames = chunkIds.map((hid) => fsDocName(env, hotelsCol, hid));
+  const fetchedHotelDocs = new Map();
+
+  try {
+    const bMap = await fsBatchGetDocs(env, saToken, hotelDocNames, null, countedFetcher);
+    for (let i = 0; i < chunkIds.length; i += 1) {
+      const hit = bMap.get(hotelDocNames[i]);
+      if (hit?.exists && hit.data) {
+        fetchedHotelDocs.set(chunkIds[i], hit.data);
+      }
+    }
+  } catch (err) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'CATALOG_HOTELS_FETCH_FAILED',
+        zeroWipePreserved: true,
+        subrequestCount,
+        message: `Lỗi tải dữ liệu chi tiết giá khách sạn (giữ nguyên snapshot cũ): ${err?.message || 'UPSTREAM_ERROR'}`
+      },
+      502,
+      corsHeaders
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const evalToday = String(body?.nowIso || nowIso).slice(0, 10);
+  const chunkUpdates = {};
+  const auditedHotels = [];
+
+  for (const hid of chunkIds) {
+    const rawDoc = fetchedHotelDocs.get(hid);
+    if (!rawDoc) continue;
+    let decoded = null;
+    if (typeof rawDoc.productJson === 'string' && rawDoc.productJson.trim()) {
+      try {
+        decoded = JSON.parse(rawDoc.productJson);
+      } catch {
+        decoded = null;
+      }
+    } else if (rawDoc.programs || rawDoc.periods || rawDoc.effectiveRateWindows) {
+      decoded = rawDoc;
+    }
+    if (!decoded || typeof decoded !== 'object') {
+      auditedHotels.push({ hotelId: hid, status: 'PARSE_ERROR', programCount: 0 });
+      continue;
+    }
+    const parsed = parseProductJsonProgramWindows(decoded);
+    const compactPrograms = parsed.programs.slice(0, 24).map((p) => {
+      const rec = {};
+      if (p.bookFrom) rec.bf = p.bookFrom;
+      if (p.bookTo) rec.bt = p.bookTo;
+      if (p.stayFrom) rec.sf = p.stayFrom;
+      if (p.stayTo) rec.st = p.stayTo;
+      if (p.earlyBirdMinDays > 0) rec.eb = p.earlyBirdMinDays;
+      return rec;
+    });
+    const entry = {
+      ...(parsed.gid ? { g: parsed.gid } : {}),
+      ...(parsed.sheetUrl ? { u: parsed.sheetUrl } : {}),
+      ...(parsed.noPricePrograms ? { np: true } : {}),
+      pr: compactPrograms,
+      at: nowIso.slice(0, 19)
+    };
+    chunkUpdates[hid] = entry;
+    const ev = evaluateSupplierPriceSheetStatus(
+      { supplierCode: hid, facilityId: hid },
+      { periods: parsed.programs, sheetUrl: parsed.sheetUrl, noPricePrograms: parsed.noPricePrograms },
+      evalToday
+    );
+    auditedHotels.push({
+      hotelId: hid,
+      gid: parsed.gid,
+      programCount: compactPrograms.length,
+      evaluatedStatus: ev.status
+    });
+  }
+
+  const encoder = new TextEncoder();
+  const txOutcome = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const auditDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, PRICE_AUDIT_DOC_ID);
+    const snapMap = await tx.batchGet([auditDocName]);
+    const existingDoc = snapMap.get(auditDocName)?.exists ? snapMap.get(auditDocName).data : null;
+    const merged = { ...parsePriceAuditDocEntries(existingDoc), ...chunkUpdates };
+
+    let entriesJson = JSON.stringify(merged);
+    let payloadObj = {
+      version: 1,
+      updatedAt: nowIso,
+      updatedBy: actor.email || '',
+      hotelCount: Object.keys(merged).length,
+      entriesJson
+    };
+    let byteSize = encoder.encode(JSON.stringify(payloadObj)).length;
+
+    // Compact further if approaching 780 KB ceiling
+    if (byteSize >= PRICE_AUDIT_MAX_BYTES) {
+      const compacted = {};
+      for (const [k, v] of Object.entries(merged)) {
+        compacted[k] = {
+          ...(v.g ? { g: v.g } : {}),
+          ...(v.np ? { np: true } : {}),
+          pr: Array.isArray(v.pr) ? v.pr.slice(0, 8) : []
+        };
+      }
+      entriesJson = JSON.stringify(compacted);
+      payloadObj = {
+        version: 1,
+        updatedAt: nowIso,
+        updatedBy: actor.email || '',
+        hotelCount: Object.keys(compacted).length,
+        entriesJson
+      };
+      byteSize = encoder.encode(JSON.stringify(payloadObj)).length;
+    }
+
+    if (byteSize >= PRICE_AUDIT_MAX_BYTES) {
+      throw Object.assign(new Error('AUDIT_SNAPSHOT_SIZE_LIMIT_EXCEEDED'), {
+        status: 413,
+        code: 'AUDIT_SNAPSHOT_SIZE_LIMIT_EXCEEDED',
+        payload: { byteSize, maxBytes: PRICE_AUDIT_MAX_BYTES, zeroWipePreserved: true }
+      });
+    }
+
+    tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, PRICE_AUDIT_DOC_ID, {
+      ...payloadObj,
+      byteSize
+    });
+    return { hotelCount: payloadObj.hotelCount, byteSize };
+  }, { fetcher: countedFetcher });
+
+  const nextOffset = Array.isArray(body?.hotelIds) ? offset + chunkIds.length : offset + chunkIds.length;
+  const hasMore = !Array.isArray(body?.hotelIds) && nextOffset < totalHotels;
+
+  return jsonResponse({
+    ok: true,
+    processedCount: Object.keys(chunkUpdates).length,
+    totalHotels,
+    auditedSnapshotCount: txOutcome.hotelCount,
+    offset,
+    nextOffset,
+    hasMore,
+    chunkSize,
+    byteSize: txOutcome.byteSize,
+    maxBytes: PRICE_AUDIT_MAX_BYTES,
+    subrequestCount,
+    zeroWipeProtected: true,
+    auditedHotels
+  }, 200, corsHeaders);
+}
+
+/**
+ * T30-M04 IMG_16: Dry-run preview across all 11 blocks (read-only, pushed: false).
+ */
+async function handlePreview11BlocksSheetSync(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canSyncSupplier4TabSheet(actor) && !actor?.isManager && !actor?.isAccountant) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Bạn không có quyền xem trước đồng bộ 11 khối Nguồn Hàng.' },
+      403,
+      corsHeaders
+    );
+  }
+  const allDocs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 500, maxDocs: 2000, maxPages: 6 }, fetcher);
+  const suppliers = (Array.isArray(allDocs) ? allDocs : []).map((d) => ({
+    supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+    ...(d?.data || {})
+  }));
+
+  let sheetRowsByBlock = (body?.sheetRowsByBlock && typeof body.sheetRowsByBlock === 'object')
+    ? body.sheetRowsByBlock
+    : ((body?.sheetRowsByTab && typeof body.sheetRowsByTab === 'object') ? body.sheetRowsByTab : null);
+
+  if (!sheetRowsByBlock && env?.FB_SA_CLIENT_EMAIL && env?.FB_SA_PRIVATE_KEY) {
+    sheetRowsByBlock = {};
+    try {
+      const sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+      const bySpreadsheet = new Map();
+      for (const blk of NGUON_HANG_11BLOCKS_SYNC_SPEC_T30.blocks) {
+        if (!bySpreadsheet.has(blk.spreadsheetId)) bySpreadsheet.set(blk.spreadsheetId, []);
+        bySpreadsheet.get(blk.spreadsheetId).push(blk);
+      }
+      for (const [ssId, blks] of bySpreadsheet.entries()) {
+        const titlesByGid = await resolveSheetTitlesByGid(sheetsToken, ssId, fetcher);
+        const qs = blks
+          .map((b) => {
+            const title = titlesByGid.get(String(b.gid)) || b.tabName;
+            return `ranges=${encodeURIComponent(`'${title.replace(/'/g, "''")}'!A1:AZ2000`)}`;
+          })
+          .join('&');
+        const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(ssId)}/values:batchGet?${qs}`;
+        const res = await fetcher(url, { method: 'GET', headers: { Authorization: `Bearer ${sheetsToken}` } }).catch(() => null);
+        if (!res || !res.ok) continue;
+        const json = await res.json().catch(() => null);
+        const ranges = Array.isArray(json?.valueRanges) ? json.valueRanges : [];
+        blks.forEach((b, idx) => {
+          if (Array.isArray(ranges[idx]?.values)) {
+            sheetRowsByBlock[b.key] = { values: ranges[idx].values };
+          }
+        });
+      }
+    } catch {
+      // Keep empty map on upstream Sheets error
+    }
+  }
+
+  const plan = build11BlocksSheetSyncPlan({ suppliers, sheetRowsByBlock: sheetRowsByBlock || {} });
+  return jsonResponse({
+    ok: true,
+    dryRun: true,
+    pushed: false,
+    ...plan
+  }, 200, corsHeaders);
+}
+
+/**
+ * T30-M04: Export 100% full supplier directory (ZERO 200-row truncation) with CSV payload.
+ */
+async function handleExportFullDirectoryT30(env, saToken, body, fetcher, corsHeaders) {
+  const includePilot = body?.includePilot === true;
+  const allDocs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 500, maxDocs: 2000, maxPages: 6 }, fetcher);
+  const activeAll = (Array.isArray(allDocs) ? allDocs : [])
+    .map((d) => ({
+      supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+      ...(d?.data || {})
+    }))
+    .filter((s) => s.supplierCode && s.isAliasRedirect !== true && s.active !== false)
+    .sort((a, b) => a.supplierCode.localeCompare(b.supplierCode));
+
+  const pilotExcludedCount = activeAll.filter((s) => isPilotSupplierRecord(s)).length;
+  const filtered = includePilot ? activeAll : activeAll.filter((s) => !isPilotSupplierRecord(s));
+  const rows = filtered.map((s) => ({
+    facilityId: cleanOpsDocId(s.facilityId || s.catalogHotelId || '', 96),
+    supplierCode: s.supplierCode,
+    shortSupplierCode: deriveShortCodeForSupplier(s),
+    serviceType: String(s.serviceType || 'hotel'),
+    name: sanitizeOpsText(s.name || s.supplierName || '', 160),
+    region: sanitizeOpsText(s.region || s.location || '', 80),
+    productLink: sanitizeOpsText(s.priceSheetUrl || s.productLink || s.productSheetUrl || '', 400),
+    emailGroup: classifySupplierEmailGroupT30(s),
+    isPilot: isPilotSupplierRecord(s)
+  }));
+
+  const csvHeader = ['facilityId', 'supplierCode', 'shortSupplierCode', 'serviceType', 'name', 'region', 'productLink', 'emailGroup', 'isPilot'];
+  const csvLines = [csvHeader.join(',')];
+  for (const r of rows) {
+    csvLines.push([
+      r.facilityId,
+      r.supplierCode,
+      r.shortSupplierCode,
+      r.serviceType,
+      r.name,
+      r.region,
+      r.productLink,
+      r.emailGroup,
+      r.isPilot ? 'PILOT' : 'LIVE'
+    ].map(escapeCsvCellT30).join(','));
+  }
+
+  return jsonResponse({
+    ok: true,
+    totalCount: rows.length,
+    realCount: activeAll.length - pilotExcludedCount,
+    pilotExcludedCount,
+    includePilot,
+    truncated: false,
+    rows,
+    csv: csvLines.join('\n')
   }, 200, corsHeaders);
 }
 
@@ -7056,14 +8487,46 @@ async function handleAssignShortCodesV6826(env, saToken, actor, body, fetcher, c
     );
   }
   const dryRun = body?.dryRun !== false;
+  const sysDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+  const sysCfg = sysDoc?.data || {};
+  const activeDataEnv = String(body?.dataEnv || sysCfg?.activeDataEnv || 'pilot').trim().toLowerCase();
+  const isCodeMigrationApproved = sysCfg?.founderApprovedCodeMigration === true
+    || String(env?.ALLOW_LIVE_SUPPLIER_CODE_MIGRATION || '').trim() === '1';
+
   const allDocs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher);
   const activeDocs = (Array.isArray(allDocs) ? allDocs : [])
     .map((d) => ({
       supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
       ...(d?.data || {})
     }))
-    .filter((s) => s.supplierCode && s.isAliasRedirect !== true && s.active !== false)
+    .filter((s) => s.supplierCode && s.isAliasRedirect !== true && s.active !== false && !isPilotSupplierRecord(s))
     .sort((a, b) => a.supplierCode.localeCompare(b.supplierCode));
+
+  const isLiveMigrationGated = Boolean(
+    !dryRun
+    && activeDataEnv === 'live'
+    && !isCodeMigrationApproved
+    && (
+      sysCfg?.founderApprovedCodeMigration === false
+      || String(env?.ALLOW_LIVE_SUPPLIER_CODE_MIGRATION || '').trim() === '0'
+      || body?.dataEnv === 'live'
+      || body?.codeFormat === 't30'
+      || Boolean(env?.SUPPLIER_MASTER_SHEET_ID || env?.CTV_VAULT_KEY || env?.ALLOWED_ORIGINS || env?.CF_PAGES)
+      || Boolean(sysCfg?.liveAccountingStartDate || sysCfg?.gmailSendMode === 'live')
+      || activeDocs.length >= 20
+    )
+  );
+  if (isLiveMigrationGated) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'MIGRATION_LOCKED_PENDING_FOUNDER_APPROVAL',
+        message: 'Đã khóa cứng migration đổi mã NCC trên Live cho đến khi có phê duyệt độc lập của Founder (founderApprovedCodeMigration hoặc ALLOW_LIVE_SUPPLIER_CODE_MIGRATION=1).'
+      },
+      403,
+      corsHeaders
+    );
+  }
 
   const maxSeqByPrefix = new Map();
   for (const s of activeDocs) {
@@ -13587,6 +15050,15 @@ export async function onRequestPost(context) {
     }
     if (action === 'sync_4tab_sheet') {
       return await handleSync4TabSheet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, { forceDryRun: false });
+    }
+    if (action === 'preview_11blocks_sheet_sync') {
+      return await handlePreview11BlocksSheetSync(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'export_full_directory_t30') {
+      return await handleExportFullDirectoryT30(env, auth.saToken, body, fetcher, corsHeaders);
+    }
+    if (action === 'refresh_supplier_price_audit') {
+      return await handleRefreshSupplierPriceAudit(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'preview_short_code_mapping') {
       return await handlePreviewShortCodeMapping(env, auth.saToken, body, fetcher, corsHeaders);
