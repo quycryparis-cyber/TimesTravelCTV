@@ -760,3 +760,28 @@ dialog.tt-quote-share-dialog::backdrop {
     gap: 6px;
   }
 }
+
+/* ============================================================================
+ * 6. Mobile Mirror Price Tables (T30-3 v6.11.41)
+ *    Keep 8-digit Villa VND prices spacious & unclipped; horizontal scroll stays strictly inside .tt-sheet-scroll.
+ * ============================================================================ */
+.tt-sheet-tbl-frame {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+.tt-sheet-scroll {
+  overflow-x: auto !important;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+}
+
+@media (max-width: 768px) {
+  .tt-sheet-table[data-tt-mirror-exact="1"] td.tt-m1-price {
+    white-space: nowrap;
+    text-align: right;
+    padding: 6px 8px !important;
+    font-variant-numeric: tabular-nums;
+    box-sizing: border-box;
+  }
+}

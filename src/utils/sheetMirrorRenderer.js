@@ -771,11 +771,10 @@ export function computeMirrorColWidths(rows, rawColWidths, containerWidth, opts 
 
     if (st.hasPrice) {
       st.kind = 'price';
-      // Account for 10pt (13.33px) mirror font so 9-10 digit VND prices never touch adjacent cells
-      wHardMin[j] = Math.max(66, Math.ceil(st.maxPricePx * 1.10) + CELL_PAD_X + 4);
-      wCap[j] = isDenseMobile
-        ? Math.max(wHardMin[j] + 6, 92)
-        : Math.max(wHardMin[j] + 20, 114);
+      // T30-3 (v6.11.41): Guarantee sufficient width for 8-digit VND prices (10-11 chars e.g. 21.580.000, 36.800.000)
+      // at 10pt (~13.3px) plus clear left/right padding so adjacent Villa price cells never jam together.
+      wHardMin[j] = Math.max(88, Math.ceil(st.maxPricePx * 1.18) + CELL_PAD_X + 10);
+      wCap[j] = Math.max(wHardMin[j] + 12, 114);
     } else if (st.maxLen > 0 && st.maxLen <= 14) {
       st.kind = 'short';
       const baseFloor = st.maxLen <= 3 ? 36 : 52;
@@ -894,9 +893,9 @@ export function computeMirrorColWidths(rows, rawColWidths, containerWidth, opts 
 
 /**
  * Computes exact display scale and scrollability for 3-layer DOM.
- * v6.10.2: On Mobile (< 768px), 100% of ALL mirror price tables (including 8-12+ col Commitment tables
- * like Wyndham Grand) scale proportionally to fit completely inside the viewport (0 horizontal scroll),
- * letting users pinch-to-zoom natively with 2 fingers at crisp Retina resolution.
+ * v6.11.41 (T30-3): On Mobile (< 768px) when multi-column tables overflow viewport (`naturalWidth > vpW`),
+ * NEVER squish/distort price columns into 375px — allow smooth horizontal scrolling strictly inside
+ * `.tt-sheet-scroll` (`scrollable: true`, `scale: 1`) while `.tt-sheet-tbl-frame` clips page overflow.
  */
 export function computeMirrorScale(naturalWidth, containerWidth) {
   const vpW = Math.max(300, Number(containerWidth) || 375);
@@ -910,9 +909,7 @@ export function computeMirrorScale(naturalWidth, containerWidth) {
     const scaledWidth = Math.ceil(natW * scale);
     return { scale, scaledWidth, scrollable: scaledWidth > vpW + 2 };
   }
-  // Mobile (< 768px): fit 100% of table width inside viewport with 0 horizontal scroll & 0 right-edge clipping
-  const scale = Math.max(0.25, Math.floor(fitRatio * 1000) / 1000);
-  return { scale, scaledWidth: vpW, scrollable: false };
+  return { scale: 1, scaledWidth: natW, scrollable: true };
 }
 
 /**
@@ -1105,8 +1102,12 @@ export function renderSheetMirrorTable(block, palette = [{}], opts = {}) {
 
   const frame = doc.createElement('div');
   frame.className = 'tt-sheet-tbl-frame tt-sheet-frame';
+  frame.style.maxWidth = '100%';
+  frame.style.overflowX = 'clip';
   const scroll = doc.createElement('div');
   scroll.className = 'tt-sheet-scroll';
+  scroll.style.maxWidth = '100%';
+  scroll.style.webkitOverflowScrolling = 'touch';
   const sizer = doc.createElement('div');
   sizer.className = 'tt-sheet-sizer';
 
