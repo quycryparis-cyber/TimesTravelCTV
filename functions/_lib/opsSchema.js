@@ -2331,8 +2331,8 @@ export const PHAN_QUYEN_EXTRA_FLAGS_BK_BN = Object.freeze([
 
 // v6.11.34 (Thẻ 31 — M03/M07): 76-column PHÂN QUYỀN (A:BX) including BX (#76 canRequestVatInvoice).
 // Keeps PHAN_QUYEN_75_* export names for 100% backward compatibility + explicit PHAN_QUYEN_76_* aliases.
-export const PHAN_QUYEN_75_RANGE = 'A:BX';
-export const PHAN_QUYEN_75_COL_COUNT = 76;
+export const PHAN_QUYEN_75_RANGE = 'A:BZ';
+export const PHAN_QUYEN_75_COL_COUNT = 78;
 export const PHAN_QUYEN_76_RANGE = 'A:BX';
 export const PHAN_QUYEN_76_COL_COUNT = 76;
 export const PHAN_QUYEN_CHECKBOX_RBAC_SOURCES = Object.freeze([
@@ -2356,7 +2356,9 @@ export const PHAN_QUYEN_EXTRA_FLAGS_BO_BW = Object.freeze([
   Object.freeze({ col: 'BU', key: 'canManageCtvPromotions', label: 'Quản trị ưu đãi CTV' }),
   Object.freeze({ col: 'BV', key: 'canLockUnlockCtvPoints', label: 'Khóa / mở điểm CTV' }),
   Object.freeze({ col: 'BW', key: 'canManageMasterCrm', label: 'CRM toàn công ty (quản lý hồ sơ gốc)' }),
-  Object.freeze({ col: 'BX', key: 'canRequestVatInvoice', label: 'Yêu cầu xuất VAT' })
+  Object.freeze({ col: 'BX', key: 'canRequestVatInvoice', label: 'Yêu cầu xuất VAT' }),
+  Object.freeze({ col: 'BY', key: 'canCreateDisbursementProposal', label: 'Tạo đề nghị chi' }),
+  Object.freeze({ col: 'BZ', key: 'canClassifyCashflow', label: 'Phân loại thu/chi' })
 ]);
 
 export const PHAN_QUYEN_75_GROUP_COLS = Object.freeze([
@@ -2558,7 +2560,9 @@ export function resolvePhanQuyen66HeaderMap(headerRow = []) {
     ['quan tri uu dai ctv', 'canManageCtvPromotions'],
     ['khoa mo diem ctv', 'canLockUnlockCtvPoints'],
     ['crm toan cong ty quan ly ho so goc', 'canManageMasterCrm'],
-    ['yeu cau xuat vat', 'canRequestVatInvoice']
+    ['yeu cau xuat vat', 'canRequestVatInvoice'],
+    ['tao de nghi chi', 'canCreateDisbursementProposal'],
+    ['phan loai thu chi', 'canClassifyCashflow']
   ]);
   for (const def of PHAN_QUYEN_ALL_DETAIL_FLAGS) {
     aliasToKey.set(def.col.toLowerCase(), def.key);
@@ -2661,7 +2665,9 @@ export function resolvePhanQuyen75HeaderMap(headerRow = []) {
     ['quan tri uu dai ctv', { key: 'canManageCtvPromotions', col: 'BU' }],
     ['khoa mo diem ctv', { key: 'canLockUnlockCtvPoints', col: 'BV' }],
     ['crm toan cong ty quan ly ho so goc', { key: 'canManageMasterCrm', col: 'BW' }],
-    ['yeu cau xuat vat', { key: 'canRequestVatInvoice', col: 'BX' }]
+    ['yeu cau xuat vat', { key: 'canRequestVatInvoice', col: 'BX' }],
+    ['tao de nghi chi', { key: 'canCreateDisbursementProposal', col: 'BY' }],
+    ['phan loai thu chi', { key: 'canClassifyCashflow', col: 'BZ' }]
   ]);
 
   // Disambiguate duplicated headers between Group (P/Q/R) and Child (AQ/AR/AZ):

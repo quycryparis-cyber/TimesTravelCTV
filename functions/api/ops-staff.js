@@ -4726,7 +4726,7 @@ async function handlePreviewPhanQuyen66(env, saToken, actor, config, body, fetch
       ...c,
       detectedHeader: parsed76.headerMap?.headerByCol?.[c.col] || c.header
     }));
-    const actualColCount = Math.max(columnDescriptors76.length, parsed76.headerMap?.columnCount || 76);
+    const actualColCount = Math.max(columnDescriptors76.length, parsed76.headerMap?.columnCount || 78);
 
     return jsonResponse({
       ok: true,
@@ -4734,9 +4734,9 @@ async function handlePreviewPhanQuyen66(env, saToken, actor, config, body, fetch
       sourceMode,
       sheetId,
       tabTitle,
-      range: actualColCount >= 76 ? 'A:BX' : 'A:BW',
+      range: actualColCount >= 78 ? 'A:BZ' : (actualColCount >= 76 ? 'A:BX' : 'A:BW'),
       columnCount: actualColCount,
-      schemaVersion: actualColCount >= 76 ? 'phan_quyen_76col_a_bx' : 'phan_quyen_75col_a_bw',
+      schemaVersion: actualColCount >= 78 ? 'phan_quyen_78col_a_bz' : (actualColCount >= 76 ? 'phan_quyen_76col_a_bx' : 'phan_quyen_75col_a_bw'),
       liveSyncActive,
       lastLiveSyncedAt: latestLiveSyncedAt,
       liveSyncLocked: liveSyncActive ? false : liveSyncLocked,
@@ -5522,7 +5522,7 @@ async function handleGetFounderRbacMatrix(env, saToken, actor, config, body, fet
     dataEnv,
     founderOnly: true,
     columnCount: PHAN_QUYEN_75_COLUMNS.length,
-    range: 'A:BX',
+    range: PHAN_QUYEN_75_COLUMNS.length >= 78 ? 'A:BZ' : 'A:BX',
     directoryUpdatedAt: String(pubDirDoc?.data?.updatedAt || privDirDoc?.data?.updatedAt || ''),
     flagCatalog: {
       groups: PHAN_QUYEN_75_GROUP_COLS,

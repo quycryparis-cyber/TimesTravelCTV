@@ -1031,13 +1031,15 @@ export function canAccessFinanceSubTab(subTab, actor) {
   const k = String(subTab || '').toLowerCase();
   if (actor && isCheckboxRbacSourceUi(actor.rbacSource) && !actor.pilotPersonaActive) {
     if (k === 'invoices' || k === 'vat') return Boolean(actor.canManageVatInvoice === true || actor.canRequestVatInvoice === true);
-    if (k === 'reconcile') return actor.canCollectReconcile === true;
+    if (k === 'reconcile') return Boolean(actor.canCollectReconcile === true || actor.canClassifyCashflow === true);
     if (k === 'commission_payouts') return actor.canManagePaymentUnc === true;
     if (k === 'commissions') return Boolean(actor.canApproveCommission === true || actor.canCreateEditOrder === true || actor.canViewPersonalReports === true);
     if (k === 'vouchers') {
       return Boolean(
         actor.canCreateReceiptVoucher === true
         || actor.canCreatePaymentVoucher === true
+        || actor.canCreateDisbursementProposal === true
+        || actor.canClassifyCashflow === true
         || actor.canManagePaymentUnc === true
         || actor.canApproveDisbursement === true
         || actor.canManageSupplierFundDeposit === true
@@ -1271,6 +1273,8 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
       return Boolean(
         actor.canCreateReceiptVoucher === true
         || actor.canCreatePaymentVoucher === true
+        || actor.canCreateDisbursementProposal === true
+        || actor.canClassifyCashflow === true
         || actor.canCollectReconcile === true
         || actor.canManagePaymentUnc === true
         || actor.canManageVatInvoice === true

@@ -226,11 +226,15 @@ test('v6.11.13 [QA01..QA10 + IT-01] 75-column A:BW dynamic header parser, 1:1 ch
   const opsSchema = await import(__pUrl('functions/_lib/opsSchema.js'));
   const opsStaff = await import(__pUrl('functions/api/ops-staff.js'));
 
-  assert.equal(opsSchema.PHAN_QUYEN_75_COL_COUNT, 76);
-  assert.equal(opsSchema.PHAN_QUYEN_75_RANGE, 'A:BX');
-  assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS.length, 76);
+  assert.equal(opsSchema.PHAN_QUYEN_75_COL_COUNT, 78);
+  assert.equal(opsSchema.PHAN_QUYEN_75_RANGE, 'A:BZ');
+  assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS.length, 78);
   assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS[75]?.col, 'BX');
   assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS[75]?.key, 'canRequestVatInvoice');
+  assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS[76]?.col, 'BY');
+  assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS[76]?.key, 'canCreateDisbursementProposal');
+  assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS[77]?.col, 'BZ');
+  assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS[77]?.key, 'canClassifyCashflow');
   assert.equal(opsSchema.PHAN_QUYEN_LIVE_SYNC_DEFAULT_LOCKED, true);
 
   // Build synthetic 75-column sheet matching Row 3 (NV023), Row 4 (Header), Rows 5..14 (all roles), Row 35+ (Tech Table)

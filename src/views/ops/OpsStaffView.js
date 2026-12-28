@@ -558,7 +558,7 @@ export async function mountOpsStaffView(container, ctx = {}) {
   }
 
   function openPhanQuyen66PreviewModal() {
-    openModal('Xem trước 76 cột PHÂN QUYỀN (A:BX · gid=2026122219)', (body) => {
+    openModal('Xem trước 78 cột PHÂN QUYỀN (A:BZ · gid=2026122219)', (body) => {
       const lockBanner = doc.createElement('div');
       lockBanner.className = 'ops-staff-banner';
       lockBanner.style.marginBottom = '12px';
@@ -566,12 +566,12 @@ export async function mountOpsStaffView(container, ctx = {}) {
       const lockIco = doc.createElement('span');
       lockIco.innerHTML = svgIcon('lock');
       const lockTxt = doc.createElement('div');
-      lockTxt.textContent = 'Đang kiểm tra trạng thái đồng bộ Live 76 cột PHÂN QUYỀN (A:BX · gid=2026122219)...';
+      lockTxt.textContent = 'Đang kiểm tra trạng thái đồng bộ Live 78 cột PHÂN QUYỀN (A:BZ · gid=2026122219)...';
       lockBanner.append(lockIco, lockTxt);
       body.appendChild(lockBanner);
 
       const host = doc.createElement('div');
-      host.textContent = 'Đang đọc & phân tích 76 cột PHÂN QUYỀN (A:BX)...';
+      host.textContent = 'Đang đọc & phân tích 78 cột PHÂN QUYỀN (A:BZ)...';
       body.appendChild(host);
 
       const foot = doc.createElement('div');
@@ -622,8 +622,8 @@ export async function mountOpsStaffView(container, ctx = {}) {
         const rows = Array.isArray(res?.rows) ? res.rows : [];
         const cols = Array.isArray(res?.columns) ? res.columns : [];
         const rescued = Array.isArray(res?.rescuedRows) ? res.rescuedRows : [];
-        const colRangeLabel = res?.range || (cols.length >= 76 ? 'A:BX' : 'A:BN');
-        const colCountNum = Number(res?.columnCount || cols.length || 76);
+        const colRangeLabel = res?.range || (cols.length >= 78 ? 'A:BZ' : (cols.length >= 76 ? 'A:BX' : 'A:BN'));
+        const colCountNum = Number(res?.columnCount || cols.length || 78);
         const isLiveSynced = res?.liveSyncActive === true || res?.liveSyncLocked === false;
         const lastSyncLabel = res?.lastLiveSyncedAt ? formatStaffSyncTimestamp(res.lastLiveSyncedAt) : '';
 
@@ -747,7 +747,7 @@ export async function mountOpsStaffView(container, ctx = {}) {
         tbl.className = 'ops-staff-table';
         tbl.setAttribute('data-ops-pq66-staff-table', 'true');
         tbl.style.minWidth = '720px';
-        tbl.innerHTML = '<thead><tr><th>Hàng / Mã NV</th><th>Họ tên · Chức vụ (C) · VP (V)</th><th>Email (W/X/AC/AD)</th><th>Vai trò KLV (Y) & Phạm vi (Z)</th><th>Quyền chi tiết hiệu lực (AL:BD + BK:BX)</th></tr></thead>';
+        tbl.innerHTML = '<thead><tr><th>Hàng / Mã NV</th><th>Họ tên · Chức vụ (C) · VP (V)</th><th>Email (W/X/AC/AD)</th><th>Vai trò KLV (Y) & Phạm vi (Z)</th><th>Quyền chi tiết hiệu lực (AL:BD + BK:BZ)</th></tr></thead>';
         const tbody = doc.createElement('tbody');
 
         for (const r of rows) {
@@ -1725,7 +1725,7 @@ export async function mountOpsStaffView(container, ctx = {}) {
     pq66Btn.type = 'button';
     pq66Btn.className = 'ops-staff-btn';
     pq66Btn.setAttribute('data-ops-staff-preview-pq66', 'true');
-    pq66Btn.innerHTML = `${svgIcon('shield')}<span>Xem trước 76 cột PHÂN QUYỀN (A:BX)</span>`;
+    pq66Btn.innerHTML = `${svgIcon('shield')}<span>Xem trước 78 cột PHÂN QUYỀN (A:BZ)</span>`;
     pq66Btn.addEventListener('click', () => openPhanQuyen66PreviewModal());
 
     if (canSyncStaff && !isReadOnly) {
@@ -1789,7 +1789,7 @@ export async function mountOpsStaffView(container, ctx = {}) {
 
       tabBar.append(
         mkTab('list', 'Danh sách Nhân sự'),
-        mkTab('founder_rbac', 'Phân quyền gốc (76 cột) · Chỉ Founder')
+        mkTab('founder_rbac', 'Phân quyền gốc (78 cột) · Chỉ Founder')
       );
       root.appendChild(tabBar);
 
@@ -1825,7 +1825,7 @@ export async function mountOpsStaffView(container, ctx = {}) {
       rbacLockBanner.style.borderColor = '#6ee7b7';
       rbacLockBanner.style.color = '#065f46';
       rbacLockIc.innerHTML = svgIcon('shield');
-      rbacLockTxt.textContent = `Đồng bộ phân quyền Live (76 cột A:BX): ĐÃ ĐỒNG BỘ LÚC ${formatStaffSyncTimestamp(latestSheetSyncIso)} — Tự động đồng bộ 1:1 theo tab PHÂN QUYỀN (kèm nút "Xem trước 76 cột PHÂN QUYỀN (A:BX)" để kiểm tra từng ô quyền).`;
+      rbacLockTxt.textContent = `Đồng bộ phân quyền Live (78 cột A:BZ): ĐÃ ĐỒNG BỘ LÚC ${formatStaffSyncTimestamp(latestSheetSyncIso)} — Tự động đồng bộ 1:1 theo tab PHÂN QUYỀN (kèm nút "Xem trước 78 cột PHÂN QUYỀN (A:BZ)" để kiểm tra từng ô quyền).`;
     } else {
       rbacLockIc.innerHTML = svgIcon('lock');
       rbacLockTxt.textContent = 'Trạng thái khóa an toàn Live RBAC: Cổng áp dụng phân quyền Live (apply_phan_quyen_live) đang khóa cứng (HTTP 403 RBAC_LIVE_SYNC_LOCKED_PENDING_APPROVAL) chờ Founder hoàn tất & duyệt tab GIẢI THÍCH PHÂN QUYỀN (gid=2026122729). Nút "Đồng bộ Danh bạ công khai" và "Xem trước 76 cột PHÂN QUYỀN" hoạt động độc lập, 0 chạm portal_admins.';

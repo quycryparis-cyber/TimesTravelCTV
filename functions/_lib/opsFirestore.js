@@ -990,6 +990,8 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       canManageVatInvoice: p75.canManageVatInvoice === true,
       canIssueVat: p75.canManageVatInvoice === true,
       canRequestVatInvoice: p75.canRequestVatInvoice === true,
+      canCreateDisbursementProposal: p75.canCreateDisbursementProposal === true,
+      canClassifyCashflow: p75.canClassifyCashflow === true,
       canManagePaymentUnc: p75.canManagePaymentUnc === true,
       canExecutePayment: p75.canManagePaymentUnc === true,
       canDisbursePayment: p75.canManagePaymentUnc === true,

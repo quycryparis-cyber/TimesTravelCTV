@@ -498,8 +498,8 @@ export function mountOpsFounderRbacTab(hostEl, ctx = {}) {
     }
     body.appendChild(grpGrid);
 
-    // Section 3: 14 Independent Special Flags (BK:BX)
-    body.appendChild(el(doc, 'div', 'ops-frbac-sec-title', '3. 14 Quyền Đặc biệt Độc lập (BK:BX — gồm CRM BO/BP/BW & Cột 76 BX Yêu cầu xuất VAT)'));
+    // Section 3: 16 Independent Special Flags (BK:BZ)
+    body.appendChild(el(doc, 'div', 'ops-frbac-sec-title', '3. 16 Quyền Đặc biệt Độc lập (BK:BZ — gồm CRM BO/BP/BW, BX Xuất VAT, BY Đề nghị chi, BZ Phân loại thu/chi)'));
     const spGrid = el(doc, 'div', 'ops-frbac-special-grid');
     const specials = Array.isArray(flagCatalog.specials) ? flagCatalog.specials : [];
     for (const s of specials) {
@@ -544,7 +544,7 @@ export function mountOpsFounderRbacTab(hostEl, ctx = {}) {
     const hero = el(doc, 'div', 'ops-frbac-hero');
     const heroInfo = el(doc, 'div');
     heroInfo.append(
-      el(doc, 'h3', '', 'Quản trị Phân quyền Gốc (76 cột A:BX) & Thứ tự Danh bạ · Chỉ Founder'),
+      el(doc, 'h3', '', 'Quản trị Phân quyền Gốc (78 cột A:BZ) & Thứ tự Danh bạ · Chỉ Founder'),
       el(doc, 'p', '', `Chỉnh sửa trực tiếp trên Web, lưu thẳng Firestore (< 1 giây) và tự cập nhật Danh bạ Live${directoryUpdatedAt ? ` · Danh bạ cập nhật: ${formatTimeVn(directoryUpdatedAt)}` : ''}.`)
     );
     const heroActs = el(doc, 'div', 'ops-frbac-hero-acts');
@@ -558,7 +558,7 @@ export function mountOpsFounderRbacTab(hostEl, ctx = {}) {
       render();
     });
 
-    const expBtn = el(doc, 'button', 'ops-frbac-btn is-ghost', 'Xuất bảng 76 cột (CSV/Excel)');
+    const expBtn = el(doc, 'button', 'ops-frbac-btn is-ghost', 'Xuất bảng 78 cột (CSV/Excel)');
     expBtn.type = 'button';
     expBtn.setAttribute('data-frbac-export-csv', 'true');
     expBtn.addEventListener('click', () => downloadFounder76Csv(doc, staffRows, flagCatalog));

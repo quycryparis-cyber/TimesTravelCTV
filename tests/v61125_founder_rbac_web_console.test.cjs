@@ -173,8 +173,8 @@ test('v6.11.25 [TC01..TC03] Strict Founder-Only 76-col RBAC Console: 403 non-Fou
   assert.equal(getRes.status, 200);
   const getJson = await getRes.json();
   assert.equal(getJson.ok, true);
-  assert.equal(getJson.columnCount, 76);
-  assert.equal(getJson.range, 'A:BX');
+  assert.equal(getJson.columnCount, 78);
+  assert.equal(getJson.range, 'A:BZ');
   assert.equal(getJson.staff.length, 3);
 
   // Founder edits NV007 directly on Web: grants G+AL (create order) + BX (Yêu cầu xuất VAT), blocks H (Gửi NCC) -> AM must stay FALSE!
@@ -193,7 +193,7 @@ test('v6.11.25 [TC01..TC03] Strict Founder-Only 76-col RBAC Console: 403 non-Fou
     dataScope: 'all',
     groups: { F: true, G: true, H: false, S: true },
     detailFlags: { AL: true, AM: true },
-    specialFlags: { BL: true, BX: true }
+    specialFlags: { BL: true, BX: true, BY: true, BZ: false }
   });
   assert.equal(saveRes.status, 200);
   const saveJson = await saveRes.json();
@@ -201,6 +201,8 @@ test('v6.11.25 [TC01..TC03] Strict Founder-Only 76-col RBAC Console: 403 non-Fou
   assert.equal(saveJson.effectivePermissions.canCreateEditOrder, true);
   assert.equal(saveJson.effectivePermissions.canSendSupplierEmail, false, 'Parent H=FALSE must block child AM=TRUE');
   assert.equal(saveJson.effectivePermissions.canRequestVatInvoice, true, 'Col 76 BX granted');
+  assert.equal(saveJson.effectivePermissions.canCreateDisbursementProposal, true, 'Col 77 BY granted for NV007');
+  assert.equal(saveJson.effectivePermissions.canClassifyCashflow, false, 'Col 78 BZ stays FALSE for NV007');
   const savedAdm = plat.docs.get('portal_admins/ados@timestravel.vn');
   assert.equal(savedAdm.rbacSource, 'phan_quyen_75col_a_bw');
   assert.equal(savedAdm.permissions.canCreateEditOrder, true);
