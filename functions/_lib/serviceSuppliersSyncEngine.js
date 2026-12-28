@@ -360,15 +360,16 @@ export function canActorManageServiceSuppliersSync(actor = null) {
  */
 export function isPilotSupplierRecord(supplier = null) {
   if (!supplier || typeof supplier !== 'object') return false;
-  if (supplier.isPilot === true || supplier.isPilotProfile === true || supplier.isTest === true || supplier.isTestRecord === true) {
+  if (supplier.isPilot === true || supplier.isPilotProfile === true || supplier.pilotOnly === true || supplier.isTest === true || supplier.isTestRecord === true) {
     return true;
   }
-  const envStr = String(supplier.dataEnv || supplier.environment || '').trim().toLowerCase();
-  if (envStr === 'pilot' || envStr === 'test' || envStr === 'sandbox') return true;
-  const srcStr = String(supplier.source || '').trim().toLowerCase();
-  if (srcStr === 'pilot_seed' || srcStr === 'pilot_test' || srcStr.startsWith('pilot_')) return true;
-  const code = String(supplier.supplierCode || supplier.code || '').trim().toUpperCase();
-  if (/^(?:PILOT|TEST)[-_]?\d*/.test(code)) return true;
+  const codes = [
+    supplier.supplierCode,
+    supplier.shortSupplierCode,
+    supplier.code,
+    supplier.id
+  ].map((c) => String(c || '').trim().toUpperCase()).filter(Boolean);
+  if (codes.some((c) => /^KS9\d{3}$/i.test(c) || /^(?:PILOT|TEST)[-_]?\d*/i.test(c))) return true;
   const nameFold = foldVi(supplier.name || supplier.supplierName || '');
   if (
     nameFold.includes('[pilot]')
@@ -380,6 +381,14 @@ export function isPilotSupplierRecord(supplier = null) {
   ) {
     return true;
   }
+  const srcStr = String(supplier.source || '').trim().toLowerCase();
+  // Real CTV Catalog hotels synced via pilot_catalog_sync (e.g. KS0001..KS0007) are real Live suppliers, NEVER Pilot dummies.
+  if (srcStr === 'pilot_catalog_sync' && Boolean(String(supplier.facilityId || supplier.catalogHotelId || '').trim())) {
+    return false;
+  }
+  if (srcStr === 'pilot_seed' || srcStr === 'pilot_test' || srcStr.startsWith('pilot_')) return true;
+  const envStr = String(supplier.dataEnv || supplier.environment || '').trim().toLowerCase();
+  if ((envStr === 'pilot' || envStr === 'test' || envStr === 'sandbox') && supplier.allowInLiveDirectory !== true) return true;
   return false;
 }
 
@@ -1309,6 +1318,36 @@ function classifySingleHotelPricing(supplier = {}, catalogEntry = null, todayICT
   }
 
   if (!cat) {
+    // Honor already-evaluated authoritative priceSheetStatus from resolveSupplierPriceSheetInfo (supplier_price_audit_v1)
+    const preStatus = String(supplier?.priceSheetStatus || '').trim().toUpperCase();
+    if (preStatus === 'HAS_PRICE_SHEET' || preStatus === 'ACTIVE' || preStatus === 'ACTIVE_PRICE') {
+      return {
+        bucket: 'active_price',
+        reason: 'AUTHORITATIVE_PRICE_AUDIT_ACTIVE',
+        detail: sanitizeOpsText(supplier?.priceSheetLabel || 'Có bảng giá hợp lệ.', 180)
+      };
+    }
+    if (preStatus === 'PRICE_EXPIRED' || preStatus === 'EXPIRED' || preStatus === 'EXPIRED_PRICE') {
+      return {
+        bucket: 'expired_price',
+        reason: 'AUTHORITATIVE_PRICE_AUDIT_EXPIRED',
+        detail: sanitizeOpsText(supplier?.priceSheetLabel || 'Giá hết hiệu lực.', 180)
+      };
+    }
+    if (preStatus === 'PRICE_SOURCE_UNKNOWN' || preStatus === 'PRICED_UNLINKED' || preStatus === 'PENDING_TECH_MAPPING') {
+      return {
+        bucket: 'pending_tech_mapping',
+        reason: preStatus,
+        detail: sanitizeOpsText(supplier?.priceSheetLabel || 'Chờ đối chiếu kỹ thuật / nguồn giá.', 180)
+      };
+    }
+    if (preStatus === 'NOT_PRICED_YET' || preStatus === 'NO_PRICE_SHEET' || preStatus === 'NO_PRICE') {
+      return {
+        bucket: 'missing_price',
+        reason: 'AUTHORITATIVE_PRICE_AUDIT_MISSING',
+        detail: sanitizeOpsText(supplier?.priceSheetLabel || 'Chưa có bảng giá trên web.', 180)
+      };
+    }
     // Check inline supplier price fields before marking missing_price
     const inlinePeriods = Array.isArray(supplier?.priceSheetPeriods) ? supplier.priceSheetPeriods : [];
     const inlineRows = Array.isArray(supplier?.priceRows) ? supplier.priceRows : [];

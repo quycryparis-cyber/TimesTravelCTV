@@ -5477,20 +5477,24 @@ export const PILOT_SUPPLIER_CODE_RE = /^KS9\d{3}$/i;
 
 export function isPilotSupplierRecord(supplier = {}) {
   if (!supplier || typeof supplier !== 'object') return false;
-  if (supplier.isPilot === true || supplier.pilotOnly === true) return true;
-  const envStr = String(supplier.dataEnv || '').trim().toLowerCase();
-  if (envStr === 'pilot' && supplier.allowInLiveDirectory !== true) return true;
+  if (supplier.isPilot === true || supplier.pilotOnly === true || supplier.isTest === true || supplier.isTestRecord === true) return true;
   const codes = [
     supplier.supplierCode,
     supplier.shortSupplierCode,
     supplier.id
   ].map((c) => String(c || '').trim().toUpperCase()).filter(Boolean);
-  if (codes.some((c) => PILOT_SUPPLIER_CODE_RE.test(c))) return true;
+  if (codes.some((c) => PILOT_SUPPLIER_CODE_RE.test(c) || /^(?:PILOT|TEST)[-_]?\d*/i.test(c))) return true;
   const nameFold = String(supplier.name || supplier.supplierName || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
   if (nameFold.includes('pilot') && /^ks9\d{3}/i.test(codes[0] || '')) return true;
+  const srcStr = String(supplier.source || '').trim().toLowerCase();
+  const hasRealCatalogSync = srcStr === 'pilot_catalog_sync'
+    && Boolean(String(supplier.facilityId || supplier.catalogHotelId || '').trim());
+  if (hasRealCatalogSync) return false;
+  const envStr = String(supplier.dataEnv || '').trim().toLowerCase();
+  if (envStr === 'pilot' && supplier.allowInLiveDirectory !== true) return true;
   return false;
 }
 

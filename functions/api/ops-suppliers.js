@@ -7139,6 +7139,7 @@ async function handleSyncCatalogToSuppliersPilot(env, saToken, actor, body, fetc
             allotmentEnabled: false,
             notes: '',
             dataEnv: 'pilot',
+            allowInLiveDirectory: true,
             source: 'pilot_catalog_sync',
             isAliasRedirect: false,
             active: true,
@@ -13006,25 +13007,109 @@ async function handleServiceSuppliersTwoWaySync(env, saToken, actor, body, fetch
 }
 
 async function handleGetPricingEmailAudit(env, saToken, actor, body, fetcher, corsHeaders) {
-  const allDocs = await fsDrainCollection(
-    env,
-    saToken,
-    OPS_COLLECTIONS.SUPPLIERS,
-    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
-    fetcher
+  const hasInlineCatalog = Boolean(
+    (body?.catalogByFacilityId && typeof body.catalogByFacilityId === 'object' && Object.keys(body.catalogByFacilityId).length > 0)
+    || (Array.isArray(body?.catalogHotels) && body.catalogHotels.length > 0)
   );
-  const suppliers = (Array.isArray(allDocs) ? allDocs : []).map((d) => ({
-    supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
-    ...(d?.data || {})
-  }));
+  const vaultKey = String(env?.CTV_VAULT_KEY || '').trim();
+  const priceAuditDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, PRICE_AUDIT_DOC_ID);
+  const vaultMetaDocName = vaultKey ? fsDocName(env, `portal_vault/${encodeURIComponent(vaultKey)}/meta`, 'index') : '';
+  const publicCatalogDocName = fsDocName(env, 'portal_public', 'catalog_index');
+  const ticketsDocName = fsDocName(env, 'portal_public', 'tickets_index');
+  const landtoursDocName = fsDocName(env, 'portal_public', 'landtours_index');
+
+  async function loadAuditCatalogDocs() {
+    if (hasInlineCatalog) return { priceAuditDoc: null, vaultMetaDoc: null, publicCatalogDoc: null, ticketsDoc: null, landtoursDoc: null };
+    const names = [priceAuditDocName, ...(vaultMetaDocName ? [vaultMetaDocName] : []), publicCatalogDocName, ticketsDocName, landtoursDocName];
+    try {
+      const bMap = await fsBatchGetDocs(env, saToken, names, null, fetcher);
+      if (bMap instanceof Map && bMap.size > 0) {
+        return {
+          priceAuditDoc: bMap.get(priceAuditDocName)?.exists ? { data: bMap.get(priceAuditDocName).data } : null,
+          vaultMetaDoc: vaultMetaDocName && bMap.get(vaultMetaDocName)?.exists ? { data: bMap.get(vaultMetaDocName).data } : null,
+          publicCatalogDoc: bMap.get(publicCatalogDocName)?.exists ? { data: bMap.get(publicCatalogDocName).data } : null,
+          ticketsDoc: bMap.get(ticketsDocName)?.exists ? { data: bMap.get(ticketsDocName).data } : null,
+          landtoursDoc: bMap.get(landtoursDocName)?.exists ? { data: bMap.get(landtoursDocName).data } : null
+        };
+      }
+    } catch {
+      // Fallback for minimal test mocks without :batchGet
+    }
+    const [aD, vD, pD, tD, lD] = await Promise.all([
+      fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, PRICE_AUDIT_DOC_ID, fetcher).catch(() => null),
+      vaultKey ? fsGetDoc(env, saToken, `portal_vault/${encodeURIComponent(vaultKey)}/meta`, 'index', fetcher).catch(() => null) : Promise.resolve(null),
+      fsGetDoc(env, saToken, 'portal_public', 'catalog_index', fetcher).catch(() => null),
+      fsGetDoc(env, saToken, 'portal_public', 'tickets_index', fetcher).catch(() => null),
+      fsGetDoc(env, saToken, 'portal_public', 'landtours_index', fetcher).catch(() => null)
+    ]);
+    return { priceAuditDoc: aD, vaultMetaDoc: vD, publicCatalogDoc: pD, ticketsDoc: tD, landtoursDoc: lD };
+  }
+
+  const [allDocs, catDocs] = await Promise.all([
+    fsDrainCollection(
+      env,
+      saToken,
+      OPS_COLLECTIONS.SUPPLIERS,
+      { pageSize: 500, maxDocs: 2000, maxPages: 6 },
+      fetcher
+    ),
+    loadAuditCatalogDocs()
+  ]);
+
+  const evalNowIso = String(body?.nowIso || new Date().toISOString());
+  const auditEntries = hasInlineCatalog ? {} : parsePriceAuditDocEntries(catDocs.priceAuditDoc?.data);
+  const metaIndexItems = hasInlineCatalog
+    ? []
+    : (parseIndexDocItems(catDocs.vaultMetaDoc?.data).length > 0
+      ? parseIndexDocItems(catDocs.vaultMetaDoc?.data)
+      : parseIndexDocItems(catDocs.publicCatalogDoc?.data));
+  const ticketsItems = hasInlineCatalog ? [] : parseIndexDocItems(catDocs.ticketsDoc?.data);
+  const landtoursItems = hasInlineCatalog ? [] : parseIndexDocItems(catDocs.landtoursDoc?.data);
+  const catalogAvailable = hasInlineCatalog
+    ? true
+    : (Object.keys(auditEntries).length > 0 || metaIndexItems.length > 0 || ticketsItems.length > 0 || landtoursItems.length > 0);
+  const catalogMap = hasInlineCatalog
+    ? null
+    : buildCatalogLookupMap(null, { auditEntries, metaIndexItems, ticketsItems, landtoursItems });
+  const priceEvalOpts = hasInlineCatalog
+    ? { catalogAvailable: true, autoLoadedCatalog: false }
+    : { catalogAvailable, autoLoadedCatalog: true };
+
+  const suppliers = (Array.isArray(allDocs) ? allDocs : []).map((d) => {
+    const base = {
+      supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+      ...(d?.data || {})
+    };
+    if (hasInlineCatalog) return base;
+    const cleanFacId = cleanOpsDocId(base.facilityId || '', 96);
+    const cleanCatId = cleanOpsDocId(base.catalogHotelId || '', 96);
+    const shortSupplierCode = deriveShortCodeForSupplier(base);
+    const priceInfo = resolveSupplierPriceSheetInfo({
+      ...base,
+      facilityId: cleanFacId,
+      catalogHotelId: cleanCatId,
+      shortSupplierCode
+    }, catalogMap, evalNowIso, priceEvalOpts);
+    return {
+      ...base,
+      shortSupplierCode,
+      facilityId: cleanFacId,
+      catalogHotelId: cleanCatId,
+      priceSheetStatus: priceInfo.priceSheetStatus,
+      priceSheetLabel: priceInfo.priceSheetLabel,
+      priceSheetNeedsCheck: priceInfo.priceSheetNeedsCheck,
+      priceSheetUrl: priceInfo.priceSheetUrl,
+      noPriceNeeded: priceInfo.noPriceNeeded
+    };
+  });
 
   const audit = computeSupplierPricingEmailAudit({
     suppliers,
     catalogByFacilityId: body?.catalogByFacilityId || null,
     catalogHotels: body?.catalogHotels || null,
-    ctvCatalogCount: body?.ctvCatalogCount ?? null,
+    ctvCatalogCount: body?.ctvCatalogCount ?? (metaIndexItems.length > 0 ? metaIndexItems.length : null),
     pendingNewServiceSuppliersCount: body?.pendingNewServiceSuppliersCount ?? CANONICAL_7_TICKET_SUPPLIERS.length,
-    nowIso: body?.nowIso || new Date().toISOString()
+    nowIso: evalNowIso
   });
 
   return jsonResponse(audit, 200, corsHeaders);

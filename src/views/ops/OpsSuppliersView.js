@@ -2248,13 +2248,18 @@ const CLIENT_PILOT_CODE_RE = /^KS9\d{3}$/i;
 
 export function isPilotSupplierClient(sup = {}) {
   if (!sup || typeof sup !== 'object') return false;
-  if (sup.isPilot === true || sup.pilotOnly === true) return true;
-  const envStr = String(sup.dataEnv || '').trim().toLowerCase();
-  if (envStr === 'pilot' && sup.allowInLiveDirectory !== true) return true;
+  if (sup.isPilot === true || sup.pilotOnly === true || sup.isTest === true || sup.isTestRecord === true) return true;
   const codes = [sup.supplierCode, sup.shortSupplierCode, sup.id]
     .map((c) => String(c || '').trim().toUpperCase())
     .filter(Boolean);
-  return codes.some((c) => CLIENT_PILOT_CODE_RE.test(c));
+  if (codes.some((c) => CLIENT_PILOT_CODE_RE.test(c) || /^(?:PILOT|TEST)[-_]?\d*/i.test(c))) return true;
+  const srcStr = String(sup.source || '').trim().toLowerCase();
+  if (srcStr === 'pilot_catalog_sync' && Boolean(String(sup.facilityId || sup.catalogHotelId || '').trim())) {
+    return false;
+  }
+  const envStr = String(sup.dataEnv || '').trim().toLowerCase();
+  if (envStr === 'pilot' && sup.allowInLiveDirectory !== true) return true;
+  return false;
 }
 
 export function classifyClientSupplierEmailGroup(sup = {}) {

@@ -929,9 +929,129 @@ test('T30-M07 API [4/5]: Tingee Top-up ledger/reconcile/upsert, Credit Opening F
 });
 
 /* ============================================================================
- * TEST 5: Hygiene — 0 Emoji & 0 external CDN across owned files
+ * TEST 5: v6.11.20 Hotfix Regression — KS0001..KS0007 pilot_catalog_sync NOT excluded (5 Pilot only)
+ *         & get_pricing_email_audit({}) loads supplier_price_audit_v1 (0 contradiction with handleList)
  * ============================================================================ */
-test('T30-M07 API [5/5]: Hygiene — 0 Emoji & 0 external CDN across owned files', () => {
+test('T30-M07 API [5/6]: v6.11.20 preserves KS0001..KS0007 (pilot_catalog_sync) & keeps get_pricing_email_audit 1:1 with supplier_price_audit_v1', async () => {
+  const opsSchema = await importEsm('functions', '_lib', 'opsSchema.js');
+  const syncEngine = await importEsm('functions', '_lib', 'serviceSuppliersSyncEngine.js');
+  const supView = await importEsm('src', 'views', 'ops', 'OpsSuppliersView.js');
+  const opsSuppliers = await importEsm('functions', 'api', 'ops-suppliers.js');
+  const edgeAuth = await importEsm('functions', '_lib', 'edgeAuth.js');
+  edgeAuth.clearEdgeAuthCachesForTest();
+
+  const platform = makeMockPlatform(edgeAuth, SHARED_RSA.pubJwk);
+  const env = makeEnv();
+  const founderJwt = await mintJwt(edgeAuth, { uid: 'uid-founder-v61120', email: 'founder@timestravel.vn', isSuperAdmin: true });
+  platform.setDoc('portal_admins/founder@timestravel.vn', {
+    email: 'founder@timestravel.vn',
+    name: 'Founder',
+    staffRole: 'super_admin',
+    active: true
+  });
+
+  // 1) Seed 7 real KS0001..KS0007 created by pilot_catalog_sync (dataEnv='pilot', source='pilot_catalog_sync', real facilityId)
+  //    5 missing email (KS0001..KS0005) + 2 verified email (KS0006..KS0007)
+  for (let i = 1; i <= 7; i += 1) {
+    const code = `KS000${i}`;
+    const fid = `real_cat_fac_ks000${i}_hex`;
+    const rec = {
+      supplierCode: code,
+      facilityId: fid,
+      catalogHotelId: fid,
+      name: `Real Catalog Hotel ${i}`,
+      serviceType: 'hotel',
+      bookingEmail: i >= 6 ? `res${i}@realhotel.vn` : '',
+      emailVerified: i >= 6,
+      emailVerifiedStatus: i >= 6 ? 'Đã xác minh' : 'Chưa có email',
+      dataEnv: 'pilot',
+      source: 'pilot_catalog_sync',
+      active: true
+    };
+    assert.equal(opsSchema.isPilotSupplierRecord(rec), false, `${code} must NOT be excluded by opsSchema.isPilotSupplierRecord`);
+    assert.equal(syncEngine.isPilotSupplierRecord(rec), false, `${code} must NOT be excluded by serviceSuppliersSyncEngine.isPilotSupplierRecord`);
+    assert.equal(supView.isPilotSupplierClient(rec), false, `${code} must NOT be excluded by isPilotSupplierClient`);
+    platform.setDoc(`ops_suppliers/${code}`, rec);
+  }
+
+  // 2) Seed 10 real NCC-000xxx (3 missing email + 7 verified) and 5 actual Pilot records (KS9001..KS9005)
+  const auditEntries = {};
+  for (let i = 1; i <= 10; i += 1) {
+    const code = `NCC-${String(i).padStart(6, '0')}`;
+    const fid = `real_fac_ncc_${i}`;
+    platform.setDoc(`ops_suppliers/${code}`, {
+      supplierCode: code,
+      facilityId: fid,
+      catalogHotelId: fid,
+      name: `Real NCC ${i}`,
+      serviceType: 'hotel',
+      bookingEmail: i <= 3 ? '' : `rsvn${i}@hotel.vn`,
+      emailVerified: i > 3,
+      emailVerifiedStatus: i > 3 ? 'Đã xác minh' : 'Chưa có email',
+      active: true
+    });
+    // Mark 2 expired, 2 unknown/pending (absent from audit), 6 active in real supplier_price_audit_v1 schema
+    if (i <= 2) {
+      auditEntries[fid] = { g: `gid_${i}`, pr: [{ sf: '2025-01-01', st: '2026-01-01' }] };
+    } else if (i > 4) {
+      auditEntries[fid] = { g: `gid_${i}`, pr: [{ sf: '2026-01-01', st: '2027-12-31' }] };
+    }
+  }
+  for (let i = 1; i <= 7; i += 1) {
+    auditEntries[`real_cat_fac_ks000${i}_hex`] = { g: `gid_ks_${i}`, pr: [{ sf: '2026-01-01', st: '2027-12-31' }] };
+  }
+  for (let p = 1; p <= 5; p += 1) {
+    const pCode = `KS900${p}`;
+    const pRec = {
+      supplierCode: pCode,
+      facilityId: `pilot_fac_${p}`,
+      name: `Pilot Dummy ${p}`,
+      serviceType: 'hotel',
+      dataEnv: 'pilot',
+      source: 'pilot_seed',
+      active: true
+    };
+    assert.equal(opsSchema.isPilotSupplierRecord(pRec), true);
+    assert.equal(syncEngine.isPilotSupplierRecord(pRec), true);
+    assert.equal(supView.isPilotSupplierClient(pRec), true);
+    platform.setDoc(`ops_suppliers/${pCode}`, pRec);
+  }
+  platform.setDoc('ops_system_config/supplier_price_audit_v1', {
+    updatedAt: '2026-12-28T00:00:00Z',
+    entriesJson: JSON.stringify(auditEntries)
+  });
+
+  // 3) Verify handleList counts: 17 real (7 KS0001..KS0007 + 10 NCC), 5 Pilot excluded, 8 missing email (5+3), 9 verified (2+7)
+  const listRes = await callSuppliersApi(opsSuppliers, env, platform, founderJwt, {
+    action: 'list',
+    nowIso: '2026-12-28T04:00:00Z'
+  });
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.data.totalFacilities, 17);
+  assert.equal(listRes.data.pilotExcludedCount, 5);
+  assert.equal(listRes.data.missingBookingEmailCount, 8);
+  assert.equal(listRes.data.verifiedEmailCount, 9);
+
+  // 4) Verify handleGetPricingEmailAudit with empty {} body matches handleList 1:1 (NO jump to 17 missing_price / 0 expired!)
+  const auditRes = await callSuppliersApi(opsSuppliers, env, platform, founderJwt, {
+    action: 'get_pricing_email_audit',
+    nowIso: '2026-12-28T04:00:00Z'
+  });
+  assert.equal(auditRes.status, 200);
+  assert.equal(auditRes.data.pilotExcludedCount, 5);
+  assert.equal(auditRes.data.email.totalEvaluatedCount, 17);
+  assert.equal(auditRes.data.email.missingToCount, 8);
+  assert.equal(auditRes.data.email.verifiedToCount, 9);
+  assert.equal(auditRes.data.pricing.activePriceCount, 13, 'Must preserve 13 active hotels from supplier_price_audit_v1');
+  assert.equal(auditRes.data.pricing.expiredPriceCount, 2, 'Must preserve 2 expired hotels (NEVER 0!)');
+  assert.equal(auditRes.data.pricing.pendingTechMappingCount, 2, 'Must preserve 2 pending tech mapping hotels');
+  assert.equal(auditRes.data.pricing.missingPriceCount, 0, 'Must NOT jump to 17 missing_price!');
+});
+
+/* ============================================================================
+ * TEST 6: Hygiene — 0 Emoji & 0 external CDN across owned files
+ * ============================================================================ */
+test('T30-M07 API [6/6]: Hygiene — 0 Emoji & 0 external CDN across owned files', () => {
   const files = [
     'functions/_lib/serviceSuppliersSyncEngine.js',
     'functions/api/ops-suppliers.js',
