@@ -1008,15 +1008,54 @@ export function findAutoRebindRoomIndex(roomOptions = [], currentIdx = 0, evalFn
   }
 
   const targetRoomKey = canonicalRoomKey(curRo.room);
-  if (!targetRoomKey) return currentIdx;
+  const stripBedTokens = (raw) => canonicalRoomKey(raw)
+    .replace(/\b(?:double|twin|king|queen|dbl|twn|or|room|phong|bedroom|bed)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const targetBaseKey = stripBedTokens(curRo.room);
 
+  // Tier 1: Exact canonicalRoomKey match
   let bestIdx = -1;
+  if (targetRoomKey) {
+    for (let i = 0; i < list.length; i++) {
+      if (i === currentIdx) continue;
+      const cand = list[i];
+      if (!cand) continue;
+      if (programFilter !== 'ALL' && cand.program !== programFilter) continue;
+      if (canonicalRoomKey(cand.room) !== targetRoomKey) continue;
+      const candEval = evalFn(cand);
+      if (candEval?.status === 'EXACT') {
+        bestIdx = i;
+        if (!cand.expired) break;
+      }
+    }
+  }
+  if (bestIdx >= 0) return bestIdx;
+
+  // Tier 2: Normalized base room family match (e.g. "Superior Double/ Twin" -> "Superior Double or Twin", "Superior Double" -> "Superior")
+  if (targetBaseKey) {
+    for (let i = 0; i < list.length; i++) {
+      if (i === currentIdx) continue;
+      const cand = list[i];
+      if (!cand) continue;
+      if (programFilter !== 'ALL' && cand.program !== programFilter) continue;
+      const candBase = stripBedTokens(cand.room);
+      if (!candBase || (candBase !== targetBaseKey && !candBase.includes(targetBaseKey) && !targetBaseKey.includes(candBase))) continue;
+      const candEval = evalFn(cand);
+      if (candEval?.status === 'EXACT') {
+        bestIdx = i;
+        if (!cand.expired) break;
+      }
+    }
+  }
+  if (bestIdx >= 0) return bestIdx;
+
+  // Tier 3: Fallback to first valid EXACT option (non-blackout program switch across years, e.g. 2026 -> 2027)
   for (let i = 0; i < list.length; i++) {
     if (i === currentIdx) continue;
     const cand = list[i];
     if (!cand) continue;
     if (programFilter !== 'ALL' && cand.program !== programFilter) continue;
-    if (canonicalRoomKey(cand.room) !== targetRoomKey) continue;
     const candEval = evalFn(cand);
     if (candEval?.status === 'EXACT') {
       bestIdx = i;
