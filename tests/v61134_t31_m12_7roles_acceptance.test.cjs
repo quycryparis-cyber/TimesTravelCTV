@@ -120,11 +120,18 @@ test('T31-E2E [2/2]: M12 7-Role CRM Acceptance Matrix & 78-col RBAC A:BZ parity'
   const opsSchema = await import(toUrl('functions', '_lib', 'opsSchema.js'));
   const opsFirestore = await import(toUrl('functions', '_lib', 'opsFirestore.js'));
   const opsFinanceSchema = await import(toUrl('functions', '_lib', 'opsFinanceSchema.js'));
+  const inlineEditor = await import(toUrl('src', 'views', 'ops', 'OpsOrderDetailInlineEditor.js'));
+  const fs = require('node:fs');
+  const customersViewSrc = fs.readFileSync(path.join(ROOT, 'src', 'views', 'ops', 'OpsCustomersView.js'), 'utf8');
 
-  // 1. 78-col RBAC source acceptance (backward + forward compatible)
+  // 1. 78-col RBAC source acceptance (backward + forward compatible across BE & FE)
   assert.equal(opsSchema.isCheckboxRbacSource('phan_quyen_75col_a_bw'), true);
   assert.equal(opsSchema.isCheckboxRbacSource('phan_quyen_76col_a_bx'), true);
   assert.equal(opsSchema.isCheckboxRbacSource('phan_quyen_78col_a_bz'), true);
+  assert.equal(inlineEditor.isCheckboxRbacSourceClient('phan_quyen_75col_a_bw'), true);
+  assert.equal(inlineEditor.isCheckboxRbacSourceClient('phan_quyen_76col_a_bx'), true);
+  assert.equal(inlineEditor.isCheckboxRbacSourceClient('phan_quyen_78col_a_bz'), true);
+  assert.match(customersViewSrc, /isCheckboxRbacSourceUi[\s\S]*phan_quyen_78col_a_bz/);
 
   // 2. M01 [1.3] 6-row vs 8-row finance visibility (Sales, Manager, CEO => 6 rows; Founder/KTTH/KTTT => 8 rows)
   const roles = {

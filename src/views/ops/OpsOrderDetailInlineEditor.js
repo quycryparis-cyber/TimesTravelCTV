@@ -51,7 +51,7 @@ const CONFLICT_CODES = new Set([
 
 export function isCheckboxRbacSourceClient(rbacSource) {
   const s = String(rbacSource || '').trim().toLowerCase();
-  return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx';
+  return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx' || s === 'phan_quyen_78col_a_bz';
 }
 
 export function isOwnOrderForActorClient(actor = {}, order = {}) {
