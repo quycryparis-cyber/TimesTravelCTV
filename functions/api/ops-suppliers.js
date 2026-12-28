@@ -110,6 +110,47 @@ import {
   reviewCancelledSupplierVoucherInTx
 } from '../_lib/supplierVoucherTx.js';
 import {
+  TINGEE_RECONCILE_SHEET_ID,
+  TINGEE_RECONCILE_TAB_NAME,
+  TINGEE_RECONCILE_GID,
+  TINGEE_TOPUP_BLOCK,
+  CREDIT_OFFSET_OPENING_SHEET_ID,
+  CREDIT_OFFSET_OPENING_GID,
+  CREDIT_OFFSET_OPENING_TAB_NAME,
+  CREDIT_OFFSET_OPENING_RANGE_A1,
+  isPaymentServiceOnlySupplier,
+  filterOrderCreateSuppliers,
+  findNextEmptyTingeeTopupRow,
+  assertNoApiSecretInSheetData,
+  buildTingeeTopupRowUpdateRange,
+  buildTingeeTopupDedupKey,
+  checkTingeeTopupDuplicate,
+  matchTingeeTopupPayment,
+  parseTingeeTopupBlockRows,
+  computeTingeeTopupSummary,
+  canManageTingeeTopup,
+  getTingeeTopupAccess,
+  parseSupplierCreditOpeningRows,
+  buildCreditOpeningSheetFailClosedError
+} from '../_lib/tingeeTopupEngine.js';
+import {
+  SERVICE_SUPPLIER_MASTER_SHEET_ID,
+  SERVICE_SUPPLIERS_TAB_SPEC,
+  CANONICAL_7_TICKET_SUPPLIERS,
+  PUBLIC_SUPPLIER_MEMBERSHIP_DOC_ID,
+  canActorManageServiceSuppliersSync,
+  isPilotSupplierRecord,
+  isTicketServiceSupplierRecord,
+  resolveTabTitleByGid,
+  parseNccDichVuTabRows,
+  parseEmailNccTabRowsByHeader,
+  planServiceSuppliersTwoWaySync,
+  buildServiceSuppliersSheetWriteback,
+  buildImmutableServiceSupplierId,
+  buildPublicSupplierMembershipsProjection,
+  computeSupplierPricingEmailAudit
+} from '../_lib/serviceSuppliersSyncEngine.js';
+import {
   assertNotForbiddenTemplateSheet,
   assertNotReadOnlyPersona,
   getGoogleSheetsDriveSaToken,
@@ -506,6 +547,49 @@ async function syncSupplierFundGroupsToPortalDesign(env, saToken, actor, supplie
     hotelId: merged.hotelId,
     publicGroups: merged.publicGroups,
     legacyCommitVoucherPending: merged.legacyCommitVoucherPending
+  };
+}
+
+/**
+ * Sync 3 public fund groups (commit / voucher / top_account) to `portal_public/supplier_memberships`
+ * and bump `portal_public/stamp` for immediate CTV Hub / catalog-edge cache invalidation.
+ * Strictly strips all sensitive fields (NET, funds, emails, bankInfo, notes); never auto-publishes CTV
+ * or mutates any fund balance / order / contract.
+ */
+async function syncSupplierPublicMemberships(env, saToken, actor, supplierDoc, fetcher = fetch) {
+  const code = cleanOpsDocId(supplierDoc?.supplierCode || supplierDoc?.id || '', 40).toUpperCase();
+  if (!code) return { synced: false, reason: 'NO_SUPPLIER_CODE' };
+
+  const nowIso = new Date().toISOString();
+  const [existingMembershipDoc, existingStampDoc] = await Promise.all([
+    fsGetDoc(env, saToken, 'portal_public', PUBLIC_SUPPLIER_MEMBERSHIP_DOC_ID, fetcher).catch(() => null),
+    fsGetDoc(env, saToken, 'portal_public', 'stamp', fetcher).catch(() => null)
+  ]);
+
+  const projection = buildPublicSupplierMembershipsProjection(
+    existingMembershipDoc?.data || {},
+    supplierDoc,
+    { nowIso }
+  );
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    tx.set('portal_public', PUBLIC_SUPPLIER_MEMBERSHIP_DOC_ID, projection.membershipsDoc);
+    const curStamp = existingStampDoc?.data && typeof existingStampDoc.data === 'object' ? existingStampDoc.data : {};
+    tx.set('portal_public', 'stamp', {
+      ...curStamp,
+      ...projection.stampPatch
+    });
+  }, { fetcher });
+
+  return {
+    synced: true,
+    docId: PUBLIC_SUPPLIER_MEMBERSHIP_DOC_ID,
+    supplierCode: code,
+    publicGroups: projection.entry.fundGroups,
+    counts: projection.membershipsDoc.counts,
+    stampUpdatedAt: projection.stampPatch.supplierMembershipsUpdatedAt,
+    autoPublishedCtv: false,
+    mutatedFundBalance: false
   };
 }
 
@@ -938,7 +1022,7 @@ export function buildNguonHangLiveSyncPayload({
     };
 
     const svcType = normalizeServiceType(s.serviceType, 'hotel');
-    if (svcType === 'hotel') {
+    if (svcType === 'hotel' && !isTicketServiceSupplierRecord(s)) {
       ksToanQuocRows.push(rowPayload);
     }
 
@@ -1134,6 +1218,8 @@ function canMapCommit2027Product(actor) {
 
 function canUpdateSuppliers(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (role === 'sales' || role === 'ctv' || role === 'collaborator') return false;
   return Boolean(canManageSuppliers(actor) || actor?.isOperator);
 }
 
@@ -1829,12 +1915,18 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
   };
 
   // Deduplicate by canonical supplierCode (a supplier in multiple fund groups appears ONCE)
+  const forOrderCreate = body?.forOrderCreate === true || body?.excludePaymentServiceOnly === true;
+  let excludedPaymentServiceOnlyCount = 0;
   const seenCodes = new Set();
   let suppliers = normalizedAll.filter((s) => {
     if (s.isAliasRedirect === true) return false;
     if (!includeInactive && s.active === false) return false;
     if (seenCodes.has(s.supplierCode)) return false;
     seenCodes.add(s.supplierCode);
+    if (forOrderCreate && isPaymentServiceOnlySupplier(s)) {
+      excludedPaymentServiceOnlyCount += 1;
+      return false;
+    }
     if (svcFilter && svcFilter !== 'all' && String(s.serviceType || '').toLowerCase() !== svcFilter) return false;
     if (selectedFundGroups.length > 0) {
       if (s.isPendingAmbiguous) return false;
@@ -1869,6 +1961,14 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
 
   suppliers.sort((a, b) => String(a.supplierCode || '').localeCompare(String(b.supplierCode || '')));
 
+  const auditMeta = computeSupplierPricingEmailAudit({
+    suppliers: activeDirectory,
+    catalogByFacilityId: body?.catalogByFacilityId || null,
+    catalogHotels: body?.catalogHotels || null,
+    ctvCatalogCount: body?.ctvCatalogCount ?? null,
+    nowIso: evalNowIso
+  });
+
   const includeResolved = body?.includeResolved === true;
   const ambiguousSyncQueue = includeResolved
     ? rawQueue
@@ -1878,12 +1978,37 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     ok: true,
     suppliers,
     total: suppliers.length,
+    forOrderCreate,
+    excludedPaymentServiceOnlyCount,
     totalFacilities,
+    realSupplierCount: auditMeta.scopeExplanation.realSupplierScope,
+    pilotExcludedCount: auditMeta.pilotExcludedCount,
     codedCount,
     schemeCCount,
     legacyCodeCount,
     missingBookingEmailCount,
     verifiedEmailCount,
+    missingToCount: auditMeta.email.missingToCount,
+    unverifiedToCount: auditMeta.email.unverifiedToCount,
+    verifiedToCount: auditMeta.email.verifiedToCount,
+    pricingEmailAuditSummary: {
+      pricing: {
+        evaluatedHotelCount: auditMeta.pricing.evaluatedHotelCount,
+        activePriceCount: auditMeta.pricing.activePriceCount,
+        missingPriceCount: auditMeta.pricing.missingPriceCount,
+        expiredPriceCount: auditMeta.pricing.expiredPriceCount,
+        pendingTechMappingCount: auditMeta.pricing.pendingTechMappingCount,
+        excludedFromHotelPricingCount: auditMeta.pricing.excludedFromHotelPricingCount
+      },
+      email: {
+        totalEvaluatedCount: auditMeta.email.totalEvaluatedCount,
+        missingToCount: auditMeta.email.missingToCount,
+        unverifiedToCount: auditMeta.email.unverifiedToCount,
+        verifiedToCount: auditMeta.email.verifiedToCount,
+        hasCcCount: auditMeta.email.hasCcCount
+      },
+      scopeExplanation: auditMeta.scopeExplanation
+    },
     fundGroupCounts,
     priceSheetStatusCounts,
     priceSheetLabels: SUPPLIER_PRICE_SHEET_LABELS,
@@ -2422,13 +2547,23 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
   }, { fetcher });
 
   let portalFundSync = null;
-  if (!txResult.idempotentReplay && txResult.supplier?.serviceType === 'hotel' && (txResult.supplier.facilityId || txResult.supplier.catalogHotelId) && txResult.supplier.fundGroups?.length > 0) {
-    portalFundSync = await syncSupplierFundGroupsToPortalDesign(
+  let publicMembershipSync = null;
+  if (!txResult.idempotentReplay && txResult.supplier?.serviceType === 'hotel' && txResult.supplier.fundGroups?.length > 0) {
+    if (txResult.supplier.facilityId || txResult.supplier.catalogHotelId) {
+      portalFundSync = await syncSupplierFundGroupsToPortalDesign(
+        env,
+        saToken,
+        actor,
+        txResult.supplier,
+        { explicitPublicClear: false, forceCreate: body?.syncPortalDesign === true },
+        fetcher
+      ).catch(() => null);
+    }
+    publicMembershipSync = await syncSupplierPublicMemberships(
       env,
       saToken,
       actor,
       txResult.supplier,
-      { explicitPublicClear: false, forceCreate: body?.syncPortalDesign === true },
       fetcher
     ).catch(() => null);
   }
@@ -2439,7 +2574,8 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     idempotentReplay: txResult.idempotentReplay,
     sameNameDifferentRegionWarning,
     ccWarnings: ccParsed.warnings,
-    ...(portalFundSync ? { portalFundSync } : {})
+    ...(portalFundSync ? { portalFundSync } : {}),
+    ...(publicMembershipSync ? { publicMembershipSync } : {})
   }, txResult.idempotentReplay ? 200 : 201, corsHeaders);
 }
 
@@ -2632,24 +2768,36 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
           || patch.hasTopAccount !== undefined
           || patch.hasQuyOm !== undefined
         );
-        const rawFundObj = patch.fundGroups !== undefined
-          ? {
-              fundGroups: Array.isArray(patch.fundGroups) ? patch.fundGroups : [],
-              hasCommit: patch.hasCommit === true,
-              hasVoucher: patch.hasVoucher === true,
-              hasTopAccount: patch.hasTopAccount === true,
-              hasQuyOm: patch.hasQuyOm === true || patch.allotmentEnabled === true
-            }
-          : {
-              fundGroups: curNorm.fundGroups,
-              hasCommit: patch.hasCommit !== undefined ? Boolean(patch.hasCommit) : curNorm.hasCommit,
-              hasVoucher: patch.hasVoucher !== undefined ? Boolean(patch.hasVoucher) : curNorm.hasVoucher,
-              hasTopAccount: patch.hasTopAccount !== undefined ? Boolean(patch.hasTopAccount) : curNorm.hasTopAccount,
-              hasQuyOm: patch.hasQuyOm !== undefined
-                ? Boolean(patch.hasQuyOm)
-                : (patch.allotmentEnabled !== undefined ? Boolean(patch.allotmentEnabled) : curNorm.hasQuyOm),
-              legacyCommitVoucherPending: curNorm.legacyCommitVoucherPending
-            };
+        let rawFundObj;
+        if (patch.fundGroups !== undefined) {
+          const baseList = Array.isArray(patch.fundGroups) ? patch.fundGroups : [];
+          const filteredList = baseList.filter((item) => {
+            const tok = normalizeFundGroupTokenV6820(item);
+            if (tok === 'commit' && patch.hasCommit === false) return false;
+            if (tok === 'voucher' && patch.hasVoucher === false) return false;
+            if (tok === 'top_account' && patch.hasTopAccount === false) return false;
+            if (tok === 'quy_om' && (patch.hasQuyOm === false || patch.allotmentEnabled === false)) return false;
+            return true;
+          });
+          rawFundObj = {
+            fundGroups: filteredList,
+            hasCommit: patch.hasCommit === true,
+            hasVoucher: patch.hasVoucher === true,
+            hasTopAccount: patch.hasTopAccount === true,
+            hasQuyOm: patch.hasQuyOm === true || patch.allotmentEnabled === true
+          };
+        } else {
+          rawFundObj = {
+            fundGroups: [],
+            hasCommit: patch.hasCommit !== undefined ? Boolean(patch.hasCommit) : curNorm.hasCommit,
+            hasVoucher: patch.hasVoucher !== undefined ? Boolean(patch.hasVoucher) : curNorm.hasVoucher,
+            hasTopAccount: patch.hasTopAccount !== undefined ? Boolean(patch.hasTopAccount) : curNorm.hasTopAccount,
+            hasQuyOm: patch.hasQuyOm !== undefined
+              ? Boolean(patch.hasQuyOm)
+              : (patch.allotmentEnabled !== undefined ? Boolean(patch.allotmentEnabled) : curNorm.hasQuyOm),
+            legacyCommitVoucherPending: curNorm.legacyCommitVoucherPending
+          };
+        }
         const preserveLegacy = patch.fundGroupsExplicit === true
           ? false
           : !(explicitFlagsProvided && patch.preserveLegacyPending === false);
@@ -2707,16 +2855,26 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
   }, { fetcher });
 
   let portalFundSync = null;
-  if (hasFundPatch && (updated.facilityId || updated.catalogHotelId)) {
-    portalFundSync = await syncSupplierFundGroupsToPortalDesign(
+  let publicMembershipSync = null;
+  if (hasFundPatch || patch.active !== undefined) {
+    if (hasFundPatch && (updated.facilityId || updated.catalogHotelId)) {
+      portalFundSync = await syncSupplierFundGroupsToPortalDesign(
+        env,
+        saToken,
+        actor,
+        updated,
+        {
+          explicitPublicClear: patch.fundGroupsExplicit === true || patch.serviceType !== undefined || patch.fundGroups !== undefined || patch.hasCommit === false || patch.hasVoucher === false || patch.hasTopAccount === false,
+          forceCreate: body?.syncPortalDesign === true
+        },
+        fetcher
+      ).catch(() => null);
+    }
+    publicMembershipSync = await syncSupplierPublicMemberships(
       env,
       saToken,
       actor,
       updated,
-      {
-        explicitPublicClear: patch.fundGroupsExplicit === true || patch.serviceType !== undefined,
-        forceCreate: body?.syncPortalDesign === true
-      },
       fetcher
     ).catch(() => null);
   }
@@ -2745,6 +2903,7 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     supplier: updated,
     ccWarnings,
     ...(portalFundSync ? { portalFundSync } : {}),
+    ...(publicMembershipSync ? { publicMembershipSync } : {}),
     ...(sheetWriteback ? { sheetWriteback } : {})
   }, 200, corsHeaders);
 }
@@ -10785,6 +10944,1628 @@ async function handleSyncSupplierCreditsSheet2027(env, saToken, actor, body, now
   }, 200, corsHeaders);
 }
 
+/* ============================================================================
+ * T30-M07 (v6.11.18): Service Suppliers 2-Way Sync, M06 Audit, Tingee Top-up,
+ * Credit Offset Opening Sheet Preview & Commit 2027 Opening Snapshot / Delta
+ * ============================================================================ */
+
+const SERVICE_SUPPLIERS_SYNC_REQUESTS_DOC_ID = 'service_suppliers_sync_requests';
+const TINGEE_TOPUP_RECORD_KIND = 'tingee_topup';
+const COMMIT_2027_OPENING_COLLECTION = 'ops_commit_opening_2027';
+const COMMIT_2027_OPENING_DELTAS_COLLECTION = 'ops_commit_opening_deltas';
+const COMMIT_2027_OPENING_TAB_NAME = '_WEB_OPENING_2027';
+const COMMIT_2027_OPENING_GID = 2027010100;
+
+function canManageCommit2027Opening(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.active === false || isPilotPersonaReadOnly(actor)) return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (role === 'sales' || role === 'ctv' || role === 'collaborator') return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.TAX || subrole === ACCOUNTING_SUBROLES.PAYMENT) return false;
+  if (subrole === ACCOUNTING_SUBROLES.GENERAL) return true;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounder === true
+    || actor.isAdmin === true
+    || actor.isProduct === true
+    || ['super_admin', 'founder', 'admin', 'director', 'agm', 'product', 'ops_product'].includes(role)
+  );
+}
+
+async function resolveSheetsTokenForRead(env, saToken, fetcher, { readonly = true } = {}) {
+  try {
+    if (env?.FB_SA_CLIENT_EMAIL && env?.FB_SA_PRIVATE_KEY) {
+      if (readonly) {
+        return await getCachedGoogleSaAccessToken(env, SHEETS_READONLY_SCOPE, fetcher);
+      }
+      return await getGoogleSheetsDriveSaToken(env, fetcher);
+    }
+  } catch {
+    try {
+      if (env?.FB_SA_CLIENT_EMAIL && env?.FB_SA_PRIVATE_KEY) {
+        return await getGoogleSheetsDriveSaToken(env, fetcher);
+      }
+    } catch {
+      return saToken;
+    }
+  }
+  return saToken;
+}
+
+async function fetchServiceSuppliersTabsByGid(env, sheetId, saToken, fetcher) {
+  const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: false });
+  const metaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties(sheetId,title)`;
+  let nccTitle = SERVICE_SUPPLIERS_TAB_SPEC.nccDichVu.title;
+  let emailTitle = SERVICE_SUPPLIERS_TAB_SPEC.emailNcc.title;
+
+  const metaRes = await fetcher(metaUrl, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` }
+  }).catch(() => null);
+
+  if (metaRes && (metaRes.status === 401 || metaRes.status === 403 || metaRes.status === 404)) {
+    throw Object.assign(new Error(`Không thể đọc metadata Google Sheet Nguồn hàng (HTTP ${metaRes.status}).`), {
+      status: metaRes.status,
+      code: 'SHEET_PERMISSION_REQUIRED',
+      payload: { sheetId, upstreamStatus: metaRes.status }
+    });
+  }
+  if (metaRes && metaRes.ok) {
+    const metaJson = await metaRes.json().catch(() => null);
+    nccTitle = resolveTabTitleByGid(metaJson, SERVICE_SUPPLIERS_TAB_SPEC.nccDichVu.gid, nccTitle);
+    emailTitle = resolveTabTitleByGid(metaJson, SERVICE_SUPPLIERS_TAB_SPEC.emailNcc.gid, emailTitle);
+  }
+
+  const r1 = `'${nccTitle.replace(/'/g, "''")}'!A1:I500`;
+  const r2 = `'${emailTitle.replace(/'/g, "''")}'!A1:I1500`;
+  const batchUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&ranges=${encodeURIComponent(r1)}&ranges=${encodeURIComponent(r2)}`;
+  const batchRes = await fetcher(batchUrl, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  if (!batchRes) {
+    throw Object.assign(new Error('Không nhận được phản hồi từ Google Sheets API.'), {
+      status: 502,
+      code: 'SHEETS_READ_FAILED'
+    });
+  }
+  if (batchRes.status === 401 || batchRes.status === 403 || batchRes.status === 404) {
+    throw Object.assign(new Error(`Không có quyền đọc 2 tab NCC DỊCH VỤ / EMAIL NHÀ CUNG CẤP (HTTP ${batchRes.status}).`), {
+      status: batchRes.status,
+      code: 'SHEET_PERMISSION_REQUIRED',
+      payload: { sheetId, upstreamStatus: batchRes.status }
+    });
+  }
+  if (!batchRes.ok) {
+    const detail = await batchRes.text().catch(() => '');
+    throw Object.assign(new Error(`Lỗi đọc 2 tab File Nguồn hàng (HTTP ${batchRes.status}).`), {
+      status: 502,
+      code: 'SHEETS_READ_FAILED',
+      payload: { detail: detail.slice(0, 240) }
+    });
+  }
+  const batchJson = await batchRes.json().catch(() => ({}));
+  const valueRanges = Array.isArray(batchJson?.valueRanges) ? batchJson.valueRanges : [];
+  return {
+    nccTabTitle: nccTitle,
+    emailTabTitle: emailTitle,
+    nccDichVuValues: Array.isArray(valueRanges[0]?.values) ? valueRanges[0].values : [],
+    emailNccValues: Array.isArray(valueRanges[1]?.values) ? valueRanges[1].values : []
+  };
+}
+
+async function handleServiceSuppliersTwoWaySync(env, saToken, actor, body, fetcher, corsHeaders, { forceDryRun = false } = {}) {
+  if (!canActorManageServiceSuppliersSync(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SERVICE_SUPPLIERS_SYNC_FORBIDDEN',
+        message: 'Chỉ Founder hoặc Phòng Sản phẩm có quyền BR mới được xem trước / đồng bộ 2 chiều NCC Dịch vụ (Sales bị chặn).'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dryRun = forceDryRun ? true : (body?.dryRun !== false);
+  const founderApproved = body?.founderApproved === true;
+
+  if (!dryRun) {
+    const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+    if (roBlock) return roBlock;
+    if (!founderApproved) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'FOUNDER_APPROVAL_REQUIRED',
+          dryRun: false,
+          founderApproved: false,
+          message: 'Chỉ cho phép ghi thật khi dryRun=false và founderApproved=true (đã duyệt cấp mã A/I bởi Founder/SP quyền BR).'
+        },
+        403,
+        corsHeaders
+      );
+    }
+  }
+
+  const requestedSheetId = sanitizeOpsText(body?.sheetId || body?.spreadsheetId || '', 200);
+  if (requestedSheetId) {
+    assertNotForbiddenTemplateSheet(requestedSheetId, env);
+    if (await isForbiddenTargetSheetId(requestedSheetId)) {
+      return jsonResponse({ ok: false, error: 'FORBIDDEN_PRICE_SHEET' }, 403, corsHeaders);
+    }
+    if (requestedSheetId !== SERVICE_SUPPLIER_MASTER_SHEET_ID) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'UNAUTHORIZED_SHEET_ID',
+          expectedSheetId: SERVICE_SUPPLIER_MASTER_SHEET_ID,
+          message: `Chỉ cho phép đồng bộ đúng File Nguồn hàng (${SERVICE_SUPPLIER_MASTER_SHEET_ID}).`
+        },
+        403,
+        corsHeaders
+      );
+    }
+  }
+  const sheetId = SERVICE_SUPPLIER_MASTER_SHEET_ID;
+  assertNotForbiddenTemplateSheet(sheetId, env);
+
+  const nowIso = String(body?.nowIso || new Date().toISOString());
+  const hasInlineNcc = Array.isArray(body?.nccDichVuValues);
+  const hasInlineEmail = Array.isArray(body?.emailNccValues);
+
+  let nccTabTitle = SERVICE_SUPPLIERS_TAB_SPEC.nccDichVu.title;
+  let emailTabTitle = SERVICE_SUPPLIERS_TAB_SPEC.emailNcc.title;
+  let nccDichVuValues = hasInlineNcc ? body.nccDichVuValues : [];
+  let emailNccValues = hasInlineEmail ? body.emailNccValues : [];
+
+  if (!hasInlineNcc && !hasInlineEmail) {
+    const fetched = await fetchServiceSuppliersTabsByGid(env, sheetId, saToken, fetcher);
+    nccTabTitle = fetched.nccTabTitle;
+    emailTabTitle = fetched.emailTabTitle;
+    nccDichVuValues = fetched.nccDichVuValues;
+    emailNccValues = fetched.emailNccValues;
+  }
+
+  const [supplierDocs, reqDoc] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, SERVICE_SUPPLIERS_SYNC_REQUESTS_DOC_ID, fetcher).catch(() => null)
+  ]);
+
+  const webSuppliers = (Array.isArray(supplierDocs) ? supplierDocs : []).map((d) => ({
+    supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+    ...(d?.data || {})
+  }));
+  const existingRequestsMap = (reqDoc?.data?.requests && typeof reqDoc.data.requests === 'object')
+    ? { ...reqDoc.data.requests }
+    : {};
+  const existingPendingList = Object.values(existingRequestsMap);
+
+  const plan = planServiceSuppliersTwoWaySync({
+    webSuppliers,
+    nccDichVuValues,
+    emailNccValues,
+    existingPendingRequests: existingPendingList,
+    nowIso
+  });
+
+  if (dryRun) {
+    let queuedCount = 0;
+    if (body?.recordPendingRequests === true && plan.servicePendingManualVerify.length > 0) {
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        const docName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, SERVICE_SUPPLIERS_SYNC_REQUESTS_DOC_ID);
+        const snap = await tx.batchGet([docName]);
+        const curReqs = snap.get(docName)?.data?.requests && typeof snap.get(docName).data.requests === 'object'
+          ? { ...snap.get(docName).data.requests }
+          : {};
+        for (const item of plan.servicePendingManualVerify) {
+          if (!curReqs[item.requestId]) {
+            curReqs[item.requestId] = {
+              ...item,
+              status: 'PENDING_MANUAL_VERIFY',
+              requestedBy: actor.email || '',
+              requestedAt: nowIso
+            };
+            queuedCount += 1;
+          }
+        }
+        tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, SERVICE_SUPPLIERS_SYNC_REQUESTS_DOC_ID, {
+          requests: curReqs,
+          updatedAt: nowIso,
+          updatedBy: actor.email || ''
+        });
+      }, { fetcher });
+    }
+
+    return jsonResponse({
+      ...plan,
+      dryRun: true,
+      founderApproved,
+      queuedCount,
+      appliedCount: 0,
+      emailUpdatedCount: 0,
+      writebackAppliedCount: 0
+    }, 200, corsHeaders);
+  }
+
+  // Live 2-way write (strictly dryRun === false && founderApproved === true)
+  const batchRequestId = cleanOpsDocId(body?.requestId || body?.clientRequestId || '', 100);
+  const approvedRequestIds = Array.isArray(body?.approvedRequestIds)
+    ? new Set(body.approvedRequestIds.map((x) => cleanOpsDocId(x || '', 96)).filter(Boolean))
+    : null;
+  const allowDuplicateCandidates = body?.allowDuplicateCandidates === true;
+
+  const candidatesToApprove = plan.servicePendingManualVerify.filter((item) => {
+    if (approvedRequestIds && !approvedRequestIds.has(item.requestId)) return false;
+    const alreadyApproved = existingRequestsMap[item.requestId]?.status === 'APPROVED';
+    if (!alreadyApproved && item.hasDuplicateCandidate && !allowDuplicateCandidates) return false;
+    return true;
+  });
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const idemKey = batchRequestId ? `svcsup_sync_${batchRequestId}` : '';
+    let idemClaim = { alreadyExists: false, record: null, commitClaim: () => {} };
+    if (idemKey) {
+      idemClaim = await checkAndClaimIdempotencyInTx(tx, env, idemKey, (snap) => ({
+        kind: 'sync_service_suppliers_two_way',
+        actorEmail: actor.email || '',
+        approvedCount: Number(snap?.approvedItems?.length || 0)
+      }));
+      if (idemClaim.alreadyExists) {
+        let prev = null;
+        try {
+          prev = JSON.parse(idemClaim.record?.responseSnapshotJson || 'null');
+        } catch {
+          prev = null;
+        }
+        return {
+          idempotentReplay: true,
+          approvedItems: Array.isArray(prev?.approvedItems) ? prev.approvedItems : [],
+          reusedExistingRequestCount: Array.isArray(prev?.approvedItems) ? prev.approvedItems.length : 0,
+          emailUpdatedItems: Array.isArray(prev?.emailUpdatedItems) ? prev.emailUpdatedItems : []
+        };
+      }
+    }
+
+    const reqDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, SERVICE_SUPPLIERS_SYNC_REQUESTS_DOC_ID);
+    const prefixesNeeded = Array.from(new Set(candidatesToApprove.map((it) => prefixForSupplierType(it.serviceType))));
+    const counterDocNames = prefixesNeeded.map((p) => fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterIdForPrefix(p)));
+    const emailTargetDocNames = plan.emailUpdatesToWeb.map((u) => fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, u.supplierCode));
+
+    const snapMap = await tx.batchGet([reqDocName, ...counterDocNames, ...emailTargetDocNames]);
+    const curReqs = snapMap.get(reqDocName)?.data?.requests && typeof snapMap.get(reqDocName).data.requests === 'object'
+      ? { ...snapMap.get(reqDocName).data.requests }
+      : {};
+
+    const seqByPrefix = {};
+    const mutatedPrefixes = new Set();
+    for (const p of prefixesNeeded) {
+      const cName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterIdForPrefix(p));
+      const cData = snapMap.get(cName)?.data || {};
+      seqByPrefix[p] = Math.max(0, Number(cData.currentSeq) || 0);
+    }
+
+    const existingCodesInWeb = new Set(webSuppliers.map((s) => s.supplierCode));
+    const approvedItems = [];
+    let reusedExistingRequestCount = 0;
+
+    for (const item of candidatesToApprove) {
+      const prevReq = curReqs[item.requestId];
+      if (prevReq && prevReq.status === 'APPROVED' && prevReq.supplierCode && prevReq.supplierId) {
+        reusedExistingRequestCount += 1;
+        approvedItems.push({
+          ...item,
+          supplierCode: prevReq.supplierCode,
+          supplierId: prevReq.supplierId,
+          reusedFromApprovedRequest: true
+        });
+        continue;
+      }
+
+      const prefix = prefixForSupplierType(item.serviceType);
+      let nextSeq = (seqByPrefix[prefix] || 0) + 1;
+      let allocatedCode = formatSupplierCodeByType(item.serviceType, nextSeq);
+      while (existingCodesInWeb.has(allocatedCode)) {
+        nextSeq += 1;
+        allocatedCode = formatSupplierCodeByType(item.serviceType, nextSeq);
+      }
+      seqByPrefix[prefix] = nextSeq;
+      mutatedPrefixes.add(prefix);
+      existingCodesInWeb.add(allocatedCode);
+
+      const immutableId = buildImmutableServiceSupplierId(allocatedCode, item.supplierName, item.serviceType);
+      const shortCode = formatShortSupplierCodeV6826(item.serviceType, nextSeq);
+
+      const newSupDoc = {
+        supplierCode: allocatedCode,
+        shortSupplierCode: shortCode,
+        legacyCodes: [shortCode].filter((c) => c !== allocatedCode),
+        facilityId: immutableId,
+        supplierId: immutableId,
+        facilityLinkStatus: 'linked',
+        name: item.supplierName,
+        serviceType: item.serviceType,
+        productScope: item.productScope,
+        fundMode: item.fundMode,
+        reconcileLink: item.reconcileLink,
+        notes: item.businessNote,
+        isServiceTicketSupplier: true,
+        excludeFromKsToanQuoc: true,
+        noPriceNeeded: true,
+        bookingEmail: '',
+        bookingCcEmails: [],
+        emailVerified: false,
+        emailVerifiedStatus: 'Chưa có email',
+        fundGroups: [],
+        hasCommit: false,
+        hasVoucher: false,
+        hasTopAccount: false,
+        hasQuyOm: false,
+        hasCommitVoucher: false,
+        source: 'service_suppliers_sync',
+        approvedRequestId: item.requestId,
+        isAliasRedirect: false,
+        active: true,
+        createdBy: actor.email || '',
+        createdAt: nowIso,
+        updatedBy: actor.email || '',
+        updatedAt: nowIso
+      };
+
+      tx.set(OPS_COLLECTIONS.SUPPLIERS, allocatedCode, newSupDoc);
+      tx.set(OPS_COLLECTIONS.FACILITIES, immutableId, {
+        facilityId: immutableId,
+        supplierCode: allocatedCode,
+        facilityName: item.supplierName,
+        serviceType: item.serviceType,
+        isServiceTicketSupplier: true,
+        excludeFromKsToanQuoc: true,
+        active: true,
+        createdBy: actor.email || '',
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+
+      curReqs[item.requestId] = {
+        ...item,
+        status: 'APPROVED',
+        supplierCode: allocatedCode,
+        supplierId: immutableId,
+        approvedBy: actor.email || '',
+        approvedAt: nowIso
+      };
+
+      approvedItems.push({
+        ...item,
+        supplierCode: allocatedCode,
+        supplierId: immutableId,
+        reusedFromApprovedRequest: false
+      });
+    }
+
+    for (const p of mutatedPrefixes) {
+      const cId = counterIdForPrefix(p);
+      tx.set(OPS_COLLECTIONS.COUNTERS, cId, {
+        counterId: cId,
+        dataEnv: 'global',
+        prefix: p,
+        startNumber: 1,
+        currentSeq: seqByPrefix[p],
+        updatedAt: nowIso
+      });
+    }
+
+    if (candidatesToApprove.length > 0) {
+      tx.set(OPS_COLLECTIONS.SYSTEM_CONFIG, SERVICE_SUPPLIERS_SYNC_REQUESTS_DOC_ID, {
+        requests: curReqs,
+        updatedAt: nowIso,
+        updatedBy: actor.email || ''
+      });
+    }
+
+    // Apply verified Email updates (ONLY when I & A matched, email valid, G === 'Đã xác minh')
+    const emailUpdatedItems = [];
+    for (const upd of plan.emailUpdatesToWeb) {
+      const dName = fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, upd.supplierCode);
+      const existing = snapMap.get(dName);
+      if (!existing?.exists || !existing.data) continue;
+      const cur = existing.data;
+      tx.set(OPS_COLLECTIONS.SUPPLIERS, upd.supplierCode, {
+        ...cur,
+        bookingEmail: upd.bookingEmail,
+        bookingCcEmails: upd.bookingCcEmails,
+        emailVerified: true,
+        emailVerifiedStatus: 'Đã xác minh',
+        emailStatus: 'Đã xác minh',
+        emailVerifiedBy: actor.email || 'sheet_email_sync',
+        emailVerifiedAt: nowIso,
+        updatedBy: actor.email || '',
+        updatedAt: nowIso
+      });
+      emailUpdatedItems.push(upd);
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'sync_service_suppliers_two_way',
+      entityType: 'service_suppliers_sync',
+      entityId: sheetId,
+      dataEnv: 'shared',
+      detail: {
+        sheetId,
+        approvedCount: approvedItems.length,
+        reusedExistingRequestCount,
+        emailUpdatedCount: emailUpdatedItems.length,
+        excludeFromKsToanQuoc: true
+      }
+    });
+
+    const outSnap = { idempotentReplay: false, approvedItems, reusedExistingRequestCount, emailUpdatedItems };
+    if (idemKey) {
+      idemClaim.commitClaim(outSnap);
+    }
+    return outSnap;
+  }, { fetcher });
+
+  const writebackPlan = buildServiceSuppliersSheetWriteback(txResult.approvedItems, {
+    nccTabTitle,
+    emailTabTitle
+  });
+
+  let writebackAppliedCount = 0;
+  if (!txResult.idempotentReplay && writebackPlan.data.length > 0 && body?.skipSheetWriteback !== true) {
+    const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: false });
+    const wbRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          valueInputOption: writebackPlan.valueInputOption,
+          data: writebackPlan.data
+        })
+      }
+    );
+    if (!wbRes || !wbRes.ok) {
+      const statusNum = wbRes?.status || 502;
+      const detail = wbRes ? await wbRes.text().catch(() => '') : 'NO_RESPONSE';
+      return jsonResponse(
+        {
+          ok: false,
+          error: statusNum === 403 || statusNum === 404 ? 'SHEET_PERMISSION_REQUIRED' : 'SHEETS_WRITEBACK_FAILED',
+          upstreamStatus: statusNum,
+          approvedItems: txResult.approvedItems,
+          detail: detail.slice(0, 240)
+        },
+        statusNum === 403 || statusNum === 404 ? statusNum : 502,
+        corsHeaders
+      );
+    }
+    writebackAppliedCount = writebackPlan.data.length;
+  }
+
+  return jsonResponse({
+    ...plan,
+    dryRun: false,
+    founderApproved: true,
+    idempotentReplay: txResult.idempotentReplay,
+    approvedCount: txResult.approvedItems.length,
+    reusedExistingRequestCount: txResult.reusedExistingRequestCount,
+    approvedItems: txResult.approvedItems,
+    emailUpdatedCount: txResult.emailUpdatedItems.length,
+    emailUpdatedItems: txResult.emailUpdatedItems,
+    writebackPlan,
+    writebackAppliedCount
+  }, 200, corsHeaders);
+}
+
+async function handleGetPricingEmailAudit(env, saToken, actor, body, fetcher, corsHeaders) {
+  const allDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.SUPPLIERS,
+    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+    fetcher
+  );
+  const suppliers = (Array.isArray(allDocs) ? allDocs : []).map((d) => ({
+    supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+    ...(d?.data || {})
+  }));
+
+  const audit = computeSupplierPricingEmailAudit({
+    suppliers,
+    catalogByFacilityId: body?.catalogByFacilityId || null,
+    catalogHotels: body?.catalogHotels || null,
+    ctvCatalogCount: body?.ctvCatalogCount ?? null,
+    pendingNewServiceSuppliersCount: body?.pendingNewServiceSuppliersCount ?? CANONICAL_7_TICKET_SUPPLIERS.length,
+    nowIso: body?.nowIso || new Date().toISOString()
+  });
+
+  return jsonResponse(audit, 200, corsHeaders);
+}
+
+function buildTingeeSummaryWithUiAliases(sum = {}) {
+  return {
+    ...sum,
+    reconciledPaidVnd: sum.reconciledSpendVnd ?? null,
+    totalGrantedCount: sum.totalQuotaGranted ?? null,
+    usedCount: sum.totalQuotaUsed ?? null,
+    activeRemainingCount: sum.remainingValidQuota ?? null
+  };
+}
+
+async function handleGetTingeeTopupLedger(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const access = getTingeeTopupAccess(actor);
+  if (!access.canRead) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'TINGEE_TOPUP_FORBIDDEN',
+        message: 'Chỉ Founder, KT Tổng hợp (NV005) và KT Thanh toán (xem có phạm vi) được xem sổ Top-up Tingee.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const todayICT = sanitizeOpsText(body?.todayICT || '', 16) || new Date(nowMs).toISOString().slice(0, 10);
+
+  let topupEntries = [];
+  if (Array.isArray(body?.topupBlockRows)) {
+    topupEntries = parseTingeeTopupBlockRows(body.topupBlockRows);
+  } else if (Array.isArray(body?.entries)) {
+    topupEntries = body.entries;
+  } else {
+    const ledgerDocs = await fsDrainCollection(
+      env,
+      saToken,
+      OPS_COLLECTIONS.FUND_LEDGERS,
+      { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+      fetcher
+    ).catch(() => []);
+    for (const d of (Array.isArray(ledgerDocs) ? ledgerDocs : [])) {
+      const rec = d?.data || {};
+      if (String(rec.recordKind || '').toLowerCase() !== TINGEE_TOPUP_RECORD_KIND) continue;
+      const docEnv = rec.dataEnv ? (rec.dataEnv === 'live' ? 'live' : 'pilot') : dataEnv;
+      if (docEnv !== dataEnv) continue;
+      topupEntries.push({ entryId: d.id, ...rec });
+    }
+  }
+
+  let qrTransactions = Array.isArray(body?.qrTransactions) ? body.qrTransactions : [];
+  if (!Array.isArray(body?.qrTransactions)) {
+    const qrDocs = await fsDrainCollection(
+      env,
+      saToken,
+      OPS_COLLECTIONS.QR_WEBHOOK_EVENTS,
+      { pageSize: 100, maxDocs: 200, maxPages: 2 },
+      fetcher
+    ).catch(() => []);
+    qrTransactions = (Array.isArray(qrDocs) ? qrDocs : []).map((d) => ({ id: d.id, ...(d.data || {}) }));
+  }
+
+  const rawSummary = computeTingeeTopupSummary(topupEntries, { todayICT, nowMs });
+  const summary = buildTingeeSummaryWithUiAliases(rawSummary);
+  const hasData = Boolean(
+    topupEntries.length > 0
+    || qrTransactions.length > 0
+    || summary.reconciledSpendVnd !== null
+    || summary.totalQuotaGranted !== null
+  );
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    access,
+    hasData,
+    summary,
+    topupItems: topupEntries,
+    entries: topupEntries,
+    qrTransactions,
+    blockIsolation: {
+      qrBlock: 'A:O',
+      topupBlock: 'Q:AE',
+      mixed: false
+    },
+    sheetMeta: {
+      sheetId: TINGEE_RECONCILE_SHEET_ID,
+      tabName: TINGEE_RECONCILE_TAB_NAME,
+      gid: TINGEE_RECONCILE_GID,
+      qrRange: `'${TINGEE_RECONCILE_TAB_NAME}'!A2:O`,
+      topupRange: `'${TINGEE_RECONCILE_TAB_NAME}'!Q7:AE`
+    }
+  }, 200, corsHeaders);
+}
+
+async function handleReconcileTingeeTopupSheet(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  if (!canManageTingeeTopup(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'TINGEE_TOPUP_FORBIDDEN',
+        message: 'Chỉ Founder hoặc Kế toán Tổng hợp (NV005) mới được đối soát sổ Top-up Tingee.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const todayICT = sanitizeOpsText(body?.todayICT || '', 16) || new Date(nowMs).toISOString().slice(0, 10);
+  const topupRange = `'${TINGEE_RECONCILE_TAB_NAME}'!${TINGEE_TOPUP_BLOCK.dataRangeA1}`;
+
+  let rawBlockRows = Array.isArray(body?.topupBlockRows) ? body.topupBlockRows : null;
+  if (!rawBlockRows) {
+    const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: true });
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(TINGEE_RECONCILE_SHEET_ID)}/values/${encodeURIComponent(topupRange)}?valueRenderOption=UNFORMATTED_VALUE`;
+    const res = await fetcher(url, { method: 'GET', headers: { Authorization: `Bearer ${token}` } });
+    if (!res) {
+      return jsonResponse({ ok: false, error: 'SHEETS_READ_FAILED', message: 'Không nhận được phản hồi từ Google Sheets API.' }, 502, corsHeaders);
+    }
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      return jsonResponse(
+        {
+          ok: false,
+          failClosed: true,
+          error: 'SHEET_PERMISSION_REQUIRED',
+          httpStatus: res.status,
+          sheetId: TINGEE_RECONCILE_SHEET_ID,
+          gid: TINGEE_RECONCILE_GID,
+          tabName: TINGEE_RECONCILE_TAB_NAME,
+          message: `Chưa có quyền đọc khối Q7:AE tab ${TINGEE_RECONCILE_TAB_NAME} (HTTP ${res.status}).`
+        },
+        res.status,
+        corsHeaders
+      );
+    }
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      return jsonResponse({ ok: false, error: 'SHEETS_READ_FAILED', upstreamStatus: res.status, detail: detail.slice(0, 240) }, 502, corsHeaders);
+    }
+    const json = await res.json().catch(() => ({}));
+    rawBlockRows = Array.isArray(json?.values) ? json.values : [];
+  }
+
+  const parsedEntries = parseTingeeTopupBlockRows(rawBlockRows, { startRow: TINGEE_TOPUP_BLOCK.dataStartRow });
+  const nextEmptyTopupRow = findNextEmptyTingeeTopupRow(rawBlockRows);
+
+  let bankDebitRows = Array.isArray(body?.bankDebitRows) ? body.bankDebitRows : null;
+  if (!bankDebitRows) {
+    const bankDocs = await fsDrainCollection(
+      env,
+      saToken,
+      OPS_COLLECTIONS.BANK_TRANSACTIONS,
+      { pageSize: 250, maxDocs: 1000, maxPages: 4 },
+      fetcher
+    ).catch(() => []);
+    bankDebitRows = (Array.isArray(bankDocs) ? bankDocs : []).map((d) => ({ id: d.id, ...(d.data || {}) }));
+  }
+
+  const matchResults = [];
+  let matchedCount = 0;
+  let unmatchedCount = 0;
+  let duplicateCount = 0;
+  const seenEntries = [];
+
+  for (const entry of parsedEntries) {
+    const dupCheck = checkTingeeTopupDuplicate(seenEntries, entry);
+    if (dupCheck.isDuplicate) {
+      duplicateCount += 1;
+      matchResults.push({
+        rowIndex: entry.rowIndex,
+        packageCode: entry.packageCode,
+        bankStatementRowId: entry.bankStatementRowId,
+        matched: false,
+        isDuplicate: true,
+        code: dupCheck.code,
+        message: dupCheck.message
+      });
+      continue;
+    }
+    seenEntries.push(entry);
+    const m = matchTingeeTopupPayment({ entry, bankDebitRows });
+    if (m.matched) matchedCount += 1;
+    else unmatchedCount += 1;
+    matchResults.push({
+      rowIndex: entry.rowIndex,
+      packageCode: entry.packageCode,
+      bankStatementRowId: entry.bankStatementRowId,
+      matched: m.matched,
+      isDuplicate: false,
+      code: m.code,
+      amountMismatch: Boolean(m.amountMismatch),
+      amountDiffVnd: m.amountDiffVnd ?? null,
+      message: m.message || ''
+    });
+  }
+
+  const rawSummary = computeTingeeTopupSummary(parsedEntries, { todayICT, nowMs });
+  const summary = buildTingeeSummaryWithUiAliases(rawSummary);
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    sheetId: TINGEE_RECONCILE_SHEET_ID,
+    tabName: TINGEE_RECONCILE_TAB_NAME,
+    gid: TINGEE_RECONCILE_GID,
+    readRange: topupRange,
+    touchesQrBlockAO: false,
+    blockIsolation: { qrBlock: 'A:O', topupBlock: 'Q:AE', mixed: false },
+    nextEmptyTopupRow,
+    totalParsed: parsedEntries.length,
+    matchedCount,
+    unmatchedCount,
+    duplicateCount,
+    summary,
+    topupItems: parsedEntries,
+    entries: parsedEntries,
+    matchResults,
+    mismatchWarnings: rawSummary.mismatchWarnings,
+    message: `Đã đối soát khối Q:AE sổ Top-up Tingee: ${matchedCount} khớp sao kê Nợ, ${unmatchedCount} chưa khớp, ${duplicateCount} trùng (S+W).`
+  }, 200, corsHeaders);
+}
+
+async function handleUpsertTingeeTopupEntry(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canManageTingeeTopup(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'TINGEE_TOPUP_FORBIDDEN',
+        message: 'Chỉ Founder hoặc Kế toán Tổng hợp (NV005) mới được thêm/cập nhật khoản Top-up Tingee.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const entry = (body?.entry && typeof body.entry === 'object') ? body.entry : body;
+  assertNoApiSecretInSheetData(entry);
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const nowIso = new Date(nowMs).toISOString();
+  const clientRequestId = cleanOpsDocId(body?.clientRequestId || entry?.clientRequestId || '', 100);
+
+  const ledgerDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.FUND_LEDGERS,
+    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+    fetcher
+  ).catch(() => []);
+
+  const existingEntries = [];
+  for (const d of (Array.isArray(ledgerDocs) ? ledgerDocs : [])) {
+    const rec = d?.data || {};
+    if (String(rec.recordKind || '').toLowerCase() !== TINGEE_TOPUP_RECORD_KIND) continue;
+    const docEnv = rec.dataEnv ? (rec.dataEnv === 'live' ? 'live' : 'pilot') : dataEnv;
+    if (docEnv !== dataEnv) continue;
+    existingEntries.push({ entryId: d.id, ...rec });
+  }
+
+  const requestedEntryId = cleanOpsDocId(entry?.entryId || '', 96);
+  const otherEntries = requestedEntryId
+    ? existingEntries.filter((e) => e.entryId !== requestedEntryId)
+    : existingEntries;
+  const dupCheck = checkTingeeTopupDuplicate(otherEntries, entry);
+  if (dupCheck.isDuplicate) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: dupCheck.code,
+        dedupKey: dupCheck.dedupKey,
+        message: dupCheck.message
+      },
+      409,
+      corsHeaders
+    );
+  }
+
+  const existingTopupRows = Array.isArray(body?.existingTopupBlockRows) ? body.existingTopupBlockRows : [];
+  const targetRow = Number.isInteger(Number(entry?.rowIndex)) && Number(entry.rowIndex) >= TINGEE_TOPUP_BLOCK.dataStartRow
+    ? Number(entry.rowIndex)
+    : (existingTopupRows.length > 0
+      ? findNextEmptyTingeeTopupRow(existingTopupRows)
+      : Math.max(TINGEE_TOPUP_BLOCK.dataStartRow, existingEntries.reduce((mx, e) => Math.max(mx, Number(e.rowIndex) || 0), TINGEE_TOPUP_BLOCK.dataStartRow - 1) + 1));
+
+  const sheetUpdate = buildTingeeTopupRowUpdateRange(targetRow, entry);
+  const dedupKey = buildTingeeTopupDedupKey(entry.packageCode || entry.tingeeCode || '', entry.bankStatementRowId || entry.statementRowId || '');
+  const entryId = requestedEntryId || cleanOpsDocId(
+    `tingee_topup__${dataEnv}__${dedupKey || clientRequestId || `r${targetRow}_${nowMs}`}`,
+    120
+  );
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const idemKey = clientRequestId ? `tingee_topup_upsert_${dataEnv}_${clientRequestId}` : '';
+    let idemClaim = { alreadyExists: false, record: null, commitClaim: () => {} };
+    if (idemKey) {
+      idemClaim = await checkAndClaimIdempotencyInTx(tx, env, idemKey, (snap) => ({
+        kind: 'upsert_tingee_topup_entry',
+        entryId: snap?.entryId || entryId
+      }));
+      if (idemClaim.alreadyExists) {
+        let prev = null;
+        try {
+          prev = JSON.parse(idemClaim.record?.responseSnapshotJson || 'null');
+        } catch {
+          prev = null;
+        }
+        return { idempotentReplay: true, record: prev || { entryId } };
+      }
+    }
+
+    const record = {
+      entryId,
+      ledgerEntryId: entryId,
+      recordKind: TINGEE_TOPUP_RECORD_KIND,
+      dataEnv,
+      rowIndex: targetRow,
+      voucherDate: sheetUpdate.values[0][0],
+      entryType: sheetUpdate.values[0][1],
+      packageCode: sheetUpdate.values[0][2],
+      invoiceAmountVnd: sheetUpdate.values[0][3] === '' ? null : Number(sheetUpdate.values[0][3]),
+      actualPaidVnd: sheetUpdate.values[0][4] === '' ? null : Number(sheetUpdate.values[0][4]),
+      fundingSource: sheetUpdate.values[0][5],
+      bankStatementRowId: sheetUpdate.values[0][6],
+      pcVoucherNo: sheetUpdate.values[0][7],
+      quotaGranted: sheetUpdate.values[0][8] === '' ? null : Number(sheetUpdate.values[0][8]),
+      quotaUsed: sheetUpdate.values[0][9] === '' ? null : Number(sheetUpdate.values[0][9]),
+      expiryDate: sheetUpdate.values[0][11],
+      reconcileStatus: sheetUpdate.values[0][12],
+      invoiceRef: sheetUpdate.values[0][13],
+      note: sheetUpdate.values[0][14],
+      dedupKey,
+      status: 'active',
+      touchesQrBlockAO: false,
+      affectsQrPoints: false,
+      affectsOrderReceiptPt: false,
+      updatedBy: actor.email || '',
+      updatedAt: nowIso,
+      createdBy: actor.email || '',
+      createdAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.FUND_LEDGERS, entryId, record);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'upsert_tingee_topup_entry',
+      entityType: 'tingee_topup',
+      entityId: entryId,
+      dataEnv,
+      detail: {
+        entryId,
+        rowIndex: targetRow,
+        packageCode: record.packageCode,
+        bankStatementRowId: record.bankStatementRowId,
+        shortRange: sheetUpdate.shortRange
+      }
+    });
+
+    if (idemKey) {
+      idemClaim.commitClaim(record);
+    }
+    return { idempotentReplay: false, record };
+  }, { fetcher });
+
+  let sheetWriteApplied = false;
+  if (!txRes.idempotentReplay && body?.writeToSheet === true) {
+    const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: false });
+    const wbRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(TINGEE_RECONCILE_SHEET_ID)}/values:batchUpdate`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(sheetUpdate.batchUpdatePayload)
+      }
+    );
+    if (!wbRes || !wbRes.ok) {
+      const statusNum = wbRes?.status || 502;
+      return jsonResponse(
+        {
+          ok: false,
+          error: statusNum === 403 || statusNum === 404 ? 'SHEET_PERMISSION_REQUIRED' : 'SHEETS_WRITEBACK_FAILED',
+          upstreamStatus: statusNum,
+          entry: txRes.record
+        },
+        statusNum === 403 || statusNum === 404 ? statusNum : 502,
+        corsHeaders
+      );
+    }
+    sheetWriteApplied = true;
+  }
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    idempotentReplay: txRes.idempotentReplay,
+    entry: txRes.record,
+    sheetUpdate: {
+      range: sheetUpdate.range,
+      shortRange: sheetUpdate.shortRange,
+      rowIndex: sheetUpdate.rowIndex,
+      aaFormula: sheetUpdate.aaFormula,
+      touchesQrBlockAO: false,
+      written: sheetWriteApplied
+    }
+  }, txRes.idempotentReplay ? 200 : 201, corsHeaders);
+}
+
+async function handlePreviewSupplierCreditsOpeningSheet(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const subroleBlock = assertAccountingSubroleAllowed(
+    actor,
+    [ACCOUNTING_SUBROLES.GENERAL, ACCOUNTING_SUBROLES.PAYMENT],
+    corsHeaders
+  );
+  if (subroleBlock) return subroleBlock;
+  if (!canReadSupplierCredits(actor)) {
+    return supplierCreditForbiddenResponse(
+      corsHeaders,
+      'SUPPLIER_CREDIT_FORBIDDEN',
+      'Chỉ Founder, KT Tổng hợp (NV005) và KT Thanh toán (NV007) mới được xem trước nguồn Số dư đầu kỳ Cấn trừ NCC.'
+    );
+  }
+
+  const requestedSheetId = sanitizeOpsText(body?.sheetId || body?.spreadsheetId || '', 200);
+  if (requestedSheetId) {
+    assertNotForbiddenTemplateSheet(requestedSheetId, env);
+    if (await isForbiddenTargetSheetId(requestedSheetId)) {
+      return jsonResponse({ ok: false, error: 'FORBIDDEN_PRICE_SHEET' }, 403, corsHeaders);
+    }
+    if (requestedSheetId !== CREDIT_OFFSET_OPENING_SHEET_ID) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'UNAUTHORIZED_SHEET_ID',
+          expectedSheetId: CREDIT_OFFSET_OPENING_SHEET_ID,
+          message: `Chỉ cho phép đọc đúng nguồn Số dư đầu kỳ Cấn trừ NCC (${CREDIT_OFFSET_OPENING_SHEET_ID}).`
+        },
+        403,
+        corsHeaders
+      );
+    }
+  }
+
+  const sheetId = CREDIT_OFFSET_OPENING_SHEET_ID;
+  assertNotForbiddenTemplateSheet(sheetId, env);
+  const todayICT = sanitizeOpsText(body?.todayICT || '', 16) || new Date(nowMs).toISOString().slice(0, 10);
+  const saEmail = sanitizeOpsText(env?.FB_SA_CLIENT_EMAIL || '', 160);
+
+  let rawRows = Array.isArray(body?.rows) ? body.rows : null;
+  if (!rawRows) {
+    const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: true });
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(CREDIT_OFFSET_OPENING_RANGE_A1)}?valueRenderOption=UNFORMATTED_VALUE`;
+    const res = await fetcher(url, { method: 'GET', headers: { Authorization: `Bearer ${token}` } });
+    if (!res) {
+      const failErr = buildCreditOpeningSheetFailClosedError(502, {
+        sheetId,
+        gid: CREDIT_OFFSET_OPENING_GID,
+        serviceAccountEmail: saEmail,
+        detail: 'Không nhận được phản hồi từ Google Sheets API.'
+      });
+      return jsonResponse(failErr, 502, corsHeaders);
+    }
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      const detail = await res.text().catch(() => '');
+      const failErr = buildCreditOpeningSheetFailClosedError(res.status, {
+        sheetId,
+        gid: CREDIT_OFFSET_OPENING_GID,
+        serviceAccountEmail: saEmail,
+        detail
+      });
+      return jsonResponse(failErr, res.status, corsHeaders);
+    }
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      const failErr = buildCreditOpeningSheetFailClosedError(res.status, {
+        sheetId,
+        gid: CREDIT_OFFSET_OPENING_GID,
+        serviceAccountEmail: saEmail,
+        detail
+      });
+      return jsonResponse(failErr, 502, corsHeaders);
+    }
+    const json = await res.json().catch(() => ({}));
+    rawRows = Array.isArray(json?.values) ? json.values : [];
+  }
+
+  const parsed = parseSupplierCreditOpeningRows(rawRows, { todayICT });
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const ledgerDocs = await fsDrainCollection(
+    env,
+    saToken,
+    OPS_COLLECTIONS.FUND_LEDGERS,
+    { pageSize: 250, maxDocs: 2000, maxPages: 12 },
+    fetcher
+  ).catch(() => []);
+
+  const existingKeys = new Set();
+  for (const d of (Array.isArray(ledgerDocs) ? ledgerDocs : [])) {
+    const rec = d?.data || {};
+    if (String(rec.recordKind || '').toLowerCase() !== SUPPLIER_CREDIT_RECORD_KIND) continue;
+    const docEnv = rec.dataEnv ? (rec.dataEnv === 'live' ? 'live' : 'pilot') : dataEnv;
+    if (docEnv !== dataEnv) continue;
+    if (rec.supplierCode && rec.openingVnd !== undefined) {
+      existingKeys.add(`${String(rec.supplierCode).toUpperCase()}__${Number(rec.openingVnd)}`);
+    }
+    if (rec.creditCode) existingKeys.add(String(rec.creditCode).toUpperCase());
+  }
+
+  let matchedCount = 0;
+  let toCreateCount = 0;
+  for (const row of parsed.eligibleRows) {
+    const key1 = `${row.supplierCode}__${row.openingBalance2027Vnd}`;
+    if ((row.webCreditCode && existingKeys.has(row.webCreditCode)) || existingKeys.has(key1)) {
+      matchedCount += 1;
+    } else {
+      toCreateCount += 1;
+    }
+  }
+
+  return jsonResponse({
+    ...parsed,
+    dryRun: true,
+    dataEnv,
+    totalParsed: parsed.summary.totalRead,
+    rowCount: parsed.eligibleRows.length,
+    matchedCount,
+    toCreateCount,
+    generatesBankTransaction: false,
+    preserveExistingData: true
+  }, 200, corsHeaders);
+}
+
+/**
+ * Pure parser for read-only `_WEB_OPENING_2027` (gid=2027010100) snapshot rows.
+ * Locks `CHỜ CHỐT` / blank opening values strictly as `openingStatus: 'CHO_CHOT', openingValue: null`
+ * (NEVER coerced to 0!).
+ */
+export function parseCommit2027OpeningRows(rawRows = [], opts = {}) {
+  const rows = Array.isArray(rawRows) ? rawRows : [];
+  if (rows.length === 0) {
+    return {
+      ok: true,
+      tabName: COMMIT_2027_OPENING_TAB_NAME,
+      gid: COMMIT_2027_OPENING_GID,
+      rows: [],
+      summary: { totalRows: 0, confirmedCount: 0, choChotLockedCount: 0 }
+    };
+  }
+
+  const isHeaderLike = (r) => {
+    if (!Array.isArray(r)) return false;
+    const joined = r.map((c) => foldVi(c)).join(' | ');
+    return (
+      (joined.includes('ma hd') || joined.includes('contract') || joined.includes('ma ncc') || joined.includes('supplier'))
+      && (joined.includes('dau ky') || joined.includes('opening') || joined.includes('trang thai') || joined.includes('don vi') || joined.includes('dvt'))
+    );
+  };
+
+  let headerIdx = -1;
+  for (let i = 0; i < Math.min(rows.length, 6); i += 1) {
+    if (isHeaderLike(rows[i])) {
+      headerIdx = i;
+      break;
+    }
+  }
+  const headers = headerIdx >= 0 ? rows[headerIdx].map((v) => foldVi(v)) : [];
+  const dataStartIdx = headerIdx >= 0 ? headerIdx + 1 : 0;
+
+  const findCol = (preds, fallback) => {
+    for (let i = 0; i < headers.length; i += 1) {
+      if (preds.some((fn) => fn(headers[i]))) return i;
+    }
+    return fallback;
+  };
+
+  const colMap = {
+    contractFundId: findCol([(h) => h.includes('ma hd') || h.includes('contract') || h.includes('fundid') || h.includes('ma quy')], 0),
+    supplierCode: findCol([(h) => h.includes('ma ncc') || h.includes('suppliercode') || h.includes('ma web')], 1),
+    supplierName: findCol([(h) => h.includes('ten ncc') || h.includes('ten co so') || h.includes('suppliername') || h.includes('nha cung cap')], 2),
+    category: findCol([(h) => h.includes('nhom') || h.includes('loai') || h.includes('category')], 3),
+    unit: findCol([(h) => h === 'dvt' || h.includes('don vi') || h.includes('unit')], 4),
+    target2027: findCol([(h) => h.includes('muc tieu') || h.includes('target') || h.includes('chi tieu')], 5),
+    openingValue: findCol([(h) => h.includes('dau ky') || h.includes('opening') || h.includes('da chay')], 6),
+    openingStatus: findCol([(h) => h.includes('trang thai') || h.includes('status')], 7),
+    asOfDate: findCol([(h) => h.includes('ngay chot') || h.includes('asof') || h.includes('moc ngay')], 8),
+    note: findCol([(h) => h.includes('ghi chu') || h.includes('note')], 9)
+  };
+
+  const parseStrictOpeningNum = (val) => {
+    if (val === null || val === undefined || val === '') return { isChoChot: true, num: null };
+    if (typeof val === 'number') return Number.isFinite(val) ? { isChoChot: false, num: Math.round(val * 100) / 100 } : { isChoChot: true, num: null };
+    const f = foldVi(val);
+    if (!f || f === '-' || f === '—' || f.includes('cho chot') || f.includes('chua chot') || f === 'pending' || f === 'n/a') {
+      return { isChoChot: true, num: null };
+    }
+    const cleaned = String(val).trim().replace(/[đĐvndVND\s]/g, '');
+    const normalized = /^\d{1,3}(\.\d{3})+$/.test(cleaned)
+      ? cleaned.replace(/\./g, '')
+      : (/^\d{1,3}(,\d{3})+$/.test(cleaned) ? cleaned.replace(/,/g, '') : cleaned.replace(/,/g, '.'));
+    const n = Number(normalized);
+    if (!Number.isFinite(n)) return { isChoChot: true, num: null };
+    return { isChoChot: false, num: Math.round(n * 100) / 100 };
+  };
+
+  const parsed = [];
+  let confirmedCount = 0;
+  let choChotLockedCount = 0;
+
+  for (let i = dataStartIdx; i < rows.length; i += 1) {
+    const raw = rows[i];
+    if (!raw) continue;
+    let rec;
+    if (Array.isArray(raw)) {
+      const contractFundId = cleanOpsDocId(String(raw[colMap.contractFundId] ?? '').trim().toUpperCase(), 64).toUpperCase();
+      const supplierCode = cleanOpsDocId(String(raw[colMap.supplierCode] ?? '').trim().toUpperCase(), 40).toUpperCase();
+      const supplierName = sanitizeOpsText(raw[colMap.supplierName] ?? '', 160);
+      if (!contractFundId && !supplierCode && !supplierName) continue;
+      const category = sanitizeOpsText(raw[colMap.category] ?? 'Commit', 60) || 'Commit';
+      const unit = sanitizeOpsText(raw[colMap.unit] ?? 'Đêm', 32) || 'Đêm';
+      const targetParsed = parseStrictOpeningNum(raw[colMap.target2027]);
+      const openParsed = parseStrictOpeningNum(raw[colMap.openingValue]);
+      const rawStatus = sanitizeOpsText(raw[colMap.openingStatus] ?? '', 80);
+      const statusFold = foldVi(rawStatus);
+      const isChoChot = openParsed.isChoChot || statusFold.includes('cho chot') || statusFold.includes('chua chot') || statusFold === 'pending';
+      rec = {
+        rowNumber: i + 1,
+        contractFundId: contractFundId || supplierCode,
+        supplierCode,
+        supplierName: supplierName || supplierCode || contractFundId,
+        category,
+        unit,
+        target2027: targetParsed.isChoChot ? null : targetParsed.num,
+        openingValue: isChoChot ? null : openParsed.num,
+        openingStatus: isChoChot ? 'CHO_CHOT' : 'CONFIRMED',
+        openingStatusLabel: isChoChot ? 'CHỜ CHỐT' : 'Đã chốt',
+        isPendingClose: isChoChot,
+        lockedZeroCoercion: isChoChot,
+        asOfDate: normalizeIsoDate(raw[colMap.asOfDate]) || sanitizeOpsText(raw[colMap.asOfDate] ?? '', 32),
+        note: sanitizeOpsText(raw[colMap.note] ?? '', 300)
+      };
+    } else if (typeof raw === 'object') {
+      const contractFundId = cleanOpsDocId(String(raw.contractFundId || raw.supplierCode || '').trim().toUpperCase(), 64).toUpperCase();
+      const supplierCode = cleanOpsDocId(String(raw.supplierCode || '').trim().toUpperCase(), 40).toUpperCase();
+      const supplierName = sanitizeOpsText(raw.supplierName || raw.name || '', 160);
+      if (!contractFundId && !supplierCode && !supplierName) continue;
+      const targetParsed = parseStrictOpeningNum(raw.target2027);
+      const openParsed = parseStrictOpeningNum(raw.openingValue);
+      const statusFold = foldVi(raw.openingStatus || '');
+      const isChoChot = raw.isPendingClose === true || openParsed.isChoChot || statusFold.includes('cho chot') || statusFold.includes('chua chot') || statusFold === 'pending';
+      rec = {
+        rowNumber: Number(raw.rowNumber) || (i + 1),
+        contractFundId: contractFundId || supplierCode,
+        supplierCode,
+        supplierName: supplierName || supplierCode || contractFundId,
+        category: sanitizeOpsText(raw.category || 'Commit', 60) || 'Commit',
+        unit: sanitizeOpsText(raw.unit || 'Đêm', 32) || 'Đêm',
+        target2027: targetParsed.isChoChot ? null : targetParsed.num,
+        openingValue: isChoChot ? null : openParsed.num,
+        openingStatus: isChoChot ? 'CHO_CHOT' : 'CONFIRMED',
+        openingStatusLabel: isChoChot ? 'CHỜ CHỐT' : 'Đã chốt',
+        isPendingClose: isChoChot,
+        lockedZeroCoercion: isChoChot,
+        asOfDate: normalizeIsoDate(raw.asOfDate) || sanitizeOpsText(raw.asOfDate || '', 32),
+        note: sanitizeOpsText(raw.note || '', 300)
+      };
+    }
+    if (!rec) continue;
+    rec.snapshotFingerprint = [
+      rec.contractFundId,
+      rec.supplierCode,
+      rec.unit,
+      rec.openingStatus,
+      rec.openingValue === null ? 'CHO_CHOT' : String(rec.openingValue),
+      rec.target2027 === null ? 'NULL' : String(rec.target2027),
+      rec.asOfDate
+    ].join('|');
+    if (rec.isPendingClose) choChotLockedCount += 1;
+    else confirmedCount += 1;
+    parsed.push(rec);
+  }
+
+  return {
+    ok: true,
+    tabName: COMMIT_2027_OPENING_TAB_NAME,
+    gid: COMMIT_2027_OPENING_GID,
+    sheetId: COMMIT_2027_SHEET_ID,
+    rows: parsed,
+    summary: {
+      totalRows: parsed.length,
+      confirmedCount,
+      choChotLockedCount
+    }
+  };
+}
+
+async function loadCommit2027OpeningSourceRows(env, saToken, body, fetcher) {
+  if (Array.isArray(body?.rows)) {
+    return { rawRows: body.rows, readFromSheet: false };
+  }
+  const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: true });
+  const rangeA1 = `'${COMMIT_2027_OPENING_TAB_NAME}'!A1:J300`;
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(COMMIT_2027_SHEET_ID)}/values/${encodeURIComponent(rangeA1)}?valueRenderOption=UNFORMATTED_VALUE`;
+  const res = await fetcher(url, { method: 'GET', headers: { Authorization: `Bearer ${token}` } });
+  if (!res) {
+    throw Object.assign(new Error('Không nhận được phản hồi từ Google Sheets API khi đọc _WEB_OPENING_2027.'), {
+      status: 502,
+      code: 'SHEETS_READ_FAILED'
+    });
+  }
+  if (res.status === 401 || res.status === 403 || res.status === 404) {
+    throw Object.assign(new Error(`Không thể đọc tab _WEB_OPENING_2027 (HTTP ${res.status}).`), {
+      status: res.status,
+      code: 'SHEET_PERMISSION_REQUIRED',
+      payload: { sheetId: COMMIT_2027_SHEET_ID, gid: COMMIT_2027_OPENING_GID, tabName: COMMIT_2027_OPENING_TAB_NAME }
+    });
+  }
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw Object.assign(new Error(`Lỗi đọc _WEB_OPENING_2027 (HTTP ${res.status}).`), {
+      status: 502,
+      code: 'SHEETS_READ_FAILED',
+      payload: { detail: detail.slice(0, 240) }
+    });
+  }
+  const json = await res.json().catch(() => ({}));
+  return { rawRows: Array.isArray(json?.values) ? json.values : [], readFromSheet: true };
+}
+
+function buildCommitOpeningDocId(dataEnv, contractFundId, supplierCode) {
+  const key = cleanOpsDocId(String(contractFundId || supplierCode || '').trim().toUpperCase(), 64).toUpperCase();
+  return cleanOpsDocId(`${dataEnv}__${key}`, 120);
+}
+
+async function handlePreviewCommit2027OpeningSnapshot(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canManageCommit2027Opening(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'COMMIT_2027_OPENING_FORBIDDEN',
+        message: 'Chỉ Founder, Phòng Sản phẩm hoặc Kế toán Tổng hợp (NV005) mới được xem trước snapshot Opening Commit 2027.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const { rawRows, readFromSheet } = await loadCommit2027OpeningSourceRows(env, saToken, body, fetcher);
+  const parsed = parseCommit2027OpeningRows(rawRows);
+
+  const existingDocs = await fsDrainCollection(
+    env,
+    saToken,
+    COMMIT_2027_OPENING_COLLECTION,
+    { pageSize: 250, maxDocs: 1000, maxPages: 4 },
+    fetcher
+  ).catch(() => []);
+  const existingById = new Map();
+  for (const d of (Array.isArray(existingDocs) ? existingDocs : [])) {
+    if (d?.id) existingById.set(d.id, d.data || {});
+  }
+
+  let toCreateCount = 0;
+  let toUpdateCount = 0;
+  let unchangedCount = 0;
+  const previewRows = parsed.rows.map((r) => {
+    const docId = buildCommitOpeningDocId(dataEnv, r.contractFundId, r.supplierCode);
+    const prev = existingById.get(docId) || null;
+    let action = 'create';
+    if (prev) {
+      action = prev.snapshotFingerprint === r.snapshotFingerprint ? 'unchanged' : 'update';
+    }
+    if (action === 'create') toCreateCount += 1;
+    else if (action === 'update') toUpdateCount += 1;
+    else unchangedCount += 1;
+    return { ...r, docId, action };
+  });
+
+  return jsonResponse({
+    ok: true,
+    dryRun: true,
+    readOnlySheet: true,
+    writesToSheet: false,
+    readFromSheet,
+    dataEnv,
+    sheetId: COMMIT_2027_SHEET_ID,
+    tabName: COMMIT_2027_OPENING_TAB_NAME,
+    gid: COMMIT_2027_OPENING_GID,
+    rows: previewRows,
+    summary: {
+      ...parsed.summary,
+      toCreateCount,
+      toUpdateCount,
+      unchangedCount
+    }
+  }, 200, corsHeaders);
+}
+
+async function handleImportCommit2027OpeningSnapshot(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canManageCommit2027Opening(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'COMMIT_2027_OPENING_FORBIDDEN',
+        message: 'Chỉ Founder, Phòng Sản phẩm hoặc Kế toán Tổng hợp (NV005) mới được nhập snapshot Opening Commit 2027.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const nowIso = new Date(nowMs).toISOString();
+  const { rawRows, readFromSheet } = await loadCommit2027OpeningSourceRows(env, saToken, body, fetcher);
+  const parsed = parseCommit2027OpeningRows(rawRows);
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docIds = parsed.rows.map((r) => buildCommitOpeningDocId(dataEnv, r.contractFundId, r.supplierCode));
+    const docNames = docIds.map((id) => fsDocName(env, COMMIT_2027_OPENING_COLLECTION, id));
+    const snapMap = docNames.length > 0 ? await tx.batchGet(docNames) : new Map();
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    let unchangedCount = 0;
+    const savedDocs = [];
+
+    for (let i = 0; i < parsed.rows.length; i += 1) {
+      const r = parsed.rows[i];
+      const docId = docIds[i];
+      const dName = docNames[i];
+      const existing = snapMap.get(dName);
+      const cur = existing?.exists ? (existing.data || {}) : null;
+
+      if (cur && cur.snapshotFingerprint === r.snapshotFingerprint) {
+        unchangedCount += 1;
+        savedDocs.push(cur);
+        continue;
+      }
+
+      const prevDeltaSum = Number.isFinite(Number(cur?.deltaSum)) ? Number(cur.deltaSum) : 0;
+      const effectiveOpeningValue = r.isPendingClose
+        ? null
+        : Math.round(((Number(r.openingValue) || 0) + prevDeltaSum) * 100) / 100;
+
+      const nextDoc = {
+        docId,
+        dataEnv,
+        sheetId: COMMIT_2027_SHEET_ID,
+        tabName: COMMIT_2027_OPENING_TAB_NAME,
+        gid: COMMIT_2027_OPENING_GID,
+        contractFundId: r.contractFundId,
+        supplierCode: r.supplierCode,
+        supplierName: r.supplierName,
+        category: r.category,
+        unit: r.unit,
+        target2027: r.target2027,
+        openingValue: r.openingValue,
+        openingStatus: r.openingStatus,
+        openingStatusLabel: r.openingStatusLabel,
+        isPendingClose: r.isPendingClose,
+        lockedZeroCoercion: r.lockedZeroCoercion,
+        deltaSum: prevDeltaSum,
+        effectiveOpeningValue,
+        asOfDate: r.asOfDate,
+        note: r.note,
+        snapshotFingerprint: r.snapshotFingerprint,
+        version: (Number(cur?.version) || 0) + 1,
+        importedBy: cur?.importedBy || actor.email || '',
+        importedAt: cur?.importedAt || nowIso,
+        updatedBy: actor.email || '',
+        updatedAt: nowIso
+      };
+
+      tx.set(COMMIT_2027_OPENING_COLLECTION, docId, nextDoc);
+      if (cur) updatedCount += 1;
+      else createdCount += 1;
+      savedDocs.push(nextDoc);
+    }
+
+    if (createdCount > 0 || updatedCount > 0) {
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'import_commit_2027_opening_snapshot',
+        entityType: 'commit_2027_opening',
+        entityId: `${dataEnv}__snapshot`,
+        dataEnv,
+        detail: {
+          sheetId: COMMIT_2027_SHEET_ID,
+          gid: COMMIT_2027_OPENING_GID,
+          createdCount,
+          updatedCount,
+          unchangedCount,
+          choChotLockedCount: parsed.summary.choChotLockedCount
+        }
+      });
+    }
+
+    return {
+      createdCount,
+      updatedCount,
+      unchangedCount,
+      idempotentReplay: createdCount === 0 && updatedCount === 0 && parsed.rows.length > 0,
+      docs: savedDocs
+    };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    dryRun: false,
+    readOnlySheet: true,
+    writesToSheet: false,
+    readFromSheet,
+    dataEnv,
+    sheetId: COMMIT_2027_SHEET_ID,
+    tabName: COMMIT_2027_OPENING_TAB_NAME,
+    gid: COMMIT_2027_OPENING_GID,
+    ...txResult,
+    summary: {
+      ...parsed.summary,
+      createdCount: txResult.createdCount,
+      updatedCount: txResult.updatedCount,
+      unchangedCount: txResult.unchangedCount
+    }
+  }, 200, corsHeaders);
+}
+
+async function handleAdjustCommit2027OpeningDelta(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canManageCommit2027Opening(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'COMMIT_2027_OPENING_FORBIDDEN',
+        message: 'Chỉ Founder, Phòng Sản phẩm hoặc Kế toán Tổng hợp (NV005) mới được điều chỉnh delta Opening Commit 2027.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const nowIso = new Date(nowMs).toISOString();
+  const contractFundId = cleanOpsDocId(String(body?.contractFundId || '').trim().toUpperCase(), 64).toUpperCase();
+  const supplierCode = cleanOpsDocId(String(body?.supplierCode || '').trim().toUpperCase(), 40).toUpperCase();
+  const openingDocId = cleanOpsDocId(body?.openingDocId || body?.docId || buildCommitOpeningDocId(dataEnv, contractFundId, supplierCode), 120);
+  if (!openingDocId) {
+    return jsonResponse({ ok: false, error: 'OPENING_DOC_ID_REQUIRED', message: 'Thiếu mã hồ sơ Opening Commit 2027.' }, 400, corsHeaders);
+  }
+
+  const deltaNum = Number(body?.deltaValue ?? body?.delta);
+  if (!Number.isFinite(deltaNum) || deltaNum === 0) {
+    return jsonResponse({ ok: false, error: 'INVALID_DELTA_VALUE', message: 'Giá trị điều chỉnh delta phải là số khác 0.' }, 400, corsHeaders);
+  }
+  const deltaValue = Math.round(deltaNum * 100) / 100;
+  const reason = sanitizeOpsText(body?.reason || body?.note || '', 300);
+  if (!reason) {
+    return jsonResponse({ ok: false, error: 'DELTA_REASON_REQUIRED', message: 'Bắt buộc nhập lý do điều chỉnh Opening Commit 2027.' }, 400, corsHeaders);
+  }
+
+  const clientRequestId = cleanOpsDocId(body?.clientRequestId || body?.idempotencyKey || '', 100);
+  const deltaDocId = cleanOpsDocId(
+    clientRequestId ? `opd__${dataEnv}__${clientRequestId}` : `opd__${dataEnv}__${openingDocId}__${nowMs}`,
+    140
+  );
+
+  const txRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const openingName = fsDocName(env, COMMIT_2027_OPENING_COLLECTION, openingDocId);
+    const deltaName = fsDocName(env, COMMIT_2027_OPENING_DELTAS_COLLECTION, deltaDocId);
+    const snapMap = await tx.batchGet([openingName, deltaName]);
+
+    const existingDelta = snapMap.get(deltaName);
+    const existingOpening = snapMap.get(openingName);
+
+    if (existingDelta?.exists && existingDelta.data) {
+      return {
+        idempotentReplay: true,
+        delta: existingDelta.data,
+        opening: existingOpening?.data || null
+      };
+    }
+
+    if (!existingOpening?.exists || !existingOpening.data) {
+      throw Object.assign(new Error(`Không tìm thấy hồ sơ Opening Commit 2027 (${openingDocId}).`), {
+        status: 404,
+        code: 'COMMIT_2027_OPENING_NOT_FOUND'
+      });
+    }
+
+    const cur = existingOpening.data;
+    if (cur.isPendingClose === true || cur.openingStatus === 'CHO_CHOT' || cur.openingValue === null || cur.openingValue === undefined) {
+      throw Object.assign(
+        new Error(`Hồ sơ ${cur.contractFundId || openingDocId} đang khóa trạng thái CHỜ CHỐT — không được coi là 0 hoặc cộng delta khi chưa chốt số đầu kỳ.`),
+        {
+          status: 409,
+          code: 'OPENING_CHO_CHOT_LOCKED',
+          payload: {
+            openingDocId,
+            contractFundId: cur.contractFundId || '',
+            openingStatus: 'CHO_CHOT',
+            openingValue: null,
+            lockedZeroCoercion: true
+          }
+        }
+      );
+    }
+
+    const prevDeltaSum = Number.isFinite(Number(cur.deltaSum)) ? Number(cur.deltaSum) : 0;
+    const nextDeltaSum = Math.round((prevDeltaSum + deltaValue) * 100) / 100;
+    const nextEffective = Math.round((Number(cur.openingValue) + nextDeltaSum) * 100) / 100;
+
+    const deltaDoc = {
+      deltaId: deltaDocId,
+      openingDocId,
+      dataEnv,
+      contractFundId: cur.contractFundId || contractFundId,
+      supplierCode: cur.supplierCode || supplierCode,
+      unit: cur.unit || 'Đêm',
+      deltaValue,
+      previousDeltaSum: prevDeltaSum,
+      newDeltaSum: nextDeltaSum,
+      effectiveOpeningAfter: nextEffective,
+      reason,
+      evidenceRef: sanitizeOpsText(body?.evidenceRef || '', 200),
+      clientRequestId,
+      createdBy: actor.email || '',
+      createdByName: actor.name || '',
+      createdAt: nowIso
+    };
+
+    const nextOpening = {
+      ...cur,
+      deltaSum: nextDeltaSum,
+      effectiveOpeningValue: nextEffective,
+      lastDeltaId: deltaDocId,
+      version: (Number(cur.version) || 1) + 1,
+      updatedBy: actor.email || '',
+      updatedAt: nowIso
+    };
+
+    tx.set(COMMIT_2027_OPENING_DELTAS_COLLECTION, deltaDocId, deltaDoc);
+    tx.set(COMMIT_2027_OPENING_COLLECTION, openingDocId, nextOpening);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'adjust_commit_2027_opening_delta',
+      entityType: 'commit_2027_opening_delta',
+      entityId: deltaDocId,
+      dataEnv,
+      detail: {
+        openingDocId,
+        contractFundId: cur.contractFundId,
+        deltaValue,
+        newDeltaSum: nextDeltaSum,
+        effectiveOpeningAfter: nextEffective,
+        reason
+      }
+    });
+
+    return {
+      idempotentReplay: false,
+      delta: deltaDoc,
+      opening: nextOpening
+    };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    writesToSheet: false,
+    ...txRes
+  }, txRes.idempotentReplay ? 200 : 201, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -10995,6 +12776,36 @@ export async function onRequestPost(context) {
     }
     if (action === 'sync_catalog_to_suppliers_pilot') {
       return await handleSyncCatalogToSuppliersPilot(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'preview_service_suppliers_sync') {
+      return await handleServiceSuppliersTwoWaySync(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, { forceDryRun: true });
+    }
+    if (action === 'sync_service_suppliers_two_way') {
+      return await handleServiceSuppliersTwoWaySync(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, { forceDryRun: false });
+    }
+    if (action === 'get_pricing_email_audit') {
+      return await handleGetPricingEmailAudit(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'get_tingee_topup_ledger') {
+      return await handleGetTingeeTopupLedger(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'reconcile_tingee_topup_sheet') {
+      return await handleReconcileTingeeTopupSheet(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'upsert_tingee_topup_entry') {
+      return await handleUpsertTingeeTopupEntry(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'preview_supplier_credits_opening_sheet') {
+      return await handlePreviewSupplierCreditsOpeningSheet(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'preview_commit_2027_opening_snapshot') {
+      return await handlePreviewCommit2027OpeningSnapshot(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'import_commit_2027_opening_snapshot') {
+      return await handleImportCommit2027OpeningSnapshot(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'adjust_commit_2027_opening_delta') {
+      return await handleAdjustCommit2027OpeningDelta(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
     }
     if (action === 'upsert_commit') {
       return await handleUpsertCommit(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
