@@ -179,12 +179,17 @@
   box-sizing: border-box;
 }
 
-#tt-ops-root button,
-#tt-ops-root input,
-#tt-ops-root select,
-#tt-ops-root textarea {
+:where(#tt-ops-root) button,
+:where(#tt-ops-root) input,
+:where(#tt-ops-root) select,
+:where(#tt-ops-root) textarea {
   font-family: inherit;
   font-size: inherit;
+}
+
+:where(#tt-ops-root) input,
+:where(#tt-ops-root) select,
+:where(#tt-ops-root) textarea {
   color: inherit;
 }
 

@@ -567,6 +567,254 @@ export function expandHotelCatalogToNetV4Lines(hotelInput = {}, {
   return out;
 }
 
+function parseViDateTokenToIsoSimple(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (iso) {
+    return `${iso[1]}-${String(Number(iso[2])).padStart(2, '0')}-${String(Number(iso[3])).padStart(2, '0')}`;
+  }
+  const dmy = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})/);
+  if (dmy) {
+    return `${dmy[3]}-${String(Number(dmy[2])).padStart(2, '0')}-${String(Number(dmy[1])).padStart(2, '0')}`;
+  }
+  return '';
+}
+
+function extractSimpleDateRangeFromLabel(text, fallbackYear = 2027) {
+  const s = String(text || '').trim();
+  if (!s) return { from: '', to: '' };
+  const full = s.match(/(\d{1,2})[./-](\d{1,2})(?:[./-](\d{4}))?\s*(?:[-–~]|đến|den|to)\s*(\d{1,2})[./-](\d{1,2})[./-](\d{4})/i);
+  if (full) {
+    const y2 = Number(full[6]);
+    const y1 = full[3] ? Number(full[3]) : y2;
+    return {
+      from: `${y1}-${String(Number(full[2])).padStart(2, '0')}-${String(Number(full[1])).padStart(2, '0')}`,
+      to: `${y2}-${String(Number(full[5])).padStart(2, '0')}-${String(Number(full[4])).padStart(2, '0')}`
+    };
+  }
+  const shortSpan = s.match(/(\d{1,2})[./-](\d{1,2})\s*(?:[-–~]|đến|den|to)\s*(\d{1,2})[./-](\d{1,2})/i);
+  if (shortSpan) {
+    const y = Number(fallbackYear) || 2027;
+    return {
+      from: `${y}-${String(Number(shortSpan[2])).padStart(2, '0')}-${String(Number(shortSpan[1])).padStart(2, '0')}`,
+      to: `${y}-${String(Number(shortSpan[4])).padStart(2, '0')}-${String(Number(shortSpan[3])).padStart(2, '0')}`
+    };
+  }
+  return { from: '', to: '' };
+}
+
+function isNonRoomNetRowName(raw) {
+  const f = foldVi(raw || '');
+  if (!f) return true;
+  if (/^(?:hang phong|loai phong|room type|room category|stt|ghi chu|luu y|chinh sach|quy dinh|dieu kien|tong cong)$/.test(f)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Extracts canonical hotel rate lines directly from a CTV Catalog hotel `productJson`
+ * (`portal_vault/{vaultKey}/hotels/{facilityId}`) so Tab Giá & NET auto-populates real
+ * rooms, periods, and CTV selling prices (with `netVnd: null` — NEVER copies CTV to NET).
+ */
+export function extractHotelRateLinesFromProductJson(productObj = null, {
+  supplierCode = '',
+  periodYear = 2027
+} = {}) {
+  const prod = productObj && typeof productObj === 'object' ? productObj : null;
+  if (!prod) return [];
+
+  const supCode = cleanOpsDocId(String(supplierCode || '').trim().toUpperCase(), 40).toUpperCase();
+  const programs = Array.isArray(prod.programs) ? prod.programs : [];
+  const rawLines = [];
+  const seenKeys = new Set();
+
+  for (let pi = 0; pi < programs.length; pi += 1) {
+    const p = programs[pi];
+    if (!p || typeof p !== 'object') continue;
+    const progTitle = sanitizeOpsText(p.title || p.label || p.name || `CT${pi + 1}`, 80) || `CT${pi + 1}`;
+    const progYearMatch = progTitle.match(/20(2[5-9]|3\d)/);
+    const progFallbackYear = progYearMatch ? Number(`20${progYearMatch[1]}`) : (Number(periodYear) || 2027);
+    const progFrom = parseViDateTokenToIsoSimple(p.stayFrom || p.validFrom || p.fromDate || '');
+    const progTo = parseViDateTokenToIsoSimple(p.stayTo || p.validTo || p.toDate || '');
+    const progSpan = (!progFrom && !progTo) ? extractSimpleDateRangeFromLabel(p.stayPeriod || progTitle, progFallbackYear) : { from: progFrom, to: progTo };
+
+    const matrices = Array.isArray(p.prices) ? p.prices : [];
+    for (let mi = 0; mi < matrices.length; mi += 1) {
+      const mat = matrices[mi];
+      if (!mat || typeof mat !== 'object') continue;
+      const matTitle = sanitizeOpsText(mat.title || mat.label || '', 80);
+      const columns = Array.isArray(mat.columns) ? mat.columns : [];
+      const rows = Array.isArray(mat.rows) ? mat.rows : [];
+
+      for (let ri = 0; ri < rows.length; ri += 1) {
+        const row = rows[ri];
+        if (!row || typeof row !== 'object') continue;
+        const roomName = sanitizeOpsText(row.room || row.roomName || row.name || row.label || '', 140);
+        if (!roomName || isNonRoomNetRowName(roomName)) continue;
+        const bedConfig = sanitizeOpsText(row.beds || row.bedType || row.bedConfig || '', 40);
+        const standardGuests = sanitizeOpsText(row.occupancy || row.standardGuests || '', 40);
+        const marketCondition = sanitizeOpsText(row.marketLabel || row.market || p.marketLabel || 'Nội địa', 80) || 'Nội địa';
+
+        // Format A: Parser.js `row.rates[]`
+        const rates = Array.isArray(row.rates) ? row.rates : [];
+        if (rates.length > 0) {
+          for (let ci = 0; ci < rates.length; ci += 1) {
+            const r = rates[ci];
+            if (!r || typeof r !== 'object') continue;
+            const amt = parseOptionalIntVnd(r.amount ?? r.price ?? r.value);
+            if (!amt || amt < 50000) continue;
+            const colLabel = sanitizeOpsText(r.colLabel || r.label || (Array.isArray(columns[ci]?.labels) ? columns[ci].labels.join(' · ') : columns[ci]?.label) || matTitle || '', 120);
+            const rPeriods = Array.isArray(r.period?.periods) ? r.period.periods.filter((sp) => sp && (sp.from || sp.to)) : [];
+            const firstSp = rPeriods[0] || null;
+            const colSpan = (!firstSp?.from && !firstSp?.to) ? extractSimpleDateRangeFromLabel(colLabel, progFallbackYear) : { from: '', to: '' };
+            const validFrom = parseViDateTokenToIsoSimple(firstSp?.from || '') || colSpan.from || progSpan.from || '';
+            const validTo = parseViDateTokenToIsoSimple(firstSp?.to || '') || colSpan.to || progSpan.to || '';
+            const dayType = normalizeDayType(r.period?.days || colLabel);
+            const dedupeKey = `${foldVi(roomName)}|${foldVi(progTitle)}|${foldVi(colLabel)}|${validFrom}|${validTo}|${amt}`;
+            if (seenKeys.has(dedupeKey)) continue;
+            seenKeys.add(dedupeKey);
+            rawLines.push({
+              supplierCode: supCode,
+              programName: progTitle,
+              roomName,
+              bedConfig,
+              standardGuests,
+              marketCondition,
+              seasonLabel: colLabel,
+              dayType,
+              validFrom,
+              validTo,
+              ctvPriceVnd: amt,
+              netVnd: null
+            });
+          }
+          continue;
+        }
+
+        // Format B: Matrix `row.cells[]` paired with `mat.columns[]`
+        const cells = Array.isArray(row.cells) ? row.cells : (Array.isArray(row.values) ? row.values : []);
+        for (let ci = 0; ci < cells.length; ci += 1) {
+          const cellVal = cells[ci];
+          const amt = parseOptionalIntVnd(typeof cellVal === 'object' ? (cellVal?.amount ?? cellVal?.value ?? cellVal?.price) : cellVal);
+          if (!amt || amt < 50000) continue;
+          const colObj = columns[ci] || {};
+          const colLabel = sanitizeOpsText(
+            Array.isArray(colObj.labels) ? colObj.labels.join(' · ') : (colObj.label || matTitle || ''),
+            120
+          );
+          const colSpan = extractSimpleDateRangeFromLabel(colLabel, progFallbackYear);
+          const validFrom = colSpan.from || progSpan.from || '';
+          const validTo = colSpan.to || progSpan.to || '';
+          const dayType = normalizeDayType(colLabel);
+          const dedupeKey = `${foldVi(roomName)}|${foldVi(progTitle)}|${foldVi(colLabel)}|${validFrom}|${validTo}|${amt}`;
+          if (seenKeys.has(dedupeKey)) continue;
+          seenKeys.add(dedupeKey);
+          rawLines.push({
+            supplierCode: supCode,
+            programName: progTitle,
+            roomName,
+            bedConfig,
+            standardGuests,
+            marketCondition,
+            seasonLabel: colLabel,
+            dayType,
+            validFrom,
+            validTo,
+            ctvPriceVnd: amt,
+            netVnd: null
+          });
+        }
+      }
+    }
+  }
+
+  return rawLines.slice(0, 400);
+}
+
+/**
+ * Extracts canonical ticket rate lines from `portal_public/tickets_index` items
+ * (VÉ SUNWORLD gid=1577846474 / VÉ VIN gid=590596868, F:H agency CTV prices, netVnd: null).
+ */
+export function extractTicketRateLinesFromTicketsIndex(ticketItems = [], {
+  supplierCode = '',
+  supplierName = '',
+  periodYear = 2027
+} = {}) {
+  const items = Array.isArray(ticketItems) ? ticketItems : [];
+  if (!items.length) return [];
+  const supCode = cleanOpsDocId(String(supplierCode || '').trim().toUpperCase(), 40).toUpperCase();
+  const supFold = foldVi(supplierName || supCode);
+  const isKkdayOrAll = supFold.includes('kkday') || supFold.includes('tong hop') || supCode === 'KKDAY';
+  const rawLines = [];
+
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const itemName = sanitizeOpsText(item.name || item.title || item.ticketName || item.parkName || '', 160);
+    const parkName = sanitizeOpsText(item.parkName || item.parkTitle || item.destination || item.location || '', 120);
+    const itemFold = foldVi(`${itemName} ${parkName} ${item.supplierCode || ''} ${item.sourceTab || ''}`);
+    if (!isKkdayOrAll && supFold && !itemFold.includes(supFold) && String(item.supplierCode || '').toUpperCase() !== supCode) {
+      continue;
+    }
+    const sourceFamily = item.sourceFamily || item.sourceTab || item.sourceGid || parkName || itemName;
+    const variants = Array.isArray(item.variants) && item.variants.length > 0
+      ? item.variants
+      : (Array.isArray(item.tiers) && item.tiers.length > 0 ? item.tiers : [item]);
+
+    for (const v of variants) {
+      if (!v || typeof v !== 'object') continue;
+      const vName = sanitizeOpsText(v.ticketName || v.label || v.name || itemName, 160);
+      const periodLabel = sanitizeOpsText(v.period || v.periodLabel || item.period || '', 80);
+      const validFrom = parseViDateTokenToIsoSimple(v.validFrom || item.validFrom || '');
+      const validTo = parseViDateTokenToIsoSimple(v.validTo || item.validTo || '');
+      const note = sanitizeOpsText(v.note || item.note || '', 240);
+      const priceSlots = [
+        ['NL', v.adultCtvPrice ?? v.ctvAdult ?? v.adultPrice ?? v.priceAdult],
+        ['TE', v.childCtvPrice ?? v.ctvChild ?? v.childPrice ?? v.priceChild],
+        ['NCT', v.seniorCtvPrice ?? v.ctvSenior ?? v.seniorPrice ?? v.priceSenior]
+      ];
+      let addedSlot = false;
+      for (const [audKey, rawAmt] of priceSlots) {
+        const amt = parseOptionalIntVnd(rawAmt);
+        if (!amt || amt <= 0) continue;
+        addedSlot = true;
+        rawLines.push({
+          supplierCode: supCode,
+          attractionName: parkName,
+          ticketName: vName,
+          audienceLabel: audKey,
+          periodAudienceDisplay: periodLabel ? `${detectTicketAudienceMeta(audKey, sourceFamily).audienceLabel} · ${periodLabel}` : '',
+          sourceFamily,
+          validFrom,
+          validTo,
+          ctvPriceVnd: amt,
+          netVnd: null,
+          note
+        });
+      }
+      if (!addedSlot) {
+        const singleAmt = parseOptionalIntVnd(v.ctvPriceVnd ?? v.ctvPrice ?? v.agencyPrice ?? v.minPrice ?? v.price);
+        if (singleAmt && singleAmt > 0) {
+          rawLines.push({
+            supplierCode: supCode,
+            attractionName: parkName,
+            ticketName: vName,
+            audienceLabel: v.audienceLabel || 'NL',
+            sourceFamily,
+            validFrom,
+            validTo,
+            ctvPriceVnd: singleAmt,
+            netVnd: null,
+            note
+          });
+        }
+      }
+    }
+  }
+  return expandTicketCatalogToNetV4Lines(rawLines, { supplierCode: supCode, periodYear, includeExpired: true });
+}
+
 function detectTicketAudienceMeta(rawAudience, sourceFamily = '') {
   const raw = String(rawAudience || '').trim();
   const f = foldVi(raw);

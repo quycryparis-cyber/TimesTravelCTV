@@ -174,6 +174,8 @@ import {
   assertSupplierSupportsProductNetV4,
   expandHotelCatalogToNetV4Lines,
   expandTicketCatalogToNetV4Lines,
+  extractHotelRateLinesFromProductJson,
+  extractTicketRateLinesFromTicketsIndex,
   normalizeMasterNetV4Line,
   buildNetV4ExportPayload,
   checkNetPeriodOverlap,
@@ -1734,11 +1736,12 @@ export function buildUnpricedSuppliersSheetPayload({
   let preservedHistoryCount = 0;
 
   for (const s of activeList) {
+    if (isPilotSupplierRecord(s)) continue;
     const supplierCode = cleanOpsDocId(s.supplierCode || s.id || '', 40).toUpperCase();
     const shortCode = deriveShortCodeForSupplier(s);
     const hasCanonicalCode = Boolean(
       SHORT_SUPPLIER_CODE_RE.test(shortCode)
-      || isValidSupplierCodeV684(supplierCode)
+      || isLegacyOrCanonicalSupplierCode(supplierCode)
     );
     if (!hasCanonicalCode) continue;
 
@@ -1747,7 +1750,13 @@ export function buildUnpricedSuppliersSheetPayload({
     if (!dedupeKey || seenFacilityKeys.has(dedupeKey)) continue;
     seenFacilityKeys.add(dedupeKey);
 
-    const ps = resolveSupplierPriceSheetInfo(s, catalogMap, tsIso);
+    const ps = s.priceSheetStatus
+      ? {
+          priceSheetStatus: s.priceSheetStatus,
+          priceSheetLabel: s.priceSheetLabel || SUPPLIER_PRICE_SHEET_LABELS[s.priceSheetStatus] || s.priceSheetStatus,
+          priceSheetUrl: s.priceSheetUrl || s.productLink || ''
+        }
+      : resolveSupplierPriceSheetInfo(s, catalogMap, tsIso);
     const prev = (facilityId && prevByFacility.get(facilityId))
       || prevByCode.get(shortCode)
       || prevByCode.get(supplierCode)
@@ -1789,9 +1798,17 @@ export function buildUnpricedSuppliersSheetPayload({
       supplierCode,
       facilityId,
       supplierName: sanitizeOpsText(s.name || s.supplierName || '', 160),
+      serviceType: sanitizeOpsText(s.serviceType || 'hotel', 40),
       region: sanitizeOpsText(s.region || s.area || '', 80),
       priceSheetStatus: ps.priceSheetStatus,
       priceSheetLabel: ps.priceSheetLabel,
+      actionNeeded: ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_EXPIRED
+        ? 'Xin / cập nhật bảng giá mới'
+        : (ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_SOURCE_UNKNOWN || ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.PRICED_UNLINKED
+          ? 'Đối chiếu kỹ thuật / ghép link Product'
+          : 'Nhập bảng giá chuẩn lên Web'),
+      priceSheetUrl: sanitizeOpsText(ps.priceSheetUrl || s.priceSheetUrl || s.productLink || '', 400),
+      detectedAt: tsIso.slice(0, 10),
       assignee: prevAssignee,
       note: prevNote,
       history: prevHistory || `[${tsIso.slice(0, 10)}] Đưa vào danh sách chờ làm giá`
@@ -2331,7 +2348,9 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
   const vaultKey = String(body?.vaultKey || env?.CTV_VAULT_KEY || '').trim();
   const batchDocNames = [
     fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID),
-    fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID)
+    fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID),
+    fsDocName(env, 'portal_public', PUBLIC_SUPPLIER_MEMBERSHIP_DOC_ID),
+    fsDocName(env, 'portal_public', 'design')
   ];
   const priceAuditDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, PRICE_AUDIT_DOC_ID);
   const vaultMetaDocName = vaultKey ? fsDocName(env, `portal_vault/${encodeURIComponent(vaultKey)}/meta`, 'index') : '';
@@ -2358,6 +2377,8 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
         return {
           queueDoc: bMap.get(batchDocNames[0])?.exists ? { data: bMap.get(batchDocNames[0]).data } : null,
           commit2027MappingsDoc: bMap.get(batchDocNames[1])?.exists ? { data: bMap.get(batchDocNames[1]).data } : null,
+          publicMembershipsDoc: bMap.get(batchDocNames[2])?.exists ? { data: bMap.get(batchDocNames[2]).data } : null,
+          portalDesignDoc: bMap.get(batchDocNames[3])?.exists ? { data: bMap.get(batchDocNames[3]).data } : null,
           priceAuditDoc: !hasInlineCatalog && bMap.get(priceAuditDocName)?.exists ? { data: bMap.get(priceAuditDocName).data } : null,
           vaultMetaDoc: !hasInlineCatalog && vaultMetaDocName && bMap.get(vaultMetaDocName)?.exists ? { data: bMap.get(vaultMetaDocName).data } : null,
           publicCatalogDoc: !hasInlineCatalog && bMap.get(publicCatalogDocName)?.exists ? { data: bMap.get(publicCatalogDocName).data } : null,
@@ -2368,16 +2389,18 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     } catch {
       // Fallback for minimal test mocks without :batchGet
     }
-    const [qD, mD, aD, vD, pD, tD, lD] = await Promise.all([
+    const [qD, mD, pmD, pdD, aD, vD, pD, tD, lD] = await Promise.all([
       fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, AMBIGUOUS_QUEUE_DOC_ID, countedFetcher).catch(() => null),
       fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, COMMIT_2027_MAPPINGS_DOC_ID, countedFetcher).catch(() => null),
+      fsGetDoc(env, saToken, 'portal_public', PUBLIC_SUPPLIER_MEMBERSHIP_DOC_ID, countedFetcher).catch(() => null),
+      fsGetDoc(env, saToken, 'portal_public', 'design', countedFetcher).catch(() => null),
       hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, PRICE_AUDIT_DOC_ID, countedFetcher).catch(() => null),
       (hasInlineCatalog || !vaultKey) ? Promise.resolve(null) : fsGetDoc(env, saToken, `portal_vault/${encodeURIComponent(vaultKey)}/meta`, 'index', countedFetcher).catch(() => null),
       hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, 'portal_public', 'catalog_index', countedFetcher).catch(() => null),
       hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, 'portal_public', 'tickets_index', countedFetcher).catch(() => null),
       hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, 'portal_public', 'landtours_index', countedFetcher).catch(() => null)
     ]);
-    return { queueDoc: qD, commit2027MappingsDoc: mD, priceAuditDoc: aD, vaultMetaDoc: vD, publicCatalogDoc: pD, ticketsDoc: tD, landtoursDoc: lD };
+    return { queueDoc: qD, commit2027MappingsDoc: mD, publicMembershipsDoc: pmD, portalDesignDoc: pdD, priceAuditDoc: aD, vaultMetaDoc: vD, publicCatalogDoc: pD, ticketsDoc: tD, landtoursDoc: lD };
   }
 
   const [allDocs, commitDocs, allotStaffDocs, allotCtvDocs, singleDocs] = await Promise.all([
@@ -2390,6 +2413,8 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
   const {
     queueDoc,
     commit2027MappingsDoc,
+    publicMembershipsDoc,
+    portalDesignDoc,
     priceAuditDoc,
     vaultMetaDoc,
     publicCatalogDoc,
@@ -2397,8 +2422,33 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     landtoursDoc
   } = singleDocs;
 
+  // Build lookup of already-linked canonical Live suppliers so stale historical ambiguous_queue
+  // rows NEVER wipe fundGroups or inflate pending counts for cleanly linked suppliers.
+  const linkedLiveCodes = new Set();
+  const linkedLiveFacilityIds = new Set();
+  for (const d of (Array.isArray(allDocs) ? allDocs : [])) {
+    const rec = d?.data || {};
+    if (rec.isAliasRedirect === true || rec.active === false) continue;
+    if (rec.ambiguousPending === true) continue;
+    const c = cleanOpsDocId(d?.id || rec.supplierCode || '', 40).toUpperCase();
+    const fid = cleanOpsDocId(rec.facilityId || rec.catalogHotelId || '', 96);
+    if (c && fid && isLegacyOrCanonicalSupplierCode(c)) {
+      linkedLiveCodes.add(c);
+      linkedLiveFacilityIds.add(fid);
+    }
+  }
+
   const rawQueue = Array.isArray(queueDoc?.data?.entries) ? queueDoc.data.entries : [];
-  const pendingQueue = rawQueue.filter((e) => e && e.status !== 'resolved');
+  const pendingQueue = rawQueue.filter((e) => {
+    if (!e || e.status === 'resolved') return false;
+    const c = cleanOpsDocId(e.supplierCode || e.inputCode || '', 40).toUpperCase();
+    const fid = cleanOpsDocId(e.facilityId || '', 96);
+    // Prune stale queue entries whose supplier is already cleanly linked in ops_suppliers
+    if ((c && linkedLiveCodes.has(c)) || (fid && linkedLiveFacilityIds.has(fid))) {
+      return false;
+    }
+    return true;
+  });
   const pendingAmbiguousCodes = new Set();
   const pendingAmbiguousFacilityIds = new Set();
   for (const e of pendingQueue) {
@@ -2464,6 +2514,51 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     } else {
       if (code) commitCodes.add(code);
       if (fid) commitFacilityIds.add(fid);
+    }
+  }
+
+  // Include unified public memberships (portal_public/supplier_memberships & portal_public/design)
+  // so Commit / Voucher / Top Account ticked in KLV or synced to CTV always stay 100% consistent.
+  const pubMemByFac = publicMembershipsDoc?.data?.byFacilityId && typeof publicMembershipsDoc.data.byFacilityId === 'object'
+    ? publicMembershipsDoc.data.byFacilityId
+    : {};
+  for (const [fidKey, mem] of Object.entries(pubMemByFac)) {
+    if (!mem || typeof mem !== 'object') continue;
+    const fid = cleanOpsDocId(fidKey, 96);
+    const code = cleanOpsDocId(mem.supplierCode || '', 40).toUpperCase();
+    const groups = Array.isArray(mem.fundGroups) ? mem.fundGroups : [];
+    if (mem.hasCommit === true || groups.includes('commit')) {
+      if (code) commitExplicitCodes.add(code);
+      if (fid) commitExplicitFacilityIds.add(fid);
+    }
+    if (mem.hasVoucher === true || groups.includes('voucher')) {
+      if (code) voucherCodes.add(code);
+      if (fid) voucherFacilityIds.add(fid);
+    }
+    if (mem.hasTopAccount === true || groups.includes('top_account')) {
+      if (code) topAccountCodes.add(code);
+      if (fid) topAccountFacilityIds.add(fid);
+    }
+  }
+  const designBadges = portalDesignDoc?.data?.fundBadgesByHotelId && typeof portalDesignDoc.data.fundBadgesByHotelId === 'object'
+    ? portalDesignDoc.data.fundBadgesByHotelId
+    : {};
+  for (const [hidKey, badge] of Object.entries(designBadges)) {
+    if (!badge || typeof badge !== 'object') continue;
+    const fid = cleanOpsDocId(hidKey, 96);
+    const code = cleanOpsDocId(badge.supplierCode || '', 40).toUpperCase();
+    const groups = Array.isArray(badge.fundGroups) ? badge.fundGroups : [];
+    if (badge.hasCommit === true || groups.includes('commit')) {
+      if (code) commitExplicitCodes.add(code);
+      if (fid) commitExplicitFacilityIds.add(fid);
+    }
+    if (badge.hasVoucher === true || groups.includes('voucher')) {
+      if (code) voucherCodes.add(code);
+      if (fid) voucherFacilityIds.add(fid);
+    }
+    if (badge.hasTopAccount === true || groups.includes('top_account')) {
+      if (code) topAccountCodes.add(code);
+      if (fid) topAccountFacilityIds.add(fid);
     }
   }
 
@@ -8738,13 +8833,79 @@ async function handleBuildUnpricedSuppliersSheetPayload(env, saToken, actor, bod
     return jsonResponse(blocked, blocked.status, corsHeaders);
   }
 
+  const hasInlineCatalog = Boolean(body?.catalogByFacilityId || body?.catalogHotels);
+  const vaultKey = String(body?.vaultKey || env?.CTV_VAULT_KEY || '').trim();
   let suppliers = Array.isArray(body?.suppliers) ? body.suppliers : null;
   if (!suppliers) {
-    const allDocs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher);
-    suppliers = (Array.isArray(allDocs) ? allDocs : []).map((d) => ({
-      supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
-      ...(d?.data || {})
-    }));
+    const [allDocs, priceAuditDoc, vaultMetaDoc, publicCatalogDoc, ticketsDoc, landtoursDoc] = await Promise.all([
+      fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 250, maxDocs: 2000, maxPages: 12 }, fetcher),
+      hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, PRICE_AUDIT_DOC_ID, fetcher).catch(() => null),
+      (hasInlineCatalog || !vaultKey) ? Promise.resolve(null) : fsGetDoc(env, saToken, `portal_vault/${encodeURIComponent(vaultKey)}/meta`, 'index', fetcher).catch(() => null),
+      hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, 'portal_public', 'catalog_index', fetcher).catch(() => null),
+      hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, 'portal_public', 'tickets_index', fetcher).catch(() => null),
+      hasInlineCatalog ? Promise.resolve(null) : fsGetDoc(env, saToken, 'portal_public', 'landtours_index', fetcher).catch(() => null)
+    ]);
+    const evalNowIso = String(body?.nowIso || new Date().toISOString());
+    const auditEntries = hasInlineCatalog ? {} : parsePriceAuditDocEntries(priceAuditDoc?.data);
+    const metaIndexItems = hasInlineCatalog
+      ? []
+      : (parseIndexDocItems(vaultMetaDoc?.data).length > 0
+        ? parseIndexDocItems(vaultMetaDoc?.data)
+        : parseIndexDocItems(publicCatalogDoc?.data));
+    const ticketsItems = hasInlineCatalog ? [] : parseIndexDocItems(ticketsDoc?.data);
+    const landtoursItems = hasInlineCatalog ? [] : parseIndexDocItems(landtoursDoc?.data);
+    const catalogMap = hasInlineCatalog
+      ? null
+      : buildCatalogLookupMap(null, { auditEntries, metaIndexItems, ticketsItems, landtoursItems });
+    const catalogAvailable = hasInlineCatalog
+      ? true
+      : (Object.keys(auditEntries).length > 0 || metaIndexItems.length > 0 || ticketsItems.length > 0 || landtoursItems.length > 0);
+    const priceEvalOpts = hasInlineCatalog
+      ? { catalogAvailable: true, autoLoadedCatalog: false }
+      : { catalogAvailable, autoLoadedCatalog: true };
+
+    suppliers = (Array.isArray(allDocs) ? allDocs : []).map((d) => {
+      const base = {
+        supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+        ...(d?.data || {})
+      };
+      if (hasInlineCatalog) return base;
+      const ps = resolveSupplierPriceSheetInfo(base, catalogMap, evalNowIso, priceEvalOpts);
+      return {
+        ...base,
+        priceSheetStatus: ps.priceSheetStatus,
+        priceSheetLabel: ps.priceSheetLabel,
+        priceSheetUrl: ps.priceSheetUrl,
+        noPriceNeeded: ps.noPriceNeeded
+      };
+    });
+  }
+
+  let existingUnpricedRows = Array.isArray(body?.existingUnpricedRows) ? body.existingUnpricedRows : [];
+  const wantWriteToSheet = body?.writeToSheet === true;
+  const sheetId = resolveSupplierMasterSheetId(env, body?.sheetId || SERVICE_SUPPLIER_MASTER_SHEET_ID);
+  const tabTitle = NGUON_HANG_LIVE_SYNC_SPEC.unpricedTab.title;
+
+  if (wantWriteToSheet && existingUnpricedRows.length === 0) {
+    try {
+      const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: true });
+      const readRes = await fetcher(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${tabTitle}'!A4:K500`)}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (readRes?.ok) {
+        const readJson = await readRes.json().catch(() => null);
+        const vals = Array.isArray(readJson?.values) ? readJson.values : [];
+        existingUnpricedRows = vals.slice(1).map((r) => ({
+          supplierCode: String(r?.[0] || '').trim(),
+          assignee: String(r?.[6] || '').trim(),
+          note: String(r?.[9] || '').trim(),
+          facilityId: String(r?.[10] || '').trim()
+        })).filter((x) => x.supplierCode || x.facilityId);
+      }
+    } catch {
+      // Proceed safely if tab is currently empty
+    }
   }
 
   const built = buildUnpricedSuppliersSheetPayload({
@@ -8752,9 +8913,73 @@ async function handleBuildUnpricedSuppliersSheetPayload(env, saToken, actor, bod
     suppliers,
     catalogByFacilityId: body?.catalogByFacilityId || null,
     catalogHotels: body?.catalogHotels || null,
-    existingUnpricedRows: Array.isArray(body?.existingUnpricedRows) ? body.existingUnpricedRows : [],
+    existingUnpricedRows,
     nowIso: body?.nowIso || ''
   });
+
+  if (wantWriteToSheet && built.ok) {
+    const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: false });
+    const svcLabels = { hotel: 'Khách sạn', ticket: 'Vé tham quan', flight: 'Vé máy bay', transport: 'Xe / Vận chuyển', landtour: 'Landtour', other: 'Khác' };
+    // Strictly write A..F, H..I, K — preserving G (Người phụ trách) & J (Ghi chú nội bộ)
+    const rowCount = built.rows.length;
+    const clearEndRow = Math.max(rowCount + 5, existingUnpricedRows.length + 5);
+    const dataBatches = [];
+    if (rowCount > 0) {
+      const afRows = built.rows.map((r) => [
+        r.supplierCode || r.shortSupplierCode || '',
+        r.supplierName || '',
+        svcLabels[r.serviceType] || 'Khách sạn',
+        r.region || '',
+        r.priceSheetLabel || r.priceSheetStatus || '',
+        r.actionNeeded || ''
+      ]);
+      const hiRows = built.rows.map((r) => [
+        r.detectedAt || built.generatedAt.slice(0, 10),
+        r.priceSheetUrl || ''
+      ]);
+      const kRows = built.rows.map((r) => [r.facilityId || '']);
+      dataBatches.push(
+        { range: `'${tabTitle}'!A5:F${4 + rowCount}`, values: afRows },
+        { range: `'${tabTitle}'!H5:I${4 + rowCount}`, values: hiRows },
+        { range: `'${tabTitle}'!K5:K${4 + rowCount}`, values: kRows }
+      );
+    }
+    if (clearEndRow > 4 + rowCount) {
+      const blankCount = clearEndRow - (4 + rowCount);
+      dataBatches.push(
+        { range: `'${tabTitle}'!A${5 + rowCount}:F${clearEndRow}`, values: Array.from({ length: blankCount }, () => ['', '', '', '', '', '']) },
+        { range: `'${tabTitle}'!H${5 + rowCount}:I${clearEndRow}`, values: Array.from({ length: blankCount }, () => ['', '']) },
+        { range: `'${tabTitle}'!K${5 + rowCount}:K${clearEndRow}`, values: Array.from({ length: blankCount }, () => ['']) }
+      );
+    }
+    const wbRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: dataBatches })
+      }
+    );
+    if (!wbRes || !wbRes.ok) {
+      const stNum = wbRes?.status || 502;
+      const detail = wbRes ? await wbRes.text().catch(() => '') : 'NO_RESPONSE';
+      return jsonResponse({
+        ...built,
+        ok: false,
+        writtenToSheet: false,
+        error: stNum === 403 || stNum === 404 ? 'SHEET_PERMISSION_REQUIRED' : 'SHEETS_WRITEBACK_FAILED',
+        upstreamStatus: stNum,
+        detail: detail.slice(0, 240)
+      }, stNum === 403 || stNum === 404 ? stNum : 502, corsHeaders);
+    }
+    return jsonResponse({
+      ...built,
+      writtenToSheet: true,
+      writtenRowsCount: rowCount,
+      preservedProtectedCols: ['G', 'J']
+    }, 200, corsHeaders);
+  }
+
   return jsonResponse(built, built.status, corsHeaders);
 }
 
@@ -9566,6 +9791,11 @@ async function handleImportSupplierVouchers(env, saToken, actor, body, nowMs, fe
     ? Math.max(0, Math.round(Number(rawDefaultNet) || 0))
     : defaultPurchasePrice;
   const defaultExpiryDate = normalizeIsoDate(body?.expiryDate);
+  const defaultBatchCode = sanitizeOpsText(body?.batchCode || body?.lotCode || body?.batchName || '', 80);
+  const rawPurchasedQty = Number(body?.purchasedQty ?? body?.boughtQty);
+  const defaultPurchasedQty = Number.isFinite(rawPurchasedQty) && rawPurchasedQty > 0 ? Math.floor(rawPurchasedQty) : rawCodes.length;
+  const rawReceivedQty = Number(body?.receivedQty);
+  const defaultReceivedQty = Number.isFinite(rawReceivedQty) && rawReceivedQty >= 0 ? Math.floor(rawReceivedQty) : rawCodes.length;
   const nowIso = new Date(nowMs).toISOString();
 
   const prepared = [];
@@ -9606,6 +9836,9 @@ async function handleImportSupplierVouchers(env, saToken, actor, body, nowMs, fe
       purchasePriceVnd: pPrice,
       netCostVnd: nCost,
       expiryDate: normalizeIsoDate(isObj ? entry.expiryDate : '') || defaultExpiryDate,
+      batchCode: sanitizeOpsText(isObj ? (entry.batchCode || entry.lotCode || '') : '', 80) || defaultBatchCode,
+      purchasedQty: defaultPurchasedQty,
+      receivedQty: defaultReceivedQty,
       heldByOrderCode: '',
       heldByEmail: '',
       heldByUid: '',
@@ -14276,6 +14509,53 @@ async function loadNetV4MasterLinesForSupplier(env, saToken, dataEnv, supCtx, bo
     expandedSource = serviceType === 'ticket'
       ? expandTicketCatalogToNetV4Lines(supplierDoc.netSourceLines, { supplierCode, periodYear })
       : expandHotelCatalogToNetV4Lines(supplierDoc.netSourceLines, { supplierCode, periodYear });
+  }
+
+  // Auto-load real CTV Catalog lines from Firestore when caller did not pass inline source rows
+  if (expandedSource.length === 0) {
+    if (serviceType === 'ticket') {
+      const ticketsDoc = await fsGetDoc(env, saToken, 'portal_public', 'tickets_index', fetcher).catch(() => null);
+      const tItems = parseIndexDocItems(ticketsDoc?.data);
+      if (tItems.length > 0) {
+        expandedSource = extractTicketRateLinesFromTicketsIndex(tItems, {
+          supplierCode,
+          supplierName: supCtx.supplierName || supplierDoc?.name || '',
+          periodYear
+        });
+      }
+    } else {
+      const facId = cleanOpsDocId(supplierDoc?.facilityId || supplierDoc?.catalogHotelId || supplierDoc?.hotelId || '', 96);
+      const vaultKey = String(body?.vaultKey || env?.CTV_VAULT_KEY || '').trim();
+      if (facId) {
+        let hotelDoc = null;
+        if (vaultKey) {
+          hotelDoc = await fsGetDoc(env, saToken, `portal_vault/${encodeURIComponent(vaultKey)}/hotels`, facId, fetcher).catch(() => null);
+        }
+        if (!hotelDoc?.data) {
+          hotelDoc = await fsGetDoc(env, saToken, 'portal_public/hotels', facId, fetcher).catch(() => null);
+        }
+        let decodedProd = null;
+        const rawData = hotelDoc?.data;
+        if (rawData && typeof rawData.productJson === 'string' && rawData.productJson.trim()) {
+          try {
+            decodedProd = JSON.parse(rawData.productJson);
+          } catch {
+            decodedProd = null;
+          }
+        } else if (rawData && Array.isArray(rawData.programs)) {
+          decodedProd = rawData;
+        }
+        if (decodedProd) {
+          const rawExtracted = extractHotelRateLinesFromProductJson(decodedProd, { supplierCode, periodYear });
+          if (rawExtracted.length > 0) {
+            expandedSource = expandHotelCatalogToNetV4Lines(rawExtracted, { supplierCode, periodYear, includeExpired: false });
+            if (expandedSource.length === 0) {
+              expandedSource = expandHotelCatalogToNetV4Lines(rawExtracted, { supplierCode, periodYear, includeExpired: true });
+            }
+          }
+        }
+      }
+    }
   }
 
   if (expandedSource.length === 0) {

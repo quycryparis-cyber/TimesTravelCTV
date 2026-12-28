@@ -137,32 +137,40 @@
   cursor: not-allowed;
 }
 
-.tt-ol-btn-primary {
+.tt-ol-btn-primary,
+#tt-ops-root .tt-ol-btn-primary {
   background: var(--tt-ls-brand);
   border-color: var(--tt-ls-brand);
   color: #FFFFFF;
 }
 
-.tt-ol-btn-primary:hover {
+.tt-ol-btn-primary:hover,
+#tt-ops-root .tt-ol-btn-primary:hover {
   background: var(--tt-ls-brand-hover);
   border-color: var(--tt-ls-brand-hover);
+  color: #FFFFFF;
 }
 
-.tt-ol-btn-soft {
+.tt-ol-btn-soft,
+#tt-ops-root .tt-ol-btn-soft {
   background: var(--tt-ls-brand-soft);
-  border-color: #FBCFE8;
-  color: var(--tt-ls-brand);
-}
-
-.tt-ol-btn-soft:hover {
-  background: var(--tt-ls-brand-tint);
   border-color: #F9A8D4;
+  color: #88123E;
 }
 
-.tt-ol-btn-sm {
-  min-height: 32px;
-  padding: 0 10px;
-  font-size: 12px;
+.tt-ol-btn-soft:hover,
+#tt-ops-root .tt-ol-btn-soft:hover {
+  background: var(--tt-ls-brand-tint);
+  border-color: #F472B6;
+  color: #700E33;
+}
+
+.tt-ol-btn-sm,
+#tt-ops-root .tt-ol-btn-sm {
+  min-height: 34px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  font-weight: 700;
   border-radius: 8px;
 }
 
@@ -1376,10 +1384,20 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12.5px;
   font-weight: 700;
-  color: var(--tt-ls-brand);
+  color: #88123E;
   background: var(--tt-ls-brand-soft);
+  border: 1px solid #FBCFE8;
   padding: 2px 7px;
   border-radius: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  letter-spacing: -0.01em;
+}
+
+.tt-sup-table td:first-child,
+.tt-sup-table th:first-child {
+  white-space: nowrap;
+  width: 1%;
 }
 
 .tt-sup-fid {

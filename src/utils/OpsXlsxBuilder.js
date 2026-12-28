@@ -1176,3 +1176,81 @@ export async function parseNetV4WorkbookXlsx(arrayBufferOrUint8Array) {
     rows
   };
 }
+
+/**
+ * Parse a simple Voucher Batch Excel (.xlsx) workbook (reading first sheet),
+ * preserving 100% leading zeros on voucher codes (e.g. "001234" -> "001234").
+ */
+export async function parseVoucherBatchWorkbookXlsx(arrayBufferOrUint8Array) {
+  const entries = await readZipEntriesMap(arrayBufferOrUint8Array);
+  const workbookXml = await readZipEntryText(entries, 'xl/workbook.xml');
+  const workbookRelsXml = await readZipEntryText(entries, 'xl/_rels/workbook.xml.rels');
+  if (!workbookXml) {
+    return { ok: false, error: 'INVALID_XLSX', message: 'File .xlsx không hợp lệ.', items: [] };
+  }
+  const sheets = parseWorkbookSheetsMeta(workbookXml, workbookRelsXml);
+  const firstSheet = sheets.find((s) => s && s.target);
+  if (!firstSheet) {
+    return { ok: false, error: 'EMPTY_WORKBOOK', message: 'File .xlsx không có trang tính hợp lệ.', items: [] };
+  }
+  const sharedStringsXml = await readZipEntryText(entries, 'xl/sharedStrings.xml');
+  const sharedStrings = parseSharedStringsXml(sharedStringsXml);
+  const wsXml = await readZipEntryText(entries, firstSheet.target);
+  if (!wsXml) {
+    return { ok: false, error: 'MISSING_SHEET', message: 'Không đọc được trang tính Excel.', items: [] };
+  }
+  const { rowsMap } = parseWorksheetCellsByRow(wsXml, sharedStrings);
+  const rowNums = Array.from(rowsMap.keys()).sort((a, b) => a - b);
+  if (!rowNums.length) {
+    return { ok: true, sheetName: firstSheet.name, items: [] };
+  }
+
+  const foldHdr = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase().trim();
+  const headerRowNum = rowNums[0];
+  const headerCols = rowsMap.get(headerRowNum)?.cols || {};
+  const colKeys = Object.keys(headerCols);
+  let codeCol = 'A';
+  let batchCol = '';
+  let expiryCol = '';
+  let priceCol = '';
+  let noteCol = '';
+  let hasHeader = false;
+
+  for (const ck of colKeys) {
+    const h = foldHdr(headerCols[ck]);
+    if (!h) continue;
+    if (/(ma\s*voucher|voucher\s*code|so\s*voucher|code)/.test(h)) {
+      codeCol = ck;
+      hasHeader = true;
+    } else if (/(lo|batch|dot)/.test(h)) {
+      batchCol = ck;
+      hasHeader = true;
+    } else if (/(han|expiry|het\s*han|valid\s*to)/.test(h)) {
+      expiryCol = ck;
+      hasHeader = true;
+    } else if (/(gia|net|mua|cost|price)/.test(h)) {
+      priceCol = ck;
+      hasHeader = true;
+    } else if (/(ghi\s*chu|note)/.test(h)) {
+      noteCol = ck;
+      hasHeader = true;
+    }
+  }
+
+  const items = [];
+  const startIdx = hasHeader ? 1 : 0;
+  for (let i = startIdx; i < rowNums.length; i += 1) {
+    const colsObj = rowsMap.get(rowNums[i])?.cols || {};
+    const rawCode = String(colsObj[codeCol] ?? '').trim();
+    if (!rawCode) continue;
+    const rawPrice = priceCol ? String(colsObj[priceCol] ?? '').replace(/[^\d]/g, '') : '';
+    items.push({
+      code: rawCode,
+      batchCode: batchCol ? String(colsObj[batchCol] ?? '').trim() : '',
+      expiryDate: expiryCol ? String(colsObj[expiryCol] ?? '').trim() : '',
+      purchasePriceVnd: rawPrice ? Number(rawPrice) : null,
+      note: noteCol ? String(colsObj[noteCol] ?? '').trim() : ''
+    });
+  }
+  return { ok: true, sheetName: firstSheet.name, items };
+}

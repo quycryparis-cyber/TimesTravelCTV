@@ -1063,3 +1063,122 @@ test('T30-M07 API [6/6]: Hygiene — 0 Emoji & 0 external CDN across owned files
     assert.equal(EXTERNAL_CDN_RE.test(src), false, `Found disallowed external CDN in ${rel}`);
   }
 });
+
+/* ============================================================================
+ * TEST 7: v6.11.23 Regression — Stale ambiguous_queue pruned so Commit/Top ACC shows,
+ *         Sheraton Giá & NET auto-loads productJson (netVnd=null), Voucher batch fields
+ * ============================================================================ */
+test('T30-M07 API [7/7]: v6.11.23 prunes stale ambiguous queue for Commit/TopACC, auto-loads Sheraton productJson in NET V4 & preserves voucher batch fields', async () => {
+  const opsSuppliers = await importEsm('functions', 'api', 'ops-suppliers.js');
+  const edgeAuth = await importEsm('functions', '_lib', 'edgeAuth.js');
+  edgeAuth.clearEdgeAuthCachesForTest();
+
+  const platform = makeMockPlatform(edgeAuth, SHARED_RSA.pubJwk);
+  const env = makeEnv();
+  const founderJwt = await mintJwt(edgeAuth, { uid: 'uid-founder-v61123', email: 'founder@timestravel.vn', isSuperAdmin: true });
+  platform.setDoc('portal_admins/founder@timestravel.vn', {
+    email: 'founder@timestravel.vn',
+    name: 'Founder',
+    staffRole: 'super_admin',
+    active: true
+  });
+
+  // 1) Seed Sheraton Grand Da Nang (NCC-000019) with Commit + Top Account ticked + stale ambiguous queue entry
+  const shFacId = '104912872dcfbe90e38077e83796adce';
+  platform.setDoc('ops_suppliers/NCC-000019', {
+    supplierCode: 'NCC-000019',
+    facilityId: shFacId,
+    catalogHotelId: shFacId,
+    name: 'SHERATON GRAND ĐÀ NẴNG',
+    serviceType: 'hotel',
+    region: 'Đà Nẵng',
+    bookingEmail: 'danang.reservations@sheraton.com',
+    emailVerified: true,
+    emailVerifiedStatus: 'Đã xác minh',
+    fundGroups: ['commit', 'top_account'],
+    hasCommit: true,
+    hasTopAccount: true,
+    active: true
+  });
+  platform.setDoc('ops_system_config/ambiguous_sync_queue', {
+    entries: [
+      { entryId: 'stale_1', supplierCode: 'NCC-000019', facilityId: shFacId, name: 'SHERATON GRAND', status: 'pending' },
+      { entryId: 'real_amb_1', supplierCode: '', facilityId: '', name: 'Unlinked Hotel', status: 'pending' }
+    ]
+  });
+  platform.setDoc(`portal_public/hotels/${shFacId}`, {
+    id: shFacId,
+    productJson: JSON.stringify({
+      id: shFacId,
+      hotelName: 'SHERATON GRAND ĐÀ NẴNG',
+      programs: [
+        {
+          title: 'HĐ 2027',
+          stayFrom: '2027-01-01',
+          stayTo: '2027-12-31',
+          prices: [
+            {
+              title: 'Bảng giá 2027',
+              columns: [{ label: 'Thấp điểm (01/01/2027-31/05/2027)' }],
+              rows: [
+                {
+                  room: 'Deluxe Bay View',
+                  beds: '1 King/Twin',
+                  occupancy: '2 NL',
+                  rates: [
+                    { colLabel: 'Thấp điểm (01/01/2027-31/05/2027)', amount: 4200000 }
+                  ]
+                },
+                {
+                  room: 'Gala Dinner 31/12',
+                  rates: [{ colLabel: 'Bắt buộc', amount: 2500000 }]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    })
+  });
+
+  // Verify handleList prunes stale ambiguous entry & preserves Commit + Top Account
+  const listRes = await callSuppliersApi(opsSuppliers, env, platform, founderJwt, { action: 'list' });
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.data.ambiguousSyncQueue.length, 1, 'Stale linked NCC-000019 must be pruned from ambiguousSyncQueue');
+  const sh = listRes.data.suppliers.find((s) => s.supplierCode === 'NCC-000019');
+  assert.ok(sh);
+  assert.equal(sh.isPendingAmbiguous, false);
+  assert.equal(sh.hasCommit, true);
+  assert.equal(sh.hasTopAccount, true);
+
+  // Verify net_v4_list auto-loads Sheraton real CTV rows (netVnd=null, Gala filtered out)
+  const netRes = await callSuppliersApi(opsSuppliers, env, platform, founderJwt, {
+    action: 'net_v4_list',
+    supplierCode: 'NCC-000019'
+  });
+  assert.equal(netRes.status, 200);
+  assert.equal(netRes.data.lines.length, 1, 'Sheraton must auto-load Deluxe Bay View (excluding Gala Dinner)');
+  assert.equal(netRes.data.lines[0].ctvPriceVnd, 4200000);
+  assert.equal(netRes.data.lines[0].netVnd, null, 'NEVER auto-copy CTV price to NET');
+
+  // Verify import_supplier_vouchers saves batchCode, purchasedQty, receivedQty & expiryDate
+  const vRes = await callSuppliersApi(opsSuppliers, env, platform, founderJwt, {
+    action: 'import_supplier_vouchers',
+    supplierCode: 'NCC-000019',
+    supplierName: 'SHERATON GRAND ĐÀ NẴNG',
+    batchCode: 'LO-2027-SH01',
+    purchasedQty: 10,
+    receivedQty: 2,
+    expiryDate: '2027-12-31',
+    purchasePriceVnd: 3500000,
+    codes: ['001234', '001235']
+  });
+  assert.equal(vRes.status, 200);
+  const vDocs = platform.listCollection('ops_supplier_commits').filter((d) => d.data?.voucherCode === '001234');
+  assert.equal(vDocs.length, 1, 'Leading zero voucher code 001234 must be preserved');
+  const vDoc = vDocs[0].data;
+  assert.equal(vDoc.batchCode, 'LO-2027-SH01');
+  assert.equal(vDoc.purchasedQty, 10);
+  assert.equal(vDoc.receivedQty, 2);
+  assert.equal(vDoc.expiryDate, '2027-12-31');
+});

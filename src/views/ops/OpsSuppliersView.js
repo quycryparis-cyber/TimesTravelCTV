@@ -1144,13 +1144,11 @@ export function computeSupplierReviewPendingCount(list = [], ambiguousList = [])
       || ps === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_SOURCE_UNKNOWN
     );
     const unlinkedHotel = sup.serviceType === 'hotel' && !sup.facilityId && !sup.catalogHotelId;
-    const legacyCode = /^NCC-\d+/i.test(code);
     if (
       missingEmail
       || unverifiedEmail
       || needsPriceCheck
       || unlinkedHotel
-      || legacyCode
       || sup.isPendingAmbiguous === true
       || sup.legacyCommitVoucherPending === true
     ) {
@@ -1215,11 +1213,19 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
 }
 .tt-ops-ls-wrap.tt-sup-root .tt-sup-add-btn {
   min-height: 38px;
-  padding: 0 14px;
-  font-size: 13px;
+  padding: 0 15px;
+  font-size: 13.5px;
   font-weight: 700;
   border-radius: 10px;
   white-space: nowrap;
+  color: #FFFFFF !important;
+  background: #A3164B;
+  border-color: #A3164B;
+}
+.tt-ops-ls-wrap.tt-sup-root .tt-sup-add-btn:hover {
+  background: #88123E;
+  border-color: #88123E;
+  color: #FFFFFF !important;
 }
 .tt-ops-ls-wrap.tt-sup-root .tt-sup-kpis.tt-sup-kpis-3 {
   display: grid;
@@ -1717,17 +1723,17 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
   min-height: 36px;
   padding: 6px 14px;
   border-radius: 9px;
-  border: 1px solid #D1D5DB;
+  border: 1px solid #CBD5E1;
   background: #FFFFFF;
   color: #0D5A4D;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 700;
   cursor: pointer;
 }
 .tt-netv4-btn.is-primary {
   background: #0D5A4D;
   border-color: #0D5A4D;
-  color: #FFFFFF;
+  color: #FFFFFF !important;
 }
 .tt-netv4-btn:disabled {
   opacity: 0.5;
@@ -3202,16 +3208,19 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     addToolBtn('tag', 'Xem trước ánh xạ mã NCC', 'preview-code-mapping', () => openCodeMappingPreviewModal());
     addToolBtn('tag', 'Đối chiếu tiền tố Mã NCC', 'prefix-audit', () => openPrefixAuditPanel());
     addToolBtn('tag', 'Xuất bảng ánh xạ NCC', 'export-facility-mapping', () => openExportFacilityMappingModal());
-    addToolBtn('sync', 'Xem trước 7 NCC Vé (NCC DỊCH VỤ & EMAIL)', 'preview-service-suppliers-sync', () => openServiceSuppliersSyncPreviewModal());
+    addToolBtn('sync', 'Đồng bộ 7 NCC Vé (NCC DỊCH VỤ & EMAIL)', 'preview-service-suppliers-sync', () => openServiceSuppliersSyncPreviewModal());
     addToolBtn('refresh', 'Tải lại danh mục', 'refresh-suppliers', () => loadSuppliers());
 
+    const isPilotDataEnv = String(ctx?.activeDataEnv || ctx?.dataEnv || 'live').trim().toLowerCase() === 'pilot';
     if (canEdit) {
-      addToolBtn('sync', 'Đồng bộ thử NCC từ Danh mục (Pilot)', 'pilot-catalog-sync', () => openPilotCatalogSyncModal());
       addToolBtn('sync', 'Ghép danh mục bảng giá (1-1)', 'auto-link-catalog', () => openAutoLinkCatalogModal());
       addToolBtn('mail', 'Nhập Email tích hợp (Cột A..I)', 'import-email-a-i', () => openIntegratedEmailImportModal());
-      addToolBtn('mail', 'Nhập Email NCC Pilot (3 cột)', 'import-email-3col', () => openPilotEmailImportModal());
-      addToolBtn('tag', 'Chuẩn hóa mã NCC (KS..KHAC)', 'migrate-codes', () => openMigrateCodesModal(), serverStats.legacyCodeCount);
-      addToolBtn('sync', 'Khởi tạo / Đồng bộ cơ sở', 'seed-suppliers', () => openSeedModal());
+      if (isPilotDataEnv) {
+        addToolBtn('sync', 'Đồng bộ thử NCC từ Danh mục (Pilot)', 'pilot-catalog-sync', () => openPilotCatalogSyncModal());
+        addToolBtn('mail', 'Nhập Email NCC Pilot (3 cột)', 'import-email-3col', () => openPilotEmailImportModal());
+        addToolBtn('tag', 'Chuẩn hóa mã NCC (KS..KHAC)', 'migrate-codes', () => openMigrateCodesModal(), serverStats.legacyCodeCount);
+        addToolBtn('sync', 'Khởi tạo / Đồng bộ cơ sở', 'seed-suppliers', () => openSeedModal());
+      }
     }
     if (ambiguousQueue.length > 0) {
       addToolBtn('tag', 'Hàng đợi khớp mơ hồ', 'open-ambiguous-queue', () => {
@@ -4098,7 +4107,8 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
     const subTabs = [
       { key: 'expired_price', label: 'Giá hết hiệu lực', items: buckets.expiredPrice },
-      { key: 'no_web_price', label: 'Chưa có giá trên web', items: buckets.noWebPrice },
+      { key: 'technical_review', label: 'Chờ đối chiếu kỹ thuật', items: buckets.technicalReviewQueue },
+      { key: 'no_web_price', label: 'Chưa có giá', items: buckets.notPricedYet },
       { key: 'missing_email', label: 'Thiếu email booking', items: buckets.missingEmail }
     ];
     if (!subTabs.some((t) => t.key === state.unpricedSubTab)) {
@@ -4131,6 +4141,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     toolbar.appendChild(pillsWrap);
 
     if (canSync4TabSheet) {
+      const toolbarActs = el(doc, 'div', 'tt-ol-head-actions');
       const auditBtn = el(
         doc,
         'button',
@@ -4141,7 +4152,36 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       auditBtn.disabled = priceAuditState.running;
       auditBtn.setAttribute('data-sup-action', 'refresh-price-audit');
       auditBtn.addEventListener('click', () => runChunkedPriceAuditAction());
-      toolbar.appendChild(auditBtn);
+      toolbarActs.appendChild(auditBtn);
+
+      if (typeof client?.syncUnpricedSuppliersSheet === 'function') {
+        const syncUnpBtn = el(
+          doc,
+          'button',
+          'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm',
+          'Đồng bộ tab NCC CHƯA CÓ GIÁ'
+        );
+        syncUnpBtn.type = 'button';
+        syncUnpBtn.setAttribute('data-sup-action', 'sync-unpriced-sheet');
+        syncUnpBtn.addEventListener('click', async () => {
+          syncUnpBtn.disabled = true;
+          syncUnpBtn.textContent = 'Đang đồng bộ Sheet...';
+          try {
+            const res = await client.syncUnpricedSuppliersSheet({});
+            if (!res || res.ok === false) {
+              throw new Error(res?.message || res?.error || 'Đồng bộ tab NCC CHƯA CÓ GIÁ thất bại.');
+            }
+            toast(`Đã đồng bộ ${Number(res.writtenRowsCount ?? res.pendingCount ?? 0)} dòng sang tab NCC CHƯA CÓ GIÁ (giữ nguyên cột G & J).`, 'success');
+          } catch (err) {
+            toast(err?.message || 'Không thể đồng bộ tab NCC CHƯA CÓ GIÁ lên Sheet.', 'error');
+          } finally {
+            syncUnpBtn.disabled = false;
+            syncUnpBtn.textContent = 'Đồng bộ tab NCC CHƯA CÓ GIÁ';
+          }
+        });
+        toolbarActs.appendChild(syncUnpBtn);
+      }
+      toolbar.appendChild(toolbarActs);
     }
     unpricedSlot.appendChild(toolbar);
 
@@ -4161,7 +4201,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     tabBar.setAttribute('data-unpriced-subtabs', 'true');
     tabBar.setAttribute('role', 'tablist');
     tabBar.style.display = 'grid';
-    tabBar.style.gridTemplateColumns = 'repeat(3, minmax(0, 1fr))';
+    tabBar.style.gridTemplateColumns = 'repeat(auto-fit, minmax(150px, 1fr))';
     for (const st of subTabs) {
       const isAct = !m06AuditState.activeGroup && state.unpricedSubTab === st.key;
       const btn = el(
@@ -4312,7 +4352,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       'tt-ol-meta-hint',
       m06AuditState.loading
         ? 'Đang tải kiểm toán Giá & Email Booking từ máy chủ...'
-        : 'Hai nhóm giá ("Giá hết hiệu lực" và "Chưa có giá trên web") tách sạch 0% trùng lặp; mục "Thiếu email booking" tách rõ 2 nhóm con: Chưa có To vs Có To cần rà (không gộp với Đã xác minh).'
+        : 'Tách bạch 100% 3 nhóm giá ("Giá hết hiệu lực", "Chờ đối chiếu kỹ thuật", "Chưa có giá" — tuyệt đối không gắn nhãn hồ sơ chờ kỹ thuật là chưa có giá); mục "Thiếu email booking" tách rõ Chưa có To vs Có To cần rà.'
     );
     hint.style.marginBottom = '10px';
     unpricedSlot.appendChild(hint);
@@ -4541,14 +4581,25 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       cBar.style.flexWrap = 'wrap';
       cBar.style.justifyContent = 'space-between';
       const pills = el(doc, 'div', 'tt-ol-head-actions');
-      for (const [val, lbl] of [['all', 'Tất cả Commit / Top ACC'], ['commit', 'Commit'], ['top_account', 'Top Account'], ['voucher', 'Voucher']]) {
+      const liveGroupSups = suppliers.filter((s) => !s.isPendingAmbiguous);
+      const cntCommit = liveGroupSups.filter((s) => s.hasCommit).length;
+      const cntTopAcc = liveGroupSups.filter((s) => s.hasTopAccount).length;
+      const cntVoucher = liveGroupSups.filter((s) => s.hasVoucher).length;
+      const cntAllCommitTopAcc = liveGroupSups.filter((s) => s.hasCommit || s.hasTopAccount || s.hasVoucher || s.legacyCommitVoucherPending).length;
+      for (const [val, lbl, cnt] of [
+        ['all', 'Tất cả Commit / Top ACC', cntAllCommitTopAcc],
+        ['commit', 'Commit', cntCommit],
+        ['top_account', 'Top Account', cntTopAcc],
+        ['voucher', 'Voucher', cntVoucher]
+      ]) {
         const b = el(
           doc,
           'button',
           `tt-ol-btn tt-ol-btn-sm ${state.commitTopAccFilter === val ? 'tt-ol-btn-primary' : 'tt-ol-btn-soft'}`,
-          lbl
+          `${lbl} (${cnt})`
         );
         b.type = 'button';
+        b.setAttribute('data-commit-top-acc-filter', val);
         b.addEventListener('click', () => {
           state.commitTopAccFilter = val;
           pageState.resetVisibleLimit();
@@ -5994,7 +6045,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
   function openImportSupplierVouchersModal() {
     if (!canImportVoucherWarehouse) return;
-    const { modal, mBody, mFoot } = buildModalShell('Nhập mã / lô Voucher NCC');
+    const { modal, mBody, mFoot } = buildModalShell('Nhập mã / lô Voucher NCC', { wide: true });
     modal.setAttribute('data-sfv-modal', 'import-vouchers');
 
     mBody.appendChild(
@@ -6002,14 +6053,27 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         doc,
         'div',
         'tt-ol-note-box',
-        'Hệ thống giữ nguyên 100% số 0 ở đầu mã Voucher (VD: 001234 -> 001234, tuyệt đối không ép kiểu số). Giá mua/NET chỉ hiển thị cho Kế toán / Quản trị / Founder.'
+        'Hệ thống giữ nguyên 100% số 0 ở đầu mã Voucher (VD: 001234 -> 001234, tuyệt đối không ép kiểu số). Hỗ trợ nhập tay hoặc tải file Excel (.xlsx / .csv) theo từng lô.'
       )
     );
+
+    const supDatalistId = 'tt-vch-sup-datalist';
+    const supDatalist = doc.createElement('datalist');
+    supDatalist.id = supDatalistId;
+    for (const s of suppliers) {
+      if (!s.supplierCode) continue;
+      const opt = doc.createElement('option');
+      opt.value = s.supplierCode;
+      opt.textContent = `${s.supplierCode} — ${s.name}`;
+      supDatalist.appendChild(opt);
+    }
+    mBody.appendChild(supDatalist);
 
     const supCodeInp = doc.createElement('input');
     supCodeInp.type = 'text';
     supCodeInp.className = 'tt-ol-input';
-    supCodeInp.placeholder = 'VD: KS001';
+    supCodeInp.setAttribute('list', supDatalistId);
+    supCodeInp.placeholder = 'VD: NCC-000019 hoặc KS0001';
     supCodeInp.setAttribute('data-sfv-field', 'supplierCode');
 
     const supNameInp = doc.createElement('input');
@@ -6018,6 +6082,39 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     supNameInp.placeholder = 'VD: Vinpearl Phú Quốc';
     supNameInp.setAttribute('data-sfv-field', 'supplierName');
 
+    supCodeInp.addEventListener('change', () => {
+      const codeUp = supCodeInp.value.trim().toUpperCase();
+      const matched = suppliers.find((s) => s.supplierCode === codeUp || s.shortSupplierCode === codeUp);
+      if (matched && !supNameInp.value.trim()) {
+        supNameInp.value = matched.name || '';
+      }
+    });
+
+    const batchCodeInp = doc.createElement('input');
+    batchCodeInp.type = 'text';
+    batchCodeInp.className = 'tt-ol-input';
+    batchCodeInp.placeholder = 'VD: LO-2027-01';
+    batchCodeInp.setAttribute('data-sfv-field', 'batchCode');
+
+    const purchasedQtyInp = doc.createElement('input');
+    purchasedQtyInp.type = 'number';
+    purchasedQtyInp.min = '0';
+    purchasedQtyInp.className = 'tt-ol-input';
+    purchasedQtyInp.placeholder = 'Tự tính theo số mã nếu để trống';
+    purchasedQtyInp.setAttribute('data-sfv-field', 'purchasedQty');
+
+    const receivedQtyInp = doc.createElement('input');
+    receivedQtyInp.type = 'number';
+    receivedQtyInp.min = '0';
+    receivedQtyInp.className = 'tt-ol-input';
+    receivedQtyInp.placeholder = 'Số lượng mã đã nhận thực tế';
+    receivedQtyInp.setAttribute('data-sfv-field', 'receivedQty');
+
+    const expiryInp = doc.createElement('input');
+    expiryInp.type = 'date';
+    expiryInp.className = 'tt-ol-input';
+    expiryInp.setAttribute('data-sfv-field', 'expiryDate');
+
     const buyPriceInp = doc.createElement('input');
     buyPriceInp.type = 'number';
     buyPriceInp.min = '0';
@@ -6025,20 +6122,130 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     buyPriceInp.placeholder = 'VD: 2500000';
     buyPriceInp.setAttribute('data-sfv-field', 'buyPriceVnd');
 
+    const noteInp = doc.createElement('input');
+    noteInp.type = 'text';
+    noteInp.className = 'tt-ol-input';
+    noteInp.placeholder = 'Ghi chú lô Voucher (tùy chọn)';
+    noteInp.setAttribute('data-sfv-field', 'note');
+
+    const excelBar = el(doc, 'div', 'tt-ol-head-actions');
+    excelBar.style.margin = '8px 0';
+    excelBar.style.flexWrap = 'wrap';
+    const fileInp = doc.createElement('input');
+    fileInp.type = 'file';
+    fileInp.accept = '.xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv';
+    fileInp.hidden = true;
+    fileInp.setAttribute('data-sfv-field', 'excelFile');
+
+    const uploadExcelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Nhập từ Excel (.xlsx / .csv)');
+    uploadExcelBtn.type = 'button';
+    uploadExcelBtn.setAttribute('data-sfv-action', 'voucher-import-excel');
+    uploadExcelBtn.addEventListener('click', () => fileInp.click());
+
+    const dlTplBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Tải file mẫu Excel');
+    dlTplBtn.type = 'button';
+    dlTplBtn.setAttribute('data-sfv-action', 'voucher-download-template');
+    dlTplBtn.addEventListener('click', async () => {
+      try {
+        const xlsxMod = await import('../../utils/OpsXlsxBuilder.js');
+        const bytes = xlsxMod.buildOpsWorkbookXlsx({
+          sheetName: 'VOUCHER_LO',
+          columns: [
+            { key: 'code', header: 'Mã Voucher', width: 22 },
+            { key: 'batchCode', header: 'Mã lô', width: 16 },
+            { key: 'expiryDate', header: 'Hạn sử dụng (YYYY-MM-DD)', width: 22 },
+            { key: 'purchasePriceVnd', header: 'Giá mua NET (VND)', width: 18 },
+            { key: 'note', header: 'Ghi chú', width: 28 }
+          ],
+          rows: [
+            { code: '001234', batchCode: 'LO-2027-01', expiryDate: '2027-12-31', purchasePriceVnd: 2500000, note: 'Mẫu giữ số 0 ở đầu' }
+          ]
+        });
+        xlsxMod.triggerXlsxDownload(bytes, 'Mau_Nhap_Kho_Voucher_TimesTravel.xlsx');
+        toast('Đã tải file mẫu Excel nhập kho Voucher.', 'success');
+      } catch (err) {
+        toast(err?.message || 'Không thể tạo file mẫu Excel.', 'error');
+      }
+    });
+    const excelStatus = el(doc, 'span', 'tt-ol-meta-hint', '');
+    excelBar.append(fileInp, uploadExcelBtn, dlTplBtn, excelStatus);
+
     const codesArea = doc.createElement('textarea');
     codesArea.className = 'tt-ol-textarea';
     codesArea.rows = 4;
     codesArea.placeholder = 'Mỗi dòng 1 mã Voucher (giữ số 0 ở đầu):\n001234\n001235';
     codesArea.setAttribute('data-sfv-field', 'codes');
 
-    const addF = (lbl, node) => {
+    let parsedExcelItems = [];
+    fileInp.addEventListener('change', async () => {
+      const f = fileInp.files && fileInp.files[0];
+      if (!f) return;
+      try {
+        const fName = String(f.name || '').toLowerCase();
+        if (fName.endsWith('.csv') || fName.endsWith('.txt')) {
+          const txt = await f.text();
+          const lines = txt.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          const rows = [];
+          lines.forEach((line, idx) => {
+            const parts = line.split(/[;,]/).map((c) => c.trim().replace(/^"|"$/g, ''));
+            if (idx === 0 && /voucher|code|ma/i.test(parts[0] || '')) return;
+            if (parts[0]) {
+              rows.push({
+                code: parts[0],
+                batchCode: parts[1] || '',
+                expiryDate: parts[2] || '',
+                purchasePriceVnd: parts[3] ? Number(String(parts[3]).replace(/[^\d]/g, '')) : null,
+                note: parts[4] || ''
+              });
+            }
+          });
+          parsedExcelItems = rows;
+        } else {
+          const buf = await f.arrayBuffer();
+          const xlsxMod = await import('../../utils/OpsXlsxBuilder.js');
+          const parsed = await xlsxMod.parseVoucherBatchWorkbookXlsx(buf);
+          if (!parsed.ok) throw new Error(parsed.message || 'Không đọc được file Excel.');
+          parsedExcelItems = Array.isArray(parsed.items) ? parsed.items : [];
+        }
+        if (parsedExcelItems.length > 0) {
+          codesArea.value = parsedExcelItems.map((it) => it.code).join('\n');
+          if (!batchCodeInp.value.trim() && parsedExcelItems[0].batchCode) batchCodeInp.value = parsedExcelItems[0].batchCode;
+          if (!expiryInp.value && parsedExcelItems[0].expiryDate) expiryInp.value = parsedExcelItems[0].expiryDate.slice(0, 10);
+          if (!buyPriceInp.value && parsedExcelItems[0].purchasePriceVnd) buyPriceInp.value = String(parsedExcelItems[0].purchasePriceVnd);
+          if (!purchasedQtyInp.value) purchasedQtyInp.value = String(parsedExcelItems.length);
+          if (!receivedQtyInp.value) receivedQtyInp.value = String(parsedExcelItems.length);
+          excelStatus.textContent = `Đã nạp ${parsedExcelItems.length} mã từ ${f.name}`;
+        } else {
+          excelStatus.textContent = `File ${f.name} không có mã Voucher hợp lệ.`;
+        }
+      } catch (err) {
+        excelStatus.textContent = err?.message || 'Lỗi đọc file Excel.';
+      }
+    });
+
+    const addF = (lbl, node, container = mBody) => {
       const w = el(doc, 'label', 'tt-ol-field');
       w.append(el(doc, 'span', 'tt-ol-label', lbl), node);
-      mBody.appendChild(w);
+      container.appendChild(w);
     };
-    addF('Mã NCC *', supCodeInp);
-    addF('Tên NCC *', supNameInp);
-    addF('Giá mua / NET (VND)', buyPriceInp);
+    const row1 = el(doc, 'div', 'tt-sup-filter-panel-grid');
+    addF('Mã NCC *', supCodeInp, row1);
+    addF('Tên NCC *', supNameInp, row1);
+    mBody.appendChild(row1);
+
+    const row2 = el(doc, 'div', 'tt-sup-filter-panel-grid');
+    addF('Mã lô / Đợt nhập', batchCodeInp, row2);
+    addF('Hạn sử dụng', expiryInp, row2);
+    mBody.appendChild(row2);
+
+    const row3 = el(doc, 'div', 'tt-sup-filter-panel-grid');
+    addF('Số lượng đã mua', purchasedQtyInp, row3);
+    addF('Số lượng đã nhận', receivedQtyInp, row3);
+    addF('Giá mua / NET (VND)', buyPriceInp, row3);
+    mBody.appendChild(row3);
+
+    addF('Ghi chú lô Voucher', noteInp);
+    mBody.appendChild(excelBar);
     addF('Danh sách mã Voucher *', codesArea);
 
     const errBox = el(doc, 'div', 'tt-ol-note-box');
@@ -6056,11 +6263,27 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     saveBtn.addEventListener('click', async () => {
       const supplierCode = supCodeInp.value.trim().toUpperCase();
       const supplierName = supNameInp.value.trim();
+      const batchCode = batchCodeInp.value.trim();
+      const expiryDate = expiryInp.value.trim();
+      const note = noteInp.value.trim();
       // Preserve leading zeros 100% as strings
-      const codes = String(codesArea.value || '')
+      const rawTextCodes = String(codesArea.value || '')
         .split(/[\r\n,;]+/)
         .map((c) => c.trim())
         .filter(Boolean);
+      const excelByCode = new Map(parsedExcelItems.map((it) => [it.code, it]));
+      const codes = rawTextCodes.map((c) => {
+        const hit = excelByCode.get(c);
+        return hit
+          ? {
+              code: c,
+              batchCode: hit.batchCode || batchCode,
+              expiryDate: hit.expiryDate || expiryDate,
+              purchasePriceVnd: hit.purchasePriceVnd,
+              note: hit.note || note
+            }
+          : c;
+      });
       if (!supplierCode || !codes.length) {
         errBox.textContent = 'Vui lòng nhập Mã NCC và ít nhất 1 mã Voucher.';
         errBox.hidden = false;
@@ -6069,16 +6292,23 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       saveBtn.disabled = true;
       try {
         const priceVal = Math.max(0, Math.round(Number(buyPriceInp.value) || 0));
+        const purchasedQty = purchasedQtyInp.value !== '' ? Math.max(0, Math.floor(Number(purchasedQtyInp.value) || 0)) : codes.length;
+        const receivedQty = receivedQtyInp.value !== '' ? Math.max(0, Math.floor(Number(receivedQtyInp.value) || 0)) : codes.length;
         await client.importSupplierVouchers({
           supplierId: supplierCode,
           supplierCode,
           supplierName,
+          batchCode,
+          purchasedQty,
+          receivedQty,
+          expiryDate,
+          note,
           codes,
           purchasePriceVnd: priceVal,
           netCostVnd: priceVal,
           buyPriceVnd: priceVal
         });
-        toast(`Đã nhập ${codes.length} mã Voucher cho ${supplierCode}.`, 'success');
+        toast(`Đã nhập ${codes.length} mã Voucher${batchCode ? ` (lô ${batchCode})` : ''} cho ${supplierCode}.`, 'success');
         closeModal();
         await loadFundVoucherData();
       } catch (err) {
@@ -10419,7 +10649,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     closeBtn.type = 'button';
     closeBtn.addEventListener('click', closeModal);
 
-    const exportCsvBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Xuất CSV');
+    const exportCsvBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Xuất CSV');
     exportCsvBtn.type = 'button';
     exportCsvBtn.setAttribute('data-service-sync-action', 'export-csv');
     exportCsvBtn.disabled = true;
@@ -10457,7 +10687,39 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       }
     });
 
+    const applySyncBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Duyệt cấp mã & ghi về Sheet');
+    applySyncBtn.type = 'button';
+    applySyncBtn.setAttribute('data-service-sync-action', 'apply-sync');
+    applySyncBtn.disabled = true;
+    applySyncBtn.addEventListener('click', async () => {
+      if (!client || typeof client.syncServiceSuppliersTwoWay !== 'function') return;
+      applySyncBtn.disabled = true;
+      applySyncBtn.textContent = 'Đang cấp mã & ghi Sheet...';
+      try {
+        const res = await client.syncServiceSuppliersTwoWay({
+          dryRun: false,
+          founderApproved: true
+        });
+        if (!res || res.ok === false) {
+          throw new Error(res?.message || res?.error || 'Đồng bộ 7 NCC Vé thất bại.');
+        }
+        toast(
+          `Đã cấp mã/ID cho ${Number(res.approvedCount || 0)} NCC dịch vụ & ghi về Sheet (${Number(res.writebackAppliedCount || 0)} vùng cập nhật).`,
+          'success'
+        );
+        closeModal();
+        await loadSuppliers();
+      } catch (err) {
+        toast(err?.message || 'Không thể duyệt cấp mã 7 NCC Vé (chỉ Founder được thực thi).', 'error');
+        applySyncBtn.disabled = false;
+        applySyncBtn.textContent = 'Duyệt cấp mã & ghi về Sheet';
+      }
+    });
+
     mFoot.append(closeBtn, exportCsvBtn);
+    if (canSync4TabSheet && typeof client?.syncServiceSuppliersTwoWay === 'function') {
+      mFoot.appendChild(applySyncBtn);
+    }
 
     function renderPreview(res) {
       previewData = res || {};
@@ -10471,6 +10733,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
       statusEl.textContent = `Chờ Founder duyệt: ${pendingItems.length} NCC vé · Cập nhật Email đã xác minh: ${emailUpdates} · Chưa khớp / cảnh báo: ${unmatchedCount} · Ghi thật: CHƯA (dryRun).`;
       exportCsvBtn.disabled = pendingItems.length === 0;
+      applySyncBtn.disabled = pendingItems.length === 0 && emailUpdates === 0;
       contentHost.innerHTML = '';
 
       if (pendingItems.length === 0) {
@@ -10689,12 +10952,12 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         rateLineId: String(raw.rateLineId || raw.lineId || raw.id || key),
         productId: String(raw.productId || raw.serviceId || ''),
         supplierCode: String(raw.supplierCode || sup.supplierCode || ''),
-        productTitle: String(raw.productTitle || raw.productName || raw.productLabel || 'Sản phẩm'),
-        productSub: String(raw.productSub || raw.ticketType || raw.roomConfig || ''),
-        periodTitle: String(raw.periodTitle || raw.periodDisplay || raw.periodLabel || (raw.netValidFrom && raw.netValidTo ? `${formatShortDateVi(raw.netValidFrom)} – ${formatShortDateVi(raw.netValidTo)}` : '')),
-        periodSub: String(raw.periodSub || raw.objectDisplay || [raw.variantLabel, raw.marketCondition, raw.unit].filter(Boolean).join(' · ')),
-        productLabel: String(raw.productLabel || [raw.productTitle || raw.productName, raw.productSub || raw.ticketType].filter(Boolean).join(' · ') || 'Sản phẩm'),
-        periodObjectLabel: String(raw.periodObjectLabel || [raw.periodTitle || raw.periodDisplay, raw.periodSub || raw.objectDisplay].filter(Boolean).join('\n')),
+        productTitle: String(raw.productTitle || raw.productDisplay || raw.productName || raw.productLabel || raw.roomName || raw.ticketName || 'Sản phẩm'),
+        productSub: String(raw.productSub || raw.ticketType || raw.roomConfig || [raw.bedConfig, raw.standardGuests].filter(Boolean).join(' · ') || ''),
+        periodTitle: String(raw.periodTitle || raw.periodAudienceDisplay || raw.periodDisplay || raw.periodLabel || (raw.netValidFrom && raw.netValidTo ? `${formatShortDateVi(raw.netValidFrom)} – ${formatShortDateVi(raw.netValidTo)}` : '')),
+        periodSub: String(raw.periodSub || raw.objectDisplay || [raw.variantLabel || raw.audienceVariant, raw.marketCondition, raw.unit].filter(Boolean).join(' · ')),
+        productLabel: String(raw.productLabel || raw.productDisplay || [raw.productTitle || raw.productName, raw.productSub || raw.ticketType].filter(Boolean).join(' · ') || 'Sản phẩm'),
+        periodObjectLabel: String(raw.periodObjectLabel || raw.periodAudienceDisplay || [raw.periodTitle || raw.periodDisplay, raw.periodSub || raw.objectDisplay].filter(Boolean).join('\n')),
         variantLabel: String(raw.variantLabel || raw.guestType || ''),
         marketCondition: String(raw.marketCondition || raw.market || ''),
         netValidFrom: String(raw.netValidFrom || raw.validFrom || ''),
