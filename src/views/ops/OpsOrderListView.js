@@ -329,64 +329,194 @@ export const KTTT_ORDER_MENU_ITEMS_UI = Object.freeze([
 
 export const DESKTOP_ORDER_LIST_TABLE_CONTENT_WIDTH_PX = 1316;
 export const DESKTOP_ORDER_LIST_TABLE_FRAME_WIDTH_PX = 1318;
+export const DESKTOP_ORDER_LIST_TABLE_1280_CONTENT_WIDTH_PX = 1238;
+export const DESKTOP_ORDER_LIST_TABLE_1280_FRAME_WIDTH_PX = 1240;
+
+export const FILTER_V2_PAYMENT_SOURCE_OPTIONS = Object.freeze([
+  Object.freeze({ value: 'company', label: 'TK Công ty' }),
+  Object.freeze({ value: 'pl', label: 'TK PL' }),
+  Object.freeze({ value: 'nts', label: 'TK NTS' }),
+  Object.freeze({ value: 'other', label: 'Nguồn khác' })
+]);
+
+export const FILTER_V2_COLLECTION_METHOD_OPTIONS = Object.freeze([
+  Object.freeze({ value: '', label: 'Tất cả' }),
+  Object.freeze({ value: 'bank_transfer', label: 'Chuyển khoản thường' }),
+  Object.freeze({ value: 'qr_code', label: 'QR code' }),
+  Object.freeze({ value: 'cash', label: 'Tiền mặt' }),
+  Object.freeze({ value: 'other', label: 'Hình thức khác' })
+]);
+
+export const FILTER_V2_COMMISSION_STATUS_OPTIONS = Object.freeze([
+  Object.freeze({ value: '', label: 'Tất cả' }),
+  Object.freeze({ value: 'pending', label: 'Chờ duyệt' }),
+  Object.freeze({ value: 'approved', label: 'Đã duyệt' }),
+  Object.freeze({ value: 'rejected', label: 'Không duyệt' })
+]);
+
+export const FILTER_V2_CUSTOMER_PAY_OPTIONS = Object.freeze([
+  Object.freeze({ value: '', label: 'Tất cả' }),
+  Object.freeze({ value: 'unpaid', label: 'Chưa thu' }),
+  Object.freeze({ value: 'partial', label: 'Thu một phần' }),
+  Object.freeze({ value: 'paid', label: 'Đã thu đủ' })
+]);
+
+export const FILTER_V2_SUPPLIER_PAY_OPTIONS = Object.freeze([
+  Object.freeze({ value: '', label: 'Tất cả' }),
+  Object.freeze({ value: 'unpaid', label: 'Chưa chi' }),
+  Object.freeze({ value: 'partial', label: 'Chi một phần' }),
+  Object.freeze({ value: 'paid', label: 'Đã chi đủ' })
+]);
+
+export const FILTER_V2_VAT_OPTIONS = Object.freeze([
+  Object.freeze({ value: '', label: 'Tất cả' }),
+  Object.freeze({ value: 'requested', label: 'Có yêu cầu' }),
+  Object.freeze({ value: 'not_requested', label: 'Không yêu cầu' })
+]);
 
 export const DESKTOP_ORDER_LIST_COLUMNS_BY_PRESET = Object.freeze({
-  // M04-02 (img_10): KT tổng hợp (NV005) & Founder — 224 | 166 | 110 | 215 | 215 | 145 | 241 = 1316px
+  // T30-M08 (M08-01, 1366x768): KTTH (NV005) & Founder — 220 | 166 | 145 | 210 | 210 | 126 | 195 | 44 = 1316px
   accountant_general: Object.freeze([
-    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 224, width: '17.02%' }),
-    Object.freeze({ key: 'stay_code', label: 'Nhận – trả / CODE', cls: 'is-stay', widthPx: 166, width: '12.61%' }),
-    Object.freeze({ key: 'office_sales', label: 'VP / Sales', cls: 'is-staff', widthPx: 110, width: '8.36%' }),
-    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 215, width: '16.34%' }),
-    Object.freeze({ key: 'payable_stack', label: 'Chi NCC', cls: 'is-fin-stack', widthPx: 215, width: '16.34%' }),
-    Object.freeze({ key: 'profit', label: 'Lợi nhuận', cls: 'is-num', widthPx: 145, width: '11.02%' }),
-    Object.freeze({ key: 'status_actions', label: 'Duyệt hoa hồng', cls: 'is-status-act', widthPx: 241, width: '18.31%' })
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 220, width: '16.72%' }),
+    Object.freeze({ key: 'stay_code', label: 'CI \u2013 CO / CODE', cls: 'is-stay', widthPx: 166, width: '12.61%' }),
+    Object.freeze({ key: 'office_sales', label: 'NVPT', cls: 'is-staff', widthPx: 145, width: '11.02%' }),
+    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 210, width: '15.96%' }),
+    Object.freeze({ key: 'payable_stack', label: 'Chi NCC', cls: 'is-fin-stack', widthPx: 210, width: '15.96%' }),
+    Object.freeze({ key: 'profit', label: 'Lợi nhuận', cls: 'is-num is-profit-col', widthPx: 126, width: '9.57%' }),
+    Object.freeze({ key: 'status_actions', label: 'Duyệt hoa hồng', cls: 'is-status-act', widthPx: 195, width: '14.82%' }),
+    Object.freeze({ key: 'row_actions', label: '', ariaLabel: 'Thao tác', cls: 'is-more-col', widthPx: 44, width: '3.34%' })
   ]),
   founder: Object.freeze([
-    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 224, width: '17.02%' }),
-    Object.freeze({ key: 'stay_code', label: 'Nhận – trả / CODE', cls: 'is-stay', widthPx: 166, width: '12.61%' }),
-    Object.freeze({ key: 'office_sales', label: 'VP / Sales', cls: 'is-staff', widthPx: 110, width: '8.36%' }),
-    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 215, width: '16.34%' }),
-    Object.freeze({ key: 'payable_stack', label: 'Chi NCC', cls: 'is-fin-stack', widthPx: 215, width: '16.34%' }),
-    Object.freeze({ key: 'profit', label: 'Lợi nhuận', cls: 'is-num', widthPx: 145, width: '11.02%' }),
-    Object.freeze({ key: 'status_actions', label: 'Duyệt hoa hồng', cls: 'is-status-act', widthPx: 241, width: '18.31%' })
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 220, width: '16.72%' }),
+    Object.freeze({ key: 'stay_code', label: 'CI \u2013 CO / CODE', cls: 'is-stay', widthPx: 166, width: '12.61%' }),
+    Object.freeze({ key: 'office_sales', label: 'NVPT', cls: 'is-staff', widthPx: 145, width: '11.02%' }),
+    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 210, width: '15.96%' }),
+    Object.freeze({ key: 'payable_stack', label: 'Chi NCC', cls: 'is-fin-stack', widthPx: 210, width: '15.96%' }),
+    Object.freeze({ key: 'profit', label: 'Lợi nhuận', cls: 'is-num is-profit-col', widthPx: 126, width: '9.57%' }),
+    Object.freeze({ key: 'status_actions', label: 'Duyệt hoa hồng', cls: 'is-status-act', widthPx: 195, width: '14.82%' }),
+    Object.freeze({ key: 'row_actions', label: '', ariaLabel: 'Thao tác', cls: 'is-more-col', widthPx: 44, width: '3.34%' })
   ]),
   manager: Object.freeze([
-    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 224, width: '17.02%' }),
-    Object.freeze({ key: 'stay_code', label: 'Nhận – trả / CODE', cls: 'is-stay', widthPx: 166, width: '12.61%' }),
-    Object.freeze({ key: 'office_sales', label: 'VP / Sales', cls: 'is-staff', widthPx: 110, width: '8.36%' }),
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 220, width: '16.72%' }),
+    Object.freeze({ key: 'stay_code', label: 'CI \u2013 CO / CODE', cls: 'is-stay', widthPx: 166, width: '12.61%' }),
+    Object.freeze({ key: 'office_sales', label: 'NVPT', cls: 'is-staff', widthPx: 145, width: '11.02%' }),
+    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 210, width: '15.96%' }),
+    Object.freeze({ key: 'payable_stack', label: 'Chi NCC', cls: 'is-fin-stack', widthPx: 210, width: '15.96%' }),
+    Object.freeze({ key: 'profit', label: 'Lợi nhuận', cls: 'is-num is-profit-col', widthPx: 126, width: '9.57%' }),
+    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', widthPx: 195, width: '14.82%' }),
+    Object.freeze({ key: 'row_actions', label: '', ariaLabel: 'Thao tác', cls: 'is-more-col', widthPx: 44, width: '3.34%' })
+  ]),
+  // T30-M08 KTTT (NV007, 1366x768): 8 cols = 1316px (NO Lợi nhuận / Duyệt hoa hồng, separated col 8 menu)
+  accountant_payment: Object.freeze([
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 220, width: '16.72%' }),
+    Object.freeze({ key: 'stay_code', label: 'CI \u2013 CO / CODE', cls: 'is-stay', widthPx: 166, width: '12.61%' }),
+    Object.freeze({ key: 'office_sales', label: 'NVPT', cls: 'is-staff', widthPx: 140, width: '10.64%' }),
     Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 215, width: '16.34%' }),
     Object.freeze({ key: 'payable_stack', label: 'Chi NCC', cls: 'is-fin-stack', widthPx: 215, width: '16.34%' }),
-    Object.freeze({ key: 'profit', label: 'Lợi nhuận', cls: 'is-num', widthPx: 145, width: '11.02%' }),
-    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', widthPx: 241, width: '18.31%' })
+    Object.freeze({ key: 'payment_due', label: 'Hạn thanh toán', cls: 'is-due', widthPx: 140, width: '10.64%' }),
+    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', widthPx: 176, width: '13.37%' }),
+    Object.freeze({ key: 'row_actions', label: '', ariaLabel: 'Thao tác', cls: 'is-more-col', widthPx: 44, width: '3.34%' })
   ]),
-  // M04-04 (img_12): Kế toán thanh toán (NV007) — 224 | 166 | 116 | 226 | 226 | 155 | 203 = 1316px
-  accountant_payment: Object.freeze([
-    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 224, width: '17.02%' }),
-    Object.freeze({ key: 'stay_code', label: 'Nhận – trả / CODE', cls: 'is-stay', widthPx: 166, width: '12.61%' }),
-    Object.freeze({ key: 'office_sales', label: 'VP / Sales', cls: 'is-staff', widthPx: 116, width: '8.81%' }),
-    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 226, width: '17.17%' }),
-    Object.freeze({ key: 'payable_stack', label: 'Chi NCC', cls: 'is-fin-stack', widthPx: 226, width: '17.17%' }),
-    Object.freeze({ key: 'payment_due', label: 'Hạn thanh toán', cls: 'is-due', widthPx: 155, width: '11.78%' }),
-    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', widthPx: 203, width: '15.44%' })
-  ]),
-  // NV006 Tax Accountant — VAT isolated (5 cols = 1316px)
+  // T30-M08 Tax Accountant (NV006, 1366x768): VAT isolated, 6 cols = 1316px (separated last col menu)
   accountant_tax: Object.freeze([
-    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 280, width: '21.28%' }),
-    Object.freeze({ key: 'stay_code', label: 'Nhận – trả / CODE', cls: 'is-stay', widthPx: 200, width: '15.20%' }),
-    Object.freeze({ key: 'office_sales', label: 'VP / Sales', cls: 'is-staff', widthPx: 150, width: '11.40%' }),
-    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 320, width: '24.31%' }),
-    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', widthPx: 366, width: '27.81%' })
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 270, width: '20.52%' }),
+    Object.freeze({ key: 'stay_code', label: 'CI \u2013 CO / CODE', cls: 'is-stay', widthPx: 190, width: '14.44%' }),
+    Object.freeze({ key: 'office_sales', label: 'NVPT', cls: 'is-staff', widthPx: 160, width: '12.16%' }),
+    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 320, width: '24.32%' }),
+    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', widthPx: 332, width: '25.22%' }),
+    Object.freeze({ key: 'row_actions', label: '', ariaLabel: 'Thao tác', cls: 'is-more-col', widthPx: 44, width: '3.34%' })
   ]),
-  // M04-03 (img_11): Sales & CEO NV002 — 260 | 196 | 246 | 185 | 188 | 241 = 1316px
+  // T30-M08 Sales & CEO NV002 (1366x768): 7 cols = 1316px (no NVPT, 1-line Tổng phải chi, separated last col menu)
   sales: Object.freeze([
-    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 260, width: '19.76%' }),
-    Object.freeze({ key: 'stay_code', label: 'Nhận – trả / CODE', cls: 'is-stay', widthPx: 196, width: '14.89%' }),
-    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 246, width: '18.69%' }),
-    Object.freeze({ key: 'total_payable', label: 'Tổng phải chi', cls: 'is-num', widthPx: 185, width: '14.06%' }),
-    Object.freeze({ key: 'profit', label: 'Lợi nhuận', cls: 'is-num', widthPx: 188, width: '14.29%' }),
-    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', widthPx: 241, width: '18.31%' })
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 256, width: '19.45%' }),
+    Object.freeze({ key: 'stay_code', label: 'CI \u2013 CO / CODE', cls: 'is-stay', widthPx: 192, width: '14.59%' }),
+    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 242, width: '18.39%' }),
+    Object.freeze({ key: 'total_payable', label: 'Tổng phải chi', cls: 'is-num', widthPx: 184, width: '13.98%' }),
+    Object.freeze({ key: 'profit', label: 'Lợi nhuận', cls: 'is-num is-profit-col', widthPx: 184, width: '13.98%' }),
+    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', widthPx: 214, width: '16.27%' }),
+    Object.freeze({ key: 'row_actions', label: '', ariaLabel: 'Thao tác', cls: 'is-more-col', widthPx: 44, width: '3.34%' })
   ])
 });
+
+export const DESKTOP_ORDER_LIST_COLUMNS_1280_BY_PRESET = Object.freeze({
+  // T30-M08 (M08-02, 1280x768): KTTH & Founder — 199 | 151 | 135 | 199 | 199 | 124 | 193 | 38 = 1238px
+  accountant_general: Object.freeze([
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 199, width: '16.07%' }),
+    Object.freeze({ key: 'stay_code', label: 'CI \u2013 CO / CODE', cls: 'is-stay', widthPx: 151, width: '12.20%' }),
+    Object.freeze({ key: 'office_sales', label: 'NVPT', cls: 'is-staff', widthPx: 135, width: '10.90%' }),
+    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 199, width: '16.07%' }),
+    Object.freeze({ key: 'payable_stack', label: 'Chi NCC', cls: 'is-fin-stack', widthPx: 199, width: '16.07%' }),
+    Object.freeze({ key: 'profit', label: 'Lợi nhuận', cls: 'is-num is-profit-col', widthPx: 124, width: '10.02%' }),
+    Object.freeze({ key: 'status_actions', label: 'Duyệt hoa hồng', cls: 'is-status-act', widthPx: 193, width: '15.60%' }),
+    Object.freeze({ key: 'row_actions', label: '', ariaLabel: 'Thao tác', cls: 'is-more-col', widthPx: 38, width: '3.07%' })
+  ]),
+  founder: Object.freeze([
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 199, width: '16.07%' }),
+    Object.freeze({ key: 'stay_code', label: 'CI \u2013 CO / CODE', cls: 'is-stay', widthPx: 151, width: '12.20%' }),
+    Object.freeze({ key: 'office_sales', label: 'NVPT', cls: 'is-staff', widthPx: 135, width: '10.90%' }),
+    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 199, width: '16.07%' }),
+    Object.freeze({ key: 'payable_stack', label: 'Chi NCC', cls: 'is-fin-stack', widthPx: 199, width: '16.07%' }),
+    Object.freeze({ key: 'profit', label: 'Lợi nhuận', cls: 'is-num is-profit-col', widthPx: 124, width: '10.02%' }),
+    Object.freeze({ key: 'status_actions', label: 'Duyệt hoa hồng', cls: 'is-status-act', widthPx: 193, width: '15.60%' }),
+    Object.freeze({ key: 'row_actions', label: '', ariaLabel: 'Thao tác', cls: 'is-more-col', widthPx: 38, width: '3.07%' })
+  ]),
+  manager: Object.freeze([
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 199, width: '16.07%' }),
+    Object.freeze({ key: 'stay_code', label: 'CI \u2013 CO / CODE', cls: 'is-stay', widthPx: 151, width: '12.20%' }),
+    Object.freeze({ key: 'office_sales', label: 'NVPT', cls: 'is-staff', widthPx: 135, width: '10.90%' }),
+    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 199, width: '16.07%' }),
+    Object.freeze({ key: 'payable_stack', label: 'Chi NCC', cls: 'is-fin-stack', widthPx: 199, width: '16.07%' }),
+    Object.freeze({ key: 'profit', label: 'Lợi nhuận', cls: 'is-num is-profit-col', widthPx: 124, width: '10.02%' }),
+    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', widthPx: 193, width: '15.60%' }),
+    Object.freeze({ key: 'row_actions', label: '', ariaLabel: 'Thao tác', cls: 'is-more-col', widthPx: 38, width: '3.07%' })
+  ]),
+  accountant_payment: Object.freeze([
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 199, width: '16.07%' }),
+    Object.freeze({ key: 'stay_code', label: 'CI \u2013 CO / CODE', cls: 'is-stay', widthPx: 151, width: '12.20%' }),
+    Object.freeze({ key: 'office_sales', label: 'NVPT', cls: 'is-staff', widthPx: 132, width: '10.66%' }),
+    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 204, width: '16.48%' }),
+    Object.freeze({ key: 'payable_stack', label: 'Chi NCC', cls: 'is-fin-stack', widthPx: 204, width: '16.48%' }),
+    Object.freeze({ key: 'payment_due', label: 'Hạn thanh toán', cls: 'is-due', widthPx: 138, width: '11.15%' }),
+    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', widthPx: 172, width: '13.89%' }),
+    Object.freeze({ key: 'row_actions', label: '', ariaLabel: 'Thao tác', cls: 'is-more-col', widthPx: 38, width: '3.07%' })
+  ]),
+  accountant_tax: Object.freeze([
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 256, width: '20.68%' }),
+    Object.freeze({ key: 'stay_code', label: 'CI \u2013 CO / CODE', cls: 'is-stay', widthPx: 182, width: '14.70%' }),
+    Object.freeze({ key: 'office_sales', label: 'NVPT', cls: 'is-staff', widthPx: 152, width: '12.28%' }),
+    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 300, width: '24.23%' }),
+    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', widthPx: 310, width: '25.04%' }),
+    Object.freeze({ key: 'row_actions', label: '', ariaLabel: 'Thao tác', cls: 'is-more-col', widthPx: 38, width: '3.07%' })
+  ]),
+  sales: Object.freeze([
+    Object.freeze({ key: 'order', label: 'Mã đơn / Dịch vụ', cls: 'is-order', widthPx: 240, width: '19.39%' }),
+    Object.freeze({ key: 'stay_code', label: 'CI \u2013 CO / CODE', cls: 'is-stay', widthPx: 182, width: '14.70%' }),
+    Object.freeze({ key: 'receivable_stack', label: 'Thu khách', cls: 'is-fin-stack', widthPx: 228, width: '18.42%' }),
+    Object.freeze({ key: 'total_payable', label: 'Tổng phải chi', cls: 'is-num', widthPx: 174, width: '14.05%' }),
+    Object.freeze({ key: 'profit', label: 'Lợi nhuận', cls: 'is-num is-profit-col', widthPx: 174, width: '14.05%' }),
+    Object.freeze({ key: 'status_actions', label: 'Trạng thái / Thao tác', cls: 'is-status-act', widthPx: 202, width: '16.32%' }),
+    Object.freeze({ key: 'row_actions', label: '', ariaLabel: 'Thao tác', cls: 'is-more-col', widthPx: 38, width: '3.07%' })
+  ])
+});
+
+export function resolveDesktopOrderListColumns(preset = 'sales', viewportWidth = 1366) {
+  const key = DESKTOP_ORDER_LIST_COLUMNS_BY_PRESET[preset] ? preset : 'sales';
+  const w = Number(viewportWidth) || 1366;
+  if (w >= 1024 && w <= 1365) {
+    return {
+      breakpoint: '1280',
+      contentWidthPx: DESKTOP_ORDER_LIST_TABLE_1280_CONTENT_WIDTH_PX,
+      frameWidthPx: DESKTOP_ORDER_LIST_TABLE_1280_FRAME_WIDTH_PX,
+      columns: DESKTOP_ORDER_LIST_COLUMNS_1280_BY_PRESET[key] || DESKTOP_ORDER_LIST_COLUMNS_1280_BY_PRESET.sales
+    };
+  }
+  return {
+    breakpoint: '1366',
+    contentWidthPx: DESKTOP_ORDER_LIST_TABLE_CONTENT_WIDTH_PX,
+    frameWidthPx: DESKTOP_ORDER_LIST_TABLE_FRAME_WIDTH_PX,
+    columns: DESKTOP_ORDER_LIST_COLUMNS_BY_PRESET[key] || DESKTOP_ORDER_LIST_COLUMNS_BY_PRESET.sales
+  };
+}
 
 const COMPACT_STYLE_ID = 'tt-ol-v695-compact-style';
 const HEADER_V6104_STYLE_ID = 'tt-ol-v6104-header-style';
@@ -458,18 +588,26 @@ function ensureCompactOrderListStyles(doc) {
   const style = doc.createElement('style');
   style.id = COMPACT_STYLE_ID;
   style.textContent = [
-    '.tt-ops-ls-wrap.has-desktop-table{font-family:"Inter","Be Vietnam Pro",system-ui,-apple-system,sans-serif;}',
+    '.ops-view-host.tt-ol-host-wide,.ops-view-host:has(.tt-ol-root){max-width:none !important;width:100% !important;}',
+    '@media (min-width:1024px){.ops-main.tt-ol-main-wide,.ops-main:has(.tt-ol-root){padding-left:0 !important;padding-right:0 !important;}}',
+    '.tt-ops-ls-wrap.has-desktop-table{font-family:"Inter","Be Vietnam Pro",system-ui,-apple-system,sans-serif;max-width:none;width:100%;}',
     '.tt-ops-ls-wrap.has-desktop-table .tt-ol-title{font-size:25px;font-weight:800;color:#14362B;}',
-    '.tt-ops-ls-wrap.has-desktop-table .tt-ol-table-wrap.is-v695-compact{width:100%;max-width:1318px;margin:0 auto;overflow-x:visible;border-radius:14px;background:#FFFFFF;border:1px solid #E5E7EB;}',
-    '@media (max-width:1023px) and (min-width:769px){.tt-ops-ls-wrap.has-desktop-table .tt-ol-table-wrap.is-v695-compact{overflow-x:auto;}}',
-    '@media (min-width:1024px){.tt-ops-ls-wrap.has-desktop-table{max-width:1366px;margin:0 auto;padding:16px 24px 28px;}.tt-ops-ls-wrap.has-desktop-table .tt-ol-table-wrap.is-v695-compact{overflow-x:visible;}}',
-    '.tt-ol-table.tt-ol-table-compact{table-layout:fixed;width:100%;max-width:1316px;min-width:0;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums;}',
-    '.tt-ol-table.tt-ol-table-compact thead th{height:44px;padding:0 10px;font-size:13px;font-weight:700;color:#2D4A3E;background:#EBF3F0;border-bottom:1px solid #DCE7E2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;}',
-    '.tt-ol-table.tt-ol-table-compact thead th.is-num{text-align:right;}',
+    '.tt-ops-ls-wrap.has-desktop-table .tt-ol-table-wrap.is-v695-compact{width:100%;max-width:none;margin:0 auto;overflow-x:visible;border-radius:14px;background:#FFFFFF;border:1px solid #E5E7EB;}',
+    '@media (min-width:769px) and (max-width:1023px){.tt-ops-ls-wrap.has-desktop-table{padding:16px 12px 24px;}.tt-ops-ls-wrap.has-desktop-table .tt-ol-surface{padding:0;background:transparent;border:0;}.tt-ops-ls-wrap.has-desktop-table .tt-ol-table-wrap.is-v695-compact{overflow-x:visible;}}',
+    '@media (min-width:1024px) and (max-width:1365px){.tt-ops-ls-wrap.has-desktop-table{max-width:none;width:100%;margin:0 auto;padding:16px 20px 28px;}.tt-ops-ls-wrap.has-desktop-table .tt-ol-surface{padding:0;background:transparent;border:0;border-radius:0;}.tt-ops-ls-wrap.has-desktop-table .tt-ol-table-wrap.is-v695-compact{overflow-x:visible;}}',
+    '@media (min-width:1366px){.tt-ops-ls-wrap.has-desktop-table{max-width:none;width:100%;margin:0 auto;padding:16px 24px 28px;}.tt-ops-ls-wrap.has-desktop-table .tt-ol-surface{padding:0;background:transparent;border:0;border-radius:0;}.tt-ops-ls-wrap.has-desktop-table .tt-ol-table-wrap.is-v695-compact{overflow-x:visible;}}',
+    '.tt-ol-table.tt-ol-table-compact{table-layout:fixed;width:100%;max-width:none;min-width:0;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums;}',
+    '.tt-ol-table.tt-ol-table-compact thead th{height:44px;padding:0 10px;font-size:13px;font-weight:700;color:#2D4A3E;background:#EBF3F0;border-bottom:1px solid #DCE7E2;white-space:nowrap;overflow:visible;text-overflow:clip;text-align:left;}',
+    '.tt-ol-table.tt-ol-table-compact thead th.is-num{text-align:right;padding-left:6px;padding-right:8px;}',
     '.tt-ol-table.tt-ol-table-compact thead th.is-due{text-align:center;}',
+    '.tt-ol-table.tt-ol-table-compact thead th.is-more-col{padding:0;text-align:center;}',
+    '.tt-ol-table.tt-ol-table-compact tbody tr{height:136px;}',
     '.tt-ol-table.tt-ol-table-compact td{padding:14px 10px;vertical-align:middle;border-bottom:1px solid #EEF2F0;min-width:0;}',
     '.tt-ol-table.tt-ol-table-compact td.is-num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}',
+    '.tt-ol-table.tt-ol-table-compact td.is-profit-col{padding-left:4px;padding-right:8px;white-space:normal;}',
     '.tt-ol-table.tt-ol-table-compact td.is-due{text-align:center;vertical-align:middle;}',
+    '.tt-ol-table.tt-ol-table-compact td.is-status-act{padding:14px 6px 14px 8px;}',
+    '.tt-ol-table.tt-ol-table-compact td.is-more-col{padding:14px 4px;text-align:center;vertical-align:middle;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-td-order{display:flex;flex-direction:column;min-width:0;max-width:100%;gap:3px;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-td-code-row{display:flex;align-items:center;gap:6px;max-width:100%;flex-wrap:nowrap;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-code-link{color:#0F6B50;font-size:16px;font-weight:700;line-height:1.25;letter-spacing:-0.01em;}',
@@ -479,10 +617,10 @@ function ensureCompactOrderListStyles(doc) {
     '.tt-ol-lock-icon{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;min-width:30px;border-radius:9px;background:#FFF4D5;color:#AE7200;border:1px solid #F3D998;flex-shrink:0;}',
     '.tt-ol-lock-icon svg{width:16px;height:16px;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-td-stay{display:flex;flex-direction:column;min-width:0;max-width:100%;gap:6px;}',
-    '.tt-ol-stay-lines{display:flex;flex-direction:column;gap:3px;min-width:0;max-width:100%;overflow:hidden;}',
-    '.tt-ol-stay-line-row{display:grid;grid-template-columns:40px 1fr;align-items:baseline;gap:4px;font-size:13.5px;line-height:1.35;white-space:nowrap;}',
+    '.tt-ol-stay-lines{display:flex;flex-direction:column;gap:3px;min-width:0;max-width:100%;overflow:visible;}',
+    '.tt-ol-stay-line-row{display:grid;grid-template-columns:24px 1fr;align-items:baseline;gap:4px;font-size:13.5px;line-height:1.35;white-space:nowrap;}',
     '.tt-ol-stay-line-lbl{color:#6B7280;font-weight:500;font-size:12.5px;}',
-    '.tt-ol-stay-line-val{color:#111827;font-weight:500;font-variant-numeric:tabular-nums;text-align:right;}',
+    '.tt-ol-stay-line-val{color:#111827;font-weight:500;font-variant-numeric:tabular-nums;text-align:right;overflow:visible;text-overflow:clip;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-code-pill{display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:8px;font-size:12px;font-weight:700;line-height:1.25;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:1px solid transparent;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-code-pill.is-ai-suggested{background:#FCE7F3;color:#A3164B;border-color:#F9A8D4;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-code-pill.is-ready{background:#DCFCE7;color:#0F6B50;border-color:#BBF7D0;}',
@@ -496,23 +634,23 @@ function ensureCompactOrderListStyles(doc) {
     '.tt-ol-table.tt-ol-table-compact .tt-ol-td-office-stack{display:flex;flex-direction:column;gap:3px;min-width:0;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-td-office{font-size:14px;font-weight:700;color:#111827;line-height:1.3;white-space:normal;word-break:break-word;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-td-sales{font-size:13px;font-weight:400;color:#6B7280;line-height:1.3;white-space:normal;word-break:break-word;overflow:visible;text-overflow:clip;}',
-    '.tt-ol-fin-stack{display:flex;flex-direction:column;gap:5px;min-width:0;padding-right:8px;border-right:1px solid #F1F5F9;}',
-    '.tt-ol-fin-line{display:flex;align-items:baseline;justify-content:space-between;gap:8px;line-height:1.3;}',
+    '.tt-ol-fin-stack{display:flex;flex-direction:column;gap:5px;min-width:0;padding-left:8px;border-left:1px solid #F1F5F9;}',
+    '.tt-ol-fin-line{display:flex;align-items:baseline;justify-content:space-between;gap:6px;line-height:1.3;}',
     '.tt-ol-fin-lbl{font-size:12.5px;color:#6B7280;font-weight:400;white-space:nowrap;flex-shrink:0;}',
-    '.tt-ol-fin-val{font-size:15px;font-weight:400;color:#111827;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}',
-    '.tt-ol-fin-val.is-strong{font-size:15.5px;font-weight:700;color:#0F6B50;}',
+    '.tt-ol-fin-val{font-size:14.5px;font-weight:400;color:#111827;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}',
+    '.tt-ol-fin-val.is-strong{font-size:15px;font-weight:700;color:#0F6B50;}',
     '.tt-ol-fin-val.is-muted{color:#4B5563;font-size:14px;font-weight:500;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-num{font-size:15px;font-weight:500;color:#111827;white-space:nowrap;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-num-alert{font-size:15.5px;font-weight:700;color:#B91C1C;white-space:nowrap;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-num-zero{font-size:15.5px;font-weight:700;color:#0F6B50;white-space:nowrap;}',
-    '.tt-ol-table.tt-ol-table-compact .tt-ol-num-profit{font-size:15.5px;font-weight:700;color:#0F6B50;white-space:nowrap;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-num-profit{font-size:15.5px;font-weight:700;color:#0F6B50;letter-spacing:-0.02em;line-height:1.25;white-space:normal;overflow-wrap:anywhere;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-num-dash,.tt-ol-table.tt-ol-table-compact .tt-ol-num-muted{font-size:15px;font-weight:500;color:#4B5563;white-space:nowrap;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-due-box{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;}',
     '.tt-ol-due-main{font-size:15px;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums;}',
     '.tt-ol-due-main.is-due,.tt-ol-due-main.is-due_soon,.tt-ol-due-main.is-upcoming{color:#A15500;}',
     '.tt-ol-due-main.is-paid_full{color:#0F6B50;}',
     '.tt-ol-due-main.is-none{color:#6B7280;font-weight:500;}',
-    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-act-wrap{display:flex;align-items:center;justify-content:space-between;min-width:0;max-width:100%;gap:8px;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-td-act-wrap{display:flex;align-items:center;justify-content:flex-start;min-width:0;max-width:100%;gap:6px;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-td-act-main{display:flex;flex-direction:column;min-width:0;gap:7px;flex:1 1 auto;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-td-badge-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-badge{padding:3px 8px;font-size:12px;border-radius:8px;font-weight:700;}',
@@ -522,12 +660,14 @@ function ensureCompactOrderListStyles(doc) {
     '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-badge.is-rejected{background:#FEF3C7;color:#9A3412;}',
     '.tt-ol-badge-credit-offset-pending{display:inline-flex;align-items:center;padding:2px 7px;border-radius:6px;font-size:11px;font-weight:700;background:#FEF3C7;color:#B45309;border:1px solid #F59E0B;white-space:nowrap;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-td-sub-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;}',
-    '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:nowrap;}',
-    '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-btn{display:inline-flex;align-items:center;gap:4px;min-height:30px;padding:4px 10px;font-size:12.5px;font-weight:600;border-radius:8px;border:1px solid #D1D5DB;background:#FFFFFF;color:#374151;cursor:pointer;white-space:nowrap;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-actions{display:inline-flex;align-items:center;gap:5px;flex-wrap:nowrap;}',
+    '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-btn{display:inline-flex;align-items:center;gap:4px;min-height:30px;padding:4px 9px;font-size:12.5px;font-weight:600;border-radius:8px;border:1px solid #D1D5DB;background:#FFFFFF;color:#374151;cursor:pointer;white-space:nowrap;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-btn:hover:not(:disabled){border-color:#9CA3AF;background:#F9FAFB;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-btn.is-approve.is-active{background:#0F5132;border-color:#0F5132;color:#FFFFFF;font-weight:700;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-comm-btn.is-reject.is-active{background:#FCE7F3;border-color:#F472B6;color:#A3164B;font-weight:700;}',
     '.tt-ol-table.tt-ol-table-compact .tt-ol-more-btn{width:30px;height:30px;border-radius:999px;border:1px solid #E5E7EB;background:#FFFFFF;color:#374151;flex-shrink:0;}',
+    '@media (min-width:1024px) and (max-width:1365px){.tt-ol-table.tt-ol-table-compact td{padding:12px 7px;}.tt-ol-table.tt-ol-table-compact thead th{padding:0 7px;font-size:12.5px;}.tt-ol-table.tt-ol-table-compact td.is-profit-col{padding-left:3px;padding-right:6px;}.tt-ol-table.tt-ol-table-compact td.is-status-act{padding:12px 4px 12px 6px;}.tt-ol-table.tt-ol-table-compact td.is-more-col{padding:12px 2px;}.tt-ol-fin-val{font-size:14px;}.tt-ol-fin-val.is-strong{font-size:14.5px;}.tt-ol-table.tt-ol-table-compact .tt-ol-comm-btn{padding:4px 8px;font-size:12px;}}',
+    '@media (min-width:769px) and (max-width:1023px){.tt-ol-table.tt-ol-table-compact td{padding:10px 5px;font-size:12px;}.tt-ol-table.tt-ol-table-compact thead th{padding:0 5px;font-size:11.5px;}.tt-ol-fin-val{font-size:12.5px;}.tt-ol-fin-val.is-strong{font-size:13px;}.tt-ol-table.tt-ol-table-compact .tt-ol-num-profit{font-size:14px;}.tt-ol-table.tt-ol-table-compact .tt-ol-comm-btn{padding:3px 6px;font-size:11px;}}',
     '.tt-ol-comment-link{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700;color:#A3164B;background:transparent;border:0;padding:4px 8px;border-radius:8px;cursor:pointer;}',
     '.tt-ol-comment-link.is-has-new-comment{background:#FFF1F5;color:#A3164B;font-weight:700;}',
     '.tt-ol-comment-dot{display:inline-block;width:7px;height:7px;border-radius:999px;background:#DC2626;box-shadow:0 0 0 2px #FEE2E2;flex-shrink:0;}',
@@ -541,7 +681,28 @@ function ensureCompactOrderListStyles(doc) {
     '.tt-ol-kttt-menu-foot{padding:6px 8px 2px;border-top:1px solid #F1F5F9;margin-top:4px;font-size:11px;color:#6B7280;}',
     '.tt-ol-table.tt-ol-table-compact tr.is-cancel-pending{background:#FFFBEB;}',
     '.tt-ol-table.tt-ol-table-compact tr.is-cancel-approved{background:#FEF2F2;}',
-    '.tt-ol-table.tt-ol-table-compact tr.is-cancel-partial{background:#FFF7ED;}'
+    '.tt-ol-table.tt-ol-table-compact tr.is-cancel-partial{background:#FFF7ED;}',
+    '.tt-ol-filter-panel.is-v2{background:#FFFFFF;border:1px solid #D1D5DB;border-radius:16px;padding:16px 18px;margin-bottom:12px;box-shadow:0 14px 36px rgba(15,23,42,0.12);overflow:visible;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-panel-head{padding-bottom:10px;margin-bottom:12px;border-bottom:1px solid #EEF2F0;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-panel-title{font-size:17px;font-weight:800;color:#111827;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-close-btn{color:#4B5563;font-size:20px;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-close-btn:hover{background:#F3F4F6;color:#111827;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-grid-v2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 12px;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-field-sources{grid-column:1 / -1;order:11;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-field-collection{order:10;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-source-checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-source-check{display:inline-flex;align-items:center;gap:8px;min-height:38px;padding:0 11px;border-radius:10px;border:1px solid #D1D5DB;background:#FFFFFF;color:#111827;font-size:13px;font-weight:500;cursor:pointer;user-select:none;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-source-check.is-selected{background:#EBF3F0;border-color:#0F6B50;color:#0F5132;font-weight:600;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-source-check input[type="checkbox"]{width:15px;height:15px;margin:0;accent-color:#0F5132;flex-shrink:0;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-select{height:38px;border-radius:10px;border:1px solid #D1D5DB;font-size:13px;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px;padding-top:12px;border-top:1px solid #EEF2F0;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-actions-right{display:inline-flex;align-items:center;gap:8px;margin-left:auto;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-clear-btn{border:0;background:transparent;color:#A3164B;font-size:13px;font-weight:700;padding:6px 8px;border-radius:8px;cursor:pointer;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-clear-btn:hover{background:#FFF1F5;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-cancel-btn{height:38px;min-height:38px;padding:0 16px;border-radius:10px;border:1px solid #D1D5DB;background:#FFFFFF;color:#374151;font-weight:600;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn{height:38px;min-height:38px;padding:0 18px;border-radius:10px;border:1px solid #0F5132;background:#0F5132;color:#FFFFFF;font-weight:700;}',
+    '.tt-ol-filter-panel.is-v2 .tt-ol-filter-apply-btn:hover{background:#0B3F27;border-color:#0B3F27;}',
+    '@media (min-width:769px){.tt-ol-filter-panel.is-v2{max-width:860px;margin-left:auto;}.tt-ol-filter-panel.is-v2 .tt-ol-filter-grid-v2{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 16px;}.tt-ol-filter-panel.is-v2 .tt-ol-field-sources{grid-column:span 2;order:0;}.tt-ol-filter-panel.is-v2 .tt-ol-field-collection{order:0;}.tt-ol-filter-panel.is-v2 .tt-ol-source-checks{display:flex;flex-wrap:wrap;gap:8px;}.tt-ol-filter-panel.is-v2 .tt-ol-source-check{flex:1 1 auto;min-width:0;white-space:nowrap;}}'
   ].join('\n');
   const target = doc.head || doc.documentElement || doc.body;
   if (target) target.appendChild(style);
@@ -659,7 +820,7 @@ const STATUS_META = Object.freeze({
 });
 
 const STATUS_OPTIONS = Object.freeze([
-  { value: '', label: 'Tất cả trạng thái' },
+  { value: '', label: 'Tất cả' },
   { value: 'draft_unsent', label: 'Chưa gửi' },
   { value: 'waiting_supplier', label: 'Chờ NCC' },
   { value: 'confirmed', label: 'Đã xác nhận' },
@@ -702,6 +863,14 @@ function createDefaultState() {
     dateFrom: '',
     dateTo: '',
     accountGroups: [],
+    paymentSources: [],
+    collectionMethod: '',
+    paymentChannel: '',
+    commissionStatus: '',
+    customerPayStatus: '',
+    supplierPayStatus: '',
+    vatFilter: '',
+    staffId: '',
     salesEmail: '',
     branch: '',
     needFixOnly: false,
@@ -1010,6 +1179,22 @@ function formatOfficeDisplay(rawBranch, rawBranchCode, order = null) {
     return '';
   }
   return /^vp\b/i.test(raw) ? raw : `VP ${raw}`;
+}
+
+export function formatOfficeCodeForNvpt(rawBranch, rawBranchCode, order = null) {
+  const sid = String(order?.salesStaffId || '').trim().toUpperCase();
+  const semail = String(order?.salesEmail || '').trim().toLowerCase();
+  const isHqExecutive = sid === 'NV001' || sid === 'NV002' || semail === 'book.timestravel@gmail.com' || semail === 'ceo@timestravel.vn';
+  const canonical = formatCanonicalBranchCode(rawBranchCode || rawBranch || '');
+  if (canonical === 'HQ') return 'Trụ sở';
+  if (isHqExecutive && !canonical) return 'Trụ sở';
+  if (canonical === 'VPĐN') return 'VPDN';
+  if (canonical === 'VPHN') return 'VPHN';
+  if (canonical === 'VPPT') return 'VPPT';
+  if (canonical === 'ONLINE') return 'Online';
+  const raw = String(rawBranchCode || rawBranch || '').trim();
+  if (raw) return raw;
+  return isHqExecutive ? 'Trụ sở' : 'Chưa phân VP';
 }
 
 export function buildCanonicalBranchOptions(orders = [], currentBranch = '') {
@@ -1356,6 +1541,70 @@ function writeScrollPos(scroller, top) {
   }
 }
 
+function normalizePaymentSourceCode(raw) {
+  const s = String(raw || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (!s) return '';
+  if (s === 'company' || s === 'company_account' || s === 'tk_cong_ty' || s === 'cong_ty') return 'company';
+  if (s === 'pl' || s === 'personal_pl' || s === 'tk_pl') return 'pl';
+  if (s === 'nts' || s === 'personal_nts' || s === 'tk_nts') return 'nts';
+  if (s === 'other' || s === 'nguon_khac' || s === 'cash' || s === 'personal_other') return 'other';
+  return '';
+}
+
+function resolveOrderPaymentSourceCodes(order = {}, canSeePaid = false) {
+  const out = new Set();
+  const candidates = [];
+  if (Array.isArray(order.paymentSources)) candidates.push(...order.paymentSources);
+  if (Array.isArray(order.cashSources)) candidates.push(...order.cashSources);
+  if (Array.isArray(order.sourceGroups)) candidates.push(...order.sourceGroups);
+  if (order.paymentSource) candidates.push(order.paymentSource);
+  if (order.sourceGroup) candidates.push(order.sourceGroup);
+  for (const c of candidates) {
+    const norm = normalizePaymentSourceCode(c);
+    if (norm) out.add(norm);
+  }
+  const rawMask = Math.max(0, Math.min(63, Number(order.confirmedAccountMask) || 0));
+  const effMask = canSeePaid ? rawMask : (rawMask & 7);
+  if ((effMask & (1 | (1 << 3))) !== 0) out.add('company');
+  if ((effMask & (2 | (2 << 3))) !== 0 && !out.has('pl') && !out.has('nts')) {
+    out.add('pl');
+    out.add('nts');
+  }
+  if ((effMask & (4 | (4 << 3))) !== 0) out.add('other');
+  return out;
+}
+
+function resolveOrderCollectionMethods(order = {}) {
+  const out = new Set();
+  const addNorm = (raw) => {
+    const s = String(raw || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (!s) return;
+    if (s === 'qr_code' || s === 'qr' || s === 'qr_tingee' || s === 'vietqr') out.add('qr_code');
+    else if (s === 'bank_transfer' || s === 'transfer' || s === 'ck_thuong') out.add('bank_transfer');
+    else if (s === 'mixed_qr_and_transfer') {
+      out.add('qr_code');
+      out.add('bank_transfer');
+    } else if (s === 'cash' || s === 'tien_mat') out.add('cash');
+    else if (s === 'other' || s === 'hinh_thuc_khac') out.add('other');
+  };
+  if (Array.isArray(order.collectionMethods)) {
+    for (const m of order.collectionMethods) addNorm(m);
+  }
+  addNorm(order.collectionMethod);
+  addNorm(order.paymentMethodTag);
+  const qrInfo = resolveOrderQrBadgeState(order);
+  if (qrInfo.variant === 'qr_tingee') out.add('qr_code');
+  else if (qrInfo.variant === 'mixed_qr_and_transfer') {
+    out.add('qr_code');
+    out.add('bank_transfer');
+  } else if (qrInfo.variant === 'bank_transfer') {
+    out.add('bank_transfer');
+  }
+  const rawMask = Math.max(0, Math.min(63, Number(order.confirmedAccountMask) || 0));
+  if ((rawMask & 4) !== 0) out.add('cash');
+  return out;
+}
+
 function countActiveAdvancedFilters(state, roleFlags) {
   let n = 0;
   if (state.bookedFrom || state.bookedTo) n += 1;
@@ -1364,10 +1613,14 @@ function countActiveAdvancedFilters(state, roleFlags) {
   if (state.status) n += 1;
   if (state.todoFilter) n += 1;
   if (state.netFilter) n += 1;
-  if (roleFlags.canFilterBranch && state.branch) n += 1;
-  if (roleFlags.canFilterSales && state.salesEmail) n += 1;
-  if (Array.isArray(state.accountGroups) && state.accountGroups.length > 0) n += 1;
-  if (state.paymentChannel) n += 1;
+  if (roleFlags.canFilterSales && (state.staffId || state.salesEmail)) n += 1;
+  if (roleFlags.canFilterCommission && state.commissionStatus) n += 1;
+  if (state.customerPayStatus) n += 1;
+  if (roleFlags.canFilterSupplierPay && state.supplierPayStatus) n += 1;
+  if (state.vatFilter) n += 1;
+  if (Array.isArray(state.paymentSources) && state.paymentSources.length > 0) n += 1;
+  else if (Array.isArray(state.accountGroups) && state.accountGroups.length > 0) n += 1;
+  if (state.collectionMethod || state.paymentChannel) n += 1;
   if (state.needFixOnly === true) n += 1;
   return n;
 }
@@ -1478,8 +1731,50 @@ function filterOrdersLocally(orders, state, roleFlags = {}) {
       const ers = String(ord.editRequestState || '').toLowerCase();
       if (ers !== 'open' && ers !== 'submitted_recheck') return false;
     }
-    if (state.salesEmail && ord.salesEmail !== state.salesEmail.toLowerCase()) {
-      return false;
+    if (roleFlags.canFilterSales && (state.staffId || state.salesEmail)) {
+      const targetStaffId = String(state.staffId || '').trim().toUpperCase();
+      const targetEmail = String(state.salesEmail || '').trim().toLowerCase();
+      const ordStaffId = String(ord.salesStaffId || '').trim().toUpperCase();
+      const ordEmail = String(ord.salesEmail || '').trim().toLowerCase();
+      const matchedStaff = (targetStaffId && ordStaffId === targetStaffId)
+        || (targetEmail && ordEmail === targetEmail)
+        || (targetStaffId && targetStaffId.includes('@') && ordEmail === targetStaffId.toLowerCase());
+      if (!matchedStaff) return false;
+    }
+    if (roleFlags.canFilterCommission && state.commissionStatus) {
+      if (ord.status === 'cancelled' || ord.isDeleted) return false;
+      if (resolveCommissionStatus(ord) !== state.commissionStatus) return false;
+    }
+    if (state.customerPayStatus) {
+      const isPendingPrice = ord.pricingStatus === 'PENDING_PRICE' || ord.isPendingPrice === true || ord.totalReceivable === null;
+      const tr = isPendingPrice ? 0 : Math.max(0, Math.round(Number(ord.totalReceivable) || 0));
+      const ar = Math.max(0, Math.round(Number(ord.actualReceived) || 0));
+      const rem = isPendingPrice ? null : Math.max(0, Math.round(Number(ord.remainingReceivable ?? (tr - ar)) || 0));
+      if (state.customerPayStatus === 'unpaid' && ar > 0) return false;
+      if (state.customerPayStatus === 'partial' && !(ar > 0 && (isPendingPrice || (rem !== null && rem > 0)))) return false;
+      if (state.customerPayStatus === 'paid' && !(!isPendingPrice && tr > 0 && rem === 0 && ar >= tr)) return false;
+    }
+    if (roleFlags.canFilterSupplierPay && state.supplierPayStatus) {
+      const tp = Math.max(0, Math.round(Number(ord.totalPayable) || 0));
+      const ap = Math.max(0, Math.round(Number(ord.actualPaid) || 0));
+      const remPay = resolveOrderRemainingPayable(ord);
+      if (state.supplierPayStatus === 'unpaid' && ap > 0) return false;
+      if (state.supplierPayStatus === 'partial' && !(tp > 0 && ap > 0 && remPay > 0)) return false;
+      if (state.supplierPayStatus === 'paid' && !(tp > 0 && remPay === 0)) return false;
+    }
+    if (state.vatFilter) {
+      const vatInfo = resolveOrderVatBadgeState(ord);
+      if (state.vatFilter === 'requested' && !vatInfo.visible) return false;
+      if (state.vatFilter === 'not_requested' && vatInfo.visible) return false;
+    }
+    if (Array.isArray(state.paymentSources) && state.paymentSources.length > 0) {
+      const ordSources = resolveOrderPaymentSourceCodes(ord, canSeePaid);
+      const matchedSrc = state.paymentSources.some((src) => ordSources.has(src));
+      if (!matchedSrc) return false;
+    }
+    if (state.collectionMethod) {
+      const methods = resolveOrderCollectionMethods(ord);
+      if (!methods.has(state.collectionMethod)) return false;
     }
     if (state.paymentChannel) {
       const qrInfo = resolveOrderQrBadgeState(ord);
@@ -1806,6 +2101,8 @@ function resolveRoleContext(actor = {}) {
     canDeleteOrder,
     canFilterSales: !isSalesOnly,
     canFilterBranch: !isSalesOnly && canViewAllBranches,
+    canFilterCommission: showCommissionCol,
+    canFilterSupplierPay: canSeeActualPaid && !isTaxAccountant,
     branchScopeLabel,
     pageTitle,
     pageSubtitle,
@@ -1914,6 +2211,23 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (typeof params.salesEmail === 'string' && roleFlags.canFilterSales) {
       state.salesEmail = params.salesEmail;
     }
+    if (typeof params.staffId === 'string' && roleFlags.canFilterSales) {
+      state.staffId = params.staffId;
+    }
+    if (typeof params.orderDateFrom === 'string') state.bookedFrom = params.orderDateFrom;
+    if (typeof params.orderDateTo === 'string') state.bookedTo = params.orderDateTo;
+    if (typeof params.commissionStatus === 'string' && roleFlags.canFilterCommission) {
+      state.commissionStatus = params.commissionStatus;
+    }
+    if (typeof params.customerPayStatus === 'string') state.customerPayStatus = params.customerPayStatus;
+    if (typeof params.supplierPayStatus === 'string' && roleFlags.canFilterSupplierPay) {
+      state.supplierPayStatus = params.supplierPayStatus;
+    }
+    if (typeof params.vatFilter === 'string') state.vatFilter = params.vatFilter;
+    if (Array.isArray(params.paymentSources)) {
+      state.paymentSources = params.paymentSources.map(normalizePaymentSourceCode).filter(Boolean);
+    }
+    if (typeof params.collectionMethod === 'string') state.collectionMethod = params.collectionMethod;
     if (typeof params.dateFrom === 'string') {
       state.dateFrom = params.dateFrom;
       state.checkInFrom = params.dateFrom;
@@ -2041,6 +2355,30 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   }
 
   const win = doc.defaultView || (typeof globalThis.window !== 'undefined' ? globalThis.window : null);
+  const opsMainHost = typeof hostEl.closest === 'function' ? hostEl.closest('.ops-main') : null;
+  if (hostEl.classList) hostEl.classList.add('tt-ol-host-wide');
+  if (opsMainHost && opsMainHost.classList) opsMainHost.classList.add('tt-ol-main-wide');
+
+  let lastDesktopBp = '';
+  let resizeTimer = null;
+  const handleWindowResize = () => {
+    if (destroyed) return;
+    const w = Number(win?.innerWidth || 1366);
+    const nextBp = (w >= 1024 && w <= 1365) ? '1280' : '1366';
+    if (nextBp === lastDesktopBp) return;
+    lastDesktopBp = nextBp;
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (!destroyed && state.orderType !== 'CTV_REQUESTS' && state.orderType !== 'PENDING_ATTACH') {
+        renderResults();
+      }
+    }, 60);
+  };
+  if (win && typeof win.addEventListener === 'function') {
+    lastDesktopBp = (Number(win.innerWidth || 1366) >= 1024 && Number(win.innerWidth || 1366) <= 1365) ? '1280' : '1366';
+    win.addEventListener('resize', handleWindowResize, { passive: true });
+  }
+
   const handleCommentsUpdatedEvent = (ev) => {
     if (destroyed) return;
     const d = ev?.detail || {};
@@ -2083,6 +2421,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
   const cleanup = () => {
     destroyed = true;
+    if (hostEl.classList) hostEl.classList.remove('tt-ol-host-wide');
+    if (opsMainHost && opsMainHost.classList) opsMainHost.classList.remove('tt-ol-main-wide');
     destroyCtvRequestsViewHandle();
     destroyFilterPickers();
     closeActionMenu();
@@ -2093,6 +2433,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     doc.removeEventListener('keydown', handleGlobalKeyDown);
     if (win && typeof win.removeEventListener === 'function') {
       win.removeEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, handleCommentsUpdatedEvent);
+      win.removeEventListener('resize', handleWindowResize);
+    }
+    if (resizeTimer) {
+      clearTimeout(resizeTimer);
+      resizeTimer = null;
     }
     if (searchTimer) {
       clearTimeout(searchTimer);
@@ -2809,7 +3154,12 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const isSalesExport14 = roleFlags.isSalesOnly || !roleFlags.canSeeActualPaid;
     const requestedFormat = isSalesExport14 ? 'sales_14' : 'kieu_giang_23';
     try {
-      const res = await client.exportMyOrdersMonthly({ mode: 'xlsx_data', format: requestedFormat, ym });
+      const res = await client.exportMyOrdersMonthly({
+        mode: 'xlsx_data',
+        format: requestedFormat,
+        ym,
+        filter: buildCurrentListFilterPayload()
+      });
       const spec = res?.spec || {};
       const fallbackNames = buildFallbackExportNames(actor, ym);
       const {
@@ -2879,7 +3229,12 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const isSalesExport14 = roleFlags.isSalesOnly || !roleFlags.canSeeActualPaid;
     const requestedFormat = isSalesExport14 ? 'sales_14' : 'kieu_giang_23';
     try {
-      const res = await client.exportMyOrdersMonthly({ mode: 'gsheet', format: requestedFormat, ym });
+      const res = await client.exportMyOrdersMonthly({
+        mode: 'gsheet',
+        format: requestedFormat,
+        ym,
+        filter: buildCurrentListFilterPayload()
+      });
       if (destroyed) return;
       const liveUrl = String(res?.tabUrl || res?.spreadsheetUrl || res?.url || '').trim();
       const isLiveSheet = Boolean(
@@ -2916,6 +3271,49 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   exportBar.append(exportRow, exportStatusSlot);
   surface.appendChild(exportBar);
 
+  function buildCurrentListFilterPayload() {
+    const paymentSources = Array.isArray(state.paymentSources)
+      ? state.paymentSources.map(normalizePaymentSourceCode).filter(Boolean)
+      : [];
+    const staffIdVal = roleFlags.canFilterSales ? String(state.staffId || '').trim() : '';
+    const salesEmailVal = roleFlags.canFilterSales ? String(state.salesEmail || '').trim() : '';
+    const commissionStatusVal = roleFlags.canFilterCommission ? String(state.commissionStatus || '').trim() : '';
+    const supplierPayStatusVal = roleFlags.canFilterSupplierPay ? String(state.supplierPayStatus || '').trim() : '';
+    const checkInFromVal = state.checkInFrom || state.dateFrom || '';
+    const checkInToVal = state.checkInTo || state.dateTo || '';
+    const orderDateFromVal = state.bookedFrom || '';
+    const orderDateToVal = state.bookedTo || '';
+    return {
+      orderType: state.orderType === 'ALL' ? '' : state.orderType,
+      status: state.status || '',
+      ...(state.todoFilter ? { todoFilter: state.todoFilter } : {}),
+      ...(state.netFilter ? { netFilter: state.netFilter } : {}),
+      ...(state.excludeCancelled ? { excludeCancelled: true } : {}),
+      q: state.q.trim(),
+      orderDateFrom: orderDateFromVal,
+      orderDateTo: orderDateToVal,
+      bookedFrom: orderDateFromVal,
+      bookedTo: orderDateToVal,
+      checkInFrom: checkInFromVal,
+      checkInTo: checkInToVal,
+      checkOutFrom: state.checkOutFrom || '',
+      checkOutTo: state.checkOutTo || '',
+      dateFrom: checkInFromVal,
+      dateTo: checkInToVal,
+      staffId: staffIdVal,
+      salesEmail: salesEmailVal,
+      commissionStatus: commissionStatusVal,
+      customerPayStatus: state.customerPayStatus || '',
+      supplierPayStatus: supplierPayStatusVal,
+      vatFilter: state.vatFilter || '',
+      paymentSources,
+      collectionMethod: state.collectionMethod || '',
+      ...(Array.isArray(state.accountGroups) && state.accountGroups.length > 0 ? { accountGroup: state.accountGroups } : {}),
+      branch: roleFlags.canFilterBranch ? state.branch : '',
+      limit: 500
+    };
+  }
+
   function clearAllAdvancedFilters({ closePanel = false } = {}) {
     state.status = '';
     state.todoFilter = '';
@@ -2930,9 +3328,15 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     state.dateFrom = '';
     state.dateTo = '';
     state.accountGroups = [];
+    state.paymentSources = [];
+    state.collectionMethod = '';
     state.paymentChannel = '';
+    state.commissionStatus = '';
+    state.customerPayStatus = '';
+    state.supplierPayStatus = '';
+    state.vatFilter = '';
+    state.staffId = '';
     state.salesEmail = '';
-    state.branch = '';
     state.needFixOnly = false;
     if (closePanel) state.filterOpen = false;
     state.scrollTop = 0;
@@ -2950,6 +3354,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     filterToggleBtn.classList.toggle('has-active', activeCount > 0 || state.filterOpen);
     filterToggleBtn.classList.toggle('has-count', activeCount > 0);
     filterToggleBtn.setAttribute('aria-expanded', state.filterOpen ? 'true' : 'false');
+    filterToggleBtn.setAttribute('data-active-filter-count', String(activeCount));
     filterToggleBtn.appendChild(createSvgIcon(doc, 'filter'));
     const labelText = activeCount > 0 ? `Bộ lọc \u00b7 ${activeCount}` : 'Bộ lọc';
     filterToggleBtn.appendChild(el(doc, 'span', 'tt-ol-filter-btn-lbl', labelText));
@@ -2962,6 +3367,48 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (f) return `${prefix}: từ ${f}`;
     if (t) return `${prefix}: đến ${t}`;
     return '';
+  }
+
+  function resolveStaffFilterOptions() {
+    const byKey = new Map();
+    const register = (rawId, rawEmail, rawName) => {
+      const staffId = String(rawId || '').trim().toUpperCase();
+      const email = String(rawEmail || '').trim().toLowerCase();
+      const key = staffId || email;
+      if (!key) return;
+      const cleanName = String(rawName || '').trim();
+      const prev = byKey.get(key);
+      if (!prev) {
+        byKey.set(key, {
+          value: staffId || email,
+          staffId,
+          email,
+          name: cleanName || email || staffId
+        });
+      } else {
+        if (!prev.staffId && staffId) prev.staffId = staffId;
+        if (!prev.email && email) prev.email = email;
+        if ((!prev.name || prev.name === prev.email || prev.name === prev.staffId) && cleanName) {
+          prev.name = cleanName;
+        }
+      }
+    };
+    const bootStaff = Array.isArray(ctx?.bootstrap?.staffList)
+      ? ctx.bootstrap.staffList
+      : (Array.isArray(ctx?.bootstrap?.staffDirectory) ? ctx.bootstrap.staffDirectory : []);
+    for (const s of bootStaff) {
+      if (!s || typeof s !== 'object') continue;
+      register(s.staffId || s.id, s.email || s.loginEmail, s.fullName || s.name || s.displayName);
+    }
+    for (const ord of allOrders) {
+      if (ord.salesStaffId || ord.salesEmail) {
+        register(ord.salesStaffId, ord.salesEmail, resolveStaffDisplayName(ord));
+      }
+    }
+    if (state.staffId || state.salesEmail) {
+      register(state.staffId, state.salesEmail, '');
+    }
+    return Array.from(byKey.values());
   }
 
   function renderActiveFilterChips() {
@@ -2983,7 +3430,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (ciFrom || ciTo) {
       chips.push({
         key: 'checkin',
-        label: formatDateChipRange('Lưu trú', ciFrom, ciTo),
+        label: formatDateChipRange('Ngày check-in', ciFrom, ciTo),
         clear: () => {
           state.checkInFrom = '';
           state.checkInTo = '';
@@ -2995,7 +3442,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (state.checkOutFrom || state.checkOutTo) {
       chips.push({
         key: 'checkout',
-        label: formatDateChipRange('Trả phòng', state.checkOutFrom, state.checkOutTo),
+        label: formatDateChipRange('Ngày check-out', state.checkOutFrom, state.checkOutTo),
         clear: () => {
           state.checkOutFrom = '';
           state.checkOutTo = '';
@@ -3006,7 +3453,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       const opt = STATUS_OPTIONS.find((x) => x.value === state.status);
       chips.push({
         key: 'status',
-        label: `Trạng thái: ${opt ? opt.label : state.status}`,
+        label: `Trạng thái đơn: ${opt ? opt.label : state.status}`,
         clear: () => {
           state.status = '';
         }
@@ -3046,30 +3493,96 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         }
       });
     }
-    if (roleFlags.canFilterSales && state.salesEmail) {
-      const matchedOrder = allOrders.find((o) => o.salesEmail === state.salesEmail);
-      const salesDisp = matchedOrder ? (resolveStaffDisplayName(matchedOrder) || state.salesEmail) : state.salesEmail;
+    if (roleFlags.canFilterSales && (state.staffId || state.salesEmail)) {
+      const staffOpts = resolveStaffFilterOptions();
+      const matchedStaff = staffOpts.find((s) =>
+        (state.staffId && s.staffId === String(state.staffId).toUpperCase())
+        || (state.salesEmail && s.email === String(state.salesEmail).toLowerCase())
+      );
+      const salesDisp = matchedStaff ? matchedStaff.name : (state.staffId || state.salesEmail);
       chips.push({
         key: 'sales',
-        label: `Sales: ${salesDisp}`,
+        label: `Nhân viên phụ trách: ${salesDisp}`,
         clear: () => {
+          state.staffId = '';
           state.salesEmail = '';
         }
       });
     }
-    if (Array.isArray(state.accountGroups) && state.accountGroups.length > 0) {
+    if (roleFlags.canFilterCommission && state.commissionStatus) {
+      const opt = FILTER_V2_COMMISSION_STATUS_OPTIONS.find((x) => x.value === state.commissionStatus);
+      chips.push({
+        key: 'commissionStatus',
+        label: `Duyệt hoa hồng: ${opt ? opt.label : state.commissionStatus}`,
+        clear: () => {
+          state.commissionStatus = '';
+        }
+      });
+    }
+    if (state.customerPayStatus) {
+      const opt = FILTER_V2_CUSTOMER_PAY_OPTIONS.find((x) => x.value === state.customerPayStatus);
+      chips.push({
+        key: 'customerPayStatus',
+        label: `Thu khách: ${opt ? opt.label : state.customerPayStatus}`,
+        clear: () => {
+          state.customerPayStatus = '';
+        }
+      });
+    }
+    if (roleFlags.canFilterSupplierPay && state.supplierPayStatus) {
+      const opt = FILTER_V2_SUPPLIER_PAY_OPTIONS.find((x) => x.value === state.supplierPayStatus);
+      chips.push({
+        key: 'supplierPayStatus',
+        label: `Chi NCC: ${opt ? opt.label : state.supplierPayStatus}`,
+        clear: () => {
+          state.supplierPayStatus = '';
+        }
+      });
+    }
+    if (state.vatFilter) {
+      const opt = FILTER_V2_VAT_OPTIONS.find((x) => x.value === state.vatFilter);
+      chips.push({
+        key: 'vatFilter',
+        label: `VAT: ${opt ? opt.label : state.vatFilter}`,
+        clear: () => {
+          state.vatFilter = '';
+        }
+      });
+    }
+    if (Array.isArray(state.paymentSources) && state.paymentSources.length > 0) {
+      const srcNames = state.paymentSources
+        .map((v) => FILTER_V2_PAYMENT_SOURCE_OPTIONS.find((x) => x.value === v)?.label || v)
+        .filter(Boolean);
+      chips.push({
+        key: 'paymentSources',
+        label: `Nguồn tiền: ${srcNames.join(', ')}`,
+        clear: () => {
+          state.paymentSources = [];
+        }
+      });
+    } else if (Array.isArray(state.accountGroups) && state.accountGroups.length > 0) {
       const accNames = state.accountGroups
         .map((v) => ACCOUNT_GROUP_OPTIONS.find((x) => x.value === v)?.label || v)
         .filter(Boolean);
       chips.push({
         key: 'accounts',
-        label: `Tài khoản: ${accNames.join(', ')}`,
+        label: `Nguồn tiền: ${accNames.join(', ')}`,
         clear: () => {
           state.accountGroups = [];
         }
       });
     }
-    if (state.paymentChannel) {
+    if (state.collectionMethod) {
+      const opt = FILTER_V2_COLLECTION_METHOD_OPTIONS.find((x) => x.value === state.collectionMethod);
+      chips.push({
+        key: 'collectionMethod',
+        label: `Hình thức thu: ${opt ? opt.label : state.collectionMethod}`,
+        clear: () => {
+          state.collectionMethod = '';
+          state.paymentChannel = '';
+        }
+      });
+    } else if (state.paymentChannel) {
       const pmLabels = {
         has_qr: 'Có QR Tingee',
         qr_tingee: 'Chỉ QR Tingee',
@@ -3139,102 +3652,111 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     filterPanelSlot.innerHTML = '';
     if (!state.filterOpen) return;
 
-    const panel = el(doc, 'div', 'tt-ol-filter-panel');
+    const panel = el(doc, 'div', 'tt-ol-filter-panel is-v2');
     panel.setAttribute('data-filter-panel', '1');
+    panel.setAttribute('data-filter-version', 'v2');
 
-    // Panel header matching IMG_16 ("Bộ lọc" + close ×)
-    const panelHead = el(doc, 'div', 'tt-ol-filter-panel-head');
-    panelHead.appendChild(el(doc, 'h2', 'tt-ol-filter-panel-title', 'Bộ lọc'));
-    const closePanelBtn = el(doc, 'button', 'tt-ol-filter-close-btn', '\u00d7');
-    closePanelBtn.type = 'button';
-    closePanelBtn.setAttribute('aria-label', 'Đóng bộ lọc');
-    closePanelBtn.addEventListener('click', () => {
+    const closeFilterPanelWithoutApply = () => {
       state.filterOpen = false;
       syncSharedState(ctx, state);
       renderFilterButtonLabel();
       renderFilterPanel();
-    });
+    };
+
+    // Header: "Bộ lọc" + close ×
+    const panelHead = el(doc, 'div', 'tt-ol-filter-panel-head');
+    panelHead.appendChild(el(doc, 'h2', 'tt-ol-filter-panel-title', 'Bộ lọc'));
+    const closePanelBtn = el(doc, 'button', 'tt-ol-filter-close-btn', '\u00d7');
+    closePanelBtn.type = 'button';
+    closePanelBtn.setAttribute('data-action', 'close-order-filter');
+    closePanelBtn.setAttribute('aria-label', 'Đóng bộ lọc');
+    closePanelBtn.addEventListener('click', closeFilterPanelWithoutApply);
     panelHead.appendChild(closePanelBtn);
     panel.appendChild(panelHead);
 
-    // 2-col Desktop, 1-col Mobile — shows ALL applicable fields in 1 click (NO "Lọc thêm")
-    const grid = el(doc, 'div', 'tt-ol-filter-grid');
+    // T30-M08 Bộ lọc V2: 3-col Desktop / 2-col Mobile, exact 11 fields in exact order (NO Chi nhánh / Tháng-kỳ duplicate, NO "Lọc thêm")
+    const grid = el(doc, 'div', 'tt-ol-filter-grid tt-ol-filter-grid-v2');
+    grid.setAttribute('data-filter-grid-v2', '1');
 
-    // 1. Ngày đặt booking — single-box DateRangePicker (allowSameDay: true)
+    // Row 1 Col 1: Ngày đặt
     const fBooked = el(doc, 'div', 'tt-ol-field tt-ol-date-group');
-    fBooked.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày đặt booking'));
+    fBooked.setAttribute('data-filter-field', 'orderDate');
+    fBooked.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày đặt'));
     const bookedDrpHost = el(doc, 'div', 'tt-ol-drp-host');
     bookedDrpHost.setAttribute('data-filter-drp', 'bookingDate');
     const bookedPicker = mountDateRangePicker(bookedDrpHost, {
       doc,
       allowSameDay: true,
-      placeholder: 'Chọn khoảng ngày đặt',
+      placeholder: 'Chọn khoảng ngày',
       fromDate: state.bookedFrom || '',
       toDate: state.bookedTo || '',
       fromInputAttrs: {
         'data-filter': 'bookedFrom',
-        'aria-label': 'Ngày đặt booking từ ngày'
+        'aria-label': 'Ngày đặt từ ngày'
       },
       toInputAttrs: {
         'data-filter': 'bookedTo',
-        'aria-label': 'Ngày đặt booking đến ngày'
+        'aria-label': 'Ngày đặt đến ngày'
       }
     });
     activeFilterPickers.push(bookedPicker);
     fBooked.appendChild(bookedDrpHost);
     grid.appendChild(fBooked);
 
-    // 2. Ngày lưu trú (check-in) — single-box DateRangePicker (allowSameDay: true)
+    // Row 1 Col 2: Ngày check-in
     const fStay = el(doc, 'div', 'tt-ol-field tt-ol-date-group');
-    fStay.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày lưu trú (check-in)'));
+    fStay.setAttribute('data-filter-field', 'checkIn');
+    fStay.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày check-in'));
     const stayDrpHost = el(doc, 'div', 'tt-ol-drp-host');
     stayDrpHost.setAttribute('data-filter-drp', 'checkInDate');
     const stayPicker = mountDateRangePicker(stayDrpHost, {
       doc,
       allowSameDay: true,
-      placeholder: 'Chọn khoảng ngày lưu trú',
+      placeholder: 'Chọn khoảng ngày',
       fromDate: state.checkInFrom || state.dateFrom || '',
       toDate: state.checkInTo || state.dateTo || '',
       fromInputAttrs: {
         'data-filter': 'checkInFrom',
-        'aria-label': 'Ngày lưu trú check-in từ ngày'
+        'aria-label': 'Ngày check-in từ ngày'
       },
       toInputAttrs: {
         'data-filter': 'checkInTo',
-        'aria-label': 'Ngày lưu trú check-in đến ngày'
+        'aria-label': 'Ngày check-in đến ngày'
       }
     });
     activeFilterPickers.push(stayPicker);
     fStay.appendChild(stayDrpHost);
     grid.appendChild(fStay);
 
-    // 2b. Ngày trả phòng (check-out) — single-box DateRangePicker (allowSameDay: true), ngay dưới check-in
+    // Row 1 Col 3: Ngày check-out
     const fCheckOut = el(doc, 'div', 'tt-ol-field tt-ol-date-group');
-    fCheckOut.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày trả phòng (check-out)'));
+    fCheckOut.setAttribute('data-filter-field', 'checkOut');
+    fCheckOut.appendChild(el(doc, 'span', 'tt-ol-label', 'Ngày check-out'));
     const checkOutDrpHost = el(doc, 'div', 'tt-ol-drp-host');
     checkOutDrpHost.setAttribute('data-filter-drp', 'checkOutDate');
     const checkOutPicker = mountDateRangePicker(checkOutDrpHost, {
       doc,
       allowSameDay: true,
-      placeholder: 'Chọn khoảng ngày trả phòng',
+      placeholder: 'Chọn khoảng ngày',
       fromDate: state.checkOutFrom || '',
       toDate: state.checkOutTo || '',
       fromInputAttrs: {
         'data-filter': 'checkOutFrom',
-        'aria-label': 'Ngày trả phòng check-out từ ngày'
+        'aria-label': 'Ngày check-out từ ngày'
       },
       toInputAttrs: {
         'data-filter': 'checkOutTo',
-        'aria-label': 'Ngày trả phòng check-out đến ngày'
+        'aria-label': 'Ngày check-out đến ngày'
       }
     });
     activeFilterPickers.push(checkOutPicker);
     fCheckOut.appendChild(checkOutDrpHost);
     grid.appendChild(fCheckOut);
 
-    // 3. Trạng thái
+    // Row 2 Col 1: Trạng thái đơn
     const fStatus = el(doc, 'label', 'tt-ol-field');
-    fStatus.appendChild(el(doc, 'span', 'tt-ol-label', 'Trạng thái'));
+    fStatus.setAttribute('data-filter-field', 'status');
+    fStatus.appendChild(el(doc, 'span', 'tt-ol-label', 'Trạng thái đơn'));
     const statusSel = doc.createElement('select');
     statusSel.className = 'tt-ol-select';
     statusSel.setAttribute('data-filter', 'status');
@@ -3248,132 +3770,178 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     fStatus.appendChild(statusSel);
     grid.appendChild(fStatus);
 
-    // 4. Chi nhánh (hidden for Sales / single-branch)
-    let branchSel = null;
-    if (roleFlags.canFilterBranch) {
-      const fBr = el(doc, 'label', 'tt-ol-field');
-      fBr.appendChild(el(doc, 'span', 'tt-ol-label', 'Chi nhánh'));
-      branchSel = doc.createElement('select');
-      branchSel.className = 'tt-ol-select';
-      branchSel.setAttribute('data-filter', 'branch');
+    // Row 2 Col 2: Nhân viên phụ trách (RBAC: hidden for Sales)
+    let staffSel = null;
+    const staffOptLookup = new Map();
+    if (roleFlags.canFilterSales) {
+      const fStaff = el(doc, 'label', 'tt-ol-field');
+      fStaff.setAttribute('data-filter-field', 'staffId');
+      fStaff.appendChild(el(doc, 'span', 'tt-ol-label', 'Nhân viên phụ trách'));
+      staffSel = doc.createElement('select');
+      staffSel.className = 'tt-ol-select';
+      staffSel.setAttribute('data-filter', 'staffId');
       const allOpt = doc.createElement('option');
       allOpt.value = '';
-      allOpt.textContent = 'Tất cả chi nhánh';
-      branchSel.appendChild(allOpt);
+      allOpt.textContent = 'Tất cả nhân viên';
+      staffSel.appendChild(allOpt);
 
-      const branchOptions = buildCanonicalBranchOptions(allOrders, state.branch);
-      const selectedBrCode = formatCanonicalBranchCode(state.branch);
-      for (const brOpt of branchOptions) {
+      const staffOpts = resolveStaffFilterOptions();
+      const selectedStaffVal = String(state.staffId || state.salesEmail || '').trim();
+      for (const sOpt of staffOpts) {
+        staffOptLookup.set(sOpt.value, sOpt);
         const o = doc.createElement('option');
-        o.value = brOpt.value;
-        o.textContent = brOpt.label;
-        if (selectedBrCode && selectedBrCode === brOpt.code) {
+        o.value = sOpt.value;
+        o.textContent = sOpt.name;
+        if (
+          selectedStaffVal
+          && (
+            selectedStaffVal.toUpperCase() === sOpt.staffId
+            || selectedStaffVal.toLowerCase() === sOpt.email
+            || selectedStaffVal === sOpt.value
+          )
+        ) {
           o.selected = true;
         }
-        branchSel.appendChild(o);
+        staffSel.appendChild(o);
       }
-      fBr.appendChild(branchSel);
-      grid.appendChild(fBr);
+      fStaff.appendChild(staffSel);
+      grid.appendChild(fStaff);
     }
 
-    // 5. Nhân viên Sales (hidden for Sales)
-    let salesSel = null;
-    if (roleFlags.canFilterSales) {
-      const fSales = el(doc, 'label', `tt-ol-field${roleFlags.canFilterBranch ? ' is-full' : ''}`);
-      fSales.appendChild(el(doc, 'span', 'tt-ol-label', 'Nhân viên Sales'));
-      salesSel = doc.createElement('select');
-      salesSel.className = 'tt-ol-select';
-      salesSel.setAttribute('data-filter', 'salesEmail');
-      const allOpt = doc.createElement('option');
-      allOpt.value = '';
-      allOpt.textContent = 'Tất cả Sales';
-      salesSel.appendChild(allOpt);
-
-      const salesMap = new Map();
-      for (const ord of allOrders) {
-        if (ord.salesEmail) {
-          salesMap.set(ord.salesEmail, resolveStaffDisplayName(ord) || ord.salesEmail);
-        }
-      }
-      if (state.salesEmail && !salesMap.has(state.salesEmail)) {
-        salesMap.set(state.salesEmail, state.salesEmail);
-      }
-      for (const [email, name] of salesMap.entries()) {
+    // Row 2 Col 3: Duyệt hoa hồng (RBAC: hidden for KT thuế & KTTT)
+    let commSel = null;
+    if (roleFlags.canFilterCommission) {
+      const fComm = el(doc, 'label', 'tt-ol-field');
+      fComm.setAttribute('data-filter-field', 'commissionStatus');
+      fComm.appendChild(el(doc, 'span', 'tt-ol-label', 'Duyệt hoa hồng'));
+      commSel = doc.createElement('select');
+      commSel.className = 'tt-ol-select';
+      commSel.setAttribute('data-filter', 'commissionStatus');
+      for (const opt of FILTER_V2_COMMISSION_STATUS_OPTIONS) {
         const o = doc.createElement('option');
-        o.value = email;
-        o.textContent = name === email ? email : `${name} (${email})`;
-        if (state.salesEmail === email) o.selected = true;
-        salesSel.appendChild(o);
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (state.commissionStatus === opt.value) o.selected = true;
+        commSel.appendChild(o);
       }
-      fSales.appendChild(salesSel);
-      grid.appendChild(fSales);
+      fComm.appendChild(commSel);
+      grid.appendChild(fComm);
     }
 
-    // 5b. Hình thức thu (QR Tingee / Chuyển khoản thường / Hỗn hợp)
-    const fPayChannel = el(doc, 'div', 'tt-ol-field');
-    fPayChannel.appendChild(el(doc, 'label', 'tt-ol-label', 'Hình thức thu (QR Tingee / CK thường)'));
-    const payChannelSel = doc.createElement('select');
-    payChannelSel.className = 'tt-ol-select';
-    payChannelSel.setAttribute('data-filter', 'paymentChannel');
-    [
-      { value: '', label: 'Tất cả hình thức thu' },
-      { value: 'has_qr', label: 'Có giao dịch QR Tingee' },
-      { value: 'qr_tingee', label: 'Chỉ QR Tingee' },
-      { value: 'mixed_qr_and_transfer', label: 'Hỗn hợp (QR + CK thường)' },
-      { value: 'bank_transfer', label: 'Chỉ Chuyển khoản thường' }
-    ].forEach((opt) => {
+    // Row 3 Col 1: Thu khách
+    const fCustPay = el(doc, 'label', 'tt-ol-field');
+    fCustPay.setAttribute('data-filter-field', 'customerPayStatus');
+    fCustPay.appendChild(el(doc, 'span', 'tt-ol-label', 'Thu khách'));
+    const custPaySel = doc.createElement('select');
+    custPaySel.className = 'tt-ol-select';
+    custPaySel.setAttribute('data-filter', 'customerPayStatus');
+    for (const opt of FILTER_V2_CUSTOMER_PAY_OPTIONS) {
       const o = doc.createElement('option');
       o.value = opt.value;
       o.textContent = opt.label;
-      if ((state.paymentChannel || '') === opt.value) o.selected = true;
-      payChannelSel.appendChild(o);
-    });
-    fPayChannel.appendChild(payChannelSel);
-    grid.appendChild(fPayChannel);
+      if (state.customerPayStatus === opt.value) o.selected = true;
+      custPaySel.appendChild(o);
+    }
+    fCustPay.appendChild(custPaySel);
+    grid.appendChild(fCustPay);
 
-    panel.appendChild(grid);
+    // Row 3 Col 2: Chi NCC (RBAC: hidden for Sales & KT thuế)
+    let supPaySel = null;
+    if (roleFlags.canFilterSupplierPay) {
+      const fSupPay = el(doc, 'label', 'tt-ol-field');
+      fSupPay.setAttribute('data-filter-field', 'supplierPayStatus');
+      fSupPay.appendChild(el(doc, 'span', 'tt-ol-label', 'Chi NCC'));
+      supPaySel = doc.createElement('select');
+      supPaySel.className = 'tt-ol-select';
+      supPaySel.setAttribute('data-filter', 'supplierPayStatus');
+      for (const opt of FILTER_V2_SUPPLIER_PAY_OPTIONS) {
+        const o = doc.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (state.supplierPayStatus === opt.value) o.selected = true;
+        supPaySel.appendChild(o);
+      }
+      fSupPay.appendChild(supPaySel);
+      grid.appendChild(fSupPay);
+    }
 
-    // 6. Tài khoản (giao dịch đã xác nhận): Công ty / Cá nhân / Tiền mặt
-    const accSection = el(doc, 'div', 'tt-ol-account-filter');
-    const accHead = el(doc, 'div', 'tt-ol-account-head');
-    accHead.appendChild(el(doc, 'span', 'tt-ol-label', 'Tài khoản (giao dịch đã xác nhận)'));
-    accHead.appendChild(el(
-      doc,
-      'span',
-      'tt-ol-account-hint',
-      roleFlags.canSeeActualPaid
-        ? 'Chọn 1 hoặc nhiều nhóm tài khoản'
-        : 'Chỉ lọc theo Thực thu đã xác nhận'
-    ));
-    accSection.appendChild(accHead);
+    // Row 3 Col 3: VAT
+    const fVat = el(doc, 'label', 'tt-ol-field');
+    fVat.setAttribute('data-filter-field', 'vatFilter');
+    fVat.appendChild(el(doc, 'span', 'tt-ol-label', 'VAT'));
+    const vatSel = doc.createElement('select');
+    vatSel.className = 'tt-ol-select';
+    vatSel.setAttribute('data-filter', 'vatFilter');
+    for (const opt of FILTER_V2_VAT_OPTIONS) {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if (state.vatFilter === opt.value) o.selected = true;
+      vatSel.appendChild(o);
+    }
+    fVat.appendChild(vatSel);
+    grid.appendChild(fVat);
 
-    const draftAccSet = new Set(Array.isArray(state.accountGroups) ? state.accountGroups : []);
-    const accChips = el(doc, 'div', 'tt-ol-account-chips');
-    for (const opt of ACCOUNT_GROUP_OPTIONS) {
-      const chip = el(doc, 'label', `tt-ol-account-chip${draftAccSet.has(opt.value) ? ' is-selected' : ''}`);
+    // Row 4 Cols 1-2 (Desktop) / Full 2 Cols (Mobile): Nguồn tiền (4 checkboxes multi-select)
+    const fSources = el(doc, 'div', 'tt-ol-field tt-ol-field-sources');
+    fSources.setAttribute('data-filter-field', 'paymentSources');
+    fSources.appendChild(el(doc, 'span', 'tt-ol-label', 'Nguồn tiền'));
+    const draftSourceSet = new Set(Array.isArray(state.paymentSources) ? state.paymentSources : []);
+    const srcChecks = el(doc, 'div', 'tt-ol-source-checks');
+    srcChecks.setAttribute('data-payment-sources-group', '1');
+    for (const opt of FILTER_V2_PAYMENT_SOURCE_OPTIONS) {
+      const item = el(doc, 'label', `tt-ol-source-check${draftSourceSet.has(opt.value) ? ' is-selected' : ''}`);
       const cb = doc.createElement('input');
       cb.type = 'checkbox';
       cb.value = opt.value;
-      cb.checked = draftAccSet.has(opt.value);
-      cb.setAttribute('data-filter-account', opt.value);
+      cb.checked = draftSourceSet.has(opt.value);
+      cb.setAttribute('data-filter-payment-source', opt.value);
       cb.addEventListener('change', () => {
-        if (cb.checked) draftAccSet.add(opt.value);
-        else draftAccSet.delete(opt.value);
-        chip.classList.toggle('is-selected', cb.checked);
+        if (cb.checked) draftSourceSet.add(opt.value);
+        else draftSourceSet.delete(opt.value);
+        item.classList.toggle('is-selected', cb.checked);
       });
-      chip.append(cb, el(doc, 'span', '', opt.label));
-      accChips.appendChild(chip);
+      item.append(cb, el(doc, 'span', '', opt.label));
+      srcChecks.appendChild(item);
     }
-    accSection.appendChild(accChips);
-    panel.appendChild(accSection);
+    fSources.appendChild(srcChecks);
+    grid.appendChild(fSources);
 
+    // Row 4 Col 3 (Desktop) / Row 5 Col 2 (Mobile): Hình thức thu (inline dropdown strictly 5 options)
+    const fColl = el(doc, 'label', 'tt-ol-field tt-ol-field-collection');
+    fColl.setAttribute('data-filter-field', 'collectionMethod');
+    fColl.appendChild(el(doc, 'span', 'tt-ol-label', 'Hình thức thu'));
+    const collSel = doc.createElement('select');
+    collSel.className = 'tt-ol-select';
+    collSel.setAttribute('data-filter', 'collectionMethod');
+    for (const opt of FILTER_V2_COLLECTION_METHOD_OPTIONS) {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if ((state.collectionMethod || '') === opt.value) o.selected = true;
+      collSel.appendChild(o);
+    }
+    fColl.appendChild(collSel);
+    grid.appendChild(fColl);
+
+    panel.appendChild(grid);
+
+    // Footer: Xóa lọc (left) | Hủy + Áp dụng (right)
     const actions = el(doc, 'div', 'tt-ol-filter-actions');
-    const resetBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Xóa lọc');
+    const resetBtn = el(doc, 'button', 'tt-ol-filter-clear-btn', 'Xóa lọc');
     resetBtn.type = 'button';
+    resetBtn.setAttribute('data-action', 'clear-filter-panel');
     resetBtn.addEventListener('click', () => clearAllAdvancedFilters({ closePanel: false }));
 
-    const applyBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Áp dụng');
+    const rightBtns = el(doc, 'div', 'tt-ol-filter-actions-right');
+    const cancelBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm tt-ol-filter-cancel-btn', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.setAttribute('data-action', 'cancel-order-filter');
+    cancelBtn.addEventListener('click', closeFilterPanelWithoutApply);
+
+    const applyBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm tt-ol-filter-apply-btn', 'Áp dụng');
     applyBtn.type = 'button';
+    applyBtn.setAttribute('data-action', 'apply-order-filter');
     applyBtn.addEventListener('click', () => {
       const bkRange = bookedPicker.getRange();
       const ciRange = stayPicker.getRange();
@@ -3387,10 +3955,18 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       state.checkOutTo = coRange?.toDate || '';
       state.dateFrom = state.checkInFrom;
       state.dateTo = state.checkInTo;
-      state.accountGroups = Array.from(draftAccSet);
-      state.paymentChannel = payChannelSel.value || '';
-      if (salesSel) state.salesEmail = salesSel.value;
-      if (branchSel) state.branch = branchSel.value;
+      if (staffSel) {
+        const picked = staffOptLookup.get(staffSel.value);
+        state.staffId = picked ? (picked.staffId || staffSel.value) : staffSel.value;
+        state.salesEmail = picked ? (picked.email || '') : (staffSel.value.includes('@') ? staffSel.value : '');
+      }
+      if (commSel) state.commissionStatus = commSel.value || '';
+      state.customerPayStatus = custPaySel.value || '';
+      if (supPaySel) state.supplierPayStatus = supPaySel.value || '';
+      state.vatFilter = vatSel.value || '';
+      state.paymentSources = Array.from(draftSourceSet);
+      state.collectionMethod = collSel.value || '';
+      state.paymentChannel = '';
       state.filterOpen = false;
       state.scrollTop = 0;
       pageSizeState.resetVisibleLimit();
@@ -3401,8 +3977,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       loadData({ keepScroll: false });
     });
 
-    actions.appendChild(resetBtn);
-    actions.appendChild(applyBtn);
+    rightBtns.append(cancelBtn, applyBtn);
+    actions.append(resetBtn, rightBtns);
     panel.appendChild(actions);
     filterPanelSlot.appendChild(panel);
   }
@@ -5110,18 +5686,23 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
   function buildDesktopOrderTable(orders) {
     const preset = roleFlags.desktopPreset || 'sales';
-    const cols = DESKTOP_ORDER_LIST_COLUMNS_BY_PRESET[preset] || DESKTOP_ORDER_LIST_COLUMNS_BY_PRESET.sales;
+    const viewportW = Number(win?.innerWidth || 1366);
+    const colSpec = resolveDesktopOrderListColumns(preset, viewportW);
+    const cols = colSpec.columns;
 
-    const wrap = el(doc, 'div', 'tt-ol-table-wrap is-v695-compact');
+    const wrap = el(doc, 'div', 'tt-ol-table-wrap is-v695-compact is-v2-desktop');
     wrap.setAttribute('data-desktop-compact-wrap', 'true');
     wrap.setAttribute('data-desktop-preset', preset);
-    wrap.setAttribute('data-desktop-width-px', String(DESKTOP_ORDER_LIST_TABLE_CONTENT_WIDTH_PX));
+    wrap.setAttribute('data-desktop-breakpoint', colSpec.breakpoint);
+    wrap.setAttribute('data-desktop-width-px', String(colSpec.contentWidthPx));
+    wrap.setAttribute('data-desktop-frame-px', String(colSpec.frameWidthPx));
     const table = el(doc, 'table', `tt-ol-table tt-ol-table-compact tt-ol-table-${roleFlags.roleKind} tt-ol-preset-${preset}`);
     table.setAttribute('aria-label', roleFlags.pageTitle);
     table.setAttribute('data-desktop-preset', preset);
+    table.setAttribute('data-desktop-breakpoint', colSpec.breakpoint);
     table.style.tableLayout = 'fixed';
     table.style.width = '100%';
-    table.style.maxWidth = `${DESKTOP_ORDER_LIST_TABLE_CONTENT_WIDTH_PX}px`;
+    table.style.maxWidth = 'none';
 
     const colgroup = doc.createElement('colgroup');
     for (const c of cols) {
@@ -5139,6 +5720,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       const th = el(doc, 'th', c.cls, c.label);
       th.scope = 'col';
       th.setAttribute('data-col-key', c.key);
+      if (c.ariaLabel) th.setAttribute('aria-label', c.ariaLabel);
       hr.appendChild(th);
     }
     thead.appendChild(hr);
@@ -5228,7 +5810,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
               const l1 = el(doc, 'div', 'tt-ol-stay-line-row');
               l1.setAttribute('data-stay-line', 'checkin');
               l1.append(
-                el(doc, 'span', 'tt-ol-stay-line-lbl', 'Nhận'),
+                el(doc, 'span', 'tt-ol-stay-line-lbl', 'CI'),
                 el(doc, 'span', 'tt-ol-stay-line-val', inFull)
               );
               linesBox.appendChild(l1);
@@ -5237,7 +5819,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
               const l2 = el(doc, 'div', 'tt-ol-stay-line-row');
               l2.setAttribute('data-stay-line', 'checkout');
               l2.append(
-                el(doc, 'span', 'tt-ol-stay-line-lbl', 'Trả'),
+                el(doc, 'span', 'tt-ol-stay-line-lbl', 'CO'),
                 el(doc, 'span', 'tt-ol-stay-line-val', outFull)
               );
               linesBox.appendChild(l2);
@@ -5256,7 +5838,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
           tdStaff.setAttribute('data-col-key', 'office_sales');
           const stack = el(doc, 'div', 'tt-ol-td-office-stack');
           stack.setAttribute('data-office-sales', '1');
-          const officeLabel = formatOfficeDisplay(order.branch, order.branchCode, order) || 'Chưa phân VP';
+          const officeLabel = formatOfficeCodeForNvpt(order.branch, order.branchCode, order);
           const salesFullName = resolveStaffDisplayName(order) || 'Chưa phân công';
           stack.appendChild(el(doc, 'div', 'tt-ol-td-office', officeLabel));
           stack.appendChild(el(doc, 'div', 'tt-ol-td-sales', salesFullName));
@@ -5326,8 +5908,13 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         } else if (colDef.key === 'profit') {
           const isDash = profitInfo.isPendingPrice || profitInfo.isMissing || profitInfo.value === null;
           const profitText = isDash ? '\u2014' : formatNumberDot(profitInfo.value);
-          const td = el(doc, 'td', isDash ? 'is-num tt-ol-num-dash' : 'is-num tt-ol-num-profit', profitText);
+          const td = el(doc, 'td', isDash ? 'is-num is-profit-col tt-ol-num-dash' : 'is-num is-profit-col tt-ol-num-profit', profitText);
           td.setAttribute('data-col-key', 'profit');
+          if (!isDash) {
+            td.setAttribute('data-profit-font', '15.5px');
+            td.style.fontSize = '15.5px';
+            td.style.fontWeight = '700';
+          }
           tr.appendChild(td);
         } else if (colDef.key === 'status_actions') {
           const tdAct = el(doc, 'td', 'is-status-act');
@@ -5358,7 +5945,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
               topLine.appendChild(offBadge);
             }
           } else if (roleFlags.showCommissionButtons) {
-            // M04-02 (KTTH / Founder): inline Duyệt / Không duyệt buttons on top line
+            // M08-01/02 (KTTH / Founder): inline Duyệt / Không duyệt buttons on SAME row
             const commActions = buildCommissionActionButtons(order, { desktop: true });
             if (commActions) topLine.appendChild(commActions);
           } else {
@@ -5378,9 +5965,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
             actMain.appendChild(subActionsRow);
           }
 
-          actWrap.append(actMain, buildMoreButton(order));
+          actWrap.appendChild(actMain);
           tdAct.appendChild(actWrap);
           tr.appendChild(tdAct);
+        } else if (colDef.key === 'row_actions') {
+          const tdMore = el(doc, 'td', 'is-more-col');
+          tdMore.setAttribute('data-col-key', 'row_actions');
+          tdMore.appendChild(buildMoreButton(order));
+          tr.appendChild(tdMore);
         }
       }
 
@@ -6218,26 +6810,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
         throw new Error('OpsClient chưa được khởi tạo.');
       }
 
-      const queryFilter = {
-        orderType: state.orderType === 'ALL' ? '' : state.orderType,
-        status: state.status,
-        ...(state.todoFilter ? { todoFilter: state.todoFilter } : {}),
-        ...(state.netFilter ? { netFilter: state.netFilter } : {}),
-        ...(state.excludeCancelled ? { excludeCancelled: true } : {}),
-        q: state.q.trim(),
-        bookedFrom: state.bookedFrom || '',
-        bookedTo: state.bookedTo || '',
-        checkInFrom: state.checkInFrom || state.dateFrom || '',
-        checkInTo: state.checkInTo || state.dateTo || '',
-        checkOutFrom: state.checkOutFrom || '',
-        checkOutTo: state.checkOutTo || '',
-        dateFrom: state.checkInFrom || state.dateFrom || '',
-        dateTo: state.checkInTo || state.dateTo || '',
-        ...(Array.isArray(state.accountGroups) && state.accountGroups.length > 0 ? { accountGroup: state.accountGroups } : {}),
-        salesEmail: roleFlags.canFilterSales ? state.salesEmail : '',
-        branch: roleFlags.canFilterBranch ? state.branch : '',
-        limit: 500
-      };
+      const queryFilter = buildCurrentListFilterPayload();
 
       const ordersPromise = client.listOrders(queryFilter);
       const uncPromise = typeof client.getUncAlerts === 'function'
