@@ -361,7 +361,9 @@ export function buildPublicDirectoryPayload(rawStaffList = [], existingDirectory
           || (clean.fromPhanQuyen ? '' : (clean.email || '')),
         160
       );
-      const verifiedEmail = isVerifiedBusinessContactEmail(rawContactEmail) ? rawContactEmail.toLowerCase() : '';
+      const verifiedEmail = isVerifiedBusinessContactEmail(rawContactEmail, {
+        allowExplicitVerified: clean.workEmailVerified === true
+      }) ? rawContactEmail.toLowerCase() : '';
       return {
         ...clean,
         name: clean.name || clean.fullName || clean.staffName || '',
@@ -371,6 +373,7 @@ export function buildPublicDirectoryPayload(rawStaffList = [], existingDirectory
         phone: clean.phone || clean.workPhone || clean.zaloPhone || '',
         zaloPhone: clean.zaloPhone || clean.workZalo || clean.phone || clean.workPhone || '',
         loginEmail: sanitizeOpsText(clean.loginEmail || clean.klvEmail || clean.ctvEmail || '', 160).toLowerCase(),
+        workEmailVerified: Boolean(verifiedEmail && clean.workEmailVerified === true),
         verifiedWorkEmail: verifiedEmail,
         companyEmail: verifiedEmail,
         email: verifiedEmail
@@ -1240,7 +1243,7 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
     const ctvEmail = extractFirstEmail(cell(idxCtvEmail));
     const companyEmail = extractFirstEmail(cell(idxCompanyEmail));
     const supportEmail = extractFirstEmail(cell(idxSupportEmail));
-    const verifiedWorkEmail = [companyEmail, supportEmail, klvEmail].find((e) => isVerifiedBusinessContactEmail(e)) || '';
+    const verifiedWorkEmail = [companyEmail, supportEmail, klvEmail].find((e) => isBasicValidEmail(e)) || '';
 
     const groups = {};
     for (const g of PHAN_QUYEN_75_GROUP_COLS) {
@@ -2430,13 +2433,13 @@ export function mergePhanQuyenAndThongTinForDirectory(pqRows = [], thongTinEntri
     // Match THÔNG TIN record strictly for non-historical rows (ONLY Phone + verified business email)
     const ttMatch = !isHist ? ((sid && ttByStaffId.get(sid)) || (nk && ttByNameKey.get(nk)) || null) : null;
 
-    // Verified business contact email from THÔNG TIN, PHÂN QUYỀN AC, or official @timestravel.vn KLV email (NEVER personal Gmail login!)
+    // Accept ANY valid email explicitly entered on THÔNG TIN or PHÂN QUYỀN (no hardcoded domain/Gmail whitelist!)
     const ttEmailCandidate = sanitizeOpsText(ttMatch?.companyEmail || ttMatch?.email || '', 160).toLowerCase();
     const pqCompanyCandidate = sanitizeOpsText(pq.verifiedWorkEmail || pq.companyEmail || '', 160).toLowerCase();
     const pqKlvCandidate = sanitizeOpsText(pq.klvEmail || '', 160).toLowerCase();
-    const verifiedWorkEmail = (isVerifiedBusinessContactEmail(ttEmailCandidate) ? ttEmailCandidate : '')
-      || (isVerifiedBusinessContactEmail(pqCompanyCandidate) ? pqCompanyCandidate : '')
-      || (pqKlvCandidate.endsWith('@timestravel.vn') && isVerifiedBusinessContactEmail(pqKlvCandidate) ? pqKlvCandidate : '');
+    const verifiedWorkEmail = (isBasicValidEmail(ttEmailCandidate) ? ttEmailCandidate : '')
+      || (isBasicValidEmail(pqCompanyCandidate) ? pqCompanyCandidate : '')
+      || (isBasicValidEmail(pqKlvCandidate) ? pqKlvCandidate : '');
 
     const phone = sanitizeOpsText(ttMatch?.phone || ttMatch?.phoneRaw || pq.workPhone || '', 40);
     const zaloPhone = sanitizeOpsText(ttMatch?.zaloPhone || ttMatch?.phoneRaw || pq.workZalo || phone, 40);
@@ -2691,6 +2694,23 @@ async function loadStaffSyncStatus(env, saToken, dataEnv, existingProfiles, fetc
   const lastStagedAt = sanitizeOpsText(stagingData?.stagedAt || stagingData?.updatedAt || saved?.lastStagedAt || '', 64);
 
   if (saved) {
+    // Auto-clear stale EMPTY_EMAIL errors for staff profiles that already have a valid email in Firestore
+    const emailByStaffId = new Map();
+    for (const prof of (Array.isArray(existingProfiles) ? existingProfiles : [])) {
+      const sid = extractCanonicalStaffIdStrict(prof?.staffId || '');
+      const em = String(prof?.klvEmail || prof?.email || prof?.workEmail || prof?.verifiedWorkEmail || '').trim().toLowerCase();
+      if (sid && isBasicValidEmail(em)) emailByStaffId.set(sid, em);
+    }
+    const rawSavedErrors = buildSanitizedErrorRows(saved.errorRows);
+    const activeErrors = rawSavedErrors.filter((er) => {
+      const reasons = Array.isArray(er.reasons) && er.reasons.length ? er.reasons : [er.reasonCode].filter(Boolean);
+      const isOnlyEmptyEmail = reasons.length > 0 && reasons.every((rc) => rc === 'EMPTY_EMAIL');
+      if (isOnlyEmptyEmail && er.staffId && emailByStaffId.has(extractCanonicalStaffIdStrict(er.staffId))) {
+        return false;
+      }
+      return true;
+    });
+    const resolvedNeedsCount = activeErrors.length;
     return {
       status: sanitizeOpsText(saved.status || 'synced', 40),
       dataEnv,
@@ -2702,16 +2722,18 @@ async function loadStaffSyncStatus(env, saToken, dataEnv, existingProfiles, fetc
       zeroWipeReason: sanitizeOpsText(saved.zeroWipeReason || '', 80),
       totalSourceRows: Math.max(0, Number(saved.totalSourceRows) || 0),
       validCount: Math.max(0, Number(saved.validCount) || 0),
-      needsReconcileCount: Math.max(0, Number(saved.needsReconcileCount) || 0),
-      counts: saved.counts && typeof saved.counts === 'object' ? saved.counts : {
-        total: Math.max(0, Number(saved.totalSourceRows) || 0),
-        valid: Math.max(0, Number(saved.validCount) || 0),
-        keep_code: Math.max(0, Number(saved.validCount) || 0),
-        issue_new: 0,
-        update_profile: 0,
-        needs_reconcile: Math.max(0, Number(saved.needsReconcileCount) || 0)
-      },
-      errorRows: buildSanitizedErrorRows(saved.errorRows),
+      needsReconcileCount: resolvedNeedsCount,
+      counts: saved.counts && typeof saved.counts === 'object'
+        ? { ...saved.counts, needs_reconcile: resolvedNeedsCount }
+        : {
+          total: Math.max(0, Number(saved.totalSourceRows) || 0),
+          valid: Math.max(0, Number(saved.validCount) || 0),
+          keep_code: Math.max(0, Number(saved.validCount) || 0),
+          issue_new: 0,
+          update_profile: 0,
+          needs_reconcile: resolvedNeedsCount
+        },
+      errorRows: activeErrors,
       syncedBy: sanitizeOpsText(saved.syncedBy || '', 120),
       colFPolicyNote: COL_F_DEFERRED_POLICY_NOTE,
       writeBackToSheet: false
@@ -5064,7 +5086,7 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
   const ttEntries = ttValues.length ? parseStaffSheetWithOfficeSections(ttValues) : [];
   const mergedEntries = mergePhanQuyenAndThongTinForDirectory(parsed.rows, ttEntries);
   const missingThongTinContactStaffIds = mergedEntries
-    .filter((m) => m.activeForPublicDirectory && !m.phone && !m.email)
+    .filter((m) => m.activeForPublicDirectory && !m.phone)
     .map((m) => m.staffId)
     .filter(Boolean);
   const parseDirJson = (doc) => {
@@ -5088,6 +5110,45 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
 
   const nextFastMap = buildStaffIdentityFastMap(parsed.rows, existingProfiles.map((x) => x?.data).filter(Boolean), existingFastMapDoc?.data || null, nowIso);
   await fsPatchDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, STAFF_IDENTITY_FAST_MAP_DOC_ID, nextFastMap, ['version', 'updatedAt', 'byEmail', 'byUid'], fetcher).catch(() => null);
+
+  // Refresh ops_system_config/staff_sync_status_{env} so stale EMPTY_EMAIL errors are cleared immediately!
+  const syncStatusDocId = getSyncStatusDocId(isLiveTarget ? 'live' : 'pilot');
+  const syncErrorRows = parsed.rows
+    .filter((r) => r.isWorking && !r.isFrozenHist && !isBasicValidEmail(r.klvEmail || r.ctvEmail || r.verifiedWorkEmail || ''))
+    .map((r) => ({
+      rowNumber: r.sheetRowNumber || 1,
+      rowIndex: Math.max(0, (r.sheetRowNumber || 1) - 1),
+      staffId: r.staffId || '',
+      fullName: r.fullName || '',
+      email: '',
+      reasonCode: 'EMPTY_EMAIL',
+      reasons: ['EMPTY_EMAIL'],
+      reasonText: buildImportReasonText(['EMPTY_EMAIL'])
+    }));
+  const syncStatusPayload = {
+    status: 'synced',
+    dataEnv: isLiveTarget ? 'live' : 'pilot',
+    sourceWorkbookId: sheetId,
+    lastSyncAt: nowIso,
+    lastGoodSyncAt: nowIso,
+    lastStagedAt: nowIso,
+    zeroWipeTriggered: false,
+    zeroWipeReason: '',
+    totalSourceRows: parsed.rows.length,
+    validCount: Math.max(0, parsed.rows.length - syncErrorRows.length),
+    needsReconcileCount: syncErrorRows.length,
+    counts: {
+      total: parsed.rows.length,
+      valid: Math.max(0, parsed.rows.length - syncErrorRows.length),
+      keep_code: updatedProfiles,
+      issue_new: createdProfiles,
+      update_profile: updatedProfiles,
+      needs_reconcile: syncErrorRows.length
+    },
+    errorRows: syncErrorRows,
+    syncedBy: actor.email || 'phan_quyen_76_sync'
+  };
+  await fsPatchDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, syncStatusDocId, syncStatusPayload, Object.keys(syncStatusPayload), fetcher).catch(() => null);
 
   return jsonResponse({
     ok: true,
@@ -5157,11 +5218,10 @@ function buildDirectoryEntriesFromProfiles(profiles = [], dirMapByStaffId = new 
     const isDeparted = p.departed === true || p.readOnlyHistory === true || statusText.includes('da nghi') || statusText.includes('departed') || /^HIST:/i.test(String(p.stableKey || ''));
     const isWorking = !isPaused && !isDeparted && p.active !== false;
     const rawEmail = sanitizeOpsText(
-      p.verifiedWorkEmail || p.workEmail || p.companyEmail || prevDir?.email
-        || (String(p.klvEmail || p.email || '').toLowerCase().endsWith('@timestravel.vn') ? (p.klvEmail || p.email) : ''),
+      p.verifiedWorkEmail || p.workEmail || p.companyEmail || prevDir?.email || p.klvEmail || p.email || '',
       160
     ).toLowerCase();
-    const verifiedWorkEmail = isVerifiedBusinessContactEmail(rawEmail) ? rawEmail : '';
+    const verifiedWorkEmail = isBasicValidEmail(rawEmail) ? rawEmail : '';
     const phone = sanitizeOpsText(p.workPhone || p.phone || prevDir?.phone || '', 40);
     const zaloPhone = sanitizeOpsText(p.workZalo || p.zaloPhone || prevDir?.zaloPhone || phone, 40);
     const branchCode = resolveDefaultBranchForStaffId(sid, p.branchCode || p.branch || prevDir?.branchCode || '');
@@ -5180,6 +5240,7 @@ function buildDirectoryEntriesFromProfiles(profiles = [], dirMapByStaffId = new 
       phone,
       zaloPhone,
       loginEmail: sanitizeOpsText(p.klvEmail || p.email || '', 160).toLowerCase(),
+      workEmailVerified: Boolean(verifiedWorkEmail),
       verifiedWorkEmail,
       companyEmail: verifiedWorkEmail,
       email: verifiedWorkEmail,
@@ -5394,9 +5455,9 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
   const dataScope = normalizePhanQuyenDataScope(body?.dataScope || body?.orderScope || 'own');
   const workPhone = sanitizeOpsText(body?.workPhone || body?.phone || '', 40);
   const verifiedWorkEmailRaw = sanitizeOpsText(body?.verifiedWorkEmail || body?.workEmail || '', 160).toLowerCase();
-  const verifiedWorkEmail = isVerifiedBusinessContactEmail(verifiedWorkEmailRaw)
+  const verifiedWorkEmail = isBasicValidEmail(verifiedWorkEmailRaw)
     ? verifiedWorkEmailRaw
-    : (klvEmail.endsWith('@timestravel.vn') && isVerifiedBusinessContactEmail(klvEmail) ? klvEmail : '');
+    : (isBasicValidEmail(klvEmail) ? klvEmail : '');
 
   const [existingProfilesRaw, existingAdminsRaw, pubDirDoc, privDirDoc, existingFastMapDoc] = await Promise.all([
     fsDrainCollection(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 200, maxDocs: 400, maxPages: 2 }, fetcher).catch(() => []),

@@ -179,9 +179,10 @@ export const VERIFIED_WORK_GMAIL_EMAILS = new Set([
 export function isVerifiedBusinessContactEmail(email = '', { allowExplicitVerified = false } = {}) {
   const clean = String(email || '').trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) return false;
+  if (allowExplicitVerified) return true;
   if (clean.endsWith('@timestravel.vn')) return true;
   if (VERIFIED_WORK_GMAIL_EMAILS.has(clean)) return true;
-  return Boolean(allowExplicitVerified && !clean.endsWith('@gmail.com'));
+  return false;
 }
 
 export function normalizeDirectoryEmail(rawEmail, nameKey = '', opts = {}) {
