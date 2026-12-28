@@ -2123,8 +2123,24 @@ export async function mountOpsStaffView(container, ctx = {}) {
     for (const prof of sliced.items) {
       const emailsText = (Array.isArray(prof.linkedEmails) && prof.linkedEmails.length
         ? prof.linkedEmails
-        : [prof.email].filter(Boolean)).join(', ');
-      const roleLabel = ROLE_LABEL_MAP[String(prof.role || '').toLowerCase()] || prof.role || 'Sales';
+        : [prof.klvEmail || prof.email].filter(Boolean)).join(', ');
+      const roleLabel = String(prof.title || '').trim()
+        || ROLE_LABEL_MAP[String(prof.role || '').toLowerCase()]
+        || prof.role
+        || 'Sales';
+      const stLower = String(prof.status || '').trim().toLowerCase();
+      const empLower = String(prof.employmentStatus || '').trim().toLowerCase();
+      const isDepartedRow = prof.departed === true || prof.readOnlyHistory === true || stLower === 'departed' || stLower.includes('đã nghỉ') || empLower === 'departed';
+      const isPausedRow = !isDepartedRow && (prof.paused === true || stLower === 'inactive' || stLower.includes('tạm nghỉ') || empLower === 'paused');
+      const statusBadgeCls = isDepartedRow
+        ? 'is-locked'
+        : (isPausedRow ? 'is-dummy' : (prof.loginLocked ? 'is-locked' : 'is-active'));
+      const statusBadgeTextDesktop = isDepartedRow
+        ? 'Đã nghỉ việc'
+        : (isPausedRow ? 'Tạm nghỉ' : (prof.loginLocked ? 'Đã khóa đăng nhập' : 'Đang hoạt động'));
+      const statusBadgeTextMobile = isDepartedRow
+        ? 'Đã nghỉ'
+        : (isPausedRow ? 'Tạm nghỉ' : (prof.loginLocked ? 'Đã khóa' : 'Hoạt động'));
 
       // Table row
       const tr = doc.createElement('tr');
@@ -2175,8 +2191,8 @@ export async function mountOpsStaffView(container, ctx = {}) {
 
       const tdLock = doc.createElement('td');
       const lockBadge = doc.createElement('span');
-      lockBadge.className = `ops-staff-pill ${prof.loginLocked ? 'is-locked' : 'is-active'}`;
-      lockBadge.textContent = prof.loginLocked ? 'Đã khóa đăng nhập' : 'Đang hoạt động';
+      lockBadge.className = `ops-staff-pill ${statusBadgeCls}`;
+      lockBadge.textContent = statusBadgeTextDesktop;
       tdLock.appendChild(lockBadge);
       const isAwaitingR = prof.approvedR === false || prof.awaitingFounderApproval === true || prof.isPendingRole === true;
       if (isAwaitingR && String(prof.status || 'active').toLowerCase() !== 'departed') {
@@ -2237,8 +2253,8 @@ export async function mountOpsStaffView(container, ctx = {}) {
       mBr.textContent = prof.branchCode || '—';
       mLeft.append(mId, mBr);
       const mLock = doc.createElement('span');
-      mLock.className = `ops-staff-pill ${prof.loginLocked ? 'is-locked' : 'is-active'}`;
-      mLock.textContent = prof.loginLocked ? 'Đã khóa' : 'Hoạt động';
+      mLock.className = `ops-staff-pill ${statusBadgeCls}`;
+      mLock.textContent = statusBadgeTextMobile;
       mHead.append(mLeft, mLock);
 
       const mName = doc.createElement('div');

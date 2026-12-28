@@ -2659,13 +2659,21 @@ async function loadEnvStaffDocs(env, saToken, dataEnv, fetcher) {
     .catch(() => []);
   const out = [];
   for (const d of docs) {
-    const rec = { ...(d.data || {}), staffId: String(d.data?.staffId || d.id || '').trim().toUpperCase() };
+    const raw = d.data || {};
+    if (raw.isDeleted === true || raw.status === 'archived_orphan') continue;
+    const rec = { ...raw, staffId: String(raw.staffId || d.id || '').trim().toUpperCase() };
     const recEnv = rec.dataEnv === 'live' ? 'live' : 'pilot';
     if (recEnv !== dataEnv) continue;
     if (!rec.staffId) continue;
     out.push(rec);
   }
+  const hasSheetOrder = out.some((x) => Number.isFinite(Number(x.sheetOrder)) && Number(x.sheetOrder) > 0);
   out.sort((a, b) => {
+    if (hasSheetOrder) {
+      const oa = Number.isFinite(Number(a.sheetOrder)) && Number(a.sheetOrder) > 0 ? Number(a.sheetOrder) : 999999;
+      const ob = Number.isFinite(Number(b.sheetOrder)) && Number(b.sheetOrder) > 0 ? Number(b.sheetOrder) : 999999;
+      if (oa !== ob) return oa - ob;
+    }
     const na = parseStaffIdNum(a.staffId);
     const nb = parseStaffIdNum(b.staffId);
     if (na !== nb) return na - nb;
@@ -4996,7 +5004,7 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
   for (const row of existingProfiles) {
     const d = row?.data || {};
     const sid = extractCanonicalStaffIdStrict(d.staffId || row.id || '');
-    if (sid && !/^HIST:/i.test(String(row.id || d.stableKey || '')) && d.readOnlyHistory !== true) {
+    if (sid && !profileByStaffId.has(sid)) {
       profileByStaffId.set(sid, { id: row.id, data: d });
     }
   }
@@ -5008,20 +5016,72 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
   }
 
   const nowIso = new Date().toISOString();
+  const targetDataEnv = isLiveTarget ? 'live' : 'pilot';
   let createdProfiles = 0;
   let updatedProfiles = 0;
+  let archivedOrphanProfiles = 0;
   let syncedAdmins = 0;
   let revokedOldEmails = 0;
   let skippedMissingEmail = 0;
   let skippedFrozenHist = 0;
   const conflictWarnings = [];
+  const syncedProfileDocIds = new Set();
+  const syncedStaffIds = new Set();
+  let pqRowOrderSeq = 0;
 
   for (const r of parsed.rows) {
+    pqRowOrderSeq += 1;
     if (r.groupChildConflicts?.length) {
       conflictWarnings.push({ staffId: r.staffId, fullName: r.fullName, conflicts: r.groupChildConflicts });
     }
-    if (r.isFrozenHist || /^HIST:/i.test(String(r.stableKey || ''))) {
+    const sid = extractCanonicalStaffIdStrict(r.staffId || '');
+    if (sid) syncedStaffIds.add(sid);
+
+    if (r.isFrozenHist || r.isDeparted || /^HIST:/i.test(String(r.stableKey || ''))) {
       skippedFrozenHist += 1;
+      // v6.11.34: Also update ops_staff_profiles for ĐÃ NGHỈ staff so they NEVER stay stuck as "Hoạt động"!
+      if (sid) {
+        const prevHistProf = profileByStaffId.get(sid);
+        const histDocId = prevHistProf?.id || sid;
+        syncedProfileDocIds.add(histDocId);
+        const histProfile = {
+          ...(prevHistProf?.data || {}),
+          staffId: sid,
+          stableKey: r.stableKey || sid,
+          fullName: r.fullName,
+          name: r.fullName,
+          department: r.department,
+          title: r.title,
+          role: r.title || prevHistProf?.data?.role || 'Sales',
+          branch: r.branchLabel || r.branch,
+          office: r.branchLabel || r.branch,
+          branchCode: r.branchCode,
+          status: 'departed',
+          statusLabel: 'Đã nghỉ',
+          employmentStatus: 'departed',
+          active: false,
+          paused: false,
+          departed: true,
+          loginLocked: true,
+          readOnlyHistory: true,
+          isDeleted: false,
+          sheetOrder: pqRowOrderSeq,
+          dataEnv: targetDataEnv,
+          email: r.klvEmail || prevHistProf?.data?.email || '',
+          klvEmail: r.klvEmail || '',
+          linkedEmails: r.klvEmail ? [r.klvEmail] : [],
+          layoutRole: r.layoutRole || '',
+          orderScope: r.orderScope || '',
+          dataScope: 'none',
+          rbacSource: 'phan_quyen_75col_a_bw',
+          syncedFromSheetAt: nowIso,
+          updatedAt: nowIso,
+          ...(!prevHistProf ? { createdAt: nowIso } : {})
+        };
+        await fsPatchDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, histDocId, histProfile, Object.keys(histProfile), fetcher);
+        if (prevHistProf) updatedProfiles += 1;
+        else createdProfiles += 1;
+      }
       if (r.klvEmail && !isAutoRevokeProtectedEmail(r.klvEmail)) {
         const oldAdm = adminByEmail.get(r.klvEmail)?.data || null;
         const lockedDoc = buildPortalAdminRecordFromPhanQuyen75Row(r, oldAdm, nowIso);
@@ -5031,10 +5091,14 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
       continue;
     }
 
-    const sid = extractCanonicalStaffIdStrict(r.staffId || '');
     if (!sid) continue;
     const prevProf = profileByStaffId.get(sid);
     const prevKlvEmail = String(prevProf?.data?.klvEmail || prevProf?.data?.email || '').trim().toLowerCase();
+    const canonicalStatus = r.isPaused ? 'inactive' : 'active';
+    const canonicalStatusLabel = r.isPaused ? 'Tạm nghỉ' : 'Đang làm';
+    const canonicalLinkedEmails = Array.from(new Set([r.klvEmail, r.ctvEmail, r.verifiedWorkEmail].filter(Boolean)));
+    const targetProfileDocId = prevProf?.id || sid;
+    syncedProfileDocIds.add(targetProfileDocId);
 
     const nextProfile = {
       ...(prevProf?.data || {}),
@@ -5044,18 +5108,28 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
       name: r.fullName,
       department: r.department,
       title: r.title,
+      role: r.title || prevProf?.data?.role || 'Sales',
       branch: r.branchLabel || r.branch,
       office: r.branchLabel || r.branch,
       branchCode: r.branchCode,
-      status: r.status,
+      status: canonicalStatus,
+      statusLabel: canonicalStatusLabel,
       employmentStatus: r.employmentStatus,
       active: r.isWorking,
       paused: r.isPaused,
-      departed: r.isDeparted,
+      departed: false,
+      loginLocked: Boolean(!r.loginAllowed || r.isPaused),
+      readOnlyHistory: false,
+      isDeleted: false,
+      sheetOrder: pqRowOrderSeq,
+      dataEnv: targetDataEnv,
       email: r.klvEmail || '',
       klvEmail: r.klvEmail || '',
       ctvEmail: r.ctvEmail || '',
       workEmail: r.verifiedWorkEmail || '',
+      verifiedWorkEmail: r.verifiedWorkEmail || '',
+      linkedEmails: canonicalLinkedEmails,
+      referralCode: r.referralCode || prevProf?.data?.referralCode || '',
       layoutRole: r.layoutRole || '',
       orderScope: r.orderScope || '',
       dataScope: r.dataScope || 'own',
@@ -5063,9 +5137,8 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
       rbacSource: 'phan_quyen_75col_a_bw',
       syncedFromSheetAt: nowIso,
       updatedAt: nowIso,
-      ...(!prevProf ? { createdAt: nowIso, dataEnv: isLiveTarget ? 'live' : 'pilot' } : {})
+      ...(!prevProf ? { createdAt: nowIso } : {})
     };
-    const targetProfileDocId = prevProf?.id || sid;
     await fsPatchDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, targetProfileDocId, nextProfile, Object.keys(nextProfile), fetcher);
     if (prevProf) updatedProfiles += 1;
     else createdProfiles += 1;
@@ -5098,6 +5171,23 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
     const nextAdminDoc = buildPortalAdminRecordFromPhanQuyen75Row(r, existingAdm, nowIso);
     await fsPatchDoc(env, saToken, 'portal_admins', r.klvEmail, nextAdminDoc, Object.keys(nextAdminDoc), fetcher);
     syncedAdmins += 1;
+  }
+
+  // Archive any stale/duplicate/wrong-code ops_staff_profiles docs on targetDataEnv NOT present in PHÂN QUYỀN
+  for (const row of existingProfiles) {
+    const d = row?.data || {};
+    if (d.isDeleted === true) continue;
+    const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetDataEnv) continue;
+    const rowSid = extractCanonicalStaffIdStrict(d.staffId || row.id || '');
+    if (syncedProfileDocIds.has(row.id) || (rowSid && syncedStaffIds.has(rowSid) && row.id === rowSid)) continue;
+    await fsPatchDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, row.id, {
+      isDeleted: true,
+      active: false,
+      status: 'archived_orphan',
+      updatedAt: nowIso
+    }, ['isDeleted', 'active', 'status', 'updatedAt'], fetcher).catch(() => null);
+    archivedOrphanProfiles += 1;
   }
 
   // Refresh public directory & compact identity fast_map (includes newly added employees!)
@@ -5179,6 +5269,7 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
     semanticStoppedAtRow: parsed.semanticStoppedAtRow,
     createdProfiles,
     updatedProfiles,
+    archivedOrphanProfiles,
     syncedAdmins,
     revokedOldEmails,
     skippedMissingEmail,

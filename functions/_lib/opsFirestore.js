@@ -911,7 +911,13 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       || p75.canManageCommitCatalog === true
     );
     const isOp75 = Boolean(p75.canApproveCtvAssignSales === true || p75.canReceiveCtvRequestsCskh === true);
-    const isMgr75 = Boolean(isSuperAdmin75 || scope75 === 'all' || scope75 === 'branch');
+    const isCeo75 = !isSuperAdmin75 && Boolean(
+      isCeo
+      || staffIdUpper === CEO_STAFF_ID
+      || email === CEO_EMAIL
+      || String(rec.title || '').trim().toLowerCase() === 'ceo'
+    );
+    const isMgr75 = Boolean(isSuperAdmin75 || (!isCeo75 && (scope75 === 'all' || scope75 === 'branch')));
     const isAcc75 = Boolean(isGen75 || isTax75 || isPay75);
     const accSub75 = isTax75 ? 'accountant_tax' : (isPay75 ? 'accountant_payment' : (isGen75 ? 'accountant_general' : ''));
 
@@ -927,6 +933,10 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       accountingSubrole: accSub75,
       isSuperAdmin: isSuperAdmin75,
       isFounderViewer: isFounderRoot75,
+      isCeo: isCeo75,
+      orderListMode: isSuperAdmin75
+        ? 'founder'
+        : (isCeo75 ? 'sales' : (isGen75 ? 'accountant_general' : (isPay75 ? 'accountant_payment' : (isTax75 ? 'accountant_tax' : 'sales')))),
       // Strictly re-derive ALL legacy role/capability flags from 75/76-col checkboxes (ZERO stale role override!)
       isGeneralAccountant: isGen75,
       isTaxAccountant: isTax75,
@@ -950,15 +960,18 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       canApproveCommission: p75.canApproveCommission === true,
       canExportReports: p75.canExportReports === true,
       canViewPersonalReports: p75.canViewPersonalReports === true,
-      canViewFinancialColumns: Boolean(!isTax75 && !isPay75 && (isSuperAdmin75 || isGen75 || scope75 === 'all' || scope75 === 'branch')),
+      canViewFinancialColumns: Boolean(!isCeo75 && !isTax75 && !isPay75 && (isSuperAdmin75 || isGen75 || scope75 === 'all' || scope75 === 'branch')),
       // Thẻ 31 M01 [1.3]: canSeeActualPaid ONLY for Founder / KTTH / KTTT with disburse rights (AO/BL/BT); NEVER Sales Manager or CEO!
       canSeeActualPaid: Boolean(
-        isSuperAdmin75
-        || isGen75
-        || isPay75
-        || p75.canCreatePaymentVoucher === true
-        || p75.canManagePaymentUnc === true
-        || p75.canApproveDisbursement === true
+        !isCeo75
+        && (
+          isSuperAdmin75
+          || isGen75
+          || isPay75
+          || p75.canCreatePaymentVoucher === true
+          || p75.canManagePaymentUnc === true
+          || p75.canApproveDisbursement === true
+        )
       ),
       canViewProfitAndCommission: Boolean(!isTax75 && !isPay75 && (isSuperAdmin75 || isGen75 || p75.canApproveCommission === true || p75.canCreateEditOrder === true || p75.canViewPersonalReports === true)),
       canViewNetCost: Boolean(!isTax75 && (isSuperAdmin75 || isGen75 || p75.canCreateEditOrder === true || p75.canEditPriceMapping === true || p75.canManagePaymentUnc === true)),
