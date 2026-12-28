@@ -3993,11 +3993,27 @@ async function handleMigrateCodesV684(env, saToken, actor, body, fetcher, corsHe
 
   const dryRun = body?.dryRun === true;
   if (!dryRun) {
-    const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
-    const activeEnv = String(body?.dataEnv || sysCfg?.activeDataEnv || 'pilot').trim().toLowerCase();
+    let sysDoc = null;
+    try {
+      sysDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher);
+    } catch (_) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'CONFIG_UNAVAILABLE_FAIL_CLOSED',
+          message: 'Không thể đọc cấu hình hệ thống (ops_system_config/default) — chặn cứng migration đổi mã NCC (Fail-Closed).'
+        },
+        503,
+        corsHeaders
+      );
+    }
+    const sysCfg = sysDoc?.data || {};
+    const serverEnv = String(sysCfg?.activeDataEnv || env?.OPS_ACTIVE_DATA_ENV || '').trim().toLowerCase();
+    const reqEnv = String(body?.dataEnv || '').trim().toLowerCase();
+    const isLiveEnv = serverEnv === 'live' || reqEnv === 'live';
     const approved = sysCfg?.founderApprovedCodeMigration === true
       || String(env?.ALLOW_LIVE_SUPPLIER_CODE_MIGRATION || '').trim() === '1';
-    if (activeEnv === 'live' && !approved) {
+    if (isLiveEnv && !approved) {
       return jsonResponse(
         {
           ok: false,
@@ -7755,7 +7771,13 @@ async function handleSync4TabSheet(env, saToken, actor, body, fetcher, corsHeade
     assertNotForbiddenTemplateSheet(requestedSheetId, env);
   }
 
-  const sysDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+  let sysDoc = null;
+  let sysConfigReadFailed = false;
+  try {
+    sysDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher);
+  } catch (_) {
+    sysConfigReadFailed = true;
+  }
   const sysCfg = sysDoc?.data || {};
   const configuredSheetId = resolveSupplierMasterSheetId(env, sysCfg);
 
@@ -7792,10 +7814,24 @@ async function handleSync4TabSheet(env, saToken, actor, body, fetcher, corsHeade
   const dryRun = forceDryRun ? true : body?.dryRun === true;
 
   // T30-M04 Founder Safety Gate: Hard-lock Live Sheet write unless Founder explicitly approved in config or env
-  const activeDataEnv = String(body?.dataEnv || sysCfg?.activeDataEnv || 'pilot').trim().toLowerCase();
+  // NEVER allow body.dataEnv='pilot' to downgrade server activeDataEnv='live', and Fail-Closed on config read error.
+  if (!dryRun && sysConfigReadFailed) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'CONFIG_UNAVAILABLE_FAIL_CLOSED',
+        message: 'Không thể đọc cấu hình hệ thống (ops_system_config/default) — chặn cứng ghi đồng bộ Google Sheet (Fail-Closed).'
+      },
+      503,
+      corsHeaders
+    );
+  }
+  const serverEnv = String(sysCfg?.activeDataEnv || env?.OPS_ACTIVE_DATA_ENV || '').trim().toLowerCase();
+  const reqEnv = String(body?.dataEnv || '').trim().toLowerCase();
+  const isLiveEnv = serverEnv === 'live' || reqEnv === 'live';
   const isLiveSheetWriteApproved = sysCfg?.founderApprovedLiveSheetWrite === true
     || String(env?.ALLOW_LIVE_SUPPLIER_SHEET_WRITE || '').trim() === '1';
-  if (!dryRun && activeDataEnv === 'live' && !isLiveSheetWriteApproved) {
+  if (!dryRun && isLiveEnv && !isLiveSheetWriteApproved) {
     return jsonResponse(
       {
         ok: false,
@@ -8306,9 +8342,28 @@ async function handleAssignShortCodesV6826(env, saToken, actor, body, fetcher, c
     );
   }
   const dryRun = body?.dryRun !== false;
-  const sysDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+  let sysDoc = null;
+  let sysConfigReadFailed = false;
+  try {
+    sysDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher);
+  } catch (_) {
+    sysConfigReadFailed = true;
+  }
+  if (!dryRun && sysConfigReadFailed) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'CONFIG_UNAVAILABLE_FAIL_CLOSED',
+        message: 'Không thể đọc cấu hình hệ thống (ops_system_config/default) — chặn cứng migration đổi mã NCC (Fail-Closed).'
+      },
+      503,
+      corsHeaders
+    );
+  }
   const sysCfg = sysDoc?.data || {};
-  const activeDataEnv = String(body?.dataEnv || sysCfg?.activeDataEnv || 'pilot').trim().toLowerCase();
+  const serverEnv = String(sysCfg?.activeDataEnv || env?.OPS_ACTIVE_DATA_ENV || '').trim().toLowerCase();
+  const reqEnv = String(body?.dataEnv || '').trim().toLowerCase();
+  const isLiveEnv = serverEnv === 'live' || reqEnv === 'live';
   const isCodeMigrationApproved = sysCfg?.founderApprovedCodeMigration === true
     || String(env?.ALLOW_LIVE_SUPPLIER_CODE_MIGRATION || '').trim() === '1';
 
@@ -8323,12 +8378,13 @@ async function handleAssignShortCodesV6826(env, saToken, actor, body, fetcher, c
 
   const isLiveMigrationGated = Boolean(
     !dryRun
-    && activeDataEnv === 'live'
+    && isLiveEnv
     && !isCodeMigrationApproved
     && (
-      sysCfg?.founderApprovedCodeMigration === false
+      serverEnv === 'live'
+      || sysCfg?.founderApprovedCodeMigration === false
       || String(env?.ALLOW_LIVE_SUPPLIER_CODE_MIGRATION || '').trim() === '0'
-      || body?.dataEnv === 'live'
+      || reqEnv === 'live'
       || body?.codeFormat === 't30'
       || Boolean(env?.SUPPLIER_MASTER_SHEET_ID || env?.CTV_VAULT_KEY || env?.ALLOWED_ORIGINS || env?.CF_PAGES)
       || Boolean(sysCfg?.liveAccountingStartDate || sysCfg?.gmailSendMode === 'live')

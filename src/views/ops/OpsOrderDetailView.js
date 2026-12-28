@@ -4873,6 +4873,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       qrBtn.addEventListener('click', () => {
         const curCalc = computeOrderLive(order, items);
         const curRem = curCalc.isPendingPrice ? 0 : computeOrderRemainingReceivable(order, curCalc.totalReceivable);
+        if (!curCalc.isPendingPrice && curRem <= 0) {
+          ctx.onToast?.('Đơn hàng đã thu đủ tiền.', 'info');
+          return;
+        }
         const curQrOrder = {
           ...order,
           pricingStatus: order.pricingStatus || (curCalc.isPendingPrice ? 'PENDING_PRICE' : ''),

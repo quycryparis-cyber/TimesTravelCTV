@@ -1110,3 +1110,68 @@ test('v6.11.18 [7/7] OpsSuppliersView UI: removes 200-row cap (335 rows + CSV 10
     assert.equal(CDN_RE.test(src), false, `Zero-CDN violated in ${rel}`);
   }
 }));
+
+test('v6.11.18 [8/8] Verifier Security Gate: body.dataEnv="pilot" CANNOT downgrade server activeDataEnv="live" and config read error Fails-Closed (503)', async () => {
+  const edgeAuth = await importEsm('functions', '_lib', 'edgeAuth.js');
+  const supMod = await importEsm('functions', 'api', 'ops-suppliers.js');
+  edgeAuth.clearEdgeAuthCachesForTest();
+
+  const plat = makeMockPlatform(edgeAuth, SHARED_RSA.pubJwk);
+  const env = makeEnv();
+  plat.setDoc('portal_admins/founder@timestravel.vn', {
+    email: 'founder@timestravel.vn',
+    name: 'Founder',
+    staffRole: 'super_admin',
+    active: true
+  });
+  plat.setDoc('ops_system_config/default', { activeDataEnv: 'live' });
+  plat.setDoc('ops_suppliers/NCC-000100', { supplierCode: 'NCC-000100', facilityId: 'fac_100', name: 'Legacy Hotel', serviceType: 'hotel', active: true });
+  const jwt = await mintJwt(edgeAuth, { uid: 'u-f', email: 'founder@timestravel.vn', role: 'superadmin' });
+
+  // 1) Downgrade attack: sending dataEnv:'pilot' when server activeDataEnv==='live' MUST STILL return 403!
+  const resSync = await supMod.onRequestPost({
+    request: makeReq(jwt, {
+      action: 'sync_4tab_sheet',
+      dryRun: false,
+      dataEnv: 'pilot',
+      sheetRowsByTab: { email_ncc: { values: [['', ''], ['', ''], ['Mã NCC', 'Tên cơ sở', '', '', '', '', '', '', 'ID cơ sở CTV'], ['NCC-000100', 'Legacy Hotel', '', '', '', '', '', '', 'fac_100']] } }
+    }),
+    env,
+    fetcher: plat.fetcher
+  });
+  assert.equal(resSync.status, 403);
+  assert.equal((await resSync.json()).error, 'LIVE_SHEET_WRITE_LOCKED');
+
+  const resAssign = await supMod.onRequestPost({
+    request: makeReq(jwt, { action: 'assign_short_codes_v6826', dryRun: false, dataEnv: 'pilot' }),
+    env,
+    fetcher: plat.fetcher
+  });
+  assert.equal(resAssign.status, 403);
+  assert.equal((await resAssign.json()).error, 'MIGRATION_LOCKED_PENDING_FOUNDER_APPROVAL');
+
+  const resMigrate = await supMod.onRequestPost({
+    request: makeReq(jwt, { action: 'migrate_codes_v684', dryRun: false, dataEnv: 'pilot' }),
+    env,
+    fetcher: plat.fetcher
+  });
+  assert.equal(resMigrate.status, 403);
+  assert.equal((await resMigrate.json()).error, 'MIGRATION_LOCKED_PENDING_FOUNDER_APPROVAL');
+
+  // 2) Fail-Closed: HTTP 500 reading ops_system_config/default on !dryRun MUST return 503 CONFIG_UNAVAILABLE_FAIL_CLOSED
+  const failCfgFetcher = async (url, init) => {
+    if (String(url).includes('/documents/ops_system_config/default')) {
+      return new Response(JSON.stringify({ error: { message: 'Injected 500' } }), { status: 500 });
+    }
+    return plat.fetcher(url, init);
+  };
+  for (const act of ['sync_4tab_sheet', 'assign_short_codes_v6826', 'migrate_codes_v684']) {
+    const r = await supMod.onRequestPost({
+      request: makeReq(jwt, { action: act, dryRun: false, dataEnv: 'pilot' }),
+      env,
+      fetcher: failCfgFetcher
+    });
+    assert.equal(r.status, 503, `${act} must Fail-Closed 503 on system_config error`);
+    assert.equal((await r.json()).error, 'CONFIG_UNAVAILABLE_FAIL_CLOSED');
+  }
+});
