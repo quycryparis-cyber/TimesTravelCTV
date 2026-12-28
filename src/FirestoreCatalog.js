@@ -2834,33 +2834,122 @@ export function youtubeEmbedUrl(raw) {
 }
 
 /**
- * The 19 (#18 P1): Precompute compact effectiveRateWindows for hotel index items
- * so Catalog, Recommended Products, and Detail share one date-aware price source (O(N), 0 extra subrequests).
+ * The 19 (#18 P1) + Quy chuẩn Mẫu 04 #4 (28/12/2026):
+ * Precompute compact effectiveRateWindows for hotel index items so Catalog, Recommended Products,
+ * and Detail share one date-aware, FIT-domestic-first price source (O(N), 0 extra subrequests).
+ * Distinguishes standard FIT domestic/All-Markets rates from conditional rates (GIT / Early Bird / Inbound)
+ * and skips stopped/discontinued programs.
  */
 export function buildCompactEffectiveRateWindows(hotelDetail = {}) {
-  const programs = Array.isArray(hotelDetail?.ratePrograms) ? hotelDetail.ratePrograms : [];
+  const foldUpper = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'D').toUpperCase().trim();
+  const normIso = (v) => {
+    const s = String(v || '').trim().slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+  };
+  const extractLeadDays = (text, rawLead = 0) => {
+    const nRaw = Number(rawLead || 0);
+    if (Number.isFinite(nRaw) && nRaw > 0) return Math.round(nRaw);
+    const f = foldUpper(text).replace(/≥/g, '>=');
+    const m = /(?:DAT\s*(?:SOM\s*)?TRUOC|EARLY\s*BIRD(?:\s*TRUOC)?|TRUOC)(?:\s*(?:IT\s*NHAT|TOI\s*THIEU|TU|>=))?\s*(\d{1,3})\s*(?:[-–—]\s*\d{1,3}\s*)?(?:NGAY|DAYS?)\b/.exec(f);
+    if (m) return Number(m[1]);
+    if (/\b(?:EARLY\s*BIRD|DAT\s*SOM)\b/.test(f)) return 1;
+    return 0;
+  };
+  const detectIsGit = (text, segRaw = '', minRoomsRaw = 0) => {
+    if (foldUpper(segRaw) === 'GIT') return true;
+    const mr = Number(minRoomsRaw || 0);
+    if (Number.isFinite(mr) && mr >= 5) return true;
+    const f = foldUpper(text);
+    if (/\b(?:GIT|KHACH\s*DOAN|DOAN\s*KHACH|GROUP\s*RATE)\b/.test(f)) return true;
+    const mRoom = /(?:TU\s*)?(\d{1,2})\s*(?:[-–—]|DEN|TO)\s*\d{1,2}\s*(?:PHONG|ROOMS?)\b/.exec(f);
+    return Boolean(mRoom && Number(mRoom[1]) >= 5);
+  };
+  const detectMarketTag = (text, rawMarket = '') => {
+    const f = foldUpper(`${rawMarket || ''} ${text || ''}`);
+    if (/\b(?:ALL\s*MARKETS?|TAT\s*CA\s*THI\s*TRUONG|NOI\s*DIA\s*(?:&|VA)\s*(?:QUOC\s*TE|INBOUND))\b/.test(f)) return 'all';
+    if (/\b(?:INBOUND|QUOC\s*TE|NUOC\s*NGOAI|KOREA|CHINA|TAIWAN|JAPAN|INDIA|HAN\s*QUOC|TRUNG\s*QUOC|CAC\s*THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?)\b/.test(f)
+      && !/\b(?:NOI\s*DIA|VIET\s*NAM|DOMESTIC)\b/.test(f)) {
+      return 'inbound';
+    }
+    return rawMarket ? String(rawMarket).trim() : '';
+  };
+
+  const sourcePrograms = Array.isArray(hotelDetail?.ratePrograms) && hotelDetail.ratePrograms.length
+    ? hotelDetail.ratePrograms
+    : (Array.isArray(hotelDetail?.programs) ? hotelDetail.programs : []);
   const out = [];
-  for (const prog of programs) {
+
+  for (const prog of sourcePrograms) {
     if (!prog || typeof prog !== 'object') continue;
-    const rows = Array.isArray(prog.rows) ? prog.rows : [];
-    let minPrice = Infinity;
-    for (const row of rows) {
+    const st = foldUpper(prog.status);
+    const pTitle = String(prog.title ?? prog.label ?? '').trim();
+    if (prog.expired === true || prog.stopSale === true || prog.stop_sale === true || st === 'STOP_SALE' || st === 'PAUSED_ERROR') continue;
+    if (/\b(?:DUNG\s*BAN|NGUNG\s*BAN|KHONG\s*CON\s*BAN|STOP\s*SALE|STOP\s*SELL)\b/.test(foldUpper(pTitle))) continue;
+    if (prog.kind === 'addon_service') continue;
+
+    const allRows = Array.isArray(prog.rows)
+      ? prog.rows
+      : (Array.isArray(prog.prices) ? prog.prices.flatMap((tbl) => (Array.isArray(tbl?.rows) ? tbl.rows : [])) : []);
+
+    let stdMin = Infinity;
+    let condMin = Infinity;
+    let condMeta = null;
+
+    for (const row of allRows) {
       const rates = Array.isArray(row?.rates) ? row.rates : [];
       for (const r of rates) {
+        if (!r || r.stopSale === true || r.cellStatus === 'STOP_SELL' || r.isSupplement === true) continue;
         const amt = Number(r?.amount);
-        if (Number.isFinite(amt) && amt >= 150000 && amt < minPrice) minPrice = amt;
+        if (!Number.isFinite(amt) || amt < 150000) continue;
+        const ctxText = `${pTitle} ${r.colLabel || ''} ${row?.room || ''}`;
+        const lead = extractLeadDays(ctxText, r.minLeadDays ?? prog.minLeadDays ?? 0);
+        const isGit = detectIsGit(ctxText, r.segment ?? prog.segment ?? '', r.minRooms ?? prog.minRooms ?? 0);
+        const mTag = detectMarketTag(ctxText, r.market ?? prog.market ?? prog.marketTag ?? '');
+        const isInboundOnly = mTag === 'inbound';
+        const isCond = isGit || lead > 0 || isInboundOnly;
+        if (!isCond) {
+          if (amt < stdMin) stdMin = amt;
+        } else if (amt < condMin) {
+          condMin = amt;
+          const parts = [];
+          if (lead > 0) parts.push(`Đặt trước ≥${lead} ngày`);
+          if (isGit) parts.push('Khách đoàn GIT');
+          if (isInboundOnly) parts.push('Thị trường Inbound');
+          condMeta = { seg: isGit ? 'GIT' : 'FIT', lead, m: mTag, cond: parts.join(' · ') };
+        }
       }
     }
-    if (!Number.isFinite(minPrice) || minPrice === Infinity) continue;
-    const stayFrom = String(prog.stayFrom || prog.validFrom || '').slice(0, 10);
-    const stayTo = String(prog.stayTo || prog.validTo || '').slice(0, 10);
-    const bookTo = String(prog.bookTo || prog.bookingTo || '').slice(0, 10);
-    out.push({
-      f: /^\d{4}-\d{2}-\d{2}$/.test(stayFrom) ? stayFrom : '',
-      t: /^\d{4}-\d{2}-\d{2}$/.test(stayTo) ? stayTo : '',
-      b: /^\d{4}-\d{2}-\d{2}$/.test(bookTo) ? bookTo : '',
-      p: Math.round(minPrice)
-    });
+
+    const stayFrom = normIso(prog.stayFrom ?? prog.validFrom);
+    const stayTo = normIso(prog.stayTo ?? prog.validTo);
+    const bookTo = normIso(prog.bookTo ?? prog.bookingTo ?? prog.book_end);
+    const kind = String(prog.kind || 'contract').trim() || 'contract';
+    const progMkt = detectMarketTag(pTitle, prog.market ?? prog.marketTag ?? '');
+
+    if (Number.isFinite(stdMin) && stdMin !== Infinity) {
+      out.push({
+        f: stayFrom,
+        t: stayTo,
+        b: bookTo,
+        p: Math.round(stdMin),
+        k: kind,
+        ...(progMkt ? { m: progMkt } : {}),
+        seg: 'FIT',
+        lead: 0
+      });
+    } else if (Number.isFinite(condMin) && condMin !== Infinity && condMeta) {
+      out.push({
+        f: stayFrom,
+        t: stayTo,
+        b: bookTo,
+        p: Math.round(condMin),
+        k: kind,
+        ...(condMeta.m ? { m: condMeta.m } : {}),
+        seg: condMeta.seg,
+        lead: condMeta.lead,
+        ...(condMeta.cond ? { cond: condMeta.cond } : {})
+      });
+    }
     if (out.length >= 12) break;
   }
   return out;

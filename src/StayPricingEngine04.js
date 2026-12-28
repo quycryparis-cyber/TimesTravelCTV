@@ -307,37 +307,65 @@ export function normalizeSegment(segmentRaw, fallback = 'FIT') {
   return f;
 }
 
+const PER_BEDROOM_UNIT_SET = new Set([
+  'BEDROOM_NIGHT',
+  'PHONG NGU/DEM',
+  'PN/DEM',
+  'VND/PHONG NGU/DEM',
+  'VND/PN/DEM',
+  'VND/BEDROOM/NIGHT',
+  'BEDROOM/NIGHT',
+  'BR/NIGHT'
+]);
+
+function extractBedroomCountFromName(roomName) {
+  const s = foldUpper(roomName);
+  if (!s) return null;
+  const mNum = s.match(/\b([1-9])\s*(?:PN|BR|BEDROOM|BEDROOMS|PHONG\s*NGU)\b/);
+  if (mNum) return Number(mNum[1]);
+  const words = [['ONE', 1], ['TWO', 2], ['THREE', 3], ['FOUR', 4], ['FIVE', 5], ['SIX', 6], ['MOT', 1], ['HAI', 2], ['BA', 3], ['BON', 4], ['NAM', 5]];
+  for (const [w, n] of words) {
+    if (new RegExp(`\\b${w}[ -]*(?:BEDROOM|BEDROOMS|PN|BR|PHONG\\s*NGU)\\b`).test(s)) return n;
+  }
+  return null;
+}
+
 /**
  * Normalizes a charge unit to MODEL04_CHARGE_UNITS.
  * Strictly rejects ambiguous units such as standalone "đêm", "lần", "tour", "ngày", "UNKNOWN", or empty.
  */
 export function normalizeChargeUnit(unitRaw) {
   if (unitRaw === null || unitRaw === undefined) {
-    return { ok: false, unit: null, ambiguous: true, reason: 'Thiếu đơn vị tính (charge_unit)' };
+    return { ok: false, unit: null, ambiguous: true, perBedroom: false, reason: 'Thiếu đơn vị tính (charge_unit)' };
   }
   const raw = String(unitRaw).trim();
-  const folded = foldUpper(raw).replace(/\s*\/\s*/g, '/');
+  const folded = foldUpper(raw).replace(/\s*\/\s*/g, '/').replace(/\s+/g, ' ');
   if (!folded || AMBIGUOUS_UNITS_SET.has(folded)) {
     return {
       ok: false,
       unit: null,
       ambiguous: true,
+      perBedroom: false,
       reason: raw
         ? `Đơn vị mơ hồ "${raw}" không rõ đối tượng tính (cấm dùng đơn vị đơn độc kiểu đêm/lần/tour)`
         : 'Thiếu đơn vị tính (charge_unit)'
     };
   }
+  if (PER_BEDROOM_UNIT_SET.has(folded)) {
+    return { ok: true, unit: MODEL04_CHARGE_UNITS.ROOM_NIGHT, ambiguous: false, perBedroom: true, reason: '' };
+  }
   if (VALID_CHARGE_UNIT_SET.has(folded)) {
-    return { ok: true, unit: folded, ambiguous: false, reason: '' };
+    return { ok: true, unit: folded, ambiguous: false, perBedroom: false, reason: '' };
   }
   const mapped = NATURAL_UNIT_TO_ENUM[folded] || NATURAL_UNIT_TO_ENUM[folded.replace(/\s+/g, ' ')];
   if (mapped) {
-    return { ok: true, unit: mapped, ambiguous: false, reason: '' };
+    return { ok: true, unit: mapped, ambiguous: false, perBedroom: false, reason: '' };
   }
   return {
     ok: false,
     unit: null,
     ambiguous: true,
+    perBedroom: false,
     reason: `Đơn vị "${raw}" không thuộc danh mục chuẩn Mẫu 04`
   };
 }
@@ -1225,9 +1253,54 @@ export function extractModel04Rooms(input) {
   return Array.from(seen.values());
 }
 
+function extractRecordLeadDays(rec, prog = null) {
+  const rawLead = rec?.min_lead_days ?? rec?.minLeadDays ?? prog?.min_lead_days ?? prog?.minLeadDays ?? null;
+  if (rawLead !== null && rawLead !== undefined && Number.isFinite(Number(rawLead)) && Number(rawLead) > 0) {
+    return Math.round(Number(rawLead));
+  }
+  const text = foldUpper([rec?.display_name, rec?.displayName, rec?.rate_label, rec?.colLabel, prog?.title, prog?.label].filter(Boolean).join(' ')).replace(/≥/g, '>=');
+  const m1 = /(?:DAT\s*(?:SOM\s*)?TRUOC|EARLY\s*BIRD(?:\s*TRUOC)?|TRUOC)(?:\s*(?:IT\s*NHAT|TOI\s*THIEU|TU|>=))?\s*(\d{1,3})\s*(?:[-–—]\s*\d{1,3}\s*)?(?:NGAY|DAYS?)\b/.exec(text);
+  if (m1) return Number(m1[1]);
+  if (rec?.early_bird === true || rec?.earlyBird === true || /\b(?:EARLY\s*BIRD|DAT\s*SOM)\b/.test(text)) return 1;
+  return 0;
+}
+
+function isRecordGitRate(rec, prog = null) {
+  const seg = normalizeSegment(rec?.segment ?? prog?.segment, 'FIT');
+  if (seg === 'GIT') return true;
+  const minRooms = Number(rec?.min_rooms ?? rec?.minRooms ?? prog?.min_rooms ?? prog?.minRooms ?? 0);
+  if (Number.isFinite(minRooms) && minRooms >= 5) return true;
+  const text = foldUpper([rec?.display_name, rec?.displayName, rec?.rate_label, rec?.colLabel, prog?.title, prog?.label].filter(Boolean).join(' '));
+  return /\b(?:GIT|KHACH\s*DOAN|DOAN\s*KHACH|GROUP\s*RATE)\b/.test(text);
+}
+
+function buildConditionalLabel({ leadDays = 0, isGit = false, isInboundOnly = false, rec = null, prog = null }) {
+  const parts = [];
+  if (leadDays > 0) {
+    const rawText = String(rec?.display_name ?? rec?.displayName ?? rec?.colLabel ?? '').trim();
+    const mRange = /trước\s*(\d{1,3}\s*[-–—]\s*\d{1,3}\s*ngày)/iu.exec(rawText);
+    if (mRange) parts.push(`Đặt trước ${mRange[1]}`);
+    else parts.push(`Đặt trước ≥${leadDays} ngày`);
+  }
+  if (isGit) {
+    const minRooms = Number(rec?.min_rooms ?? rec?.minRooms ?? prog?.min_rooms ?? prog?.minRooms ?? 0);
+    parts.push(minRooms >= 5 ? `Khách đoàn từ ${minRooms} phòng` : 'Khách đoàn GIT');
+  }
+  if (isInboundOnly) {
+    parts.push('Thị trường Inbound');
+  }
+  return parts.join(' · ') || 'Áp dụng có điều kiện';
+}
+
 /**
  * Picks the representative "From" price for hotel catalog cards.
  * STRICTLY reads ONLY active, eligible, exact ROOM_PRICE records (never child/holiday surcharges!).
+ * Quy chuẩn 4 (28/12/2026):
+ * - Default card price MUST be active booking & stay, FIT domestic (or ALL markets including domestic),
+ *   NOT GIT, NOT Early Bird (min_lead_days > 0), NOT expired, NOT stopped/blacked out.
+ * - Regular FIT domestic promotions still on sale ARE eligible.
+ * - If a hotel ONLY has conditional rates (Early Bird / GIT / Inbound), returns status 'CONDITIONAL'
+ *   with explicit conditionLabel instead of showing it as a standard unconditional rate.
  */
 export function pickModel04CardFromPrice(input, opts = {}) {
   const container = Array.isArray(input) ? { records: input } : (input || {});
@@ -1237,8 +1310,8 @@ export function pickModel04CardFromPrice(input, opts = {}) {
 
   const asOfDate = parseIsoDate(opts.asOfDate ?? opts.bookingDate ?? opts.today) || getVietnamTodayIso();
   const asOfMs = isoToMs(asOfDate);
-  const wantMarket = opts.market ? normalizeMarket(opts.market) : null;
-  const wantSegment = opts.segment ? normalizeSegment(opts.segment) : null;
+  const explicitMarket = opts.market ? normalizeMarket(opts.market) : null;
+  const explicitSegment = opts.segment ? normalizeSegment(opts.segment) : null;
   const wantProgramId = opts.programId ?? opts.program_id ?? null;
   const wantRoomId = opts.roomId ?? opts.room_id ?? null;
   const includeExpired = opts.includeExpired === true;
@@ -1247,6 +1320,7 @@ export function pickModel04CardFromPrice(input, opts = {}) {
   const restrictions = records.filter((r) => foldUpper(r?.block_type ?? r?.blockType) === MODEL04_BLOCK_TYPES.RESTRICTION);
 
   let best = null;
+  let bestConditional = null;
 
   for (const rec of records) {
     if (!rec || foldUpper(rec.block_type ?? rec.blockType) !== MODEL04_BLOCK_TYPES.ROOM_PRICE) continue;
@@ -1257,8 +1331,13 @@ export function pickModel04CardFromPrice(input, opts = {}) {
     if (wantProgramId && programId !== wantProgramId) continue;
 
     const prog = programMap.get(programId) || null;
-    if (wantMarket && !marketMatches(rec.market ?? prog?.market, wantMarket)) continue;
-    if (wantSegment && !segmentMatches(rec.segment ?? prog?.segment, wantSegment)) continue;
+    if (prog && (prog.stop_sale === true || prog.stopSale === true || prog.expired === true || foldUpper(prog.status) === 'STOP_SALE' || foldUpper(prog.status) === 'PAUSED_ERROR')) {
+      continue;
+    }
+    if (rec.stop_sale === true || rec.stopSale === true || foldUpper(rec.status) === 'STOP_SALE') continue;
+
+    if (explicitMarket && !marketMatches(rec.market ?? prog?.market, explicitMarket)) continue;
+    if (explicitSegment && !segmentMatches(rec.segment ?? prog?.segment, explicitSegment)) continue;
 
     const roomId = rec.room_id ?? rec.roomId ?? rec.room_scope ?? rec.roomScope ?? '';
     const roomName = rec.room_name ?? rec.roomName ?? roomId;
@@ -1296,37 +1375,55 @@ export function pickModel04CardFromPrice(input, opts = {}) {
     }));
     if (fullyBlocked) continue;
 
-    if (!best || priceInfo.amount < best.amountVnd) {
-      best = {
-        found: true,
-        status: MODEL04_QUOTE_STATUS.PRICED,
-        amountVnd: priceInfo.amount,
-        displayPrice: formatVnd(priceInfo.amount),
-        roomId: String(roomId),
-        roomName: String(roomName),
-        programId,
-        market: normalizeMarket(rec.market ?? prog?.market, 'DOM'),
-        segment: normalizeSegment(rec.segment ?? prog?.segment, 'FIT'),
-        chargeUnit: unitCheck.unit,
-        revisionId: rec.revision_id ?? rec.revisionId ?? container.revision_id ?? container.revisionId ?? null
-      };
+    const recMarket = normalizeMarket(rec.market ?? prog?.market, 'DOM');
+    const recSegment = normalizeSegment(rec.segment ?? prog?.segment, 'FIT');
+    const leadDays = extractRecordLeadDays(rec, prog);
+    const isGit = isRecordGitRate(rec, prog);
+    const isInboundOnly = !explicitMarket && !marketMatches(recMarket, 'DOM');
+    const isConditional = (!explicitSegment && isGit) || leadDays > 0 || isInboundOnly;
+
+    const candidate = {
+      found: true,
+      status: isConditional ? 'CONDITIONAL' : MODEL04_QUOTE_STATUS.PRICED,
+      isConditional,
+      conditionLabel: isConditional ? buildConditionalLabel({ leadDays, isGit, isInboundOnly, rec, prog }) : '',
+      amountVnd: priceInfo.amount,
+      displayPrice: isConditional
+        ? `Từ ${formatVnd(priceInfo.amount)} (${buildConditionalLabel({ leadDays, isGit, isInboundOnly, rec, prog })})`
+        : formatVnd(priceInfo.amount),
+      roomId: String(roomId),
+      roomName: String(roomName),
+      programId,
+      market: recMarket,
+      segment: recSegment,
+      minLeadDays: leadDays,
+      chargeUnit: unitCheck.unit,
+      revisionId: rec.revision_id ?? rec.revisionId ?? container.revision_id ?? container.revisionId ?? null
+    };
+
+    if (!isConditional) {
+      if (!best || candidate.amountVnd < best.amountVnd) best = candidate;
+    } else if (!bestConditional || candidate.amountVnd < bestConditional.amountVnd) {
+      bestConditional = candidate;
     }
   }
 
-  if (!best) {
-    return {
-      found: false,
-      status: MODEL04_QUOTE_STATUS.CONTACT_SALES,
-      amountVnd: null,
-      displayPrice: 'Liên hệ Sales',
-      roomId: null,
-      roomName: null,
-      programId: wantProgramId,
-      chargeUnit: null,
-      revisionId: container.revision_id ?? container.revisionId ?? null
-    };
-  }
-  return best;
+  if (best) return best;
+  if (bestConditional) return bestConditional;
+
+  return {
+    found: false,
+    status: MODEL04_QUOTE_STATUS.CONTACT_SALES,
+    isConditional: false,
+    conditionLabel: '',
+    amountVnd: null,
+    displayPrice: 'Liên hệ Sales',
+    roomId: null,
+    roomName: null,
+    programId: wantProgramId,
+    chargeUnit: null,
+    revisionId: container.revision_id ?? container.revisionId ?? null
+  };
 }
 
 function scrubTextForRole(str, isRestrictedRole) {
@@ -1825,6 +1922,248 @@ export function evaluateServiceOrTourModel04(request = {}, catalogOrRules = {}) 
     warnings: []
   };
   return sanitizeModel04QuoteForRole(out, role);
+}
+
+function classifySurchargeLimitTargetM04(rawTarget) {
+  const f = foldUpper(rawTarget || '').replace(/\s+/g, ' ');
+  if (!f) return 'other';
+  if (/\b(?:GIUONG\s*PHU|EXTRA\s*BED|SOFA\s*BED|KE\s*GIUONG)\b/.test(f)) return 'extra_bed';
+  if (/\b(?:TONG\s*(?:SO\s*)?(?:KHACH|NGUOI)(?!\s*LON)|SUC\s*CHUA\s*TOI\s*DA)\b/.test(f)) return 'total_guests';
+  if (/\b(?:TONG\s*(?:SO\s*)?(?:NL|NGUOI\s*LON|ADULTS?))\b/.test(f)) return 'total_adults';
+  if (/\b(?:TONG\s*(?:SO\s*)?(?:TE|TRE\s*EM|TRE|BE|CHILDREN))\b/.test(f)) return 'total_children';
+  if (/\b(?:NL\s*THEM|NGUOI\s*LON\s*THEM|NGUOI\s*THU\s*3|EXTRA\s*ADULTS?|THEM\s*(?:NL|NGUOI\s*LON))\b/.test(f)) return 'extra_adults';
+  if (/\b(?:TE\s*THEM|TRE(?:\s*EM)?\s*(?:THEM|NGU\s*CHUNG|PHU\s*THU)|EXTRA\s*CHILD(?:REN)?|THEM\s*(?:TE|TRE))\b/.test(f)) return 'extra_children';
+  if (/\b(?:KHACH\s*THEM|NGUOI\s*THEM|SO\s*NGUOI\s*THEM|KHACH\s*PHU\s*THU|EXTRA\s*(?:GUESTS?|PAX|PERSONS?)|THEM\s*(?:KHACH|NGUOI))\b/.test(f)) return 'extra_guests';
+  if (/\b(?:TRE\s*EM|TE\b|TRE\b|CHILD(?:REN)?)\b/.test(f)) return 'extra_children';
+  if (/\b(?:NGUOI\s*LON|NL\b|ADULT)\b/.test(f)) return 'total_adults';
+  return 'other';
+}
+
+function parseExclusivePlanFromConditionM04(conditionText) {
+  const f = foldUpper(conditionText || '').replace(/≥/g, '>=').replace(/≤/g, '<=').replace(/\s+/g, ' ');
+  if (!f) return null;
+  const mPlan = /\b(PA\s*\d+|PHUONG\s*AN\s*\d+|OPTION\s*\d+|OPT\s*\d+|TH\s*\d+|TRUONG\s*HOP\s*\d+)\b/.exec(f);
+  const planCode = mPlan ? mPlan[1].replace(/\s+/g, '') : null;
+  const readCap = (rx) => {
+    const m = rx.exec(f);
+    return m ? Number(m[1]) : null;
+  };
+  const maxTotalAdults = readCap(/\bTONG\s*(?:NL|NGUOI\s*LON|ADULTS?)\s*[:=<=]?\s*(\d{1,2})\b/);
+  const maxTotalChildren = readCap(/\bTONG\s*(?:TE|TRE(?:\s*EM)?|CHILDREN)\s*[:=<=]?\s*(\d{1,2})\b/);
+  const maxTotalGuests = readCap(/\bTONG\s*(?:KHACH|NGUOI|PAX)(?!\s*LON)\s*[:=<=]?\s*(\d{1,2})\b/);
+  const maxExtraAdults = readCap(/\b(?:NL\s*THEM|NGUOI\s*LON\s*THEM|THEM\s*NL)\s*[:=<=]?\s*(\d{1,2})\b/);
+  const maxExtraChildren = readCap(/\b(?:TE\s*THEM|TRE(?:\s*EM)?\s*THEM|THEM\s*TE)\s*[:=<=]?\s*(\d{1,2})\b/);
+  const maxExtraGuests = readCap(/\b(?:KHACH\s*THEM|NGUOI\s*THEM)\s*[:=<=]?\s*(\d{1,2})\b/);
+  const maxExtraBeds = readCap(/\b(?:GIUONG\s*PHU|EXTRA\s*BED)\s*[:=<=]?\s*(\d{1,2})\b/);
+  const hasCaps = [maxTotalAdults, maxTotalChildren, maxTotalGuests, maxExtraAdults, maxExtraChildren, maxExtraGuests, maxExtraBeds].some((v) => v !== null);
+  if (!planCode && !hasCaps) return null;
+  return { planCode, maxTotalAdults, maxTotalChildren, maxTotalGuests, maxExtraAdults, maxExtraChildren, maxExtraGuests, maxExtraBeds };
+}
+
+function surchargeLimitScopeMatches(lim, roomId, roomName, programId = '', market = 'DOM') {
+  if (!lim || typeof lim !== 'object') return false;
+  const limProg = lim.program_id ?? lim.programId ?? '';
+  if (limProg && programId && canonicalKey(limProg) !== canonicalKey(programId)) return false;
+  if (lim.market && !marketMatches(lim.market, market)) return false;
+  const scopeRaw = String(lim.scope ?? lim.room_scope ?? lim.roomScope ?? '').trim();
+  if (lim.isAllRooms === true || !scopeRaw) return true;
+  const scopeFold = foldUpper(scopeRaw);
+  if (/^(?:TAT\s*CA(?:\s*CAC)?\s*HANG(?:\s*PHONG)?|ALL(?:\s*ROOMS?)?|TOAN\s*BO(?:\s*HANG)?)$/.test(scopeFold)) return true;
+  const rIdKey = canonicalKey(roomId);
+  const rNameKey = canonicalKey(roomName);
+  const sKey = canonicalKey(scopeRaw);
+  if (rIdKey && (sKey === rIdKey || sKey.includes(rIdKey) || rIdKey.includes(sKey))) return true;
+  if (rNameKey && (sKey === rNameKey || sKey.includes(rNameKey) || rNameKey.includes(sKey))) return true;
+  return false;
+}
+
+/**
+ * Evaluates 5-column Model 04 Surcharge Limits (Phạm vi | Đối tượng/loại | Số lượng tối đa | Đơn vị | Điều kiện).
+ * - Empty maxQty (null/undefined/'') NEVER defaults to 1, 0, or Infinity -> Fail-Closed CONTACT_SALES / OCCUPANCY_UNVERIFIED when guest exceeds included.
+ * - Exclusive plan rows sharing PA1, PA2... are evaluated independently (OR across plans, AND within each plan; NEVER summed across plans).
+ * - Clearly distinguishes total guests vs extra guests, and extra bed limits vs extra person limits.
+ */
+export function evaluateSurchargeLimitsModel04({
+  limits = [],
+  roomId = '',
+  roomName = '',
+  programId = '',
+  market = 'DOM',
+  includedAdults = 2,
+  includedChildren = 0,
+  totalAdults = 2,
+  totalChildren = 0,
+  extraAdults = 0,
+  extraChildren = 0,
+  extraBedsRequested = 0,
+  requireVerifiedWhenExceeding = false
+} = {}) {
+  const list = Array.isArray(limits) ? limits.filter((l) => surchargeLimitScopeMatches(l, roomId, roomName, programId, market)) : [];
+  const totalGuests = totalAdults + totalChildren;
+  const extraGuests = Math.max(0, extraAdults) + Math.max(0, extraChildren);
+  const exceedsIncluded = extraAdults > 0 || extraChildren > 0 || extraBedsRequested > 0;
+
+  if (!list.length) {
+    if (exceedsIncluded && requireVerifiedWhenExceeding) {
+      return {
+        ok: false,
+        status: MODEL04_QUOTE_STATUS.CONTACT_SALES,
+        blockCode: MODEL04_BLOCK_CODES.OCCUPANCY_UNVERIFIED,
+        blockReason: `Hạng "${roomName || roomId}" chưa có giới hạn phụ thu nguồn cho khách phát sinh — Liên hệ Sales xác nhận`
+      };
+    }
+    return { ok: true, matchedPlan: null };
+  }
+
+  const normalized = list.map((lim) => {
+    const rawMax = lim.maxQty ?? lim.max_qty ?? lim.max_count ?? lim.maxCount;
+    let maxQty = null;
+    if (rawMax !== null && rawMax !== undefined && String(rawMax).trim() !== '') {
+      const n = Number(rawMax);
+      if (Number.isInteger(n) && n >= 0) maxQty = n;
+    }
+    const targetKind = lim.targetKind || lim.target_kind || classifySurchargeLimitTargetM04(lim.target ?? lim.object ?? lim.type ?? '');
+    const condText = String(lim.condition ?? lim.dieu_kien ?? lim.notes ?? '').trim();
+    const parsedPlan = lim.planCaps || parseExclusivePlanFromConditionM04(condText);
+    const planCode = lim.planCode ?? lim.plan_code ?? parsedPlan?.planCode ?? null;
+    return { ...lim, maxQty, targetKind, condText, planCode, parsedPlan };
+  });
+
+  const planRows = normalized.filter((r) => r.planCode);
+  const standaloneRows = normalized.filter((r) => !r.planCode);
+
+  // 1. Evaluate exclusive plans (OR across PA1, PA2, ...; AND within each PA)
+  if (planRows.length) {
+    const byPlan = new Map();
+    for (const r of planRows) {
+      const key = String(r.planCode).toUpperCase();
+      if (!byPlan.has(key)) byPlan.set(key, []);
+      byPlan.get(key).push(r);
+    }
+
+    let matchedPlanCode = null;
+    let hasUnverifiedPlan = false;
+
+    for (const [pCode, rows] of byPlan.entries()) {
+      const caps = {
+        total_adults: null,
+        total_children: null,
+        total_guests: null,
+        extra_adults: null,
+        extra_children: null,
+        extra_guests: null,
+        extra_bed: null
+      };
+      let planMissingQty = false;
+
+      for (const r of rows) {
+        if (r.parsedPlan) {
+          if (r.parsedPlan.maxTotalAdults !== null) caps.total_adults = caps.total_adults === null ? r.parsedPlan.maxTotalAdults : Math.min(caps.total_adults, r.parsedPlan.maxTotalAdults);
+          if (r.parsedPlan.maxTotalChildren !== null) caps.total_children = caps.total_children === null ? r.parsedPlan.maxTotalChildren : Math.min(caps.total_children, r.parsedPlan.maxTotalChildren);
+          if (r.parsedPlan.maxTotalGuests !== null) caps.total_guests = caps.total_guests === null ? r.parsedPlan.maxTotalGuests : Math.min(caps.total_guests, r.parsedPlan.maxTotalGuests);
+          if (r.parsedPlan.maxExtraAdults !== null) caps.extra_adults = caps.extra_adults === null ? r.parsedPlan.maxExtraAdults : Math.min(caps.extra_adults, r.parsedPlan.maxExtraAdults);
+          if (r.parsedPlan.maxExtraChildren !== null) caps.extra_children = caps.extra_children === null ? r.parsedPlan.maxExtraChildren : Math.min(caps.extra_children, r.parsedPlan.maxExtraChildren);
+          if (r.parsedPlan.maxExtraGuests !== null) caps.extra_guests = caps.extra_guests === null ? r.parsedPlan.maxExtraGuests : Math.min(caps.extra_guests, r.parsedPlan.maxExtraGuests);
+          if (r.parsedPlan.maxExtraBeds !== null) caps.extra_bed = caps.extra_bed === null ? r.parsedPlan.maxExtraBeds : Math.min(caps.extra_bed, r.parsedPlan.maxExtraBeds);
+        }
+        if (r.targetKind in caps) {
+          if (r.maxQty === null) {
+            if (caps[r.targetKind] === null) planMissingQty = true;
+          } else {
+            caps[r.targetKind] = caps[r.targetKind] === null ? r.maxQty : Math.min(caps[r.targetKind], r.maxQty);
+          }
+        }
+      }
+
+      const failsHardCap = (
+        (caps.total_adults !== null && totalAdults > caps.total_adults)
+        || (caps.total_children !== null && totalChildren > caps.total_children)
+        || (caps.total_guests !== null && totalGuests > caps.total_guests)
+        || (caps.extra_adults !== null && extraAdults > caps.extra_adults)
+        || (caps.extra_children !== null && extraChildren > caps.extra_children)
+        || (caps.extra_guests !== null && extraGuests > caps.extra_guests)
+        || (caps.extra_bed !== null && extraBedsRequested > caps.extra_bed)
+      );
+      if (failsHardCap) continue;
+      if (planMissingQty && exceedsIncluded) {
+        hasUnverifiedPlan = true;
+        continue;
+      }
+      matchedPlanCode = pCode;
+      break;
+    }
+
+    if (!matchedPlanCode) {
+      if (hasUnverifiedPlan) {
+        return {
+          ok: false,
+          status: MODEL04_QUOTE_STATUS.CONTACT_SALES,
+          blockCode: MODEL04_BLOCK_CODES.OCCUPANCY_UNVERIFIED,
+          blockReason: `Giới hạn phương án sức chứa cho hạng "${roomName || roomId}" còn ô trống chưa rõ nguồn — Liên hệ Sales xác nhận`
+        };
+      }
+      return {
+        ok: false,
+        status: MODEL04_QUOTE_STATUS.NOT_APPLICABLE,
+        blockCode: extraBedsRequested > 0 ? MODEL04_BLOCK_CODES.EXTRA_BED_NOT_ALLOWED : MODEL04_BLOCK_CODES.OCCUPANCY_UNVERIFIED,
+        blockReason: `Cơ cấu khách (${totalAdults} NL + ${totalChildren} TE${extraBedsRequested > 0 ? `, ${extraBedsRequested} giường phụ` : ''}) không khớp bất kỳ phương án giới hạn nào (${Array.from(byPlan.keys()).join(' / ')}) của hạng "${roomName || roomId}"`
+      };
+    }
+  }
+
+  // 2. Evaluate standalone (non-plan) limit rows
+  const actualByKind = {
+    total_guests: totalGuests,
+    total_adults: totalAdults,
+    total_children: totalChildren,
+    extra_guests: extraGuests,
+    extra_adults: extraAdults,
+    extra_children: extraChildren,
+    extra_bed: extraBedsRequested
+  };
+  const neededCheckByKind = {
+    total_guests: exceedsIncluded,
+    total_adults: extraAdults > 0,
+    total_children: extraChildren > 0 || totalChildren > includedChildren,
+    extra_guests: extraGuests > 0,
+    extra_adults: extraAdults > 0,
+    extra_children: extraChildren > 0,
+    extra_bed: extraBedsRequested > 0
+  };
+
+  for (const r of standaloneRows) {
+    if (!(r.targetKind in actualByKind)) continue;
+    const actual = actualByKind[r.targetKind];
+    if (r.maxQty === null) {
+      if (neededCheckByKind[r.targetKind]) {
+        return {
+          ok: false,
+          status: MODEL04_QUOTE_STATUS.CONTACT_SALES,
+          blockCode: MODEL04_BLOCK_CODES.OCCUPANCY_UNVERIFIED,
+          blockReason: `Giới hạn "${r.target || r.targetKind}" của hạng "${roomName || roomId}" đang để trống (chưa có nguồn) — Liên hệ Sales xác nhận`
+        };
+      }
+      continue;
+    }
+    if (actual > r.maxQty) {
+      if (r.targetKind === 'extra_bed') {
+        return {
+          ok: false,
+          status: MODEL04_QUOTE_STATUS.NOT_APPLICABLE,
+          blockCode: MODEL04_BLOCK_CODES.EXTRA_BED_NOT_ALLOWED,
+          blockReason: `Hạng "${roomName || roomId}" giới hạn tối đa ${r.maxQty} giường phụ (yêu cầu ${actual})`
+        };
+      }
+      return {
+        ok: false,
+        status: MODEL04_QUOTE_STATUS.CONTACT_SALES,
+        blockCode: r.targetKind.includes('children') ? MODEL04_BLOCK_CODES.EXCEEDS_FREE_CHILD_LIMIT : MODEL04_BLOCK_CODES.OCCUPANCY_UNVERIFIED,
+        blockReason: `Vượt giới hạn "${r.target || r.targetKind}" tối đa ${r.maxQty}${r.unit ? ' ' + r.unit : ''} của hạng "${roomName || roomId}" (hiện có ${actual})`
+      };
+    }
+  }
+
+  return { ok: true, matchedPlan: planRows.length ? true : null };
 }
 
 /**
@@ -2411,6 +2750,48 @@ export function evaluateStayModel04(request = {}, catalogOrRules = {}) {
     const includedAdults = includedAdultsRaw !== null ? Number(includedAdultsRaw) : 2;
     const extraAdults = Math.max(0, effectiveAdults - includedAdults);
 
+    // Quy chuẩn 1 (28/12/2026): Evaluate 5-column Surcharge Limits (total vs extra, extra bed vs extra person, PA1/PA2 exclusive plans, blank = CONTACT_SALES)
+    const combinedSurchargeLimits = [
+      ...(Array.isArray(catalogOrRules?.surchargeLimits) ? catalogOrRules.surchargeLimits : []),
+      ...(Array.isArray(catalogOrRules?.surcharge_limits) ? catalogOrRules.surcharge_limits : []),
+      ...(Array.isArray(progMeta?.surchargeLimits) ? progMeta.surchargeLimits : []),
+      ...(Array.isArray(progMeta?.surcharge_limits) ? progMeta.surcharge_limits : []),
+      ...(Array.isArray(roomDef?.surchargeLimits) ? roomDef.surchargeLimits : []),
+      ...(Array.isArray(roomDef?.surcharge_limits) ? roomDef.surcharge_limits : []),
+      ...restrictionRecords.filter((r) => foldUpper(r.restriction_type ?? r.restrictionType ?? r.type) === 'SURCHARGE_LIMIT')
+    ];
+    const prelimNeededExtraBeds = rm.extraBedRequested > 0
+      ? rm.extraBedRequested
+      : (extraAdults > 0 && rm.autoExtraBedForExtraAdult ? extraAdults : 0);
+    if (combinedSurchargeLimits.length > 0 || request.requireVerifiedSurchargeLimits === true) {
+      const limitCheck = evaluateSurchargeLimitsModel04({
+        limits: combinedSurchargeLimits,
+        roomId: rm.roomId,
+        roomName: rm.roomName,
+        programId,
+        market,
+        includedAdults,
+        includedChildren: (roomDef?.included_children_verified === true && Number.isInteger(Number(roomDef?.included_children_count)))
+          ? Number(roomDef.included_children_count)
+          : 0,
+        totalAdults: effectiveAdults,
+        totalChildren: minorChildren.length,
+        extraAdults,
+        extraChildren: minorChildren.length,
+        extraBedsRequested: prelimNeededExtraBeds,
+        requireVerifiedWhenExceeding: request.requireVerifiedSurchargeLimits === true
+      });
+      if (!limitCheck.ok) {
+        return buildBlockedResponse({ ...baseCtx, roomTotalVnd, roomAndSurchargeTotalVnd: roomTotalVnd }, {
+          status: limitCheck.status || MODEL04_QUOTE_STATUS.CONTACT_SALES,
+          blockCode: limitCheck.blockCode || MODEL04_BLOCK_CODES.OCCUPANCY_UNVERIFIED,
+          blockReason: limitCheck.blockReason,
+          role,
+          extra: { revisionChanged }
+        });
+      }
+    }
+
     // Per-room sharing children limit (Rule 5.2 / T20 / K12)
     const childAddonsAll = addonRecords.filter((r) => {
       const u = normalizeChargeUnit(r.charge_unit ?? r.chargeUnit).unit;
@@ -2779,7 +3160,19 @@ export function evaluateStayModel04(request = {}, catalogOrRules = {}) {
         }
 
         let mult = 1;
-        if (unitCheck.unit === MODEL04_CHARGE_UNITS.PERSON_NIGHT) {
+        if (unitCheck.perBedroom === true || ad.per_bedroom === true || ad.perBedroom === true) {
+          const brCount = rm.bedrooms ?? roomDef?.bedrooms ?? firstMatchedRate?.bedrooms ?? extractBedroomCountFromName(rm.roomName || rm.roomId);
+          if (!Number.isInteger(Number(brCount)) || Number(brCount) <= 0) {
+            return buildBlockedResponse({ ...baseCtx, roomTotalVnd, roomAndSurchargeTotalVnd: roomTotalVnd }, {
+              status: MODEL04_QUOTE_STATUS.CONTACT_SALES,
+              blockCode: MODEL04_BLOCK_CODES.OCCUPANCY_UNVERIFIED,
+              blockReason: `Phụ thu "${ad.display_name ?? ad.rule_id}" tính theo phòng ngủ/đêm nhưng chưa xác định số phòng ngủ của hạng "${rm.roomName || rm.roomId}" — Liên hệ Sales`,
+              role,
+              extra: { revisionChanged }
+            });
+          }
+          mult = Number(brCount);
+        } else if (unitCheck.unit === MODEL04_CHARGE_UNITS.PERSON_NIGHT) {
           const onlyExtra = ad.occupancy_trigger === 'EXTRA_ADULT' || ad.extra_only === true;
           mult = onlyExtra ? extraAdults : (effectiveAdults + minorChildren.length);
           if (mult <= 0) continue;
