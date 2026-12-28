@@ -149,27 +149,47 @@ function syncPhanQuyen75ToLiveWebNow() {
   }
 
   // Write timestamp to Column AJ (col 36) ONLY when HTTP 200 read-back succeeds
-  // Wrap in try/catch because tab PHÂN QUYỀN is protected for non-owner accounts
   if (code === 200 && parsed && parsed.ok === true) {
     var stamp = Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'dd/MM/yyyy HH:mm');
-    var headerRow = pqValues[3] || [];
     var colAj = 36;
-    for (var c = 0; c < headerRow.length; c++) {
-      var h = String(headerRow[c] || '').toUpperCase();
-      if (h.indexOf('ĐỒNG BỘ WEB LÚC') >= 0) {
-        colAj = c + 1;
-        break;
+    var headerRowIdx = 2;
+    for (var rIdx = 0; rIdx < Math.min(10, pqValues.length); rIdx++) {
+      var candidateRow = pqValues[rIdx] || [];
+      for (var c = 0; c < candidateRow.length; c++) {
+        var h = String(candidateRow[c] || '').toUpperCase();
+        if (h.indexOf('ĐỒNG BỘ WEB LÚC') >= 0) {
+          colAj = c + 1;
+          headerRowIdx = rIdx;
+          break;
+        }
       }
     }
     var countSynced = Number(parsed.syncedAdmins || 0);
-    Logger.log('PQ75 Live Sync HTTP 200 OK | syncedAdmins=' + countSynced + ' | missingThongTin=' + JSON.stringify(parsed.missingThongTinContactStaffIds || []));
+    Logger.log('PQ75 Live Sync HTTP 200 OK | syncedAdmins=' + countSynced + ' | dirCount=' + Number(parsed.directoryCount || 0) + ' | missingThongTin=' + JSON.stringify(parsed.missingThongTinContactStaffIds || []));
     var canWriteAj = pq75CanWriteCell_(pqSheet, 2, colAj);
     if (canWriteAj) {
       try {
         pqSheet.getRange(2, colAj).setValue('Live OK ' + stamp + ' (' + countSynced + ' TK)');
+        // Also stamp active employee rows in Column AJ so Founder sees exact sync time per row
+        var startRow1 = headerRowIdx + 2;
+        var rowStamps = [];
+        for (var r = startRow1 - 1; r < pqValues.length; r++) {
+          var rowVals = pqValues[r] || [];
+          var colB = String(rowVals[1] || '').trim();
+          var colE = String(rowVals[4] || '').trim().toUpperCase();
+          if (colB.indexOf('TÀI KHOẢN VÀ QUYỀN') >= 0 || colB.indexOf('BẢNG KỸ THUẬT') >= 0) break;
+          if (colB && colE === 'ĐANG LÀM') {
+            rowStamps.push([stamp]);
+          } else {
+            rowStamps.push([rowVals[colAj - 1] || '']);
+          }
+        }
+        if (rowStamps.length > 0 && pq75CanWriteCell_(pqSheet, startRow1, colAj)) {
+          pqSheet.getRange(startRow1, colAj, rowStamps.length, 1).setValues(rowStamps);
+        }
         SpreadsheetApp.flush();
       } catch (writeErr) {
-        Logger.log('PQ75 AJ2 write skipped (protected range): ' + writeErr);
+        Logger.log('PQ75 AJ write skipped (protected range): ' + writeErr);
       }
     } else {
       Logger.log('PQ75 AJ2 write skipped (protected range)');

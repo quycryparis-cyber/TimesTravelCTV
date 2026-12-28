@@ -521,6 +521,55 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
     }
   }
 
+  // v6.11.21: 1:1 75-column PHÂN QUYỀN CRM gate (BO / BP / BW) — zero hardcoded role block!
+  if (!persona && actor.rbacSource === 'phan_quyen_75col_a_bw') {
+    if (actor.canManageMasterCrm === true) {
+      return {
+        allowed: true,
+        liveDisabled: false,
+        scope: 'all',
+        readOnly: false,
+        canExportReport: actor.canExportReports === true,
+        canLockCtv: actor.canLockUnlockCtvPoints === true,
+        reason: '',
+        message: ''
+      };
+    }
+    if (actor.canReadCompanyCrm === true) {
+      return {
+        allowed: true,
+        liveDisabled: false,
+        scope: 'all',
+        readOnly: actor.canUsePersonalCrm !== true,
+        canExportReport: actor.canExportReports === true,
+        canLockCtv: false,
+        reason: '',
+        message: ''
+      };
+    }
+    if (actor.canUsePersonalCrm === true) {
+      return {
+        allowed: true,
+        liveDisabled: false,
+        scope: 'self',
+        readOnly: false,
+        canExportReport: false,
+        canLockCtv: false,
+        reason: '',
+        message: ''
+      };
+    }
+    return {
+      allowed: false,
+      liveDisabled: false,
+      scope: 'none',
+      canExportReport: false,
+      canLockCtv: false,
+      reason: 'CRM_FORBIDDEN',
+      message: 'Tài khoản chưa được tích quyền CRM (BO/BP/BW) trên Sheet PHÂN QUYỀN.'
+    };
+  }
+
   // Block 3 accounting subroles, Product, IT, CTV strictly
   const isBlockedRole = Boolean(
     accSub
@@ -928,6 +977,40 @@ function isProductOrCtvActor(actor) {
 
 export function canAccessFinanceSubTab(subTab, actor) {
   const k = String(subTab || '').toLowerCase();
+  if (actor && actor.rbacSource === 'phan_quyen_75col_a_bw' && !actor.pilotPersonaActive) {
+    if (k === 'invoices' || k === 'vat') return actor.canManageVatInvoice === true;
+    if (k === 'reconcile') return actor.canCollectReconcile === true;
+    if (k === 'commission_payouts') return actor.canManagePaymentUnc === true;
+    if (k === 'commissions') return Boolean(actor.canApproveCommission === true || actor.canCreateEditOrder === true || actor.canViewPersonalReports === true);
+    if (k === 'vouchers') {
+      return Boolean(
+        actor.canCreateReceiptVoucher === true
+        || actor.canCreatePaymentVoucher === true
+        || actor.canManagePaymentUnc === true
+        || actor.canApproveDisbursement === true
+        || actor.canManageSupplierFundDeposit === true
+        || actor.canManageSupplierVouchers === true
+        || actor.canManageSupplierCreditOffset === true
+      );
+    }
+    if (k === 'congno' || k === 'debts') {
+      return Boolean(
+        actor.canCollectReconcile === true
+        || actor.canManagePaymentUnc === true
+        || actor.canCreateReceiptVoucher === true
+        || actor.canCreatePaymentVoucher === true
+        || actor.canManageSupplierFundDeposit === true
+        || actor.canManageSupplierCreditOffset === true
+      );
+    }
+    if (k === 'reports' || k === 'reserve_funds' || k === 'reserve-funds') {
+      return Boolean(actor.canExportReports === true || actor.canViewPersonalReports === true || actor.canViewCtvVoucherReport === true || actor.canCollectReconcile === true);
+    }
+    if (k === 'payroll' || k === 'director_debt' || k === 'director-debt') {
+      return Boolean(actor.isSuperAdmin === true || actor.canCreatePaymentVoucher === true || actor.canApproveDisbursement === true);
+    }
+    return true;
+  }
   const accSubrole = resolveUiAccountingSubrole(actor);
   if (accSubrole === 'accountant_tax') {
     return k === 'invoices' || k === 'vat';
@@ -1007,6 +1090,25 @@ export function canAccessManagementRoute(route, actor, sysConfig = null) {
   }
   const persona = String(actor?.pilotPersonaActive || '').trim().toLowerCase();
   if (persona === 'ctv') return false;
+  if (!persona && actor?.rbacSource === 'phan_quyen_75col_a_bw') {
+    if (r === 'gmail-connect') return actor.canUseAiGmail === true;
+    if (r === 'email-signature') return true;
+    if (r === 'allotment-rooming') {
+      return Boolean(actor.canManageRoomFundLandtour === true || actor.canManageCommitCatalog === true || actor.canCreateEditOrder === true);
+    }
+    if (r === 'loyalty') {
+      return Boolean(
+        actor.canManageCtvPromotions === true
+        || actor.canLockUnlockCtvPoints === true
+        || actor.canReceiveCtvRequestsCskh === true
+        || actor.canApproveCtvAssignSales === true
+      );
+    }
+    if (r === 'staff') return actor.canViewStaff === true;
+    if (r === 'kpi') return Boolean(actor.canExportReports === true || actor.canViewPersonalReports === true || actor.canApproveCommission === true);
+    if (r === 'go-live') return Boolean(actor.isSuperAdmin === true || actor.canViewTechnicalAdmin === true);
+    return false;
+  }
   const accSubrole = resolveUiAccountingSubrole(actor);
   // 3-Role Accounting Isolation: ALL 3 accounting roles (NV005 / NV006 / NV007) have AI/Gmail hidden
   if (r === 'gmail-connect' && (accSubrole || actor?.canUseAiGmail === false)) {
@@ -1071,6 +1173,59 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
   const r = String(route || '').toLowerCase();
   if (r === 'customers') {
     return resolveCrmAccessUi(actor, sysConfig).allowed;
+  }
+  if (actor && actor.rbacSource === 'phan_quyen_75col_a_bw' && !actor.pilotPersonaActive) {
+    if (r === 'dashboard') return true;
+    if (r === 'quick-order' || r === 'create-order') return actor.canCreateEditOrder === true;
+    if (r === 'orders' || r === 'order-detail') {
+      return Boolean(
+        actor.canCreateEditOrder === true
+        || actor.canSendSupplierEmail === true
+        || actor.canManagePaymentUnc === true
+        || actor.canManageVatInvoice === true
+        || actor.canCreateReceiptVoucher === true
+        || actor.canCreatePaymentVoucher === true
+        || actor.canCollectReconcile === true
+        || actor.canViewPersonalReports === true
+        || actor.canExportReports === true
+        || actor.canLockOrder === true
+        || actor.canApproveCommission === true
+      );
+    }
+    if (r === 'email-preview') return Boolean(actor.canSendSupplierEmail === true || actor.canCreateEditOrder === true);
+    if (r === 'suppliers') {
+      return Boolean(
+        actor.canCreateEditSupplier === true
+        || actor.canCreateEditOrder === true
+        || actor.canManagePaymentUnc === true
+        || actor.canManageVatInvoice === true
+        || actor.canManageSupplierFundDeposit === true
+        || actor.canManageRoomFundLandtour === true
+        || actor.canEditPriceMapping === true
+      );
+    }
+    if (r === 'finance') {
+      return Boolean(
+        actor.canCreateReceiptVoucher === true
+        || actor.canCreatePaymentVoucher === true
+        || actor.canCollectReconcile === true
+        || actor.canManagePaymentUnc === true
+        || actor.canManageVatInvoice === true
+        || actor.canApproveDisbursement === true
+        || actor.canManageSupplierFundDeposit === true
+        || actor.canManageSupplierVouchers === true
+        || actor.canManageSupplierCreditOffset === true
+        || actor.canApproveCommission === true
+        || actor.canExportReports === true
+      );
+    }
+    if (r === 'director_debt' || r === 'director-debt') return canAccessFinanceSubTab('director_debt', actor);
+    if (r === 'debts' || r === 'congno') return canAccessFinanceSubTab('congno', actor);
+    if (r === 'reserve_funds' || r === 'reserve-funds') return canAccessFinanceSubTab('reports', actor);
+    if (r === 'vat') return canAccessFinanceSubTab('invoices', actor);
+    if (MANAGEMENT_ROUTE_SET.has(r)) return canAccessManagementRoute(r, actor, sysConfig);
+    if (FINANCE_SUBTAB_SET.has(r)) return canAccessFinanceSubTab(r, actor);
+    return true;
   }
   const accSubrole = resolveUiAccountingSubrole(actor);
   if (accSubrole === 'accountant_tax') {

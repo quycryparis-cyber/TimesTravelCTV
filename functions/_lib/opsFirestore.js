@@ -813,11 +813,12 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     permissions: perms
   };
 
-  // v6.11.14: 1:1 Checkbox-driven RBAC hydration when portal_admins record was synced from 75-column PHÂN QUYỀN (A:BW).
-  // Tick => TRUE, Untick => FALSE immediately with ZERO legacy role override!
+  // v6.11.21: 1:1 Checkbox-driven RBAC hydration when portal_admins record was synced from 75-column PHÂN QUYỀN (A:BW).
+  // Tick => TRUE, Untick => FALSE immediately with ZERO legacy 11-role hardcoded override!
   if (rec && rec.rbacSource === 'phan_quyen_75col_a_bw') {
+    const isFounderRoot75 = email === 'founder@timestravel.vn' || email === 'book.timestravel@gmail.com';
     const isProtected = isAutoRevokeProtectedEmail(email);
-    if (!isProtected && (rec.active === false || rec.loginLocked === true || perms.canLoginKlv === false)) {
+    if (!isFounderRoot75 && (rec.active === false || rec.loginLocked === true || perms.canLoginKlv === false)) {
       return {
         ok: false,
         status: 403,
@@ -827,21 +828,25 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     }
     const p75 = perms;
     const scope75 = String(rec.dataScope || 'own').trim().toLowerCase();
-    const isGen75 = !isSuperAdmin && Boolean(
+    const layoutFold75 = String(rec.layoutRole || '').trim().toLowerCase();
+    const isSuperAdmin75 = Boolean(
+      isFounderRoot75
+      || (isProtected && (layoutFold75.includes('quản trị tối cao') || layoutFold75.includes('quan tri toi cao')))
+    );
+    const isGen75 = !isSuperAdmin75 && Boolean(
       p75.canCreateReceiptVoucher === true
       || p75.canCreatePaymentVoucher === true
       || p75.canReconcileBank === true
       || p75.canManageSupplierFundDeposit === true
     );
-    const isTax75 = !isSuperAdmin && !isGen75 && Boolean(
+    const isTax75 = !isSuperAdmin75 && !isGen75 && Boolean(
       p75.canManageVatInvoice === true && p75.canCreateEditOrder !== true
     );
-    const isPay75 = !isSuperAdmin && !isGen75 && !isTax75 && Boolean(
+    const isPay75 = !isSuperAdmin75 && !isGen75 && !isTax75 && Boolean(
       p75.canManagePaymentUnc === true && p75.canCreateEditOrder !== true
     );
     const isProd75 = Boolean(
-      isSuperAdmin
-      || p75.canCreateEditSupplier === true
+      p75.canCreateEditSupplier === true
       || p75.canEditPriceMapping === true
       || p75.canEditVisualMedia === true
       || p75.canManagePromoStopSales === true
@@ -849,10 +854,10 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       || p75.canWriteEditTour === true
       || p75.canManageCommitCatalog === true
     );
-    const isOp75 = Boolean(isSuperAdmin || p75.canApproveCtvAssignSales === true || p75.canReceiveCtvRequestsCskh === true);
-    const isMgr75 = Boolean(isSuperAdmin || scope75 === 'all' || scope75 === 'branch');
-    const isAcc75 = Boolean(isSuperAdmin || isGen75 || isTax75 || isPay75);
-    const layoutFold75 = String(rec.layoutRole || '').trim().toLowerCase();
+    const isOp75 = Boolean(p75.canApproveCtvAssignSales === true || p75.canReceiveCtvRequestsCskh === true);
+    const isMgr75 = Boolean(isSuperAdmin75 || scope75 === 'all' || scope75 === 'branch');
+    const isAcc75 = Boolean(isGen75 || isTax75 || isPay75);
+    const accSub75 = isTax75 ? 'accountant_tax' : (isPay75 ? 'accountant_payment' : (isGen75 ? 'accountant_general' : ''));
 
     actor = {
       ...actor,
@@ -863,12 +868,15 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       department: sanitizeOpsText(rec.department || '', 80),
       layoutRole: sanitizeOpsText(rec.layoutRole || '', 60),
       dataScope: scope75,
+      accountingSubrole: accSub75,
+      isSuperAdmin: isSuperAdmin75,
+      isFounderViewer: isFounderRoot75,
       // Strictly re-derive ALL legacy role/capability flags from 75-col checkboxes (ZERO stale role override!)
       isGeneralAccountant: isGen75,
       isTaxAccountant: isTax75,
       isPaymentAccountant: isPay75,
       isAccountant: isAcc75,
-      isStrictAccountant: Boolean(isGen75 && !isSuperAdmin),
+      isStrictAccountant: Boolean(isGen75 && !isSuperAdmin75),
       isManager: isMgr75,
       isProduct: isProd75,
       isOperator: isOp75,
@@ -881,15 +889,15 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       canMutateFinanceVouchers: Boolean(p75.canCreateReceiptVoucher === true || p75.canCreatePaymentVoucher === true || p75.canReconcileBank === true),
       canCollectReconcile: p75.canReconcileBank === true,
       canLockOrder: p75.canLockUnlockOrder === true,
-      canApproveCancel: Boolean(isSuperAdmin || p75.canLockUnlockOrder === true),
-      canDeleteOrder: Boolean(isSuperAdmin),
+      canApproveCancel: Boolean(isSuperAdmin75 || p75.canLockUnlockOrder === true),
+      canDeleteOrder: Boolean(isSuperAdmin75),
       canApproveCommission: p75.canApproveCommission === true,
       canExportReports: p75.canExportReports === true,
       canViewPersonalReports: p75.canViewPersonalReports === true,
-      canViewFinancialColumns: Boolean(!isTax75 && !isPay75 && (isSuperAdmin || isGen75 || scope75 === 'all' || scope75 === 'branch')),
-      canSeeActualPaid: Boolean(isSuperAdmin || isGen75 || isPay75 || scope75 === 'all' || scope75 === 'branch'),
-      canViewProfitAndCommission: Boolean(!isTax75 && !isPay75 && (isSuperAdmin || isGen75 || p75.canApproveCommission === true || p75.canCreateEditOrder === true || p75.canViewPersonalReports === true)),
-      canViewNetCost: Boolean(!isTax75 && (isSuperAdmin || isGen75 || p75.canCreateEditOrder === true || p75.canEditPriceMapping === true || p75.canManagePaymentUnc === true)),
+      canViewFinancialColumns: Boolean(!isTax75 && !isPay75 && (isSuperAdmin75 || isGen75 || scope75 === 'all' || scope75 === 'branch')),
+      canSeeActualPaid: Boolean(isSuperAdmin75 || isGen75 || isPay75 || p75.canManagePaymentUnc === true || scope75 === 'all' || scope75 === 'branch'),
+      canViewProfitAndCommission: Boolean(!isTax75 && !isPay75 && (isSuperAdmin75 || isGen75 || p75.canApproveCommission === true || p75.canCreateEditOrder === true || p75.canViewPersonalReports === true)),
+      canViewNetCost: Boolean(!isTax75 && (isSuperAdmin75 || isGen75 || p75.canCreateEditOrder === true || p75.canEditPriceMapping === true || p75.canManagePaymentUnc === true)),
       canEditVisualMedia: p75.canEditVisualMedia === true,
       canManagePromoStopSales: p75.canManagePromoStopSales === true,
       canManageRoomFundLandtour: p75.canManageRoomFundLandtour === true,
@@ -921,7 +929,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       canLockUnlockCtvPoints: p75.canLockUnlockCtvPoints === true,
       canLockCtvOrderLoyalty: p75.canLockUnlockCtvPoints === true,
       canManageMasterCrm: Boolean(p75.canManageMasterCrm === true && p75.canReadCompanyCrm === true),
-      canViewStaff: Boolean(isSuperAdmin || layoutFold75.includes('quản trị tối cao') || layoutFold75.includes('quan tri toi cao'))
+      canViewStaff: Boolean(isSuperAdmin75 || isProtected || layoutFold75.includes('quản trị tối cao') || layoutFold75.includes('quan tri toi cao'))
     };
   }
 

@@ -538,6 +538,22 @@ function isActorPaymentAccountantRole(actor) {
 function canActorEditOrderStrict(actor, order) {
   if (!actor || !order || isPilotPersonaReadOnly(actor)) return false;
   if (order.isDeleted === true || order.status === 'deleted') return false;
+  // v6.11.21: 1:1 75-column PHÂN QUYỀN checkbox gate — removes hardcoded NV007/role blocks!
+  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
+    if (actor.canCreateEditOrder !== true) return false;
+    if (order.isLocked === true && actor.canLockOrder !== true && actor.isSuperAdmin !== true) return false;
+    const scope = String(actor.dataScope || 'own').trim().toLowerCase();
+    if (actor.isSuperAdmin === true || scope === 'all' || actor.canViewAllBranches === true) return true;
+    const actorEmail = String(actor.email || '').trim().toLowerCase();
+    const orderSalesEmail = String(order.salesEmail || order.createdBy || '').trim().toLowerCase();
+    if (actorEmail && orderSalesEmail && actorEmail === orderSalesEmail) return true;
+    if (scope === 'branch') {
+      const aBranch = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
+      const oBranch = formatCanonicalBranchCode(order.branchCode || order.branch || '');
+      return Boolean(aBranch && oBranch && aBranch === oBranch);
+    }
+    return false;
+  }
   // T29-M06: KTTT (NV007) & Tax Accountant (NV006) NEVER edit/mutate orders directly
   if (isActorPaymentAccountantRole(actor) || actor.isTaxAccountant === true) return false;
   // T29-M04: CEO (NV002) can view all branches but CANNOT edit another staff member's order unless explicitly granted
@@ -3506,14 +3522,15 @@ async function handleLookupOrderOrQuote(env, saToken, actor, body, config, fetch
 }
 
 async function handleCreateQuick(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
-  if (actor.rbacSource === 'phan_quyen_75col_a_bw' && !actor.isSuperAdmin && actor.canCreateEditOrder !== true) {
-    return jsonResponse(
-      { ok: false, error: 'ORDER_CREATE_FORBIDDEN', message: 'Tài khoản chưa được tích quyền Tạo / sửa đơn (G+AL) trên Sheet PHÂN QUYỀN.' },
-      403,
-      corsHeaders
-    );
-  }
-  if (isActorPaymentAccountantRole(actor) || actor.isTaxAccountant === true) {
+  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
+    if (actor.canCreateEditOrder !== true) {
+      return jsonResponse(
+        { ok: false, error: 'ORDER_CREATE_FORBIDDEN', message: 'Tài khoản chưa được tích quyền Tạo / sửa đơn (G+AL) trên Sheet PHÂN QUYỀN.' },
+        403,
+        corsHeaders
+      );
+    }
+  } else if (isActorPaymentAccountantRole(actor) || actor.isTaxAccountant === true) {
     return jsonResponse(
       { ok: false, error: 'ACCOUNTING_SUBROLE_FORBIDDEN', message: 'Kế toán thanh toán / thuế không được tạo đơn hàng.' },
       403,
@@ -4079,14 +4096,15 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
 async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (roBlock) return roBlock;
-  if (actor.rbacSource === 'phan_quyen_75col_a_bw' && !actor.isSuperAdmin && actor.canCreateEditOrder !== true) {
-    return jsonResponse(
-      { ok: false, error: 'ORDER_CREATE_FORBIDDEN', message: 'Tài khoản chưa được tích quyền Tạo / sửa đơn (G+AL) trên Sheet PHÂN QUYỀN.' },
-      403,
-      corsHeaders
-    );
-  }
-  if (isActorPaymentAccountantRole(actor) || actor.isTaxAccountant === true) {
+  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
+    if (actor.canCreateEditOrder !== true) {
+      return jsonResponse(
+        { ok: false, error: 'ORDER_CREATE_FORBIDDEN', message: 'Tài khoản chưa được tích quyền Tạo / sửa đơn (G+AL) trên Sheet PHÂN QUYỀN.' },
+        403,
+        corsHeaders
+      );
+    }
+  } else if (isActorPaymentAccountantRole(actor) || actor.isTaxAccountant === true) {
     return jsonResponse(
       { ok: false, error: 'ACCOUNTING_SUBROLE_FORBIDDEN', message: 'Kế toán thanh toán / thuế không được tạo đơn hàng.' },
       403,

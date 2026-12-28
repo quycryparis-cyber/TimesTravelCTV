@@ -186,25 +186,28 @@ export function isVerifiedBusinessContactEmail(email = '', { allowExplicitVerifi
 
 export function normalizeDirectoryEmail(rawEmail, nameKey = '', opts = {}) {
   const override = VERIFIED_DIRECTORY_OVERRIDES_BY_NAME[nameKey];
-  if (override && Object.prototype.hasOwnProperty.call(override, 'email')) {
-    return String(override.email || '').trim().toLowerCase();
-  }
   const src = String(rawEmail || '').trim();
-  if (!src) return '';
   const loginEmailNorm = String(opts?.loginEmail || '').trim().toLowerCase();
   const allowVerifiedNonCompany = opts?.verified === true || opts?.allowExplicitVerified === true;
-  const candidates = src
-    .split(/[\r\n,;\s|]+/)
-    .map((s) => s.trim().toLowerCase())
-    .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s))
-    .filter((s) => {
-      // Never leak personal loginEmail as public business email unless it is an official verified work address
-      if (loginEmailNorm && s === loginEmailNorm && !isVerifiedBusinessContactEmail(s)) return false;
-      return isVerifiedBusinessContactEmail(s, { allowExplicitVerified: allowVerifiedNonCompany });
-    });
-  if (!candidates.length) return '';
-  const companyFirst = candidates.find((e) => e.endsWith('@timestravel.vn'));
-  return companyFirst || candidates[0];
+  if (src) {
+    const candidates = src
+      .split(/[\r\n,;\s|]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s))
+      .filter((s) => {
+        // Never leak personal loginEmail as public business email unless it is an official verified work address
+        if (loginEmailNorm && s === loginEmailNorm && !isVerifiedBusinessContactEmail(s)) return false;
+        return isVerifiedBusinessContactEmail(s, { allowExplicitVerified: allowVerifiedNonCompany });
+      });
+    if (candidates.length) {
+      const companyFirst = candidates.find((e) => e.endsWith('@timestravel.vn'));
+      return companyFirst || candidates[0];
+    }
+  }
+  if (override && String(override.email || '').trim()) {
+    return String(override.email || '').trim().toLowerCase();
+  }
+  return '';
 }
 
 export function extractBranchShort(branchRaw = '', branchCodeRaw = '') {
@@ -353,8 +356,12 @@ export function normalizeSingleDirectoryContact(entry = {}) {
   const formattedBranch = entry.branch
     || (branchShort ? (branchShort === 'Trụ sở' || branchShort === 'Online' ? branchShort : `VP ${branchShort}`) : '');
 
+  const parsedSheetOrder = Number(entry.sheetOrder);
+  const sheetOrder = Number.isFinite(parsedSheetOrder) && parsedSheetOrder > 0 ? parsedSheetOrder : null;
   return {
     ...entry,
+    ...(fromPhanQuyen ? { fromPhanQuyen: true } : {}),
+    ...(sheetOrder !== null ? { sheetOrder } : {}),
     staffId,
     name: rawName,
     nameKey,
@@ -404,6 +411,13 @@ export function normalizeDirectoryStaffList(rawList = [], {
     if (seenKeys.has(norm.nameKey)) continue;
     seenKeys.add(norm.nameKey);
     out.push(norm);
+  }
+  if (out.some((x) => Number.isFinite(Number(x.sheetOrder)) && Number(x.sheetOrder) > 0)) {
+    out.sort((a, b) => {
+      const oa = Number.isFinite(Number(a.sheetOrder)) && Number(a.sheetOrder) > 0 ? Number(a.sheetOrder) : 999999;
+      const ob = Number.isFinite(Number(b.sheetOrder)) && Number(b.sheetOrder) > 0 ? Number(b.sheetOrder) : 999999;
+      return oa - ob;
+    });
   }
   return out;
 }

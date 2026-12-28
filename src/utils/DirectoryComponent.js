@@ -155,9 +155,28 @@ export function renderSharedDirectoryList({
     return { count: 0, groups: 0, items: [] };
   }
 
+  const useExactSheetOrder = filtered.some(
+    (m) => m.fromPhanQuyen === true && Number.isFinite(Number(m.sheetOrder)) && Number(m.sheetOrder) > 0
+  );
+  const sectionsToRender = useExactSheetOrder
+    ? [{
+      key: 'sheet_order',
+      label: 'DANH BẠ NHÂN SỰ TIMES TRAVEL',
+      members: [...filtered].sort((a, b) => {
+        const oa = Number.isFinite(Number(a.sheetOrder)) && Number(a.sheetOrder) > 0 ? Number(a.sheetOrder) : 999999;
+        const ob = Number.isFinite(Number(b.sheetOrder)) && Number(b.sheetOrder) > 0 ? Number(b.sheetOrder) : 999999;
+        return oa - ob;
+      })
+    }]
+    : DIRECTORY_GROUP_ORDER.map((grp) => ({
+      key: grp.key,
+      label: grp.label,
+      members: filtered.filter((m) => m.groupKey === grp.key)
+    })).filter((s) => s.members.length > 0);
+
   let renderedGroups = 0;
-  for (const grp of DIRECTORY_GROUP_ORDER) {
-    const members = filtered.filter((m) => m.groupKey === grp.key);
+  for (const grp of sectionsToRender) {
+    const members = grp.members;
     if (!members.length) continue;
     renderedGroups += 1;
 

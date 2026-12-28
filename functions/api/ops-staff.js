@@ -392,6 +392,8 @@ export function buildPublicDirectoryPayload(rawStaffList = [], existingDirectory
     branchShort: s.branchShort,
     groupKey: s.groupKey,
     groupLabel: s.groupLabel,
+    ...(s.fromPhanQuyen === true ? { fromPhanQuyen: true } : {}),
+    ...(Number.isFinite(Number(s.sheetOrder)) && Number(s.sheetOrder) > 0 ? { sheetOrder: Number(s.sheetOrder) } : {}),
     phone: s.phone,
     phoneRaw: s.phoneRaw,
     telHref: s.telHref,
@@ -412,7 +414,10 @@ export function buildPublicDirectoryPayload(rawStaffList = [], existingDirectory
     ...base,
     staff: staffOut,
     activeStaffCount: staffOut.length,
-    normalizedBy: 'StaffDirectoryRules_v6.11.8'
+    orderMode: staffOut.some((x) => x.fromPhanQuyen === true && Number.isFinite(Number(x.sheetOrder)) && Number(x.sheetOrder) > 0)
+      ? 'phan_quyen_sheet_order'
+      : 'grouped',
+    normalizedBy: 'StaffDirectoryRules_v6.11.21'
   };
 }
 
@@ -2413,8 +2418,10 @@ export function mergePhanQuyenAndThongTinForDirectory(pqRows = [], thongTinEntri
   }
 
   const merged = [];
+  let sheetOrderSeq = 0;
   for (const pq of pqList) {
     if (!pq || typeof pq !== 'object') continue;
+    sheetOrderSeq += 1;
     const stableKey = String(pq.stableKey || pq.AK || '').trim().toUpperCase();
     const isHist = pq.readOnlyHistory === true || pq.isHistoricalDeparted === true || /^HIST:/i.test(stableKey) || isHistoricalDepartedNv024Row(pq);
     const sid = extractCanonicalStaffIdStrict(pq.staffId || '');
@@ -2423,11 +2430,13 @@ export function mergePhanQuyenAndThongTinForDirectory(pqRows = [], thongTinEntri
     // Match THÔNG TIN record strictly for non-historical rows (ONLY Phone + verified business email)
     const ttMatch = !isHist ? ((sid && ttByStaffId.get(sid)) || (nk && ttByNameKey.get(nk)) || null) : null;
 
-    // Verified business contact email ONLY from THÔNG TIN verified company/work email or PHÂN QUYỀN AC companyEmail (NEVER loginEmail/klvEmail/ctvEmail!)
+    // Verified business contact email from THÔNG TIN, PHÂN QUYỀN AC, or official @timestravel.vn KLV email (NEVER personal Gmail login!)
     const ttEmailCandidate = sanitizeOpsText(ttMatch?.companyEmail || ttMatch?.email || '', 160).toLowerCase();
     const pqCompanyCandidate = sanitizeOpsText(pq.verifiedWorkEmail || pq.companyEmail || '', 160).toLowerCase();
+    const pqKlvCandidate = sanitizeOpsText(pq.klvEmail || '', 160).toLowerCase();
     const verifiedWorkEmail = (isVerifiedBusinessContactEmail(ttEmailCandidate) ? ttEmailCandidate : '')
-      || (isVerifiedBusinessContactEmail(pqCompanyCandidate) ? pqCompanyCandidate : '');
+      || (isVerifiedBusinessContactEmail(pqCompanyCandidate) ? pqCompanyCandidate : '')
+      || (pqKlvCandidate.endsWith('@timestravel.vn') && isVerifiedBusinessContactEmail(pqKlvCandidate) ? pqKlvCandidate : '');
 
     const phone = sanitizeOpsText(ttMatch?.phone || ttMatch?.phoneRaw || pq.workPhone || '', 40);
     const zaloPhone = sanitizeOpsText(ttMatch?.zaloPhone || ttMatch?.phoneRaw || pq.workZalo || phone, 40);
@@ -2444,6 +2453,7 @@ export function mergePhanQuyenAndThongTinForDirectory(pqRows = [], thongTinEntri
 
     merged.push({
       rowNumber: pq.sheetRowNumber || pq.rowNumber || 0,
+      sheetOrder: sheetOrderSeq,
       rescuedAboveHeader: pq.rescuedAboveHeader === true,
       fromPhanQuyen: true,
       sourceTab: PHAN_QUYEN_TAB_NAME,
@@ -4947,11 +4957,16 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
   const nextDirObj = buildPublicDirectoryPayload(mergedEntries, baseDirObj, {
     ensureVerifiedActiveStaff: body?.ensureVerifiedActiveStaff === true
   });
-  await fsPatchDoc(env, saToken, 'portal_private', 'directory', {
+  const dirWritePayload = {
     json: JSON.stringify(nextDirObj),
     updatedAt: nowIso,
     updatedBy: actor.email
-  }, ['json', 'updatedAt', 'updatedBy'], fetcher).catch(() => null);
+  };
+  await Promise.all([
+    fsPatchDoc(env, saToken, 'portal_private', 'directory', dirWritePayload, ['json', 'updatedAt', 'updatedBy'], fetcher).catch(() => null),
+    fsPatchDoc(env, saToken, 'portal_public', 'directory', dirWritePayload, ['json', 'updatedAt', 'updatedBy'], fetcher).catch(() => null),
+    fsPatchDoc(env, saToken, 'portal_public', 'stamp', { directoryUpdatedAt: nowIso, updatedAt: nowIso }, ['directoryUpdatedAt', 'updatedAt'], fetcher).catch(() => null)
+  ]);
 
   const nextFastMap = buildStaffIdentityFastMap(parsed.rows, existingProfiles.map((x) => x?.data).filter(Boolean), existingFastMapDoc?.data || null, nowIso);
   await fsPatchDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, STAFF_IDENTITY_FAST_MAP_DOC_ID, nextFastMap, ['version', 'updatedAt', 'byEmail', 'byUid'], fetcher).catch(() => null);

@@ -2658,7 +2658,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   });
   headActions.appendChild(refreshBtn);
 
-  if (!roleFlags.isPersonaReadOnly && (typeof ctx.onOpenDetailedOrder === 'function' || typeof ctx.navigate === 'function')) {
+  const canCreateOrder75 = (actor.rbacSource === 'phan_quyen_75col_a_bw' && !actor.pilotPersonaActive)
+    ? actor.canCreateEditOrder === true
+    : true;
+  if (!roleFlags.isPersonaReadOnly && canCreateOrder75 && (typeof ctx.onOpenDetailedOrder === 'function' || typeof ctx.navigate === 'function')) {
     const addBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm tt-ol-btn-create', '+ Tạo đơn');
     addBtn.type = 'button';
     addBtn.setAttribute('data-action', 'open-create-order');
