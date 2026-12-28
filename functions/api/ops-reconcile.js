@@ -222,6 +222,155 @@ const SUGGESTION_READONLY_COLUMNS = new Set([
   RECONCILE_2027_SPEC.companySuggestCol,
   RECONCILE_2027_SPEC.phuongLinhSuggestCol
 ]);
+
+/**
+ * v6.11.41 (T31-5): Exact 4-tab schema of File Đối soát 2027 (1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc).
+ * INVARIANT: ONLY confirmed internal code columns (`L` on TK công ty / TK NTS / Nguồn khác, `W` on TK PL)
+ * may credit `order.actualReceived` and `order.crmCashEvents`. Suggestion columns (`M` / `X`) are strictly READ-ONLY.
+ */
+export const RECONCILE_2027_4TAB_SCHEMA = Object.freeze({
+  spreadsheetId: '1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc',
+  headerRow: 1,
+  tabs: Object.freeze({
+    COMPANY_BANK: Object.freeze({
+      sourceId: 'COMPANY_BANK',
+      sheetTab: 'TK công ty',
+      gid: 1503,
+      columnLayout: 'STANDARD',
+      headerRow: 1,
+      dateCol: 'C',
+      debitCol: 'E',
+      creditCol: 'F',
+      descriptionCol: 'I',
+      txRefCol: 'J',
+      confirmCol: 'L',
+      suggestCol: 'M',
+      categoryCol: 'N',
+      rowIdCol: 'AC',
+      allocatedCol: 'AE'
+    }),
+    NTS_ACCOUNT: Object.freeze({
+      sourceId: 'NTS_ACCOUNT',
+      sheetTab: 'TK NTS',
+      gid: 2026122301,
+      columnLayout: 'STANDARD',
+      headerRow: 1,
+      dateCol: 'C',
+      debitCol: 'E',
+      creditCol: 'F',
+      descriptionCol: 'I',
+      txRefCol: 'J',
+      confirmCol: 'L',
+      suggestCol: 'M',
+      categoryCol: 'N',
+      rowIdCol: 'AC',
+      allocatedCol: 'AE'
+    }),
+    OTHER_SOURCE: Object.freeze({
+      sourceId: 'OTHER_SOURCE',
+      sheetTab: 'Nguồn khác',
+      gid: 2026122302,
+      columnLayout: 'STANDARD',
+      headerRow: 1,
+      dateCol: 'C',
+      debitCol: 'E',
+      creditCol: 'F',
+      descriptionCol: 'I',
+      txRefCol: 'J',
+      confirmCol: 'L',
+      suggestCol: 'M',
+      categoryCol: 'N',
+      rowIdCol: 'AC',
+      allocatedCol: 'AE'
+    }),
+    PL_ACCOUNT: Object.freeze({
+      sourceId: 'PL_ACCOUNT',
+      sheetTab: 'TK PL',
+      gid: 1504,
+      columnLayout: 'PL',
+      headerRow: 1,
+      dateCol: 'D',
+      txRefCol: 'F',
+      debitCol: 'I',
+      creditCol: 'J',
+      descriptionCol: 'K',
+      confirmCol: 'W',
+      suggestCol: 'X',
+      categoryCol: 'Y',
+      allocatedCol: 'AE'
+    })
+  })
+});
+
+function readSheetRowColValue(rawRow = {}, colLetter = '') {
+  const col = String(colLetter || '').trim().toUpperCase();
+  if (!col || !rawRow || typeof rawRow !== 'object') return '';
+  const cells = rawRow.cells && typeof rawRow.cells === 'object' ? rawRow.cells : null;
+  if (cells && cells[col] !== undefined && cells[col] !== null) return cells[col];
+  if (rawRow[`col${col}`] !== undefined && rawRow[`col${col}`] !== null) return rawRow[`col${col}`];
+  if (rawRow[col] !== undefined && rawRow[col] !== null) return rawRow[col];
+  return '';
+}
+
+function parseSheetMoneyVnd(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(0, Math.round(Math.abs(raw)));
+  const cleaned = String(raw ?? '').trim().replace(/[đĐvndVND\s]/g, '').replace(/[.,](?=\d{3}(?:\D|$))/g, '');
+  const n = Number(cleaned);
+  return Number.isFinite(n) && n > 0 ? Math.round(Math.abs(n)) : 0;
+}
+
+/**
+ * Parse a raw 4-tab File Đối soát 2027 row strictly by its tab schema.
+ * NEVER promotes suggestion columns `M` / `X` into `confirmedCodeCell` or `orderCode`!
+ */
+export function parseReconcile2027SheetTabRow(tabOrSourceOrGid, rawRow = {}) {
+  const tabMeta = resolveReconcile2027TabMeta(tabOrSourceOrGid);
+  if (!tabMeta) {
+    return { ok: false, error: 'INVALID_SHEET_TAB', message: 'Tab khong thuoc 4 tab File Doi soat 2027.' };
+  }
+  const schema = RECONCILE_2027_4TAB_SCHEMA.tabs[tabMeta.id];
+  const txDate = String(readSheetRowColValue(rawRow, schema.dateCol) || rawRow.txDate || rawRow.date || '').trim();
+  const debitVnd = parseSheetMoneyVnd(readSheetRowColValue(rawRow, schema.debitCol));
+  const creditVnd = parseSheetMoneyVnd(readSheetRowColValue(rawRow, schema.creditCol));
+  const direction = creditVnd > 0
+    ? BANK_TX_DIRECTIONS.IN
+    : (debitVnd > 0 ? BANK_TX_DIRECTIONS.OUT : normalizeDirection(rawRow.direction));
+  const amountVnd = creditVnd > 0 ? creditVnd : (debitVnd > 0 ? debitVnd : Math.round(Math.abs(Number(rawRow.amountVnd ?? rawRow.amount) || 0)));
+  const description = sanitizeOpsText(readSheetRowColValue(rawRow, schema.descriptionCol) || rawRow.description || rawRow.memo || '', 500);
+  const txRef = sanitizeOpsText(readSheetRowColValue(rawRow, schema.txRefCol) || rawRow.txRef || rawRow.bankTxRef || rawRow.txKey || '', 120);
+  // STRICT INVARIANT: confirmed code ONLY from schema.confirmCol ('L' for standard 3 tabs, 'W' for TK PL)!
+  const confirmedCodeCell = String(readSheetRowColValue(rawRow, schema.confirmCol) || '').trim();
+  // Suggestion column ('M' or 'X') is strictly READ-ONLY — NEVER used as confirmed order code!
+  const suggestedCodeCellReadOnly = String(readSheetRowColValue(rawRow, schema.suggestCol) || '').trim();
+  const category30 = String(readSheetRowColValue(rawRow, schema.categoryCol) || rawRow.category30 || '').trim();
+  const rowId = schema.rowIdCol ? String(readSheetRowColValue(rawRow, schema.rowIdCol) || rawRow.rowId || '').trim() : String(rawRow.rowId || '').trim();
+  const allocatedColValue = readSheetRowColValue(rawRow, schema.allocatedCol);
+
+  return {
+    ok: true,
+    tabMeta,
+    schema,
+    sourceId: schema.sourceId,
+    sheetTab: schema.sheetTab,
+    gid: schema.gid,
+    sourceColumn: schema.confirmCol,
+    suggestColumnReadOnly: schema.suggestCol,
+    txDate,
+    direction,
+    debitVnd,
+    creditVnd,
+    amountVnd,
+    description,
+    txRef,
+    confirmedCodeCell,
+    suggestedCodeCellReadOnly,
+    hasConfirmedCode: Boolean(confirmedCodeCell),
+    isSuggestionOnly: !confirmedCodeCell && Boolean(suggestedCodeCellReadOnly),
+    category30,
+    rowId,
+    allocatedColValue
+  };
+}
 const EDITABLE_SHEET_COL_SET = new Set(RECONCILE_2027_EDITABLE_SHEET_COLS);
 const FORMULA_PROTECTED_COL_SET = new Set(RECONCILE_2027_FORMULA_PROTECTED_COLS);
 
@@ -354,12 +503,18 @@ export function parseYellowCellAllocations(input = {}, expectedAmountVnd = 0, op
     }));
     return parseReconcileRowAllocationPlan({ allocations: normalizedAllocs }, amount, { allowPartialSurplus });
   }
+  const sourceCol = String(input?.sourceColumn || input?.triggerColumn || input?.column || '').trim().toUpperCase();
+  const tabHint = input?.sheetTab || input?.tabName || input?.gid || '';
+  const tabMeta = tabHint ? resolveReconcile2027TabMeta(tabHint) : null;
+  const isPl = sourceCol === 'W' || tabMeta?.columnLayout === 'PL';
+  const confirmedFromCol = isPl ? input?.colW : input?.colL;
+  // STRICT INVARIANT: NEVER read colM, colX, colQ, suggestedOrderCode, or suggestedAllocationCell!
   const cellVal = input?.yellowCellValue
     ?? input?.cellValue
     ?? input?.allocationCell
     ?? input?.confirmedAllocationCell
-    ?? input?.colL
-    ?? input?.colW
+    ?? confirmedFromCol
+    ?? (!tabMeta && !sourceCol ? (input?.colL ?? input?.colW) : undefined)
     ?? input?.orderCode
     ?? '';
   return parseReconcileRowAllocationPlan({ allocationCell: cellVal }, amount, { allowPartialSurplus });
@@ -394,7 +549,63 @@ export function evaluateYellowCellConfirmation(input = {}) {
       autoVatFromPaymentDate: false,
       autoSendToCustomer: false,
       partialWrites: 0,
-      message: 'Chi chap nhan o vang xac nhan L (TK Cong ty) hoac W (TK Phuong Linh).'
+      message: 'Chi chap nhan o vang xac nhan L (TK Cong ty / TK NTS / Nguon khac) hoac W (TK PL).'
+    };
+  }
+
+  // Enforce 4-tab exact column parity when sheetTab / tabName / gid is supplied
+  const explicitTabHint = input?.sheetTab || input?.tabName || (input?.gid !== undefined && input?.gid !== null ? String(input.gid) : '');
+  if (explicitTabHint) {
+    const tabMeta = resolveReconcile2027TabMeta(explicitTabHint);
+    if (tabMeta) {
+      const expectedConfirmCol = tabMeta.columnLayout === 'PL' ? 'W' : 'L';
+      if (sourceColumn !== expectedConfirmCol) {
+        return {
+          ok: false,
+          status: 400,
+          action: 'REJECT_INVALID_COLUMN',
+          error: 'INVALID_CONFIRM_COLUMN',
+          sourceColumn,
+          expectedConfirmCol,
+          sheetTab: tabMeta.sheetTab,
+          holdPending: false,
+          reopenedExisting: false,
+          autoVatFromPaymentDate: false,
+          autoSendToCustomer: false,
+          partialWrites: 0,
+          message: `Tab "${tabMeta.sheetTab}" chi chap nhan cot ma noi bo xac nhan ${expectedConfirmCol}, khong dung cot ${sourceColumn}.`
+        };
+      }
+    }
+  }
+
+  // Strict invariant: unreconciled cash NEVER posts to order.actualReceived or crmCashEvents
+  if (
+    input?.isUnreconciled === true
+    || input?.reconciled === false
+    || String(input?.reconcileStatus || '').trim().toLowerCase() === 'unreconciled'
+  ) {
+    return {
+      ok: true,
+      status: 200,
+      action: 'HOLD_PENDING',
+      reason: 'UNRECONCILED_NOT_ELIGIBLE_FOR_RECEIPT',
+      sourceColumn,
+      holdPending: true,
+      reopenedExisting: false,
+      allocations: [],
+      candidateCodes: [],
+      allocatedTotalVnd: 0,
+      expectedAmountVnd: Math.max(0, Math.round(Number(input?.amountVnd ?? input?.amount) || 0)),
+      isPartialSurplus: false,
+      surplusAmount: 0,
+      diffVnd: 0,
+      rowColorState: 'red',
+      autoVatFromPaymentDate: false,
+      autoSendToCustomer: false,
+      partialWrites: 0,
+      capacity: evaluateReconcile2027Capacity(0),
+      message: 'Giao dich chua doi soat — khong cong vao thuc thu don hang hoac crmCashEvents.'
     };
   }
 
@@ -1047,7 +1258,20 @@ function formatNormalizedAllocationCell(allocations = []) {
 }
 
 function resolveReconcile2027TabMeta(rawSourceOrTab) {
-  const raw = String(rawSourceOrTab || '').trim();
+  const raw = String(rawSourceOrTab ?? '').trim();
+  if (!raw) return null;
+  if (raw === '1503' || raw.toLowerCase() === 'gid=1503') {
+    return RECONCILE_2027_V23_1_MAPPING.realSources[0];
+  }
+  if (raw === '1504' || raw.toLowerCase() === 'gid=1504') {
+    return RECONCILE_2027_V23_1_MAPPING.realSources[1];
+  }
+  if (raw === '2026122301' || raw.toLowerCase() === 'gid=2026122301') {
+    return RECONCILE_2027_V23_1_MAPPING.realSources[2];
+  }
+  if (raw === '2026122302' || raw.toLowerCase() === 'gid=2026122302') {
+    return RECONCILE_2027_V23_1_MAPPING.realSources[3];
+  }
   const folded = raw
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -2301,33 +2525,116 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
     };
   }
 
+  // Normalize 4-tab File Đối soát 2027 rows & enforce strict confirmed-only column invariant (L/W ONLY; reject M/Q/X!)
+  const normalizedInputRows = [];
+  for (let idx = 0; idx < rawRows.length; idx++) {
+    const raw = rawRows[idx] && typeof rawRows[idx] === 'object' ? rawRows[idx] : {};
+    const explicitCol = String(raw.sourceColumn || raw.triggerColumn || raw.column || '').trim().toUpperCase();
+    if (explicitCol && SUGGESTION_READONLY_COLUMNS.has(explicitCol)) {
+      return {
+        status: 400,
+        payload: {
+          ok: false,
+          error: 'SUGGESTION_COLUMN_READONLY',
+          rowIndex: idx,
+          sourceColumn: explicitCol,
+          message: `Cot goi y ${explicitCol} chi de tham khao, tuyet doi khong nap thanh thuc thu don hang hoac crmCashEvents.`
+        }
+      };
+    }
+
+    const tabHint = raw.sheetTab || raw.tabName || (raw.gid !== undefined && raw.gid !== null ? String(raw.gid) : '');
+    const has4TabSheetShape = Boolean(
+      tabHint && (
+        raw.cells
+        || raw.colC !== undefined || raw.colD !== undefined || raw.colE !== undefined || raw.colF !== undefined
+        || raw.colI !== undefined || raw.colJ !== undefined || raw.colK !== undefined
+        || raw.colL !== undefined || raw.colM !== undefined || raw.colW !== undefined || raw.colX !== undefined
+      )
+    );
+
+    if (has4TabSheetShape) {
+      const parsedTab = parseReconcile2027SheetTabRow(tabHint, raw);
+      if (!parsedTab.ok) {
+        return {
+          status: 400,
+          payload: { ok: false, error: parsedTab.error || 'INVALID_SHEET_TAB', rowIndex: idx, message: parsedTab.message }
+        };
+      }
+      if (explicitCol && explicitCol !== parsedTab.sourceColumn) {
+        return {
+          status: 400,
+          payload: {
+            ok: false,
+            error: 'INVALID_CONFIRM_COLUMN',
+            rowIndex: idx,
+            sourceColumn: explicitCol,
+            expectedConfirmCol: parsedTab.sourceColumn,
+            sheetTab: parsedTab.sheetTab,
+            message: `Tab "${parsedTab.sheetTab}" chi nhan cot xac nhan ${parsedTab.sourceColumn}, khong nhan cot ${explicitCol}.`
+          }
+        };
+      }
+      // Strictly ONLY confirmed L/W enters allocationCell; suggestion M/X is NEVER promoted!
+      normalizedInputRows.push({
+        ...raw,
+        direction: parsedTab.direction,
+        amount: parsedTab.amountVnd,
+        txDate: parsedTab.txDate || raw.txDate || raw.date || '',
+        txRef: parsedTab.txRef || raw.txRef || raw.bankTxRef || '',
+        bankTxRef: parsedTab.txRef || raw.bankTxRef || raw.txRef || '',
+        description: parsedTab.description || raw.description || '',
+        fundAccountGroup: raw.fundAccountGroup || parsedTab.sourceId,
+        accountGroup: raw.accountGroup || parsedTab.sourceId,
+        allocationCell: parsedTab.confirmedCodeCell,
+        confirmedAllocationCell: parsedTab.confirmedCodeCell,
+        orderCode: parsedTab.confirmedCodeCell,
+        colL: parsedTab.sourceColumn === 'L' ? parsedTab.confirmedCodeCell : '',
+        colW: parsedTab.sourceColumn === 'W' ? parsedTab.confirmedCodeCell : '',
+        suggestedCodeReadOnly: parsedTab.suggestedCodeCellReadOnly,
+        reconcileSheetTab: parsedTab.sheetTab,
+        reconcileSheetGid: parsedTab.gid,
+        reconcileRowId: parsedTab.rowId
+      });
+    } else {
+      normalizedInputRows.push(raw);
+    }
+  }
+
   // Pre-parse allocation plans & enforce <= 10 unique target orders and <= 20 total allocations
   const preParsedPlans = [];
   const batchUniqueOrderCodes = new Set();
   let totalCandidateAllocations = 0;
 
-  for (let idx = 0; idx < rawRows.length; idx++) {
-    const raw = rawRows[idx];
+  for (let idx = 0; idx < normalizedInputRows.length; idx++) {
+    const raw = normalizedInputRows[idx];
     const amount = Math.round(Math.abs(Number(raw?.amount) || 0));
     const direction = normalizeDirection(raw?.direction);
+    const isUnreconciledRow = raw?.isUnreconciled === true
+      || raw?.reconciled === false
+      || String(raw?.reconcileStatus || '').trim().toLowerCase() === 'unreconciled';
     if (direction === BANK_TX_DIRECTIONS.IN) {
-      const plan = amount > 0
-        ? parseReconcileRowAllocationPlan(raw, amount)
-        : { ok: false, allocations: [], totalAllocated: 0, candidateCodes: [], rawLines: [], errorCode: 'INVALID_AMOUNT' };
+      const plan = isUnreconciledRow
+        ? { ok: false, allocations: [], totalAllocated: 0, candidateCodes: [], rawLines: [], errorCode: 'UNRECONCILED_TRANSACTION' }
+        : (amount > 0
+          ? parseReconcileRowAllocationPlan(raw, amount)
+          : { ok: false, allocations: [], totalAllocated: 0, candidateCodes: [], rawLines: [], errorCode: 'INVALID_AMOUNT' });
       preParsedPlans.push(plan);
       const countLines = plan.allocations.length > 0 ? plan.allocations.length : plan.candidateCodes.length;
       totalCandidateAllocations += countLines;
       for (const a of plan.allocations) batchUniqueOrderCodes.add(a.orderCode);
       for (const c of plan.candidateCodes) batchUniqueOrderCodes.add(c);
     } else {
-      const cand = parseCandidateOrderCodes(raw?.orderCode);
+      const cand = isUnreconciledRow ? [] : parseCandidateOrderCodes(raw?.orderCode);
       preParsedPlans.push({
-        ok: cand.length === 1,
-        allocations: cand.length === 1 ? [{ orderCode: cand[0], amount, rawLine: cand[0] }] : [],
-        totalAllocated: cand.length === 1 ? amount : 0,
+        ok: !isUnreconciledRow && cand.length === 1,
+        allocations: (!isUnreconciledRow && cand.length === 1) ? [{ orderCode: cand[0], amount, rawLine: cand[0] }] : [],
+        totalAllocated: (!isUnreconciledRow && cand.length === 1) ? amount : 0,
         candidateCodes: cand,
         rawLines: cand,
-        errorCode: cand.length > 1 ? 'AMBIGUOUS_ORDER_CODE' : (cand.length === 0 ? 'MISSING_ORDER_CODE' : '')
+        errorCode: isUnreconciledRow
+          ? 'UNRECONCILED_TRANSACTION'
+          : (cand.length > 1 ? 'AMBIGUOUS_ORDER_CODE' : (cand.length === 0 ? 'MISSING_ORDER_CODE' : ''))
       });
       totalCandidateAllocations += cand.length;
       for (const c of cand) batchUniqueOrderCodes.add(c);
@@ -2409,7 +2716,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
   const occCounterMap = new Map();
   let blockedOverAllocationError = null;
 
-  rawRows.forEach((raw, idx) => {
+  normalizedInputRows.forEach((raw, idx) => {
     if (blockedOverAllocationError) return;
     const amount = Math.round(Math.abs(Number(raw?.amount) || 0));
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -6204,6 +6511,20 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
         if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && totalRec > 0 && netRecAfter >= totalRec && customerRefundRemaining === 0) {
           nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;
         }
+      } else if (vDoc.businessCategory === BUSINESS_CATEGORIES.CUSTOMER_REFUND) {
+        const nextRefundPaid = refundPaid + line.amountVnd;
+        const netRecRefunded = Math.max(0, actualReceivedBefore - nextRefundPaid);
+        nextOrder.customerRefundPaid = nextRefundPaid;
+        nextOrder.netCustomerReceived = netRecRefunded;
+        nextOrder.remainingReceivable = Math.max(0, totalRec - netRecRefunded);
+        nextOrder.customerRefundRemaining = Math.max(0, netRecRefunded - totalRec);
+        nextOrder.crmCashEvents = appendCrmCashEvent(nextOrder, {
+          id: vNo,
+          type: 'REFUND',
+          date: txDateIso || nowIso,
+          amountVnd: line.amountVnd
+        });
+        nextOrder.confirmedAccountMask = prevMask | (accountGroupBit << 3);
       } else {
         nextOrder.actualPaid = Math.max(0, Math.round(Number(curOrder.actualPaid) || 0)) + line.amountVnd;
         nextOrder.confirmedAccountMask = prevMask | (accountGroupBit << 3);

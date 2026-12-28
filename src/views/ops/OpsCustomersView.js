@@ -1340,7 +1340,12 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
     exportMonth: nowDate.getMonth() + 1,
     exportYear: nowDate.getFullYear(),
     exportWarning: '',
-    exportingReport: false
+    exportingReport: false,
+    backfillModalOpen: false,
+    backfillLoading: false,
+    backfillApplying: false,
+    backfillDryRunResult: null,
+    backfillApplyResult: null
   };
 
   function persistListState() {
@@ -1478,12 +1483,25 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
       if (destroyed) return;
       const baseFromList = state.customers.find((x) => x.customerId === customerId) || {};
       const profileRaw = res?.profile || res?.customer || baseFromList;
-      const profile = normalizeCustomerRow({ ...baseFromList, ...profileRaw });
       const orders = Array.isArray(res?.orders) ? res.orders : [];
       const debtsArr = Array.isArray(res?.debts) ? res.debts : null;
       const debtsObj = (res?.debtSummary && typeof res.debtSummary === 'object')
         ? res.debtSummary
         : ((!debtsArr && res?.debts && typeof res.debts === 'object') ? res.debts : {});
+      const mergedProfileInput = {
+        ...baseFromList,
+        ...profileRaw,
+        ...(debtsObj.validOrdersCount !== undefined ? { validOrdersCount: debtsObj.validOrdersCount, ordersCount: debtsObj.validOrdersCount } : (debtsObj.ordersCount !== undefined ? { ordersCount: debtsObj.ordersCount } : {})),
+        ...(debtsObj.totalRevenueVnd !== undefined ? { totalRevenueVnd: debtsObj.totalRevenueVnd } : (debtsObj.totalReceivableVnd !== undefined ? { totalRevenueVnd: debtsObj.totalReceivableVnd } : {})),
+        ...(debtsObj.actualReceivedVnd !== undefined ? { actualReceivedVnd: debtsObj.actualReceivedVnd } : (debtsObj.totalReceivedVnd !== undefined ? { actualReceivedVnd: debtsObj.totalReceivedVnd } : {})),
+        ...(debtsObj.remainingDebtVnd !== undefined ? { remainingDebtVnd: debtsObj.remainingDebtVnd } : {}),
+        ...(debtsObj.pendingRefundVnd !== undefined ? { pendingRefundVnd: debtsObj.pendingRefundVnd } : {}),
+        ...(debtsObj.completeNetProfitVnd !== undefined ? { completeNetProfitVnd: debtsObj.completeNetProfitVnd, totalProfitVnd: debtsObj.completeNetProfitVnd } : (debtsObj.totalProfitVnd !== undefined ? { totalProfitVnd: debtsObj.totalProfitVnd } : {})),
+        ...(debtsObj.completeNetOrdersCount !== undefined ? { completeNetOrdersCount: debtsObj.completeNetOrdersCount } : {}),
+        ...(debtsObj.pendingNetCount !== undefined ? { pendingNetCount: debtsObj.pendingNetCount } : {}),
+        ...(debtsObj.allPendingNet !== undefined ? { allPendingNet: debtsObj.allPendingNet } : {})
+      };
+      const profile = normalizeCustomerRow(mergedProfileInput);
       const rawCare = res?.careLogs;
       const careLogs = Array.isArray(rawCare)
         ? rawCare
@@ -1509,10 +1527,13 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
       if (listIdx >= 0) {
         state.customers[listIdx] = {
           ...state.customers[listIdx],
+          ordersCount: profile.ordersCount,
           remainingDebtVnd,
           pendingRefundVnd,
           totalRevenueVnd: totalReceivableVnd,
+          actualReceivedVnd: totalReceivedVnd,
           totalProfitVnd: profile.totalProfitVnd,
+          completeNetOrdersCount: profile.completeNetOrdersCount,
           pendingNetCount: profile.pendingNetCount,
           allPendingNet: profile.allPendingNet
         };
@@ -1627,6 +1648,20 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
       actions.appendChild(expBtn);
     }
 
+    // Backfill CRM Live button: STRICTLY Founder (BW) ONLY — 0-DOM for Lan Anh (BP) & Sales (BO)!
+    if (access.canManageMasterCrm === true) {
+      const bfBtn = doc.createElement('button');
+      bfBtn.type = 'button';
+      bfBtn.className = 'ops-crm-btn';
+      bfBtn.setAttribute('data-action', 'crm-open-backfill');
+      bfBtn.textContent = 'Backfill CRM';
+      bfBtn.addEventListener('click', () => {
+        state.backfillModalOpen = true;
+        render();
+      });
+      actions.appendChild(bfBtn);
+    }
+
     head.append(title, actions);
     return head;
   }
@@ -1731,13 +1766,20 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
   let listContainerEl = null;
 
   function formatProfitDisplay(c) {
-    if (c.allPendingNet || (c.ordersCount > 0 && c.pendingNetCount >= c.ordersCount)) {
-      return { main: 'Chờ NET', sub: c.pendingNetCount > 0 ? `${c.pendingNetCount} đơn Chờ NET` : '', isPending: true };
+    const pend = Math.max(0, Math.round(Number(c?.pendingNetCount) || 0));
+    const completeCnt = Math.max(0, Math.round(Number(c?.completeNetOrdersCount) || 0));
+    const totalOrders = Math.max(0, Math.round(Number(c?.ordersCount) || 0));
+    if (c.allPendingNet || (pend > 0 && completeCnt === 0) || (totalOrders > 0 && pend >= totalOrders)) {
+      return {
+        main: pend > 0 ? `Chờ NET (${pend} đơn)` : 'Chờ NET',
+        sub: '',
+        isPending: true
+      };
     }
-    if (c.pendingNetCount > 0) {
+    if (pend > 0) {
       return {
         main: formatVnd(c.totalProfitVnd),
-        sub: `· còn ${c.pendingNetCount} đơn Chờ NET`,
+        sub: `· (+ còn ${pend} đơn Chờ NET)`,
         isPending: false
       };
     }
@@ -2006,20 +2048,38 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
       status.textContent = formatOrderStatusViUi(ord.statusVi || ord.statusLabel || ord.status);
       top.append(codeBtn, status);
 
+      const firstItem = Array.isArray(ord.items) && ord.items.length > 0 && ord.items[0] && typeof ord.items[0] === 'object'
+        ? ord.items[0]
+        : null;
       const desc = doc.createElement('div');
       desc.style.fontWeight = '700';
       desc.style.fontSize = '13px';
       desc.style.marginTop = '3px';
-      desc.textContent = String(ord.serviceName || ord.hotelName || 'Dịch vụ lưu trú').trim();
+      desc.textContent = String(
+        ord.serviceName || ord.hotelName || firstItem?.serviceName || firstItem?.hotelName || firstItem?.itemName || 'Dịch vụ lưu trú'
+      ).trim();
 
+      const bookingDateRaw = String(ord.bookingDate || ord.bookedDate || ord.bookedAt || ord.createdDateVn || ord.createdAt || '').trim();
+      const checkInRaw = String(ord.checkIn || ord.checkInDate || firstItem?.checkIn || firstItem?.checkInDate || firstItem?.departureDate || '').trim();
+      const checkOutRaw = String(ord.checkOut || ord.checkOutDate || firstItem?.checkOut || firstItem?.checkOutDate || firstItem?.returnDate || '').trim();
       const metaParts = [];
-      if (ord.checkIn) metaParts.push(`Check-in: ${formatDateVi(ord.checkIn)}`);
+      if (bookingDateRaw) {
+        metaParts.push(`Ngày đặt: ${formatDateVi(bookingDateRaw.slice(0, 10))}`);
+      }
+      if (checkInRaw && checkOutRaw) {
+        metaParts.push(`Nhận phòng: ${formatDateVi(checkInRaw)} – Trả phòng: ${formatDateVi(checkOutRaw)}`);
+      } else if (checkInRaw) {
+        metaParts.push(`Nhận phòng: ${formatDateVi(checkInRaw)}`);
+      } else if (checkOutRaw) {
+        metaParts.push(`Trả phòng: ${formatDateVi(checkOutRaw)}`);
+      }
       if (access.scope === 'all' && (ord.salesName || ord.salesEmail)) {
         metaParts.push(`Sales: ${ord.salesName || ord.salesEmail}`);
       }
       const metaEl = doc.createElement('div');
       metaEl.style.fontSize = '11.5px';
       metaEl.style.color = '#6B7280';
+      metaEl.setAttribute('data-crm-order-dates', '1');
       metaEl.textContent = metaParts.join(' · ');
 
       const recVnd = Math.round(Number(ord.totalReceivableVnd ?? ord.totalReceivable ?? ord.totalRevenueVnd ?? 0) || 0);
@@ -3558,6 +3618,239 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
     return backdrop;
   }
 
+  function downloadBackfillBackupJson(dryRes) {
+    const win = doc?.defaultView || globalThis.window;
+    const BlobCtor = win?.Blob || globalThis.Blob;
+    const UrlApi = win?.URL || globalThis.URL;
+    const snap = dryRes?.summary?.backupSnapshot || dryRes?.backupSnapshot || [];
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      dataEnv: dryRes?.dataEnv || 'live',
+      recordsCount: Array.isArray(snap) ? snap.length : 0,
+      backupSnapshot: snap
+    };
+    const jsonText = JSON.stringify(payload, null, 2);
+    const filename = `TimesTravel_CRM_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+    if (typeof BlobCtor === 'function' && UrlApi && typeof UrlApi.createObjectURL === 'function') {
+      const blob = new BlobCtor([jsonText], { type: 'application/json;charset=utf-8' });
+      const url = UrlApi.createObjectURL(blob);
+      const a = doc.createElement('a');
+      a.href = url;
+      a.download = filename;
+      doc.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => { try { UrlApi.revokeObjectURL(url); } catch (_) {} }, 1000);
+    }
+    toast(`Đã tải bản sao lưu ${filename} (${payload.recordsCount} bản ghi).`, 'success');
+  }
+
+  function renderBackfillModal() {
+    const backdrop = doc.createElement('div');
+    backdrop.className = 'ops-crm-modal-backdrop';
+    backdrop.setAttribute('data-crm-backfill-modal', '1');
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop && !state.backfillLoading && !state.backfillApplying) {
+        state.backfillModalOpen = false;
+        render();
+      }
+    });
+
+    const modal = doc.createElement('div');
+    modal.className = 'ops-crm-modal';
+    modal.style.width = 'min(540px, 100%)';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-label', 'Backfill CRM Live an toàn 2 bước');
+
+    const head = doc.createElement('div');
+    head.className = 'ops-crm-modal-head';
+    const title = doc.createElement('h3');
+    title.className = 'ops-crm-modal-title';
+    title.textContent = 'Backfill CRM Live (Chỉ Founder · Không xóa hồ sơ)';
+    const closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'ops-crm-order-link';
+    closeBtn.textContent = '×';
+    closeBtn.disabled = state.backfillLoading || state.backfillApplying;
+    closeBtn.addEventListener('click', () => {
+      state.backfillModalOpen = false;
+      render();
+    });
+    head.append(title, closeBtn);
+
+    // Step 1: DryRun & Download JSON Backup
+    const step1 = doc.createElement('div');
+    step1.className = 'ops-crm-section';
+    step1.setAttribute('data-crm-backfill-step', '1');
+    const s1Title = doc.createElement('div');
+    s1Title.className = 'ops-crm-section-title';
+    s1Title.textContent = 'Bước 1: Chạy Xem thử (dryRun) & Tải bản sao lưu JSON';
+    const s1Desc = doc.createElement('div');
+    s1Desc.style.fontSize = '12px';
+    s1Desc.style.color = '#4B5563';
+    s1Desc.style.marginBottom = '8px';
+    s1Desc.textContent = 'Quét 100% nguồn Web (portal_ctv_accounts + ops_orders), xem trước số liệu thay đổi và tải bản sao lưu nguyên trạng trước khi ghi.';
+
+    const s1Btns = doc.createElement('div');
+    s1Btns.className = 'ops-crm-inline-row';
+    const dryBtn = doc.createElement('button');
+    dryBtn.type = 'button';
+    dryBtn.className = 'ops-crm-btn ops-crm-btn-primary ops-crm-btn-sm';
+    dryBtn.setAttribute('data-action', 'crm-backfill-dry-run');
+    dryBtn.disabled = state.backfillLoading || state.backfillApplying;
+    dryBtn.textContent = state.backfillLoading ? 'Đang quét xem thử...' : 'Chạy Xem thử (dryRun)';
+    dryBtn.addEventListener('click', async () => {
+      if (state.backfillLoading || typeof client.backfillCrmLive !== 'function') return;
+      state.backfillLoading = true;
+      render();
+      try {
+        const res = await client.backfillCrmLive({ dryRun: true, chunkSize: 15 });
+        if (!destroyed) {
+          state.backfillDryRunResult = res || null;
+          toast('Đã hoàn tất chạy Xem thử (dryRun) Backfill CRM.', 'success');
+        }
+      } catch (err) {
+        if (!destroyed) toast(err?.message || 'Không thể chạy Xem thử Backfill CRM.', 'error');
+      } finally {
+        if (!destroyed) {
+          state.backfillLoading = false;
+          render();
+        }
+      }
+    });
+
+    const dlBtn = doc.createElement('button');
+    dlBtn.type = 'button';
+    dlBtn.className = 'ops-crm-btn ops-crm-btn-sm';
+    dlBtn.setAttribute('data-action', 'crm-backfill-download-backup');
+    dlBtn.disabled = !state.backfillDryRunResult || state.backfillLoading;
+    dlBtn.textContent = 'Tải bản sao lưu JSON';
+    dlBtn.addEventListener('click', () => {
+      if (state.backfillDryRunResult) downloadBackfillBackupJson(state.backfillDryRunResult);
+    });
+    s1Btns.append(dryBtn, dlBtn);
+    step1.append(s1Title, s1Desc, s1Btns);
+
+    if (state.backfillDryRunResult) {
+      const sum = state.backfillDryRunResult.summary || state.backfillDryRunResult.stats || {};
+      const snapArr = Array.isArray(sum.backupSnapshot)
+        ? sum.backupSnapshot
+        : (Array.isArray(state.backfillDryRunResult.backupSnapshot) ? state.backfillDryRunResult.backupSnapshot : []);
+      const sumBox = doc.createElement('div');
+      sumBox.className = 'ops-crm-kv-list';
+      sumBox.style.marginTop = '8px';
+      sumBox.setAttribute('data-crm-backfill-summary', '1');
+      const rowsMeta = [
+        ['Tài khoản CTV/Đại lý (portal_ctv_accounts)', Number(sum.ctvAccountsCount) || 0],
+        ['Khách phát hiện từ đơn hàng (ops_orders)', Number(sum.orderCustomersCount) || 0],
+        ['Hồ sơ hiện có (ops_customers)', Number(sum.existingCustomersCount) || 0],
+        ['Hồ sơ cần bổ sung mới', Number(sum.toAddCount) || 0],
+        ['Hồ sơ/link cần hiệu chỉnh công nợ & lợi nhuận', Number(sum.toReconcileMetricsCount) || 0],
+        ['Nhóm trùng SĐT', Number(sum.duplicateGroupsCount) || 0],
+        ['Ca gần giống / chưa xác định chờ Founder duyệt', Number(sum.ambiguousCount) || 0],
+        ['Bản ghi trong bản sao lưu an toàn (backupSnapshot)', snapArr.length]
+      ];
+      for (const [kTxt, vNum] of rowsMeta) {
+        const r = doc.createElement('div');
+        r.className = 'ops-crm-kv-row';
+        const k = doc.createElement('span');
+        k.className = 'ops-crm-kv-key';
+        k.textContent = kTxt;
+        const v = doc.createElement('span');
+        v.className = 'ops-crm-kv-val';
+        v.textContent = String(vNum);
+        r.append(k, v);
+        sumBox.appendChild(r);
+      }
+      step1.appendChild(sumBox);
+
+      const previewList = Array.isArray(sum.reconcileMetricsPreview) ? sum.reconcileMetricsPreview : [];
+      if (previewList.length > 0) {
+        const pvWrap = doc.createElement('div');
+        pvWrap.style.marginTop = '8px';
+        pvWrap.setAttribute('data-crm-backfill-preview', '1');
+        const pvTitle = doc.createElement('div');
+        pvTitle.style.fontSize = '11.5px';
+        pvTitle.style.fontWeight = '700';
+        pvTitle.style.color = '#7C2D3E';
+        pvTitle.style.marginBottom = '4px';
+        pvTitle.textContent = `Chi tiết chênh lệch công nợ / lợi nhuận (${previewList.length} hồ sơ):`;
+        pvWrap.appendChild(pvTitle);
+        for (const item of previewList.slice(0, 8)) {
+          const line = doc.createElement('div');
+          line.style.fontSize = '11.5px';
+          line.style.color = '#374151';
+          line.style.padding = '3px 0';
+          line.textContent = `${item.profileCode || item.customerId}: ${formatVnd(item.beforeRemainingDebtVnd)} -> ${formatVnd(item.afterRemainingDebtVnd)} · ${item.validOrdersCount} đơn hợp lệ · loại ${item.draftExcludedCount || 0} nháp · ${item.pendingNetCount || 0} đơn Chờ NET`;
+          pvWrap.appendChild(line);
+        }
+        step1.appendChild(pvWrap);
+      }
+    }
+
+    // Step 2: Safe Batched Apply (Zero-Wipe)
+    const step2 = doc.createElement('div');
+    step2.className = 'ops-crm-section';
+    step2.setAttribute('data-crm-backfill-step', '2');
+    const s2Title = doc.createElement('div');
+    s2Title.className = 'ops-crm-section-title';
+    s2Title.textContent = 'Bước 2: Áp dụng theo lô an toàn (không xóa hồ sơ)';
+    const s2Desc = doc.createElement('div');
+    s2Desc.style.fontSize = '12px';
+    s2Desc.style.color = '#4B5563';
+    s2Desc.style.marginBottom = '8px';
+    s2Desc.textContent = 'Áp dụng từng lô <= 15 mục, tuyệt đối không xóa hồ sơ cũ và không tự gộp ca trùng gần giống.';
+
+    const applyBtn = doc.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'ops-crm-btn ops-crm-btn-maroon ops-crm-btn-sm';
+    applyBtn.setAttribute('data-action', 'crm-backfill-apply');
+    applyBtn.disabled = !state.backfillDryRunResult || state.backfillLoading || state.backfillApplying;
+    applyBtn.textContent = state.backfillApplying ? 'Đang áp dụng theo lô...' : 'Áp dụng theo lô an toàn';
+    applyBtn.addEventListener('click', async () => {
+      if (state.backfillApplying || typeof client.backfillCrmLive !== 'function') return;
+      state.backfillApplying = true;
+      render();
+      try {
+        const res = await client.backfillCrmLive({ dryRun: false, chunkSize: 15 });
+        if (!destroyed) {
+          state.backfillApplyResult = res || null;
+          const applied = Number(res?.stats?.appliedCount || 0);
+          const rem = Number(res?.stats?.remainingCount || 0);
+          toast(
+            rem > 0
+              ? `Đã áp dụng ${applied} mục, còn lại ${rem} mục — bấm tiếp để hoàn tất.`
+              : `Đã áp dụng xong (${applied} mục), dữ liệu CRM đã khớp 100%.`,
+            'success'
+          );
+          await loadList();
+        }
+      } catch (err) {
+        if (!destroyed) toast(err?.message || 'Không thể áp dụng Backfill CRM.', 'error');
+      } finally {
+        if (!destroyed) {
+          state.backfillApplying = false;
+          render();
+        }
+      }
+    });
+    step2.append(s2Title, s2Desc, applyBtn);
+
+    if (state.backfillApplyResult) {
+      const st = state.backfillApplyResult.stats || {};
+      const resNote = doc.createElement('div');
+      resNote.className = 'ops-crm-warning-box';
+      resNote.style.marginTop = '8px';
+      resNote.setAttribute('data-crm-backfill-apply-result', '1');
+      resNote.textContent = `Đã áp dụng: ${Number(st.appliedCount || 0)} mục · Còn lại: ${Number(st.remainingCount || 0)} mục · Không xóa hồ sơ cũ.`;
+      step2.appendChild(resNote);
+    }
+
+    modal.append(head, step1, step2);
+    backdrop.appendChild(modal);
+    return backdrop;
+  }
+
   function render() {
     if (destroyed) return;
     root.innerHTML = '';
@@ -3579,6 +3872,9 @@ export async function renderOpsCustomersView(hostEl, ctx = {}, params = {}) {
     }
     if (state.exportModalOpen && access.canExportReport === true) {
       root.appendChild(renderExportReportModal());
+    }
+    if (state.backfillModalOpen && access.canManageMasterCrm === true) {
+      root.appendChild(renderBackfillModal());
     }
   }
 
