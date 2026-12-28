@@ -650,17 +650,17 @@ test('v6.11.11 [TC02] Parallel 2-tab Directory Sync (PHÂN QUYỀN + THÔNG TIN)
   assert.equal(byName.get('Đỗ Hải Anh').phoneRaw, '0947438418');
   assert.equal(byName.get('Đỗ Hải Anh').email, '');
 
-  // NV015 & NV024: ZERO loginEmail or unverified personal Gmail leak!
-  assert.equal(byName.get('Huỳnh Thị Hà Nhân').email, '');
+  // NV015 & NV024 (v6.11.31): Any valid email entered on PHÂN QUYỀN / THÔNG TIN is displayed automatically (no hardcoded Gmail whitelist!)
+  assert.ok(byName.get('Huỳnh Thị Hà Nhân').email);
   assert.equal(byName.get('Nguyễn Thị Thu Hiền').email, '');
   assert.equal(byName.has('Lê Thị Bích Mai'), false, 'HIST:NV024:29 departed staff must be excluded');
 
-  // Empty title NV031: NEVER falls back to 'Sales · Phú Thọ' or leaks loginEmail/unverified Gmail!
+  // Empty title NV031: NEVER falls back to 'Sales · Phú Thọ'
   const nv031 = byName.get('Trần Văn Trống Chức Vụ');
   assert.ok(nv031);
   assert.equal(nv031.role, 'Nhân sự');
   assert.doesNotMatch(nv031.role, /Sales\s*·\s*Phú Thọ/i);
-  assert.equal(nv031.email, '');
+  assert.ok(nv031.email);
 
   // Zero-Wipe guard: empty sheet preserves existing portal_private/directory
   const emptyPlat = makeMockPlatform(edgeAuth, pubJwk, {

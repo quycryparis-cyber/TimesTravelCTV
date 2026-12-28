@@ -196,8 +196,8 @@ export function normalizeDirectoryEmail(rawEmail, nameKey = '', opts = {}) {
       .map((s) => s.trim().toLowerCase())
       .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s))
       .filter((s) => {
-        // Never leak personal loginEmail as public business email unless it is an official verified work address
-        if (loginEmailNorm && s === loginEmailNorm && !isVerifiedBusinessContactEmail(s)) return false;
+        // Never leak personal loginEmail as public business email unless explicitly verified from Sheet/Console or official work address
+        if (loginEmailNorm && s === loginEmailNorm && !isVerifiedBusinessContactEmail(s, { allowExplicitVerified: allowVerifiedNonCompany })) return false;
         return isVerifiedBusinessContactEmail(s, { allowExplicitVerified: allowVerifiedNonCompany });
       });
     if (candidates.length) {
