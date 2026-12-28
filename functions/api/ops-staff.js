@@ -403,6 +403,7 @@ export function buildPublicDirectoryPayload(rawStaffList = [], existingDirectory
     zaloPhone: s.zaloPhone,
     zaloUrl: s.zaloUrl,
     email: s.email,
+    workEmailVerified: Boolean(s.email),
     mailtoHref: s.mailtoHref,
     canCall: s.canCall,
     canZalo: s.canZalo,

@@ -347,7 +347,7 @@ export function normalizeSingleDirectoryContact(entry = {}) {
     nameKey,
     {
       loginEmail: entry.loginEmail || '',
-      verified: entry.workEmailVerified === true || Boolean(entry.verifiedWorkEmail)
+      verified: entry.workEmailVerified === true || Boolean(entry.verifiedWorkEmail) || (Boolean(entry.email) && !entry.loginEmail)
     }
   );
   const groupKey = classifyDirectoryGroup({ ...entry, name: rawName, roleDisplay });
@@ -378,6 +378,7 @@ export function normalizeSingleDirectoryContact(entry = {}) {
     zaloPhone: zaloDigits,
     zaloUrl,
     email,
+    workEmailVerified: Boolean(email),
     mailtoHref: email ? `mailto:${email}` : '',
     canCall: Boolean(phoneNorm.raw),
     canZalo: Boolean(zaloUrl),
