@@ -151,6 +151,29 @@ import {
   computeSupplierPricingEmailAudit
 } from '../_lib/serviceSuppliersSyncEngine.js';
 import {
+  NET_IMPORT_V4_SCHEMA,
+  NET_IMPORT_V4_SHEET_NAME,
+  NET_IMPORT_V4_IGNORED_TABS,
+  SUPPLIER_NET_V4_COLLECTION,
+  SUPPLIER_NET_V4_LOGS_COLLECTION,
+  SUPPLIER_NET_V4_EXPORTS_COLLECTION,
+  buildNetV4ExportFilename,
+  buildNetV4LineDocId,
+  buildNetV4ExportToken,
+  canManageSupplierNetV4,
+  canLookupOrderNetForSales,
+  assertSupplierSupportsProductNetV4,
+  expandHotelCatalogToNetV4Lines,
+  expandTicketCatalogToNetV4Lines,
+  normalizeMasterNetV4Line,
+  buildNetV4ExportPayload,
+  checkNetPeriodOverlap,
+  validateNetV4ImportPayload,
+  validateDirectNetV4Changes,
+  lookupOrderTicketPricingNet,
+  lookupOrderHotelPricingNet
+} from '../_lib/supplierNetV4Engine.js';
+import {
   assertNotForbiddenTemplateSheet,
   assertNotReadOnlyPersona,
   getGoogleSheetsDriveSaToken,
@@ -12566,6 +12589,860 @@ async function handleAdjustCommit2027OpeningDelta(env, saToken, actor, body, now
   }, txRes.idempotentReplay ? 200 : 201, corsHeaders);
 }
 
+/* ==================== T30-M07 P0.4: SUPPLIER NET V4 (`NET_IMPORT_V4`) & ORDER LOOKUP ==================== */
+
+function buildNetV4IdempotencyDocId(dataEnv, supplierCode, clientRequestId) {
+  const cleanReq = cleanOpsDocId(clientRequestId || '', 96);
+  if (!cleanReq) return '';
+  return cleanOpsDocId(`netv4__${dataEnv}__${supplierCode}__${cleanReq}`, 140);
+}
+
+async function resolveNetV4SupplierContext(env, saToken, body, fetcher) {
+  const rawCode = cleanOpsDocId(body?.supplierCode || body?.code || '', 40).toUpperCase();
+  if (!rawCode) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'SUPPLIER_CODE_REQUIRED',
+      message: 'Thiếu mã nhà cung cấp (supplierCode).'
+    };
+  }
+
+  // Immediate Tingee guard by code before Firestore lookup
+  const preCheck = assertSupplierSupportsProductNetV4(rawCode);
+  if (!preCheck.ok) return preCheck;
+
+  const supDoc = await resolveCanonicalSupplierDoc(env, saToken, rawCode, fetcher).catch(() => null);
+  if (supDoc) {
+    const docCheck = assertSupplierSupportsProductNetV4(supDoc);
+    if (!docCheck.ok) return docCheck;
+  }
+
+  const canonicalCode = cleanOpsDocId(supDoc?.supplierCode || rawCode, 40).toUpperCase();
+  const supplierName = sanitizeOpsText(
+    supDoc?.name || supDoc?.supplierName || body?.supplierName || canonicalCode,
+    160
+  ) || canonicalCode;
+  const serviceType = normalizeServiceType(supDoc?.serviceType || body?.serviceType, 'hotel');
+
+  return {
+    ok: true,
+    supplierCode: canonicalCode,
+    supplierName,
+    serviceType,
+    supplierDoc: supDoc
+  };
+}
+
+async function loadNetV4MasterLinesForSupplier(env, saToken, dataEnv, supCtx, body, fetcher) {
+  const { supplierCode, serviceType, supplierDoc } = supCtx;
+  const queryRes = await fsRunQuery(
+    env,
+    saToken,
+    SUPPLIER_NET_V4_COLLECTION,
+    { fieldPath: 'supplierCode', op: 'EQUAL', value: supplierCode, limit: 1500 },
+    fetcher
+  ).catch(() => ({ docs: [] }));
+
+  const storedByLineId = new Map();
+  const storedList = [];
+  for (const d of (Array.isArray(queryRes?.docs) ? queryRes.docs : [])) {
+    const rec = d?.data;
+    if (!rec || typeof rec !== 'object') continue;
+    const recEnv = rec.dataEnv === 'live' ? 'live' : (rec.dataEnv === 'pilot' ? 'pilot' : dataEnv);
+    if (recEnv !== dataEnv) continue;
+    const norm = normalizeMasterNetV4Line(rec, supplierCode);
+    if (!norm.rateLineId) continue;
+    storedByLineId.set(norm.rateLineId, norm);
+    storedList.push(norm);
+  }
+
+  // Optional authoritative source rows (hotel / ticket catalog lines)
+  let expandedSource = [];
+  const periodYear = Number(body?.periodYear) || 2027;
+  if (Array.isArray(body?.hotelRateLines)) {
+    expandedSource = expandHotelCatalogToNetV4Lines(body.hotelRateLines, { supplierCode, periodYear });
+  } else if (Array.isArray(body?.ticketRateLines)) {
+    expandedSource = expandTicketCatalogToNetV4Lines(body.ticketRateLines, { supplierCode, periodYear });
+  } else if (Array.isArray(body?.sourceRows)) {
+    expandedSource = serviceType === 'ticket'
+      ? expandTicketCatalogToNetV4Lines(body.sourceRows, { supplierCode, periodYear })
+      : expandHotelCatalogToNetV4Lines(body.sourceRows, { supplierCode, periodYear });
+  } else if (Array.isArray(supplierDoc?.netSourceLines) && supplierDoc.netSourceLines.length > 0) {
+    expandedSource = serviceType === 'ticket'
+      ? expandTicketCatalogToNetV4Lines(supplierDoc.netSourceLines, { supplierCode, periodYear })
+      : expandHotelCatalogToNetV4Lines(supplierDoc.netSourceLines, { supplierCode, periodYear });
+  }
+
+  if (expandedSource.length === 0) {
+    return { lines: storedList, storedByLineId };
+  }
+
+  const merged = [];
+  const seenIds = new Set();
+  for (const src of expandedSource) {
+    const stored = storedByLineId.get(src.rateLineId);
+    seenIds.add(src.rateLineId);
+    if (stored) {
+      // ALWAYS preserve authoritative CTV price from source; overlay stored NET, note & rowVersion
+      merged.push(normalizeMasterNetV4Line({
+        ...src,
+        netVnd: stored.netVnd,
+        note: stored.note !== undefined ? stored.note : src.note,
+        rowVersion: stored.rowVersion,
+        commonSource: stored.commonSource || src.commonSource || '',
+        updatedAt: stored.updatedAt || '',
+        updatedBy: stored.updatedBy || ''
+      }, supplierCode));
+    } else {
+      merged.push(src);
+    }
+  }
+
+  // Append custom NET periods or extra stored lines belonging to this supplier
+  for (const st of storedList) {
+    if (!seenIds.has(st.rateLineId)) {
+      merged.push(st);
+    }
+  }
+
+  return { lines: merged, storedByLineId };
+}
+
+async function loadValidNetV4ExportTokens(env, saToken, dataEnv, supplierCode, fetcher) {
+  const queryRes = await fsRunQuery(
+    env,
+    saToken,
+    SUPPLIER_NET_V4_EXPORTS_COLLECTION,
+    { fieldPath: 'supplierCode', op: 'EQUAL', value: supplierCode, limit: 200 },
+    fetcher
+  ).catch(() => ({ docs: [] }));
+
+  const validSet = new Set();
+  for (const d of (Array.isArray(queryRes?.docs) ? queryRes.docs : [])) {
+    const rec = d?.data;
+    if (!rec || typeof rec !== 'object') continue;
+    const recEnv = rec.dataEnv === 'live' ? 'live' : (rec.dataEnv === 'pilot' ? 'pilot' : dataEnv);
+    if (recEnv !== dataEnv) continue;
+    const tok = String(rec.exportToken || d.id || '').trim();
+    if (tok) validSet.add(tok);
+  }
+  return validSet;
+}
+
+async function commitNetV4UpdatesInTx(env, saToken, actor, {
+  dataEnv,
+  supplierCode,
+  supplierName,
+  channel,
+  commonSource,
+  clientRequestId,
+  exportToken,
+  masterByLineId,
+  validUpdates,
+  validNewPeriods,
+  counts,
+  warnings,
+  nowMs
+}, fetcher) {
+  const nowIso = new Date(nowMs).toISOString();
+  const idemDocId = buildNetV4IdempotencyDocId(dataEnv, supplierCode, clientRequestId);
+
+  return runFirestoreTransaction(env, saToken, async (tx) => {
+    const targetDocIds = [];
+    const targetDocNames = [];
+    if (idemDocId) {
+      targetDocNames.push(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, idemDocId));
+    }
+    for (const u of validUpdates) {
+      const docId = buildNetV4LineDocId(dataEnv, supplierCode, u.rateLineId);
+      targetDocIds.push({ kind: 'update', docId, item: u });
+      targetDocNames.push(fsDocName(env, SUPPLIER_NET_V4_COLLECTION, docId));
+    }
+    for (const np of validNewPeriods) {
+      const docId = buildNetV4LineDocId(dataEnv, supplierCode, np.line.rateLineId);
+      targetDocIds.push({ kind: 'new_period', docId, item: np });
+      targetDocNames.push(fsDocName(env, SUPPLIER_NET_V4_COLLECTION, docId));
+    }
+
+    const snapMap = targetDocNames.length > 0 ? await tx.batchGet(targetDocNames) : new Map();
+
+    // Idempotent replay inside TX
+    if (idemDocId) {
+      const idemSnap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, idemDocId));
+      if (idemSnap?.exists && idemSnap.data?.response) {
+        return {
+          ...idemSnap.data.response,
+          idempotentReplay: true
+        };
+      }
+    }
+
+    // Re-check live rowVersion inside TX to guarantee zero concurrent silent overwrite
+    for (const entry of targetDocIds) {
+      if (entry.kind !== 'update') continue;
+      const u = entry.item;
+      const snap = snapMap.get(fsDocName(env, SUPPLIER_NET_V4_COLLECTION, entry.docId));
+      const liveVer = snap?.exists && snap.data ? Math.max(1, Math.floor(Number(snap.data.rowVersion) || 1)) : u.oldRowVersion;
+      if (liveVer !== u.oldRowVersion) {
+        throw Object.assign(
+          new Error(`Phiên bản dòng ${u.rateLineId} đã thay đổi đồng thời trên máy chủ (v${liveVer}).`),
+          {
+            status: 409,
+            code: 'ROW_VERSION_CONFLICT',
+            payload: { rateLineId: u.rateLineId, expectedRowVersion: u.oldRowVersion, liveRowVersion: liveVer }
+          }
+        );
+      }
+    }
+
+    const writtenLines = [];
+    const auditLogIds = [];
+
+    for (const entry of targetDocIds) {
+      if (entry.kind === 'update') {
+        const u = entry.item;
+        const master = masterByLineId.get(u.rateLineId) || {};
+        const snap = snapMap.get(fsDocName(env, SUPPLIER_NET_V4_COLLECTION, entry.docId));
+        const prevDoc = snap?.exists && snap.data ? snap.data : {};
+
+        // STRICT INVARIANT: NEVER overwrite ctvPriceVnd!
+        const nextDoc = {
+          ...prevDoc,
+          ...master,
+          docId: entry.docId,
+          dataEnv,
+          supplierCode,
+          supplierName,
+          productId: u.productId,
+          rateLineId: u.rateLineId,
+          ctvPriceVnd: master.ctvPriceVnd !== undefined ? master.ctvPriceVnd : (prevDoc.ctvPriceVnd ?? null),
+          netVnd: u.newNetVnd,
+          note: u.newNote,
+          commonSource: commonSource || prevDoc.commonSource || '',
+          lastChannel: channel,
+          lastExportToken: u.exportToken || exportToken || prevDoc.lastExportToken || '',
+          rowVersion: u.newRowVersion,
+          updatedBy: actor.email || '',
+          updatedByName: actor.name || '',
+          updatedByStaffId: actor.staffId || '',
+          updatedAt: nowIso
+        };
+
+        tx.set(SUPPLIER_NET_V4_COLLECTION, entry.docId, nextDoc);
+        writtenLines.push(nextDoc);
+
+        const logId = cleanOpsDocId(
+          `nlog__${dataEnv}__${supplierCode}__${u.rateLineId}__v${u.newRowVersion}__${nowMs}`,
+          140
+        );
+        auditLogIds.push(logId);
+        tx.set(SUPPLIER_NET_V4_LOGS_COLLECTION, logId, {
+          logId,
+          dataEnv,
+          channel,
+          actionType: 'update_net',
+          supplierCode,
+          supplierName,
+          productId: u.productId,
+          rateLineId: u.rateLineId,
+          oldNetVnd: u.oldNetVnd,
+          newNetVnd: u.newNetVnd,
+          ctvPriceVnd: nextDoc.ctvPriceVnd,
+          oldNote: u.oldNote,
+          newNote: u.newNote,
+          oldRowVersion: u.oldRowVersion,
+          newRowVersion: u.newRowVersion,
+          commonSource,
+          exportToken: u.exportToken || exportToken || '',
+          clientRequestId: clientRequestId || '',
+          warnings: u.warnings || [],
+          actorEmail: actor.email || '',
+          actorName: actor.name || '',
+          actorStaffId: actor.staffId || '',
+          timestamp: nowIso
+        });
+      } else if (entry.kind === 'new_period') {
+        const np = entry.item;
+        const line = np.line;
+        const nextDoc = {
+          ...line,
+          docId: entry.docId,
+          dataEnv,
+          supplierCode,
+          supplierName,
+          commonSource,
+          lastChannel: channel,
+          isCustomNetPeriod: true,
+          rowVersion: 1,
+          createdBy: actor.email || '',
+          createdAt: nowIso,
+          updatedBy: actor.email || '',
+          updatedByName: actor.name || '',
+          updatedByStaffId: actor.staffId || '',
+          updatedAt: nowIso
+        };
+        tx.set(SUPPLIER_NET_V4_COLLECTION, entry.docId, nextDoc);
+        writtenLines.push(nextDoc);
+
+        const logId = cleanOpsDocId(
+          `nlog__${dataEnv}__${supplierCode}__${line.rateLineId}__v1__${nowMs}`,
+          140
+        );
+        auditLogIds.push(logId);
+        tx.set(SUPPLIER_NET_V4_LOGS_COLLECTION, logId, {
+          logId,
+          dataEnv,
+          channel,
+          actionType: 'add_net_period',
+          supplierCode,
+          supplierName,
+          productId: line.productId,
+          rateLineId: line.rateLineId,
+          oldNetVnd: null,
+          newNetVnd: line.netVnd,
+          ctvPriceVnd: line.ctvPriceVnd,
+          oldNote: '',
+          newNote: line.note || '',
+          oldRowVersion: 0,
+          newRowVersion: 1,
+          netValidFrom: line.netValidFrom,
+          netValidTo: line.netValidTo,
+          commonSource,
+          exportToken: '',
+          clientRequestId: clientRequestId || '',
+          warnings: np.warnings || [],
+          actorEmail: actor.email || '',
+          actorName: actor.name || '',
+          actorStaffId: actor.staffId || '',
+          timestamp: nowIso
+        });
+      }
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: channel === 'excel' ? 'net_v4_import_commit' : 'net_v4_save_direct',
+      entityType: 'supplier_net_v4',
+      entityId: `${dataEnv}__${supplierCode}`,
+      dataEnv,
+      detail: {
+        supplierCode,
+        channel,
+        committedCount: writtenLines.length,
+        auditLogCount: auditLogIds.length,
+        commonSource,
+        exportToken: exportToken || '',
+        clientRequestId: clientRequestId || ''
+      }
+    });
+
+    const summaryResponse = {
+      schema: NET_IMPORT_V4_SCHEMA,
+      dataEnv,
+      channel,
+      supplierCode,
+      supplierName,
+      committedCount: writtenLines.length,
+      updatedLinesCount: validUpdates.length,
+      addedPeriodsCount: validNewPeriods.length,
+      auditLogIds,
+      writtenLines,
+      counts,
+      warnings,
+      writesFundLedger: false,
+      writesCashVouchers: false,
+      createdNewSupplier: false,
+      createdNewProduct: false,
+      mutatedCtvPrice: false,
+      committedAt: nowIso
+    };
+
+    if (idemDocId) {
+      tx.set(OPS_COLLECTIONS.IDEMPOTENCY, idemDocId, {
+        idemDocId,
+        dataEnv,
+        supplierCode,
+        clientRequestId,
+        action: channel === 'excel' ? 'net_v4_import_commit' : 'net_v4_save_direct',
+        actorEmail: actor.email || '',
+        createdAt: nowIso,
+        response: summaryResponse
+      });
+    }
+
+    return {
+      ...summaryResponse,
+      idempotentReplay: false
+    };
+  }, { fetcher });
+}
+
+async function handleNetV4List(env, saToken, actor, body, fetcher, corsHeaders) {
+  const supCtx = await resolveNetV4SupplierContext(env, saToken, body, fetcher);
+  if (!supCtx.ok) {
+    return jsonResponse({ ok: false, error: supCtx.error, message: supCtx.message }, supCtx.status, corsHeaders);
+  }
+  if (!canManageSupplierNetV4(actor, { supplierCode: supCtx.supplierCode })) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'NET_V4_FORBIDDEN',
+        message: 'Chỉ Founder hoặc nhân sự Phòng Sản phẩm được cấp quyền K + AX (đúng phạm vi NCC) mới được xem và quản lý bảng giá NET NCC.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const { lines } = await loadNetV4MasterLinesForSupplier(env, saToken, dataEnv, supCtx, body, fetcher);
+
+  const searchQ = foldVi(body?.search || body?.q || '');
+  const onlyWaitingNet = body?.onlyWaitingNet === true;
+  const filtered = lines.filter((line) => {
+    if (onlyWaitingNet && line.netVnd !== null) return false;
+    if (searchQ) {
+      const hay = foldVi(`${line.productDisplay} ${line.periodAudienceDisplay} ${line.roomName || ''} ${line.ticketName || ''} ${line.note || ''}`);
+      if (!hay.includes(searchQ)) return false;
+    }
+    return true;
+  });
+
+  const waitingNetCount = lines.filter((l) => l.netVnd === null).length;
+  const pricedNetCount = lines.length - waitingNetCount;
+  const commonSource = sanitizeOpsText(
+    lines.find((l) => l.commonSource)?.commonSource || supCtx.supplierDoc?.netCommonSource || '',
+    200
+  );
+
+  return jsonResponse({
+    ok: true,
+    schema: NET_IMPORT_V4_SCHEMA,
+    sheetName: NET_IMPORT_V4_SHEET_NAME,
+    dataEnv,
+    supplierCode: supCtx.supplierCode,
+    supplierName: supCtx.supplierName,
+    serviceType: supCtx.serviceType,
+    commonSource,
+    totalLines: lines.length,
+    filteredCount: filtered.length,
+    pricedNetCount,
+    waitingNetCount,
+    lines: filtered,
+    rows: filtered
+  }, 200, corsHeaders);
+}
+
+async function handleNetV4ExportPayload(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const supCtx = await resolveNetV4SupplierContext(env, saToken, body, fetcher);
+  if (!supCtx.ok) {
+    return jsonResponse({ ok: false, error: supCtx.error, message: supCtx.message }, supCtx.status, corsHeaders);
+  }
+  if (!canManageSupplierNetV4(actor, { supplierCode: supCtx.supplierCode })) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'NET_V4_FORBIDDEN',
+        message: 'Chỉ Founder hoặc nhân sự Phòng Sản phẩm được cấp quyền K + AX (đúng phạm vi NCC) mới được xuất mẫu Excel NET NCC.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const { lines } = await loadNetV4MasterLinesForSupplier(env, saToken, dataEnv, supCtx, body, fetcher);
+  const periodYear = Number(body?.periodYear) || 2027;
+  const commonSource = sanitizeOpsText(
+    body?.commonSource || lines.find((l) => l.commonSource)?.commonSource || '',
+    200
+  );
+  const exportToken = buildNetV4ExportToken(supCtx.supplierCode, nowMs);
+
+  const payload = buildNetV4ExportPayload({
+    supplierCode: supCtx.supplierCode,
+    supplierName: supCtx.supplierName,
+    periodYear,
+    commonSource,
+    lines,
+    exportToken,
+    nowMs
+  });
+
+  // Record server-issued exportToken for strict import validation (skip write on read-only persona preview)
+  if (!isPilotPersonaReadOnly(actor)) {
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      tx.set(SUPPLIER_NET_V4_EXPORTS_COLLECTION, exportToken, {
+        exportToken,
+        schema: NET_IMPORT_V4_SCHEMA,
+        dataEnv,
+        supplierCode: supCtx.supplierCode,
+        supplierName: supCtx.supplierName,
+        periodYear: payload.periodYear,
+        filename: payload.filename,
+        rowCount: payload.rowCount,
+        createdBy: actor.email || '',
+        createdAt: payload.exportedAt
+      });
+    }, { fetcher });
+  }
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    ...payload
+  }, 200, corsHeaders);
+}
+
+async function handleNetV4ImportPreview(env, saToken, actor, body, fetcher, corsHeaders) {
+  const supCtx = await resolveNetV4SupplierContext(env, saToken, body, fetcher);
+  if (!supCtx.ok) {
+    return jsonResponse({ ok: false, error: supCtx.error, message: supCtx.message }, supCtx.status, corsHeaders);
+  }
+  if (!canManageSupplierNetV4(actor, { supplierCode: supCtx.supplierCode })) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'NET_V4_FORBIDDEN',
+        message: 'Chỉ Founder hoặc nhân sự Phòng Sản phẩm được cấp quyền K + AX (đúng phạm vi NCC) mới được kiểm tra nhập Excel NET.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const [{ lines }, validExportTokens] = await Promise.all([
+    loadNetV4MasterLinesForSupplier(env, saToken, dataEnv, supCtx, body, fetcher),
+    loadValidNetV4ExportTokens(env, saToken, dataEnv, supCtx.supplierCode, fetcher)
+  ]);
+
+  const validation = validateNetV4ImportPayload({
+    supplierCode: supCtx.supplierCode,
+    masterLines: lines,
+    validExportTokens,
+    workbook: body?.workbook || null,
+    sheetName: body?.sheetName || '',
+    schemaMarker: body?.schemaMarker || body?.R3 || '',
+    commonSource: body?.commonSource ?? body?.C3 ?? '',
+    hasMacro: body?.hasMacro === true,
+    fileName: body?.fileName || body?.filename || '',
+    rows: Array.isArray(body?.rows) ? body.rows : null,
+    availableSheets: Array.isArray(body?.availableSheets) ? body.availableSheets : null
+  });
+
+  return jsonResponse({
+    ok: true,
+    dryRun: true,
+    dataEnv,
+    ...validation
+  }, 200, corsHeaders);
+}
+
+async function handleNetV4ImportCommit(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+
+  const supCtx = await resolveNetV4SupplierContext(env, saToken, body, fetcher);
+  if (!supCtx.ok) {
+    return jsonResponse({ ok: false, error: supCtx.error, message: supCtx.message }, supCtx.status, corsHeaders);
+  }
+  if (!canManageSupplierNetV4(actor, { supplierCode: supCtx.supplierCode })) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'NET_V4_FORBIDDEN',
+        message: 'Chỉ Founder hoặc nhân sự Phòng Sản phẩm được cấp quyền K + AX (đúng phạm vi NCC) mới được xác nhận nhập Excel NET.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const clientRequestId = cleanOpsDocId(body?.clientRequestId || body?.idempotencyKey || '', 96);
+
+  // Fast-path idempotent replay check BEFORE rowVersion validation so exact retries succeed cleanly
+  const idemDocId = buildNetV4IdempotencyDocId(dataEnv, supCtx.supplierCode, clientRequestId);
+  if (idemDocId) {
+    const existingIdem = await fsGetDoc(env, saToken, OPS_COLLECTIONS.IDEMPOTENCY, idemDocId, fetcher).catch(() => null);
+    if (existingIdem?.data?.response) {
+      return jsonResponse({
+        ok: true,
+        ...existingIdem.data.response,
+        idempotentReplay: true
+      }, 200, corsHeaders);
+    }
+  }
+
+  const [{ lines }, validExportTokens] = await Promise.all([
+    loadNetV4MasterLinesForSupplier(env, saToken, dataEnv, supCtx, body, fetcher),
+    loadValidNetV4ExportTokens(env, saToken, dataEnv, supCtx.supplierCode, fetcher)
+  ]);
+
+  const validation = validateNetV4ImportPayload({
+    supplierCode: supCtx.supplierCode,
+    masterLines: lines,
+    validExportTokens,
+    workbook: body?.workbook || null,
+    sheetName: body?.sheetName || '',
+    schemaMarker: body?.schemaMarker || body?.R3 || '',
+    commonSource: body?.commonSource ?? body?.C3 ?? '',
+    hasMacro: body?.hasMacro === true,
+    fileName: body?.fileName || body?.filename || '',
+    rows: Array.isArray(body?.rows) ? body.rows : null,
+    availableSheets: Array.isArray(body?.availableSheets) ? body.availableSheets : null
+  });
+
+  // ZERO PARTIAL SILENT WRITE: block entire commit if ANY error or CTV tamper exists!
+  if (validation.errorCount > 0 || validation.ctvModifiedCount > 0) {
+    return jsonResponse({
+      ok: false,
+      error: 'NET_IMPORT_HAS_ERRORS',
+      message: 'File nhập NET còn lỗi hoặc Giá CTV bị sửa — chặn lưu toàn bộ (0 dòng được ghi).',
+      dataEnv,
+      ...validation
+    }, 400, corsHeaders);
+  }
+
+  if (validation.validCount === 0) {
+    return jsonResponse({
+      ok: true,
+      dataEnv,
+      channel: 'excel',
+      supplierCode: supCtx.supplierCode,
+      committedCount: 0,
+      idempotentReplay: false,
+      writesFundLedger: false,
+      writesCashVouchers: false,
+      ...validation
+    }, 200, corsHeaders);
+  }
+
+  const masterByLineId = new Map(lines.map((l) => [l.rateLineId, l]));
+  const firstToken = validation.validUpdates[0]?.exportToken || '';
+  const txRes = await commitNetV4UpdatesInTx(env, saToken, actor, {
+    dataEnv,
+    supplierCode: supCtx.supplierCode,
+    supplierName: supCtx.supplierName,
+    channel: 'excel',
+    commonSource: validation.commonSource,
+    clientRequestId,
+    exportToken: firstToken,
+    masterByLineId,
+    validUpdates: validation.validUpdates,
+    validNewPeriods: [],
+    counts: validation.counts,
+    warnings: validation.warnings,
+    nowMs
+  }, fetcher);
+
+  return jsonResponse({
+    ok: true,
+    ...txRes,
+    previewRows: validation.previewRows
+  }, 200, corsHeaders);
+}
+
+async function handleNetV4SaveDirect(env, saToken, actor, body, nowMs, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+
+  const supCtx = await resolveNetV4SupplierContext(env, saToken, body, fetcher);
+  if (!supCtx.ok) {
+    return jsonResponse({ ok: false, error: supCtx.error, message: supCtx.message }, supCtx.status, corsHeaders);
+  }
+  if (!canManageSupplierNetV4(actor, { supplierCode: supCtx.supplierCode })) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'NET_V4_FORBIDDEN',
+        message: 'Chỉ Founder hoặc nhân sự Phòng Sản phẩm được cấp quyền K + AX (đúng phạm vi NCC) mới được lưu bảng NET trực tiếp.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const clientRequestId = cleanOpsDocId(body?.clientRequestId || body?.idempotencyKey || '', 96);
+
+  const idemDocId = buildNetV4IdempotencyDocId(dataEnv, supCtx.supplierCode, clientRequestId);
+  if (idemDocId) {
+    const existingIdem = await fsGetDoc(env, saToken, OPS_COLLECTIONS.IDEMPOTENCY, idemDocId, fetcher).catch(() => null);
+    if (existingIdem?.data?.response) {
+      return jsonResponse({
+        ok: true,
+        ...existingIdem.data.response,
+        idempotentReplay: true
+      }, 200, corsHeaders);
+    }
+  }
+
+  const { lines } = await loadNetV4MasterLinesForSupplier(env, saToken, dataEnv, supCtx, body, fetcher);
+  const rawChanges = Array.isArray(body?.changes) ? body.changes : (Array.isArray(body?.rows) ? body.rows : []);
+  const rawNewPeriods = Array.isArray(body?.newPeriods) ? body.newPeriods : [];
+
+  const validation = validateDirectNetV4Changes({
+    supplierCode: supCtx.supplierCode,
+    masterLines: lines,
+    changes: rawChanges,
+    newPeriods: rawNewPeriods,
+    commonSource: body?.commonSource ?? ''
+  });
+
+  if (validation.errorCount > 0 || validation.ctvModifiedCount > 0) {
+    const hasOverlap = validation.errors.some((e) => e.code === 'NET_PERIOD_OVERLAP');
+    return jsonResponse({
+      ok: false,
+      error: hasOverlap ? 'NET_PERIOD_OVERLAP' : 'NET_IMPORT_HAS_ERRORS',
+      message: validation.errors[0]?.message || 'Dữ liệu nhập NET còn lỗi — chặn lưu toàn bộ.',
+      dataEnv,
+      ...validation
+    }, 400, corsHeaders);
+  }
+
+  if (body?.dryRun === true || body?.previewOnly === true) {
+    return jsonResponse({
+      ok: true,
+      dryRun: true,
+      dataEnv,
+      ...validation
+    }, 200, corsHeaders);
+  }
+
+  if (validation.validCount === 0) {
+    return jsonResponse({
+      ok: true,
+      dataEnv,
+      channel: 'direct',
+      supplierCode: supCtx.supplierCode,
+      committedCount: 0,
+      idempotentReplay: false,
+      writesFundLedger: false,
+      writesCashVouchers: false,
+      ...validation
+    }, 200, corsHeaders);
+  }
+
+  const masterByLineId = new Map(lines.map((l) => [l.rateLineId, l]));
+  const txRes = await commitNetV4UpdatesInTx(env, saToken, actor, {
+    dataEnv,
+    supplierCode: supCtx.supplierCode,
+    supplierName: supCtx.supplierName,
+    channel: 'direct',
+    commonSource: validation.commonSource,
+    clientRequestId,
+    exportToken: '',
+    masterByLineId,
+    validUpdates: validation.validUpdates,
+    validNewPeriods: validation.validNewPeriods,
+    counts: validation.counts,
+    warnings: validation.warnings,
+    nowMs
+  }, fetcher);
+
+  return jsonResponse({
+    ok: true,
+    ...txRes,
+    previewRows: validation.previewRows
+  }, 200, corsHeaders);
+}
+
+async function handleOrderLookupTicketNet(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canLookupOrderNetForSales(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'ORDER_NET_LOOKUP_FORBIDDEN',
+        message: 'Tài khoản không có quyền tra cứu giá CTV & NET trong luồng tạo đơn.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const supCtx = await resolveNetV4SupplierContext(env, saToken, body, fetcher);
+  if (!supCtx.ok) {
+    return jsonResponse({ ok: false, error: supCtx.error, message: supCtx.message }, supCtx.status, corsHeaders);
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const { lines } = await loadNetV4MasterLinesForSupplier(
+    env,
+    saToken,
+    dataEnv,
+    { ...supCtx, serviceType: 'ticket' },
+    body,
+    fetcher
+  );
+
+  const result = lookupOrderTicketPricingNet({
+    supplierCode: supCtx.supplierCode,
+    attractionId: body?.attractionId || '',
+    attractionName: body?.attractionName || '',
+    useDate: body?.useDate || '',
+    guestCounts: body?.guestCounts || {},
+    market: body?.market || '',
+    lines
+  });
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    supplierName: supCtx.supplierName,
+    ...result
+  }, 200, corsHeaders);
+}
+
+async function handleOrderLookupHotelNet(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canLookupOrderNetForSales(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'ORDER_NET_LOOKUP_FORBIDDEN',
+        message: 'Tài khoản không có quyền tra cứu giá CTV & NET khách sạn trong luồng tạo đơn.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const supCtx = await resolveNetV4SupplierContext(env, saToken, body, fetcher);
+  if (!supCtx.ok) {
+    return jsonResponse({ ok: false, error: supCtx.error, message: supCtx.message }, supCtx.status, corsHeaders);
+  }
+
+  const dataEnv = await resolveSupplierFundEnv(env, saToken, body, fetcher);
+  const { lines } = await loadNetV4MasterLinesForSupplier(
+    env,
+    saToken,
+    dataEnv,
+    { ...supCtx, serviceType: 'hotel' },
+    body,
+    fetcher
+  );
+
+  const result = lookupOrderHotelPricingNet({
+    supplierCode: supCtx.supplierCode,
+    checkIn: body?.checkIn || '',
+    checkOut: body?.checkOut || '',
+    roomsCount: body?.roomsCount ?? 1,
+    adults: body?.adults ?? 2,
+    children: body?.children ?? 0,
+    market: body?.market || '',
+    lines
+  });
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    supplierName: supCtx.supplierName,
+    ...result
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -12806,6 +13683,27 @@ export async function onRequestPost(context) {
     }
     if (action === 'adjust_commit_2027_opening_delta') {
       return await handleAdjustCommit2027OpeningDelta(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'net_v4_list') {
+      return await handleNetV4List(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'net_v4_save_direct') {
+      return await handleNetV4SaveDirect(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'net_v4_export_payload') {
+      return await handleNetV4ExportPayload(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'net_v4_import_preview') {
+      return await handleNetV4ImportPreview(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'net_v4_import_commit') {
+      return await handleNetV4ImportCommit(env, auth.saToken, auth.actor, body, nowMs, fetcher, corsHeaders);
+    }
+    if (action === 'order_lookup_ticket_net') {
+      return await handleOrderLookupTicketNet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'order_lookup_hotel_net') {
+      return await handleOrderLookupHotelNet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'upsert_commit') {
       return await handleUpsertCommit(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

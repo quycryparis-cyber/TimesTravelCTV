@@ -39,7 +39,9 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-#tt-ops-root {
+#tt-ops-root,
+.tt-ol-modal-backdrop,
+.tt-ops-qr-inline-card {
   --ops-font-sans: 'Be Vietnam Pro', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --ops-brand: #A3164B;
   --ops-brand-dark: #881337;
@@ -77,7 +79,9 @@
   --ops-radius-sm: 10px;
   --ops-shadow: 0 1px 3px rgba(17, 24, 39, 0.06), 0 1px 2px rgba(17, 24, 39, 0.04);
   --ops-shadow-lg: 0 20px 45px rgba(17, 24, 39, 0.18);
+}
 
+#tt-ops-root {
   position: fixed;
   inset: 0;
   height: 100vh;
@@ -565,24 +569,24 @@
 }
 
 .ops-btn-primary {
-  background: var(--ops-brand);
+  background: var(--ops-brand, #A3164B);
   color: #FFFFFF;
-  border-color: var(--ops-brand);
+  border-color: var(--ops-brand, #A3164B);
 }
 
 .ops-btn-primary:hover:not(:disabled) {
-  background: var(--ops-brand-hover);
-  border-color: var(--ops-brand-hover);
+  background: var(--ops-brand-hover, #9F1239);
+  border-color: var(--ops-brand-hover, #9F1239);
 }
 
 .ops-btn-outline {
-  background: var(--ops-card);
-  color: var(--ops-brand);
-  border-color: var(--ops-brand);
+  background: var(--ops-card, #FFFFFF);
+  color: var(--ops-brand, #A3164B);
+  border-color: var(--ops-brand, #A3164B);
 }
 
 .ops-btn-outline:hover:not(:disabled) {
-  background: var(--ops-brand-soft);
+  background: var(--ops-brand-soft, #FFF1F5);
 }
 
 .ops-btn-neutral {

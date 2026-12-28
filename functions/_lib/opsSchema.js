@@ -1868,8 +1868,79 @@ export const SUPPLIER_PRICE_SHEET_LABELS = Object.freeze({
   NO_PRICE_NEEDED: 'Không cần bảng giá'
 });
 
-export function evaluateSupplierPriceSheetStatus(supplier = {}, catalogEntry = null, nowIso = '') {
+export function evaluateProgramDateEligibilityT30(program = {}, opts = {}) {
+  const p = program && typeof program === 'object' ? program : {};
+  const bookingDateIso = String(opts.bookingDateIso || getVnDateParts().isoDate).slice(0, 10);
+  const stayFromIso = String(opts.stayFromIso || '').slice(0, 10);
+  const stayToIso = String(opts.stayToIso || stayFromIso || '').slice(0, 10);
+  const isConfirmedBooking = opts.isConfirmedBooking === true;
+
+  if (isConfirmedBooking) {
+    return {
+      eligible: true,
+      lockedConfirmedBooking: true,
+      reason: 'CONFIRMED_BOOKING_PRICE_LOCKED'
+    };
+  }
+
+  const bookFrom = String(p.bookFrom || p.bookingFrom || '').trim().slice(0, 10);
+  const bookTo = String(p.bookTo || p.bookingTo || '').trim().slice(0, 10);
+  const stayFrom = String(p.stayFrom || p.validFrom || p.fromDate || '').trim().slice(0, 10);
+  const stayTo = String(p.stayTo || p.validTo || p.toDate || p.expiresAt || '').trim().slice(0, 10);
+  const ebMinRaw = Number(p.earlyBirdMinDays ?? p.minAdvanceDays ?? p.earlyBirdDays ?? 0);
+  const earlyBirdMinDays = Number.isFinite(ebMinRaw) && ebMinRaw > 0 ? Math.floor(ebMinRaw) : 0;
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(bookFrom) && bookingDateIso < bookFrom) {
+    return { eligible: false, reason: 'BOOKING_BEFORE_WINDOW', bookFrom, bookTo };
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(bookTo) && bookingDateIso > bookTo) {
+    return { eligible: false, reason: 'BOOKING_WINDOW_EXPIRED', bookFrom, bookTo };
+  }
+
+  if (stayFromIso && /^\d{4}-\d{2}-\d{2}$/.test(stayFromIso)) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(stayFrom) && stayFromIso < stayFrom) {
+      return { eligible: false, reason: 'STAY_BEFORE_WINDOW', stayFrom, stayTo };
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(stayTo) && stayToIso > stayTo) {
+      return { eligible: false, reason: 'STAY_AFTER_WINDOW', stayFrom, stayTo };
+    }
+    if (earlyBirdMinDays > 0) {
+      const leadDays = diffIsoNights(bookingDateIso, stayFromIso);
+      if (!Number.isFinite(leadDays) || leadDays < earlyBirdMinDays) {
+        return {
+          eligible: false,
+          reason: 'EARLY_BIRD_MIN_DAYS_NOT_MET',
+          earlyBirdMinDays,
+          actualLeadDays: Number.isFinite(leadDays) ? leadDays : 0
+        };
+      }
+    }
+  } else {
+    // General catalog sellability check (when no specific stay dates provided):
+    // Program is sellable if stay window has not ended AND booking window has not ended
+    // AND if earlyBirdMinDays > 0, at least one stay date in [stayFrom..stayTo] is >= bookingDate + earlyBirdMinDays.
+    if (/^\d{4}-\d{2}-\d{2}$/.test(stayTo) && stayTo < bookingDateIso) {
+      return { eligible: false, reason: 'STAY_WINDOW_EXPIRED', stayFrom, stayTo };
+    }
+    if (earlyBirdMinDays > 0 && /^\d{4}-\d{2}-\d{2}$/.test(stayTo)) {
+      const maxLead = diffIsoNights(bookingDateIso, stayTo);
+      if (!Number.isFinite(maxLead) || maxLead < earlyBirdMinDays) {
+        return {
+          eligible: false,
+          reason: 'EARLY_BIRD_WINDOW_EXPIRED',
+          earlyBirdMinDays,
+          maxPossibleLeadDays: Number.isFinite(maxLead) ? maxLead : 0
+        };
+      }
+    }
+  }
+
+  return { eligible: true, reason: 'OK' };
+}
+
+export function evaluateSupplierPriceSheetStatus(supplier = {}, catalogEntry = null, nowIso = '', options = null) {
   const sup = supplier && typeof supplier === 'object' ? supplier : {};
+  const opts = options && typeof options === 'object' ? options : {};
   const today = String(nowIso || getVnDateParts().isoDate).slice(0, 10);
   if (sup.noPriceNeeded === true || sup.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED) {
     return {
@@ -1880,14 +1951,30 @@ export function evaluateSupplierPriceSheetStatus(supplier = {}, catalogEntry = n
     };
   }
   const hasSupplierCode = Boolean(String(sup.shortSupplierCode || sup.supplierCode || '').trim());
-  const linkedFacilityId = String(sup.facilityId || sup.hotelId || '').trim();
+  const linkedFacilityId = String(sup.facilityId || sup.catalogHotelId || sup.hotelId || '').trim();
   const cat = catalogEntry && typeof catalogEntry === 'object' ? catalogEntry : null;
 
   if (!cat) {
+    if (opts.catalogAvailable === false || sup.priceSourceUnmatched === true) {
+      return {
+        status: SUPPLIER_PRICE_SHEET_STATUSES.PRICE_SOURCE_UNKNOWN,
+        label: `${SUPPLIER_PRICE_SHEET_LABELS.PRICE_SOURCE_UNKNOWN} (Chờ đối chiếu)`,
+        needsCheck: true,
+        link: String(sup.priceSheetUrl || '')
+      };
+    }
     if (!linkedFacilityId && sup.hasUnlinkedPriceSheet === true) {
       return {
         status: SUPPLIER_PRICE_SHEET_STATUSES.PRICED_UNLINKED,
         label: SUPPLIER_PRICE_SHEET_LABELS.PRICED_UNLINKED,
+        needsCheck: true,
+        link: String(sup.priceSheetUrl || '')
+      };
+    }
+    if (opts.requireCatalogLink === true && !linkedFacilityId) {
+      return {
+        status: SUPPLIER_PRICE_SHEET_STATUSES.PRICE_SOURCE_UNKNOWN,
+        label: `${SUPPLIER_PRICE_SHEET_LABELS.PRICE_SOURCE_UNKNOWN} (Chưa ghép nguồn)`,
         needsCheck: true,
         link: String(sup.priceSheetUrl || '')
       };
@@ -1909,9 +1996,21 @@ export function evaluateSupplierPriceSheetStatus(supplier = {}, catalogEntry = n
     };
   }
 
-  // Only mark PRICE_EXPIRED when evidence proves ALL periods are in the past and ZERO future periods exist
-  const periods = Array.isArray(cat.periods) ? cat.periods : (Array.isArray(cat.programs) ? cat.programs : []);
+  // Only mark PRICE_EXPIRED when evidence proves ALL periods/programs are expired and ZERO active/future sellable periods exist
+  const periods = Array.isArray(cat.periods)
+    ? cat.periods
+    : (Array.isArray(cat.programs)
+      ? cat.programs
+      : (Array.isArray(cat.effectiveRateWindows) ? cat.effectiveRateWindows : []));
   if (!periods.length) {
+    if (cat.noPricePrograms === true) {
+      return {
+        status: SUPPLIER_PRICE_SHEET_STATUSES.NOT_PRICED_YET,
+        label: SUPPLIER_PRICE_SHEET_LABELS.NOT_PRICED_YET,
+        needsCheck: false,
+        link: String(cat.sheetUrl || sup.priceSheetUrl || '')
+      };
+    }
     return {
       status: SUPPLIER_PRICE_SHEET_STATUSES.PRICE_SOURCE_UNKNOWN,
       label: `${SUPPLIER_PRICE_SHEET_LABELS.PRICE_SOURCE_UNKNOWN} (Cần kiểm)`,
@@ -1920,17 +2019,21 @@ export function evaluateSupplierPriceSheetStatus(supplier = {}, catalogEntry = n
     };
   }
 
-  let validEndDates = 0;
+  let validEvaluated = 0;
   let hasActiveOrFuture = false;
   let hasUnreadableDate = false;
   for (const p of periods) {
-    const endRaw = String(p?.validTo || p?.toDate || p?.expiresAt || '').trim().slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(endRaw)) {
+    const endRaw = String(p?.stayTo || p?.validTo || p?.toDate || p?.expiresAt || '').trim().slice(0, 10);
+    const bookToRaw = String(p?.bookTo || p?.bookingTo || '').trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(endRaw) && !/^\d{4}-\d{2}-\d{2}$/.test(bookToRaw)) {
       hasUnreadableDate = true;
       continue;
     }
-    validEndDates += 1;
-    if (endRaw >= today) hasActiveOrFuture = true;
+    validEvaluated += 1;
+    const check = evaluateProgramDateEligibilityT30(p, { bookingDateIso: today });
+    if (check.eligible) {
+      hasActiveOrFuture = true;
+    }
   }
 
   if (hasActiveOrFuture) {
@@ -1941,7 +2044,7 @@ export function evaluateSupplierPriceSheetStatus(supplier = {}, catalogEntry = n
       link: String(cat.sheetUrl || sup.priceSheetUrl || '')
     };
   }
-  if (validEndDates > 0 && !hasUnreadableDate) {
+  if (validEvaluated > 0 && !hasUnreadableDate) {
     return {
       status: SUPPLIER_PRICE_SHEET_STATUSES.PRICE_EXPIRED,
       label: SUPPLIER_PRICE_SHEET_LABELS.PRICE_EXPIRED,
@@ -5367,3 +5470,246 @@ export const AGKK_SYSTEM_WRITE_RANGES = Object.freeze(['H', 'I', 'J', 'L', 'M'])
 export const AGKK_PROTECTED_COLS = Object.freeze(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'K']);
 export const AGKK_MIN_DATA_ROW = 7;
 export const AGKK_BANK_UNVERIFIED_MARKER = 'CHƯA XÁC MINH';
+
+/* ==================== v6.11.18 (Thẻ 30 Phần 1 — T30-M04 & T30-M06 Contracts) ==================== */
+
+export const PILOT_SUPPLIER_CODE_RE = /^KS9\d{3}$/i;
+
+export function isPilotSupplierRecord(supplier = {}) {
+  if (!supplier || typeof supplier !== 'object') return false;
+  if (supplier.isPilot === true || supplier.pilotOnly === true) return true;
+  const envStr = String(supplier.dataEnv || '').trim().toLowerCase();
+  if (envStr === 'pilot' && supplier.allowInLiveDirectory !== true) return true;
+  const codes = [
+    supplier.supplierCode,
+    supplier.shortSupplierCode,
+    supplier.id
+  ].map((c) => String(c || '').trim().toUpperCase()).filter(Boolean);
+  if (codes.some((c) => PILOT_SUPPLIER_CODE_RE.test(c))) return true;
+  const nameFold = String(supplier.name || supplier.supplierName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (nameFold.includes('pilot') && /^ks9\d{3}/i.test(codes[0] || '')) return true;
+  return false;
+}
+
+export const SUPPLIER_PREFIX_RULES_T30 = Object.freeze({
+  hotel: Object.freeze({ prefix: 'KS', minDigits: 4, label: 'Khách sạn / Resort / Villa', example: 'KS0001' }),
+  ticket: Object.freeze({ prefix: 'VE', minDigits: 3, label: 'Vé tham quan', example: 'VE001' }),
+  ticket_series: Object.freeze({ prefix: 'VE', minDigits: 3, label: 'Series vé', example: 'VE001' }),
+  flight: Object.freeze({ prefix: 'VMB', minDigits: 2, label: 'Vé máy bay', example: 'VMB01' }),
+  car: Object.freeze({ prefix: 'XE', minDigits: 2, label: 'Hãng xe', example: 'XE01' }),
+  restaurant: Object.freeze({ prefix: 'NH', minDigits: 2, label: 'Nhà hàng', example: 'NH01' }),
+  landtour: Object.freeze({ prefix: 'TOUR', minDigits: 3, label: 'Tour / Landtour', example: 'TOUR001' }),
+  tour: Object.freeze({ prefix: 'TOUR', minDigits: 3, label: 'Tour / Landtour', example: 'TOUR001' }),
+  cruise: Object.freeze({ prefix: 'DT', minDigits: 2, label: 'Du thuyền', example: 'DT01' }),
+  payment_partner: Object.freeze({ prefix: 'TT', minDigits: 2, label: 'Đối tác thanh toán', example: 'TT01' })
+});
+
+export function resolveSupplierPrefixRuleT30(serviceType = '') {
+  const key = String(serviceType || '').trim().toLowerCase();
+  return SUPPLIER_PREFIX_RULES_T30[key] || null;
+}
+
+export function formatSupplierCodeT30(serviceTypeOrPrefix = 'hotel', seq = 1) {
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  const byType = resolveSupplierPrefixRuleT30(serviceTypeOrPrefix);
+  if (byType) {
+    return `${byType.prefix}${String(n).padStart(byType.minDigits, '0')}`;
+  }
+  const up = String(serviceTypeOrPrefix || '').trim().toUpperCase();
+  const byPrefix = Object.values(SUPPLIER_PREFIX_RULES_T30).find((r) => r.prefix === up);
+  if (byPrefix) {
+    return `${byPrefix.prefix}${String(n).padStart(byPrefix.minDigits, '0')}`;
+  }
+  return `NCC-${String(n).padStart(6, '0')}`;
+}
+
+export const NGUON_HANG_11BLOCKS_SYNC_SPEC_T30 = Object.freeze({
+  version: '2026-12-27T23:44+07:00',
+  blocks: Object.freeze([
+    Object.freeze({
+      key: 'email_ncc',
+      fileLabel: 'NGUỒN HÀNG',
+      spreadsheetId: '1q7UoFMxJuRDv9nFxftRk5lcj0p7djBlpHCjVtWTTK20',
+      tabName: 'EMAIL NHÀ CUNG CẤP',
+      gid: '2026122007',
+      headerRow: 3,
+      dataStartRow: 4,
+      codeCol: 'A',
+      idCol: 'I',
+      ttksCol: 'H',
+      emailToCol: 'E',
+      emailCcCol: 'F',
+      emailStatusCol: 'G',
+      referenceEmailCol: 'J',
+      direction: 'bidirectional_safe',
+      protectedCols: Object.freeze(['B', 'C', 'D', 'E', 'F', 'G', 'H', 'J', 'K', 'L'])
+    }),
+    Object.freeze({
+      key: 'ks_toan_quoc',
+      fileLabel: 'NGUỒN HÀNG',
+      spreadsheetId: '1q7UoFMxJuRDv9nFxftRk5lcj0p7djBlpHCjVtWTTK20',
+      tabName: 'KS TOÀN QUỐC',
+      gid: '1901000001',
+      headerRow: 5,
+      dataStartRow: 6,
+      codeCol: 'S',
+      ttksCol: 'R',
+      productLinkCol: 'P',
+      legacyTourkitCol: 'M',
+      internalCodeCol: 'Q',
+      direction: 'web_to_sheet_code_only',
+      protectedCols: Object.freeze(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R'])
+    }),
+    Object.freeze({
+      key: 'commit_voucher_top_account',
+      fileLabel: 'NGUỒN HÀNG',
+      spreadsheetId: '1q7UoFMxJuRDv9nFxftRk5lcj0p7djBlpHCjVtWTTK20',
+      tabName: 'COMMIT - VOUCHER - TOP ACCOUNT',
+      gid: '1901000002',
+      headerRow: 5,
+      dataStartRow: 6,
+      codeCol: 'V',
+      internalCodeCol: 'U',
+      legacyTourkitCol: 'J',
+      productLinkCol: 'G',
+      direction: 'web_to_sheet_code_only',
+      protectedCols: Object.freeze(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U'])
+    }),
+    Object.freeze({
+      key: 'khach_san_khac',
+      fileLabel: 'NGUỒN HÀNG',
+      spreadsheetId: '1q7UoFMxJuRDv9nFxftRk5lcj0p7djBlpHCjVtWTTK20',
+      tabName: 'KHÁCH SẠN KHÁC',
+      gid: '1677000002',
+      headerRow: 5,
+      dataStartRow: 6,
+      codeCol: 'C',
+      internalCodeCol: 'B',
+      direction: 'web_to_sheet_code_only',
+      protectedCols: Object.freeze(['A', 'B', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S'])
+    }),
+    Object.freeze({
+      key: 'ncc_dich_vu',
+      fileLabel: 'NGUỒN HÀNG',
+      spreadsheetId: '1q7UoFMxJuRDv9nFxftRk5lcj0p7djBlpHCjVtWTTK20',
+      tabName: 'NCC DỊCH VỤ',
+      gid: '2026122731',
+      headerRow: 3,
+      dataStartRow: 4,
+      codeCol: 'A',
+      idCol: 'I',
+      direction: 'web_to_sheet_code_id',
+      protectedCols: Object.freeze(['B', 'C', 'D', 'E', 'F', 'G', 'H'])
+    }),
+    Object.freeze({
+      key: 'ncc_chua_co_gia',
+      fileLabel: 'NGUỒN HÀNG',
+      spreadsheetId: '1q7UoFMxJuRDv9nFxftRk5lcj0p7djBlpHCjVtWTTK20',
+      tabName: 'NCC CHƯA CÓ GIÁ',
+      gid: '2026122206',
+      headerRow: 4,
+      dataStartRow: 5,
+      codeCol: 'A',
+      idCol: 'K',
+      direction: 'web_to_sheet_unpriced',
+      protectedCols: Object.freeze(['G', 'J'])
+    }),
+    Object.freeze({
+      key: 'commit_2027_tong_hop',
+      fileLabel: 'THEO DÕI COMMIT 2027',
+      spreadsheetId: '10lXnOzDVFjl7C1ixXWYgkcK3vvDWp4Yd8izudN1olXQ',
+      tabName: 'Tổng hợp',
+      gid: '202701',
+      headerRow: 4,
+      dataStartRow: 5,
+      codeCol: 'C',
+      direction: 'read_only'
+    }),
+    Object.freeze({
+      key: 'commit_2027_theo_thang',
+      fileLabel: 'THEO DÕI COMMIT 2027',
+      spreadsheetId: '10lXnOzDVFjl7C1ixXWYgkcK3vvDWp4Yd8izudN1olXQ',
+      tabName: 'Theo tháng',
+      gid: '202702',
+      headerRow: 4,
+      dataStartRow: 5,
+      codeCol: 'Q',
+      direction: 'read_only'
+    }),
+    Object.freeze({
+      key: 'commit_2027_opening',
+      fileLabel: 'THEO DÕI COMMIT 2027',
+      spreadsheetId: '10lXnOzDVFjl7C1ixXWYgkcK3vvDWp4Yd8izudN1olXQ',
+      tabName: '_WEB_OPENING_2027',
+      gid: '2027010100',
+      headerRow: 1,
+      dataStartRow: 2,
+      codeCol: 'H',
+      contractIdCol: 'I',
+      direction: 'snapshot_only'
+    }),
+    Object.freeze({
+      key: 'quy_om_01_allotment',
+      fileLabel: 'QUỸ ÔM',
+      spreadsheetId: '11_6FUnjX3ovhRORyzfJ3FSYXh35FUxY6D0MLLjVl3CA',
+      tabName: '01 ALLOTMENT',
+      gid: '26727001',
+      headerRow: 3,
+      dataStartRow: 4,
+      codeCol: 'D',
+      tabGidCol: 'E',
+      direction: 'read_only'
+    }),
+    Object.freeze({
+      key: 'so_du_can_tru_2027',
+      fileLabel: 'SỐ DƯ CẤN TRỪ NCC 2027',
+      spreadsheetId: '16EhguxB7H6duNHSt9_50t_wZXAKShW4Y7T5LCSupEtI',
+      tabName: 'Số dư đầu kỳ',
+      gid: '128990870',
+      headerRow: 5,
+      dataStartRow: 6,
+      codeCol: 'A',
+      direction: 'read_only'
+    })
+  ])
+});
+
+const STRICT_SUPPLIER_EMAIL_RE_T30 = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function normalizeSupplierCcSemicolonT30(rawCc, primaryTo = '') {
+  const toNorm = String(primaryTo || '').trim().toLowerCase();
+  const parts = Array.isArray(rawCc)
+    ? rawCc.flatMap((v) => String(v ?? '').split(/[;,\r\n]+/))
+    : String(rawCc ?? '').split(/[;,\r\n]+/);
+  const seen = new Set();
+  const valid = [];
+  for (const part of parts) {
+    const clean = String(part || '').trim().toLowerCase();
+    if (!clean || !STRICT_SUPPLIER_EMAIL_RE_T30.test(clean)) continue;
+    if (toNorm && clean === toNorm) continue;
+    if (seen.has(clean)) continue;
+    seen.add(clean);
+    valid.push(clean);
+  }
+  return valid.join('; ');
+}
+
+export function classifySupplierEmailGroupT30(supplier = {}) {
+  const sup = supplier && typeof supplier === 'object' ? supplier : {};
+  const toNorm = String(sup.bookingEmail || '').trim().toLowerCase();
+  const hasValidTo = Boolean(toNorm && STRICT_SUPPLIER_EMAIL_RE_T30.test(toNorm));
+  if (!hasValidTo) return 'missing_to';
+  const statusFold = String(sup.emailVerifiedStatus || sup.emailStatus || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim();
+  const isVerified = statusFold === 'da xac minh'
+    || statusFold === 'verified'
+    || (sup.emailVerified === true && !statusFold.includes('can ra') && !statusFold.includes('cho xac minh'));
+  return isVerified ? 'verified' : 'needs_review';
+}

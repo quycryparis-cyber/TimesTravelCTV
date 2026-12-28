@@ -933,6 +933,18 @@ export class OpsClient {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'sync_4tab_sheet', ...p } });
   }
+  refreshSupplierPriceAudit(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'refresh_supplier_price_audit', ...p } });
+  }
+  previewSupplier11BlocksSync(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'preview_11blocks_sheet_sync', ...p } });
+  }
+  exportSupplierDirectoryFull(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'export_full_directory_t30', ...f } });
+  }
   listUnifiedCtvRequests(filter = {}) {
     const f = filter && typeof filter === 'object' ? { ...filter } : {};
     return this._request('/api/ops-orders', { method: 'POST', body: { action: 'list_ctv_requests', unified: true, ...f } });
