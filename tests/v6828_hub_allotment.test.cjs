@@ -136,8 +136,8 @@ test('v6.8.28 W1B [1/6]: catalog-edge type=allotment_v2 enforces >0 filter for C
   const ctvCookie = await makeSignedEdgeCookie(env, { uid: 'ctv-1', group: 'ctv' });
   const staffCookie = await makeSignedEdgeCookie(env, { uid: 'sales-1', group: 'sales' });
 
-  // 1. CTV base fetch: removes f_zero (0 rooms), f_hidden (unpublished), Pool Villa (0 rooms);
-  //    keeps verified AVAILABLE nights directSellable=true AND marks NEED_SALES_CHECK night inquiryOnly=true (The 28 #7)
+  // 1. CTV base fetch: removes f_zero (0 rooms), f_hidden (unpublished), Pool Villa (0 rooms),
+  //    AND hides unverified NEED_SALES_CHECK nights (T30-M03: keepInquiryOnly=false for CTV)
   const ctvResp = await catalogEdge.onRequestGet({
     request: new Request('https://ctv.timestravel.vn/api/catalog-edge?type=allotment_v2', { headers: { Cookie: ctvCookie } }),
     env,
@@ -150,14 +150,12 @@ test('v6.8.28 W1B [1/6]: catalog-edge type=allotment_v2 enforces >0 filter for C
   assert.equal(ctvJson.funds[0].fundId, 'f_mixed');
   assert.equal(ctvJson.funds[0].occasionLabel, 'Khác', 'Unlabeled fund must map to Khác (NEVER Ngày thường)');
   assert.deepEqual(ctvJson.funds[0].roomTypes, ['Deluxe Ocean']);
-  assert.equal(ctvJson.funds[0].nights.length, 3);
+  assert.equal(ctvJson.funds[0].nights.length, 2, 'T30-M03: CTV hides unverified NEED_SALES_CHECK nights');
   const directNights = ctvJson.funds[0].nights.filter((n) => n.directSellable === true);
   const inquiryNights = ctvJson.funds[0].nights.filter((n) => n.inquiryOnly === true);
   assert.equal(directNights.length, 2);
   assert.ok(directNights.every((n) => n.status === 'AVAILABLE' && n.available > 0));
-  assert.equal(inquiryNights.length, 1);
-  assert.equal(inquiryNights[0].date, '2027-06-12');
-  assert.equal(inquiryNights[0].status, 'NEED_SALES_CHECK');
+  assert.equal(inquiryNights.length, 0);
 
   // 2. CTV stay-range query with roomsNeeded=3 (2027-06-11 only has 2 rooms -> filtered out with 0 extra Firestore reads!)
   const beforeRangeCalls = fsCalls;
