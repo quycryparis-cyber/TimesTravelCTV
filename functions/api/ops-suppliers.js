@@ -16616,18 +16616,26 @@ export async function onRequestPost(context) {
 
   const action = String(body?.action || '').trim().toLowerCase();
 
-  // Trusted Google Apps Script Bridge authentication (X-TT-Bridge-Secret) for real-time onEdit/onChange Email NCC sync
+  // Trusted Google Apps Script Bridge authentication (X-TT-Bridge-Secret) for real-time onEdit/onChange Nguon Hang auto-sync
   const bridgeSecretHdr = String(request.headers.get('X-TT-Bridge-Secret') || request.headers.get('x-tt-bridge-secret') || '').trim();
   const expectedBridgeSecret = String(env?.TT_BRIDGE_HMAC_SECRET || env?.R2_BRIDGE_SECRET || '').trim();
-  const isBridgeEmailSync = Boolean(
-    action === 'sync_supplier_emails_from_sheet'
+  const BRIDGE_AUTO_SYNC_ACTIONS = new Set([
+    'sync_supplier_emails_from_sheet',
+    'sync_email_ncc_from_sheet',
+    'sync_ks_toan_quoc_col_s',
+    'build_unpriced_suppliers_sheet_payload',
+    'build_unpriced_sheet_payload',
+    'sync_commit_sheet_to_web'
+  ]);
+  const isBridgeAutoSync = Boolean(
+    BRIDGE_AUTO_SYNC_ACTIONS.has(action)
     && bridgeSecretHdr
     && expectedBridgeSecret
     && timingSafeEqualStr(bridgeSecretHdr, expectedBridgeSecret)
   );
 
   let auth;
-  if (isBridgeEmailSync) {
+  if (isBridgeAutoSync) {
     let saToken;
     try {
       saToken = await getCachedGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);

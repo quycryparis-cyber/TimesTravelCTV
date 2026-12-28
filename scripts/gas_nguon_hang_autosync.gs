@@ -1,33 +1,37 @@
 /**
- * Times Travel CTV v6.8.47 — Standalone Google Apps Script for Sheet "NGUỒN HÀNG TIMES TRAVEL"
+ * Times Travel CTV — Google Apps Script Auto-Sync cho file "NGUỒN HÀNG TIMES TRAVEL"
  * (Spreadsheet ID: 1q7UoFMxJuRDv9nFxftRk5lcj0p7djBlpHCjVtWTTK20)
  *
- * Tự động đồng bộ thời gian thực (onEdit + onChange + quét dự phòng định kỳ mỗi giờ):
- *   1. Khi sửa tab "EMAIL NHÀ CUNG CẤP" (To / CC / Trạng thái xác minh) -> gọi ngay
- *      POST https://ctv.timestravel.vn/api/ops-suppliers { action: "sync_supplier_emails_from_sheet" }
- *      qua header X-TT-Bridge-Secret (bảo toàn 100% email đã xác minh thủ công, Zero-Wipe).
- *   2. Khi dán/sửa đường dẫn thư mục Google Drive ảnh khách sạn -> tự gọi
- *      POST https://ctv.timestravel.vn/api/media-migrate-r2 { action: "crawl_drive_folder" -> "ingest_hotel_drive" }
- *      đẩy toàn bộ ảnh đa thư mục sang Cloudflare R2 (WebP siêu nhẹ) + cập nhật vĩnh viễn cho mọi người dùng web!
+ * Kiến trúc chuẩn Luật #8 (Version-Agnostic, Lock-Isolated, 15s Coalescing + 25s Wait + 60s Retry):
+ *   1. Tab "EMAIL NHÀ CUNG CẤP" (sửa E To / F CC / G Trạng thái) -> gọi ngay
+ *      POST https://ctv.timestravel.vn/api/ops-suppliers { action: "sync_email_ncc_from_sheet", dryRun: false }
+ *      (khớp chặt đồng thời cột A Mã NCC + cột I ID cơ sở, 0 ghi đè sai).
+ *   2. Tab "KS TOÀN QUỐC" (thêm/sửa dòng KS hoặc link Product cột P) -> gọi ngay
+ *      POST https://ctv.timestravel.vn/api/ops-suppliers { action: "sync_ks_toan_quoc_col_s", dryRun: false }
+ *      (tự đối chiếu ghép mã NCC Web vào các ô cột S còn trống, 0 tạo trùng).
+ *   3. Tab "COMMIT - VOUCHER - TOP ACCOUNT" (tích/bỏ tích cột W/X) -> gọi ngay
+ *      POST https://ctv.timestravel.vn/api/ops-suppliers { action: "sync_commit_sheet_to_web", dryRun: false }.
+ *   4. Đối soát tổng định kỳ mỗi 1 giờ (timesNguonHangHourlySync_):
+ *      Chạy đủ cả 3 luồng trên + cập nhật tab "NCC CHƯA CÓ GIÁ" (build_unpriced_suppliers_sheet_payload,
+ *      chỉ đẩy KS thật sự chưa có giá, bảo toàn 100% cột G & J, tách riêng hết hạn & lỗi kỹ thuật).
  *
- * Luật #8 — Tên hàm Trigger cố định (KHÔNG tạo hậu tố phiên bản trùng lặp):
+ * Tên 3 Trigger cố định (KHÔNG gắn hậu tố phiên bản, hoạt động xuyên suốt mọi bản nâng cấp):
  *   - timesNguonHangOnEdit_
  *   - timesNguonHangOnChange_
  *   - timesNguonHangHourlySync_
  *
  * Script Properties (Project Settings > Script properties):
- *   - TT_BRIDGE_SECRET : Khớp với TT_BRIDGE_HMAC_SECRET trên Cloudflare Pages (bắt buộc)
- *   - TT_API_BASE_URL  : Tùy chọn (mặc định: https://ctv.timestravel.vn)
+ *   - TT_BRIDGE_HMAC_SECRET (hoặc TT_BRIDGE_SECRET): khớp với TT_BRIDGE_HMAC_SECRET trên Cloudflare Pages
+ *   - TT_API_BASE_URL: tùy chọn (mặc định https://ctv.timestravel.vn)
  */
 
 var TT_NGUON_HANG_CFG = {
   DEFAULT_BASE_URL: 'https://ctv.timestravel.vn',
   SUPPLIERS_PATH: '/api/ops-suppliers',
-  R2_MIGRATE_PATH: '/api/media-migrate-r2',
-  EMAIL_TAB_NAME: 'EMAIL NHÀ CUNG CẤP',
   DEBOUNCE_SEC: 15,
   LOCK_WAIT_MS: 25000,
   RETRY_HANDLER: 'timesNguonHangRetryOnce_',
+  PENDING_LANES_PROP: 'TT_NH_PENDING_LANES_JSON',
   FIXED_HANDLERS: [
     'timesNguonHangOnEdit_',
     'timesNguonHangOnChange_',
@@ -48,7 +52,7 @@ function ttNguonHangGetConfig_() {
     .trim()
     .replace(/\/+$/, '');
   if (!secret) {
-    throw new Error('MISSING_SCRIPT_PROPERTY: TT_BRIDGE_HMAC_SECRET (cần khớp TT_BRIDGE_HMAC_SECRET trên Cloudflare Pages)');
+    throw new Error('MISSING_SCRIPT_PROPERTY: TT_BRIDGE_HMAC_SECRET (can khop voi Cloudflare Pages)');
   }
   return { secret: secret, baseUrl: baseUrl };
 }
@@ -72,7 +76,34 @@ function ttNguonHangPostJson_(path, payload) {
   return { ok: code >= 200 && code < 300 && Boolean(json && json.ok !== false), status: code, json: json, text: text.slice(0, 400) };
 }
 
-function ttNguonHangScheduleRetryOnce_() {
+function ttNguonHangEnqueueLane_(laneName) {
+  var props = PropertiesService.getScriptProperties();
+  var list = [];
+  try {
+    var raw = props.getProperty(TT_NGUON_HANG_CFG.PENDING_LANES_PROP);
+    if (raw) list = JSON.parse(raw);
+    if (!Array.isArray(list)) list = [];
+  } catch (_) { list = []; }
+  if (list.indexOf(laneName) < 0) {
+    list.push(laneName);
+    props.setProperty(TT_NGUON_HANG_CFG.PENDING_LANES_PROP, JSON.stringify(list));
+  }
+}
+
+function ttNguonHangPopPendingLanes_() {
+  var props = PropertiesService.getScriptProperties();
+  var list = [];
+  try {
+    var raw = props.getProperty(TT_NGUON_HANG_CFG.PENDING_LANES_PROP);
+    if (raw) list = JSON.parse(raw);
+    if (!Array.isArray(list)) list = [];
+  } catch (_) { list = []; }
+  props.deleteProperty(TT_NGUON_HANG_CFG.PENDING_LANES_PROP);
+  return list;
+}
+
+function ttNguonHangScheduleRetryOnce_(laneName) {
+  if (laneName) ttNguonHangEnqueueLane_(laneName);
   try {
     var existing = ScriptApp.getProjectTriggers();
     for (var i = 0; i < existing.length; i++) {
@@ -96,11 +127,21 @@ function timesNguonHangRetryOnce_() {
       }
     }
   } catch (_) {}
-  return ttNguonHangSyncEmailsNow_('retry_once');
+  var lanes = ttNguonHangPopPendingLanes_();
+  if (!lanes.length) lanes = ['EMAIL', 'KS_COL_S'];
+  var out = {};
+  for (var j = 0; j < lanes.length; j++) {
+    out[lanes[j]] = ttNguonHangRunLane_(lanes[j], 'retry_once');
+  }
+  return out;
 }
 
+/**
+ * Isolated CacheService Lease Mutex (KHÔNG dùng chung ScriptLock với các luồng nền nặng).
+ * DocumentLock chỉ dùng siêu ngắn để check-and-set.
+ */
 function ttNguonHangAcquireLaneLock_(laneName, waitMs, ttlSec) {
-  var lockKey = 'TT_NH_LANE_LOCK_' + String(laneName || 'EMAILS').toUpperCase();
+  var lockKey = 'TT_NH_LEASE_' + String(laneName || 'ALL').toUpperCase();
   var token = Utilities.getUuid();
   var cache = CacheService.getScriptCache();
   var deadline = Date.now() + Math.max(0, Number(waitMs || TT_NGUON_HANG_CFG.LOCK_WAIT_MS));
@@ -134,38 +175,66 @@ function ttNguonHangReleaseLaneLock_(lease) {
   }
 }
 
-function ttNguonHangSyncEmailsNow_(sourceTag) {
+function ttNguonHangRunLane_(laneName, sourceTag) {
+  var lane = String(laneName || 'EMAIL').toUpperCase();
   var cache = CacheService.getScriptCache();
-  var debounceKey = 'TT_NH_EMAIL_SYNC_DEBOUNCE';
-  if (sourceTag !== 'manual' && sourceTag !== 'retry_once' && cache.get(debounceKey)) {
-    ttNguonHangScheduleRetryOnce_();
-    return { skipped: true, reason: 'DEBOUNCED_15S_RETRY_SCHEDULED' };
+  var debounceKey = 'TT_NH_DEBOUNCE_' + lane;
+  if (sourceTag !== 'manual' && sourceTag !== 'retry_once' && sourceTag !== 'hourly_reconcile' && cache.get(debounceKey)) {
+    ttNguonHangScheduleRetryOnce_(lane);
+    return { skipped: true, lane: lane, reason: 'DEBOUNCED_15S_RETRY_SCHEDULED' };
   }
-  var lease = ttNguonHangAcquireLaneLock_('SUPPLIER_EMAILS', TT_NGUON_HANG_CFG.LOCK_WAIT_MS, 90);
+  var lease = ttNguonHangAcquireLaneLock_(lane, TT_NGUON_HANG_CFG.LOCK_WAIT_MS, 90);
   if (!lease.acquired) {
-    ttNguonHangScheduleRetryOnce_();
-    return { skipped: true, reason: 'LANE_LOCK_BUSY_RETRY_SCHEDULED' };
+    ttNguonHangScheduleRetryOnce_(lane);
+    return { skipped: true, lane: lane, reason: 'LEASE_BUSY_RETRY_SCHEDULED' };
   }
   try {
     cache.put(debounceKey, '1', TT_NGUON_HANG_CFG.DEBOUNCE_SEC);
-    var res = ttNguonHangPostJson_(TT_NGUON_HANG_CFG.SUPPLIERS_PATH, {
-      action: 'sync_supplier_emails_from_sheet',
-      forceUpsert: true,
-      source: sourceTag || 'gas_auto_sync'
-    });
-    Logger.log('[TT NguonHang EmailSync] ' + sourceTag + ' -> HTTP ' + res.status + ' ' + JSON.stringify(res.json || res.text));
+    var payload = null;
+    if (lane === 'EMAIL') {
+      payload = { action: 'sync_email_ncc_from_sheet', dryRun: false, forceUpsert: true, source: sourceTag || 'gas_auto_sync' };
+    } else if (lane === 'KS_COL_S') {
+      payload = { action: 'sync_ks_toan_quoc_col_s', dryRun: false, forceUpsert: true, source: sourceTag || 'gas_auto_sync' };
+    } else if (lane === 'COMMIT') {
+      payload = { action: 'sync_commit_sheet_to_web', dryRun: false, forceUpsert: true, source: sourceTag || 'gas_auto_sync' };
+    } else if (lane === 'UNPRICED') {
+      payload = { action: 'build_unpriced_suppliers_sheet_payload', writeToSheet: true, forceUpsert: true, source: sourceTag || 'gas_auto_sync' };
+    } else {
+      return { skipped: true, lane: lane, reason: 'UNKNOWN_LANE' };
+    }
+    var res = ttNguonHangPostJson_(TT_NGUON_HANG_CFG.SUPPLIERS_PATH, payload);
+    Logger.log('[TT NguonHang ' + lane + '] ' + sourceTag + ' -> HTTP ' + res.status + ' ' + JSON.stringify(res.json || res.text));
     return res;
   } finally {
     ttNguonHangReleaseLaneLock_(lease);
   }
 }
 
+/**
+ * Lọc nhanh <20ms với 0 khóa: chỉ chạy khi sửa đúng tab mục tiêu.
+ */
 function timesNguonHangOnEdit_(e) {
   try {
-    var sheetName = e && e.range && e.range.getSheet ? String(e.range.getSheet().getName() || '').trim() : '';
+    var range = e && e.range ? e.range : null;
+    var sheetName = range && range.getSheet ? String(range.getSheet().getName() || '').trim() : '';
+    if (!sheetName) return;
     var upper = sheetName.toUpperCase();
-    if (!sheetName || upper.indexOf('EMAIL') >= 0 || upper.indexOf('NCC') >= 0 || upper.indexOf('NHÀ CUNG CẤP') >= 0) {
-      ttNguonHangSyncEmailsNow_('onEdit');
+    var col = range && range.getColumn ? Number(range.getColumn()) : 0;
+
+    if (upper.indexOf('EMAIL') >= 0 && upper.indexOf('NHÀ CUNG CẤP') >= 0) {
+      // Chỉ đồng bộ khi sửa các cột dữ liệu A..I (đặc biệt E/F/G)
+      if (col >= 1 && col <= 9) ttNguonHangRunLane_('EMAIL', 'onEdit');
+      return;
+    }
+    if (upper.indexOf('KS TOÀN QUỐC') >= 0 || upper.indexOf('KS TOAN QUOC') >= 0) {
+      // Bỏ qua nếu chính Web vừa ghi cột S (col 19) để tránh vòng lặp
+      if (col === 19) return;
+      ttNguonHangRunLane_('KS_COL_S', 'onEdit');
+      return;
+    }
+    if (upper.indexOf('COMMIT') >= 0 && upper.indexOf('TOP ACCOUNT') >= 0) {
+      if (col >= 22 && col <= 24) ttNguonHangRunLane_('COMMIT', 'onEdit');
+      return;
     }
   } catch (err) {
     Logger.log('[timesNguonHangOnEdit_] error: ' + err);
@@ -174,8 +243,10 @@ function timesNguonHangOnEdit_(e) {
 
 function timesNguonHangOnChange_(e) {
   try {
-    var ct = e && e.changeType ? String(e.changeType) : '';
-    ttNguonHangSyncEmailsNow_('onChange:' + (ct || 'UNKNOWN'));
+    var ct = e && e.changeType ? String(e.changeType).toUpperCase() : '';
+    if (ct && ct !== 'EDIT' && ct !== 'INSERT_ROW' && ct !== 'REMOVE_ROW' && ct !== 'FORMAT' && ct !== 'OTHER') return;
+    ttNguonHangRunLane_('EMAIL', 'onChange:' + (ct || 'UNKNOWN'));
+    ttNguonHangRunLane_('KS_COL_S', 'onChange:' + (ct || 'UNKNOWN'));
   } catch (err) {
     Logger.log('[timesNguonHangOnChange_] error: ' + err);
   }
@@ -183,18 +254,23 @@ function timesNguonHangOnChange_(e) {
 
 function timesNguonHangHourlySync_() {
   try {
-    ttNguonHangSyncEmailsNow_('hourly_reconcile');
+    var rEmail = ttNguonHangRunLane_('EMAIL', 'hourly_reconcile');
+    var rKs = ttNguonHangRunLane_('KS_COL_S', 'hourly_reconcile');
+    var rUnpriced = ttNguonHangRunLane_('UNPRICED', 'hourly_reconcile');
+    return { email: rEmail, ksColS: rKs, unpriced: rUnpriced };
   } catch (err) {
     Logger.log('[timesNguonHangHourlySync_] error: ' + err);
+    return { ok: false, error: String(err) };
   }
 }
 
 /**
- * Cài đặt lại đúng 3 Trigger cố định chuẩn Luật #8 (xóa sạch trigger trùng cũ trước khi cài).
+ * Cài đặt lại đúng 3 Trigger cố định chuẩn Luật #8 (xóa sạch trigger trùng cũ trước khi cài)
+ * và chạy kiểm chứng live 3 luồng ngay lập tức.
  */
 function SETUP_NGUON_HANG_AUTOSYNC_TRIGGERS() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  if (!ss) throw new Error('Script phải gắn với Google Sheet NGUỒN HÀNG TIMES TRAVEL.');
+  if (!ss) throw new Error('Script phai gan voi Google Sheet NGUON HANG TIMES TRAVEL.');
 
   var existing = ScriptApp.getProjectTriggers();
   var removed = 0;
@@ -221,7 +297,17 @@ function SETUP_NGUON_HANG_AUTOSYNC_TRIGGERS() {
     .everyHours(1)
     .create();
 
-  var verifyRes = ttNguonHangSyncEmailsNow_('manual');
-  Logger.log('[SETUP_NGUON_HANG_AUTOSYNC_TRIGGERS] removed=' + removed + ', installed=3, verify=' + JSON.stringify(verifyRes));
-  return { ok: true, removed: removed, installed: 3, verify: verifyRes };
+  var verifyEmail = ttNguonHangRunLane_('EMAIL', 'manual');
+  var verifyKs = ttNguonHangRunLane_('KS_COL_S', 'manual');
+  var verifyUnpriced = ttNguonHangRunLane_('UNPRICED', 'manual');
+  var summary = {
+    ok: Boolean(verifyEmail.ok && verifyKs.ok && verifyUnpriced.ok),
+    removed: removed,
+    installed: 3,
+    emailStatus: verifyEmail.status,
+    ksStatus: verifyKs.status,
+    unpricedStatus: verifyUnpriced.status
+  };
+  Logger.log('[SETUP_NGUON_HANG_AUTOSYNC_TRIGGERS] ' + JSON.stringify(summary));
+  return summary;
 }
