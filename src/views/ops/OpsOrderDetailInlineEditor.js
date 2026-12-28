@@ -269,6 +269,726 @@ function formatDateVi(iso) {
   return m ? `${m[3]}/${m[2]}/${m[1]}` : String(iso || '');
 }
 
+export function extractVietnamTimeHhMmM01(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return '';
+  if (/^\d{4}-\d{2}-\d{2}[T\s]/.test(s)) {
+    const ms = Date.parse(s);
+    if (Number.isFinite(ms)) {
+      const vn = new Date(ms + 7 * 3600_000);
+      const hh = String(vn.getUTCHours()).padStart(2, '0');
+      const mi = String(vn.getUTCMinutes()).padStart(2, '0');
+      return `${hh}:${mi}`;
+    }
+  }
+  const hmMatch = /(?:^|[\s,·T])([01]\d|2[0-3]):([0-5]\d)(?::\d{2})?(?:$|[\s,·(])/.exec(s);
+  if (hmMatch) return `${hmMatch[1]}:${hmMatch[2]}`;
+  const ms = Date.parse(s);
+  if (Number.isFinite(ms)) {
+    const vn = new Date(ms + 7 * 3600_000);
+    const hh = String(vn.getUTCHours()).padStart(2, '0');
+    const mi = String(vn.getUTCMinutes()).padStart(2, '0');
+    return `${hh}:${mi}`;
+  }
+  return '';
+}
+
+export function formatVietnamOrderDateTimeM01(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '—';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return formatDateVi(s);
+  const dmyMatch = /(\d{2})\/(\d{2})\/(\d{4})/.exec(s);
+  if (dmyMatch) {
+    const hm = extractVietnamTimeHhMmM01(s);
+    const dmy = `${dmyMatch[1]}/${dmyMatch[2]}/${dmyMatch[3]}`;
+    return hm ? `${dmy} · ${hm}` : dmy;
+  }
+  const ms = Date.parse(s);
+  if (!Number.isFinite(ms)) return s;
+  const vn = new Date(ms + 7 * 3600_000);
+  const dd = String(vn.getUTCDate()).padStart(2, '0');
+  const mm = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = String(vn.getUTCFullYear());
+  const hh = String(vn.getUTCHours()).padStart(2, '0');
+  const mi = String(vn.getUTCMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} · ${hh}:${mi}`;
+}
+
+export function formatOrderBookingDateTimeDisplayM01(order = {}) {
+  if (!order || typeof order !== 'object') return '—';
+  const rawPrimary = String(order.bookingDate || order.bookedDate || '').trim();
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(rawPrimary);
+  if (isoMatch) {
+    const dmy = `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+    const hhMm = extractVietnamTimeHhMmM01(order.bookedAt)
+      || extractVietnamTimeHhMmM01(rawPrimary)
+      || extractVietnamTimeHhMmM01(order.createdAt);
+    return hhMm ? `${dmy} · ${hhMm}` : dmy;
+  }
+  const tsRaw = String(order.createdAt || order.bookedAt || order.bookingDate || order.bookedDate || '').trim();
+  if (!tsRaw) return '—';
+  return formatVietnamOrderDateTimeM01(tsRaw);
+}
+
+function foldViM02(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim();
+}
+
+export function normalizeCustomerModeM02(rawType, hasPartnerFallback = false) {
+  const u = foldViM02(rawType).toUpperCase();
+  if (
+    u === 'CTV_AGENCY'
+    || u === 'CTV/AGENCY'
+    || u === 'CONG TAC VIEN/DAI LY'
+    || u === 'CONG TAC VIEN / DAI LY'
+    || u === 'CTV'
+    || u === 'CONG TAC VIEN'
+    || u === 'AGENCY'
+    || u === 'DAI_LY'
+    || u === 'DAILY'
+    || u === 'DAI LY'
+    || u === 'AGENT'
+    || u === 'C'
+    || u === 'D'
+  ) {
+    return 'CTV_AGENCY';
+  }
+  if (!u && hasPartnerFallback) return 'CTV_AGENCY';
+  return 'RETAIL';
+}
+
+export function normalizeCustomerSubtypeM02(rawType) {
+  const u = foldViM02(rawType).toUpperCase();
+  if (u === 'AGENCY' || u === 'DAI_LY' || u === 'DAILY' || u === 'DAI LY' || u === 'AGENT' || u === 'D') {
+    return 'AGENCY';
+  }
+  if (
+    u === 'CTV'
+    || u === 'CTV_AGENCY'
+    || u === 'CTV/AGENCY'
+    || u === 'CONG TAC VIEN'
+    || u === 'CONG TAC VIEN/DAI LY'
+    || u === 'CONG TAC VIEN / DAI LY'
+    || u === 'C'
+  ) {
+    return 'CTV';
+  }
+  return 'RETAIL';
+}
+
+export function formatCustomerTypeLabelM02(rawType, hasPartnerFallback = false) {
+  const mode = normalizeCustomerModeM02(rawType, hasPartnerFallback);
+  return mode === 'CTV_AGENCY' ? 'Cộng tác viên / Đại lý' : 'Khách lẻ';
+}
+
+export function filterScopedCustomersM02(rows, mode, qText = '') {
+  const list = Array.isArray(rows) ? rows : [];
+  const normMode = mode === 'CTV_AGENCY' ? 'CTV_AGENCY' : 'RETAIL';
+  const qFold = foldViM02(qText);
+  const qDigits = String(qText || '').replace(/\D+/g, '');
+  const qCode = String(qText || '').replace(/\s+/g, '').toUpperCase();
+  const seen = new Set();
+  const out = [];
+  for (const c of list) {
+    if (!c || typeof c !== 'object') continue;
+    const cType = normalizeCustomerSubtypeM02(c.customerType || c.type);
+    if (normMode === 'RETAIL' && cType !== 'RETAIL') continue;
+    if (normMode === 'CTV_AGENCY' && cType === 'RETAIL') continue;
+    if (qFold) {
+      const hay = foldViM02([
+        c.aliasName,
+        c.displayName,
+        c.officialName,
+        c.defaultGuestRepName,
+        c.name,
+        c.ctvName,
+        c.companyName,
+        c.email,
+        c.customerId,
+        c.ctvId,
+        c.id,
+        c.profileCode,
+        c.customerCode,
+        c.ctvUid,
+        ...(Array.isArray(c.legacyCustomerCodes) ? c.legacyCustomerCodes : [])
+      ].filter(Boolean).join(' '));
+      const phoneList = [
+        String(c.phone || ''),
+        ...(Array.isArray(c.phones) ? c.phones.map((p) => (typeof p === 'string' ? p : `${p?.raw || ''} ${p?.digits || ''}`)) : [])
+      ].join(' ').replace(/\D+/g, '');
+      const codeStr = [
+        c.profileCode,
+        c.customerCode,
+        ...(Array.isArray(c.legacyCustomerCodes) ? c.legacyCustomerCodes : [])
+      ].filter(Boolean).join(' ').toUpperCase();
+      const textHit = hay.includes(qFold);
+      const phoneHit = qDigits.length >= 3 && phoneList.includes(qDigits);
+      const codeHit = qCode.length >= 2 && codeStr.includes(qCode);
+      if (!textHit && !phoneHit && !codeHit) continue;
+    }
+    const key = String(c.customerId || c.id || c.ctvId || c.profileCode || c.customerCode || `${c.name || c.ctvName || ''}_${c.phone || ''}`);
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    out.push(c);
+  }
+  return out;
+}
+
+export async function fetchScopedCustomersM02(client, mode, qText = '') {
+  if (!client || typeof client !== 'object') return [];
+  const normMode = mode === 'CTV_AGENCY' ? 'CTV_AGENCY' : 'RETAIL';
+  let res = null;
+  if (typeof client.listCustomers === 'function') {
+    res = await client.listCustomers({
+      customerType: normMode === 'RETAIL' ? 'RETAIL' : 'CTV_AGENCY',
+      customerMode: normMode,
+      q: String(qText || '').trim(),
+      limit: 100
+    });
+  } else if (typeof client.searchCustomers === 'function') {
+    res = await client.searchCustomers(String(qText || '').trim(), {
+      customerType: normMode === 'RETAIL' ? 'RETAIL' : 'ALL',
+      customerMode: normMode,
+      limit: 100
+    });
+  } else if (typeof client.listCrmCustomers === 'function') {
+    res = await client.listCrmCustomers({
+      customerType: normMode === 'RETAIL' ? 'RETAIL' : 'CTV_AGENCY',
+      q: String(qText || '').trim(),
+      limit: 100
+    });
+  } else {
+    return [];
+  }
+  const rawRows = Array.isArray(res)
+    ? res
+    : (Array.isArray(res?.customers) ? res.customers : (Array.isArray(res?.items) ? res.items : []));
+  return filterScopedCustomersM02(rawRows, normMode, qText);
+}
+
+export function initCustomerDraftFromOrderM02(ord = {}) {
+  const hasPartner = Boolean(
+    String(ord.ctvId || '').trim()
+    || String(ord.ctvUid || '').trim()
+    || String(ord.ctvName || '').trim()
+    || String(ord.partnerCustomerId || '').trim()
+    || String(ord.agencyId || '').trim()
+  );
+  const mode = normalizeCustomerModeM02(ord.customerType, hasPartner);
+  const subType = mode === 'CTV_AGENCY'
+    ? (normalizeCustomerSubtypeM02(ord.customerType) === 'AGENCY' ? 'AGENCY' : 'CTV')
+    : 'RETAIL';
+  const retailId = mode === 'RETAIL'
+    ? String(ord.retailCustomerId || ord.customerId || '').trim()
+    : '';
+  const partnerId = mode === 'CTV_AGENCY'
+    ? String(ord.partnerCustomerId || ord.ctvId || ord.agencyId || ord.customerId || '').trim()
+    : '';
+  return {
+    customerMode: mode,
+    customerType: subType,
+    customerId: mode === 'RETAIL' ? retailId : partnerId,
+    retailCustomerId: retailId,
+    retailCustomerName: mode === 'RETAIL'
+      ? String(ord.retailCustomerName || ord.customerName || '').trim()
+      : '',
+    retailProfileCode: mode === 'RETAIL'
+      ? String(ord.retailProfileCode || ord.customerProfileCode || '').trim()
+      : '',
+    partnerCustomerId: partnerId,
+    agencyId: mode === 'CTV_AGENCY' && subType === 'AGENCY' ? String(ord.agencyId || partnerId).trim() : '',
+    ctvId: mode === 'CTV_AGENCY' ? String(ord.ctvId || partnerId).trim() : '',
+    ctvUid: mode === 'CTV_AGENCY' ? String(ord.ctvUid || '').trim() : '',
+    ctvName: mode === 'CTV_AGENCY' ? String(ord.ctvName || ord.payerName || '').trim() : '',
+    ctvProfileCode: mode === 'CTV_AGENCY' ? String(ord.ctvProfileCode || '').trim() : '',
+    guestRepName: String(ord.guestRepName || '').trim(),
+    guestPhone: String(ord.guestPhone || ord.ctvPhone || '').trim(),
+    branch: String(ord.branch || '').trim()
+  };
+}
+
+export function buildCustomerHeaderPatchM02(draft = {}) {
+  const isPartner = draft.customerMode === 'CTV_AGENCY' || normalizeCustomerModeM02(draft.customerType) === 'CTV_AGENCY';
+  const nextType = isPartner
+    ? (normalizeCustomerSubtypeM02(draft.customerType) === 'AGENCY' ? 'AGENCY' : 'CTV')
+    : 'RETAIL';
+  const retailId = isPartner ? '' : String(draft.retailCustomerId || draft.customerId || '').trim();
+  const partnerId = isPartner ? String(draft.partnerCustomerId || draft.ctvId || draft.customerId || '').trim() : '';
+  const nextCtvId = isPartner ? String(draft.ctvId || partnerId).trim() : '';
+  const nextCtvUid = isPartner ? String(draft.ctvUid || '').trim() : '';
+  const nextCtvName = isPartner ? String(draft.ctvName || '').trim() : '';
+  const nextCtvCode = isPartner ? String(draft.ctvProfileCode || '').trim() : '';
+  const nextAgencyId = isPartner && nextType === 'AGENCY' ? String(draft.agencyId || partnerId).trim() : '';
+  return {
+    customerType: nextType,
+    customerId: isPartner ? partnerId : retailId,
+    retailCustomerId: retailId,
+    retailCustomerName: isPartner ? '' : String(draft.retailCustomerName || '').trim(),
+    retailProfileCode: isPartner ? '' : String(draft.retailProfileCode || '').trim(),
+    partnerCustomerId: partnerId,
+    agencyId: nextAgencyId,
+    ctvId: nextCtvId,
+    ctvUid: nextCtvUid,
+    ctvName: nextCtvName,
+    ctvProfileCode: nextCtvCode,
+    payerName: nextCtvName,
+    guestRepName: String(draft.guestRepName || '').trim(),
+    guestPhone: String(draft.guestPhone || '').trim()
+  };
+}
+
+export function mountScopedCustomerPickerM02(doc, client, draft, opts = {}) {
+  const readOnly = opts.readOnly === true;
+  const fieldAttr = opts.fieldAttr || 'data-field';
+  const inputClass = opts.inputClass || 'ops-input';
+  const selectClass = opts.selectClass || 'ops-select';
+  const onChange = typeof opts.onChange === 'function' ? opts.onChange : () => {};
+  const isDestroyed = typeof opts.isDestroyed === 'function' ? opts.isDestroyed : () => false;
+
+  const wrap = doc.createElement('div');
+  wrap.className = 'tt-m02-cust-picker-grid';
+  wrap.setAttribute('data-m02-customer-picker', 'true');
+
+  // 1. Loại khách (strictly 2 choices: Khách lẻ | Cộng tác viên / Đại lý — ZERO raw RETAIL visible!)
+  const typeBox = doc.createElement('div');
+  typeBox.className = 'tt-m02-field';
+  const typeLbl = doc.createElement('label');
+  typeLbl.className = 'tt-m02-lbl';
+  typeLbl.textContent = 'Loại khách';
+  const typeSel = doc.createElement('select');
+  typeSel.className = selectClass;
+  typeSel.setAttribute('data-field', 'customerType');
+  if (fieldAttr !== 'data-field') typeSel.setAttribute(fieldAttr, 'customerType');
+  typeSel.disabled = readOnly;
+
+  const optRetail = doc.createElement('option');
+  optRetail.value = 'RETAIL';
+  optRetail.textContent = 'Khách lẻ';
+  const optCtv = doc.createElement('option');
+  optCtv.value = 'CTV';
+  optCtv.textContent = 'Cộng tác viên / Đại lý';
+  typeSel.append(optRetail, optCtv);
+  typeSel.value = draft.customerMode === 'CTV_AGENCY' ? 'CTV' : 'RETAIL';
+  typeBox.append(typeLbl, typeSel);
+
+  // 2A. Scoped Khách lẻ combobox
+  const retailBox = doc.createElement('div');
+  retailBox.className = 'tt-m02-field tt-m02-combo-wrap';
+  retailBox.setAttribute('data-customer-picker', 'retail');
+  const retailLbl = doc.createElement('label');
+  retailLbl.className = 'tt-m02-lbl';
+  retailLbl.textContent = 'Khách lẻ';
+  const retailInput = doc.createElement('input');
+  retailInput.type = 'text';
+  retailInput.className = inputClass;
+  retailInput.setAttribute('data-field', 'retailCustomerName');
+  if (fieldAttr !== 'data-field') retailInput.setAttribute(fieldAttr, 'retailCustomerName');
+  retailInput.autocomplete = 'off';
+  retailInput.placeholder = 'Chọn hoặc tìm khách lẻ (tên, SĐT, mã K...)';
+  retailInput.value = draft.customerMode === 'RETAIL' && draft.retailCustomerName
+    ? (draft.retailProfileCode ? `${draft.retailCustomerName} (${draft.retailProfileCode})` : draft.retailCustomerName)
+    : '';
+  const retailDropdown = doc.createElement('div');
+  retailDropdown.className = 'tt-m02-combo-dd';
+  retailDropdown.setAttribute('data-retail-crm-dropdown', 'true');
+  retailDropdown.hidden = true;
+  const retailChip = doc.createElement('span');
+  retailChip.className = 'tt-m02-chip';
+  retailChip.setAttribute('data-retail-chip', 'true');
+  retailBox.append(retailLbl, retailInput, retailDropdown, retailChip);
+
+  // 2B. Scoped Cộng tác viên / Đại lý combobox
+  const partnerBox = doc.createElement('div');
+  partnerBox.className = 'tt-m02-field tt-m02-combo-wrap';
+  partnerBox.setAttribute('data-customer-picker', 'partner');
+  const partnerLbl = doc.createElement('label');
+  partnerLbl.className = 'tt-m02-lbl';
+  partnerLbl.textContent = 'Cộng tác viên / Đại lý';
+  const partnerInput = doc.createElement('input');
+  partnerInput.type = 'text';
+  partnerInput.className = inputClass;
+  partnerInput.setAttribute('data-field', 'ctvName');
+  if (fieldAttr !== 'data-field') partnerInput.setAttribute(fieldAttr, 'ctvName');
+  partnerInput.autocomplete = 'off';
+  partnerInput.placeholder = 'Chọn hoặc tìm CTV / Đại lý (tên, SĐT, mã C/D...)';
+  partnerInput.value = draft.customerMode === 'CTV_AGENCY' && draft.ctvName
+    ? (draft.ctvProfileCode ? `${draft.ctvName} (${draft.ctvProfileCode})` : draft.ctvName)
+    : '';
+  const partnerDropdown = doc.createElement('div');
+  partnerDropdown.className = 'tt-m02-combo-dd';
+  partnerDropdown.setAttribute('data-partner-crm-dropdown', 'true');
+  partnerDropdown.hidden = true;
+  const partnerChip = doc.createElement('span');
+  partnerChip.className = 'tt-m02-chip';
+  partnerChip.setAttribute('data-partner-chip', 'true');
+  partnerBox.append(partnerLbl, partnerInput, partnerDropdown, partnerChip);
+
+  // 3. Khách nhận phòng (tách riêng — KHÔNG tự đổi loại khách!)
+  const guestNameBox = doc.createElement('div');
+  guestNameBox.className = 'tt-m02-field';
+  const guestNameLbl = doc.createElement('label');
+  guestNameLbl.className = 'tt-m02-lbl';
+  guestNameLbl.textContent = 'Khách nhận phòng *';
+  const guestNameInput = doc.createElement('input');
+  guestNameInput.type = 'text';
+  guestNameInput.className = inputClass;
+  guestNameInput.setAttribute('data-field', 'guestRepName');
+  if (fieldAttr !== 'data-field') guestNameInput.setAttribute(fieldAttr, 'guestRepName');
+  guestNameInput.placeholder = 'Nhập tên khách nhận phòng';
+  guestNameInput.value = String(draft.guestRepName || '');
+  guestNameInput.readOnly = readOnly;
+  guestNameInput.addEventListener('input', () => {
+    draft.guestRepName = guestNameInput.value;
+    onChange('guestRepName');
+  });
+  guestNameBox.append(guestNameLbl, guestNameInput);
+
+  // 4. SĐT khách nhận phòng (tách riêng — KHÔNG tự đổi loại khách!)
+  const guestPhoneBox = doc.createElement('div');
+  guestPhoneBox.className = 'tt-m02-field';
+  const guestPhoneLbl = doc.createElement('label');
+  guestPhoneLbl.className = 'tt-m02-lbl';
+  guestPhoneLbl.textContent = 'SĐT khách nhận phòng';
+  const guestPhoneInput = doc.createElement('input');
+  guestPhoneInput.type = 'tel';
+  guestPhoneInput.className = inputClass;
+  guestPhoneInput.setAttribute('data-field', 'guestPhone');
+  if (fieldAttr !== 'data-field') guestPhoneInput.setAttribute(fieldAttr, 'guestPhone');
+  guestPhoneInput.placeholder = 'Số điện thoại khách nhận phòng';
+  guestPhoneInput.value = String(draft.guestPhone || '');
+  guestPhoneInput.readOnly = readOnly;
+  guestPhoneInput.addEventListener('input', () => {
+    draft.guestPhone = guestPhoneInput.value;
+    onChange('guestPhone');
+  });
+  guestPhoneBox.append(guestPhoneLbl, guestPhoneInput);
+
+  wrap.append(typeBox, retailBox, partnerBox, guestNameBox, guestPhoneBox);
+
+  let retailSeq = 0;
+  let partnerSeq = 0;
+  let retailTimer = null;
+  let partnerTimer = null;
+
+  function syncModeUi() {
+    const isRetail = draft.customerMode !== 'CTV_AGENCY';
+    typeSel.value = isRetail ? 'RETAIL' : 'CTV';
+    if (isRetail) {
+      retailBox.hidden = false;
+      retailBox.style.display = '';
+      retailInput.disabled = readOnly;
+      partnerBox.hidden = true;
+      partnerBox.style.display = 'none';
+      partnerInput.disabled = true;
+      partnerDropdown.hidden = true;
+      partnerChip.textContent = '';
+      partnerChip.removeAttribute('data-selected-customer-id');
+      if (draft.retailCustomerId || draft.retailCustomerName) {
+        const displayName = draft.retailCustomerName || draft.retailCustomerId;
+        retailChip.textContent = `Khách lẻ${draft.retailProfileCode ? ` · ${draft.retailProfileCode}` : ''}${displayName ? ` · ${displayName}` : ''}`;
+        if (draft.retailCustomerId) retailChip.setAttribute('data-selected-customer-id', draft.retailCustomerId);
+      } else {
+        retailChip.textContent = '';
+        retailChip.removeAttribute('data-selected-customer-id');
+      }
+    } else {
+      retailBox.hidden = true;
+      retailBox.style.display = 'none';
+      retailInput.disabled = true;
+      retailDropdown.hidden = true;
+      retailChip.textContent = '';
+      retailChip.removeAttribute('data-selected-customer-id');
+      partnerBox.hidden = false;
+      partnerBox.style.display = '';
+      partnerInput.disabled = readOnly;
+      const pSubLbl = draft.customerType === 'AGENCY' ? 'Đại lý' : 'Cộng tác viên';
+      if (draft.partnerCustomerId || draft.ctvId || draft.ctvName) {
+        const displayName = draft.ctvName || draft.partnerCustomerId || draft.ctvId;
+        partnerChip.textContent = `${pSubLbl}${draft.ctvProfileCode ? ` · ${draft.ctvProfileCode}` : ''}${displayName ? ` · ${displayName}` : ''}`;
+        const selId = draft.partnerCustomerId || draft.ctvId || '';
+        if (selId) partnerChip.setAttribute('data-selected-customer-id', selId);
+      } else {
+        partnerChip.textContent = '';
+        partnerChip.removeAttribute('data-selected-customer-id');
+      }
+    }
+  }
+
+  function applyRetailChoice(c) {
+    const cId = String(c.customerId || c.id || '').trim();
+    const cName = String(c.aliasName || c.displayName || c.defaultGuestRepName || c.officialName || c.name || '').trim();
+    const cCode = String(c.profileCode || c.customerCode || '').trim();
+    draft.customerMode = 'RETAIL';
+    draft.customerType = 'RETAIL';
+    draft.partnerCustomerId = '';
+    draft.agencyId = '';
+    draft.ctvId = '';
+    draft.ctvUid = '';
+    draft.ctvName = '';
+    draft.ctvProfileCode = '';
+    draft.retailCustomerId = cId;
+    draft.customerId = cId;
+    draft.retailCustomerName = cName;
+    draft.retailProfileCode = cCode;
+    retailInput.value = cCode ? `${cName} (${cCode})` : cName;
+    retailDropdown.hidden = true;
+    syncModeUi();
+    onChange('retailCustomer');
+  }
+
+  function applyPartnerChoice(c) {
+    const sub = normalizeCustomerSubtypeM02(c.customerType || c.type || 'CTV') === 'AGENCY' ? 'AGENCY' : 'CTV';
+    const cId = String(c.customerId || c.id || c.ctvId || '').trim();
+    const cName = String(c.aliasName || c.displayName || c.ctvName || c.officialName || c.name || c.defaultGuestRepName || '').trim();
+    const cCode = String(c.profileCode || c.customerCode || '').trim();
+    draft.customerMode = 'CTV_AGENCY';
+    draft.customerType = sub;
+    draft.retailCustomerId = '';
+    draft.retailCustomerName = '';
+    draft.retailProfileCode = '';
+    draft.partnerCustomerId = cId;
+    draft.customerId = cId;
+    draft.ctvId = String(c.ctvId || cId).trim();
+    draft.ctvUid = String(c.ctvUid || '').trim();
+    draft.agencyId = sub === 'AGENCY' ? cId : '';
+    draft.ctvName = cName;
+    draft.ctvProfileCode = cCode;
+    partnerInput.value = cCode ? `${cName} (${cCode})` : cName;
+    partnerDropdown.hidden = true;
+    syncModeUi();
+    onChange('partnerCustomer');
+  }
+
+  async function runRetailSearch(q, { openDropdown = true } = {}) {
+    if (draft.customerMode !== 'RETAIL' || readOnly) {
+      retailDropdown.hidden = true;
+      return;
+    }
+    const seq = ++retailSeq;
+    try {
+      const rows = await fetchScopedCustomersM02(client, 'RETAIL', q);
+      if (isDestroyed() || seq !== retailSeq || draft.customerMode !== 'RETAIL') return;
+      retailDropdown.innerHTML = '';
+      if (!rows.length) {
+        const empty = doc.createElement('div');
+        empty.className = 'tt-m02-combo-empty';
+        empty.textContent = q ? 'Không tìm thấy khách lẻ phù hợp.' : 'Chưa có khách lẻ trong danh sách.';
+        retailDropdown.appendChild(empty);
+      } else {
+        for (const c of rows.slice(0, 15)) {
+          const cId = String(c.customerId || c.id || '').trim();
+          const cName = String(c.aliasName || c.displayName || c.defaultGuestRepName || c.officialName || c.name || 'Chưa rõ tên').trim();
+          const cCode = String(c.profileCode || c.customerCode || '').trim();
+          const isMatched = Boolean(draft.retailCustomerId && cId && draft.retailCustomerId === cId);
+          if (isMatched && !draft.retailCustomerName) {
+            draft.retailCustomerName = cName;
+            draft.retailProfileCode = cCode;
+            retailInput.value = cCode ? `${cName} (${cCode})` : cName;
+            syncModeUi();
+          }
+          const btn = doc.createElement('button');
+          btn.type = 'button';
+          btn.className = `tt-m02-combo-item${isMatched ? ' is-selected' : ''}`;
+          btn.setAttribute('data-customer-option-id', cId);
+          btn.setAttribute('data-customer-option-type', 'RETAIL');
+          if (isMatched) btn.setAttribute('data-selected', 'true');
+          const t = doc.createElement('span');
+          t.className = 'tt-m02-combo-title';
+          t.textContent = cCode ? `${cName} · Khách lẻ · ${cCode}` : `${cName} · Khách lẻ`;
+          const m = doc.createElement('span');
+          m.className = 'tt-m02-combo-meta';
+          m.textContent = [c.phone || 'Chưa có SĐT', c.email || ''].filter(Boolean).join(' · ');
+          btn.append(t, m);
+          let picked = false;
+          const handlePick = (ev) => {
+            ev.preventDefault();
+            if (picked) return;
+            picked = true;
+            applyRetailChoice(c);
+          };
+          btn.addEventListener('mousedown', handlePick);
+          btn.addEventListener('click', handlePick);
+          retailDropdown.appendChild(btn);
+        }
+      }
+      if (openDropdown) retailDropdown.hidden = false;
+    } catch (_) {
+      retailDropdown.hidden = true;
+    }
+  }
+
+  async function runPartnerSearch(q, { openDropdown = true } = {}) {
+    if (draft.customerMode !== 'CTV_AGENCY' || readOnly) {
+      partnerDropdown.hidden = true;
+      return;
+    }
+    const seq = ++partnerSeq;
+    try {
+      const rows = await fetchScopedCustomersM02(client, 'CTV_AGENCY', q);
+      if (isDestroyed() || seq !== partnerSeq || draft.customerMode !== 'CTV_AGENCY') return;
+      partnerDropdown.innerHTML = '';
+      if (!rows.length) {
+        const empty = doc.createElement('div');
+        empty.className = 'tt-m02-combo-empty';
+        empty.textContent = q ? 'Không tìm thấy CTV / Đại lý phù hợp.' : 'Chưa có CTV / Đại lý trong danh sách.';
+        partnerDropdown.appendChild(empty);
+      } else {
+        for (const c of rows.slice(0, 15)) {
+          const cId = String(c.customerId || c.id || c.ctvId || '').trim();
+          const cSub = normalizeCustomerSubtypeM02(c.customerType || c.type || 'CTV');
+          const pLbl = cSub === 'AGENCY' ? 'Đại lý' : 'Cộng tác viên';
+          const pName = String(c.aliasName || c.displayName || c.ctvName || c.officialName || c.name || c.defaultGuestRepName || 'Chưa rõ tên').trim();
+          const pCode = String(c.profileCode || c.customerCode || '').trim();
+          const activePartnerId = draft.partnerCustomerId || draft.ctvId || draft.customerId || '';
+          const isMatched = Boolean(
+            (activePartnerId && cId && activePartnerId === cId)
+            || (draft.ctvUid && c.ctvUid && draft.ctvUid === c.ctvUid)
+          );
+          if (isMatched && !draft.ctvName) {
+            draft.ctvName = pName;
+            draft.ctvProfileCode = pCode;
+            partnerInput.value = pCode ? `${pName} (${pCode})` : pName;
+            syncModeUi();
+          }
+          const btn = doc.createElement('button');
+          btn.type = 'button';
+          btn.className = `tt-m02-combo-item${isMatched ? ' is-selected' : ''}`;
+          btn.setAttribute('data-customer-option-id', cId);
+          btn.setAttribute('data-customer-option-type', cSub);
+          if (isMatched) btn.setAttribute('data-selected', 'true');
+          const t = doc.createElement('span');
+          t.className = 'tt-m02-combo-title';
+          t.textContent = pCode ? `${pName} · ${pLbl} · ${pCode}` : `${pName} · ${pLbl}`;
+          const m = doc.createElement('span');
+          m.className = 'tt-m02-combo-meta';
+          m.textContent = [c.phone || 'Chưa có SĐT', c.email || ''].filter(Boolean).join(' · ');
+          btn.append(t, m);
+          let picked = false;
+          const handlePick = (ev) => {
+            ev.preventDefault();
+            if (picked) return;
+            picked = true;
+            applyPartnerChoice(c);
+          };
+          btn.addEventListener('mousedown', handlePick);
+          btn.addEventListener('click', handlePick);
+          partnerDropdown.appendChild(btn);
+        }
+      }
+      if (openDropdown) partnerDropdown.hidden = false;
+    } catch (_) {
+      partnerDropdown.hidden = true;
+    }
+  }
+
+  typeSel.addEventListener('change', () => {
+    const nextVal = String(typeSel.value || '').toUpperCase();
+    if (nextVal === 'CTV' || nextVal === 'CTV_AGENCY') {
+      draft.customerMode = 'CTV_AGENCY';
+      draft.customerType = draft.customerType === 'AGENCY' ? 'AGENCY' : 'CTV';
+      draft.retailCustomerId = '';
+      draft.retailCustomerName = '';
+      draft.retailProfileCode = '';
+      draft.customerId = draft.partnerCustomerId || draft.ctvId || '';
+      retailInput.value = '';
+    } else {
+      draft.customerMode = 'RETAIL';
+      draft.customerType = 'RETAIL';
+      draft.partnerCustomerId = '';
+      draft.agencyId = '';
+      draft.ctvId = '';
+      draft.ctvUid = '';
+      draft.ctvName = '';
+      draft.ctvProfileCode = '';
+      draft.customerId = draft.retailCustomerId || '';
+      partnerInput.value = '';
+    }
+    syncModeUi();
+    onChange('customerType');
+    if (draft.customerMode === 'RETAIL') runRetailSearch(retailInput.value.trim(), { openDropdown: true });
+    else runPartnerSearch(partnerInput.value.trim(), { openDropdown: true });
+  });
+
+  retailInput.addEventListener('input', () => {
+    if (draft.customerMode !== 'RETAIL') return;
+    draft.retailCustomerName = retailInput.value;
+    draft.retailProfileCode = '';
+    draft.retailCustomerId = '';
+    draft.customerId = '';
+    syncModeUi();
+    clearTimeout(retailTimer);
+    retailTimer = setTimeout(() => runRetailSearch(retailInput.value.trim(), { openDropdown: true }), 120);
+    onChange('retailCustomerName');
+  });
+  retailInput.addEventListener('focus', () => {
+    if (draft.customerMode === 'RETAIL') {
+      const q = draft.retailCustomerId ? '' : retailInput.value.trim();
+      runRetailSearch(q, { openDropdown: true });
+    }
+  });
+  retailInput.addEventListener('click', () => {
+    if (draft.customerMode === 'RETAIL') {
+      const q = draft.retailCustomerId ? '' : retailInput.value.trim();
+      runRetailSearch(q, { openDropdown: true });
+    }
+  });
+  retailInput.addEventListener('blur', () => setTimeout(() => { retailDropdown.hidden = true; }, 160));
+
+  partnerInput.addEventListener('input', () => {
+    if (draft.customerMode !== 'CTV_AGENCY') return;
+    draft.ctvName = partnerInput.value;
+    draft.ctvProfileCode = '';
+    draft.partnerCustomerId = '';
+    draft.ctvId = '';
+    draft.ctvUid = '';
+    draft.agencyId = '';
+    draft.customerId = '';
+    syncModeUi();
+    clearTimeout(partnerTimer);
+    partnerTimer = setTimeout(() => runPartnerSearch(partnerInput.value.trim(), { openDropdown: true }), 120);
+    onChange('ctvName');
+  });
+  partnerInput.addEventListener('focus', () => {
+    if (draft.customerMode === 'CTV_AGENCY') {
+      const q = (draft.partnerCustomerId || draft.ctvId) ? '' : partnerInput.value.trim();
+      runPartnerSearch(q, { openDropdown: true });
+    }
+  });
+  partnerInput.addEventListener('click', () => {
+    if (draft.customerMode === 'CTV_AGENCY') {
+      const q = (draft.partnerCustomerId || draft.ctvId) ? '' : partnerInput.value.trim();
+      runPartnerSearch(q, { openDropdown: true });
+    }
+  });
+  partnerInput.addEventListener('blur', () => setTimeout(() => { partnerDropdown.hidden = true; }, 160));
+
+  syncModeUi();
+  if (!readOnly && draft.customerId) {
+    if (draft.customerMode === 'RETAIL') runRetailSearch('', { openDropdown: false });
+    else runPartnerSearch('', { openDropdown: false });
+  }
+
+  return {
+    el: wrap,
+    typeSel,
+    retailInput,
+    partnerInput,
+    guestNameInput,
+    guestPhoneInput,
+    syncModeUi,
+    destroy() {
+      clearTimeout(retailTimer);
+      clearTimeout(partnerTimer);
+    }
+  };
+}
+
 function diffNights(checkIn, checkOut) {
   const m1 = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(checkIn || '').trim());
   const m2 = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(checkOut || '').trim());
@@ -470,7 +1190,19 @@ function ensureInlineEditorStyles(doc) {
     .tt-m01-ed { font-family: inherit; color: #111827; display: flex; flex-direction: column; gap: 14px; }
     .tt-m01-subhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 14px; background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; }
     .tt-m01-subhead-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .tt-m01-code { font-size: 18px; font-weight: 800; color: #14532D; letter-spacing: 0.01em; }
+    .tt-m01-code { font-size: 21px; font-weight: 800; color: #14532D; letter-spacing: 0.02em; }
+    .tt-m02-cust-picker-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .tt-m02-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; position: relative; }
+    .tt-m02-lbl { font-size: 12px; font-weight: 600; color: #6B7280; }
+    .tt-m02-chip { font-size: 11.5px; font-weight: 700; color: #065F46; min-height: 16px; }
+    .tt-m02-combo-wrap { position: relative; }
+    .tt-m02-combo-dd { position: absolute; left: 0; right: 0; top: 100%; z-index: 60; margin-top: 4px; background: #FFFFFF; border: 1px solid #D1D5DB; border-radius: 10px; box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14); max-height: 240px; overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }
+    .tt-m02-combo-dd[hidden] { display: none; }
+    .tt-m02-combo-item { width: 100%; text-align: left; border: 0; background: transparent; border-radius: 7px; padding: 7px 9px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+    .tt-m02-combo-item:hover, .tt-m02-combo-item.is-selected { background: #ECFDF5; }
+    .tt-m02-combo-title { font-size: 13px; font-weight: 700; color: #111827; }
+    .tt-m02-combo-meta { font-size: 11.5px; color: #6B7280; }
+    .tt-m02-combo-empty { padding: 8px 10px; font-size: 12.5px; color: #6B7280; }
     .tt-m01-status-pill { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #FEF3C7; color: #92400E; }
     .tt-m01-date { font-size: 12.5px; color: #6B7280; font-weight: 600; }
     .tt-m01-grid { display: grid; grid-template-columns: minmax(0, 68%) minmax(0, 32%); gap: 16px; align-items: start; }
@@ -921,10 +1653,9 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
         }
       } else {
         const code = state.order.orderCode;
+        const custDraft = initCustomerDraftFromOrderM02(state.order);
         const headerPatch = {
-          guestRepName: state.order.guestRepName || '',
-          guestPhone: state.order.guestPhone || '',
-          customerType: state.order.customerType || 'RETAIL',
+          ...buildCustomerHeaderPatchM02(custDraft),
           branch: state.order.branch || '',
           totalReceivable: fin.totalReceivable
         };
@@ -1122,7 +1853,8 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
 
     const shRight = doc.createElement('span');
     shRight.className = 'tt-m01-date';
-    shRight.textContent = `Ngày đặt ${formatDateVi(state.order.bookingDate || state.order.bookedDate) || '—'}`;
+    shRight.setAttribute('data-m01-order-datetime', 'true');
+    shRight.textContent = `Ngày đặt ${formatOrderBookingDateTimeDisplayM01(state.order)}`;
     subhead.append(shLeft, shRight);
     root.appendChild(subhead);
 
@@ -1170,47 +1902,78 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
 
     const custBody = doc.createElement('div');
     custBody.className = 'tt-m01-card-body';
-    const custGrid = doc.createElement('div');
-    custGrid.className = 'tt-m01-cust-grid';
 
-    const custFields = [
-      { key: 'guestRepName', label: 'Tên khách', value: state.order.guestRepName || '—', editable: true },
-      { key: 'guestPhone', label: 'Điện thoại', value: state.order.guestPhone || state.order.ctvPhone || '—', editable: true },
-      { key: 'customerType', label: 'Loại khách', value: String(state.order.customerType || '').toUpperCase() === 'CTV' ? 'CTV / Đại lý' : 'Khách lẻ', editable: true },
-      { key: 'branch', label: 'Văn phòng', value: state.order.branch || '—', editable: true },
-      { key: 'salesName', label: 'Sales phụ trách', value: state.order.salesName || state.order.salesEmail || '—', editable: false }
-    ];
-
-    for (const cf of custFields) {
-      const f = doc.createElement('div');
-      f.className = 'tt-m01-field';
-      const l = doc.createElement('span');
-      l.className = 'tt-m01-lbl';
-      l.textContent = cf.label;
-      f.appendChild(l);
-
-      if (customerEditing && cf.editable && !isOrderReadOnly) {
-        const inp = doc.createElement('input');
-        inp.type = 'text';
-        inp.className = 'tt-m01-input';
-        inp.setAttribute('data-customer-field', cf.key);
-        inp.value = String(state.order[cf.key] || '');
-        inp.readOnly = isOrderReadOnly;
-        inp.addEventListener('input', () => {
-          state.order[cf.key] = inp.value;
+    if (customerEditing && !isOrderReadOnly) {
+      const edCustDraft = initCustomerDraftFromOrderM02(state.order);
+      const pickerHandle = mountScopedCustomerPickerM02(doc, client, edCustDraft, {
+        readOnly: isOrderReadOnly,
+        fieldAttr: 'data-customer-field',
+        inputClass: 'tt-m01-input',
+        selectClass: 'tt-m01-input',
+        isDestroyed: () => destroyed,
+        onChange: () => {
+          const patchNow = buildCustomerHeaderPatchM02(edCustDraft);
+          Object.assign(state.order, patchNow);
           dirty = true;
-        });
-        liveRefs.allOrderInputs.push(inp);
-        f.appendChild(inp);
-      } else {
+        }
+      });
+      liveRefs.allOrderInputs.push(
+        pickerHandle.retailInput,
+        pickerHandle.partnerInput,
+        pickerHandle.guestNameInput,
+        pickerHandle.guestPhoneInput
+      );
+      custBody.appendChild(pickerHandle.el);
+
+      const branchRow = doc.createElement('div');
+      branchRow.className = 'tt-m01-field';
+      const branchLbl = doc.createElement('span');
+      branchLbl.className = 'tt-m01-lbl';
+      branchLbl.textContent = 'Văn phòng';
+      const branchInp = doc.createElement('input');
+      branchInp.type = 'text';
+      branchInp.className = 'tt-m01-input';
+      branchInp.setAttribute('data-customer-field', 'branch');
+      branchInp.value = String(state.order.branch || '');
+      branchInp.readOnly = isOrderReadOnly;
+      branchInp.addEventListener('input', () => {
+        state.order.branch = branchInp.value;
+        dirty = true;
+      });
+      liveRefs.allOrderInputs.push(branchInp);
+      branchRow.append(branchLbl, branchInp);
+      custBody.appendChild(branchRow);
+    } else {
+      const custGrid = doc.createElement('div');
+      custGrid.className = 'tt-m01-cust-grid';
+      const custTypeDisp = formatCustomerTypeLabelM02(
+        state.order.customerType,
+        Boolean(state.order.ctvName || state.order.ctvId || state.order.ctvUid || state.order.partnerCustomerId)
+      );
+      const custTypeFull = (normalizeCustomerModeM02(state.order.customerType, Boolean(state.order.ctvName)) === 'CTV_AGENCY' && state.order.ctvName)
+        ? `${custTypeDisp} · ${state.order.ctvName}`
+        : custTypeDisp;
+      const custFields = [
+        { key: 'guestRepName', label: 'Khách nhận phòng', value: state.order.guestRepName || '—' },
+        { key: 'guestPhone', label: 'Điện thoại', value: state.order.guestPhone || state.order.ctvPhone || '—' },
+        { key: 'customerType', label: 'Loại khách', value: custTypeFull },
+        { key: 'branch', label: 'Văn phòng', value: state.order.branch || '—' },
+        { key: 'salesName', label: 'Sales phụ trách', value: state.order.salesName || state.order.salesEmail || '—' }
+      ];
+      for (const cf of custFields) {
+        const f = doc.createElement('div');
+        f.className = 'tt-m01-field';
+        const l = doc.createElement('span');
+        l.className = 'tt-m01-lbl';
+        l.textContent = cf.label;
         const v = doc.createElement('span');
         v.className = 'tt-m01-val';
         v.textContent = cf.value;
-        f.appendChild(v);
+        f.append(l, v);
+        custGrid.appendChild(f);
       }
-      custGrid.appendChild(f);
+      custBody.appendChild(custGrid);
     }
-    custBody.appendChild(custGrid);
     custCard.appendChild(custBody);
     colLeft.appendChild(custCard);
 
