@@ -3804,7 +3804,7 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     && !MANUAL_EXTENDED_SUPPLIER_CODE_RE.test(customCode)
   ) {
     return jsonResponse(
-      { ok: false, error: 'INVALID_SUPPLIER_CODE', message: 'Ma NCC phai theo dinh dang hop le (VD: KS001, KS0001, DV001, XE001, LT001, VMB001, AG29).' },
+      { ok: false, error: 'INVALID_SUPPLIER_CODE', message: 'Mã NCC phải theo quy chuẩn 8 loại dịch vụ (VD: KS0001, VE001, VMB01, XE01, NH01, TOUR001, DT01, TT01).' },
       400,
       corsHeaders
     );
@@ -5096,10 +5096,15 @@ async function handleMigrateCodesV684(env, saToken, actor, body, fetcher, corsHe
       if (cur.isAliasRedirect === true && cur.supersededByCode) continue;
 
       const serviceType = normalizeServiceType(cur.serviceType, 'hotel');
-      const prefix = prefixForSupplierType(serviceType);
+      const t30Rule = resolveSupplierPrefixRuleT30(serviceType);
+      const prefix = t30Rule ? t30Rule.prefix : prefixForSupplierType(serviceType);
       seqByPrefix[prefix] = (seqByPrefix[prefix] || 0) + 1;
+      let newCode = t30Rule ? formatSupplierCodeT30(serviceType, seqByPrefix[prefix]) : formatSupplierCodeByType(serviceType, seqByPrefix[prefix]);
+      if (PILOT_SUPPLIER_CODE_RE.test(newCode)) {
+        seqByPrefix[prefix] = 10000;
+        newCode = t30Rule ? formatSupplierCodeT30(serviceType, seqByPrefix[prefix]) : formatSupplierCodeByType(serviceType, seqByPrefix[prefix]);
+      }
       mutatedPrefixes.add(prefix);
-      const newCode = formatSupplierCodeByType(serviceType, seqByPrefix[prefix]);
 
       // Write 1: Canonical Scheme C supplier doc
       tx.set(OPS_COLLECTIONS.SUPPLIERS, newCode, {

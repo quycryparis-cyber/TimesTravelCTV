@@ -1830,7 +1830,7 @@ export const SHORT_SUPPLIER_TYPE_PREFIXES = Object.freeze({
   other: 'KHAC'
 });
 
-export const SHORT_SUPPLIER_CODE_RE = /^(?:KS|XE|VE|MB|LT|KHAC)\d{3,}$/;
+export const SHORT_SUPPLIER_CODE_RE = /^(?:KS\d{3,}|VE\d{3,}|VMB\d{2,}|XE\d{2,}|NH\d{2,}|TOUR\d{3,}|DT\d{2,}|TT\d{2,}|MB\d{3,}|LT\d{3,}|KHAC\d{3,})$/;
 
 export function prefixForShortSupplierType(serviceType) {
   const key = String(serviceType || 'other').trim().toLowerCase();

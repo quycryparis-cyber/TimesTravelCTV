@@ -129,7 +129,21 @@ const SHORT_CODE_TYPE_PREFIXES = Object.freeze({
   other: 'KHAC'
 });
 
-const SHORT_SUPPLIER_CODE_RE = /^(?:KS|XE|VE|MB|LT|KHAC)\d{3,}$/;
+const SHORT_SUPPLIER_CODE_RE = /^(?:KS\d{3,}|VE\d{3,}|VMB\d{2,}|XE\d{2,}|NH\d{2,}|TOUR\d{3,}|DT\d{2,}|TT\d{2,}|MB\d{3,}|LT\d{3,}|KHAC\d{3,})$/;
+
+const CANONICAL_SUPPLIER_CODE_RULES_V61133 = Object.freeze({
+  hotel: Object.freeze({ prefix: 'KS', minDigits: 4, example: 'KS0001' }),
+  ticket: Object.freeze({ prefix: 'VE', minDigits: 3, example: 'VE001' }),
+  ticket_series: Object.freeze({ prefix: 'VE', minDigits: 3, example: 'VE001' }),
+  flight: Object.freeze({ prefix: 'VMB', minDigits: 2, example: 'VMB01' }),
+  car: Object.freeze({ prefix: 'XE', minDigits: 2, example: 'XE01' }),
+  transport: Object.freeze({ prefix: 'XE', minDigits: 2, example: 'XE01' }),
+  restaurant: Object.freeze({ prefix: 'NH', minDigits: 2, example: 'NH01' }),
+  landtour: Object.freeze({ prefix: 'TOUR', minDigits: 3, example: 'TOUR001' }),
+  tour: Object.freeze({ prefix: 'TOUR', minDigits: 3, example: 'TOUR001' }),
+  cruise: Object.freeze({ prefix: 'DT', minDigits: 2, example: 'DT01' }),
+  payment_partner: Object.freeze({ prefix: 'TT', minDigits: 2, example: 'TT01' })
+});
 
 export const SUPPLIER_4TAB_TARGETS = Object.freeze([
   { key: 'KS_TOAN_QUOC', tabName: 'KS TOÀN QUỐC', gid: '1901000001' },
@@ -565,13 +579,21 @@ export function buildClientSupplierCodeMappingPreview(list = []) {
     const legacyCode = String(s.legacySupplierCode || s.supplierCode || '').trim().toUpperCase();
     const existingRaw = String(s.shortSupplierCode || s.supplierCode || '').trim().toUpperCase().replace(/[\s-]+/g, '');
     const existingShort = SHORT_SUPPLIER_CODE_RE.test(existingRaw) ? existingRaw : '';
-    const prefix = SHORT_CODE_TYPE_PREFIXES[String(s.serviceType || 'other').toLowerCase()] || 'KHAC';
+    const svcKey = String(s.serviceType || 'other').toLowerCase();
+    const canonRule = CANONICAL_SUPPLIER_CODE_RULES_V61133[svcKey] || null;
+    const prefix = canonRule ? canonRule.prefix : (SHORT_CODE_TYPE_PREFIXES[svcKey] || 'KHAC');
+    const minDigits = canonRule ? canonRule.minDigits : 3;
     let proposedShortCode = existingShort;
     let status = existingShort ? 'ALREADY_MAPPED' : 'READY_TO_ASSIGN';
     if (!proposedShortCode) {
-      const next = (nextSeqByPrefix.get(prefix) || 0) + 1;
+      let next = (nextSeqByPrefix.get(prefix) || 0) + 1;
+      let cand = `${prefix}${String(next).padStart(minDigits, '0')}`;
+      if (/^KS9\d{3}$/i.test(cand)) {
+        next = 10000;
+        cand = `${prefix}${String(next).padStart(minDigits, '0')}`;
+      }
       nextSeqByPrefix.set(prefix, next);
-      proposedShortCode = `${prefix}${String(next).padStart(3, '0')}`;
+      proposedShortCode = cand;
     }
     if (!facId) {
       status = 'MISSING_FACILITY';
@@ -13687,7 +13709,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         doc,
         'div',
         'tt-ol-note-box',
-        'Chuyển mã NCC cũ (NCC-000xxx) sang 6 dãy mã chuẩn theo loại dịch vụ: KS0001, XE0001, VE0001, MB0001, LT0001, KHAC0001. Mỗi đợt xử lý tối đa 100 cơ sở, giữ nguyên mã cũ làm alias chuyển hướng ẩn để bảo toàn 100% lịch sử đơn hàng.'
+        'Chuyển mã NCC cũ (NCC-000xxx) sang 8 dãy mã chuẩn theo loại dịch vụ: KS0001 (Khách sạn), VE001 (Vé tham quan), VMB01 (Vé máy bay), XE01 (Hãng xe), NH01 (Nhà hàng), TOUR001 (Tour / Landtour), DT01 (Du thuyền), TT01 (Đối tác thanh toán). Giữ nguyên mã cũ làm alias chuyển hướng ẩn để bảo toàn 100% lịch sử đơn hàng.'
       )
     );
 
@@ -13697,7 +13719,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       'tt-ol-meta-count',
       serverStats.legacyCodeCount > 0
         ? `Hiện còn ${serverStats.legacyCodeCount} cơ sở đang dùng mã NCC-000xxx cần chuẩn hóa.`
-        : 'Tất cả cơ sở hiện tại đã sử dụng chuẩn mã Phương án C (KS..KHAC).'
+        : 'Tất cả cơ sở hiện tại đã sử dụng đúng quy chuẩn 8 tiền tố mã NCC (KS0001 / VE001 / VMB01 / XE01 / NH01 / TOUR001 / DT01 / TT01).'
     );
     mBody.appendChild(statusLine);
 
