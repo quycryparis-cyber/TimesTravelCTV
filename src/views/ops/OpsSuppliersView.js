@@ -10691,9 +10691,11 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     exportCsvBtn.disabled = true;
     exportCsvBtn.addEventListener('click', () => {
       if (!previewData) return;
-      const items = Array.isArray(previewData.pendingApproveList)
-        ? previewData.pendingApproveList
-        : (Array.isArray(previewData.ticketSuppliers) ? previewData.ticketSuppliers : (Array.isArray(previewData.rows) ? previewData.rows : []));
+      const items = Array.isArray(previewData.servicePendingManualVerify)
+        ? previewData.servicePendingManualVerify
+        : (Array.isArray(previewData.pendingApproveList)
+          ? previewData.pendingApproveList
+          : (Array.isArray(previewData.ticketSuppliers) ? previewData.ticketSuppliers : (Array.isArray(previewData.rows) ? previewData.rows : [])));
       const headers = ['STT', 'Tên NCC', 'Loại dịch vụ', 'Mã đề xuất / Hiện có', 'Trạng thái duyệt', 'Email To', 'Ghi chú'];
       const lines = [headers.join(',')];
       items.forEach((it, idx) => {
@@ -10759,11 +10761,13 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
     function renderPreview(res) {
       previewData = res || {};
-      const pendingItems = Array.isArray(res?.pendingApproveList)
-        ? res.pendingApproveList
-        : (Array.isArray(res?.ticketSuppliers)
-          ? res.ticketSuppliers
-          : (Array.isArray(res?.toCreate) ? res.toCreate : (Array.isArray(res?.rows) ? res.rows : [])));
+      const pendingItems = Array.isArray(res?.servicePendingManualVerify)
+        ? res.servicePendingManualVerify
+        : (Array.isArray(res?.pendingApproveList)
+          ? res.pendingApproveList
+          : (Array.isArray(res?.ticketSuppliers)
+            ? res.ticketSuppliers
+            : (Array.isArray(res?.toCreate) ? res.toCreate : (Array.isArray(res?.rows) ? res.rows : []))));
       const emailUpdates = Array.isArray(res?.emailUpdatesToWeb) ? res.emailUpdatesToWeb.length : Number(res?.emailUpdateCount || 0);
       const unmatchedCount = Array.isArray(res?.emailUnmatchedList) ? res.emailUnmatchedList.length : Number(res?.unmatchedCount || 0);
 
