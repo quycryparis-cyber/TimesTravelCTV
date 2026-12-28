@@ -41,6 +41,9 @@ import {
   normalizeChildAgesText,
   normalizeCustomerTypeV6812,
   normalizeCtvRequestCategory,
+  normalizeAccountingNote,
+  isCheckboxRbacSource,
+  computeOrderHasCompleteNet,
   hasValidSellPrice,
   computeOrderPricingStatus,
   prefixForOrderType,
@@ -117,9 +120,13 @@ import {
   allocateBookingOrderCodeInTx,
   canActorViewScopedRecord,
   canActorEditOrder,
+  canActorEditOrderStrict as canActorEditOrderStrictCore,
+  canActorViewOrderProfit,
+  isOwnOrderForActor,
   canActorDeleteOrder,
   canActorSeeActualPaid,
   stripActualPaidForActor,
+  stripAccountingNote,
   syncOrderAndIndexInTx,
   appendOpsAuditInTx,
   enforceOrderNotLocked,
@@ -149,6 +156,60 @@ import {
   buildCommitDeductionMark,
   computeItemRoomNights
 } from './ops-suppliers.js';
+import {
+  CTV_SELF_READ_ACTIONS as CORE_CTV_SELF_READ_ACTIONS,
+  CTV_REQUEST_CORE_ACTIONS,
+  handleCtvSelfReadRequests as coreHandleCtvSelfReadRequests,
+  dispatchCtvRequestAction
+} from '../_lib/ctvRequestsCore.js';
+
+/**
+ * Thẻ 31 M02: Normalize 2-option customer type (`RETAIL | CTV_AGENCY`, backward-compatible with `CTV`/`AGENCY`).
+ * When `RETAIL`, force-clears all partner/CTV/Agency link fields so 2 types can NEVER coexist on 1 order.
+ */
+function resolveOrderCustomerTypeM02(rawType, fallbackHasPartner = false) {
+  const folded = String(rawType || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .trim()
+    .toUpperCase();
+  if (folded === 'RETAIL' || folded === 'KHACH_LE' || folded === 'KHACH LE' || folded === 'K') {
+    return 'RETAIL';
+  }
+  if (folded === 'CTV_AGENCY' || folded === 'CTV/AGENCY' || folded === 'CONG TAC VIEN/DAI LY' || folded === 'CTV' || folded === 'CONG TAC VIEN') {
+    return 'CTV';
+  }
+  if (folded === 'AGENCY' || folded === 'DAI LY' || folded === 'DAI_LY' || folded === 'AGENT' || folded === 'D') {
+    return 'AGENCY';
+  }
+  if (folded) return normalizeCustomerTypeV6812(rawType);
+  return fallbackHasPartner ? 'CTV' : 'RETAIL';
+}
+
+function enforceOrderCustomerFieldsM02(orderObj = {}) {
+  const cType = resolveOrderCustomerTypeM02(orderObj.customerType, false);
+  if (cType === 'RETAIL') {
+    return {
+      ...orderObj,
+      customerType: 'RETAIL',
+      customerMode: 'RETAIL',
+      ctvUid: '',
+      ctvName: '',
+      ctvProfileCode: '',
+      ctvEmail: '',
+      ctvPhone: '',
+      ctvUnidentified: false,
+      partnerCustomerId: '',
+      agencyId: ''
+    };
+  }
+  return {
+    ...orderObj,
+    customerType: cType,
+    customerMode: 'CTV_AGENCY'
+  };
+}
 
 function buildCorsHeaders(origin) {
   if (!origin) return {};
@@ -424,8 +485,17 @@ function isActorTaxAccountantRole(actor) {
 }
 
 function sanitizeOrderForActor(order, actor) {
-  const base = sanitizeOrderPayloadForActor(stripActualPaidForActor(order, actor), actor);
-  if (!base || typeof base !== 'object' || !actor || typeof actor !== 'object') return base;
+  if (!order || typeof order !== 'object' || !actor || typeof actor !== 'object') {
+    return sanitizeOrderPayloadForActor(stripActualPaidForActor(order, actor), actor);
+  }
+  const canViewProfit = canActorViewOrderProfit(actor, order);
+  const isPayRole = isActorPaymentAccountantRole(actor);
+  // Thẻ 31 M07: On NV007's OWN order (canViewProfit === true), preserve NET/orderProfit (bypass blanket PAYMENT strip);
+  // on OTHER Sales' orders (canViewProfit === false), strictly strip 100% orderProfit & commission*!
+  const base = (isPayRole && canViewProfit)
+    ? stripActualPaidForActor(order, actor)
+    : sanitizeOrderPayloadForActor(stripActualPaidForActor(order, actor), actor);
+  if (!base || typeof base !== 'object') return base;
   if (isActorTaxAccountantRole(actor)) {
     const clean = { ...base };
     for (const k of [
@@ -449,22 +519,34 @@ function sanitizeOrderForActor(order, actor) {
     }
     return clean;
   }
-  if (isActorPaymentAccountantRole(actor) && actor.canViewProfitAndCommission !== true && actor.canApproveCommission !== true) {
-    if (Object.prototype.hasOwnProperty.call(base, 'commissionStatus')) {
-      const clean = { ...base };
-      delete clean.commissionStatus;
-      return clean;
+  let clean = base;
+  const ensureClone = () => {
+    if (clean === base) clean = { ...base };
+    return clean;
+  };
+  if (!canViewProfit) {
+    const target = ensureClone();
+    for (const k of Object.keys(target)) {
+      if (k === 'orderProfit' || /^commission/i.test(k) || k === 'salesCommissionAmount' || k === 'companyRetainedAmount' || k === 'groupCommissionCostVnd') {
+        delete target[k];
+      }
+    }
+  } else if (isPayRole && actor.canApproveCommission !== true) {
+    const target = ensureClone();
+    for (const k of Object.keys(target)) {
+      if (/^commission/i.test(k) || k === 'salesCommissionAmount' || k === 'companyRetainedAmount') {
+        delete target[k];
+      }
     }
   }
   if (!canActorSeeActualPaid(actor)) {
-    if (Object.prototype.hasOwnProperty.call(base, 'supplierPayStatus') || Object.prototype.hasOwnProperty.call(base, 'actualPaid')) {
-      const clean = { ...base };
-      delete clean.supplierPayStatus;
-      delete clean.actualPaid;
-      return clean;
+    if (Object.prototype.hasOwnProperty.call(clean, 'supplierPayStatus') || Object.prototype.hasOwnProperty.call(clean, 'actualPaid')) {
+      const target = ensureClone();
+      delete target.supplierPayStatus;
+      delete target.actualPaid;
     }
   }
-  return base;
+  return clean;
 }
 
 function canActorViewOrder(actor, order, opts = {}) {
@@ -477,7 +559,7 @@ function canActorViewOrder(actor, order, opts = {}) {
 
 function canActorConfirmCancel(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
-  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
+  if (isCheckboxRbacSource(actor.rbacSource)) {
     return Boolean(actor.isSuperAdmin === true || actor.canApproveCancel === true);
   }
   if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return false;
@@ -493,7 +575,7 @@ function canActorConfirmCancel(actor) {
 
 function canActorLockOrder(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
-  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
+  if (isCheckboxRbacSource(actor.rbacSource)) {
     return Boolean(actor.isSuperAdmin === true || actor.canLockOrder === true);
   }
   if (actor.isTaxAccountant === true || actor.isPaymentAccountant === true) return false;
@@ -538,36 +620,8 @@ function isActorPaymentAccountantRole(actor) {
 function canActorEditOrderStrict(actor, order) {
   if (!actor || !order || isPilotPersonaReadOnly(actor)) return false;
   if (order.isDeleted === true || order.status === 'deleted') return false;
-  // v6.11.21: 1:1 75-column PHÂN QUYỀN checkbox gate — removes hardcoded NV007/role blocks!
-  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
-    if (actor.canCreateEditOrder !== true) return false;
-    if (order.isLocked === true && actor.canLockOrder !== true && actor.isSuperAdmin !== true) return false;
-    const scope = String(actor.dataScope || 'own').trim().toLowerCase();
-    if (actor.isSuperAdmin === true || scope === 'all' || actor.canViewAllBranches === true) return true;
-    const actorEmail = String(actor.email || '').trim().toLowerCase();
-    const orderSalesEmail = String(order.salesEmail || order.createdBy || '').trim().toLowerCase();
-    if (actorEmail && orderSalesEmail && actorEmail === orderSalesEmail) return true;
-    if (scope === 'branch') {
-      const aBranch = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
-      const oBranch = formatCanonicalBranchCode(order.branchCode || order.branch || '');
-      return Boolean(aBranch && oBranch && aBranch === oBranch);
-    }
-    return false;
-  }
-  // T29-M06: KTTT (NV007) & Tax Accountant (NV006) NEVER edit/mutate orders directly
-  if (isActorPaymentAccountantRole(actor) || actor.isTaxAccountant === true) return false;
-  // T29-M04: CEO (NV002) can view all branches but CANNOT edit another staff member's order unless explicitly granted
-  if (isActorCeoRole(actor) && !actor.isSuperAdmin && actor.permissions?.canEditAllOrders !== true) {
-    if (order.isLocked === true) return false;
-    const actorEmail = String(actor.email || '').trim().toLowerCase();
-    const orderSalesEmail = String(order.salesEmail || order.createdBy || '').trim().toLowerCase();
-    const orderStaffId = String(order.salesStaffId || '').trim().toUpperCase();
-    return Boolean(
-      (actorEmail && orderSalesEmail && actorEmail === orderSalesEmail)
-      || (orderStaffId && orderStaffId === CEO_STAFF_ID)
-    );
-  }
-  return canActorEditOrder(actor, order);
+  // Thẻ 31 M07: Delegate to Wave 0 canonical strict ownership/76-col guard (zero NV007 hardcode!)
+  return canActorEditOrderStrictCore(actor, order);
 }
 
 function canActorSavePaymentSchedule(actor) {
@@ -1767,8 +1821,12 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
   const isPendingPrice = pricingStatus === ORDER_PRICING_STATUSES.PENDING_PRICE
     && !hasValidSellPrice(orderBase)
     && (isExplicitNullReceivable || orderBase.totalReceivable === undefined || orderBase.totalReceivable === '');
+  // Thẻ 31 M01: If ANY active service is missing NET -> hasCompleteNet = false and orderProfit = null!
+  const effectiveHasCompleteNet = Boolean(
+    fin.hasCompleteNet && (items.length === 0 || computeOrderHasCompleteNet(orderBase, items))
+  );
   const resolvedTotalReceivable = isPendingPrice ? null : fin.totalReceivable;
-  const resolvedOrderProfit = isPendingPrice ? null : fin.orderProfit;
+  const resolvedOrderProfit = (isPendingPrice || !effectiveHasCompleteNet) ? null : fin.orderProfit;
   const resolvedRemainingReceivable = isPendingPrice ? 0 : fin.remainingReceivable;
   const resolvedBookingIntent = String(orderBase.bookingIntent || '').trim().toLowerCase() === 'room_inquiry'
     ? 'room_inquiry'
@@ -1820,8 +1878,9 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
     actualPaid: fin.actualPaid,
     netMissingCount: fin.netMissingCount,
     missingLines: fin.missingLines,
-    hasCompleteNet: fin.hasCompleteNet,
+    hasCompleteNet: effectiveHasCompleteNet,
     orderProfit: resolvedOrderProfit,
+    hasAccountingNote: Boolean(String(orderBase.accountingNote || '').trim()),
     totalRooms: fin.totalRooms,
     totalRoomNights: fin.totalRoomNights,
     roomNightByMonth: fin.roomNightByMonth,
@@ -2183,7 +2242,7 @@ function resolveActorFilterCapabilities(actor) {
   const actorStaffId = sanitizeOpsText(actor.staffId || '', 16).toUpperCase();
   const actorBranchCode = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
 
-  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
+  if (isCheckboxRbacSource(actor.rbacSource)) {
     const scope75 = String(actor.dataScope || 'own').trim().toLowerCase();
     const enforcedScope = isSuper || scope75 === 'all'
       ? { mode: 'all', email: actorEmail, staffId: actorStaffId, branchCode: actorBranchCode }
@@ -3129,6 +3188,9 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
           ...(d.actualPaid !== undefined ? { actualPaid: Math.max(0, Math.round(Number(d.actualPaid) || 0)) } : {}),
           ...(d.orderProfit !== undefined ? { orderProfit: d.orderProfit } : {}),
           ...(d.hasCompleteNet !== undefined ? { hasCompleteNet: Boolean(d.hasCompleteNet) } : {}),
+          ...(d.hasAccountingNote !== undefined
+            ? { hasAccountingNote: Boolean(d.hasAccountingNote) }
+            : (String(d.accountingNote || '').trim() ? { hasAccountingNote: true } : {})),
           ...(d.netMissingCount !== undefined ? { netMissingCount: Number(d.netMissingCount) || 0 } : {}),
           ...(d.commissionStatus ? { commissionStatus: String(d.commissionStatus).trim().toLowerCase() } : {}),
           ...(d.needsInvoice !== undefined ? { needsInvoice: d.needsInvoice === true } : {}),
@@ -3327,7 +3389,9 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
     pendingCreditOffsetTotalVnd: pendingCreditOffsets.reduce((s, p) => s + Math.max(0, Math.round(Number(p.amountVnd) || 0)), 0)
   };
   const order = sanitizeOrderForActor(hydrateOrderStaffFields(enrichedRawOrder, staffDirectory), actor);
-  const safeItems = sanitizeOrderPayloadForActor(items, actor);
+  const safeItems = (isActorPaymentAccountantRole(actor) && canActorViewOrderProfit(actor, rawOrder))
+    ? items
+    : sanitizeOrderPayloadForActor(items, actor);
   const uncReminders = computeUncReminders(order, safeItems);
 
   return jsonResponse({
@@ -3522,15 +3586,15 @@ async function handleLookupOrderOrQuote(env, saToken, actor, body, config, fetch
 }
 
 async function handleCreateQuick(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
-  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
-    if (actor.canCreateEditOrder !== true) {
+  if (isCheckboxRbacSource(actor.rbacSource)) {
+    if (actor.canCreateEditOrder !== true && actor.permissions?.canCreateEditOrder !== true) {
       return jsonResponse(
         { ok: false, error: 'ORDER_CREATE_FORBIDDEN', message: 'Tài khoản chưa được tích quyền Tạo / sửa đơn (G+AL) trên Sheet PHÂN QUYỀN.' },
         403,
         corsHeaders
       );
     }
-  } else if (isActorPaymentAccountantRole(actor) || actor.isTaxAccountant === true) {
+  } else if (actor.isTaxAccountant === true || (isActorPaymentAccountantRole(actor) && actor.canCreateEditOrder !== true && actor.permissions?.canCreateEditOrder !== true)) {
     return jsonResponse(
       { ok: false, error: 'ACCOUNTING_SUBROLE_FORBIDDEN', message: 'Kế toán thanh toán / thuế không được tạo đơn hàng.' },
       403,
@@ -3810,22 +3874,29 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
         nowIso
       });
 
-      const updatedBase = {
+      const draftCustomerType = resolveOrderCustomerTypeM02(
+        body?.customerType ?? prevDraft.customerType,
+        Boolean(body?.ctvUid || body?.ctvName || ctvProfileCode || ctvUnidentified || body?.partnerCustomerId || body?.agencyId)
+      );
+      const draftAccountingNote = body?.accountingNote !== undefined
+        ? normalizeAccountingNote(body.accountingNote)
+        : normalizeAccountingNote(prevDraft.accountingNote || '');
+      const updatedBase = enforceOrderCustomerFieldsM02({
         ...prevDraft,
         orderCode: draftOrderCode,
         orderType,
         guestRepName,
         bookingIntent,
         guestPhone: normalizeVnPhone(body?.guestPhone ?? prevDraft.guestPhone ?? ''),
-        customerType: normalizeCustomerTypeV6812(
-          body?.customerType || prevDraft.customerType || (body?.ctvUid || body?.ctvName || ctvProfileCode || ctvUnidentified ? 'CTV' : 'RETAIL')
-        ),
+        customerType: draftCustomerType,
         ctvUid: cleanOpsDocId(body?.ctvUid ?? prevDraft.ctvUid ?? '', 128),
         ctvName: sanitizeOpsText(body?.ctvName ?? prevDraft.ctvName ?? '', 120),
         ctvProfileCode: ctvProfileCode || prevDraft.ctvProfileCode || '',
         ctvUnidentified,
         ctvEmail: normalizeEmail(body?.ctvEmail ?? prevDraft.ctvEmail ?? ''),
         ctvPhone: normalizeVnPhone(body?.ctvPhone ?? prevDraft.ctvPhone ?? ''),
+        partnerCustomerId: cleanOpsDocId(body?.partnerCustomerId ?? prevDraft.partnerCustomerId ?? '', 64),
+        agencyId: cleanOpsDocId(body?.agencyId ?? prevDraft.agencyId ?? '', 64),
         sourceQuoteCode: sourceQuoteCode || prevDraft.sourceQuoteCode || '',
         sourceQuoteVersion: sourceQuoteVersion || prevDraft.sourceQuoteVersion || '',
         quotedClientSellingTotal: quotedClientSellingTotal || prevDraft.quotedClientSellingTotal || 0,
@@ -3834,6 +3905,8 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
         tourGroupName: sanitizeOpsText(body?.tourGroupName ?? prevDraft.tourGroupName ?? '', 120),
         supplierNote: sanitizeOpsText(body?.supplierNote ?? prevDraft.supplierNote ?? '', 1000),
         internalNote: sanitizeOpsText(body?.internalNote ?? prevDraft.internalNote ?? '', 1200),
+        accountingNote: draftAccountingNote,
+        hasAccountingNote: Boolean(draftAccountingNote),
         // Preserve immutable bookingDate / createdAt / createdDateVn & legacy backfillReferenceDate
         bookingDate: prevDraft.bookingDate,
         bookedDate: prevDraft.bookedDate,
@@ -3843,7 +3916,7 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
         createdDateVn: prevDraft.createdDateVn,
         updatedBy: actor.email,
         updatedAt: nowIso
-      };
+      });
 
       const { order: computedOrder, items: computedItems } = buildOrderWithSummary(updatedBase, normalizedItems);
       for (const item of computedItems) {
@@ -3923,12 +3996,13 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       nowIso
     });
 
-    const quickCtvUid = cleanOpsDocId(body?.ctvUid || '', 128);
-    const quickCustomerType = normalizeCustomerTypeV6812(
-      body?.customerType || (body?.ctvUid || body?.ctvName || ctvProfileCode || ctvUnidentified ? 'CTV' : 'RETAIL')
+    const quickCustomerType = resolveOrderCustomerTypeM02(
+      body?.customerType,
+      Boolean(body?.ctvUid || body?.ctvName || ctvProfileCode || ctvUnidentified || body?.partnerCustomerId || body?.agencyId)
     );
+    const quickCtvUid = quickCustomerType === 'RETAIL' ? '' : cleanOpsDocId(body?.ctvUid || '', 128);
     const quickSourceReqId = cleanOpsDocId(body?.sourceCtvRequestId || '', 128);
-    const quickLoyaltySnap = (quickCtvUid || quickSourceReqId || quickCustomerType === 'CTV')
+    const quickLoyaltySnap = (quickCustomerType !== 'RETAIL' && (quickCtvUid || quickSourceReqId || quickCustomerType === 'CTV'))
       ? await resolveOrderLoyaltySnapshotInTx(tx, env, {
           dataEnv,
           ctvUid: quickCtvUid,
@@ -3939,8 +4013,10 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
           nowMs
         })
       : null;
+    const quickAccountingNote = normalizeAccountingNote(body?.accountingNote || '');
+    const quickProposedDueDate = normalizeIsoDate(body?.proposedPaymentDueDate || body?.proposedSupplierPaymentDueDate || '');
 
-    const baseOrder = {
+    const baseOrder = enforceOrderCustomerFieldsM02({
       orderCode,
       dataEnv,
       orderType,
@@ -3955,6 +4031,8 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       ctvUnidentified,
       ctvEmail: normalizeEmail(body?.ctvEmail || ''),
       ctvPhone: normalizeVnPhone(body?.ctvPhone || ''),
+      partnerCustomerId: cleanOpsDocId(body?.partnerCustomerId || '', 64),
+      agencyId: cleanOpsDocId(body?.agencyId || '', 64),
       sourceQuoteCode,
       sourceQuoteVersion,
       quotedClientSellingTotal,
@@ -3971,6 +4049,15 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       supplierNote: sanitizeOpsText(body?.supplierNote || '', 1000),
       urgent: Boolean(body?.urgent === true),
       internalNote: sanitizeOpsText(body?.internalNote || '', 1200),
+      accountingNote: quickAccountingNote,
+      hasAccountingNote: Boolean(quickAccountingNote),
+      ...(quickProposedDueDate ? {
+        proposedPaymentDueDate: quickProposedDueDate,
+        proposedPaymentDueNote: sanitizeOpsText(body?.proposedPaymentDueNote || '', 240),
+        proposedPaymentDueBy: actor.email,
+        proposedPaymentDueAt: nowIso,
+        proposedPaymentDueStatus: 'proposed'
+      } : {}),
       bookingDate,
       bookedDate: bookingDateStamp.bookedDate,
       bookedAt: bookingDateStamp.bookedAt,
@@ -3991,7 +4078,7 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       createdAt: nowIso,
       createdDateVn: getVnDateParts(Date.parse(nowIso) || Date.now()).isoDate,
       updatedAt: nowIso
-    };
+    });
 
     const { order: computedOrder, items: computedItems } = buildOrderWithSummary(baseOrder, normalizedItems);
 
@@ -3999,40 +4086,8 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       tx.set(OPS_COLLECTIONS.ORDER_ITEMS, item.itemId, item);
     }
 
+    // Thẻ 31 M09: syncOrderAndIndexInTx automatically runs In-Tx Atomic Delta for ops_customer_sales_links (0 double-count, 0 outside_web junk!)
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: true });
-
-    // v6.10.8 (T25-M01 + T26-M01): Additive CRM customer-sales link sync when order carries customerId
-    if (finalOrder.customerId && finalOrder.salesEmail) {
-      const salesKey = cleanOpsDocId(String(finalOrder.salesEmail).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_'), 64);
-      const linkId = salesKey ? `${dataEnv}__${cleanOpsDocId(finalOrder.customerId, 64)}__${salesKey}` : '';
-      if (linkId) {
-        const linkDocName = fsDocName(env, OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, linkId);
-        const linkSnap = await tx.batchGet([linkDocName]);
-        const prevLink = linkSnap.get(linkDocName)?.exists ? linkSnap.get(linkDocName).data : {};
-        const orderRev = Math.max(0, Math.round(Number(finalOrder.totalReceivable) || 0));
-        const orderProfit = Math.round(Number(finalOrder.orderProfit) || 0);
-        const orderDebt = Math.max(0, Math.round(Number(finalOrder.remainingReceivable ?? (orderRev - (Number(finalOrder.actualReceived) || 0))) || 0));
-        tx.set(OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, linkId, {
-          ...prevLink,
-          linkId,
-          dataEnv,
-          customerId: finalOrder.customerId,
-          salesEmail: finalOrder.salesEmail,
-          salesName: finalOrder.salesName || prevLink.salesName || '',
-          aliasName: prevLink.aliasName || finalOrder.ctvName || finalOrder.guestRepName || '',
-          sourceChannel: prevLink.sourceChannel || finalOrder.sourceChannel || (finalOrder.sourceCtvRequestId ? 'web' : 'outside_web'),
-          ordersCount: Math.max(0, Number(prevLink.ordersCount) || 0) + 1,
-          totalRevenueVnd: Math.round(Number(prevLink.totalRevenueVnd) || 0) + orderRev,
-          totalProfitVnd: Math.round(Number(prevLink.totalProfitVnd) || 0) + orderProfit,
-          remainingDebtVnd: Math.round(Number(prevLink.remainingDebtVnd) || 0) + orderDebt,
-          lastOrderAt: nowIso,
-          lastOrderCode: orderCode,
-          linkedAt: prevLink.linkedAt || nowIso,
-          updatedAt: nowIso,
-          active: true
-        });
-      }
-    }
 
     if (sourceQuoteCode && quoteIdxDocId) {
       const prevLinked = Array.isArray(prevQuoteIdx?.linkedOrderCodes) ? prevQuoteIdx.linkedOrderCodes.filter(Boolean) : [];
@@ -4096,15 +4151,15 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
 async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (roBlock) return roBlock;
-  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
-    if (actor.canCreateEditOrder !== true) {
+  if (isCheckboxRbacSource(actor.rbacSource)) {
+    if (actor.canCreateEditOrder !== true && actor.permissions?.canCreateEditOrder !== true) {
       return jsonResponse(
         { ok: false, error: 'ORDER_CREATE_FORBIDDEN', message: 'Tài khoản chưa được tích quyền Tạo / sửa đơn (G+AL) trên Sheet PHÂN QUYỀN.' },
         403,
         corsHeaders
       );
     }
-  } else if (isActorPaymentAccountantRole(actor) || actor.isTaxAccountant === true) {
+  } else if (actor.isTaxAccountant === true || (isActorPaymentAccountantRole(actor) && actor.canCreateEditOrder !== true && actor.permissions?.canCreateEditOrder !== true)) {
     return jsonResponse(
       { ok: false, error: 'ACCOUNTING_SUBROLE_FORBIDDEN', message: 'Kế toán thanh toán / thuế không được tạo đơn hàng.' },
       403,
@@ -4313,12 +4368,13 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       ? Math.max(0, Math.round(Number(header.totalReceivable) || 0))
       : derivedReceivable;
 
-    const detCtvUid = cleanOpsDocId(header.ctvUid || '', 128);
-    const detCustomerType = normalizeCustomerTypeV6812(
-      header.customerType || (header.ctvUid || header.ctvName || ctvProfileCode || ctvUnidentified ? 'CTV' : 'RETAIL')
+    const detCustomerType = resolveOrderCustomerTypeM02(
+      header.customerType,
+      Boolean(header.ctvUid || header.ctvName || ctvProfileCode || ctvUnidentified || header.partnerCustomerId || header.agencyId)
     );
+    const detCtvUid = detCustomerType === 'RETAIL' ? '' : cleanOpsDocId(header.ctvUid || '', 128);
     const detSourceReqId = cleanOpsDocId(header.sourceCtvRequestId || '', 128);
-    const detLoyaltySnap = (detCtvUid || detSourceReqId || detCustomerType === 'CTV')
+    const detLoyaltySnap = (detCustomerType !== 'RETAIL' && (detCtvUid || detSourceReqId || detCustomerType === 'CTV'))
       ? await resolveOrderLoyaltySnapshotInTx(tx, env, {
           dataEnv,
           ctvUid: detCtvUid,
@@ -4329,8 +4385,10 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
           nowMs
         })
       : null;
+    const detAccountingNote = normalizeAccountingNote(header.accountingNote || '');
+    const detProposedDueDate = normalizeIsoDate(header.proposedPaymentDueDate || header.proposedSupplierPaymentDueDate || '');
 
-    const baseOrder = {
+    const baseOrder = enforceOrderCustomerFieldsM02({
       orderCode,
       dataEnv,
       orderType,
@@ -4344,6 +4402,8 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       ctvUnidentified,
       ctvEmail: normalizeEmail(header.ctvEmail || ''),
       ctvPhone: normalizeVnPhone(header.ctvPhone || ''),
+      partnerCustomerId: cleanOpsDocId(header.partnerCustomerId || '', 64),
+      agencyId: cleanOpsDocId(header.agencyId || '', 64),
       sourceQuoteCode,
       sourceQuoteVersion,
       quotedClientSellingTotal,
@@ -4365,6 +4425,15 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       tourGroupName: sanitizeOpsText(header.tourGroupName || '', 120),
       supplierNote: sanitizeOpsText(header.supplierNote || '', 1000),
       internalNote: sanitizeOpsText(header.internalNote || '', 1200),
+      accountingNote: detAccountingNote,
+      hasAccountingNote: Boolean(detAccountingNote),
+      ...(detProposedDueDate ? {
+        proposedPaymentDueDate: detProposedDueDate,
+        proposedPaymentDueNote: sanitizeOpsText(header.proposedPaymentDueNote || '', 240),
+        proposedPaymentDueBy: actor.email,
+        proposedPaymentDueAt: nowIso,
+        proposedPaymentDueStatus: 'proposed'
+      } : {}),
       urgent: Boolean(header.urgent === true),
       sourceCtvRequestId: detSourceReqId,
       canonicalLoyaltyKey: buildCanonicalLoyaltyKey(detSourceReqId, orderCode),
@@ -4387,7 +4456,7 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       createdAt: nowIso,
       createdDateVn: getVnDateParts(Date.parse(nowIso) || Date.now()).isoDate,
       updatedAt: nowIso
-    };
+    });
 
     const { order: computedOrder, items: computedItems } = buildOrderWithSummary(baseOrder, normalizedItems);
 
@@ -4395,40 +4464,8 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       tx.set(OPS_COLLECTIONS.ORDER_ITEMS, item.itemId, item);
     }
 
+    // Thẻ 31 M09: syncOrderAndIndexInTx automatically runs In-Tx Atomic Delta for ops_customer_sales_links (0 double-count, 0 outside_web junk!)
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: true });
-
-    // v6.10.8 (T25-M01 + T26-M01): Additive CRM customer-sales link sync when order carries customerId
-    if (finalOrder.customerId && finalOrder.salesEmail) {
-      const salesKey = cleanOpsDocId(String(finalOrder.salesEmail).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_'), 64);
-      const linkId = salesKey ? `${dataEnv}__${cleanOpsDocId(finalOrder.customerId, 64)}__${salesKey}` : '';
-      if (linkId) {
-        const linkDocName = fsDocName(env, OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, linkId);
-        const linkSnap = await tx.batchGet([linkDocName]);
-        const prevLink = linkSnap.get(linkDocName)?.exists ? linkSnap.get(linkDocName).data : {};
-        const orderRev = Math.max(0, Math.round(Number(finalOrder.totalReceivable) || 0));
-        const orderProfit = Math.round(Number(finalOrder.orderProfit) || 0);
-        const orderDebt = Math.max(0, Math.round(Number(finalOrder.remainingReceivable ?? (orderRev - (Number(finalOrder.actualReceived) || 0))) || 0));
-        tx.set(OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, linkId, {
-          ...prevLink,
-          linkId,
-          dataEnv,
-          customerId: finalOrder.customerId,
-          salesEmail: finalOrder.salesEmail,
-          salesName: finalOrder.salesName || prevLink.salesName || '',
-          aliasName: prevLink.aliasName || finalOrder.ctvName || finalOrder.guestRepName || '',
-          sourceChannel: prevLink.sourceChannel || finalOrder.sourceChannel || (finalOrder.sourceCtvRequestId ? 'web' : 'outside_web'),
-          ordersCount: Math.max(0, Number(prevLink.ordersCount) || 0) + 1,
-          totalRevenueVnd: Math.round(Number(prevLink.totalRevenueVnd) || 0) + orderRev,
-          totalProfitVnd: Math.round(Number(prevLink.totalProfitVnd) || 0) + orderProfit,
-          remainingDebtVnd: Math.round(Number(prevLink.remainingDebtVnd) || 0) + orderDebt,
-          lastOrderAt: nowIso,
-          lastOrderCode: orderCode,
-          linkedAt: prevLink.linkedAt || nowIso,
-          updatedAt: nowIso,
-          active: true
-        });
-      }
-    }
 
     if (sourceQuoteCode && quoteIdxDocId) {
       const prevLinked = Array.isArray(prevQuoteIdx?.linkedOrderCodes) ? prevQuoteIdx.linkedOrderCodes.filter(Boolean) : [];
@@ -4510,10 +4547,29 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
     }
     const cur = { orderCode, ...existing.data };
+    // Thẻ 31 M01 [1.4]: KTTH & KTTT (non-owner) are READ-ONLY for accountingNote (403 ACCOUNTING_NOTE_READONLY_FOR_ACCOUNTANT)
+    if (Object.prototype.hasOwnProperty.call(patch, 'accountingNote')) {
+      const isAccountantBlockedFromAccountingNote = Boolean(
+        !actor.isSuperAdmin
+        && !actor.isFounderViewer
+        && (
+          actor.isGeneralAccountant === true
+          || actor.isStrictAccountant === true
+          || actor.isTaxAccountant === true
+          || (isActorPaymentAccountantRole(actor) && !isOwnOrderForActor(actor, cur))
+        )
+      );
+      if (isAccountantBlockedFromAccountingNote) {
+        throw Object.assign(
+          new Error('Kế toán chỉ được xem Ghi chú cho kế toán của Sales, không được ghi đè.'),
+          { status: 403, code: 'ACCOUNTING_NOTE_READONLY_FOR_ACCOUNTANT' }
+        );
+      }
+    }
     assertActorCanEditAndNotLocked(actor, cur);
 
     const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
-    const nextBase = { ...cur };
+    let nextBase = { ...cur };
 
     if (patch.guestRepName !== undefined) {
       const cleaned = sanitizeOpsText(patch.guestRepName, 120);
@@ -4545,12 +4601,35 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
     }
     if (patch.customerId !== undefined) nextBase.customerId = cleanOpsDocId(patch.customerId, 64);
     if (patch.customerType !== undefined) {
-      nextBase.customerType = normalizeCustomerTypeV6812(patch.customerType);
+      nextBase.customerType = resolveOrderCustomerTypeM02(patch.customerType, false);
     }
     if (patch.ctvUid !== undefined) nextBase.ctvUid = cleanOpsDocId(patch.ctvUid, 128);
     if (patch.ctvName !== undefined) nextBase.ctvName = sanitizeOpsText(patch.ctvName, 120);
     if (patch.ctvProfileCode !== undefined) nextBase.ctvProfileCode = cleanOpsDocId(patch.ctvProfileCode, 32).toUpperCase();
     if (patch.ctvUnidentified !== undefined) nextBase.ctvUnidentified = Boolean(patch.ctvUnidentified === true);
+    if (patch.partnerCustomerId !== undefined) nextBase.partnerCustomerId = cleanOpsDocId(patch.partnerCustomerId, 64);
+    if (patch.agencyId !== undefined) nextBase.agencyId = cleanOpsDocId(patch.agencyId, 64);
+    if (patch.customerType !== undefined) {
+      nextBase = enforceOrderCustomerFieldsM02(nextBase);
+    }
+    if (patch.accountingNote !== undefined) {
+      const cleanedAccNote = normalizeAccountingNote(patch.accountingNote);
+      nextBase.accountingNote = cleanedAccNote;
+      nextBase.hasAccountingNote = Boolean(cleanedAccNote);
+    }
+    if (patch.proposedPaymentDueDate !== undefined || patch.proposedSupplierPaymentDueDate !== undefined) {
+      const proposedDue = normalizeIsoDate(patch.proposedPaymentDueDate ?? patch.proposedSupplierPaymentDueDate ?? '');
+      nextBase.proposedPaymentDueDate = proposedDue;
+      nextBase.proposedPaymentDueBy = actor.email;
+      nextBase.proposedPaymentDueAt = new Date().toISOString();
+      nextBase.proposedPaymentDueStatus = proposedDue ? 'proposed' : '';
+    }
+    if (patch.proposedPaymentDueAmountVnd !== undefined) {
+      nextBase.proposedPaymentDueAmountVnd = Math.max(0, Math.round(Number(patch.proposedPaymentDueAmountVnd) || 0));
+    }
+    if (patch.proposedPaymentDueNote !== undefined) {
+      nextBase.proposedPaymentDueNote = sanitizeOpsText(patch.proposedPaymentDueNote, 240);
+    }
     if (patch.quotedClientSellingTotal !== undefined) {
       nextBase.quotedClientSellingTotal = Math.max(0, Math.round(Number(patch.quotedClientSellingTotal) || 0));
     }
@@ -10918,6 +10997,82 @@ async function handleSavePaymentSchedule(env, saToken, actor, body, fetcher, cor
 }
 
 /**
+ * Thẻ 31 M01 [1.3]: Sales proposes supplier payment due date on an unlocked order
+ * WITHOUT approving disbursement or creating any payment voucher (PC).
+ */
+async function handleProposePaymentDueDate(env, saToken, actor, body, fetcher, corsHeaders) {
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  if (!orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+  const dueDate = normalizeIsoDate(body?.proposedPaymentDueDate || body?.dueDate || body?.date || '');
+  if (!dueDate) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_PROPOSED_DUE_DATE', message: 'Vui lòng nhập ngày đề xuất hạn thanh toán NCC hợp lệ (YYYY-MM-DD).' },
+      400,
+      corsHeaders
+    );
+  }
+  const amountVnd = body?.amountVnd !== undefined && body?.amountVnd !== null && body?.amountVnd !== ''
+    ? Math.max(0, Math.round(Number(body.amountVnd) || 0))
+    : null;
+  const note = sanitizeOpsText(body?.note || body?.proposedPaymentDueNote || '', 240);
+  const nowIso = new Date().toISOString();
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const snapMap = await tx.batchGet([orderName]);
+    const existing = snapMap.get(orderName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+    const cur = { orderCode, ...existing.data };
+    assertActorCanEditAndNotLocked(actor, cur);
+    const curSt = String(cur.status || '').trim().toLowerCase();
+    if (cur.isDeleted === true || curSt === 'deleted' || curSt === 'cancelled') {
+      throw Object.assign(new Error('Không thể đề xuất hạn thanh toán cho đơn đã hủy hoặc đã xóa.'), {
+        status: 409,
+        code: 'ORDER_CANCELLED_OR_DELETED'
+      });
+    }
+    const nextBase = {
+      ...cur,
+      orderCode,
+      proposedPaymentDueDate: dueDate,
+      ...(amountVnd !== null ? { proposedPaymentDueAmountVnd: amountVnd } : {}),
+      proposedPaymentDueNote: note,
+      proposedPaymentDueBy: actor.email,
+      proposedPaymentDueByName: actor.name || actor.email,
+      proposedPaymentDueAt: nowIso,
+      proposedPaymentDueStatus: 'proposed',
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, nextBase, { isNew: false });
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'propose_payment_due_date',
+      entityType: 'order',
+      entityId: orderCode,
+      dataEnv: finalOrder.dataEnv === 'live' ? 'live' : 'pilot',
+      detail: { proposedPaymentDueDate: dueDate, amountVnd, note, autoApproved: false, voucherCreated: false }
+    });
+    return {
+      orderCode,
+      proposedPaymentDueDate: dueDate,
+      proposedPaymentDueAmountVnd: amountVnd,
+      proposedPaymentDueNote: note,
+      proposedPaymentDueStatus: 'proposed',
+      autoApproved: false,
+      voucherCreated: false,
+      order: sanitizeOrderForActor(finalOrder, actor)
+    };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+}
+
+/**
  * T29-M04: Normalize branch VP Đà Nẵng -> Trụ sở (HQ) for NV001's 2 orders (TIMESBK2226 & TIMESBK2126)
  * across all 6 collections:
  *   1. ops_orders
@@ -11165,12 +11320,14 @@ const ORDER_MUTATION_ACTIONS = new Set([
   'update_supplier_code',
   'mark_code_returned',
   'save_payment_schedule',
+  'propose_payment_due_date',
   'normalize_order_branch_hq',
   'request_cancel',
   'withdraw_cancel',
   'confirm_cancel',
   'convert_ctv_request',
   'convert_ctv_request_to_order',
+  'convert_ctv_request_to_booking',
   'claim_ctv_request',
   'claim_and_reply',
   'respond_ctv_request',
@@ -11181,6 +11338,9 @@ const ORDER_MUTATION_ACTIONS = new Set([
   'update_ctv_request_meta',
   'respond_ctv_inquiry',
   'check_overdue_ctv_requests_30m',
+  'check_overdue_30m',
+  'save_ctv_reply_templates',
+  'backfill_ctv_request_short_codes',
   'claim_support',
   'claim_support_ticket',
   'respond_support',
@@ -11221,8 +11381,8 @@ export async function onRequestPost(context) {
   }
 
   const action = String(body?.action || '').trim().toLowerCase();
-  if (CTV_SELF_READ_ACTIONS.has(action)) {
-    return await handleCtvSelfReadRequests(request, env, body, action, fetcher, corsHeaders);
+  if (CORE_CTV_SELF_READ_ACTIONS.has(action)) {
+    return await coreHandleCtvSelfReadRequests(request, env, body, action, fetcher, corsHeaders);
   }
 
   const auth = await resolveOpsActor(request, env, fetcher);
@@ -11271,6 +11431,9 @@ export async function onRequestPost(context) {
     if (action === 'save_payment_schedule') {
       return await handleSavePaymentSchedule(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
+    if (action === 'propose_payment_due_date') {
+      return await handleProposePaymentDueDate(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
     if (action === 'normalize_order_branch_hq') {
       return await handleNormalizeOrderBranchHq(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
@@ -11307,39 +11470,72 @@ export async function onRequestPost(context) {
     if (action === 'revoke_order_ctv_loyalty') {
       return await handleRevokeOrderCtvLoyalty(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, nowMs);
     }
-    if (action === 'convert_ctv_request' || action === 'convert_ctv_request_to_order') {
-      return await handleConvertCtvRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, nowMs);
-    }
-    if (action === 'claim_ctv_request' || action === 'claim_and_reply') {
-      return await handleClaimCtvRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, nowMs, {
-        isClaimAndReply: action === 'claim_and_reply'
+    // Thẻ 31 M04: Thin delegator routing all CTV Request & Support Ticket actions to functions/_lib/ctvRequestsCore.js
+    const mappedCtvAction = action === 'convert_ctv_request_to_booking'
+      ? 'convert_ctv_request'
+      : (action === 'check_overdue_30m' ? 'check_overdue_ctv_requests_30m' : action);
+    if (CTV_REQUEST_CORE_ACTIONS.has(mappedCtvAction)) {
+      let ctvReqChildAges = null;
+      if (
+        (mappedCtvAction === 'claim_ctv_request' || mappedCtvAction === 'convert_ctv_request')
+        && body?.requestId
+        && !Array.isArray(body?.items)
+        && !body?.item
+      ) {
+        const reqSnap = await fsGetDoc(env, auth.saToken, 'portal_orders', cleanOpsDocId(body.requestId, 128), fetcher).catch(() => null);
+        const rd = reqSnap?.data || null;
+        if (rd && (rd.childAgesRaw !== undefined || rd.childAgesPublic !== undefined || rd.childAgesEntries !== undefined || rd.childAgesText !== undefined)) {
+          ctvReqChildAges = rd;
+        }
+      }
+      const normalizeItemForCtv = (raw, opts) => {
+        if (
+          ctvReqChildAges
+          && raw
+          && typeof raw === 'object'
+          && raw.childAgesRaw === undefined
+          && raw.childAgesPublic === undefined
+          && raw.childAgesEntries === undefined
+        ) {
+          const checkInRef = normalizeIsoDate(raw.checkIn || ctvReqChildAges.checkIn || '');
+          const carried = carryCtvChildAges(body, ctvReqChildAges, checkInRef);
+          return normalizeItemInput({
+            ...raw,
+            childAgesText: body?.childAgesText ?? body?.childAges ?? ctvReqChildAges.childAgesText ?? ctvReqChildAges.childAges ?? (carried.childAgesPublicFallback || ''),
+            ...(carried.childAgesRaw ? { childAgesRaw: carried.childAgesRaw } : {})
+          }, opts);
+        }
+        return normalizeItemInput(raw, opts);
+      };
+      const ctvRes = await dispatchCtvRequestAction(mappedCtvAction, {
+        env,
+        saToken: auth.saToken,
+        actor: auth.actor,
+        body,
+        config,
+        fetcher,
+        corsHeaders,
+        nowMs,
+        deps: {
+          normalizeItemInput: normalizeItemForCtv,
+          buildOrderWithSummary,
+          loadOrderItemsFromSnap,
+          validateItemsRoomsCountOrError,
+          resolveOrderLoyaltySnapshotInTx
+        }
       });
-    }
-    if (action === 'list_ctv_requests') {
-      return await handleListCtvRequests(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, nowMs);
-    }
-    if (action === 'respond_ctv_request' || action === 'reply_ctv_request' || action === 'add_ctv_request_internal_note') {
-      return await handleRespondCtvRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, nowMs, {
-        internalOnlyMode: action === 'add_ctv_request_internal_note'
-      });
-    }
-    if (action === 'assign_ctv_request' || action === 'update_ctv_request_status' || action === 'update_ctv_request_meta') {
-      return await handleUpdateCtvRequestMeta(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, nowMs);
-    }
-    if (action === 'respond_ctv_inquiry') {
-      return await handleRespondCtvInquiry(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
-    }
-    if (action === 'check_overdue_ctv_requests_30m') {
-      return await handleCheckOverdueCtvRequests30m(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, nowMs);
-    }
-    if (action === 'claim_support' || action === 'claim_support_ticket') {
-      return await handleSupportTicketAction(env, auth.saToken, auth.actor, body, config, 'claim', fetcher, corsHeaders);
-    }
-    if (action === 'respond_support' || action === 'reply_support_ticket') {
-      return await handleSupportTicketAction(env, auth.saToken, auth.actor, body, config, 'respond', fetcher, corsHeaders);
-    }
-    if (action === 'resolve_support' || action === 'resolve_support_ticket') {
-      return await handleSupportTicketAction(env, auth.saToken, auth.actor, body, config, 'resolve', fetcher, corsHeaders);
+      if (mappedCtvAction === 'list_ctv_requests' && ctvRes && ctvRes.status === 200) {
+        const cloned = await ctvRes.clone().json().catch(() => null);
+        if (cloned?.counts && ('GIA' in cloned.counts || 'HT' in cloned.counts || 'BS' in cloned.counts)) {
+          const { GIA = 0, HT = 0, BS = 0, ...legacyCounts } = cloned.counts;
+          return jsonResponse({
+            ...cloned,
+            counts: legacyCounts,
+            shortPrefixCounts: { GIA, HT, BS }
+          }, 200, corsHeaders);
+        }
+      }
+      return ctvRes;
     }
     if (action === 'unc_alerts') {
       return await handleUncAlerts(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);

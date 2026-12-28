@@ -96,8 +96,36 @@ function extractBodyBulletValue(bodyText, prefixRe) {
   return '';
 }
 
+const ACCOUNTING_NOTE_PREVIEW_LINE_RE = /^\s*(?:[-*•]\s*)?(?:ghi\s*ch[uú]\s*(?:cho\s*)?k[eế]\s*to[aá]n|accounting\s*note|accountingNote|hasAccountingNote)\s*[:：\-]?/iu;
+
+export function stripAccountingNoteFromEmailPreview(rawText, leakedNote = '') {
+  let out = String(rawText ?? '');
+  if (!out) return '';
+  const needle = String(leakedNote || '').trim();
+  if (needle && needle.length >= 3) {
+    out = out.split(needle).join('');
+  }
+  return out
+    .split(/\r?\n/)
+    .filter((ln) => !ACCOUNTING_NOTE_PREVIEW_LINE_RE.test(ln))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function stripAccountingNoteObject(obj) {
+  if (!obj || typeof obj !== 'object') return obj;
+  const clone = { ...obj };
+  delete clone.accountingNote;
+  delete clone.hasAccountingNote;
+  delete clone.accounting_note;
+  delete clone.has_accounting_note;
+  return clone;
+}
+
 function buildFallbackBodyIfMissing(preview, orderCode) {
-  const existing = String(preview?.bodyText || '');
+  const leakedNote = String(preview?.order?.accountingNote || preview?.accountingNote || '').trim();
+  const existing = stripAccountingNoteFromEmailPreview(String(preview?.bodyText || ''), leakedNote);
   if (existing.trim()) return existing;
   const item = preview?.item || {};
   const guestName = String(preview?.guestRepName || preview?.order?.guestRepName || 'KHÁCH ĐẠI DIỆN').trim();
@@ -290,7 +318,16 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         }
       }
 
-      const preview = previewRes?.preview || previewRes || {};
+      const leakedAccountingNote = String(
+        detailRes?.order?.accountingNote || params?.order?.accountingNote || previewRes?.preview?.order?.accountingNote || previewRes?.order?.accountingNote || ''
+      ).trim();
+      const rawPreviewObj = previewRes?.preview || previewRes || {};
+      const preview = stripAccountingNoteObject({
+        ...rawPreviewObj,
+        ...(rawPreviewObj.order ? { order: stripAccountingNoteObject(rawPreviewObj.order) } : {}),
+        ...(rawPreviewObj.subject ? { subject: stripAccountingNoteFromEmailPreview(rawPreviewObj.subject, leakedAccountingNote) } : {}),
+        ...(rawPreviewObj.bodyText ? { bodyText: stripAccountingNoteFromEmailPreview(rawPreviewObj.bodyText, leakedAccountingNote) } : {})
+      });
       const itemStatus = String(preview.itemStatus || params.itemStatus || 'draft_unsent').toLowerCase();
       const gmailSendMode = String(
         preview.gmailSendMode || ctx.bootstrap?.config?.gmailSendMode || 'preview_only'
@@ -748,7 +785,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       bodyEditor.className = 'ops-email-editor';
       bodyEditor.setAttribute('data-email-field', 'bodyText');
       bodyEditor.readOnly = isPersonaReadOnly;
-      bodyEditor.value = buildFallbackBodyIfMissing(preview, orderCode);
+      bodyEditor.value = stripAccountingNoteFromEmailPreview(buildFallbackBodyIfMissing(preview, orderCode), leakedAccountingNote);
 
       const noteHighlight = doc.createElement('div');
       noteHighlight.className = 'ops-email-note-preview';
@@ -1405,8 +1442,8 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
           });
           if (destroyed || !cRes?.ok) return;
           if (cRes.to && !custToInput.value) custToInput.value = cRes.to;
-          if (cRes.subject) custSubjInput.value = cRes.subject;
-          if (cRes.bodyText) custBodyEditor.value = cRes.bodyText;
+          if (cRes.subject) custSubjInput.value = stripAccountingNoteFromEmailPreview(cRes.subject, leakedAccountingNote);
+          if (cRes.bodyText) custBodyEditor.value = stripAccountingNoteFromEmailPreview(cRes.bodyText, leakedAccountingNote);
         } catch (_) {
           // Keep safe client fallback preview
         }
@@ -1429,8 +1466,8 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
           const res = await ctx.client.sendCustomerEmail({
             orderCode,
             to,
-            subject: custSubjInput.value.trim(),
-            bodyText: custBodyEditor.value.trim(),
+            subject: stripAccountingNoteFromEmailPreview(custSubjInput.value.trim(), leakedAccountingNote),
+            bodyText: stripAccountingNoteFromEmailPreview(custBodyEditor.value.trim(), leakedAccountingNote),
             includeQr: custIncludeQr,
             ...(custIncludeQr && custQrAmount > 0 ? { qrAmount: custQrAmount } : {}),
             senderCompanyEmail: senderSelect.value || ''

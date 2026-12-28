@@ -67,6 +67,7 @@ import {
   SALES_POINTS_RULES,
   buildSalesPointDedupKey
 } from '../_lib/loyaltyCore.js';
+import { appendCrmCashEvent } from '../_lib/crmSyncHelper.js';
 
 export const MB_WEBHOOK_DEFAULTS = Object.freeze({
   maxTimestampSkewSec: 300,
@@ -800,6 +801,15 @@ export async function onRequestPost(context) {
           const netPayable = Math.max(0, grossTotal - voucherDiscountVnd);
           const refundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
           const netRec = Math.max(0, nextActual - refundPaid);
+          const nextCashEvents = origEvent?.voucherNo
+            ? appendCrmCashEvent(order, {
+                id: origEvent.voucherNo,
+                type: 'RECEIPT',
+                date: txDate,
+                amountVnd: 0,
+                voided: true
+              })
+            : (Array.isArray(order.crmCashEvents) ? order.crmCashEvents : []);
           await syncOrderAndIndexInTx(tx, env, {
             ...order,
             actualReceived: nextActual,
@@ -808,7 +818,8 @@ export async function onRequestPost(context) {
             dynamicQrReceivedTotal: nextQrTotal,
             paidViaQr: false,
             qrPointBlockedByReversal: true,
-            lastQrReversalRef: bankRef
+            lastQrReversalRef: bankRef,
+            crmCashEvents: nextCashEvents
           });
         }
 
@@ -1249,7 +1260,13 @@ export async function onRequestPost(context) {
         paidViaQr: isFullyPaidByDynamicQr,
         confirmedAccountMask: prevMask | ACCOUNT_GROUP_BITS.COMPANY_ACCOUNT,
         lastQrBankRef: bankRef,
-        lastQrRef: qrRef
+        lastQrRef: qrRef,
+        crmCashEvents: appendCrmCashEvent(order, {
+          id: ptNo,
+          type: 'RECEIPT',
+          date: txDate,
+          amountVnd: amount
+        })
       };
       if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && netPayable > 0 && remainingReceivableAfter === 0) {
         nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;

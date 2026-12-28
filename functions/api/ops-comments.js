@@ -23,9 +23,11 @@ import {
   PUSH_NOTIFICATION_GROUP_PAYMENT,
   buildCommentDocId,
   buildDeterministicNotificationId,
+  canActorAccessCrm,
   canReceiveDepositReminder,
   cleanOpsDocId,
   formatCanonicalBranchCode,
+  getVnDateParts,
   isLanAnhInternalAccountant,
   isNotificationVisibleToCtv,
   normalizeCanonicalStaffId,
@@ -40,6 +42,7 @@ import {
   fsGetDoc,
   fsListCollection,
   fsDrainCollection,
+  fsRunQuery,
   fsDocName,
   runFirestoreTransaction,
   canActorViewScopedRecord,
@@ -82,6 +85,148 @@ const SELF_ECHO_SUPPRESSED_TYPES = new Set([
   'edit_request_recheck',
   'edit_request_resolved'
 ]);
+
+const CSKH_BELL_DEBOUNCE_SEC = 60;
+const CSKH_BELL_FALLBACK_MEM = new Map();
+
+export function resetCskhBellFallbackDebounceForTest() {
+  CSKH_BELL_FALLBACK_MEM.clear();
+}
+
+function parseCareReminderDueState(reminderAtRaw, nowMs) {
+  const raw = String(reminderAtRaw || '').trim();
+  if (!raw) return { isDue: false, isOverdue: false };
+  const vnNow = getVnDateParts(nowMs);
+  const startOfTodayVnMs = Date.UTC(vnNow.yyyy, Number(vnNow.mm) - 1, Number(vnNow.dd)) - 7 * 3600_000;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    return {
+      isDue: raw <= vnNow.isoDate,
+      isOverdue: raw < vnNow.isoDate
+    };
+  }
+  const remMs = Date.parse(raw);
+  if (!Number.isFinite(remMs)) return { isDue: false, isOverdue: false };
+  return {
+    isDue: remMs <= nowMs,
+    isOverdue: remMs < startOfTodayVnMs
+  };
+}
+
+/**
+ * Thẻ 31 M11: Lazy-materialize due/overdue CSKH reminders into internal bell notifications
+ * for the exact owning Sales (`actor.email`), guarded by a 60s KV debounce (`TT_SEC_KV`)
+ * -> 0 Firestore subrequests during 59/60s, at most 1 single-field query/min; 0 external emails/messages!
+ */
+async function lazyMaterializeCskhBellReminders(env, saToken, actor, dataEnv, config, fetcher, nowMs = Date.now()) {
+  const actorEmail = String(actor?.email || '').trim().toLowerCase();
+  if (!actorEmail || actor?.isPersonaReadOnly === true || actor?.isCtv === true) {
+    return { skipped: true, reason: 'ACTOR_INELIGIBLE', materializedCount: 0 };
+  }
+  const crmAccess = canActorAccessCrm(actor, {
+    dataEnv,
+    crmEnabledLive: config?.crmEnabledLive === true
+  });
+  if (!crmAccess.allowed) {
+    return { skipped: true, reason: 'NO_CRM_ACCESS', materializedCount: 0 };
+  }
+
+  const kvKey = `cskh_bell_sync:${dataEnv}:${actorEmail}`;
+  const hasKv = Boolean(env?.TT_SEC_KV && typeof env.TT_SEC_KV.get === 'function' && typeof env.TT_SEC_KV.put === 'function');
+  if (hasKv) {
+    const cached = await env.TT_SEC_KV.get(kvKey).catch(() => null);
+    if (cached) {
+      return { skipped: true, reason: 'KV_DEBOUNCE_60S', materializedCount: 0 };
+    }
+    await env.TT_SEC_KV.put(kvKey, String(nowMs), { expirationTtl: CSKH_BELL_DEBOUNCE_SEC }).catch(() => {});
+  } else {
+    const lastMs = Number(CSKH_BELL_FALLBACK_MEM.get(kvKey) || 0);
+    if (lastMs > 0 && (nowMs - lastMs) >= 0 && (nowMs - lastMs) < CSKH_BELL_DEBOUNCE_SEC * 1000) {
+      return { skipped: true, reason: 'MEM_DEBOUNCE_60S', materializedCount: 0 };
+    }
+    CSKH_BELL_FALLBACK_MEM.set(kvKey, nowMs);
+  }
+
+  const careRes = await fsRunQuery(
+    env,
+    saToken,
+    OPS_COLLECTIONS.CUSTOMER_CARE_LOGS,
+    { fieldPath: 'salesEmail', op: 'EQUAL', value: actorEmail, limit: 200, fallbackToBounded: true },
+    fetcher
+  ).catch(() => ({ docs: [] }));
+
+  const dueLogs = [];
+  for (const row of (careRes?.docs || [])) {
+    const lg = row?.data || {};
+    if (!lg || typeof lg !== 'object') continue;
+    const logEnv = lg.dataEnv === 'live' ? 'live' : 'pilot';
+    if (logEnv !== dataEnv) continue;
+    if (String(lg.salesEmail || '').trim().toLowerCase() !== actorEmail) continue;
+    if (lg.hasReminder !== true) continue;
+    if (String(lg.status || '').trim().toUpperCase() !== 'SCHEDULED') continue;
+    if (String(lg.bellNotifiedAt || '').trim()) continue;
+    const due = parseCareReminderDueState(lg.reminderAt, nowMs);
+    if (!due.isDue) continue;
+    dueLogs.push({
+      logId: cleanOpsDocId(lg.logId || row.id || '', 64),
+      data: lg,
+      isOverdue: due.isOverdue
+    });
+    if (dueLogs.length >= 20) break;
+  }
+
+  if (dueLogs.length === 0) {
+    return { skipped: false, reason: 'NONE_DUE', materializedCount: 0 };
+  }
+
+  const nowIso = new Date(nowMs).toISOString();
+  const createdIds = [];
+  const systemActor = { email: 'system@timestravel.vn', name: 'Hệ thống CSKH' };
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    for (const item of dueLogs) {
+      const lg = item.data;
+      const reschedRev = Math.max(0, Math.floor(Number(lg.rescheduledCount) || 0));
+      const eventId = cleanOpsDocId(`${item.logId}_r${reschedRev}`, 64);
+      const custId = cleanOpsDocId(lg.customerId || '', 64);
+      const linkedOrd = cleanOpsDocId(lg.linkedOrderCode || '', 48).toUpperCase();
+      const noteText = sanitizeOpsText(lg.note || lg.linkedServiceLabel || 'Lịch chăm sóc khách hàng đến hạn', 180);
+      const title = item.isOverdue
+        ? `Quá hạn CSKH${linkedOrd ? ` · ${linkedOrd}` : ''}`
+        : `Đến hạn CSKH${linkedOrd ? ` · ${linkedOrd}` : ''}`;
+      const written = writeDeterministicNotificationInTx(tx, {
+        dataEnv,
+        eventId,
+        recipientKey: actorEmail,
+        eventType: 'crm_cskh_reminder',
+        targetEmail: actorEmail,
+        targetRole: '',
+        audience: 'internal',
+        internalOnly: true,
+        orderCode: linkedOrd,
+        title,
+        message: noteText,
+        linkUrl: custId ? `/KLV?tab=customers&customerId=${encodeURIComponent(custId)}&subtab=cskh` : '/KLV?tab=customers',
+        actor: systemActor,
+        nowIso
+      });
+      if (written?.notificationId) {
+        createdIds.push(written.notificationId);
+        tx.set(
+          OPS_COLLECTIONS.CUSTOMER_CARE_LOGS,
+          item.logId,
+          {
+            bellNotifiedAt: nowIso,
+            bellNotificationId: written.notificationId,
+            updatedAt: nowIso
+          },
+          { updateMask: ['bellNotifiedAt', 'bellNotificationId', 'updatedAt'] }
+        );
+      }
+    }
+  }, { fetcher });
+
+  return { skipped: false, reason: 'MATERIALIZED', materializedCount: createdIds.length, createdIds };
+}
 
 export function resolveNotificationGroup(notif = {}) {
   const explicit = String(notif?.group || '').trim().toLowerCase();
@@ -309,6 +454,11 @@ export function isNotificationTargetedToActor(notif, actor, dataEnv, opts = {}) 
   // 3. HARD BLOCK: Lan Anh (Internal Accountant) NEVER receives qr_auto_match notifications!
   if (type === 'qr_auto_match' && isLanAnhInternalAccountant(actor)) {
     return false;
+  }
+
+  // 3a. STRICT OWNER ISOLATION for internal CSKH reminders (M11: exact owning salesEmail ONLY, 0 cross-Sales leak!)
+  if (type === 'crm_cskh_reminder') {
+    return Boolean(targetEmail && actorEmail && targetEmail === actorEmail);
   }
 
   // 3b. STRICT OWNER ISOLATION for Tingee / PTC payment notifications (Sales A MUST NEVER see Sales B's payment alerts)
@@ -877,6 +1027,13 @@ async function handleListNotifications(env, saToken, actor, body, config, fetche
   const unreadOnly = body?.unreadOnly === true;
   const rawGroup = String(body?.group || 'all').trim().toLowerCase();
   const filterGroup = (rawGroup === PUSH_NOTIFICATION_GROUP_PAYMENT || rawGroup === 'general') ? rawGroup : 'all';
+  const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+
+  let cskhBellSync = { skipped: true, reason: 'NOT_INTERNAL', materializedCount: 0 };
+  if (audienceMode === 'internal') {
+    cskhBellSync = await lazyMaterializeCskhBellReminders(env, saToken, actor, dataEnv, config, fetcher, nowMs)
+      .catch(() => ({ skipped: true, reason: 'SYNC_ERROR', materializedCount: 0 }));
+  }
 
   const docs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, { pageSize: 250, maxDocs: 1000, maxPages: 4 }, fetcher);
   const matched = [];
@@ -921,7 +1078,8 @@ async function handleListNotifications(env, saToken, actor, body, config, fetche
     unreadCount,
     unreadByGroup,
     totalByGroup,
-    total: groupFiltered.length
+    total: groupFiltered.length,
+    cskhBellSync
   }, 200, corsHeaders);
 }
 
@@ -1437,10 +1595,10 @@ export async function onRequestPost(context) {
       return await handleUpdateEditRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     if (action === 'list_notifications') {
-      return await handleListNotifications(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+      return await handleListNotifications(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, { nowMs: context.nowMs });
     }
     if (action === 'list_ctv_notifications') {
-      return await handleListNotifications(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, { forceCtvAudience: true });
+      return await handleListNotifications(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, { forceCtvAudience: true, nowMs: context.nowMs });
     }
     if (action === 'mark_notifications_read') {
       return await handleMarkNotificationsRead(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);

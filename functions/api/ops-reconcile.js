@@ -28,8 +28,10 @@ import {
   buildPendingLoyaltyIndexDocId,
   mergeActivePendingPtcNos,
   getVnDateParts,
-  isOrderExcludedFromReporting
+  isOrderExcludedFromReporting,
+  isCheckboxRbacSource
 } from '../_lib/opsSchema.js';
+import { appendCrmCashEvent } from '../_lib/crmSyncHelper.js';
 import {
   ACCOUNTING_SUBROLES,
   ACCOUNTING_PERIOD_CHECKLIST_ITEMS,
@@ -3008,6 +3010,12 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
           nextOrder.customerRefundRequired = customerRefundRequired;
           nextOrder.customerRefundRemaining = customerRefundRemaining;
           nextOrder.confirmedAccountMask = prevMask | r.accountGroupBit;
+          nextOrder.crmCashEvents = appendCrmCashEvent(nextOrder, {
+            id: ptNo,
+            type: 'RECEIPT',
+            date: r.txDate || nowIso,
+            amountVnd: line.amount
+          });
           if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && totalRec > 0 && netRecAfter >= totalRec && customerRefundRemaining === 0) {
             nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;
           }
@@ -4053,6 +4061,12 @@ async function handleResolveReviewItem(env, saToken, actor, body, nowIso, fetche
         nextOrder.customerRefundRequired = Math.max(0, nextReceived - totalRec);
         nextOrder.customerRefundRemaining = Math.max(0, netRec - totalRec);
         nextOrder.confirmedAccountMask = prevMask | bit;
+        nextOrder.crmCashEvents = appendCrmCashEvent(nextOrder, {
+          id: allocId,
+          type: 'RECEIPT',
+          date: bankTx.txDate || nowIso,
+          amountVnd: amount
+        });
         if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && totalRec > 0 && netRec >= totalRec && nextOrder.customerRefundRemaining === 0) {
           nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;
         }
@@ -4390,6 +4404,22 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
           nextPOrd.remainingReceivable = Math.max(0, totalRec - netRec);
           nextPOrd.customerRefundRequired = Math.max(0, nextRec - totalRec);
           nextPOrd.customerRefundRemaining = Math.max(0, netRec - totalRec);
+          nextPOrd.crmCashEvents = appendCrmCashEvent(nextPOrd, {
+            id: pAlloc.allocationId,
+            type: 'RECEIPT',
+            date: pAlloc.txDate || nowIso,
+            amountVnd: 0,
+            voided: true
+          });
+          if (pAlloc.voucherNo) {
+            nextPOrd.crmCashEvents = appendCrmCashEvent(nextPOrd, {
+              id: pAlloc.voucherNo,
+              type: 'RECEIPT',
+              date: pAlloc.txDate || nowIso,
+              amountVnd: 0,
+              voided: true
+            });
+          }
           if (nextPOrd.status === OPS_ITEM_STATUSES.COMPLETED && netRec < totalRec) {
             nextPOrd.status = OPS_ITEM_STATUSES.CONFIRMED;
           }
@@ -4486,6 +4516,12 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
         nextOrder.customerRefundRequired = Math.max(0, nextReceived - totalRec);
         nextOrder.customerRefundRemaining = refundRemaining;
         nextOrder.confirmedAccountMask = prevMask | accountGroupBit;
+        nextOrder.crmCashEvents = appendCrmCashEvent(nextOrder, {
+          id: allocId,
+          type: 'RECEIPT',
+          date: bankTx.txDate || nowIso,
+          amountVnd: item.amount
+        });
 
         if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && totalRec > 0 && netRec >= totalRec && refundRemaining === 0) {
           nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;
@@ -5002,6 +5038,22 @@ async function handleReverseAllocation(env, saToken, actor, body, nowMs, nowIso,
       nextOrder.remainingReceivable = Math.max(0, totalRec - netRec);
       nextOrder.customerRefundRequired = Math.max(0, nextReceived - totalRec);
       nextOrder.customerRefundRemaining = Math.max(0, netRec - totalRec);
+      nextOrder.crmCashEvents = appendCrmCashEvent(nextOrder, {
+        id: alloc.allocationId,
+        type: 'RECEIPT',
+        date: alloc.txDate || nowIso,
+        amountVnd: 0,
+        voided: true
+      });
+      if (alloc.voucherNo) {
+        nextOrder.crmCashEvents = appendCrmCashEvent(nextOrder, {
+          id: alloc.voucherNo,
+          type: 'RECEIPT',
+          date: alloc.txDate || nowIso,
+          amountVnd: 0,
+          voided: true
+        });
+      }
 
       if (nextOrder.status === OPS_ITEM_STATUSES.COMPLETED && netRec < totalRec) {
         nextOrder.status = OPS_ITEM_STATUSES.CONFIRMED;
@@ -5595,6 +5647,11 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
           nextO.remainingReceivable = Math.max(0, totalRec - netRec);
           nextO.customerRefundRequired = Math.max(0, nextRec - totalRec);
           nextO.customerRefundRemaining = Math.max(0, netRec - totalRec);
+          let nextEvs = Array.isArray(nextO.crmCashEvents) ? nextO.crmCashEvents : [];
+          for (const voidId of [...reversedAllocationIds, ...voidedVoucherNos]) {
+            nextEvs = appendCrmCashEvent(nextEvs, { id: voidId, type: 'RECEIPT', date: nowIso, amountVnd: 0, voided: true });
+          }
+          nextO.crmCashEvents = nextEvs;
           if (nextO.status === OPS_ITEM_STATUSES.COMPLETED && netRec < totalRec) {
             nextO.status = OPS_ITEM_STATUSES.CONFIRMED;
           }
@@ -6138,6 +6195,12 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
         nextOrder.customerRefundRequired = customerRefundRequired;
         nextOrder.customerRefundRemaining = customerRefundRemaining;
         nextOrder.confirmedAccountMask = prevMask | accountGroupBit;
+        nextOrder.crmCashEvents = appendCrmCashEvent(nextOrder, {
+          id: vNo,
+          type: 'RECEIPT',
+          date: txDateIso || nowIso,
+          amountVnd: line.amountVnd
+        });
         if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && totalRec > 0 && netRecAfter >= totalRec && customerRefundRemaining === 0) {
           nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;
         }
@@ -7485,7 +7548,7 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
 
 function canTagCommitPoolBankTx(actor) {
   if (!actor || isPilotPersonaReadOnly(actor)) return false;
-  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
+  if (isCheckboxRbacSource(actor.rbacSource)) {
     return Boolean(
       actor.isSuperAdmin === true
       || actor.canCollectReconcile === true

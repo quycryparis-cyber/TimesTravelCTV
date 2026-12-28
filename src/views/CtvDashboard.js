@@ -2,7 +2,10 @@ import {el,action,tabs,control,date,empty,fillList,requestCard,asyncButton,outLa
 import {
  renderCtvVoucherVaultPanel,
  resolveVoucherDisplayState,
- DEFAULT_CTV_VOUCHER_PROGRAMS
+ DEFAULT_CTV_VOUCHER_PROGRAMS,
+ mergeCtvUnifiedOrdersAndRequests,
+ filterCtvUnifiedOrders,
+ CTV_ORDERS_SEARCH_PLACEHOLDER
 } from './CtvHub.js';
 import {
  resolveEffectiveLoyaltyTiersClient,
@@ -320,12 +323,73 @@ export function renderCtvDashboard(host,{data,actions={}}={}){
   });
  }
  const list=Array.isArray(data.requests)?data.requests:[],grants=Array.isArray(data.vouchers)?data.vouchers:[];
+ const bookingsList=Array.isArray(data.bookings)?data.bookings:(Array.isArray(data.orders)?data.orders:[]);
+ const unifiedList=mergeCtvUnifiedOrdersAndRequests({
+  bookings:bookingsList,
+  remoteRequests:list,
+  currentUser:data.user||null
+ });
  const activeVouchers=grants.filter((v)=>{
   const st=resolveVoucherDisplayState(v,nowMs).statusKey;
   return st==='AVAILABLE'||st==='HELD';
  }).length;
  tabs(host,[
-  ['Đơn của tôi',p=>fillList(p,list,r=>ctvRequest(r,actions),'Chưa có yêu cầu trong tài khoản này.'),list.length],
+  ['Đơn của tôi',p=>{
+   let activeFilter='all';
+   let searchQuery='';
+   const toolbar=el('div',undefined,'tt-ctv-orders-toolbar');
+   const pills=el('div',undefined,'tt-ctv-orders-filter-pills');
+   pills.setAttribute('data-ctv-orders-filters','1');
+   const searchInput=el('input');
+   searchInput.type='search';
+   searchInput.className='tt-ctv-orders-search-input';
+   searchInput.placeholder=CTV_ORDERS_SEARCH_PLACEHOLDER;
+   searchInput.setAttribute('data-ctv-orders-search','1');
+   const listBox=el('div',undefined,'tt-ctv-orders-list');
+   const drawUnified=()=>{
+    listBox.replaceChildren();
+    const filtered=filterCtvUnifiedOrders(unifiedList,{tab:activeFilter,query:searchQuery});
+    if(!filtered.length){
+     empty(listBox,unifiedList.length?'Không tìm thấy đơn hàng hoặc yêu cầu phù hợp.':'Chưa có yêu cầu trong tài khoản này.');
+     return;
+    }
+    fillList(listBox,filtered,item=>{
+     const rawMatch=list.find(r=>r&&(r.id===item.id||r.requestCode===item.shortRequestCode||r.orderCode===item.officialOrderCode))||null;
+     const card=ctvRequest({
+      ...(rawMatch||{}),
+      id:item.primaryCode,
+      code:item.primaryCode,
+      requestCode:item.referenceRequestCode||item.shortRequestCode||'',
+      orderCode:item.officialOrderCode||'',
+      hotelName:item.title,
+      status:item.statusLabel,
+      summary:item.summary,
+      createdAt:item.createdAt
+     },actions);
+     if(item.referenceRequestCode&&item.officialOrderCode){
+      card.append(el('p',`Đơn ${item.officialOrderCode} (từ yêu cầu ${item.referenceRequestCode})`,'p4note'));
+     }
+     return card;
+    },'Chưa có yêu cầu trong tài khoản này.');
+   };
+   const pillBtns=[];
+   for(const [fid,flbl] of [['all','Tất cả'],['request','Yêu cầu'],['created','Đã tạo đơn'],['cancelled','Đã hủy']]){
+    const b=el('button',flbl,'tt-ctv-ord-filter-pill'+(fid==='all'?' is-active':''));
+    b.type='button';
+    b.setAttribute('data-ctv-orders-filter',fid);
+    b.onclick=()=>{
+     activeFilter=fid;
+     for(const pb of pillBtns)pb.classList.toggle('is-active',pb.getAttribute('data-ctv-orders-filter')===activeFilter);
+     drawUnified();
+    };
+    pillBtns.push(b);
+    pills.append(b);
+   }
+   searchInput.oninput=()=>{searchQuery=searchInput.value;drawUnified();};
+   toolbar.append(pills,searchInput);
+   p.append(toolbar,listBox);
+   drawUnified();
+  },unifiedList.length],
   ['Gửi yêu cầu',p=>{p.append(el('p','Chọn khách sạn, kỳ ở và hạng phòng trước khi gửi. Xem giá bằng mã vẫn không cần đăng ký. Yêu cầu sẽ tự động chuyển về đúng Sales phụ trách.'),action('Chọn khách sạn để gửi yêu cầu',actions.openPrices,true));}],
   ['Kho ưu đãi',p=>{
    renderCtvVoucherVaultPanel(p,{

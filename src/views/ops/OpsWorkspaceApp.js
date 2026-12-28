@@ -425,11 +425,17 @@ export const MANAGEMENT_MENU_SPECS = Object.freeze([
 
 export const CRM_LIVE_LOCKED_MESSAGE_VI = 'Phân hệ Khách hàng (CRM) đang tạm tắt trên Live chờ Founder phê duyệt bảo mật Pilot';
 
+export function isCheckboxRbacSourceUi(src) {
+  const s = String(src || '').trim().toLowerCase();
+  return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx';
+}
+
 /**
- * v6.10.8 (T25-M01 + T26-M01): Strict CRM access evaluation on UI.
+ * v6.11.34 (Thẻ 31 — M07/M12): Strict CRM access evaluation on UI (76-col A:BX).
  * - Completely hidden & locked on Live when crmEnabledLive !== true.
- * - Completely hidden for 3 Accountant subroles (NV005/NV006/NV007), Product, IT, CTV, and inactive/departed staff.
- * - Visible ONLY for Founder (scope: 'all', canExportReport, canLockCtv) and Sales/Manager (scope: 'self').
+ * - Export report (Xuất báo cáo) & Master CRM actions (Khóa/Ghép/Tách/Chuyển) STRICTLY Founder (BW / canManageMasterCrm === true) ONLY.
+ * - Lan Anh (BP / canReadCompanyCrm === true without BW): company-wide READ-ONLY (canExportReport: false, readOnly: true, 0-DOM action buttons).
+ * - Personal CRM (BO / canUsePersonalCrm === true): self scope read/write (Sales, CEO NV002, NV007 if BO=TRUE).
  */
 export function resolveCrmAccessUi(actor, sysConfig = null) {
   const cfg = sysConfig && typeof sysConfig === 'object' ? sysConfig : null;
@@ -440,6 +446,8 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
       allowed: false,
       liveDisabled: true,
       scope: 'none',
+      readOnly: true,
+      canManageMasterCrm: false,
       canExportReport: false,
       canLockCtv: false,
       reason: 'CRM_LIVE_DISABLED_AWAITING_FOUNDER_SIGNOFF',
@@ -451,6 +459,8 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
       allowed: false,
       liveDisabled: false,
       scope: 'none',
+      readOnly: true,
+      canManageMasterCrm: false,
       canExportReport: false,
       canLockCtv: false,
       reason: 'AUTH_REQUIRED',
@@ -469,6 +479,8 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
       allowed: false,
       liveDisabled: false,
       scope: 'none',
+      readOnly: true,
+      canManageMasterCrm: false,
       canExportReport: false,
       canLockCtv: false,
       reason: 'CRM_STAFF_INACTIVE_FORBIDDEN',
@@ -479,8 +491,8 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   const email = String(actor.email || '').trim().toLowerCase();
-  const staffId = String(actor.staffId || '').trim().toUpperCase();
   const accSub = resolveUiAccountingSubrole(actor);
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
 
   // Explicit Pilot persona checks take priority
   if (persona) {
@@ -489,6 +501,8 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
         allowed: false,
         liveDisabled: false,
         scope: 'none',
+        readOnly: true,
+        canManageMasterCrm: false,
         canExportReport: false,
         canLockCtv: false,
         reason: 'CRM_FORBIDDEN',
@@ -501,6 +515,7 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
         liveDisabled: false,
         scope: 'all',
         readOnly: activeDataEnv === 'pilot',
+        canManageMasterCrm: false,
         canExportReport: true,
         canLockCtv: false,
         reason: '',
@@ -513,6 +528,7 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
         liveDisabled: false,
         scope: 'self',
         readOnly: actor.isPersonaReadOnly === true || actor.isPilotPersonaReadOnly === true,
+        canManageMasterCrm: false,
         canExportReport: false,
         canLockCtv: false,
         reason: '',
@@ -521,38 +537,55 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
     }
   }
 
-  // v6.11.21: 1:1 75-column PHÂN QUYỀN CRM gate (BO / BP / BW) — zero hardcoded role block!
-  if (!persona && actor.rbacSource === 'phan_quyen_75col_a_bw') {
-    if (actor.canManageMasterCrm === true) {
+  // v6.11.34: 1:1 76-column PHÂN QUYỀN CRM gate (BO / BP / BW) — ZERO hardcoded NV007 block,
+  // and canExportReport STRICTLY equals canManageMasterCrm (BW / Founder), NEVER actor.canExportReports (blocks Lan Anh BP!).
+  const explicitBW = actor.canManageMasterCrm === true || perms.canManageMasterCrm === true || perms.col_BW === true;
+  const explicitBP = actor.canReadCompanyCrm === true || perms.canReadCompanyCrm === true || perms.col_BP === true;
+  const explicitBO = actor.canUsePersonalCrm === true || perms.canUsePersonalCrm === true || perms.col_BO === true;
+  const hasExplicitCrmFlags = (
+    isCheckboxRbacSourceUi(actor.rbacSource)
+    || actor.canUsePersonalCrm !== undefined
+    || actor.canReadCompanyCrm !== undefined
+    || actor.canManageMasterCrm !== undefined
+    || perms.col_BO !== undefined
+    || perms.col_BP !== undefined
+    || perms.col_BW !== undefined
+  );
+
+  if (!persona && hasExplicitCrmFlags) {
+    if (explicitBW) {
       return {
         allowed: true,
         liveDisabled: false,
         scope: 'all',
         readOnly: false,
-        canExportReport: actor.canExportReports === true,
-        canLockCtv: actor.canLockUnlockCtvPoints === true,
+        canManageMasterCrm: true,
+        canExportReport: true,
+        canLockCtv: true,
         reason: '',
         message: ''
       };
     }
-    if (actor.canReadCompanyCrm === true) {
+    if (explicitBP) {
       return {
         allowed: true,
         liveDisabled: false,
         scope: 'all',
-        readOnly: actor.canUsePersonalCrm !== true,
-        canExportReport: actor.canExportReports === true,
+        readOnly: true,
+        canManageMasterCrm: false,
+        canExportReport: false,
         canLockCtv: false,
         reason: '',
         message: ''
       };
     }
-    if (actor.canUsePersonalCrm === true) {
+    if (explicitBO) {
       return {
         allowed: true,
         liveDisabled: false,
         scope: 'self',
-        readOnly: false,
+        readOnly: actor.isPersonaReadOnly === true || actor.isPilotPersonaReadOnly === true,
+        canManageMasterCrm: false,
         canExportReport: false,
         canLockCtv: false,
         reason: '',
@@ -563,6 +596,8 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
       allowed: false,
       liveDisabled: false,
       scope: 'none',
+      readOnly: true,
+      canManageMasterCrm: false,
       canExportReport: false,
       canLockCtv: false,
       reason: 'CRM_FORBIDDEN',
@@ -570,7 +605,7 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
     };
   }
 
-  // Block 3 accounting subroles, Product, IT, CTV strictly
+  // Legacy fallback (when 76-col checkbox flags are absent on mock/legacy actor): block accounting/product/IT/CTV roles without staffId hardcodes
   const isBlockedRole = Boolean(
     accSub
     || actor.isAccountant === true
@@ -578,9 +613,6 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
     || actor.isGeneralAccountant === true
     || actor.isTaxAccountant === true
     || actor.isPaymentAccountant === true
-    || staffId === 'NV005'
-    || staffId === 'NV006'
-    || staffId === 'NV007'
     || actor.isProduct === true
     || actor.isCtv === true
     || ['accountant', 'ops_accountant', 'accountant_general', 'accountant_tax', 'accountant_payment', 'ops_vat_only', 'ops_payment_only', 'ke_toan', 'product', 'product_staff', 'ops_product', 'it', 'admin_it', 'ctv', 'guest', 'quick_code', 'access_code'].includes(role)
@@ -590,6 +622,8 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
       allowed: false,
       liveDisabled: false,
       scope: 'none',
+      readOnly: true,
+      canManageMasterCrm: false,
       canExportReport: false,
       canLockCtv: false,
       reason: 'CRM_FORBIDDEN',
@@ -601,6 +635,8 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
       allowed: false,
       liveDisabled: false,
       scope: 'none',
+      readOnly: true,
+      canManageMasterCrm: false,
       canExportReport: false,
       canLockCtv: false,
       reason: 'CRM_FORBIDDEN',
@@ -621,6 +657,7 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
       liveDisabled: false,
       scope: 'all',
       readOnly: false,
+      canManageMasterCrm: true,
       canExportReport: true,
       canLockCtv: true,
       reason: '',
@@ -639,6 +676,7 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
       liveDisabled: false,
       scope: 'self',
       readOnly: false,
+      canManageMasterCrm: false,
       canExportReport: false,
       canLockCtv: false,
       reason: '',
@@ -650,6 +688,8 @@ export function resolveCrmAccessUi(actor, sysConfig = null) {
     allowed: false,
     liveDisabled: false,
     scope: 'none',
+    readOnly: true,
+    canManageMasterCrm: false,
     canExportReport: false,
     canLockCtv: false,
     reason: 'CRM_FORBIDDEN',
@@ -669,18 +709,32 @@ export const PILOT_PERSONA_SPECS = Object.freeze([
 
 export function resolveUiAccountingSubrole(actor) {
   if (!actor || typeof actor !== 'object') return '';
-  const explicit = String(actor.accountingSubrole || '').trim().toLowerCase();
-  if (explicit === 'accountant_tax' || explicit === 'accountant_payment' || explicit === 'accountant_general') {
-    return explicit;
-  }
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   if (persona === 'accountant_tax') return 'accountant_tax';
   if (persona === 'accountant_payment') return 'accountant_payment';
   if (persona === 'accountant') return 'accountant_general';
   if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return '';
 
+  // 76-col checkbox RBAC drives accounting subrole strictly from Sheet capability flags (0 staffId hardcode)
+  if (!persona && isCheckboxRbacSourceUi(actor.rbacSource)) {
+    const isGen = Boolean(
+      actor.canCreateReceiptVoucher === true
+      || actor.canCreatePaymentVoucher === true
+      || actor.canCollectReconcile === true
+      || actor.canManageSupplierFundDeposit === true
+    );
+    if (isGen) return 'accountant_general';
+    if (actor.canManageVatInvoice === true && actor.canCreateEditOrder !== true) return 'accountant_tax';
+    if (actor.canManagePaymentUnc === true) return 'accountant_payment';
+    return '';
+  }
+
+  const explicit = String(actor.accountingSubrole || '').trim().toLowerCase();
+  if (explicit === 'accountant_tax' || explicit === 'accountant_payment' || explicit === 'accountant_general') {
+    return explicit;
+  }
+
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
-  const staffId = String(actor.staffId || '').trim().toUpperCase();
   const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
 
   if (
@@ -688,7 +742,6 @@ export function resolveUiAccountingSubrole(actor) {
     || role === 'accountant_tax'
     || role === 'ops_vat_only'
     || role === 'vat_accountant'
-    || staffId === 'NV006'
     || perms.ops_vat_only === true
     || perms.col_BK === true
     || perms.vat_only === true
@@ -697,10 +750,10 @@ export function resolveUiAccountingSubrole(actor) {
   }
   if (
     actor.isPaymentAccountant === true
+    || actor.canManagePaymentUnc === true
     || role === 'accountant_payment'
     || role === 'ops_payment_only'
     || role === 'payment_accountant'
-    || staffId === 'NV007'
     || perms.ops_payment_only === true
     || perms.col_BL === true
     || perms.payment_only === true
@@ -714,7 +767,6 @@ export function resolveUiAccountingSubrole(actor) {
     || role === 'accountant'
     || role === 'ops_accountant'
     || role === 'accountant_general'
-    || staffId === 'NV005'
     || perms.ops_finance === true
   ) {
     return 'accountant_general';
@@ -977,7 +1029,7 @@ function isProductOrCtvActor(actor) {
 
 export function canAccessFinanceSubTab(subTab, actor) {
   const k = String(subTab || '').toLowerCase();
-  if (actor && actor.rbacSource === 'phan_quyen_75col_a_bw' && !actor.pilotPersonaActive) {
+  if (actor && isCheckboxRbacSourceUi(actor.rbacSource) && !actor.pilotPersonaActive) {
     if (k === 'invoices' || k === 'vat') return Boolean(actor.canManageVatInvoice === true || actor.canRequestVatInvoice === true);
     if (k === 'reconcile') return actor.canCollectReconcile === true;
     if (k === 'commission_payouts') return actor.canManagePaymentUnc === true;
@@ -1016,6 +1068,8 @@ export function canAccessFinanceSubTab(subTab, actor) {
     return k === 'invoices' || k === 'vat';
   }
   if (accSubrole === 'accountant_payment') {
+    if (k === 'invoices' || k === 'vat') return Boolean(actor?.canRequestVatInvoice === true || actor?.canManageVatInvoice === true);
+    if (k === 'commissions') return Boolean(actor?.canCreateEditOrder === true || actor?.canViewPersonalReports === true);
     return k === 'vouchers' || k === 'congno' || k === 'debts' || k === 'commission_payouts';
   }
   if (k === 'commission_payouts') {
@@ -1041,11 +1095,14 @@ export function canAccessFinanceSubTab(subTab, actor) {
 export function canAccessKpiMenuRoute(actor) {
   if (!actor || typeof actor !== 'object') return false;
   if (isProductOrCtvActor(actor)) return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (!persona && isCheckboxRbacSourceUi(actor.rbacSource)) {
+    return Boolean(actor.canExportReports === true || actor.canViewPersonalReports === true || actor.canApproveCommission === true);
+  }
   const accSubrole = resolveUiAccountingSubrole(actor);
   if (accSubrole === 'accountant_tax' || accSubrole === 'accountant_payment' || accSubrole === 'accountant_general') {
     return false;
   }
-  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   if (persona) {
     if (
       persona === 'accountant'
@@ -1090,7 +1147,7 @@ export function canAccessManagementRoute(route, actor, sysConfig = null) {
   }
   const persona = String(actor?.pilotPersonaActive || '').trim().toLowerCase();
   if (persona === 'ctv') return false;
-  if (!persona && actor?.rbacSource === 'phan_quyen_75col_a_bw') {
+  if (!persona && isCheckboxRbacSourceUi(actor?.rbacSource)) {
     if (r === 'gmail-connect') return actor.canUseAiGmail === true;
     if (r === 'email-signature') return true;
     if (r === 'allotment-rooming') {
@@ -1110,12 +1167,17 @@ export function canAccessManagementRoute(route, actor, sysConfig = null) {
     return false;
   }
   const accSubrole = resolveUiAccountingSubrole(actor);
-  // 3-Role Accounting Isolation: ALL 3 accounting roles (NV005 / NV006 / NV007) have AI/Gmail hidden
+  // 3-Role Accounting Isolation: ALL 3 accounting roles have AI/Gmail hidden unless explicitly granted
   if (r === 'gmail-connect' && (accSubrole || actor?.canUseAiGmail === false)) {
     return false;
   }
-  if (accSubrole === 'accountant_tax' || accSubrole === 'accountant_payment') {
+  if (accSubrole === 'accountant_tax') {
     return r === 'email-signature';
+  }
+  if (accSubrole === 'accountant_payment') {
+    if (r === 'email-signature') return true;
+    if (r === 'allotment-rooming') return Boolean(actor?.canCreateEditOrder === true || actor?.canManageRoomFundLandtour === true);
+    return false;
   }
   if (r === 'allotment-rooming') {
     // v6.8.31: Quỹ Ôm & Rooming List accessible to internal staff on /KLV (Sales, Operator, Product, Manager, Accountant, Founder).
@@ -1174,7 +1236,7 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
   if (r === 'customers') {
     return resolveCrmAccessUi(actor, sysConfig).allowed;
   }
-  if (actor && actor.rbacSource === 'phan_quyen_75col_a_bw' && !actor.pilotPersonaActive) {
+  if (actor && isCheckboxRbacSourceUi(actor.rbacSource) && !actor.pilotPersonaActive) {
     if (r === 'dashboard') return true;
     if (r === 'quick-order' || r === 'create-order') return actor.canCreateEditOrder === true;
     if (r === 'orders' || r === 'order-detail') {
@@ -1183,6 +1245,7 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
         || actor.canSendSupplierEmail === true
         || actor.canManagePaymentUnc === true
         || actor.canManageVatInvoice === true
+        || actor.canRequestVatInvoice === true
         || actor.canCreateReceiptVoucher === true
         || actor.canCreatePaymentVoucher === true
         || actor.canCollectReconcile === true
@@ -1242,6 +1305,9 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
     );
   }
   if (accSubrole === 'accountant_payment') {
+    if ((r === 'quick-order' || r === 'create-order') && actor?.canCreateEditOrder === true) return true;
+    if (r === 'email-preview' && (actor?.canSendSupplierEmail === true || actor?.canCreateEditOrder === true)) return true;
+    if ((r === 'invoices' || r === 'vat') && (actor?.canRequestVatInvoice === true || actor?.canManageVatInvoice === true)) return true;
     return (
       r === 'dashboard'
       || r === 'orders'
@@ -1450,8 +1516,19 @@ function renderPhase1FinanceDrawer(orderSummary, ctx, rootEl) {
   const doc = ctx.doc || document;
   const order = orderSummary && typeof orderSummary === 'object' ? orderSummary : {};
   const actor = ctx.actor || {};
+  // Thẻ 31 M01 [1.3]: canSeeActualPaid ONLY for Founder / KTTH / KTTT (AO/BL/BT); NEVER Sales Manager or CEO!
   const canSeeActualPaid = actor.canSeeActualPaid !== false
-    && Boolean(actor.canSeeActualPaid === true || actor.isSuperAdmin || actor.isAccountant || actor.isManager || actor.isFounderViewer);
+    && Boolean(
+      actor.canSeeActualPaid === true
+      || actor.isSuperAdmin === true
+      || actor.isFounderViewer === true
+      || actor.isAccountant === true
+      || actor.isGeneralAccountant === true
+      || actor.isPaymentAccountant === true
+      || actor.canCreatePaymentVoucher === true
+      || actor.canManagePaymentUnc === true
+      || actor.canApproveDisbursement === true
+    );
   const orderCode = String(order.orderCode || 'CHƯA CÓ MÃ');
   const totalReceivable = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
   const actualReceived = Math.max(0, Math.round(Number(order.actualReceived) || 0));
@@ -1665,6 +1742,7 @@ export async function openOpsWorkspace({
   const sharedUiState = {
     ordersFilter: null,
     ordersScrollTop: 0,
+    crmListState: null,
     suppliersCache: null,
     staffCache: null,
     lastFinanceSubTab: 'vouchers',
@@ -2756,6 +2834,7 @@ export async function openOpsWorkspace({
     viewHost.innerHTML = '';
     sharedUiState.ordersFilter = null;
     sharedUiState.ordersScrollTop = 0;
+    sharedUiState.crmListState = null;
     sharedUiState.suppliersCache = null;
     sharedUiState.staffCache = null;
     sharedUiState.lastFinanceParams = null;
@@ -2794,13 +2873,16 @@ export async function openOpsWorkspace({
       refreshOpsNotifications();
       refreshUnifiedCtvReqBadge();
       const accSub = resolveUiAccountingSubrole(effectiveActor);
+      const isPaymentOnlyLanding = (accSub === 'accountant_payment' || effectiveActor?.canManagePaymentUnc === true)
+        && effectiveActor?.canCreateEditOrder !== true
+        && effectiveActor?.canCreateReceiptVoucher !== true;
       const fallbackRoute = accSub === 'accountant_tax'
         ? 'invoices'
-        : (accSub === 'accountant_payment' ? 'finance' : 'dashboard');
+        : (isPaymentOnlyLanding ? 'finance' : 'dashboard');
       const targetRoute = canAccessOpsRoute(currentRoute, effectiveActor, bootstrapData?.config) ? currentRoute : fallbackRoute;
       await navigate(
         targetRoute,
-        accSub === 'accountant_payment' && targetRoute === 'finance' ? { subTab: 'vouchers' } : {},
+        isPaymentOnlyLanding && targetRoute === 'finance' ? { subTab: 'vouchers' } : {},
         { replaceHistory: true }
       );
     } catch (err) {
@@ -2983,7 +3065,9 @@ export async function openOpsWorkspace({
     bottomNav.classList.toggle('ops-bottom-nav-5', visibleBottomCount >= 5);
     bottomNav.setAttribute('data-bnav-count', String(visibleBottomCount));
     const accSubNav = resolveUiAccountingSubrole(effectiveActor);
-    ctvReqQuickBtn.hidden = Boolean(accSubNav);
+    ctvReqQuickBtn.hidden = isCheckboxRbacSourceUi(effectiveActor?.rbacSource) && !effectiveActor?.pilotPersonaActive
+      ? (effectiveActor?.isSuperAdmin !== true && effectiveActor?.canReceiveCtvRequestsCskh !== true)
+      : Boolean(accSubNav && effectiveActor?.canReceiveCtvRequestsCskh !== true);
 
     const { env, gmailMode, isPre2027LiveSoftLaunch } = resolvePre2027LiveSoftLaunchInfo(bootstrapData);
 
@@ -3381,9 +3465,12 @@ export async function openOpsWorkspace({
 
     if (currentRoute === 'finance') {
       const accSub = resolveUiAccountingSubrole(effectiveActor);
+      const isPaymentUncDefault = (accSub === 'accountant_payment' || effectiveActor?.canManagePaymentUnc === true)
+        && effectiveActor?.canCreateReceiptVoucher !== true
+        && effectiveActor?.canCollectReconcile !== true;
       if (accSub === 'accountant_tax' && !currentRouteParams.subTab && !currentRouteParams.section) {
         currentRouteParams = { ...currentRouteParams, section: 'reconcile', subTab: 'vat' };
-      } else if (accSub === 'accountant_payment' && !currentRouteParams.subTab && !currentRouteParams.section) {
+      } else if (isPaymentUncDefault && !currentRouteParams.subTab && !currentRouteParams.section) {
         currentRouteParams = { ...currentRouteParams, section: 'vouchers', subTab: 'vouchers' };
       }
     }

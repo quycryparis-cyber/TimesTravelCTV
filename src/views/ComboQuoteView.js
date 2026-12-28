@@ -1713,6 +1713,25 @@ body.tt-has-bottom-bar #tt-ve-fab {
   bottom: calc(86px + env(safe-area-inset-bottom, 0px)) !important;
 }
 @media (max-width: 959px) {
+  .tt-combo-wrap {
+    overflow-anchor: auto;
+  }
+  .tt-combo-wrap .tt-combo-field-label-row {
+    min-height: 22px;
+  }
+  .tt-combo-wrap input,
+  .tt-combo-wrap select,
+  .tt-combo-wrap textarea,
+  .tt-combo-wrap .tt-combo-price-box,
+  .tt-combo-wrap .tt-combo-profit-input,
+  .tt-combo-wrap .tt-cmi-input,
+  .tt-combo-wrap .tt-combo-field input,
+  .tt-combo-wrap .tt-combo-surcharge-row input,
+  .tt-combo-wrap .tt-combo-alloc-editor-row input,
+  .tt-combo-wrap input[inputmode="numeric"],
+  .tt-combo-wrap input[data-tt-vnd-input="1"] {
+    font-size: 16px !important;
+  }
   .tt-combo-layout {
     grid-template-columns: 1fr;
     padding-bottom: 92px;
@@ -3651,7 +3670,8 @@ export function mountComboQuoteView(container, opts = {}) {
         const vndCtrl = bindVndMoneyInput(inp, {
           allowEmpty: true,
           errorEl: vndErr,
-          attachInputListener: false
+          attachInputListener: false,
+          attachBlurListener: false
         });
         addonVndCtrls.push(vndCtrl);
         inp.oninput = (ev) => {
@@ -3795,7 +3815,8 @@ export function mountComboQuoteView(container, opts = {}) {
       trOptsRow.append(bearerBtn, incLbl);
       trLeftCol.append(trMetaRow, trOptsRow);
 
-      const lAmt = mk('label', undefined, 'tt-combo-field');
+      const lAmt = mk('div', undefined, 'tt-combo-field');
+      lAmt.setAttribute('data-combo-money-wrap', 'transfer_amount');
       const { row: amtLbl, badge: amtBadge } = makeFieldLabelWithBadge('Giá xe/chuyến (VND)', 'transfer_amount');
       amtLbl.className = 'tt-combo-price-lbl';
       lAmt.append(amtLbl);
@@ -3812,7 +3833,8 @@ export function mountComboQuoteView(container, opts = {}) {
       const amtVndCtrl = bindVndMoneyInput(iAmt, {
         allowEmpty: true,
         errorEl: amtVndErr,
-        attachInputListener: false
+        attachInputListener: false,
+        attachBlurListener: false
       });
       addonVndCtrls.push(amtVndCtrl);
       iAmt.oninput = (ev) => {
@@ -3939,7 +3961,8 @@ export function mountComboQuoteView(container, opts = {}) {
       if (!srv.included) {
         if (srv.pricingMode === 'package') {
           const pkgRow = mk('div', undefined, 'tt-combo-grid-2');
-          const lPkg = mk('label', undefined, 'tt-combo-field');
+          const lPkg = mk('div', undefined, 'tt-combo-field');
+          lPkg.setAttribute('data-combo-money-wrap', 'service_package');
           const pkgCode = `service_${sIdx}_amount`;
           const { row: pkgLbl, badge: pkgBadge } = makeFieldLabelWithBadge('Đơn giá gói / lượt (VND)', pkgCode);
           pkgLbl.className = 'tt-combo-price-lbl';
@@ -3956,7 +3979,8 @@ export function mountComboQuoteView(container, opts = {}) {
           const pkgVndCtrl = bindVndMoneyInput(iPkg, {
             allowEmpty: true,
             errorEl: pkgVndErr,
-            attachInputListener: false
+            attachInputListener: false,
+            attachBlurListener: false
           });
           addonVndCtrls.push(pkgVndCtrl);
           iPkg.oninput = (ev) => {
@@ -4018,7 +4042,8 @@ export function mountComboQuoteView(container, opts = {}) {
             const grpVndCtrl = bindVndMoneyInput(inp, {
               allowEmpty: true,
               errorEl: grpVndErr,
-              attachInputListener: false
+              attachInputListener: false,
+              attachBlurListener: false
             });
             addonVndCtrls.push(grpVndCtrl);
             cbGrp.onchange = () => {
@@ -4679,7 +4704,8 @@ export function mountComboQuoteView(container, opts = {}) {
       const nightlyVndCtrl = bindVndMoneyInput(iNightly, {
         allowEmpty: true,
         errorEl: costVndErr,
-        attachInputListener: false
+        attachInputListener: false,
+        attachBlurListener: false
       });
       roomVndCtrls.push(nightlyVndCtrl);
 
@@ -4843,7 +4869,8 @@ export function mountComboQuoteView(container, opts = {}) {
         if (rm.children.length > 0) {
           rm.children.forEach((ch, cIdx) => {
             const cRow = mk('div', undefined, 'tt-combo-child-row');
-            const lSur = mk('label', undefined, 'tt-combo-field');
+            const lSur = mk('div', undefined, 'tt-combo-field');
+            lSur.setAttribute('data-combo-money-wrap', 'child_surcharge');
             lSur.append(mk('span', `Phụ thu phòng TE ${cIdx + 1} cả kỳ (VND)`));
             const iSur = mk('input');
             iSur.type = 'text';
@@ -4857,7 +4884,8 @@ export function mountComboQuoteView(container, opts = {}) {
             const surVndCtrl = bindVndMoneyInput(iSur, {
               allowEmpty: true,
               errorEl: surVndErr,
-              attachInputListener: false
+              attachInputListener: false,
+              attachBlurListener: false
             });
             roomVndCtrls.push(surVndCtrl);
             iSur.oninput = (ev) => {
@@ -4993,10 +5021,9 @@ export function mountComboQuoteView(container, opts = {}) {
     const head = mk('div', undefined, 'tt-combo-card-head');
     const toggleBtn = mkBtn(
       'Cộng lãi/khách',
-      () => {
+      (ev) => {
+        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
         state.profitOpen = true;
-        const targetInp = profitInputMap[activeProfitGroup] || profitInputMap.adult;
-        targetInp?.focus?.();
         syncActiveProfitHighlight();
       },
       'tt-combo-k3-title-btn'
@@ -5025,7 +5052,7 @@ export function mountComboQuoteView(container, opts = {}) {
       const initVal = state.profit[key] === '' ? null : parseVndInteger(state.profit[key]);
       inp.value = initVal === null ? '' : formatVndDot(initVal);
 
-      const vndCtrl = bindVndMoneyInput(inp, { allowEmpty: true, attachInputListener: false });
+      const vndCtrl = bindVndMoneyInput(inp, { allowEmpty: true, attachInputListener: false, attachBlurListener: false });
       if (initVal !== null) inp.value = formatVndDot(initVal);
       profitCmiInsts.push(vndCtrl);
 
@@ -6483,6 +6510,23 @@ export function mountComboQuoteView(container, opts = {}) {
   mobileBar.append(mobileLeft, mobileBtnsWrap);
 
   function recalculate() {
+    const winObj = doc?.defaultView || globalThis.window || null;
+    const prevScrollX = typeof winObj?.scrollX === 'number' ? winObj.scrollX : 0;
+    const prevScrollY = typeof winObj?.scrollY === 'number' ? winObj.scrollY : null;
+    const prevActive = doc?.activeElement || null;
+    const prevTag = String(prevActive?.tagName || '').toUpperCase();
+    const isEditingInsideCombo = Boolean(
+      prevActive
+      && root.contains(prevActive)
+      && (prevTag === 'INPUT' || prevTag === 'TEXTAREA')
+    );
+    const prevSelStart = isEditingInsideCombo && typeof prevActive.selectionStart === 'number' ? prevActive.selectionStart : null;
+    const prevSelEnd = isEditingInsideCombo && typeof prevActive.selectionEnd === 'number' ? prevActive.selectionEnd : null;
+    let prevAnchorTop = null;
+    if (isEditingInsideCombo && typeof prevActive.getBoundingClientRect === 'function') {
+      try { prevAnchorTop = prevActive.getBoundingClientRect().top; } catch (_) {}
+    }
+
     refreshAllRoomChildAges();
     syncRoomAllocationAndInvalidBanners();
     const nights = calcComboNights(state.fromDate, state.toDate);
@@ -6889,6 +6933,34 @@ export function mountComboQuoteView(container, opts = {}) {
     syncServiceRowPrices();
     syncProfitSummary();
     syncAllocationCard();
+
+    if (isEditingInsideCombo && prevActive && root.contains(prevActive)) {
+      if (doc.activeElement !== prevActive && typeof prevActive.focus === 'function') {
+        try {
+          prevActive.focus({ preventScroll: true });
+        } catch (_) {
+          try { prevActive.focus(); } catch (_) {}
+        }
+        if (prevSelStart !== null && prevSelEnd !== null && typeof prevActive.setSelectionRange === 'function') {
+          try { prevActive.setSelectionRange(prevSelStart, prevSelEnd); } catch (_) {}
+        }
+      }
+      if (prevScrollY !== null && typeof winObj?.scrollTo === 'function') {
+        let nextAnchorTop = null;
+        if (prevAnchorTop !== null && typeof prevActive.getBoundingClientRect === 'function') {
+          try { nextAnchorTop = prevActive.getBoundingClientRect().top; } catch (_) {}
+        }
+        const deltaTop = (prevAnchorTop !== null && nextAnchorTop !== null)
+          ? Math.round(nextAnchorTop - prevAnchorTop)
+          : 0;
+        if (Math.abs(deltaTop) >= 2) {
+          try { winObj.scrollTo(prevScrollX, Math.max(0, prevScrollY + deltaTop)); } catch (_) {}
+        } else if (typeof winObj.scrollY === 'number' && winObj.scrollY !== prevScrollY) {
+          try { winObj.scrollTo(prevScrollX, prevScrollY); } catch (_) {}
+        }
+      }
+    }
+
     return latestComboResult;
   }
 

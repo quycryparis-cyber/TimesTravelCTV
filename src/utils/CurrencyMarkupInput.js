@@ -124,6 +124,7 @@ export function bindVndMoneyInput(inputEl, {
   allowNegative = false,
   errorEl = null,
   attachInputListener = true,
+  attachBlurListener = true,
   useOnInputProp = false,
   onValidChange = null,
   onError = null
@@ -310,13 +311,15 @@ export function bindVndMoneyInput(inputEl, {
   } else if (useOnInputProp) {
     inputEl.oninput = handleInput;
   }
-  inputEl.addEventListener('blur', handleBlur);
+  if (attachBlurListener !== false) {
+    inputEl.addEventListener('blur', handleBlur);
+  }
   inputEl.addEventListener('keydown', handleKeyDown);
   inputEl.addEventListener('paste', handlePaste);
 
   const destroy = () => {
     if (attachInputListener && !useOnInputProp) inputEl.removeEventListener('input', handleInput);
-    inputEl.removeEventListener('blur', handleBlur);
+    if (attachBlurListener !== false) inputEl.removeEventListener('blur', handleBlur);
     inputEl.removeEventListener('keydown', handleKeyDown);
     inputEl.removeEventListener('paste', handlePaste);
   };

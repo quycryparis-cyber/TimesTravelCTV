@@ -65,6 +65,7 @@ import {
   SALES_POINTS_RULES,
   buildSalesPointDedupKey
 } from '../_lib/loyaltyCore.js';
+import { appendCrmCashEvent } from '../_lib/crmSyncHelper.js';
 import {
   TINGEE_OFFICIAL_COMPANY_ACCOUNT,
   TINGEE_MAX_TIMESTAMP_SKEW_SEC,
@@ -1167,7 +1168,13 @@ export async function onRequestPost(context) {
         lastQrBankRef: txCode,
         lastQrRef: billId || txCode,
         sheetSyncPending: true,
-        lastReceiptSyncedAt: nowIso
+        lastReceiptSyncedAt: nowIso,
+        crmCashEvents: appendCrmCashEvent(order, {
+          id: ptNo,
+          type: 'RECEIPT',
+          date: txDate,
+          amountVnd: amount
+        })
       };
       if (nextOrder.status !== OPS_ITEM_STATUSES.CANCELLED && netPayable > 0 && remainingReceivableAfter === 0) {
         nextOrder.status = OPS_ITEM_STATUSES.COMPLETED;

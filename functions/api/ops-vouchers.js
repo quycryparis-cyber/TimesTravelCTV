@@ -41,6 +41,7 @@ import {
   canReceiveDepositReminder
 } from '../_lib/opsSchema.js';
 import { SALES_POINTS_RULES } from '../_lib/loyaltyCore.js';
+import { appendCrmCashEvent } from '../_lib/crmSyncHelper.js';
 import {
   buildTingeePushNotificationDoc,
   sendTingeePaymentWebPush
@@ -2009,6 +2010,12 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       if (isCustomerRefund) {
         // Customer refund increases customerRefundPaid ONLY; NEVER reduces actualReceived or increases supplier actualPaid
         nextOrder.customerRefundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0)) + amount;
+        nextOrder.crmCashEvents = appendCrmCashEvent(nextOrder, {
+          id: voucherNo,
+          type: 'REFUND',
+          date: voucherDate,
+          amountVnd: amount
+        });
         const items = await loadOrderItemsInTx(tx, env, nextOrder);
         if (items.length > 0) {
           const fin = computeOrderNetAndProfit(nextOrder, items);
@@ -2037,6 +2044,12 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
         nextOrder.customerRefundRequired = Math.max(0, nextReceived - tr);
         nextOrder.customerRefundRemaining = Math.max(0, netRec - tr);
         nextOrder.confirmedAccountMask = prevMask | groupBit;
+        nextOrder.crmCashEvents = appendCrmCashEvent(nextOrder, {
+          id: voucherNo,
+          type: 'RECEIPT',
+          date: voucherDate,
+          amountVnd: amount
+        });
         const items = await loadOrderItemsInTx(tx, env, nextOrder);
         if (items.length > 0) {
           const fin = computeOrderNetAndProfit(nextOrder, items);
@@ -2496,6 +2509,12 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
       nextOrder.customerRefundRemaining = Math.max(0, netRec - tr);
       nextOrder.confirmedAccountMask = prevMask | groupBit;
       nextOrder.activePendingPtcNos = mergeActivePendingPtcNos(order.activePendingPtcNos, { remove: ptcVoucherNo });
+      nextOrder.crmCashEvents = appendCrmCashEvent(nextOrder, {
+        id: ptVoucherNo,
+        type: 'RECEIPT',
+        date: txDate,
+        amountVnd: amount
+      });
 
       const items = await loadOrderItemsInTx(tx, env, nextOrder);
       if (items.length > 0) {
@@ -3036,6 +3055,12 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
       nextOrder.customerRefundRequired = customerRefundRequired;
       nextOrder.customerRefundRemaining = customerRefundRemaining;
       nextOrder.confirmedAccountMask = prevMask | groupBit;
+      nextOrder.crmCashEvents = appendCrmCashEvent(nextOrder, {
+        id: ptNo,
+        type: 'RECEIPT',
+        date: txDate,
+        amountVnd: alloc.amount
+      });
       if (willExhaustPtc) {
         nextOrder.activePendingPtcNos = mergeActivePendingPtcNos(order.activePendingPtcNos, { remove: ptcVoucherNo });
       }

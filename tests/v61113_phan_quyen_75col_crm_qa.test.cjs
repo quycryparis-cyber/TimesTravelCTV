@@ -226,8 +226,8 @@ test('v6.11.13 [QA01..QA10 + IT-01] 75-column A:BW dynamic header parser, 1:1 ch
   const opsSchema = await import(__pUrl('functions/_lib/opsSchema.js'));
   const opsStaff = await import(__pUrl('functions/api/ops-staff.js'));
 
-  assert.equal(opsSchema.PHAN_QUYEN_75_COL_COUNT, 75);
-  assert.equal(opsSchema.PHAN_QUYEN_75_RANGE, 'A:BW');
+  assert.equal(opsSchema.PHAN_QUYEN_75_COL_COUNT, 76);
+  assert.equal(opsSchema.PHAN_QUYEN_75_RANGE, 'A:BX');
   assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS.length, 76);
   assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS[75]?.col, 'BX');
   assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS[75]?.key, 'canRequestVatInvoice');

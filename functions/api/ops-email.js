@@ -73,6 +73,7 @@ import {
   loadOpsSystemConfig,
   resolveOpsActor,
   runFirestoreTransaction,
+  stripAccountingNote,
   syncOrderAndIndexInTx
 } from '../_lib/opsFirestore.js';
 import {
@@ -490,13 +491,31 @@ export function stripSupplierVoucherLinesFromCustomerText(bodyText) {
     .join('\n');
 }
 
+const ACCOUNTING_NOTE_LINE_RE = /^\s*(?:[-*•]\s*)?(?:ghi\s*ch[uú]\s*(?:cho\s*)?k[eế]\s*to[aá]n|accounting\s*note|accountingNote|hasAccountingNote)\s*[:：\-]?/iu;
+
+function stripAccountingNoteFromEmailText(rawText, rawAccountingNote = '') {
+  let out = String(rawText ?? '');
+  if (!out) return '';
+  const needle = String(rawAccountingNote || '').trim();
+  if (needle && needle.length >= 3) {
+    out = out.split(needle).join('');
+  }
+  return out
+    .split(/\r?\n/)
+    .filter((ln) => !ACCOUNTING_NOTE_LINE_RE.test(ln))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function buildCustomerEmailTemplate({ order = {}, items = [], includeQr = false, qrAmount = 0, remainingReceivable = 0 } = {}) {
-  const orderCode = sanitizeOpsText(order.orderCode || '', 32).toUpperCase();
-  const guestName = sanitizeOpsText(order.guestRepName || '', 120);
+  const safeOrder = stripAccountingNote(order);
+  const orderCode = sanitizeOpsText(safeOrder.orderCode || '', 32).toUpperCase();
+  const guestName = sanitizeOpsText(safeOrder.guestRepName || '', 120);
   const primaryItem = (Array.isArray(items) && items.find((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED)) || items[0] || {};
-  const serviceName = sanitizeOpsText(primaryItem.supplierName || primaryItem.title || order.primaryServiceName || 'Dịch vụ Times Travel', 120);
-  const checkIn = String(primaryItem.checkIn || order.checkIn || '').slice(0, 10);
-  const checkOut = String(primaryItem.checkOut || order.checkOut || '').slice(0, 10);
+  const serviceName = sanitizeOpsText(primaryItem.supplierName || primaryItem.title || safeOrder.primaryServiceName || 'Dịch vụ Times Travel', 120);
+  const checkIn = String(primaryItem.checkIn || safeOrder.checkIn || '').slice(0, 10);
+  const checkOut = String(primaryItem.checkOut || safeOrder.checkOut || '').slice(0, 10);
   const fmtDate = (iso) => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
     return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
@@ -520,8 +539,8 @@ function buildCustomerEmailTemplate({ order = {}, items = [], includeQr = false,
     `- Dịch vụ / Khách sạn: ${serviceName}`
   ];
   if (datePart) lines.push(`- Thời gian sử dụng: ${datePart}`);
-  if (hasValidSellPrice(order)) {
-    lines.push(`- Tổng tiền thanh toán: ${formatVndOps(order.totalReceivable)}`);
+  if (hasValidSellPrice(safeOrder)) {
+    lines.push(`- Tổng tiền thanh toán: ${formatVndOps(safeOrder.totalReceivable)}`);
     lines.push(`- Số tiền còn phải thu: ${formatVndOps(remainingReceivable)}`);
   }
   if (includeQr && qrAmount > 0) {
@@ -535,7 +554,10 @@ function buildCustomerEmailTemplate({ order = {}, items = [], includeQr = false,
     );
   }
   lines.push('', 'Quý khách vui lòng kiểm tra lại thông tin và phản hồi nếu cần điều chỉnh.', 'Trân trọng cảm ơn!');
-  return { subject, bodyText: lines.join('\n') };
+  return {
+    subject: stripAccountingNoteFromEmailText(subject, order?.accountingNote),
+    bodyText: stripAccountingNoteFromEmailText(lines.join('\n'), order?.accountingNote)
+  };
 }
 
 const URGENT_PREFIX_RE = /^(?:\[GẤP\]\s*)+/u;
@@ -900,17 +922,17 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
     : (Array.isArray(targetItem.supplierVouchers) ? targetItem.supplierVouchers : []);
   const previewVoucherEmailLine = buildSupplierVoucherEmailLine(previewSupplierVouchers);
   const builtBase = buildBookingEmailPayload({
-    order,
-    item: {
+    order: stripAccountingNote(order),
+    item: stripAccountingNote({
       ...targetItem,
       roomLines: previewRoomLines,
       childAgesText: previewChildAgesText,
       supplierVouchers: previewSupplierVouchers,
       bookingEmailOverride: finalTo,
       verifiedSupplierEmail: verifiedRec.verified ? verifiedRec.to : ''
-    },
+    }),
     urgent: body.urgent === true,
-    customNote: body.customNote || '',
+    customNote: stripAccountingNoteFromEmailText(body.customNote || '', order?.accountingNote),
     ccList: mergedSupplierCc
   });
   const emailPurpose = resolveSupplierEmailPurpose(body, order);
@@ -922,10 +944,11 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
   });
   const builtRaw = {
     ...builtBase,
-    bodyText: ensureSupplierVoucherLineInBody(builtWithChildren, {
+    subject: stripAccountingNoteFromEmailText(builtBase.subject, order?.accountingNote),
+    bodyText: stripAccountingNoteFromEmailText(ensureSupplierVoucherLineInBody(builtWithChildren, {
       ...targetItem,
       supplierVouchers: previewSupplierVouchers
-    })
+    }), order?.accountingNote)
   };
   const built = adaptBookingEmailForRoomInquiry(builtRaw, order, emailPurpose);
   const missingConfirmFields = validateBookingFieldsForConfirm(order, targetItem);
@@ -1656,10 +1679,10 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
   }
 
   const fallbackBase = buildBookingEmailPayload({
-    order,
-    item: targetItem,
+    order: stripAccountingNote(order),
+    item: stripAccountingNote(targetItem),
     urgent: body.urgent === true,
-    customNote: body.customNote || '',
+    customNote: stripAccountingNoteFromEmailText(body.customNote || '', order?.accountingNote),
     ccList: body.cc || []
   });
   const fallbackRaw = { ...fallbackBase, bodyText: applyChildrenEmailLineToBody(fallbackBase.bodyText, targetItem) };
@@ -1672,8 +1695,14 @@ async function handleSendItemEmail({ env, saToken, actor, config, body, fetcher,
   const toEmail = toList[0];
   // v6.8.41 (T22-M04): ALWAYS enforce all 3 mandatory internal CCs (founder@, agm., dieuhanh.) on supplier emails!
   const forcedCc = enforceMandatoryCc(body.cc !== undefined ? body.cc : []);
-  const subject = sanitizeOpsText(normalizeUrgentSubject(body.subject || fallbackBuilt.subject, typeof body.urgent === 'boolean' ? body.urgent : undefined), 500);
-  const bodyText = ensureSupplierVoucherLineInBody(String(body.bodyText ?? fallbackBuilt.bodyText), targetItem);
+  const subject = stripAccountingNoteFromEmailText(
+    sanitizeOpsText(normalizeUrgentSubject(body.subject || fallbackBuilt.subject, typeof body.urgent === 'boolean' ? body.urgent : undefined), 500),
+    order?.accountingNote
+  );
+  const bodyText = stripAccountingNoteFromEmailText(
+    ensureSupplierVoucherLineInBody(String(body.bodyText ?? fallbackBuilt.bodyText), targetItem),
+    order?.accountingNote
+  );
   const dataEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
   const sendMode = config.gmailSendMode;
   const nowIso = new Date().toISOString();
@@ -3841,7 +3870,10 @@ async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, f
   ]);
 
   const built = buildCustomerEmailTemplate({ order, items, includeQr, qrAmount, remainingReceivable });
-  const safeCustomerBody = stripSupplierVoucherLinesFromCustomerText(built.bodyText);
+  const safeCustomerBody = stripAccountingNoteFromEmailText(
+    stripSupplierVoucherLinesFromCustomerText(built.bodyText),
+    order?.accountingNote
+  );
   const toEmail = normalizeValidEmail(body.to || order.customerEmail || order.ctvEmail || '');
   const ccList = ensureFounderInCc(body.cc || []);
 
@@ -3944,8 +3976,11 @@ async function handleSendCustomerEmail({ env, saToken, actor, config, body, fetc
     qrAmount,
     remainingReceivable
   });
-  const subject = sanitizeOpsText(body.subject || builtTpl.subject, 500);
-  const bodyText = stripSupplierVoucherLinesFromCustomerText(String(body.bodyText ?? builtTpl.bodyText));
+  const subject = stripAccountingNoteFromEmailText(sanitizeOpsText(body.subject || builtTpl.subject, 500), order?.accountingNote);
+  const bodyText = stripAccountingNoteFromEmailText(
+    stripSupplierVoucherLinesFromCustomerText(String(body.bodyText ?? builtTpl.bodyText)),
+    order?.accountingNote
+  );
 
   const extraInlineImages = [];
   let htmlBody = bytesToSimpleHtml(bodyText);

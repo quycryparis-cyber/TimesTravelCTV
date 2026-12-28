@@ -226,11 +226,28 @@ function formatAgKkShortDayMonth(isoDate = '') {
 
 const SUPPLIER_VOUCHER_HOLD_WARN_MS_UI = 4 * 60 * 60 * 1000;
 
+function isCheckboxRbacSourceUi(src) {
+  const s = String(src || '').trim().toLowerCase();
+  return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx';
+}
+
 export function canAccessSupplierFundFinance(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   if (persona === 'sales' || persona === 'ctv') return false;
   if (persona === 'accountant' || persona === 'founder') return true;
+  if (!persona && isCheckboxRbacSourceUi(actor.rbacSource)) {
+    return Boolean(
+      actor.isSuperAdmin === true
+      || actor.canManageSupplierFundDeposit === true
+      || actor.canManageSupplierVouchers === true
+      || actor.canManageCommitCatalog === true
+      || actor.canManagePaymentUnc === true
+      || actor.canApproveDisbursement === true
+      || actor.canCreatePaymentVoucher === true
+      || actor.canSeeActualPaid === true
+    );
+  }
   const role = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
   if (role === 'sales' || role === 'ctv') return false;
   if (
@@ -382,24 +399,37 @@ export const SUPPLIER_CREDIT_TYPE_LABELS = Object.freeze(
 
 export function resolveClientAccountingSubrole(actor = {}) {
   if (!actor || typeof actor !== 'object') return '';
-  const explicit = String(actor.accountingSubrole || '').trim().toLowerCase();
-  if (explicit === 'accountant_general' || explicit === 'accountant_tax' || explicit === 'accountant_payment') {
-    return explicit;
-  }
   const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   if (persona === 'accountant_tax') return 'accountant_tax';
   if (persona === 'accountant_payment') return 'accountant_payment';
   if (persona === 'accountant') return 'accountant_general';
   if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return '';
 
+  // 76-col checkbox RBAC drives accounting subrole strictly from capability flags (0 staffId NV007 hardcode)
+  if (!persona && isCheckboxRbacSourceUi(actor.rbacSource)) {
+    const isGen = Boolean(
+      actor.canCreateReceiptVoucher === true
+      || actor.canCreatePaymentVoucher === true
+      || actor.canCollectReconcile === true
+      || actor.canManageSupplierFundDeposit === true
+    );
+    if (isGen) return 'accountant_general';
+    if (actor.canManageVatInvoice === true && actor.canCreateEditOrder !== true) return 'accountant_tax';
+    if (actor.canManagePaymentUnc === true) return 'accountant_payment';
+    return '';
+  }
+
+  const explicit = String(actor.accountingSubrole || '').trim().toLowerCase();
+  if (explicit === 'accountant_general' || explicit === 'accountant_tax' || explicit === 'accountant_payment') {
+    return explicit;
+  }
+
   const role = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
-  const staffId = String(actor.staffId || '').trim().toUpperCase();
   const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
   if (
     actor.isTaxAccountant === true
     || role === 'accountant_tax'
     || role === 'ops_vat_only'
-    || staffId === 'NV006'
     || perms.ops_vat_only === true
     || perms.col_BK === true
   ) {
@@ -407,9 +437,9 @@ export function resolveClientAccountingSubrole(actor = {}) {
   }
   if (
     actor.isPaymentAccountant === true
+    || actor.canManagePaymentUnc === true
     || role === 'accountant_payment'
     || role === 'ops_payment_only'
-    || staffId === 'NV007'
     || perms.ops_payment_only === true
     || perms.col_BL === true
   ) {
@@ -422,7 +452,6 @@ export function resolveClientAccountingSubrole(actor = {}) {
     || role === 'accountant_general'
     || role === 'ops_accountant'
     || role === 'accountant'
-    || staffId === 'NV005'
     || perms.ops_finance === true
   ) {
     return 'accountant_general';
@@ -433,10 +462,19 @@ export function resolveClientAccountingSubrole(actor = {}) {
 export function canAccessSupplierCreditUi(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
   if (actor.isCtv === true) return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (!persona && isCheckboxRbacSourceUi(actor.rbacSource)) {
+    return Boolean(
+      actor.isSuperAdmin === true
+      || actor.canManageSupplierCreditOffset === true
+      || actor.canManagePaymentUnc === true
+      || actor.canManageSupplierFundDeposit === true
+      || actor.canApproveDisbursement === true
+    );
+  }
   const subrole = resolveClientAccountingSubrole(actor);
   if (subrole === 'accountant_tax') return false;
   if (subrole === 'accountant_general' || subrole === 'accountant_payment') return true;
-  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   if (persona === 'sales' || persona === 'ctv' || persona === 'accountant_tax') return false;
   if (persona === 'founder' || persona === 'accountant' || persona === 'accountant_payment') return true;
   const role = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
@@ -458,6 +496,13 @@ export function canProposeSupplierCreditOffsetUi(actor = {}) {
     || Boolean(actor.pilotPersonaActive)
   );
   if (isRo) return false;
+  if (isCheckboxRbacSourceUi(actor.rbacSource)) {
+    return Boolean(
+      actor.isSuperAdmin === true
+      || actor.canManageSupplierCreditOffset === true
+      || actor.canManagePaymentUnc === true
+    );
+  }
   const subrole = resolveClientAccountingSubrole(actor);
   if (subrole === 'accountant_tax') return false;
   if (actor.isSuperAdmin === true) return true;
@@ -472,6 +517,13 @@ export function canApproveSupplierCreditOffsetUi(actor = {}) {
     || Boolean(actor.pilotPersonaActive)
   );
   if (isRo) return false;
+  if (isCheckboxRbacSourceUi(actor.rbacSource)) {
+    return Boolean(
+      actor.isSuperAdmin === true
+      || actor.canApproveDisbursement === true
+      || actor.canCreatePaymentVoucher === true
+    );
+  }
   const subrole = resolveClientAccountingSubrole(actor);
   if (subrole === 'accountant_tax' || subrole === 'accountant_payment') return false;
   if (actor.isSuperAdmin === true) return true;
@@ -2117,6 +2169,9 @@ export function canAccessSupplierNetV4Ui(actor = {}) {
   ) {
     return true;
   }
+  if (!actor.pilotPersonaActive && isCheckboxRbacSourceUi(actor.rbacSource)) {
+    return actor.canEditPriceMapping === true;
+  }
   if (
     actor.isTaxAccountant === true
     || actor.isPaymentAccountant === true
@@ -2651,6 +2706,13 @@ export function canManageSuppliers(actor = {}) {
   if (persona === 'sales' || persona === 'ctv' || persona === 'accountant' || persona === 'accountant_tax' || persona === 'accountant_payment') {
     return false;
   }
+  if (!persona && isCheckboxRbacSourceUi(actor.rbacSource)) {
+    return Boolean(
+      actor.isSuperAdmin === true
+      || actor.canCreateEditSupplier === true
+      || actor.canManageSuppliers === true
+    );
+  }
   const role = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
   if (
     (role === 'sales' || role === 'ctv')
@@ -2788,26 +2850,41 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     )
   );
   const accountingSubrole = resolveClientAccountingSubrole(actor);
+  const isCheckbox76 = isCheckboxRbacSourceUi(actor.rbacSource) && !actor.pilotPersonaActive;
   const isPaymentAccountant = accountingSubrole === 'accountant_payment';
   const canViewFundFinance = canAccessSupplierFundFinance(actor);
-  const canMutateFundFinance = canViewFundFinance && !isPersonaReadOnly && !isPaymentAccountant;
-  const canCreateCommitContract = !isPersonaReadOnly && !isPaymentAccountant && (
-    canMutateFundFinance || canCreateSupplier
+  const canMutateFundFinance = !isPersonaReadOnly && (
+    isCheckbox76
+      ? Boolean(actor.isSuperAdmin === true || actor.canManageSupplierFundDeposit === true || actor.canApproveDisbursement === true)
+      : (canViewFundFinance && !isPaymentAccountant)
   );
-  const canImportVoucherWarehouse = !isPersonaReadOnly && !isPaymentAccountant && (
-    actor.isSuperAdmin === true
-    || actor.isFounder === true
-    || accountingSubrole === 'accountant_general'
-    || actor?.permissions?.col_BM === true
-    || canMutateFundFinance
+  const canCreateCommitContract = !isPersonaReadOnly && (
+    isCheckbox76
+      ? Boolean(actor.isSuperAdmin === true || actor.canManageCommitCatalog === true || actor.canManageSupplierFundDeposit === true || canCreateSupplier)
+      : (!isPaymentAccountant && (canMutateFundFinance || canCreateSupplier))
+  );
+  const canImportVoucherWarehouse = !isPersonaReadOnly && (
+    isCheckbox76
+      ? Boolean(actor.isSuperAdmin === true || actor.canManageSupplierVouchers === true || actor.canManageSupplierFundDeposit === true)
+      : (!isPaymentAccountant && (
+        actor.isSuperAdmin === true
+        || actor.isFounder === true
+        || accountingSubrole === 'accountant_general'
+        || actor?.permissions?.col_BM === true
+        || canMutateFundFinance
+      ))
   );
   const canReviewVoucherRefund = canReviewCancelledSupplierVoucher(actor) && !isPersonaReadOnly;
   const canViewSupplierCredits = canAccessSupplierCreditUi(actor);
   const canCreateSupplierCredits = !isPersonaReadOnly && (
-    actor.isSuperAdmin === true
-    || actor.isFounder === true
-    || accountingSubrole === 'accountant_general'
-    || actor?.permissions?.col_BN === true
+    isCheckbox76
+      ? Boolean(actor.isSuperAdmin === true || actor.canManageSupplierCreditOffset === true || actor.canApproveDisbursement === true)
+      : (
+        actor.isSuperAdmin === true
+        || actor.isFounder === true
+        || accountingSubrole === 'accountant_general'
+        || actor?.permissions?.col_BN === true
+      )
   );
   const canProposeSupplierCredits = canProposeSupplierCreditOffsetUi(actor);
   const canApproveSupplierCredits = canApproveSupplierCreditOffsetUi(actor);

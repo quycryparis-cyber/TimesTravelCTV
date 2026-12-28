@@ -612,7 +612,7 @@ test('TC03: All 8 T26-M01 Cases (1 Root ID / Multi-Sales / Multi-Phone / Zero-Le
     totalReceivable: 10000000,
     actualReceived: 6000000,
     bookingDate: '2027-03-10',
-    items: [{ serviceType: 'hotel', hotelName: 'Resort A', checkIn: '2027-03-20', checkOut: '2027-03-22', nights: 2, rooms: 1, sellingAmount: 10000000, netAmount: 8000000 }]
+    items: [{ serviceType: 'hotel', hotelName: 'Resort A', itemStatus: 'confirmed', checkIn: '2027-03-20', checkOut: '2027-03-22', nights: 2, rooms: 1, sellingAmount: 10000000, netAmount: 8000000 }]
   }, tNow);
   assert.equal(ordARes.status, 201);
   const ordACode = (await ordARes.json()).orderCode;
@@ -627,7 +627,7 @@ test('TC03: All 8 T26-M01 Cases (1 Root ID / Multi-Sales / Multi-Phone / Zero-Le
     totalReceivable: 5000000,
     actualReceived: 5000000,
     bookingDate: '2027-03-12',
-    items: [{ serviceType: 'hotel', hotelName: 'Resort B', checkIn: '2027-03-25', checkOut: '2027-03-26', nights: 1, rooms: 1, sellingAmount: 5000000, netAmount: 4200000 }]
+    items: [{ serviceType: 'hotel', hotelName: 'Resort B', itemStatus: 'confirmed', checkIn: '2027-03-25', checkOut: '2027-03-26', nights: 1, rooms: 1, sellingAmount: 5000000, netAmount: 4200000 }]
   }, tNow);
   assert.equal(ordBRes.status, 201);
   const ordBCode = (await ordBRes.json()).orderCode;

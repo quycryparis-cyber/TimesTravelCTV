@@ -49,8 +49,8 @@ const BRAND_LOGO_MAX_BYTES = 250 * 1024;
 const ALLOWED_BRAND_LOGO_RE = /^data:image\/(png|webp|jpeg|jpg|svg\+xml);(base64|utf8|charset=utf-8),([\s\S]+)$/i;
 const SVG_UNSAFE_RE = /<script\b|<iframe\b|<object\b|<embed\b|<foreignObject\b|\bon[a-z]+\s*=|javascript\s*:/i;
 
-const FORBIDDEN_SENSITIVE_KEY_RE = /(?:ctv|unitnet|totalnet|profit|markup|actualpaid|commission|roomcost|basecost|internalnote|purchase|wholesale|payable)|(?:^|_|(?=[A-Z]))(?:net|cost)(?:$|_|(?=[A-Z0-9]))/i;
-const FORBIDDEN_SENSITIVE_TEXT_RE = /(?<![\p{L}\p{N}_])(?:giá\s*ctv|giá\s*vốn|giá\s*gốc|giá\s*net|tiền\s*lãi|cộng\s*lãi|hoa\s*hồng|thực\s*chi|nội\s*bộ|chiết\s*khấu\s*ctv|commitment|commit\s*20\d\d|quỹ\s*ôm|quy\s*om|ctkm|markup|actual\s*paid|actualpaid|commission|profit|unit\s*net|unitnet|total\s*net|totalnet)(?![\p{L}\p{N}_])/iu;
+const FORBIDDEN_SENSITIVE_KEY_RE = /(?:ctv|unitnet|totalnet|profit|markup|actualpaid|commission|roomcost|basecost|internalnote|accountingnote|hasaccountingnote|accounting_note|has_accounting_note|purchase|wholesale|payable)|(?:^|_|(?=[A-Z]))(?:net|cost)(?:$|_|(?=[A-Z0-9]))/i;
+const FORBIDDEN_SENSITIVE_TEXT_RE = /(?<![\p{L}\p{N}_])(?:giá\s*ctv|giá\s*vốn|giá\s*gốc|giá\s*net|tiền\s*lãi|cộng\s*lãi|hoa\s*hồng|thực\s*chi|nội\s*bộ|ghi\s*chú\s*(?:cho\s*)?kế\s*toán|accounting\s*note|accountingnote|chiết\s*khấu\s*ctv|commitment|commit\s*20\d\d|quỹ\s*ôm|quy\s*om|ctkm|markup|actual\s*paid|actualpaid|commission|profit|unit\s*net|unitnet|total\s*net|totalnet)(?![\p{L}\p{N}_])/iu;
 const QUOTE_ADVISORY_LINE_RE = /^\s*(?:tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ|liên\s*hệ\s*tư\s*vấn|hotline\s*(?:\/|&)?\s*zalo|zalo\s*\/\s*hotline|điện\s*thoại\s*liên\s*hệ|sđt\s*liên\s*hệ)\s*[:：\-]/iu;
 const QUOTE_PHONE_INLINE_RE = /(?:\+?\s*84[\s.\-()]*(?:\(0\)[\s.\-]*)?[1-9](?:[\s.\-]*\d){7,9}|(?<![\d.,:/-])0[1-9](?:[\s.\-]*\d){8,9}(?![\dđ₫%])|(?<![\d.,:/-])1[89]00[\s.\-]*\d{4,6}(?![\dđ₫%]))/giu;
 const QUOTE_CONTACT_PREFIX_RE = /(?:hotline|zalo|sđt|đt|tel|phone|liên\s*hệ|tư\s*vấn\s*(?:và|&)\s*đặt\s*dịch\s*vụ)\s*[:：\-]?\s*$/iu;

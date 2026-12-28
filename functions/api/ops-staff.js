@@ -43,6 +43,9 @@ import {
   PHAN_QUYEN_75_GROUP_COLS,
   PHAN_QUYEN_75_RANGE,
   PHAN_QUYEN_75_SPECIAL_FLAGS,
+  PHAN_QUYEN_76_COLUMNS,
+  PHAN_QUYEN_76_COL_COUNT,
+  PHAN_QUYEN_76_RANGE,
   PHAN_QUYEN_ALL_DETAIL_FLAGS,
   PHAN_QUYEN_COL_COUNT,
   PHAN_QUYEN_DETAIL_FLAGS,
@@ -66,6 +69,7 @@ import {
   formatPublicStaffTitle,
   formatStaffInternalId,
   isCanonicalStaffId,
+  isCheckboxRbacSource,
   isTimesCompanyDomainEmail,
   normalizeCanonicalStaffId,
   normalizePhanQuyenDataScope,
@@ -440,9 +444,11 @@ export const STAFF_SYNC_CHUNK_SIZE = 160;
 export const PHAN_QUYEN_RANGE_A_BL = 'A:BL';
 export const PHAN_QUYEN_RANGE_A_BN = PHAN_QUYEN_RANGE;
 export const PHAN_QUYEN_RANGE_A_BW = PHAN_QUYEN_75_RANGE;
+export const PHAN_QUYEN_RANGE_A_BX = PHAN_QUYEN_76_RANGE;
 export const PHAN_QUYEN_MAX_COLS = 64;
 export const PHAN_QUYEN_66_MAX_COLS = PHAN_QUYEN_COL_COUNT;
 export const PHAN_QUYEN_75_MAX_COLS = PHAN_QUYEN_75_COL_COUNT;
+export const PHAN_QUYEN_76_MAX_COLS = PHAN_QUYEN_76_COL_COUNT;
 export const RBAC_LIVE_SYNC_LOCK_CODE = 'RBAC_LIVE_SYNC_LOCKED_PENDING_APPROVAL';
 export const STAFF_HQ_DEFAULT_IDS = Object.freeze(['NV001', 'NV002', 'NV005', 'NV006', 'NV007', 'NV009']);
 export const FAST_MAP_CORE_STAFF_IDS = Object.freeze(['NV001', 'NV002', 'NV005', 'NV006', 'NV007']);
@@ -1384,10 +1390,12 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
 
   return {
     schemaVersion: 'phan_quyen_75col_a_bw',
+    range: PHAN_QUYEN_76_RANGE,
+    expectedColCount: PHAN_QUYEN_76_COL_COUNT,
     headerRowNumber: headerIdx + 1,
     headerRowIndex: headerIdx,
     headerMap,
-    columns: PHAN_QUYEN_75_COLUMNS,
+    columns: PHAN_QUYEN_76_COLUMNS,
     rows,
     rescuedRows,
     semanticStoppedAtRow,
@@ -4344,13 +4352,14 @@ export async function onRequestPost(context) {
       || preAction === 'sync_public_directory_from_sheets'
       || preAction === 'sync_directory_from_sheets'
       || preAction === 'sync_phan_quyen_75'
+      || preAction === 'sync_phan_quyen_76'
     )
     && bridgeSecretHdr && expectedBridgeSecret && timingSafeEqualStr(bridgeSecretHdr, expectedBridgeSecret)
   ) {
     try {
       const saToken = await getSaToken(env, fetcher);
       const bridgeActor = { email: 'gas-staff-bridge@timestravel.vn', name: 'GAS Staff VP Bridge', staffRole: 'bridge_sync', isSuperAdmin: true, isBridgeSync: true };
-      if (preAction === 'sync_phan_quyen_75') {
+      if (preAction === 'sync_phan_quyen_75' || preAction === 'sync_phan_quyen_76') {
         const config = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'live' }));
         const targetEnv = body?.targetEnv === 'pilot' ? 'pilot' : (config?.activeDataEnv === 'live' ? 'live' : 'live');
         return await handleSyncPhanQuyen75(env, saToken, bridgeActor, config, body, targetEnv, fetcher, corsHeaders);
@@ -4421,7 +4430,7 @@ export async function onRequestPost(context) {
     if (action === 'apply_phan_quyen_live') {
       return await handleApplyPhanQuyenLive(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
-    if (action === 'sync_phan_quyen_75') {
+    if (action === 'sync_phan_quyen_75' || action === 'sync_phan_quyen_76') {
       const resolvedEnv = config?.activeDataEnv === 'live' ? 'live' : 'pilot';
       return await handleSyncPhanQuyen75(env, auth.saToken, auth.actor, config, body, resolvedEnv, fetcher, corsHeaders);
     }
@@ -4803,6 +4812,14 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
     ops_vat_only: Boolean(eff.canManageVatInvoice && !eff.canCreatePaymentVoucher && !eff.canCreateEditOrder),
     ops_payment_only: Boolean(eff.canManagePaymentUnc && !eff.canCreatePaymentVoucher && !eff.canCreateEditOrder),
     canViewPersonalReports: Boolean(eff.canViewPersonalReports),
+    canUsePersonalCrm: Boolean(eff.canUsePersonalCrm),
+    canReadCompanyCrm: Boolean(eff.canReadCompanyCrm),
+    canManageMasterCrm: Boolean(eff.canManageMasterCrm),
+    canRequestVatInvoice: Boolean(eff.canRequestVatInvoice),
+    col_BO: Boolean(eff.canUsePersonalCrm),
+    col_BP: Boolean(eff.canReadCompanyCrm),
+    col_BW: Boolean(eff.canManageMasterCrm),
+    col_BX: Boolean(eff.canRequestVatInvoice),
     canManageConnectionSecrets: false,
     canSyncLiveRbac: false
   };
@@ -5155,7 +5172,8 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
     ok: true,
     dataEnv: isLiveTarget ? 'live' : 'pilot',
     schemaVersion: 'phan_quyen_75col_a_bw',
-    columnCount: parsed.headerMap.columnCount,
+    range: PHAN_QUYEN_76_RANGE,
+    columnCount: Math.max(PHAN_QUYEN_76_COL_COUNT, parsed.headerMap.columnCount || 0),
     totalParsedRows: parsed.rows.length,
     rescuedRowsCount: parsed.rescuedRows.length,
     semanticStoppedAtRow: parsed.semanticStoppedAtRow,
@@ -5378,6 +5396,7 @@ async function handleGetFounderRbacMatrix(env, saToken, actor, config, body, fet
       dataScope: normalizePhanQuyenDataScope(p.dataScope || adm?.dataScope || p.orderScope || 'own'),
       sheetOrder,
       rbacSource: String(adm?.rbacSource || p.rbacSource || ''),
+      isCheckboxRbac: isCheckboxRbacSource(adm?.rbacSource || p.rbacSource || ''),
       syncedFromSheetAt: String(p.syncedFromSheetAt || adm?.syncedFromSheetAt || p.updatedAt || ''),
       groups,
       detailFlags,

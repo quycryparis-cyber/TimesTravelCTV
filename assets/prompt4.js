@@ -832,11 +832,57 @@ function destroyContactSortables(){
  for(const inst of contactSortableInstances){try{inst?.destroy?.();}catch{}}
  contactSortableInstances=[];
 }
+function decorateCtvHeaderBtn(btn, kind, labelText){
+ if(!btn)return;
+ if(btn.getAttribute('data-ctv-hdr-decorated')==='1')return;
+ btn.setAttribute('data-ctv-hdr-decorated','1');
+ const ns='http://www.w3.org/2000/svg';
+ const svg=document.createElementNS(ns,'svg');
+ svg.setAttribute('viewBox','0 0 24 24');
+ svg.setAttribute('width','15');
+ svg.setAttribute('height','15');
+ svg.setAttribute('fill','none');
+ svg.setAttribute('stroke','currentColor');
+ svg.setAttribute('stroke-width','1.9');
+ svg.setAttribute('stroke-linecap','round');
+ svg.setAttribute('stroke-linejoin','round');
+ svg.setAttribute('aria-hidden','true');
+ if(kind==='workspace'){
+  const r=document.createElementNS(ns,'rect');r.setAttribute('x','3');r.setAttribute('y','7');r.setAttribute('width','18');r.setAttribute('height','13');r.setAttribute('rx','2');
+  const p=document.createElementNS(ns,'path');p.setAttribute('d','M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2');
+  svg.append(r,p);
+ }else{
+  const p1=document.createElementNS(ns,'path');p1.setAttribute('d','M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z');
+  const p2=document.createElementNS(ns,'polyline');p2.setAttribute('points','14 2 14 8 20 8');
+  const p3=document.createElementNS(ns,'line');p3.setAttribute('x1','8');p3.setAttribute('y1','13');p3.setAttribute('x2','16');p3.setAttribute('y2','13');
+  const p4=document.createElementNS(ns,'line');p4.setAttribute('x1','8');p4.setAttribute('y1','17');p4.setAttribute('x2','13');p4.setAttribute('y2','17');
+  svg.append(p1,p2,p3,p4);
+ }
+ btn.replaceChildren(svg,node('span',labelText));
+}
+function syncCtvHeaderActive(activeKey=''){
+ const wsBtn=$('tt-hdr-workspace-btn');
+ const ordBtn=$('tt-hdr-orders-btn');
+ if(wsBtn){
+  const wsOn=activeKey==='workspace';
+  wsBtn.classList.toggle('is-active',wsOn);
+  wsBtn.setAttribute('aria-pressed',wsOn?'true':'false');
+ }
+ if(ordBtn){
+  const ordOn=activeKey==='orders';
+  ordBtn.classList.toggle('is-active',ordOn);
+  ordBtn.setAttribute('aria-pressed',ordOn?'true':'false');
+ }
+}
 function renderCtvHeaderBar(){
  const bar=$('tt-ctv-header-bar');
+ const wsBtn=$('tt-hdr-workspace-btn');
+ const ordBtn=$('tt-hdr-orders-btn');
  const drawerOrdersBtn=$('tt-drawer-orders-btn');
  const drawerPtsBtn=$('tt-drawer-points-btn');
  if(!bar&&!drawerOrdersBtn&&!drawerPtsBtn)return;
+ decorateCtvHeaderBtn(wsBtn,'workspace','Góc làm việc');
+ decorateCtvHeaderBtn(ordBtn,'orders','Đơn hàng');
  const showBar=Boolean(fbUserState.logged&&canUnlockCtvVault(fbUserState));
  if(bar)bar.hidden=!showBar;
  if(drawerOrdersBtn)drawerOrdersBtn.hidden=!showBar;
@@ -846,8 +892,9 @@ function renderCtvHeaderBar(){
  const usable=Math.max(0,Number(sum.usablePoints??0));
  const tierPoints=Math.max(0,Number(sum.tierPoints??usable));
  const tierLabel=String(sum.tierLabel||resolveCtvTier(tierPoints,DEFAULT_LOYALTY_CONFIG).label||'Hạng Bạc');
+ const shortTier=tierLabel.replace(/^Hạng\s+/i,'');
  const ptsBtn=$('tt-hdr-points-btn');
- if(ptsBtn)ptsBtn.textContent=`${usable} điểm · ${tierLabel}`;
+ if(ptsBtn)ptsBtn.textContent=`${usable} điểm · ${shortTier}`;
  if(drawerPtsBtn)drawerPtsBtn.textContent=`Điểm & hạng (${usable} điểm · ${tierLabel})`;
  const opsAllowed=isEffectiveAdminSession()&&canOpenOpsWorkspace();
  const effectiveOpsAllowed=opsAllowed&&!isCtvOrPilotCtvNotiMode();
@@ -1317,6 +1364,7 @@ async function runKlvEntryFlow(userState){
   });
  }
 }
+if($('tt-hdr-workspace-btn'))$('tt-hdr-workspace-btn').onclick=()=>openCtvHub('quotes');
 if($('tt-hdr-orders-btn'))$('tt-hdr-orders-btn').onclick=()=>openCtvHub('orders');
 if($('tt-hdr-points-btn'))$('tt-hdr-points-btn').onclick=()=>openCtvHub('rewards');
 if($('tt-drawer-orders-btn'))$('tt-drawer-orders-btn').onclick=()=>{closeSideDrawer();openCtvHub('orders');};
@@ -1974,6 +2022,7 @@ function show(name) {
  if(document.body)document.body.classList.remove('tt-has-bottom-bar');
  if(ctv)ctv.hidden=true;
  if($('tt-ctv-hub-open'))$('tt-ctv-hub-open').classList.remove('active');
+ syncCtvHeaderActive('');
  if(hub)hub.hidden=name!=='hub';
  $('p4-filters').hidden=!['catalog','voucher'].includes(name);
  $('p4-special').hidden=name!=='voucher';
@@ -2145,7 +2194,7 @@ function showFavoriteToast(hotel,liked){
  document.body.append(box);
  favToastTimer=setTimeout(()=>{try{box.remove();}catch(_){}},liked?7500:3500);
 }
-async function openCtvHub(initialTab='favorites'){
+async function openCtvHub(initialTab='orders'){
  const sec=$('tt-ctv-hub'), body=$('tt-ctv-hub-body');
  if(!sec||!body)return;
  closeAdminFloatingModals();
@@ -2153,6 +2202,7 @@ async function openCtvHub(initialTab='favorites'){
  for(const a of $('p4nav').querySelectorAll('a'))a.classList.remove('active');
  syncHubNavPills(null);
  if($('tt-ctv-hub-open'))$('tt-ctv-hub-open').classList.add('active');
+ syncCtvHeaderActive(initialTab==='orders'||initialTab==='requests'?'orders':'workspace');
  sec.hidden=false;
  syncStickyBackbar({visible:true,title:'Góc làm việc của CTV'});
  let remoteRequests=[], bookings=[], loyaltyDetail=null;
@@ -2189,12 +2239,31 @@ async function openCtvHub(initialTab='favorites'){
     const myUid=String(fbUserState.uid||'').trim();
     const mappedPilotReqs=(Array.isArray(pilotReqs)?pilotReqs:[]).map(pr=>({
      id:pr.requestId||pr.id||pr.orderId||'',
-     idempotencyKey:pr.requestId||pr.id||pr.orderId||'',
-     requestCode:pr.requestCode||pr.orderCode||pr.requestId||'TEST',
+     requestId:pr.requestId||pr.id||'',
+     idempotencyKey:pr.idempotencyKey||pr.requestId||pr.id||pr.orderId||'',
+     shortCode:pr.shortCode||'',
+     requestCode:pr.shortCode||pr.requestCode||pr.orderCode||pr.requestId||'',
+     legacyRequestId:pr.legacyRequestId||pr.requestId||'',
+     linkedOrderCode:pr.linkedOrderCode||pr.linkedOpsOrderCode||'',
+     linkedOpsOrderCode:pr.linkedOpsOrderCode||pr.linkedOrderCode||'',
+     requestType:pr.requestType||pr.requestKind||'',
      typeLabel:pr.requestKind==='CONFIRM_BOOKING'?'Đặt dịch vụ mẫu (TEST Pilot)':'Yêu cầu mẫu (TEST Pilot)',
-     hotelName:pr.hotelName||'[TEST] Khách sạn mẫu Pilot',
+     hotelName:pr.hotelName||pr.serviceName||'[TEST] Khách sạn mẫu Pilot',
+     subtitle:pr.subtitle||pr.stayDates||'',
+     stayDates:pr.stayDates||'',
+     checkIn:pr.checkIn||'',
+     checkOut:pr.checkOut||'',
+     rooms:pr.rooms||pr.roomsCount||0,
+     nights:pr.nights||0,
+     items:Array.isArray(pr.items)?pr.items:[],
+     estimatedTotal:Number(pr.estimatedTotal||pr.totalReceivable||pr.totalVnd||0)||0,
      content:pr.summary||pr.notes||'[TEST · CTV Pilot] Yêu cầu mẫu trên Pilot.',
-     ownerLabel:pr.assignedSalesName||(pr.assignedSalesEmail||'Hàng chờ Quản lý (Chưa phân Sales)'),
+     summary:pr.summary||pr.notes||'',
+     ownerLabel:pr.assignedSalesName||(pr.assignedSalesEmail||'Chờ phân công'),
+     assignedSalesName:pr.assignedSalesName||'',
+     assignedSalesEmail:pr.assignedSalesEmail||'',
+     ctvEmail:pr.ctvEmail||myEmail,
+     ctvUid:pr.ctvUid||myUid,
      status:pr.status||'Mới nhận',
      replyText:pr.inquiryReplyText||pr.replyText||'',
      createdAt:pr.createdAt||pr.updatedAt||'',
@@ -2203,17 +2272,35 @@ async function openCtvHub(initialTab='favorites'){
     }));
     remoteRequests=[
      ...mappedPilotReqs,
-     ...reqs.filter(r=>String(r.senderEmail||'').toLowerCase()===myEmail)
+     ...reqs.filter(r=>{
+      const rEmail=String(r.senderEmail||r.ctvEmail||'').toLowerCase();
+      const rUid=String(r.senderUid||r.ctvUid||'').trim();
+      return (rEmail&&rEmail===myEmail)||(myUid&&rUid&&rUid===myUid);
+     })
     ];
     const mappedPilotOrders=(Array.isArray(pilotReqs)?pilotReqs:[])
-     .filter(pr=>pr&&(pr.requestId||pr.id))
+     .filter(pr=>pr&&(pr.linkedOpsOrderCode||pr.linkedOrderCode))
      .map(pr=>({
-      orderId:pr.requestId||pr.id,
-      orderCode:pr.linkedOpsOrderCode||pr.requestCode||pr.orderCode||pr.requestId,
-      hotelName:pr.hotelName||'[TEST] Khách sạn mẫu Pilot',
-      status:pr.status||'Mới nhận',
-      assignedSalesName:pr.assignedSalesName||(pr.assignedSalesEmail?'':'Chờ phân công (Quản lý)'),
+      orderId:pr.orderId||pr.requestId||pr.id,
+      requestId:pr.requestId||pr.id||'',
+      sourceRequestId:pr.requestId||pr.id||'',
+      sourceRequestCode:pr.shortCode||pr.requestCode||'',
+      shortCode:pr.shortCode||'',
+      orderCode:pr.linkedOpsOrderCode||pr.linkedOrderCode,
+      linkedOrderCode:pr.linkedOpsOrderCode||pr.linkedOrderCode,
+      hotelName:pr.hotelName||pr.serviceName||'[TEST] Khách sạn mẫu Pilot',
+      stayDates:pr.stayDates||'',
+      checkIn:pr.checkIn||'',
+      checkOut:pr.checkOut||'',
+      rooms:pr.rooms||pr.roomsCount||0,
+      nights:pr.nights||0,
+      items:Array.isArray(pr.items)?pr.items:[],
+      totalReceivable:Number(pr.totalReceivable||pr.estimatedTotal||pr.totalVnd||0)||0,
+      status:pr.status||'Đã tạo đơn',
+      assignedSalesName:pr.assignedSalesName||'',
       assignedSalesEmail:pr.assignedSalesEmail||'',
+      ctvEmail:pr.ctvEmail||myEmail,
+      ctvUid:pr.ctvUid||myUid,
       summary:pr.summary||pr.notes||'',
       createdAt:pr.createdAt||'',
       isPilotTest:true,
@@ -2234,6 +2321,7 @@ async function openCtvHub(initialTab='favorites'){
   loyaltyDetail,
   user:fbUserState,
   initialTab,
+  onTabChange:tab=>syncCtvHeaderActive(tab==='orders'?'orders':'workspace'),
   onOpenHotel:id=>{sec.hidden=true;go('hub',id);},
   onEditQuote:async q=>{
    const h=list.find(x=>x.id===q.hotelId);

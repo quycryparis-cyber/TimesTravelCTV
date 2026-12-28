@@ -24,6 +24,7 @@ import {
 } from '../_lib/edgeAuth.js';
 import {
   OPS_COLLECTIONS,
+  CRM_CUSTOMER_SOURCES_T31,
   CTV_LOCKED_MESSAGE_VI,
   buildLookupIndexDocId,
   buildCtvAccountLockDocId,
@@ -31,10 +32,21 @@ import {
   cleanOpsDocId,
   formatCustomerDisplayCode,
   formatCtvDisplayCode,
+  formatOrderStatusVi,
+  formatVndOps,
+  getCrmCustomerSourceKey,
   getVnDateParts,
+  normalizeCrmCustomerSource,
   normalizeCustomerTypeV6812,
+  computeCrmOrderContribution,
+  aggregateCrmOrdersMetrics,
+  computeCrm5ColDebtLedgerRow,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
+import {
+  appendCrmCashEvent,
+  recomputeCustomerLinkFromOrders
+} from '../_lib/crmSyncHelper.js';
 import {
   formatCanonicalCdkCode,
   isCanonicalCdkCode,
@@ -48,6 +60,7 @@ import {
   getProjectId,
   getSaToken,
   fsGetDoc,
+  fsPatchDoc,
   fsBatchGetDocs,
   fsDrainCollection,
   fsRunQuery,
@@ -58,7 +71,25 @@ import {
 } from '../_lib/opsFirestore.js';
 
 const BACKFILL_CHUNK_SIZE = 100;
+const BACKFILL_LIVE_MAX_CHUNK = 15;
 const CRM_NO_STORE_HEADER = 'no-store, private, max-age=0';
+
+const CRM_ACTIVATION_OPTIONS_J02 = Object.freeze([
+  Object.freeze({ key: 'all', label: 'Tất cả' }),
+  Object.freeze({ key: 'activated', label: 'Đã kích hoạt' }),
+  Object.freeze({ key: 'not_activated', label: 'Chưa kích hoạt' }),
+  Object.freeze({ key: 'unregistered', label: 'Chưa đăng ký' }),
+  Object.freeze({ key: 'pending_activation', label: 'Chờ kích hoạt' }),
+  Object.freeze({ key: 'locked', label: 'Đã khóa' })
+]);
+
+const CRM_ACTIVATION_LABELS_VI = Object.freeze({
+  ACTIVATED: 'Đã kích hoạt',
+  PENDING_ACTIVATION: 'Chờ kích hoạt',
+  LOCKED: 'Đã khóa',
+  UNREGISTERED: 'Chưa đăng ký',
+  '': ''
+});
 
 const REPORT_PII_KEYS = new Set([
   'phone',
@@ -94,7 +125,13 @@ const REPORT_PII_KEYS = new Set([
   'bankaccount',
   'banknumber',
   'notes',
+  'note',
   'internalnote',
+  'carelogs',
+  'carenote',
+  'carenotes',
+  'cskhnote',
+  'cskh',
   'companyname'
 ]);
 
@@ -320,7 +357,38 @@ function isCustomerVerifiedForPhone(doc = {}, phoneDigits = '') {
   return false;
 }
 
+function normalizeCrmSourceFields(rawPrimary = '', rawFallback = '') {
+  const cleanFirst = String(rawPrimary || '').trim();
+  const cleanSecond = String(rawFallback || '').trim();
+  const pick = (cleanFirst && cleanFirst.toLowerCase() !== 'outside_web' && cleanFirst.toLowerCase() !== 'all')
+    ? cleanFirst
+    : (cleanSecond && cleanSecond.toLowerCase() !== 'outside_web' && cleanSecond.toLowerCase() !== 'all' ? cleanSecond : '');
+  const keyRaw = getCrmCustomerSourceKey(pick, 'personal');
+  const key = keyRaw === 'all' ? 'personal' : keyRaw;
+  return {
+    key,
+    label: normalizeCrmCustomerSource(key)
+  };
+}
+
+function formatCrmProfitDisplayLabel(completeNetProfitVnd, ordersCount, completeNetOrdersCount, pendingNetCount) {
+  const allPendingNet = ordersCount > 0 && completeNetOrdersCount === 0 && pendingNetCount > 0;
+  if (allPendingNet) {
+    return `Chờ NET (${pendingNetCount} đơn)`;
+  }
+  if (pendingNetCount > 0) {
+    return `${formatVndOps(completeNetProfitVnd)} (+ ${pendingNetCount} đơn Chờ NET)`;
+  }
+  return formatVndOps(completeNetProfitVnd);
+}
+
 function resolveActivationStatus(doc = {}) {
+  const custType = normalizeCustomerType(doc.customerType);
+  const hasCtvAccount = Boolean(String(doc.ctvUid || '').trim());
+  // Thẻ 31 M08: Khách lẻ (RETAIL) NEVER carries CTV activation status / 'Chưa đăng ký'
+  if (custType === 'RETAIL' && !hasCtvAccount) {
+    return '';
+  }
   const explicit = String(doc.activationStatus || '').trim().toUpperCase();
   if (['ACTIVATED', 'UNREGISTERED', 'PENDING_ACTIVATION', 'LOCKED'].includes(explicit)) {
     return explicit;
@@ -368,18 +436,26 @@ function sanitizeCustomerProfileForOutput(doc = {}, { scope = 'self', actorEmail
   const phones = filterPhonesForScope(normalizeCustomerPhonesList(doc), scope, actorEmail);
   const officialName = sanitizeOpsText(doc.officialName || doc.defaultGuestRepName || doc.ctvName || doc.name || '', 120);
   const aliasName = link ? sanitizeOpsText(link.aliasName || '', 120) : '';
-  const activationStatus = resolveActivationStatus(doc);
+  const customerType = normalizeCustomerType(doc.customerType);
+  const activationStatus = resolveActivationStatus({ ...doc, customerType });
+  const activationStatusLabel = CRM_ACTIVATION_LABELS_VI[activationStatus] || '';
+  const srcNorm = normalizeCrmSourceFields(link?.sourceChannel || doc.sourceChannel || doc.sourceLabel || '', doc.sourceLabel || '');
   const primaryPhone = scope === 'all'
     ? (phones[0]?.raw || doc.phone || '')
     : (phones[0]?.raw || '');
+  const memberCode = String(doc.memberCode || doc.ctvCode || '').trim().toUpperCase();
 
-  // Strictly omit `gender` and never leak other sales' metadata
+  // Strictly omit `gender`, strip legacy `'outside_web'`, and never leak other sales' metadata
   return {
     customerId: doc.customerId || '',
+    masterId: doc.customerId || '',
     profileCode: resolvedCode,
+    displayCode: resolvedCode,
     customerCode: String(doc.customerCode || resolvedCode || '').trim().toUpperCase(),
+    ctvCode: memberCode,
+    memberCode,
     legacyCustomerCodes: Array.isArray(doc.legacyCustomerCodes) ? doc.legacyCustomerCodes : [],
-    customerType: normalizeCustomerType(doc.customerType),
+    customerType,
     officialName,
     aliasName: aliasName || officialName,
     displayName: scope === 'self' ? (aliasName || officialName) : officialName,
@@ -392,8 +468,10 @@ function sanitizeCustomerProfileForOutput(doc = {}, { scope = 'self', actorEmail
     ctvName: doc.ctvName || '',
     verified: isCustomerVerifiedForPhone(doc),
     activationStatus,
-    sourceLabel: doc.sourceLabel || (link?.sourceChannel || ''),
-    sourceChannel: link?.sourceChannel || doc.sourceLabel || '',
+    activationStatusLabel,
+    sourceLabel: srcNorm.label,
+    sourceChannel: srcNorm.key,
+    sourceChannelLabel: srcNorm.label,
     companyName: doc.companyName || '',
     taxCode: doc.taxCode || '',
     notes: scope === 'all' ? (doc.notes || '') : (doc.createdBy === actorEmail ? (doc.notes || '') : ''),
@@ -766,8 +844,9 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
   const phone = normalizeVnPhone(src?.phone || '');
   const phoneDigits = extractPhoneDigits(phone);
   const birthDate = sanitizeBirthDate(src?.birthDate || src?.dob || '');
-  const sourceLabel = sanitizeOpsText(src?.sourceLabel || src?.sourceChannel || '', 80);
-  const sourceChannel = sanitizeOpsText(src?.sourceChannel || src?.sourceLabel || '', 80);
+  const normSrc = normalizeCrmSourceFields(src?.sourceChannel || src?.sourceLabel || '', '');
+  const sourceLabel = normSrc.label;
+  const sourceChannel = normSrc.key;
 
   const emailRaw = sanitizeOpsText(src?.email || '', 200).toLowerCase();
   if (emailRaw && !emailRaw.includes('@')) {
@@ -913,11 +992,20 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
         salesEmail: targetSalesEmail,
         salesName: targetSalesName,
         aliasName: aliasInput || officialInput,
-        sourceChannel: sourceChannel || sourceLabel,
+        sourceChannel,
+        sourceChannelLabel: sourceLabel,
         ordersCount: 0,
+        validOrdersCount: 0,
         totalRevenueVnd: 0,
+        actualReceivedVnd: 0,
+        customerRefundPaidVnd: 0,
         totalProfitVnd: 0,
+        completeNetProfitVnd: 0,
+        completeNetOrdersCount: 0,
+        pendingNetCount: 0,
+        pendingNetOrdersCount: 0,
         remainingDebtVnd: 0,
+        pendingRefundVnd: 0,
         lastOrderAt: '',
         linkedAt: nowIso,
         updatedAt: nowIso,
@@ -952,8 +1040,10 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
         phones: [{ digits: phoneDigits, raw: phone, verified: true, addedAt: nowIso }],
         birthDate: sanitizeBirthDate(verifiedExistingCustomer.birthDate || birthDate),
         activationStatus: resolveActivationStatus(verifiedExistingCustomer),
-        sourceLabel: sourceLabel || sourceChannel,
-        sourceChannel: newLink.sourceChannel,
+        activationStatusLabel: CRM_ACTIVATION_LABELS_VI[resolveActivationStatus(verifiedExistingCustomer)] || '',
+        sourceLabel,
+        sourceChannel,
+        sourceChannelLabel: sourceLabel,
         dataEnv,
         createdAt: nowIso,
         updatedAt: nowIso
@@ -971,11 +1061,17 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
     // Create a brand-new root customer doc + Sales link (never merge blindly!)
     const customerId = generateCustomerId();
     const profileCode = await allocateCanonicalCdkCodeInTx(tx, env, dataEnv, customerType);
-    const activationStatus = initialVerified ? 'ACTIVATED' : 'UNREGISTERED';
+    const activationStatus = (customerType === 'RETAIL' && !ctvUid)
+      ? ''
+      : (initialVerified ? 'ACTIVATED' : 'UNREGISTERED');
     const doc = {
       customerId,
+      masterId: customerId,
       profileCode,
+      displayCode: profileCode,
       customerCode: profileCode,
+      ctvCode: sanitizeOpsText(src?.ctvCode || src?.memberCode || '', 32).toUpperCase(),
+      memberCode: sanitizeOpsText(src?.memberCode || src?.ctvCode || '', 32).toUpperCase(),
       legacyCustomerCodes,
       dataEnv,
       customerType,
@@ -989,6 +1085,7 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
       ctvName,
       verified: initialVerified,
       activationStatus,
+      sourceChannel,
       sourceLabel,
       companyName: sanitizeOpsText(src?.companyName || '', 160),
       taxCode: sanitizeOpsText(src?.taxCode || '', 32),
@@ -1009,11 +1106,20 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
       salesEmail: targetSalesEmail,
       salesName: targetSalesName,
       aliasName: aliasInput || doc.officialName,
-      sourceChannel: sourceChannel || sourceLabel,
+      sourceChannel,
+      sourceChannelLabel: sourceLabel,
       ordersCount: 0,
+      validOrdersCount: 0,
       totalRevenueVnd: 0,
+      actualReceivedVnd: 0,
+      customerRefundPaidVnd: 0,
       totalProfitVnd: 0,
+      completeNetProfitVnd: 0,
+      completeNetOrdersCount: 0,
+      pendingNetCount: 0,
+      pendingNetOrdersCount: 0,
       remainingDebtVnd: 0,
+      pendingRefundVnd: 0,
       lastOrderAt: '',
       linkedAt: nowIso,
       updatedAt: nowIso,
@@ -1109,8 +1215,11 @@ async function handleCrmList(env, saToken, actor, crmAccess, body, dataEnv, fetc
 
   const typeFilterRaw = String(body?.customerType || 'all').trim().toUpperCase();
   const typeFilter = (typeFilterRaw && typeFilterRaw !== 'ALL') ? normalizeCustomerType(typeFilterRaw) : 'ALL';
-  const sourceFilter = foldVi(body?.sourceFilter || body?.source || 'all');
-  const profitFilter = String(body?.profitFilter || 'all').trim().toLowerCase();
+  const rawSourceFilter = String(body?.sourceFilter || body?.source || 'all').trim();
+  const sourceFilterKey = rawSourceFilter && foldVi(rawSourceFilter) !== 'all' && foldVi(rawSourceFilter) !== 'tat ca'
+    ? getCrmCustomerSourceKey(rawSourceFilter, 'all')
+    : 'all';
+  const profitFilter = String(body?.profitFilter || body?.profitSort || 'all').trim().toLowerCase();
   const activationFilter = String(body?.activationFilter || 'all').trim().toLowerCase();
   const founderSalesFilter = crmAccess.scope === 'all'
     ? String(body?.salesEmail || '').trim().toLowerCase()
@@ -1145,20 +1254,40 @@ async function handleCrmList(env, saToken, actor, crmAccess, body, dataEnv, fetc
         actorEmail: actor.email,
         link
       });
+      const ordersCount = Math.max(0, Number(link.validOrdersCount ?? link.ordersCount) || 0);
+      const pendingNetCount = Math.max(0, Number(link.pendingNetCount ?? link.pendingNetOrdersCount) || 0);
+      const completeNetOrdersCount = link.completeNetOrdersCount !== undefined
+        ? Math.max(0, Number(link.completeNetOrdersCount) || 0)
+        : Math.max(0, ordersCount - pendingNetCount);
+      const completeNetProfitVnd = Math.round(Number(link.completeNetProfitVnd ?? link.totalProfitVnd) || 0);
+      const allPendingNet = ordersCount > 0 && completeNetOrdersCount === 0 && pendingNetCount > 0;
+      const remainingDebtVnd = Math.max(0, Math.round(Number(link.remainingDebtVnd) || 0));
+      const pendingRefundVnd = Math.max(0, Math.round(Number(link.pendingRefundVnd) || 0));
       rows.push({
         ...profile,
-        ordersCount: Math.max(0, Number(link.ordersCount) || 0),
-        totalRevenueVnd: Math.round(Number(link.totalRevenueVnd) || 0),
-        totalProfitVnd: Math.round(Number(link.totalProfitVnd) || 0),
-        remainingDebtVnd: Math.round(Number(link.remainingDebtVnd) || 0),
+        ordersCount,
+        validOrdersCount: ordersCount,
+        totalRevenueVnd: Math.max(0, Math.round(Number(link.totalRevenueVnd) || 0)),
+        actualReceivedVnd: Math.max(0, Math.round(Number(link.actualReceivedVnd) || 0)),
+        customerRefundPaidVnd: Math.max(0, Math.round(Number(link.customerRefundPaidVnd) || 0)),
+        totalProfitVnd: completeNetProfitVnd,
+        completeNetProfitVnd,
+        completeNetOrdersCount,
+        pendingNetCount,
+        pendingNetOrdersCount: pendingNetCount,
+        allPendingNet,
+        displayProfitLabel: formatCrmProfitDisplayLabel(completeNetProfitVnd, ordersCount, completeNetOrdersCount, pendingNetCount),
+        remainingDebtVnd,
+        pendingRefundVnd,
+        netBalanceVnd: remainingDebtVnd - pendingRefundVnd,
         lastOrderAt: link.lastOrderAt || '',
         linkedAt: link.linkedAt || ''
       });
     }
   } else {
     const [custDocs, linkDocs] = await Promise.all([
-      fsDrainCollection(env, saToken, OPS_COLLECTIONS.CUSTOMERS, { pageSize: 300, maxDocs: 3000, maxPages: 12 }, fetcher),
-      fsDrainCollection(env, saToken, OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, { pageSize: 300, maxDocs: 5000, maxPages: 20 }, fetcher)
+      fsDrainCollection(env, saToken, OPS_COLLECTIONS.CUSTOMERS, { pageSize: 300, maxDocs: 3000, maxPages: 10 }, fetcher),
+      fsDrainCollection(env, saToken, OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, { pageSize: 300, maxDocs: 4500, maxPages: 15 }, fetcher)
     ]);
 
     const linksByCust = new Map();
@@ -1183,16 +1312,32 @@ async function handleCrmList(env, saToken, actor, crmAccess, body, dataEnv, fetc
 
       let ordersCount = 0;
       let totalRevenueVnd = 0;
-      let totalProfitVnd = 0;
+      let actualReceivedVnd = 0;
+      let customerRefundPaidVnd = 0;
+      let completeNetProfitVnd = 0;
+      let completeNetOrdersCount = 0;
+      let pendingNetCount = 0;
       let remainingDebtVnd = 0;
+      let pendingRefundVnd = 0;
       let lastOrderAt = '';
       for (const l of links) {
-        ordersCount += Math.max(0, Number(l.ordersCount) || 0);
-        totalRevenueVnd += Math.round(Number(l.totalRevenueVnd) || 0);
-        totalProfitVnd += Math.round(Number(l.totalProfitVnd) || 0);
-        remainingDebtVnd += Math.round(Number(l.remainingDebtVnd) || 0);
+        const lOrders = Math.max(0, Number(l.validOrdersCount ?? l.ordersCount) || 0);
+        const lPending = Math.max(0, Number(l.pendingNetCount ?? l.pendingNetOrdersCount) || 0);
+        const lComplete = l.completeNetOrdersCount !== undefined
+          ? Math.max(0, Number(l.completeNetOrdersCount) || 0)
+          : Math.max(0, lOrders - lPending);
+        ordersCount += lOrders;
+        totalRevenueVnd += Math.max(0, Math.round(Number(l.totalRevenueVnd) || 0));
+        actualReceivedVnd += Math.max(0, Math.round(Number(l.actualReceivedVnd) || 0));
+        customerRefundPaidVnd += Math.max(0, Math.round(Number(l.customerRefundPaidVnd) || 0));
+        completeNetProfitVnd += Math.round(Number(l.completeNetProfitVnd ?? l.totalProfitVnd) || 0);
+        completeNetOrdersCount += lComplete;
+        pendingNetCount += lPending;
+        remainingDebtVnd += Math.max(0, Math.round(Number(l.remainingDebtVnd) || 0));
+        pendingRefundVnd += Math.max(0, Math.round(Number(l.pendingRefundVnd) || 0));
         if (l.lastOrderAt && String(l.lastOrderAt) > lastOrderAt) lastOrderAt = String(l.lastOrderAt);
       }
+      const allPendingNet = ordersCount > 0 && completeNetOrdersCount === 0 && pendingNetCount > 0;
 
       const profile = sanitizeCustomerProfileForOutput({ ...cDoc, customerId: cid }, {
         scope: 'all',
@@ -1202,45 +1347,73 @@ async function handleCrmList(env, saToken, actor, crmAccess, body, dataEnv, fetc
       rows.push({
         ...profile,
         ordersCount,
+        validOrdersCount: ordersCount,
         totalRevenueVnd,
-        totalProfitVnd,
+        actualReceivedVnd,
+        customerRefundPaidVnd,
+        totalProfitVnd: completeNetProfitVnd,
+        completeNetProfitVnd,
+        completeNetOrdersCount,
+        pendingNetCount,
+        pendingNetOrdersCount: pendingNetCount,
+        allPendingNet,
+        displayProfitLabel: formatCrmProfitDisplayLabel(completeNetProfitVnd, ordersCount, completeNetOrdersCount, pendingNetCount),
         remainingDebtVnd,
+        pendingRefundVnd,
+        netBalanceVnd: remainingDebtVnd - pendingRefundVnd,
         lastOrderAt,
         salesCount: links.length,
-        salesLinks: links.map((l) => ({
-          salesEmail: l.salesEmail || '',
-          salesName: l.salesName || '',
-          aliasName: l.aliasName || '',
-          sourceChannel: l.sourceChannel || '',
-          ordersCount: Math.max(0, Number(l.ordersCount) || 0),
-          totalRevenueVnd: Math.round(Number(l.totalRevenueVnd) || 0),
-          totalProfitVnd: Math.round(Number(l.totalProfitVnd) || 0),
-          remainingDebtVnd: Math.round(Number(l.remainingDebtVnd) || 0)
-        }))
+        salesLinks: links.map((l) => {
+          const lSrc = normalizeCrmSourceFields(l.sourceChannel || '', cDoc.sourceLabel || '');
+          const lOrders = Math.max(0, Number(l.validOrdersCount ?? l.ordersCount) || 0);
+          const lPending = Math.max(0, Number(l.pendingNetCount ?? l.pendingNetOrdersCount) || 0);
+          const lProfit = Math.round(Number(l.completeNetProfitVnd ?? l.totalProfitVnd) || 0);
+          return {
+            salesEmail: l.salesEmail || '',
+            salesName: l.salesName || '',
+            aliasName: l.aliasName || '',
+            sourceChannel: lSrc.key,
+            sourceChannelLabel: lSrc.label,
+            ordersCount: lOrders,
+            totalRevenueVnd: Math.max(0, Math.round(Number(l.totalRevenueVnd) || 0)),
+            totalProfitVnd: lProfit,
+            completeNetProfitVnd: lProfit,
+            pendingNetCount: lPending,
+            remainingDebtVnd: Math.max(0, Math.round(Number(l.remainingDebtVnd) || 0)),
+            pendingRefundVnd: Math.max(0, Math.round(Number(l.pendingRefundVnd) || 0))
+          };
+        })
       });
     }
   }
 
-  // Apply 4 filter axes + search query
+  // Apply 4 filter axes + search query (Thẻ 31 M08: 7 Sources, 3-level Profit, 6-item J02 Activation excluding RETAIL)
   const filtered = rows.filter((item) => {
     if (typeFilter !== 'ALL' && item.customerType !== typeFilter) return false;
-    if (sourceFilter && sourceFilter !== 'all') {
-      const itemSource = foldVi(`${item.sourceChannel || ''} ${item.sourceLabel || ''}`);
-      if (!itemSource.includes(sourceFilter)) return false;
+    if (sourceFilterKey && sourceFilterKey !== 'all') {
+      const itemSourceKey = normalizeCrmSourceFields(item.sourceChannel || item.sourceLabel || '', '').key;
+      const salesLinksMatch = Array.isArray(item.salesLinks) && item.salesLinks.some(
+        (sl) => normalizeCrmSourceFields(sl.sourceChannel || '', '').key === sourceFilterKey
+      );
+      if (itemSourceKey !== sourceFilterKey && !salesLinksMatch) return false;
     }
-    if (profitFilter && profitFilter !== 'all') {
-      if (profitFilter === 'positive' && !(item.totalProfitVnd > 0)) return false;
-      if (profitFilter === 'high_10m' && !(item.totalProfitVnd >= 10000000)) return false;
-      if (profitFilter === 'high_50m' && !(item.totalProfitVnd >= 50000000)) return false;
-      if (profitFilter === 'zero' && item.totalProfitVnd !== 0) return false;
-      if (profitFilter === 'negative' && !(item.totalProfitVnd < 0)) return false;
+    if (profitFilter && profitFilter !== 'all' && profitFilter !== 'profit_desc' && profitFilter !== 'profit_asc') {
+      if (profitFilter === 'pending_net' && !(item.pendingNetCount > 0)) return false;
+      if (profitFilter === 'positive' && !(item.completeNetProfitVnd > 0)) return false;
+      if (profitFilter === 'high_10m' && !(item.completeNetProfitVnd >= 10000000)) return false;
+      if (profitFilter === 'high_50m' && !(item.completeNetProfitVnd >= 50000000)) return false;
+      if (profitFilter === 'zero' && (item.allPendingNet || item.completeNetProfitVnd !== 0)) return false;
+      if (profitFilter === 'negative' && !(item.completeNetProfitVnd < 0)) return false;
       if (profitFilter === 'has_debt' && !(item.remainingDebtVnd > 0)) return false;
       if (profitFilter === 'no_debt' && item.remainingDebtVnd > 0) return false;
     }
     if (activationFilter && activationFilter !== 'all') {
+      // HARD RULE M08 J02: Khách lẻ (RETAIL) NEVER appears in ANY activation filter other than 'all'!
+      if (item.customerType === 'RETAIL') return false;
       const act = String(item.activationStatus || 'UNREGISTERED').toLowerCase();
       if (activationFilter === 'not_activated') {
-        if (act === 'activated') return false;
+        // J02: 'Chưa kích hoạt' groups ONLY 'unregistered' + 'pending_activation' — NEVER 'locked'!
+        if (act !== 'unregistered' && act !== 'pending_activation') return false;
       } else if (act !== activationFilter) {
         return false;
       }
@@ -1251,6 +1424,7 @@ async function handleCrmList(env, saToken, actor, crmAccess, body, dataEnv, fetc
         item.officialName,
         item.profileCode,
         item.customerCode,
+        item.ctvCode,
         (item.legacyCustomerCodes || []).join(' '),
         item.email,
         item.companyName,
@@ -1262,6 +1436,7 @@ async function handleCrmList(env, saToken, actor, crmAccess, body, dataEnv, fetc
       const codeHit = Boolean(
         qCode.length >= 2 && (
           (item.profileCode && item.profileCode.includes(qCode))
+          || (item.ctvCode && item.ctvCode.includes(qCode))
           || (item.legacyCustomerCodes || []).some((lc) => String(lc).toUpperCase().includes(qCode))
         )
       );
@@ -1270,11 +1445,26 @@ async function handleCrmList(env, saToken, actor, crmAccess, body, dataEnv, fetc
     return true;
   });
 
-  filtered.sort((a, b) => {
-    const ta = String(a.lastOrderAt || a.updatedAt || a.createdAt || '');
-    const tb = String(b.lastOrderAt || b.updatedAt || b.createdAt || '');
-    return tb.localeCompare(ta);
-  });
+  if (profitFilter === 'profit_desc' || profitFilter === 'profit_asc') {
+    const dir = profitFilter === 'profit_desc' ? -1 : 1;
+    filtered.sort((a, b) => {
+      // Isolate customers whose orders are ALL Chờ NET at the bottom — NEVER coerce missing NET to 0đ!
+      if (a.allPendingNet !== b.allPendingNet) return a.allPendingNet ? 1 : -1;
+      if (a.allPendingNet && b.allPendingNet) {
+        return (b.pendingNetCount - a.pendingNetCount) || (b.totalRevenueVnd - a.totalRevenueVnd);
+      }
+      if (a.completeNetProfitVnd !== b.completeNetProfitVnd) {
+        return (a.completeNetProfitVnd - b.completeNetProfitVnd) * dir;
+      }
+      return (b.pendingNetCount - a.pendingNetCount) || (b.totalRevenueVnd - a.totalRevenueVnd);
+    });
+  } else {
+    filtered.sort((a, b) => {
+      const ta = String(a.lastOrderAt || a.updatedAt || a.createdAt || '');
+      const tb = String(b.lastOrderAt || b.updatedAt || b.createdAt || '');
+      return tb.localeCompare(ta);
+    });
+  }
 
   const total = filtered.length;
   const totalPages = isAllLimit ? 1 : Math.max(1, Math.ceil(total / limit));
@@ -1285,6 +1475,8 @@ async function handleCrmList(env, saToken, actor, crmAccess, body, dataEnv, fetc
     ok: true,
     dataEnv,
     scope: crmAccess.scope,
+    sourceOptions: CRM_CUSTOMER_SOURCES_T31,
+    activationOptions: CRM_ACTIVATION_OPTIONS_J02,
     customers: items,
     total,
     page: isAllLimit ? 1 : page,
@@ -1453,58 +1645,167 @@ async function handleCrmDetail(env, saToken, actor, crmAccess, body, dataEnv, fe
       : Promise.resolve(null)
   ]);
 
-  // Filter Orders & Debts strictly by scope!
+  // Filter Orders & Debts strictly by scope using M09 Single Source of Truth!
+  const scopedRawOrders = [];
   const orders = [];
   const debts = [];
-  let totalReceivableVnd = 0;
-  let totalReceivedVnd = 0;
-  let totalProfitVnd = 0;
-  let remainingDebtVnd = 0;
-  let lastOrderAt = selfLink?.lastOrderAt || '';
+  const ordersBySalesEmail = new Map();
 
   for (const r of (ordersQ?.docs || [])) {
     const o = r?.data || {};
     if (o.isDeleted === true || o.status === 'deleted') continue;
     if ((o.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) continue;
-    if (crmAccess.scope === 'self' && String(o.salesEmail || '').toLowerCase() !== actor.email) {
+    const orderSalesEmail = String(o.salesEmail || '').trim().toLowerCase();
+    if (crmAccess.scope === 'self' && orderSalesEmail !== actor.email) {
       continue; // ZERO cross-Sales order leak!
     }
-    const receivable = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
-    const received = Math.max(0, Math.round(Number(o.actualReceived) || 0));
-    const remaining = Math.max(0, Math.round(Number(o.remainingReceivable ?? (receivable - received)) || 0));
-    const profit = Math.round(Number(o.orderProfit) || 0);
+    const orderObj = { ...o, orderCode: o.orderCode || r.id };
+    scopedRawOrders.push(orderObj);
+    if (orderSalesEmail) {
+      if (!ordersBySalesEmail.has(orderSalesEmail)) ordersBySalesEmail.set(orderSalesEmail, []);
+      ordersBySalesEmail.get(orderSalesEmail).push(orderObj);
+    }
 
-    totalReceivableVnd += receivable;
-    totalReceivedVnd += received;
-    totalProfitVnd += profit;
-    remainingDebtVnd += remaining;
-
-    const orderDate = String(o.createdAt || o.bookedAt || o.bookingDate || '');
-    if (orderDate && orderDate > lastOrderAt) lastOrderAt = orderDate;
+    const contrib = computeCrmOrderContribution(orderObj);
+    const debtStatusLabel = contrib.pendingRefundVnd > 0
+      ? 'Chờ hoàn'
+      : (contrib.remainingDebtVnd > 0
+          ? 'Còn phải thu'
+          : (contrib.counted ? 'Đã tất toán' : contrib.statusVi));
 
     const summary = {
-      orderCode: o.orderCode || r.id,
+      orderCode: contrib.orderCode || orderObj.orderCode,
       orderType: o.orderType || '',
       status: o.status || '',
+      statusVi: contrib.statusVi || formatOrderStatusVi(o.status),
+      counted: contrib.counted,
+      excludedReason: contrib.excludedReason,
       guestRepName: o.guestRepName || '',
       bookingDate: o.bookingDate || o.bookedDate || '',
       checkIn: o.checkIn || '',
       checkOut: o.checkOut || '',
-      totalReceivableVnd: receivable,
-      actualReceivedVnd: received,
-      remainingDebtVnd: remaining,
-      orderProfitVnd: profit,
+      totalReceivableVnd: contrib.totalRevenueVnd,
+      originalReceivableVnd: Math.max(0, Math.round(Number(o.originalReceivableVnd ?? o.totalReceivable) || 0)),
+      actualReceivedVnd: contrib.actualReceivedVnd,
+      customerRefundPaidVnd: contrib.customerRefundPaidVnd,
+      netCollectedVnd: contrib.netCollectedVnd,
+      remainingDebtVnd: contrib.remainingDebtVnd,
+      pendingRefundVnd: contrib.pendingRefundVnd,
+      netBalanceVnd: contrib.netBalanceVnd,
+      debtStatusLabel,
+      hasCompleteNet: contrib.hasCompleteNet,
+      pendingNetCount: contrib.pendingNetCount,
+      orderProfitVnd: contrib.orderProfitVnd,
+      completeNetProfitVnd: contrib.completeNetProfitVnd,
       salesEmail: crmAccess.scope === 'all' ? (o.salesEmail || '') : actor.email,
       salesName: crmAccess.scope === 'all' ? (o.salesName || '') : actor.name,
       createdAt: o.createdAt || ''
     };
     orders.push(summary);
-    if (remaining > 0) debts.push(summary);
+    if (contrib.remainingDebtVnd > 0 || contrib.pendingRefundVnd > 0) debts.push(summary);
   }
-  orders.sort((a, b) => String(b.createdAt || b.bookingDate).localeCompare(String(a.createdAt || a.bookingDate)));
-  debts.sort((a, b) => b.remainingDebtVnd - a.remainingDebtVnd);
 
-  // Filter Care Logs strictly by scope!
+  const agg = aggregateCrmOrdersMetrics(scopedRawOrders);
+  const lastOrderAt = agg.lastOrderAt || selfLink?.lastOrderAt || '';
+  orders.sort((a, b) => String(b.createdAt || b.bookingDate).localeCompare(String(a.createdAt || a.bookingDate)));
+  debts.sort((a, b) => (b.remainingDebtVnd - a.remainingDebtVnd) || (b.pendingRefundVnd - a.pendingRefundVnd));
+
+  // Thẻ 31 M09 Self-Healing: if cached ops_customer_sales_links drifts from live ops_orders,
+  // auto-patch ops_customer_sales_links so Danh sách & Hồ sơ match 0đ (eliminates K0001 drift permanently)!
+  let selfHealedLinksCount = 0;
+  const linksToCheck = crmAccess.scope === 'self'
+    ? (selfLink ? [{ linkId: buildCustomerSalesLinkDocId(dataEnv, customerId, actor.email), link: selfLink, salesEmail: actor.email }] : [])
+    : allLinks.map((l) => ({
+        linkId: l.linkId || buildCustomerSalesLinkDocId(dataEnv, customerId, l.salesEmail),
+        link: l,
+        salesEmail: String(l.salesEmail || '').trim().toLowerCase()
+      }));
+
+  const linkNeedsHeal = (prevL, healedL) => {
+    if (!prevL || !healedL) return false;
+    if (String(prevL.sourceChannel || '').trim().toLowerCase() === 'outside_web') return true;
+    const prevOrders = Math.max(0, Number(prevL.validOrdersCount ?? prevL.ordersCount) || 0);
+    const prevPendingNet = Math.max(0, Number(prevL.pendingNetCount ?? prevL.pendingNetOrdersCount) || 0);
+    const prevProfit = Math.round(Number(prevL.completeNetProfitVnd ?? prevL.totalProfitVnd) || 0);
+    return (
+      prevOrders !== healedL.ordersCount
+      || Math.max(0, Math.round(Number(prevL.totalRevenueVnd) || 0)) !== healedL.totalRevenueVnd
+      || Math.max(0, Math.round(Number(prevL.actualReceivedVnd) || 0)) !== healedL.actualReceivedVnd
+      || Math.max(0, Math.round(Number(prevL.customerRefundPaidVnd) || 0)) !== healedL.customerRefundPaidVnd
+      || Math.max(0, Math.round(Number(prevL.remainingDebtVnd) || 0)) !== healedL.remainingDebtVnd
+      || Math.max(0, Math.round(Number(prevL.pendingRefundVnd) || 0)) !== healedL.pendingRefundVnd
+      || prevProfit !== healedL.completeNetProfitVnd
+      || prevPendingNet !== healedL.pendingNetCount
+    );
+  };
+
+  const healPatches = [];
+  const nowIsoHeal = new Date(nowMs).toISOString();
+  for (let i = 0; i < linksToCheck.length; i++) {
+    const entry = linksToCheck[i];
+    if (!entry.linkId || !entry.salesEmail) continue;
+    const salesOrders = ordersBySalesEmail.get(entry.salesEmail) || [];
+    const recomputed = recomputeCustomerLinkFromOrders(salesOrders, entry.link);
+    if (linkNeedsHeal(entry.link, recomputed)) {
+      const healFields = {
+        sourceChannel: recomputed.sourceChannel,
+        sourceChannelLabel: recomputed.sourceChannelLabel,
+        ordersCount: recomputed.ordersCount,
+        validOrdersCount: recomputed.validOrdersCount,
+        totalRevenueVnd: recomputed.totalRevenueVnd,
+        actualReceivedVnd: recomputed.actualReceivedVnd,
+        customerRefundPaidVnd: recomputed.customerRefundPaidVnd,
+        remainingDebtVnd: recomputed.remainingDebtVnd,
+        pendingRefundVnd: recomputed.pendingRefundVnd,
+        totalProfitVnd: recomputed.totalProfitVnd,
+        completeNetProfitVnd: recomputed.completeNetProfitVnd,
+        completeNetOrdersCount: recomputed.completeNetOrdersCount,
+        pendingNetCount: recomputed.pendingNetCount,
+        pendingNetOrdersCount: recomputed.pendingNetOrdersCount,
+        lastOrderAt: recomputed.lastOrderAt,
+        lastOrderCode: recomputed.lastOrderCode,
+        updatedAt: nowIsoHeal
+      };
+      if (crmAccess.scope === 'self') {
+        selfLink = { ...selfLink, ...healFields };
+      } else {
+        allLinks[i] = { ...allLinks[i], ...healFields };
+      }
+      if (!actor.isPersonaReadOnly) {
+        healPatches.push(
+          fsPatchDoc(env, saToken, OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, entry.linkId, healFields, Object.keys(healFields), fetcher)
+            .then(() => { selfHealedLinksCount += 1; })
+            .catch(() => {})
+        );
+      }
+    }
+  }
+  if (healPatches.length > 0) {
+    await Promise.all(healPatches);
+  }
+
+  // Filter Care Logs strictly by scope (M11: sort Quá hạn -> Hôm nay -> Sắp tới + linkedOrderCode/linkedServiceLabel)
+  const vnTodayIso = getVnDateParts(nowMs).isoDate;
+  const startOfTodayVnMs = Date.UTC(Number(vnTodayIso.slice(0, 4)), Number(vnTodayIso.slice(5, 7)) - 1, Number(vnTodayIso.slice(8, 10))) - 7 * 3600_000;
+  const endOfTodayVnMs = startOfTodayVnMs + 86_400_000 - 1;
+  const classifyDueBucket = (remRaw) => {
+    const s = String(remRaw || '').trim();
+    if (!s) return { bucket: 'upcoming', rank: 2, ts: Number.MAX_SAFE_INTEGER };
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      const ts = Date.parse(`${s}T00:00:00+07:00`);
+      if (s < vnTodayIso) return { bucket: 'overdue', rank: 0, ts };
+      if (s === vnTodayIso) return { bucket: 'today', rank: 1, ts };
+      return { bucket: 'upcoming', rank: 2, ts };
+    }
+    const ts = Date.parse(s);
+    if (!Number.isFinite(ts)) return { bucket: 'upcoming', rank: 2, ts: Number.MAX_SAFE_INTEGER };
+    if (ts < startOfTodayVnMs || ts <= nowMs) {
+      return { bucket: ts < startOfTodayVnMs ? 'overdue' : (ts <= endOfTodayVnMs ? 'today' : 'upcoming'), rank: ts < startOfTodayVnMs ? 0 : 1, ts };
+    }
+    if (ts <= endOfTodayVnMs) return { bucket: 'today', rank: 1, ts };
+    return { bucket: 'upcoming', rank: 2, ts };
+  };
+
   const careItems = [];
   for (const r of (careQ?.docs || [])) {
     const lg = r?.data || {};
@@ -1512,22 +1813,41 @@ async function handleCrmDetail(env, saToken, actor, crmAccess, body, dataEnv, fe
     if (crmAccess.scope === 'self' && String(lg.salesEmail || '').toLowerCase() !== actor.email) {
       continue; // ZERO cross-Sales care log leak!
     }
+    const dueInfo = (lg.hasReminder && String(lg.status || '').toUpperCase() === 'SCHEDULED')
+      ? classifyDueBucket(lg.reminderAt)
+      : { bucket: '', rank: 9, ts: 0 };
     careItems.push({
       logId: lg.logId || r.id,
       customerId: lg.customerId || customerId,
       salesEmail: lg.salesEmail || '',
       salesName: lg.salesName || '',
-      careType: lg.careType || 'other',
+      careType: lg.careType || 'note',
       note: lg.note || '',
+      linkedOrderCode: lg.linkedOrderCode || '',
+      linkedServiceLabel: lg.linkedServiceLabel || '',
       hasReminder: Boolean(lg.hasReminder),
       reminderAt: lg.reminderAt || '',
+      dueBucket: dueInfo.bucket,
+      _dueRank: dueInfo.rank,
+      _dueTs: dueInfo.ts,
+      bellNotifiedAt: lg.bellNotifiedAt || '',
+      completedAt: lg.completedAt || '',
+      rescheduledCount: Math.max(0, Number(lg.rescheduledCount) || 0),
       status: lg.status || 'DONE',
       createdAt: lg.createdAt || '',
       updatedAt: lg.updatedAt || ''
     });
   }
   careItems.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-  const upcomingReminders = careItems.filter((c) => c.hasReminder && c.status === 'SCHEDULED');
+  const upcomingReminders = careItems
+    .filter((c) => c.hasReminder && c.status === 'SCHEDULED')
+    .sort((a, b) => (a._dueRank - b._dueRank) || (a._dueTs - b._dueTs))
+    .map(({ _dueRank, _dueTs, ...rest }) => rest);
+  const careHistory = careItems
+    .filter((c) => c.status === 'DONE' || !c.hasReminder)
+    .sort((a, b) => String(b.completedAt || b.createdAt || '').localeCompare(String(a.completedAt || a.createdAt || '')))
+    .map(({ _dueRank, _dueTs, ...rest }) => rest);
+  const cleanCareItems = careItems.map(({ _dueRank, _dueTs, ...rest }) => rest);
 
   const profile = sanitizeCustomerProfileForOutput(cData, {
     scope: crmAccess.scope,
@@ -1536,22 +1856,28 @@ async function handleCrmDetail(env, saToken, actor, crmAccess, body, dataEnv, fe
   });
 
   const rwData = ctvRewardDoc?.data || ctvLiveRewardDoc?.data || null;
+  // Thẻ 31 M10: Khách lẻ (RETAIL without ctvUid) NEVER exposes ctvBlock (null);
+  // unregistered CTV/Agency does NOT fake 0 points (null + 'Chưa đăng ký').
   const ctvBlock = (profile.customerType === 'CTV' || profile.customerType === 'AGENCY' || ctvUid)
     ? {
         ctvUid,
-        ctvCode: String(ctvAccDoc?.data?.profileCode || ctvAccDoc?.data?.ctvCode || profile.profileCode || ''),
+        masterCode: profile.profileCode,
+        ctvCode: String(ctvAccDoc?.data?.profileCode || ctvAccDoc?.data?.ctvCode || cData.ctvCode || cData.memberCode || profile.profileCode || ''),
+        isRegistered: Boolean(ctvUid),
         activationStatus: profile.activationStatus,
+        activationStatusLabel: profile.activationStatusLabel,
         approvalStatus: String(ctvAccDoc?.data?.approvalStatus || (profile.activationStatus === 'LOCKED' ? 'LOCKED' : (ctvUid ? 'APPROVED' : 'UNREGISTERED'))),
-        tierKey: rwData ? resolveTierForPointsV6813(rwData.tierPoints || 0, DEFAULT_TIERS, { recognizedMinTierKey: rwData.recognizedMinTierKey }).key : '',
-        usablePoints: rwData ? Math.max(0, Number(rwData.usablePoints) || 0) : 0,
-        tierPoints: rwData ? Math.max(0, Number(rwData.tierPoints) || 0) : 0,
+        tierKey: (ctvUid && rwData) ? resolveTierForPointsV6813(rwData.tierPoints || 0, DEFAULT_TIERS, { recognizedMinTierKey: rwData.recognizedMinTierKey }).key : '',
+        usablePoints: (ctvUid && rwData) ? Math.max(0, Number(rwData.usablePoints) || 0) : null,
+        tierPoints: (ctvUid && rwData) ? Math.max(0, Number(rwData.tierPoints) || 0) : null,
+        pointsLabel: (ctvUid && rwData) ? `${Math.max(0, Number(rwData.usablePoints) || 0)} điểm` : 'Chưa đăng ký',
         canFounderLock: Boolean(crmAccess.canLockCtv && ctvUid)
       }
     : null;
 
   const suggestions = buildInternalCareSuggestions({
     profile,
-    remainingDebtVnd,
+    remainingDebtVnd: agg.remainingDebtVnd,
     lastOrderAt,
     upcomingReminders,
     nowMs
@@ -1562,22 +1888,39 @@ async function handleCrmDetail(env, saToken, actor, crmAccess, body, dataEnv, fe
     dataEnv,
     scope: crmAccess.scope,
     customerId,
+    selfHealedLinksCount,
     profile: { ...profile, ctvBlock },
     link: selfLink,
     ...(crmAccess.scope === 'all' ? { salesLinks: allLinks } : {}),
     orders,
     debts,
     debtSummary: {
-      ordersCount: orders.length,
-      totalReceivableVnd,
-      totalReceivedVnd,
-      totalProfitVnd,
-      remainingDebtVnd
+      ordersCount: agg.ordersCount,
+      validOrdersCount: agg.validOrdersCount,
+      totalOrdersIncludingExcluded: orders.length,
+      excludedDraftCount: agg.excludedDraftCount,
+      excludedCancelledNoPenaltyCount: agg.excludedCancelledNoPenaltyCount,
+      totalReceivableVnd: agg.totalRevenueVnd,
+      totalRevenueVnd: agg.totalRevenueVnd,
+      totalReceivedVnd: agg.actualReceivedVnd,
+      actualReceivedVnd: agg.actualReceivedVnd,
+      customerRefundPaidVnd: agg.customerRefundPaidVnd,
+      netCollectedVnd: agg.netCollectedVnd,
+      remainingDebtVnd: agg.remainingDebtVnd,
+      pendingRefundVnd: agg.pendingRefundVnd,
+      netBalanceVnd: agg.netBalanceVnd,
+      totalProfitVnd: agg.completeNetProfitVnd,
+      completeNetProfitVnd: agg.completeNetProfitVnd,
+      completeNetOrdersCount: agg.completeNetOrdersCount,
+      pendingNetCount: agg.pendingNetCount,
+      pendingNetOrdersCount: agg.pendingNetCount,
+      allPendingNet: agg.allPendingNet,
+      displayProfitLabel: agg.displayProfitLabel
     },
     careLogs: {
-      items: careItems,
+      items: cleanCareItems,
       upcomingReminders,
-      history: careItems
+      history: careHistory
     },
     suggestions
   }, 200, corsHeaders);
@@ -1616,10 +1959,13 @@ async function handleCrmUpdateAlias(env, saToken, actor, crmAccess, body, dataEn
     if (!hit?.exists || !hit.data || hit.data.active === false) {
       throw Object.assign(new Error('CRM_CUSTOMER_FORBIDDEN'), { status: 403, code: 'CRM_CUSTOMER_FORBIDDEN' });
     }
+    const normSrc = body?.sourceChannel !== undefined
+      ? normalizeCrmSourceFields(body.sourceChannel, hit.data.sourceChannel || '')
+      : null;
     const next = {
       ...hit.data,
       aliasName,
-      ...(body?.sourceChannel !== undefined ? { sourceChannel: sanitizeOpsText(body.sourceChannel, 80) } : {}),
+      ...(normSrc ? { sourceChannel: normSrc.key, sourceChannelLabel: normSrc.label } : {}),
       updatedAt: nowIso
     };
     tx.set(OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, linkId, next);
@@ -1809,14 +2155,18 @@ async function handleCrmAddCareLog(env, saToken, actor, crmAccess, body, dataEnv
     return crmJson({ ok: false, error: ownCheck.error, message: ownCheck.message }, ownCheck.status, corsHeaders);
   }
 
-  const careTypeRaw = String(body?.careType || 'other').trim().toLowerCase();
+  const careTypeRaw = String(body?.careType || 'note').trim().toLowerCase();
   const careTypeViMap = {
     'gọi điện': 'call',
     'goi dien': 'call',
+    'zalo': 'zalo',
     'nhắn zalo': 'zalo',
     'nhan zalo': 'zalo',
+    'email': 'email',
     'gửi email': 'email',
     'gui email': 'email',
+    'ghi chú': 'note',
+    'ghi chu': 'note',
     'gặp trực tiếp': 'meeting',
     'gap truc tiep': 'meeting',
     'chúc sinh nhật': 'birthday',
@@ -1827,9 +2177,11 @@ async function handleCrmAddCareLog(env, saToken, actor, crmAccess, body, dataEnv
     'hỏi thăm sau chuyến đi': 'call'
   };
   const mappedCareType = careTypeViMap[careTypeRaw] || careTypeRaw;
-  const allowedTypes = new Set(['call', 'zalo', 'email', 'meeting', 'birthday', 'debt_follow_up', 'other']);
-  const careType = allowedTypes.has(mappedCareType) ? mappedCareType : 'other';
+  const allowedTypes = new Set(['call', 'zalo', 'email', 'note', 'meeting', 'birthday', 'debt_follow_up', 'other']);
+  const careType = allowedTypes.has(mappedCareType) ? mappedCareType : 'note';
   const note = sanitizeOpsText(body?.note || '', 1500);
+  const linkedOrderCode = cleanOpsDocId(body?.linkedOrderCode || '', 48).toUpperCase();
+  const linkedServiceLabel = sanitizeOpsText(body?.linkedServiceLabel || '', 160);
   const hasReminder = Boolean(body?.hasReminder === true || body?.reminderAt);
   const reminderAt = hasReminder ? sanitizeOpsText(body?.reminderAt || '', 40) : '';
   if (!note && !reminderAt) {
@@ -1848,8 +2200,14 @@ async function handleCrmAddCareLog(env, saToken, actor, crmAccess, body, dataEnv
     salesName: actor.name,
     careType,
     note,
+    linkedOrderCode,
+    linkedServiceLabel,
     hasReminder,
     reminderAt,
+    bellNotifiedAt: '',
+    bellNotificationId: '',
+    completedAt: status === 'DONE' ? nowIso : '',
+    rescheduledCount: 0,
     status,
     autoSentToCustomer: false,
     createdAt: nowIso,
@@ -1864,11 +2222,136 @@ async function handleCrmAddCareLog(env, saToken, actor, crmAccess, body, dataEnv
       entityType: 'customer_care_log',
       entityId: logId,
       dataEnv,
-      detail: { customerId, careType, hasReminder, status }
+      detail: { customerId, careType, hasReminder, status, linkedOrderCode }
     });
   }, { fetcher });
 
   return crmJson({ ok: true, careLog: careDoc }, 200, corsHeaders);
+}
+
+async function handleCompleteCareLog(env, saToken, actor, crmAccess, body, dataEnv, fetcher, corsHeaders, nowMs) {
+  const roBlock = await assertCrmWritable(actor, crmAccess, corsHeaders);
+  if (roBlock) return roBlock;
+
+  const logId = cleanOpsDocId(body?.logId || '', 64);
+  if (!logId) {
+    return crmJson({ ok: false, error: 'CARE_LOG_ID_REQUIRED', message: 'Thiếu mã lịch chăm sóc (logId).' }, 400, corsHeaders);
+  }
+  const completionNote = sanitizeOpsText(body?.completionNote || '', 500);
+  const nowIso = new Date(nowMs || Date.now()).toISOString();
+
+  const updatedLog = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, OPS_COLLECTIONS.CUSTOMER_CARE_LOGS, logId);
+    const snap = await tx.batchGet([docName]);
+    const hit = snap.get(docName);
+    if (!hit?.exists || !hit.data) {
+      throw Object.assign(new Error('CARE_LOG_NOT_FOUND'), { status: 404, code: 'CARE_LOG_NOT_FOUND' });
+    }
+    const cur = { ...hit.data, logId: hit.data.logId || logId };
+    if ((cur.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) {
+      throw Object.assign(new Error('CARE_LOG_NOT_FOUND'), { status: 404, code: 'CARE_LOG_NOT_FOUND' });
+    }
+    // Strict per-Sales isolation: Sales A CANNOT complete Sales B's CSKH log!
+    if (crmAccess.scope === 'self' && String(cur.salesEmail || '').trim().toLowerCase() !== actor.email) {
+      throw Object.assign(
+        new Error('Bạn không có quyền hoàn tất lịch chăm sóc của nhân sự khác.'),
+        { status: 403, code: 'CRM_CARE_LOG_FORBIDDEN' }
+      );
+    }
+
+    const next = {
+      ...cur,
+      status: 'DONE',
+      completedAt: cur.completedAt || nowIso,
+      completedBy: actor.email,
+      ...(completionNote ? { completionNote } : {}),
+      autoSentToCustomer: false,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.CUSTOMER_CARE_LOGS, logId, next);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'crm_complete_care_log',
+      entityType: 'customer_care_log',
+      entityId: logId,
+      dataEnv,
+      detail: { customerId: cur.customerId || '', previousStatus: cur.status || '' }
+    });
+    return next;
+  }, { fetcher });
+
+  return crmJson({ ok: true, careLog: updatedLog }, 200, corsHeaders);
+}
+
+async function handleRescheduleCareLog(env, saToken, actor, crmAccess, body, dataEnv, fetcher, corsHeaders, nowMs) {
+  const roBlock = await assertCrmWritable(actor, crmAccess, corsHeaders);
+  if (roBlock) return roBlock;
+
+  const logId = cleanOpsDocId(body?.logId || '', 64);
+  if (!logId) {
+    return crmJson({ ok: false, error: 'CARE_LOG_ID_REQUIRED', message: 'Thiếu mã lịch chăm sóc (logId).' }, 400, corsHeaders);
+  }
+  const newReminderAt = sanitizeOpsText(body?.reminderAt || body?.nextReminderAt || '', 40);
+  if (!newReminderAt) {
+    return crmJson({ ok: false, error: 'REMINDER_AT_REQUIRED', message: 'Vui lòng chọn ngày/giờ dời lịch nhắc mới.' }, 400, corsHeaders);
+  }
+  const nowIso = new Date(nowMs || Date.now()).toISOString();
+
+  // In-place update prevents duplicate care logs and resets bellNotifiedAt so internal bell fires cleanly at new time!
+  const updatedLog = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, OPS_COLLECTIONS.CUSTOMER_CARE_LOGS, logId);
+    const snap = await tx.batchGet([docName]);
+    const hit = snap.get(docName);
+    if (!hit?.exists || !hit.data) {
+      throw Object.assign(new Error('CARE_LOG_NOT_FOUND'), { status: 404, code: 'CARE_LOG_NOT_FOUND' });
+    }
+    const cur = { ...hit.data, logId: hit.data.logId || logId };
+    if ((cur.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) {
+      throw Object.assign(new Error('CARE_LOG_NOT_FOUND'), { status: 404, code: 'CARE_LOG_NOT_FOUND' });
+    }
+    // Strict per-Sales isolation
+    if (crmAccess.scope === 'self' && String(cur.salesEmail || '').trim().toLowerCase() !== actor.email) {
+      throw Object.assign(
+        new Error('Bạn không có quyền dời lịch chăm sóc của nhân sự khác.'),
+        { status: 403, code: 'CRM_CARE_LOG_FORBIDDEN' }
+      );
+    }
+
+    const next = {
+      ...cur,
+      status: 'SCHEDULED',
+      hasReminder: true,
+      previousReminderAt: cur.reminderAt || '',
+      reminderAt: newReminderAt,
+      bellNotifiedAt: '',
+      bellNotificationId: '',
+      rescheduledCount: Math.max(0, Number(cur.rescheduledCount) || 0) + 1,
+      rescheduledAt: nowIso,
+      rescheduledBy: actor.email,
+      ...(body?.note !== undefined ? { note: sanitizeOpsText(body.note, 1500) } : {}),
+      ...(body?.linkedOrderCode !== undefined ? { linkedOrderCode: cleanOpsDocId(body.linkedOrderCode, 48).toUpperCase() } : {}),
+      ...(body?.linkedServiceLabel !== undefined ? { linkedServiceLabel: sanitizeOpsText(body.linkedServiceLabel, 160) } : {}),
+      autoSentToCustomer: false,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.CUSTOMER_CARE_LOGS, logId, next);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'crm_reschedule_care_log',
+      entityType: 'customer_care_log',
+      entityId: logId,
+      dataEnv,
+      detail: {
+        customerId: cur.customerId || '',
+        previousReminderAt: cur.reminderAt || '',
+        reminderAt: newReminderAt,
+        rescheduledCount: next.rescheduledCount
+      }
+    });
+    return next;
+  }, { fetcher });
+
+  return crmJson({ ok: true, careLog: updatedLog }, 200, corsHeaders);
 }
 
 async function handleUpdate(env, saToken, actor, crmAccess, body, dataEnv, fetcher, corsHeaders) {
@@ -1917,7 +2400,19 @@ async function handleUpdate(env, saToken, actor, crmAccess, body, dataEnv, fetch
     delete next.gender;
 
     if (patch.customerType !== undefined && (crmAccess.scope === 'all' || !isVerifiedCtv)) {
-      next.customerType = normalizeCustomerType(patch.customerType);
+      const nextType = normalizeCustomerType(patch.customerType);
+      next.customerType = nextType;
+      // Thẻ 31 M10: NEVER alter masterId / original displayCode (C/D/K) when upgrading RETAIL -> CTV/AGENCY!
+      if (nextType === 'RETAIL' && !next.ctvUid) {
+        next.activationStatus = '';
+      } else if ((nextType === 'CTV' || nextType === 'AGENCY') && !next.activationStatus) {
+        next.activationStatus = next.ctvUid ? 'ACTIVATED' : 'UNREGISTERED';
+      }
+    }
+    if (patch.ctvCode !== undefined || patch.memberCode !== undefined) {
+      const mCode = sanitizeOpsText(patch.memberCode || patch.ctvCode || '', 32).toUpperCase();
+      next.ctvCode = mCode;
+      next.memberCode = mCode;
     }
     if (patch.officialName !== undefined && (crmAccess.scope === 'all' || !isVerifiedCtv)) {
       const cleanName = sanitizeOpsText(patch.officialName, 120);
@@ -1929,7 +2424,11 @@ async function handleUpdate(env, saToken, actor, crmAccess, body, dataEnv, fetch
       next.defaultGuestRepName = cleanName;
     }
     if (patch.birthDate !== undefined) next.birthDate = sanitizeBirthDate(patch.birthDate);
-    if (patch.sourceLabel !== undefined) next.sourceLabel = sanitizeOpsText(patch.sourceLabel, 80);
+    if (patch.sourceLabel !== undefined || patch.sourceChannel !== undefined) {
+      const normSrc = normalizeCrmSourceFields(patch.sourceChannel || patch.sourceLabel || '', cur.sourceChannel || '');
+      next.sourceChannel = normSrc.key;
+      next.sourceLabel = normSrc.label;
+    }
     if (patch.phone !== undefined && (crmAccess.scope === 'all' || !isVerifiedCtv)) {
       const normP = normalizeVnPhone(patch.phone);
       const phones = normalizeCustomerPhonesList(cur);
@@ -1970,9 +2469,16 @@ async function handleUpdate(env, saToken, actor, crmAccess, body, dataEnv, fetch
     if (patch.notes !== undefined) next.notes = sanitizeOpsText(patch.notes, 1000);
     if (patch.active !== undefined && crmAccess.scope === 'all') next.active = Boolean(patch.active);
 
+    // Preserve original masterId & displayCode (C/D/K) immutably on all updates
+    next.customerId = cur.customerId || customerId;
+    next.masterId = cur.masterId || cur.customerId || customerId;
+    if (cur.profileCode) next.profileCode = cur.profileCode;
+    if (cur.customerCode) next.customerCode = cur.customerCode;
+    if (!next.profileCode && next.customerCode) next.profileCode = next.customerCode;
+    next.displayCode = next.profileCode || next.customerCode || '';
+
     next.updatedBy = actor.email;
     next.updatedAt = nowIso;
-    if (!next.profileCode && next.customerCode) next.profileCode = next.customerCode;
 
     tx.set(OPS_COLLECTIONS.CUSTOMERS, customerId, next);
 
@@ -2193,30 +2699,166 @@ function stripAllPiiDeep(val) {
   return out;
 }
 
+function resolveReportPeriodBounds(body = {}, nowMs = Date.now()) {
+  const vnNow = getVnDateParts(nowMs);
+  const explicitYear = Number(body?.year) || 0;
+  const explicitMonthRaw = body?.month;
+  const hasExplicitYear = explicitYear >= 2000 && explicitYear <= 2100;
+
+  let periodType = ['month', 'quarter', 'year', 'all'].includes(String(body?.periodType || '').toLowerCase())
+    ? String(body?.periodType || '').toLowerCase()
+    : (hasExplicitYear
+        ? (explicitMonthRaw !== undefined && explicitMonthRaw !== null && explicitMonthRaw !== '' && String(explicitMonthRaw).toLowerCase() !== 'all' ? 'month' : 'year')
+        : 'month');
+
+  let periodValue = sanitizeOpsText(body?.periodValue || '', 16);
+  if (!periodValue) {
+    if (hasExplicitYear) {
+      const mNum = Number(explicitMonthRaw);
+      if (periodType === 'month' && mNum >= 1 && mNum <= 12) {
+        periodValue = `${explicitYear}-${String(mNum).padStart(2, '0')}`;
+      } else {
+        periodType = 'year';
+        periodValue = String(explicitYear);
+      }
+    } else if (periodType === 'year') {
+      periodValue = String(vnNow.yyyy);
+    } else if (periodType === 'quarter') {
+      periodValue = `${vnNow.yyyy}-Q${Math.ceil(Number(vnNow.mm) / 3)}`;
+    } else if (periodType === 'all') {
+      periodValue = 'all';
+    } else {
+      periodValue = vnNow.ym;
+    }
+  }
+
+  let periodStart = `${vnNow.yyyy}-01-01`;
+  let periodEnd = `${vnNow.yyyy}-12-31`;
+  if (periodType === 'month' && /^\d{4}-\d{2}$/.test(periodValue)) {
+    const y = Number(periodValue.slice(0, 4));
+    const m = Number(periodValue.slice(5, 7));
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    periodStart = `${periodValue}-01`;
+    periodEnd = `${periodValue}-${String(lastDay).padStart(2, '0')}`;
+  } else if (periodType === 'quarter' && /^(\d{4})-Q([1-4])$/i.test(periodValue)) {
+    const m = /^(\d{4})-Q([1-4])$/i.exec(periodValue);
+    const y = Number(m[1]);
+    const q = Number(m[2]);
+    const startM = (q - 1) * 3 + 1;
+    const endM = q * 3;
+    const lastDay = new Date(Date.UTC(y, endM, 0)).getUTCDate();
+    periodStart = `${y}-${String(startM).padStart(2, '0')}-01`;
+    periodEnd = `${y}-${String(endM).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+  } else if (periodType === 'year' && /^\d{4}/.test(periodValue)) {
+    const y = periodValue.slice(0, 4);
+    periodStart = `${y}-01-01`;
+    periodEnd = `${y}-12-31`;
+  } else if (periodType === 'all') {
+    periodStart = '2000-01-01';
+    periodEnd = '2099-12-31';
+  }
+
+  return { periodType, periodValue, periodStart, periodEnd };
+}
+
+function orderNeedsCashEventsFallback(o = {}) {
+  const rawSt = String(o.status || '').trim().toLowerCase();
+  if (o.isDeleted === true || rawSt === 'deleted' || rawSt === 'draft_unsent' || rawSt === 'draft') return false;
+  const ar = Math.max(0, Math.round(Number(o.actualReceived) || 0));
+  const rf = Math.max(0, Math.round(Number(o.customerRefundPaid) || 0));
+  if (ar === 0 && rf === 0) return false;
+  const events = Array.isArray(o.crmCashEvents) ? o.crmCashEvents : [];
+  if (events.length === 0) return true;
+  let sumRec = 0;
+  let sumRef = 0;
+  for (const ev of events) {
+    if (!ev || typeof ev !== 'object') continue;
+    const amt = Math.max(0, Math.round(Number(ev.amountVnd ?? ev.amount) || 0));
+    if (String(ev.type || '').toUpperCase() === 'REFUND') sumRef += amt;
+    else sumRec += amt;
+  }
+  return sumRec !== ar || sumRef !== rf;
+}
+
+function buildFallbackCashEventsFromVouchers(voucherDocs = [], dataEnv = 'pilot') {
+  const eventsByOrder = new Map();
+  for (const r of (Array.isArray(voucherDocs) ? voucherDocs : [])) {
+    const v = r?.data || {};
+    if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) continue;
+    const st = String(v.status || '').trim().toLowerCase();
+    if (st && st !== 'active' && st !== 'approved' && st !== 'paid') continue;
+    const orderCode = cleanOpsDocId(v.orderCode || '', 48).toUpperCase();
+    if (!orderCode) continue;
+    const amt = Math.max(0, Math.round(Number(v.amount) || 0));
+    if (amt <= 0) continue;
+    const vType = String(v.voucherType || '').trim().toUpperCase();
+    const bCat = String(v.businessCategory || '').trim().toLowerCase();
+    const evDate = String(v.voucherDate || v.txDate || v.createdAt || '').trim();
+    const evId = cleanOpsDocId(v.voucherNo || r.id || '', 80);
+    if (!evId) continue;
+
+    let evType = '';
+    if (bCat === 'customer_refund' || v.isCustomerRefund === true) {
+      evType = 'REFUND';
+    } else if (
+      (vType === 'PT' || vType === 'RECEIPT')
+      && v.appliedToOrderCash !== false
+    ) {
+      evType = 'RECEIPT';
+    }
+    if (!evType) continue;
+
+    const prev = eventsByOrder.get(orderCode) || [];
+    eventsByOrder.set(orderCode, appendCrmCashEvent(prev, {
+      id: evId,
+      type: evType,
+      date: evDate,
+      amountVnd: amt
+    }));
+  }
+  return eventsByOrder;
+}
+
+function resolveOfficialOrderDateIso(o = {}) {
+  const candidates = [o.bookedDate, o.bookingDate, o.bookedAt, o.createdDateVn, o.createdAt];
+  for (const raw of candidates) {
+    const s = String(raw || '').trim();
+    if (!s) continue;
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    const ms = Date.parse(s);
+    if (Number.isFinite(ms)) return getVnDateParts(ms).isoDate;
+  }
+  return '';
+}
+
 /**
- * Founder-only Monthly/Quarterly/Yearly CRM Report — 2 Tabs (performance & debts), STRICTLY 0 BYTE PII!
+ * Founder-only Monthly/Quarterly/Yearly CRM Report (Thẻ 31 M12):
+ *   - Strictly Founder (BW) ONLY (403 CRM_FOUNDER_ONLY for Lan Anh BP and all non-Founders)
+ *   - Hybrid crmCashEvents: drains ONLY CUSTOMERS (<= 10p) + ORDERS (<= 15p) => <= 26 subrequests by default;
+ *     bounded VOUCHERS_CASH fallback (maxPages: 6 => <= 32 / 50 total) ONLY for legacy orders missing crmCashEvents.
+ *   - Sets reconciliationWarning = 'Kỳ số liệu chưa đối soát đầy đủ' when fallback caps out or cash mismatches remain.
+ *   - Tab 1 (performance): Single Source of Truth, sorted descending by profitVnd (+ pendingNetCount).
+ *   - Tab 2 (debts): 5-column ledger (Đầu kỳ / Phát sinh [official booking date] / Đã thu đã đối soát / Điều chỉnh-Hoàn / Cuối kỳ).
+ *   - STRICTLY 0 BYTE PII (no phone, email, birthDate, names, CSKH notes, taxCode, address).
  */
 async function handleFounderMonthlyReport(env, saToken, crmAccess, body, dataEnv, fetcher, corsHeaders, nowMs) {
-  if (!crmAccess.canExportReport) {
+  if (
+    !crmAccess.canExportReport
+    || crmAccess.crmPermissionTier === 'BP_READ_ONLY'
+    || (crmAccess.crmPermissionTier !== 'BW_MASTER' && crmAccess.crmPermissionTier !== 'FOUNDER_PREVIEW')
+  ) {
     return crmJson(
-      { ok: false, error: 'CRM_FOUNDER_ONLY', message: 'Chỉ Founder mới có quyền xuất báo cáo CRM tổng hợp.' },
+      { ok: false, error: 'CRM_FOUNDER_ONLY', requiredPermission: 'BW', message: 'Chỉ Founder (quyền BW) mới có quyền xuất báo cáo CRM tổng hợp.' },
       403,
       corsHeaders
     );
   }
 
-  const vnNow = getVnDateParts(nowMs);
-  const periodType = ['month', 'quarter', 'year', 'all'].includes(String(body?.periodType || 'month').toLowerCase())
-    ? String(body?.periodType || 'month').toLowerCase()
-    : 'month';
-  const periodValue = sanitizeOpsText(
-    body?.periodValue || (periodType === 'year' ? String(vnNow.yyyy) : (periodType === 'quarter' ? `${vnNow.yyyy}-Q${Math.ceil(Number(vnNow.mm) / 3)}` : vnNow.ym)),
-    16
-  );
+  const { periodType, periodValue, periodStart, periodEnd } = resolveReportPeriodBounds(body, nowMs);
 
   const [custDocs, orderDocs] = await Promise.all([
-    fsDrainCollection(env, saToken, OPS_COLLECTIONS.CUSTOMERS, { pageSize: 300, maxDocs: 3000, maxPages: 12 }, fetcher),
-    fsDrainCollection(env, saToken, OPS_COLLECTIONS.ORDERS, { pageSize: 300, maxDocs: 5000, maxPages: 20 }, fetcher)
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.CUSTOMERS, { pageSize: 300, maxDocs: 3000, maxPages: 10 }, fetcher),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.ORDERS, { pageSize: 300, maxDocs: 4500, maxPages: 15 }, fetcher)
   ]);
 
   const custById = new Map();
@@ -2230,109 +2872,247 @@ async function handleFounderMonthlyReport(env, saToken, crmAccess, body, dataEnv
     if (d.active === false) continue;
     if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) continue;
     const cid = d.customerId || r.id;
-    const act = resolveActivationStatus(d);
+    const custType = normalizeCustomerType(d.customerType);
+    const act = resolveActivationStatus({ ...d, customerType: custType });
     if (act === 'ACTIVATED') activatedCtvCount += 1;
     else if (act === 'PENDING_ACTIVATION') pendingActivationCount += 1;
     else if (act === 'LOCKED') lockedCount += 1;
-    else unregisteredCount += 1;
+    else if (act === 'UNREGISTERED') unregisteredCount += 1;
+    const srcNorm = normalizeCrmSourceFields(d.sourceChannel || d.sourceLabel || '', '');
 
     custById.set(cid, {
       customerId: cid,
       profileCode: String(d.profileCode || d.customerCode || '').trim().toUpperCase(),
-      customerType: normalizeCustomerType(d.customerType),
+      customerType: custType,
       activationStatus: act,
-      sourceLabel: sanitizeOpsText(d.sourceLabel || '', 60),
-      ordersCount: 0,
-      revenueVnd: 0,
-      profitVnd: 0,
-      receivedVnd: 0,
-      remainingDebtVnd: 0,
-      roomNights: 0
+      sourceChannel: srcNorm.key,
+      sourceLabel: srcNorm.label,
+      periodOrders: [],
+      allEnvOrders: []
     });
   }
 
+  const envOrders = [];
+  let legacyOrdersNeedingFallback = 0;
+  for (const r of orderDocs) {
+    const o = r?.data || {};
+    if (o.isDeleted === true || o.status === 'deleted') continue;
+    if ((o.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) continue;
+    const ordObj = { ...o, orderCode: o.orderCode || r.id };
+    envOrders.push(ordObj);
+    if (orderNeedsCashEventsFallback(ordObj)) {
+      legacyOrdersNeedingFallback += 1;
+    }
+  }
+
+  // Bounded VOUCHERS_CASH fallback (maxPages: 6 => grand total <= 32 / 50 subrequests!)
+  let usedVoucherFallback = false;
+  let voucherFallbackCapped = false;
+  let fallbackCashEventsByOrder = new Map();
+  if (legacyOrdersNeedingFallback > 0) {
+    usedVoucherFallback = true;
+    const fallbackVouchers = await fsDrainCollection(
+      env,
+      saToken,
+      OPS_COLLECTIONS.VOUCHERS_CASH,
+      { pageSize: 300, maxDocs: 1800, maxPages: 6 },
+      fetcher
+    ).catch(() => []);
+    if (fallbackVouchers.length >= 1800) {
+      voucherFallbackCapped = true;
+    }
+    fallbackCashEventsByOrder = buildFallbackCashEventsFromVouchers(fallbackVouchers, dataEnv);
+  }
+
+  const unlinkedPeriodOrdersByType = { CTV: [], AGENCY: [], RETAIL: [] };
+  const unlinkedAllEnvOrders = [];
+  for (const rawOrd of envOrders) {
+    let ord = rawOrd;
+    if (orderNeedsCashEventsFallback(rawOrd)) {
+      const synthesized = fallbackCashEventsByOrder.get(String(rawOrd.orderCode || '').toUpperCase());
+      if (synthesized && synthesized.length > 0) {
+        ord = { ...rawOrd, crmCashEvents: synthesized };
+      }
+    }
+    const cid = cleanOpsDocId(ord.customerId || '', 64);
+    const officialDate = resolveOfficialOrderDateIso(ord);
+    const inPeriod = periodType === 'all' || (officialDate && officialDate >= periodStart && officialDate <= periodEnd);
+
+    if (cid && custById.has(cid)) {
+      const bucket = custById.get(cid);
+      bucket.allEnvOrders.push(ord);
+      if (inPeriod) bucket.periodOrders.push(ord);
+    } else {
+      unlinkedAllEnvOrders.push(ord);
+      if (inPeriod) {
+        const cType = normalizeCustomerType(ord.customerType);
+        (unlinkedPeriodOrdersByType[cType] || unlinkedPeriodOrdersByType.RETAIL).push(ord);
+      }
+    }
+  }
+
   const byTypePerf = {
-    CTV: { customerType: 'CTV', ordersCount: 0, revenueVnd: 0, profitVnd: 0, remainingDebtVnd: 0 },
-    AGENCY: { customerType: 'AGENCY', ordersCount: 0, revenueVnd: 0, profitVnd: 0, remainingDebtVnd: 0 },
-    RETAIL: { customerType: 'RETAIL', ordersCount: 0, revenueVnd: 0, profitVnd: 0, remainingDebtVnd: 0 }
+    CTV: { customerType: 'CTV', ordersCount: 0, revenueVnd: 0, profitVnd: 0, pendingNetCount: 0, remainingDebtVnd: 0, endingBalanceVnd: 0 },
+    AGENCY: { customerType: 'AGENCY', ordersCount: 0, revenueVnd: 0, profitVnd: 0, pendingNetCount: 0, remainingDebtVnd: 0, endingBalanceVnd: 0 },
+    RETAIL: { customerType: 'RETAIL', ordersCount: 0, revenueVnd: 0, profitVnd: 0, pendingNetCount: 0, remainingDebtVnd: 0, endingBalanceVnd: 0 }
   };
 
   let totalOrders = 0;
   let totalRevenueVnd = 0;
   let totalProfitVnd = 0;
-  let totalReceivedVnd = 0;
-  let totalRemainingDebtVnd = 0;
+  let totalPendingNetCount = 0;
   let totalRoomNights = 0;
 
-  for (const r of orderDocs) {
-    const o = r?.data || {};
-    if (o.isDeleted === true || o.status === 'deleted' || o.status === 'cancelled') continue;
-    if ((o.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) continue;
-    const orderDate = o.bookingDate || o.bookedDate || o.createdDateVn || o.createdAt || '';
-    if (!matchesReportPeriod(orderDate, periodType, periodValue)) continue;
+  let totalOpeningBalanceVnd = 0;
+  let totalIncurredVnd = 0;
+  let totalReceivedReconciledVnd = 0;
+  let totalRefundPaidVnd = 0;
+  let totalCancelReductionVnd = 0;
+  let totalAdjustmentRefundVnd = 0;
+  let totalEndingBalanceVnd = 0;
+  let totalRemainingDebtVnd = 0;
+  let totalPendingRefundVnd = 0;
+  let hasUnreconciledData = Boolean(voucherFallbackCapped);
 
-    const cid = cleanOpsDocId(o.customerId || '', 64);
-    const cType = cid && custById.has(cid)
-      ? custById.get(cid).customerType
-      : normalizeCustomerType(o.customerType);
-    const rev = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
-    const rec = Math.max(0, Math.round(Number(o.actualReceived) || 0));
-    const debt = Math.max(0, Math.round(Number(o.remainingReceivable ?? (rev - rec)) || 0));
-    const prof = Math.round(Number(o.orderProfit) || 0);
-    const nights = Math.max(0, Math.floor(Number(o.totalRoomNights) || 0));
+  const performanceRows = [];
+  const debtRows = [];
 
-    totalOrders += 1;
-    totalRevenueVnd += rev;
-    totalProfitVnd += prof;
-    totalReceivedVnd += rec;
-    totalRemainingDebtVnd += debt;
-    totalRoomNights += nights;
+  for (const cust of custById.values()) {
+    const perfAgg = aggregateCrmOrdersMetrics(cust.periodOrders);
+    let custRoomNights = 0;
+    for (const o of cust.periodOrders) {
+      const c = computeCrmOrderContribution(o);
+      if (c.counted) custRoomNights += Math.max(0, Math.floor(Number(o.totalRoomNights) || 0));
+    }
 
-    const typeBucket = byTypePerf[cType] || byTypePerf.RETAIL;
-    typeBucket.ordersCount += 1;
-    typeBucket.revenueVnd += rev;
-    typeBucket.profitVnd += prof;
-    typeBucket.remainingDebtVnd += debt;
+    const ledger = computeCrm5ColDebtLedgerRow(cust.allEnvOrders, {
+      fromDate: periodStart,
+      toDate: periodEnd
+    });
+    if (ledger.hasUnreconciledData) {
+      hasUnreconciledData = true;
+    }
 
-    if (cid && custById.has(cid)) {
-      const agg = custById.get(cid);
-      agg.ordersCount += 1;
-      agg.revenueVnd += rev;
-      agg.profitVnd += prof;
-      agg.receivedVnd += rec;
-      agg.remainingDebtVnd += debt;
-      agg.roomNights += nights;
+    totalOrders += perfAgg.ordersCount;
+    totalRevenueVnd += perfAgg.totalRevenueVnd;
+    totalProfitVnd += perfAgg.completeNetProfitVnd;
+    totalPendingNetCount += perfAgg.pendingNetCount;
+    totalRoomNights += custRoomNights;
+
+    totalOpeningBalanceVnd += ledger.openingBalanceVnd;
+    totalIncurredVnd += ledger.incurredVnd;
+    totalReceivedReconciledVnd += ledger.receivedReconciledVnd;
+    totalRefundPaidVnd += ledger.refundPaidVnd;
+    totalCancelReductionVnd += ledger.cancelReductionVnd;
+    totalAdjustmentRefundVnd += ledger.adjustmentRefundVnd;
+    totalEndingBalanceVnd += ledger.endingBalanceVnd;
+    totalRemainingDebtVnd += ledger.receivableAtEndVnd;
+    totalPendingRefundVnd += ledger.pendingRefundAtEndVnd;
+
+    const tb = byTypePerf[cust.customerType] || byTypePerf.RETAIL;
+    tb.ordersCount += perfAgg.ordersCount;
+    tb.revenueVnd += perfAgg.totalRevenueVnd;
+    tb.profitVnd += perfAgg.completeNetProfitVnd;
+    tb.pendingNetCount += perfAgg.pendingNetCount;
+    tb.remainingDebtVnd += ledger.receivableAtEndVnd;
+    tb.endingBalanceVnd += ledger.endingBalanceVnd;
+
+    performanceRows.push({
+      customerId: cust.customerId,
+      profileCode: cust.profileCode,
+      customerType: cust.customerType,
+      activationStatus: cust.activationStatus,
+      sourceChannel: cust.sourceChannel,
+      sourceLabel: cust.sourceLabel,
+      ordersCount: perfAgg.ordersCount,
+      roomNights: custRoomNights,
+      revenueVnd: perfAgg.totalRevenueVnd,
+      profitVnd: perfAgg.completeNetProfitVnd,
+      completeNetProfitVnd: perfAgg.completeNetProfitVnd,
+      completeNetOrdersCount: perfAgg.completeNetOrdersCount,
+      pendingNetCount: perfAgg.pendingNetCount,
+      allPendingNet: perfAgg.allPendingNet,
+      displayProfitLabel: perfAgg.displayProfitLabel
+    });
+
+    const hasAnyLedgerActivity = (
+      ledger.openingBalanceVnd !== 0
+      || ledger.incurredVnd !== 0
+      || ledger.receivedReconciledVnd !== 0
+      || ledger.adjustmentRefundVnd !== 0
+      || ledger.endingBalanceVnd !== 0
+    );
+    if (hasAnyLedgerActivity) {
+      debtRows.push({
+        customerId: cust.customerId,
+        profileCode: cust.profileCode,
+        customerType: cust.customerType,
+        activationStatus: cust.activationStatus,
+        ordersCount: perfAgg.ordersCount,
+        openingBalanceVnd: ledger.openingBalanceVnd,
+        incurredVnd: ledger.incurredVnd,
+        receivedReconciledVnd: ledger.receivedReconciledVnd,
+        refundPaidVnd: ledger.refundPaidVnd,
+        cancelReductionVnd: ledger.cancelReductionVnd,
+        adjustmentRefundVnd: ledger.adjustmentRefundVnd,
+        endingBalanceVnd: ledger.endingBalanceVnd,
+        endingStatusLabel: ledger.endingStatusLabel,
+        pendingRefundAtEndVnd: ledger.pendingRefundAtEndVnd,
+        receivableAtEndVnd: ledger.receivableAtEndVnd,
+        hasUnreconciledData: ledger.hasUnreconciledData,
+        reconciliationWarning: ledger.reconciliationWarning,
+        // Backward-compatible summary aliases
+        totalReceivableVnd: ledger.incurredVnd,
+        totalReceivedVnd: ledger.receivedReconciledVnd,
+        remainingDebtVnd: ledger.receivableAtEndVnd
+      });
     }
   }
 
-  const allAgg = Array.from(custById.values());
-  const performanceRows = allAgg
-    .map((x) => ({
-      customerId: x.customerId,
-      profileCode: x.profileCode,
-      customerType: x.customerType,
-      activationStatus: x.activationStatus,
-      sourceLabel: x.sourceLabel,
-      ordersCount: x.ordersCount,
-      roomNights: x.roomNights,
-      revenueVnd: x.revenueVnd,
-      profitVnd: x.profitVnd
-    }))
-    .sort((a, b) => b.revenueVnd - a.revenueVnd);
+  // Include orders that have no linked customerId yet in summary totals so totals never silently drop money
+  for (const [cType, list] of Object.entries(unlinkedPeriodOrdersByType)) {
+    if (!list.length) continue;
+    const uAgg = aggregateCrmOrdersMetrics(list);
+    let uNights = 0;
+    for (const o of list) {
+      if (computeCrmOrderContribution(o).counted) uNights += Math.max(0, Math.floor(Number(o.totalRoomNights) || 0));
+    }
+    totalOrders += uAgg.ordersCount;
+    totalRevenueVnd += uAgg.totalRevenueVnd;
+    totalProfitVnd += uAgg.completeNetProfitVnd;
+    totalPendingNetCount += uAgg.pendingNetCount;
+    totalRoomNights += uNights;
+    const tb = byTypePerf[cType] || byTypePerf.RETAIL;
+    tb.ordersCount += uAgg.ordersCount;
+    tb.revenueVnd += uAgg.totalRevenueVnd;
+    tb.profitVnd += uAgg.completeNetProfitVnd;
+    tb.pendingNetCount += uAgg.pendingNetCount;
+  }
+  if (unlinkedAllEnvOrders.length > 0) {
+    const uLedger = computeCrm5ColDebtLedgerRow(unlinkedAllEnvOrders, { fromDate: periodStart, toDate: periodEnd });
+    if (uLedger.hasUnreconciledData) hasUnreconciledData = true;
+    totalOpeningBalanceVnd += uLedger.openingBalanceVnd;
+    totalIncurredVnd += uLedger.incurredVnd;
+    totalReceivedReconciledVnd += uLedger.receivedReconciledVnd;
+    totalRefundPaidVnd += uLedger.refundPaidVnd;
+    totalCancelReductionVnd += uLedger.cancelReductionVnd;
+    totalAdjustmentRefundVnd += uLedger.adjustmentRefundVnd;
+    totalEndingBalanceVnd += uLedger.endingBalanceVnd;
+    totalRemainingDebtVnd += uLedger.receivableAtEndVnd;
+    totalPendingRefundVnd += uLedger.pendingRefundAtEndVnd;
+  }
 
-  const debtRows = allAgg
-    .filter((x) => x.remainingDebtVnd > 0)
-    .map((x) => ({
-      customerId: x.customerId,
-      profileCode: x.profileCode,
-      customerType: x.customerType,
-      activationStatus: x.activationStatus,
-      ordersCount: x.ordersCount,
-      totalReceivableVnd: x.revenueVnd,
-      totalReceivedVnd: x.receivedVnd,
-      remainingDebtVnd: x.remainingDebtVnd
-    }))
-    .sort((a, b) => b.remainingDebtVnd - a.remainingDebtVnd);
+  // Tab 1 M12: Sort descending by profitVnd (completeNetProfitVnd), keeping allPendingNet separated cleanly
+  performanceRows.sort((a, b) => {
+    if (a.allPendingNet !== b.allPendingNet) return a.allPendingNet ? 1 : -1;
+    if (b.profitVnd !== a.profitVnd) return b.profitVnd - a.profitVnd;
+    return (b.revenueVnd - a.revenueVnd) || (b.ordersCount - a.ordersCount);
+  });
+
+  // Tab 2 M12: Sort descending by endingBalanceVnd (highest receivable first, pending refund at end)
+  debtRows.sort((a, b) => (b.endingBalanceVnd - a.endingBalanceVnd) || (b.incurredVnd - a.incurredVnd));
+
+  const reconciliationWarning = hasUnreconciledData ? 'Kỳ số liệu chưa đối soát đầy đủ' : '';
 
   const reportPayload = stripAllPiiDeep({
     ok: true,
@@ -2340,6 +3120,12 @@ async function handleFounderMonthlyReport(env, saToken, crmAccess, body, dataEnv
     dataEnv,
     periodType,
     periodValue,
+    periodStart,
+    periodEnd,
+    usedVoucherFallback,
+    voucherFallbackCapped,
+    hasUnreconciledData,
+    reconciliationWarning,
     tabs: {
       performance: {
         summary: {
@@ -2351,21 +3137,34 @@ async function handleFounderMonthlyReport(env, saToken, crmAccess, body, dataEnv
           totalOrders,
           totalRoomNights,
           totalRevenueVnd,
-          totalProfitVnd
+          totalProfitVnd,
+          totalPendingNetCount
         },
         byType: Object.values(byTypePerf),
         rows: performanceRows
       },
       debts: {
         summary: {
-          debtorCustomersCount: debtRows.length,
-          totalReceivableVnd: totalRevenueVnd,
-          totalReceivedVnd,
-          totalRemainingDebtVnd
+          debtorCustomersCount: debtRows.filter((x) => x.endingBalanceVnd > 0).length,
+          pendingRefundCustomersCount: debtRows.filter((x) => x.endingBalanceVnd < 0).length,
+          totalOpeningBalanceVnd,
+          totalIncurredVnd,
+          totalReceivedReconciledVnd,
+          totalRefundPaidVnd,
+          totalCancelReductionVnd,
+          totalAdjustmentRefundVnd,
+          totalEndingBalanceVnd,
+          totalReceivableVnd: totalIncurredVnd,
+          totalReceivedVnd: totalReceivedReconciledVnd,
+          totalRemainingDebtVnd,
+          totalPendingRefundVnd,
+          hasUnreconciledData,
+          reconciliationWarning
         },
         byType: Object.values(byTypePerf).map((b) => ({
           customerType: b.customerType,
-          remainingDebtVnd: b.remainingDebtVnd
+          remainingDebtVnd: b.remainingDebtVnd,
+          endingBalanceVnd: b.endingBalanceVnd
         })),
         rows: debtRows
       }
@@ -2373,6 +3172,611 @@ async function handleFounderMonthlyReport(env, saToken, crmAccess, body, dataEnv
   });
 
   return crmJson(reportPayload, 200, corsHeaders);
+}
+
+/**
+ * Pure 0-Token Near-Match Suggestion Detector (Thẻ 31 M10):
+ * Detects active customers with same normalized name but different/missing phones so Founder decides manually.
+ * NEVER auto-merges!
+ */
+function buildNearMatchSuggestionsFromCustomers(activeCustomers = [], openDuplicateTickets = []) {
+  const byNameKey = new Map();
+  for (const c of (Array.isArray(activeCustomers) ? activeCustomers : [])) {
+    if (!c || c.active === false) continue;
+    const rawName = sanitizeOpsText(c.officialName || c.defaultGuestRepName || c.ctvName || c.name || '', 120);
+    const normName = foldVi(rawName).replace(/\s+/g, ' ').trim();
+    if (!normName || normName.length < 2) continue;
+    if (!byNameKey.has(normName)) byNameKey.set(normName, []);
+    byNameKey.get(normName).push(c);
+  }
+
+  const suggestions = [];
+  for (const [normName, group] of byNameKey.entries()) {
+    if (group.length < 2) continue;
+    const uniqueCusts = [];
+    const seenIds = new Set();
+    for (const c of group) {
+      const cid = String(c.customerId || '').trim();
+      if (!cid || seenIds.has(cid)) continue;
+      seenIds.add(cid);
+      uniqueCusts.push(c);
+    }
+    if (uniqueCusts.length < 2) continue;
+
+    const phoneDigitSets = uniqueCusts.map((c) => new Set(normalizeCustomerPhonesList(c).map((p) => p.digits)));
+    const hasMissingPhone = phoneDigitSets.some((s) => s.size === 0);
+    const allDistinctDigits = new Set();
+    for (const s of phoneDigitSets) for (const d of s) allDistinctDigits.add(d);
+    const hasDifferentPhones = allDistinctDigits.size >= 2 || hasMissingPhone;
+
+    suggestions.push({
+      suggestionId: cleanOpsDocId(`near_name_${normName.replace(/[^a-z0-9]+/g, '_')}`, 80),
+      matchType: hasDifferentPhones ? 'SAME_NAME_DIFF_OR_MISSING_PHONE' : 'SAME_NAME_UNVERIFIED_PHONE',
+      normalizedName: normName,
+      reason: hasMissingPhone
+        ? 'Trùng tên nhưng thiếu SĐT ở ít nhất 1 hồ sơ — chờ Founder kiểm tra ghép/tách thủ công.'
+        : 'Trùng tên nhưng khác SĐT hoặc chưa xác minh — chờ Founder kiểm tra ghép/tách thủ công.',
+      recommendedAction: 'FOUNDER_MANUAL_REVIEW',
+      autoMerged: false,
+      customers: uniqueCusts.map((c) => {
+        const phones = normalizeCustomerPhonesList(c);
+        return {
+          customerId: c.customerId || '',
+          profileCode: String(c.profileCode || c.customerCode || '').trim().toUpperCase(),
+          customerType: normalizeCustomerType(c.customerType),
+          officialName: sanitizeOpsText(c.officialName || c.defaultGuestRepName || c.ctvName || '', 120),
+          phone: phones[0]?.raw || c.phone || '',
+          phonesCount: phones.length,
+          verified: isCustomerVerifiedForPhone(c),
+          activationStatus: resolveActivationStatus(c),
+          createdAt: c.createdAt || ''
+        };
+      })
+    });
+  }
+
+  for (const t of (Array.isArray(openDuplicateTickets) ? openDuplicateTickets : [])) {
+    if (!t || String(t.status || '').toUpperCase() !== 'OPEN') continue;
+    suggestions.push({
+      suggestionId: cleanOpsDocId(t.id || '', 80),
+      matchType: 'DUPLICATE_PHONE_REVIEW',
+      normalizedName: '',
+      reason: 'Trùng SĐT giữa các hồ sơ chưa xác minh — chờ Founder duyệt ghép/tách.',
+      recommendedAction: 'FOUNDER_MANUAL_REVIEW',
+      autoMerged: false,
+      ticketId: t.id || '',
+      phone: t.phone || '',
+      candidateCustomerIds: Array.isArray(t.candidateCustomerIds) ? t.candidateCustomerIds : (Array.isArray(t.customerIds) ? t.customerIds : [])
+    });
+  }
+
+  return suggestions;
+}
+
+async function handleGetNearMatchSuggestions(env, saToken, crmAccess, dataEnv, fetcher, corsHeaders) {
+  if (!crmAccess.canManageMasterCrm || crmAccess.crmPermissionTier !== 'BW_MASTER') {
+    return crmJson(
+      { ok: false, error: 'CRM_FOUNDER_ONLY', requiredPermission: 'BW', message: 'Chỉ Founder (quyền BW) mới có quyền xem gợi ý hồ sơ gần giống.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const [custDocs, queueDocs] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.CUSTOMERS, { pageSize: 300, maxDocs: 3000, maxPages: 10 }, fetcher).catch(() => []),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE, { pageSize: 200, maxDocs: 600, maxPages: 3 }, fetcher).catch(() => [])
+  ]);
+
+  const activeCustomers = [];
+  for (const r of custDocs) {
+    const d = r?.data || {};
+    if (d.active === false) continue;
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) continue;
+    activeCustomers.push({ ...d, customerId: d.customerId || r.id });
+  }
+  const openTickets = [];
+  for (const r of queueDocs) {
+    const d = r?.data || {};
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) continue;
+    if (String(d.type || '') === 'CRM_DUPLICATE_SUSPECT' && String(d.status || '').toUpperCase() === 'OPEN') {
+      openTickets.push({ ...d, id: d.id || r.id });
+    }
+  }
+
+  const suggestions = buildNearMatchSuggestionsFromCustomers(activeCustomers, openTickets);
+  return crmJson({
+    ok: true,
+    dataEnv,
+    autoMerged: false,
+    totalSuggestions: suggestions.length,
+    suggestions
+  }, 200, corsHeaders);
+}
+
+/**
+ * M08.3 + M09 + M10 + M12: Idempotent, Zero-Wipe Live CRM Backfill (Founder BW ONLY).
+ *   - dryRun: true (default) -> returns full stats + K0001 order-by-order reconciliation audit + nearMatchSuggestions
+ *   - dryRun: false -> applies up to chunkSize (<= 15) pending items atomically in 1 TX:
+ *       1) Links portal_ctv_accounts into ops_customers (preserving original C/D/K master code if verified phone matches)
+ *       2) Links historical ops_orders to ops_customers + recomputes ops_customer_sales_links (0đ drift, 0 'outside_web')
+ *       3) Backfills ops_orders.crmCashEvents from ops_vouchers_cash so M12 stays <= 26 subrequests
+ *   - Zero-Wipe: NEVER deletes or wipes any existing customer, link, or order!
+ */
+async function handleBackfillCrmLive(env, saToken, actor, crmAccess, body, dataEnv, fetcher, corsHeaders, nowMs) {
+  if (!crmAccess.canManageMasterCrm || crmAccess.crmPermissionTier !== 'BW_MASTER') {
+    return crmJson(
+      { ok: false, error: 'CRM_FOUNDER_ONLY', requiredPermission: 'BW', message: 'Chỉ Founder (quyền BW) mới có quyền chạy Backfill CRM Live.' },
+      403,
+      corsHeaders
+    );
+  }
+  const roBlock = await assertCrmWritable(actor, crmAccess, corsHeaders);
+  if (roBlock) return roBlock;
+
+  const dryRun = body?.dryRun === false ? false : true;
+  const chunkSize = Math.min(BACKFILL_LIVE_MAX_CHUNK, Math.max(1, Math.floor(Number(body?.chunkSize) || BACKFILL_LIVE_MAX_CHUNK)));
+  const targetProfileCode = sanitizeOpsText(body?.targetProfileCode || 'K0001', 24).toUpperCase();
+  const nowIso = new Date(nowMs || Date.now()).toISOString();
+
+  const [custDocs, linkDocs, ctvDocs, orderDocs, voucherDocs] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.CUSTOMERS, { pageSize: 300, maxDocs: 3000, maxPages: 10 }, fetcher).catch(() => []),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, { pageSize: 300, maxDocs: 4000, maxPages: 12 }, fetcher).catch(() => []),
+    fsDrainCollection(env, saToken, 'portal_ctv_accounts', { pageSize: 250, maxDocs: 2000, maxPages: 8 }, fetcher).catch(() => []),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.ORDERS, { pageSize: 300, maxDocs: 4000, maxPages: 12 }, fetcher).catch(() => []),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, { pageSize: 300, maxDocs: 2400, maxPages: 8 }, fetcher).catch(() => [])
+  ]);
+
+  const customersById = new Map();
+  const customerIdByCtvUid = new Map();
+  const customerIdByVerifiedPhone = new Map();
+  const customerIdByProfileCode = new Map();
+  const activeCustomers = [];
+
+  for (const r of custDocs) {
+    const d = r?.data || {};
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) continue;
+    const cid = d.customerId || r.id;
+    const obj = { ...d, customerId: cid };
+    customersById.set(cid, obj);
+    if (d.active === false) continue;
+    activeCustomers.push(obj);
+    const pCode = String(d.profileCode || d.customerCode || '').trim().toUpperCase();
+    if (pCode) customerIdByProfileCode.set(pCode, cid);
+    if (d.ctvUid) customerIdByCtvUid.set(String(d.ctvUid), cid);
+    for (const p of normalizeCustomerPhonesList(obj)) {
+      if (p.verified === true || isCustomerVerifiedForPhone(obj, p.digits)) {
+        if (!customerIdByVerifiedPhone.has(p.digits)) customerIdByVerifiedPhone.set(p.digits, cid);
+      }
+    }
+  }
+
+  const existingLinksById = new Map();
+  const linksByCustId = new Map();
+  for (const r of linkDocs) {
+    const ld = r?.data || {};
+    if ((ld.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) continue;
+    const lid = ld.linkId || r.id;
+    existingLinksById.set(lid, { ...ld, linkId: lid });
+    if (ld.active !== false && ld.customerId) {
+      if (!linksByCustId.has(ld.customerId)) linksByCustId.set(ld.customerId, []);
+      linksByCustId.get(ld.customerId).push(ld);
+    }
+  }
+
+  const envOrders = [];
+  for (const r of orderDocs) {
+    const o = r?.data || {};
+    if (o.isDeleted === true || o.status === 'deleted') continue;
+    if ((o.dataEnv === 'live' ? 'live' : 'pilot') !== dataEnv) continue;
+    envOrders.push({ ...o, orderCode: o.orderCode || r.id });
+  }
+
+  // 1) Plan CTV account linkages (preserve existing C/D/K master code if verified phone matches!)
+  const plannedCtvUpdates = [];
+  const plannedCtvCreates = [];
+  for (const r of ctvDocs) {
+    const ctv = r?.data || {};
+    if (ctv.dataEnv && ctv.dataEnv !== dataEnv) continue;
+    if (ctv.active === false || String(ctv.approvalStatus || '').toUpperCase() === 'REJECTED') continue;
+    const ctvUid = cleanOpsDocId(ctv.uid || r.id || '', 128);
+    if (!ctvUid) continue;
+    if (customerIdByCtvUid.has(ctvUid)) continue;
+
+    const normPhone = normalizeVnPhone(ctv.phone || '');
+    const digits = extractPhoneDigits(normPhone);
+    const matchedCustId = digits.length >= 8 ? customerIdByVerifiedPhone.get(digits) : '';
+    const ctvCode = String(ctv.profileCode || ctv.ctvCode || '').trim().toUpperCase();
+    const actStatus = (ctv.loginLocked === true || String(ctv.approvalStatus || '').toUpperCase() === 'LOCKED')
+      ? 'LOCKED'
+      : (String(ctv.approvalStatus || '').toUpperCase() === 'PENDING_APPROVAL' ? 'PENDING_ACTIVATION' : 'ACTIVATED');
+
+    if (matchedCustId && customersById.has(matchedCustId)) {
+      plannedCtvUpdates.push({
+        kind: 'link_ctv_to_existing_master',
+        customerId: matchedCustId,
+        ctvUid,
+        ctvCode,
+        ctvName: sanitizeOpsText(ctv.fullName || ctv.name || '', 120),
+        activationStatus: actStatus,
+        assignedSalesEmail: String(ctv.assignedSalesEmail || ctv.salesEmail || '').trim().toLowerCase(),
+        assignedSalesName: sanitizeOpsText(ctv.assignedSalesName || ctv.salesName || '', 80)
+      });
+    } else {
+      plannedCtvCreates.push({
+        kind: 'create_customer_from_ctv',
+        ctvUid,
+        ctvCode,
+        officialName: sanitizeOpsText(ctv.fullName || ctv.name || ctv.email || ctvUid, 120),
+        phone: normPhone,
+        phoneDigits: digits,
+        email: normalizeEmail(ctv.email || ''),
+        activationStatus: actStatus,
+        assignedSalesEmail: String(ctv.assignedSalesEmail || ctv.salesEmail || '').trim().toLowerCase(),
+        assignedSalesName: sanitizeOpsText(ctv.assignedSalesName || ctv.salesName || '', 80),
+        createdAt: ctv.createdAt || nowIso
+      });
+    }
+  }
+
+  // 2) Plan cash event backfill from ops_vouchers_cash
+  const voucherEventsByOrder = buildFallbackCashEventsFromVouchers(voucherDocs, dataEnv);
+  const plannedOrderCashBackfills = [];
+  const plannedOrderCustomerLinks = [];
+
+  for (const o of envOrders) {
+    const existingEvs = Array.isArray(o.crmCashEvents) ? o.crmCashEvents : [];
+    const fromVouchers = voucherEventsByOrder.get(o.orderCode) || [];
+    if (fromVouchers.length > 0) {
+      let merged = existingEvs;
+      for (const ev of fromVouchers) {
+        merged = appendCrmCashEvent(merged, ev);
+      }
+      if (JSON.stringify(merged) !== JSON.stringify(existingEvs)) {
+        plannedOrderCashBackfills.push({
+          kind: 'backfill_order_cash_events',
+          orderCode: o.orderCode,
+          crmCashEvents: merged
+        });
+      }
+    }
+
+    if (!o.customerId) {
+      let resolvedCid = '';
+      if (o.ctvUid && customerIdByCtvUid.has(String(o.ctvUid))) {
+        resolvedCid = customerIdByCtvUid.get(String(o.ctvUid));
+      }
+      if (!resolvedCid) {
+        const ordDigits = extractPhoneDigits(o.ctvPhone || o.guestPhone || '');
+        if (ordDigits.length >= 8 && customerIdByVerifiedPhone.has(ordDigits)) {
+          resolvedCid = customerIdByVerifiedPhone.get(ordDigits);
+        }
+      }
+      if (resolvedCid) {
+        plannedOrderCustomerLinks.push({
+          kind: 'attach_order_customer_id',
+          orderCode: o.orderCode,
+          customerId: resolvedCid,
+          salesEmail: String(o.salesEmail || '').trim().toLowerCase()
+        });
+      }
+    }
+  }
+
+  // 3) Plan ops_customer_sales_links recompute (detects any drift or legacy 'outside_web')
+  const ordersByLinkId = new Map();
+  for (const o of envOrders) {
+    const cid = cleanOpsDocId(o.customerId || '', 64);
+    const sEmail = String(o.salesEmail || '').trim().toLowerCase();
+    if (!cid || !sEmail) continue;
+    const lid = buildCustomerSalesLinkDocId(dataEnv, cid, sEmail);
+    if (!lid) continue;
+    if (!ordersByLinkId.has(lid)) ordersByLinkId.set(lid, { customerId: cid, salesEmail: sEmail, salesName: o.salesName || '', orders: [] });
+    ordersByLinkId.get(lid).orders.push(o);
+  }
+  for (const [lid, exLink] of existingLinksById.entries()) {
+    if (exLink.active === false) continue;
+    if (!ordersByLinkId.has(lid) && exLink.customerId && exLink.salesEmail) {
+      ordersByLinkId.set(lid, { customerId: exLink.customerId, salesEmail: String(exLink.salesEmail).toLowerCase(), salesName: exLink.salesName || '', orders: [] });
+    }
+  }
+
+  const plannedLinkSyncs = [];
+  for (const [lid, group] of ordersByLinkId.entries()) {
+    const prevLink = existingLinksById.get(lid) || null;
+    const baseLink = prevLink || {
+      linkId: lid,
+      dataEnv,
+      customerId: group.customerId,
+      salesEmail: group.salesEmail,
+      salesName: sanitizeOpsText(group.salesName || '', 80),
+      aliasName: sanitizeOpsText(customersById.get(group.customerId)?.officialName || '', 120),
+      sourceChannel: 'personal',
+      linkedAt: nowIso,
+      active: true
+    };
+    const desired = recomputeCustomerLinkFromOrders(group.orders, baseLink);
+    const hasDrift = !prevLink
+      || String(prevLink.sourceChannel || '').toLowerCase() === 'outside_web'
+      || Math.max(0, Number(prevLink.validOrdersCount ?? prevLink.ordersCount) || 0) !== desired.ordersCount
+      || Math.max(0, Math.round(Number(prevLink.totalRevenueVnd) || 0)) !== desired.totalRevenueVnd
+      || Math.max(0, Math.round(Number(prevLink.actualReceivedVnd) || 0)) !== desired.actualReceivedVnd
+      || Math.max(0, Math.round(Number(prevLink.customerRefundPaidVnd) || 0)) !== desired.customerRefundPaidVnd
+      || Math.max(0, Math.round(Number(prevLink.remainingDebtVnd) || 0)) !== desired.remainingDebtVnd
+      || Math.max(0, Math.round(Number(prevLink.pendingRefundVnd) || 0)) !== desired.pendingRefundVnd
+      || Math.round(Number(prevLink.completeNetProfitVnd ?? prevLink.totalProfitVnd) || 0) !== desired.completeNetProfitVnd
+      || Math.max(0, Number(prevLink.pendingNetCount ?? prevLink.pendingNetOrdersCount) || 0) !== desired.pendingNetCount;
+    if (hasDrift) {
+      plannedLinkSyncs.push({
+        kind: 'sync_customer_sales_link',
+        linkId: lid,
+        customerId: group.customerId,
+        salesEmail: group.salesEmail,
+        doc: {
+          ...desired,
+          linkId: lid,
+          dataEnv,
+          customerId: group.customerId,
+          salesEmail: group.salesEmail,
+          active: true,
+          updatedAt: nowIso
+        }
+      });
+    }
+  }
+
+  // 4) Detailed K0001 (or targetProfileCode) audit report
+  const targetCid = customerIdByProfileCode.get(targetProfileCode) || '';
+  let targetAudit = null;
+  if (targetCid) {
+    const targetCust = customersById.get(targetCid);
+    const targetOrders = envOrders.filter((o) => String(o.customerId || '') === targetCid);
+    const targetLinks = linksByCustId.get(targetCid) || [];
+    const cachedRemainingDebtVnd = targetLinks.reduce((s, l) => s + Math.max(0, Math.round(Number(l.remainingDebtVnd) || 0)), 0);
+    const cachedRevenueVnd = targetLinks.reduce((s, l) => s + Math.max(0, Math.round(Number(l.totalRevenueVnd) || 0)), 0);
+    const cachedProfitVnd = targetLinks.reduce((s, l) => s + Math.round(Number(l.completeNetProfitVnd ?? l.totalProfitVnd) || 0), 0);
+    const liveAgg = aggregateCrmOrdersMetrics(targetOrders);
+    targetAudit = {
+      profileCode: targetProfileCode,
+      customerId: targetCid,
+      officialName: sanitizeOpsText(targetCust?.officialName || targetCust?.defaultGuestRepName || '', 120),
+      cachedLinkTotals: {
+        linksCount: targetLinks.length,
+        totalRevenueVnd: cachedRevenueVnd,
+        remainingDebtVnd: cachedRemainingDebtVnd,
+        totalProfitVnd: cachedProfitVnd
+      },
+      liveComputedTotals: {
+        ordersCount: liveAgg.ordersCount,
+        excludedDraftCount: liveAgg.excludedDraftCount,
+        excludedCancelledNoPenaltyCount: liveAgg.excludedCancelledNoPenaltyCount,
+        totalRevenueVnd: liveAgg.totalRevenueVnd,
+        actualReceivedVnd: liveAgg.actualReceivedVnd,
+        customerRefundPaidVnd: liveAgg.customerRefundPaidVnd,
+        remainingDebtVnd: liveAgg.remainingDebtVnd,
+        pendingRefundVnd: liveAgg.pendingRefundVnd,
+        completeNetProfitVnd: liveAgg.completeNetProfitVnd,
+        pendingNetCount: liveAgg.pendingNetCount
+      },
+      driftVnd: cachedRemainingDebtVnd - liveAgg.remainingDebtVnd,
+      ordersBreakdown: targetOrders.map((o) => {
+        const c = computeCrmOrderContribution(o);
+        return {
+          orderCode: o.orderCode,
+          status: o.status || '',
+          statusVi: c.statusVi,
+          counted: c.counted,
+          excludedReason: c.excludedReason,
+          totalRevenueVnd: c.totalRevenueVnd,
+          actualReceivedVnd: c.actualReceivedVnd,
+          customerRefundPaidVnd: c.customerRefundPaidVnd,
+          remainingDebtVnd: c.remainingDebtVnd,
+          pendingRefundVnd: c.pendingRefundVnd,
+          hasCompleteNet: c.hasCompleteNet,
+          orderProfitVnd: c.orderProfitVnd
+        };
+      })
+    };
+  }
+
+  const nearMatchSuggestions = buildNearMatchSuggestionsFromCustomers(activeCustomers, []);
+
+  // Build unified work queue (strictly capped at chunkSize <= 15 per invocation for Cloudflare safety)
+  const allWorkItems = [
+    ...plannedCtvUpdates,
+    ...plannedCtvCreates,
+    ...plannedOrderCustomerLinks,
+    ...plannedOrderCashBackfills,
+    ...plannedLinkSyncs
+  ];
+  const chunkToApply = allWorkItems.slice(0, chunkSize);
+  let appliedCount = 0;
+
+  if (!dryRun && chunkToApply.length > 0) {
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      for (const work of chunkToApply) {
+        if (work.kind === 'link_ctv_to_existing_master') {
+          const cur = customersById.get(work.customerId);
+          if (!cur) continue;
+          const nextMaster = {
+            ...cur,
+            // M10 invariant: NEVER overwrite existing masterId / profileCode / customerCode (C/D/K)!
+            customerType: normalizeCustomerType(cur.customerType) === 'AGENCY' ? 'AGENCY' : 'CTV',
+            ctvUid: work.ctvUid,
+            ctvCode: work.ctvCode || cur.ctvCode || '',
+            memberCode: work.ctvCode || cur.memberCode || '',
+            ctvName: work.ctvName || cur.ctvName || '',
+            verified: true,
+            activationStatus: work.activationStatus,
+            updatedBy: actor.email,
+            updatedAt: nowIso
+          };
+          tx.set(OPS_COLLECTIONS.CUSTOMERS, work.customerId, nextMaster);
+          if (work.assignedSalesEmail) {
+            const lid = buildCustomerSalesLinkDocId(dataEnv, work.customerId, work.assignedSalesEmail);
+            if (lid && !existingLinksById.has(lid)) {
+              tx.set(OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, lid, {
+                linkId: lid,
+                dataEnv,
+                customerId: work.customerId,
+                salesEmail: work.assignedSalesEmail,
+                salesName: work.assignedSalesName || '',
+                aliasName: cur.officialName || work.ctvName || '',
+                sourceChannel: 'online_web',
+                sourceChannelLabel: normalizeCrmCustomerSource('online_web'),
+                ordersCount: 0,
+                validOrdersCount: 0,
+                totalRevenueVnd: 0,
+                actualReceivedVnd: 0,
+                customerRefundPaidVnd: 0,
+                remainingDebtVnd: 0,
+                pendingRefundVnd: 0,
+                totalProfitVnd: 0,
+                completeNetProfitVnd: 0,
+                completeNetOrdersCount: 0,
+                pendingNetCount: 0,
+                pendingNetOrdersCount: 0,
+                linkedAt: nowIso,
+                updatedAt: nowIso,
+                active: true
+              });
+            }
+          }
+          appliedCount += 1;
+        } else if (work.kind === 'create_customer_from_ctv') {
+          const newCustId = generateCustomerId();
+          const assignedCode = isCanonicalCdkCode(work.ctvCode)
+            ? work.ctvCode
+            : await allocateCanonicalCdkCodeInTx(tx, env, dataEnv, 'CTV');
+          const phonesArr = work.phoneDigits.length >= 8
+            ? [{ digits: work.phoneDigits, raw: work.phone, verified: true, addedBySalesEmail: work.assignedSalesEmail || actor.email, addedBySalesEmails: [work.assignedSalesEmail || actor.email], addedAt: nowIso }]
+            : [];
+          const newDoc = {
+            customerId: newCustId,
+            masterId: newCustId,
+            profileCode: assignedCode,
+            displayCode: assignedCode,
+            customerCode: assignedCode,
+            ctvCode: work.ctvCode || assignedCode,
+            memberCode: work.ctvCode || assignedCode,
+            legacyCustomerCodes: collectLegacyCustomerCodes([], [work.ctvCode]),
+            dataEnv,
+            customerType: 'CTV',
+            officialName: work.officialName,
+            defaultGuestRepName: work.officialName,
+            phone: work.phone,
+            phones: phonesArr,
+            email: work.email,
+            birthDate: '',
+            ctvUid: work.ctvUid,
+            ctvName: work.officialName,
+            verified: true,
+            activationStatus: work.activationStatus,
+            sourceChannel: 'online_web',
+            sourceLabel: normalizeCrmCustomerSource('online_web'),
+            active: true,
+            createdBy: work.assignedSalesEmail || actor.email,
+            createdAt: work.createdAt || nowIso,
+            updatedBy: actor.email,
+            updatedAt: nowIso
+          };
+          tx.set(OPS_COLLECTIONS.CUSTOMERS, newCustId, newDoc);
+          if (work.phoneDigits.length >= 8) {
+            await upsertPhoneLookupIndexInTx(tx, env, dataEnv, newDoc, nowIso, [work.phoneDigits]);
+          }
+          if (work.assignedSalesEmail) {
+            const lid = buildCustomerSalesLinkDocId(dataEnv, newCustId, work.assignedSalesEmail);
+            if (lid) {
+              tx.set(OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, lid, {
+                linkId: lid,
+                dataEnv,
+                customerId: newCustId,
+                salesEmail: work.assignedSalesEmail,
+                salesName: work.assignedSalesName || '',
+                aliasName: work.officialName,
+                sourceChannel: 'online_web',
+                sourceChannelLabel: normalizeCrmCustomerSource('online_web'),
+                ordersCount: 0,
+                validOrdersCount: 0,
+                totalRevenueVnd: 0,
+                actualReceivedVnd: 0,
+                customerRefundPaidVnd: 0,
+                remainingDebtVnd: 0,
+                pendingRefundVnd: 0,
+                totalProfitVnd: 0,
+                completeNetProfitVnd: 0,
+                completeNetOrdersCount: 0,
+                pendingNetCount: 0,
+                pendingNetOrdersCount: 0,
+                linkedAt: nowIso,
+                updatedAt: nowIso,
+                active: true
+              });
+            }
+          }
+          appliedCount += 1;
+        } else if (work.kind === 'attach_order_customer_id') {
+          tx.set(
+            OPS_COLLECTIONS.ORDERS,
+            work.orderCode,
+            { customerId: work.customerId, updatedAt: nowIso },
+            { updateMask: ['customerId', 'updatedAt'] }
+          );
+          appliedCount += 1;
+        } else if (work.kind === 'backfill_order_cash_events') {
+          tx.set(
+            OPS_COLLECTIONS.ORDERS,
+            work.orderCode,
+            { crmCashEvents: work.crmCashEvents, updatedAt: nowIso },
+            { updateMask: ['crmCashEvents', 'updatedAt'] }
+          );
+          appliedCount += 1;
+        } else if (work.kind === 'sync_customer_sales_link') {
+          tx.set(OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, work.linkId, work.doc);
+          appliedCount += 1;
+        }
+      }
+
+      if (appliedCount > 0) {
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'backfill_crm_live',
+          entityType: 'crm_backfill',
+          entityId: `${dataEnv}_crm_backfill_${nowMs}`,
+          dataEnv,
+          detail: { chunkSize, appliedCount, totalPendingBefore: allWorkItems.length }
+        });
+      }
+    }, { fetcher });
+  }
+
+  const remainingCount = dryRun ? allWorkItems.length : Math.max(0, allWorkItems.length - appliedCount);
+  const idempotentNoOp = !dryRun && appliedCount === 0 && allWorkItems.length === 0;
+
+  return crmJson({
+    ok: true,
+    dataEnv,
+    dryRun,
+    chunkSize,
+    zeroWipeGuaranteed: true,
+    idempotentNoOp,
+    stats: {
+      existingCustomersCount: activeCustomers.length,
+      existingLinksCount: existingLinksById.size,
+      totalEnvOrdersCount: envOrders.length,
+      ctvToLinkExistingMasterCount: plannedCtvUpdates.length,
+      ctvToCreateCustomerCount: plannedCtvCreates.length,
+      ordersMissingCustomerIdCount: plannedOrderCustomerLinks.length,
+      ordersNeedingCashEventsCount: plannedOrderCashBackfills.length,
+      linksNeedingSyncCount: plannedLinkSyncs.length,
+      totalPendingCount: allWorkItems.length,
+      appliedCount: dryRun ? 0 : appliedCount,
+      plannedChunkCount: chunkToApply.length,
+      remainingCount,
+      hasMore: remainingCount > 0
+    },
+    targetAudit,
+    nearMatchSuggestions
+  }, 200, corsHeaders);
 }
 
 /**
@@ -3481,6 +4885,12 @@ export async function onRequestPost(context) {
     if (action === 'crm_add_care_log') {
       return await handleCrmAddCareLog(env, auth.saToken, auth.actor, crmAccess, body, dataEnv, fetcher, corsHeaders);
     }
+    if (action === 'complete_care_log' || action === 'crm_complete_care_log') {
+      return await handleCompleteCareLog(env, auth.saToken, auth.actor, crmAccess, body, dataEnv, fetcher, corsHeaders, nowMs);
+    }
+    if (action === 'reschedule_care_log' || action === 'crm_reschedule_care_log') {
+      return await handleRescheduleCareLog(env, auth.saToken, auth.actor, crmAccess, body, dataEnv, fetcher, corsHeaders, nowMs);
+    }
     if (action === 'update' || action === 'crm_update_profile') {
       return await handleUpdate(env, auth.saToken, auth.actor, crmAccess, body, dataEnv, fetcher, corsHeaders);
     }
@@ -3492,6 +4902,12 @@ export async function onRequestPost(context) {
     }
     if (action === 'crm_founder_monthly_report') {
       return await handleFounderMonthlyReport(env, auth.saToken, crmAccess, body, dataEnv, fetcher, corsHeaders, nowMs);
+    }
+    if (action === 'get_near_match_suggestions' || action === 'crm_near_match_suggestions') {
+      return await handleGetNearMatchSuggestions(env, auth.saToken, crmAccess, dataEnv, fetcher, corsHeaders);
+    }
+    if (action === 'backfill_crm_live' || action === 'crm_backfill_live') {
+      return await handleBackfillCrmLive(env, auth.saToken, auth.actor, crmAccess, body, dataEnv, fetcher, corsHeaders, nowMs);
     }
     if (action === 'crm_founder_merge_claim') {
       return await handleFounderMergeClaim(env, auth.saToken, auth.actor, crmAccess, body, dataEnv, fetcher, corsHeaders);

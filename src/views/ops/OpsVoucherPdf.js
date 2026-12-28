@@ -468,6 +468,32 @@ export function isVoucherPdfExportable(raw) {
   return EXPORTABLE_VOUCHER_TYPES.has(rawType);
 }
 
+function stripAccountingNoteFromPdfObject(obj) {
+  if (!obj || typeof obj !== 'object') return {};
+  const clone = { ...obj };
+  delete clone.accountingNote;
+  delete clone.hasAccountingNote;
+  delete clone.accounting_note;
+  delete clone.has_accounting_note;
+  return clone;
+}
+
+function scrubAccountingNoteFromPdfText(raw, leakedNote = '') {
+  let text = String(raw || '');
+  if (!text) return '';
+  const needle = String(leakedNote || '').trim();
+  if (needle && needle.length >= 3) {
+    text = text.split(needle).join('');
+  }
+  text = text
+    .split(/\r?\n/)
+    .filter((ln) => !/^\s*(?:[-*•]\s*)?(?:ghi\s*ch[uú]\s*(?:cho\s*)?k[eế]\s*to[aá]n|accounting\s*note|accountingNote)\s*[:：\-]?/iu.test(ln))
+    .join('\n')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return text;
+}
+
 function normalizeVoucherInput(raw) {
   if (!isVoucherPdfExportable(raw)) {
     throw Object.assign(
@@ -475,8 +501,13 @@ function normalizeVoucherInput(raw) {
       { code: 'VOUCHER_NOT_EXPORTABLE', reason: UNVERIFIED_RECEIPT_PDF_REASON }
     );
   }
-  const { payload, voucherObj, v } = resolveVoucherRecord(raw);
-  const order = payload.order && typeof payload.order === 'object' ? payload.order : {};
+  const { payload, voucherObj, v: rawV } = resolveVoucherRecord(raw);
+  const rawOrder = payload.order && typeof payload.order === 'object' ? payload.order : {};
+  const leakedAccountingNote = String(
+    rawOrder.accountingNote || rawOrder.accounting_note || rawV?.accountingNote || rawV?.accounting_note || payload?.accountingNote || ''
+  ).trim();
+  const v = stripAccountingNoteFromPdfObject(rawV);
+  const order = stripAccountingNoteFromPdfObject(rawOrder);
   const rawType = String(
     v.voucherType || v.type || voucherObj?.voucherType || voucherObj?.type || payload.voucherType || payload.type || ''
   ).trim().toUpperCase();
@@ -513,10 +544,12 @@ function normalizeVoucherInput(raw) {
   ).trim();
 
   const orderCode = String(v.orderCode || order.orderCode || '').trim().toUpperCase();
-  // STRICTLY NEVER fall back to internal v.note / v.internalNote / v.reconcileNote!
-  const reason = voucherType === 'PT'
+  // STRICTLY NEVER fall back to internal v.note / v.internalNote / v.reconcileNote / accountingNote!
+  const rawReason = voucherType === 'PT'
     ? String(v.reason || (orderCode ? `Thanh toán cho đơn hàng ${orderCode}` : 'Thanh toán dịch vụ du lịch')).trim()
     : String(v.reason || v.description || '').trim();
+  const reason = scrubAccountingNoteFromPdfText(rawReason, leakedAccountingNote)
+    || (voucherType === 'PT' ? (orderCode ? `Thanh toán cho đơn hàng ${orderCode}` : 'Thanh toán dịch vụ du lịch') : '');
 
   const voucherNo = String(v.voucherNo || v.id || 'CHƯA CẤP SỐ').trim();
   const voucherDate = v.receiptDate || v.voucherDate || v.txDate || v.issuedAt || v.createdAt || new Date().toISOString().slice(0, 10);

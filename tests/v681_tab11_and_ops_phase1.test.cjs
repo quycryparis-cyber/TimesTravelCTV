@@ -38,7 +38,8 @@ test('v6.8.1 Tab 11 [1/6]: Mobile Menu order, Shilla .tt-stay-thumb img containm
 
   assert.match(css, /\.tt-stay-thumb\s*\{[^}]*overflow:\s*hidden/i, 'prompt4.css .tt-stay-thumb must enforce overflow:hidden');
   assert.match(css, /\.tt-stay-thumb\s+img\s*\{[^}]*width:\s*100%[^}]*height:\s*100%[^}]*object-fit:\s*cover/i, 'prompt4.css must constrain .tt-stay-thumb img');
-  assert.match(css, /#tt-hdr-orders-btn[\s\S]{0,120}display:\s*none/i, 'prompt4.css must hide #tt-hdr-orders-btn on mobile');
+  // v6.11.34 (Thẻ 31 M04 IMG_04): Mobile CTV header keeps #tt-hdr-orders-btn visible (not display:none) while hiding #tt-hdr-points-btn
+  assert.doesNotMatch(css, /#tt-hdr-orders-btn[\s\S]{0,120}display:\s*none/i, 'prompt4.css must NOT hide #tt-hdr-orders-btn on mobile per Thẻ 31 M04 IMG_04');
   assert.match(css, /#tt-hdr-points-btn[\s\S]{0,120}display:\s*none/i, 'prompt4.css must hide #tt-hdr-points-btn on mobile');
 
   // Item 4: Consistent document dispatch for times-edge-vault-unlocked + remember cookie false omits Max-Age
