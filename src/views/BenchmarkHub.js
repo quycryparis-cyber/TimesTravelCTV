@@ -3745,6 +3745,7 @@ export function createBenchmarkHub(host, opts) {
   let allotmentFundCount = 0;
   let allotmentLoaded = false;
   const allotmentExpandedFunds = new Set();
+  const allotmentNotesOpenMap = new Map();
 
   const CTV_ALLOTMENT_EMPTY_MSG = 'Hiện chưa có quỹ phòng giữ chỗ phù hợp trong khoảng ngày bạn chọn. Bạn có thể tra giá đặt phòng trực tiếp tại mục Khách sạn hoặc bấm Hỏi Sales để được kiểm tra quỹ mới nhất';
 
@@ -3972,7 +3973,7 @@ export function createBenchmarkHub(host, opts) {
           ? rawAll
           : (syncStatus.ok === false
             ? []
-            : filterCtvSellableAllotment(rawAll, { todayIso, roomsNeeded: 1, keepInquiryOnly: true }));
+            : filterCtvSellableAllotment(rawAll, { todayIso, roomsNeeded: 1, keepInquiryOnly: false }));
       };
 
       const allCardsInitial = computeAllCards();
@@ -4066,7 +4067,7 @@ export function createBenchmarkHub(host, opts) {
           : filterCtvSellableAllotment(builtCards, {
             todayIso,
             roomsNeeded: 1,
-            keepInquiryOnly: true
+            keepInquiryOnly: false
           });
         const filteredCards = scopedCards.filter((c) => {
           if (qk && !normalize([c.fundName, c.hotelName, c.occasionLabel, ...(c.roomTypes || [])].filter(Boolean).join(' ')).includes(qk)) return false;
@@ -4322,21 +4323,31 @@ export function createBenchmarkHub(host, opts) {
 
                 if (isStaff) {
                   const nRow = el('div', undefined, 'tt-allotv2-night-row tt-allotv2-staff-row');
+                  nRow.setAttribute('data-tt-allot-staff-night', String(n.date || ''));
                   const dateCol = el('div', undefined, 'tt-allotv2-n-date');
                   dateCol.append(el('strong', viDate(n.date)));
                   if (n.releaseDate) dateCol.append(el('small', `Hạn nhả: ${viDate(n.releaseDate)}`));
                   const quotaVal = n.totalQuota !== undefined && n.totalQuota !== null ? String(n.totalQuota) : (fund.totalQuota !== null ? String(fund.totalQuota) : '—');
                   const soldVal = n.sold !== undefined && n.sold !== null ? String(n.sold) : (fund.sold !== null ? String(fund.sold) : '—');
                   const heldVal = n.held !== undefined && n.held !== null ? String(n.held) : (fund.held !== null ? String(fund.held) : '—');
-                  const statCls = n.status === 'AVAILABLE' ? 'avail' : (n.status === 'SOLD_OUT' ? 'sold' : 'check');
-                  const availVal = n.status === 'NEED_SALES_CHECK' ? 'Cần kiểm' : String(n.available ?? 0);
+                  const isUnverifiedAvail = n.status === 'NEED_SALES_CHECK' || n.available === null || n.available === undefined;
+                  const statCls = isUnverifiedAvail ? 'check' : (n.status === 'AVAILABLE' ? 'avail' : (n.status === 'SOLD_OUT' ? 'sold' : 'check'));
+                  const availVal = isUnverifiedAvail ? 'Cần kiểm' : String(n.available);
                   const priceEl = el('strong', finalPrice ? `${formatVndDot(finalPrice)}/đêm` : '—', 'tt-allotv2-n-price');
+
+                  const makeMetricCell = (metricKey, labelText, valNode, extraCls = '') => {
+                    const cell = el('div', undefined, `tt-allotv2-s-cell${extraCls ? ' ' + extraCls : ''}`);
+                    cell.setAttribute('data-tt-allot-metric', metricKey);
+                    cell.append(el('span', labelText, 'tt-allotv2-m-lbl'), valNode);
+                    return cell;
+                  };
+
                   nRow.append(
                     dateCol,
-                    el('span', quotaVal, 'tt-allotv2-s-num'),
-                    el('span', soldVal, 'tt-allotv2-s-num'),
-                    el('span', heldVal, 'tt-allotv2-s-num'),
-                    el('span', availVal, `tt-allotv2-n-status ${statCls}`),
+                    makeMetricCell('quota', 'Quỹ', el('span', quotaVal, 'tt-allotv2-s-num')),
+                    makeMetricCell('sold', 'Đã bán', el('span', soldVal, 'tt-allotv2-s-num')),
+                    makeMetricCell('held', 'Đang giữ', el('span', heldVal, 'tt-allotv2-s-num')),
+                    makeMetricCell('avail', 'Còn bán', el('span', availVal, `tt-allotv2-n-status ${statCls}`), 'is-avail'),
                     priceEl
                   );
                   nightsList.append(nRow);
@@ -4391,8 +4402,25 @@ export function createBenchmarkHub(host, opts) {
             card.append(noteEl);
           }
 
-          // Staff/Sales dual note editor (Ghi chú nội bộ · CTV không thấy + Lưu ý cho CTV · Không bắt buộc)
+          // Staff/Sales dual note editor wrapped in accordion (open by default on Desktop, collapsed on Mobile <= 640px)
           if (isStaff) {
+            const notesAcc = el('details', undefined, 'tt-allotv2-notes-accordion tt-allotv2-notes-acc');
+            notesAcc.setAttribute('data-tt-allot-notes-accordion', String(fund.fundId));
+            const winW = Number(globalThis?.window?.innerWidth || document?.defaultView?.innerWidth || 1280);
+            const isCompactMob = Number.isFinite(winW) && winW > 0 && winW <= 640;
+            const defaultOpen = allotmentNotesOpenMap.has(cardKey) ? allotmentNotesOpenMap.get(cardKey) : !isCompactMob;
+            notesAcc.open = Boolean(defaultOpen);
+            notesAcc.addEventListener('toggle', () => {
+              allotmentNotesOpenMap.set(cardKey, Boolean(notesAcc.open));
+            });
+
+            const notesSummary = el('summary', undefined, 'tt-allotv2-notes-summary');
+            const summaryTitle = el('span', 'Ghi chú nội bộ & Lưu ý CTV', 'tt-allotv2-notes-summary-title');
+            const hasAnyNote = Boolean((fund.internalNote || '').trim() || (fund.ctvNote || '').trim());
+            const summaryMeta = el('span', hasAnyNote ? 'Đã có ghi chú' : 'Chưa có ghi chú', 'tt-allotv2-notes-summary-meta');
+            notesSummary.append(summaryTitle, summaryMeta);
+            notesAcc.append(notesSummary);
+
             const notesEditor = el('div', undefined, 'tt-allotv2-notes-editor');
             notesEditor.setAttribute('data-tt-allot-notes-editor', String(fund.fundId));
             const intLbl = el('label', 'Ghi chú nội bộ · CTV không thấy', 'tt-allotv2-note-lbl');
@@ -4423,6 +4451,7 @@ export function createBenchmarkHub(host, opts) {
                     orig.ctvNote = payload.ctvNote;
                   }
                 }
+                summaryMeta.textContent = (payload.internalNote || payload.ctvNote) ? 'Đã có ghi chú' : 'Chưa có ghi chú';
                 saveNoteStat.textContent = 'Đã lưu ghi chú.';
               } catch (err) {
                 saveNoteStat.textContent = 'Lỗi lưu ghi chú: ' + (err?.message || 'Vui lòng thử lại.');
@@ -4432,7 +4461,8 @@ export function createBenchmarkHub(host, opts) {
             }, 'action soft tt-allotv2-save-notes');
             saveNoteBtn.setAttribute('data-tt-allot-save-notes', String(fund.fundId));
             notesEditor.append(intLbl, intIn, ctvLbl, ctvIn, saveNoteBtn, saveNoteStat);
-            card.append(notesEditor);
+            notesAcc.append(notesEditor);
+            card.append(notesAcc);
           }
 
           // Footer: 'Hỏi Sales' always keeps full fund context; 'Thêm giỏ hàng' ONLY when directSellable!
@@ -4525,7 +4555,7 @@ export function createBenchmarkHub(host, opts) {
       const rawCntList = Array.isArray(allotmentHubCache.funds) ? allotmentHubCache.funds : [];
       const cnt = isStaff
         ? buildAllotmentCardsV2(rawCntList, { isStaff: true, filterOccasion: 'all', todayIso }).length
-        : filterCtvSellableAllotment(buildAllotmentCardsV2(rawCntList, { isStaff: false, filterOccasion: 'all', todayIso }), { todayIso, roomsNeeded: 1, keepInquiryOnly: true }).length;
+        : filterCtvSellableAllotment(buildAllotmentCardsV2(rawCntList, { isStaff: false, filterOccasion: 'all', todayIso }), { todayIso, roomsNeeded: 1, keepInquiryOnly: false }).length;
       if (cnt !== allotmentFundCount) {
         allotmentFundCount = cnt;
         emitStateChange();

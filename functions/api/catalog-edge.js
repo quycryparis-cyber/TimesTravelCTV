@@ -1149,7 +1149,7 @@ export async function onRequestGet(context) {
           const funds = !isStaff
             ? (alSyncDoc?.ok === false
               ? []
-              : filterCtvSellableAllotment(rawFunds, { todayIso: todayVnIsoEdge(), roomsNeeded: 1, keepInquiryOnly: true }))
+              : filterCtvSellableAllotment(rawFunds, { todayIso: todayVnIsoEdge(), roomsNeeded: 1, keepInquiryOnly: false }))
             : rawFunds;
           funds.sort((a, b) => String(a.hotelName || a.fundName || '').localeCompare(String(b.hotelName || b.fundName || ''), 'vi'));
           return {

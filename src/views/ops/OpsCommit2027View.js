@@ -70,15 +70,21 @@ const COMMIT_2027_SCOPED_CSS = `
 .tt-c27-v3-kpi-src-val { font-size: 16px; font-weight: 800; color: #0F5144; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tt-c27-v3-kpi-src-val.is-sheet { color: #1F3A33; }
 
-/* Mobile Unified 1-Block Overview Card (M03-02) */
-.tt-c27-v3-kpis-mobile { display: none; background: #FFFFFF; border: 1px solid #E2E8E5; border-radius: 14px; padding: 12px 14px; flex-direction: column; gap: 8px; }
+/* Mobile Unified 1-Block Overview Card (M03-02 / T30-M05) */
+.tt-c27-v3-kpis-mobile { display: none; background: #FFFFFF; border: 1px solid #E2E8E5; border-radius: 14px; padding: 12px 14px; flex-direction: column; gap: 8px; overflow: hidden; }
 .tt-c27-v3-mob-ov-title { font-size: 14px; font-weight: 800; color: #0F2E26; }
 .tt-c27-v3-mob-ov-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; }
-.tt-c27-v3-mob-ov-table th { text-align: right; padding: 4px 2px 6px; font-size: 11px; font-weight: 600; color: #6B7280; border-bottom: 1px solid #EDF2EF; white-space: nowrap; }
-.tt-c27-v3-mob-ov-table th:first-child { text-align: left; width: 34%; }
-.tt-c27-v3-mob-ov-table td { padding: 7px 2px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; color: #0F2E26; border-bottom: 1px solid #F3F6F4; white-space: nowrap; }
+.tt-c27-v3-mob-ov-table th { text-align: right; vertical-align: bottom; padding: 4px 4px 7px; font-size: 11px; font-weight: 700; color: #6B7280; border-bottom: 1px solid #EDF2EF; white-space: normal; word-break: keep-all; overflow-wrap: break-word; line-height: 1.25; min-width: 0; }
+.tt-c27-v3-mob-ov-table th:first-child { text-align: left; width: 31%; padding-left: 0; }
+.tt-c27-v3-mob-ov-table th:nth-child(2),
+.tt-c27-v3-mob-ov-table th:nth-child(3),
+.tt-c27-v3-mob-ov-table th:nth-child(4) { width: 23%; }
+.tt-c27-v3-mob-ov-table th:last-child,
+.tt-c27-v3-mob-ov-table td:last-child { padding-right: 0; }
+.tt-c27-v3-mob-th-line { display: block; }
+.tt-c27-v3-mob-ov-table td { padding: 8px 4px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; color: #0F2E26; border-bottom: 1px solid #F3F6F4; white-space: nowrap; min-width: 0; }
 .tt-c27-v3-mob-ov-table tr:last-child td { border-bottom: 0; }
-.tt-c27-v3-mob-ov-table td:first-child { text-align: left; font-weight: 600; color: #374151; white-space: normal; }
+.tt-c27-v3-mob-ov-table td:first-child { text-align: left; padding-left: 0; font-weight: 600; color: #374151; white-space: normal; word-break: keep-all; line-height: 1.25; }
 .tt-c27-v3-mob-ov-table td.is-web { color: #047857; font-weight: 800; }
 
 /* 3 Sub-tabs Segmented Pill Bar */
@@ -236,6 +242,12 @@ const COMMIT_2027_SCOPED_CSS = `
   .tt-c27-v3-ms-rules-mob-btn { display: block; }
   .tt-c27-v3-modal-backdrop { padding: 8px; align-items: flex-end; }
   .tt-c27-v3-modal-sheet { max-height: 94vh; border-radius: 16px 16px 12px 12px; }
+}
+@media (max-width: 390px) {
+  .tt-c27-v3-kpis-mobile { padding: 11px 12px; }
+  .tt-c27-v3-mob-ov-table { font-size: 12px; }
+  .tt-c27-v3-mob-ov-table th { font-size: 10.5px; padding: 4px 3px 6px; }
+  .tt-c27-v3-mob-ov-table td { padding: 7px 3px; }
 }
 `;
 
@@ -1411,15 +1423,31 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
   }
   panel.appendChild(kpiDesktop);
 
-  // Mobile 1-Block Unified Overview Card (M03-02: Commit / Mua | Đã bán Web | Đã bán Sheet)
+  // Mobile 1-Block Unified Overview Card (M03-02 / T30-M05: 4 columns with natural 2-line headers)
   const kpiMobile = el(doc, 'div', 'tt-c27-v3-kpis-mobile');
   kpiMobile.setAttribute('data-commit2027-kpis-mobile', 'true');
   kpiMobile.appendChild(el(doc, 'div', 'tt-c27-v3-mob-ov-title', `Tổng quan ${activeYear}`));
   const ovTbl = el(doc, 'table', 'tt-c27-v3-mob-ov-table');
   const ovHead = doc.createElement('thead');
   const ovHr = doc.createElement('tr');
-  for (const h of ['', 'Commit / Mua', 'Đã bán Web', 'Đã bán Sheet']) {
-    ovHr.appendChild(el(doc, 'th', '', h));
+  const ovCols = [
+    { key: 'metric', lines: ['Chỉ tiêu'] },
+    { key: 'commit', lines: ['Commit / ', 'Mua'] },
+    { key: 'web', lines: ['Đã bán ', 'Web'] },
+    { key: 'sheet', lines: ['Đã bán ', 'Sheet'] }
+  ];
+  for (const col of ovCols) {
+    const th = el(doc, 'th', col.key === 'metric' ? 'is-label' : 'is-num');
+    th.setAttribute('scope', 'col');
+    th.setAttribute('data-commit2027-mob-ov-col', col.key);
+    if (col.lines.length === 1) {
+      th.textContent = col.lines[0];
+    } else {
+      for (const ln of col.lines) {
+        th.appendChild(el(doc, 'span', 'tt-c27-v3-mob-th-line', ln));
+      }
+    }
+    ovHr.appendChild(th);
   }
   ovHead.appendChild(ovHr);
   const ovBody = doc.createElement('tbody');
