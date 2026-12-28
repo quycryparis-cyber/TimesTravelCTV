@@ -1059,10 +1059,23 @@ export function planServiceSuppliersTwoWaySync({
  * - Updates exact row in `EMAIL NHÀ CUNG CẤP` (if paired row exists): Col A (supplierCode), Col I (supplierId)
  * - NEVER writes to `KS TOÀN QUỐC` and NEVER writes to `J/K/L`.
  */
-export function buildServiceSuppliersSheetWriteback(approvedItems = [], { nccTabTitle = 'NCC DỊCH VỤ', emailTabTitle = 'EMAIL NHÀ CUNG CẤP' } = {}) {
+export function buildServiceSuppliersSheetWriteback(approvedItems = [], { nccTabTitle = 'NCC DỊCH VỤ', emailTabTitle = 'EMAIL NHÀ CUNG CẤP', nextEmailAppendRow = 0 } = {}) {
   const safeNccTab = String(nccTabTitle || 'NCC DỊCH VỤ').replace(/'/g, "''");
   const safeEmailTab = String(emailTabTitle || 'EMAIL NHÀ CUNG CẤP').replace(/'/g, "''");
   const data = [];
+  let appendCursor = Math.floor(Number(nextEmailAppendRow) || 0);
+  const svcTypeLabelVi = {
+    hotel: 'Khách sạn',
+    flight: 'Vé máy bay',
+    ticket: 'Vé tham quan',
+    ticket_series: 'Vé tham quan',
+    car: 'Hãng xe',
+    restaurant: 'Nhà hàng',
+    landtour: 'Tour / Landtour',
+    tour: 'Tour / Landtour',
+    cruise: 'Du thuyền',
+    payment_partner: 'Đối tác thanh toán'
+  };
 
   for (const item of (Array.isArray(approvedItems) ? approvedItems : [])) {
     if (!item || !item.supplierCode || !item.supplierId) continue;
@@ -1089,6 +1102,26 @@ export function buildServiceSuppliersSheetWriteback(approvedItems = [], { nccTab
       });
       data.push({
         range: `'${safeEmailTab}'!I${emailRow}`,
+        values: [[item.supplierId]]
+      });
+    } else if (appendCursor >= SERVICE_SUPPLIERS_TAB_SPEC.emailNcc.dataStartRow) {
+      const targetRow = appendCursor;
+      appendCursor += 1;
+      data.push({
+        range: `'${safeEmailTab}'!A${targetRow}:D${targetRow}`,
+        values: [[
+          item.supplierCode,
+          String(item.supplierName || ''),
+          svcTypeLabelVi[String(item.serviceType || '').toLowerCase()] || String(item.serviceTypeRaw || 'Dịch vụ khác'),
+          ''
+        ]]
+      });
+      data.push({
+        range: `'${safeEmailTab}'!G${targetRow}`,
+        values: [['Chưa có email']]
+      });
+      data.push({
+        range: `'${safeEmailTab}'!I${targetRow}`,
         values: [[item.supplierId]]
       });
     }

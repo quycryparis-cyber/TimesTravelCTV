@@ -3,7 +3,7 @@
  * Uses runtime dynamic URL strings so esbuild --bundle leaves them external & ESLint no-undef stays 100% green.
  */
 
-export const VENDOR_VER = '6.11.27';
+export const VENDOR_VER = '6.11.28';
 
 let pdfJsPromise = null;
 let pdfLibPromise = null;

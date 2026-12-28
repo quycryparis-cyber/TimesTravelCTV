@@ -880,6 +880,192 @@ async function writeSupplierCommitGroupsToSheetWX({
   return { ok: true, action: 'appended_vwx', rowNumber: nextRow, supplierCode, wValue: true, xValue: formattedX };
 }
 
+const SERVICE_TYPE_SHEET_LABELS_VI = Object.freeze({
+  hotel: 'Khách sạn',
+  ticket: 'Vé tham quan',
+  ticket_series: 'Vé tham quan',
+  flight: 'Vé máy bay',
+  car: 'Hãng xe',
+  restaurant: 'Nhà hàng',
+  landtour: 'Tour / Landtour',
+  tour: 'Tour / Landtour',
+  cruise: 'Du thuyền',
+  payment_partner: 'Đối tác thanh toán',
+  other: 'Dịch vụ khác'
+});
+
+/**
+ * Automatic Web -> Sheet 2-tab writeback when creating or editing a supplier on Web:
+ * - Always syncs to `EMAIL NHÀ CUNG CẤP` (gid=2026122007): A (supplierCode), B (name), C (serviceType), D (region), I (facilityId)
+ *   without ever re-issuing codes or overwriting verified email columns E/F/G.
+ * - For non-hotel service suppliers (`serviceType !== 'hotel'`), ALSO syncs to `NCC DỊCH VỤ` (gid=2026122731):
+ *   A (supplierCode), B (name), C (serviceType), G ('Đã đồng bộ Web'), I (facilityId).
+ */
+async function writeSupplierMasterTabsToSheet({
+  env,
+  saToken,
+  supplierDoc,
+  isCreate = false,
+  fetcher = fetch
+} = {}) {
+  const supplierCode = cleanOpsDocId(supplierDoc?.supplierCode || '', 40).toUpperCase();
+  if (!supplierCode) return { ok: false, skipped: true, reason: 'NO_SUPPLIER_CODE' };
+  const facilityId = cleanOpsDocId(supplierDoc?.facilityId || supplierDoc?.supplierId || '', 96);
+  const serviceType = String(supplierDoc?.serviceType || 'hotel').trim().toLowerCase();
+  const svcLabel = SERVICE_TYPE_SHEET_LABELS_VI[serviceType] || 'Dịch vụ khác';
+  const name = sanitizeOpsText(supplierDoc?.name || supplierCode, 160);
+  const region = sanitizeOpsText(supplierDoc?.region || '', 80);
+  const isServiceTabEligible = serviceType !== 'hotel';
+
+  const sheetId = resolveSupplierMasterSheetId(env, SERVICE_SUPPLIER_MASTER_SHEET_ID);
+  if (!sheetId) return { ok: false, skipped: true, reason: 'NO_SHEET_ID' };
+
+  const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: false });
+  let emailTabTitle = SERVICE_SUPPLIERS_TAB_SPEC.emailNcc.title;
+  let nccTabTitle = SERVICE_SUPPLIERS_TAB_SPEC.nccDichVu.title;
+  try {
+    const metaRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties(sheetId,title)`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (metaRes?.ok) {
+      const meta = await metaRes.json().catch(() => null);
+      emailTabTitle = resolveTabTitleByGid(meta, SERVICE_SUPPLIERS_TAB_SPEC.emailNcc.gid, emailTabTitle);
+      nccTabTitle = resolveTabTitleByGid(meta, SERVICE_SUPPLIERS_TAB_SPEC.nccDichVu.gid, nccTabTitle);
+    }
+  } catch {
+    // fallback to canonical titles
+  }
+
+  const safeEmailTab = emailTabTitle.replace(/'/g, "''");
+  const safeNccTab = nccTabTitle.replace(/'/g, "''");
+  const ranges = [`'${safeEmailTab}'!A3:I1200`];
+  if (isServiceTabEligible) ranges.push(`'${safeNccTab}'!A3:I400`);
+
+  const readParams = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join('&');
+  const readRes = await fetcher(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?${readParams}`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (!readRes || !readRes.ok) {
+    return { ok: false, error: 'MASTER_TABS_READ_FAILED', upstreamStatus: readRes?.status || 502 };
+  }
+  const readJson = await readRes.json().catch(() => null);
+  const vr = Array.isArray(readJson?.valueRanges) ? readJson.valueRanges : [];
+  const emailVals = Array.isArray(vr[0]?.values) ? vr[0].values : [];
+  const nccVals = isServiceTabEligible && Array.isArray(vr[1]?.values) ? vr[1].values : [];
+
+  const dataBatches = [];
+  const nameFold = foldVi(name);
+
+  // 1) EMAIL NHÀ CUNG CẤP (header row 3, data from row 4)
+  let emailMatchedRow = 0;
+  let emailLastRow = 3;
+  for (let i = 1; i < emailVals.length; i += 1) {
+    const r = Array.isArray(emailVals[i]) ? emailVals[i] : [];
+    const rCode = cleanOpsDocId(String(r[0] || '').trim().toUpperCase(), 40).toUpperCase();
+    const rName = String(r[1] || '').trim();
+    const rId = cleanOpsDocId(String(r[8] || '').trim(), 96);
+    if (rCode || rName || rId) emailLastRow = 3 + i;
+    if ((rCode && rCode === supplierCode) || (facilityId && rId && rId === facilityId)) {
+      emailMatchedRow = 3 + i;
+      break;
+    }
+    if (!rCode && !rId && nameFold && foldVi(rName) === nameFold) {
+      emailMatchedRow = 3 + i;
+      break;
+    }
+  }
+
+  if (emailMatchedRow > 0) {
+    dataBatches.push(
+      { range: `'${safeEmailTab}'!A${emailMatchedRow}:D${emailMatchedRow}`, values: [[supplierCode, name, svcLabel, region]] }
+    );
+    if (facilityId) {
+      dataBatches.push({ range: `'${safeEmailTab}'!I${emailMatchedRow}`, values: [[facilityId]] });
+    }
+  } else if (isCreate) {
+    const nextEmailRow = emailLastRow + 1;
+    const toEmail = String(supplierDoc?.bookingEmail || '').trim();
+    const ccText = String(supplierDoc?.bookingCcText || '').trim();
+    const emailStatus = String(supplierDoc?.emailVerifiedStatus || (toEmail ? 'Chờ xác minh' : 'Chưa có email'));
+    dataBatches.push({
+      range: `'${safeEmailTab}'!A${nextEmailRow}:I${nextEmailRow}`,
+      values: [[supplierCode, name, svcLabel, region, toEmail, ccText, emailStatus, '', facilityId]]
+    });
+  }
+
+  // 2) NCC DỊCH VỤ (non-hotel service suppliers only; header row 3, data from row 4)
+  if (isServiceTabEligible) {
+    let nccMatchedRow = 0;
+    let nccLastRow = 3;
+    for (let i = 1; i < nccVals.length; i += 1) {
+      const r = Array.isArray(nccVals[i]) ? nccVals[i] : [];
+      const rCode = cleanOpsDocId(String(r[0] || '').trim().toUpperCase(), 40).toUpperCase();
+      const rName = String(r[1] || '').trim();
+      const rId = cleanOpsDocId(String(r[8] || '').trim(), 96);
+      if (rCode || rName || rId) nccLastRow = 3 + i;
+      if ((rCode && rCode === supplierCode) || (facilityId && rId && rId === facilityId)) {
+        nccMatchedRow = 3 + i;
+        break;
+      }
+      if (!rCode && !rId && nameFold && foldVi(rName) === nameFold) {
+        nccMatchedRow = 3 + i;
+        break;
+      }
+    }
+    if (nccMatchedRow > 0) {
+      dataBatches.push(
+        { range: `'${safeNccTab}'!A${nccMatchedRow}:C${nccMatchedRow}`, values: [[supplierCode, name, svcLabel]] },
+        { range: `'${safeNccTab}'!G${nccMatchedRow}`, values: [['Đã đồng bộ Web']] }
+      );
+      if (facilityId) {
+        dataBatches.push({ range: `'${safeNccTab}'!I${nccMatchedRow}`, values: [[facilityId]] });
+      }
+    } else if (isCreate) {
+      const nextNccRow = nccLastRow + 1;
+      dataBatches.push({
+        range: `'${safeNccTab}'!A${nextNccRow}:I${nextNccRow}`,
+        values: [[
+          supplierCode,
+          name,
+          svcLabel,
+          sanitizeOpsText(supplierDoc?.productScope || '', 120),
+          sanitizeOpsText(supplierDoc?.fundMode || 'Công nợ riêng', 80),
+          sanitizeOpsText(supplierDoc?.reconcileLink || '', 120),
+          'Đã đồng bộ Web',
+          sanitizeOpsText(supplierDoc?.notes || '', 240),
+          facilityId
+        ]]
+      });
+    }
+  }
+
+  if (dataBatches.length === 0) {
+    return { ok: true, skipped: true, reason: 'NO_CHANGES' };
+  }
+
+  const wbRes = await fetcher(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: dataBatches })
+    }
+  );
+  if (!wbRes || !wbRes.ok) {
+    return { ok: false, error: 'MASTER_TABS_WRITE_FAILED', upstreamStatus: wbRes?.status || 502 };
+  }
+  return {
+    ok: true,
+    supplierCode,
+    facilityId,
+    updatedRangesCount: dataBatches.length,
+    syncedEmailTab: true,
+    syncedNccDichVuTab: isServiceTabEligible
+  };
+}
+
 /**
  * One-shot sync from tab `COMMIT - VOUCHER - TOP ACCOUNT` (gid=1901000002, cols V/W/X) to Web DB:
  * - Reads ONLY rows where Column W is checked (TRUE).
@@ -3570,11 +3756,20 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
   }
 
   const serviceType = normalizeServiceType(src?.serviceType, 'hotel');
+  const explicitLegacyFormat = Boolean(
+    body?.codeFormat === 'short_v6826'
+    || src?.codeFormat === 'short_v6826'
+    || body?.codeFormat === 'legacy_v684'
+    || src?.codeFormat === 'legacy_v684'
+    || body?.useShortCode === true
+    || src?.useShortCode === true
+  );
   const useT30CodeFlow = Boolean(
     body?.codeFormat === 't30'
     || src?.codeFormat === 't30'
     || body?.t30Atomic === true
     || src?.t30Atomic === true
+    || (!explicitLegacyFormat && !cleanOpsDocId(src?.supplierCode || '', 40) && Boolean(resolveSupplierPrefixRuleT30(serviceType)))
   );
   const t30Rule = useT30CodeFlow ? resolveSupplierPrefixRuleT30(serviceType) : null;
   const prefix = t30Rule ? t30Rule.prefix : prefixForSupplierType(serviceType);
@@ -3950,6 +4145,17 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     ).catch(() => null);
   }
 
+  let masterSheetWriteback = null;
+  if (!txResult.idempotentReplay && body?.skipSheetWriteback !== true && txResult.supplier?.supplierCode) {
+    masterSheetWriteback = await writeSupplierMasterTabsToSheet({
+      env,
+      saToken,
+      supplierDoc: txResult.supplier,
+      isCreate: true,
+      fetcher
+    }).catch((err) => ({ ok: false, error: err?.message || 'MASTER_SHEET_WRITEBACK_ERROR' }));
+  }
+
   return jsonResponse({
     ok: true,
     supplier: txResult.supplier,
@@ -3957,7 +4163,8 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     sameNameDifferentRegionWarning,
     ccWarnings: ccParsed.warnings,
     ...(portalFundSync ? { portalFundSync } : {}),
-    ...(publicMembershipSync ? { publicMembershipSync } : {})
+    ...(publicMembershipSync ? { publicMembershipSync } : {}),
+    ...(masterSheetWriteback ? { masterSheetWriteback } : {})
   }, txResult.idempotentReplay ? 200 : 201, corsHeaders);
 }
 
@@ -4290,6 +4497,22 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     }).catch((err) => ({ ok: false, error: err?.message || 'COMMIT_SHEET_WX_WRITEBACK_ERROR' }));
   }
 
+  let masterSheetWriteback = null;
+  const touchedProfileFields = (
+    patch.name !== undefined
+    || patch.region !== undefined
+    || patch.serviceType !== undefined
+  );
+  if (touchedProfileFields && body?.skipSheetWriteback !== true) {
+    masterSheetWriteback = await writeSupplierMasterTabsToSheet({
+      env,
+      saToken,
+      supplierDoc: updated,
+      isCreate: false,
+      fetcher
+    }).catch((err) => ({ ok: false, error: err?.message || 'MASTER_SHEET_WRITEBACK_ERROR' }));
+  }
+
   return jsonResponse({
     ok: true,
     supplier: updated,
@@ -4297,7 +4520,8 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     ...(portalFundSync ? { portalFundSync } : {}),
     ...(publicMembershipSync ? { publicMembershipSync } : {}),
     ...(sheetWriteback ? { sheetWriteback } : {}),
-    ...(commitSheetWriteback ? { commitSheetWriteback } : {})
+    ...(commitSheetWriteback ? { commitSheetWriteback } : {}),
+    ...(masterSheetWriteback ? { masterSheetWriteback } : {})
   }, 200, corsHeaders);
 }
 
@@ -13520,8 +13744,9 @@ async function handleServiceSuppliersTwoWaySync(env, saToken, actor, body, fetch
     }
 
     const reqDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, SERVICE_SUPPLIERS_SYNC_REQUESTS_DOC_ID);
-    const prefixesNeeded = Array.from(new Set(candidatesToApprove.map((it) => prefixForSupplierType(it.serviceType))));
-    const counterDocNames = prefixesNeeded.map((p) => fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterIdForPrefix(p)));
+    const resolveRuleForSvc = (svcType) => resolveSupplierPrefixRuleT30(svcType) || { prefix: prefixForSupplierType(svcType), minDigits: 3 };
+    const prefixesNeeded = Array.from(new Set(candidatesToApprove.map((it) => resolveRuleForSvc(it.serviceType).prefix)));
+    const counterDocNames = prefixesNeeded.map((p) => fsDocName(env, OPS_COLLECTIONS.COUNTERS, `global_t30_${p}`));
     const emailTargetDocNames = plan.emailUpdatesToWeb.map((u) => fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, u.supplierCode));
 
     const snapMap = await tx.batchGet([reqDocName, ...counterDocNames, ...emailTargetDocNames]);
@@ -13532,9 +13757,19 @@ async function handleServiceSuppliersTwoWaySync(env, saToken, actor, body, fetch
     const seqByPrefix = {};
     const mutatedPrefixes = new Set();
     for (const p of prefixesNeeded) {
-      const cName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterIdForPrefix(p));
+      const cName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, `global_t30_${p}`);
       const cData = snapMap.get(cName)?.data || {};
-      seqByPrefix[p] = Math.max(0, Number(cData.currentSeq) || 0);
+      let maxSeq = Math.max(0, Number(cData.currentSeq) || 0);
+      const pfxRx = new RegExp(`^${p}(\\d+)$`);
+      for (const ws of webSuppliers) {
+        if (isPilotSupplierRecord(ws)) continue;
+        const m = pfxRx.exec(String(ws.supplierCode || '').toUpperCase());
+        if (m) {
+          const n = Number(m[1]);
+          if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+        }
+      }
+      seqByPrefix[p] = maxSeq;
     }
 
     const existingCodesInWeb = new Set(webSuppliers.map((s) => s.supplierCode));
@@ -13554,32 +13789,40 @@ async function handleServiceSuppliersTwoWaySync(env, saToken, actor, body, fetch
         continue;
       }
 
-      const prefix = prefixForSupplierType(item.serviceType);
+      const rule = resolveRuleForSvc(item.serviceType);
+      const prefix = rule.prefix;
       let nextSeq = (seqByPrefix[prefix] || 0) + 1;
-      let allocatedCode = formatSupplierCodeByType(item.serviceType, nextSeq);
-      while (existingCodesInWeb.has(allocatedCode)) {
+      let allocatedCode = formatSupplierCodeT30(item.serviceType, nextSeq);
+      while (existingCodesInWeb.has(allocatedCode) || PILOT_SUPPLIER_CODE_RE.test(allocatedCode)) {
         nextSeq += 1;
-        allocatedCode = formatSupplierCodeByType(item.serviceType, nextSeq);
+        allocatedCode = formatSupplierCodeT30(item.serviceType, nextSeq);
       }
       seqByPrefix[prefix] = nextSeq;
       mutatedPrefixes.add(prefix);
       existingCodesInWeb.add(allocatedCode);
 
       const immutableId = buildImmutableServiceSupplierId(allocatedCode, item.supplierName, item.serviceType);
-      const shortCode = formatShortSupplierCodeV6826(item.serviceType, nextSeq);
+      const shortCode = allocatedCode;
+      const nameFold = foldVi(item.supplierName);
+      const isAg29 = nameFold === 'ag29' || nameFold.includes('ag29');
+      const isKkday = nameFold === 'kkday' || nameFold.includes('kkday');
+      const reconcileSheetGid = isAg29 ? 2026122303 : (isKkday ? 2026122304 : null);
+      const hasTopupFund = isAg29 || isKkday;
 
       const newSupDoc = {
         supplierCode: allocatedCode,
         shortSupplierCode: shortCode,
-        legacyCodes: [shortCode].filter((c) => c !== allocatedCode),
+        legacyCodes: [],
         facilityId: immutableId,
         supplierId: immutableId,
         facilityLinkStatus: 'linked',
         name: item.supplierName,
         serviceType: item.serviceType,
         productScope: item.productScope,
-        fundMode: item.fundMode,
-        reconcileLink: item.reconcileLink,
+        fundMode: item.fundMode || (isAg29 ? 'Quỹ AG' : (isKkday ? 'Quỹ KK' : 'Công nợ riêng')),
+        reconcileLink: item.reconcileLink || (isAg29 ? 'ĐỐI SOÁT AG' : (isKkday ? 'ĐỐI SOÁT KK' : '')),
+        reconcileSheetGid,
+        hasTopupFund,
         notes: item.businessNote,
         isServiceTicketSupplier: true,
         excludeFromKsToanQuoc: true,
@@ -13636,11 +13879,13 @@ async function handleServiceSuppliersTwoWaySync(env, saToken, actor, body, fetch
     }
 
     for (const p of mutatedPrefixes) {
-      const cId = counterIdForPrefix(p);
+      const cId = `global_t30_${p}`;
+      const rule = Object.values(SUPPLIER_PREFIX_RULES_T30).find((r) => r.prefix === p);
       tx.set(OPS_COLLECTIONS.COUNTERS, cId, {
         counterId: cId,
         dataEnv: 'global',
         prefix: p,
+        minDigits: rule ? rule.minDigits : 3,
         startNumber: 1,
         currentSeq: seqByPrefix[p],
         updatedAt: nowIso
@@ -13699,9 +13944,11 @@ async function handleServiceSuppliersTwoWaySync(env, saToken, actor, body, fetch
     return outSnap;
   }, { fetcher });
 
+  const nextEmailAppendRow = (Array.isArray(emailNccValues) ? emailNccValues.length : 0) + 1;
   const writebackPlan = buildServiceSuppliersSheetWriteback(txResult.approvedItems, {
     nccTabTitle,
-    emailTabTitle
+    emailTabTitle,
+    nextEmailAppendRow: Math.max(SERVICE_SUPPLIERS_TAB_SPEC.emailNcc.dataStartRow, nextEmailAppendRow)
   });
 
   let writebackAppliedCount = 0;

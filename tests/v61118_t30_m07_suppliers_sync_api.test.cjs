@@ -1334,3 +1334,136 @@ test('T30-M07 API [8/8]: v6.11.25 2-way COMMIT-VOUCHER-TOP ACCOUNT sync (Cols V/
   assert.equal(updOff.data.commitSheetWriteback.xValue, '');
   assert.equal(sheetsUpdates[1].data[0].range, "'COMMIT - VOUCHER - TOP ACCOUNT'!W7:X7");
 });
+
+/* ============================================================================
+ * TEST 9: v6.11.28 — 8-Prefix Auto-Code Standard (KS0001/VE001/VMB01/XE01/NH01/TOUR001/DT01/TT01)
+ *         + Exact 7 Service Suppliers Allocation (VMB01..03, VE001..04) & 2-Tab Sheet Writeback
+ * ============================================================================ */
+test('T30-M07 API [9/9]: v6.11.28 allocates VMB01..03 & VE001..04 for 7 service suppliers, links AG/KK Top-up & auto-generates all 8 prefixes with 2-tab Sheet sync', async () => {
+  const opsSuppliers = await importEsm('functions', 'api', 'ops-suppliers.js');
+  const opsSchema = await importEsm('functions', '_lib', 'opsSchema.js');
+  const edgeAuth = await importEsm('functions', '_lib', 'edgeAuth.js');
+  edgeAuth.clearEdgeAuthCachesForTest();
+
+  // Verify isLegacyOrCanonicalSupplierCode recognizes all 8 T30 prefixes
+  for (const sampleCode of ['KS0001', 'VE001', 'VMB01', 'XE01', 'NH01', 'TOUR001', 'DT01', 'TT01', 'NCC-000001']) {
+    assert.equal(opsSchema.isLegacyOrCanonicalSupplierCode(sampleCode), true, `Must recognize canonical code ${sampleCode}`);
+  }
+
+  const batchWrites = [];
+  const platform = makeMockPlatform(edgeAuth, SHARED_RSA.pubJwk, {
+    onSheetsFetch: (url, init) => {
+      if (url.includes('fields=sheets.properties')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            sheets: [
+              { properties: { sheetId: 2026122731, title: 'NCC DỊCH VỤ' } },
+              { properties: { sheetId: 2026122007, title: 'EMAIL NHÀ CUNG CẤP' } }
+            ]
+          })
+        };
+      }
+      if (url.includes('values:batchGet')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            valueRanges: [
+              { values: [['Mã NCC', 'Tên', 'Loại', 'KV', 'To', 'CC', 'TT', 'TTKS', 'ID']] },
+              { values: [['Mã NCC', 'Tên', 'Loại', 'PV', 'Quỹ', 'Link', 'TT', 'GC', 'ID']] }
+            ]
+          })
+        };
+      }
+      if (url.includes(':batchUpdate')) {
+        batchWrites.push(JSON.parse(String(init?.body || '{}')));
+        return { ok: true, status: 200, json: async () => ({ totalUpdatedCells: 10 }) };
+      }
+      return null;
+    }
+  });
+  const env = makeEnv();
+  seedStandardStaff(platform);
+  const founderJwt = await mintJwt(edgeAuth, { uid: 'uid-founder-v61128', email: 'founder@timestravel.vn', isSuperAdmin: true });
+
+  const nccRows = [
+    ['NHÀ CUNG CẤP DỊCH VỤ | TIMES TRAVEL'],
+    ['Note'],
+    ['Mã NCC', 'Nhà cung cấp', 'Loại dịch vụ', 'Nhóm sản phẩm / phạm vi', 'Quỹ / công nợ', 'Link đối soát', 'Trạng thái đồng bộ', 'Ghi chú nghiệp vụ', 'ID NCC (kỹ thuật)'],
+    ['', 'AG29', 'Vé máy bay', 'Vé máy bay / PNR', 'Quỹ AG', 'ĐỐI SOÁT AG', 'Chờ Web cấp mã/ID', '', ''],
+    ['', 'VMB Easy', 'Vé máy bay', 'Vé máy bay / PNR', 'Công nợ riêng', '', 'Chờ Web cấp mã/ID', '', ''],
+    ['', 'VMB nguồn khác', 'Vé máy bay', 'Vé máy bay / PNR', 'Công nợ riêng', '', 'Chờ Web cấp mã/ID', '', ''],
+    ['', 'KKDAY', 'Vé tham quan', 'Vé KKDAY', 'Quỹ KK', 'ĐỐI SOÁT KK', 'Chờ Web cấp mã/ID', '', ''],
+    ['', 'Ký ức Hội An', 'Vé tham quan', 'Vé Ký ức Hội An', 'Công nợ riêng', '', 'Chờ Web cấp mã/ID', '', ''],
+    ['', 'Núi Thần Tài', 'Vé tham quan', 'Vé Núi Thần Tài', 'Công nợ riêng', '', 'Chờ Web cấp mã/ID', '', ''],
+    ['', 'Vé Tổng Hợp', 'Vé tham quan', 'Các vé khác', 'Công nợ riêng', '', 'Chờ Web cấp mã/ID', '', '']
+  ];
+  const emailRows = [
+    ['EMAIL'],
+    ['Note'],
+    ['Mã NCC', 'Nhà cung cấp', 'Loại', 'Khu vực', 'Email booking (To)', 'Email CC', 'Trạng thái email', 'TTKS ID', 'ID cơ sở (kỹ thuật)'],
+    ['', 'AG29', 'Vé máy bay', '', '', '', 'Chưa có email', '', ''],
+    ['', 'VMB Easy', 'Vé máy bay', '', '', '', 'Chưa có email', '', ''],
+    ['', 'VMB nguồn khác', 'Vé máy bay', '', '', '', 'Chưa có email', '', ''],
+    ['', 'KKDAY', 'Vé tham quan', '', '', '', 'Chưa có email', '', ''],
+    ['', 'Ký ức Hội An', 'Vé tham quan', '', '', '', 'Chưa có email', '', ''],
+    ['', 'Núi Thần Tài', 'Vé tham quan', '', '', '', 'Chưa có email', '', ''],
+    ['', 'Vé Tổng Hợp', 'Vé tham quan', '', '', '', 'Chưa có email', '', '']
+  ];
+
+  // 1) Approve all 7 service suppliers -> MUST issue VMB01..VMB03 and VE001..VE004 & write BOTH tabs!
+  const syncRes = await callSuppliersApi(opsSuppliers, env, platform, founderJwt, {
+    action: 'sync_service_suppliers_two_way',
+    dryRun: false,
+    founderApproved: true,
+    nccDichVuValues: nccRows,
+    emailNccValues: emailRows
+  });
+  assert.equal(syncRes.status, 200);
+  assert.equal(syncRes.data.approvedCount, 7);
+  const codeByName = Object.fromEntries(syncRes.data.approvedItems.map((it) => [it.supplierName, it.supplierCode]));
+  assert.deepEqual(codeByName, {
+    AG29: 'VMB01',
+    'VMB Easy': 'VMB02',
+    'VMB nguồn khác': 'VMB03',
+    KKDAY: 'VE001',
+    'Ký ức Hội An': 'VE002',
+    'Núi Thần Tài': 'VE003',
+    'Vé Tổng Hợp': 'VE004'
+  });
+  assert.equal(platform.getDoc('ops_suppliers/VMB01').hasTopupFund, true);
+  assert.equal(platform.getDoc('ops_suppliers/VMB01').reconcileSheetGid, 2026122303);
+  assert.equal(platform.getDoc('ops_suppliers/VE001').hasTopupFund, true);
+  assert.equal(platform.getDoc('ops_suppliers/VE001').reconcileSheetGid, 2026122304);
+  assert.equal(platform.getDoc('ops_suppliers/VMB02').hasTopupFund, false);
+  assert.equal(platform.getDoc('ops_suppliers/VE002').hasTopupFund, false);
+  assert.ok(batchWrites[0].data.some((d) => d.range === "'NCC DỊCH VỤ'!A4" && d.values[0][0] === 'VMB01'));
+  assert.ok(batchWrites[0].data.some((d) => d.range === "'EMAIL NHÀ CUNG CẤP'!A4" && d.values[0][0] === 'VMB01'));
+  assert.ok(batchWrites[0].data.some((d) => d.range === "'NCC DỊCH VỤ'!G4" && d.values[0][0] === 'Đã đồng bộ Web'));
+
+  // 2) Creating a new supplier on Web auto-generates next sequential 8-prefix code & writes back to Sheet!
+  const expectedWebCreates = [
+    ['flight', 'Bamboo Airway Test', 'VMB04'],
+    ['ticket', 'Sun World Ba Na Test', 'VE005'],
+    ['car', 'Xe Limousine Test', 'XE01'],
+    ['restaurant', 'Nhà hàng Hải Sản Test', 'NH01'],
+    ['landtour', 'Landtour Phú Quốc Test', 'TOUR001'],
+    ['cruise', 'Du thuyền Ambassador Test', 'DT01'],
+    ['payment_partner', 'Tingee Test Partner', 'TT01']
+  ];
+  for (const [svc, name, expectedCode] of expectedWebCreates) {
+    const cr = await callSuppliersApi(opsSuppliers, env, platform, founderJwt, {
+      action: 'create',
+      name,
+      serviceType: svc,
+      region: 'Đà Nẵng'
+    });
+    assert.equal(cr.status, 201, `Create ${svc} must succeed`);
+    assert.equal(cr.data.supplier.supplierCode, expectedCode, `${svc} must auto-generate ${expectedCode}`);
+    assert.equal(cr.data.masterSheetWriteback.ok, true, `${svc} must auto-sync back to Sheet`);
+    assert.equal(cr.data.masterSheetWriteback.syncedEmailTab, true);
+    assert.equal(cr.data.masterSheetWriteback.syncedNccDichVuTab, true);
+  }
+});

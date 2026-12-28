@@ -18,14 +18,16 @@ import { renderOpsCommit2027View } from './OpsCommit2027View.js';
 export const OPS_SUPPLIERS_CONTRACT_VER = OPS_UI_CONTRACT_VER;
 
 const SERVICE_TYPES = Object.freeze([
-  { value: 'hotel', label: 'Khách sạn' },
+  { value: 'hotel', label: 'Khách sạn / Resort / Villa (KS)' },
+  { value: 'ticket', label: 'Vé tham quan (VE)' },
+  { value: 'flight', label: 'Vé máy bay (VMB)' },
+  { value: 'car', label: 'Hãng xe (XE)' },
+  { value: 'restaurant', label: 'Nhà hàng (NH)' },
+  { value: 'landtour', label: 'Tour / Landtour (TOUR)' },
+  { value: 'cruise', label: 'Du thuyền (DT)' },
+  { value: 'payment_partner', label: 'Đối tác thanh toán (TT)' },
   { value: 'voucher', label: 'Voucher' },
-  { value: 'car', label: 'Hãng xe' },
-  { value: 'ticket', label: 'Vé tham quan' },
-  { value: 'restaurant', label: 'Nhà hàng' },
-  { value: 'flight', label: 'Vé máy bay' },
-  { value: 'ticket_series', label: 'Series vé' },
-  { value: 'landtour', label: 'Landtour' },
+  { value: 'ticket_series', label: 'Series vé (VE)' },
   { value: 'tour_guide', label: 'Hướng dẫn viên' },
   { value: 'water', label: 'Nước' },
   { value: 'mc', label: 'MC' },
@@ -14317,7 +14319,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
             notes: notesArea.value.trim(),
             idempotencyKey: createIdempotencyKey
           };
-          const res = await client.createSupplier(payload);
+          const res = await client.createSupplier({ ...payload, codeFormat: 't30' });
           const createdCode = res?.supplier?.supplierCode || res?.supplierCode || 'mới';
           toast(`Đã tạo thành công NCC ${createdCode}.`, 'success');
         }

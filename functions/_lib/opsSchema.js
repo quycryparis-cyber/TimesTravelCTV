@@ -129,9 +129,16 @@ export function isValidSupplierCodeV684(raw) {
   return /^(?:KS|XE|VE|MB|LT|KHAC)\d{4,8}$/.test(String(raw || '').trim().toUpperCase());
 }
 
+export function isValidSupplierCodeT30(raw) {
+  return /^(?:KS\d{4,8}|VE\d{3,8}|VMB\d{2,8}|XE\d{2,8}|NH\d{2,8}|TOUR\d{3,8}|DT\d{2,8}|TT\d{2,8})$/.test(
+    String(raw || '').trim().toUpperCase()
+  );
+}
+
 export function isLegacyOrCanonicalSupplierCode(raw) {
   const s = String(raw || '').trim().toUpperCase();
   if (!s) return false;
+  if (isValidSupplierCodeT30(s)) return true;
   if (isValidSupplierCodeV684(s)) return true;
   return /^NCC[-_]?[A-Z0-9]{2,12}$/.test(s);
 }
