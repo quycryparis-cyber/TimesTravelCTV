@@ -35,6 +35,7 @@ import {
 } from '../../utils/OpsRoomPriceLookup.js';
 import { extractVerifiedSupplierEmails } from '../../utils/OpsSupplierPicker.js';
 import { parseStrictVndInput, formatVndNumberDots } from '../../utils/CurrencyMarkupInput.js';
+import { canOpenOrderPaymentQrUi, openOrderPaymentQrModal } from '../../utils/OpsVietQr.js';
 import {
   normalizeBedConfigsForRoomLine,
   collapseLegacyFlatRoomLinesToCategoryBlocks,
@@ -577,19 +578,32 @@ function formatQuickVnd(amount) {
   return `${sign}${digits}đ`;
 }
 
-function parseQuickSupplierCc(raw, primaryTo = '') {
+const STRICT_QUICK_EMAIL_RE_T30 = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function normalizeSupplierCcSemicolonT30(rawCc, primaryTo = '') {
   const toNorm = String(primaryTo || '').trim().toLowerCase();
+  const parts = Array.isArray(rawCc)
+    ? rawCc.flatMap((v) => String(v ?? '').split(/[;,\r\n]+/))
+    : String(rawCc ?? '').split(/[;,\r\n]+/);
   const seen = new Set();
-  const out = [];
-  for (const part of String(raw || '').split(/[;,]/)) {
-    const clean = part.trim().toLowerCase();
-    if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) continue;
+  const valid = [];
+  for (const part of parts) {
+    const clean = String(part || '').trim().toLowerCase();
+    if (!clean || !STRICT_QUICK_EMAIL_RE_T30.test(clean)) continue;
     if (toNorm && clean === toNorm) continue;
-    if (MANDATORY_COMPANY_CC.includes(clean) || seen.has(clean)) continue;
+    if (seen.has(clean)) continue;
     seen.add(clean);
-    out.push(clean);
+    valid.push(clean);
   }
-  return out;
+  return valid.join('; ');
+}
+
+function parseQuickSupplierCc(raw, primaryTo = '') {
+  const normalized = normalizeSupplierCcSemicolonT30(raw, primaryTo);
+  if (!normalized) return [];
+  return normalized
+    .split('; ')
+    .filter((clean) => clean && !MANDATORY_COMPANY_CC.includes(clean));
 }
 
 function ensureCommitStylesheet(doc) {
@@ -1002,6 +1016,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   let roomLoadSeq = 0;
   let voucherLoadSeq = 0;
   let productLoadSeq = 0;
+  let supplierSwitchSeq = 0;
+  state._supplierSwitchSeq = 0;
   const priceSeq = createLookupSequencer();
   const lineSellUi = new WeakMap();
   const lineSellMeta = new WeakMap();
@@ -2142,6 +2158,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   }
 
   async function loadSupplierCatalogProducts(sup) {
+    const switchSeq = supplierSwitchSeq;
     const seq = ++productLoadSeq;
     const supCode = String(sup?.supplierCode || sup?.code || '').trim().toUpperCase();
     if (!supCode) {
@@ -2159,12 +2176,13 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     if (typeof ctx?.client?.listSupplierProducts !== 'function') return;
     try {
       const res = await ctx.client.listSupplierProducts({ supplierCode: supCode });
-      if (destroyed || seq !== productLoadSeq) return;
+      if (destroyed || seq !== productLoadSeq || switchSeq !== supplierSwitchSeq) return;
+      if (String(state.supplierCode || '').trim().toUpperCase() !== supCode) return;
       const list = Array.isArray(res?.products) ? res.products : (Array.isArray(res?.items) ? res.items : []);
       state.catalogProducts = list;
       renderCatalogProductsSuggestions();
     } catch (_) {
-      if (!destroyed && seq === productLoadSeq) {
+      if (!destroyed && seq === productLoadSeq && switchSeq === supplierSwitchSeq) {
         state.catalogProducts = [];
         renderCatalogProductsSuggestions();
       }
@@ -2909,6 +2927,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   });
 
   async function loadSupplierVouchers(supplierCode, { preserveSelected = false } = {}) {
+    const switchSeq = supplierSwitchSeq;
     const seq = ++voucherLoadSeq;
     const cleanCode = String(supplierCode || '').trim().toUpperCase();
     state.availableVouchers = [];
@@ -2920,12 +2939,13 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     if (!cleanCode || typeof ctx?.client?.listSupplierVouchers !== 'function') return;
     try {
       const res = await ctx.client.listSupplierVouchers({ supplierCode: cleanCode });
-      if (destroyed || seq !== voucherLoadSeq) return;
+      if (destroyed || seq !== voucherLoadSeq || switchSeq !== supplierSwitchSeq) return;
+      if (String(state.supplierCode || '').trim().toUpperCase() !== cleanCode) return;
       const rawList = Array.isArray(res?.vouchers) ? res.vouchers : (Array.isArray(res?.items) ? res.items : []);
       state.availableVouchers = rawList.filter((v) => v && String(v.status || '').trim().toUpperCase() === 'AVAILABLE');
       syncInlineActionsBar();
     } catch (_) {
-      if (!destroyed && seq === voucherLoadSeq) {
+      if (!destroyed && seq === voucherLoadSeq && switchSeq === supplierSwitchSeq) {
         state.availableVouchers = [];
         syncInlineActionsBar();
       }
@@ -4050,6 +4070,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       return;
     }
 
+    const switchSeq = supplierSwitchSeq;
     const mySeq = ++roomLoadSeq;
     state.roomOptionsError = false;
     const syncResolved = resolveHotelRoomTypeOptions(supForLookup, getCatalogHotels());
@@ -4085,13 +4106,13 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       }
       try {
         const asyncRes = await ctx.getHotelRoomTypes(supForLookup, { forceRefresh });
-        if (destroyed || mySeq !== roomLoadSeq) return;
+        if (destroyed || mySeq !== roomLoadSeq || switchSeq !== supplierSwitchSeq) return;
         state.roomOptionsLoading = false;
         const asyncOpts = Array.isArray(asyncRes?.options) ? asyncRes.options : syncOpts;
         const hasErr = Boolean(asyncRes?.loadError && asyncOpts.length === 0);
         applyResolvedOptions(asyncOpts, hasErr);
       } catch (_) {
-        if (destroyed || mySeq !== roomLoadSeq) return;
+        if (destroyed || mySeq !== roomLoadSeq || switchSeq !== supplierSwitchSeq) return;
         state.roomOptionsLoading = false;
         applyResolvedOptions(syncOpts, syncOpts.length === 0);
       }
@@ -4113,12 +4134,20 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   }
 
   function clearRoomsAndEmailsOnSupplierChange() {
+    supplierSwitchSeq += 1;
+    state._supplierSwitchSeq = supplierSwitchSeq;
+    roomLoadSeq += 1;
+    productLoadSeq += 1;
+    voucherLoadSeq += 1;
     state.receivableLocked = false;
     state.receivableBase = 0;
     state.bedSplitNotice = '';
     state.roomLines = [makeRoomLine({ nights: currentStayNights() })];
     state.roomName = '';
     state.roomsCount = 1;
+    state.roomOptions = [];
+    state.roomOptionsLoading = false;
+    state.roomOptionsError = false;
     if (roomsCountInputRef) roomsCountInputRef.value = '1';
     state.verifiedSupplierEmail = '';
     state.verifiedSupplierCc = [];
@@ -4128,11 +4157,13 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     supplierCcInput.value = '';
     state.availableVouchers = [];
     state.selectedVouchers = [];
+    draftVoucherCodeSet.clear();
     state.voucherPanelOpen = false;
     voucherPanel.hidden = true;
     state.catalogProducts = [];
     renderAttachedVouchersBar();
     renderCatalogProductsSuggestions();
+    syncInlineActionsBar();
   }
 
   function updateSupplierMetaLine() {
@@ -4178,7 +4209,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     if (emailInfo.verified) {
       state.verifiedSupplierEmail = emailInfo.to;
       state.bookingEmail = emailInfo.to;
-      state.verifiedSupplierCc = parseQuickSupplierCc(emailInfo.ccList.join(';'), emailInfo.to);
+      const ccText = normalizeSupplierCcSemicolonT30(emailInfo.ccList, emailInfo.to);
+      state.verifiedSupplierCc = parseQuickSupplierCc(ccText, emailInfo.to);
       state.supplierCcText = state.verifiedSupplierCc.join('; ');
     }
     emailInput.value = state.bookingEmail;
@@ -4319,10 +4351,17 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   supplierCcInput.className = 'ops-input';
   supplierCcInput.setAttribute('data-field', 'supplierCc');
   supplierCcInput.placeholder = 'Thêm địa chỉ email (cách nhau dấu ;)';
-  supplierCcInput.value = state.supplierCcText;
+  supplierCcInput.value = normalizeSupplierCcSemicolonT30(state.supplierCcText, state.bookingEmail || state.verifiedSupplierEmail) || state.supplierCcText;
   supplierCcInput.addEventListener('input', () => {
     state.supplierCcText = supplierCcInput.value;
     resetSubmissionKey();
+  });
+  supplierCcInput.addEventListener('blur', () => {
+    const formatted = parseQuickSupplierCc(supplierCcInput.value, emailInput.value || state.verifiedSupplierEmail).join('; ');
+    if (formatted || !supplierCcInput.value.trim()) {
+      supplierCcInput.value = formatted;
+      state.supplierCcText = formatted;
+    }
   });
 
   const noteLabel = mkEl('label', 'ops-label', 'Ghi chú cho nhà cung cấp');
@@ -4394,23 +4433,25 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
 
   useLastRecipientBtn.addEventListener('click', async () => {
     if (!state.supplierCode || typeof ctx?.client?.getLastSenderRecipient !== 'function') return;
+    const reqSwitchSeq = supplierSwitchSeq;
+    const reqSupCode = String(state.supplierCode || '').trim().toUpperCase();
     useLastRecipientBtn.disabled = true;
     try {
-      const res = await ctx.client.getLastSenderRecipient(state.supplierCode);
-      if (destroyed) return;
+      const res = await ctx.client.getLastSenderRecipient(reqSupCode);
+      if (destroyed || reqSwitchSeq !== supplierSwitchSeq || String(state.supplierCode || '').trim().toUpperCase() !== reqSupCode) return;
       if (!res?.found || !res?.recipient?.to) {
-        ctx.onToast?.(`Chưa có lịch sử gửi thành công trước đó cho ${state.supplierCode}.`, 'warn');
+        ctx.onToast?.(`Chưa có lịch sử gửi thành công trước đó cho ${reqSupCode}.`, 'warn');
         return;
       }
       state.bookingEmail = res.recipient.to;
       emailInput.value = res.recipient.to;
-      state.supplierCcText = Array.isArray(res.recipient.supplierCc) ? res.recipient.supplierCc.join('; ') : '';
+      state.supplierCcText = parseQuickSupplierCc(res.recipient.supplierCc, res.recipient.to).join('; ');
       supplierCcInput.value = state.supplierCcText;
       updateEmailHint();
       resetSubmissionKey();
       ctx.onToast?.('Đã điền email & CC phía NCC từ lần gửi gần nhất.', 'success');
     } catch (err) {
-      if (!destroyed) ctx.onToast?.(err?.message || 'Không thể tải email lần trước.', 'error');
+      if (!destroyed && reqSwitchSeq === supplierSwitchSeq) ctx.onToast?.(err?.message || 'Không thể tải email lần trước.', 'error');
     } finally {
       if (!destroyed) useLastRecipientBtn.disabled = false;
     }
@@ -4882,6 +4923,22 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
           || foldQuickVi(s.name || s.supplierName || '') === nameFold
         ));
         if (matchedSup) {
+          supplierSwitchSeq += 1;
+          state._supplierSwitchSeq = supplierSwitchSeq;
+          roomLoadSeq += 1;
+          productLoadSeq += 1;
+          voucherLoadSeq += 1;
+          state.availableVouchers = [];
+          state.selectedVouchers = [];
+          draftVoucherCodeSet.clear();
+          state.voucherPanelOpen = false;
+          voucherPanel.hidden = true;
+          state.verifiedSupplierEmail = '';
+          state.verifiedSupplierCc = [];
+          state.bookingEmail = '';
+          state.supplierCcText = '';
+          emailInput.value = '';
+          supplierCcInput.value = '';
           state.selectedSupplier = matchedSup;
           state.supplierCode = String(matchedSup.supplierCode || matchedSup.code || '').trim().toUpperCase();
           state.supplierFacilityId = String(matchedSup.catalogHotelId || matchedSup.facilityId || matchedSup.hotelId || hotelId);
@@ -4891,21 +4948,40 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
           if (info.verified) {
             state.verifiedSupplierEmail = info.to;
             state.bookingEmail = info.to;
-            state.verifiedSupplierCc = parseQuickSupplierCc(info.ccList.join(';'), info.to);
+            state.verifiedSupplierCc = parseQuickSupplierCc(normalizeSupplierCcSemicolonT30(info.ccList, info.to), info.to);
             state.supplierCcText = state.verifiedSupplierCc.join('; ');
             emailInput.value = state.bookingEmail;
             supplierCcInput.value = state.supplierCcText;
-            updateEmailHint();
           }
+          updateEmailHint();
           updateSupplierMetaLine();
+          renderAttachedVouchersBar();
           loadHotelRoomTypes(matchedSup, { clearStale: false });
           loadSupplierCatalogProducts(matchedSup);
           loadSupplierVouchers(state.supplierCode);
         } else {
+          supplierSwitchSeq += 1;
+          state._supplierSwitchSeq = supplierSwitchSeq;
+          roomLoadSeq += 1;
+          productLoadSeq += 1;
+          voucherLoadSeq += 1;
+          state.selectedSupplier = null;
+          state.supplierCode = '';
+          state.verifiedSupplierEmail = '';
+          state.verifiedSupplierCc = [];
+          state.bookingEmail = '';
+          state.supplierCcText = '';
+          emailInput.value = '';
+          supplierCcInput.value = '';
+          state.availableVouchers = [];
+          state.selectedVouchers = [];
+          draftVoucherCodeSet.clear();
           state.supplierName = hotelName;
           state.supplierFacilityId = hotelId;
           supInput.value = hotelName;
+          updateEmailHint();
           updateSupplierMetaLine();
+          renderAttachedVouchersBar();
           loadHotelRoomTypes({ supplierName: hotelName, name: hotelName, facilityId: hotelId, catalogHotelId: hotelId }, { clearStale: false });
         }
       }
@@ -5314,7 +5390,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       return b;
     };
     const copyBtn = mkAct('Sao chép', 'copy-order-code');
-    const qrBtn = mkAct('Tạo QR Tingee', 'open-quick-order-qr');
+    const qrBtn = mkAct('Tạo QR', 'open-quick-order-qr');
     const openBtn = mkAct('Mở chi tiết', 'open-saved-order');
     const newBtn = mkAct('Tạo đơn mới', 'new-order');
     newBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
@@ -5323,11 +5399,22 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       || sv.totalReceivable === null
       || sv.totalReceivable === undefined
       || (Number(sv.totalReceivable) || 0) <= 0;
+    const svQrOrder = {
+      orderCode: sv.orderCode,
+      pricingStatus: sv.pricingStatus || (svIsPendingPrice ? 'PENDING_PRICE' : ''),
+      totalReceivable: svIsPendingPrice ? null : Math.max(0, Math.round(Number(sv.totalReceivable) || 0)),
+      actualReceived: sv.actualReceived !== undefined && sv.actualReceived !== null
+        ? Math.max(0, Math.round(Number(sv.actualReceived) || 0))
+        : (svIsPendingPrice ? 0 : Math.max(0, Math.round(Number(sv.totalReceivable) || 0) - (Number(sv.remainingReceivable) || 0))),
+      remainingReceivable: svIsPendingPrice ? 0 : Math.max(0, Math.round(Number(sv.remainingReceivable) || 0)),
+      customerType: state.customerType
+    };
+    const svQrElig = canOpenOrderPaymentQrUi(svQrOrder, { allowOverRemaining: false });
     copyBtn.disabled = !sv.orderCode;
-    qrBtn.disabled = !sv.orderCode || svIsPendingPrice || (Number(sv.remainingReceivable) || 0) <= 0;
-    if (svIsPendingPrice) {
-      qrBtn.title = 'Đơn chưa có Tổng phải thu (Chờ giá bán / 0đ) — vui lòng cập nhật giá bán trước khi tạo mã QR';
-    }
+    qrBtn.disabled = !svQrElig.ok;
+    qrBtn.title = svQrElig.ok
+      ? `Tạo mã QR thanh toán cho đơn ${sv.orderCode}`
+      : svQrElig.message;
     openBtn.disabled = !sv.orderCode;
     copyBtn.addEventListener('click', async () => {
       const ok = await copyTextToClipboard(sv.orderCode);
@@ -5335,8 +5422,11 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       ctx.onToast?.(ok ? `Đã sao chép mã ${sv.orderCode}.` : 'Không sao chép được, vui lòng chép thủ công.', ok ? 'success' : 'warn');
     });
     qrBtn.addEventListener('click', async () => {
+      if (!svQrElig.ok) {
+        ctx.onToast?.(svQrElig.message, 'warn');
+        return;
+      }
       try {
-        const { openOrderPaymentQrModal } = await import('../../utils/OpsVietQr.js');
         if (destroyed) return;
         const dataEnv = String(ctx?.bootstrap?.config?.activeDataEnv || 'pilot').toLowerCase();
         const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
@@ -5367,7 +5457,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
           onToast: ctx.onToast
         });
       } catch (err) {
-        ctx.onToast?.(err?.message || 'Không thể mở QR Tingee.', 'error');
+        ctx.onToast?.(err?.message || 'Không thể mở hộp thoại Tạo QR.', 'error');
       }
     });
     openBtn.addEventListener('click', () => {

@@ -16,6 +16,10 @@ import {
   renderOpsPageSizeBar,
   renderOpsLoadMoreButton
 } from '../../utils/OpsPaginationBar.js';
+import {
+  canOpenOrderPaymentQrUi,
+  openOrderPaymentQrModal
+} from '../../utils/OpsVietQr.js';
 
 export const OPS_ORDER_LIST_CONTRACT_VER = OPS_UI_CONTRACT_VER;
 
@@ -4576,6 +4580,48 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     }
 
     const cancelDisplay = resolveOrderCancelDisplayState(order);
+
+    // T30-M01: Unified "Tạo QR" entry point inside '...' popover for permitted non-KTTT roles
+    // (Preserves KTTT NV007 strict 3-item menu above and adds 0 columns to Desktop Compact table)
+    if (!roleFlags.isPaymentAccountant && !roleFlags.isPersonaReadOnly && order.status !== 'cancelled' && order.status !== 'deleted' && !order.isDeleted) {
+      const qrEligibility = canOpenOrderPaymentQrUi(order, { allowOverRemaining: false });
+      const qrMenuBtn = el(doc, 'button', 'tt-ol-action-item', 'Tạo QR');
+      qrMenuBtn.type = 'button';
+      qrMenuBtn.setAttribute('role', 'menuitem');
+      qrMenuBtn.setAttribute('data-menu-action', 'open-payment-qr');
+      qrMenuBtn.disabled = !qrEligibility.ok;
+      qrMenuBtn.title = qrEligibility.ok
+        ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
+        : qrEligibility.message;
+      qrMenuBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        closeActionMenu();
+        if (!qrEligibility.ok) {
+          ctx.onToast?.(qrEligibility.message, 'warn');
+          return;
+        }
+        try {
+          const dataEnv = String(ctx?.bootstrap?.config?.activeDataEnv || order.dataEnv || 'pilot').toLowerCase();
+          const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
+            || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
+            || [];
+          openOrderPaymentQrModal({
+            order,
+            dataEnv,
+            bankAccounts: Array.isArray(bankAccounts) ? bankAccounts : [],
+            allowOverRemaining: false,
+            opsClient: ctx.client,
+            payerType: String(order.customerType || '').trim().toUpperCase() === 'CTV' ? 'CTV' : 'CUSTOMER',
+            touchpoint: 'order_list',
+            doc,
+            onToast: ctx.onToast
+          });
+        } catch (err) {
+          ctx.onToast?.(err?.message || 'Không thể mở hộp thoại Tạo QR.', 'error');
+        }
+      });
+      menu.appendChild(qrMenuBtn);
+    }
 
     // IMPORTANT: Never repeat "Mở chi tiết đơn" inside '...' menu (clicking orderCode already opens Detail)
     if (order.status !== 'cancelled' && !order.isDeleted) {

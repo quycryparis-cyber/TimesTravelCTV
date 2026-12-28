@@ -13,6 +13,7 @@
 import { formatChildAgesForEmail } from '../../utils/OpsClient.js';
 import {
   mountInlineOrderPaymentQr,
+  canOpenOrderPaymentQrUi,
   canGenerateOrderPaymentQr,
   buildVietQrPayload,
   renderVietQrSvg,
@@ -1505,18 +1506,26 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
           const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
             || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
             || [];
+          const qrOrderPayload = {
+            orderCode: qrOrderCode,
+            status: detailOrder.status || params.status || 'confirmed',
+            isDeleted: detailOrder.isDeleted === true,
+            pricingStatus,
+            totalReceivable,
+            actualReceived,
+            voucherDiscountVnd: detailOrder.voucherDiscountVnd ?? params.voucherDiscountVnd ?? 0,
+            customerRefundPaid: detailOrder.customerRefundPaid ?? params.customerRefundPaid ?? 0,
+            remainingReceivable,
+            pendingAttach: params.pendingAttach === true || detailOrder.pendingAttach === true
+          };
+          const qrEligibility = canOpenOrderPaymentQrUi(qrOrderPayload, {
+            allowOverRemaining: true,
+            pendingAttach: qrOrderPayload.pendingAttach || !qrOrderCode || /^PENDING/i.test(qrOrderCode)
+          });
+          qrHost.setAttribute('data-qr-eligible', qrEligibility.ok ? '1' : '0');
           mountInlineOrderPaymentQr({
             container: qrHost,
-            order: {
-              orderCode: qrOrderCode,
-              pricingStatus,
-              totalReceivable,
-              actualReceived,
-              voucherDiscountVnd: detailOrder.voucherDiscountVnd ?? params.voucherDiscountVnd ?? 0,
-              customerRefundPaid: detailOrder.customerRefundPaid ?? params.customerRefundPaid ?? 0,
-              remainingReceivable,
-              pendingAttach: params.pendingAttach === true || detailOrder.pendingAttach === true
-            },
+            order: qrOrderPayload,
             dataEnv,
             bankAccounts: Array.isArray(bankAccounts) ? bankAccounts : [],
             allowOverRemaining: true,

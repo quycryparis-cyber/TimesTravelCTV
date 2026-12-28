@@ -26,6 +26,10 @@ import {
 } from '../../utils/ChildAgeBirthdateParser.js';
 import { isVoucherPdfExportable } from './OpsVoucherPdf.js';
 import {
+  canOpenOrderPaymentQrUi,
+  openOrderPaymentQrModal
+} from '../../utils/OpsVietQr.js';
+import {
   SALES_OFFER_HELP_TEXT_MUC_E,
   LOYALTY_RULES_LINK_LABEL
 } from '../../FirestoreCatalog.js';
@@ -64,19 +68,32 @@ export function getSupplierEmailFieldLabels(serviceType = '') {
   };
 }
 
-function parseDetailSupplierCc(raw, primaryTo = '') {
+const STRICT_DETAIL_EMAIL_RE_T30 = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function normalizeSupplierCcSemicolonT30(rawCc, primaryTo = '') {
   const toNorm = String(primaryTo || '').trim().toLowerCase();
+  const parts = Array.isArray(rawCc)
+    ? rawCc.flatMap((v) => String(v ?? '').split(/[;,\r\n]+/))
+    : String(rawCc ?? '').split(/[;,\r\n]+/);
   const seen = new Set();
-  const out = [];
-  for (const part of String(raw || '').split(/[;,]/)) {
-    const clean = part.trim().toLowerCase();
-    if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) continue;
+  const valid = [];
+  for (const part of parts) {
+    const clean = String(part || '').trim().toLowerCase();
+    if (!clean || !STRICT_DETAIL_EMAIL_RE_T30.test(clean)) continue;
     if (toNorm && clean === toNorm) continue;
-    if (MANDATORY_COMPANY_CC.includes(clean) || seen.has(clean)) continue;
+    if (seen.has(clean)) continue;
     seen.add(clean);
-    out.push(clean);
+    valid.push(clean);
   }
-  return out;
+  return valid.join('; ');
+}
+
+function parseDetailSupplierCc(raw, primaryTo = '') {
+  const normalized = normalizeSupplierCcSemicolonT30(raw, primaryTo);
+  if (!normalized) return [];
+  return normalized
+    .split('; ')
+    .filter((clean) => clean && !MANDATORY_COMPANY_CC.includes(clean));
 }
 
 function normalizeDetailBedType(raw) {
@@ -1887,6 +1904,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const cached = hotelRoomOptionsByKey.get(key);
     if (!forceRefresh && Array.isArray(cached) && cached.length > 0) return;
     if (typeof ctx.getHotelRoomTypes !== 'function') return;
+    const switchSeq = Number(item._supplierSwitchSeq) || 0;
+    const reqItemId = String(item.itemId || '');
+    const reqSupCode = String(item.supplierCode || '').trim().toUpperCase();
     if (forceRefresh) hotelRoomErrorByKey.delete(key);
     pendingRoomFetchKeys.add(key);
     Promise.resolve(ctx.getHotelRoomTypes(supObj, { forceRefresh }))
@@ -1900,6 +1920,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           hotelRoomErrorByKey.delete(key);
           hotelRoomOptionsByKey.set(key, opts);
         }
+        const liveItem = items.find((it) => String(it?.itemId || '') === reqItemId) || item;
+        if ((Number(liveItem?._supplierSwitchSeq) || 0) !== switchSeq) return;
+        if (reqSupCode && String(liveItem?.supplierCode || '').trim().toUpperCase() !== reqSupCode) return;
         if (order && !activeModalEl) {
           const activeEl = doc.activeElement;
           const typingInCard = Boolean(activeEl && wrap.contains(activeEl) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName));
@@ -1910,6 +1933,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         pendingRoomFetchKeys.delete(key);
         if (destroyed) return;
         hotelRoomErrorByKey.set(key, err?.message || 'Chưa tải được hạng phòng');
+        const liveItem = items.find((it) => String(it?.itemId || '') === reqItemId) || item;
+        if ((Number(liveItem?._supplierSwitchSeq) || 0) !== switchSeq) return;
         if (order && !activeModalEl) renderAll();
       });
   }
@@ -3866,12 +3891,18 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       }
     }
     if (kpiRefs.qrBtn) {
-      kpiRefs.qrBtn.disabled = noReceivablePrice || remainingReceivable <= 0;
-      kpiRefs.qrBtn.title = noReceivablePrice
-        ? 'Đơn chưa có Tổng phải thu (Chờ giá bán / 0đ) — vui lòng cập nhật giá bán trước khi tạo mã QR'
-        : (remainingReceivable > 0
-          ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
-          : 'Đơn đã thu đủ tiền');
+      const liveQrOrder = {
+        ...order,
+        pricingStatus: order.pricingStatus || (calc.isPendingPrice ? 'PENDING_PRICE' : ''),
+        totalReceivable: calc.isPendingPrice ? null : calc.totalReceivable,
+        actualReceived: Math.max(0, Math.round(Number(order.actualReceived) || 0)),
+        remainingReceivable
+      };
+      const liveQrElig = canOpenOrderPaymentQrUi(liveQrOrder, { allowOverRemaining: false });
+      kpiRefs.qrBtn.disabled = !liveQrElig.ok;
+      kpiRefs.qrBtn.title = liveQrElig.ok
+        ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
+        : liveQrElig.message;
     }
     if (showNet && kpiRefs.netVal && kpiRefs.profitVal && kpiRefs.profitCard) {
       if (calc.isPendingPrice) {
@@ -4822,45 +4853,46 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
     let qrBtn = null;
     if (canShowPaymentQr()) {
+      const initQrOrder = {
+        ...order,
+        pricingStatus: order.pricingStatus || (calc.isPendingPrice ? 'PENDING_PRICE' : ''),
+        totalReceivable: calc.isPendingPrice ? null : calc.totalReceivable,
+        actualReceived: actualReceivedInit,
+        remainingReceivable: remainingInit
+      };
+      const initQrElig = canOpenOrderPaymentQrUi(initQrOrder, { allowOverRemaining: false });
       qrBtn = doc.createElement('button');
       qrBtn.type = 'button';
       qrBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
       qrBtn.setAttribute('data-action', 'open-payment-qr');
-      qrBtn.textContent = 'QR thanh toán';
-      qrBtn.disabled = noReceivablePriceInit || remainingInit <= 0;
-      qrBtn.title = noReceivablePriceInit
-        ? 'Đơn chưa có Tổng phải thu (Chờ giá bán / 0đ) — vui lòng cập nhật giá bán trước khi tạo mã QR'
-        : (remainingInit > 0
-          ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
-          : 'Đơn đã thu đủ tiền');
-      qrBtn.addEventListener('click', async () => {
+      qrBtn.textContent = 'Tạo QR';
+      qrBtn.disabled = !initQrElig.ok;
+      qrBtn.title = initQrElig.ok
+        ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
+        : initQrElig.message;
+      qrBtn.addEventListener('click', () => {
         const curCalc = computeOrderLive(order, items);
-        const curNoPrice = curCalc.isPendingPrice || (curCalc.totalReceivable ?? 0) <= 0;
-        if (curNoPrice) {
-          ctx.onToast?.('Đơn chưa có Tổng phải thu (Chờ giá bán / 0đ) — vui lòng cập nhật giá bán trước khi tạo mã QR.', 'warn');
+        const curRem = curCalc.isPendingPrice ? 0 : computeOrderRemainingReceivable(order, curCalc.totalReceivable);
+        const curQrOrder = {
+          ...order,
+          pricingStatus: order.pricingStatus || (curCalc.isPendingPrice ? 'PENDING_PRICE' : ''),
+          totalReceivable: curCalc.isPendingPrice ? null : curCalc.totalReceivable,
+          actualReceived: Math.max(0, Math.round(Number(order.actualReceived) || 0)),
+          remainingReceivable: curRem
+        };
+        const curQrElig = canOpenOrderPaymentQrUi(curQrOrder, { allowOverRemaining: false });
+        if (!curQrElig.ok) {
+          ctx.onToast?.(curQrElig.message, curQrElig.error === 'ORDER_ALREADY_PAID' ? 'info' : 'warn');
           return;
         }
-        const curRem = computeOrderRemainingReceivable(order, curCalc.totalReceivable);
-        if (curRem <= 0) {
-          ctx.onToast?.('Đơn hàng đã thu đủ tiền.', 'info');
-          return;
-        }
-        qrBtn.disabled = true;
         try {
-          const { openOrderPaymentQrModal } = await import('../../utils/OpsVietQr.js');
           if (destroyed) return;
           const dataEnv = String(ctx?.bootstrap?.config?.activeDataEnv || order.dataEnv || 'pilot').toLowerCase();
           const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
             || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
             || [];
           openOrderPaymentQrModal({
-            order: {
-              ...order,
-              pricingStatus: order.pricingStatus || (curCalc.isPendingPrice ? 'PENDING_PRICE' : ''),
-              totalReceivable: curCalc.isPendingPrice ? null : curCalc.totalReceivable,
-              actualReceived: Math.max(0, Math.round(Number(order.actualReceived) || 0)),
-              remainingReceivable: curRem
-            },
+            order: curQrOrder,
             dataEnv,
             bankAccounts,
             allowOverRemaining: false,
@@ -4871,13 +4903,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             onToast: ctx.onToast
           });
         } catch (err) {
-          ctx.onToast?.(err?.message || 'Không thể mở hộp thoại QR thanh toán.', 'error');
-        } finally {
-          if (!destroyed) {
-            const latestCalc = computeOrderLive(order, items);
-            const latestNoPrice = latestCalc.isPendingPrice || (latestCalc.totalReceivable ?? 0) <= 0;
-            qrBtn.disabled = latestNoPrice || computeOrderRemainingReceivable(order, latestCalc.totalReceivable) <= 0;
-          }
+          ctx.onToast?.(err?.message || 'Không thể mở hộp thoại Tạo QR.', 'error');
         }
       });
       recStrip.appendChild(qrBtn);
@@ -6630,12 +6656,16 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const curCcList = Array.isArray(item.bookingCcOverride) && item.bookingCcOverride.length > 0
         ? item.bookingCcOverride
         : (Array.isArray(item.supplierCc) ? item.supplierCc : []);
-      inlineCcInp.value = curCcList.join('; ');
+      inlineCcInp.value = parseDetailSupplierCc(curCcList, inlineToInp.value || item.verifiedSupplierEmail).join('; ');
       inlineCcInp.addEventListener('input', () => {
         const parsedCc = parseDetailSupplierCc(inlineCcInp.value, inlineToInp.value || item.verifiedSupplierEmail);
         item.bookingCcOverride = parsedCc;
         item.supplierCc = parsedCc;
         markDirty(item.itemId, saveBtn);
+      });
+      inlineCcInp.addEventListener('blur', () => {
+        const formatted = parseDetailSupplierCc(inlineCcInp.value, inlineToInp.value || item.verifiedSupplierEmail).join('; ');
+        if (formatted || !inlineCcInp.value.trim()) inlineCcInp.value = formatted;
       });
       inlineCcField.append(inlineCcLbl, inlineCcInp);
 
@@ -8403,6 +8433,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           return;
         }
         const nights = Math.max(1, Number(item.nights) || diffCalendarNights(item.checkIn, item.checkOut) || 1);
+        // T30 anti-race counter: invalidate any in-flight room/voucher async loads for previous supplier
+        item._supplierSwitchSeq = (Number(item._supplierSwitchSeq) || 0) + 1;
         item.supplierCode = pickedSup ? String(pickedSup.supplierCode || pickedSup.code || '') : '';
         item.facilityId = pickedSup ? String(pickedSup.facilityId || pickedSup.hotelId || '') : '';
         item.supplierName = nextName;
@@ -8410,12 +8442,15 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         item.tempSupplierName = item.supplierCode ? '' : nextName;
         item.supplierPendingMapping = Boolean(!item.supplierCode && nextName);
 
-        // Clear stale roomLines & stale email/CC on supplier switch (#26)
+        // Clear stale roomLines, stale supplier vouchers & stale email/CC on supplier switch (#26 & T30)
+        item.supplierVouchers = [];
+        item.appliedVoucherCodes = [];
         item.bookingEmailOverride = '';
         if (pickedSup && pickedEmailInfo?.verified) {
           item.verifiedSupplierEmail = pickedEmailInfo.to;
-          item.bookingCcOverride = pickedEmailInfo.ccList.slice();
-          item.supplierCc = pickedEmailInfo.ccList.slice();
+          const cleanCcList = parseDetailSupplierCc(normalizeSupplierCcSemicolonT30(pickedEmailInfo.ccList, pickedEmailInfo.to), pickedEmailInfo.to);
+          item.bookingCcOverride = cleanCcList.slice();
+          item.supplierCc = cleanCcList.slice();
         } else {
           item.verifiedSupplierEmail = '';
           item.bookingCcOverride = [];
@@ -8490,6 +8525,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         verifiedSupplierCc: [],
         bookingEmail: '',
         supplierCcText: '',
+        supplierVouchers: [],
+        _supplierSwitchSeq: 0,
         checkIn: items[0]?.checkIn || todayIsoPlus(3),
         checkOut: items[0]?.checkOut || todayIsoPlus(5),
         roomName: '',
@@ -8907,12 +8944,13 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           renderModalHotelRooms();
           return;
         }
+        const switchSeq = Number(svcState._supplierSwitchSeq) || 0;
         const seq = ++modalRoomSeq;
         svcState.roomOptionsLoading = true;
         svcState.roomOptionsError = false;
         renderModalHotelRooms();
         const res = await resolveSupplierRoomOptionsAsync(supObj, { forceRefresh });
-        if (destroyed || seq !== modalRoomSeq) return;
+        if (destroyed || seq !== modalRoomSeq || (Number(svcState._supplierSwitchSeq) || 0) !== switchSeq) return;
         svcState.roomOptionsLoading = false;
         svcState.roomOptions = Array.isArray(res?.options) ? res.options : [];
         svcState.roomOptionsError = Boolean(res?.loadError && svcState.roomOptions.length === 0);
@@ -8997,13 +9035,25 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         ? 'CC đặt phòng phía KS (nhiều email cách nhau dấu ;)'
         : 'CC đặt dịch vụ phía NCC (nhiều email cách nhau dấu ;)';
       ccInp.addEventListener('input', () => { svcState.supplierCcText = ccInp.value; });
+      ccInp.addEventListener('blur', () => {
+        const formatted = parseDetailSupplierCc(ccInp.value, emailInp.value || svcState.verifiedSupplierEmail).join('; ');
+        if (formatted || !ccInp.value.trim()) {
+          ccInp.value = formatted;
+          svcState.supplierCcText = formatted;
+        }
+      });
       ccFieldWrap.append(ccLbl, ccInp);
 
       emailField.append(toFieldWrap, ccFieldWrap);
 
       const clearModalSupplierDependentFields = () => {
+        svcState._supplierSwitchSeq = (Number(svcState._supplierSwitchSeq) || 0) + 1;
+        modalRoomSeq += 1;
         svcState.roomLines = [makeModalRoomLine({})];
         svcState.roomOptions = [];
+        svcState.roomOptionsLoading = false;
+        svcState.roomOptionsError = false;
+        svcState.supplierVouchers = [];
         svcState.verifiedSupplierEmail = '';
         svcState.verifiedSupplierCc = [];
         svcState.bookingEmail = '';
@@ -9035,8 +9085,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           if (info.verified) {
             svcState.verifiedSupplierEmail = info.to;
             svcState.bookingEmail = info.to;
-            svcState.verifiedSupplierCc = info.ccList.slice();
-            svcState.supplierCcText = info.ccList.join('; ');
+            const cleanCcList = parseDetailSupplierCc(normalizeSupplierCcSemicolonT30(info.ccList, info.to), info.to);
+            svcState.verifiedSupplierCc = cleanCcList;
+            svcState.supplierCcText = cleanCcList.join('; ');
             emailInp.value = info.to;
             ccInp.value = svcState.supplierCcText;
           }
