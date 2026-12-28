@@ -17,6 +17,10 @@ import {
   renderOpsPageSizeBar,
   renderOpsLoadMoreButton
 } from '../../utils/OpsPaginationBar.js';
+import {
+  isStrictFounderUiActor,
+  mountOpsFounderRbacTab
+} from './OpsFounderRbacTab.js';
 
 const BRANCH_OPTIONS = Object.freeze([
   { code: 'HQ', label: 'HQ — Trụ sở' },
@@ -354,8 +358,11 @@ export async function mountOpsStaffView(container, ctx = {}) {
   const isReadOnly = actor.isPersonaReadOnly === true || actor.readOnly === true;
   let canSyncStaff = canActorSyncFromActorObj(actor);
   const activeDataEnv = String(ctx.bootstrap?.config?.activeDataEnv || 'pilot').toLowerCase();
+  const canOpenFounderRbacTab = isStrictFounderUiActor(actor, activeDataEnv);
 
   let destroyed = false;
+  let activeSubTab = 'list';
+  let founderRbacUnmount = null;
   let staffList = [];
   let syncStatus = null;
   let syncingNow = false;
@@ -1673,6 +1680,10 @@ export async function mountOpsStaffView(container, ctx = {}) {
 
   function render() {
     if (destroyed) return;
+    if (typeof founderRbacUnmount === 'function') {
+      founderRbacUnmount();
+      founderRbacUnmount = null;
+    }
     root.innerHTML = '';
 
     // 1. Header
@@ -1684,7 +1695,9 @@ export async function mountOpsStaffView(container, ctx = {}) {
     h2.textContent = 'Nhân viên nội bộ';
     const sub = doc.createElement('p');
     sub.className = 'ops-staff-sub';
-    sub.textContent = 'Định danh xuyên suốt bằng 1 Mã NV duy nhất (NV001..NV999..NV1000, không dùng email làm khóa), đồng bộ 1 chiều từ Google Sheet và khóa đăng nhập thu hồi phiên tức thì.';
+    sub.textContent = canOpenFounderRbacTab
+      ? 'Định danh xuyên suốt bằng 1 Mã NV duy nhất (NV001..NV999..NV1000). Founder có thể quản trị trực tiếp 76 quyền & thứ tự Danh bạ ngay tại tab Phân quyền gốc (lưu thẳng Firestore).'
+      : 'Định danh xuyên suốt bằng 1 Mã NV duy nhất (NV001..NV999..NV1000, không dùng email làm khóa), đồng bộ 1 chiều từ Google Sheet và khóa đăng nhập thu hồi phiên tức thì.';
     titleWrap.append(h2, sub);
 
     const actions = doc.createElement('div');
@@ -1749,6 +1762,51 @@ export async function mountOpsStaffView(container, ctx = {}) {
     actions.append(pq66Btn, diffBtn, dirBtn, refreshBtn);
     head.append(titleWrap, actions);
     root.appendChild(head);
+
+    // 1a. Founder-Only Top Sub-Tab Bar (0-DOM hidden for all non-Founder roles!)
+    if (canOpenFounderRbacTab) {
+      const tabBar = doc.createElement('div');
+      tabBar.style.display = 'flex';
+      tabBar.style.flexWrap = 'wrap';
+      tabBar.style.gap = '8px';
+      tabBar.style.margin = '4px 0 12px';
+      tabBar.setAttribute('data-ops-staff-founder-tabs', 'true');
+
+      const mkTab = (key, label) => {
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = `ops-staff-btn${activeSubTab === key ? ' is-primary' : ''}`;
+        btn.setAttribute('data-ops-staff-tab', key);
+        btn.setAttribute('aria-pressed', activeSubTab === key ? 'true' : 'false');
+        btn.textContent = label;
+        btn.addEventListener('click', () => {
+          if (activeSubTab === key) return;
+          activeSubTab = key;
+          render();
+        });
+        return btn;
+      };
+
+      tabBar.append(
+        mkTab('list', 'Danh sách Nhân sự'),
+        mkTab('founder_rbac', 'Phân quyền gốc (76 cột) · Chỉ Founder')
+      );
+      root.appendChild(tabBar);
+
+      if (activeSubTab === 'founder_rbac') {
+        const tabHost = doc.createElement('div');
+        tabHost.setAttribute('data-ops-founder-rbac-host', 'true');
+        root.appendChild(tabHost);
+        founderRbacUnmount = mountOpsFounderRbacTab(tabHost, {
+          doc,
+          client: ctx.client,
+          actor,
+          onToast: ctx.onToast,
+          onSaved: () => loadStaff()
+        });
+        return;
+      }
+    }
 
     // 1b. Live RBAC Sync Status Banner (v6.11.24: shows real syncedFromSheetAt when 76-col Live Sync is active!)
     const latestSheetSyncIso = (Array.isArray(staffList) ? staffList : [])
@@ -2248,6 +2306,10 @@ export async function mountOpsStaffView(container, ctx = {}) {
 
   return () => {
     destroyed = true;
+    if (typeof founderRbacUnmount === 'function') {
+      founderRbacUnmount();
+      founderRbacUnmount = null;
+    }
     doc.removeEventListener('keydown', onKeyDown);
     closeModal();
   };
