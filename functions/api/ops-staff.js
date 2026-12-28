@@ -5106,7 +5106,7 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
   await Promise.all([
     fsPatchDoc(env, saToken, 'portal_private', 'directory', dirWritePayload, ['json', 'updatedAt', 'updatedBy'], fetcher).catch(() => null),
     fsPatchDoc(env, saToken, 'portal_public', 'directory', dirWritePayload, ['json', 'updatedAt', 'updatedBy'], fetcher).catch(() => null),
-    fsPatchDoc(env, saToken, 'portal_public', 'stamp', { directoryUpdatedAt: nowIso, updatedAt: nowIso }, ['directoryUpdatedAt', 'updatedAt'], fetcher).catch(() => null)
+    fsPatchDoc(env, saToken, 'portal_public', 'stamp', { directoryUpdatedAt: nowIso, updatedAt: nowIso, publicHash: `dir-${Date.now()}` }, ['directoryUpdatedAt', 'updatedAt', 'publicHash'], fetcher).catch(() => null)
   ]);
 
   const nextFastMap = buildStaffIdentityFastMap(parsed.rows, existingProfiles.map((x) => x?.data).filter(Boolean), existingFastMapDoc?.data || null, nowIso);
@@ -5643,7 +5643,7 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
   await Promise.all([
     fsPatchDoc(env, saToken, 'portal_private', 'directory', dirWritePayload, ['json', 'updatedAt', 'updatedBy'], fetcher).catch(() => null),
     fsPatchDoc(env, saToken, 'portal_public', 'directory', dirWritePayload, ['json', 'updatedAt', 'updatedBy'], fetcher).catch(() => null),
-    fsPatchDoc(env, saToken, 'portal_public', 'stamp', { directoryUpdatedAt: nowIso, updatedAt: nowIso }, ['directoryUpdatedAt', 'updatedAt'], fetcher).catch(() => null)
+    fsPatchDoc(env, saToken, 'portal_public', 'stamp', { directoryUpdatedAt: nowIso, updatedAt: nowIso, publicHash: `dir-${Date.now()}` }, ['directoryUpdatedAt', 'updatedAt', 'publicHash'], fetcher).catch(() => null)
   ]);
 
   const nextFastMap = buildStaffIdentityFastMap(
@@ -5753,7 +5753,7 @@ async function handleSaveFounderDirectoryOrder(env, saToken, actor, config, body
   await Promise.all([
     fsPatchDoc(env, saToken, 'portal_private', 'directory', dirWritePayload, ['json', 'updatedAt', 'updatedBy'], fetcher).catch(() => null),
     fsPatchDoc(env, saToken, 'portal_public', 'directory', dirWritePayload, ['json', 'updatedAt', 'updatedBy'], fetcher).catch(() => null),
-    fsPatchDoc(env, saToken, 'portal_public', 'stamp', { directoryUpdatedAt: nowIso, updatedAt: nowIso }, ['directoryUpdatedAt', 'updatedAt'], fetcher).catch(() => null)
+    fsPatchDoc(env, saToken, 'portal_public', 'stamp', { directoryUpdatedAt: nowIso, updatedAt: nowIso, publicHash: `dir-${Date.now()}` }, ['directoryUpdatedAt', 'updatedAt', 'publicHash'], fetcher).catch(() => null)
   ]);
 
   const auditDocId = `frbac_order_${Date.now()}`;
