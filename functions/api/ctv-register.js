@@ -51,6 +51,7 @@ import {
   lookupStaffCodeEdge,
   resolveOtpDataEnv
 } from './ctv-otp.js';
+import { scheduleCtvSheetMirror1to1 } from '../_lib/ctvSheetMirror.js';
 
 function getOtpSecret(env) {
   return String(env?.OTP_HMAC_SECRET || env?.SESSION_HMAC_SECRET || env?.FB_SA_PRIVATE_KEY || '');
@@ -1247,6 +1248,10 @@ export async function onRequestPost(context) {
     }
   } else {
     extraHeaders['Set-Cookie'] = buildSessionCookieHeader('', { clear: true });
+  }
+
+  if (typeof context?.waitUntil === 'function') {
+    scheduleCtvSheetMirror1to1(context, env, fetcher);
   }
 
   return jsonResponse(

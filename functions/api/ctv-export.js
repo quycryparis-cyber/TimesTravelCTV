@@ -18,8 +18,10 @@ import {
   isAllowedOrigin,
   jsonResponse
 } from '../_lib/edgeAuth.js';
+import { syncPrivateCtvMirror1to1 } from '../_lib/ctvSheetMirror.js';
 
 const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
+const MIRROR_OWNER_EMAILS = new Set(['book.timestravel@gmail.com', 'quycryparis@gmail.com']);
 const ROLEPLAY_CTV_UID = 'ctv_roleplay_admin';
 const ROLEPLAY_CTV_EMAIL = 'ctvadmin@timestravel.vn';
 
@@ -131,7 +133,7 @@ export async function onRequestPost(context) {
       { 'Set-Cookie': lockCheck.clearCookieHeader }
     );
   }
-  if (verified.isSuperAdmin !== true && emailLower !== SUPER_ADMIN_EMAIL) {
+  if (verified.isSuperAdmin !== true && !MIRROR_OWNER_EMAILS.has(emailLower)) {
     return jsonResponse(
       { ok: false, error: 'SUPER_ADMIN_REQUIRED', message: 'Chỉ SuperAdmin mới có quyền xuất danh sách CTV.' },
       403
@@ -144,6 +146,18 @@ export async function onRequestPost(context) {
     if (text && text.trim()) body = JSON.parse(text);
   } catch {
     return jsonResponse({ ok: false, error: 'INVALID_JSON' }, 400);
+  }
+
+  if (String(body?.action || '').trim().toLowerCase() === 'sync_private_mirror') {
+    try {
+      const mirrorRes = await syncPrivateCtvMirror1to1(env, fetcher, {
+        targetSheetIdOverride: String(body?.targetSheetId || '').trim(),
+        tabNameOverride: String(body?.sheetTabName || '').trim()
+      });
+      return jsonResponse(mirrorRes, mirrorRes.ok ? 200 : (mirrorRes.error === 'FORBIDDEN_TARGET_SHEET' ? 403 : 502));
+    } catch (err) {
+      return jsonResponse({ ok: false, error: 'MIRROR_SYNC_FAILED', detail: String(err?.message || '') }, 502);
+    }
   }
 
   // 2. Hard guard against writing to BÁO GIÁ TOÀN QUỐC (raw ID, URL, or SHA-256)

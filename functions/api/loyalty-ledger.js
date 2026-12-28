@@ -33,6 +33,7 @@ import {
   fsDocName as opsFsDocName,
   appendOpsAuditInTx
 } from '../_lib/opsFirestore.js';
+import { scheduleCtvSheetMirror1to1 } from '../_lib/ctvSheetMirror.js';
 import {
   DEFAULT_TIERS,
   LOYALTY_TIERS_2027_EFFECTIVE_FROM,
@@ -2261,6 +2262,10 @@ export async function onRequestPost(context) {
           }
         );
       } catch {}
+    }
+
+    if (typeof context?.waitUntil === 'function') {
+      scheduleCtvSheetMirror1to1(context, env, fetcher);
     }
 
     return jsonResponse({ ok: true, uid: targetUid, account: mergedAccount });
