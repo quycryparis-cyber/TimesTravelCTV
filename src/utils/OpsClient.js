@@ -1490,4 +1490,131 @@ export class OpsClient {
       body: { action: 'import_agkk_supplier_report', ...p }
     });
   }
+
+  // v6.11.18 (Thẻ 30 Phần 2 — Wave 0 Frozen Client Contracts for T30-M07 & T30-M08)
+  getTingeeTopupLedger(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'get_tingee_topup_ledger', ...p }
+    });
+  }
+  reconcileTingeeTopupSheet(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'reconcile_tingee_topup_sheet', ...p }
+    });
+  }
+  upsertTingeeTopupEntry(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `tgtop_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'upsert_tingee_topup_entry', ...p, clientRequestId }
+    });
+  }
+  previewSupplierCreditsOpeningSheet(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'preview_supplier_credits_opening_sheet', ...p }
+    });
+  }
+  previewServiceSuppliersSync(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'preview_service_suppliers_sync', ...p }
+    });
+  }
+  syncServiceSuppliersTwoWay(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `svcsup_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'sync_service_suppliers_two_way', ...p, clientRequestId }
+    });
+  }
+  previewCommit2027OpeningSnapshot(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'preview_commit_2027_opening_snapshot', ...p }
+    });
+  }
+  importCommit2027OpeningSnapshot(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `op2027_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'import_commit_2027_opening_snapshot', ...p, clientRequestId }
+    });
+  }
+  adjustCommit2027OpeningDelta(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `opd2027_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'adjust_commit_2027_opening_delta', ...p, clientRequestId }
+    });
+  }
+  getSupplierPricingEmailAudit(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'get_pricing_email_audit', ...p }
+    });
+  }
+  listSupplierNetV4(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'net_v4_list', ...p }
+    });
+  }
+  saveSupplierNetV4Direct(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `netv4_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'net_v4_save_direct', ...p, clientRequestId }
+    });
+  }
+  exportSupplierNetV4Payload(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'net_v4_export_payload', ...p }
+    });
+  }
+  previewSupplierNetV4Import(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'net_v4_import_preview', ...p }
+    });
+  }
+  commitSupplierNetV4Import(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `netimp_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'net_v4_import_commit', ...p, clientRequestId }
+    });
+  }
+  lookupOrderTicketPricingNet(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'order_lookup_ticket_net', ...p }
+    });
+  }
+  lookupOrderHotelPricingNet(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'order_lookup_hotel_net', ...p }
+    });
+  }
 }
