@@ -7232,6 +7232,8 @@ function computeRequestLifecycleAndOverdue(rec = {}, nowMs = Date.now()) {
     || stRaw === 'Hoàn thành'
     || stRaw === 'Đã xử lý'
     || stRaw === 'Đã kiểm phòng'
+    || stRaw === 'Đã tạo đơn'
+    || stRaw === 'Đã tạo booking'
     || stUpper === 'DONE'
     || stUpper === 'RESOLVED'
     || stUpper === 'CLOSED'
@@ -7246,12 +7248,14 @@ function computeRequestLifecycleAndOverdue(rec = {}, nowMs = Date.now()) {
     || publicReplies.length > 0
     || stRaw === 'Đang xử lý'
     || stUpper === 'IN_PROGRESS'
+    || stUpper === 'PROCESSING'
     || String(rec.lastRespondedAt || '').trim()
   );
 
   const lifecycleStatus = isDone ? 'done' : (isInProgress ? 'in_progress' : 'pending');
   const isPending = lifecycleStatus === 'pending';
-  const isActionable = lifecycleStatus !== 'done';
+  // T31-3 (v6.11.41): Tab "Cần xử lý" (actionable) CHỈ gồm yêu cầu chưa ai nhận (pending: !isDone && !isInProgress && !claimedBy)
+  const isActionable = lifecycleStatus === 'pending';
   const isUnassigned = !assignedBy && !claimedBy;
 
   const createdAtMs = Date.parse(String(rec.createdAt || ''));
@@ -7262,11 +7266,312 @@ function computeRequestLifecycleAndOverdue(rec = {}, nowMs = Date.now()) {
   return {
     lifecycleStatus,
     isPending,
+    isInProgress,
+    isDone,
     isActionable,
     isUnassigned,
     isOverdue30m,
     overdueMinutes
   };
+}
+
+const CTV_SHORT_CODE_EXACT_RE = /^(GIA|HT|BS)\d{4,}$/;
+
+function classifyCtvShortPrefixStrict(rec = {}, sourceCollection = '') {
+  const obj = rec && typeof rec === 'object' ? rec : {};
+  const existingShort = String(obj.shortCode || '').trim().toUpperCase();
+  if (CTV_SHORT_CODE_EXACT_RE.test(existingShort)) {
+    return existingShort.slice(0, existingShort.startsWith('GIA') ? 3 : 2);
+  }
+  const explicitPfx = String(obj.shortPrefix || '').trim().toUpperCase();
+  if (explicitPfx === 'GIA' || explicitPfx === 'HT' || explicitPfx === 'BS') {
+    // Allow keyword override only when explicitPfx was generic fallback on unbackfilled legacy doc
+    if (CTV_SHORT_CODE_EXACT_RE.test(String(obj.requestCode || '').trim().toUpperCase())) {
+      return explicitPfx;
+    }
+  }
+
+  const rawTokens = [
+    obj.typeId,
+    obj.supportType,
+    obj.topic,
+    obj.requestType,
+    obj.type,
+    obj.category,
+    obj.requestCategory,
+    obj.requestKind
+  ].map((x) => String(x || '').trim().toLowerCase().replace(/[\s-]+/g, '_')).filter(Boolean);
+
+  for (const tok of rawTokens) {
+    if (
+      tok === 'add_price'
+      || tok === 'add_hotel_price'
+      || tok === 'add_hotel'
+      || tok === 'missing_hotel'
+      || tok === 'them_gia_ks'
+      || tok === 'catalog_request'
+      || tok === 'bo_sung_bang_gia'
+      || tok === 'bs'
+    ) {
+      return 'BS';
+    }
+  }
+
+  const textProbe = foldSearchText([
+    obj.title,
+    obj.subject,
+    obj.supportTypeLabel,
+    obj.typeLabel,
+    obj.hotelName,
+    obj.summary,
+    obj.message,
+    obj.note
+  ].filter(Boolean).join(' '));
+
+  if (/\b(?:bo sung bang gia|them bang gia|bo sung gia|them gia ks|them khach san|chua co tren web)\b/.test(textProbe)) {
+    return 'BS';
+  }
+
+  for (const tok of rawTokens) {
+    if (
+      tok === 'better_price'
+      || tok === 'best_price'
+      || tok === 'price_inquiry'
+      || tok === 'booking'
+      || tok === 'booking_request'
+      || tok === 'booking_inquiry'
+      || tok === 'quote_booking'
+      || tok === 'room_inquiry'
+      || tok === 'check_room'
+      || tok === 'confirm_booking'
+      || tok === 'hoi_gia'
+      || tok === 'hoi_phong'
+      || tok === 'gia'
+    ) {
+      return 'GIA';
+    }
+  }
+
+  for (const tok of rawTokens) {
+    if (
+      tok === 'urgent_support'
+      || tok === 'urgent'
+      || tok === 'support'
+      || tok === 'feedback'
+      || tok === 'feedback_support'
+      || tok === 'feedback_web'
+      || tok === 'web_feedback'
+      || tok === 'report_bug'
+      || tok === 'bug_report'
+      || tok === 'bao_loi'
+      || tok === 'other_support'
+      || tok === 'support_feedback'
+      || tok === 'support_intake'
+      || tok === 'check_policy'
+      || tok === 'gop_y'
+      || tok === 'ho_tro'
+      || tok === 'khieu_nai'
+      || tok === 'complaint'
+      || tok === 'thong_tin_gap'
+      || tok === 'ht'
+    ) {
+      return 'HT';
+    }
+  }
+
+  if (/\b(?:gop y|ho tro|khieu nai|bao loi|loi web|web tien hon|album anh|phan anh|thac mac)\b/.test(textProbe)) {
+    return 'HT';
+  }
+  if (/\b(?:hoi gia|kiem phong|hoi phong|dat phong|booking|ve cap treo|ve vui choi|bao gia)\b/.test(textProbe)) {
+    return 'GIA';
+  }
+
+  const idProbe = String(obj.requestCode || obj.legacyRequestId || obj.requestId || obj.id || '').trim().toUpperCase();
+  if (sourceCollection === 'portal_support_requests' || /^TT-/i.test(idProbe)) {
+    return 'HT';
+  }
+  if (explicitPfx === 'GIA' || explicitPfx === 'HT' || explicitPfx === 'BS') return explicitPfx;
+  return 'GIA';
+}
+
+function buildDisplayShortCodeFallback(rec = {}, shortPrefix = 'GIA') {
+  const shortCode = String(rec.shortCode || '').trim().toUpperCase();
+  if (CTV_SHORT_CODE_EXACT_RE.test(shortCode)) return shortCode;
+  const rawCode = String(rec.requestCode || rec.legacyRequestId || rec.requestId || rec.id || '').trim().toUpperCase();
+  if (CTV_SHORT_CODE_EXACT_RE.test(rawCode)) return rawCode;
+  const ttMatch = /^TT-([A-Z0-9-]+)$/.exec(rawCode);
+  if (ttMatch) return `${shortPrefix}-${ttMatch[1]}`;
+  const ordMatch = /^ORD_([A-Z0-9]{4,})/.exec(rawCode);
+  if (ordMatch) return `${shortPrefix}-${ordMatch[1].slice(0, 6)}`;
+  return rawCode || shortPrefix;
+}
+
+function isFounderActorOrders(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const email = normalizeEmail(actor.email || '');
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || role === 'founder'
+    || role === 'super_admin'
+    || email === SUPER_ADMIN_EMAIL
+    || email === FOUNDER_SUPER_ADMIN_EMAIL
+    || staffId === 'NV001'
+  );
+}
+
+async function handleBackfillCtvRequestShortCodesStrict(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  if (!isFounderActorOrders(actor)) {
+    return jsonResponse({
+      ok: false,
+      error: 'FOUNDER_ONLY_BACKFILL',
+      message: 'Chỉ Founder mới có quyền chạy cấp hồi tố mã ngắn GIA/HT/BS.'
+    }, 403, corsHeaders);
+  }
+  const dataEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const dryRun = body?.dryRun !== false;
+  const chunkSize = Math.max(1, Math.min(25, Math.floor(Number(body?.chunkSize) || 15)));
+  const cursor = String(body?.cursor || body?.lastDocId || '').trim();
+  const primaryCollection = dataEnv === 'pilot'
+    ? OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS
+    : 'portal_orders';
+  const counterIdFor = (pfx) => `ctv_req_seq_${dataEnv}_${pfx}`;
+
+  const [listedPrimary, listedSupport, cGiaDoc, cHtDoc, cBsDoc] = await Promise.all([
+    fsListCollection(env, saToken, primaryCollection, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] })),
+    fsListCollection(env, saToken, 'portal_support_requests', { pageSize: 500 }, fetcher).catch(() => ({ docs: [] })),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.COUNTERS, counterIdFor('GIA'), fetcher).catch(() => null),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.COUNTERS, counterIdFor('HT'), fetcher).catch(() => null),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.COUNTERS, counterIdFor('BS'), fetcher).catch(() => null)
+  ]);
+
+  const allCandidates = [];
+  for (const doc of (Array.isArray(listedPrimary?.docs) ? listedPrimary.docs : [])) {
+    const d = doc?.data && typeof doc.data === 'object' ? doc.data : {};
+    if (d.isDeleted === true) continue;
+    if (dataEnv === 'live' && (d.dataEnv === 'pilot' || d.isPilotTest === true)) continue;
+    if (dataEnv === 'pilot' && d.dataEnv && d.dataEnv !== 'pilot' && d.isPilotTest !== true) continue;
+    allCandidates.push({ collection: primaryCollection, id: doc.id, data: d });
+  }
+  for (const doc of (Array.isArray(listedSupport?.docs) ? listedSupport.docs : [])) {
+    const d = doc?.data && typeof doc.data === 'object' ? doc.data : {};
+    if (d.isDeleted === true) continue;
+    if (!isSupportRequestInEnv(d, dataEnv)) continue;
+    allCandidates.push({ collection: 'portal_support_requests', id: doc.id, data: d });
+  }
+
+  allCandidates.sort((a, b) => (
+    String(a.data?.createdAt || '').localeCompare(String(b.data?.createdAt || ''))
+    || String(a.id || '').localeCompare(String(b.id || ''))
+  ));
+
+  const seqByPrefix = {
+    GIA: Math.max(0, Math.floor(Number(cGiaDoc?.data?.currentSeq) || 0)),
+    HT: Math.max(0, Math.floor(Number(cHtDoc?.data?.currentSeq) || 0)),
+    BS: Math.max(0, Math.floor(Number(cBsDoc?.data?.currentSeq) || 0))
+  };
+
+  for (const cand of allCandidates) {
+    const existingCode = String(cand.data?.shortCode || '').trim().toUpperCase();
+    const m = /^(GIA|HT|BS)(\d{4,})$/.exec(existingCode);
+    if (m) {
+      const pfx = m[1];
+      const num = Number(m[2]);
+      if (num > seqByPrefix[pfx]) seqByPrefix[pfx] = num;
+    }
+  }
+
+  const needsBackfill = allCandidates.filter((c) => !CTV_SHORT_CODE_EXACT_RE.test(String(c.data?.shortCode || '').trim().toUpperCase()));
+  let startIdx = 0;
+  if (cursor) {
+    const foundIdx = needsBackfill.findIndex((c) => `${c.collection}/${c.id}` === cursor || c.id === cursor);
+    if (foundIdx >= 0) startIdx = foundIdx + 1;
+  }
+  const batch = needsBackfill.slice(startIdx, startIdx + chunkSize);
+  const nextCursor = (startIdx + batch.length) < needsBackfill.length && batch.length > 0
+    ? `${batch[batch.length - 1].collection}/${batch[batch.length - 1].id}`
+    : '';
+
+  const assignments = [];
+  for (const item of batch) {
+    const pfx = classifyCtvShortPrefixStrict(
+      { ...item.data, requestId: item.id, requestCode: item.data?.requestCode || item.id },
+      item.collection
+    );
+    seqByPrefix[pfx] += 1;
+    const shortCode = `${pfx}${String(seqByPrefix[pfx]).padStart(4, '0')}`;
+    assignments.push({
+      collection: item.collection,
+      requestId: item.id,
+      legacyRequestId: sanitizeOpsText(item.data?.legacyRequestId || item.data?.requestCode || item.id, 80),
+      createdAt: String(item.data?.createdAt || ''),
+      shortPrefix: pfx,
+      shortCode
+    });
+  }
+
+  if (!dryRun && assignments.length > 0) {
+    const nowIso = new Date().toISOString();
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      const counterIds = ['GIA', 'HT', 'BS'].map((pfx) => ({
+        pfx,
+        id: counterIdFor(pfx),
+        docName: fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterIdFor(pfx))
+      }));
+      const cMap = await tx.batchGet(counterIds.map((c) => c.docName));
+
+      for (const a of assignments) {
+        const patch = {
+          shortCode: a.shortCode,
+          shortPrefix: a.shortPrefix,
+          requestCode: a.shortCode,
+          legacyRequestId: a.legacyRequestId,
+          updatedAt: nowIso
+        };
+        tx.set(a.collection, a.requestId, patch, { updateMask: Object.keys(patch) });
+      }
+      for (const c of counterIds) {
+        const curSeq = Math.max(0, Math.floor(Number(cMap.get(c.docName)?.data?.currentSeq) || 0));
+        const nextSeq = Math.max(curSeq, seqByPrefix[c.pfx]);
+        if (nextSeq > curSeq) {
+          tx.set(OPS_COLLECTIONS.COUNTERS, c.id, {
+            counterId: c.id,
+            dataEnv,
+            prefix: c.pfx,
+            startNumber: 1,
+            currentSeq: nextSeq,
+            neverResetYearly: true,
+            updatedAt: nowIso
+          });
+        }
+      }
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'backfill_ctv_request_short_codes',
+        entityType: 'ctv_requests_backfill',
+        entityId: `${dataEnv}_${Date.now()}`,
+        dataEnv,
+        detail: { count: assignments.length, counters: seqByPrefix }
+      });
+    }, { fetcher });
+  }
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    dryRun,
+    totalScanned: allCandidates.length,
+    totalPendingBackfill: needsBackfill.length,
+    processedCount: assignments.length,
+    remainingCount: Math.max(0, needsBackfill.length - (startIdx + batch.length)),
+    nextCursor,
+    countersAfter: seqByPrefix,
+    assignments
+  }, 200, corsHeaders);
 }
 
 function foldSearchText(raw) {
@@ -11474,6 +11779,9 @@ export async function onRequestPost(context) {
     const mappedCtvAction = action === 'convert_ctv_request_to_booking'
       ? 'convert_ctv_request'
       : (action === 'check_overdue_30m' ? 'check_overdue_ctv_requests_30m' : action);
+    if (mappedCtvAction === 'backfill_ctv_request_short_codes') {
+      return await handleBackfillCtvRequestShortCodesStrict(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
     if (CTV_REQUEST_CORE_ACTIONS.has(mappedCtvAction)) {
       let ctvReqChildAges = null;
       if (
@@ -11507,11 +11815,17 @@ export async function onRequestPost(context) {
         }
         return normalizeItemInput(raw, opts);
       };
+
+      const isListReq = mappedCtvAction === 'list_ctv_requests';
+      const dispatchBody = isListReq
+        ? { ...body, statusFilter: 'all', status: 'all', shortPrefix: '', limit: 500 }
+        : body;
+
       const ctvRes = await dispatchCtvRequestAction(mappedCtvAction, {
         env,
         saToken: auth.saToken,
         actor: auth.actor,
-        body,
+        body: dispatchBody,
         config,
         fetcher,
         corsHeaders,
@@ -11524,14 +11838,131 @@ export async function onRequestPost(context) {
           resolveOrderLoyaltySnapshotInTx
         }
       });
-      if (mappedCtvAction === 'list_ctv_requests' && ctvRes && ctvRes.status === 200) {
+      if (isListReq && ctvRes && ctvRes.status === 200) {
         const cloned = await ctvRes.clone().json().catch(() => null);
-        if (cloned?.counts && ('GIA' in cloned.counts || 'HT' in cloned.counts || 'BS' in cloned.counts)) {
-          const { GIA = 0, HT = 0, BS = 0, ...legacyCounts } = cloned.counts;
+        if (cloned && Array.isArray(cloned.items || cloned.requests)) {
+          const effNowMs = Number.isFinite(Number(body?.nowMs)) ? Number(body.nowMs) : nowMs;
+          const isUnified = body?.unified === true;
+          const rawSf = String(body?.statusFilter || body?.status || (isUnified ? 'actionable' : 'pending')).trim().toLowerCase();
+          const reqStatusFilter = rawSf === 'needs_action' ? 'actionable' : rawSf;
+          const reqLimit = Math.min(500, Math.max(1, Math.floor(Number(body?.limit) || 200)));
+          const rawList = Array.isArray(cloned.items) ? cloned.items : cloned.requests;
+
+          // Dedupe strictly by canonical requestId so tab "Tất cả" sees each request exactly ONCE
+          const seenIds = new Set();
+          const deduped = [];
+          for (const rec of rawList) {
+            if (!rec || typeof rec !== 'object') continue;
+            const key = String(rec.requestId || rec.id || '').trim().toLowerCase();
+            if (!key || seenIds.has(key)) continue;
+            seenIds.add(key);
+
+            const srcCol = rec.requestKind === 'SUPPORT_FEEDBACK' ? 'portal_support_requests' : '';
+            const shortPrefix = classifyCtvShortPrefixStrict(rec, srcCol);
+            const displayShortCode = buildDisplayShortCodeFallback(rec, shortPrefix);
+            const lc = computeRequestLifecycleAndOverdue(rec, effNowMs);
+            const rawOwnerTeam = String(rec.ownerTeam || '').trim().toLowerCase();
+            const hasSalesOwner = Boolean(
+              normalizeEmail(rec.assignedSalesEmail || rec.assignedOwnerEmail || '')
+              || normalizeEmail(rec.claimedBySalesEmail || rec.claimedByEmail || '')
+            );
+            const safeOwnerTeam = (!hasSalesOwner && (rawOwnerTeam === 'web_admin' || rawOwnerTeam === 'it' || rawOwnerTeam === 'product'))
+              ? 'founder'
+              : (rec.ownerTeam || '');
+
+            deduped.push({
+              ...rec,
+              legacyRequestId: rec.legacyRequestId || rec.requestId,
+              shortPrefix,
+              displayShortCode,
+              ownerTeam: safeOwnerTeam,
+              lifecycleStatus: lc.lifecycleStatus,
+              isPending: lc.isPending,
+              isInProgress: lc.isInProgress,
+              isActionable: lc.isActionable,
+              isUnassigned: lc.isUnassigned,
+              isOverdue30m: lc.isOverdue30m,
+              overdueMinutes: lc.overdueMinutes
+            });
+          }
+
+          let actionableCount = 0;
+          let pendingCount = 0;
+          let inProgressCount = 0;
+          let doneCount = 0;
+          let unassignedCount = 0;
+          let overdue30mCount = 0;
+          let inquiryPendingCount = 0;
+          let bookingPendingCount = 0;
+          let supportPendingCount = 0;
+          let ycCount = 0;
+          let ttCount = 0;
+          const shortPrefixCounts = { GIA: 0, HT: 0, BS: 0 };
+
+          for (const r of deduped) {
+            if (r.lifecycleStatus === 'pending') {
+              pendingCount += 1;
+              actionableCount += 1;
+              if (r.requestKind === 'SUPPORT_FEEDBACK') supportPendingCount += 1;
+              else if (r.requestKind === 'ROOM_INQUIRY') inquiryPendingCount += 1;
+              else bookingPendingCount += 1;
+            } else if (r.lifecycleStatus === 'in_progress') {
+              inProgressCount += 1;
+            } else {
+              doneCount += 1;
+            }
+            if (r.isActionable && r.isUnassigned) unassignedCount += 1;
+            if (r.isOverdue30m) overdue30mCount += 1;
+            if (r.requestKind === 'SUPPORT_FEEDBACK') ttCount += 1;
+            else ycCount += 1;
+            if (r.shortPrefix === 'BS') shortPrefixCounts.BS += 1;
+            else if (r.shortPrefix === 'HT') shortPrefixCounts.HT += 1;
+            else shortPrefixCounts.GIA += 1;
+          }
+
+          let filtered = deduped;
+          if (reqStatusFilter === 'actionable' || reqStatusFilter === 'pending') {
+            filtered = deduped.filter((r) => r.lifecycleStatus === 'pending');
+          } else if (reqStatusFilter === 'in_progress') {
+            filtered = deduped.filter((r) => r.lifecycleStatus === 'in_progress');
+          } else if (reqStatusFilter === 'done') {
+            filtered = deduped.filter((r) => r.lifecycleStatus === 'done');
+          } else if (reqStatusFilter === 'unassigned') {
+            filtered = deduped.filter((r) => r.isActionable && r.isUnassigned);
+          } else if (reqStatusFilter === 'overdue_30m') {
+            filtered = deduped.filter((r) => r.isOverdue30m);
+          } else if (reqStatusFilter === 'waiting_confirm') {
+            filtered = deduped.filter((r) => /chờ khách chốt|chờ ctv/i.test(String(r.status || r.statusLabel || '')));
+          } else if (reqStatusFilter === 'claimed') {
+            filtered = deduped.filter((r) => Boolean(r.claimedBySalesEmail || r.claimedByEmail) || r.lifecycleStatus === 'in_progress');
+          }
+
+          const reqShortPrefix = String(body?.shortPrefix || '').trim().toUpperCase();
+          if (reqShortPrefix === 'GIA' || reqShortPrefix === 'HT' || reqShortPrefix === 'BS') {
+            filtered = filtered.filter((r) => r.shortPrefix === reqShortPrefix);
+          }
+
+          const sliced = filtered.slice(0, reqLimit);
           return jsonResponse({
             ...cloned,
-            counts: legacyCounts,
-            shortPrefixCounts: { GIA, HT, BS }
+            items: sliced,
+            requests: sliced,
+            total: filtered.length,
+            pendingCount,
+            inProgressCount,
+            doneCount,
+            inquiryPendingCount,
+            bookingPendingCount,
+            supportPendingCount,
+            counts: {
+              actionableCount,
+              unassignedCount,
+              overdue30mCount,
+              ycCount,
+              ttCount,
+              totalCount: deduped.length
+            },
+            shortPrefixCounts
           }, 200, corsHeaders);
         }
       }

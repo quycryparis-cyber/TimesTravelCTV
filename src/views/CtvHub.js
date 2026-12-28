@@ -210,6 +210,199 @@ function normalizeCtvStatusLabel(rawStatus, hasOfficialOrder) {
   return s;
 }
 
+function inferCtvRequestShortPrefix(rec = {}) {
+  const obj = rec && typeof rec === 'object' ? rec : {};
+  const explicit = String(obj.shortPrefix || '').trim().toUpperCase();
+  if (explicit === 'GIA' || explicit === 'HT' || explicit === 'BS') {
+    const sc = String(obj.shortCode || '').trim().toUpperCase();
+    if (SHORT_REQUEST_CODE_RE.test(sc)) return explicit;
+  }
+  const tokens = [
+    obj.typeId,
+    obj.supportType,
+    obj.topic,
+    obj.requestType,
+    obj.type,
+    obj.category,
+    obj.requestCategory,
+    obj.requestKind
+  ].map((v) => String(v || '').trim().toLowerCase().replace(/[\s-]+/g, '_')).filter(Boolean);
+
+  for (const tok of tokens) {
+    if (
+      tok === 'add_price'
+      || tok === 'add_hotel_price'
+      || tok === 'add_hotel'
+      || tok === 'missing_hotel'
+      || tok === 'them_gia_ks'
+      || tok === 'catalog_request'
+      || tok === 'bo_sung_bang_gia'
+      || tok === 'bs'
+    ) {
+      return 'BS';
+    }
+  }
+
+  const textProbe = foldViSearch([
+    obj.title,
+    obj.subject,
+    obj.typeLabel,
+    obj.supportTypeLabel,
+    obj.hotelName,
+    obj.serviceName,
+    obj.summary,
+    obj.content,
+    obj.notes
+  ].filter(Boolean).join(' '));
+
+  if (/\b(?:bo sung bang gia|them bang gia|bo sung gia|them gia ks|them khach san|chua co tren web)\b/.test(textProbe)) {
+    return 'BS';
+  }
+
+  for (const tok of tokens) {
+    if (
+      tok === 'better_price'
+      || tok === 'best_price'
+      || tok === 'price_inquiry'
+      || tok === 'booking'
+      || tok === 'booking_request'
+      || tok === 'booking_inquiry'
+      || tok === 'quote_booking'
+      || tok === 'room_inquiry'
+      || tok === 'check_room'
+      || tok === 'confirm_booking'
+      || tok === 'hoi_gia'
+      || tok === 'hoi_phong'
+      || tok === 'gia'
+    ) {
+      return 'GIA';
+    }
+  }
+
+  for (const tok of tokens) {
+    if (
+      tok === 'urgent_support'
+      || tok === 'urgent'
+      || tok === 'support'
+      || tok === 'feedback'
+      || tok === 'feedback_support'
+      || tok === 'feedback_web'
+      || tok === 'web_feedback'
+      || tok === 'report_bug'
+      || tok === 'web_bug'
+      || tok === 'other_support'
+      || tok === 'support_feedback'
+      || tok === 'khieu_nai'
+      || tok === 'complaint'
+      || tok === 'ht'
+    ) {
+      return 'HT';
+    }
+  }
+
+  if (/\b(?:gop y|ho tro|khieu nai|bao loi|loi web|web tien hon|album anh|phan anh|thac mac)\b/.test(textProbe)) {
+    return 'HT';
+  }
+  if (/\b(?:hoi gia|kiem phong|hoi phong|dat phong|booking|ve cap treo|ve vui choi|bao gia|fansipan|sun world)\b/.test(textProbe)) {
+    return 'GIA';
+  }
+
+  const idProbe = String(obj.requestCode || obj.legacyRequestId || obj.requestId || obj.id || '').trim().toUpperCase();
+  if (/^TT-/i.test(idProbe) || obj.isSupportFeedback === true) return 'HT';
+  if (explicit === 'GIA' || explicit === 'HT' || explicit === 'BS') return explicit;
+  return 'GIA';
+}
+
+function dedupeSubtitleAgainstTitle(title, subtitle) {
+  const t = String(title || '').trim();
+  const s = String(subtitle || '').trim();
+  if (!s) return '';
+  if (!t) return s;
+  const tFold = foldViSearch(t);
+  const sFold = foldViSearch(s);
+  if (!sFold || sFold === tFold || tFold.includes(sFold)) return '';
+  if (sFold.startsWith(tFold)) {
+    const rest = s.slice(t.length).replace(/^[\s·\-–—:,|]+/, '').trim();
+    if (!rest || foldViSearch(rest) === tFold) return '';
+    return rest;
+  }
+  return s;
+}
+
+function detectTicketOrNonRoomService(raw = {}, items = [], title = '') {
+  const metaProbe = foldViSearch([
+    raw.serviceType,
+    raw.productType,
+    raw.entryPoint,
+    raw.requestType,
+    raw.category,
+    raw.kind
+  ].filter(Boolean).join(' '));
+  if (/\b(?:ticket|ve_vui_choi|tour|transfer|car|flight|boat|cruise|activity|amusement)\b/.test(metaProbe)) {
+    return true;
+  }
+  const textProbe = foldViSearch([
+    title,
+    raw.hotelName,
+    raw.serviceName,
+    raw.productTitle,
+    raw.subtitle,
+    raw.summary
+  ].filter(Boolean).join(' '));
+  if (/(?:^|\s)ve(?:\s|$)|cap treo|sun world|fansipan|vinwonders|ba na|ve vui choi|cong vien|tham quan|show\b/.test(textProbe)) {
+    return true;
+  }
+  if (Array.isArray(items) && items.length > 0) {
+    const hasTicketItem = items.some((it) => {
+      if (!it || typeof it !== 'object') return false;
+      const st = foldViSearch(it.serviceType || it.type || '');
+      if (st === 'ticket' || st === 'tour') return true;
+      const lineProbe = foldViSearch([it.qtyLabel, it.quantityLabel, it.unit, it.name, it.label].filter(Boolean).join(' '));
+      return /(?:^|\s)ve(?:\s|$)|cap treo|sun world|fansipan/.test(lineProbe);
+    });
+    if (hasTicketItem) return true;
+  }
+  return false;
+}
+
+function extractTicketQuantity(raw = {}, items = []) {
+  for (const explicitVal of [raw.ticketsCount, raw.ticketCount, raw.totalTickets, raw.ticketQty]) {
+    const n = Math.round(Number(explicitVal) || 0);
+    if (n > 0) return n;
+  }
+  if (Array.isArray(items) && items.length > 0) {
+    let sum = 0;
+    for (const it of items) {
+      if (!it || typeof it !== 'object') continue;
+      const qNum = Math.round(Number(it.quantity ?? it.qty ?? 0) || 0);
+      if (qNum > 0) {
+        sum += qNum;
+        continue;
+      }
+      const qStr = String(it.qtyLabel || it.quantityLabel || '').trim();
+      const m = /(\d+)/.exec(qStr);
+      if (m) sum += Math.max(0, parseInt(m[1], 10));
+    }
+    if (sum > 0) return sum;
+  }
+  for (const qtyVal of [raw.quantity, raw.qty]) {
+    const n = Math.round(Number(qtyVal) || 0);
+    if (n > 0) return n;
+  }
+  const paxTotal = Math.max(0, Math.round(Number(raw.adults || 0) || 0))
+    + Math.max(0, Math.round(Number(raw.children || 0) || 0));
+  if (paxTotal > 0) return paxTotal;
+
+  const textScan = [raw.subtitle, raw.paxSummary, raw.summary, raw.notes, raw.content].filter(Boolean).join(' ');
+  const mTotal = /(?:tổng|tong)\s*(\d+)\s*v[eé]/i.exec(textScan) || /(\d+)\s*v[eé]/i.exec(textScan);
+  if (mTotal) return Math.max(0, parseInt(mTotal[1], 10));
+  const mAd = /(\d+)\s*(?:người lớn|nguoi lon|nl\b)/i.exec(textScan);
+  const mCh = /(\d+)\s*(?:trẻ em|tre em|te\b)/i.exec(textScan);
+  const parsedPax = (mAd ? parseInt(mAd[1], 10) : 0) + (mCh ? parseInt(mCh[1], 10) : 0);
+  if (parsedPax > 0) return parsedPax;
+  return 0;
+}
+
 export function resolveCtvRecordCodes(rec = {}) {
   const candidates = [
     rec.linkedOrderCode,
@@ -247,6 +440,10 @@ export function resolveCtvRecordCodes(rec = {}) {
     }
   }
 
+  const shortPrefix = shortRequestCode
+    ? shortRequestCode.slice(0, shortRequestCode.startsWith('GIA') ? 3 : 2)
+    : inferCtvRequestShortPrefix(rec);
+
   // Fallback short code detection if non-standard code is short and not technical
   let fallbackCode = '';
   if (!officialOrderCode && !shortRequestCode) {
@@ -261,11 +458,33 @@ export function resolveCtvRecordCodes(rec = {}) {
     }
   }
 
-  const primaryCode = officialOrderCode || shortRequestCode || fallbackCode || 'Yêu cầu';
+  // T31-3 (v6.11.41): Khi bản ghi cũ chưa backfill shortCode, suy luận tạm ổn định GIA/HT/BS kèm mã gốc — tuyệt đối không rơi về chữ rời "Yêu cầu"
+  let inferredRequestCode = '';
+  if (!officialOrderCode && !shortRequestCode && !fallbackCode) {
+    const firstTech = hiddenTechnicalIds[0] || String(rec.requestId || rec.orderId || rec.id || '').trim();
+    const ttMatch = /^TT-([A-Z0-9-]+)$/i.exec(firstTech);
+    const ordMatch = /^ORD_([A-Z0-9]{4,})/i.exec(firstTech);
+    const reqMatch = /^REQ-([A-Z0-9-]+)$/i.exec(firstTech);
+    if (ttMatch) {
+      inferredRequestCode = `${shortPrefix}-${ttMatch[1].toUpperCase()}`;
+    } else if (ordMatch) {
+      inferredRequestCode = `${shortPrefix}-${ordMatch[1].slice(0, 6).toUpperCase()}`;
+    } else if (reqMatch) {
+      inferredRequestCode = `${shortPrefix}-${reqMatch[1].slice(0, 6).toUpperCase()}`;
+    } else if (firstTech) {
+      const cleanSuffix = firstTech.replace(/[^A-Z0-9]/gi, '').slice(-6).toUpperCase();
+      inferredRequestCode = cleanSuffix ? `${shortPrefix}-${cleanSuffix}` : shortPrefix;
+    } else {
+      inferredRequestCode = shortPrefix;
+    }
+  }
+
+  const primaryCode = officialOrderCode || shortRequestCode || fallbackCode || inferredRequestCode || shortPrefix;
   const referenceRequestCode = officialOrderCode && shortRequestCode ? shortRequestCode : '';
   return {
     officialOrderCode,
     shortRequestCode,
+    shortPrefix,
     primaryCode,
     referenceRequestCode,
     hiddenTechnicalIds
@@ -321,21 +540,52 @@ export function mergeCtvUnifiedOrdersAndRequests({
     const amountRaw = Number(raw.totalReceivable ?? raw.totalVnd ?? raw.totalAmount ?? raw.estimatedTotal ?? raw.amount ?? 0);
     const amountVnd = Number.isFinite(amountRaw) && amountRaw > 0 ? Math.round(amountRaw) : 0;
     const title = String(raw.hotelName || raw.serviceName || raw.title || raw.typeLabel || (hasOfficialOrder ? 'Đơn hàng dịch vụ' : 'Yêu cầu hỗ trợ')).trim();
-    const stayBits = [];
-    if (raw.stayDates) {
-      stayBits.push(String(raw.stayDates).trim());
-    } else if (raw.checkIn && raw.checkOut) {
-      stayBits.push(`${viDate(String(raw.checkIn).slice(0, 10))} – ${viDate(String(raw.checkOut).slice(0, 10))}`);
-    }
-    if (Number(raw.rooms || raw.roomsCount) > 0) stayBits.push(`${Math.round(Number(raw.rooms || raw.roomsCount))} phòng`);
-    if (Number(raw.nights) > 0) stayBits.push(`${Math.round(Number(raw.nights))} đêm`);
-    else if (Number(raw.quotedRoomNights) > 0 && !stayBits.length) stayBits.push(`${Math.round(Number(raw.quotedRoomNights))} đêm phòng`);
-    const subtitle = String(raw.subtitle || stayBits.join(' · ') || raw.typeLabel || '').trim();
-    const salesName = String(raw.assignedSalesName || raw.ownerLabel || '').trim();
     const items = Array.isArray(raw.items) ? raw.items : (Array.isArray(raw.lineItems) ? raw.lineItems : []);
+    const isTicketService = detectTicketOrNonRoomService(raw, items, title);
+    const isSupportReq = codes.shortPrefix === 'HT'
+      || codes.shortPrefix === 'BS'
+      || /support|feedback/i.test(String(raw.requestType || raw.category || raw.requestKind || ''));
+
+    const stayBits = [];
+    if (isTicketService) {
+      const ticketQty = extractTicketQuantity(raw, items);
+      const visitIso = String(raw.visitDate || raw.useDate || raw.travelDate || raw.serviceDate || raw.checkIn || '').slice(0, 10);
+      const outIso = String(raw.checkOut || '').slice(0, 10);
+      if (raw.stayDates) {
+        stayBits.push(String(raw.stayDates).trim());
+      } else if (visitIso && outIso && outIso !== visitIso) {
+        stayBits.push(`${viDate(visitIso)} – ${viDate(outIso)}`);
+      } else if (visitIso) {
+        stayBits.push(viDate(visitIso));
+      }
+      if (ticketQty > 0) stayBits.push(`${ticketQty} vé`);
+    } else if (!isSupportReq) {
+      if (raw.stayDates) {
+        stayBits.push(String(raw.stayDates).trim());
+      } else if (raw.checkIn && raw.checkOut) {
+        stayBits.push(`${viDate(String(raw.checkIn).slice(0, 10))} – ${viDate(String(raw.checkOut).slice(0, 10))}`);
+      }
+      if (Number(raw.rooms || raw.roomsCount) > 0) stayBits.push(`${Math.round(Number(raw.rooms || raw.roomsCount))} phòng`);
+      if (Number(raw.nights) > 0) stayBits.push(`${Math.round(Number(raw.nights))} đêm`);
+      else if (Number(raw.quotedRoomNights) > 0 && !stayBits.length) stayBits.push(`${Math.round(Number(raw.quotedRoomNights))} đêm phòng`);
+    }
+
+    let rawSubtitle = String(raw.subtitle || '').trim();
+    if (isTicketService && rawSubtitle && /\b\d+\s*phòng\b/i.test(rawSubtitle)) {
+      const ticketQty = extractTicketQuantity(raw, items);
+      rawSubtitle = rawSubtitle
+        .replace(/\b\d+\s*phòng\b/gi, ticketQty > 0 ? `${ticketQty} vé` : '')
+        .replace(/\s*·\s*·\s*/g, ' · ')
+        .replace(/^[·\s]+|[·\s]+$/g, '')
+        .trim();
+    }
+    const candidateSubtitle = rawSubtitle || stayBits.join(' · ') || (!isSupportReq ? String(raw.typeLabel || '').trim() : '');
+    const subtitle = dedupeSubtitleAgainstTitle(title, candidateSubtitle);
+    const salesName = String(raw.assignedSalesName || raw.ownerLabel || '').trim();
     return {
       id: String(codes.officialOrderCode || codes.shortRequestCode || raw.orderId || raw.requestId || raw.id || raw.idempotencyKey || `ctv-rec-${unified.length + 1}`),
       primaryCode: codes.primaryCode,
+      shortPrefix: codes.shortPrefix,
       officialOrderCode: codes.officialOrderCode,
       shortRequestCode: codes.shortRequestCode,
       referenceRequestCode: codes.referenceRequestCode,
@@ -343,6 +593,7 @@ export function mergeCtvUnifiedOrdersAndRequests({
       category,
       isCreatedOrder: hasOfficialOrder,
       isCancelled: cancelled,
+      isTicketService,
       statusRaw: String(raw.status || ''),
       statusLabel: normalizeCtvStatusLabel(raw.status, hasOfficialOrder),
       title,
@@ -920,31 +1171,35 @@ export function renderCtvVoucherVaultPanel(container, {
 
   const head = mkNode('div', undefined, 'tt-vault-head');
   const headRow = mkNode('div', undefined, 'tt-vault-head-row');
-  headRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap';
+  headRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:nowrap';
   const vaultHelp = buildCtvOfferHelpPopover(d, {
     btnAttr: 'data-ctv-vault-help-btn',
     popAttr: 'data-ctv-vault-help-popover',
     includeExtendedRules: false,
     onOpenLoyaltyRules
   });
-  headRow.append(
-    mkNode('h3', 'Kho ưu đãi CTV (Chỉ áp dụng khi tự đặt trên Web)'),
-    vaultHelp.helpBtn
+  // T31-7 (v6.11.41): Đưa 2 đoạn giải thích dài lặp lại vào popover nút ? (không chiếm chiều cao phía trên danh sách voucher)
+  const vaultSummaryCopy = mkNode(
+    'p',
+    `${tierLabel} · Chỉ áp dụng khi tự đặt trên Web: Voucher Sinh nhật (30 ngày, đơn >= 1.000.000đ), Voucher Chào mừng (60 ngày) & Đổi điểm lấy Voucher (180 ngày).`,
+    'p4note'
   );
-  head.append(
-    headRow,
-    vaultHelp.helpPop,
-    mkNode('p', `${tierLabel} · Voucher Sinh nhật (30 ngày, đơn >= 1.000.000đ), Voucher Chào mừng (60 ngày) & Đổi điểm lấy Voucher (180 ngày).`, 'p4note')
-  );
-  vault.append(head);
-
+  vaultSummaryCopy.style.cssText = 'margin:6px 0 4px';
   const webOnlyRules = mkNode(
     'p',
     'Quy định áp dụng (Web-only): CTV đăng nhập tự chọn trực tiếp khi đặt trên Web · Tối đa 1 voucher/đơn · Không cộng dồn · Không quy đổi tiền mặt và không trả lại tiền thừa.',
     'p4note tt-vault-web-rules'
   );
   webOnlyRules.setAttribute('data-ctv-voucher-rules', '1');
-  vault.append(webOnlyRules);
+  webOnlyRules.style.cssText = 'margin:0 0 6px';
+  vaultHelp.helpPop.append(vaultSummaryCopy, webOnlyRules);
+
+  const vaultTitleEl = mkNode('h3', 'Kho ưu đãi CTV', 'tt-vault-title');
+  vaultTitleEl.style.cssText = 'margin:0;min-width:0;flex:1 1 auto';
+  vaultHelp.helpBtn.style.flexShrink = '0';
+  headRow.append(vaultTitleEl, vaultHelp.helpBtn);
+  head.append(headRow, vaultHelp.helpPop);
+  vault.append(head);
 
   if (showPointCounters) {
     const statGrid = mkNode('div', undefined, 'tt-loyalty-stats tt-vault-points-grid');
@@ -988,27 +1243,76 @@ export function renderCtvVoucherVaultPanel(container, {
   }
 
   const sourcesWrap = mkNode('div', undefined, 'tt-vault-sources');
-  sourcesWrap.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin:12px 0';
+
+  const buildCompactProgramCard = ({
+    sourceKey,
+    enabled,
+    title,
+    valueSummary,
+    expirySummary,
+    statusLabel,
+    statusActive = false,
+    detailNodes = [],
+    actionNodes = []
+  }) => {
+    const card = mkNode('article', undefined, 'catalog-card tt-vault-source-card tt-vault-prog-compact');
+    card.setAttribute('data-voucher-source', sourceKey);
+    card.setAttribute('data-program-enabled', enabled ? 'true' : 'false');
+
+    const topRow = mkNode('div', undefined, 'tt-vault-prog-top');
+    topRow.append(
+      mkNode('strong', title, 'tt-vault-prog-name'),
+      mkNode('span', statusLabel, `tt-status-chip tt-vault-prog-status${statusActive ? ' is-open' : ' is-off'}`)
+    );
+
+    const metaRow = mkNode('div', undefined, 'tt-vault-prog-meta-row');
+    metaRow.append(
+      mkNode('span', `${valueSummary} · ${expirySummary}`, 'tt-vault-prog-meta')
+    );
+
+    const detailBody = mkNode('div', undefined, 'tt-vault-prog-detail');
+    detailBody.setAttribute('data-voucher-detail-body', sourceKey);
+    detailBody.hidden = true;
+    for (const dn of detailNodes) detailBody.append(dn);
+
+    const detailToggle = mkBtn('Chi tiết', () => {
+      const nextOpen = detailBody.hidden;
+      detailBody.hidden = !nextOpen;
+      detailToggle.textContent = nextOpen ? 'Thu gọn' : 'Chi tiết';
+      detailToggle.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    }, 'tt-vault-detail-toggle');
+    detailToggle.setAttribute('data-voucher-detail-toggle', sourceKey);
+    detailToggle.setAttribute('aria-expanded', 'false');
+    metaRow.append(detailToggle);
+
+    card.append(topRow, metaRow);
+    for (const an of actionNodes) card.append(an);
+    card.append(detailBody);
+    return card;
+  };
 
   // Source 0: Voucher Sinh nhật CTV (BDAY<YYYY>-<MaCTV>, 30 ngày, đơn >= 1.000.000đ, chỉ áp trên Web)
-  const bdayCard = mkNode('article', undefined, 'catalog-card tt-vault-source-card');
-  bdayCard.setAttribute('data-voucher-source', 'BIRTHDAY');
-  bdayCard.setAttribute('data-program-enabled', birthdayCfg.enabled === false ? 'false' : 'true');
-  bdayCard.append(
-    mkNode('strong', birthdayCfg.title || 'Voucher Sinh nhật CTV'),
-    mkNode('p', 'Bạc: 50.000đ · Vàng: 100.000đ · Kim cương: 200.000đ (Platinum: Sắp ra mắt).', 'p4note'),
-    mkNode('p', `Mã tự cấp theo định dạng BDAY<YYYY>-<MaCTV> · Hạn dùng ${Number(birthdayCfg.expiryDays || 30)} ngày từ ngày sinh · Đơn Khách sạn/Villa/Combo từ ${formatVndDot(birthdayCfg.minOrderVnd || 1000000)} · Chỉ CTV tự chọn trên Web (1 voucher/đơn, 1 lần/năm).`, 'p4note')
-  );
+  const bdayEnabled = birthdayCfg.enabled !== false;
+  const bdayCard = buildCompactProgramCard({
+    sourceKey: 'BIRTHDAY',
+    enabled: bdayEnabled,
+    title: birthdayCfg.title || 'Voucher Sinh nhật CTV',
+    valueSummary: '50.000đ – 200.000đ',
+    expirySummary: `Hạn ${Number(birthdayCfg.expiryDays || 30)} ngày`,
+    statusLabel: bdayEnabled ? 'Đang mở' : 'Chưa mở',
+    statusActive: bdayEnabled,
+    detailNodes: [
+      mkNode('p', 'Bạc: 50.000đ · Vàng: 100.000đ · Kim cương: 200.000đ (Platinum: Sắp ra mắt).', 'p4note'),
+      mkNode('p', `Mã tự cấp theo định dạng BDAY<YYYY>-<MaCTV> · Hạn dùng ${Number(birthdayCfg.expiryDays || 30)} ngày từ ngày sinh · Đơn Khách sạn/Villa/Combo từ ${formatVndDot(birthdayCfg.minOrderVnd || 1000000)} · Chỉ CTV tự chọn trên Web (1 voucher/đơn, 1 lần/năm).`, 'p4note')
+    ]
+  });
   sourcesWrap.append(bdayCard);
 
   // Source 1: Voucher Chào mừng 200.000đ (60 ngày · Quỹ Commit/Voucher)
-  const welcomeCard = mkNode('article', undefined, 'catalog-card tt-vault-source-card');
-  welcomeCard.setAttribute('data-voucher-source', 'WELCOME');
-  welcomeCard.setAttribute('data-program-enabled', welcomeEnabled ? 'true' : 'false');
-  welcomeCard.append(
-    mkNode('strong', welcomeCfg.title || 'Voucher Chào mừng 200.000đ'),
+  const welcomeDetails = [
     mkNode('p', `Giá trị: ${formatVndDot(welcomeCfg.valueVnd || 200000)} · Hạn dùng ${Number(welcomeCfg.expiryDays || 60)} ngày · Phạm vi: Quỹ Commit/Voucher (đơn Web đầu tiên).`, 'p4note')
-  );
+  ];
+  const welcomeActions = [];
   if (!welcomeEnabled) {
     const offNote = mkNode(
       'p',
@@ -1016,26 +1320,29 @@ export function renderCtvVoucherVaultPanel(container, {
       'p4note tt-vault-off-note'
     );
     offNote.setAttribute('data-program-off-notice', 'WELCOME');
-    welcomeCard.append(offNote);
-  } else {
-    const activeBadge = mkNode('span', 'Đang mở áp dụng', 'tt-status-chip');
-    welcomeCard.append(activeBadge);
-    if (typeof onClaimWelcome === 'function') {
-      const claimBtn = mkBtn('Nhận Voucher Chào mừng', () => onClaimWelcome(welcomeCfg), 'action p4primary');
-      claimBtn.setAttribute('data-claim-welcome-btn', '1');
-      welcomeCard.append(claimBtn);
-    }
+    welcomeDetails.push(offNote);
+  } else if (typeof onClaimWelcome === 'function') {
+    const claimBtn = mkBtn('Nhận Voucher Chào mừng', () => onClaimWelcome(welcomeCfg), 'action p4primary');
+    claimBtn.setAttribute('data-claim-welcome-btn', '1');
+    welcomeActions.push(claimBtn);
   }
+  const welcomeCard = buildCompactProgramCard({
+    sourceKey: 'WELCOME',
+    enabled: welcomeEnabled,
+    title: welcomeCfg.title || 'Voucher Chào mừng 200.000đ',
+    valueSummary: formatVndDot(welcomeCfg.valueVnd || 200000),
+    expirySummary: `Hạn ${Number(welcomeCfg.expiryDays || 60)} ngày`,
+    statusLabel: welcomeEnabled ? 'Đang mở áp dụng' : 'Chưa mở áp dụng',
+    statusActive: welcomeEnabled,
+    detailNodes: welcomeDetails,
+    actionNodes: welcomeActions
+  });
   sourcesWrap.append(welcomeCard);
 
   // Source 2: Đổi điểm lấy Voucher (50/100/150/200 điểm = 50k/100k/150k/200k · 180 ngày · Toàn hệ thống)
-  const redeemCard = mkNode('article', undefined, 'catalog-card tt-vault-source-card');
-  redeemCard.setAttribute('data-voucher-source', 'POINT_REDEEM');
-  redeemCard.setAttribute('data-program-enabled', redeemEnabled ? 'true' : 'false');
-  redeemCard.append(
-    mkNode('strong', redeemCfg.title || 'Đổi điểm lấy Voucher'),
+  const redeemDetails = [
     mkNode('p', `Hạn dùng ${Number(redeemCfg.expiryDays || 180)} ngày · Phạm vi: Toàn hệ thống · Giữ mã ${Number(redeemCfg.holdHours || 24)}h khi tạo đơn.`, 'p4note')
-  );
+  ];
   if (!redeemEnabled) {
     const offNote = mkNode(
       'p',
@@ -1043,7 +1350,7 @@ export function renderCtvVoucherVaultPanel(container, {
       'p4note tt-vault-off-note'
     );
     offNote.setAttribute('data-program-off-notice', 'POINT_REDEEM');
-    redeemCard.append(offNote);
+    redeemDetails.push(offNote);
   }
 
   const tierGrid = mkNode('div', undefined, 'tt-redeem-tiers');
@@ -1063,7 +1370,23 @@ export function renderCtvVoucherVaultPanel(container, {
     if (redeemLockedByDebt) tBtn.setAttribute('data-redeem-locked', 'debt');
     tierGrid.append(tBtn);
   }
-  redeemCard.append(tierGrid);
+  const redeemActions = [];
+  if (redeemEnabled) {
+    redeemActions.push(tierGrid);
+  } else {
+    redeemDetails.push(tierGrid);
+  }
+  const redeemCard = buildCompactProgramCard({
+    sourceKey: 'POINT_REDEEM',
+    enabled: redeemEnabled,
+    title: redeemCfg.title || 'Đổi điểm lấy Voucher',
+    valueSummary: '50.000đ – 200.000đ',
+    expirySummary: `Hạn ${Number(redeemCfg.expiryDays || 180)} ngày`,
+    statusLabel: redeemEnabled ? 'Đang mở áp dụng' : 'Chưa mở áp dụng',
+    statusActive: redeemEnabled,
+    detailNodes: redeemDetails,
+    actionNodes: redeemActions
+  });
   sourcesWrap.append(redeemCard);
   vault.append(sourcesWrap);
 
@@ -1857,24 +2180,32 @@ export function renderCtvCorner(host, {
 
           const summaryRow = el('div', undefined, 'tt-ctv-ord-summary');
 
-          // Left identity block: icon + title + subtitle + short/official code
+          // Left identity block: icon + title + deduplicated subtitle + short/official code (never bare "Yêu cầu")
           const idBlock = el('div', undefined, 'tt-ctv-ord-identity');
-          const isTicket = /vé|cáp|tour/i.test(rec.title) || /ticket/i.test(rec.requestType);
+          const isTicket = rec.isTicketService === true || /vé|cáp|tour/i.test(rec.title) || /ticket/i.test(rec.requestType);
           const icoTile = el('div', undefined, 'tt-ctv-ord-ico');
           icoTile.append(createCtvSvgIcon(document, isTicket ? 'ticket' : 'bag', 20));
           const titleMeta = el('div', undefined, 'tt-ctv-ord-title-meta');
           titleMeta.append(el('strong', rec.title, 'tt-ctv-ord-title'));
-          if (rec.subtitle) titleMeta.append(el('div', rec.subtitle, 'tt-ctv-ord-sub'));
-          const codeLine = el('div', undefined, 'tt-ctv-ord-code-line');
-          const primaryCodeEl = el('span', rec.primaryCode, 'tt-ctv-ord-code');
-          primaryCodeEl.setAttribute('data-ctv-primary-code', rec.primaryCode);
-          codeLine.append(primaryCodeEl);
-          if (rec.referenceRequestCode) {
-            const refCodeEl = el('span', `Từ ${rec.referenceRequestCode}`, 'tt-ctv-ord-ref-code');
-            refCodeEl.setAttribute('data-ctv-ref-request-code', rec.referenceRequestCode);
-            codeLine.append(refCodeEl);
+          const cleanSubtitle = dedupeSubtitleAgainstTitle(rec.title, rec.subtitle);
+          if (cleanSubtitle) titleMeta.append(el('div', cleanSubtitle, 'tt-ctv-ord-sub'));
+          const safePrimaryCode = (rec.primaryCode && rec.primaryCode !== 'Yêu cầu')
+            ? rec.primaryCode
+            : (rec.shortPrefix || '');
+          if (safePrimaryCode || rec.referenceRequestCode) {
+            const codeLine = el('div', undefined, 'tt-ctv-ord-code-line');
+            if (safePrimaryCode) {
+              const primaryCodeEl = el('span', safePrimaryCode, 'tt-ctv-ord-code');
+              primaryCodeEl.setAttribute('data-ctv-primary-code', safePrimaryCode);
+              codeLine.append(primaryCodeEl);
+            }
+            if (rec.referenceRequestCode) {
+              const refCodeEl = el('span', `Từ ${rec.referenceRequestCode}`, 'tt-ctv-ord-ref-code');
+              refCodeEl.setAttribute('data-ctv-ref-request-code', rec.referenceRequestCode);
+              codeLine.append(refCodeEl);
+            }
+            titleMeta.append(codeLine);
           }
-          titleMeta.append(codeLine);
           idBlock.append(icoTile, titleMeta);
 
           // Date column
@@ -2125,21 +2456,52 @@ export function renderCtvCorner(host, {
       );
 
       const statCard = el('article', undefined, 'p4block tt-loy-stats-card');
-      const statGrid = el('div', undefined, 'tt-loyalty-stats');
-      for (const [statKey, statLabel, statValue, statHint] of [
+      const statDefs = [
         ['usable', 'Điểm khả dụng', String(usablePoints), `${formatVndDot(usablePoints * pointValue)} · Đổi voucher 50.000/100.000/150.000/200.000đ · 1 điểm = ${formatVndDot(pointValue)}`],
         ['pending', 'Điểm chờ', String(pendingPoints), 'Cộng sau check-out & đối soát thu đủ'],
         ['tier-points', 'Điểm xếp hạng', String(tierPoints), 'Không giảm khi đổi điểm'],
         ['tier', 'Hạng hiện tại', tierInfo.label, 'Platinum: Sắp ra mắt']
-      ]) {
-        const box = el('div', undefined, 'tt-loyalty-stat');
+      ];
+
+      // T31-7 (v6.11.41): 4 ô điểm lưới 2x2 gọn mắt (chỉ Nhãn + Giá trị nổi bật); toàn bộ giải thích dài đưa vào popover nút ?
+      const statsHead = el('div', undefined, 'tt-loy-stats-head');
+      statsHead.append(el('span', 'Tổng quan điểm', 'tt-loy-stats-head-lbl'));
+      const statsHelpBtn = el('button', '?', 'action soft tt-loyalty-help-btn');
+      statsHelpBtn.type = 'button';
+      statsHelpBtn.setAttribute('data-ctv-stats-help-btn', '1');
+      statsHelpBtn.setAttribute('aria-label', 'Giải thích các chỉ số điểm');
+      statsHelpBtn.setAttribute('aria-expanded', 'false');
+      statsHelpBtn.style.cssText = 'width:26px;height:26px;min-width:26px;padding:0;border-radius:999px;font-weight:800;font-size:13px;line-height:1;flex-shrink:0';
+      statsHead.append(statsHelpBtn);
+
+      const statsHelpPop = el('div', undefined, 'tt-loyalty-help-popover tt-loy-stats-help-pop');
+      statsHelpPop.setAttribute('data-ctv-stats-help-popover', '1');
+      statsHelpPop.setAttribute('role', 'region');
+      statsHelpPop.hidden = true;
+      const statsHelpList = el('ul', undefined, 'tt-policy-list');
+      statsHelpList.style.cssText = 'margin:0;padding-left:18px;font-size:12.5px;line-height:1.45';
+      for (const [, statLabel, , statHint] of statDefs) {
+        statsHelpList.append(el('li', `${statLabel}: ${statHint}`));
+      }
+      statsHelpPop.append(statsHelpList);
+      statsHelpBtn.onclick = () => {
+        const nextOpen = statsHelpPop.hidden;
+        statsHelpPop.hidden = !nextOpen;
+        statsHelpBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+      };
+
+      const statGrid = el('div', undefined, 'tt-loyalty-stats tt-loy-stats-grid-2x2');
+      statGrid.setAttribute('data-ctv-stats-grid-2x2', '1');
+      for (const [statKey, statLabel, statValue] of statDefs) {
+        const box = el('div', undefined, 'tt-loyalty-stat tt-loy-stat-tile');
         box.setAttribute('data-ctv-loyalty-stat', statKey);
-        const rowMain = el('div', undefined, 'tt-loy-stat-main');
-        rowMain.append(el('span', statLabel, 'tt-loy-stat-lbl'), el('strong', statValue, 'tt-loy-stat-val'));
-        box.append(rowMain, el('small', statHint, 'p4note'));
+        box.append(
+          el('span', statLabel, 'tt-loy-stat-lbl'),
+          el('strong', statValue, 'tt-loy-stat-val')
+        );
         statGrid.append(box);
       }
-      statCard.append(statGrid);
+      statCard.append(statsHead, statsHelpPop, statGrid);
       tier1Grid.append(heroCard, statCard);
       rewardsShell.append(tier1Grid, walletHelp.helpPop);
 

@@ -647,10 +647,12 @@ test('T31-M04 [TC03] OpsCtvRequestsView Screens 1 & 2 (IMG_06..IMG_09): 4 status
   assert.equal(replyCalls[0].keepInProgress, true);
   assert.equal(host.querySelector('[data-ctv-row-status="ORD_0B483B49-B913-486F-AE27-DB0F005C4F69"]').textContent.trim(), 'Đang xử lý');
 
-  // 10. Clicking Đóng collapses Screen 2 without deleting/cancelling request
+  // 10. Clicking Đóng collapses Screen 2 without deleting/cancelling request (moves cleanly to Đang xử lý per v6.11.41)
   host.querySelector('[data-action="close-inline-reply"]').click();
   assert.equal(host.querySelector('[data-ctv-inline-reply-panel="ORD_0B483B49-B913-486F-AE27-DB0F005C4F69"]'), null);
+  host.querySelector('[data-ctv-status-tab="in_progress"]').click();
   assert.ok(host.querySelector('[data-ctv-request-id="ORD_0B483B49-B913-486F-AE27-DB0F005C4F69"]'));
+  host.querySelector('[data-ctv-status-tab="actionable"]').click();
 
   // 11. HT & BS rows open free-form Screen 2 with ZERO 3 room buttons and ZERO Tạo booking button!
   host.querySelector('[data-ctv-request-id="TT-07B387"] [data-action="claim-ctv-request"]').click();
@@ -671,6 +673,7 @@ test('T31-M04 [TC04] OpsCtvRequestsView Screen 3 (IMG_10, IMG_11): Founder-ONLY 
   doc.body.appendChild(salesHost);
   const salesHandle = renderOpsCtvRequestsView(salesHost, {
     doc,
+    statusFilter: 'in_progress',
     actor: { email: 'sales1@timestravel.vn', name: 'Sales 1', staffRole: 'sales', isSales: true },
     requests: [{
       requestId: 'req_gia_s1',
@@ -743,6 +746,7 @@ test('T31-M04 [TC04] OpsCtvRequestsView Screen 3 (IMG_10, IMG_11): Founder-ONLY 
 
   // 3. Founder also sees Sửa kịch bản Position 2 inside Screen 2 inline!
   founderHandle.update({
+    statusFilter: 'in_progress',
     requests: [{
       requestId: 'req_gia_f1',
       shortCode: 'GIA0005',
@@ -804,6 +808,7 @@ test('T31-M04 [TC05] M04.2 Tạo booking inline: lazy-imports OpsOrderDetailInli
   doc.body.appendChild(host);
   const handle = renderOpsCtvRequestsView(host, {
     doc,
+    statusFilter: 'in_progress',
     actor: { email: 'sales1@timestravel.vn', name: 'Sales 1', staffRole: 'sales', isSales: true },
     requests: [{
       requestId: 'req_m042_bk',
