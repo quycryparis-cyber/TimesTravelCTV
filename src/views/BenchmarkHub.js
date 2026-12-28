@@ -1192,15 +1192,197 @@ export function matchMobileVoucherPinIndex(hotel) {
   return -1;
 }
 
+const PUBLIC_FUND_GROUP_KEYS = Object.freeze(['commit', 'voucher', 'top_account']);
+
 const PUBLIC_FUND_GROUP_META = Object.freeze([
   { key: 'commit', label: 'Commit', cls: 'tt-mini-green tt-fund-badge tt-fund-badge-commit' },
   { key: 'voucher', label: 'Voucher', cls: 'tt-mini-gold tt-fund-badge tt-fund-badge-voucher' },
   { key: 'top_account', label: 'Top Account', cls: 'tt-fund-badge tt-fund-badge-top-account' }
 ]);
 
+const CTV_SENSITIVE_HOTEL_KEY_RX = /^(?:net(?:[A-Z0-9_].*)?$|costVnd$|cost(?:Price|Rate|Amount|Total|Vnd)|buyPrice|purchasePrice|fundBalance|fund_balance|balanceVnd|creditLimit|credit_limit|creditOpening|credit_opening|openingBalance|walletBalance|bankAccount|bank_account|bankNumber|stk$|internalEmail|internal_email|internalNote|internal_note|staffEmail|staff_email|supplierEmail|supplier_email|actualPaid|actual_paid|payableVnd|netPayable|marginVnd|profitVnd)/i;
+const INACTIVE_CTV_FUND_STATUSES = new Set([
+  'PAUSED_ERROR',
+  'DRAFT',
+  'HIDDEN',
+  'ARCHIVED',
+  'DELETED',
+  'INACTIVE',
+  'EXPIRED',
+  'UNPUBLISHED',
+  'PRIVATE',
+  'INTERNAL_ONLY'
+]);
+
+function normalizeFundGroupTokenHub(raw) {
+  const s = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (s === 'commit') return 'commit';
+  if (s === 'voucher') return 'voucher';
+  if (s === 'top_account' || s === 'topaccount') return 'top_account';
+  return '';
+}
+
+function normalizeFundGroupFilterKeyHub(raw) {
+  const s = String(raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (!s || s === 'all' || s === 'tat_ca' || s === 'tất_cả') return 'all';
+  return normalizeFundGroupTokenHub(s);
+}
+
+function normalizePublicFundGroupsListHub(raw) {
+  const set = new Set();
+  const collect = (val) => {
+    if (!val) return;
+    if (val instanceof Set || Array.isArray(val)) {
+      for (const item of val) collect(item);
+      return;
+    }
+    if (typeof val === 'string') {
+      const k = normalizeFundGroupTokenHub(val);
+      if (k) set.add(k);
+      return;
+    }
+    if (typeof val === 'object') {
+      if (Array.isArray(val.fundGroups)) collect(val.fundGroups);
+      if (Array.isArray(val.supplierFundGroups)) collect(val.supplierFundGroups);
+      if (typeof val.fundGroup === 'string') collect(val.fundGroup);
+      if (val.commit === true || val.hasCommit === true || val.isCommit === true) set.add('commit');
+      if (val.voucher === true || val.hasVoucher === true || val.isVoucher === true) set.add('voucher');
+      if (val.top_account === true || val.topAccount === true || val.hasTopAccount === true || val.isTopAccount === true) set.add('top_account');
+    }
+  };
+  collect(raw);
+  return PUBLIC_FUND_GROUP_KEYS.filter((k) => set.has(k));
+}
+
+function resolveCanonicalFacilityKeyHub(hotel) {
+  if (!hotel || typeof hotel !== 'object') return '';
+  return String(hotel.facilityId || hotel.catalogHotelId || hotel.id || hotel.hotelId || '').trim();
+}
+
+function resolveTodayIsoHubValue(nowDate) {
+  if (typeof nowDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(nowDate.trim())) {
+    return nowDate.trim().slice(0, 10);
+  }
+  if (nowDate instanceof Date && Number.isFinite(nowDate.getTime())) {
+    return new Date(nowDate.getTime() + 7 * 3600000).toISOString().slice(0, 10);
+  }
+  return new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+}
+
+function stripSensitiveHotelFieldsForCtv(hotel) {
+  if (!hotel || typeof hotel !== 'object' || Array.isArray(hotel)) return hotel;
+  let dirty = false;
+  for (const k of Object.keys(hotel)) {
+    if (CTV_SENSITIVE_HOTEL_KEY_RX.test(k)) {
+      dirty = true;
+      break;
+    }
+  }
+  if (!dirty) return hotel;
+  const clean = {};
+  for (const [k, v] of Object.entries(hotel)) {
+    if (CTV_SENSITIVE_HOTEL_KEY_RX.test(k)) continue;
+    clean[k] = v;
+  }
+  return clean;
+}
+
+function lookupOfficialMembershipEntryHub(hotel, membershipMap) {
+  if (!hotel || typeof hotel !== 'object' || !membershipMap || typeof membershipMap !== 'object') return null;
+
+  const containers = [];
+  if (membershipMap instanceof Map) {
+    containers.push(membershipMap);
+  } else {
+    if (membershipMap.byFacilityId && typeof membershipMap.byFacilityId === 'object') containers.push(membershipMap.byFacilityId);
+    if (membershipMap.bySupplierCode && typeof membershipMap.bySupplierCode === 'object') containers.push(membershipMap.bySupplierCode);
+    if (membershipMap.memberships && typeof membershipMap.memberships === 'object') containers.push(membershipMap.memberships);
+    containers.push(membershipMap);
+  }
+
+  const candidateKeys = [];
+  const pushKey = (val) => {
+    const s = String(val || '').trim();
+    if (s && !candidateKeys.includes(s)) candidateKeys.push(s);
+  };
+  pushKey(hotel.facilityId);
+  pushKey(hotel.catalogHotelId);
+  pushKey(hotel.id);
+  pushKey(hotel.hotelId);
+  if (hotel.supplierCode) {
+    const sc = String(hotel.supplierCode).trim();
+    pushKey(sc);
+    pushKey(sc.toUpperCase());
+    pushKey(sc.toLowerCase());
+  }
+
+  let matchedRaw = null;
+  for (const box of containers) {
+    for (const key of candidateKeys) {
+      const hit = box instanceof Map ? box.get(key) : box[key];
+      if (hit && typeof hit === 'object' && !Array.isArray(hit)) {
+        matchedRaw = hit;
+        break;
+      }
+    }
+    if (matchedRaw) break;
+  }
+
+  if (!matchedRaw && candidateKeys.length) {
+    const keySet = new Set(candidateKeys.map((k) => k.toLowerCase()));
+    for (const box of containers) {
+      const entries = box instanceof Map ? Array.from(box.values()) : Object.values(box);
+      for (const val of entries) {
+        if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+        const fId = String(val.facilityId || val.catalogHotelId || '').trim().toLowerCase();
+        const sCode = String(val.supplierCode || '').trim().toLowerCase();
+        if ((fId && keySet.has(fId)) || (sCode && keySet.has(sCode))) {
+          matchedRaw = val;
+          break;
+        }
+      }
+      if (matchedRaw) break;
+    }
+  }
+
+  if (!matchedRaw) return null;
+  if (matchedRaw.legacyCommitVoucherPending === true && (!Array.isArray(matchedRaw.fundGroups) || matchedRaw.fundGroups.length === 0)) {
+    return null;
+  }
+
+  const groups = normalizePublicFundGroupsListHub(
+    matchedRaw.fundGroups !== undefined
+      ? matchedRaw.fundGroups
+      : (matchedRaw.supplierFundGroups !== undefined ? matchedRaw.supplierFundGroups : matchedRaw)
+  );
+  let publicEligible = null;
+  if (typeof matchedRaw.publicEligible === 'boolean') {
+    publicEligible = matchedRaw.publicEligible;
+  } else if (
+    matchedRaw.ctvVisible === false
+    || matchedRaw.published === false
+    || matchedRaw.isPublished === false
+    || matchedRaw.active === false
+    || matchedRaw.hidden === true
+  ) {
+    publicEligible = false;
+  }
+
+  return {
+    fundGroups: groups,
+    publicEligible,
+    updatedAt: typeof matchedRaw.updatedAt === 'string' ? matchedRaw.updatedAt : '',
+    managed: true
+  };
+}
+
 function extractRawFundTokens(hotel) {
   if (!hotel || typeof hotel !== 'object') return [];
   const raw = [];
+  if (Array.isArray(hotel.supplierFundGroups)) raw.push(...hotel.supplierFundGroups);
   if (Array.isArray(hotel.specialTypes)) raw.push(...hotel.specialTypes);
   if (Array.isArray(hotel.fundGroups)) raw.push(...hotel.fundGroups);
   if (typeof hotel.fundGroup === 'string' && hotel.fundGroup.trim()) raw.push(hotel.fundGroup);
@@ -1215,19 +1397,139 @@ function extractRawFundTokens(hotel) {
 }
 
 /**
+ * T30-M07 (Chốt 23:40 ICT): Single source of truth for Commit / Voucher / Top Account membership.
+ * - If official `membershipMap` has an entry for `hotel.facilityId` / `hotel.id` / `hotel.supplierCode`,
+ *   strictly returns that exact membership Set (NEVER guesses from hotel name, NEVER merges stale flags).
+ * - Otherwise uses `hotel.supplierFundGroups` (when present/managed) or explicit public tokens on `hotel`.
+ * - Strictly excludes `quy_om` and legacy `commit_voucher`.
+ */
+export function resolveHotelFundGroupSet(hotel, membershipMap = null) {
+  if (!hotel || typeof hotel !== 'object') return new Set();
+  const official = lookupOfficialMembershipEntryHub(hotel, membershipMap);
+  if (official) {
+    return new Set(official.fundGroups);
+  }
+  if (hotel.supplierMembershipManaged === true || Array.isArray(hotel.supplierFundGroups)) {
+    return new Set(normalizePublicFundGroupsListHub(hotel.supplierFundGroups));
+  }
+  const tokens = extractRawFundTokens(hotel);
+  const resolved = new Set();
+  for (const tok of tokens) {
+    const clean = normalizeFundGroupTokenHub(tok);
+    if (clean) resolved.add(clean);
+  }
+  return new Set(PUBLIC_FUND_GROUP_KEYS.filter((k) => resolved.has(k)));
+}
+
+/**
+ * T30-M07 CTV publication & sellability gate:
+ * - Ticking Commit / Voucher / Top Account NEVER auto-publishes an unpublished/draft/hidden hotel
+ *   or a hotel without a valid current selling price / active sellable fund.
+ */
+export function isHotelEligibleForCtvFundDisplay(hotel, membershipMap = null, { isStaff = false, nowDate } = {}) {
+  if (!hotel || typeof hotel !== 'object') return false;
+  const canonicalKey = resolveCanonicalFacilityKeyHub(hotel);
+  if (!canonicalKey) return false;
+  if (isStaff === true) return true;
+
+  const official = lookupOfficialMembershipEntryHub(hotel, membershipMap);
+  if (official && official.publicEligible === false) return false;
+  if (hotel.supplierPublicEligible === false) return false;
+
+  if (
+    hotel.publicEligible === false
+    || hotel.published === false
+    || hotel.isPublished === false
+    || hotel.isPublic === false
+    || hotel.ctvVisible === false
+    || hotel.active === false
+    || hotel.hidden === true
+    || hotel.isHidden === true
+    || hotel.sheetHidden === true
+    || hotel.catalogHidden === true
+    || hotel.expired === true
+  ) {
+    return false;
+  }
+
+  const st = String(hotel.status || '').trim().toUpperCase();
+  if (st && INACTIVE_CTV_FUND_STATUSES.has(st)) return false;
+
+  const effToday = resolveTodayIsoHubValue(nowDate);
+  if (isHotelExpiredOrPausedForCtv(hotel, effToday)) return false;
+
+  const priceEval = computeUnifiedCardPrice(hotel, effToday);
+  const hasActivePrice = Boolean(priceEval && priceEval.status === 'ACTIVE' && Number.isSafeInteger(priceEval.amount) && priceEval.amount > 0);
+  const hasValidFund = Boolean(
+    hotel.hasActiveFund === true
+    || hotel.hasValidFund === true
+    || hotel.hasSellableAllotment === true
+    || hotel.hasActivePricing === true
+    || Number(hotel.activeFundCount || 0) > 0
+  );
+  const hasActiveProgram = Array.isArray(hotel.programs) && hotel.programs.some((p) => {
+    if (!p || typeof p !== 'object') return false;
+    if (p.expired === true) return false;
+    const pSt = String(p.status || '').trim().toUpperCase();
+    return !INACTIVE_CTV_FUND_STATUSES.has(pSt);
+  });
+
+  return hasActivePrice || hasValidFund || hasActiveProgram;
+}
+
+/**
+ * T30-M07 (Chốt 23:40 ICT): Filter hotels by fund group ('all' | 'commit' | 'voucher' | 'top_account')
+ * from the unified membershipMap:
+ * - Multi-group hotel appears in each ticked group, and appears EXACTLY ONCE in 'all' (deduped by facilityId/id).
+ * - Enforces CTV publication + valid current price/fund eligibility and strips any accidental sensitive fields.
+ */
+export function filterHotelsByFundGroup(hotels = [], groupKey = 'all', membershipMap = null, { isStaff = false, nowDate } = {}) {
+  const arr = Array.isArray(hotels) ? hotels : [];
+  if (!arr.length) return [];
+  const targetGroup = normalizeFundGroupFilterKeyHub(groupKey);
+  if (!targetGroup) return [];
+
+  const seenFacilityKeys = new Set();
+  const out = [];
+  for (const rawHotel of arr) {
+    if (!rawHotel || typeof rawHotel !== 'object') continue;
+    const facKey = resolveCanonicalFacilityKeyHub(rawHotel);
+    if (!facKey || seenFacilityKeys.has(facKey)) continue;
+
+    const groupSet = resolveHotelFundGroupSet(rawHotel, membershipMap);
+    const matchesGroup = targetGroup === 'all'
+      ? groupSet.size > 0
+      : groupSet.has(targetGroup);
+    if (!matchesGroup) continue;
+
+    if (!isHotelEligibleForCtvFundDisplay(rawHotel, membershipMap, { isStaff, nowDate })) {
+      continue;
+    }
+
+    seenFacilityKeys.add(facKey);
+    out.push(isStaff ? rawHotel : stripSensitiveHotelFieldsForCtv(rawHotel));
+  }
+  return out;
+}
+
+/**
  * #5 Multi-badge resolver (Truthful & Backward-Compatible):
  * - Returns independent public badges ('Commit', 'Voucher', 'Top Account') without duplicating cards.
  * - Strictly excludes 'quy_om' (Quỹ Ôm does NOT enter Commit/Voucher) and NEVER fabricates labels for
  *   legacyCommitVoucherPending / legacy 'commit_voucher' / manually included hotels.
  */
-export function resolveHotelFundBadges(hotel) {
-  const tokenSet = new Set(extractRawFundTokens(hotel));
+export function resolveHotelFundBadges(hotel, membershipMap = null) {
+  const tokenSet = resolveHotelFundGroupSet(hotel, membershipMap);
   return PUBLIC_FUND_GROUP_META.filter((m) => tokenSet.has(m.key));
 }
 
-export function hasPublicFundGroupMembership(hotel) {
+export function hasPublicFundGroupMembership(hotel, membershipMap = null) {
   if (!hotel || typeof hotel !== 'object') return false;
-  if (resolveHotelFundBadges(hotel).length > 0) return true;
+  const official = lookupOfficialMembershipEntryHub(hotel, membershipMap);
+  if (official || hotel.supplierMembershipManaged === true) {
+    return resolveHotelFundGroupSet(hotel, membershipMap).size > 0;
+  }
+  if (resolveHotelFundBadges(hotel, membershipMap).length > 0) return true;
   if (hotel.legacyCommitVoucherPending === true) return true;
   const tokens = extractRawFundTokens(hotel);
   return tokens.includes('commit_voucher');
@@ -1271,7 +1573,7 @@ export function resolveVoucherCommitQuotaMeta(hotel) {
   };
 }
 
-export function resolveVoucherCatalogHotelsWithFundGroups(hotels = [], voucherCatalog = null, { isStaff = false, nowDate } = {}) {
+export function resolveVoucherCatalogHotelsWithFundGroups(hotels = [], voucherCatalog = null, { isStaff = false, nowDate, membershipMap = null } = {}) {
   const arr = Array.isArray(hotels) ? hotels : [];
   if (!arr.length) return [];
   const cfg = normalizeVoucherCatalogConfig(voucherCatalog);
@@ -1280,27 +1582,39 @@ export function resolveVoucherCatalogHotelsWithFundGroups(hotels = [], voucherCa
   const v6826ById = new Map(v6826List.map((h) => [String(h?.id || '').trim(), h]));
   const baseList = filterVoucherCatalogHotels(arr, cfg, { isStaff: Boolean(isStaff), nowDate });
   const baseIds = new Set(baseList.map((h) => String(h?.id || '').trim()).filter(Boolean));
-  const seenIds = new Set();
+  const seenFacKeys = new Set();
   const out = [];
   for (const h of arr) {
     if (!h || typeof h !== 'object') continue;
     const id = String(h.id || '').trim();
-    if (!id || seenIds.has(id) || excludedSet.has(id)) continue;
-    const v6826Match = v6826ById.get(id);
+    const facKey = resolveCanonicalFacilityKeyHub(h);
+    if (!facKey || seenFacKeys.has(facKey) || (id && excludedSet.has(id))) continue;
+
+    const officialEntry = lookupOfficialMembershipEntryHub(h, membershipMap);
+    if (officialEntry || h.supplierMembershipManaged === true) {
+      const groupSet = resolveHotelFundGroupSet(h, membershipMap);
+      if (groupSet.size === 0) continue;
+      if (!isHotelEligibleForCtvFundDisplay(h, membershipMap, { isStaff: Boolean(isStaff), nowDate })) continue;
+      seenFacKeys.add(facKey);
+      out.push(isStaff ? h : stripSensitiveHotelFieldsForCtv(h));
+      continue;
+    }
+
+    const v6826Match = id ? v6826ById.get(id) : null;
     if (v6826Match) {
-      seenIds.add(id);
-      out.push(v6826Match);
+      seenFacKeys.add(facKey);
+      out.push(isStaff ? v6826Match : stripSensitiveHotelFieldsForCtv(v6826Match));
       continue;
     }
-    if (baseIds.has(id)) {
-      seenIds.add(id);
-      out.push(h);
+    if (id && baseIds.has(id)) {
+      seenFacKeys.add(facKey);
+      out.push(isStaff ? h : stripSensitiveHotelFieldsForCtv(h));
       continue;
     }
-    if (!hasPublicFundGroupMembership(h)) continue;
+    if (!hasPublicFundGroupMembership(h, membershipMap)) continue;
     if (!isStaff && isHotelExpiredOrPausedForCtv(h, nowDate)) continue;
-    seenIds.add(id);
-    out.push(h);
+    seenFacKeys.add(facKey);
+    out.push(isStaff ? h : stripSensitiveHotelFieldsForCtv(h));
   }
   return out;
 }
@@ -1770,6 +2084,7 @@ export function createBenchmarkHub(host, opts) {
 
   let state = {
     tab: 'hotels', // hotels | inventory | voucher | landtours | tickets | flights_link
+    voucherGroupFilter: 'all', // all | commit | voucher | top_account
     landtourFilter: 'all', // all | landtour | package
     q: '',
     province: '',
@@ -1783,6 +2098,7 @@ export function createBenchmarkHub(host, opts) {
     customMarkup: '',
     slideIndex: 0,
     hotels: [],
+    supplierMemberships: null,
     mobileShowAllHotels: false,
     siteContent: { design: { heroEnabled: true, heroEffect: 'slide', heroAutoplayMs: 5000, heroSlides: [], hotelMedia: {}, homeBanners: [], zones: {}, dynamicZones: {}, layerOverrides: { groups: {}, items: {} }, voucherCatalog: { includedIds: [], excludedIds: [] } }, deals: [], inventory: [], landtours: [], tickets: [], incentives: {}, flights: [] },
     detailCache: new Map(),
@@ -2010,10 +2326,24 @@ export function createBenchmarkHub(host, opts) {
     return canManageVoucherCatalog(getEffectiveUser());
   };
   const getVoucherCatalogConfig = () => normalizeVoucherCatalogConfig(state.siteContent?.design?.voucherCatalog);
+  const getActiveSupplierMembershipMap = () => {
+    const explicit = state.supplierMemberships
+      || state.siteContent?.supplierMemberships
+      || state.siteContent?.design?.supplierMemberships
+      || null;
+    if (explicit && typeof explicit === 'object' && Object.keys(explicit).length > 0) {
+      return explicit;
+    }
+    const legacyBadges = state.siteContent?.design?.fundBadgesByHotelId || null;
+    if (legacyBadges && typeof legacyBadges === 'object' && Object.keys(legacyBadges).length > 0) {
+      return legacyBadges;
+    }
+    return explicit || null;
+  };
   const getAllVoucherCatalogHotels = () => resolveVoucherCatalogHotelsWithFundGroups(
     state.hotels,
     getVoucherCatalogConfig(),
-    { isStaff: isStaffForVoucher(), nowDate: todayVnIsoHub() }
+    { isStaff: isStaffForVoucher(), nowDate: todayVnIsoHub(), membershipMap: getActiveSupplierMembershipMap() }
   );
   const createFundBadgePill = (badge, isDetail = false) => {
     const cls = isDetail
@@ -2150,13 +2480,18 @@ export function createBenchmarkHub(host, opts) {
     });
   }
 
-  function getFilteredHotels() {
+  function getFilteredHotels({ ignoreVoucherGroupFilter = false } = {}) {
     if (['inventory', 'landtours', 'tickets', 'flights_link'].includes(state.tab)) return [];
     const qk = normalize(state.q);
+    const membershipMap = getActiveSupplierMembershipMap();
     const sourceList = state.tab === 'voucher' ? getAllVoucherCatalogHotels() : state.hotels;
     const out = sourceList.filter(h => {
       if (state.province && h.province !== state.province) return false;
       if (qk && !normalize([h.hotelName, h.province, h.address].filter(Boolean).join(' ')).includes(qk)) return false;
+      if (state.tab === 'voucher' && !ignoreVoucherGroupFilter && state.voucherGroupFilter && state.voucherGroupFilter !== 'all') {
+        const gSet = resolveHotelFundGroupSet(h, membershipMap);
+        if (!gSet.has(state.voucherGroupFilter)) return false;
+      }
       return true;
     });
     if (state.tab === 'voucher') {
@@ -3453,9 +3788,10 @@ export function createBenchmarkHub(host, opts) {
 
     const todayIso = todayVnIsoHub();
 
+    const activeMembershipMap = getActiveSupplierMembershipMap();
     const isNativeVoucherEntry = (h) => (
       hasNativeVoucherSpecialType(h)
-      || hasPublicFundGroupMembership(h)
+      || hasPublicFundGroupMembership(h, activeMembershipMap)
       || Boolean(matchFixed12VoucherCommitHotel(h))
       || hasRealVoucherTableInSource(h)
     );
@@ -3489,7 +3825,7 @@ export function createBenchmarkHub(host, opts) {
         const isExc = draftExcluded.has(h.id);
         const isShown = isDraftShown(h);
         const hiddenForCtv = isHotelExpiredOrPausedForCtv(h, todayIso);
-        const realBadge = resolveHotelFundBadges(h).map((b) => b.label).join(' · ');
+        const realBadge = resolveHotelFundBadges(h, activeMembershipMap).map((b) => b.label).join(' · ');
 
         const row = el('div', undefined, 'tt-vc-mgr-row' + (isShown ? ' is-shown' : '') + (isExc ? ' is-excluded' : ''));
         row.setAttribute('data-vc-hotel-id', h.id);
@@ -3608,6 +3944,8 @@ export function createBenchmarkHub(host, opts) {
   function renderVoucherSummaryPane(rightPane) {
     preparePaneClear(rightPane);
     rightPane.replaceChildren();
+    const membershipMap = getActiveSupplierMembershipMap();
+    const allGroupList = getFilteredHotels({ ignoreVoucherGroupFilter: true });
     const list = getFilteredHotels();
     const isMobile = isHubMobileViewport();
     const todayIso = todayVnIsoHub();
@@ -3635,7 +3973,36 @@ export function createBenchmarkHub(host, opts) {
       headActs.append(manageBtn);
     }
     head.append(headActs);
-    sec.append(head, makeDynAnchor('voucher:top'));
+    sec.append(head);
+
+    const groupCounts = {
+      all: allGroupList.length,
+      commit: allGroupList.filter((h) => resolveHotelFundGroupSet(h, membershipMap).has('commit')).length,
+      voucher: allGroupList.filter((h) => resolveHotelFundGroupSet(h, membershipMap).has('voucher')).length,
+      top_account: allGroupList.filter((h) => resolveHotelFundGroupSet(h, membershipMap).has('top_account')).length
+    };
+    const groupBar = el('div', undefined, 'p4controls tt-vc-group-bar');
+    groupBar.setAttribute('data-tt-voucher-group-bar', '1');
+    groupBar.setAttribute('role', 'tablist');
+    groupBar.setAttribute('aria-label', 'Lọc nhóm Commit, Voucher và Top Account');
+    const groupDefs = [
+      { key: 'all', label: `Tất cả (${groupCounts.all})` },
+      { key: 'commit', label: `Commit (${groupCounts.commit})` },
+      { key: 'voucher', label: `Voucher (${groupCounts.voucher})` },
+      { key: 'top_account', label: `Top Account (${groupCounts.top_account})` }
+    ];
+    for (const gd of groupDefs) {
+      const active = (state.voucherGroupFilter || 'all') === gd.key;
+      const gBtn = btn(gd.label, () => {
+        if ((state.voucherGroupFilter || 'all') === gd.key) return;
+        state.voucherGroupFilter = gd.key;
+        draw();
+      }, active ? 'action p4primary tt-vc-group-btn active' : 'action soft tt-vc-group-btn');
+      gBtn.setAttribute('data-tt-voucher-group', gd.key);
+      gBtn.setAttribute('aria-selected', String(active));
+      groupBar.append(gBtn);
+    }
+    sec.append(groupBar, makeDynAnchor('voucher:top'));
 
     const buildVoucherRow = (h) => {
       const row = el('button', undefined, 'tt-vc-row');
@@ -3644,7 +4011,7 @@ export function createBenchmarkHub(host, opts) {
       row.setAttribute('data-tt-slot', 'card');
       const leftBox = el('div', undefined, 'tt-vc-left');
       // Rule [4.4] & #5: Multi-badge truthful rendering — never fabricate labels for legacy/manual items
-      const fundBadges = resolveHotelFundBadges(h);
+      const fundBadges = resolveHotelFundBadges(h, membershipMap);
       const quotaMeta = resolveVoucherCommitQuotaMeta(h);
       row.setAttribute('data-tt-commit-quota-counted', quotaMeta.countsTowardCommitQuota ? '1' : '0');
       const regionLabel = h.province || h.area || '';
@@ -5425,8 +5792,9 @@ export function createBenchmarkHub(host, opts) {
     titleRow.append(favBtn);
     header.append(titleRow);
 
+    const detailMembershipMap = getActiveSupplierMembershipMap();
     const badgeStrip = el('div', undefined, 'tt-hd-badges');
-    for (const fb of resolveHotelFundBadges(hotel)) {
+    for (const fb of resolveHotelFundBadges(hotel, detailMembershipMap)) {
       badgeStrip.append(createFundBadgePill(fb, true));
     }
     if (hotelBonuses.length) {
@@ -5507,7 +5875,7 @@ export function createBenchmarkHub(host, opts) {
       dispatchComboHandoff({ hotel, detail: det, openTarget: 'combo' });
     }, 'action soft tt-btn-combo-handoff');
     btnOpenCombo.setAttribute('data-tt-open-combo', '1');
-    const hotelFundBadges = resolveHotelFundBadges(hotel);
+    const hotelFundBadges = resolveHotelFundBadges(hotel, detailMembershipMap);
     const isCommitOrVoucherHotel = state.tab === 'voucher'
       || hotelFundBadges.some((b) => b.key === 'commit' || b.key === 'voucher');
     const hotelAskEntryPoint = isCommitOrVoucherHotel ? 'commit_voucher' : 'hotel';
@@ -7809,8 +8177,9 @@ export function createBenchmarkHub(host, opts) {
       const hotels = getFilteredHotels();
       const isMobileViewport = isHubMobileViewport();
       const todayIso = todayVnIsoHub();
+      const activeMembershipMap = getActiveSupplierMembershipMap();
       const activeVoucherCatalogForMobileHome = (isMobileViewport && !state.mobileShowAllHotels && state.tab === 'hotels' && !qk && !state.province)
-        ? resolveVoucherCatalogHotelsWithFundGroups(state.hotels, getVoucherCatalogConfig(), { isStaff: false, nowDate: todayIso })
+        ? resolveVoucherCatalogHotelsWithFundGroups(state.hotels, getVoucherCatalogConfig(), { isStaff: false, nowDate: todayIso, membershipMap: activeMembershipMap })
         : null;
       const { visible: displayHotels, capped: isMobileCapped, total: totalHotelsCount } = computeVisibleHotels(hotels, {
         isMobile: isMobileViewport,
@@ -7880,7 +8249,7 @@ export function createBenchmarkHub(host, opts) {
         const sub = [h.province, h.stars ? h.stars + '★' : null].filter(Boolean).join(' · ');
         info.append(tagSlot(el('small', sub), 'card-desc'));
         const tags = el('div', undefined, 'tt-lc-tags');
-        const hFundBadges = resolveHotelFundBadges(h);
+        const hFundBadges = resolveHotelFundBadges(h, activeMembershipMap);
         for (const fb of hFundBadges) {
           tags.append(createFundBadgePill(fb, false));
         }
@@ -7975,7 +8344,7 @@ export function createBenchmarkHub(host, opts) {
   }
 
   return {
-    setData({ hotels, siteContent, allotmentCount }) {
+    setData({ hotels, siteContent, allotmentCount, supplierMemberships }) {
       const preservedSlideIndex = state.slideIndex;
       if (Array.isArray(hotels)) {
         const todayIsoNow = todayVnIsoHub();
@@ -7993,12 +8362,21 @@ export function createBenchmarkHub(host, opts) {
           ? { ...siteContent, landtours: filterDuplicateLandtourRows(siteContent.landtours) }
           : siteContent;
       }
+      if (supplierMemberships !== undefined) {
+        state.supplierMemberships = (supplierMemberships && typeof supplierMemberships === 'object') ? supplierMemberships : null;
+      }
       if (Number.isInteger(allotmentCount) && allotmentCount >= 0) {
         allotmentFundCount = allotmentCount;
         allotmentLoaded = true;
       }
       state.slideIndex = preservedSlideIndex;
       draw();
+    },
+    setVoucherGroupFilter(groupKey) {
+      const nextKey = normalizeFundGroupFilterKeyHub(groupKey) || 'all';
+      state.voucherGroupFilter = nextKey;
+      draw();
+      return nextKey;
     },
     setAllotmentCount(n) {
       if (Number.isInteger(n) && n >= 0) {
@@ -8157,7 +8535,7 @@ export function createBenchmarkHub(host, opts) {
       }
       draw();
     },
-    getState() { return { tab: state.tab, selectedId: state.selectedId, selectedItemKind: state.selectedItemKind, ticketSelectedId: ticketViewState.selectedId, detailView: state.detailView, q: state.q, province: state.province, market: state.market, slideIndex: state.slideIndex, compareIds: [...state.compareIds] }; },
+    getState() { return { tab: state.tab, voucherGroupFilter: state.voucherGroupFilter, selectedId: state.selectedId, selectedItemKind: state.selectedItemKind, ticketSelectedId: ticketViewState.selectedId, detailView: state.detailView, q: state.q, province: state.province, market: state.market, slideIndex: state.slideIndex, compareIds: [...state.compareIds] }; },
     clearCache() { state.detailCache.clear(); state.mediaCache.clear(); state.ticketMirrorCache.clear(); },
     redraw: draw
   };
