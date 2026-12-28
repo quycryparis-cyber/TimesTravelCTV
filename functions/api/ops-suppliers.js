@@ -148,7 +148,7 @@ import {
   CANONICAL_7_TICKET_SUPPLIERS,
   PUBLIC_SUPPLIER_MEMBERSHIP_DOC_ID,
   canActorManageServiceSuppliersSync,
-  isPilotSupplierRecord,
+  isPilotSupplierRecord as isPilotServiceSupplierRecord,
   isTicketServiceSupplierRecord,
   resolveTabTitleByGid,
   parseNccDichVuTabRows,

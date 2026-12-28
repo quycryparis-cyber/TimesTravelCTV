@@ -804,8 +804,8 @@ test('v6.11.18 [TC04] OpsCommit2027View: preserves exact V3 table (0 extra Openi
       assert.ok(mobHead, `Mobile header bar must exist at ${vw}px`);
       const mobOvHead = host.querySelector('[data-commit2027-mobile-overview-header="true"]');
       assert.ok(mobOvHead, `Mobile overview table header must exist at ${vw}px`);
-      const thTexts = Array.from(mobOvHead.querySelectorAll('th')).map((t) => t.textContent.trim());
-      assert.deepEqual(thTexts, ['', 'Commit / Mua', 'Đã bán Web', 'Đã bán Sheet']);
+      const thTexts = Array.from(mobOvHead.querySelectorAll('th')).map((t) => t.textContent.trim().replace(/\s+/g, ' '));
+      assert.deepEqual(thTexts, ['Chỉ tiêu', 'Commit / Mua', 'Đã bán Web', 'Đã bán Sheet']);
 
       const styleEl = doc.head.querySelector('style[data-tt-ops-inline-style="ops-commit2027-v61112"]');
       assert.ok(styleEl);

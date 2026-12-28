@@ -491,7 +491,8 @@ test('v6.11.18 [T30-M01 5/7] OpsOrderListView: "Tạo QR" in "..." menu for Sale
     await sleep(80);
 
     const salesHeaders = hostSales.querySelectorAll('table.tt-ol-table thead th');
-    assert.equal(salesHeaders.length, 6, 'Sales Desktop Compact table must NOT add any new column');
+    assert.equal(salesHeaders.length, 7, 'Sales Desktop Compact table keeps 6 data cols + 1 dedicated ⋮ col (T30-M08), 0 Tạo QR col');
+    assert.ok(![...salesHeaders].some((th) => /tạo\s*qr/i.test(th.textContent || '')), 'Must NOT add a Tạo QR column');
 
     const moreBtnsSales = hostSales.querySelectorAll('table.tt-ol-table .tt-ol-more-btn');
     assert.ok(moreBtnsSales.length >= 2);
