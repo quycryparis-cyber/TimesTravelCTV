@@ -20,7 +20,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const RAW_VND_AUTO_THRESHOLD = 100_000;
 const PROGRESSIVE_BATCH_SIZE = 50;
 const DEFAULT_COMMIT_2027_SHEET_URL = 'https://docs.google.com/spreadsheets/d/10lXnOzDVFjl7C1ixXWYgkcK3vvDWp4Yd8izudN1olXQ/edit';
-const OFFICIAL_WEB_CODE_RE = /^(?:KS|XE|VE|DV|MB|VMB|LT|KHAC|AG|KK)\d{2,8}$/;
+const OFFICIAL_WEB_CODE_RE = /^(?:(?:KS|XE|VE|DV|MB|VMB|LT|KHAC|AG|KK)\d{2,8}|NCC[-_]?\d{3,8})$/;
 
 const RULE_TEXT_KEYWORDS = [
   'quy tac',
@@ -41,20 +41,21 @@ const RULE_TEXT_KEYWORDS = [
 ];
 
 const COMMIT_2027_SCOPED_CSS = `
-.tt-c27-v3-root { display: flex; flex-direction: column; gap: 14px; color: #111827; }
-.tt-c27-v3-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.tt-c27-v3-head-left { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.tt-c27-v3-back-btn { border: 0; background: transparent; padding: 0; color: #A3164B; font-size: 11.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; width: fit-content; }
+.tt-c27-v3-root { display: flex; flex-direction: column; gap: 14px; color: #111827; max-width: 100%; min-width: 0; box-sizing: border-box; }
+.tt-c27-v3-root *, .tt-c27-v3-root *::before, .tt-c27-v3-root *::after { box-sizing: border-box; }
+.tt-c27-v3-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px 12px; flex-wrap: wrap; max-width: 100%; }
+.tt-c27-v3-head-left { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 220px; max-width: 100%; }
+.tt-c27-v3-back-btn { border: 0; background: transparent; padding: 0; color: #A3164B; font-size: 11.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; width: fit-content; max-width: 100%; }
 .tt-c27-v3-back-btn:hover { color: #881337; }
-.tt-c27-v3-title { margin: 0; font-size: 26px; font-weight: 800; color: #0F2E26; letter-spacing: -0.02em; line-height: 1.18; }
-.tt-c27-v3-submeta { font-size: 12.5px; color: #6B7280; }
+.tt-c27-v3-title { margin: 0; font-size: 26px; font-weight: 800; color: #0F2E26; letter-spacing: -0.02em; line-height: 1.18; overflow-wrap: break-word; word-break: break-word; }
+.tt-c27-v3-submeta { font-size: 12.5px; color: #6B7280; line-height: 1.35; overflow-wrap: break-word; }
 .tt-c27-v3-head-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tt-c27-v3-refresh-btn { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 16px; border-radius: 10px; border: 0; background: #0F5144; color: #FFFFFF; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .tt-c27-v3-refresh-btn:hover:not(:disabled) { background: #0B3D33; }
 .tt-c27-v3-refresh-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 .tt-c27-v3-preview-btn { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 14px; border-radius: 10px; border: 1px solid #C6DED4; background: #F0F8F4; color: #0F5144; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .tt-c27-v3-preview-btn:hover { background: #E3F3EB; border-color: #0F5144; }
-.tt-c27-v3-mob-head-bar { display: none; align-items: center; justify-content: space-between; gap: 8px; }
+.tt-c27-v3-mob-head-bar { display: none; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; width: 100%; max-width: 100%; }
 
 /* Desktop 3-Group KPI Cards (M03-01: Left Commit/Mua + Right green-tinted Web/Sheet Đã bán) */
 .tt-c27-v3-kpis-desktop { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
@@ -70,15 +71,18 @@ const COMMIT_2027_SCOPED_CSS = `
 .tt-c27-v3-kpi-src-val { font-size: 16px; font-weight: 800; color: #0F5144; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tt-c27-v3-kpi-src-val.is-sheet { color: #1F3A33; }
 
-/* Mobile Unified 1-Block Overview Card (M03-02) */
-.tt-c27-v3-kpis-mobile { display: none; background: #FFFFFF; border: 1px solid #E2E8E5; border-radius: 14px; padding: 12px 14px; flex-direction: column; gap: 8px; }
-.tt-c27-v3-mob-ov-title { font-size: 14px; font-weight: 800; color: #0F2E26; }
-.tt-c27-v3-mob-ov-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; }
-.tt-c27-v3-mob-ov-table th { text-align: right; padding: 4px 2px 6px; font-size: 11px; font-weight: 600; color: #6B7280; border-bottom: 1px solid #EDF2EF; white-space: nowrap; }
-.tt-c27-v3-mob-ov-table th:first-child { text-align: left; width: 34%; }
-.tt-c27-v3-mob-ov-table td { padding: 7px 2px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; color: #0F2E26; border-bottom: 1px solid #F3F6F4; white-space: nowrap; }
+/* Mobile Unified 1-Block Overview Card (M03-02 & M05 mobile header anti-overlap fix for 360/390/430px) */
+.tt-c27-v3-kpis-mobile { display: none; background: #FFFFFF; border: 1px solid #E2E8E5; border-radius: 14px; padding: 12px; flex-direction: column; gap: 8px; max-width: 100%; overflow: hidden; }
+.tt-c27-v3-mob-ov-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 8px; flex-wrap: wrap; }
+.tt-c27-v3-mob-ov-title { font-size: 14px; font-weight: 800; color: #0F2E26; line-height: 1.25; }
+.tt-c27-v3-mob-ov-sub { font-size: 11px; font-weight: 600; color: #6B7280; line-height: 1.25; }
+.tt-c27-v3-mob-ov-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+.tt-c27-v3-mob-ov-table th { text-align: right; padding: 4px 3px 6px; font-size: 10.5px; font-weight: 600; color: #6B7280; border-bottom: 1px solid #EDF2EF; white-space: normal; word-break: keep-all; overflow-wrap: break-word; line-height: 1.22; vertical-align: bottom; }
+.tt-c27-v3-mob-ov-table th:first-child { text-align: left; width: 31%; }
+.tt-c27-v3-mob-ov-table th:not(:first-child) { width: 23%; }
+.tt-c27-v3-mob-ov-table td { padding: 7px 3px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; color: #0F2E26; border-bottom: 1px solid #F3F6F4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tt-c27-v3-mob-ov-table tr:last-child td { border-bottom: 0; }
-.tt-c27-v3-mob-ov-table td:first-child { text-align: left; font-weight: 600; color: #374151; white-space: normal; }
+.tt-c27-v3-mob-ov-table td:first-child { text-align: left; font-weight: 600; color: #374151; white-space: normal; word-break: keep-all; overflow-wrap: break-word; line-height: 1.25; }
 .tt-c27-v3-mob-ov-table td.is-web { color: #047857; font-weight: 800; }
 
 /* 3 Sub-tabs Segmented Pill Bar */
@@ -217,17 +221,23 @@ const COMMIT_2027_SCOPED_CSS = `
 .tt-c27-v3-preview-chip.is-err { background: #FEE2E2; border-color: #FECACA; color: #B91C1C; }
 
 @media (max-width: 767px) {
-  .tt-c27-v3-title { font-size: 24px; }
+  .tt-c27-v3-head { align-items: flex-start; gap: 6px 8px; }
+  .tt-c27-v3-head-left { flex: 1 1 100%; min-width: 0; }
+  .tt-c27-v3-title { font-size: 21px; line-height: 1.22; }
   .tt-c27-v3-head-right { display: none; }
-  .tt-c27-v3-mob-head-bar { display: flex; }
+  .tt-c27-v3-mob-head-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .tt-c27-v3-mob-head-bar .tt-c27-v3-select,
+  .tt-c27-v3-mob-head-bar .tt-c27-v3-export-btn { height: 36px; flex: 0 1 auto; min-width: 0; max-width: 100%; }
   .tt-c27-v3-kpis-desktop { display: none; }
   .tt-c27-v3-kpis-mobile { display: flex; }
-  .tt-c27-v3-subtabs { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .tt-c27-v3-subtabs { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 3px; gap: 3px; }
   .tt-c27-v3-subtabs.is-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tt-c27-v3-subtab { padding: 6px 8px; font-size: 12.5px; min-width: 0; white-space: nowrap; }
   .tt-c27-v3-filters-desktop { display: none; }
   .tt-c27-v3-filters-mobile { display: flex; }
+  .tt-c27-v3-mob-filter-top .tt-c27-v3-search { flex: 1 1 0; min-width: 0; }
   .tt-c27-v3-meta-desktop { display: none; }
-  .tt-c27-v3-meta-mobile { display: flex; }
+  .tt-c27-v3-meta-mobile { display: flex; flex-wrap: wrap; gap: 6px; }
   .tt-c27-v3-desktop-wrap { display: none; }
   .tt-c27-v3-mobile-list { display: flex; }
   .tt-c27-v3-ms-bar { flex-direction: column; align-items: stretch; }
@@ -236,6 +246,16 @@ const COMMIT_2027_SCOPED_CSS = `
   .tt-c27-v3-ms-rules-mob-btn { display: block; }
   .tt-c27-v3-modal-backdrop { padding: 8px; align-items: flex-end; }
   .tt-c27-v3-modal-sheet { max-height: 94vh; border-radius: 16px 16px 12px 12px; }
+}
+
+@media (max-width: 430px) {
+  .tt-c27-v3-title { font-size: 20px; }
+  .tt-c27-v3-kpis-mobile { padding: 10px; }
+  .tt-c27-v3-mob-ov-table { font-size: 11.5px; }
+  .tt-c27-v3-mob-ov-table th { font-size: 10px; padding: 3px 2px 5px; }
+  .tt-c27-v3-mob-ov-table td { padding: 6px 2px; font-size: 11.5px; }
+  .tt-c27-v3-subtab { padding: 6px 4px; font-size: 12px; }
+  .tt-c27-v3-dual-grid { grid-template-columns: minmax(44px, 0.9fr) minmax(58px, 1fr) minmax(96px, 1.15fr); }
 }
 `;
 
@@ -1260,8 +1280,9 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
   headRow.appendChild(headRight);
   panel.appendChild(headRow);
 
-  // Mobile Header Control Row (M03-02: "Lưu trú 2027 v" + "Làm mới")
+  // Mobile Header Control Row (M03-02 & M05: "Lưu trú 2027 v" + "Làm mới", flex-wrap zero overlap)
   const mobHeadBar = el(doc, 'div', 'tt-c27-v3-mob-head-bar');
+  mobHeadBar.setAttribute('data-commit2027-mobile-header', 'true');
   const yearMobBar = buildYearSelect(state.commitYear, 'year-mobile-bar', 'Lưu trú ');
   yearMobBar.addEventListener('change', () => {
     state.commitYear = yearMobBar.value;
@@ -1411,12 +1432,16 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
   }
   panel.appendChild(kpiDesktop);
 
-  // Mobile 1-Block Unified Overview Card (M03-02: Commit / Mua | Đã bán Web | Đã bán Sheet)
+  // Mobile 1-Block Unified Overview Card (M03-02 & M05: Commit / Mua | Đã bán Web | Đã bán Sheet, wrap-safe on 360/390/430px)
   const kpiMobile = el(doc, 'div', 'tt-c27-v3-kpis-mobile');
   kpiMobile.setAttribute('data-commit2027-kpis-mobile', 'true');
-  kpiMobile.appendChild(el(doc, 'div', 'tt-c27-v3-mob-ov-title', `Tổng quan ${activeYear}`));
+  const ovHeadRow = el(doc, 'div', 'tt-c27-v3-mob-ov-head');
+  ovHeadRow.appendChild(el(doc, 'div', 'tt-c27-v3-mob-ov-title', `Tổng quan ${activeYear}`));
+  ovHeadRow.appendChild(el(doc, 'div', 'tt-c27-v3-mob-ov-sub', 'Web và Sheet độc lập'));
+  kpiMobile.appendChild(ovHeadRow);
   const ovTbl = el(doc, 'table', 'tt-c27-v3-mob-ov-table');
   const ovHead = doc.createElement('thead');
+  ovHead.setAttribute('data-commit2027-mobile-overview-header', 'true');
   const ovHr = doc.createElement('tr');
   for (const h of ['', 'Commit / Mua', 'Đã bán Web', 'Đã bán Sheet']) {
     ovHr.appendChild(el(doc, 'th', '', h));
@@ -2383,18 +2408,32 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
     }
   }
 
-  // SuperAdmin-only collapsed file permissions audit (hidden from regular operational users)
-  if (actor?.isSuperAdmin && board?.filePermissions && Array.isArray(board.filePermissions.files)) {
+  // SuperAdmin-only collapsed file permissions & _WEB_OPENING_2027 technical audit (zero clutter on main table)
+  if (actor?.isSuperAdmin && ((board?.filePermissions && Array.isArray(board.filePermissions.files)) || board?.opening2027Summary)) {
     const techDet = doc.createElement('details');
     techDet.className = 'tt-c27-v3-tech-details';
+    techDet.setAttribute('data-commit2027-tech-audit', 'true');
     techDet.appendChild(el(doc, 'summary', '', 'Nguồn đồng bộ'));
     const pStrip = el(doc, 'div', 'tt-c27-v3-perm-strip');
     pStrip.setAttribute('data-commit2027-permissions-strip', 'true');
-    for (const f of board.filePermissions.files) {
-      const tagText = f.pilotIsolated
-        ? `${f.fileName}: Pilot cô lập`
-        : `${f.fileName}: ${f.accessLevel === 'READ_ONLY' ? 'Chỉ đọc' : 'Ghi giới hạn'}`;
-      pStrip.appendChild(el(doc, 'span', 'tt-c27-v3-perm-pill', tagText));
+    if (Array.isArray(board?.filePermissions?.files)) {
+      for (const f of board.filePermissions.files) {
+        const tagText = f.pilotIsolated
+          ? `${f.fileName}: Pilot cô lập`
+          : `${f.fileName}: ${f.accessLevel === 'READ_ONLY' ? 'Chỉ đọc' : 'Ghi giới hạn'}`;
+        pStrip.appendChild(el(doc, 'span', 'tt-c27-v3-perm-pill', tagText));
+      }
+    }
+    if (board?.opening2027Summary && board.opening2027Summary.status !== 'NOT_PRESENT') {
+      const op = board.opening2027Summary;
+      const opPill = el(
+        doc,
+        'span',
+        'tt-c27-v3-perm-pill',
+        `${op.tabName || '_WEB_OPENING_2027'}: ${op.status} · Đã áp dụng ${op.verifiedAppliedCount ?? 0} · Chờ ${op.pendingCount ?? 0} · Delta ${op.appliedDeltaCount ?? 0}`
+      );
+      opPill.setAttribute('data-commit2027-opening-audit-pill', 'true');
+      pStrip.appendChild(opPill);
     }
     techDet.appendChild(pStrip);
     panel.appendChild(techDet);
@@ -3229,6 +3268,25 @@ function renderSupplierDetailModal(doc, panel, ctx) {
         moCard.appendChild(mRow);
       }
       sheet.appendChild(moCard);
+    }
+
+    // Collapsed technical audit for _WEB_OPENING_2027 inside Detail modal (keeps main table & detail V3 100% clean)
+    if (row.openingStatus && row.openingStatus !== 'NOT_PRESENT') {
+      const opDet = doc.createElement('details');
+      opDet.className = 'tt-c27-v3-tech-details';
+      opDet.setAttribute('data-commit2027-detail-opening-audit', 'true');
+      opDet.appendChild(el(doc, 'summary', '', 'Nhật ký kỹ thuật nguồn đầu kỳ (_WEB_OPENING_2027)'));
+      const opStrip = el(doc, 'div', 'tt-c27-v3-perm-strip');
+      opStrip.appendChild(el(doc, 'span', 'tt-c27-v3-perm-pill', `Trạng thái: ${row.openingStatus}`));
+      if (row.openingApplied && isFiniteNum(row.verifiedOpeningValue)) {
+        opStrip.appendChild(el(doc, 'span', 'tt-c27-v3-perm-pill', `Đầu kỳ xác minh: ${fmtValueByUnit(row.verifiedOpeningValue, uShort, 2)} ${unitSuffix}`));
+        opStrip.appendChild(el(doc, 'span', 'tt-c27-v3-perm-pill', `Phát sinh Web mới: ${fmtValueByUnit(row.eligibleNewWebSold, uShort, 2)} ${unitSuffix}`));
+        if (Number(row.verifiedLegacyDeltaTotal || 0) !== 0) {
+          opStrip.appendChild(el(doc, 'span', 'tt-c27-v3-perm-pill', `Delta điều chỉnh: ${fmtSignedDiff(row.verifiedLegacyDeltaTotal, uShort)} ${unitSuffix}`));
+        }
+      }
+      opDet.appendChild(opStrip);
+      sheet.appendChild(opDet);
     }
 
     // Primary Bottom CTA (M03-03): "Mở file Theo dõi Commit 2027"
