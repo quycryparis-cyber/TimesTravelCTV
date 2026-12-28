@@ -32,12 +32,40 @@ import {
   sanitizeOpsText,
   getVnDateParts
 } from './opsSchema.js';
+import {
+  RECONCILE_2027_SHEET_ID,
+  TOPUP_SHEET_GIDS,
+  TOPUP_FUND_SUPPLIER_KEYS,
+  TOPUP_FUND_SUPPLIER_DEFS,
+  NON_TOPUP_TICKET_SUPPLIERS,
+  TINGEE_RECONCILE_TAB_NAME,
+  TINGEE_RECONCILE_GID,
+  normalizeTopupSupplierKey,
+  hasSupplierTopup,
+  isPaymentServiceOnlySupplier,
+  filterOrderCreateSuppliers
+} from './tingeeTopupEngine.js';
 
-export const AGKK_DEFAULT_SHEET_ID = '1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc';
+export {
+  RECONCILE_2027_SHEET_ID,
+  TOPUP_SHEET_GIDS,
+  TOPUP_FUND_SUPPLIER_KEYS,
+  TOPUP_FUND_SUPPLIER_DEFS,
+  NON_TOPUP_TICKET_SUPPLIERS,
+  TINGEE_RECONCILE_TAB_NAME,
+  TINGEE_RECONCILE_GID,
+  normalizeTopupSupplierKey,
+  hasSupplierTopup,
+  isPaymentServiceOnlySupplier,
+  filterOrderCreateSuppliers
+};
+
+export const AGKK_DEFAULT_SHEET_ID = RECONCILE_2027_SHEET_ID;
 
 export const AGKK_SUPPLIERS = Object.freeze({
   AG: Object.freeze({
     code: 'AG',
+    topupKey: 'AG29',
     shortLabel: 'AG · Thế Giới Vé Rẻ',
     name: 'Thế Giới Vé Rẻ',
     legalName: AGKK_SHEET_TABS.AG.legalName,
@@ -46,6 +74,7 @@ export const AGKK_SUPPLIERS = Object.freeze({
   }),
   KK: Object.freeze({
     code: 'KK',
+    topupKey: 'KKDAY',
     shortLabel: 'KK · KKday',
     name: 'KKday',
     legalName: AGKK_SHEET_TABS.KK.legalName,
@@ -91,8 +120,12 @@ export function normalizeAgKkSupplierCode(raw) {
   if (!folded) return '';
   if (
     folded === 'AG'
+    || folded === 'AG29'
     || folded === 'DOI SOAT AG'
     || folded.includes('THE GIOI VE RE')
+    || folded.startsWith('AG29 ')
+    || folded.startsWith('AG29·')
+    || folded.startsWith('AG29-')
     || folded.startsWith('AG ')
     || folded.startsWith('AG·')
     || folded.startsWith('AG-')
@@ -110,6 +143,12 @@ export function normalizeAgKkSupplierCode(raw) {
     return 'KK';
   }
   return '';
+}
+
+export function formatAgKkMetricOrDash(value) {
+  if (value === null || value === undefined || value === '') return '—';
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n) : '—';
 }
 
 export function buildAgKkSheetUrl(supplierCode, sheetId = AGKK_DEFAULT_SHEET_ID) {
@@ -265,6 +304,7 @@ export function evaluateAgKkBankVerificationGate({
     return {
       ok: false,
       allowedWrite: false,
+      autoTopupAllowed: false,
       blocked: true,
       liveWriteLocked: true,
       isBankUnverified: true,
@@ -282,6 +322,7 @@ export function evaluateAgKkBankVerificationGate({
   return {
     ok: true,
     allowedWrite: true,
+    autoTopupAllowed: !isBankUnverified,
     blocked: false,
     liveWriteLocked: false,
     isBankUnverified,
@@ -664,7 +705,8 @@ export function computeAgKkLedgerSummary({
   supplierCode = 'AG',
   period = '',
   transactions = [],
-  supplierReport = null
+  supplierReport = null,
+  strictOpeningNull = false
 } = {}) {
   const code = normalizeAgKkSupplierCode(supplierCode);
   if (!code) {
@@ -688,7 +730,9 @@ export function computeAgKkLedgerSummary({
   const upToPeriod = [];
   const inPeriod = [];
   let carryForwardVnd = 0;
+  let hasPriorPeriodTx = false;
   let periodOpeningRowVnd = 0;
+  let hasExplicitOpeningRow = false;
   let topupVnd = 0;
   let allocatedVnd = 0;
   let refundAllocationVnd = 0;
@@ -719,6 +763,7 @@ export function computeAgKkLedgerSummary({
     if (txPeriod < targetPeriod) {
       // Carry forward prior period balance into selected month's opening balance
       carryForwardVnd += signedAmt;
+      hasPriorPeriodTx = true;
       continue;
     }
 
@@ -726,6 +771,7 @@ export function computeAgKkLedgerSummary({
     inPeriod.push(tx);
     if (type === AGKK_TX_TYPES.OPENING_BALANCE) {
       periodOpeningRowVnd += signedAmt;
+      hasExplicitOpeningRow = true;
     } else if (type === AGKK_TX_TYPES.TOPUP) {
       topupVnd += absAmt;
       bankDebitTotalVnd += absAmt;
@@ -746,6 +792,7 @@ export function computeAgKkLedgerSummary({
   }
 
   const hasData = upToPeriod.length > 0;
+  const hasConfirmedOpeningBalance = hasPriorPeriodTx || hasExplicitOpeningRow;
   const reportedRaw = supplierReport && typeof supplierReport === 'object'
     ? (supplierReport.reportedBalanceVnd ?? supplierReport.supplierReportedBalanceVnd ?? null)
     : null;
@@ -758,9 +805,11 @@ export function computeAgKkLedgerSummary({
       supplierCode: code,
       period: targetPeriod,
       hasData: false,
+      hasConfirmedOpeningBalance: false,
       emptyStateLabel: 'Chưa có dữ liệu',
       summary: {
         openingBalanceVnd: null,
+        openingDisplayLabel: '—',
         topupVnd: null,
         allocatedVnd: null,
         refundAllocationVnd: null,
@@ -779,8 +828,10 @@ export function computeAgKkLedgerSummary({
     };
   }
 
-  const openingBalanceVnd = carryForwardVnd + periodOpeningRowVnd;
-  const closingBalanceVnd = openingBalanceVnd + topupVnd - allocatedVnd + refundAllocationVnd - supplierRefundVnd + netAdjustmentVnd;
+  const rawOpeningVnd = carryForwardVnd + periodOpeningRowVnd;
+  const openingBalanceVnd = (strictOpeningNull && !hasConfirmedOpeningBalance) ? null : rawOpeningVnd;
+  const effectiveOpeningForClosing = openingBalanceVnd ?? 0;
+  const closingBalanceVnd = effectiveOpeningForClosing + topupVnd - allocatedVnd + refundAllocationVnd - supplierRefundVnd + netAdjustmentVnd;
   const balanceDiffVnd = supplierReportedBalanceVnd === null
     ? null
     : (closingBalanceVnd - supplierReportedBalanceVnd);
@@ -798,9 +849,11 @@ export function computeAgKkLedgerSummary({
     supplierCode: code,
     period: targetPeriod,
     hasData: true,
+    hasConfirmedOpeningBalance,
     emptyStateLabel: '',
     summary: {
       openingBalanceVnd,
+      openingDisplayLabel: openingBalanceVnd === null ? '—' : String(openingBalanceVnd),
       topupVnd,
       allocatedVnd,
       refundAllocationVnd,
