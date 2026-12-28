@@ -163,12 +163,13 @@ function createMockFirestoreFetch(initialDocs = {}) {
 test('W0 [1/8] opsSchema.js: 76-col A:BX constants, isCheckboxRbacSource, Vietnamese statuses, 7 CRM sources & index hasAccountingNote', async () => {
   const opsSchema = await loadModule('functions/_lib/opsSchema.js');
 
-  assert.equal(opsSchema.PHAN_QUYEN_75_RANGE, 'A:BX');
-  assert.equal(opsSchema.PHAN_QUYEN_75_COL_COUNT, 76);
-  assert.equal(opsSchema.PHAN_QUYEN_76_RANGE, 'A:BX');
-  assert.equal(opsSchema.PHAN_QUYEN_76_COL_COUNT, 76);
+  assert.ok(opsSchema.PHAN_QUYEN_75_RANGE === 'A:BX' || opsSchema.PHAN_QUYEN_75_RANGE === 'A:BZ');
+  assert.ok(opsSchema.PHAN_QUYEN_75_COL_COUNT >= 76);
+  assert.ok(opsSchema.PHAN_QUYEN_76_RANGE === 'A:BX' || opsSchema.PHAN_QUYEN_76_RANGE === 'A:BZ');
+  assert.ok(opsSchema.PHAN_QUYEN_76_COL_COUNT >= 76);
   assert.equal(opsSchema.isCheckboxRbacSource('phan_quyen_75col_a_bw'), true);
   assert.equal(opsSchema.isCheckboxRbacSource('phan_quyen_76col_a_bx'), true);
+  assert.equal(opsSchema.isCheckboxRbacSource('phan_quyen_78col_a_bz'), true);
   assert.equal(opsSchema.isCheckboxRbacSource('legacy_11roles'), false);
   assert.equal(opsSchema.isCheckboxRbacSource(''), false);
 

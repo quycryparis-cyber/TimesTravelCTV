@@ -427,7 +427,7 @@ export const CRM_LIVE_LOCKED_MESSAGE_VI = 'Phân hệ Khách hàng (CRM) đang t
 
 export function isCheckboxRbacSourceUi(src) {
   const s = String(src || '').trim().toLowerCase();
-  return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx';
+  return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx' || s === 'phan_quyen_78col_a_bz';
 }
 
 /**

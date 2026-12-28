@@ -2337,12 +2337,13 @@ export const PHAN_QUYEN_76_RANGE = 'A:BX';
 export const PHAN_QUYEN_76_COL_COUNT = 76;
 export const PHAN_QUYEN_CHECKBOX_RBAC_SOURCES = Object.freeze([
   'phan_quyen_75col_a_bw',
-  'phan_quyen_76col_a_bx'
+  'phan_quyen_76col_a_bx',
+  'phan_quyen_78col_a_bz'
 ]);
 
 export function isCheckboxRbacSource(src) {
   const s = String(src || '').trim().toLowerCase();
-  return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx';
+  return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx' || s === 'phan_quyen_78col_a_bz';
 }
 export const IT_TECHNICAL_ACTOR_EMAILS = Object.freeze(['quycryparis@gmail.com']);
 

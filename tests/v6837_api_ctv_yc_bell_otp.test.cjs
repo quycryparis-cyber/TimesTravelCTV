@@ -270,7 +270,7 @@ test('v6.8.37 [TC01] submit-ticket.js: sequential YC000001 allocation (Pilot & L
     ...extra
   });
 
-  // 1. Pilot sample requests allocate sequential YC000001, YC000002 via ops_counters/yc_request_pilot
+  // 1. Pilot sample requests allocate sequential GIA0001, GIA0002 via ops_counters/ctv_req_seq_pilot_GIA (Thẻ 31 M04.1/M04.3)
   const p1 = await (await post({
     isPilotTest: true,
     hotelName: 'Shilla Monogram',
@@ -279,8 +279,8 @@ test('v6.8.37 [TC01] submit-ticket.js: sequential YC000001 allocation (Pilot & L
     ctvZalo: '0912345678'
   })).json();
   assert.equal(p1.ok, true);
-  assert.equal(p1.requestCode, 'YC000001');
-  assert.equal(db.getDoc('ops_counters/yc_request_pilot').currentSeq, 1);
+  assert.equal(p1.requestCode, 'GIA0001');
+  assert.equal(db.getDoc('ops_counters/ctv_req_seq_pilot_GIA').currentSeq, 1);
   assert.equal(db.getDoc(`ops_notifications/${p1.notificationId}`).targetEmail, 'salesa@timestravel.vn');
 
   const p2 = await (await post({
@@ -289,11 +289,11 @@ test('v6.8.37 [TC01] submit-ticket.js: sequential YC000001 allocation (Pilot & L
     unassigned: true
   })).json();
   assert.equal(p2.ok, true);
-  assert.equal(p2.requestCode, 'YC000002');
-  assert.equal(db.getDoc('ops_counters/yc_request_pilot').currentSeq, 2);
-  assert.equal(db.getDoc(`ops_notifications/${p2.notificationId}`).targetRole, 'manager');
+  assert.equal(p2.requestCode, 'GIA0002');
+  assert.equal(db.getDoc('ops_counters/ctv_req_seq_pilot_GIA').currentSeq, 2);
+  assert.equal(db.getDoc(`ops_notifications/${p2.notificationId}`).targetRole, 'founder');
 
-  // 2. Support intake preserves TT-XXXXXX format
+  // 2. Support intake allocates BS0001 for add_price (Thẻ 31 M04.1)
   const sup = await (await post({
     action: 'submit_support_intake',
     typeId: 'add_price',
@@ -301,9 +301,9 @@ test('v6.8.37 [TC01] submit-ticket.js: sequential YC000001 allocation (Pilot & L
     message: 'Nho cap nhat gia 2027'
   })).json();
   assert.equal(sup.ok, true);
-  assert.match(sup.requestCode, /^TT-\d{6}$/);
+  assert.equal(sup.requestCode, 'BS0001');
 
-  // 3. Live portal_orders allocates YC000001 via ops_counters/yc_request_live & idempotent replay does NOT increment counter
+  // 3. Live portal_orders allocates GIA0001 via ops_counters/ctv_req_seq_live_GIA & idempotent replay does NOT increment counter
   db.setDoc('ops_system_config/default', { activeDataEnv: 'live' });
   const liveBody = {
     intent: 'CONFIRM_BOOKING',
@@ -317,15 +317,15 @@ test('v6.8.37 [TC01] submit-ticket.js: sequential YC000001 allocation (Pilot & L
   const l1 = await (await post({ ...liveBody, channel: 'web' }, '198.51.100.12')).json();
   assert.equal(l1.ok, true);
   assert.equal(l1.requestId, 'REQ_LEGACY_LIVE_01');
-  assert.equal(l1.requestCode, 'YC000001');
-  assert.equal(db.getDoc('ops_counters/yc_request_live').currentSeq, 1);
+  assert.equal(l1.requestCode, 'GIA0001');
+  assert.equal(db.getDoc('ops_counters/ctv_req_seq_live_GIA').currentSeq, 1);
 
-  // Replay on channel='zalo' keeps YC000001 & counter stays 1, 0 duplicate bells
+  // Replay on channel='zalo' keeps GIA0001 & counter stays 1, 0 duplicate bells
   const l2 = await (await post({ ...liveBody, channel: 'zalo' }, '198.51.100.12')).json();
   assert.equal(l2.ok, true);
   assert.equal(l2.idempotentReplay, true);
-  assert.equal(l2.requestCode, 'YC000001');
-  assert.equal(db.getDoc('ops_counters/yc_request_live').currentSeq, 1);
+  assert.equal(l2.requestCode, 'GIA0001');
+  assert.equal(db.getDoc('ops_counters/ctv_req_seq_live_GIA').currentSeq, 1);
 
   const l3 = await (await post({
     intent: 'ROOM_INQUIRY',
@@ -336,8 +336,8 @@ test('v6.8.37 [TC01] submit-ticket.js: sequential YC000001 allocation (Pilot & L
     ctvPhone: '0912345678'
   }, '198.51.100.12')).json();
   assert.equal(l3.ok, true);
-  assert.equal(l3.requestCode, 'YC000002');
-  assert.equal(db.getDoc('ops_counters/yc_request_live').currentSeq, 2);
+  assert.equal(l3.requestCode, 'GIA0002');
+  assert.equal(db.getDoc('ops_counters/ctv_req_seq_live_GIA').currentSeq, 2);
 });
 
 test('v6.8.37 [TC02] ops-orders.js: unified list_ctv_requests search (YC/TT/legacy), Sales RBAC isolation, full CTV contact, exact isOverdue30m & counts', async () => {

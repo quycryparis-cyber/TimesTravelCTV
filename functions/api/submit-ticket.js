@@ -38,8 +38,9 @@ import {
   buildBookingRequestIdempotencyId,
   buildCtvRequestStandardText,
   buildDeterministicNotificationId,
-  formatCtvBookingRequestCode,
-  isYcRequestCode,
+  resolveCtvRequestShortPrefix,
+  formatCtvRequestShortCode,
+  resolveCtvRequestAssignee,
   normalizeUnicodeNfc,
   cleanOpsDocId,
   sanitizeOpsText
@@ -200,8 +201,11 @@ function isDepartedOrInactiveAdmin(rec) {
 }
 
 async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) {
-  let candidateEmail = sanitizeOpsText(body?.assignedSalesEmail || '', 160).toLowerCase();
-  let candidateName = sanitizeNfcNoNetText(body?.assignedSalesName || '', 100);
+  let candidateEmail = sanitizeOpsText(
+    body?.assignedSalesEmail || body?.supporterEmail || body?.supportSalesEmail || '',
+    160
+  ).toLowerCase();
+  let candidateName = sanitizeNfcNoNetText(body?.assignedSalesName || body?.supporterName || '', 100);
   let branchCode = '';
 
   const explicitAdminQueue = body?.routeToAdminQueue === true || candidateEmail === '__admin_queue__';
@@ -212,17 +216,25 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
 
   if (!candidateEmail && ctvUid && !explicitAdminQueue) {
     const userDoc = await fsGetDoc(env, saToken, 'portal_users', ctvUid, fetcher).catch(() => null);
-    if (userDoc?.data?.assignedSalesEmail) {
-      candidateEmail = sanitizeOpsText(userDoc.data.assignedSalesEmail, 160).toLowerCase();
-      if (!candidateName && userDoc.data.assignedSalesName) {
-        candidateName = sanitizeNfcNoNetText(userDoc.data.assignedSalesName, 100);
+    const userSupporter = sanitizeOpsText(
+      userDoc?.data?.assignedSalesEmail || userDoc?.data?.supporterEmail || userDoc?.data?.supportSalesEmail || '',
+      160
+    ).toLowerCase();
+    if (userSupporter) {
+      candidateEmail = userSupporter;
+      if (!candidateName && (userDoc?.data?.assignedSalesName || userDoc?.data?.supporterName)) {
+        candidateName = sanitizeNfcNoNetText(userDoc.data.assignedSalesName || userDoc.data.supporterName, 100);
       }
     } else {
       const ctvDoc = await fsGetDoc(env, saToken, 'portal_ctv_accounts', ctvUid, fetcher).catch(() => null);
-      if (ctvDoc?.data?.assignedSalesEmail) {
-        candidateEmail = sanitizeOpsText(ctvDoc.data.assignedSalesEmail, 160).toLowerCase();
-        if (!candidateName && ctvDoc.data.assignedSalesName) {
-          candidateName = sanitizeNfcNoNetText(ctvDoc.data.assignedSalesName, 100);
+      const ctvSupporter = sanitizeOpsText(
+        ctvDoc?.data?.assignedSalesEmail || ctvDoc?.data?.supporterEmail || ctvDoc?.data?.supportSalesEmail || '',
+        160
+      ).toLowerCase();
+      if (ctvSupporter) {
+        candidateEmail = ctvSupporter;
+        if (!candidateName && (ctvDoc?.data?.assignedSalesName || ctvDoc?.data?.supporterName)) {
+          candidateName = sanitizeNfcNoNetText(ctvDoc.data.assignedSalesName || ctvDoc.data.supporterName, 100);
         }
       }
     }
@@ -232,14 +244,18 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
     const adminDoc = await fsGetDoc(env, saToken, 'portal_admins', candidateEmail, fetcher).catch(() => null);
     if (adminDoc?.data) {
       if (isDepartedOrInactiveAdmin(adminDoc.data)) {
+        const founderRoute = resolveCtvRequestAssignee(null, { founderEmail: SUPER_ADMIN_EMAIL });
         return {
           assignedSalesEmail: '',
-          assignedSalesName: 'Chờ Quản trị phân công',
+          assignedSalesName: founderRoute.ownerLabel,
           assignmentStatus: 'UNASSIGNED',
-          salesOverrideMode: 'SALES_DEPARTED_ADMIN_REASSIGN',
-          targetEmail: '',
-          targetRole: 'admin',
-          emailTarget: SUPER_ADMIN_EMAIL,
+          salesOverrideMode: 'SALES_DEPARTED_FOUNDER_REASSIGN',
+          ownerTeam: 'founder',
+          ownerLabel: founderRoute.ownerLabel,
+          routedToFounder: true,
+          targetEmail: founderRoute.assignedOwnerEmail,
+          targetRole: 'founder',
+          emailTarget: founderRoute.assignedOwnerEmail,
           branchCode: sanitizeOpsText(adminDoc.data.branchCode || '', 16)
         };
       }
@@ -253,6 +269,9 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
       assignedSalesName: candidateName || candidateEmail,
       assignmentStatus: 'ASSIGNED',
       salesOverrideMode: 'ASSIGNED',
+      ownerTeam: 'sales',
+      ownerLabel: 'Người hỗ trợ CTV',
+      routedToFounder: false,
       targetEmail: candidateEmail,
       targetRole: '',
       emailTarget: candidateEmail,
@@ -260,14 +279,19 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
     };
   }
 
+  // Thẻ 31 M04.3 [4.4]: Unassigned CTV requests ALWAYS default to Founder (0 auto-route IT/Product/Manager)
+  const founderRoute = resolveCtvRequestAssignee(null, { founderEmail: SUPER_ADMIN_EMAIL });
   return {
     assignedSalesEmail: '',
-    assignedSalesName: 'Chờ Quản trị phân công',
+    assignedSalesName: founderRoute.ownerLabel,
     assignmentStatus: 'UNASSIGNED',
-    salesOverrideMode: 'NEEDS_ADMIN_ASSIGN',
-    targetEmail: '',
-    targetRole: 'admin',
-    emailTarget: SUPER_ADMIN_EMAIL,
+    salesOverrideMode: 'DEFAULT_FOUNDER_ASSIGN',
+    ownerTeam: 'founder',
+    ownerLabel: founderRoute.ownerLabel,
+    routedToFounder: true,
+    targetEmail: founderRoute.assignedOwnerEmail,
+    targetRole: 'founder',
+    emailTarget: founderRoute.assignedOwnerEmail,
     branchCode: ''
   };
 }
@@ -324,45 +348,62 @@ function generateSupportRequestCode(nowMs = Date.now()) {
   return `TT-${tail.slice(-4)}${rand}`;
 }
 
-function ycCounterDocId(dataEnv) {
-  return `yc_request_${dataEnv === 'live' ? 'live' : 'pilot'}`;
+const CTV_SHORT_CODE_RE = /^(GIA|HT|BS)\d{4,}$/;
+
+function isValidShortRequestCode(raw) {
+  return CTV_SHORT_CODE_RE.test(String(raw || '').trim().toUpperCase());
 }
 
-function allocateYcRequestCodeFromCounterSnap(tx, dataEnv, counterSnap, nowIso) {
-  const counterId = ycCounterDocId(dataEnv);
+function shortCodeCounterDocId(dataEnv, prefixOrType) {
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  const pfx = resolveCtvRequestShortPrefix(prefixOrType);
+  return `ctv_req_seq_${envTag}_${pfx}`;
+}
+
+function submitIdemDocId(dataEnv, key) {
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  return cleanOpsDocId(`ctv_submit_idem__${envTag}__${cleanOpsDocId(key, 80)}`, 120);
+}
+
+function allocateShortCodeFromCounterSnap(tx, dataEnv, prefixOrType, counterSnap, nowIso) {
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  const pfx = resolveCtvRequestShortPrefix(prefixOrType);
+  const counterId = shortCodeCounterDocId(envTag, pfx);
   const cur = counterSnap?.exists && counterSnap.data ? counterSnap.data : {};
-  const startNum = Math.max(1, Number(cur.startNumber) || 1);
   const prevSeq = Number(cur.currentSeq);
-  const nextSeq = Number.isFinite(prevSeq) && prevSeq >= startNum ? prevSeq + 1 : startNum;
-  const code = formatCtvBookingRequestCode(nextSeq);
+  const nextSeq = Number.isFinite(prevSeq) && prevSeq >= 1 ? prevSeq + 1 : 1;
+  const shortCode = formatCtvRequestShortCode(pfx, nextSeq);
   tx.set(OPS_COLLECTIONS.COUNTERS, counterId, {
     counterId,
-    dataEnv: dataEnv === 'live' ? 'live' : 'pilot',
-    prefix: 'YC',
-    startNumber: startNum,
+    dataEnv: envTag,
+    prefix: pfx,
+    startNumber: 1,
     currentSeq: nextSeq,
+    neverResetYearly: true,
     updatedAt: nowIso
   });
-  return code;
+  return { shortCode, shortPrefix: pfx, seq: nextSeq };
 }
 
-async function allocateYcRequestCodeFallback(env, saToken, dataEnv, nowIso, fetcher) {
-  const counterId = ycCounterDocId(dataEnv);
+async function allocateShortCodeFallback(env, saToken, dataEnv, prefixOrType, nowIso, fetcher) {
+  const envTag = dataEnv === 'live' ? 'live' : 'pilot';
+  const pfx = resolveCtvRequestShortPrefix(prefixOrType);
+  const counterId = shortCodeCounterDocId(envTag, pfx);
   const curDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.COUNTERS, counterId, fetcher).catch(() => null);
   const cur = curDoc?.data && typeof curDoc.data === 'object' ? curDoc.data : {};
-  const startNum = Math.max(1, Number(cur.startNumber) || 1);
   const prevSeq = Number(cur.currentSeq);
-  const nextSeq = Number.isFinite(prevSeq) && prevSeq >= startNum ? prevSeq + 1 : startNum;
-  const code = formatCtvBookingRequestCode(nextSeq);
+  const nextSeq = Number.isFinite(prevSeq) && prevSeq >= 1 ? prevSeq + 1 : 1;
+  const shortCode = formatCtvRequestShortCode(pfx, nextSeq);
   await fsPatchDoc(env, saToken, OPS_COLLECTIONS.COUNTERS, counterId, {
     counterId,
-    dataEnv: dataEnv === 'live' ? 'live' : 'pilot',
-    prefix: 'YC',
-    startNumber: startNum,
+    dataEnv: envTag,
+    prefix: pfx,
+    startNumber: 1,
     currentSeq: nextSeq,
+    neverResetYearly: true,
     updatedAt: nowIso
   }, null, fetcher).catch(() => null);
-  return code;
+  return { shortCode, shortPrefix: pfx, seq: nextSeq };
 }
 
 function sanitizePilotRequestForCtv(reqObj) {
@@ -487,6 +528,7 @@ export async function onRequestPost(context) {
         ...raw,
         id: d.id,
         requestId: raw.requestId || d.id,
+        requestCode: raw.shortCode || raw.requestCode || d.id,
         dataEnv: activeDataEnv
       });
       if (safe) combined.push(safe);
@@ -502,6 +544,7 @@ export async function onRequestPost(context) {
         ...raw,
         id: d.id,
         requestId: raw.requestId || d.id,
+        requestCode: raw.shortCode || raw.requestCode || d.id,
         dataEnv: normalizeSupportRequestEnv(raw)
       });
       if (safe) combined.push(safe);
@@ -510,7 +553,12 @@ export async function onRequestPost(context) {
     combined.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || String(b.requestId || '').localeCompare(String(a.requestId || '')));
 
     if (action === 'get_my_request_detail') {
-      const found = combined.find((r) => r.requestId === targetReqId || r.id === targetReqId || r.requestCode === targetReqId);
+      const targetUpper = targetReqId.toUpperCase();
+      const found = combined.find((r) => (
+        r.requestId === targetReqId
+        || r.id === targetReqId
+        || String(r.requestCode || '').toUpperCase() === targetUpper
+      ));
       if (!found) {
         return jsonResponse({ ok: false, error: 'REQUEST_NOT_FOUND' }, 404, corsHeaders);
       }
@@ -589,28 +637,37 @@ export async function onRequestPost(context) {
       1500
     );
 
-    const requestId = cleanOpsDocId(
-      body?.clientRequestId || body?.idempotencyKey || `PILOTREQ_${nowMs}_${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+    const providedPilotIdemKey = cleanOpsDocId(body?.idempotencyKey || body?.clientRequestId || '', 80);
+    const requestId = providedPilotIdemKey || cleanOpsDocId(
+      `PILOTREQ_${nowMs}_${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
       80
     );
 
-    // Explicit unassigned / assigned routing: support both named Sales and unassigned -> Manager queue
+    // M04.3 [4.4]: Route ONLY to CTV's assigned supporter if present, else Founder (0 auto-route IT/Product/Manager)
     const wantUnassigned = body?.unassigned === true
       || body?.routeToAdminQueue === true
       || (Object.prototype.hasOwnProperty.call(body || {}, 'assignedSalesEmail') && !String(body?.assignedSalesEmail || '').trim());
-    const routingInput = wantUnassigned ? { ...body, assignedSalesEmail: '', routeToAdminQueue: true } : body;
+    const routingInput = wantUnassigned ? { ...body, assignedSalesEmail: '', supporterEmail: '', routeToAdminQueue: true } : body;
     const routing = await resolveAssignedSalesRouting(env, saToken, routingInput, wantUnassigned ? '' : ctvUid, fetcher);
-    const salesKey = routing.targetEmail || 'role_ops_manager';
-    const targetRole = routing.targetEmail ? '' : 'manager';
+    const salesKey = routing.targetEmail || SUPER_ADMIN_EMAIL;
+    const targetRole = routing.routedToFounder ? 'founder' : '';
     const notificationId = buildDeterministicNotificationId(requestId, salesKey, 'ctv_booking_request');
     const linkUrl = `/KLV?tab=ctv_requests&requestId=${encodeURIComponent(requestId)}`;
     const category = isInquiry ? CTV_REQUEST_CATEGORIES.ROOM_INQUIRY : CTV_REQUEST_CATEGORIES.BOOKING_REQUEST;
+    const shortPrefix = resolveCtvRequestShortPrefix({
+      typeId: body?.typeId,
+      requestType: body?.requestType,
+      category,
+      requestKind: intentVal
+    });
 
     const ctvZalo = sanitizeOpsText(body?.ctvZalo || body?.zalo || phone, 32);
     const pilotDocBase = {
       orderId: requestId,
       requestId,
       legacyRequestId: requestId,
+      shortPrefix,
+      shortCode: '',
       requestCode: requestId,
       requestCategory: category,
       category,
@@ -647,6 +704,9 @@ export async function onRequestPost(context) {
       priceDisplay,
       summary: summaryText,
       notes: summaryText,
+      ownerTeam: routing.ownerTeam,
+      ownerLabel: routing.ownerLabel,
+      routedToFounder: routing.routedToFounder,
       assignedSalesEmail: routing.assignedSalesEmail,
       assignedSalesName: routing.assignedSalesName,
       assignmentStatus: routing.assignmentStatus,
@@ -664,20 +724,33 @@ export async function onRequestPost(context) {
     };
 
     let pilotDoc = { ...pilotDocBase };
-    const ycCounterName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, ycCounterDocId('pilot'));
+    let pilotReplay = false;
+    const shortCounterName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, shortCodeCounterDocId('pilot', shortPrefix));
     const pilotDocName = fsDocName(env, OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId);
 
     try {
       await runFirestoreTransaction(env, saToken, async (tx) => {
-        const snapMap = await tx.batchGet([pilotDocName, ycCounterName]);
+        const snapMap = await tx.batchGet([pilotDocName, shortCounterName]);
         const existingPilot = snapMap.get(pilotDocName)?.exists ? snapMap.get(pilotDocName).data : null;
-        const allocatedCode = isYcRequestCode(existingPilot?.requestCode)
-          ? String(existingPilot.requestCode).trim().toUpperCase()
-          : allocateYcRequestCodeFromCounterSnap(tx, 'pilot', snapMap.get(ycCounterName), nowIso);
+        let allocatedCode = '';
+        if (isValidShortRequestCode(existingPilot?.shortCode || existingPilot?.requestCode)) {
+          allocatedCode = String(existingPilot.shortCode || existingPilot.requestCode).trim().toUpperCase();
+          pilotReplay = true;
+        } else {
+          allocatedCode = allocateShortCodeFromCounterSnap(
+            tx,
+            'pilot',
+            shortPrefix,
+            snapMap.get(shortCounterName),
+            nowIso
+          ).shortCode;
+        }
 
         pilotDoc = {
           ...(existingPilot && typeof existingPilot === 'object' ? existingPilot : {}),
           ...pilotDocBase,
+          shortCode: allocatedCode,
+          shortPrefix,
           requestCode: allocatedCode,
           createdAt: existingPilot?.createdAt || nowIso,
           updatedAt: nowIso
@@ -697,7 +770,7 @@ export async function onRequestPost(context) {
           requestId,
           channel,
           title: `[PILOT TEST] ${allocatedCode} · ${isInquiry ? 'Hỏi phòng' : 'Yêu cầu đặt dịch vụ'} · ${hotelName}`,
-          message: `${ctvName} gửi yêu cầu mẫu Pilot (${allocatedCode})${routing.assignedSalesEmail ? ` tới ${routing.assignedSalesName}` : ' (Hàng chờ Quản lý)'} · ${priceDisplay}.`,
+          message: `${ctvName} gửi yêu cầu mẫu Pilot (${allocatedCode})${routing.assignedSalesEmail ? ` tới ${routing.assignedSalesName}` : ' (Mặc định Founder)'} · ${priceDisplay}.`,
           linkUrl,
           branchCode: routing.branchCode || '',
           actor: { email: ctvEmail, name: ctvName },
@@ -706,6 +779,7 @@ export async function onRequestPost(context) {
         if (capturedPilotNotif) {
           tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notificationId, {
             ...capturedPilotNotif,
+            shortCode: allocatedCode,
             requestCode: allocatedCode
           });
         }
@@ -713,10 +787,14 @@ export async function onRequestPost(context) {
     } catch (txErr) {
       if (txErr?.status === 404 && String(txErr?.message || '').startsWith('FS_BEGIN_TX_FAILED')) {
         const existingPilotDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId, fetcher).catch(() => null);
-        const allocatedCode = isYcRequestCode(existingPilotDoc?.data?.requestCode)
-          ? String(existingPilotDoc.data.requestCode).trim().toUpperCase()
-          : await allocateYcRequestCodeFallback(env, saToken, 'pilot', nowIso, fetcher);
-        pilotDoc = { ...pilotDocBase, requestCode: allocatedCode };
+        let allocatedCode = '';
+        if (isValidShortRequestCode(existingPilotDoc?.data?.shortCode || existingPilotDoc?.data?.requestCode)) {
+          allocatedCode = String(existingPilotDoc.data.shortCode || existingPilotDoc.data.requestCode).trim().toUpperCase();
+          pilotReplay = true;
+        } else {
+          allocatedCode = (await allocateShortCodeFallback(env, saToken, 'pilot', shortPrefix, nowIso, fetcher)).shortCode;
+        }
+        pilotDoc = { ...pilotDocBase, shortCode: allocatedCode, shortPrefix, requestCode: allocatedCode };
         await fsPatchDoc(env, saToken, OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId, pilotDoc, null, fetcher);
         await fsPatchDoc(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, notificationId, {
           notificationId,
@@ -727,10 +805,11 @@ export async function onRequestPost(context) {
           audience: 'internal',
           internalOnly: true,
           requestId,
+          shortCode: allocatedCode,
           requestCode: allocatedCode,
           channel,
           title: `[PILOT TEST] ${allocatedCode} · ${isInquiry ? 'Hỏi phòng' : 'Yêu cầu đặt dịch vụ'} · ${hotelName}`,
-          message: `${ctvName} gửi yêu cầu mẫu Pilot (${allocatedCode})${routing.assignedSalesEmail ? ` tới ${routing.assignedSalesName}` : ' (Hàng chờ Quản lý)'} · ${priceDisplay}.`,
+          message: `${ctvName} gửi yêu cầu mẫu Pilot (${allocatedCode})${routing.assignedSalesEmail ? ` tới ${routing.assignedSalesName}` : ' (Mặc định Founder)'} · ${priceDisplay}.`,
           targetEmail: routing.targetEmail,
           targetRole,
           branchCode: routing.branchCode || '',
@@ -746,19 +825,27 @@ export async function onRequestPost(context) {
       }
     }
 
-    await recordRateLimitHit(env.TT_SEC_KV, rlKey, { windowSec: 600 });
+    if (!pilotReplay) {
+      await recordRateLimitHit(env.TT_SEC_KV, rlKey, { windowSec: 600 });
+    }
 
     return jsonResponse({
       ok: true,
       id: requestId,
       requestId,
-      requestCode: pilotDoc.requestCode,
+      legacyRequestId: requestId,
+      shortCode: pilotDoc.shortCode,
+      shortPrefix: pilotDoc.shortPrefix,
+      requestCode: pilotDoc.shortCode,
+      idempotentReplay: pilotReplay,
       dataEnv: 'pilot',
       collection: OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS,
       isPilotTest: true,
       requestKind: intentVal,
       requestCategory: category,
       status: pilotDoc.status,
+      ownerTeam: routing.ownerTeam,
+      routedToFounder: routing.routedToFounder,
       assignedSalesEmail: routing.assignedSalesEmail,
       assignedSalesName: routing.assignedSalesName,
       assignmentStatus: routing.assignmentStatus,
@@ -766,8 +853,8 @@ export async function onRequestPost(context) {
       bellNotified: true,
       linkUrl,
       request: sanitizePilotRequestForCtv(pilotDoc),
-      createdAt: nowIso
-    }, 201, corsHeaders);
+      createdAt: pilotDoc.createdAt || nowIso
+    }, pilotReplay ? 200 : 201, corsHeaders);
   }
 
   // v6.8.33 (#16): Support Intake ('Muốn Times làm gì cho bạn?') -> TT-XXXXXX + 4 standard fields + 1 bell to 1 owner + SLA
@@ -814,13 +901,22 @@ export async function onRequestPost(context) {
     const dataEnv = sysCfg?.activeDataEnv === 'live' ? 'live' : 'pilot';
     const nowIso = new Date(nowMs).toISOString();
 
-    let ctvAssignedSales = sanitizeOpsText(body?.assignedSalesEmail || '', 160).toLowerCase();
+    let ctvAssignedSales = sanitizeOpsText(
+      body?.assignedSalesEmail || body?.supporterEmail || body?.supportSalesEmail || '',
+      160
+    ).toLowerCase();
     if (!ctvAssignedSales && ctvUid) {
       const uDoc = await fsGetDoc(env, saToken, 'portal_users', ctvUid, fetcher).catch(() => null);
-      ctvAssignedSales = sanitizeOpsText(uDoc?.data?.assignedSalesEmail || '', 160).toLowerCase();
+      ctvAssignedSales = sanitizeOpsText(
+        uDoc?.data?.assignedSalesEmail || uDoc?.data?.supporterEmail || uDoc?.data?.supportSalesEmail || '',
+        160
+      ).toLowerCase();
       if (!ctvAssignedSales) {
         const cDoc = await fsGetDoc(env, saToken, 'portal_ctv_accounts', ctvUid, fetcher).catch(() => null);
-        ctvAssignedSales = sanitizeOpsText(cDoc?.data?.assignedSalesEmail || '', 160).toLowerCase();
+        ctvAssignedSales = sanitizeOpsText(
+          cDoc?.data?.assignedSalesEmail || cDoc?.data?.supporterEmail || cDoc?.data?.supportSalesEmail || '',
+          160
+        ).toLowerCase();
       }
     }
     if (ctvAssignedSales) {
@@ -834,81 +930,159 @@ export async function onRequestPost(context) {
     const rawTypeId = rawTypeInput === 'best_price'
       ? 'better_price'
       : (rawTypeInput === 'web_bug' ? 'report_bug' : (rawTypeInput === 'other' ? 'other_support' : rawTypeInput));
+    // M04.3 [4.4]: Strictly route to CTV's assigned supporter if present, else Founder (0 auto-route IT/Product!)
     const slaPlan = resolveSupportSlaAndOwner(rawTypeId, ctvAssignedSales, nowMs);
     const { requestType: supportRequestType, priority: supportPriority } = resolveSupportRequestTypeFromBody(body, rawTypeId);
-    const requestCode = cleanOpsDocId(body?.requestCode || '', 24).toUpperCase().startsWith('TT-')
-      ? cleanOpsDocId(body.requestCode, 24).toUpperCase()
-      : generateSupportRequestCode(nowMs);
-    const docId = requestCode;
-    const category = CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK;
-    const notificationId = buildDeterministicNotificationId(docId, slaPlan.recipientKey, 'support_intake');
-    const linkUrl = `/KLV?tab=ctv_requests&category=support_feedback&requestId=${encodeURIComponent(docId)}`;
+    // M04.1: 3 independent short prefixes (better_price -> GIA, add_price -> BS, urgent_support / feedback / bug / support -> HT)
+    const shortPrefix = resolveCtvRequestShortPrefix({
+      typeId: rawTypeId,
+      requestType: body?.requestType || supportRequestType,
+      topic: body?.topic,
+      sourceCollection: 'portal_support_requests'
+    });
 
-    const supportDoc = {
-      id: docId,
-      requestId: docId,
-      requestCode,
-      requestCategory: 'SUPPORT',
-      category,
-      requestType: supportRequestType,
-      priority: supportPriority,
-      kind: 'support',
-      typeId: slaPlan.typeId,
-      status: 'NEW',
-      statusLabel: 'Mới nhận',
-      dataEnv,
-      isPilotTest: dataEnv === 'pilot',
-      title: title || `Yêu cầu hỗ trợ (${slaPlan.typeId})`,
-      subject: title || `Yêu cầu hỗ trợ (${slaPlan.typeId})`,
-      name: senderName,
-      ctvName: senderName,
-      ctvUid,
-      ctvEmail,
-      email: ctvEmail,
-      phone: senderPhone,
-      ctvPhone: senderPhone,
-      zalo: sanitizeOpsText(body?.zalo || '', 32),
-      hotelName: sanitizeNfcNoNetText(body?.hotelName || '', 160),
-      relatedOrderCode: cleanOpsDocId(body?.relatedOrderCode || body?.orderCode || '', 40).toUpperCase(),
-      message: messageText,
-      notes: messageText,
-      summary: messageText,
-      pageUrl: sanitizeOpsText(body?.pageUrl || '', 240),
-      ownerTeam: slaPlan.ownerTeam,
-      ownerLabel: slaPlan.ownerLabel,
-      assignedOwnerEmail: slaPlan.assignedOwnerEmail,
-      assignedSalesEmail: slaPlan.ownerTeam === 'sales' ? slaPlan.assignedOwnerEmail : '',
-      targetRole: slaPlan.targetRole,
-      recipientKey: slaPlan.recipientKey,
-      slaMinutes: slaPlan.slaMinutes,
-      slaDueAt: slaPlan.slaDueAt,
-      claimedByEmail: '',
-      claimedByName: '',
-      claimedAt: '',
-      publicReplies: [],
-      internalNotes: [],
-      notificationId,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      ipHash
+    const providedSupIdem = cleanOpsDocId(body?.idempotencyKey || body?.clientRequestId || '', 80);
+    const legacyCode = cleanOpsDocId(body?.requestCode || '', 24).toUpperCase().startsWith('TT-')
+      ? cleanOpsDocId(body.requestCode, 24).toUpperCase()
+      : (providedSupIdem || generateSupportRequestCode(nowMs));
+    let docId = legacyCode;
+    const category = shortPrefix === 'GIA'
+      ? CTV_REQUEST_CATEGORIES.ROOM_INQUIRY
+      : CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK;
+    const routedToFounder = slaPlan.ownerTeam === 'founder';
+    const counterId = shortCodeCounterDocId(dataEnv, shortPrefix);
+    const counterDocName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterId);
+    const idemId = providedSupIdem ? submitIdemDocId(dataEnv, providedSupIdem) : '';
+    const idemDocName = idemId ? fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, idemId) : '';
+    const supDocName = fsDocName(env, 'portal_support_requests', docId);
+
+    let allocatedShortCode = '';
+    let idempotentReplay = false;
+    let savedSupportDoc = null;
+    let notificationId = buildDeterministicNotificationId(docId, slaPlan.recipientKey, 'support_intake');
+    let linkUrl = `/KLV?tab=ctv_requests&category=support_feedback&requestId=${encodeURIComponent(docId)}`;
+
+    const buildSupportDocPayload = (targetDocId, shortCodeVal, existingPrev = null) => {
+      const notifId = buildDeterministicNotificationId(targetDocId, slaPlan.recipientKey, 'support_intake');
+      const lUrl = `/KLV?tab=ctv_requests&category=support_feedback&requestId=${encodeURIComponent(targetDocId)}`;
+      notificationId = notifId;
+      linkUrl = lUrl;
+      return {
+        ...(existingPrev && typeof existingPrev === 'object' ? existingPrev : {}),
+        id: targetDocId,
+        orderId: targetDocId,
+        requestId: targetDocId,
+        legacyRequestId: existingPrev?.legacyRequestId || targetDocId,
+        shortCode: shortCodeVal,
+        shortPrefix,
+        requestCode: shortCodeVal,
+        idempotencyKey: providedSupIdem || targetDocId,
+        requestCategory: shortPrefix === 'GIA' ? 'BOOKING' : 'SUPPORT',
+        category,
+        requestType: shortPrefix === 'GIA' ? 'booking_inquiry' : supportRequestType,
+        priority: supportPriority,
+        kind: 'support',
+        typeId: slaPlan.typeId,
+        status: existingPrev?.status || 'NEW',
+        statusLabel: existingPrev?.statusLabel || 'Mới nhận',
+        dataEnv,
+        isPilotTest: dataEnv === 'pilot',
+        title: title || `Yêu cầu hỗ trợ (${slaPlan.typeId})`,
+        subject: title || `Yêu cầu hỗ trợ (${slaPlan.typeId})`,
+        name: senderName,
+        ctvName: senderName,
+        ctvUid,
+        ctvEmail,
+        email: ctvEmail,
+        phone: senderPhone,
+        ctvPhone: senderPhone,
+        zalo: sanitizeOpsText(body?.zalo || '', 32),
+        hotelName: sanitizeNfcNoNetText(body?.hotelName || '', 160),
+        relatedOrderCode: cleanOpsDocId(body?.relatedOrderCode || body?.orderCode || '', 40).toUpperCase(),
+        message: messageText,
+        notes: messageText,
+        summary: messageText,
+        pageUrl: sanitizeOpsText(body?.pageUrl || '', 240),
+        ownerTeam: slaPlan.ownerTeam,
+        ownerLabel: slaPlan.ownerLabel,
+        routedToFounder,
+        assignedOwnerEmail: slaPlan.assignedOwnerEmail,
+        assignedSalesEmail: slaPlan.ownerTeam === 'sales' ? slaPlan.assignedOwnerEmail : '',
+        targetRole: slaPlan.targetRole,
+        recipientKey: slaPlan.recipientKey,
+        slaMinutes: slaPlan.slaMinutes,
+        slaDueAt: slaPlan.slaDueAt,
+        claimedByEmail: existingPrev?.claimedByEmail || '',
+        claimedByName: existingPrev?.claimedByName || '',
+        claimedAt: existingPrev?.claimedAt || '',
+        publicReplies: Array.isArray(existingPrev?.publicReplies) ? existingPrev.publicReplies : [],
+        internalNotes: Array.isArray(existingPrev?.internalNotes) ? existingPrev.internalNotes : [],
+        notificationId: notifId,
+        createdAt: existingPrev?.createdAt || nowIso,
+        updatedAt: nowIso,
+        ipHash
+      };
     };
 
     try {
       await runFirestoreTransaction(env, saToken, async (tx) => {
+        const reads = [supDocName, counterDocName];
+        if (idemDocName) reads.push(idemDocName);
+        const snapMap = await tx.batchGet(reads);
+        const existingSup = snapMap.get(supDocName)?.exists ? snapMap.get(supDocName).data : null;
+        const existingIdem = idemDocName && snapMap.get(idemDocName)?.exists ? snapMap.get(idemDocName).data : null;
+
+        if (existingIdem && isValidShortRequestCode(existingIdem.shortCode)) {
+          idempotentReplay = true;
+          allocatedShortCode = String(existingIdem.shortCode).trim().toUpperCase();
+          docId = cleanOpsDocId(existingIdem.requestId || docId, 128);
+          savedSupportDoc = buildSupportDocPayload(docId, allocatedShortCode, existingSup);
+          return;
+        }
+        if (existingSup && isValidShortRequestCode(existingSup.shortCode || existingSup.requestCode)) {
+          idempotentReplay = true;
+          allocatedShortCode = String(existingSup.shortCode || existingSup.requestCode).trim().toUpperCase();
+          savedSupportDoc = buildSupportDocPayload(docId, allocatedShortCode, existingSup);
+          return;
+        }
+
+        allocatedShortCode = allocateShortCodeFromCounterSnap(
+          tx,
+          dataEnv,
+          shortPrefix,
+          snapMap.get(counterDocName),
+          nowIso
+        ).shortCode;
+
+        const supportDoc = buildSupportDocPayload(docId, allocatedShortCode, existingSup);
+        savedSupportDoc = supportDoc;
         tx.set('portal_support_requests', docId, supportDoc);
-        // Strictly ONE bell notification to ONE single owner/recipientKey (ZERO duplicates)
+
+        if (idemId) {
+          tx.set(OPS_COLLECTIONS.IDEMPOTENCY, idemId, {
+            idempotencyKey: providedSupIdem,
+            dataEnv,
+            requestId: docId,
+            shortCode: allocatedShortCode,
+            shortPrefix,
+            action: 'submit_support_intake',
+            createdAt: nowIso
+          });
+        }
+
+        // Strictly ONE bell notification to ONE single owner (CTV supporter if assigned, else Founder)
         writeDeterministicNotificationInTx(tx, {
           dataEnv,
           eventId: docId,
           recipientKey: slaPlan.recipientKey,
           eventType: 'support_intake',
           targetEmail: slaPlan.assignedOwnerEmail,
-          targetRole: slaPlan.assignedOwnerEmail ? '' : slaPlan.targetRole,
+          targetRole: routedToFounder ? 'founder' : '',
           audience: 'internal',
           internalOnly: true,
           requestId: docId,
           channel: 'web',
-          title: `Góp ý & hỗ trợ · ${requestCode}`,
+          title: `${shortPrefix === 'BS' ? 'Bổ sung bảng giá' : (shortPrefix === 'GIA' ? 'Hỏi giá / Booking' : 'Góp ý & hỗ trợ')} · ${allocatedShortCode}`,
           message: sanitizeNfcNoNetText(`${senderName || 'CTV'}: ${title || messageText}`, 240),
           linkUrl,
           actor: { email: ctvEmail, name: senderName },
@@ -917,47 +1091,83 @@ export async function onRequestPost(context) {
       }, { fetcher });
     } catch (txErr) {
       if (txErr?.status === 404 && String(txErr?.message || '').startsWith('FS_BEGIN_TX_FAILED')) {
-        await fsPatchDoc(env, saToken, 'portal_support_requests', docId, supportDoc, null, fetcher);
-        await fsPatchDoc(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, notificationId, {
-          notificationId,
-          dataEnv,
-          eventId: docId,
-          type: 'support_intake',
-          kind: 'support_intake',
-          audience: 'internal',
-          internalOnly: true,
-          requestId: docId,
-          channel: 'web',
-          title: `Góp ý & hỗ trợ · ${requestCode}`,
-          message: sanitizeNfcNoNetText(`${senderName || 'CTV'}: ${title || messageText}`, 240),
-          targetEmail: slaPlan.assignedOwnerEmail,
-          targetRole: slaPlan.assignedOwnerEmail ? '' : slaPlan.targetRole,
-          actorEmail: ctvEmail,
-          actorName: senderName,
-          isRead: false,
-          readBy: [],
-          linkUrl,
-          createdAt: nowIso
-        }, null, fetcher).catch(() => null);
+        const prevIdem = idemId ? await fsGetDoc(env, saToken, OPS_COLLECTIONS.IDEMPOTENCY, idemId, fetcher).catch(() => null) : null;
+        const prevSup = await fsGetDoc(env, saToken, 'portal_support_requests', docId, fetcher).catch(() => null);
+        if (prevIdem?.data && isValidShortRequestCode(prevIdem.data.shortCode)) {
+          idempotentReplay = true;
+          allocatedShortCode = String(prevIdem.data.shortCode).trim().toUpperCase();
+          docId = cleanOpsDocId(prevIdem.data.requestId || docId, 128);
+          savedSupportDoc = buildSupportDocPayload(docId, allocatedShortCode, prevSup?.data || null);
+        } else if (prevSup?.data && isValidShortRequestCode(prevSup.data.shortCode || prevSup.data.requestCode)) {
+          idempotentReplay = true;
+          allocatedShortCode = String(prevSup.data.shortCode || prevSup.data.requestCode).trim().toUpperCase();
+          savedSupportDoc = buildSupportDocPayload(docId, allocatedShortCode, prevSup.data);
+        } else {
+          allocatedShortCode = (await allocateShortCodeFallback(env, saToken, dataEnv, shortPrefix, nowIso, fetcher)).shortCode;
+          const supportDoc = buildSupportDocPayload(docId, allocatedShortCode, prevSup?.data || null);
+          savedSupportDoc = supportDoc;
+          await fsPatchDoc(env, saToken, 'portal_support_requests', docId, supportDoc, null, fetcher);
+          if (idemId) {
+            await fsPatchDoc(env, saToken, OPS_COLLECTIONS.IDEMPOTENCY, idemId, {
+              idempotencyKey: providedSupIdem,
+              dataEnv,
+              requestId: docId,
+              shortCode: allocatedShortCode,
+              shortPrefix,
+              action: 'submit_support_intake',
+              createdAt: nowIso
+            }, null, fetcher).catch(() => null);
+          }
+          await fsPatchDoc(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, notificationId, {
+            notificationId,
+            dataEnv,
+            eventId: docId,
+            type: 'support_intake',
+            kind: 'support_intake',
+            audience: 'internal',
+            internalOnly: true,
+            requestId: docId,
+            shortCode: allocatedShortCode,
+            requestCode: allocatedShortCode,
+            channel: 'web',
+            title: `${shortPrefix === 'BS' ? 'Bổ sung bảng giá' : (shortPrefix === 'GIA' ? 'Hỏi giá / Booking' : 'Góp ý & hỗ trợ')} · ${allocatedShortCode}`,
+            message: sanitizeNfcNoNetText(`${senderName || 'CTV'}: ${title || messageText}`, 240),
+            targetEmail: slaPlan.assignedOwnerEmail,
+            targetRole: routedToFounder ? 'founder' : '',
+            actorEmail: ctvEmail,
+            actorName: senderName,
+            isRead: false,
+            readBy: [],
+            linkUrl,
+            createdAt: nowIso
+          }, null, fetcher).catch(() => null);
+        }
       } else {
         return jsonResponse({ ok: false, error: 'FIRESTORE_WRITE_FAILED' }, 502, corsHeaders);
       }
     }
 
-    await recordRateLimitHit(env.TT_SEC_KV, rlKey, { windowSec: 600 });
+    if (!idempotentReplay) {
+      await recordRateLimitHit(env.TT_SEC_KV, rlKey, { windowSec: 600 });
+    }
 
     return jsonResponse({
       ok: true,
       id: docId,
       requestId: docId,
-      requestCode,
-      requestCategory: 'SUPPORT',
-      requestType: supportRequestType,
+      legacyRequestId: savedSupportDoc?.legacyRequestId || docId,
+      shortCode: allocatedShortCode,
+      shortPrefix,
+      requestCode: allocatedShortCode,
+      idempotentReplay,
+      requestCategory: shortPrefix === 'GIA' ? 'BOOKING' : 'SUPPORT',
+      requestType: shortPrefix === 'GIA' ? 'booking_inquiry' : supportRequestType,
       category,
       typeId: slaPlan.typeId,
       dataEnv,
       ownerTeam: slaPlan.ownerTeam,
       ownerLabel: slaPlan.ownerLabel,
+      routedToFounder,
       assignedOwnerEmail: slaPlan.assignedOwnerEmail,
       targetRole: slaPlan.targetRole,
       slaMinutes: slaPlan.slaMinutes,
@@ -965,9 +1175,9 @@ export async function onRequestPost(context) {
       notificationId,
       bellNotified: true,
       linkUrl,
-      request: projectCtvSafeRequestRecord(supportDoc),
-      createdAt: nowIso
-    }, 201, corsHeaders);
+      request: projectCtvSafeRequestRecord(savedSupportDoc || {}),
+      createdAt: savedSupportDoc?.createdAt || nowIso
+    }, idempotentReplay ? 200 : 201, corsHeaders);
   }
 
   // 2. Verify Turnstile unless caller presents a valid Bearer ID token (and block locked accounts immediately)
@@ -1096,10 +1306,16 @@ export async function onRequestPost(context) {
     });
     const isInquiry = intent === 'ROOM_INQUIRY';
     const statusLabel = isInquiry ? 'Chờ kiểm phòng' : 'Mới nhận';
-    const salesKey = routing.targetEmail || routing.targetRole || 'admin';
+    const salesKey = routing.targetEmail || SUPER_ADMIN_EMAIL;
     const notificationId = buildDeterministicNotificationId(orderId, salesKey, 'ctv_booking_request');
     const linkUrl = `/KLV?tab=ctv_requests&requestId=${encodeURIComponent(orderId)}`;
     const ctvId = ctvUid || ctvEmail || phone || '';
+    const shortPrefix = resolveCtvRequestShortPrefix({
+      typeId: body?.typeId,
+      requestType: body?.requestType,
+      requestKind: intent,
+      entryPoint
+    });
 
     const notifTitle = isInquiry
       ? `Hỏi phòng Sales · ${hotelName || 'Dịch vụ'}`
@@ -1126,14 +1342,16 @@ export async function onRequestPost(context) {
       zaloDeliveryStatus = channel === 'zalo'
         ? 'opened_client_handoff'
         : (prevOrder?.zaloDeliveryStatus || '');
-      const resolvedRequestCode = reqCode || prevOrder?.requestCode || orderId;
+      const resolvedRequestCode = reqCode || prevOrder?.shortCode || prevOrder?.requestCode || orderId;
       allocatedRequestCode = resolvedRequestCode;
 
       const orderDoc = {
         ...(prevOrder && typeof prevOrder === 'object' ? prevOrder : {}),
         orderId,
         requestId: orderId,
-        legacyRequestId: orderId,
+        legacyRequestId: prevOrder?.legacyRequestId || orderId,
+        shortCode: resolvedRequestCode,
+        shortPrefix,
         requestCode: resolvedRequestCode,
         clientRequestId: providedClientId || orderId,
         idempotencyKey: orderId,
@@ -1185,6 +1403,9 @@ export async function onRequestPost(context) {
         summary: cleanSummary || prevOrder?.summary || '',
         notes: notes || prevOrder?.notes || '',
         quoteText: cleanQuoteText || prevOrder?.quoteText || '',
+        ownerTeam: routing.ownerTeam,
+        ownerLabel: routing.ownerLabel,
+        routedToFounder: routing.routedToFounder,
         assignedSalesEmail: routing.assignedSalesEmail,
         assignedSalesName: routing.assignedSalesName,
         assignmentStatus: routing.assignmentStatus,
@@ -1202,6 +1423,7 @@ export async function onRequestPost(context) {
       };
 
       const notifExtra = {
+        shortCode: resolvedRequestCode,
         requestCode: resolvedRequestCode,
         requestKind: intent,
         entryPoint,
@@ -1218,19 +1440,25 @@ export async function onRequestPost(context) {
       return { orderDoc, notifExtra };
     };
 
-    const ycCounterName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, ycCounterDocId(dataEnv));
+    const shortCounterName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, shortCodeCounterDocId(dataEnv, shortPrefix));
 
     try {
       await runFirestoreTransaction(env, saToken, async (tx) => {
         const orderName = fsDocName(env, 'portal_orders', orderId);
         const notifName = fsDocName(env, OPS_COLLECTIONS.NOTIFICATIONS, notificationId);
-        const snapMap = await tx.batchGet([orderName, notifName, ycCounterName]);
+        const snapMap = await tx.batchGet([orderName, notifName, shortCounterName]);
         existingOrder = snapMap.get(orderName)?.exists ? snapMap.get(orderName).data : null;
         existingNotif = snapMap.get(notifName)?.exists ? snapMap.get(notifName).data : null;
 
-        const reqCode = isYcRequestCode(existingOrder?.requestCode)
-          ? String(existingOrder.requestCode).trim().toUpperCase()
-          : allocateYcRequestCodeFromCounterSnap(tx, dataEnv, snapMap.get(ycCounterName), nowIso);
+        const reqCode = isValidShortRequestCode(existingOrder?.shortCode || existingOrder?.requestCode)
+          ? String(existingOrder.shortCode || existingOrder.requestCode).trim().toUpperCase()
+          : allocateShortCodeFromCounterSnap(
+              tx,
+              dataEnv,
+              shortPrefix,
+              snapMap.get(shortCounterName),
+              nowIso
+            ).shortCode;
 
         const { orderDoc, notifExtra } = buildOrderAndNotifPayload(existingOrder, existingNotif, reqCode);
         tx.set('portal_orders', orderId, orderDoc);
@@ -1242,7 +1470,7 @@ export async function onRequestPost(context) {
           recipientKey: salesKey,
           eventType: 'ctv_booking_request',
           targetEmail: routing.targetEmail,
-          targetRole: routing.targetRole,
+          targetRole: routing.routedToFounder ? 'founder' : '',
           audience: 'internal',
           internalOnly: true,
           orderCode: orderDoc.orderCode || '',
@@ -1270,9 +1498,9 @@ export async function onRequestPost(context) {
         const prevNotifDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.NOTIFICATIONS, notificationId, fetcher).catch(() => null);
         existingOrder = prevOrderDoc?.data || null;
         existingNotif = prevNotifDoc?.data || null;
-        const reqCode = isYcRequestCode(existingOrder?.requestCode)
-          ? String(existingOrder.requestCode).trim().toUpperCase()
-          : await allocateYcRequestCodeFallback(env, saToken, dataEnv, nowIso, fetcher);
+        const reqCode = isValidShortRequestCode(existingOrder?.shortCode || existingOrder?.requestCode)
+          ? String(existingOrder.shortCode || existingOrder.requestCode).trim().toUpperCase()
+          : (await allocateShortCodeFallback(env, saToken, dataEnv, shortPrefix, nowIso, fetcher)).shortCode;
         const { orderDoc, notifExtra } = buildOrderAndNotifPayload(existingOrder, existingNotif, reqCode);
         try {
           await fsPatchDoc(env, saToken, 'portal_orders', orderId, orderDoc, null, fetcher);
@@ -1293,7 +1521,7 @@ export async function onRequestPost(context) {
           title: sanitizeNfcNoNetText(notifTitle, 120),
           message: sanitizeNfcNoNetText(buildNotifMessage(channelsUsed), 280),
           targetEmail: routing.targetEmail,
-          targetRole: routing.targetRole,
+          targetRole: routing.routedToFounder ? 'founder' : '',
           branchCode: routing.branchCode,
           actorEmail: ctvEmail,
           actorName: ctvName || contactName,
@@ -1359,11 +1587,15 @@ export async function onRequestPost(context) {
       emailDelivery = { sent: false, reason: 'CHANNEL_WEB_BELL_ONLY', target: '' };
     }
 
+    const finalShortCode = allocatedRequestCode || existingOrder?.shortCode || existingOrder?.requestCode || orderId;
     return jsonResponse({
       ok: true,
       id: orderId,
       requestId: orderId,
-      requestCode: allocatedRequestCode || existingOrder?.requestCode || orderId,
+      legacyRequestId: existingOrder?.legacyRequestId || orderId,
+      shortCode: finalShortCode,
+      shortPrefix,
+      requestCode: finalShortCode,
       idempotencyKey: orderId,
       idempotentReplay,
       requestKind: intent,
@@ -1381,6 +1613,8 @@ export async function onRequestPost(context) {
       manualEditDiverged,
       orderCode: existingOrder?.orderCode || '',
       linkedOpsOrderCode: existingOrder?.linkedOpsOrderCode || '',
+      ownerTeam: routing.ownerTeam,
+      routedToFounder: routing.routedToFounder,
       assignedSalesEmail: routing.assignedSalesEmail,
       assignedSalesName: routing.assignedSalesName,
       assignmentStatus: routing.assignmentStatus,
@@ -1398,7 +1632,7 @@ export async function onRequestPost(context) {
   }
 
   // 3. Legacy support/room_check ticket path (portal_support_requests) — preserved 100% backward compatible
-  // v6.9.4 (T23-M06): ALWAYS stamps dataEnv, isPilotTest & internalNotes: [] and returns CTV-safe projected record.
+  // v6.11.34 (M04.1 + M04.3 [4.4]): allocates atomic shortCode GIA/HT/BS & routes to supporter or Founder.
   const kind = ['room_check', 'support', 'ctv_enroll'].includes(body?.kind) ? body.kind : 'room_check';
   if (!contactName || phone.length < 8) {
     return jsonResponse({ ok: false, error: 'INVALID_CONTACT', message: 'Vui lòng nhập tên và số điện thoại hợp lệ.' }, 400, corsHeaders);
@@ -1410,22 +1644,43 @@ export async function onRequestPost(context) {
   const saToken = await getGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
   const legacySysCfg = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
   const activeDataEnv = legacySysCfg?.activeDataEnv === 'live' ? 'live' : 'pilot';
-  const docId = `tk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const docId = cleanOpsDocId(body?.idempotencyKey || body?.clientRequestId || '', 80)
+    || `tk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const nowIso = new Date().toISOString();
   const { requestType: legacyReqType, priority: legacyPriority } = kind === 'support'
     ? resolveSupportRequestTypeFromBody(body, body?.typeId || '')
     : { requestType: kind === 'ctv_enroll' ? 'feedback_support' : 'booking_inquiry', priority: 'normal' };
+  const legacyShortPrefix = resolveCtvRequestShortPrefix({
+    typeId: body?.typeId,
+    requestType: legacyReqType,
+    topic: body?.topic,
+    sourceCollection: 'portal_support_requests'
+  });
+  const legacyAlloc = await allocateShortCodeFallback(env, saToken, activeDataEnv, legacyShortPrefix, nowIso, fetcher);
+  const legacyRouting = resolveCtvRequestAssignee(
+    body?.assignedSalesEmail || body?.supporterEmail || '',
+    { founderEmail: SUPER_ADMIN_EMAIL }
+  );
 
   const record = {
     id: docId,
+    orderId: docId,
     requestId: docId,
-    requestCode: docId,
+    legacyRequestId: docId,
+    shortCode: legacyAlloc.shortCode,
+    shortPrefix: legacyAlloc.shortPrefix,
+    requestCode: legacyAlloc.shortCode,
     kind,
     requestType: legacyReqType,
     priority: legacyPriority,
     status: 'NEW',
     dataEnv: activeDataEnv,
     isPilotTest: activeDataEnv === 'pilot',
+    ownerTeam: legacyRouting.ownerTeam,
+    ownerLabel: legacyRouting.ownerLabel,
+    routedToFounder: legacyRouting.routedToFounder,
+    assignedOwnerEmail: legacyRouting.assignedOwnerEmail,
+    assignedSalesEmail: legacyRouting.ownerTeam === 'sales' ? legacyRouting.assignedOwnerEmail : '',
     name: contactName,
     ctvName: contactName,
     phone,
@@ -1468,6 +1723,13 @@ export async function onRequestPost(context) {
   return jsonResponse({
     ok: true,
     id: docId,
+    requestId: docId,
+    legacyRequestId: docId,
+    shortCode: legacyAlloc.shortCode,
+    shortPrefix: legacyAlloc.shortPrefix,
+    requestCode: legacyAlloc.shortCode,
+    ownerTeam: legacyRouting.ownerTeam,
+    routedToFounder: legacyRouting.routedToFounder,
     dataEnv: activeDataEnv,
     request: projectCtvSafeRequestRecord(record),
     createdAt: nowIso

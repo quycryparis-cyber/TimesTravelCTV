@@ -1497,6 +1497,9 @@ function createSvgIcon(doc, kind) {
     addPath('M13.8 4.2l2 2L7.2 14.8 4.5 15.5l.7-2.7 8.6-8.6z');
   } else if (kind === 'comment') {
     addPath('M4 5.5A1.5 1.5 0 0 1 5.5 4h9A1.5 1.5 0 0 1 16 5.5v6A1.5 1.5 0 0 1 14.5 13H8.5L5 16v-3H5.5A1.5 1.5 0 0 1 4 11.5v-6z');
+  } else if (kind === 'accounting-note') {
+    addPath('M5 3.5h10a1.5 1.5 0 0 1 1.5 1.5v10L12.5 17H5a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 5 3.5z');
+    addPath('M7 8h6M7 11.5h4');
   } else if (kind === 'more') {
     for (const cy of ['4.5', '10', '15.5']) {
       const dot = doc.createElementNS(ns, 'circle');
@@ -1879,6 +1882,28 @@ function filterOrdersLocally(orders, state, roleFlags = {}) {
   });
 }
 
+function isCheckboxRbacSourceList(rbacSource) {
+  const s = String(rbacSource || '').trim().toLowerCase();
+  return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx' || s === 'phan_quyen_78col_a_bz';
+}
+
+function isOwnOrderForListActor(actor = {}, order = {}) {
+  if (!actor || typeof actor !== 'object' || !order || typeof order !== 'object') return false;
+  const actorUid = String(actor.uid || '').trim();
+  const orderUid = String(order.salesUid || order.createdByUid || '').trim();
+  if (actorUid && orderUid && actorUid === orderUid) return true;
+  const actorEmail = String(actor.email || '').trim().toLowerCase();
+  const orderSalesEmail = String(order.salesEmail || '').trim().toLowerCase();
+  const orderCreatedBy = String(order.createdBy || order.createdByEmail || '').trim().toLowerCase();
+  if (actorEmail && ((orderSalesEmail && actorEmail === orderSalesEmail) || (orderCreatedBy && actorEmail === orderCreatedBy))) {
+    return true;
+  }
+  const actorStaffId = String(actor.staffId || '').trim().toUpperCase();
+  const orderStaffId = String(order.salesStaffId || '').trim().toUpperCase();
+  if (actorStaffId && orderStaffId && actorStaffId === orderStaffId) return true;
+  return false;
+}
+
 function resolveOrderListAccountingSubrole(actor = {}) {
   if (!actor || typeof actor !== 'object') return '';
   const explicit = String(actor.accountingSubrole || '').trim().toLowerCase();
@@ -1907,9 +1932,14 @@ function resolveOrderListAccountingSubrole(actor = {}) {
     actor.isPaymentAccountant === true
     || role === 'accountant_payment'
     || role === 'ops_payment_only'
-    || staffId === 'NV007'
     || perms.ops_payment_only === true
     || perms.col_BL === true
+    || (
+      (actor.canManagePaymentUnc === true || perms.canManagePaymentUnc === true)
+      && actor.canCreatePaymentVoucher !== true
+      && actor.canCreateReceiptVoucher !== true
+      && actor.canReconcileBank !== true
+    )
   ) {
     return 'accountant_payment';
   }
@@ -2018,10 +2048,28 @@ function resolveRoleContext(actor = {}) {
   const roleKind = isSalesOnly
     ? 'sales'
     : ((isGeneralAccountant || isTaxAccountant || isPaymentAccountant || isFounderPreset) ? 'accountant' : 'manager');
-  // T29-M04: Sales & CEO NV002 (M04-03) NEVER see Đã chi / Còn chi / Phiếu chi
+  // Thẻ 31 M01 [1.3]: Sales, Quản lý Sales (isManager) & CEO NEVER see Đã chi / Còn chi; ONLY Founder / KTTH (AO/BT) / KTTT (BL)
   const canSeeActualPaid = (isSalesOnly || isCeo || isTaxAccountant || actor.canSeeActualPaid === false)
     ? false
-    : Boolean(actor.canSeeActualPaid === true || isPaymentAccountant || isGeneralAccountant || isFounderPreset || isSuperAdmin || isAccountant || isManager);
+    : Boolean(
+      actor.canSeeActualPaid === true
+      || isPaymentAccountant
+      || isGeneralAccountant
+      || isFounderPreset
+      || isSuperAdmin
+      || actor.canCreatePaymentVoucher === true
+      || actor.canManagePaymentUnc === true
+      || actor.canApproveDisbursement === true
+    );
+  const canPaymentAccEditOwnOrder = Boolean(
+    isPaymentAccountant
+    && (
+      actor.canCreateEditOrder === true
+      || actor.permissions?.canCreateEditOrder === true
+      || actor.canViewNetCost === true
+      || actor.permissions?.canViewNetCost === true
+    )
+  );
   const showTotalPayableCol = !isTaxAccountant;
   const showProfitCol = !isTaxAccountant && !isPaymentAccountant;
   const showRealizedProfitCol = false;
@@ -2093,6 +2141,7 @@ function resolveRoleContext(actor = {}) {
     enforceAssignedBranchScope,
     hasFinanceRights,
     canSeeActualPaid,
+    canPaymentAccEditOwnOrder,
     showTotalPayableCol,
     showProfitCol,
     showRealizedProfitCol,
@@ -2658,7 +2707,7 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
   });
   headActions.appendChild(refreshBtn);
 
-  const canCreateOrder75 = (actor.rbacSource === 'phan_quyen_75col_a_bw' && !actor.pilotPersonaActive)
+  const canCreateOrder75 = (isCheckboxRbacSourceList(actor.rbacSource) && !actor.pilotPersonaActive)
     ? actor.canCreateEditOrder === true
     : true;
   if (!roleFlags.isPersonaReadOnly && canCreateOrder75 && (typeof ctx.onOpenDetailedOrder === 'function' || typeof ctx.navigate === 'function')) {
@@ -5119,8 +5168,14 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     menu.setAttribute('role', 'menu');
     menu.setAttribute('data-menu-order', order.orderCode);
 
-    // T29-M06 (img_15): KTTT (NV007) menu on BOTH Desktop & Mobile has STRICTLY 3 items — NO "Gửi UNC đã chuyển"!
-    if (roleFlags.isPaymentAccountant) {
+    // T29-M06 (img_15) + Thẻ 31 M07: KTTT payment-only 3-item menu on OTHER Sales' orders;
+    // on KTTT's OWN order (G+AL=TRUE), allow full own-order actions (QR, VAT, schedule, documents)
+    const isKtttOwnEditableOrder = Boolean(
+      roleFlags.isPaymentAccountant
+      && roleFlags.canPaymentAccEditOwnOrder
+      && isOwnOrderForListActor(actor, order)
+    );
+    if (roleFlags.isPaymentAccountant && !isKtttOwnEditableOrder) {
       menu.setAttribute('data-kttt-menu', 'true');
       const mHead = el(doc, 'div', 'tt-ol-kttt-menu-head');
       mHead.append(
@@ -5160,9 +5215,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
 
     const cancelDisplay = resolveOrderCancelDisplayState(order);
 
-    // T30-M01: Unified "Tạo QR" entry point inside '...' popover for permitted non-KTTT roles
-    // (Preserves KTTT NV007 strict 3-item menu above and adds 0 columns to Desktop Compact table)
-    if (!roleFlags.isPaymentAccountant && !roleFlags.isPersonaReadOnly && order.status !== 'cancelled' && order.status !== 'deleted' && !order.isDeleted) {
+    // T30-M01: Unified "Tạo QR" entry point inside '...' popover for permitted roles (including KTTT on own order)
+    if ((!roleFlags.isPaymentAccountant || isKtttOwnEditableOrder) && !roleFlags.isPersonaReadOnly && order.status !== 'cancelled' && order.status !== 'deleted' && !order.isDeleted) {
+      if (isKtttOwnEditableOrder) {
+        menu.setAttribute('data-own-order-actions', 'true');
+      }
       const qrEligibility = canOpenOrderPaymentQrUi(order, { allowOverRemaining: false });
       const qrMenuBtn = el(doc, 'button', 'tt-ol-action-item', 'Tạo QR');
       qrMenuBtn.type = 'button';
@@ -5308,6 +5365,29 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     badge.style.color = '#B45309';
     badge.style.border = '1px solid #F59E0B';
     badge.style.fontWeight = '700';
+    return badge;
+  }
+
+  function buildAccountingNoteIcon(order) {
+    const hasNote = order?.hasAccountingNote === true || String(order?.accountingNote || '').trim() !== '';
+    if (!hasNote) return null;
+    const tip = 'Có ghi chú cho kế toán';
+    const badge = el(doc, 'span', 'tt-ol-accounting-note-icon');
+    badge.setAttribute('data-has-accounting-note', 'true');
+    badge.setAttribute('role', 'img');
+    badge.setAttribute('aria-label', tip);
+    badge.setAttribute('title', tip);
+    badge.style.display = 'inline-flex';
+    badge.style.alignItems = 'center';
+    badge.style.justifyContent = 'center';
+    badge.style.width = '24px';
+    badge.style.height = '24px';
+    badge.style.borderRadius = '7px';
+    badge.style.background = '#ECFDF5';
+    badge.style.color = '#065F46';
+    badge.style.border = '1px solid #A7F3D0';
+    badge.style.verticalAlign = 'middle';
+    badge.appendChild(createSvgIcon(doc, 'accounting-note'));
     return badge;
   }
 
@@ -5560,6 +5640,10 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     if (lockInd) {
       topLeft.appendChild(lockInd);
     }
+    const accNoteInd = buildAccountingNoteIcon(order);
+    if (accNoteInd) {
+      topLeft.appendChild(accNoteInd);
+    }
     top.appendChild(topLeft);
     top.appendChild(buildMoreButton(order));
     card.appendChild(top);
@@ -5630,6 +5714,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
     const colLeft = el(doc, 'div', 'tt-ol-mfin-col');
     const colRight = el(doc, 'div', 'tt-ol-mfin-col');
 
+    const isOwnOrderPaymentAcc = Boolean(
+      roleFlags.isPaymentAccountant
+      && roleFlags.canPaymentAccEditOwnOrder
+      && isOwnOrderForListActor(actor, order)
+    );
     if (roleFlags.isPaymentAccountant) {
       const remPay = resolveOrderRemainingPayable(order);
       const dueInfo = resolvePaymentDueDisplay(order);
@@ -5643,6 +5732,11 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
       colRight.appendChild(buildMobileFinRow('Phải thu', recDisplayText, isPendingPrice ? 'is-muted' : ''));
       colRight.appendChild(buildMobileFinRow('Phải trả NCC', formatVnd(order.totalPayable)));
       colRight.appendChild(buildMobileFinRow('Hạn thanh toán', `${dueInfo.dateText} · ${dueInfo.label}`));
+      if (isOwnOrderPaymentAcc) {
+        const ownProfRow = buildMobileFinRow('LN đơn của tôi', profitText, (profitInfo.isMissing || profitInfo.isPendingPrice) ? 'is-muted' : 'is-emphasis-brand');
+        ownProfRow.setAttribute('data-own-order-profit', 'true');
+        colRight.appendChild(ownProfRow);
+      }
     } else if (roleFlags.roleKind === 'accountant') {
       colLeft.appendChild(buildMobileFinRow('Đã thu', formatVnd(order.actualReceived)));
       if (roleFlags.canSeeActualPaid) {
@@ -5832,6 +5926,8 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
           }
           const lockInd = buildLockIconIndicator(order);
           if (lockInd) codeRow.appendChild(lockInd);
+          const accNoteIndDesk = buildAccountingNoteIcon(order);
+          if (accNoteIndDesk) codeRow.appendChild(accNoteIndDesk);
           box.appendChild(codeRow);
 
           const bookedVi = formatViDateFull(order.bookedDate);
@@ -5919,22 +6015,29 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
           tdPay.setAttribute('data-col-key', 'payable_stack');
           const stack = el(doc, 'div', 'tt-ol-fin-stack');
           const remPay = resolveOrderRemainingPayable(order);
-          const showMissingNet = isMissingNet && !roleFlags.isPaymentAccountant;
+          const isKtttOwnOrderRow = Boolean(
+            roleFlags.isPaymentAccountant
+            && roleFlags.canPaymentAccEditOwnOrder
+            && isOwnOrderForListActor(actor, order)
+          );
+          const showMissingNet = isMissingNet && (!roleFlags.isPaymentAccountant || isKtttOwnOrderRow);
           stack.appendChild(buildFinStackLine(
             'Phải chi',
             showMissingNet ? 'Chờ NET' : formatNumberDot(order.totalPayable),
             { muted: showMissingNet, dataKey: 'total_payable' }
           ));
-          stack.appendChild(buildFinStackLine(
-            'Đã chi',
-            formatNumberDot(order.actualPaid || 0),
-            { dataKey: 'actual_paid' }
-          ));
-          stack.appendChild(buildFinStackLine(
-            'Còn chi',
-            showMissingNet ? '\u2014' : formatNumberDot(remPay),
-            { strong: !showMissingNet, muted: showMissingNet, dataKey: 'remaining_payable' }
-          ));
+          if (roleFlags.canSeeActualPaid) {
+            stack.appendChild(buildFinStackLine(
+              'Đã chi',
+              formatNumberDot(order.actualPaid || 0),
+              { dataKey: 'actual_paid' }
+            ));
+            stack.appendChild(buildFinStackLine(
+              'Còn chi',
+              showMissingNet ? '\u2014' : formatNumberDot(remPay),
+              { strong: !showMissingNet, muted: showMissingNet, dataKey: 'remaining_payable' }
+            ));
+          }
           tdPay.appendChild(stack);
           tr.appendChild(tdPay);
         } else if (colDef.key === 'total_payable') {
@@ -5987,7 +6090,20 @@ export async function renderOpsOrderListView(hostEl, ctx = {}, params = {}) {
           if (editReqBadge) topLine.appendChild(editReqBadge);
 
           if (roleFlags.isPaymentAccountant) {
-            // M04-04 (NV007): compact status + optional "Chờ duyệt cấn trừ" badge (ZERO profit/commission!)
+            const isOwnOrderStatusRow = Boolean(
+              roleFlags.canPaymentAccEditOwnOrder
+              && isOwnOrderForListActor(actor, order)
+            );
+            // M04-04 / M07: On OTHER Sales' orders hide profit/commission; on KTTT's OWN order show own profit/NET badge
+            if (isOwnOrderStatusRow) {
+              const ownProfitLabel = profitInfo.isMissing
+                ? 'LN: Chờ NET'
+                : `LN: ${formatNumberDot(profitInfo.value)}đ`;
+              const ownProfitPill = el(doc, 'span', 'tt-ol-badge-own-profit', ownProfitLabel);
+              ownProfitPill.setAttribute('data-own-order-profit', 'true');
+              ownProfitPill.style.cssText = 'display:inline-flex;align-items:center;padding:2px 7px;border-radius:6px;font-size:11.5px;font-weight:700;background:#ECFDF5;color:#065F46;border:1px solid #A7F3D0;';
+              topLine.appendChild(ownProfitPill);
+            }
             if (order.hasPendingCreditOffset === true || Number(order.pendingCreditOffsetCount || 0) > 0) {
               const offBadge = el(doc, 'span', 'tt-ol-badge-credit-offset-pending', 'Chờ duyệt cấn trừ');
               offBadge.setAttribute('data-pending-credit-offset-badge', 'true');

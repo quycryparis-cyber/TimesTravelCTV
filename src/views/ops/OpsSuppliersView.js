@@ -228,7 +228,7 @@ const SUPPLIER_VOUCHER_HOLD_WARN_MS_UI = 4 * 60 * 60 * 1000;
 
 function isCheckboxRbacSourceUi(src) {
   const s = String(src || '').trim().toLowerCase();
-  return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx';
+  return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx' || s === 'phan_quyen_78col_a_bz';
 }
 
 export function canAccessSupplierFundFinance(actor = {}) {

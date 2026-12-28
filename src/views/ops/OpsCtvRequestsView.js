@@ -1,17 +1,25 @@
 /**
- * Times Travel CTV v6.9.4 — OpsCtvRequestsView (src/views/ops/OpsCtvRequestsView.js)
- * Lazy-loaded CTV Requests module (T23-M06 + [6.1]) faithfully implementing approved mockups img_13..img_20:
- *  - 3 KPI summary cards: Can xu ly, Chua tiep nhan, Qua 30 phut
- *  - 4 non-overlapping type tabs: Tat ca, Hoi gia / Booking, Thong tin gap, Gop y & ho tro
- *  - Merged zero-duplicate filter bar: unified search + 1 status dropdown + 1 role-gated assignee dropdown
- *  - Inline quick actions right on each row:
- *      * Unclaimed (all 3 types): "Nhan & phan hoi" (atomic claim; 409 ALREADY_CLAIMED_BY_SALES shows Sales name toast & refreshes)
- *      * Claimed booking_inquiry: "Con phong" | "Het phong" | "Co thay doi" | "Phan hoi" -> opens inline composer in row
- *      * Claimed urgent_support / feedback_support: "Phan hoi ngay" -> opens inline composer in row
- *      * Always "Mo chi tiet >" opening 2-col Desktop / vertical Mobile Detail view
- *  - Yellow "Ghi chu noi bo · CTV khong thay" box + "Them ghi chu +" (never sent to CTV)
- *  - Urgent support & feedback/support NEVER render "Tao booking" and explicitly state "Khong sinh booking."
- *  - 0 Unicode Emoji, 0 External CDN.
+ * Times Travel CTV v6.11.34 (Thẻ 31 — M04.2 + M04.3) — OpsCtvRequestsView (src/views/ops/OpsCtvRequestsView.js)
+ * Faithfully implements the 6 approved Mobile & Desktop mockups (IMG_06..IMG_11):
+ *   - Screen 1 (IMG_06 Mobile, IMG_07 Desktop):
+ *       Header "← Yêu cầu CTV" + real count badge + Founder-only "Sửa kịch bản" button at page header (Position 1/2),
+ *       4 status tabs ("Cần xử lý", "Đang xử lý", "Đã xong", "Tất cả") — NO separate "Thông tin gấp" tab (merged into HT),
+ *       Search "Tìm mã, CTV, khách sạn" + "Bộ lọc" (GIA/HT/BS group + role-scoped assignee),
+ *       Red overdue-30m alert banner ("X yêu cầu quá 30 phút" + "Lọc") calculated strictly from real CTV send time createdAt,
+ *       Short codes GIA0001 / HT0001 / BS0001 (hiding long ORD_ / TT- IDs), "CTV gửi lúc",
+ *       "Chi tiết" (expand read-only content below row without claiming) & dark-green "Nhận & phản hồi" (atomic claim -> "Bạn phụ trách", "Đang xử lý", expands Screen 2 inline with no navigation).
+ *   - Screen 2 (IMG_08 Mobile, IMG_09 Desktop):
+ *       GIA group: 3 quick-reply buttons ("Còn phòng", "Hết phòng", "Có thay đổi") backed by Founder templates (opsClient.getCtvReplyTemplates) + variable substitution ({Khách sạn}, {Hạng phòng}, {Số khách}, {Ngày ở}) eliminating "hạng hạng phòng" and blocking send if unresolved {...} remains;
+ *       HT & BS groups: free-form reply composer (NO 3 room buttons, NO Tạo booking);
+ *       "Trả lời" button strictly PRESERVES existing text in "Nội dung gửi CTV" for editing;
+ *       "Gửi" sends reply, saves history, and KEEPS status "Đang xử lý" (with explicit "Đánh dấu Đã xong" button);
+ *       "Đóng" / "×" collapses inline panel without deleting/cancelling;
+ *       M04.2 "Tạo booking" lazy-imports "./OpsOrderDetailInlineEditor.js" and mounts M01 booking editor inline right below the request card (zero navigation, allocates TIMESBK ONLY on formal Save via opsClient.saveBookingFromCtvRequest, reopens existing linkedOrderCode without duplicate).
+ *   - Screen 3 (IMG_10 Mobile, IMG_11 Desktop):
+ *       Founder-ONLY (0-DOM for Sales) "Sửa kịch bản" accessible at BOTH page header AND inline inside Screen 2,
+ *       3 template buttons ("Còn phòng", "Hết phòng", "Có thay đổi"), 4 cursor-insert variable chips ("Khách sạn", "Hạng phòng", "Số khách", "Ngày ở"),
+ *       textarea "Nội dung mẫu", "Hủy" and "Lưu kịch bản" calling opsClient.saveCtvReplyTemplates.
+ *   - 0 Unicode Emoji, 0 External CDN.
  */
 
 import {
@@ -29,8 +37,27 @@ export const CTV_WEB_ONLY_VOUCHER_HELP_TEXT = SALES_OFFER_HELP_TEXT_MUC_E;
 
 export const CTV_REQUEST_TYPE_LABELS = Object.freeze({
   booking_inquiry: 'Hỏi giá / Booking',
-  urgent_support: 'Thông tin gấp',
+  urgent_support: 'Góp ý & hỗ trợ',
   feedback_support: 'Góp ý & hỗ trợ'
+});
+
+export const CTV_SHORT_PREFIX_LABELS = Object.freeze({
+  GIA: 'Hỏi giá / Booking',
+  HT: 'Góp ý & hỗ trợ',
+  BS: 'Bổ sung bảng giá'
+});
+
+export const CTV_TEMPLATE_VARIABLES = Object.freeze([
+  'Khách sạn',
+  'Hạng phòng',
+  'Số khách',
+  'Ngày ở'
+]);
+
+export const DEFAULT_FOUNDER_REPLY_TEMPLATES = Object.freeze({
+  available: '{Khách sạn} còn phòng {Hạng phòng} cho {Số khách} từ {Ngày ở}. Anh/chị muốn giữ phòng thì phản hồi giúp em nhé.',
+  sold_out: '{Khách sạn} hiện hết phòng {Hạng phòng} cho {Số khách} từ {Ngày ở}. Em xin phép đề xuất hạng phòng hoặc khách sạn tương đương để anh/chị tham khảo nhé.',
+  changed: '{Khách sạn} ({Hạng phòng} · {Số khách} · {Ngày ở}) có thay đổi về giá hoặc tình trạng phòng. Anh/chị xem lại giúp em trước khi chốt nhé.'
 });
 
 export const CTV_QUICK_REPLY_TEMPLATES = Object.freeze({
@@ -39,100 +66,38 @@ export const CTV_QUICK_REPLY_TEMPLATES = Object.freeze({
       key: 'available',
       outcome: 'available',
       label: 'Còn phòng',
-      buildText: (req) => {
-        const room = req?.roomsSummary || req?.roomName || 'hạng phòng yêu cầu';
-        const dates = formatCompactDateRange(req?.checkIn, req?.checkOut);
-        return `Dạ, hạng ${room}${dates ? ` ngày ${dates}` : ''} hiện còn phòng. Giá theo báo giá đã gửi, phòng chưa được giữ. Anh/chị xác nhận giúp em để em tiến hành đặt dịch vụ ạ.`;
-      }
+      buildText: (req, customTemplates) => sanitizeAndFillCtvReplyTemplate(
+        customTemplates?.available || DEFAULT_FOUNDER_REPLY_TEMPLATES.available,
+        req
+      ).text
     }),
     Object.freeze({
       key: 'sold_out',
       outcome: 'sold_out',
       label: 'Hết phòng',
-      buildText: (req) => {
-        const room = req?.roomsSummary || req?.roomName || 'hạng phòng yêu cầu';
-        const dates = formatCompactDateRange(req?.checkIn, req?.checkOut);
-        return `Dạ, hạng ${room}${dates ? ` ngày ${dates}` : ''} hiện đã hết quỹ phòng. Em xin phép đề xuất hạng phòng hoặc khách sạn tương đương để anh/chị tham khảo ạ.`;
-      }
+      buildText: (req, customTemplates) => sanitizeAndFillCtvReplyTemplate(
+        customTemplates?.sold_out || DEFAULT_FOUNDER_REPLY_TEMPLATES.sold_out,
+        req
+      ).text
     }),
     Object.freeze({
       key: 'changed',
       outcome: 'changed',
       label: 'Có thay đổi',
-      buildText: (req) => {
-        const room = req?.roomsSummary || req?.roomName || 'hạng phòng yêu cầu';
-        const dates = formatCompactDateRange(req?.checkIn, req?.checkOut);
-        return `Dạ, hạng ${room}${dates ? ` ngày ${dates}` : ''} hiện có điều chỉnh nhỏ về giá/điều kiện nhận phòng. Em gửi thông tin cập nhật mới nhất để anh/chị xác nhận trước khi chốt nhé ạ.`;
-      }
-    }),
-    Object.freeze({
-      key: 'waiting_confirm',
-      outcome: 'custom',
-      label: 'Chờ khách chốt',
-      buildText: () => 'Dạ, em đã kiểm tra và gửi thông tin chi tiết. Anh/chị trao đổi với khách rồi nhắn em chốt dịch vụ sớm để giữ quỹ phòng tốt nhất ạ.'
-    }),
-    Object.freeze({
-      key: 'custom',
-      outcome: 'custom',
-      label: 'Tùy chỉnh',
-      buildText: () => ''
+      buildText: (req, customTemplates) => sanitizeAndFillCtvReplyTemplate(
+        customTemplates?.changed || DEFAULT_FOUNDER_REPLY_TEMPLATES.changed,
+        req
+      ).text
     })
   ]),
-  urgent_support: Object.freeze([
-    Object.freeze({
-      key: 'urgent_received',
-      outcome: 'custom',
-      label: 'Đã tiếp nhận · Đang hỗ trợ',
-      buildText: () => 'Dạ, Times đã tiếp nhận thông tin gấp. Em đang kiểm tra với bộ phận phụ trách và sẽ phản hồi ngay khi có thông tin chính xác ạ.'
-    }),
-    Object.freeze({
-      key: 'urgent_need_info',
-      outcome: 'custom',
-      label: 'Cần thêm thông tin',
-      buildText: () => 'Dạ, để hỗ trợ gấp nhanh nhất, anh/chị vui lòng gửi giúp em mã đơn hoặc tên khách đại diện và khung giờ dự kiến đến khách sạn ạ.'
-    }),
-    Object.freeze({
-      key: 'urgent_resolved',
-      outcome: 'custom',
-      label: 'Đã xử lý',
-      buildText: () => 'Dạ, Times đã phối hợp với khách sạn/bộ phận liên quan và hoàn tất hỗ trợ yêu cầu gấp này cho khách rồi ạ.'
-    })
-  ]),
-  feedback_support: Object.freeze([
-    Object.freeze({
-      key: 'feedback_received',
-      outcome: 'custom',
-      label: 'Đã tiếp nhận · Chờ cập nhật',
-      buildText: () => 'Dạ, Times cảm ơn anh/chị đã gửi yêu cầu. Bộ phận phụ trách đang kiểm tra và sẽ thông báo khi có thông tin mới ạ.'
-    }),
-    Object.freeze({
-      key: 'feedback_thanks',
-      outcome: 'custom',
-      label: 'Cảm ơn góp ý',
-      buildText: () => 'Dạ, Times chân thành cảm ơn góp ý của anh/chị. Đội ngũ đã ghi nhận để cải thiện tốt hơn ạ.'
-    }),
-    Object.freeze({
-      key: 'feedback_checking',
-      outcome: 'custom',
-      label: 'Đang kiểm tra',
-      buildText: () => 'Dạ, Phòng Sản phẩm đang kiểm tra nguồn giá và điều kiện áp dụng, sẽ cập nhật sớm nhất cho anh/chị ạ.'
-    }),
-    Object.freeze({
-      key: 'feedback_updated',
-      outcome: 'custom',
-      label: 'Đã cập nhật',
-      buildText: () => 'Dạ, Times đã hoàn tất cập nhật thông tin lên hệ thống. Anh/chị tải lại trang để xem dữ liệu mới nhất nhé ạ.'
-    }),
-    Object.freeze({
-      key: 'feedback_need_more',
-      outcome: 'custom',
-      label: 'Cần bổ sung',
-      buildText: () => 'Dạ, anh/chị vui lòng bổ sung thêm tên sản phẩm hoặc khoảng thời gian dự kiến để Times hỗ trợ chính xác hơn ạ.'
-    })
-  ])
+  urgent_support: Object.freeze([]),
+  feedback_support: Object.freeze([])
 });
 
-const STYLE_ID = 'tt-ctv-req-v694-style';
+const STYLE_ID = 'tt-ctv-req-t31-style';
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SHORT_CODE_RE = /^(GIA|HT|BS)\d{4,}$/;
+const FOUNDER_EMAIL = 'book.timestravel@gmail.com';
 
 function normalizeFold(raw) {
   return String(raw || '')
@@ -148,6 +113,71 @@ function el(doc, tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined && text !== null) node.textContent = String(text);
   return node;
+}
+
+function svgIcon(doc, kind, size = 15) {
+  const svg = doc.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const addPath = (d) => {
+    const p = doc.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  };
+  const addCircle = (cx, cy, r) => {
+    const c = doc.createElementNS(SVG_NS, 'circle');
+    c.setAttribute('cx', String(cx));
+    c.setAttribute('cy', String(cy));
+    c.setAttribute('r', String(r));
+    svg.appendChild(c);
+  };
+
+  if (kind === 'back') {
+    addPath('M19 12H5');
+    addPath('M12 19l-7-7 7-7');
+  } else if (kind === 'clock') {
+    addCircle(12, 12, 9);
+    addPath('M12 7v5l3 2');
+  } else if (kind === 'filter') {
+    addPath('M22 3H2l8 9.46V19l4 2v-8.54L22 3z');
+  } else if (kind === 'user') {
+    addPath('M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2');
+    addCircle(12, 7, 4);
+  } else if (kind === 'chevronDown') {
+    addPath('M6 9l6 6 6-6');
+  } else if (kind === 'chevronUp') {
+    addPath('M18 15l-6-6-6 6');
+  } else if (kind === 'check') {
+    addPath('M20 6L9 17l-5-5');
+  } else if (kind === 'edit') {
+    addPath('M12 20h9');
+    addPath('M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z');
+  } else if (kind === 'close') {
+    addPath('M18 6L6 18');
+    addPath('M6 6l12 12');
+  } else if (kind === 'search') {
+    addCircle(11, 11, 8);
+    addPath('M21 21l-4.35-4.35');
+  } else if (kind === 'sliders') {
+    addPath('M4 21v-7');
+    addPath('M4 10V3');
+    addPath('M12 21v-9');
+    addPath('M12 8V3');
+    addPath('M20 21v-5');
+    addPath('M20 12V3');
+    addPath('M1 14h6');
+    addPath('M9 8h6');
+    addPath('M17 16h6');
+  }
+  return svg;
 }
 
 function formatVndCompact(amount) {
@@ -172,12 +202,26 @@ function formatCompactDateRange(checkIn, checkOut) {
   const pb = b ? b.split('-') : [];
   if (pa.length === 3 && pb.length === 3) {
     if (pa[0] === pb[0] && pa[1] === pb[1]) {
-      return `${pa[2]}-${pb[2]}/${pa[1]}/${pa[0]}`;
+      return `${pa[2]}–${pb[2]}/${pa[1]}/${pa[0]}`;
     }
-    return `${pa[2]}/${pa[1]} - ${pb[2]}/${pb[1]}/${pb[0]}`;
+    return `${pa[2]}/${pa[1]}–${pb[2]}/${pb[1]}/${pb[0]}`;
   }
   if (pa.length === 3) return `${pa[2]}/${pa[1]}/${pa[0]}`;
   return a;
+}
+
+function formatSentAtVn(iso) {
+  const s = String(iso || '').trim();
+  if (!s) return '';
+  const ms = Date.parse(s);
+  if (!Number.isFinite(ms)) return s.slice(0, 16);
+  const dt = new Date(ms + 7 * 3600_000);
+  const hh = String(dt.getUTCHours()).padStart(2, '0');
+  const mm = String(dt.getUTCMinutes()).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  const mo = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const yr = dt.getUTCFullYear();
+  return `${hh}:${mm} · ${dd}/${mo}/${yr}`;
 }
 
 function formatShortTime(iso) {
@@ -191,21 +235,293 @@ function formatShortTime(iso) {
   return `${hh}:${mm}`;
 }
 
-function formatAgeLabel(req, nowMs = Date.now()) {
-  if (req.isOverdue30m) return 'Quá 30 phút';
-  if (req.isResolved) return 'Đã hoàn tất';
-  if (Array.isArray(req.publicReplies) && req.publicReplies.length > 0) return 'Đã phản hồi';
-  const createdMs = Date.parse(String(req.createdAt || ''));
-  if (!Number.isFinite(createdMs)) return '';
-  const mins = Math.max(1, Math.floor((nowMs - createdMs) / 60_000));
-  if (mins < 60) return `${mins} phút`;
-  const hrs = Math.floor(mins / 60);
-  return hrs < 24 ? `${hrs} giờ` : `${Math.floor(hrs / 24)} ngày`;
+function formatGuestsVi(req = {}) {
+  const explicit = String(req.guestsLabel || req.guestsSummary || '').trim();
+  if (explicit) return explicit;
+  const adults = Math.max(0, Number(req.adults ?? 0) || 0);
+  const children = Math.max(0, Number(req.children ?? 0) || 0);
+  const parts = [];
+  if (adults > 0) parts.push(`${adults} người lớn`);
+  if (children > 0) parts.push(`${children} trẻ em`);
+  if (parts.length > 0) return parts.join(', ');
+  const pax = String(req.paxSummary || '').trim();
+  if (pax) {
+    return pax
+      .replace(/\bNL\b/g, 'người lớn')
+      .replace(/\bTE\b/g, 'trẻ em');
+  }
+  return '';
+}
+
+function diffIsoNightsSafe(checkIn, checkOut) {
+  const a = Date.parse(String(checkIn || '').slice(0, 10));
+  const b = Date.parse(String(checkOut || '').slice(0, 10));
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) return 1;
+  return Math.max(1, Math.round((b - a) / 86_400_000));
+}
+
+export function isFounderCtvRequestsActor(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.isFounder === true) return true;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (role === 'founder' || role === 'super_admin') return true;
+  const email = String(actor.email || '').trim().toLowerCase();
+  if (email === FOUNDER_EMAIL) return true;
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  if (staffId === 'NV001') return true;
+  return false;
 }
 
 /**
- * Canonical 3-type classifier guaranteeing every request belongs to EXACTLY ONE bucket
- * (0 double-counting across booking_inquiry / urgent_support / feedback_support).
+ * Browser-safe M04.1 short prefix classifier:
+ *   - GIA: Hỏi giá / Booking (includes better_price / best_price)
+ *   - BS:  Bổ sung bảng giá (add_price / catalog_request)
+ *   - HT:  Góp ý & hỗ trợ (merges urgent_support / Thông tin gấp into HT)
+ */
+export function resolveCtvRequestShortPrefix(raw = {}) {
+  if (typeof raw === 'string') {
+    const up = raw.trim().toUpperCase();
+    if (/^GIA/.test(up)) return 'GIA';
+    if (/^BS/.test(up)) return 'BS';
+    if (/^HT/.test(up)) return 'HT';
+  }
+  const obj = raw && typeof raw === 'object' ? raw : {};
+  const explicitPfx = String(obj.shortPrefix || '').trim().toUpperCase();
+  if (explicitPfx === 'GIA' || explicitPfx === 'HT' || explicitPfx === 'BS') return explicitPfx;
+
+  const codeProbe = String(obj.shortCode || obj.requestCode || obj.code || '').trim().toUpperCase();
+  if (/^GIA\d{4,}$/.test(codeProbe)) return 'GIA';
+  if (/^BS\d{4,}$/.test(codeProbe)) return 'BS';
+  if (/^HT\d{4,}$/.test(codeProbe)) return 'HT';
+
+  const tokens = [
+    obj.typeId,
+    obj.supportType,
+    obj.topic,
+    obj.requestType,
+    obj.type,
+    obj.category,
+    obj.requestCategory,
+    obj.requestKind
+  ].map((t) => String(t || '').trim().toLowerCase().replace(/[\s-]+/g, '_')).filter(Boolean);
+
+  for (const tok of tokens) {
+    if (
+      tok === 'add_price'
+      || tok === 'add_hotel_price'
+      || tok === 'add_hotel'
+      || tok === 'missing_hotel'
+      || tok === 'them_gia_ks'
+      || tok === 'catalog_request'
+      || tok === 'bo_sung_bang_gia'
+      || tok === 'bs'
+    ) {
+      return 'BS';
+    }
+  }
+  for (const tok of tokens) {
+    if (
+      tok === 'better_price'
+      || tok === 'best_price'
+      || tok === 'price_inquiry'
+      || tok === 'booking'
+      || tok === 'booking_request'
+      || tok === 'booking_inquiry'
+      || tok === 'quote_booking'
+      || tok === 'room_inquiry'
+      || tok === 'check_room'
+      || tok === 'confirm_booking'
+      || tok === 'gia'
+    ) {
+      return 'GIA';
+    }
+  }
+  for (const tok of tokens) {
+    if (
+      tok === 'urgent_support'
+      || tok === 'urgent'
+      || tok === 'support'
+      || tok === 'feedback'
+      || tok === 'feedback_support'
+      || tok === 'feedback_web'
+      || tok === 'report_bug'
+      || tok === 'web_bug'
+      || tok === 'other_support'
+      || tok === 'support_feedback'
+      || tok === 'ht'
+    ) {
+      return 'HT';
+    }
+  }
+  if (/^TT-/i.test(codeProbe) || obj.isSupportFeedback === true) return 'HT';
+  return 'GIA';
+}
+
+/**
+ * Formats short display code (`GIA0001` / `HT0001` / `BS0001`),
+ * hiding verbose legacy `ORD_...` UUIDs or raw `TT-...` strings whenever a short code is present.
+ */
+export function formatCtvRequestDisplayCode(raw = {}) {
+  const shortCode = String(raw.shortCode || '').trim().toUpperCase();
+  if (SHORT_CODE_RE.test(shortCode)) return shortCode;
+  const reqCode = String(raw.requestCode || raw.unifiedCode || raw.code || '').trim().toUpperCase();
+  if (SHORT_CODE_RE.test(reqCode)) return reqCode;
+  // Never let a giant ORD_ UUID overflow 2 lines on mobile
+  if (!reqCode || /^ORD_[A-Z0-9-]{12,}$/.test(reqCode) || reqCode.length > 20) {
+    const pfx = resolveCtvRequestShortPrefix(raw);
+    const digits = (reqCode || String(raw.requestId || raw.id || '')).replace(/\D/g, '').slice(-4);
+    return digits ? `${pfx}${digits.padStart(4, '0')}` : pfx;
+  }
+  return reqCode;
+}
+
+/**
+ * Replaces both Vietnamese human-friendly chips ({Khách sạn}, {Hạng phòng}, {Số khách}, {Ngày ở})
+ * and English aliases ({hotelName}, {roomName}, {guests}, {dates}), eliminates phrase duplication
+ * ("hạng hạng phòng", "phòng phòng", "khách sạn khách sạn"), and flags any unresolved `{...}` tokens.
+ */
+export function sanitizeAndFillCtvReplyTemplate(template, req = {}) {
+  const src = String(template ?? '');
+  const r = req && typeof req === 'object' ? req : {};
+  const hotelVal = String(r.hotelName || r.productTitle || '').trim();
+  const roomVal = String(r.roomsSummary || r.roomName || r.roomSummary || '').trim();
+  const guestsVal = formatGuestsVi(r);
+  const datesVal = String(r.dates || r.dateRange || formatCompactDateRange(r.checkIn, r.checkOut) || '').trim();
+  const ctvVal = String(r.ctvName || '').trim();
+  const priceVal = Number(r.baseCtvTotal || r.totalReceivable || r.totalVnd || 0) > 0
+    ? formatVndCompact(r.baseCtvTotal || r.totalReceivable || r.totalVnd)
+    : '';
+
+  const lookup = {
+    'khach san': hotelVal,
+    'khach_san': hotelVal,
+    hotelname: hotelVal,
+    hotel: hotelVal,
+    'hang phong': roomVal,
+    'hang_phong': roomVal,
+    roomname: roomVal,
+    room: roomVal,
+    'so khach': guestsVal,
+    'so_khach': guestsVal,
+    guests: guestsVal,
+    pax: guestsVal,
+    'ngay o': datesVal,
+    'ngay_o': datesVal,
+    dates: datesVal,
+    daterange: datesVal,
+    'ten ctv': ctvVal,
+    'ten_ctv': ctvVal,
+    ctvname: ctvVal,
+    gia: priceVal,
+    price: priceVal
+  };
+
+  let out = src.replace(/\{([^{}]+)\}/g, (match, rawKey) => {
+    const folded = normalizeFold(rawKey).replace(/\s+/g, ' ');
+    const compact = folded.replace(/\s+/g, '_');
+    const val = Object.prototype.hasOwnProperty.call(lookup, folded)
+      ? lookup[folded]
+      : (Object.prototype.hasOwnProperty.call(lookup, compact) ? lookup[compact] : undefined);
+    if (val === undefined || val === null || String(val).trim() === '') {
+      return match;
+    }
+    return String(val).trim();
+  });
+
+  // Kill duplicate Vietnamese room/hotel words ("hạng hạng phòng", "phòng hạng phòng", "phòng phòng", etc.)
+  out = out
+    .replace(/\bhạng\s+hạng\s+phòng\b/gi, (m) => (m[0] === 'H' ? 'Hạng phòng' : 'hạng phòng'))
+    .replace(/\b(hạng\s+phòng)\s+\1\b/gi, '$1')
+    .replace(/\bphòng\s+hạng\s+phòng\b/gi, (m) => (m[0] === 'P' ? 'Phòng' : 'phòng'))
+    .replace(/\bphòng\s+phòng\b/gi, (m) => (m[0] === 'P' ? 'Phòng' : 'phòng'))
+    .replace(/\bkhách\s+sạn\s+khách\s+sạn\b/gi, (m) => (m[0] === 'K' ? 'Khách sạn' : 'khách sạn'))
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+
+  const unresolvedTokens = [];
+  const tokenRe = /\{([^{}]+)\}/g;
+  let m;
+  while ((m = tokenRe.exec(out)) !== null) {
+    if (!unresolvedTokens.includes(m[0])) {
+      unresolvedTokens.push(m[0]);
+    }
+  }
+
+  return {
+    ok: unresolvedTokens.length === 0,
+    text: out,
+    unresolvedTokens
+  };
+}
+
+/**
+ * Builds pre-filled M01 inline booking draft from a CTV GIA request.
+ * IMPORTANT (M04.2): orderCode stays '' until Sales clicks Save -> backend allocates TIMESBK atomically!
+ */
+export function buildInlineBookingDraftFromRequest(req = {}, actor = {}) {
+  const nights = diffIsoNightsSafe(req.checkIn, req.checkOut);
+  const roomsCount = Math.max(1, Number(req.roomsCount || req.rooms || 1) || 1);
+  const totalReceivable = Math.max(
+    0,
+    Math.round(Number(req.baseCtvTotal || req.totalReceivable || req.totalVnd || 0) || 0)
+  );
+  const unitSell = totalReceivable > 0 ? Math.round(totalReceivable / Math.max(1, roomsCount * nights)) : 0;
+  const items = Array.isArray(req.items) && req.items.length > 0
+    ? req.items
+    : [{
+        itemId: '',
+        serviceType: req.serviceType || 'hotel',
+        supplierCode: req.supplierCode || '',
+        supplierName: req.hotelName || 'Khách sạn',
+        title: req.hotelName || 'Dịch vụ từ yêu cầu CTV',
+        checkIn: req.checkIn || '',
+        checkOut: req.checkOut || '',
+        nights,
+        roomsCount,
+        adults: Math.max(1, Number(req.adults || 2) || 2),
+        children: Math.max(0, Number(req.children || 0) || 0),
+        roomLines: [{
+          roomName: req.roomsSummary || req.roomName || '',
+          qty: roomsCount,
+          nights,
+          bedType: req.bedType || 'Double',
+          unitSell,
+          unitNet: null,
+          netStatus: 'missing'
+        }],
+        surcharges: [],
+        supplierNote: req.note || req.summary || ''
+      }];
+
+  return {
+    orderCode: req.linkedOrderCode || '',
+    sourceCtvRequestId: req.requestId || '',
+    sourceCtvShortCode: req.shortCode || req.displayCode || req.requestCode || '',
+    customerType: 'CTV',
+    ctvUid: req.ctvUid || '',
+    ctvName: req.ctvName || '',
+    ctvEmail: req.ctvEmail || '',
+    ctvPhone: req.ctvPhone || '',
+    guestRepName: req.guestRepName || req.ctvName || '',
+    guestPhone: req.guestPhone || req.ctvPhone || '',
+    salesEmail: req.claimedByEmail || req.assignedSalesEmail || actor?.email || '',
+    salesName: req.claimedByName || req.assignedSalesName || actor?.name || '',
+    branch: actor?.branch || 'Đà Nẵng',
+    checkIn: req.checkIn || '',
+    checkOut: req.checkOut || '',
+    totalReceivable,
+    actualReceived: 0,
+    totalNet: null,
+    orderProfit: null,
+    hasCompleteNet: false,
+    internalNote: req.note || req.summary || '',
+    accountingNote: '',
+    items
+  };
+}
+
+/**
+ * Canonical classifier (retains export compatibility while M04.1 maps urgent_support into HT group).
  */
 export function classifyCtvRequestType(raw = {}) {
   const explicit = String(raw.requestType || raw.type || '').trim().toLowerCase();
@@ -218,30 +534,29 @@ export function classifyCtvRequestType(raw = {}) {
   if (explicit === 'booking_inquiry' || explicit === 'quote_booking' || explicit === 'booking_request' || explicit === 'room_inquiry') {
     return CTV_REQUEST_TYPES.BOOKING_INQUIRY;
   }
-  const reqCode = String(raw.requestCode || raw.unifiedCode || raw.code || raw.requestId || raw.id || '').trim().toUpperCase();
-  const catRaw = String(raw.requestCategory || raw.category || '').trim().toLowerCase();
-  const isSupport = raw.isSupportFeedback === true
-    || raw.requestKind === 'SUPPORT_FEEDBACK'
-    || catRaw === 'support'
-    || catRaw === 'support_feedback'
-    || /^TT-/i.test(reqCode);
-  if (isSupport) {
-    const prio = String(raw.priority || raw.urgency || '').trim().toLowerCase();
-    const tid = String(raw.typeId || raw.topic || raw.supportType || '').trim().toLowerCase();
-    if (prio === 'urgent' || prio === 'high' || /(?:urgent|checkin|emergency|gap)/i.test(tid)) {
-      return CTV_REQUEST_TYPES.URGENT_SUPPORT;
-    }
-    return CTV_REQUEST_TYPES.FEEDBACK_SUPPORT;
+  const pfx = resolveCtvRequestShortPrefix(raw);
+  if (pfx === 'GIA') return CTV_REQUEST_TYPES.BOOKING_INQUIRY;
+  const prio = String(raw.priority || raw.urgency || '').trim().toLowerCase();
+  const tid = String(raw.typeId || raw.topic || raw.supportType || '').trim().toLowerCase();
+  if (prio === 'urgent' || prio === 'high' || /(?:urgent|checkin|emergency|gap)/i.test(tid)) {
+    return CTV_REQUEST_TYPES.URGENT_SUPPORT;
   }
-  return CTV_REQUEST_TYPES.BOOKING_INQUIRY;
+  return CTV_REQUEST_TYPES.FEEDBACK_SUPPORT;
 }
 
-export function normalizeCtvRequestItem(raw = {}) {
+export function normalizeCtvRequestItem(raw = {}, nowMs = Date.now()) {
   const reqId = String(raw.requestId || raw.id || '').trim();
-  const reqCode = String(raw.requestCode || raw.unifiedCode || raw.code || '').trim().toUpperCase();
-  const legacyId = String(raw.legacyId || raw.legacyRequestId || raw.legacyCode || '').trim();
+  const shortPrefix = resolveCtvRequestShortPrefix(raw);
+  const shortCode = SHORT_CODE_RE.test(String(raw.shortCode || '').trim().toUpperCase())
+    ? String(raw.shortCode).trim().toUpperCase()
+    : (SHORT_CODE_RE.test(String(raw.requestCode || '').trim().toUpperCase())
+      ? String(raw.requestCode).trim().toUpperCase()
+      : '');
+  const displayCode = formatCtvRequestDisplayCode({ ...raw, shortCode, shortPrefix });
+  const reqCode = shortCode || String(raw.requestCode || raw.unifiedCode || raw.code || displayCode || reqId).trim().toUpperCase();
+  const legacyId = String(raw.legacyId || raw.legacyRequestId || raw.legacyCode || reqId).trim();
   const requestType = classifyCtvRequestType(raw);
-  const isSupportFeedback = requestType !== CTV_REQUEST_TYPES.BOOKING_INQUIRY;
+  const isSupportFeedback = shortPrefix !== 'GIA';
   const kindRaw = String(raw.requestKind || raw.intent || '').trim().toUpperCase();
   const requestKind = isSupportFeedback
     ? 'SUPPORT_FEEDBACK'
@@ -260,31 +575,38 @@ export function normalizeCtvRequestItem(raw = {}) {
     || (isSupportFeedback ? 'Mới nhận' : (requestKind === 'ROOM_INQUIRY' ? 'Chờ kiểm phòng' : 'Mới nhận'))
   ).trim();
   const createdAt = String(raw.createdAt || '').trim();
+  const publicReplies = Array.isArray(raw.publicReplies) ? raw.publicReplies : [];
   const isResolved = Boolean(
     raw.isResolved === true
     || raw.markedDone === true
     || supportStatus === 'resolved'
-    || /hoàn tất|hoàn thành|đã xử lý|resolved|done|closed/i.test(statusText)
+    || /đã xong|hoàn tất|hoàn thành|đã xử lý|resolved|done|closed/i.test(statusText)
   );
   const isClaimed = Boolean(claimedByEmail || linkedOrderCode || isResolved);
-  const isUnassigned = Boolean(!claimedByEmail && !assignedSalesEmail && !assignedOwnerEmail && !raw.ownerTeam);
-  const explicitOverdue = raw.isOverdue30m !== undefined
-    ? Boolean(raw.isOverdue30m)
-    : (raw.overdue30m !== undefined ? Boolean(raw.overdue30m) : null);
-  let isOverdue30m = explicitOverdue !== null
-    ? explicitOverdue
-    : Boolean(raw.slaOverdue === true || Number(raw.overdueMinutes) >= 30);
-  if (explicitOverdue === null && !isOverdue30m && createdAt && !linkedOrderCode && !claimedByEmail && !isResolved) {
-    const createdMs = Date.parse(createdAt);
-    if (Number.isFinite(createdMs) && (Date.now() - createdMs) >= 30 * 60_000) {
+  const isInProgress = !isResolved && Boolean(claimedByEmail || publicReplies.length > 0 || /đang xử lý/i.test(statusText));
+  const isPendingUnclaimed = !isResolved && !isClaimed && publicReplies.length === 0;
+  const isUnassigned = Boolean(!claimedByEmail && !assignedSalesEmail && !assignedOwnerEmail);
+
+  // Overdue 30m is ALWAYS computed from real CTV send time `createdAt` (NEVER claim time) while unclaimed/pending
+  let isOverdue30m = false;
+  if (isPendingUnclaimed) {
+    if (createdAt) {
+      const createdMs = Date.parse(createdAt);
+      if (Number.isFinite(createdMs)) {
+        isOverdue30m = (nowMs - createdMs) >= 30 * 60_000;
+      } else if (raw.isOverdue30m === true || raw.overdue30m === true) {
+        isOverdue30m = true;
+      }
+    } else if (raw.isOverdue30m === true || raw.overdue30m === true || Number(raw.overdueMinutes) >= 30) {
       isOverdue30m = true;
     }
   }
+
   const roomsCount = Math.max(1, Number(raw.roomsCount || raw.rooms || 1) || 1);
   const adults = Math.max(0, Number(raw.adults ?? 0) || 0);
   const children = Math.max(0, Number(raw.children ?? 0) || 0);
   const paxSummary = String(raw.paxSummary || '').trim() || (
-    adults > 0 ? `${adults} NL${children > 0 ? ` · ${children} TE` : ''}` : ''
+    adults > 0 ? `${adults} người lớn${children > 0 ? `, ${children} trẻ em` : ''}` : ''
   );
 
   const rawChannel = String(raw.channel || raw.sourceChannel || 'Web').trim();
@@ -297,9 +619,6 @@ export function normalizeCtvRequestItem(raw = {}) {
     0,
     Math.round(Number(raw.appliedVoucherValueVnd ?? raw.voucherDiscountVnd ?? 0) || 0)
   );
-  const appliedVoucherSourceType = String(
-    raw.appliedVoucherSourceType || raw.voucherSourceType || ''
-  ).trim().toUpperCase();
   const directRedeemPoints = Math.max(0, Math.round(Number(raw.directRedeemPoints || 0) || 0));
   const directRedeemValueVnd = Math.max(
     0,
@@ -309,12 +628,15 @@ export function normalizeCtvRequestItem(raw = {}) {
   return {
     ...raw,
     requestId: reqId,
-    requestCode: reqCode || reqId,
+    shortCode,
+    shortPrefix,
+    displayCode,
+    requestCode: reqCode,
     legacyId,
-    codeKind: isSupportFeedback ? 'TT' : 'YC',
+    codeKind: shortPrefix === 'GIA' ? 'YC' : 'TT',
     requestType,
     isSupportFeedback,
-    requestCategory: isSupportFeedback ? 'SUPPORT' : 'BOOKING',
+    requestCategory: shortPrefix === 'GIA' ? 'BOOKING' : 'SUPPORT',
     requestKind,
     priority: String(raw.priority || (requestType === CTV_REQUEST_TYPES.URGENT_SUPPORT ? 'urgent' : 'normal')).trim().toLowerCase(),
     channel: rawChannel,
@@ -322,15 +644,16 @@ export function normalizeCtvRequestItem(raw = {}) {
     appliedVoucherCode,
     appliedVoucherTitle,
     appliedVoucherValueVnd,
-    appliedVoucherSourceType,
     directRedeemPoints,
     directRedeemValueVnd,
     status: statusText,
     supportStatus,
     isResolved,
     isClaimed,
+    isInProgress,
+    isPendingUnclaimed,
     isUnassigned,
-    isActionable: !isResolved && !linkedOrderCode,
+    isActionable: !isResolved,
     isOverdue30m,
     supportTypeLabel: String(raw.supportTypeLabel || raw.typeLabel || raw.topicLabel || raw.subject || raw.title || '').trim(),
     ownerTeam: String(raw.ownerTeam || '').trim(),
@@ -343,25 +666,25 @@ export function normalizeCtvRequestItem(raw = {}) {
     claimedByName,
     claimedBySalesName: claimedByName,
     claimedAt: String(raw.claimedAt || '').trim(),
-    slaMinutes: Number(raw.slaMinutes) || 0,
-    slaDueAt: String(raw.slaDueAt || '').trim(),
-    publicReplies: Array.isArray(raw.publicReplies) ? raw.publicReplies : [],
+    publicReplies,
     internalNotes: Array.isArray(raw.internalNotes) ? raw.internalNotes : [],
     quoteCode: String(raw.quoteCode || raw.sourceQuoteCode || '').trim().toUpperCase(),
     linkedOrderCode,
     linkedOpsOrderCode: linkedOrderCode,
     relatedOrderCode,
     hotelName: String(
-      raw.title
-      || raw.hotelName
+      raw.hotelName
+      || raw.title
       || raw.productName
       || raw.serviceName
       || raw.subject
-      || (isSupportFeedback ? 'Góp ý & hỗ trợ' : 'Yêu cầu dịch vụ')
+      || CTV_SHORT_PREFIX_LABELS[shortPrefix]
+      || 'Yêu cầu CTV'
     ).trim(),
     guestRepName: String(raw.guestRepName || raw.guestName || raw.customerName || '').trim(),
     ctvName: String(raw.ctvName || raw.senderName || raw.userName || '').trim(),
     ctvProfileCode: String(raw.ctvProfileCode || raw.profileCode || '').trim(),
+    ctvPhone: String(raw.ctvPhone || raw.phone || '').trim(),
     checkIn: String(raw.checkIn || raw.fromDate || '').slice(0, 10),
     checkOut: String(raw.checkOut || raw.toDate || '').slice(0, 10),
     roomsCount,
@@ -372,84 +695,89 @@ export function normalizeCtvRequestItem(raw = {}) {
     note: String(raw.note || raw.notes || raw.message || raw.summary || raw.content || raw.customerNote || '').trim(),
     availabilityOutcome: String(raw.availabilityOutcome || '').trim().toLowerCase(),
     inquiryResult: String(raw.inquiryResult || '').trim().toUpperCase(),
-    inquiryResponseNote: String(raw.inquiryResponseNote || raw.responseNote || '').trim(),
     createdAt
   };
 }
 
-/**
- * Computes exact non-overlapping type counts & KPI counts.
- * Invariant: booking_inquiry + urgent_support + feedback_support === all.
- */
-export function computeCtvRequestTypeCounts(items = [], serverCounts = null) {
+export function computeCtvRequestTypeCounts(items = [], serverCounts = null, nowMs = Date.now()) {
   const list = Array.isArray(items) ? items : [];
   let bookingCount = 0;
   let urgentCount = 0;
   let feedbackCount = 0;
-  let actionableLocal = 0;
+  let giaCount = 0;
+  let htCount = 0;
+  let bsCount = 0;
+  let pendingLocal = 0;
+  let inProgressLocal = 0;
+  let doneLocal = 0;
   let unassignedLocal = 0;
   let overdueLocal = 0;
 
   for (const raw of list) {
-    const item = raw?.requestType ? raw : normalizeCtvRequestItem(raw);
+    const item = raw?.shortPrefix ? raw : normalizeCtvRequestItem(raw, nowMs);
     if (item.requestType === CTV_REQUEST_TYPES.URGENT_SUPPORT) urgentCount += 1;
     else if (item.requestType === CTV_REQUEST_TYPES.FEEDBACK_SUPPORT) feedbackCount += 1;
     else bookingCount += 1;
 
-    if (item.isActionable) actionableLocal += 1;
-    if (item.isActionable && !item.isClaimed && !item.assignedSalesEmail) unassignedLocal += 1;
+    if (item.shortPrefix === 'BS') bsCount += 1;
+    else if (item.shortPrefix === 'HT') htCount += 1;
+    else giaCount += 1;
+
+    if (item.isResolved) doneLocal += 1;
+    else if (item.isInProgress) inProgressLocal += 1;
+    else pendingLocal += 1;
+
+    if (!item.isResolved && !item.isClaimed && !item.assignedSalesEmail) unassignedLocal += 1;
     if (item.isOverdue30m) overdueLocal += 1;
   }
 
   const all = bookingCount + urgentCount + feedbackCount;
+  const actionableLocal = pendingLocal + inProgressLocal;
   const sc = serverCounts && typeof serverCounts === 'object' ? serverCounts : null;
   return {
     all,
+    GIA: giaCount,
+    HT: htCount,
+    BS: bsCount,
     booking_inquiry: bookingCount,
     urgent_support: urgentCount,
     feedback_support: feedbackCount,
+    pendingCount: pendingLocal,
+    inProgressCount: inProgressLocal,
+    doneCount: doneLocal,
     actionableCount: Number.isFinite(Number(sc?.actionableCount)) ? Math.max(0, Number(sc.actionableCount)) : actionableLocal,
     unassignedCount: Number.isFinite(Number(sc?.unassignedCount)) ? Math.max(0, Number(sc.unassignedCount)) : unassignedLocal,
-    overdue30mCount: Number.isFinite(Number(sc?.overdue30mCount)) ? Math.max(0, Number(sc.overdue30mCount)) : overdueLocal,
+    overdue30mCount: overdueLocal,
     totalCount: Number.isFinite(Number(sc?.totalCount)) ? Math.max(0, Number(sc.totalCount)) : all
   };
 }
 
-function getAssigneeDisplay(req) {
+function getAssigneeDisplayForActor(req, actor = {}) {
+  const myEmail = String(actor?.email || '').trim().toLowerCase();
+  const claimer = String(req.claimedByEmail || '').trim().toLowerCase();
+  const assigned = String(req.assignedSalesEmail || req.assignedOwnerEmail || '').trim().toLowerCase();
+  if (myEmail && (claimer === myEmail || (assigned === myEmail && req.isClaimed))) {
+    return 'Bạn phụ trách';
+  }
   if (req.claimedByName) return req.claimedByName;
   if (req.assignedSalesName) return req.assignedSalesName;
-  if (req.ownerLabel) return req.ownerLabel;
-  if (req.ownerTeam === 'product') return 'Phòng Sản phẩm';
+  if (req.ownerLabel && !/quản trị web|it|sản phẩm/i.test(req.ownerLabel)) return req.ownerLabel;
   if (req.claimedByEmail) return req.claimedByEmail;
   if (req.assignedSalesEmail) return req.assignedSalesEmail;
-  return 'Chưa phân công';
+  return 'Chờ phân công';
 }
 
-function getStatusPillMeta(req) {
-  const st = String(req.status || '').trim();
-  if (req.isResolved || /hoàn tất|hoàn thành|đã xử lý|resolved|done/i.test(st)) {
-    return { label: 'Hoàn tất', cls: 'is-done' };
+function getStatusBadgeMeta(req) {
+  if (req.isResolved) {
+    return { label: 'Đã xong', cls: 'is-done' };
   }
-  if (/chờ khách chốt|chờ ctv/i.test(st) || req.availabilityOutcome === 'available' || req.inquiryResult === 'CON_PHONG') {
-    return { label: 'Chờ khách chốt', cls: 'is-waiting' };
+  if (req.isOverdue30m && req.isPendingUnclaimed) {
+    return { label: 'Quá 30 phút', cls: 'is-overdue', overdue: true };
   }
-  if (!req.isClaimed && !req.claimedByEmail && (!req.assignedSalesEmail || /mới nhận|new|chưa tiếp nhận|chờ kiểm phòng/i.test(st))) {
-    return {
-      label: 'Chưa tiếp nhận',
-      cls: req.requestType === CTV_REQUEST_TYPES.URGENT_SUPPORT ? 'is-urgent-new' : 'is-unclaimed'
-    };
+  if (req.isInProgress || req.isClaimed) {
+    return { label: 'Đang xử lý', cls: 'is-progress' };
   }
-  return { label: st && !/^NEW$/i.test(st) ? st : 'Đang xử lý', cls: 'is-progress' };
-}
-
-function getTypePillMeta(type) {
-  if (type === CTV_REQUEST_TYPES.URGENT_SUPPORT) {
-    return { label: CTV_REQUEST_TYPE_LABELS.urgent_support, cls: 'is-urgent' };
-  }
-  if (type === CTV_REQUEST_TYPES.FEEDBACK_SUPPORT) {
-    return { label: CTV_REQUEST_TYPE_LABELS.feedback_support, cls: 'is-feedback' };
-  }
-  return { label: CTV_REQUEST_TYPE_LABELS.booking_inquiry, cls: 'is-booking' };
+  return { label: 'Chờ xử lý', cls: 'is-pending' };
 }
 
 function ensureCtvRequestsStyles(doc) {
@@ -459,104 +787,113 @@ function ensureCtvRequestsStyles(doc) {
   style.textContent = `
 .tt-ctvr-root { display: flex; flex-direction: column; gap: 14px; color: #111827; font-family: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif; }
 .tt-ctvr-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-.tt-ctvr-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.tt-ctvr-kpi { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 16px; background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 14px; cursor: pointer; text-align: left; transition: border-color .15s, box-shadow .15s; color: #111827; }
-.tt-ctvr-kpi:hover { border-color: #CBD5E1; box-shadow: 0 2px 8px rgba(15,23,42,.04); }
-.tt-ctvr-kpi.is-active, .tt-ctvr-kpi.tt-ol-btn-primary { background: #FFFFFF; color: #111827; border-color: #9F1239; box-shadow: 0 0 0 1px rgba(159,18,57,.18); }
-.tt-ctvr-kpi-copy { display: flex; flex-direction: column; gap: 3px; }
-.tt-ctvr-kpi-title { font-size: 13px; font-weight: 700; color: #374151; }
-.tt-ctvr-kpi-sub { font-size: 12px; color: #6B7280; }
-.tt-ctvr-kpi-val { font-size: 26px; font-weight: 800; line-height: 1; color: #111827; }
-.tt-ctvr-kpi.is-overdue .tt-ctvr-kpi-val { color: #B91C1C; }
+.tt-ctvr-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.tt-ctvr-header-left { display: flex; align-items: center; gap: 10px; }
+.tt-ctvr-back-btn { width: 34px; height: 34px; border-radius: 999px; border: 1px solid #E5E7EB; background: #FFFFFF; color: #1B4332; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+.tt-ctvr-back-btn:hover { background: #EDF6F0; }
+.tt-ctvr-page-title { margin: 0; font-size: 20px; font-weight: 800; color: #1B4332; line-height: 1.2; }
+.tt-ctvr-count-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 26px; padding: 0 8px; border-radius: 999px; background: #E6F4EA; color: #1B4332; font-size: 13px; font-weight: 800; }
+.tt-ctvr-header-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tt-ctvr-overdue-bar { display: inline-flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; border-radius: 12px; background: #FEF2F2; border: 1px solid #FECACA; color: #B91C1C; font-size: 13px; font-weight: 700; }
+.tt-ctvr-overdue-bar[hidden] { display: none; }
+.tt-ctvr-overdue-left { display: inline-flex; align-items: center; gap: 7px; }
+.tt-ctvr-overdue-filter-btn { background: transparent; border: 0; color: #9F1239; font-size: 13px; font-weight: 800; cursor: pointer; padding: 2px 6px; border-radius: 6px; text-decoration: underline; }
+.tt-ctvr-overdue-filter-btn.is-active { background: #9F1239; color: #FFFFFF; text-decoration: none; }
+.tt-ctvr-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.tt-ctvr-status-tabs { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tt-ctvr-status-tab { padding: 8px 14px; border-radius: 999px; border: 1px solid #E5E7EB; background: #FFFFFF; color: #374151; font-size: 13.5px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: background .12s, color .12s, border-color .12s; }
+.tt-ctvr-status-tab:hover { border-color: #1B4332; color: #1B4332; }
+.tt-ctvr-status-tab.is-active { background: #1B4332; border-color: #1B4332; color: #FFFFFF; }
+.tt-ctvr-search-row { display: flex; align-items: center; gap: 8px; flex: 1 1 280px; justify-content: flex-end; }
+.tt-ctvr-search-wrap { position: relative; flex: 1 1 220px; max-width: 340px; }
+.tt-ctvr-search-icon { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: #6B7280; pointer-events: none; display: inline-flex; }
+.tt-ctvr-search { width: 100%; height: 38px; padding: 0 12px 0 34px; border: 1px solid #D1D5DB; border-radius: 10px; font-size: 13.5px; color: #111827; background: #FFFFFF; box-sizing: border-box; }
+.tt-ctvr-filter-panel { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; background: #F8FAF9; border: 1px solid #E5E7EB; border-radius: 12px; }
+.tt-ctvr-filter-panel[hidden] { display: none; }
+.tt-ctvr-select { height: 36px; padding: 0 28px 0 12px; border: 1px solid #D1D5DB; border-radius: 10px; font-size: 13px; font-weight: 600; color: #1F2937; background: #FFFFFF; cursor: pointer; }
 .tt-ctvr-surface { background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; overflow: hidden; }
-.tt-ctvr-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 16px; border-bottom: 1px solid #E5E7EB; background: #FFFFFF; }
-.tt-ctvr-tab { position: relative; padding: 13px 12px; background: transparent; border: 0; border-bottom: 2px solid transparent; font-size: 13.5px; font-weight: 600; color: #4B5563; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
-.tt-ctvr-tab:hover { color: #111827; }
-.tt-ctvr-tab.is-active { color: #9F1239; border-bottom-color: #9F1239; font-weight: 700; }
-.tt-ctvr-tab-count { font-size: 12px; font-weight: 700; opacity: 0.85; }
-.tt-ctvr-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #F1F5F9; background: #FFFFFF; }
-.tt-ctvr-search { flex: 1 1 240px; min-width: 180px; height: 38px; padding: 0 12px; border: 1px solid #E5E7EB; border-radius: 10px; font-size: 13.5px; color: #111827; background: #FFFFFF; }
-.tt-ctvr-select { height: 38px; padding: 0 28px 0 12px; border: 1px solid #E5E7EB; border-radius: 10px; font-size: 13.5px; font-weight: 600; color: #1F2937; background: #FFFFFF; cursor: pointer; }
-.tt-ctvr-head-row { display: grid; grid-template-columns: 160px minmax(0, 1fr) 140px 140px 104px; gap: 12px; padding: 10px 16px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #6B7280; border-bottom: 1px solid #F1F5F9; background: #FAFAFB; }
+.tt-ctvr-head-row { display: grid; grid-template-columns: 150px minmax(0, 1fr) 150px 140px 124px 204px; gap: 12px; padding: 11px 16px; font-size: 12px; font-weight: 700; color: #1B4332; background: #EDF6F0; border-bottom: 1px solid #DCECE2; }
 .tt-ctvr-list { display: flex; flex-direction: column; }
-.tt-ctvr-row { display: grid; grid-template-columns: 160px minmax(0, 1fr) 140px 140px 104px; gap: 12px; align-items: start; padding: 14px 16px; border-bottom: 1px solid #F1F5F9; background: #FFFFFF; }
-.tt-ctvr-row:last-child { border-bottom: 0; }
-.tt-ctvr-col-code { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
-.tt-ctvr-type-pill { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; line-height: 1.3; }
-.tt-ctvr-type-pill.is-booking { background: #EFF6FF; color: #1D4ED8; }
-.tt-ctvr-type-pill.is-urgent { background: #FEF2F2; color: #B91C1C; }
-.tt-ctvr-type-pill.is-feedback { background: #F3E8FF; color: #6B21A8; }
-.tt-ctvr-code-text { font-size: 13px; font-weight: 800; color: #9F1239; letter-spacing: 0.01em; }
-.tt-ctvr-col-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tt-ctvr-item-wrap { border-bottom: 1px solid #F1F5F9; background: #FFFFFF; }
+.tt-ctvr-item-wrap:last-child { border-bottom: 0; }
+.tt-ctvr-row { display: grid; grid-template-columns: 150px minmax(0, 1fr) 150px 140px 124px 204px; gap: 12px; align-items: center; padding: 14px 16px; }
+.tt-ctvr-col-req { display: flex; flex-direction: column; gap: 3px; }
+.tt-ctvr-code { font-size: 14px; font-weight: 800; color: #1B4332; letter-spacing: 0.01em; }
+.tt-ctvr-group-sub { font-size: 12px; color: #6B7280; font-weight: 600; }
+.tt-ctvr-col-content { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .tt-ctvr-row-title { margin: 0; font-size: 14.5px; font-weight: 700; color: #111827; line-height: 1.35; }
-.tt-ctvr-row-sub { font-size: 13px; color: #6B7280; line-height: 1.4; }
-.tt-ctvr-quick-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
-.tt-ctvr-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 6px 13px; border-radius: 10px; border: 1px solid #E5E7EB; background: #FFFFFF; color: #1F2937; font-size: 13px; font-weight: 600; cursor: pointer; transition: background .12s, border-color .12s; }
-.tt-ctvr-btn:hover:not(:disabled) { background: #F9FAFB; border-color: #CBD5E1; }
-.tt-ctvr-btn:disabled { opacity: 0.55; cursor: not-allowed; }
-.tt-ctvr-btn-primary { background: #9F1239; border-color: #9F1239; color: #FFFFFF; }
-.tt-ctvr-btn-primary:hover:not(:disabled) { background: #881337; border-color: #881337; }
-.tt-ctvr-btn-soft { background: #FFF1F2; border-color: #FECDD3; color: #9F1239; }
-.tt-ctvr-btn-link { background: transparent; border: 0; padding: 4px 2px; color: #9F1239; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; }
-.tt-ctvr-col-owner { font-size: 13.5px; font-weight: 700; color: #1F2937; padding-top: 2px; }
-.tt-ctvr-col-status { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
-.tt-ctvr-status-pill { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
-.tt-ctvr-status-pill.is-unclaimed { background: #FEF3C7; color: #92400E; }
-.tt-ctvr-status-pill.is-urgent-new { background: #FEE2E2; color: #B91C1C; }
-.tt-ctvr-status-pill.is-waiting { background: #DCFCE7; color: #166534; }
-.tt-ctvr-status-pill.is-progress { background: #E0F2FE; color: #075985; }
+.tt-ctvr-row-sub { font-size: 12.5px; color: #6B7280; line-height: 1.4; }
+.tt-ctvr-col-time { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: #4B5563; font-weight: 600; }
+.tt-ctvr-col-owner { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: #1F2937; }
+.tt-ctvr-col-owner.is-self { color: #1B4332; font-weight: 700; }
+.tt-ctvr-col-status { display: flex; align-items: center; gap: 8px; }
+.tt-ctvr-status-pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.tt-ctvr-status-pill.is-overdue { background: #FEF2F2; color: #B91C1C; }
+.tt-ctvr-status-pill.is-progress { background: #E6F4EA; color: #1B4332; }
+.tt-ctvr-status-pill.is-pending { background: #FEF3C7; color: #92400E; }
 .tt-ctvr-status-pill.is-done { background: #F3F4F6; color: #374151; }
-.tt-ctvr-age { font-size: 12px; color: #6B7280; }
-.tt-ctvr-age.is-overdue { color: #B91C1C; font-weight: 700; }
-.tt-ctvr-col-detail { display: flex; justify-content: flex-end; align-items: flex-start; padding-top: 2px; }
-.tt-ctvr-inline-composer { margin-top: 8px; padding: 12px; border: 1px solid #E5E7EB; border-radius: 12px; background: #F9FAFB; display: flex; flex-direction: column; gap: 10px; }
-.tt-ctvr-textarea { width: 100%; min-height: 76px; padding: 10px 12px; border: 1px solid #D1D5DB; border-radius: 10px; font-size: 13.5px; line-height: 1.5; color: #111827; background: #FFFFFF; resize: vertical; box-sizing: border-box; font-family: inherit; }
-.tt-ctvr-internal-box { padding: 12px 14px; background: #FEF9E7; border: 1px solid #F6E09E; border-radius: 12px; display: flex; flex-direction: column; gap: 8px; }
-.tt-ctvr-internal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.tt-ctvr-internal-title { font-size: 13px; font-weight: 700; color: #92400E; }
-.tt-ctvr-internal-list { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #4B5563; }
-.tt-ctvr-foot { display: flex; align-items: center; justify-content: space-between; padding: 11px 16px; border-top: 1px solid #F1F5F9; font-size: 12.5px; color: #6B7280; background: #FAFAFB; }
-.tt-ctvr-detail-wrap { display: flex; flex-direction: column; gap: 14px; }
-.tt-ctvr-detail-header { display: flex; flex-direction: column; gap: 6px; }
-.tt-ctvr-detail-eyebrow { font-size: 13px; font-weight: 700; color: #9F1239; }
-.tt-ctvr-detail-title { margin: 0; font-size: 24px; font-weight: 800; color: #111827; }
-.tt-ctvr-detail-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
-.tt-ctvr-detail-main, .tt-ctvr-detail-side { display: flex; flex-direction: column; gap: 14px; }
-.tt-ctvr-panel { background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
-.tt-ctvr-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.tt-ctvr-panel-title { margin: 0; font-size: 16px; font-weight: 800; color: #111827; }
-.tt-ctvr-info-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 16px; }
-.tt-ctvr-info-cell { display: flex; flex-direction: column; gap: 3px; }
-.tt-ctvr-info-lbl { font-size: 12px; color: #6B7280; }
-.tt-ctvr-info-val { font-size: 14px; font-weight: 700; color: #111827; }
-.tt-ctvr-note-callout { padding: 12px 14px; background: #F8FAFC; border: 1px solid #E5E7EB; border-radius: 10px; display: flex; flex-direction: column; gap: 4px; }
-.tt-ctvr-note-callout-lbl { font-size: 11px; font-weight: 700; letter-spacing: 0.04em; color: #6B7280; text-transform: uppercase; }
-.tt-ctvr-chat { display: flex; flex-direction: column; gap: 10px; }
-.tt-ctvr-bubble { max-width: 88%; padding: 10px 14px; border-radius: 12px; font-size: 13.5px; line-height: 1.5; }
-.tt-ctvr-bubble.is-ctv { align-self: flex-start; background: #F3F4F6; color: #111827; }
-.tt-ctvr-bubble.is-staff { align-self: flex-end; background: #ECFDF5; color: #064E3B; border: 1px solid #D1FAE5; }
-.tt-ctvr-bubble-head { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; font-weight: 700; margin-bottom: 4px; }
-.tt-ctvr-timeline { display: flex; flex-direction: column; gap: 10px; padding-left: 4px; }
-.tt-ctvr-tl-item { display: flex; align-items: center; gap: 10px; font-size: 13.5px; color: #4B5563; }
-.tt-ctvr-tl-dot { width: 8px; height: 8px; border-radius: 50%; background: #94A3B8; flex-shrink: 0; }
-.tt-ctvr-tl-item.is-current .tt-ctvr-tl-dot { background: #9F1239; }
-.tt-ctvr-tl-item.is-current { color: #111827; font-weight: 700; }
-.tt-ctvr-helper { font-size: 12.5px; color: #6B7280; line-height: 1.45; }
+.tt-ctvr-col-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: nowrap; }
+.tt-ctvr-mobile-close { display: none; border: 0; background: transparent; color: #9F1239; font-size: 20px; font-weight: 800; cursor: pointer; padding: 2px 6px; line-height: 1; }
+.tt-ctvr-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 6px 13px; border-radius: 10px; border: 1px solid #D1D5DB; background: #FFFFFF; color: #1F2937; font-size: 13px; font-weight: 700; cursor: pointer; transition: background .12s, border-color .12s; white-space: nowrap; }
+.tt-ctvr-btn:hover:not(:disabled) { background: #F9FAFB; border-color: #9CA3AF; }
+.tt-ctvr-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.tt-ctvr-btn-primary { background: #1B4332; border-color: #1B4332; color: #FFFFFF; }
+.tt-ctvr-btn-primary:hover:not(:disabled) { background: #143326; border-color: #143326; }
+.tt-ctvr-btn-burgundy { background: #FFFFFF; border-color: #E5E7EB; color: #9F1239; }
+.tt-ctvr-btn-burgundy:hover:not(:disabled) { background: #FFF1F2; border-color: #FECDD3; }
+.tt-ctvr-btn-ghost { background: transparent; border: 0; padding: 6px 8px; color: #374151; font-size: 13px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.tt-ctvr-btn-ghost:hover { color: #1B4332; }
+.tt-ctvr-btn-link { background: transparent; border: 0; padding: 4px 2px; color: #9F1239; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.tt-ctvr-expand-detail { padding: 14px 18px 16px; background: #F8FAF9; border-top: 1px solid #E5ECE8; display: flex; flex-direction: column; gap: 10px; }
+.tt-ctvr-inline-panel { padding: 16px 18px 18px; background: #FAFCFB; border-top: 1px solid #DCECE2; display: grid; grid-template-columns: minmax(240px, 32%) minmax(0, 1fr); gap: 18px; align-items: start; }
+.tt-ctvr-quote-card { background: #EDF6F0; border: 1px solid #D5E8DC; border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+.tt-ctvr-quote-title { font-size: 12px; font-weight: 800; color: #1B4332; text-transform: uppercase; letter-spacing: 0.03em; }
+.tt-ctvr-quote-body { font-size: 13.5px; color: #1F2937; line-height: 1.5; white-space: pre-wrap; }
+.tt-ctvr-composer-col { display: flex; flex-direction: column; gap: 12px; }
+.tt-ctvr-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.tt-ctvr-section-lbl { font-size: 13px; font-weight: 800; color: #1F2937; }
+.tt-ctvr-tpl-btn-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tt-ctvr-tpl-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 13px; border-radius: 10px; border: 1px solid #D1D5DB; background: #FFFFFF; color: #1F2937; font-size: 13px; font-weight: 700; cursor: pointer; }
+.tt-ctvr-tpl-btn.is-active { background: #EDF6F0; border-color: #1B4332; color: #1B4332; }
+.tt-ctvr-var-chips { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tt-ctvr-var-chip { padding: 6px 12px; border-radius: 999px; border: 1px solid #C5DFCE; background: #EDF6F0; color: #1B4332; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+.tt-ctvr-var-chip:hover { background: #DCECE2; }
+.tt-ctvr-textarea { width: 100%; min-height: 86px; padding: 10px 12px; border: 1px solid #D1D5DB; border-radius: 10px; font-size: 13.5px; line-height: 1.5; color: #111827; background: #FFFFFF; resize: vertical; box-sizing: border-box; font-family: inherit; }
+.tt-ctvr-textarea:focus { outline: none; border-color: #1B4332; box-shadow: 0 0 0 2px rgba(27,67,50,.12); }
+.tt-ctvr-composer-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.tt-ctvr-composer-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tt-ctvr-internal-box { padding: 10px 12px; background: #FEF9E7; border: 1px solid #F6E09E; border-radius: 10px; display: flex; flex-direction: column; gap: 6px; }
+.tt-ctvr-internal-title { font-size: 12.5px; font-weight: 700; color: #92400E; }
+.tt-ctvr-tpl-editor-card { padding: 16px 18px; background: #FFFFFF; border: 1px solid #C5DFCE; border-radius: 14px; display: flex; flex-direction: column; gap: 12px; }
+.tt-ctvr-booking-inline-host { padding: 16px 18px; background: #F9FAFB; border-top: 2px solid #1B4332; display: flex; flex-direction: column; gap: 12px; }
+.tt-ctvr-booking-inline-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.tt-ctvr-chat { display: flex; flex-direction: column; gap: 8px; }
+.tt-ctvr-bubble { padding: 8px 12px; border-radius: 10px; font-size: 13px; line-height: 1.45; }
+.tt-ctvr-bubble.is-ctv { background: #FFFFFF; border: 1px solid #E5E7EB; color: #111827; }
+.tt-ctvr-bubble.is-staff { background: #E6F4EA; border: 1px solid #C5DFCE; color: #143326; }
+.tt-ctvr-bubble-head { display: flex; justify-content: space-between; gap: 10px; font-size: 11.5px; font-weight: 700; margin-bottom: 3px; opacity: 0.8; }
 .tt-ctvr-voucher-ro-wrap { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
 .tt-ctvr-voucher-ro { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 10px; border-radius: 999px; background: #ECFDF5; border: 1px solid #A7F3D0; color: #065F46; font-size: 12px; font-weight: 700; width: fit-content; }
 .tt-ctvr-voucher-ro.is-outside { background: #F3F4F6; border-color: #E5E7EB; color: #4B5563; font-weight: 600; }
 .tt-ctvr-help-btn { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 999px; border: 1px solid #94A3B8; background: #FFFFFF; color: #1E293B; font-size: 11px; font-weight: 800; cursor: pointer; padding: 0; line-height: 1; }
 .tt-ctvr-help-pop { padding: 8px 10px; border-radius: 8px; border: 1px solid #CBD5E1; background: #FFFDF9; color: #334155; font-size: 12px; line-height: 1.45; max-width: 420px; }
 .tt-ctvr-help-pop[hidden] { display: none; }
-.tt-ctvr-empty { padding: 28px 18px; text-align: center; color: #6B7280; }
+.tt-ctvr-empty { padding: 28px 18px; text-align: center; color: #6B7280; font-size: 14px; }
+.tt-ctvr-error { color: #B91C1C; font-size: 12.5px; font-weight: 700; }
+.tt-ctvr-foot { display: flex; align-items: center; justify-content: space-between; padding: 11px 16px; border-top: 1px solid #F1F5F9; font-size: 12.5px; color: #6B7280; background: #FAFAFB; }
+.tt-ctvr-detail-wrap { display: flex; flex-direction: column; gap: 14px; }
+.tt-ctvr-panel { background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.tt-ctvr-info-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 14px; }
+.tt-ctvr-info-cell { display: flex; flex-direction: column; gap: 2px; }
+.tt-ctvr-info-lbl { font-size: 12px; color: #6B7280; }
+.tt-ctvr-info-val { font-size: 13.5px; font-weight: 700; color: #111827; }
 @media (max-width: 860px) {
-  .tt-ctvr-kpis { gap: 8px; }
-  .tt-ctvr-kpi { flex-direction: column; align-items: flex-start; padding: 10px 12px; }
-  .tt-ctvr-kpi-sub { display: none; }
   .tt-ctvr-head-row { display: none; }
-  .tt-ctvr-row { grid-template-columns: 1fr; gap: 8px; }
-  .tt-ctvr-col-detail { justify-content: flex-start; }
-  .tt-ctvr-detail-grid { grid-template-columns: 1fr; }
+  .tt-ctvr-row { grid-template-columns: 1fr; gap: 8px; padding: 14px; }
+  .tt-ctvr-col-actions { justify-content: space-between; }
+  .tt-ctvr-inline-panel { grid-template-columns: 1fr; gap: 12px; padding: 14px; }
+  .tt-ctvr-overdue-bar { width: 100%; box-sizing: border-box; }
+  .tt-ctvr-mobile-close { display: inline-flex; }
   .tt-ctvr-info-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 `;
@@ -564,8 +901,7 @@ function ensureCtvRequestsStyles(doc) {
 }
 
 /**
- * Mounts the v6.9.4 CTV Requests List + Detail workspace inside `hostEl`.
- * Works both standalone (direct tests/routes) and delegated from OpsOrderListView.js.
+ * Mounts the Thẻ 31 M04.2 + M04.3 CTV Requests workspace inside `hostEl`.
  */
 export function renderOpsCtvRequestsView(hostEl, options = {}) {
   const doc = options.doc || hostEl?.ownerDocument || document;
@@ -574,22 +910,29 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
   let destroyed = false;
   const busyReqIds = new Set();
   const replyingReqIds = new Set();
-  const convertingReqIds = new Set();
+  let inlineBookingEditorHandle = null;
+  let mountedBookingRowId = '';
+  let mountedBookingHostEl = null;
+
+  const loadInlineEditor = typeof options.loadInlineEditor === 'function'
+    ? options.loadInlineEditor
+    : () => import('./OpsOrderDetailInlineEditor.js');
 
   let props = {
     client: options.client || null,
     actor: options.actor || {},
     roleFlags: options.roleFlags || {},
     staffList: Array.isArray(options.staffList) ? options.staffList : [],
-    requests: Array.isArray(options.requests) ? options.requests.map(normalizeCtvRequestItem) : [],
+    nowMs: Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now(),
+    requests: [],
     counts: options.counts || null,
     loading: Boolean(options.loading),
     error: String(options.error || ''),
-    statusFilter: String(options.statusFilter || 'actionable'),
-    typeFilter: String(options.typeFilter || 'all'),
+    statusFilter: normalizeStatusTab(options.statusFilter || 'actionable'),
+    groupFilter: String(options.groupFilter || 'all').toUpperCase(),
     assigneeFilter: String(options.assigneeFilter || 'all'),
     searchQuery: String(options.searchQuery || ''),
-    nowMs: Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now(),
+    onBack: typeof options.onBack === 'function' ? options.onBack : null,
     onToast: options.onToast || (() => {}),
     onOpenOrderDetail: options.onOpenOrderDetail || null,
     onOpenEmailPreview: options.onOpenEmailPreview || null,
@@ -600,97 +943,216 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     onStatusFilterChange: options.onStatusFilterChange || null,
     onCategoryFilterChange: options.onCategoryFilterChange || null
   };
+  props.requests = Array.isArray(options.requests)
+    ? options.requests.map((r) => normalizeCtvRequestItem(r, props.nowMs))
+    : [];
 
+  // UI state
   let viewMode = options.initialRequestId ? 'detail' : 'list';
   let activeDetailId = String(options.initialRequestId || '').trim();
-  let openInlineId = '';
-  let inlineDraftOutcome = '';
-  let inlineDraftPublic = '';
-  let inlineDraftInternal = '';
-  let inlineDraftMarkDone = false;
-  let inlineErrorMsg = '';
-  let detailShowAddInternal = false;
-  let detailSelectedTemplateKey = '';
-  let detailDraftPublic = '';
-  let detailDraftInternal = '';
+  let onlyOverdue30m = false;
+  let filterPanelOpen = false;
+  let expandedDetailId = '';
+  let openReplyRowId = '';
+  let replySelectedOutcome = '';
+  let replyDraftText = '';
+  let replyInternalNote = '';
+  let replyErrorMsg = '';
+  let openBookingRowId = '';
+  let bookingLoadingReqId = '';
+
+  // Founder reply templates cache & Screen 3 editor state
+  let founderTemplates = { ...DEFAULT_FOUNDER_REPLY_TEMPLATES };
+  let templatesLoaded = false;
+  let templateEditorMode = ''; // '' | 'header' | 'inline'
+  let templateEditorRowId = '';
+  let templateEditorKey = 'available';
+  let templateEditorDraft = { ...DEFAULT_FOUNDER_REPLY_TEMPLATES };
+  let templateSaving = false;
+  let templateErrorMsg = '';
+
+  function normalizeStatusTab(raw) {
+    const k = String(raw || '').trim().toLowerCase();
+    if (k === 'in_progress' || k === 'claimed') return 'in_progress';
+    if (k === 'done' || k === 'resolved') return 'done';
+    if (k === 'all') return 'all';
+    if (k === 'overdue_30m') {
+      onlyOverdue30m = true;
+      return 'actionable';
+    }
+    return 'actionable';
+  }
+
+  function isFounderActor() {
+    return isFounderCtvRequestsActor(props.actor);
+  }
 
   function isSalesOnlyActor() {
     if (props.roleFlags?.isSalesOnly === true) return true;
     const a = props.actor || {};
-    if (a.isSuperAdmin || a.isManager || a.isFounderViewer || a.isOperator || a.canViewAllBranches) return false;
+    if (isFounderActor() || a.isManager || a.isOperator || a.canViewAllBranches) return false;
     return Boolean(a.isSales || String(a.staffRole || a.role || '').toLowerCase() === 'sales');
   }
 
   function isReadOnly() {
-    return Boolean(props.roleFlags?.isPersonaReadOnly || props.actor?.isPersonaReadOnly);
+    return Boolean(props.roleFlags?.isPersonaReadOnly || props.actor?.isPersonaReadOnly || props.actor?.isPilotPersonaReadOnly);
   }
 
-  function canSalesAccessLinkedOrder(req) {
-    if (!isSalesOnlyActor()) return true;
-    const myEmail = String(props.actor?.email || '').trim().toLowerCase();
-    if (!myEmail) return false;
-    const owner = String(req?.claimedByEmail || req?.assignedSalesEmail || '').trim().toLowerCase();
-    return Boolean(owner && owner === myEmail);
+  function isMobileViewport() {
+    try {
+      const w = doc.defaultView?.innerWidth || globalThis.window?.innerWidth || 1280;
+      return Number(w) <= 860;
+    } catch (_) {
+      return false;
+    }
   }
 
+  function destroyInlineBookingEditor() {
+    if (inlineBookingEditorHandle && typeof inlineBookingEditorHandle.destroy === 'function') {
+      try { inlineBookingEditorHandle.destroy(); } catch (_) {}
+    }
+    inlineBookingEditorHandle = null;
+    mountedBookingRowId = '';
+    mountedBookingHostEl = null;
+  }
+
+  async function ensureTemplatesLoaded() {
+    if (templatesLoaded || !props.client || typeof props.client.getCtvReplyTemplates !== 'function') return;
+    templatesLoaded = true;
+    try {
+      const res = await props.client.getCtvReplyTemplates({});
+      if (destroyed) return;
+      if (res?.templates && typeof res.templates === 'object') {
+        founderTemplates = {
+          available: String(res.templates.available || DEFAULT_FOUNDER_REPLY_TEMPLATES.available),
+          sold_out: String(res.templates.sold_out || DEFAULT_FOUNDER_REPLY_TEMPLATES.sold_out),
+          changed: String(res.templates.changed || DEFAULT_FOUNDER_REPLY_TEMPLATES.changed)
+        };
+      }
+    } catch (_) {
+      templatesLoaded = false;
+    }
+  }
+
+  // Root shell (persistent search input so typing never loses focus)
   const root = el(doc, 'div', 'tt-ctvr-root');
-  root.setAttribute('data-ops-ctv-requests-view', 'v6.9.4');
+  root.setAttribute('data-ops-ctv-requests-view', 'v6.11.34');
   hostEl.innerHTML = '';
   hostEl.appendChild(root);
 
-  // Persistent list shell (so searchInput never loses focus or DOM identity while typing!)
   const listShell = el(doc, 'div', 'tt-ctvr-list-shell');
-  const kpiWrap = el(doc, 'div', 'tt-ctvr-kpis');
-  kpiWrap.setAttribute('data-ctv-kpi-grid', '1');
+  listShell.style.display = 'flex';
+  listShell.style.flexDirection = 'column';
+  listShell.style.gap = '12px';
 
-  const surface = el(doc, 'div', 'tt-ctvr-surface');
-  const tabsWrap = el(doc, 'div', 'tt-ctvr-tabs');
-  tabsWrap.setAttribute('role', 'tablist');
-  tabsWrap.setAttribute('data-ctv-type-tabs', '1');
+  // Header
+  const headerBar = el(doc, 'div', 'tt-ctvr-header');
+  headerBar.setAttribute('data-ctv-header', '1');
 
-  const filterBar = el(doc, 'div', 'tt-ctvr-filters');
-  filterBar.setAttribute('data-ctv-filter-bar', '1');
+  const headerLeft = el(doc, 'div', 'tt-ctvr-header-left');
+  const backBtn = el(doc, 'button', 'tt-ctvr-back-btn');
+  backBtn.type = 'button';
+  backBtn.setAttribute('aria-label', 'Quay lại');
+  backBtn.setAttribute('data-action', 'back-to-orders');
+  backBtn.appendChild(svgIcon(doc, 'back', 16));
+  backBtn.addEventListener('click', () => { props.onBack?.(); });
 
+  const pageTitle = el(doc, 'h2', 'tt-ctvr-page-title', 'Yêu cầu CTV');
+  const headerCountBadge = el(doc, 'span', 'tt-ctvr-count-badge', '0');
+  headerCountBadge.setAttribute('data-ctv-header-count', '1');
+  headerLeft.append(backBtn, pageTitle, headerCountBadge);
+
+  const headerRight = el(doc, 'div', 'tt-ctvr-header-right');
+  headerRight.setAttribute('data-ctv-header-right', '1');
+  headerBar.append(headerLeft, headerRight);
+
+  // Overdue 30m red alert banner
+  const overdueBar = el(doc, 'div', 'tt-ctvr-overdue-bar');
+  overdueBar.setAttribute('data-ctv-overdue-banner', '1');
+  overdueBar.hidden = true;
+  const overdueLeft = el(doc, 'span', 'tt-ctvr-overdue-left');
+  const overdueText = el(doc, 'span', '', '0 yêu cầu quá 30 phút');
+  overdueText.setAttribute('data-ctv-overdue-count-text', '1');
+  overdueLeft.append(svgIcon(doc, 'clock', 15), overdueText);
+  const overdueFilterBtn = el(doc, 'button', 'tt-ctvr-overdue-filter-btn', 'Lọc');
+  overdueFilterBtn.type = 'button';
+  overdueFilterBtn.setAttribute('data-action', 'filter-overdue-30m');
+  overdueFilterBtn.addEventListener('click', () => {
+    onlyOverdue30m = !onlyOverdue30m;
+    if (onlyOverdue30m) props.statusFilter = 'actionable';
+    renderControls();
+    renderListRows();
+  });
+  overdueBar.append(overdueLeft, overdueFilterBtn);
+
+  // Founder header-level template editor host (Position 1 of 2 — works even when list is empty!)
+  const headerTemplateEditorSlot = el(doc, 'div');
+  headerTemplateEditorSlot.setAttribute('data-ctv-header-template-slot', '1');
+
+  // Toolbar: 4 Status Tabs + Search + Bộ lọc
+  const toolbar = el(doc, 'div', 'tt-ctvr-toolbar');
+  const statusTabsWrap = el(doc, 'div', 'tt-ctvr-status-tabs');
+  statusTabsWrap.setAttribute('role', 'tablist');
+  statusTabsWrap.setAttribute('data-ctv-status-tabs', '1');
+
+  const searchRow = el(doc, 'div', 'tt-ctvr-search-row');
+  searchRow.setAttribute('data-ctv-filter-bar', '1');
+  const searchWrap = el(doc, 'div', 'tt-ctvr-search-wrap');
+  const searchIcon = el(doc, 'span', 'tt-ctvr-search-icon');
+  searchIcon.appendChild(svgIcon(doc, 'search', 14));
   const searchInp = doc.createElement('input');
   searchInp.type = 'search';
   searchInp.className = 'tt-ctvr-search';
   searchInp.setAttribute('data-ctv-unified-search', '1');
-  searchInp.placeholder = 'Tìm mã, tên CTV, khách sạn...';
-  searchInp.setAttribute('aria-label', 'Tìm mã YC000001, TT-XXXXXX, tên CTV hoặc khách sạn');
+  searchInp.placeholder = 'Tìm mã, CTV, khách sạn';
+  searchInp.setAttribute('aria-label', 'Tìm mã, CTV, khách sạn');
   searchInp.value = props.searchQuery;
   searchInp.addEventListener('input', () => {
     props.searchQuery = searchInp.value;
     props.onSearchChange?.(props.searchQuery);
-    renderListContentOnly();
+    renderListRows();
+  });
+  searchWrap.append(searchIcon, searchInp);
+
+  const filterToggleBtn = el(doc, 'button', 'tt-ctvr-btn');
+  filterToggleBtn.type = 'button';
+  filterToggleBtn.setAttribute('data-action', 'toggle-filter-drawer');
+  filterToggleBtn.setAttribute('aria-expanded', 'false');
+  filterToggleBtn.append(svgIcon(doc, 'filter', 14), el(doc, 'span', '', 'Bộ lọc'));
+  filterToggleBtn.addEventListener('click', () => {
+    filterPanelOpen = !filterPanelOpen;
+    filterToggleBtn.setAttribute('aria-expanded', filterPanelOpen ? 'true' : 'false');
+    filterPanel.hidden = !filterPanelOpen;
   });
 
-  const statusSel = doc.createElement('select');
-  statusSel.className = 'tt-ctvr-select';
-  statusSel.setAttribute('data-ctv-status-select', '1');
-  statusSel.setAttribute('aria-label', 'Lọc theo trạng thái');
+  searchRow.append(searchWrap, filterToggleBtn);
+  toolbar.append(statusTabsWrap, searchRow);
+
+  // Filter Panel (Group GIA/HT/BS + Role-scoped Assignee)
+  const filterPanel = el(doc, 'div', 'tt-ctvr-filter-panel');
+  filterPanel.setAttribute('data-ctv-filter-panel', '1');
+  filterPanel.hidden = true;
+
+  const groupSel = doc.createElement('select');
+  groupSel.className = 'tt-ctvr-select';
+  groupSel.setAttribute('data-ctv-group-filter', '1');
+  groupSel.setAttribute('aria-label', 'Lọc theo nhóm yêu cầu');
   for (const opt of [
-    { value: 'actionable', label: 'Cần xử lý' },
-    { value: 'unassigned', label: 'Chưa tiếp nhận' },
-    { value: 'overdue_30m', label: 'Quá 30 phút' },
-    { value: 'in_progress', label: 'Đang xử lý' },
-    { value: 'waiting_confirm', label: 'Chờ khách chốt' },
-    { value: 'done', label: 'Hoàn tất' },
-    { value: 'all', label: 'Tất cả trạng thái' }
+    { value: 'ALL', label: 'Tất cả nhóm (GIA / HT / BS)' },
+    { value: 'GIA', label: 'GIA · Hỏi giá / Booking' },
+    { value: 'HT', label: 'HT · Góp ý & hỗ trợ' },
+    { value: 'BS', label: 'BS · Bổ sung bảng giá' }
   ]) {
     const o = doc.createElement('option');
     o.value = opt.value;
     o.textContent = opt.label;
-    statusSel.appendChild(o);
+    groupSel.appendChild(o);
   }
-  statusSel.value = props.statusFilter || 'actionable';
-  statusSel.addEventListener('change', () => {
-    props.statusFilter = statusSel.value;
-    props.onStatusFilterChange?.(props.statusFilter);
-    renderKpisAndControls();
-    renderListContentOnly();
-    if (typeof props.onReload === 'function') {
-      props.onReload({ statusFilter: props.statusFilter });
-    }
+  groupSel.value = ['GIA', 'HT', 'BS'].includes(props.groupFilter) ? props.groupFilter : 'ALL';
+  groupSel.addEventListener('change', () => {
+    props.groupFilter = groupSel.value || 'ALL';
+    props.onCategoryFilterChange?.(props.groupFilter === 'ALL' ? 'all' : props.groupFilter.toLowerCase());
+    renderListRows();
   });
 
   const assigneeSel = doc.createElement('select');
@@ -699,27 +1161,30 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
   assigneeSel.setAttribute('aria-label', 'Lọc theo người phụ trách');
   assigneeSel.addEventListener('change', () => {
     props.assigneeFilter = assigneeSel.value || 'all';
-    renderListContentOnly();
+    renderListRows();
   });
 
-  filterBar.append(searchInp, statusSel, assigneeSel);
+  filterPanel.append(groupSel, assigneeSel);
 
+  // List Table Surface
+  const surface = el(doc, 'div', 'tt-ctvr-surface');
   const headRow = el(doc, 'div', 'tt-ctvr-head-row');
   headRow.append(
-    el(doc, 'span', '', 'LOẠI / MÃ YÊU CẦU'),
-    el(doc, 'span', '', 'NỘI DUNG'),
-    el(doc, 'span', '', 'PHỤ TRÁCH'),
-    el(doc, 'span', '', 'TRẠNG THÁI'),
-    el(doc, 'span', '', '')
+    el(doc, 'span', '', 'Yêu cầu'),
+    el(doc, 'span', '', 'Nội dung'),
+    el(doc, 'span', '', 'CTV gửi lúc'),
+    el(doc, 'span', '', 'Phụ trách'),
+    el(doc, 'span', '', 'Trạng thái'),
+    el(doc, 'span', '', 'Thao tác')
   );
-
   const listBody = el(doc, 'div', 'tt-ctvr-list');
   listBody.setAttribute('data-ctv-requests-list', 'true');
-
   const footBar = el(doc, 'div', 'tt-ctvr-foot');
-  surface.append(tabsWrap, filterBar, headRow, listBody, footBar);
-  listShell.append(kpiWrap, surface);
+  surface.append(headRow, listBody, footBar);
 
+  listShell.append(headerBar, overdueBar, headerTemplateEditorSlot, toolbar, filterPanel, surface);
+
+  // Optional legacy standalone Detail Shell (kept for openDetail() callers such as v6107_loyalty_ui)
   const detailShell = el(doc, 'div', 'tt-ctvr-detail-wrap');
   detailShell.hidden = true;
 
@@ -739,21 +1204,215 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
         });
         if (destroyed) return;
         const rawArr = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.requests) ? res.requests : []);
-        props.requests = rawArr.map(normalizeCtvRequestItem);
+        props.requests = rawArr.map((r) => normalizeCtvRequestItem(r, props.nowMs));
         props.counts = res?.counts || null;
         props.onSyncCounts?.(res, props.requests);
       } catch (_) {}
     }
   }
 
-  async function handleAtomicClaim(req, { openComposer = true } = {}) {
-    if (!req?.requestId || !props.client || isReadOnly() || busyReqIds.has(req.requestId)) return;
+  function openTemplateEditor(mode, rowId = '') {
+    if (!isFounderActor() || isReadOnly()) return;
+    templateEditorMode = mode;
+    templateEditorRowId = mode === 'inline' ? rowId : '';
+    templateEditorKey = 'available';
+    templateErrorMsg = '';
+    templateEditorDraft = { ...founderTemplates };
+    ensureTemplatesLoaded().then(() => {
+      if (!destroyed && templateEditorMode === mode) {
+        templateEditorDraft = { ...founderTemplates };
+        renderCurrentMode();
+      }
+    });
+    renderCurrentMode();
+  }
+
+  function closeTemplateEditor() {
+    templateEditorMode = '';
+    templateEditorRowId = '';
+    templateErrorMsg = '';
+    renderCurrentMode();
+  }
+
+  async function saveTemplateEditor() {
+    if (!isFounderActor() || isReadOnly() || templateSaving) return;
+    const clean = {
+      available: String(templateEditorDraft.available || '').trim(),
+      sold_out: String(templateEditorDraft.sold_out || '').trim(),
+      changed: String(templateEditorDraft.changed || '').trim()
+    };
+    if (!clean.available || !clean.sold_out || !clean.changed) {
+      templateErrorMsg = 'Vui lòng nhập đầy đủ nội dung cho cả 3 kịch bản (Còn phòng, Hết phòng, Có thay đổi).';
+      renderCurrentMode();
+      return;
+    }
+    templateSaving = true;
+    templateErrorMsg = '';
+    renderCurrentMode();
+    try {
+      if (props.client && typeof props.client.saveCtvReplyTemplates === 'function') {
+        const res = await props.client.saveCtvReplyTemplates(clean);
+        if (destroyed) return;
+        if (res?.templates && typeof res.templates === 'object') {
+          founderTemplates = {
+            available: String(res.templates.available || clean.available),
+            sold_out: String(res.templates.sold_out || clean.sold_out),
+            changed: String(res.templates.changed || clean.changed)
+          };
+        } else {
+          founderTemplates = { ...clean };
+        }
+      } else {
+        founderTemplates = { ...clean };
+      }
+      templatesLoaded = true;
+      templateEditorMode = '';
+      templateEditorRowId = '';
+      props.onToast?.('Đã lưu kịch bản phản hồi CTV.', 'success');
+    } catch (err) {
+      if (!destroyed) {
+        templateErrorMsg = err?.message || 'Không thể lưu kịch bản phản hồi.';
+        props.onToast?.(templateErrorMsg, 'error');
+      }
+    } finally {
+      templateSaving = false;
+      if (!destroyed) renderCurrentMode();
+    }
+  }
+
+  function buildTemplateEditorPanel(mode) {
+    // STRICT Founder-only 0-DOM guard
+    if (!isFounderActor() || isReadOnly()) return null;
+    const card = el(doc, 'section', 'tt-ctvr-tpl-editor-card');
+    card.setAttribute('data-ctv-template-editor', mode);
+
+    const head = el(doc, 'div', 'tt-ctvr-section-head');
+    head.appendChild(el(doc, 'span', 'tt-ctvr-section-lbl', 'Sửa kịch bản'));
+    const closeBtn = el(doc, 'button', 'tt-ctvr-btn-ghost');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Đóng sửa kịch bản');
+    closeBtn.setAttribute('data-action', 'cancel-template-editor');
+    closeBtn.appendChild(svgIcon(doc, 'close', 16));
+    closeBtn.addEventListener('click', closeTemplateEditor);
+    head.appendChild(closeBtn);
+    card.appendChild(head);
+
+    if (templateErrorMsg) {
+      const errEl = el(doc, 'div', 'tt-ctvr-error', templateErrorMsg);
+      errEl.setAttribute('data-ctv-template-error', '1');
+      card.appendChild(errEl);
+    }
+
+    // 3 template buttons: Còn phòng, Hết phòng, Có thay đổi
+    const tplRow = el(doc, 'div', 'tt-ctvr-tpl-btn-row');
+    for (const def of [
+      { key: 'available', label: 'Còn phòng' },
+      { key: 'sold_out', label: 'Hết phòng' },
+      { key: 'changed', label: 'Có thay đổi' }
+    ]) {
+      const active = templateEditorKey === def.key;
+      const b = el(doc, 'button', `tt-ctvr-tpl-btn${active ? ' is-active' : ''}`);
+      b.type = 'button';
+      b.setAttribute('data-tpl-key', def.key);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      if (active) b.appendChild(svgIcon(doc, 'check', 14));
+      b.appendChild(el(doc, 'span', '', def.label));
+      b.addEventListener('click', () => {
+        templateEditorKey = def.key;
+        renderCurrentMode();
+      });
+      tplRow.appendChild(b);
+    }
+    card.appendChild(tplRow);
+
+    // 4 variable insertion chips
+    const varWrap = el(doc, 'div');
+    varWrap.style.display = 'flex';
+    varWrap.style.flexDirection = 'column';
+    varWrap.style.gap = '6px';
+    varWrap.appendChild(el(doc, 'span', 'tt-ctvr-info-lbl', 'Chèn thông tin từ yêu cầu'));
+    const chipsRow = el(doc, 'div', 'tt-ctvr-var-chips');
+    for (const varName of CTV_TEMPLATE_VARIABLES) {
+      const chip = el(doc, 'button', 'tt-ctvr-var-chip', varName);
+      chip.type = 'button';
+      chip.setAttribute('data-tpl-var', varName);
+      chip.addEventListener('click', () => {
+        const token = `{${varName}}`;
+        const curVal = String(ta.value || '');
+        const start = typeof ta.selectionStart === 'number' ? ta.selectionStart : curVal.length;
+        const end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : curVal.length;
+        const nextVal = `${curVal.slice(0, start)}${token}${curVal.slice(end)}`;
+        ta.value = nextVal;
+        templateEditorDraft[templateEditorKey] = nextVal;
+        try {
+          ta.focus();
+          const pos = start + token.length;
+          ta.setSelectionRange(pos, pos);
+        } catch (_) {}
+      });
+      chipsRow.appendChild(chip);
+    }
+    varWrap.appendChild(chipsRow);
+    card.appendChild(varWrap);
+
+    // Textarea: Nội dung mẫu
+    const taWrap = el(doc, 'div');
+    taWrap.style.display = 'flex';
+    taWrap.style.flexDirection = 'column';
+    taWrap.style.gap = '6px';
+    taWrap.appendChild(el(doc, 'span', 'tt-ctvr-info-lbl', 'Nội dung mẫu'));
+    const ta = doc.createElement('textarea');
+    ta.className = 'tt-ctvr-textarea';
+    ta.setAttribute('data-field', 'templateContent');
+    ta.value = String(templateEditorDraft[templateEditorKey] || '');
+    ta.addEventListener('input', () => {
+      templateEditorDraft[templateEditorKey] = ta.value;
+    });
+    taWrap.appendChild(ta);
+    card.appendChild(taWrap);
+
+    // 2 bottom buttons: Hủy & Lưu kịch bản
+    const foot = el(doc, 'div', 'tt-ctvr-composer-actions');
+    foot.style.justifyContent = 'flex-end';
+    const cancelBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-burgundy', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.setAttribute('data-action', 'cancel-template-editor');
+    cancelBtn.addEventListener('click', closeTemplateEditor);
+
+    const saveBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-primary', templateSaving ? 'Đang lưu...' : 'Lưu kịch bản');
+    saveBtn.type = 'button';
+    saveBtn.disabled = templateSaving;
+    saveBtn.setAttribute('data-action', 'save-template-editor');
+    saveBtn.addEventListener('click', saveTemplateEditor);
+
+    foot.append(cancelBtn, saveBtn);
+    card.appendChild(foot);
+    return card;
+  }
+
+  async function handleAtomicClaimAndOpenReply(req) {
+    if (!req?.requestId || isReadOnly() || busyReqIds.has(req.requestId)) return;
+    if (!props.client) {
+      // Allow offline/local preview fallback if no client
+      req.claimedByEmail = String(props.actor?.email || 'sales@timestravel.vn').toLowerCase();
+      req.claimedByName = String(props.actor?.name || 'Bạn');
+      req.isClaimed = true;
+      req.isInProgress = true;
+      req.isPendingUnclaimed = false;
+      req.isOverdue30m = false;
+      req.status = 'Đang xử lý';
+      openInlineReplyFor(req);
+      return;
+    }
     const useClaimUnified = typeof props.client.claimCtvRequest === 'function';
     const useClaimSupport = req.isSupportFeedback && typeof props.client.claimSupportTicket === 'function';
-    if (!useClaimUnified && !useClaimSupport) return;
+    if (!useClaimUnified && !useClaimSupport) {
+      openInlineReplyFor(req);
+      return;
+    }
 
     busyReqIds.add(req.requestId);
-    renderCurrentMode();
+    renderListRows();
     try {
       const res = useClaimUnified
         ? await props.client.claimCtvRequest({ requestId: req.requestId, claimOnly: true })
@@ -772,15 +1431,16 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
       req.assignedSalesEmail = claimerEmail;
       req.assignedSalesName = claimerName;
       req.isClaimed = true;
+      req.isInProgress = true;
+      req.isPendingUnclaimed = false;
       req.isUnassigned = false;
       req.isOverdue30m = false;
-      req.status = String(res?.statusLabel || res?.status || 'Đang xử lý').trim();
-      if (openComposer && viewMode === 'list') {
-        openInlineComposerFor(req, req.requestType === CTV_REQUEST_TYPES.BOOKING_INQUIRY ? 'custom' : 'default');
-      }
+      req.status = 'Đang xử lý';
       busyReqIds.delete(req.requestId);
-      renderCurrentMode();
-      props.onToast?.(`Đã tiếp nhận yêu cầu ${req.requestCode || req.requestId}.`, 'success');
+      await ensureTemplatesLoaded();
+      if (destroyed) return;
+      openInlineReplyFor(req);
+      props.onToast?.(`Đã tiếp nhận yêu cầu ${req.displayCode || req.requestCode}.`, 'success');
       await reloadAfterMutation();
     } catch (err) {
       if (destroyed) return;
@@ -806,11 +1466,11 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
           req.assignedSalesName = byName;
         }
         req.isClaimed = true;
+        req.isInProgress = true;
+        req.isPendingUnclaimed = false;
         req.isUnassigned = false;
-        props.onToast?.(
-          err?.payload?.message || `Yêu cầu đã được ${byName} tiếp nhận.`,
-          'warn'
-        );
+        req.isOverdue30m = false;
+        props.onToast?.(err?.payload?.message || `Yêu cầu đã được ${byName} tiếp nhận.`, 'warn');
         await reloadAfterMutation();
       } else {
         props.onToast?.(err?.message || 'Không thể tiếp nhận yêu cầu CTV.', 'error');
@@ -821,46 +1481,91 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     }
   }
 
-  async function handleSendReply(req, { publicReply = '', internalNote = '', markDone = false, availabilityOutcome = '', replyTemplateKey = '' } = {}) {
+  function openInlineReplyFor(req, presetOutcome = '') {
+    openReplyRowId = req.requestId;
+    expandedDetailId = '';
+    replyErrorMsg = '';
+    replyInternalNote = '';
+    if (req.shortPrefix === 'GIA') {
+      const outcome = presetOutcome || 'available';
+      replySelectedOutcome = outcome;
+      const tpl = founderTemplates[outcome] || DEFAULT_FOUNDER_REPLY_TEMPLATES[outcome] || '';
+      replyDraftText = tpl ? sanitizeAndFillCtvReplyTemplate(tpl, req).text : '';
+    } else {
+      replySelectedOutcome = '';
+      replyDraftText = '';
+    }
+    ensureTemplatesLoaded().then(() => {
+      if (!destroyed && openReplyRowId === req.requestId && req.shortPrefix === 'GIA' && replySelectedOutcome) {
+        const tpl = founderTemplates[replySelectedOutcome];
+        if (tpl && !replyDraftText) {
+          replyDraftText = sanitizeAndFillCtvReplyTemplate(tpl, req).text;
+          renderListRows();
+        }
+      }
+    });
+    renderCurrentMode();
+  }
+
+  function closeInlineReply() {
+    openReplyRowId = '';
+    replyErrorMsg = '';
+    if (templateEditorMode === 'inline') {
+      templateEditorMode = '';
+      templateEditorRowId = '';
+    }
+    renderCurrentMode();
+  }
+
+  async function handleSendReply(req, { publicReply = '', internalNote = '', markDone = false, availabilityOutcome = '' } = {}) {
     if (!req?.requestId || !props.client || isReadOnly() || replyingReqIds.has(req.requestId)) return false;
-    const pub = String(publicReply || '').trim();
+    const rawPub = String(publicReply || '').trim();
     const priv = String(internalNote || '').trim();
-    if (!pub && !priv && !markDone) {
-      inlineErrorMsg = 'Vui lòng nhập Phản hồi gửi CTV hoặc Ghi chú nội bộ (hoặc chọn Đánh dấu hoàn tất).';
+
+    if (!rawPub && !priv && !markDone) {
+      replyErrorMsg = 'Vui lòng nhập nội dung gửi CTV hoặc ghi chú nội bộ.';
       renderCurrentMode();
       return false;
     }
 
+    // Validate zero unresolved {...} placeholders before sending to CTV!
+    let pub = rawPub;
+    if (rawPub) {
+      const sanitized = sanitizeAndFillCtvReplyTemplate(rawPub, req);
+      if (!sanitized.ok) {
+        replyErrorMsg = `Vui lòng điền hoặc xóa biến chưa có dữ liệu trước khi gửi: ${sanitized.unresolvedTokens.join(', ')}`;
+        renderCurrentMode();
+        return false;
+      }
+      pub = sanitized.text;
+    }
+
     replyingReqIds.add(req.requestId);
-    inlineErrorMsg = '';
+    replyErrorMsg = '';
     renderCurrentMode();
     try {
-      let res = null;
       if (typeof props.client.respondCtvRequest === 'function') {
         const payload = {
           requestId: req.requestId,
           publicReply: pub,
           internalNote: priv,
-          markDone: Boolean(markDone)
+          markDone: Boolean(markDone),
+          // M04.3: Sending a reply KEEPS status "Đang xử lý" unless Sales explicitly clicks "Đánh dấu Đã xong"!
+          keepInProgress: !markDone
         };
         if (availabilityOutcome && availabilityOutcome !== 'custom') {
           payload.availabilityOutcome = availabilityOutcome;
         }
-        if (replyTemplateKey) {
-          payload.replyTemplateKey = replyTemplateKey;
-        }
-        res = await props.client.respondCtvRequest(payload);
+        await props.client.respondCtvRequest(payload);
       } else if (req.isSupportFeedback && typeof props.client.respondSupportTicket === 'function') {
-        res = await props.client.respondSupportTicket(req.requestId, { publicReply: pub, replyText: pub, internalNote: priv });
+        if (pub || priv) {
+          await props.client.respondSupportTicket(req.requestId, { publicReply: pub, replyText: pub, internalNote: priv });
+        }
         if (markDone && typeof props.client.resolveSupportTicket === 'function') {
           await props.client.resolveSupportTicket(req.requestId, { note: priv || pub });
         }
-      } else if (availabilityOutcome && typeof props.client.respondCtvInquiry === 'function') {
-        const codeMap = { available: 'CON_PHONG', sold_out: 'HET_PHONG', changed: 'CO_THAY_DOI' };
-        res = await props.client.respondCtvInquiry(req.requestId, {
-          result: codeMap[availabilityOutcome] || 'CON_PHONG',
-          note: pub || priv
-        });
+      } else if (markDone && typeof props.client.updateCtvRequestMeta === 'function') {
+        await props.client.updateCtvRequestMeta({ requestId: req.requestId, status: 'Hoàn tất' });
       } else {
         throw new Error('Chưa kết nối API phản hồi yêu cầu CTV.');
       }
@@ -885,28 +1590,34 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
       if (availabilityOutcome) req.availabilityOutcome = availabilityOutcome;
       if (markDone) {
         req.isResolved = true;
+        req.isInProgress = false;
         req.isActionable = false;
+        req.status = 'Đã xong';
+        openReplyRowId = '';
+      } else {
+        // Strictly keep "Đang xử lý" after clicking "Gửi"!
+        req.isClaimed = true;
+        req.isInProgress = true;
+        req.isPendingUnclaimed = false;
+        req.isResolved = false;
+        req.status = 'Đang xử lý';
       }
-      req.status = String(res?.status || (markDone ? 'Hoàn tất' : (availabilityOutcome === 'available' ? 'Chờ khách chốt' : 'Đã phản hồi'))).trim();
-      openInlineId = '';
-      inlineDraftPublic = '';
-      inlineDraftInternal = '';
-      inlineDraftMarkDone = false;
-      inlineDraftOutcome = '';
+      replyDraftText = '';
+      replyInternalNote = '';
       replyingReqIds.delete(req.requestId);
       renderCurrentMode();
       props.onToast?.(
-        pub
-          ? `Đã gửi phản hồi tới CTV cho ${req.requestCode || req.requestId}.`
-          : (markDone ? `Đã hoàn tất yêu cầu ${req.requestCode || req.requestId}.` : `Đã lưu ghi chú nội bộ cho ${req.requestCode || req.requestId}.`),
+        markDone
+          ? `Đã đánh dấu hoàn tất yêu cầu ${req.displayCode || req.requestCode}.`
+          : (pub ? `Đã gửi phản hồi tới CTV cho ${req.displayCode || req.requestCode}.` : 'Đã lưu ghi chú nội bộ.'),
         'success'
       );
       await reloadAfterMutation();
       return true;
     } catch (err) {
       if (!destroyed) {
-        inlineErrorMsg = err?.message || 'Không thể gửi phản hồi yêu cầu CTV.';
-        props.onToast?.(inlineErrorMsg, 'error');
+        replyErrorMsg = err?.message || 'Không thể gửi phản hồi yêu cầu CTV.';
+        props.onToast?.(replyErrorMsg, 'error');
       }
       return false;
     } finally {
@@ -915,147 +1626,267 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     }
   }
 
-  async function handleConvertToBooking(req) {
-    if (!req?.requestId || !props.client || isReadOnly()) return;
-    if (req.requestType !== CTV_REQUEST_TYPES.BOOKING_INQUIRY) {
-      props.onToast?.('Yêu cầu Thông tin gấp / Góp ý & hỗ trợ không sinh Booking.', 'warn');
+  /**
+   * M04.2: Opens the inline M01 booking editor directly below the request card on the same page.
+   * - Lazy-imports `./OpsOrderDetailInlineEditor.js` (0 KB when browsing list)
+   * - If req.linkedOrderCode exists -> opens existing order (mode: 'edit_existing', 0 duplicate)
+   * - If new -> mode: 'create_from_ctv_request' with orderCode: '' (TIMESBK allocated ONLY on Save!)
+   */
+  async function handleOpenInlineBooking(req) {
+    if (!req?.requestId || isReadOnly()) return;
+    if (req.shortPrefix !== 'GIA') {
+      props.onToast?.('Yêu cầu Hỗ trợ (HT) hoặc Bổ sung bảng giá (BS) không tạo booking phòng.', 'warn');
       return;
     }
-    if (req.linkedOrderCode || convertingReqIds.has(req.requestId) || busyReqIds.has(req.requestId)) return;
-    const useNew = typeof props.client.convertCtvRequestToBooking === 'function';
-    const useOld = typeof props.client.convertCtvRequest === 'function';
-    if (!useNew && !useOld) {
-      props.onToast?.('Chưa kết nối API Tạo booking từ yêu cầu CTV.', 'error');
-      return;
-    }
-    convertingReqIds.add(req.requestId);
-    renderCurrentMode();
-    try {
-      const res = useNew
-        ? await props.client.convertCtvRequestToBooking({ requestId: req.requestId })
-        : await props.client.convertCtvRequest(req.requestId, {});
-      if (destroyed) return;
-      const orderCode = String(res?.linkedOrderCode || res?.orderCode || res?.order?.orderCode || '').trim().toUpperCase();
-      if (!orderCode) {
-        throw new Error(res?.message || 'Máy chủ không trả về mã đơn booking sau khi tạo.');
-      }
-      req.linkedOrderCode = orderCode;
-      req.linkedOpsOrderCode = orderCode;
-      req.status = String(res?.status || `Đã tạo booking ${orderCode}`).trim();
-      req.isOverdue30m = false;
-      props.onToast?.(`Đã tạo booking ${orderCode} từ yêu cầu ${req.requestCode || req.requestId}.`, 'success');
-      props.onCtvRequestConverted?.({ requestId: req.requestId, orderCode, response: res });
-      await reloadAfterMutation();
-    } catch (err) {
-      if (destroyed) return;
-      const linked = String(err?.payload?.linkedOrderCode || err?.payload?.linkedOpsOrderCode || '').trim().toUpperCase();
-      if (linked) {
-        req.linkedOrderCode = linked;
-        req.linkedOpsOrderCode = linked;
-      }
-      props.onToast?.(err?.message || 'Không thể tạo booking từ yêu cầu CTV.', 'error');
-    } finally {
-      convertingReqIds.delete(req.requestId);
-      if (!destroyed) renderCurrentMode();
-    }
-  }
 
-  async function handleUpdateMeta(req, metaPatch = {}) {
-    if (!req?.requestId || !props.client || isReadOnly() || busyReqIds.has(req.requestId)) return false;
-    const payload = { requestId: req.requestId, ...metaPatch };
-    const prevSnapshot = {
-      assignedSalesEmail: req.assignedSalesEmail,
-      assignedSalesName: req.assignedSalesName,
-      claimedByEmail: req.claimedByEmail,
-      claimedByName: req.claimedByName,
-      status: req.status,
-      isResolved: req.isResolved,
-      isActionable: req.isActionable
+    if (openBookingRowId === req.requestId) {
+      // Already open on this row -> keep focus
+      return;
+    }
+
+    destroyInlineBookingEditor();
+    openBookingRowId = req.requestId;
+    bookingLoadingReqId = req.requestId;
+
+    const bkHost = el(doc, 'div', 'tt-ctvr-booking-inline-host');
+    bkHost.setAttribute('data-ctv-inline-booking-host', req.requestId);
+    const bkHead = el(doc, 'div', 'tt-ctvr-booking-inline-head');
+    bkHead.appendChild(el(
+      doc,
+      'strong',
+      '',
+      req.linkedOrderCode
+        ? `Chi tiết booking ${req.linkedOrderCode} (Yêu cầu ${req.displayCode})`
+        : `Tạo booking từ yêu cầu ${req.displayCode}`
+    ));
+    const bkClose = el(doc, 'button', 'tt-ctvr-btn-ghost', 'Đóng khung booking');
+    bkClose.type = 'button';
+    bkClose.setAttribute('data-action', 'close-inline-booking');
+    bkClose.addEventListener('click', () => {
+      destroyInlineBookingEditor();
+      openBookingRowId = '';
+      bookingLoadingReqId = '';
+      renderListRows();
+    });
+    bkHead.appendChild(bkClose);
+    const editorHost = el(doc, 'div');
+    editorHost.setAttribute('data-ctv-inline-booking-body', req.requestId);
+    editorHost.appendChild(el(doc, 'div', 'tt-ctvr-empty', 'Đang tải biểu mẫu booking M01...'));
+    bkHost.append(bkHead, editorHost);
+
+    mountedBookingRowId = req.requestId;
+    mountedBookingHostEl = bkHost;
+    renderListRows();
+
+    const isExisting = Boolean(req.linkedOrderCode);
+    let initialOrder = buildInlineBookingDraftFromRequest(req, props.actor);
+    if (isExisting && props.client && typeof props.client.getOrderDetail === 'function') {
+      try {
+        const det = await props.client.getOrderDetail(req.linkedOrderCode);
+        if (!destroyed && det?.order) {
+          initialOrder = {
+            ...det.order,
+            items: Array.isArray(det.items) ? det.items : (Array.isArray(det.order.items) ? det.order.items : initialOrder.items)
+          };
+        }
+      } catch (_) {}
+    }
+    if (destroyed || openBookingRowId !== req.requestId) return;
+
+    const wrappedClient = props.client
+      ? Object.assign(Object.create(Object.getPrototypeOf(props.client)), props.client, {
+          saveBookingFromCtvRequest: (requestIdArg, orderDraftArg, extraArg) => {
+            if (typeof props.client.saveBookingFromCtvRequest === 'function') {
+              return props.client.saveBookingFromCtvRequest(requestIdArg || req.requestId, orderDraftArg || {}, extraArg || {});
+            }
+            if (typeof props.client.convertCtvRequestToBooking === 'function') {
+              return props.client.convertCtvRequestToBooking({ requestId: requestIdArg || req.requestId, orderDraft: orderDraftArg || {} });
+            }
+            if (typeof props.client.convertCtvRequest === 'function') {
+              return props.client.convertCtvRequest(requestIdArg || req.requestId, { orderDraft: orderDraftArg || {} });
+            }
+            return Promise.reject(new Error('Chưa kết nối API lưu booking từ yêu cầu CTV.'));
+          }
+        })
+      : null;
+
+    const onSaved = async (savedRes = {}) => {
+      const newCode = String(
+        savedRes?.orderCode || savedRes?.linkedOrderCode || savedRes?.order?.orderCode || ''
+      ).trim().toUpperCase();
+      if (newCode) {
+        req.linkedOrderCode = newCode;
+        req.linkedOpsOrderCode = newCode;
+        req.isClaimed = true;
+        req.isInProgress = true;
+        req.isOverdue30m = false;
+      }
+      props.onToast?.(
+        newCode
+          ? `Đã lưu booking ${newCode} cho yêu cầu ${req.displayCode || req.requestCode}.`
+          : 'Đã lưu thay đổi booking.',
+        'success'
+      );
+      if (newCode) {
+        props.onCtvRequestConverted?.({ requestId: req.requestId, orderCode: newCode, response: savedRes });
+      }
+      await reloadAfterMutation();
+      if (!destroyed) renderCurrentMode();
     };
-    busyReqIds.add(req.requestId);
-    renderCurrentMode();
+
+    const onCancel = () => {
+      destroyInlineBookingEditor();
+      openBookingRowId = '';
+      bookingLoadingReqId = '';
+      renderListRows();
+    };
+
     try {
-      let res = null;
-      if (typeof props.client.updateCtvRequestMeta === 'function') {
-        res = await props.client.updateCtvRequestMeta(payload);
-      } else if (typeof props.client._request === 'function') {
-        res = await props.client._request('/api/ops-orders', {
-          method: 'POST',
-          body: { action: 'update_ctv_request_meta', ...payload }
+      const mod = await loadInlineEditor();
+      if (destroyed || openBookingRowId !== req.requestId) return;
+      const mountFn = mod?.mountOpsOrderDetailInlineEditor;
+      if (typeof mountFn === 'function') {
+        bookingLoadingReqId = '';
+        editorHost.innerHTML = '';
+        inlineBookingEditorHandle = mountFn(editorHost, {
+          doc,
+          mode: isExisting ? 'edit_existing' : 'create_from_ctv_request',
+          order: initialOrder,
+          actor: props.actor,
+          client: wrappedClient,
+          ctvRequest: req,
+          isMobile: isMobileViewport(),
+          onToast: props.onToast,
+          onSaved,
+          onCancel
         });
-      } else {
-        throw new Error('Chưa kết nối API cập nhật trạng thái/phân công yêu cầu CTV.');
+        return;
       }
-      if (destroyed) return false;
-      if (metaPatch.assignedSalesEmail !== undefined) {
-        const nextEmail = String(res?.assignedSalesEmail ?? metaPatch.assignedSalesEmail ?? '').trim().toLowerCase();
-        const nextName = String(res?.assignedSalesName ?? metaPatch.assignedSalesName ?? (nextEmail || 'Chưa phân công')).trim();
-        req.assignedSalesEmail = nextEmail;
-        req.assignedSalesName = nextName;
-        req.isUnassigned = !nextEmail && !req.claimedByEmail;
-      }
-      if (metaPatch.status !== undefined) {
-        const nextSt = String(res?.status || metaPatch.status || req.status).trim();
-        req.status = nextSt;
-        const done = /hoàn tất|hoàn thành|đã xử lý|resolved|done/i.test(nextSt);
-        req.isResolved = done;
-        req.isActionable = !done;
-      }
-      busyReqIds.delete(req.requestId);
-      renderCurrentMode();
-      props.onToast?.(`Đã cập nhật yêu cầu ${req.requestCode || req.requestId}.`, 'success');
-      await reloadAfterMutation();
-      return true;
-    } catch (err) {
-      Object.assign(req, prevSnapshot);
-      if (!destroyed) {
-        props.onToast?.(err?.message || 'Không thể cập nhật yêu cầu CTV.', 'error');
-      }
-      return false;
-    } finally {
-      busyReqIds.delete(req.requestId);
-      if (!destroyed) renderCurrentMode();
+    } catch (_) {
+      // Graceful built-in M01 fallback if OpsOrderDetailInlineEditor.js is not yet bundled in isolated test environments
     }
+
+    if (destroyed || openBookingRowId !== req.requestId) return;
+    bookingLoadingReqId = '';
+    mountFallbackInlineBookingForm(editorHost, {
+      req,
+      order: initialOrder,
+      isExisting,
+      client: wrappedClient,
+      onSaved,
+      onCancel
+    });
   }
 
-  function openInlineComposerFor(req, presetKey) {
-    openInlineId = req.requestId;
-    inlineErrorMsg = '';
-    inlineDraftInternal = '';
-    inlineDraftMarkDone = false;
-    const templates = CTV_QUICK_REPLY_TEMPLATES[req.requestType] || CTV_QUICK_REPLY_TEMPLATES.booking_inquiry;
-    if (presetKey === 'available' || presetKey === 'sold_out' || presetKey === 'changed') {
-      const tpl = templates.find((t) => t.key === presetKey);
-      inlineDraftOutcome = presetKey;
-      inlineDraftPublic = tpl ? tpl.buildText(req) : '';
-    } else if (presetKey === 'default') {
-      const tpl = templates[0];
-      inlineDraftOutcome = '';
-      inlineDraftPublic = tpl ? tpl.buildText(req) : '';
-    } else {
-      inlineDraftOutcome = '';
-      inlineDraftPublic = '';
-    }
-  }
+  function mountFallbackInlineBookingForm(container, { req, order, isExisting, client, onSaved, onCancel }) {
+    container.innerHTML = '';
+    const form = el(doc, 'div', 'tt-ctvr-panel');
+    form.setAttribute('data-inline-booking-fallback', '1');
+    form.setAttribute('data-inline-booking-mode', isExisting ? 'edit_existing' : 'create_from_ctv_request');
 
-  function openDetail(requestId) {
-    activeDetailId = String(requestId || '').trim();
-    viewMode = 'detail';
-    detailShowAddInternal = false;
-    detailDraftInternal = '';
-    const req = props.requests.find((r) => r.requestId === activeDetailId);
-    if (req) {
-      const templates = CTV_QUICK_REPLY_TEMPLATES[req.requestType] || CTV_QUICK_REPLY_TEMPLATES.booking_inquiry;
-      detailSelectedTemplateKey = templates[0]?.key || '';
-      detailDraftPublic = templates[0] ? templates[0].buildText(req) : '';
-    }
-    renderCurrentMode();
-  }
+    const title = el(
+      doc,
+      'div',
+      'tt-ctvr-section-lbl',
+      isExisting ? `Đơn booking đã tạo: ${order.orderCode}` : `Tạo booking từ yêu cầu ${req.displayCode || req.requestCode} (chưa cấp mã TIMESBK)`
+    );
+    form.appendChild(title);
 
-  function backToList() {
-    viewMode = 'list';
-    activeDetailId = '';
-    renderCurrentMode();
+    const grid = el(doc, 'div', 'tt-ctvr-info-grid');
+    const makeInputCell = (label, field, value, type = 'text') => {
+      const cell = el(doc, 'label', 'tt-ctvr-info-cell');
+      cell.appendChild(el(doc, 'span', 'tt-ctvr-info-lbl', label));
+      const inp = doc.createElement('input');
+      inp.type = type;
+      inp.className = 'tt-ctvr-search';
+      inp.style.paddingLeft = '10px';
+      inp.setAttribute('data-booking-field', field);
+      inp.value = String(value ?? '');
+      cell.appendChild(inp);
+      return { cell, inp };
+    };
+
+    const guestInp = makeInputCell('Tên khách đại diện', 'guestRepName', order.guestRepName);
+    const hotelInp = makeInputCell('Khách sạn / Dịch vụ', 'supplierName', order.items?.[0]?.supplierName || req.hotelName);
+    const roomInp = makeInputCell('Hạng phòng', 'roomName', order.items?.[0]?.roomLines?.[0]?.roomName || req.roomsSummary);
+    const inInp = makeInputCell('Nhận phòng', 'checkIn', order.checkIn, 'date');
+    const outInp = makeInputCell('Trả phòng', 'checkOut', order.checkOut, 'date');
+    const totalInp = makeInputCell('Tổng phải thu (VND)', 'totalReceivable', order.totalReceivable || '', 'number');
+    grid.append(guestInp.cell, hotelInp.cell, roomInp.cell, inInp.cell, outInp.cell, totalInp.cell);
+    form.appendChild(grid);
+
+    const noteInp = doc.createElement('textarea');
+    noteInp.className = 'tt-ctvr-textarea';
+    noteInp.style.minHeight = '54px';
+    noteInp.setAttribute('data-booking-field', 'internalNote');
+    noteInp.placeholder = 'Ghi chú đơn hàng...';
+    noteInp.value = order.internalNote || '';
+    form.appendChild(noteInp);
+
+    // 4 actions disabled before formal Save per OPS_INLINE_EDITOR_CONTRACT
+    const disabledBar = el(doc, 'div', 'tt-ctvr-composer-actions');
+    for (const act of [
+      { key: 'email_supplier', label: 'Gửi NCC' },
+      { key: 'email_customer', label: 'Gửi khách' },
+      { key: 'qr', label: 'Tạo QR' },
+      { key: 'vat', label: 'Yêu cầu VAT' }
+    ]) {
+      const b = el(doc, 'button', 'tt-ctvr-btn', act.label);
+      b.type = 'button';
+      b.disabled = !isExisting;
+      b.setAttribute('data-inline-action', act.key);
+      disabledBar.appendChild(b);
+    }
+    form.appendChild(disabledBar);
+
+    const foot = el(doc, 'div', 'tt-ctvr-composer-actions');
+    foot.style.justifyContent = 'flex-end';
+    const cancelBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-burgundy', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.setAttribute('data-action', 'cancel-inline-booking');
+    cancelBtn.addEventListener('click', onCancel);
+
+    const saveBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-primary', isExisting ? 'Lưu thay đổi' : 'Lưu tạo booking');
+    saveBtn.type = 'button';
+    saveBtn.setAttribute('data-action', 'save-inline-booking');
+    saveBtn.addEventListener('click', async () => {
+      if (!client) return;
+      saveBtn.disabled = true;
+      try {
+        const draftPayload = {
+          guestRepName: guestInp.inp.value.trim(),
+          checkIn: inInp.inp.value.trim(),
+          checkOut: outInp.inp.value.trim(),
+          totalReceivable: Number(totalInp.inp.value) || 0,
+          internalNote: noteInp.value.trim(),
+          items: [{
+            ...(order.items?.[0] || {}),
+            supplierName: hotelInp.inp.value.trim(),
+            title: hotelInp.inp.value.trim(),
+            checkIn: inInp.inp.value.trim(),
+            checkOut: outInp.inp.value.trim(),
+            roomLines: [{
+              ...(order.items?.[0]?.roomLines?.[0] || {}),
+              roomName: roomInp.inp.value.trim()
+            }]
+          }]
+        };
+        const res = await client.saveBookingFromCtvRequest(req.requestId, draftPayload);
+        await onSaved(res);
+      } catch (err) {
+        props.onToast?.(err?.message || 'Không thể lưu booking.', 'error');
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+    foot.append(cancelBtn, saveBtn);
+    form.appendChild(foot);
+    container.appendChild(form);
+    inlineBookingEditorHandle = {
+      destroy() { container.innerHTML = ''; },
+      getDirtyState() { return false; },
+      setOrder() {}
+    };
   }
 
   function populateAssigneeSelect() {
@@ -1077,15 +1908,14 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
 
     const baseOpts = [
       { value: 'all', label: 'Tất cả người phụ trách' },
-      { value: 'unassigned', label: 'Chưa phân công' },
-      { value: 'product', label: 'Phòng Sản phẩm' }
+      { value: 'unassigned', label: 'Chờ phân công' }
     ];
     const seen = new Set(baseOpts.map((o) => o.value));
     for (const r of props.requests) {
       const email = String(r.claimedByEmail || r.assignedSalesEmail || '').trim().toLowerCase();
       if (email && !seen.has(email)) {
         seen.add(email);
-        baseOpts.push({ value: email, label: getAssigneeDisplay(r) });
+        baseOpts.push({ value: email, label: getAssigneeDisplayForActor(r, props.actor) });
       }
     }
     for (const opt of baseOpts) {
@@ -1097,103 +1927,95 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     assigneeSel.value = seen.has(props.assigneeFilter) ? props.assigneeFilter : 'all';
   }
 
-  function renderKpisAndControls() {
-    const c = computeCtvRequestTypeCounts(props.requests, props.counts);
+  function renderControls() {
+    const c = computeCtvRequestTypeCounts(props.requests, props.counts, props.nowMs);
+    headerCountBadge.textContent = String(c.actionableCount);
 
-    // 3 KPI cards
-    kpiWrap.innerHTML = '';
-    const kpiDefs = [
-      { key: 'actionable', title: 'Cần xử lý', sub: 'Chưa xong việc', value: c.actionableCount, extraCls: '' },
-      { key: 'unassigned', title: 'Chưa tiếp nhận', sub: 'Cần phân công', value: c.unassignedCount, extraCls: '' },
-      { key: 'overdue_30m', title: 'Quá 30 phút', sub: 'Ưu tiên xử lý', value: c.overdue30mCount, extraCls: 'is-overdue' }
+    // Header right: Founder-only "Sửa kịch bản" button (Position 1 of 2 — 0-DOM for Sales!)
+    headerRight.innerHTML = '';
+    if (isFounderActor() && !isReadOnly()) {
+      const hdrEditTplBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-burgundy');
+      hdrEditTplBtn.type = 'button';
+      hdrEditTplBtn.setAttribute('data-action', 'open-template-editor-header');
+      hdrEditTplBtn.append(svgIcon(doc, 'edit', 14), el(doc, 'span', '', 'Sửa kịch bản'));
+      hdrEditTplBtn.addEventListener('click', () => {
+        if (templateEditorMode === 'header') closeTemplateEditor();
+        else openTemplateEditor('header');
+      });
+      headerRight.appendChild(hdrEditTplBtn);
+    }
+
+    // Overdue 30m banner (real createdAt count)
+    if (c.overdue30mCount > 0) {
+      overdueBar.hidden = false;
+      overdueText.textContent = `${c.overdue30mCount} yêu cầu quá 30 phút`;
+      overdueFilterBtn.classList.toggle('is-active', onlyOverdue30m);
+      overdueFilterBtn.textContent = onlyOverdue30m ? 'Bỏ lọc' : 'Lọc';
+    } else {
+      overdueBar.hidden = true;
+      onlyOverdue30m = false;
+    }
+
+    // Header-level Founder Template Editor (when open from header button — works even when list is empty!)
+    headerTemplateEditorSlot.innerHTML = '';
+    if (templateEditorMode === 'header' && isFounderActor() && !isReadOnly()) {
+      const ed = buildTemplateEditorPanel('header');
+      if (ed) headerTemplateEditorSlot.appendChild(ed);
+    }
+
+    // 4 Status Tabs (IMG_06 / IMG_07): Cần xử lý | Đang xử lý | Đã xong | Tất cả
+    statusTabsWrap.innerHTML = '';
+    const tabs = [
+      { key: 'actionable', label: 'Cần xử lý', count: c.actionableCount },
+      { key: 'in_progress', label: 'Đang xử lý', count: c.inProgressCount },
+      { key: 'done', label: 'Đã xong', count: c.doneCount },
+      { key: 'all', label: 'Tất cả', count: c.all }
     ];
-    for (const k of kpiDefs) {
-      const active = props.statusFilter === k.key;
-      const btn = el(
-        doc,
-        'button',
-        `tt-ctvr-kpi${k.extraCls ? ` ${k.extraCls}` : ''}${active ? ' is-active tt-ol-btn-primary' : ''}`
-      );
+    for (const tab of tabs) {
+      const active = props.statusFilter === tab.key;
+      const btn = el(doc, 'button', `tt-ctvr-status-tab${active ? ' is-active' : ''}`);
       btn.type = 'button';
-      btn.setAttribute('data-ctv-kpi', k.key);
-      btn.setAttribute('data-ctv-req-filter', k.key);
-      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-
-      const copy = el(doc, 'span', 'tt-ctvr-kpi-copy');
-      const titleSpan = el(doc, 'span', 'tt-ctvr-kpi-title', k.title);
-      titleSpan.appendChild(el(doc, 'span', 'tt-ctvr-sr-only', ` (${k.value})`));
-      copy.append(titleSpan, el(doc, 'span', 'tt-ctvr-kpi-sub', k.sub));
-      btn.append(copy, el(doc, 'strong', 'tt-ctvr-kpi-val', String(k.value)));
-
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('data-ctv-status-tab', tab.key);
+      btn.setAttribute('data-ctv-req-filter', tab.key);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      btn.appendChild(el(doc, 'span', '', tab.label));
+      if (tab.key === 'actionable') {
+        btn.appendChild(el(doc, 'span', 'tt-ctvr-sr-only', ` (${tab.count})`));
+      }
       btn.addEventListener('click', () => {
-        if (props.statusFilter === k.key) return;
-        props.statusFilter = k.key;
-        statusSel.value = k.key;
-        props.onStatusFilterChange?.(k.key);
-        renderKpisAndControls();
-        renderListContentOnly();
+        if (props.statusFilter === tab.key && !onlyOverdue30m) return;
+        onlyOverdue30m = false;
+        props.statusFilter = tab.key;
+        props.onStatusFilterChange?.(tab.key);
+        renderControls();
+        renderListRows();
         if (typeof props.onReload === 'function') {
-          props.onReload({ statusFilter: k.key });
+          props.onReload({ statusFilter: tab.key });
         }
       });
-      kpiWrap.appendChild(btn);
+      statusTabsWrap.appendChild(btn);
     }
 
-    // 4 Type tabs (non-overlapping counts)
-    tabsWrap.innerHTML = '';
-    const typeTabDefs = [
-      { key: 'all', label: 'Tất cả', count: c.all },
-      { key: CTV_REQUEST_TYPES.BOOKING_INQUIRY, label: 'Hỏi giá / Booking', count: c.booking_inquiry },
-      { key: CTV_REQUEST_TYPES.URGENT_SUPPORT, label: 'Thông tin gấp', count: c.urgent_support },
-      { key: CTV_REQUEST_TYPES.FEEDBACK_SUPPORT, label: 'Góp ý & hỗ trợ', count: c.feedback_support }
-    ];
-    for (const tab of typeTabDefs) {
-      const active = props.typeFilter === tab.key;
-      const tBtn = el(doc, 'button', `tt-ctvr-tab${active ? ' is-active' : ''}`);
-      tBtn.type = 'button';
-      tBtn.setAttribute('role', 'tab');
-      tBtn.setAttribute('data-ctv-type-tab', tab.key);
-      tBtn.setAttribute('data-ctv-type-count', String(tab.count));
-      tBtn.setAttribute('aria-selected', active ? 'true' : 'false');
-      tBtn.append(
-        el(doc, 'span', '', tab.label),
-        el(doc, 'span', 'tt-ctvr-tab-count', String(tab.count))
-      );
-      tBtn.addEventListener('click', () => {
-        if (props.typeFilter === tab.key) return;
-        props.typeFilter = tab.key;
-        const legacyCat = tab.key === 'all'
-          ? 'all'
-          : (tab.key === CTV_REQUEST_TYPES.BOOKING_INQUIRY ? 'booking' : 'support_feedback');
-        props.onCategoryFilterChange?.(legacyCat);
-        renderKpisAndControls();
-        renderListContentOnly();
-      });
-      tabsWrap.appendChild(tBtn);
-    }
-
-    if (searchInp.value !== props.searchQuery) {
-      searchInp.value = props.searchQuery;
-    }
-    statusSel.value = props.statusFilter || 'actionable';
+    if (searchInp.value !== props.searchQuery) searchInp.value = props.searchQuery;
+    groupSel.value = ['GIA', 'HT', 'BS'].includes(props.groupFilter) ? props.groupFilter : 'ALL';
     populateAssigneeSelect();
   }
 
   function getFilteredRequests() {
     const qFold = normalizeFold(props.searchQuery);
     return props.requests.filter((r) => {
-      if (props.typeFilter !== 'all' && r.requestType !== props.typeFilter) return false;
-      if (props.statusFilter === 'unassigned' && (r.isClaimed || r.assignedSalesEmail)) return false;
-      if (props.statusFilter === 'overdue_30m' && !r.isOverdue30m) return false;
-      if (props.statusFilter === 'in_progress' && (r.isResolved || !r.isClaimed)) return false;
-      if (props.statusFilter === 'waiting_confirm' && !/chờ khách chốt|chờ ctv/i.test(String(r.status || ''))) return false;
+      if (onlyOverdue30m && !r.isOverdue30m) return false;
+
+      if (props.statusFilter === 'actionable' && r.isResolved) return false;
+      if (props.statusFilter === 'in_progress' && (r.isResolved || !r.isInProgress)) return false;
       if (props.statusFilter === 'done' && !r.isResolved) return false;
+
+      if (props.groupFilter && props.groupFilter !== 'ALL' && r.shortPrefix !== props.groupFilter) return false;
 
       if (!isSalesOnlyActor() && props.assigneeFilter && props.assigneeFilter !== 'all') {
         if (props.assigneeFilter === 'unassigned') {
-          if (r.isClaimed || r.assignedSalesEmail || r.ownerTeam) return false;
-        } else if (props.assigneeFilter === 'product') {
-          if (String(r.ownerTeam || '').toLowerCase() !== 'product') return false;
+          if (r.isClaimed || r.assignedSalesEmail) return false;
         } else {
           const owner = String(r.claimedByEmail || r.assignedSalesEmail || '').toLowerCase();
           if (owner !== props.assigneeFilter) return false;
@@ -1202,8 +2024,10 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
 
       if (!qFold) return true;
       const hay = normalizeFold([
-        r.requestId,
+        r.displayCode,
+        r.shortCode,
         r.requestCode,
+        r.requestId,
         r.legacyId,
         r.quoteCode,
         r.linkedOrderCode,
@@ -1211,111 +2035,18 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
         r.hotelName,
         r.supportTypeLabel,
         r.ctvName,
-        r.ctvProfileCode,
+        r.ctvPhone,
         r.guestRepName,
         r.roomsSummary,
         r.note,
-        r.status,
-        getAssigneeDisplay(r)
+        getAssigneeDisplayForActor(r, props.actor)
       ].join(' '));
       return hay.includes(qFold);
     });
   }
 
-  function buildInlineComposer(req) {
-    const box = el(doc, 'div', 'tt-ctvr-inline-composer');
-    box.setAttribute('data-ctv-inline-composer', req.requestId);
-    box.setAttribute('data-ctv-reply-modal', req.requestId);
-
-    if (inlineErrorMsg) {
-      const err = el(doc, 'div', '', inlineErrorMsg);
-      err.setAttribute('data-ctv-reply-error', '1');
-      err.style.color = '#B91C1C';
-      err.style.fontSize = '12.5px';
-      err.style.fontWeight = '600';
-      box.appendChild(err);
-    }
-
-    const pubLabel = el(doc, 'label', '', '');
-    pubLabel.style.display = 'flex';
-    pubLabel.style.flexDirection = 'column';
-    pubLabel.style.gap = '4px';
-    pubLabel.appendChild(el(doc, 'span', 'tt-ctvr-info-lbl', 'Phản hồi gửi CTV (có thể sửa trước khi gửi)'));
-    const pubTa = doc.createElement('textarea');
-    pubTa.className = 'tt-ctvr-textarea';
-    pubTa.setAttribute('data-field', 'publicReply');
-    pubTa.placeholder = 'Nhập nội dung phản hồi hiển thị trực tiếp cho CTV...';
-    pubTa.value = inlineDraftPublic;
-    pubTa.addEventListener('input', () => { inlineDraftPublic = pubTa.value; });
-    pubLabel.appendChild(pubTa);
-    box.appendChild(pubLabel);
-
-    const intWrap = el(doc, 'div', 'tt-ctvr-internal-box');
-    intWrap.appendChild(el(doc, 'span', 'tt-ctvr-internal-title', 'Ghi chú nội bộ · CTV không thấy'));
-    const intTa = doc.createElement('textarea');
-    intTa.className = 'tt-ctvr-textarea';
-    intTa.style.minHeight = '52px';
-    intTa.setAttribute('data-field', 'internalNote');
-    intTa.placeholder = 'Lưu ý nội bộ cho Sales / Quản lý (CTV tuyệt đối không thấy)...';
-    intTa.value = inlineDraftInternal;
-    intTa.addEventListener('input', () => { inlineDraftInternal = intTa.value; });
-    intWrap.appendChild(intTa);
-    box.appendChild(intWrap);
-
-    const foot = el(doc, 'div');
-    foot.style.display = 'flex';
-    foot.style.flexWrap = 'wrap';
-    foot.style.alignItems = 'center';
-    foot.style.justifyContent = 'space-between';
-    foot.style.gap = '8px';
-
-    const doneLbl = el(doc, 'label');
-    doneLbl.style.display = 'inline-flex';
-    doneLbl.style.alignItems = 'center';
-    doneLbl.style.gap = '6px';
-    doneLbl.style.fontSize = '13px';
-    const doneCb = doc.createElement('input');
-    doneCb.type = 'checkbox';
-    doneCb.setAttribute('data-field', 'markDone');
-    doneCb.checked = inlineDraftMarkDone;
-    doneCb.addEventListener('change', () => { inlineDraftMarkDone = Boolean(doneCb.checked); });
-    doneLbl.append(doneCb, el(doc, 'span', '', 'Đánh dấu hoàn tất'));
-
-    const btns = el(doc, 'div');
-    btns.style.display = 'inline-flex';
-    btns.style.gap = '8px';
-
-    const cancelBtn = el(doc, 'button', 'tt-ctvr-btn', 'Đóng');
-    cancelBtn.type = 'button';
-    cancelBtn.setAttribute('data-action', 'close-ctv-reply-modal');
-    cancelBtn.addEventListener('click', () => {
-      openInlineId = '';
-      inlineErrorMsg = '';
-      renderListContentOnly();
-    });
-
-    const isReplying = replyingReqIds.has(req.requestId);
-    const sendBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-primary', isReplying ? 'Đang gửi...' : 'Gửi phản hồi CTV');
-    sendBtn.type = 'button';
-    sendBtn.disabled = isReplying;
-    sendBtn.setAttribute('data-action', 'submit-ctv-reply');
-    sendBtn.addEventListener('click', () => {
-      handleSendReply(req, {
-        publicReply: pubTa.value,
-        internalNote: intTa.value,
-        markDone: Boolean(doneCb.checked),
-        availabilityOutcome: inlineDraftOutcome
-      });
-    });
-
-    btns.append(cancelBtn, sendBtn);
-    foot.append(doneLbl, btns);
-    box.appendChild(foot);
-    return box;
-  }
-
   function buildReadOnlyVoucherBadge(req, { showOutsideNote = false, showEmptyWebNote = false } = {}) {
-    if (!req || req.requestType !== CTV_REQUEST_TYPES.BOOKING_INQUIRY) return null;
+    if (!req || req.shortPrefix !== 'GIA') return null;
     const hasWebVoucher = req.isWebChannel && (Boolean(req.appliedVoucherCode) || req.directRedeemPoints > 0);
     if (!hasWebVoucher && (!showOutsideNote || req.isWebChannel) && !(showEmptyWebNote && req.isWebChannel)) return null;
 
@@ -1323,9 +2054,7 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     const pill = el(doc, 'span', hasWebVoucher ? 'tt-ctvr-voucher-ro' : 'tt-ctvr-voucher-ro is-outside');
     if (hasWebVoucher) {
       pill.setAttribute('data-ctv-voucher-readonly', '1');
-      if (req.appliedVoucherCode) {
-        pill.setAttribute('data-ctv-applied-voucher', req.appliedVoucherCode);
-      }
+      if (req.appliedVoucherCode) pill.setAttribute('data-ctv-applied-voucher', req.appliedVoucherCode);
       const labelTxt = req.appliedVoucherCode
         ? `Mã voucher CTV đã áp: ${req.appliedVoucherCode}${req.appliedVoucherValueVnd > 0 ? ` (-${formatVndCompact(req.appliedVoucherValueVnd)})` : ''}`
         : `Mã voucher CTV đã áp: Đổi ${req.directRedeemPoints} điểm${req.directRedeemValueVnd > 0 ? ` (-${formatVndCompact(req.directRedeemValueVnd)})` : ''}`;
@@ -1357,7 +2086,6 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
       '',
       'Quy chế điểm & hạng: Đơn Web tích 5–7 điểm/đêm theo hạng, ngoài Web 1 điểm/đêm; 1 điểm = 1.000đ. Tối đa 1 voucher/đơn, không cộng dồn, không hoàn tiền mặt.'
     );
-    rulesDetail.setAttribute('data-loyalty-rules-inline-detail', '1');
     rulesDetail.hidden = true;
     rulesDetail.style.cssText = 'margin-top:6px;padding-top:6px;border-top:1px dashed #CBD5E1;color:#475569';
     const rulesLink = el(doc, 'button', 'tt-ctvr-btn-link', LOYALTY_RULES_LINK_LABEL);
@@ -1386,7 +2114,270 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     return wrap;
   }
 
-  function renderListContentOnly() {
+  function buildReadOnlyExpandPanel(req) {
+    const box = el(doc, 'div', 'tt-ctvr-expand-detail');
+    box.setAttribute('data-ctv-expand-detail', req.requestId);
+
+    const grid = el(doc, 'div', 'tt-ctvr-info-grid');
+    const cells = req.shortPrefix === 'GIA'
+      ? [
+          { lbl: 'CTV gửi yêu cầu', val: [req.ctvName, req.ctvPhone].filter(Boolean).join(' · ') || 'Chưa rõ' },
+          { lbl: 'Hạng phòng', val: req.roomsSummary || 'Chưa rõ' },
+          { lbl: 'Ngày ở', val: formatCompactDateRange(req.checkIn, req.checkOut) || 'Chưa rõ' },
+          { lbl: 'Số khách', val: formatGuestsVi(req) || 'Chưa rõ' },
+          { lbl: 'Mã booking liên kết', val: req.linkedOrderCode || 'Chưa tạo booking' }
+        ]
+      : [
+          { lbl: 'CTV gửi yêu cầu', val: [req.ctvName, req.ctvPhone].filter(Boolean).join(' · ') || 'Chưa rõ' },
+          { lbl: 'Nhóm yêu cầu', val: CTV_SHORT_PREFIX_LABELS[req.shortPrefix] || 'Góp ý & hỗ trợ' },
+          { lbl: 'Mã đơn liên quan', val: req.relatedOrderCode || 'Không có' }
+        ];
+    for (const c of cells) {
+      const cell = el(doc, 'div', 'tt-ctvr-info-cell');
+      cell.append(el(doc, 'span', 'tt-ctvr-info-lbl', c.lbl), el(doc, 'span', 'tt-ctvr-info-val', c.val));
+      grid.appendChild(cell);
+    }
+    box.appendChild(grid);
+
+    const qCard = el(doc, 'div', 'tt-ctvr-quote-card');
+    qCard.append(
+      el(doc, 'span', 'tt-ctvr-quote-title', 'Yêu cầu của CTV'),
+      el(doc, 'div', 'tt-ctvr-quote-body', req.note || 'Chưa có mô tả chi tiết.')
+    );
+    box.appendChild(qCard);
+
+    if (req.publicReplies.length > 0) {
+      const chat = el(doc, 'div', 'tt-ctvr-chat');
+      for (const rep of req.publicReplies) {
+        const bodyTxt = typeof rep === 'string' ? rep : String(rep?.body || rep?.text || '');
+        if (!bodyTxt) continue;
+        const bbl = el(doc, 'div', 'tt-ctvr-bubble is-staff');
+        const bh = el(doc, 'div', 'tt-ctvr-bubble-head');
+        bh.append(el(doc, 'span', '', rep?.authorName || 'Sales'), el(doc, 'span', '', formatShortTime(rep?.createdAt)));
+        bbl.append(bh, el(doc, 'div', '', bodyTxt));
+        chat.appendChild(bbl);
+      }
+      box.appendChild(chat);
+    }
+    return box;
+  }
+
+  /**
+   * Builds Screen 2 (IMG_08 Mobile, IMG_09 Desktop) — or swaps right column to Screen 3 (IMG_10/IMG_11) when Founder clicks Sửa kịch bản inline.
+   */
+  function buildInlineReplyPanel(req) {
+    const panel = el(doc, 'div', 'tt-ctvr-inline-panel');
+    panel.setAttribute('data-ctv-inline-reply-panel', req.requestId);
+    panel.setAttribute('data-ctv-reply-modal', req.requestId);
+
+    // Left column: Yêu cầu của CTV + History + Internal Note
+    const leftCol = el(doc, 'div');
+    leftCol.style.display = 'flex';
+    leftCol.style.flexDirection = 'column';
+    leftCol.style.gap = '10px';
+
+    const quoteCard = el(doc, 'div', 'tt-ctvr-quote-card');
+    quoteCard.append(
+      el(doc, 'span', 'tt-ctvr-quote-title', 'Yêu cầu của CTV'),
+      el(doc, 'div', 'tt-ctvr-quote-body', req.note || req.hotelName || 'Chưa có nội dung chi tiết.')
+    );
+    const metaLines = [];
+    if (req.roomsSummary) metaLines.push(`Hạng phòng: ${req.roomsSummary}`);
+    const dt = formatCompactDateRange(req.checkIn, req.checkOut);
+    if (dt) metaLines.push(`Ngày ở: ${dt}`);
+    const pax = formatGuestsVi(req);
+    if (pax) metaLines.push(`Số khách: ${pax}`);
+    if (req.ctvName || req.ctvPhone) metaLines.push(`CTV: ${[req.ctvName, req.ctvPhone].filter(Boolean).join(' · ')}`);
+    if (metaLines.length > 0) {
+      quoteCard.appendChild(el(doc, 'div', 'tt-ctvr-row-sub', metaLines.join(' · ')));
+    }
+    leftCol.appendChild(quoteCard);
+
+    if (req.publicReplies.length > 0) {
+      const chat = el(doc, 'div', 'tt-ctvr-chat');
+      for (const rep of req.publicReplies) {
+        const bodyTxt = typeof rep === 'string' ? rep : String(rep?.body || rep?.text || '');
+        if (!bodyTxt) continue;
+        const bbl = el(doc, 'div', 'tt-ctvr-bubble is-staff');
+        const bh = el(doc, 'div', 'tt-ctvr-bubble-head');
+        bh.append(el(doc, 'span', '', rep?.authorName || 'Sales'), el(doc, 'span', '', formatShortTime(rep?.createdAt)));
+        bbl.append(bh, el(doc, 'div', '', bodyTxt));
+        chat.appendChild(bbl);
+      }
+      leftCol.appendChild(chat);
+    }
+
+    // Yellow internal note box (CTV never sees)
+    const intBox = el(doc, 'div', 'tt-ctvr-internal-box');
+    intBox.setAttribute('data-ctv-internal-notes-box', '1');
+    intBox.appendChild(el(doc, 'span', 'tt-ctvr-internal-title', 'Ghi chú nội bộ · CTV không thấy'));
+    if (req.internalNotes.length > 0) {
+      for (const n of req.internalNotes) {
+        const txt = typeof n === 'string' ? n : String(n?.body || n?.text || '');
+        if (txt) intBox.appendChild(el(doc, 'div', 'tt-ctvr-row-sub', txt));
+      }
+    }
+    const intTa = doc.createElement('textarea');
+    intTa.className = 'tt-ctvr-textarea';
+    intTa.style.minHeight = '48px';
+    intTa.setAttribute('data-field', 'internalNote');
+    intTa.placeholder = 'Lưu ý nội bộ cho Sales / Quản lý...';
+    intTa.value = replyInternalNote;
+    intTa.addEventListener('input', () => { replyInternalNote = intTa.value; });
+    intBox.appendChild(intTa);
+    leftCol.appendChild(intBox);
+
+    // Right column: Screen 3 (Founder Sửa kịch bản inline) OR Screen 2 (Composer)
+    const rightCol = el(doc, 'div', 'tt-ctvr-composer-col');
+    if (templateEditorMode === 'inline' && templateEditorRowId === req.requestId && isFounderActor() && !isReadOnly()) {
+      const edPanel = buildTemplateEditorPanel('inline');
+      if (edPanel) rightCol.appendChild(edPanel);
+      panel.append(leftCol, rightCol);
+      return panel;
+    }
+
+    const isGia = req.shortPrefix === 'GIA';
+    if (isGia) {
+      const secHead = el(doc, 'div', 'tt-ctvr-section-head');
+      secHead.appendChild(el(doc, 'span', 'tt-ctvr-section-lbl', 'Phản hồi nhanh'));
+      // Founder-only "Sửa kịch bản" button inside Screen 2 (Position 2 of 2 — 0-DOM for Sales!)
+      if (isFounderActor() && !isReadOnly()) {
+        const inlineEditTplBtn = el(doc, 'button', 'tt-ctvr-btn-ghost');
+        inlineEditTplBtn.type = 'button';
+        inlineEditTplBtn.style.color = '#9F1239';
+        inlineEditTplBtn.setAttribute('data-action', 'open-template-editor-inline');
+        inlineEditTplBtn.append(svgIcon(doc, 'edit', 14), el(doc, 'span', '', 'Sửa kịch bản'));
+        inlineEditTplBtn.addEventListener('click', () => openTemplateEditor('inline', req.requestId));
+        secHead.appendChild(inlineEditTplBtn);
+      }
+      rightCol.appendChild(secHead);
+
+      // 3 Quick-reply buttons + "Trả lời" button
+      const btnRow = el(doc, 'div', 'tt-ctvr-tpl-btn-row');
+      for (const preset of [
+        { key: 'available', label: 'Còn phòng' },
+        { key: 'sold_out', label: 'Hết phòng' },
+        { key: 'changed', label: 'Có thay đổi' }
+      ]) {
+        const active = replySelectedOutcome === preset.key;
+        const pBtn = el(doc, 'button', `tt-ctvr-tpl-btn${active ? ' is-active' : ''}`);
+        pBtn.type = 'button';
+        pBtn.setAttribute('data-quick-outcome', preset.key);
+        pBtn.setAttribute('data-request-id', req.requestId);
+        pBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        if (active) pBtn.appendChild(svgIcon(doc, 'check', 14));
+        pBtn.appendChild(el(doc, 'span', '', preset.label));
+        pBtn.addEventListener('click', () => {
+          replySelectedOutcome = preset.key;
+          replyErrorMsg = '';
+          const tpl = founderTemplates[preset.key] || DEFAULT_FOUNDER_REPLY_TEMPLATES[preset.key] || '';
+          const filled = sanitizeAndFillCtvReplyTemplate(tpl, req);
+          replyDraftText = filled.text;
+          pubTa.value = replyDraftText;
+          renderListRows();
+        });
+        btnRow.appendChild(pBtn);
+      }
+
+      // "Trả lời" button: STRICTLY PRESERVES existing text in "Nội dung gửi CTV" ([4.4])!
+      const manualReplyBtn = el(doc, 'button', `tt-ctvr-tpl-btn${replySelectedOutcome === 'custom' ? ' is-active' : ''}`);
+      manualReplyBtn.type = 'button';
+      manualReplyBtn.setAttribute('data-action', 'reply-edit-mode');
+      manualReplyBtn.setAttribute('data-quick-outcome', 'custom');
+      manualReplyBtn.append(svgIcon(doc, 'edit', 14), el(doc, 'span', '', 'Trả lời'));
+      manualReplyBtn.addEventListener('click', () => {
+        // Keep whatever text is currently in textarea! NEVER clear pubTa.value!
+        replyDraftText = pubTa.value;
+        replySelectedOutcome = 'custom';
+        manualReplyBtn.classList.add('is-active');
+        try {
+          pubTa.focus();
+          const len = pubTa.value.length;
+          pubTa.setSelectionRange(len, len);
+        } catch (_) {}
+      });
+      btnRow.appendChild(manualReplyBtn);
+      rightCol.appendChild(btnRow);
+    } else {
+      // HT & BS: free-form reply header (NO 3 room buttons, NO Tạo booking)
+      rightCol.appendChild(el(doc, 'span', 'tt-ctvr-section-lbl', 'Phản hồi tự do tới CTV'));
+    }
+
+    if (replyErrorMsg) {
+      const err = el(doc, 'div', 'tt-ctvr-error', replyErrorMsg);
+      err.setAttribute('data-ctv-reply-error', '1');
+      rightCol.appendChild(err);
+    }
+
+    const pubWrap = el(doc, 'div');
+    pubWrap.style.display = 'flex';
+    pubWrap.style.flexDirection = 'column';
+    pubWrap.style.gap = '6px';
+    pubWrap.appendChild(el(doc, 'span', 'tt-ctvr-info-lbl', 'Nội dung gửi CTV'));
+    const pubTa = doc.createElement('textarea');
+    pubTa.className = 'tt-ctvr-textarea';
+    pubTa.setAttribute('data-field', 'publicReply');
+    pubTa.placeholder = isGia
+      ? 'Chọn mẫu phía trên hoặc nhập nội dung phản hồi cho CTV...'
+      : 'Nhập nội dung hỗ trợ / phản hồi gửi trực tiếp tới CTV...';
+    pubTa.value = replyDraftText;
+    pubTa.addEventListener('input', () => { replyDraftText = pubTa.value; });
+    pubWrap.appendChild(pubTa);
+    rightCol.appendChild(pubWrap);
+
+    // Bottom action row: [Tạo booking (GIA only)] + [Đánh dấu Đã xong] + [Gửi]
+    const foot = el(doc, 'div', 'tt-ctvr-composer-foot');
+    const leftActs = el(doc, 'div', 'tt-ctvr-composer-actions');
+    const rightActs = el(doc, 'div', 'tt-ctvr-composer-actions');
+    const isReplying = replyingReqIds.has(req.requestId);
+
+    if (isGia) {
+      const bookingBtn = el(
+        doc,
+        'button',
+        'tt-ctvr-btn tt-ctvr-btn-burgundy',
+        req.linkedOrderCode ? `Mở booking ${req.linkedOrderCode}` : 'Tạo booking'
+      );
+      bookingBtn.type = 'button';
+      bookingBtn.setAttribute('data-action', 'open-inline-booking');
+      bookingBtn.setAttribute('data-request-id', req.requestId);
+      if (req.linkedOrderCode) bookingBtn.setAttribute('data-booking-linked', req.linkedOrderCode);
+      bookingBtn.addEventListener('click', () => handleOpenInlineBooking(req));
+      leftActs.appendChild(bookingBtn);
+    }
+
+    if (!req.isResolved) {
+      const doneBtn = el(doc, 'button', 'tt-ctvr-btn', 'Đánh dấu Đã xong');
+      doneBtn.type = 'button';
+      doneBtn.disabled = isReplying;
+      doneBtn.setAttribute('data-action', 'mark-ctv-request-done');
+      doneBtn.setAttribute('data-request-id', req.requestId);
+      doneBtn.addEventListener('click', () => handleSendReply(req, { publicReply: '', internalNote: '', markDone: true }));
+      leftActs.appendChild(doneBtn);
+    }
+
+    const sendBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-primary', isReplying ? 'Đang gửi...' : 'Gửi');
+    sendBtn.type = 'button';
+    sendBtn.disabled = isReplying;
+    sendBtn.setAttribute('data-action', 'submit-ctv-reply');
+    sendBtn.setAttribute('data-request-id', req.requestId);
+    sendBtn.addEventListener('click', () => {
+      handleSendReply(req, {
+        publicReply: pubTa.value,
+        internalNote: intTa.value,
+        markDone: false,
+        availabilityOutcome: replySelectedOutcome
+      });
+    });
+    rightActs.appendChild(sendBtn);
+
+    foot.append(leftActs, rightActs);
+    rightCol.appendChild(foot);
+    panel.append(leftCol, rightCol);
+    return panel;
+  }
+
+  function renderListRows() {
     listBody.innerHTML = '';
 
     if (props.loading && props.requests.length === 0) {
@@ -1416,177 +2407,143 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     }
 
     for (const req of filtered) {
+      const wrap = el(doc, 'div', 'tt-ctvr-item-wrap');
+      wrap.setAttribute('data-ctv-request-id', req.requestId);
+      wrap.setAttribute('data-ctv-request-code', req.displayCode || req.requestCode);
+      wrap.setAttribute('data-ctv-short-prefix', req.shortPrefix);
+      wrap.setAttribute('data-ctv-request-type', req.requestType);
+      wrap.setAttribute('data-ctv-code-kind', req.codeKind);
+
       const row = el(doc, 'article', 'tt-ctvr-row');
-      row.setAttribute('data-ctv-request-id', req.requestId);
-      row.setAttribute('data-ctv-request-type', req.requestType);
-      row.setAttribute('data-ctv-request-kind', req.requestKind);
-      row.setAttribute('data-ctv-code-kind', req.codeKind);
-      if (req.requestCode) row.setAttribute('data-ctv-request-code', req.requestCode);
-      if (req.isSupportFeedback) row.setAttribute('data-support-ticket', req.requestCode || req.requestId);
+      const isReplyOpen = openReplyRowId === req.requestId;
+      const isDetailExpanded = expandedDetailId === req.requestId && !isReplyOpen;
+      const isBusy = busyReqIds.has(req.requestId);
 
-      // Col 1: Type pill + Code
-      const colCode = el(doc, 'div', 'tt-ctvr-col-code');
-      const typeMeta = getTypePillMeta(req.requestType);
-      const typePill = el(doc, 'span', `tt-ctvr-type-pill ${typeMeta.cls}`, typeMeta.label);
-      typePill.setAttribute('data-ctv-type-badge', req.requestType);
-      colCode.appendChild(typePill);
+      // Col 1: Yêu cầu (Short code + Group label)
+      const colReq = el(doc, 'div', 'tt-ctvr-col-req');
+      const codeSpan = el(doc, 'span', 'tt-ctvr-code', req.displayCode);
+      codeSpan.setAttribute('data-ctv-display-code', req.displayCode);
+      const grpSub = el(doc, 'span', 'tt-ctvr-group-sub', CTV_SHORT_PREFIX_LABELS[req.shortPrefix] || 'Hỏi giá / Booking');
+      colReq.append(codeSpan, grpSub);
 
-      // Preserve v6.8.37 code-kind accessibility/test hook without duplicating visible pills
-      const legacyKindHook = el(
-        doc,
-        'span',
-        'tt-ctvr-sr-only',
-        req.codeKind === 'TT' ? 'TT · Góp ý/Hỗ trợ' : 'YC · Hỏi giá/Booking'
-      );
-      legacyKindHook.setAttribute('data-ctv-kind-badge', req.codeKind);
-      colCode.appendChild(legacyKindHook);
-
-      const codeEl = el(doc, 'span', 'tt-ctvr-code-text', req.requestCode || req.requestId);
-      codeEl.setAttribute('data-ctv-display-code', req.requestCode || req.requestId);
-      colCode.appendChild(codeEl);
-
-      // Col 2: Content + inline quick action buttons + optional inline composer
-      const colMain = el(doc, 'div', 'tt-ctvr-col-main');
-      const titleText = req.isSupportFeedback
-        ? (req.supportTypeLabel || req.hotelName)
-        : [req.hotelName, req.roomsSummary].filter(Boolean).join(' · ');
-      colMain.appendChild(el(doc, 'h3', 'tt-ctvr-row-title', titleText));
+      // Col 2: Nội dung
+      const colContent = el(doc, 'div', 'tt-ctvr-col-content');
+      const titleTxt = req.shortPrefix === 'GIA'
+        ? req.hotelName
+        : (req.supportTypeLabel || req.hotelName);
+      colContent.appendChild(el(doc, 'h3', 'tt-ctvr-row-title', titleTxt));
 
       const subParts = [];
       if (req.ctvName) subParts.push(req.ctvName);
-      if (!req.isSupportFeedback) {
+      if (req.shortPrefix === 'GIA') {
         const dt = formatCompactDateRange(req.checkIn, req.checkOut);
         if (dt) subParts.push(dt);
-        if (req.paxSummary) subParts.push(req.paxSummary);
-      } else {
-        if (req.relatedOrderCode) subParts.push(`Đơn ${req.relatedOrderCode}`);
-        else if (req.note) subParts.push(req.note.slice(0, 80));
+        const pax = formatGuestsVi(req);
+        if (pax) subParts.push(pax);
+        if (req.linkedOrderCode) subParts.push(`Đơn ${req.linkedOrderCode}`);
+      } else if (req.note) {
+        subParts.push(req.note.slice(0, 90));
       }
       if (subParts.length > 0) {
-        colMain.appendChild(el(doc, 'div', 'tt-ctvr-row-sub', subParts.join(' · ')));
+        colContent.appendChild(el(doc, 'div', 'tt-ctvr-row-sub', subParts.join(' · ')));
       }
 
       const roVoucherBadge = buildReadOnlyVoucherBadge(req, { showOutsideNote: false });
-      if (roVoucherBadge) {
-        colMain.appendChild(roVoucherBadge);
-      }
+      if (roVoucherBadge) colContent.appendChild(roVoucherBadge);
 
-      if (!isReadOnly()) {
-        const quickBar = el(doc, 'div', 'tt-ctvr-quick-bar');
-        const isBusy = busyReqIds.has(req.requestId);
-        const isConverting = convertingReqIds.has(req.requestId);
+      // Col 3: CTV gửi lúc (strictly createdAt)
+      const colTime = el(doc, 'div', 'tt-ctvr-col-time');
+      colTime.setAttribute('data-ctv-sent-at', req.requestId);
+      colTime.append(svgIcon(doc, 'clock', 14), el(doc, 'span', '', formatSentAtVn(req.createdAt) || 'Vừa gửi'));
 
-        if (!req.isClaimed && !req.isResolved) {
-          // Unclaimed (all 3 types): primary "Nhan & phan hoi"
-          const claimBtn = el(
-            doc,
-            'button',
-            'tt-ctvr-btn tt-ctvr-btn-primary',
-            isBusy ? 'Đang tiếp nhận...' : 'Nhận & phản hồi'
-          );
-          claimBtn.type = 'button';
-          claimBtn.disabled = isBusy;
-          claimBtn.setAttribute('data-action', 'claim-ctv-request');
-          claimBtn.setAttribute('data-request-id', req.requestId);
-          claimBtn.addEventListener('click', () => handleAtomicClaim(req, { openComposer: true }));
-          quickBar.appendChild(claimBtn);
-        } else if (req.requestType === CTV_REQUEST_TYPES.BOOKING_INQUIRY) {
-          // Claimed Booking/Inquiry: 4 inline quick buttons ("Con phong" | "Het phong" | "Co thay doi" | "Phan hoi")
-          for (const preset of [
-            { key: 'available', label: 'Còn phòng' },
-            { key: 'sold_out', label: 'Hết phòng' },
-            { key: 'changed', label: 'Có thay đổi' }
-          ]) {
-            const pBtn = el(doc, 'button', 'tt-ctvr-btn', preset.label);
-            pBtn.type = 'button';
-            pBtn.disabled = isBusy;
-            pBtn.setAttribute('data-quick-outcome', preset.key);
-            pBtn.setAttribute('data-request-id', req.requestId);
-            pBtn.addEventListener('click', () => {
-              openInlineComposerFor(req, preset.key);
-              renderListContentOnly();
-            });
-            quickBar.appendChild(pBtn);
-          }
-
-          const replyBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-primary', 'Phản hồi');
-          replyBtn.type = 'button';
-          replyBtn.disabled = isBusy;
-          replyBtn.setAttribute('data-action', 'open-ctv-reply-modal');
-          replyBtn.setAttribute('data-quick-outcome', 'custom');
-          replyBtn.setAttribute('data-request-id', req.requestId);
-          replyBtn.addEventListener('click', () => {
-            openInlineComposerFor(req, 'custom');
-            renderListContentOnly();
-          });
-          quickBar.appendChild(replyBtn);
-
-          // Compact Tao booking button (ONLY for booking_inquiry — NEVER for urgent_support or feedback_support)
-          const bookBtn = el(
-            doc,
-            'button',
-            'tt-ctvr-btn tt-ctvr-btn-soft',
-            req.linkedOrderCode
-              ? `Đã tạo ${req.linkedOrderCode}`
-              : (isConverting ? 'Đang tạo booking...' : 'Tạo booking')
-          );
-          bookBtn.type = 'button';
-          bookBtn.disabled = Boolean(req.linkedOrderCode) || isConverting || isBusy;
-          bookBtn.setAttribute('data-action', 'convert-ctv-to-booking');
-          bookBtn.setAttribute('data-request-id', req.requestId);
-          if (req.linkedOrderCode) bookBtn.setAttribute('data-booking-linked', req.linkedOrderCode);
-          bookBtn.addEventListener('click', () => handleConvertToBooking(req));
-          quickBar.appendChild(bookBtn);
-        } else if (!req.isResolved) {
-          // Claimed Urgent Support or Feedback & Support: "Phan hoi ngay" (NO Tao booking!)
-          const replyNowBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-primary', 'Phản hồi ngay');
-          replyNowBtn.type = 'button';
-          replyNowBtn.disabled = isBusy;
-          replyNowBtn.setAttribute('data-action', 'open-ctv-reply-modal');
-          replyNowBtn.setAttribute('data-quick-reply', 'support');
-          replyNowBtn.setAttribute('data-request-id', req.requestId);
-          replyNowBtn.addEventListener('click', () => {
-            openInlineComposerFor(req, 'default');
-            renderListContentOnly();
-          });
-          quickBar.appendChild(replyNowBtn);
-        }
-
-        if (quickBar.childNodes.length > 0) {
-          colMain.appendChild(quickBar);
-        }
-      }
-
-      if (openInlineId === req.requestId) {
-        colMain.appendChild(buildInlineComposer(req));
-      }
-
-      // Col 3: Owner / Assignee
-      const colOwner = el(doc, 'div', 'tt-ctvr-col-owner', getAssigneeDisplay(req));
+      // Col 4: Phụ trách
+      const ownerLabel = getAssigneeDisplayForActor(req, props.actor);
+      const colOwner = el(doc, 'div', `tt-ctvr-col-owner${ownerLabel === 'Bạn phụ trách' ? ' is-self' : ''}`);
       colOwner.setAttribute('data-ctv-row-owner', req.requestId);
+      colOwner.append(svgIcon(doc, 'user', 14), el(doc, 'span', '', ownerLabel));
 
-      // Col 4: Status + Age / Overdue 30m
+      // Col 5: Trạng thái (+ mobile × close button when Screen 2 open)
       const colStatus = el(doc, 'div', 'tt-ctvr-col-status');
-      const stMeta = getStatusPillMeta(req);
-      colStatus.appendChild(el(doc, 'span', `tt-ctvr-status-pill ${stMeta.cls}`, stMeta.label));
-      const ageTxt = formatAgeLabel(req, props.nowMs);
-      if (ageTxt) {
-        const ageEl = el(doc, 'span', `tt-ctvr-age${req.isOverdue30m ? ' is-overdue' : ''}`, ageTxt);
-        if (req.isOverdue30m) ageEl.setAttribute('data-ctv-overdue-30m', '1');
-        colStatus.appendChild(ageEl);
+      const stMeta = getStatusBadgeMeta(req);
+      const stPill = el(doc, 'span', `tt-ctvr-status-pill ${stMeta.cls}`, stMeta.label);
+      stPill.setAttribute('data-ctv-row-status', req.requestId);
+      if (stMeta.overdue) stPill.setAttribute('data-ctv-overdue-30m', '1');
+      colStatus.appendChild(stPill);
+      if (isReplyOpen) {
+        const mobileX = el(doc, 'button', 'tt-ctvr-mobile-close', '×');
+        mobileX.type = 'button';
+        mobileX.setAttribute('aria-label', 'Đóng khung phản hồi');
+        mobileX.setAttribute('data-action', 'close-inline-reply-mobile');
+        mobileX.addEventListener('click', closeInlineReply);
+        colStatus.appendChild(mobileX);
       }
 
-      // Col 5: Mo chi tiet >
-      const colDetail = el(doc, 'div', 'tt-ctvr-col-detail');
-      const detailBtn = el(doc, 'button', 'tt-ctvr-btn-link', 'Mở chi tiết ›');
-      detailBtn.type = 'button';
-      detailBtn.setAttribute('data-action', 'open-ctv-request-detail');
-      detailBtn.setAttribute('data-request-id', req.requestId);
-      detailBtn.addEventListener('click', () => openDetail(req.requestId));
-      colDetail.appendChild(detailBtn);
+      // Col 6: Thao tác ("Chi tiết" + "Nhận & phản hồi" / "Phản hồi" / "Đóng")
+      const colActions = el(doc, 'div', 'tt-ctvr-col-actions');
+      if (isReplyOpen) {
+        const closeBtn = el(doc, 'button', 'tt-ctvr-btn-ghost', 'Đóng');
+        closeBtn.type = 'button';
+        closeBtn.setAttribute('data-action', 'close-inline-reply');
+        closeBtn.addEventListener('click', closeInlineReply);
+        colActions.appendChild(closeBtn);
+      } else {
+        const detailToggleBtn = el(doc, 'button', 'tt-ctvr-btn-ghost');
+        detailToggleBtn.type = 'button';
+        detailToggleBtn.setAttribute('data-action', 'toggle-expand-detail');
+        detailToggleBtn.setAttribute('data-request-id', req.requestId);
+        detailToggleBtn.setAttribute('aria-expanded', isDetailExpanded ? 'true' : 'false');
+        detailToggleBtn.append(
+          el(doc, 'span', '', 'Chi tiết'),
+          svgIcon(doc, isDetailExpanded ? 'chevronUp' : 'chevronDown', 14)
+        );
+        detailToggleBtn.addEventListener('click', () => {
+          // IMPORTANT: Expanding Chi tiết MUST NEVER claim the request!
+          expandedDetailId = expandedDetailId === req.requestId ? '' : req.requestId;
+          renderListRows();
+        });
+        colActions.appendChild(detailToggleBtn);
 
-      row.append(colCode, colMain, colOwner, colStatus, colDetail);
-      listBody.appendChild(row);
+        if (!isReadOnly() && !req.isResolved) {
+          if (!req.isClaimed) {
+            const claimBtn = el(
+              doc,
+              'button',
+              'tt-ctvr-btn tt-ctvr-btn-primary',
+              isBusy ? 'Đang nhận...' : 'Nhận & phản hồi'
+            );
+            claimBtn.type = 'button';
+            claimBtn.disabled = isBusy;
+            claimBtn.setAttribute('data-action', 'claim-ctv-request');
+            claimBtn.setAttribute('data-request-id', req.requestId);
+            claimBtn.addEventListener('click', () => handleAtomicClaimAndOpenReply(req));
+            colActions.appendChild(claimBtn);
+          } else {
+            const replyBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-primary', 'Phản hồi');
+            replyBtn.type = 'button';
+            replyBtn.setAttribute('data-action', 'open-inline-reply');
+            replyBtn.setAttribute('data-request-id', req.requestId);
+            replyBtn.addEventListener('click', () => openInlineReplyFor(req));
+            colActions.appendChild(replyBtn);
+          }
+        }
+      }
+
+      row.append(colReq, colContent, colTime, colOwner, colStatus, colActions);
+      wrap.appendChild(row);
+
+      if (isDetailExpanded) {
+        wrap.appendChild(buildReadOnlyExpandPanel(req));
+      }
+      if (isReplyOpen) {
+        wrap.appendChild(buildInlineReplyPanel(req));
+      }
+
+      // M04.2 Inline Booking Editor Slot directly below the request card (same page, zero navigation!)
+      if (openBookingRowId === req.requestId && req.shortPrefix === 'GIA' && mountedBookingHostEl && mountedBookingRowId === req.requestId) {
+        wrap.appendChild(mountedBookingHostEl);
+      }
+
+      listBody.appendChild(wrap);
     }
 
     footBar.innerHTML = '';
@@ -1596,411 +2553,120 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     );
   }
 
-  function renderDetailView() {
+  function renderStandaloneDetailView() {
     detailShell.innerHTML = '';
-    const req = props.requests.find((r) => r.requestId === activeDetailId || r.requestCode === activeDetailId);
+    const req = props.requests.find((r) => (
+      r.requestId === activeDetailId
+      || r.shortCode === activeDetailId
+      || r.requestCode === activeDetailId
+    ));
     if (!req) {
-      const backBtn = el(doc, 'button', 'tt-ctvr-btn-link', '‹ Quay lại Yêu cầu CTV');
-      backBtn.type = 'button';
-      backBtn.setAttribute('data-action', 'back-to-ctv-list');
-      backBtn.addEventListener('click', backToList);
-      detailShell.append(backBtn, el(doc, 'div', 'tt-ctvr-empty', 'Không tìm thấy chi tiết yêu cầu này.'));
+      const bBtn = el(doc, 'button', 'tt-ctvr-btn-link', '‹ Quay lại Yêu cầu CTV');
+      bBtn.type = 'button';
+      bBtn.setAttribute('data-action', 'back-to-ctv-list');
+      bBtn.addEventListener('click', backToList);
+      detailShell.append(bBtn, el(doc, 'div', 'tt-ctvr-empty', 'Không tìm thấy chi tiết yêu cầu này.'));
       return;
     }
 
-    const typeMeta = getTypePillMeta(req.requestType);
-    const stMeta = getStatusPillMeta(req);
-    const isBookingType = req.requestType === CTV_REQUEST_TYPES.BOOKING_INQUIRY;
-    const isBusy = busyReqIds.has(req.requestId);
-    const isReplying = replyingReqIds.has(req.requestId);
-    const isConverting = convertingReqIds.has(req.requestId);
+    const panel = el(doc, 'section', 'tt-ctvr-panel');
+    panel.setAttribute('data-ctv-detail-view', req.requestId);
+    panel.setAttribute('data-ctv-detail-type', req.requestType);
 
-    // Header
-    const head = el(doc, 'div', 'tt-ctvr-detail-header');
-    const backBtn = el(doc, 'button', 'tt-ctvr-btn-link', '‹ Quay lại Yêu cầu CTV');
-    backBtn.type = 'button';
-    backBtn.style.alignSelf = 'flex-start';
-    backBtn.setAttribute('data-action', 'back-to-ctv-list');
-    backBtn.addEventListener('click', backToList);
-    head.appendChild(backBtn);
-    head.appendChild(el(doc, 'div', 'tt-ctvr-detail-eyebrow', `${req.requestCode || req.requestId} · ${typeMeta.label}`));
-    head.appendChild(el(doc, 'h2', 'tt-ctvr-detail-title', req.isSupportFeedback ? (req.supportTypeLabel || req.hotelName) : req.hotelName));
-    const stRow = el(doc, 'div');
-    stRow.appendChild(el(doc, 'span', `tt-ctvr-status-pill ${stMeta.cls}`, stMeta.label));
-    head.appendChild(stRow);
-    detailShell.appendChild(head);
+    const bBtn = el(doc, 'button', 'tt-ctvr-btn-link', '‹ Quay lại Yêu cầu CTV');
+    bBtn.type = 'button';
+    bBtn.style.alignSelf = 'flex-start';
+    bBtn.setAttribute('data-action', 'back-to-ctv-list');
+    bBtn.addEventListener('click', backToList);
+    panel.appendChild(bBtn);
 
-    // 2-Column grid
-    const grid = el(doc, 'div', 'tt-ctvr-detail-grid');
-    grid.setAttribute('data-ctv-detail-view', req.requestId);
-    grid.setAttribute('data-ctv-detail-type', req.requestType);
-    const leftCol = el(doc, 'div', 'tt-ctvr-detail-main');
-    const rightCol = el(doc, 'div', 'tt-ctvr-detail-side');
+    panel.appendChild(el(doc, 'h2', 'tt-ctvr-page-title', `${req.displayCode} · ${req.hotelName}`));
+    const detailVoucher = buildReadOnlyVoucherBadge(req, { showOutsideNote: true, showEmptyWebNote: true });
+    if (detailVoucher) panel.appendChild(detailVoucher);
+    panel.appendChild(buildReadOnlyExpandPanel(req));
 
-    // Left Card 1: Thong tin yeu cau
-    const infoPanel = el(doc, 'section', 'tt-ctvr-panel');
-    const infoHead = el(doc, 'div', 'tt-ctvr-panel-head');
-    infoHead.append(
-      el(doc, 'h3', 'tt-ctvr-panel-title', 'Thông tin yêu cầu'),
-      el(doc, 'span', `tt-ctvr-type-pill ${typeMeta.cls}`, typeMeta.label)
-    );
-    infoPanel.appendChild(infoHead);
-
-    const infoGrid = el(doc, 'div', 'tt-ctvr-info-grid');
-    const infoCells = isBookingType
-      ? [
-          { lbl: 'CTV / Đại lý', val: req.ctvName || 'Chưa rõ' },
-          { lbl: 'Khách lưu trú', val: req.guestRepName || 'Chưa nhập' },
-          { lbl: 'Nhận - trả phòng', val: formatCompactDateRange(req.checkIn, req.checkOut) || 'Chưa rõ' },
-          { lbl: 'Hạng phòng', val: req.roomsSummary || 'Chưa rõ' },
-          { lbl: 'Số phòng / Khách', val: [`${req.roomsCount} phòng`, req.paxSummary].filter(Boolean).join(' · ') },
-          { lbl: 'Mã báo giá', val: req.quoteCode || 'Chưa có' }
-        ]
-      : (req.requestType === CTV_REQUEST_TYPES.URGENT_SUPPORT
-        ? [
-            { lbl: 'CTV / Đại lý', val: req.ctvName || 'Chưa rõ' },
-            { lbl: 'Dịch vụ', val: req.hotelName || 'Booking khách sạn' },
-            { lbl: 'Mã đơn liên quan', val: req.relatedOrderCode || 'Không có' },
-            { lbl: 'Thời điểm nhận', val: formatShortTime(req.createdAt) || 'Hôm nay' },
-            { lbl: 'Ưu tiên', val: 'Gấp' },
-            { lbl: 'Kênh', val: req.channel || 'Web' }
-          ]
-        : [
-            { lbl: 'CTV / Đại lý', val: req.ctvName || 'Chưa rõ' },
-            { lbl: 'Nhóm góp ý', val: req.supportTypeLabel || 'Góp ý & hỗ trợ' },
-            { lbl: 'Sản phẩm', val: req.hotelName || 'Chưa rõ' },
-            { lbl: 'Thời điểm nhận', val: formatShortTime(req.createdAt) || 'Hôm nay' },
-            { lbl: 'Phụ trách', val: getAssigneeDisplay(req) },
-            { lbl: 'Mã đơn liên quan', val: req.relatedOrderCode || 'Không có' }
-          ]);
-    for (const cell of infoCells) {
-      const cDiv = el(doc, 'div', 'tt-ctvr-info-cell');
-      cDiv.append(el(doc, 'span', 'tt-ctvr-info-lbl', cell.lbl), el(doc, 'span', 'tt-ctvr-info-val', cell.val));
-      infoGrid.appendChild(cDiv);
-    }
-    infoPanel.appendChild(infoGrid);
-
-    const detailRoVoucher = buildReadOnlyVoucherBadge(req, { showOutsideNote: true, showEmptyWebNote: true });
-    if (detailRoVoucher) {
-      infoPanel.appendChild(detailRoVoucher);
-    }
-
-    const callout = el(doc, 'div', 'tt-ctvr-note-callout');
-    callout.append(
-      el(doc, 'span', 'tt-ctvr-note-callout-lbl', 'NỘI DUNG CTV GỬI'),
-      el(doc, 'div', '', req.note || 'Chưa có mô tả chi tiết.')
-    );
-    infoPanel.appendChild(callout);
-    leftCol.appendChild(infoPanel);
-
-    // Left Card 2: Trao doi voi CTV + Mau tra loi nhanh + Ghi chu noi bo mau vang
-    const chatPanel = el(doc, 'section', 'tt-ctvr-panel');
-    const chatHead = el(doc, 'div', 'tt-ctvr-panel-head');
-    chatHead.append(
-      el(doc, 'h3', 'tt-ctvr-panel-title', 'Trao đổi với CTV'),
-      el(doc, 'span', 'tt-ctvr-info-lbl', 'Lịch sử hai chiều')
-    );
-    chatPanel.appendChild(chatHead);
-
-    const chatList = el(doc, 'div', 'tt-ctvr-chat');
-    if (req.note) {
-      const ctvBbl = el(doc, 'div', 'tt-ctvr-bubble is-ctv');
-      const bHead = el(doc, 'div', 'tt-ctvr-bubble-head');
-      bHead.append(el(doc, 'span', '', req.ctvName || 'CTV'), el(doc, 'span', '', formatShortTime(req.createdAt)));
-      ctvBbl.append(bHead, el(doc, 'div', '', req.note));
-      chatList.appendChild(ctvBbl);
-    }
-    for (const rep of req.publicReplies) {
-      const bodyTxt = typeof rep === 'string' ? rep : String(rep?.body || rep?.text || '');
-      if (!bodyTxt) continue;
-      const stBbl = el(doc, 'div', 'tt-ctvr-bubble is-staff');
-      const bHead = el(doc, 'div', 'tt-ctvr-bubble-head');
-      bHead.append(
-        el(doc, 'span', '', rep?.authorName || getAssigneeDisplay(req)),
-        el(doc, 'span', '', formatShortTime(rep?.createdAt))
-      );
-      stBbl.append(bHead, el(doc, 'div', '', bodyTxt));
-      chatList.appendChild(stBbl);
-    }
-    chatPanel.appendChild(chatList);
-
+    // Preserved controls for programmatic openDetail() callers (composer + status/assignee meta updates)
     if (!isReadOnly()) {
-      const templates = CTV_QUICK_REPLY_TEMPLATES[req.requestType] || CTV_QUICK_REPLY_TEMPLATES.booking_inquiry;
-      const tplRow = el(doc, 'div');
-      tplRow.style.display = 'flex';
-      tplRow.style.alignItems = 'center';
-      tplRow.style.gap = '10px';
-      tplRow.style.flexWrap = 'wrap';
-      tplRow.appendChild(el(doc, 'span', 'tt-ctvr-info-lbl', 'Mẫu trả lời nhanh'));
+      const metaRow = el(doc, 'div', 'tt-ctvr-filter-panel');
+      metaRow.hidden = false;
 
-      const tplSel = doc.createElement('select');
-      tplSel.className = 'tt-ctvr-select';
-      tplSel.style.flex = '1 1 220px';
-      tplSel.setAttribute('data-field', 'detailReplyTemplate');
-      for (const tpl of templates) {
+      const statusSel = doc.createElement('select');
+      statusSel.className = 'tt-ctvr-select';
+      statusSel.setAttribute('data-field', 'detailStatus');
+      for (const s of ['Chờ xử lý', 'Đang xử lý', 'Chờ khách chốt', 'Hoàn tất']) {
         const o = doc.createElement('option');
-        o.value = tpl.key;
-        o.textContent = tpl.label;
-        tplSel.appendChild(o);
+        o.value = s;
+        o.textContent = s;
+        statusSel.appendChild(o);
       }
-      if (detailSelectedTemplateKey) tplSel.value = detailSelectedTemplateKey;
-      tplRow.appendChild(tplSel);
-      chatPanel.appendChild(tplRow);
-
-      const pubTa = doc.createElement('textarea');
-      pubTa.className = 'tt-ctvr-textarea';
-      pubTa.setAttribute('data-field', 'detailPublicReply');
-      pubTa.value = detailDraftPublic;
-      pubTa.placeholder = 'Nhập phản hồi gửi tới CTV...';
-      pubTa.addEventListener('input', () => { detailDraftPublic = pubTa.value; });
-
-      tplSel.addEventListener('change', () => {
-        detailSelectedTemplateKey = tplSel.value;
-        const picked = templates.find((t) => t.key === detailSelectedTemplateKey);
-        detailDraftPublic = picked ? picked.buildText(req) : '';
-        pubTa.value = detailDraftPublic;
-      });
-      chatPanel.appendChild(pubTa);
-
-      const sendRow = el(doc, 'div');
-      sendRow.style.display = 'flex';
-      sendRow.style.alignItems = 'center';
-      sendRow.style.justifyContent = 'space-between';
-      sendRow.style.gap = '10px';
-      sendRow.appendChild(el(doc, 'span', 'tt-ctvr-helper', 'Có thể sửa trước khi gửi.'));
-      const sendPubBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-primary', isReplying ? 'Đang gửi...' : 'Gửi phản hồi CTV');
-      sendPubBtn.type = 'button';
-      sendPubBtn.disabled = isReplying;
-      sendPubBtn.setAttribute('data-action', 'detail-send-public-reply');
-      sendPubBtn.addEventListener('click', async () => {
-        const picked = templates.find((t) => t.key === tplSel.value);
-        const ok = await handleSendReply(req, {
-          publicReply: pubTa.value,
-          internalNote: '',
-          markDone: false,
-          availabilityOutcome: picked?.outcome || '',
-          replyTemplateKey: picked?.key || ''
-        });
-        if (ok) detailDraftPublic = '';
-      });
-      sendRow.appendChild(sendPubBtn);
-      chatPanel.appendChild(sendRow);
-    }
-
-    // Yellow Internal Notes Box ("Ghi chu noi bo · CTV khong thay" + "Them ghi chu +")
-    const intBox = el(doc, 'div', 'tt-ctvr-internal-box');
-    intBox.setAttribute('data-ctv-internal-notes-box', '1');
-    const intHead = el(doc, 'div', 'tt-ctvr-internal-head');
-    intHead.appendChild(el(doc, 'span', 'tt-ctvr-internal-title', 'Ghi chú nội bộ · CTV không thấy'));
-    if (!isReadOnly()) {
-      const addIntBtn = el(doc, 'button', 'tt-ctvr-btn-link', 'Thêm ghi chú +');
-      addIntBtn.type = 'button';
-      addIntBtn.style.color = '#92400E';
-      addIntBtn.setAttribute('data-action', 'toggle-add-internal-note');
-      addIntBtn.addEventListener('click', () => {
-        detailShowAddInternal = !detailShowAddInternal;
-        renderDetailView();
-      });
-      intHead.appendChild(addIntBtn);
-    }
-    intBox.appendChild(intHead);
-
-    const intList = el(doc, 'div', 'tt-ctvr-internal-list');
-    if (req.internalNotes.length === 0) {
-      intList.appendChild(el(doc, 'div', '', 'Chưa có ghi chú nội bộ. Ghi người xử lý hoặc lưu ý NCC nếu cần.'));
-    } else {
-      for (const note of req.internalNotes) {
-        const txt = typeof note === 'string' ? note : String(note?.body || note?.text || '');
-        if (!txt) continue;
-        intList.appendChild(el(doc, 'div', '', txt));
-      }
-    }
-    intBox.appendChild(intList);
-
-    if (detailShowAddInternal && !isReadOnly()) {
-      const intTa = doc.createElement('textarea');
-      intTa.className = 'tt-ctvr-textarea';
-      intTa.style.minHeight = '58px';
-      intTa.setAttribute('data-field', 'detailInternalNote');
-      intTa.placeholder = 'Nhập ghi chú nội bộ (chỉ nhân sự nội bộ thấy)...';
-      intTa.value = detailDraftInternal;
-      intTa.addEventListener('input', () => { detailDraftInternal = intTa.value; });
-
-      const saveIntBtn = el(doc, 'button', 'tt-ctvr-btn', isReplying ? 'Đang lưu...' : 'Lưu ghi chú nội bộ');
-      saveIntBtn.type = 'button';
-      saveIntBtn.style.alignSelf = 'flex-end';
-      saveIntBtn.disabled = isReplying;
-      saveIntBtn.setAttribute('data-action', 'detail-save-internal-note');
-      saveIntBtn.addEventListener('click', async () => {
-        const ok = await handleSendReply(req, { publicReply: '', internalNote: intTa.value, markDone: false });
-        if (ok) {
-          detailDraftInternal = '';
-          detailShowAddInternal = false;
+      statusSel.value = req.isResolved ? 'Hoàn tất' : (req.isInProgress ? 'Đang xử lý' : 'Chờ xử lý');
+      statusSel.addEventListener('change', () => {
+        if (props.client && typeof props.client.updateCtvRequestMeta === 'function') {
+          props.client.updateCtvRequestMeta({ requestId: req.requestId, status: statusSel.value }).catch(() => {});
         }
       });
-      intBox.append(intTa, saveIntBtn);
-    }
-    chatPanel.appendChild(intBox);
-    leftCol.appendChild(chatPanel);
 
-    // Right Card 1: Xu ly yeu cau
-    const sidePanel = el(doc, 'section', 'tt-ctvr-panel');
-    sidePanel.setAttribute('data-ctv-detail-sidebar', '1');
-    sidePanel.appendChild(el(doc, 'h3', 'tt-ctvr-panel-title', 'Xử lý yêu cầu'));
-
-    const ownerLbl = el(doc, 'label', 'tt-ctvr-info-cell');
-    ownerLbl.appendChild(el(doc, 'span', 'tt-ctvr-info-lbl', 'Người phụ trách'));
-    const sideOwnerSel = doc.createElement('select');
-    sideOwnerSel.className = 'tt-ctvr-select';
-    sideOwnerSel.setAttribute('data-field', 'detailAssignee');
-    const curOwnerEmail = String(req.claimedByEmail || req.assignedSalesEmail || '').trim().toLowerCase();
-    const curOwnerLabel = getAssigneeDisplay(req);
-    const ownerOpts = [];
-    const seenOwners = new Set();
-    const pushOwnerOpt = (email, label) => {
-      const norm = String(email || '').trim().toLowerCase();
-      if (seenOwners.has(norm)) return;
-      seenOwners.add(norm);
-      ownerOpts.push({ value: norm, label: String(label || norm || 'Chưa phân công').trim() });
-    };
-    pushOwnerOpt(curOwnerEmail, curOwnerLabel);
-    if (!isSalesOnlyActor()) {
-      pushOwnerOpt('', 'Chưa phân công');
-      const actorEmail = String(props.actor?.email || '').trim().toLowerCase();
-      if (actorEmail) pushOwnerOpt(actorEmail, props.actor?.name || actorEmail);
-      for (const s of (Array.isArray(props.staffList) ? props.staffList : [])) {
-        const sEmail = String(s?.email || '').trim().toLowerCase();
-        if (sEmail) pushOwnerOpt(sEmail, s?.name || sEmail);
+      const assigneeSelDet = doc.createElement('select');
+      assigneeSelDet.className = 'tt-ctvr-select';
+      assigneeSelDet.setAttribute('data-field', 'detailAssignee');
+      const curOwnerEmail = String(req.claimedByEmail || req.assignedSalesEmail || '').trim().toLowerCase();
+      const seenOwners = new Set();
+      const pushOpt = (email, label) => {
+        const norm = String(email || '').trim().toLowerCase();
+        if (seenOwners.has(norm)) return;
+        seenOwners.add(norm);
+        const o = doc.createElement('option');
+        o.value = norm;
+        o.textContent = label || norm || 'Chờ phân công';
+        assigneeSelDet.appendChild(o);
+      };
+      pushOpt(curOwnerEmail, getAssigneeDisplayForActor(req, props.actor));
+      if (!isSalesOnlyActor()) {
+        pushOpt('', 'Chờ phân công');
+        for (const r of props.requests) {
+          const em = String(r.claimedByEmail || r.assignedSalesEmail || '').trim().toLowerCase();
+          if (em) pushOpt(em, getAssigneeDisplayForActor(r, props.actor));
+        }
       }
-      for (const r of props.requests) {
-        const rEmail = String(r.claimedByEmail || r.assignedSalesEmail || '').trim().toLowerCase();
-        if (rEmail) pushOwnerOpt(rEmail, getAssigneeDisplay(r));
-      }
-    }
-    for (const opt of ownerOpts) {
-      const o = doc.createElement('option');
-      o.value = opt.value;
-      o.textContent = opt.label;
-      sideOwnerSel.appendChild(o);
-    }
-    sideOwnerSel.value = curOwnerEmail;
-    sideOwnerSel.disabled = isSalesOnlyActor() || isReadOnly() || isBusy || isReplying;
-    sideOwnerSel.addEventListener('change', () => {
-      if (isSalesOnlyActor() || isReadOnly()) return;
-      const nextEmail = String(sideOwnerSel.value || '').trim().toLowerCase();
-      const selOpt = sideOwnerSel.options[sideOwnerSel.selectedIndex];
-      const nextName = selOpt ? String(selOpt.textContent || '').trim() : '';
-      handleUpdateMeta(req, {
-        assignedSalesEmail: nextEmail,
-        assignedSalesName: nextEmail ? nextName : 'Chưa phân công'
+      assigneeSelDet.value = curOwnerEmail;
+      assigneeSelDet.disabled = isSalesOnlyActor();
+      assigneeSelDet.addEventListener('change', () => {
+        if (isSalesOnlyActor()) return;
+        const nextEmail = String(assigneeSelDet.value || '').trim().toLowerCase();
+        const selOpt = assigneeSelDet.options[assigneeSelDet.selectedIndex];
+        const nextName = selOpt ? String(selOpt.textContent || '').trim() : '';
+        if (props.client && typeof props.client.updateCtvRequestMeta === 'function') {
+          props.client.updateCtvRequestMeta({
+            requestId: req.requestId,
+            assignedSalesEmail: nextEmail,
+            assignedSalesName: nextEmail ? nextName : 'Chờ phân công'
+          }).catch(() => {});
+        }
       });
-    });
-    ownerLbl.appendChild(sideOwnerSel);
-    sidePanel.appendChild(ownerLbl);
 
-    const statusLbl = el(doc, 'label', 'tt-ctvr-info-cell');
-    statusLbl.appendChild(el(doc, 'span', 'tt-ctvr-info-lbl', 'Trạng thái'));
-    const sideStatusSel = doc.createElement('select');
-    sideStatusSel.className = 'tt-ctvr-select';
-    sideStatusSel.setAttribute('data-field', 'detailStatus');
-    for (const s of ['Chưa tiếp nhận', 'Đang xử lý', 'Chờ khách chốt', 'Hoàn tất']) {
-      const o = doc.createElement('option');
-      o.value = s;
-      o.textContent = s;
-      sideStatusSel.appendChild(o);
+      metaRow.append(statusSel, assigneeSelDet);
+      panel.appendChild(metaRow);
+
+      const detPubTa = doc.createElement('textarea');
+      detPubTa.className = 'tt-ctvr-textarea';
+      detPubTa.setAttribute('data-field', 'detailPublicReply');
+      detPubTa.placeholder = 'Nhập phản hồi gửi tới CTV...';
+      panel.appendChild(detPubTa);
     }
-    sideStatusSel.value = stMeta.label;
-    sideStatusSel.disabled = isReadOnly() || isBusy || isReplying;
-    sideStatusSel.addEventListener('change', () => {
-      if (isReadOnly()) return;
-      const nextStatus = String(sideStatusSel.value || '').trim();
-      if (!nextStatus) return;
-      handleUpdateMeta(req, { status: nextStatus });
-    });
-    statusLbl.appendChild(sideStatusSel);
-    sidePanel.appendChild(statusLbl);
 
-    const notifInfo = el(doc, 'div', 'tt-ctvr-panel-head');
-    notifInfo.append(el(doc, 'span', 'tt-ctvr-info-lbl', 'Thông báo CTV'), el(doc, 'strong', '', 'Khi gửi phản hồi'));
-    sidePanel.appendChild(notifInfo);
+    detailShell.appendChild(panel);
+  }
 
-    if (isBookingType) {
-      if (!req.isClaimed && !isReadOnly()) {
-        const claimSideBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-primary', isBusy ? 'Đang tiếp nhận...' : 'Tiếp nhận');
-        claimSideBtn.type = 'button';
-        claimSideBtn.disabled = isBusy;
-        claimSideBtn.setAttribute('data-action', 'detail-claim-request');
-        claimSideBtn.addEventListener('click', () => handleAtomicClaim(req, { openComposer: false }));
-        sidePanel.appendChild(claimSideBtn);
-      }
-      const bookSideBtn = el(
-        doc,
-        'button',
-        `tt-ctvr-btn${req.linkedOrderCode ? '' : ' tt-ctvr-btn-soft'}`,
-        req.linkedOrderCode ? `Đã tạo ${req.linkedOrderCode}` : (isConverting ? 'Đang tạo booking...' : 'Tạo booking')
-      );
-      bookSideBtn.type = 'button';
-      bookSideBtn.disabled = Boolean(req.linkedOrderCode) || isConverting || isBusy || isReadOnly();
-      bookSideBtn.setAttribute('data-action', 'convert-ctv-to-booking');
-      bookSideBtn.setAttribute('data-request-id', req.requestId);
-      if (req.linkedOrderCode) bookSideBtn.setAttribute('data-booking-linked', req.linkedOrderCode);
-      bookSideBtn.addEventListener('click', () => handleConvertToBooking(req));
-      sidePanel.appendChild(bookSideBtn);
-      sidePanel.appendChild(el(doc, 'div', 'tt-ctvr-helper', 'Chỉ mở khi CTV đã chốt. Không tự sinh đơn khi hỏi giá.'));
+  function openDetail(requestId) {
+    activeDetailId = String(requestId || '').trim();
+    viewMode = 'detail';
+    renderCurrentMode();
+  }
 
-      if (req.linkedOrderCode && canSalesAccessLinkedOrder(req) && typeof props.onOpenOrderDetail === 'function') {
-        const openOrdBtn = el(doc, 'button', 'tt-ctvr-btn', `Mở đơn ${req.linkedOrderCode}`);
-        openOrdBtn.type = 'button';
-        openOrdBtn.addEventListener('click', () => props.onOpenOrderDetail(req.linkedOrderCode));
-        sidePanel.appendChild(openOrdBtn);
-      }
-    } else {
-      // Urgent Support & Feedback/Support: NEVER render Tao booking! Only Tiep nhan / Hoan tat yeu cau + "Khong sinh booking."
-      if (!req.isClaimed && !req.isResolved) {
-        const claimBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-primary', isBusy ? 'Đang tiếp nhận...' : 'Tiếp nhận');
-        claimBtn.type = 'button';
-        claimBtn.disabled = isBusy || isReadOnly();
-        claimBtn.setAttribute('data-action', 'detail-claim-request');
-        claimBtn.addEventListener('click', () => handleAtomicClaim(req, { openComposer: false }));
-        sidePanel.appendChild(claimBtn);
-        sidePanel.appendChild(el(doc, 'div', 'tt-ctvr-helper', 'Tiếp nhận trước; sau đó chuyển sang gửi phản hồi hoặc hoàn tất. Không sinh booking.'));
-      } else if (!req.isResolved) {
-        const resolveBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-primary', isBusy ? 'Đang hoàn tất...' : 'Hoàn tất yêu cầu');
-        resolveBtn.type = 'button';
-        resolveBtn.disabled = isBusy || isReadOnly();
-        resolveBtn.setAttribute('data-action', 'detail-resolve-request');
-        resolveBtn.addEventListener('click', () => handleSendReply(req, { publicReply: '', internalNote: '', markDone: true }));
-        sidePanel.appendChild(resolveBtn);
-        sidePanel.appendChild(el(doc, 'div', 'tt-ctvr-helper', 'Đóng sau khi đã xử lý và phản hồi CTV. Không sinh booking.'));
-      } else {
-        sidePanel.appendChild(el(doc, 'span', 'tt-ctvr-status-pill is-done', 'Đã hoàn tất yêu cầu'));
-        sidePanel.appendChild(el(doc, 'div', 'tt-ctvr-helper', 'Yêu cầu hỗ trợ đã đóng. Không sinh booking.'));
-      }
-    }
-    rightCol.appendChild(sidePanel);
-
-    // Right Card 2: Lich su xu ly
-    const tlPanel = el(doc, 'section', 'tt-ctvr-panel');
-    tlPanel.setAttribute('data-ctv-detail-timeline', '1');
-    tlPanel.appendChild(el(doc, 'h3', 'tt-ctvr-panel-title', 'Lịch sử xử lý'));
-    const tl = el(doc, 'div', 'tt-ctvr-timeline');
-    const steps = [
-      { label: 'Nhận yêu cầu', current: !req.isClaimed && !req.isResolved },
-      ...(req.isClaimed ? [{ label: 'Đã tiếp nhận', current: req.publicReplies.length === 0 && !req.isResolved }] : [{ label: 'Chờ tiếp nhận', current: true }]),
-      ...(req.publicReplies.length > 0 ? [{ label: isBookingType ? 'Đã kiểm phòng' : 'Đã phản hồi CTV', current: false }] : []),
-      ...(req.linkedOrderCode ? [{ label: `Đã tạo booking ${req.linkedOrderCode}`, current: true }] : []),
-      ...(req.isResolved ? [{ label: 'Đã hoàn tất yêu cầu', current: true }] : (req.publicReplies.length > 0 ? [{ label: isBookingType ? 'Chờ CTV xác nhận' : 'Đang xử lý', current: true }] : []))
-    ];
-    for (const st of steps) {
-      const item = el(doc, 'div', `tt-ctvr-tl-item${st.current ? ' is-current' : ''}`);
-      item.append(el(doc, 'span', 'tt-ctvr-tl-dot'), el(doc, 'span', '', st.label));
-      tl.appendChild(item);
-    }
-    tlPanel.appendChild(tl);
-    rightCol.appendChild(tlPanel);
-
-    grid.append(leftCol, rightCol);
-    detailShell.appendChild(grid);
+  function backToList() {
+    viewMode = 'list';
+    activeDetailId = '';
+    renderCurrentMode();
   }
 
   function renderCurrentMode() {
@@ -2008,12 +2674,12 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     if (viewMode === 'detail' && activeDetailId) {
       listShell.hidden = true;
       detailShell.hidden = false;
-      renderDetailView();
+      renderStandaloneDetailView();
     } else {
       detailShell.hidden = true;
       listShell.hidden = false;
-      renderKpisAndControls();
-      renderListContentOnly();
+      renderControls();
+      renderListRows();
     }
   }
 
@@ -2022,21 +2688,24 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
   return {
     update(nextOpts = {}) {
       if (destroyed) return;
+      if (nextOpts.nowMs !== undefined && Number.isFinite(Number(nextOpts.nowMs))) {
+        props.nowMs = Number(nextOpts.nowMs);
+      }
       if (Array.isArray(nextOpts.requests)) {
-        props.requests = nextOpts.requests.map(normalizeCtvRequestItem);
+        props.requests = nextOpts.requests.map((r) => normalizeCtvRequestItem(r, props.nowMs));
       }
       if (nextOpts.counts !== undefined) props.counts = nextOpts.counts;
       if (nextOpts.loading !== undefined) props.loading = Boolean(nextOpts.loading);
       if (nextOpts.error !== undefined) props.error = String(nextOpts.error || '');
-      if (nextOpts.statusFilter !== undefined) props.statusFilter = String(nextOpts.statusFilter || 'actionable');
+      if (nextOpts.statusFilter !== undefined) props.statusFilter = normalizeStatusTab(nextOpts.statusFilter);
       if (nextOpts.searchQuery !== undefined) props.searchQuery = String(nextOpts.searchQuery || '');
-      if (nextOpts.nowMs !== undefined && Number.isFinite(Number(nextOpts.nowMs))) props.nowMs = Number(nextOpts.nowMs);
       renderCurrentMode();
     },
     openDetail,
     backToList,
     destroy() {
       destroyed = true;
+      destroyInlineBookingEditor();
       hostEl.innerHTML = '';
     }
   };

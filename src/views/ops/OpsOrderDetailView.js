@@ -43,6 +43,16 @@ import {
   validateBedConfigsSum,
   formatBedConfigsSummaryVi
 } from './OpsBedSplitHelper.js';
+import {
+  VAT_STATUS_LABELS_VI,
+  canActorSeeActualPaid,
+  canActorRequestVat,
+  canActorEditAccountingNote,
+  canActorViewNetAndProfit,
+  isPaymentAccountantRoleClient,
+  isPaymentAccountantRestrictedOnOrder,
+  extractConflictErrorCode
+} from './OpsOrderDetailInlineEditor.js';
 
 const BED_TYPE_OPTIONS = [
   { value: 'Double', label: 'Double' },
@@ -1384,6 +1394,132 @@ function ensureOrderDetailV688Styles(doc) {
         display: none;
       }
     }
+    .ops-od-m01-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 68%) minmax(0, 32%);
+      gap: 16px;
+      align-items: start;
+    }
+    .ops-od-m01-layout.is-mobile {
+      grid-template-columns: 1fr;
+      padding-bottom: 84px;
+    }
+    .ops-od-m01-main-col,
+    .ops-od-m01-side-col {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+    }
+    .ops-od-m01-fin-card {
+      background: #FFFFFF;
+      border: 1px solid #E5E7EB;
+      border-radius: 12px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .ops-od-m01-fin-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid #F1F5F9;
+    }
+    .ops-od-m01-fin-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13.5px;
+      padding: 3px 0;
+    }
+    .ops-od-m01-fin-val {
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: #111827;
+    }
+    .ops-od-m01-fin-val.is-wait {
+      color: #6B7280;
+    }
+    .ops-od-m01-fin-val.is-brand {
+      color: #065F46;
+      font-weight: 800;
+    }
+    .ops-od-m01-rem-highlight {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: #ECFDF5;
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin: 4px 0;
+    }
+    .ops-od-m01-divider {
+      height: 1px;
+      background: #E5E7EB;
+      margin: 4px 0;
+    }
+    .ops-od-m01-vat-form,
+    .ops-od-m01-pay-panel {
+      background: #F9FAFB;
+      border: 1px solid #E5E7EB;
+      border-radius: 9px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .ops-od-m01-note-card {
+      background: #FFFFFF;
+      border: 1px solid #E5E7EB;
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .ops-od-m01-note-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ops-od-m01-sticky-bar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 45;
+      background: #FFFFFF;
+      border-top: 1px solid #E5E7EB;
+      box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.08);
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ops-od-m01-add-svc-dashed {
+      width: 100%;
+      border: 1.5px dashed #86EFAC;
+      background: #F0FDF4;
+      color: #065F46;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    @media (max-width: 767px) {
+      .ops-od-m01-layout {
+        grid-template-columns: 1fr;
+        padding-bottom: 84px;
+      }
+    }
   `;
   doc.head.appendChild(st);
 }
@@ -1435,6 +1571,31 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   let creditOffsetProposals = [];
   let rbacBannerSlotRef = null;
   let lockActionBusy = false;
+  let inlineCustomerEditing = false;
+  const customerInlineDraft = { guestRepName: '', guestPhone: '', customerType: 'RETAIL', branch: '' };
+  let accountingNoteDraft = '';
+  let accountingNoteDirty = false;
+  let accountingNoteTextareaRef = null;
+  let inlineVatOpen = false;
+  let inlineVatLoaded = false;
+  let inlineVatBusy = false;
+  const inlineVatState = {
+    requestId: '',
+    status: '',
+    lockVersion: 0,
+    taxCode: '',
+    companyName: '',
+    companyAddress: '',
+    buyerEmail: '',
+    note: '',
+    invoiceNumber: ''
+  };
+  let inlineVatInputsRef = [];
+  let supplierPayPanelOpen = false;
+  const proposeDueDraft = { dueDate: '', note: '' };
+  let conflictBannerState = null; // { code, message, scope: 'order' | 'vat' }
+  let conflictSlotRef = null;
+  let m01FinRefs = null;
   const vndControllers = [];
   const modalVndControllers = [];
   const inlineDrps = [];
@@ -2216,31 +2377,33 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
   function canSeeActualPaid() {
     const a = ctx.actor || ctx.bootstrap?.actor || {};
-    if (a.canSeeActualPaid === false) return false;
-    return Boolean(a.canSeeActualPaid === true || a.isSuperAdmin || a.isAccountant || a.isManager);
+    return canActorSeeActualPaid(a);
   }
 
   function isPaymentAccountantActor() {
     const a = ctx.actor || ctx.bootstrap?.actor || {};
-    if (a.isSuperAdmin === true) return false;
-    const sub = String(a.accountingSubrole || '').trim().toLowerCase();
-    const role = String(a.staffRole || a.role || '').trim().toLowerCase();
-    const sid = String(a.staffId || '').trim().toUpperCase();
-    const persona = String(a.pilotPersonaActive || '').trim().toLowerCase();
-    return Boolean(
-      a.isPaymentAccountant === true
-      || sub === 'accountant_payment'
-      || role === 'accountant_payment'
-      || role === 'ops_payment_only'
-      || sid === 'NV007'
-      || persona === 'accountant_payment'
-    );
+    return isPaymentAccountantRoleClient(a);
+  }
+
+  function isPaymentAccountantRestricted() {
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    return isPaymentAccountantRestrictedOnOrder(a, order || {});
+  }
+
+  function canRequestVatActor() {
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    return canActorRequestVat(a, order || {});
+  }
+
+  function canEditAccountingNoteActor() {
+    const a = ctx.actor || ctx.bootstrap?.actor || {};
+    return canActorEditAccountingNote(a, order || {}) && !(conflictBannerState && conflictBannerState.scope === 'order');
   }
 
   function canManagePaymentScheduleActor() {
     if (isPersonaReadOnlyActor()) return false;
     const a = ctx.actor || ctx.bootstrap?.actor || {};
-    if (a.isTaxAccountant === true || String(a.staffId || '').toUpperCase() === 'NV006') return false;
+    if (a.isTaxAccountant === true || String(a.accountingSubrole || '').toLowerCase() === 'accountant_tax') return false;
     return Boolean(
       a.isSuperAdmin === true
       || a.isGeneralAccountant === true
@@ -2252,14 +2415,250 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
   function canViewNet() {
     const a = ctx.actor || ctx.bootstrap?.actor || {};
-    if (isPaymentAccountantActor() || a.isTaxAccountant === true || String(a.staffId || '').toUpperCase() === 'NV006') {
-      return false;
+    return canActorViewNetAndProfit(a, order || {});
+  }
+
+  function renderConflictBannerSlot() {
+    if (!conflictSlotRef) return;
+    conflictSlotRef.innerHTML = '';
+    if (!conflictBannerState) return;
+    const banner = doc.createElement('div');
+    banner.className = 'ops-alert ops-alert-red';
+    banner.setAttribute('role', 'alert');
+    banner.setAttribute('data-conflict-banner', conflictBannerState.code);
+    banner.style.marginBottom = '10px';
+    const msgDiv = doc.createElement('div');
+    msgDiv.textContent = conflictBannerState.message;
+    banner.appendChild(msgDiv);
+
+    const btnRow = doc.createElement('div');
+    btnRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;margin-top:8px';
+
+    const copyBtn = doc.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+    copyBtn.setAttribute('data-action', 'copy-unsaved-draft');
+    copyBtn.textContent = 'Sao chép nội dung vừa nhập';
+    copyBtn.addEventListener('click', async () => {
+      const parts = [
+        `Mã đơn: ${order?.orderCode || ''}`,
+        `Khách hàng: ${customerInlineDraft.guestRepName || order?.guestRepName || ''} (${customerInlineDraft.guestPhone || order?.guestPhone || ''})`,
+        accountingNoteDraft ? `Ghi chú cho kế toán: ${accountingNoteDraft}` : '',
+        inlineVatState.taxCode || inlineVatState.companyName
+          ? `VAT: MST=${inlineVatState.taxCode} | Đơn vị=${inlineVatState.companyName} | Địa chỉ=${inlineVatState.companyAddress} | Email=${inlineVatState.buyerEmail} | Ghi chú=${inlineVatState.note}`
+          : ''
+      ].filter(Boolean).join('\n');
+      await copyOrderCodeToClipboard(doc, parts);
+      ctx.onToast?.('Đã sao chép nội dung vừa nhập.', 'success');
+    });
+
+    const reloadBtn = doc.createElement('button');
+    reloadBtn.type = 'button';
+    reloadBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+    reloadBtn.setAttribute('data-action', 'reload-latest');
+    reloadBtn.textContent = 'Tải lại bản mới nhất';
+    reloadBtn.addEventListener('click', async () => {
+      conflictBannerState = null;
+      inlineVatLoaded = false;
+      accountingNoteDirty = false;
+      await fetchDetail();
+      if (inlineVatOpen) await fetchInlineVatForOrder();
+    });
+
+    btnRow.append(copyBtn, reloadBtn);
+    banner.appendChild(btnRow);
+    conflictSlotRef.appendChild(banner);
+  }
+
+  function handleDetailConflictError(err, fallbackScope = 'order') {
+    const code = extractConflictErrorCode(err);
+    if (!code) return false;
+    const scope = (code === 'VAT_LOCKED_PROCESSING' || code === 'VAT_STALE_VERSION') ? 'vat' : fallbackScope;
+    conflictBannerState = {
+      code,
+      scope,
+      message: err?.message || (
+        scope === 'vat'
+          ? 'Yêu cầu VAT đã bị khóa xử lý hoặc vừa thay đổi phiên bản (409). Nội dung bạn nhập vẫn được giữ nguyên ở chế độ chỉ đọc.'
+          : 'Đơn hàng vừa bị khóa sổ (409 ORDER_LOCKED). Nội dung bạn nhập vẫn được giữ nguyên ở chế độ chỉ đọc.'
+      )
+    };
+    if (scope === 'vat') {
+      if (code === 'VAT_LOCKED_PROCESSING') inlineVatState.status = 'processing';
+      for (const inp of inlineVatInputsRef) {
+        if (inp) inp.readOnly = true;
+      }
+    } else {
+      if (order) order.isLocked = true;
+      if (accountingNoteTextareaRef) accountingNoteTextareaRef.readOnly = true;
+      wrap.querySelectorAll('[data-customer-inline-field], [data-field="accountingNote"]').forEach((el) => {
+        el.readOnly = true;
+      });
     }
-    if (a.canViewNet === false || a.hideNet === true || a.permissions?.canViewNet === false || a.permissions?.ops_net === false) {
-      return false;
-    }
-    if (String(a.staffRole || '').toLowerCase() === 'ctv') return false;
+    renderConflictBannerSlot();
+    ctx.onToast?.(conflictBannerState.message, 'warn');
     return true;
+  }
+
+  async function fetchInlineVatForOrder() {
+    if (!order?.orderCode || !ctx.client) return;
+    try {
+      let existing = order.vatRequest || order.invoiceRequest || null;
+      if (!existing && typeof ctx.client.listInvoiceRequests === 'function') {
+        const res = await ctx.client.listInvoiceRequests({ orderCode: order.orderCode });
+        const list = Array.isArray(res?.requests) ? res.requests : (Array.isArray(res?.items) ? res.items : []);
+        existing = list.find((r) => String(r?.orderCode || '').toUpperCase() === String(order.orderCode || '').toUpperCase()) || list[0] || null;
+      }
+      if (destroyed) return;
+      if (existing && typeof existing === 'object') {
+        inlineVatState.requestId = String(existing.requestId || existing.reqId || existing.id || '').trim();
+        inlineVatState.status = String(existing.status || existing.vatStatus || order.invoiceStatus || '').trim().toLowerCase();
+        inlineVatState.lockVersion = Math.max(0, Math.floor(Number(existing.lockVersion) || 0));
+        inlineVatState.taxCode = String(existing.taxCode || '').trim();
+        inlineVatState.companyName = String(existing.companyName || '').trim();
+        inlineVatState.companyAddress = String(existing.companyAddress || '').trim();
+        inlineVatState.buyerEmail = String(existing.buyerEmail || '').trim();
+        inlineVatState.note = String(existing.note || '').trim();
+        inlineVatState.invoiceNumber = String(existing.invoiceNumber || order.invoiceNumber || '').trim();
+      } else {
+        inlineVatState.status = String(order.invoiceStatus || order.vatStatus || '').trim().toLowerCase();
+        inlineVatState.invoiceNumber = String(order.invoiceNumber || '').trim();
+      }
+      inlineVatLoaded = true;
+      renderAll();
+    } catch (_) {
+      inlineVatLoaded = true;
+    }
+  }
+
+  async function handleSubmitInlineVatRequest() {
+    if (!order?.orderCode || inlineVatBusy) return;
+    const stNorm = String(inlineVatState.status || '').toLowerCase();
+    if (stNorm === 'processing' || stNorm === 'issued' || (conflictBannerState && conflictBannerState.scope === 'vat')) {
+      return;
+    }
+    if (!inlineVatState.taxCode.trim() || !inlineVatState.companyName.trim()) {
+      ctx.onToast?.('Vui lòng nhập đầy đủ MST và Tên đơn vị xuất hóa đơn VAT.', 'warn');
+      return;
+    }
+    const submitFn = typeof ctx.client?.requestVatInvoice === 'function'
+      ? (p) => ctx.client.requestVatInvoice(p)
+      : (typeof ctx.client?.upsertVatRequest === 'function'
+        ? (p) => ctx.client.upsertVatRequest(p)
+        : (typeof ctx.client?.requestInvoice === 'function' ? (p) => ctx.client.requestInvoice(p) : null));
+    if (!submitFn) {
+      ctx.onToast?.('OpsClient chưa hỗ trợ gửi yêu cầu VAT.', 'warn');
+      return;
+    }
+    inlineVatBusy = true;
+    try {
+      const res = await submitFn({
+        orderCode: order.orderCode,
+        taxCode: inlineVatState.taxCode.trim(),
+        companyName: inlineVatState.companyName.trim(),
+        companyAddress: inlineVatState.companyAddress.trim(),
+        buyerEmail: inlineVatState.buyerEmail.trim(),
+        note: inlineVatState.note.trim(),
+        expectedLockVersion: inlineVatState.lockVersion
+      });
+      if (destroyed) return;
+      const saved = res?.request || res?.invoiceRequest || {};
+      inlineVatState.status = String(saved.status || 'pending').toLowerCase();
+      inlineVatState.lockVersion = Math.max(0, Math.floor(Number(saved.lockVersion ?? (inlineVatState.lockVersion + 1)) || 0));
+      order.invoiceStatus = inlineVatState.status;
+      order.vatStatus = inlineVatState.status;
+      if (conflictBannerState?.scope === 'vat') conflictBannerState = null;
+      ctx.onToast?.('Đã gửi yêu cầu xuất hóa đơn VAT.', 'success');
+      renderAll();
+    } catch (err) {
+      if (destroyed) return;
+      if (!handleDetailConflictError(err, 'vat')) {
+        ctx.onToast?.(err?.message || 'Không thể gửi yêu cầu VAT.', 'error');
+      }
+    } finally {
+      inlineVatBusy = false;
+    }
+  }
+
+  async function handleSubmitProposeDueDate() {
+    if (!order?.orderCode || !proposeDueDraft.dueDate) {
+      ctx.onToast?.('Vui lòng chọn ngày đề xuất hạn thanh toán NCC.', 'warn');
+      return;
+    }
+    try {
+      if (typeof ctx.client?.proposePaymentDueDate === 'function') {
+        await ctx.client.proposePaymentDueDate(order.orderCode, {
+          proposedPaymentDueDate: proposeDueDraft.dueDate,
+          note: proposeDueDraft.note
+        });
+      } else if (typeof ctx.client?._request === 'function') {
+        await ctx.client._request('/api/ops-orders', {
+          method: 'POST',
+          body: {
+            action: 'propose_payment_due_date',
+            orderCode: order.orderCode,
+            proposedPaymentDueDate: proposeDueDraft.dueDate,
+            note: proposeDueDraft.note
+          }
+        });
+      } else {
+        throw new Error('OpsClient chưa hỗ trợ đề xuất hạn thanh toán NCC.');
+      }
+      if (destroyed) return;
+      order.proposedPaymentDueDate = proposeDueDraft.dueDate;
+      order.proposedPaymentDueNote = proposeDueDraft.note;
+      ctx.onToast?.('Đã gửi đề xuất hạn thanh toán NCC.', 'success');
+      renderAll();
+    } catch (err) {
+      if (destroyed) return;
+      if (!handleDetailConflictError(err, 'order')) {
+        ctx.onToast?.(err?.message || 'Không thể gửi đề xuất hạn thanh toán NCC.', 'error');
+      }
+    }
+  }
+
+  async function handleSaveOrderInlineChanges() {
+    if (!order?.orderCode || isPersonaReadOnlyActor() || isPaymentAccountantRestricted()) return;
+    if (order.isLocked === true) {
+      handleDetailConflictError({ status: 409, code: 'ORDER_LOCKED' }, 'order');
+      return;
+    }
+    const patch = {};
+    if (inlineCustomerEditing) {
+      patch.guestRepName = customerInlineDraft.guestRepName.trim();
+      patch.guestPhone = customerInlineDraft.guestPhone.trim();
+      patch.customerType = customerInlineDraft.customerType || order.customerType || 'RETAIL';
+      patch.branch = customerInlineDraft.branch.trim();
+    }
+    if (accountingNoteDirty && canEditAccountingNoteActor()) {
+      patch.accountingNote = accountingNoteDraft;
+    }
+    if (Object.keys(patch).length === 0) {
+      ctx.onToast?.('Không có thay đổi chưa lưu.', 'info');
+      return;
+    }
+    try {
+      await ctx.client.updateOrderHeader(order.orderCode, patch);
+      if (destroyed) return;
+      Object.assign(order, patch);
+      if (patch.accountingNote !== undefined) {
+        order.hasAccountingNote = Boolean(String(patch.accountingNote || '').trim());
+        accountingNoteDirty = false;
+      }
+      inlineCustomerEditing = false;
+      conflictBannerState = null;
+      ctx.onToast?.(`Đã lưu thay đổi đơn ${order.orderCode}.`, 'success');
+      renderAll();
+    } catch (err) {
+      if (destroyed) return;
+      if (!handleDetailConflictError(err, 'order')) {
+        if (isRbacPermissionsUpdatedError(err)) {
+          showRbacPermissionsUpdatedBanner(err, null);
+        } else {
+          ctx.onToast?.(err?.message || 'Không thể lưu thay đổi đơn hàng.', 'error');
+        }
+      }
+    }
   }
 
   function isPilotAccountantCommentAllowed() {
@@ -3916,10 +4315,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         kpiRefs.profitVal.textContent = formatVnd(calc.orderProfit);
         if (kpiRefs.missingBox) kpiRefs.missingBox.hidden = true;
       } else {
-        const missN = Math.max(1, calc.missingLines.length);
-        kpiRefs.netVal.textContent = `Thiếu ${missN} đơn giá`;
+        kpiRefs.netVal.textContent = 'Chờ NET';
         kpiRefs.profitCard.className = 'ops-od-kpi-card is-warning';
-        kpiRefs.profitVal.textContent = 'Chờ đủ NET';
+        kpiRefs.profitVal.textContent = 'Chờ NET';
         if (kpiRefs.missingBox && kpiRefs.missingList) {
           kpiRefs.missingBox.hidden = false;
           kpiRefs.missingList.innerHTML = '';
@@ -3929,6 +4327,38 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             kpiRefs.missingList.appendChild(li);
           }
         }
+      }
+    }
+
+    if (m01FinRefs) {
+      if (m01FinRefs.totalRecVal) {
+        m01FinRefs.totalRecVal.textContent = calc.isPendingPrice ? 'Chờ giá bán' : formatVnd(calc.totalReceivable);
+      }
+      if (m01FinRefs.remRecVal) {
+        m01FinRefs.remRecVal.textContent = noReceivablePrice ? 'Chờ bổ sung giá' : formatVnd(remainingReceivable);
+      }
+      if (m01FinRefs.stickyRemVal) {
+        m01FinRefs.stickyRemVal.textContent = noReceivablePrice ? 'Chờ bổ sung giá' : formatVnd(remainingReceivable);
+      }
+      if (m01FinRefs.totalNetVal) {
+        m01FinRefs.totalNetVal.textContent = calc.hasCompleteNet ? formatVnd(calc.totalNet) : 'Chờ NET';
+        m01FinRefs.totalNetVal.className = `ops-od-m01-fin-val${calc.hasCompleteNet ? '' : ' is-wait'}`;
+      }
+      if (m01FinRefs.totalPayVal) {
+        m01FinRefs.totalPayVal.textContent = calc.hasCompleteNet ? formatVnd(calc.totalNet) : 'Chờ NET';
+        m01FinRefs.totalPayVal.className = `ops-od-m01-fin-val${calc.hasCompleteNet ? ' is-brand' : ' is-wait'}`;
+      }
+      if (m01FinRefs.remPayVal) {
+        const paidNow = Math.max(0, Math.round(Number(order.actualPaid) || 0));
+        m01FinRefs.remPayVal.textContent = calc.hasCompleteNet
+          ? formatVnd(Math.max(0, calc.totalNet - paidNow))
+          : 'Chờ NET';
+      }
+      if (m01FinRefs.profitVal) {
+        m01FinRefs.profitVal.textContent = (!calc.isPendingPrice && calc.hasCompleteNet)
+          ? formatVnd(calc.orderProfit)
+          : (calc.isPendingPrice ? 'Chờ giá bán' : 'Chờ NET');
+        m01FinRefs.profitVal.className = `ops-od-m01-fin-val${calc.hasCompleteNet ? ' is-brand' : ' is-wait'}`;
       }
     }
 
@@ -3962,22 +4392,33 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     itemEditorNetRefs.clear();
 
     const isLocked = order.isLocked === true;
-    const isReadOnly = isLocked || isPersonaReadOnlyActor();
+    const isRestrictedPayAcc = isPaymentAccountantRestricted();
+    const isReadOnly = isLocked || isPersonaReadOnlyActor() || isRestrictedPayAcc;
     const orderStatusNorm = String(order.status || '').trim().toLowerCase();
     const cancelReqStatus = String(order.cancelRequestStatus || '').trim().toLowerCase();
     const cancelDisplay = resolveOrderCancelDisplayStateLocal(order, items);
     const isCancelledOrPartial = cancelDisplay.isApprovedCancelled || cancelDisplay.isPartialCancelled;
     const showNet = canViewNet();
+    const showActualPaid = canSeeActualPaid();
+    const canRequestVat = canRequestVatActor();
     const calc = computeOrderLive(order, items);
     const stayWin = computeOrderStayWindow(order, items);
     const displayOrderName = resolveDisplayOrderName(order, items, cachedSuppliers);
+    inlineVatInputsRef = [];
+    m01FinRefs = null;
 
-    // 0. RBAC Permissions Updated banner slot (preserves unsaved drafts on 403)
+    // 0. RBAC Permissions Updated & 409 Conflict banner slots (preserve unsaved drafts)
     const rbacSlot = doc.createElement('div');
     rbacSlot.className = 'ops-rbac-banner-slot';
     rbacSlot.setAttribute('data-rbac-banner-slot', 'true');
     rbacBannerSlotRef = rbacSlot;
     wrap.appendChild(rbacSlot);
+
+    const conflictSlot = doc.createElement('div');
+    conflictSlot.setAttribute('data-conflict-slot', 'true');
+    conflictSlotRef = conflictSlot;
+    wrap.appendChild(conflictSlot);
+    renderConflictBannerSlot();
 
     // 1. Page Header (IMG_17)
     const header = doc.createElement('div');
@@ -4417,27 +4858,63 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     idRow.append(idLeft, editOrderInfoBtn);
     shellCard.appendChild(idRow);
 
-    // 2b. Thông tin khách & đơn (2 neat rows matching IMG_17)
+    // 2b. Thông tin khách & đơn (M01: Inline edit toggle right inside Khối Khách hàng!)
     const infoSec = doc.createElement('div');
+    infoSec.setAttribute('data-m01-block', 'customer');
+    const infoHeadRow = doc.createElement('div');
+    infoHeadRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px';
     const infoTitle = doc.createElement('h3');
     infoTitle.className = 'ops-od-block-title';
-    infoTitle.textContent = 'Thông tin khách & đơn';
+    infoTitle.style.margin = '0';
+    infoTitle.textContent = 'Khách hàng';
+    infoHeadRow.appendChild(infoTitle);
+    if (!isReadOnly) {
+      const inlineEditCustBtn = doc.createElement('button');
+      inlineEditCustBtn.type = 'button';
+      inlineEditCustBtn.className = 'ops-od-vat-link';
+      inlineEditCustBtn.setAttribute('data-action', 'edit-customer-inline');
+      inlineEditCustBtn.textContent = inlineCustomerEditing ? 'Đóng chỉnh sửa' : 'Chỉnh sửa';
+      inlineEditCustBtn.addEventListener('click', () => {
+        if (!inlineCustomerEditing) {
+          customerInlineDraft.guestRepName = String(order.guestRepName || '');
+          customerInlineDraft.guestPhone = String(order.guestPhone || order.ctvPhone || '');
+          customerInlineDraft.customerType = String(order.customerType || 'RETAIL');
+          customerInlineDraft.branch = String(order.branch || '');
+        }
+        inlineCustomerEditing = !inlineCustomerEditing;
+        renderAll();
+      });
+      infoHeadRow.appendChild(inlineEditCustBtn);
+    }
 
     const infoBox = doc.createElement('div');
     infoBox.className = 'ops-od-info-box';
     infoBox.setAttribute('data-ops-order-info-grid', 'true');
 
-    const mkInfoCell = (label, value, fieldKey) => {
+    const mkInfoCell = (label, value, fieldKey, inlineKey = '') => {
       const c = doc.createElement('div');
       c.className = 'ops-od-info-cell';
       if (fieldKey) c.setAttribute('data-order-info-field', fieldKey);
       const l = doc.createElement('span');
       l.className = 'ops-od-info-lbl';
       l.textContent = label;
-      const v = doc.createElement('span');
-      v.className = 'ops-od-info-val';
-      v.textContent = value || '—';
-      c.append(l, v);
+      c.appendChild(l);
+      if (inlineCustomerEditing && inlineKey && !isReadOnly) {
+        const inp = doc.createElement('input');
+        inp.type = 'text';
+        inp.className = 'ops-input';
+        inp.setAttribute('data-customer-inline-field', inlineKey);
+        inp.value = String(customerInlineDraft[inlineKey] || '');
+        inp.addEventListener('input', () => {
+          customerInlineDraft[inlineKey] = inp.value;
+        });
+        c.appendChild(inp);
+      } else {
+        const v = doc.createElement('span');
+        v.className = 'ops-od-info-val';
+        v.textContent = value || '—';
+        c.appendChild(v);
+      }
       return c;
     };
 
@@ -4447,10 +4924,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const row1 = doc.createElement('div');
     row1.className = 'ops-od-info-row';
     row1.append(
-      mkInfoCell('Loại khách / CTV', custLabel, 'customerType'),
-      mkInfoCell('Đại diện lưu trú', order.guestRepName || '—', 'guestRepName'),
-      mkInfoCell('Liên hệ', order.guestPhone || order.ctvPhone || '—', 'guestPhone'),
-      mkInfoCell('Phụ trách', formatSalesAssignee(order), 'assignee')
+      mkInfoCell('Loại khách / CTV', custLabel, 'customerType', 'customerType'),
+      mkInfoCell('Đại diện lưu trú', order.guestRepName || '—', 'guestRepName', 'guestRepName'),
+      mkInfoCell('Liên hệ', order.guestPhone || order.ctvPhone || '—', 'guestPhone', 'guestPhone'),
+      mkInfoCell('Phụ trách', formatSalesAssignee(order), 'assignee', '')
     );
 
     const row2 = doc.createElement('div');
@@ -4653,7 +5130,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     offerStrip.append(offerRow, offerHelpPop);
     infoBox.appendChild(offerStrip);
 
-    infoSec.append(infoTitle, infoBox);
+    infoSec.append(infoHeadRow, infoBox);
     shellCard.appendChild(infoSec);
 
     // 2c. 3 Financial Summary Cards (Tổng thu | Tổng NET | Lợi nhuận)
@@ -4931,8 +5408,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     kpiRefs = { recVal, remVal, qrBtn, netVal, profitCard, profitVal, missingBox, missingList };
     shellCard.appendChild(finSec);
 
-    // UNC Alerts banner if any (T29-M06: hidden for NV007 Payment Accountant — no mandatory UNC upload on orders)
-    if (uncAlerts.length && !isPaymentAccountantActor()) {
+    // UNC Alerts banner if any (T29-M06 + M07: hidden for KTTT on OTHER Sales' orders; visible on own orders)
+    if (uncAlerts.length && !isRestrictedPayAcc) {
       const alertEl = doc.createElement('div');
       alertEl.className = 'ops-alert ops-alert-amber';
       alertEl.style.marginBottom = '0';
@@ -5001,7 +5478,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       }
     }
 
-    if (!isPersonaReadOnlyActor() && !isPaymentAccountantActor()) {
+    if (!isPersonaReadOnlyActor() && !isRestrictedPayAcc) {
       const addSvcBtn = doc.createElement('button');
       addSvcBtn.type = 'button';
       addSvcBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
@@ -5056,24 +5533,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     });
     svcSec.appendChild(svcList);
 
-    // Service section footer: Yêu cầu VAT + NET permission note (IMG_17)
+    // Service section footer: NET permission note (M03 VAT button now lives inline inside M01 Finance Card under "Hóa đơn VAT")
     const svcFootRow = doc.createElement('div');
     svcFootRow.className = 'ops-od-svc-footer-row';
-    if (order.status !== 'cancelled' && order.status !== 'deleted' && order.isDeleted !== true) {
-      const vatBtn = doc.createElement('button');
-      vatBtn.type = 'button';
-      vatBtn.className = 'ops-od-vat-link';
-      vatBtn.setAttribute('data-action', 'request-vat');
-      vatBtn.textContent = order.invoiceStatus === 'issued'
-        ? `Xem hóa đơn VAT${order.invoiceNumber ? ` (${order.invoiceNumber})` : ''}`
-        : 'Yêu cầu VAT';
-      vatBtn.addEventListener('click', () => {
-        if (typeof ctx.navigate === 'function') {
-          ctx.navigate('invoices', { orderCode: order.orderCode });
-        }
-      });
-      svcFootRow.appendChild(vatBtn);
-    }
     const netPermNote = doc.createElement('span');
     netPermNote.className = 'ops-od-net-perm-hint';
     netPermNote.textContent = 'NET chỉ hiện theo quyền.';
@@ -5082,20 +5544,405 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
     shellCard.appendChild(svcSec);
 
+    // 3a. Thẻ 31 M01 [1.4]: Khối "Ghi chú cho kế toán" (Nội bộ · Toàn đơn) ở cuối cột trái
+    const accNoteCard = doc.createElement('section');
+    accNoteCard.className = 'ops-od-m01-note-card';
+    accNoteCard.setAttribute('data-ops-accounting-note-card', 'true');
+    const accNoteHead = doc.createElement('div');
+    accNoteHead.className = 'ops-od-m01-note-head';
+    const accNoteTitle = doc.createElement('h3');
+    accNoteTitle.className = 'ops-od-block-title';
+    accNoteTitle.style.margin = '0';
+    accNoteTitle.textContent = 'Ghi chú cho kế toán';
+    const accNoteBadge = doc.createElement('span');
+    accNoteBadge.className = 'ops-od-net-perm-hint';
+    accNoteBadge.textContent = 'Nội bộ · Toàn đơn';
+    accNoteHead.append(accNoteTitle, accNoteBadge);
+
+    const canEditAccNote = canEditAccountingNoteActor();
+    const accNoteTa = doc.createElement('textarea');
+    accNoteTa.className = 'ops-input';
+    accNoteTa.rows = 3;
+    accNoteTa.setAttribute('data-field', 'accountingNote');
+    accNoteTa.placeholder = 'Nhập nội dung cần kế toán lưu ý...';
+    accNoteTa.value = accountingNoteDraft;
+    accNoteTa.readOnly = !canEditAccNote;
+    accNoteTa.addEventListener('input', () => {
+      if (!canEditAccNote) return;
+      accountingNoteDraft = accNoteTa.value;
+      accountingNoteDirty = true;
+    });
+    accountingNoteTextareaRef = accNoteTa;
+    accNoteCard.append(accNoteHead, accNoteTa);
+    if (!canEditAccNote) {
+      const roNoteHint = doc.createElement('span');
+      roNoteHint.className = 'ops-od-net-perm-hint';
+      roNoteHint.setAttribute('data-accounting-note-readonly-hint', 'true');
+      roNoteHint.textContent = isLocked
+        ? 'Đơn đã khóa: chỉ xem ghi chú cho kế toán.'
+        : 'Kế toán chỉ xem ghi chú của Sales (không ghi đè; trao đổi thêm qua Bình luận nội bộ).';
+      accNoteCard.appendChild(roNoteHint);
+    }
+    shellCard.appendChild(accNoteCard);
+
     // 3b. T29-M06: Lịch thanh toán NCC nhiều đợt & Đề xuất cấn trừ NCC (chờ NV005 duyệt)
     const paySchedBlock = buildPaymentSchedulesAndOffsetSection();
     if (paySchedBlock) {
       shellCard.appendChild(paySchedBlock);
     }
 
-    // 4. Chứng từ của đơn (PTC / PT / PC / ADJ — hides PC for Sales)
+    // 4. Chứng từ của đơn (PTC / PT / PC / ADJ — hides PC for Sales / Manager / CEO)
     const linkedVouchersSlot = doc.createElement('div');
     linkedVouchersSlot.className = 'ops-linked-vouchers-slot';
     linkedVouchersSlotRef = linkedVouchersSlot;
     shellCard.appendChild(linkedVouchersSlot);
     renderLinkedVouchersSlot();
 
-    wrap.appendChild(shellCard);
+    // === Thẻ 31 M01 + M03: 2-Column Desktop (IMG_01) & Mobile (IMG_02) Layout with Right-Rail Finance Card ===
+    const m01Layout = doc.createElement('div');
+    m01Layout.className = `ops-od-m01-layout${isMobileLayout ? ' is-mobile' : ' is-desktop'}`;
+    m01Layout.setAttribute('data-m01-layout', isMobileLayout ? 'mobile' : 'desktop');
+
+    const m01MainCol = doc.createElement('div');
+    m01MainCol.className = 'ops-od-m01-main-col';
+    m01MainCol.appendChild(shellCard);
+
+    const m01SideCol = doc.createElement('aside');
+    m01SideCol.className = 'ops-od-m01-side-col';
+
+    const m01FinCard = doc.createElement('section');
+    m01FinCard.className = 'ops-od-m01-fin-card';
+    m01FinCard.setAttribute('data-m01-finance-card', 'true');
+    m01FinCard.setAttribute('data-m01-finance-rows-mode', showActualPaid ? '8_rows_accountant' : '6_rows_sales_ceo_manager');
+
+    const m01FinHead = doc.createElement('div');
+    m01FinHead.className = 'ops-od-m01-fin-head';
+    const m01FinTitle = doc.createElement('h3');
+    m01FinTitle.className = 'ops-od-block-title';
+    m01FinTitle.style.margin = '0';
+    m01FinTitle.textContent = 'Tài chính';
+    m01FinHead.appendChild(m01FinTitle);
+    if (isMobileLayout) {
+      const mobStPill = doc.createElement('span');
+      mobStPill.className = 'ops-status-badge';
+      mobStPill.setAttribute('data-m01-status-pill', 'mobile-finance-card');
+      mobStPill.style.cssText = 'background:#FEF3C7;color:#92400E;font-weight:700;border-radius:999px;padding:3px 10px;font-size:12px;';
+      mobStPill.textContent = STATUS_LABELS[orderStatusNorm] || (remainingInit > 0 ? 'Chưa thanh toán' : 'Đã thanh toán');
+      m01FinHead.appendChild(mobStPill);
+    }
+    m01FinCard.appendChild(m01FinHead);
+
+    const addM01Row = (rowKey, label, valText, valCls = '') => {
+      const r = doc.createElement('div');
+      r.className = 'ops-od-m01-fin-row';
+      r.setAttribute('data-m01-fin-row', rowKey);
+      const l = doc.createElement('span');
+      l.textContent = label;
+      const v = doc.createElement('span');
+      v.className = `ops-od-m01-fin-val${valCls ? ` ${valCls}` : ''}`;
+      v.setAttribute('data-m01-fin-val', rowKey);
+      v.textContent = valText;
+      r.append(l, v);
+      m01FinCard.appendChild(r);
+      return v;
+    };
+
+    const m01TotalRecVal = addM01Row('total_receivable', 'Tổng phải thu', calc.isPendingPrice ? 'Chờ giá bán' : formatVnd(calc.totalReceivable));
+    addM01Row('actual_received', 'Đã thu', formatVnd(actualReceivedInit));
+
+    let m01RemRecVal = null;
+    // Desktop: Còn phải thu + Tạo QR inside Finance card; Mobile: placed in Sticky Bottom Bar (NO duplication!)
+    if (!isMobileLayout) {
+      const remHl = doc.createElement('div');
+      remHl.className = 'ops-od-m01-rem-highlight';
+      remHl.setAttribute('data-m01-fin-row', 'remaining_receivable');
+      const remL = doc.createElement('div');
+      const remL1 = doc.createElement('div');
+      remL1.className = 'ops-od-net-perm-hint';
+      remL1.textContent = 'Còn phải thu';
+      m01RemRecVal = doc.createElement('div');
+      m01RemRecVal.className = 'ops-od-m01-fin-val is-brand';
+      m01RemRecVal.style.fontSize = '16px';
+      m01RemRecVal.setAttribute('data-m01-fin-val', 'remaining_receivable');
+      m01RemRecVal.textContent = noReceivablePriceInit ? 'Chờ bổ sung giá' : formatVnd(remainingInit);
+      remL.append(remL1, m01RemRecVal);
+      remHl.appendChild(remL);
+      if (canShowPaymentQr()) {
+        const sideQrBtn = doc.createElement('button');
+        sideQrBtn.type = 'button';
+        sideQrBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        sideQrBtn.setAttribute('data-action', 'm01-create-qr');
+        sideQrBtn.textContent = 'Tạo QR';
+        sideQrBtn.disabled = qrBtn ? qrBtn.disabled : false;
+        sideQrBtn.addEventListener('click', () => { if (qrBtn) qrBtn.click(); });
+        remHl.appendChild(sideQrBtn);
+      }
+      m01FinCard.appendChild(remHl);
+    }
+
+    const m01TotalNetVal = showNet
+      ? addM01Row('total_net', 'Tổng NET', calc.hasCompleteNet ? formatVnd(calc.totalNet) : 'Chờ NET', calc.hasCompleteNet ? '' : 'is-wait')
+      : null;
+    const m01TotalPayVal = addM01Row(
+      'total_payable',
+      'Tổng phải chi',
+      calc.hasCompleteNet ? formatVnd(calc.totalNet) : (showNet ? 'Chờ NET' : formatVnd(order.totalPayable || 0)),
+      calc.hasCompleteNet ? 'is-brand' : 'is-wait'
+    );
+
+    let m01RemPayVal = null;
+    if (showActualPaid) {
+      const actualPaidNow = Math.max(0, Math.round(Number(order.actualPaid) || 0));
+      const basePay = calc.hasCompleteNet ? calc.totalNet : Math.max(0, Math.round(Number(order.totalPayable) || 0));
+      addM01Row('actual_paid', 'Đã chi (thực chi)', formatVnd(actualPaidNow));
+      m01RemPayVal = addM01Row(
+        'remaining_payable',
+        'Còn phải chi',
+        (!calc.hasCompleteNet && showNet) ? 'Chờ NET' : formatVnd(Math.max(0, basePay - actualPaidNow))
+      );
+    }
+
+    const m01ProfitVal = showNet
+      ? addM01Row(
+          'order_profit',
+          'Lợi nhuận',
+          calc.isPendingPrice ? 'Chờ giá bán' : (calc.hasCompleteNet ? formatVnd(calc.orderProfit) : 'Chờ NET'),
+          calc.hasCompleteNet ? 'is-brand' : 'is-wait'
+        )
+      : null;
+
+    const div1 = doc.createElement('div');
+    div1.className = 'ops-od-m01-divider';
+    m01FinCard.appendChild(div1);
+
+    // M03: Dòng Hóa đơn VAT + Form Yêu cầu VAT inline ngay bên dưới (KHÔNG chuyển trang!)
+    const vatLineRow = doc.createElement('div');
+    vatLineRow.className = 'ops-od-m01-fin-row';
+    vatLineRow.setAttribute('data-m01-fin-row', 'vat_invoice');
+    const vatLineLbl = doc.createElement('span');
+    vatLineLbl.textContent = 'Hóa đơn VAT';
+    vatLineRow.appendChild(vatLineLbl);
+
+    const curVatStatus = String(inlineVatState.status || order.invoiceStatus || order.vatStatus || '').trim().toLowerCase();
+    const curVatLabel = VAT_STATUS_LABELS_VI[curVatStatus] || '';
+    if (canRequestVat && order.status !== 'cancelled' && order.status !== 'deleted' && order.isDeleted !== true) {
+      const vatBtn = doc.createElement('button');
+      vatBtn.type = 'button';
+      vatBtn.className = 'ops-od-vat-link';
+      vatBtn.setAttribute('data-action', 'request-vat');
+      vatBtn.setAttribute('aria-expanded', inlineVatOpen ? 'true' : 'false');
+      vatBtn.textContent = curVatStatus === 'issued'
+        ? `Đã xuất VAT${inlineVatState.invoiceNumber || order.invoiceNumber ? ` (${inlineVatState.invoiceNumber || order.invoiceNumber})` : ''}`
+        : (curVatLabel ? `VAT: ${curVatLabel}` : 'Yêu cầu VAT');
+      vatBtn.addEventListener('click', () => {
+        inlineVatOpen = !inlineVatOpen;
+        if (inlineVatOpen && !inlineVatLoaded) {
+          fetchInlineVatForOrder();
+        }
+        renderAll();
+      });
+      vatLineRow.appendChild(vatBtn);
+    } else {
+      const vatReadOnlyTxt = doc.createElement('span');
+      vatReadOnlyTxt.className = 'ops-od-net-perm-hint';
+      vatReadOnlyTxt.textContent = curVatLabel || 'Chưa yêu cầu';
+      vatLineRow.appendChild(vatReadOnlyTxt);
+    }
+    m01FinCard.appendChild(vatLineRow);
+
+    if (inlineVatOpen && canRequestVat) {
+      const vatFormBox = doc.createElement('div');
+      vatFormBox.className = 'ops-od-m01-vat-form';
+      vatFormBox.setAttribute('data-inline-vat-form', 'true');
+      const isVatLocked = curVatStatus === 'processing'
+        || curVatStatus === 'issued'
+        || Boolean(conflictBannerState && conflictBannerState.scope === 'vat');
+
+      const vatHeadNote = doc.createElement('div');
+      vatHeadNote.className = 'ops-od-net-perm-hint';
+      vatHeadNote.setAttribute('data-inline-vat-status', curVatStatus || 'pending');
+      vatHeadNote.textContent = curVatLabel
+        ? `Trạng thái: ${curVatLabel}${isVatLocked ? ' (Chỉ xem — đã khóa chỉnh sửa)' : ''}`
+        : 'Điền thông tin xuất hóa đơn VAT cho đơn hàng này:';
+      vatFormBox.appendChild(vatHeadNote);
+
+      const vatFieldsSpec = [
+        { key: 'taxCode', label: 'MST', placeholder: 'Nhập Mã số thuế' },
+        { key: 'companyName', label: 'Tên đơn vị', placeholder: 'Tên công ty xuất hóa đơn' },
+        { key: 'companyAddress', label: 'Địa chỉ', placeholder: 'Địa chỉ đăng ký kinh doanh' },
+        { key: 'buyerEmail', label: 'Email nhận hóa đơn', placeholder: 'email@congty.vn' },
+        { key: 'note', label: 'Ghi chú VAT', placeholder: 'Ghi chú thêm cho Kế toán thuế' }
+      ];
+      for (const vf of vatFieldsSpec) {
+        const fld = doc.createElement('label');
+        fld.style.cssText = 'display:flex;flex-direction:column;gap:3px;font-size:12px;';
+        const sp = doc.createElement('span');
+        sp.textContent = vf.label;
+        const inp = doc.createElement('input');
+        inp.type = vf.key === 'buyerEmail' ? 'email' : 'text';
+        inp.className = 'ops-input';
+        inp.placeholder = vf.placeholder;
+        inp.setAttribute('data-vat-field', vf.key);
+        inp.value = inlineVatState[vf.key] || '';
+        inp.readOnly = isVatLocked;
+        inp.addEventListener('input', () => {
+          if (isVatLocked) return;
+          inlineVatState[vf.key] = inp.value;
+        });
+        inlineVatInputsRef.push(inp);
+        fld.append(sp, inp);
+        vatFormBox.appendChild(fld);
+      }
+
+      if (!isVatLocked) {
+        const vatSubmitBtn = doc.createElement('button');
+        vatSubmitBtn.type = 'button';
+        vatSubmitBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+        vatSubmitBtn.setAttribute('data-action', 'submit-inline-vat');
+        vatSubmitBtn.disabled = inlineVatBusy;
+        vatSubmitBtn.textContent = curVatStatus ? 'Cập nhật yêu cầu VAT' : 'Gửi yêu cầu VAT';
+        vatSubmitBtn.addEventListener('click', handleSubmitInlineVatRequest);
+        vatFormBox.appendChild(vatSubmitBtn);
+      }
+      // Sales NEVER sees issue/publish VAT button inside inline form!
+      m01FinCard.appendChild(vatFormBox);
+    }
+
+    // Dòng Thanh toán NCC (xổ nghiệp vụ chi theo đúng quyền; Sales chỉ đề xuất hạn thanh toán)
+    const payLineRow = doc.createElement('div');
+    payLineRow.className = 'ops-od-m01-fin-row';
+    payLineRow.setAttribute('data-m01-fin-row', 'supplier_payment');
+    const payLineLbl = doc.createElement('span');
+    payLineLbl.textContent = 'Thanh toán NCC';
+    const payLineBtn = doc.createElement('button');
+    payLineBtn.type = 'button';
+    payLineBtn.className = 'ops-od-vat-link';
+    payLineBtn.style.color = '#4B5563';
+    payLineBtn.setAttribute('data-action', 'toggle-supplier-payment');
+    payLineBtn.textContent = order.nextPaymentDueDate
+      ? formatDateDdMmYyyy(order.nextPaymentDueDate)
+      : (order.proposedPaymentDueDate ? `Đề xuất ${formatDateDdMmYyyy(order.proposedPaymentDueDate)}` : 'Chưa có hạn');
+    payLineBtn.addEventListener('click', () => {
+      supplierPayPanelOpen = !supplierPayPanelOpen;
+      renderAll();
+    });
+    payLineRow.append(payLineLbl, payLineBtn);
+    m01FinCard.appendChild(payLineRow);
+
+    if (supplierPayPanelOpen) {
+      const payPanel = doc.createElement('div');
+      payPanel.className = 'ops-od-m01-pay-panel';
+      payPanel.setAttribute('data-supplier-payment-panel', 'true');
+      if (showActualPaid) {
+        if (canManagePaymentScheduleActor()) {
+          const btnSchedSide = doc.createElement('button');
+          btnSchedSide.type = 'button';
+          btnSchedSide.className = 'ops-btn ops-btn-outline ops-btn-sm';
+          btnSchedSide.setAttribute('data-action', 'side-open-payment-schedule');
+          btnSchedSide.textContent = 'Đặt lịch thanh toán NCC';
+          btnSchedSide.addEventListener('click', openDetailPaymentScheduleModal);
+          const btnOffSide = doc.createElement('button');
+          btnOffSide.type = 'button';
+          btnOffSide.className = 'ops-btn ops-btn-outline ops-btn-sm';
+          btnOffSide.setAttribute('data-action', 'side-open-credit-offset');
+          btnOffSide.textContent = 'Đề xuất cấn trừ NCC';
+          btnOffSide.addEventListener('click', openDetailCreditOffsetModal);
+          payPanel.append(btnSchedSide, btnOffSide);
+        }
+        if (typeof ctx.navigate === 'function') {
+          const btnPcSide = doc.createElement('button');
+          btnPcSide.type = 'button';
+          btnPcSide.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+          btnPcSide.setAttribute('data-action', 'side-open-vouchers');
+          btnPcSide.textContent = 'Mở Tài chính / Phiếu chi';
+          btnPcSide.addEventListener('click', () => ctx.navigate('vouchers', { orderCode: order.orderCode }));
+          payPanel.appendChild(btnPcSide);
+        }
+      } else {
+        // Sales: ONLY propose payment due date (NO approve disbursement / NO create PC!)
+        const pLbl = doc.createElement('span');
+        pLbl.className = 'ops-od-net-perm-hint';
+        pLbl.textContent = 'Đề xuất hạn thanh toán NCC (Sales chỉ đề xuất, không tự duyệt chi / lập PC)';
+        const pDate = doc.createElement('input');
+        pDate.type = 'date';
+        pDate.className = 'ops-input';
+        pDate.setAttribute('data-field', 'proposedPaymentDueDate');
+        pDate.value = proposeDueDraft.dueDate || String(order.proposedPaymentDueDate || '').slice(0, 10);
+        pDate.readOnly = isReadOnly;
+        pDate.addEventListener('input', () => { proposeDueDraft.dueDate = pDate.value; });
+        const pBtn = doc.createElement('button');
+        pBtn.type = 'button';
+        pBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        pBtn.setAttribute('data-action', 'submit-propose-due-date');
+        pBtn.disabled = isReadOnly;
+        pBtn.textContent = 'Gửi đề xuất hạn thanh toán';
+        pBtn.addEventListener('click', handleSubmitProposeDueDate);
+        payPanel.append(pLbl, pDate, pBtn);
+      }
+      m01FinCard.appendChild(payPanel);
+    }
+
+    m01SideCol.appendChild(m01FinCard);
+
+    if (!isMobileLayout && !isReadOnly) {
+      const saveChangesBtn = doc.createElement('button');
+      saveChangesBtn.type = 'button';
+      saveChangesBtn.className = 'ops-btn ops-btn-primary';
+      saveChangesBtn.style.width = '100%';
+      saveChangesBtn.setAttribute('data-action', 'save-order-changes');
+      saveChangesBtn.textContent = 'Lưu thay đổi';
+      saveChangesBtn.addEventListener('click', handleSaveOrderInlineChanges);
+      m01SideCol.appendChild(saveChangesBtn);
+    }
+
+    m01Layout.append(m01MainCol, m01SideCol);
+    wrap.appendChild(m01Layout);
+
+    let m01StickyRemVal = null;
+    if (isMobileLayout) {
+      const stickyBar = doc.createElement('div');
+      stickyBar.className = 'ops-od-m01-sticky-bar';
+      stickyBar.setAttribute('data-m01-mobile-sticky-bar', 'true');
+
+      const stLeft = doc.createElement('div');
+      const stLbl = doc.createElement('div');
+      stLbl.className = 'ops-od-net-perm-hint';
+      stLbl.textContent = 'Còn phải thu';
+      m01StickyRemVal = doc.createElement('div');
+      m01StickyRemVal.className = 'ops-od-m01-fin-val is-brand';
+      m01StickyRemVal.setAttribute('data-m01-fin-val', 'remaining_receivable');
+      m01StickyRemVal.textContent = noReceivablePriceInit ? 'Chờ bổ sung giá' : formatVnd(remainingInit);
+      stLeft.append(stLbl, m01StickyRemVal);
+
+      const stQr = doc.createElement('button');
+      stQr.type = 'button';
+      stQr.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      stQr.setAttribute('data-action', 'm01-sticky-create-qr');
+      stQr.textContent = 'Tạo QR';
+      stQr.disabled = qrBtn ? qrBtn.disabled : !canShowPaymentQr();
+      stQr.addEventListener('click', () => { if (qrBtn) qrBtn.click(); });
+
+      const stSave = doc.createElement('button');
+      stSave.type = 'button';
+      stSave.className = 'ops-btn ops-btn-primary ops-btn-sm';
+      stSave.setAttribute('data-action', 'save-order-changes');
+      stSave.disabled = isReadOnly;
+      stSave.textContent = 'Lưu thay đổi';
+      stSave.addEventListener('click', handleSaveOrderInlineChanges);
+
+      stickyBar.append(stLeft, stQr, stSave);
+      wrap.appendChild(stickyBar);
+    }
+
+    m01FinRefs = {
+      totalRecVal: m01TotalRecVal,
+      remRecVal: m01RemRecVal,
+      stickyRemVal: m01StickyRemVal,
+      totalNetVal: m01TotalNetVal,
+      totalPayVal: m01TotalPayVal,
+      remPayVal: m01RemPayVal,
+      profitVal: m01ProfitVal
+    };
 
     // 5. Pending Delete Request alert for Accountant/Admin
     if (order.deleteRequested === true) {
@@ -5413,8 +6260,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         menu.appendChild(supMenuBtn);
       }
 
-      // 4. Chứng từ UNC (T29-M06: hidden for NV007 — no "Gửi UNC đã chuyển" / mandatory UNC upload on order)
-      if (!isPaymentAccountantActor()) {
+      // 4. Chứng từ UNC (T29-M06 + M07: hidden for KTTT on OTHER Sales' orders; visible on own orders)
+      if (!isPaymentAccountantRestricted()) {
         const uncItemBtn = doc.createElement('button');
         uncItemBtn.type = 'button';
         uncItemBtn.className = 'tt-ol-action-item';
@@ -9356,6 +10203,27 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             ? order.creditOffsetProposals
             : (Array.isArray(order?.pendingCreditOffsets) ? order.pendingCreditOffsets : []));
       if (!order) throw new Error('Không tìm thấy dữ liệu đơn hàng.');
+      if (!accountingNoteDirty) {
+        accountingNoteDraft = String(order.accountingNote || '');
+      }
+      proposeDueDraft.dueDate = String(order.proposedPaymentDueDate || '').slice(0, 10);
+      proposeDueDraft.note = String(order.proposedPaymentDueNote || '');
+      if (res?.vatRequest || order.vatRequest || order.invoiceRequest) {
+        const vr = res?.vatRequest || order.vatRequest || order.invoiceRequest;
+        inlineVatState.requestId = String(vr.requestId || vr.reqId || vr.id || '').trim();
+        inlineVatState.status = String(vr.status || vr.vatStatus || order.invoiceStatus || '').trim().toLowerCase();
+        inlineVatState.lockVersion = Math.max(0, Math.floor(Number(vr.lockVersion) || 0));
+        inlineVatState.taxCode = String(vr.taxCode || '').trim();
+        inlineVatState.companyName = String(vr.companyName || '').trim();
+        inlineVatState.companyAddress = String(vr.companyAddress || '').trim();
+        inlineVatState.buyerEmail = String(vr.buyerEmail || '').trim();
+        inlineVatState.note = String(vr.note || '').trim();
+        inlineVatState.invoiceNumber = String(vr.invoiceNumber || order.invoiceNumber || '').trim();
+        inlineVatLoaded = true;
+      } else {
+        inlineVatState.status = String(order.invoiceStatus || order.vatStatus || '').trim().toLowerCase();
+        inlineVatState.invoiceNumber = String(order.invoiceNumber || '').trim();
+      }
       renderAll();
       fetchComments({ markRead: commentsOpen });
       fetchLinkedVouchers();

@@ -1308,8 +1308,9 @@ export function canActorEditOrderStrict(actor, order) {
   const roleLower = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   const isCeoActor = Boolean(actor.isCeo === true || roleLower === 'ceo');
 
+  const isPayAccActor = Boolean(actor.isPaymentAccountant === true || roleLower === 'accountant_payment');
   // Payment Accountant (NV007): can edit ONLY own orders when G+AL (canCreateEditOrder) is granted
-  if (actor.isPaymentAccountant === true) {
+  if (isPayAccActor) {
     if (!hasCreateEditFlag) return false;
     return isOwnOrderForActor(actor, order);
   }
@@ -1345,7 +1346,8 @@ export function canActorViewOrderProfit(actor, order) {
   if (!actor || !order) return false;
   if (actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.isGeneralAccountant === true) return true;
   if (actor.isTaxAccountant === true) return false;
-  if (actor.isPaymentAccountant === true) {
+  const roleLower = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (actor.isPaymentAccountant === true || roleLower === 'accountant_payment') {
     const hasCreateEditFlag = Boolean(actor.canCreateEditOrder === true || actor.permissions?.canCreateEditOrder === true);
     return Boolean(hasCreateEditFlag && isOwnOrderForActor(actor, order));
   }

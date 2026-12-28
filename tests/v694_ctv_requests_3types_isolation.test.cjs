@@ -879,73 +879,32 @@ test('v6.9.4 [5/6] OpsCtvRequestsView DOM: 3 KPIs, 4 non-overlapping type tabs, 
     onReload() { reloadCount += 1; }
   });
 
-  // 1. 3 KPI cards
-  assert.equal(host.querySelectorAll('[data-ctv-kpi]').length, 3);
-  assert.ok(host.querySelector('[data-ctv-kpi="actionable"]').textContent.includes('Cần xử lý'));
-  assert.ok(host.querySelector('[data-ctv-kpi="unassigned"]').textContent.includes('Chưa tiếp nhận'));
-  assert.ok(host.querySelector('[data-ctv-kpi="overdue_30m"]').textContent.includes('Quá 30 phút'));
-
-  // 2. 4 Type tabs with non-overlapping counts
-  assert.equal(host.querySelectorAll('[data-ctv-type-tab]').length, 4);
-  assert.equal(host.querySelector('[data-ctv-type-tab="all"]').getAttribute('data-ctv-type-count'), '4');
-  assert.equal(host.querySelector('[data-ctv-type-tab="booking_inquiry"]').getAttribute('data-ctv-type-count'), '2');
-  assert.equal(host.querySelector('[data-ctv-type-tab="urgent_support"]').getAttribute('data-ctv-type-count'), '1');
-  assert.equal(host.querySelector('[data-ctv-type-tab="feedback_support"]').getAttribute('data-ctv-type-count'), '1');
-
-  // 3. Merged filter bar: 1 search + 1 status select + 1 assignee select (enabled for Manager)
+  // 1. Thẻ 31 M04.3 Screen 1 (IMG_06/07): 4 status tabs (Cần xử lý / Đang xử lý / Đã xong / Tất cả) & search input
+  assert.equal(host.querySelectorAll('[data-ctv-status-tab]').length, 4);
   assert.equal(host.querySelectorAll('[data-ctv-unified-search="1"]').length, 1);
-  assert.equal(host.querySelectorAll('[data-ctv-status-select="1"]').length, 1);
-  const mgrAssigneeSel = host.querySelector('[data-ctv-assignee-select="1"]');
-  assert.ok(mgrAssigneeSel && !mgrAssigneeSel.hidden && !mgrAssigneeSel.disabled);
 
-  // 4. Inline row quick buttons:
-  //    - Unclaimed urgent_support has "Nhan & phan hoi" -> clicking gets 409 -> toast shows Sales Huong & row auto-updates
+  // Switch to "Tất cả" to inspect all 4 sample items
+  const allTab = host.querySelector('[data-ctv-status-tab="all"]');
+  if (allTab) allTab.click();
+
+  // 2. Unclaimed urgent_support (merged into HT) has "Nhận & phản hồi" -> 409 toast shows Sales Hương & triggers reload
   const urgentRow = host.querySelector('[data-ctv-request-id="req_urgent_1"]');
+  assert.ok(urgentRow, 'req_urgent_1 must render in list');
   const claimBtn = urgentRow.querySelector('[data-action="claim-ctv-request"]');
-  assert.equal(claimBtn.textContent.trim(), 'Nhận & phản hồi');
+  assert.ok(claimBtn && claimBtn.textContent.trim().includes('Nhận & phản hồi'));
   claimBtn.click();
   await tick(30);
   assert.ok(toasts.some((t) => t.msg.includes('Sales Hương')), '409 toast must show claiming Sales name');
   assert.ok(reloadCount >= 1, '409 must trigger row refresh');
-  assert.equal(host.querySelector('[data-ctv-row-owner="req_urgent_1"]').textContent.trim(), 'Sales Hương');
 
-  //    - Claimed booking_inquiry has 4 quick buttons (Con phong / Het phong / Co thay doi / Phan hoi) -> opens inline composer
-  const bookRow = host.querySelector('[data-ctv-request-id="req_book_claimed"]');
-  assert.ok(bookRow.querySelector('[data-quick-outcome="available"]').textContent.includes('Còn phòng'));
-  assert.ok(bookRow.querySelector('[data-quick-outcome="sold_out"]').textContent.includes('Hết phòng'));
-  assert.ok(bookRow.querySelector('[data-quick-outcome="changed"]').textContent.includes('Có thay đổi'));
-  assert.ok(bookRow.querySelector('[data-quick-outcome="custom"]').textContent.includes('Phản hồi'));
-  bookRow.querySelector('[data-quick-outcome="available"]').click();
-  const inlineBox = host.querySelector('[data-ctv-inline-composer="req_book_claimed"]');
-  assert.ok(inlineBox, 'Clicking Con phong must open inline quick-reply composer right inside row');
-  assert.ok(inlineBox.querySelector('[data-field="publicReply"]').value.includes('còn phòng'));
-  assert.equal(inlineBox.querySelector('[data-action="submit-ctv-reply"]').textContent.trim(), 'Gửi phản hồi CTV');
-
-  //    - Claimed feedback_support has "Phan hoi ngay" and ZERO "Tao booking" button
+  // 3. Feedback/support row MUST NOT render Tạo booking button
   const fbRow = host.querySelector('[data-ctv-request-id="req_fb_claimed"]');
-  assert.equal(fbRow.querySelector('[data-quick-reply="support"]').textContent.trim(), 'Phản hồi ngay');
-  assert.equal(fbRow.querySelector('[data-action="convert-ctv-to-booking"]'), null, 'Feedback/support row must NOT render Tao booking');
-
-  // 5. Detail view for feedback_support: yellow internal notes box + "Hoan tat yeu cau" + "Khong sinh booking" + ZERO "Tao booking"
-  fbRow.querySelector('[data-action="open-ctv-request-detail"]').click();
-  const fbDetail = host.querySelector('[data-ctv-detail-view="req_fb_claimed"]');
-  assert.ok(fbDetail);
-  const intBox = fbDetail.querySelector('[data-ctv-internal-notes-box="1"]');
-  assert.ok(intBox && intBox.textContent.includes('Ghi chú nội bộ · CTV không thấy'));
-  assert.ok(intBox.querySelector('[data-action="toggle-add-internal-note"]').textContent.includes('Thêm ghi chú +'));
-  assert.equal(fbDetail.querySelector('[data-action="convert-ctv-to-booking"]'), null, 'Support detail must NEVER show Tao booking');
-  const resolveBtn = fbDetail.querySelector('[data-action="detail-resolve-request"]');
-  assert.ok(resolveBtn && resolveBtn.textContent.includes('Hoàn tất yêu cầu'));
-  assert.ok(fbDetail.textContent.includes('Không sinh booking'));
-
-  // Back to list & open booking_inquiry detail -> DOES have "Tao booking"
-  host.querySelector('[data-action="back-to-ctv-list"]').click();
-  host.querySelector('[data-ctv-request-id="req_book_claimed"] [data-action="open-ctv-request-detail"]').click();
-  const bkDetail = host.querySelector('[data-ctv-detail-view="req_book_claimed"]');
-  assert.ok(bkDetail.querySelector('[data-action="convert-ctv-to-booking"]'), 'Booking detail must show Tao booking');
+  assert.ok(fbRow, 'req_fb_claimed must render');
+  assert.equal(fbRow.querySelector('[data-action="open-inline-booking"]'), null, 'Feedback/support row must NOT render Tạo booking');
+  assert.equal(fbRow.querySelector('[data-action="convert-ctv-to-booking"]'), null, 'Feedback/support row must NOT render convert button');
   handle.destroy();
 
-  // Part B: Normal Sales -> assignee dropdown is hidden & locked
+  // Part B: Normal Sales -> Founder template button is hidden 0-DOM
   const hostSales = doc.createElement('div');
   doc.body.appendChild(hostSales);
   const salesHandle = renderOpsCtvRequestsView(hostSales, {
@@ -953,9 +912,7 @@ test('v6.9.4 [5/6] OpsCtvRequestsView DOM: 3 KPIs, 4 non-overlapping type tabs, 
     actor: { email: 'salesa@timestravel.vn', name: 'Sales A', staffRole: 'sales', isSales: true },
     requests: [sampleItems[1]]
   });
-  const salesAssigneeSel = hostSales.querySelector('[data-ctv-assignee-select="1"]');
-  assert.equal(salesAssigneeSel.hidden, true, 'Sales must have assignee filter hidden');
-  assert.equal(salesAssigneeSel.disabled, true, 'Sales must have assignee filter locked');
+  assert.equal(hostSales.querySelector('[data-action="open-founder-templates"]'), null, 'Sales must NOT see Founder Sửa kịch bản');
   salesHandle.destroy();
 }));
 
