@@ -1216,6 +1216,11 @@ async function handleSyncKsToanQuocColS(env, saToken, actor, body, fetcher, cors
   const unmatchedBlankRows = [];
   const emailAppendRows = [];
   const alreadyFilledCount = { n: 0 };
+  const usedCodesInKs = new Set();
+  for (let i = 1; i < ksValues.length; i += 1) {
+    const code = cleanOpsDocId(String(ksValues[i]?.[18] || '').trim().toUpperCase(), 40).toUpperCase();
+    if (code) usedCodesInKs.add(code);
+  }
 
   for (let i = 1; i < ksValues.length; i += 1) {
     const r = Array.isArray(ksValues[i]) ? ksValues[i] : [];
@@ -1277,6 +1282,27 @@ async function handleSyncKsToanQuocColS(env, saToken, actor, body, fetcher, cors
         }
       }
     }
+    // 3b) Unique unused hotel prefix match in the SAME region (e.g. RADISSON BLU Nha Trang -> NCC-000049 RADISSON BLU RESORT CAM RANH 5*)
+    if (!matchedSup && area) {
+      const areaFold = foldVi(area);
+      const cleanSheetName = cleanHotelName(hotelName);
+      if (areaFold && cleanSheetName.length >= 8) {
+        const prefixCands = [];
+        for (const rec of supByCode.values()) {
+          if (usedCodesInKs.has(rec.supplierCode)) continue;
+          const recArea = foldVi(rec.region || '');
+          if (!recArea || (!recArea.includes(areaFold) && !areaFold.includes(recArea))) continue;
+          const recClean = cleanHotelName(rec.name || '');
+          if (recClean && (recClean === cleanSheetName || recClean.startsWith(`${cleanSheetName} `))) {
+            prefixCands.push(rec);
+          }
+        }
+        if (prefixCands.length === 1) {
+          matchedSup = prefixCands[0];
+          matchedBy = 'unique_unused_prefix_region';
+        }
+      }
+    }
     // 4) Explicit Hoiana Residences -> KS0008 guard (Row 144)
     if (!matchedSup && foldVi(hotelName).includes('hoiana residences') && supByCode.has('KS0008')) {
       matchedSup = supByCode.get('KS0008');
@@ -1284,6 +1310,7 @@ async function handleSyncKsToanQuocColS(env, saToken, actor, body, fetcher, cors
     }
 
     if (matchedSup) {
+      usedCodesInKs.add(matchedSup.supplierCode);
       matchedUpdates.push({
         rowNumber,
         hotelName,
@@ -16733,7 +16760,7 @@ export async function onRequestPost(context) {
     if (action === 'build_nguon_hang_live_sync_payload') {
       return await handleBuildNguonHangLiveSyncPayload(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
-    if (action === 'build_unpriced_suppliers_sheet_payload') {
+    if (action === 'build_unpriced_suppliers_sheet_payload' || action === 'build_unpriced_sheet_payload') {
       return await handleBuildUnpricedSuppliersSheetPayload(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'seed_facilities') {

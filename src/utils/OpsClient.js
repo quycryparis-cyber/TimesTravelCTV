@@ -1565,7 +1565,7 @@ export class OpsClient {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-suppliers', {
       method: 'POST',
-      body: { action: 'build_unpriced_sheet_payload', writeToSheet: true, ...p }
+      body: { action: 'build_unpriced_suppliers_sheet_payload', writeToSheet: true, ...p }
     });
   }
   syncCommitVoucherTopAccSheet(payload = {}) {
