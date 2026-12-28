@@ -3310,6 +3310,32 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     addToolBtn('tag', 'Đối chiếu tiền tố Mã NCC', 'prefix-audit', () => openPrefixAuditPanel());
     addToolBtn('tag', 'Xuất bảng ánh xạ NCC', 'export-facility-mapping', () => openExportFacilityMappingModal());
     addToolBtn('sync', 'Đồng bộ 7 NCC Vé (NCC DỊCH VỤ & EMAIL)', 'preview-service-suppliers-sync', () => openServiceSuppliersSyncPreviewModal());
+    if (canEdit && typeof client?.syncKsToanQuocColS === 'function') {
+      addToolBtn('sync', 'Đồng bộ cột S (KS TOÀN QUỐC & Hoiana)', 'sync-ks-col-s', async () => {
+        try {
+          toast('Đang đối chiếu cột S (KS TOÀN QUỐC) & Hoiana Residences...', 'info');
+          const res = await client.syncKsToanQuocColS({ dryRun: false });
+          if (!res || res.ok === false) throw new Error(res?.message || res?.error || 'Đồng bộ cột S thất bại.');
+          toast(`Đã ghi ${Number(res.matchedCount || 0)} mã vào cột S (KS TOÀN QUỐC), bổ sung ${Number(res.emailAppendedCount || 0)} hồ sơ vào EMAIL NCC, còn ${Number(res.unmatchedCount || 0)} dòng chưa khớp.`, 'success');
+          await loadSuppliers();
+        } catch (err) {
+          toast(err?.message || 'Không thể đồng bộ cột S (KS TOÀN QUỐC).', 'error');
+        }
+      });
+    }
+    if (canEdit && typeof client?.syncEmailNccFromSheet === 'function') {
+      addToolBtn('mail', 'Đồng bộ Email NCC từ Sheet (E/F/G)', 'sync-email-ncc-sheet', async () => {
+        try {
+          toast('Đang đọc cột E/F/G từ EMAIL NHÀ CUNG CẤP...', 'info');
+          const res = await client.syncEmailNccFromSheet({ dryRun: false });
+          if (!res || res.ok === false) throw new Error(res?.message || res?.error || 'Đồng bộ Email NCC thất bại.');
+          toast(`Đã cập nhật Email/trạng thái cho ${Number(res.updatedCount || 0)} NCC từ Sheet (khớp A + I).`, 'success');
+          await loadSuppliers();
+        } catch (err) {
+          toast(err?.message || 'Không thể đồng bộ Email NCC từ Sheet.', 'error');
+        }
+      });
+    }
     addToolBtn('refresh', 'Tải lại danh mục', 'refresh-suppliers', () => loadSuppliers());
 
     const isPilotDataEnv = String(ctx?.activeDataEnv || ctx?.dataEnv || 'live').trim().toLowerCase() === 'pilot';

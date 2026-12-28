@@ -1467,3 +1467,96 @@ test('T30-M07 API [9/9]: v6.11.28 allocates VMB01..03 & VE001..04 for 7 service 
     assert.equal(cr.data.masterSheetWriteback.syncedNccDichVuTab, true);
   }
 });
+
+/* ============================================================================
+ * TEST 10: v6.11.35 — KS TOÀN QUỐC Col S sync (by P gid / R TTKS / Hoiana KS0008),
+ *          EMAIL NCC E/F/G sync (by A+I), and strict NOT_PRICED_YET-only NCC CHƯA CÓ GIÁ
+ * ============================================================================ */
+test('T30-M07 API [10/10]: v6.11.35 syncs blank Col S + Hoiana KS0008, reads Email E/F/G by A+I & keeps expired/error out of NCC CHUA CO GIA', async () => {
+  const opsSuppliers = await importEsm('functions', 'api', 'ops-suppliers.js');
+  const edgeAuth = await importEsm('functions', '_lib', 'edgeAuth.js');
+  edgeAuth.clearEdgeAuthCachesForTest();
+
+  // 1) Strict separation in buildUnpricedSuppliersSheetPayload
+  const unp = opsSuppliers.buildUnpricedSuppliersSheetPayload({
+    dataEnv: 'live',
+    suppliers: [
+      { supplierCode: 'KS0001', facilityId: 'f1', name: 'KS Active', serviceType: 'hotel', priceSheetStatus: 'HAS_PRICE_SHEET', active: true },
+      { supplierCode: 'KS0002', facilityId: 'f2', name: 'KS Expired', serviceType: 'hotel', priceSheetStatus: 'PRICE_EXPIRED', active: true },
+      { supplierCode: 'KS0003', facilityId: 'f3', name: 'KS Conn Error', serviceType: 'hotel', priceSheetStatus: 'PRICE_SOURCE_UNKNOWN', active: true },
+      { supplierCode: 'KS0004', facilityId: 'f4', name: 'KS Truly Unpriced', serviceType: 'hotel', priceSheetStatus: 'NOT_PRICED_YET', active: true }
+    ]
+  });
+  assert.equal(unp.ok, true);
+  assert.equal(unp.rows.length, 1, 'ONLY truly NOT_PRICED_YET hotel may enter NCC CHUA CO GIA');
+  assert.equal(unp.rows[0].supplierCode, 'KS0004');
+  assert.equal(unp.expiredExcludedCount, 1);
+  assert.equal(unp.technicalErrorExcludedCount, 1);
+
+  // 2) sync_ks_toan_quoc_col_s + sync_email_ncc_from_sheet
+  const batchWrites = [];
+  const platform = makeMockPlatform(edgeAuth, SHARED_RSA.pubJwk, {
+    onSheetsFetch: (url, init) => {
+      if (url.includes(':batchUpdate')) {
+        batchWrites.push(JSON.parse(String(init?.body || '{}')));
+        return { ok: true, status: 200, json: async () => ({ totalUpdatedCells: 5 }) };
+      }
+      return null;
+    }
+  });
+  const env = makeEnv();
+  seedStandardStaff(platform);
+  const founderJwt = await mintJwt(edgeAuth, { uid: 'uid-founder-v61135', email: 'founder@timestravel.vn', isSuperAdmin: true });
+
+  platform.setDoc('ops_suppliers/NCC-000100', { supplierCode: 'NCC-000100', facilityId: 'fac_gid_hit', name: 'MƯỜNG THANH SAPA 4*', serviceType: 'hotel', region: 'Sapa', active: true });
+  platform.setDoc('ops_suppliers/KS0008', { supplierCode: 'KS0008', facilityId: 'fac_hoiana_res', name: 'HOIANA RESIDENCES 5*', serviceType: 'hotel', region: 'Hội An', catalogHidden: true, active: true });
+  platform.setDoc('ops_system_config/supplier_price_audit_v1', {
+    entriesJson: JSON.stringify({ fac_gid_hit: { g: '1072827200', pr: [{ sf: '2026-01-01', st: '2027-12-31' }] } })
+  });
+
+  const makeKsRow = (name, area, pLink, ttks, colS = '') => {
+    const r = new Array(19).fill('');
+    r[1] = area;
+    r[3] = name;
+    r[15] = pLink;
+    r[17] = ttks;
+    r[18] = colS;
+    return r;
+  };
+  const ksRes = await callSuppliersApi(opsSuppliers, env, platform, founderJwt, {
+    action: 'sync_ks_toan_quoc_col_s',
+    dryRun: false,
+    ksToanQuocValues: [
+      new Array(19).fill('HDR'),
+      makeKsRow('MƯỜNG THANH SAPA', 'SAPA', 'https://docs.google.com/spreadsheets/d/x/edit#gid=1072827200', 'TTKS-0014', ''),
+      makeKsRow('HOIANA RESIDENCES 5*', 'HỘI AN', 'https://docs.google.com/spreadsheets/d/x/edit#gid=762729041', 'TTKS-0139', '')
+    ],
+    emailNccValues: [
+      new Array(9).fill('HDR'),
+      ['NCC-000100', 'MƯỜNG THANH SAPA 4*', 'Khách sạn', 'Sapa', '', '', 'Chưa có email', 'TTKS-0014', 'fac_gid_hit']
+    ]
+  });
+  assert.equal(ksRes.status, 200);
+  assert.equal(ksRes.data.matchedCount, 2);
+  assert.equal(ksRes.data.emailAppendedCount, 1, 'Hoiana Residences KS0008 must be appended to EMAIL NCC');
+  assert.ok(batchWrites[0].data.some((d) => d.range === "'KS TOÀN QUỐC'!S6" && d.values[0][0] === 'NCC-000100'));
+  assert.ok(batchWrites[0].data.some((d) => d.range === "'KS TOÀN QUỐC'!S7" && d.values[0][0] === 'KS0008'));
+  assert.ok(batchWrites[0].data.some((d) => d.range === "'EMAIL NHÀ CUNG CẤP'!A5:I5" && d.values[0][0] === 'KS0008' && d.values[0][8] === 'fac_hoiana_res'));
+
+  // 3) Sync Email E/F/G from EMAIL NHÀ CUNG CẤP strictly by A + I
+  const emRes = await callSuppliersApi(opsSuppliers, env, platform, founderJwt, {
+    action: 'sync_email_ncc_from_sheet',
+    dryRun: false,
+    emailNccValues: [
+      new Array(9).fill('HDR'),
+      ['NCC-000100', 'MƯỜNG THANH SAPA 4*', 'Khách sạn', 'Sapa', 'rsvn@mtsapa.vn', 'sales@mtsapa.vn', 'Đã xác minh', 'TTKS-0014', 'fac_gid_hit'],
+      ['KS0008', 'HOIANA RESIDENCES 5*', 'Khách sạn', 'Hội An', 'res@hoiana.com', '', 'Cần rà email', 'TTKS-0139', 'fac_hoiana_res']
+    ]
+  });
+  assert.equal(emRes.status, 200);
+  assert.equal(emRes.data.updatedCount, 2);
+  assert.equal(platform.getDoc('ops_suppliers/NCC-000100').emailVerified, true);
+  assert.equal(platform.getDoc('ops_suppliers/NCC-000100').bookingEmail, 'rsvn@mtsapa.vn');
+  assert.equal(platform.getDoc('ops_suppliers/KS0008').emailVerified, false, 'Cần rà email must NOT be marked verified');
+  assert.equal(platform.getDoc('ops_suppliers/KS0008').bookingEmail, 'res@hoiana.com');
+});

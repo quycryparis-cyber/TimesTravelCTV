@@ -1067,6 +1067,464 @@ async function writeSupplierMasterTabsToSheet({
 }
 
 /**
+ * Sync blank Column S (`MÃ NCC WEB`) on tab `KS TOÀN QUỐC` (gid=1901000001) using 100% deterministic
+ * Web catalog matching:
+ *  1) Product link Col P (`gid=...`) -> `supplier_price_audit_v1` / `catalog_index` -> `facilityId` -> `supplierCode`
+ *  2) TTKS ID Col R -> `ops_suppliers.ttksId` / `EMAIL NHÀ CUNG CẤP` Col H -> `supplierCode`
+ *  3) Unique normalized hotel name match against existing Web `ops_suppliers`
+ *  - Special guarantee: Hoiana Residences (`KS0008`) -> writes `KS0008` to S144 and appends missing row to
+ *    `EMAIL NHÀ CUNG CẤP` (A=`KS0008`, I=`facilityId`) while preserving `catalogHidden: true`.
+ *  - NEVER creates duplicate suppliers and NEVER overwrites already-filled Column S cells.
+ */
+async function handleSyncKsToanQuocColS(env, saToken, actor, body, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canManageSuppliers(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Founder / Quản trị / Phòng Sản phẩm mới được đồng bộ cột S tab KS TOÀN QUỐC.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dryRun = body?.dryRun === true;
+  const sheetId = resolveSupplierMasterSheetId(env, body?.sheetId || SERVICE_SUPPLIER_MASTER_SHEET_ID);
+  const vaultKey = String(body?.vaultKey || env?.CTV_VAULT_KEY || '').trim();
+
+  const priceAuditDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, PRICE_AUDIT_DOC_ID);
+  const vaultMetaDocName = vaultKey ? fsDocName(env, `portal_vault/${encodeURIComponent(vaultKey)}/meta`, 'index') : '';
+  const publicCatalogDocName = fsDocName(env, 'portal_public', 'catalog_index');
+  const batchNames = [priceAuditDocName, ...(vaultMetaDocName ? [vaultMetaDocName] : []), publicCatalogDocName];
+
+  const [allSupDocs, catBatch] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 500, maxDocs: 2000, maxPages: 6 }, fetcher),
+    fsBatchGetDocs(env, saToken, batchNames, null, fetcher).catch(() => null)
+  ]);
+
+  const priceAuditDoc = catBatch instanceof Map && catBatch.get(priceAuditDocName)?.exists
+    ? { data: catBatch.get(priceAuditDocName).data }
+    : await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, PRICE_AUDIT_DOC_ID, fetcher).catch(() => null);
+  const vaultMetaDoc = vaultMetaDocName && catBatch instanceof Map && catBatch.get(vaultMetaDocName)?.exists
+    ? { data: catBatch.get(vaultMetaDocName).data }
+    : (vaultKey ? await fsGetDoc(env, saToken, `portal_vault/${encodeURIComponent(vaultKey)}/meta`, 'index', fetcher).catch(() => null) : null);
+  const publicCatalogDoc = catBatch instanceof Map && catBatch.get(publicCatalogDocName)?.exists
+    ? { data: catBatch.get(publicCatalogDocName).data }
+    : await fsGetDoc(env, saToken, 'portal_public', 'catalog_index', fetcher).catch(() => null);
+
+  // Build exact gid -> facilityId lookup from price_audit_v1 + catalog_index + supplier docs
+  const gidToFacilityId = new Map();
+  const auditEntries = parsePriceAuditDocEntries(priceAuditDoc?.data);
+  for (const [hid, entry] of Object.entries(auditEntries)) {
+    const cleanHid = cleanOpsDocId(hid, 96);
+    const g = extractSheetGidFromUrl(entry?.g || entry?.gid || entry?.u || entry?.sheetUrl || '');
+    if (g && cleanHid && !gidToFacilityId.has(g)) gidToFacilityId.set(g, cleanHid);
+  }
+  const metaItems = [
+    ...parseIndexDocItems(vaultMetaDoc?.data),
+    ...parseIndexDocItems(publicCatalogDoc?.data)
+  ];
+  for (const item of metaItems) {
+    if (!item || typeof item !== 'object') continue;
+    const hid = cleanOpsDocId(item.id || item.hotelId || item.facilityId || item.publicId || '', 96);
+    const g = extractSheetGidFromUrl(item.gid || item.sheetGid || item.sheetUrl || item.priceSheetUrl || item.productLink || '');
+    if (g && hid && !gidToFacilityId.has(g)) gidToFacilityId.set(g, hid);
+  }
+
+  const supByCode = new Map();
+  const supByFacId = new Map();
+  const supByTtks = new Map();
+  const supByGid = new Map();
+  const supByNormName = new Map();
+  const cleanHotelName = (raw) => foldVi(String(raw || '').replace(/\b[1-6]\s*(?:\*|sao)\b/gi, '').replace(/\b(?:hotel|resort|spa|villas?|residences?|suites?|and|&)\b/gi, ' ').replace(/\s+/g, ' ').trim());
+
+  for (const d of (Array.isArray(allSupDocs) ? allSupDocs : [])) {
+    const rec = { supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(), ...(d?.data || {}) };
+    if (!rec.supplierCode || rec.isAliasRedirect === true || rec.active === false) continue;
+    if (isPilotSupplierRecord(rec)) continue;
+    if (normalizeServiceType(rec.serviceType, 'hotel') !== 'hotel') continue;
+    supByCode.set(rec.supplierCode, rec);
+    const fid = cleanOpsDocId(rec.facilityId || rec.catalogHotelId || '', 96);
+    if (fid && !supByFacId.has(fid)) supByFacId.set(fid, rec);
+    const ttks = String(rec.ttksId || '').trim().toUpperCase();
+    if (ttks && !supByTtks.has(ttks)) supByTtks.set(ttks, rec);
+    const sg = extractSheetGidFromUrl(rec.gid || rec.sheetGid || rec.priceSheetUrl || rec.productLink || '');
+    if (sg && !supByGid.has(sg)) supByGid.set(sg, rec);
+    for (const nk of [foldVi(rec.name || ''), cleanHotelName(rec.name || '')]) {
+      if (!nk) continue;
+      if (!supByNormName.has(nk)) supByNormName.set(nk, []);
+      if (!supByNormName.get(nk).some((x) => x.supplierCode === rec.supplierCode)) {
+        supByNormName.get(nk).push(rec);
+      }
+    }
+  }
+
+  // Read live Sheet tabs KS TOÀN QUỐC + EMAIL NHÀ CUNG CẤP
+  let ksTabTitle = 'KS TOÀN QUỐC';
+  let emailTabTitle = SERVICE_SUPPLIERS_TAB_SPEC.emailNcc.title;
+  let ksValues = Array.isArray(body?.ksToanQuocValues) ? body.ksToanQuocValues : null;
+  let emailValues = Array.isArray(body?.emailNccValues) ? body.emailNccValues : null;
+
+  const token = (!ksValues || !emailValues || !dryRun)
+    ? await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: dryRun })
+    : '';
+
+  if (!ksValues || !emailValues) {
+    try {
+      const metaRes = await fetcher(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties(sheetId,title)`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (metaRes?.ok) {
+        const meta = await metaRes.json().catch(() => null);
+        ksTabTitle = resolveTabTitleByGid(meta, 1901000001, ksTabTitle);
+        emailTabTitle = resolveTabTitleByGid(meta, SERVICE_SUPPLIERS_TAB_SPEC.emailNcc.gid, emailTabTitle);
+      }
+    } catch {
+      // keep canonical titles
+    }
+    const safeKs = ksTabTitle.replace(/'/g, "''");
+    const safeEm = emailTabTitle.replace(/'/g, "''");
+    const bUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?ranges=${encodeURIComponent(`'${safeKs}'!A5:S450`)}&ranges=${encodeURIComponent(`'${safeEm}'!A3:L500`)}`;
+    const bRes = await fetcher(bUrl, { headers: { Authorization: `Bearer ${token}` } });
+    if (!bRes || !bRes.ok) {
+      return jsonResponse({ ok: false, error: 'KS_SHEET_READ_FAILED', upstreamStatus: bRes?.status || 502 }, 502, corsHeaders);
+    }
+    const bJson = await bRes.json().catch(() => null);
+    const vr = Array.isArray(bJson?.valueRanges) ? bJson.valueRanges : [];
+    if (!ksValues) ksValues = Array.isArray(vr[0]?.values) ? vr[0].values : [];
+    if (!emailValues) emailValues = Array.isArray(vr[1]?.values) ? vr[1].values : [];
+  }
+
+  // Index EMAIL NHÀ CUNG CẤP by code, facilityId & TTKS ID (Col H)
+  const emailExistingCodes = new Set();
+  const emailExistingFacIds = new Set();
+  const emailTtksToCode = new Map();
+  let emailLastRow = 3;
+  for (let i = 1; i < emailValues.length; i += 1) {
+    const r = Array.isArray(emailValues[i]) ? emailValues[i] : [];
+    const c = cleanOpsDocId(String(r[0] || '').trim().toUpperCase(), 40).toUpperCase();
+    const nm = String(r[1] || '').trim();
+    const ttks = String(r[7] || '').trim().toUpperCase();
+    const fid = cleanOpsDocId(String(r[8] || '').trim(), 96);
+    if (c || nm || fid) emailLastRow = 3 + i;
+    if (c) emailExistingCodes.add(c);
+    if (fid) emailExistingFacIds.add(fid);
+    if (ttks && c && !emailTtksToCode.has(ttks)) emailTtksToCode.set(ttks, c);
+  }
+
+  const matchedUpdates = [];
+  const unmatchedBlankRows = [];
+  const emailAppendRows = [];
+  const alreadyFilledCount = { n: 0 };
+
+  for (let i = 1; i < ksValues.length; i += 1) {
+    const r = Array.isArray(ksValues[i]) ? ksValues[i] : [];
+    const rowNumber = 5 + i;
+    const hotelName = sanitizeOpsText(r[3] || '', 160);
+    if (!hotelName) continue;
+    const area = sanitizeOpsText(r[1] || '', 80);
+    const pLink = sanitizeOpsText(r[15] || '', 400);
+    const ttks = String(r[17] || '').trim().toUpperCase();
+    const colS = cleanOpsDocId(String(r[18] || '').trim().toUpperCase(), 40).toUpperCase();
+    if (colS) {
+      alreadyFilledCount.n += 1;
+      continue;
+    }
+
+    const pGid = extractSheetGidFromUrl(pLink);
+    let matchedSup = null;
+    let matchedBy = '';
+
+    // 1) Exact Product GID -> facilityId -> Web supplier
+    if (pGid) {
+      const fidFromGid = gidToFacilityId.get(pGid);
+      if (fidFromGid && supByFacId.has(fidFromGid)) {
+        matchedSup = supByFacId.get(fidFromGid);
+        matchedBy = 'product_gid_to_facilityId';
+      } else if (supByGid.has(pGid)) {
+        matchedSup = supByGid.get(pGid);
+        matchedBy = 'supplier_gid';
+      }
+    }
+    // 2) Exact TTKS ID (Col R -> EMAIL Col H or ops_suppliers.ttksId)
+    if (!matchedSup && ttks) {
+      if (supByTtks.has(ttks)) {
+        matchedSup = supByTtks.get(ttks);
+        matchedBy = 'ttks_id_web';
+      } else if (emailTtksToCode.has(ttks) && supByCode.has(emailTtksToCode.get(ttks))) {
+        matchedSup = supByCode.get(emailTtksToCode.get(ttks));
+        matchedBy = 'ttks_id_email_tab';
+      }
+    }
+    // 3) Unique normalized hotel name match (narrowed by region if multiple)
+    if (!matchedSup) {
+      for (const nk of [foldVi(hotelName), cleanHotelName(hotelName)]) {
+        if (!nk) continue;
+        const cands = supByNormName.get(nk) || [];
+        if (cands.length === 1) {
+          matchedSup = cands[0];
+          matchedBy = 'unique_name';
+          break;
+        }
+        if (cands.length > 1 && area) {
+          const areaFold = foldVi(area);
+          const byArea = cands.filter((c) => foldVi(c.region || '').includes(areaFold) || areaFold.includes(foldVi(c.region || '')));
+          if (byArea.length === 1) {
+            matchedSup = byArea[0];
+            matchedBy = 'unique_name_region';
+            break;
+          }
+        }
+      }
+    }
+    // 4) Explicit Hoiana Residences -> KS0008 guard (Row 144)
+    if (!matchedSup && foldVi(hotelName).includes('hoiana residences') && supByCode.has('KS0008')) {
+      matchedSup = supByCode.get('KS0008');
+      matchedBy = 'hoiana_residences_ks0008';
+    }
+
+    if (matchedSup) {
+      matchedUpdates.push({
+        rowNumber,
+        hotelName,
+        area,
+        supplierCode: matchedSup.supplierCode,
+        facilityId: cleanOpsDocId(matchedSup.facilityId || matchedSup.catalogHotelId || '', 96),
+        matchedBy,
+        pGid
+      });
+      // If this Web hotel (e.g., KS0008 Hoiana Residences) is NOT in EMAIL NHÀ CUNG CẤP yet, append it!
+      const fid = cleanOpsDocId(matchedSup.facilityId || matchedSup.catalogHotelId || '', 96);
+      if (!emailExistingCodes.has(matchedSup.supplierCode) && (!fid || !emailExistingFacIds.has(fid))) {
+        emailExistingCodes.add(matchedSup.supplierCode);
+        if (fid) emailExistingFacIds.add(fid);
+        emailAppendRows.push({
+          supplierCode: matchedSup.supplierCode,
+          name: matchedSup.name || hotelName,
+          serviceType: 'Khách sạn',
+          region: matchedSup.region || area,
+          bookingEmail: matchedSup.bookingEmail || '',
+          bookingCcText: normalizeSupplierCcSemicolonT30(matchedSup.bookingCcEmails || [], matchedSup.bookingEmail || ''),
+          emailStatus: matchedSup.emailVerifiedStatus || (matchedSup.bookingEmail ? 'Chờ xác minh' : 'Chưa có email'),
+          ttksId: ttks || matchedSup.ttksId || '',
+          facilityId: fid
+        });
+      }
+    } else {
+      unmatchedBlankRows.push({ rowNumber, hotelName, area, pGid, ttks });
+    }
+  }
+
+  // Also ensure KS0008 (Hoiana Residences) is appended to EMAIL NHÀ CUNG CẤP even if S144 was already filled
+  if (supByCode.has('KS0008') && !emailExistingCodes.has('KS0008')) {
+    const ks8 = supByCode.get('KS0008');
+    const fid8 = cleanOpsDocId(ks8.facilityId || ks8.catalogHotelId || '', 96);
+    if (!fid8 || !emailExistingFacIds.has(fid8)) {
+      emailExistingCodes.add('KS0008');
+      emailAppendRows.push({
+        supplierCode: 'KS0008',
+        name: ks8.name || 'HOIANA RESIDENCES 5*',
+        serviceType: 'Khách sạn',
+        region: ks8.region || 'Hội An',
+        bookingEmail: ks8.bookingEmail || '',
+        bookingCcText: normalizeSupplierCcSemicolonT30(ks8.bookingCcEmails || [], ks8.bookingEmail || ''),
+        emailStatus: ks8.emailVerifiedStatus || (ks8.bookingEmail ? 'Chờ xác minh' : 'Chưa có email'),
+        ttksId: ks8.ttksId || 'TTKS-0139',
+        facilityId: fid8
+      });
+    }
+  }
+
+  let writtenRangesCount = 0;
+  if (!dryRun && (matchedUpdates.length > 0 || emailAppendRows.length > 0)) {
+    const safeKs = ksTabTitle.replace(/'/g, "''");
+    const safeEm = emailTabTitle.replace(/'/g, "''");
+    const dataBatches = matchedUpdates.map((u) => ({
+      range: `'${safeKs}'!S${u.rowNumber}`,
+      values: [[u.supplierCode]]
+    }));
+    let emCursor = emailLastRow + 1;
+    for (const er of emailAppendRows) {
+      dataBatches.push({
+        range: `'${safeEm}'!A${emCursor}:I${emCursor}`,
+        values: [[er.supplierCode, er.name, er.serviceType, er.region, er.bookingEmail, er.bookingCcText, er.emailStatus, er.ttksId, er.facilityId]]
+      });
+      emCursor += 1;
+    }
+    const wbRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: dataBatches })
+      }
+    );
+    if (!wbRes || !wbRes.ok) {
+      return jsonResponse({ ok: false, error: 'KS_SHEET_WRITE_FAILED', upstreamStatus: wbRes?.status || 502 }, 502, corsHeaders);
+    }
+    writtenRangesCount = dataBatches.length;
+  }
+
+  return jsonResponse({
+    ok: true,
+    dryRun,
+    ksTabTitle,
+    emailTabTitle,
+    alreadyFilledCount: alreadyFilledCount.n,
+    matchedCount: matchedUpdates.length,
+    unmatchedCount: unmatchedBlankRows.length,
+    emailAppendedCount: emailAppendRows.length,
+    writtenRangesCount,
+    matchedUpdates,
+    emailAppendRows,
+    unmatchedBlankRows,
+    createdNewSuppliers: 0
+  }, 200, corsHeaders);
+}
+
+/**
+ * Sync Email NCC (Col E=To, Col F=CC, Col G=Trạng thái xác minh) from tab `EMAIL NHÀ CUNG CẤP`
+ * strictly matching existing Web suppliers by BOTH Col A (`supplierCode`) AND Col I (`facilityId`).
+ * - NEVER creates new suppliers from EMAIL tab and NEVER reads Col J.
+ * - Sets `emailVerified: true` ONLY when Col G is `Đã xác minh`; still imports `Cần rà email` / `Chờ xác minh`
+ *   with `emailVerified: false` so Web reflects Phòng SP's latest Sheet edits 1:1.
+ */
+async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canManageSuppliers(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Founder / Quản trị / Phòng Sản phẩm mới được đồng bộ Email NCC từ Sheet.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dryRun = body?.dryRun === true;
+  const sheetId = resolveSupplierMasterSheetId(env, body?.sheetId || SERVICE_SUPPLIER_MASTER_SHEET_ID);
+  let emailTabTitle = SERVICE_SUPPLIERS_TAB_SPEC.emailNcc.title;
+  let emailValues = Array.isArray(body?.emailNccValues) ? body.emailNccValues : null;
+
+  if (!emailValues) {
+    const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: true });
+    try {
+      const metaRes = await fetcher(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties(sheetId,title)`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (metaRes?.ok) {
+        const meta = await metaRes.json().catch(() => null);
+        emailTabTitle = resolveTabTitleByGid(meta, SERVICE_SUPPLIERS_TAB_SPEC.emailNcc.gid, emailTabTitle);
+      }
+    } catch {
+      // keep canonical title
+    }
+    const safeEm = emailTabTitle.replace(/'/g, "''");
+    const rRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${safeEm}'!A3:I500`)}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!rRes || !rRes.ok) {
+      return jsonResponse({ ok: false, error: 'EMAIL_SHEET_READ_FAILED', upstreamStatus: rRes?.status || 502 }, 502, corsHeaders);
+    }
+    const rJson = await rRes.json().catch(() => null);
+    emailValues = Array.isArray(rJson?.values) ? rJson.values : [];
+  }
+
+  const allDocs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 500, maxDocs: 2000, maxPages: 6 }, fetcher);
+  const byCode = new Map();
+  for (const d of (Array.isArray(allDocs) ? allDocs : [])) {
+    const c = cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase();
+    if (!c || !d?.data || d.data.isAliasRedirect === true || d.data.active === false) continue;
+    byCode.set(c, d.data);
+  }
+
+  const nowIso = new Date().toISOString();
+  const updates = [];
+  const skippedMismatch = [];
+
+  for (let i = 1; i < emailValues.length; i += 1) {
+    const r = Array.isArray(emailValues[i]) ? emailValues[i] : [];
+    const code = cleanOpsDocId(String(r[0] || '').trim().toUpperCase(), 40).toUpperCase();
+    const fid = cleanOpsDocId(String(r[8] || '').trim(), 96);
+    if (!code || !fid) continue;
+    const cur = byCode.get(code);
+    if (!cur) {
+      skippedMismatch.push({ rowNumber: 3 + i, code, fid, reason: 'CODE_NOT_FOUND' });
+      continue;
+    }
+    const webFid = cleanOpsDocId(cur.facilityId || cur.catalogHotelId || cur.supplierId || '', 96);
+    if (webFid && webFid !== fid) {
+      skippedMismatch.push({ rowNumber: 3 + i, code, fid, webFid, reason: 'ID_MISMATCH' });
+      continue;
+    }
+
+    const rawTo = String(r[4] || '').trim().toLowerCase();
+    const nextTo = (rawTo && STRICT_EMAIL_RE.test(rawTo)) ? rawTo : '';
+    const ccParsed = normalizeSupplierCcList(r[5] || '', nextTo);
+    const nextCc = ccParsed.ccList;
+    const rawStatus = sanitizeOpsText(r[6] || '', 80);
+    const isVerified = Boolean(nextTo && foldVi(rawStatus) === 'da xac minh');
+    const nextStatus = isVerified ? 'Đã xác minh' : (nextTo ? (rawStatus || 'Cần rà email') : 'Chưa có email');
+
+    const curTo = String(cur.bookingEmail || '').trim().toLowerCase();
+    const curCc = Array.isArray(cur.bookingCcEmails) ? cur.bookingCcEmails.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean) : [];
+    const sameCc = curCc.length === nextCc.length && curCc.every((v, idx) => v === nextCc[idx]);
+    const sameStatus = Boolean(cur.emailVerified === isVerified) && String(cur.emailVerifiedStatus || '').trim() === nextStatus;
+
+    if (curTo === nextTo && sameCc && sameStatus) continue;
+
+    updates.push({
+      supplierCode: code,
+      nextDoc: {
+        ...cur,
+        bookingEmail: nextTo,
+        bookingCcEmails: nextCc,
+        bookingCcText: normalizeSupplierCcSemicolonT30(nextCc, nextTo),
+        emailVerified: isVerified,
+        emailVerifiedStatus: nextStatus,
+        emailStatus: nextStatus,
+        emailVerifiedBy: isVerified ? (cur.emailVerifiedBy || actor.email || 'sheet_email_sync') : '',
+        emailVerifiedAt: isVerified ? (cur.emailVerifiedAt || nowIso) : '',
+        updatedBy: actor.email || '',
+        updatedAt: nowIso
+      }
+    });
+  }
+
+  if (!dryRun && updates.length > 0) {
+    // Commit in batches of 400 docs per Firestore transaction
+    for (let start = 0; start < updates.length; start += 400) {
+      const slice = updates.slice(start, start + 400);
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        for (const u of slice) {
+          tx.set(OPS_COLLECTIONS.SUPPLIERS, u.supplierCode, u.nextDoc);
+        }
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'sync_email_ncc_from_sheet',
+          entityType: 'supplier_email_sync',
+          entityId: sheetId,
+          dataEnv: 'live',
+          detail: { updatedCount: slice.length, skippedMismatchCount: skippedMismatch.length }
+        });
+      }, { fetcher });
+    }
+  }
+
+  return jsonResponse({
+    ok: true,
+    dryRun,
+    emailTabTitle,
+    updatedCount: updates.length,
+    skippedMismatchCount: skippedMismatch.length,
+    updatedCodes: updates.map((u) => u.supplierCode),
+    skippedMismatch,
+    syncedAt: nowIso
+  }, 200, corsHeaders);
+}
+
+/**
  * One-shot sync from tab `COMMIT - VOUCHER - TOP ACCOUNT` (gid=1901000002, cols V/W/X) to Web DB:
  * - Reads ONLY rows where Column W is checked (TRUE).
  * - Matches strictly by Column V (`supplierCode`) against existing `ops_suppliers` docs.
@@ -2424,9 +2882,13 @@ export function buildUnpricedSuppliersSheetPayload({
   const rows = [];
   const removedResolved = [];
   let preservedHistoryCount = 0;
+  let expiredExcludedCount = 0;
+  let technicalErrorExcludedCount = 0;
 
   for (const s of activeList) {
     if (isPilotSupplierRecord(s)) continue;
+    const svcType = String(s.serviceType || 'hotel').trim().toLowerCase();
+    if (svcType !== 'hotel') continue;
     const supplierCode = cleanOpsDocId(s.supplierCode || s.id || '', 40).toUpperCase();
     const shortCode = deriveShortCodeForSupplier(s);
     const hasCanonicalCode = Boolean(
@@ -2459,9 +2921,25 @@ export function buildUnpricedSuppliersSheetPayload({
       preservedHistoryCount += 1;
     }
 
+    // Strictly separate: ONLY truly NOT_PRICED_YET hotels belong in tab "NCC CHƯA CÓ GIÁ".
+    // Expired prices (PRICE_EXPIRED) and connection/mapping issues (PRICE_SOURCE_UNKNOWN / PRICED_UNLINKED)
+    // MUST stay separate and NEVER be merged into "NCC CHƯA CÓ GIÁ".
+    if (ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_EXPIRED) {
+      expiredExcludedCount += 1;
+      continue;
+    }
+    if (
+      ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_SOURCE_UNKNOWN
+      || ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.PRICED_UNLINKED
+    ) {
+      technicalErrorExcludedCount += 1;
+      continue;
+    }
+
     const isResolvedOutOfQueue = (
       ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.HAS_PRICE_SHEET
       || ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED
+      || ps.priceSheetStatus !== SUPPLIER_PRICE_SHEET_STATUSES.NOT_PRICED_YET
     );
 
     if (isResolvedOutOfQueue) {
@@ -2492,11 +2970,7 @@ export function buildUnpricedSuppliersSheetPayload({
       region: sanitizeOpsText(s.region || s.area || '', 80),
       priceSheetStatus: ps.priceSheetStatus,
       priceSheetLabel: ps.priceSheetLabel,
-      actionNeeded: ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_EXPIRED
-        ? 'Xin / cập nhật bảng giá mới'
-        : (ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_SOURCE_UNKNOWN || ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.PRICED_UNLINKED
-          ? 'Đối chiếu kỹ thuật / ghép link Product'
-          : 'Nhập bảng giá chuẩn lên Web'),
+      actionNeeded: 'Nhập bảng giá chuẩn lên Web',
       priceSheetUrl: sanitizeOpsText(ps.priceSheetUrl || s.priceSheetUrl || s.productLink || '', 400),
       detectedAt: tsIso.slice(0, 10),
       assignee: prevAssignee,
@@ -2513,6 +2987,8 @@ export function buildUnpricedSuppliersSheetPayload({
     gid: NGUON_HANG_LIVE_SYNC_SPEC.unpricedTab.gid,
     totalSuppliers: activeList.length,
     pendingCount: rows.length,
+    expiredExcludedCount,
+    technicalErrorExcludedCount,
     removedResolvedCount: removedResolved.length,
     preservedHistoryCount,
     headers: ['Mã NCC Web Live', 'ID cơ sở', 'Tên cơ sở', 'Khu vực', 'Trạng thái Bảng giá', 'Phụ trách', 'Ghi chú', 'Lịch sử'],
@@ -16322,6 +16798,12 @@ export async function onRequestPost(context) {
     }
     if (action === 'sync_commit_voucher_top_acc_sheet') {
       return await handleSyncCommitVoucherTopAccSheet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'sync_ks_toan_quoc_col_s') {
+      return await handleSyncKsToanQuocColS(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'sync_email_ncc_from_sheet') {
+      return await handleSyncEmailNccFromSheet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'get_pricing_email_audit') {
       return await handleGetPricingEmailAudit(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
