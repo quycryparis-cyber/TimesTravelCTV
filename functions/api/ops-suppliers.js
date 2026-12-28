@@ -471,9 +471,12 @@ export function mergePortalDesignFundGroups(existingDesign = {}, supplierDoc = {
   let nextExcluded = excludedIds.slice();
   const prevEntry = prevBadges[hotelId] && typeof prevBadges[hotelId] === 'object' ? prevBadges[hotelId] : null;
 
+  const isCatalogHidden = supplierDoc?.catalogHidden === true;
   if (publicGroups.length > 0) {
-    if (!nextIncluded.includes(hotelId)) nextIncluded.push(hotelId);
-    nextExcluded = nextExcluded.filter((id) => id !== hotelId);
+    if (!isCatalogHidden) {
+      if (!nextIncluded.includes(hotelId)) nextIncluded.push(hotelId);
+      nextExcluded = nextExcluded.filter((id) => id !== hotelId);
+    }
     prevBadges[hotelId] = {
       fundGroups: publicGroups,
       hasCommit: norm.hasCommit,
@@ -481,10 +484,15 @@ export function mergePortalDesignFundGroups(existingDesign = {}, supplierDoc = {
       hasTopAccount: norm.hasTopAccount,
       hasQuyOm: norm.hasQuyOm,
       legacyCommitVoucherPending: false,
+      ...(isCatalogHidden ? { catalogHidden: true } : {}),
       supplierCode: cleanOpsDocId(supplierDoc?.supplierCode || '', 40).toUpperCase(),
       updatedAt: nowIso
     };
   } else if (norm.legacyCommitVoucherPending) {
+    if (!isCatalogHidden && !nextIncluded.includes(hotelId) && opts.includePendingOnCtv === true) {
+      nextIncluded.push(hotelId);
+      nextExcluded = nextExcluded.filter((id) => id !== hotelId);
+    }
     prevBadges[hotelId] = {
       ...(prevEntry || {}),
       fundGroups: [],
@@ -493,12 +501,13 @@ export function mergePortalDesignFundGroups(existingDesign = {}, supplierDoc = {
       hasTopAccount: false,
       hasQuyOm: norm.hasQuyOm,
       legacyCommitVoucherPending: true,
+      ...(isCatalogHidden ? { catalogHidden: true } : {}),
       supplierCode: cleanOpsDocId(supplierDoc?.supplierCode || '', 40).toUpperCase(),
       updatedAt: nowIso
     };
   } else {
     // Only quy_om or no public group: NEVER add to Commit/Voucher; only remove if previously managed with explicit groups
-    if (opts.explicitPublicClear === true && prevEntry && prevEntry.legacyCommitVoucherPending !== true) {
+    if (opts.explicitPublicClear === true && prevEntry) {
       const idx = nextIncluded.indexOf(hotelId);
       if (idx >= 0) nextIncluded.splice(idx, 1);
       prevBadges[hotelId] = {
@@ -628,6 +637,501 @@ async function syncSupplierPublicMemberships(env, saToken, actor, supplierDoc, f
     autoPublishedCtv: false,
     mutatedFundBalance: false
   };
+}
+
+const COMMIT_VOUCHER_TOP_ACC_TAB_TITLE = 'COMMIT - VOUCHER - TOP ACCOUNT';
+const COMMIT_VOUCHER_TOP_ACC_GID = 1901000002;
+
+/**
+ * Parse Column X (`NHÓM HIỂN THỊ CTV`) from tab `COMMIT - VOUCHER - TOP ACCOUNT` (gid=1901000002).
+ * Supports single & combined values: COMMIT, VOUCHER, TOP ACCOUNT, COMMIT + VOUCHER, CHỜ XÁC NHẬN NHÓM.
+ */
+export function parseCommitTabColX(rawX = '') {
+  const clean = String(rawX || '').trim();
+  const f = foldVi(clean);
+  if (!f) {
+    return {
+      fundGroups: [],
+      hasCommit: false,
+      hasVoucher: false,
+      hasTopAccount: false,
+      legacyCommitVoucherPending: false
+    };
+  }
+  if (/cho\s*xac\s*nhan|cho\s*doi\s*chieu|pending/.test(f)) {
+    return {
+      fundGroups: [],
+      hasCommit: false,
+      hasVoucher: false,
+      hasTopAccount: false,
+      legacyCommitVoucherPending: true
+    };
+  }
+  const parts = f.split(/[+,;/|]+/).map((p) => p.trim()).filter(Boolean);
+  const groupSet = new Set();
+  for (const part of parts) {
+    if (/\bcommit\b/.test(part)) groupSet.add('commit');
+    if (/\bvoucher\b/.test(part)) groupSet.add('voucher');
+    if (/\btop\s*acc(?:ount)?\b/.test(part)) groupSet.add('top_account');
+  }
+  const fundGroups = SUPPLIER_PUBLIC_COMMIT_VOUCHER_GROUPS.filter((g) => groupSet.has(g));
+  return {
+    fundGroups,
+    hasCommit: groupSet.has('commit'),
+    hasVoucher: groupSet.has('voucher'),
+    hasTopAccount: groupSet.has('top_account'),
+    legacyCommitVoucherPending: false
+  };
+}
+
+/**
+ * Format canonical Sheet Column X (`NHÓM HIỂN THỊ CTV`) from a supplier document's fund groups.
+ */
+export function formatCommitTabColX(supplierDoc = {}) {
+  const s = supplierDoc && typeof supplierDoc === 'object' ? supplierDoc : {};
+  const parts = [];
+  const fg = Array.isArray(s.fundGroups) ? s.fundGroups : [];
+  if (s.hasCommit === true || fg.includes('commit')) parts.push('COMMIT');
+  if (s.hasVoucher === true || fg.includes('voucher')) parts.push('VOUCHER');
+  if (s.hasTopAccount === true || fg.includes('top_account')) parts.push('TOP ACCOUNT');
+  if (parts.length > 0) return parts.join(' + ');
+  if (s.legacyCommitVoucherPending === true) return 'CHỜ XÁC NHẬN NHÓM';
+  return '';
+}
+
+function parseSheetCheckboxBool(val) {
+  if (val === true) return true;
+  if (val === false || val === null || val === undefined) return false;
+  const s = foldVi(String(val).trim());
+  return s === 'true' || s === '1' || s === 'x' || s === 'yes' || s === 'co';
+}
+
+/**
+ * Parse rows from `COMMIT - VOUCHER - TOP ACCOUNT` (A5:X..., header row 5, data from row 6).
+ * Reads V (MÃ NCC WEB), W (HIỆN TRÊN CTV), X (NHÓM HIỂN THỊ CTV).
+ */
+export function parseCommitVoucherSheetRowsVwx(values = [], { startRowNumber = 5 } = {}) {
+  const rows = Array.isArray(values) ? values : [];
+  if (!rows.length) return { checkedRows: [], uncheckedRows: [], headerRowNumber: startRowNumber };
+
+  let hdrIdx = 0;
+  let colV = 21;
+  let colW = 22;
+  let colX = 23;
+  for (let i = 0; i < Math.min(rows.length, 6); i += 1) {
+    const r = Array.isArray(rows[i]) ? rows[i] : [];
+    const folded = r.map((c) => foldVi(String(c || '')));
+    const vIdx = folded.findIndex((c) => c === 'ma ncc web' || c.includes('ma ncc web'));
+    const wIdx = folded.findIndex((c) => c.includes('hien tren ctv') || c.includes('hien thi ctv'));
+    const xIdx = folded.findIndex((c) => c.includes('nhom hien thi ctv') || c.includes('nhom commit'));
+    if (vIdx >= 0 || wIdx >= 0 || xIdx >= 0) {
+      hdrIdx = i;
+      if (vIdx >= 0) colV = vIdx;
+      if (wIdx >= 0) colW = wIdx;
+      if (xIdx >= 0) colX = xIdx;
+      break;
+    }
+  }
+
+  const checkedRows = [];
+  const uncheckedRows = [];
+  const seenCodes = new Set();
+
+  for (let i = hdrIdx + 1; i < rows.length; i += 1) {
+    const r = Array.isArray(rows[i]) ? rows[i] : [];
+    const supplierCode = cleanOpsDocId(String(r[colV] || '').trim().toUpperCase(), 40).toUpperCase();
+    if (!supplierCode || seenCodes.has(supplierCode)) continue;
+    seenCodes.add(supplierCode);
+    const rowNumber = startRowNumber + i;
+    const showOnCtv = parseSheetCheckboxBool(r[colW]);
+    const rawGroupX = sanitizeOpsText(r[colX] || '', 120);
+    const parsed = parseCommitTabColX(rawGroupX);
+    const item = {
+      rowNumber,
+      supplierCode,
+      sheetHotelName: sanitizeOpsText(r[2] || '', 160),
+      showOnCtv,
+      rawGroupX,
+      ...parsed
+    };
+    if (showOnCtv) {
+      checkedRows.push(item);
+    } else {
+      uncheckedRows.push(item);
+    }
+  }
+
+  return {
+    headerRowNumber: startRowNumber + hdrIdx,
+    colV,
+    colW,
+    colX,
+    checkedRows,
+    uncheckedRows
+  };
+}
+
+/**
+ * Web -> Sheet writeback of ONLY columns W (HIỆN TRÊN CTV) & X (NHÓM HIỂN THỊ CTV)
+ * on tab `COMMIT - VOUCHER - TOP ACCOUNT` (gid=1901000002) matching Column V === supplierCode.
+ * NEVER creates new supplier codes, NEVER deletes rows, NEVER modifies columns A..V.
+ */
+async function writeSupplierCommitGroupsToSheetWX({
+  env,
+  saToken,
+  supplierDoc,
+  fetcher = fetch
+} = {}) {
+  const supplierCode = cleanOpsDocId(supplierDoc?.supplierCode || '', 40).toUpperCase();
+  if (!supplierCode) return { ok: false, skipped: true, reason: 'NO_SUPPLIER_CODE' };
+
+  const sheetId = resolveSupplierMasterSheetId(env, SERVICE_SUPPLIER_MASTER_SHEET_ID);
+  if (!sheetId) return { ok: false, skipped: true, reason: 'NO_SHEET_ID' };
+
+  const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: false });
+  let tabTitle = COMMIT_VOUCHER_TOP_ACC_TAB_TITLE;
+  try {
+    const metaRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties(sheetId,title)`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (metaRes?.ok) {
+      const meta = await metaRes.json().catch(() => null);
+      const found = resolveTabTitleByGid(meta, COMMIT_VOUCHER_TOP_ACC_GID, COMMIT_VOUCHER_TOP_ACC_TAB_TITLE);
+      if (found) tabTitle = found;
+    }
+  } catch {
+    // Use canonical title fallback
+  }
+
+  const readRange = `'${tabTitle}'!V5:X400`;
+  const readRes = await fetcher(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(readRange)}`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (!readRes || !readRes.ok) {
+    return { ok: false, error: 'COMMIT_SHEET_READ_FAILED', upstreamStatus: readRes?.status || 502 };
+  }
+  const readJson = await readRes.json().catch(() => null);
+  const vals = Array.isArray(readJson?.values) ? readJson.values : [];
+
+  let matchedRowNumber = 0;
+  let lastNonEmptyRowNumber = 5;
+  for (let i = 1; i < vals.length; i += 1) {
+    const rowCode = cleanOpsDocId(String(vals[i]?.[0] || '').trim().toUpperCase(), 40).toUpperCase();
+    if (rowCode) lastNonEmptyRowNumber = 5 + i;
+    if (rowCode === supplierCode) {
+      matchedRowNumber = 5 + i;
+      break;
+    }
+  }
+
+  const formattedX = formatCommitTabColX(supplierDoc);
+  const showOnCtv = Boolean(
+    supplierDoc?.hasCommit === true
+    || supplierDoc?.hasVoucher === true
+    || supplierDoc?.hasTopAccount === true
+    || supplierDoc?.legacyCommitVoucherPending === true
+    || formattedX
+  );
+
+  if (matchedRowNumber > 0) {
+    const targetRange = `'${tabTitle}'!W${matchedRowNumber}:X${matchedRowNumber}`;
+    const wbRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          valueInputOption: 'USER_ENTERED',
+          data: [{ range: targetRange, values: [[showOnCtv, formattedX]] }]
+        })
+      }
+    );
+    if (!wbRes || !wbRes.ok) {
+      return { ok: false, error: 'COMMIT_SHEET_WRITE_FAILED', upstreamStatus: wbRes?.status || 502 };
+    }
+    return { ok: true, action: 'updated_wx', rowNumber: matchedRowNumber, supplierCode, wValue: showOnCtv, xValue: formattedX };
+  }
+
+  // Supplier not yet listed in tab: only add W/X + basic reference row when newly ticked ON
+  if (!showOnCtv) {
+    return { ok: true, action: 'noop_not_in_tab', supplierCode, wValue: false, xValue: '' };
+  }
+
+  const nextRow = lastNonEmptyRowNumber + 1;
+  const wbRes = await fetcher(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        valueInputOption: 'USER_ENTERED',
+        data: [
+          { range: `'${tabTitle}'!A${nextRow}:C${nextRow}`, values: [[formattedX || 'COMMIT', sanitizeOpsText(supplierDoc?.region || '', 80), sanitizeOpsText(supplierDoc?.name || supplierCode, 160)]] },
+          { range: `'${tabTitle}'!V${nextRow}:X${nextRow}`, values: [[supplierCode, true, formattedX]] }
+        ]
+      })
+    }
+  );
+  if (!wbRes || !wbRes.ok) {
+    return { ok: false, error: 'COMMIT_SHEET_APPEND_FAILED', upstreamStatus: wbRes?.status || 502 };
+  }
+  return { ok: true, action: 'appended_vwx', rowNumber: nextRow, supplierCode, wValue: true, xValue: formattedX };
+}
+
+/**
+ * One-shot sync from tab `COMMIT - VOUCHER - TOP ACCOUNT` (gid=1901000002, cols V/W/X) to Web DB:
+ * - Reads ONLY rows where Column W is checked (TRUE).
+ * - Matches strictly by Column V (`supplierCode`) against existing `ops_suppliers` docs.
+ * - NEVER creates new supplier codes, NEVER deletes old contracts, NEVER unhides `catalogHidden === true` price tabs.
+ * - Atomically updates `ops_suppliers`, `portal_public/supplier_memberships`, `portal_public/design`, and `portal_public/stamp` in 1 transaction.
+ */
+async function handleSyncCommitVoucherTopAccSheet(env, saToken, actor, body, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canManageSuppliers(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Founder / Quản trị / Phòng Sản phẩm mới được đồng bộ tab Commit - Voucher - Top Account.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dryRun = body?.dryRun === true;
+  const sheetId = resolveSupplierMasterSheetId(env, body?.sheetId || SERVICE_SUPPLIER_MASTER_SHEET_ID);
+  let rawValues = Array.isArray(body?.sheetValues) ? body.sheetValues : null;
+  let tabTitle = COMMIT_VOUCHER_TOP_ACC_TAB_TITLE;
+
+  if (!rawValues) {
+    const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: true });
+    try {
+      const metaRes = await fetcher(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties(sheetId,title)`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (metaRes?.ok) {
+        const meta = await metaRes.json().catch(() => null);
+        const found = resolveTabTitleByGid(meta, COMMIT_VOUCHER_TOP_ACC_GID, COMMIT_VOUCHER_TOP_ACC_TAB_TITLE);
+        if (found) tabTitle = found;
+      }
+    } catch {
+      // fallback to canonical tabTitle
+    }
+    const readRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${tabTitle}'!A5:X400`)}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!readRes || !readRes.ok) {
+      const stNum = readRes?.status || 502;
+      return jsonResponse(
+        { ok: false, error: stNum === 403 || stNum === 404 ? 'SHEET_PERMISSION_REQUIRED' : 'COMMIT_SHEET_READ_FAILED', upstreamStatus: stNum },
+        stNum === 403 || stNum === 404 ? stNum : 502,
+        corsHeaders
+      );
+    }
+    const readJson = await readRes.json().catch(() => null);
+    rawValues = Array.isArray(readJson?.values) ? readJson.values : [];
+  }
+
+  const parsedSheet = parseCommitVoucherSheetRowsVwx(rawValues, { startRowNumber: 5 });
+  const checkedByCode = new Map(parsedSheet.checkedRows.map((r) => [r.supplierCode, r]));
+  const uncheckedByCode = new Map(parsedSheet.uncheckedRows.map((r) => [r.supplierCode, r]));
+
+  const memDocName = fsDocName(env, 'portal_public', PUBLIC_SUPPLIER_MEMBERSHIP_DOC_ID);
+  const designDocName = fsDocName(env, 'portal_public', 'design');
+  const stampDocName = fsDocName(env, 'portal_public', 'stamp');
+
+  const [allSupDocs, pubBatch] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 500, maxDocs: 2000, maxPages: 6 }, fetcher),
+    fsBatchGetDocs(env, saToken, [memDocName, designDocName, stampDocName], null, fetcher).catch(() => null)
+  ]);
+
+  const existingByCode = new Map();
+  for (const d of (Array.isArray(allSupDocs) ? allSupDocs : [])) {
+    const code = cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase();
+    if (!code || !d?.data || d.data.isAliasRedirect === true || d.data.active === false) continue;
+    existingByCode.set(code, d.data);
+  }
+
+  const nowIso = new Date().toISOString();
+  const updatedSuppliers = [];
+  const unmatchedCodes = [];
+  const hiddenPreservedCodes = [];
+  const counts = { commit: 0, voucher: 0, top_account: 0, pending_group: 0 };
+
+  for (const row of parsedSheet.checkedRows) {
+    const cur = existingByCode.get(row.supplierCode);
+    if (!cur) {
+      unmatchedCodes.push({ supplierCode: row.supplierCode, rowNumber: row.rowNumber, name: row.sheetHotelName });
+      continue;
+    }
+    const keepQuyOm = Boolean(cur.hasQuyOm === true || cur.allotmentEnabled === true || (Array.isArray(cur.fundGroups) && cur.fundGroups.includes('quy_om')));
+    const nextFundGroups = [...row.fundGroups, ...(keepQuyOm ? ['quy_om'] : [])];
+    const hasPublicAny = row.hasCommit || row.hasVoucher || row.hasTopAccount || row.legacyCommitVoucherPending;
+    const nextDoc = {
+      ...cur,
+      supplierCode: row.supplierCode,
+      fundGroups: nextFundGroups,
+      hasCommit: row.hasCommit,
+      hasVoucher: row.hasVoucher,
+      hasTopAccount: row.hasTopAccount,
+      hasQuyOm: keepQuyOm,
+      allotmentEnabled: keepQuyOm,
+      hasCommitVoucher: hasPublicAny,
+      legacyCommitVoucherPending: row.legacyCommitVoucherPending,
+      ctvCommitTabVisible: true,
+      commitSheetSyncedAt: nowIso,
+      updatedBy: actor.email || '',
+      updatedAt: nowIso
+    };
+    if (cur.catalogHidden === true) {
+      hiddenPreservedCodes.push(row.supplierCode);
+    }
+    if (row.hasCommit) counts.commit += 1;
+    if (row.hasVoucher) counts.voucher += 1;
+    if (row.hasTopAccount) counts.top_account += 1;
+    if (row.legacyCommitVoucherPending) counts.pending_group += 1;
+    updatedSuppliers.push(nextDoc);
+  }
+
+  // Also clear public Commit/Voucher/TopAcc flags on existing suppliers explicitly marked W=FALSE on Sheet
+  const clearedSuppliers = [];
+  for (const row of parsedSheet.uncheckedRows) {
+    const cur = existingByCode.get(row.supplierCode);
+    if (!cur) continue;
+    const hadAny = cur.hasCommit === true || cur.hasVoucher === true || cur.hasTopAccount === true || cur.legacyCommitVoucherPending === true;
+    if (!hadAny) continue;
+    const keepQuyOm = Boolean(cur.hasQuyOm === true || cur.allotmentEnabled === true || (Array.isArray(cur.fundGroups) && cur.fundGroups.includes('quy_om')));
+    clearedSuppliers.push({
+      ...cur,
+      supplierCode: row.supplierCode,
+      fundGroups: keepQuyOm ? ['quy_om'] : [],
+      hasCommit: false,
+      hasVoucher: false,
+      hasTopAccount: false,
+      hasQuyOm: keepQuyOm,
+      allotmentEnabled: keepQuyOm,
+      hasCommitVoucher: false,
+      legacyCommitVoucherPending: false,
+      ctvCommitTabVisible: false,
+      commitSheetSyncedAt: nowIso,
+      updatedBy: actor.email || '',
+      updatedAt: nowIso
+    });
+  }
+
+  const allMutated = [...updatedSuppliers, ...clearedSuppliers];
+
+  if (!dryRun && allMutated.length > 0) {
+    let existingMem = (pubBatch instanceof Map && pubBatch.get(memDocName)?.exists)
+      ? pubBatch.get(memDocName).data
+      : ((await fsGetDoc(env, saToken, 'portal_public', PUBLIC_SUPPLIER_MEMBERSHIP_DOC_ID, fetcher).catch(() => null))?.data || {});
+    let rawDesign = (pubBatch instanceof Map && pubBatch.get(designDocName)?.exists)
+      ? pubBatch.get(designDocName).data
+      : ((await fsGetDoc(env, saToken, 'portal_public', 'design', fetcher).catch(() => null))?.data || null);
+    const existingStamp = (pubBatch instanceof Map && pubBatch.get(stampDocName)?.exists)
+      ? pubBatch.get(stampDocName).data
+      : ((await fsGetDoc(env, saToken, 'portal_public', 'stamp', fetcher).catch(() => null))?.data || {});
+
+    let parsedDesign = null;
+    let designStoredAsJson = false;
+    if (rawDesign && typeof rawDesign === 'object') {
+      if (typeof rawDesign.json === 'string' && rawDesign.json.trim()) {
+        try {
+          parsedDesign = JSON.parse(rawDesign.json);
+          designStoredAsJson = true;
+        } catch {
+          parsedDesign = {};
+        }
+      } else {
+        parsedDesign = { ...rawDesign };
+      }
+    }
+
+    let nextMemDoc = existingMem;
+    let lastStampPatch = { supplierMembershipsUpdatedAt: nowIso };
+    let designChanged = false;
+
+    for (const supDoc of allMutated) {
+      const proj = buildPublicSupplierMembershipsProjection(nextMemDoc, supDoc, { nowIso });
+      nextMemDoc = proj.membershipsDoc;
+      lastStampPatch = proj.stampPatch;
+      if (parsedDesign && (supDoc.facilityId || supDoc.catalogHotelId)) {
+        const isCleared = uncheckedByCode.has(supDoc.supplierCode) && !checkedByCode.has(supDoc.supplierCode);
+        const merged = mergePortalDesignFundGroups(parsedDesign, supDoc, {
+          explicitPublicClear: isCleared,
+          includePendingOnCtv: supDoc.legacyCommitVoucherPending === true && supDoc.ctvCommitTabVisible === true,
+          nowIso,
+          actorEmail: actor.email || ''
+        });
+        if (merged.changed) {
+          parsedDesign = merged.design;
+          designChanged = true;
+        }
+      }
+    }
+
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      for (const supDoc of allMutated) {
+        tx.set(OPS_COLLECTIONS.SUPPLIERS, supDoc.supplierCode, supDoc);
+      }
+      tx.set('portal_public', PUBLIC_SUPPLIER_MEMBERSHIP_DOC_ID, nextMemDoc);
+      if (designChanged && parsedDesign) {
+        if (designStoredAsJson || !rawDesign?.voucherCatalog) {
+          tx.set('portal_public', 'design', {
+            ...(rawDesign || {}),
+            updatedAt: nowIso,
+            json: JSON.stringify(parsedDesign)
+          });
+        } else {
+          tx.set('portal_public', 'design', {
+            ...parsedDesign,
+            updatedAt: nowIso
+          });
+        }
+      }
+      tx.set('portal_public', 'stamp', {
+        ...(existingStamp && typeof existingStamp === 'object' ? existingStamp : {}),
+        ...lastStampPatch
+      });
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'sync_commit_voucher_top_acc_sheet',
+        entityType: 'supplier_commit_groups_sync',
+        entityId: sheetId,
+        dataEnv: 'live',
+        detail: {
+          tabTitle,
+          checkedSheetRows: parsedSheet.checkedRows.length,
+          updatedCount: updatedSuppliers.length,
+          clearedCount: clearedSuppliers.length,
+          unmatchedCount: unmatchedCodes.length,
+          hiddenPreservedCount: hiddenPreservedCodes.length,
+          counts
+        }
+      });
+    }, { fetcher });
+  }
+
+  return jsonResponse({
+    ok: true,
+    dryRun,
+    tabTitle,
+    gid: COMMIT_VOUCHER_TOP_ACC_GID,
+    checkedSheetRows: parsedSheet.checkedRows.length,
+    uncheckedSheetRows: parsedSheet.uncheckedRows.length,
+    updatedCount: updatedSuppliers.length,
+    clearedCount: clearedSuppliers.length,
+    unmatchedCount: unmatchedCodes.length,
+    unmatchedCodes,
+    hiddenPreservedCount: hiddenPreservedCodes.length,
+    hiddenPreservedCodes,
+    counts,
+    createdNewSuppliers: 0,
+    deletedContracts: 0,
+    syncedAt: nowIso
+  }, 200, corsHeaders);
 }
 
 /**
@@ -3776,13 +4280,24 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     }).catch((err) => ({ ok: false, error: err?.message || 'SHEET_WRITEBACK_ERROR' }));
   }
 
+  let commitSheetWriteback = null;
+  if (hasFundPatch && body?.skipSheetWriteback !== true) {
+    commitSheetWriteback = await writeSupplierCommitGroupsToSheetWX({
+      env,
+      saToken,
+      supplierDoc: updated,
+      fetcher
+    }).catch((err) => ({ ok: false, error: err?.message || 'COMMIT_SHEET_WX_WRITEBACK_ERROR' }));
+  }
+
   return jsonResponse({
     ok: true,
     supplier: updated,
     ccWarnings,
     ...(portalFundSync ? { portalFundSync } : {}),
     ...(publicMembershipSync ? { publicMembershipSync } : {}),
-    ...(sheetWriteback ? { sheetWriteback } : {})
+    ...(sheetWriteback ? { sheetWriteback } : {}),
+    ...(commitSheetWriteback ? { commitSheetWriteback } : {})
   }, 200, corsHeaders);
 }
 
@@ -15552,6 +16067,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'sync_service_suppliers_two_way') {
       return await handleServiceSuppliersTwoWaySync(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, { forceDryRun: false });
+    }
+    if (action === 'sync_commit_voucher_top_acc_sheet') {
+      return await handleSyncCommitVoucherTopAccSheet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'get_pricing_email_audit') {
       return await handleGetPricingEmailAudit(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

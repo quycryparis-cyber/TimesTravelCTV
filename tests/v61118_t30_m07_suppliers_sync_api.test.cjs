@@ -1182,3 +1182,155 @@ test('T30-M07 API [7/7]: v6.11.23 prunes stale ambiguous queue for Commit/TopACC
   assert.equal(vDoc.receivedQty, 2);
   assert.equal(vDoc.expiryDate, '2027-12-31');
 });
+
+/* ============================================================================
+ * TEST 8: v6.11.25 — 2-Way Sync COMMIT - VOUCHER - TOP ACCOUNT (Cols V/W/X):
+ *   - One-shot Sheet -> Web reads ONLY W=TRUE rows, matches Col V, 0 new codes,
+ *     0 deleted contracts, preserves catalogHidden=true price tabs
+ *   - Web -> Sheet writeback updates ONLY W{row}:X{row} on tick/untick
+ * ============================================================================ */
+test('T30-M07 API [8/8]: v6.11.25 2-way COMMIT-VOUCHER-TOP ACCOUNT sync (Cols V/W/X), hidden price tab protection & Web->Sheet W/X writeback', async () => {
+  const opsSuppliers = await importEsm('functions', 'api', 'ops-suppliers.js');
+  const edgeAuth = await importEsm('functions', '_lib', 'edgeAuth.js');
+  edgeAuth.clearEdgeAuthCachesForTest();
+
+  // Pure parser & formatter assertions
+  assert.deepEqual(opsSuppliers.parseCommitTabColX('COMMIT + VOUCHER').fundGroups, ['commit', 'voucher']);
+  assert.deepEqual(opsSuppliers.parseCommitTabColX('TOP ACCOUNT').fundGroups, ['top_account']);
+  assert.equal(opsSuppliers.parseCommitTabColX('CHỜ XÁC NHẬN NHÓM').legacyCommitVoucherPending, true);
+  assert.equal(opsSuppliers.formatCommitTabColX({ hasCommit: true, hasTopAccount: true }), 'COMMIT + TOP ACCOUNT');
+  assert.equal(opsSuppliers.formatCommitTabColX({ legacyCommitVoucherPending: true }), 'CHỜ XÁC NHẬN NHÓM');
+  assert.equal(opsSuppliers.formatCommitTabColX({}), '');
+
+  const makeRow = (code, wVal, xVal, name = 'Hotel') => {
+    const r = new Array(24).fill('');
+    r[2] = name;
+    r[21] = code;
+    r[22] = wVal;
+    r[23] = xVal;
+    return r;
+  };
+  const headerRow = new Array(24).fill('');
+  headerRow[2] = 'TÊN KHÁCH SẠN / RESORT';
+  headerRow[21] = 'MÃ NCC WEB';
+  headerRow[22] = 'HIỆN TRÊN CTV';
+  headerRow[23] = 'NHÓM HIỂN THỊ CTV';
+
+  const sheetValues = [
+    headerRow,
+    makeRow('NCC-000054', 'TRUE', 'VOUCHER', 'DOLPHIN'),
+    makeRow('NCC-000087', 'TRUE', 'TOP ACCOUNT', 'INTERCON'),
+    makeRow('NCC-000258', 'TRUE', 'COMMIT + VOUCHER', 'SEA OCTOPUS'),
+    makeRow('NCC-000320', 'TRUE', 'CHỜ XÁC NHẬN NHÓM', 'SILK PATH'),
+    makeRow('NCC-000192', 'TRUE', 'COMMIT', 'HIDDEN PRICE HOTEL'),
+    makeRow('NCC-000999', 'TRUE', 'COMMIT', 'NON EXISTENT CODE'),
+    makeRow('NCC-000139', 'FALSE', 'COMMIT', 'UNCHECKED W ROW')
+  ];
+
+  const sheetsUpdates = [];
+  const platform = makeMockPlatform(edgeAuth, SHARED_RSA.pubJwk, {
+    onSheetsFetch: (url, init) => {
+      if (url.includes('fields=sheets.properties')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ sheets: [{ properties: { sheetId: 1901000002, title: 'COMMIT - VOUCHER - TOP ACCOUNT' } }] })
+        };
+      }
+      if (url.includes('/values/')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            values: [
+              ['MÃ NCC WEB', 'HIỆN TRÊN CTV', 'NHÓM HIỂN THỊ CTV'],
+              ['NCC-000054', 'TRUE', 'VOUCHER'],
+              ['NCC-000087', 'TRUE', 'TOP ACCOUNT']
+            ]
+          })
+        };
+      }
+      if (url.includes(':batchUpdate')) {
+        const parsedBody = JSON.parse(String(init?.body || '{}'));
+        sheetsUpdates.push(parsedBody);
+        return { ok: true, status: 200, json: async () => ({ totalUpdatedCells: 2 }) };
+      }
+      return null;
+    }
+  });
+  const env = makeEnv();
+  const founderJwt = await mintJwt(edgeAuth, { uid: 'uid-founder-v61125', email: 'founder@timestravel.vn', isSuperAdmin: true });
+  platform.setDoc('portal_admins/founder@timestravel.vn', {
+    email: 'founder@timestravel.vn',
+    name: 'Founder',
+    staffRole: 'super_admin',
+    active: true
+  });
+
+  // Seed existing suppliers & an old contract (must NOT be deleted)
+  platform.setDoc('ops_suppliers/NCC-000054', { supplierCode: 'NCC-000054', facilityId: 'fac_54', name: 'DOLPHIN', serviceType: 'hotel', active: true });
+  platform.setDoc('ops_suppliers/NCC-000087', { supplierCode: 'NCC-000087', facilityId: 'fac_87', name: 'INTERCON', serviceType: 'hotel', active: true });
+  platform.setDoc('ops_suppliers/NCC-000258', { supplierCode: 'NCC-000258', facilityId: 'fac_258', name: 'SEA OCTOPUS', serviceType: 'hotel', active: true });
+  platform.setDoc('ops_suppliers/NCC-000320', { supplierCode: 'NCC-000320', facilityId: 'fac_320', name: 'SILK PATH', serviceType: 'hotel', active: true });
+  platform.setDoc('ops_suppliers/NCC-000192', { supplierCode: 'NCC-000192', facilityId: 'fac_192_hidden', name: 'HIDDEN PRICE HOTEL', serviceType: 'hotel', catalogHidden: true, active: true });
+  platform.setDoc('ops_suppliers/NCC-000139', { supplierCode: 'NCC-000139', facilityId: 'fac_139', name: 'UNCHECKED W ROW', serviceType: 'hotel', hasCommit: true, fundGroups: ['commit'], active: true });
+  platform.setDoc('ops_supplier_commits/EXISTING_CONTRACT_2027', { contractFundId: 'EXISTING_CONTRACT_2027', supplierCode: 'NCC-000139', commitTarget: 500 });
+  platform.setDoc('portal_public/design', {
+    voucherCatalog: { includedIds: [], excludedIds: ['fac_192_hidden'] },
+    fundBadgesByHotelId: {}
+  });
+
+  // 1) Run one-shot sync from Sheet -> Web
+  const syncRes = await callSuppliersApi(opsSuppliers, env, platform, founderJwt, {
+    action: 'sync_commit_voucher_top_acc_sheet',
+    dryRun: false,
+    sheetValues
+  });
+  assert.equal(syncRes.status, 200);
+  assert.equal(syncRes.data.updatedCount, 5);
+  assert.equal(syncRes.data.clearedCount, 1, 'W=FALSE row clears public Commit flag');
+  assert.equal(syncRes.data.unmatchedCount, 1, 'NCC-000999 is unmatched and NEVER auto-created');
+  assert.equal(syncRes.data.createdNewSuppliers, 0);
+  assert.equal(syncRes.data.deletedContracts, 0);
+  assert.equal(platform.getDoc('ops_suppliers/NCC-000999'), null, 'Must NEVER create new supplier code');
+  assert.ok(platform.getDoc('ops_supplier_commits/EXISTING_CONTRACT_2027'), 'Must NEVER delete existing contracts');
+
+  // Verify exact group flags
+  assert.equal(platform.getDoc('ops_suppliers/NCC-000054').hasVoucher, true);
+  assert.equal(platform.getDoc('ops_suppliers/NCC-000087').hasTopAccount, true);
+  assert.deepEqual(platform.getDoc('ops_suppliers/NCC-000258').fundGroups, ['commit', 'voucher']);
+  assert.equal(platform.getDoc('ops_suppliers/NCC-000320').legacyCommitVoucherPending, true);
+  assert.equal(platform.getDoc('ops_suppliers/NCC-000139').hasCommit, false);
+
+  // Verify hidden price tab protection!
+  const rawDesignDoc = platform.getDoc('portal_public/design');
+  const designAfter = rawDesignDoc?.json ? JSON.parse(rawDesignDoc.json) : rawDesignDoc;
+  assert.equal(designAfter.voucherCatalog.includedIds.includes('fac_192_hidden'), false, 'Hidden price tab MUST stay hidden');
+  assert.equal(designAfter.voucherCatalog.excludedIds.includes('fac_192_hidden'), true, 'Hidden price tab MUST remain in excludedIds');
+  assert.equal(designAfter.voucherCatalog.includedIds.includes('fac_54'), true);
+
+  // 2) Verify Web -> Sheet W/X writeback on tick & untick
+  const updOn = await callSuppliersApi(opsSuppliers, env, platform, founderJwt, {
+    action: 'update',
+    supplierCode: 'NCC-000054',
+    patch: { hasCommit: true, hasVoucher: true, hasTopAccount: false, fundGroupsExplicit: true }
+  });
+  assert.equal(updOn.status, 200);
+  assert.equal(updOn.data.commitSheetWriteback.ok, true);
+  assert.equal(updOn.data.commitSheetWriteback.rowNumber, 6);
+  assert.equal(updOn.data.commitSheetWriteback.wValue, true);
+  assert.equal(updOn.data.commitSheetWriteback.xValue, 'COMMIT + VOUCHER');
+  assert.equal(sheetsUpdates[0].data[0].range, "'COMMIT - VOUCHER - TOP ACCOUNT'!W6:X6");
+
+  const updOff = await callSuppliersApi(opsSuppliers, env, platform, founderJwt, {
+    action: 'update',
+    supplierCode: 'NCC-000087',
+    patch: { hasCommit: false, hasVoucher: false, hasTopAccount: false, fundGroupsExplicit: true }
+  });
+  assert.equal(updOff.status, 200);
+  assert.equal(updOff.data.commitSheetWriteback.ok, true);
+  assert.equal(updOff.data.commitSheetWriteback.rowNumber, 7);
+  assert.equal(updOff.data.commitSheetWriteback.wValue, false);
+  assert.equal(updOff.data.commitSheetWriteback.xValue, '');
+  assert.equal(sheetsUpdates[1].data[0].range, "'COMMIT - VOUCHER - TOP ACCOUNT'!W7:X7");
+});

@@ -3821,6 +3821,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           if (state.commitTopAccFilter === 'commit' && !sup.hasCommit) return false;
           if (state.commitTopAccFilter === 'top_account' && !sup.hasTopAccount) return false;
           if (state.commitTopAccFilter === 'voucher' && !sup.hasVoucher) return false;
+          if (state.commitTopAccFilter === 'pending_group' && !sup.legacyCommitVoucherPending) return false;
         }
       }
       if (state.serviceType !== 'all' && sup.serviceType !== state.serviceType) return false;
@@ -4585,13 +4586,18 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       const cntCommit = liveGroupSups.filter((s) => s.hasCommit).length;
       const cntTopAcc = liveGroupSups.filter((s) => s.hasTopAccount).length;
       const cntVoucher = liveGroupSups.filter((s) => s.hasVoucher).length;
+      const cntPendingGroup = liveGroupSups.filter((s) => s.legacyCommitVoucherPending).length;
       const cntAllCommitTopAcc = liveGroupSups.filter((s) => s.hasCommit || s.hasTopAccount || s.hasVoucher || s.legacyCommitVoucherPending).length;
-      for (const [val, lbl, cnt] of [
+      const commitPillsList = [
         ['all', 'Tất cả Commit / Top ACC', cntAllCommitTopAcc],
         ['commit', 'Commit', cntCommit],
         ['top_account', 'Top Account', cntTopAcc],
         ['voucher', 'Voucher', cntVoucher]
-      ]) {
+      ];
+      if (cntPendingGroup > 0 || state.commitTopAccFilter === 'pending_group') {
+        commitPillsList.push(['pending_group', 'Chờ xác nhận nhóm', cntPendingGroup]);
+      }
+      for (const [val, lbl, cnt] of commitPillsList) {
         const b = el(
           doc,
           'button',
@@ -4608,6 +4614,33 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         });
         pills.appendChild(b);
       }
+      const rightActs = el(doc, 'div', 'tt-ol-head-actions');
+      if (canEdit && typeof client?.syncCommitVoucherTopAccSheet === 'function') {
+        const syncVwxBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Đồng bộ từ Sheet (Cột V/W/X)');
+        syncVwxBtn.type = 'button';
+        syncVwxBtn.setAttribute('data-sup-action', 'sync-commit-vwx-sheet');
+        syncVwxBtn.addEventListener('click', async () => {
+          syncVwxBtn.disabled = true;
+          syncVwxBtn.textContent = 'Đang đồng bộ 49 NCC...';
+          try {
+            const res = await client.syncCommitVoucherTopAccSheet({ dryRun: false });
+            if (!res || res.ok === false) {
+              throw new Error(res?.message || res?.error || 'Đồng bộ tab Commit - Voucher - Top Account thất bại.');
+            }
+            toast(
+              `Đã đồng bộ ${Number(res.updatedCount || 0)} cơ sở từ tab Commit - Voucher - Top Account (Cột V/W/X), giữ nguyên tab giá đang ẩn & hợp đồng cũ.`,
+              'success'
+            );
+            await loadSuppliers();
+          } catch (err) {
+            toast(err?.message || 'Không thể đồng bộ từ Sheet Commit - Voucher - Top Account.', 'error');
+          } finally {
+            syncVwxBtn.disabled = false;
+            syncVwxBtn.textContent = 'Đồng bộ từ Sheet (Cột V/W/X)';
+          }
+        });
+        rightActs.appendChild(syncVwxBtn);
+      }
       const goNightsBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Mở bảng Theo dõi số đêm 2027 >');
       goNightsBtn.type = 'button';
       goNightsBtn.addEventListener('click', () => {
@@ -4615,7 +4648,8 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         renderAll();
         if (!commit2027LoadedOnce && !commit2027Loading) loadCommit2027Board({ year: Number(state.commitYear) || 2027 });
       });
-      cBar.append(pills, goNightsBtn);
+      rightActs.appendChild(goNightsBtn);
+      cBar.append(pills, rightActs);
       filterSlot.appendChild(cBar);
     }
 

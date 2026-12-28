@@ -1555,6 +1555,13 @@ export class OpsClient {
       body: { action: 'build_unpriced_sheet_payload', writeToSheet: true, ...p }
     });
   }
+  syncCommitVoucherTopAccSheet(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'sync_commit_voucher_top_acc_sheet', ...p }
+    });
+  }
   previewCommit2027OpeningSnapshot(payload = {}) {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-suppliers', {
