@@ -1488,67 +1488,7 @@ export async function onRequestPost(context) {
 
   const action = String(body?.action || '').trim().toLowerCase();
   if (action !== 'send' && action !== 'verify') {
-    if (action === 'zalo_probe') {
-    const authHdr = String(request.headers.get('Authorization') || '').trim();
-    if (!authHdr.startsWith('Bearer ')) {
-      return jsonResponse({ ok: false, error: 'TECHNICAL_ADMIN_FORBIDDEN' }, 403, { 'Cache-Control': 'no-store' });
-    }
-    const auth = await resolveOpsActor(request, env, fetcher).catch(() => ({ ok: false, status: 403, error: 'TECHNICAL_ADMIN_FORBIDDEN' }));
-    if (!auth?.ok || auth.actor?.canViewTechnicalAdmin !== true) {
-      return jsonResponse({ ok: false, error: 'TECHNICAL_ADMIN_FORBIDDEN' }, 403, { 'Cache-Control': 'no-store' });
-    }
-    const templateId = String(env?.ZALO_OTP_TEMPLATE_ID || '').trim();
-    const nowMs = Date.now();
-    let accessToken = await resolveZaloZnsAccessToken(env, env?.TT_SEC_KV, fetcher, { forceRefresh: false, nowMs });
-    let info = await fetchZaloTemplateInfo({ templateId, accessToken, env, kv: env?.TT_SEC_KV, fetcher, nowMs, bypassCache: true });
-    let refreshedOnProbe = false;
-    if (info && (info.zaloError === -216 || info.zaloError === -124)) {
-      const refreshed = await resolveZaloZnsAccessToken(env, env?.TT_SEC_KV, fetcher, { forceRefresh: true, nowMs });
-      if (refreshed && refreshed !== accessToken) {
-        accessToken = refreshed;
-        refreshedOnProbe = true;
-        info = await fetchZaloTemplateInfo({ templateId, accessToken, env, kv: env?.TT_SEC_KV, fetcher, nowMs, bypassCache: true });
-      }
-    }
-    let allTemplates = [];
-    if (accessToken) {
-      try {
-        const listRes = await fetcher('https://business.openapi.zalo.me/template/all?offset=0&limit=50', {
-          method: 'GET',
-          headers: { access_token: accessToken },
-          signal: AbortSignal.timeout(6000)
-        });
-        const listJson = await listRes.json().catch(() => null);
-        if (listRes.ok && listJson?.error === 0 && Array.isArray(listJson.data)) {
-          allTemplates = listJson.data.map((t) => ({
-            templateId: String(t?.templateId || ''),
-            templateName: String(t?.templateName || ''),
-            status: String(t?.status || ''),
-            createdTime: t?.createdTime ?? null
-          }));
-        }
-      } catch {}
-    }
-    return jsonResponse(
-      {
-        ok: Boolean(info?.ok),
-        hasTemplateId: Boolean(templateId),
-        hasAccessToken: Boolean(accessToken),
-        refreshedOnProbe,
-        templateStatus: info?.templateStatus || null,
-        templateName: info?.templateName || null,
-        templateQuality: info?.templateQuality || null,
-        price: info?.price ?? null,
-        paramNames: Array.isArray(info?.paramNames) ? info.paramNames : [],
-        zaloError: info?.zaloError ?? null,
-        zaloMessage: info?.zaloMessage || null,
-        allTemplates
-      },
-      200,
-      { 'Cache-Control': 'no-store' }
-    );
-  }
-  return jsonResponse({ ok: false, error: 'INVALID_ACTION' }, 400);
+    return jsonResponse({ ok: false, error: 'INVALID_ACTION' }, 400);
   }
 
   const email = String(body?.email || '').trim().toLowerCase();
@@ -1799,6 +1739,7 @@ export async function onRequestPost(context) {
         phoneVerificationStatus: 'PENDING_PHONE_VERIFY',
         phoneVerificationLabel: 'Chờ xác thực số điện thoại',
         fallbackToken,
+        zaloReason: String(delivery.reason || 'ZALO_DELIVERY_FAILED'),
         channel: effectiveChannel,
         staffCode: inv.code,
         staffCodeKind: inv.kind,

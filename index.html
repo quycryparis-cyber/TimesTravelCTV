@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
 <link rel="preconnect" href="https://lh3.googleusercontent.com" crossorigin>
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
-<title>times travel. · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v6.11.15"><link rel="stylesheet" href="./assets/prompt4.css?v=v6.11.15"><link rel="stylesheet" href="./assets/t27-compact.css?v=v6.11.15"><link rel="stylesheet" href="./assets/pwa.css?v=v6.11.15">
+<title>times travel. · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v6.11.16"><link rel="stylesheet" href="./assets/prompt4.css?v=v6.11.16"><link rel="stylesheet" href="./assets/t27-compact.css?v=v6.11.16"><link rel="stylesheet" href="./assets/pwa.css?v=v6.11.16">
 </head><body class="prompt4 auth-locked tt-quiet-luxury" data-entry="hub">
 <div id="tt-loading" class="tt-loading" role="status" aria-live="polite" hidden>
  <div class="tt-loading-box">
@@ -79,6 +79,16 @@
    </label>
    <label>Khu vực / văn phòng<input name="area" maxlength="80" placeholder="Ví dụ: Hà Nội, Đà Nẵng"></label>
    <input name="websiteHp" id="gate-signup-hp" type="text" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none">
+   <div id="gate-zalo-otp-bar" class="tt-admin-card" style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid rgba(19,60,49,.18);background:rgba(19,60,49,.04);border-radius:10px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+     <div style="font-size:13px;line-height:1.4">
+      <strong>Xác thực Zalo OTP (6 chữ số)</strong>
+      <div class="p4note" style="margin:2px 0 0">Mã xác minh 6 số sẽ gửi trực tiếp qua Zalo OA Times Travel tới SĐT bạn nhập ở trên.</div>
+     </div>
+     <button type="button" class="action soft" id="gate-send-otp-btn">Gửi mã OTP Zalo</button>
+    </div>
+    <p id="gate-signup-inline-status" class="p4note" role="status" style="margin:0;font-weight:500" hidden></p>
+   </div>
    <div id="gate-signup-otp-box" class="tt-admin-card" hidden>
     <p id="gate-otp-status" class="p4note" role="status"></p>
     <div id="gate-otp-verify-row" class="p4controls">
@@ -614,5 +624,5 @@
 <button type="button" id="tt-ve-fab" class="tt-ve-fab" data-tt-ve-chrome="1" hidden aria-label="Chỉnh sửa giao diện trực quan" title="Bật / Tạm tắt chỉnh sửa trực quan"><svg width="18" height="18" aria-hidden="true"><use href="./assets/icons/sprite.svg#icon-edit"></use></svg><span class="tt-ve-fab-label">Sửa web</span></button>
 <template id="tt-design-open" hidden></template>
 <noscript>Cần bật JavaScript để tra cứu bảng giá.</noscript>
-<script type="module" src="./assets/prompt4.js?v=v6.11.15"></script><script type="module" src="./assets/pwa.js?v=v6.11.15"></script>
+<script type="module" src="./assets/prompt4.js?v=v6.11.16"></script><script type="module" src="./assets/pwa.js?v=v6.11.16"></script>
 </body></html>

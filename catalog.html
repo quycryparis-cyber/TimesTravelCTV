@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
 <link rel="preconnect" href="https://lh3.googleusercontent.com" crossorigin>
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/icon-192.png"><link rel="icon" href="./icons/icon-192.png" type="image/png">
-<title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v6.11.15"><link rel="stylesheet" href="./assets/prompt4.css?v=v6.11.15"><link rel="stylesheet" href="./assets/t27-compact.css?v=v6.11.15"><link rel="stylesheet" href="./assets/pwa.css?v=v6.11.15">
+<title>Times Travel · Cổng CTV</title><link rel="stylesheet" href="./assets/portal.css?v=v6.11.16"><link rel="stylesheet" href="./assets/prompt4.css?v=v6.11.16"><link rel="stylesheet" href="./assets/t27-compact.css?v=v6.11.16"><link rel="stylesheet" href="./assets/pwa.css?v=v6.11.16">
 </head><body class="prompt4 auth-locked" data-entry="catalog">
 <div id="tt-loading" class="tt-loading" role="status" aria-live="polite" hidden>
  <div class="tt-loading-box">
@@ -72,6 +72,16 @@
     <span class="pw-wrap"><input name="password" id="gate-signup-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required><button type="button" class="pw-toggle" id="gate-signup-toggle-pw" aria-label="Hiện mật khẩu" aria-pressed="false" title="Hiện mật khẩu" style="display:inline-flex;align-items:center;justify-content:center"><svg class="pw-eye-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/></svg></button></span>
    </label>
    <label>Khu vực / văn phòng<input name="area" maxlength="80" placeholder="Ví dụ: Hà Nội, Đà Nẵng"></label>
+   <div id="gate-zalo-otp-bar" class="tt-admin-card" style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid rgba(19,60,49,.18);background:rgba(19,60,49,.04);border-radius:10px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+     <div style="font-size:13px;line-height:1.4">
+      <strong>Xác thực Zalo OTP (6 chữ số)</strong>
+      <div class="p4note" style="margin:2px 0 0">Mã xác minh 6 số sẽ gửi trực tiếp qua Zalo OA Times Travel tới SĐT bạn nhập ở trên.</div>
+     </div>
+     <button type="button" class="action soft" id="gate-send-otp-btn">Gửi mã OTP Zalo</button>
+    </div>
+    <p id="gate-signup-inline-status" class="p4note" role="status" style="margin:0;font-weight:500" hidden></p>
+   </div>
    <div id="gate-signup-otp-box" class="tt-admin-card" hidden>
     <p id="gate-otp-status" class="p4note" role="status"></p>
     <div id="gate-otp-verify-row" class="p4controls">
@@ -441,5 +451,5 @@
  </footer>
 </main>
 <noscript>Cần bật JavaScript để tra cứu bảng giá.</noscript>
-<script type="module" src="./assets/prompt4.js?v=v6.11.15"></script><script type="module" src="./assets/pwa.js?v=v6.11.15"></script>
+<script type="module" src="./assets/prompt4.js?v=v6.11.16"></script><script type="module" src="./assets/pwa.js?v=v6.11.16"></script>
 </body></html>
