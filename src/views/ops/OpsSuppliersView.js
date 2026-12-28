@@ -1461,6 +1461,49 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
   border-color: #FBCFE8;
   color: #A3164B;
 }
+.tt-sup-unpriced-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: #F8FAFC;
+  border: 1px solid #E5E7EB;
+}
+.tt-sup-unpriced-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.tt-sup-email-subhead {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #111827;
+  margin: 12px 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tt-sup-tech-queue-box {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid #FDE68A;
+  background: #FFFBEB;
+}
+.tt-sup-unpriced-slot .tt-price-badge {
+  white-space: normal;
+  word-break: break-word;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.3;
+  max-width: 100%;
+}
 @media (max-width: 640px) {
   .tt-ops-ls-wrap.tt-sup-root .tt-sup-title-single {
     font-size: 20px;
@@ -1496,6 +1539,65 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
     font-size: 11.5px;
     padding: 7px 5px;
   }
+  .tt-sup-unpriced-slot .tt-sup-table-wrap {
+    overflow-x: hidden !important;
+    border: 0;
+    background: transparent;
+  }
+  .tt-sup-unpriced-slot .tt-sup-unpriced-table,
+  .tt-sup-unpriced-slot .tt-sup-unpriced-table tbody {
+    display: block;
+    width: 100%;
+    min-width: 0 !important;
+  }
+  .tt-sup-unpriced-slot .tt-sup-unpriced-table thead {
+    display: none;
+  }
+  .tt-sup-unpriced-slot .tt-sup-unpriced-table tbody tr {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: #FFFFFF;
+    border: 1px solid #E5E7EB;
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin-bottom: 8px;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .tt-sup-unpriced-slot .tt-sup-unpriced-table tbody td {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 0;
+    border: 0;
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    text-align: right;
+    white-space: normal;
+    word-break: break-word;
+    overflow: visible;
+  }
+  .tt-sup-unpriced-slot .tt-sup-unpriced-table tbody td::before {
+    content: attr(data-label);
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #6B7280;
+    text-align: left;
+    flex: 0 0 auto;
+    max-width: 42%;
+  }
+  .tt-sup-unpriced-slot .tt-sup-unpriced-table .tt-price-badge {
+    display: inline-flex;
+    flex-wrap: wrap;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    max-width: 100%;
+    text-align: left;
+  }
 }
 @media (max-width: 360px) {
   .tt-ops-ls-wrap.tt-sup-root .tt-sup-dir-head-bar .ops-page-size-title {
@@ -1523,19 +1625,83 @@ export function getSupplierEmailFieldLabels(serviceType = '') {
   };
 }
 
+const CLIENT_PILOT_CODE_RE = /^KS9\d{3}$/i;
+
+export function isPilotSupplierClient(sup = {}) {
+  if (!sup || typeof sup !== 'object') return false;
+  if (sup.isPilot === true || sup.pilotOnly === true) return true;
+  const envStr = String(sup.dataEnv || '').trim().toLowerCase();
+  if (envStr === 'pilot' && sup.allowInLiveDirectory !== true) return true;
+  const codes = [sup.supplierCode, sup.shortSupplierCode, sup.id]
+    .map((c) => String(c || '').trim().toUpperCase())
+    .filter(Boolean);
+  return codes.some((c) => CLIENT_PILOT_CODE_RE.test(c));
+}
+
+export function classifyClientSupplierEmailGroup(sup = {}) {
+  if (!sup || typeof sup !== 'object') return 'missing_to';
+  const toEmail = String(sup.bookingEmail || '').trim().toLowerCase();
+  if (!toEmail || !STRICT_CLIENT_EMAIL_RE.test(toEmail)) return 'missing_to';
+  const statusFold = normalizeFold(sup.emailVerifiedStatus || sup.emailStatus || '');
+  const isVerified = statusFold === 'da xac minh'
+    || statusFold === 'verified'
+    || (sup.emailVerified === true && !statusFold.includes('can ra') && !statusFold.includes('cho xac minh'));
+  return isVerified ? 'verified' : 'needs_review';
+}
+
+export function buildSupplierFullDirectoryCsv(list = [], { includePilot = false } = {}) {
+  const items = (Array.isArray(list) ? list : [])
+    .filter((s) => s && typeof s === 'object' && s.isAliasRedirect !== true && s.active !== false)
+    .filter((s) => includePilot || !isPilotSupplierClient(s));
+  const header = ['facilityId', 'supplierCode', 'shortSupplierCode', 'serviceType', 'name', 'region', 'productLink', 'priceSheetStatus', 'emailGroup', 'isPilot'];
+  const lines = [header.join(',')];
+  for (const s of items) {
+    const ps = s.priceSheetInfo?.status || resolveClientPriceSheetStatus(s).status;
+    lines.push([
+      String(s.facilityId || s.catalogHotelId || '').trim(),
+      String(s.supplierCode || '').trim().toUpperCase(),
+      getDisplaySupplierCode(s),
+      String(s.serviceType || 'hotel'),
+      String(s.name || s.supplierName || '').trim(),
+      String(s.location || s.region || '').trim(),
+      String(s.priceSheetUrl || s.productLink || s.productSheetUrl || '').trim(),
+      ps,
+      classifyClientSupplierEmailGroup(s),
+      isPilotSupplierClient(s) ? 'PILOT' : 'LIVE'
+    ].map(escapeCsvCell).join(','));
+  }
+  return {
+    rowCount: items.length,
+    csv: lines.join('\n')
+  };
+}
+
 /**
- * v6.9.5 (T23-M10): Mutually exclusive 3-group classification for Tab "Chưa làm giá".
- * Guarantees 0% overlap between expiredPrice (PRICE_EXPIRED) and noWebPrice (not yet priced / unlinked / unknown).
+ * v6.9.5 (T23-M10) + v6.11.18 (T30-M06):
+ * Mutually exclusive classification for Tab "Chưa làm giá" (excluding Pilot KS9001..KS9005).
+ * - Guarantees 0% overlap between expiredPrice (PRICE_EXPIRED) and noWebPrice
+ * - Splits missing_email into 2 strict sub-buckets: missingEmailTo (missing_to) vs needsReviewEmail (needs_review), excluding verified
+ * - Exposes technicalReviewQueue (PRICE_SOURCE_UNKNOWN + PRICED_UNLINKED) separately
  */
 export function classifyUnpricedSupplierBuckets(list = []) {
   const items = Array.isArray(list) ? list : [];
   const expiredPrice = [];
   const noWebPrice = [];
+  const notPricedYet = [];
+  const technicalReviewQueue = [];
   const missingEmail = [];
+  const missingEmailTo = [];
+  const needsReviewEmail = [];
+  const verifiedEmail = [];
+  let pilotExcludedCount = 0;
   const seen = new Set();
 
   for (const sup of items) {
     if (!sup || typeof sup !== 'object') continue;
+    if (isPilotSupplierClient(sup)) {
+      pilotExcludedCount += 1;
+      continue;
+    }
     const code = String(sup.supplierCode || sup.shortSupplierCode || '').trim().toUpperCase();
     if (code && seen.has(code)) continue;
     if (code) seen.add(code);
@@ -1548,15 +1714,38 @@ export function classifyUnpricedSupplierBuckets(list = []) {
       && status !== SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED
     ) {
       noWebPrice.push(sup);
+      if (status === SUPPLIER_PRICE_SHEET_STATUSES.NOT_PRICED_YET) {
+        notPricedYet.push(sup);
+      } else if (
+        status === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_SOURCE_UNKNOWN
+        || status === SUPPLIER_PRICE_SHEET_STATUSES.PRICED_UNLINKED
+      ) {
+        technicalReviewQueue.push(sup);
+      }
     }
 
-    const email = String(sup.bookingEmail || sup.email || '').trim();
-    if (!email) {
+    const emailGroup = classifyClientSupplierEmailGroup(sup);
+    if (emailGroup === 'missing_to') {
       missingEmail.push(sup);
+      missingEmailTo.push(sup);
+    } else if (emailGroup === 'needs_review') {
+      needsReviewEmail.push(sup);
+    } else {
+      verifiedEmail.push(sup);
     }
   }
 
-  return { expiredPrice, noWebPrice, missingEmail };
+  return {
+    expiredPrice,
+    noWebPrice,
+    notPricedYet,
+    technicalReviewQueue,
+    missingEmail,
+    missingEmailTo,
+    needsReviewEmail,
+    verifiedEmail,
+    pilotExcludedCount
+  };
 }
 
 function ensureCommitStylesheet(doc) {
@@ -2341,6 +2530,8 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
   let prefixAuditState = { open: false, loading: false, error: '', data: null };
   let sync4TabState = { loading: false, mode: '', error: '', result: null };
+  let sync11BlocksState = { loading: false, error: '', result: null };
+  let priceAuditState = { running: false, progressText: '', error: '', lastResult: null };
   let syncEmailSheetState = { loading: false, error: '', bannerText: '', result: null };
 
   async function copyPlainText(text, successMsg) {
@@ -2658,6 +2849,80 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
   }
 
+  async function run11BlocksPreviewAction() {
+    if (sync11BlocksState.loading) return;
+    if (!client || typeof client.previewSupplier11BlocksSync !== 'function') {
+      sync11BlocksState = { loading: false, error: 'Chưa kết nối API xem trước 11 khối IMG_16.', result: null };
+      render4TabSyncPanel();
+      return;
+    }
+    sync11BlocksState = { loading: true, error: '', result: sync11BlocksState.result };
+    render4TabSyncPanel();
+    try {
+      const res = await client.previewSupplier11BlocksSync({ dryRun: true });
+      if (destroyed) return;
+      sync11BlocksState = { loading: false, error: '', result: res || { ok: true, blocks: [] } };
+      render4TabSyncPanel();
+      toast(`Đã xem trước ${Number(res?.totalBlocks || 11)} khối Nguồn hàng (Dry-run, chưa ghi Sheet).`, 'success');
+    } catch (err) {
+      if (destroyed) return;
+      sync11BlocksState = { loading: false, error: err?.message || 'Không thể xem trước 11 khối.', result: null };
+      render4TabSyncPanel();
+    }
+  }
+
+  async function runChunkedPriceAuditAction() {
+    if (priceAuditState.running) return;
+    if (!canSync4TabSheet) {
+      toast('Chỉ Founder / Quản lý / Phòng Sản phẩm mới được quét đối chiếu giá Catalog.', 'warning');
+      return;
+    }
+    if (!client || typeof client.refreshSupplierPriceAudit !== 'function') {
+      toast('Chưa kết nối API quét đối chiếu giá Catalog.', 'warning');
+      return;
+    }
+    priceAuditState = { running: true, progressText: 'Đang khởi chạy quét đối chiếu giá Catalog...', error: '', lastResult: null };
+    renderUnpricedPanel();
+    let offset = 0;
+    let totalProcessed = 0;
+    let totalHotels = 0;
+    try {
+      for (let guard = 0; guard < 50; guard += 1) {
+        const res = await client.refreshSupplierPriceAudit({ offset, chunkSize: 20 });
+        if (destroyed) return;
+        totalProcessed += Number(res?.processedCount || 0);
+        totalHotels = Number(res?.totalHotels || totalProcessed);
+        priceAuditState = {
+          running: Boolean(res?.hasMore),
+          progressText: `Đã quét ${Math.min(offset + Number(res?.chunkSize || 20), totalHotels)} / ${totalHotels} cơ sở...`,
+          error: '',
+          lastResult: res
+        };
+        renderUnpricedPanel();
+        if (!res?.hasMore) break;
+        offset = Number(res?.nextOffset ?? (offset + 20));
+      }
+      priceAuditState = {
+        running: false,
+        progressText: `Đã quét xong ${totalProcessed} cơ sở từ Catalog.`,
+        error: '',
+        lastResult: priceAuditState.lastResult
+      };
+      toast(`Đã cập nhật đối chiếu giá Catalog cho ${totalProcessed} cơ sở.`, 'success');
+      await loadSuppliers();
+    } catch (err) {
+      if (destroyed) return;
+      priceAuditState = {
+        running: false,
+        progressText: '',
+        error: err?.message || 'Lỗi quét đối chiếu giá Catalog (đã giữ nguyên snapshot cũ).',
+        lastResult: null
+      };
+      renderUnpricedPanel();
+      toast(priceAuditState.error, 'error');
+    }
+  }
+
   function render4TabSyncPanel() {
     if (!canSeeSyncTools || !sync4TabSlot) return;
     sync4TabSlot.innerHTML = '';
@@ -2669,7 +2934,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     topRow.style.gap = '8px';
 
     const titleBlock = el(doc, 'div');
-    const titleEl = el(doc, 'strong', '', 'Đồng bộ 2 chiều File Nguồn Hàng (4 tab)');
+    const titleEl = el(doc, 'strong', '', 'Đồng bộ 2 chiều File Nguồn Hàng (4 tab · Bản đồ 11 khối)');
     titleBlock.appendChild(titleEl);
     topRow.appendChild(titleBlock);
 
@@ -2685,6 +2950,17 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     preview4Btn.setAttribute('data-sup-action', 'preview-4tab-sync');
     preview4Btn.addEventListener('click', () => run4TabSyncAction(true));
 
+    const preview11Btn = el(
+      doc,
+      'button',
+      'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm',
+      sync11BlocksState.loading ? 'Đang quét 11 khối...' : 'Xem trước 11 khối (IMG_16)'
+    );
+    preview11Btn.type = 'button';
+    preview11Btn.disabled = sync11BlocksState.loading;
+    preview11Btn.setAttribute('data-sup-action', 'preview-11blocks-sync');
+    preview11Btn.addEventListener('click', () => run11BlocksPreviewAction());
+
     const sync4Btn = el(
       doc,
       'button',
@@ -2699,7 +2975,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
     sync4Btn.addEventListener('click', () => run4TabSyncAction(false));
 
-    btnRow.append(preview4Btn, sync4Btn);
+    btnRow.append(preview4Btn, preview11Btn, sync4Btn);
     if (canSyncSupplierEmailsFromSheet) {
       const syncEmailBtn = el(
         doc,
@@ -2776,6 +3052,41 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       emailOkEl.style.marginTop = '8px';
       emailOkEl.style.color = '#065F46';
       sync4TabSlot.appendChild(emailOkEl);
+    }
+
+    if (sync11BlocksState.error) {
+      const b11Err = el(doc, 'div', 'tt-ol-note-box', sync11BlocksState.error);
+      b11Err.style.marginTop = '8px';
+      b11Err.style.color = '#B91C1C';
+      sync4TabSlot.appendChild(b11Err);
+    } else if (Array.isArray(sync11BlocksState.result?.blocks)) {
+      const b11Box = el(doc, 'div', 'tt-ol-note-box');
+      b11Box.setAttribute('data-11blocks-preview-panel', '1');
+      b11Box.style.marginTop = '8px';
+      b11Box.appendChild(
+        el(
+          doc,
+          'div',
+          '',
+          `Bản đồ 11 khối (Dry-run, chưa ghi Sheet): Tổng khớp ${Number(sync11BlocksState.result.totalMatched || 0)} dòng · Dự kiến cập nhật ${Number(sync11BlocksState.result.totalPlannedUpdates || 0)} ô.`
+        )
+      );
+      const chipWrap = el(doc, 'div', 'tt-ol-head-actions');
+      chipWrap.style.flexWrap = 'wrap';
+      chipWrap.style.gap = '6px';
+      chipWrap.style.marginTop = '6px';
+      for (const blk of sync11BlocksState.result.blocks) {
+        const chip = el(
+          doc,
+          'span',
+          'tt-sup-svc-pill',
+          `${blk.tabName} (row ${blk.headerRow}, cột ${blk.codeCol || '—'}): khớp ${blk.matchedCount} · cập nhật ${blk.updateCount}`
+        );
+        chip.setAttribute('data-11block-key', String(blk.key || ''));
+        chipWrap.appendChild(chip);
+      }
+      b11Box.appendChild(chipWrap);
+      sync4TabSlot.appendChild(b11Box);
     }
 
     if (sync4TabState.error) {
@@ -2985,6 +3296,58 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       state.unpricedSubTab = 'expired_price';
     }
 
+    // Compact T30 summary + chunked Catalog price audit trigger
+    const toolbar = el(doc, 'div', 'tt-sup-unpriced-toolbar');
+    toolbar.setAttribute('data-unpriced-t30-toolbar', 'true');
+    const pillsWrap = el(doc, 'div', 'tt-sup-unpriced-summary-pills');
+    const verifiedCnt = Number.isFinite(Number(serverStats.verifiedEmailCount))
+      ? Number(serverStats.verifiedEmailCount)
+      : buckets.verifiedEmail.length;
+    const needsRevCnt = Number.isFinite(Number(serverStats.needsReviewEmailCount))
+      ? Number(serverStats.needsReviewEmailCount)
+      : buckets.needsReviewEmail.length;
+    const missingToCnt = buckets.missingEmailTo.length;
+    pillsWrap.appendChild(el(doc, 'span', 'tt-sup-svc-pill', `Email đã xác minh: ${verifiedCnt}`));
+    pillsWrap.appendChild(el(doc, 'span', 'tt-sup-svc-pill', `Có To cần rà: ${needsRevCnt}`));
+    pillsWrap.appendChild(el(doc, 'span', 'tt-sup-svc-pill', `Thiếu To: ${missingToCnt}`));
+    if (buckets.technicalReviewQueue.length > 0) {
+      const tqPill = el(doc, 'span', 'tt-sup-svc-pill', `Chờ đối chiếu kỹ thuật: ${buckets.technicalReviewQueue.length}`);
+      tqPill.setAttribute('data-tech-queue-count', String(buckets.technicalReviewQueue.length));
+      pillsWrap.appendChild(tqPill);
+    }
+    const pilotExcl = Number(serverStats.pilotExcludedCount || buckets.pilotExcludedCount || 0);
+    if (pilotExcl > 0) {
+      pillsWrap.appendChild(el(doc, 'span', 'tt-sup-svc-pill', `Đã loại ${pilotExcl} Pilot`));
+    }
+    toolbar.appendChild(pillsWrap);
+
+    if (canSync4TabSheet) {
+      const auditBtn = el(
+        doc,
+        'button',
+        'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm',
+        priceAuditState.running ? 'Đang quét giá Catalog...' : 'Quét đối chiếu giá Catalog'
+      );
+      auditBtn.type = 'button';
+      auditBtn.disabled = priceAuditState.running;
+      auditBtn.setAttribute('data-sup-action', 'refresh-price-audit');
+      auditBtn.addEventListener('click', () => runChunkedPriceAuditAction());
+      toolbar.appendChild(auditBtn);
+    }
+    unpricedSlot.appendChild(toolbar);
+
+    if (priceAuditState.progressText || priceAuditState.error) {
+      const pMsg = el(
+        doc,
+        'div',
+        'tt-ol-note-box',
+        priceAuditState.error || priceAuditState.progressText
+      );
+      pMsg.style.marginBottom = '10px';
+      if (priceAuditState.error) pMsg.style.color = '#B91C1C';
+      unpricedSlot.appendChild(pMsg);
+    }
+
     const tabBar = el(doc, 'div', 'tt-sup-unpriced-subtabs');
     tabBar.setAttribute('data-unpriced-subtabs', 'true');
     tabBar.setAttribute('role', 'tablist');
@@ -3010,89 +3373,153 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
     unpricedSlot.appendChild(tabBar);
 
+    const buildUnpricedResponsiveTable = (items, tableAttr, rowGroupAttr) => {
+      const tWrap = el(doc, 'div', 'tt-sup-table-wrap');
+      tWrap.style.display = 'block';
+      const tbl = el(doc, 'table', 'tt-ol-table tt-sup-unpriced-table');
+      tbl.setAttribute('data-unpriced-table', tableAttr);
+      const thead = doc.createElement('thead');
+      const hr = doc.createElement('tr');
+      const colHeaders = ['Mã NCC', 'Tên nhà cung cấp', 'Loại dịch vụ', 'Bảng giá', 'Email đặt phòng / dịch vụ', 'Thao tác'];
+      for (const h of colHeaders) {
+        hr.appendChild(el(doc, 'th', '', h));
+      }
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+
+      const tbody = doc.createElement('tbody');
+      for (const sup of items) {
+        const shortCode = getDisplaySupplierCode(sup);
+        const emailLbls = getSupplierEmailFieldLabels(sup.serviceType);
+        const tr = doc.createElement('tr');
+        tr.setAttribute('data-unpriced-row', sup.supplierCode);
+        tr.setAttribute('data-unpriced-row-group', rowGroupAttr);
+
+        const tdCode = el(doc, 'td', 'tt-sup-code', shortCode);
+        tdCode.setAttribute('data-label', 'Mã NCC');
+        tr.appendChild(tdCode);
+
+        const tdName = doc.createElement('td');
+        tdName.setAttribute('data-label', 'Tên NCC');
+        const nBtn = el(doc, 'button', 'tt-sup-name-btn', sup.name || 'Chưa có tên');
+        nBtn.type = 'button';
+        nBtn.addEventListener('click', () => openSupplierDetailModal(sup));
+        tdName.appendChild(nBtn);
+        if (sup.location) tdName.appendChild(el(doc, 'div', 'tt-ol-td-staff-branch', sup.location));
+        tr.appendChild(tdName);
+
+        const tdSvc = el(doc, 'td', '', SERVICE_TYPE_MAP[sup.serviceType] || 'Khác');
+        tdSvc.setAttribute('data-label', 'Loại dịch vụ');
+        tr.appendChild(tdSvc);
+
+        const tdPrice = doc.createElement('td');
+        tdPrice.setAttribute('data-label', 'Bảng giá');
+        tdPrice.appendChild(buildPriceSheetBadgeEl(sup));
+        tr.appendChild(tdPrice);
+
+        const tdEmail = doc.createElement('td');
+        tdEmail.setAttribute('data-label', emailLbls.shortLabel);
+        tdEmail.setAttribute('data-sup-email-label', emailLbls.shortLabel);
+        if (sup.bookingEmail) {
+          const emWrap = el(doc, 'div');
+          emWrap.appendChild(el(doc, 'div', 'tt-sup-email', sup.bookingEmail));
+          const grp = classifyClientSupplierEmailGroup(sup);
+          if (grp === 'needs_review') {
+            emWrap.appendChild(el(doc, 'div', 'tt-ol-td-staff-branch', sup.emailVerifiedStatus || 'Chờ xác minh / cần rà'));
+          }
+          tdEmail.appendChild(emWrap);
+        } else {
+          tdEmail.appendChild(el(doc, 'div', 'tt-sup-email-empty', emailLbls.emptyLabel));
+        }
+        tr.appendChild(tdEmail);
+
+        const tdAct = doc.createElement('td');
+        tdAct.setAttribute('data-label', 'Thao tác');
+        const actWrap = el(doc, 'div', 'tt-ol-head-actions');
+        const detBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Chi tiết');
+        detBtn.type = 'button';
+        detBtn.addEventListener('click', () => openSupplierDetailModal(sup));
+        actWrap.appendChild(detBtn);
+        if (canCreateSupplier) {
+          const editBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Sửa');
+          editBtn.type = 'button';
+          editBtn.setAttribute('data-sup-action', 'edit');
+          editBtn.addEventListener('click', () => openSupplierModal(sup));
+          actWrap.appendChild(editBtn);
+        }
+        tdAct.appendChild(actWrap);
+        tr.appendChild(tdAct);
+
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      tWrap.appendChild(tbl);
+      return tWrap;
+    };
+
     const activeBucket = subTabs.find((t) => t.key === state.unpricedSubTab) || subTabs[0];
     const hint = el(
       doc,
       'div',
       'tt-ol-meta-hint',
-      'Hai nhóm giá ("Giá hết hiệu lực" và "Chưa có giá trên web") tách sạch 0% trùng lặp; nhóm "Thiếu email booking" lọc riêng hồ sơ chưa có email đặt phòng / đặt dịch vụ.'
+      'Hai nhóm giá ("Giá hết hiệu lực" và "Chưa có giá trên web") tách sạch 0% trùng lặp; mục "Thiếu email booking" tách rõ 2 nhóm con: Chưa có To vs Có To cần rà (không gộp với Đã xác minh).'
     );
     hint.style.marginBottom = '10px';
     unpricedSlot.appendChild(hint);
 
-    if (activeBucket.items.length === 0) {
+    if (activeBucket.key === 'missing_email') {
+      const secMissing = el(doc, 'div');
+      secMissing.setAttribute('data-email-subgroup', 'missing_to');
+      const h1 = el(doc, 'div', 'tt-sup-email-subhead', `1. Chưa có email booking (To) (${buckets.missingEmailTo.length})`);
+      secMissing.appendChild(h1);
+      if (buckets.missingEmailTo.length === 0) {
+        secMissing.appendChild(el(doc, 'div', 'tt-ol-state-box', 'Tất cả NCC thật đều đã có email đặt phòng (To).'));
+      } else {
+        secMissing.appendChild(buildUnpricedResponsiveTable(buckets.missingEmailTo, 'missing_email', 'missing_email'));
+      }
+      unpricedSlot.appendChild(secMissing);
+
+      const secReview = el(doc, 'div');
+      secReview.setAttribute('data-email-subgroup', 'needs_review');
+      const h2 = el(doc, 'div', 'tt-sup-email-subhead', `2. Có email (To) cần rà / chưa xác minh (${buckets.needsReviewEmail.length})`);
+      secReview.appendChild(h2);
+      if (buckets.needsReviewEmail.length === 0) {
+        secReview.appendChild(el(doc, 'div', 'tt-ol-state-box', 'Không có hồ sơ nào có To đang chờ xác minh.'));
+      } else {
+        secReview.appendChild(buildUnpricedResponsiveTable(buckets.needsReviewEmail, 'needs_review_email', 'needs_review_email'));
+      }
+      unpricedSlot.appendChild(secReview);
+    } else if (activeBucket.items.length === 0) {
       const emptyBox = el(doc, 'div', 'tt-ol-state-box');
       emptyBox.appendChild(el(doc, 'p', 'tt-ol-state-title', `Không có NCC nào trong nhóm "${activeBucket.label}"`));
       unpricedSlot.appendChild(emptyBox);
-      return;
+    } else {
+      unpricedSlot.appendChild(buildUnpricedResponsiveTable(activeBucket.items, activeBucket.key, activeBucket.key));
     }
 
-    const tWrap = el(doc, 'div', 'tt-sup-table-wrap');
-    tWrap.style.display = 'block';
-    const tbl = el(doc, 'table', 'tt-ol-table');
-    tbl.setAttribute('data-unpriced-table', activeBucket.key);
-    const thead = doc.createElement('thead');
-    const hr = doc.createElement('tr');
-    for (const h of ['Mã NCC', 'Tên nhà cung cấp', 'Loại dịch vụ', 'Bảng giá', 'Email đặt phòng / dịch vụ', 'Thao tác']) {
-      hr.appendChild(el(doc, 'th', '', h));
+    // Dedicated Technical Price Reconciliation Queue (PRICE_SOURCE_UNKNOWN / PRICED_UNLINKED)
+    if (buckets.technicalReviewQueue.length > 0) {
+      const techBox = el(doc, 'section', 'tt-sup-tech-queue-box');
+      techBox.setAttribute('data-technical-price-queue', 'true');
+      const techTitle = el(
+        doc,
+        'div',
+        'tt-sup-email-subhead',
+        `Hàng chờ đối chiếu kỹ thuật (${buckets.technicalReviewQueue.length} NCC chưa xác định nguồn giá / chưa ghép mã)`
+      );
+      techTitle.style.marginTop = '0';
+      techBox.appendChild(techTitle);
+      techBox.appendChild(
+        el(
+          doc,
+          'div',
+          'tt-ol-meta-hint',
+          'Các hồ sơ này chưa khớp được nguồn bảng giá hoặc thiếu liên kết facilityId/gid — hệ thống tách riêng để không báo nhầm "Chưa làm giá".'
+        )
+      );
+      techBox.appendChild(buildUnpricedResponsiveTable(buckets.technicalReviewQueue, 'technical_review_queue', 'technical_review_queue'));
+      unpricedSlot.appendChild(techBox);
     }
-    thead.appendChild(hr);
-    tbl.appendChild(thead);
-
-    const tbody = doc.createElement('tbody');
-    for (const sup of activeBucket.items) {
-      const shortCode = getDisplaySupplierCode(sup);
-      const emailLbls = getSupplierEmailFieldLabels(sup.serviceType);
-      const tr = doc.createElement('tr');
-      tr.setAttribute('data-unpriced-row', sup.supplierCode);
-      tr.setAttribute('data-unpriced-row-group', activeBucket.key);
-
-      tr.appendChild(el(doc, 'td', 'tt-sup-code', shortCode));
-
-      const tdName = doc.createElement('td');
-      const nBtn = el(doc, 'button', 'tt-sup-name-btn', sup.name || 'Chưa có tên');
-      nBtn.type = 'button';
-      nBtn.addEventListener('click', () => openSupplierDetailModal(sup));
-      tdName.appendChild(nBtn);
-      if (sup.location) tdName.appendChild(el(doc, 'div', 'tt-ol-td-staff-branch', sup.location));
-      tr.appendChild(tdName);
-
-      tr.appendChild(el(doc, 'td', '', SERVICE_TYPE_MAP[sup.serviceType] || 'Khác'));
-
-      const tdPrice = doc.createElement('td');
-      tdPrice.appendChild(buildPriceSheetBadgeEl(sup));
-      tr.appendChild(tdPrice);
-
-      const tdEmail = doc.createElement('td');
-      tdEmail.setAttribute('data-sup-email-label', emailLbls.shortLabel);
-      if (sup.bookingEmail) {
-        tdEmail.appendChild(el(doc, 'div', 'tt-sup-email', sup.bookingEmail));
-      } else {
-        tdEmail.appendChild(el(doc, 'div', 'tt-sup-email-empty', emailLbls.emptyLabel));
-      }
-      tr.appendChild(tdEmail);
-
-      const tdAct = doc.createElement('td');
-      const actWrap = el(doc, 'div', 'tt-ol-head-actions');
-      const detBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Chi tiết');
-      detBtn.type = 'button';
-      detBtn.addEventListener('click', () => openSupplierDetailModal(sup));
-      actWrap.appendChild(detBtn);
-      if (canCreateSupplier) {
-        const editBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Sửa');
-        editBtn.type = 'button';
-        editBtn.setAttribute('data-sup-action', 'edit');
-        editBtn.addEventListener('click', () => openSupplierModal(sup));
-        actWrap.appendChild(editBtn);
-      }
-      tdAct.appendChild(actWrap);
-      tr.appendChild(tdAct);
-
-      tbody.appendChild(tr);
-    }
-    tbl.appendChild(tbody);
-    tWrap.appendChild(tbl);
-    unpricedSlot.appendChild(tWrap);
   }
 
   function renderModeBar() {
@@ -7664,7 +8091,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   /* ==================== #18: CODE MAPPING PREVIEW MODAL (READ-ONLY, NEVER TOUCHES COL A) ==================== */
 
   function openCodeMappingPreviewModal() {
-    const { modal, mBody, mFoot } = buildModalShell('Xem trước ánh xạ mã NCC', { wide: true });
+    const { modal, mBody, mFoot } = buildModalShell('Xem trước ánh xạ mã NCC (100% đầy đủ)', { wide: true });
     modal.setAttribute('data-code-mapping-preview-modal', 'true');
 
     mBody.appendChild(
@@ -7672,9 +8099,37 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         doc,
         'div',
         'tt-ol-note-box',
-        'Chế độ xem trước đối chiếu ID cơ sở <-> mã cũ <-> mã mới (KS001..KHAC001). CHƯA đụng cột A file Nguồn hàng (MÃ NỘI BỘ giữ nguyên 100%).'
+        'Chế độ xem trước đối chiếu 100% danh mục ID cơ sở <-> mã cũ <-> mã mới (không cắt 200 dòng). CHƯA đụng cột A file Nguồn hàng (MÃ NỘI BỘ giữ nguyên 100%).'
       )
     );
+
+    const ctrlRow = el(doc, 'div', 'tt-ol-head-actions');
+    ctrlRow.style.justifyContent = 'space-between';
+    ctrlRow.style.flexWrap = 'wrap';
+    ctrlRow.style.gap = '8px';
+    ctrlRow.style.marginBottom = '8px';
+
+    const searchInp = doc.createElement('input');
+    searchInp.type = 'search';
+    searchInp.className = 'tt-ol-input';
+    searchInp.style.flex = '1 1 220px';
+    searchInp.placeholder = 'Lọc nhanh theo tên cơ sở, ID cơ sở, mã cũ hoặc mã mới...';
+    searchInp.setAttribute('data-code-mapping-search', 'true');
+
+    const pilotLbl = el(doc, 'label', 'tt-ol-checkbox-row');
+    pilotLbl.style.margin = '0';
+    const pilotCb = doc.createElement('input');
+    pilotCb.type = 'checkbox';
+    pilotCb.checked = false;
+    pilotCb.setAttribute('data-code-mapping-show-pilot', 'true');
+    pilotLbl.append(pilotCb, el(doc, 'span', '', 'Hiện cả hồ sơ Pilot'));
+
+    const exportCsvBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Xuất CSV đầy đủ (0 NCC thật)');
+    exportCsvBtn.type = 'button';
+    exportCsvBtn.setAttribute('data-action', 'export-code-mapping-csv');
+
+    ctrlRow.append(searchInp, pilotLbl, exportCsvBtn);
+    mBody.appendChild(ctrlRow);
 
     const statusEl = el(doc, 'div', 'tt-ol-meta-count', 'Đang tạo bảng xem trước ánh xạ mã NCC...');
     const tableHost = el(doc, 'div');
@@ -7692,13 +8147,80 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       MISSING_FACILITY: 'Thiếu ID cơ sở'
     };
 
+    let latestPreview = null;
+
+    function triggerDownloadCsv(csvText, filename) {
+      try {
+        const win = doc.defaultView || globalThis.window;
+        if (win && typeof win.Blob === 'function' && win.URL && typeof win.URL.createObjectURL === 'function') {
+          const blob = new win.Blob(['\uFEFF' + csvText], { type: 'text/csv;charset=utf-8;' });
+          const url = win.URL.createObjectURL(blob);
+          const a = doc.createElement('a');
+          a.href = url;
+          a.download = filename;
+          doc.body.appendChild(a);
+          a.click();
+          if (a.parentNode) a.parentNode.removeChild(a);
+          setTimeout(() => win.URL.revokeObjectURL?.(url), 1000);
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    exportCsvBtn.addEventListener('click', async () => {
+      try {
+        let csvStr = '';
+        let count = 0;
+        if (client && typeof client.exportSupplierDirectoryFull === 'function') {
+          const res = await client.exportSupplierDirectoryFull({ includePilot: pilotCb.checked });
+          if (res?.csv) {
+            csvStr = String(res.csv);
+            count = Number(res.totalCount || 0);
+          }
+        }
+        if (!csvStr) {
+          const byCode = new Map(suppliers.map((s) => [s.supplierCode, s]));
+          const sourceForCsv = Array.isArray(latestPreview?.rows) && latestPreview.rows.length > 0
+            ? latestPreview.rows.map((r) => ({
+                ...(byCode.get(r.supplierCode) || {}),
+                supplierCode: r.supplierCode || r.legacyCode || '',
+                shortSupplierCode: r.proposedShortCode || '',
+                facilityId: r.facilityId || '',
+                name: r.supplierName || '',
+                serviceType: r.serviceType || byCode.get(r.supplierCode)?.serviceType || 'hotel',
+                region: r.region || byCode.get(r.supplierCode)?.location || '',
+                priceSheetUrl: r.productLink || byCode.get(r.supplierCode)?.priceSheetUrl || '',
+                isPilot: r.isPilot === true
+              }))
+            : suppliers;
+          const built = buildSupplierFullDirectoryCsv(sourceForCsv, { includePilot: pilotCb.checked });
+          csvStr = built.csv;
+          count = built.rowCount;
+        }
+        triggerDownloadCsv(csvStr, `danh-muc-ncc-day-du-${count}.csv`);
+        toast(`Đã xuất CSV đầy đủ ${count} nhà cung cấp.`, 'success');
+      } catch (err) {
+        toast(err?.message || 'Không thể xuất CSV danh mục NCC.', 'error');
+      }
+    });
+
     function renderPreviewTable(preview) {
-      const rows = Array.isArray(preview?.rows) ? preview.rows : [];
-      statusEl.textContent = `Tổng ${rows.length} NCC · Trùng ID cơ sở: ${preview?.duplicateCount || 0} · Thiếu ID cơ sở: ${preview?.missingFacilityCount || 0} · Cột A Nguồn hàng: Chưa đụng.`;
+      latestPreview = preview;
+      const allRows = Array.isArray(preview?.rows) ? preview.rows : [];
+      const realRows = allRows.filter((r) => r.isPilot !== true && !isPilotSupplierClient({ supplierCode: r.supplierCode, shortSupplierCode: r.proposedShortCode }));
+      const baseRows = pilotCb.checked ? allRows : realRows;
+      const q = normalizeFold(searchInp.value || '');
+      const visibleRows = q
+        ? baseRows.filter((r) => normalizeFold(`${r.supplierName || ''} ${r.facilityId || ''} ${r.legacyCode || ''} ${r.supplierCode || ''} ${r.proposedShortCode || ''}`).includes(q))
+        : baseRows;
+
+      exportCsvBtn.textContent = `Xuất CSV đầy đủ (${realRows.length} NCC thật)`;
+      statusEl.textContent = `Đang hiện ${visibleRows.length}/${baseRows.length} NCC (100%, không cắt 200 dòng) · Trùng ID cơ sở: ${preview?.duplicateCount || 0} · Thiếu ID cơ sở: ${preview?.missingFacilityCount || 0} · Cột A Nguồn hàng: Chưa đụng.`;
       tableHost.innerHTML = '';
 
-      if (rows.length === 0) {
-        tableHost.appendChild(el(doc, 'div', 'tt-ol-state-box', 'Chưa có nhà cung cấp nào để xem trước ánh xạ.'));
+      if (visibleRows.length === 0) {
+        tableHost.appendChild(el(doc, 'div', 'tt-ol-state-box', 'Không có nhà cung cấp nào khớp bộ lọc hiện tại.'));
         return;
       }
 
@@ -7714,7 +8236,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       tbl.appendChild(thead);
 
       const tb = doc.createElement('tbody');
-      for (const r of rows.slice(0, 200)) {
+      for (const r of visibleRows) {
         const tr = doc.createElement('tr');
         tr.appendChild(el(doc, 'td', '', r.supplierName || '—'));
         tr.appendChild(el(doc, 'td', '', r.facilityId || 'Chưa gắn'));
@@ -7728,11 +8250,18 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       tableHost.appendChild(wrap);
     }
 
+    searchInp.addEventListener('input', () => {
+      if (latestPreview) renderPreviewTable(latestPreview);
+    });
+    pilotCb.addEventListener('change', () => {
+      if (latestPreview) renderPreviewTable(latestPreview);
+    });
+
     (async () => {
       try {
         let preview = null;
         if (client && typeof client.previewSupplierCodeMapping === 'function') {
-          preview = await client.previewSupplierCodeMapping({});
+          preview = await client.previewSupplierCodeMapping({ includePilot: true });
         } else {
           preview = buildClientSupplierCodeMappingPreview(suppliers);
         }
@@ -10086,11 +10615,12 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           });
           toast(`Đã cập nhật NCC ${existing.supplierCode}.`, 'success');
         } else {
+          const manualCodeVal = customCodeInput ? customCodeInput.value.trim().toUpperCase() : '';
           const payload = {
             name: cleanName,
             serviceType: svcSel.value,
             region: locInput.value.trim(),
-            ...(customCodeInput && customCodeInput.value.trim() ? { supplierCode: customCodeInput.value.trim().toUpperCase() } : {}),
+            ...(manualCodeVal ? { supplierCode: manualCodeVal } : { codeFormat: 't30' }),
             facilityId: isHotel ? selectedFacilityId : '',
             catalogHotelId: isHotel ? selectedCatalogHotelId : '',
             catalogHotelName: isHotel ? selectedCatalogHotelName : '',
@@ -10143,7 +10673,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
       const rawSup = res?.suppliers || res?.items || [];
       const rawAmb = res?.ambiguousSyncQueue || res?.ambiguous || res?.queue || [];
-      suppliers = Array.isArray(rawSup) ? rawSup.map(normalizeSupplier) : [];
+      const allNorm = Array.isArray(rawSup) ? rawSup.map(normalizeSupplier) : [];
+      const clientPilotExcluded = allNorm.filter((s) => isPilotSupplierClient(s)).length;
+      suppliers = allNorm.filter((s) => !isPilotSupplierClient(s));
       suppliers.sort((a, b) => a.supplierCode.localeCompare(b.supplierCode));
       ambiguousQueue = Array.isArray(rawAmb) ? rawAmb.map(normalizeAmbiguousEntry) : [];
       serverStats = {
@@ -10151,7 +10683,16 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         codedCount: Number.isFinite(Number(res?.codedCount)) ? Number(res.codedCount) : suppliers.filter((s) => Boolean(s.supplierCode)).length,
         missingBookingEmailCount: Number.isFinite(Number(res?.missingBookingEmailCount))
           ? Number(res.missingBookingEmailCount)
-          : suppliers.filter((s) => !s.bookingEmail).length,
+          : suppliers.filter((s) => classifyClientSupplierEmailGroup(s) === 'missing_to').length,
+        verifiedEmailCount: Number.isFinite(Number(res?.verifiedEmailCount))
+          ? Number(res.verifiedEmailCount)
+          : suppliers.filter((s) => classifyClientSupplierEmailGroup(s) === 'verified').length,
+        needsReviewEmailCount: Number.isFinite(Number(res?.needsReviewEmailCount))
+          ? Number(res.needsReviewEmailCount)
+          : suppliers.filter((s) => classifyClientSupplierEmailGroup(s) === 'needs_review').length,
+        pilotExcludedCount: Number.isFinite(Number(res?.pilotExcludedCount))
+          ? Number(res.pilotExcludedCount)
+          : clientPilotExcluded,
         legacyCodeCount: Number.isFinite(Number(res?.legacyCodeCount))
           ? Number(res.legacyCodeCount)
           : suppliers.filter((s) => /^NCC-\d+/i.test(s.supplierCode)).length
