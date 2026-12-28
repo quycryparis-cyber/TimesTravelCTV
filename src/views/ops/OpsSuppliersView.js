@@ -2228,10 +2228,18 @@ function parseNetV4InlineInput(raw) {
 }
 
 /**
- * T30-M07 (M06): Local fallback pricing & booking-email audit matching backend computeSupplierPricingEmailAudit.
- * Never sums CTV catalog scope (333) + real Ops suppliers scope (335).
+ * T30-M07 (M06) + T30-2 (v6.11.41): Local fallback pricing & booking-email audit matching backend.
+ * Dynamically compares CTV catalog scope vs real KLV suppliers scope without stale hardcoded numbers.
  */
-export function buildLocalPricingEmailAuditFallback(list = [], { ctvCatalogCount = 333, pendingNewServiceSuppliersCount = 7 } = {}) {
+function isServiceSupplierUi(sup = {}) {
+  if (!sup || typeof sup !== 'object') return false;
+  const svc = String(sup.serviceType || 'hotel').trim().toLowerCase();
+  if (svc && svc !== 'hotel' && svc !== 'resort' && svc !== 'villa') return true;
+  const code = String(sup.supplierCode || sup.shortSupplierCode || '').trim().toUpperCase();
+  return /^(?:VMB|VE|XE|NH|TOUR|DT|TT)\d+$/i.test(code);
+}
+
+export function buildLocalPricingEmailAuditFallback(list = [], { ctvCatalogCount = 332 } = {}) {
   const raw = Array.isArray(list) ? list : [];
   const realList = raw.filter((s) => s && typeof s === 'object' && s.isPilot !== true && s.isPilotTest !== true && s.active !== false);
 
@@ -2243,8 +2251,10 @@ export function buildLocalPricingEmailAuditFallback(list = [], { ctvCatalogCount
   const missingTo = [];
   const unverifiedTo = [];
   const verifiedTo = [];
+  let serviceCount = 0;
 
   for (const s of realList) {
+    if (isServiceSupplierUi(s)) serviceCount += 1;
     const code = String(s.supplierCode || s.shortSupplierCode || '').trim().toUpperCase();
     const item = {
       supplierCode: code,
@@ -2277,8 +2287,8 @@ export function buildLocalPricingEmailAuditFallback(list = [], { ctvCatalogCount
     }
   }
 
-  const ctvScope = Number.isFinite(Number(ctvCatalogCount)) && Number(ctvCatalogCount) > 0 ? Math.floor(Number(ctvCatalogCount)) : 333;
-  const pendingTicket = Math.max(0, Math.floor(Number(pendingNewServiceSuppliersCount) || 0));
+  const ctvScope = Number.isFinite(Number(ctvCatalogCount)) && Number(ctvCatalogCount) > 0 ? Math.floor(Number(ctvCatalogCount)) : 332;
+  const realCount = realList.length;
 
   return {
     ok: true,
@@ -2296,7 +2306,7 @@ export function buildLocalPricingEmailAuditFallback(list = [], { ctvCatalogCount
       }
     },
     email: {
-      totalEvaluatedCount: realList.length,
+      totalEvaluatedCount: realCount,
       missingToCount: missingTo.length,
       unverifiedToCount: unverifiedTo.length,
       verifiedToCount: verifiedTo.length,
@@ -2306,10 +2316,11 @@ export function buildLocalPricingEmailAuditFallback(list = [], { ctvCatalogCount
     },
     scopeExplanation: {
       ctvCatalogScope: ctvScope,
-      realSupplierScope: realList.length,
-      pendingNewServiceSuppliersCount: pendingTicket,
+      realSupplierScope: realCount,
+      serviceSupplierCount: serviceCount,
       doNotSumScopes: true,
-      explanationVi: `Danh mục Cổng CTV (${ctvScope} thẻ KS hiển thị, chuẩn tham chiếu 333) và Danh mục NCC thật trên Ops (${realList.length} hồ sơ NCC thật, chuẩn tham chiếu 335; chưa tính ${pendingTicket} NCC vé mới nếu chưa cấp ID Live) là 2 nguồn độc lập — tuyệt đối không cộng dồn 333 + 335.`
+      combinedSumForbidden: true,
+      explanationVi: `Danh mục Cổng CTV (${ctvScope} thẻ KS hiển thị) và Danh mục NCC trong KLV (${realCount} NCC, đã gồm ${serviceCount} NCC dịch vụ) là 2 nguồn độc lập — không cộng dồn và không coi các KS chưa ghép mã là lỗi giá.`
     }
   };
 }
@@ -4117,7 +4128,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         loading: false,
         loaded: true,
         error: '',
-        data: buildLocalPricingEmailAuditFallback(suppliers)
+        data: buildLocalPricingEmailAuditFallback(suppliers, { ctvCatalogCount: serverStats.ctvCatalogCount || 332 })
       };
       if (state.mode === 'unpriced') renderUnpricedPanel();
       return;
@@ -4132,7 +4143,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         loading: false,
         loaded: true,
         error: '',
-        data: res && typeof res === 'object' ? res : buildLocalPricingEmailAuditFallback(suppliers)
+        data: res && typeof res === 'object' ? res : buildLocalPricingEmailAuditFallback(suppliers, { ctvCatalogCount: serverStats.ctvCatalogCount || 332 })
       };
       if (state.mode === 'unpriced') renderUnpricedPanel();
     } catch (err) {
@@ -4142,7 +4153,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         loading: false,
         loaded: true,
         error: err?.message || '',
-        data: buildLocalPricingEmailAuditFallback(suppliers)
+        data: buildLocalPricingEmailAuditFallback(suppliers, { ctvCatalogCount: serverStats.ctvCatalogCount || 332 })
       };
       if (state.mode === 'unpriced') renderUnpricedPanel();
     }
@@ -4157,12 +4168,12 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     unpricedSlot.hidden = false;
 
     const buckets = classifyUnpricedSupplierBuckets(suppliers);
-    const audit = m06AuditState.data || buildLocalPricingEmailAuditFallback(suppliers);
+    const audit = m06AuditState.data || buildLocalPricingEmailAuditFallback(suppliers, { ctvCatalogCount: serverStats.ctvCatalogCount || 332 });
     const pAudit = audit.pricing || {};
     const eAudit = audit.email || {};
     const pBuckets = pAudit.buckets || {};
 
-    // M06 Audit Overview Block: 3 Pricing Groups + 3 Email Groups + 333 vs 335 Scope Explanation
+    // M06 Audit Overview Block: 3 Pricing Groups + 3 Email Groups + Dynamic Independent Scope Explanation
     const auditBox = el(doc, 'section', 'tt-m06-audit-box');
     auditBox.setAttribute('data-m06-audit-summary', 'true');
 
@@ -4220,12 +4231,15 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     auditBox.appendChild(auditGrid);
 
     const scopeExp = audit.scopeExplanation || {};
-    const ctvScopeNum = Number(scopeExp.ctvCatalogScope ?? scopeExp.ctvCatalogReferenceBaseline ?? 333);
-    const realSupNum = Number(scopeExp.realSupplierScope ?? scopeExp.realSupplierReferenceBaseline ?? 335);
-    const pendingTicketNum = Number(scopeExp.pendingNewServiceSuppliersCount ?? 7);
+    const ctvScopeNum = Number(scopeExp.ctvCatalogScope ?? serverStats.ctvCatalogCount ?? 332);
+    const realSupNum = Number(scopeExp.realSupplierScope ?? (suppliers.length || 343));
+    const serviceCountNum = Number(
+      scopeExp.serviceSupplierCount
+      ?? suppliers.filter((s) => isServiceSupplierUi(s)).length
+    );
     const scopeText = String(
       scopeExp.explanationVi
-      || `Phạm vi độc lập: ${ctvScopeNum} thẻ CTV (chuẩn 333) vs ${realSupNum} hồ sơ NCC thật (chuẩn 335, chưa tính ${pendingTicketNum} NCC vé mới khi chưa cấp ID Live) — KHÔNG cộng dồn 333 + 335.`
+      || `Danh mục Cổng CTV (${ctvScopeNum} thẻ KS hiển thị) và Danh mục NCC trong KLV (${realSupNum} NCC, đã gồm ${serviceCountNum} NCC dịch vụ) là 2 nguồn độc lập — không cộng dồn và không coi các KS chưa ghép mã là lỗi giá.`
     );
     const scopeNote = el(doc, 'div', 'tt-m06-scope-note', scopeText);
     scopeNote.setAttribute('data-m06-scope-note', 'true');
@@ -4299,7 +4313,11 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
             if (!res || res.ok === false) {
               throw new Error(res?.message || res?.error || 'Đồng bộ tab NCC CHƯA CÓ GIÁ thất bại.');
             }
-            toast(`Đã đồng bộ ${Number(res.writtenRowsCount ?? res.pendingCount ?? 0)} dòng sang tab NCC CHƯA CÓ GIÁ (giữ nguyên cột G & J).`, 'success');
+            if (res.emptyQueueValid === true) {
+              toast(res.message || 'Chưa có khách sạn thật sự thiếu giá — Sheet trống là đúng', 'success');
+            } else {
+              toast(`Đã đồng bộ ${Number(res.writtenRowsCount ?? res.pendingCount ?? 0)} dòng sang tab NCC CHƯA CÓ GIÁ (giữ nguyên cột G & J).`, 'success');
+            }
           } catch (err) {
             toast(err?.message || 'Không thể đồng bộ tab NCC CHƯA CÓ GIÁ lên Sheet.', 'error');
           } finally {
@@ -14511,7 +14529,12 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           : clientPilotExcluded,
         legacyCodeCount: Number.isFinite(Number(res?.legacyCodeCount))
           ? Number(res.legacyCodeCount)
-          : suppliers.filter((s) => /^NCC-\d+/i.test(s.supplierCode)).length
+          : suppliers.filter((s) => /^NCC-\d+/i.test(s.supplierCode)).length,
+        ctvCatalogCount: Number.isFinite(Number(res?.catalogSourcesMeta?.metaIndexCount)) && Number(res.catalogSourcesMeta.metaIndexCount) > 0
+          ? Number(res.catalogSourcesMeta.metaIndexCount)
+          : (Number.isFinite(Number(res?.pricingEmailAuditSummary?.scopeExplanation?.ctvCatalogScope)) && Number(res.pricingEmailAuditSummary.scopeExplanation.ctvCatalogScope) > 0
+            ? Number(res.pricingEmailAuditSummary.scopeExplanation.ctvCatalogScope)
+            : 332)
       };
       isLoading = false;
       errorMsg = '';

@@ -2893,6 +2893,10 @@ export function buildUnpricedSuppliersSheetPayload({
   }
 
   const catalogMap = buildCatalogLookupMap(catalogByFacilityId || catalogHotels);
+  const hasCatalogSource = Boolean(
+    (catalogByFacilityId && typeof catalogByFacilityId === 'object' && Object.keys(catalogByFacilityId).length > 0)
+    || (Array.isArray(catalogHotels) && catalogHotels.length > 0)
+  );
   const tsIso = String(nowIso || new Date().toISOString());
 
   const prevByFacility = new Map();
@@ -2907,6 +2911,8 @@ export function buildUnpricedSuppliersSheetPayload({
 
   const seenFacilityKeys = new Set();
   const rows = [];
+  const expiredGroupRows = [];
+  const pendingReconcileRows = [];
   const removedResolved = [];
   let preservedHistoryCount = 0;
   let expiredExcludedCount = 0;
@@ -2935,7 +2941,7 @@ export function buildUnpricedSuppliersSheetPayload({
           priceSheetLabel: s.priceSheetLabel || SUPPLIER_PRICE_SHEET_LABELS[s.priceSheetStatus] || s.priceSheetStatus,
           priceSheetUrl: s.priceSheetUrl || s.productLink || ''
         }
-      : resolveSupplierPriceSheetInfo(s, catalogMap, tsIso);
+      : resolveSupplierPriceSheetInfo(s, catalogMap, tsIso, hasCatalogSource ? null : { catalogAvailable: false });
     const prev = (facilityId && prevByFacility.get(facilityId))
       || prevByCode.get(shortCode)
       || prevByCode.get(supplierCode)
@@ -2949,10 +2955,20 @@ export function buildUnpricedSuppliersSheetPayload({
     }
 
     // Strictly separate: ONLY truly NOT_PRICED_YET hotels belong in tab "NCC CHƯA CÓ GIÁ".
-    // Expired prices (PRICE_EXPIRED) and connection/mapping issues (PRICE_SOURCE_UNKNOWN / PRICED_UNLINKED)
-    // MUST stay separate and NEVER be merged into "NCC CHƯA CÓ GIÁ".
+    // Expired prices (PRICE_EXPIRED) stay in "Hết hạn"; connection/mapping issues
+    // (PRICE_SOURCE_UNKNOWN / PRICED_UNLINKED) stay in "Chờ đối chiếu" — NEVER merged here.
     if (ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_EXPIRED) {
       expiredExcludedCount += 1;
+      expiredGroupRows.push({
+        shortSupplierCode: shortCode,
+        supplierCode,
+        facilityId,
+        supplierName: sanitizeOpsText(s.name || s.supplierName || '', 160),
+        region: sanitizeOpsText(s.region || s.area || '', 80),
+        priceSheetStatus: ps.priceSheetStatus,
+        priceSheetLabel: ps.priceSheetLabel,
+        group: 'expired'
+      });
       continue;
     }
     if (
@@ -2960,6 +2976,16 @@ export function buildUnpricedSuppliersSheetPayload({
       || ps.priceSheetStatus === SUPPLIER_PRICE_SHEET_STATUSES.PRICED_UNLINKED
     ) {
       technicalErrorExcludedCount += 1;
+      pendingReconcileRows.push({
+        shortSupplierCode: shortCode,
+        supplierCode,
+        facilityId,
+        supplierName: sanitizeOpsText(s.name || s.supplierName || '', 160),
+        region: sanitizeOpsText(s.region || s.area || '', 80),
+        priceSheetStatus: ps.priceSheetStatus,
+        priceSheetLabel: ps.priceSheetLabel,
+        group: 'pending_reconcile'
+      });
       continue;
     }
 
@@ -3006,22 +3032,96 @@ export function buildUnpricedSuppliersSheetPayload({
     });
   }
 
+  const emptyQueueValid = rows.length === 0;
+
   return {
     ok: true,
     status: 200,
     dataEnv: 'live',
     tabName: NGUON_HANG_LIVE_SYNC_SPEC.unpricedTab.title,
     gid: NGUON_HANG_LIVE_SYNC_SPEC.unpricedTab.gid,
+    headerRow: 4,
     totalSuppliers: activeList.length,
     pendingCount: rows.length,
+    emptyQueueValid,
+    message: emptyQueueValid
+      ? 'Chưa có khách sạn thật sự thiếu giá — Sheet trống là đúng'
+      : `Có ${rows.length} khách sạn thật sự chưa có bảng giá cần đưa lên tab NCC CHƯA CÓ GIÁ.`,
     expiredExcludedCount,
     technicalErrorExcludedCount,
+    expiredGroup: expiredGroupRows,
+    pendingReconcileGroup: pendingReconcileRows,
+    separatedGroups: {
+      expired: {
+        label: 'Hết hạn',
+        count: expiredExcludedCount,
+        rows: expiredGroupRows
+      },
+      pendingReconcile: {
+        label: 'Chờ đối chiếu',
+        count: technicalErrorExcludedCount,
+        rows: pendingReconcileRows
+      }
+    },
+    columnContract: {
+      headerRow: 4,
+      keyCols: ['A', 'K'],
+      webManagedCols: ['B', 'C', 'D', 'E', 'F', 'H', 'I'],
+      protectedCols: ['G', 'J']
+    },
     removedResolvedCount: removedResolved.length,
     preservedHistoryCount,
     headers: ['Mã NCC Web Live', 'ID cơ sở', 'Tên cơ sở', 'Khu vực', 'Trạng thái Bảng giá', 'Phụ trách', 'Ghi chú', 'Lịch sử'],
     rows,
     removedResolved,
     generatedAt: tsIso
+  };
+}
+
+function isServiceSupplierForScopeCount(supplier = {}) {
+  if (!supplier || typeof supplier !== 'object') return false;
+  if (isTicketServiceSupplierRecord(supplier)) return true;
+  const svc = String(supplier.serviceType || 'hotel').trim().toLowerCase();
+  if (svc && svc !== 'hotel' && svc !== 'resort' && svc !== 'villa') return true;
+  const code = cleanOpsDocId(supplier.supplierCode || supplier.shortSupplierCode || '', 40).toUpperCase();
+  return /^(?:VMB|VE|XE|NH|TOUR|DT|TT)\d+$/i.test(code);
+}
+
+/**
+ * T30-2 (v6.11.41): Compute dynamic scope explanation without stale hardcoded 333 / 335 copy.
+ * Preserves legacy metadata fields on `scopeExplanation` for backward compatibility while
+ * setting dynamic `ctvCatalogScope` (default fallback 332), `realSupplierScope`, `serviceSupplierCount`,
+ * and clear dynamic `explanationVi`.
+ */
+export function normalizePricingEmailAuditScopeExplanation(
+  audit,
+  { suppliers = [], explicitCtvCount = null, metaIndexCount = 0 } = {}
+) {
+  if (!audit || typeof audit !== 'object') return audit;
+  const activeReal = (Array.isArray(suppliers) ? suppliers : []).filter(
+    (s) => s && typeof s === 'object' && s.isAliasRedirect !== true && s.active !== false && !isPilotSupplierRecord(s) && !isPilotServiceSupplierRecord(s)
+  );
+  const explicitNum = Number(explicitCtvCount);
+  const metaNum = Number(metaIndexCount);
+  const ctvScope = (Number.isFinite(explicitNum) && explicitNum > 0)
+    ? Math.floor(explicitNum)
+    : ((Number.isFinite(metaNum) && metaNum > 0) ? Math.floor(metaNum) : 332);
+  const realCount = Number.isFinite(Number(audit?.scopeExplanation?.realSupplierScope))
+    ? Number(audit.scopeExplanation.realSupplierScope)
+    : activeReal.length;
+  const serviceCount = activeReal.filter((s) => isServiceSupplierForScopeCount(s)).length;
+
+  return {
+    ...audit,
+    scopeExplanation: {
+      ...(audit.scopeExplanation || {}),
+      ctvCatalogScope: ctvScope,
+      realSupplierScope: realCount,
+      serviceSupplierCount: serviceCount,
+      doNotSumScopes: true,
+      combinedSumForbidden: true,
+      explanationVi: `Danh mục Cổng CTV (${ctvScope} thẻ KS hiển thị) và Danh mục NCC trong KLV (${realCount} NCC, đã gồm ${serviceCount} NCC dịch vụ) là 2 nguồn độc lập — không cộng dồn và không coi các KS chưa ghép mã là lỗi giá.`
+    }
   };
 }
 
@@ -3947,13 +4047,20 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
 
   suppliers.sort((a, b) => String(a.supplierCode || '').localeCompare(String(b.supplierCode || '')));
 
-  const auditMeta = computeSupplierPricingEmailAudit({
-    suppliers: activeDirectory,
-    catalogByFacilityId: body?.catalogByFacilityId || null,
-    catalogHotels: body?.catalogHotels || null,
-    ctvCatalogCount: body?.ctvCatalogCount ?? null,
-    nowIso: evalNowIso
-  });
+  const auditMeta = normalizePricingEmailAuditScopeExplanation(
+    computeSupplierPricingEmailAudit({
+      suppliers: activeDirectory,
+      catalogByFacilityId: body?.catalogByFacilityId || null,
+      catalogHotels: body?.catalogHotels || null,
+      ctvCatalogCount: body?.ctvCatalogCount ?? (metaIndexItems.length > 0 ? metaIndexItems.length : 332),
+      nowIso: evalNowIso
+    }),
+    {
+      suppliers: activeDirectory,
+      explicitCtvCount: body?.ctvCatalogCount ?? null,
+      metaIndexCount: metaIndexItems.length
+    }
+  );
 
   const includeResolved = body?.includeResolved === true;
   const ambiguousSyncQueue = includeResolved
@@ -10143,7 +10250,8 @@ async function handleBuildUnpricedSuppliersSheetPayload(env, saToken, actor, bod
       if (readRes?.ok) {
         const readJson = await readRes.json().catch(() => null);
         const vals = Array.isArray(readJson?.values) ? readJson.values : [];
-        existingUnpricedRows = vals.slice(1).map((r) => ({
+        existingUnpricedRows = vals.slice(1).map((r, idx) => ({
+          rowNumber: 5 + idx,
           supplierCode: String(r?.[0] || '').trim(),
           assignee: String(r?.[6] || '').trim(),
           note: String(r?.[9] || '').trim(),
@@ -10153,6 +10261,11 @@ async function handleBuildUnpricedSuppliersSheetPayload(env, saToken, actor, bod
     } catch {
       // Proceed safely if tab is currently empty
     }
+  } else if (existingUnpricedRows.length > 0) {
+    existingUnpricedRows = existingUnpricedRows.map((x, idx) => ({
+      ...x,
+      rowNumber: Number.isFinite(Number(x?.rowNumber)) && Number(x.rowNumber) >= 5 ? Math.floor(Number(x.rowNumber)) : (5 + idx)
+    }));
   }
 
   const built = buildUnpricedSuppliersSheetPayload({
@@ -10167,62 +10280,110 @@ async function handleBuildUnpricedSuppliersSheetPayload(env, saToken, actor, bod
   if (wantWriteToSheet && built.ok) {
     const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: false });
     const svcLabels = { hotel: 'Khách sạn', ticket: 'Vé tham quan', flight: 'Vé máy bay', transport: 'Xe / Vận chuyển', landtour: 'Landtour', other: 'Khác' };
-    // Strictly write A..F, H..I, K — preserving G (Người phụ trách) & J (Ghi chú nội bộ)
+    // T30-1 strict column contract (header row 4, data from row 5):
+    // Key cols: A (Mã NCC) & K (ID cơ sở)
+    // Web-managed cols: B-F & H-I ONLY (matched existing rows update B-F & H-I in-place; new rows also set A & K)
+    // Protected cols: G (Người phụ trách) & J (Ghi chú của SP) — NEVER touched!
+    const existingByFac = new Map();
+    const existingByCode = new Map();
+    let maxUsedRow = 4;
+    for (const ex of existingUnpricedRows) {
+      const rNum = Number(ex?.rowNumber || 0);
+      if (rNum > maxUsedRow) maxUsedRow = rNum;
+      const fid = cleanOpsDocId(ex?.facilityId || ex?.idCoSo || '', 96);
+      const code = cleanOpsDocId(ex?.supplierCode || ex?.shortSupplierCode || ex?.maNcc || '', 40).toUpperCase();
+      if (fid && !existingByFac.has(fid)) existingByFac.set(fid, ex);
+      if (code && !existingByCode.has(code)) existingByCode.set(code, ex);
+    }
+
     const rowCount = built.rows.length;
-    const clearEndRow = Math.max(rowCount + 5, existingUnpricedRows.length + 5);
+    const matchedExistingRows = new Set();
     const dataBatches = [];
-    if (rowCount > 0) {
-      const afRows = built.rows.map((r) => [
-        r.supplierCode || r.shortSupplierCode || '',
+    let nextAppendRow = Math.max(5, maxUsedRow + 1);
+
+    for (const r of built.rows) {
+      const rFac = cleanOpsDocId(r.facilityId || '', 96);
+      const rCode = cleanOpsDocId(r.supplierCode || r.shortSupplierCode || '', 40).toUpperCase();
+      const matched = (rFac && existingByFac.get(rFac)) || (rCode && existingByCode.get(rCode)) || null;
+      const bfRow = [
         r.supplierName || '',
         svcLabels[r.serviceType] || 'Khách sạn',
         r.region || '',
         r.priceSheetLabel || r.priceSheetStatus || '',
         r.actionNeeded || ''
-      ]);
-      const hiRows = built.rows.map((r) => [
+      ];
+      const hiRow = [
         r.detectedAt || built.generatedAt.slice(0, 10),
         r.priceSheetUrl || ''
-      ]);
-      const kRows = built.rows.map((r) => [r.facilityId || '']);
-      dataBatches.push(
-        { range: `'${tabTitle}'!A5:F${4 + rowCount}`, values: afRows },
-        { range: `'${tabTitle}'!H5:I${4 + rowCount}`, values: hiRows },
-        { range: `'${tabTitle}'!K5:K${4 + rowCount}`, values: kRows }
-      );
-    }
-    if (clearEndRow > 4 + rowCount) {
-      const blankCount = clearEndRow - (4 + rowCount);
-      dataBatches.push(
-        { range: `'${tabTitle}'!A${5 + rowCount}:F${clearEndRow}`, values: Array.from({ length: blankCount }, () => ['', '', '', '', '', '']) },
-        { range: `'${tabTitle}'!H${5 + rowCount}:I${clearEndRow}`, values: Array.from({ length: blankCount }, () => ['', '']) },
-        { range: `'${tabTitle}'!K${5 + rowCount}:K${clearEndRow}`, values: Array.from({ length: blankCount }, () => ['']) }
-      );
-    }
-    const wbRes = await fetcher(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`,
-      {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: dataBatches })
+      ];
+
+      if (matched && Number(matched.rowNumber) >= 5 && !matchedExistingRows.has(Number(matched.rowNumber))) {
+        const targetRow = Number(matched.rowNumber);
+        matchedExistingRows.add(targetRow);
+        // Existing matched row: update ONLY B-F and H-I (preserve A, K keys if already set; NEVER touch G or J)
+        dataBatches.push(
+          { range: `'${tabTitle}'!B${targetRow}:F${targetRow}`, values: [bfRow] },
+          { range: `'${tabTitle}'!H${targetRow}:I${targetRow}`, values: [hiRow] }
+        );
+        if (!String(matched.supplierCode || '').trim() && rCode) {
+          dataBatches.push({ range: `'${tabTitle}'!A${targetRow}`, values: [[rCode]] });
+        }
+        if (!String(matched.facilityId || '').trim() && rFac) {
+          dataBatches.push({ range: `'${tabTitle}'!K${targetRow}`, values: [[rFac]] });
+        }
+      } else {
+        const targetRow = nextAppendRow;
+        nextAppendRow += 1;
+        dataBatches.push(
+          { range: `'${tabTitle}'!A${targetRow}`, values: [[rCode]] },
+          { range: `'${tabTitle}'!B${targetRow}:F${targetRow}`, values: [bfRow] },
+          { range: `'${tabTitle}'!H${targetRow}:I${targetRow}`, values: [hiRow] },
+          { range: `'${tabTitle}'!K${targetRow}`, values: [[rFac]] }
+        );
       }
-    );
-    if (!wbRes || !wbRes.ok) {
-      const stNum = wbRes?.status || 502;
-      const detail = wbRes ? await wbRes.text().catch(() => '') : 'NO_RESPONSE';
-      return jsonResponse({
-        ...built,
-        ok: false,
-        writtenToSheet: false,
-        error: stNum === 403 || stNum === 404 ? 'SHEET_PERMISSION_REQUIRED' : 'SHEETS_WRITEBACK_FAILED',
-        upstreamStatus: stNum,
-        detail: detail.slice(0, 240)
-      }, stNum === 403 || stNum === 404 ? stNum : 502, corsHeaders);
+    }
+
+    // Clear stale/resolved existing rows ONLY on A, B-F, H-I, K — NEVER touching G or J!
+    for (const ex of existingUnpricedRows) {
+      const targetRow = Number(ex?.rowNumber || 0);
+      if (targetRow >= 5 && !matchedExistingRows.has(targetRow)) {
+        dataBatches.push(
+          { range: `'${tabTitle}'!A${targetRow}`, values: [['']] },
+          { range: `'${tabTitle}'!B${targetRow}:F${targetRow}`, values: [['', '', '', '', '']] },
+          { range: `'${tabTitle}'!H${targetRow}:I${targetRow}`, values: [['', '']] },
+          { range: `'${tabTitle}'!K${targetRow}`, values: [['']] }
+        );
+      }
+    }
+
+    if (dataBatches.length > 0) {
+      const wbRes = await fetcher(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: dataBatches })
+        }
+      );
+      if (!wbRes || !wbRes.ok) {
+        const stNum = wbRes?.status || 502;
+        const detail = wbRes ? await wbRes.text().catch(() => '') : 'NO_RESPONSE';
+        return jsonResponse({
+          ...built,
+          ok: false,
+          writtenToSheet: false,
+          error: stNum === 403 || stNum === 404 ? 'SHEET_PERMISSION_REQUIRED' : 'SHEETS_WRITEBACK_FAILED',
+          upstreamStatus: stNum,
+          detail: detail.slice(0, 240)
+        }, stNum === 403 || stNum === 404 ? stNum : 502, corsHeaders);
+      }
     }
     return jsonResponse({
       ...built,
       writtenToSheet: true,
       writtenRowsCount: rowCount,
+      keyCols: ['A', 'K'],
+      webManagedCols: ['B', 'C', 'D', 'E', 'F', 'H', 'I'],
       preservedProtectedCols: ['G', 'J']
     }, 200, corsHeaders);
   }
@@ -14606,14 +14767,21 @@ async function handleGetPricingEmailAudit(env, saToken, actor, body, fetcher, co
     };
   });
 
-  const audit = computeSupplierPricingEmailAudit({
-    suppliers,
-    catalogByFacilityId: body?.catalogByFacilityId || null,
-    catalogHotels: body?.catalogHotels || null,
-    ctvCatalogCount: body?.ctvCatalogCount ?? (metaIndexItems.length > 0 ? metaIndexItems.length : null),
-    pendingNewServiceSuppliersCount: body?.pendingNewServiceSuppliersCount ?? CANONICAL_7_TICKET_SUPPLIERS.length,
-    nowIso: evalNowIso
-  });
+  const audit = normalizePricingEmailAuditScopeExplanation(
+    computeSupplierPricingEmailAudit({
+      suppliers,
+      catalogByFacilityId: body?.catalogByFacilityId || null,
+      catalogHotels: body?.catalogHotels || null,
+      ctvCatalogCount: body?.ctvCatalogCount ?? (metaIndexItems.length > 0 ? metaIndexItems.length : 332),
+      pendingNewServiceSuppliersCount: body?.pendingNewServiceSuppliersCount ?? CANONICAL_7_TICKET_SUPPLIERS.length,
+      nowIso: evalNowIso
+    }),
+    {
+      suppliers,
+      explicitCtvCount: body?.ctvCatalogCount ?? null,
+      metaIndexCount: metaIndexItems.length
+    }
+  );
 
   return jsonResponse(audit, 200, corsHeaders);
 }
