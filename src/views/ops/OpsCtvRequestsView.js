@@ -319,6 +319,21 @@ export function resolveCtvRequestShortPrefix(raw = {}) {
       return 'BS';
     }
   }
+  const textProbe = normalizeFold([
+    obj.title,
+    obj.subject,
+    obj.supportTypeLabel,
+    obj.typeLabel,
+    obj.hotelName,
+    obj.summary,
+    obj.message,
+    obj.note
+  ].filter(Boolean).join(' '));
+
+  if (/\b(?:bo sung bang gia|them bang gia|bo sung gia|them gia ks|them khach san|chua co tren web)\b/.test(textProbe)) {
+    return 'BS';
+  }
+
   for (const tok of tokens) {
     if (
       tok === 'better_price'
@@ -348,10 +363,18 @@ export function resolveCtvRequestShortPrefix(raw = {}) {
       || tok === 'web_bug'
       || tok === 'other_support'
       || tok === 'support_feedback'
+      || tok === 'khieu_nai'
+      || tok === 'complaint'
       || tok === 'ht'
     ) {
       return 'HT';
     }
+  }
+  if (/\b(?:gop y|ho tro|khieu nai|bao loi|loi web|web tien hon|album anh|phan anh|thac mac)\b/.test(textProbe)) {
+    return 'HT';
+  }
+  if (/\b(?:hoi gia|kiem phong|hoi phong|dat phong|booking|ve cap treo|ve vui choi|bao gia)\b/.test(textProbe)) {
+    return 'GIA';
   }
   if (/^TT-/i.test(codeProbe) || obj.isSupportFeedback === true) return 'HT';
   return 'GIA';
@@ -359,18 +382,25 @@ export function resolveCtvRequestShortPrefix(raw = {}) {
 
 /**
  * Formats short display code (`GIA0001` / `HT0001` / `BS0001`),
- * hiding verbose legacy `ORD_...` UUIDs or raw `TT-...` strings whenever a short code is present.
+ * hiding verbose legacy `ORD_...` UUIDs or raw `TT-...` strings whenever a short code is present,
+ * and mapping unbackfilled `TT-07B387`/`TT-A6C06A` to `HT-07B387`/`BS-A6C06A` so prefix is always explicit.
  */
 export function formatCtvRequestDisplayCode(raw = {}) {
   const shortCode = String(raw.shortCode || '').trim().toUpperCase();
   if (SHORT_CODE_RE.test(shortCode)) return shortCode;
   const reqCode = String(raw.requestCode || raw.unifiedCode || raw.code || '').trim().toUpperCase();
   if (SHORT_CODE_RE.test(reqCode)) return reqCode;
+  const pfx = resolveCtvRequestShortPrefix(raw);
+  const ttMatch = /^TT-([A-Z0-9-]+)$/.exec(reqCode);
+  if (ttMatch) {
+    return `${pfx}-${ttMatch[1]}`;
+  }
   // Never let a giant ORD_ UUID overflow 2 lines on mobile
   if (!reqCode || /^ORD_[A-Z0-9-]{12,}$/.test(reqCode) || reqCode.length > 20) {
-    const pfx = resolveCtvRequestShortPrefix(raw);
     const digits = (reqCode || String(raw.requestId || raw.id || '')).replace(/\D/g, '').slice(-4);
-    return digits ? `${pfx}${digits.padStart(4, '0')}` : pfx;
+    if (digits) return `${pfx}${digits.padStart(4, '0')}`;
+    const alnum = (reqCode || String(raw.requestId || raw.id || '')).replace(/^ORD_/i, '').replace(/[^A-Z0-9]/gi, '').slice(0, 6).toUpperCase();
+    return alnum ? `${pfx}-${alnum}` : pfx;
   }
   return reqCode;
 }
@@ -580,11 +610,19 @@ export function normalizeCtvRequestItem(raw = {}, nowMs = Date.now()) {
     raw.isResolved === true
     || raw.markedDone === true
     || supportStatus === 'resolved'
-    || /đã xong|hoàn tất|hoàn thành|đã xử lý|resolved|done|closed/i.test(statusText)
+    || (!isSupportFeedback && Boolean(linkedOrderCode))
+    || /đã xong|hoàn tất|hoàn thành|đã xử lý|đã tạo đơn|đã tạo booking|đã hủy|resolved|done|closed|cancelled/i.test(statusText)
   );
   const isClaimed = Boolean(claimedByEmail || linkedOrderCode || isResolved);
-  const isInProgress = !isResolved && Boolean(claimedByEmail || publicReplies.length > 0 || /đang xử lý/i.test(statusText));
-  const isPendingUnclaimed = !isResolved && !isClaimed && publicReplies.length === 0;
+  const isInProgress = !isResolved && Boolean(
+    claimedByEmail
+    || publicReplies.length > 0
+    || /đang xử lý|in_progress|processing/i.test(statusText)
+    || supportStatus === 'in_progress'
+    || supportStatus === 'processing'
+    || String(raw.lastRespondedAt || '').trim()
+  );
+  const isPendingUnclaimed = !isResolved && !isInProgress && !claimedByEmail;
   const isUnassigned = Boolean(!claimedByEmail && !assignedSalesEmail && !assignedOwnerEmail);
 
   // Overdue 30m is ALWAYS computed from real CTV send time `createdAt` (NEVER claim time) while unclaimed/pending
@@ -653,7 +691,8 @@ export function normalizeCtvRequestItem(raw = {}, nowMs = Date.now()) {
     isInProgress,
     isPendingUnclaimed,
     isUnassigned,
-    isActionable: !isResolved,
+    // T31-3 (v6.11.41): Cần xử lý CHỈ chứa yêu cầu chưa ai nhận (!isResolved && !isInProgress && !claimedByEmail)
+    isActionable: isPendingUnclaimed,
     isOverdue30m,
     supportTypeLabel: String(raw.supportTypeLabel || raw.typeLabel || raw.topicLabel || raw.subject || raw.title || '').trim(),
     ownerTeam: String(raw.ownerTeam || '').trim(),
@@ -699,8 +738,24 @@ export function normalizeCtvRequestItem(raw = {}, nowMs = Date.now()) {
   };
 }
 
+function dedupeNormalizedCtvRequests(rawList = [], nowMs = Date.now()) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of (Array.isArray(rawList) ? rawList : [])) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw?.shortPrefix && typeof raw?.isPendingUnclaimed === 'boolean'
+      ? raw
+      : normalizeCtvRequestItem(raw, nowMs);
+    const dedupeKey = String(item.requestId || item.legacyId || item.shortCode || item.requestCode || '').trim().toLowerCase();
+    if (dedupeKey && seen.has(dedupeKey)) continue;
+    if (dedupeKey) seen.add(dedupeKey);
+    out.push(item);
+  }
+  return out;
+}
+
 export function computeCtvRequestTypeCounts(items = [], serverCounts = null, nowMs = Date.now()) {
-  const list = Array.isArray(items) ? items : [];
+  const list = dedupeNormalizedCtvRequests(items, nowMs);
   let bookingCount = 0;
   let urgentCount = 0;
   let feedbackCount = 0;
@@ -713,8 +768,7 @@ export function computeCtvRequestTypeCounts(items = [], serverCounts = null, now
   let unassignedLocal = 0;
   let overdueLocal = 0;
 
-  for (const raw of list) {
-    const item = raw?.shortPrefix ? raw : normalizeCtvRequestItem(raw, nowMs);
+  for (const item of list) {
     if (item.requestType === CTV_REQUEST_TYPES.URGENT_SUPPORT) urgentCount += 1;
     else if (item.requestType === CTV_REQUEST_TYPES.FEEDBACK_SUPPORT) feedbackCount += 1;
     else bookingCount += 1;
@@ -732,7 +786,8 @@ export function computeCtvRequestTypeCounts(items = [], serverCounts = null, now
   }
 
   const all = bookingCount + urgentCount + feedbackCount;
-  const actionableLocal = pendingLocal + inProgressLocal;
+  // T31-3 (v6.11.41): Cần xử lý (actionableCount) CHỈ đếm đúng nhóm pendingLocal (chưa ai nhận), KHÔNG gom Đang xử lý!
+  const actionableLocal = pendingLocal;
   const sc = serverCounts && typeof serverCounts === 'object' ? serverCounts : null;
   return {
     all,
@@ -944,7 +999,7 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     onCategoryFilterChange: options.onCategoryFilterChange || null
   };
   props.requests = Array.isArray(options.requests)
-    ? options.requests.map((r) => normalizeCtvRequestItem(r, props.nowMs))
+    ? dedupeNormalizedCtvRequests(options.requests, props.nowMs)
     : [];
 
   // UI state
@@ -1204,7 +1259,7 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
         });
         if (destroyed) return;
         const rawArr = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.requests) ? res.requests : []);
-        props.requests = rawArr.map((r) => normalizeCtvRequestItem(r, props.nowMs));
+        props.requests = dedupeNormalizedCtvRequests(rawArr, props.nowMs);
         props.counts = res?.counts || null;
         props.onSyncCounts?.(res, props.requests);
       } catch (_) {}
@@ -1433,6 +1488,7 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
       req.isClaimed = true;
       req.isInProgress = true;
       req.isPendingUnclaimed = false;
+      req.isActionable = false;
       req.isUnassigned = false;
       req.isOverdue30m = false;
       req.status = 'Đang xử lý';
@@ -1468,6 +1524,7 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
         req.isClaimed = true;
         req.isInProgress = true;
         req.isPendingUnclaimed = false;
+        req.isActionable = false;
         req.isUnassigned = false;
         req.isOverdue30m = false;
         props.onToast?.(err?.payload?.message || `Yêu cầu đã được ${byName} tiếp nhận.`, 'warn');
@@ -2007,7 +2064,10 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     return props.requests.filter((r) => {
       if (onlyOverdue30m && !r.isOverdue30m) return false;
 
-      if (props.statusFilter === 'actionable' && r.isResolved) return false;
+      if (props.statusFilter === 'actionable') {
+        const isActiveInline = r.requestId === openReplyRowId || r.requestId === openBookingRowId;
+        if (!r.isActionable && !isActiveInline) return false;
+      }
       if (props.statusFilter === 'in_progress' && (r.isResolved || !r.isInProgress)) return false;
       if (props.statusFilter === 'done' && !r.isResolved) return false;
 
@@ -2525,6 +2585,14 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
             replyBtn.addEventListener('click', () => openInlineReplyFor(req));
             colActions.appendChild(replyBtn);
           }
+        } else if (!isReadOnly() && req.isResolved && req.shortPrefix === 'GIA' && req.linkedOrderCode) {
+          const openBkBtn = el(doc, 'button', 'tt-ctvr-btn tt-ctvr-btn-burgundy', `Mở booking ${req.linkedOrderCode}`);
+          openBkBtn.type = 'button';
+          openBkBtn.setAttribute('data-action', 'open-inline-booking');
+          openBkBtn.setAttribute('data-request-id', req.requestId);
+          openBkBtn.setAttribute('data-booking-linked', req.linkedOrderCode);
+          openBkBtn.addEventListener('click', () => handleOpenInlineBooking(req));
+          colActions.appendChild(openBkBtn);
         }
       }
 
@@ -2692,7 +2760,7 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
         props.nowMs = Number(nextOpts.nowMs);
       }
       if (Array.isArray(nextOpts.requests)) {
-        props.requests = nextOpts.requests.map((r) => normalizeCtvRequestItem(r, props.nowMs));
+        props.requests = dedupeNormalizedCtvRequests(nextOpts.requests, props.nowMs);
       }
       if (nextOpts.counts !== undefined) props.counts = nextOpts.counts;
       if (nextOpts.loading !== undefined) props.loading = Boolean(nextOpts.loading);
