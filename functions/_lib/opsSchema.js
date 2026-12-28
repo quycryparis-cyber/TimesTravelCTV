@@ -2317,7 +2317,8 @@ export const PHAN_QUYEN_EXTRA_FLAGS_BO_BW = Object.freeze([
   Object.freeze({ col: 'BT', key: 'canApproveDisbursement', label: 'Duyệt chi' }),
   Object.freeze({ col: 'BU', key: 'canManageCtvPromotions', label: 'Quản trị ưu đãi CTV' }),
   Object.freeze({ col: 'BV', key: 'canLockUnlockCtvPoints', label: 'Khóa / mở điểm CTV' }),
-  Object.freeze({ col: 'BW', key: 'canManageMasterCrm', label: 'CRM toàn công ty (quản lý hồ sơ gốc)' })
+  Object.freeze({ col: 'BW', key: 'canManageMasterCrm', label: 'CRM toàn công ty (quản lý hồ sơ gốc)' }),
+  Object.freeze({ col: 'BX', key: 'canRequestVatInvoice', label: 'Yêu cầu xuất VAT' })
 ]);
 
 export const PHAN_QUYEN_75_GROUP_COLS = Object.freeze([
@@ -2518,7 +2519,8 @@ export function resolvePhanQuyen66HeaderMap(headerRow = []) {
     ['duyet chi', 'canApproveDisbursement'],
     ['quan tri uu dai ctv', 'canManageCtvPromotions'],
     ['khoa mo diem ctv', 'canLockUnlockCtvPoints'],
-    ['crm toan cong ty quan ly ho so goc', 'canManageMasterCrm']
+    ['crm toan cong ty quan ly ho so goc', 'canManageMasterCrm'],
+    ['yeu cau xuat vat', 'canRequestVatInvoice']
   ]);
   for (const def of PHAN_QUYEN_ALL_DETAIL_FLAGS) {
     aliasToKey.set(def.col.toLowerCase(), def.key);
@@ -2620,7 +2622,8 @@ export function resolvePhanQuyen75HeaderMap(headerRow = []) {
     ['duyet chi', { key: 'canApproveDisbursement', col: 'BT' }],
     ['quan tri uu dai ctv', { key: 'canManageCtvPromotions', col: 'BU' }],
     ['khoa mo diem ctv', { key: 'canLockUnlockCtvPoints', col: 'BV' }],
-    ['crm toan cong ty quan ly ho so goc', { key: 'canManageMasterCrm', col: 'BW' }]
+    ['crm toan cong ty quan ly ho so goc', { key: 'canManageMasterCrm', col: 'BW' }],
+    ['yeu cau xuat vat', { key: 'canRequestVatInvoice', col: 'BX' }]
   ]);
 
   // Disambiguate duplicated headers between Group (P/Q/R) and Child (AQ/AR/AZ):

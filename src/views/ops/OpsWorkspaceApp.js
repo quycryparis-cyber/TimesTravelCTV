@@ -978,7 +978,7 @@ function isProductOrCtvActor(actor) {
 export function canAccessFinanceSubTab(subTab, actor) {
   const k = String(subTab || '').toLowerCase();
   if (actor && actor.rbacSource === 'phan_quyen_75col_a_bw' && !actor.pilotPersonaActive) {
-    if (k === 'invoices' || k === 'vat') return actor.canManageVatInvoice === true;
+    if (k === 'invoices' || k === 'vat') return Boolean(actor.canManageVatInvoice === true || actor.canRequestVatInvoice === true);
     if (k === 'reconcile') return actor.canCollectReconcile === true;
     if (k === 'commission_payouts') return actor.canManagePaymentUnc === true;
     if (k === 'commissions') return Boolean(actor.canApproveCommission === true || actor.canCreateEditOrder === true || actor.canViewPersonalReports === true);
@@ -1211,6 +1211,7 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
         || actor.canCollectReconcile === true
         || actor.canManagePaymentUnc === true
         || actor.canManageVatInvoice === true
+        || actor.canRequestVatInvoice === true
         || actor.canApproveDisbursement === true
         || actor.canManageSupplierFundDeposit === true
         || actor.canManageSupplierVouchers === true

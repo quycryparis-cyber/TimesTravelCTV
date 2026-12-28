@@ -114,7 +114,7 @@ function syncPhanQuyen75ToLiveWebNow() {
     throw new Error('Sheet PHÂN QUYỀN not found');
   }
 
-  var pqLastCol = Math.max(75, pqSheet.getLastColumn());
+  var pqLastCol = Math.max(76, pqSheet.getLastColumn());
   var pqLastRow = Math.min(120, Math.max(40, pqSheet.getLastRow()));
   var pqValues = pqSheet.getRange(1, 1, pqLastRow, pqLastCol).getValues();
   var ttValues = ttSheet

@@ -1011,8 +1011,18 @@ async function handleInvoiceSummary(env, saToken, actor, body, config, fetcher, 
 async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, corsHeaders) {
   const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
   if (roBlock) return roBlock;
-  const subroleBlock = assertAccountingSubroleAllowed(actor, ALLOWED_VAT_ACCOUNTING_SUBROLES, corsHeaders);
-  if (subroleBlock) return subroleBlock;
+  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
+    if (actor.canRequestVatInvoice !== true && actor.canManageVatInvoice !== true) {
+      return jsonResponse(
+        { ok: false, error: 'VAT_REQUEST_FORBIDDEN', message: 'Tài khoản chưa được tích quyền Yêu cầu xuất VAT (BX) trên Sheet PHÂN QUYỀN.' },
+        403,
+        corsHeaders
+      );
+    }
+  } else {
+    const subroleBlock = assertAccountingSubroleAllowed(actor, ALLOWED_VAT_ACCOUNTING_SUBROLES, corsHeaders);
+    if (subroleBlock) return subroleBlock;
+  }
 
   const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
   if (!orderCode) {

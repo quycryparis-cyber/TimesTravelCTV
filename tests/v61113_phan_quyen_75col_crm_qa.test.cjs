@@ -228,7 +228,9 @@ test('v6.11.13 [QA01..QA10 + IT-01] 75-column A:BW dynamic header parser, 1:1 ch
 
   assert.equal(opsSchema.PHAN_QUYEN_75_COL_COUNT, 75);
   assert.equal(opsSchema.PHAN_QUYEN_75_RANGE, 'A:BW');
-  assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS.length, 75);
+  assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS.length, 76);
+  assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS[75]?.col, 'BX');
+  assert.equal(opsSchema.PHAN_QUYEN_75_COLUMNS[75]?.key, 'canRequestVatInvoice');
   assert.equal(opsSchema.PHAN_QUYEN_LIVE_SYNC_DEFAULT_LOCKED, true);
 
   // Build synthetic 75-column sheet matching Row 3 (NV023), Row 4 (Header), Rows 5..14 (all roles), Row 35+ (Tech Table)

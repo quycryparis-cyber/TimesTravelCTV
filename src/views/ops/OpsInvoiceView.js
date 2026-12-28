@@ -2247,17 +2247,24 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       exportBtn.addEventListener('click', handleExportVatExcel2Tabs);
       actionsCol.appendChild(exportBtn);
     }
-    const toggleFormBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', formExpanded ? 'Thu gọn form VAT' : '+ Yêu cầu xuất VAT');
-    toggleFormBtn.type = 'button';
-    toggleFormBtn.addEventListener('click', () => {
-      formExpanded = !formExpanded;
-      render();
-    });
+    const canRequestVat75 = (actor?.rbacSource === 'phan_quyen_75col_a_bw' && !actor?.pilotPersonaActive)
+      ? Boolean(actor.canRequestVatInvoice === true || actor.canManageVatInvoice === true)
+      : true;
     const refreshBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Làm mới');
     refreshBtn.type = 'button';
     refreshBtn.disabled = loading || busy;
     refreshBtn.addEventListener('click', () => loadAllData());
-    actionsCol.append(toggleFormBtn, refreshBtn);
+    if (canRequestVat75) {
+      const toggleFormBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', formExpanded ? 'Thu gọn form VAT' : '+ Yêu cầu xuất VAT');
+      toggleFormBtn.type = 'button';
+      toggleFormBtn.addEventListener('click', () => {
+        formExpanded = !formExpanded;
+        render();
+      });
+      actionsCol.append(toggleFormBtn, refreshBtn);
+    } else {
+      actionsCol.append(refreshBtn);
+    }
 
     head.append(titleCol, actionsCol);
     container.appendChild(head);
