@@ -51,6 +51,33 @@ const CANONICAL_SUPPLIER_CODE_RE = /^(?:KS|XE|VE|DV|MB|VMB|LT|KHAC|AG|KK|V|TOUR)
 const OFFICIAL_WEB_SUPPLIER_CODE_RE = /^(?:KS|XE|VE|DV|MB|VMB|LT|KHAC|AG|KK)\d{2,8}$/;
 const LEGACY_NCC_CODE_RE = /^NCC[-_]?\d{3,8}$/;
 
+export const COMMIT_2027_OPENING_TAB_NAME = '_WEB_OPENING_2027';
+export const COMMIT_2027_OPENING_GID = '2027010100';
+export const COMMIT_2027_CUTOFF_ISO = '2027-01-01T00:00:00+07:00';
+export const COMMIT_2027_CUTOFF_MS = Date.parse(COMMIT_2027_CUTOFF_ISO);
+export const COMMIT_2027_SNAPSHOT_ID = 'OPENING-2027-ICT';
+export const COMMIT_2027_OPENING_READ_RANGE = `'${COMMIT_2027_OPENING_TAB_NAME}'!A1:AB250`;
+
+export const COMMIT_2027_OPENING_COLUMNS = Object.freeze([
+  'SNAPSHOT_ID',
+  'CUTOFF_ICT',
+  'CAPTURED_AT_ICT',
+  'SOURCE_MODIFIED_AT',
+  'MA_SP_NGUON',
+  'TEN_NCC',
+  'MA_NCC_CU',
+  'MA_NCC_WEB_XAC_MINH',
+  'ID_HD_QUY_WEB',
+  'DON_VI',
+  'COMMIT_MUA_TAI_NGUON',
+  'DAU_KY_NAM',
+  'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'T9', 'T10', 'T11', 'T12',
+  'DONG_NGUON_TONG_HOP',
+  'TRANG_THAI_KIEM',
+  'MOC_CAP_NHAT_NGUON',
+  'GHI_CHU'
+]);
+
 export const COMMIT_2027_UNIT_KEYS = Object.freeze(['Đêm', 'trđ', 'VC']);
 
 export const COMMIT_2027_SHEET_URL = `https://docs.google.com/spreadsheets/d/${COMMIT_2027_SHEET_ID}/edit`;
@@ -73,13 +100,22 @@ export const COMMIT_2027_TAB_META = Object.freeze({
     title: 'Mốc HĐ',
     gid: COMMIT_2027_SHEET_TABS.milestones,
     range: `'Mốc HĐ'!${COMMIT_2027_V3.readRange}`
+  }),
+  opening: Object.freeze({
+    key: 'opening',
+    title: COMMIT_2027_OPENING_TAB_NAME,
+    gid: Number(COMMIT_2027_OPENING_GID),
+    gidStr: COMMIT_2027_OPENING_GID,
+    range: COMMIT_2027_OPENING_READ_RANGE,
+    readOnly: true
   })
 });
 
 export const COMMIT_2027_V3_READ_RANGES = Object.freeze([
   COMMIT_2027_TAB_META.summary.range,
   COMMIT_2027_TAB_META.monthly.range,
-  COMMIT_2027_TAB_META.milestones.range
+  COMMIT_2027_TAB_META.milestones.range,
+  COMMIT_2027_TAB_META.opening.range
 ]);
 
 export const COMMIT_2027_FILE_PERMISSIONS_SPEC = Object.freeze([
@@ -175,24 +211,38 @@ export function detectNearDuplicateNamePair(nameA, nameB) {
   return false;
 }
 
+function isPlaceholderSupplierCode(raw) {
+  const f = foldAscii(raw);
+  if (!f || f === '-' || f === '—' || f === '–' || f === 'n/a' || f === 'na' || f === 'null' || f === 'none') return true;
+  if (f.includes('cho ma') || f.includes('chua co') || f.includes('trong') || f.includes('cho chot') || f.includes('pending')) return true;
+  return false;
+}
+
 /**
- * Checks whether a token is an official Web canonical/short supplier code (e.g. KS0414, KS414, XE001).
- * Explicitly rejects legacy product/Tourkit codes (PRC, MNN, KOI, TTKS..., NCC-001).
+ * Checks whether a token is an official Web canonical/short supplier code
+ * (e.g. KS0414, KS414, XE001, NCC-000195, NCC-000070 from Sheet C4: MÃ NCC WEB).
+ * Explicitly rejects legacy product/Tourkit codes (PRC, MNN, KOI, TTKS...) and placeholders (CHỜ MÃ WEB).
  */
 export function isOfficialWebSupplierCode(raw) {
+  if (isPlaceholderSupplierCode(raw)) return false;
   const c = cleanOpsDocId(String(raw || '').trim().toUpperCase(), 40).toUpperCase();
   if (!c) return false;
-  if (LEGACY_NCC_CODE_RE.test(c) || c.startsWith('TTKS')) return false;
+  if (c.startsWith('TTKS')) return false;
+  if (LEGACY_NCC_CODE_RE.test(c)) return true;
   return isValidSupplierCodeV684(c) || Boolean(normalizeShortSupplierCode(c)) || OFFICIAL_WEB_SUPPLIER_CODE_RE.test(c);
 }
 
 /**
- * Normalizes official Web supplier codes for equality comparison so KS0414 === KS414,
- * while KS414 !== KS275 and KS394 !== KS289. Returns '' for non-canonical / legacy codes.
+ * Normalizes official Web supplier codes for equality comparison so KS0414 === KS414
+ * and NCC-000070 === NCC-70, while KS414 !== KS275 and KS394 !== KS289.
+ * Returns '' for non-canonical / legacy product / Tourkit codes.
  */
 export function canonicalSupplierCodeKey(raw) {
+  if (isPlaceholderSupplierCode(raw)) return '';
   const c = cleanOpsDocId(String(raw || '').trim().toUpperCase(), 40).toUpperCase();
   if (!isOfficialWebSupplierCode(c)) return '';
+  const nccMatch = /^NCC[-_]?0*(\d+)$/.exec(c);
+  if (nccMatch) return `NCC:${Number(nccMatch[1])}`;
   const m = /^([A-Z]{2,4})0*(\d+)$/.exec(c);
   if (!m) return c;
   return `${m[1]}:${Number(m[2])}`;
@@ -696,6 +746,7 @@ export async function loadCommit2027OrdersFromIndex({
   const confirmedOrders = [];
   const pendingCodeOrders = [];
   const unattributedLegacyOrders = [];
+  const legacyLinkedOrders = [];
   const noShowOrders = [];
   const lockOrders = [];
   const bySupplierCode = new Map();
@@ -717,6 +768,7 @@ export async function loadCommit2027OrdersFromIndex({
         monthlyVouchers: emptyMonthlyMap(0),
         quarterlyVouchers: emptyQuarterlyMap(0),
         orders: [],
+        legacyLinkedOrders: [],
         noShowOrders: [],
         lockOrders: []
       });
@@ -738,6 +790,23 @@ export async function loadCommit2027OrdersFromIndex({
     }, yearNum);
 
     if (contrib.bucket === 'excluded' || contrib.bucket === 'outside_year') continue;
+
+    const cutoffInfo = classifyCommit2027OrderByCutoff(ord, COMMIT_2027_CUTOFF_ISO);
+    if (cutoffInfo.classification === 'LEGACY_OPENING_LINKED') {
+      const linkedRec = {
+        orderCode: ord.orderCode,
+        supplierCode: canonicalSc,
+        legacyOriginalOrderId: cutoffInfo.legacyOriginalOrderId,
+        checkIn: ord.checkIn,
+        checkOut: ord.checkOut,
+        rooms,
+        nights2027: contrib.nights2027,
+        reason: cutoffInfo.reason
+      };
+      legacyLinkedOrders.push(linkedRec);
+      if (canonicalSc) ensureSupBucket(canonicalSc).legacyLinkedOrders.push(linkedRec);
+      continue;
+    }
 
     if (!codeRef) {
       pendingCodeOrders.push({
@@ -768,6 +837,17 @@ export async function loadCommit2027OrdersFromIndex({
       continue;
     }
 
+    const monthlyVouchers = emptyMonthlyMap(0);
+    const quarterlyVouchers = emptyQuarterlyMap(0);
+    if (contrib.vouchers2027 > 0) {
+      const ciMonth = Number(String(ord.checkIn || '').slice(5, 7)) || 1;
+      const ciYear = Number(String(ord.checkIn || '').slice(0, 4)) || yearNum;
+      const mIdx = ciYear === yearNum ? Math.max(1, Math.min(12, ciMonth)) : 1;
+      const qIdx = Math.ceil(mIdx / 3);
+      monthlyVouchers[`T${mIdx}`] = contrib.vouchers2027;
+      quarterlyVouchers[`Q${qIdx}`] = contrib.vouchers2027;
+    }
+
     const orderSummary = {
       orderCode: ord.orderCode,
       supplierCode: canonicalSc,
@@ -775,7 +855,11 @@ export async function loadCommit2027OrdersFromIndex({
       guestRepName: ord.guestRepName || '',
       salesName: ord.salesName || '',
       branch: ord.branch || '',
+      createdAt: ord.createdAt || ord.orderCreatedAt || ord.bookedAt || '',
       bookedDate: ord.bookedDate || '',
+      cutoffClass: cutoffInfo.classification,
+      isEligibleNewWeb: cutoffInfo.isEligibleNewWeb,
+      legacyOriginalOrderId: cutoffInfo.legacyOriginalOrderId,
       checkIn: ord.checkIn,
       checkOut: ord.checkOut,
       rooms,
@@ -785,7 +869,12 @@ export async function loadCommit2027OrdersFromIndex({
       voucherQty: contrib.vouchers2027,
       status: ord.status || '',
       bucket: contrib.bucket,
-      quarterlyNights: contrib.split.byQuarter
+      monthlyNights: contrib.nights2027 > 0 ? { ...contrib.split.byMonth } : emptyMonthlyMap(0),
+      quarterlyNights: contrib.nights2027 > 0 ? { ...contrib.split.byQuarter } : emptyQuarterlyMap(0),
+      monthlyRevenueVnd: contrib.revenueVnd2027 > 0 ? { ...contrib.split.revenueVndByMonth } : emptyMonthlyMap(0),
+      quarterlyRevenueVnd: contrib.revenueVnd2027 > 0 ? { ...contrib.split.revenueVndByQuarter } : emptyQuarterlyMap(0),
+      monthlyVouchers,
+      quarterlyVouchers
     };
 
     const b = ensureSupBucket(canonicalSc);
@@ -849,9 +938,987 @@ export async function loadCommit2027OrdersFromIndex({
     confirmedOrders,
     pendingCodeOrders,
     unattributedLegacyOrders,
+    legacyLinkedOrders,
     noShowOrders,
     lockOrders,
     bySupplierCode
+  };
+}
+
+/**
+ * Deterministic idempotency key for `_WEB_OPENING_2027` snapshot records:
+ *   `snapshotId + contractFundId + period + unit`
+ */
+export function buildOpeningSnapshotKey({
+  snapshotId = COMMIT_2027_SNAPSHOT_ID,
+  contractFundId = '',
+  period = 'YEAR',
+  unit = 'NIGHTS'
+} = {}) {
+  const sId = sanitizeOpsText(snapshotId || COMMIT_2027_SNAPSHOT_ID, 64).toUpperCase().replace(/\s+/g, '_');
+  const cfId = normalizeCommit2027ContractFundId(contractFundId || '') || sanitizeOpsText(contractFundId || '', 96).toUpperCase();
+  const per = sanitizeOpsText(period || 'YEAR', 16).toUpperCase().replace(/\s+/g, '_');
+  const uInfo = (unit === 'NIGHTS' || unit === 'REVENUE_TRD' || unit === 'VOUCHER')
+    ? unit
+    : normalizeCommit2027UnitStrict(unit).unitCode;
+  return `${sId}|${cfId}|${per}|${uInfo}`;
+}
+
+/**
+ * Deterministic idempotency key for legacy opening delta events:
+ *   `deltaEventId + eventVersion`
+ */
+export function buildOpeningDeltaKey({ deltaEventId = '', eventVersion = 'v1' } = {}) {
+  const id = sanitizeOpsText(deltaEventId || '', 96).toUpperCase().replace(/\s+/g, '_');
+  const ver = sanitizeOpsText(String(eventVersion ?? 'v1'), 32).toUpperCase().replace(/\s+/g, '_');
+  if (!id) return '';
+  return `${id}@${ver || 'V1'}`;
+}
+
+/**
+ * Parse order creation timestamp with strict Asia/Ho_Chi_Minh (+07:00) handling.
+ * Date-only strings (`YYYY-MM-DD`) are anchored at 00:00:00+07:00.
+ */
+export function parseCommit2027OrderCreatedMs(order = {}) {
+  const raw = String(
+    order?.createdAt
+    || order?.orderCreatedAt
+    || order?.bookedAt
+    || order?.bookedDate
+    || ''
+  ).trim();
+  if (!raw) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const ms = Date.parse(`${raw}T00:00:00+07:00`);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?$/.test(raw)) {
+    const normalized = raw.replace(' ', 'T');
+    const ms = Date.parse(`${normalized}+07:00`);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Classify an order against the 2027 opening cutoff (`2027-01-01T00:00:00+07:00` ICT):
+ * - Any order linked to `legacyOriginalOrderId` (re-entered onto Web after cutoff) is
+ *   `LEGACY_OPENING_LINKED` -> NEVER counted as new Web production (0 double-count).
+ * - Orders created strictly `< cutoff` -> `PRE_CUTOFF_OPENING` (covered by Sheet opening).
+ * - Orders created `>= cutoff` without `legacyOriginalOrderId` -> `POST_CUTOFF_NEW_WEB`.
+ */
+export function classifyCommit2027OrderByCutoff(order = {}, cutoffIso = COMMIT_2027_CUTOFF_ISO) {
+  const legacyOriginalOrderId = sanitizeOpsText(
+    order?.legacyOriginalOrderId || order?.legacyOrderId || '',
+    96
+  );
+  const isLegacyLink = Boolean(
+    legacyOriginalOrderId
+    || order?.isLegacyOpeningLink === true
+    || order?.openingLinked === true
+    || foldAscii(order?.sourceType || '') === 'legacy_opening_import'
+  );
+  if (isLegacyLink) {
+    return {
+      classification: 'LEGACY_OPENING_LINKED',
+      isEligibleNewWeb: false,
+      legacyOriginalOrderId: legacyOriginalOrderId || String(order?.orderCode || ''),
+      createdAtMs: parseCommit2027OrderCreatedMs(order),
+      cutoffIso,
+      reason: 'LINKED_TO_LEGACY_OPENING'
+    };
+  }
+
+  const cutoffMs = Date.parse(cutoffIso || COMMIT_2027_CUTOFF_ISO);
+  const createdAtMs = parseCommit2027OrderCreatedMs(order);
+  if (createdAtMs === null) {
+    return {
+      classification: 'UNKNOWN_CREATED_AT',
+      isEligibleNewWeb: false,
+      legacyOriginalOrderId: '',
+      createdAtMs: null,
+      cutoffIso,
+      reason: 'MISSING_CREATED_AT'
+    };
+  }
+  if (createdAtMs < cutoffMs) {
+    return {
+      classification: 'PRE_CUTOFF_OPENING',
+      isEligibleNewWeb: false,
+      legacyOriginalOrderId: '',
+      createdAtMs,
+      cutoffIso,
+      reason: 'CREATED_BEFORE_CUTOFF'
+    };
+  }
+  return {
+    classification: 'POST_CUTOFF_NEW_WEB',
+    isEligibleNewWeb: true,
+    legacyOriginalOrderId: '',
+    createdAtMs,
+    cutoffIso,
+    reason: 'CREATED_ON_OR_AFTER_CUTOFF'
+  };
+}
+
+function isOpeningB2ClosedStatus(rawB2) {
+  const f = foldAscii(rawB2);
+  if (!f) return false;
+  if (
+    f.includes('cho chot')
+    || f.includes('chua chot')
+    || f.includes('waiting')
+    || f.includes('pending')
+    || f.includes('draft')
+    || f.includes('nhap')
+  ) {
+    return false;
+  }
+  return (
+    f.includes('da chot')
+    || f.includes('final')
+    || f.includes('locked')
+    || f.includes('verified')
+    || f.includes('confirmed')
+    || f.includes('chot dau ky')
+    || f === 'closed'
+    || f === 'ok'
+  );
+}
+
+function isOpeningRowCheckStatusBlocked(rawCheckStatus) {
+  const f = foldAscii(rawCheckStatus);
+  if (!f) return false;
+  return (
+    f.includes('cho')
+    || f.includes('chua')
+    || f.includes('loi')
+    || f.includes('error')
+    || f.includes('pending')
+    || f.includes('reject')
+    || f.includes('fail')
+    || f.includes('lech')
+    || f.includes('thieu')
+    || f.includes('block')
+  );
+}
+
+/**
+ * Read-only parser for hidden Sheet tab `_WEB_OPENING_2027` (`gid=2027010100`, 28 columns A..AB).
+ * - Cell `B2` (`rawRows[1][1]`) governs snapshot cutoff status (`CHỜ CHỐT ...` vs finalized).
+ * - Row 5 (`index 4`) is header, rows 6+ (`index 5+`) are data rows.
+ * - Anti-fake-zero invariant: when `B2` is `CHỜ CHỐT` or opening value is blank or col `H`/`I`
+ *   is missing/unverified -> NEVER coerces to `0`; marks `WAITING_CUTOFF` or `PENDING_VERIFICATION`
+ *   with `verifiedOpeningValue = null`. NEVER guesses supplier identity by hotel name.
+ */
+export function parseCommit2027OpeningTabValues(rawRows = [], {
+  suppliersByCode = null,
+  aliasToCanonical = null,
+  nowIso = new Date().toISOString()
+} = {}) {
+  const rowsArr = Array.isArray(rawRows) ? rawRows : [];
+  const rawB2 = sanitizeOpsText(rowsArr[1]?.[1] ?? '', 160);
+  const isSnapshotClosed = isOpeningB2ClosedStatus(rawB2);
+  const snapshotStatus = isSnapshotClosed ? 'FINALIZED' : 'WAITING_CUTOFF';
+
+  const headerIdx = 4; // Row 5 (0-based index 4)
+  const dataStartIdx = 5; // Row 6 (0-based index 5+)
+  const headerRow = Array.isArray(rowsArr[headerIdx]) ? rowsArr[headerIdx] : [];
+
+  const supCanonLookup = new Map();
+  const extAlias = new Map(aliasToCanonical instanceof Map ? aliasToCanonical.entries() : []);
+  const hasCatalog = Boolean(suppliersByCode && typeof suppliersByCode === 'object' && Object.keys(suppliersByCode).length > 0);
+  if (hasCatalog) {
+    for (const [code, sup] of Object.entries(suppliersByCode)) {
+      if (!sup || typeof sup !== 'object' || sup.isAliasRedirect === true || sup.active === false) continue;
+      const upCode = cleanOpsDocId(code || sup.supplierCode || '', 40).toUpperCase();
+      if (!upCode) continue;
+      const cKey = canonicalSupplierCodeKey(upCode);
+      if (cKey) supCanonLookup.set(cKey, sup);
+      const shortC = cleanOpsDocId(sup.shortSupplierCode || '', 40).toUpperCase();
+      if (shortC) {
+        extAlias.set(shortC, upCode);
+        const sKey = canonicalSupplierCodeKey(shortC);
+        if (sKey && !supCanonLookup.has(sKey)) supCanonLookup.set(sKey, sup);
+      }
+      if (sup.legacySupplierCode) {
+        const legC = cleanOpsDocId(sup.legacySupplierCode, 40).toUpperCase();
+        if (legC && !extAlias.has(legC)) extAlias.set(legC, upCode);
+      }
+    }
+  }
+
+  const parsedRows = [];
+  const verifiedRows = [];
+  const pendingRows = [];
+  const byContractFundId = {};
+  const recordsByKey = {};
+
+  for (let i = dataStartIdx; i < rowsArr.length; i += 1) {
+    const r = Array.isArray(rowsArr[i]) ? rowsArr[i] : [];
+    const rawSnapshotId = sanitizeOpsText(r[0] ?? '', 64) || COMMIT_2027_SNAPSHOT_ID;
+    const rawCutoffIct = sanitizeOpsText(r[1] ?? '', 64) || COMMIT_2027_CUTOFF_ISO;
+    const capturedAtIct = sanitizeOpsText(r[2] ?? '', 64);
+    const sourceModifiedAt = sanitizeOpsText(r[3] ?? '', 64);
+    const sourceProductCode = sanitizeOpsText(r[4] ?? '', 64).toUpperCase();
+    const supplierName = sanitizeOpsText(r[5] ?? '', 160);
+    const legacySupplierCode = sanitizeOpsText(r[6] ?? '', 64).toUpperCase();
+    const rawVerifiedCode = sanitizeOpsText(r[7] ?? '', 64).toUpperCase();
+    const rawContractFundId = sanitizeOpsText(r[8] ?? '', 96);
+    const rawUnit = sanitizeOpsText(r[9] ?? '', 40);
+    const commitAtSource = parseSheetNumericValue(r[10]);
+    const rawOpeningYear = parseSheetNumericValue(r[11]);
+
+    if (!sourceProductCode && !supplierName && !rawVerifiedCode && !rawContractFundId) continue;
+    const fProd = foldAscii(sourceProductCode);
+    const fName = foldAscii(supplierName);
+    if (fProd === 'ma sp nguon' || fName === 'ten ncc' || fName === 'tong cong') continue;
+
+    const unitInfo = normalizeCommit2027UnitStrict(rawUnit);
+    const verifiedWebSupplierCode = isOfficialWebSupplierCode(rawVerifiedCode)
+      ? cleanOpsDocId(rawVerifiedCode, 40).toUpperCase()
+      : '';
+    const cfCheck = validateCommit2027ContractFundId(rawContractFundId, {
+      supplierCode: verifiedWebSupplierCode || rawVerifiedCode
+    });
+    const contractFundId = cfCheck.ok ? cfCheck.contractFundId : '';
+
+    const rawMonthlyOpening = {};
+    const normalizedMonthlyOpening = {};
+    for (let m = 1; m <= 12; m += 1) {
+      const mk = `T${m}`;
+      const rawM = parseSheetNumericValue(r[11 + m]); // cols M..X -> indices 12..23
+      rawMonthlyOpening[mk] = rawM;
+      normalizedMonthlyOpening[mk] = rawM === null
+        ? null
+        : (unitInfo.unitCode === 'REVENUE_TRD' ? normalizeRevenueToMillion(rawM, unitInfo) : round2(rawM));
+    }
+
+    const sourceSummaryRow = parseSheetIntOrNull(r[24]);
+    const checkStatus = sanitizeOpsText(r[25] ?? '', 80);
+    const sourceUpdatedAt = sanitizeOpsText(r[26] ?? '', 64);
+    const note = sanitizeOpsText(r[27] ?? '', 300);
+
+    // Strictly resolve against catalog by official code ONLY (NEVER by hotel name!)
+    let resolvedCatalogSupplierCode = verifiedWebSupplierCode;
+    let catalogMatched = !hasCatalog;
+    if (hasCatalog && verifiedWebSupplierCode) {
+      const mapped = extAlias.get(verifiedWebSupplierCode) || verifiedWebSupplierCode;
+      const directSup = suppliersByCode[mapped] || supCanonLookup.get(canonicalSupplierCodeKey(mapped)) || null;
+      if (directSup) {
+        resolvedCatalogSupplierCode = cleanOpsDocId(directSup.supplierCode || mapped, 40).toUpperCase();
+        catalogMatched = true;
+      } else {
+        catalogMatched = false;
+      }
+    }
+
+    let status = 'VERIFIED';
+    let verificationReason = 'OK';
+    if (!isSnapshotClosed) {
+      status = 'WAITING_CUTOFF';
+      verificationReason = 'SNAPSHOT_WAITING_CUTOFF';
+    } else if (!verifiedWebSupplierCode) {
+      status = 'PENDING_VERIFICATION';
+      verificationReason = 'MISSING_VERIFIED_WEB_SUPPLIER_CODE';
+    } else if (!contractFundId) {
+      status = 'PENDING_VERIFICATION';
+      verificationReason = cfCheck.code || 'MISSING_CONTRACT_FUND_ID';
+    } else if (rawOpeningYear === null) {
+      status = 'PENDING_VERIFICATION';
+      verificationReason = 'EMPTY_OPENING_VALUE';
+    } else if (isOpeningRowCheckStatusBlocked(checkStatus)) {
+      status = 'PENDING_VERIFICATION';
+      verificationReason = 'ROW_CHECK_STATUS_NOT_VERIFIED';
+    } else if (hasCatalog && !catalogMatched) {
+      status = 'PENDING_VERIFICATION';
+      verificationReason = 'WEB_SUPPLIER_CODE_NOT_FOUND';
+    }
+
+    const isVerified = status === 'VERIFIED';
+    const verifiedOpeningValue = isVerified
+      ? (unitInfo.unitCode === 'REVENUE_TRD' ? normalizeRevenueToMillion(rawOpeningYear, unitInfo) : round2(rawOpeningYear))
+      : null;
+    const verifiedMonthlyOpening = isVerified ? { ...normalizedMonthlyOpening } : emptyMonthlyMap(null);
+    const verifiedQuarterlyOpening = isVerified
+      ? sumSheetMonthsToQuarters(verifiedMonthlyOpening)
+      : emptyQuarterlyMap(null);
+
+    const idempotencyKey = contractFundId
+      ? buildOpeningSnapshotKey({
+        snapshotId: rawSnapshotId,
+        contractFundId,
+        period: 'YEAR',
+        unit: unitInfo.unitCode
+      })
+      : '';
+
+    const monthlyIdempotencyKeys = {};
+    if (contractFundId) {
+      for (let m = 1; m <= 12; m += 1) {
+        const mk = `T${m}`;
+        monthlyIdempotencyKeys[mk] = buildOpeningSnapshotKey({
+          snapshotId: rawSnapshotId,
+          contractFundId,
+          period: mk,
+          unit: unitInfo.unitCode
+        });
+      }
+    }
+
+    const rec = {
+      rowNumber: i + 1,
+      snapshotId: rawSnapshotId,
+      cutoffIct: rawCutoffIct,
+      capturedAtIct,
+      sourceModifiedAt,
+      sourceProductCode,
+      supplierName,
+      legacySupplierCode,
+      rawVerifiedWebSupplierCode: rawVerifiedCode,
+      verifiedWebSupplierCode,
+      canonicalWebSupplierCode: isVerified ? resolvedCatalogSupplierCode : '',
+      contractFundId,
+      rawContractFundId,
+      unit: unitInfo.unit,
+      unitDisplay: unitInfo.unitDisplay,
+      unitCode: unitInfo.unitCode,
+      commitAtSource: commitAtSource === null
+        ? null
+        : (unitInfo.unitCode === 'REVENUE_TRD' ? normalizeRevenueToMillion(commitAtSource, unitInfo) : round2(commitAtSource)),
+      rawOpeningYearValue: rawOpeningYear,
+      rawMonthlyOpening,
+      verifiedOpeningValue,
+      verifiedMonthlyOpening,
+      verifiedQuarterlyOpening,
+      sourceSummaryRow,
+      checkStatus,
+      sourceUpdatedAt,
+      note,
+      status,
+      isVerified,
+      verificationReason,
+      idempotencyKey,
+      monthlyIdempotencyKeys
+    };
+
+    parsedRows.push(rec);
+    if (isVerified) {
+      verifiedRows.push(rec);
+      if (idempotencyKey && !recordsByKey[idempotencyKey]) {
+        recordsByKey[idempotencyKey] = rec;
+      }
+      if (contractFundId && !byContractFundId[contractFundId]) {
+        byContractFundId[contractFundId] = rec;
+      }
+    } else {
+      pendingRows.push(rec);
+    }
+  }
+
+  let overallStatus = snapshotStatus;
+  if (isSnapshotClosed) {
+    if (verifiedRows.length === 0 && parsedRows.length > 0) overallStatus = 'PENDING_VERIFICATION';
+    else if (verifiedRows.length > 0 && pendingRows.length > 0) overallStatus = 'PARTIAL_VERIFIED';
+    else if (verifiedRows.length > 0) overallStatus = 'VERIFIED';
+    else overallStatus = 'EMPTY';
+  }
+
+  return {
+    tabName: COMMIT_2027_OPENING_TAB_NAME,
+    gid: COMMIT_2027_OPENING_GID,
+    snapshotId: parsedRows[0]?.snapshotId || COMMIT_2027_SNAPSHOT_ID,
+    cutoffIct: parsedRows[0]?.cutoffIct || COMMIT_2027_CUTOFF_ISO,
+    b2RawStatus: rawB2,
+    isSnapshotClosed,
+    status: overallStatus,
+    headerFound: headerRow.length > 0,
+    totalRows: parsedRows.length,
+    verifiedCount: verifiedRows.length,
+    pendingCount: pendingRows.length,
+    rows: parsedRows,
+    verifiedRows,
+    pendingRows,
+    byContractFundId,
+    recordsByKey,
+    readOnly: true,
+    parsedAt: nowIso
+  };
+}
+
+/**
+ * Atomic & strictly idempotent read-only import of `_WEB_OPENING_2027`.
+ * - When `B2` is `WAITING_CUTOFF` (`CHỜ CHỐT`), performs atomic NO-OP without inserting `0`
+ *   or wiping previously verified records.
+ * - Keyed by `snapshotId + contractFundId + period + unit` (`buildOpeningSnapshotKey`).
+ * - Importing the same snapshot 3x in a row produces 0 duplicates and identical `webSold` & `remainingWeb`.
+ * - Preserves `deltasByEventKey` completely untouched across re-imports.
+ */
+export function importCommit2027OpeningSnapshot(existingStore = null, parsedOpening = null, {
+  suppliersByCode = null,
+  aliasToCanonical = null,
+  nowIso = new Date().toISOString()
+} = {}) {
+  const prev = existingStore && typeof existingStore === 'object' ? existingStore : {};
+  const nextRecordsByKey = {};
+  for (const [k, v] of Object.entries(prev.recordsByKey || {})) {
+    if (k && v && typeof v === 'object') nextRecordsByKey[k] = { ...v, verifiedMonthlyOpening: { ...(v.verifiedMonthlyOpening || {}) } };
+  }
+  const nextByCfId = {};
+  for (const [k, v] of Object.entries(prev.byContractFundId || {})) {
+    if (k && v && typeof v === 'object') nextByCfId[k] = { ...v, verifiedMonthlyOpening: { ...(v.verifiedMonthlyOpening || {}) } };
+  }
+  const nextDeltas = {};
+  for (const [k, v] of Object.entries(prev.deltasByEventKey || {})) {
+    if (k && v && typeof v === 'object') nextDeltas[k] = { ...v, monthlyDeltas: { ...(v.monthlyDeltas || {}) } };
+  }
+
+  const parsed = Array.isArray(parsedOpening)
+    ? parseCommit2027OpeningTabValues(parsedOpening, { suppliersByCode, aliasToCanonical, nowIso })
+    : (parsedOpening && typeof parsedOpening === 'object' ? parsedOpening : null);
+
+  if (!parsed || parsed.status === 'WAITING_CUTOFF' || parsed.isSnapshotClosed === false) {
+    const store = {
+      snapshotId: parsed?.snapshotId || prev.snapshotId || COMMIT_2027_SNAPSHOT_ID,
+      cutoffIct: parsed?.cutoffIct || prev.cutoffIct || COMMIT_2027_CUTOFF_ISO,
+      b2RawStatus: parsed?.b2RawStatus || prev.b2RawStatus || '',
+      status: Object.keys(nextRecordsByKey).length > 0 ? (prev.status || 'IMPORTED') : 'WAITING_CUTOFF',
+      recordsByKey: nextRecordsByKey,
+      byContractFundId: nextByCfId,
+      deltasByEventKey: nextDeltas,
+      pendingRows: Array.isArray(parsed?.pendingRows) ? parsed.pendingRows.slice() : (Array.isArray(prev.pendingRows) ? prev.pendingRows.slice() : []),
+      importCount: Number(prev.importCount || 0),
+      lastImportedAt: prev.lastImportedAt || '',
+      readOnly: true
+    };
+    return {
+      ok: true,
+      applied: false,
+      status: 'WAITING_CUTOFF',
+      importedCount: 0,
+      unchangedCount: Object.keys(nextRecordsByKey).length,
+      pendingCount: store.pendingRows.length,
+      store
+    };
+  }
+
+  const hasCatalog = Boolean(suppliersByCode && typeof suppliersByCode === 'object' && Object.keys(suppliersByCode).length > 0);
+  const extAlias = new Map(aliasToCanonical instanceof Map ? aliasToCanonical.entries() : []);
+  const supCanonLookup = new Map();
+  if (hasCatalog) {
+    for (const [code, sup] of Object.entries(suppliersByCode)) {
+      if (!sup || typeof sup !== 'object' || sup.isAliasRedirect === true || sup.active === false) continue;
+      const upCode = cleanOpsDocId(code || sup.supplierCode || '', 40).toUpperCase();
+      if (!upCode) continue;
+      const cKey = canonicalSupplierCodeKey(upCode);
+      if (cKey) supCanonLookup.set(cKey, sup);
+      const shortC = cleanOpsDocId(sup.shortSupplierCode || '', 40).toUpperCase();
+      if (shortC) {
+        extAlias.set(shortC, upCode);
+        const sKey = canonicalSupplierCodeKey(shortC);
+        if (sKey && !supCanonLookup.has(sKey)) supCanonLookup.set(sKey, sup);
+      }
+    }
+  }
+
+  let importedCount = 0;
+  let unchangedCount = 0;
+  const nextPending = Array.isArray(parsed.pendingRows) ? parsed.pendingRows.slice() : [];
+
+  for (const row of (Array.isArray(parsed.verifiedRows) ? parsed.verifiedRows : [])) {
+    if (!row || row.isVerified !== true || row.verifiedOpeningValue === null || !row.contractFundId || !row.verifiedWebSupplierCode) {
+      if (row) nextPending.push({ ...row, status: 'PENDING_VERIFICATION', isVerified: false, verifiedOpeningValue: null });
+      continue;
+    }
+
+    let canonCode = row.canonicalWebSupplierCode || row.verifiedWebSupplierCode;
+    if (hasCatalog) {
+      const mapped = extAlias.get(row.verifiedWebSupplierCode) || row.verifiedWebSupplierCode;
+      const matchedSup = suppliersByCode[mapped] || supCanonLookup.get(canonicalSupplierCodeKey(mapped)) || null;
+      if (!matchedSup) {
+        nextPending.push({
+          ...row,
+          status: 'PENDING_VERIFICATION',
+          isVerified: false,
+          verifiedOpeningValue: null,
+          verificationReason: 'WEB_SUPPLIER_CODE_NOT_FOUND'
+        });
+        continue;
+      }
+      canonCode = cleanOpsDocId(matchedSup.supplierCode || mapped, 40).toUpperCase();
+    }
+
+    const key = row.idempotencyKey || buildOpeningSnapshotKey({
+      snapshotId: row.snapshotId || COMMIT_2027_SNAPSHOT_ID,
+      contractFundId: row.contractFundId,
+      period: 'YEAR',
+      unit: row.unitCode || row.unit
+    });
+    if (!key) continue;
+
+    if (nextRecordsByKey[key]) {
+      // Strictly idempotent: never re-add or overwrite immutable verified snapshot!
+      unchangedCount += 1;
+      continue;
+    }
+
+    const immutableRec = {
+      ...row,
+      canonicalWebSupplierCode: canonCode,
+      idempotencyKey: key,
+      verifiedMonthlyOpening: { ...(row.verifiedMonthlyOpening || emptyMonthlyMap(null)) },
+      verifiedQuarterlyOpening: { ...(row.verifiedQuarterlyOpening || emptyQuarterlyMap(null)) },
+      importedAt: nowIso,
+      immutable: true
+    };
+    nextRecordsByKey[key] = immutableRec;
+    nextByCfId[row.contractFundId] = immutableRec;
+    importedCount += 1;
+  }
+
+  const totalVerified = Object.keys(nextRecordsByKey).length;
+  const storeStatus = totalVerified === 0
+    ? 'PENDING_VERIFICATION'
+    : (nextPending.length > 0 ? 'PARTIAL_VERIFIED' : 'IMPORTED');
+
+  const store = {
+    snapshotId: parsed.snapshotId || COMMIT_2027_SNAPSHOT_ID,
+    cutoffIct: parsed.cutoffIct || COMMIT_2027_CUTOFF_ISO,
+    b2RawStatus: parsed.b2RawStatus || '',
+    status: storeStatus,
+    recordsByKey: nextRecordsByKey,
+    byContractFundId: nextByCfId,
+    deltasByEventKey: nextDeltas,
+    pendingRows: nextPending,
+    importCount: Number(prev.importCount || 0) + 1,
+    lastImportedAt: nowIso,
+    readOnly: true
+  };
+
+  return {
+    ok: true,
+    applied: importedCount > 0,
+    status: storeStatus,
+    importedCount,
+    unchangedCount,
+    pendingCount: nextPending.length,
+    totalVerified,
+    store
+  };
+}
+
+/**
+ * Record an idempotent legacy opening adjustment delta (post-cutoff cancel/modify of pre-cutoff
+ * opening booking, or late supplier confirmation for pre-cutoff booking).
+ * - Keyed by `deltaEventId + eventVersion` (re-applying the same event is a safe no-op).
+ * - Adjusts exact stay months (`T1..T12`) & year total WITHOUT mutating the immutable opening snapshot.
+ * - Enforces strict unit matching (NEVER mixes Đêm / trđ / VC).
+ */
+export function applyOpeningLegacyDelta(openingStore = null, deltaEvent = {}, {
+  nowIso = new Date().toISOString()
+} = {}) {
+  const prev = openingStore && typeof openingStore === 'object' ? openingStore : {};
+  const nextRecordsByKey = {};
+  for (const [k, v] of Object.entries(prev.recordsByKey || {})) {
+    if (k && v && typeof v === 'object') nextRecordsByKey[k] = { ...v, verifiedMonthlyOpening: { ...(v.verifiedMonthlyOpening || {}) } };
+  }
+  const nextByCfId = {};
+  for (const [k, v] of Object.entries(prev.byContractFundId || {})) {
+    if (k && v && typeof v === 'object') nextByCfId[k] = { ...v, verifiedMonthlyOpening: { ...(v.verifiedMonthlyOpening || {}) } };
+  }
+  const nextDeltas = {};
+  for (const [k, v] of Object.entries(prev.deltasByEventKey || {})) {
+    if (k && v && typeof v === 'object') nextDeltas[k] = { ...v, monthlyDeltas: { ...(v.monthlyDeltas || {}) } };
+  }
+
+  const baseStore = {
+    ...prev,
+    snapshotId: prev.snapshotId || COMMIT_2027_SNAPSHOT_ID,
+    cutoffIct: prev.cutoffIct || COMMIT_2027_CUTOFF_ISO,
+    recordsByKey: nextRecordsByKey,
+    byContractFundId: nextByCfId,
+    deltasByEventKey: nextDeltas,
+    pendingRows: Array.isArray(prev.pendingRows) ? prev.pendingRows.slice() : []
+  };
+
+  const deltaEventId = sanitizeOpsText(deltaEvent?.deltaEventId || '', 96);
+  const eventVersion = sanitizeOpsText(String(deltaEvent?.eventVersion ?? 'v1'), 32) || 'v1';
+  const deltaKey = buildOpeningDeltaKey({ deltaEventId, eventVersion });
+  if (!deltaKey) {
+    return { ok: false, error: 'DELTA_EVENT_ID_REQUIRED', applied: false, idempotentDuplicate: false, store: baseStore };
+  }
+
+  const contractFundId = normalizeCommit2027ContractFundId(deltaEvent?.contractFundId || '');
+  if (!contractFundId) {
+    return { ok: false, error: 'CONTRACT_FUND_ID_REQUIRED', applied: false, idempotentDuplicate: false, store: baseStore };
+  }
+
+  const reason = sanitizeOpsText(deltaEvent?.reason || '', 300);
+  if (!reason) {
+    return { ok: false, error: 'DELTA_REASON_REQUIRED', applied: false, idempotentDuplicate: false, store: baseStore };
+  }
+
+  const legacyEvidence = deltaEvent?.legacyEvidence ?? deltaEvent?.legacyOriginalOrderId ?? '';
+  const hasEvidence = typeof legacyEvidence === 'string'
+    ? Boolean(legacyEvidence.trim())
+    : Boolean(legacyEvidence && typeof legacyEvidence === 'object' && Object.keys(legacyEvidence).length > 0);
+  if (!hasEvidence) {
+    return { ok: false, error: 'LEGACY_EVIDENCE_REQUIRED', applied: false, idempotentDuplicate: false, store: baseStore };
+  }
+
+  if (nextDeltas[deltaKey]) {
+    return {
+      ok: true,
+      applied: false,
+      idempotentDuplicate: true,
+      deltaKey,
+      deltaRecord: nextDeltas[deltaKey],
+      store: baseStore
+    };
+  }
+
+  const matchedOpening = nextByCfId[contractFundId] || null;
+  const rawUnit = deltaEvent?.unitCode || deltaEvent?.unit || matchedOpening?.unit || 'Đêm';
+  const unitInfo = (rawUnit === 'NIGHTS' || rawUnit === 'REVENUE_TRD' || rawUnit === 'VOUCHER')
+    ? {
+      unit: rawUnit === 'REVENUE_TRD' ? 'VND' : (rawUnit === 'VOUCHER' ? 'Voucher' : 'Đêm'),
+      unitDisplay: rawUnit === 'REVENUE_TRD' ? 'trđ' : (rawUnit === 'VOUCHER' ? 'VC' : 'Đêm'),
+      unitCode: rawUnit
+    }
+    : normalizeCommit2027UnitStrict(rawUnit);
+
+  if (matchedOpening && matchedOpening.unitCode && matchedOpening.unitCode !== unitInfo.unitCode) {
+    return {
+      ok: false,
+      error: 'UNIT_MISMATCH',
+      applied: false,
+      idempotentDuplicate: false,
+      store: baseStore
+    };
+  }
+
+  const monthlyDeltas = emptyMonthlyMap(0);
+  let hasMonthlyInput = false;
+  if (deltaEvent?.monthlyDeltas && typeof deltaEvent.monthlyDeltas === 'object') {
+    for (let m = 1; m <= 12; m += 1) {
+      const mk = `T${m}`;
+      const rawV = deltaEvent.monthlyDeltas[mk];
+      if (rawV !== undefined && rawV !== null && rawV !== '' && Number.isFinite(Number(rawV))) {
+        const val = unitInfo.unitCode === 'REVENUE_TRD'
+          ? normalizeRevenueToMillion(Number(rawV), unitInfo)
+          : round2(Number(rawV));
+        monthlyDeltas[mk] = val;
+        hasMonthlyInput = true;
+      }
+    }
+  }
+
+  let deltaValue = null;
+  if (deltaEvent?.deltaValue !== undefined && deltaEvent?.deltaValue !== null && deltaEvent?.deltaValue !== '' && Number.isFinite(Number(deltaEvent.deltaValue))) {
+    deltaValue = unitInfo.unitCode === 'REVENUE_TRD'
+      ? normalizeRevenueToMillion(Number(deltaEvent.deltaValue), unitInfo)
+      : round2(Number(deltaEvent.deltaValue));
+  } else if (hasMonthlyInput) {
+    let sum = 0;
+    for (let m = 1; m <= 12; m += 1) sum += monthlyDeltas[`T${m}`];
+    deltaValue = round2(sum);
+  }
+
+  if (deltaValue === null || !Number.isFinite(deltaValue)) {
+    return { ok: false, error: 'DELTA_VALUE_REQUIRED', applied: false, idempotentDuplicate: false, store: baseStore };
+  }
+
+  if (!hasMonthlyInput && deltaEvent?.stayMonth) {
+    const smMatch = /^T?(\d{1,2})$/i.exec(String(deltaEvent.stayMonth).trim());
+    if (smMatch) {
+      const mNum = Number(smMatch[1]);
+      if (mNum >= 1 && mNum <= 12) {
+        monthlyDeltas[`T${mNum}`] = deltaValue;
+      }
+    }
+  }
+
+  const quarterlyDeltas = emptyQuarterlyMap(0);
+  for (let q = 1; q <= 4; q += 1) {
+    const startM = (q - 1) * 3 + 1;
+    quarterlyDeltas[`Q${q}`] = round2(
+      monthlyDeltas[`T${startM}`] + monthlyDeltas[`T${startM + 1}`] + monthlyDeltas[`T${startM + 2}`]
+    );
+  }
+
+  const deltaRecord = {
+    deltaKey,
+    deltaEventId,
+    eventVersion,
+    contractFundId,
+    supplierCode: cleanOpsDocId(deltaEvent?.supplierCode || matchedOpening?.canonicalWebSupplierCode || matchedOpening?.verifiedWebSupplierCode || '', 40).toUpperCase(),
+    unit: unitInfo.unit,
+    unitDisplay: unitInfo.unitDisplay,
+    unitCode: unitInfo.unitCode,
+    deltaType: sanitizeOpsText(deltaEvent?.deltaType || 'cancel_opening_booking', 64),
+    deltaValue,
+    monthlyDeltas,
+    quarterlyDeltas,
+    reason,
+    legacyEvidence: typeof legacyEvidence === 'string' ? sanitizeOpsText(legacyEvidence, 240) : { ...legacyEvidence },
+    verified: deltaEvent?.verified !== false,
+    appliedBy: sanitizeOpsText(deltaEvent?.appliedBy || '', 120),
+    appliedAt: sanitizeOpsText(deltaEvent?.appliedAt || nowIso, 64)
+  };
+
+  nextDeltas[deltaKey] = deltaRecord;
+
+  return {
+    ok: true,
+    applied: true,
+    idempotentDuplicate: false,
+    deltaKey,
+    deltaRecord,
+    store: baseStore
+  };
+}
+
+/**
+ * Sum all verified legacy opening deltas matching a contractFundId & unitCode.
+ */
+export function summarizeOpeningDeltasForContract(openingStoreOrDeltas = null, contractFundId = '', unitCode = 'NIGHTS') {
+  const cfId = normalizeCommit2027ContractFundId(contractFundId || '');
+  const uCode = (unitCode === 'NIGHTS' || unitCode === 'REVENUE_TRD' || unitCode === 'VOUCHER')
+    ? unitCode
+    : normalizeCommit2027UnitStrict(unitCode).unitCode;
+  const list = Array.isArray(openingStoreOrDeltas)
+    ? openingStoreOrDeltas
+    : Object.values(openingStoreOrDeltas?.deltasByEventKey || {});
+
+  const monthlyDeltas = emptyMonthlyMap(0);
+  const quarterlyDeltas = emptyQuarterlyMap(0);
+  const matched = [];
+  let totalDelta = 0;
+
+  for (const d of list) {
+    if (!d || typeof d !== 'object' || d.verified === false) continue;
+    const dCf = normalizeCommit2027ContractFundId(d.contractFundId || '');
+    if (!cfId || dCf !== cfId) continue;
+    const dUnit = (d.unitCode === 'NIGHTS' || d.unitCode === 'REVENUE_TRD' || d.unitCode === 'VOUCHER')
+      ? d.unitCode
+      : normalizeCommit2027UnitStrict(d.unit || '').unitCode;
+    if (dUnit !== uCode) continue;
+
+    const val = Number(d.deltaValue);
+    if (!Number.isFinite(val)) continue;
+    totalDelta = round2(totalDelta + val);
+    for (let m = 1; m <= 12; m += 1) {
+      const mk = `T${m}`;
+      const mv = Number(d.monthlyDeltas?.[mk] || 0);
+      if (Number.isFinite(mv) && mv !== 0) {
+        monthlyDeltas[mk] = round2(monthlyDeltas[mk] + mv);
+      }
+    }
+    matched.push(d);
+  }
+
+  for (let q = 1; q <= 4; q += 1) {
+    const startM = (q - 1) * 3 + 1;
+    quarterlyDeltas[`Q${q}`] = round2(
+      monthlyDeltas[`T${startM}`] + monthlyDeltas[`T${startM + 1}`] + monthlyDeltas[`T${startM + 2}`]
+    );
+  }
+
+  return {
+    totalDelta,
+    monthlyDeltas,
+    quarterlyDeltas,
+    deltaCount: matched.length,
+    deltas: matched
+  };
+}
+
+/**
+ * Pure calculator for the unified 2027 Web sold formula:
+ *   `webSold2027 = verifiedOpeningValue + eligibleNewWebSold + sum(verifiedLegacyDeltas)`
+ * Applies identically across Year total, T1..T12, Q1..Q4, % achieved, and `remainingWeb = target - webSold2027`.
+ * Strictly enforces:
+ * - Cutoff `00:00:00 01/01/2027 +07:00` (excludes pre-cutoff bookings & `legacyOriginalOrderId`-linked re-entries).
+ * - Cross-year stay-night splitting (`31/12/2026 -> 03/01/2027` x 2 rooms = 4 nights in 2027).
+ * - Strict unit separation (Đêm / trđ / VC — NEVER converts vouchers to nights or mixes units).
+ * - Anti-fake-zero: unverified / WAITING_CUTOFF opening stays `null` (NEVER coerced to `0`).
+ */
+export function computeCommit2027WebSoldWithOpening({
+  openingRecord = null,
+  orders = [],
+  deltas = [],
+  contractFundId = '',
+  unit = 'Đêm',
+  targetAmount = null,
+  isTopAcc = false,
+  targetYear = COMMIT_2027_STAY_YEAR,
+  cutoffIso = COMMIT_2027_CUTOFF_ISO
+} = {}) {
+  const unitInfo = (unit === 'NIGHTS' || unit === 'REVENUE_TRD' || unit === 'VOUCHER')
+    ? {
+      unit: unit === 'REVENUE_TRD' ? 'VND' : (unit === 'VOUCHER' ? 'Voucher' : 'Đêm'),
+      unitDisplay: unit === 'REVENUE_TRD' ? 'trđ' : (unit === 'VOUCHER' ? 'VC' : 'Đêm'),
+      unitCode: unit
+    }
+    : normalizeCommit2027UnitStrict(unit);
+
+  const cfId = normalizeCommit2027ContractFundId(contractFundId || openingRecord?.contractFundId || '');
+  const openingVerified = Boolean(
+    openingRecord
+    && openingRecord.isVerified === true
+    && openingRecord.verifiedOpeningValue !== null
+    && openingRecord.verifiedOpeningValue !== undefined
+    && Number.isFinite(Number(openingRecord.verifiedOpeningValue))
+    && (!openingRecord.unitCode || openingRecord.unitCode === unitInfo.unitCode)
+  );
+  const openingStatus = openingVerified
+    ? 'VERIFIED'
+    : String(openingRecord?.status || 'NOT_PRESENT');
+  const verifiedOpeningValue = openingVerified ? round2(Number(openingRecord.verifiedOpeningValue)) : null;
+
+  const newWebMonthly = emptyMonthlyMap(0);
+  const newWebQuarterly = emptyQuarterlyMap(0);
+  let eligibleNewWebSold = 0;
+  const eligibleNewWebOrders = [];
+  const preCutoffOpeningOrders = [];
+  const legacyLinkedOrders = [];
+  const excludedOrders = [];
+
+  for (const ord of (Array.isArray(orders) ? orders : [])) {
+    if (!ord || typeof ord !== 'object') continue;
+    const cutoffClass = classifyCommit2027OrderByCutoff(ord, cutoffIso);
+    if (cutoffClass.classification === 'LEGACY_OPENING_LINKED') {
+      legacyLinkedOrders.push({ orderCode: ord.orderCode || '', legacyOriginalOrderId: cutoffClass.legacyOriginalOrderId });
+      continue;
+    }
+    if (cutoffClass.classification === 'PRE_CUTOFF_OPENING') {
+      preCutoffOpeningOrders.push({ orderCode: ord.orderCode || '', createdAt: ord.createdAt || ord.bookedDate || '' });
+      continue;
+    }
+    if (!cutoffClass.isEligibleNewWeb) {
+      excludedOrders.push({ orderCode: ord.orderCode || '', reason: cutoffClass.reason });
+      continue;
+    }
+
+    const contrib = computeOrder2027CommitContribution(ord, targetYear);
+    if (!contrib.counted) {
+      excludedOrders.push({ orderCode: ord.orderCode || '', reason: contrib.reason });
+      continue;
+    }
+
+    let orderVal = 0;
+    if (unitInfo.unitCode === 'NIGHTS') {
+      orderVal = contrib.nights2027;
+      if (orderVal > 0) {
+        for (let m = 1; m <= 12; m += 1) {
+          const mk = `T${m}`;
+          newWebMonthly[mk] = round2(newWebMonthly[mk] + contrib.split.byMonth[mk]);
+        }
+        for (let q = 1; q <= 4; q += 1) {
+          const qk = `Q${q}`;
+          newWebQuarterly[qk] = round2(newWebQuarterly[qk] + contrib.split.byQuarter[qk]);
+        }
+      }
+    } else if (unitInfo.unitCode === 'REVENUE_TRD') {
+      orderVal = round2(contrib.revenueVnd2027 / 1_000_000);
+      if (orderVal > 0) {
+        for (let m = 1; m <= 12; m += 1) {
+          const mk = `T${m}`;
+          newWebMonthly[mk] = round2(newWebMonthly[mk] + (contrib.split.revenueVndByMonth[mk] / 1_000_000));
+        }
+        for (let q = 1; q <= 4; q += 1) {
+          const qk = `Q${q}`;
+          newWebQuarterly[qk] = round2(newWebQuarterly[qk] + (contrib.split.revenueVndByQuarter[qk] / 1_000_000));
+        }
+      }
+    } else {
+      orderVal = contrib.vouchers2027;
+      if (orderVal > 0) {
+        const ciMonth = Number(String(ord.checkIn || '').slice(5, 7)) || 1;
+        const ciYear = Number(String(ord.checkIn || '').slice(0, 4)) || targetYear;
+        const mIdx = ciYear === targetYear ? Math.max(1, Math.min(12, ciMonth)) : 1;
+        const qIdx = Math.ceil(mIdx / 3);
+        newWebMonthly[`T${mIdx}`] = round2(newWebMonthly[`T${mIdx}`] + orderVal);
+        newWebQuarterly[`Q${qIdx}`] = round2(newWebQuarterly[`Q${qIdx}`] + orderVal);
+      }
+    }
+
+    if (orderVal > 0) {
+      eligibleNewWebSold = round2(eligibleNewWebSold + orderVal);
+      eligibleNewWebOrders.push({
+        orderCode: ord.orderCode || '',
+        value: orderVal,
+        unit: unitInfo.unitDisplay
+      });
+    }
+  }
+
+  const deltaSummary = cfId
+    ? summarizeOpeningDeltasForContract(deltas, cfId, unitInfo.unitCode)
+    : { totalDelta: 0, monthlyDeltas: emptyMonthlyMap(0), quarterlyDeltas: emptyQuarterlyMap(0), deltaCount: 0, deltas: [] };
+
+  const webSold2027 = openingVerified
+    ? round2(verifiedOpeningValue + eligibleNewWebSold + deltaSummary.totalDelta)
+    : null;
+
+  const monthlyWeb2027 = emptyMonthlyMap(null);
+  const quarterlyWeb2027 = emptyQuarterlyMap(null);
+  if (openingVerified) {
+    for (let m = 1; m <= 12; m += 1) {
+      const mk = `T${m}`;
+      const opM = openingRecord.verifiedMonthlyOpening?.[mk];
+      const hasOpM = opM !== null && opM !== undefined && Number.isFinite(Number(opM));
+      const baseOp = hasOpM ? Number(opM) : 0;
+      monthlyWeb2027[mk] = round2(baseOp + newWebMonthly[mk] + deltaSummary.monthlyDeltas[mk]);
+    }
+    for (let q = 1; q <= 4; q += 1) {
+      const startM = (q - 1) * 3 + 1;
+      quarterlyWeb2027[`Q${q}`] = round2(
+        monthlyWeb2027[`T${startM}`] + monthlyWeb2027[`T${startM + 1}`] + monthlyWeb2027[`T${startM + 2}`]
+      );
+    }
+  }
+
+  const targetDisplay = isTopAcc || targetAmount === null || targetAmount === undefined
+    ? null
+    : (unitInfo.unitCode === 'REVENUE_TRD' ? normalizeRevenueToMillion(targetAmount, unitInfo) : round2(Number(targetAmount)));
+
+  const remainingWeb = (isTopAcc || targetDisplay === null || webSold2027 === null)
+    ? null
+    : round2(targetDisplay - webSold2027);
+  const webOverTarget = remainingWeb !== null && remainingWeb < 0;
+  const percentAchievedWeb = (!isTopAcc && targetDisplay && targetDisplay > 0 && webSold2027 !== null)
+    ? Math.round((webSold2027 / targetDisplay) * 1000) / 10
+    : null;
+
+  return {
+    contractFundId: cfId,
+    unit: unitInfo.unit,
+    unitDisplay: unitInfo.unitDisplay,
+    unitCode: unitInfo.unitCode,
+    openingStatus,
+    openingVerified,
+    verifiedOpeningValue,
+    eligibleNewWebSold,
+    verifiedLegacyDeltaTotal: deltaSummary.totalDelta,
+    deltaCount: deltaSummary.deltaCount,
+    webSold2027,
+    targetDisplay,
+    remainingWeb,
+    webOverTarget,
+    overTargetWarning: webOverTarget ? 'Vượt chỉ tiêu' : '',
+    percentAchievedWeb,
+    monthlyWeb2027,
+    quarterlyWeb2027,
+    newWebMonthly,
+    newWebQuarterly,
+    deltaMonthly: deltaSummary.monthlyDeltas,
+    deltaQuarterly: deltaSummary.quarterlyDeltas,
+    eligibleNewWebOrders,
+    preCutoffOpeningOrders,
+    legacyLinkedOrders,
+    excludedOrders
   };
 }
 
@@ -888,18 +1955,23 @@ export function parseCommit2027V3ValueRanges(valueRanges = [], {
   const sumVals = Array.isArray(valueRanges[0]?.values) ? valueRanges[0].values : [];
   const monVals = Array.isArray(valueRanges[1]?.values) ? valueRanges[1].values : [];
   const milVals = Array.isArray(valueRanges[2]?.values) ? valueRanges[2].values : [];
+  const openingRangeObj = valueRanges.find(
+    (vr) => String(vr?.range || '').includes(COMMIT_2027_OPENING_TAB_NAME)
+  ) || valueRanges[3] || null;
+  const openingVals = Array.isArray(openingRangeObj?.values) ? openingRangeObj.values : null;
 
   // ----- Tab 1: Tổng hợp (gid=202701) -----
   const sumHeaderIdx = findHeaderRowIndex(
     sumVals,
-    (joined) => joined.includes('ma sp') || (joined.includes('khach san') && (joined.includes('commit') || joined.includes('da ban'))) || joined.includes('id hop dong')
+    (joined) => joined.includes('ma sp') || (joined.includes('khach san') && (joined.includes('commit') || joined.includes('da ban'))) || joined.includes('id hop dong') || joined.includes('ma ncc web')
   );
   const sumHeaderRaw = Array.isArray(sumVals[sumHeaderIdx]) ? sumVals[sumHeaderIdx] : [];
   const sumHeaders = sumHeaderRaw.map((h) => foldAscii(h));
 
-  const colProduct = findColIdx(sumHeaders, ['ma sp', 'product code', 'ma cu'], 0);
+  const colProduct = findColIdx(sumHeaders, ['ma sp', 'product code', 'ma cu', 'khoa dong'], 0);
   const colHotel = findColIdx(sumHeaders, ['khach san', 'ten ks', 'nha cung cap', 'ten ncc', 'ncc'], 1);
-  const colSheetCode = findColIdx(sumHeaders, ['ma ncc', 'ma web', 'tourkit', 'code ncc'], 2);
+  // Prioritize C4 = MÃ NCC WEB as official supplier code; Col A is hidden internal row key
+  const colSheetCode = findColIdx(sumHeaders, ['ma ncc web', 'ma ncc', 'ma web', 'code ncc', 'tourkit'], 2);
   const colCommit = findColIdx(sumHeaders, ['commit', 'chi tieu', 'mua', 'muc tieu'], 3);
   const colSold = findColIdx(sumHeaders, ['da ban', 'thuc hien', 'sold'], 4);
   const colRem = findColIdx(sumHeaders, ['con lai', 'remaining'], 5);
@@ -938,7 +2010,9 @@ export function parseCommit2027V3ValueRanges(valueRanges = [], {
     const r = Array.isArray(sumVals[i]) ? sumVals[i] : [];
     const productCode = sanitizeOpsText(r[colProduct] || '', 64).toUpperCase();
     const hotelName = sanitizeOpsText(r[colHotel] || '', 160);
-    const sheetCodeRaw = sanitizeOpsText(r[colSheetCode] || '', 64).toUpperCase();
+    const rawColC = sanitizeOpsText(r[colSheetCode] || '', 64).toUpperCase();
+    // Ignore placeholders like "CHỜ MÃ WEB" (e.g. Hoiana Residences C27) and legacy Tourkit TTKS* codes from _NCC_MIGRATION_AUDIT
+    const sheetCodeRaw = (isPlaceholderSupplierCode(rawColC) || rawColC.startsWith('TTKS')) ? '' : rawColC;
 
     if (!productCode && !hotelName) continue;
     const foldedProd = foldAscii(productCode);
@@ -1023,6 +2097,7 @@ export function parseCommit2027V3ValueRanges(valueRanges = [], {
     summaryRows.push({
       rowNumber,
       recordKey,
+      internalRowKey: productCode,
       contractFundId,
       rawContractFundId: rawContractId,
       contractIdStatus,
@@ -1030,8 +2105,9 @@ export function parseCommit2027V3ValueRanges(valueRanges = [], {
       productCode,
       hotelName,
       supplierName: hotelName,
+      webSupplierCode: isOfficialWebSupplierCode(sheetCodeRaw) ? sheetCodeRaw : '',
       sheetSupplierCode: sheetCodeRaw,
-      tourkitCode: sheetCodeRaw,
+      tourkitCode: isOfficialWebSupplierCode(sheetCodeRaw) ? '' : sheetCodeRaw,
       legacyCodes,
       category,
       unit: unitInfo.unit,
@@ -1146,10 +2222,23 @@ export function parseCommit2027V3ValueRanges(valueRanges = [], {
     conflictRows: conflictContractIdRows
   };
 
+  const opening2027 = openingVals
+    ? parseCommit2027OpeningTabValues(openingVals, { nowIso })
+    : null;
+
   const tabsRead = {
     summary: { ...COMMIT_2027_TAB_META.summary, rowCount: summaryRows.length },
     monthly: { ...COMMIT_2027_TAB_META.monthly, rowCount: monthlyRows.length },
-    milestones: { ...COMMIT_2027_TAB_META.milestones, rowCount: milestones.length }
+    milestones: { ...COMMIT_2027_TAB_META.milestones, rowCount: milestones.length },
+    ...(opening2027 ? {
+      opening: {
+        ...COMMIT_2027_TAB_META.opening,
+        rowCount: opening2027.totalRows,
+        verifiedCount: opening2027.verifiedCount,
+        pendingCount: opening2027.pendingCount,
+        status: opening2027.status
+      }
+    } : {})
   };
 
   return {
@@ -1165,6 +2254,7 @@ export function parseCommit2027V3ValueRanges(valueRanges = [], {
     summaryRows,
     monthlyRows,
     milestones,
+    opening2027,
     summaryCount: summaryRows.length,
     monthlyCount: monthlyRows.length,
     milestoneCount: milestones.length,
@@ -1304,16 +2394,17 @@ function resolveCanonicalSupplierStrict(
     if (facId && suppliersByFacilityId[facId]) return { supplier: suppliersByFacilityId[facId], matchSource: 'explicit_mapping' };
   }
 
-  // Exact canonical supplierCode / Tourkit code lookup ONLY (NEVER fuzzy name match!)
+  // Exact canonical supplierCode (C4 = MÃ NCC WEB prioritized) / Tourkit code lookup ONLY (NEVER fuzzy name match!)
   const codeCandidates = [
+    cleanOpsDocId(row?.webSupplierCode || '', 40).toUpperCase(),
     cleanOpsDocId(row?.supplierCode || '', 40).toUpperCase(),
     cleanOpsDocId(row?.sheetSupplierCode || '', 40).toUpperCase(),
     cleanOpsDocId(row?.tourkitCode || '', 40).toUpperCase()
-  ].filter(Boolean);
+  ].filter((c) => Boolean(c) && !isPlaceholderSupplierCode(c));
 
   for (const cand of codeCandidates) {
     const resolved = aliasToCanonical.get(cand) || cand;
-    if (isCanonicalCodeToken(resolved) && suppliersByCode[resolved]) {
+    if ((isCanonicalCodeToken(resolved) || isOfficialWebSupplierCode(resolved)) && suppliersByCode[resolved]) {
       return { supplier: suppliersByCode[resolved], matchSource: 'canonical_supplier_code' };
     }
     const cKey = canonicalSupplierCodeKey(resolved);
@@ -1626,6 +2717,10 @@ export function mergeCommit2027ContractsFromSheet(existingContracts = {}, incomi
  */
 export function buildCommit2027EngineBoard({
   snapshot = null,
+  openingStore = null,
+  openingSnapshot = null,
+  openingDeltas = null,
+  cutoffIso = COMMIT_2027_CUTOFF_ISO,
   mappingsByProductCode = {},
   mappingsByContractFundId = {},
   suppliersByCode = {},
@@ -1732,6 +2827,10 @@ export function buildCommit2027EngineBoard({
     const rooms = Math.max(1, Number(it.totalRooms || it.rooms || 1) || 1);
     const revVnd = Math.max(0, Math.round(Number(it.itemNetTotal || it.totalPayable || it.totalReceivable || 0) || 0));
     if (hasDates) {
+      const cutoffInfo = classifyCommit2027OrderByCutoff(it, cutoffIso);
+      if (cutoffInfo.classification === 'LEGACY_OPENING_LINKED') {
+        continue;
+      }
       const contrib = computeOrder2027CommitContribution({ ...it, totalRooms: rooms, totalPayable: revVnd }, yearNum);
       if (contrib.bucket === 'no_show') {
         b.noShowNights2027 += contrib.nights2027;
@@ -1745,6 +2844,18 @@ export function buildCommit2027EngineBoard({
       b.nights2027 += contrib.nights2027;
       b.revenueVnd2027 += contrib.revenueVnd2027;
       b.vouchers2027 += contrib.vouchers2027;
+      const itemMonthlyVouchers = emptyMonthlyMap(0);
+      const itemQuarterlyVouchers = emptyQuarterlyMap(0);
+      if (contrib.vouchers2027 > 0) {
+        const ciMonth = Number(String(it.checkIn || '').slice(5, 7)) || 1;
+        const ciYear = Number(String(it.checkIn || '').slice(0, 4)) || yearNum;
+        const mIdx = ciYear === yearNum ? Math.max(1, Math.min(12, ciMonth)) : 1;
+        const qIdx = Math.ceil(mIdx / 3);
+        itemMonthlyVouchers[`T${mIdx}`] = contrib.vouchers2027;
+        itemQuarterlyVouchers[`Q${qIdx}`] = contrib.vouchers2027;
+        b.monthlyVouchers[`T${mIdx}`] += contrib.vouchers2027;
+        b.quarterlyVouchers[`Q${qIdx}`] += contrib.vouchers2027;
+      }
       if (contrib.nights2027 > 0) {
         for (let m = 1; m <= 12; m += 1) {
           const k = `T${m}`;
@@ -1768,6 +2879,10 @@ export function buildCommit2027EngineBoard({
         supplierCode: sc,
         supplierCodeRef: codeRef,
         guestRepName: it.guestRepName || '',
+        createdAt: it.createdAt || it.orderCreatedAt || it.bookedAt || '',
+        bookedDate: it.bookedDate || '',
+        cutoffClass: cutoffInfo.classification,
+        isEligibleNewWeb: cutoffInfo.isEligibleNewWeb,
         checkIn: it.checkIn,
         checkOut: it.checkOut,
         rooms,
@@ -1776,7 +2891,12 @@ export function buildCommit2027EngineBoard({
         revenueMillion2027: round2(contrib.revenueVnd2027 / 1_000_000),
         voucherQty: contrib.vouchers2027,
         status: it.itemStatus || 'confirmed',
-        quarterlyNights: contrib.split.byQuarter
+        monthlyNights: contrib.nights2027 > 0 ? { ...contrib.split.byMonth } : emptyMonthlyMap(0),
+        quarterlyNights: contrib.nights2027 > 0 ? { ...contrib.split.byQuarter } : emptyQuarterlyMap(0),
+        monthlyRevenueVnd: contrib.revenueVnd2027 > 0 ? { ...contrib.split.revenueVndByMonth } : emptyMonthlyMap(0),
+        quarterlyRevenueVnd: contrib.revenueVnd2027 > 0 ? { ...contrib.split.revenueVndByQuarter } : emptyQuarterlyMap(0),
+        monthlyVouchers: itemMonthlyVouchers,
+        quarterlyVouchers: itemQuarterlyVouchers
       });
     } else {
       const rawNights = Math.max(0, Number(it.totalRoomNights) || 0);
@@ -1867,6 +2987,44 @@ export function buildCommit2027EngineBoard({
     if (sp && !monthlyBySp.has(sp)) monthlyBySp.set(sp, m);
   }
 
+  // Resolve `_WEB_OPENING_2027` source (explicit openingStore > openingSnapshot > snapshot.opening2027)
+  const rawOpeningSource = openingStore || openingSnapshot || snapshot?.opening2027 || null;
+  const resolvedOpeningByCfId = {};
+  if (rawOpeningSource && typeof rawOpeningSource === 'object') {
+    if (rawOpeningSource.byContractFundId && typeof rawOpeningSource.byContractFundId === 'object') {
+      for (const [k, v] of Object.entries(rawOpeningSource.byContractFundId)) {
+        const cleanK = normalizeCommit2027ContractFundId(k);
+        if (cleanK && v && typeof v === 'object') resolvedOpeningByCfId[cleanK] = v;
+      }
+    }
+    if (Array.isArray(rawOpeningSource.verifiedRows)) {
+      for (const vr of rawOpeningSource.verifiedRows) {
+        const cleanK = normalizeCommit2027ContractFundId(vr?.contractFundId || '');
+        if (cleanK && !resolvedOpeningByCfId[cleanK]) resolvedOpeningByCfId[cleanK] = vr;
+      }
+    }
+  }
+  const openingGlobalStatus = rawOpeningSource
+    ? String(rawOpeningSource.status || (rawOpeningSource.isSnapshotClosed === false ? 'WAITING_CUTOFF' : 'NOT_PRESENT'))
+    : 'NOT_PRESENT';
+  const combinedOpeningDeltas = [
+    ...(Array.isArray(openingDeltas) ? openingDeltas : []),
+    ...Object.values(openingStore?.deltasByEventKey || {}),
+    ...(openingSnapshot && openingSnapshot !== openingStore ? Object.values(openingSnapshot.deltasByEventKey || {}) : [])
+  ];
+  // Deduplicate deltas by deltaKey so repeated passes never double-apply!
+  const dedupedOpeningDeltas = [];
+  const seenDeltaKeys = new Set();
+  for (const d of combinedOpeningDeltas) {
+    if (!d || typeof d !== 'object') continue;
+    const dk = d.deltaKey || buildOpeningDeltaKey(d);
+    if (dk) {
+      if (seenDeltaKeys.has(dk)) continue;
+      seenDeltaKeys.add(dk);
+    }
+    dedupedOpeningDeltas.push(d);
+  }
+
   const mappedItems = [];
   const unmappedItems = [];
   const unifiedRows = [];
@@ -1878,6 +3036,8 @@ export function buildCommit2027EngineBoard({
 
   let discrepancyCount = 0;
   let overTargetCount = 0;
+  let openingVerifiedAppliedCount = 0;
+  let openingPendingCount = 0;
 
   for (const row of (Array.isArray(snapshot.summaryRows) ? snapshot.summaryRows : [])) {
     const productCode = String(row?.productCode || row?.contractFundId || '').trim().toUpperCase();
@@ -1914,41 +3074,152 @@ export function buildCommit2027EngineBoard({
       : null;
     const quarterlySheet = sumSheetMonthsToQuarters(monthlySheet);
 
+    // Resolve verified `_WEB_OPENING_2027` record strictly by `contractFundId` + matching unit + matching Web code (NEVER by hotel name!)
+    const candidateOpening = cfId ? (resolvedOpeningByCfId[cfId] || null) : null;
+    const openingCodeKey = candidateOpening
+      ? canonicalSupplierCodeKey(candidateOpening.canonicalWebSupplierCode || candidateOpening.verifiedWebSupplierCode || '')
+      : '';
+    const rowCodeKey = supCode ? canonicalSupplierCodeKey(supCode) : '';
+    const openingMatchesRow = Boolean(
+      isMapped
+      && candidateOpening
+      && candidateOpening.isVerified === true
+      && candidateOpening.verifiedOpeningValue !== null
+      && candidateOpening.verifiedOpeningValue !== undefined
+      && Number.isFinite(Number(candidateOpening.verifiedOpeningValue))
+      && candidateOpening.unitCode === unitInfo.unitCode
+      && openingCodeKey
+      && rowCodeKey
+      && openingCodeKey === rowCodeKey
+    );
+
+    const openingStatus = openingMatchesRow
+      ? 'VERIFIED'
+      : (openingGlobalStatus === 'WAITING_CUTOFF'
+        ? 'WAITING_CUTOFF'
+        : (rawOpeningSource ? 'PENDING_VERIFICATION' : 'NOT_PRESENT'));
+    if (openingMatchesRow) openingVerifiedAppliedCount += 1;
+    else if (rawOpeningSource) openingPendingCount += 1;
+
+    const verifiedOpeningValue = openingMatchesRow ? round2(Number(candidateOpening.verifiedOpeningValue)) : null;
+    const deltaSummary = (openingMatchesRow && cfId)
+      ? summarizeOpeningDeltasForContract(dedupedOpeningDeltas, cfId, unitInfo.unitCode)
+      : { totalDelta: 0, monthlyDeltas: emptyMonthlyMap(0), quarterlyDeltas: emptyQuarterlyMap(0), deltaCount: 0, deltas: [] };
+
     // Independent Web sold strictly in this row's unit (0 fuzzy attribution when unmapped!)
     let webSold = null;
+    let eligibleNewWebSold = null;
     let quarterlyWeb = emptyQuarterlyMap(null);
     let monthlyWeb = emptyMonthlyMap(null);
     let liveConfirmedCodeNights = 0;
     let liveConfirmedCodeVouchers = 0;
+    let preCutoffExcludedOrdersCount = 0;
 
     if (isMapped) {
-      const baseWebNights = Number(webBucket?.nights2027 || 0) + (unitInfo.unitCode === 'NIGHTS' ? extraDeduction : 0);
-      const baseWebRevMillion = round2((Number(webBucket?.revenueVnd2027 || 0)) / 1_000_000);
-      const baseWebVouchers = Number(webBucket?.vouchers2027 || 0) + (unitInfo.unitCode === 'VOUCHER' ? extraDeduction : 0);
+      if (openingMatchesRow) {
+        // Unified Opening 2027 Formula:
+        // webSold2027 = verifiedOpeningValue + eligibleNewWebSold (created >= cutoff, no legacy link) + sum(verifiedLegacyDeltas)
+        const newMonthly = emptyMonthlyMap(0);
+        const newQuarterly = emptyQuarterlyMap(0);
+        let newTotal = 0;
+        const bucketOrders = Array.isArray(webBucket?.orders) ? webBucket.orders : [];
 
-      liveConfirmedCodeNights = unitInfo.unitCode === 'NIGHTS' ? baseWebNights : 0;
-      liveConfirmedCodeVouchers = unitInfo.unitCode === 'VOUCHER' ? baseWebVouchers : 0;
+        for (const ord of bucketOrders) {
+          const cInfo = ord?.cutoffClass
+            ? { classification: ord.cutoffClass, isEligibleNewWeb: ord.isEligibleNewWeb === true }
+            : classifyCommit2027OrderByCutoff(ord, cutoffIso);
+          if (cInfo.classification === 'PRE_CUTOFF_OPENING') {
+            preCutoffExcludedOrdersCount += 1;
+            continue;
+          }
+          if (!cInfo.isEligibleNewWeb) continue;
 
-      if (unitInfo.unitCode === 'NIGHTS') {
-        webSold = baseWebNights;
-        quarterlyWeb = webBucket ? { ...webBucket.quarterlyNights } : emptyQuarterlyMap(0);
-        monthlyWeb = webBucket ? { ...webBucket.monthlyNights } : emptyMonthlyMap(0);
-      } else if (unitInfo.unitCode === 'REVENUE_TRD') {
-        webSold = baseWebRevMillion;
-        quarterlyWeb = {
-          Q1: round2((Number(webBucket?.quarterlyRevenueVnd?.Q1 || 0)) / 1_000_000),
-          Q2: round2((Number(webBucket?.quarterlyRevenueVnd?.Q2 || 0)) / 1_000_000),
-          Q3: round2((Number(webBucket?.quarterlyRevenueVnd?.Q3 || 0)) / 1_000_000),
-          Q4: round2((Number(webBucket?.quarterlyRevenueVnd?.Q4 || 0)) / 1_000_000)
-        };
+          if (unitInfo.unitCode === 'NIGHTS') {
+            const v = Number(ord.nights2027 || 0);
+            if (v > 0) {
+              newTotal = round2(newTotal + v);
+              for (let m = 1; m <= 12; m += 1) {
+                const mk = `T${m}`;
+                newMonthly[mk] = round2(newMonthly[mk] + Number(ord.monthlyNights?.[mk] || 0));
+              }
+            }
+          } else if (unitInfo.unitCode === 'REVENUE_TRD') {
+            const v = round2(Number(ord.revenueVnd2027 || 0) / 1_000_000);
+            if (v > 0) {
+              newTotal = round2(newTotal + v);
+              for (let m = 1; m <= 12; m += 1) {
+                const mk = `T${m}`;
+                newMonthly[mk] = round2(newMonthly[mk] + (Number(ord.monthlyRevenueVnd?.[mk] || 0) / 1_000_000));
+              }
+            }
+          } else {
+            const v = Number(ord.voucherQty || 0);
+            if (v > 0) {
+              newTotal = round2(newTotal + v);
+              for (let m = 1; m <= 12; m += 1) {
+                const mk = `T${m}`;
+                newMonthly[mk] = round2(newMonthly[mk] + Number(ord.monthlyVouchers?.[mk] || 0));
+              }
+            }
+          }
+        }
+        if (unitInfo.unitCode === 'NIGHTS' || unitInfo.unitCode === 'VOUCHER') {
+          newTotal = round2(newTotal + extraDeduction);
+        }
+        for (let q = 1; q <= 4; q += 1) {
+          const startM = (q - 1) * 3 + 1;
+          newQuarterly[`Q${q}`] = round2(newMonthly[`T${startM}`] + newMonthly[`T${startM + 1}`] + newMonthly[`T${startM + 2}`]);
+        }
+
+        eligibleNewWebSold = newTotal;
+        webSold = round2(verifiedOpeningValue + eligibleNewWebSold + deltaSummary.totalDelta);
+        liveConfirmedCodeNights = unitInfo.unitCode === 'NIGHTS' ? webSold : 0;
+        liveConfirmedCodeVouchers = unitInfo.unitCode === 'VOUCHER' ? webSold : 0;
+
         monthlyWeb = emptyMonthlyMap(0);
         for (let m = 1; m <= 12; m += 1) {
-          monthlyWeb[`T${m}`] = round2((Number(webBucket?.monthlyRevenueVnd?.[`T${m}`] || 0)) / 1_000_000);
+          const mk = `T${m}`;
+          const opM = candidateOpening.verifiedMonthlyOpening?.[mk];
+          const baseOp = (opM !== null && opM !== undefined && Number.isFinite(Number(opM))) ? Number(opM) : 0;
+          monthlyWeb[mk] = round2(baseOp + newMonthly[mk] + deltaSummary.monthlyDeltas[mk]);
+        }
+        quarterlyWeb = emptyQuarterlyMap(0);
+        for (let q = 1; q <= 4; q += 1) {
+          const startM = (q - 1) * 3 + 1;
+          quarterlyWeb[`Q${q}`] = round2(monthlyWeb[`T${startM}`] + monthlyWeb[`T${startM + 1}`] + monthlyWeb[`T${startM + 2}`]);
         }
       } else {
-        webSold = baseWebVouchers;
-        quarterlyWeb = webBucket ? { ...webBucket.quarterlyVouchers } : emptyQuarterlyMap(0);
-        monthlyWeb = webBucket ? { ...webBucket.monthlyVouchers } : emptyMonthlyMap(0);
+        const baseWebNights = Number(webBucket?.nights2027 || 0) + (unitInfo.unitCode === 'NIGHTS' ? extraDeduction : 0);
+        const baseWebRevMillion = round2((Number(webBucket?.revenueVnd2027 || 0)) / 1_000_000);
+        const baseWebVouchers = Number(webBucket?.vouchers2027 || 0) + (unitInfo.unitCode === 'VOUCHER' ? extraDeduction : 0);
+
+        liveConfirmedCodeNights = unitInfo.unitCode === 'NIGHTS' ? baseWebNights : 0;
+        liveConfirmedCodeVouchers = unitInfo.unitCode === 'VOUCHER' ? baseWebVouchers : 0;
+
+        if (unitInfo.unitCode === 'NIGHTS') {
+          webSold = baseWebNights;
+          eligibleNewWebSold = baseWebNights;
+          quarterlyWeb = webBucket ? { ...webBucket.quarterlyNights } : emptyQuarterlyMap(0);
+          monthlyWeb = webBucket ? { ...webBucket.monthlyNights } : emptyMonthlyMap(0);
+        } else if (unitInfo.unitCode === 'REVENUE_TRD') {
+          webSold = baseWebRevMillion;
+          eligibleNewWebSold = baseWebRevMillion;
+          quarterlyWeb = {
+            Q1: round2((Number(webBucket?.quarterlyRevenueVnd?.Q1 || 0)) / 1_000_000),
+            Q2: round2((Number(webBucket?.quarterlyRevenueVnd?.Q2 || 0)) / 1_000_000),
+            Q3: round2((Number(webBucket?.quarterlyRevenueVnd?.Q3 || 0)) / 1_000_000),
+            Q4: round2((Number(webBucket?.quarterlyRevenueVnd?.Q4 || 0)) / 1_000_000)
+          };
+          monthlyWeb = emptyMonthlyMap(0);
+          for (let m = 1; m <= 12; m += 1) {
+            monthlyWeb[`T${m}`] = round2((Number(webBucket?.monthlyRevenueVnd?.[`T${m}`] || 0)) / 1_000_000);
+          }
+        } else {
+          webSold = baseWebVouchers;
+          eligibleNewWebSold = baseWebVouchers;
+          quarterlyWeb = webBucket ? { ...webBucket.quarterlyVouchers } : emptyQuarterlyMap(0);
+          monthlyWeb = webBucket ? { ...webBucket.monthlyVouchers } : emptyMonthlyMap(0);
+        }
       }
     }
 
@@ -2020,6 +3291,9 @@ export function buildCommit2027EngineBoard({
     const pctNum = (!isTopAcc && commitDisplayVal && commitDisplayVal > 0 && sheetSoldDisplayVal !== null)
       ? Math.round((sheetSoldDisplayVal / commitDisplayVal) * 1000) / 10
       : null;
+    const pctWebNum = (!isTopAcc && commitDisplayVal && commitDisplayVal > 0 && webSold !== null)
+      ? Math.round((webSold / commitDisplayVal) * 1000) / 10
+      : null;
 
     const idCheck = validateCommit2027ContractFundId(row?.rawContractFundId ?? row?.contractFundId ?? '', {
       supplierCode: supCode || row?.sheetSupplierCode || ''
@@ -2060,6 +3334,16 @@ export function buildCommit2027EngineBoard({
       reconcileStatus,
       remainingDisplay: remainingSheet,
       percentAchieved: canViewPerformanceAndMilestones ? pctNum : null,
+      percentAchievedSheet: canViewPerformanceAndMilestones ? pctNum : null,
+      percentAchievedWeb: canViewPerformanceAndMilestones ? pctWebNum : null,
+      openingApplied: openingMatchesRow,
+      openingStatus,
+      openingSnapshotId: openingMatchesRow ? (candidateOpening.snapshotId || COMMIT_2027_SNAPSHOT_ID) : '',
+      verifiedOpeningValue,
+      eligibleNewWebSold,
+      verifiedLegacyDeltaTotal: openingMatchesRow ? deltaSummary.totalDelta : 0,
+      openingDeltaCount: openingMatchesRow ? deltaSummary.deltaCount : 0,
+      preCutoffExcludedOrdersCount,
       contractStatus: sanitizeOpsText(row?.contractStatus || '', 80) || (isTopAcc ? 'Đang theo dõi' : (category === 'voucher' ? 'Đã mua' : 'Đã chốt')),
       sourceLabel: sanitizeOpsText(row?.sourceLabel || '', 80),
       note: sanitizeOpsText(row?.note || '', 300),
@@ -2155,8 +3439,59 @@ export function buildCommit2027EngineBoard({
     else unmappedItems.push(item);
   }
 
+  const rowsByCfId = new Map();
+  const rowsByExactName = new Map();
+  for (const r of unifiedRows) {
+    if (r.contractFundId) rowsByCfId.set(r.contractFundId, r);
+    const nKey = normalizeExactPropertyName(r.supplierName || r.sourceHotelName || '');
+    if (nKey && !rowsByExactName.has(nKey)) rowsByExactName.set(nKey, r);
+  }
+
+  const resolveMilestoneWebSoldForPeriod = (msRow, matched) => {
+    if (!matched || matched.webSold === null || matched.webSold === undefined) return null;
+    const fp = foldAscii(msRow?.period || '');
+    if (!fp) return null;
+    if (fp.includes('ca nam') || fp.includes('tong nam') || fp === 'nam 2027') return matched.webSold;
+    const multiM = fp.match(/t(\d{1,2})\s*\+\s*t(\d{1,2})/);
+    if (multiM) {
+      const m1 = Number(multiM[1]);
+      const m2 = Number(multiM[2]);
+      if (m1 >= 1 && m1 <= 12 && m2 >= 1 && m2 <= 12) {
+        return round2(Number(matched.monthlyWeb?.[`T${m1}`] || 0) + Number(matched.monthlyWeb?.[`T${m2}`] || 0));
+      }
+    }
+    const singleM = fp.match(/(?:thang\s*0?|t0?)(\d{1,2})\b/);
+    if (singleM) {
+      const m = Number(singleM[1]);
+      if (m >= 1 && m <= 12) return round2(Number(matched.monthlyWeb?.[`T${m}`] || 0));
+    }
+    if (/\bquy\s*(?:iv|4)\b|\bq4\b/.test(fp)) return round2(Number(matched.quarterlyWeb?.Q4 || 0));
+    if (/\bquy\s*(?:iii|3)\b|\bq3\b/.test(fp)) return round2(Number(matched.quarterlyWeb?.Q3 || 0));
+    if (/\bquy\s*(?:ii|2)\b|\bq2\b/.test(fp)) return round2(Number(matched.quarterlyWeb?.Q2 || 0));
+    if (/\bquy\s*(?:i|1)\b|\bq1\b/.test(fp)) return round2(Number(matched.quarterlyWeb?.Q1 || 0));
+    return null;
+  };
+
   const milestones = canViewPerformanceAndMilestones && Array.isArray(snapshot.milestones)
-    ? snapshot.milestones.slice()
+    ? snapshot.milestones.map((ms) => {
+      if (!ms || typeof ms !== 'object') return ms;
+      const mCf = normalizeCommit2027ContractFundId(ms.contractFundId || '');
+      const matched = (mCf && rowsByCfId.get(mCf))
+        || rowsByExactName.get(normalizeExactPropertyName(ms.hotelName || ''))
+        || null;
+      if (!matched || !matched.openingApplied) return { ...ms };
+      const webSoldForPeriod = resolveMilestoneWebSoldForPeriod(ms, matched);
+      const targetRef = ms.effectiveTargetMillion ?? ms.baseTargetMillion ?? null;
+      const remainingWebForPeriod = (webSoldForPeriod !== null && targetRef !== null && Number.isFinite(Number(targetRef)))
+        ? round2(Number(targetRef) - webSoldForPeriod)
+        : null;
+      return {
+        ...ms,
+        webSoldForPeriod,
+        remainingWebForPeriod,
+        openingIncluded: true
+      };
+    })
     : [];
 
   const unitTotals = {
@@ -2252,6 +3587,18 @@ export function buildCommit2027EngineBoard({
     },
     unitTotals,
     trackingMode: 'parallel_independent_web_vs_sheet',
+    opening2027Summary: {
+      tabName: COMMIT_2027_OPENING_TAB_NAME,
+      gid: COMMIT_2027_OPENING_GID,
+      snapshotId: rawOpeningSource?.snapshotId || COMMIT_2027_SNAPSHOT_ID,
+      cutoffIct: rawOpeningSource?.cutoffIct || cutoffIso || COMMIT_2027_CUTOFF_ISO,
+      b2RawStatus: rawOpeningSource?.b2RawStatus || '',
+      status: openingGlobalStatus,
+      verifiedAppliedCount: openingVerifiedAppliedCount,
+      pendingCount: openingPendingCount,
+      appliedDeltaCount: dedupedOpeningDeltas.filter((d) => d.verified !== false).length,
+      readOnly: true
+    },
     sheetDegraded: Boolean(sheetDegraded),
     zeroWipeProtected: Boolean(zeroWipeProtected),
     filePermissions,

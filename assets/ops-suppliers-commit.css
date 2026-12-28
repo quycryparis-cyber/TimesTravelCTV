@@ -1438,3 +1438,771 @@
     font-size: 13.5px;
   }
 }
+
+/* ==================== v6.11.18 (T30-M07) FUNDS, AG/KK, TINGEE, COMMIT DEPOSIT, VOUCHER & CREDIT OFFSET UI ==================== */
+
+.tt-m07-shell {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: #14332A;
+}
+
+.tt-m07-shell *,
+.tt-m07-shell *::before,
+.tt-m07-shell *::after {
+  box-sizing: border-box;
+}
+
+.tt-m07-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.tt-m07-page-title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 800;
+  color: #14332A;
+  letter-spacing: -0.02em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tt-m07-page-sub {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: #5A6F68;
+  line-height: 1.35;
+}
+
+.tt-m07-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid #D7E3DE;
+  background: #FFFFFF;
+  color: #0F5A45;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.tt-m07-icon-btn:hover:not(:disabled) {
+  background: #EAF3EF;
+  border-color: #0F5A45;
+}
+
+.tt-m07-icon-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.tt-m07-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: #0F5A45;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.tt-m07-back-btn:hover {
+  text-decoration: underline;
+}
+
+/* Segmented Pill Tabs (Quỹ tiền | Voucher, Tự cọc | Cọc chung, Thu QR | Top-up) */
+.tt-m07-seg {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #E3ECE8;
+  width: 100%;
+  min-width: 0;
+}
+
+.tt-m07-seg.is-3col {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.tt-m07-seg-btn {
+  border: 0;
+  border-radius: 9px;
+  padding: 9px 10px;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #5A6F68;
+  background: transparent;
+  cursor: pointer;
+  text-align: center;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.tt-m07-seg-btn.is-active {
+  background: #FFFFFF;
+  color: #0F5A45;
+  box-shadow: 0 1px 3px rgba(15, 90, 69, 0.10);
+}
+
+/* Main White Cards */
+.tt-m07-card {
+  background: #FFFFFF;
+  border: 1px solid #D7E3DE;
+  border-radius: 14px;
+  padding: 14px 16px;
+  min-width: 0;
+}
+
+.tt-m07-card.is-amber {
+  background: #FFF4E5;
+  border-color: #FCD34D;
+}
+
+.tt-m07-card.is-error {
+  background: #FEF2F2;
+  border-color: #FCA5A5;
+  color: #991B1B;
+}
+
+.tt-m07-card.is-success {
+  background: #ECFDF5;
+  border-color: #A7F3D0;
+  color: #065F46;
+}
+
+.tt-m07-divider {
+  border: 0;
+  border-top: 1px solid #E5ECE9;
+  margin: 11px 0;
+}
+
+/* M07-04 Two-Column Fund Overview Card */
+.tt-m07-split-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0;
+  align-items: stretch;
+}
+
+.tt-m07-split-cell {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tt-m07-split-cell:first-child {
+  padding-right: 12px;
+  border-right: 1px solid #E5ECE9;
+}
+
+.tt-m07-split-cell:last-child {
+  padding-left: 12px;
+}
+
+.tt-m07-kpi-lbl {
+  font-size: 12px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: #5A6F68;
+}
+
+.tt-m07-kpi-hero {
+  font-size: 20px;
+  line-height: 1.2;
+  font-weight: 800;
+  color: #0F5A45;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+.tt-m07-kpi-hero-lg {
+  font-size: 26px;
+  line-height: 1.15;
+  font-weight: 800;
+  color: #0F5A45;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+/* Action Buttons (Emerald Primary & White Outlined) */
+.tt-m07-actions-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.tt-m07-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 9px 14px;
+  border-radius: 11px;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  text-decoration: none;
+  border: 1px solid #CBD8D3;
+  background: #FFFFFF;
+  color: #0F5A45;
+  min-width: 0;
+  text-align: center;
+  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.tt-m07-btn:hover:not(:disabled) {
+  background: #F4F9F7;
+  border-color: #0F5A45;
+}
+
+.tt-m07-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.tt-m07-btn.is-primary {
+  background: #0F5A45;
+  border-color: #0F5A45;
+  color: #FFFFFF;
+}
+
+.tt-m07-btn.is-primary:hover:not(:disabled) {
+  background: #0B4635;
+  border-color: #0B4635;
+}
+
+.tt-m07-btn.is-sm {
+  min-height: 32px;
+  padding: 5px 11px;
+  font-size: 12.5px;
+  border-radius: 9px;
+}
+
+.tt-m07-btn.is-full {
+  width: 100%;
+}
+
+.tt-m07-link-btn {
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  color: #9E1B42;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.tt-m07-link-btn:hover {
+  text-decoration: underline;
+}
+
+/* Search & Filter Row */
+.tt-m07-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tt-m07-search-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.tt-m07-search-icon {
+  position: absolute;
+  left: 11px;
+  color: #647972;
+  display: inline-flex;
+  pointer-events: none;
+}
+
+.tt-m07-search-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 8px 12px 8px 34px;
+  border-radius: 10px;
+  border: 1px solid #D7E3DE;
+  background: #FFFFFF;
+  color: #14332A;
+  font-size: 13.5px;
+}
+
+.tt-m07-search-input:focus {
+  outline: none;
+  border-color: #0F5A45;
+  box-shadow: 0 0 0 2px rgba(15, 90, 69, 0.12);
+}
+
+.tt-m07-filter-bar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  background: #FFFFFF;
+  border: 1px solid #D7E3DE;
+  border-radius: 11px;
+  padding: 6px 8px;
+  min-width: 0;
+}
+
+.tt-m07-select-inline {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: #14332A;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px 6px;
+  cursor: pointer;
+}
+
+/* Section Headers */
+.tt-m07-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+  min-width: 0;
+}
+
+.tt-m07-sec-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 800;
+  color: #14332A;
+}
+
+.tt-m07-sec-count {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #5A6F68;
+  white-space: nowrap;
+}
+
+/* Badges / Pills */
+.tt-m07-code-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: #E6F4EE;
+  color: #0F5A45;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+.tt-m07-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tt-m07-status-pill.is-green {
+  background: #E6F4EE;
+  color: #0F5A45;
+}
+
+.tt-m07-status-pill.is-amber {
+  background: #FEF3C7;
+  color: #9A4D00;
+}
+
+.tt-m07-status-pill.is-gray {
+  background: #F1F5F9;
+  color: #475569;
+}
+
+.tt-m07-status-pill.is-red {
+  background: #FEE2E2;
+  color: #991B1B;
+}
+
+/* 3-Column Metrics Grid (6-metric AG/KK card, 3-col Voucher, 3-col Credit) */
+.tt-m07-metrics-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 8px;
+  min-width: 0;
+}
+
+.tt-m07-metrics-4 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 10px;
+  min-width: 0;
+}
+
+.tt-m07-metric-cell {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tt-m07-metric-k {
+  font-size: 11.5px;
+  line-height: 1.25;
+  color: #5A6F68;
+  font-weight: 500;
+}
+
+.tt-m07-metric-v {
+  font-size: 13.5px;
+  line-height: 1.25;
+  font-weight: 800;
+  color: #14332A;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+.tt-m07-metric-v.is-green {
+  color: #0F5A45;
+}
+
+.tt-m07-metric-v.is-red {
+  color: #9E1B42;
+}
+
+.tt-m07-metric-v.is-amber {
+  color: #9A4D00;
+}
+
+/* Cards List (Responsive 1-col mobile, 2-col desktop where suitable) */
+.tt-m07-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.tt-m07-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+
+.tt-m07-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.tt-m07-card-title {
+  font-size: 15px;
+  font-weight: 800;
+  color: #14332A;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.tt-m07-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 9px;
+  margin-top: 10px;
+  border-top: 1px solid #E5ECE9;
+  font-size: 12.5px;
+  color: #5A6F68;
+}
+
+/* Voucher 3-Column Summary (M07-08) */
+.tt-m07-vch-summary-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+}
+
+.tt-m07-vch-summary-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 10px;
+  border-right: 1px solid #E5ECE9;
+}
+
+.tt-m07-vch-summary-col:first-child {
+  padding-left: 0;
+}
+
+.tt-m07-vch-summary-col:last-child {
+  padding-right: 0;
+  border-right: 0;
+}
+
+.tt-m07-vch-summary-val {
+  font-size: 18px;
+  font-weight: 800;
+  color: #14332A;
+  font-variant-numeric: tabular-nums;
+}
+
+.tt-m07-vch-summary-val.is-green {
+  color: #0F5A45;
+}
+
+.tt-m07-vch-subline {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #4B625B;
+}
+
+/* Credit Offset Status Tiles (M07-09: Chờ duyệt | Sắp hết hạn) */
+.tt-m07-status-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.tt-m07-status-tile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid #D7E3DE;
+  background: #FFFFFF;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.tt-m07-status-tile.is-amber {
+  background: #FFF4E5;
+  border-color: #FDE68A;
+}
+
+.tt-m07-status-tile.is-active {
+  box-shadow: 0 0 0 2px #0F5A45;
+}
+
+.tt-m07-status-tile-lbl {
+  font-size: 13px;
+  font-weight: 700;
+  color: #14332A;
+}
+
+.tt-m07-status-tile.is-amber .tt-m07-status-tile-lbl {
+  color: #9A4D00;
+}
+
+.tt-m07-status-tile-sub {
+  font-size: 11px;
+  color: #5A6F68;
+  font-weight: 500;
+}
+
+.tt-m07-status-tile-num {
+  font-size: 19px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.tt-m07-status-tile-num.is-amber {
+  color: #9A4D00;
+}
+
+.tt-m07-status-tile-num.is-red {
+  color: #9E1B42;
+}
+
+/* Credit Detail Breakdown Rows (M07-10) */
+.tt-m07-kv-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tt-m07-kv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.tt-m07-kv-k {
+  color: #5A6F68;
+}
+
+.tt-m07-kv-v {
+  font-weight: 800;
+  color: #14332A;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tt-m07-kv-v.is-red {
+  color: #9E1B42;
+}
+
+.tt-m07-kv-v.is-green {
+  color: #0F5A45;
+}
+
+/* Collapsible Sync & History Footer */
+.tt-m07-sync-details {
+  border-top: 1px solid #E5ECE9;
+  padding-top: 8px;
+  margin-top: 4px;
+}
+
+.tt-m07-sync-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 2px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #4B625B;
+  cursor: pointer;
+}
+
+.tt-m07-sync-summary::-webkit-details-marker {
+  display: none;
+}
+
+.tt-m07-sync-body {
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #F8FAF9;
+  border: 1px solid #D7E3DE;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Desktop (960px - 1366px+) Responsive Enhancements */
+@media (min-width: 960px) {
+  .tt-m07-page-title {
+    font-size: 22px;
+  }
+
+  .tt-m07-kpi-hero {
+    font-size: 24px;
+  }
+
+  .tt-m07-kpi-hero-lg {
+    font-size: 30px;
+  }
+
+  .tt-m07-metrics-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .tt-m07-btn.is-full-mobile-compact-desktop {
+    width: auto;
+    min-width: 220px;
+    align-self: flex-start;
+  }
+
+  .tt-m07-desktop-2col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+}
+
+/* Compact Mobile (360px - 430px): Zero Horizontal Overflow */
+@media (max-width: 430px) {
+  .tt-m07-card {
+    padding: 12px;
+  }
+
+  .tt-m07-split-cell:first-child {
+    padding-right: 8px;
+  }
+
+  .tt-m07-split-cell:last-child {
+    padding-left: 8px;
+  }
+
+  .tt-m07-kpi-hero {
+    font-size: 15.5px;
+  }
+
+  .tt-m07-kpi-hero-lg {
+    font-size: 22px;
+  }
+
+  .tt-m07-metrics-3 {
+    gap: 8px 6px;
+  }
+
+  .tt-m07-metric-k {
+    font-size: 11px;
+  }
+
+  .tt-m07-metric-v {
+    font-size: 12px;
+  }
+
+  .tt-m07-vch-summary-col {
+    padding: 0 6px;
+  }
+
+  .tt-m07-vch-summary-val {
+    font-size: 15.5px;
+  }
+
+  .tt-m07-btn {
+    padding: 8px 10px;
+    font-size: 13px;
+  }
+}
