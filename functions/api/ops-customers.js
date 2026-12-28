@@ -495,25 +495,43 @@ function generateCareLogId() {
   return cleanOpsDocId(`CARE_${ts}_${rand}`, 64);
 }
 
-async function allocateCanonicalCdkCodeInTx(tx, env, dataEnv, customerType) {
+const TX_CDK_SEQ_CACHE = new WeakMap();
+
+async function allocateCanonicalCdkCodeInTx(tx, env, dataEnv, customerType, minFloorSeq = 0) {
   const normType = normalizeCustomerType(customerType);
   const pfxLetter = cdkPrefixForCustomerType(normType);
   const counterPrefix = `PROFILE_${pfxLetter}`;
   const counterId = `${dataEnv}_${counterPrefix}`;
-  const docName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterId);
-  const snap = await tx.batchGet([docName]);
-  const cur = snap.get(docName)?.exists ? snap.get(docName).data : {};
-  const startNum = Math.max(1, Number(cur.startNumber) || 1);
-  const prevSeq = Number(cur.currentSeq);
-  const nextSeq = Number.isFinite(prevSeq) && prevSeq >= startNum ? prevSeq + 1 : startNum;
+  let txCache = TX_CDK_SEQ_CACHE.get(tx);
+  if (!txCache) {
+    txCache = new Map();
+    TX_CDK_SEQ_CACHE.set(tx, txCache);
+  }
+  let state = txCache.get(counterId);
+  if (!state) {
+    const docName = fsDocName(env, OPS_COLLECTIONS.COUNTERS, counterId);
+    const snap = await tx.batchGet([docName]);
+    const cur = snap.get(docName)?.exists ? snap.get(docName).data : {};
+    const startNum = Math.max(1, Number(cur.startNumber) || 1);
+    const prevSeq = Number(cur.currentSeq);
+    state = {
+      startNum,
+      seq: Number.isFinite(prevSeq) ? prevSeq : 0,
+      isLockedByAccountant: Boolean(cur.isLockedByAccountant)
+    };
+    txCache.set(counterId, state);
+  }
+  const floor = Math.max(state.startNum - 1, state.seq, Math.max(0, Math.floor(Number(minFloorSeq) || 0)));
+  const nextSeq = floor + 1;
+  state.seq = nextSeq;
   const nowIso = new Date().toISOString();
   tx.set(OPS_COLLECTIONS.COUNTERS, counterId, {
     counterId,
     dataEnv,
     prefix: counterPrefix,
-    startNumber: startNum,
+    startNumber: state.startNum,
     currentSeq: nextSeq,
-    isLockedByAccountant: Boolean(cur.isLockedByAccountant),
+    isLockedByAccountant: state.isLockedByAccountant,
     updatedAt: nowIso
   });
   return formatCanonicalCdkCode(normType, nextSeq);
@@ -3938,8 +3956,56 @@ async function handleBackfillCrmLive(env, saToken, actor, crmAccess, body, dataE
       ]
     : [];
 
+  // 5b) Compute max existing C/D/K sequence & detect duplicate profileCode collisions for safe self-heal
+  const maxExistingSeqByPrefix = { C: 0, D: 0, K: 0 };
+  const recordCodeSeq = (rawCode) => {
+    const m = /^([CDK])(\d+)$/i.exec(String(rawCode || '').trim().toUpperCase());
+    if (!m) return;
+    const pfx = m[1].toUpperCase();
+    const num = Number(m[2]);
+    if (Number.isFinite(num) && num > (maxExistingSeqByPrefix[pfx] || 0)) {
+      maxExistingSeqByPrefix[pfx] = num;
+    }
+  };
+  const customersByProfileCodeAll = new Map();
+  for (const c of activeCustomers) {
+    const pCode = String(c.profileCode || c.customerCode || '').trim().toUpperCase();
+    recordCodeSeq(pCode);
+    recordCodeSeq(c.ctvCode);
+    if (isCanonicalCdkCode(pCode)) {
+      if (!customersByProfileCodeAll.has(pCode)) customersByProfileCodeAll.set(pCode, []);
+      customersByProfileCodeAll.get(pCode).push(c);
+    }
+  }
+  for (const acc of activeCtvAccounts) {
+    recordCodeSeq(acc.memberCode || acc.ctvCode || acc.profileCode);
+  }
+  const plannedDuplicateCodeRepairs = [];
+  for (const [dupCode, list] of customersByProfileCodeAll.entries()) {
+    if (list.length < 2) continue;
+    const sorted = list.slice().sort((a, b) => {
+      const aCanon = String(a.ctvCode || '').trim().toUpperCase() === dupCode && !String(a.createdBy || '').includes('backfill') ? 0 : 1;
+      const bCanon = String(b.ctvCode || '').trim().toUpperCase() === dupCode && !String(b.createdBy || '').includes('backfill') ? 0 : 1;
+      if (aCanon !== bCanon) return aCanon - bCanon;
+      const ca = String(a.createdAt || '');
+      const cb = String(b.createdAt || '');
+      if (ca !== cb) return ca.localeCompare(cb);
+      return String(a.customerId || '').localeCompare(String(b.customerId || ''));
+    });
+    for (let idx = 1; idx < sorted.length; idx += 1) {
+      const target = sorted[idx];
+      plannedDuplicateCodeRepairs.push({
+        kind: 'repair_duplicate_profile_code',
+        customerId: target.customerId,
+        customerType: normalizeCustomerType(target.customerType || 'CTV'),
+        oldCode: dupCode
+      });
+    }
+  }
+
   // Build unified work queue (strictly capped at chunkSize <= 15 per invocation for Cloudflare safety)
   const allWorkItems = [
+    ...plannedDuplicateCodeRepairs,
     ...plannedCtvUpdates,
     ...plannedCtvCreates,
     ...plannedOrderCustomerCreates,
@@ -3953,7 +4019,28 @@ async function handleBackfillCrmLive(env, saToken, actor, crmAccess, body, dataE
   if (!dryRun && chunkToApply.length > 0) {
     await runFirestoreTransaction(env, saToken, async (tx) => {
       for (const work of chunkToApply) {
-        if (work.kind === 'link_ctv_to_existing_master') {
+        if (work.kind === 'repair_duplicate_profile_code') {
+          const cur = customersById.get(work.customerId);
+          if (!cur) continue;
+          const cType = normalizeCustomerType(cur.customerType || work.customerType || 'CTV');
+          const pfx = cdkPrefixForCustomerType(cType);
+          const freshCode = await allocateCanonicalCdkCodeInTx(tx, env, dataEnv, cType, maxExistingSeqByPrefix[pfx] || 0);
+          const codePatch = {
+            profileCode: freshCode,
+            displayCode: freshCode,
+            customerCode: freshCode,
+            updatedBy: actor.email,
+            updatedAt: nowIso
+          };
+          if (String(cur.ctvCode || '').trim().toUpperCase() === work.oldCode) {
+            codePatch.ctvCode = freshCode;
+          }
+          if (String(cur.memberCode || '').trim().toUpperCase() === work.oldCode) {
+            codePatch.memberCode = freshCode;
+          }
+          tx.set(OPS_COLLECTIONS.CUSTOMERS, work.customerId, codePatch, { updateMask: Object.keys(codePatch) });
+          appliedCount += 1;
+        } else if (work.kind === 'link_ctv_to_existing_master') {
           const cur = customersById.get(work.customerId);
           if (!cur) continue;
           const nextMaster = {
@@ -4005,9 +4092,10 @@ async function handleBackfillCrmLive(env, saToken, actor, crmAccess, body, dataE
         } else if (work.kind === 'create_customer_from_ctv') {
           const newCustId = generateCustomerId();
           const ctvType = work.customerType || 'CTV';
+          const ctvPfx = cdkPrefixForCustomerType(ctvType);
           const assignedCode = isCanonicalCdkCode(work.ctvCode)
             ? work.ctvCode
-            : await allocateCanonicalCdkCodeInTx(tx, env, dataEnv, ctvType);
+            : await allocateCanonicalCdkCodeInTx(tx, env, dataEnv, ctvType, maxExistingSeqByPrefix[ctvPfx] || 0);
           const phonesArr = work.phoneDigits.length >= 8
             ? [{ digits: work.phoneDigits, raw: work.phone, verified: true, addedBySalesEmail: work.assignedSalesEmail || actor.email, addedBySalesEmails: [work.assignedSalesEmail || actor.email], addedAt: nowIso }]
             : [];
@@ -4093,7 +4181,8 @@ async function handleBackfillCrmLive(env, saToken, actor, crmAccess, body, dataE
         } else if (work.kind === 'create_customer_from_orders') {
           const newCustId = generateCustomerId();
           const cType = normalizeCustomerType(work.customerType || 'RETAIL');
-          const assignedCode = await allocateCanonicalCdkCodeInTx(tx, env, dataEnv, cType);
+          const ordPfx = cdkPrefixForCustomerType(cType);
+          const assignedCode = await allocateCanonicalCdkCodeInTx(tx, env, dataEnv, cType, maxExistingSeqByPrefix[ordPfx] || 0);
           const normSrc = normalizeCrmSourceFields(work.sourceChannel || 'personal', 'personal');
           const allSalesEmails = (work.salesLinks || []).map((sl) => sl.salesEmail).filter(Boolean);
           const primarySales = allSalesEmails[0] || actor.email;

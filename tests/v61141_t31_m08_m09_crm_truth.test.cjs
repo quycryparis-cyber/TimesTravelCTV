@@ -1154,6 +1154,75 @@ test('TC04 [T31-6 RBAC Matrix BO/BP/BW]: Shared customer 3 orders Sales A + 2 or
   assert.equal((await callCust(tokens.noFlagMgr, { action: 'crm_list' })).status, 403);
 });
 
+test('TC06 [Backfill Code Uniqueness]: multi-CTV single-tx allocation never collides C0002 & self-heals duplicate profileCodes', async () => {
+  const { platform, tokens, callCust } = await setupHarness();
+  platform.setDoc('ops_counters/pilot_PROFILE_C', {
+    counterId: 'pilot_PROFILE_C',
+    dataEnv: 'pilot',
+    prefix: 'PROFILE_C',
+    startNumber: 1,
+    currentSeq: 1
+  });
+  platform.setDoc('ops_customers/CUS_COLL_1', {
+    customerId: 'CUS_COLL_1',
+    dataEnv: 'pilot',
+    active: true,
+    customerType: 'CTV',
+    profileCode: 'C0002',
+    customerCode: 'C0002',
+    ctvCode: 'C0002',
+    officialName: 'CTV Mot',
+    ctvUid: 'uid_c1',
+    createdAt: '2026-12-28T01:00:00Z'
+  });
+  platform.setDoc('ops_customers/CUS_COLL_2', {
+    customerId: 'CUS_COLL_2',
+    dataEnv: 'pilot',
+    active: true,
+    customerType: 'CTV',
+    profileCode: 'C0002',
+    customerCode: 'C0002',
+    ctvCode: 'C0002',
+    officialName: 'CTV Hai',
+    ctvUid: 'uid_c2',
+    createdAt: '2026-12-28T02:00:00Z'
+  });
+  platform.setDoc('ops_customers/CUS_COLL_3', {
+    customerId: 'CUS_COLL_3',
+    dataEnv: 'pilot',
+    active: true,
+    customerType: 'CTV',
+    profileCode: 'C0002',
+    customerCode: 'C0002',
+    ctvCode: 'C0002',
+    officialName: 'CTV Ba',
+    ctvUid: 'uid_c3',
+    createdAt: '2026-12-28T03:00:00Z'
+  });
+  for (const [uid, name] of [['uid_new_1', 'CTV Bon'], ['uid_new_2', 'CTV Nam'], ['uid_new_3', 'CTV Sau']]) {
+    platform.setDoc(`portal_ctv_accounts/${uid}`, {
+      uid,
+      dataEnv: 'pilot',
+      fullName: name,
+      phone: '',
+      approvalStatus: 'PENDING',
+      active: true
+    });
+  }
+  const res = await callCust(tokens.founder, { action: 'backfill_crm_live', dryRun: false, chunkSize: 15 });
+  const data = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(data.ok, true);
+  const custs = [];
+  for (const k of platform.docs.keys()) {
+    if (k.startsWith('ops_customers/')) custs.push(platform.getDoc(k));
+  }
+  assert.equal(custs.length, 6, '3 existing + 3 new CTVs');
+  const codes = custs.map((c) => c.profileCode);
+  assert.equal(new Set(codes).size, 6, `Every customer MUST have a strictly unique profileCode (got ${codes.join(', ')})`);
+  assert.equal(platform.getDoc('ops_customers/CUS_COLL_1').profileCode, 'C0002', 'Earliest C0002 stays intact');
+});
+
 test('TC05 [Hygiene]: 0 Unicode Emoji & 0 External CDN across all 4 owned files', () => {
   const owned = [
     'functions/api/ops-customers.js',
