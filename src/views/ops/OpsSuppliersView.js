@@ -1555,7 +1555,577 @@ const SUPPLIERS_6GRID_SCOPED_CSS = `
     padding: 6px 3px;
   }
 }
+/* T30-M07 NET V4 (NET-01 / NET-02) & M06 Pricing/Email Audit Scoped Styles */
+.tt-sup-detail-tabs {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  border-bottom: 1px solid #E5E7EB;
+  margin: 10px 0 12px;
+  padding: 0 2px;
+  overflow-x: auto;
+}
+.tt-sup-detail-tab {
+  position: relative;
+  border: none;
+  background: transparent;
+  color: #4B5563;
+  font-size: 13.5px;
+  font-weight: 600;
+  padding: 9px 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tt-sup-detail-tab.is-active {
+  color: #0D5A4D;
+  font-weight: 700;
+}
+.tt-sup-detail-tab.is-active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2.5px;
+  background: #0D5A4D;
+  border-radius: 2px;
+}
+.tt-netv4-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.tt-netv4-sub {
+  font-size: 12.5px;
+  color: #4B5563;
+}
+.tt-netv4-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tt-netv4-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: 9px;
+  border: 1px solid #D1D5DB;
+  background: #FFFFFF;
+  color: #0D5A4D;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tt-netv4-btn.is-primary {
+  background: #0D5A4D;
+  border-color: #0D5A4D;
+  color: #FFFFFF;
+}
+.tt-netv4-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.tt-netv4-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.tt-netv4-filters .tt-netv4-search {
+  flex: 1 1 200px;
+  min-width: 160px;
+}
+.tt-netv4-filters .tt-netv4-source {
+  flex: 1.5 1 240px;
+  min-width: 180px;
+}
+.tt-netv4-wait-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 11px;
+  border-radius: 9px;
+  border: 1px solid #CFE3DC;
+  background: #EAF6F1;
+  color: #0D5A4D;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tt-netv4-table-wrap {
+  border: 1px solid #E5E7EB;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #FFFFFF;
+}
+.tt-netv4-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.tt-netv4-table thead th {
+  background: #EAF3F0;
+  color: #0D5A4D;
+  font-weight: 700;
+  text-align: left;
+  padding: 10px 12px;
+  border-bottom: 1px solid #D8E7E1;
+  font-size: 12.5px;
+}
+.tt-netv4-table thead th.is-num,
+.tt-netv4-table tbody td.is-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.tt-netv4-table tbody td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #F1F5F9;
+  vertical-align: middle;
+}
+.tt-netv4-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.tt-netv4-prod-main {
+  font-weight: 700;
+  color: #111827;
+}
+.tt-netv4-prod-sub {
+  font-size: 12px;
+  color: #6B7280;
+  margin-top: 2px;
+}
+.tt-netv4-ctv-val {
+  font-weight: 700;
+  color: #111827;
+  font-variant-numeric: tabular-nums;
+}
+.tt-netv4-input-net {
+  width: 100%;
+  min-width: 112px;
+  max-width: 150px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid #E6C97A;
+  background: #FEF9E7;
+  color: #0D5A4D;
+  font-size: 13.5px;
+  font-weight: 700;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  box-sizing: border-box;
+}
+.tt-netv4-input-net::placeholder {
+  color: #B45309;
+  font-weight: 600;
+}
+.tt-netv4-input-net.is-error {
+  border-color: #DC2626;
+  background: #FEF2F2;
+  color: #B91C1C;
+}
+.tt-netv4-input-note {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid #E5E7EB;
+  background: #FFFFFF;
+  color: #1F2937;
+  font-size: 12.5px;
+  box-sizing: border-box;
+}
+.tt-netv4-info-banner {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #EEF7F3;
+  color: #0D5A4D;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.tt-netv4-footer {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tt-netv4-summary {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0D5A4D;
+}
+.tt-netv4-imp-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 0 12px;
+  border-bottom: 1px solid #E5E7EB;
+  margin-bottom: 12px;
+}
+.tt-netv4-imp-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: #6B7280;
+  font-weight: 600;
+}
+.tt-netv4-imp-step .tt-step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #E5E7EB;
+  color: #374151;
+  font-size: 12px;
+  font-weight: 700;
+}
+.tt-netv4-imp-step.is-active {
+  color: #0D5A4D;
+  font-weight: 700;
+}
+.tt-netv4-imp-step.is-active .tt-step-num {
+  background: #0D5A4D;
+  color: #FFFFFF;
+}
+.tt-netv4-imp-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+.tt-netv4-imp-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #E5E7EB;
+  background: #F8FAFC;
+}
+.tt-netv4-imp-card.is-valid {
+  background: #EAF6F1;
+  border-color: #C7E6D8;
+  color: #0D5A4D;
+}
+.tt-netv4-imp-card.is-skipped {
+  background: #FEF9E7;
+  border-color: #F3E0A8;
+  color: #92400E;
+}
+.tt-netv4-imp-card.is-error {
+  background: #FEF2F2;
+  border-color: #FECACA;
+  color: #B91C1C;
+}
+.tt-netv4-imp-card-lbl {
+  font-size: 12px;
+  font-weight: 600;
+}
+.tt-netv4-imp-card-val {
+  font-size: 20px;
+  font-weight: 800;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.tt-netv4-imp-error-bar {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #FEE2E2;
+  border: 1px solid #FECACA;
+  color: #B91C1C;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.tt-m06-audit-box {
+  background: #F8FAFC;
+  border: 1px solid #E5E7EB;
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tt-m06-audit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.tt-m06-audit-card {
+  background: #FFFFFF;
+  border: 1px solid #E5E7EB;
+  border-radius: 10px;
+  padding: 10px;
+}
+.tt-m06-audit-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #111827;
+  margin-bottom: 8px;
+}
+.tt-m06-group-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.tt-m06-pill-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid #E5E7EB;
+  background: #FFFFFF;
+  color: #1F2937;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.tt-m06-pill-btn.is-active {
+  border-color: #0D5A4D;
+  background: #EAF6F1;
+  color: #0D5A4D;
+}
+.tt-m06-pill-val {
+  font-size: 16px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.tt-m06-scope-note {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #FFFBEB;
+  border: 1px solid #FDE68A;
+  color: #78350F;
+  font-size: 12px;
+  line-height: 1.45;
+}
+@media (max-width: 640px) {
+  .tt-m06-audit-grid {
+    grid-template-columns: 1fr;
+  }
+  .tt-netv4-imp-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tt-netv4-table thead {
+    display: none;
+  }
+  .tt-netv4-table,
+  .tt-netv4-table tbody,
+  .tt-netv4-table tr,
+  .tt-netv4-table td {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .tt-netv4-table tbody tr {
+    padding: 10px 10px;
+    border-bottom: 1px solid #E5E7EB;
+  }
+  .tt-netv4-table tbody td {
+    padding: 4px 0;
+    border-bottom: none;
+    text-align: left !important;
+  }
+  .tt-netv4-input-net {
+    max-width: 100%;
+    text-align: left;
+  }
+}
 `;
+
+/**
+ * T30-M07: Detect payment-service-only suppliers (e.g., Tingee QR/Top-up).
+ * Tab Giá & NET is STRICTLY hidden for payment-service-only suppliers.
+ */
+export function isPaymentServiceOnlySupplierUi(sup = {}) {
+  if (!sup || typeof sup !== 'object') return false;
+  if (sup.isPaymentServiceOnly === true || sup.isPaymentServiceOnlySupplier === true) return true;
+  const supType = String(sup.supplierType || sup.type || '').trim().toLowerCase();
+  const svcType = String(sup.serviceType || '').trim().toLowerCase();
+  if (supType === 'payment_service' || svcType === 'payment_service') return true;
+  const code = String(sup.supplierCode || sup.shortSupplierCode || sup.code || '').trim().toUpperCase();
+  const name = String(sup.name || sup.supplierName || '').trim();
+  if (/^TINGEE\b/i.test(code) || /\btingee\b/i.test(name)) return true;
+  return false;
+}
+
+/**
+ * T30-M07 (NET-01 / NET-02): Strict RBAC gate for Tab Giá & NET inside Supplier Detail.
+ * Allowed ONLY for Founder OR Product staff explicitly granted K + AX permissions.
+ * NEVER shown to Sales, CTV, Payment Accountant (KTTT), Tax Accountant (KT thuế), or ungranted roles.
+ */
+export function canAccessSupplierNetV4Ui(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isCtv === true) return false;
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (persona) {
+    return persona === 'founder' || persona === 'super_admin';
+  }
+  const role = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
+  if (
+    actor.isSuperAdmin === true
+    || actor.isFounder === true
+    || role === 'super_admin'
+    || role === 'founder'
+  ) {
+    return true;
+  }
+  if (
+    actor.isTaxAccountant === true
+    || actor.isPaymentAccountant === true
+    || actor.isGeneralAccountant === true
+    || actor.isAccountant === true
+    || actor.isCeo === true
+    || ['sales', 'ctv', 'accountant_tax', 'accountant_payment', 'accountant_general', 'accountant', 'ceo'].includes(role)
+  ) {
+    return false;
+  }
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  const hasKDenied = perms.grp_K === false || perms.K === false || actor.grp_K === false;
+  if (hasKDenied) return false;
+  const hasKExplicit = perms.grp_K === true || perms.K === true || actor.grp_K === true;
+  const hasAX = Boolean(
+    perms.col_AX === true
+    || perms.AX === true
+    || perms.canEditPriceMapping === true
+    || actor.canEditPriceMapping === true
+  );
+  if (perms.grp_K !== undefined || perms.K !== undefined || actor.grp_K !== undefined) {
+    return Boolean(hasKExplicit && hasAX);
+  }
+  return hasAX;
+}
+
+function formatNetV4Vnd(val, emptyLabel = 'Chờ NET') {
+  if (val === null || val === undefined || val === '') return emptyLabel;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return emptyLabel;
+  return Math.round(n).toLocaleString('vi-VN');
+}
+
+function parseNetV4InlineInput(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return { isBlank: true, value: null, isValid: true, isNegative: false };
+  const compact = s.replace(/\s+/g, '');
+  let num = NaN;
+  if (/^-?\d+(?:\.\d+)?$/.test(compact)) {
+    num = Number(compact);
+  } else if (/^-?\d{1,3}(?:[.,]\d{3})+$/.test(compact)) {
+    num = Number(compact.replace(/[.,]/g, ''));
+  }
+  if (!Number.isFinite(num)) {
+    return { isBlank: false, value: null, isValid: false, isNegative: false };
+  }
+  const rounded = Math.round(num);
+  return {
+    isBlank: false,
+    value: rounded,
+    isValid: rounded >= 0,
+    isNegative: rounded < 0
+  };
+}
+
+/**
+ * T30-M07 (M06): Local fallback pricing & booking-email audit matching backend computeSupplierPricingEmailAudit.
+ * Never sums CTV catalog scope (333) + real Ops suppliers scope (335).
+ */
+export function buildLocalPricingEmailAuditFallback(list = [], { ctvCatalogCount = 333, pendingNewServiceSuppliersCount = 7 } = {}) {
+  const raw = Array.isArray(list) ? list : [];
+  const realList = raw.filter((s) => s && typeof s === 'object' && s.isPilot !== true && s.isPilotTest !== true && s.active !== false);
+
+  const missingPrice = [];
+  const expiredPrice = [];
+  const pendingTech = [];
+  const activePrice = [];
+
+  const missingTo = [];
+  const unverifiedTo = [];
+  const verifiedTo = [];
+
+  for (const s of realList) {
+    const code = String(s.supplierCode || s.shortSupplierCode || '').trim().toUpperCase();
+    const item = {
+      supplierCode: code,
+      shortSupplierCode: getDisplaySupplierCode(s),
+      name: String(s.name || '').trim(),
+      serviceType: s.serviceType || 'hotel',
+      location: s.location || '',
+      bookingEmail: String(s.bookingEmail || '').trim().toLowerCase(),
+      emailVerified: Boolean(s.emailVerified),
+      priceSheetInfo: s.priceSheetInfo || resolveClientPriceSheetStatus(s),
+      raw: s
+    };
+
+    const status = item.priceSheetInfo.status;
+    if (s.serviceType === 'hotel' && !s.noPriceNeeded && !isPaymentServiceOnlySupplierUi(s)) {
+      if (status === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_EXPIRED) expiredPrice.push(item);
+      else if (status === SUPPLIER_PRICE_SHEET_STATUSES.PRICED_UNLINKED || status === SUPPLIER_PRICE_SHEET_STATUSES.PRICE_SOURCE_UNKNOWN) pendingTech.push(item);
+      else if (status === SUPPLIER_PRICE_SHEET_STATUSES.NOT_PRICED_YET) missingPrice.push(item);
+      else if (status === SUPPLIER_PRICE_SHEET_STATUSES.HAS_PRICE_SHEET) activePrice.push(item);
+    }
+
+    const email = item.bookingEmail;
+    const isInternal = Boolean(email && /@timestravel\.vn$/i.test(email));
+    if (!email || isInternal) {
+      missingTo.push({ ...item, reason: isInternal ? 'INTERNAL_SALES_EMAIL_IN_TO' : 'MISSING_BOOKING_TO_EMAIL' });
+    } else if (s.emailVerified === true || normalizeFold(s.emailVerifiedStatus || '') === 'da xac minh') {
+      verifiedTo.push(item);
+    } else {
+      unverifiedTo.push(item);
+    }
+  }
+
+  const ctvScope = Number.isFinite(Number(ctvCatalogCount)) && Number(ctvCatalogCount) > 0 ? Math.floor(Number(ctvCatalogCount)) : 333;
+  const pendingTicket = Math.max(0, Math.floor(Number(pendingNewServiceSuppliersCount) || 0));
+
+  return {
+    ok: true,
+    pricing: {
+      evaluatedHotelCount: activePrice.length + missingPrice.length + expiredPrice.length + pendingTech.length,
+      activePriceCount: activePrice.length,
+      missingPriceCount: missingPrice.length,
+      expiredPriceCount: expiredPrice.length,
+      pendingTechMappingCount: pendingTech.length,
+      buckets: {
+        active_price: activePrice,
+        missing_price: missingPrice,
+        expired_price: expiredPrice,
+        pending_tech_mapping: pendingTech
+      }
+    },
+    email: {
+      totalEvaluatedCount: realList.length,
+      missingToCount: missingTo.length,
+      unverifiedToCount: unverifiedTo.length,
+      verifiedToCount: verifiedTo.length,
+      missingTo,
+      unverifiedTo,
+      verifiedTo
+    },
+    scopeExplanation: {
+      ctvCatalogScope: ctvScope,
+      realSupplierScope: realList.length,
+      pendingNewServiceSuppliersCount: pendingTicket,
+      doNotSumScopes: true,
+      explanationVi: `Danh mục Cổng CTV (${ctvScope} thẻ KS hiển thị, chuẩn tham chiếu 333) và Danh mục NCC thật trên Ops (${realList.length} hồ sơ NCC thật, chuẩn tham chiếu 335; chưa tính ${pendingTicket} NCC vé mới nếu chưa cấp ID Live) là 2 nguồn độc lập — tuyệt đối không cộng dồn 333 + 335.`
+    }
+  };
+}
 
 /**
  * v6.9.5 (T23-M11.09): Standardized email labels — "Email đặt phòng" for Hotel/Resort/Villa vs "Email đặt dịch vụ" for other services.
@@ -2212,7 +2782,16 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   let commit2027LoadedOnce = false;
   let destroyed = false;
   let activeModal = null;
+  let activeSubModal = null;
   let activeDetailDatePicker = null;
+
+  let m06AuditState = {
+    loading: false,
+    loaded: false,
+    error: '',
+    data: null,
+    activeGroup: '' // '' | 'missing_price' | 'expired_price' | 'pending_tech_mapping' | 'missing_to' | 'unverified_to' | 'verified_to'
+  };
 
   const toast = (msg, type = 'info') => {
     if (typeof ctx.onToast === 'function') ctx.onToast(msg, type);
@@ -2225,7 +2804,15 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     activeDetailDatePicker = null;
   };
 
+  const closeSubModal = () => {
+    if (activeSubModal && activeSubModal.parentNode) {
+      activeSubModal.parentNode.removeChild(activeSubModal);
+    }
+    activeSubModal = null;
+  };
+
   const closeModal = () => {
+    closeSubModal();
     destroyDetailDatePicker();
     if (activeModal && activeModal.parentNode) {
       activeModal.parentNode.removeChild(activeModal);
@@ -2234,8 +2821,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   };
 
   const handleKeyDown = (e) => {
-    if (e.key === 'Escape' && activeModal) {
-      closeModal();
+    if (e.key === 'Escape') {
+      if (activeSubModal) closeSubModal();
+      else if (activeModal) closeModal();
     }
   };
   doc.addEventListener('keydown', handleKeyDown);
@@ -2420,6 +3008,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     addToolBtn('tag', 'Xem trước ánh xạ mã NCC', 'preview-code-mapping', () => openCodeMappingPreviewModal());
     addToolBtn('tag', 'Đối chiếu tiền tố Mã NCC', 'prefix-audit', () => openPrefixAuditPanel());
     addToolBtn('tag', 'Xuất bảng ánh xạ NCC', 'export-facility-mapping', () => openExportFacilityMappingModal());
+    addToolBtn('sync', 'Xem trước 7 NCC Vé (NCC DỊCH VỤ & EMAIL)', 'preview-service-suppliers-sync', () => openServiceSuppliersSyncPreviewModal());
     addToolBtn('refresh', 'Tải lại danh mục', 'refresh-suppliers', () => loadSuppliers());
 
     if (canEdit) {
@@ -3066,6 +3655,46 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     });
   }
 
+  async function loadM06PricingEmailAudit(force = false) {
+    if (m06AuditState.loading) return;
+    if (m06AuditState.loaded && !force) return;
+    if (!client || typeof client.getSupplierPricingEmailAudit !== 'function') {
+      m06AuditState = {
+        ...m06AuditState,
+        loading: false,
+        loaded: true,
+        error: '',
+        data: buildLocalPricingEmailAuditFallback(suppliers)
+      };
+      if (state.mode === 'unpriced') renderUnpricedPanel();
+      return;
+    }
+    m06AuditState = { ...m06AuditState, loading: true, error: '' };
+    if (state.mode === 'unpriced') renderUnpricedPanel();
+    try {
+      const res = await client.getSupplierPricingEmailAudit({});
+      if (destroyed) return;
+      m06AuditState = {
+        ...m06AuditState,
+        loading: false,
+        loaded: true,
+        error: '',
+        data: res && typeof res === 'object' ? res : buildLocalPricingEmailAuditFallback(suppliers)
+      };
+      if (state.mode === 'unpriced') renderUnpricedPanel();
+    } catch (err) {
+      if (destroyed) return;
+      m06AuditState = {
+        ...m06AuditState,
+        loading: false,
+        loaded: true,
+        error: err?.message || '',
+        data: buildLocalPricingEmailAuditFallback(suppliers)
+      };
+      if (state.mode === 'unpriced') renderUnpricedPanel();
+    }
+  }
+
   function renderUnpricedPanel() {
     unpricedSlot.innerHTML = '';
     if (state.mode !== 'unpriced') {
@@ -3075,6 +3704,82 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     unpricedSlot.hidden = false;
 
     const buckets = classifyUnpricedSupplierBuckets(suppliers);
+    const audit = m06AuditState.data || buildLocalPricingEmailAuditFallback(suppliers);
+    const pAudit = audit.pricing || {};
+    const eAudit = audit.email || {};
+    const pBuckets = pAudit.buckets || {};
+
+    // M06 Audit Overview Block: 3 Pricing Groups + 3 Email Groups + 333 vs 335 Scope Explanation
+    const auditBox = el(doc, 'section', 'tt-m06-audit-box');
+    auditBox.setAttribute('data-m06-audit-summary', 'true');
+
+    const auditGrid = el(doc, 'div', 'tt-m06-audit-grid');
+
+    // Left: 3 Pricing Groups (Chưa có giá | Hết hiệu lực | Chờ kỹ thuật / nguồn lỗi)
+    const pricingCard = el(doc, 'div', 'tt-m06-audit-card');
+    pricingCard.setAttribute('data-m06-pricing-groups', 'true');
+    pricingCard.appendChild(el(doc, 'div', 'tt-m06-audit-title', 'Kiểm toán Giá Khách sạn (3 nhóm tách bạch)'));
+    const pPills = el(doc, 'div', 'tt-m06-group-pills');
+    const pricingDefs = [
+      { key: 'missing_price', label: 'Chưa có giá', count: Number(pAudit.missingPriceCount ?? (Array.isArray(pBuckets.missing_price) ? pBuckets.missing_price.length : 0)) },
+      { key: 'expired_price', label: 'Hết hiệu lực', count: Number(pAudit.expiredPriceCount ?? (Array.isArray(pBuckets.expired_price) ? pBuckets.expired_price.length : 0)) },
+      { key: 'pending_tech_mapping', label: 'Chờ kỹ thuật / nguồn lỗi', count: Number(pAudit.pendingTechMappingCount ?? (Array.isArray(pBuckets.pending_tech_mapping) ? pBuckets.pending_tech_mapping.length : 0)) }
+    ];
+    for (const def of pricingDefs) {
+      const btn = el(doc, 'button', `tt-m06-pill-btn${m06AuditState.activeGroup === def.key ? ' is-active' : ''}`);
+      btn.type = 'button';
+      btn.setAttribute('data-m06-pricing-group', def.key);
+      btn.appendChild(el(doc, 'span', '', def.label));
+      btn.appendChild(el(doc, 'span', 'tt-m06-pill-val', String(def.count)));
+      btn.addEventListener('click', () => {
+        m06AuditState.activeGroup = m06AuditState.activeGroup === def.key ? '' : def.key;
+        renderUnpricedPanel();
+      });
+      pPills.appendChild(btn);
+    }
+    pricingCard.appendChild(pPills);
+    auditGrid.appendChild(pricingCard);
+
+    // Right: 3 Email Groups (Thiếu email To thật | Email To chưa xác minh | Email To đã xác minh)
+    const emailCard = el(doc, 'div', 'tt-m06-audit-card');
+    emailCard.setAttribute('data-m06-email-groups', 'true');
+    emailCard.appendChild(el(doc, 'div', 'tt-m06-audit-title', 'Kiểm toán Email Booking To thật (3 nhóm tách bạch)'));
+    const ePills = el(doc, 'div', 'tt-m06-group-pills');
+    const emailDefs = [
+      { key: 'missing_to', label: 'Thiếu email To thật', count: Number(eAudit.missingToCount ?? (Array.isArray(eAudit.missingTo) ? eAudit.missingTo.length : 0)) },
+      { key: 'unverified_to', label: 'Email To chưa xác minh', count: Number(eAudit.unverifiedToCount ?? (Array.isArray(eAudit.unverifiedTo) ? eAudit.unverifiedTo.length : 0)) },
+      { key: 'verified_to', label: 'Email To đã xác minh', count: Number(eAudit.verifiedToCount ?? (Array.isArray(eAudit.verifiedTo) ? eAudit.verifiedTo.length : 0)) }
+    ];
+    for (const def of emailDefs) {
+      const btn = el(doc, 'button', `tt-m06-pill-btn${m06AuditState.activeGroup === def.key ? ' is-active' : ''}`);
+      btn.type = 'button';
+      btn.setAttribute('data-m06-email-group', def.key);
+      btn.appendChild(el(doc, 'span', '', def.label));
+      btn.appendChild(el(doc, 'span', 'tt-m06-pill-val', String(def.count)));
+      btn.addEventListener('click', () => {
+        m06AuditState.activeGroup = m06AuditState.activeGroup === def.key ? '' : def.key;
+        renderUnpricedPanel();
+      });
+      ePills.appendChild(btn);
+    }
+    emailCard.appendChild(ePills);
+    auditGrid.appendChild(emailCard);
+    auditBox.appendChild(auditGrid);
+
+    const scopeExp = audit.scopeExplanation || {};
+    const ctvScopeNum = Number(scopeExp.ctvCatalogScope ?? scopeExp.ctvCatalogReferenceBaseline ?? 333);
+    const realSupNum = Number(scopeExp.realSupplierScope ?? scopeExp.realSupplierReferenceBaseline ?? 335);
+    const pendingTicketNum = Number(scopeExp.pendingNewServiceSuppliersCount ?? 7);
+    const scopeText = String(
+      scopeExp.explanationVi
+      || `Phạm vi độc lập: ${ctvScopeNum} thẻ CTV (chuẩn 333) vs ${realSupNum} hồ sơ NCC thật (chuẩn 335, chưa tính ${pendingTicketNum} NCC vé mới khi chưa cấp ID Live) — KHÔNG cộng dồn 333 + 335.`
+    );
+    const scopeNote = el(doc, 'div', 'tt-m06-scope-note', scopeText);
+    scopeNote.setAttribute('data-m06-scope-note', 'true');
+    auditBox.appendChild(scopeNote);
+
+    unpricedSlot.appendChild(auditBox);
+
     const subTabs = [
       { key: 'expired_price', label: 'Giá hết hiệu lực', items: buckets.expiredPrice },
       { key: 'no_web_price', label: 'Chưa có giá trên web', items: buckets.noWebPrice },
@@ -3090,18 +3795,20 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     tabBar.style.display = 'grid';
     tabBar.style.gridTemplateColumns = 'repeat(3, minmax(0, 1fr))';
     for (const st of subTabs) {
+      const isAct = !m06AuditState.activeGroup && state.unpricedSubTab === st.key;
       const btn = el(
         doc,
         'button',
-        `tt-sup-unpriced-subtab${state.unpricedSubTab === st.key ? ' is-active' : ''}`
+        `tt-sup-unpriced-subtab${isAct ? ' is-active' : ''}`
       );
       btn.type = 'button';
       btn.setAttribute('role', 'tab');
       btn.setAttribute('data-unpriced-group', st.key);
-      btn.setAttribute('aria-selected', state.unpricedSubTab === st.key ? 'true' : 'false');
+      btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
       btn.appendChild(doc.createTextNode(st.label));
       btn.appendChild(el(doc, 'span', 'tt-sup-menu-pill', String(st.items.length)));
       btn.addEventListener('click', () => {
+        m06AuditState.activeGroup = '';
         state.unpricedSubTab = st.key;
         renderUnpricedPanel();
       });
@@ -3109,12 +3816,51 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
     unpricedSlot.appendChild(tabBar);
 
-    const activeBucket = subTabs.find((t) => t.key === state.unpricedSubTab) || subTabs[0];
+    const supplierByCode = new Map(suppliers.map((s) => [s.supplierCode, s]));
+    const resolveAuditItems = (groupKey) => {
+      const mapRow = (row) => {
+        const code = String(row?.supplierCode || '').trim().toUpperCase();
+        const live = supplierByCode.get(code);
+        if (live) return { ...live, _auditDetail: row?.detail || row?.reason || '' };
+        return normalizeSupplier({
+          supplierCode: code,
+          name: row?.name || code,
+          serviceType: row?.serviceType || 'hotel',
+          bookingEmail: row?.bookingEmail || '',
+          emailVerified: groupKey === 'verified_to',
+          emailVerifiedStatus: row?.emailVerifiedStatus || ''
+        });
+      };
+      if (groupKey === 'missing_price') return (Array.isArray(pBuckets.missing_price) ? pBuckets.missing_price : []).map(mapRow);
+      if (groupKey === 'expired_price') return (Array.isArray(pBuckets.expired_price) ? pBuckets.expired_price : []).map(mapRow);
+      if (groupKey === 'pending_tech_mapping') return (Array.isArray(pBuckets.pending_tech_mapping) ? pBuckets.pending_tech_mapping : []).map(mapRow);
+      if (groupKey === 'missing_to') return (Array.isArray(eAudit.missingTo) ? eAudit.missingTo : []).map(mapRow);
+      if (groupKey === 'unverified_to') return (Array.isArray(eAudit.unverifiedTo) ? eAudit.unverifiedTo : []).map(mapRow);
+      if (groupKey === 'verified_to') return (Array.isArray(eAudit.verifiedTo) ? eAudit.verifiedTo : []).map(mapRow);
+      return null;
+    };
+
+    const auditLabelMap = {
+      missing_price: 'Chưa có giá',
+      expired_price: 'Hết hiệu lực',
+      pending_tech_mapping: 'Chờ kỹ thuật / nguồn lỗi',
+      missing_to: 'Thiếu email To thật',
+      unverified_to: 'Email To chưa xác minh',
+      verified_to: 'Email To đã xác minh'
+    };
+
+    const activeAuditItems = m06AuditState.activeGroup ? resolveAuditItems(m06AuditState.activeGroup) : null;
+    const activeBucket = activeAuditItems
+      ? { key: m06AuditState.activeGroup, label: auditLabelMap[m06AuditState.activeGroup] || m06AuditState.activeGroup, items: activeAuditItems }
+      : (subTabs.find((t) => t.key === state.unpricedSubTab) || subTabs[0]);
+
     const hint = el(
       doc,
       'div',
       'tt-ol-meta-hint',
-      'Hai nhóm giá ("Giá hết hiệu lực" và "Chưa có giá trên web") tách sạch 0% trùng lặp; nhóm "Thiếu email booking" lọc riêng hồ sơ chưa có email đặt phòng / đặt dịch vụ.'
+      m06AuditState.loading
+        ? 'Đang tải kiểm toán Giá & Email Booking từ máy chủ...'
+        : 'Hai nhóm giá ("Giá hết hiệu lực" và "Chưa có giá trên web") tách sạch 0% trùng lặp; nhóm "Thiếu email booking" lọc riêng hồ sơ chưa có email đặt phòng / đặt dịch vụ.'
     );
     hint.style.marginBottom = '10px';
     unpricedSlot.appendChild(hint);
@@ -3154,6 +3900,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       nBtn.addEventListener('click', () => openSupplierDetailModal(sup));
       tdName.appendChild(nBtn);
       if (sup.location) tdName.appendChild(el(doc, 'div', 'tt-ol-td-staff-branch', sup.location));
+      if (sup._auditDetail) tdName.appendChild(el(doc, 'div', 'tt-ol-meta-hint', sup._auditDetail));
       tr.appendChild(tdName);
 
       tr.appendChild(el(doc, 'td', '', SERVICE_TYPE_MAP[sup.serviceType] || 'Khác'));
@@ -3305,6 +4052,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     btnUnpriced.addEventListener('click', () => {
       state.mode = 'unpriced';
       renderAll();
+      loadM06PricingEmailAudit();
     });
     modeBar.appendChild(btnUnpriced);
 
@@ -9112,9 +9860,139 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     })();
   }
 
-  /* ==================== HOTEL DETAIL MOBILE V2 + INDEPENDENT FUND BLOCK (MỤC #19) ==================== */
+  /* ==================== T30-M07: 7 NCC VÉ DRY-RUN PREVIEW (NCC DỊCH VỤ & EMAIL) ==================== */
 
-  function openSupplierDetailModal(sup) {
+  function openServiceSuppliersSyncPreviewModal() {
+    const { modal, mBody, mFoot } = buildModalShell('Xem trước 7 NCC Vé (NCC DỊCH VỤ & EMAIL)', { wide: true });
+    modal.setAttribute('data-service-suppliers-sync-modal', 'true');
+
+    mBody.appendChild(
+      el(
+        doc,
+        'div',
+        'tt-ol-note-box',
+        'Chế độ xem trước an toàn (dryRun: true) từ tab NCC DỊCH VỤ & EMAIL NHÀ CUNG CẤP. Tuyệt đối KHÔNG tự động ghi thật hay tạo mã NCC khi chưa có Founder duyệt.'
+      )
+    );
+
+    const statusEl = el(doc, 'div', 'tt-ol-meta-count', 'Đang tải xem trước 7 NCC Vé...');
+    const contentHost = el(doc, 'div');
+    mBody.append(statusEl, contentHost);
+
+    let previewData = null;
+
+    const closeBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Đóng');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', closeModal);
+
+    const exportCsvBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-primary tt-ol-btn-sm', 'Xuất CSV');
+    exportCsvBtn.type = 'button';
+    exportCsvBtn.setAttribute('data-service-sync-action', 'export-csv');
+    exportCsvBtn.disabled = true;
+    exportCsvBtn.addEventListener('click', () => {
+      if (!previewData) return;
+      const items = Array.isArray(previewData.pendingApproveList)
+        ? previewData.pendingApproveList
+        : (Array.isArray(previewData.ticketSuppliers) ? previewData.ticketSuppliers : (Array.isArray(previewData.rows) ? previewData.rows : []));
+      const headers = ['STT', 'Tên NCC', 'Loại dịch vụ', 'Mã đề xuất / Hiện có', 'Trạng thái duyệt', 'Email To', 'Ghi chú'];
+      const lines = [headers.join(',')];
+      items.forEach((it, idx) => {
+        lines.push([
+          idx + 1,
+          it.supplierName || it.name || '',
+          it.serviceType || 'ticket',
+          it.supplierCode || it.proposedCode || 'Chờ cấp ID Live',
+          it.status || it.approvalStatus || 'Chờ Founder duyệt',
+          it.bookingEmail || it.rawTo || '',
+          it.message || it.note || ''
+        ].map(escapeCsvCell).join(','));
+      });
+      try {
+        const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = doc.createElement('a');
+        a.href = url;
+        a.download = `XemTruoc_7_NCC_Ve_${new Date().toISOString().slice(0, 10)}.csv`;
+        doc.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 1500);
+        toast(`Đã xuất CSV xem trước (${items.length} NCC vé).`, 'success');
+      } catch (err) {
+        toast(err?.message || 'Không thể xuất CSV xem trước 7 NCC Vé.', 'error');
+      }
+    });
+
+    mFoot.append(closeBtn, exportCsvBtn);
+
+    function renderPreview(res) {
+      previewData = res || {};
+      const pendingItems = Array.isArray(res?.pendingApproveList)
+        ? res.pendingApproveList
+        : (Array.isArray(res?.ticketSuppliers)
+          ? res.ticketSuppliers
+          : (Array.isArray(res?.toCreate) ? res.toCreate : (Array.isArray(res?.rows) ? res.rows : [])));
+      const emailUpdates = Array.isArray(res?.emailUpdatesToWeb) ? res.emailUpdatesToWeb.length : Number(res?.emailUpdateCount || 0);
+      const unmatchedCount = Array.isArray(res?.emailUnmatchedList) ? res.emailUnmatchedList.length : Number(res?.unmatchedCount || 0);
+
+      statusEl.textContent = `Chờ Founder duyệt: ${pendingItems.length} NCC vé · Cập nhật Email đã xác minh: ${emailUpdates} · Chưa khớp / cảnh báo: ${unmatchedCount} · Ghi thật: CHƯA (dryRun).`;
+      exportCsvBtn.disabled = pendingItems.length === 0;
+      contentHost.innerHTML = '';
+
+      if (pendingItems.length === 0) {
+        contentHost.appendChild(el(doc, 'div', 'tt-ol-state-box', 'Không có NCC vé mới nào đang chờ duyệt hoặc chưa đọc được dữ liệu Sheet.'));
+        return;
+      }
+
+      const wrap = el(doc, 'div', 'tt-import-preview-wrap');
+      const tbl = el(doc, 'table', 'tt-import-table');
+      tbl.setAttribute('data-service-sync-table', 'true');
+      const thead = doc.createElement('thead');
+      const hr = doc.createElement('tr');
+      for (const h of ['Tên NCC Vé', 'Loại dịch vụ', 'Mã / Trạng thái', 'Email booking', 'Ghi chú']) {
+        hr.appendChild(el(doc, 'th', '', h));
+      }
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+
+      const tb = doc.createElement('tbody');
+      for (const it of pendingItems) {
+        const tr = doc.createElement('tr');
+        tr.appendChild(el(doc, 'td', '', String(it.supplierName || it.name || '—')));
+        tr.appendChild(el(doc, 'td', '', SERVICE_TYPE_MAP[it.serviceType] || String(it.serviceType || 'Vé tham quan')));
+        tr.appendChild(el(doc, 'td', '', String(it.statusLabel || it.approvalStatus || 'Chờ Founder duyệt')));
+        tr.appendChild(el(doc, 'td', '', String(it.bookingEmail || it.rawTo || 'Chưa có')));
+        tr.appendChild(el(doc, 'td', '', String(it.message || it.note || 'Loại trừ khỏi KS TOÀN QUỐC')));
+        tb.appendChild(tr);
+      }
+      tbl.appendChild(tb);
+      wrap.appendChild(tbl);
+      contentHost.appendChild(wrap);
+    }
+
+    (async () => {
+      try {
+        if (!client || typeof client.previewServiceSuppliersSync !== 'function') {
+          throw new Error('OpsClient chưa hỗ trợ previewServiceSuppliersSync.');
+        }
+        const res = await client.previewServiceSuppliersSync({ dryRun: true });
+        if (destroyed || !activeModal) return;
+        renderPreview(res);
+      } catch (err) {
+        if (destroyed || !activeModal) return;
+        statusEl.textContent = err?.message || 'Không thể tải xem trước 7 NCC Vé.';
+        contentHost.innerHTML = '';
+        const errBox = el(doc, 'div', 'tt-ol-state-box is-error');
+        errBox.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Chưa thể xem trước đồng bộ 7 NCC Vé'));
+        errBox.appendChild(el(doc, 'div', '', err?.message || 'Vui lòng kiểm tra quyền truy cập Sheet nguồn.'));
+        contentHost.appendChild(errBox);
+      }
+    })();
+  }
+
+  /* ==================== HOTEL DETAIL MOBILE V2 + INDEPENDENT FUND BLOCK (MỤC #19) + TAB GIÁ & NET V4 ==================== */
+
+  function openSupplierDetailModal(sup, modalOpts = {}) {
     const shortCode = getDisplaySupplierCode(sup);
     // STRICTLY 1 close button (x) in header; hideFooter = true so NO duplicate "Đóng" button!
     const { mBody } = buildModalShell(sup.name || 'Chi tiết nhà cung cấp', {
@@ -9124,6 +10002,8 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     });
 
     let latestBoardData = null;
+    const canViewNetV4Tab = canAccessSupplierNetV4Ui(actor) && !isPaymentServiceOnlySupplierUi(sup);
+    let activeDetailTab = (canViewNetV4Tab && modalOpts?.initialTab === 'net_v4') ? 'net_v4' : 'profile';
 
     // 1. Compact Mobile V2 Header (Short code, region, group badges, 1-line Email đặt phòng +n CC, Sửa hồ sơ; ZERO facilityId!)
     const headCard = el(doc, 'div', 'tt-sup-v2-head');
@@ -9191,12 +10071,1144 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     headCard.appendChild(headTop);
     mBody.appendChild(headCard);
 
+    // Detail Tab Bar: ONLY render Tab 'Giá & NET' when actor is Founder OR Product (K + AX) AND NOT Tingee!
+    const profilePane = el(doc, 'div', 'tt-sup-detail-pane');
+    profilePane.setAttribute('data-sup-detail-pane', 'profile');
+
+    let netV4Pane = null;
+    let activateDetailTab = null;
+
+    if (canViewNetV4Tab) {
+      const detailTabBar = el(doc, 'div', 'tt-sup-detail-tabs');
+      detailTabBar.setAttribute('role', 'tablist');
+      detailTabBar.setAttribute('data-sup-detail-tabs', 'true');
+
+      const tabProfileBtn = el(doc, 'button', 'tt-sup-detail-tab', 'Hồ sơ NCC');
+      tabProfileBtn.type = 'button';
+      tabProfileBtn.setAttribute('role', 'tab');
+      tabProfileBtn.setAttribute('data-sup-detail-tab', 'profile');
+
+      const tabNetBtn = el(doc, 'button', 'tt-sup-detail-tab', 'Giá & NET');
+      tabNetBtn.type = 'button';
+      tabNetBtn.setAttribute('role', 'tab');
+      tabNetBtn.setAttribute('data-sup-detail-tab', 'net_v4');
+
+      netV4Pane = el(doc, 'section', 'tt-sup-detail-pane tt-netv4-pane');
+      netV4Pane.setAttribute('data-sup-detail-pane', 'net_v4');
+      netV4Pane.setAttribute('data-netv4-panel', 'true');
+
+      activateDetailTab = (tabKey) => {
+        activeDetailTab = tabKey === 'net_v4' ? 'net_v4' : 'profile';
+        const isNet = activeDetailTab === 'net_v4';
+        tabProfileBtn.className = `tt-sup-detail-tab${!isNet ? ' is-active' : ''}`;
+        tabProfileBtn.setAttribute('aria-selected', !isNet ? 'true' : 'false');
+        tabNetBtn.className = `tt-sup-detail-tab${isNet ? ' is-active' : ''}`;
+        tabNetBtn.setAttribute('aria-selected', isNet ? 'true' : 'false');
+        profilePane.hidden = isNet;
+        netV4Pane.hidden = !isNet;
+        if (isNet && !netV4State.loadedOnce && !netV4State.loading) {
+          loadSupplierNetV4Rows();
+        }
+      };
+
+      tabProfileBtn.addEventListener('click', () => activateDetailTab('profile'));
+      tabNetBtn.addEventListener('click', () => activateDetailTab('net_v4'));
+
+      detailTabBar.append(tabProfileBtn, tabNetBtn);
+      mBody.appendChild(detailTabBar);
+    }
+
+    // ===== T30-M07 NET-01 & NET-02: TAB GIÁ & NET (5 COLUMNS INLINE + EXCEL V4) =====
+    const netV4State = {
+      loading: false,
+      loadedOnce: false,
+      saving: false,
+      error: '',
+      rows: [],
+      draftByKey: {}, // key -> { netText, note }
+      newPeriods: [], // added via '+ Thêm kỳ NET'
+      commonSource: '',
+      q: '',
+      waitingOnly: false,
+      showAddPeriodForm: false,
+      previewStep: false,
+      exportToken: ''
+    };
+
+    function getNetV4RowKey(r, idx = 0) {
+      return String(r?.rateLineId || r?.lineId || r?.id || `row_${idx}`);
+    }
+
+    function normalizeNetV4Row(raw = {}, idx = 0) {
+      const key = getNetV4RowKey(raw, idx);
+      const rawCtv = raw.ctvPriceVnd ?? raw.ctvPrice ?? raw.sellPriceVnd;
+      const ctvPriceVnd = (rawCtv !== null && rawCtv !== undefined && rawCtv !== '' && Number.isFinite(Number(rawCtv)))
+        ? Math.round(Number(rawCtv))
+        : null;
+      const rawNet = raw.netPriceVnd ?? raw.netVnd ?? raw.currentNetVnd ?? raw.netPrice;
+      const netPriceVnd = (rawNet !== null && rawNet !== undefined && rawNet !== '' && Number.isFinite(Number(rawNet)))
+        ? Math.round(Number(rawNet))
+        : null;
+      return {
+        ...raw,
+        _key: key,
+        rateLineId: String(raw.rateLineId || raw.lineId || raw.id || key),
+        productId: String(raw.productId || raw.serviceId || ''),
+        supplierCode: String(raw.supplierCode || sup.supplierCode || ''),
+        productTitle: String(raw.productTitle || raw.productName || raw.productLabel || 'Sản phẩm'),
+        productSub: String(raw.productSub || raw.ticketType || raw.roomConfig || ''),
+        periodTitle: String(raw.periodTitle || raw.periodDisplay || raw.periodLabel || (raw.netValidFrom && raw.netValidTo ? `${formatShortDateVi(raw.netValidFrom)} – ${formatShortDateVi(raw.netValidTo)}` : '')),
+        periodSub: String(raw.periodSub || raw.objectDisplay || [raw.variantLabel, raw.marketCondition, raw.unit].filter(Boolean).join(' · ')),
+        productLabel: String(raw.productLabel || [raw.productTitle || raw.productName, raw.productSub || raw.ticketType].filter(Boolean).join(' · ') || 'Sản phẩm'),
+        periodObjectLabel: String(raw.periodObjectLabel || [raw.periodTitle || raw.periodDisplay, raw.periodSub || raw.objectDisplay].filter(Boolean).join('\n')),
+        variantLabel: String(raw.variantLabel || raw.guestType || ''),
+        marketCondition: String(raw.marketCondition || raw.market || ''),
+        netValidFrom: String(raw.netValidFrom || raw.validFrom || ''),
+        netValidTo: String(raw.netValidTo || raw.validTo || ''),
+        unit: String(raw.unit || ''),
+        currency: String(raw.currency || 'VND'),
+        ctvPriceVnd,
+        netPriceVnd,
+        baselineNetVnd: netPriceVnd,
+        note: String(raw.note || raw.netNote || ''),
+        rowVersion: raw.rowVersion ?? raw.version ?? 1
+      };
+    }
+
+    function computeNetV4DraftChanges() {
+      const allRows = [...netV4State.rows, ...netV4State.newPeriods];
+      const changes = [];
+      let waitingCount = 0;
+      let blockingErrorCount = 0;
+
+      for (const row of allRows) {
+        const draft = netV4State.draftByKey[row._key] || {
+          netText: row.netPriceVnd !== null ? String(row.netPriceVnd) : '',
+          note: row.note || ''
+        };
+        const parsed = parseNetV4InlineInput(draft.netText);
+        const origNet = row.netPriceVnd;
+        const origNote = String(row.note || '').trim();
+        const nextNote = String(draft.note || '').trim();
+
+        const effectiveNet = parsed.isBlank ? origNet : parsed.value;
+        if (effectiveNet === null) waitingCount += 1;
+
+        const isNewPeriod = row._isNewPeriod === true;
+        const netChanged = !parsed.isBlank && (!parsed.isValid || parsed.value !== origNet);
+        const noteChanged = nextNote !== origNote;
+
+        if (isNewPeriod || netChanged || noteChanged) {
+          const warnings = [];
+          const errors = [];
+          if (!parsed.isBlank && !parsed.isValid) {
+            errors.push(parsed.isNegative ? 'NET không được là số âm.' : 'Giá trị NET không hợp lệ.');
+          }
+          if (parsed.isValid && !parsed.isBlank && parsed.value === 0) {
+            const hasZeroConfirm = Boolean(String(netV4State.commonSource || '').trim() || nextNote);
+            if (!hasZeroConfirm) {
+              errors.push('NET = 0 bắt buộc có xác nhận miễn phí tại Nguồn NET hoặc Ghi chú.');
+            }
+          }
+          if (parsed.isValid && !parsed.isBlank && row.ctvPriceVnd !== null && parsed.value > row.ctvPriceVnd) {
+            warnings.push(`Cảnh báo: NET (${formatNetV4Vnd(parsed.value)}) > Giá CTV (${formatNetV4Vnd(row.ctvPriceVnd)}).`);
+          }
+          if (errors.length > 0) blockingErrorCount += 1;
+          changes.push({
+            row,
+            isNewPeriod,
+            oldNetVnd: origNet,
+            newNetVnd: parsed.isBlank ? origNet : parsed.value,
+            rawNetText: draft.netText,
+            oldNote: origNote,
+            newNote: nextNote,
+            warnings,
+            errors
+          });
+        }
+      }
+      return { changes, waitingCount, blockingErrorCount };
+    }
+
+    async function loadSupplierNetV4Rows() {
+      if (!canViewNetV4Tab || !netV4Pane) return;
+      netV4State.loading = true;
+      netV4State.error = '';
+      renderSupplierNetV4Tab();
+      try {
+        let rows = [];
+        let commonSource = '';
+        let exportToken = '';
+        if (client && typeof client.listSupplierNetV4 === 'function') {
+          const res = await client.listSupplierNetV4({ supplierCode: sup.supplierCode });
+          if (destroyed || !activeModal) return;
+          rows = Array.isArray(res?.rows) ? res.rows : (Array.isArray(res?.items) ? res.items : []);
+          commonSource = String(res?.commonSource || '').trim();
+          exportToken = String(res?.exportToken || '').trim();
+        }
+        const normalized = rows.map(normalizeNetV4Row);
+        const draftByKey = {};
+        for (const r of normalized) {
+          draftByKey[r._key] = {
+            netText: r.netPriceVnd !== null ? String(r.netPriceVnd) : '',
+            note: r.note || ''
+          };
+        }
+        netV4State.rows = normalized;
+        netV4State.newPeriods = [];
+        netV4State.draftByKey = draftByKey;
+        netV4State.commonSource = commonSource;
+        netV4State.exportToken = exportToken;
+        netV4State.previewStep = false;
+        netV4State.showAddPeriodForm = false;
+        netV4State.loading = false;
+        netV4State.loadedOnce = true;
+        renderSupplierNetV4Tab();
+      } catch (err) {
+        if (destroyed || !activeModal) return;
+        netV4State.loading = false;
+        netV4State.loadedOnce = true;
+        netV4State.error = err?.message || 'Không thể tải bảng Giá & NET.';
+        renderSupplierNetV4Tab();
+      }
+    }
+
+    async function handleExportNetV4Excel() {
+      try {
+        let payload = null;
+        if (client && typeof client.exportSupplierNetV4Payload === 'function') {
+          payload = await client.exportSupplierNetV4Payload({
+            supplierCode: sup.supplierCode,
+            periodYear: new Date().getFullYear()
+          });
+        }
+        const xlsxMod = await import('../../utils/OpsXlsxBuilder.js');
+        const exportRows = Array.isArray(payload?.rows) ? payload.rows : netV4State.rows;
+        const supName = String(payload?.supplierName || sup.name || shortCode);
+        const periodYear = payload?.periodYear || new Date().getFullYear();
+        const bytes = xlsxMod.buildNetV4WorkbookXlsx({
+          supplierName: supName,
+          supplierCode: sup.supplierCode,
+          commonSource: String(payload?.commonSource ?? netV4State.commonSource ?? ''),
+          rows: exportRows,
+          exportToken: String(payload?.exportToken || netV4State.exportToken || '')
+        });
+        const fileName = payload?.fileName || xlsxMod.buildNetV4ExportFilename(supName, periodYear);
+        xlsxMod.triggerXlsxDownload(bytes, fileName);
+        toast(`Đã tải mẫu Excel nhập NET (${fileName}).`, 'success');
+      } catch (err) {
+        toast(err?.message || 'Không thể xuất mẫu Excel NET V4.', 'error');
+      }
+    }
+
+    function readFileToArrayBuffer(file) {
+      if (file && typeof file.arrayBuffer === 'function') {
+        return file.arrayBuffer();
+      }
+      if (file instanceof Uint8Array) return Promise.resolve(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength));
+      if (file instanceof ArrayBuffer) return Promise.resolve(file);
+      return new Promise((resolve, reject) => {
+        if (typeof FileReader !== 'function') {
+          reject(new Error('Trình duyệt không hỗ trợ đọc file Excel.'));
+          return;
+        }
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = () => reject(new Error('Không thể đọc file Excel.'));
+        fr.readAsArrayBuffer(file);
+      });
+    }
+
+    function openNetV4ImportModal() {
+      closeSubModal();
+      const subBackdrop = el(doc, 'div', 'tt-ol-modal-backdrop');
+      subBackdrop.style.zIndex = '1060';
+      subBackdrop.addEventListener('click', (e) => {
+        if (e.target === subBackdrop) closeSubModal();
+      });
+
+      const subModal = el(doc, 'div', 'tt-ol-modal is-wide');
+      subModal.setAttribute('role', 'dialog');
+      subModal.setAttribute('aria-modal', 'true');
+      subModal.setAttribute('aria-label', 'Nhập giá NET từ Excel');
+      subModal.setAttribute('data-netv4-import-modal', 'true');
+
+      const sHead = el(doc, 'div', 'tt-ol-modal-head');
+      const sTitleWrap = el(doc, 'div');
+      sTitleWrap.appendChild(el(doc, 'h2', 'tt-ol-modal-title', 'Nhập giá NET từ Excel'));
+      sTitleWrap.appendChild(el(doc, 'div', 'tt-ol-meta-hint', `${sup.name || shortCode} · Chỉ cập nhật NET và ghi chú`));
+      sHead.appendChild(sTitleWrap);
+
+      const sCloseX = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm tt-sup-modal-close-x');
+      sCloseX.type = 'button';
+      sCloseX.setAttribute('aria-label', 'Đóng nhập Excel');
+      sCloseX.appendChild(createSvgIcon(doc, 'close'));
+      sCloseX.addEventListener('click', closeSubModal);
+      sHead.appendChild(sCloseX);
+      subModal.appendChild(sHead);
+
+      const sBody = el(doc, 'div', 'tt-ol-modal-body');
+      const sFoot = el(doc, 'div', 'tt-ol-modal-foot');
+      subModal.append(sBody, sFoot);
+      subBackdrop.appendChild(subModal);
+      doc.body.appendChild(subBackdrop);
+      activeSubModal = subBackdrop;
+
+      const impState = {
+        step: 1, // 1: Chọn file, 2: Kiểm tra dữ liệu, 3: Xác nhận nhập
+        loading: false,
+        committing: false,
+        fileName: '',
+        parsed: null,
+        preview: null,
+        commitResult: null,
+        error: ''
+      };
+
+      async function handleFileSelected(file) {
+        if (!file) return;
+        impState.loading = true;
+        impState.error = '';
+        impState.fileName = String(file.name || 'NhapNET.xlsx');
+        renderImportModal();
+        try {
+          const buf = await readFileToArrayBuffer(file);
+          const xlsxMod = await import('../../utils/OpsXlsxBuilder.js');
+          const parsed = await xlsxMod.parseNetV4WorkbookXlsx(buf);
+          if (!parsed.ok) {
+            throw new Error(parsed.message || 'Không thể đọc tab NHAP_NET trong file .xlsx.');
+          }
+          impState.parsed = parsed;
+
+          let preview = null;
+          if (client && typeof client.previewSupplierNetV4Import === 'function') {
+            preview = await client.previewSupplierNetV4Import({
+              supplierCode: sup.supplierCode,
+              fileName: impState.fileName,
+              schemaMarker: parsed.schemaMarker,
+              commonSource: parsed.commonSource,
+              exportToken: parsed.exportToken,
+              ignoredTabs: parsed.ignoredTabs,
+              hasMacros: parsed.hasMacros,
+              formulaWarningCount: parsed.formulaWarningCount,
+              rows: parsed.rows
+            });
+          } else {
+            // Clean client fallback preview if mock lacks previewSupplierNetV4Import
+            const validRows = [];
+            const previewRows = parsed.rows.map((r) => {
+              const isBlank = r.netPriceRaw === '' || r.netPriceRaw === null || r.netPriceRaw === undefined;
+              const status = isBlank ? 'skipped_blank' : (r.netPriceVnd === null || r.netPriceVnd < 0 ? 'error' : 'valid');
+              if (status === 'valid') validRows.push(r);
+              return {
+                rowNumber: r.rowNumber,
+                productObjectDisplay: `Dòng ${r.rowNumber} · ${r.productLabel || r.variantLabel || '—'}`,
+                netChangeDisplay: isBlank ? '—' : `${formatNetV4Vnd(r.baselineNetVnd)} -> ${formatNetV4Vnd(r.netPriceVnd)}`,
+                resultLabel: status === 'valid' ? 'Hợp lệ' : (status === 'skipped_blank' ? 'Bỏ qua: NET trống' : 'Lỗi: NET không hợp lệ'),
+                status
+              };
+            });
+            const errorCount = previewRows.filter((x) => x.status === 'error').length;
+            preview = {
+              ok: true,
+              totalReadCount: parsed.rows.length,
+              validCount: validRows.length,
+              skippedBlankCount: previewRows.filter((x) => x.status === 'skipped_blank').length,
+              errorCount,
+              ctvModifiedCount: 0,
+              canCommit: errorCount === 0 && validRows.length > 0,
+              rows: previewRows
+            };
+          }
+          if (destroyed || !activeSubModal) return;
+          impState.preview = preview;
+          impState.step = 2;
+          impState.loading = false;
+          renderImportModal();
+        } catch (err) {
+          if (destroyed || !activeSubModal) return;
+          impState.loading = false;
+          impState.error = err?.message || 'Không thể kiểm tra file Excel.';
+          renderImportModal();
+        }
+      }
+
+      function downloadImportErrorReport() {
+        const previewRows = Array.isArray(impState.preview?.rows)
+          ? impState.preview.rows
+          : (Array.isArray(impState.preview?.previewRows) ? impState.preview.previewRows : []);
+        const errRows = previewRows.filter((r) => {
+          const st = String(r.status || '').toLowerCase();
+          return st === 'error' || st === 'ctv_modified' || st === 'invalid' || r.isError === true || r.ctvModified === true;
+        });
+        const headers = ['Dòng', 'Sản phẩm / Đối tượng', 'NET thay đổi (VND)', 'Lỗi cần sửa'];
+        const lines = [headers.join(',')];
+        for (const r of errRows) {
+          lines.push([
+            r.rowNumber || '',
+            r.productObjectDisplay || r.productLabel || '',
+            r.netChangeDisplay || '',
+            r.resultLabel || r.errorMessage || r.message || 'Lỗi dữ liệu'
+          ].map(escapeCsvCell).join(','));
+        }
+        try {
+          const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const a = doc.createElement('a');
+          a.href = url;
+          a.download = `BaoLoi_NhapNET_${shortCode}_${new Date().toISOString().slice(0, 10)}.csv`;
+          doc.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 1500);
+          toast(`Đã tải báo lỗi (${errRows.length} dòng).`, 'info');
+        } catch (_) {
+          toast('Không thể tạo file báo lỗi.', 'error');
+        }
+      }
+
+      function renderImportModal() {
+        sBody.innerHTML = '';
+        sFoot.innerHTML = '';
+
+        // 3-Step Stepper: 1 Chọn file -> 2 Kiểm tra dữ liệu -> 3 Xác nhận nhập
+        const stepper = el(doc, 'div', 'tt-netv4-imp-steps');
+        stepper.setAttribute('data-netv4-import-steps', 'true');
+        const stepDefs = [
+          { num: 1, label: 'Chọn file' },
+          { num: 2, label: 'Kiểm tra dữ liệu' },
+          { num: 3, label: 'Xác nhận nhập' }
+        ];
+        for (const sd of stepDefs) {
+          const stEl = el(doc, 'div', `tt-netv4-imp-step${impState.step === sd.num ? ' is-active' : ''}`);
+          stEl.setAttribute('data-netv4-step', String(sd.num));
+          stEl.appendChild(el(doc, 'span', 'tt-step-num', String(sd.num)));
+          stEl.appendChild(el(doc, 'span', '', sd.label));
+          stepper.appendChild(stEl);
+        }
+        sBody.appendChild(stepper);
+
+        if (impState.error) {
+          const errBar = el(doc, 'div', 'tt-netv4-imp-error-bar', impState.error);
+          errBar.style.marginBottom = '10px';
+          sBody.appendChild(errBar);
+        }
+
+        if (impState.step === 1) {
+          const box = el(doc, 'div', 'tt-ol-note-box');
+          box.style.padding = '16px';
+          box.appendChild(el(doc, 'div', '', 'Chọn tệp Excel .xlsx đã tải từ nút "Tải mẫu Excel" (hệ thống chỉ đọc duy nhất tab NHAP_NET, bỏ qua tab ví dụ VI_DU_VE / VI_DU_KS).'));
+
+          const fileInput = doc.createElement('input');
+          fileInput.type = 'file';
+          fileInput.accept = '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+          fileInput.className = 'tt-ol-input';
+          fileInput.style.marginTop = '10px';
+          fileInput.setAttribute('data-netv4-import-file', 'true');
+          fileInput.disabled = impState.loading;
+          fileInput.addEventListener('change', () => {
+            const f = fileInput.files && fileInput.files[0];
+            if (f) handleFileSelected(f);
+          });
+          box.appendChild(fileInput);
+          if (impState.loading) {
+            box.appendChild(el(doc, 'div', 'tt-ol-meta-hint', 'Đang đọc và kiểm tra dữ liệu file Excel...'));
+          }
+          sBody.appendChild(box);
+
+          const closeBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Đóng');
+          closeBtn.type = 'button';
+          closeBtn.addEventListener('click', closeSubModal);
+          sFoot.appendChild(closeBtn);
+          return;
+        }
+
+        if (impState.step === 2) {
+          const pv = impState.preview || {};
+          const pvRows = Array.isArray(pv.rows) ? pv.rows : (Array.isArray(pv.previewRows) ? pv.previewRows : []);
+          const totalRead = Number(pv.totalReadCount ?? pvRows.length ?? impState.parsed?.rows?.length ?? 0);
+          const validCount = Number(pv.validCount ?? 0);
+          const skippedCount = Number(pv.skippedBlankCount ?? pv.skippedCount ?? 0);
+          const errorCount = Number(pv.errorCount ?? 0);
+          const ctvModCount = Number(pv.ctvModifiedCount ?? pv.ctvPriceModifiedCount ?? 0);
+          const hasErrors = errorCount > 0 || ctvModCount > 0 || pv.canCommit === false;
+
+          // File Summary Strip + Chọn file khác
+          const fileBar = el(doc, 'div', 'tt-ol-head-actions');
+          fileBar.style.justifyContent = 'space-between';
+          fileBar.style.alignItems = 'center';
+          fileBar.style.padding = '10px 12px';
+          fileBar.style.border = '1px solid #E5E7EB';
+          fileBar.style.borderRadius = '10px';
+          fileBar.style.marginBottom = '10px';
+
+          fileBar.appendChild(el(doc, 'strong', '', impState.fileName || 'NhapNET.xlsx'));
+          const fRight = el(doc, 'div', 'tt-ol-head-actions');
+          fRight.appendChild(el(doc, 'span', 'tt-ol-badge st-confirmed', `Đã đọc ${totalRead} dòng`));
+          const chooseOtherBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Chọn file khác');
+          chooseOtherBtn.type = 'button';
+          chooseOtherBtn.setAttribute('data-netv4-import-action', 'choose-other');
+          chooseOtherBtn.addEventListener('click', () => {
+            impState.step = 1;
+            impState.preview = null;
+            impState.parsed = null;
+            impState.error = '';
+            renderImportModal();
+          });
+          fRight.appendChild(chooseOtherBtn);
+          fileBar.appendChild(fRight);
+          sBody.appendChild(fileBar);
+
+          // 4 Horizontal Count Cards (NET-02)
+          const cards = el(doc, 'div', 'tt-netv4-imp-cards');
+          cards.setAttribute('data-netv4-import-cards', 'true');
+          const statDefs = [
+            { key: 'valid', label: 'Hợp lệ', val: validCount, cls: 'is-valid' },
+            { key: 'skipped', label: 'NET trống, bỏ qua', val: skippedCount, cls: 'is-skipped' },
+            { key: 'error', label: 'Cần sửa', val: errorCount, cls: errorCount > 0 ? 'is-error' : '' },
+            { key: 'ctv-modified', label: 'Giá CTV bị sửa', val: ctvModCount, cls: ctvModCount > 0 ? 'is-error' : '' }
+          ];
+          for (const st of statDefs) {
+            const card = el(doc, 'div', `tt-netv4-imp-card ${st.cls}`.trim());
+            card.setAttribute('data-netv4-stat', st.key);
+            card.appendChild(el(doc, 'div', 'tt-netv4-imp-card-lbl', st.label));
+            card.appendChild(el(doc, 'div', 'tt-netv4-imp-card-val', String(st.val)));
+            cards.appendChild(card);
+          }
+          sBody.appendChild(cards);
+
+          // Strictly 3-Column Preview Table (NET-02)
+          const tWrap = el(doc, 'div', 'tt-netv4-table-wrap');
+          const tbl = el(doc, 'table', 'tt-netv4-table');
+          tbl.setAttribute('data-netv4-import-table', 'true');
+          const thead = doc.createElement('thead');
+          const hr = doc.createElement('tr');
+          hr.appendChild(el(doc, 'th', '', 'Sản phẩm / Đối tượng'));
+          hr.appendChild(el(doc, 'th', 'is-num', 'NET thay đổi (VND)'));
+          hr.appendChild(el(doc, 'th', '', 'Kết quả'));
+          thead.appendChild(hr);
+          tbl.appendChild(thead);
+
+          const tb = doc.createElement('tbody');
+          for (const r of pvRows) {
+            const tr = doc.createElement('tr');
+            const st = String(r.status || '').toLowerCase();
+            tr.setAttribute('data-netv4-import-row-status', st || 'valid');
+
+            const labelText = r.productObjectDisplay
+              || `Dòng ${r.rowNumber || '—'} · ${r.productLabel || r.variantLabel || '—'}`;
+            tr.appendChild(el(doc, 'td', '', labelText));
+
+            const changeText = r.netChangeDisplay
+              || (st === 'skipped_blank'
+                ? '—'
+                : (r.oldNetVnd !== undefined || r.newNetVnd !== undefined
+                  ? `${formatNetV4Vnd(r.oldNetVnd)} -> ${formatNetV4Vnd(r.newNetVnd)}`
+                  : formatNetV4Vnd(r.netPriceVnd, '—')));
+            tr.appendChild(el(doc, 'td', 'is-num', changeText));
+
+            const tdRes = doc.createElement('td');
+            const isErr = st === 'error' || st === 'ctv_modified' || st === 'invalid' || r.isError === true || r.ctvModified === true;
+            const isSkip = st === 'skipped_blank' || st === 'skipped';
+            const badgeCls = isErr
+              ? 'tt-ol-badge st-cancelled'
+              : (isSkip ? 'tt-ol-badge st-waiting_supplier' : 'tt-ol-badge st-confirmed');
+            const resText = r.resultLabel
+              || (isErr ? (r.errorMessage || r.message || 'Lỗi dữ liệu') : (isSkip ? 'Bỏ qua: NET trống' : 'Hợp lệ'));
+            tdRes.appendChild(el(doc, 'span', badgeCls, resText));
+            tr.appendChild(tdRes);
+
+            tb.appendChild(tr);
+          }
+          tbl.appendChild(tb);
+          tWrap.appendChild(tbl);
+          sBody.appendChild(tWrap);
+
+          if (hasErrors) {
+            const totalErr = errorCount + ctvModCount;
+            const errBar = el(
+              doc,
+              'div',
+              'tt-netv4-imp-error-bar',
+              `Còn ${totalErr > 0 ? totalErr : 1} dòng lỗi. Sửa file và tải lại trước khi xác nhận. Không thay đổi giá CTV.`
+            );
+            errBar.setAttribute('data-netv4-import-error-bar', 'true');
+            sBody.appendChild(errBar);
+
+            const dlErrBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Tải báo lỗi');
+            dlErrBtn.type = 'button';
+            dlErrBtn.setAttribute('data-netv4-import-action', 'download-errors');
+            dlErrBtn.style.marginRight = 'auto';
+            dlErrBtn.addEventListener('click', downloadImportErrorReport);
+            sFoot.appendChild(dlErrBtn);
+          }
+
+          const closeBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Đóng');
+          closeBtn.type = 'button';
+          closeBtn.addEventListener('click', closeSubModal);
+
+          const commitBtn = el(
+            doc,
+            'button',
+            'tt-netv4-btn is-primary',
+            impState.committing ? 'Đang nhập...' : `Xác nhận nhập ${validCount} dòng`
+          );
+          commitBtn.type = 'button';
+          commitBtn.setAttribute('data-netv4-import-action', 'commit');
+          // HARD-LOCKED whenever any error or CTV price modification exists!
+          commitBtn.disabled = hasErrors || validCount <= 0 || impState.committing;
+          commitBtn.addEventListener('click', async () => {
+            if (hasErrors || validCount <= 0 || impState.committing) return;
+            if (!client || typeof client.commitSupplierNetV4Import !== 'function') {
+              toast('OpsClient chưa hỗ trợ commitSupplierNetV4Import.', 'error');
+              return;
+            }
+            impState.committing = true;
+            impState.error = '';
+            renderImportModal();
+            try {
+              const res = await client.commitSupplierNetV4Import({
+                supplierCode: sup.supplierCode,
+                fileName: impState.fileName,
+                previewToken: pv.previewToken || '',
+                schemaMarker: impState.parsed?.schemaMarker || 'NET_IMPORT_V4',
+                commonSource: impState.parsed?.commonSource || netV4State.commonSource || '',
+                exportToken: impState.parsed?.exportToken || pv.exportToken || '',
+                rows: impState.parsed?.rows || []
+              });
+              if (destroyed || !activeSubModal) return;
+              impState.committing = false;
+              impState.commitResult = res;
+              impState.step = 3;
+              toast(`Đã nhập thành công ${Number(res?.updatedCount ?? validCount)} dòng giá NET.`, 'success');
+              renderImportModal();
+              await loadSupplierNetV4Rows();
+            } catch (err) {
+              if (destroyed || !activeSubModal) return;
+              impState.committing = false;
+              impState.error = err?.message || 'Không thể lưu dữ liệu nhập Excel.';
+              renderImportModal();
+            }
+          });
+          sFoot.append(closeBtn, commitBtn);
+          return;
+        }
+
+        // Step 3: Xác nhận nhập thành công
+        const doneBox = el(doc, 'div', 'tt-netv4-info-banner');
+        doneBox.setAttribute('data-netv4-import-done', 'true');
+        const savedN = Number(impState.commitResult?.updatedCount ?? impState.preview?.validCount ?? 0);
+        doneBox.textContent = `Đã hoàn tất cập nhật ${savedN} dòng giá NET cho ${sup.name || shortCode}. Giá bán CTV giữ nguyên theo File Chuẩn.`;
+        sBody.appendChild(doneBox);
+
+        const doneBtn = el(doc, 'button', 'tt-netv4-btn is-primary', 'Hoàn tất');
+        doneBtn.type = 'button';
+        doneBtn.addEventListener('click', closeSubModal);
+        sFoot.appendChild(doneBtn);
+      }
+
+      renderImportModal();
+    }
+
+    function renderSupplierNetV4Tab() {
+      if (!netV4Pane) return;
+      netV4Pane.innerHTML = '';
+
+      // 1. Top Action Bar (NET-01: Tải mẫu Excel | Nhập Excel | Nhập trực tiếp)
+      const topBar = el(doc, 'div', 'tt-netv4-head');
+      topBar.appendChild(el(doc, 'div', 'tt-netv4-sub', 'Giá NET nội bộ. Giá bán CTV giữ nguyên theo File Chuẩn.'));
+
+      const actBtns = el(doc, 'div', 'tt-netv4-actions');
+      const exportBtn = el(doc, 'button', 'tt-netv4-btn', 'Tải mẫu Excel');
+      exportBtn.type = 'button';
+      exportBtn.setAttribute('data-netv4-action', 'export-excel');
+      exportBtn.addEventListener('click', handleExportNetV4Excel);
+
+      const importBtn = el(doc, 'button', 'tt-netv4-btn', 'Nhập Excel');
+      importBtn.type = 'button';
+      importBtn.setAttribute('data-netv4-action', 'open-import-modal');
+      importBtn.addEventListener('click', openNetV4ImportModal);
+
+      const directBtn = el(doc, 'button', 'tt-netv4-btn is-primary', 'Nhập trực tiếp');
+      directBtn.type = 'button';
+      directBtn.setAttribute('data-netv4-action', 'focus-direct-input');
+      directBtn.addEventListener('click', () => {
+        if (netV4State.previewStep) {
+          netV4State.previewStep = false;
+          renderSupplierNetV4Tab();
+        }
+        const firstNet = netV4Pane.querySelector('[data-netv4-input="net"]');
+        if (firstNet) firstNet.focus();
+      });
+
+      actBtns.append(exportBtn, importBtn, directBtn);
+      topBar.appendChild(actBtns);
+      netV4Pane.appendChild(topBar);
+
+      if (netV4State.loading) {
+        netV4Pane.appendChild(el(doc, 'div', 'tt-ol-meta-hint', 'Đang tải bảng Giá & NET nội bộ...'));
+        return;
+      }
+      if (netV4State.error) {
+        const errBox = el(doc, 'div', 'tt-ol-state-box is-error');
+        errBox.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Không thể tải bảng Giá & NET'));
+        errBox.appendChild(el(doc, 'div', '', netV4State.error));
+        netV4Pane.appendChild(errBox);
+        return;
+      }
+
+      const allRows = [...netV4State.rows, ...netV4State.newPeriods];
+      const { changes, waitingCount, blockingErrorCount } = computeNetV4DraftChanges();
+
+      // If in Preview Step -> Render Direct Save Preview (NET cũ -> NET mới)
+      if (netV4State.previewStep) {
+        const pvCard = el(doc, 'div', 'tt-sup-v2-card');
+        pvCard.setAttribute('data-netv4-direct-preview', 'true');
+        pvCard.appendChild(el(doc, 'h3', 'tt-commit-title', `Xem trước lưu giá NET (${changes.length} dòng thay đổi)`));
+        if (netV4State.commonSource) {
+          pvCard.appendChild(el(doc, 'div', 'tt-ol-meta-hint', `Nguồn NET chung: ${netV4State.commonSource}`));
+        }
+
+        const tWrap = el(doc, 'div', 'tt-netv4-table-wrap');
+        tWrap.style.marginTop = '10px';
+        const tbl = el(doc, 'table', 'tt-netv4-table');
+        const thead = doc.createElement('thead');
+        const hr = doc.createElement('tr');
+        for (const h of ['Sản phẩm / Đối tượng', 'NET cũ -> NET mới (VND)', 'Ghi chú & Cảnh báo']) {
+          hr.appendChild(el(doc, 'th', '', h));
+        }
+        thead.appendChild(hr);
+        tbl.appendChild(thead);
+
+        const tb = doc.createElement('tbody');
+        for (const ch of changes) {
+          const tr = doc.createElement('tr');
+          tr.appendChild(el(doc, 'td', '', `${ch.row.productTitle}${ch.row.periodSub ? ` · ${ch.row.periodSub}` : ''}`));
+          tr.appendChild(el(doc, 'td', 'is-num', `${formatNetV4Vnd(ch.oldNetVnd)} -> ${formatNetV4Vnd(ch.newNetVnd)}`));
+          const tdWarn = doc.createElement('td');
+          if (ch.newNote) tdWarn.appendChild(el(doc, 'div', '', ch.newNote));
+          for (const w of ch.warnings) {
+            const wEl = el(doc, 'div', '', w);
+            wEl.style.color = '#B45309';
+            wEl.style.fontWeight = '600';
+            tdWarn.appendChild(wEl);
+          }
+          for (const e of ch.errors) {
+            const eEl = el(doc, 'div', '', e);
+            eEl.style.color = '#B91C1C';
+            eEl.style.fontWeight = '700';
+            tdWarn.appendChild(eEl);
+          }
+          if (!ch.newNote && !ch.warnings.length && !ch.errors.length) {
+            tdWarn.appendChild(el(doc, 'span', 'tt-ol-badge st-confirmed', 'Hợp lệ'));
+          }
+          tr.appendChild(tdWarn);
+          tb.appendChild(tr);
+        }
+        tbl.appendChild(tb);
+        tWrap.appendChild(tbl);
+        pvCard.appendChild(tWrap);
+
+        if (blockingErrorCount > 0) {
+          pvCard.appendChild(
+            el(doc, 'div', 'tt-netv4-imp-error-bar', `Có ${blockingErrorCount} dòng dữ liệu chưa hợp lệ. Quay lại chỉnh sửa trước khi xác nhận lưu.`)
+          );
+        }
+
+        const pvFoot = el(doc, 'div', 'tt-netv4-footer');
+        const backBtn = el(doc, 'button', 'tt-netv4-btn', 'Quay lại chỉnh sửa');
+        backBtn.type = 'button';
+        backBtn.setAttribute('data-netv4-action', 'back-to-edit');
+        backBtn.addEventListener('click', () => {
+          netV4State.previewStep = false;
+          renderSupplierNetV4Tab();
+        });
+
+        const confirmBtn = el(
+          doc,
+          'button',
+          'tt-netv4-btn is-primary',
+          netV4State.saving ? 'Đang lưu...' : 'Xác nhận lưu'
+        );
+        confirmBtn.type = 'button';
+        confirmBtn.setAttribute('data-netv4-action', 'confirm-save-direct');
+        confirmBtn.disabled = netV4State.saving || blockingErrorCount > 0 || changes.length === 0;
+        confirmBtn.addEventListener('click', async () => {
+          if (netV4State.saving || blockingErrorCount > 0 || changes.length === 0) return;
+          if (!client || typeof client.saveSupplierNetV4Direct !== 'function') {
+            toast('OpsClient chưa hỗ trợ saveSupplierNetV4Direct.', 'error');
+            return;
+          }
+          netV4State.saving = true;
+          renderSupplierNetV4Tab();
+          try {
+            const payloadChanges = changes.map((ch) => ({
+              rateLineId: ch.row.rateLineId,
+              productId: ch.row.productId,
+              productLabel: ch.row.productLabel,
+              variantLabel: ch.row.variantLabel,
+              marketCondition: ch.row.marketCondition,
+              netValidFrom: ch.row.netValidFrom,
+              netValidTo: ch.row.netValidTo,
+              unit: ch.row.unit,
+              currency: ch.row.currency || 'VND',
+              oldNetVnd: ch.oldNetVnd,
+              netPriceVnd: ch.newNetVnd,
+              note: ch.newNote,
+              rowVersion: ch.row.rowVersion,
+              isNewPeriod: ch.isNewPeriod
+            }));
+            await client.saveSupplierNetV4Direct({
+              supplierCode: sup.supplierCode,
+              commonSource: netV4State.commonSource,
+              changes: payloadChanges
+            });
+            if (destroyed || !activeModal) return;
+            netV4State.saving = false;
+            netV4State.previewStep = false;
+            toast(`Đã lưu ${payloadChanges.length} dòng giá NET nội bộ.`, 'success');
+            await loadSupplierNetV4Rows();
+          } catch (err) {
+            if (destroyed || !activeModal) return;
+            netV4State.saving = false;
+            toast(err?.message || 'Không thể lưu giá NET.', 'error');
+            renderSupplierNetV4Tab();
+          }
+        });
+
+        pvFoot.append(backBtn, confirmBtn);
+        pvCard.appendChild(pvFoot);
+        netV4Pane.appendChild(pvCard);
+        return;
+      }
+
+      // 2. Filter Bar + Common Source + Count + '+ Thêm kỳ NET' (NET-01)
+      const qFold = normalizeFold(netV4State.q);
+      const visibleRows = allRows.filter((row) => {
+        const draft = netV4State.draftByKey[row._key];
+        const parsed = parseNetV4InlineInput(draft ? draft.netText : (row.netPriceVnd ?? ''));
+        if (netV4State.waitingOnly) {
+          const effNet = parsed.isBlank ? row.netPriceVnd : parsed.value;
+          if (effNet !== null) return false;
+        }
+        if (qFold) {
+          const hay = normalizeFold(`${row.productTitle} ${row.productSub} ${row.periodTitle} ${row.periodSub} ${row.note}`);
+          if (!hay.includes(qFold)) return false;
+        }
+        return true;
+      });
+
+      const filterBar = el(doc, 'div', 'tt-netv4-filters');
+      const searchInp = doc.createElement('input');
+      searchInp.type = 'search';
+      searchInp.className = 'tt-ol-input tt-netv4-search';
+      searchInp.placeholder = 'Tìm sản phẩm / loại vé';
+      searchInp.value = netV4State.q;
+      searchInp.setAttribute('data-netv4-filter', 'q');
+      searchInp.addEventListener('input', () => {
+        netV4State.q = searchInp.value;
+        renderSupplierNetV4Tab();
+      });
+
+      const waitLabel = el(doc, 'label', 'tt-netv4-wait-pill');
+      const waitCb = doc.createElement('input');
+      waitCb.type = 'checkbox';
+      waitCb.checked = netV4State.waitingOnly;
+      waitCb.setAttribute('data-netv4-filter', 'waiting-only');
+      waitCb.addEventListener('change', () => {
+        netV4State.waitingOnly = waitCb.checked;
+        renderSupplierNetV4Tab();
+      });
+      waitLabel.append(waitCb, doc.createTextNode('Chờ NET'));
+
+      const srcInp = doc.createElement('input');
+      srcInp.type = 'text';
+      srcInp.className = 'tt-ol-input tt-netv4-source';
+      srcInp.placeholder = 'Nguồn NET (nếu có): Báo giá NCC / Hợp đồng...';
+      srcInp.value = netV4State.commonSource;
+      srcInp.setAttribute('data-netv4-field', 'commonSource');
+      srcInp.addEventListener('input', () => {
+        netV4State.commonSource = srcInp.value;
+      });
+
+      const countSpan = el(doc, 'span', 'tt-ol-meta-count', `${visibleRows.length} dòng`);
+      countSpan.setAttribute('data-netv4-count', 'true');
+
+      const addPeriodBtn = el(doc, 'button', 'tt-netv4-btn', '+ Thêm kỳ NET');
+      addPeriodBtn.type = 'button';
+      addPeriodBtn.setAttribute('data-netv4-action', 'add-period');
+      addPeriodBtn.addEventListener('click', () => {
+        netV4State.showAddPeriodForm = !netV4State.showAddPeriodForm;
+        renderSupplierNetV4Tab();
+      });
+
+      filterBar.append(searchInp, waitLabel, srcInp, countSpan, addPeriodBtn);
+      netV4Pane.appendChild(filterBar);
+
+      // Compact '+ Thêm kỳ NET' Form (opens new NET period without altering CTV price periods)
+      if (netV4State.showAddPeriodForm) {
+        const apForm = el(doc, 'div', 'tt-commit-editor');
+        apForm.setAttribute('data-netv4-add-period-form', 'true');
+        apForm.style.marginBottom = '10px';
+        apForm.appendChild(el(doc, 'div', 'tt-ol-label', 'Mở kỳ NET mới (giữ nguyên kỳ giá CTV)'));
+
+        const apGrid = el(doc, 'div', 'tt-commit-editor-grid');
+        const apProd = doc.createElement('input');
+        apProd.type = 'text';
+        apProd.className = 'tt-ol-input';
+        apProd.placeholder = 'Sản phẩm / Hạng phòng / Loại vé *';
+        apProd.setAttribute('data-netv4-ap-field', 'productTitle');
+        if (netV4State.rows[0]?.productTitle) apProd.value = netV4State.rows[0].productTitle;
+
+        const apObj = doc.createElement('input');
+        apObj.type = 'text';
+        apObj.className = 'tt-ol-input';
+        apObj.placeholder = 'Đối tượng / điều kiện (VD: NL · Nội địa)';
+        apObj.setAttribute('data-netv4-ap-field', 'periodSub');
+
+        const apFrom = doc.createElement('input');
+        apFrom.type = 'date';
+        apFrom.className = 'tt-ol-input';
+        apFrom.setAttribute('data-netv4-ap-field', 'netValidFrom');
+
+        const apTo = doc.createElement('input');
+        apTo.type = 'date';
+        apTo.className = 'tt-ol-input';
+        apTo.setAttribute('data-netv4-ap-field', 'netValidTo');
+
+        const apNet = doc.createElement('input');
+        apNet.type = 'text';
+        apNet.className = 'tt-ol-input';
+        apNet.placeholder = 'NET (VND) — để trống nếu Chờ NET';
+        apNet.setAttribute('data-netv4-ap-field', 'netVnd');
+
+        const apNote = doc.createElement('input');
+        apNote.type = 'text';
+        apNote.className = 'tt-ol-input';
+        apNote.placeholder = 'Ghi chú kỳ NET';
+        apNote.setAttribute('data-netv4-ap-field', 'note');
+
+        const mkAp = (lbl, inp) => {
+          const w = el(doc, 'label', 'tt-ol-field');
+          w.append(el(doc, 'span', 'tt-ol-label', lbl), inp);
+          apGrid.appendChild(w);
+        };
+        mkAp('Sản phẩm / Loại vé *', apProd);
+        mkAp('Đối tượng / Điều kiện', apObj);
+        mkAp('Từ ngày NET *', apFrom);
+        mkAp('Đến ngày NET *', apTo);
+        mkAp('NET (VND)', apNet);
+        mkAp('Ghi chú', apNote);
+        apForm.appendChild(apGrid);
+
+        const apActs = el(doc, 'div', 'tt-ol-head-actions');
+        apActs.style.marginTop = '8px';
+        const apCancel = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Hủy');
+        apCancel.type = 'button';
+        apCancel.addEventListener('click', () => {
+          netV4State.showAddPeriodForm = false;
+          renderSupplierNetV4Tab();
+        });
+        const apAdd = el(doc, 'button', 'tt-netv4-btn is-primary', 'Thêm vào bảng');
+        apAdd.type = 'button';
+        apAdd.setAttribute('data-netv4-ap-action', 'confirm');
+        apAdd.addEventListener('click', () => {
+          const pTitle = apProd.value.trim();
+          const fIso = apFrom.value.trim();
+          const tIso = apTo.value.trim();
+          if (!pTitle || !fIso || !tIso || fIso > tIso) {
+            toast('Vui lòng nhập sản phẩm và khoảng ngày NET hợp lệ (Từ ngày <= Đến ngày).', 'warning');
+            return;
+          }
+          const overlap = allRows.some((ex) => (
+            normalizeFold(ex.productTitle) === normalizeFold(pTitle)
+            && normalizeFold(ex.periodSub) === normalizeFold(apObj.value.trim())
+            && ex.netValidFrom && ex.netValidTo
+            && !(tIso < ex.netValidFrom || fIso > ex.netValidTo)
+          ));
+          if (overlap) {
+            toast('Khoảng ngày kỳ NET mới đang chồng lặp với kỳ NET hiện có.', 'warning');
+            return;
+          }
+          const newKey = `NEW_PERIOD_${Date.now()}_${netV4State.newPeriods.length + 1}`;
+          const newRow = normalizeNetV4Row({
+            rateLineId: newKey,
+            supplierCode: sup.supplierCode,
+            productTitle: pTitle,
+            periodTitle: `${formatShortDateVi(fIso)} – ${formatShortDateVi(tIso)}`,
+            periodSub: apObj.value.trim(),
+            netValidFrom: fIso,
+            netValidTo: tIso,
+            ctvPriceVnd: null,
+            netPriceVnd: null,
+            note: apNote.value.trim()
+          });
+          newRow._isNewPeriod = true;
+          netV4State.newPeriods.push(newRow);
+          netV4State.draftByKey[newRow._key] = {
+            netText: apNet.value.trim(),
+            note: apNote.value.trim()
+          };
+          netV4State.showAddPeriodForm = false;
+          renderSupplierNetV4Tab();
+        });
+        apActs.append(apCancel, apAdd);
+        apForm.appendChild(apActs);
+        netV4Pane.appendChild(apForm);
+      }
+
+      // 3. STRICTLY 5-Column Inline Table (NET-01)
+      let updateNetV4FooterLive = () => {};
+      if (visibleRows.length === 0) {
+        const emptyBox = el(doc, 'div', 'tt-ol-state-box');
+        emptyBox.appendChild(el(doc, 'p', 'tt-ol-state-title', 'Chưa có dòng giá NET phù hợp bộ lọc.'));
+        netV4Pane.appendChild(emptyBox);
+      } else {
+        const tWrap = el(doc, 'div', 'tt-netv4-table-wrap');
+        const tbl = el(doc, 'table', 'tt-netv4-table');
+        tbl.setAttribute('data-netv4-table', 'true');
+        const thead = doc.createElement('thead');
+        const hr = doc.createElement('tr');
+        // EXACTLY 5 visible columns — NO NET cũ/mới columns, NO Sửa button column!
+        hr.appendChild(el(doc, 'th', '', 'Sản phẩm / Loại vé'));
+        hr.appendChild(el(doc, 'th', '', 'Kỳ giá / Đối tượng'));
+        hr.appendChild(el(doc, 'th', 'is-num', 'Giá CTV'));
+        hr.appendChild(el(doc, 'th', 'is-num', 'NET (VND)'));
+        hr.appendChild(el(doc, 'th', '', 'Ghi chú'));
+        thead.appendChild(hr);
+        tbl.appendChild(thead);
+
+        const tb = doc.createElement('tbody');
+        for (const row of visibleRows) {
+          const draft = netV4State.draftByKey[row._key] || {
+            netText: row.netPriceVnd !== null ? String(row.netPriceVnd) : '',
+            note: row.note || ''
+          };
+          netV4State.draftByKey[row._key] = draft;
+
+          const tr = doc.createElement('tr');
+          tr.setAttribute('data-netv4-row', row.rateLineId);
+
+          // Col 1: Sản phẩm / Loại vé
+          const tdProd = doc.createElement('td');
+          tdProd.appendChild(el(doc, 'div', 'tt-netv4-prod-main', row.productTitle));
+          if (row.productSub) tdProd.appendChild(el(doc, 'div', 'tt-netv4-prod-sub', row.productSub));
+          tr.appendChild(tdProd);
+
+          // Col 2: Kỳ giá / Đối tượng
+          const tdPer = doc.createElement('td');
+          if (row.periodTitle) tdPer.appendChild(el(doc, 'div', 'tt-netv4-prod-main', row.periodTitle));
+          if (row.periodSub) tdPer.appendChild(el(doc, 'div', 'tt-netv4-prod-sub', row.periodSub));
+          tr.appendChild(tdPer);
+
+          // Col 3: Giá CTV (Read-only!)
+          const tdCtv = el(doc, 'td', 'is-num');
+          tdCtv.appendChild(el(doc, 'span', 'tt-netv4-ctv-val', formatNetV4Vnd(row.ctvPriceVnd, 'Chờ giá bán')));
+          tr.appendChild(tdCtv);
+
+          // Col 4: NET (VND) — Single direct inline input, placeholder "Chờ NET", NO Sửa button!
+          const tdNet = el(doc, 'td', 'is-num');
+          const parsedCur = parseNetV4InlineInput(draft.netText);
+          const netInp = doc.createElement('input');
+          netInp.type = 'text';
+          netInp.inputMode = 'numeric';
+          netInp.className = `tt-netv4-input-net${!parsedCur.isValid ? ' is-error' : ''}`;
+          netInp.placeholder = 'Chờ NET';
+          netInp.value = draft.netText;
+          netInp.setAttribute('aria-label', `NET (VND) cho ${row.productTitle}`);
+          netInp.setAttribute('data-netv4-input', 'net');
+          netInp.setAttribute('data-netv4-row-id', row.rateLineId);
+          netInp.addEventListener('input', () => {
+            draft.netText = netInp.value;
+            const p = parseNetV4InlineInput(netInp.value);
+            netInp.className = `tt-netv4-input-net${!p.isValid ? ' is-error' : ''}`;
+            updateNetV4FooterLive();
+          });
+          tdNet.appendChild(netInp);
+          tr.appendChild(tdNet);
+
+          // Col 5: Ghi chú
+          const tdNote = doc.createElement('td');
+          const noteInp = doc.createElement('input');
+          noteInp.type = 'text';
+          noteInp.className = 'tt-netv4-input-note';
+          noteInp.placeholder = 'Ghi chú (nếu có)';
+          noteInp.value = draft.note;
+          noteInp.setAttribute('aria-label', `Ghi chú cho ${row.productTitle}`);
+          noteInp.setAttribute('data-netv4-input', 'note');
+          noteInp.setAttribute('data-netv4-row-id', row.rateLineId);
+          noteInp.addEventListener('input', () => {
+            draft.note = noteInp.value;
+            updateNetV4FooterLive();
+          });
+          tdNote.appendChild(noteInp);
+          tr.appendChild(tdNote);
+
+          tb.appendChild(tr);
+        }
+        tbl.appendChild(tb);
+        tWrap.appendChild(tbl);
+        netV4Pane.appendChild(tWrap);
+      }
+
+      // 4. Info Banner + Footer Summary (NET-01)
+      netV4Pane.appendChild(
+        el(doc, 'div', 'tt-netv4-info-banner', 'NET trống: giữ nguyên. NET = 0 chỉ dùng khi có xác nhận miễn phí. Giá CTV không đổi.')
+      );
+
+      const footer = el(doc, 'div', 'tt-netv4-footer');
+      const summaryEl = el(doc, 'div', 'tt-netv4-summary', `${changes.length} dòng có thay đổi · ${waitingCount} dòng giữ Chờ NET`);
+      summaryEl.setAttribute('data-netv4-summary', 'true');
+
+      const fRight = el(doc, 'div', 'tt-netv4-actions');
+      const cancelDraftBtn = el(doc, 'button', 'tt-netv4-btn', 'Hủy');
+      cancelDraftBtn.type = 'button';
+      cancelDraftBtn.setAttribute('data-netv4-action', 'cancel-draft');
+      cancelDraftBtn.addEventListener('click', () => {
+        netV4State.newPeriods = [];
+        for (const r of netV4State.rows) {
+          netV4State.draftByKey[r._key] = {
+            netText: r.netPriceVnd !== null ? String(r.netPriceVnd) : '',
+            note: r.note || ''
+          };
+        }
+        renderSupplierNetV4Tab();
+      });
+
+      const previewSaveBtn = el(doc, 'button', 'tt-netv4-btn is-primary', 'Xem trước lưu');
+      previewSaveBtn.type = 'button';
+      previewSaveBtn.setAttribute('data-netv4-action', 'preview-save');
+      previewSaveBtn.disabled = changes.length === 0;
+      previewSaveBtn.addEventListener('click', () => {
+        const latest = computeNetV4DraftChanges();
+        if (latest.changes.length === 0) return;
+        netV4State.previewStep = true;
+        renderSupplierNetV4Tab();
+      });
+
+      updateNetV4FooterLive = () => {
+        const latest = computeNetV4DraftChanges();
+        summaryEl.textContent = `${latest.changes.length} dòng có thay đổi · ${latest.waitingCount} dòng giữ Chờ NET`;
+        previewSaveBtn.disabled = latest.changes.length === 0;
+      };
+
+      fRight.append(cancelDraftBtn, previewSaveBtn);
+      footer.append(summaryEl, fRight);
+      netV4Pane.appendChild(footer);
+    }
+
+    mBody.appendChild(profilePane);
+    if (netV4Pane) {
+      mBody.appendChild(netV4Pane);
+      if (activateDetailTab) activateDetailTab(activeDetailTab);
+    }
+
     // 1.5. [6.1] Danh mục Sản phẩm thuộc NCC (READ-ONLY cho Sales; Thêm/Sửa/Xóa CHỈ cho Founder / Admin / Phòng SP)
     const productsCard = el(doc, 'section', 'tt-sup-v2-card tt-sup-products-card');
     productsCard.setAttribute('data-supplier-products-section', 'true');
     productsCard.setAttribute('data-supplier-code', sup.supplierCode);
     productsCard.style.marginTop = '10px';
-    mBody.appendChild(productsCard);
+    profilePane.appendChild(productsCard);
 
     let supProducts = Array.isArray(sup.catalogProducts) ? sup.catalogProducts.map((p) => ({ ...p })) : [];
     let supProductsLoading = Boolean(client && typeof client.listSupplierProducts === 'function');
@@ -9454,7 +11466,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     if (sup.serviceType === 'hotel') {
       const commitSection = el(doc, 'section', 'tt-commit-section tt-sup-v2-body');
       commitSection.setAttribute('data-commit-board', sup.supplierCode);
-      mBody.appendChild(commitSection);
+      profilePane.appendChild(commitSection);
 
       const curYearNum = new Date().getFullYear();
       const curMonthNum = new Date().getMonth() + 1;
@@ -10002,7 +12014,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
       loadCommitBoard();
     } else if (sup.notes) {
-      mBody.appendChild(el(doc, 'div', 'tt-ol-note-box', `Ghi chú nội bộ: ${sup.notes}`));
+      profilePane.appendChild(el(doc, 'div', 'tt-ol-note-box', `Ghi chú nội bộ: ${sup.notes}`));
     }
   }
 
@@ -11106,7 +13118,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         doc,
         'div',
         'tt-ol-meta-hint',
-        'Phân nhóm độc lập (không tự tạo/cộng/trừ quỹ Commit). Top Account không cộng vào chỉ tiêu Commit; chỉ Quỹ Ôm không tự vào mục Commit/Voucher Cổng CTV.'
+        'Có thể tích/bỏ tích nhiều nhóm cùng lúc (Commit, Voucher, Top Account) — tự động đồng bộ sang cả KLV & Cổng CTV (không tự tạo/cộng/trừ quỹ Commit). Top Account không cộng vào chỉ tiêu Commit; chỉ Quỹ Ôm không tự vào mục Commit/Voucher Cổng CTV.'
       )
     );
     if (isEdit && existing.legacyCommitVoucherPending) {
@@ -11447,6 +13459,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
             emailVerified: Boolean(cleanEmail && verifyCb.checked),
             fundGroups: selectedFunds,
             fundGroupsExplicit: true,
+            hasCommit: selectedFunds.includes('commit'),
+            hasVoucher: selectedFunds.includes('voucher'),
+            hasTopAccount: selectedFunds.includes('top_account'),
+            hasQuyOm: selectedFunds.includes('quy_om'),
             noPriceNeeded: Boolean(noPriceCb.checked),
             priceSheetStatus: noPriceCb.checked ? SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED : (existing.noPriceNeeded ? '' : existing.priceSheetStatus),
             notes: notesArea.value.trim()
@@ -11549,6 +13565,9 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   }
   if (state.mode === 'credit_offset' && canViewSupplierCredits && !creditState.loadedOnce && !creditState.loading) {
     await loadSupplierCreditsData();
+  }
+  if (state.mode === 'unpriced' && !m06AuditState.loaded && !m06AuditState.loading) {
+    await loadM06PricingEmailAudit();
   }
   return { destroy: cleanup };
 }
