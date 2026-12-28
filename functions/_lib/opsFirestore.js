@@ -48,6 +48,7 @@ import {
   canActorAccessCrm,
   buildCtvAccountLockDocId,
   CTV_LOCKED_MESSAGE_VI,
+  isCheckboxRbacSource,
   isTimesCompanyDomainEmail,
   normalizeCustomerTypeV6812,
   normalizeNotificationThresholds,
@@ -56,6 +57,10 @@ import {
   cleanOpsDocId,
   sanitizeOpsText
 } from './opsSchema.js';
+import {
+  resolveOrderCrmLinkDocName,
+  applyOrderDeltaToCustomerLinkInTx
+} from './crmSyncHelper.js';
 
 export {
   OPS_COLLECTIONS,
@@ -326,29 +331,79 @@ export async function runFirestoreTransaction(env, saToken, callback, { maxRetri
     const txId = beginJson?.transaction;
     if (!txId) throw new Error('FS_EMPTY_TX_ID');
 
-    const writes = [];
+    const writesByName = new Map();
     const txApi = {
       id: txId,
       batchGet: (docNames) => fsBatchGetDocs(env, saToken, docNames, txId, fetcher),
       set: (collection, docId, dataObj, { updateMask = null } = {}) => {
-        const w = {
-          update: {
-            name: fsDocName(env, collection, docId),
-            fields: toFsFields(dataObj)
+        const docName = fsDocName(env, collection, docId);
+        const incomingFields = toFsFields(dataObj);
+        const incomingMask = Array.isArray(updateMask) && updateMask.length
+          ? Array.from(new Set(updateMask.map((p) => String(p || '').trim()).filter(Boolean)))
+          : null;
+        const prev = writesByName.get(docName);
+
+        if (!prev || prev.delete) {
+          const w = {
+            update: {
+              name: docName,
+              fields: incomingFields
+            }
+          };
+          if (incomingMask) {
+            w.updateMask = { fieldPaths: incomingMask };
           }
-        };
-        if (Array.isArray(updateMask) && updateMask.length) {
-          w.updateMask = { fieldPaths: updateMask };
+          writesByName.set(docName, w);
+          return;
         }
-        writes.push(w);
+
+        // Case 1: Full overwrite replaces any earlier write (full or masked)
+        if (!incomingMask) {
+          writesByName.set(docName, {
+            update: {
+              name: docName,
+              fields: incomingFields
+            }
+          });
+          return;
+        }
+
+        // Case 2: Masked + Masked -> merge fields & union updateMask.fieldPaths
+        if (prev.update && prev.updateMask && Array.isArray(prev.updateMask.fieldPaths)) {
+          const mergedMask = Array.from(new Set([...prev.updateMask.fieldPaths, ...incomingMask]));
+          writesByName.set(docName, {
+            update: {
+              name: docName,
+              fields: {
+                ...(prev.update.fields || {}),
+                ...incomingFields
+              }
+            },
+            updateMask: { fieldPaths: mergedMask }
+          });
+          return;
+        }
+
+        // Case 3: Full + Masked -> patch fields into the full write and keep full write (no updateMask)
+        writesByName.set(docName, {
+          update: {
+            name: docName,
+            fields: {
+              ...(prev.update?.fields || {}),
+              ...incomingFields
+            }
+          }
+        });
       },
       delete: (collection, docId) => {
-        writes.push({ delete: fsDocName(env, collection, docId) });
+        const docName = fsDocName(env, collection, docId);
+        writesByName.set(docName, { delete: docName });
       }
     };
 
     try {
       const result = await callback(txApi);
+      const writes = Array.from(writesByName.values());
       if (!writes.length) {
         await fetcher(`${fsBaseUrl(env)}:rollback`, {
           method: 'POST',
@@ -813,9 +868,9 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     permissions: perms
   };
 
-  // v6.11.21: 1:1 Checkbox-driven RBAC hydration when portal_admins record was synced from 75-column PHÂN QUYỀN (A:BW).
+  // v6.11.21 / v6.11.34: 1:1 Checkbox-driven RBAC hydration when portal_admins record was synced from 75/76-column PHÂN QUYỀN (A:BW / A:BX).
   // Tick => TRUE, Untick => FALSE immediately with ZERO legacy 11-role hardcoded override!
-  if (rec && rec.rbacSource === 'phan_quyen_75col_a_bw') {
+  if (rec && isCheckboxRbacSource(rec.rbacSource)) {
     const isFounderRoot75 = email === 'founder@timestravel.vn' || email === 'book.timestravel@gmail.com';
     const isProtected = isAutoRevokeProtectedEmail(email);
     if (!isFounderRoot75 && (rec.active === false || rec.loginLocked === true || perms.canLoginKlv === false)) {
@@ -842,8 +897,9 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     const isTax75 = !isSuperAdmin75 && !isGen75 && Boolean(
       p75.canManageVatInvoice === true && p75.canCreateEditOrder !== true
     );
+    // Thẻ 31 M07: Keep accountant_payment role for NV007 even when canCreateEditOrder === true (G+AL=TRUE)
     const isPay75 = !isSuperAdmin75 && !isGen75 && !isTax75 && Boolean(
-      p75.canManagePaymentUnc === true && p75.canCreateEditOrder !== true
+      p75.canManagePaymentUnc === true
     );
     const isProd75 = Boolean(
       p75.canCreateEditSupplier === true
@@ -861,7 +917,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
 
     actor = {
       ...actor,
-      rbacSource: 'phan_quyen_75col_a_bw',
+      rbacSource: rec.rbacSource,
       staffId: staffIdUpper || String(rec.staffId || '').toUpperCase(),
       stableKey: String(rec.stableKey || staffIdUpper || ''),
       title: sanitizeOpsText(rec.title || '', 120),
@@ -871,7 +927,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       accountingSubrole: accSub75,
       isSuperAdmin: isSuperAdmin75,
       isFounderViewer: isFounderRoot75,
-      // Strictly re-derive ALL legacy role/capability flags from 75-col checkboxes (ZERO stale role override!)
+      // Strictly re-derive ALL legacy role/capability flags from 75/76-col checkboxes (ZERO stale role override!)
       isGeneralAccountant: isGen75,
       isTaxAccountant: isTax75,
       isPaymentAccountant: isPay75,
@@ -895,7 +951,15 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       canExportReports: p75.canExportReports === true,
       canViewPersonalReports: p75.canViewPersonalReports === true,
       canViewFinancialColumns: Boolean(!isTax75 && !isPay75 && (isSuperAdmin75 || isGen75 || scope75 === 'all' || scope75 === 'branch')),
-      canSeeActualPaid: Boolean(isSuperAdmin75 || isGen75 || isPay75 || p75.canManagePaymentUnc === true || scope75 === 'all' || scope75 === 'branch'),
+      // Thẻ 31 M01 [1.3]: canSeeActualPaid ONLY for Founder / KTTH / KTTT with disburse rights (AO/BL/BT); NEVER Sales Manager or CEO!
+      canSeeActualPaid: Boolean(
+        isSuperAdmin75
+        || isGen75
+        || isPay75
+        || p75.canCreatePaymentVoucher === true
+        || p75.canManagePaymentUnc === true
+        || p75.canApproveDisbursement === true
+      ),
       canViewProfitAndCommission: Boolean(!isTax75 && !isPay75 && (isSuperAdmin75 || isGen75 || p75.canApproveCommission === true || p75.canCreateEditOrder === true || p75.canViewPersonalReports === true)),
       canViewNetCost: Boolean(!isTax75 && (isSuperAdmin75 || isGen75 || p75.canCreateEditOrder === true || p75.canEditPriceMapping === true || p75.canManagePaymentUnc === true)),
       canEditVisualMedia: p75.canEditVisualMedia === true,
@@ -1112,6 +1176,165 @@ export function stripActualPaidForActor(obj, actor) {
     clone.confirmedAccountMask = clone.confirmedAccountMask & 7;
   }
   return clone;
+}
+
+/**
+ * Thẻ 31 M01: Strip internal accountingNote & hasAccountingNote from any outbound/CTV/public object.
+ */
+export function stripAccountingNote(obj) {
+  if (!obj || typeof obj !== 'object') return obj;
+  if (Array.isArray(obj)) return obj.map((item) => stripAccountingNote(item));
+  const clone = { ...obj };
+  delete clone.accountingNote;
+  delete clone.hasAccountingNote;
+  delete clone.accounting_note;
+  delete clone.has_accounting_note;
+  return clone;
+}
+
+/**
+ * Thẻ 31 M01 / M07: Public / CTV order sanitizer — strictly removes accountingNote, hasAccountingNote,
+ * internal notes, NET costs, actualPaid, profit, and commission fields.
+ */
+export function sanitizeOrderForPublicOrCtv(order) {
+  if (!order || typeof order !== 'object') return order;
+  const clone = stripAccountingNote(order);
+  const forbiddenKeys = [
+    'internalNote',
+    'internalNotes',
+    'totalNet',
+    'totalPayable',
+    'actualPaid',
+    'orderProfit',
+    'commissionAmount',
+    'salesCommissionAmount',
+    'companyRetainedAmount',
+    'groupCommissionCostVnd',
+    'opsAudit'
+  ];
+  for (const k of forbiddenKeys) {
+    delete clone[k];
+  }
+  if (Array.isArray(clone.items)) {
+    clone.items = clone.items.map((it) => {
+      if (!it || typeof it !== 'object') return it;
+      const cleanIt = stripAccountingNote(it);
+      delete cleanIt.unitNet;
+      delete cleanIt.netAmount;
+      delete cleanIt.itemNetTotal;
+      delete cleanIt.supplierNote;
+      if (Array.isArray(cleanIt.roomLines)) {
+        cleanIt.roomLines = cleanIt.roomLines.map((rl) => {
+          if (!rl || typeof rl !== 'object') return rl;
+          const cleanRl = { ...rl };
+          delete cleanRl.unitNet;
+          delete cleanRl.lineTotal;
+          return cleanRl;
+        });
+      }
+      if (Array.isArray(cleanIt.surcharges)) {
+        cleanIt.surcharges = cleanIt.surcharges.map((sc) => {
+          if (!sc || typeof sc !== 'object') return sc;
+          const cleanSc = { ...sc };
+          delete cleanSc.unitNet;
+          delete cleanSc.lineTotal;
+          return cleanSc;
+        });
+      }
+      return cleanIt;
+    });
+  }
+  return clone;
+}
+
+/**
+ * Thẻ 31 M07: Ownership predicate separating own orders (NV007 / CEO / Sales) vs other Sales' orders.
+ */
+export function isOwnOrderForActor(actor, order) {
+  if (!actor || !order || typeof actor !== 'object' || typeof order !== 'object') return false;
+  const actorEmail = String(actor.email || '').trim().toLowerCase();
+  const actorUid = String(actor.uid || '').trim();
+  const actorStaffId = String(actor.staffId || '').trim().toUpperCase();
+  const orderSalesEmail = String(order.salesEmail || '').trim().toLowerCase();
+  const orderSalesUid = String(order.salesUid || '').trim();
+  const orderSalesStaffId = String(order.salesStaffId || '').trim().toUpperCase();
+  const orderCreatedBy = String(order.createdBy || order.createdByEmail || '').trim().toLowerCase();
+  if (actorEmail && orderSalesEmail && actorEmail === orderSalesEmail) return true;
+  if (actorUid && orderSalesUid && actorUid === orderSalesUid) return true;
+  if (actorStaffId && orderSalesStaffId && actorStaffId === orderSalesStaffId) return true;
+  if (!orderSalesEmail && !orderSalesUid && actorEmail && orderCreatedBy && actorEmail === orderCreatedBy) return true;
+  return false;
+}
+
+/**
+ * Thẻ 31 M07: Strict order edit guard without NV007 hardcode:
+ * - SuperAdmin / Founder: allowed
+ * - General Accountant (NV005): allowed (unlock/lock governance)
+ * - Tax Accountant (NV006): NEVER edits order services
+ * - Payment Accountant (NV007) & CEO (NV002): ONLY own orders (`isOwnOrderForActor`) when unlocked & permitted;
+ *   NEVER cross-edits another Sales' order!
+ * - 76-col checkbox RBAC: requires `canCreateEditOrder === true`, scoped by `dataScope` / ownership.
+ */
+export function canActorEditOrderStrict(actor, order) {
+  if (!actor || !order || isPilotPersonaReadOnly(actor)) return false;
+  if (order.isDeleted === true || order.status === 'deleted') return false;
+  if (actor.isSuperAdmin === true) return true;
+
+  const isGenAcc = Boolean(actor.isGeneralAccountant === true || actor.isStrictAccountant === true);
+  if (order.isLocked === true) {
+    return Boolean(isGenAcc || actor.canLockOrder === true || actor.permissions?.canLockUnlockOrder === true);
+  }
+  if (isGenAcc) return true;
+  if (actor.isTaxAccountant === true) return false;
+
+  const hasCreateEditFlag = Boolean(
+    actor.canCreateEditOrder === true || actor.permissions?.canCreateEditOrder === true
+  );
+  const roleLower = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const isCeoActor = Boolean(actor.isCeo === true || roleLower === 'ceo');
+
+  // Payment Accountant (NV007): can edit ONLY own orders when G+AL (canCreateEditOrder) is granted
+  if (actor.isPaymentAccountant === true) {
+    if (!hasCreateEditFlag) return false;
+    return isOwnOrderForActor(actor, order);
+  }
+
+  // CEO: can edit ONLY own orders (never cross-edits another Sales' order)
+  if (isCeoActor) {
+    if (isCheckboxRbacSource(actor.rbacSource) && !hasCreateEditFlag) return false;
+    return isOwnOrderForActor(actor, order);
+  }
+
+  if (isCheckboxRbacSource(actor.rbacSource)) {
+    if (!hasCreateEditFlag) return false;
+    const scope = String(actor.dataScope || 'own').trim().toLowerCase();
+    if (scope === 'all') return true;
+    if (scope === 'branch') {
+      const actorBranch = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
+      const orderBranch = formatCanonicalBranchCode(order.branchCode || order.branch || '');
+      return Boolean(actorBranch && orderBranch && actorBranch === orderBranch);
+    }
+    return isOwnOrderForActor(actor, order);
+  }
+
+  if (actor.isManager || actor.canViewAllBranches) return true;
+  return isOwnOrderForActor(actor, order);
+}
+
+/**
+ * Thẻ 31 M07: Can actor view NET/Profit on a specific order?
+ * - Payment Accountant (NV007) sees NET/Profit ONLY on their own orders (when canCreateEditOrder === true),
+ *   NEVER on other Sales' orders!
+ */
+export function canActorViewOrderProfit(actor, order) {
+  if (!actor || !order) return false;
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.isGeneralAccountant === true) return true;
+  if (actor.isTaxAccountant === true) return false;
+  if (actor.isPaymentAccountant === true) {
+    const hasCreateEditFlag = Boolean(actor.canCreateEditOrder === true || actor.permissions?.canCreateEditOrder === true);
+    return Boolean(hasCreateEditFlag && isOwnOrderForActor(actor, order));
+  }
+  return Boolean(actor.canViewProfitAndCommission !== false);
 }
 
 export async function acquireOpsLeaseLockInTx(tx, env, lockKey, ownerEmail = '', ttlMs = 45_000) {
@@ -1473,7 +1696,7 @@ export async function allocateBookingOrderCodeInTx(tx, env, dataEnv, nowMs = Dat
  *   - Removing key from active bucket via updateMask when order is completed/cancelled AND locked
  *   - Updating ops_system_config/index_stamp for client cache invalidation
  */
-export async function syncOrderAndIndexInTx(tx, env, orderObj, { isNew = false } = {}) {
+export async function syncOrderAndIndexInTx(tx, env, orderObj, { isNew = false, prevOrder: explicitPrevOrder = undefined } = {}) {
   const dataEnv = orderObj.dataEnv === 'live' ? 'live' : 'pilot';
   const orderCode = String(orderObj.orderCode || '').trim().toUpperCase();
   if (!orderCode) throw new Error('MISSING_ORDER_CODE_FOR_SYNC');
@@ -1491,9 +1714,20 @@ export async function syncOrderAndIndexInTx(tx, env, orderObj, { isNew = false }
   let monthShard = orderObj.indexMonthShard || '';
   let activeBucket = orderObj.indexActiveBucket || `${dataEnv}_active_${hashOrderCode(orderCode)}`;
 
+  // Thẻ 31 M09: Always bundle orderDocName & nextLinkDocName into the same tx.batchGet(toRead)
+  // even when isNew === true -> 0 extra HTTP subrequests & 100% idempotent CRM delta on network retries!
+  const orderDocName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+  const nextLinkDocName = resolveOrderCrmLinkDocName({ ...orderObj, dataEnv }, env);
+
   const toRead = [manifestName, fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, activeBucket)];
   if (monthShard) toRead.push(fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, monthShard));
-  const snapMap = await tx.batchGet(toRead);
+  if (explicitPrevOrder === undefined) toRead.push(orderDocName);
+  if (nextLinkDocName) toRead.push(nextLinkDocName);
+  const snapMap = await tx.batchGet(Array.from(new Set(toRead)));
+
+  const prevOrder = explicitPrevOrder !== undefined
+    ? explicitPrevOrder
+    : (snapMap.get(orderDocName)?.exists ? snapMap.get(orderDocName).data : null);
 
   const manifestDoc = snapMap.get(manifestName)?.data || { dataEnv, monthParts: {}, totalOrders: 0 };
   const monthParts = { ...(manifestDoc.monthParts && typeof manifestDoc.monthParts === 'object' ? manifestDoc.monthParts : {}) };
@@ -1515,11 +1749,13 @@ export async function syncOrderAndIndexInTx(tx, env, orderObj, { isNew = false }
     }
   }
 
+  const hasAccountingNote = Boolean(String(orderObj.accountingNote || '').trim());
   const finalOrder = {
     ...orderObj,
     orderCode,
     dataEnv,
     bookedDate,
+    hasAccountingNote,
     indexMonthShard: monthShard,
     indexActiveBucket: activeBucket,
     updatedAt: nowIso
@@ -1528,7 +1764,7 @@ export async function syncOrderAndIndexInTx(tx, env, orderObj, { isNew = false }
   // 1. Write ops_orders/{orderCode}
   tx.set(OPS_COLLECTIONS.ORDERS, orderCode, finalOrder);
 
-  // 2. Write compact stringValue entry into ops_order_index/{monthShard}
+  // 2. Write compact stringValue entry into ops_order_index/{monthShard} (stores boolean hasAccountingNote ONLY, never raw accountingNote)
   const encodedEntry = encodeOrderIndexEntry(finalOrder);
   const existingMonthSnap = snapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, monthShard));
   const existingMonthData = existingMonthSnap?.data || {};
@@ -1579,6 +1815,17 @@ export async function syncOrderAndIndexInTx(tx, env, orderObj, { isNew = false }
     [`${dataEnv}Rev`]: Date.now(),
     updatedAt: nowIso
   }, { updateMask: [`${dataEnv}Rev`, 'updatedAt'] });
+
+  // 6. Thẻ 31 M09: Atomic In-Tx CRM customer-sales link delta sync (0 extra subrequest on common path)
+  if (prevOrder?.customerId || finalOrder.customerId) {
+    await applyOrderDeltaToCustomerLinkInTx(tx, {
+      prevOrder,
+      nextOrder: finalOrder,
+      env,
+      nowIso,
+      snapMap
+    });
+  }
 
   return finalOrder;
 }

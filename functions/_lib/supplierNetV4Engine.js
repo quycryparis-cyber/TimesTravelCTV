@@ -25,6 +25,7 @@ import {
   cleanOpsDocId,
   diffIsoNights,
   getVnDateParts,
+  isCheckboxRbacSource,
   sanitizeOpsText
 } from './opsSchema.js';
 import {
@@ -274,8 +275,8 @@ export function canManageSupplierNetV4(actor, { supplierCode = '' } = {}) {
   );
 
   let hasKAndAx = false;
-  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
-    // 75-col sync already evaluated canEditPriceMapping = (baseEligible && K && AX);
+  if (isCheckboxRbacSource(actor.rbacSource)) {
+    // 76-col sync already evaluated canEditPriceMapping = (baseEligible && K && AX);
     // still enforce explicit K=false override if present.
     hasKAndAx = Boolean(hasAx && (!hasExplicitKKey || hasK));
   } else {
@@ -300,7 +301,7 @@ export function canLookupOrderNetForSales(actor) {
   if (canManageSupplierNetV4(actor)) return true;
 
   const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
-  if (actor.rbacSource === 'phan_quyen_75col_a_bw') {
+  if (isCheckboxRbacSource(actor.rbacSource)) {
     return Boolean(
       actor.canCreateEditOrder === true
       || perms.canCreateEditOrder === true

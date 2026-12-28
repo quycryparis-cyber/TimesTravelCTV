@@ -1521,6 +1521,7 @@ export async function revokeOrderLoyaltyNoDebtInTx(tx, env, {
  * ============================================================================ */
 
 export const LOYALTY_TIERS_2027_EFFECTIVE_FROM = '2027-01-01';
+export const LOYALTY_2027_EFFECTIVE_NOTE_VI = 'Áp dụng từ 01/01/2027, không thay đổi hồi tố điểm 2026';
 
 const LEGACY_TIERS_2026_ENRICHED = Object.freeze([
   Object.freeze({ key: 'SILVER', label: 'Hạng Bạc', minPoints: 0, webRatePerNight: 5, birthdayVoucherVnd: 50000, configured: true, locked: false, comingSoon: false }),
@@ -1556,11 +1557,10 @@ function normalizeTierEntryForSchedule(raw, fallback) {
 }
 
 /**
- * T26-M05 Wave 0 Single Source of Truth for Loyalty Tier Thresholds by VN Date (UTC+7):
- * - Before effectiveFrom (2027-01-01): activeSchedule = 'LEGACY_2026' (Silver 0, Gold 100, Diamond 500)
- *   + upcomingSchedule (2027-01-01: Silver 0, Gold 200, Diamond 1.000) + explicit Vietnamese transition notice.
- * - On/After effectiveFrom (2027-01-01T00:00:00+07:00): activeSchedule = 'POLICY_2027' (Silver 0, Gold 200, Diamond 1.000).
- *   Ignores stale legacy Firestore config tiers (100/500) unless config.tierPolicyVersion >= 2.
+ * T26-M05 & Thẻ 31 M05 Wave 0 Single Source of Truth for Loyalty Tier Thresholds by VN Date (UTC+7):
+ * - Always exposes `displayTiers2027` (Silver 0 / Gold 200 / Diamond 1.000, 5/6/7 pts/night, birthday 50k/100k/200k,
+ *   outside_web 1 pt/night, Platinum locked) + `effectiveNote: 'Áp dụng từ 01/01/2027, không thay đổi hồi tố điểm 2026'`
+ *   so UI M05 renders the 2027 benefit table directly without altering 2026 non-retroactive calculation rules.
  */
 export function resolveEffectiveLoyaltyTiersByDate(config = {}, nowMs = Date.now()) {
   const cfg = config && typeof config === 'object' ? config : {};
@@ -1596,6 +1596,11 @@ export function resolveEffectiveLoyaltyTiersByDate(config = {}, nowMs = Date.now
       isPostEffectiveDate: true,
       activeSchedule: 'POLICY_2027',
       activeTiers: policy2027Tiers,
+      displayTiers2027: policy2027Tiers,
+      outsideWebFlag: 'outside_web',
+      outsideWebPointsPerNight: 1,
+      outsideWebNoteVi: OUTSIDE_WEB_POLICY_NOTE_VI,
+      effectiveNote: LOYALTY_2027_EFFECTIVE_NOTE_VI,
       upcomingSchedule: null,
       transitionBannerVi: ''
     };
@@ -1613,11 +1618,36 @@ export function resolveEffectiveLoyaltyTiersByDate(config = {}, nowMs = Date.now
     isPostEffectiveDate: false,
     activeSchedule: 'LEGACY_2026',
     activeTiers: legacy2026Tiers,
+    displayTiers2027: policy2027Tiers,
+    outsideWebFlag: 'outside_web',
+    outsideWebPointsPerNight: 1,
+    outsideWebNoteVi: OUTSIDE_WEB_POLICY_NOTE_VI,
+    effectiveNote: LOYALTY_2027_EFFECTIVE_NOTE_VI,
     upcomingSchedule: {
       effectiveFrom,
       tiers: policy2027Tiers
     },
     transitionBannerVi: `Ngưỡng hiện hành trước ${effDisplay}: Hạng Vàng ${legGold.toLocaleString('vi-VN')} điểm · Hạng Kim cương ${legDiamond.toLocaleString('vi-VN')} điểm. Từ ${effDisplay} áp dụng ngưỡng mới: Hạng Vàng ${newGold.toLocaleString('vi-VN')} điểm · Hạng Kim cương ${newDiamond.toLocaleString('vi-VN')} điểm (không hạ hạng đã công nhận).`
+  };
+}
+
+/**
+ * Thẻ 31 M05: Direct 2027 Loyalty Benefit Table resolver for CTV UI display.
+ * Always returns the 2027 benefit table (0/200/1.000, 5/6/7 pts/night, birthday 50k/100k/200k,
+ * outside_web 1 pt/night, Platinum locked) with explicit effectiveNote while preserving 2026 calculation tiers.
+ */
+export function resolveLoyaltyBenefitTable2027(config = {}, nowMs = Date.now()) {
+  const schedule = resolveEffectiveLoyaltyTiersByDate(config, nowMs);
+  return {
+    effectiveFrom: schedule.effectiveFrom,
+    effectiveNote: LOYALTY_2027_EFFECTIVE_NOTE_VI,
+    outsideWebFlag: 'outside_web',
+    outsideWebPointsPerNight: 1,
+    outsideWebNoteVi: OUTSIDE_WEB_POLICY_NOTE_VI,
+    activeSchedule: schedule.activeSchedule,
+    isPostEffectiveDate: schedule.isPostEffectiveDate,
+    tiers: schedule.displayTiers2027,
+    activeCalculationTiers: schedule.activeTiers
   };
 }
 

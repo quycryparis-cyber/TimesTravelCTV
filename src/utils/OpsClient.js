@@ -4,6 +4,19 @@
  */
 
 export const OPS_UI_CONTRACT_VER = '1.2';
+export const INLINE_ORDER_EDITOR_CONTRACT_VER = 't31.v1';
+
+export const OPS_INLINE_EDITOR_CONTRACT = Object.freeze({
+  version: INLINE_ORDER_EDITOR_CONTRACT_VER,
+  modulePath: './OpsOrderDetailInlineEditor.js',
+  exportName: 'mountOpsOrderDetailInlineEditor',
+  modes: Object.freeze(['edit_existing', 'create_from_ctv_request']),
+  disabledActionsBeforeSave: Object.freeze(['email_supplier', 'email_customer', 'qr', 'vat']),
+  requiredProps: Object.freeze(['mode', 'order', 'actor', 'client', 'onSaved', 'onCancel']),
+  optionalProps: Object.freeze(['ctvRequest', 'isMobile', 'onToast', 'onActionNavigate']),
+  returnMethods: Object.freeze(['destroy', 'getDirtyState', 'setOrder']),
+  conflictErrorCodes: Object.freeze(['ORDER_LOCKED', 'VAT_LOCKED_PROCESSING', 'VAT_STALE_VERSION'])
+});
 
 export const OPS_UI_EVENTS = Object.freeze({
   COMMENTS_UPDATED: 'tt-ops-comments-updated',
@@ -1641,6 +1654,135 @@ export class OpsClient {
     return this._request('/api/ops-suppliers', {
       method: 'POST',
       body: { action: 'order_lookup_hotel_net', ...p }
+    });
+  }
+
+  // v6.11.34 (Thẻ 31 — Wave 0 Frozen Client Contracts: VAT 4-state, CSKH, CRM Backfill, CTV Templates & Inline Booking)
+  acceptVatInvoice(reqIdOrPayload = {}, payload = {}) {
+    if (reqIdOrPayload && typeof reqIdOrPayload === 'object') {
+      return this._request('/api/ops-invoices', {
+        method: 'POST',
+        body: { action: 'accept_invoice_request', ...reqIdOrPayload }
+      });
+    }
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: { action: 'accept_invoice_request', reqId: reqIdOrPayload, ...p }
+    });
+  }
+  returnVatInvoice(reqIdOrPayload = {}, payload = {}) {
+    if (reqIdOrPayload && typeof reqIdOrPayload === 'object') {
+      return this._request('/api/ops-invoices', {
+        method: 'POST',
+        body: { action: 'return_invoice_request', ...reqIdOrPayload }
+      });
+    }
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: { action: 'return_invoice_request', reqId: reqIdOrPayload, ...p }
+    });
+  }
+  requestVatInvoice(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const expectedLockVersion = p.expectedLockVersion ?? p.lockVersion;
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: {
+        action: 'request',
+        ...p,
+        ...(expectedLockVersion !== undefined ? { lockVersion: expectedLockVersion, expectedLockVersion } : {})
+      }
+    });
+  }
+  completeCrmCareLog(customerIdOrPayload = {}, logId = '', payload = {}) {
+    if (customerIdOrPayload && typeof customerIdOrPayload === 'object') {
+      return this._request('/api/ops-customers', {
+        method: 'POST',
+        body: { action: 'complete_care_log', ...customerIdOrPayload }
+      });
+    }
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-customers', {
+      method: 'POST',
+      body: { action: 'complete_care_log', customerId: customerIdOrPayload, logId, ...p }
+    });
+  }
+  rescheduleCrmCareLog(customerIdOrPayload = {}, logId = '', payload = {}) {
+    if (customerIdOrPayload && typeof customerIdOrPayload === 'object') {
+      return this._request('/api/ops-customers', {
+        method: 'POST',
+        body: { action: 'reschedule_care_log', ...customerIdOrPayload }
+      });
+    }
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-customers', {
+      method: 'POST',
+      body: { action: 'reschedule_care_log', customerId: customerIdOrPayload, logId, ...p }
+    });
+  }
+  backfillCrmLive(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-customers', {
+      method: 'POST',
+      body: { action: 'crm_backfill_live', ...p }
+    });
+  }
+  getCrmNearMatchSuggestions(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-customers', {
+      method: 'POST',
+      body: { action: 'crm_near_match_suggestions', ...f }
+    });
+  }
+  getCtvReplyTemplates(filter = {}) {
+    const f = filter && typeof filter === 'object' ? { ...filter } : {};
+    return this._request('/api/ops-orders', {
+      method: 'POST',
+      body: { action: 'get_ctv_reply_templates', ...f }
+    });
+  }
+  saveCtvReplyTemplates(templatesOrPayload = {}, payload = {}) {
+    if (templatesOrPayload && typeof templatesOrPayload === 'object' && templatesOrPayload.templates) {
+      return this._request('/api/ops-orders', {
+        method: 'POST',
+        body: { action: 'save_ctv_reply_templates', ...templatesOrPayload }
+      });
+    }
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-orders', {
+      method: 'POST',
+      body: { action: 'save_ctv_reply_templates', templates: templatesOrPayload, ...p }
+    });
+  }
+  saveBookingFromCtvRequest(requestIdOrPayload = {}, orderDraft = {}, payload = {}) {
+    if (requestIdOrPayload && typeof requestIdOrPayload === 'object') {
+      const p = { ...requestIdOrPayload };
+      const idempotencyKey = p.idempotencyKey || `ctvbk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      return this._request('/api/ops-orders', {
+        method: 'POST',
+        body: { action: 'convert_ctv_request', ...p, idempotencyKey }
+      });
+    }
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const idempotencyKey = p.idempotencyKey || `ctvbk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-orders', {
+      method: 'POST',
+      body: {
+        action: 'convert_ctv_request',
+        requestId: requestIdOrPayload,
+        orderDraft: orderDraft && typeof orderDraft === 'object' ? orderDraft : {},
+        ...p,
+        idempotencyKey
+      }
+    });
+  }
+  backfillCtvRequestShortCodes(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-orders', {
+      method: 'POST',
+      body: { action: 'backfill_ctv_request_short_codes', ...p }
     });
   }
 }

@@ -95,11 +95,95 @@ export const REVERSAL_MODES = Object.freeze({
 });
 
 export const INVOICE_STATUSES = Object.freeze({
+  PENDING: 'pending',
   REQUESTED: 'requested',
+  PROCESSING: 'processing',
+  RETURNED: 'returned',
   VERIFIED: 'verified',
   ISSUED: 'issued',
-  REJECTED: 'rejected'
+  REJECTED: 'rejected',
+  WITHDRAWN: 'withdrawn'
 });
+
+export const INVOICE_STATUS_VI_LABELS = Object.freeze({
+  pending: 'Chờ tiếp nhận',
+  requested: 'Chờ tiếp nhận',
+  processing: 'Đang xử lý',
+  returned: 'Trả lại yêu cầu',
+  verified: 'Đã xác minh',
+  issued: 'Đã xuất VAT',
+  rejected: 'Từ chối',
+  withdrawn: 'Đã thu hồi'
+});
+
+const VAT_SALES_EDITABLE_STATUSES = new Set(['pending', 'requested', 'returned']);
+
+const VAT_ALLOWED_TRANSITIONS = Object.freeze({
+  '': Object.freeze(['pending', 'requested']),
+  pending: Object.freeze(['pending', 'requested', 'processing', 'verified', 'returned', 'rejected', 'withdrawn', 'issued']),
+  requested: Object.freeze(['pending', 'requested', 'processing', 'verified', 'returned', 'rejected', 'withdrawn', 'issued']),
+  processing: Object.freeze(['returned', 'verified', 'issued', 'rejected']),
+  returned: Object.freeze(['pending', 'requested', 'processing', 'withdrawn']),
+  verified: Object.freeze(['processing', 'returned', 'issued', 'rejected']),
+  issued: Object.freeze([]),
+  rejected: Object.freeze(['pending', 'requested', 'returned']),
+  withdrawn: Object.freeze(['pending', 'requested'])
+});
+
+export function canEditVatRequestBySales(inv) {
+  if (!inv || typeof inv !== 'object') return true;
+  const st = String(inv.status || 'requested').trim().toLowerCase();
+  return VAT_SALES_EDITABLE_STATUSES.has(st);
+}
+
+export function canTransitionVatStatus(from, to) {
+  const fromNorm = String(from || '').trim().toLowerCase();
+  const toNorm = String(to || '').trim().toLowerCase();
+  if (!toNorm) return false;
+  const allowed = VAT_ALLOWED_TRANSITIONS[fromNorm];
+  if (!allowed) return false;
+  return allowed.includes(toNorm);
+}
+
+export function getVatSalesEditLockError(inv, expectedLockVersion = null) {
+  if (!inv || typeof inv !== 'object') return null;
+  const st = String(inv.status || 'requested').trim().toLowerCase();
+  if (st === INVOICE_STATUSES.PROCESSING) {
+    return {
+      status: 409,
+      code: 'VAT_LOCKED_PROCESSING',
+      message: 'Kế toán thuế đã tiếp nhận và đang xử lý yêu cầu VAT. Không thể chỉnh sửa.'
+    };
+  }
+  if (st === INVOICE_STATUSES.ISSUED) {
+    return {
+      status: 409,
+      code: 'VAT_LOCKED_PROCESSING',
+      reason: 'VAT_ALREADY_ISSUED',
+      message: 'Hóa đơn VAT đã được phát hành. Không thể chỉnh sửa.'
+    };
+  }
+  if (!canEditVatRequestBySales(inv)) {
+    return {
+      status: 409,
+      code: 'VAT_LOCKED_PROCESSING',
+      message: 'Yêu cầu VAT đang bị khóa chỉnh sửa.'
+    };
+  }
+  if (expectedLockVersion !== null && expectedLockVersion !== undefined && expectedLockVersion !== '') {
+    const curVer = Math.max(0, Math.floor(Number(inv.lockVersion) || 0));
+    const expVer = Math.max(0, Math.floor(Number(expectedLockVersion) || 0));
+    if (curVer !== expVer) {
+      return {
+        status: 409,
+        code: 'VAT_STALE_VERSION',
+        currentLockVersion: curVer,
+        message: 'Yêu cầu VAT đã được cập nhật bởi người khác. Vui lòng tải lại.'
+      };
+    }
+  }
+  return null;
+}
 
 export const UNRESOLVED_LOYALTY_STATES = Object.freeze([
   OPS_LOYALTY_STATES.PENDING_CREDIT,

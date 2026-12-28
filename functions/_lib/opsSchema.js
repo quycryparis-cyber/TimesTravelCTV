@@ -1356,8 +1356,25 @@ const STATUS_SHORT_REV = Object.freeze({
 });
 const COMM_SHORT_MAP = Object.freeze({ pending: 'P', approved: 'A', rejected: 'R', missing_data: 'M' });
 const COMM_SHORT_REV = Object.freeze({ P: 'pending', A: 'approved', R: 'rejected', M: 'missing_data' });
-const INV_SHORT_MAP = Object.freeze({ requested: 'Q', verified: 'V', issued: 'I', rejected: 'J' });
-const INV_SHORT_REV = Object.freeze({ Q: 'requested', V: 'verified', I: 'issued', J: 'rejected' });
+const INV_SHORT_MAP = Object.freeze({
+  pending: 'Q',
+  requested: 'Q',
+  processing: 'P',
+  returned: 'R',
+  verified: 'V',
+  issued: 'I',
+  rejected: 'J',
+  withdrawn: 'W'
+});
+const INV_SHORT_REV = Object.freeze({
+  Q: 'requested',
+  P: 'processing',
+  R: 'returned',
+  V: 'verified',
+  I: 'issued',
+  J: 'rejected',
+  W: 'withdrawn'
+});
 const COMMENT_EDIT_SHORT_MAP = Object.freeze({ open: 'O', submitted_recheck: 'S', resolved: 'R' });
 const COMMENT_EDIT_SHORT_REV = Object.freeze({ O: 'open', S: 'submitted_recheck', R: 'resolved' });
 const INDEX_UTF8_ENC = new TextEncoder();
@@ -1574,6 +1591,7 @@ export function encodeOrderIndexEntry(order = {}) {
   const qrTot = Math.max(0, Math.round(Number(order.dynamicQrReceivedTotal) || 0));
   if (qrTot > 0) entry.qr = qrTot;
   if (order.qrPointAwarded === true || order.paidViaQr === true) entry.qp = 1;
+  if (order.hasAccountingNote === true || Boolean(String(order.accountingNote || '').trim())) entry.an = 1;
 
   // T29-M06: Protected compressed nextPaymentDueDate ("YYYYMMDD", ~14B) — NEVER deleted by 335B trim stages
   const pdIso = computeNextPaymentDueDate(order);
@@ -1709,6 +1727,7 @@ export function decodeOrderIndexEntry(raw) {
     codeReturnedToCustomer: e.cr === 1,
     ...(e.uc !== undefined ? { unreturnedCodeItemsCount: Math.max(0, Number(e.uc) || 0) } : {}),
     loyaltySyncState: lsRev[e.ls] || 'NONE',
+    hasAccountingNote: e.an === 1,
     allotmentTag: e.at || '',
     updatedAtEpoch: Number(e.u) || 0
   };
@@ -2310,9 +2329,21 @@ export const PHAN_QUYEN_EXTRA_FLAGS_BK_BN = Object.freeze([
   Object.freeze({ col: 'BN', key: 'canManageSupplierCreditOffset', label: 'Cấn trừ NCC', groupCol: 'O' })
 ]);
 
-// v6.11.13 (Founder Final Sign-Off 27/12/2026): 9 independent columns BO..BW extending PHÂN QUYỀN to 75 columns (A:BW)
-export const PHAN_QUYEN_75_RANGE = 'A:BW';
-export const PHAN_QUYEN_75_COL_COUNT = 75;
+// v6.11.34 (Thẻ 31 — M03/M07): 76-column PHÂN QUYỀN (A:BX) including BX (#76 canRequestVatInvoice).
+// Keeps PHAN_QUYEN_75_* export names for 100% backward compatibility + explicit PHAN_QUYEN_76_* aliases.
+export const PHAN_QUYEN_75_RANGE = 'A:BX';
+export const PHAN_QUYEN_75_COL_COUNT = 76;
+export const PHAN_QUYEN_76_RANGE = 'A:BX';
+export const PHAN_QUYEN_76_COL_COUNT = 76;
+export const PHAN_QUYEN_CHECKBOX_RBAC_SOURCES = Object.freeze([
+  'phan_quyen_75col_a_bw',
+  'phan_quyen_76col_a_bx'
+]);
+
+export function isCheckboxRbacSource(src) {
+  const s = String(src || '').trim().toLowerCase();
+  return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx';
+}
 export const IT_TECHNICAL_ACTOR_EMAILS = Object.freeze(['quycryparis@gmail.com']);
 
 export const PHAN_QUYEN_EXTRA_FLAGS_BO_BW = Object.freeze([
@@ -3873,85 +3904,23 @@ export function resolveSupportSlaAndOwner(typeId, ctvAssignedSales = null, nowMs
   const baseMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const slaMinutes = SUPPORT_ROUTING_SLA_MINUTES[canonicalTypeId] || 30;
   const slaDueAt = new Date(baseMs + slaMinutes * 60_000).toISOString();
+  const shortPrefix = resolveCtvRequestShortPrefix(canonicalTypeId);
 
-  // Strictly ONE single primary owner/recipientKey (ZERO duplicate bells)
-  if (canonicalTypeId === 'add_price') {
-    return {
-      typeId: canonicalTypeId,
-      category: CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK,
-      ownerTeam: 'product',
-      assignedOwnerEmail: '',
-      targetRole: 'ops_product',
-      recipientKey: 'role_ops_product',
-      ownerLabel: 'Phòng Sản phẩm',
-      slaMinutes,
-      slaDueAt
-    };
-  }
-  if (canonicalTypeId === 'feedback_web' || canonicalTypeId === 'report_bug') {
-    return {
-      typeId: canonicalTypeId,
-      category: CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK,
-      ownerTeam: 'web_admin',
-      assignedOwnerEmail: '',
-      targetRole: 'super_admin',
-      recipientKey: 'role_super_admin',
-      ownerLabel: 'Quản trị web / IT',
-      slaMinutes,
-      slaDueAt
-    };
-  }
-  if (canonicalTypeId === 'check_policy') {
-    if (assignedEmail) {
-      return {
-        typeId: canonicalTypeId,
-        category: CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK,
-        ownerTeam: 'sales',
-        assignedOwnerEmail: assignedEmail,
-        targetRole: 'sales',
-        recipientKey: assignedEmail,
-        ownerLabel: 'Sales phụ trách',
-        slaMinutes,
-        slaDueAt
-      };
-    }
-    return {
-      typeId: canonicalTypeId,
-      category: CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK,
-      ownerTeam: 'product',
-      assignedOwnerEmail: '',
-      targetRole: 'ops_product',
-      recipientKey: 'role_ops_product',
-      ownerLabel: 'Phòng Sản phẩm',
-      slaMinutes,
-      slaDueAt
-    };
-  }
-
-  const category = canonicalTypeId === 'check_room'
+  // Thẻ 31 M04.3 [4.4]: Strictly route to CTV's assigned support staff if present, else Founder.
+  // NEVER auto-route HT to IT/web_admin or BS (add_price) to Product!
+  const category = canonicalTypeId === 'check_room' || canonicalTypeId === 'better_price'
     ? CTV_REQUEST_CATEGORIES.ROOM_INQUIRY
     : CTV_REQUEST_CATEGORIES.SUPPORT_FEEDBACK;
-  if (assignedEmail) {
-    return {
-      typeId: canonicalTypeId,
-      category,
-      ownerTeam: 'sales',
-      assignedOwnerEmail: assignedEmail,
-      targetRole: 'sales',
-      recipientKey: assignedEmail,
-      ownerLabel: 'Sales phụ trách',
-      slaMinutes,
-      slaDueAt
-    };
-  }
+  const assignee = resolveCtvRequestAssignee(ctvAssignedSales);
   return {
     typeId: canonicalTypeId,
     category,
-    ownerTeam: 'manager_queue',
-    assignedOwnerEmail: '',
-    targetRole: 'ops_manager',
-    recipientKey: 'role_ops_manager',
-    ownerLabel: 'Hàng chờ Quản lý / CSKH',
+    shortPrefix,
+    ownerTeam: assignee.ownerTeam,
+    assignedOwnerEmail: assignee.assignedOwnerEmail,
+    targetRole: assignee.targetRole,
+    recipientKey: assignee.recipientKey,
+    ownerLabel: assignee.ownerLabel,
     slaMinutes,
     slaDueAt
   };
@@ -5727,3 +5696,758 @@ export function classifySupplierEmailGroupT30(supplier = {}) {
     || (sup.emailVerified === true && !statusFold.includes('can ra') && !statusFold.includes('cho xac minh'));
   return isVerified ? 'verified' : 'needs_review';
 }
+
+/* ============================================================================
+ * Thẻ 31 (v6.11.34) — Wave 0 Shared Core Contracts (M01..M12)
+ * ============================================================================ */
+
+export const PHAN_QUYEN_76_COLUMNS = PHAN_QUYEN_75_COLUMNS;
+
+export function resolveEffectivePhanQuyen76Permissions(row = {}) {
+  const res = resolveEffectivePhanQuyen75Permissions(row);
+  return {
+    ...res,
+    schemaVersion: 'phan_quyen_76col_a_bx'
+  };
+}
+
+// 1. 100% Vietnamese Order Status Labels (M09 / M01)
+export const ORDER_STATUS_VI_LABELS = Object.freeze({
+  draft_unsent: 'Nháp chưa gửi',
+  draft: 'Nháp chưa gửi',
+  new: 'Mới nhận',
+  waiting_supplier: 'Chờ NCC xác nhận',
+  pending_supplier: 'Chờ NCC xác nhận',
+  processing: 'Đang xử lý',
+  confirmed: 'Đã xác nhận',
+  completed: 'Hoàn thành',
+  cancelled: 'Đã hủy',
+  canceled: 'Đã hủy',
+  partially_cancelled: 'Hủy một phần',
+  partial_cancelled: 'Hủy một phần',
+  pending_cancel: 'Chờ duyệt hủy',
+  cancel_requested: 'Yêu cầu hủy',
+  pending_payment: 'Chờ thanh toán',
+  unpaid: 'Chưa thanh toán',
+  partial_paid: 'Thanh toán một phần',
+  partially_paid: 'Thanh toán một phần',
+  paid: 'Đã thanh toán',
+  pending_refund: 'Chờ hoàn tiền',
+  refunded: 'Đã hoàn tiền',
+  send_error: 'Lỗi gửi NCC',
+  deleted: 'Đã xóa'
+});
+
+export function formatOrderStatusVi(status) {
+  const raw = String(status ?? '').trim();
+  if (!raw) return ORDER_STATUS_VI_LABELS.draft_unsent;
+  const key = raw.toLowerCase().replace(/[\s-]+/g, '_');
+  if (Object.prototype.hasOwnProperty.call(ORDER_STATUS_VI_LABELS, key)) {
+    return ORDER_STATUS_VI_LABELS[key];
+  }
+  return sanitizeOpsText(raw, 60);
+}
+
+// 2. Canonical 7 CRM Customer Sources (M08 — strips 'outside_web' from CRM; Loyalty outside_web untouched)
+export const CRM_CUSTOMER_SOURCES_T31 = Object.freeze([
+  Object.freeze({ key: 'all', label: 'Tất cả' }),
+  Object.freeze({ key: 'company', label: 'Nguồn công ty' }),
+  Object.freeze({ key: 'personal', label: 'Nguồn cá nhân' }),
+  Object.freeze({ key: 'online_web', label: 'Nguồn online (từ Web)' }),
+  Object.freeze({ key: 'tiktok', label: 'Nguồn TikTok' }),
+  Object.freeze({ key: 'fanpage', label: 'Nguồn FanPage' }),
+  Object.freeze({ key: 'zalo_oa', label: 'Zalo OA' })
+]);
+
+export const CRM_CUSTOMER_SOURCE_LABELS = Object.freeze({
+  all: 'Tất cả',
+  company: 'Nguồn công ty',
+  personal: 'Nguồn cá nhân',
+  online_web: 'Nguồn online (từ Web)',
+  tiktok: 'Nguồn TikTok',
+  fanpage: 'Nguồn FanPage',
+  zalo_oa: 'Zalo OA'
+});
+
+function foldCrmSourceToken(raw) {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function getCrmCustomerSourceKey(raw, defaultKey = 'personal') {
+  const f = foldCrmSourceToken(raw);
+  if (!f) return defaultKey;
+  if (f === 'all' || f === 'tat ca') return 'all';
+  if (f === 'company' || f === 'cong ty' || f === 'nguon cong ty' || f === 'cty' || f === 'hotline') {
+    return 'company';
+  }
+  if (
+    f === 'online web'
+    || f === 'online'
+    || f === 'web'
+    || f === 'ctv web'
+    || f === 'website'
+    || f === 'nguon online'
+    || f === 'nguon online tu web'
+    || f === 'tu web'
+  ) {
+    return 'online_web';
+  }
+  if (f === 'tiktok' || f === 'tik tok' || f === 'nguon tiktok' || f === 'nguon tik tok') {
+    return 'tiktok';
+  }
+  if (f === 'fanpage' || f === 'fan page' || f === 'facebook' || f === 'fb' || f === 'nguon fanpage') {
+    return 'fanpage';
+  }
+  if (f === 'zalo oa' || f === 'zalooa' || f === 'oa' || f === 'nguon zalo oa') {
+    return 'zalo_oa';
+  }
+  if (
+    f === 'personal'
+    || f === 'ca nhan'
+    || f === 'nguon ca nhan'
+    || f === 'outside web'
+    || f === 'ngoai web'
+    || f === 'zalo'
+    || f === 'sales'
+    || f === 'direct'
+  ) {
+    return 'personal';
+  }
+  return defaultKey;
+}
+
+export function normalizeCrmCustomerSource(raw, { returnKey = false, defaultKey = 'personal' } = {}) {
+  const key = getCrmCustomerSourceKey(raw, defaultKey);
+  if (returnKey) return key;
+  return CRM_CUSTOMER_SOURCE_LABELS[key] || CRM_CUSTOMER_SOURCE_LABELS.personal;
+}
+
+// 3. M01 & M09 Single Source of Truth: Complete NET + CRM Order Contribution + Aggregator
+function isSingleItemMissingNet(it) {
+  if (!it || typeof it !== 'object') return false;
+  const st = String(it.itemStatus || it.status || '').trim().toLowerCase();
+  if (st === 'cancelled' || st === 'deleted' || it.isDeleted === true) return false;
+  if (Number(it.netMissingCount || 0) > 0) return true;
+  if (String(it.netStatus || '').trim().toLowerCase() === 'missing') return true;
+  const roomLines = Array.isArray(it.roomLines) ? it.roomLines : [];
+  const surcharges = Array.isArray(it.surcharges) ? it.surcharges : [];
+  if (roomLines.length > 0 || surcharges.length > 0) {
+    for (const rl of roomLines) {
+      if (!rl || typeof rl !== 'object') continue;
+      const ns = String(rl.netStatus || '').trim().toLowerCase();
+      if (ns === 'missing') return true;
+      if (rl.unitNet === null || rl.unitNet === undefined || rl.unitNet === '') return true;
+      if (!Number.isFinite(Number(rl.unitNet))) return true;
+    }
+    for (const sc of surcharges) {
+      if (!sc || typeof sc !== 'object') continue;
+      const ns = String(sc.netStatus || '').trim().toLowerCase();
+      if (ns === 'missing') return true;
+      if (sc.unitNet === null || sc.unitNet === undefined || sc.unitNet === '') return true;
+      if (!Number.isFinite(Number(sc.unitNet))) return true;
+    }
+    return false;
+  }
+  const rawNet = it.netAmount !== undefined ? it.netAmount : it.unitNet;
+  if (rawNet === null || rawNet === undefined || rawNet === '') return true;
+  return !Number.isFinite(Number(rawNet));
+}
+
+export function computeOrderHasCompleteNet(order = {}, items = null) {
+  if (!order || typeof order !== 'object') return false;
+  const itemList = Array.isArray(items) && items.length > 0
+    ? items
+    : (Array.isArray(order.items) && order.items.length > 0 ? order.items : null);
+  if (itemList) {
+    const activeItems = itemList.filter((it) => {
+      if (!it || typeof it !== 'object') return false;
+      const st = String(it.itemStatus || it.status || '').trim().toLowerCase();
+      return st !== 'cancelled' && st !== 'deleted' && it.isDeleted !== true;
+    });
+    if (activeItems.length === 0) {
+      return itemList.length > 0;
+    }
+    for (const it of activeItems) {
+      if (isSingleItemMissingNet(it)) return false;
+    }
+    return true;
+  }
+  if (order.hasCompleteNet === false) return false;
+  if (Number(order.netMissingCount || 0) > 0) return false;
+  if (order.orderProfit === null || order.orderProfit === undefined) return false;
+  if (order.totalNet === null || order.totalNet === undefined) return false;
+  return Number.isFinite(Number(order.orderProfit)) && Number.isFinite(Number(order.totalNet));
+}
+
+export function computeCrmOrderContribution(order = {}, items = null) {
+  const o = order && typeof order === 'object' ? order : {};
+  const orderCode = String(o.orderCode || o.id || '').trim().toUpperCase();
+  const rawSt = String(o.status || '').trim().toLowerCase();
+  const statusVi = formatOrderStatusVi(rawSt);
+
+  const zeroResult = (excludedReason = '') => ({
+    orderCode,
+    status: rawSt,
+    statusVi,
+    counted: false,
+    excludedReason,
+    ordersCount: 0,
+    totalRevenueVnd: 0,
+    effectiveReceivableVnd: 0,
+    actualReceivedVnd: 0,
+    customerRefundPaidVnd: 0,
+    netCollectedVnd: 0,
+    remainingDebtVnd: 0,
+    pendingRefundVnd: 0,
+    cancelFeeVnd: 0,
+    hasCompleteNet: true,
+    pendingNetCount: 0,
+    orderProfitVnd: 0,
+    completeNetProfitVnd: 0,
+    netBalanceVnd: 0
+  });
+
+  if (o.isDeleted === true || rawSt === 'deleted') {
+    return zeroResult('deleted');
+  }
+  if (rawSt === 'draft_unsent' || rawSt === 'draft') {
+    return zeroResult('draft_unsent');
+  }
+
+  const actualReceivedVnd = Math.max(0, Math.round(Number(o.actualReceived) || 0));
+  const customerRefundPaidVnd = Math.max(0, Math.round(Number(o.customerRefundPaid) || 0));
+  const netCollectedVnd = Math.max(0, actualReceivedVnd - customerRefundPaidVnd);
+
+  if (rawSt === 'cancelled' || rawSt === 'canceled') {
+    const cancelFeeVnd = Math.max(
+      0,
+      Math.round(Number(o.cancelFeeCustomerVnd ?? o.customerCancelFeeVnd ?? o.cancelFeeVnd ?? 0) || 0)
+    );
+    if (cancelFeeVnd === 0 && actualReceivedVnd === 0 && customerRefundPaidVnd === 0) {
+      return zeroResult('cancelled_no_penalty');
+    }
+    const effectiveReceivableVnd = cancelFeeVnd;
+    const remainingDebtVnd = Math.max(0, effectiveReceivableVnd - netCollectedVnd);
+    const pendingRefundVnd = Math.max(0, netCollectedVnd - effectiveReceivableVnd);
+    const counted = cancelFeeVnd > 0;
+    const supplierCancelFeeVnd = Math.max(0, Math.round(Number(o.supplierCancelFeeVnd ?? o.totalNet ?? 0) || 0));
+    const hasCompleteNet = counted ? computeOrderHasCompleteNet(o, items) : true;
+    const orderProfitVnd = counted
+      ? (hasCompleteNet
+        ? (o.orderProfit !== null && o.orderProfit !== undefined && Number.isFinite(Number(o.orderProfit))
+          ? Math.round(Number(o.orderProfit))
+          : (cancelFeeVnd - supplierCancelFeeVnd))
+        : null)
+      : 0;
+    const completeNetProfitVnd = counted && hasCompleteNet && orderProfitVnd !== null ? orderProfitVnd : 0;
+    const pendingNetCount = counted && !hasCompleteNet ? 1 : 0;
+    return {
+      orderCode,
+      status: rawSt,
+      statusVi,
+      counted,
+      excludedReason: counted ? '' : 'cancelled_pending_refund_only',
+      ordersCount: counted ? 1 : 0,
+      totalRevenueVnd: cancelFeeVnd,
+      effectiveReceivableVnd,
+      actualReceivedVnd,
+      customerRefundPaidVnd,
+      netCollectedVnd,
+      remainingDebtVnd,
+      pendingRefundVnd,
+      cancelFeeVnd,
+      hasCompleteNet,
+      pendingNetCount,
+      orderProfitVnd,
+      completeNetProfitVnd,
+      netBalanceVnd: remainingDebtVnd - pendingRefundVnd
+    };
+  }
+
+  const totalReceivableVnd = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
+  const remainingDebtVnd = Math.max(0, totalReceivableVnd - netCollectedVnd);
+  const pendingRefundVnd = Math.max(0, netCollectedVnd - totalReceivableVnd);
+  const hasCompleteNet = computeOrderHasCompleteNet(o, items);
+  const pendingNetCount = hasCompleteNet ? 0 : 1;
+  const orderProfitVnd = hasCompleteNet
+    ? (o.orderProfit !== null && o.orderProfit !== undefined && Number.isFinite(Number(o.orderProfit))
+      ? Math.round(Number(o.orderProfit))
+      : (totalReceivableVnd - Math.max(0, Math.round(Number(o.totalNet) || 0))))
+    : null;
+  const completeNetProfitVnd = hasCompleteNet && orderProfitVnd !== null ? orderProfitVnd : 0;
+
+  return {
+    orderCode,
+    status: rawSt || OPS_ITEM_STATUSES.CONFIRMED,
+    statusVi,
+    counted: true,
+    excludedReason: '',
+    ordersCount: 1,
+    totalRevenueVnd: totalReceivableVnd,
+    effectiveReceivableVnd: totalReceivableVnd,
+    actualReceivedVnd,
+    customerRefundPaidVnd,
+    netCollectedVnd,
+    remainingDebtVnd,
+    pendingRefundVnd,
+    cancelFeeVnd: 0,
+    hasCompleteNet,
+    pendingNetCount,
+    orderProfitVnd,
+    completeNetProfitVnd,
+    netBalanceVnd: remainingDebtVnd - pendingRefundVnd
+  };
+}
+
+export function aggregateCrmOrdersMetrics(orders = []) {
+  let ordersCount = 0;
+  let totalRevenueVnd = 0;
+  let actualReceivedVnd = 0;
+  let customerRefundPaidVnd = 0;
+  let netCollectedVnd = 0;
+  let remainingDebtVnd = 0;
+  let pendingRefundVnd = 0;
+  let completeNetProfitVnd = 0;
+  let completeNetOrdersCount = 0;
+  let pendingNetCount = 0;
+  let excludedDraftCount = 0;
+  let excludedCancelledNoPenaltyCount = 0;
+  let lastOrderAt = '';
+  let lastOrderCode = '';
+  const contributions = [];
+
+  for (const o of (Array.isArray(orders) ? orders : [])) {
+    if (!o || typeof o !== 'object') continue;
+    const c = computeCrmOrderContribution(o);
+    contributions.push(c);
+    if (c.excludedReason === 'draft_unsent') excludedDraftCount += 1;
+    if (c.excludedReason === 'cancelled_no_penalty') excludedCancelledNoPenaltyCount += 1;
+    ordersCount += c.ordersCount;
+    totalRevenueVnd += c.totalRevenueVnd;
+    actualReceivedVnd += c.actualReceivedVnd;
+    customerRefundPaidVnd += c.customerRefundPaidVnd;
+    netCollectedVnd += c.netCollectedVnd;
+    remainingDebtVnd += c.remainingDebtVnd;
+    pendingRefundVnd += c.pendingRefundVnd;
+    completeNetProfitVnd += c.completeNetProfitVnd;
+    if (c.counted && c.hasCompleteNet) completeNetOrdersCount += 1;
+    pendingNetCount += c.pendingNetCount;
+    if (c.counted) {
+      const ts = String(o.bookedAt || o.createdAt || o.updatedAt || '');
+      if (ts && (!lastOrderAt || ts > lastOrderAt)) {
+        lastOrderAt = ts;
+        lastOrderCode = c.orderCode;
+      }
+    }
+  }
+
+  const allPendingNet = ordersCount > 0 && completeNetOrdersCount === 0 && pendingNetCount > 0;
+  let displayProfitLabel = formatVndOps(completeNetProfitVnd);
+  if (allPendingNet) {
+    displayProfitLabel = `Chờ NET (${pendingNetCount} đơn)`;
+  } else if (pendingNetCount > 0) {
+    displayProfitLabel = `${formatVndOps(completeNetProfitVnd)} (+ ${pendingNetCount} đơn Chờ NET)`;
+  }
+
+  return {
+    ordersCount,
+    validOrdersCount: ordersCount,
+    totalRevenueVnd,
+    actualReceivedVnd,
+    customerRefundPaidVnd,
+    netCollectedVnd,
+    remainingDebtVnd,
+    pendingRefundVnd,
+    netBalanceVnd: remainingDebtVnd - pendingRefundVnd,
+    totalProfitVnd: completeNetProfitVnd,
+    completeNetProfitVnd,
+    completeNetOrdersCount,
+    pendingNetCount,
+    pendingNetOrdersCount: pendingNetCount,
+    allPendingNet,
+    displayProfitLabel,
+    excludedDraftCount,
+    excludedCancelledNoPenaltyCount,
+    lastOrderAt,
+    lastOrderCode,
+    contributions
+  };
+}
+
+export const computeCrmOrderFinancialMetrics = computeCrmOrderContribution;
+export const aggregateCrmCustomerStats = aggregateCrmOrdersMetrics;
+
+// 4. M12 5-Column Excel Debt Ledger Helper (official bookingDate, crmCashEvents, 0đ drift)
+function resolveIsoDateForLedger(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const ms = Date.parse(s);
+  if (Number.isFinite(ms)) return getVnDateParts(ms).isoDate;
+  const parsed = parseIsoDateParts(s);
+  return parsed ? parsed.iso : '';
+}
+
+function resolvePeriodBoundsForLedger({ year, month, periodKey = '', fromDate = '', toDate = '' } = {}) {
+  const cleanFrom = resolveIsoDateForLedger(fromDate);
+  const cleanTo = resolveIsoDateForLedger(toDate);
+  if (cleanFrom && cleanTo) {
+    return {
+      periodKey: cleanFrom.slice(0, 7) === cleanTo.slice(0, 7) ? cleanFrom.slice(0, 7) : `${cleanFrom}..${cleanTo}`,
+      periodStart: cleanFrom,
+      periodEnd: cleanTo
+    };
+  }
+  const pkMatch = /^(\d{4})-(\d{2})$/.exec(String(periodKey || '').trim());
+  const y = Number(pkMatch ? pkMatch[1] : year) || getVnDateParts().yyyy;
+  const mRaw = pkMatch ? Number(pkMatch[2]) : (month === undefined || month === null || month === '' || String(month).toLowerCase() === 'all' ? 0 : Number(month));
+  if (mRaw >= 1 && mRaw <= 12) {
+    const mm = String(mRaw).padStart(2, '0');
+    const lastDay = new Date(Date.UTC(y, mRaw, 0)).getUTCDate();
+    return {
+      periodKey: `${y}-${mm}`,
+      periodStart: `${y}-${mm}-01`,
+      periodEnd: `${y}-${mm}-${String(lastDay).padStart(2, '0')}`
+    };
+  }
+  return {
+    periodKey: String(y),
+    periodStart: `${y}-01-01`,
+    periodEnd: `${y}-12-31`
+  };
+}
+
+export function computeCrm5ColDebtLedgerRow(orders = [], opts = {}) {
+  const { periodKey, periodStart, periodEnd } = resolvePeriodBoundsForLedger(opts);
+  let openingBalanceVnd = 0;
+  let incurredVnd = 0;
+  let receivedReconciledVnd = 0;
+  let refundPaidVnd = 0;
+  let cancelReductionVnd = 0;
+  let hasUnreconciledData = false;
+  const unreconciledOrderCodes = [];
+
+  for (const o of (Array.isArray(orders) ? orders : [])) {
+    if (!o || typeof o !== 'object') continue;
+    const rawSt = String(o.status || '').trim().toLowerCase();
+    if (o.isDeleted === true || rawSt === 'deleted' || rawSt === 'draft_unsent' || rawSt === 'draft') {
+      continue;
+    }
+    const orderCode = String(o.orderCode || o.id || '').trim().toUpperCase();
+    const orderDate = resolveIsoDateForLedger(o.bookedDate || o.bookingDate || o.bookedAt || o.createdAt || '');
+    if (!orderDate) continue;
+
+    const actualReceived = Math.max(0, Math.round(Number(o.actualReceived) || 0));
+    const customerRefundPaid = Math.max(0, Math.round(Number(o.customerRefundPaid) || 0));
+    const isCancelled = rawSt === 'cancelled' || rawSt === 'canceled';
+    const cancelFee = isCancelled
+      ? Math.max(0, Math.round(Number(o.cancelFeeCustomerVnd ?? o.customerCancelFeeVnd ?? o.cancelFeeVnd ?? 0) || 0))
+      : 0;
+    const currentReceivable = isCancelled
+      ? cancelFee
+      : Math.max(0, Math.round(Number(o.totalReceivable) || 0));
+    const cashEvents = Array.isArray(o.crmCashEvents) ? o.crmCashEvents : [];
+
+    // Exclude cancelled orders with 0 penalty and 0 cash movement altogether
+    if (isCancelled && cancelFee === 0 && actualReceived === 0 && customerRefundPaid === 0 && cashEvents.length === 0) {
+      continue;
+    }
+
+    const originalReceivable = o.originalReceivableVnd !== undefined && o.originalReceivableVnd !== null
+      ? Math.max(0, Math.round(Number(o.originalReceivableVnd) || 0))
+      : Math.max(currentReceivable, Math.round(Number(o.totalReceivable) || 0));
+    const cancelReduction = Math.max(0, originalReceivable - currentReceivable);
+    const cancelAdjustedDate = cancelReduction > 0
+      ? (resolveIsoDateForLedger(o.cancelAdjustedDate || o.cancelledAt || o.updatedAt || '') || orderDate)
+      : '';
+
+    // 1. Booking incurred (by official bookingDate/createdAt, NEVER check-in date)
+    if (orderDate < periodStart) {
+      openingBalanceVnd += originalReceivable;
+    } else if (orderDate >= periodStart && orderDate <= periodEnd) {
+      incurredVnd += originalReceivable;
+    }
+
+    // 2. Cancellation / downward receivable adjustment
+    if (cancelReduction > 0 && cancelAdjustedDate) {
+      if (cancelAdjustedDate < periodStart) {
+        openingBalanceVnd -= cancelReduction;
+      } else if (cancelAdjustedDate >= periodStart && cancelAdjustedDate <= periodEnd) {
+        cancelReductionVnd += cancelReduction;
+      }
+    }
+
+    // 3. Reconciled customer receipts & actual customer refunds
+    let sumReceiptsAll = 0;
+    let sumRefundsAll = 0;
+    for (const ev of cashEvents) {
+      if (!ev || typeof ev !== 'object') continue;
+      const evType = String(ev.type || '').trim().toUpperCase();
+      const evDate = resolveIsoDateForLedger(ev.date || '');
+      const amt = Math.max(0, Math.round(Number(ev.amountVnd ?? ev.amount) || 0));
+      if (!evDate || amt <= 0) continue;
+      if (evType === 'RECEIPT') {
+        sumReceiptsAll += amt;
+        if (evDate < periodStart) {
+          openingBalanceVnd -= amt;
+        } else if (evDate >= periodStart && evDate <= periodEnd) {
+          receivedReconciledVnd += amt;
+        }
+      } else if (evType === 'REFUND') {
+        sumRefundsAll += amt;
+        if (evDate < periodStart) {
+          openingBalanceVnd += amt;
+        } else if (evDate >= periodStart && evDate <= periodEnd) {
+          refundPaidVnd += amt;
+        }
+      }
+    }
+
+    if ((actualReceived > 0 && sumReceiptsAll !== actualReceived) || (customerRefundPaid > 0 && sumRefundsAll !== customerRefundPaid)) {
+      hasUnreconciledData = true;
+      if (orderCode && !unreconciledOrderCodes.includes(orderCode)) {
+        unreconciledOrderCodes.push(orderCode);
+      }
+    }
+  }
+
+  const adjustmentRefundVnd = refundPaidVnd - cancelReductionVnd;
+  const endingBalanceVnd = openingBalanceVnd + incurredVnd - receivedReconciledVnd + refundPaidVnd - cancelReductionVnd;
+
+  return {
+    periodKey,
+    periodStart,
+    periodEnd,
+    openingBalanceVnd,
+    incurredVnd,
+    receivedReconciledVnd,
+    refundPaidVnd,
+    cancelReductionVnd,
+    adjustmentRefundVnd,
+    endingBalanceVnd,
+    endingStatusLabel: endingBalanceVnd < 0 ? 'Chờ hoàn' : (endingBalanceVnd > 0 ? 'Còn phải thu' : 'Đã tất toán'),
+    pendingRefundAtEndVnd: endingBalanceVnd < 0 ? Math.abs(endingBalanceVnd) : 0,
+    receivableAtEndVnd: endingBalanceVnd > 0 ? endingBalanceVnd : 0,
+    hasUnreconciledData,
+    unreconciledOrderCodes,
+    reconciliationWarning: hasUnreconciledData ? 'Kỳ số liệu chưa đối soát đầy đủ' : ''
+  };
+}
+
+export const buildCrm5ColDebtLedger = computeCrm5ColDebtLedgerRow;
+
+// 5. M04.1 Short Codes (GIA / HT / BS) & Reply Template Sanitizer
+export const CTV_REQUEST_SHORT_PREFIXES = Object.freeze({
+  GIA: 'GIA',
+  HT: 'HT',
+  BS: 'BS'
+});
+
+export function resolveCtvRequestShortPrefix(typeOrRec) {
+  const isObj = typeOrRec && typeof typeOrRec === 'object';
+  const rawTokens = isObj
+    ? [typeOrRec.typeId, typeOrRec.requestType, typeOrRec.type, typeOrRec.category, typeOrRec.requestCategory, typeOrRec.requestKind, typeOrRec.topic]
+    : [typeOrRec];
+  const joined = rawTokens
+    .map((x) => String(x || '').trim().toLowerCase().replace(/[\s-]+/g, '_'))
+    .filter(Boolean);
+
+  for (const tok of joined) {
+    if (
+      tok === 'add_price'
+      || tok === 'add_hotel_price'
+      || tok === 'add_hotel'
+      || tok === 'missing_hotel'
+      || tok === 'them_gia_ks'
+      || tok === 'catalog_request'
+      || tok === 'bo_sung_bang_gia'
+      || tok === 'bs'
+    ) {
+      return CTV_REQUEST_SHORT_PREFIXES.BS;
+    }
+  }
+  for (const tok of joined) {
+    if (
+      tok === 'better_price'
+      || tok === 'price_inquiry'
+      || tok === 'booking'
+      || tok === 'booking_request'
+      || tok === 'booking_inquiry'
+      || tok === 'quote_booking'
+      || tok === 'room_inquiry'
+      || tok === 'check_room'
+      || tok === 'confirm_booking'
+      || tok === 'hoi_gia'
+      || tok === 'hoi_phong'
+      || tok === 'gia'
+    ) {
+      return CTV_REQUEST_SHORT_PREFIXES.GIA;
+    }
+  }
+  for (const tok of joined) {
+    if (
+      tok === 'urgent_support'
+      || tok === 'urgent'
+      || tok === 'support'
+      || tok === 'feedback'
+      || tok === 'feedback_support'
+      || tok === 'feedback_web'
+      || tok === 'web_feedback'
+      || tok === 'report_bug'
+      || tok === 'bug_report'
+      || tok === 'bao_loi'
+      || tok === 'other_support'
+      || tok === 'support_feedback'
+      || tok === 'support_intake'
+      || tok === 'check_policy'
+      || tok === 'gop_y'
+      || tok === 'ho_tro'
+      || tok === 'thong_tin_gap'
+      || tok === 'ht'
+    ) {
+      return CTV_REQUEST_SHORT_PREFIXES.HT;
+    }
+  }
+  if (isObj && String(typeOrRec.sourceCollection || '') === 'portal_support_requests') {
+    return CTV_REQUEST_SHORT_PREFIXES.HT;
+  }
+  return CTV_REQUEST_SHORT_PREFIXES.GIA;
+}
+
+export function formatCtvRequestShortCode(prefix, seq) {
+  const rawPfx = String(prefix || '').trim().toUpperCase();
+  const pfx = (rawPfx === 'GIA' || rawPfx === 'HT' || rawPfx === 'BS')
+    ? rawPfx
+    : resolveCtvRequestShortPrefix(prefix);
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  return `${pfx}${String(n).padStart(4, '0')}`;
+}
+
+export const DEFAULT_CTV_REPLY_TEMPLATES = Object.freeze({
+  available: 'Chào anh/chị, {hotelName} hiện CÒN PHÒNG {roomName} giai đoạn {dates} ({guests}). Anh/chị xác nhận giúp em để em giữ phòng và tạo booking nhé ạ.',
+  sold_out: 'Chào anh/chị, rất tiếc {hotelName} hiện HẾT PHÒNG {roomName} giai đoạn {dates}. Em xin phép đề xuất hạng phòng hoặc khách sạn tương đương để anh/chị tham khảo ạ.',
+  changed: 'Chào anh/chị, yêu cầu {hotelName} ({roomName}, {dates}) có điều chỉnh về giá/tình trạng phòng. Anh/chị xem lại giúp em để xác nhận trước khi chốt đơn nhé ạ.'
+});
+
+export function sanitizeCtvReplyTemplate(template, vars = {}) {
+  const src = String(template ?? '');
+  const v = vars && typeof vars === 'object' ? vars : {};
+
+  const aliasLookup = {
+    hotelname: v.hotelName ?? v.hotel ?? v.khachSan ?? v.khach_san,
+    hotel: v.hotelName ?? v.hotel ?? v.khachSan ?? v.khach_san,
+    khach_san: v.hotelName ?? v.hotel ?? v.khachSan ?? v.khach_san,
+    roomname: v.roomName ?? v.room ?? v.hangPhong ?? v.hang_phong,
+    room: v.roomName ?? v.room ?? v.hangPhong ?? v.hang_phong,
+    hang_phong: v.roomName ?? v.room ?? v.hangPhong ?? v.hang_phong,
+    guests: v.guests ?? v.pax ?? v.soKhach ?? v.so_khach,
+    pax: v.guests ?? v.pax ?? v.soKhach ?? v.so_khach,
+    so_khach: v.guests ?? v.pax ?? v.soKhach ?? v.so_khach,
+    dates: v.dates ?? v.dateRange ?? v.ngayO ?? v.ngay_o,
+    ngay_o: v.dates ?? v.dateRange ?? v.ngayO ?? v.ngay_o,
+    price: v.price ?? v.gia,
+    gia: v.price ?? v.gia,
+    note: v.note ?? v.ghiChu ?? v.ghi_chu,
+    ghi_chu: v.note ?? v.ghiChu ?? v.ghi_chu,
+    ctvname: v.ctvName ?? v.tenCtv ?? v.ten_ctv,
+    ten_ctv: v.ctvName ?? v.tenCtv ?? v.ten_ctv
+  };
+
+  let out = src.replace(/\{([a-zA-Z0-9_.-]+)\}/g, (match, key) => {
+    const direct = Object.prototype.hasOwnProperty.call(v, key) ? v[key] : undefined;
+    const lowered = String(key || '').toLowerCase();
+    const resolved = direct !== undefined ? direct : aliasLookup[lowered];
+    if (resolved === undefined || resolved === null || String(resolved).trim() === '') {
+      return match;
+    }
+    return String(resolved).trim();
+  });
+
+  // Deduplicate Vietnamese room/hotel phrase collisions (e.g. "hạng hạng phòng" -> "hạng phòng")
+  out = out
+    .replace(/\bhạng\s+hạng\s+phòng\b/gi, (m) => (m[0] === 'H' ? 'Hạng phòng' : 'hạng phòng'))
+    .replace(/\b(hạng\s+phòng)\s+\1\b/gi, '$1')
+    .replace(/\bphòng\s+phòng\b/gi, (m) => (m[0] === 'P' ? 'Phòng' : 'phòng'))
+    .replace(/\bkhách\s+sạn\s+khách\s+sạn\b/gi, (m) => (m[0] === 'K' ? 'Khách sạn' : 'khách sạn'))
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+
+  const unresolvedTokens = [];
+  const tokenRe = /\{([a-zA-Z0-9_.-]+)\}/g;
+  let m;
+  while ((m = tokenRe.exec(out)) !== null) {
+    if (!unresolvedTokens.includes(m[0])) {
+      unresolvedTokens.push(m[0]);
+    }
+  }
+
+  return {
+    ok: unresolvedTokens.length === 0,
+    text: out,
+    unresolvedTokens,
+    error: unresolvedTokens.length > 0 ? 'UNRESOLVED_TEMPLATE_PLACEHOLDERS' : ''
+  };
+}
+
+// 6. Accounting Note Normalizer & M04.3 [4.4] CTV Request Assignee Routing (0 auto-route IT/Product)
+export function normalizeAccountingNote(raw, maxLen = 1500) {
+  return sanitizeOpsText(raw ?? '', maxLen);
+}
+
+export function resolveCtvRequestAssignee(ctvAssignedSales = null, { founderEmail = FOUNDER_SUPER_ADMIN_EMAIL } = {}) {
+  const assignedEmail = typeof ctvAssignedSales === 'string'
+    ? ctvAssignedSales.trim().toLowerCase()
+    : String(
+      ctvAssignedSales?.assignedSalesEmail
+      || ctvAssignedSales?.supportSalesEmail
+      || ctvAssignedSales?.salesEmail
+      || ctvAssignedSales?.email
+      || ''
+    ).trim().toLowerCase();
+  const assignedName = typeof ctvAssignedSales === 'object' && ctvAssignedSales
+    ? sanitizeOpsText(ctvAssignedSales.assignedSalesName || ctvAssignedSales.salesName || ctvAssignedSales.name || '', 80)
+    : '';
+  const cleanFounder = String(founderEmail || FOUNDER_SUPER_ADMIN_EMAIL).trim().toLowerCase();
+
+  if (assignedEmail) {
+    return {
+      assignedOwnerEmail: assignedEmail,
+      assignedSalesEmail: assignedEmail,
+      assignedSalesName: assignedName || assignedEmail,
+      ownerTeam: 'sales',
+      targetRole: 'sales',
+      recipientKey: assignedEmail,
+      ownerLabel: 'Người hỗ trợ CTV',
+      routedToFounder: false
+    };
+  }
+  return {
+    assignedOwnerEmail: cleanFounder,
+    assignedSalesEmail: cleanFounder,
+    assignedSalesName: 'Founder',
+    ownerTeam: 'founder',
+    targetRole: 'founder',
+    recipientKey: cleanFounder,
+    ownerLabel: 'Founder (Quản trị viên)',
+    routedToFounder: true
+  };
+}
+
+// 7. Frozen Inline Order Detail Editor Contract for M01 & M04.2 (Wave 1 Parallel Workers)
+export const OPS_INLINE_EDITOR_CONTRACT = Object.freeze({
+  version: 't31.v1',
+  modulePath: './OpsOrderDetailInlineEditor.js',
+  exportName: 'mountOpsOrderDetailInlineEditor',
+  modes: Object.freeze(['edit_existing', 'create_from_ctv_request']),
+  disabledActionsBeforeSave: Object.freeze(['email_supplier', 'email_customer', 'qr', 'vat']),
+  requiredProps: Object.freeze(['mode', 'order', 'actor', 'client', 'onSaved', 'onCancel']),
+  optionalProps: Object.freeze(['ctvRequest', 'isMobile', 'onToast', 'onActionNavigate']),
+  returnMethods: Object.freeze(['destroy', 'getDirtyState', 'setOrder']),
+  conflictErrorCodes: Object.freeze(['ORDER_LOCKED', 'VAT_LOCKED_PROCESSING', 'VAT_STALE_VERSION'])
+});
