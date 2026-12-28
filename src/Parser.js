@@ -117,14 +117,31 @@ const TimesSheet = (() => {
         used.push([m.index, nowOrUntil.lastIndex]);
       }
     }
-    const mRange = /(?:THANG|T)\s*(\d{1,2})\s*(?:-|DEN|TOI|TO)\s*(?:THANG|T)?\s*(\d{1,2})(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
+    const isWeekdayTokenNotMonth = (prefix, bodyText, hasExplicitYear, matchIdx, fullNorm) => {
+      if (prefix !== 'T') return false;
+      const before = fullNorm.slice(Math.max(0, matchIdx - 6), matchIdx);
+      if (/(?:CN|CHU\s*NHAT)\s*[-/&,]\s*$/.test(before)) return true;
+      const nums = [...String(bodyText || '').matchAll(/\d{1,2}/g)].map(x => Number(x[0]));
+      if (!nums.length) return true;
+      // Never treat Vietnamese weekday ranges/pairs (T2-T5, T2-T6, T2-T7, T5-T7, T6-T7, T6, T7) as months!
+      const allInWeekdayRange = nums.every(n => n >= 2 && n <= 7);
+      const hasZeroPad = /\b0\d\b/.test(String(bodyText || ''));
+      if (allInWeekdayRange && !hasZeroPad) {
+        if (!hasExplicitYear) return true;
+        // Even with a year token nearby, T6-T7 / T5-T7 / T2-T5 / T2-T6 / CN-T5 are weekdays unless written with THANG
+        if (nums.length === 2 && nums[0] >= 2 && nums[1] <= 7) return true;
+      }
+      return false;
+    };
+    const mRange = /\b(THANG|T)\s*(\d{1,2})\s*(?:-|DEN|TOI|TO)\s*(?:THANG|T)?\s*(\d{1,2})(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
     const sNormLine = norm(s);
     // BUG-08: Support comma-separated month lists e.g. "THANG 1-5, 12" or "THANG 3, 4, 5, 9, 10 (2027)"
-    const mListRx = /(?:THANG|T)\s*((?:\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?(?:\s*[,&]\s*|\s+VA\s+))+\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?)(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
+    const mListRx = /\b(THANG|T)\s*((?:\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?(?:\s*[,&]\s*|\s+VA\s+))+\d{1,2}(?:\s*(?:-|DEN|TOI|TO)\s*\d{1,2})?)(?:\s*(?:NAM|[/.]|,|\()\s*(20\d{2}|2\d|3\d)\)?)?(?!\d)/g;
     while ((m = mListRx.exec(sNormLine))) {
-      const yy = m[2] ? expandYear(m[2]) : defaultYear;
+      if (isWeekdayTokenNotMonth(m[1], m[2], Boolean(m[3]), m.index, sNormLine)) continue;
+      const yy = m[3] ? expandYear(m[3]) : defaultYear;
       if (!yy) continue;
-      const parts = String(m[1]).split(/\s*(?:[,&]|VA)\s*/).map(x => x.trim()).filter(Boolean);
+      const parts = String(m[2]).split(/\s*(?:[,&]|VA)\s*/).map(x => x.trim()).filter(Boolean);
       for (const part of parts) {
         const rm = /^(\d{1,2})(?:\s*(?:-|DEN|TOI|TO)\s*(\d{1,2}))?$/.exec(part);
         if (!rm) continue;
@@ -140,7 +157,8 @@ const TimesSheet = (() => {
       }
     }
     while ((m = mRange.exec(sNormLine))) {
-      const mo1 = +m[1], mo2 = +m[2], yy = m[3] ? expandYear(m[3]) : defaultYear;
+      if (isWeekdayTokenNotMonth(m[1], `${m[2]}-${m[3]}`, Boolean(m[4]), m.index, sNormLine)) continue;
+      const mo1 = +m[2], mo2 = +m[3], yy = m[4] ? expandYear(m[4]) : defaultYear;
       if (yy && mo1 >= 1 && mo1 <= 12 && mo2 >= 1 && mo2 <= 12 && mo1 <= mo2) {
         const lastDay = new Date(Date.UTC(yy, mo2, 0)).getUTCDate();
         const start = validIso(1, mo1, yy), end = validIso(lastDay, mo2, yy);
@@ -375,13 +393,14 @@ const TimesSheet = (() => {
       if (/\bPHU\s+THU\b/.test(cleanHead)) return null;
       return 'holiday';
     }
-    if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?(?:PROMO\b|PROMOTION\b|CTKM\b|OPENING OFFER\b|SPECIAL OFFER\b|WHOLESALES?\s+TACTICAL\s+OFFER\b|TACTICAL\s+OFFER\b))/.test(cleanHead)) return 'promo';
-    if (/(?:^|[-–—:|]\s*)(?:BANG GIA\s+|GIA PHONG\s+)?(?:PROMO\b|PROMOTION\b|WHOLESALES?\s+TACTICAL\s+OFFER\b)\s*(?:20\d\d)?\b/.test(cleanHead)) return 'promo';
-    if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?(?:HOP DONG\b|CONTRACT RATES?\b|TARIFF\b)|CHUONG TRINH BANG GIA 20\d\d\b)/.test(cleanHead)) return 'contract';
+    if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?(?:PROMO\b|PROMOTION\b|CTKM\b|KHUYEN\s+MAI\b|OPENING OFFER\b|SPECIAL OFFER\b|WHOLESALES?\s+TACTICAL\s+OFFER\b|TACTICAL\s+OFFER\b))/.test(cleanHead)) return 'promo';
+    if (/^[A-Z0-9\s]{2,20}\s+PROMOTION\s+20\d\d\b/.test(cleanHead)) return 'promo';
+    if (/(?:^|[-–—:|]\s*)(?:BANG GIA\s+|GIA PHONG\s+)?(?:PROMO\b|PROMOTION\b|KHUYEN\s+MAI\b|WHOLESALES?\s+TACTICAL\s+OFFER\b)\s*(?:20\d\d)?\b/.test(cleanHead)) return 'promo';
+    if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?(?:HOP DONG\b|CONTRACT RATES?\b|TARIFF\b)|CHUONG TRINH BANG GIA 20\d\d\b|THI\s+TRUONG\s+(?:QUOC\s+TE|NOI\s+DIA)\s+KHACH\s+(?:LE|DOAN)\b)/.test(cleanHead)) return 'contract';
     if (/(?:^|[-–—:|]\s*)(?:BANG GIA\s+|GIA PHONG\s+)?(?:HOP DONG|CONTRACT|TARIFF)\s*(?:20\d\d)?\b/.test(cleanHead)) return 'contract';
-    if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?COMMIT(?:MENT)?\b)/.test(cleanHead)) return 'commit';
-    if (/(?:^|[-–—:|]\s*)(?:BANG GIA\s+|GIA PHONG\s+)?COMMIT(?:MENT)?\s*20\d\d\b/.test(cleanHead)) return 'commit';
-    if (/^(?:COMBO\b|PACKAGE\b|GOI PHONG\b)/.test(cleanHead)) return 'package';
+    if (/^(?:(?:BANG GIA\s+|GIA PHONG\s+|GIA\s+)?(?:COMMIT(?:MENT)?\b|TOP\s*ACCOUNT\b))/.test(cleanHead)) return 'commit';
+    if (/(?:^|[-–—:|]\s*)(?:BANG GIA\s+|GIA PHONG\s+)?(?:COMMIT(?:MENT)?|TOP\s*ACCOUNT)\s*20\d\d\b/.test(cleanHead)) return 'commit';
+    if (/^(?:COMBO\b|PACKAGE\b|GOI\s+(?:PHONG|HALF\s*BOARD|FULL\s*BOARD|COMBO|TRON\s*GOI|NGHI\s*DUONG)\b)/.test(cleanHead)) return 'package';
     if (/^BANG GIA 20\d\d\b/.test(cleanHead)) return 'untyped';
     return null;
   };
@@ -398,7 +417,7 @@ const TimesSheet = (() => {
     if (/^(?:CHINH SACH TRE EM|TRE EM|CHILD POLICY|GIUONG PHU|EXTRA BED)/.test(s)) return 'children';
     if (/^(?:GIA BAO GOM|QUYEN LOI BAO GOM|BAO GOM|QUYEN LOI|INCLUSIONS)/.test(s)) return 'includes';
     if (/^(?:PHU THU|BANG PHU THU|CHINH SACH PHU THU|BANG GIA BUA AN|BANG GIA TIEC TOI|GALA|MEAL RATES)/.test(s)) return 'supplement';
-    if (/^(?:CAC NGAY LE|GIAI DOAN CAO DIEM|NGAY LE|MUA GIA|BLACKOUT)/.test(s)) return 'period';
+    if (/^(?:CAC NGAY LE|GIAI DOAN CAO DIEM|GIAI DOAN TET|THOI GIAN (?:NGAY )?LE TET|QUY DINH (?:NGAY )?LE TET|NGAY LE|MUA GIA|BLACKOUT)/.test(s)) return 'period';
     if (/^(?:DOI TUONG|THI TRUONG|TA FIT|TA GIT|CHINH SACH DOAN)/.test(s)) return 'market';
     if (/^(?:THOI GIAN DAT|THOI GIAN LUU TRU|THOI HAN|HIEU LUC)/.test(s)) return 'validity';
     if (/^(?:NHAN PHONG|TRA PHONG|THONG TIN LUU TRU|CHECK.IN|CHECK.OUT)/.test(s)) return 'checkin';
@@ -763,13 +782,39 @@ const TimesSheet = (() => {
     };
     const key = input.gid;
     const prelude = rows.slice(0,10).map((items,i)=>({row:i+1,items:items.filter(c=>c.text.trim())})).filter(r=>r.items.length);
-    let current=null, section=null, matrix=null, lastMatrix=null, limitTable=null;
-    const programs=[], warnings=[], placeholders=[], hotelSurchargeLimits=[];
+    const isSurcharge5ColHeader = (row) => {
+      if (!Array.isArray(row) || row.length < 3) return false;
+      const c0 = norm(row[0]?.text || '');
+      const joined = row.slice(0, 6).map(c => norm(c?.text || '')).join(' | ');
+      return /^(?:DOI\s*TUONG|LOAI\s*PHU\s*THU)\b/.test(c0)
+        && /\b(?:KHOAN\s*PHU\s*THU|NOI\s*DUNG|MUC\s*AP\s*DUNG)\b/.test(joined)
+        && /\b(?:DON\s*GIA|MUC\s*PHU\s*THU|GIA\s*\(VND\))\b/.test(joined);
+    };
+    const isChildPolicy5ColRow = (subj, item, unit, note) => {
+      const f = norm(`${subj} ${item} ${unit} ${note}`);
+      return /\b(?:TRE\s*EM|TRE\s*DUOI|DUOI\s*\d+\s*TUOI|\d+\s*[-–—]\s*<?\s*\d+\s*TUOI|TU\s*\d+\s*TUOI|TRE\s*\/\s*DEM|BE\s*THU|GIUONG\s*PHU|EXTRA\s*BED)\b/.test(f);
+    };
+    const isTbaOrContactText = (s) => /\b(?:DUOC\s*CAP\s*NHAP?\s*SAU|CHUA\s*CONG\s*BO|THONG\s*BAO\s*SAU|LIEN\s*HE\s*SALES|TBA|CHUA\s*TU\s*AP\s*DUNG)\b/.test(norm(s || ''));
+    let current=null, section=null, sectionHeading='', matrix=null, lastMatrix=null, limitTable=null, surchargeTable=null;
+    const programs=[], warnings=[], placeholders=[], hotelSurchargeLimits=[], sharedPolicySections=[];
     const addProgram=(kind,row,label)=>{
       const p={id:key+':'+row, kind, headerRow:row, label, prices:[], stopSales:[], surchargeLimits:[], slots:Object.fromEntries(defs.map(([k,lbl])=>[k,{label:lbl,rows:[]}]))};
-      programs.push(p); current=p; section=null; matrix=null; lastMatrix=null; limitTable=null; return p;
+      programs.push(p); current=p; section=null; sectionHeading=''; matrix=null; lastMatrix=null; limitTable=null; surchargeTable=null; return p;
     };
-    const push=(k,r)=>{ if(current) current.slots[k].rows.push({row:r+1, cells:rows[r].filter(c=>c.text.trim()||c.number!==null)}); };
+    const push=(k,r,customCells=null)=>{
+      if(!current) return;
+      const rowObj = {row:r+1, cells: customCells || rows[r].filter(c=>c.text.trim()||c.number!==null)};
+      current.slots[k].rows.push(rowObj);
+      if (sectionHeading && (k === 'supplement' || k === 'children' || k === 'includes')) {
+        let bucket = sharedPolicySections.find(b => b.sourceProgramId === current.id && b.heading === sectionHeading);
+        if (!bucket) {
+          bucket = { sourceProgramId: current.id, heading: sectionHeading, rowsBySlot: {} };
+          sharedPolicySections.push(bucket);
+        }
+        if (!bucket.rowsBySlot[k]) bucket.rowsBySlot[k] = [];
+        bucket.rowsBySlot[k].push(rowObj);
+      }
+    };
     for(let r=10;r<rows.length;r++) {
       if (activeHiddenRowSet.has(r + 1)) continue;
       const row=rows[r], text=txt(rows,r,0), h=first(text), pr=detectedProgram(h,row);
@@ -787,9 +832,9 @@ const TimesSheet = (() => {
           }
           if (keepMatrix) continue;
         }
-        section=null;matrix=null;limitTable=null;continue;
+        section=null;sectionHeading='';matrix=null;limitTable=null;surchargeTable=null;continue;
       }
-      if(pr==='placeholder'){placeholders.push({kind:'commit',row:r+1,label:text});section=null;matrix=null;lastMatrix=null;limitTable=null;continue;}
+      if(pr==='placeholder'){placeholders.push({kind:'commit',row:r+1,label:text});section=null;sectionHeading='';matrix=null;lastMatrix=null;limitTable=null;surchargeTable=null;continue;}
       if(pr){ addProgram(pr,r+1,text); if(['contract','promo','commit','package'].includes(pr))push(pr,r);continue; }
       if (isSurchargeLimitTableHeader(row)) {
         const colMap = { scope: 0, target: 1, maxQty: 2, unit: 3, condition: 4 };
@@ -802,14 +847,44 @@ const TimesSheet = (() => {
           else if (/\bDIEU\s*KIEN\b/.test(ch)) colMap.condition = ci;
         }
         limitTable = { headerRow: r + 1, colMap };
+        surchargeTable = null;
         matrix = null;
         section = 'rooms';
         push('rooms', r);
         continue;
       }
+      if (isSurcharge5ColHeader(row)) {
+        const colMap = { subject: 0, item: 1, price: 2, unit: 3, note: 4 };
+        for (let ci = 0; ci < row.length; ci += 1) {
+          const ch = norm(row[ci]?.text || '');
+          if (/^DOI\s*TUONG\b/.test(ch)) colMap.subject = ci;
+          else if (/\b(?:KHOAN\s*PHU\s*THU|NOI\s*DUNG)\b/.test(ch)) colMap.item = ci;
+          else if (/\b(?:DON\s*GIA|MUC\s*PHU\s*THU)\b/.test(ch)) colMap.price = ci;
+          else if (/\bDON\s*VI\b/.test(ch)) colMap.unit = ci;
+          else if (/\b(?:CHINH\s*SACH|NGAY\s*AP\s*DUNG|GHI\s*CHU)\b/.test(ch)) colMap.note = ci;
+        }
+        surchargeTable = { headerRow: r + 1, colMap, lastSubject: '', lastPrice: '', lastUnit: '', lastNote: '' };
+        limitTable = null;
+        matrix = null;
+        if (!section) section = 'supplement';
+        push(section, r);
+        continue;
+      }
       if (/^(?:HANG (?:PHONG|VILLA)|LOAI (?:PHONG|VILLA)|(?:ROOM|VILLA) (?:TYPE|CATEGORY))(?:\s*(?:\/|\(|[-–—:])\s*[^0-9\n]{1,40}\)?)?(?:\s*[:–—-])?$/.test(h)) {
         if(!current)addProgram('untyped',r+1,'Bảng giá trước tiêu đề chương trình');
-        matrix={headerRows:[r+1],columns:[],rows:[]}; lastMatrix=matrix; limitTable=null; current.prices.push(matrix); section=null; push('rooms',r); continue;
+        // Capture up to 3 non-empty context/subtitle rows immediately above this matrix within the same program
+        const preHeaderRows = [];
+        const minPreRow = Math.max(10, current.headerRow, lastMatrix && lastMatrix.rows.length ? lastMatrix.rows[lastMatrix.rows.length - 1].row : current.headerRow);
+        for (let prIdx = r - 1; prIdx >= minPreRow && preHeaderRows.length < 3; prIdx--) {
+          if (activeHiddenRowSet.has(prIdx + 1)) continue;
+          const prow = rows[prIdx];
+          if (!prow || !prow.some(c => c.text.trim())) continue;
+          const pText = prow.map(c => c.text.trim()).filter(Boolean).join(' ');
+          const ph = first(txt(rows, prIdx, 0));
+          if (detectedProgram(ph, prow)) break;
+          preHeaderRows.unshift(pText);
+        }
+        matrix={headerRows:[r+1],preHeaderRows,columns:[],rows:[]}; lastMatrix=matrix; limitTable=null; surchargeTable=null; current.prices.push(matrix); section=null; sectionHeading=''; push('rooms',r); continue;
       }
       if(!current) { addProgram('untyped',r+1,'Cụm nguồn chưa nhận diện tên chương trình'); warnings.push('Có cụm trước tiêu đề chương trình: dòng '+(r+1)); }
       const k=classify(h);
@@ -822,6 +897,37 @@ const TimesSheet = (() => {
           continue;
         }
         limitTable = null;
+      }
+      if (surchargeTable && !k) {
+        const cm = surchargeTable.colMap;
+        const rawSubj = String(getMergedCellText(r + 1, cm.subject) || '').trim();
+        const rawItem = String(getMergedCellText(r + 1, cm.item) || '').trim();
+        const rawPrice = String(getMergedCellText(r + 1, cm.price) || '').trim();
+        const rawUnit = String(getMergedCellText(r + 1, cm.unit) || '').trim();
+        const rawNote = String(getMergedCellText(r + 1, cm.note) || '').trim();
+        const isRowTba = isTbaOrContactText(rawItem) || isTbaOrContactText(rawPrice) || isTbaOrContactText(rawNote);
+        const effSubj = rawSubj || ((!rawPrice && rawItem && !isRowTba) ? surchargeTable.lastSubject : '');
+        const effPrice = rawPrice || ((!rawSubj && rawItem && !isRowTba) ? surchargeTable.lastPrice : '');
+        const effUnit = rawUnit || ((!rawSubj && rawItem && !isRowTba) ? surchargeTable.lastUnit : '');
+        if (rawSubj) surchargeTable.lastSubject = rawSubj;
+        if (rawPrice && !isRowTba) surchargeTable.lastPrice = rawPrice;
+        if (rawUnit && !isRowTba) surchargeTable.lastUnit = rawUnit;
+        if (rawNote && !isRowTba) surchargeTable.lastNote = rawNote;
+        const synthCells = [
+          effSubj ? { column: col(cm.subject), text: effSubj, number: null, links: [] } : null,
+          rawItem ? { column: col(cm.item), text: rawItem, number: null, links: [] } : null,
+          effPrice ? { column: col(cm.price), text: effPrice, number: null, links: [] } : null,
+          effUnit ? { column: col(cm.unit), text: effUnit, number: null, links: [] } : null,
+          rawNote ? { column: col(cm.note), text: rawNote, number: null, links: [] } : null
+        ].filter(Boolean);
+        if (synthCells.length) {
+          push('supplement', r, synthCells);
+          if (isChildPolicy5ColRow(effSubj, rawItem, effUnit, rawNote)) {
+            push('children', r, synthCells);
+          }
+          continue;
+        }
+        surchargeTable = null;
       }
       const targetMatrix = matrix || (!section && !k ? lastMatrix : null);
       if (targetMatrix && !k) {
@@ -846,13 +952,89 @@ const TimesSheet = (() => {
         if(matrix && !matrix.rows.length&&matrix.headerRows.length<4 && !pc.length) {matrix.headerRows.push(r+1);push('period',r);continue;}
         matrix=null;
       }
-      if(k) {section=k;matrix=null;lastMatrix=null;limitTable=null;}
+      if(k) {section=k;sectionHeading=text.trim();matrix=null;lastMatrix=null;limitTable=null;surchargeTable=null;}
       push(section||'notes',r);
     }
-    const sourceHeaders = ({headerRows}, defaultYear = null, stayWins = null) => {
-      const maxLength=Math.max(0,...headerRows.map(n=>rows[n-1].length));
+
+    // Distribute shared surcharge/child/includes sections (e.g. "BẢNG GIÁ PHỤ THU – SPRING SALE VÀ COMMIT 2027", "PHỤ THU LỄ TẾT 2027")
+    for (const sec of sharedPolicySections) {
+      const hNorm = norm(sec.heading);
+      const secYears = [...hNorm.matchAll(/\b(20\d{2})\b/g)].map(m => Number(m[1]));
+      const isExplicitMulti = /\b(?:HAI\s+CHUONG\s+TRINH|CAC\s+CHUONG\s+TRINH|TAT\s+CA\s+CHUONG\s+TRINH|SPRING\s+SALE\s+VA\s+COMMIT|VA\s+COMMIT)\b/.test(hNorm)
+        || (/^(?:PHU\s+THU\s+LE\s+TET|BANG\s+GIA\s+PHU\s+THU)\b/.test(hNorm) && secYears.length > 0);
+      if (!isExplicitMulti) continue;
+      const mentionsSpring = /\bSPRING\b/.test(hNorm);
+      const mentionsCommit = /\bCOMMIT\b/.test(hNorm);
+      for (const target of programs) {
+        if (!target || target.id === sec.sourceProgramId) continue;
+        const tNorm = norm(target.label || '');
+        const tYears = [...tNorm.matchAll(/\b(20\d{2})\b/g)].map(m => Number(m[1]));
+        const yearOk = !secYears.length || tYears.some(y => secYears.includes(y));
+        if (!yearOk) continue;
+        const kwOk = (!mentionsSpring && !mentionsCommit)
+          || (mentionsSpring && /\bSPRING\b/.test(tNorm))
+          || (mentionsCommit && /\bCOMMIT\b/.test(tNorm));
+        if (!kwOk) continue;
+        for (const [slotKey, secRows] of Object.entries(sec.rowsBySlot)) {
+          if (!target.slots[slotKey]) continue;
+          const existingRowNums = new Set(target.slots[slotKey].rows.map(rw => rw.row));
+          for (const rw of secRows) {
+            if (!existingRowNums.has(rw.row)) {
+              target.slots[slotKey].rows.push(rw);
+              existingRowNums.add(rw.row);
+            }
+          }
+        }
+      }
+    }
+
+    const extractStaySpansFromContext = (rawText, defaultYear = null, fallbackWins = null) => {
+      const txtStr = String(rawText || '').trim();
+      if (!txtStr) return [];
+      // If both booking & stay clauses appear on the same line, parse ONLY the stay clause
+      const mStayClause = /(?:thời\s*gian\s*(?:lưu\s*trú|ở)|lưu\s*trú|(?<=^|[·•;|.,\s])ở)\s*[:：]?\s*([^·•|\n]+)/iu.exec(txtStr);
+      const hasBookClause = /(?:thời\s*gian\s*đặt|đặt\s*phòng|(?<=^|[·•;|.,\s])đặt\s*[:：])/iu.test(txtStr);
+      const targetStr = (hasBookClause && mStayClause) ? mStayClause[1] : txtStr;
+      let spans = parseFlexibleDateSpans(targetStr, defaultYear, fallbackWins).filter(sp => sp && !sp.conflict);
+      if (!spans.length) {
+        const mNam = /\b(?:NAM|BANG\s*GIA\s*NAM)\s*(20\d{2})\b/.exec(norm(targetStr));
+        if (mNam) {
+          const yy = Number(mNam[1]);
+          spans = [{ from: `${yy}-01-01`, to: `${yy}-12-31`, conflict: false }];
+        }
+      }
+      return spans;
+    };
+
+    const sourceHeaders = (matrixObj, defaultYear = null, stayWins = null) => {
+      const { headerRows, rows: matrixRows = [] } = matrixObj;
+      const maxLength = Math.max(0, ...headerRows.map(n => rows[n - 1].length));
+      // Build effective header grid with safe horizontal group-header carry-forward ONLY for upper rows of multi-row room-price headers
+      const effectiveGrid = headerRows.map(n => Array.from({ length: maxLength }, (_, c) => getMergedCellText(n, c)));
+      if (headerRows.length >= 2) {
+        const colsWithData = new Set();
+        for (const rm of matrixRows) {
+          for (const cell of (rm.cells || [])) colsWithData.add(cell.column);
+          for (const sc of (rm.specialCells || [])) colsWithData.add(sc.column);
+        }
+        for (let hi = 0; hi < headerRows.length - 1; hi++) {
+          let carry = '';
+          for (let c = 1; c < maxLength; c++) {
+            const own = effectiveGrid[hi][c];
+            if (own) {
+              if (!isOccupancyHeaderText(own)) carry = own;
+            } else if (carry) {
+              const hasLowerSub = effectiveGrid.slice(hi + 1).some(rArr => Boolean(rArr[c]));
+              const hasColData = colsWithData.has(col(c));
+              if (hasLowerSub || hasColData) {
+                effectiveGrid[hi][c] = carry;
+              }
+            }
+          }
+        }
+      }
       return Array.from({length:maxLength},(_,c)=>{
-        const labels=[...new Set(headerRows.map(n=>getMergedCellText(n, c)).filter(Boolean))];
+        const labels=[...new Set(effectiveGrid.map(rArr => rArr[c]).filter(Boolean))];
         const joinedLabels = labels.join(' · ');
         const marketInfo = extractRawMarketInfo(joinedLabels);
         const dateSpans = parseFlexibleDateSpans(joinedLabels, defaultYear, stayWins);
@@ -875,42 +1057,102 @@ const TimesSheet = (() => {
         };
       });
     };
+    const preludeStayRow = prelude.find(p => p.items.some(c => /THOI\s*GIAN\s*LUU\s*TRU/.test(norm(c.text))));
+    const preludeStayText = preludeStayRow ? preludeStayRow.items.map(c => c.text).join(' ') : '';
     const preludeText = prelude.flatMap(p => p.items.map(c => c.text)).join('\n');
-    const preludeStayWindows = parseFlexibleDateSpans(preludeText, null, null);
+    const preludeStaySpansRaw = extractStaySpansFromContext(preludeStayText, null, null);
+    const preludeStayWindows = preludeStaySpansRaw.length ? preludeStaySpansRaw : parseFlexibleDateSpans(preludeText, null, null);
+    const preludeStayYears = [...new Set(preludeStayWindows.flatMap(w => [Number(String(w.from).slice(0, 4)), Number(String(w.to).slice(0, 4))]).filter(y => y >= 2020 && y <= 2100))];
+    const preludeDefaultYear = preludeStayYears.length === 1 ? preludeStayYears[0] : null;
+    const isDedicatedHolidayColumn = (joinedNorm) => /\b(?:CAC\s*NGAY\s*LE|NGAY\s*LE|LE\s*\/?\s*TET|GIA\s*LE|HOLIDAYS?|FESTIVE)\b/.test(joinedNorm) && !/\bTRU\s+(?:LE|NGAY\s*LE|LE\s*\/?\s*TET)\b/.test(joinedNorm);
     const allKnownRooms = [];
     for(const p of programs) {
       const progYears = [...String(p.label || '').matchAll(/\b(20\d{2})\b/g)].map(m => Number(m[1]));
-      const progDefaultYear = progYears.length === 1 ? progYears[0] : null;
-      const progSlotTexts = ['period', 'notes', 'terms', 'validity', 'rooms']
+      const progDefaultYear = progYears.length === 1 ? progYears[0] : (progYears.length === 0 ? preludeDefaultYear : null);
+      const yearSafePreludeWins = progDefaultYear
+        ? filterStayWindowsForYear(preludeStayWindows, progDefaultYear)
+        : preludeStayWindows;
+      const progLabelSpans = extractStaySpansFromContext(p.label || '', progDefaultYear, yearSafePreludeWins);
+      const progSlotTexts = ['period', 'notes', 'terms', 'validity', 'rooms', 'supplement', 'includes']
         .flatMap(sk => (p.slots?.[sk]?.rows || []).map(rw => rw.cells.map(c => c.text).filter(Boolean).join(' ')));
+      const progValiditySpans = (p.slots?.validity?.rows || [])
+        .flatMap(rw => extractStaySpansFromContext(rw.cells.map(c => c.text).filter(Boolean).join(' '), progDefaultYear, yearSafePreludeWins));
       const progCombinedNotes = norm(progSlotTexts.join('\n'));
       const hasCapacityOnlyCue = /\bSO\s*KHACH\s*(?:LA|CHI\s*LA)\s*SUC\s*CHUA\b|\bSUC\s*CHUA\s*TOI\s*DA\s*KHONG\s*BAO\s*GOM\b/.test(progCombinedNotes);
 
-      // Extract footer date legends below table (e.g. TMS: "Kỳ A: 01/01/2027 - 31/03/2027", "Lễ/Tết kỳ A: ...")
+      // Extract footer date legends below table (e.g. TMS: "Kỳ A: ...", "Lễ/Tết kỳ A: ... . Kỳ B: ...", Hải An HN: "• Lễ/Tết: ...")
       const footerDateLegends = [];
-      for (const line of progSlotTexts) {
-        const mLeg = /^([^:：]{2,48})[:：]\s*(.+)$/.exec(String(line || '').trim());
-        if (!mLeg) continue;
-        const keyNorm = norm(mLeg[1]).replace(/\s+/g, ' ').trim();
-        const spans = parseFlexibleDateSpans(mLeg[2], progDefaultYear, preludeStayWindows).filter(sp => sp && !sp.conflict);
-        if (keyNorm && spans.length) {
-          footerDateLegends.push({ keyNorm, rawKey: mLeg[1].trim(), spans });
+      const programHolidaySpans = [];
+      const seenHol = new Set();
+      for (const rawBlock of progSlotTexts) {
+        for (const rawLine of String(rawBlock || '').split(/\r?\n/)) {
+          const cleanedLine = rawLine.replace(/^[•\-*+\s]+/, '').trim();
+          if (!cleanedLine) continue;
+          // Split compound legend sentences like "Lễ/Tết kỳ A: 01/01, 05–09/02, 31/12. Kỳ B: 30/04–01/05."
+          const subParts = cleanedLine.split(/(?<=\.)\s+(?=(?:Kỳ|Lễ|Giai\s*đoạn|Mùa)\b)/iu);
+          let prevPrefix = '';
+          for (const sub of subParts) {
+            const mLeg = /^([^:：]{2,56})[:：]\s*(.+)$/.exec(sub.trim());
+            if (!mLeg) continue;
+            let keyNorm = norm(mLeg[1]).replace(/\s+/g, ' ').trim();
+            const spans = parseFlexibleDateSpans(mLeg[2], progDefaultYear, yearSafePreludeWins).filter(sp => sp && !sp.conflict);
+            if (keyNorm && spans.length) {
+              if (/^LE\s*\/?\s*TET\b/.test(keyNorm)) prevPrefix = 'LE/TET ';
+              else if (prevPrefix && /^KY\s+[A-Z0-9]\b/.test(keyNorm)) keyNorm = (prevPrefix + keyNorm).replace(/\s+/g, ' ').trim();
+              footerDateLegends.push({ keyNorm, rawKey: mLeg[1].trim(), spans });
+              if (/\b(?:LE\s*\/?\s*TET|GIAI\s*DOAN\s*TET|NGAY\s*LE|TET\s*DUONG|TET\s*AM|TET\s*NGUYEN|GIO\s*TO|QUOC\s*KHANH|GIANG\s*SINH|NAM\s*MOI|GIAI\s*PHONG|CHIEN\s*THANG)\b/.test(keyNorm)) {
+                for (const sp of spans) {
+                  const hk = `${sp.from}..${sp.to}`;
+                  if (!seenHol.has(hk)) { seenHol.add(hk); programHolidaySpans.push(sp); }
+                }
+              }
+            }
+          }
+          // Also harvest tabular holiday rows (e.g. VOCO Scenia: "Tết Dương lịch Tất cả hạng 01/01/2026 ...")
+          const lnNorm = norm(cleanedLine);
+          if (/^(?:TET\s*DUONG|TET\s*AM|TET\s*NGUYEN|GIO\s*TO|GIAI\s*PHONG|QUOC\s*KHANH|GIANG\s*SINH|NAM\s*MOI|NGAY\s*CHIEN\s*THANG|NGAY\s*QUOC\s*KHANH)\b/.test(lnNorm)) {
+            const hSpans = parseFlexibleDateSpans(cleanedLine, progDefaultYear, yearSafePreludeWins).filter(sp => sp && !sp.conflict);
+            for (const sp of hSpans) {
+              const hk = `${sp.from}..${sp.to}`;
+              if (!seenHol.has(hk)) { seenHol.add(hk); programHolidaySpans.push(sp); }
+            }
+          }
         }
       }
 
       for(const m of p.prices) {
-        m.columns=sourceHeaders(m, progDefaultYear, preludeStayWindows);
-        // Resolve footer date legends onto columns missing explicit header dateSpans
-        if (footerDateLegends.length) {
-          for (const colDef of m.columns) {
-            if (Array.isArray(colDef.dateSpans) && colDef.dateSpans.length) continue;
-            const colNorm = norm((colDef.labels || []).join(' ')).replace(/\s+/g, ' ').trim();
-            if (!colNorm) continue;
+        const matrixPreText = Array.isArray(m.preHeaderRows) ? m.preHeaderRows.join('\n') : '';
+        const matrixStaySpans = extractStaySpansFromContext(matrixPreText, progDefaultYear, yearSafePreludeWins);
+        const effStayWins = matrixStaySpans.length
+          ? matrixStaySpans
+          : (progLabelSpans.length
+            ? progLabelSpans
+            : (progValiditySpans.length ? progValiditySpans : yearSafePreludeWins));
+        m.columns=sourceHeaders(m, progDefaultYear, effStayWins);
+        // Resolve footer date legends and inherited stayWindow onto columns missing explicit header dateSpans
+        for (let ci = 0; ci < m.columns.length; ci++) {
+          const colDef = m.columns[ci];
+          if (ci === 0 || colDef.isOccupancyColumn) continue;
+          if (Array.isArray(colDef.dateSpans) && colDef.dateSpans.length) continue;
+          const colNorm = norm((colDef.labels || []).join(' ')).replace(/\s+/g, ' ').trim();
+          if (!colNorm) continue;
+          if (footerDateLegends.length) {
             const matchedLeg = footerDateLegends.find((leg) => colNorm === leg.keyNorm || colNorm.includes(leg.keyNorm));
             if (matchedLeg) {
               colDef.dateSpans = matchedLeg.spans;
               colDef.dateLegendKey = matchedLeg.rawKey;
+              continue;
             }
+          }
+          if (isDedicatedHolidayColumn(colNorm)) {
+            if (programHolidaySpans.length) {
+              colDef.dateSpans = programHolidaySpans;
+            }
+            continue;
+          }
+          if (effStayWins.length) {
+            colDef.dateSpans = effStayWins;
+            colDef.inheritedStayWindow = true;
           }
         }
         // Extract occupancy column values (SỐ KHÁCH / SỐ KHÁCH TIÊU CHUẨN)

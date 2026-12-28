@@ -841,3 +841,121 @@ test('QC4 [4/4]: 37/37 tab File Chuẩn snapshot (nếu có trên đĩa) parse 0
   }
   assert.equal(ok, 37);
 });
+
+test('POST-AUDIT [1/2]: Không parse nhầm T6–T7 / T2–T5 / CN–T5 thành Tháng 6–7 (cả Parser & PricingEngine)', async () => {
+  await loadModules();
+  const s1 = 'CAO ĐIỂM T6–T7\n01/06–31/08/2027';
+  const pSpans1 = Parser.parseFlexibleDateSpans(s1, 2027, []);
+  const eSpans1 = Pricing.parseFlexibleDateSpans(s1, { fallbackYear: 2027 });
+  assert.deepEqual(pSpans1, [{ from: '2027-06-01', to: '2027-08-31', conflict: false }]);
+  assert.deepEqual(eSpans1, [{ from: '2027-06-01', to: '2027-08-31', conflict: false }]);
+
+  for (const wk of ['T6–T7', 'T5-T7', 'T2–T5 & CN', 'CN–T5', 'T2–T6']) {
+    assert.deepEqual(Parser.parseFlexibleDateSpans(wk, 2027, []), [], `Parser must not treat ${wk} as months`);
+    assert.deepEqual(Pricing.parseFlexibleDateSpans(wk, { fallbackYear: 2027 }), [], `PricingEngine must not treat ${wk} as months`);
+  }
+  // Explicit month syntax still works
+  assert.equal(Parser.parseFlexibleDateSpans('THÁNG 6–7', 2027, []).length, 1);
+  assert.equal(Parser.parseFlexibleDateSpans('T01–T05', 2027, []).length, 1);
+  assert.equal(Parser.parseFlexibleDateSpans('T1–T5/2027', 2027, []).length, 1);
+});
+
+test('POST-AUDIT [2/2]: 10/10 ca ưu tiên chị Linh PASS trên snapshot thật 37 tab (0 lỗi T6-T7)', async () => {
+  await loadModules();
+  const snapPath = 'C:\\Users\\DANGPC\\.gemini\\antigravity\\brain\\02a8b3dc-1077-46bd-93ef-5de34749e38c\\scratch\\sheet_37_snapshots.json';
+  if (!fs.existsSync(snapPath)) return;
+
+  const snap = JSON.parse(fs.readFileSync(snapPath, 'utf8'));
+  const TODAY = '2026-12-28';
+  const slotLines = (slotObj) => (slotObj?.rows || []).map(r => (r.cells || []).map(c => String(c?.text || '').trim()).filter(Boolean).join(' · ')).filter(Boolean);
+  const project = (tab) => {
+    const maxCols = Math.min(64, (tab.values || []).reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0));
+    const grid = (tab.values || []).slice(0, 1200).map(r => Array.from({ length: maxCols }, (_, c) => makeCell((r || [])[c] ?? '', null)));
+    const model = Parser.parse({ gid: Number(tab.gid), title: tab.title, hidden: false, rows: grid, merges: [] });
+    const programs = (model.programs || []).map((p, idx) => ({
+      id: p.id || `p-${idx}`,
+      title: String(p.title || p.label || `CT ${idx + 1}`).trim(),
+      label: String(p.title || p.label || `CT ${idx + 1}`).trim(),
+      kind: p.kind || 'contract',
+      prices: (p.prices || []).map(t => {
+        const colByLetter = new Map((t.columns || []).map(c => [c.column, c]));
+        return {
+          rows: (t.rows || []).map(r => {
+            const room = String(r.room || '').trim();
+            const isVilla = /\b(?:VILLA|BIỆT THỰ|BIET THU)\b/i.test(room);
+            const rates = (r.cells || []).filter(c => c && c.amount > 0).map(c => {
+              const colDef = colByLetter.get(c.column) || {};
+              const colLabel = (colDef.labels || []).filter(Boolean).join('\n');
+              const periods = (colDef.dateSpans || []).filter(sp => sp && sp.from && sp.to && !sp.conflict);
+              return {
+                amount: c.amount,
+                unit: colDef.unit || (isVilla ? 'VND/villa/night' : 'VND/room/night'),
+                period: periods.length ? { periods, blackouts: [], days: null, weekdayCodes: [] } : null,
+                mode: 'reference_only',
+                colLabel: colLabel || null,
+                ...(colDef.condition?.hasCondition ? { condition: colDef.condition } : {}),
+                cellStatus: 'PRICE'
+              };
+            });
+            return { room, occupancy: String(r.occupancyRaw || '').trim() || '2 NL', rates };
+          }).filter(r => r.room && r.rates.length)
+        };
+      }).filter(t => t.rows.length),
+      includes: slotLines(p.slots?.includes),
+      children: slotLines(p.slots?.children),
+      surcharges: slotLines(p.slots?.supplement),
+      conditions: [...slotLines(p.slots?.validity), ...slotLines(p.slots?.terms), ...slotLines(p.slots?.period)],
+      notes: slotLines(p.slots?.notes),
+      stopSales: p.stopSales || [],
+      surchargeLimits: p.surchargeLimits || [],
+      quoteMode: 'reference_only'
+    }));
+    return Pricing.healHotelProgramsV68({ id: `gid-${tab.gid}`, gid: String(tab.gid), tabName: tab.title, hotelName: model.hotelName || tab.title, status: 'PUBLISHED', programs });
+  };
+
+  const byGid = (gid) => project(Object.values(snap.tabs).find(x => String(x.gid) === String(gid)));
+  const runQ = (h, job) => Pricing.quoteStay(h, { rooms: 1, adults: 2, childAges: [], market: 'domestic', segment: 'FIT', bookingDateIso: TODAY, ...job }, { allowReference: true, now: TODAY });
+
+  // 1A & 1B: Sapa Square
+  const sapa = byGid('1807054026');
+  const q1a = runQ(sapa, { from: '2027-02-11', to: '2027-02-13' });
+  assert.equal(q1a.ok, true);
+  assert.equal(q1a.offers.some(o => /\bGIT\b/i.test(o.programTitle)), false);
+  assert.equal(q1a.offers.find(o => /Superior/i.test(o.room))?.ctvTotal, 3050000);
+  const q1b = runQ(sapa, { from: '2027-02-06', to: '2027-02-11' });
+  assert.equal(q1b.offers.find(o => /Superior/i.test(o.room))?.ctvTotal, 10750000);
+
+  // 2A, 2B, 2C: Marriott Non Nước
+  const marriott = byGid('1594284935');
+  assert.equal(runQ(marriott, { from: '2026-12-29', to: '2027-01-01', adults: 4 }).offers.find(o => /2 Bedroom/i.test(o.room))?.ctvTotal, 26750000);
+  assert.equal(runQ(marriott, { from: '2027-01-01', to: '2027-01-02', adults: 4, market: 'domestic' }).offers.find(o => /2 Bedroom/i.test(o.room))?.ctvTotal, 10175000);
+  assert.equal(runQ(marriott, { from: '2027-01-01', to: '2027-01-02', adults: 4, market: 'inbound' }).offers.find(o => /2 Bedroom/i.test(o.room))?.ctvTotal, 10945000);
+
+  // 3: KOI Resort Deluxe Studio 2 NL + trẻ 6 tuổi = 5.600.000đ
+  const koi = byGid('231826698');
+  const q3 = runQ(koi, { from: '2027-01-03', to: '2027-01-05', adults: 2, childAges: [6] });
+  assert.equal(q3.offers.find(o => /SPRING SALE/i.test(o.programTitle) && /Deluxe Studio/i.test(o.room))?.ctvTotal, 5600000);
+
+  // 4A: Amour Ba Vì T7 lead 12 ngày = 2.850.000đ & card = 3.150.000đ ACTIVE
+  const amour = byGid('452616406');
+  assert.equal(runQ(amour, { from: '2027-01-09', to: '2027-01-10' }).offers.find(o => /Superior/i.test(o.room))?.ctvTotal, 2850000);
+  const amourCard = Pricing.computeActiveMinRoomPrice(amour, TODAY);
+  assert.equal(amourCard.status, 'ACTIVE');
+  assert.equal(amourCard.price, 3150000);
+
+  // 4B: TMS Đà Nẵng 10-12/01/2027 = 4.900.000đ
+  const tms = byGid('189729657');
+  assert.equal(runQ(tms, { from: '2027-01-10', to: '2027-01-12' }).offers.find(o => /Premier Suite City View/i.test(o.room))?.ctvTotal, 4900000);
+
+  // 4C: Hải An Riverfront ĐN = 2.480.000đ & card != 1.100.000đ
+  const haianDn = byGid('537069082');
+  assert.equal(runQ(haianDn, { from: '2027-01-10', to: '2027-01-12' }).offers.find(o => /^Superior\b/i.test(o.room))?.ctvTotal, 2480000);
+  assert.equal(Pricing.computeActiveMinRoomPrice(haianDn, TODAY).price, 1240000);
+
+  // 4D: Hải An Hà Nội = 2.300.000đ & card = 1.150.000đ ACTIVE
+  const haianHn = byGid('972400912');
+  assert.equal(runQ(haianHn, { from: '2027-01-10', to: '2027-01-12' }).offers.find(o => /Deluxe 01 Queen Bedroom\b/i.test(o.room))?.ctvTotal, 2300000);
+  const haianHnCard = Pricing.computeActiveMinRoomPrice(haianHn, TODAY);
+  assert.equal(haianHnCard.status, 'ACTIVE');
+  assert.equal(haianHnCard.price, 1150000);
+});
