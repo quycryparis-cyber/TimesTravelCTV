@@ -1254,3 +1254,728 @@ export async function parseVoucherBatchWorkbookXlsx(arrayBufferOrUint8Array) {
   }
   return { ok: true, sheetName: firstSheet.name, items };
 }
+
+/* ============================================================================
+ * v6.11.51 (Thẻ 33 — Wave 0 Tax Report OOXML Builders)
+ * Matches Mau-Bao-cao-thue-Times-Travel.xlsx 100%:
+ *   - buildTaxOrderStatus1TabXlsx: 1 sheet (B7:Q7, 16 cols, col J bold, #17483E/#F4F8F5/#E8F3EE, ySplit=7, autoFilter)
+ *   - buildTaxReport4TabsXlsx: 4 sheets (Tình trạng đơn | Tổng hợp | Đầu vào | Đầu ra)
+ *     + Tab 2 Tổng hợp: 5 unissued rows B13:F17 + Total B18:F18 with COUNTIFS/SUMIFS/SUM + cached <v>
+ *     + Tab 3 Đầu vào & Tab 4 Đầu ra: 13 cols B7:N7 with IF/ROUND/SUM formulas + cached <v>
+ *     + lastRow = Math.max(8, rows.length + 7) preventing #REF! on 0 rows
+ * ============================================================================ */
+
+const TAX_STYLE = Object.freeze({
+  DEFAULT: 0,
+  TITLE: 1,
+  SUBTITLE: 2,
+  BANNER: 3,
+  HEADER: 4,
+  TEXT: 5,
+  TEXT_ZEBRA: 6,
+  CENTER: 7,
+  CENTER_ZEBRA: 8,
+  NUM: 9,
+  NUM_ZEBRA: 10,
+  NUM_BOLD: 11,
+  NUM_BOLD_ZEBRA: 12,
+  DATE_SHORT: 13,
+  DATE_SHORT_ZEBRA: 14,
+  DATE_LONG: 15,
+  DATE_LONG_ZEBRA: 16,
+  PCT: 17,
+  PCT_ZEBRA: 18,
+  TOTAL_TEXT: 19,
+  TOTAL_NUM: 20,
+  NOTE_ITALIC: 21
+});
+
+function xmlEscapeFormula(expr) {
+  return String(expr ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function toTaxOptNum(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function normalizeTaxRateForXlsx(raw) {
+  const n = toTaxOptNum(raw);
+  if (n === null || n < 0) return null;
+  if (n > 1 && n <= 100) return Number((n / 100).toFixed(4));
+  if (n >= 0 && n <= 1) return Number(n.toFixed(4));
+  return null;
+}
+
+function buildTaxTextCell(ref, val, styleIdx) {
+  const clean = sanitizeXlsxFormulaString(val ?? '', 800);
+  if (clean === '') {
+    return `<c r="${ref}" s="${styleIdx}"/>`;
+  }
+  return `<c r="${ref}" t="inlineStr" s="${styleIdx}"><is><t xml:space="preserve">${xmlEscape(clean)}</t></is></c>`;
+}
+
+function buildTaxNumCell(ref, rawVal, styleIdx) {
+  const n = toTaxOptNum(rawVal);
+  if (n === null) return `<c r="${ref}" s="${styleIdx}"/>`;
+  return `<c r="${ref}" s="${styleIdx}"><v>${Math.round(n)}</v></c>`;
+}
+
+function buildTaxPctCell(ref, rawVal, styleIdx) {
+  const n = normalizeTaxRateForXlsx(rawVal);
+  if (n === null) return `<c r="${ref}" s="${styleIdx}"/>`;
+  return `<c r="${ref}" s="${styleIdx}"><v>${n}</v></c>`;
+}
+
+function buildTaxDateCell(ref, rawVal, dateStyleIdx, textFallbackStyleIdx) {
+  const s = String(rawVal ?? '').trim();
+  if (!s) return `<c r="${ref}" s="${dateStyleIdx}"/>`;
+  const isoCandidate = /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : s;
+  const serial = isoDateToExcelSerial(isoCandidate);
+  if (serial !== null) {
+    return `<c r="${ref}" s="${dateStyleIdx}"><v>${serial}</v></c>`;
+  }
+  return buildTaxTextCell(ref, s, textFallbackStyleIdx);
+}
+
+function buildTaxFormulaNumCell(ref, formulaExpr, cachedNumber, styleIdx) {
+  const fXml = `<f>${xmlEscapeFormula(formulaExpr)}</f>`;
+  if (cachedNumber !== null && cachedNumber !== undefined && Number.isFinite(Number(cachedNumber))) {
+    return `<c r="${ref}" s="${styleIdx}">${fXml}<v>${Math.round(Number(cachedNumber))}</v></c>`;
+  }
+  return `<c r="${ref}" t="str" s="${styleIdx}">${fXml}<v></v></c>`;
+}
+
+function buildTaxStylesXml() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+    + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
+    + `<numFmts count="4">`
+    + `<numFmt numFmtId="164" formatCode="#,##0;(#,##0);0"/>`
+    + `<numFmt numFmtId="165" formatCode="dd/mm/yy"/>`
+    + `<numFmt numFmtId="166" formatCode="dd/mm/yyyy"/>`
+    + `<numFmt numFmtId="167" formatCode="0%"/>`
+    + `</numFmts>`
+    + `<fonts count="6">`
+    + `<font><sz val="11"/><color rgb="FF111827"/><name val="Calibri"/></font>`
+    + `<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>`
+    + `<font><b/><sz val="11"/><color rgb="FF111827"/><name val="Calibri"/></font>`
+    + `<font><b/><sz val="14"/><color rgb="FF17483E"/><name val="Calibri"/></font>`
+    + `<font><b/><sz val="11"/><color rgb="FF17483E"/><name val="Calibri"/></font>`
+    + `<font><i/><sz val="10"/><color rgb="FF4B5563"/><name val="Calibri"/></font>`
+    + `</fonts>`
+    + `<fills count="5">`
+    + `<fill><patternFill patternType="none"/></fill>`
+    + `<fill><patternFill patternType="gray125"/></fill>`
+    + `<fill><patternFill patternType="solid"><fgColor rgb="FF17483E"/></patternFill></fill>`
+    + `<fill><patternFill patternType="solid"><fgColor rgb="FFF4F8F5"/></patternFill></fill>`
+    + `<fill><patternFill patternType="solid"><fgColor rgb="FFE8F3EE"/></patternFill></fill>`
+    + `</fills>`
+    + `<borders count="2">`
+    + `<border><left/><right/><top/><bottom/><diagonal/></border>`
+    + `<border>`
+    + `<left style="thin"><color rgb="FFD1D5DB"/></left>`
+    + `<right style="thin"><color rgb="FFD1D5DB"/></right>`
+    + `<top style="thin"><color rgb="FFD1D5DB"/></top>`
+    + `<bottom style="thin"><color rgb="FFD1D5DB"/></bottom>`
+    + `<diagonal/>`
+    + `</border>`
+    + `</borders>`
+    + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`
+    + `<cellXfs count="22">`
+    + `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`
+    + `<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>`
+    + `<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>`
+    + `<xf numFmtId="0" fontId="4" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
+    + `<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
+    + `<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="164" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="164" fontId="2" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="164" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
+    + `<xf numFmtId="165" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
+    + `<xf numFmtId="166" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
+    + `<xf numFmtId="166" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
+    + `<xf numFmtId="167" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="167" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="0" fontId="2" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="164" fontId="2" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+    + `<xf numFmtId="0" fontId="5" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`
+    + `</cellXfs></styleSheet>`;
+}
+
+const TAX_TAB1_HEADERS = Object.freeze([
+  'Mã đơn',
+  'Nhân viên',
+  'Ngày đặt',
+  'Check-in',
+  'Check-out',
+  'Dịch vụ / NCC',
+  'Hạng phòng',
+  'Số phòng',
+  'Tổng thu khách',
+  'Nguồn thu',
+  'Tên khách / đơn vị',
+  'Tên người chuyển',
+  'Yêu cầu VAT',
+  'Tiền yêu cầu VAT',
+  'Ghi chú',
+  'Trạng thái VAT'
+]);
+
+const TAX_TAB1_WIDTHS = Object.freeze([
+  3, 16, 20, 12, 12, 12, 26, 18, 10, 16, 16, 24, 22, 13, 16, 28, 16
+]);
+
+function buildTaxTab1WorksheetXml(rows = [], { periodLabel = '', subtitle = 'Tình trạng đơn', isFirstSheet = true } = {}) {
+  const safeRows = Array.isArray(rows) ? rows : [];
+  const lastRow = Math.max(8, safeRows.length + 7);
+  const bannerText = periodLabel
+    ? `Kỳ ${String(periodLabel).trim()} (VND) - Bảng tình trạng đơn phục vụ theo dõi hóa đơn VAT`
+    : 'Bảng tình trạng đơn phục vụ theo dõi hóa đơn VAT (VND)';
+
+  const xmlRows = [];
+  xmlRows.push('<row r="1" ht="10" customHeight="1"/>');
+  xmlRows.push(`<row r="2" ht="26" customHeight="1">${buildTaxTextCell('B2', `TIMES TRAVEL - ${subtitle}`, TAX_STYLE.TITLE)}</row>`);
+  xmlRows.push(`<row r="3" ht="20" customHeight="1">${buildTaxTextCell('B3', subtitle, TAX_STYLE.SUBTITLE)}</row>`);
+  xmlRows.push('<row r="4" ht="8" customHeight="1"/>');
+  xmlRows.push(
+    `<row r="5" ht="22" customHeight="1">`
+    + buildTaxTextCell('B5', bannerText, TAX_STYLE.BANNER)
+    + Array.from({ length: 15 }, (_, idx) => `<c r="${colIndexToLetter(idx + 2)}5" s="${TAX_STYLE.BANNER}"/>`).join('')
+    + `</row>`
+  );
+  xmlRows.push('<row r="6" ht="8" customHeight="1"/>');
+
+  const hdrCells = TAX_TAB1_HEADERS.map((hdr, idx) =>
+    buildTaxTextCell(`${colIndexToLetter(idx + 1)}7`, hdr, TAX_STYLE.HEADER)
+  ).join('');
+  xmlRows.push(`<row r="7" ht="28" customHeight="1">${hdrCells}</row>`);
+
+  safeRows.forEach((rawRow, rIdx) => {
+    const r = rawRow && typeof rawRow === 'object' ? rawRow : {};
+    const rowNum = 8 + rIdx;
+    const isZebra = rIdx % 2 === 0;
+    const sText = isZebra ? TAX_STYLE.TEXT_ZEBRA : TAX_STYLE.TEXT;
+    const sCenter = isZebra ? TAX_STYLE.CENTER_ZEBRA : TAX_STYLE.CENTER;
+    const sNum = isZebra ? TAX_STYLE.NUM_ZEBRA : TAX_STYLE.NUM;
+    const sNumBold = isZebra ? TAX_STYLE.NUM_BOLD_ZEBRA : TAX_STYLE.NUM_BOLD;
+    const sDate = isZebra ? TAX_STYLE.DATE_SHORT_ZEBRA : TAX_STYLE.DATE_SHORT;
+
+    const paymentSrcLabel = r.paymentSourcesLabel !== undefined
+      ? r.paymentSourcesLabel
+      : (Array.isArray(r.paymentSources) ? r.paymentSources.join(', ') : '');
+    const payerLabel = r.payerNamesLabel !== undefined
+      ? r.payerNamesLabel
+      : (Array.isArray(r.payerNames) ? r.payerNames.join(', ') : '');
+    const vatReqLabel = r.vatRequestLabel || (r.hasVatRequest === true ? 'Có' : 'Không');
+    const roomNum = toTaxOptNum(r.roomCountDisplay);
+    const roomCell = (roomNum !== null && Math.floor(roomNum) > 0)
+      ? `<c r="I${rowNum}" s="${sCenter}"><v>${Math.floor(roomNum)}</v></c>`
+      : `<c r="I${rowNum}" s="${sCenter}"/>`;
+
+    const cells = [
+      buildTaxTextCell(`B${rowNum}`, r.orderCode || '', sText),
+      buildTaxTextCell(`C${rowNum}`, r.createdByName || r.createdBy || r.staffName || '', sText),
+      buildTaxDateCell(`D${rowNum}`, r.bookedDate || r.bookingDate || '', sDate, sCenter),
+      buildTaxDateCell(`E${rowNum}`, r.checkIn || '', sDate, sCenter),
+      buildTaxDateCell(`F${rowNum}`, r.checkOut || '', sDate, sCenter),
+      buildTaxTextCell(`G${rowNum}`, r.serviceSummary || r.serviceName || '', sText),
+      buildTaxTextCell(`H${rowNum}`, r.roomSummary || r.roomName || '', sText),
+      roomCell,
+      buildTaxNumCell(`J${rowNum}`, r.totalReceivable ?? 0, sNumBold),
+      buildTaxTextCell(`K${rowNum}`, paymentSrcLabel, sText),
+      buildTaxTextCell(`L${rowNum}`, r.customerOrCompanyName || r.companyName || r.guestRepName || '', sText),
+      buildTaxTextCell(`M${rowNum}`, payerLabel, sText),
+      buildTaxTextCell(`N${rowNum}`, vatReqLabel, sCenter),
+      buildTaxNumCell(`O${rowNum}`, r.requestedInvoiceAmount, sNum),
+      buildTaxTextCell(`P${rowNum}`, r.effectiveNote ?? r.note ?? '', sText),
+      buildTaxTextCell(`Q${rowNum}`, r.vatStatusLabel || 'Chưa yêu cầu', sCenter)
+    ].join('');
+    xmlRows.push(`<row r="${rowNum}" ht="22" customHeight="1">${cells}</row>`);
+  });
+
+  const colsXml = TAX_TAB1_WIDTHS.map((w, idx) =>
+    `<col min="${idx + 1}" max="${idx + 1}" width="${w}" customWidth="1"/>`
+  ).join('');
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+    + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
+    + `<sheetViews><sheetView${isFirstSheet ? ' tabSelected="1"' : ''} workbookViewId="0"><pane ySplit="7" topLeftCell="A8" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+    + `<cols>${colsXml}</cols>`
+    + `<sheetData>${xmlRows.join('')}</sheetData>`
+    + `<autoFilter ref="B7:Q${lastRow}"/>`
+    + `<mergeCells count="2"><mergeCell ref="B2:Q2"/><mergeCell ref="B5:Q5"/></mergeCells>`
+    + `</worksheet>`;
+}
+
+const TAX_TAB3_HEADERS = Object.freeze([
+  'Mã đơn',
+  'Văn phòng',
+  'NCC trên hóa đơn',
+  'Số hóa đơn',
+  'Ngày HĐ',
+  'MST NCC',
+  'Nội dung',
+  'Tiền trước VAT',
+  'Thuế suất',
+  'Tiền VAT',
+  'Tổng tiền',
+  'Tình trạng chứng từ',
+  'Ghi chú'
+]);
+
+const TAX_TAB4_HEADERS = Object.freeze([
+  'Mã đơn',
+  'Văn phòng',
+  'Số hóa đơn',
+  'Ngày xuất',
+  'Người mua',
+  'MST',
+  'Nội dung hóa đơn',
+  'Tiền trước VAT',
+  'Thuế suất',
+  'Tiền VAT',
+  'Tổng tiền',
+  'Trạng thái',
+  'Ghi chú Sales'
+]);
+
+const TAX_TAB34_WIDTHS = Object.freeze([
+  3, 16, 14, 24, 16, 14, 16, 26, 16, 12, 15, 16, 18, 28
+]);
+
+function buildTaxTab3InputWorksheetXml(inputInvoiceRows = [], { periodLabel = '' } = {}) {
+  const safeRows = Array.isArray(inputInvoiceRows) ? inputInvoiceRows : [];
+  const lastRow = Math.max(8, safeRows.length + 7);
+  const bannerText = periodLabel
+    ? `Kỳ ${String(periodLabel).trim()} (VND) - Chứng từ hóa đơn đầu vào từ NCC`
+    : 'Chứng từ hóa đơn đầu vào từ NCC (VND)';
+
+  const xmlRows = [];
+  xmlRows.push('<row r="1" ht="10" customHeight="1"/>');
+  xmlRows.push(`<row r="2" ht="26" customHeight="1">${buildTaxTextCell('B2', 'TIMES TRAVEL - Hóa đơn đầu vào', TAX_STYLE.TITLE)}</row>`);
+  xmlRows.push(`<row r="3" ht="20" customHeight="1">${buildTaxTextCell('B3', 'Đầu vào', TAX_STYLE.SUBTITLE)}</row>`);
+  xmlRows.push('<row r="4" ht="8" customHeight="1"/>');
+  xmlRows.push(
+    `<row r="5" ht="22" customHeight="1">`
+    + buildTaxTextCell('B5', bannerText, TAX_STYLE.BANNER)
+    + Array.from({ length: 12 }, (_, idx) => `<c r="${colIndexToLetter(idx + 2)}5" s="${TAX_STYLE.BANNER}"/>`).join('')
+    + `</row>`
+  );
+  xmlRows.push('<row r="6" ht="8" customHeight="1"/>');
+
+  const hdrCells = TAX_TAB3_HEADERS.map((hdr, idx) =>
+    buildTaxTextCell(`${colIndexToLetter(idx + 1)}7`, hdr, TAX_STYLE.HEADER)
+  ).join('');
+  xmlRows.push(`<row r="7" ht="28" customHeight="1">${hdrCells}</row>`);
+
+  safeRows.forEach((rawRow, rIdx) => {
+    const r = rawRow && typeof rawRow === 'object' ? rawRow : {};
+    const rowNum = 8 + rIdx;
+    const isZebra = rIdx % 2 === 0;
+    const sText = isZebra ? TAX_STYLE.TEXT_ZEBRA : TAX_STYLE.TEXT;
+    const sCenter = isZebra ? TAX_STYLE.CENTER_ZEBRA : TAX_STYLE.CENTER;
+    const sNum = isZebra ? TAX_STYLE.NUM_ZEBRA : TAX_STYLE.NUM;
+    const sDate = isZebra ? TAX_STYLE.DATE_LONG_ZEBRA : TAX_STYLE.DATE_LONG;
+    const sPct = isZebra ? TAX_STYLE.PCT_ZEBRA : TAX_STYLE.PCT;
+
+    const amtBefore = toTaxOptNum(r.amountBeforeVat ?? r.preTaxAmount);
+    const rateDec = normalizeTaxRateForXlsx(r.vatRate);
+    const cachedVat = (amtBefore !== null && rateDec !== null) ? Math.round(amtBefore * rateDec) : null;
+    const cachedTotal = (amtBefore !== null && cachedVat !== null) ? Math.round(amtBefore) + cachedVat : null;
+    const docStatusLabel = r.docStatusLabel || (String(r.docStatus || '').toLowerCase() === 'received' ? 'Đã nhận' : 'Thiếu chứng từ');
+
+    const cells = [
+      buildTaxTextCell(`B${rowNum}`, r.orderCode || '', sText),
+      buildTaxTextCell(`C${rowNum}`, r.branchName || r.branchCode || '', sText),
+      buildTaxTextCell(`D${rowNum}`, r.supplierName || '', sText),
+      buildTaxTextCell(`E${rowNum}`, r.invoiceNumber || '', sText),
+      buildTaxDateCell(`F${rowNum}`, r.invoiceDate || '', sDate, sCenter),
+      buildTaxTextCell(`G${rowNum}`, r.supplierTaxCode || r.taxCode || '', sText),
+      buildTaxTextCell(`H${rowNum}`, r.description || '', sText),
+      buildTaxNumCell(`I${rowNum}`, amtBefore, sNum),
+      buildTaxPctCell(`J${rowNum}`, rateDec, sPct),
+      buildTaxFormulaNumCell(`K${rowNum}`, `IF(OR(I${rowNum}="",J${rowNum}=""),"",ROUND(I${rowNum}*J${rowNum},0))`, cachedVat, sNum),
+      buildTaxFormulaNumCell(`L${rowNum}`, `IF(K${rowNum}="","",SUM(I${rowNum},K${rowNum}))`, cachedTotal, sNum),
+      buildTaxTextCell(`M${rowNum}`, docStatusLabel, sCenter),
+      buildTaxTextCell(`N${rowNum}`, r.note || '', sText)
+    ].join('');
+    xmlRows.push(`<row r="${rowNum}" ht="22" customHeight="1">${cells}</row>`);
+  });
+
+  const colsXml = TAX_TAB34_WIDTHS.map((w, idx) =>
+    `<col min="${idx + 1}" max="${idx + 1}" width="${w}" customWidth="1"/>`
+  ).join('');
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+    + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
+    + `<sheetViews><sheetView workbookViewId="0"><pane ySplit="7" topLeftCell="A8" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+    + `<cols>${colsXml}</cols>`
+    + `<sheetData>${xmlRows.join('')}</sheetData>`
+    + `<autoFilter ref="B7:N${lastRow}"/>`
+    + `<mergeCells count="2"><mergeCell ref="B2:N2"/><mergeCell ref="B5:N5"/></mergeCells>`
+    + `</worksheet>`;
+}
+
+function buildTaxTab4OutputWorksheetXml(outputInvoiceRows = [], { periodLabel = '' } = {}) {
+  const safeRows = Array.isArray(outputInvoiceRows) ? outputInvoiceRows : [];
+  const lastRow = Math.max(8, safeRows.length + 7);
+  const bannerText = periodLabel
+    ? `Kỳ ${String(periodLabel).trim()} (VND) - Hóa đơn đầu ra đã xác nhận xuất`
+    : 'Hóa đơn đầu ra đã xác nhận xuất (VND)';
+
+  const xmlRows = [];
+  xmlRows.push('<row r="1" ht="10" customHeight="1"/>');
+  xmlRows.push(`<row r="2" ht="26" customHeight="1">${buildTaxTextCell('B2', 'TIMES TRAVEL - Hóa đơn đầu ra', TAX_STYLE.TITLE)}</row>`);
+  xmlRows.push(`<row r="3" ht="20" customHeight="1">${buildTaxTextCell('B3', 'Đầu ra', TAX_STYLE.SUBTITLE)}</row>`);
+  xmlRows.push('<row r="4" ht="8" customHeight="1"/>');
+  xmlRows.push(
+    `<row r="5" ht="22" customHeight="1">`
+    + buildTaxTextCell('B5', bannerText, TAX_STYLE.BANNER)
+    + Array.from({ length: 12 }, (_, idx) => `<c r="${colIndexToLetter(idx + 2)}5" s="${TAX_STYLE.BANNER}"/>`).join('')
+    + `</row>`
+  );
+  xmlRows.push('<row r="6" ht="8" customHeight="1"/>');
+
+  const hdrCells = TAX_TAB4_HEADERS.map((hdr, idx) =>
+    buildTaxTextCell(`${colIndexToLetter(idx + 1)}7`, hdr, TAX_STYLE.HEADER)
+  ).join('');
+  xmlRows.push(`<row r="7" ht="28" customHeight="1">${hdrCells}</row>`);
+
+  safeRows.forEach((rawRow, rIdx) => {
+    const r = rawRow && typeof rawRow === 'object' ? rawRow : {};
+    const rowNum = 8 + rIdx;
+    const isZebra = rIdx % 2 === 0;
+    const sText = isZebra ? TAX_STYLE.TEXT_ZEBRA : TAX_STYLE.TEXT;
+    const sCenter = isZebra ? TAX_STYLE.CENTER_ZEBRA : TAX_STYLE.CENTER;
+    const sNum = isZebra ? TAX_STYLE.NUM_ZEBRA : TAX_STYLE.NUM;
+    const sDate = isZebra ? TAX_STYLE.DATE_LONG_ZEBRA : TAX_STYLE.DATE_LONG;
+    const sPct = isZebra ? TAX_STYLE.PCT_ZEBRA : TAX_STYLE.PCT;
+
+    // NEVER reverse-divide VAT rate for 1-click confirmed rows without tax rate breakdown!
+    const amtBefore = toTaxOptNum(r.amountBeforeVat ?? r.preTaxAmount);
+    const rateDec = normalizeTaxRateForXlsx(r.vatRate);
+    const cachedVat = (amtBefore !== null && rateDec !== null) ? Math.round(amtBefore * rateDec) : null;
+    const explicitTotal = toTaxOptNum(r.totalAmount);
+    let totalFormula = `IF(K${rowNum}="","",SUM(I${rowNum},K${rowNum}))`;
+    let cachedTotal = null;
+    if (amtBefore !== null && cachedVat !== null) {
+      cachedTotal = Math.round(amtBefore) + cachedVat;
+    } else if (explicitTotal !== null && explicitTotal >= 0) {
+      const totalInt = Math.round(explicitTotal);
+      totalFormula = `IF(K${rowNum}="",${totalInt},SUM(I${rowNum},K${rowNum}))`;
+      cachedTotal = totalInt;
+    }
+
+    const cells = [
+      buildTaxTextCell(`B${rowNum}`, r.orderCode || '', sText),
+      buildTaxTextCell(`C${rowNum}`, r.branchName || r.branchCode || '', sText),
+      buildTaxTextCell(`D${rowNum}`, r.invoiceNumber || '', sText),
+      buildTaxDateCell(`E${rowNum}`, r.issuedDate || r.invoiceDate || '', sDate, sCenter),
+      buildTaxTextCell(`F${rowNum}`, r.buyerName || r.companyName || '', sText),
+      buildTaxTextCell(`G${rowNum}`, r.taxCode || '', sText),
+      buildTaxTextCell(`H${rowNum}`, r.description || r.invoiceContent || '', sText),
+      buildTaxNumCell(`I${rowNum}`, amtBefore, sNum),
+      buildTaxPctCell(`J${rowNum}`, rateDec, sPct),
+      buildTaxFormulaNumCell(`K${rowNum}`, `IF(OR(I${rowNum}="",J${rowNum}=""),"",ROUND(I${rowNum}*J${rowNum},0))`, cachedVat, sNum),
+      buildTaxFormulaNumCell(`L${rowNum}`, totalFormula, cachedTotal, sNum),
+      buildTaxTextCell(`M${rowNum}`, r.statusLabel || 'Đã xuất', sCenter),
+      buildTaxTextCell(`N${rowNum}`, r.note || '', sText)
+    ].join('');
+    xmlRows.push(`<row r="${rowNum}" ht="22" customHeight="1">${cells}</row>`);
+  });
+
+  const colsXml = TAX_TAB34_WIDTHS.map((w, idx) =>
+    `<col min="${idx + 1}" max="${idx + 1}" width="${w}" customWidth="1"/>`
+  ).join('');
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+    + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
+    + `<sheetViews><sheetView workbookViewId="0"><pane ySplit="7" topLeftCell="A8" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+    + `<cols>${colsXml}</cols>`
+    + `<sheetData>${xmlRows.join('')}</sheetData>`
+    + `<autoFilter ref="B7:N${lastRow}"/>`
+    + `<mergeCells count="2"><mergeCell ref="B2:N2"/><mergeCell ref="B5:N5"/></mergeCells>`
+    + `</worksheet>`;
+}
+
+function buildTaxTab2SummaryWorksheetXml({
+  periodLabel = '',
+  orderStatusRows = [],
+  inputInvoiceRows = [],
+  outputInvoiceRows = []
+} = {}) {
+  const safeOrders = Array.isArray(orderStatusRows) ? orderStatusRows : [];
+  const safeInputs = Array.isArray(inputInvoiceRows) ? inputInvoiceRows : [];
+  const safeOutputs = Array.isArray(outputInvoiceRows) ? outputInvoiceRows : [];
+
+  const lastOrderRow = Math.max(8, safeOrders.length + 7);
+  const lastInputRow = Math.max(8, safeInputs.length + 7);
+  const lastOutputRow = Math.max(8, safeOutputs.length + 7);
+
+  // Cached aggregates matching formulas 100%
+  const outputIssuedCount = safeOutputs.filter((r) => (r?.statusLabel || 'Đã xuất') === 'Đã xuất').length;
+  const outputBeforeVatTotal = safeOutputs.reduce((s, r) => {
+    const v = toTaxOptNum(r?.amountBeforeVat ?? r?.preTaxAmount);
+    return s + (v !== null ? Math.round(v) : 0);
+  }, 0);
+  const outputVatTotal = safeOutputs.reduce((s, r) => {
+    const b = toTaxOptNum(r?.amountBeforeVat ?? r?.preTaxAmount);
+    const rt = normalizeTaxRateForXlsx(r?.vatRate);
+    return s + (b !== null && rt !== null ? Math.round(b * rt) : 0);
+  }, 0);
+
+  const inputReceivedCount = safeInputs.filter((r) => {
+    const lbl = r?.docStatusLabel || (String(r?.docStatus || '').toLowerCase() === 'received' ? 'Đã nhận' : 'Thiếu chứng từ');
+    return lbl === 'Đã nhận';
+  }).length;
+  const inputMissingCount = safeInputs.filter((r) => {
+    const lbl = r?.docStatusLabel || (String(r?.docStatus || '').toLowerCase() === 'received' ? 'Đã nhận' : 'Thiếu chứng từ');
+    return lbl === 'Thiếu chứng từ';
+  }).length;
+  const inputBeforeVatTotal = safeInputs.reduce((s, r) => {
+    const v = toTaxOptNum(r?.amountBeforeVat ?? r?.preTaxAmount);
+    return s + (v !== null ? Math.round(v) : 0);
+  }, 0);
+  const inputVatTotal = safeInputs.reduce((s, r) => {
+    const b = toTaxOptNum(r?.amountBeforeVat ?? r?.preTaxAmount);
+    const rt = normalizeTaxRateForXlsx(r?.vatRate);
+    return s + (b !== null && rt !== null ? Math.round(b * rt) : 0);
+  }, 0);
+
+  const unissuedSpecs = [
+    { row: 13, status: 'Chờ tiếp nhận', label: 'Chờ tiếp nhận (có yêu cầu)', note: 'Chưa khóa sửa yêu cầu Sales', includeVatReq: true },
+    { row: 14, status: 'Sales đã bổ sung', label: 'Sales đã bổ sung (có yêu cầu)', note: 'Sales đã cập nhật sau khi trả lại', includeVatReq: true },
+    { row: 15, status: 'Đang xử lý', label: 'Đang xử lý (có yêu cầu)', note: 'Kế toán đã tiếp nhận', includeVatReq: true },
+    { row: 16, status: 'Chờ Sales', label: 'Chờ Sales bổ sung', note: 'Đã trả lại yêu cầu cho Sales', includeVatReq: true },
+    { row: 17, status: 'Chưa yêu cầu', label: 'Chưa yêu cầu VAT', note: 'Rà thông tin, không tự phát hành', includeVatReq: false }
+  ];
+
+  let totalUnissuedCount = 0;
+  let totalUnissuedRecv = 0;
+  let totalUnissuedVatReq = 0;
+
+  const unissuedRowsXml = unissuedSpecs.map((spec) => {
+    const matched = safeOrders.filter((o) => (o?.vatStatusLabel || 'Chưa yêu cầu') === spec.status);
+    const cnt = matched.length;
+    const recv = matched.reduce((s, o) => s + (toTaxOptNum(o?.totalReceivable) !== null ? Math.round(toTaxOptNum(o.totalReceivable)) : 0), 0);
+    const vatReq = spec.includeVatReq
+      ? matched.reduce((s, o) => s + (toTaxOptNum(o?.requestedInvoiceAmount) !== null ? Math.round(toTaxOptNum(o.requestedInvoiceAmount)) : 0), 0)
+      : null;
+
+    totalUnissuedCount += cnt;
+    totalUnissuedRecv += recv;
+    if (vatReq !== null) totalUnissuedVatReq += vatReq;
+
+    const eCell = spec.includeVatReq
+      ? buildTaxFormulaNumCell(
+        `E${spec.row}`,
+        `SUMIFS('Tình trạng đơn'!O8:O${lastOrderRow},'Tình trạng đơn'!Q8:Q${lastOrderRow},"${spec.status}")`,
+        vatReq,
+        TAX_STYLE.NUM
+      )
+      : `<c r="E${spec.row}" s="${TAX_STYLE.NUM}"/>`;
+
+    return `<row r="${spec.row}" ht="22" customHeight="1">`
+      + buildTaxTextCell(`B${spec.row}`, spec.label, TAX_STYLE.TEXT)
+      + buildTaxFormulaNumCell(`C${spec.row}`, `COUNTIFS('Tình trạng đơn'!Q8:Q${lastOrderRow},"${spec.status}")`, cnt, TAX_STYLE.NUM)
+      + buildTaxFormulaNumCell(`D${spec.row}`, `SUMIFS('Tình trạng đơn'!J8:J${lastOrderRow},'Tình trạng đơn'!Q8:Q${lastOrderRow},"${spec.status}")`, recv, TAX_STYLE.NUM)
+      + eCell
+      + buildTaxTextCell(`F${spec.row}`, spec.note, TAX_STYLE.TEXT)
+      + `</row>`;
+  });
+
+  const bannerText = periodLabel
+    ? `Kỳ ${String(periodLabel).trim()} (VND) - Tổng hợp hóa đơn đầu ra, đầu vào và đơn chưa xuất VAT`
+    : 'Tổng hợp hóa đơn đầu ra, đầu vào và đơn chưa xuất VAT (VND)';
+
+  const xmlRows = [
+    '<row r="1" ht="10" customHeight="1"/>',
+    `<row r="2" ht="26" customHeight="1">${buildTaxTextCell('B2', 'TIMES TRAVEL - Báo cáo thuế theo kỳ', TAX_STYLE.TITLE)}</row>`,
+    `<row r="3" ht="20" customHeight="1">${buildTaxTextCell('B3', 'Tổng hợp', TAX_STYLE.SUBTITLE)}</row>`,
+    '<row r="4" ht="8" customHeight="1"/>',
+    `<row r="5" ht="22" customHeight="1">`
+      + buildTaxTextCell('B5', bannerText, TAX_STYLE.BANNER)
+      + `<c r="C5" s="${TAX_STYLE.BANNER}"/><c r="D5" s="${TAX_STYLE.BANNER}"/><c r="E5" s="${TAX_STYLE.BANNER}"/><c r="F5" s="${TAX_STYLE.BANNER}"/>`
+      + `</row>`,
+    '<row r="6" ht="8" customHeight="1"/>',
+    `<row r="7" ht="26" customHeight="1">`
+      + buildTaxTextCell('B7', 'Tình trạng', TAX_STYLE.HEADER)
+      + buildTaxTextCell('C7', 'Số hồ sơ', TAX_STYLE.HEADER)
+      + buildTaxTextCell('D7', 'Giá trị trước VAT', TAX_STYLE.HEADER)
+      + buildTaxTextCell('E7', 'Tiền VAT', TAX_STYLE.HEADER)
+      + buildTaxTextCell('F7', 'Ghi chú', TAX_STYLE.HEADER)
+      + `</row>`,
+    `<row r="8" ht="22" customHeight="1">`
+      + buildTaxTextCell('B8', 'Hóa đơn đầu ra đã xuất', TAX_STYLE.TEXT)
+      + buildTaxFormulaNumCell('C8', `COUNTIFS('Đầu ra'!M8:M${lastOutputRow},"Đã xuất")`, outputIssuedCount, TAX_STYLE.NUM)
+      + buildTaxFormulaNumCell('D8', `SUM('Đầu ra'!I8:I${lastOutputRow})`, outputBeforeVatTotal, TAX_STYLE.NUM)
+      + buildTaxFormulaNumCell('E8', `SUM('Đầu ra'!K8:K${lastOutputRow})`, outputVatTotal, TAX_STYLE.NUM)
+      + buildTaxTextCell('F8', 'Theo ngày hóa đơn phát hành', TAX_STYLE.TEXT)
+      + `</row>`,
+    `<row r="9" ht="22" customHeight="1">`
+      + buildTaxTextCell('B9', 'Hóa đơn đầu vào đã nhận', TAX_STYLE.TEXT)
+      + buildTaxFormulaNumCell('C9', `COUNTIFS('Đầu vào'!M8:M${lastInputRow},"Đã nhận")`, inputReceivedCount, TAX_STYLE.NUM)
+      + buildTaxFormulaNumCell('D9', `SUM('Đầu vào'!I8:I${lastInputRow})`, inputBeforeVatTotal, TAX_STYLE.NUM)
+      + buildTaxFormulaNumCell('E9', `SUM('Đầu vào'!K8:K${lastInputRow})`, inputVatTotal, TAX_STYLE.NUM)
+      + buildTaxTextCell('F9', 'Theo chứng từ đã nhận', TAX_STYLE.TEXT)
+      + `</row>`,
+    `<row r="10" ht="22" customHeight="1">`
+      + buildTaxTextCell('B10', 'Hóa đơn đầu vào thiếu chứng từ', TAX_STYLE.TEXT)
+      + buildTaxFormulaNumCell('C10', `COUNTIFS('Đầu vào'!M8:M${lastInputRow},"Thiếu chứng từ")`, inputMissingCount, TAX_STYLE.NUM)
+      + `<c r="D10" s="${TAX_STYLE.NUM}"/>`
+      + `<c r="E10" s="${TAX_STYLE.NUM}"/>`
+      + buildTaxTextCell('F10', 'Chưa có số liệu, không coi là 0', TAX_STYLE.TEXT)
+      + `</row>`,
+    '<row r="11" ht="10" customHeight="1"/>',
+    `<row r="12" ht="26" customHeight="1">`
+      + buildTaxTextCell('B12', 'Đơn chưa xuất', TAX_STYLE.HEADER)
+      + buildTaxTextCell('C12', 'Số đơn', TAX_STYLE.HEADER)
+      + buildTaxTextCell('D12', 'Tổng thu khách', TAX_STYLE.HEADER)
+      + buildTaxTextCell('E12', 'Tiền yêu cầu VAT', TAX_STYLE.HEADER)
+      + buildTaxTextCell('F12', 'Ghi chú', TAX_STYLE.HEADER)
+      + `</row>`,
+    ...unissuedRowsXml,
+    `<row r="18" ht="24" customHeight="1">`
+      + buildTaxTextCell('B18', 'Tổng đơn chưa xuất', TAX_STYLE.TOTAL_TEXT)
+      + buildTaxFormulaNumCell('C18', 'SUM(C13:C17)', totalUnissuedCount, TAX_STYLE.TOTAL_NUM)
+      + buildTaxFormulaNumCell('D18', 'SUM(D13:D17)', totalUnissuedRecv, TAX_STYLE.TOTAL_NUM)
+      + buildTaxFormulaNumCell('E18', 'SUM(E13:E17)', totalUnissuedVatReq, TAX_STYLE.TOTAL_NUM)
+      + buildTaxTextCell('F18', '', TAX_STYLE.TOTAL_TEXT)
+      + `</row>`,
+    '<row r="19" ht="10" customHeight="1"/>',
+    `<row r="20" ht="20" customHeight="1">${buildTaxTextCell('B20', 'Lưu ý kỳ báo cáo', TAX_STYLE.SUBTITLE)}</row>`,
+    `<row r="21" ht="20" customHeight="1">${buildTaxTextCell('B21', 'Chỉ giá trị hóa đơn và tổng thu khách phục vụ VAT. Không bao gồm NET, lợi nhuận, hoa hồng hay chi NCC nội bộ.', TAX_STYLE.NOTE_ITALIC)}</row>`
+  ];
+
+  const colsXml = [
+    '<col min="1" max="1" width="3" customWidth="1"/>',
+    '<col min="2" max="2" width="34" customWidth="1"/>',
+    '<col min="3" max="3" width="14" customWidth="1"/>',
+    '<col min="4" max="4" width="20" customWidth="1"/>',
+    '<col min="5" max="5" width="20" customWidth="1"/>',
+    '<col min="6" max="6" width="38" customWidth="1"/>'
+  ].join('');
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+    + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
+    + `<sheetViews><sheetView workbookViewId="0"/></sheetViews>`
+    + `<cols>${colsXml}</cols>`
+    + `<sheetData>${xmlRows.join('')}</sheetData>`
+    + `<mergeCells count="2"><mergeCell ref="B2:F2"/><mergeCell ref="B5:F5"/></mergeCells>`
+    + `</worksheet>`;
+}
+
+function buildTaxWorkbookZip(sheetDefs) {
+  const contentTypesOverrides = sheetDefs.map((_, i) =>
+    `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+  ).join('');
+
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+    + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`
+    + `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>`
+    + `<Default Extension="xml" ContentType="application/xml"/>`
+    + `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>`
+    + `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>`
+    + contentTypesOverrides
+    + `</Types>`;
+
+  const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+    + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
+    + `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>`
+    + `</Relationships>`;
+
+  const sheetsXml = sheetDefs.map((s, i) =>
+    `<sheet name="${xmlEscape(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`
+  ).join('');
+
+  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+    + `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`
+    + `<sheets>${sheetsXml}</sheets>`
+    + `</workbook>`;
+
+  const wbRelsList = sheetDefs.map((_, i) =>
+    `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`
+  ).join('');
+
+  const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+    + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
+    + wbRelsList
+    + `<Relationship Id="rId${sheetDefs.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`
+    + `</Relationships>`;
+
+  const entries = [
+    { name: '[Content_Types].xml', bytes: contentTypesXml },
+    { name: '_rels/.rels', bytes: rootRelsXml },
+    { name: 'xl/workbook.xml', bytes: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', bytes: workbookRelsXml },
+    { name: 'xl/styles.xml', bytes: buildTaxStylesXml() }
+  ];
+
+  sheetDefs.forEach((s, i) => {
+    entries.push({
+      name: `xl/worksheets/sheet${i + 1}.xml`,
+      bytes: s.xml
+    });
+  });
+
+  return buildZipStore(entries);
+}
+
+/**
+ * Build 1-tab Tax Order Status .xlsx Uint8Array matching Mau-Bao-cao-thue-Times-Travel.xlsx Tab 1 (B7:Q7, 16 cols).
+ */
+export function buildTaxOrderStatus1TabXlsx({
+  rows = [],
+  periodLabel = '',
+  sheetName = 'Tình trạng đơn'
+} = {}) {
+  const cleanName = sanitizeSheetName(sheetName || 'Tình trạng đơn', 1);
+  return buildTaxWorkbookZip([
+    {
+      name: cleanName,
+      xml: buildTaxTab1WorksheetXml(rows, { periodLabel, subtitle: cleanName, isFirstSheet: true })
+    }
+  ]);
+}
+
+/**
+ * Build 4-tab Tax Report .xlsx Uint8Array matching Mau-Bao-cao-thue-Times-Travel.xlsx:
+ *   Tab 1: Tình trạng đơn | Tab 2: Tổng hợp | Tab 3: Đầu vào | Tab 4: Đầu ra
+ */
+export function buildTaxReport4TabsXlsx({
+  periodLabel = '',
+  orderStatusRows = [],
+  inputInvoiceRows = [],
+  outputInvoiceRows = []
+} = {}) {
+  return buildTaxWorkbookZip([
+    {
+      name: 'Tình trạng đơn',
+      xml: buildTaxTab1WorksheetXml(orderStatusRows, { periodLabel, subtitle: 'Tình trạng đơn', isFirstSheet: true })
+    },
+    {
+      name: 'Tổng hợp',
+      xml: buildTaxTab2SummaryWorksheetXml({ periodLabel, orderStatusRows, inputInvoiceRows, outputInvoiceRows })
+    },
+    {
+      name: 'Đầu vào',
+      xml: buildTaxTab3InputWorksheetXml(inputInvoiceRows, { periodLabel })
+    },
+    {
+      name: 'Đầu ra',
+      xml: buildTaxTab4OutputWorksheetXml(outputInvoiceRows, { periodLabel })
+    }
+  ]);
+}

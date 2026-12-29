@@ -2638,6 +2638,7 @@ const TAX_ACCOUNTANT_RESTRICTED_KEYS = Object.freeze([
   'netTotal',
   'netTotalVnd',
   'netAmount',
+  'netCost',
   'netMissingCount',
   'netBreakdown',
   'orderProfit',
@@ -2653,6 +2654,7 @@ const TAX_ACCOUNTANT_RESTRICTED_KEYS = Object.freeze([
   'totalPayable',
   'actualPaid',
   'remainingPayable',
+  'supplierPaid',
   'supplierFunds',
   'directorDebt',
   'reserveFunds',
@@ -2660,8 +2662,23 @@ const TAX_ACCOUNTANT_RESTRICTED_KEYS = Object.freeze([
   'netCashFlow',
   'kpiRank',
   'kpiTargetVnd',
-  'operatingExpenseTotal'
+  'operatingExpenseTotal',
+  'paymentSchedules',
+  'creditOffsetProposals',
+  'pendingCreditOffsets',
+  'hasPendingCreditOffset',
+  'pendingCreditOffsetCount',
+  'pendingCreditOffsetTotalVnd',
+  'uncReminders',
+  'disbursementRequests',
+  'paymentVouchers',
+  'crmCustomer',
+  'rawBankTransactions',
+  'bankStatement',
+  'fundLedgers'
 ]);
+
+const TAX_ACCOUNTANT_RESTRICTED_KEY_SET = new Set(TAX_ACCOUNTANT_RESTRICTED_KEYS);
 
 const PAYMENT_ACCOUNTANT_RESTRICTED_KEYS = Object.freeze([
   'orderProfit',
@@ -2686,47 +2703,91 @@ const PAYMENT_ACCOUNTANT_RESTRICTED_KEYS = Object.freeze([
   'kpiTargetVnd'
 ]);
 
+const PAYMENT_ACCOUNTANT_RESTRICTED_KEY_SET = new Set(PAYMENT_ACCOUNTANT_RESTRICTED_KEYS);
+const DEEP_STRIP_CYCLE_SENTINEL = Symbol('DEEP_STRIP_CYCLE');
+
+function deepStripRestrictedKeysInternal(root, blockedKeySet) {
+  if (!root || typeof root !== 'object') return root;
+  const active = new WeakSet();
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return node;
+    if (node instanceof Date) return new Date(node.getTime());
+    if (active.has(node)) return DEEP_STRIP_CYCLE_SENTINEL;
+    active.add(node);
+    try {
+      if (Array.isArray(node)) {
+        const arrOut = [];
+        for (let i = 0; i < node.length; i += 1) {
+          const item = walk(node[i]);
+          if (item !== DEEP_STRIP_CYCLE_SENTINEL) {
+            arrOut.push(item);
+          }
+        }
+        return arrOut;
+      }
+      const out = {};
+      for (const [k, v] of Object.entries(node)) {
+        if (blockedKeySet.has(k)) continue;
+        const nextVal = walk(v);
+        if (nextVal !== DEEP_STRIP_CYCLE_SENTINEL) {
+          out[k] = nextVal;
+        }
+      }
+      return out;
+    } finally {
+      active.delete(node);
+    }
+  };
+  const result = walk(root);
+  return result === DEEP_STRIP_CYCLE_SENTINEL ? {} : result;
+}
+
 /**
- * Hard-strip sensitive accounting fields by subrole:
- *   - accountant_tax (NV006): NEVER sees NET, profit, commission, payable, supplier funds, director debt, reserve funds, cashflow
- *   - accountant_payment (NV007): NEVER sees profit, commission, NET breakdown, KPI ranking (still sees totalReceivable, actualReceived, totalPayable, actualPaid, creditOffset, remainingPayable)
+ * Recursively strips all Tax Accountant (accountant_tax) restricted fields across nested objects & arrays
+ * (including services[], items[], roomLines[], summary, nested orders) using WeakSet cycle protection.
+ * If actor is provided and is NOT accountant_tax, returns payload unchanged.
+ * If actor is omitted/null, strips unconditionally using TAX_ACCOUNTANT_RESTRICTED_KEYS.
+ */
+export function deepStripRestrictedFieldsForTaxAccountant(payload, actor = null) {
+  if (!payload || typeof payload !== 'object') return payload;
+  if (actor !== null && actor !== undefined) {
+    const subrole = resolveAccountingSubrole(actor);
+    if (subrole !== ACCOUNTING_SUBROLES.TAX) return payload;
+  }
+  return deepStripRestrictedKeysInternal(payload, TAX_ACCOUNTANT_RESTRICTED_KEY_SET);
+}
+
+/**
+ * Hard-strip sensitive accounting fields by subrole (recursive with WeakSet cycle protection):
+ *   - accountant_tax: NEVER sees NET, cost, profit, commission, payable, supplier paid, payment schedules,
+ *     credit offsets, UNC reminders, disbursement/payment vouchers, CRM customer, raw bank statements, fund ledgers
+ *   - accountant_payment: NEVER sees profit, commission, NET breakdown, KPI ranking (still sees totalReceivable, actualReceived, totalPayable, actualPaid, creditOffset, remainingPayable)
  */
 export function stripRestrictedFieldsForAccountingSubrole(record, actor = null) {
   if (!record || typeof record !== 'object') return record;
   const subrole = resolveAccountingSubrole(actor);
-  if (subrole !== ACCOUNTING_SUBROLES.TAX && subrole !== ACCOUNTING_SUBROLES.PAYMENT) {
-    return record;
+  if (subrole === ACCOUNTING_SUBROLES.TAX) {
+    return deepStripRestrictedKeysInternal(record, TAX_ACCOUNTANT_RESTRICTED_KEY_SET);
   }
-  const blockedKeys = subrole === ACCOUNTING_SUBROLES.TAX
-    ? TAX_ACCOUNTANT_RESTRICTED_KEYS
-    : PAYMENT_ACCOUNTANT_RESTRICTED_KEYS;
-
-  const stripOne = (obj) => {
-    if (!obj || typeof obj !== 'object') return obj;
-    if (Array.isArray(obj)) return obj.map((el) => stripOne(el));
-    const clone = { ...obj };
-    for (const key of blockedKeys) {
-      if (Object.prototype.hasOwnProperty.call(clone, key)) {
-        delete clone[key];
-      }
-    }
-    if (Array.isArray(clone.items)) {
-      clone.items = clone.items.map((it) => stripOne(it));
-    }
-    if (Array.isArray(clone.roomLines)) {
-      clone.roomLines = clone.roomLines.map((rl) => stripOne(rl));
-    }
-    if (clone.order && typeof clone.order === 'object') {
-      clone.order = stripOne(clone.order);
-    }
-    if (clone.summary && typeof clone.summary === 'object') {
-      clone.summary = stripOne(clone.summary);
-    }
-    return clone;
-  };
-
-  return stripOne(record);
+  if (subrole === ACCOUNTING_SUBROLES.PAYMENT) {
+    return deepStripRestrictedKeysInternal(record, PAYMENT_ACCOUNTANT_RESTRICTED_KEY_SET);
+  }
+  return record;
 }
+
+export const TAX_INPUT_INVOICE_DOC_STATUSES = Object.freeze({
+  RECEIVED: 'received',
+  MISSING: 'missing'
+});
+
+export const TAX_INPUT_INVOICE_DOC_STATUS_LABELS = Object.freeze({
+  received: 'Đã nhận',
+  missing: 'Thiếu chứng từ'
+});
+
+export const TAX_INPUT_INVOICE_COLLECTION = 'ops_tax_input_invoices';
+export const MST_CACHE_COLLECTION = 'ops_mst_cache';
+export const MST_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
  * Strict Vietnam Tax Code (MST) validator for T21-M01:
@@ -3433,22 +3494,22 @@ export const RECONCILE_2027_DYNAMIC_HEADER_SPECS = Object.freeze({
     required: false,
     readonly: true,
     aliases: Object.freeze(['NOI DUNG', 'NOI DUNG CK', 'NOI DUNG GIAO DICH', 'DIEN GIAI']),
-    defaultColByLayout: Object.freeze({ STANDARD: 'I', PL: 'I' })
+    defaultColByLayout: Object.freeze({ STANDARD: 'I', PL: 'K' })
   }),
   journalCol: Object.freeze({
     required: false,
     readonly: true,
     aliases: Object.freeze(['BUT TOAN', 'SO BUT TOAN', 'MA BUT TOAN', 'MA GD']),
-    defaultColByLayout: Object.freeze({ STANDARD: 'J', PL: 'J' })
+    defaultColByLayout: Object.freeze({ STANDARD: 'J', PL: 'F' })
   }),
   webVoucherCodeCol: Object.freeze({
     required: false,
-    aliases: Object.freeze(['MA PHIEU THU', 'MA PHIEU WEB', 'MA PHIEU THU CHI', 'SO PHIEU WEB', 'MA PT PC']),
+    aliases: Object.freeze(['MA PHIEU THU', 'MA PHIEU WEB', 'MA PHIEU (WEB)', 'MA PHIEU THU CHI', 'SO PHIEU WEB', 'MA PT PC']),
     defaultColByLayout: Object.freeze({ STANDARD: 'U', PL: 'AC' })
   }),
   webSyncStatusCol: Object.freeze({
     required: false,
-    aliases: Object.freeze(['TRANG THAI DONG BO', 'TRANG THAI WEB', 'DONG BO WEB']),
+    aliases: Object.freeze(['TRANG THAI PHIEU', 'TRANG THAI PHIEU WEB', 'TRANG THAI PHIEU (WEB)', 'TRANG THAI DONG BO', 'TRANG THAI WEB', 'DONG BO WEB']),
     defaultColByLayout: Object.freeze({ STANDARD: 'V', PL: 'AD' })
   })
 });
