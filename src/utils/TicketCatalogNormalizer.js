@@ -253,8 +253,236 @@ function isTicketPerRowStatusGarbageLine(raw) {
   return TICKET_PER_ROW_STATUS_GARBAGE_RE.test(norm);
 }
 
+const LEADING_NOTE_BULLET_RE = /^(?:[•\u2023\u25AA\u25B8\u27A4·]+\s*|[-*+–—]+\s+|[-*+–—]+(?=\p{L}))/u;
+
+function hasWrappingOuterParens(text) {
+  const s = String(text || '').trim();
+  if (s.length < 2 || s[0] !== '(' || s[s.length - 1] !== ')') return false;
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '(') depth++;
+    else if (s[i] === ')') {
+      depth--;
+      if (depth === 0 && i < s.length - 1) return false;
+    }
+  }
+  return depth === 0;
+}
+
+function normalizeViTonePlacement(lowerNfc) {
+  return lowerNfc
+    .replace(/oà/g, 'òa').replace(/oá/g, 'óa').replace(/oả/g, 'ỏa').replace(/oã/g, 'õa').replace(/oạ/g, 'ọa')
+    .replace(/oè/g, 'òe').replace(/oé/g, 'óe').replace(/oẻ/g, 'ỏe').replace(/oẽ/g, 'õe').replace(/oẹ/g, 'ọe')
+    .replace(/uỳ/g, 'ùy').replace(/uý/g, 'úy').replace(/uỷ/g, 'ủy').replace(/uỹ/g, 'ũy').replace(/uỵ/g, 'ụy');
+}
+
+function stripLeadingBulletForDisplay(rawLine) {
+  return String(rawLine || '').trim().replace(LEADING_NOTE_BULLET_RE, '').trim();
+}
+
+/**
+ * Canonical deduplication key for a ticket note line / clause (v6.11.52 M06):
+ * - NFC + lowercase preserving Vietnamese diacritics (normalizing old/new tone placement)
+ * - Strips leading bullets and wrapping outer parentheses
+ * - Normalizes spacing around `/`, `-`/`–`/`—`, parentheses, quotes, and before punctuation
+ * - Strips trailing punctuation `[.;,:!?\s]+` and collapses repeated spaces
+ */
+export function normalizeNoteLineForDedupeKey(raw) {
+  const display = normalizeTicketDisplayText(raw);
+  if (!display) return '';
+  let s = normalizeViTonePlacement(display.toLowerCase())
+    .replace(/^[-•*+–—·\u2023\u25AA\u25B8\u27A4\s]+/, '')
+    .replace(/[“”„‟]/g, '"')
+    .replace(/[‘’‚‛]/g, "'")
+    .replace(/\s*\/\s*/g, '/')
+    .replace(/\s*[-–—]\s*/g, '-')
+    .replace(/([^\s(])\(/g, '$1 (')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')')
+    .replace(/\s+([,;:.!?])/g, '$1')
+    .replace(/\s*;\s*/g, '; ')
+    .replace(/[.;,:!?\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  while (hasWrappingOuterParens(s)) {
+    s = s.slice(1, -1).replace(/[.;,:!?\s]+$/g, '').replace(/\s+/g, ' ').trim();
+  }
+  return s;
+}
+
 function normalizeNoteLineForContain(raw) {
-  return stripDiacritics(raw).replace(/^[-•*+–—·\u2023\u25AA\u25B8\u27A4\s]+/, '').replace(/\s+/g, ' ').trim();
+  return stripDiacritics(normalizeNoteLineForDedupeKey(raw));
+}
+
+function scoreNoteLineCleanliness(rawLine) {
+  const trimmed = String(rawLine || '').trim();
+  if (!trimmed) return -1;
+  const body = stripLeadingBulletForDisplay(trimmed);
+  if (!body) return 0;
+
+  let score = 0;
+  const firstLetter = body.match(/\p{L}/u)?.[0] || '';
+  if (firstLetter && firstLetter === firstLetter.toLocaleUpperCase('vi-VN') && firstLetter !== firstLetter.toLocaleLowerCase('vi-VN')) {
+    score += 40;
+  }
+  const lettersOnly = body.replace(/[^\p{L}]/gu, '');
+  if (lettersOnly.length >= 8 && /\p{Ll}/u.test(lettersOnly)) {
+    score += 15;
+  }
+  if (!/[;,:]+$/.test(body) || isPureNoteSectionHeading(trimmed)) {
+    score += 25;
+  }
+  if (!/[.;,:!?]+$/.test(body)) {
+    score += 5;
+  }
+  if (!/\s+\/|\s*\/\s+/.test(body)) {
+    score += 10;
+  }
+  if (!/\s+[,;:.!?]/.test(body) && !/\(\s+|\s+\)/.test(body)) {
+    score += 5;
+  }
+  if (!hasWrappingOuterParens(body)) {
+    score += 8;
+  }
+  if (/^[-*+–—]\s*/.test(trimmed) && LEADING_NOTE_BULLET_RE.test(trimmed)) {
+    score -= 2;
+  }
+  return score;
+}
+
+function pickCleanerNoteLine(existing, candidate) {
+  if (!existing) return candidate;
+  if (!candidate) return existing;
+  return scoreNoteLineCleanliness(candidate) > scoreNoteLineCleanliness(existing)
+    ? candidate
+    : existing;
+}
+
+function splitTopLevelSemicolons(text) {
+  const s = String(text || '');
+  if (!s.includes(';')) return [s];
+  const parts = [];
+  let start = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '(') parenDepth++;
+    else if (ch === ')' && parenDepth > 0) parenDepth--;
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+    else if (ch === ';' && parenDepth === 0 && bracketDepth === 0) {
+      parts.push(s.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(s.slice(start));
+  return parts;
+}
+
+function extractLeadingLabelBody(seg) {
+  const m = /^([^:\n]{2,48}):\s+(.+)$/.exec(String(seg || '').trim());
+  if (!m) return null;
+  return { prefix: m[1].trim(), body: m[2].trim() };
+}
+
+function collectBestLinesByKey(lineList, bestLineByKey) {
+  for (const rawLine of lineList) {
+    const ln = String(rawLine || '').trim();
+    if (!ln) continue;
+    const lk = normalizeNoteLineForDedupeKey(ln);
+    if (lk) bestLineByKey.set(lk, pickCleanerNoteLine(bestLineByKey.get(lk), ln));
+    const body = stripLeadingBulletForDisplay(ln);
+    if (body.includes(';')) {
+      const segs = splitTopLevelSemicolons(body).map((p) => p.trim()).filter(Boolean);
+      if (segs.length >= 2) {
+        for (const seg of segs) {
+          const sk = normalizeNoteLineForDedupeKey(seg);
+          if (sk.length >= 12) bestLineByKey.set(sk, pickCleanerNoteLine(bestLineByKey.get(sk), seg));
+        }
+      }
+    }
+  }
+}
+
+function registerNoteLineClauseKeys(rawLine, clauseKeySet) {
+  if (!rawLine || !clauseKeySet) return;
+  const fullKey = normalizeNoteLineForDedupeKey(rawLine);
+  if (fullKey.length >= 12) clauseKeySet.add(fullKey);
+
+  const body = stripLeadingBulletForDisplay(rawLine);
+  const labelInfo = extractLeadingLabelBody(body);
+  if (labelInfo && isPureNoteSectionHeading(`${labelInfo.prefix}:`)) {
+    const bodyKey = normalizeNoteLineForDedupeKey(labelInfo.body);
+    if (bodyKey.length >= 12) clauseKeySet.add(bodyKey);
+  }
+
+  if (body.includes(';')) {
+    const segs = splitTopLevelSemicolons(body).map((p) => p.trim()).filter(Boolean);
+    if (segs.length >= 2) {
+      for (const seg of segs) {
+        const sk = normalizeNoteLineForDedupeKey(seg);
+        if (sk.length >= 12) clauseKeySet.add(sk);
+      }
+    }
+  }
+}
+
+/**
+ * Deduplicates repeated semicolon-separated clauses within a single line (and optionally
+ * strips clauses already emitted earlier in the same park scope). Preserves distinct
+ * clauses (e.g. height ranges `1m - 1m4`, NCT 70 wording, per-package rules) 100% verbatim.
+ */
+function dedupeSemicolonClausesInLine(rawLine, externalSeenClauseKeys = null) {
+  const trimmed = String(rawLine || '').trim();
+  if (!trimmed || !trimmed.includes(';')) return trimmed;
+
+  const bulletMatch = LEADING_NOTE_BULLET_RE.exec(trimmed);
+  const bulletPrefix = bulletMatch ? bulletMatch[0] : '';
+  const body = bulletPrefix ? trimmed.slice(bulletPrefix.length).trim() : trimmed;
+  if (!body || !body.includes(';')) return trimmed;
+
+  const rawParts = splitTopLevelSemicolons(body);
+  const nonEmptySegs = rawParts.map((p) => p.trim()).filter(Boolean);
+  if (nonEmptySegs.length < 2) return trimmed;
+
+  const keptSegs = [];
+  const segIdxByKey = new Map();
+  const prefixBodyKeys = new Set();
+  let removedAny = false;
+
+  for (const seg of nonEmptySegs) {
+    const sk = normalizeNoteLineForDedupeKey(seg);
+    if (!sk) {
+      removedAny = true;
+      continue;
+    }
+    if (segIdxByKey.has(sk)) {
+      const idx = segIdxByKey.get(sk);
+      keptSegs[idx] = pickCleanerNoteLine(keptSegs[idx], seg);
+      removedAny = true;
+      continue;
+    }
+    if (prefixBodyKeys.has(sk)) {
+      removedAny = true;
+      continue;
+    }
+    if (externalSeenClauseKeys && externalSeenClauseKeys.has(sk)) {
+      removedAny = true;
+      continue;
+    }
+    segIdxByKey.set(sk, keptSegs.length);
+    keptSegs.push(seg);
+    const labelInfo = extractLeadingLabelBody(seg);
+    if (labelInfo) {
+      const bKey = normalizeNoteLineForDedupeKey(labelInfo.body);
+      if (bKey.length >= 12) prefixBodyKeys.add(bKey);
+    }
+  }
+
+  if (!removedAny) return trimmed;
+  if (!keptSegs.length) return '';
+  return `${bulletPrefix}${keptSegs.join('; ')}`.trim();
 }
 
 const INLINE_HEADING_BREAK_RE = /([.!?;)])\s+((?:GHI\s*CHÚ|LƯU\s*Ý|ĐIỀU\s*KIỆN\s*SỬ\s*DỤNG|ĐIỀU\s*KIỆN\s*ÁP\s*DỤNG|QUY\s*ĐỊNH|BAO\s*GỒM|KHÔNG\s*BAO\s*GỒM)(?:\s+[^:\n]{0,32})?:)/g;
@@ -314,12 +542,12 @@ export function dedupeMultilineNoteText(raw) {
   let lines = cleanBlankLines(
     expanded
       .split('\n')
-      .map((ln) => ln.replace(/[ \t]+/g, ' ').trim())
+      .map((ln) => dedupeSemicolonClausesInLine(ln.replace(/[ \t]+/g, ' ').trim()))
       .filter((ln) => !isTicketPerRowStatusGarbageLine(ln))
   );
   if (!lines.length) return '';
 
-  const lineKey = (ln) => normalizeNoteLineForContain(ln);
+  const lineKey = (ln) => normalizeNoteLineForDedupeKey(ln);
 
   let changed = true;
   let guard = 0;
@@ -334,7 +562,11 @@ export function dedupeMultilineNoteText(raw) {
       while (i < lines.length) {
         if (i + k <= lines.length && lines[i] !== '' && lines[i + k - 1] !== '') {
           const blockKeys = [];
-          for (let m = 0; m < k; m++) blockKeys.push(lineKey(lines[i + m]));
+          const bestBlock = [];
+          for (let m = 0; m < k; m++) {
+            blockKeys.push(lineKey(lines[i + m]));
+            bestBlock.push(lines[i + m]);
+          }
           let cursor = i + k;
           let skippedAny = false;
           while (cursor < lines.length) {
@@ -349,11 +581,14 @@ export function dedupeMultilineNoteText(raw) {
               }
             }
             if (!allMatch) break;
+            for (let m = 0; m < k; m++) {
+              bestBlock[m] = pickCleanerNoteLine(bestBlock[m], lines[probe + m]);
+            }
             cursor = probe + k;
             skippedAny = true;
           }
           if (skippedAny) {
-            for (let m = 0; m < k; m++) next.push(lines[i + m]);
+            for (let m = 0; m < k; m++) next.push(bestBlock[m]);
             i = cursor;
             changed = true;
             continue;
@@ -366,30 +601,43 @@ export function dedupeMultilineNoteText(raw) {
     }
   }
 
-  // Line-level seen-set pass (removes non-consecutive repeated clauses within the same note)
-  const seenLineKeys = new Set();
+  // Line-level seen-set pass (removes non-consecutive repeated clauses and upgrades to the cleanest variant)
+  const bestLineByKey = new Map();
+  collectBestLinesByKey(lines, bestLineByKey);
+  const seenLineIdxByKey = new Map();
+  const seenClauseKeys = new Set();
   const uniqueLines = [];
-  for (const ln of lines) {
-    if (!ln) {
+  for (const rawLn of lines) {
+    if (!rawLn) {
       uniqueLines.push('');
       continue;
     }
+    const ln = dedupeSemicolonClausesInLine(rawLn, seenClauseKeys);
+    if (!ln) continue;
     const lk = lineKey(ln);
     if (!lk) continue;
-    if (seenLineKeys.has(lk)) continue;
-    seenLineKeys.add(lk);
-    uniqueLines.push(ln);
+    if (seenLineIdxByKey.has(lk)) {
+      const prevIdx = seenLineIdxByKey.get(lk);
+      uniqueLines[prevIdx] = pickCleanerNoteLine(uniqueLines[prevIdx], ln);
+      continue;
+    }
+    if (seenClauseKeys.has(lk)) continue;
+    const chosenLn = pickCleanerNoteLine(ln, bestLineByKey.get(lk));
+    seenLineIdxByKey.set(lk, uniqueLines.length);
+    uniqueLines.push(chosenLn);
+    registerNoteLineClauseKeys(chosenLn, seenClauseKeys);
   }
 
   return cleanBlankLines(uniqueLines).join('\n').trim();
 }
 
 /**
- * Pure, 100% idempotent park-level note list deduplicator (v6.11.51 T33-M06):
+ * Pure, 100% idempotent park-level note list deduplicator (v6.11.52 T33-M06):
  * - Runs `dedupeMultilineNoteText` on every note (preserving `\n`, splitting inline bullets,
- *   removing arbitrary-length block repeats & status garbage).
+ *   removing arbitrary-length block repeats, semicolon-joined duplicates & status garbage).
+ * - Selects the cleanest wording across case/punctuation/spacing variants of the same line.
  * - Removes exact duplicates and shorter notes completely contained inside a fuller note of the same park.
- * - Runs a park-wide line-level seen-set (NFC + bullet-stripped) across remaining notes so each
+ * - Runs a park-wide line-level & clause-level seen-set across remaining notes so each
  *   common condition/regulation renders EXACTLY ONCE per park across all ticket parks.
  */
 export function dedupeTicketNotesList(rawNotes = []) {
@@ -401,13 +649,18 @@ export function dedupeTicketNotesList(rawNotes = []) {
     const cleaned = dedupeMultilineNoteText(item);
     if (!cleaned) continue;
     if (isBoilerplateNote(cleaned) || isPurePriceCellValue(cleaned) || isTicketHeaderRowTitle(cleaned)) continue;
-    const key = stripDiacritics(cleaned);
-    if (!key || exactSeen.has(key)) continue;
-    exactSeen.add(key);
+    if (exactSeen.has(cleaned)) continue;
+    exactSeen.add(cleaned);
     cleanedList.push(cleaned);
   }
 
   if (cleanedList.length <= 1) return cleanedList;
+
+  // Pre-collect the cleanest version of every line/clause across all notes of the park
+  const bestLineByKey = new Map();
+  for (const text of cleanedList) {
+    collectBestLinesByKey(text.split('\n'), bestLineByKey);
+  }
 
   const meta = cleanedList.map((text) => {
     const lines = text.split('\n').map(normalizeNoteLineForContain).filter(Boolean);
@@ -435,23 +688,28 @@ export function dedupeTicketNotesList(rawNotes = []) {
     if (!isContainedInFuller) containedFiltered.push(a.text);
   }
 
-  // Park-wide line-level seen-set deduplication (preserves fuller notes while eliminating partial overlap)
+  // Park-wide line-level & clause-level seen-set deduplication (preserves fuller notes while eliminating partial overlap)
   const parkSeenLines = new Set();
+  const parkSeenClauses = new Set();
   const kept = [];
   for (const text of containedFiltered) {
     const outLines = [];
     let hasContentLine = false;
     for (const rawLine of text.split('\n')) {
-      const ln = rawLine.trim();
-      if (!ln) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
         if (outLines.length > 0 && outLines[outLines.length - 1] !== '') outLines.push('');
         continue;
       }
-      const lk = normalizeNoteLineForContain(ln);
-      if (!lk || parkSeenLines.has(lk)) continue;
+      const dedupedLine = dedupeSemicolonClausesInLine(trimmed, parkSeenClauses);
+      if (!dedupedLine) continue;
+      const lk = normalizeNoteLineForDedupeKey(dedupedLine);
+      if (!lk || parkSeenLines.has(lk) || parkSeenClauses.has(lk)) continue;
+      const chosenLine = pickCleanerNoteLine(dedupedLine, bestLineByKey.get(lk));
       parkSeenLines.add(lk);
-      outLines.push(ln);
-      if (!isPureNoteSectionHeading(ln)) hasContentLine = true;
+      registerNoteLineClauseKeys(chosenLine, parkSeenClauses);
+      outLines.push(chosenLine);
+      if (!isPureNoteSectionHeading(chosenLine)) hasContentLine = true;
     }
     while (outLines.length && outLines[outLines.length - 1] === '') outLines.pop();
     if (outLines.length && hasContentLine) {
@@ -500,7 +758,8 @@ export function groupTicketNotesForDisplay(rawNotes = []) {
   if (!dedupedBlocks.length) return [];
 
   const buckets = new Map(TICKET_NOTE_GROUP_SPECS.map((sp) => [sp.key, []]));
-  const emittedKeys = new Set();
+  const emittedByKey = new Map();
+  const emittedClauseKeys = new Set();
 
   for (const block of dedupedBlocks) {
     let activeHeadingGroup = '';
@@ -511,13 +770,23 @@ export function groupTicketNotesForDisplay(rawNotes = []) {
         activeHeadingGroup = inferHeadingGroupKey(normalizeNoteLineForContain(trimmed));
         continue;
       }
-      const displayLine = trimmed.replace(/^[•\-*+\u2023\u25AA\u25B8\u27A4]\s+/, '').trim();
+      const rawDisplay = stripLeadingBulletForDisplay(trimmed);
+      const displayLine = dedupeSemicolonClausesInLine(rawDisplay, emittedClauseKeys);
       if (!displayLine) continue;
-      const dedupeKey = normalizeNoteLineForContain(displayLine);
-      if (!dedupeKey || emittedKeys.has(dedupeKey)) continue;
-      emittedKeys.add(dedupeKey);
+      const dedupeKey = normalizeNoteLineForDedupeKey(displayLine);
+      if (!dedupeKey) continue;
+      if (emittedByKey.has(dedupeKey)) {
+        const ref = emittedByKey.get(dedupeKey);
+        const list = buckets.get(ref.grpKey);
+        list[ref.idx] = pickCleanerNoteLine(list[ref.idx], displayLine);
+        continue;
+      }
+      if (emittedClauseKeys.has(dedupeKey)) continue;
       const grpKey = classifyTicketNoteLine(displayLine, activeHeadingGroup);
-      buckets.get(grpKey).push(displayLine);
+      const list = buckets.get(grpKey);
+      emittedByKey.set(dedupeKey, { grpKey, idx: list.length });
+      list.push(displayLine);
+      registerNoteLineClauseKeys(displayLine, emittedClauseKeys);
     }
   }
 
@@ -1125,18 +1394,16 @@ function appendPricesAndNotesToBucket(bucket, cleanPrices, rawNotes, extraCondit
     bucket.prices.push(pr);
   }
   for (const n of rawNotes) {
-    const nKey = stripDiacritics(n);
-    if (bucket._noteSeen.has(nKey)) continue;
-    bucket._noteSeen.add(nKey);
+    if (!n || bucket._noteSeen.has(n)) continue;
+    bucket._noteSeen.add(n);
     bucket.notes.push(n);
   }
   for (const c of extraConditions) {
-    const cKey = stripDiacritics(c);
-    if (!cKey || bucket._condSeen.has(cKey)) continue;
-    bucket._condSeen.add(cKey);
+    if (!c || bucket._condSeen.has(c)) continue;
+    bucket._condSeen.add(c);
     bucket.conditions.push(c);
-    if (!bucket._noteSeen.has(cKey)) {
-      bucket._noteSeen.add(cKey);
+    if (!bucket._noteSeen.has(c)) {
+      bucket._noteSeen.add(c);
       bucket.notes.push(c);
     }
   }
@@ -1329,7 +1596,7 @@ export function extractParkQuickNotes(ticket, mirrorNorm = null) {
     for (const rawLine of n.split('\n')) {
       const line = rawLine.trim();
       if (!line) continue;
-      const k = stripDiacritics(line);
+      const k = normalizeNoteLineForDedupeKey(line);
       if (!k || quickSeen.has(k)) continue;
       quickSeen.add(k);
       quickSummary.push(line.length > 140 ? `${line.slice(0, 137)}…` : line);
