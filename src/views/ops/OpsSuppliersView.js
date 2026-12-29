@@ -45,6 +45,59 @@ const SERVICE_TYPE_MAP = Object.freeze(
   }, {})
 );
 
+export const SUPPLIER_DESKTOP_COL_WIDTHS = Object.freeze([
+  Object.freeze({ key: 'code', label: 'Mã NCC', width: '8%', colClass: 'tt-sup-col-code', thClass: 'tt-sup-th-code' }),
+  Object.freeze({ key: 'name', label: 'Tên cơ sở / NCC', width: '28.5%', colClass: 'tt-sup-col-name', thClass: 'tt-sup-th-name' }),
+  Object.freeze({ key: 'serviceType', label: 'Loại DV', width: '8%', colClass: 'tt-sup-col-svc', thClass: 'tt-sup-th-svc' }),
+  Object.freeze({ key: 'priceSheet', label: 'Bảng giá', width: '14%', colClass: 'tt-sup-col-price', thClass: 'tt-sup-th-price' }),
+  Object.freeze({ key: 'email', label: 'Email nhận booking', width: '20%', colClass: 'tt-sup-col-email', thClass: 'tt-sup-th-email' }),
+  Object.freeze({ key: 'status', label: 'Trạng thái', width: '10%', colClass: 'tt-sup-col-status', thClass: 'tt-sup-th-status' }),
+  Object.freeze({ key: 'actions', label: 'Thao tác', width: '11.5%', colClass: 'tt-sup-col-actions', thClass: 'tt-sup-th-actions' })
+]);
+
+export const SUPPLIER_DESKTOP_SERVICE_SHORT_LABELS = Object.freeze({
+  hotel: 'Khách sạn',
+  ticket: 'Vé vui chơi',
+  flight: 'Vé MB',
+  car: 'Xe',
+  vehicle: 'Xe',
+  transport: 'Xe',
+  landtour: 'Tour',
+  tour: 'Tour',
+  restaurant: 'Nhà hàng',
+  cruise: 'Du thuyền',
+  payment_partner: 'Thanh toán'
+});
+
+export function getSupplierDesktopServiceShortLabel(serviceType) {
+  const raw = String(serviceType || '').trim();
+  const key = raw.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(SUPPLIER_DESKTOP_SERVICE_SHORT_LABELS, key)) {
+    return SUPPLIER_DESKTOP_SERVICE_SHORT_LABELS[key];
+  }
+  if (/khách sạn|resort|villa/i.test(raw)) return 'Khách sạn';
+  if (/vé tham quan|vé vui chơi/i.test(raw)) return 'Vé vui chơi';
+  if (/vé máy bay/i.test(raw)) return 'Vé MB';
+  if (/hãng xe|^xe$/i.test(raw)) return 'Xe';
+  if (/landtour|^tour\b/i.test(raw)) return 'Tour';
+  if (/nhà hàng/i.test(raw)) return 'Nhà hàng';
+  if (/du thuyền/i.test(raw)) return 'Du thuyền';
+  if (/đối tác thanh toán|thanh toán/i.test(raw)) return 'Thanh toán';
+  return SERVICE_TYPE_MAP[key] || 'Khác';
+}
+
+function appendEmailWithAtBreak(doc, targetEl, emailText, suffixText = '') {
+  const text = String(emailText || '');
+  const atIdx = text.indexOf('@');
+  if (atIdx > 0 && atIdx < text.length - 1) {
+    targetEl.appendChild(doc.createTextNode(text.slice(0, atIdx + 1)));
+    targetEl.appendChild(doc.createElement('wbr'));
+    targetEl.appendChild(doc.createTextNode(`${text.slice(atIdx + 1)}${suffixText}`));
+  } else {
+    targetEl.appendChild(doc.createTextNode(`${text}${suffixText}`));
+  }
+}
+
 const COMMIT_UNIT_LABELS = Object.freeze({
   room: 'Phòng',
   villa: 'Villa',
@@ -3098,6 +3151,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   let activeModal = null;
   let activeSubModal = null;
   let activeDetailDatePicker = null;
+  let activeRowMenu = null;
 
   let m06AuditState = {
     loading: false,
@@ -3109,6 +3163,17 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
 
   const toast = (msg, type = 'info') => {
     if (typeof ctx.onToast === 'function') ctx.onToast(msg, type);
+  };
+
+  const closeActiveRowMenu = () => {
+    if (!activeRowMenu) return;
+    try {
+      if (activeRowMenu.menu) activeRowMenu.menu.hidden = true;
+      if (activeRowMenu.trigger) activeRowMenu.trigger.setAttribute('aria-expanded', 'false');
+      if (activeRowMenu.wrap) activeRowMenu.wrap.classList.remove('is-open');
+      if (activeRowMenu.row) activeRowMenu.row.classList.remove('has-open-menu');
+    } catch (_) {}
+    activeRowMenu = null;
   };
 
   const destroyDetailDatePicker = () => {
@@ -3138,14 +3203,30 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     if (e.key === 'Escape') {
       if (activeSubModal) closeSubModal();
       else if (activeModal) closeModal();
+      else if (activeRowMenu) {
+        const triggerBtn = activeRowMenu.trigger;
+        closeActiveRowMenu();
+        try {
+          if (triggerBtn && typeof triggerBtn.focus === 'function') triggerBtn.focus();
+        } catch (_) {}
+      }
     }
   };
   doc.addEventListener('keydown', handleKeyDown);
 
+  const handleDocClick = (e) => {
+    if (!activeRowMenu) return;
+    if (activeRowMenu.wrap && e?.target && activeRowMenu.wrap.contains(e.target)) return;
+    closeActiveRowMenu();
+  };
+  doc.addEventListener('click', handleDocClick);
+
   const cleanup = () => {
     destroyed = true;
+    closeActiveRowMenu();
     closeModal();
     doc.removeEventListener('keydown', handleKeyDown);
+    doc.removeEventListener('click', handleDocClick);
   };
   hostEl.__ttSuppliersCleanup = cleanup;
 
@@ -5113,6 +5194,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   }
 
   function renderDirectoryList() {
+    closeActiveRowMenu();
     metaRow.innerHTML = '';
     bodySlot.innerHTML = '';
     pagerSlot.innerHTML = '';
@@ -5266,16 +5348,24 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     }
     bodySlot.appendChild(cardsWrap);
 
-    // Desktop Table (#18: short code ONLY, hide long technical facilityId; #21: Bảng giá column)
-    const tableWrap = el(doc, 'div', 'tt-sup-table-wrap');
-    const table = el(doc, 'table', 'tt-ol-table');
+    // Desktop Table (#18: short code ONLY; #21: Bảng giá column; T33-M02: 7-col fixed layout IMG_04 + 8 short Loại DV + popover ⋯)
+    const tableWrap = el(doc, 'div', 'tt-sup-table-wrap tt-sup-dir-table-wrap');
+    const table = el(doc, 'table', 'tt-ol-table tt-sup-dir-table');
     table.setAttribute('aria-label', 'Bảng danh mục nhà cung cấp');
+
+    const colgroup = doc.createElement('colgroup');
+    for (const colDef of SUPPLIER_DESKTOP_COL_WIDTHS) {
+      const colEl = el(doc, 'col', colDef.colClass);
+      colEl.style.width = colDef.width;
+      colEl.setAttribute('data-sup-col', colDef.key);
+      colgroup.appendChild(colEl);
+    }
+    table.appendChild(colgroup);
 
     const thead = doc.createElement('thead');
     const hr = doc.createElement('tr');
-    const headers = ['Mã NCC', 'Tên cơ sở / NCC', 'Loại dịch vụ', 'Bảng giá', 'Email nhận booking', 'Trạng thái', 'Thao tác'];
-    for (const h of headers) {
-      const th = el(doc, 'th', '', h);
+    for (const colDef of SUPPLIER_DESKTOP_COL_WIDTHS) {
+      const th = el(doc, 'th', colDef.thClass, colDef.label);
       th.scope = 'col';
       hr.appendChild(th);
     }
@@ -5283,63 +5373,75 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     table.appendChild(thead);
 
     const tbody = doc.createElement('tbody');
-    for (const sup of pageRows) {
+    for (let rowIndex = 0; rowIndex < pageRows.length; rowIndex += 1) {
+      const sup = pageRows[rowIndex];
       const ver = getVerificationStatus(sup);
       const shortCode = getDisplaySupplierCode(sup);
       const tr = doc.createElement('tr');
       tr.setAttribute('data-supplier-code', sup.supplierCode);
       tr.setAttribute('data-short-code', shortCode);
 
-      const tdCode = doc.createElement('td');
+      const tdCode = el(doc, 'td', 'tt-sup-td-code');
       tdCode.appendChild(el(doc, 'span', 'tt-sup-code', shortCode));
       if (!sup.facilityId && sup.serviceType === 'hotel') {
         tdCode.appendChild(el(doc, 'div', 'tt-sup-fid', 'Chưa ghép cơ sở'));
       }
       tr.appendChild(tdCode);
 
-      const tdName = doc.createElement('td');
-      const nameWrap = el(doc, 'div', 'tt-ol-num-strong');
+      const tdName = el(doc, 'td', 'tt-sup-td-name');
+      const nameWrap = el(doc, 'div', 'tt-ol-num-strong tt-sup-dir-name-wrap');
       const nameBtn = el(doc, 'button', 'tt-sup-name-btn', sup.name || 'Chưa có tên');
       nameBtn.type = 'button';
       nameBtn.addEventListener('click', () => openSupplierDetailModal(sup));
       nameWrap.appendChild(nameBtn);
       tdName.appendChild(nameWrap);
       if (sup.location) {
-        tdName.appendChild(el(doc, 'div', 'tt-ol-td-staff-branch', sup.location));
+        tdName.appendChild(el(doc, 'div', 'tt-ol-td-staff-branch tt-sup-dir-loc', sup.location));
       }
       tr.appendChild(tdName);
 
-      const tdSvc = doc.createElement('td');
-      tdSvc.appendChild(el(doc, 'span', 'tt-sup-svc-pill', SERVICE_TYPE_MAP[sup.serviceType] || 'Khác'));
+      const tdSvc = el(doc, 'td', 'tt-sup-td-svc');
+      const svcStack = el(doc, 'div', 'tt-sup-dir-svc-stack');
+      const fullSvcLabel = SERVICE_TYPE_MAP[sup.serviceType] || 'Khác';
+      const shortSvcLabel = getSupplierDesktopServiceShortLabel(sup.serviceType);
+      const svcLabelEl = el(doc, 'span', 'tt-sup-svc-pill tt-sup-dir-svc-label', shortSvcLabel);
+      svcLabelEl.setAttribute('data-sup-svc-short', shortSvcLabel);
+      svcLabelEl.setAttribute('title', fullSvcLabel);
+      svcStack.appendChild(svcLabelEl);
       if (Array.isArray(sup.fundGroups) && sup.fundGroups.length > 0) {
         for (const fg of sup.fundGroups) {
-          const pill = el(doc, 'span', 'tt-ol-badge st-confirmed', FUND_GROUP_LABELS[fg] || fg);
-          pill.style.marginLeft = '4px';
-          tdSvc.appendChild(pill);
+          svcStack.appendChild(el(doc, 'span', 'tt-ol-badge st-confirmed tt-sup-dir-sub-badge', FUND_GROUP_LABELS[fg] || fg));
         }
       }
       if (sup.legacyCommitVoucherPending) {
-        const pendPill = el(doc, 'span', 'tt-ol-badge st-waiting_supplier', 'Chờ đối chiếu nhóm');
-        pendPill.style.marginLeft = '4px';
-        tdSvc.appendChild(pendPill);
+        svcStack.appendChild(el(doc, 'span', 'tt-ol-badge st-waiting_supplier tt-sup-dir-sub-badge', 'Chờ đối chiếu nhóm'));
       }
+      tdSvc.appendChild(svcStack);
       tr.appendChild(tdSvc);
 
-      const tdPrice = doc.createElement('td');
+      const tdPrice = el(doc, 'td', 'tt-sup-td-price');
       tdPrice.appendChild(buildPriceSheetBadgeEl(sup));
       tr.appendChild(tdPrice);
 
       const rowEmailLabels = getSupplierEmailFieldLabels(sup.serviceType);
-      const tdEmail = doc.createElement('td');
+      const tdEmail = el(doc, 'td', 'tt-sup-td-email');
       tdEmail.setAttribute('data-sup-email-label', rowEmailLabels.shortLabel);
       if (sup.bookingEmail) {
         const ccList = Array.isArray(sup.bookingCcEmails) ? sup.bookingCcEmails.filter(Boolean) : [];
         const ccSuffix = ccList.length > 0 ? ` +${ccList.length} CC` : '';
-        tdEmail.appendChild(el(doc, 'div', 'tt-sup-email', `${sup.bookingEmail}${ccSuffix}`));
+        const emailDiv = el(doc, 'div', 'tt-sup-email tt-sup-dir-email');
+        appendEmailWithAtBreak(doc, emailDiv, sup.bookingEmail, ccSuffix);
+        tdEmail.appendChild(emailDiv);
         if (ccList.length > 0) {
-          const ccLine = el(doc, 'div', 'tt-ol-meta-hint tt-sup-cc-line', `CC: ${ccList.join('; ')}`);
-          ccLine.style.fontSize = '11px';
-          ccLine.style.wordBreak = 'break-all';
+          const ccLine = el(doc, 'div', 'tt-ol-meta-hint tt-sup-cc-line');
+          ccLine.appendChild(doc.createTextNode('CC: '));
+          ccList.forEach((ccAddr, idx) => {
+            if (idx > 0) {
+              ccLine.appendChild(doc.createTextNode('; '));
+              ccLine.appendChild(doc.createElement('wbr'));
+            }
+            appendEmailWithAtBreak(doc, ccLine, ccAddr);
+          });
           tdEmail.appendChild(ccLine);
         }
       } else {
@@ -5347,45 +5449,105 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       }
       tr.appendChild(tdEmail);
 
-      const tdVer = doc.createElement('td');
-      tdVer.appendChild(el(doc, 'span', `tt-ol-badge ${ver.cls}`, ver.label));
+      const tdVer = el(doc, 'td', 'tt-sup-td-status');
+      const statusStack = el(doc, 'div', 'tt-sup-dir-status-stack');
+      statusStack.appendChild(el(doc, 'span', `tt-ol-badge ${ver.cls}`, ver.label));
       if (sup.catalogHidden === true) {
-        const hiddenBadge = el(doc, 'span', 'tt-ol-badge st-draft_unsent tt-sup-catalog-hidden-badge', 'Đang ẩn trên File Chuẩn');
+        const hiddenBadge = el(doc, 'span', 'tt-ol-badge st-draft_unsent tt-sup-catalog-hidden-badge tt-sup-dir-sub-badge', 'Đang ẩn trên File Chuẩn');
         hiddenBadge.setAttribute('data-catalog-hidden-badge', '1');
-        hiddenBadge.style.marginLeft = '4px';
-        tdVer.appendChild(hiddenBadge);
+        statusStack.appendChild(hiddenBadge);
       }
+      tdVer.appendChild(statusStack);
       tr.appendChild(tdVer);
 
-      const tdAct = doc.createElement('td');
-      const actWrap = el(doc, 'div', 'tt-ol-head-actions');
+      const tdAct = el(doc, 'td', 'tt-sup-td-actions');
+      const actWrap = el(doc, 'div', 'tt-sup-dir-act-wrap');
       const detailBtn = el(
         doc,
         'button',
-        'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm',
+        'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm tt-sup-dir-detail-btn',
         sup.serviceType === 'hotel' ? 'Theo dõi số đêm' : 'Chi tiết'
       );
       detailBtn.type = 'button';
-      detailBtn.addEventListener('click', () => openSupplierDetailModal(sup));
+      detailBtn.setAttribute('data-sup-action', 'track-nights');
+      detailBtn.addEventListener('click', () => {
+        closeActiveRowMenu();
+        openSupplierDetailModal(sup);
+      });
       actWrap.appendChild(detailBtn);
 
       if (canCreateSupplier) {
+        const isNearEnd = pageRows.length >= 3 && rowIndex >= pageRows.length - 2;
+        const moreWrap = el(doc, 'div', 'tt-sup-more-wrap');
+        const moreBtn = el(doc, 'button', 'tt-sup-more-btn', '\u22EF');
+        moreBtn.type = 'button';
+        moreBtn.setAttribute('data-sup-action', 'row-more-menu');
+        moreBtn.setAttribute('aria-label', `Thao tác khác cho ${sup.name || shortCode}`);
+        moreBtn.setAttribute('aria-haspopup', 'menu');
+        moreBtn.setAttribute('aria-expanded', 'false');
+        moreBtn.title = 'Thao tác khác';
+
+        const menu = el(doc, 'div', `tt-sup-action-menu${isNearEnd ? ' is-dropup' : ''}`);
+        menu.setAttribute('role', 'menu');
+        menu.setAttribute('data-sup-row-menu', sup.supplierCode);
+        menu.hidden = true;
+
         if (sup.bookingEmail) {
           const vBtn = el(
             doc,
             'button',
-            'tt-ol-btn tt-ol-btn-sm',
+            'tt-sup-action-item',
             sup.emailVerified ? 'Bỏ xác minh' : 'Xác minh'
           );
           vBtn.type = 'button';
-          vBtn.addEventListener('click', () => quickToggleVerify(sup));
-          actWrap.appendChild(vBtn);
+          vBtn.setAttribute('role', 'menuitem');
+          vBtn.setAttribute('data-sup-action', 'toggle-verify');
+          vBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            closeActiveRowMenu();
+            quickToggleVerify(sup);
+          });
+          menu.appendChild(vBtn);
         }
-        const editBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-sm', 'Sửa');
+
+        const editBtn = el(doc, 'button', 'tt-sup-action-item', 'Sửa');
         editBtn.type = 'button';
+        editBtn.setAttribute('role', 'menuitem');
         editBtn.setAttribute('data-sup-action', 'edit');
-        editBtn.addEventListener('click', () => openSupplierModal(sup));
-        actWrap.appendChild(editBtn);
+        editBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          closeActiveRowMenu();
+          openSupplierModal(sup);
+        });
+        menu.appendChild(editBtn);
+
+        moreBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const wasOpen = !menu.hidden;
+          closeActiveRowMenu();
+          if (!wasOpen) {
+            let shouldDropUp = isNearEnd;
+            try {
+              const winH = doc.defaultView?.innerHeight || 0;
+              const rect = typeof moreBtn.getBoundingClientRect === 'function'
+                ? moreBtn.getBoundingClientRect()
+                : null;
+              if (winH > 0 && rect && rect.bottom > 0 && (winH - rect.bottom) < 130) {
+                shouldDropUp = true;
+              }
+            } catch (_) {}
+            menu.classList.toggle('is-dropup', shouldDropUp);
+            menu.hidden = false;
+            moreBtn.setAttribute('aria-expanded', 'true');
+            moreWrap.classList.add('is-open');
+            tr.classList.add('has-open-menu');
+            activeRowMenu = { menu, trigger: moreBtn, wrap: moreWrap, row: tr };
+          }
+        });
+
+        moreWrap.appendChild(moreBtn);
+        moreWrap.appendChild(menu);
+        actWrap.appendChild(moreWrap);
       }
       tdAct.appendChild(actWrap);
       tr.appendChild(tdAct);
