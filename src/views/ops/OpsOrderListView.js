@@ -750,9 +750,10 @@ export function buildSalesExport14WorkbookSpec(rawRows = [], { tabName = 'EXPORT
           ?? r.remainingReceivable
           ?? (Number(totalReceivableVnd || 0) - Number(r.actualReceived || 0))
       ) || 0));
-    const buyerDisplayName = String(
+    const rawBuyerDisplay = String(
       r.buyerDisplayName || r.ctvName || r.agencyName || (r.customerType === 'RETAIL' ? 'Khách lẻ' : '') || 'Khách lẻ'
     ).trim();
+    const buyerDisplayName = /^RETAIL$/i.test(rawBuyerDisplay) ? 'Khách lẻ' : rawBuyerDisplay;
     return {
       orderCode: String(r.orderCode || '').trim(),
       supplierSummary: String(r.supplierSummary || r.serviceName || r.serviceNames || r.primaryServiceName || '').trim(),

@@ -4857,13 +4857,11 @@ async function handleQuickSaveSupplierCode(env, saToken, actor, body, fetcher, c
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
     }
     const cur = { orderCode, ...existing.data };
-    // T21-M10: Allowed for assigned Sales EVEN on locked orders or orders missing NET (edits ONLY CODE fields — NEVER unlocks money/commission/dates!)
-    if (!canActorEditOrderStrict(actor, { ...cur, isLocked: false })) {
-      throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
-    }
     if (cur.isDeleted === true || String(cur.status || '').toLowerCase() === 'deleted') {
       throw Object.assign(new Error('ORDER_DELETED'), { status: 409, code: 'ORDER_DELETED' });
     }
+    // Thẻ 32 M14: Locked orders (isLocked === true) are strictly read-only across ALL order/service edit actions -> 409 ORDER_LOCKED
+    assertActorCanEditAndNotLocked(actor, cur);
 
     const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
     let idx = -1;
@@ -5259,10 +5257,7 @@ async function handleDeductSupplierCommit(env, saToken, actor, body, fetcher, co
         throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
       }
       const cur = { orderCode, ...existing.data };
-      if (!canActorEditOrderStrict(actor, cur)) {
-        throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
-      }
-      enforceOrderNotLocked(cur);
+      assertActorCanEditAndNotLocked(actor, cur);
       const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
       const item = items.find((it) => it.itemId === itemId);
       if (!item) throw Object.assign(new Error('ITEM_NOT_FOUND'), { status: 404, code: 'ITEM_NOT_FOUND' });
@@ -5425,10 +5420,7 @@ async function handleAttachPendingThread(env, saToken, actor, body, fetcher, cor
     if (thread.pendingAttach !== true) {
       throw Object.assign(new Error('THREAD_NOT_PENDING_ATTACH'), { status: 409, code: 'THREAD_NOT_PENDING_ATTACH' });
     }
-    if (!canActorEditOrderStrict(actor, cur)) {
-      throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
-    }
-    enforceOrderNotLocked(cur);
+    assertActorCanEditAndNotLocked(actor, cur);
     if (cur.status === 'cancelled' || cur.status === 'deleted' || cur.isDeleted === true) {
       throw Object.assign(new Error('ORDER_NOT_OPEN'), { status: 409, code: 'ORDER_NOT_OPEN' });
     }
@@ -5817,6 +5809,7 @@ async function handleWithdrawCancel(env, saToken, actor, body, fetcher, corsHead
     if (!canWithdraw) {
       throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
     }
+    enforceOrderNotLocked(cur);
     if (String(cur.status || '').trim().toLowerCase() === OPS_ITEM_STATUSES.CANCELLED) {
       throw Object.assign(new Error('Đơn hàng đã được Kế toán duyệt hủy, không thể rút yêu cầu.'), { status: 409, code: 'ALREADY_CANCELLED' });
     }
@@ -8354,12 +8347,7 @@ async function handleRequestDeleteOrder(env, saToken, actor, body, fetcher, cors
     if (cur.status === 'deleted' || cur.isDeleted === true) {
       throw Object.assign(new Error('Đơn hàng đã bị xóa trước đó.'), { status: 409, code: 'ORDER_ALREADY_DELETED' });
     }
-    if (!canActorEditOrderStrict(actor, cur)) {
-      throw Object.assign(
-        new Error('Bạn không có quyền gửi yêu cầu xóa cho đơn hàng này.'),
-        { status: 403, code: 'FORBIDDEN' }
-      );
-    }
+    assertActorCanEditAndNotLocked(actor, cur);
 
     const dataEnv = cur.dataEnv === 'live' ? 'live' : 'pilot';
     const delRequest = {
@@ -11227,6 +11215,7 @@ async function handleSavePaymentSchedule(env, saToken, actor, body, fetcher, cor
       throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
     }
     const cur = { orderCode, ...existing.data };
+    enforceOrderNotLocked(cur);
     const curSt = String(cur.status || '').trim().toLowerCase();
     if (cur.isDeleted === true || curSt === 'deleted' || curSt === 'cancelled') {
       throw Object.assign(

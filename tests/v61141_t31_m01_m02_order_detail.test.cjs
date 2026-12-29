@@ -213,18 +213,21 @@ test('v6.11.41 [TC01] M01 TIMESBK2526: single finance block (8 rows Founder / 6 
   const idRow = codeEl.closest('.ops-od-identity-row');
   assert.equal(idRow.textContent.includes('Wyndham Hoi An'), false, 'Hotel name must NOT float in top identity row replacing orderCode');
 
-  // 4. Booking Date + Vietnam Time displayed clearly (28/12/2026 · 14:35)
+  // 4. Booking Date + Vietnam Time displayed clearly ONCE in top header (28/12/2026 · 14:35) — 0 duplicate Ngày đặt / Ngày tạo in customer card!
   const topDateEl = envDesk.host.querySelector('[data-m01-order-datetime="true"]');
   assert.ok(topDateEl && topDateEl.textContent.includes('28/12/2026 · 14:35'), 'Header must display full VN date + time');
-  const bkCell = envDesk.host.querySelector('[data-order-info-field="bookingDate"]');
-  assert.ok(bkCell && bkCell.textContent.includes('28/12/2026 · 14:35'), 'Info grid bookingDate must display full VN date + time (no broken split)');
-  assert.equal(bkCell.textContent.includes('· ·'), false, 'Must NOT contain double dot from broken split');
+  assert.equal(envDesk.host.querySelectorAll('[data-order-info-field="bookingDate"]').length, 1, 'Booking date must appear strictly ONCE (no duplication)');
+  assert.equal(envDesk.host.querySelector('[data-order-info-field="createdDate"]'), null, 'Duplicate Ngày tạo line must be removed (Thẻ 32 M04/M14)');
+  assert.equal(envDesk.host.textContent.includes('Ngày tạo:'), false, 'Rendered DOM must NOT contain duplicate Ngày tạo:');
+  assert.equal(envDesk.host.querySelector('[data-action="edit-order-info"]'), null, 'Legacy Sửa thông tin đơn modal button must be removed (Thẻ 32 M14)');
 
-  // 5. Hotel Name & CODE strictly inside the service card
+  // 5. Hotel Name & direct inline CODE input strictly inside the service card (1:1 IMG_30/IMG_31)
   const svcCard = envDesk.host.querySelector('[data-m01-service-card="item_2526"]');
   assert.ok(svcCard, 'Service card must render');
   assert.equal(svcCard.querySelector('[data-service-hotel-name="item_2526"]').textContent.trim(), 'Wyndham Hoi An Royal Beachfront Resort & Spa');
-  assert.ok(svcCard.querySelector('[data-ops-item-code="item_2526"]').textContent.includes('CONF-2526'));
+  const codeField = svcCard.querySelector('[data-ops-item-code="item_2526"]');
+  assert.ok(codeField, 'CODE input must sit inside service card');
+  assert.equal(String(codeField.value || codeField.textContent || '').includes('CONF-2526'), true);
 
   cleanupDesk();
   await envDesk.win.happyDOM.close();
@@ -434,25 +437,25 @@ test('v6.11.41 [TC02] M02 Customer inline edit: no raw RETAIL, 2 choices (Khách
 });
 
 // ============================================================================
-// TC03: M02 Parity in "Sửa thông tin đơn" Modal & OpsOrderDetailInlineEditor
+// TC03: M02 + M14 Parity: Legacy Modal Removed + Inline 5-Field Editor & OpsOrderDetailInlineEditor
 // ============================================================================
 
-test('v6.11.41 [TC03] M02 parity in Sửa thông tin đơn modal & OpsOrderDetailInlineEditor', async () => {
+test('v6.11.41 [TC03] M02 + M14 parity: legacy Sửa thông tin đơn modal removed, 5-field inline customer edit & OpsOrderDetailInlineEditor', async () => {
   const { renderOpsOrderDetailView } = await loadEsm('src', 'views', 'ops', 'OpsOrderDetailView.js');
   const { mountOpsOrderDetailInlineEditor } = await loadEsm('src', 'views', 'ops', 'OpsOrderDetailInlineEditor.js');
 
-  // 3a. Modal "Sửa thông tin đơn"
-  const envModal = makeDomEnv(1366, 820);
-  const modalPatches = [];
-  const cleanupModal = renderOpsOrderDetailView(envModal.host, {
-    doc: envModal.doc,
+  // 3a. OpsOrderDetailView: NO legacy modal button; inline edit handles orderName + AGENCY switch
+  const envInline = makeDomEnv(1366, 820);
+  const inlinePatches = [];
+  const cleanupInline = renderOpsOrderDetailView(envInline.host, {
+    doc: envInline.doc,
     actor: { email: 'sales1@timestravel.vn', staffRole: 'sales', isSales: true },
     client: {
       async getOrderDetail() {
         return { ok: true, order: makeTimesBk2526Order(), items: makeTimesBk2526Items(), uncAlerts: [] };
       },
       async listCustomers() { return { ok: true, customers: SAMPLE_CUSTOMERS }; },
-      async updateOrderHeader(code, patch) { modalPatches.push({ code, patch }); return { ok: true }; },
+      async updateOrderHeader(code, patch) { inlinePatches.push({ code, patch }); return { ok: true }; },
       async listSuppliers() { return { ok: true, suppliers: [] }; },
       async listOrderComments() { return { ok: true, comments: [], unreadCount: 0 }; },
       async listVouchers() { return { ok: true, vouchers: [] }; }
@@ -462,33 +465,41 @@ test('v6.11.41 [TC03] M02 parity in Sửa thông tin đơn modal & OpsOrderDetai
   }, { orderCode: 'TIMESBK2526' });
   await tick(70);
 
-  envModal.host.querySelector('[data-action="edit-order-info"]').click();
+  assert.equal(envInline.host.querySelector('[data-action="edit-order-info"]'), null, 'Legacy Sửa thông tin đơn modal button must be removed');
+  envInline.host.querySelector('[data-action="edit-customer-inline"]').click();
   await tick(50);
 
-  const editForm = envModal.doc.querySelector('[data-ops-edit-order-form="true"]');
-  assert.ok(editForm, 'Sửa thông tin đơn modal must open');
-  assert.equal(editForm.textContent.includes('RETAIL'), false, 'Modal must NEVER display raw RETAIL');
-  const modalTypeSel = editForm.querySelector('select[data-field="customerType"]');
+  const editForm = envInline.host.querySelector('[data-customer-inline-editor="true"]');
+  assert.ok(editForm, 'Inline customer editor must open directly inside Khách hàng card');
+  assert.equal(editForm.textContent.includes('RETAIL'), false, 'Inline editor must NEVER display raw RETAIL');
+  const orderNameInp = editForm.querySelector('[data-customer-inline-field="orderName"]');
+  assert.ok(orderNameInp, 'Inline editor must expose orderName field');
+  orderNameInp.value = 'Combo Wyndham 3N2Đ';
+  orderNameInp.dispatchEvent(new envInline.win.Event('input', { bubbles: true }));
+
+  const inlineTypeSel = editForm.querySelector('select[data-field="customerType"]');
   assert.deepEqual(
-    Array.from(modalTypeSel.options).map((o) => o.textContent.trim()),
+    Array.from(inlineTypeSel.options).map((o) => o.textContent.trim()),
     ['Khách lẻ', 'Cộng tác viên / Đại lý']
   );
 
-  modalTypeSel.value = 'CTV';
-  modalTypeSel.dispatchEvent(new envModal.win.Event('change', { bubbles: true }));
+  inlineTypeSel.value = 'CTV';
+  inlineTypeSel.dispatchEvent(new envInline.win.Event('change', { bubbles: true }));
   await tick(60);
   editForm.querySelector('[data-customer-option-id="cus_agency_02"]').click();
   await tick(30);
-  editForm.querySelector('[data-action="save-order-info"]').click();
+  editForm.querySelector('[data-action="save-customer-inline"]').click();
   await tick(70);
 
-  assert.equal(modalPatches.length, 1);
-  assert.equal(modalPatches[0].patch.customerId, 'cus_agency_02');
-  assert.equal(modalPatches[0].patch.customerType, 'AGENCY');
-  assert.equal(modalPatches[0].patch.ctvUid, 'uid_agency_sun');
-  assert.equal(modalPatches[0].patch.ctvName, 'Sun Tours Đại Lý');
-  cleanupModal();
-  await envModal.win.happyDOM.close();
+  assert.equal(inlinePatches.length, 1);
+  assert.equal(inlinePatches[0].patch.orderName, 'Combo Wyndham 3N2Đ');
+  assert.equal(inlinePatches[0].patch.orderNameLocked, true);
+  assert.equal(inlinePatches[0].patch.customerId, 'cus_agency_02');
+  assert.equal(inlinePatches[0].patch.customerType, 'AGENCY');
+  assert.equal(inlinePatches[0].patch.ctvUid, 'uid_agency_sun');
+  assert.equal(inlinePatches[0].patch.ctvName, 'Sun Tours Đại Lý');
+  cleanupInline();
+  await envInline.win.happyDOM.close();
 
   // 3b. OpsOrderDetailInlineEditor inline customer edit
   const envEd = makeDomEnv(1366, 820);

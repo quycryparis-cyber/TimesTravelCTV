@@ -4926,7 +4926,7 @@ body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
   .tt-stay-card-actions .action{width:100%;justify-content:center}
 }
 
-/* Mục 10: Mobile Meliá Ba Vì Compact Action Bar & Right-Anchored More Menu */
+/* Mục 10 & v6.11.46 T32-M06 [6.1]: Mobile Hotel Detail 2-Row Compact Action Bar & Right-Anchored More Menu */
 .tt-more-menu-right{
   right:0 !important;
   left:auto !important;
@@ -4934,37 +4934,89 @@ body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
   box-sizing:border-box;
 }
 @media (max-width:768px){
-  .tt-quick-compact{
+  .tt-quick-compact,
+  .tt-hotel-actions-row{
     display:flex !important;
-    flex-wrap:nowrap !important;
+    flex-wrap:wrap !important;
     align-items:center !important;
-    gap:.42rem !important;
+    gap:8px !important;
+    width:100%;
+    max-width:100%;
+    min-width:0;
+    box-sizing:border-box;
   }
+  .tt-quick-compact .tt-desktop-quote-btn,
+  .tt-hotel-actions-row .tt-desktop-quote-btn{
+    display:none !important;
+  }
+  .tt-quick-compact > .tt-btn-combo-handoff,
+  .tt-quick-compact > .tt-btn-ask-compact,
+  .tt-hotel-actions-row .tt-btn-combo-handoff,
+  .tt-hotel-actions-row .tt-btn-ask-compact,
   .tt-btn-ask-compact{
-    flex:0 1 auto !important;
+    flex:1 1 calc(50% - 6px) !important;
     width:auto !important;
-    min-height:42px;
-    padding:.44rem .72rem !important;
+    min-width:0 !important;
+    max-width:100%;
+    min-height:44px !important;
+    display:inline-flex !important;
+    align-items:center !important;
+    justify-content:center !important;
+    text-align:center;
+    padding:.44rem .6rem !important;
     white-space:nowrap !important;
     font-size:.84rem !important;
+    line-height:1.2;
+    box-sizing:border-box;
   }
-  .tt-quick-compact .tt-more-wrap{
-    flex:1 1 auto;
+  .tt-quick-compact .tt-more-actions,
+  .tt-quick-compact .tt-more-wrap,
+  .tt-hotel-actions-row .tt-more-actions,
+  .tt-hotel-actions-row .tt-more-wrap{
+    flex:1 1 calc(100% - 56px) !important;
     min-width:0;
     position:relative;
+    box-sizing:border-box;
   }
-  .tt-quick-compact .tt-more-sum{
+  .tt-quick-compact .tt-more-sum,
+  .tt-hotel-actions-row .tt-more-sum{
+    display:inline-flex !important;
+    align-items:center !important;
+    justify-content:center !important;
     width:100%;
-    min-height:42px;
-    padding:.44rem .72rem;
-    justify-content:center;
-    white-space:nowrap;
+    min-height:44px !important;
+    padding:.44rem .72rem !important;
+    font-size:.84rem !important;
+    line-height:1.2;
+    white-space:nowrap !important;
+    box-sizing:border-box;
+  }
+  .tt-quick-compact > .tt-btn-fav-heart,
+  .tt-hotel-actions-row .tt-btn-fav-heart,
+  .tt-hotel-actions-row [data-tt-fav-inline="1"]{
+    flex:0 0 44px !important;
+    width:44px !important;
+    min-width:44px !important;
+    height:44px !important;
+    min-height:44px !important;
+    padding:0 !important;
+    box-sizing:border-box;
   }
   .tt-more-menu.tt-more-menu-right{
     right:0 !important;
     left:auto !important;
-    min-width:210px;
-    max-width:calc(100vw - 24px);
+    min-width:min(210px, 100%);
+    max-width:min(100%, calc(100vw - 24px));
+    box-sizing:border-box;
+  }
+}
+@media (max-width:359px){
+  .tt-quick-compact > .tt-btn-combo-handoff,
+  .tt-quick-compact > .tt-btn-ask-compact,
+  .tt-hotel-actions-row .tt-btn-combo-handoff,
+  .tt-hotel-actions-row .tt-btn-ask-compact{
+    font-size:.78rem !important;
+    padding:.42rem .4rem !important;
   }
 }
 

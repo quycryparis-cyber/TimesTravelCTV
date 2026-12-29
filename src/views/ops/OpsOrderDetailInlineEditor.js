@@ -317,18 +317,36 @@ export function formatVietnamOrderDateTimeM01(raw) {
 
 export function formatOrderBookingDateTimeDisplayM01(order = {}) {
   if (!order || typeof order !== 'object') return '—';
+  // Thẻ 32 M04/M14: Prefer immutable first-creation timestamp (createdAt || bookedAt) in Vietnam time (DD/MM/YYYY · HH:mm), fallback to bookingDate/bookedDate
+  const createdRaw = String(order.createdAt || '').trim();
+  if (createdRaw && extractVietnamTimeHhMmM01(createdRaw)) {
+    const fmtCreated = formatVietnamOrderDateTimeM01(createdRaw);
+    if (fmtCreated && fmtCreated !== '—') return fmtCreated;
+  }
+  const bookedAtRaw = String(order.bookedAt || '').trim();
+  if (bookedAtRaw && extractVietnamTimeHhMmM01(bookedAtRaw)) {
+    const fmtBooked = formatVietnamOrderDateTimeM01(bookedAtRaw);
+    if (fmtBooked && fmtBooked !== '—') return fmtBooked;
+  }
   const rawPrimary = String(order.bookingDate || order.bookedDate || '').trim();
   const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(rawPrimary);
   if (isoMatch) {
     const dmy = `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
-    const hhMm = extractVietnamTimeHhMmM01(order.bookedAt)
+    const hhMm = extractVietnamTimeHhMmM01(bookedAtRaw)
       || extractVietnamTimeHhMmM01(rawPrimary)
-      || extractVietnamTimeHhMmM01(order.createdAt);
+      || extractVietnamTimeHhMmM01(createdRaw);
     return hhMm ? `${dmy} · ${hhMm}` : dmy;
   }
-  const tsRaw = String(order.createdAt || order.bookedAt || order.bookingDate || order.bookedDate || '').trim();
+  const tsRaw = String(createdRaw || bookedAtRaw || rawPrimary || '').trim();
   if (!tsRaw) return '—';
   return formatVietnamOrderDateTimeM01(tsRaw);
+}
+
+export function sanitizeCustomerDisplayTextM02(raw, fallback = '') {
+  const s = String(raw ?? '').trim();
+  if (!s) return fallback;
+  if (/^retail$/i.test(s)) return fallback;
+  return s.replace(/\bRETAIL\b/g, 'Khách lẻ');
 }
 
 function foldViM02(str) {
@@ -491,12 +509,15 @@ export function initCustomerDraftFromOrderM02(ord = {}) {
     ? String(ord.partnerCustomerId || ord.ctvId || ord.agencyId || ord.customerId || '').trim()
     : '';
   return {
+    orderName: sanitizeCustomerDisplayTextM02(ord.orderName, ''),
+    orderNameLocked: ord.orderNameLocked === true,
+    internalNote: String(ord.internalNote || '').trim(),
     customerMode: mode,
     customerType: subType,
     customerId: mode === 'RETAIL' ? retailId : partnerId,
     retailCustomerId: retailId,
     retailCustomerName: mode === 'RETAIL'
-      ? String(ord.retailCustomerName || ord.customerName || '').trim()
+      ? sanitizeCustomerDisplayTextM02(ord.retailCustomerName || ord.customerName || '', '')
       : '',
     retailProfileCode: mode === 'RETAIL'
       ? String(ord.retailProfileCode || ord.customerProfileCode || '').trim()
@@ -505,9 +526,9 @@ export function initCustomerDraftFromOrderM02(ord = {}) {
     agencyId: mode === 'CTV_AGENCY' && subType === 'AGENCY' ? String(ord.agencyId || partnerId).trim() : '',
     ctvId: mode === 'CTV_AGENCY' ? String(ord.ctvId || partnerId).trim() : '',
     ctvUid: mode === 'CTV_AGENCY' ? String(ord.ctvUid || '').trim() : '',
-    ctvName: mode === 'CTV_AGENCY' ? String(ord.ctvName || ord.payerName || '').trim() : '',
+    ctvName: mode === 'CTV_AGENCY' ? sanitizeCustomerDisplayTextM02(ord.ctvName || ord.payerName || '', '') : '',
     ctvProfileCode: mode === 'CTV_AGENCY' ? String(ord.ctvProfileCode || '').trim() : '',
-    guestRepName: String(ord.guestRepName || '').trim(),
+    guestRepName: sanitizeCustomerDisplayTextM02(ord.guestRepName || '', ''),
     guestPhone: String(ord.guestPhone || ord.ctvPhone || '').trim(),
     branch: String(ord.branch || '').trim()
   };
@@ -522,14 +543,14 @@ export function buildCustomerHeaderPatchM02(draft = {}) {
   const partnerId = isPartner ? String(draft.partnerCustomerId || draft.ctvId || draft.customerId || '').trim() : '';
   const nextCtvId = isPartner ? String(draft.ctvId || partnerId).trim() : '';
   const nextCtvUid = isPartner ? String(draft.ctvUid || '').trim() : '';
-  const nextCtvName = isPartner ? String(draft.ctvName || '').trim() : '';
+  const nextCtvName = isPartner ? sanitizeCustomerDisplayTextM02(draft.ctvName || '', '') : '';
   const nextCtvCode = isPartner ? String(draft.ctvProfileCode || '').trim() : '';
   const nextAgencyId = isPartner && nextType === 'AGENCY' ? String(draft.agencyId || partnerId).trim() : '';
-  return {
+  const patch = {
     customerType: nextType,
     customerId: isPartner ? partnerId : retailId,
     retailCustomerId: retailId,
-    retailCustomerName: isPartner ? '' : String(draft.retailCustomerName || '').trim(),
+    retailCustomerName: isPartner ? '' : sanitizeCustomerDisplayTextM02(draft.retailCustomerName || '', ''),
     retailProfileCode: isPartner ? '' : String(draft.retailProfileCode || '').trim(),
     partnerCustomerId: partnerId,
     agencyId: nextAgencyId,
@@ -538,9 +559,16 @@ export function buildCustomerHeaderPatchM02(draft = {}) {
     ctvName: nextCtvName,
     ctvProfileCode: nextCtvCode,
     payerName: nextCtvName,
-    guestRepName: String(draft.guestRepName || '').trim(),
+    guestRepName: sanitizeCustomerDisplayTextM02(draft.guestRepName || '', ''),
     guestPhone: String(draft.guestPhone || '').trim()
   };
+  if (draft.orderName !== undefined) {
+    patch.orderName = sanitizeCustomerDisplayTextM02(draft.orderName, '');
+  }
+  if (draft.orderNameLocked !== undefined) {
+    patch.orderNameLocked = draft.orderNameLocked === true;
+  }
+  return patch;
 }
 
 export function mountScopedCustomerPickerM02(doc, client, draft, opts = {}) {
@@ -1656,18 +1684,24 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
         const custDraft = initCustomerDraftFromOrderM02(state.order);
         const headerPatch = {
           ...buildCustomerHeaderPatchM02(custDraft),
-          branch: state.order.branch || '',
           totalReceivable: fin.totalReceivable
         };
+        const canEditBranchOrSales = Boolean(actor.isSuperAdmin || (actor.isManager && !isCeoRoleClient(actor)));
+        if (canEditBranchOrSales && state.order.branch !== undefined) {
+          headerPatch.branch = state.order.branch || '';
+        }
         if (canActorEditAccountingNote(actor, state.order)) {
           headerPatch.accountingNote = String(state.order.accountingNote || '');
         }
         if (typeof client.updateOrderHeader === 'function') {
           await client.updateOrderHeader(code, headerPatch);
         }
-        if (typeof client.upsertOrderItem === 'function') {
+        const saveItemFn = typeof client.upsertOrderItem === 'function'
+          ? (oc, it) => client.upsertOrderItem(oc, it)
+          : (typeof client.updateOrderItem === 'function' ? (oc, it) => client.updateOrderItem(oc, it) : null);
+        if (saveItemFn) {
           for (const it of orderDraftPayload.items) {
-            await client.upsertOrderItem(code, it);
+            await saveItemFn(code, it);
           }
         }
         if (destroyed) return;
@@ -1854,7 +1888,8 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
     const shRight = doc.createElement('span');
     shRight.className = 'tt-m01-date';
     shRight.setAttribute('data-m01-order-datetime', 'true');
-    shRight.textContent = `Ngày đặt ${formatOrderBookingDateTimeDisplayM01(state.order)}`;
+    shRight.setAttribute('data-booking-date-immutable', 'true');
+    shRight.textContent = `Ngày đặt: ${formatOrderBookingDateTimeDisplayM01(state.order)}`;
     subhead.append(shLeft, shRight);
     root.appendChild(subhead);
 
@@ -1905,6 +1940,51 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
 
     if (customerEditing && !isOrderReadOnly) {
       const edCustDraft = initCustomerDraftFromOrderM02(state.order);
+
+      // 1/5: Tên đơn hàng + nút xóa nhanh
+      const orderNameRow = doc.createElement('div');
+      orderNameRow.className = 'tt-m01-field';
+      const orderNameLbl = doc.createElement('span');
+      orderNameLbl.className = 'tt-m01-lbl';
+      orderNameLbl.textContent = 'Tên đơn hàng';
+      const orderNameInpWrap = doc.createElement('div');
+      orderNameInpWrap.style.cssText = 'display:flex;gap:6px;align-items:center';
+      const orderNameInp = doc.createElement('input');
+      orderNameInp.type = 'text';
+      orderNameInp.className = 'tt-m01-input';
+      orderNameInp.setAttribute('data-field', 'orderName');
+      orderNameInp.setAttribute('data-customer-field', 'orderName');
+      orderNameInp.setAttribute('data-customer-inline-field', 'orderName');
+      orderNameInp.placeholder = 'Nhập tên đơn hàng (tùy chọn)';
+      orderNameInp.value = String(edCustDraft.orderName || '');
+      orderNameInp.readOnly = isOrderReadOnly;
+      orderNameInp.addEventListener('input', () => {
+        edCustDraft.orderName = orderNameInp.value;
+        edCustDraft.orderNameLocked = true;
+        state.order.orderName = orderNameInp.value;
+        state.order.orderNameLocked = true;
+        dirty = true;
+      });
+      const clearNameBtn = doc.createElement('button');
+      clearNameBtn.type = 'button';
+      clearNameBtn.className = 'tt-m01-outline-btn';
+      clearNameBtn.setAttribute('data-action', 'clear-order-name');
+      clearNameBtn.setAttribute('aria-label', 'Xóa tên đơn hàng');
+      clearNameBtn.textContent = '\u00d7';
+      clearNameBtn.addEventListener('click', () => {
+        orderNameInp.value = '';
+        edCustDraft.orderName = '';
+        edCustDraft.orderNameLocked = true;
+        state.order.orderName = '';
+        state.order.orderNameLocked = true;
+        dirty = true;
+        orderNameInp.focus();
+      });
+      orderNameInpWrap.append(orderNameInp, clearNameBtn);
+      orderNameRow.append(orderNameLbl, orderNameInpWrap);
+      liveRefs.allOrderInputs.push(orderNameInp);
+      custBody.appendChild(orderNameRow);
+
       const pickerHandle = mountScopedCustomerPickerM02(doc, client, edCustDraft, {
         readOnly: isOrderReadOnly,
         fieldAttr: 'data-customer-field',
@@ -1925,24 +2005,27 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       );
       custBody.appendChild(pickerHandle.el);
 
-      const branchRow = doc.createElement('div');
-      branchRow.className = 'tt-m01-field';
-      const branchLbl = doc.createElement('span');
-      branchLbl.className = 'tt-m01-lbl';
-      branchLbl.textContent = 'Văn phòng';
-      const branchInp = doc.createElement('input');
-      branchInp.type = 'text';
-      branchInp.className = 'tt-m01-input';
-      branchInp.setAttribute('data-customer-field', 'branch');
-      branchInp.value = String(state.order.branch || '');
-      branchInp.readOnly = isOrderReadOnly;
-      branchInp.addEventListener('input', () => {
-        state.order.branch = branchInp.value;
-        dirty = true;
-      });
-      liveRefs.allOrderInputs.push(branchInp);
-      branchRow.append(branchLbl, branchInp);
-      custBody.appendChild(branchRow);
+      const canEditBranchOrSales = Boolean(actor.isSuperAdmin || (actor.isManager && !isCeoRoleClient(actor)));
+      if (canEditBranchOrSales) {
+        const branchRow = doc.createElement('div');
+        branchRow.className = 'tt-m01-field';
+        const branchLbl = doc.createElement('span');
+        branchLbl.className = 'tt-m01-lbl';
+        branchLbl.textContent = 'Văn phòng';
+        const branchInp = doc.createElement('input');
+        branchInp.type = 'text';
+        branchInp.className = 'tt-m01-input';
+        branchInp.setAttribute('data-customer-field', 'branch');
+        branchInp.value = String(state.order.branch || '');
+        branchInp.readOnly = isOrderReadOnly;
+        branchInp.addEventListener('input', () => {
+          state.order.branch = branchInp.value;
+          dirty = true;
+        });
+        liveRefs.allOrderInputs.push(branchInp);
+        branchRow.append(branchLbl, branchInp);
+        custBody.appendChild(branchRow);
+      }
     } else {
       const custGrid = doc.createElement('div');
       custGrid.className = 'tt-m01-cust-grid';
@@ -1950,11 +2033,12 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
         state.order.customerType,
         Boolean(state.order.ctvName || state.order.ctvId || state.order.ctvUid || state.order.partnerCustomerId)
       );
-      const custTypeFull = (normalizeCustomerModeM02(state.order.customerType, Boolean(state.order.ctvName)) === 'CTV_AGENCY' && state.order.ctvName)
-        ? `${custTypeDisp} · ${state.order.ctvName}`
+      const cleanCtvName = sanitizeCustomerDisplayTextM02(state.order.ctvName, '');
+      const custTypeFull = (normalizeCustomerModeM02(state.order.customerType, Boolean(cleanCtvName)) === 'CTV_AGENCY' && cleanCtvName)
+        ? `${custTypeDisp} · ${cleanCtvName}`
         : custTypeDisp;
       const custFields = [
-        { key: 'guestRepName', label: 'Khách nhận phòng', value: state.order.guestRepName || '—' },
+        { key: 'guestRepName', label: 'Tên khách', value: sanitizeCustomerDisplayTextM02(state.order.guestRepName, '—') },
         { key: 'guestPhone', label: 'Điện thoại', value: state.order.guestPhone || state.order.ctvPhone || '—' },
         { key: 'customerType', label: 'Loại khách', value: custTypeFull },
         { key: 'branch', label: 'Văn phòng', value: state.order.branch || '—' },
