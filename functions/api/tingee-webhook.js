@@ -30,6 +30,7 @@ import {
   formatBranchDisplayLabel,
   formatCanonicalBranchCode,
   isQrEligibleAccountGroup,
+  isRecordTestData,
   normalizeFundAccountGroup,
   normalizeCanonicalStaffId,
   cleanOpsDocId,
@@ -140,13 +141,13 @@ export async function syncTingeeTxToReconcileSheet(env, sysCfg, rowPayload, fetc
     String(rowPayload.txDate || ''),
     String(rowPayload.txDate || '').slice(0, 7),
     String(rowPayload.orderCode || ''),
-    String(rowPayload.txCode || ''),
-    String(rowPayload.billId || ''),
+    String(rowPayload.bankStatementCode || rowPayload.txCode || ''),
+    String(rowPayload.tingeeBillId || rowPayload.billId || ''),
     String(rowPayload.paymentChannelLabel || 'QR Tingee'),
     Math.round(Number(rowPayload.amount) || 0),
     String(rowPayload.voucherNo || ''),
     String(rowPayload.statusLabel || ''),
-    rowPayload.qrPointAwarded ? 1 : 0,
+    rowPayload.qrPointAwarded && !rowPayload.isTestData ? 1 : 0,
     String(rowPayload.salesLabel || ''),
     String(rowPayload.branchLabel || ''),
     String(rowPayload.bankAccount || ''),
@@ -204,6 +205,126 @@ export async function onRequestOptions(context) {
 export function extractOrderCodeFromTingeeContent(content = '') {
   const m = CANONICAL_ORDER_CODE_RE.exec(String(content || '').trim());
   return m ? String(m[1]).trim().toUpperCase() : '';
+}
+
+/**
+ * Pure Tingee webhook payload normalizer (Thẻ 32 M08 [8.2]):
+ * - Supports BOTH flat payloads AND nested `transactionInfos[]` arrays (`body.transactionInfos`,
+ *   `body.data.transactionInfos`, `body.payload.transactionInfos`, or singular `body.transactionInfo`).
+ * - Strictly separates 3 distinct identity fields:
+ *     1. `tingeeBillId`: ONLY from structured `billId` / `referenceLabelCode` / `orderId` (NEVER inferred from transfer content!)
+ *     2. `tingeeTransactionId`: Tingee internal `transactionId`
+ *     3. `bankStatementCode`: Bank statement reference `code` / `transactionCode` / `bankRef` (matches col J of tab `TK công ty`)
+ */
+export function extractTingeeWebhookTransactions(body = {}, nowIso = new Date().toISOString()) {
+  const root = body && typeof body === 'object' ? body : {};
+  const dataWrap = root.data && typeof root.data === 'object' && !Array.isArray(root.data) ? root.data : {};
+  const payloadWrap = root.payload && typeof root.payload === 'object' && !Array.isArray(root.payload) ? root.payload : {};
+
+  let rawItems = [];
+  if (Array.isArray(root.transactionInfos) && root.transactionInfos.length > 0) {
+    rawItems = root.transactionInfos;
+  } else if (Array.isArray(dataWrap.transactionInfos) && dataWrap.transactionInfos.length > 0) {
+    rawItems = dataWrap.transactionInfos;
+  } else if (Array.isArray(payloadWrap.transactionInfos) && payloadWrap.transactionInfos.length > 0) {
+    rawItems = payloadWrap.transactionInfos;
+  } else if (root.transactionInfo && typeof root.transactionInfo === 'object' && !Array.isArray(root.transactionInfo)) {
+    rawItems = [root.transactionInfo];
+  } else {
+    rawItems = [{}];
+  }
+
+  const rootBillId = sanitizeOpsText(
+    root.billId || dataWrap.billId || payloadWrap.billId
+    || root.referenceLabelCode || dataWrap.referenceLabelCode
+    || root.orderId || dataWrap.orderId || '',
+    80
+  );
+  const rootBank = sanitizeOpsText(
+    root.bank || root.bankName || dataWrap.bank || dataWrap.bankName || payloadWrap.bank || 'MBB',
+    24
+  ).toUpperCase();
+  const rootAcc = sanitizeOpsText(
+    root.accountNumber || root.accountNo || dataWrap.accountNumber || dataWrap.accountNo || '',
+    64
+  ).replace(/\s+/g, '');
+  const rootVa = sanitizeOpsText(
+    root.vaAccountNumber || root.qrAccount || root.virtualAccount
+    || dataWrap.vaAccountNumber || dataWrap.qrAccount || dataWrap.virtualAccount || '',
+    64
+  ).replace(/\s+/g, '');
+
+  return rawItems.map((rawItem) => {
+    const item = rawItem && typeof rawItem === 'object' ? rawItem : {};
+    const tingeeBillId = sanitizeOpsText(
+      item.billId || item.referenceLabelCode || item.orderId || rootBillId || '',
+      80
+    );
+    const tingeeTransactionId = sanitizeOpsText(
+      item.transactionId || item.tingeeTransactionId || root.transactionId || root.tingeeTransactionId
+      || dataWrap.transactionId || payloadWrap.transactionId || '',
+      80
+    );
+    const bankStatementCode = sanitizeOpsText(
+      item.code || item.transactionCode || item.bankRef || item.referenceCode || item.txRef
+      || root.code || root.transactionCode || root.bankRef || root.referenceCode || root.txRef
+      || dataWrap.code || dataWrap.transactionCode || dataWrap.bankRef
+      || payloadWrap.code || payloadWrap.transactionCode || payloadWrap.bankRef || '',
+      80
+    );
+    const txCode = bankStatementCode || tingeeTransactionId;
+    const bankName = sanitizeOpsText(item.bank || item.bankName || rootBank || 'MBB', 24).toUpperCase();
+    const accountNumber = sanitizeOpsText(item.accountNumber || item.accountNo || rootAcc || '', 64).replace(/\s+/g, '');
+    const vaAccountNumber = sanitizeOpsText(
+      item.vaAccountNumber || item.qrAccount || item.virtualAccount || rootVa || '',
+      64
+    ).replace(/\s+/g, '');
+    const amount = Math.round(Number(
+      item.amount ?? item.transferAmount ?? root.amount ?? root.transferAmount ?? dataWrap.amount ?? payloadWrap.amount ?? 0
+    ) || 0);
+    const content = sanitizeOpsText(
+      item.content || item.description || item.memo
+      || root.content || root.description || root.memo
+      || dataWrap.content || dataWrap.description || payloadWrap.content || '',
+      500
+    );
+    const txDate = normalizeIsoDate(
+      item.transactionDate || item.txDate || root.transactionDate || root.txDate || dataWrap.transactionDate || payloadWrap.transactionDate,
+      nowIso
+    );
+    const payerName = sanitizeOpsText(
+      item.payerName || item.counterAccountName || root.payerName || root.counterAccountName || dataWrap.payerName || '',
+      160
+    );
+    const fundAccountGroup = normalizeFundAccountGroup(
+      item.accountGroup || item.fundAccountGroup || root.accountGroup || root.fundAccountGroup || 'COMPANY_BANK'
+    );
+    const paymentIntentId = sanitizeOpsText(item.paymentIntentId || root.paymentIntentId || dataWrap.paymentIntentId || '', 80);
+    const explicitOrderCode = cleanOpsDocId(item.orderCode || root.orderCode || dataWrap.orderCode || '', 48).toUpperCase();
+    const isTestData = Boolean(
+      item.isTestData === true || item.isAcceptanceTest === true || root.isTestData === true || root.isAcceptanceTest === true
+    );
+    const itemDataEnv = item.dataEnv === 'live' ? 'live' : (item.dataEnv === 'pilot' ? 'pilot' : '');
+
+    return {
+      bankName,
+      accountNumber,
+      vaAccountNumber,
+      tingeeBillId,
+      tingeeTransactionId,
+      bankStatementCode,
+      txCode,
+      amount,
+      content,
+      txDate,
+      payerName,
+      fundAccountGroup,
+      paymentIntentId,
+      explicitOrderCode,
+      isTestData,
+      itemDataEnv
+    };
+  });
 }
 
 function normalizeRootOrderCode(orderCode, explicitRoot = '') {
@@ -328,6 +449,8 @@ function buildEmptySalesPointsSummary(staffId, salesEmail, salesName, nowIso) {
     outsideWebOrderPoints: 0,
     qrPaidPoints: 0,
     qrPaidOrdersCount: 0,
+    testQrPaidPoints: 0,
+    testQrPaidOrdersCount: 0,
     lastClosedPeriodKey: '',
     expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
     deductedFromCommission: false,
@@ -470,6 +593,10 @@ export async function onRequestPost(context) {
     candidateSecret = liveSecret;
   }
 
+  // Normalize flat or transactionInfos[] payload early so ping/challenge probes detect nested transactions accurately
+  const extractedTxs = extractTingeeWebhookTransactions(body, nowIso);
+  const firstTx = extractedTxs[0] || {};
+
   // Tingee Portal Webhook URL Validation (Method 1: Challenge-Response `plainToken` -> `encryptedToken = HMAC-SHA256(plainToken)`).
   // Strictly read-only: returns HTTP 200 with encryptedToken and performs ZERO Firestore / accounting writes.
   const rawPlainToken = String(
@@ -480,7 +607,7 @@ export async function onRequestPost(context) {
   ).trim();
   const rawEventLower = String(body.event || body.type || body.eventType || '').trim().toLowerCase();
   const hasTxFields = Boolean(
-    body.transactionCode || body.bankRef || body.referenceCode || body.txRef || Number(body.amount ?? body.transferAmount ?? 0) > 0
+    firstTx.txCode || firstTx.bankStatementCode || firstTx.tingeeTransactionId || Number(firstTx.amount || 0) > 0
   );
   if (rawPlainToken && !hasTxFields && (!rawEventLower || rawEventLower.includes('validat') || rawEventLower === 'ping' || rawEventLower === 'test' || rawEventLower === 'verify')) {
     const challengeSecret = (reqClientId && liveClientId && reqClientId === liveClientId)
@@ -531,8 +658,8 @@ export async function onRequestPost(context) {
   }
 
   // Signed Tingee Webhook URL Verification / Ping probe (returns HTTP 200 code '00' with ZERO accounting writes)
-  const rawTxCodeProbe = String(body.transactionCode || body.bankRef || body.referenceCode || body.txRef || '').trim();
-  const rawAmtProbe = Number(body.amount ?? body.transferAmount ?? 0);
+  const rawTxCodeProbe = String(firstTx.txCode || '').trim();
+  const rawAmtProbe = Number(firstTx.amount || 0);
   const rawTypeProbe = String(body.type || body.event || body.eventType || '').trim().toUpperCase();
   if ((!rawTxCodeProbe && (!Number.isFinite(rawAmtProbe) || rawAmtProbe <= 0)) || rawTypeProbe === 'PING' || rawTypeProbe === 'TEST' || rawTypeProbe === 'VERIFY') {
     return jsonResponse(
@@ -561,77 +688,6 @@ export async function onRequestPost(context) {
   const finCfg = sysCfg.financeLiveConfig && typeof sysCfg.financeLiveConfig === 'object' ? sysCfg.financeLiveConfig : {};
   const cfg = resolveTingeeEnvConfig(env, sysCfg, matchedTingeeEnv || 'uat');
 
-  // Look up matching Tingee QR intent early so a real Tingee webhook for a Pilot test QR
-  // safely routes to Pilot (`dataEnv: 'pilot'`) without touching Live books or weakening the Live Safety Gate.
-  const preBillId = sanitizeOpsText(body.billId || body.referenceLabelCode || body.orderId || '', 80);
-  const preVaAcc = sanitizeOpsText(body.vaAccountNumber || body.qrAccount || body.virtualAccount || '', 64).replace(/\s+/g, '');
-  const preContent = sanitizeOpsText(body.content || body.description || body.memo || '', 500);
-  const preOrderCode = extractOrderCodeFromTingeeContent(preContent) || cleanOpsDocId(body.orderCode || '', 48).toUpperCase();
-  const preAmount = Math.round(Number(body.amount ?? body.transferAmount ?? 0) || 0);
-  let matchedIntentDocId = '';
-  let matchedIntentDataEnv = '';
-  let matchedIntentIsAcceptanceTest = false;
-  let matchedIntentAmount = 0;
-  let matchedIntentQrAccount = '';
-  if (preBillId || body.paymentIntentId || preVaAcc || preOrderCode) {
-    if (body.paymentIntentId) {
-      matchedIntentDocId = cleanOpsDocId(`TINGEE_INTENT__${body.paymentIntentId}`, 120);
-      const snapPre = await fsGetDoc(env, saToken, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, matchedIntentDocId, fetcher).catch(() => null);
-      if (snapPre?.data) {
-        if (snapPre.data.dataEnv) matchedIntentDataEnv = String(snapPre.data.dataEnv);
-        if (snapPre.data.isAcceptanceTest === true) matchedIntentIsAcceptanceTest = true;
-        matchedIntentAmount = Math.round(Number(snapPre.data.amount) || 0);
-        matchedIntentQrAccount = String(snapPre.data.qrAccount || '').replace(/\s+/g, '');
-      }
-    } else {
-      const allEvtDocs = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, { pageSize: 200, maxPages: 2, maxDocs: 400 }, fetcher).catch(() => []);
-      const intents = allEvtDocs.filter((it) => it?.data?.recordType === 'TINGEE_QR_INTENT');
-      const found = (preBillId && intents.find((it) => it.data.billId === preBillId))
-        || (preVaAcc && intents.find((it) => String(it.data.qrAccount || '').replace(/\s+/g, '') === preVaAcc))
-        || (preOrderCode && intents.find((it) => it.data.orderCode === preOrderCode && it.data.status === 'PENDING_PAYMENT' && (!preAmount || Math.round(Number(it.data.amount) || 0) === preAmount)))
-        || null;
-      if (found?.id) {
-        matchedIntentDocId = found.id;
-        if (found.data?.dataEnv) matchedIntentDataEnv = String(found.data.dataEnv);
-        if (found.data?.isAcceptanceTest === true) matchedIntentIsAcceptanceTest = true;
-        matchedIntentAmount = Math.round(Number(found.data?.amount) || 0);
-        matchedIntentQrAccount = String(found.data?.qrAccount || '').replace(/\s+/g, '');
-      }
-    }
-  }
-
-  const dataEnv = body.dataEnv === 'live'
-    ? 'live'
-    : (body.dataEnv === 'pilot'
-      ? 'pilot'
-      : (matchedIntentDataEnv === 'pilot'
-        ? 'pilot'
-        : (matchedTingeeEnv === 'live' ? 'live' : 'pilot')));
-
-  // Rule #6: Hard Live Safety Gate — NEVER auto-issue receipts on Live unless Founder explicitly turned ON
-  // (or an explicit Pre-2027 small acceptance test QR intent <= 20.000đ is being live-verified).
-  const tingeeAutoReceiptLiveEnabled = cfg.tingeeAutoReceiptLiveEnabled === true
-    || sysCfg.tingeeAutoReceiptLiveEnabled === true
-    || finCfg.tingeeAutoReceiptLiveEnabled === true;
-  const allowPre2027AcceptanceTest = Boolean(
-    nowMs < Date.parse('2027-01-01T00:00:00+07:00')
-    && (matchedIntentIsAcceptanceTest || (matchedIntentDocId && matchedIntentAmount > 0 && matchedIntentAmount <= 20000))
-  );
-  if (dataEnv === 'live' && !tingeeAutoReceiptLiveEnabled && !allowPre2027AcceptanceTest) {
-    return jsonResponse(
-      {
-        ok: false,
-        code: '03',
-        error: 'TINGEE_AUTO_RECEIPT_LIVE_OFF',
-        dataEnv: 'live',
-        tingeeAutoReceiptLiveEnabled: false,
-        message: 'Tự động lập Phiếu thu Tingee trên Live đang TẮT mặc định chờ nghiệm thu thực tế.'
-      },
-      503,
-      corsHeaders
-    );
-  }
-
   const ksCheck = assertFinanceWriteAllowed({
     ...finCfg,
     ...sysCfg,
@@ -641,47 +697,144 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: false, code: '03', error: ksCheck.error, message: ksCheck.message }, ksCheck.status || 423, corsHeaders);
   }
 
-  // Parse Tingee standard webhook payload fields
-  const bankName = sanitizeOpsText(body.bank || body.bankName || 'MBB', 24).toUpperCase();
-  const accountNumber = sanitizeOpsText(body.accountNumber || body.accountNo || '', 64).replace(/\s+/g, '');
-  const vaAccountNumber = sanitizeOpsText(body.vaAccountNumber || body.qrAccount || '', 64).replace(/\s+/g, '');
-  const txCode = sanitizeOpsText(body.transactionCode || body.bankRef || body.referenceCode || body.txRef || '', 80);
-  const amount = Math.round(Number(body.amount ?? body.transferAmount ?? 0) || 0);
-  const content = sanitizeOpsText(body.content || body.description || body.memo || '', 500);
-  const billIdFromContent = (/\b(QRD[A-Z0-9]{6,24})\b/i.exec(content) || [])[1] || '';
-  const billId = preBillId || billIdFromContent;
-  const txDate = normalizeIsoDate(body.transactionDate || body.txDate, nowIso);
-  const payerName = sanitizeOpsText(body.payerName || body.counterAccountName || '', 160);
-  const fundAccountGroup = normalizeFundAccountGroup(body.accountGroup || body.fundAccountGroup || 'COMPANY_BANK');
-
-  const lockKey = buildTingeeEventLockKey(bankName, vaAccountNumber || accountNumber, txCode);
-  if (!lockKey) {
-    return jsonResponse({ ok: false, code: '01', error: 'MISSING_ACCOUNT_OR_TX_CODE', message: 'Thiếu số tài khoản hoặc transactionCode.' }, 400, corsHeaders);
-  }
-  if (!Number.isSafeInteger(amount) || amount <= 0) {
-    return jsonResponse({ ok: false, code: '01', error: 'INVALID_AMOUNT', message: 'Số tiền giao dịch phải > 0.' }, 400, corsHeaders);
-  }
-
   const cfgPrefixPt = sanitizeCounterPrefix(finCfg.voucherPrefixPt, 'PT');
-  const bankTxDocId = cleanOpsDocId(`tx_${dataEnv}_${txCode}`, 96);
-  const isCompanyAcc = isOfficialCompanyAccountOrVa(accountNumber, vaAccountNumber, cfg, sysCfg)
-    || Boolean(matchedIntentQrAccount && vaAccountNumber && vaAccountNumber === matchedIntentQrAccount);
+  const tingeeAutoReceiptLiveEnabled = cfg.tingeeAutoReceiptLiveEnabled === true
+    || sysCfg.tingeeAutoReceiptLiveEnabled === true
+    || finCfg.tingeeAutoReceiptLiveEnabled === true;
 
-  // Pre-load staff directory map so orders missing explicit salesStaffId still resolve canonical NVxxx + branch
-  const staffDocsPre = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 200, maxPages: 1, maxDocs: 200 }, fetcher).catch(() => []);
-  const staffByEmailMap = new Map();
-  for (const sRow of staffDocsPre) {
-    const sd = sRow?.data || {};
-    const sid = normalizeCanonicalStaffId(sd.staffId || sRow.id || '');
-    if (!sid) continue;
-    const primaryUid = String(sd.uid || (Array.isArray(sd.linkedUids) ? sd.linkedUids[0] : '') || '').trim();
-    const ems = [sd.email, sd.workEmail, sd.loginEmail, ...(Array.isArray(sd.linkedEmails) ? sd.linkedEmails : [])]
-      .map((x) => String(x || '').trim().toLowerCase())
-      .filter(Boolean);
-    for (const em of ems) staffByEmailMap.set(em, { staffId: sid, uid: primaryUid, branch: sd.branch || '', branchCode: sd.branchCode || '', fullName: sd.fullName || sd.name || '' });
-  }
+  // Lazy-cached pre-loaded intents & staff directory shared across all items in `transactionInfos[]`
+  let cachedIntentDocs = null;
+  const loadIntentDocsOnce = async () => {
+    if (cachedIntentDocs !== null) return cachedIntentDocs;
+    const allEvtDocs = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, { pageSize: 200, maxPages: 2, maxDocs: 400 }, fetcher).catch(() => []);
+    cachedIntentDocs = allEvtDocs.filter((it) => it?.data?.recordType === 'TINGEE_QR_INTENT');
+    return cachedIntentDocs;
+  };
 
-  try {
+  let staffByEmailMap = null;
+  const loadStaffMapOnce = async () => {
+    if (staffByEmailMap !== null) return staffByEmailMap;
+    const staffDocsPre = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 200, maxPages: 1, maxDocs: 200 }, fetcher).catch(() => []);
+    staffByEmailMap = new Map();
+    for (const sRow of staffDocsPre) {
+      const sd = sRow?.data || {};
+      const sid = normalizeCanonicalStaffId(sd.staffId || sRow.id || '');
+      if (!sid) continue;
+      const primaryUid = String(sd.uid || (Array.isArray(sd.linkedUids) ? sd.linkedUids[0] : '') || '').trim();
+      const ems = [sd.email, sd.workEmail, sd.loginEmail, ...(Array.isArray(sd.linkedEmails) ? sd.linkedEmails : [])]
+        .map((x) => String(x || '').trim().toLowerCase())
+        .filter(Boolean);
+      for (const em of ems) {
+        staffByEmailMap.set(em, { staffId: sid, uid: primaryUid, branch: sd.branch || '', branchCode: sd.branchCode || '', fullName: sd.fullName || sd.name || '' });
+      }
+    }
+    return staffByEmailMap;
+  };
+
+  const processSingleTxItem = async (txItem) => {
+    const preBillId = txItem.tingeeBillId;
+    const preVaAcc = txItem.vaAccountNumber;
+    const preContent = txItem.content;
+    const preOrderCode = extractOrderCodeFromTingeeContent(preContent) || txItem.explicitOrderCode;
+    const preAmount = txItem.amount;
+    let matchedIntentDocId = '';
+    let matchedIntentDataEnv = '';
+    let matchedIntentIsAcceptanceTest = false;
+    let matchedIntentAmount = 0;
+    let matchedIntentQrAccount = '';
+
+    if (preBillId || txItem.paymentIntentId || preVaAcc || preOrderCode) {
+      if (txItem.paymentIntentId) {
+        matchedIntentDocId = cleanOpsDocId(`TINGEE_INTENT__${txItem.paymentIntentId}`, 120);
+        const snapPre = await fsGetDoc(env, saToken, OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, matchedIntentDocId, fetcher).catch(() => null);
+        if (snapPre?.data) {
+          if (snapPre.data.dataEnv) matchedIntentDataEnv = String(snapPre.data.dataEnv);
+          if (isRecordTestData(snapPre.data)) matchedIntentIsAcceptanceTest = true;
+          matchedIntentAmount = Math.round(Number(snapPre.data.amount) || 0);
+          matchedIntentQrAccount = String(snapPre.data.qrAccount || '').replace(/\s+/g, '');
+        }
+      } else {
+        const intents = await loadIntentDocsOnce();
+        const sharedCompanyVa = String(cfg?.companyAccount?.vaAccountNumber || '').replace(/\s+/g, '');
+        const found = (preBillId && intents.find((it) => String(it.data.billId || '').trim() === preBillId))
+          || (preVaAcc && preVaAcc !== sharedCompanyVa && intents.find((it) => String(it.data.qrAccount || '').replace(/\s+/g, '') === preVaAcc && it.data.status === 'PENDING_PAYMENT'))
+          || (preOrderCode && preAmount > 0 && intents.find((it) => it.data.orderCode === preOrderCode && it.data.status === 'PENDING_PAYMENT' && Math.round(Number(it.data.amount) || 0) === preAmount && (!preVaAcc || !it.data.qrAccount || String(it.data.qrAccount).replace(/\s+/g, '') === preVaAcc)))
+          || null;
+        if (found?.id) {
+          matchedIntentDocId = found.id;
+          if (found.data?.dataEnv) matchedIntentDataEnv = String(found.data.dataEnv);
+          if (isRecordTestData(found.data)) matchedIntentIsAcceptanceTest = true;
+          matchedIntentAmount = Math.round(Number(found.data?.amount) || 0);
+          matchedIntentQrAccount = String(found.data?.qrAccount || '').replace(/\s+/g, '');
+        }
+      }
+    }
+
+    const dataEnv = txItem.itemDataEnv === 'live'
+      ? 'live'
+      : (txItem.itemDataEnv === 'pilot'
+        ? 'pilot'
+        : (body.dataEnv === 'live'
+          ? 'live'
+          : (body.dataEnv === 'pilot'
+            ? 'pilot'
+            : (matchedIntentDataEnv === 'pilot'
+              ? 'pilot'
+              : (matchedTingeeEnv === 'live' ? 'live' : 'pilot')))));
+
+    // Rule #6: Hard Live Safety Gate — NEVER auto-issue receipts on Live unless Founder explicitly turned ON
+    // (or an explicit Pre-2027 small acceptance test QR intent <= 20.000đ is being live-verified).
+    const allowPre2027AcceptanceTest = Boolean(
+      nowMs < Date.parse('2027-01-01T00:00:00+07:00')
+      && (matchedIntentIsAcceptanceTest || (matchedIntentDocId && matchedIntentAmount > 0 && matchedIntentAmount <= 20000))
+    );
+    if (dataEnv === 'live' && !tingeeAutoReceiptLiveEnabled && !allowPre2027AcceptanceTest) {
+      return {
+        httpStatus: 503,
+        payload: {
+          ok: false,
+          code: '03',
+          error: 'TINGEE_AUTO_RECEIPT_LIVE_OFF',
+          dataEnv: 'live',
+          tingeeAutoReceiptLiveEnabled: false,
+          message: 'Tự động lập Phiếu thu Tingee trên Live đang TẮT mặc định chờ nghiệm thu thực tế.'
+        }
+      };
+    }
+
+    // Strict structured fields (ZERO billId inference from transfer content!)
+    const bankName = txItem.bankName;
+    const accountNumber = txItem.accountNumber;
+    const vaAccountNumber = txItem.vaAccountNumber;
+    const tingeeBillId = preBillId;
+    const tingeeTransactionId = txItem.tingeeTransactionId;
+    const bankStatementCode = txItem.bankStatementCode;
+    const txCode = txItem.txCode;
+    const amount = txItem.amount;
+    const content = txItem.content;
+    const txDate = txItem.txDate;
+    const payerName = txItem.payerName;
+    const fundAccountGroup = txItem.fundAccountGroup;
+
+    const lockKey = buildTingeeEventLockKey(bankName, vaAccountNumber || accountNumber, txCode);
+    if (!lockKey) {
+      return {
+        httpStatus: 400,
+        payload: { ok: false, code: '01', error: 'MISSING_ACCOUNT_OR_TX_CODE', message: 'Thiếu số tài khoản hoặc transactionCode.' }
+      };
+    }
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      return {
+        httpStatus: 400,
+        payload: { ok: false, code: '01', error: 'INVALID_AMOUNT', message: 'Số tiền giao dịch phải > 0.' }
+      };
+    }
+
+    const bankTxDocId = cleanOpsDocId(`tx_${dataEnv}_${txCode}`, 96);
+    const isCompanyAcc = isOfficialCompanyAccountOrVa(accountNumber, vaAccountNumber, cfg, sysCfg)
+      || Boolean(matchedIntentQrAccount && vaAccountNumber && vaAccountNumber === matchedIntentQrAccount);
+    const staffMap = await loadStaffMapOnce();
+
     const txResult = await runFirestoreTransaction(env, saToken, async (rawTx) => {
       const tx = createCoalescingTxProxy(rawTx, env);
 
@@ -705,7 +858,12 @@ export async function onRequestPost(context) {
           routingOutcome: existingLock.data.routingOutcome || 'IDEMPOTENT_REPLAY',
           voucherNo: existingLock.data.voucherNo || '',
           voucherType: existingLock.data.voucherType || '',
-          qrPointAwarded: false
+          tingeeBillId: existingLock.data.tingeeBillId || existingLock.data.billId || tingeeBillId,
+          tingeeTransactionId: existingLock.data.tingeeTransactionId || tingeeTransactionId,
+          bankStatementCode: existingLock.data.bankStatementCode || existingLock.data.txCode || bankStatementCode,
+          isTestData: isRecordTestData(existingLock.data),
+          qrPointAwarded: false,
+          testQrPointAwarded: false
         };
       }
       const existingBankTx = snap1.get(bankTxDocName);
@@ -718,16 +876,21 @@ export async function onRequestPost(context) {
           lockKey,
           routingOutcome: 'DUPLICATE_BANK_TX_SKIPPED',
           voucherNo: existingBankTx.data.linkedVoucherNo || '',
-          qrPointAwarded: false
+          tingeeBillId: existingBankTx.data.tingeeBillId || existingBankTx.data.qrRef || tingeeBillId,
+          tingeeTransactionId: existingBankTx.data.tingeeTransactionId || tingeeTransactionId,
+          bankStatementCode: existingBankTx.data.bankStatementCode || existingBankTx.data.bankRef || bankStatementCode,
+          isTestData: isRecordTestData(existingBankTx.data),
+          qrPointAwarded: false,
+          testQrPointAwarded: false
         };
       }
 
       const intent = intentDocName ? (snap1.get(intentDocName)?.data || null) : null;
-      const effectiveBillId = billId || String(intent?.billId || '');
+      const effectiveBillId = tingeeBillId || String(intent?.billId || '').trim();
       const targetOrderCode = String(
         intent?.orderCode
         || extractOrderCodeFromTingeeContent(content)
-        || cleanOpsDocId(body.orderCode || '', 48).toUpperCase()
+        || txItem.explicitOrderCode
       ).trim().toUpperCase();
 
       let order = null;
@@ -739,7 +902,16 @@ export async function onRequestPost(context) {
         }
       }
 
-      const isDynamicQrMatch = Boolean(intent || (vaAccountNumber && billId));
+      // Propagate explicit isTestData flag (M05 — NEVER inferred from date alone; only from explicit test/acceptance markers!)
+      const isTestData = Boolean(
+        txItem.isTestData === true
+        || matchedIntentIsAcceptanceTest === true
+        || allowPre2027AcceptanceTest === true
+        || isRecordTestData(intent)
+        || isRecordTestData(order)
+      );
+
+      const isDynamicQrMatch = Boolean(intent || (vaAccountNumber && tingeeBillId));
       const classification = classifyTingeeCreditEvent({
         isCompanyAccount: isCompanyAcc,
         fundAccountGroup,
@@ -770,6 +942,8 @@ export async function onRequestPost(context) {
           accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
           dataEnv,
           provider: 'TINGEE',
+          isTestData,
+          isAcceptanceTest: isTestData,
           orderCode: order ? order.orderCode : '',
           suggestedOrderCodes: targetOrderCode ? [targetOrderCode] : [],
           salesEmail: String(order?.salesEmail || ''),
@@ -780,7 +954,10 @@ export async function onRequestPost(context) {
           linkedBankTxId: bankTxDocId,
           canonicalTxCode: gdCode,
           bankAccount: vaAccountNumber || accountNumber,
-          bankRef: txCode,
+          bankRef: bankStatementCode || txCode,
+          bankStatementCode,
+          tingeeTransactionId,
+          tingeeBillId: effectiveBillId,
           qrRef: effectiveBillId,
           isVerifiedDynamicQr: isDynamicQrMatch,
           paymentChannel: isDynamicQrMatch ? 'qr_tingee' : 'bank_transfer_normal',
@@ -813,6 +990,8 @@ export async function onRequestPost(context) {
           canonicalTxCode: gdCode,
           dataEnv,
           provider: 'TINGEE',
+          isTestData,
+          isAcceptanceTest: isTestData,
           direction: BANK_TX_DIRECTIONS.IN,
           amount,
           allocatedAmount: 0,
@@ -821,8 +1000,11 @@ export async function onRequestPost(context) {
           accountGroup: fundAccountGroup,
           fundAccountGroup,
           bankAccount: vaAccountNumber || accountNumber,
-          txRef: txCode,
-          bankRef: txCode,
+          txRef: bankStatementCode || txCode,
+          bankRef: bankStatementCode || txCode,
+          bankStatementCode,
+          tingeeTransactionId,
+          tingeeBillId: effectiveBillId,
           qrRef: effectiveBillId,
           isVerifiedDynamicQr: isDynamicQrMatch,
           paymentChannel: isDynamicQrMatch ? 'qr_tingee' : 'bank_transfer_normal',
@@ -855,10 +1037,15 @@ export async function onRequestPost(context) {
           provider: 'TINGEE',
           dataEnv,
           tingeeEnv: matchedTingeeEnv || 'uat',
+          isTestData,
+          isAcceptanceTest: isTestData,
           bankName,
           accountNumber,
           vaAccountNumber,
           txCode,
+          bankStatementCode,
+          tingeeTransactionId,
+          tingeeBillId: effectiveBillId,
           billId: effectiveBillId,
           orderCode: order ? order.orderCode : targetOrderCode,
           amount,
@@ -868,6 +1055,7 @@ export async function onRequestPost(context) {
           routingOutcome: classification.reasonCode,
           autoIssuedPt: false,
           qrPointAwarded: false,
+          testQrPointAwarded: false,
           createdAt: nowIso
         });
 
@@ -877,7 +1065,17 @@ export async function onRequestPost(context) {
           entityType: 'qr_webhook_event',
           entityId: lockKey,
           dataEnv,
-          detail: { reasonCode: classification.reasonCode, orderCode: targetOrderCode, ptcNo, amount, txCode }
+          detail: {
+            reasonCode: classification.reasonCode,
+            orderCode: targetOrderCode,
+            ptcNo,
+            amount,
+            txCode,
+            tingeeBillId: effectiveBillId,
+            tingeeTransactionId,
+            bankStatementCode,
+            isTestData
+          }
         });
 
         tx.flush();
@@ -889,18 +1087,26 @@ export async function onRequestPost(context) {
           routingOutcome: classification.reasonCode,
           voucherNo: ptcNo,
           voucherType: EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT,
+          tingeeBillId: effectiveBillId,
+          tingeeTransactionId,
+          bankStatementCode,
+          isTestData,
           autoIssuedPt: false,
           qrPointAwarded: false,
+          testQrPointAwarded: false,
           sheetSyncRowPayload: {
             txDate,
             orderCode: order ? order.orderCode : targetOrderCode,
             txCode,
+            bankStatementCode,
+            tingeeBillId: effectiveBillId,
             billId: effectiveBillId,
             paymentChannelLabel: isDynamicQrMatch ? 'QR Tingee' : 'Chuyển khoản thường',
             amount,
             voucherNo: ptcNo,
             statusLabel: `PTC Chờ đối soát (${classification.reasonCode})`,
             qrPointAwarded: false,
+            isTestData,
             salesLabel: sanitizeOpsText(order?.salesName || order?.salesEmail || '', 80),
             branchLabel: formatBranchDisplayLabel(order?.branchCode || order?.branch || '') || String(order?.branch || ''),
             bankAccount: vaAccountNumber || accountNumber,
@@ -910,12 +1116,12 @@ export async function onRequestPost(context) {
         };
       }
 
-      // Route B: Exact Match -> Auto-issue PT + update Web & Sheet sync + +1 QR Sales Point (max 1/root order)
+      // Route B: Exact Match -> Auto-issue PT + update Web & Sheet sync + +1 QR Sales Point ONLY when 100% paid via verified dynamic QR
       const idxNames = collectOrderIndexDocNames(env, order);
       const rootOrderCode = normalizeRootOrderCode(order.orderCode, order.rootOrderCode);
       const qrDedupKey = buildSalesPointDedupKey('QR_PAID', rootOrderCode);
       const salesEmailLower = String(order.salesEmail || order.createdBy || '').trim().toLowerCase();
-      const matchedStaff = salesEmailLower ? staffByEmailMap.get(salesEmailLower) : null;
+      const matchedStaff = salesEmailLower ? staffMap.get(salesEmailLower) : null;
       const staffId = normalizeCanonicalStaffId(order.salesStaffId || order.staffId || matchedStaff?.staffId || '')
         || (salesEmailLower ? cleanOpsDocId(`SALES_${salesEmailLower.split('@')[0].toUpperCase()}`, 24) : '');
       const resolvedBranchCode = formatCanonicalBranchCode(order.branchCode || order.branch || matchedStaff?.branchCode || matchedStaff?.branch || '');
@@ -947,20 +1153,35 @@ export async function onRequestPost(context) {
         && order.hasManualNonQrReceipt !== true
         && order.qrPointBlockedByReversal !== true
       );
-      // Chị Linh's Rule #3 (v6.9.2): Whenever Tingee confirms a successful dynamic QR transaction
-      // on an eligible order, award +1 QR point to Sales ONCE ONLY per root order (dedupKey QR_PAID__<root>),
-      // even if customer pays in multiple transfers or mixed QR + normal transfer.
-      const eligibleForQrPoint = Boolean(
-        amount > 0
-        && order.qrPointBlockedByReversal !== true
-        && order.status !== OPS_ITEM_STATUSES.CANCELLED
-        && order.isDeleted !== true
+
+      // Thẻ 32 M08 [8.2] A + M05:
+      // Award +1 QR point ONLY when:
+      //   1. remainingReceivableAfter === 0 (100% paid in full)
+      //   2. allReceiptsViaDynamicQr === true (0 manual transfer mixed in)
+      //   3. Verified system QR intent evidence: tingeeBillId matches system-created TINGEE_QR_INTENT + valid bankStatementCode
+      //   4. Max 1 point per root order (dedupKey QR_PAID__<rootOrderCode>)
+      const hasVerifiedIntentBillMatch = Boolean(
+        intent
+        && intent.recordType === 'TINGEE_QR_INTENT'
+        && effectiveBillId
+        && (!intent.billId || String(intent.billId).trim() === effectiveBillId)
+        && (!tingeeBillId || !intent.billId || String(intent.billId).trim() === tingeeBillId)
       );
+      const hasValidBankStatementCode = Boolean(bankStatementCode);
+      const hasVerifiedQrEvidence = Boolean(hasVerifiedIntentBillMatch && hasValidBankStatementCode);
       const isFullyPaidByDynamicQr = Boolean(
         netPayable > 0
         && netCustomerReceivedAfter >= netPayable
         && remainingReceivableAfter === 0
         && allReceiptsViaDynamicQr
+      );
+      const eligibleForQrPoint = Boolean(
+        amount > 0
+        && isFullyPaidByDynamicQr
+        && hasVerifiedQrEvidence
+        && order.qrPointBlockedByReversal !== true
+        && order.status !== OPS_ITEM_STATUSES.CANCELLED
+        && order.isDeleted !== true
       );
 
       const allocId = cleanOpsDocId(`alloc_${gdCode}_${order.orderCode}_${nowMs}`, 120);
@@ -972,14 +1193,19 @@ export async function onRequestPost(context) {
         orderCode: order.orderCode,
         dataEnv,
         provider: 'TINGEE',
+        isTestData,
+        isAcceptanceTest: isTestData,
         direction: BANK_TX_DIRECTIONS.IN,
         amount,
         status: ALLOCATION_STATUSES.ACTIVE,
         accountGroup: 'COMPANY_BANK',
         fundAccountGroup: 'COMPANY_BANK',
         bankAccount: vaAccountNumber || accountNumber,
-        txRef: txCode,
-        bankRef: txCode,
+        txRef: bankStatementCode || txCode,
+        bankRef: bankStatementCode || txCode,
+        bankStatementCode,
+        tingeeTransactionId,
+        tingeeBillId: effectiveBillId,
         qrRef: effectiveBillId,
         isVerifiedDynamicQr: true,
         paymentChannel: 'qr_tingee',
@@ -987,7 +1213,7 @@ export async function onRequestPost(context) {
         txDate,
         sourceType: 'tingee_webhook',
         sourceTag: 'TINGEE_QR_AUTO_RECEIPT',
-        note: `Tự động lập Phiếu thu A4 từ Tingee VietQR (${billId || txCode})`,
+        note: `Tự động lập Phiếu thu A4 từ Tingee VietQR (${effectiveBillId || txCode})`,
         allocatedBy: SYSTEM_TINGEE_ACTOR.email,
         allocatedAt: nowIso,
         createdAt: nowIso,
@@ -1005,6 +1231,8 @@ export async function onRequestPost(context) {
         accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
         dataEnv,
         provider: 'TINGEE',
+        isTestData,
+        isAcceptanceTest: isTestData,
         orderCode: order.orderCode,
         rootOrderCode,
         orderGuestRepName: String(order.guestRepName || ''),
@@ -1016,7 +1244,10 @@ export async function onRequestPost(context) {
         linkedBankTxId: bankTxDocId,
         canonicalTxCode: gdCode,
         bankAccount: vaAccountNumber || accountNumber,
-        bankRef: txCode,
+        bankRef: bankStatementCode || txCode,
+        bankStatementCode,
+        tingeeTransactionId,
+        tingeeBillId: effectiveBillId,
         qrRef: effectiveBillId,
         isVerifiedDynamicQr: true,
         paymentChannel: 'qr_tingee',
@@ -1032,10 +1263,11 @@ export async function onRequestPost(context) {
         signedAmount: amount,
         partyName: resolvedPayer,
         payerName: resolvedPayer,
-        reason: `Thu tiền đơn hàng ${order.orderCode} qua Tingee VietQR động (${billId || txCode})`,
+        reason: `Thu tiền đơn hàng ${order.orderCode} qua Tingee VietQR động (${effectiveBillId || txCode})`,
         paymentMethod: 'bank_transfer',
         voucherDate: txDate,
         txDate,
+        statementDate: txDate,
         note: content || `Tingee QR tự lập phiếu (${txCode})`,
         status: 'active',
         exportablePdf: true,
@@ -1052,6 +1284,8 @@ export async function onRequestPost(context) {
         canonicalTxCode: gdCode,
         dataEnv,
         provider: 'TINGEE',
+        isTestData,
+        isAcceptanceTest: isTestData,
         direction: BANK_TX_DIRECTIONS.IN,
         amount,
         allocatedAmount: amount,
@@ -1060,13 +1294,17 @@ export async function onRequestPost(context) {
         accountGroup: 'COMPANY_BANK',
         fundAccountGroup: 'COMPANY_BANK',
         bankAccount: vaAccountNumber || accountNumber,
-        txRef: txCode,
-        bankRef: txCode,
+        txRef: bankStatementCode || txCode,
+        bankRef: bankStatementCode || txCode,
+        bankStatementCode,
+        tingeeTransactionId,
+        tingeeBillId: effectiveBillId,
         qrRef: effectiveBillId,
         isVerifiedDynamicQr: true,
         paymentChannel: 'qr_tingee',
         paymentChannelLabel: 'QR Tingee',
         txDate,
+        statementDate: txDate,
         description: content,
         sourceType: 'tingee_webhook',
         sourceTag: 'TINGEE_QR_AUTO_RECEIPT',
@@ -1080,8 +1318,8 @@ export async function onRequestPost(context) {
         updatedAt: nowIso
       });
 
-      // Parallel +1 QR Sales Point (max 1 point per root order whenever Tingee confirms successful dynamic QR)
-      let qrPointAwarded = false;
+      // Parallel +1 QR Sales Point (M08 [8.2] A + M05: strictly separates qrPaidPoints [real] vs testQrPaidPoints [TEST])
+      let qrPointAwardedRaw = false;
       let alreadyHasQrPoint = false;
       if (qrDedupKey) {
         const existingQrLedger = extraSnaps.get(fsDocName(env, OPS_COLLECTIONS.SALES_POINTS_LEDGER, qrDedupKey));
@@ -1094,14 +1332,16 @@ export async function onRequestPost(context) {
           const pts = SALES_POINTS_RULES.QR_AUTO_PAID;
           const curAvail = Math.max(0, Number(prevSum.availablePoints) || 0);
           const curDebt = Math.max(0, Number(prevSum.pendingReversalDebt) || 0);
-          const debtOffset = Math.min(pts, curDebt);
-          const netAdded = pts - debtOffset;
+          const debtOffset = isTestData ? 0 : Math.min(pts, curDebt);
+          const netAdded = isTestData ? 0 : (pts - debtOffset);
 
           tx.set(OPS_COLLECTIONS.SALES_POINTS_LEDGER, qrDedupKey, {
             entryId: qrDedupKey,
             dedupKey: qrDedupKey,
             dataEnv,
             provider: 'TINGEE',
+            isTestData,
+            isAcceptanceTest: isTestData,
             type: 'CREDIT',
             eventType: 'QR_PAID',
             staffId,
@@ -1115,16 +1355,21 @@ export async function onRequestPost(context) {
             pointsDelta: pts,
             debtOffset,
             netAvailableDelta: netAdded,
-            amountVndEquivalent: pts * SALES_POINTS_RULES.POINT_VALUE_VND,
+            amountVndEquivalent: isTestData ? 0 : pts * SALES_POINTS_RULES.POINT_VALUE_VND,
             paidViaQr: true,
             allReceiptsViaDynamicQr,
             voucherNo: ptNo,
-            bankRef: txCode,
-            qrRef: billId,
+            bankRef: bankStatementCode || txCode,
+            bankStatementCode,
+            tingeeTransactionId,
+            tingeeBillId: effectiveBillId,
+            qrRef: effectiveBillId,
             expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
             deductedFromCommission: false,
             actorEmail: SYSTEM_TINGEE_ACTOR.email,
-            note: `Cộng +1 điểm QR cho đơn gốc ${rootOrderCode} (Tingee xác nhận giao dịch QR thành công · tối đa 1 điểm/đơn)`,
+            note: isTestData
+              ? `[TEST] Ghi nhận +1 điểm QR thử nghiệm cho đơn gốc ${rootOrderCode} (tách riêng testQrPaidPoints, không cộng số thật)`
+              : `Cộng +1 điểm QR cho đơn gốc ${rootOrderCode} (thu đủ 100% bằng QR động Tingee · tối đa 1 điểm/đơn)`,
             createdAt: nowIso
           });
 
@@ -1135,22 +1380,28 @@ export async function onRequestPost(context) {
             salesName: sanitizeOpsText(order.salesName || matchedStaff?.fullName || prevSum.salesName || staffId, 120),
             branch: resolvedBranchLabel || prevSum.branch || '',
             branchCode: resolvedBranchCode || prevSum.branchCode || '',
-            availablePoints: curAvail + netAdded,
-            pendingReversalDebt: curDebt - debtOffset,
-            lifetimeEarnedPoints: Math.max(0, Number(prevSum.lifetimeEarnedPoints) || 0) + pts,
-            qrPaidPoints: Math.max(0, Number(prevSum.qrPaidPoints) || 0) + pts,
-            qrPaidOrdersCount: Math.max(0, Number(prevSum.qrPaidOrdersCount) || 0) + 1,
+            availablePoints: isTestData ? curAvail : (curAvail + netAdded),
+            pendingReversalDebt: isTestData ? curDebt : (curDebt - debtOffset),
+            lifetimeEarnedPoints: Math.max(0, Number(prevSum.lifetimeEarnedPoints) || 0) + (isTestData ? 0 : pts),
+            qrPaidPoints: Math.max(0, Number(prevSum.qrPaidPoints) || 0) + (isTestData ? 0 : pts),
+            qrPaidOrdersCount: Math.max(0, Number(prevSum.qrPaidOrdersCount) || 0) + (isTestData ? 0 : 1),
+            testQrPaidPoints: Math.max(0, Number(prevSum.testQrPaidPoints) || 0) + (isTestData ? pts : 0),
+            testQrPaidOrdersCount: Math.max(0, Number(prevSum.testQrPaidOrdersCount) || 0) + (isTestData ? 1 : 0),
             expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
             deductedFromCommission: false,
             updatedAt: nowIso
           });
-          qrPointAwarded = true;
+          qrPointAwardedRaw = true;
         }
       }
+
+      const realQrPointAwarded = Boolean(qrPointAwardedRaw && !isTestData);
+      const testQrPointAwarded = Boolean(qrPointAwardedRaw && isTestData);
 
       const prevMask = Math.max(0, Math.min(63, Math.floor(Number(order.confirmedAccountMask ?? order.accountMask) || 0)));
       const nextOrder = {
         ...order,
+        ...(isTestData ? { isTestData: true } : {}),
         actualReceived: actualReceivedAfter,
         netCustomerReceived: netCustomerReceivedAfter,
         remainingReceivable: remainingReceivableAfter,
@@ -1163,10 +1414,14 @@ export async function onRequestPost(context) {
         paymentMethodLabel: nextNormalBankTotal > 0 ? 'QR + CK thường' : 'QR Tingee',
         allReceiptsViaDynamicQr,
         paidViaQr: isFullyPaidByDynamicQr || nextDynamicQrTotal > 0,
-        qrPointAwarded: Boolean(order.qrPointAwarded === true || alreadyHasQrPoint || qrPointAwarded),
+        qrPointAwarded: Boolean(order.qrPointAwarded === true || (!isTestData && (alreadyHasQrPoint || realQrPointAwarded))),
+        testQrPointAwarded: Boolean(order.testQrPointAwarded === true || (isTestData && (alreadyHasQrPoint || testQrPointAwarded))),
         confirmedAccountMask: prevMask | ACCOUNT_GROUP_BITS.COMPANY_ACCOUNT,
-        lastQrBankRef: txCode,
-        lastQrRef: billId || txCode,
+        lastQrBankRef: bankStatementCode || txCode,
+        lastBankStatementCode: bankStatementCode,
+        lastTingeeTransactionId: tingeeTransactionId,
+        lastTingeeBillId: effectiveBillId,
+        lastQrRef: effectiveBillId || txCode,
         sheetSyncPending: true,
         lastReceiptSyncedAt: nowIso,
         crmCashEvents: appendCrmCashEvent(order, {
@@ -1187,6 +1442,9 @@ export async function onRequestPost(context) {
           status: 'PAID',
           paidAmount: amount,
           paidTxCode: txCode,
+          bankStatementCode,
+          tingeeTransactionId,
+          tingeeBillId: effectiveBillId,
           paidVoucherNo: ptNo,
           paidAt: nowIso,
           updatedAt: nowIso
@@ -1199,11 +1457,16 @@ export async function onRequestPost(context) {
         provider: 'TINGEE',
         dataEnv,
         tingeeEnv: matchedTingeeEnv || 'uat',
+        isTestData,
+        isAcceptanceTest: isTestData,
         bankName,
         accountNumber,
         vaAccountNumber,
         txCode,
-        billId,
+        bankStatementCode,
+        tingeeTransactionId,
+        tingeeBillId: effectiveBillId,
+        billId: effectiveBillId,
         orderCode: order.orderCode,
         rootOrderCode,
         amount,
@@ -1213,7 +1476,10 @@ export async function onRequestPost(context) {
         routingOutcome: 'AUTO_ISSUED_PT',
         autoIssuedPt: true,
         remainingReceivableAfter,
-        qrPointAwarded,
+        allReceiptsViaDynamicQr,
+        hasVerifiedQrEvidence,
+        qrPointAwarded: realQrPointAwarded,
+        testQrPointAwarded,
         qrPointDedupKey: qrDedupKey,
         createdAt: nowIso
       });
@@ -1248,8 +1514,13 @@ export async function onRequestPost(context) {
           gdCode,
           amount,
           remainingReceivableAfter,
-          qrPointAwarded,
+          qrPointAwarded: realQrPointAwarded,
+          testQrPointAwarded,
+          isTestData,
           txCode,
+          tingeeBillId: effectiveBillId,
+          tingeeTransactionId,
+          bankStatementCode,
           pushNotificationId: pushNotifDoc.notificationId
         }
       });
@@ -1263,11 +1534,18 @@ export async function onRequestPost(context) {
         routingOutcome: 'AUTO_ISSUED_PT',
         voucherNo: ptNo,
         voucherType: VOUCHER_TYPES.RECEIPT,
+        tingeeBillId: effectiveBillId,
+        tingeeTransactionId,
+        bankStatementCode,
+        isTestData,
         autoIssuedPt: true,
         actualReceivedAfter,
         remainingReceivableAfter,
-        qrPointAwarded,
-        qrPointDedupKey: qrPointAwarded ? qrDedupKey : '',
+        allReceiptsViaDynamicQr,
+        hasVerifiedQrEvidence,
+        qrPointAwarded: realQrPointAwarded,
+        testQrPointAwarded,
+        qrPointDedupKey: qrPointAwardedRaw ? qrDedupKey : '',
         pushNotificationId: pushNotifDoc.notificationId,
         pushPayload: {
           dataEnv,
@@ -1285,12 +1563,15 @@ export async function onRequestPost(context) {
           txDate,
           orderCode: order.orderCode,
           txCode,
+          bankStatementCode,
+          tingeeBillId: effectiveBillId,
           billId: effectiveBillId,
           paymentChannelLabel: 'QR Tingee',
           amount,
           voucherNo: ptNo,
           statusLabel: 'PT Tự lập (Khớp QR Tingee)',
-          qrPointAwarded,
+          qrPointAwarded: realQrPointAwarded,
+          isTestData,
           salesLabel: sanitizeOpsText(order.salesName || matchedStaff?.fullName || salesEmailLower || staffId, 80),
           branchLabel: resolvedBranchLabel || String(order.branch || ''),
           bankAccount: vaAccountNumber || accountNumber,
@@ -1340,7 +1621,37 @@ export async function onRequestPost(context) {
     }
 
     const { sheetSyncRowPayload: _omitPayload, pushPayload: _omitPushPayload, ...publicResult } = txResult || {};
-    return jsonResponse({ ok: true, dataEnv, ...publicResult, sheetSync, webPush: webPushStatus }, 200, corsHeaders);
+    return {
+      httpStatus: 200,
+      payload: { ok: true, dataEnv, ...publicResult, sheetSync, webPush: webPushStatus }
+    };
+  };
+
+  try {
+    if (extractedTxs.length <= 1) {
+      const single = await processSingleTxItem(firstTx);
+      return jsonResponse(single.payload, single.httpStatus, corsHeaders);
+    }
+
+    const results = [];
+    for (const item of extractedTxs) {
+      const one = await processSingleTxItem(item);
+      if (one.httpStatus !== 200 && results.length === 0) {
+        return jsonResponse(one.payload, one.httpStatus, corsHeaders);
+      }
+      results.push({ httpStatus: one.httpStatus, ...one.payload });
+    }
+    const primary = results[0] || {};
+    return jsonResponse(
+      {
+        ...primary,
+        ok: true,
+        processedCount: results.length,
+        results
+      },
+      200,
+      corsHeaders
+    );
   } catch (err) {
     const status = Number(err?.status) || 500;
     return jsonResponse(

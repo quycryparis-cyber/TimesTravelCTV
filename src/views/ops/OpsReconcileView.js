@@ -45,6 +45,50 @@ import {
 const MAX_ORDERS_PER_CALL = 10;
 const MAX_DRAIN_ITERATIONS = 40;
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const RECONCILE_MAU4_STYLE_ID = 'tt-ops-reconcile-mau4-styles';
+const DEFAULT_RECONCILE_2027_SHEET_ID = '1XWUPvPu7YiTIdauOi6KqKW3E-bXrzj49rBT2JWl_5Vc';
+const RECONCILE_2027_TAB_GIDS = Object.freeze({
+  COMPANY_BANK: '1503',
+  COMPANY_ACCOUNT: '1503',
+  PL_ACCOUNT: '1504',
+  NTS_ACCOUNT: '2026122301',
+  OTHER_SOURCE: '2026122302'
+});
+
+const RECONCILE_MAU4_SCOPED_CSS = `
+.ops-pc-mau4-filter-bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; background:#FFFFFF; border:1px solid #DCE5E2; border-radius:12px; padding:8px 12px; }
+.ops-pc-mau4-filter-bar .ops-select { min-height:34px; padding:4px 10px; border-radius:8px; border:1px solid #DCE5E2; background:#FFFFFF; color:#182420; font-size:13px; font-weight:700; }
+.ops-pc-mau4-grid { display:grid; grid-template-columns:minmax(0,48fr) minmax(0,52fr); gap:14px; align-items:stretch; }
+.ops-pc-mau4-card { background:#FFFFFF; border:1px solid #DCE5E2; border-radius:14px; padding:16px; display:flex; flex-direction:column; gap:10px; }
+.ops-pc-mau4-card-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; }
+.ops-pc-mau4-title { margin:0; font-size:17px; font-weight:800; color:#113B2B; line-height:1.25; }
+.ops-pc-mau4-supplier { font-size:14.5px; font-weight:700; color:#182420; }
+.ops-pc-mau4-kv { display:flex; flex-direction:column; gap:7px; border-top:1px solid #EDF2F0; padding-top:10px; }
+.ops-pc-mau4-kv-row { display:flex; align-items:baseline; justify-content:space-between; gap:12px; font-size:13.5px; }
+.ops-pc-mau4-kv-lbl { color:#5C6B66; font-weight:500; flex-shrink:0; }
+.ops-pc-mau4-kv-val { color:#182420; font-weight:700; text-align:right; word-break:break-word; font-variant-numeric:tabular-nums; }
+.ops-pc-mau4-kv-val.is-forest { color:#0F513D; font-size:15px; font-weight:800; }
+.ops-pc-mau4-mint-box { display:flex; align-items:flex-start; gap:8px; background:#E5F2EC; border:1px solid #B7DEC9; color:#0F513D; border-radius:10px; padding:10px 12px; font-size:13px; font-weight:600; line-height:1.4; }
+.ops-pc-mau4-warn-box { display:flex; align-items:flex-start; gap:8px; background:#FDF1D6; border:1px solid #F3D19C; color:#92400E; border-radius:10px; padding:10px 12px; font-size:13px; font-weight:600; line-height:1.4; }
+.ops-pc-mau4-danger-box { display:flex; align-items:flex-start; gap:8px; background:#FDECE8; border:1px solid #F5C2B8; color:#991B1B; border-radius:10px; padding:10px 12px; font-size:13px; font-weight:600; line-height:1.4; }
+.ops-pc-mau4-full-btn { width:100%; display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:9px 12px; border-radius:10px; border:1px solid #D3DDD9; background:#FFFFFF; color:#182420; font-size:13.5px; font-weight:700; text-decoration:none; cursor:pointer; box-sizing:border-box; }
+.ops-pc-mau4-full-btn:hover { background:#F4F7F6; border-color:#B5C5BF; }
+.ops-pc-mau4-src-title { font-size:14px; font-weight:800; color:#182420; }
+.ops-pc-mau4-foot-actions { display:flex; flex-direction:column; gap:8px; margin-top:auto; padding-top:4px; }
+@media (max-width: 768px) {
+  .ops-pc-mau4-grid { grid-template-columns:1fr; }
+}
+`;
+
+function ensureMau4PcStyles(doc, rootEl) {
+  if (!doc) return;
+  if (doc.getElementById && doc.getElementById(RECONCILE_MAU4_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = RECONCILE_MAU4_STYLE_ID;
+  style.textContent = RECONCILE_MAU4_SCOPED_CSS;
+  if (doc.head) doc.head.appendChild(style);
+  else if (rootEl) rootEl.appendChild(style);
+}
 
 export const RECONCILE_2027_UI_SPEC = Object.freeze({
   startDate: '2027-01-01',
@@ -1050,8 +1094,173 @@ function createIconSvg(doc, kind) {
     addPath('M7.5 5l5 5-5 5');
   } else if (kind === 'lock') {
     addPath('M6 9V6.5a4 4 0 0 1 8 0V9M5 9h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z');
+  } else if (kind === 'check_circle') {
+    const c = doc.createElementNS(SVG_NS, 'circle');
+    c.setAttribute('cx', '10');
+    c.setAttribute('cy', '10');
+    c.setAttribute('r', '7.5');
+    svg.appendChild(c);
+    addPath('M6.8 10.2l2.2 2.2 4.4-4.8');
+  } else if (kind === 'external_link') {
+    addPath('M11 4h5v5');
+    addPath('M16 4l-7 7');
+    addPath('M14 11v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4');
+  } else if (kind === 'alert_triangle') {
+    addPath('M10 3.2L17.2 16H2.8L10 3.2z');
+    addPath('M10 8v3.5');
+    addPath('M10 14h.01');
+  } else if (kind === 'clock') {
+    const c = doc.createElementNS(SVG_NS, 'circle');
+    c.setAttribute('cx', '10');
+    c.setAttribute('cy', '10');
+    c.setAttribute('r', '7.5');
+    svg.appendChild(c);
+    addPath('M10 6v4l2.8 1.8');
   }
   return svg;
+}
+
+function formatIsoDisplayDdMmYyyy(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(s)) return s;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  return s;
+}
+
+export function resolvePcMau4AutoReconcileState(voucher = {}, matchedTx = null, ovMeta = null, opts = {}) {
+  const v = voucher && typeof voucher === 'object' ? voucher : {};
+  const tx = matchedTx || v.matchedBankTransaction || v.reconciledBankTx || v.bankTransaction || null;
+  const fundGrp = resolveUiFundAccountGroup(v);
+  const fundSourceLabel = ACCOUNT_GROUP_SHORT[fundGrp]
+    || ACCOUNT_GROUP_SHORT[String(v.accountGroup || 'COMPANY_ACCOUNT').toUpperCase()]
+    || 'TK Công ty';
+
+  const approvedAmount = Math.max(0, Math.round(Number(v.approvedAmountVnd ?? v.amount ?? 0) || 0));
+  const rawActualPaid = v.actualPaidVnd !== undefined && v.actualPaidVnd !== null
+    ? Math.max(0, Math.round(Number(v.actualPaidVnd) || 0))
+    : (tx ? Math.max(0, Math.round(Number(tx.amount) || 0)) : approvedAmount);
+  const remainingToPayVnd = v.remainingToPayVnd !== undefined && v.remainingToPayVnd !== null
+    ? Math.max(0, Math.round(Number(v.remainingToPayVnd) || 0))
+    : Math.max(0, approvedAmount - rawActualPaid);
+
+  const stLower = String(v.status || '').trim().toLowerCase();
+  const disbLower = String(v.disbursementStatus || ovMeta?.disbursementStatus || '').trim().toLowerCase();
+  const recLower = String(v.reconcileStatus || v.autoReconcileStatus || '').trim().toLowerCase();
+  const mismatchReason = String(v.reconcileMismatchReason || v.mismatchReason || '').trim();
+
+  const isMismatch = Boolean(
+    mismatchReason
+    || recLower === 'mismatch'
+    || stLower === 'mismatch'
+    || String(v.reviewStatus || '').toUpperCase() === 'ERR'
+  );
+  const isPartialPaid = !isMismatch && Boolean(
+    stLower === 'partial_paid'
+    || disbLower === 'partial_paid'
+    || (approvedAmount > 0 && rawActualPaid > 0 && remainingToPayVnd > 0 && (tx || v.reconciled === true || v.actualPaidVnd > 0))
+  );
+  const isPaid = !isMismatch && !isPartialPaid && Boolean(
+    stLower === 'paid'
+    || disbLower === 'paid'
+    || disbLower === 'matched_paid'
+    || disbLower === 'reconciled'
+    || recLower === 'matched'
+    || (v.reconciled === true && v.waitingBankStatement !== true)
+    || (Boolean(tx) && v.waitingBankStatement !== true && remainingToPayVnd === 0)
+  );
+
+  let statusKey = 'waiting_transfer';
+  let badgeLabel = 'Chờ chuyển';
+  let badgeTone = 'is-peach';
+  if (isMismatch) {
+    statusKey = 'mismatch';
+    badgeLabel = 'Lệch đối soát';
+    badgeTone = 'is-danger';
+  } else if (isPaid) {
+    statusKey = 'paid';
+    badgeLabel = 'Đã chi';
+    badgeTone = 'is-mint';
+  } else if (isPartialPaid) {
+    statusKey = 'partial_paid';
+    badgeLabel = 'Chi một phần';
+    badgeTone = 'is-peach';
+  }
+
+  const pcNo = String(v.voucherNo || 'PC').trim();
+  const orderCode = String(v.orderCode || '').trim();
+  const dncNo = String(v.dncNo || v.proposalNo || v.disbursementProposalNo || v.sourceProposalNo || '').trim();
+  const requester = String(v.proposalCreatedByName || v.requestedByName || v.proposerName || v.createdByName || '').trim();
+  const proposalSummary = dncNo
+    ? (requester ? `${dncNo} \u00b7 ${requester}` : dncNo)
+    : (requester || 'Lập trực tiếp');
+
+  const supplierName = String(
+    v.supplierName || v.partyName || v.receiverName || v.beneficiaryName || (orderCode ? 'Nhà cung cấp' : 'Chi ngoài đơn hàng')
+  ).trim();
+
+  const rawStmtDate = tx?.statementDate || tx?.txDate || v.statementDate || v.bankTxDate || v.reconciledAt || '';
+  const statementDateDisplay = formatIsoDisplayDdMmYyyy(rawStmtDate) || (ovMeta?.statementDateDisplay && ovMeta.statementDateDisplay !== 'Chờ sao kê' ? ovMeta.statementDateDisplay : 'Chờ sao kê');
+  const rawPaidDate = v.actualPaidDate || (isPaid || isPartialPaid ? (rawStmtDate || v.voucherDate) : '');
+  const actualPaidDateDisplay = formatIsoDisplayDdMmYyyy(rawPaidDate) || 'Chờ sao kê';
+
+  const defaultTransferContent = orderCode ? `${pcNo} ${orderCode}` : pcNo;
+  const statementContent = String(
+    tx?.description
+    || tx?.memo
+    || v.bankStatementContent
+    || v.statementDescription
+    || v.transferContent
+    || (isPaid || isPartialPaid ? defaultTransferContent : '')
+  ).trim();
+
+  const displayPaidAmount = (isPaid || isPartialPaid) ? rawActualPaid : approvedAmount;
+  const statementAmount = tx ? Math.max(0, Math.round(Number(tx.amount) || 0)) : ((isPaid || isPartialPaid) ? rawActualPaid : 0);
+
+  let reconcileNoticeTone = 'warn';
+  let reconcileNoticeText = `Chờ sao kê giao dịch Nợ khớp mã ${pcNo}, tài khoản và số tiền. Web sẽ tự ghi Đã chi khi sao kê khớp.`;
+  if (isPaid) {
+    reconcileNoticeTone = 'mint';
+    reconcileNoticeText = 'Đã tự đối soát khớp mã PC, tài khoản và số tiền. Web đã ghi Đã chi.';
+  } else if (isPartialPaid) {
+    reconcileNoticeTone = 'warn';
+    reconcileNoticeText = `Đã khớp một phần qua sao kê Nợ (${formatVnd(rawActualPaid)} / ${formatVnd(approvedAmount)} · còn lại ${formatVnd(remainingToPayVnd)}).`;
+  } else if (isMismatch) {
+    reconcileNoticeTone = 'danger';
+    reconcileNoticeText = `Cảnh báo lệch đối soát: ${mismatchReason || 'Lệch nguồn tài khoản hoặc số tiền so với phiếu duyệt'}. Cần Kế toán tổng hợp kiểm tra.`;
+  }
+
+  const configuredUrl = String(opts.sheetUrl || '').trim();
+  const sheetId = String(opts.sheetId || DEFAULT_RECONCILE_2027_SHEET_ID).trim() || DEFAULT_RECONCILE_2027_SHEET_ID;
+  const tabGid = RECONCILE_2027_TAB_GIDS[fundGrp] || '1503';
+  const sheetUrl = configuredUrl || `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/edit#gid=${tabGid}`;
+
+  return {
+    pcNo,
+    statusKey,
+    badgeLabel,
+    badgeTone,
+    supplierName,
+    orderCode: orderCode || 'Chi ngoài đơn',
+    hasOrderCode: Boolean(orderCode),
+    proposalSummary,
+    actualPaidDateDisplay,
+    fundSourceLabel,
+    fundGroup: fundGrp,
+    approvedAmount,
+    actualPaidAmount: displayPaidAmount,
+    remainingToPayVnd,
+    statementDirectionLabel: `${fundSourceLabel} \u00b7 Giao dịch Nợ`,
+    statementContent: statementContent || 'Chưa có sao kê khớp',
+    statementAmount,
+    statementDateDisplay,
+    reconcileNoticeTone,
+    reconcileNoticeText,
+    isAutoMatched: isPaid,
+    matchedTxId: String(tx?.txId || tx?.gdCode || v.reconciledBankTxId || v.linkedBankTxId || v.bankTxId || '').trim(),
+    sheetUrl
+  };
 }
 
 /**
@@ -1175,6 +1384,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   let voucherFilter = String(params?.voucherFilter || (params?.qrAutoOnly === true ? 'qr_auto_receipt' : 'ALL')).trim().toLowerCase();
   if (!['all', 'qr_auto_receipt'].includes(voucherFilter)) voucherFilter = 'all';
   let accountGroupFilter = String(params?.accountGroup || params?.fundAccountGroup || 'ALL').trim().toUpperCase() || 'ALL';
+  let pcStatusFilter = String(params?.pcStatus || 'ALL').trim().toUpperCase() || 'ALL';
   let monthFilter = '';
   let debtFilter = ['ALL', 'OVERDUE', 'DUE_SOON', 'REFUND'].includes(String(params?.debtFilter || '').toUpperCase())
     ? String(params.debtFilter).toUpperCase()
@@ -1251,6 +1461,7 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   }
 
   hostEl.innerHTML = '';
+  ensureMau4PcStyles(doc, rootEl);
   const container = el(doc, 'div', 'ops-fin-view ops-reconcile-view');
   container.setAttribute('data-ops-reconcile-mode', activeMode);
   hostEl.appendChild(container);
@@ -5659,6 +5870,170 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       return true;
     };
 
+    function findMatchedDebitTxForPc(v) {
+      if (v?.matchedBankTransaction && typeof v.matchedBankTransaction === 'object') return v.matchedBankTransaction;
+      if (v?.reconciledBankTx && typeof v.reconciledBankTx === 'object') return v.reconciledBankTx;
+      const candidateIds = [v?.reconciledBankTxId, v?.linkedBankTxId, v?.bankTxId]
+        .map((x) => String(x || '').trim().toUpperCase())
+        .filter(Boolean);
+      if (candidateIds.length > 0) {
+        const found = transactions.find((t) => {
+          const tid = String(t.txId || '').trim().toUpperCase();
+          const gd = String(t.gdCode || '').trim().toUpperCase();
+          return candidateIds.includes(tid) || (gd && candidateIds.includes(gd));
+        });
+        if (found) return found;
+      }
+      const pcCode = String(v?.voucherNo || '').trim().toUpperCase();
+      if (pcCode) {
+        const alloc = allocations.find((a) => String(a?.voucherNo || a?.pcVoucherNo || '').trim().toUpperCase() === pcCode);
+        if (alloc && alloc.txId) {
+          const found = transactions.find((t) => String(t.txId || '').trim().toUpperCase() === String(alloc.txId).trim().toUpperCase());
+          if (found) return found;
+        }
+        const byDesc = transactions.find((t) => t.direction === 'OUT' && String(t.description || '').toUpperCase().includes(pcCode));
+        if (byDesc) return byDesc;
+      }
+      return null;
+    }
+
+    function openPcDocumentModal(v, mau4) {
+      closeModal();
+      const backdrop = el(doc, 'div', 'ops-modal-backdrop');
+      backdrop.addEventListener('click', (ev) => {
+        if (ev.target === backdrop) closeModal();
+      });
+      const modal = el(doc, 'div', 'ops-modal');
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-label', `Chứng từ ${mau4.pcNo}`);
+      modal.setAttribute('data-modal', 'pc-document-detail');
+
+      const mHead = el(doc, 'div', 'ops-modal-head');
+      mHead.appendChild(el(doc, 'h3', 'ops-modal-title', `Chứng từ · Phiếu chi ${mau4.pcNo}`));
+      const closeX = el(doc, 'button', 'ops-modal-close', '\u00d7');
+      closeX.type = 'button';
+      closeX.setAttribute('aria-label', 'Đóng');
+      closeX.addEventListener('click', closeModal);
+      mHead.appendChild(closeX);
+
+      const kv = el(doc, 'div', 'ops-pc-mau4-kv');
+      [
+        ['Nhà cung cấp / Đối tượng', mau4.supplierName],
+        ['Mã đơn', mau4.orderCode],
+        ['Đề nghị chi', mau4.proposalSummary],
+        ['Nguồn chi', mau4.fundSourceLabel],
+        ['Số tiền thực chi', formatVnd(mau4.actualPaidAmount)],
+        ['Ngày thực chi', mau4.actualPaidDateDisplay],
+        ['Tệp đính kèm / UNC', v.uncFileName || v.attachmentName || v.uncFileId || 'Chưa đính kèm ảnh UNC riêng']
+      ].forEach(([lbl, val]) => {
+        const r = el(doc, 'div', 'ops-pc-mau4-kv-row');
+        r.append(el(doc, 'span', 'ops-pc-mau4-kv-lbl', lbl), el(doc, 'span', 'ops-pc-mau4-kv-val', val));
+        kv.appendChild(r);
+      });
+
+      const actions = el(doc, 'div', 'ops-modal-actions');
+      const attUrl = String(v.attachmentUrl || v.documentUrl || v.uncUrl || '').trim();
+      if (attUrl) {
+        const openAtt = doc.createElement('a');
+        openAtt.href = attUrl;
+        openAtt.target = '_blank';
+        openAtt.rel = 'noopener noreferrer';
+        openAtt.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        openAtt.textContent = 'Mở tệp chứng từ gốc';
+        actions.appendChild(openAtt);
+      }
+      if (isVoucherPdfExportable(v)) {
+        const pdfBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Xuất PDF phiếu chi');
+        pdfBtn.type = 'button';
+        pdfBtn.addEventListener('click', () => {
+          closeModal();
+          handleExportVoucherPdf(v);
+        });
+        actions.appendChild(pdfBtn);
+      }
+      const closeBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Đóng');
+      closeBtn.type = 'button';
+      closeBtn.addEventListener('click', closeModal);
+      actions.appendChild(closeBtn);
+
+      modal.append(mHead, kv, actions);
+      backdrop.appendChild(modal);
+      rootEl.appendChild(backdrop);
+      activeModalBackdrop = backdrop;
+    }
+
+    function openPcBankTxModal(v, matchedTx, mau4) {
+      closeModal();
+      const backdrop = el(doc, 'div', 'ops-modal-backdrop');
+      backdrop.addEventListener('click', (ev) => {
+        if (ev.target === backdrop) closeModal();
+      });
+      const modal = el(doc, 'div', 'ops-modal');
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-label', `Giao dịch sao kê ${mau4.pcNo}`);
+      modal.setAttribute('data-modal', 'pc-bank-tx-detail');
+
+      const mHead = el(doc, 'div', 'ops-modal-head');
+      mHead.appendChild(el(doc, 'h3', 'ops-modal-title', `Giao dịch sao kê · ${mau4.pcNo}`));
+      const closeX = el(doc, 'button', 'ops-modal-close', '\u00d7');
+      closeX.type = 'button';
+      closeX.setAttribute('aria-label', 'Đóng');
+      closeX.addEventListener('click', closeModal);
+      mHead.appendChild(closeX);
+
+      const kv = el(doc, 'div', 'ops-pc-mau4-kv');
+      const sheetCols = mau4.fundGroup === 'PL_ACCOUNT' ? 'AC (Mã PC) · AD (Trạng thái)' : 'U (Mã PC) · V (Trạng thái)';
+      [
+        ['Mã giao dịch sao kê', mau4.matchedTxId || 'Chưa có giao dịch khớp'],
+        ['Nguồn tài khoản', mau4.statementDirectionLabel],
+        ['Nội dung sao kê', mau4.statementContent],
+        ['Số tiền thực chi', mau4.statementAmount > 0 ? formatVnd(mau4.statementAmount) : 'Chờ sao kê'],
+        ['Ngày sao kê', mau4.statementDateDisplay],
+        ['Cột đồng bộ Sheet Đối soát 2027', sheetCols]
+      ].forEach(([lbl, val]) => {
+        const r = el(doc, 'div', 'ops-pc-mau4-kv-row');
+        r.append(el(doc, 'span', 'ops-pc-mau4-kv-lbl', lbl), el(doc, 'span', 'ops-pc-mau4-kv-val', val));
+        kv.appendChild(r);
+      });
+
+      const noticeClass = mau4.reconcileNoticeTone === 'mint'
+        ? 'ops-pc-mau4-mint-box'
+        : (mau4.reconcileNoticeTone === 'danger' ? 'ops-pc-mau4-danger-box' : 'ops-pc-mau4-warn-box');
+      const noticeEl = el(doc, 'div', noticeClass, mau4.reconcileNoticeText);
+
+      const actions = el(doc, 'div', 'ops-modal-actions');
+      const jumpSheet = doc.createElement('a');
+      jumpSheet.href = mau4.sheetUrl;
+      jumpSheet.target = '_blank';
+      jumpSheet.rel = 'noopener noreferrer';
+      jumpSheet.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      jumpSheet.textContent = 'Mở file Đối soát 2027';
+      actions.appendChild(jumpSheet);
+
+      const jumpRecBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Mở bảng Đối soát 2027');
+      jumpRecBtn.type = 'button';
+      jumpRecBtn.addEventListener('click', () => {
+        closeModal();
+        thuchiTab = 'RECONCILE_2027';
+        if (!serverPageState.loadedOnce) {
+          loadServerPaginatedReconcile(1);
+        } else {
+          render();
+        }
+      });
+      actions.appendChild(jumpRecBtn);
+
+      const closeBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Đóng');
+      closeBtn.type = 'button';
+      closeBtn.addEventListener('click', closeModal);
+      actions.appendChild(closeBtn);
+
+      modal.append(mHead, kv, noticeEl, actions);
+      backdrop.appendChild(modal);
+      rootEl.appendChild(backdrop);
+      activeModalBackdrop = backdrop;
+    }
+
     const ptcList = dedupeByKey(
       vouchers.filter((v) => {
         const vt = normalizeVoucherType(v);
@@ -6125,7 +6500,69 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       mintNote.append(el(doc, 'span', 'ops-fin-dot is-emerald'), el(doc, 'strong', 'ops-fin-mint-note-title', 'Có UNC không đồng nghĩa đã thực thu.'));
       container.appendChild(mintNote);
     } else if (thuchiTab === 'PT' || thuchiTab === 'PC') {
-      const list = thuchiTab === 'PT' ? ptList : pcList;
+      const sheetConfigUrl = String(ctx.bootstrap?.config?.reconcile2027SheetUrl || '').trim();
+      const sheetConfigId = String(ctx.bootstrap?.config?.reconcile2027SheetId || DEFAULT_RECONCILE_2027_SHEET_ID).trim();
+
+      let list = thuchiTab === 'PT' ? ptList : pcList;
+      if (thuchiTab === 'PC') {
+        // Mẫu 4 (IMG_09/10) compact status & source filter bar
+        const pcFilterBar = el(doc, 'div', 'ops-pc-mau4-filter-bar');
+        pcFilterBar.setAttribute('data-pc-mau4-filter-bar', 'true');
+
+        const stSel = doc.createElement('select');
+        stSel.className = 'ops-select';
+        stSel.setAttribute('aria-label', 'Lọc trạng thái phiếu chi');
+        stSel.setAttribute('data-pc-filter', 'status');
+        [
+          { value: 'ALL', label: 'Tất cả trạng thái' },
+          { value: 'PAID', label: 'Đã chi' },
+          { value: 'WAITING_TRANSFER', label: 'Chờ chuyển' },
+          { value: 'PARTIAL_PAID', label: 'Chi một phần' },
+          { value: 'MISMATCH', label: 'Lệch đối soát' }
+        ].forEach((opt) => {
+          const o = doc.createElement('option');
+          o.value = opt.value;
+          o.textContent = opt.label;
+          if (pcStatusFilter === opt.value) o.selected = true;
+          stSel.appendChild(o);
+        });
+        stSel.addEventListener('change', () => {
+          pcStatusFilter = stSel.value;
+          pageStates.PC.resetVisibleLimit();
+          render();
+        });
+
+        const srcSel = doc.createElement('select');
+        srcSel.className = 'ops-select';
+        srcSel.setAttribute('aria-label', 'Lọc nguồn chi');
+        srcSel.setAttribute('data-pc-filter', 'accountGroup');
+        FUND_ACCOUNT_GROUP_CHIPS.forEach((grp) => {
+          const o = doc.createElement('option');
+          o.value = grp.value;
+          o.textContent = grp.label;
+          if (accountGroupFilter === grp.value) o.selected = true;
+          srcSel.appendChild(o);
+        });
+        srcSel.addEventListener('change', () => {
+          accountGroupFilter = srcSel.value;
+          resetAllVisibleLimits();
+          render();
+        });
+
+        pcFilterBar.append(stSel, srcSel);
+        container.appendChild(pcFilterBar);
+
+        if (pcStatusFilter !== 'ALL') {
+          list = list.filter((v) => {
+            if (normalizeVoucherType(v) !== 'PC') return false;
+            const ovM = getOutsideVoucherStatusMeta(v);
+            const mTx = findMatchedDebitTxForPc(v);
+            const st = resolvePcMau4AutoReconcileState(v, mTx, ovM, { sheetUrl: sheetConfigUrl, sheetId: sheetConfigId });
+            return st.statusKey.toUpperCase() === pcStatusFilter;
+          });
+        }
+      }
+
       const ps = thuchiTab === 'PT' ? pageStates.PT : pageStates.PC;
       const sliced = ps.slice(list);
       container.appendChild(
@@ -6152,6 +6589,179 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           const ovMeta = getOutsideVoucherStatusMeta(v);
           const isOutsidePc = vt === 'PC' && ovMeta.isOutsideVoucher;
           const isOffsetSource = resolveUiFundAccountGroup(v) === 'SUPPLIER_FUND_OFFSET' || v.isCostAllocationOnly === true;
+
+          // M07 Mẫu 4 (IMG_09 Mobile / IMG_10 Desktop) 2-card detail layout for PC vouchers
+          if (thuchiTab === 'PC' && vt === 'PC') {
+            const matchedTx = findMatchedDebitTxForPc(v);
+            const mau4 = resolvePcMau4AutoReconcileState(v, matchedTx, ovMeta, {
+              sheetUrl: sheetConfigUrl,
+              sheetId: sheetConfigId
+            });
+
+            const pairWrap = el(doc, 'article', 'ops-pc-mau4-grid');
+            pairWrap.setAttribute('data-voucher-no', v.voucherNo || '');
+            pairWrap.setAttribute('data-pc-mau4-pair', 'true');
+            pairWrap.setAttribute('data-pc-mau4-status', mau4.statusKey);
+            if (isOutsidePc) pairWrap.setAttribute('data-outside-pc-card', 'true');
+
+            // Left / Top Card: Phiếu chi PCxxxx
+            const leftCard = el(doc, 'section', 'ops-pc-mau4-card');
+            leftCard.setAttribute('data-pc-mau4-voucher-card', 'true');
+
+            const lHead = el(doc, 'div', 'ops-pc-mau4-card-head');
+            lHead.appendChild(el(doc, 'h3', 'ops-pc-mau4-title', `Phiếu chi ${mau4.pcNo}`));
+            const statusPill = el(doc, 'span', `ops-fin-pill-tag ${mau4.badgeTone}`, mau4.badgeLabel);
+            statusPill.setAttribute('data-pc-mau4-badge', mau4.statusKey);
+            lHead.appendChild(statusPill);
+            leftCard.appendChild(lHead);
+
+            leftCard.appendChild(el(doc, 'div', 'ops-pc-mau4-supplier', mau4.supplierName));
+
+            const kvLeft = el(doc, 'div', 'ops-pc-mau4-kv');
+            const addKvRow = (target, lbl, val, valCls = '') => {
+              const row = el(doc, 'div', 'ops-pc-mau4-kv-row');
+              row.append(
+                el(doc, 'span', 'ops-pc-mau4-kv-lbl', lbl),
+                el(doc, 'span', `ops-pc-mau4-kv-val${valCls ? ` ${valCls}` : ''}`, val)
+              );
+              target.appendChild(row);
+            };
+            addKvRow(kvLeft, 'Mã đơn', mau4.orderCode);
+            addKvRow(kvLeft, 'Đề nghị', mau4.proposalSummary);
+            addKvRow(kvLeft, 'Ngày thực chi', mau4.actualPaidDateDisplay);
+            addKvRow(kvLeft, 'Nguồn chi', mau4.fundSourceLabel);
+            addKvRow(kvLeft, 'Số tiền thực chi', formatVnd(mau4.actualPaidAmount), 'is-forest');
+            leftCard.appendChild(kvLeft);
+
+            // Preserve v6.10.7 date & 2-layer approval/disbursement metadata seamlessly
+            const datesRow = el(doc, 'div', 'ops-fin-m-meta');
+            datesRow.setAttribute('data-voucher-dates', 'true');
+            const txDateSpan = el(doc, 'span', '', `Ngày thu/chi: ${ovMeta.voucherDateDisplay}`);
+            txDateSpan.setAttribute('data-voucher-date', 'true');
+            const sepDot = el(doc, 'span', '', ' \u00b7 ');
+            const stmtDateSpan = el(doc, 'span', '', `Ngày chứng từ: ${ovMeta.statementDateDisplay}`);
+            stmtDateSpan.setAttribute('data-voucher-statement-date', 'true');
+            stmtDateSpan.setAttribute('data-readonly', 'true');
+            datesRow.append(txDateSpan, sepDot, stmtDateSpan);
+            leftCard.appendChild(datesRow);
+
+            const statusStrip = el(doc, 'div', 'ops-fin-pill-row');
+            if (isOutsidePc) {
+              statusStrip.setAttribute('data-outside-pc-status-layers', 'true');
+              const apprPill = el(doc, 'span', `ops-fin-pill-tag ${ovMeta.approvalTone}`, ovMeta.approvalLabel);
+              apprPill.setAttribute('data-pc-approval-status', ovMeta.approvalStatus);
+              const disbPill = el(doc, 'span', `ops-fin-pill-tag ${ovMeta.disbursementTone}`, ovMeta.disbursementLabel);
+              disbPill.setAttribute('data-pc-disbursement-status', ovMeta.disbursementStatus);
+              statusStrip.append(apprPill, disbPill);
+            }
+            if (isOffsetSource) {
+              const offPill = el(doc, 'span', 'ops-fin-pill-tag is-lavender', OFFSET_SOURCE_NOTE);
+              offPill.setAttribute('data-offset-source-badge', 'true');
+              statusStrip.appendChild(offPill);
+            }
+            if (statusStrip.childNodes.length > 0) leftCard.appendChild(statusStrip);
+
+            const leftFoot = el(doc, 'div', 'ops-pc-mau4-foot-actions');
+            const extraBtns = el(doc, 'div', 'ops-fin-inline-flex');
+            extraBtns.style.gap = '6px';
+            extraBtns.style.flexWrap = 'wrap';
+
+            if (isOutsidePc && canApprovePaymentVoucher && ovMeta.approvalStatus === 'pending_approval') {
+              const approveBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Duyệt chi');
+              approveBtn.type = 'button';
+              approveBtn.setAttribute('data-action', 'approve-outside-pc');
+              approveBtn.setAttribute('data-voucher-no', v.voucherNo || '');
+              approveBtn.addEventListener('click', () => openApproveOutsidePcModal(v, 'approve'));
+
+              const rejectBtn = el(doc, 'button', 'ops-btn ops-btn-danger-soft ops-btn-sm', 'Từ chối');
+              rejectBtn.type = 'button';
+              rejectBtn.setAttribute('data-action', 'reject-outside-pc');
+              rejectBtn.setAttribute('data-voucher-no', v.voucherNo || '');
+              rejectBtn.addEventListener('click', () => openApproveOutsidePcModal(v, 'reject'));
+
+              extraBtns.append(approveBtn, rejectBtn);
+            }
+
+            if (
+              isOutsidePc
+              && canDisburseApprovedPayment
+              && ovMeta.approvalStatus === 'approved_waiting_payment'
+              && ovMeta.disbursementStatus === 'unpaid'
+            ) {
+              const disbBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', 'Xác nhận đã chuyển + UNC');
+              disbBtn.type = 'button';
+              disbBtn.setAttribute('data-action', 'mark-pc-transferred');
+              disbBtn.setAttribute('data-voucher-no', v.voucherNo || '');
+              disbBtn.addEventListener('click', () => openDisburseApprovedPcModal(v));
+              extraBtns.appendChild(disbBtn);
+            }
+
+            if (extraBtns.childNodes.length > 0) leftFoot.appendChild(extraBtns);
+
+            const viewDocBtn = el(doc, 'button', 'ops-pc-mau4-full-btn', 'Xem chứng từ');
+            viewDocBtn.type = 'button';
+            viewDocBtn.setAttribute('data-action', 'view-pc-document');
+            viewDocBtn.setAttribute('data-voucher-no', v.voucherNo || '');
+            viewDocBtn.addEventListener('click', () => openPcDocumentModal(v, mau4));
+            leftFoot.appendChild(viewDocBtn);
+            leftCard.appendChild(leftFoot);
+
+            // Right / Bottom Card: Đối soát tự động
+            const rightCard = el(doc, 'section', 'ops-pc-mau4-card');
+            rightCard.setAttribute('data-pc-mau4-reconcile-card', 'true');
+            rightCard.appendChild(el(doc, 'h3', 'ops-pc-mau4-title', 'Đối soát tự động'));
+
+            const openSheetLink = doc.createElement('a');
+            openSheetLink.href = mau4.sheetUrl;
+            openSheetLink.target = '_blank';
+            openSheetLink.rel = 'noopener noreferrer';
+            openSheetLink.className = 'ops-pc-mau4-full-btn';
+            openSheetLink.setAttribute('data-action', 'open-reconcile-2027-sheet');
+            openSheetLink.append(
+              el(doc, 'span', '', 'Mở file Đối soát 2027'),
+              createIconSvg(doc, 'external_link')
+            );
+            rightCard.appendChild(openSheetLink);
+
+            const srcTitle = el(doc, 'div', 'ops-pc-mau4-src-title', mau4.statementDirectionLabel);
+            srcTitle.setAttribute('data-pc-mau4-source-direction', 'true');
+            rightCard.appendChild(srcTitle);
+
+            const kvRight = el(doc, 'div', 'ops-pc-mau4-kv');
+            addKvRow(kvRight, 'Nội dung sao kê', mau4.statementContent);
+            addKvRow(
+              kvRight,
+              'Số tiền thực chi',
+              mau4.statementAmount > 0 ? formatVnd(mau4.statementAmount) : 'Chờ sao kê',
+              mau4.statementAmount > 0 ? 'is-forest' : ''
+            );
+            addKvRow(kvRight, 'Ngày sao kê', mau4.statementDateDisplay);
+            rightCard.appendChild(kvRight);
+
+            const noticeClass = mau4.reconcileNoticeTone === 'mint'
+              ? 'ops-pc-mau4-mint-box'
+              : (mau4.reconcileNoticeTone === 'danger' ? 'ops-pc-mau4-danger-box' : 'ops-pc-mau4-warn-box');
+            const noticeIconKind = mau4.reconcileNoticeTone === 'mint'
+              ? 'check_circle'
+              : (mau4.reconcileNoticeTone === 'danger' ? 'alert_triangle' : 'clock');
+            const noticeBox = el(doc, 'div', noticeClass);
+            noticeBox.setAttribute('data-pc-mau4-notice', mau4.reconcileNoticeTone);
+            noticeBox.append(createIconSvg(doc, noticeIconKind), el(doc, 'span', '', mau4.reconcileNoticeText));
+            rightCard.appendChild(noticeBox);
+
+            const rightFoot = el(doc, 'div', 'ops-pc-mau4-foot-actions');
+            const viewTxBtn = el(doc, 'button', 'ops-pc-mau4-full-btn', 'Xem giao dịch sao kê');
+            viewTxBtn.type = 'button';
+            viewTxBtn.setAttribute('data-action', 'view-pc-bank-tx');
+            viewTxBtn.setAttribute('data-voucher-no', v.voucherNo || '');
+            viewTxBtn.addEventListener('click', () => openPcBankTxModal(v, matchedTx, mau4));
+            rightFoot.appendChild(viewTxBtn);
+            rightCard.appendChild(rightFoot);
+
+            pairWrap.append(leftCard, rightCard);
+            wrap.appendChild(pairWrap);
+            continue;
+          }
 
           const card = el(doc, 'article', 'ops-fin-m-card');
           card.setAttribute('data-voucher-no', v.voucherNo || '');

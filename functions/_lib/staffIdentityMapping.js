@@ -68,6 +68,7 @@ export const MAPPING_RECORD_STATUS = Object.freeze({
   BLOCKED_MISSING_EMAIL: 'BLOCKED_MISSING_EMAIL',
   CONFLICT_DUPLICATE_EMAIL: 'CONFLICT_DUPLICATE_EMAIL',
   CONFLICT_REASSIGNED_HISTORICAL: 'CONFLICT_REASSIGNED_HISTORICAL',
+  CONFLICT_CROSS_TAB_STATUS: 'CONFLICT_CROSS_TAB_STATUS',
   INVALID_STAFF_ID_FORMAT: 'INVALID_STAFF_ID_FORMAT'
 });
 
@@ -78,7 +79,10 @@ export const MAPPING_CONFLICT_CODES = Object.freeze({
   DUPLICATE_EMAIL_CONFLICT: 'DUPLICATE_EMAIL_CONFLICT',
   INVALID_STAFF_ID_FORMAT: 'INVALID_STAFF_ID_FORMAT',
   DUPLICATE_ACTIVE_STAFF_ID: 'DUPLICATE_ACTIVE_STAFF_ID',
-  IMMUTABLE_WEB_UID_MISMATCH: 'IMMUTABLE_WEB_UID_MISMATCH'
+  IMMUTABLE_WEB_UID_MISMATCH: 'IMMUTABLE_WEB_UID_MISMATCH',
+  CROSS_TAB_STATUS_CONFLICT: 'CROSS_TAB_STATUS_CONFLICT',
+  LEGACY_2026_CODE_COLLISION: 'LEGACY_2026_CODE_COLLISION',
+  NAME_ONLY_MATCH_FORBIDDEN: 'NAME_ONLY_MATCH_FORBIDDEN'
 });
 
 const BASIC_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -159,7 +163,10 @@ function isRowMarkedHistoricalCashflowAlias(row = {}) {
   if (status === MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_CASHFLOW_ALIAS) return true;
   if (recordType === 'historical_cashflow_alias' || recordType === 'locked_historical_cashflow_alias') return true;
   if (row.isHistoricalCashflowAlias === true) return true;
-  if (cleanText(row.historicalCashflowCode || row.legacyCashflowCode || '', 48) && !row.isActiveStaffRecord) {
+  if (
+    cleanText(row.historicalCashflowCode || row.legacyCashflowCode || row.legacy2026StaffId || '', 48)
+    && !row.isActiveStaffRecord
+  ) {
     return true;
   }
   return false;
@@ -178,6 +185,16 @@ function buildLockedHistoricalCodeSet(existingMappings = []) {
     if (!isHistStatus) continue;
     const sid = cleanText(item.staffId || '', 32).toUpperCase();
     const hCode = cleanText(item.historicalCashflowCode || item.legacyCashflowCode || '', 48).toUpperCase();
+    // 2026 renumbered alias records (e.g. legacy2026StaffId='NV019' -> referenceCurrentStaffId='NV018')
+    // stay read-only under their own alias key without blocking a distinct active 2027 employee on NV019.
+    const isRenumbered2026Alias = Boolean(
+      st === MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_CASHFLOW_ALIAS
+      && (item.allowDistinctCurrentStaffId === true || cleanText(item.legacy2026StaffId || '', 48))
+    );
+    if (isRenumbered2026Alias) {
+      if (sid && !STAFF_ID_CANONICAL_REGEX.test(sid)) set.add(sid);
+      continue;
+    }
     if (sid) set.add(sid);
     if (hCode) set.add(hCode);
   }
@@ -241,7 +258,11 @@ export function validateStaffIdentityMappingBatch(rows = [], existingMappings = 
     const rawStaffId = cleanText(r.staffId ?? r.staff_id ?? r.maNv ?? r.code ?? '', 48);
     const upperStaffId = rawStaffId.toUpperCase();
     const canonicalStaffId = normalizeCanonicalStaffId(rawStaffId);
-    const historicalCashflowCode = cleanText(r.historicalCashflowCode ?? r.legacyCashflowCode ?? '', 48).toUpperCase();
+    const historicalCashflowCode = cleanText(
+      r.historicalCashflowCode ?? r.legacyCashflowCode ?? r.legacy2026StaffId ?? '',
+      48
+    ).toUpperCase();
+    const legacy2026StaffId = cleanText(r.legacy2026StaffId ?? '', 48).toUpperCase();
     const referenceCurrentStaffId = normalizeCanonicalStaffId(
       r.referenceCurrentStaffId ?? r.linkedCurrentStaffId ?? r.currentStaffId ?? ''
     );
@@ -277,6 +298,7 @@ export function validateStaffIdentityMappingBatch(rows = [], existingMappings = 
       upperStaffId,
       canonicalStaffId,
       historicalCashflowCode,
+      legacy2026StaffId,
       referenceCurrentStaffId,
       isHistDeparted,
       isHistCashflowAlias,
@@ -363,19 +385,27 @@ export function validateStaffIdentityMappingBatch(rows = [], existingMappings = 
       continue;
     }
 
-    // 2. Historical Cashflow Alias Record (4 historical Cashflow codes different from current active codes)
+    // 2. Historical Cashflow Alias Record (4 historical Cashflow codes or 2026 renumbered codes different from current active codes)
     if (d.isHistCashflowAlias) {
       const aliasCode = d.historicalCashflowCode || d.upperStaffId;
       const requestedAutoMerge = d.raw.autoMerge === true
         || d.raw.allowAutoMerge === true
         || d.raw.mergeIntoCurrentStaff === true
         || d.raw.overwrite2026History === true;
+      const isRenumbered2026 = Boolean(d.legacy2026StaffId || d.raw.allowDistinctCurrentStaffId === true);
+      const recordStaffId = isRenumbered2026
+        ? (d.upperStaffId && !STAFF_ID_CANONICAL_REGEX.test(d.upperStaffId) ? d.upperStaffId : `HIST_CF_2026_${aliasCode}`)
+        : aliasCode;
+      const aliasRefEmail = normalizeMappingEmail(d.raw.referenceEmail || d.raw.email || '');
 
       const rec = {
         collection: STAFF_IDENTITY_MAPPING_COLLECTION,
         rowIndex: d.rowIndex,
-        staffId: aliasCode,
+        staffId: recordStaffId,
         historicalCashflowCode: aliasCode,
+        ...(d.legacy2026StaffId ? { legacy2026StaffId: d.legacy2026StaffId } : {}),
+        ...(isRenumbered2026 ? { allowDistinctCurrentStaffId: true } : {}),
+        ...(aliasRefEmail ? { referenceEmail: aliasRefEmail } : {}),
         referenceCurrentStaffId: d.referenceCurrentStaffId || (d.canonicalStaffId !== aliasCode ? d.canonicalStaffId : ''),
         webStaffUid: d.suppliedWebUid || `uid_hist_cf_${aliasCode.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
         staffName: d.staffName || `Ma Dong tien lich su ${aliasCode}`,
@@ -383,7 +413,7 @@ export function validateStaffIdentityMappingBatch(rows = [], existingMappings = 
         email: '',
         emailType: 'missing',
         emailVerified: false,
-        stableKey: d.stableKey || `HIST_CF:${aliasCode}`,
+        stableKey: d.stableKey || (isRenumbered2026 ? `HIST_CF_2026:${aliasCode}` : `HIST_CF:${aliasCode}`),
         status: MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_CASHFLOW_ALIAS,
         canGrantPermission: false,
         readOnlyHistory: true,
@@ -622,6 +652,44 @@ export function validateStaffIdentityMappingBatch(rows = [], existingMappings = 
       continue;
     }
 
+    // 8b. Cross-tab status conflict guard (M03 / M07): never mark conflicting staff ACTIVE_VERIFIED
+    if (d.raw.crossTabStatusConflict === true || d.raw.hasStatusConflict === true) {
+      const rawReconcileErrs = Array.isArray(d.raw.reconcileErrors)
+        ? d.raw.reconcileErrors.map((x) => cleanText(x, 240)).filter(Boolean)
+        : (cleanText(d.raw.reconcileErrors || '', 400) ? [cleanText(d.raw.reconcileErrors, 400)] : []);
+      const rec = {
+        collection: STAFF_IDENTITY_MAPPING_COLLECTION,
+        rowIndex: d.rowIndex,
+        staffId: d.canonicalStaffId,
+        webStaffUid: resolvedWebUid,
+        staffName: d.staffName || d.canonicalStaffId,
+        branchCode: d.branchCode,
+        email: d.effectiveEmail,
+        linkedEmails: d.allEmails,
+        emailType: classifyVerifiedEmailType(d.effectiveEmail),
+        emailVerified: d.emailVerified,
+        status: MAPPING_RECORD_STATUS.CONFLICT_CROSS_TAB_STATUS,
+        canGrantPermission: false,
+        crossTabStatusConflict: true,
+        reconcileErrors: rawReconcileErrs,
+        readOnlyHistory: false,
+        allowReassign: false,
+        allowAutoMerge: false,
+        conflictCode: MAPPING_CONFLICT_CODES.CROSS_TAB_STATUS_CONFLICT
+      };
+      records.push(rec);
+      blockedRecords.push(rec);
+      conflicts.push({
+        rowIndex: d.rowIndex,
+        staffId: d.canonicalStaffId,
+        email: d.effectiveEmail,
+        status: rec.status,
+        code: MAPPING_CONFLICT_CODES.CROSS_TAB_STATUS_CONFLICT,
+        message: rawReconcileErrs[0] || `Ho so ${d.canonicalStaffId} dang co xung dot trang thai cheo tab (canGrantPermission=false).`
+      });
+      continue;
+    }
+
     // 9. Clean ACTIVE_VERIFIED mapping record
     const rec = {
       collection: STAFF_IDENTITY_MAPPING_COLLECTION,
@@ -636,6 +704,7 @@ export function validateStaffIdentityMappingBatch(rows = [], existingMappings = 
       emailVerified: true,
       status: MAPPING_RECORD_STATUS.ACTIVE_VERIFIED,
       canGrantPermission: true,
+      crossTabStatusConflict: false,
       readOnlyHistory: false,
       allowReassign: false,
       allowAutoMerge: false
@@ -663,6 +732,7 @@ export function validateStaffIdentityMappingBatch(rows = [], existingMappings = 
       blockedMissingEmailCount: countByStatus(MAPPING_RECORD_STATUS.BLOCKED_MISSING_EMAIL),
       conflictDuplicateEmailCount: countByStatus(MAPPING_RECORD_STATUS.CONFLICT_DUPLICATE_EMAIL),
       conflictReassignedHistoricalCount: countByStatus(MAPPING_RECORD_STATUS.CONFLICT_REASSIGNED_HISTORICAL),
+      conflictCrossTabStatusCount: countByStatus(MAPPING_RECORD_STATUS.CONFLICT_CROSS_TAB_STATUS),
       invalidStaffIdCount: countByStatus(MAPPING_RECORD_STATUS.INVALID_STAFF_ID_FORMAT),
       conflictCount: conflicts.length
     }
@@ -696,12 +766,17 @@ export function resolveVerifiedStaffIdentity(actorEmailOrId, mappings = []) {
   }
 
   if (!queryEmail && !queryId && !queryUid) {
+    const hasNameOnly = Boolean(
+      actorEmailOrId
+      && typeof actorEmailOrId === 'object'
+      && cleanText(actorEmailOrId.fullName || actorEmailOrId.staffName || actorEmailOrId.name || '', 120)
+    );
     return {
       ok: false,
       allowed: false,
       canGrantPermission: false,
       status: null,
-      reasonCode: 'EMPTY_IDENTITY_QUERY',
+      reasonCode: hasNameOnly ? MAPPING_CONFLICT_CODES.NAME_ONLY_MATCH_FORBIDDEN : 'EMPTY_IDENTITY_QUERY',
       staffId: '',
       webStaffUid: '',
       email: '',
@@ -889,6 +964,20 @@ export function resolveVerifiedStaffIdentity(actorEmailOrId, mappings = []) {
     };
   }
 
+  if (rec.crossTabStatusConflict === true) {
+    return {
+      ok: false,
+      allowed: false,
+      canGrantPermission: false,
+      status: MAPPING_RECORD_STATUS.CONFLICT_CROSS_TAB_STATUS,
+      reasonCode: MAPPING_CONFLICT_CODES.CROSS_TAB_STATUS_CONFLICT,
+      staffId: recSid,
+      webStaffUid: recUid,
+      email: recEmail,
+      record: rec
+    };
+  }
+
   return {
     ok: true,
     allowed: true,
@@ -900,6 +989,741 @@ export function resolveVerifiedStaffIdentity(actorEmailOrId, mappings = []) {
     email: recEmail,
     emailType: classifyVerifiedEmailType(recEmail),
     record: rec
+  };
+}
+
+const ACTIVE_EMPLOYMENT_TOKENS = new Set([
+  'active',
+  'working',
+  'dang lam',
+  'dang lam viec',
+  'lam viec',
+  'chinh thuc',
+  'thu viec',
+  'onboard',
+  'hoat dong'
+]);
+
+const PAUSED_EMPLOYMENT_TOKENS = new Set([
+  'paused',
+  'tam nghi',
+  'tam ngung',
+  'nghi tam',
+  'suspend',
+  'suspended'
+]);
+
+const DEPARTED_EMPLOYMENT_TOKENS = new Set([
+  'departed',
+  'inactive',
+  'nghi',
+  'da nghi',
+  'nghi viec',
+  'da nghi viec',
+  'offboard',
+  'resigned',
+  'left',
+  'ngung hoat dong',
+  'revoked'
+]);
+
+/**
+ * Pure employment-status bucketer (0% hardcoded staff IDs):
+ * Maps Vietnamese/English status text into 'active' | 'paused' | 'departed' | ''.
+ */
+export function normalizeEmploymentStatusBucket(rawStatus) {
+  if (rawStatus === null || rawStatus === undefined) return '';
+  const folded = foldStaffNameNorm(rawStatus);
+  if (!folded) return '';
+  if (PAUSED_EMPLOYMENT_TOKENS.has(folded) || folded.includes('tam nghi') || folded.includes('tam ngung')) {
+    return 'paused';
+  }
+  if (
+    DEPARTED_EMPLOYMENT_TOKENS.has(folded)
+    || folded.includes('da nghi')
+    || folded.includes('nghi viec')
+    || folded === 'departed'
+    || folded === 'inactive'
+    || folded === 'resigned'
+    || folded === 'revoked'
+  ) {
+    return 'departed';
+  }
+  if (
+    ACTIVE_EMPLOYMENT_TOKENS.has(folded)
+    || folded.includes('dang lam')
+    || folded === 'active'
+    || folded === 'working'
+  ) {
+    return 'active';
+  }
+  return '';
+}
+
+function collectNormalizedRecordEmails(row = {}) {
+  const out = [];
+  const push = (val) => {
+    const clean = normalizeMappingEmail(val);
+    if (clean && !out.includes(clean)) out.push(clean);
+  };
+  push(row.klvEmail);
+  push(row.loginEmail);
+  push(row.email);
+  push(row.companyEmail);
+  push(row.workEmail);
+  push(row.verifiedWorkEmail);
+  push(row.supportEmail);
+  if (Array.isArray(row.linkedEmails)) {
+    for (const item of row.linkedEmails) push(item);
+  }
+  if (Array.isArray(row.emails)) {
+    for (const item of row.emails) push(item);
+  }
+  return out;
+}
+
+function isFrozenHistoricalEntry(row = {}) {
+  if (!row || typeof row !== 'object') return false;
+  const stableKey = cleanText(row.stableKey ?? row.AK ?? row.colAK ?? '', 80).toUpperCase();
+  const sid = cleanText(row.staffId ?? row.staff_id ?? row.T ?? '', 48).toUpperCase();
+  return Boolean(
+    row.isFrozenHist === true
+    || row.readOnlyHistory === true
+    || row.isHistoricalDeparted === true
+    || /^HIST:/i.test(stableKey)
+    || /^HIST:/i.test(sid)
+  );
+}
+
+/**
+ * Resolve 2026 historical staff code vs canonical current staff code strictly by code/email (NEVER by name!).
+ * Supports renumbered 2026 codes (e.g. NV019 -> NV018, NV021 -> NV022) and CF2026_* aliases while
+ * guaranteeing preserve2026LedgerUntouched=true, allowAutoMerge=false, and ACTIVE_VERIFIED gate for M03.
+ */
+export function resolveHistorical2026StaffMapping(query, mappings = [], opts = {}) {
+  const list = Array.isArray(mappings) ? mappings : [];
+  const preferHistorical2026 = Boolean(
+    opts?.preferHistorical2026 === true
+    || Number(opts?.sourceYear) === 2026
+    || String(opts?.sourceYear || '').trim() === '2026'
+  );
+
+  let rawCode = '';
+  let historicalCodeInput = '';
+  let queryEmail = '';
+  let hasNameOnly = false;
+
+  if (query && typeof query === 'object') {
+    historicalCodeInput = cleanText(
+      query.legacy2026StaffId ?? query.historicalCashflowCode ?? query.historicalCode ?? '',
+      48
+    ).toUpperCase();
+    rawCode = cleanText(query.staffId ?? query.staff_id ?? query.code ?? '', 48).toUpperCase();
+    queryEmail = normalizeMappingEmail(
+      query.email ?? query.klvEmail ?? query.companyEmail ?? query.workEmail ?? query.supportEmail ?? ''
+    );
+    const suppliedName = cleanText(query.fullName ?? query.staffName ?? query.name ?? '', 120);
+    if (!historicalCodeInput && !rawCode && !queryEmail && suppliedName) {
+      hasNameOnly = true;
+    }
+  } else {
+    const raw = cleanText(query || '', 160);
+    if (raw.includes('@')) {
+      queryEmail = normalizeMappingEmail(raw);
+    } else if (raw) {
+      if (STAFF_ID_CANONICAL_REGEX.test(raw.toUpperCase()) || /^[A-Z0-9_:-]{3,48}$/.test(raw.toUpperCase())) {
+        rawCode = raw.toUpperCase();
+      } else {
+        hasNameOnly = true;
+      }
+    }
+  }
+
+  if (hasNameOnly) {
+    return {
+      ok: false,
+      allowed: false,
+      isActiveVerified: false,
+      crossTabStatusConflict: false,
+      conflict: false,
+      matchedBy: null,
+      reasonCode: MAPPING_CONFLICT_CODES.NAME_ONLY_MATCH_FORBIDDEN,
+      historicalCode: '',
+      canonicalStaffId: '',
+      webStaffUid: '',
+      email: '',
+      isHistoricalRemapped: false,
+      preserve2026LedgerUntouched: true,
+      allowAutoMerge: false,
+      record: null
+    };
+  }
+
+  const lookupCode = historicalCodeInput || rawCode;
+  if (!lookupCode && !queryEmail) {
+    return {
+      ok: false,
+      allowed: false,
+      isActiveVerified: false,
+      crossTabStatusConflict: false,
+      conflict: false,
+      matchedBy: null,
+      reasonCode: 'EMPTY_IDENTITY_QUERY',
+      historicalCode: '',
+      canonicalStaffId: '',
+      webStaffUid: '',
+      email: '',
+      isHistoricalRemapped: false,
+      preserve2026LedgerUntouched: true,
+      allowAutoMerge: false,
+      record: null
+    };
+  }
+
+  // Index aliases and active records strictly by code/email (0 name indexing!)
+  const aliasByHistoricalCode = new Map();
+  const activeRecordsByStaffId = new Map();
+  const activeRecordsByEmail = new Map();
+
+  for (const m of list) {
+    if (!m || typeof m !== 'object') continue;
+    const st = cleanText(m.status || '', 48).toUpperCase();
+    if (st === MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_CASHFLOW_ALIAS || isRowMarkedHistoricalCashflowAlias(m)) {
+      const codes = [
+        cleanText(m.legacy2026StaffId || '', 48).toUpperCase(),
+        cleanText(m.historicalCashflowCode || '', 48).toUpperCase(),
+        cleanText(m.legacyCashflowCode || '', 48).toUpperCase(),
+        cleanText(m.staffId || '', 48).toUpperCase()
+      ].filter(Boolean);
+      for (const c of codes) {
+        if (!aliasByHistoricalCode.has(c)) aliasByHistoricalCode.set(c, m);
+      }
+      continue;
+    }
+    const sid = normalizeCanonicalStaffId(m.staffId || m.staff_id || '');
+    if (!sid || isFrozenHistoricalEntry(m) || st === MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_DEPARTED) {
+      continue;
+    }
+    activeRecordsByStaffId.set(sid, m);
+    for (const em of collectNormalizedRecordEmails(m)) {
+      if (!activeRecordsByEmail.has(em)) activeRecordsByEmail.set(em, []);
+      activeRecordsByEmail.get(em).push(m);
+    }
+  }
+
+  // Step 1: Resolve email identity if email is provided
+  let emailResolved = null;
+  if (queryEmail) {
+    const emailHits = activeRecordsByEmail.get(queryEmail) || [];
+    const distinctSids = new Set(emailHits.map((r) => normalizeCanonicalStaffId(r.staffId || '')).filter(Boolean));
+    if (distinctSids.size > 1) {
+      return {
+        ok: false,
+        allowed: false,
+        isActiveVerified: false,
+        crossTabStatusConflict: false,
+        conflict: true,
+        matchedBy: 'email',
+        reasonCode: MAPPING_CONFLICT_CODES.DUPLICATE_EMAIL_CONFLICT,
+        historicalCode: historicalCodeInput || rawCode,
+        canonicalStaffId: '',
+        webStaffUid: '',
+        email: queryEmail,
+        isHistoricalRemapped: false,
+        preserve2026LedgerUntouched: true,
+        allowAutoMerge: false,
+        record: null
+      };
+    }
+    if (emailHits.length === 1) {
+      emailResolved = emailHits[0];
+    }
+  }
+
+  // Step 2: Check 2026 historical alias table when historical code supplied or preferHistorical2026=true
+  const aliasRec = lookupCode ? (aliasByHistoricalCode.get(lookupCode) || null) : null;
+  const directActiveRec = lookupCode ? (activeRecordsByStaffId.get(lookupCode) || null) : null;
+  const wantsAliasResolution = Boolean(
+    aliasRec
+    && (Boolean(historicalCodeInput) || preferHistorical2026 || !directActiveRec)
+  );
+
+  // Ambiguous renumbered code without sourceYear=2026 and without disambiguating email
+  if (aliasRec && directActiveRec && !historicalCodeInput && !preferHistorical2026 && !queryEmail) {
+    const targetRef = normalizeCanonicalStaffId(aliasRec.referenceCurrentStaffId || '');
+    if (targetRef && targetRef !== lookupCode) {
+      return {
+        ok: false,
+        allowed: false,
+        isActiveVerified: false,
+        crossTabStatusConflict: false,
+        conflict: true,
+        matchedBy: null,
+        reasonCode: MAPPING_CONFLICT_CODES.LEGACY_2026_CODE_COLLISION,
+        historicalCode: lookupCode,
+        canonicalStaffId: '',
+        candidateCurrentStaffIds: [lookupCode, targetRef].sort(),
+        webStaffUid: '',
+        email: '',
+        isHistoricalRemapped: false,
+        preserve2026LedgerUntouched: true,
+        allowAutoMerge: false,
+        record: null
+      };
+    }
+  }
+
+  if (wantsAliasResolution && aliasRec) {
+    const targetSid = normalizeCanonicalStaffId(
+      aliasRec.referenceCurrentStaffId || aliasRec.linkedCurrentStaffId || aliasRec.currentStaffId || ''
+    );
+    if (!targetSid) {
+      return {
+        ok: false,
+        allowed: false,
+        isActiveVerified: false,
+        crossTabStatusConflict: false,
+        conflict: false,
+        matchedBy: 'historical_code',
+        reasonCode: MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_CASHFLOW_ALIAS,
+        historicalCode: lookupCode,
+        canonicalStaffId: '',
+        webStaffUid: cleanText(aliasRec.webStaffUid || '', 80),
+        email: queryEmail,
+        isHistoricalRemapped: false,
+        preserve2026LedgerUntouched: true,
+        allowAutoMerge: false,
+        record: aliasRec
+      };
+    }
+
+    // Cross-check email vs alias target when email is also supplied
+    if (emailResolved) {
+      const emailSid = normalizeCanonicalStaffId(emailResolved.staffId || '');
+      if (emailSid && emailSid !== targetSid) {
+        return {
+          ok: false,
+          allowed: false,
+          isActiveVerified: false,
+          crossTabStatusConflict: false,
+          conflict: true,
+          matchedBy: 'historical_code_vs_email',
+          reasonCode: MAPPING_CONFLICT_CODES.LEGACY_2026_CODE_COLLISION,
+          historicalCode: lookupCode,
+          canonicalStaffId: '',
+          expectedAliasTargetStaffId: targetSid,
+          emailMatchedStaffId: emailSid,
+          webStaffUid: '',
+          email: queryEmail,
+          isHistoricalRemapped: false,
+          preserve2026LedgerUntouched: true,
+          allowAutoMerge: false,
+          record: null
+        };
+      }
+    }
+
+    const targetVerified = resolveVerifiedStaffIdentity({ staffId: targetSid, email: queryEmail }, list);
+    return {
+      ok: targetVerified.ok,
+      allowed: targetVerified.allowed,
+      isActiveVerified: targetVerified.ok && targetVerified.status === MAPPING_RECORD_STATUS.ACTIVE_VERIFIED,
+      crossTabStatusConflict: targetVerified.status === MAPPING_RECORD_STATUS.CONFLICT_CROSS_TAB_STATUS,
+      conflict: !targetVerified.ok && String(targetVerified.status || '').startsWith('CONFLICT_'),
+      matchedBy: queryEmail ? 'historical_code+email' : 'historical_code',
+      reasonCode: targetVerified.reasonCode,
+      status: targetVerified.status,
+      historicalCode: lookupCode,
+      canonicalStaffId: targetSid,
+      webStaffUid: targetVerified.webStaffUid || '',
+      email: targetVerified.email || queryEmail,
+      isHistoricalRemapped: true,
+      preserve2026LedgerUntouched: true,
+      allowAutoMerge: false,
+      aliasRecord: aliasRec,
+      record: targetVerified.record
+    };
+  }
+
+  // Step 3: Direct canonical lookup strictly by email or staffId
+  if (emailResolved && lookupCode) {
+    const emailSid = normalizeCanonicalStaffId(emailResolved.staffId || '');
+    if (emailSid && emailSid !== lookupCode) {
+      return {
+        ok: false,
+        allowed: false,
+        isActiveVerified: false,
+        crossTabStatusConflict: false,
+        conflict: true,
+        matchedBy: 'staffId_vs_email',
+        reasonCode: MAPPING_CONFLICT_CODES.LEGACY_2026_CODE_COLLISION,
+        historicalCode: '',
+        canonicalStaffId: '',
+        staffIdMatched: lookupCode,
+        emailMatchedStaffId: emailSid,
+        webStaffUid: '',
+        email: queryEmail,
+        isHistoricalRemapped: false,
+        preserve2026LedgerUntouched: true,
+        allowAutoMerge: false,
+        record: null
+      };
+    }
+  }
+
+  const direct = resolveVerifiedStaffIdentity(
+    emailResolved ? { email: queryEmail } : { staffId: lookupCode, email: queryEmail },
+    list
+  );
+  return {
+    ok: direct.ok,
+    allowed: direct.allowed,
+    isActiveVerified: direct.ok && direct.status === MAPPING_RECORD_STATUS.ACTIVE_VERIFIED,
+    crossTabStatusConflict: direct.status === MAPPING_RECORD_STATUS.CONFLICT_CROSS_TAB_STATUS,
+    conflict: !direct.ok && String(direct.status || '').startsWith('CONFLICT_'),
+    matchedBy: emailResolved ? 'email' : (lookupCode ? 'staffId' : null),
+    reasonCode: direct.reasonCode,
+    status: direct.status,
+    historicalCode: '',
+    canonicalStaffId: direct.staffId || '',
+    webStaffUid: direct.webStaffUid || '',
+    email: direct.email || queryEmail,
+    isHistoricalRemapped: false,
+    preserve2026LedgerUntouched: true,
+    allowAutoMerge: false,
+    record: direct.record
+  };
+}
+
+const SHEET_COL_AI_CONFLICT_RE = /(?:lech|xung dot|khac|mau thuan|trang thai|da nghi|tam nghi|dang lam|hoa hong|nhan su|chua duyet|chua chot|doi soat)/;
+
+function indexReferenceRowsByCodeAndEmail(rows = []) {
+  const byStaffId = new Map();
+  const byEmail = new Map();
+  const emailOwners = new Map();
+
+  for (const row of (Array.isArray(rows) ? rows : [])) {
+    if (!row || typeof row !== 'object') continue;
+    if (isFrozenHistoricalEntry(row)) continue;
+    const sid = normalizeCanonicalStaffId(
+      row.staffId ?? row.staff_id ?? row.maNV ?? row.maNv ?? row.T ?? ''
+    );
+    if (sid && !byStaffId.has(sid)) {
+      byStaffId.set(sid, row);
+    }
+    for (const em of collectNormalizedRecordEmails(row)) {
+      if (!emailOwners.has(em)) emailOwners.set(em, new Set());
+      emailOwners.get(em).add(sid || `anon:${byEmail.size}`);
+      if (!byEmail.has(em)) byEmail.set(em, row);
+    }
+  }
+  // Remove ambiguous emails owned by >1 staffId so email fallback NEVER cross-matches!
+  for (const [em, owners] of emailOwners.entries()) {
+    if (owners.size > 1) byEmail.delete(em);
+  }
+  return { byStaffId, byEmail };
+}
+
+function findReferenceRowByCodeOrEmail(pqRow, idxObj) {
+  const sid = normalizeCanonicalStaffId(pqRow?.staffId ?? pqRow?.T ?? '');
+  if (sid && idxObj.byStaffId.has(sid)) {
+    return { row: idxObj.byStaffId.get(sid), matchedBy: 'staffId' };
+  }
+  for (const em of collectNormalizedRecordEmails(pqRow)) {
+    const candidate = idxObj.byEmail.get(em);
+    if (!candidate) continue;
+    const candSid = normalizeCanonicalStaffId(candidate.staffId ?? candidate.staff_id ?? '');
+    // Never match across differing canonical staffIds!
+    if (sid && candSid && candSid !== sid) continue;
+    return { row: candidate, matchedBy: 'email' };
+  }
+  return { row: null, matchedBy: '' };
+}
+
+function resolvePeriodStartIsoSimple(periodYm) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(periodYm || '').trim());
+  if (!m) return '';
+  return `${m[1]}-${m[2]}-01`;
+}
+
+/**
+ * Pure cross-tab staff status conflict detector (0% hardcoded staff IDs — Thẻ 32 M03/M07):
+ * Compares PHÂN QUYỀN Column E against:
+ *   - PHÂN QUYỀN Column AI (reconcileErrors)
+ *   - NHÂN SỰ & PHÂN QUYỀN / THÔNG TIN (hrRows / nhanSuRows / thongTinRows, ONLY when explicit status present)
+ *   - Cách tính hoa hồng / THONG_SO_HOA_HONG_2027 (commissionRows / commissionPolicies)
+ *   - ops_staff_identity_mapping (identityMappings — verifies ACTIVE_VERIFIED & flags conflicts)
+ * Matches STRICTLY by canonical staffId (Col T) or unique verified email (NEVER by name!).
+ */
+export function detectCrossTabStatusConflictsForStaff(pqRows = [], referenceSources = {}) {
+  const rows = Array.isArray(pqRows) ? pqRows : [];
+  const src = referenceSources && typeof referenceSources === 'object' ? referenceSources : {};
+  const hrList = [
+    ...(Array.isArray(src.hrRows) ? src.hrRows : []),
+    ...(Array.isArray(src.nhanSuRows) ? src.nhanSuRows : []),
+    ...(Array.isArray(src.thongTinRows) ? src.thongTinRows : [])
+  ];
+  const commList = [
+    ...(Array.isArray(src.commissionRows) ? src.commissionRows : []),
+    ...(Array.isArray(src.commissionPolicies) ? src.commissionPolicies : [])
+  ];
+  const mappingList = Array.isArray(src.identityMappings) ? src.identityMappings : [];
+  const periodStartIso = resolvePeriodStartIsoSimple(src.periodYm || '');
+
+  const hrIdx = indexReferenceRowsByCodeAndEmail(hrList);
+  const commIdx = indexReferenceRowsByCodeAndEmail(commList);
+  const mappingIdx = indexReferenceRowsByCodeAndEmail(mappingList);
+
+  const byStaffId = {};
+  const byRowIndex = {};
+  const conflicts = [];
+  const enrichedRows = [];
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const pq = rows[i];
+    if (!pq || typeof pq !== 'object') continue;
+    const sid = normalizeCanonicalStaffId(pq.staffId ?? pq.T ?? '') || cleanText(pq.staffId ?? pq.T ?? '', 48).toUpperCase();
+    const isFrozen = isFrozenHistoricalEntry(pq);
+    const pqStatusRaw = cleanText(pq.status ?? pq.E ?? pq.employmentStatus ?? '', 80);
+    const pqBucket = normalizeEmploymentStatusBucket(pqStatusRaw || pq.employmentStatus || '');
+
+    const existingErrsRaw = Array.isArray(pq.reconcileErrorList)
+      ? pq.reconcileErrorList
+      : (Array.isArray(pq.reconcileErrors)
+          ? pq.reconcileErrors
+          : (cleanText(pq.reconcileErrors || '', 400) ? [cleanText(pq.reconcileErrors, 400)] : []));
+    const errorSet = new Set(existingErrsRaw.map((x) => cleanText(x, 300)).filter(Boolean));
+    const rowConflicts = [];
+    let hasCrossTabConflict = pq.crossTabStatusConflict === true;
+
+    // 1. Check Column AI (reconcileErrors on PHÂN QUYỀN itself)
+    for (const errText of errorSet) {
+      if (SHEET_COL_AI_CONFLICT_RE.test(foldStaffNameNorm(errText))) {
+        hasCrossTabConflict = true;
+        rowConflicts.push({
+          code: 'SHEET_COL_AI_STATUS_CONFLICT',
+          sourceTab: 'PHÂN QUYỀN',
+          detail: errText,
+          phanQuyenStatus: pqStatusRaw || pqBucket,
+          phanQuyenBucket: pqBucket
+        });
+      }
+    }
+
+    // 2. Check against NHÂN SỰ & PHÂN QUYỀN / THÔNG TIN (ONLY when explicit status exists, never frozen hist)
+    if (!isFrozen && hrList.length > 0) {
+      const { row: hrMatch, matchedBy } = findReferenceRowByCodeOrEmail(pq, hrIdx);
+      if (hrMatch && hrMatch.hasExplicitStatus !== false) {
+        const hrStatusRaw = cleanText(hrMatch.status ?? hrMatch.employmentStatus ?? '', 80);
+        const hrBucket = normalizeEmploymentStatusBucket(hrStatusRaw);
+        if (hrStatusRaw && hrBucket && pqBucket && hrBucket !== pqBucket) {
+          hasCrossTabConflict = true;
+          const msg = `Lech trang thai cheo tab [PHAN QUYEN: ${pqStatusRaw || pqBucket} vs NHAN SU: ${hrStatusRaw}]`;
+          errorSet.add(msg);
+          rowConflicts.push({
+            code: 'CROSS_TAB_HR_STATUS_MISMATCH',
+            sourceTab: 'NHÂN SỰ & PHÂN QUYỀN',
+            matchedBy,
+            phanQuyenStatus: pqStatusRaw || pqBucket,
+            phanQuyenBucket: pqBucket,
+            referenceStatus: hrStatusRaw,
+            referenceBucket: hrBucket,
+            detail: msg
+          });
+        }
+      }
+    }
+
+    // 3. Check against Cách tính hoa hồng / THONG_SO_HOA_HONG_2027
+    if (!isFrozen && commList.length > 0) {
+      const { row: commMatch, matchedBy } = findReferenceRowByCodeOrEmail(pq, commIdx);
+      if (commMatch) {
+        const commStatusRaw = cleanText(
+          commMatch.statusInCommissionSheet ?? commMatch.employmentStatus ?? commMatch.staffStatus ?? '',
+          80
+        );
+        const commBucket = normalizeEmploymentStatusBucket(commStatusRaw);
+        if (commStatusRaw && commBucket && pqBucket && commBucket !== pqBucket) {
+          hasCrossTabConflict = true;
+          const msg = `Lech trang thai cheo tab [PHAN QUYEN: ${pqStatusRaw || pqBucket} vs Cach tinh hoa hong: ${commStatusRaw}]`;
+          errorSet.add(msg);
+          rowConflicts.push({
+            code: 'CROSS_TAB_COMMISSION_STATUS_MISMATCH',
+            sourceTab: 'Cách tính hoa hồng',
+            matchedBy,
+            phanQuyenStatus: pqStatusRaw || pqBucket,
+            phanQuyenBucket: pqBucket,
+            referenceStatus: commStatusRaw,
+            referenceBucket: commBucket,
+            detail: msg
+          });
+        }
+
+        const exc = cleanText(commMatch.exceptionCode ?? commMatch.exception_code ?? '', 48).toUpperCase();
+        const ruleSt = cleanText(commMatch.ruleStatus ?? commMatch.status ?? '', 48).toUpperCase();
+        const effTo = cleanText(commMatch.effectiveTo ?? commMatch.effective_to ?? '', 20).slice(0, 10);
+        const isExpiredForPeriod = Boolean(periodStartIso && effTo && effTo < periodStartIso);
+        const isUnapprovedPolicy = Boolean(
+          commMatch.crossTabStatusConflict === true
+          || commMatch.approved === false
+          || exc === 'PENDING_APPROVAL'
+          || exc === 'UNAPPROVED'
+          || ruleSt === 'CONFLICT'
+        );
+        if (pqBucket === 'active' && (isUnapprovedPolicy || isExpiredForPeriod)) {
+          hasCrossTabConflict = true;
+          const reasonTag = isExpiredForPeriod ? `het hieu luc (${effTo})` : (exc || ruleSt || 'chua duyet');
+          const msg = `Xung dot cheo tab [PHAN QUYEN: ${pqStatusRaw || 'DANG LAM'} vs Cach tinh hoa hong: ${reasonTag}]`;
+          errorSet.add(msg);
+          rowConflicts.push({
+            code: isExpiredForPeriod ? 'CROSS_TAB_COMMISSION_POLICY_EXPIRED' : 'CROSS_TAB_COMMISSION_POLICY_CONFLICT',
+            sourceTab: 'Cách tính hoa hồng',
+            matchedBy,
+            phanQuyenStatus: pqStatusRaw || pqBucket,
+            phanQuyenBucket: pqBucket,
+            referenceStatus: reasonTag,
+            detail: msg
+          });
+        }
+      }
+    }
+
+    // 4. Check against ops_staff_identity_mapping (ACTIVE_VERIFIED check)
+    let identityMappingStatus = cleanText(pq.identityMappingStatus || '', 48).toUpperCase();
+    let isActiveVerified = null;
+    if (!isFrozen && mappingList.length > 0) {
+      const { row: mpMatch, matchedBy } = findReferenceRowByCodeOrEmail(pq, mappingIdx);
+      if (mpMatch) {
+        identityMappingStatus = cleanText(mpMatch.status || '', 48).toUpperCase();
+        const verified = resolveVerifiedStaffIdentity(
+          { staffId: sid, email: collectNormalizedRecordEmails(pq)[0] || '' },
+          mappingList
+        );
+        isActiveVerified = verified.ok && verified.status === MAPPING_RECORD_STATUS.ACTIVE_VERIFIED;
+        if (pqBucket === 'active' && !isActiveVerified) {
+          const isStatusConflict = identityMappingStatus === MAPPING_RECORD_STATUS.CONFLICT_CROSS_TAB_STATUS
+            || identityMappingStatus === MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_DEPARTED
+            || identityMappingStatus === MAPPING_RECORD_STATUS.CONFLICT_REASSIGNED_HISTORICAL
+            || mpMatch.crossTabStatusConflict === true;
+          if (isStatusConflict) {
+            hasCrossTabConflict = true;
+          }
+          const msg = `Danh tinh chua ACTIVE_VERIFIED (${identityMappingStatus || verified.reasonCode})`;
+          errorSet.add(msg);
+          rowConflicts.push({
+            code: isStatusConflict ? 'IDENTITY_MAPPING_STATUS_CONFLICT' : 'IDENTITY_MAPPING_NOT_ACTIVE_VERIFIED',
+            sourceTab: STAFF_IDENTITY_MAPPING_COLLECTION,
+            matchedBy,
+            identityMappingStatus: identityMappingStatus || verified.reasonCode,
+            detail: msg
+          });
+        }
+      }
+    }
+
+    const reconcileErrorList = Array.from(errorSet);
+    const reconcileErrors = reconcileErrorList.join(' | ');
+    const summaryEntry = {
+      staffId: sid,
+      rowIndex: i,
+      sheetRowNumber: pq.sheetRowNumber || pq.rowNumber || null,
+      crossTabStatusConflict: hasCrossTabConflict,
+      conflicts: rowConflicts,
+      reconcileErrorList,
+      reconcileErrors,
+      identityMappingStatus,
+      isActiveVerified
+    };
+
+    if (sid) byStaffId[sid] = summaryEntry;
+    byRowIndex[i] = summaryEntry;
+    if (hasCrossTabConflict) {
+      conflicts.push(summaryEntry);
+    }
+
+    enrichedRows.push({
+      ...pq,
+      crossTabStatusConflict: hasCrossTabConflict,
+      crossTabStatusConflicts: rowConflicts,
+      reconcileErrorList,
+      reconcileErrors,
+      ...(identityMappingStatus ? { identityMappingStatus } : {}),
+      ...(isActiveVerified !== null ? { isActiveVerified } : {})
+    });
+  }
+
+  return {
+    byStaffId,
+    byRowIndex,
+    conflicts,
+    conflictCount: conflicts.length,
+    enrichedRows
+  };
+}
+
+/**
+ * Single-staff identity & cross-tab conflict evaluator for M03 KPI Gate 2 (0% hardcode):
+ * Checks canonical staffId, ACTIVE_VERIFIED status in ops_staff_identity_mapping (strictly by code/email),
+ * and cross-tab status consistency against PHÂN QUYỀN / NHÂN SỰ / Cách tính hoa hồng.
+ */
+export function evaluateStaffIdentityForM03Kpi(staffProfile = {}, mappings = [], referenceStatusSources = {}) {
+  const prof = staffProfile && typeof staffProfile === 'object' ? staffProfile : {};
+  const sid = normalizeCanonicalStaffId(prof.staffId ?? prof.T ?? '');
+  const isFrozen = isFrozenHistoricalEntry(prof);
+  const emails = collectNormalizedRecordEmails(prof);
+
+  if (!sid || isFrozen) {
+    return {
+      staffId: sid || cleanText(prof.staffId || prof.stableKey || '', 48).toUpperCase(),
+      isActiveVerified: false,
+      identityMappingStatus: isFrozen ? MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_DEPARTED : MAPPING_RECORD_STATUS.INVALID_STAFF_ID_FORMAT,
+      crossTabStatusConflict: false,
+      hasReconcileErrors: false,
+      reconcileErrors: [],
+      conflictCodes: [isFrozen ? MAPPING_RECORD_STATUS.LOCKED_HISTORICAL_DEPARTED : MAPPING_CONFLICT_CODES.INVALID_STAFF_ID_FORMAT],
+      eligibleForKpiGate2: false
+    };
+  }
+
+  const crossCheck = detectCrossTabStatusConflictsForStaff([prof], {
+    ...referenceStatusSources,
+    identityMappings: Array.isArray(mappings) ? mappings : []
+  });
+  const enriched = crossCheck.enrichedRows[0] || {};
+  const conflictCodes = (enriched.crossTabStatusConflicts || []).map((c) => c.code).filter(Boolean);
+
+  let isActiveVerified = true;
+  let identityMappingStatus = enriched.identityMappingStatus || '';
+  if (Array.isArray(mappings) && mappings.length > 0) {
+    const resolved = resolveHistorical2026StaffMapping(
+      { staffId: sid, email: emails[0] || '' },
+      mappings,
+      { preferHistorical2026: false }
+    );
+    isActiveVerified = resolved.isActiveVerified === true;
+    identityMappingStatus = resolved.status || resolved.reasonCode || identityMappingStatus;
+    if (!isActiveVerified && resolved.reasonCode && !conflictCodes.includes(resolved.reasonCode)) {
+      conflictCodes.push(resolved.reasonCode);
+    }
+  }
+
+  const reconcileErrors = Array.isArray(enriched.reconcileErrorList) ? enriched.reconcileErrorList : [];
+  const crossTabStatusConflict = Boolean(
+    enriched.crossTabStatusConflict === true
+    || identityMappingStatus === MAPPING_RECORD_STATUS.CONFLICT_CROSS_TAB_STATUS
+  );
+  const hasReconcileErrors = reconcileErrors.length > 0;
+  const eligibleForKpiGate2 = Boolean(isActiveVerified && !crossTabStatusConflict && !hasReconcileErrors);
+
+  return {
+    staffId: sid,
+    isActiveVerified,
+    identityMappingStatus: identityMappingStatus || (isActiveVerified ? MAPPING_RECORD_STATUS.ACTIVE_VERIFIED : ''),
+    crossTabStatusConflict,
+    hasReconcileErrors,
+    reconcileErrors,
+    conflictCodes,
+    eligibleForKpiGate2
   };
 }
 

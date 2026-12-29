@@ -14,9 +14,11 @@ import {
   getVnDateParts,
   sanitizeOpsText,
   isOrderExcludedFromReporting,
+  isRecordTestData,
   computeActiveOrderMetricsForReporting,
   computeLockCommissionCombo
 } from '../_lib/opsSchema.js';
+import { canManageTestDataFlagActor } from '../_lib/opsPolicyGuards.js';
 import {
   resolveOpsActor,
   loadOpsSystemConfig,
@@ -471,6 +473,7 @@ function extractQrTingeeRewardsForPeriod(summaryRows = [], ledgerRows = [], targ
   for (const row of (Array.isArray(ledgerRows) ? ledgerRows : [])) {
     const ld = row?.data || {};
     if (ld.dataEnv && (ld.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (isRecordTestData(ld)) continue;
     const et = String(ld.eventType || '').trim().toUpperCase();
     const origEt = String(ld.originalEventType || '').trim().toUpperCase();
     const dk = String(ld.dedupKey || ld.entryId || row.id || '').trim().toUpperCase();
@@ -488,6 +491,7 @@ function extractQrTingeeRewardsForPeriod(summaryRows = [], ledgerRows = [], targ
   for (const row of (Array.isArray(summaryRows) ? summaryRows : [])) {
     const sum = row?.data || {};
     if (sum.dataEnv && (sum.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (isRecordTestData(sum)) continue;
     const sid = normalizeStaffId(sum.staffId || sum.staffCode || row.id || '');
     if (!sid) continue;
 
@@ -593,6 +597,7 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
   const rawStatusFilter = String(body?.status || body?.commissionStatus || body?.approvalStatus || '').trim().toLowerCase();
   const statusFilter = ['pending', 'approved', 'rejected'].includes(rawStatusFilter) ? rawStatusFilter : '';
   const includeCancelled = body?.includeCancelled === true;
+  const includeTestData = canManageTestDataFlagActor(actor) && body?.includeTestData === true;
   const needsStaffBranchLookup = Boolean(reqBranchCode);
 
   const [orderRows, closureRows, commRows, policyBundle, staffRows] = await Promise.all([
@@ -636,6 +641,7 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
   for (const row of commRows) {
     const cd = row?.data || {};
     if ((cd.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (!includeTestData && isRecordTestData(cd)) continue;
     const oc = String(cd.orderCode || '').trim().toUpperCase();
     if (!oc) continue;
     const prev = commByOrder.get(oc);
@@ -677,6 +683,7 @@ async function handleBoard(env, saToken, actor, body, config, fetcher, corsHeade
     if (!orderCode) continue;
     const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
     if (recEnv !== targetEnv) continue;
+    if (!includeTestData && isRecordTestData(d)) continue;
     if (d.status === 'deleted' || d.isDeleted === true) continue;
     if (!includeCancelled && d.status === OPS_ITEM_STATUSES.CANCELLED) continue;
 
@@ -1522,6 +1529,7 @@ async function handlePaymentApprovedPayouts(env, saToken, actor, body, config, f
   for (const row of commRows) {
     const cd = row?.data || {};
     if ((cd.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (isRecordTestData(cd)) continue;
     const st = String(cd.approvalStatus || cd.status || '').trim().toLowerCase();
     if (st !== 'approved' && st !== 'locked') continue;
     const pKey = normalizeIsoMonth(cd.periodKey || cd.ym || cd.approvedAt || cd.lockedAt || cd.createdAt || '');
@@ -2626,13 +2634,19 @@ export function computeCommission2027Batch(input = {}) {
     : parseNormalizedCommissionSheetTab(input.sheetRows || []).map((r) => mapRuleToEngine2027(r)).filter(Boolean);
 
   const rawOrders = Array.isArray(input.orders) ? input.orders : [];
+  const includeTestData = input.includeTestData === true;
   const legacyRatePct = toFiniteNumberOrNull(input.legacyRatePct) ?? 15;
 
   const legacyOrdersByStaff = new Map();
   const engineOrders = [];
+  let excludedTestOrdersCount = 0;
 
   for (const o of rawOrders) {
     if (!o || typeof o !== 'object') continue;
+    if (!includeTestData && isRecordTestData(o)) {
+      excludedTestOrdersCount += 1;
+      continue;
+    }
     const staffId = normalizeStaffId(o.staffId || o.salesStaffId || '');
     const bookingDate = normalizeIsoDate(o.bookingDate || o.bookedDate || o.createdAt || '');
     const bookingMonth = normalizeIsoMonth(o.bookingMonth || bookingDate);
@@ -2787,8 +2801,14 @@ export function computeCommission2027Batch(input = {}) {
         warnings.push(`MENTOR_START_DATE_MISSING:${mId}`);
       }
     }
+    const rKpiGroup = String(rule?.kpiGroup || '').trim().toUpperCase();
+    const rHasKpi = r.kpiTargetVnd !== null && r.kpiTargetVnd !== undefined && Number(r.kpiTargetVnd) > 0 && rKpiGroup !== 'NO_KPI';
     rows.push({
       ...r,
+      kpiGroup: rKpiGroup || null,
+      isBranchManager: rule?.isBranchManager === true || String(rule?.role || r.role || '').toLowerCase() === 'manager',
+      hasKpi: rHasKpi,
+      kpiStatusLabel: rHasKpi ? (r.kpiPct !== null && r.kpiPct !== undefined ? `${r.kpiPct}%` : 'Đã giao KPI') : 'Chưa giao KPI',
       regime: 'NEW_2027',
       regimeLabel: '2027 mới',
       bookingMonth: payoutPeriod,
@@ -2798,12 +2818,45 @@ export function computeCommission2027Batch(input = {}) {
     });
   }
 
+  // Overall KPI formula (M03): Sum(eligible profit of ONLY staff with valid KPI target & not NO_KPI/manager) / Sum(their assigned KPI targets)
+  let overallKpiEligibleProfitVnd = 0;
+  let overallKpiTargetVnd = 0;
+  let kpiAssignedStaffCount = 0;
+  let kpiUnassignedStaffCount = 0;
+  for (const r of rows) {
+    if (r.regime === 'LEGACY_2026') continue;
+    const g = String(r.kpiGroup || '').trim().toUpperCase();
+    const tgt = (r.kpiTargetVnd !== null && r.kpiTargetVnd !== undefined && Number(r.kpiTargetVnd) > 0)
+      ? Math.round(Number(r.kpiTargetVnd))
+      : null;
+    const isMgr = r.isBranchManager === true || String(r.role || '').toLowerCase() === 'manager';
+    if (tgt !== null && g !== 'NO_KPI' && !isMgr) {
+      kpiAssignedStaffCount += 1;
+      overallKpiTargetVnd += tgt;
+      if (r.orderProfitVnd !== null && Number.isFinite(Number(r.orderProfitVnd))) {
+        overallKpiEligibleProfitVnd += Math.round(Number(r.orderProfitVnd));
+      }
+    } else {
+      kpiUnassignedStaffCount += 1;
+    }
+  }
+  const overallKpiPct = overallKpiTargetVnd > 0
+    ? Math.round((overallKpiEligibleProfitVnd / overallKpiTargetVnd) * 1000) / 10
+    : null;
+
   const summary = {
     ...engineRes.summary,
     staffRowsCount: rows.length,
     totalRetroactiveVnd: rows.reduce((s, r) => s + (Number(r.retroactiveAdjustmentVnd) || 0), 0),
     pendingDirectorDecisionCount: rows.filter((r) => r.statusCode === COMMISSION_2027_ENGINE_STATUSES.PENDING_DIRECTOR_DECISION).length,
-    ruleMissingCount: rows.filter((r) => r.statusCode === COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA).length
+    ruleMissingCount: rows.filter((r) => r.statusCode === COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA).length,
+    excludedTestOrdersCount,
+    overallKpiTargetVnd: kpiAssignedStaffCount > 0 ? overallKpiTargetVnd : null,
+    overallKpiEligibleProfitVnd,
+    overallKpiPct,
+    overallKpiStatusLabel: overallKpiPct !== null ? `${overallKpiPct}%` : 'Chưa giao KPI',
+    kpiAssignedStaffCount,
+    kpiUnassignedStaffCount
   };
 
   return {
@@ -2909,11 +2962,26 @@ function extractKpiTargetsForMonth(kpiRows = [], targetEnv, ym) {
     const idMatches = String(row.id || '').includes(ym);
     if (docYm && docYm !== ym) continue;
     if (!docYm && !idMatches) continue;
+    if (kd.targetsByCompositeKey && typeof kd.targetsByCompositeKey === 'object') {
+      const sumByStaff = new Map();
+      for (const [k, v] of Object.entries(kd.targetsByCompositeKey)) {
+        const sid = normalizeStaffId(v?.staffId || String(k || '').split('__')[0] || '');
+        const val = typeof v === 'object' && v !== null
+          ? toFiniteNumberOrNull(v.kpiTargetVnd ?? v.targetVnd ?? v.targetProfitVnd ?? v.amount)
+          : toFiniteNumberOrNull(v);
+        if (sid && val !== null && val > 0) {
+          sumByStaff.set(sid, (sumByStaff.get(sid) || 0) + Math.round(val));
+        }
+      }
+      for (const [sid, total] of sumByStaff.entries()) {
+        mapByStaffId.set(sid, total);
+      }
+    }
     if (Array.isArray(kd.targets)) {
       for (const t of kd.targets) {
         const sid = normalizeStaffId(t?.staffId || t?.staffCode || '');
         const val = toFiniteNumberOrNull(t?.kpiTargetVnd ?? t?.targetProfitVnd ?? t?.targetProfit);
-        if (sid && val !== null && val > 0) mapByStaffId.set(sid, Math.round(val));
+        if (sid && val !== null && val > 0 && !mapByStaffId.has(sid)) mapByStaffId.set(sid, Math.round(val));
       }
     } else if (kd.targets && typeof kd.targets === 'object') {
       for (const [k, v] of Object.entries(kd.targets)) {
@@ -2921,7 +2989,7 @@ function extractKpiTargetsForMonth(kpiRows = [], targetEnv, ym) {
         const val = typeof v === 'object' && v !== null
           ? toFiniteNumberOrNull(v.kpiTargetVnd ?? v.targetProfitVnd ?? v.amount)
           : toFiniteNumberOrNull(v);
-        if (sid && val !== null && val > 0) mapByStaffId.set(sid, Math.round(val));
+        if (sid && val !== null && val > 0 && !mapByStaffId.has(sid)) mapByStaffId.set(sid, Math.round(val));
       }
     }
     if (kd.targetsByStaff && typeof kd.targetsByStaff === 'object') {
@@ -2930,7 +2998,7 @@ function extractKpiTargetsForMonth(kpiRows = [], targetEnv, ym) {
         const val = typeof v === 'object' && v !== null
           ? toFiniteNumberOrNull(v.kpiTargetVnd ?? v.targetProfitVnd ?? v.amount)
           : toFiniteNumberOrNull(v);
-        if (sid && val !== null && val > 0) mapByStaffId.set(sid, Math.round(val));
+        if (sid && val !== null && val > 0 && !mapByStaffId.has(sid)) mapByStaffId.set(sid, Math.round(val));
       }
     }
   }
@@ -3062,6 +3130,7 @@ async function computeMonthlyCommissionDataset({
   ownStaffId,
   config,
   fetcher,
+  includeTestData = false,
   alreadyCreditedOverrideByStaff = null
 }) {
   const [
@@ -3139,6 +3208,7 @@ async function computeMonthlyCommissionDataset({
   for (const row of commRows) {
     const cd = row?.data || {};
     if ((cd.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (!includeTestData && isRecordTestData(cd)) continue;
     const cYm = normalizeIsoMonth(cd.periodKey || cd.ym || cd.lockedAt || cd.approvedAt || cd.createdAt || '');
     if (cYm && cYm !== ym) continue;
     const cEmail = String(cd.salesEmail || '').trim().toLowerCase();
@@ -3204,6 +3274,7 @@ async function computeMonthlyCommissionDataset({
   const engineEligibleOrders = [];
   const engineProjectedOrders = [];
   const staffIncludedInBoard = new Set();
+  let excludedTestOrdersCount = 0;
 
   for (const row of orderRows) {
     const d = row?.data || {};
@@ -3211,6 +3282,10 @@ async function computeMonthlyCommissionDataset({
     if (!orderCode) continue;
     const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
     if (recEnv !== targetEnv) continue;
+    if (!includeTestData && isRecordTestData(d)) {
+      excludedTestOrdersCount += 1;
+      continue;
+    }
 
     const order = { ...d, orderCode, dataEnv: recEnv };
     const orderSalesEmail = String(order.salesEmail || order.createdBy || '').trim().toLowerCase();
@@ -3577,6 +3652,9 @@ async function computeMonthlyCommissionDataset({
         detectedVariances.push(varianceDraft);
       }
 
+      const rLockedKpiGroup = String(policy?.noPenaltyException === true ? 'NO_KPI' : (policy?.kpiGroup || '')).trim().toUpperCase();
+      const rLockedTarget = lockedSnap.kpiTargetVnd ?? engRow.kpiTargetVnd;
+      const rLockedHasKpi = rLockedTarget !== null && rLockedTarget !== undefined && Number(rLockedTarget) > 0 && rLockedKpiGroup !== 'NO_KPI';
       rows.push({
         ...engRow,
         staffId: bucket.staffId,
@@ -3587,8 +3665,12 @@ async function computeMonthlyCommissionDataset({
         policyId: lockedSnap.policyId || policy?.policyId || '',
         policyScope: lockedSnap.policyScope || policyInfo.policyScope,
         policySourceLabel: lockedSnap.policySourceLabel || policyInfo.policySourceLabel,
+        kpiGroup: rLockedKpiGroup || null,
+        isBranchManager: policy?.isBranchManager === true || bucket.role === 'manager',
+        hasKpi: rLockedHasKpi,
+        kpiStatusLabel: rLockedHasKpi ? ((lockedSnap.kpiPct ?? engRow.kpiPct) !== null && (lockedSnap.kpiPct ?? engRow.kpiPct) !== undefined ? `${lockedSnap.kpiPct ?? engRow.kpiPct}%` : 'Đã giao KPI') : 'Chưa giao KPI',
         eligibleProfitVnd: lockedSnap.eligibleProfitVnd ?? 0,
-        kpiTargetVnd: lockedSnap.kpiTargetVnd ?? engRow.kpiTargetVnd,
+        kpiTargetVnd: rLockedTarget,
         kpiPct: lockedSnap.kpiPct ?? engRow.kpiPct,
         appliedRatePct: lockedSnap.appliedRatePct ?? null,
         appliedTierLabel: lockedSnap.appliedTierLabel || '',
@@ -3628,6 +3710,9 @@ async function computeMonthlyCommissionDataset({
       + (Number(engRow.branchManagerBonusVnd) || 0);
     const totalPenaltyForUi = Number(engRow.kpiPenaltyVnd) || 0;
 
+    const rowKpiGroup = String(policy?.noPenaltyException === true ? 'NO_KPI' : (policy?.kpiGroup || '')).trim().toUpperCase();
+    const rowHasKpi = engRow.kpiTargetVnd !== null && engRow.kpiTargetVnd !== undefined && Number(engRow.kpiTargetVnd) > 0 && rowKpiGroup !== 'NO_KPI';
+
     rows.push({
       ...engRow,
       staffId: bucket.staffId,
@@ -3638,6 +3723,10 @@ async function computeMonthlyCommissionDataset({
       policyId: policy?.policyId || '',
       policyScope: policyInfo.policyScope,
       policySourceLabel: policyInfo.policySourceLabel,
+      kpiGroup: rowKpiGroup || null,
+      isBranchManager: policy?.isBranchManager === true || bucket.role === 'manager',
+      hasKpi: rowHasKpi,
+      kpiStatusLabel: rowHasKpi ? (engRow.kpiPct !== null && engRow.kpiPct !== undefined ? `${engRow.kpiPct}%` : 'Đã giao KPI') : 'Chưa giao KPI',
       eligibleProfitVnd: engRow.statusCode === COMMISSION_2027_ENGINE_STATUSES.MISSING_NET ? null : engRow.orderProfitVnd,
       appliedRatePct: engRow.tierRatePct,
       appliedTierLabel: engRow.tierLabel,
@@ -3718,7 +3807,7 @@ async function computeMonthlyCommissionDataset({
   }
   const staffDirectory = Array.from(staffDirectoryMap.values()).sort((a, b) => a.staffName.localeCompare(b.staffName, 'vi'));
 
-  // Aggregate summary KPI totals
+  // Aggregate summary KPI totals (M03: overall KPI = Sum eligible profit of assigned non-NO_KPI sales / Sum their assigned KPI targets)
   let projectedCommission = 0;
   let eligibleCommission = 0;
   let yearEndRetention = 0;
@@ -3732,10 +3821,28 @@ async function computeMonthlyCommissionDataset({
   let totalPenaltyVnd = 0;
   let missingNetOrdersCount = 0;
   let pendingFormulaCount = 0;
+  let overallKpiEligibleProfitVnd = 0;
+  let overallKpiTargetVnd = 0;
+  let kpiAssignedStaffCount = 0;
+  let kpiUnassignedStaffCount = 0;
 
   for (const r of rows) {
     if (r.eligibleProfitVnd !== null && Number.isFinite(Number(r.eligibleProfitVnd))) {
       totalEligibleProfitVnd += Number(r.eligibleProfitVnd);
+    }
+    const rGroup = String(r.kpiGroup || '').trim().toUpperCase();
+    const rTarget = (r.kpiTargetVnd !== null && r.kpiTargetVnd !== undefined && Number(r.kpiTargetVnd) > 0)
+      ? Math.round(Number(r.kpiTargetVnd))
+      : null;
+    const rIsMgr = r.isBranchManager === true || String(r.role || '').toLowerCase() === 'manager';
+    if (rTarget !== null && rGroup !== 'NO_KPI' && !rIsMgr) {
+      kpiAssignedStaffCount += 1;
+      overallKpiTargetVnd += rTarget;
+      if (r.eligibleProfitVnd !== null && Number.isFinite(Number(r.eligibleProfitVnd))) {
+        overallKpiEligibleProfitVnd += Math.round(Number(r.eligibleProfitVnd));
+      }
+    } else {
+      kpiUnassignedStaffCount += 1;
     }
     if (r.projectedCommission !== null && Number.isFinite(Number(r.projectedCommission))) {
       projectedCommission += Number(r.projectedCommission);
@@ -3763,6 +3870,9 @@ async function computeMonthlyCommissionDataset({
     if (r.statusCode === COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA) pendingFormulaCount += 1;
   }
 
+  const overallKpiPct = overallKpiTargetVnd > 0
+    ? Math.round((overallKpiEligibleProfitVnd / overallKpiTargetVnd) * 1000) / 10
+    : null;
   const pendingAdjustments = adjustments.filter((a) => a.status === 'PENDING_APPROVAL');
 
   return {
@@ -3793,7 +3903,14 @@ async function computeMonthlyCommissionDataset({
       pendingFormulaCount,
       insufficientDataStaffCount: pendingFormulaCount,
       pendingAdjustmentsCount: pendingAdjustments.length,
-      staffCount: rows.length
+      staffCount: rows.length,
+      overallKpiTargetVnd: kpiAssignedStaffCount > 0 ? overallKpiTargetVnd : null,
+      overallKpiEligibleProfitVnd,
+      overallKpiPct,
+      overallKpiStatusLabel: overallKpiPct !== null ? `${overallKpiPct}%` : 'Chưa giao KPI',
+      kpiAssignedStaffCount,
+      kpiUnassignedStaffCount,
+      excludedTestOrdersCount
     }
   };
 }
@@ -3819,6 +3936,7 @@ async function handleMonthlyBoard(env, saToken, actor, body, config, fetcher, co
   if (scopeBlock) return scopeBlock;
 
   const ym = normalizeIsoMonth(body?.ym || body?.month || body?.periodKey || '') || getVnDateParts().ym;
+  const includeTestData = canManageTestDataFlagActor(actor) && body?.includeTestData === true;
 
   const dataset = await computeMonthlyCommissionDataset({
     env,
@@ -3829,7 +3947,8 @@ async function handleMonthlyBoard(env, saToken, actor, body, config, fetcher, co
     scope,
     ownStaffId,
     config,
-    fetcher
+    fetcher,
+    includeTestData
   });
 
   // Apply UI-level search/branch/status filters on rows (only after RBAC clamping)

@@ -198,6 +198,18 @@ const V6110_SCOPED_CSS = `
 .ops-comm-t27-stat-lbl { font-size:11.5px; color:#5C6B66; font-weight:600; }
 .ops-comm-t27-stat-val { font-size:16px; font-weight:800; color:#113B2B; font-variant-numeric:tabular-nums; }
 .ops-comm-t27-stat-val.is-warn { color:#9F1239; }
+.ops-comm-unassigned-pill { display:inline-flex; align-items:center; padding:3px 9px; border-radius:999px; background:#F1F5F4; border:1px solid #D5DFDC; color:#475569; font-size:12px; font-weight:700; white-space:nowrap; }
+.ops-comm-sync-pill { display:inline-flex; align-items:center; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; white-space:nowrap; }
+.ops-comm-sync-pill.is-pending { background:#FEF3C7; border:1px solid #F59E0B; color:#92400E; }
+.ops-comm-sync-pill.is-synced { background:#EAF4EE; border:1px solid #B7DEC9; color:#113B2B; }
+.ops-comm-conflict-warn { background:#FFFBEB; border:1px solid #FDE68A; border-left:4px solid #D97706; border-radius:12px; padding:11px 14px; font-size:13px; color:#78350F; display:flex; flex-direction:column; gap:6px; }
+.ops-comm-writeback-bar { background:#FEF3C7; border:1px solid #F59E0B; border-radius:12px; padding:11px 14px; font-size:13px; color:#78350F; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+.ops-comm-manager-card { background:#FFFFFF; border:1px solid #DCE5E2; border-left:4px solid #113B2B; border-radius:14px; padding:14px 16px; display:flex; flex-direction:column; gap:10px; }
+.ops-comm-target-ctrl { display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
+.ops-comm-conflict-modal-list { display:flex; flex-direction:column; gap:10px; max-height:360px; overflow-y:auto; margin:10px 0; }
+.ops-comm-conflict-row { border:1px solid #E2E7E4; border-radius:12px; padding:11px 12px; background:#FAFBF9; display:flex; flex-direction:column; gap:8px; }
+.ops-comm-conflict-vals { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; font-size:12.5px; }
+.ops-comm-conflict-choice { display:flex; flex-wrap:wrap; gap:8px; }
 @media (max-width: 900px) {
   .ops-comm-kpi-grid-4 { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .ops-comm-policy-grid { grid-template-columns:1fr; }
@@ -859,16 +871,94 @@ function paginateRowsClientFallback(rows, page, pageSize) {
   };
 }
 
-function normalizeKpiBoardRows(kpiRes, monthlyData) {
-  const rawList = Array.isArray(kpiRes?.items)
-    ? kpiRes.items
-    : (Array.isArray(kpiRes?.kpiRows)
-      ? kpiRes.kpiRows
-      : (Array.isArray(kpiRes?.staffRows)
-        ? kpiRes.staffRows
-        : (Array.isArray(kpiRes?.rows) ? kpiRes.rows : null)));
+function buildKpiDraftKey(staffId = '', branchCode = '') {
+  const sid = String(staffId || '').trim().toUpperCase();
+  const br = String(branchCode || '').trim().toUpperCase();
+  return br ? `${sid}__${br}` : sid;
+}
 
+function normalizePositiveKpiTargetUi(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.round(n);
+}
+
+function normalizeSingleKpiRow(item, { targetsMap, compositeTargetsMap, monthlyById, forceManager = false }) {
+  const sid = String(item?.staffId || '').trim().toUpperCase();
+  if (!sid) return null;
+  const branchCode = String(item.branchCode || item.branch || '').trim();
+  const ck = String(item.compositeKey || buildKpiDraftKey(sid, branchCode));
+  const mRow = monthlyById.get(sid) || null;
+  const tObj = (compositeTargetsMap && (compositeTargetsMap[ck] || compositeTargetsMap[ck.toUpperCase()]))
+    || targetsMap[sid]
+    || null;
+  const effectiveBranch = branchCode || String(mRow?.branchCode || tObj?.branchCode || '').trim();
+  const effectiveCk = String(item.compositeKey || buildKpiDraftKey(sid, effectiveBranch));
+  const rawTarget = item.kpiTargetVnd !== undefined
+    ? item.kpiTargetVnd
+    : (item.targetVnd !== undefined
+      ? item.targetVnd
+      : (item.targetProfitVnd !== undefined
+        ? item.targetProfitVnd
+        : (tObj?.kpiTargetVnd !== undefined
+          ? tObj.kpiTargetVnd
+          : (tObj?.targetVnd ?? mRow?.kpiTargetVnd ?? null))));
+  const numTarget = normalizePositiveKpiTargetUi(rawTarget);
+  const eligibleProfitVnd = item.eligibleProfitVnd ?? item.actualProfitVnd ?? item.actualVnd ?? mRow?.eligibleProfitVnd ?? 0;
+  const projectedProfitVnd = item.projectedProfitVnd ?? item.expectedProfitVnd ?? mRow?.projectedProfitVnd ?? eligibleProfitVnd;
+  const numEligible = Math.max(0, Number(eligibleProfitVnd) || 0);
+  const numProjected = Math.max(numEligible, Number(projectedProfitVnd) || 0);
+  const kpiPct = numTarget === null
+    ? null
+    : (item.kpiPct !== undefined && item.kpiPct !== null
+      ? Number(item.kpiPct)
+      : Number(((numEligible / numTarget) * 100).toFixed(1)));
+  const rawLastSynced = item.lastSyncedSheetTargetVnd !== undefined
+    ? item.lastSyncedSheetTargetVnd
+    : (tObj?.lastSyncedSheetTargetVnd !== undefined ? tObj.lastSyncedSheetTargetVnd : numTarget);
+  const lastSyncedSheetTargetVnd = normalizePositiveKpiTargetUi(rawLastSynced);
+  const sheetSyncState = String(
+    item.sheetSyncState
+    || tObj?.sheetSyncState
+    || (numTarget !== null ? 'synced' : 'unassigned')
+  ).trim().toLowerCase();
+  const isBranchManager = Boolean(
+    forceManager
+    || item.isBranchManager === true
+    || String(item.role || '').trim().toLowerCase() === 'manager'
+  );
+  return {
+    staffId: sid,
+    staffName: String(item.staffName || item.name || mRow?.staffName || tObj?.staffName || sid),
+    salesEmail: String(item.salesEmail || item.staffEmail || item.email || mRow?.salesEmail || tObj?.staffEmail || ''),
+    branchCode: effectiveBranch,
+    branchLabel: String(item.branchLabel || item.branch || mRow?.branchLabel || tObj?.branch || effectiveBranch || ''),
+    compositeKey: effectiveCk,
+    role: String(item.role || (isBranchManager ? 'manager' : 'sales')),
+    kpiGroup: item.kpiGroup || null,
+    isBranchManager,
+    kpiTargetVnd: numTarget,
+    hasKpi: numTarget !== null,
+    kpiStatusLabel: numTarget !== null ? 'Đã giao KPI' : 'Chưa giao KPI',
+    eligibleProfitVnd: numEligible,
+    projectedProfitVnd: numProjected,
+    pendingProfitVnd: Math.max(0, numProjected - numEligible),
+    kpiPct,
+    diffVnd: numTarget !== null ? (numEligible - numTarget) : null,
+    sheetSyncState,
+    lastSyncedSheetTargetVnd,
+    lastSyncedSheetAt: String(item.lastSyncedSheetAt || tObj?.lastSyncedSheetAt || ''),
+    orders: Array.isArray(item.orders) ? item.orders : (Array.isArray(mRow?.orders) ? mRow.orders : []),
+    priorAdjustments: Array.isArray(item.priorAdjustments) ? item.priorAdjustments : []
+  };
+}
+
+function normalizeKpiBoardPayload(kpiRes, monthlyData) {
   const targetsMap = kpiRes?.targets && typeof kpiRes.targets === 'object' ? kpiRes.targets : {};
+  const compositeTargetsMap = kpiRes?.targetsByCompositeKey && typeof kpiRes.targetsByCompositeKey === 'object'
+    ? kpiRes.targetsByCompositeKey
+    : {};
   const monthlyRows = Array.isArray(monthlyData?.rows) ? monthlyData.rows : [];
   const monthlyById = new Map();
   for (const r of monthlyRows) {
@@ -876,78 +966,155 @@ function normalizeKpiBoardRows(kpiRes, monthlyData) {
     if (sid) monthlyById.set(sid, r);
   }
 
-  const out = [];
-  const seen = new Set();
+  const hasExplicitSalesRows = Array.isArray(kpiRes?.salesKpiRows);
+  const rawManagerList = Array.isArray(kpiRes?.managerKpiRows) ? kpiRes.managerKpiRows : [];
+  const excludedConflictStaff = Array.isArray(kpiRes?.excludedConflictStaff) ? kpiRes.excludedConflictStaff : [];
 
-  if (rawList && rawList.length > 0) {
-    for (const item of rawList) {
-      const sid = String(item?.staffId || '').trim().toUpperCase();
-      if (!sid || seen.has(sid)) continue;
-      seen.add(sid);
-      const mRow = monthlyById.get(sid) || null;
-      const tObj = targetsMap[sid] || null;
-      const targetVnd = item.kpiTargetVnd ?? item.targetVnd ?? item.targetProfitVnd ?? tObj?.kpiTargetVnd ?? tObj?.targetVnd ?? mRow?.kpiTargetVnd ?? null;
-      const eligibleProfitVnd = item.eligibleProfitVnd ?? item.actualProfitVnd ?? item.actualVnd ?? mRow?.eligibleProfitVnd ?? 0;
-      const projectedProfitVnd = item.projectedProfitVnd ?? item.expectedProfitVnd ?? mRow?.projectedProfitVnd ?? eligibleProfitVnd;
-      const numTarget = targetVnd !== null && targetVnd !== undefined && Number(targetVnd) > 0 ? Number(targetVnd) : null;
-      const numEligible = Math.max(0, Number(eligibleProfitVnd) || 0);
-      const numProjected = Math.max(numEligible, Number(projectedProfitVnd) || 0);
-      const kpiPct = item.kpiPct !== undefined && item.kpiPct !== null
-        ? Number(item.kpiPct)
-        : (numTarget ? Number(((numEligible / numTarget) * 100).toFixed(1)) : null);
-      out.push({
-        staffId: sid,
-        staffName: String(item.staffName || item.name || mRow?.staffName || tObj?.staffName || sid),
-        salesEmail: String(item.salesEmail || item.email || mRow?.salesEmail || ''),
-        branchCode: String(item.branchCode || item.branch || mRow?.branchCode || tObj?.branchCode || ''),
-        branchLabel: String(item.branchLabel || item.branch || mRow?.branchLabel || tObj?.branch || item.branchCode || ''),
-        kpiTargetVnd: numTarget,
-        eligibleProfitVnd: numEligible,
-        projectedProfitVnd: numProjected,
-        pendingProfitVnd: Math.max(0, numProjected - numEligible),
-        kpiPct,
-        diffVnd: numTarget !== null ? (numEligible - numTarget) : null,
-        orders: Array.isArray(item.orders) ? item.orders : (Array.isArray(mRow?.orders) ? mRow.orders : []),
-        priorAdjustments: Array.isArray(item.priorAdjustments) ? item.priorAdjustments : []
-      });
+  const salesKpiRows = [];
+  const managerKpiRows = [];
+  const seenSales = new Set();
+  const seenManagers = new Set();
+
+  for (const mItem of rawManagerList) {
+    const row = normalizeSingleKpiRow(mItem, { targetsMap, compositeTargetsMap, monthlyById, forceManager: true });
+    if (!row) continue;
+    const dedupKey = row.compositeKey || row.staffId;
+    if (seenManagers.has(dedupKey)) continue;
+    seenManagers.add(dedupKey);
+    managerKpiRows.push(row);
+  }
+
+  if (hasExplicitSalesRows) {
+    for (const sItem of kpiRes.salesKpiRows) {
+      const row = normalizeSingleKpiRow(sItem, { targetsMap, compositeTargetsMap, monthlyById, forceManager: false });
+      if (!row) continue;
+      const dedupKey = row.compositeKey || row.staffId;
+      if (row.isBranchManager) {
+        if (!seenManagers.has(dedupKey)) {
+          seenManagers.add(dedupKey);
+          managerKpiRows.push(row);
+        }
+        continue;
+      }
+      if (seenSales.has(dedupKey)) continue;
+      seenSales.add(dedupKey);
+      salesKpiRows.push(row);
     }
   } else {
-    // Merge targetsMap + monthlyRows + staffList gracefully
-    const allIds = new Set([
-      ...Object.keys(targetsMap).map((k) => String(k).toUpperCase()),
-      ...monthlyRows.map((r) => String(r.staffId || '').toUpperCase()).filter(Boolean)
-    ]);
-    for (const sid of allIds) {
-      if (seen.has(sid)) continue;
-      seen.add(sid);
-      const mRow = monthlyById.get(sid) || null;
-      const tObj = targetsMap[sid] || null;
-      const rawT = tObj?.kpiTargetVnd ?? tObj?.targetVnd ?? tObj?.targetProfitVnd ?? mRow?.kpiTargetVnd ?? null;
-      const numTarget = rawT !== null && rawT !== undefined && Number(rawT) > 0 ? Number(rawT) : null;
-      const numEligible = Math.max(0, Number(mRow?.eligibleProfitVnd) || 0);
-      const numProjected = Math.max(numEligible, Number(mRow?.projectedProfitVnd) || numEligible);
-      const kpiPct = mRow?.kpiPct !== undefined && mRow?.kpiPct !== null
-        ? Number(mRow.kpiPct)
-        : (numTarget ? Number(((numEligible / numTarget) * 100).toFixed(1)) : null);
-      out.push({
+    const rawList = Array.isArray(kpiRes?.items)
+      ? kpiRes.items
+      : (Array.isArray(kpiRes?.kpiRows)
+        ? kpiRes.kpiRows
+        : (Array.isArray(kpiRes?.staffRows)
+          ? kpiRes.staffRows
+          : (Array.isArray(kpiRes?.rows) ? kpiRes.rows : null)));
+
+    if (rawList && rawList.length > 0) {
+      for (const item of rawList) {
+        const row = normalizeSingleKpiRow(item, { targetsMap, compositeTargetsMap, monthlyById, forceManager: false });
+        if (!row) continue;
+        const dedupKey = row.compositeKey || row.staffId;
+        if (row.isBranchManager) {
+          if (!seenManagers.has(dedupKey)) {
+            seenManagers.add(dedupKey);
+            managerKpiRows.push(row);
+          }
+          continue;
+        }
+        if (seenSales.has(dedupKey)) continue;
+        seenSales.add(dedupKey);
+        salesKpiRows.push(row);
+      }
+    } else {
+      const compositeKeys = Object.keys(compositeTargetsMap);
+      if (compositeKeys.length > 0) {
+        for (const ck of compositeKeys) {
+          const tObj = compositeTargetsMap[ck];
+          if (!tObj || typeof tObj !== 'object') continue;
+          const row = normalizeSingleKpiRow(
+            { ...tObj, compositeKey: ck },
+            { targetsMap, compositeTargetsMap, monthlyById, forceManager: false }
+          );
+          if (!row) continue;
+          const dedupKey = row.compositeKey || row.staffId;
+          if (row.isBranchManager) {
+            if (!seenManagers.has(dedupKey)) {
+              seenManagers.add(dedupKey);
+              managerKpiRows.push(row);
+            }
+            continue;
+          }
+          if (seenSales.has(dedupKey)) continue;
+          seenSales.add(dedupKey);
+          salesKpiRows.push(row);
+        }
+      } else {
+        const allIds = new Set([
+          ...Object.keys(targetsMap).map((k) => String(k).toUpperCase()),
+          ...monthlyRows.map((r) => String(r.staffId || '').toUpperCase()).filter(Boolean)
+        ]);
+        for (const sid of allIds) {
+          const mRow = monthlyById.get(sid) || {};
+          const tObj = targetsMap[sid] || {};
+          const row = normalizeSingleKpiRow(
+            { staffId: sid, ...mRow, ...tObj },
+            { targetsMap, compositeTargetsMap, monthlyById, forceManager: false }
+          );
+          if (!row) continue;
+          const dedupKey = row.compositeKey || row.staffId;
+          if (row.isBranchManager) {
+            if (!seenManagers.has(dedupKey)) {
+              seenManagers.add(dedupKey);
+              managerKpiRows.push(row);
+            }
+            continue;
+          }
+          if (seenSales.has(dedupKey)) continue;
+          seenSales.add(dedupKey);
+          salesKpiRows.push(row);
+        }
+      }
+    }
+  }
+
+  const pendingWritebackRows = [];
+  const seenPending = new Set();
+  for (const r of [...salesKpiRows, ...managerKpiRows]) {
+    if (r.sheetSyncState === 'pending_writeback' && !seenPending.has(r.compositeKey)) {
+      seenPending.add(r.compositeKey);
+      pendingWritebackRows.push(r);
+    }
+  }
+  if (Array.isArray(kpiRes?.pendingWebWritebacks)) {
+    for (const pw of kpiRes.pendingWebWritebacks) {
+      const sid = String(pw?.staffId || '').trim().toUpperCase();
+      if (!sid) continue;
+      const ck = String(pw?.compositeKey || buildKpiDraftKey(sid, pw?.branchCode || ''));
+      if (seenPending.has(ck)) continue;
+      seenPending.add(ck);
+      pendingWritebackRows.push({
         staffId: sid,
-        staffName: String(mRow?.staffName || tObj?.staffName || sid),
-        salesEmail: String(mRow?.salesEmail || tObj?.staffEmail || ''),
-        branchCode: String(mRow?.branchCode || tObj?.branchCode || ''),
-        branchLabel: String(mRow?.branchLabel || tObj?.branch || mRow?.branchCode || ''),
-        kpiTargetVnd: numTarget,
-        eligibleProfitVnd: numEligible,
-        projectedProfitVnd: numProjected,
-        pendingProfitVnd: Math.max(0, numProjected - numEligible),
-        kpiPct,
-        diffVnd: numTarget !== null ? (numEligible - numTarget) : null,
-        orders: Array.isArray(mRow?.orders) ? mRow.orders : [],
-        priorAdjustments: []
+        staffName: String(pw?.staffName || sid),
+        branchCode: String(pw?.branchCode || ''),
+        compositeKey: ck,
+        kpiTargetVnd: normalizePositiveKpiTargetUi(pw?.kpiTargetVnd),
+        sheetSyncState: 'pending_writeback'
       });
     }
   }
 
-  return out;
+  return {
+    salesKpiRows,
+    managerKpiRows,
+    excludedConflictStaff,
+    pendingWritebackRows,
+    sheetWriteWarning: String(kpiRes?.sheetWriteWarning || '').trim(),
+    hasExplicit4GateData: hasExplicitSalesRows
+  };
+}
+
+function normalizeKpiBoardRows(kpiRes, monthlyData) {
+  return normalizeKpiBoardPayload(kpiRes, monthlyData).salesKpiRows;
 }
 
 export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
@@ -1080,9 +1247,13 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   let policyPreviewResult = null;
   let policyDraft = createPolicyDraftForStaff(null, { staffId: 'ALL', staffName: 'Quy chế chung' });
 
-  // KPI Targets editor state (M03-04) & Dry-Run _WEB_KPI_SYNC_2027 state
-  let kpiTargetDrafts = {}; // staffId -> string million value
+  // KPI Targets editor state (M03-04) & 2-way Row 68 Sheet Sync state
+  let kpiTargetDrafts = {}; // compositeKey (or staffId) -> string million value
+  const kpiClearedKeys = new Set();
   let savingKpiTargets = false;
+  let retryingKpiWriteback = false;
+  let kpiSheetWriteWarning = '';
+  let kpiPendingWritebackKeys = [];
   let dryRunningSheetSync = false;
   let dryRunSheetSyncResult = null;
 
@@ -1183,20 +1354,33 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   function syncDraftsFromLoadedData(opts = {}) {
     const forceSettings = opts?.forceFromSettings === true;
     const monthlyData = getEffectiveMonthlyData();
-    const kpiRows = normalizeKpiBoardRows(kpiResponse, monthlyData);
+    const kpiPayload = normalizeKpiBoardPayload(kpiResponse, monthlyData);
+    const kpiRows = kpiPayload.salesKpiRows;
+    const allEditableKpiRows = [...kpiPayload.salesKpiRows, ...kpiPayload.managerKpiRows];
 
-    // Populate KPI target drafts if empty for current loaded rows
+    // Populate KPI target drafts keyed by Dual-Key compositeKey (never auto-filling 0 for null)
     const nextTargets = {};
-    for (const r of kpiRows) {
-      if (kpiTargetDrafts[r.staffId] !== undefined) {
-        nextTargets[r.staffId] = kpiTargetDrafts[r.staffId];
+    for (const r of allEditableKpiRows) {
+      const dk = r.compositeKey || buildKpiDraftKey(r.staffId, r.branchCode);
+      if (kpiTargetDrafts[dk] !== undefined) {
+        nextTargets[dk] = kpiTargetDrafts[dk];
+      } else if (kpiTargetDrafts[r.staffId] !== undefined && dk !== r.staffId) {
+        nextTargets[dk] = kpiTargetDrafts[r.staffId];
       } else if (r.kpiTargetVnd !== null && r.kpiTargetVnd !== undefined) {
-        nextTargets[r.staffId] = String(Math.round((Number(r.kpiTargetVnd) / 1_000_000) * 100) / 100);
+        nextTargets[dk] = String(Math.round((Number(r.kpiTargetVnd) / 1_000_000) * 100) / 100);
       } else {
-        nextTargets[r.staffId] = '';
+        nextTargets[dk] = '';
       }
     }
     kpiTargetDrafts = nextTargets;
+    if (kpiPayload.sheetWriteWarning) {
+      kpiSheetWriteWarning = kpiPayload.sheetWriteWarning;
+    }
+    if (kpiPayload.pendingWritebackRows.length > 0) {
+      kpiPendingWritebackKeys = kpiPayload.pendingWritebackRows.map((x) => x.compositeKey || x.staffId);
+    } else if (!kpiPayload.sheetWriteWarning && !savingKpiTargets) {
+      kpiPendingWritebackKeys = [];
+    }
 
     // Populate Retention drafts from get_commission_settings first, then policies + directory
     const settingsRet = (settingsLoadedData?.retentionByStaff && typeof settingsLoadedData.retentionByStaff === 'object')
@@ -1369,17 +1553,39 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
           : Promise.resolve(null));
 
       const kpiTask = (async () => {
+        let primaryRes = null;
         if (typeof ctx.client?.getKpiReport === 'function') {
-          return ctx.client.getKpiReport(kpiFilter).catch(() => null);
-        }
-        if (typeof ctx.client?._request === 'function') {
+          primaryRes = await ctx.client.getKpiReport(kpiFilter).catch(() => null);
+        } else if (typeof ctx.client?._request === 'function') {
           const r1 = await ctx.client._request('/api/ops-reports', { method: 'POST', body: { action: 'kpi', ...kpiFilter } }).catch(() => null);
-          if (r1 && r1.ok) return r1;
+          if (r1 && r1.ok) primaryRes = r1;
         }
         if (typeof ctx.client?.listKpiTargets === 'function') {
-          return ctx.client.listKpiTargets(kpiFilter).catch(() => null);
+          const listRes = await ctx.client.listKpiTargets(kpiFilter).catch(() => null);
+          if (listRes && listRes.ok !== false) {
+            if (!primaryRes) return listRes;
+            return {
+              ...primaryRes,
+              salesKpiRows: Array.isArray(primaryRes.salesKpiRows)
+                ? primaryRes.salesKpiRows
+                : (Array.isArray(listRes.salesKpiRows) ? listRes.salesKpiRows : undefined),
+              managerKpiRows: Array.isArray(primaryRes.managerKpiRows)
+                ? primaryRes.managerKpiRows
+                : (Array.isArray(listRes.managerKpiRows) ? listRes.managerKpiRows : undefined),
+              excludedConflictStaff: Array.isArray(primaryRes.excludedConflictStaff)
+                ? primaryRes.excludedConflictStaff
+                : (Array.isArray(listRes.excludedConflictStaff) ? listRes.excludedConflictStaff : undefined),
+              targets: { ...(listRes.targets || {}), ...(primaryRes.targets || {}) },
+              targetsByCompositeKey: {
+                ...(listRes.targetsByCompositeKey || {}),
+                ...(primaryRes.targetsByCompositeKey || {})
+              },
+              pendingWebWritebacks: primaryRes.pendingWebWritebacks || listRes.pendingWebWritebacks,
+              sheetWriteWarning: primaryRes.sheetWriteWarning || listRes.sheetWriteWarning || ''
+            };
+          }
         }
-        return null;
+        return primaryRes;
       })();
 
       const [boardRes, monthlyRes, kpiRes] = await Promise.all([boardTask, monthlyTask, kpiTask]);
@@ -2023,22 +2229,213 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     }
   }
 
-  async function handleSaveKpiTargets() {
+  function openKpiSheetConflictModal(conflicts = [], { retryPendingWriteback = false } = {}) {
+    if (!Array.isArray(conflicts) || conflicts.length === 0) return;
+    closeModal();
+    const mountTarget = ctx.rootEl || hostEl;
+    const backdrop = el(doc, 'div', 'ops-modal-backdrop');
+    backdrop.setAttribute('data-modal-backdrop', 'kpi-sheet-conflict');
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeModal();
+    });
+
+    const modal = el(doc, 'div', 'ops-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-label', 'Xung đột đồng bộ KPI 2 chiều với Google Sheet');
+    modal.setAttribute('data-modal', 'kpi-sheet-conflict');
+
+    const head = el(doc, 'div', 'ops-modal-head');
+    head.appendChild(el(doc, 'h3', 'ops-modal-title', 'Xung đột chỉ tiêu KPI 2 chiều (409 KPI_SHEET_CONFLICT)'));
+    const xBtn = el(doc, 'button', 'ops-modal-close', '\u00d7');
+    xBtn.type = 'button';
+    xBtn.setAttribute('aria-label', 'Đóng');
+    xBtn.addEventListener('click', closeModal);
+    head.appendChild(xBtn);
+
+    const intro = el(
+      doc,
+      'div',
+      'ops-alert ops-alert-amber',
+      `Ô E hàng 68+ trên Google Sheet Dòng tiền 2026–2027 đã thay đổi đồng thời với Web cho ${conflicts.length} nhân sự. Vui lòng chọn giữ bản Sheet hay ghi đè bằng bản Web cho từng nhân sự (mặc định chưa ghi đè để bảo toàn dữ liệu).`
+    );
+
+    const decisions = new Map();
+    for (const c of conflicts) {
+      const key = String(c.compositeKey || buildKpiDraftKey(c.staffId, c.branchCode)).toUpperCase();
+      decisions.set(key, 'keep_sheet');
+    }
+
+    const bulkRow = el(doc, 'div', 'ops-comm-hero-actions');
+    const allWebBtn = el(doc, 'button', 'ops-comm-btn is-sm', 'Chọn ghi đè tất cả bằng bản Web');
+    allWebBtn.type = 'button';
+    allWebBtn.setAttribute('data-action', 'conflict-select-all-web');
+    const allSheetBtn = el(doc, 'button', 'ops-comm-btn is-sm', 'Chọn giữ tất cả theo bản Sheet');
+    allSheetBtn.type = 'button';
+    allSheetBtn.setAttribute('data-action', 'conflict-select-all-sheet');
+    bulkRow.append(allWebBtn, allSheetBtn);
+
+    const listEl = el(doc, 'div', 'ops-comm-conflict-modal-list');
+
+    function fmtConflictVal(val) {
+      const n = normalizePositiveKpiTargetUi(val);
+      return n === null ? 'Chưa giao KPI (trống)' : `${formatVnd(n)} (${formatMillionVi(n)})`;
+    }
+
+    const rowControls = [];
+    for (const c of conflicts) {
+      const sid = String(c.staffId || '').trim().toUpperCase();
+      const br = String(c.branchCode || '').trim();
+      const ck = String(c.compositeKey || buildKpiDraftKey(sid, br)).toUpperCase();
+      const rowBox = el(doc, 'div', 'ops-comm-conflict-row');
+      rowBox.setAttribute('data-kpi-conflict-item', sid);
+      rowBox.setAttribute('data-kpi-conflict-key', ck);
+
+      const topInfo = el(doc, 'div', 'ops-comm-meta-bar');
+      topInfo.append(
+        el(doc, 'strong', '', `${c.staffName || sid} (${sid})${br ? ` · ${br}` : ''}`),
+        el(doc, 'span', 'ops-help', c.sourceRowNumber ? `Ô E${c.sourceRowNumber}` : 'Hàng 68+ cột E')
+      );
+
+      const vals = el(doc, 'div', 'ops-comm-conflict-vals');
+      const webBox = el(doc, 'div', '');
+      webBox.append(
+        el(doc, 'div', 'ops-comm-kpi-label', 'Bản bạn nhập trên Web'),
+        el(doc, 'strong', '', fmtConflictVal(c.webValue))
+      );
+      const sheetBox = el(doc, 'div', '');
+      sheetBox.append(
+        el(doc, 'div', 'ops-comm-kpi-label', 'Bản hiện tại trên Sheet'),
+        el(doc, 'strong', '', fmtConflictVal(c.sheetValue))
+      );
+      vals.append(webBox, sheetBox);
+
+      const choiceWrap = el(doc, 'div', 'ops-comm-conflict-choice');
+      const btnOverwrite = el(doc, 'button', 'ops-comm-status-filter-btn', 'Ghi đè bằng bản Web');
+      btnOverwrite.type = 'button';
+      btnOverwrite.setAttribute('data-conflict-choice', 'overwrite_web');
+      btnOverwrite.setAttribute('data-staff-id', sid);
+
+      const btnKeepSheet = el(doc, 'button', 'ops-comm-status-filter-btn is-active', 'Bỏ qua, giữ bản Sheet');
+      btnKeepSheet.type = 'button';
+      btnKeepSheet.setAttribute('data-conflict-choice', 'keep_sheet');
+      btnKeepSheet.setAttribute('data-staff-id', sid);
+
+      const syncChoiceClasses = () => {
+        const cur = decisions.get(ck);
+        btnOverwrite.classList.toggle('is-active', cur === 'overwrite_web');
+        btnKeepSheet.classList.toggle('is-active', cur === 'keep_sheet');
+      };
+      btnOverwrite.addEventListener('click', () => {
+        decisions.set(ck, 'overwrite_web');
+        syncChoiceClasses();
+      });
+      btnKeepSheet.addEventListener('click', () => {
+        decisions.set(ck, 'keep_sheet');
+        syncChoiceClasses();
+      });
+      rowControls.push({ ck, sid, conflict: c, syncChoiceClasses });
+
+      choiceWrap.append(btnOverwrite, btnKeepSheet);
+      rowBox.append(topInfo, vals, choiceWrap);
+      listEl.appendChild(rowBox);
+    }
+
+    allWebBtn.addEventListener('click', () => {
+      for (const rc of rowControls) {
+        decisions.set(rc.ck, 'overwrite_web');
+        rc.syncChoiceClasses();
+      }
+    });
+    allSheetBtn.addEventListener('click', () => {
+      for (const rc of rowControls) {
+        decisions.set(rc.ck, 'keep_sheet');
+        rc.syncChoiceClasses();
+      }
+    });
+
+    const actions = el(doc, 'div', 'ops-modal-actions');
+    const cancelBtn = el(doc, 'button', 'ops-comm-btn is-sm', 'Đóng');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const confirmBtn = el(doc, 'button', 'ops-comm-btn is-burgundy is-sm', 'Xác nhận xử lý xung đột');
+    confirmBtn.type = 'button';
+    confirmBtn.setAttribute('data-action', 'confirm-kpi-conflict-resolution');
+    confirmBtn.addEventListener('click', async () => {
+      const forceOverwriteStaffIds = [];
+      const skipConflictStaffIds = [];
+      for (const rc of rowControls) {
+        if (decisions.get(rc.ck) === 'overwrite_web') {
+          forceOverwriteStaffIds.push(rc.sid);
+        } else {
+          skipConflictStaffIds.push(rc.sid);
+          const sv = normalizePositiveKpiTargetUi(rc.conflict.sheetValue);
+          const draftKey = rc.conflict.compositeKey || buildKpiDraftKey(rc.sid, rc.conflict.branchCode);
+          kpiTargetDrafts[draftKey] = sv !== null ? String(Math.round((sv / 1_000_000) * 100) / 100) : '';
+          kpiClearedKeys.delete(draftKey);
+        }
+      }
+      closeModal();
+      await handleSaveKpiTargets({
+        forceOverwriteStaffIds,
+        skipConflictStaffIds,
+        retryPendingWriteback
+      });
+    });
+
+    actions.append(cancelBtn, confirmBtn);
+    modal.append(head, intro, bulkRow, listEl, actions);
+    backdrop.appendChild(modal);
+    mountTarget.appendChild(backdrop);
+    activeModalBackdrop = backdrop;
+  }
+
+  async function handleSaveKpiTargets(opts = {}) {
     if (!canEditKpiTargets || savingKpiTargets) return;
     if (isHistoricalKpiMonthLocked(filters.month)) {
       ctx.onToast?.('Kỳ lịch sử 12/2026 đã khóa — không được chỉnh sửa chỉ tiêu KPI lịch sử.', 'warn');
       return;
     }
+    const forceOverwriteStaffIds = Array.isArray(opts.forceOverwriteStaffIds) ? opts.forceOverwriteStaffIds : [];
+    const skipConflictStaffIds = Array.isArray(opts.skipConflictStaffIds) ? opts.skipConflictStaffIds : [];
+    const retryPendingWriteback = opts.retryPendingWriteback === true;
+
     savingKpiTargets = true;
+    if (retryPendingWriteback) retryingKpiWriteback = true;
     render();
     try {
       const monthlyData = getEffectiveMonthlyData();
-      const kpiRows = normalizeKpiBoardRows(kpiResponse, monthlyData);
+      const kpiPayload = normalizeKpiBoardPayload(kpiResponse, monthlyData);
+      const allEditableRows = [...kpiPayload.salesKpiRows, ...kpiPayload.managerKpiRows];
       const targets = [];
-      for (const r of kpiRows) {
-        if (String(r.staffId || '').trim().toUpperCase() === 'NV007') continue;
-        const rawMillion = String(kpiTargetDrafts[r.staffId] ?? '').trim().replace(',', '.');
-        if (!rawMillion) continue;
+
+      for (const r of allEditableRows) {
+        const dk = r.compositeKey || buildKpiDraftKey(r.staffId, r.branchCode);
+        const rawMillion = String(kpiTargetDrafts[dk] ?? kpiTargetDrafts[r.staffId] ?? '').trim().replace(',', '.');
+        const expectedLastSynced = r.lastSyncedSheetTargetVnd !== undefined ? r.lastSyncedSheetTargetVnd : r.kpiTargetVnd;
+
+        if (!rawMillion) {
+          // Support explicitly clearing an assigned KPI target back to null ("Chưa giao KPI")
+          if (r.kpiTargetVnd !== null || kpiClearedKeys.has(dk)) {
+            targets.push({
+              staffId: r.staffId,
+              staffName: r.staffName,
+              staffEmail: r.salesEmail,
+              branchCode: r.branchCode,
+              branch: r.branchLabel || r.branchCode,
+              compositeKey: dk,
+              periodYm: filters.month,
+              isBranchManager: Boolean(r.isBranchManager),
+              kpiTargetVnd: null,
+              targetVnd: null,
+              clearToNull: true,
+              expectedLastSyncedSheetTargetVnd: expectedLastSynced,
+              source: 'founder_web_row68'
+            });
+          }
+          continue;
+        }
+
         const n = Number(rawMillion);
         if (!Number.isFinite(n) || n <= 0) continue;
         const vnd = Math.round(n * 1_000_000);
@@ -2048,28 +2445,84 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
           staffEmail: r.salesEmail,
           branchCode: r.branchCode,
           branch: r.branchLabel || r.branchCode,
+          compositeKey: dk,
           periodYm: filters.month,
+          isBranchManager: Boolean(r.isBranchManager),
           kpiTargetVnd: vnd,
           targetVnd: vnd,
-          manualOverride: true,
-          source: 'founder_manual'
+          expectedLastSyncedSheetTargetVnd: expectedLastSynced,
+          source: 'founder_web_row68'
         });
       }
-      await callApi('saveKpiTargets', '/api/ops-reports', {
+
+      const payload = {
         action: 'save_kpi_targets',
         ym: filters.month,
         periodYm: filters.month,
         merge: true,
         targets
-      });
-      ctx.onToast?.(`Đã lưu chỉ tiêu KPI ${formatMonthLabelVi(filters.month)} (bản sửa tay Founder được bảo vệ khỏi ghi đè Sheet).`, 'success');
+      };
+      if (forceOverwriteStaffIds.length > 0) payload.forceOverwriteStaffIds = forceOverwriteStaffIds;
+      if (skipConflictStaffIds.length > 0) payload.skipConflictStaffIds = skipConflictStaffIds;
+      if (retryPendingWriteback) {
+        payload.retryPendingWriteback = true;
+        payload.retrySheetWriteback = true;
+      }
+
+      const res = await callApi('saveKpiTargets', '/api/ops-reports', payload);
+      if (destroyed) return;
+
+      // Handle 409 KPI_SHEET_CONFLICT returned gracefully as response payload
+      const resErrCode = String(res?.errorCode || res?.error || '').toUpperCase();
+      if (res && res.ok === false && resErrCode === 'KPI_SHEET_CONFLICT') {
+        const conflicts = Array.isArray(res.conflicts) ? res.conflicts : [];
+        openKpiSheetConflictModal(conflicts, { retryPendingWriteback });
+        return;
+      }
+
+      const isPendingWriteback = Boolean(
+        res?.sheetSyncState === 'pending_writeback'
+        || res?.sheetWriteWarning
+        || Number(res?.pendingWritebackCount) > 0
+      );
+      kpiClearedKeys.clear();
+      if (isPendingWriteback) {
+        kpiSheetWriteWarning = String(
+          res?.sheetWriteWarning
+          || 'Đã lưu an toàn vào Firestore (pending_writeback). Google Sheets đang bận — bấm "Thử đồng bộ lại Sheet" khi sẵn sàng.'
+        );
+        kpiPendingWritebackKeys = Array.isArray(res?.pendingWritebackKeys)
+          ? res.pendingWritebackKeys
+          : targets.map((t) => t.compositeKey || t.staffId);
+        ctx.onToast?.(kpiSheetWriteWarning, 'warn');
+      } else {
+        kpiSheetWriteWarning = '';
+        kpiPendingWritebackKeys = [];
+        ctx.onToast?.(`Đã lưu & đồng bộ 2 chiều chỉ tiêu KPI ${formatMonthLabelVi(filters.month)} (ô E hàng 68+).`, 'success');
+      }
       await loadBoard();
     } catch (err) {
+      if (destroyed) return;
+      const errCode = String(err?.code || err?.payload?.errorCode || err?.payload?.error || '').toUpperCase();
+      if (err?.status === 409 && errCode === 'KPI_SHEET_CONFLICT') {
+        const conflicts = Array.isArray(err?.payload?.conflicts) ? err.payload.conflicts : [];
+        openKpiSheetConflictModal(conflicts, { retryPendingWriteback });
+        return;
+      }
+      if (err?.status === 409 && errCode === 'KPI_SHEET_DUPLICATE_KEY') {
+        ctx.onToast?.('Phát hiện trùng dòng (Kỳ + Mã NV + VP) trên Google Sheet Dòng tiền 2026–2027. Vui lòng xử lý dòng trùng trên Sheet trước khi ghi.', 'error');
+        return;
+      }
       ctx.onToast?.(`Lưu chỉ tiêu KPI thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
     } finally {
       savingKpiTargets = false;
+      retryingKpiWriteback = false;
       if (!destroyed) render();
     }
+  }
+
+  async function handleRetryKpiSheetWriteback() {
+    await handleSaveKpiTargets({ retryPendingWriteback: true });
   }
 
   async function handleCopyPreviousKpiTargets() {
@@ -2082,12 +2535,14 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     try {
       const prevRes = await callApi('getKpiReport', '/api/ops-reports', { action: 'kpi', ym: prevYm, month: prevYm })
         || await callApi('listKpiTargets', '/api/ops-reports', { action: 'list_kpi_targets', ym: prevYm, month: prevYm });
-      const prevRows = normalizeKpiBoardRows(prevRes, { rows: [] });
+      const prevPayload = normalizeKpiBoardPayload(prevRes, { rows: [] });
+      const prevRows = [...prevPayload.salesKpiRows, ...prevPayload.managerKpiRows];
       let copied = 0;
       for (const pr of prevRows) {
-        if (String(pr.staffId || '').trim().toUpperCase() === 'NV007') continue;
         if (pr.kpiTargetVnd !== null && pr.kpiTargetVnd > 0) {
-          kpiTargetDrafts[pr.staffId] = String(Math.round((pr.kpiTargetVnd / 1_000_000) * 100) / 100);
+          const dk = pr.compositeKey || buildKpiDraftKey(pr.staffId, pr.branchCode);
+          kpiTargetDrafts[dk] = String(Math.round((pr.kpiTargetVnd / 1_000_000) * 100) / 100);
+          kpiClearedKeys.delete(dk);
           copied += 1;
         }
       }
@@ -2781,12 +3236,80 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     return wrap;
   }
 
+  function buildExcludedConflictStaffWarning(excludedConflictStaff = []) {
+    if (!Array.isArray(excludedConflictStaff) || excludedConflictStaff.length === 0) return null;
+    const box = el(doc, 'section', 'ops-comm-conflict-warn');
+    box.setAttribute('data-kpi-conflict-staff-warning', 'true');
+    box.appendChild(el(
+      doc,
+      'strong',
+      '',
+      `Lưu ý xác minh nội bộ (${excludedConflictStaff.length} nhân sự tạm loại khỏi danh sách áp KPI do lệch trạng thái/quy chế giữa các tab Sheet):`
+    ));
+    const itemsText = excludedConflictStaff
+      .map((s) => {
+        const sid = String(s?.staffId || '').trim();
+        const sname = String(s?.staffName || s?.fullName || '').trim();
+        const reason = String(s?.reason || s?.detail || 'Đang chờ xác minh chéo tab').trim();
+        return `${sid}${sname && sname !== sid ? ` (${sname})` : ''} — ${reason}`;
+      })
+      .join(' · ');
+    box.appendChild(el(doc, 'div', '', itemsText));
+    return box;
+  }
+
+  function buildPendingWritebackBanner(pendingWritebackRows = []) {
+    const hasPending = (Array.isArray(pendingWritebackRows) && pendingWritebackRows.length > 0)
+      || Boolean(kpiSheetWriteWarning)
+      || kpiPendingWritebackKeys.length > 0;
+    if (!hasPending) return null;
+    const bar = el(doc, 'section', 'ops-comm-writeback-bar');
+    bar.setAttribute('data-kpi-pending-writeback-banner', 'true');
+    bar.setAttribute('data-sheet-sync-state', 'pending_writeback');
+    const info = el(doc, 'div', '');
+    const names = (pendingWritebackRows || [])
+      .map((r) => `${r.staffId}${r.staffName && r.staffName !== r.staffId ? ` (${r.staffName})` : ''}`)
+      .filter(Boolean);
+    info.appendChild(el(
+      doc,
+      'strong',
+      '',
+      'Trạng thái đồng bộ 2 chiều: Chờ đồng bộ lại Google Sheet (pending_writeback)'
+    ));
+    info.appendChild(el(
+      doc,
+      'div',
+      '',
+      kpiSheetWriteWarning
+        || `Dữ liệu đã lưu an toàn trên Web (Firestore), chưa ghi được ô E hàng 68+ do Google Sheets bận${names.length ? `: ${names.join(', ')}` : ''}.`
+    ));
+    bar.appendChild(info);
+    if (canEditKpiTargets && !isHistoricalKpiMonthLocked(filters.month)) {
+      const retryBtn = el(
+        doc,
+        'button',
+        'ops-comm-btn is-forest is-sm',
+        retryingKpiWriteback ? 'Đang thử đồng bộ...' : 'Thử đồng bộ lại Sheet'
+      );
+      retryBtn.type = 'button';
+      retryBtn.setAttribute('data-action', 'retry-kpi-sheet-writeback');
+      retryBtn.disabled = savingKpiTargets || retryingKpiWriteback;
+      retryBtn.addEventListener('click', () => handleRetryKpiSheetWriteback());
+      bar.appendChild(retryBtn);
+    }
+    return bar;
+  }
+
   function buildCompanyOrBranchKpiSection(monthlyData) {
-    const allKpiRows = normalizeKpiBoardRows(kpiResponse, monthlyData);
+    const kpiPayload = normalizeKpiBoardPayload(kpiResponse, monthlyData);
+    const allKpiRows = kpiPayload.salesKpiRows;
+    const managerKpiRows = kpiPayload.managerKpiRows;
+    const excludedConflictStaff = kpiPayload.excludedConflictStaff;
+    const pendingWritebackRows = kpiPayload.pendingWritebackRows;
 
     // M03-03: Staff KPI drill-down view
     if (selectedKpiDetailStaffId) {
-      const matched = allKpiRows.find((r) => r.staffId === selectedKpiDetailStaffId);
+      const matched = [...allKpiRows, ...managerKpiRows].find((r) => r.staffId === selectedKpiDetailStaffId);
       if (matched) {
         return buildPersonalKpiSection(matched, { showBackBtn: true });
       }
@@ -2885,14 +3408,22 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       return true;
     });
 
-    // Aggregate KPI totals (SUM numerator / SUM denominator — never average of percentages!)
-    const totalTargetVnd = filtered.reduce((s, r) => s + (Number(r.kpiTargetVnd) || 0), 0);
+    // Aggregate KPI totals — EXCLUDE unassigned (kpiTargetVnd == null) from achievement rate denominator & numerator!
+    const assignedRows = filtered.filter((r) => r.kpiTargetVnd !== null && r.kpiTargetVnd > 0);
+    const unassignedCnt = filtered.length - assignedRows.length;
+    const totalTargetVnd = assignedRows.reduce((s, r) => s + Number(r.kpiTargetVnd), 0);
+    const totalEligibleForRateVnd = assignedRows.reduce((s, r) => s + (Number(r.eligibleProfitVnd) || 0), 0);
     const totalEligibleVnd = filtered.reduce((s, r) => s + (Number(r.eligibleProfitVnd) || 0), 0);
-    const overallPct = totalTargetVnd > 0 ? Number(((totalEligibleVnd / totalTargetVnd) * 100).toFixed(1)) : null;
-    const overallShortfallVnd = Math.max(0, totalTargetVnd - totalEligibleVnd);
-    const achievedCnt = filtered.filter((r) => r.kpiPct !== null && r.kpiPct >= 100).length;
-    const nearCnt = filtered.filter((r) => r.kpiPct !== null && r.kpiPct >= 95 && r.kpiPct < 100).length;
-    const belowCnt = filtered.filter((r) => r.kpiPct !== null && r.kpiPct < 95).length;
+    const overallPct = totalTargetVnd > 0 ? Number(((totalEligibleForRateVnd / totalTargetVnd) * 100).toFixed(1)) : null;
+    const overallShortfallVnd = Math.max(0, totalTargetVnd - totalEligibleForRateVnd);
+    const achievedCnt = assignedRows.filter((r) => r.kpiPct !== null && r.kpiPct >= 100).length;
+    const nearCnt = assignedRows.filter((r) => r.kpiPct !== null && r.kpiPct >= 95 && r.kpiPct < 100).length;
+    const belowCnt = assignedRows.filter((r) => r.kpiPct !== null && r.kpiPct < 95).length;
+
+    const wbBanner = buildPendingWritebackBanner(pendingWritebackRows);
+    if (wbBanner) sec.appendChild(wbBanner);
+    const conflictWarn = buildExcludedConflictStaffWarning(excludedConflictStaff);
+    if (conflictWarn) sec.appendChild(conflictWarn);
 
     // Desktop 4 KPI summary cards (M03-02)
     const desk4 = el(doc, 'div', 'ops-comm-kpi-grid-4 is-kpi-desktop-4');
@@ -2904,10 +3435,10 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       return box;
     };
     desk4.append(
-      mkBox('target', 'Chỉ tiêu KPI', formatMillionVi(totalTargetVnd)),
+      mkBox('target', 'Chỉ tiêu KPI', totalTargetVnd > 0 ? formatMillionVi(totalTargetVnd) : 'Chưa giao KPI'),
       mkBox('eligible', 'LN đủ điều kiện', formatMillionVi(totalEligibleVnd)),
-      mkBox('pct', 'Hoàn thành', overallPct !== null ? formatPctVi(overallPct) : '—'),
-      mkBox('shortfall', 'Còn thiếu', formatMillionVi(overallShortfallVnd), overallShortfallVnd > 0 ? 'is-amber' : '')
+      mkBox('pct', 'Hoàn thành', overallPct !== null ? formatPctVi(overallPct) : 'Chưa giao KPI'),
+      mkBox('shortfall', 'Còn thiếu', totalTargetVnd > 0 ? formatMillionVi(overallShortfallVnd) : '—', overallShortfallVnd > 0 ? 'is-amber' : '')
     );
     sec.appendChild(desk4);
 
@@ -2916,7 +3447,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     mobSum.setAttribute('data-kpi-summary-mobile', 'true');
     const mobTop = el(doc, 'div', 'ops-comm-two-col');
     const mL = el(doc, 'div', '');
-    mL.append(el(doc, 'div', 'ops-comm-kpi-label', 'Chỉ tiêu KPI'), el(doc, 'div', 'ops-comm-kpi-val', formatMillionVi(totalTargetVnd)));
+    mL.append(el(doc, 'div', 'ops-comm-kpi-label', 'Chỉ tiêu KPI'), el(doc, 'div', 'ops-comm-kpi-val', totalTargetVnd > 0 ? formatMillionVi(totalTargetVnd) : 'Chưa giao KPI'));
     const mR = el(doc, 'div', '');
     mR.append(el(doc, 'div', 'ops-comm-kpi-label', 'LN đủ điều kiện'), el(doc, 'div', 'ops-comm-kpi-val', formatMillionVi(totalEligibleVnd)));
     mobTop.append(mL, mR);
@@ -2926,15 +3457,15 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     mTrack.appendChild(mFill);
     const mLine = el(doc, 'div', 'ops-comm-mobile-card-top');
     mLine.append(
-      el(doc, 'strong', '', overallPct !== null ? `${formatPctVi(overallPct)} hoàn thành` : 'Chưa giao chỉ tiêu'),
-      el(doc, 'span', 'ops-comm-kpi-val is-amber', `Còn ${formatMillionVi(overallShortfallVnd)}`)
+      el(doc, 'strong', '', overallPct !== null ? `${formatPctVi(overallPct)} hoàn thành` : 'Chưa giao KPI'),
+      el(doc, 'span', 'ops-comm-kpi-val is-amber', totalTargetVnd > 0 ? `Còn ${formatMillionVi(overallShortfallVnd)}` : 'Chưa có mẫu số KPI')
     );
     mLine.lastChild.style.fontSize = '12.5px';
     const mCounts = el(doc, 'div', 'ops-comm-kpi-counts-3');
     mCounts.append(
       el(doc, 'span', '', `Đạt ${achievedCnt} NV`),
       el(doc, 'span', '', `95–<100% ${nearCnt} NV`),
-      el(doc, 'span', '', `Dưới 95% ${belowCnt} NV`)
+      el(doc, 'span', '', `Dưới 95% ${belowCnt} NV${unassignedCnt > 0 ? ` · Chưa giao ${unassignedCnt}` : ''}`)
     );
     mobSum.append(mobTop, mTrack, mLine, mCounts);
     sec.appendChild(mobSum);
@@ -2951,7 +3482,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       pageSize: kpiPageSize,
       totalPages: paged.pagination.totalPages,
       unitLabel: 'nhân viên',
-      extraSummary: `${achievedCnt} NV đạt · ${nearCnt} NV sát KPI · ${belowCnt} NV dưới 95%`,
+      extraSummary: `${achievedCnt} NV đạt · ${nearCnt} NV sát KPI · ${belowCnt} NV dưới 95%${unassignedCnt > 0 ? ` · ${unassignedCnt} Chưa giao KPI` : ''}`,
       onPageSizeChange: (nextSize) => {
         kpiPageSize = nextSize;
         kpiPage = 1;
@@ -2993,6 +3524,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       for (const r of paged.items) {
         const tr = doc.createElement('tr');
         tr.setAttribute('data-kpi-staff-row', r.staffId);
+        if (r.kpiTargetVnd === null) tr.setAttribute('data-kpi-unassigned', 'true');
         tr.addEventListener('click', () => {
           selectedKpiDetailStaffId = r.staffId;
           kpiDetailSubTab = 'current_orders';
@@ -3003,9 +3535,22 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
           el(doc, 'span', 'ops-comm-staff-name', r.staffName),
           el(doc, 'span', 'ops-comm-staff-branch', r.branchLabel || r.branchCode || '—')
         );
-        const tdTarget = el(doc, 'td', 'ops-comm-num', formatMillionPlain(r.kpiTargetVnd));
+        if (r.sheetSyncState === 'pending_writeback') {
+          const pTag = el(doc, 'span', 'ops-comm-sync-pill is-pending', 'Chờ đồng bộ Sheet');
+          pTag.setAttribute('data-kpi-sync-state', 'pending_writeback');
+          tdStaff.appendChild(pTag);
+        }
+        const tdTarget = doc.createElement('td');
+        tdTarget.className = 'ops-comm-num';
+        if (r.kpiTargetVnd === null) {
+          const uBadge = el(doc, 'span', 'ops-comm-unassigned-pill', 'Chưa giao KPI');
+          uBadge.setAttribute('data-kpi-unassigned-label', 'true');
+          tdTarget.appendChild(uBadge);
+        } else {
+          tdTarget.textContent = formatMillionPlain(r.kpiTargetVnd);
+        }
         const tdActual = el(doc, 'td', 'ops-comm-num', formatMillionPlain(r.eligibleProfitVnd));
-        const tdPct = el(doc, 'td', 'ops-comm-num', formatPctVi(r.kpiPct));
+        const tdPct = el(doc, 'td', 'ops-comm-num', r.kpiTargetVnd === null ? 'Chưa giao KPI' : formatPctVi(r.kpiPct));
         tdPct.style.fontWeight = '800';
         const tdBar = doc.createElement('td');
         const barWrap = el(doc, 'div', 'ops-comm-inline-bar');
@@ -3013,7 +3558,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
         fill.style.width = `${Math.max(0, Math.min(100, Number(r.kpiPct) || 0))}%`;
         barWrap.appendChild(fill);
         tdBar.appendChild(barWrap);
-        const tdDiff = el(doc, 'td', 'ops-comm-num', formatSignedMillionVi(r.diffVnd));
+        const tdDiff = el(doc, 'td', 'ops-comm-num', r.kpiTargetVnd === null ? '—' : formatSignedMillionVi(r.diffVnd));
         const tdAct = doc.createElement('td');
         const btn = el(doc, 'button', 'ops-comm-link-cta', 'Chi tiết \u203a');
         btn.type = 'button';
@@ -3045,8 +3590,8 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
         el(doc, 'span', 'ops-comm-staff-name', `${r.staffName}${r.branchLabel ? ` · ${r.branchLabel}` : ''}`),
         el(doc, 'span', 'ops-comm-staff-branch', r.kpiTargetVnd !== null ? `${formatMillionPlain(r.eligibleProfitVnd)} / ${formatMillionVi(r.kpiTargetVnd)}` : `${formatMillionVi(r.eligibleProfitVnd)} · Chưa giao KPI`)
       );
-      const pctEl = el(doc, 'strong', '', formatPctVi(r.kpiPct));
-      pctEl.style.color = r.kpiPct !== null && r.kpiPct >= 100 ? '#16794B' : (r.kpiPct !== null && r.kpiPct >= 95 ? '#B45309' : '#9F1239');
+      const pctEl = el(doc, 'strong', '', r.kpiTargetVnd === null ? 'Chưa giao KPI' : formatPctVi(r.kpiPct));
+      pctEl.style.color = r.kpiTargetVnd === null ? '#475569' : (r.kpiPct !== null && r.kpiPct >= 100 ? '#16794B' : (r.kpiPct !== null && r.kpiPct >= 95 ? '#B45309' : '#9F1239'));
       top.append(left, pctEl);
       const track = el(doc, 'div', 'ops-comm-progress-track');
       const fill = el(doc, 'div', `ops-comm-progress-fill ${kpiBarToneClass(r.kpiPct)}`);
@@ -3056,6 +3601,47 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       mobList.appendChild(card);
     }
     sec.appendChild(mobList);
+
+    // Independent Manager / Sales Manager KPI block (separated from Sales KPI group & denominator)
+    const filteredManagers = managerKpiRows.filter((r) => {
+      if (!q) return true;
+      return `${r.staffName} ${r.staffId} ${r.branchLabel} ${r.branchCode}`.toLowerCase().includes(q);
+    });
+    if (filteredManagers.length > 0) {
+      const mgrSec = el(doc, 'section', 'ops-comm-manager-card');
+      mgrSec.setAttribute('data-kpi-manager-section', 'true');
+      const mHead = el(doc, 'div', 'ops-comm-meta-bar');
+      mHead.append(
+        el(doc, 'strong', '', `Nhóm Quản lý / Sales Manager (${filteredManagers.length} nhân sự)`),
+        el(doc, 'span', 'ops-help', 'Tách riêng khỏi nhóm KPI Sales — không cộng gộp và không tự điền 0 nếu chưa giao.')
+      );
+      mgrSec.appendChild(mHead);
+
+      for (const mr of filteredManagers) {
+        const mRow = el(doc, 'div', 'ops-comm-breakdown-row');
+        mRow.style.alignItems = 'center';
+        mRow.setAttribute('data-kpi-manager-row', mr.staffId);
+        const mLeft = el(doc, 'div', '');
+        mLeft.append(
+          el(doc, 'span', 'ops-comm-staff-name', `${mr.staffName} (${mr.staffId})`),
+          el(doc, 'span', 'ops-comm-staff-branch', `${mr.branchLabel || mr.branchCode || '—'} · Quản lý văn phòng`)
+        );
+        const mRight = el(doc, 'div', 'ops-comm-target-ctrl');
+        if (mr.kpiTargetVnd === null) {
+          const uPill = el(doc, 'span', 'ops-comm-unassigned-pill', 'Chưa giao KPI');
+          uPill.setAttribute('data-kpi-unassigned-label', 'true');
+          mRight.appendChild(uPill);
+        } else {
+          mRight.appendChild(el(doc, 'strong', 'ops-comm-num', formatMillionVi(mr.kpiTargetVnd)));
+          if (mr.kpiPct !== null) {
+            mRight.appendChild(el(doc, 'span', 'ops-comm-status-pill is-mint', formatPctVi(mr.kpiPct)));
+          }
+        }
+        mRow.append(mLeft, mRight);
+        mgrSec.appendChild(mRow);
+      }
+      sec.appendChild(mgrSec);
+    }
 
     return sec;
   }
@@ -3974,7 +4560,11 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const wrap = el(doc, 'div', 'ops-form-stack');
     wrap.setAttribute('data-setup-panel', 'targets');
 
-    const kpiRows = normalizeKpiBoardRows(kpiResponse, monthlyData);
+    const kpiPayload = normalizeKpiBoardPayload(kpiResponse, monthlyData);
+    const salesKpiRows = kpiPayload.salesKpiRows;
+    const managerKpiRows = kpiPayload.managerKpiRows;
+    const excludedConflictStaff = kpiPayload.excludedConflictStaff;
+    const pendingWritebackRows = kpiPayload.pendingWritebackRows;
 
     // Filter bar (M03-04)
     const fRow = el(doc, 'div', 'ops-comm-filter-strip');
@@ -3985,6 +4575,8 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     iMonth.addEventListener('change', () => {
       filters.month = iMonth.value;
       kpiTargetDrafts = {};
+      kpiClearedKeys.clear();
+      kpiSheetWriteWarning = '';
       loadBoard();
     });
     const sBranch = doc.createElement('select');
@@ -4014,11 +4606,13 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
 
     const isHistLocked = isHistoricalKpiMonthLocked(filters.month);
     const q = filters.kpiQuery.trim().toLowerCase();
-    // Do NOT default-assign KPI targets to NV007 (Payment Accountant)
-    const shown = kpiRows.filter((r) => {
-      if (String(r.staffId || '').trim().toUpperCase() === 'NV007') return false;
-      return !q || `${r.staffName} ${r.staffId} ${r.branchLabel}`.toLowerCase().includes(q);
-    });
+    // Dynamic 4-gate API list (ZERO hardcoded staff ID exclusions!)
+    const shownSales = salesKpiRows.filter((r) => (
+      !q || `${r.staffName} ${r.staffId} ${r.branchLabel} ${r.branchCode}`.toLowerCase().includes(q)
+    ));
+    const shownManagers = managerKpiRows.filter((r) => (
+      !q || `${r.staffName} ${r.staffId} ${r.branchLabel} ${r.branchCode}`.toLowerCase().includes(q)
+    ));
 
     if (isHistLocked) {
       const lockNotice = el(
@@ -4031,59 +4625,128 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       wrap.appendChild(lockNotice);
     }
 
+    const wbBanner = buildPendingWritebackBanner(pendingWritebackRows);
+    if (wbBanner) wrap.appendChild(wbBanner);
+    const conflictWarn = buildExcludedConflictStaffWarning(excludedConflictStaff);
+    if (conflictWarn) wrap.appendChild(conflictWarn);
+
     const metaRow = el(doc, 'div', 'ops-comm-meta-bar');
+    const countLabel = el(doc, 'strong', '', `${shownSales.length} nhân viên áp KPI`);
+    countLabel.setAttribute('data-kpi-sales-count', String(shownSales.length));
     metaRow.append(
-      el(doc, 'strong', '', `${shown.length} nhân viên áp KPI`),
-      el(doc, 'span', 'ops-help', 'Đơn vị nhập: triệu đồng (trđ)')
+      countLabel,
+      el(doc, 'span', 'ops-help', 'Đơn vị nhập: triệu đồng (trđ) · Để trống = Chưa giao KPI (không gán 0)')
     );
     wrap.appendChild(metaRow);
 
     const card = el(doc, 'div', 'ops-comm-breakdown-card');
+    card.setAttribute('data-kpi-sales-targets-card', 'true');
     const hdr = el(doc, 'div', 'ops-comm-breakdown-row');
-    hdr.append(el(doc, 'span', 'ops-comm-kpi-label', 'Nhân viên / VP'), el(doc, 'span', 'ops-comm-kpi-label', 'Chỉ tiêu (trđ)'));
+    hdr.append(el(doc, 'span', 'ops-comm-kpi-label', 'Nhân viên Sales áp KPI / VP'), el(doc, 'span', 'ops-comm-kpi-label', 'Chỉ tiêu (trđ)'));
     card.appendChild(hdr);
 
-    let totalMillion = 0;
-    if (!shown.length) {
-      card.appendChild(el(doc, 'div', 'ops-fin-empty', 'Chưa có danh sách nhân sự cho kỳ này.'));
-    } else {
-      for (const r of shown) {
-        const curStr = kpiTargetDrafts[r.staffId] !== undefined
-          ? kpiTargetDrafts[r.staffId]
-          : (r.kpiTargetVnd ? String(Math.round((r.kpiTargetVnd / 1_000_000) * 100) / 100) : '');
-        const parsed = Number(String(curStr).replace(',', '.'));
-        if (Number.isFinite(parsed) && parsed > 0) totalMillion += parsed;
+    function renderTargetEditorRow(r, { totalContainerCard = null, totalRowList = null } = {}) {
+      const dk = r.compositeKey || buildKpiDraftKey(r.staffId, r.branchCode);
+      const curStr = kpiTargetDrafts[dk] !== undefined
+        ? kpiTargetDrafts[dk]
+        : (r.kpiTargetVnd !== null && r.kpiTargetVnd !== undefined
+          ? String(Math.round((r.kpiTargetVnd / 1_000_000) * 100) / 100)
+          : '');
+      const parsed = Number(String(curStr).replace(',', '.'));
+      const hasVal = Boolean(String(curStr).trim() && Number.isFinite(parsed) && parsed > 0);
 
-        const rowEl = el(doc, 'div', 'ops-comm-breakdown-row');
-        rowEl.style.alignItems = 'center';
-        rowEl.setAttribute('data-kpi-target-row', r.staffId);
-        const lWrap = el(doc, 'div', '');
-        lWrap.append(
-          el(doc, 'span', 'ops-comm-staff-name', `${r.staffName} (${r.staffId})`),
-          el(doc, 'span', 'ops-comm-staff-branch', r.branchLabel || r.branchCode || '—')
-        );
-        const inp = doc.createElement('input');
-        inp.type = 'number';
-        inp.step = '0.5';
-        inp.min = '0';
-        inp.className = 'ops-comm-kpi-input';
-        inp.value = curStr;
-        inp.setAttribute('data-kpi-target-input', r.staffId);
-        inp.setAttribute('aria-label', `Chỉ tiêu KPI (trđ) cho ${r.staffName}`);
-        inp.disabled = !canEditKpiTargets || isHistLocked;
-        inp.addEventListener('input', () => {
-          kpiTargetDrafts[r.staffId] = inp.value;
-          const totalEl = card.querySelector('[data-kpi-targets-total="true"]');
+      const rowEl = el(doc, 'div', 'ops-comm-breakdown-row');
+      rowEl.style.alignItems = 'center';
+      rowEl.setAttribute('data-kpi-target-row', r.staffId);
+      rowEl.setAttribute('data-kpi-composite-key', dk);
+      if (!hasVal) rowEl.setAttribute('data-kpi-unassigned', 'true');
+
+      const lWrap = el(doc, 'div', '');
+      lWrap.append(
+        el(doc, 'span', 'ops-comm-staff-name', `${r.staffName} (${r.staffId})`),
+        el(doc, 'span', 'ops-comm-staff-branch', r.branchLabel || r.branchCode || '—')
+      );
+      if (r.sheetSyncState === 'pending_writeback' || kpiPendingWritebackKeys.includes(dk)) {
+        const sTag = el(doc, 'span', 'ops-comm-sync-pill is-pending', 'Chờ đồng bộ Sheet');
+        sTag.setAttribute('data-kpi-sync-state', 'pending_writeback');
+        lWrap.appendChild(sTag);
+      }
+
+      const rWrap = el(doc, 'div', 'ops-comm-target-ctrl');
+      const statusBadge = el(doc, 'span', 'ops-comm-unassigned-pill', 'Chưa giao KPI');
+      statusBadge.setAttribute('data-kpi-unassigned-label', 'true');
+      statusBadge.style.display = hasVal ? 'none' : 'inline-flex';
+      rWrap.appendChild(statusBadge);
+
+      const inp = doc.createElement('input');
+      inp.type = 'number';
+      inp.step = '0.5';
+      inp.min = '0';
+      inp.className = 'ops-comm-kpi-input';
+      inp.value = curStr;
+      inp.placeholder = 'Chưa giao KPI';
+      inp.setAttribute('data-kpi-target-input', r.staffId);
+      inp.setAttribute('data-kpi-composite-key', dk);
+      inp.setAttribute('aria-label', `Chỉ tiêu KPI (trđ) cho ${r.staffName}`);
+      inp.disabled = !canEditKpiTargets || isHistLocked;
+
+      const clearBtn = el(doc, 'button', 'ops-comm-link-cta', 'Xóa trắng');
+      clearBtn.type = 'button';
+      clearBtn.setAttribute('data-action', 'clear-kpi-target');
+      clearBtn.setAttribute('data-staff-id', r.staffId);
+      clearBtn.setAttribute('data-kpi-composite-key', dk);
+      clearBtn.disabled = !canEditKpiTargets || isHistLocked;
+      clearBtn.style.display = hasVal && canEditKpiTargets && !isHistLocked ? '' : 'none';
+
+      const updateRowAndTotals = () => {
+        const valTrim = String(inp.value || '').trim();
+        const numV = Number(valTrim.replace(',', '.'));
+        const nowHasVal = Boolean(valTrim && Number.isFinite(numV) && numV > 0);
+        kpiTargetDrafts[dk] = inp.value;
+        if (!nowHasVal) {
+          kpiClearedKeys.add(dk);
+          rowEl.setAttribute('data-kpi-unassigned', 'true');
+        } else {
+          kpiClearedKeys.delete(dk);
+          rowEl.removeAttribute('data-kpi-unassigned');
+        }
+        statusBadge.style.display = nowHasVal ? 'none' : 'inline-flex';
+        clearBtn.style.display = nowHasVal && canEditKpiTargets && !isHistLocked ? '' : 'none';
+        if (totalContainerCard && Array.isArray(totalRowList)) {
+          const totalEl = totalContainerCard.querySelector('[data-kpi-targets-total="true"]');
           if (totalEl) {
             let sum = 0;
-            for (const rowItem of shown) {
-              const v = Number(String(kpiTargetDrafts[rowItem.staffId] ?? '').replace(',', '.'));
+            for (const rowItem of totalRowList) {
+              const rKey = rowItem.compositeKey || buildKpiDraftKey(rowItem.staffId, rowItem.branchCode);
+              const v = Number(String(kpiTargetDrafts[rKey] ?? '').replace(',', '.'));
               if (Number.isFinite(v) && v > 0) sum += v;
             }
             totalEl.textContent = `${String(Math.round(sum * 100) / 100).replace('.', ',')} trđ`;
           }
+        }
+      };
+
+      inp.addEventListener('input', updateRowAndTotals);
+      clearBtn.addEventListener('click', () => {
+        inp.value = '';
+        updateRowAndTotals();
+      });
+
+      rWrap.append(inp, clearBtn);
+      rowEl.append(lWrap, rWrap);
+      return { rowEl, parsedMillion: hasVal ? parsed : 0 };
+    }
+
+    let totalMillion = 0;
+    if (!shownSales.length) {
+      card.appendChild(el(doc, 'div', 'ops-fin-empty', 'Chưa có danh sách nhân sự áp KPI cho kỳ này.'));
+    } else {
+      for (const r of shownSales) {
+        const { rowEl, parsedMillion } = renderTargetEditorRow(r, {
+          totalContainerCard: card,
+          totalRowList: shownSales
         });
-        rowEl.append(lWrap, inp);
+        totalMillion += parsedMillion;
         card.appendChild(rowEl);
       }
     }
@@ -4092,9 +4755,27 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     totalRow.style.color = '#113B2B';
     const totalValEl = el(doc, 'strong', '', `${String(Math.round(totalMillion * 100) / 100).replace('.', ',')} trđ`);
     totalValEl.setAttribute('data-kpi-targets-total', 'true');
-    totalRow.append(el(doc, 'span', '', 'Tổng chỉ tiêu'), totalValEl);
+    totalRow.append(el(doc, 'span', '', 'Tổng chỉ tiêu Sales'), totalValEl);
     card.appendChild(totalRow);
     wrap.appendChild(card);
+
+    // Independent Manager / Sales Manager block (separated from Sales KPI group & total, 0 auto-fill 0)
+    if (shownManagers.length > 0) {
+      const mgrCard = el(doc, 'section', 'ops-comm-manager-card');
+      mgrCard.setAttribute('data-kpi-setup-manager-section', 'true');
+      const mHdr = el(doc, 'div', 'ops-comm-meta-bar');
+      mHdr.append(
+        el(doc, 'strong', '', `Nhóm Quản lý / Sales Manager (${shownManagers.length} nhân sự)`),
+        el(doc, 'span', 'ops-help', 'Tách riêng khỏi nhóm KPI Sales · Để trống = Chưa giao KPI (không tự điền 0).')
+      );
+      mgrCard.appendChild(mHdr);
+      for (const mr of shownManagers) {
+        const { rowEl } = renderTargetEditorRow(mr);
+        rowEl.setAttribute('data-kpi-manager-row', mr.staffId);
+        mgrCard.appendChild(rowEl);
+      }
+      wrap.appendChild(mgrCard);
+    }
 
     // M03-04 action buttons: Sao chép kỳ cũ | Lưu chỉ tiêu
     const btnRow = el(doc, 'div', 'ops-comm-two-col');

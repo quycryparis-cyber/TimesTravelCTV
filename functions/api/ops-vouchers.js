@@ -21,6 +21,11 @@ import {
   PAYMENT_DISBURSEMENT_METHODS,
   SUPPLIER_FUND_RECORD_KINDS,
   SUPPLIER_VOUCHER_STATUSES,
+  DISBURSEMENT_PROPOSAL_STATUSES,
+  DISBURSEMENT_PROPOSAL_STATUS_LABELS,
+  DISBURSEMENT_KINDS,
+  formatDisbursementTransferCopyText,
+  isRecordTestData,
   normalizeDisbursementMethod,
   normalizeFundAccountGroup,
   isQrEligibleAccountGroup,
@@ -40,6 +45,7 @@ import {
   formatPaymentMethodVi,
   canReceiveDepositReminder
 } from '../_lib/opsSchema.js';
+import { normalizeDebitBankSource } from '../_lib/debitAutoPcEngine.js';
 import { SALES_POINTS_RULES } from '../_lib/loyaltyCore.js';
 import { appendCrmCashEvent } from '../_lib/crmSyncHelper.js';
 import {
@@ -98,9 +104,18 @@ import {
   canActorCreateOutsideVoucher,
   canActorApproveOutsidePaymentVoucher,
   canActorDisburseApprovedPc,
+  canCreateDisbursementProposalActor,
+  canApproveDisbursementActor,
+  canIssuePaymentVoucherActor,
+  canClassifyCashflowActor,
+  canManageTestDataFlagActor,
   assertOutsideVoucherCreator,
   assertFounderPaymentApprover,
-  assertApprovedPcDisburser
+  assertApprovedPcDisburser,
+  assertCanCreateDisbursementProposal,
+  assertCanApproveDisbursement,
+  assertCanIssuePaymentVoucher,
+  assertCanManageTestDataFlag
 } from '../_lib/opsPolicyGuards.js';
 import {
   resolveOpsActor,
@@ -114,6 +129,8 @@ import {
   runFirestoreTransaction,
   allocateCounterBatchInTx,
   allocatePaddedCounterInTx,
+  allocateCanonicalPcBatchInTx,
+  allocateCanonicalDncInTx,
   checkAndClaimIdempotencyInTx,
   syncOrderAndIndexInTx,
   appendOpsAuditInTx,
@@ -169,6 +186,15 @@ const FOUNDER_PAYMENT_APPROVAL_ACTIONS = new Set([
 
 const NV007_DISBURSEMENT_ACTIONS = new Set([
   'mark_pc_transferred'
+]);
+
+const DISBURSEMENT_PROPOSAL_APPROVE_ACTIONS = new Set([
+  'return_disbursement_proposal',
+  'approve_disbursement_proposal'
+]);
+
+const DISBURSEMENT_PROPOSAL_ISSUE_PC_ACTIONS = new Set([
+  'issue_pc_from_disbursement_proposal'
 ]);
 
 const TAX_ACCOUNTANT_BLOCKED_ACTIONS = new Set([
@@ -992,13 +1018,13 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
   }
 
   const [listRes, closuresRows] = await Promise.all([
-    fsListCollection(
+    listCollectionBounded(
       env,
       saToken,
       OPS_COLLECTIONS.VOUCHERS_CASH,
-      { pageSize: 500 },
+      { pageSize: 500, maxPages: 4, maxDocs: 2000 },
       fetcher
-    ).catch(() => ({ docs: [] })),
+    ).then((docs) => ({ docs })).catch(() => ({ docs: [] })),
     includeClosures && canSeeActual
       ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.OPERATING_CLOSURES, { maxPages: 2, pageSize: 200, maxDocs: 400 }, fetcher).catch(() => [])
       : Promise.resolve([])
@@ -1024,12 +1050,24 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     OPEX_OTHER: 0
   };
 
+  const excludeTestData = body?.excludeTestData === true;
+  const testDataMode = String(body?.testDataMode || '').trim().toLowerCase();
+  const canInspectTestMode = canManageTestDataFlagActor(actor);
+
   for (const row of (listRes?.docs || [])) {
     const v = { ...(row.data || {}), voucherNo: String(row.data?.voucherNo || row.id || '') };
     if (isPaymentHubRecord(v)) continue;
+    if (String(v.recordKind || '').trim().toLowerCase() === 'disbursement_proposal') continue;
     const vEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
     if (vEnv !== targetEnv) continue;
+    const isTestRec = isRecordTestData(v);
+    if (testDataMode === 'only_test') {
+      if (!canInspectTestMode || !isTestRec) continue;
+    } else if (excludeTestData && isTestRec) {
+      continue;
+    }
     const rawVt = normalizeVoucherType(v.voucherType);
+    if (rawVt === 'DNC') continue;
     const vt = v.voucherNo.toUpperCase().startsWith('PTC')
       ? EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT
       : rawVt;
@@ -1190,6 +1228,19 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
   if (creatorDeny) return creatorDeny;
   const rawTypeStr = String(raw.voucherType || raw.type || '').trim().toUpperCase();
   const voucherType = normalizeVoucherType(rawTypeStr);
+  if (!voucherType || voucherType === 'DNC') {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'INVALID_VOUCHER_TYPE',
+        message: voucherType === 'DNC'
+          ? 'Đề nghị chi (DNC) phải lập qua action save_disbursement_proposal trên ops_disbursement_proposals.'
+          : 'Loại chứng từ không hợp lệ (chỉ chấp nhận PT, PTC, PC).'
+      },
+      400,
+      corsHeaders
+    );
+  }
   if (voucherType === VOUCHER_TYPES.ADJUSTMENT) {
     return jsonResponse(
       { ok: false, error: 'INVALID_VOUCHER_TYPE', message: 'Phieu dieu chinh (ADJ) phai lap qua action create_adjustment.' },
@@ -1737,11 +1788,13 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
     let voucherNo = '';
     if (isPendingReceipt) {
       voucherNo = await allocatePaddedCounterInTx(tx, env, dataEnv, 'PTC', { minDigits: 4, defaultStart: 1 });
+    } else if (voucherType === VOUCHER_TYPES.PAYMENT) {
+      const cfgPrefixPc = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPc, 'PC');
+      const [allocatedNo] = await allocateCanonicalPcBatchInTx(tx, env, dataEnv, cfgPrefixPc, 1);
+      voucherNo = allocatedNo;
     } else {
-      const cfgPrefix = voucherType === VOUCHER_TYPES.RECEIPT
-        ? sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPt, 'PT')
-        : sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPc, 'PC');
-      const [allocatedNo] = await allocateCounterBatchInTx(tx, env, dataEnv, cfgPrefix, 1, { defaultStart: 1001 });
+      const cfgPrefixPt = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPt, 'PT');
+      const [allocatedNo] = await allocateCounterBatchInTx(tx, env, dataEnv, cfgPrefixPt, 1, { defaultStart: 1001 });
       voucherNo = allocatedNo;
     }
 
@@ -4291,10 +4344,13 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
   const mbAutoReceiptLiveEnabled = sysRaw.mbAutoReceiptLiveEnabled === true
     || config?.financeLiveConfig?.mbAutoReceiptLiveEnabled === true;
 
+  const includeTestData = body?.includeTestData === true && canManageTestDataFlagActor(actor);
+
   const amountByOrder = new Map();
   for (const row of (voucherRes?.docs || [])) {
     const v = row?.data || {};
     if (isPaymentHubRecord(v)) continue;
+    if (!includeTestData && isRecordTestData(v)) continue;
     if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
     if (String(v.status || 'active').toLowerCase() === 'voided') continue;
     if (normalizeVoucherType(v.voucherType) !== VOUCHER_TYPES.RECEIPT) continue;
@@ -4308,6 +4364,7 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
   for (const row of (ledgerRes?.docs || [])) {
     const entry = row?.data || {};
     if (String(entry.eventType || '').trim().toUpperCase() !== 'QR_PAID') continue;
+    if (!includeTestData && isRecordTestData(entry)) continue;
     if (entry.dataEnv && (entry.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
     if (filterMonth) {
       const pk = String(entry.periodKey || entry.createdAt || '').slice(0, 7);
@@ -6029,9 +6086,9 @@ async function handleListPaymentHub(env, saToken, actor, config, body, fetcher, 
   const codBucketFilter = String(body?.codBucket || '').trim().toLowerCase();
 
   const [voucherList, orderList, bankTxList] = await Promise.all([
-    fsListCollection(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] })),
-    fsListCollection(env, saToken, OPS_COLLECTIONS.ORDERS, { pageSize: 400 }, fetcher).catch(() => ({ docs: [] })),
-    fsListCollection(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, { pageSize: 400 }, fetcher).catch(() => ({ docs: [] }))
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, { pageSize: 500, maxPages: 4, maxDocs: 2000 }, fetcher).then((docs) => ({ docs })).catch(() => ({ docs: [] })),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, { pageSize: 500, maxPages: 4, maxDocs: 2000 }, fetcher).then((docs) => ({ docs })).catch(() => ({ docs: [] })),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, { pageSize: 500, maxPages: 4, maxDocs: 2000 }, fetcher).then((docs) => ({ docs })).catch(() => ({ docs: [] }))
   ]);
 
   const bankTxs = [];
@@ -6351,7 +6408,7 @@ async function handleCreatePaymentRequest(env, saToken, actor, config, body, fet
 
   const orderDocNames = orderCodes.map((oc) => fsDocName(env, OPS_COLLECTIONS.ORDERS, oc));
   const [voucherList, orderMap, supplierSnap] = await Promise.all([
-    fsListCollection(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] })),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, { pageSize: 500, maxPages: 4, maxDocs: 2000 }, fetcher).then((docs) => ({ docs })).catch(() => ({ docs: [] })),
     orderDocNames.length ? fsBatchGetDocs(env, saToken, orderDocNames, null, fetcher).catch(() => new Map()) : Promise.resolve(new Map()),
     supplierCode ? fsGetDoc(env, saToken, OPS_COLLECTIONS.SUPPLIERS, supplierCode, fetcher).catch(() => null) : Promise.resolve(null)
   ]);
@@ -7316,6 +7373,2046 @@ async function handleMarkPcTransferred(env, saToken, actor, config, body, fetche
   }, actor), 200, corsHeaders);
 }
 
+/* ============================================================================
+ * v6.11.46 (Thẻ 32 — M07 & M05):
+ *   - 6 Disbursement Proposal Actions on dedicated `ops_disbursement_proposals`
+ *     collection (NEVER writes DNCxxxx into `ops_vouchers_cash`!):
+ *       1. list_disbursement_proposals
+ *       2. save_disbursement_proposal
+ *       3. submit_disbursement_proposal
+ *       4. return_disbursement_proposal
+ *       5. approve_disbursement_proposal
+ *       6. issue_pc_from_disbursement_proposal
+ *   - M05 `set_test_data_flag` (Real Founder/SuperAdmin ONLY; 0 deletions)
+ * ============================================================================ */
+
+const DISBURSEMENT_SORT_MODES = new Set(['due_asc', 'amount_desc', 'newest', 'priority']);
+const DISBURSEMENT_FOUNDER_DEFAULT_STAFF_ID = 'NV001';
+const DISBURSEMENT_FOUNDER_DEFAULT_EMAIL = 'founder@timestravel.vn';
+const DISBURSEMENT_PAYMENT_DEFAULT_STAFF_ID = 'NV007';
+
+function canActorViewDisbursementProposals(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.TAX && actor.isSuperAdmin !== true && actor.isFounderViewer !== true) {
+    return false;
+  }
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  const has78ColRight = Boolean(
+    actor.canCreateDisbursementProposal === true || perms.canCreateDisbursementProposal === true || perms.col_BY === true
+    || actor.canApproveDisbursement === true || perms.canApproveDisbursement === true || perms.col_BT === true
+    || actor.canCreatePaymentVoucher === true || perms.canCreatePaymentVoucher === true || perms.col_AO === true
+    || actor.canManagePaymentUnc === true || actor.canExecutePayment === true || actor.canDisbursePayment === true || perms.col_BL === true || perms.canManagePaymentUnc === true
+  );
+  if (has78ColRight) return true;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || String(actor.staffRole || actor.role || '').trim().toLowerCase() === 'founder'
+    || actor.isGeneralAccountant === true
+    || actor.isPaymentAccountant === true
+    || subrole === ACCOUNTING_SUBROLES.GENERAL
+    || subrole === ACCOUNTING_SUBROLES.PAYMENT
+  );
+}
+
+function normalizeDisbursementKind(raw, orderCode = '') {
+  const s = String(raw || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (s === 'outside_order' || s === 'outside' || s === 'chi_ngoai_don' || s === 'non_order') {
+    return DISBURSEMENT_KINDS.OUTSIDE_ORDER;
+  }
+  if (s === 'order' || s === 'order_payment' || s === 'chi_don_hang') {
+    return DISBURSEMENT_KINDS.ORDER;
+  }
+  return orderCode ? DISBURSEMENT_KINDS.ORDER : DISBURSEMENT_KINDS.OUTSIDE_ORDER;
+}
+
+function normalizeDisbursementDueTime(raw) {
+  const s = String(raw || '').trim();
+  const m = /^(\d{1,2}):(\d{2})$/.exec(s);
+  if (!m) return '';
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+function buildDisbursementDueAtIso(dueDate = '', dueTime = '') {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(String(dueDate || '').trim()) ? String(dueDate).trim() : '';
+  if (!d) return '';
+  const t = normalizeDisbursementDueTime(dueTime);
+  return `${d}T${t || '23:59'}`;
+}
+
+function normalizeDisbursementAttachments(rawAttachments) {
+  if (!Array.isArray(rawAttachments)) return [];
+  const out = [];
+  for (const item of rawAttachments.slice(0, 10)) {
+    if (!item) continue;
+    if (typeof item === 'string') {
+      const clean = sanitizeOpsText(item, 240);
+      if (clean) out.push({ fileId: clean, fileName: clean, url: '', mimeType: '', size: 0 });
+      continue;
+    }
+    if (typeof item === 'object') {
+      const fileId = sanitizeOpsText(item.fileId || item.id || '', 120);
+      const fileName = sanitizeOpsText(item.fileName || item.name || fileId || 'chung-tu', 180);
+      const url = sanitizeOpsText(item.url || item.href || '', 320);
+      const mimeType = sanitizeOpsText(item.mimeType || item.type || '', 80);
+      const size = Math.max(0, Math.round(Number(item.size) || 0));
+      if (fileId || fileName || url) {
+        out.push({ fileId, fileName, url, mimeType, size });
+      }
+    }
+  }
+  return out;
+}
+
+function computeOrderDisbursementFinancials(order = null, { supplierCode = '', supplierName = '', requestedAmountVnd = 0, existingOrderPcs = [] } = {}) {
+  const ord = order && typeof order === 'object' ? order : {};
+  const totalReceivableVnd = Math.max(0, Math.round(Number(ord.totalReceivable) || 0));
+  const voucherDiscountVnd = Math.max(0, Math.round(Number(ord.voucherDiscountVnd) || 0));
+  const netReceivableVnd = Math.max(0, totalReceivableVnd - voucherDiscountVnd);
+  const rawReceivedVnd = Math.max(0, Math.round(Number(ord.actualReceived) || 0));
+  const refundPaidVnd = Math.max(0, Math.round(Number(ord.customerRefundPaid) || 0));
+  const customerPaidVnd = Math.max(0, rawReceivedVnd - refundPaidVnd);
+  const customerShortfallVnd = Math.max(0, netReceivableVnd - customerPaidVnd);
+  const insufficientCustomerReceipt = Boolean(
+    (netReceivableVnd > 0 && customerShortfallVnd > 0)
+    || (netReceivableVnd === 0 && requestedAmountVnd > 0 && customerPaidVnd < requestedAmountVnd)
+  );
+
+  const orderTotalPayableVnd = Math.max(0, Math.round(Number(ord.totalPayable ?? ord.totalNet) || 0));
+  const orderActualPaidVnd = Math.max(0, Math.round(Number(ord.actualPaid) || 0));
+  const orderCreditOffsetVnd = Math.max(
+    0,
+    Math.round(Number(ord.supplierCreditOffsetApprovedVnd ?? ord.supplierCreditOffsetVnd ?? ord.creditOffsetVnd) || 0)
+  );
+
+  // Build per-supplier payable breakdown from active order items
+  const rawItems = Array.isArray(ord.items) ? ord.items : (Array.isArray(ord.orderItems) ? ord.orderItems : []);
+  const byKey = new Map();
+  for (const it of rawItems) {
+    if (!it || typeof it !== 'object') continue;
+    const itSt = String(it.status || '').trim().toLowerCase();
+    if (itSt === 'cancelled' || itSt === 'canceled' || itSt === 'voided' || itSt === 'deleted') continue;
+    const sCode = cleanOpsDocId(it.supplierCode || '', 48).toUpperCase();
+    const sName = sanitizeOpsText(it.supplierName || it.serviceName || it.hotelName || '', 160);
+    const key = sCode || foldVi(sName);
+    if (!key) continue;
+    const itemPayable = Math.max(
+      0,
+      Math.round(Number(it.totalPayable ?? it.payableVnd ?? it.totalNet ?? it.netTotal ?? it.netAmountVnd ?? it.costVnd) || 0)
+    );
+    const itemPaid = Math.max(0, Math.round(Number(it.actualPaid ?? it.paidVnd) || 0));
+    const itemOffset = Math.max(0, Math.round(Number(it.creditOffsetVnd ?? it.supplierCreditOffsetVnd) || 0));
+    if (!byKey.has(key)) {
+      byKey.set(key, {
+        key,
+        supplierCode: sCode,
+        supplierName: sName || sCode,
+        totalPayableVnd: 0,
+        itemPaidVnd: 0,
+        creditOffsetVnd: 0
+      });
+    }
+    const bucket = byKey.get(key);
+    if (!bucket.supplierCode && sCode) bucket.supplierCode = sCode;
+    if ((!bucket.supplierName || bucket.supplierName === bucket.supplierCode) && sName) bucket.supplierName = sName;
+    bucket.totalPayableVnd += itemPayable;
+    bucket.itemPaidVnd += itemPaid;
+    bucket.creditOffsetVnd += itemOffset;
+  }
+
+  // Fallback to order-level primary supplier when order has no itemized payables
+  if (byKey.size === 0) {
+    const pCode = cleanOpsDocId(ord.primarySupplierCode || ord.supplierCode || '', 48).toUpperCase();
+    const pName = sanitizeOpsText(ord.primarySupplierName || ord.supplierName || ord.primaryServiceName || '', 160);
+    const pKey = pCode || foldVi(pName) || '__ORDER_DEFAULT__';
+    byKey.set(pKey, {
+      key: pKey,
+      supplierCode: pCode,
+      supplierName: pName || pCode || 'Nhà cung cấp',
+      totalPayableVnd: orderTotalPayableVnd,
+      itemPaidVnd: orderActualPaidVnd,
+      creditOffsetVnd: orderCreditOffsetVnd
+    });
+  }
+
+  // Aggregate real paid PC vouchers per supplier for this order
+  const pcs = Array.isArray(existingOrderPcs) ? existingOrderPcs : [];
+  const voucherPaidByKey = new Map();
+  for (const v of pcs) {
+    if (!v || typeof v !== 'object') continue;
+    if (v.isDeleted === true || isRecordTestData(v)) continue;
+    const st = String(v.status || '').trim().toLowerCase();
+    if (st === 'voided' || st === 'cancelled' || st === 'rejected') continue;
+    if (normalizeVoucherType(v.voucherType) !== VOUCHER_TYPES.PAYMENT) continue;
+    const disb = String(v.disbursementStatus || '').trim().toLowerCase();
+    let paidAmt = 0;
+    if (st === DISBURSEMENT_PROPOSAL_STATUSES.PAID || disb === OUTSIDE_PC_DISBURSEMENT_STATUSES.MATCHED_PAID) {
+      paidAmt = Math.max(0, Math.round(Number(v.actualPaidVnd ?? v.amount) || 0));
+    } else if (st === DISBURSEMENT_PROPOSAL_STATUSES.PARTIAL_PAID || disb === DISBURSEMENT_PROPOSAL_STATUSES.PARTIAL_PAID) {
+      paidAmt = Math.max(0, Math.round(Number(v.actualPaidVnd) || 0));
+    } else if (st === 'active' && v.waitingBankStatement !== true && v.appliedToOrderCash !== false) {
+      paidAmt = Math.max(0, Math.round(Number(v.actualPaidVnd ?? v.amount) || 0));
+    }
+    if (paidAmt <= 0) continue;
+    const vSupCode = cleanOpsDocId(v.supplierCode || '', 48).toUpperCase();
+    const vSupNameFold = foldVi(v.supplierName || v.receiverName || v.partyName || '');
+    let targetBucketKey = '';
+    if (vSupCode && byKey.has(vSupCode)) {
+      targetBucketKey = vSupCode;
+    } else if (vSupNameFold) {
+      for (const b of byKey.values()) {
+        if (b.supplierName && foldVi(b.supplierName) === vSupNameFold) {
+          targetBucketKey = b.key;
+          break;
+        }
+      }
+    }
+    if (!targetBucketKey && byKey.size === 1) {
+      targetBucketKey = Array.from(byKey.keys())[0];
+    }
+    if (targetBucketKey) {
+      voucherPaidByKey.set(targetBucketKey, (voucherPaidByKey.get(targetBucketKey) || 0) + paidAmt);
+    }
+  }
+
+  const singleSupplier = byKey.size === 1;
+  const supplierOptions = [];
+  for (const b of byKey.values()) {
+    const voucherPaid = voucherPaidByKey.get(b.key) || 0;
+    const totalPayable = b.totalPayableVnd > 0 ? b.totalPayableVnd : (singleSupplier ? orderTotalPayableVnd : 0);
+    const alreadyPaidVnd = singleSupplier
+      ? Math.max(b.itemPaidVnd, voucherPaid, orderActualPaidVnd)
+      : Math.max(b.itemPaidVnd, voucherPaid);
+    const creditOffsetVnd = singleSupplier
+      ? Math.max(b.creditOffsetVnd, orderCreditOffsetVnd)
+      : b.creditOffsetVnd;
+    const remainingToPayVnd = Math.max(0, totalPayable - alreadyPaidVnd - creditOffsetVnd);
+    supplierOptions.push({
+      supplierCode: b.supplierCode,
+      supplierName: b.supplierName,
+      totalPayableVnd: totalPayable,
+      alreadyPaidVnd,
+      creditOffsetVnd,
+      remainingToPayVnd
+    });
+  }
+
+  const wantedCode = cleanOpsDocId(supplierCode || '', 48).toUpperCase();
+  const wantedNameFold = foldVi(supplierName || '');
+  let matchedSupplier = null;
+  if (wantedCode) {
+    matchedSupplier = supplierOptions.find((s) => s.supplierCode && s.supplierCode === wantedCode) || null;
+  }
+  if (!matchedSupplier && wantedNameFold) {
+    matchedSupplier = supplierOptions.find((s) => s.supplierName && foldVi(s.supplierName) === wantedNameFold) || null;
+  }
+  if (!matchedSupplier && supplierOptions.length === 1) {
+    matchedSupplier = supplierOptions[0];
+  }
+
+  const orderRemainingToPayVnd = Math.max(0, orderTotalPayableVnd - orderActualPaidVnd - orderCreditOffsetVnd);
+  const resolvedTotalPayableVnd = matchedSupplier ? matchedSupplier.totalPayableVnd : orderTotalPayableVnd;
+  const resolvedAlreadyPaidVnd = matchedSupplier ? matchedSupplier.alreadyPaidVnd : orderActualPaidVnd;
+  const resolvedRemainingToPayVnd = matchedSupplier ? matchedSupplier.remainingToPayVnd : orderRemainingToPayVnd;
+
+  return {
+    orderCode: String(ord.orderCode || '').trim().toUpperCase(),
+    customerTotalReceivableVnd: netReceivableVnd,
+    customerPaidVnd,
+    customerShortfallVnd,
+    insufficientCustomerReceipt,
+    orderTotalPayableVnd,
+    orderActualPaidVnd,
+    orderRemainingToPayVnd,
+    supplierCode: matchedSupplier ? matchedSupplier.supplierCode : wantedCode,
+    supplierName: matchedSupplier ? matchedSupplier.supplierName : sanitizeOpsText(supplierName || '', 160),
+    supplierTotalPayableVnd: resolvedTotalPayableVnd,
+    supplierAlreadyPaidBeforeVnd: resolvedAlreadyPaidVnd,
+    remainingToPayVnd: resolvedRemainingToPayVnd,
+    supplierOptions
+  };
+}
+
+function buildDisbursementNotificationDoc({
+  dataEnv = 'pilot',
+  type = 'disbursement_proposal_submitted',
+  proposalNo = '',
+  voucherNo = '',
+  orderCode = '',
+  targetStaffId = '',
+  targetEmail = '',
+  targetRole = '',
+  title = '',
+  message = '',
+  amountVnd = 0,
+  insufficientCustomerReceipt = false,
+  returnReason = '',
+  transferCopyText = '',
+  actor = {},
+  nowIso = new Date().toISOString()
+} = {}) {
+  const cleanEnv = dataEnv === 'live' ? 'live' : 'pilot';
+  const cleanDnc = cleanOpsDocId(String(proposalNo || '').trim().toUpperCase(), 48);
+  const cleanPc = cleanOpsDocId(String(voucherNo || '').trim().toUpperCase(), 48);
+  const cleanTarget = cleanOpsDocId(String(targetStaffId || targetEmail || targetRole || 'TARGET').trim().toUpperCase(), 40);
+  const stamp = Date.now();
+  const notifId = cleanOpsDocId(`NOTI_DNC_${cleanDnc}_${type}_${cleanTarget}_${stamp}`, 120);
+
+  return {
+    notificationId: notifId,
+    dataEnv: cleanEnv,
+    eventId: cleanPc || cleanDnc,
+    type,
+    kind: type,
+    group: 'disbursement',
+    groupLabel: 'Đề nghị chi',
+    audience: 'internal',
+    internalOnly: true,
+    proposalNo: cleanDnc,
+    voucherNo: cleanPc,
+    orderCode: String(orderCode || '').trim().toUpperCase(),
+    amountVnd: Math.max(0, Math.round(Number(amountVnd) || 0)),
+    insufficientCustomerReceipt: Boolean(insufficientCustomerReceipt),
+    returnReason: sanitizeOpsText(returnReason || '', 400),
+    transferCopyText: sanitizeOpsText(transferCopyText || '', 120),
+    title: sanitizeOpsText(title, 180),
+    message: sanitizeOpsText(message, 500),
+    targetStaffId: normalizeCanonicalStaffId(targetStaffId || '') || String(targetStaffId || '').trim().toUpperCase(),
+    targetEmail: String(targetEmail || '').trim().toLowerCase(),
+    targetRole: String(targetRole || '').trim().toLowerCase(),
+    actorEmail: String(actor?.email || '').trim().toLowerCase(),
+    actorName: sanitizeOpsText(actor?.name || actor?.email || '', 120),
+    actorStaffId: normalizeCanonicalStaffId(actor?.staffId || '') || String(actor?.staffId || '').trim().toUpperCase(),
+    isRead: false,
+    readBy: [],
+    linkUrl: '/#ops/finance/disbursement',
+    klvLinkUrl: `/KLV?view=finance&zone=disbursement&dnc=${encodeURIComponent(cleanDnc)}`,
+    createdAt: nowIso
+  };
+}
+
+function isDisbursementOwner(proposal, actor) {
+  if (!proposal || !actor) return false;
+  const actorEmail = String(actor.email || '').trim().toLowerCase();
+  const actorStaff = normalizeCanonicalStaffId(actor.staffId || '') || String(actor.staffId || '').trim().toUpperCase();
+  const pEmail = String(proposal.createdBy || '').trim().toLowerCase();
+  const pStaff = normalizeCanonicalStaffId(proposal.createdByStaffId || '') || String(proposal.createdByStaffId || '').trim().toUpperCase();
+  return Boolean((actorEmail && pEmail && actorEmail === pEmail) || (actorStaff && pStaff && actorStaff === pStaff));
+}
+
+function classifyProposalMainTab(p) {
+  const st = String(p?.status || '').trim().toLowerCase();
+  if (st === DISBURSEMENT_PROPOSAL_STATUSES.PAID) return 'paid';
+  if (
+    st === DISBURSEMENT_PROPOSAL_STATUSES.PARTIAL_PAID
+    || st === 'waiting_reconcile'
+    || (st === DISBURSEMENT_PROPOSAL_STATUSES.APPROVED_PENDING_TRANSFER && (p?.waitingReconcile === true || p?.transferredWaitingStatement === true || p?.reconcileStatus === 'mismatch'))
+  ) {
+    return 'waiting_reconcile';
+  }
+  if (st === DISBURSEMENT_PROPOSAL_STATUSES.APPROVED_PENDING_TRANSFER) return 'approved_pending_transfer';
+  if (st === DISBURSEMENT_PROPOSAL_STATUSES.PENDING_APPROVAL) return 'pending_approval';
+  if (st === DISBURSEMENT_PROPOSAL_STATUSES.RETURNED) return 'returned';
+  return 'draft';
+}
+
+function sortDisbursementProposals(list, sortBy = 'due_asc') {
+  const mode = DISBURSEMENT_SORT_MODES.has(sortBy) ? sortBy : 'due_asc';
+  const dueKey = (x) => String(x.dueAtIso || (x.dueDate ? `${x.dueDate}T${x.dueTime || '23:59'}` : '') || '9999-12-31T23:59');
+  const createdKey = (x) => String(x.submittedAt || x.updatedAt || x.createdAt || '');
+  return [...list].sort((a, b) => {
+    if (mode === 'amount_desc') {
+      return (Number(b.amountVnd || 0) - Number(a.amountVnd || 0)) || dueKey(a).localeCompare(dueKey(b));
+    }
+    if (mode === 'newest') {
+      return createdKey(b).localeCompare(createdKey(a)) || String(b.proposalNo || '').localeCompare(String(a.proposalNo || ''));
+    }
+    if (mode === 'priority') {
+      const pa = a.isPriority === true ? 0 : 1;
+      const pb = b.isPriority === true ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      const ra = Number(a.priorityOrder) > 0 ? Number(a.priorityOrder) : 999999;
+      const rb = Number(b.priorityOrder) > 0 ? Number(b.priorityOrder) : 999999;
+      if (ra !== rb) return ra - rb;
+      return dueKey(a).localeCompare(dueKey(b));
+    }
+    // default: due_asc
+    return dueKey(a).localeCompare(dueKey(b)) || createdKey(a).localeCompare(createdKey(b));
+  });
+}
+
+async function handleListDisbursementProposals(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  if (!canActorViewDisbursementProposals(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'DISBURSEMENT_PROPOSAL_VIEW_FORBIDDEN',
+        message: 'Tài khoản không có quyền truy cập khu vực Đề nghị chi.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const rawTab = String(body?.tab || body?.status || '').trim().toLowerCase();
+  const rawSubFilter = String(body?.subFilter || body?.myFilter || '').trim().toLowerCase();
+  const rawSort = String(body?.sortBy || body?.sort || 'due_asc').trim().toLowerCase();
+  const sortBy = DISBURSEMENT_SORT_MODES.has(rawSort) ? rawSort : 'due_asc';
+  const scope = String(body?.scope || '').trim().toLowerCase();
+  const filterOrderCode = cleanOpsDocId(body?.orderCode || '', 48).toUpperCase();
+  const filterSupplierCode = cleanOpsDocId(body?.supplierCode || '', 48).toUpperCase();
+  const filterSupplierName = sanitizeOpsText(body?.supplierName || '', 160);
+  const filterSourceRaw = String(body?.fundAccountGroup || body?.sourceFilter || '').trim();
+  const filterSourceNorm = filterSourceRaw && filterSourceRaw.toUpperCase() !== 'ALL'
+    ? normalizeDebitBankSource(filterSourceRaw, { strict: false })
+    : null;
+  const qFolded = foldVi(sanitizeOpsText(body?.q || '', 120));
+  const includeTestData = body?.includeTestData === true && canManageTestDataFlagActor(actor);
+  const isFounderOrSuper = Boolean(actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.isFounder === true || String(actor.staffRole || actor.role || '').toLowerCase() === 'founder');
+
+  const reads = [
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, { pageSize: 500, maxPages: 4, maxDocs: 2000 }, fetcher).catch(() => [])
+  ];
+  if (filterOrderCode) {
+    reads.push(fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDERS, filterOrderCode, fetcher).catch(() => null));
+    reads.push(
+      fsRunQuery(
+        env,
+        saToken,
+        OPS_COLLECTIONS.VOUCHERS_CASH,
+        { fieldPath: 'orderCode', op: 'EQUAL', value: filterOrderCode, limit: 200 },
+        fetcher
+      ).catch(() => ({ docs: [] }))
+    );
+  }
+
+  const [proposalRows, orderSnap, orderVoucherQuery] = await Promise.all(reads);
+
+  let orderDisbursementInfo = null;
+  if (filterOrderCode && orderSnap?.data) {
+    const ord = { ...orderSnap.data, orderCode: orderSnap.data.orderCode || filterOrderCode };
+    if ((ord.dataEnv === 'live' ? 'live' : 'pilot') === targetEnv && ord.isDeleted !== true) {
+      const orderPcs = (orderVoucherQuery?.docs || [])
+        .map((r) => r?.data || {})
+        .filter((v) => (v.dataEnv === 'live' ? 'live' : 'pilot') === targetEnv);
+      orderDisbursementInfo = computeOrderDisbursementFinancials(ord, {
+        supplierCode: filterSupplierCode,
+        supplierName: filterSupplierName,
+        existingOrderPcs: orderPcs
+      });
+    }
+  }
+
+  const allProposals = [];
+  const counts = {
+    pending_approval: 0,
+    approved_pending_transfer: 0,
+    waiting_reconcile: 0,
+    paid: 0,
+    draft: 0,
+    returned: 0,
+    totalPendingApprovalAmountVnd: 0
+  };
+  const myProposals = [];
+  const myDrafts = [];
+  const myReturned = [];
+  let myPendingApprovalCount = 0;
+  let myPendingApprovalTotalVnd = 0;
+
+  for (const row of (proposalRows || [])) {
+    const d = row?.data || {};
+    const proposalNo = String(d.proposalNo || row.id || '').trim().toUpperCase();
+    if (!proposalNo) continue;
+    if ((d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (d.isDeleted === true || String(d.status || '').toLowerCase() === 'cancelled') continue;
+    if (!includeTestData && isRecordTestData(d)) continue;
+
+    const status = String(d.status || DISBURSEMENT_PROPOSAL_STATUSES.DRAFT).trim().toLowerCase();
+    const isMine = isDisbursementOwner(d, actor);
+    // Private drafts are visible only to creator or Founder/SuperAdmin
+    if (status === DISBURSEMENT_PROPOSAL_STATUSES.DRAFT && !isMine && !isFounderOrSuper) continue;
+
+    const mainTab = classifyProposalMainTab(d);
+    const amountVnd = Math.max(0, Math.round(Number(d.amountVnd ?? d.amount) || 0));
+    const linkedPcVoucherNo = String(d.linkedPcVoucherNo || '').trim().toUpperCase();
+    const item = {
+      ...d,
+      id: proposalNo,
+      proposalNo,
+      status,
+      statusLabel: DISBURSEMENT_PROPOSAL_STATUS_LABELS[status] || status,
+      mainTab,
+      amountVnd,
+      linkedPcVoucherNo,
+      transferCopyText: d.transferCopyText || (linkedPcVoucherNo ? formatDisbursementTransferCopyText(linkedPcVoucherNo, d.orderCode || '') : ''),
+      isMine
+    };
+
+    if (counts[mainTab] !== undefined) counts[mainTab] += 1;
+    if (mainTab === 'pending_approval') counts.totalPendingApprovalAmountVnd += amountVnd;
+
+    if (isMine) {
+      myProposals.push(item);
+      if (status === DISBURSEMENT_PROPOSAL_STATUSES.DRAFT) myDrafts.push(item);
+      if (status === DISBURSEMENT_PROPOSAL_STATUSES.RETURNED) myReturned.push(item);
+      if (status === DISBURSEMENT_PROPOSAL_STATUSES.PENDING_APPROVAL) {
+        myPendingApprovalCount += 1;
+        myPendingApprovalTotalVnd += amountVnd;
+      }
+    }
+    allProposals.push(item);
+  }
+
+  let filtered = allProposals;
+  if (scope === 'mine') {
+    filtered = filtered.filter((p) => p.isMine);
+  }
+  if (rawSubFilter === 'draft' || rawTab === 'draft') {
+    filtered = filtered.filter((p) => p.status === DISBURSEMENT_PROPOSAL_STATUSES.DRAFT);
+  } else if (rawSubFilter === 'returned' || rawTab === 'returned') {
+    filtered = filtered.filter((p) => p.status === DISBURSEMENT_PROPOSAL_STATUSES.RETURNED);
+  } else if (rawSubFilter === 'draft_and_returned' || rawSubFilter === 'my_editable' || rawTab === 'draft_and_returned') {
+    filtered = filtered.filter((p) => p.status === DISBURSEMENT_PROPOSAL_STATUSES.DRAFT || p.status === DISBURSEMENT_PROPOSAL_STATUSES.RETURNED);
+  } else if (rawTab && rawTab !== 'all') {
+    filtered = filtered.filter((p) => p.mainTab === rawTab || p.status === rawTab);
+  }
+
+  if (filterOrderCode) {
+    filtered = filtered.filter((p) => String(p.orderCode || '').toUpperCase() === filterOrderCode);
+  }
+  if (filterSourceNorm && filterSourceNorm.ok && filterSourceNorm.fundAccountGroup) {
+    filtered = filtered.filter((p) => String(p.fundAccountGroup || '').toUpperCase() === filterSourceNorm.fundAccountGroup);
+  }
+  if (qFolded) {
+    filtered = filtered.filter((p) => {
+      const hay = foldVi([
+        p.proposalNo,
+        p.linkedPcVoucherNo,
+        p.orderCode,
+        p.supplierCode,
+        p.supplierName,
+        p.content,
+        p.note,
+        p.createdByName
+      ].filter(Boolean).join(' '));
+      return hay.includes(qFolded);
+    });
+  }
+
+  const sortedProposals = sortDisbursementProposals(filtered, sortBy);
+  const sortedMyProposals = sortDisbursementProposals(myProposals, 'newest');
+
+  return jsonResponse(deepStripForAccountingSubrole({
+    ok: true,
+    dataEnv: targetEnv,
+    tab: rawTab || 'all',
+    subFilter: rawSubFilter,
+    sortBy,
+    proposals: sortedProposals,
+    counts,
+    myProposals: sortedMyProposals,
+    myDrafts: sortDisbursementProposals(myDrafts, 'newest'),
+    myReturned: sortDisbursementProposals(myReturned, 'newest'),
+    mySummary: {
+      pendingApprovalCount: myPendingApprovalCount,
+      pendingApprovalTotalVnd: myPendingApprovalTotalVnd,
+      draftCount: myDrafts.length,
+      returnedCount: myReturned.length
+    },
+    orderDisbursementInfo,
+    capabilities: {
+      canCreateDisbursementProposal: canCreateDisbursementProposalActor(actor),
+      canApproveDisbursement: canApproveDisbursementActor(actor),
+      canIssuePaymentVoucher: canIssuePaymentVoucherActor(actor),
+      canClassifyCashflow: canClassifyCashflowActor(actor),
+      canManageTestDataFlag: canManageTestDataFlagActor(actor)
+    }
+  }, actor), 200, corsHeaders);
+}
+
+function extractDisbursementDueParts(raw = {}, fallbackDate = '', fallbackTime = '') {
+  let dueDate = normalizeIsoDate(raw?.dueDate !== undefined ? raw.dueDate : '', '');
+  let dueTime = normalizeDisbursementDueTime(raw?.dueTime !== undefined ? raw.dueTime : '');
+  const rawDueAt = String(raw?.dueAt || raw?.dueAtIso || raw?.paymentDueAt || '').trim();
+  if ((!dueDate || !dueTime) && rawDueAt) {
+    const m = rawDueAt.match(/^(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}:\d{2}))?/);
+    if (m) {
+      if (!dueDate) dueDate = normalizeIsoDate(m[1], '');
+      if (!dueTime && m[2]) dueTime = normalizeDisbursementDueTime(m[2]);
+    }
+  }
+  if (!dueDate && fallbackDate) dueDate = normalizeIsoDate(fallbackDate, '');
+  if (!dueTime && fallbackTime) dueTime = normalizeDisbursementDueTime(fallbackTime);
+  return {
+    dueDate,
+    dueTime,
+    dueAtIso: buildDisbursementDueAtIso(dueDate, dueTime)
+  };
+}
+
+async function handleSaveDisbursementProposal(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const raw = (body?.proposal && typeof body.proposal === 'object') ? body.proposal : (body || {});
+  const existingNo = cleanOpsDocId(
+    raw.proposalNo || body?.proposalNo || raw.dncNo || body?.dncNo || raw.proposalId || body?.proposalId || raw.id || body?.id || '',
+    48
+  ).toUpperCase();
+  const isPriorityOnlyUpdate = Boolean(
+    existingNo
+    && (raw.isPriority !== undefined || raw.priorityOrder !== undefined)
+    && raw.amountVnd === undefined
+    && raw.amount === undefined
+    && raw.supplierName === undefined
+    && raw.content === undefined
+    && raw.orderCode === undefined
+  );
+
+  if (isPriorityOnlyUpdate) {
+    if (!canApproveDisbursementActor(actor) && !canCreateDisbursementProposalActor(actor)) {
+      return jsonResponse(
+        { ok: false, error: 'DISBURSEMENT_PROPOSAL_CREATE_FORBIDDEN', message: 'Bạn không có quyền sắp xếp ưu tiên đề nghị chi.' },
+        403,
+        corsHeaders
+      );
+    }
+  } else {
+    const createDeny = assertCanCreateDisbursementProposal(actor, corsHeaders);
+    if (createDeny) return createDeny;
+  }
+
+  const targetEnv = (raw.dataEnv || body?.dataEnv) === 'live'
+    ? 'live'
+    : ((raw.dataEnv || body?.dataEnv) === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const nowIso = new Date().toISOString();
+
+  if (isPriorityOnlyUpdate) {
+    const updated = await runFirestoreTransaction(env, saToken, async (tx) => {
+      const docName = fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, existingNo);
+      const snap = (await tx.batchGet([docName])).get(docName);
+      if (!snap?.exists || !snap.data) {
+        throw Object.assign(new Error(`Không tìm thấy đề nghị chi ${existingNo}.`), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+      }
+      const prev = snap.data;
+      if ((prev.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+        throw Object.assign(new Error('Đề nghị chi không thuộc môi trường dữ liệu hiện tại.'), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+      }
+      const nextDoc = {
+        ...prev,
+        isPriority: raw.isPriority !== undefined ? Boolean(raw.isPriority) : prev.isPriority === true,
+        priorityOrder: raw.priorityOrder !== undefined ? Math.max(0, Math.floor(Number(raw.priorityOrder) || 0)) : Math.max(0, Math.floor(Number(prev.priorityOrder) || 0)),
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, existingNo, nextDoc);
+      appendOpsAuditInTx(tx, {
+        actor,
+        action: 'update_disbursement_priority',
+        entityType: 'disbursement_proposal',
+        entityId: existingNo,
+        dataEnv: targetEnv,
+        detail: { proposalNo: existingNo, isPriority: nextDoc.isPriority, priorityOrder: nextDoc.priorityOrder }
+      });
+      return nextDoc;
+    }, { fetcher });
+
+    return jsonResponse(deepStripForAccountingSubrole({
+      ok: true,
+      proposalNo: existingNo,
+      dncNo: existingNo,
+      proposal: updated,
+      notificationSent: false
+    }, actor), 200, corsHeaders);
+  }
+
+  const rawOrderCode = cleanOpsDocId(raw.orderCode || '', 48).toUpperCase();
+  const disbursementKind = normalizeDisbursementKind(raw.disbursementKind || raw.kind || raw.type || '', rawOrderCode);
+  const isOrderDisb = disbursementKind === DISBURSEMENT_KINDS.ORDER;
+  const orderCode = isOrderDisb ? rawOrderCode : '';
+
+  if (isOrderDisb && !orderCode) {
+    return jsonResponse(
+      { ok: false, error: 'ORDER_CODE_REQUIRED', message: 'Chi đơn hàng bắt buộc phải chọn Mã đơn hàng.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const amountVnd = Math.round(Number(raw.amountVnd ?? raw.amount) || 0);
+  if (!Number.isFinite(amountVnd) || amountVnd <= 0) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_AMOUNT', message: 'Số tiền đề nghị chi phải lớn hơn 0.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const srcCheck = normalizeDebitBankSource(raw.fundAccountGroup || raw.accountGroup || raw.sourceGroup || 'COMPANY_BANK', { strict: false });
+  if (!srcCheck.ok) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_FUND_ACCOUNT_GROUP', message: 'Nguồn chi phải là một trong 4 nguồn hợp lệ (TK Công ty, TK PL, TK NTS, Nguồn khác).' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const supplierCode = isOrderDisb ? cleanOpsDocId(raw.supplierCode || '', 48).toUpperCase() : '';
+  const supplierName = sanitizeOpsText(raw.supplierName || raw.partyName || raw.receiverName || '', 160);
+  const content = sanitizeOpsText(raw.content || raw.reason || raw.description || '', 500);
+  if (!isOrderDisb && !supplierName && !content) {
+    return jsonResponse(
+      { ok: false, error: 'SUPPLIER_OR_CONTENT_REQUIRED', message: 'Chi ngoài đơn cần nhập tên nhà cung cấp/người nhận hoặc nội dung chi.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const { dueDate, dueTime, dueAtIso } = extractDisbursementDueParts(raw, '', '');
+  const note = sanitizeOpsText(raw.note || '', 500);
+  const attachments = normalizeDisbursementAttachments(raw.attachments);
+  const isPriority = raw.isPriority === true;
+  const priorityOrder = Math.max(0, Math.floor(Number(raw.priorityOrder) || 0));
+  const clientRequestId = sanitizeOpsText(raw.clientRequestId || body?.clientRequestId || '', 120);
+
+  // Pre-read order & its PCs for accurate supplier remainingToPayVnd & customer receipt shortfall
+  let orderFin = null;
+  let orderBranch = '';
+  if (isOrderDisb) {
+    const [ordSnap, ordVoucherQuery] = await Promise.all([
+      fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDERS, orderCode, fetcher).catch(() => null),
+      fsRunQuery(
+        env,
+        saToken,
+        OPS_COLLECTIONS.VOUCHERS_CASH,
+        { fieldPath: 'orderCode', op: 'EQUAL', value: orderCode, limit: 200 },
+        fetcher
+      ).catch(() => ({ docs: [] }))
+    ]);
+    if (!ordSnap?.data) {
+      return jsonResponse(
+        { ok: false, error: 'ORDER_NOT_FOUND', message: `Không tìm thấy đơn hàng ${orderCode}.` },
+        404,
+        corsHeaders
+      );
+    }
+    const ord = { ...ordSnap.data, orderCode: ordSnap.data.orderCode || orderCode };
+    if ((ord.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+      return jsonResponse(
+        { ok: false, error: 'ORDER_NOT_FOUND', message: `Đơn hàng ${orderCode} không thuộc môi trường dữ liệu hiện tại.` },
+        404,
+        corsHeaders
+      );
+    }
+    if (ord.isDeleted === true || String(ord.status || '').toLowerCase() === 'cancelled') {
+      return jsonResponse(
+        { ok: false, error: 'ORDER_CANCELLED_OR_DELETED', message: `Đơn hàng ${orderCode} đã hủy hoặc bị xóa.` },
+        409,
+        corsHeaders
+      );
+    }
+    const orderPcs = (ordVoucherQuery?.docs || [])
+      .map((r) => r?.data || {})
+      .filter((v) => (v.dataEnv === 'live' ? 'live' : 'pilot') === targetEnv);
+    orderFin = computeOrderDisbursementFinancials(ord, {
+      supplierCode,
+      supplierName,
+      requestedAmountVnd: amountVnd,
+      existingOrderPcs: orderPcs
+    });
+    orderBranch = String(ord.branch || '');
+  }
+
+  const isFounderOrSuper = Boolean(actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.isFounder === true || String(actor.staffRole || actor.role || '').toLowerCase() === 'founder');
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const idemKey = (!existingNo && clientRequestId)
+      ? cleanOpsDocId(`dnc_save_${targetEnv}_${clientRequestId}`, 120)
+      : '';
+    const idem = idemKey ? await checkAndClaimIdempotencyInTx(tx, env, idemKey) : null;
+    if (idem?.alreadyExists && idem.record?.proposal) {
+      return { idempotentReplay: true, proposal: idem.record.proposal };
+    }
+
+    let prev = null;
+    let proposalNo = existingNo;
+    if (existingNo) {
+      const docName = fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, existingNo);
+      const snap = (await tx.batchGet([docName])).get(docName);
+      if (!snap?.exists || !snap.data) {
+        throw Object.assign(new Error(`Không tìm thấy đề nghị chi ${existingNo}.`), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+      }
+      prev = snap.data;
+      if ((prev.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+        throw Object.assign(new Error('Đề nghị chi không thuộc môi trường dữ liệu hiện tại.'), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+      }
+      const prevSt = String(prev.status || '').trim().toLowerCase();
+      if (prevSt !== DISBURSEMENT_PROPOSAL_STATUSES.DRAFT && prevSt !== DISBURSEMENT_PROPOSAL_STATUSES.RETURNED) {
+        throw Object.assign(
+          new Error(`Đề nghị chi ${existingNo} đang ở trạng thái ${prevSt}, đã khóa không thể chỉnh sửa nội dung.`),
+          { status: 409, code: 'PROPOSAL_LOCKED_FOR_EDIT' }
+        );
+      }
+      if (!isFounderOrSuper && !isDisbursementOwner(prev, actor)) {
+        throw Object.assign(
+          new Error('Chỉ người tạo đề nghị hoặc Founder mới được chỉnh sửa bản nháp / đề nghị bị trả lại này.'),
+          { status: 403, code: 'PROPOSAL_EDIT_FORBIDDEN' }
+        );
+      }
+    } else {
+      proposalNo = await allocateCanonicalDncInTx(tx, env, targetEnv, 'DNC');
+    }
+
+    const nextStatus = prev && String(prev.status || '').toLowerCase() === DISBURSEMENT_PROPOSAL_STATUSES.RETURNED && raw.resetToDraft !== true
+      ? DISBURSEMENT_PROPOSAL_STATUSES.RETURNED
+      : DISBURSEMENT_PROPOSAL_STATUSES.DRAFT;
+
+    const finalSupplierCode = isOrderDisb ? (orderFin?.supplierCode || supplierCode) : '';
+    const finalSupplierName = isOrderDisb
+      ? (supplierName || orderFin?.supplierName || 'Nhà cung cấp')
+      : (supplierName || 'Chi ngoài đơn hàng');
+
+    const proposalDoc = {
+      ...(prev || {}),
+      proposalNo,
+      id: proposalNo,
+      recordKind: 'disbursement_proposal',
+      dataEnv: targetEnv,
+      disbursementKind,
+      orderCode,
+      supplierCode: finalSupplierCode,
+      supplierName: finalSupplierName,
+      isManualSupplierName: !isOrderDisb,
+      amountVnd,
+      approvedAmountVnd: 0,
+      actualPaidVnd: 0,
+      remainingToPayVnd: isOrderDisb ? (orderFin?.remainingToPayVnd ?? amountVnd) : amountVnd,
+      supplierTotalPayableVnd: isOrderDisb ? (orderFin?.supplierTotalPayableVnd || 0) : 0,
+      supplierAlreadyPaidBeforeVnd: isOrderDisb ? (orderFin?.supplierAlreadyPaidBeforeVnd || 0) : 0,
+      customerTotalReceivableVnd: isOrderDisb ? (orderFin?.customerTotalReceivableVnd || 0) : 0,
+      customerPaidVnd: isOrderDisb ? (orderFin?.customerPaidVnd || 0) : 0,
+      customerShortfallVnd: isOrderDisb ? (orderFin?.customerShortfallVnd || 0) : 0,
+      insufficientCustomerReceipt: isOrderDisb ? Boolean(orderFin?.insufficientCustomerReceipt) : false,
+      dueDate,
+      dueTime,
+      dueAtIso,
+      fundAccountGroup: srcCheck.fundAccountGroup,
+      sourceLabel: srcCheck.label,
+      content,
+      note,
+      attachments,
+      isPriority,
+      priorityOrder,
+      status: nextStatus,
+      statusLabel: DISBURSEMENT_PROPOSAL_STATUS_LABELS[nextStatus] || nextStatus,
+      contentLocked: false,
+      linkedPcVoucherNo: '',
+      transferCopyText: '',
+      returnReason: nextStatus === DISBURSEMENT_PROPOSAL_STATUSES.RETURNED ? String(prev?.returnReason || '') : '',
+      returnHistory: Array.isArray(prev?.returnHistory) ? prev.returnHistory : [],
+      branch: orderBranch || String(prev?.branch || actor.branch || ''),
+      isTestData: Boolean(prev?.isTestData === true || raw.isTestData === true && canManageTestDataFlagActor(actor)),
+      createdBy: prev ? String(prev.createdBy || actor.email) : String(actor.email || ''),
+      createdByName: prev ? String(prev.createdByName || actor.name || actor.email) : sanitizeOpsText(actor.name || actor.email || '', 120),
+      createdByStaffId: prev ? String(prev.createdByStaffId || actor.staffId || '') : (normalizeCanonicalStaffId(actor.staffId || '') || String(actor.staffId || '')),
+      createdAt: prev ? String(prev.createdAt || nowIso) : nowIso,
+      updatedAt: nowIso
+    };
+
+    tx.set(OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, proposalNo, proposalDoc);
+    if (idem && !idem.alreadyExists) {
+      idem.commitClaim({ proposalNo, proposal: proposalDoc });
+    }
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_disbursement_proposal',
+      entityType: 'disbursement_proposal',
+      entityId: proposalNo,
+      dataEnv: targetEnv,
+      detail: {
+        proposalNo,
+        isNew: !prev,
+        disbursementKind,
+        orderCode,
+        supplierCode: finalSupplierCode,
+        supplierName: finalSupplierName,
+        amountVnd,
+        fundAccountGroup: srcCheck.fundAccountGroup,
+        insufficientCustomerReceipt: proposalDoc.insufficientCustomerReceipt,
+        status: nextStatus
+      }
+    });
+    return { idempotentReplay: false, proposal: proposalDoc };
+  }, { fetcher });
+
+  return jsonResponse(deepStripForAccountingSubrole({
+    ok: true,
+    idempotentReplay: Boolean(txResult.idempotentReplay),
+    proposalNo: txResult.proposal.proposalNo,
+    dncNo: txResult.proposal.proposalNo,
+    proposal: txResult.proposal,
+    linkedPcVoucherNo: '',
+    notificationSent: false,
+    supplierCreated: false
+  }, actor), 200, corsHeaders);
+}
+
+async function handleSubmitDisbursementProposal(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const createDeny = assertCanCreateDisbursementProposal(actor, corsHeaders);
+  if (createDeny) return createDeny;
+
+  const raw = (body?.proposal && typeof body.proposal === 'object') ? body.proposal : (body || {});
+  const targetEnv = (raw.dataEnv || body?.dataEnv) === 'live'
+    ? 'live'
+    : ((raw.dataEnv || body?.dataEnv) === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const existingNo = cleanOpsDocId(
+    raw.proposalNo || body?.proposalNo || raw.dncNo || body?.dncNo || raw.proposalId || body?.proposalId || raw.id || body?.id || '',
+    48
+  ).toUpperCase();
+  const clientRequestId = sanitizeOpsText(raw.clientRequestId || body?.clientRequestId || '', 120);
+  const nowIso = new Date().toISOString();
+
+  // If submitting an existing draft/returned proposal, load it first to inspect orderCode for fresh financial calculation
+  let preloadedProposal = null;
+  if (existingNo) {
+    const preSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, existingNo, fetcher).catch(() => null);
+    if (!preSnap?.data) {
+      return jsonResponse(
+        { ok: false, error: 'PROPOSAL_NOT_FOUND', message: `Không tìm thấy đề nghị chi ${existingNo}.` },
+        404,
+        corsHeaders
+      );
+    }
+    preloadedProposal = preSnap.data;
+  }
+
+  const effectiveOrderCode = cleanOpsDocId(
+    raw.orderCode !== undefined ? raw.orderCode : (preloadedProposal?.orderCode || ''),
+    48
+  ).toUpperCase();
+  const effectiveKind = normalizeDisbursementKind(
+    raw.disbursementKind || raw.kind || preloadedProposal?.disbursementKind || '',
+    effectiveOrderCode
+  );
+  const isOrderDisb = effectiveKind === DISBURSEMENT_KINDS.ORDER;
+  const orderCode = isOrderDisb ? effectiveOrderCode : '';
+  const amountVnd = Math.round(Number(raw.amountVnd ?? raw.amount ?? preloadedProposal?.amountVnd) || 0);
+  if (isOrderDisb && !orderCode) {
+    return jsonResponse(
+      { ok: false, error: 'ORDER_CODE_REQUIRED', message: 'Chi đơn hàng bắt buộc phải chọn Mã đơn hàng.' },
+      400,
+      corsHeaders
+    );
+  }
+  if (!Number.isFinite(amountVnd) || amountVnd <= 0) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_AMOUNT', message: 'Số tiền đề nghị chi phải lớn hơn 0.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const srcCheck = normalizeDebitBankSource(
+    raw.fundAccountGroup || raw.accountGroup || raw.sourceGroup || preloadedProposal?.fundAccountGroup || 'COMPANY_BANK',
+    { strict: false }
+  );
+  if (!srcCheck.ok) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_FUND_ACCOUNT_GROUP', message: 'Nguồn chi phải thuộc 4 nguồn tài khoản hợp lệ.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const supplierCode = isOrderDisb
+    ? cleanOpsDocId(raw.supplierCode !== undefined ? raw.supplierCode : (preloadedProposal?.supplierCode || ''), 48).toUpperCase()
+    : '';
+  const supplierName = sanitizeOpsText(
+    raw.supplierName !== undefined ? raw.supplierName : (preloadedProposal?.supplierName || raw.partyName || raw.receiverName || ''),
+    160
+  );
+  const content = sanitizeOpsText(
+    raw.content !== undefined ? raw.content : (preloadedProposal?.content || raw.reason || raw.description || ''),
+    500
+  );
+  if (!isOrderDisb && !supplierName && !content) {
+    return jsonResponse(
+      { ok: false, error: 'SUPPLIER_OR_CONTENT_REQUIRED', message: 'Chi ngoài đơn cần nhập tên nhà cung cấp hoặc nội dung chi.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  let orderFin = null;
+  let orderBranch = '';
+  if (isOrderDisb) {
+    const [ordSnap, ordVoucherQuery] = await Promise.all([
+      fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDERS, orderCode, fetcher).catch(() => null),
+      fsRunQuery(
+        env,
+        saToken,
+        OPS_COLLECTIONS.VOUCHERS_CASH,
+        { fieldPath: 'orderCode', op: 'EQUAL', value: orderCode, limit: 200 },
+        fetcher
+      ).catch(() => ({ docs: [] }))
+    ]);
+    if (!ordSnap?.data) {
+      return jsonResponse(
+        { ok: false, error: 'ORDER_NOT_FOUND', message: `Không tìm thấy đơn hàng ${orderCode}.` },
+        404,
+        corsHeaders
+      );
+    }
+    const ord = { ...ordSnap.data, orderCode: ordSnap.data.orderCode || orderCode };
+    if ((ord.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+      return jsonResponse(
+        { ok: false, error: 'ORDER_NOT_FOUND', message: `Đơn hàng ${orderCode} không thuộc môi trường dữ liệu hiện tại.` },
+        404,
+        corsHeaders
+      );
+    }
+    if (ord.isDeleted === true || String(ord.status || '').toLowerCase() === 'cancelled') {
+      return jsonResponse(
+        { ok: false, error: 'ORDER_CANCELLED_OR_DELETED', message: `Đơn hàng ${orderCode} đã hủy hoặc bị xóa.` },
+        409,
+        corsHeaders
+      );
+    }
+    const orderPcs = (ordVoucherQuery?.docs || [])
+      .map((r) => r?.data || {})
+      .filter((v) => (v.dataEnv === 'live' ? 'live' : 'pilot') === targetEnv);
+    orderFin = computeOrderDisbursementFinancials(ord, {
+      supplierCode,
+      supplierName,
+      requestedAmountVnd: amountVnd,
+      existingOrderPcs: orderPcs
+    });
+    orderBranch = String(ord.branch || '');
+  }
+
+  const isFounderOrSuper = Boolean(actor.isSuperAdmin === true || actor.isFounderViewer === true || actor.isFounder === true || String(actor.staffRole || actor.role || '').toLowerCase() === 'founder');
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const idemKey = (!existingNo && clientRequestId)
+      ? cleanOpsDocId(`dnc_submit_${targetEnv}_${clientRequestId}`, 120)
+      : '';
+    const idem = idemKey ? await checkAndClaimIdempotencyInTx(tx, env, idemKey) : null;
+    if (idem?.alreadyExists && idem.record?.proposal) {
+      return { idempotentReplay: true, proposal: idem.record.proposal, notification: idem.record.notification || null };
+    }
+
+    let prev = null;
+    let proposalNo = existingNo;
+    if (existingNo) {
+      const docName = fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, existingNo);
+      const snap = (await tx.batchGet([docName])).get(docName);
+      if (!snap?.exists || !snap.data) {
+        throw Object.assign(new Error(`Không tìm thấy đề nghị chi ${existingNo}.`), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+      }
+      prev = snap.data;
+      if ((prev.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+        throw Object.assign(new Error('Đề nghị chi không thuộc môi trường dữ liệu hiện tại.'), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+      }
+      const prevSt = String(prev.status || '').trim().toLowerCase();
+      if (prevSt !== DISBURSEMENT_PROPOSAL_STATUSES.DRAFT && prevSt !== DISBURSEMENT_PROPOSAL_STATUSES.RETURNED) {
+        throw Object.assign(
+          new Error(`Đề nghị chi ${existingNo} đang ở trạng thái ${prevSt}, chỉ được gửi duyệt từ Nháp hoặc Bị trả lại.`),
+          { status: 409, code: 'INVALID_PROPOSAL_TRANSITION' }
+        );
+      }
+      if (!isFounderOrSuper && !isDisbursementOwner(prev, actor)) {
+        throw Object.assign(
+          new Error('Chỉ người tạo đề nghị hoặc Founder mới được gửi duyệt đề nghị chi này.'),
+          { status: 403, code: 'PROPOSAL_SUBMIT_FORBIDDEN' }
+        );
+      }
+    } else {
+      proposalNo = await allocateCanonicalDncInTx(tx, env, targetEnv, 'DNC');
+    }
+
+    const { dueDate, dueTime, dueAtIso } = extractDisbursementDueParts(raw, prev?.dueDate || '', prev?.dueTime || '');
+    const note = sanitizeOpsText(raw.note !== undefined ? raw.note : (prev?.note || ''), 500);
+    const attachments = raw.attachments !== undefined
+      ? normalizeDisbursementAttachments(raw.attachments)
+      : (Array.isArray(prev?.attachments) ? prev.attachments : []);
+    const finalSupplierCode = isOrderDisb ? (orderFin?.supplierCode || supplierCode) : '';
+    const finalSupplierName = isOrderDisb
+      ? (supplierName || orderFin?.supplierName || 'Nhà cung cấp')
+      : (supplierName || 'Chi ngoài đơn hàng');
+    const insufficient = isOrderDisb ? Boolean(orderFin?.insufficientCustomerReceipt) : false;
+    const customerPaidVnd = isOrderDisb ? (orderFin?.customerPaidVnd || 0) : 0;
+    const customerShortfallVnd = isOrderDisb ? (orderFin?.customerShortfallVnd || 0) : 0;
+    const customerReceiptWarning = insufficient
+      ? `Cảnh báo: Đơn ${orderCode} mới thu ${customerPaidVnd}đ, còn thiếu ${customerShortfallVnd}đ tiền khách. Cần Founder duyệt ứng chi.`
+      : '';
+
+    const proposalDoc = {
+      ...(prev || {}),
+      proposalNo,
+      id: proposalNo,
+      recordKind: 'disbursement_proposal',
+      dataEnv: targetEnv,
+      disbursementKind: effectiveKind,
+      orderCode,
+      supplierCode: finalSupplierCode,
+      supplierName: finalSupplierName,
+      isManualSupplierName: !isOrderDisb,
+      amountVnd,
+      approvedAmountVnd: 0,
+      actualPaidVnd: 0,
+      remainingToPayVnd: isOrderDisb ? (orderFin?.remainingToPayVnd ?? amountVnd) : amountVnd,
+      supplierTotalPayableVnd: isOrderDisb ? (orderFin?.supplierTotalPayableVnd || 0) : 0,
+      supplierAlreadyPaidBeforeVnd: isOrderDisb ? (orderFin?.supplierAlreadyPaidBeforeVnd || 0) : 0,
+      customerTotalReceivableVnd: isOrderDisb ? (orderFin?.customerTotalReceivableVnd || 0) : 0,
+      customerPaidVnd,
+      customerShortfallVnd,
+      insufficientCustomerReceipt: insufficient,
+      customerReceiptWarning,
+      dueDate,
+      dueTime,
+      dueAtIso,
+      fundAccountGroup: srcCheck.fundAccountGroup,
+      sourceLabel: srcCheck.label,
+      content,
+      note,
+      attachments,
+      isPriority: raw.isPriority !== undefined ? Boolean(raw.isPriority) : Boolean(prev?.isPriority),
+      priorityOrder: raw.priorityOrder !== undefined ? Math.max(0, Math.floor(Number(raw.priorityOrder) || 0)) : Math.max(0, Math.floor(Number(prev?.priorityOrder) || 0)),
+      status: DISBURSEMENT_PROPOSAL_STATUSES.PENDING_APPROVAL,
+      statusLabel: DISBURSEMENT_PROPOSAL_STATUS_LABELS.pending_approval,
+      contentLocked: true,
+      linkedPcVoucherNo: '',
+      transferCopyText: '',
+      submittedBy: String(actor.email || ''),
+      submittedByName: sanitizeOpsText(actor.name || actor.email || '', 120),
+      submittedAt: nowIso,
+      branch: orderBranch || String(prev?.branch || actor.branch || ''),
+      isTestData: Boolean(prev?.isTestData === true),
+      createdBy: prev ? String(prev.createdBy || actor.email) : String(actor.email || ''),
+      createdByName: prev ? String(prev.createdByName || actor.name || actor.email) : sanitizeOpsText(actor.name || actor.email || '', 120),
+      createdByStaffId: prev ? String(prev.createdByStaffId || actor.staffId || '') : (normalizeCanonicalStaffId(actor.staffId || '') || String(actor.staffId || '')),
+      createdAt: prev ? String(prev.createdAt || nowIso) : nowIso,
+      updatedAt: nowIso
+    };
+
+    const notifDoc = buildDisbursementNotificationDoc({
+      dataEnv: targetEnv,
+      type: 'disbursement_proposal_submitted',
+      proposalNo,
+      orderCode,
+      targetStaffId: DISBURSEMENT_FOUNDER_DEFAULT_STAFF_ID,
+      targetEmail: DISBURSEMENT_FOUNDER_DEFAULT_EMAIL,
+      targetRole: 'founder',
+      title: `Đề nghị chi mới ${proposalNo} cần duyệt`,
+      message: insufficient
+        ? `${proposalDoc.createdByName} gửi duyệt ${proposalNo} (${amountVnd}đ - ${finalSupplierName}). Lưu ý: đơn ${orderCode} chưa thu đủ tiền khách (thiếu ${customerShortfallVnd}đ).`
+        : `${proposalDoc.createdByName} gửi duyệt ${proposalNo} (${amountVnd}đ - ${finalSupplierName}).`,
+      amountVnd,
+      insufficientCustomerReceipt: insufficient,
+      actor,
+      nowIso
+    });
+
+    tx.set(OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, proposalNo, proposalDoc);
+    tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notifDoc.notificationId, notifDoc);
+    if (idem && !idem.alreadyExists) {
+      idem.commitClaim({ proposalNo, proposal: proposalDoc, notification: notifDoc });
+    }
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'submit_disbursement_proposal',
+      entityType: 'disbursement_proposal',
+      entityId: proposalNo,
+      dataEnv: targetEnv,
+      detail: {
+        proposalNo,
+        disbursementKind: effectiveKind,
+        orderCode,
+        amountVnd,
+        insufficientCustomerReceipt: insufficient,
+        customerPaidVnd,
+        customerShortfallVnd,
+        notificationId: notifDoc.notificationId
+      }
+    });
+    return { idempotentReplay: false, proposal: proposalDoc, notification: notifDoc };
+  }, { fetcher });
+
+  return jsonResponse(deepStripForAccountingSubrole({
+    ok: true,
+    idempotentReplay: Boolean(txResult.idempotentReplay),
+    proposalNo: txResult.proposal.proposalNo,
+    dncNo: txResult.proposal.proposalNo,
+    status: txResult.proposal.status,
+    insufficientCustomerReceipt: txResult.proposal.insufficientCustomerReceipt,
+    customerPaidVnd: txResult.proposal.customerPaidVnd,
+    customerShortfallVnd: txResult.proposal.customerShortfallVnd,
+    proposal: txResult.proposal,
+    notificationId: txResult.notification?.notificationId || '',
+    linkedPcVoucherNo: ''
+  }, actor), 200, corsHeaders);
+}
+
+async function handleReturnDisbursementProposal(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const approveDeny = assertCanApproveDisbursement(actor, corsHeaders);
+  if (approveDeny) return approveDeny;
+
+  const proposalNo = cleanOpsDocId(
+    body?.proposalNo || body?.dncNo || body?.proposalId || body?.id || '',
+    48
+  ).toUpperCase();
+  if (!proposalNo) {
+    return jsonResponse(
+      { ok: false, error: 'PROPOSAL_NO_REQUIRED', message: 'Thiếu mã đề nghị chi (proposalNo).' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const returnReason = sanitizeOpsText(body?.returnReason || body?.reason || body?.note || '', 500);
+  if (!returnReason) {
+    return jsonResponse(
+      { ok: false, error: 'RETURN_REASON_REQUIRED', message: 'Bắt buộc nhập lý do trả lại đề nghị chi.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const nowIso = new Date().toISOString();
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docName = fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, proposalNo);
+    const snap = (await tx.batchGet([docName])).get(docName);
+    if (!snap?.exists || !snap.data) {
+      throw Object.assign(new Error(`Không tìm thấy đề nghị chi ${proposalNo}.`), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+    }
+    const prev = snap.data;
+    if ((prev.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+      throw Object.assign(new Error('Đề nghị chi không thuộc môi trường dữ liệu hiện tại.'), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+    }
+    if (String(prev.linkedPcVoucherNo || '').trim()) {
+      throw Object.assign(
+        new Error(`Đề nghị chi ${proposalNo} đã được cấp phiếu chi ${prev.linkedPcVoucherNo}, không thể trả lại.`),
+        { status: 409, code: 'DNC_ALREADY_ISSUED_PC', payload: { linkedPcVoucherNo: prev.linkedPcVoucherNo } }
+      );
+    }
+    const prevSt = String(prev.status || '').trim().toLowerCase();
+    if (prevSt !== DISBURSEMENT_PROPOSAL_STATUSES.PENDING_APPROVAL) {
+      throw Object.assign(
+        new Error(`Chỉ có thể trả lại đề nghị chi đang ở trạng thái Chờ duyệt (hiện tại: ${prevSt}).`),
+        { status: 409, code: 'INVALID_PROPOSAL_TRANSITION' }
+      );
+    }
+
+    const prevHistory = Array.isArray(prev.returnHistory) ? prev.returnHistory : [];
+    const nextDoc = {
+      ...prev,
+      status: DISBURSEMENT_PROPOSAL_STATUSES.RETURNED,
+      statusLabel: DISBURSEMENT_PROPOSAL_STATUS_LABELS.returned,
+      contentLocked: false,
+      returnReason,
+      returnedBy: String(actor.email || ''),
+      returnedByName: sanitizeOpsText(actor.name || actor.email || '', 120),
+      returnedAt: nowIso,
+      returnHistory: [
+        ...prevHistory,
+        {
+          reason: returnReason,
+          returnedBy: String(actor.email || ''),
+          returnedByName: sanitizeOpsText(actor.name || actor.email || '', 120),
+          returnedAt: nowIso
+        }
+      ],
+      updatedAt: nowIso
+    };
+
+    const notifDoc = buildDisbursementNotificationDoc({
+      dataEnv: targetEnv,
+      type: 'disbursement_proposal_returned',
+      proposalNo,
+      orderCode: prev.orderCode || '',
+      targetStaffId: prev.createdByStaffId || DISBURSEMENT_PAYMENT_DEFAULT_STAFF_ID,
+      targetEmail: prev.createdBy || '',
+      targetRole: 'accountant_payment',
+      title: `Đề nghị chi ${proposalNo} bị trả lại`,
+      message: `${nextDoc.returnedByName} đã trả lại đề nghị ${proposalNo}. Lý do: ${returnReason}`,
+      amountVnd: prev.amountVnd || 0,
+      returnReason,
+      actor,
+      nowIso
+    });
+
+    tx.set(OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, proposalNo, nextDoc);
+    tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notifDoc.notificationId, notifDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'return_disbursement_proposal',
+      entityType: 'disbursement_proposal',
+      entityId: proposalNo,
+      dataEnv: targetEnv,
+      detail: {
+        proposalNo,
+        returnReason,
+        notificationId: notifDoc.notificationId
+      }
+    });
+    return { proposal: nextDoc, notification: notifDoc };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    proposalNo,
+    dncNo: proposalNo,
+    status: txResult.proposal.status,
+    returnReason,
+    proposal: txResult.proposal,
+    notificationId: txResult.notification.notificationId
+  }, 200, corsHeaders);
+}
+
+/**
+ * Shared double-locked Transaction core for issuing EXACTLY ONE canonical PC voucher (PC0001..)
+ * from a pending_approval DNC proposal — used by BOTH:
+ *   - Founder / BT (`approve_disbursement_proposal`)
+ *   - Lan Anh / AO (`issue_pc_from_disbursement_proposal`)
+ * Guarantees 0 duplicate PCs even under simultaneous execution!
+ */
+async function executeDoubleLockedIssuePcForDnc({
+  env,
+  saToken,
+  actor,
+  config,
+  body,
+  mode, // 'founder_bt' | 'accountant_ao'
+  fetcher,
+  corsHeaders
+}) {
+  const proposalNo = cleanOpsDocId(
+    body?.proposalNo || body?.dncNo || body?.proposalId || body?.id || '',
+    48
+  ).toUpperCase();
+  if (!proposalNo) {
+    return jsonResponse(
+      { ok: false, error: 'PROPOSAL_NO_REQUIRED', message: 'Thiếu mã đề nghị chi (proposalNo).' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const clientRequestId = sanitizeOpsText(body?.clientRequestId || body?.idempotencyKey || '', 120);
+  const approvalNote = sanitizeOpsText(body?.approvalNote || body?.note || '', 500);
+  const requestedApprovedAmount = body?.approvedAmountVnd !== undefined ? Math.round(Number(body.approvedAmountVnd) || 0) : 0;
+  const nowIso = new Date().toISOString();
+  const cfgPrefixPc = sanitizeCounterPrefix(config.financeLiveConfig?.voucherPrefixPc, 'PC');
+  const isFounderApprove = mode === 'founder_bt';
+  const issueIdemKey = cleanOpsDocId(`dnc_issue_pc_${targetEnv}_${proposalNo}`, 120);
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const dncDocName = fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, proposalNo);
+    const idemDocName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, issueIdemKey);
+    const snapMap = await tx.batchGet([dncDocName, idemDocName]);
+    const dncSnap = snapMap.get(dncDocName);
+    const idemSnap = snapMap.get(idemDocName);
+
+    if (!dncSnap?.exists || !dncSnap.data) {
+      throw Object.assign(new Error(`Không tìm thấy đề nghị chi ${proposalNo}.`), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+    }
+    const dnc = dncSnap.data;
+    if ((dnc.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+      throw Object.assign(new Error('Đề nghị chi không thuộc môi trường dữ liệu hiện tại.'), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+    }
+
+    // Lock #1: Idempotency doc `ops_idempotency/dnc_issue_pc_{env}_{dncNo}`
+    if (idemSnap?.exists && idemSnap.data) {
+      const existingPcNo = String(idemSnap.data.linkedPcVoucherNo || idemSnap.data.voucherNo || dnc.linkedPcVoucherNo || '').trim().toUpperCase();
+      if (clientRequestId && String(idemSnap.data.clientRequestId || '') === clientRequestId) {
+        return {
+          idempotentReplay: true,
+          proposalNo,
+          voucherNo: existingPcNo,
+          proposal: dnc,
+          voucher: idemSnap.data.voucher || null,
+          notificationId: String(idemSnap.data.notificationId || '')
+        };
+      }
+      throw Object.assign(
+        new Error(`Đề nghị chi ${proposalNo} đã được cấp phiếu chi ${existingPcNo || 'PC'} trước đó (chống cấp trùng).`),
+        {
+          status: 409,
+          code: 'DNC_ALREADY_ISSUED_PC',
+          payload: { proposalNo, linkedPcVoucherNo: existingPcNo }
+        }
+      );
+    }
+
+    // Lock #2: `dnc.status === 'pending_approval' && !dnc.linkedPcVoucherNo`
+    const existingLinkedPc = String(dnc.linkedPcVoucherNo || '').trim().toUpperCase();
+    if (existingLinkedPc) {
+      throw Object.assign(
+        new Error(`Đề nghị chi ${proposalNo} đã gắn phiếu chi ${existingLinkedPc}, không thể cấp mã PC thứ 2.`),
+        {
+          status: 409,
+          code: 'DNC_ALREADY_ISSUED_PC',
+          payload: { proposalNo, linkedPcVoucherNo: existingLinkedPc }
+        }
+      );
+    }
+
+    const prevStatus = String(dnc.status || '').trim().toLowerCase();
+    if (prevStatus !== DISBURSEMENT_PROPOSAL_STATUSES.PENDING_APPROVAL) {
+      throw Object.assign(
+        new Error(`Đề nghị chi ${proposalNo} đang ở trạng thái ${prevStatus}, chỉ có thể duyệt / lập PC khi đang Chờ duyệt.`),
+        { status: 409, code: 'INVALID_PROPOSAL_TRANSITION' }
+      );
+    }
+
+    // When customer hasn't paid enough, ONLY Founder / BT can approve advance disbursement
+    if (dnc.insufficientCustomerReceipt === true && !canApproveDisbursementActor(actor)) {
+      throw Object.assign(
+        new Error(`Đề nghị chi ${proposalNo} thuộc đơn chưa thu đủ tiền khách; bắt buộc Founder hoặc người có quyền Duyệt chi (BT) duyệt ứng chi.`),
+        { status: 403, code: 'INSUFFICIENT_RECEIPT_REQUIRES_BT_APPROVAL' }
+      );
+    }
+
+    const approvedAmountVnd = requestedApprovedAmount > 0
+      ? requestedApprovedAmount
+      : Math.max(0, Math.round(Number(dnc.amountVnd ?? dnc.amount) || 0));
+    if (approvedAmountVnd <= 0) {
+      throw Object.assign(new Error('Số tiền duyệt chi phải lớn hơn 0.'), { status: 400, code: 'INVALID_AMOUNT' });
+    }
+
+    const srcCheck = normalizeDebitBankSource(dnc.fundAccountGroup || 'COMPANY_BANK', { strict: false });
+    const fundAccountGroup = srcCheck.ok ? srcCheck.fundAccountGroup : 'COMPANY_BANK';
+    const isOrderDisb = dnc.disbursementKind === DISBURSEMENT_KINDS.ORDER || Boolean(dnc.orderCode);
+
+    // Allocate EXACTLY ONE canonical PC code via shared atomic counter (`PC0001..`, padWidth: 4, never resets yearly)
+    const [pcNo] = await allocateCanonicalPcBatchInTx(tx, env, targetEnv, cfgPrefixPc, 1);
+    const transferCopyText = formatDisbursementTransferCopyText(pcNo, dnc.orderCode || '');
+
+    const pcVoucherDoc = {
+      voucherNo: pcNo,
+      voucherType: VOUCHER_TYPES.PAYMENT,
+      voucherScope: isOrderDisb ? VOUCHER_SCOPES.ORDER_PAYMENT : VOUCHER_SCOPES.OPERATING_EXPENSE,
+      businessCategory: isOrderDisb ? BUSINESS_CATEGORIES.ORDER_SUPPLIER_PAYMENT : BUSINESS_CATEGORIES.OPEX_OTHER,
+      accountGroup: srcCheck.accountGroup || fundAccountGroup,
+      fundAccountGroup,
+      sourceLabel: srcCheck.label || dnc.sourceLabel || 'TK Công ty',
+      accountingImpact: ACCOUNTING_IMPACTS.CASH_ONLY,
+      createsBankCashflow: true,
+      createsBankStatement: true,
+      dataEnv: targetEnv,
+      orderCode: String(dnc.orderCode || '').trim().toUpperCase(),
+      isOutsideOrderVoucher: !isOrderDisb,
+      disbursementKind: isOrderDisb ? DISBURSEMENT_KINDS.ORDER : DISBURSEMENT_KINDS.OUTSIDE_ORDER,
+      linkedDncNo: proposalNo,
+      proposalNo,
+      proposalCreatedBy: String(dnc.createdBy || ''),
+      proposalCreatedByName: String(dnc.createdByName || ''),
+      proposalCreatedByStaffId: String(dnc.createdByStaffId || ''),
+      supplierCode: String(dnc.supplierCode || '').trim().toUpperCase(),
+      supplierName: String(dnc.supplierName || ''),
+      partyName: String(dnc.supplierName || ''),
+      recipientName: String(dnc.supplierName || ''),
+      receiverName: String(dnc.supplierName || ''),
+      payerName: '',
+      amount: approvedAmountVnd,
+      signedAmount: -approvedAmountVnd,
+      approvedAmountVnd,
+      actualPaidVnd: 0,
+      remainingToPayVnd: approvedAmountVnd,
+      reason: String(dnc.content || (isOrderDisb ? `Chi thanh toán NCC đơn ${dnc.orderCode}` : 'Chi ngoài đơn hàng')),
+      note: String(dnc.note || ''),
+      attachments: Array.isArray(dnc.attachments) ? dnc.attachments : [],
+      dueDate: String(dnc.dueDate || ''),
+      dueTime: String(dnc.dueTime || ''),
+      paymentMethod: fundAccountGroup === 'OTHER_SOURCE' ? 'cash' : 'bank_transfer',
+      voucherDate: nowIso.slice(0, 10),
+      statementDate: '',
+      statementDateLabel: OUTSIDE_VOUCHER_STATUS_LABELS.waiting_statement,
+      status: DISBURSEMENT_PROPOSAL_STATUSES.APPROVED_PENDING_TRANSFER,
+      statusLabel: DISBURSEMENT_PROPOSAL_STATUS_LABELS.approved_pending_transfer,
+      approvalStatus: OUTSIDE_PC_APPROVAL_STATUSES.APPROVED_WAITING_PAYMENT,
+      approvalStatusLabel: OUTSIDE_VOUCHER_STATUS_LABELS.approved_waiting_payment,
+      disbursementStatus: DISBURSEMENT_PROPOSAL_STATUSES.APPROVED_PENDING_TRANSFER,
+      disbursementStatusLabel: DISBURSEMENT_PROPOSAL_STATUS_LABELS.approved_pending_transfer,
+      waitingBankStatement: true,
+      appliedToOrderCash: false,
+      actualPaidUpdated: false,
+      isVerified: false,
+      verificationStatus: 'pending',
+      exportablePdf: true,
+      transferCopyText,
+      insufficientCustomerReceipt: dnc.insufficientCustomerReceipt === true,
+      advanceApprovedByFounder: Boolean(dnc.insufficientCustomerReceipt === true && canApproveDisbursementActor(actor)),
+      approvedBy: isFounderApprove ? String(actor.email || '') : String(dnc.approvedBy || ''),
+      approvedByName: isFounderApprove ? sanitizeOpsText(actor.name || actor.email || '', 120) : String(dnc.approvedByName || ''),
+      approvedAt: isFounderApprove ? nowIso : String(dnc.approvedAt || ''),
+      approvalNote,
+      issuedBy: String(actor.email || ''),
+      issuedByName: sanitizeOpsText(actor.name || actor.email || '', 120),
+      issuedByStaffId: normalizeCanonicalStaffId(actor.staffId || '') || String(actor.staffId || ''),
+      issuedByRole: mode,
+      issuedAt: nowIso,
+      visibleToFounder: true,
+      branch: String(dnc.branch || actor.branch || ''),
+      isTestData: dnc.isTestData === true,
+      createdBy: String(actor.email || ''),
+      createdByName: sanitizeOpsText(actor.name || actor.email || '', 120),
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const nextDncDoc = {
+      ...dnc,
+      status: DISBURSEMENT_PROPOSAL_STATUSES.APPROVED_PENDING_TRANSFER,
+      statusLabel: DISBURSEMENT_PROPOSAL_STATUS_LABELS.approved_pending_transfer,
+      contentLocked: true,
+      linkedPcVoucherNo: pcNo,
+      transferCopyText,
+      approvedAmountVnd,
+      actualPaidVnd: 0,
+      remainingToPayVnd: approvedAmountVnd,
+      waitingBankStatement: true,
+      advanceApprovedByFounder: Boolean(dnc.insufficientCustomerReceipt === true && canApproveDisbursementActor(actor)),
+      approvedBy: isFounderApprove ? String(actor.email || '') : String(dnc.approvedBy || ''),
+      approvedByName: isFounderApprove ? sanitizeOpsText(actor.name || actor.email || '', 120) : String(dnc.approvedByName || ''),
+      approvedAt: isFounderApprove ? nowIso : String(dnc.approvedAt || ''),
+      approvalNote,
+      issuedBy: String(actor.email || ''),
+      issuedByName: sanitizeOpsText(actor.name || actor.email || '', 120),
+      issuedByStaffId: normalizeCanonicalStaffId(actor.staffId || '') || String(actor.staffId || ''),
+      issuedByRole: mode,
+      issuedAt: nowIso,
+      resolvedPendingFounderApproval: !isFounderApprove,
+      visibleToFounder: true,
+      updatedAt: nowIso
+    };
+
+    const notifDoc = buildDisbursementNotificationDoc({
+      dataEnv: targetEnv,
+      type: isFounderApprove ? 'disbursement_proposal_approved' : 'disbursement_pc_issued',
+      proposalNo,
+      voucherNo: pcNo,
+      orderCode: dnc.orderCode || '',
+      targetStaffId: dnc.createdByStaffId || DISBURSEMENT_PAYMENT_DEFAULT_STAFF_ID,
+      targetEmail: dnc.createdBy || '',
+      targetRole: 'accountant_payment',
+      title: isFounderApprove
+        ? `Đề nghị ${proposalNo} đã duyệt - Mã phiếu ${pcNo}`
+        : `Đã lập phiếu chi ${pcNo} từ đề nghị ${proposalNo}`,
+      message: isFounderApprove
+        ? `${nextDncDoc.approvedByName} đã duyệt ${proposalNo} (${approvedAmountVnd}đ). Nội dung CK: ${transferCopyText}.`
+        : `${nextDncDoc.issuedByName} đã lập phiếu chi ${pcNo} (${approvedAmountVnd}đ) từ ${proposalNo}. Nội dung CK: ${transferCopyText}.`,
+      amountVnd: approvedAmountVnd,
+      transferCopyText,
+      actor,
+      nowIso
+    });
+
+    tx.set(OPS_COLLECTIONS.IDEMPOTENCY, issueIdemKey, {
+      idempotencyKey: issueIdemKey,
+      action: isFounderApprove ? 'approve_disbursement_proposal' : 'issue_pc_from_disbursement_proposal',
+      dataEnv: targetEnv,
+      proposalNo,
+      voucherNo: pcNo,
+      linkedPcVoucherNo: pcNo,
+      issuedBy: String(actor.email || ''),
+      issuedByRole: mode,
+      clientRequestId,
+      notificationId: notifDoc.notificationId,
+      voucher: pcVoucherDoc,
+      createdAt: nowIso
+    });
+    tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, pcNo, pcVoucherDoc);
+    tx.set(OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, proposalNo, nextDncDoc);
+    tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notifDoc.notificationId, notifDoc);
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: isFounderApprove ? 'approve_disbursement_proposal' : 'issue_pc_from_disbursement_proposal',
+      entityType: 'disbursement_proposal',
+      entityId: proposalNo,
+      dataEnv: targetEnv,
+      detail: {
+        proposalNo,
+        voucherNo: pcNo,
+        approvedAmountVnd,
+        fundAccountGroup,
+        transferCopyText,
+        issuedByRole: mode,
+        waitingBankStatement: true,
+        status: DISBURSEMENT_PROPOSAL_STATUSES.APPROVED_PENDING_TRANSFER,
+        insufficientCustomerReceipt: dnc.insufficientCustomerReceipt === true,
+        notificationId: notifDoc.notificationId
+      }
+    });
+
+    return {
+      idempotentReplay: false,
+      proposalNo,
+      voucherNo: pcNo,
+      transferCopyText,
+      proposal: nextDncDoc,
+      voucher: pcVoucherDoc,
+      notificationId: notifDoc.notificationId
+    };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    idempotentReplay: Boolean(txResult.idempotentReplay),
+    proposalNo: txResult.proposalNo,
+    dncNo: txResult.proposalNo,
+    voucherNo: txResult.voucherNo,
+    pcVoucherNo: txResult.voucherNo,
+    linkedPcVoucherNo: txResult.voucherNo,
+    transferCopyText: txResult.transferCopyText || txResult.proposal?.transferCopyText || '',
+    status: txResult.proposal?.status || DISBURSEMENT_PROPOSAL_STATUSES.APPROVED_PENDING_TRANSFER,
+    waitingBankStatement: true,
+    paidRecorded: false,
+    proposal: txResult.proposal,
+    voucher: txResult.voucher,
+    notificationId: txResult.notificationId || ''
+  }, 200, corsHeaders);
+}
+
+async function handleApproveDisbursementProposal(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const approveDeny = assertCanApproveDisbursement(actor, corsHeaders);
+  if (approveDeny) return approveDeny;
+  return executeDoubleLockedIssuePcForDnc({
+    env,
+    saToken,
+    actor,
+    config,
+    body,
+    mode: 'founder_bt',
+    fetcher,
+    corsHeaders
+  });
+}
+
+async function handleIssuePcFromDisbursementProposal(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const issueDeny = assertCanIssuePaymentVoucher(actor, corsHeaders);
+  if (issueDeny) return issueDeny;
+  return executeDoubleLockedIssuePcForDnc({
+    env,
+    saToken,
+    actor,
+    config,
+    body,
+    mode: 'accountant_ao',
+    fetcher,
+    corsHeaders
+  });
+}
+
+function normalizeIdArray(raw, { uppercase = false, maxItems = 50, maxLen = 96 } = {}) {
+  const list = Array.isArray(raw) ? raw : (typeof raw === 'string' && raw.trim() ? raw.split(/[,;\s\n\r]+/) : []);
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const cleaned = cleanOpsDocId(String(item || '').trim(), maxLen);
+    const finalId = uppercase ? cleaned.toUpperCase() : cleaned;
+    if (finalId && !seen.has(finalId)) {
+      seen.add(finalId);
+      out.push(finalId);
+      if (out.length >= maxItems) break;
+    }
+  }
+  return out;
+}
+
+/**
+ * v6.11.46 (Thẻ 32 — M05): Explicit `isTestData` flag toggle by real Founder/SuperAdmin ONLY.
+ * - Hard-blocked 403 outside real Founder/SuperAdmin (NEVER Pilot Read-Only or Persona).
+ * - Single atomic Firestore Transaction updating targeted orders/vouchers/bankTxs/allocations/proposals/ledger
+ *   AND recomputing `qrPaidPoints`/`qrPaidOrdersCount` vs `testQrPaidPoints`/`testQrPaidOrdersCount` on
+ *   `ops_sales_points_summary`.
+ * - ZERO history deletion (`deletedCount: 0`); full audit trail written to `ops_audit_logs`.
+ */
+async function handleSetTestDataFlag(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const founderDeny = assertCanManageTestDataFlag(actor, corsHeaders);
+  if (founderDeny) return founderDeny;
+
+  if (typeof body?.isTestData !== 'boolean') {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_TEST_DATA_FLAG', message: 'Trường isTestData phải là boolean (true hoặc false).' },
+      400,
+      corsHeaders
+    );
+  }
+  const nextFlag = body.isTestData;
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const cascadeByOrder = body?.cascadeByOrder !== false;
+  const reason = sanitizeOpsText(body?.reason || body?.note || '', 400);
+  const nowIso = new Date().toISOString();
+
+  const orderCodes = normalizeIdArray(body?.orderCodes, { uppercase: true, maxItems: 30, maxLen: 48 });
+  const explicitVoucherIds = normalizeIdArray(body?.voucherIds ?? body?.voucherNos, { uppercase: true, maxItems: 50, maxLen: 64 });
+  const explicitBankTxIds = normalizeIdArray(body?.bankTxIds, { uppercase: false, maxItems: 50, maxLen: 96 });
+  const explicitAllocationIds = normalizeIdArray(body?.allocationIds, { uppercase: false, maxItems: 50, maxLen: 120 });
+  const explicitProposalNos = normalizeIdArray(body?.proposalNos, { uppercase: true, maxItems: 50, maxLen: 48 });
+  const explicitLedgerIds = normalizeIdArray(body?.ledgerIds, { uppercase: false, maxItems: 50, maxLen: 120 });
+
+  // Support shorthand UI payload `{ targetType: 'order' | 'voucher' | 'bundle' | 'proposal' | 'bank_tx', ids: [...] }`
+  const rawShorthandIds = normalizeIdArray(body?.ids, { uppercase: false, maxItems: 50, maxLen: 96 });
+  const targetTypeNorm = String(body?.targetType || '').trim().toLowerCase();
+  const pushUnique = (arr, val) => { if (val && !arr.includes(val)) arr.push(val); };
+  for (const rawId of rawShorthandIds) {
+    const up = rawId.toUpperCase();
+    if (targetTypeNorm === 'order') {
+      pushUnique(orderCodes, up);
+    } else if (targetTypeNorm === 'voucher') {
+      pushUnique(explicitVoucherIds, up);
+    } else if (targetTypeNorm === 'proposal') {
+      pushUnique(explicitProposalNos, up);
+    } else if (targetTypeNorm === 'bank_tx' || targetTypeNorm === 'banktx') {
+      pushUnique(explicitBankTxIds, rawId);
+    } else {
+      // 'bundle' or unspecified: classify by canonical prefix
+      if (/^TIMESBK/i.test(up)) {
+        pushUnique(orderCodes, up);
+      } else if (/^DNC\d+/i.test(up)) {
+        pushUnique(explicitProposalNos, up);
+      } else if (/^(PT|PC|PTC|CQ|GD)\d+/i.test(up)) {
+        pushUnique(explicitVoucherIds, up);
+      } else if (/^(TX|BANK|FT|MBB)/i.test(up)) {
+        pushUnique(explicitBankTxIds, rawId);
+      } else {
+        pushUnique(orderCodes, up);
+        pushUnique(explicitVoucherIds, up);
+      }
+    }
+  }
+
+  if (
+    !orderCodes.length
+    && !explicitVoucherIds.length
+    && !explicitBankTxIds.length
+    && !explicitAllocationIds.length
+    && !explicitProposalNos.length
+    && !explicitLedgerIds.length
+  ) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'TARGET_IDS_REQUIRED',
+        message: 'Cần cung cấp ít nhất một ID trong orderCodes, voucherIds, bankTxIds, allocationIds, proposalNos hoặc ledgerIds.'
+      },
+      400,
+      corsHeaders
+    );
+  }
+
+  const voucherIdSet = new Set(explicitVoucherIds);
+  const bankTxIdSet = new Set(explicitBankTxIds);
+  const allocationIdSet = new Set(explicitAllocationIds);
+  const proposalNoSet = new Set(explicitProposalNos);
+  const ledgerIdSet = new Set(explicitLedgerIds);
+  const touchedStaffIdSet = new Set();
+
+  // Pre-Tx Discovery (single-field fsRunQuery -> 0 composite indexes, automatic bounded fallback in tests)
+  const discoveryPromises = [];
+  if (orderCodes.length > 0 && cascadeByOrder) {
+    discoveryPromises.push(
+      fsRunQuery(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, { fieldPath: 'orderCode', op: 'IN', values: orderCodes, limit: 200 }, fetcher)
+        .then((res) => ({ kind: 'vouchers', docs: res?.docs || [] }))
+        .catch(() => ({ kind: 'vouchers', docs: [] }))
+    );
+    discoveryPromises.push(
+      fsRunQuery(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, { fieldPath: 'orderCode', op: 'IN', values: orderCodes, limit: 200 }, fetcher)
+        .then((res) => ({ kind: 'bankTxs', docs: res?.docs || [] }))
+        .catch(() => ({ kind: 'bankTxs', docs: [] }))
+    );
+    discoveryPromises.push(
+      fsRunQuery(env, saToken, OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, { fieldPath: 'orderCode', op: 'IN', values: orderCodes, limit: 200 }, fetcher)
+        .then((res) => ({ kind: 'allocations', docs: res?.docs || [] }))
+        .catch(() => ({ kind: 'allocations', docs: [] }))
+    );
+    discoveryPromises.push(
+      fsRunQuery(env, saToken, OPS_COLLECTIONS.SALES_POINTS_LEDGER, { fieldPath: 'orderCode', op: 'IN', values: orderCodes, limit: 200 }, fetcher)
+        .then((res) => ({ kind: 'ledger', docs: res?.docs || [] }))
+        .catch(() => ({ kind: 'ledger', docs: [] }))
+    );
+    discoveryPromises.push(
+      fsRunQuery(env, saToken, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, { fieldPath: 'orderCode', op: 'IN', values: orderCodes, limit: 200 }, fetcher)
+        .then((res) => ({ kind: 'proposals', docs: res?.docs || [] }))
+        .catch(() => ({ kind: 'proposals', docs: [] }))
+    );
+  }
+  if (explicitVoucherIds.length > 0) {
+    discoveryPromises.push(
+      fsRunQuery(env, saToken, OPS_COLLECTIONS.SALES_POINTS_LEDGER, { fieldPath: 'voucherNo', op: 'IN', values: explicitVoucherIds.slice(0, 30), limit: 200 }, fetcher)
+        .then((res) => ({ kind: 'ledger', docs: res?.docs || [] }))
+        .catch(() => ({ kind: 'ledger', docs: [] }))
+    );
+  }
+
+  const discoveryResults = discoveryPromises.length ? await Promise.all(discoveryPromises) : [];
+  for (const res of discoveryResults) {
+    for (const row of (res.docs || [])) {
+      const d = row?.data || {};
+      if (d.dataEnv && (d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      const docId = String(row.id || '').trim();
+      if (!docId) continue;
+      if (res.kind === 'vouchers') voucherIdSet.add(docId);
+      else if (res.kind === 'bankTxs') bankTxIdSet.add(docId);
+      else if (res.kind === 'allocations') allocationIdSet.add(docId);
+      else if (res.kind === 'proposals') proposalNoSet.add(docId);
+      else if (res.kind === 'ledger') {
+        ledgerIdSet.add(docId);
+        const sid = normalizeCanonicalStaffId(d.staffId || '') || String(d.staffId || '').trim().toUpperCase();
+        if (sid) touchedStaffIdSet.add(sid);
+      }
+    }
+  }
+
+  // Also capture staffIds from any explicitly passed ledgerIds
+  if (explicitLedgerIds.length > 0) {
+    const expLedgerNames = explicitLedgerIds.map((id) => fsDocName(env, OPS_COLLECTIONS.SALES_POINTS_LEDGER, id));
+    const expLedgerMap = await fsBatchGetDocs(env, saToken, expLedgerNames, null, fetcher).catch(() => new Map());
+    for (const snap of expLedgerMap.values()) {
+      const sid = normalizeCanonicalStaffId(snap?.data?.staffId || '') || String(snap?.data?.staffId || '').trim().toUpperCase();
+      if (sid) touchedStaffIdSet.add(sid);
+    }
+  }
+
+  // Load ALL sales points ledger rows for affected staffIds so summary recomputation is 100% exact & drift-free
+  const allLedgerByStaff = new Map();
+  const touchedStaffIds = Array.from(touchedStaffIdSet);
+  if (touchedStaffIds.length > 0) {
+    const staffLedgerQuery = await fsRunQuery(
+      env,
+      saToken,
+      OPS_COLLECTIONS.SALES_POINTS_LEDGER,
+      { fieldPath: 'staffId', op: 'IN', values: touchedStaffIds.slice(0, 30), limit: 1000 },
+      fetcher
+    ).catch(() => ({ docs: [] }));
+    for (const row of (staffLedgerQuery?.docs || [])) {
+      const d = row?.data || {};
+      if (d.dataEnv && (d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      const sid = normalizeCanonicalStaffId(d.staffId || '') || String(d.staffId || '').trim().toUpperCase();
+      if (!sid) continue;
+      if (!allLedgerByStaff.has(sid)) allLedgerByStaff.set(sid, new Map());
+      allLedgerByStaff.get(sid).set(String(row.id || d.entryId || ''), { id: String(row.id || d.entryId || ''), ...d });
+    }
+  }
+
+  const targetBuckets = [
+    { collection: OPS_COLLECTIONS.ORDERS, key: 'orders', ids: orderCodes },
+    { collection: OPS_COLLECTIONS.VOUCHERS_CASH, key: 'vouchers', ids: Array.from(voucherIdSet) },
+    { collection: OPS_COLLECTIONS.BANK_TRANSACTIONS, key: 'bankTxs', ids: Array.from(bankTxIdSet) },
+    { collection: OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, key: 'allocations', ids: Array.from(allocationIdSet) },
+    { collection: OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, key: 'proposals', ids: Array.from(proposalNoSet) },
+    { collection: OPS_COLLECTIONS.SALES_POINTS_LEDGER, key: 'salesPointsLedger', ids: Array.from(ledgerIdSet) }
+  ];
+
+  const txResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const docNamesToRead = [];
+    for (const b of targetBuckets) {
+      for (const id of b.ids) {
+        docNamesToRead.push(fsDocName(env, b.collection, id));
+      }
+    }
+    for (const sid of touchedStaffIds) {
+      docNamesToRead.push(fsDocName(env, OPS_COLLECTIONS.SALES_POINTS_SUMMARY, sid));
+    }
+
+    const uniqueNames = Array.from(new Set(docNamesToRead));
+    const snapMap = new Map();
+    for (let i = 0; i < uniqueNames.length; i += 100) {
+      const part = await tx.batchGet(uniqueNames.slice(i, i + 100));
+      for (const [k, v] of part.entries()) snapMap.set(k, v);
+    }
+
+    const updatedCounts = {
+      orders: 0,
+      vouchers: 0,
+      bankTxs: 0,
+      allocations: 0,
+      proposals: 0,
+      salesPointsLedger: 0,
+      salesPointsSummary: 0
+    };
+    const updatedIds = {
+      orders: [],
+      vouchers: [],
+      bankTxs: [],
+      allocations: [],
+      proposals: [],
+      salesPointsLedger: [],
+      salesPointsSummary: []
+    };
+    const changes = [];
+    const updatedLedgerById = new Map();
+    const extraStaffIdsInTx = new Set(touchedStaffIds);
+
+    for (const b of targetBuckets) {
+      for (const id of b.ids) {
+        const docName = fsDocName(env, b.collection, id);
+        const snap = snapMap.get(docName);
+        if (!snap?.exists || !snap.data) continue;
+        const prev = snap.data;
+        if (prev.dataEnv && (prev.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+
+        const prevIsTest = isRecordTestData(prev);
+        const nextDoc = {
+          ...prev,
+          isTestData: nextFlag,
+          ...(nextFlag ? {} : { isAcceptanceTest: false }),
+          ...(prev.isAcceptanceTest === true && !nextFlag ? { originalIsAcceptanceTest: true } : {}),
+          testDataFlaggedAt: nowIso,
+          testDataFlaggedBy: String(actor.email || ''),
+          testDataFlagReason: reason,
+          updatedAt: nowIso
+        };
+        tx.set(b.collection, id, nextDoc);
+        updatedCounts[b.key] += 1;
+        updatedIds[b.key].push(id);
+        changes.push({
+          collection: b.collection,
+          docId: id,
+          prevIsTestData: prevIsTest,
+          nextIsTestData: nextFlag
+        });
+
+        if (b.collection === OPS_COLLECTIONS.SALES_POINTS_LEDGER) {
+          updatedLedgerById.set(id, { id, ...nextDoc });
+          const sid = normalizeCanonicalStaffId(nextDoc.staffId || '') || String(nextDoc.staffId || '').trim().toUpperCase();
+          if (sid) extraStaffIdsInTx.add(sid);
+        }
+      }
+    }
+
+    // Recompute ops_sales_points_summary/{staffId}: separate qrPaidPoints (real) vs testQrPaidPoints (TEST)
+    const updatedSummaries = {};
+    for (const sid of extraStaffIdsInTx) {
+      const sumDocName = fsDocName(env, OPS_COLLECTIONS.SALES_POINTS_SUMMARY, sid);
+      let sumSnap = snapMap.get(sumDocName);
+      if (!sumSnap) {
+        sumSnap = (await tx.batchGet([sumDocName])).get(sumDocName);
+      }
+      const staffEntriesMap = new Map(allLedgerByStaff.get(sid) || []);
+      for (const [lid, ldoc] of updatedLedgerById.entries()) {
+        const lsid = normalizeCanonicalStaffId(ldoc.staffId || '') || String(ldoc.staffId || '').trim().toUpperCase();
+        if (lsid === sid) staffEntriesMap.set(lid, ldoc);
+      }
+      if (!sumSnap?.exists && staffEntriesMap.size === 0) continue;
+
+      let realQrPointsSum = 0;
+      let testQrPointsSum = 0;
+      const realOrderPoints = new Map();
+      const testOrderPoints = new Map();
+
+      for (const entry of staffEntriesMap.values()) {
+        if (String(entry.eventType || '').trim().toUpperCase() !== 'QR_PAID') continue;
+        const delta = Math.round(Number(entry.pointsDelta) || 0);
+        const rootOrd = String(entry.rootOrderCode || entry.orderCode || entry.id || '').trim().toUpperCase();
+        if (isRecordTestData(entry)) {
+          testQrPointsSum += delta;
+          if (rootOrd) testOrderPoints.set(rootOrd, (testOrderPoints.get(rootOrd) || 0) + delta);
+        } else {
+          realQrPointsSum += delta;
+          if (rootOrd) realOrderPoints.set(rootOrd, (realOrderPoints.get(rootOrd) || 0) + delta);
+        }
+      }
+
+      const nextQrPaidPoints = Math.max(0, realQrPointsSum);
+      const nextTestQrPaidPoints = Math.max(0, testQrPointsSum);
+      let nextQrPaidOrdersCount = 0;
+      for (const pts of realOrderPoints.values()) {
+        if (pts > 0) nextQrPaidOrdersCount += 1;
+      }
+      let nextTestQrPaidOrdersCount = 0;
+      for (const pts of testOrderPoints.values()) {
+        if (pts > 0) nextTestQrPaidOrdersCount += 1;
+      }
+
+      const prevSum = (sumSnap?.exists && sumSnap.data) ? sumSnap.data : {
+        staffId: sid,
+        availablePoints: 0,
+        pendingReversalDebt: 0,
+        lifetimeEarnedPoints: 0,
+        qrPaidPoints: 0,
+        qrPaidOrdersCount: 0,
+        testQrPaidPoints: 0,
+        testQrPaidOrdersCount: 0,
+        expenseGroup: SALES_POINTS_RULES.ACCOUNTING_EXPENSE_GROUP,
+        deductedFromCommission: false,
+        createdAt: nowIso
+      };
+      const prevQrPoints = Math.max(0, Math.round(Number(prevSum.qrPaidPoints) || 0));
+      const realDelta = nextQrPaidPoints - prevQrPoints;
+      const nextAvailablePoints = Math.max(0, Math.round(Number(prevSum.availablePoints) || 0) + realDelta);
+      const nextLifetimeEarnedPoints = Math.max(0, Math.round(Number(prevSum.lifetimeEarnedPoints) || 0) + realDelta);
+
+      const nextSum = {
+        ...prevSum,
+        staffId: sid,
+        availablePoints: nextAvailablePoints,
+        lifetimeEarnedPoints: nextLifetimeEarnedPoints,
+        qrPaidPoints: nextQrPaidPoints,
+        qrPaidOrdersCount: nextQrPaidOrdersCount,
+        testQrPaidPoints: nextTestQrPaidPoints,
+        testQrPaidOrdersCount: nextTestQrPaidOrdersCount,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.SALES_POINTS_SUMMARY, sid, nextSum);
+      updatedCounts.salesPointsSummary += 1;
+      updatedIds.salesPointsSummary.push(sid);
+      updatedSummaries[sid] = {
+        staffId: sid,
+        availablePoints: nextAvailablePoints,
+        qrPaidPoints: nextQrPaidPoints,
+        qrPaidOrdersCount: nextQrPaidOrdersCount,
+        testQrPaidPoints: nextTestQrPaidPoints,
+        testQrPaidOrdersCount: nextTestQrPaidOrdersCount
+      };
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'set_test_data_flag',
+      entityType: 'test_data_flag',
+      entityId: orderCodes[0] || explicitVoucherIds[0] || explicitBankTxIds[0] || explicitAllocationIds[0] || 'BATCH',
+      dataEnv: targetEnv,
+      detail: {
+        isTestData: nextFlag,
+        reason,
+        cascadeByOrder,
+        updatedCounts,
+        updatedIds,
+        deletedCount: 0
+      }
+    });
+
+    return { updatedCounts, updatedIds, updatedSummaries, changes };
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    isTestData: nextFlag,
+    dataEnv: targetEnv,
+    reason,
+    deletedCount: 0,
+    updatedCounts: txResult.updatedCounts,
+    updatedIds: txResult.updatedIds,
+    updatedSummaries: txResult.updatedSummaries,
+    changes: txResult.changes
+  }, 200, corsHeaders);
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -7355,11 +9452,13 @@ export async function onRequestPost(context) {
       ? 'live'
       : ((body?.voucher?.dataEnv || body?.dataEnv) === 'pilot' ? 'pilot' : config.activeDataEnv);
 
-    // v6.10.7 (T25-M04): 3 strictly segregated finance write action sets BEFORE dispatch.
+    // v6.10.7 (T25-M04) + v6.11.46 (T32-M07/M05): strictly segregated finance write action sets BEFORE dispatch.
     // RBAC 403 is ALWAYS enforced BEFORE killSwitchFinanceWrite (423).
     const isLanAnhOutsideWrite = LAN_ANH_OUTSIDE_VOUCHER_ACTIONS.has(action);
     const isFounderApprovalWrite = FOUNDER_PAYMENT_APPROVAL_ACTIONS.has(action);
     const isNv007DisbursementWrite = NV007_DISBURSEMENT_ACTIONS.has(action);
+    const isDncApproveWrite = DISBURSEMENT_PROPOSAL_APPROVE_ACTIONS.has(action);
+    const isDncIssuePcWrite = DISBURSEMENT_PROPOSAL_ISSUE_PC_ACTIONS.has(action);
 
     if (isLanAnhOutsideWrite) {
       const denyCreator = assertOutsideVoucherCreator(auth.actor, corsHeaders, { dataEnv: guardDataEnv });
@@ -7370,9 +9469,25 @@ export async function onRequestPost(context) {
     } else if (isNv007DisbursementWrite) {
       const denyDisburser = assertApprovedPcDisburser(auth.actor, corsHeaders);
       if (denyDisburser) return denyDisburser;
+    } else if (isDncApproveWrite) {
+      const denyDncApprover = assertCanApproveDisbursement(auth.actor, corsHeaders);
+      if (denyDncApprover) return denyDncApprover;
+    } else if (isDncIssuePcWrite) {
+      const denyDncIssuer = assertCanIssuePaymentVoucher(auth.actor, corsHeaders);
+      if (denyDncIssuer) return denyDncIssuer;
+    } else if (action === 'submit_disbursement_proposal') {
+      const denyDncSubmit = assertCanCreateDisbursementProposal(auth.actor, corsHeaders);
+      if (denyDncSubmit) return denyDncSubmit;
+    } else if (action === 'set_test_data_flag') {
+      const denyTestFlag = assertCanManageTestDataFlag(auth.actor, corsHeaders);
+      if (denyTestFlag) return denyTestFlag;
     }
 
-    if ((isLanAnhOutsideWrite || isFounderApprovalWrite || isNv007DisbursementWrite) && body?.saveAsDraft !== true) {
+    const needsKillSwitchCheck = Boolean(
+      (isLanAnhOutsideWrite || isFounderApprovalWrite || isNv007DisbursementWrite || isDncApproveWrite || isDncIssuePcWrite || action === 'submit_disbursement_proposal')
+      && body?.saveAsDraft !== true
+    );
+    if (needsKillSwitchCheck) {
       const ksCfg = await loadFinanceKillSwitchConfig(env, auth.saToken, config, fetcher);
       const ksCheck = assertFinanceWriteAllowed(ksCfg);
       if (!ksCheck.ok) {
@@ -7475,6 +9590,27 @@ export async function onRequestPost(context) {
     }
     if (action === 'mark_pc_transferred') {
       return await handleMarkPcTransferred(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'list_disbursement_proposals') {
+      return await handleListDisbursementProposals(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'save_disbursement_proposal') {
+      return await handleSaveDisbursementProposal(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'submit_disbursement_proposal') {
+      return await handleSubmitDisbursementProposal(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'return_disbursement_proposal') {
+      return await handleReturnDisbursementProposal(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'approve_disbursement_proposal') {
+      return await handleApproveDisbursementProposal(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'issue_pc_from_disbursement_proposal') {
+      return await handleIssuePcFromDisbursementProposal(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    }
+    if (action === 'set_test_data_flag') {
+      return await handleSetTestDataFlag(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, corsHeaders);
   } catch (err) {

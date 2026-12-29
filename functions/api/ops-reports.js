@@ -43,6 +43,7 @@ import {
   getVnDateParts,
   sanitizeOpsText,
   isOrderExcludedFromReporting,
+  isRecordTestData,
   computeActiveOrderMetricsForReporting,
   DASHBOARD_SMART_ROLES,
   DASHBOARD_MULTI_PERIOD_DEFAULTS,
@@ -61,7 +62,8 @@ import {
 import { SALES_POINTS_RULES } from '../_lib/loyaltyCore.js';
 import {
   isOrderHasCodeUnreturned,
-  assertAccountingSubroleAllowed
+  assertAccountingSubroleAllowed,
+  canManageTestDataFlagActor
 } from '../_lib/opsPolicyGuards.js';
 import {
   resolveOpsActor,
@@ -72,6 +74,7 @@ import {
   fsGetDoc,
   fsBatchGetDocs,
   fsPatchDoc,
+  fsRunQuery,
   listCollectionBounded as listCollectionBoundedFs,
   runFirestoreTransaction,
   appendOpsAuditInTx,
@@ -119,17 +122,30 @@ import {
   normalizeKpiTargetRow,
   mergeKpiRowsPreservingValid,
   isVerifiedCashVoucher,
-  classifyCodPriorityBucketVn
+  classifyCodPriorityBucketVn,
+  FUND_ACCOUNT_GROUP_FILTER_VALUES,
+  normalizeFundAccountGroupFilter,
+  resolveStatementTxDateIso,
+  isVerifiedBankCashVoucher
 } from '../_lib/opsFinanceSchema.js';
 import {
   CASHFLOW_2026_2027_SHEET_ID,
   CASHFLOW_KPI_TAB_GID,
+  CASHFLOW_KPI_TAB_NAME,
+  CASHFLOW_KPI_ROW68_HEADER_ROW,
+  CASHFLOW_KPI_ROW68_FIRST_DATA_ROW,
+  CASHFLOW_KPI_ROW68_READ_RANGE,
+  FORBIDDEN_CASHFLOW_MUTATION_COLS,
   WEB_KPI_SYNC_TAB_NAME,
+  buildKpiCompositeKey,
   shouldUseCashflowKpiSource,
   isLegacyKpiOverwriteBlocked,
   parseCashflowKpiSheetRows,
   mergeKpiTargetsPreservingFounderEdits,
-  buildIdempotentWebKpiSyncPayload
+  buildIdempotentWebKpiSyncPayload,
+  resolveEligibleKpiStaffForPeriod,
+  reconcileCashflowRow68TwoWay,
+  buildCashflowRow68WritebackPayloads
 } from '../_lib/kpiSheetSync.js';
 import {
   RESERVE_FUND_2027_SHEET_SCOPE,
@@ -926,6 +942,30 @@ function periodKeyMatchesFilter(rawPeriodKey, period) {
 
 /* ==================== ACTION HANDLERS ==================== */
 
+const FUND_GROUP_VI_LABELS = Object.freeze({
+  ALL: 'Tất cả nguồn tiền',
+  COMPANY_BANK: 'TK Công ty',
+  PL_ACCOUNT: 'TK PL',
+  NTS_ACCOUNT: 'TK NTS',
+  OTHER_SOURCE: 'Nguồn khác'
+});
+
+function resolveRealFundSourceKey(record = {}, fallbackRecord = null) {
+  const resolveOne = (rec) => {
+    if (!rec || typeof rec !== 'object') return '';
+    const rawKey = resolveReportAccountGroupKey(rec);
+    if (rawKey === OPS_SUPPLIER_FUND_OFFSET_GROUP.key) return OPS_SUPPLIER_FUND_OFFSET_GROUP.key;
+    const rawExplicit = rec.fundAccountGroup || rec.accountGroup || rec.bankAccountGroup || rec.fundSource || '';
+    if (String(rawExplicit).trim()) {
+      const normalized = normalizeFundAccountGroupFilter(rawExplicit);
+      if (normalized && normalized !== 'ALL') return normalized;
+    }
+    if (REPORT_2027_REAL_SOURCE_IDS.includes(rawKey)) return rawKey;
+    return '';
+  };
+  return resolveOne(record) || (fallbackRecord ? resolveOne(fallbackRecord) : '') || 'COMPANY_BANK';
+}
+
 async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher, corsHeaders) {
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
@@ -934,17 +974,68 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
   const perms = resolveFinancialPermissions(actor);
   const period = parsePeriodFilter(body);
   const finCfg = config.financeLiveConfig || {};
+  const fundAccountGroup = normalizeFundAccountGroupFilter(
+    body?.fundAccountGroup ?? body?.accountGroup ?? body?.fundSource ?? ''
+  );
 
-  const [orderRows, voucherRows, closureRows, bankTxRows] = await Promise.all([
-    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher),
-    listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher),
-    listCollectionBounded(env, saToken, OPS_COLLECTIONS.OPERATING_CLOSURES, fetcher, 2, 200).catch(() => []),
+  // M05: Test-data toggle strictly restricted to real Founder / SuperAdmin (0-bypass for Pilot Persona or other roles)
+  const canToggleTestData = canManageTestDataFlagActor(actor);
+  const rawTestMode = String(body?.testDataMode || '').trim().toLowerCase();
+  const testDataMode = canToggleTestData
+    ? (
+      rawTestMode === 'only_test'
+        ? 'only_test'
+        : ((body?.includeTestData === true || rawTestMode === 'include_test' || rawTestMode === 'include_all') ? 'include_test' : 'exclude_test')
+    )
+    : 'exclude_test';
+  const includeTestData = testDataMode === 'include_test' || testDataMode === 'only_test';
+  const matchesTestDataFilter = (rec) => {
+    const isTest = isRecordTestData(rec);
+    if (testDataMode === 'only_test') return isTest;
+    if (testDataMode === 'include_test') return true;
+    return !isTest;
+  };
+
+  // M08: Single-field fsRunQuery(dataEnv === targetEnv, limit: 2000) keeps 5-6/50 subrequests + Zero-Silent-Truncation
+  const DASHBOARD_QUERY_LIMIT = 2000;
+  const queryOpts = {
+    fieldPath: 'dataEnv',
+    op: 'EQUAL',
+    value: targetEnv,
+    limit: DASHBOARD_QUERY_LIMIT,
+    fallbackToBounded: true,
+    maxFallbackDocs: DASHBOARD_QUERY_LIMIT
+  };
+
+  const [ordersQ, vouchersQ, closuresQ, bankTxsQ] = await Promise.all([
+    fsRunQuery(env, saToken, OPS_COLLECTIONS.ORDERS, queryOpts, fetcher),
+    fsRunQuery(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, queryOpts, fetcher),
+    fsRunQuery(env, saToken, OPS_COLLECTIONS.OPERATING_CLOSURES, queryOpts, fetcher)
+      .catch(() => ({ docs: [], driver: 'error_empty', truncated: false })),
     perms.canViewFinancialColumns
-      ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, fetcher, 2, 300).catch(() => [])
-      : Promise.resolve([])
+      ? fsRunQuery(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, queryOpts, fetcher)
+        .catch(() => ({ docs: [], driver: 'error_empty', truncated: false }))
+      : Promise.resolve({ docs: [], driver: 'skipped', truncated: false })
   ]);
 
+  const orderRows = Array.isArray(ordersQ?.docs) ? ordersQ.docs : [];
+  const voucherRows = Array.isArray(vouchersQ?.docs) ? vouchersQ.docs : [];
+  const closureRows = Array.isArray(closuresQ?.docs) ? closuresQ.docs : [];
+  const bankTxRows = Array.isArray(bankTxsQ?.docs) ? bankTxsQ.docs : [];
+
+  const truncatedCollections = [];
+  if (ordersQ?.truncated || orderRows.length >= DASHBOARD_QUERY_LIMIT) truncatedCollections.push(OPS_COLLECTIONS.ORDERS);
+  if (vouchersQ?.truncated || voucherRows.length >= DASHBOARD_QUERY_LIMIT) truncatedCollections.push(OPS_COLLECTIONS.VOUCHERS_CASH);
+  if (closuresQ?.truncated || closureRows.length >= DASHBOARD_QUERY_LIMIT) truncatedCollections.push(OPS_COLLECTIONS.OPERATING_CLOSURES);
+  if (bankTxsQ?.truncated || bankTxRows.length >= DASHBOARD_QUERY_LIMIT) truncatedCollections.push(OPS_COLLECTIONS.BANK_TRANSACTIONS);
+  const dataTruncatedWarning = truncatedCollections.length > 0;
+
+  // Build full env order lookup (independent of checkIn period) so bank cashflow vouchers are scoped by statementDate, NEVER checkIn
+  const allEnvOrderByCode = new Map();
+  const allScopedOrderByCode = new Map();
   const filteredOrders = [];
+  let excludedTestOrdersCount = 0;
+
   for (const row of orderRows) {
     const d = row?.data || {};
     const orderCode = String(d.orderCode || row.id || '').trim().toUpperCase();
@@ -952,52 +1043,172 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
     const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
     if (recEnv !== targetEnv) continue;
     const order = { ...d, orderCode, dataEnv: recEnv };
+    allEnvOrderByCode.set(orderCode, order);
+
+    if (!matchesTestDataFilter(order)) {
+      if (isRecordTestData(order)) excludedTestOrdersCount += 1;
+      continue;
+    }
     if (!matchesActorAndFilters(actor, order, clamped)) continue;
+    allScopedOrderByCode.set(orderCode, order);
+
+    // Order P&L and customer/supplier debt stay strictly on period + branch/scope (NEVER split by fundAccountGroup)
     const refDate = toVnIsoDate(order.checkIn || order.bookedDate || order.createdAt || '');
     if (!matchesPeriod(refDate, period)) continue;
     filteredOrders.push(order);
   }
 
+  // Index verified bank transactions by ID so vouchers can fall back to linked bankTx statementDate / fundAccountGroup
+  const bankTxById = new Map();
+  for (const row of bankTxRows) {
+    const tx = row?.data || {};
+    const recEnv = tx.dataEnv === 'live' ? 'live' : 'pilot';
+    if (recEnv !== targetEnv) continue;
+    const txId = String(tx.txId || tx.bankTxId || row.id || '').trim();
+    if (txId) bankTxById.set(txId, { ...tx, txId, dataEnv: recEnv });
+    if (row.id && row.id !== txId) bankTxById.set(row.id, { ...tx, txId: txId || row.id, dataEnv: recEnv });
+  }
+
   const orderCodeSet = new Set(filteredOrders.map((o) => o.orderCode));
   const filteredVouchers = [];
+  const verifiedBankVouchers = [];
+  const voucherTotalByBankTxId = new Map();
+
   let excludedFundTransferCount = 0;
   let excludedFundTransferTotal = 0;
   let excludedPendingReceiptCount = 0;
+  let excludedUnverifiedBankCashCount = 0;
+  let excludedTestVouchersCount = 0;
   let nonOrderReceiptTotal = 0;
   let nonOrderPaymentTotal = 0;
+
+  let verifiedOrderCashIn = 0;
+  let verifiedNonOrderCashIn = 0;
+  let verifiedOrderCashOut = 0;
+  let verifiedOpexCashOut = 0;
+  let verifiedNonOrderOtherCashOut = 0;
+
+  const verifiedCashflowBySource = {};
+  for (const src of RECONCILE_2027_V23_1_MAPPING.realSources) {
+    verifiedCashflowBySource[src.id] = {
+      id: src.id,
+      label: src.label,
+      totalIn: 0,
+      totalOut: 0,
+      netFlow: 0,
+      count: 0
+    };
+  }
 
   for (const row of voucherRows) {
     const d = row?.data || {};
     const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
     if (recEnv !== targetEnv) continue;
-    const refDate = toVnIsoDate(d.voucherDate || d.createdAt || '');
-    if (!matchesPeriod(refDate, period)) continue;
-    const linkedOrder = String(d.orderCode || '').trim().toUpperCase();
-    const inOrderScope = linkedOrder ? orderCodeSet.has(linkedOrder) : matchesActorAndFilters(actor, d, clamped);
-    if (!inOrderScope) continue;
 
     const vObj = { voucherId: d.voucherId || row.id, ...d, dataEnv: recEnv };
-    if (vObj.status === 'voided') continue;
+    const linkedOrder = String(vObj.orderCode || '').trim().toUpperCase();
+    const linkedOrderDoc = linkedOrder ? allEnvOrderByCode.get(linkedOrder) : null;
+    const isLinkedOrderTest = Boolean(linkedOrderDoc && isRecordTestData(linkedOrderDoc));
+
+    if (!matchesTestDataFilter(vObj) || (testDataMode === 'exclude_test' && isLinkedOrderTest)) {
+      if (isRecordTestData(vObj) || isLinkedOrderTest) excludedTestVouchersCount += 1;
+      continue;
+    }
+
+    if (vObj.status === 'voided' || vObj.status === 'cancelled' || vObj.isDeleted === true) continue;
+
+    const rk = String(vObj.recordKind || vObj.recordType || vObj.docKind || '').trim().toLowerCase();
+    if (rk === 'disbursement_proposal' || rk === 'dnc' || normalizeVoucherType(vObj.voucherType) === 'DNC') {
+      continue;
+    }
+
     // Strictly exclude CQxxxx (internal fund moves / personal collection remit / advance reimbursements) from revenue & expense
     if (isFundTransferVoucher(vObj)) {
-      excludedFundTransferCount += 1;
-      excludedFundTransferTotal += Math.abs(Math.round(Number(vObj.amount ?? vObj.signedAmount) || 0));
+      const cqDate = resolveStatementTxDateIso(vObj) || toVnIsoDate(vObj.voucherDate || vObj.createdAt || '');
+      if (matchesPeriod(cqDate, period)) {
+        excludedFundTransferCount += 1;
+        excludedFundTransferTotal += Math.abs(Math.round(Number(vObj.amount ?? vObj.signedAmount) || 0));
+      }
       continue;
     }
     // Strictly exclude PTCxxxx (pending receipts) from confirmed cash flow & PnL
     if (isPendingReceiptVoucher(vObj)) {
-      excludedPendingReceiptCount += 1;
+      const ptcDate = resolveStatementTxDateIso(vObj) || toVnIsoDate(vObj.voucherDate || vObj.createdAt || '');
+      if (matchesPeriod(ptcDate, period)) {
+        excludedPendingReceiptCount += 1;
+      }
       continue;
     }
 
-    filteredVouchers.push(vObj);
-
     const vt = normalizeVoucherType(vObj.voucherType);
     const amt = Math.max(0, Math.round(Number(vObj.amount) || 0));
-    if (!linkedOrder && vt === VOUCHER_TYPES.RECEIPT) {
-      nonOrderReceiptTotal += amt;
-    } else if (!linkedOrder && vt === VOUCHER_TYPES.PAYMENT && vObj.voucherScope !== VOUCHER_SCOPES.OPERATING_EXPENSE) {
-      nonOrderPaymentTotal += amt;
+
+    // Path A: PnL, Expense Breakdown & Account Group Breakdown (preserves v6836 contract)
+    const pnlRefDate = toVnIsoDate(vObj.voucherDate || resolveStatementTxDateIso(vObj) || vObj.createdAt || '');
+    const inPnlOrderScope = linkedOrder ? orderCodeSet.has(linkedOrder) : matchesActorAndFilters(actor, vObj, clamped);
+    if (matchesPeriod(pnlRefDate, period) && inPnlOrderScope && rk !== 'payment_request' && rk !== 'advance_request') {
+      filteredVouchers.push(vObj);
+      if (!linkedOrder && vt === VOUCHER_TYPES.RECEIPT) {
+        nonOrderReceiptTotal += amt;
+      } else if (!linkedOrder && vt === VOUCHER_TYPES.PAYMENT && vObj.voucherScope !== VOUCHER_SCOPES.OPERATING_EXPENSE) {
+        nonOrderPaymentTotal += amt;
+      }
+    }
+
+    // Path B (M08): Verified Bank Cashflow strictly by statement transaction date & 4 real fundAccountGroups
+    const bankCheckInput = includeTestData
+      ? { ...vObj, isTestData: false, isAcceptanceTest: false }
+      : vObj;
+    const isVerifiedBankCash = isVerifiedBankCashVoucher(bankCheckInput);
+    if (!isVerifiedBankCash) {
+      if ((vt === VOUCHER_TYPES.RECEIPT || vt === VOUCHER_TYPES.PAYMENT) && matchesPeriod(pnlRefDate, period)) {
+        excludedUnverifiedBankCashCount += 1;
+      }
+      continue;
+    }
+
+    const linkedBankTxId = String(
+      vObj.bankTxId || vObj.linkedBankTxId || vObj.reconciledBankTxId || vObj.reconcileTxId || ''
+    ).trim();
+    const linkedBankTx = linkedBankTxId ? (bankTxById.get(linkedBankTxId) || null) : null;
+
+    // Strictly use statement/bank tx date (NEVER checkIn or bookedDate)
+    const stmtDateIso = resolveStatementTxDateIso(vObj) || (linkedBankTx ? resolveStatementTxDateIso(linkedBankTx) : '');
+    if (!matchesPeriod(stmtDateIso, period)) continue;
+
+    // Actor/branch scope check without tying voucher to order.checkIn month
+    const inCashScope = linkedOrder
+      ? (allScopedOrderByCode.has(linkedOrder) || (!linkedOrderDoc && matchesActorAndFilters(actor, vObj, clamped)))
+      : matchesActorAndFilters(actor, vObj, clamped);
+    if (!inCashScope) continue;
+
+    const vFundGroup = resolveRealFundSourceKey(vObj, linkedBankTx);
+    if (vFundGroup === OPS_SUPPLIER_FUND_OFFSET_GROUP.key) continue;
+
+    const srcBucket = verifiedCashflowBySource[vFundGroup] || verifiedCashflowBySource.OTHER_SOURCE;
+    if (amt > 0) {
+      if (vt === VOUCHER_TYPES.RECEIPT) srcBucket.totalIn += amt;
+      else if (vt === VOUCHER_TYPES.PAYMENT) srcBucket.totalOut += amt;
+      srcBucket.netFlow = srcBucket.totalIn - srcBucket.totalOut;
+      srcBucket.count += 1;
+    }
+
+    if (linkedBankTxId && amt > 0) {
+      voucherTotalByBankTxId.set(linkedBankTxId, (voucherTotalByBankTxId.get(linkedBankTxId) || 0) + amt);
+    }
+
+    if (fundAccountGroup !== 'ALL' && vFundGroup !== fundAccountGroup) continue;
+
+    verifiedBankVouchers.push({ ...vObj, _statementDateIso: stmtDateIso, _fundAccountGroup: vFundGroup });
+    if (amt > 0) {
+      if (vt === VOUCHER_TYPES.RECEIPT) {
+        if (linkedOrder) verifiedOrderCashIn += amt;
+        else verifiedNonOrderCashIn += amt;
+      } else if (vt === VOUCHER_TYPES.PAYMENT) {
+        if (linkedOrder) verifiedOrderCashOut += amt;
+        else if (vObj.voucherScope === VOUCHER_SCOPES.OPERATING_EXPENSE) verifiedOpexCashOut += amt;
+        else verifiedNonOrderOtherCashOut += amt;
+      }
     }
   }
 
@@ -1013,25 +1224,73 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
 
   const rawMetrics = computeThreeFinancialMetrics(activeReportingOrders, filteredVouchers, finCfg);
 
-  // Confirmed but unallocated bank/fund transactions (counted once at company treasury level, never on order PnL)
+  // Confirmed but unallocated bank/fund transactions (filtered by statementDate + fundAccountGroup + testData, 0 double-count with vouchers)
   let unallocatedConfirmedIn = 0;
   let unallocatedConfirmedOut = 0;
   let unallocatedConfirmedCount = 0;
+  let excludedTestBankTxCount = 0;
+
   if (perms.canViewFinancialColumns) {
     for (const row of bankTxRows) {
       const tx = row?.data || {};
       const recEnv = tx.dataEnv === 'live' ? 'live' : 'pilot';
       if (recEnv !== targetEnv) continue;
-      if (tx.status === 'voided' || tx.status === 'ignored' || tx.isFundTransfer === true) continue;
+      if (!matchesTestDataFilter(tx)) {
+        if (isRecordTestData(tx)) excludedTestBankTxCount += 1;
+        continue;
+      }
+      const txStatus = String(tx.status || '').trim().toLowerCase();
+      if (
+        tx.isDeleted === true
+        || tx.isFundTransfer === true
+        || txStatus === 'voided'
+        || txStatus === 'ignored'
+        || txStatus === 'cancelled'
+        || txStatus === 'pending'
+      ) {
+        continue;
+      }
       if (isFundTransferVoucher(tx)) continue;
-      const txDate = toVnIsoDate(tx.txDate || tx.date || tx.createdAt || '');
-      if (!matchesPeriod(txDate, period)) continue;
-      const rem = Math.max(0, Math.round(Number(tx.remainingAmount ?? tx.unallocatedAmount ?? 0) || 0));
-      if (rem <= 0) continue;
-      unallocatedConfirmedCount += 1;
+
+      const txStmtDate = resolveStatementTxDateIso(tx);
+      if (!matchesPeriod(txStmtDate, period)) continue;
+
+      if (clamped.branchCode) {
+        const txBranch = formatCanonicalBranchCode(tx.branchCode || tx.branch || '');
+        if (txBranch && txBranch !== clamped.branchCode) continue;
+        if (clamped.scope === 'branch' && !txBranch) continue;
+      }
+
+      const txFundGroup = resolveRealFundSourceKey(tx);
+      if (txFundGroup === OPS_SUPPLIER_FUND_OFFSET_GROUP.key) continue;
+
+      const hasExplicitRem = tx.remainingAmount !== undefined || tx.unallocatedAmount !== undefined;
+      const rawRem = hasExplicitRem
+        ? Math.max(0, Math.round(Number(tx.remainingAmount ?? tx.unallocatedAmount ?? 0) || 0))
+        : Math.max(0, Math.round((Number(tx.amount) || 0) - (Number(tx.allocatedAmount) || 0)));
+      if (rawRem <= 0) continue;
+
+      const txId = String(tx.txId || tx.bankTxId || row.id || '').trim();
+      const alreadyCountedViaVouchers = (txId ? (voucherTotalByBankTxId.get(txId) || 0) : 0)
+        || (row.id && row.id !== txId ? (voucherTotalByBankTxId.get(row.id) || 0) : 0);
+      const txTotalAmt = Math.max(0, Math.round(Number(tx.amount) || 0));
+      const effectiveRem = txTotalAmt > 0
+        ? Math.min(rawRem, Math.max(0, txTotalAmt - alreadyCountedViaVouchers))
+        : rawRem;
+      if (effectiveRem <= 0) continue;
+
       const dir = String(tx.direction || 'IN').trim().toUpperCase();
-      if (dir === 'OUT') unallocatedConfirmedOut += rem;
-      else unallocatedConfirmedIn += rem;
+      const srcBucket = verifiedCashflowBySource[txFundGroup] || verifiedCashflowBySource.OTHER_SOURCE;
+      if (dir === 'OUT') srcBucket.totalOut += effectiveRem;
+      else srcBucket.totalIn += effectiveRem;
+      srcBucket.netFlow = srcBucket.totalIn - srcBucket.totalOut;
+      srcBucket.count += 1;
+
+      if (fundAccountGroup !== 'ALL' && txFundGroup !== fundAccountGroup) continue;
+
+      unallocatedConfirmedCount += 1;
+      if (dir === 'OUT') unallocatedConfirmedOut += effectiveRem;
+      else unallocatedConfirmedIn += effectiveRem;
     }
   }
 
@@ -1101,6 +1360,7 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
       const d = row?.data || {};
       const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
       if (recEnv !== targetEnv || d.status === 'voided') continue;
+      if (!matchesTestDataFilter(d)) continue;
       if (d.isCarryForward !== true && !d.carryForwardFromPeriod && !d.closedPeriodKey) continue;
       const srcPeriod = String(d.carryForwardFromPeriod || d.closedPeriodKey || '').trim();
       const tgtPeriod = String(d.targetPeriod || toVnIsoDate(d.voucherDate || d.createdAt || '').slice(0, 7)).trim();
@@ -1159,7 +1419,7 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
     ? Array.from(expenseMap.values()).sort((a, b) => b.totalAmount - a.totalAmount)
     : [];
 
-  // Build alerts: missing NET, debt / overdue receivable, unresolved loyalty
+  // Build alerts & order-obligation debts (strictly by period/VP, NEVER split by bank account group)
   const todayIso = getVnDateParts().isoDate;
   const debtThreshold = Math.max(0, Number(finCfg.debtAlertThresholdVnd) || 0);
   const missingNetOrders = [];
@@ -1167,6 +1427,9 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
   const unresolvedLoyaltyOrders = [];
   let lockedOrdersCount = 0;
   let activeOrdersCount = 0;
+  let customerDebtReceivableVnd = 0;
+  let supplierDebtPayableVnd = 0;
+  let debtOrdersCount = 0;
 
   for (const o of activeReportingOrders) {
     if (isOrderInactive(o)) continue;
@@ -1183,9 +1446,19 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
       });
     }
 
+    const orderStatusLower = String(o.status || '').trim().toLowerCase();
     const tr = Math.max(0, Math.round(Number(o.totalReceivable) || 0));
     const ar = Math.max(0, Math.round(Number(o.actualReceived) || 0));
+    const tp = Math.max(0, Math.round(Number(o.totalPayable ?? o.totalNet) || 0));
+    const ap = Math.max(0, Math.round(Number(o.actualPaid) || 0));
     const remaining = Math.max(0, tr - ar);
+
+    if (orderStatusLower !== 'draft' && orderStatusLower !== 'draft_unsent') {
+      debtOrdersCount += 1;
+      customerDebtReceivableVnd += remaining;
+      supplierDebtPayableVnd += Math.max(0, tp - ap);
+    }
+
     const checkIn = normalizeIsoDate(o.checkIn || '');
     const isOverdue = Boolean(checkIn && checkIn <= todayIso && remaining > 0);
     if (remaining > 0 && (isOverdue || (debtThreshold > 0 && remaining >= debtThreshold))) {
@@ -1210,8 +1483,20 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
 
   debtWarningOrders.sort((a, b) => b.remainingReceivable - a.remainingReceivable);
 
+  const isSingleFundFiltered = fundAccountGroup !== 'ALL';
+  const debtScopeNote = isSingleFundFiltered
+    ? `Công nợ khách hàng và công nợ NCC được tính theo nghĩa vụ đơn hàng hợp lệ trong kỳ/văn phòng, không chia theo tài khoản nguồn tiền (${FUND_GROUP_VI_LABELS[fundAccountGroup] || fundAccountGroup}).`
+    : 'Công nợ khách hàng và công nợ NCC được tính theo nghĩa vụ đơn hàng hợp lệ trong kỳ/văn phòng.';
+
+  const confirmedCashIn = verifiedOrderCashIn + verifiedNonOrderCashIn + unallocatedConfirmedIn;
+  const confirmedCashOut = verifiedOrderCashOut + verifiedOpexCashOut + verifiedNonOrderOtherCashOut + unallocatedConfirmedOut;
+  const confirmedNetCashFlow = confirmedCashIn - confirmedCashOut;
+
   const metrics = perms.canViewFinancialColumns
-    ? rawMetrics
+    ? {
+      ...rawMetrics,
+      netCashFlow: perms.canSeeActualPaid ? confirmedNetCashFlow : rawMetrics.netCashFlow
+    }
     : {
       totalReceivable: rawMetrics.totalReceivable,
       actualReceived: rawMetrics.actualReceived,
@@ -1224,35 +1509,53 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
       vatAmountEstimated: null
     };
 
-  const confirmedCashIn = rawMetrics.actualReceived + nonOrderReceiptTotal + unallocatedConfirmedIn;
-  const confirmedCashOut = rawMetrics.actualPaid + rawMetrics.operatingExpenseTotal + nonOrderPaymentTotal + unallocatedConfirmedOut;
-
   const confirmedCashFlow = (perms.canViewFinancialColumns && perms.canSeeActualPaid)
     ? {
       actualReceived: confirmedCashIn,
-      orderActualReceived: rawMetrics.actualReceived,
-      nonOrderReceiptTotal,
+      confirmedCashIn,
+      orderActualReceived: verifiedOrderCashIn,
+      nonOrderReceiptTotal: verifiedNonOrderCashIn,
       unallocatedConfirmedIn,
       actualPaid: confirmedCashOut,
-      orderActualPaid: rawMetrics.actualPaid,
-      operatingExpensePaid: rawMetrics.operatingExpenseTotal,
-      nonOrderPaymentTotal,
+      confirmedCashOut,
+      orderActualPaid: verifiedOrderCashOut,
+      operatingExpensePaid: verifiedOpexCashOut,
+      nonOrderPaymentTotal: verifiedNonOrderOtherCashOut,
       unallocatedConfirmedOut,
-      netCashFlow: confirmedCashIn - confirmedCashOut,
+      netCashFlow: confirmedNetCashFlow,
+      fundAccountGroup,
+      fundAccountGroupLabel: FUND_GROUP_VI_LABELS[fundAccountGroup] || fundAccountGroup,
+      dateBasis: 'statement_tx_date',
+      verifiedVouchersCount: verifiedBankVouchers.length,
+      byFundAccountGroup: verifiedCashflowBySource,
       unallocatedConfirmedCount,
       unallocatedConfirmedAmount: unallocatedConfirmedIn - unallocatedConfirmedOut,
       excludedFundTransferCount,
       excludedFundTransferTotal,
-      excludedPendingReceiptCount
+      excludedPendingReceiptCount,
+      excludedUnverifiedBankCashCount,
+      excludedTestDataCount: excludedTestVouchersCount + excludedTestBankTxCount
     }
     : {
-      actualReceived: rawMetrics.actualReceived,
+      actualReceived: verifiedOrderCashIn,
+      confirmedCashIn: verifiedOrderCashIn,
       netCashFlow: null,
+      fundAccountGroup,
+      dateBasis: 'statement_tx_date',
       unallocatedConfirmedCount: 0,
       unallocatedConfirmedAmount: 0,
       excludedFundTransferCount: 0,
       excludedPendingReceiptCount: 0
     };
+
+  const businessDebt = {
+    customerReceivableVnd: customerDebtReceivableVnd,
+    supplierPayableVnd: perms.canViewFinancialColumns ? supplierDebtPayableVnd : null,
+    ordersCount: debtOrdersCount,
+    filteredByFundAccountGroup: false,
+    fundAccountGroupApplied: 'ALL_ORDERS_SCOPE',
+    debtScopeNote
+  };
 
   const businessPnl = perms.canViewFinancialColumns
     ? {
@@ -1291,29 +1594,84 @@ async function handleFinanceDashboard(env, saToken, actor, body, config, fetcher
     ? buildAccountGroupBreakdown(filteredVouchers)
     : null;
 
+  const testDataRecords = [];
+  if (canToggleTestData && includeTestData) {
+    for (const o of allEnvOrderByCode.values()) {
+      if (isRecordTestData(o) && testDataRecords.length < 100) {
+        testDataRecords.push({
+          recordType: 'order',
+          id: o.orderCode,
+          orderCode: o.orderCode,
+          label: sanitizeOpsText(o.guestRepName || o.primaryServiceName || o.orderCode, 80),
+          amountVnd: Math.max(0, Math.round(Number(o.totalReceivable) || 0)),
+          dateIso: toVnIsoDate(o.checkIn || o.bookedDate || o.createdAt || ''),
+          branchCode: formatCanonicalBranchCode(o.branchCode || o.branch || ''),
+          isTestData: true
+        });
+      }
+    }
+    for (const row of voucherRows) {
+      const vd = row?.data || {};
+      const vEnv = vd.dataEnv === 'live' ? 'live' : 'pilot';
+      if (vEnv !== targetEnv || !isRecordTestData(vd)) continue;
+      if (testDataRecords.length >= 100) break;
+      const vid = String(vd.voucherNo || vd.voucherId || row.id || '').trim();
+      testDataRecords.push({
+        recordType: 'voucher',
+        id: vid,
+        voucherNo: vid,
+        orderCode: String(vd.orderCode || '').trim().toUpperCase(),
+        voucherType: normalizeVoucherType(vd.voucherType),
+        fundAccountGroup: resolveRealFundSourceKey(vd),
+        amountVnd: Math.max(0, Math.round(Number(vd.amount) || 0)),
+        dateIso: resolveStatementTxDateIso(vd) || toVnIsoDate(vd.voucherDate || vd.createdAt || ''),
+        isTestData: true
+      });
+    }
+  }
+
   return jsonResponse({
     ok: true,
     dataEnv: targetEnv,
     scope: clamped.scope,
     permissions: perms,
     period,
+    fundAccountGroup,
+    supportedFundAccountGroups: [...FUND_ACCOUNT_GROUP_FILTER_VALUES],
+    dataTruncatedWarning,
+    truncatedCollections,
+    queryLimit: DASHBOARD_QUERY_LIMIT,
+    debtScopeNote,
+    canToggleTestData,
+    includeTestData,
+    testDataMode,
+    testDataRecords,
     filters: {
       branch: clamped.branchFilter,
-      salesEmail: clamped.salesEmailFilter
+      salesEmail: clamped.salesEmailFilter,
+      fundAccountGroup,
+      includeTestData,
+      testDataMode
     },
     counts: {
       totalOrders: filteredOrders.length,
       activeOrders: activeOrdersCount,
       lockedOrders: lockedOrdersCount,
       vouchersCount: filteredVouchers.length,
+      verifiedBankVouchersCount: verifiedBankVouchers.length,
       excludedFundTransferCount,
-      excludedPendingReceiptCount
+      excludedPendingReceiptCount,
+      excludedUnverifiedBankCashCount,
+      excludedTestOrdersCount,
+      excludedTestVouchersCount,
+      excludedTestBankTxCount
     },
     orderProfitOperational: metrics.orderProfitOperational,
     netCashFlow: metrics.netCashFlow,
     accountingGrossProfit: metrics.accountingGrossProfit,
     metrics,
     confirmedCashFlow,
+    businessDebt,
     businessPnl,
     accountGroupBreakdown,
     cancelledOrdersSummary,
@@ -1730,6 +2088,12 @@ function normalizeKpiTargetsToMap(rawTargets, fallbackYm = '') {
     if (kpiVal === null && targetOrdersCount === null) continue;
     const branchCode = formatCanonicalBranchCode(rec.branchCode || rec.branch || '') || sanitizeOpsText(rec.branchCode || '', 24).toUpperCase();
     const resolvedYm = String(rec.periodYm || rec.ym || fallbackYm || '').trim();
+    const compositeKey = buildKpiCompositeKey(sid, branchCode);
+    const hasBaseline = Object.prototype.hasOwnProperty.call(rec, 'lastSyncedSheetTargetVnd');
+    const rawBaseline = hasBaseline ? Number(rec.lastSyncedSheetTargetVnd) : NaN;
+    const baselineVal = hasBaseline
+      ? (rec.lastSyncedSheetTargetVnd === null || rec.lastSyncedSheetTargetVnd === '' ? null : (Number.isFinite(rawBaseline) && rawBaseline > 0 ? Math.round(rawBaseline) : null))
+      : undefined;
     out[sid] = {
       ym: resolvedYm,
       periodYm: resolvedYm,
@@ -1738,12 +2102,21 @@ function normalizeKpiTargetsToMap(rawTargets, fallbackYm = '') {
       staffEmail: sanitizeOpsText(rec.staffEmail || '', 120).toLowerCase(),
       branchCode,
       branch: sanitizeOpsText(rec.branch || branchCode || '', 40),
+      compositeKey,
       kpiTargetVnd: kpiVal,
       targetVnd: kpiVal,
       targetProfitVnd: kpiVal,
+      hasKpi: kpiVal !== null && kpiVal > 0,
+      kpiStatusLabel: kpiVal !== null && kpiVal > 0 ? 'Đã giao KPI' : 'Chưa giao KPI',
       targetOrdersCount,
       manualOverride: rec.manualOverride === true,
       editedByFounder: rec.editedByFounder === true,
+      ...(hasBaseline ? { lastSyncedSheetTargetVnd: baselineVal } : {}),
+      ...(rec.lastSyncedSheetAt ? { lastSyncedSheetAt: sanitizeOpsText(rec.lastSyncedSheetAt, 40) } : {}),
+      ...(rec.sheetSyncState ? { sheetSyncState: sanitizeOpsText(rec.sheetSyncState, 32) } : {}),
+      ...(rec.sourceRowNumber ? { sourceRowNumber: Number(rec.sourceRowNumber) || null } : {}),
+      ...(rec.rowExistsOnSheet !== undefined ? { rowExistsOnSheet: rec.rowExistsOnSheet === true } : {}),
+      ...(Object.prototype.hasOwnProperty.call(rec, 'conflictSheetTargetVnd') ? { conflictSheetTargetVnd: rec.conflictSheetTargetVnd } : {}),
       source: sanitizeOpsText(rec.source || '', 48),
       sourceSheetId: sanitizeOpsText(rec.sourceSheetId || '', 80),
       sourceGid: sanitizeOpsText(rec.sourceGid || '', 32),
@@ -1753,6 +2126,161 @@ function normalizeKpiTargetsToMap(rawTargets, fallbackYm = '') {
     };
   }
   return out;
+}
+
+function normalizeKpiTargetsByCompositeKey(docData, fallbackYm = '') {
+  const out = {};
+  const addEntry = (rawKey, rawVal) => {
+    if (!rawVal || typeof rawVal !== 'object') return;
+    const sid = sanitizeOpsText(rawVal.staffId || String(rawKey || '').split('__')[0] || '', 32).toUpperCase();
+    if (!sid) return;
+    const rawBr = rawVal.branchCode || rawVal.branch || (String(rawKey || '').includes('__') ? String(rawKey).split('__')[1] : '');
+    const branchCode = rawBr === 'ALL'
+      ? ''
+      : (formatCanonicalBranchCode(rawBr) || sanitizeOpsText(rawBr, 24).toUpperCase());
+    const compositeKey = buildKpiCompositeKey(sid, branchCode);
+    if (!compositeKey) return;
+    const picked = rawVal.kpiTargetVnd !== undefined
+      ? rawVal.kpiTargetVnd
+      : (rawVal.targetVnd !== undefined ? rawVal.targetVnd : rawVal.targetProfitVnd);
+    const numKpi = (picked !== null && picked !== undefined && String(picked).trim() !== '')
+      ? Number(String(picked).replace(/[.,\sđvnd]/gi, ''))
+      : NaN;
+    const kpiVal = Number.isFinite(numKpi) && numKpi > 0 ? Math.round(numKpi) : null;
+    const resolvedYm = String(rawVal.periodYm || rawVal.ym || fallbackYm || '').trim();
+    const hasBaseline = Object.prototype.hasOwnProperty.call(rawVal, 'lastSyncedSheetTargetVnd');
+    const rawBaseline = hasBaseline ? Number(rawVal.lastSyncedSheetTargetVnd) : NaN;
+    const baselineVal = hasBaseline
+      ? (rawVal.lastSyncedSheetTargetVnd === null || rawVal.lastSyncedSheetTargetVnd === '' ? null : (Number.isFinite(rawBaseline) && rawBaseline > 0 ? Math.round(rawBaseline) : null))
+      : undefined;
+    out[compositeKey] = {
+      ym: resolvedYm,
+      periodYm: resolvedYm,
+      staffId: sid,
+      staffName: sanitizeOpsText(rawVal.staffName || '', 80),
+      staffEmail: sanitizeOpsText(rawVal.staffEmail || '', 120).toLowerCase(),
+      branchCode,
+      branch: sanitizeOpsText(rawVal.branch || branchCode || '', 40),
+      compositeKey,
+      kpiTargetVnd: kpiVal,
+      targetVnd: kpiVal,
+      targetProfitVnd: kpiVal,
+      hasKpi: kpiVal !== null && kpiVal > 0,
+      kpiStatusLabel: kpiVal !== null && kpiVal > 0 ? 'Đã giao KPI' : 'Chưa giao KPI',
+      targetOrdersCount: rawVal.targetOrdersCount ?? null,
+      manualOverride: rawVal.manualOverride === true,
+      editedByFounder: rawVal.editedByFounder === true,
+      ...(hasBaseline ? { lastSyncedSheetTargetVnd: baselineVal } : {}),
+      ...(rawVal.lastSyncedSheetAt ? { lastSyncedSheetAt: sanitizeOpsText(rawVal.lastSyncedSheetAt, 40) } : {}),
+      ...(rawVal.sheetSyncState ? { sheetSyncState: sanitizeOpsText(rawVal.sheetSyncState, 32) } : {}),
+      ...(rawVal.sourceRowNumber ? { sourceRowNumber: Number(rawVal.sourceRowNumber) || null } : {}),
+      ...(rawVal.rowExistsOnSheet !== undefined ? { rowExistsOnSheet: rawVal.rowExistsOnSheet === true } : {}),
+      ...(Object.prototype.hasOwnProperty.call(rawVal, 'conflictSheetTargetVnd') ? { conflictSheetTargetVnd: rawVal.conflictSheetTargetVnd } : {}),
+      source: sanitizeOpsText(rawVal.source || '', 48),
+      sourceSheetId: sanitizeOpsText(rawVal.sourceSheetId || '', 80),
+      sourceGid: sanitizeOpsText(rawVal.sourceGid || '', 32),
+      updatedAt: sanitizeOpsText(rawVal.updatedAt || '', 40),
+      updatedBy: sanitizeOpsText(rawVal.updatedBy || '', 120),
+      note: sanitizeOpsText(rawVal.note || '', 200)
+    };
+  };
+
+  if (docData?.targetsByCompositeKey && typeof docData.targetsByCompositeKey === 'object') {
+    for (const [k, v] of Object.entries(docData.targetsByCompositeKey)) {
+      addEntry(k, v);
+    }
+  }
+  const legacyMap = normalizeKpiTargetsToMap(docData?.targets, fallbackYm);
+  for (const [sid, rec] of Object.entries(legacyMap)) {
+    const ck = rec.compositeKey || buildKpiCompositeKey(sid, rec.branchCode);
+    if (ck && !out[ck]) {
+      out[ck] = { ...rec, compositeKey: ck };
+    }
+  }
+  return out;
+}
+
+function extractPositiveTargetsMapFromComposite(targetsByCompositeKey = {}) {
+  const out = {};
+  for (const rec of Object.values(targetsByCompositeKey || {})) {
+    if (!rec || typeof rec !== 'object' || !rec.staffId) continue;
+    const hasPosKpi = rec.kpiTargetVnd !== null && rec.kpiTargetVnd !== undefined && Number(rec.kpiTargetVnd) > 0;
+    const hasOrders = rec.targetOrdersCount !== null && rec.targetOrdersCount !== undefined;
+    if (!hasPosKpi && !hasOrders) continue;
+    out[rec.staffId] = rec;
+  }
+  return out;
+}
+
+function convertSheetSerialToYmIfNeeded(rawCell) {
+  if (typeof rawCell === 'number' && Number.isFinite(rawCell) && rawCell >= 40000 && rawCell <= 65000) {
+    const utcMs = Math.round((rawCell - 25569) * 86400000);
+    const d = new Date(utcMs);
+    if (Number.isFinite(d.getTime())) {
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    }
+  }
+  return rawCell;
+}
+
+async function readCashflowRow68LiveSheet({
+  googleToken,
+  fetcher,
+  targetYear = 2027,
+  valueRenderOption = 'FORMATTED_VALUE'
+}) {
+  const metaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CASHFLOW_2026_2027_SHEET_ID)}?fields=sheets.properties(sheetId,title)`;
+  const metaRes = await fetcher(metaUrl, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${googleToken}` }
+  });
+  if (!metaRes.ok) {
+    return { ok: false, httpStatus: metaRes.status, errorCode: `CASHFLOW_META_${metaRes.status}` };
+  }
+  const metaJson = await metaRes.json().catch(() => ({}));
+  const sheetList = Array.isArray(metaJson?.sheets) ? metaJson.sheets : [];
+  const targetSheet = sheetList.find(
+    (s) => String(s?.properties?.sheetId ?? '') === String(CASHFLOW_KPI_TAB_GID)
+  );
+  if (!targetSheet?.properties?.title) {
+    return { ok: false, httpStatus: 404, errorCode: 'CASHFLOW_KPI_GID_NOT_FOUND' };
+  }
+
+  const tabTitle = String(targetSheet.properties.title);
+  const readRange = `'${tabTitle.replace(/'/g, "''")}'!${CASHFLOW_KPI_ROW68_READ_RANGE}`;
+  const readUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CASHFLOW_2026_2027_SHEET_ID)}/values/${encodeURIComponent(readRange)}?valueRenderOption=${encodeURIComponent(valueRenderOption)}`;
+  const res = await fetcher(readUrl, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${googleToken}` }
+  });
+  if (!res.ok) {
+    return { ok: false, httpStatus: res.status, errorCode: `CASHFLOW_READ_${res.status}`, tabTitle };
+  }
+
+  const valJson = await res.json().catch(() => ({}));
+  const rawValues = Array.isArray(valJson?.values) ? valJson.values : [];
+  const normalizedValues = rawValues.map((row) => {
+    if (!Array.isArray(row) || row.length === 0) return row;
+    const copy = [...row];
+    copy[0] = convertSheetSerialToYmIfNeeded(copy[0]);
+    return copy;
+  });
+
+  const parsed = parseCashflowKpiSheetRows(normalizedValues, {
+    targetYear,
+    headerHintRow: CASHFLOW_KPI_ROW68_HEADER_ROW,
+    startRowNumber: CASHFLOW_KPI_ROW68_HEADER_ROW,
+    sheetId: CASHFLOW_2026_2027_SHEET_ID,
+    gid: CASHFLOW_KPI_TAB_GID
+  });
+
+  return {
+    ok: true,
+    tabTitle,
+    readRange,
+    rawValues,
+    parsed
+  };
 }
 
 function isFounderManualKpiEntry(rec) {
@@ -1790,10 +2318,13 @@ export async function maybeRunLazyBackgroundKpiSync({
     source: useCashflow2027 ? 'cashflow_sheet_2026_2027' : 'legacy_kpi_sheet_2026',
     sheetId: kpiSheetId,
     gid: useCashflow2027 ? CASHFLOW_KPI_TAB_GID : '',
+    readRange: useCashflow2027 ? CASHFLOW_KPI_ROW68_READ_RANGE : KPI_SHEET_READ_RANGE,
     syncedMonthsCount: 0,
     rejectedCount: 0,
     blockedLegacy2027Count: 0,
     skippedManualOverridesCount: 0,
+    conflictsCount: 0,
+    duplicateCompositeKeys: [],
     skippedByTtl: false,
     skippedByHash: false,
     skippedByCooldown: false
@@ -1861,47 +2392,24 @@ export async function maybeRunLazyBackgroundKpiSync({
   try {
     const googleToken = await getGoogleSheetsDriveSaToken(env, fetcher);
 
-    /* ---------- BRANCH 1: >= 2027-01 CASHFLOW 2026-2027 SHEET (gid=2026102601) ---------- */
+    /* ---------- BRANCH 1: >= 2027-01 CASHFLOW 2026-2027 SHEET (gid=2026102601, A68:E2500, 2-Way Reconcile) ---------- */
     if (useCashflow2027) {
-      const metaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CASHFLOW_2026_2027_SHEET_ID)}?fields=sheets.properties(sheetId,title)`;
-      const metaRes = await fetcher(metaUrl, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${googleToken}` }
+      const targetYear = Math.max(2027, Number(String(requestedYm || '').slice(0, 4)) || 2027);
+      const liveSheet = await readCashflowRow68LiveSheet({
+        googleToken,
+        fetcher,
+        targetYear,
+        valueRenderOption: 'FORMATTED_VALUE'
       });
-      if (!metaRes.ok) {
-        await recordSoftErrorCooldown(metaRes.status, `CASHFLOW_META_${metaRes.status}`);
+      if (!liveSheet.ok) {
+        await recordSoftErrorCooldown(liveSheet.httpStatus, liveSheet.errorCode);
         bgSync.status = 'failed_soft';
-        bgSync.httpStatus = metaRes.status;
-        return { kpiDoc: initialKpiDoc, bgSync };
-      }
-      const metaJson = await metaRes.json().catch(() => ({}));
-      const sheetList = Array.isArray(metaJson?.sheets) ? metaJson.sheets : [];
-      const targetSheet = sheetList.find(
-        (s) => String(s?.properties?.sheetId ?? '') === String(CASHFLOW_KPI_TAB_GID)
-      );
-      if (!targetSheet?.properties?.title) {
-        await recordSoftErrorCooldown(404, 'CASHFLOW_KPI_GID_NOT_FOUND');
-        bgSync.status = 'failed_soft';
-        bgSync.errorCode = 'CASHFLOW_KPI_GID_NOT_FOUND';
+        bgSync.httpStatus = liveSheet.httpStatus;
+        bgSync.errorCode = liveSheet.errorCode;
         return { kpiDoc: initialKpiDoc, bgSync };
       }
 
-      const tabTitle = String(targetSheet.properties.title);
-      const readRange = `'${tabTitle.replace(/'/g, "''")}'!A1:Z300`;
-      const readUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CASHFLOW_2026_2027_SHEET_ID)}/values/${encodeURIComponent(readRange)}?valueRenderOption=FORMATTED_VALUE`;
-      const res = await fetcher(readUrl, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${googleToken}` }
-      });
-      if (!res.ok) {
-        await recordSoftErrorCooldown(res.status, `CASHFLOW_READ_${res.status}`);
-        bgSync.status = 'failed_soft';
-        bgSync.httpStatus = res.status;
-        return { kpiDoc: initialKpiDoc, bgSync };
-      }
-
-      const valJson = await res.json().catch(() => ({}));
-      const rawValues = Array.isArray(valJson?.values) ? valJson.values : [];
+      const rawValues = liveSheet.rawValues;
       const contentSha256 = await sha256HexEdge(JSON.stringify(rawValues));
 
       if (metaDoc?.lastContentSha256 && metaDoc.lastContentSha256 === contentSha256) {
@@ -1915,6 +2423,7 @@ export async function maybeRunLazyBackgroundKpiSync({
             dataEnv: targetEnv,
             sheetId: CASHFLOW_2026_2027_SHEET_ID,
             gid: CASHFLOW_KPI_TAB_GID,
+            tabTitle: liveSheet.tabTitle,
             lastSyncedAt: nowIso,
             lastSyncedAtMs: nowMs,
             lastContentSha256: contentSha256,
@@ -1930,12 +2439,7 @@ export async function maybeRunLazyBackgroundKpiSync({
         return { kpiDoc: initialKpiDoc, bgSync };
       }
 
-      const targetYear = Math.max(2027, Number(String(requestedYm || '').slice(0, 4)) || 2027);
-      const parsed = parseCashflowKpiSheetRows(rawValues, {
-        targetYear,
-        sheetId: CASHFLOW_2026_2027_SHEET_ID,
-        gid: CASHFLOW_KPI_TAB_GID
-      });
+      const parsed = liveSheet.parsed;
       if (!parsed.ok) {
         await recordSoftErrorCooldown(422, parsed.errorCode || 'CASHFLOW_KPI_PARSE_FAILED');
         bgSync.status = 'failed_soft';
@@ -1943,12 +2447,13 @@ export async function maybeRunLazyBackgroundKpiSync({
         return { kpiDoc: initialKpiDoc, bgSync };
       }
 
-      const candidateMonths = Object.keys(parsed.monthsByYm || {})
-        .filter((m) => shouldUseCashflowKpiSource(m))
-        .sort();
-      const existingDocsByYm = {};
-      const existingRawDocsByYm = {};
+      const candidateMonthsSet = new Set([
+        ...Object.keys(parsed.monthsByYm || {}),
+        ...Object.keys(parsed.monthsByCompositeKey || {})
+      ].filter((m) => shouldUseCashflowKpiSource(m)));
+      const candidateMonths = Array.from(candidateMonthsSet).sort();
 
+      const existingRawDocsByYm = {};
       if (candidateMonths.length > 0) {
         const monthDocNames = candidateMonths.map((m) =>
           fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, cleanOpsDocId(`${targetEnv}_${m}`, 48))
@@ -1957,44 +2462,74 @@ export async function maybeRunLazyBackgroundKpiSync({
         for (const m of candidateMonths) {
           const mDocId = cleanOpsDocId(`${targetEnv}_${m}`, 48);
           const snap = existingSnapMap.get(fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, mDocId));
-          const prevData = snap?.exists && snap.data ? snap.data : {};
-          existingRawDocsByYm[m] = prevData;
-          existingDocsByYm[m] = {
-            ...prevData,
-            ym: m,
-            periodYm: m,
-            targetsByStaff: normalizeKpiTargetsToMap(prevData.targets, m)
-          };
+          existingRawDocsByYm[m] = snap?.exists && snap.data ? snap.data : {};
         }
       }
 
-      const merged = mergeKpiTargetsPreservingFounderEdits(parsed.monthsByYm, existingDocsByYm);
       const docsToWrite = new Map();
       const syncedMonths = [];
+      const skippedManualOverrides = [];
+      const allConflicts = [];
+      const allDuplicateKeys = [];
+      const skippedPre2027 = (parsed.skippedPre2027Rows || []).map((r) => r.ym);
 
       for (const m of candidateMonths) {
         if (!shouldUseCashflowKpiSource(m)) continue;
         const prevDoc = existingRawDocsByYm[m] || {};
         if (prevDoc.manualOverride === true || prevDoc.editedByFounder === true) {
+          skippedManualOverrides.push({ ym: m, staffId: '*', reason: 'MONTH_MANUAL_OVERRIDE' });
           continue;
         }
-        const mergedMonthDoc = merged.mergedByYm[m];
-        if (!mergedMonthDoc) continue;
-        const targetsMap = mergedMonthDoc.targetsByStaff || {};
+
+        const localTargetsByCompositeKey = normalizeKpiTargetsByCompositeKey(prevDoc, m);
+        const localTargets = normalizeKpiTargetsToMap(prevDoc.targets, m);
+        const recResult = reconcileCashflowRow68TwoWay(
+          { targets: localTargets, targetsByCompositeKey: localTargetsByCompositeKey },
+          parsed,
+          m,
+          { nowIso }
+        );
+
+        if (recResult.errorCode === 'KPI_SHEET_DUPLICATE_KEY') {
+          allDuplicateKeys.push(...(recResult.duplicateCompositeKeys || []));
+          continue;
+        }
+
+        for (const c of (recResult.conflicts || [])) {
+          allConflicts.push(c);
+          const prevEntry = localTargetsByCompositeKey[c.compositeKey] || localTargets[c.staffId];
+          if (isFounderManualKpiEntry(prevEntry)) {
+            skippedManualOverrides.push({ ym: m, staffId: c.staffId, reason: 'STAFF_MANUAL_OVERRIDE' });
+          }
+        }
+
+        const nextTargetsByComposite = recResult.targetsByCompositeKey || {};
+        const nextTargetsMap = extractPositiveTargetsMapFromComposite(nextTargetsByComposite);
         const mDocId = cleanOpsDocId(`${targetEnv}_${m}`, 48);
-        const hasManualStaff = Object.values(targetsMap).some((t) => isFounderManualKpiEntry(t));
+        const hasManualStaff = Object.values(nextTargetsByComposite).some((t) => isFounderManualKpiEntry(t));
+        const monthSyncState = (recResult.conflicts || []).length > 0
+          ? 'conflict'
+          : ((recResult.pendingWebWritebacks || []).length > 0 ? 'pending_writeback' : 'synced');
+
         docsToWrite.set(m, {
           ...prevDoc,
           docId: mDocId,
           dataEnv: targetEnv,
           ym: m,
           periodYm: m,
-          targets: targetsMap,
-          targetCount: Object.keys(targetsMap).length,
+          targets: nextTargetsMap,
+          targetsByCompositeKey: nextTargetsByComposite,
+          targetCount: Object.keys(nextTargetsMap).length,
+          conflicts: recResult.conflicts || [],
+          pendingWebWritebacks: recResult.pendingWebWritebacks || [],
+          sheetSyncState: monthSyncState,
+          tableFormat: parsed.tableFormat,
           sourceSheetId: CASHFLOW_2026_2027_SHEET_ID,
           sourceGid: CASHFLOW_KPI_TAB_GID,
+          sourceTabTitle: liveSheet.tabTitle,
           source: 'cashflow_sheet_2026_2027',
           hasFounderManualOverrides: hasManualStaff,
+          lastSyncedSheetAt: nowIso,
           updatedBy: 'system:kpi_bg_sync_cf2027',
           updatedAt: nowIso
         });
@@ -2010,12 +2545,16 @@ export async function maybeRunLazyBackgroundKpiSync({
           dataEnv: targetEnv,
           sheetId: CASHFLOW_2026_2027_SHEET_ID,
           gid: CASHFLOW_KPI_TAB_GID,
+          tabTitle: liveSheet.tabTitle,
+          tableFormat: parsed.tableFormat,
           lastSyncedAt: nowIso,
           lastSyncedAtMs: nowMs,
           lastContentSha256: contentSha256,
           syncedMonths,
-          skippedManualOverridesCount: merged.skippedManualOverrides.length,
-          skippedPre2027Count: merged.skippedPre2027.length,
+          skippedManualOverridesCount: skippedManualOverrides.length,
+          conflictsCount: allConflicts.length,
+          duplicateCompositeKeysCount: allDuplicateKeys.length,
+          skippedPre2027Count: skippedPre2027.length,
           warnings: parsed.warnings || [],
           lastErrorAt: '',
           lastErrorAtMs: 0,
@@ -2023,11 +2562,15 @@ export async function maybeRunLazyBackgroundKpiSync({
         });
       }, { maxRetries: 1, fetcher });
 
-      bgSync.status = 'synced';
+      bgSync.status = allDuplicateKeys.length > 0 ? 'duplicate_key_warning' : 'synced';
+      bgSync.tableFormat = parsed.tableFormat;
       bgSync.syncedMonthsCount = syncedMonths.length;
-      bgSync.skippedManualOverridesCount = merged.skippedManualOverrides.length;
-      bgSync.skippedManualOverrides = merged.skippedManualOverrides;
-      bgSync.skippedPre2027 = merged.skippedPre2027;
+      bgSync.skippedManualOverridesCount = skippedManualOverrides.length;
+      bgSync.skippedManualOverrides = skippedManualOverrides;
+      bgSync.conflictsCount = allConflicts.length;
+      bgSync.conflicts = allConflicts;
+      bgSync.duplicateCompositeKeys = allDuplicateKeys;
+      bgSync.skippedPre2027 = skippedPre2027;
       bgSync.warnings = parsed.warnings || [];
 
       const updatedDocForYm = docsToWrite.has(requestedYm) ? docsToWrite.get(requestedYm) : initialKpiDoc;
@@ -2239,60 +2782,87 @@ export async function maybeRunLazyBackgroundKpiSync({
   }
 }
 
-function buildKpiResponseRows(scopedTargets = {}, scopedStaffList = [], ym = '', fallbackSource = '') {
-  const byStaffId = new Map();
+function buildKpiResponseRows(scopedTargets = {}, scopedStaffList = [], ym = '', fallbackSource = '', scopedTargetsByCompositeKey = null) {
+  const byKey = new Map();
   const staffById = new Map();
   for (const s of (Array.isArray(scopedStaffList) ? scopedStaffList : [])) {
     if (s?.staffId) staffById.set(String(s.staffId).toUpperCase(), s);
   }
-  for (const [sid, t] of Object.entries(scopedTargets || {})) {
-    const cleanSid = String(sid || t?.staffId || '').trim().toUpperCase();
+
+  const sourceEntries = (scopedTargetsByCompositeKey && Object.keys(scopedTargetsByCompositeKey).length > 0)
+    ? Object.values(scopedTargetsByCompositeKey)
+    : Object.entries(scopedTargets || {}).map(([sid, t]) => ({ staffId: sid, ...(t || {}) }));
+
+  for (const t of sourceEntries) {
+    const cleanSid = String(t?.staffId || '').trim().toUpperCase();
     if (!cleanSid) continue;
     const staffRec = staffById.get(cleanSid);
-    const val = t?.kpiTargetVnd ?? t?.targetVnd ?? t?.targetProfitVnd ?? null;
-    byStaffId.set(cleanSid, {
+    const branchCode = formatCanonicalBranchCode(t?.branchCode || t?.branch || staffRec?.branchCode || '')
+      || sanitizeOpsText(t?.branchCode || staffRec?.branchCode || '', 24).toUpperCase();
+    const compositeKey = t?.compositeKey || buildKpiCompositeKey(cleanSid, branchCode);
+    const rawVal = t?.kpiTargetVnd ?? t?.targetVnd ?? t?.targetProfitVnd ?? null;
+    const numVal = (rawVal !== null && rawVal !== undefined && String(rawVal).trim() !== '') ? Number(rawVal) : NaN;
+    const val = Number.isFinite(numVal) && numVal > 0 ? Math.round(numVal) : null;
+    const hasKpi = val !== null;
+    byKey.set(compositeKey, {
       ym,
       periodYm: ym,
       staffId: cleanSid,
       staffName: t?.staffName || staffRec?.staffName || cleanSid,
       staffEmail: t?.staffEmail || staffRec?.staffEmail || '',
-      branchCode: t?.branchCode || staffRec?.branchCode || '',
-      branch: t?.branch || t?.branchCode || staffRec?.branchCode || '',
+      branchCode,
+      branch: t?.branch || branchCode || '',
+      compositeKey,
       kpiTargetVnd: val,
       targetVnd: val,
       targetProfitVnd: val,
       targetOrdersCount: t?.targetOrdersCount ?? null,
       manualOverride: t?.manualOverride === true,
       editedByFounder: t?.editedByFounder === true,
+      sheetSyncState: t?.sheetSyncState || (hasKpi ? 'synced' : 'unassigned'),
+      lastSyncedSheetTargetVnd: Object.prototype.hasOwnProperty.call(t || {}, 'lastSyncedSheetTargetVnd')
+        ? t.lastSyncedSheetTargetVnd
+        : null,
+      lastSyncedSheetAt: t?.lastSyncedSheetAt || '',
+      ...(Object.prototype.hasOwnProperty.call(t || {}, 'conflictSheetTargetVnd')
+        ? { conflictSheetTargetVnd: t.conflictSheetTargetVnd }
+        : {}),
+      sourceRowNumber: t?.sourceRowNumber || null,
       source: t?.source || fallbackSource || '',
       note: t?.note || '',
-      hasKpi: val !== null && val !== undefined && Number(val) > 0
+      hasKpi,
+      kpiStatusLabel: hasKpi ? 'Đã giao KPI' : 'Chưa giao KPI'
     });
   }
-  for (const s of (Array.isArray(scopedStaffList) ? scopedStaffList : [])) {
-    const cleanSid = String(s?.staffId || '').trim().toUpperCase();
-    if (!cleanSid || byStaffId.has(cleanSid)) continue;
-    if (s.active === false) continue;
-    byStaffId.set(cleanSid, {
-      ym,
-      periodYm: ym,
-      staffId: cleanSid,
-      staffName: s.staffName || cleanSid,
-      staffEmail: s.staffEmail || '',
-      branchCode: s.branchCode || '',
-      branch: s.branchCode || '',
-      kpiTargetVnd: null,
-      targetVnd: null,
-      targetProfitVnd: null,
-      targetOrdersCount: null,
-      manualOverride: false,
-      editedByFounder: false,
-      source: fallbackSource || '',
-      note: '',
-      hasKpi: false
+
+  return Array.from(byKey.values()).sort(
+    (a, b) => String(a.staffId).localeCompare(String(b.staffId))
+      || String(a.branchCode || '').localeCompare(String(b.branchCode || ''))
+  );
+}
+
+const KPI_POLICY_SETTINGS_DOC_TYPES = new Set(['mentorship_config', 'retention_config', 'company_net_profit']);
+
+function buildRawStaffProfilesForKpiEligibility(staffRows = []) {
+  const out = [];
+  for (const row of (Array.isArray(staffRows) ? staffRows : [])) {
+    const d = row?.data || {};
+    const staffId = sanitizeOpsText(d.staffId || d.T || row.id || '', 48).toUpperCase();
+    if (!staffId) continue;
+    const branchCode = formatCanonicalBranchCode(d.branchCode || d.branch || d.office || d.V || '')
+      || sanitizeOpsText(d.branchCode || d.branch || '', 24).toUpperCase();
+    out.push({
+      ...d,
+      staffId,
+      fullName: sanitizeOpsText(d.fullName || d.staffName || d.name || d.displayName || d.U || staffId, 80),
+      staffName: sanitizeOpsText(d.fullName || d.staffName || d.name || d.displayName || d.U || staffId, 80),
+      staffEmail: sanitizeOpsText(d.email || d.staffEmail || d.klvEmail || '', 120).toLowerCase(),
+      branchCode,
+      role: String(d.staffRole || d.role || '').trim().toLowerCase(),
+      staffRole: String(d.staffRole || d.role || '').trim().toLowerCase()
     });
   }
-  return Array.from(byStaffId.values()).sort((a, b) => String(a.staffId).localeCompare(String(b.staffId)));
+  return out;
 }
 
 async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, corsHeaders) {
@@ -2330,12 +2900,37 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
   const kpiDocName = fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, docId);
   const metaDocName = fsDocName(env, OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId);
 
-  const [initialBatchMap, staffRows] = await Promise.all([
+  const [initialBatchMap, staffRows, privatePolicyRows, identityMappingRows] = await Promise.all([
     fsBatchGetDocs(env, saToken, [kpiDocName, metaDocName], null, fetcher).catch(() => new Map()),
     isStaffListReadable
       ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, fetcher, 2, 250).catch(() => [])
+      : Promise.resolve([]),
+    (isStaffListReadable && useCashflow2027)
+      ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSION_POLICIES_PRIVATE, fetcher, 2, 250).catch(() => [])
+      : Promise.resolve([]),
+    (isStaffListReadable && useCashflow2027)
+      ? listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_IDENTITY_MAPPING, fetcher, 2, 250).catch(() => [])
       : Promise.resolve([])
   ]);
+
+  let envPolicies = [];
+  if (isStaffListReadable && useCashflow2027) {
+    const pickPolicies = (rows) => (Array.isArray(rows) ? rows : [])
+      .map((r) => r?.data || {})
+      .filter((d) => {
+        if (d.dataEnv && (d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) return false;
+        const dt = String(d.docType || '').trim().toLowerCase();
+        return !KPI_POLICY_SETTINGS_DOC_TYPES.has(dt);
+      });
+    envPolicies = pickPolicies(privatePolicyRows);
+    if (envPolicies.length === 0) {
+      const legacyPolicyRows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSION_POLICIES, fetcher, 2, 250).catch(() => []);
+      envPolicies = pickPolicies(legacyPolicyRows);
+    }
+  }
+  const envIdentityMappings = (Array.isArray(identityMappingRows) ? identityMappingRows : [])
+    .map((r) => r?.data || {})
+    .filter((d) => !d.dataEnv || (d.dataEnv === 'live' ? 'live' : 'pilot') === targetEnv);
 
   const initialKpiDoc = initialBatchMap.get(kpiDocName)?.exists ? (initialBatchMap.get(kpiDocName).data || {}) : null;
   const metaDoc = initialBatchMap.get(metaDocName)?.exists ? (initialBatchMap.get(metaDocName).data || {}) : null;
@@ -2352,7 +2947,8 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
     fetcher
   });
 
-  const allTargets = normalizeKpiTargetsToMap(effectiveKpiDoc?.targets, ym);
+  const allTargetsByCompositeKey = normalizeKpiTargetsByCompositeKey(effectiveKpiDoc, ym);
+  const allTargets = extractPositiveTargetsMapFromComposite(allTargetsByCompositeKey);
   const staff = buildStaffLookups(staffRows);
   const periodHasData = Object.keys(allTargets).length > 0;
   const periodMessage = periodHasData ? '' : 'Chưa có dữ liệu KPI kỳ này';
@@ -2362,18 +2958,27 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
   );
   const sourceSheetId = useCashflow2027 ? CASHFLOW_2026_2027_SHEET_ID : DEFAULT_KPI_SHEET_ID;
   const sourceGid = useCashflow2027 ? CASHFLOW_KPI_TAB_GID : '';
+  const docConflicts = Array.isArray(effectiveKpiDoc?.conflicts) ? effectiveKpiDoc.conflicts : [];
+  const docPendingWritebacks = Array.isArray(effectiveKpiDoc?.pendingWebWritebacks) ? effectiveKpiDoc.pendingWebWritebacks : [];
+  const docSyncState = effectiveKpiDoc?.sheetSyncState
+    || (docConflicts.length > 0 ? 'conflict' : (docPendingWritebacks.length > 0 ? 'pending_writeback' : (periodHasData ? 'synced' : 'unassigned')));
 
   if (rbac.kpiScope === 'self') {
     const mySid = String(actor.staffId || '').trim().toUpperCase();
     const myEmail = String(actor.email || '').trim().toLowerCase();
-    let myTarget = {};
-    if (mySid && allTargets[mySid]) {
-      myTarget = { [mySid]: allTargets[mySid] };
-    } else if (myEmail) {
-      const hit = Object.values(allTargets).find((t) => String(t?.staffEmail || '').toLowerCase() === myEmail);
-      if (hit?.staffId) myTarget = { [hit.staffId]: hit };
+    const myTarget = {};
+    const myTargetsByCompositeKey = {};
+    for (const [ck, rec] of Object.entries(allTargetsByCompositeKey)) {
+      const matchSid = mySid && rec.staffId === mySid;
+      const matchEmail = myEmail && rec.staffEmail && rec.staffEmail === myEmail;
+      if (matchSid || matchEmail) {
+        myTargetsByCompositeKey[ck] = rec;
+        if (rec.kpiTargetVnd !== null && rec.kpiTargetVnd > 0) {
+          myTarget[rec.staffId] = rec;
+        }
+      }
     }
-    const allSelfRows = buildKpiResponseRows(myTarget, [], ym, effectiveKpiDoc?.source || '');
+    const allSelfRows = buildKpiResponseRows(myTarget, [], ym, effectiveKpiDoc?.source || '', myTargetsByCompositeKey);
     const pagedSelf = paginateServerList(allSelfRows, body);
     return kpiJson({
       ok: true,
@@ -2392,8 +2997,22 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
       sourceGid,
       webKpiSyncTabName: WEB_KPI_SYNC_TAB_NAME,
       targets: myTarget,
+      targetsByCompositeKey: myTargetsByCompositeKey,
       targetCount: Object.keys(myTarget).length,
       staffList: [],
+      salesKpiRows: allSelfRows,
+      managerKpiRows: [],
+      excludedConflictStaff: [],
+      excludedStaffCount: 0,
+      eligibleSalesCount: allSelfRows.length,
+      assignedSalesCount: allSelfRows.filter((r) => r.hasKpi).length,
+      unassignedSalesCount: allSelfRows.filter((r) => !r.hasKpi).length,
+      managerCount: 0,
+      conflictCount: 0,
+      sheetSyncState: docSyncState,
+      conflicts: docConflicts.filter((c) => mySid && c.staffId === mySid),
+      pendingWebWritebacks: [],
+      duplicateCompositeKeys: [],
       items: pagedSelf.items,
       rows: pagedSelf.items,
       staffRows: pagedSelf.items,
@@ -2408,7 +3027,32 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
 
   let scopedStaffList = staff.list;
   let scopedTargets = allTargets;
+  let scopedTargetsByCompositeKey = allTargetsByCompositeKey;
   let branchFilter = '';
+
+  const filterTargetsForBranch = (targetBr) => {
+    const branchStaffIds = new Set(
+      staff.list
+        .filter((s) => formatCanonicalBranchCode(s.branchCode || '') === targetBr)
+        .map((s) => s.staffId)
+        .filter(Boolean)
+    );
+    const outComp = {};
+    for (const [ck, rec] of Object.entries(allTargetsByCompositeKey)) {
+      const tBranch = formatCanonicalBranchCode(rec?.branchCode || rec?.branch || '');
+      const staffRec = staff.byId.get(rec.staffId);
+      const resolvedBranch = tBranch || formatCanonicalBranchCode(staffRec?.branchCode || '');
+      if (tBranch) {
+        if (tBranch === targetBr) outComp[ck] = rec;
+      } else if ((resolvedBranch && resolvedBranch === targetBr) || branchStaffIds.has(rec.staffId)) {
+        outComp[ck] = rec;
+      }
+    }
+    return {
+      comp: outComp,
+      pos: extractPositiveTargetsMapFromComposite(outComp)
+    };
+  };
 
   // Fail-closed branch isolation for Branch Managers (NEVER bypassed by canViewAllBranches!)
   if (isBranchScope) {
@@ -2417,39 +3061,105 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
     if (!mgrBranch) {
       scopedStaffList = [];
       scopedTargets = {};
+      scopedTargetsByCompositeKey = {};
     } else {
       scopedStaffList = staff.list.filter((s) => formatCanonicalBranchCode(s.branchCode || '') === mgrBranch);
-      const allowedStaffIds = new Set(scopedStaffList.map((s) => s.staffId).filter(Boolean));
-      scopedTargets = {};
-      for (const [sid, t] of Object.entries(allTargets)) {
-        const tBranch = formatCanonicalBranchCode(t?.branchCode || t?.branch || '');
-        const staffRec = staff.byId.get(sid);
-        const resolvedBranch = tBranch || formatCanonicalBranchCode(staffRec?.branchCode || '');
-        if ((resolvedBranch && resolvedBranch === mgrBranch) || allowedStaffIds.has(sid)) {
-          scopedTargets[sid] = t;
-        }
-      }
+      const filtered = filterTargetsForBranch(mgrBranch);
+      scopedTargetsByCompositeKey = filtered.comp;
+      scopedTargets = filtered.pos;
     }
   } else if (isCompanyScope) {
     const reqBranch = formatCanonicalBranchCode(body?.branchCode || body?.branch || '');
     if (reqBranch) {
       branchFilter = reqBranch;
       scopedStaffList = staff.list.filter((s) => formatCanonicalBranchCode(s.branchCode || '') === reqBranch);
-      const allowedStaffIds = new Set(scopedStaffList.map((s) => s.staffId).filter(Boolean));
-      scopedTargets = {};
-      for (const [sid, t] of Object.entries(allTargets)) {
-        const tBranch = formatCanonicalBranchCode(t?.branchCode || t?.branch || '');
-        const staffRec = staff.byId.get(sid);
-        const resolvedBranch = tBranch || formatCanonicalBranchCode(staffRec?.branchCode || '');
-        if ((resolvedBranch && resolvedBranch === reqBranch) || allowedStaffIds.has(sid)) {
-          scopedTargets[sid] = t;
-        }
-      }
+      const filtered = filterTargetsForBranch(reqBranch);
+      scopedTargetsByCompositeKey = filtered.comp;
+      scopedTargets = filtered.pos;
     }
   }
 
-  const allScopedRows = buildKpiResponseRows(scopedTargets, scopedStaffList, ym, effectiveKpiDoc?.source || '');
-  const paged = paginateServerList(allScopedRows, body);
+  // M03: 4-Gate Dynamic Eligibility (0% hardcoded staff IDs/names; removes blind active-staff stuffing!)
+  const rawStaffProfiles = buildRawStaffProfilesForKpiEligibility(staffRows);
+  const eligibility = resolveEligibleKpiStaffForPeriod({
+    periodYm: ym,
+    branchCode: branchFilter,
+    staffProfiles: rawStaffProfiles,
+    commissionPolicies: envPolicies,
+    identityMappings: envIdentityMappings,
+    kpiTargetsByStaff: scopedTargets,
+    kpiTargetsByCompositeKey: scopedTargetsByCompositeKey
+  });
+
+  const excludedStaffIds = new Set(
+    [...(eligibility.excludedStaff || []), ...(eligibility.excludedConflictStaff || [])]
+      .map((x) => String(x?.staffId || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const managerStaffIds = new Set(
+    (eligibility.managerKpiRows || [])
+      .map((x) => String(x?.staffId || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+
+  // Merge eligible dynamic sales rows with any additional Dual-Key / target-only rows (never re-adding excluded/manager staff)
+  const salesRowByKey = new Map();
+  for (const r of (eligibility.salesKpiRows || [])) {
+    const ck = r.compositeKey || buildKpiCompositeKey(r.staffId, r.branchCode);
+    const matchedTarget = scopedTargetsByCompositeKey[ck] || scopedTargets[r.staffId] || null;
+    salesRowByKey.set(ck, {
+      ...r,
+      compositeKey: ck,
+      manualOverride: matchedTarget?.manualOverride === true,
+      editedByFounder: matchedTarget?.editedByFounder === true,
+      source: matchedTarget?.source || effectiveKpiDoc?.source || '',
+      sourceRowNumber: matchedTarget?.sourceRowNumber || null,
+      note: matchedTarget?.note || '',
+      ...(matchedTarget && Object.prototype.hasOwnProperty.call(matchedTarget, 'conflictSheetTargetVnd')
+        ? { conflictSheetTargetVnd: matchedTarget.conflictSheetTargetVnd }
+        : {})
+    });
+  }
+
+  const targetOnlyRows = buildKpiResponseRows(
+    scopedTargets,
+    scopedStaffList,
+    ym,
+    effectiveKpiDoc?.source || '',
+    scopedTargetsByCompositeKey
+  );
+  for (const tRow of targetOnlyRows) {
+    const sid = String(tRow.staffId || '').trim().toUpperCase();
+    if (!sid || excludedStaffIds.has(sid) || managerStaffIds.has(sid)) continue;
+    const ck = tRow.compositeKey || buildKpiCompositeKey(sid, tRow.branchCode);
+    if (!salesRowByKey.has(ck)) {
+      salesRowByKey.set(ck, {
+        ...tRow,
+        compositeKey: ck,
+        isBranchManager: false
+      });
+    }
+  }
+
+  const salesKpiRows = Array.from(salesRowByKey.values()).sort(
+    (a, b) => String(a.staffId).localeCompare(String(b.staffId))
+      || String(a.branchCode || '').localeCompare(String(b.branchCode || ''))
+  );
+  const managerKpiRows = (eligibility.managerKpiRows || []).map((r) => {
+    const ck = r.compositeKey || buildKpiCompositeKey(r.staffId, r.branchCode);
+    const matchedTarget = scopedTargetsByCompositeKey[ck] || scopedTargets[r.staffId] || null;
+    return {
+      ...r,
+      compositeKey: ck,
+      manualOverride: matchedTarget?.manualOverride === true,
+      editedByFounder: matchedTarget?.editedByFounder === true,
+      source: matchedTarget?.source || effectiveKpiDoc?.source || '',
+      sourceRowNumber: matchedTarget?.sourceRowNumber || null,
+      note: matchedTarget?.note || ''
+    };
+  });
+  const excludedConflictStaff = eligibility.excludedConflictStaff || [];
+  const paged = paginateServerList(salesKpiRows, body);
 
   return kpiJson({
     ok: true,
@@ -2468,8 +3178,22 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
     sourceGid,
     webKpiSyncTabName: WEB_KPI_SYNC_TAB_NAME,
     targets: scopedTargets,
+    targetsByCompositeKey: scopedTargetsByCompositeKey,
     targetCount: Object.keys(scopedTargets).length,
     staffList: scopedStaffList,
+    salesKpiRows,
+    managerKpiRows,
+    excludedConflictStaff,
+    excludedStaffCount: (eligibility.excludedStaff || []).length,
+    eligibleSalesCount: salesKpiRows.length,
+    assignedSalesCount: salesKpiRows.filter((r) => r.hasKpi).length,
+    unassignedSalesCount: salesKpiRows.filter((r) => !r.hasKpi).length,
+    managerCount: managerKpiRows.length,
+    conflictCount: excludedConflictStaff.length,
+    sheetSyncState: docSyncState,
+    conflicts: docConflicts,
+    pendingWebWritebacks: docPendingWritebacks,
+    duplicateCompositeKeys: bgSync.duplicateCompositeKeys || [],
     items: paged.items,
     rows: paged.items,
     staffRows: paged.items,
@@ -2506,10 +3230,18 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
   }
 
   const ym = normalizeYm(body?.periodYm || body?.ym || body?.month);
+  const useCashflow2027 = shouldUseCashflowKpiSource(ym);
   const docId = cleanOpsDocId(`${targetEnv}_${ym}`, 48);
+  const forceOverwriteStaffIds = Array.isArray(body?.forceOverwriteStaffIds)
+    ? body.forceOverwriteStaffIds.map((x) => String(x || '').trim().toUpperCase()).filter(Boolean)
+    : [];
+  const skipConflictStaffIds = Array.isArray(body?.skipConflictStaffIds)
+    ? body.skipConflictStaffIds.map((x) => String(x || '').trim().toUpperCase()).filter(Boolean)
+    : [];
+  const forceSet = new Set(forceOverwriteStaffIds);
+  const skipSet = new Set(skipConflictStaffIds);
 
   const rawInput = body?.targets;
-  const normalizedTargets = {};
   let entries = [];
   if (Array.isArray(rawInput)) {
     entries = rawInput;
@@ -2529,16 +3261,67 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
       targetVnd: body.targetVnd,
       kpiTargetVnd: body.kpiTargetVnd,
       targetProfitVnd: body.targetProfitVnd,
+      clearTarget: body.clearTarget === true,
       targetOrdersCount: body.targetOrdersCount,
+      expectedLastSyncedSheetTargetVnd: body.expectedLastSyncedSheetTargetVnd,
       note: body.note || ''
     }];
   }
 
+  // Load existing KPI doc up-front for retry support and optimistic-lock baseline check
+  const existingDocSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.KPI_TARGETS, docId, fetcher).catch(() => null);
+  const existingDocPre = existingDocSnap?.data && typeof existingDocSnap.data === 'object' ? existingDocSnap.data : {};
+  const existingCompPre = normalizeKpiTargetsByCompositeKey(existingDocPre, ym);
+  const existingTargetsPre = normalizeKpiTargetsToMap(existingDocPre.targets, ym);
+
+  // Support retrySheetWriteback / retryPendingWriteback: true to flush pending_writeback / web_dirty entries to Sheet
+  const isRetryWriteback = body?.retrySheetWriteback === true || body?.retryPendingWriteback === true;
+  if (entries.length === 0 && isRetryWriteback) {
+    entries = Object.values(existingCompPre)
+      .filter((r) => r && (r.sheetSyncState === 'pending_writeback' || r.sheetSyncState === 'web_dirty'))
+      .map((r) => ({
+        ...r,
+        clearTarget: r.kpiTargetVnd === null
+      }));
+  }
+
   const nowIso = new Date().toISOString();
+  const normalizedByCompositeKey = {};
+
   for (const item of entries) {
     // Strictly preserve leading zeros in staffId (e.g. '003', '012', 'NV001')
     const staffId = String(item?.staffId ?? '').trim().toUpperCase().slice(0, 32);
     if (!staffId) continue;
+
+    // Formula injection guard on outgoing payload
+    const rawOutgoingCandidate = item?.kpiTargetVnd !== undefined
+      ? item.kpiTargetVnd
+      : (item?.targetVnd !== undefined ? item.targetVnd : item?.targetProfitVnd);
+    if (
+      (typeof rawOutgoingCandidate === 'string' && rawOutgoingCandidate.trim().startsWith('='))
+      || (typeof item?.staffName === 'string' && item.staffName.trim().startsWith('='))
+    ) {
+      return kpiJson(
+        {
+          ok: false,
+          error: 'FORMULA_IN_PAYLOAD_FORBIDDEN',
+          errorCode: 'FORMULA_IN_PAYLOAD_FORBIDDEN',
+          staffId,
+          message: `Cam ghi cong thuc '=' vao o chi tieu KPI cho ${staffId}.`
+        },
+        409,
+        corsHeaders
+      );
+    }
+
+    const hasExplicitClear = Boolean(
+      item?.clearTarget === true
+      || item?.clearToNull === true
+      || item?.kpiTargetVnd === null
+      || item?.kpiTargetVnd === ''
+      || item?.targetVnd === null
+      || item?.targetVnd === ''
+    );
     const rawKpi = item?.kpiTargetVnd !== undefined && item?.kpiTargetVnd !== null && String(item.kpiTargetVnd).trim() !== ''
       ? item.kpiTargetVnd
       : (item?.targetVnd !== undefined && item?.targetVnd !== null && String(item.targetVnd).trim() !== ''
@@ -2551,42 +3334,182 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
     const hasOrders = rawOrders !== '' && rawOrders !== null && rawOrders !== undefined;
     const targetOrdersCount = hasOrders ? Math.max(0, Math.round(Number(rawOrders) || 0)) : null;
 
-    if (kpiVal === null && targetOrdersCount === null) continue;
-    const itemBranch = formatCanonicalBranchCode(item?.branchCode || item?.branch || '') || '';
+    if (kpiVal === null && targetOrdersCount === null && !hasExplicitClear) continue;
+    const prevBySid = existingTargetsPre[staffId] || null;
+    const itemBranch = formatCanonicalBranchCode(item?.branchCode || item?.branch || prevBySid?.branchCode || '') || '';
+    const compositeKey = buildKpiCompositeKey(staffId, itemBranch);
+    const prevRec = existingCompPre[compositeKey] || prevBySid || null;
 
-    normalizedTargets[staffId] = {
+    const hasExpectedFromReq = Object.prototype.hasOwnProperty.call(item || {}, 'expectedLastSyncedSheetTargetVnd')
+      && item.expectedLastSyncedSheetTargetVnd !== undefined;
+    const hasBaselineFromPrev = prevRec && Object.prototype.hasOwnProperty.call(prevRec, 'lastSyncedSheetTargetVnd');
+    const baselineVal = hasExpectedFromReq
+      ? (item.expectedLastSyncedSheetTargetVnd === null || item.expectedLastSyncedSheetTargetVnd === ''
+        ? null
+        : (Number.isFinite(Number(item.expectedLastSyncedSheetTargetVnd)) && Number(item.expectedLastSyncedSheetTargetVnd) > 0
+          ? Math.round(Number(item.expectedLastSyncedSheetTargetVnd))
+          : null))
+      : (hasBaselineFromPrev ? prevRec.lastSyncedSheetTargetVnd : undefined);
+
+    normalizedByCompositeKey[compositeKey] = {
       ym,
       periodYm: ym,
       staffId,
-      staffName: sanitizeOpsText(item?.staffName || '', 80),
-      staffEmail: sanitizeOpsText(item?.staffEmail || '', 120).toLowerCase(),
+      staffName: sanitizeOpsText(item?.staffName || prevRec?.staffName || '', 80),
+      staffEmail: sanitizeOpsText(item?.staffEmail || prevRec?.staffEmail || '', 120).toLowerCase(),
       branchCode: itemBranch,
-      branch: sanitizeOpsText(item?.branch || itemBranch || '', 40),
+      branch: sanitizeOpsText(item?.branch || itemBranch || prevRec?.branch || '', 40),
+      compositeKey,
       kpiTargetVnd: kpiVal,
       targetVnd: kpiVal,
       targetProfitVnd: kpiVal,
+      hasKpi: kpiVal !== null && kpiVal > 0,
+      kpiStatusLabel: kpiVal !== null && kpiVal > 0 ? 'Đã giao KPI' : 'Chưa giao KPI',
       targetOrdersCount,
       manualOverride: true,
       editedByFounder: true,
+      sheetSyncState: useCashflow2027 ? 'pending_writeback' : 'local_only',
+      ...(baselineVal !== undefined ? { lastSyncedSheetTargetVnd: baselineVal } : {}),
+      ...(prevRec?.lastSyncedSheetAt ? { lastSyncedSheetAt: prevRec.lastSyncedSheetAt } : {}),
+      ...(prevRec?.sourceRowNumber ? { sourceRowNumber: prevRec.sourceRowNumber } : {}),
       source: 'founder_manual',
       updatedBy: actor.email || '',
       updatedAt: nowIso,
-      note: sanitizeOpsText(item?.note || '', 200)
+      note: sanitizeOpsText(item?.note ?? prevRec?.note ?? '', 200)
     };
   }
 
+  // STEP 1 (Pre-check live Sheet A68:E2500 BEFORE committing Firestore — All-or-Nothing 409 on conflicts/duplicates/formulas)
+  const canAttemptSheetWriteback = Boolean(
+    useCashflow2027
+    && body?.skipSheetWriteback !== true
+    && Object.keys(normalizedByCompositeKey).length > 0
+    && env?.FB_SA_CLIENT_EMAIL
+    && env?.FB_SA_PRIVATE_KEY
+  );
+
+  let googleToken = '';
+  let liveSheetCheck = null;
+  let writePlan = null;
+  let sheetWriteWarning = '';
+  const liveSheetRowsByKey = new Map();
+
+  if (canAttemptSheetWriteback) {
+    try {
+      googleToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+      const targetYear = Math.max(2027, Number(String(ym || '').slice(0, 4)) || 2027);
+      liveSheetCheck = await readCashflowRow68LiveSheet({
+        googleToken,
+        fetcher,
+        targetYear,
+        valueRenderOption: 'FORMULA'
+      });
+
+      if (!liveSheetCheck.ok) {
+        sheetWriteWarning = `Đã lưu KPI lên Web/Firestore (pending_writeback), chưa đọc kiểm được Sheet Dòng tiền 2026-2027 (${liveSheetCheck.errorCode || `HTTP ${liveSheetCheck.httpStatus || 0}`}).`;
+      } else {
+        const parsedLive = liveSheetCheck.parsed;
+        const liveMonthMap = parsedLive?.monthsByCompositeKey?.[ym] || {};
+        for (const [ck, rec] of Object.entries(liveMonthMap)) {
+          if (rec) liveSheetRowsByKey.set(ck, rec);
+        }
+
+        const planEntries = Object.values(normalizedByCompositeKey).map((e) => {
+          const out = {
+            staffId: e.staffId,
+            staffName: e.staffName || e.staffId,
+            branchCode: e.branchCode,
+            branch: e.branch,
+            kpiTargetVnd: e.kpiTargetVnd
+          };
+          if (Object.prototype.hasOwnProperty.call(e, 'lastSyncedSheetTargetVnd')) {
+            out.expectedLastSyncedSheetTargetVnd = e.lastSyncedSheetTargetVnd;
+          }
+          return out;
+        });
+
+        writePlan = buildCashflowRow68WritebackPayloads({
+          periodYm: ym,
+          entries: planEntries,
+          existingSheetParsed: parsedLive,
+          tabName: liveSheetCheck.tabTitle || CASHFLOW_KPI_TAB_NAME,
+          forceOverwriteStaffIds,
+          skipConflictStaffIds
+        });
+
+        if (!writePlan.ok) {
+          return kpiJson(
+            {
+              ok: false,
+              error: writePlan.errorCode || 'KPI_SHEET_CONFLICT',
+              errorCode: writePlan.errorCode || 'KPI_SHEET_CONFLICT',
+              dataEnv: targetEnv,
+              ym,
+              periodYm: ym,
+              sheetId: CASHFLOW_2026_2027_SHEET_ID,
+              gid: CASHFLOW_KPI_TAB_GID,
+              conflicts: writePlan.conflicts || [],
+              duplicateCompositeKeys: writePlan.duplicateCompositeKeys || [],
+              blockedReasons: writePlan.blockedReasons || [],
+              protectedColumns: [...FORBIDDEN_CASHFLOW_MUTATION_COLS],
+              allOrNothingAborted: true,
+              message: writePlan.errorCode === 'KPI_SHEET_DUPLICATE_KEY'
+                ? 'Phát hiện trùng khóa (Kỳ, Mã NV, Văn phòng) trên Sheet Dòng tiền 2026-2027 — đã chặn ghi để bảo vệ dữ liệu.'
+                : (writePlan.errorCode === 'KPI_SHEET_CONFLICT'
+                  ? 'Phát hiện xung đột đồng bộ 2 chiều ô E trên Sheet Dòng tiền 2026-2027 — chọn ghi đè (forceOverwriteStaffIds) hoặc bỏ qua (skipConflictStaffIds).'
+                  : `Chặn ghi Sheet Dòng tiền 2026-2027: ${writePlan.errorCode}`)
+            },
+            writePlan.status || 409,
+            corsHeaders
+          );
+        }
+      }
+    } catch (err) {
+      sheetWriteWarning = `Đã lưu KPI lên Web/Firestore (pending_writeback), chưa kết nối được Google Sheets (${sanitizeOpsText(err?.message || 'NETWORK_ERROR', 80)}).`;
+    }
+  }
+
+  // Apply skipConflictStaffIds resolution (keep live Sheet value for skipped staff while writing non-skipped/forced staff)
+  const effectiveEntriesByKey = {};
+  const skippedLiveEntriesByKey = {};
+  for (const [ck, entry] of Object.entries(normalizedByCompositeKey)) {
+    const isSkipped = skipSet.has(entry.staffId) || skipSet.has(ck.toUpperCase());
+    const liveRow = liveSheetRowsByKey.get(ck);
+    if (isSkipped && liveRow && !forceSet.has(entry.staffId) && !forceSet.has(ck.toUpperCase())) {
+      const liveVal = liveRow.kpiTargetVnd ?? null;
+      skippedLiveEntriesByKey[ck] = {
+        ...entry,
+        kpiTargetVnd: liveVal,
+        targetVnd: liveVal,
+        targetProfitVnd: liveVal,
+        hasKpi: liveVal !== null && liveVal > 0,
+        kpiStatusLabel: liveVal !== null && liveVal > 0 ? 'Đã giao KPI' : 'Chưa giao KPI',
+        lastSyncedSheetTargetVnd: liveVal,
+        lastSyncedSheetAt: nowIso,
+        sheetSyncState: 'synced',
+        sourceRowNumber: liveRow.sourceRowNumber || entry.sourceRowNumber || null,
+        source: 'cashflow_sheet_2026_2027'
+      };
+    } else {
+      effectiveEntriesByKey[ck] = entry;
+    }
+  }
+
+  // STEP 2 (Firestore-First: Commit with sheetSyncState: 'pending_writeback' BEFORE mutating Google Sheets)
+  const shouldMerge = (!rawInput && Boolean(body?.staffId)) || body?.merge === true || isRetryWriteback;
   const saved = await runFirestoreTransaction(env, saToken, async (tx) => {
     const docName = fsDocName(env, OPS_COLLECTIONS.KPI_TARGETS, docId);
     const snapMap = await tx.batchGet([docName]);
     const prevDoc = snapMap.get(docName)?.exists ? (snapMap.get(docName).data || {}) : {};
-    const prevTargets = normalizeKpiTargetsToMap(prevDoc.targets, ym);
+    const prevComp = normalizeKpiTargetsByCompositeKey(prevDoc, ym);
 
-    const shouldMerge = (!rawInput && Boolean(body?.staffId)) || body?.merge === true;
-    const finalTargets = shouldMerge
-      ? { ...prevTargets, ...normalizedTargets }
-      : normalizedTargets;
+    const finalComp = shouldMerge
+      ? { ...prevComp, ...effectiveEntriesByKey, ...skippedLiveEntriesByKey }
+      : { ...effectiveEntriesByKey, ...skippedLiveEntriesByKey };
 
+    const finalTargets = extractPositiveTargetsMapFromComposite(finalComp);
     const lockWholeMonth = body?.lockWholeMonth === true;
+    const hasPending = Object.values(finalComp).some((e) => e?.sheetSyncState === 'pending_writeback');
     const doc = {
       ...prevDoc,
       docId,
@@ -2594,7 +3517,9 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
       ym,
       periodYm: ym,
       targets: finalTargets,
+      targetsByCompositeKey: finalComp,
       targetCount: Object.keys(finalTargets).length,
+      sheetSyncState: useCashflow2027 ? (hasPending ? 'pending_writeback' : 'synced') : 'local_only',
       source: 'founder_manual',
       hasFounderManualOverrides: true,
       ...(lockWholeMonth ? { manualOverride: true, editedByFounder: true } : {}),
@@ -2613,6 +3538,8 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
         ym,
         periodYm: ym,
         staffCount: Object.keys(finalTargets).length,
+        compositeKeyCount: Object.keys(finalComp).length,
+        sheetSyncState: doc.sheetSyncState,
         manualOverride: true,
         editedByFounder: true,
         source: 'founder_manual'
@@ -2620,6 +3547,107 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
     });
     return doc;
   }, { fetcher });
+
+  // STEP 3 (Idempotent Sheet-Second: 1 values:batchUpdate ONLY col E on row>=69 + optional 1 :append A69:E)
+  let sheetWriteSucceeded = false;
+  let updatedColECellsCount = 0;
+  let appendedRowsCount = 0;
+  let finalSheetSyncState = saved.sheetSyncState;
+  let finalTargetsOut = saved.targets || {};
+  let finalCompOut = saved.targetsByCompositeKey || {};
+
+  if (canAttemptSheetWriteback && writePlan && writePlan.ok && googleToken) {
+    try {
+      // Final hard column/row firewall before ANY Sheets write: ONLY col E on row >= 69 and A69:E append!
+      if (writePlan.batchUpdatePayload && Array.isArray(writePlan.batchUpdatePayload.data) && writePlan.batchUpdatePayload.data.length > 0) {
+        for (const dItem of writePlan.batchUpdatePayload.data) {
+          if (!/!E(?:69|[7-9]\d|[1-9]\d{2,})$/.test(String(dItem?.range || ''))) {
+            throw Object.assign(new Error(`FORBIDDEN_SHEET_RANGE:${dItem?.range}`), { status: 409 });
+          }
+        }
+        const batchUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CASHFLOW_2026_2027_SHEET_ID)}/values:batchUpdate`;
+        const batchRes = await fetcher(batchUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${googleToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(writePlan.batchUpdatePayload)
+        });
+        if (!batchRes.ok) {
+          throw Object.assign(new Error(`SHEETS_BATCH_UPDATE_${batchRes.status}`), { status: batchRes.status });
+        }
+        updatedColECellsCount = writePlan.batchUpdatePayload.data.length;
+      }
+
+      if (writePlan.appendPayload && Array.isArray(writePlan.appendPayload.values) && writePlan.appendPayload.values.length > 0) {
+        if (!/!A69:E$/.test(String(writePlan.appendRange || ''))) {
+          throw Object.assign(new Error(`FORBIDDEN_APPEND_RANGE:${writePlan.appendRange}`), { status: 409 });
+        }
+        const appendUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CASHFLOW_2026_2027_SHEET_ID)}/values/${encodeURIComponent(writePlan.appendRange)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+        const appendRes = await fetcher(appendUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${googleToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            majorDimension: 'ROWS',
+            values: writePlan.appendPayload.values
+          })
+        });
+        if (!appendRes.ok) {
+          throw Object.assign(new Error(`SHEETS_APPEND_${appendRes.status}`), { status: appendRes.status });
+        }
+        appendedRowsCount = writePlan.appendPayload.values.length;
+      }
+
+      sheetWriteSucceeded = true;
+
+      // STEP 4: Patch Firestore from 'pending_writeback' -> 'synced' with updated lastSyncedSheetTargetVnd baseline
+      const syncedComp = { ...finalCompOut };
+      for (const ck of Object.keys(effectiveEntriesByKey)) {
+        if (!syncedComp[ck]) continue;
+        syncedComp[ck] = {
+          ...syncedComp[ck],
+          lastSyncedSheetTargetVnd: syncedComp[ck].kpiTargetVnd,
+          lastSyncedSheetAt: nowIso,
+          sheetSyncState: 'synced',
+          rowExistsOnSheet: true
+        };
+      }
+      const syncedTargets = extractPositiveTargetsMapFromComposite(syncedComp);
+      const remainingPending = Object.values(syncedComp).some((e) => e?.sheetSyncState === 'pending_writeback');
+      finalSheetSyncState = remainingPending ? 'pending_writeback' : 'synced';
+      finalCompOut = syncedComp;
+      finalTargetsOut = syncedTargets;
+
+      await fsPatchDoc(
+        env,
+        saToken,
+        OPS_COLLECTIONS.KPI_TARGETS,
+        docId,
+        {
+          targets: syncedTargets,
+          targetsByCompositeKey: syncedComp,
+          targetCount: Object.keys(syncedTargets).length,
+          sheetSyncState: finalSheetSyncState,
+          lastSyncedSheetAt: nowIso,
+          conflicts: [],
+          pendingWebWritebacks: [],
+          updatedAt: nowIso
+        },
+        ['targets', 'targetsByCompositeKey', 'targetCount', 'sheetSyncState', 'lastSyncedSheetAt', 'conflicts', 'pendingWebWritebacks', 'updatedAt'],
+        fetcher
+      ).catch(() => null);
+    } catch (err) {
+      // Zero-Wipe: Firestore keeps committed targets with sheetSyncState: 'pending_writeback' for retry
+      sheetWriteSucceeded = false;
+      finalSheetSyncState = 'pending_writeback';
+      const errStatus = Number(err?.status) || 500;
+      sheetWriteWarning = `Đã lưu KPI lên Web/Firestore nhưng ghi ra Google Sheet Dòng tiền 2026-2027 thất bại (HTTP ${errStatus}: ${sanitizeOpsText(err?.message || 'SHEETS_ERROR', 80)}). Dữ liệu được bảo toàn ở trạng thái pending_writeback để đồng bộ lại.`;
+    }
+  }
 
   return kpiJson({
     ok: true,
@@ -2630,8 +3658,20 @@ async function handleSaveKpiTargets(env, saToken, actor, body, config, fetcher, 
     source: 'founder_manual',
     manualOverride: true,
     editedByFounder: true,
-    targets: saved.targets,
-    targetCount: Object.keys(saved.targets || {}).length,
+    sheetSyncState: finalSheetSyncState,
+    sheetWriteSucceeded,
+    sheetWriteWarning,
+    sheetWriteSummary: {
+      sheetId: useCashflow2027 ? CASHFLOW_2026_2027_SHEET_ID : '',
+      gid: useCashflow2027 ? CASHFLOW_KPI_TAB_GID : '',
+      updatedColECellsCount,
+      appendedRowsCount,
+      skippedConflictStaffIds: Object.keys(skippedLiveEntriesByKey)
+    },
+    protectedColumns: [...FORBIDDEN_CASHFLOW_MUTATION_COLS],
+    targets: finalTargetsOut,
+    targetsByCompositeKey: finalCompOut,
+    targetCount: Object.keys(finalTargetsOut || {}).length,
     updatedAt: saved.updatedAt,
     updatedBy: saved.updatedBy
   }, 200, corsHeaders);
@@ -2686,6 +3726,7 @@ async function handleDryRunKpiSheetSync(env, saToken, actor, body, config, fetch
       const o = row?.data || {};
       const recEnv = o.dataEnv === 'live' ? 'live' : 'pilot';
       if (recEnv !== targetEnv) continue;
+      if (isRecordTestData(o)) continue;
       if (isOrderExcludedFromReporting(o)) continue;
       const refDate = toVnIsoDate(o.bookedDate || o.createdAt || o.orderDate || o.checkIn || '');
       if (!refDate || refDate.slice(0, 7) !== ym) continue;
@@ -5433,6 +6474,7 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
     if (!orderCode) continue;
     const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
     if (recEnv !== targetEnv) continue;
+    if (isRecordTestData(d)) continue;
     const order = { ...d, orderCode, dataEnv: recEnv };
     if (!matchesActorAndFilters(actor, order, clamped)) continue;
     if (isOrderInactive(order)) continue;
@@ -5467,6 +6509,7 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
     for (const row of salesPointsRows) {
       const e = row?.data || {};
       if (e.dataEnv && (e.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      if (isRecordTestData(e)) continue;
       const refDate = toVnIsoDate(e.periodKey ? `${String(e.periodKey).slice(0, 7)}-01` : (e.createdAt || ''));
       if (!matchesPeriod(refDate, period)) continue;
       const ptsDelta = Math.round(Number(e.pointsDelta) || 0);
@@ -5527,6 +6570,7 @@ async function handleReport2027SevenGroups(env, saToken, actor, body, config, fe
       const v = { voucherId: row.id, ...(row?.data || {}) };
       const recEnv = v.dataEnv === 'live' ? 'live' : 'pilot';
       if (recEnv !== targetEnv || v.status === 'voided' || v.isCancelled === true || v.isDeleted === true) continue;
+      if (isRecordTestData(v)) continue;
       if (isPendingReceiptVoucher(v)) continue;
       if (v.adjustmentKind === 'PERIOD_ADJUSTMENT' && v.status !== 'APPROVED') continue;
 
@@ -6375,6 +7419,17 @@ export function computeCanonicalPeriodMetrics({
   const dateTo = normalizeIsoDate(filters.dateTo || '');
   const branchFilter = formatCanonicalBranchCode(filters.branch || filters.branchCode || '');
   const fundAccountGroup = String(filters.fundAccountGroup || '').trim().toUpperCase();
+  const includeTestData = filters.includeTestData === true;
+  const rawPeriodTestMode = String(filters.testDataMode || '').trim().toLowerCase();
+  const periodTestDataMode = rawPeriodTestMode === 'only_test'
+    ? 'only_test'
+    : ((rawPeriodTestMode === 'include_test' || rawPeriodTestMode === 'include_all' || includeTestData) ? 'include_test' : 'exclude_test');
+  const matchesPeriodTestFilter = (rec) => {
+    const isTest = isRecordTestData(rec);
+    if (periodTestDataMode === 'only_test') return isTest;
+    if (periodTestDataMode === 'include_test') return true;
+    return !isTest;
+  };
   const isSalesScope = scope?.mode === 'sales';
   const salesEmail = String(scope?.salesEmail || '').trim().toLowerCase();
   const salesStaffId = String(scope?.salesStaffId || '').trim().toUpperCase();
@@ -6412,6 +7467,7 @@ export function computeCanonicalPeriodMetrics({
     const rawVoucherList = (Array.isArray(vouchers) ? vouchers : []).map((raw) => (raw?.data ? { voucherNo: raw.id, ...raw.data } : raw));
     for (const v of rawVoucherList) {
       if (!v || typeof v !== 'object') continue;
+      if (!matchesPeriodTestFilter(v)) continue;
       if (v.status === 'voided' || v.status === 'cancelled' || v.isCancelled === true || v.isDeleted === true) continue;
       if (isFundTransferVoucher(v) || isPendingReceiptVoucher(v)) continue;
       if (isDirectorDebtVoucherOrLedger(v)) continue;
@@ -6471,6 +7527,7 @@ export function computeCanonicalPeriodMetrics({
 
   for (const o of rawOrderList) {
     if (!o || typeof o !== 'object') continue;
+    if (!matchesPeriodTestFilter(o)) continue;
     if (o.isDeleted === true || String(o.status || '').trim().toLowerCase() === 'deleted') continue;
 
     const code = String(o.orderCode || '').trim().toUpperCase();
@@ -6695,6 +7752,23 @@ export function buildSmartDashboardPayload({
   const isSalesView = smartRole === DASHBOARD_SMART_ROLES.SALES;
 
   const resolvedFilters = resolveSmartDashboardFilters(filters, nowMs);
+  const canToggleTestData = canManageTestDataFlagActor(actor);
+  const rawSmartTestMode = String(filters?.testDataMode || '').trim().toLowerCase();
+  const smartTestDataMode = canToggleTestData
+    ? (
+      rawSmartTestMode === 'only_test'
+        ? 'only_test'
+        : ((filters?.includeTestData === true || rawSmartTestMode === 'include_test' || rawSmartTestMode === 'include_all') ? 'include_test' : 'exclude_test')
+    )
+    : 'exclude_test';
+  const smartIncludeTestData = smartTestDataMode === 'include_test' || smartTestDataMode === 'only_test';
+  resolvedFilters.includeTestData = smartIncludeTestData;
+  resolvedFilters.testDataMode = smartTestDataMode;
+
+  const smartFundGroupNorm = normalizeFundAccountGroupFilter(resolvedFilters.fundAccountGroup || '');
+  const smartDebtScopeNote = smartFundGroupNorm !== 'ALL'
+    ? `Công nợ khách hàng và công nợ NCC được tính theo nghĩa vụ đơn hàng hợp lệ trong kỳ/văn phòng, không chia theo tài khoản nguồn tiền (${FUND_GROUP_VI_LABELS[smartFundGroupNorm] || smartFundGroupNorm}).`
+    : 'Công nợ khách hàng và công nợ NCC được tính theo nghĩa vụ đơn hàng hợp lệ trong kỳ/văn phòng.';
   const staffLookup = buildStaffLookups(
     (Array.isArray(staffProfiles) ? staffProfiles : []).map((sp) => (sp?.data ? sp : { id: sp?.staffId || '', data: sp || {} }))
   );
@@ -6827,6 +7901,7 @@ export function buildSmartDashboardPayload({
   }
 
   let totalKpiTargetVnd = 0;
+  let totalKpiAchievedAssignedVnd = 0;
   let assignedStaffCount = 0;
   let unassignedStaffCount = 0;
 
@@ -6839,6 +7914,7 @@ export function buildSmartDashboardPayload({
     const status = formatKpiStatusLabel(kpiTargetVnd, s.achievedVnd);
     if (status.hasKpi) {
       totalKpiTargetVnd += kpiTargetVnd;
+      totalKpiAchievedAssignedVnd += s.achievedVnd;
       assignedStaffCount += 1;
     } else {
       unassignedStaffCount += 1;
@@ -6869,7 +7945,9 @@ export function buildSmartDashboardPayload({
   const overallKpiTargetVnd = isSalesView
     ? (staffKpiRows[0]?.kpiTargetVnd ?? null)
     : (assignedStaffCount > 0 ? totalKpiTargetVnd : null);
-  const overallKpiAchievedVnd = canonical.orderProfitVnd;
+  const overallKpiAchievedVnd = isSalesView
+    ? (staffKpiRows[0]?.achievedVnd ?? canonical.orderProfitVnd)
+    : (assignedStaffCount > 0 ? totalKpiAchievedAssignedVnd : 0);
   const overallKpiStatus = formatKpiStatusLabel(overallKpiTargetVnd, overallKpiAchievedVnd);
 
   // Strict Director Debt RBAC: ONLY Founder & Accountant; NULL for Sales (even on role preview as sales)
@@ -7197,6 +8275,47 @@ export function buildSmartDashboardPayload({
       return isVoucher && String(sc.status || 'AVAILABLE').toUpperCase() === 'AVAILABLE';
     }).length;
 
+  const smartTestDataRecords = [];
+  if (canToggleTestData && smartIncludeTestData) {
+    for (const raw of (Array.isArray(orders) ? orders : [])) {
+      const o = raw?.data ? { orderCode: raw.id, ...raw.data } : raw;
+      if (!o || typeof o !== 'object' || !isRecordTestData(o)) continue;
+      if (smartTestDataRecords.length >= 100) break;
+      const code = String(o.orderCode || '').trim().toUpperCase();
+      if (!code) continue;
+      smartTestDataRecords.push({
+        recordType: 'order',
+        targetType: 'order',
+        id: code,
+        orderCode: code,
+        label: sanitizeOpsText(o.guestRepName || o.primaryServiceName || code, 80),
+        amountVnd: Math.max(0, Math.round(Number(o.totalReceivable) || 0)),
+        dateIso: toVnIsoDate(o.checkIn || o.bookedDate || o.createdAt || ''),
+        branchCode: formatCanonicalBranchCode(o.branchCode || o.branch || ''),
+        isTestData: true
+      });
+    }
+    for (const raw of (Array.isArray(vouchers) ? vouchers : [])) {
+      const vd = raw?.data ? { voucherNo: raw.id, ...raw.data } : raw;
+      if (!vd || typeof vd !== 'object' || !isRecordTestData(vd)) continue;
+      if (smartTestDataRecords.length >= 100) break;
+      const vid = String(vd.voucherNo || vd.voucherId || raw?.id || '').trim().toUpperCase();
+      if (!vid) continue;
+      smartTestDataRecords.push({
+        recordType: 'voucher',
+        targetType: 'voucher',
+        id: vid,
+        voucherNo: vid,
+        orderCode: String(vd.orderCode || '').trim().toUpperCase(),
+        voucherType: normalizeVoucherType(vd.voucherType),
+        fundAccountGroup: resolveRealFundSourceKey(vd),
+        amountVnd: Math.max(0, Math.round(Number(vd.amountVnd ?? vd.amount) || 0)),
+        dateIso: resolveStatementTxDateIso(vd) || toVnIsoDate(vd.voucherDate || vd.createdAt || ''),
+        isTestData: true
+      });
+    }
+  }
+
   return {
     ok: true,
     dataEnv,
@@ -7248,6 +8367,11 @@ export function buildSmartDashboardPayload({
     },
     reconcileSummary: isSalesSmartView ? null : { unreconciledCount },
     supplierFundSummary: isSalesSmartView ? null : { totalBalanceVnd: supplierFundTotalBalanceVnd, availableVoucherCount },
+    debtScopeNote: smartDebtScopeNote,
+    canToggleTestData,
+    includeTestData: smartIncludeTestData,
+    testDataMode: smartTestDataMode,
+    testDataRecords: smartTestDataRecords,
     businessDebt: canonical.businessDebt,
     directorDebtRow,
     multiPeriodSeries,
@@ -7362,10 +8486,18 @@ async function handleSmartDashboard(env, saToken, actor, body, config, fetcher, 
     ? collectItemsByOrder(await listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDER_ITEMS, fetcher, 3, 300).catch(() => []))
     : null;
 
+  const smartFiltersMerged = body?.filters
+    ? {
+      ...body.filters,
+      ...(body.includeTestData !== undefined ? { includeTestData: body.includeTestData } : {}),
+      ...(body.testDataMode !== undefined ? { testDataMode: body.testDataMode } : {})
+    }
+    : body;
+
   const payload = buildSmartDashboardPayload({
     actor,
     roleView: body?.roleView || '',
-    filters: body?.filters || body,
+    filters: smartFiltersMerged,
     orders: envOrders,
     vouchers: envVouchers,
     fundLedgers: envFundLedgers,

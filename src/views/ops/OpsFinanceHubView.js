@@ -26,7 +26,12 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL = 'dieuhanh.timestravel@gmail.com';
 import {
   openOutsideVoucherModal,
-  canActorCreateOutsideVoucherUi
+  canActorCreateOutsideVoucherUi,
+  canActorCreateDisbursementProposalUi,
+  canActorViewDisbursementSectionUi,
+  canActorClassifyCashflowUi,
+  mountOpsDisbursementSection,
+  mountOpsCashflowClassifySection
 } from './OpsOutsideVoucherModal.js';
 
 export const FINANCE_HUB_4_ZONES = Object.freeze([
@@ -234,6 +239,11 @@ const SECTION_META = Object.freeze({
   payment: { label: 'Thanh toán', route: 'finance', mode: 'payment' },
   payments: { label: 'Thanh toán', route: 'finance', mode: 'payment' },
   payment_hub: { label: 'Thanh toán', route: 'finance', mode: 'payment' },
+  disbursement: { label: 'Đề nghị chi', route: 'finance', mode: 'disbursement' },
+  disbursement_proposals: { label: 'Đề nghị chi', route: 'finance', mode: 'disbursement' },
+  de_nghi_chi: { label: 'Đề nghị chi', route: 'finance', mode: 'disbursement' },
+  cashflow_classify: { label: 'Phân loại chi', route: 'finance', mode: 'cashflow_classify' },
+  phan_loai_chi: { label: 'Phân loại chi', route: 'finance', mode: 'cashflow_classify' },
   debts: { label: 'Công nợ', route: 'reconcile', mode: 'congno' },
   congno: { label: 'Công nợ', route: 'reconcile', mode: 'congno' },
   payroll_commissions: { label: 'Lương & hoa hồng', route: 'commissions', mode: 'commissions' },
@@ -522,20 +532,36 @@ function canActorMutateFinanceVouchers(actor = {}) {
   );
 }
 
-function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}) {
+function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}, rawParams = {}) {
   const sec = String(rawSection || '').trim().toLowerCase();
   const sub = String(rawSubTab || '').trim().toLowerCase();
   const allowDirector = canViewDirectorDebtUi(actor);
   const accSubrole = resolveAccountingSubroleUi(actor);
   const allowPaymentHub = canAccessPaymentHubUi(actor);
+  const allowDisbursement = canActorViewDisbursementSectionUi(actor);
+  const allowClassify = canActorClassifyCashflowUi(actor);
+  const hasByProposalPerm = canActorCreateDisbursementProposalUi(actor);
+  const hasLegacyPaymentParams = Boolean(
+    rawParams && typeof rawParams === 'object'
+    && (rawParams.workflowTab || rawParams.codBucket || rawParams.legacyPaymentHub === true)
+  );
 
-  // NV006 Tax Accountant: strictly VAT invoices only — Payment Hub, Director Debt, Reserve Funds & P&L hidden
+  // NV006 Tax Accountant: strictly VAT invoices only — Payment Hub, Đề nghị chi, Phân loại chi, Director Debt, Reserve Funds & P&L hidden
   if (accSubrole === 'accountant_tax') {
     return { zone: 'reconcile', subTab: 'vat_invoices' };
   }
 
-  // NV007 Payment Accountant: default visible tab is Thanh toán (payment); hide Director Debt, Reserve Funds & General P&L
+  // NV007 Payment Accountant: 2-branch routing preserving v6843 [TC06] legacy default (Payment Hub when no BY or legacy params)
+  // while opening M07 Đề nghị chi cleanly when requested or when hydrated with 78-col BY permission.
   if (accSubrole === 'accountant_payment') {
+    if (sec === 'disbursement' || sec === 'disbursement_proposals' || sec === 'de_nghi_chi' || sec === 'dnc') {
+      return allowDisbursement
+        ? { zone: 'disbursement', subTab: sub || 'pending_approval' }
+        : { zone: 'payment', subTab: 'payment_hub' };
+    }
+    if (sec === 'payment' || sec === 'payments' || sec === 'payment_hub' || sec === 'thanhtoan') {
+      return { zone: 'payment', subTab: 'payment_hub' };
+    }
     if (sec === 'debts' || sec === 'congno' || sec === 'debt' || sec === 'receivable' || sec === 'payable') {
       return { zone: 'debts', subTab: 'customer_supplier_debt' };
     }
@@ -552,7 +578,18 @@ function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}) {
     ) {
       return { zone: 'reconcile', subTab: 'reconcile_2027' };
     }
+    if (!hasLegacyPaymentParams && hasByProposalPerm && allowDisbursement) {
+      return { zone: 'disbursement', subTab: sub || 'pending_approval' };
+    }
     return { zone: 'payment', subTab: 'payment_hub' };
+  }
+
+  if (sec === 'disbursement' || sec === 'disbursement_proposals' || sec === 'de_nghi_chi' || sec === 'dnc') {
+    return allowDisbursement ? { zone: 'disbursement', subTab: sub || 'pending_approval' } : { zone: 'hub', subTab: '' };
+  }
+
+  if (sec === 'cashflow_classify' || sec === 'phan_loai_chi' || sec === 'classify') {
+    return allowClassify ? { zone: 'cashflow_classify', subTab: sub || 'unclassified' } : { zone: 'hub', subTab: '' };
   }
 
   if (sec === 'payment' || sec === 'payments' || sec === 'payment_hub' || sec === 'thanhtoan') {
@@ -746,9 +783,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   const isFounder = isRealFounderActor(actor);
   const accountingSubrole = resolveAccountingSubroleUi(actor);
   const allowPaymentHub = canAccessPaymentHubUi(actor);
+  const allowDisbursement = canActorViewDisbursementSectionUi(actor);
+  const allowClassify = canActorClassifyCashflowUi(actor);
 
   let destroyed = false;
-  const initialRoute = resolveZoneAndSubTab(params?.section || params?.zone || 'hub', params?.subTab || '', actor);
+  const initialRoute = resolveZoneAndSubTab(params?.section || params?.zone || 'hub', params?.subTab || '', actor, params);
   let activeZone = initialRoute.zone;
   let activeSubTab = initialRoute.subTab;
   let activeSubParams = params && typeof params === 'object' ? { ...params } : {};
@@ -934,7 +973,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   }
 
   function openSection(sectionKey, extraParams = {}) {
-    const resolved = resolveZoneAndSubTab(sectionKey, extraParams?.subTab || '', actor);
+    const resolved = resolveZoneAndSubTab(sectionKey, extraParams?.subTab || '', actor, extraParams);
     if (params?.delegateNavigation === true && typeof ctx.onNavigate === 'function') {
       const meta = SECTION_META[sectionKey] || SECTION_META[resolved.zone];
       ctx.onNavigate(meta ? meta.route : 'finance', {
@@ -2229,9 +2268,15 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     root.innerHTML = '';
 
     const isPaymentZone = zoneKey === 'payment' && allowPaymentHub;
+    const isDisbursementZone = zoneKey === 'disbursement' && allowDisbursement;
+    const isClassifyZone = zoneKey === 'cashflow_classify' && allowClassify;
     const zoneDef = isPaymentZone
       ? { id: 'payment', label: 'Thanh toán', subTabs: [{ id: 'payment_hub', label: 'Thanh toán' }] }
-      : (FINANCE_HUB_4_ZONES.find((z) => z.id === zoneKey) || FINANCE_HUB_4_ZONES[0]);
+      : (isDisbursementZone
+        ? { id: 'disbursement', label: 'Đề nghị chi', subTabs: [{ id: 'pending_approval', label: 'Đề nghị chi' }] }
+        : (isClassifyZone
+          ? { id: 'cashflow_classify', label: 'Phân loại chi', subTabs: [{ id: 'unclassified', label: 'Phân loại chi' }] }
+          : (FINANCE_HUB_4_ZONES.find((z) => z.id === zoneKey) || FINANCE_HUB_4_ZONES[0])));
     const effectiveSubTab = subTabKey || zoneDef.subTabs[0].id;
 
     // Compact top navigation bar (no duplicate "TÀI CHÍNH > Báo cáo" breadcrumb inside subscreens)
@@ -2267,6 +2312,22 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       payTabBtn.setAttribute('data-finance-tab', 'payment');
       payTabBtn.addEventListener('click', () => openSection('payment', {}));
       zoneNav.appendChild(payTabBtn);
+    }
+    if (allowDisbursement) {
+      const disbTabBtn = el(doc, 'button', `ops-fin-pill-btn${zoneDef.id === 'disbursement' ? ' is-active' : ''}`, 'Đề nghị chi');
+      disbTabBtn.type = 'button';
+      disbTabBtn.setAttribute('data-finance-disbursement-tab', 'true');
+      disbTabBtn.setAttribute('data-finance-tab', 'disbursement');
+      disbTabBtn.addEventListener('click', () => openSection('disbursement', {}));
+      zoneNav.appendChild(disbTabBtn);
+    }
+    if (allowClassify) {
+      const cfTabBtn = el(doc, 'button', `ops-fin-pill-btn${zoneDef.id === 'cashflow_classify' ? ' is-active' : ''}`, 'Phân loại chi');
+      cfTabBtn.type = 'button';
+      cfTabBtn.setAttribute('data-finance-classify-tab', 'true');
+      cfTabBtn.setAttribute('data-finance-tab', 'cashflow_classify');
+      cfTabBtn.addEventListener('click', () => openSection('cashflow_classify', {}));
+      zoneNav.appendChild(cfTabBtn);
     }
     for (const z of visibleZones) {
       const zb = el(doc, 'button', `ops-fin-pill-btn${zoneDef.id === z.id ? ' is-active' : ''}`, z.label);
@@ -2319,6 +2380,16 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         const mod = await import('./OpsPaymentHubView.js');
         if (destroyed || seq !== renderSeq) return;
         maybeCleanup = await mod.mountOpsPaymentHubView(subHost, childCtx, subParams);
+      } else if (zoneDef.id === 'disbursement' && allowDisbursement) {
+        maybeCleanup = await mountOpsDisbursementSection(subHost, {
+          ...childCtx,
+          params: { ...subParams, subTab: effectiveSubTab }
+        });
+      } else if (zoneDef.id === 'cashflow_classify' && allowClassify) {
+        maybeCleanup = await mountOpsCashflowClassifySection(subHost, {
+          ...childCtx,
+          params: { ...subParams, subTab: effectiveSubTab }
+        });
       } else if (zoneDef.id === 'reconcile') {
         if (effectiveSubTab === 'vat_invoices') {
           const mod = await import('./OpsInvoiceView.js');
@@ -2447,6 +2518,22 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       paymentShortcutBtn.setAttribute('data-finance-tab', 'payment');
       paymentShortcutBtn.addEventListener('click', () => openSection('payment', {}));
       headRight.appendChild(paymentShortcutBtn);
+    }
+    if (allowDisbursement) {
+      const disbShortcutBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Đề nghị chi');
+      disbShortcutBtn.type = 'button';
+      disbShortcutBtn.setAttribute('data-finance-disbursement-tab', 'true');
+      disbShortcutBtn.setAttribute('data-finance-tab', 'disbursement');
+      disbShortcutBtn.addEventListener('click', () => openSection('disbursement', {}));
+      headRight.appendChild(disbShortcutBtn);
+    }
+    if (allowClassify) {
+      const cfShortcutBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Phân loại chi');
+      cfShortcutBtn.type = 'button';
+      cfShortcutBtn.setAttribute('data-finance-classify-tab', 'true');
+      cfShortcutBtn.setAttribute('data-finance-tab', 'cashflow_classify');
+      cfShortcutBtn.addEventListener('click', () => openSection('cashflow_classify', {}));
+      headRight.appendChild(cfShortcutBtn);
     }
     if (canSeedPilot) {
       const seedBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm ops-fin-seed-btn');

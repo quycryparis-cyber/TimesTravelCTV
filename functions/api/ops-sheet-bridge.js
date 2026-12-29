@@ -35,6 +35,7 @@ import {
   PHAN_QUYEN_TAB_GID,
   PHAN_QUYEN_TAB_NAME,
   PHAN_QUYEN_WORK_DIRECTORY_FIELDS,
+  RECONCILE_2027_4TAB_COLS,
   STAFF_ID_CANONICAL_RE,
   SUPPLIER_FUND_GROUP_KEYS,
   buildCleanWorkDirectoryEntry,
@@ -44,6 +45,7 @@ import {
   formatCanonicalBranchCode,
   isCanonicalStaffId,
   isLegacyOrCanonicalSupplierCode,
+  isProtectedReconcile2027BankCol,
   isTimesCompanyDomainEmail,
   isValidSupplierCodeV684,
   normalizeCanonicalStaffId,
@@ -53,6 +55,7 @@ import {
   normalizeSupplierFundGroupsV6820,
   parseNullableCommitNumber,
   resolveEffectivePhanQuyenPermissions,
+  resolveReconcile2027TabCols,
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
@@ -1566,19 +1569,36 @@ async function processReconcileImportDomain({ env, saToken, body, workbookId, no
 }
 
 function resolveReconcile2027BridgeTab(rawTabOrSource) {
-  const folded = foldVi(rawTabOrSource || '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  if (rawTabOrSource === null || rawTabOrSource === undefined || rawTabOrSource === '') return null;
+  const rawStr = String(rawTabOrSource).trim();
+  const folded = foldVi(rawStr).replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
   if (!folded) return null;
-  if (folded === 'tk_cong_ty' || folded === 'company_bank' || folded === 'cong_ty' || folded === 'company_account') {
-    return RECONCILE_2027_V23_1_MAPPING.realSources[0];
+  // Explicitly reject legacy summary tabs — read ONLY directly from the 4 real statement tabs!
+  if (
+    folded.includes('tong_hop')
+    || folded.includes('bang_tong')
+    || folded.includes('tong_thu_chi')
+    || folded === 'summary'
+    || folded === 'summary_all'
+  ) {
+    return null;
   }
-  if (folded === 'tk_pl' || folded === 'pl_account' || folded === 'pl' || folded === 'tk_phuong_linh' || folded === 'phuong_linh') {
-    return RECONCILE_2027_V23_1_MAPPING.realSources[1];
+  const spec = resolveReconcile2027TabCols(rawStr);
+  if (spec) {
+    const matched = RECONCILE_2027_V23_1_MAPPING.realSources.find((s) => s.id === spec.fundAccountGroup);
+    if (matched) return { ...matched, gid: spec.gid, tabCols: spec };
   }
-  if (folded === 'tk_nts' || folded === 'nts_account' || folded === 'nts') {
-    return RECONCILE_2027_V23_1_MAPPING.realSources[2];
+  if (folded === 'tk_cong_ty' || folded === 'company_bank' || folded === 'cong_ty' || folded === 'company_account' || folded === '1503') {
+    return { ...RECONCILE_2027_V23_1_MAPPING.realSources[0], gid: RECONCILE_2027_4TAB_COLS.COMPANY_BANK.gid, tabCols: RECONCILE_2027_4TAB_COLS.COMPANY_BANK };
   }
-  if (folded === 'nguon_khac' || folded === 'other_source' || folded === 'other') {
-    return RECONCILE_2027_V23_1_MAPPING.realSources[3];
+  if (folded === 'tk_pl' || folded === 'pl_account' || folded === 'pl' || folded === 'tk_phuong_linh' || folded === 'phuong_linh' || folded === '1504') {
+    return { ...RECONCILE_2027_V23_1_MAPPING.realSources[1], gid: RECONCILE_2027_4TAB_COLS.PL_ACCOUNT.gid, tabCols: RECONCILE_2027_4TAB_COLS.PL_ACCOUNT };
+  }
+  if (folded === 'tk_nts' || folded === 'nts_account' || folded === 'nts' || folded === '2026122301') {
+    return { ...RECONCILE_2027_V23_1_MAPPING.realSources[2], gid: RECONCILE_2027_4TAB_COLS.NTS_ACCOUNT.gid, tabCols: RECONCILE_2027_4TAB_COLS.NTS_ACCOUNT };
+  }
+  if (folded === 'nguon_khac' || folded === 'other_source' || folded === 'other' || folded === '2026122302') {
+    return { ...RECONCILE_2027_V23_1_MAPPING.realSources[3], gid: RECONCILE_2027_4TAB_COLS.OTHER_SOURCE.gid, tabCols: RECONCILE_2027_4TAB_COLS.OTHER_SOURCE };
   }
   return null;
 }
@@ -1586,11 +1606,12 @@ function resolveReconcile2027BridgeTab(rawTabOrSource) {
 export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
   const r = rawRow && typeof rawRow === 'object' ? rawRow : {};
   const tabMeta = resolveReconcile2027BridgeTab(
-    r.sheetTab || r.tabName || r.sourceTab || r.sourceGroup || r.fundAccountGroup || defaults.sheetTab || defaults.sourceGroup || ''
+    r.sourceTabGid ?? r.gid ?? r.sheetTab ?? r.tabName ?? r.sourceTab ?? r.sourceGroup ?? r.fundAccountGroup ?? defaults.sourceTabGid ?? defaults.gid ?? defaults.sheetTab ?? defaults.sourceGroup ?? ''
   );
   if (!tabMeta) {
     return { ok: false, error: 'INVALID_RECONCILE_2027_TAB' };
   }
+  const tabCols = tabMeta.tabCols || resolveReconcile2027TabCols(tabMeta.id);
   const isPl = tabMeta.columnLayout === 'PL';
   const amount = Math.max(0, Math.round(Number(r.amountVnd ?? r.amount ?? 0) || 0));
   const txDate = String(r.txDate || r.txDateIso || r.date || '').trim().slice(0, 10);
@@ -1625,6 +1646,22 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
       : (r.O ?? r.colO ?? r.note ?? ''),
     500
   );
+  // Strict 4-tab Web voucher code & status columns:
+  //   - TK công ty / TK NTS / Nguồn khác: U (voucherCode) & V (voucherStatus)
+  //   - TK PL: AC (voucherCode) & AD (voucherStatus) — NEVER read TK PL col U (partner bank) as voucherCode!
+  const webVoucherCode = sanitizeOpsText(
+    isPl
+      ? (r.AC ?? r.colAC ?? r.webVoucherCode ?? '')
+      : (r.U ?? r.colU ?? r.webVoucherCode ?? ''),
+    64
+  ).toUpperCase();
+  const webSyncStatus = sanitizeOpsText(
+    isPl
+      ? (r.AD ?? r.colAD ?? r.webSyncStatus ?? '')
+      : (r.V ?? r.colV ?? r.webSyncStatus ?? ''),
+    80
+  );
+  const partnerBankColU = isPl ? sanitizeOpsText(r.U ?? r.colU ?? '', 120) : '';
   const reviewStatusAF = sanitizeOpsText(r.AF ?? r.colAF ?? r.reviewStatus ?? '', 120);
   const allocationControlAG = sanitizeOpsText(r.AG ?? r.colAG ?? r.allocationControl ?? '', 120);
   const directorPartyAI = sanitizeOpsText(r.AI ?? r.colAI ?? r.directorParty ?? '', 120);
@@ -1662,9 +1699,13 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     tabMeta,
     isPl,
     sheetTab: tabMeta.sheetTab,
+    sourceTabGid: Number(tabCols?.gid || tabMeta.gid || 0),
     sheetRowIndex,
     sourceConfirmColumn: isPl ? 'W' : 'L',
     sourceSuggestColumn: isPl ? 'X' : 'M',
+    categoryCol: tabCols?.categoryCol || (isPl ? 'Y' : 'N'),
+    voucherCodeCol: tabCols?.voucherCodeCol || (isPl ? 'AC' : 'U'),
+    voucherStatusCol: tabCols?.voucherStatusCol || (isPl ? 'AD' : 'V'),
     fundAccountGroup: effectiveSourceGroup,
     effectiveSourceGroup,
     bankTabSourceGroup: tabMeta.id,
@@ -1678,6 +1719,10 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     confirmedCodeCell,
     suggestedCodeReadOnly,
     suggestionOnlyNoConfirm,
+    webVoucherCode,
+    webSyncStatus,
+    partnerBankColU,
+    plProtectedColsLocked: isPl ? isProtectedReconcile2027BankCol('PL_ACCOUNT', 'U') && isProtectedReconcile2027BankCol('PL_ACCOUNT', 'W') : false,
     rawCategory30,
     legacyDirectorLabelNormalized: legacyDirectorMatch,
     category30Id: normalizedCategory ? normalizedCategory.id : '',
@@ -1752,6 +1797,8 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       96
     );
 
+    const txFingerprint = fps.tier1RefKey || fps.tier2BatchKey;
+
     // Bridge ingest NEVER auto-issues PT/PC vouchers from M/Q/X (or unconfirmed cells) — stays strictly unallocated for Accountant confirmation
     validTxs.push({
       txId: rawId,
@@ -1759,9 +1806,14 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       sourceType: 'reconcile_2027_v23',
       sourceWorkbookId: workbookId,
       sheetTab: parsed.sheetTab,
+      sourceTabGid: parsed.sourceTabGid,
       sheetRowIndex: parsed.sheetRowIndex,
       sourceConfirmColumn: parsed.sourceConfirmColumn,
       sourceSuggestColumn: parsed.sourceSuggestColumn,
+      categoryCol: parsed.categoryCol,
+      voucherCodeCol: parsed.voucherCodeCol,
+      voucherStatusCol: parsed.voucherStatusCol,
+      txFingerprint,
       accountGroup: parsed.effectiveSourceGroup,
       fundAccountGroup: parsed.effectiveSourceGroup,
       effectiveSourceGroup: parsed.effectiveSourceGroup,
@@ -1775,10 +1827,14 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       description: parsed.description,
       confirmedCodeCell: parsed.confirmedCodeCell,
       suggestedCodeReadOnly: parsed.suggestedCodeReadOnly,
+      webVoucherCode: parsed.webVoucherCode,
+      webSyncStatus: parsed.webSyncStatus,
       orderCode: parsed.parsedOrderCodes[0] || '',
       candidateOrderCodes: parsed.parsedOrderCodes,
       category30Id: parsed.category30Id,
       category30Label: parsed.category30Label,
+      lastSyncedSheetCategory: parsed.category30Label || parsed.rawCategory30 || '',
+      categorySyncStatus: 'synced',
       categoryDirectionValid: parsed.categoryDirectionValid,
       categoryErrorCode: parsed.categoryErrorCode,
       note: parsed.note,
@@ -1856,6 +1912,8 @@ async function processReconcile2027V23Domain({ env, saToken, body, workbookId, n
       normalizedLegacyDirectorCategoryCount,
       suggestionOnlySkippedAutoIssueCount,
       autoIssuedVouchersCount: 0,
+      direct4TabsOnly: true,
+      dependsOnLegacySummaryTabs: false,
       previousRowCount: wipeCheck.previousRowCount
     }
   };

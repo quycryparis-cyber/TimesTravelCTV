@@ -635,7 +635,7 @@ test('T29-M01 Ca (c) & (d): Deposit 5tr/8tr -> +5tr còn 3tr, next 3tr -> Đã t
   assert.equal(dep1.status, 200);
   assert.equal(dep1.json.code, '00');
   assert.equal(dep1.json.autoIssuedPt, true);
-  assert.equal(dep1.json.qrPointAwarded, true);
+  assert.equal(dep1.json.qrPointAwarded, false, 'Thẻ 32 M08 [8.2] A: partial payment does NOT award QR point yet');
   assert.equal(harness.fcmCalls.length, 1);
   assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã nhận tiền');
   assert.equal(harness.fcmCalls[0].body.message.data.body, 'TIMESBK000901: +5.000.000đ\nCòn phải thu: 3.000.000đ');
@@ -669,7 +669,7 @@ test('T29-M01 Ca (c) & (d): Deposit 5tr/8tr -> +5tr còn 3tr, next 3tr -> Đã t
   assert.equal(bal2.status, 200);
   assert.equal(bal2.json.code, '00');
   assert.equal(bal2.json.remainingReceivableAfter, 0);
-  assert.equal(bal2.json.qrPointAwarded, false, 'Max 1 QR point per root order');
+  assert.equal(bal2.json.qrPointAwarded, true, 'Thẻ 32 M08 [8.2] A: awards +1 QR point once 100% paid via dynamic QR');
   assert.equal(harness.fcmCalls.length, 2);
   assert.equal(harness.fcmCalls[1].body.message.data.title, 'Đã thanh toán đủ');
   assert.equal(harness.fcmCalls[1].body.message.data.body, 'TIMESBK000901: +3.000.000đ\nCòn phải thu: 0đ');

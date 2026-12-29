@@ -16,10 +16,15 @@ import {
   OPS_LOYALTY_STATES,
   OPS_FUND_ACCOUNT_GROUPS,
   COMMIT_POOL_SHEET_PLAN_B,
+  DISBURSEMENT_PROPOSAL_STATUSES,
+  RECONCILE_2027_4TAB_COLS,
   RECONCILE_SPECIAL_SCENARIOS,
   classifyReconcileSpecialScenario,
   normalizeFundAccountGroup,
   isQrEligibleAccountGroup,
+  isProtectedReconcile2027BankCol,
+  isRecordTestData,
+  resolveReconcile2027TabCols,
   normalizeCanonicalStaffId,
   cleanOpsDocId,
   sanitizeOpsText,
@@ -70,6 +75,9 @@ import {
 } from '../_lib/opsFinanceSchema.js';
 import {
   assertAccountingSubroleAllowed,
+  assertCanClassifyCashflow,
+  canClassifyCashflowActor,
+  canManageTestDataFlagActor,
   resolveAccountingSubrole,
   canActorActAsFounder,
   canActorCreateOutsideVoucher,
@@ -79,12 +87,14 @@ import {
   resolveOpsActor,
   loadOpsSystemConfig,
   fsGetDoc,
+  fsPatchDoc,
   fsBatchGetDocs,
   fsListCollection,
   fsDrainCollection,
   fsRunQuery,
   fsDocName,
   runFirestoreTransaction,
+  allocateCanonicalPcBatchInTx,
   allocateCounterBatchInTx,
   allocatePaddedCounterInTx,
   syncOrderAndIndexInTx,
@@ -169,10 +179,217 @@ export const RECONCILE_2027_SPEC = Object.freeze({
   tourkitEnabled: false
 });
 
-export const RECONCILE_2027_EDITABLE_SHEET_COLS = Object.freeze(['L', 'N', 'O', 'W', 'Y', 'Z', 'AC', 'AD', 'AI', 'AJ']);
+export const RECONCILE_2027_EDITABLE_SHEET_COLS = Object.freeze(['L', 'N', 'O', 'U', 'V', 'W', 'Y', 'Z', 'AC', 'AD', 'AI', 'AJ']);
 export const RECONCILE_2027_FORMULA_PROTECTED_COLS = Object.freeze([
   'M', 'P', 'Q', 'R', 'S', 'X', 'AE', 'AF', 'AG', 'AH', 'AK', 'AL', 'AM'
 ]);
+
+/**
+ * Thẻ 32 M07/M08: Direct 4-tab statement sources (ZERO dependency on legacy 2 summary tabs).
+ */
+export const RECONCILE_2027_4TAB_DIRECT_SOURCES = Object.freeze({
+  dependsOnLegacySummaryTabs: false,
+  tabs: RECONCILE_2027_4TAB_COLS
+});
+
+/**
+ * Thẻ 32 M08: Tingee / HENO package purchase block (Q:AE) on tab "ĐỐI SOÁT QR TINGEE" (gid=192775602).
+ * - Protects formula column AA (AA7, AA8, ...) from any overwrite.
+ * - Counts column U (actualPaidVnd) into cash outflow ONLY when column AC === 'Đã đối soát'.
+ */
+export const TINGEE_PACKAGE_BLOCK_QAE_SPEC = Object.freeze({
+  tabName: 'ĐỐI SOÁT QR TINGEE',
+  gid: 192775602,
+  dataStartRow: 7,
+  colStart: 'Q',
+  colEnd: 'AE',
+  actualPaidCol: 'U',
+  protectedFormulaCol: 'AA',
+  protectedFormulaCellExample: 'AA7',
+  reconcileStatusCol: 'AC',
+  requiredReconcileStatus: 'Đã đối soát'
+});
+
+function sheetColLetterToNum(col) {
+  let n = 0;
+  const up = String(col || '').trim().toUpperCase();
+  for (let i = 0; i < up.length; i += 1) {
+    n = n * 26 + (up.charCodeAt(i) - 64);
+  }
+  return n;
+}
+
+function foldViLowerSimple(raw) {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function assertTingeePackageFormulaAA7Protected(ranges = []) {
+  const list = Array.isArray(ranges) ? ranges : [ranges];
+  const aaColNum = sheetColLetterToNum('AA');
+  const qColNum = sheetColLetterToNum('Q');
+  const aeColNum = sheetColLetterToNum('AE');
+  const rangeRe = /^(?:(?:'[^']+'|[^!]+)!)?([A-Z]+)(\d+)?(?::([A-Z]+)(\d+)?)?$/i;
+
+  for (const rawRange of list) {
+    const rStr = String(rawRange || '').trim();
+    const m = rangeRe.exec(rStr);
+    if (!m) {
+      throw Object.assign(new Error(`Invalid Tingee Q:AE range: ${rStr}`), {
+        status: 400,
+        code: 'INVALID_TINGEE_PACKAGE_RANGE'
+      });
+    }
+    const cStart = sheetColLetterToNum(m[1]);
+    const cEnd = sheetColLetterToNum(m[3] || m[1]);
+    const rStart = m[2] ? Number(m[2]) : 1;
+    const rEnd = m[4] ? Number(m[4]) : (m[2] ? Number(m[2]) : 1);
+    if (rStart < 7 || rEnd < 7) {
+      throw Object.assign(new Error(`Tingee Q:AE write blocked on header/summary row < 7 (${rStr}).`), {
+        status: 409,
+        code: 'TINGEE_AA7_FORMULA_PROTECTED'
+      });
+    }
+    if (cStart < qColNum || cEnd > aeColNum || cEnd < cStart) {
+      throw Object.assign(new Error(`Tingee Q:AE write out of Q:AE bounds (${rStr}).`), {
+        status: 409,
+        code: 'TINGEE_AA7_FORMULA_PROTECTED'
+      });
+    }
+    if (cStart <= aaColNum && aaColNum <= cEnd) {
+      throw Object.assign(
+        new Error(`Cấm ghi đè cột công thức AA (bao gồm AA7) trên khối mua gói Tingee Q:AE (${rStr}).`),
+        { status: 409, code: 'TINGEE_AA7_FORMULA_PROTECTED', range: rStr }
+      );
+    }
+  }
+  return { ok: true, formulaAA7Protected: true };
+}
+
+export function buildTingeePackageSafeWriteRanges(rowIndex, fields = {}, tabName = TINGEE_PACKAGE_BLOCK_QAE_SPEC.tabName) {
+  const r = Math.floor(Number(rowIndex));
+  if (!Number.isFinite(r) || r < 7) {
+    throw Object.assign(new Error(`Row index for Tingee Q:AE must be >= 7 (got ${rowIndex}).`), {
+      status: 409,
+      code: 'TINGEE_AA7_FORMULA_PROTECTED'
+    });
+  }
+  const f = fields && typeof fields === 'object' ? fields : {};
+  const data = [];
+  const leftCols = [
+    ['Q', f.voucherDate],
+    ['R', f.entryType],
+    ['S', f.packageCode],
+    ['T', f.invoiceAmountVnd],
+    ['U', f.actualPaidVnd],
+    ['V', f.fundingSource],
+    ['W', f.bankStatementRowId],
+    ['X', f.pcVoucherNo],
+    ['Y', f.quotaGranted],
+    ['Z', f.quotaUsed]
+  ];
+  const rightCols = [
+    ['AB', f.expiryDate],
+    ['AC', f.reconcileStatus],
+    ['AD', f.invoiceRef],
+    ['AE', f.note]
+  ];
+  // Strictly emit cell ranges skipping AA{r} so AA7 formula is NEVER touched
+  for (const [col, val] of [...leftCols, ...rightCols]) {
+    if (val === undefined) continue;
+    const range = `'${tabName}'!${col}${r}`;
+    assertTingeePackageFormulaAA7Protected([range]);
+    data.push({ range, majorDimension: 'ROWS', values: [[val === null ? '' : val]] });
+  }
+  return {
+    ok: true,
+    rowIndex: r,
+    formulaAA7Protected: true,
+    batchUpdatePayload: { valueInputOption: 'RAW', data }
+  };
+}
+
+export function evaluateTingeePackageBlockQAE(rawRows = [], { startRow = 7 } = {}) {
+  const list = Array.isArray(rawRows) ? rawRows : [];
+  let reconciledCashOutflowVnd = 0;
+  let excludedUnreconciledVnd = 0;
+  let includedCount = 0;
+  let excludedCount = 0;
+  const rows = [];
+
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    let rowIndex = startRow + i;
+    let packageCode = '';
+    let actualPaidVnd = 0;
+    let reconcileStatus = '';
+    let formulaCellAA = '';
+    let bankStatementRowId = '';
+    let pcVoucherNo = '';
+
+    if (Array.isArray(item)) {
+      packageCode = sanitizeOpsText(item[2] ?? '', 80).toUpperCase();
+      actualPaidVnd = parseSheetMoneyVnd(item[4]);
+      bankStatementRowId = sanitizeOpsText(item[6] ?? '', 80).toUpperCase();
+      pcVoucherNo = sanitizeOpsText(item[7] ?? '', 48).toUpperCase();
+      formulaCellAA = String(item[10] ?? '');
+      reconcileStatus = sanitizeOpsText(item[12] ?? '', 80);
+    } else if (item && typeof item === 'object') {
+      rowIndex = Number(item.rowIndex) || (startRow + i);
+      packageCode = sanitizeOpsText(item.packageCode ?? item.S ?? item.colS ?? '', 80).toUpperCase();
+      actualPaidVnd = parseSheetMoneyVnd(item.actualPaidVnd ?? item.U ?? item.colU ?? 0);
+      bankStatementRowId = sanitizeOpsText(item.bankStatementRowId ?? item.W ?? item.colW ?? '', 80).toUpperCase();
+      pcVoucherNo = sanitizeOpsText(item.pcVoucherNo ?? item.X ?? item.colX ?? '', 48).toUpperCase();
+      formulaCellAA = String(item.formulaCellAA ?? item.AA ?? item.colAA ?? '');
+      reconcileStatus = sanitizeOpsText(item.reconcileStatus ?? item.AC ?? item.colAC ?? '', 80);
+    } else {
+      continue;
+    }
+
+    if (!packageCode && actualPaidVnd <= 0 && !reconcileStatus) continue;
+    const isReconciled = foldViLowerSimple(reconcileStatus) === 'da doi soat';
+    const includedInCashOutflow = Boolean(isReconciled && actualPaidVnd > 0);
+    const cashOutflowVnd = includedInCashOutflow ? actualPaidVnd : 0;
+
+    if (includedInCashOutflow) {
+      reconciledCashOutflowVnd += actualPaidVnd;
+      includedCount += 1;
+    } else if (actualPaidVnd > 0) {
+      excludedUnreconciledVnd += actualPaidVnd;
+      excludedCount += 1;
+    }
+
+    rows.push({
+      rowIndex,
+      packageCode,
+      actualPaidVnd,
+      bankStatementRowId,
+      pcVoucherNo,
+      formulaCellAA,
+      reconcileStatus,
+      isReconciled,
+      includedInCashOutflow,
+      cashOutflowVnd
+    });
+  }
+
+  return {
+    ok: true,
+    tabName: TINGEE_PACKAGE_BLOCK_QAE_SPEC.tabName,
+    gid: TINGEE_PACKAGE_BLOCK_QAE_SPEC.gid,
+    formulaAA7Protected: true,
+    reconciledCashOutflowVnd,
+    excludedUnreconciledVnd,
+    includedCount,
+    excludedCount,
+    rows
+  };
+}
 
 export const RECONCILE_2027_V23_1_SPEC = Object.freeze({
   version: RECONCILE_2027_V23_1_MAPPING.version,
@@ -866,6 +1083,559 @@ function buildMatchedPaidOutsidePcUpdate(prevPc, bankTx, actor, nowIso) {
   };
 }
 
+/* ============================================================================
+ * Thẻ 32 M07/M08: Match-First PCxxxx Engine, Anti-Reuse Lock (txdebit_use_*) &
+ * 1-batchGet + 1-batchUpdate Firestore-First / Idempotent Sheet-Second Engine
+ * ============================================================================ */
+
+const CANONICAL_PC_CODE_RE = /\b(PC\d{4,})\b/i;
+
+const MATCHABLE_PC_STATUSES = new Set([
+  DISBURSEMENT_PROPOSAL_STATUSES.APPROVED_PENDING_TRANSFER,
+  DISBURSEMENT_PROPOSAL_STATUSES.PARTIAL_PAID,
+  OUTSIDE_PC_DISBURSEMENT_STATUSES.TRANSFERRED_WAITING_STATEMENT,
+  OUTSIDE_PC_DISBURSEMENT_STATUSES.APPROVED_WAITING_PAYMENT,
+  'waiting_statement',
+  'approved_pending_transfer',
+  'partial_paid'
+]);
+
+export function extractPcCodeFromDebitRow(raw = {}) {
+  if (!raw || typeof raw !== 'object') return '';
+  const tabHint = raw.reconcileSheetGid || raw.sourceTabGid || raw.gid || raw.reconcileSheetTab || raw.sheetTab || raw.tabName || raw.fundAccountGroup || raw.accountGroup || '';
+  const tabSpec = resolveReconcile2027TabCols(tabHint);
+  const isPl = tabSpec?.layout === 'PL';
+  const candidates = [
+    raw.pcVoucherNo,
+    raw.matchedPcNo,
+    raw.voucherNo,
+    raw.webVoucherCode,
+    isPl ? (raw.colAC ?? raw.AC ?? raw.cells?.AC) : (raw.colU ?? raw.U ?? raw.cells?.U),
+    raw.description,
+    raw.memo,
+    raw.txRef,
+    raw.bankTxRef,
+    raw.confirmedCodeCell,
+    raw.allocationCell,
+    typeof raw.orderCode === 'string' ? raw.orderCode : ''
+  ];
+  for (const c of candidates) {
+    const s = String(c ?? '').trim();
+    if (!s) continue;
+    const m = CANONICAL_PC_CODE_RE.exec(s);
+    if (m && m[1]) return String(m[1]).toUpperCase();
+  }
+  return '';
+}
+
+export function buildTxDebitUseLockKey(dataEnv = 'pilot', txFingerprint = '') {
+  const cleanEnv = String(dataEnv || 'pilot').trim().toLowerCase() === 'live' ? 'live' : 'pilot';
+  const cleanFp = cleanOpsDocId(String(txFingerprint || '').trim().toUpperCase(), 80);
+  if (!cleanFp) return '';
+  return cleanOpsDocId(`txdebit_use_${cleanEnv}_${cleanFp}`, 120);
+}
+
+/**
+ * Pure Match-First evaluator for Bank Debit (OUT) row against an existing PCxxxx voucher.
+ * - Blocks reuse when `txDebitLock.status === 'active'` (1 debit tx CANNOT pay 2 PCs).
+ * - Allows re-matching when `txDebitLock.status === 'released_by_reversal'`.
+ * - Verifies `(pcNo, fundAccountGroup, amount <= remainingToPay)` so NO duplicate PC is ever generated.
+ */
+export function evaluateDebitMatchFirstPc(row = {}, pcDoc = null, { targetEnv = 'pilot', txDebitLock = null, orderDoc = null } = {}) {
+  const amount = Math.round(Math.abs(Number(row?.amount) || 0));
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return { outcome: 'HOLD_RCQ', reason: 'INVALID_AMOUNT', message: 'So tien giao dich phai > 0.' };
+  }
+  const pcNo = String(pcDoc?.voucherNo || row?.candidatePcNo || '').trim().toUpperCase();
+
+  // Anti-reuse lock check (status === 'active' blocks; 'released_by_reversal' permits re-use!)
+  if (txDebitLock && typeof txDebitLock === 'object' && String(txDebitLock.status || '').trim().toLowerCase() === 'active') {
+    const lockedPc = String(txDebitLock.voucherNo || '').trim().toUpperCase();
+    if (pcNo && lockedPc && lockedPc === pcNo) {
+      return {
+        outcome: 'IDEMPOTENT_SKIP',
+        reason: 'TX_DEBIT_ALREADY_MATCHED_SAME_PC',
+        pcNo,
+        message: `Giao dich da duoc noi vao ${pcNo} truoc do (bo qua trung lap).`
+      };
+    }
+    return {
+      outcome: 'HOLD_RCQ',
+      reason: 'TX_DEBIT_ALREADY_USED',
+      pcNo,
+      lockedByVoucherNo: lockedPc,
+      message: `Giao dich sao ke nay da duoc dung cho ${lockedPc || 'phieu chi khac'} — cam tai su dung 2 lan.`
+    };
+  }
+
+  if (!pcDoc || typeof pcDoc !== 'object') {
+    return { outcome: 'NO_EXISTING_PC', reason: 'PC_NOT_FOUND', pcNo };
+  }
+  const pcEnv = pcDoc.dataEnv === 'live' ? 'live' : 'pilot';
+  if (pcEnv !== targetEnv) {
+    return { outcome: 'HOLD_RCQ', reason: 'DATA_ENV_MISMATCH', pcNo, message: `Phieu chi ${pcNo} khac moi truong ${targetEnv}.` };
+  }
+  if (String(pcDoc.voucherType || '').trim().toUpperCase() !== VOUCHER_TYPES.PAYMENT) {
+    return { outcome: 'HOLD_RCQ', reason: 'NOT_PAYMENT_VOUCHER', pcNo, message: `${pcNo} khong phai Phieu chi.` };
+  }
+  const stLower = String(pcDoc.status || '').trim().toLowerCase();
+  const disbLower = String(pcDoc.disbursementStatus || '').trim().toLowerCase();
+  if (stLower === 'voided' || stLower === 'cancelled' || stLower === 'rejected' || disbLower === 'cancelled') {
+    return { outcome: 'HOLD_RCQ', reason: 'PC_VOIDED_OR_CANCELLED', pcNo, message: `Phieu chi ${pcNo} da huy.` };
+  }
+
+  const pcTotal = Math.max(0, Math.round(Number(pcDoc.amount) || 0));
+  const pcPaidBefore = pcDoc.actualPaidVnd !== undefined && pcDoc.actualPaidVnd !== null
+    ? Math.max(0, Math.round(Number(pcDoc.actualPaidVnd) || 0))
+    : ((stLower === 'paid' || disbLower === OUTSIDE_PC_DISBURSEMENT_STATUSES.MATCHED_PAID || disbLower === 'paid') ? pcTotal : 0);
+  const pcRemainingBefore = Math.max(0, pcTotal - pcPaidBefore);
+
+  if (pcRemainingBefore <= 0 || stLower === 'paid' || disbLower === OUTSIDE_PC_DISBURSEMENT_STATUSES.MATCHED_PAID) {
+    return {
+      outcome: 'HOLD_RCQ',
+      reason: 'PC_ALREADY_PAID',
+      pcNo,
+      message: `Phieu chi ${pcNo} da chi du — giu cho doi soat, khong tao PC thu 2.`
+    };
+  }
+
+  const isMatchableStatus = MATCHABLE_PC_STATUSES.has(stLower)
+    || MATCHABLE_PC_STATUSES.has(disbLower)
+    || pcDoc.waitingBankStatement === true;
+  if (!isMatchableStatus) {
+    return {
+      outcome: 'HOLD_RCQ',
+      reason: 'PC_STATUS_NOT_MATCHABLE',
+      pcNo,
+      message: `Phieu chi ${pcNo} khong o trang thai cho chuyen / chi mot phan.`
+    };
+  }
+
+  // Verify source account match when PC specifies a real bank/fund source
+  const pcSourceRaw = String(pcDoc.fundAccountGroup || pcDoc.accountGroup || '').trim();
+  const rowSourceRaw = String(row.fundAccountGroup || row.accountGroup || '').trim();
+  const pcSourceNorm = pcSourceRaw ? normalizeFundAccountGroup(pcSourceRaw) : '';
+  const rowSourceNorm = rowSourceRaw ? normalizeFundAccountGroup(rowSourceRaw) : '';
+  if (rowSourceNorm === 'SUPPLIER_FUND_OFFSET') {
+    return { outcome: 'HOLD_RCQ', reason: 'OFFSET_NOT_BANK_SOURCE', pcNo, message: 'Bu tru quy NCC khong phai tai khoan sao ke ngan hang.' };
+  }
+  if (pcSourceNorm && rowSourceNorm && pcSourceNorm !== rowSourceNorm) {
+    return {
+      outcome: 'HOLD_RCQ',
+      reason: 'PC_SOURCE_MISMATCH',
+      pcNo,
+      expectedSource: pcSourceNorm,
+      actualSource: rowSourceNorm,
+      message: `Lech nguon chi ${pcNo}: Phieu chi chon ${pcSourceNorm} nhung sao ke thuoc ${rowSourceNorm}.`
+    };
+  }
+
+  if (amount > pcRemainingBefore) {
+    return {
+      outcome: 'HOLD_RCQ',
+      reason: 'PC_AMOUNT_EXCEEDS_REMAINING',
+      pcNo,
+      pcRemainingBefore,
+      requestedAmount: amount,
+      message: `So tien sao ke (${amount}) vuot so con phai chi cua ${pcNo} (${pcRemainingBefore}).`
+    };
+  }
+
+  const linkedOrderCode = cleanOpsDocId(String(pcDoc.orderCode || '').trim().toUpperCase(), 48);
+  if (linkedOrderCode) {
+    if (!orderDoc || orderDoc.isDeleted === true || orderDoc.status === 'deleted') {
+      return { outcome: 'HOLD_RCQ', reason: 'ORDER_NOT_FOUND', pcNo, orderCode: linkedOrderCode, message: `Khong tim thay don ${linkedOrderCode} cua ${pcNo}.` };
+    }
+    if (orderDoc.status === OPS_ITEM_STATUSES.CANCELLED) {
+      return { outcome: 'HOLD_RCQ', reason: 'ORDER_NOT_ELIGIBLE', pcNo, orderCode: linkedOrderCode, message: `Don ${linkedOrderCode} da huy.` };
+    }
+    if ((orderDoc.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) {
+      return { outcome: 'HOLD_RCQ', reason: 'DATA_ENV_MISMATCH', pcNo, orderCode: linkedOrderCode, message: `Don ${linkedOrderCode} khac moi truong.` };
+    }
+    if (orderDoc.isLocked === true) {
+      return { outcome: 'HOLD_RCQ', reason: 'ORDER_LOCKED', pcNo, orderCode: linkedOrderCode, message: `Don ${linkedOrderCode} da khoa so.` };
+    }
+  }
+
+  const nextPcPaid = pcPaidBefore + amount;
+  const nextPcRemaining = Math.max(0, pcTotal - nextPcPaid);
+  const isFullPaid = nextPcRemaining === 0;
+  const dncNo = cleanOpsDocId(String(pcDoc.disbursementProposalNo || pcDoc.proposalNo || pcDoc.dncNo || '').trim().toUpperCase(), 48);
+
+  return {
+    outcome: 'MATCH_EXISTING_PC',
+    pcNo,
+    dncNo,
+    orderCode: linkedOrderCode,
+    fundAccountGroup: rowSourceNorm || pcSourceNorm || 'COMPANY_BANK',
+    accountGroup: rowSourceNorm || pcSourceNorm || 'COMPANY_BANK',
+    amount,
+    pcTotal,
+    pcPaidBefore,
+    nextPcPaid,
+    nextPcRemaining,
+    isFullPaid,
+    nextStatus: isFullPaid ? DISBURSEMENT_PROPOSAL_STATUSES.PAID : DISBURSEMENT_PROPOSAL_STATUSES.PARTIAL_PAID,
+    nextDisbursementStatus: isFullPaid ? OUTSIDE_PC_DISBURSEMENT_STATUSES.MATCHED_PAID : DISBURSEMENT_PROPOSAL_STATUSES.PARTIAL_PAID,
+    nextStatusLabel: isFullPaid ? 'Đã chi' : 'Chi một phần'
+  };
+}
+
+function colLetterToIndex0(colLetter) {
+  return Math.max(0, sheetColLetterToNum(colLetter) - 1);
+}
+
+function normalizeDateTokenForSheetMatch(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const m = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/.exec(s);
+  if (m) return `${m[3]}-${String(Number(m[2])).padStart(2, '0')}-${String(Number(m[1])).padStart(2, '0')}`;
+  return s.slice(0, 10);
+}
+
+/**
+ * Locate the LIVE row index on one of the 4 ĐỐI SOÁT 2027 tabs using immutable key (sourceTabGid + txFingerprint)
+ * — NEVER trusts static sheetRowIndex!
+ */
+export function findLiveReconcile2027RowInValues(tabValues = [], tabSpec, target = {}) {
+  if (!Array.isArray(tabValues) || !tabSpec) return null;
+  const refIdx = colLetterToIndex0(tabSpec.txCodeCol);
+  const dateIdx = colLetterToIndex0(tabSpec.txDateCol);
+  const debitIdx = colLetterToIndex0(tabSpec.debitCol);
+  const creditIdx = colLetterToIndex0(tabSpec.creditCol);
+  const rowIdIdx = tabSpec.rowIdCol ? colLetterToIndex0(tabSpec.rowIdCol) : -1;
+
+  const targetFp = String(target.txFingerprint || '').trim().toUpperCase();
+  const targetFpRef = targetFp.startsWith('REF:') ? targetFp.slice(4) : '';
+  const targetRefNorm = String(target.bankTxRef || target.txRef || targetFpRef || '').trim().toUpperCase().replace(/\s+/g, '');
+  const targetDate = normalizeDateTokenForSheetMatch(target.txDate || '');
+  const targetDir = normalizeDirection(target.direction || BANK_TX_DIRECTIONS.OUT);
+  const targetAmt = Math.max(0, Math.round(Number(target.amount) || 0));
+
+  for (let i = 0; i < tabValues.length; i += 1) {
+    const r = Array.isArray(tabValues[i]) ? tabValues[i] : [];
+    const liveRow = i + 2; // Values fetched starting at row 2 (`A2:AD5000`)
+    const rowRef = String(r[refIdx] ?? '').trim().toUpperCase().replace(/\s+/g, '');
+    const rowIdVal = rowIdIdx >= 0 ? String(r[rowIdIdx] ?? '').trim().toUpperCase() : '';
+
+    // Priority 1: Exact immutable key match via rowId or bankTxRef/txFingerprint
+    if (targetFp && rowIdVal && (rowIdVal === targetFp || `REF:${rowIdVal}` === targetFp)) {
+      return { liveRow, rowValues: r };
+    }
+    if (targetRefNorm && rowRef && rowRef === targetRefNorm) {
+      const rowAmt = targetDir === BANK_TX_DIRECTIONS.OUT
+        ? parseSheetMoneyVnd(r[debitIdx])
+        : parseSheetMoneyVnd(r[creditIdx]);
+      if (!targetAmt || rowAmt === 0 || rowAmt === targetAmt) {
+        return { liveRow, rowValues: r };
+      }
+    }
+  }
+
+  // Priority 2: Fallback tuple match (txDate + direction + amount) when no bankTxRef exists on row
+  if (targetDate && targetAmt > 0) {
+    for (let i = 0; i < tabValues.length; i += 1) {
+      const r = Array.isArray(tabValues[i]) ? tabValues[i] : [];
+      const liveRow = i + 2;
+      const rDate = normalizeDateTokenForSheetMatch(r[dateIdx]);
+      const rAmt = targetDir === BANK_TX_DIRECTIONS.OUT
+        ? parseSheetMoneyVnd(r[debitIdx])
+        : parseSheetMoneyVnd(r[creditIdx]);
+      if (rDate === targetDate && rAmt === targetAmt) {
+        return { liveRow, rowValues: r };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Firestore-First, Idempotent Sheet-Second writeback/reversal across 4 tabs of ĐỐI SOÁT 2027:
+ * - Strictly 1 `values:batchGet` + 1 `values:batchUpdate` (<= 2 Sheets HTTP subrequests total!).
+ * - Locates LIVE row by immutable key `(sourceTabGid + txFingerprint)`.
+ * - 3 standard tabs (`TK công ty` 1503, `TK NTS` 2026122301, `Nguồn khác` 2026122302): writes/clears `U` & `V`.
+ * - `TK PL` (1504): checks `AC` is empty OR equals `pcNo` before writing `AC` & `AD`; NEVER touches `U` or `W`!
+ * - Reversal mode (`mode === 'reverse'`): ONLY clears `U/V` or `AC/AD` if current live cell matches `pcNo`!
+ * - Zero-Wipe: catches Sheets 403/429/5xx cleanly without throwing away Firestore state.
+ */
+export async function syncMatchedVoucherWritebacksToReconcile2027Sheet({
+  env,
+  sheetId,
+  targets = [],
+  mode = 'write',
+  fetcher = fetch
+} = {}) {
+  const cleanSheetId = assertNotForbiddenTemplateSheet(sheetId, env);
+  const validTargets = (Array.isArray(targets) ? targets : [])
+    .map((t) => {
+      const tabSpec = resolveReconcile2027TabCols(t?.sourceTabGid || t?.sheetTab || t?.fundAccountGroup || t?.accountGroup || '');
+      if (!tabSpec) return null;
+      return { ...t, tabSpec };
+    })
+    .filter(Boolean);
+
+  if (!cleanSheetId || validTargets.length === 0) {
+    return { ok: true, skipped: true, batchGetCalls: 0, batchUpdateCalls: 0, written: [], skippedConflicts: [], notFound: [] };
+  }
+
+  if (!String(env?.FB_SA_CLIENT_EMAIL || '').trim() || !String(env?.FB_SA_PRIVATE_KEY || '').trim()) {
+    return {
+      ok: false,
+      status: mode === 'reverse' ? 'pending_reversal_sync' : 'pending_writeback',
+      error: 'MISSING_SA_CREDENTIALS',
+      batchGetCalls: 0,
+      batchUpdateCalls: 0,
+      written: [],
+      skippedConflicts: [],
+      notFound: []
+    };
+  }
+
+  let sheetsToken;
+  try {
+    sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+  } catch (err) {
+    return {
+      ok: false,
+      status: mode === 'reverse' ? 'pending_reversal_sync' : 'pending_writeback',
+      error: err?.message || 'SHEETS_TOKEN_ERROR',
+      batchGetCalls: 0,
+      batchUpdateCalls: 0,
+      written: [],
+      skippedConflicts: [],
+      notFound: []
+    };
+  }
+
+  // Group unique tabs -> 1 SINGLE `values:batchGet`
+  const uniqueTabs = [];
+  const seenTabNames = new Set();
+  for (const t of validTargets) {
+    if (!seenTabNames.has(t.tabSpec.sheetTab)) {
+      seenTabNames.add(t.tabSpec.sheetTab);
+      uniqueTabs.push(t.tabSpec);
+    }
+  }
+
+  const rangeParams = uniqueTabs
+    .map((tab) => `ranges=${encodeURIComponent(`'${tab.sheetTab}'!A2:AD5000`)}`)
+    .join('&');
+  const getUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(cleanSheetId)}/values:batchGet?${rangeParams}&valueRenderOption=FORMULA`;
+
+  let batchGetRes;
+  try {
+    batchGetRes = await fetcher(getUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${sheetsToken}` }
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      status: mode === 'reverse' ? 'pending_reversal_sync' : 'pending_writeback',
+      error: err?.message || 'SHEETS_BATCH_GET_NETWORK_ERROR',
+      batchGetCalls: 1,
+      batchUpdateCalls: 0,
+      written: [],
+      skippedConflicts: [],
+      notFound: []
+    };
+  }
+
+  if (!batchGetRes || !batchGetRes.ok) {
+    return {
+      ok: false,
+      status: mode === 'reverse' ? 'pending_reversal_sync' : 'pending_writeback',
+      upstreamStatus: Number(batchGetRes?.status || 0),
+      error: `SHEETS_BATCH_GET_HTTP_${batchGetRes?.status || 0}`,
+      batchGetCalls: 1,
+      batchUpdateCalls: 0,
+      written: [],
+      skippedConflicts: [],
+      notFound: []
+    };
+  }
+
+  const getJson = await batchGetRes.json().catch(() => ({}));
+  const valueRanges = Array.isArray(getJson?.valueRanges) ? getJson.valueRanges : [];
+  const tabValuesByName = new Map();
+  for (let i = 0; i < uniqueTabs.length; i += 1) {
+    tabValuesByName.set(uniqueTabs[i].sheetTab, Array.isArray(valueRanges[i]?.values) ? valueRanges[i].values : []);
+  }
+
+  const updateData = [];
+  const written = [];
+  const skippedConflicts = [];
+  const notFound = [];
+
+  for (const t of validTargets) {
+    const { tabSpec } = t;
+    const codeCol = tabSpec.voucherCodeCol;   // 'U' (3 tabs) or 'AC' (TK PL)
+    const statusCol = tabSpec.voucherStatusCol; // 'V' (3 tabs) or 'AD' (TK PL)
+
+    // Defense-in-depth: NEVER write protected TK PL bank columns U / V / W / X
+    if (isProtectedReconcile2027BankCol(tabSpec.fundAccountGroup, codeCol) || isProtectedReconcile2027BankCol(tabSpec.fundAccountGroup, statusCol)) {
+      skippedConflicts.push({
+        txId: t.txId || '',
+        pcNo: t.pcNo || '',
+        reason: 'PROTECTED_BANK_COL_BLOCKED',
+        sheetTab: tabSpec.sheetTab
+      });
+      continue;
+    }
+
+    const tabRows = tabValuesByName.get(tabSpec.sheetTab) || [];
+    const hit = findLiveReconcile2027RowInValues(tabRows, tabSpec, t);
+    if (!hit) {
+      notFound.push({ txId: t.txId || '', pcNo: t.pcNo || '', txFingerprint: t.txFingerprint || '', sheetTab: tabSpec.sheetTab });
+      continue;
+    }
+
+    const { liveRow, rowValues } = hit;
+    const liveCodeVal = String(rowValues[colLetterToIndex0(codeCol)] ?? '').trim();
+    const liveStatusVal = String(rowValues[colLetterToIndex0(statusCol)] ?? '').trim();
+    const expectedPcNo = String(t.pcNo || '').trim().toUpperCase();
+
+    // Formula guard: NEVER overwrite a formula cell starting with '='
+    if (liveCodeVal.startsWith('=') || liveStatusVal.startsWith('=')) {
+      skippedConflicts.push({
+        txId: t.txId || '',
+        pcNo: expectedPcNo,
+        liveRow,
+        sheetTab: tabSpec.sheetTab,
+        reason: 'FORMULA_CELL_PROTECTED'
+      });
+      continue;
+    }
+
+    if (mode === 'reverse') {
+      // Step 5 Rollback invariant: ONLY clear U/V or AC/AD when current live cell matches exact pcNo!
+      if (!liveCodeVal || liveCodeVal.toUpperCase() !== expectedPcNo) {
+        skippedConflicts.push({
+          txId: t.txId || '',
+          pcNo: expectedPcNo,
+          liveRow,
+          sheetTab: tabSpec.sheetTab,
+          liveValue: liveCodeVal,
+          reason: liveCodeVal ? 'LIVE_CELL_MISMATCH_SKIP_CLEAR' : 'ALREADY_EMPTY'
+        });
+        continue;
+      }
+      updateData.push({
+        range: `'${tabSpec.sheetTab}'!${codeCol}${liveRow}:${statusCol}${liveRow}`,
+        majorDimension: 'ROWS',
+        values: [['', '']]
+      });
+      written.push({
+        txId: t.txId || '',
+        pcNo: expectedPcNo,
+        sheetTab: tabSpec.sheetTab,
+        sourceTabGid: tabSpec.gid,
+        liveRow,
+        columns: [codeCol, statusCol],
+        cleared: true
+      });
+    } else {
+      // Write invariant (especially TK PL col AC): cell MUST be empty OR already equal to pcNo!
+      if (liveCodeVal && liveCodeVal.toUpperCase() !== expectedPcNo) {
+        skippedConflicts.push({
+          txId: t.txId || '',
+          pcNo: expectedPcNo,
+          liveRow,
+          sheetTab: tabSpec.sheetTab,
+          liveValue: liveCodeVal,
+          reason: `CONFLICT_NONEMPTY_${codeCol}`
+        });
+        continue;
+      }
+      const statusText = sanitizeOpsText(t.statusLabel || 'Đã chi', 80);
+      updateData.push({
+        range: `'${tabSpec.sheetTab}'!${codeCol}${liveRow}:${statusCol}${liveRow}`,
+        majorDimension: 'ROWS',
+        values: [[expectedPcNo, statusText]]
+      });
+      written.push({
+        txId: t.txId || '',
+        pcNo: expectedPcNo,
+        sheetTab: tabSpec.sheetTab,
+        sourceTabGid: tabSpec.gid,
+        liveRow,
+        columns: [codeCol, statusCol],
+        values: [expectedPcNo, statusText]
+      });
+    }
+  }
+
+  if (updateData.length === 0) {
+    return {
+      ok: true,
+      status: 'synced',
+      batchGetCalls: 1,
+      batchUpdateCalls: 0,
+      written,
+      skippedConflicts,
+      notFound,
+      batchUpdatePayload: null
+    };
+  }
+
+  const batchUpdatePayload = {
+    valueInputOption: 'RAW',
+    data: updateData
+  };
+  const postUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(cleanSheetId)}/values:batchUpdate`;
+
+  let batchUpdateRes;
+  try {
+    batchUpdateRes = await fetcher(postUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${sheetsToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(batchUpdatePayload)
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      status: mode === 'reverse' ? 'pending_reversal_sync' : 'pending_writeback',
+      error: err?.message || 'SHEETS_BATCH_UPDATE_NETWORK_ERROR',
+      batchGetCalls: 1,
+      batchUpdateCalls: 1,
+      written: [],
+      skippedConflicts,
+      notFound,
+      batchUpdatePayload
+    };
+  }
+
+  if (!batchUpdateRes || !batchUpdateRes.ok) {
+    return {
+      ok: false,
+      status: mode === 'reverse' ? 'pending_reversal_sync' : 'pending_writeback',
+      upstreamStatus: Number(batchUpdateRes?.status || 0),
+      error: `SHEETS_BATCH_UPDATE_HTTP_${batchUpdateRes?.status || 0}`,
+      batchGetCalls: 1,
+      batchUpdateCalls: 1,
+      written: [],
+      skippedConflicts,
+      notFound,
+      batchUpdatePayload
+    };
+  }
+
+  return {
+    ok: true,
+    status: 'synced',
+    batchGetCalls: 1,
+    batchUpdateCalls: 1,
+    written,
+    skippedConflicts,
+    notFound,
+    batchUpdatePayload
+  };
+}
+
 async function fetchReconcile2027SheetHeaderAndFormulaSamples(env, sheetId, tabName, fetcher) {
   if (!String(env?.FB_SA_CLIENT_EMAIL || '').trim() || !String(env?.FB_SA_PRIVATE_KEY || '').trim()) {
     return {
@@ -1280,6 +2050,16 @@ function resolveReconcile2027TabMeta(rawSourceOrTab) {
     .replace(/[^A-Z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
   if (!folded) return null;
+  // Strictly read directly from the 4 real statement tabs — reject legacy summary tabs!
+  if (
+    folded.includes('TONG_HOP')
+    || folded.includes('BANG_TONG')
+    || folded.includes('TONG_THU_CHI')
+    || folded === 'SUMMARY'
+    || folded === 'SUMMARY_ALL'
+  ) {
+    return null;
+  }
   if (folded === 'COMPANY_BANK' || folded === 'TK_CONG_TY' || folded === 'CONG_TY' || folded === 'COMPANY_ACCOUNT') {
     return RECONCILE_2027_V23_1_MAPPING.realSources[0];
   }
@@ -2755,48 +3535,82 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       orderCode: fpOrderKey === 'NONE' ? '' : fpOrderKey
     }, occurrenceIndex);
 
-    // v6.10.7 (T25-M04): Multi-order re-import safety check on Tier 1 / Tier 2 existing tx matches
+    const candidatePcNo = direction === BANK_TX_DIRECTIONS.OUT ? extractPcCodeFromDebitRow(raw) : '';
+    const rowTabSpec = resolveReconcile2027TabCols(
+      raw?.reconcileSheetGid || raw?.sourceTabGid || raw?.gid || raw?.reconcileSheetTab || raw?.sheetTab || raw?.tabName || fundAccountGroup || accountGroup
+    );
+    const txFingerprint = fp.tier1RefKey || fp.tier2BatchKey;
+    const txDebitUseKey = direction === BANK_TX_DIRECTIONS.OUT
+      ? buildTxDebitUseLockKey(targetEnv, txFingerprint)
+      : '';
+
+    // v6.10.7 (T25-M04) + Thẻ 32 M07: Multi-order re-import safety & reversal re-match support
     const existingMatchedEntry = (fp.tier1RefKey && existingByTier1.has(fp.tier1RefKey))
       ? { entry: existingByTier1.get(fp.tier1RefKey), reason: 'TIER1_BANK_REF_DUPLICATE', key: fp.tier1RefKey }
       : (existingByTier2.has(fp.tier2BatchKey)
         ? { entry: existingByTier2.get(fp.tier2BatchKey), reason: 'TIER2_BATCH_DUPLICATE', key: fp.tier2BatchKey }
         : null);
 
+    let reusedExistingTxId = '';
     if (existingMatchedEntry) {
+      const existingTxData = existingMatchedEntry.entry.data || {};
       const existingAllocs = existingAllocationsByTxId.get(existingMatchedEntry.entry.txId) || [];
-      const explicitIncoming = Array.isArray(raw?.allocations) && raw.allocations.length
-        ? raw.allocations.map((a) => ({
-            orderCode: cleanOpsDocId(a?.orderCode || '', 48).toUpperCase(),
-            amount: Math.max(0, Math.round(Number(a?.amount) || 0))
-          })).filter((a) => a.orderCode && a.amount > 0)
-        : allocPlan.allocations;
-      if (existingAllocs.length > 0 && explicitIncoming.length > 0) {
-        const safety = evaluateMultiOrderReimportSafety(existingMatchedEntry.entry.data, existingAllocs, explicitIncoming);
-        if (!safety.ok) {
-          blockedOverAllocationError = {
-            status: safety.status || 409,
-            payload: {
-              ok: false,
-              error: safety.errorCode || 'REIMPORT_OVER_ALLOCATION_BLOCKED',
-              txId: existingMatchedEntry.entry.txId,
-              rowIndex: idx,
-              reimportSafety: safety,
-              message: safety.message
-            }
-          };
+      const wasReversedAndReleased = Boolean(
+        direction === BANK_TX_DIRECTIONS.OUT
+        && existingAllocs.length === 0
+        && String(existingTxData.status || '').toLowerCase() === 'unallocated'
+        && Number(existingTxData.allocatedAmount || 0) === 0
+        && Boolean(existingTxData.lastReversedAt)
+      );
+      if (wasReversedAndReleased) {
+        reusedExistingTxId = existingMatchedEntry.entry.txId;
+      } else {
+        const existingLinkedPc = String(existingTxData.linkedVoucherNo || '').trim().toUpperCase();
+        if (direction === BANK_TX_DIRECTIONS.OUT && candidatePcNo && existingLinkedPc && candidatePcNo !== existingLinkedPc) {
+          skippedDuplicates.push({
+            index: idx,
+            reason: 'TX_DEBIT_ALREADY_USED',
+            lockedByVoucherNo: existingLinkedPc,
+            requestedVoucherNo: candidatePcNo,
+            existingTxId: existingMatchedEntry.entry.txId,
+            key: existingMatchedEntry.key
+          });
           return;
         }
-        skippedDuplicates.push({
-          index: idx,
-          reason: safety.action || existingMatchedEntry.reason,
-          existingTxId: existingMatchedEntry.entry.txId,
-          key: existingMatchedEntry.key,
-          reimportSafety: safety
-        });
+        const explicitIncoming = Array.isArray(raw?.allocations) && raw.allocations.length
+          ? raw.allocations.map((a) => ({
+              orderCode: cleanOpsDocId(a?.orderCode || '', 48).toUpperCase(),
+              amount: Math.max(0, Math.round(Number(a?.amount) || 0))
+            })).filter((a) => a.orderCode && a.amount > 0)
+          : allocPlan.allocations;
+        if (existingAllocs.length > 0 && explicitIncoming.length > 0) {
+          const safety = evaluateMultiOrderReimportSafety(existingTxData, existingAllocs, explicitIncoming);
+          if (!safety.ok) {
+            blockedOverAllocationError = {
+              status: safety.status || 409,
+              payload: {
+                ok: false,
+                error: safety.errorCode || 'REIMPORT_OVER_ALLOCATION_BLOCKED',
+                txId: existingMatchedEntry.entry.txId,
+                rowIndex: idx,
+                reimportSafety: safety,
+                message: safety.message
+              }
+            };
+            return;
+          }
+          skippedDuplicates.push({
+            index: idx,
+            reason: safety.action || existingMatchedEntry.reason,
+            existingTxId: existingMatchedEntry.entry.txId,
+            key: existingMatchedEntry.key,
+            reimportSafety: safety
+          });
+          return;
+        }
+        skippedDuplicates.push({ index: idx, reason: existingMatchedEntry.reason, key: existingMatchedEntry.key });
         return;
       }
-      skippedDuplicates.push({ index: idx, reason: existingMatchedEntry.reason, key: existingMatchedEntry.key });
-      return;
     }
 
     // In-batch Tier 1 / Tier 2 duplicates
@@ -2843,7 +3657,13 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       amount,
       txDate,
       bankTxRef,
-      txKey: fp.tier1RefKey || fp.tier2BatchKey,
+      txKey: txFingerprint,
+      txFingerprint,
+      txDebitUseKey,
+      candidatePcNo,
+      reusedExistingTxId,
+      sourceTabGid: Number(raw?.reconcileSheetGid || raw?.sourceTabGid || rowTabSpec?.gid || 0),
+      sheetTab: String(raw?.reconcileSheetTab || raw?.sheetTab || rowTabSpec?.sheetTab || ''),
       bankAccount,
       description,
       statusColumnLabel,
@@ -2877,6 +3697,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         autoAllocatedCount: 0,
         createdPtCount: 0,
         createdPcCount: 0,
+        matchedPcCount: 0,
         createdPtcCount: 0,
         fundLedgerCount: 0,
         reviewQueueCount: 0,
@@ -2885,12 +3706,15 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         allocations: [],
         createdVouchers: [],
         createdPaymentVouchers: [],
+        matchedPaymentVouchers: [],
+        updatedDisbursementProposals: [],
         pendingReceipts: [],
         fundLedgerEntries: [],
         reviewQueueItems: [],
         orders: [],
         skippedDuplicates,
-        invalidRows
+        invalidRows,
+        sheetWriteback: { ok: true, skipped: true, batchGetCalls: 0, batchUpdateCalls: 0 }
       }
     };
   }
@@ -2943,9 +3767,10 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
   const txResult = await runFirestoreTransaction(env, saToken, async (rawTx) => {
     const tx = createCoalescingTxProxy(rawTx, env);
 
-    // Pre-fetch ALL unique referenced orders + txalloc_* locks + 3 counter docs in ONE single batchGet!
+    // Pre-fetch ALL unique referenced orders + candidate PC vouchers + txalloc_*/txdebit_use_* locks + counter docs in ONE single batchGet!
     const uniqueOrderCodeSet = new Set();
     const txAllocDocNames = new Set();
+    const candidatePcNoSet = new Set();
     for (const r of acceptedRows) {
       for (const a of r.allocPlan.allocations) {
         uniqueOrderCodeSet.add(a.orderCode);
@@ -2966,17 +3791,40 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
           if (outKey) txAllocDocNames.add(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, outKey));
         }
       }
+      if (r.direction === BANK_TX_DIRECTIONS.OUT) {
+        if (r.candidatePcNo) candidatePcNoSet.add(r.candidatePcNo);
+        if (r.txDebitUseKey) txAllocDocNames.add(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, r.txDebitUseKey));
+      }
     }
     const uniqueOrderCodes = Array.from(uniqueOrderCodeSet);
     const orderDocNames = uniqueOrderCodes.map((c) => fsDocName(env, OPS_COLLECTIONS.ORDERS, c));
+    const candidatePcDocNames = Array.from(candidatePcNoSet).map((pc) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, pc));
     const counterDocNames = [
       fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_GD`),
       fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_${cfgPrefixPt}`),
       fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_${cfgPrefixPc}`),
       fsDocName(env, OPS_COLLECTIONS.COUNTERS, `${targetEnv}_PTC`)
     ];
-    const initialReads = [...orderDocNames, ...Array.from(txAllocDocNames), ...counterDocNames];
+    const initialReads = [...orderDocNames, ...candidatePcDocNames, ...Array.from(txAllocDocNames), ...counterDocNames];
     const initialSnapMap = initialReads.length ? await tx.batchGet(initialReads) : new Map();
+
+    // Hydrate candidate PC docs + discover any linked DNC proposals & PC orderCodes not yet loaded
+    const evalPcState = new Map();
+    const writePcState = new Map();
+    const linkedDncNoSet = new Set();
+    const extraPcOrderCodeSet = new Set();
+    for (const pcNo of candidatePcNoSet) {
+      const snap = initialSnapMap.get(fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, pcNo));
+      if (snap?.exists && snap.data) {
+        const clonedPc = { ...snap.data, voucherNo: snap.data.voucherNo || pcNo };
+        evalPcState.set(pcNo, { ...clonedPc });
+        writePcState.set(pcNo, { ...clonedPc });
+        const dncNo = cleanOpsDocId(String(clonedPc.disbursementProposalNo || clonedPc.proposalNo || clonedPc.dncNo || '').trim().toUpperCase(), 48);
+        if (dncNo) linkedDncNoSet.add(dncNo);
+        const pcOrd = cleanOpsDocId(String(clonedPc.orderCode || '').trim().toUpperCase(), 48);
+        if (pcOrd && !uniqueOrderCodeSet.has(pcOrd)) extraPcOrderCodeSet.add(pcOrd);
+      }
+    }
 
     const existingOrders = [];
     const evalOrderState = new Map();
@@ -2995,10 +3843,40 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         for (const no of preH.activePendingPtcNos) allCandidatePtcNos.add(no);
       }
     }
+    const extraPcOrderDocNames = Array.from(extraPcOrderCodeSet).map((c) => fsDocName(env, OPS_COLLECTIONS.ORDERS, c));
+    const extraPcOrderIdxDocNames = Array.from(extraPcOrderCodeSet).flatMap((c) => [
+      fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, `${targetEnv}_manifest`),
+      fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, `${targetEnv}_active_${hashOrderCode(c)}`)
+    ]);
+    const linkedDncDocNames = Array.from(linkedDncNoSet).map((d) => fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, d));
     const idxNames = collectOrderIndexDocNames(env, existingOrders);
     const ptcDocNames = Array.from(allCandidatePtcNos).map((no) => fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, no));
-    const secondaryBatch = [...idxNames, ...ptcDocNames];
+    const secondaryBatch = Array.from(new Set([...idxNames, ...ptcDocNames, ...extraPcOrderDocNames, ...extraPcOrderIdxDocNames, ...linkedDncDocNames]));
     const secondarySnapMap = secondaryBatch.length ? await tx.batchGet(secondaryBatch) : new Map();
+
+    // Hydrate extra PC-linked orders & DNC docs (only fetch monthShard if already pinned on order)
+    const extraMonthShards = [];
+    for (const c of extraPcOrderCodeSet) {
+      const snap = secondarySnapMap.get(fsDocName(env, OPS_COLLECTIONS.ORDERS, c));
+      if (snap?.exists && snap.data) {
+        const cloned = { ...snap.data, orderCode: snap.data.orderCode || c };
+        evalOrderState.set(c, { ...cloned });
+        writeOrderState.set(c, { ...cloned });
+        if (cloned.indexMonthShard) {
+          extraMonthShards.push(fsDocName(env, OPS_COLLECTIONS.ORDER_INDEX, cloned.indexMonthShard));
+        }
+      }
+    }
+    if (extraMonthShards.length > 0) {
+      await tx.batchGet(Array.from(new Set(extraMonthShards)));
+    }
+    const writeDncState = new Map();
+    for (const dncNo of linkedDncNoSet) {
+      const snap = secondarySnapMap.get(fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, dncNo));
+      if (snap?.exists && snap.data) {
+        writeDncState.set(dncNo, { ...snap.data, proposalNo: snap.data.proposalNo || dncNo });
+      }
+    }
 
     const activePendingPtcsByOrder = new Map();
     for (const [c, preH] of preHydrationByOrder.entries()) {
@@ -3019,13 +3897,15 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       if (wOrd) wOrd.activePendingPtcNos = postH.activePendingPtcNos;
     }
 
-    // Pass 1: Evaluate all rows All-or-Nothing (7 conditions for IN; Auto-PC + idempotency for OUT)
+    // Pass 1: Evaluate all rows All-or-Nothing (7 conditions for IN; Match-First PCxxxx -> Auto-PC fallback for OUT)
     const claimedTxAllocInBatch = new Set();
     const claimedOutTxAllocInBatch = new Set();
+    const claimedDebitUseInBatch = new Map();
     const rowPlans = [];
     let totalPtNeeded = 0;
     let totalPcNeeded = 0;
     let totalPtcNeeded = 0;
+    let totalNewGdNeeded = 0;
 
     for (const r of acceptedRows) {
       if (r.direction === BANK_TX_DIRECTIONS.IN) {
@@ -3121,62 +4001,141 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
           rowPlans.push({ kind: 'FAIL_IN_PTC', r, failReason });
         }
       } else {
-        // Direction OUT (T29 #6): 2-Pass Atomic Auto-PC engine with txalloc_out_{env}_{txKey}_{orderCode} idempotency
-        const claimedForRow = new Set(claimedOutTxAllocInBatch);
-        if (r.cleanOrderCode) {
-          const outIdemKey = buildDebitTxAllocOutIdemKey(targetEnv, r.txKey, r.cleanOrderCode);
-          if (outIdemKey) {
-            const existingOutLock = initialSnapMap.get(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, outIdemKey));
-            if (existingOutLock?.exists) claimedForRow.add(outIdemKey);
+        // Direction OUT (Thẻ 32 M07 Match-First PCxxxx -> T29 #6 Auto-PC fallback)
+        const existingDebitLockSnap = r.txDebitUseKey
+          ? initialSnapMap.get(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, r.txDebitUseKey))
+          : null;
+        const inBatchLock = r.txDebitUseKey ? claimedDebitUseInBatch.get(r.txDebitUseKey) : null;
+        const effectiveDebitLock = inBatchLock || (existingDebitLockSnap?.exists ? existingDebitLockSnap.data : null);
+
+        if (r.candidatePcNo && evalPcState.has(r.candidatePcNo)) {
+          const pcCandidate = evalPcState.get(r.candidatePcNo);
+          const pcOrderCode = cleanOpsDocId(String(pcCandidate.orderCode || '').trim().toUpperCase(), 48);
+          const pcOrderDoc = pcOrderCode ? evalOrderState.get(pcOrderCode) : null;
+          const matchRes = evaluateDebitMatchFirstPc(
+            {
+              ...r,
+              accountGroup: r.rawSourceInput || r.accountGroup,
+              fundAccountGroup: r.rawSourceInput || r.fundAccountGroup
+            },
+            pcCandidate,
+            { targetEnv, txDebitLock: effectiveDebitLock, orderDoc: pcOrderDoc }
+          );
+
+          if (matchRes.outcome === 'MATCH_EXISTING_PC') {
+            pcCandidate.actualPaidVnd = matchRes.nextPcPaid;
+            pcCandidate.remainingToPayVnd = matchRes.nextPcRemaining;
+            pcCandidate.status = matchRes.nextStatus;
+            pcCandidate.disbursementStatus = matchRes.nextDisbursementStatus;
+            if (pcOrderDoc) {
+              pcOrderDoc.actualPaid = Math.max(0, Math.round(Number(pcOrderDoc.actualPaid) || 0)) + matchRes.amount;
+            }
+            if (r.txDebitUseKey) {
+              claimedDebitUseInBatch.set(r.txDebitUseKey, { status: 'active', voucherNo: matchRes.pcNo });
+            }
+            if (!r.reusedExistingTxId) totalNewGdNeeded += 1;
+            rowPlans.push({ kind: 'OUT_MATCH_EXISTING_PC', r, matchRes, prevDebitLock: effectiveDebitLock });
+          } else if (matchRes.outcome === 'IDEMPOTENT_SKIP') {
+            skippedDuplicates.push({
+              index: r.index,
+              reason: matchRes.reason,
+              voucherNo: matchRes.pcNo,
+              key: r.txDebitUseKey || r.txKey
+            });
+          } else {
+            if (!r.reusedExistingTxId) totalNewGdNeeded += 1;
+            rowPlans.push({
+              kind: 'OUT_HOLD',
+              r,
+              evalRes: { statusLabel: 'Chờ đối soát', reviewReason: matchRes.reason },
+              reviewReason: matchRes.reason || 'PC_MATCH_FAILED',
+              holdInReviewQueue: true
+            });
           }
-        }
-        const evalRes = evaluateDebitStatementRowForAutoPc(
-          {
-            ...r,
-            accountGroup: r.rawSourceInput || r.accountGroup,
-            fundAccountGroup: r.rawSourceInput || r.fundAccountGroup
-          },
-          evalOrderState,
-          claimedForRow,
-          {
-            dataEnv: targetEnv,
-            strictSource: strictDebitSource,
-            requirePositivePayable
-          }
-        );
-        if (evalRes.matched) {
-          const ord = evalOrderState.get(evalRes.orderCode);
-          if (ord) {
-            ord.actualPaid = evalRes.actualPaidAfter;
-            ord.remainingPayable = evalRes.remainingPayableAfter;
-          }
-          if (evalRes.txAllocOutKey) claimedOutTxAllocInBatch.add(evalRes.txAllocOutKey);
-          totalPcNeeded += 1;
-          rowPlans.push({ kind: 'OUT_AUTO_PC', r, evalRes });
-        } else {
+        } else if (effectiveDebitLock && String(effectiveDebitLock.status || '').toLowerCase() === 'active') {
+          if (!r.reusedExistingTxId) totalNewGdNeeded += 1;
           rowPlans.push({
             kind: 'OUT_HOLD',
             r,
-            evalRes,
-            reviewReason: evalRes.reviewReason || '',
-            holdInReviewQueue: evalRes.holdInReviewQueue === true
+            evalRes: { statusLabel: 'Chờ đối soát', reviewReason: 'TX_DEBIT_ALREADY_USED' },
+            reviewReason: 'TX_DEBIT_ALREADY_USED',
+            holdInReviewQueue: true
           });
+        } else {
+          // Fallback: T29 #6 Auto-PC engine with txalloc_out_{env}_{txKey}_{orderCode} idempotency
+          const claimedForRow = new Set(claimedOutTxAllocInBatch);
+          if (r.cleanOrderCode) {
+            const outIdemKey = buildDebitTxAllocOutIdemKey(targetEnv, r.txKey, r.cleanOrderCode);
+            if (outIdemKey) {
+              const existingOutLock = initialSnapMap.get(fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, outIdemKey));
+              if (existingOutLock?.exists && String(existingOutLock.data?.status || '').toLowerCase() !== 'released_by_reversal') {
+                claimedForRow.add(outIdemKey);
+              }
+            }
+          }
+          const evalRes = evaluateDebitStatementRowForAutoPc(
+            {
+              ...r,
+              accountGroup: r.rawSourceInput || r.accountGroup,
+              fundAccountGroup: r.rawSourceInput || r.fundAccountGroup
+            },
+            evalOrderState,
+            claimedForRow,
+            {
+              dataEnv: targetEnv,
+              strictSource: strictDebitSource,
+              requirePositivePayable
+            }
+          );
+          if (evalRes.matched) {
+            const ord = evalOrderState.get(evalRes.orderCode);
+            if (ord) {
+              ord.actualPaid = evalRes.actualPaidAfter;
+              ord.remainingPayable = evalRes.remainingPayableAfter;
+            }
+            if (evalRes.txAllocOutKey) claimedOutTxAllocInBatch.add(evalRes.txAllocOutKey);
+            if (r.txDebitUseKey) {
+              claimedDebitUseInBatch.set(r.txDebitUseKey, { status: 'active', voucherNo: '' });
+            }
+            totalPcNeeded += 1;
+            if (!r.reusedExistingTxId) totalNewGdNeeded += 1;
+            rowPlans.push({ kind: 'OUT_AUTO_PC', r, evalRes, prevDebitLock: effectiveDebitLock });
+          } else {
+            if (!r.reusedExistingTxId) totalNewGdNeeded += 1;
+            rowPlans.push({
+              kind: 'OUT_HOLD',
+              r,
+              evalRes,
+              reviewReason: evalRes.reviewReason || '',
+              holdInReviewQueue: evalRes.holdInReviewQueue === true
+            });
+          }
         }
       }
     }
 
-    // Pass 2: Batch-allocate GD, PT (1001), PC (1001), PTC counters in 0 extra subrequests (cached by coalescing proxy!)
-    const gdCodes = await allocateCounterBatchInTx(tx, env, targetEnv, 'GD', rowPlans.length, { defaultStart: 1, padWidth: 4 });
+    // Count new GD codes needed for IN rows as well
+    for (const p of rowPlans) {
+      if (p.kind === 'PASS_IN' || p.kind === 'FAIL_IN_PTC' || p.kind === 'FUND_ONLY_IN') {
+        totalNewGdNeeded += 1;
+      }
+    }
+
+    // Pass 2: Batch-allocate GD, PT (1001), canonical PC (PC0001.. via allocateCanonicalPcBatchInTx), PTC counters!
+    const gdCodes = totalNewGdNeeded > 0
+      ? await allocateCounterBatchInTx(tx, env, targetEnv, 'GD', totalNewGdNeeded, { defaultStart: 1, padWidth: 4 })
+      : [];
     const ptCodes = totalPtNeeded > 0
       ? await allocateCounterBatchInTx(tx, env, targetEnv, cfgPrefixPt, totalPtNeeded, { defaultStart: 1001 })
       : [];
     const pcCodes = totalPcNeeded > 0
-      ? await allocateCounterBatchInTx(tx, env, targetEnv, cfgPrefixPc, totalPcNeeded, { defaultStart: 1001 })
+      ? await allocateCanonicalPcBatchInTx(tx, env, targetEnv, cfgPrefixPc, totalPcNeeded)
       : [];
     const ptcCodes = totalPtcNeeded > 0
       ? await allocateCounterBatchInTx(tx, env, targetEnv, 'PTC', totalPtcNeeded, { defaultStart: 1, padWidth: 4 })
       : [];
 
+    let gdCursor = 0;
     let ptCursor = 0;
     let pcCursor = 0;
     let ptcCursor = 0;
@@ -3185,6 +4144,9 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
     const allocations = [];
     const createdVouchers = [];
     const createdPaymentVouchers = [];
+    const matchedPaymentVouchers = [];
+    const updatedDisbursementProposals = [];
+    const sheetWritebackTargets = [];
     const pendingReceipts = [];
     const fundLedgerEntries = [];
     const reviewQueueItems = [];
@@ -3194,7 +4156,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
     for (let i = 0; i < rowPlans.length; i++) {
       const planItem = rowPlans[i];
       const { r } = planItem;
-      const gdCode = gdCodes[i];
+      const gdCode = r.reusedExistingTxId ? r.reusedExistingTxId : gdCodes[gdCursor++];
 
       if (planItem.kind === 'PASS_IN') {
         const linePtNos = [];
@@ -3494,9 +4456,196 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         };
         tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, gdCode, bankTxDoc);
         transactions.push(bankTxDoc);
+      } else if (planItem.kind === 'OUT_MATCH_EXISTING_PC') {
+        // Thẻ 32 M07 Match-First: Link bank debit to EXISTING PCxxxx & DNCxxxx (ZERO 2nd PC created!)
+        const { matchRes, prevDebitLock } = planItem;
+        const pcNo = matchRes.pcNo;
+        const dncNo = matchRes.dncNo;
+        const prevPc = writePcState.get(pcNo) || {};
+        const matchedOrder = matchRes.orderCode ? writeOrderState.get(matchRes.orderCode) : null;
+        const rawTxDate = String(r.txDate || '').trim().slice(0, 10);
+        const statementDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTxDate) ? rawTxDate : nowIso.slice(0, 10);
+        const prevMatchedTxIds = Array.isArray(prevPc.matchedBankTxIds) ? prevPc.matchedBankTxIds.slice() : [];
+        if (!prevMatchedTxIds.includes(gdCode)) prevMatchedTxIds.push(gdCode);
+        const { bit: matchBit } = resolveAccountGroupBit(matchRes.fundAccountGroup);
+
+        const bankTxDoc = {
+          txId: gdCode,
+          canonicalTxCode: gdCode,
+          dataEnv: targetEnv,
+          direction: BANK_TX_DIRECTIONS.OUT,
+          amount: r.amount,
+          allocatedAmount: matchRes.amount,
+          remainingAmount: Math.max(0, r.amount - matchRes.amount),
+          status: 'allocated',
+          accountGroup: matchRes.accountGroup,
+          fundAccountGroup: matchRes.fundAccountGroup,
+          bankAccount: r.bankAccount,
+          txRef: r.bankTxRef,
+          bankTxRef: r.bankTxRef,
+          txFingerprint: r.txFingerprint,
+          sourceTabGid: r.sourceTabGid || 0,
+          sheetTab: r.sheetTab || '',
+          txDate: statementDate,
+          statementDate,
+          description: r.description,
+          sourceType: r.sourceType,
+          orderCode: matchRes.orderCode || '',
+          allocatedOrderCodes: matchRes.orderCode ? [matchRes.orderCode] : [],
+          linkedVoucherNo: pcNo,
+          linkedVoucherNos: [pcNo],
+          disbursementProposalNo: dncNo,
+          matchedExistingPc: true,
+          sheetWritebackStatus: body?.syncToSheet === true ? 'pending_writeback' : 'not_requested',
+          statusColumnLabel: r.statusColumnLabel,
+          supplierCode: r.supplierCode || String(prevPc.supplierCode || matchedOrder?.primarySupplierCode || ''),
+          occurrenceIndex: r.occurrenceIndex,
+          tier1RefKey: r.fingerprints.tier1RefKey,
+          tier2BatchKey: r.fingerprints.tier2BatchKey,
+          tier3CrossSourceKey: r.fingerprints.tier3CrossSourceKey,
+          importedBy: actor.email,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, gdCode, bankTxDoc);
+        transactions.push(bankTxDoc);
+
+        const allocId = cleanOpsDocId(`alloc_${gdCode}_${pcNo}_${stamp}_${i}`, 120);
+        const allocDoc = {
+          allocationId: allocId,
+          txId: gdCode,
+          voucherNo: pcNo,
+          disbursementProposalNo: dncNo,
+          orderCode: matchRes.orderCode || '',
+          dataEnv: targetEnv,
+          direction: BANK_TX_DIRECTIONS.OUT,
+          amount: matchRes.amount,
+          status: ALLOCATION_STATUSES.ACTIVE,
+          accountGroup: matchRes.accountGroup,
+          fundAccountGroup: matchRes.fundAccountGroup,
+          bankAccount: r.bankAccount,
+          txRef: r.bankTxRef,
+          txFingerprint: r.txFingerprint,
+          sourceTabGid: r.sourceTabGid || 0,
+          sheetTab: r.sheetTab || '',
+          txDate: statementDate,
+          sourceType: r.sourceType,
+          matchedExistingPc: true,
+          note: r.description || `Đối soát tự động khớp mã ${pcNo} (${r.sourceType})`,
+          allocatedBy: actor.email,
+          allocatedAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, allocId, allocDoc);
+        allocations.push(allocDoc);
+
+        const updatedPcDoc = {
+          ...prevPc,
+          voucherNo: pcNo,
+          status: matchRes.nextStatus,
+          disbursementStatus: matchRes.nextDisbursementStatus,
+          disbursementStatusLabel: matchRes.nextStatusLabel,
+          actualPaidVnd: matchRes.nextPcPaid,
+          remainingToPayVnd: matchRes.nextPcRemaining,
+          waitingBankStatement: !matchRes.isFullPaid,
+          appliedToOrderCash: Boolean(matchRes.orderCode),
+          statementDate,
+          statementDateLabel: statementDate,
+          txDate: statementDate,
+          linkedBankTxId: gdCode,
+          reconciledBankTxId: gdCode,
+          bankTxId: gdCode,
+          matchedBankTxIds: prevMatchedTxIds,
+          txFingerprint: r.txFingerprint,
+          sourceTabGid: r.sourceTabGid || prevPc.sourceTabGid || 0,
+          sheetTab: r.sheetTab || prevPc.sheetTab || '',
+          sheetWritebackStatus: body?.syncToSheet === true ? 'pending_writeback' : (prevPc.sheetWritebackStatus || 'not_requested'),
+          isVerified: true,
+          verificationStatus: 'verified',
+          matchedStatementAt: nowIso,
+          matchedStatementBy: actor.email,
+          matchedStatementByName: actor.name || actor.email,
+          updatedAt: nowIso
+        };
+        tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, pcNo, updatedPcDoc);
+        writePcState.set(pcNo, updatedPcDoc);
+        matchedPaymentVouchers.push(updatedPcDoc);
+
+        if (dncNo && writeDncState.has(dncNo)) {
+          const prevDnc = writeDncState.get(dncNo);
+          const updatedDnc = {
+            ...prevDnc,
+            proposalNo: dncNo,
+            status: matchRes.nextStatus,
+            statusLabel: matchRes.nextStatusLabel,
+            actualPaidVnd: matchRes.nextPcPaid,
+            remainingToPayVnd: matchRes.nextPcRemaining,
+            waitingBankStatement: !matchRes.isFullPaid,
+            linkedPcVoucherNo: pcNo,
+            linkedBankTxId: gdCode,
+            reconciledBankTxId: gdCode,
+            statementDate,
+            paidAt: matchRes.isFullPaid ? nowIso : (prevDnc.paidAt || ''),
+            updatedAt: nowIso
+          };
+          tx.set(OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, dncNo, updatedDnc);
+          writeDncState.set(dncNo, updatedDnc);
+          updatedDisbursementProposals.push(updatedDnc);
+        }
+
+        if (r.txDebitUseKey) {
+          tx.set(OPS_COLLECTIONS.IDEMPOTENCY, r.txDebitUseKey, {
+            ...(prevDebitLock && typeof prevDebitLock === 'object' ? prevDebitLock : {}),
+            idempotencyKey: r.txDebitUseKey,
+            action: 'txdebit_use_lock',
+            dataEnv: targetEnv,
+            status: 'active',
+            voucherNo: pcNo,
+            disbursementProposalNo: dncNo,
+            orderCode: matchRes.orderCode || '',
+            txId: gdCode,
+            txFingerprint: r.txFingerprint,
+            sourceTabGid: r.sourceTabGid || 0,
+            amount: matchRes.amount,
+            claimedBy: actor.email,
+            claimedAt: nowIso,
+            updatedAt: nowIso
+          });
+        }
+
+        if (matchedOrder) {
+          const actualPaidBefore = Math.max(0, Math.round(Number(matchedOrder.actualPaid) || 0));
+          const fifo = recomputeOrderPaymentSchedulesFifo(matchedOrder, actualPaidBefore + matchRes.amount);
+          const nextOrder = { ...matchedOrder };
+          const prevMask = Math.max(0, Math.min(63, Math.floor(Number(matchedOrder.confirmedAccountMask ?? matchedOrder.accountMask) || 0)));
+          nextOrder.actualPaid = fifo.actualPaid;
+          nextOrder.remainingPayable = fifo.remainingPayable;
+          nextOrder.paymentSchedules = fifo.paymentSchedules;
+          nextOrder.nextPaymentDueDate = fifo.nextPaymentDueDate;
+          nextOrder.confirmedAccountMask = prevMask | (matchBit << 3);
+          const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
+          writeOrderState.set(synced.orderCode, synced);
+          updatedOrdersByCode.set(synced.orderCode, synced);
+        }
+
+        sheetWritebackTargets.push({
+          txId: gdCode,
+          pcNo,
+          dncNo,
+          statusLabel: matchRes.nextStatusLabel,
+          sourceTabGid: r.sourceTabGid || 0,
+          sheetTab: r.sheetTab || '',
+          fundAccountGroup: matchRes.fundAccountGroup,
+          txFingerprint: r.txFingerprint,
+          bankTxRef: r.bankTxRef,
+          txDate: statementDate,
+          direction: BANK_TX_DIRECTIONS.OUT,
+          amount: r.amount
+        });
       } else if (planItem.kind === 'OUT_AUTO_PC') {
-        // OUT Auto-PC row (T29 #6): Atomic 1x PC creation + txalloc_out lock + FIFO paymentSchedules + index `pd`
-        const { evalRes } = planItem;
+        // OUT Auto-PC row (T29 #6): Atomic 1x canonical PC creation + txalloc_out + txdebit_use lock + FIFO paymentSchedules + index `pd`
+        const { evalRes, prevDebitLock } = planItem;
         const matchedOrder = writeOrderState.get(evalRes.orderCode);
         const pcNo = pcCodes[pcCursor++];
         const actualPaidBefore = Math.max(0, Math.round(Number(matchedOrder.actualPaid) || 0));
@@ -3516,13 +4665,19 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
           fundAccountGroup: evalRes.fundAccountGroup,
           bankAccount: r.bankAccount,
           txRef: r.bankTxRef,
+          bankTxRef: r.bankTxRef,
+          txFingerprint: r.txFingerprint,
+          sourceTabGid: r.sourceTabGid || 0,
+          sheetTab: r.sheetTab || '',
           txDate: r.txDate,
+          statementDate: r.txDate,
           description: r.description,
           sourceType: r.sourceType,
           orderCode: matchedOrder.orderCode,
           allocatedOrderCodes: [matchedOrder.orderCode],
           linkedVoucherNo: pcNo,
           linkedVoucherNos: [pcNo],
+          sheetWritebackStatus: body?.syncToSheet === true ? 'pending_writeback' : 'not_requested',
           statusColumnLabel: r.statusColumnLabel,
           supplierCode: r.supplierCode || String(matchedOrder.primarySupplierCode || ''),
           occurrenceIndex: r.occurrenceIndex,
@@ -3550,6 +4705,9 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
           fundAccountGroup: evalRes.fundAccountGroup,
           bankAccount: r.bankAccount,
           txRef: r.bankTxRef,
+          txFingerprint: r.txFingerprint,
+          sourceTabGid: r.sourceTabGid || 0,
+          sheetTab: r.sheetTab || '',
           txDate: r.txDate,
           sourceType: r.sourceType,
           note: r.description || `Tự động xuất PC từ sao kê Nợ (${r.sourceType})`,
@@ -3577,6 +4735,12 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
           actor,
           nowIso
         });
+        pcDoc.txFingerprint = r.txFingerprint;
+        pcDoc.sourceTabGid = r.sourceTabGid || 0;
+        pcDoc.sheetTab = r.sheetTab || '';
+        pcDoc.actualPaidVnd = evalRes.amount;
+        pcDoc.remainingToPayVnd = 0;
+        pcDoc.matchedBankTxIds = [gdCode];
         tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, pcNo, pcDoc);
         createdVouchers.push(pcDoc);
         createdPaymentVouchers.push(pcDoc);
@@ -3586,6 +4750,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
             idempotencyKey: evalRes.txAllocOutKey,
             action: 'tx_order_out_auto_pc',
             dataEnv: targetEnv,
+            status: 'active',
             direction: BANK_TX_DIRECTIONS.OUT,
             txKey: r.txKey,
             txId: gdCode,
@@ -3595,6 +4760,24 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
             sourceType: r.sourceType,
             createdBy: actor.email,
             createdAt: nowIso
+          });
+        }
+        if (r.txDebitUseKey) {
+          tx.set(OPS_COLLECTIONS.IDEMPOTENCY, r.txDebitUseKey, {
+            ...(prevDebitLock && typeof prevDebitLock === 'object' ? prevDebitLock : {}),
+            idempotencyKey: r.txDebitUseKey,
+            action: 'txdebit_use_lock',
+            dataEnv: targetEnv,
+            status: 'active',
+            voucherNo: pcNo,
+            orderCode: matchedOrder.orderCode,
+            txId: gdCode,
+            txFingerprint: r.txFingerprint,
+            sourceTabGid: r.sourceTabGid || 0,
+            amount: evalRes.amount,
+            claimedBy: actor.email,
+            claimedAt: nowIso,
+            updatedAt: nowIso
           });
         }
 
@@ -3608,6 +4791,20 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
         const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
         writeOrderState.set(synced.orderCode, synced);
         updatedOrdersByCode.set(synced.orderCode, synced);
+
+        sheetWritebackTargets.push({
+          txId: gdCode,
+          pcNo,
+          statusLabel: 'Đã chi',
+          sourceTabGid: r.sourceTabGid || 0,
+          sheetTab: r.sheetTab || '',
+          fundAccountGroup: evalRes.fundAccountGroup,
+          txFingerprint: r.txFingerprint,
+          bankTxRef: r.bankTxRef,
+          txDate: r.txDate,
+          direction: BANK_TX_DIRECTIONS.OUT,
+          amount: r.amount
+        });
       } else {
         // OUT unmatched / invalid row -> hold strictly as Chờ đối soát (0 PC created, 0 actualPaid mutation!)
         const bankTxDoc = {
@@ -3758,12 +4955,51 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       allocations,
       createdVouchers,
       createdPaymentVouchers,
+      matchedPaymentVouchers,
+      updatedDisbursementProposals,
+      sheetWritebackTargets,
       pendingReceipts,
       fundLedgerEntries,
       reviewQueueItems,
       orders: Array.from(updatedOrdersByCode.values())
     };
   }, { fetcher });
+
+  // Firestore-First, Idempotent Sheet-Second: 1 values:batchGet + 1 values:batchUpdate (Zero-Wipe on error!)
+  let sheetWriteback = { ok: true, skipped: true, batchGetCalls: 0, batchUpdateCalls: 0 };
+  if (body?.syncToSheet === true && txResult.sheetWritebackTargets.length > 0) {
+    const sheetId = resolveReconcile2027SheetId(env, config);
+    if (sheetId) {
+      sheetWriteback = await syncMatchedVoucherWritebacksToReconcile2027Sheet({
+        env,
+        sheetId,
+        targets: txResult.sheetWritebackTargets,
+        mode: 'write',
+        fetcher
+      });
+      if (sheetWriteback.ok && sheetWriteback.written.length > 0) {
+        await runFirestoreTransaction(env, saToken, async (tx) => {
+          for (const w of sheetWriteback.written) {
+            if (w.txId) {
+              tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, w.txId, {
+                sheetWritebackStatus: 'synced',
+                sheetSyncedAt: nowIso,
+                sheetLiveRow: w.liveRow
+              }, { updateMask: ['sheetWritebackStatus', 'sheetSyncedAt', 'sheetLiveRow'] });
+            }
+            if (w.pcNo) {
+              tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, w.pcNo, {
+                sheetWritebackStatus: 'synced',
+                sheetSyncedAt: nowIso
+              }, { updateMask: ['sheetWritebackStatus', 'sheetSyncedAt'] });
+            }
+          }
+        }, { fetcher }).catch(() => {});
+      }
+    } else {
+      sheetWriteback = { ok: false, status: 'pending_writeback', error: 'MISSING_RECONCILE_2027_SHEET_ID', batchGetCalls: 0, batchUpdateCalls: 0 };
+    }
+  }
 
   return {
     status: 200,
@@ -3775,6 +5011,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       autoAllocatedCount: txResult.allocations.length,
       createdPtCount: txResult.createdVouchers.length - txResult.createdPaymentVouchers.length,
       createdPcCount: txResult.createdPaymentVouchers.length,
+      matchedPcCount: txResult.matchedPaymentVouchers.length,
       createdPtcCount: txResult.pendingReceipts.length,
       fundLedgerCount: txResult.fundLedgerEntries.length,
       reviewQueueCount: txResult.reviewQueueItems.length,
@@ -3783,10 +5020,13 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       allocations: txResult.allocations,
       createdVouchers: txResult.createdVouchers,
       createdPaymentVouchers: txResult.createdPaymentVouchers,
+      matchedPaymentVouchers: txResult.matchedPaymentVouchers,
+      updatedDisbursementProposals: txResult.updatedDisbursementProposals,
       pendingReceipts: txResult.pendingReceipts,
       fundLedgerEntries: txResult.fundLedgerEntries,
       reviewQueueItems: txResult.reviewQueueItems,
       orders: txResult.orders,
+      sheetWriteback,
       skippedDuplicates,
       invalidRows
     }
@@ -5257,20 +6497,21 @@ async function handleDrainPendingLoyalty(env, saToken, actor, config, body, nowI
   }, 200, corsHeaders);
 }
 
-async function handleReverseAllocation(env, saToken, actor, body, nowMs, nowIso, fetcher, corsHeaders) {
+async function handleReverseAllocation(env, saToken, actor, config, body, nowMs, nowIso, fetcher, corsHeaders) {
   const allocationId = cleanOpsDocId(body?.allocationId || body?.allocId || '', 120);
   if (!allocationId) {
     return jsonResponse({ ok: false, error: 'MISSING_ALLOCATION_ID', message: 'Thieu ma phan bo (allocationId).' }, 400, corsHeaders);
   }
 
-  const reversalMode = String(body?.reversalMode || '').trim().toUpperCase();
-  if (reversalMode !== REVERSAL_MODES.KEEP_GRACE_24H && reversalMode !== REVERSAL_MODES.REVERSE_NOW) {
+  const rawReversalMode = String(body?.reversalMode || '').trim().toUpperCase();
+  if (rawReversalMode && rawReversalMode !== REVERSAL_MODES.KEEP_GRACE_24H && rawReversalMode !== REVERSAL_MODES.REVERSE_NOW) {
     return jsonResponse(
       { ok: false, error: 'INVALID_REVERSAL_MODE', message: 'reversalMode bat buoc la KEEP_GRACE_24H hoac REVERSE_NOW.' },
       400,
       corsHeaders
     );
   }
+  const reversalMode = rawReversalMode || REVERSAL_MODES.REVERSE_NOW;
 
   const reason = sanitizeOpsText(body?.reason || 'Dao phan bo giao dich sao ke', 400);
   const loyaltyCfg = reversalMode === REVERSAL_MODES.REVERSE_NOW
@@ -5290,19 +6531,79 @@ async function handleReverseAllocation(env, saToken, actor, body, nowMs, nowIso,
       throw Object.assign(new Error('ALLOCATION_ALREADY_REVERSED'), { status: 409, code: 'ALLOCATION_ALREADY_REVERSED' });
     }
 
-    const txDocName = fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, alloc.txId);
-    const ordDocName = fsDocName(env, OPS_COLLECTIONS.ORDERS, alloc.orderCode);
-    const pairMap = await tx.batchGet([txDocName, ordDocName]);
-    const ordSnap = pairMap.get(ordDocName);
-    if (!ordSnap?.exists || !ordSnap.data) {
-      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
-    }
-    const order = { ...ordSnap.data, orderCode: ordSnap.data.orderCode || alloc.orderCode };
-    enforceOrderNotLocked(order);
-
-    const orderEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
-    const allocAmount = Math.max(0, Math.round(Number(alloc.amount) || 0));
     const direction = normalizeDirection(alloc.direction);
+    // For IN allocations, keep strict explicit reversalMode contract when caller omitted reversalMode
+    if (direction === BANK_TX_DIRECTIONS.IN && !rawReversalMode) {
+      throw Object.assign(
+        new Error('reversalMode bat buoc la KEEP_GRACE_24H hoac REVERSE_NOW.'),
+        { status: 400, code: 'INVALID_REVERSAL_MODE' }
+      );
+    }
+
+    // Rollback Step 1: Support BOTH order disbursements AND outside-order disbursements (orderCode === '' -> NO 404!)
+    const cleanOrderCode = cleanOpsDocId(String(alloc.orderCode || '').trim().toUpperCase(), 48);
+    const hasOrderCode = Boolean(cleanOrderCode);
+    const cleanVoucherNo = cleanOpsDocId(String(alloc.voucherNo || '').trim().toUpperCase(), 64);
+
+    const txDocName = alloc.txId ? fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, alloc.txId) : '';
+    const ordDocName = hasOrderCode ? fsDocName(env, OPS_COLLECTIONS.ORDERS, cleanOrderCode) : '';
+    const pcDocName = cleanVoucherNo ? fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, cleanVoucherNo) : '';
+
+    const reads1 = [txDocName, ordDocName, pcDocName].filter(Boolean);
+    const pairMap = reads1.length ? await tx.batchGet(reads1) : new Map();
+
+    let order = null;
+    if (hasOrderCode) {
+      const ordSnap = pairMap.get(ordDocName);
+      if (!ordSnap?.exists || !ordSnap.data) {
+        throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+      }
+      order = { ...ordSnap.data, orderCode: ordSnap.data.orderCode || cleanOrderCode };
+      enforceOrderNotLocked(order);
+    }
+
+    const bankSnap = txDocName ? pairMap.get(txDocName) : null;
+    const bankTx = bankSnap?.exists && bankSnap.data ? { ...bankSnap.data, txId: bankSnap.data.txId || alloc.txId } : null;
+    const pcSnap = pcDocName ? pairMap.get(pcDocName) : null;
+    const pcDoc = pcSnap?.exists && pcSnap.data ? { ...pcSnap.data, voucherNo: pcSnap.data.voucherNo || cleanVoucherNo } : null;
+
+    const recordEnv = (order?.dataEnv || alloc.dataEnv || bankTx?.dataEnv || pcDoc?.dataEnv || 'pilot') === 'live' ? 'live' : 'pilot';
+    const allocAmount = Math.max(0, Math.round(Number(alloc.amount) || 0));
+
+    // Read linked DNC proposal & anti-reuse locks (txdebit_use_* and legacy txalloc_out_*) in 1 batchGet
+    const dncNo = cleanOpsDocId(
+      String(alloc.disbursementProposalNo || pcDoc?.disbursementProposalNo || pcDoc?.proposalNo || pcDoc?.dncNo || '').trim().toUpperCase(),
+      48
+    );
+    const txFingerprint = String(
+      alloc.txFingerprint
+      || bankTx?.txFingerprint
+      || pcDoc?.txFingerprint
+      || bankTx?.tier1RefKey
+      || bankTx?.tier2BatchKey
+      || bankTx?.txRef
+      || alloc.txRef
+      || alloc.txId
+      || ''
+    ).trim();
+    const debitUseLockKey = direction === BANK_TX_DIRECTIONS.OUT
+      ? buildTxDebitUseLockKey(recordEnv, txFingerprint)
+      : '';
+    const legacyOutLockKey = (direction === BANK_TX_DIRECTIONS.OUT && hasOrderCode && txFingerprint)
+      ? buildDebitTxAllocOutIdemKey(recordEnv, txFingerprint, cleanOrderCode)
+      : '';
+
+    const reads2 = [];
+    const dncDocName = dncNo ? fsDocName(env, OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, dncNo) : '';
+    const debitLockDocName = debitUseLockKey ? fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, debitUseLockKey) : '';
+    const legacyOutLockDocName = legacyOutLockKey ? fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, legacyOutLockKey) : '';
+    if (dncDocName) reads2.push(dncDocName);
+    if (debitLockDocName) reads2.push(debitLockDocName);
+    if (legacyOutLockDocName && legacyOutLockDocName !== debitLockDocName) reads2.push(legacyOutLockDocName);
+    const secondaryMap = reads2.length ? await tx.batchGet(reads2) : new Map();
+
+    const dncSnap = dncDocName ? secondaryMap.get(dncDocName) : null;
+    const dncDoc = dncSnap?.exists && dncSnap.data ? { ...dncSnap.data, proposalNo: dncSnap.data.proposalNo || dncNo } : null;
 
     const updatedAlloc = {
       ...alloc,
@@ -5316,143 +6617,335 @@ async function handleReverseAllocation(env, saToken, actor, body, nowMs, nowIso,
     tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, allocationId, updatedAlloc);
 
     let updatedTx = null;
-    const bankSnap = pairMap.get(txDocName);
-    if (bankSnap?.exists && bankSnap.data) {
-      const bt = bankSnap.data;
-      const btAmount = Math.max(0, Math.round(Number(bt.amount) || 0));
-      const nextAllocated = Math.max(0, Math.round(Number(bt.allocatedAmount) || 0) - allocAmount);
+    if (bankTx) {
+      const btAmount = Math.max(0, Math.round(Number(bankTx.amount) || 0));
+      const nextAllocated = Math.max(0, Math.round(Number(bankTx.allocatedAmount) || 0) - allocAmount);
       const nextRemaining = Math.max(0, btAmount - nextAllocated);
       updatedTx = {
-        ...bt,
+        ...bankTx,
         allocatedAmount: nextAllocated,
         remainingAmount: nextRemaining,
         status: nextAllocated === 0 ? 'unallocated' : (nextRemaining === 0 ? 'allocated' : 'partial'),
+        ...(nextAllocated === 0 ? {
+          linkedVoucherNo: '',
+          linkedVoucherNos: [],
+          matchedExistingPc: false
+        } : {}),
+        lastReversedAt: nowIso,
+        lastReversedBy: actor.email,
         updatedAt: nowIso
       };
       tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, alloc.txId, updatedTx);
     }
 
-    const nextOrder = { ...order };
-    let loyaltyReversal = null;
+    // Rollback Step 2: Keep PCxxxx intact, revert PC & DNC to approved_pending_transfer or partial_paid + reversalHistory[]
+    let updatedPc = null;
+    let updatedDnc = null;
+    if (direction === BANK_TX_DIRECTIONS.OUT && pcDoc && String(pcDoc.voucherType || '').toUpperCase() === VOUCHER_TYPES.PAYMENT) {
+      const pcTotal = Math.max(0, Math.round(Number(pcDoc.amount) || 0));
+      const prevPaid = pcDoc.actualPaidVnd !== undefined && pcDoc.actualPaidVnd !== null
+        ? Math.max(0, Math.round(Number(pcDoc.actualPaidVnd) || 0))
+        : pcTotal;
+      const nextPaid = Math.max(0, prevPaid - allocAmount);
+      const nextRemaining = Math.max(0, pcTotal - nextPaid);
+      const nextPcStatus = nextPaid === 0
+        ? DISBURSEMENT_PROPOSAL_STATUSES.APPROVED_PENDING_TRANSFER
+        : DISBURSEMENT_PROPOSAL_STATUSES.PARTIAL_PAID;
+      const nextPcStatusLabel = nextPaid === 0 ? 'Chờ chuyển' : 'Chi một phần';
+      const reversalEntry = {
+        allocationId,
+        txId: alloc.txId || '',
+        amount: allocAmount,
+        reason,
+        reversedBy: actor.email,
+        reversedAt: nowIso,
+        paidBefore: prevPaid,
+        paidAfter: nextPaid,
+        statusAfter: nextPcStatus
+      };
+      const prevHistory = Array.isArray(pcDoc.reversalHistory) ? pcDoc.reversalHistory.slice() : [];
+      const nextMatchedBankTxIds = (Array.isArray(pcDoc.matchedBankTxIds) ? pcDoc.matchedBankTxIds : [])
+        .filter((id) => id && id !== alloc.txId);
 
-    if (direction === BANK_TX_DIRECTIONS.IN) {
-      const totalRec = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
-      const nextReceived = Math.max(0, Math.round(Number(order.actualReceived) || 0) - allocAmount);
-      const refundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
-      const netRec = Math.max(0, nextReceived - refundPaid);
-      nextOrder.actualReceived = nextReceived;
-      nextOrder.netCustomerReceived = netRec;
-      nextOrder.remainingReceivable = Math.max(0, totalRec - netRec);
-      nextOrder.customerRefundRequired = Math.max(0, nextReceived - totalRec);
-      nextOrder.customerRefundRemaining = Math.max(0, netRec - totalRec);
-      nextOrder.crmCashEvents = appendCrmCashEvent(nextOrder, {
-        id: alloc.allocationId,
-        type: 'RECEIPT',
-        date: alloc.txDate || nowIso,
-        amountVnd: 0,
-        voided: true
-      });
-      if (alloc.voucherNo) {
+      updatedPc = {
+        ...pcDoc,
+        voucherNo: pcDoc.voucherNo, // Strictly preserve canonical PCxxxx code!
+        status: nextPcStatus,
+        disbursementStatus: nextPcStatus,
+        disbursementStatusLabel: nextPcStatusLabel,
+        actualPaidVnd: nextPaid,
+        remainingToPayVnd: nextRemaining,
+        waitingBankStatement: true,
+        appliedToOrderCash: nextPaid > 0 && hasOrderCode,
+        linkedBankTxId: nextPaid === 0 ? '' : (nextMatchedBankTxIds[nextMatchedBankTxIds.length - 1] || ''),
+        reconciledBankTxId: nextPaid === 0 ? '' : (nextMatchedBankTxIds[nextMatchedBankTxIds.length - 1] || ''),
+        bankTxId: nextPaid === 0 ? '' : (nextMatchedBankTxIds[nextMatchedBankTxIds.length - 1] || ''),
+        statementDate: nextPaid === 0 ? '' : (pcDoc.statementDate || ''),
+        statementDateLabel: nextPaid === 0 ? '' : (pcDoc.statementDateLabel || ''),
+        matchedBankTxIds: nextMatchedBankTxIds,
+        reversalHistory: [...prevHistory, reversalEntry],
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, pcDoc.voucherNo, updatedPc);
+
+      if (dncDoc) {
+        const prevDncHistory = Array.isArray(dncDoc.reversalHistory) ? dncDoc.reversalHistory.slice() : [];
+        updatedDnc = {
+          ...dncDoc,
+          proposalNo: dncDoc.proposalNo,
+          status: nextPcStatus,
+          statusLabel: nextPcStatusLabel,
+          actualPaidVnd: nextPaid,
+          remainingToPayVnd: nextRemaining,
+          waitingBankStatement: true,
+          linkedBankTxId: nextPaid === 0 ? '' : (nextMatchedBankTxIds[nextMatchedBankTxIds.length - 1] || ''),
+          reconciledBankTxId: nextPaid === 0 ? '' : (nextMatchedBankTxIds[nextMatchedBankTxIds.length - 1] || ''),
+          statementDate: nextPaid === 0 ? '' : (dncDoc.statementDate || ''),
+          paidAt: nextPaid === 0 ? '' : (dncDoc.paidAt || ''),
+          reversalHistory: [...prevDncHistory, reversalEntry],
+          updatedAt: nowIso
+        };
+        tx.set(OPS_COLLECTIONS.DISBURSEMENT_PROPOSALS, dncDoc.proposalNo, updatedDnc);
+      }
+    }
+
+    // Rollback Step 4: Release txdebit_use_{env}_{txFingerprint} with full audit trail
+    let releasedDebitLock = null;
+    if (direction === BANK_TX_DIRECTIONS.OUT && debitUseLockKey) {
+      const prevLockSnap = secondaryMap.get(debitLockDocName);
+      const prevLock = prevLockSnap?.exists && prevLockSnap.data ? prevLockSnap.data : {};
+      releasedDebitLock = {
+        ...prevLock,
+        idempotencyKey: debitUseLockKey,
+        action: 'txdebit_use_lock',
+        dataEnv: recordEnv,
+        txFingerprint,
+        status: 'released_by_reversal',
+        releasedAt: nowIso,
+        releasedBy: actor.email,
+        previousVoucherNo: cleanVoucherNo || prevLock.voucherNo || '',
+        releaseCount: Math.max(0, Math.floor(Number(prevLock.releaseCount) || 0)) + 1,
+        lastReversalAllocationId: allocationId,
+        lastReversalReason: reason,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.IDEMPOTENCY, debitUseLockKey, releasedDebitLock);
+    }
+    if (direction === BANK_TX_DIRECTIONS.OUT && legacyOutLockKey) {
+      const prevLegacySnap = secondaryMap.get(legacyOutLockDocName);
+      if (prevLegacySnap?.exists && prevLegacySnap.data) {
+        tx.set(OPS_COLLECTIONS.IDEMPOTENCY, legacyOutLockKey, {
+          ...prevLegacySnap.data,
+          status: 'released_by_reversal',
+          releasedAt: nowIso,
+          releasedBy: actor.email,
+          previousVoucherNo: cleanVoucherNo || prevLegacySnap.data.voucherNo || '',
+          updatedAt: nowIso
+        });
+      }
+    }
+
+    // Rollback Step 3: If orderCode is present, recompute actualReceived/loyalty (IN) OR actualPaid + FIFO paymentSchedules (OUT) + syncOrderAndIndexInTx
+    let syncedOrder = null;
+    let loyaltyReversal = null;
+    if (order) {
+      const nextOrder = { ...order };
+      if (direction === BANK_TX_DIRECTIONS.IN) {
+        const totalRec = Math.max(0, Math.round(Number(order.totalReceivable) || 0));
+        const nextReceived = Math.max(0, Math.round(Number(order.actualReceived) || 0) - allocAmount);
+        const refundPaid = Math.max(0, Math.round(Number(order.customerRefundPaid) || 0));
+        const netRec = Math.max(0, nextReceived - refundPaid);
+        nextOrder.actualReceived = nextReceived;
+        nextOrder.netCustomerReceived = netRec;
+        nextOrder.remainingReceivable = Math.max(0, totalRec - netRec);
+        nextOrder.customerRefundRequired = Math.max(0, nextReceived - totalRec);
+        nextOrder.customerRefundRemaining = Math.max(0, netRec - totalRec);
         nextOrder.crmCashEvents = appendCrmCashEvent(nextOrder, {
-          id: alloc.voucherNo,
+          id: alloc.allocationId,
           type: 'RECEIPT',
           date: alloc.txDate || nowIso,
           amountVnd: 0,
           voided: true
         });
-      }
-
-      if (nextOrder.status === OPS_ITEM_STATUSES.COMPLETED && netRec < totalRec) {
-        nextOrder.status = OPS_ITEM_STATUSES.CONFIRMED;
-      }
-
-      if (netRec < totalRec) {
-        const curState = nextOrder.loyaltySyncState || OPS_LOYALTY_STATES.NONE;
-        if (curState === OPS_LOYALTY_STATES.CREDITED) {
-          if (reversalMode === REVERSAL_MODES.KEEP_GRACE_24H) {
-            const nowSec = Math.floor(nowMs / 1000);
-            nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.REVERSAL_PENDING_REVIEW;
-            nextOrder.graceUntilEpochSec = nowSec + OPS_CONSTANTS.GRACE_PERIOD_SEC;
-            nextOrder.loyaltyGraceStartedAt = nowIso;
-            nextOrder.loyaltyGraceReason = reason;
-            loyaltyReversal = { mode: REVERSAL_MODES.KEEP_GRACE_24H, graceUntilEpochSec: nextOrder.graceUntilEpochSec };
-          } else {
-            const curCycle = Math.max(1, Math.floor(Number(nextOrder.loyaltyCycle) || 1));
-            const creditedNights = Math.max(0, Math.floor(Number(nextOrder.creditedRoomNights ?? getOrderRoomNights(nextOrder)) || 0));
-            const revInfo = await resolveExactReversalPointsInTx(tx, env, {
-              order: nextOrder,
-              orderEnv,
-              curCycle,
-              creditedNights,
-              loyaltyCfg
-            });
-            const pointsToReverse = revInfo.pointsToReverse;
-
-            if (orderEnv === 'live' && isEligibleCtvUid(nextOrder.ctvUid)) {
-              const revRes = await reverseCtvLoyaltyInTx(tx, env, {
-                ctvUid: nextOrder.ctvUid,
-                orderCode: nextOrder.orderCode,
-                sourceCtvRequestId: nextOrder.sourceCtvRequestId || '',
-                loyaltyCycle: curCycle,
-                roomNights: creditedNights,
-                pointsToReverse,
-                tiers: loyaltyCfg.tiers,
-                reason,
-                actorEmail: actor.email,
-                dataEnv: 'live'
-              });
-              loyaltyReversal = { ...revRes, pointsReversed: pointsToReverse, reversalSource: revInfo.source };
-            } else {
-              loyaltyReversal = { mode: REVERSAL_MODES.REVERSE_NOW, pointsReversed: pointsToReverse, reversalSource: revInfo.source, pilotFirewallSkipped: orderEnv === 'pilot' };
-            }
-            nextOrder.loyaltyCycle = curCycle + 1;
-            nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.NONE;
-            nextOrder.creditedRoomNights = 0;
-            nextOrder.loyaltyCreditedPoints = 0;
-            nextOrder.graceUntilEpochSec = 0;
-          }
-        } else if (curState === OPS_LOYALTY_STATES.PENDING_CREDIT) {
-          if (nextOrder.loyaltyAwaitCheckout === true) {
-            await cancelPendingLoyaltyInTx(tx, env, nextOrder, orderEnv, actor.email);
-            nextOrder.loyaltyAwaitCheckout = false;
-            nextOrder.loyaltyPendingPoints = 0;
-          }
-          nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.NONE;
+        if (alloc.voucherNo) {
+          nextOrder.crmCashEvents = appendCrmCashEvent(nextOrder, {
+            id: alloc.voucherNo,
+            type: 'RECEIPT',
+            date: alloc.txDate || nowIso,
+            amountVnd: 0,
+            voided: true
+          });
         }
-      }
-    } else {
-      nextOrder.actualPaid = Math.max(0, Math.round(Number(order.actualPaid) || 0) - allocAmount);
-    }
 
-    const syncedOrder = await syncOrderAndIndexInTx(tx, env, nextOrder);
+        if (nextOrder.status === OPS_ITEM_STATUSES.COMPLETED && netRec < totalRec) {
+          nextOrder.status = OPS_ITEM_STATUSES.CONFIRMED;
+        }
+
+        if (netRec < totalRec) {
+          const curState = nextOrder.loyaltySyncState || OPS_LOYALTY_STATES.NONE;
+          if (curState === OPS_LOYALTY_STATES.CREDITED) {
+            if (reversalMode === REVERSAL_MODES.KEEP_GRACE_24H) {
+              const nowSec = Math.floor(nowMs / 1000);
+              nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.REVERSAL_PENDING_REVIEW;
+              nextOrder.graceUntilEpochSec = nowSec + OPS_CONSTANTS.GRACE_PERIOD_SEC;
+              nextOrder.loyaltyGraceStartedAt = nowIso;
+              nextOrder.loyaltyGraceReason = reason;
+              loyaltyReversal = { mode: REVERSAL_MODES.KEEP_GRACE_24H, graceUntilEpochSec: nextOrder.graceUntilEpochSec };
+            } else {
+              const curCycle = Math.max(1, Math.floor(Number(nextOrder.loyaltyCycle) || 1));
+              const creditedNights = Math.max(0, Math.floor(Number(nextOrder.creditedRoomNights ?? getOrderRoomNights(nextOrder)) || 0));
+              const revInfo = await resolveExactReversalPointsInTx(tx, env, {
+                order: nextOrder,
+                orderEnv: recordEnv,
+                curCycle,
+                creditedNights,
+                loyaltyCfg
+              });
+              const pointsToReverse = revInfo.pointsToReverse;
+
+              if (recordEnv === 'live' && isEligibleCtvUid(nextOrder.ctvUid)) {
+                const revRes = await reverseCtvLoyaltyInTx(tx, env, {
+                  ctvUid: nextOrder.ctvUid,
+                  orderCode: nextOrder.orderCode,
+                  sourceCtvRequestId: nextOrder.sourceCtvRequestId || '',
+                  loyaltyCycle: curCycle,
+                  roomNights: creditedNights,
+                  pointsToReverse,
+                  tiers: loyaltyCfg.tiers,
+                  reason,
+                  actorEmail: actor.email,
+                  dataEnv: 'live'
+                });
+                loyaltyReversal = { ...revRes, pointsReversed: pointsToReverse, reversalSource: revInfo.source };
+              } else {
+                loyaltyReversal = { mode: REVERSAL_MODES.REVERSE_NOW, pointsReversed: pointsToReverse, reversalSource: revInfo.source, pilotFirewallSkipped: recordEnv === 'pilot' };
+              }
+              nextOrder.loyaltyCycle = curCycle + 1;
+              nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.NONE;
+              nextOrder.creditedRoomNights = 0;
+              nextOrder.loyaltyCreditedPoints = 0;
+              nextOrder.graceUntilEpochSec = 0;
+            }
+          } else if (curState === OPS_LOYALTY_STATES.PENDING_CREDIT) {
+            if (nextOrder.loyaltyAwaitCheckout === true) {
+              await cancelPendingLoyaltyInTx(tx, env, nextOrder, recordEnv, actor.email);
+              nextOrder.loyaltyAwaitCheckout = false;
+              nextOrder.loyaltyPendingPoints = 0;
+            }
+            nextOrder.loyaltySyncState = OPS_LOYALTY_STATES.NONE;
+          }
+        }
+      } else {
+        // OUT reversal: decrement actualPaid AND recompute FIFO paymentSchedules & nextPaymentDueDate (`pd`)!
+        const nextActualPaid = Math.max(0, Math.round(Number(order.actualPaid) || 0) - allocAmount);
+        const fifo = recomputeOrderPaymentSchedulesFifo(nextOrder, nextActualPaid);
+        nextOrder.actualPaid = fifo.actualPaid;
+        nextOrder.remainingPayable = fifo.remainingPayable;
+        nextOrder.paymentSchedules = fifo.paymentSchedules;
+        nextOrder.nextPaymentDueDate = fifo.nextPaymentDueDate;
+      }
+
+      syncedOrder = await syncOrderAndIndexInTx(tx, env, nextOrder);
+    }
 
     appendOpsAuditInTx(tx, {
       actor,
       action: 'reconcile_reverse_allocation',
       entityType: 'allocation',
       entityId: allocationId,
-      dataEnv: orderEnv,
+      dataEnv: recordEnv,
       detail: {
         txId: alloc.txId,
-        orderCode: alloc.orderCode,
+        orderCode: cleanOrderCode,
+        voucherNo: cleanVoucherNo,
+        disbursementProposalNo: dncNo,
         amount: allocAmount,
         direction,
         reversalMode,
         reason,
-        nextLoyaltySyncState: syncedOrder.loyaltySyncState
+        nextPcStatus: updatedPc?.status || '',
+        nextDncStatus: updatedDnc?.status || '',
+        releasedDebitLockKey: debitUseLockKey,
+        nextLoyaltySyncState: syncedOrder?.loyaltySyncState || ''
       }
     });
 
     tx.flush();
-    return { allocation: updatedAlloc, transaction: updatedTx, order: syncedOrder, loyaltyReversal };
+    return {
+      allocation: updatedAlloc,
+      transaction: updatedTx,
+      order: syncedOrder,
+      voucher: updatedPc,
+      disbursementProposal: updatedDnc,
+      releasedDebitLock,
+      loyaltyReversal,
+      sheetReversalMeta: direction === BANK_TX_DIRECTIONS.OUT && cleanVoucherNo ? {
+        txId: alloc.txId || '',
+        pcNo: cleanVoucherNo,
+        sourceTabGid: alloc.sourceTabGid || bankTx?.sourceTabGid || pcDoc?.sourceTabGid || 0,
+        sheetTab: alloc.sheetTab || bankTx?.sheetTab || pcDoc?.sheetTab || '',
+        fundAccountGroup: alloc.fundAccountGroup || bankTx?.fundAccountGroup || pcDoc?.fundAccountGroup || alloc.accountGroup || '',
+        txFingerprint,
+        bankTxRef: alloc.txRef || bankTx?.bankTxRef || bankTx?.txRef || '',
+        txDate: alloc.txDate || bankTx?.txDate || '',
+        direction: BANK_TX_DIRECTIONS.OUT,
+        amount: Math.max(0, Math.round(Number(bankTx?.amount ?? allocAmount) || 0))
+      } : null
+    };
   }, { fetcher });
+
+  // Rollback Step 5 (Firestore-First, Idempotent Sheet-Second):
+  // Read live cell & ONLY clear U/V (3 tabs) or AC/AD (TK PL) if currently matching exact pcNo!
+  // On Sheets error -> tag pending_reversal_sync (Zero-Wipe).
+  let sheetReversal = { ok: true, skipped: true, batchGetCalls: 0, batchUpdateCalls: 0 };
+  const sheetId = resolveReconcile2027SheetId(env, config);
+  const shouldSyncSheet = Boolean(
+    txResult.sheetReversalMeta
+    && body?.syncToSheet !== false
+    && sheetId
+    && (body?.syncToSheet === true || (String(env?.FB_SA_CLIENT_EMAIL || '').trim() && String(env?.FB_SA_PRIVATE_KEY || '').trim()))
+  );
+  if (shouldSyncSheet && txResult.sheetReversalMeta) {
+    sheetReversal = await syncMatchedVoucherWritebacksToReconcile2027Sheet({
+      env,
+      sheetId,
+      targets: [txResult.sheetReversalMeta],
+      mode: 'reverse',
+      fetcher
+    });
+    const nextSheetStatus = sheetReversal.ok ? 'reversal_synced' : 'pending_reversal_sync';
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      tx.set(OPS_COLLECTIONS.PAYMENT_ALLOCATIONS, allocationId, {
+        sheetWritebackStatus: nextSheetStatus,
+        sheetReversalSyncedAt: sheetReversal.ok ? nowIso : '',
+        sheetReversalError: sheetReversal.ok ? '' : String(sheetReversal.error || '')
+      }, { updateMask: ['sheetWritebackStatus', 'sheetReversalSyncedAt', 'sheetReversalError'] });
+      if (txResult.voucher?.voucherNo) {
+        tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, txResult.voucher.voucherNo, {
+          sheetWritebackStatus: nextSheetStatus
+        }, { updateMask: ['sheetWritebackStatus'] });
+      }
+      if (txResult.transaction?.txId) {
+        tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, txResult.transaction.txId, {
+          sheetWritebackStatus: nextSheetStatus
+        }, { updateMask: ['sheetWritebackStatus'] });
+      }
+    }, { fetcher }).catch(() => {});
+    if (txResult.allocation) txResult.allocation.sheetWritebackStatus = nextSheetStatus;
+    if (txResult.voucher) txResult.voucher.sheetWritebackStatus = nextSheetStatus;
+    if (txResult.transaction) txResult.transaction.sheetWritebackStatus = nextSheetStatus;
+  }
 
   return jsonResponse({
     ok: true,
     allocation: txResult.allocation,
     transaction: txResult.transaction,
     order: txResult.order,
-    loyaltyReversal: txResult.loyaltyReversal
+    voucher: txResult.voucher,
+    disbursementProposal: txResult.disbursementProposal,
+    releasedDebitLock: txResult.releasedDebitLock,
+    loyaltyReversal: txResult.loyaltyReversal,
+    sheetReversal
   }, 200, corsHeaders);
 }
 
@@ -6370,7 +7863,9 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
     if (idxNames.length) await tx.batchGet(idxNames);
 
     const gdCodes = await allocateCounterBatchInTx(tx, env, targetEnv, 'GD', 1, { defaultStart: 1, padWidth: 4 });
-    const voucherCodes = await allocateCounterBatchInTx(tx, env, targetEnv, voucherPrefixForDir, preCheck.allocations.length, { defaultStart: 1001 });
+    const voucherCodes = direction === BANK_TX_DIRECTIONS.OUT
+      ? await allocateCanonicalPcBatchInTx(tx, env, targetEnv, voucherPrefixForDir, preCheck.allocations.length)
+      : await allocateCounterBatchInTx(tx, env, targetEnv, voucherPrefixForDir, preCheck.allocations.length, { defaultStart: 1001 });
     const gdCode = gdCodes[0];
     const stamp = Date.now();
     const createdVouchers = [];
@@ -7436,13 +8931,19 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     : baseLayout;
   const cellsToWrite = new Map();
 
-  // Check raw explicit cells map FIRST -> hard-block formula columns & non-whitelisted columns
+  // Check raw explicit cells map FIRST -> hard-block formula columns, TK PL protected U/V bank columns & non-whitelisted columns
   if (body?.cells && typeof body.cells === 'object' && !Array.isArray(body.cells)) {
     const blockedFormulaCols = [];
+    const blockedPlBankCols = [];
     const nonWhitelistedCols = [];
     for (const [rawCol, val] of Object.entries(body.cells)) {
       const col = String(rawCol || '').trim().toUpperCase();
       if (!col) continue;
+      // Thẻ 32 M07: On TK PL, columns U (Ngân hàng đối tác) & V are NEVER writable!
+      if (isPlTab && (col === 'U' || col === 'V')) {
+        blockedPlBankCols.push(col);
+        continue;
+      }
       if (dynamicColumns) {
         if (dynamicReadonlyCols.has(col) || (!dynamicWritableCols.has(col) && FORMULA_PROTECTED_COL_SET.has(col))) {
           blockedFormulaCols.push(col);
@@ -7463,6 +8964,19 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
         }
       }
       cellsToWrite.set(col, val === null || val === undefined ? '' : String(val));
+    }
+    if (blockedPlBankCols.length > 0) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'PROTECTED_PL_BANK_COLUMN_FORBIDDEN',
+          blockedColumns: blockedPlBankCols,
+          tabName: tabMeta.sheetTab,
+          message: `Tren tab TK PL tuyet doi khong duoc ghi de cot ${blockedPlBankCols.join(', ')} (Ngan hang doi tac). Ma phieu Web ghi vao AC/AD.`
+        },
+        403,
+        corsHeaders
+      );
     }
     if (blockedFormulaCols.length > 0) {
       return jsonResponse(
@@ -7518,13 +9032,15 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
   if (body?.note !== undefined) {
     cellsToWrite.set(tabLayout.noteCol, sanitizeOpsText(body.note ?? '', 500));
   }
-  if ((isPlTab || Boolean(tabLayout.webVoucherCodeCol)) && (body?.webVoucherCode !== undefined || body?.voucherNo !== undefined)) {
+  const canonicalVoucherCodeCol = isPlTab ? (tabLayout.webVoucherCodeCol || 'AC') : (tabLayout.webVoucherCodeCol || 'U');
+  const canonicalVoucherStatusCol = isPlTab ? (tabLayout.webSyncStatusCol || 'AD') : (tabLayout.webSyncStatusCol || 'V');
+  if (body?.webVoucherCode !== undefined || body?.voucherNo !== undefined) {
     const webCode = sanitizeOpsText(body.webVoucherCode ?? body.voucherNo ?? '', 64);
-    cellsToWrite.set(tabLayout.webVoucherCodeCol || 'AC', webCode);
+    cellsToWrite.set(canonicalVoucherCodeCol, webCode);
   }
-  if ((isPlTab || Boolean(tabLayout.webSyncStatusCol)) && (body?.webSyncStatus !== undefined || body?.syncStatus !== undefined)) {
+  if (body?.webSyncStatus !== undefined || body?.syncStatus !== undefined) {
     const syncSt = sanitizeOpsText(body.webSyncStatus ?? body.syncStatus ?? '', 64);
-    cellsToWrite.set(tabLayout.webSyncStatusCol || 'AD', syncSt);
+    cellsToWrite.set(canonicalVoucherStatusCol, syncSt);
   }
   if (body?.directorParty !== undefined) {
     cellsToWrite.set('AI', sanitizeOpsText(body.directorParty ?? '', 120));
@@ -7719,6 +9235,7 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const filterMonth = String(body?.month || body?.periodKey || '').trim().slice(0, 7);
   const filterStaffId = normalizeCanonicalStaffId(body?.staffId || '');
+  const includeTestData = body?.includeTestData === true && canManageTestDataFlagActor(actor);
 
   const [ledgerRes, voucherRes, sysRawSnap] = await Promise.all([
     fsListCollection(env, saToken, OPS_COLLECTIONS.SALES_POINTS_LEDGER, { pageSize: 500 }, fetcher).catch(() => ({ docs: [] })),
@@ -7734,6 +9251,7 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
   for (const row of (voucherRes?.docs || [])) {
     const v = row?.data || {};
     if ((v.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (!includeTestData && isRecordTestData(v)) continue;
     if (String(v.status || 'active').toLowerCase() === 'voided') continue;
     const srcTagUp = String(v.sourceTag || '').toUpperCase();
     if (srcTagUp !== 'QR_AUTO_RECEIPT' && srcTagUp !== 'TINGEE_QR_AUTO_RECEIPT' && v.isVerifiedDynamicQr !== true) continue;
@@ -7745,12 +9263,17 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
   const byStaff = new Map();
   const byBranch = new Map();
   const byMonth = new Map();
+  let testQrPointsTotal = 0;
   for (const row of (ledgerRes?.docs || [])) {
     const entry = row?.data || {};
     if (String(entry.eventType || '').trim().toUpperCase() !== 'QR_PAID') continue;
     if (entry.dataEnv && (entry.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
     const pk = String(entry.periodKey || entry.createdAt || '').slice(0, 7);
     if (filterMonth && pk && pk !== filterMonth) continue;
+    if (isRecordTestData(entry)) {
+      testQrPointsTotal += Math.max(0, Math.round(Number(entry.pointsDelta) || 0));
+      if (!includeTestData) continue;
+    }
     const staffId = normalizeCanonicalStaffId(entry.staffId || '') || String(entry.staffId || '').trim().toUpperCase();
     if (!staffId) continue;
     if (filterStaffId && staffId !== filterStaffId) continue;
@@ -7862,8 +9385,450 @@ async function handleQrStaffPointsSummary(env, saToken, actor, config, body, fet
       staffCount: rows.length,
       qrAutoPaidOrdersCount: totalOrders,
       qrPointsTotal: totalPoints,
+      testQrPointsTotal,
       qrPointsValueVnd: totalValueVnd
     }
+  }, 200, corsHeaders);
+}
+
+/* ============================================================================
+ * Thẻ 32 M07: 2-Way Cashflow Classification API (`list_cashflow_classify` & `save_cashflow_classify`)
+ * - Hard-locked by BZ permission (`assertCanClassifyCashflow`: NV001 / NV005 TRUE; NV007 / NV006 / Sales 403).
+ * - Uses standardized Sheet `Mục thu/chi` catalog (`RECONCILE_2027_CATEGORIES_30`).
+ * - Pre-reads live cell `N` (TK công ty / TK NTS / Nguồn khác) or `Y` (TK PL) via 1 `values:batchGet`
+ *   locating live row by immutable `(sourceTabGid + txFingerprint)`.
+ * - Returns `409 SHEET_CATEGORY_CONFLICT` with both `webCategory` & `sheetCategory` when edited concurrently
+ *   (`resolution: 'keep_web' | 'keep_sheet'`).
+ * - NEVER changes amount, NEVER changes `Đã chi` status, NEVER creates a new voucher!
+ * ============================================================================ */
+
+const CASHFLOW_CLASSIFY_ACTIONS = new Set(['list_cashflow_classify', 'save_cashflow_classify']);
+
+async function handleListCashflowClassify(env, saToken, actor, config, body, fetcher, corsHeaders) {
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const includeTestData = body?.includeTestData === true && canManageTestDataFlagActor(actor);
+  const sourceFilterRaw = String(body?.fundAccountGroup || body?.sourceGroup || 'ALL').trim().toUpperCase();
+  const monthFilter = String(body?.month || body?.ym || '').trim().slice(0, 7);
+  const dirFilterRaw = String(body?.direction || 'OUT').trim().toUpperCase();
+  const catFilter = String(body?.categoryFilter || 'all').trim().toLowerCase();
+  const search = foldViLowerSimple(body?.search || '');
+
+  const [txDocsRes, voucherDocsRes] = await Promise.all([
+    fsRunQuery(
+      env,
+      saToken,
+      OPS_COLLECTIONS.BANK_TRANSACTIONS,
+      { fieldPath: 'dataEnv', op: 'EQUAL', value: targetEnv, limit: 2000, fallbackToBounded: true, maxFallbackDocs: 2000 },
+      fetcher
+    ).catch(() => ({ docs: [] })),
+    fsRunQuery(
+      env,
+      saToken,
+      OPS_COLLECTIONS.VOUCHERS_CASH,
+      { fieldPath: 'dataEnv', op: 'EQUAL', value: targetEnv, limit: 2000, fallbackToBounded: true, maxFallbackDocs: 2000 },
+      fetcher
+    ).catch(() => ({ docs: [] }))
+  ]);
+
+  const voucherByNo = new Map();
+  for (const row of (voucherDocsRes?.docs || [])) {
+    const v = row?.data || {};
+    const vNo = String(v.voucherNo || row.id || '').trim().toUpperCase();
+    if (vNo) voucherByNo.set(vNo, v);
+  }
+
+  const items = [];
+  for (const row of (txDocsRes?.docs || [])) {
+    const t = row?.data || {};
+    const txId = String(t.txId || row.id || '').trim();
+    if (!txId) continue;
+    if ((t.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+    if (!includeTestData && isRecordTestData(t)) continue;
+    if (t.isSupplierFundOffset === true || String(t.fundAccountGroup || t.accountGroup || '').toUpperCase() === 'SUPPLIER_FUND_OFFSET') {
+      continue;
+    }
+
+    const dir = normalizeDirection(t.direction);
+    if (dirFilterRaw !== 'ALL' && dir !== dirFilterRaw) continue;
+
+    const tabSpec = resolveReconcile2027TabCols(
+      t.sourceTabGid || t.sheetTab || t.bankTabSourceGroup || t.fundAccountGroup || t.accountGroup || 'COMPANY_BANK'
+    ) || RECONCILE_2027_4TAB_COLS.COMPANY_BANK;
+
+    if (sourceFilterRaw && sourceFilterRaw !== 'ALL' && tabSpec.fundAccountGroup !== sourceFilterRaw) {
+      continue;
+    }
+
+    const txDate = String(t.statementDate || t.txDate || '').slice(0, 10);
+    if (monthFilter && txDate && txDate.slice(0, 7) !== monthFilter) continue;
+
+    const linkedVoucherNo = String(t.linkedVoucherNo || (Array.isArray(t.linkedVoucherNos) ? t.linkedVoucherNos[0] : '') || '').trim().toUpperCase();
+    const linkedVoucher = linkedVoucherNo ? voucherByNo.get(linkedVoucherNo) : null;
+    const rawCatLabel = String(t.category30Label || linkedVoucher?.category30Label || '').trim();
+    const rawCatId = String(t.category30Id || linkedVoucher?.category30Id || '').trim();
+    const isClassified = Boolean(rawCatLabel || rawCatId);
+
+    if (catFilter === 'unclassified' && isClassified) continue;
+    if (catFilter === 'classified' && !isClassified) continue;
+    if (catFilter && catFilter !== 'all' && catFilter !== 'unclassified' && catFilter !== 'classified') {
+      if (foldViLowerSimple(rawCatId) !== catFilter && foldViLowerSimple(rawCatLabel) !== catFilter) continue;
+    }
+
+    if (search) {
+      const hay = foldViLowerSimple([
+        txId,
+        linkedVoucherNo,
+        t.orderCode,
+        t.description,
+        t.txRef,
+        t.bankTxRef,
+        linkedVoucher?.partyName,
+        linkedVoucher?.receiverName,
+        rawCatLabel
+      ].filter(Boolean).join(' '));
+      if (!hay.includes(search)) continue;
+    }
+
+    items.push({
+      txId,
+      txDate,
+      direction: dir,
+      amount: Math.max(0, Math.round(Number(t.amount) || 0)),
+      fundAccountGroup: tabSpec.fundAccountGroup,
+      sheetTab: tabSpec.sheetTab,
+      sourceTabGid: tabSpec.gid,
+      categoryCol: tabSpec.categoryCol,
+      voucherCodeCol: tabSpec.voucherCodeCol,
+      txFingerprint: String(t.txFingerprint || t.tier1RefKey || t.tier2BatchKey || t.txRef || t.bankTxRef || txId),
+      bankTxRef: String(t.bankTxRef || t.txRef || ''),
+      description: String(t.description || ''),
+      voucherNo: linkedVoucherNo,
+      disbursementProposalNo: String(t.disbursementProposalNo || linkedVoucher?.disbursementProposalNo || ''),
+      orderCode: String(t.orderCode || linkedVoucher?.orderCode || ''),
+      partyName: String(linkedVoucher?.receiverName || linkedVoucher?.partyName || ''),
+      disbursementStatus: String(linkedVoucher?.disbursementStatus || linkedVoucher?.status || t.status || ''),
+      category30Id: rawCatId,
+      category30Label: rawCatLabel,
+      sheetCategoryValue: String(t.lastSyncedSheetCategory ?? rawCatLabel ?? ''),
+      note: String(t.classifyNote || t.note || ''),
+      classifyNote: String(t.classifyNote || t.note || ''),
+      categorySyncStatus: String(t.categorySyncStatus || 'synced'),
+      isClassified
+    });
+  }
+
+  items.sort((a, b) => String(b.txDate).localeCompare(String(a.txDate)) || String(b.txId).localeCompare(String(a.txId)));
+  const classifiedCount = items.filter((i) => i.isClassified).length;
+  const outCategories = RECONCILE_2027_CATEGORIES_30.filter((c) => Array.isArray(c.directions) && c.directions.includes('OUT'));
+  const inCategories = RECONCILE_2027_CATEGORIES_30.filter((c) => Array.isArray(c.directions) && c.directions.includes('IN'));
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: targetEnv,
+    categories: RECONCILE_2027_CATEGORIES_30,
+    outCategories,
+    inCategories,
+    items,
+    summary: {
+      totalCount: items.length,
+      classifiedCount,
+      unclassifiedCount: items.length - classifiedCount,
+      totalAmountVnd: items.reduce((s, x) => s + x.amount, 0)
+    }
+  }, 200, corsHeaders);
+}
+
+async function handleSaveCashflowClassify(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
+  const txId = cleanOpsDocId(body?.txId || '', 96);
+  if (!txId) {
+    return jsonResponse({ ok: false, error: 'MISSING_TX_ID', message: 'Thieu ma giao dich sao ke (txId).' }, 400, corsHeaders);
+  }
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const resolution = String(body?.resolution || '').trim().toLowerCase(); // '' | 'keep_web' | 'keep_sheet'
+  if (resolution && resolution !== 'keep_web' && resolution !== 'keep_sheet') {
+    return jsonResponse({ ok: false, error: 'INVALID_CONFLICT_RESOLUTION', message: 'resolution chi nhan keep_web hoac keep_sheet.' }, 400, corsHeaders);
+  }
+
+  const txSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, txId, fetcher);
+  if (!txSnap?.data) {
+    return jsonResponse({ ok: false, error: 'BANK_TX_NOT_FOUND', message: `Khong tim thay giao dich ${txId}.` }, 404, corsHeaders);
+  }
+  const bankTx = { ...txSnap.data, txId: txSnap.data.txId || txId };
+  const txEnv = bankTx.dataEnv === 'live' ? 'live' : 'pilot';
+  if (txEnv !== targetEnv) {
+    return jsonResponse({ ok: false, error: 'DATA_ENV_MISMATCH', message: 'Giao dich khong thuoc moi truong hien tai.' }, 409, corsHeaders);
+  }
+
+  const direction = normalizeDirection(bankTx.direction);
+  const rawCategory = String(body?.category30 ?? body?.category ?? body?.categoryLabel ?? body?.categoryId ?? '').trim();
+  const classifyNote = sanitizeOpsText(body?.note ?? body?.classifyNote ?? bankTx.classifyNote ?? '', 500);
+  let normalizedCat = null;
+  if (rawCategory && resolution !== 'keep_sheet') {
+    const catCheck = validateReconcile2027CategoryDirection(rawCategory, direction);
+    if (!catCheck.ok || !catCheck.category) {
+      return jsonResponse({
+        ok: false,
+        error: catCheck.errorCode || 'UNKNOWN_RECONCILE_2027_CATEGORY',
+        message: `Muc thu/chi khong hop le hoac sai chieu giao dich: ${rawCategory}`
+      }, 400, corsHeaders);
+    }
+    normalizedCat = catCheck.category;
+  }
+  const desiredWebCategory = normalizedCat ? normalizedCat.label : '';
+  const desiredWebCategoryId = normalizedCat ? normalizedCat.id : '';
+
+  const tabSpec = resolveReconcile2027TabCols(
+    body?.sourceTabGid || body?.sheetTab || bankTx.sourceTabGid || bankTx.sheetTab || bankTx.bankTabSourceGroup || bankTx.fundAccountGroup || bankTx.accountGroup || 'COMPANY_BANK'
+  );
+  if (!tabSpec) {
+    return jsonResponse({ ok: false, error: 'INVALID_SHEET_TAB', message: 'Khong xac dinh duoc tab File Doi soat 2027.' }, 400, corsHeaders);
+  }
+  const categoryCol = tabSpec.categoryCol; // 'N' (3 tabs) or 'Y' (TK PL)
+  const txFingerprint = String(
+    bankTx.txFingerprint || bankTx.tier1RefKey || bankTx.tier2BatchKey || bankTx.bankTxRef || bankTx.txRef || txId
+  ).trim();
+  const expectedSheetCategory = body?.expectedSheetCategory !== undefined
+    ? String(body.expectedSheetCategory ?? '').trim()
+    : String(bankTx.lastSyncedSheetCategory ?? bankTx.category30Label ?? '').trim();
+
+  // Step 1: Read live cell N (3 tabs) or Y (TK PL) via 1 values:batchGet to detect 2-way conflict BEFORE writing!
+  const sheetId = resolveReconcile2027SheetId(env, config);
+  const shouldUseSheets = Boolean(
+    body?.syncToSheet !== false
+    && sheetId
+    && String(env?.FB_SA_CLIENT_EMAIL || '').trim()
+    && String(env?.FB_SA_PRIVATE_KEY || '').trim()
+  );
+
+  let sheetsToken = '';
+  let liveRowIndex = null;
+  let liveSheetCategory = expectedSheetCategory;
+  let sheetReadOk = false;
+  let sheetReadError = '';
+  let batchGetCalls = 0;
+  let batchUpdateCalls = 0;
+
+  if (shouldUseSheets) {
+    try {
+      sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+      const getUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?ranges=${encodeURIComponent(`'${tabSpec.sheetTab}'!A2:AD5000`)}&valueRenderOption=FORMULA`;
+      batchGetCalls += 1;
+      const getRes = await fetcher(getUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${sheetsToken}` }
+      });
+      if (!getRes || !getRes.ok) {
+        sheetReadError = `SHEETS_BATCH_GET_HTTP_${getRes?.status || 0}`;
+      } else {
+        const getJson = await getRes.json().catch(() => ({}));
+        const tabValues = Array.isArray(getJson?.valueRanges?.[0]?.values) ? getJson.valueRanges[0].values : [];
+        const hit = findLiveReconcile2027RowInValues(tabValues, tabSpec, {
+          txFingerprint,
+          bankTxRef: bankTx.bankTxRef || bankTx.txRef || '',
+          txDate: bankTx.statementDate || bankTx.txDate || '',
+          direction,
+          amount: bankTx.amount
+        });
+        if (hit) {
+          liveRowIndex = hit.liveRow;
+          liveSheetCategory = String(hit.rowValues[colLetterToIndex0(categoryCol)] ?? '').trim();
+          sheetReadOk = true;
+          if (liveSheetCategory.startsWith('=')) {
+            return jsonResponse({
+              ok: false,
+              error: 'SHEET_FORMULA_CELL_PROTECTED',
+              sheetTab: tabSpec.sheetTab,
+              categoryCol,
+              liveRowIndex,
+              message: `O ${categoryCol}${liveRowIndex} tren tab ${tabSpec.sheetTab} dang chua cong thuc — cam ghi de.`
+            }, 409, corsHeaders);
+          }
+        } else {
+          sheetReadError = 'LIVE_SHEET_ROW_NOT_FOUND';
+        }
+      }
+    } catch (err) {
+      sheetReadError = err?.message || 'SHEETS_BATCH_GET_ERROR';
+    }
+  } else if (body?.liveSheetCategory !== undefined) {
+    liveSheetCategory = String(body.liveSheetCategory ?? '').trim();
+    sheetReadOk = true;
+  }
+
+  // 2-Way Conflict Detection: live Sheet cell N/Y changed vs expectedSheetCategory AND differs from desiredWebCategory!
+  const hasConflict = Boolean(
+    sheetReadOk
+    && foldViLowerSimple(liveSheetCategory) !== foldViLowerSimple(expectedSheetCategory)
+    && foldViLowerSimple(liveSheetCategory) !== foldViLowerSimple(desiredWebCategory)
+  );
+  if (hasConflict && !resolution) {
+    return jsonResponse({
+      ok: false,
+      error: 'SHEET_CATEGORY_CONFLICT',
+      code: 'SHEET_CATEGORY_CONFLICT',
+      txId,
+      sheetTab: tabSpec.sheetTab,
+      sourceTabGid: tabSpec.gid,
+      categoryCol,
+      liveRowIndex,
+      webCategory: desiredWebCategory,
+      expectedSheetCategory,
+      sheetCategory: liveSheetCategory,
+      resolutionOptions: ['keep_web', 'keep_sheet'],
+      message: `O phan loai ${categoryCol} tren tab "${tabSpec.sheetTab}" da thay doi thanh "${liveSheetCategory}" (khac ban dong bo truoc "${expectedSheetCategory}"). Vui long chon giu ban Web hoac giu ban Sheet.`
+    }, 409, corsHeaders);
+  }
+
+  // Determine final winning category (keep_sheet adopts Sheet's category without overwriting Sheet!)
+  let finalCategoryLabel = desiredWebCategory;
+  let finalCategoryId = desiredWebCategoryId;
+  let finalBusinessCategory = normalizedCat?.legacyBusinessCategory || '';
+  if (resolution === 'keep_sheet') {
+    const normSheet = liveSheetCategory ? normalizeReconcile2027Category(liveSheetCategory) : null;
+    finalCategoryLabel = normSheet ? normSheet.label : liveSheetCategory;
+    finalCategoryId = normSheet ? normSheet.id : '';
+    finalBusinessCategory = normSheet?.legacyBusinessCategory || '';
+  }
+
+  const willWriteSheet = Boolean(shouldUseSheets && sheetReadOk && liveRowIndex && resolution !== 'keep_sheet');
+  const initialSyncStatus = resolution === 'keep_sheet'
+    ? 'synced'
+    : (shouldUseSheets ? 'pending_writeback' : 'synced');
+
+  // Step 2 (Firestore-First): Update ONLY category metadata on bankTx (+ linked PC if exists).
+  // STRICT INVARIANT: NEVER change amount, NEVER change status/disbursementStatus ("Đã chi"), NEVER create a new voucher!
+  const linkedVoucherNo = cleanOpsDocId(
+    String(bankTx.linkedVoucherNo || (Array.isArray(bankTx.linkedVoucherNos) ? bankTx.linkedVoucherNos[0] : '') || '').trim().toUpperCase(),
+    64
+  );
+
+  const fsResult = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const txDocName = fsDocName(env, OPS_COLLECTIONS.BANK_TRANSACTIONS, txId);
+    const vDocName = linkedVoucherNo ? fsDocName(env, OPS_COLLECTIONS.VOUCHERS_CASH, linkedVoucherNo) : '';
+    const snapMap = await tx.batchGet(vDocName ? [txDocName, vDocName] : [txDocName]);
+    const latestTx = snapMap.get(txDocName)?.data;
+    if (!latestTx) throw Object.assign(new Error('BANK_TX_NOT_FOUND'), { status: 404, code: 'BANK_TX_NOT_FOUND' });
+
+    const nextTx = {
+      ...latestTx,
+      category30Id: finalCategoryId,
+      category30Label: finalCategoryLabel,
+      classifyNote,
+      categoryCol,
+      sourceTabGid: tabSpec.gid,
+      sheetTab: tabSpec.sheetTab,
+      categorySyncStatus: initialSyncStatus,
+      ...(resolution === 'keep_sheet' ? { lastSyncedSheetCategory: finalCategoryLabel, categorySyncedAt: nowIso } : {}),
+      categoryUpdatedBy: actor.email,
+      categoryUpdatedAt: nowIso,
+      updatedAt: nowIso
+    };
+    tx.set(OPS_COLLECTIONS.BANK_TRANSACTIONS, txId, nextTx);
+
+    let updatedVoucher = null;
+    const vSnap = vDocName ? snapMap.get(vDocName) : null;
+    if (vSnap?.exists && vSnap.data) {
+      // Strictly preserve amount, status, disbursementStatus ("Đã chi"), voucherNo — update ONLY category fields!
+      updatedVoucher = {
+        ...vSnap.data,
+        category30Id: finalCategoryId,
+        category30Label: finalCategoryLabel,
+        classifyNote,
+        ...(finalBusinessCategory ? { businessCategory: finalBusinessCategory } : {}),
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.VOUCHERS_CASH, linkedVoucherNo, updatedVoucher);
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'save_cashflow_classify',
+      entityType: 'bank_tx',
+      entityId: txId,
+      dataEnv: txEnv,
+      detail: {
+        sheetTab: tabSpec.sheetTab,
+        sourceTabGid: tabSpec.gid,
+        categoryCol,
+        previousCategory: bankTx.category30Label || '',
+        nextCategory: finalCategoryLabel,
+        resolution: resolution || 'direct',
+        linkedVoucherNo
+      }
+    });
+
+    return { transaction: nextTx, voucher: updatedVoucher };
+  }, { fetcher });
+
+  // Step 3 (Idempotent Sheet-Second): Write ONLY `{sheetTab}!{N|Y}{liveRow}` via 1 values:batchUpdate (Zero-Wipe on error!)
+  let sheetSyncStatus = initialSyncStatus;
+  let sheetWriteWarning = sheetReadError || '';
+  let batchUpdatePayload = null;
+
+  if (willWriteSheet) {
+    batchUpdatePayload = {
+      valueInputOption: 'RAW',
+      data: [{
+        range: `'${tabSpec.sheetTab}'!${categoryCol}${liveRowIndex}`,
+        majorDimension: 'ROWS',
+        values: [[finalCategoryLabel]]
+      }]
+    };
+    const postUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`;
+    batchUpdateCalls += 1;
+    try {
+      const putRes = await fetcher(postUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${sheetsToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(batchUpdatePayload)
+      });
+      if (putRes && putRes.ok) {
+        sheetSyncStatus = 'synced';
+        sheetWriteWarning = '';
+        await fsPatchDoc(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, txId, {
+          categorySyncStatus: 'synced',
+          lastSyncedSheetCategory: finalCategoryLabel,
+          categorySyncedAt: nowIso
+        }, ['categorySyncStatus', 'lastSyncedSheetCategory', 'categorySyncedAt'], fetcher).catch(() => {});
+        fsResult.transaction.categorySyncStatus = 'synced';
+        fsResult.transaction.lastSyncedSheetCategory = finalCategoryLabel;
+      } else {
+        sheetSyncStatus = 'pending_writeback';
+        sheetWriteWarning = `SHEETS_BATCH_UPDATE_HTTP_${putRes?.status || 0}`;
+      }
+    } catch (err) {
+      sheetSyncStatus = 'pending_writeback';
+      sheetWriteWarning = err?.message || 'SHEETS_BATCH_UPDATE_ERROR';
+    }
+  }
+
+  return jsonResponse({
+    ok: true,
+    dataEnv: txEnv,
+    txId,
+    sheetTab: tabSpec.sheetTab,
+    sourceTabGid: tabSpec.gid,
+    categoryCol,
+    liveRowIndex,
+    category30Id: finalCategoryId,
+    category30Label: finalCategoryLabel,
+    note: classifyNote,
+    classifyNote,
+    resolution: resolution || 'direct',
+    categorySyncStatus: sheetSyncStatus,
+    sheetWriteWarning,
+    batchGetCalls,
+    batchUpdateCalls,
+    batchUpdatePayload,
+    transaction: fsResult.transaction,
+    voucher: fsResult.voucher
   }, 200, corsHeaders);
 }
 
@@ -9192,6 +11157,49 @@ export async function onRequestPost(context) {
     }
   }
 
+  // v6.11.46 (Thẻ 32 M07): 2-Way Cashflow Classification strictly guarded by BZ (`assertCanClassifyCashflow`)
+  if (CASHFLOW_CLASSIFY_ACTIONS.has(action)) {
+    const classifyDeny = assertCanClassifyCashflow(auth.actor, corsHeaders);
+    if (classifyDeny) return classifyDeny;
+    const cfNowMs = Number(context.nowMs || Date.now());
+    const cfNowIso = new Date(cfNowMs).toISOString();
+    try {
+      const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+      if (action === 'save_cashflow_classify') {
+        const rawCfgDoc = await fsGetDoc(env, auth.saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+        const rawCfg = rawCfgDoc?.data && typeof rawCfgDoc.data === 'object' ? rawCfgDoc.data : {};
+        const finCfg = config?.financeLiveConfig && typeof config.financeLiveConfig === 'object' ? config.financeLiveConfig : {};
+        const ksCheck = assertFinanceWriteAllowed({
+          ...finCfg,
+          ...rawCfg,
+          killSwitchFinanceWrite: rawCfg.killSwitchFinanceWrite === true || finCfg.killSwitchFinanceWrite === true
+        });
+        if (!ksCheck.ok) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: ksCheck.error,
+              message: ksCheck.message,
+              killSwitch: 'killSwitchFinanceWrite'
+            },
+            ksCheck.status || 423,
+            corsHeaders
+          );
+        }
+        return await handleSaveCashflowClassify(env, auth.saToken, auth.actor, config, body, cfNowIso, fetcher, corsHeaders);
+      }
+      return await handleListCashflowClassify(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    } catch (err) {
+      const status = Number(err?.status) || 500;
+      const extra = (err?.payload && typeof err.payload === 'object') ? err.payload : {};
+      return jsonResponse(
+        { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR', ...extra },
+        status >= 400 && status < 600 ? status : 500,
+        corsHeaders
+      );
+    }
+  }
+
   // v6.8.43 (3-Role Accounting Isolation): NV006 (Tax) & NV007 (Payment) HARD-BLOCKED from general reconcile & period close
   const subroleDeny = assertAccountingSubroleAllowed(auth.actor, [ACCOUNTING_SUBROLES.GENERAL], corsHeaders);
   if (subroleDeny) return subroleDeny;
@@ -9375,7 +11383,7 @@ export async function onRequestPost(context) {
       return await handleDrainPendingLoyalty(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
     }
     if (action === 'reverse_allocation') {
-      return await handleReverseAllocation(env, auth.saToken, auth.actor, body, nowMs, nowIso, fetcher, corsHeaders);
+      return await handleReverseAllocation(env, auth.saToken, auth.actor, config, body, nowMs, nowIso, fetcher, corsHeaders);
     }
     if (action === 'resolve_grace_order') {
       return await handleResolveGraceOrder(env, auth.saToken, auth.actor, body, nowIso, fetcher, corsHeaders);

@@ -254,6 +254,64 @@ function canActorSwitchSmartRole(actor = {}) {
   );
 }
 
+const SPECIFIC_FUND_ACCOUNT_GROUPS = new Set([
+  'COMPANY_BANK',
+  'PL_ACCOUNT',
+  'NTS_ACCOUNT',
+  'OTHER_SOURCE'
+]);
+
+const TRUNCATED_COLLECTION_LABELS = Object.freeze({
+  ops_orders: 'Đơn hàng',
+  ops_vouchers_cash: 'Phiếu thu/chi',
+  ops_bank_transactions: 'Sao kê ngân hàng',
+  ops_period_closures: 'Sổ chốt kỳ',
+  ops_fund_ledgers: 'Sổ quỹ'
+});
+
+/**
+ * Thẻ 32 M05: Strict 0-DOM gate — ONLY real Founder / SuperAdmin can see/use
+ * the "Xem dữ liệu TEST" toggle and setTestDataFlag controls (NEVER Pilot Read-Only or Persona).
+ */
+export function canActorToggleTestDataView(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isPersonaReadOnly === true) return false;
+  if (String(actor.pilotPersonaActive || '').trim()) return false;
+  const email = String(actor.email || '').trim().toLowerCase();
+  const roleStr = String(actor.staffRole || actor.role || actor.opsRole || '').trim().toLowerCase();
+  if (['ceo', 'sales', 'ctv', 'manager', 'ops_manager', 'accountant', 'accountant_general', 'accountant_payment', 'accountant_tax', 'product', 'product_staff', 'it', 'tech'].includes(roleStr)) {
+    return false;
+  }
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounder === true
+    || actor.isFounderViewer === true
+    || roleStr === 'super_admin'
+    || roleStr === 'superadmin'
+    || roleStr === 'founder'
+    || email === 'book.timestravel@gmail.com'
+    || email === 'founder@timestravel.vn'
+  );
+}
+
+function resolveDebtScopeNote(dataObj = null, fundAccountGroup = '') {
+  const apiNote = String(
+    dataObj?.debtScopeNote
+    || dataObj?.debts?.debtScopeNote
+    || dataObj?.debtSummary?.debtScopeNote
+    || dataObj?.businessDebt?.debtScopeNote
+    || ''
+  ).trim();
+  if (apiNote) return apiNote;
+  const grp = String(fundAccountGroup || '').trim().toUpperCase();
+  if (SPECIFIC_FUND_ACCOUNT_GROUPS.has(grp)) {
+    const opt = SMART_FUND_ACCOUNT_GROUPS.find((x) => x.value === grp);
+    const grpLabel = opt ? opt.label : grp;
+    return `Lưu ý phạm vi Công nợ: Đang lọc nguồn "${grpLabel}" — Công nợ vẫn tính theo Đơn hàng, Kỳ lọc và Văn phòng, không chia giả theo từng tài khoản ngân hàng.`;
+  }
+  return '';
+}
+
 function formatCompactVndAxis(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || Math.abs(n) < 1) return '0';
@@ -801,6 +859,7 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
   const canSwitchSmartRole = canActorSwitchSmartRole(actor);
   const canManageKpi = canActorManageSmartKpi(actor);
   const actorCanSeeDirectorDebt = canActorSeeDirectorDebt(actor);
+  const canToggleTestData = canActorToggleTestDataView(actor);
 
   const initialChartGran = ['day', 'month', 'year'].includes(String(params.chartGranularity || '').toLowerCase())
     ? String(params.chartGranularity).toLowerCase()
@@ -843,7 +902,17 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     myExportResult: null,
     myExportError: '',
     myExportDraftOrderCode: '',
-    myExportDraftNote: ''
+    myExportDraftNote: '',
+    // Thẻ 32 M05: Real Founder-only TEST data view & setTestDataFlag state
+    includeTestData: Boolean(canToggleTestData && params.includeTestData === true),
+    testDataMode: String(
+      params.testDataMode
+      || (canToggleTestData && params.includeTestData === true ? 'only_test' : 'exclude_test')
+    ).trim(),
+    testFlagBusy: false,
+    testFlagTargetType: 'voucher',
+    testFlagIdsInput: '',
+    testFlagReasonInput: ''
   };
 
   let destroyed = false;
@@ -882,6 +951,10 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     if (state.fundAccountGroup) {
       out.fundAccountGroup = state.fundAccountGroup;
     }
+    if (canToggleTestData && state.includeTestData) {
+      out.includeTestData = true;
+      out.testDataMode = state.testDataMode === 'include_all' ? 'include_all' : 'only_test';
+    }
     return out;
   }
 
@@ -903,6 +976,10 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     }
     if (state.fundAccountGroup) {
       out.fundAccountGroup = state.fundAccountGroup;
+    }
+    if (canToggleTestData && state.includeTestData) {
+      out.includeTestData = true;
+      out.testDataMode = state.testDataMode === 'include_all' ? 'include_all' : 'only_test';
     }
     return out;
   }
@@ -1347,6 +1424,277 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     return backdrop;
   }
 
+  async function handleSetTestDataFlag({ targetType = 'voucher', ids = [], isTestData = true, reason = '' } = {}) {
+    if (!canToggleTestData || state.testFlagBusy) return;
+    const cleanIds = (Array.isArray(ids) ? ids : String(ids || '').split(/[\s,;]+/))
+      .map((x) => String(x || '').trim().toUpperCase())
+      .filter(Boolean);
+    if (!cleanIds.length) {
+      ctx.onToast?.('Vui lòng nhập ít nhất 1 mã đơn hoặc mã phiếu cần gắn/gỡ cờ TEST.', 'warn');
+      return;
+    }
+    state.testFlagBusy = true;
+    render();
+    try {
+      const apiClient = ctx.opsClient || ctx.client;
+      const normType = ['order', 'voucher', 'bundle'].includes(String(targetType || '').toLowerCase())
+        ? String(targetType).toLowerCase()
+        : 'voucher';
+      const orderCodes = [];
+      const voucherIds = [];
+      const proposalNos = [];
+      if (normType === 'order') {
+        orderCodes.push(...cleanIds);
+      } else if (normType === 'voucher') {
+        voucherIds.push(...cleanIds);
+      } else {
+        for (const cid of cleanIds) {
+          if (/^TIMESBK/i.test(cid)) orderCodes.push(cid);
+          else if (/^DNC\d+/i.test(cid)) proposalNos.push(cid);
+          else voucherIds.push(cid);
+        }
+      }
+      const body = {
+        targetType: normType,
+        ids: cleanIds,
+        ...(orderCodes.length ? { orderCodes } : {}),
+        ...(voucherIds.length ? { voucherIds } : {}),
+        ...(proposalNos.length ? { proposalNos } : {}),
+        isTestData: Boolean(isTestData),
+        reason: String(reason || '').trim()
+      };
+      if (apiClient && typeof apiClient.setTestDataFlag === 'function') {
+        await apiClient.setTestDataFlag(body);
+      } else if (apiClient && typeof apiClient._request === 'function') {
+        await apiClient._request('/api/ops-vouchers', {
+          method: 'POST',
+          body: { action: 'set_test_data_flag', ...body }
+        });
+      } else {
+        throw new Error('Chưa kết nối API gắn/gỡ cờ TEST (setTestDataFlag).');
+      }
+      if (destroyed) return;
+      state.testFlagIdsInput = '';
+      state.testFlagReasonInput = '';
+      ctx.onToast?.(
+        isTestData
+          ? `Đã gắn cờ dữ liệu TEST cho ${cleanIds.join(', ')} (tách khỏi báo cáo thật & điểm QR thật).`
+          : `Đã gỡ cờ dữ liệu TEST cho ${cleanIds.join(', ')} (khôi phục về dữ liệu thật).`,
+        'success'
+      );
+      state.testFlagBusy = false;
+      await loadAll();
+    } catch (err) {
+      if (destroyed) return;
+      state.testFlagBusy = false;
+      ctx.onToast?.(`Cập nhật cờ TEST thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
+      render();
+    }
+  }
+
+  function buildDataTruncatedBanner(dataObj) {
+    const isTruncated = Boolean(
+      dataObj?.dataTruncatedWarning === true
+      || dataObj?.meta?.dataTruncatedWarning === true
+      || dataObj?.meta?.truncatedOrders === true
+      || dataObj?.meta?.truncatedVouchers === true
+    );
+    if (!isTruncated) return null;
+    const rawCols = Array.isArray(dataObj?.truncatedCollections)
+      ? dataObj.truncatedCollections
+      : (Array.isArray(dataObj?.meta?.truncatedCollections) ? dataObj.meta.truncatedCollections : []);
+    const colLabels = rawCols
+      .map((c) => TRUNCATED_COLLECTION_LABELS[String(c || '').trim()] || String(c || '').trim())
+      .filter(Boolean);
+    const colSuffix = colLabels.length > 0 ? ` (${colLabels.join(', ')})` : '';
+    const notice = el(
+      doc,
+      'div',
+      'ops-alert ops-alert-amber',
+      `Cảnh báo chạm trần dữ liệu truy vấn${colSuffix}: Số liệu kỳ lọc vượt giới hạn tải nhanh (2.000 bản ghi/nhóm). Vui lòng thu hẹp kỳ lọc hoặc chi nhánh để đối chiếu chính xác tuyệt đối.`
+    );
+    notice.setAttribute('data-data-truncated-warning', 'true');
+    notice.setAttribute('data-dash-truncated-warning', 'true');
+    return notice;
+  }
+
+  function buildTestDataToggleControl() {
+    if (!canToggleTestData) return null;
+    const btn = el(
+      doc,
+      'button',
+      `ops-btn ops-btn-sm ${state.includeTestData ? 'ops-dash-btn-terracotta' : 'ops-btn-outline'}`,
+      state.includeTestData ? 'Đang xem dữ liệu TEST' : 'Xem dữ liệu TEST'
+    );
+    btn.type = 'button';
+    btn.setAttribute('data-test-data-toggle', 'true');
+    btn.setAttribute('data-action', 'toggle-test-data-mode');
+    btn.setAttribute('aria-pressed', state.includeTestData ? 'true' : 'false');
+    btn.addEventListener('click', () => {
+      state.includeTestData = !state.includeTestData;
+      state.testDataMode = state.includeTestData ? 'only_test' : 'exclude_test';
+      loadAll();
+    });
+    return btn;
+  }
+
+  function buildTestDataLookupPanel(dataObj) {
+    if (!canToggleTestData || !state.includeTestData) return null;
+    const panel = el(doc, 'section', 'ops-dash-card');
+    panel.setAttribute('data-test-data-panel', 'true');
+    panel.style.background = '#FFFBEB';
+    panel.style.borderColor = '#F59E0B';
+
+    const head = el(doc, 'div', 'ops-dash-card-head');
+    const info = el(doc, 'div', '');
+    info.appendChild(el(doc, 'h2', 'ops-dash-card-title', 'Chế độ tra cứu dữ liệu TEST (Chỉ Founder / SuperAdmin)'));
+    info.appendChild(el(
+      doc,
+      'p',
+      'ops-dash-card-sub',
+      'Bản ghi gắn cờ isTestData được tách riêng khỏi báo cáo thật, công nợ và điểm QR thật (không xóa lịch sử).'
+    ));
+
+    const modeWrap = el(doc, 'div', 'ops-dash-inline-btns');
+    modeWrap.style.marginTop = '0';
+    const modeSel = doc.createElement('select');
+    modeSel.className = 'ops-select';
+    modeSel.setAttribute('aria-label', 'Chế độ lọc dữ liệu TEST');
+    modeSel.setAttribute('data-test-data-mode-select', 'true');
+    [
+      { value: 'only_test', label: 'Chỉ dữ liệu TEST' },
+      { value: 'include_all', label: 'Gộp cả dữ liệu thật + TEST' }
+    ].forEach((opt) => {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if (state.testDataMode === opt.value) o.selected = true;
+      modeSel.appendChild(o);
+    });
+    modeSel.addEventListener('change', () => {
+      state.testDataMode = modeSel.value === 'include_all' ? 'include_all' : 'only_test';
+      loadAll();
+    });
+    modeWrap.appendChild(modeSel);
+    head.append(info, modeWrap);
+    panel.appendChild(head);
+
+    // Existing test records returned by API (if any) with 1-click tag/untag buttons
+    const records = Array.isArray(dataObj?.testDataRecords)
+      ? dataObj.testDataRecords
+      : (Array.isArray(dataObj?.testRecords) ? dataObj.testRecords : []);
+    if (records.length > 0) {
+      const list = el(doc, 'div', 'ops-dash-compact-list');
+      list.setAttribute('data-test-data-records-list', 'true');
+      for (const rec of records.slice(0, 20)) {
+        const recId = String(rec.id || rec.voucherNo || rec.orderCode || '').trim();
+        if (!recId) continue;
+        const recType = String(rec.recordType || rec.targetType || (rec.voucherNo ? 'voucher' : 'order')).trim().toLowerCase();
+        const recAmount = Number(rec.amountVnd ?? rec.amount ?? 0) || 0;
+        const isCurrentlyTest = rec.isTestData !== false;
+        const row = el(doc, 'div', 'ops-dash-list-row');
+        row.setAttribute('data-test-record-id', recId);
+        const left = el(doc, 'div', 'ops-dash-list-left');
+        left.append(
+          el(doc, 'strong', '', `${recId}${rec.orderCode && rec.orderCode !== recId ? ` \u00b7 ${rec.orderCode}` : ''}`),
+          el(doc, 'span', 'ops-dash-list-sub', [rec.label || rec.partyName || '', recAmount > 0 ? formatVnd(recAmount) : '', isCurrentlyTest ? 'Đang gắn cờ TEST' : 'Dữ liệu thật'].filter(Boolean).join(' \u00b7 '))
+        );
+        const toggleBtn = el(
+          doc,
+          'button',
+          'ops-btn ops-btn-outline ops-btn-sm',
+          isCurrentlyTest ? 'Gỡ cờ TEST' : 'Gắn cờ TEST'
+        );
+        toggleBtn.type = 'button';
+        toggleBtn.disabled = state.testFlagBusy;
+        toggleBtn.setAttribute('data-action', 'set-test-data-flag');
+        toggleBtn.setAttribute('data-target-id', recId);
+        toggleBtn.setAttribute('data-next-is-test', isCurrentlyTest ? 'false' : 'true');
+        toggleBtn.addEventListener('click', () => {
+          handleSetTestDataFlag({
+            targetType: recType,
+            ids: [recId],
+            isTestData: !isCurrentlyTest,
+            reason: isCurrentlyTest ? 'Founder gỡ cờ TEST' : 'Founder gắn cờ TEST'
+          });
+        });
+        row.append(left, toggleBtn);
+        list.appendChild(row);
+      }
+      panel.appendChild(list);
+    }
+
+    // Manual tag/untag toolbar for arbitrary IDs (e.g. PT1001, PT1002 or TIMESBKxxxx)
+    const formRow = el(doc, 'div', 'ops-dash-inline-btns');
+    formRow.style.alignItems = 'center';
+    formRow.setAttribute('data-test-data-flag-form', 'true');
+
+    const typeSel = doc.createElement('select');
+    typeSel.className = 'ops-select';
+    typeSel.setAttribute('aria-label', 'Loại đối tượng gắn cờ TEST');
+    typeSel.setAttribute('data-test-flag-field', 'targetType');
+    [
+      { value: 'voucher', label: 'Phiếu thu/chi' },
+      { value: 'order', label: 'Đơn hàng' },
+      { value: 'bundle', label: 'Trọn bộ đơn + phiếu' }
+    ].forEach((t) => {
+      const o = doc.createElement('option');
+      o.value = t.value;
+      o.textContent = t.label;
+      if (state.testFlagTargetType === t.value) o.selected = true;
+      typeSel.appendChild(o);
+    });
+    typeSel.addEventListener('change', () => { state.testFlagTargetType = typeSel.value; });
+
+    const idsInp = doc.createElement('input');
+    idsInp.type = 'text';
+    idsInp.className = 'ops-input';
+    idsInp.style.flex = '1 1 180px';
+    idsInp.placeholder = 'Nhập mã (vd: PT1001, PT1002)...';
+    idsInp.value = state.testFlagIdsInput;
+    idsInp.setAttribute('data-test-flag-field', 'ids');
+    idsInp.addEventListener('input', () => { state.testFlagIdsInput = idsInp.value; });
+
+    const reasonInp = doc.createElement('input');
+    reasonInp.type = 'text';
+    reasonInp.className = 'ops-input';
+    reasonInp.style.flex = '1 1 160px';
+    reasonInp.placeholder = 'Lý do (tùy chọn)';
+    reasonInp.value = state.testFlagReasonInput;
+    reasonInp.setAttribute('data-test-flag-field', 'reason');
+    reasonInp.addEventListener('input', () => { state.testFlagReasonInput = reasonInp.value; });
+
+    const markBtn = el(doc, 'button', 'ops-btn ops-dash-btn-terracotta ops-btn-sm', state.testFlagBusy ? 'Đang lưu...' : 'Gắn cờ TEST');
+    markBtn.type = 'button';
+    markBtn.disabled = state.testFlagBusy;
+    markBtn.setAttribute('data-action', 'mark-test-data-flag');
+    markBtn.addEventListener('click', () => {
+      handleSetTestDataFlag({
+        targetType: state.testFlagTargetType,
+        ids: state.testFlagIdsInput,
+        isTestData: true,
+        reason: state.testFlagReasonInput
+      });
+    });
+
+    const unmarkBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', 'Gỡ cờ TEST');
+    unmarkBtn.type = 'button';
+    unmarkBtn.disabled = state.testFlagBusy;
+    unmarkBtn.setAttribute('data-action', 'unmark-test-data-flag');
+    unmarkBtn.addEventListener('click', () => {
+      handleSetTestDataFlag({
+        targetType: state.testFlagTargetType,
+        ids: state.testFlagIdsInput,
+        isTestData: false,
+        reason: state.testFlagReasonInput
+      });
+    });
+
+    formRow.append(typeSel, idsInp, reasonInp, markBtn, unmarkBtn);
+    panel.appendChild(formRow);
+    return panel;
+  }
+
   function renderSmartDashboardSection(activeRoleView) {
     const smart = buildNormalizedSmartState(activeRoleView);
     const { core, businessDebts, directorDebt, showDirectorDebtRow, chartSeries } = smart;
@@ -1474,17 +1822,9 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       root.appendChild(ovBar);
     }
 
-    const truncOrders = Boolean(smartData?.meta?.truncatedOrders);
-    const truncVouchers = Boolean(smartData?.meta?.truncatedVouchers);
-    if (truncOrders || truncVouchers) {
-      const truncNotice = el(
-        doc,
-        'div',
-        'ops-alert ops-alert-amber',
-        'Lưu ý: Dữ liệu kỳ lọc vượt giới hạn tải nhanh 1.200 chứng từ/đơn — vui lòng thu hẹp kỳ lọc hoặc xem Báo cáo chi tiết tại Tài chính.'
-      );
-      truncNotice.setAttribute('data-dash-truncated-warning', 'true');
-      root.appendChild(truncNotice);
+    const smartTruncBanner = buildDataTruncatedBanner(smartData);
+    if (smartTruncBanner) {
+      root.appendChild(smartTruncBanner);
     }
 
     // 2. Smart Filter Toolbar (Period + Branch + Fund Account Group)
@@ -1528,9 +1868,17 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
         loadAll();
       });
       filters.appendChild(fundSelect);
+
+      const testToggleBtn = buildTestDataToggleControl();
+      if (testToggleBtn) filters.appendChild(testToggleBtn);
     }
     if (filters.childNodes.length > 0) toolbar.appendChild(filters);
     root.appendChild(toolbar);
+
+    if (activeRoleView !== SMART_DASHBOARD_ROLES.SALES) {
+      const smartTestPanel = buildTestDataLookupPanel(smartData);
+      if (smartTestPanel) root.appendChild(smartTestPanel);
+    }
 
     // 3. Smart KPI Grid (all cards have data-drilldown-key & click -> onNavigate)
     const kpiGrid = el(doc, 'section', 'ops-smart-kpi-grid');
@@ -1752,6 +2100,13 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     debtHead.appendChild(debtTitleBox);
     debtCard.appendChild(debtHead);
 
+    const smartDebtScopeNote = resolveDebtScopeNote(smartData, state.fundAccountGroup);
+    if (smartDebtScopeNote) {
+      const scopeBanner = el(doc, 'div', 'ops-alert ops-alert-amber', smartDebtScopeNote);
+      scopeBanner.setAttribute('data-debt-scope-note', 'true');
+      debtCard.appendChild(scopeBanner);
+    }
+
     const tblWrap = el(doc, 'div', 'ops-smart-debt-table-wrap');
     const tbl = el(doc, 'table', 'ops-smart-debt-table');
     tbl.setAttribute('data-smart-debt-table', '1');
@@ -1901,6 +2256,10 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     }
     if (state.fundAccountGroup) {
       out.fundAccountGroup = state.fundAccountGroup;
+    }
+    if (canToggleTestData && state.includeTestData) {
+      out.includeTestData = true;
+      out.testDataMode = state.testDataMode === 'include_all' ? 'include_all' : 'only_test';
     }
     return out;
   }
@@ -2987,6 +3346,11 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     header.append(headLeft, headRight);
     root.appendChild(header);
 
+    const repTruncBanner = buildDataTruncatedBanner(rep);
+    if (repTruncBanner) {
+      root.appendChild(repTruncBanner);
+    }
+
     // Period Segmented Tabs (Tháng / Quý / Năm) + Period Selector + Xuất Excel
     const filterCard = el(doc, 'section', 'ops-dash-card');
     filterCard.setAttribute('data-report-period-controls', 'true');
@@ -3129,9 +3493,21 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     expExcelBtn.setAttribute('data-action', 'export-report-xlsx');
     expExcelBtn.addEventListener('click', () => handleExportExcel());
 
-    pickerRow.append(leftPickers, expExcelBtn);
+    const repRightControls = el(doc, 'div', 'ops-dash-inline-btns');
+    repRightControls.style.marginTop = '0';
+    repRightControls.style.alignItems = 'center';
+    const repTestToggle = buildTestDataToggleControl();
+    if (repTestToggle) repRightControls.appendChild(repTestToggle);
+    repRightControls.appendChild(expExcelBtn);
+
+    pickerRow.append(leftPickers, repRightControls);
     filterCard.appendChild(pickerRow);
     root.appendChild(filterCard);
+
+    const repTestPanel = buildTestDataLookupPanel(rep);
+    if (repTestPanel) {
+      root.appendChild(repTestPanel);
+    }
 
     // Section 1: DÒNG TIỀN ĐÃ XÁC NHẬN (strictly separated from PnL)
     const cashSec = el(doc, 'section', 'ops-dash-section');
@@ -3244,6 +3620,51 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     }
     pnlSec.appendChild(pnlCard);
     root.appendChild(pnlSec);
+
+    // Section 2b: CÔNG NỢ (Tách phạm vi rõ ràng khỏi bộ lọc tài khoản ngân hàng — Thẻ 32 M08)
+    const repDebts = rep.debts || rep.debtSummary || rep.businessDebt || {};
+    const repMetrics = rep.metrics || {};
+    const repReceivableVnd = Math.round(Number(
+      repDebts.customerReceivableVnd ?? repDebts.remainingReceivable ?? repMetrics.remainingReceivable ?? 0
+    ) || 0);
+    const repPayableVnd = Math.round(Number(
+      repDebts.supplierPayableVnd ?? repDebts.remainingPayable ?? repMetrics.remainingPayable ?? 0
+    ) || 0);
+    const repAdvanceVnd = Math.round(Number(
+      repDebts.staffAdvanceVnd ?? 0
+    ) || 0);
+    const repDebtScopeNote = resolveDebtScopeNote(rep, state.fundAccountGroup);
+
+    const debtSec = el(doc, 'section', 'ops-dash-section');
+    debtSec.setAttribute('data-report-section', 'debt-summary');
+    debtSec.appendChild(el(doc, 'h2', 'ops-dash-sec-title', 'CÔNG NỢ'));
+    const repDebtCard = el(doc, 'div', 'ops-dash-card');
+    repDebtCard.setAttribute('data-report-debt-card', 'true');
+    if (repDebtScopeNote) {
+      const noteBox = el(doc, 'div', 'ops-alert ops-alert-amber', repDebtScopeNote);
+      noteBox.setAttribute('data-debt-scope-note', 'true');
+      repDebtCard.appendChild(noteBox);
+    }
+    const debtKv = el(doc, 'div', 'ops-dash-kv-list');
+    debtKv.style.borderTop = '0';
+    debtKv.style.paddingTop = '0';
+
+    const dr1 = el(doc, 'div', 'ops-dash-kv-row');
+    dr1.append(el(doc, 'span', '', 'Phải thu khách hàng'), el(doc, 'strong', '', formatVnd(repReceivableVnd)));
+    debtKv.appendChild(dr1);
+
+    if (allowFin && allowPaid) {
+      const dr2 = el(doc, 'div', 'ops-dash-kv-row');
+      dr2.append(el(doc, 'span', '', 'Phải trả NCC'), el(doc, 'strong', '', formatVnd(repPayableVnd)));
+      debtKv.appendChild(dr2);
+
+      const dr3 = el(doc, 'div', 'ops-dash-kv-row');
+      dr3.append(el(doc, 'span', '', 'Tạm ứng nhân viên'), el(doc, 'strong', '', formatVnd(repAdvanceVnd)));
+      debtKv.appendChild(dr3);
+    }
+    repDebtCard.appendChild(debtKv);
+    debtSec.appendChild(repDebtCard);
+    root.appendChild(debtSec);
 
     // Section 3: Closure status banner + Carry-forward adjustments + Unallocated confirmed cash banner
     const noticesSec = el(doc, 'section', 'ops-dash-section');

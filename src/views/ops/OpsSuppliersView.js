@@ -2906,6 +2906,8 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     || params?.subview === 'credit_offset'
     || params?.mode === 'supplier_credits'
     || params?.subview === 'supplier_credits'
+    || params?.tab === 'credits'
+    || params?.subTab === 'supplier_credits'
   ) && canViewSupplierCredits;
 
   const initialMode = wantsCreditMode

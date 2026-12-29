@@ -672,7 +672,7 @@ test('v6.11.0 [TC04] Server-side pagination 10 / 50 / all (0) with backward-comp
     targets: bigTargets
   });
 
-  // Note: seedActorsAndKpi also seeded 10 active staff profiles (NV001..NV031) not in NV101..NV155 -> total 65 rows
+  // Note: Thẻ 32 M03 4-gate dynamic filter includes only 55 target rows + 2 eligible Sales (NV016/NV019) = 57 rows (excludes non-KPI roles & separates Manager NV013)
   // 1. pageSize = 10, page = 1
   const p10 = await reportsMod.onRequestPost({
     request: makeReq(jwts.founder, { action: 'list_kpi_targets', ym: '2027-03', page: 1, pageSize: 10 }),
@@ -688,18 +688,18 @@ test('v6.11.0 [TC04] Server-side pagination 10 / 50 / all (0) with backward-comp
   assert.equal(j10.kpiRows.length, 10);
   assert.equal(j10.pagination.page, 1);
   assert.equal(j10.pagination.pageSize, 10);
-  assert.equal(j10.pagination.totalItems, 65);
-  assert.equal(j10.pagination.totalPages, 7);
+  assert.equal(j10.pagination.totalItems, 57);
+  assert.equal(j10.pagination.totalPages, 6);
   assert.equal(j10.targetCount, 55, 'Backward-compatible targetCount remains intact');
 
-  // 2. pageSize = 10, page = 7 (last page: 5 items)
+  // 2. pageSize = 10, page = 6 (last page: 7 items)
   const pLast = await (await reportsMod.onRequestPost({
-    request: makeReq(jwts.founder, { action: 'list_kpi_targets', ym: '2027-03', page: 7, pageSize: 10 }),
+    request: makeReq(jwts.founder, { action: 'list_kpi_targets', ym: '2027-03', page: 6, pageSize: 10 }),
     env,
     fetcher: plat.fetcher
   })).json();
-  assert.equal(pLast.items.length, 5);
-  assert.equal(pLast.pagination.page, 7);
+  assert.equal(pLast.items.length, 7);
+  assert.equal(pLast.pagination.page, 6);
 
   // 3. pageSize = 50, page = 1 & page = 2
   const p50_1 = await (await reportsMod.onRequestPost({
@@ -716,17 +716,17 @@ test('v6.11.0 [TC04] Server-side pagination 10 / 50 / all (0) with backward-comp
     env,
     fetcher: plat.fetcher
   })).json();
-  assert.equal(p50_2.items.length, 15);
+  assert.equal(p50_2.items.length, 7);
   assert.equal(p50_2.pagination.page, 2);
 
-  // 4. pageSize = 'all' and pageSize = 0 -> returns all 65 items
+  // 4. pageSize = 'all' and pageSize = 0 -> returns all 57 eligible Sales items
   for (const allSize of ['all', 0]) {
     const pAll = await (await reportsMod.onRequestPost({
       request: makeReq(jwts.founder, { action: 'list_kpi_targets', ym: '2027-03', pageSize: allSize }),
       env,
       fetcher: plat.fetcher
     })).json();
-    assert.equal(pAll.items.length, 65);
+    assert.equal(pAll.items.length, 57);
     assert.equal(pAll.pagination.pageSize, 'all');
     assert.equal(pAll.pagination.totalPages, 1);
   }

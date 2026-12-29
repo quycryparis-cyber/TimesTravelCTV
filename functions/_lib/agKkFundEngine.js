@@ -30,7 +30,8 @@ import {
   AGKK_BANK_UNVERIFIED_MARKER,
   cleanOpsDocId,
   sanitizeOpsText,
-  getVnDateParts
+  getVnDateParts,
+  isRecordTestData
 } from './opsSchema.js';
 import {
   RECONCILE_2027_SHEET_ID,
@@ -104,6 +105,42 @@ export const AGKK_TX_LABELS = Object.freeze({
 const ALLOWED_WRITE_COL_SET = new Set(AGKK_SYSTEM_WRITE_RANGES);
 const PROTECTED_COL_SET = new Set(AGKK_PROTECTED_COLS);
 const INACTIVE_TX_STATUSES = new Set(['cancelled', 'canceled', 'voided', 'rejected', 'draft', 'deleted']);
+
+export const AGKK_PROTECTED_SUMMARY_RANGE = 'A3:G3';
+export const AGKK_PROTECTED_ROWS = Object.freeze([1, 2, 3, 4, 5, 6]);
+export const AGKK_WRITABLE_COLS = Object.freeze(['H', 'I', 'J', 'L', 'M']);
+
+/**
+ * Explicitly classify whether an AG/KK fund event generates a real bank cashflow entry.
+ * Fund deduction (ALLOCATE / offset / cấn trừ), refund allocation (REFUND_ALLOCATION),
+ * opening balance, and manual adjustments NEVER auto-create a bank cashflow line.
+ */
+export function doesAgKkTxGenerateBankCashflow(txType, { bankStatementCreditMatched = false } = {}) {
+  const norm = normalizeAgKkTxType(txType);
+  if (norm === AGKK_TX_TYPES.TOPUP) {
+    return {
+      txType: norm,
+      generatesBankCashflow: true,
+      createsBankDebit: true,
+      createsBankCredit: false
+    };
+  }
+  if (norm === AGKK_TX_TYPES.SUPPLIER_REFUND) {
+    const matched = bankStatementCreditMatched === true;
+    return {
+      txType: norm,
+      generatesBankCashflow: matched,
+      createsBankDebit: false,
+      createsBankCredit: matched
+    };
+  }
+  return {
+    txType: norm || String(txType || '').trim().toUpperCase(),
+    generatesBankCashflow: false,
+    createsBankDebit: false,
+    createsBankCredit: false
+  };
+}
 
 function foldViUpper(raw) {
   return String(raw ?? '')
@@ -222,7 +259,20 @@ export function normalizeAgKkTxType(raw) {
   if (!f) return '';
   if (f === 'OPENING_BALANCE' || f === 'SO_DU_DAU_KY') return AGKK_TX_TYPES.OPENING_BALANCE;
   if (f === 'TOPUP' || f === 'TOP_UP' || f === 'NAP_QUY' || f === 'DEPOSIT') return AGKK_TX_TYPES.TOPUP;
-  if (f === 'ALLOCATE' || f === 'ALLOCATION' || f === 'PHAN_BO' || f === 'PHAN_BO_QUY' || f === 'TRU_QUY' || f === 'DEDUCT') {
+  if (
+    f === 'ALLOCATE'
+    || f === 'ALLOCATION'
+    || f === 'PHAN_BO'
+    || f === 'PHAN_BO_QUY'
+    || f === 'TRU_QUY'
+    || f === 'DEDUCT'
+    || f === 'CAN_TRU'
+    || f === 'OFFSET'
+    || f === 'CREDIT_OFFSET'
+    || f === 'SUPPLIER_CREDIT_OFFSET'
+    || f === 'BU_TRU'
+    || f === 'BU_TRU_QUY'
+  ) {
     return AGKK_TX_TYPES.ALLOCATE;
   }
   if (f === 'REFUND_ALLOCATION' || f === 'HOAN_PHAN_BO' || f === 'REVERSE_ALLOCATION') {
@@ -506,15 +556,37 @@ export function validateAgKkTransactionInput(input = {}, { existingTransactions 
     return { ok: false, status: 400, code: 'INVALID_AGKK_SUPPLIER', message: 'Mã NCC quỹ tiền chỉ hỗ trợ AG hoặc KK.' };
   }
 
-  // Strictly forbid targeting A3 or any protected header/formula row (< 7)
-  const targetCell = foldViUpper(raw.targetCell || raw.cell || '');
-  if (targetCell === 'A3' || /^([A-Z]+)[1-6]$/.test(targetCell)) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'FORBIDDEN_PROTECTED_ROW_WRITE',
-      message: `Cấm ghi đè ô công thức/tiêu đề "${targetCell}". Số dư đầu kỳ phải đi qua dòng nghiệp vụ "${AGKK_OPENING_BALANCE_LABEL}" từ hàng >= ${AGKK_MIN_DATA_ROW}.`
-    };
+  // Strictly forbid targeting A3:G3 or any protected header/formula row (< 7)
+  const rawTargetRef = String(raw.targetCell || raw.targetRange || raw.cell || raw.range || '').trim();
+  if (rawTargetRef) {
+    const strippedTarget = rawTargetRef.includes('!') ? rawTargetRef.split('!').pop().trim() : rawTargetRef;
+    const upperTarget = foldViUpper(strippedTarget).replace(/\s+/g, '');
+    const cellRangeMatch = /^([A-Z]+)(\d+)?(?::([A-Z]+)(\d+)?)?$/.exec(upperTarget);
+    if (cellRangeMatch) {
+      const startRowNum = cellRangeMatch[2] ? Number(cellRangeMatch[2]) : 1;
+      const endRowNum = cellRangeMatch[4] ? Number(cellRangeMatch[4]) : (cellRangeMatch[2] ? Number(cellRangeMatch[2]) : 1);
+      if (startRowNum < AGKK_MIN_DATA_ROW || endRowNum < AGKK_MIN_DATA_ROW) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'FORBIDDEN_PROTECTED_ROW_WRITE',
+          message: `Cấm ghi đè vùng tổng hợp/tiêu đề được bảo vệ "${rawTargetRef}" (bảo vệ tuyệt đối ${AGKK_PROTECTED_SUMMARY_RANGE} và hàng 1..6). Số dư đầu kỳ phải đi qua dòng nghiệp vụ "${AGKK_OPENING_BALANCE_LABEL}" từ hàng >= ${AGKK_MIN_DATA_ROW}.`
+        };
+      }
+      const c1 = colLetterToNumber(cellRangeMatch[1]);
+      const c2 = colLetterToNumber(cellRangeMatch[3] || cellRangeMatch[1]);
+      for (let c = Math.min(c1, c2); c <= Math.max(c1, c2); c += 1) {
+        const col = numberToColLetter(c);
+        if (PROTECTED_COL_SET.has(col) || !ALLOWED_WRITE_COL_SET.has(col)) {
+          return {
+            ok: false,
+            status: 400,
+            code: 'FORBIDDEN_PROTECTED_COLUMN_WRITE',
+            message: `Cấm ghi cột "${col}" trong vùng "${rawTargetRef}". Chỉ được ghi kết quả Web vào H:J và L:M từ hàng >= ${AGKK_MIN_DATA_ROW}.`
+          };
+        }
+      }
+    }
   }
   if (raw.sheetRowIndex !== undefined && raw.sheetRowIndex !== null && raw.sheetRowIndex !== '') {
     const rowIdx = Math.floor(Number(raw.sheetRowIndex));
@@ -650,8 +722,9 @@ export function validateAgKkTransactionInput(input = {}, { existingTransactions 
     return openingCheck;
   }
 
-  const createsBankDebit = txType === AGKK_TX_TYPES.TOPUP;
-  const createsBankCredit = txType === AGKK_TX_TYPES.SUPPLIER_REFUND && bankStatementCreditMatched;
+  const cashflowRule = doesAgKkTxGenerateBankCashflow(txType, { bankStatementCreditMatched });
+  const createsBankDebit = cashflowRule.createsBankDebit;
+  const createsBankCredit = cashflowRule.createsBankCredit;
   const linksPcOnce = txType === AGKK_TX_TYPES.ALLOCATE;
   const bankCashflowImpactVnd = createsBankDebit
     ? -amountVnd
@@ -706,7 +779,8 @@ export function computeAgKkLedgerSummary({
   period = '',
   transactions = [],
   supplierReport = null,
-  strictOpeningNull = false
+  strictOpeningNull = false,
+  includeTestData = false
 } = {}) {
   const code = normalizeAgKkSupplierCode(supplierCode);
   if (!code) {
@@ -714,12 +788,18 @@ export function computeAgKkLedgerSummary({
   }
   const targetPeriod = normalizeAgKkPeriod(period);
 
-  const dupCheck = validateAgKkOpeningBalanceUniqueness(transactions, { supplierCode: code });
+  const filteredTransactions = (Array.isArray(transactions) ? transactions : []).filter((tx) => {
+    if (!tx || typeof tx !== 'object') return false;
+    if (includeTestData !== true && isRecordTestData(tx)) return false;
+    return true;
+  });
+
+  const dupCheck = validateAgKkOpeningBalanceUniqueness(filteredTransactions, { supplierCode: code });
   if (!dupCheck.ok) {
     return dupCheck;
   }
 
-  const supplierPosted = (Array.isArray(transactions) ? transactions : []).filter((tx) => {
+  const supplierPosted = filteredTransactions.filter((tx) => {
     if (!tx || typeof tx !== 'object') return false;
     if (normalizeAgKkSupplierCode(tx.supplierCode) !== code) return false;
     const st = String(tx.status || 'posted').trim().toLowerCase();
@@ -1218,27 +1298,43 @@ export function assertAgKkBatchUpdateSafety(batchUpdatePayload) {
     });
   }
 
-  const rangeRe = /^(?:'[^']+'|[A-Za-z0-9_ ]+)!([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/;
+  const rangeWithTabRe = /^(?:(?:'[^']+'|[^!]+)!)?([A-Z]+)(\d+)?(?::([A-Z]+)(\d+)?)?$/i;
 
   for (const item of data) {
     const rangeStr = String(item?.range || '').trim();
-    const m = rangeRe.exec(rangeStr);
+    const m = rangeWithTabRe.exec(rangeStr);
     if (!m) {
       throw Object.assign(new Error(`Invalid Sheet range: ${rangeStr}`), {
         status: 400,
         code: 'FORBIDDEN_SHEET_RANGE_WRITE'
       });
     }
-    const startCol = m[1];
+    const startCol = m[1].toUpperCase();
+    const hasStartRow = Boolean(m[2]);
+    const endCol = (m[3] || m[1]).toUpperCase();
+    const hasEndRow = Boolean(m[4]);
+
+    // Unbounded column ranges (e.g. A:G or H:J without row index) would overlap protected rows 1..6 (A3:G3)
+    if (!hasStartRow || (m[3] && !hasEndRow)) {
+      throw Object.assign(
+        new Error(`Unbounded row range "${rangeStr}" blocked to protect summary row ${AGKK_PROTECTED_SUMMARY_RANGE} and rows 1..6.`),
+        {
+          status: 400,
+          code: 'FORBIDDEN_PROTECTED_ROW_WRITE'
+        }
+      );
+    }
     const startRow = Number(m[2]);
-    const endCol = m[3] || startCol;
     const endRow = Number(m[4] || startRow);
 
     if (startRow < AGKK_MIN_DATA_ROW || endRow < AGKK_MIN_DATA_ROW) {
-      throw Object.assign(new Error(`Protected row write blocked (${rangeStr}). Must be >= row ${AGKK_MIN_DATA_ROW}.`), {
-        status: 400,
-        code: 'FORBIDDEN_PROTECTED_ROW_WRITE'
-      });
+      throw Object.assign(
+        new Error(`Protected row write blocked (${rangeStr}). Summary row ${AGKK_PROTECTED_SUMMARY_RANGE} and rows 1..6 are read-only; must be >= row ${AGKK_MIN_DATA_ROW}.`),
+        {
+          status: 400,
+          code: 'FORBIDDEN_PROTECTED_ROW_WRITE'
+        }
+      );
     }
     const cStart = colLetterToNumber(startCol);
     const cEnd = colLetterToNumber(endCol);

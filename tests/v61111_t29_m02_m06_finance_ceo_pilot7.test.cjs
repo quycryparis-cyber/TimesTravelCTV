@@ -776,8 +776,11 @@ test('v6.11.11 [TC04] UI NV005 3 tabs + PT/PC buttons, 10/50/Tất cả paginati
       getKpiReport: async () => ({
         ok: true,
         ym: '2026-12',
+        // Thẻ 32 M03: backend 4-gate dynamic eligibility returns salesKpiRows (excluding NV007 dynamically, 0% UI hardcode)
+        salesKpiRows: [
+          { staffId: 'NV010', staffName: 'Sales A', branchCode: 'VPĐN', kpiTargetVnd: 30000000 }
+        ],
         rows: [
-          { staffId: 'NV007', staffName: 'KT Thanh toán', branchCode: 'VPPT', kpiTargetVnd: 0 },
           { staffId: 'NV010', staffName: 'Sales A', branchCode: 'VPĐN', kpiTargetVnd: 30000000 }
         ]
       }),

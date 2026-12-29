@@ -46,6 +46,9 @@ import {
   PHAN_QUYEN_76_COLUMNS,
   PHAN_QUYEN_76_COL_COUNT,
   PHAN_QUYEN_76_RANGE,
+  PHAN_QUYEN_78_COLUMNS,
+  PHAN_QUYEN_78_COL_COUNT,
+  PHAN_QUYEN_78_RANGE,
   PHAN_QUYEN_ALL_DETAIL_FLAGS,
   PHAN_QUYEN_COL_COUNT,
   PHAN_QUYEN_DETAIL_FLAGS,
@@ -95,7 +98,11 @@ import {
 import {
   HISTORICAL_COMPOSITE_SPLIT_RULES,
   LOCKED_HISTORICAL_STAFF_IDS,
-  isFounderApprovedCompositeActiveSplit
+  detectCrossTabStatusConflictsForStaff,
+  evaluateStaffIdentityForM03Kpi,
+  isFounderApprovedCompositeActiveSplit,
+  normalizeEmploymentStatusBucket,
+  resolveHistorical2026StaffMapping
 } from '../_lib/staffIdentityMapping.js';
 import {
   VERIFIED_DIRECTORY_OVERRIDES_BY_NAME,
@@ -336,6 +343,7 @@ export function parseStaffSheetWithOfficeSections(rows = []) {
       branchShort: normContact.branchShort,
       officeHeader: currentOffice?.rawHeader || '',
       employmentStatus,
+      hasExplicitStatus: Boolean(colIdx.status >= 0 && rawStatus),
       status: isHistNv024 ? 'ĐÃ NGHỈ' : (rawStatus || (employmentStatus === 'active' ? 'ĐANG LÀM' : 'ĐÃ NGHỈ')),
       activeForPublicDirectory
     });
@@ -445,10 +453,21 @@ export const PHAN_QUYEN_RANGE_A_BL = 'A:BL';
 export const PHAN_QUYEN_RANGE_A_BN = PHAN_QUYEN_RANGE;
 export const PHAN_QUYEN_RANGE_A_BW = PHAN_QUYEN_75_RANGE;
 export const PHAN_QUYEN_RANGE_A_BX = PHAN_QUYEN_76_RANGE;
+export const PHAN_QUYEN_RANGE_A_BZ = PHAN_QUYEN_78_RANGE;
 export const PHAN_QUYEN_MAX_COLS = 64;
 export const PHAN_QUYEN_66_MAX_COLS = PHAN_QUYEN_COL_COUNT;
 export const PHAN_QUYEN_75_MAX_COLS = PHAN_QUYEN_75_COL_COUNT;
 export const PHAN_QUYEN_76_MAX_COLS = PHAN_QUYEN_76_COL_COUNT;
+export const PHAN_QUYEN_78_MAX_COLS = PHAN_QUYEN_78_COL_COUNT;
+export {
+  PHAN_QUYEN_78_RANGE,
+  PHAN_QUYEN_78_COL_COUNT,
+  PHAN_QUYEN_78_COLUMNS,
+  detectCrossTabStatusConflictsForStaff,
+  evaluateStaffIdentityForM03Kpi,
+  normalizeEmploymentStatusBucket,
+  resolveHistorical2026StaffMapping
+};
 export const RBAC_LIVE_SYNC_LOCK_CODE = 'RBAC_LIVE_SYNC_LOCKED_PENDING_APPROVAL';
 export const STAFF_HQ_DEFAULT_IDS = Object.freeze(['NV001', 'NV002', 'NV005', 'NV006', 'NV007', 'NV009']);
 export const FAST_MAP_CORE_STAFF_IDS = Object.freeze(['NV001', 'NV002', 'NV005', 'NV006', 'NV007']);
@@ -1170,24 +1189,33 @@ export function parsePhanQuyen66SheetValues(values = [], opts = {}) {
 }
 
 /**
- * Dynamic header-based 75-column (A:BW+) PHÂN QUYỀN parser (v6.11.13 — Founder Final Sign-Off 27/12/2026):
- *   - Reads columns dynamically by Row 4 header names (never hard-codes A:BL/A:BN/A:BV or fixed row indices)
+ * Dynamic header-based 78-column (A:BZ) PHÂN QUYỀN parser (v6.11.46 — Thẻ 32 M07/M05):
+ *   - Reads columns dynamically by Row 4 header names up to 78 cols A:BZ (incl. BY Tạo đề nghị chi & BZ Phân loại thu/chi)
+ *   - Locks staff identity strictly on Column T (MÃ NV); NEVER mutates Column R (AI / Gmail)
  *   - Rescues valid staff rows above header row (Row 3 NV023 Đỗ Hải Anh — blocked from login until valid W email)
  *   - Semantically stops before technical reference tables (Row 35+)
  *   - Evaluates 100% of permissions 1:1 via resolveEffectivePhanQuyen75Permissions (NO legacy 11 hardcoded roles)
  *   - Preserves TẠM NGHỈ (AK=NV028, reopenable under exact old code) vs ĐÃ NGHỈ (AK=HIST:..., permanently frozen)
+ *   - Detects cross-tab status conflicts (crossTabStatusConflict / reconcileErrors) dynamically with 0% hardcoded staff IDs
  */
 export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
   const list = Array.isArray(values) ? values : [];
+  const prefer78 = opts?.prefer78 === true;
   if (!list.length) {
     return {
-      schemaVersion: 'phan_quyen_75col_a_bw',
+      schemaVersion: prefer78 ? 'phan_quyen_78col_a_bz' : 'phan_quyen_75col_a_bw',
+      range: prefer78 ? PHAN_QUYEN_78_RANGE : PHAN_QUYEN_76_RANGE,
+      expectedColCount: prefer78 ? PHAN_QUYEN_78_COL_COUNT : PHAN_QUYEN_76_COL_COUNT,
+      maxRange: PHAN_QUYEN_78_RANGE,
+      maxColCount: PHAN_QUYEN_78_COL_COUNT,
       headerRowNumber: 0,
       headerRowIndex: -1,
       headerMap: { byKey: {}, byCol: {}, headerByCol: {}, columnCount: 0 },
-      columns: PHAN_QUYEN_75_COLUMNS,
+      columns: prefer78 ? PHAN_QUYEN_78_COLUMNS : PHAN_QUYEN_75_COLUMNS,
       rows: [],
       rescuedRows: [],
+      crossTabStatusConflicts: [],
+      crossTabStatusConflictCount: 0,
       semanticStoppedAtRow: null,
       ignoredTrailingRowsCount: 0
     };
@@ -1197,9 +1225,32 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
   if (headerIdx < 0) headerIdx = list.length >= 4 ? 3 : 0;
 
   const headerRow = Array.isArray(list[headerIdx]) ? list[headerIdx] : [];
-  const headerMap = resolvePhanQuyen75HeaderMap(headerRow);
-  const byKey = headerMap.byKey || {};
-  const byCol = headerMap.byCol || {};
+  const rawHeaderMap = resolvePhanQuyen75HeaderMap(headerRow);
+  const byKey = { ...(rawHeaderMap.byKey || {}) };
+  const byCol = { ...(rawHeaderMap.byCol || {}) };
+  const headerByCol = { ...(rawHeaderMap.headerByCol || {}) };
+
+  // Secondary dynamic header discovery for minor Vietnamese header wording variants of BY & BZ (NEVER touches Col R!)
+  for (let i = 0; i < headerRow.length; i += 1) {
+    const rawH = String(headerRow[i] ?? '').trim();
+    if (!rawH) continue;
+    const foldedH = foldVi(rawH).replace(/[^a-z0-9]+/g, ' ').trim();
+    if (byKey.canCreateDisbursementProposal === undefined && /(?:tao\s*de\s*nghi\s*chi|^de\s*nghi\s*chi$)/.test(foldedH)) {
+      byKey.canCreateDisbursementProposal = i;
+      byCol.BY = i;
+      headerByCol.BY = rawH;
+    } else if (byKey.canClassifyCashflow === undefined && /(?:phan\s*loai\s*thu\s*chi|phan\s*loai\s*chi)/.test(foldedH)) {
+      byKey.canClassifyCashflow = i;
+      byCol.BZ = i;
+      headerByCol.BZ = rawH;
+    }
+  }
+  const headerMap = {
+    byKey,
+    byCol,
+    headerByCol,
+    columnCount: rawHeaderMap.columnCount || headerRow.length
+  };
   const idxOf = (key, col, fallbackIdx) => (
     byKey[key] !== undefined ? byKey[key] : (byCol[col] !== undefined ? byCol[col] : fallbackIdx)
   );
@@ -1224,10 +1275,19 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
   const idxReconcileErrors = idxOf('reconcileErrors', 'AI', 34);
   const idxSyncedWebAt = idxOf('syncedWebAt', 'AJ', 35);
   const idxStableKey = idxOf('stableKey', 'AK', 36);
+  const idxBY = idxOf('canCreateDisbursementProposal', 'BY', -1);
+  const idxBZ = idxOf('canClassifyCashflow', 'BZ', -1);
+  let hasExplicit78Values = false;
 
   const parseSingle75Row = (row, sheetRowNumber, { rescuedAboveHeader = false } = {}) => {
     if (!Array.isArray(row) || !row.length) return null;
     const cell = (i) => (i >= 0 && i < row.length ? row[i] : '');
+    if (
+      (idxBY >= 0 && idxBY < row.length && String(row[idxBY] ?? '').trim() !== '')
+      || (idxBZ >= 0 && idxBZ < row.length && String(row[idxBZ] ?? '').trim() !== '')
+    ) {
+      hasExplicit78Values = true;
+    }
     const rawDept = sanitizeOpsText(cell(idxDept), 80);
     const rawStaffLabel = sanitizeOpsText(cell(idxStaffLabel), 120);
     const rawStaffIdCell = sanitizeOpsText(cell(idxStaffId), 40);
@@ -1324,6 +1384,7 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
       loginAllowed: perm75.loginAllowed,
       isLoginF: perm75.isLoginF,
       isApprovedS: perm75.isApprovedS,
+      chotQuyen: perm75.isApprovedS === true,
       layoutRole: perm75.layoutRole,
       orderScope: perm75.orderScopeRaw,
       dataScope: perm75.dataScope,
@@ -1388,19 +1449,48 @@ export function parsePhanQuyen75SheetValues(values = [], opts = {}) {
     if (parsed) rows.push(parsed);
   }
 
+  const crossTabResult = detectCrossTabStatusConflictsForStaff(rows, {
+    hrRows: opts?.hrRows || opts?.nhanSuRows || opts?.thongTinRows || [],
+    commissionRows: opts?.commissionRows || opts?.commissionPolicies || [],
+    identityMappings: opts?.identityMappings || [],
+    periodYm: opts?.periodYm || ''
+  });
+  const finalRows = crossTabResult.enrichedRows;
+  const rescuedBySheetRow = new Map(finalRows.map((r) => [r.sheetRowNumber, r]));
+  const finalRescuedRows = rescuedRows.map((r) => rescuedBySheetRow.get(r.sheetRowNumber) || r);
+
+  const is78Active = Boolean(prefer78 || hasExplicit78Values);
+  const activeSchemaVersion = is78Active ? 'phan_quyen_78col_a_bz' : 'phan_quyen_75col_a_bw';
+  const rowsWithSchema = is78Active
+    ? finalRows.map((r) => ({ ...r, schemaVersion: activeSchemaVersion }))
+    : finalRows;
+
   return {
-    schemaVersion: 'phan_quyen_75col_a_bw',
-    range: PHAN_QUYEN_76_RANGE,
-    expectedColCount: PHAN_QUYEN_76_COL_COUNT,
+    schemaVersion: activeSchemaVersion,
+    range: is78Active ? PHAN_QUYEN_78_RANGE : PHAN_QUYEN_76_RANGE,
+    expectedColCount: is78Active ? PHAN_QUYEN_78_COL_COUNT : PHAN_QUYEN_76_COL_COUNT,
+    maxRange: PHAN_QUYEN_78_RANGE,
+    maxColCount: PHAN_QUYEN_78_COL_COUNT,
     headerRowNumber: headerIdx + 1,
     headerRowIndex: headerIdx,
     headerMap,
-    columns: PHAN_QUYEN_76_COLUMNS,
-    rows,
-    rescuedRows,
+    columns: is78Active ? PHAN_QUYEN_78_COLUMNS : PHAN_QUYEN_76_COLUMNS,
+    rows: rowsWithSchema,
+    rescuedRows: finalRescuedRows,
+    crossTabStatusConflicts: crossTabResult.conflicts,
+    crossTabStatusConflictCount: crossTabResult.conflictCount,
     semanticStoppedAtRow,
     ignoredTrailingRowsCount
   };
+}
+
+/**
+ * Explicit 78-column (A:BZ) PHÂN QUYỀN parser entry point (Thẻ 32 M07):
+ * Always resolves full 78-column A:BZ contract (incl. BY Tạo đề nghị chi & BZ Phân loại thu/chi),
+ * locked by Column T (MÃ NV) without modifying Column R (AI / Gmail).
+ */
+export function parsePhanQuyen78SheetValues(values = [], opts = {}) {
+  return parsePhanQuyen75SheetValues(values, { ...(opts || {}), prefer78: true });
 }
 
 /**
@@ -4361,13 +4451,14 @@ export async function onRequestPost(context) {
       || preAction === 'sync_directory_from_sheets'
       || preAction === 'sync_phan_quyen_75'
       || preAction === 'sync_phan_quyen_76'
+      || preAction === 'sync_phan_quyen_78'
     )
     && bridgeSecretHdr && expectedBridgeSecret && timingSafeEqualStr(bridgeSecretHdr, expectedBridgeSecret)
   ) {
     try {
       const saToken = await getSaToken(env, fetcher);
       const bridgeActor = { email: 'gas-staff-bridge@timestravel.vn', name: 'GAS Staff VP Bridge', staffRole: 'bridge_sync', isSuperAdmin: true, isBridgeSync: true };
-      if (preAction === 'sync_phan_quyen_75' || preAction === 'sync_phan_quyen_76') {
+      if (preAction === 'sync_phan_quyen_75' || preAction === 'sync_phan_quyen_76' || preAction === 'sync_phan_quyen_78') {
         const config = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'live' }));
         const targetEnv = body?.targetEnv === 'pilot' ? 'pilot' : (config?.activeDataEnv === 'live' ? 'live' : 'live');
         return await handleSyncPhanQuyen75(env, saToken, bridgeActor, config, body, targetEnv, fetcher, corsHeaders);
@@ -4438,7 +4529,7 @@ export async function onRequestPost(context) {
     if (action === 'apply_phan_quyen_live') {
       return await handleApplyPhanQuyenLive(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
     }
-    if (action === 'sync_phan_quyen_75' || action === 'sync_phan_quyen_76') {
+    if (action === 'sync_phan_quyen_75' || action === 'sync_phan_quyen_76' || action === 'sync_phan_quyen_78') {
       const resolvedEnv = config?.activeDataEnv === 'live' ? 'live' : 'pilot';
       return await handleSyncPhanQuyen75(env, auth.saToken, auth.actor, config, body, resolvedEnv, fetcher, corsHeaders);
     }
@@ -4697,7 +4788,11 @@ async function handlePreviewPhanQuyen66(env, saToken, actor, config, body, fetch
         isPaused: r.isPaused,
         isDeparted: r.isDeparted,
         isFrozenHist: r.isFrozenHist,
-        chotQuyen: r.chotQuyen === true,
+        chotQuyen: r.chotQuyen === true || r.isApprovedS === true,
+        crossTabStatusConflict: r.crossTabStatusConflict === true,
+        reconcileErrors: r.reconcileErrors || '',
+        canCreateDisbursementProposal: eff.canCreateDisbursementProposal === true,
+        canClassifyCashflow: eff.canClassifyCashflow === true,
         email: r.klvEmail || r.ctvEmail || '',
         klvEmail: r.klvEmail || '',
         ctvEmail: r.ctvEmail || '',
@@ -4717,6 +4812,7 @@ async function handlePreviewPhanQuyen66(env, saToken, actor, config, body, fetch
       total: previewRows.length,
       verifiedActive: previewRows.filter((r) => r.isWorking && r.chotQuyen).length,
       needsEmailSupplementCount: previewRows.filter((r) => r.needsEmailSupplement).length,
+      crossTabStatusConflictCount: previewRows.filter((r) => r.crossTabStatusConflict).length,
       pausedCount: previewRows.filter((r) => r.isPaused).length,
       historicalKeyCount: previewRows.filter((r) => r.isDeparted || r.isFrozenHist).length,
       departed: previewRows.filter((r) => r.isDeparted || r.isFrozenHist).length
@@ -4824,10 +4920,14 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
     canReadCompanyCrm: Boolean(eff.canReadCompanyCrm),
     canManageMasterCrm: Boolean(eff.canManageMasterCrm),
     canRequestVatInvoice: Boolean(eff.canRequestVatInvoice),
+    canCreateDisbursementProposal: Boolean(eff.canCreateDisbursementProposal),
+    canClassifyCashflow: Boolean(eff.canClassifyCashflow),
     col_BO: Boolean(eff.canUsePersonalCrm),
     col_BP: Boolean(eff.canReadCompanyCrm),
     col_BW: Boolean(eff.canManageMasterCrm),
     col_BX: Boolean(eff.canRequestVatInvoice),
+    col_BY: Boolean(eff.canCreateDisbursementProposal),
+    col_BZ: Boolean(eff.canClassifyCashflow),
     canManageConnectionSecrets: false,
     canSyncLiveRbac: false
   };
@@ -4904,7 +5004,11 @@ export function buildPortalAdminRecordFromPhanQuyen75Row(parsedRow = {}, existin
     paused: Boolean(r.isPaused),
     departed: Boolean(r.isDeparted),
     loginLocked: !active,
+    crossTabStatusConflict: Boolean(r.crossTabStatusConflict),
+    reconcileErrors: sanitizeOpsText(r.reconcileErrors || '', 400),
     rbacSource: 'phan_quyen_75col_a_bw',
+    rbacSchemaVersion: 'phan_quyen_78col_a_bz',
+    rbacColumnCount: PHAN_QUYEN_78_COL_COUNT,
     permissions,
     rbacSyncedFromSheetAt: nowIso,
     updatedAt: nowIso
@@ -4983,7 +5087,24 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
     }
   }
 
-  const parsed = parsePhanQuyen75SheetValues(pqValues);
+  const ttEntries = ttValues.length ? parseStaffSheetWithOfficeSections(ttValues) : [];
+  const hrRefRows = [
+    ...ttEntries,
+    ...(Array.isArray(body?.hrRows) ? body.hrRows : []),
+    ...(Array.isArray(body?.nhanSuRows) ? body.nhanSuRows : [])
+  ];
+  const commissionRefRows = [
+    ...(Array.isArray(body?.commissionRows) ? body.commissionRows : []),
+    ...(Array.isArray(body?.commissionPolicies) ? body.commissionPolicies : [])
+  ];
+  const identityMappingRefRows = Array.isArray(body?.identityMappings) ? body.identityMappings : [];
+
+  const parsed = parsePhanQuyen78SheetValues(pqValues, {
+    hrRows: hrRefRows,
+    commissionRows: commissionRefRows,
+    identityMappings: identityMappingRefRows,
+    periodYm: sanitizeOpsText(body?.periodYm || '', 16)
+  });
   if (!parsed.rows.length) {
     return jsonResponse({
       ok: false,
@@ -5073,7 +5194,13 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
           layoutRole: r.layoutRole || '',
           orderScope: r.orderScope || '',
           dataScope: 'none',
+          crossTabStatusConflict: Boolean(r.crossTabStatusConflict),
+          crossTabStatusConflicts: Array.isArray(r.crossTabStatusConflicts) ? r.crossTabStatusConflicts : [],
+          reconcileErrors: sanitizeOpsText(r.reconcileErrors || '', 400),
+          reconcileErrorList: Array.isArray(r.reconcileErrorList) ? r.reconcileErrorList : [],
           rbacSource: 'phan_quyen_75col_a_bw',
+          rbacSchemaVersion: 'phan_quyen_78col_a_bz',
+          rbacColumnCount: PHAN_QUYEN_78_COL_COUNT,
           syncedFromSheetAt: nowIso,
           updatedAt: nowIso,
           ...(!prevHistProf ? { createdAt: nowIso } : {})
@@ -5134,7 +5261,13 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
       orderScope: r.orderScope || '',
       dataScope: r.dataScope || 'own',
       needsEmailSupplement: r.needsEmailSupplement,
+      crossTabStatusConflict: Boolean(r.crossTabStatusConflict),
+      crossTabStatusConflicts: Array.isArray(r.crossTabStatusConflicts) ? r.crossTabStatusConflicts : [],
+      reconcileErrors: sanitizeOpsText(r.reconcileErrors || '', 400),
+      reconcileErrorList: Array.isArray(r.reconcileErrorList) ? r.reconcileErrorList : [],
       rbacSource: 'phan_quyen_75col_a_bw',
+      rbacSchemaVersion: 'phan_quyen_78col_a_bz',
+      rbacColumnCount: PHAN_QUYEN_78_COL_COUNT,
       syncedFromSheetAt: nowIso,
       updatedAt: nowIso,
       ...(!prevProf ? { createdAt: nowIso } : {})
@@ -5191,7 +5324,6 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
   }
 
   // Refresh public directory & compact identity fast_map (includes newly added employees!)
-  const ttEntries = ttValues.length ? parseStaffSheetWithOfficeSections(ttValues) : [];
   const mergedEntries = mergePhanQuyenAndThongTinForDirectory(parsed.rows, ttEntries);
   const missingThongTinContactStaffIds = mergedEntries
     .filter((m) => m.activeForPublicDirectory && !m.phone)
@@ -5254,16 +5386,17 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
       needs_reconcile: syncErrorRows.length
     },
     errorRows: syncErrorRows,
-    syncedBy: actor.email || 'phan_quyen_76_sync'
+    crossTabStatusConflictCount: parsed.crossTabStatusConflictCount || 0,
+    syncedBy: actor.email || 'phan_quyen_78_sync'
   };
   await fsPatchDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, syncStatusDocId, syncStatusPayload, Object.keys(syncStatusPayload), fetcher).catch(() => null);
 
   return jsonResponse({
     ok: true,
     dataEnv: isLiveTarget ? 'live' : 'pilot',
-    schemaVersion: 'phan_quyen_75col_a_bw',
-    range: PHAN_QUYEN_76_RANGE,
-    columnCount: Math.max(PHAN_QUYEN_76_COL_COUNT, parsed.headerMap.columnCount || 0),
+    schemaVersion: 'phan_quyen_78col_a_bz',
+    range: PHAN_QUYEN_78_RANGE,
+    columnCount: Math.max(PHAN_QUYEN_78_COL_COUNT, parsed.headerMap.columnCount || 0),
     totalParsedRows: parsed.rows.length,
     rescuedRowsCount: parsed.rescuedRows.length,
     semanticStoppedAtRow: parsed.semanticStoppedAtRow,
@@ -5276,6 +5409,8 @@ async function handleSyncPhanQuyen75(env, saToken, actor, config, body, dataEnv,
     skippedFrozenHist,
     directoryCount: nextDirObj.staff.length,
     missingThongTinContactStaffIds,
+    crossTabStatusConflictCount: parsed.crossTabStatusConflictCount || 0,
+    crossTabStatusConflicts: parsed.crossTabStatusConflicts || [],
     conflictWarnings,
     syncedAt: nowIso
   }, 200, corsHeaders);
@@ -5370,7 +5505,7 @@ async function handleGetFounderRbacMatrix(env, saToken, actor, config, body, fet
     return jsonResponse({
       ok: false,
       error: 'FOUNDER_ONLY_FORBIDDEN',
-      message: 'Khu vực Phân quyền gốc (76 cột) chỉ dành riêng cho Founder.'
+      message: 'Khu vực Phân quyền gốc (78 cột) chỉ dành riêng cho Founder.'
     }, 403, corsHeaders);
   }
 
@@ -5488,6 +5623,8 @@ async function handleGetFounderRbacMatrix(env, saToken, actor, config, body, fet
       sheetOrder,
       rbacSource: String(adm?.rbacSource || p.rbacSource || ''),
       isCheckboxRbac: isCheckboxRbacSource(adm?.rbacSource || p.rbacSource || ''),
+      crossTabStatusConflict: p.crossTabStatusConflict === true,
+      reconcileErrors: sanitizeOpsText(p.reconcileErrors || '', 400),
       syncedFromSheetAt: String(p.syncedFromSheetAt || adm?.syncedFromSheetAt || p.updatedAt || ''),
       groups,
       detailFlags,
@@ -5540,7 +5677,7 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
     return jsonResponse({
       ok: false,
       error: 'FOUNDER_ONLY_FORBIDDEN',
-      message: 'Chỉ Founder mới được phép chỉnh sửa Phân quyền gốc (76 cột).'
+      message: 'Chỉ Founder mới được phép chỉnh sửa Phân quyền gốc (78 cột).'
     }, 403, corsHeaders);
   }
 

@@ -74,7 +74,7 @@ test('v6.9.2 [1/4]: Order index & UI badge cleanly separate QR Tingee, QR + CK t
   assert.equal(stats.byMonth[0].label, '2026-12');
 });
 
-test('v6.9.2 [2/4]: tingee-webhook awards +1 QR point ONCE per root order across partial QR payments and syncs Sheet Đối soát without duplicating on 5x replay', async () => {
+test('v6.9.2 [2/4] (updated Thẻ 32 M08 [8.2] + M05): +1 QR point ONLY at 100% dynamic QR payment, TEST isolated into testQrPaidPoints (0 real pollution) & real order awards qrPaidPoints=1 with 5x replay idempotency', async () => {
   const { onRequestPost } = await import('../functions/api/tingee-webhook.js');
   const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
   const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
@@ -122,7 +122,7 @@ test('v6.9.2 [2/4]: tingee-webhook awards +1 QR point ONCE per root order across
   const setDoc = (col, id, data) => fsStore.set(docPath(col, id), data);
   const toFsDoc = (name, data) => ({ name, fields: encodeVal(data).mapValue.fields });
 
-  // Seed system config (tingeeAutoReceiptLiveEnabled: FALSE — normal orders blocked, acceptance test allowed!)
+  // Seed system config (tingeeAutoReceiptLiveEnabled: FALSE — normal live orders blocked, acceptance TEST allowed!)
   setDoc('ops_system_config', 'default', {
     activeDataEnv: 'live',
     tingeeAutoReceiptLiveEnabled: false,
@@ -135,6 +135,8 @@ test('v6.9.2 [2/4]: tingee-webhook awards +1 QR point ONCE per root order across
     branch: 'VP Đà Nẵng',
     branchCode: 'VPĐN'
   });
+
+  // Case (a) Acceptance TEST order: 2.000đ + 2.000đ / 4.000đ (isAcceptanceTest -> propagates isTestData: true)
   setDoc('ops_orders', 'TIMESBK2026', {
     orderCode: 'TIMESBK2026',
     dataEnv: 'live',
@@ -220,7 +222,6 @@ test('v6.9.2 [2/4]: tingee-webhook awards +1 QR point ONCE per root order across
       fsStore.set(pathPart, next);
       return new Response(JSON.stringify(toFsDoc(pathPart, next)), { status: 200 });
     }
-    // GET collection or single doc
     if (u.includes('/documents/')) {
       const pathPart = u.split('/v1/')[1].split('?')[0];
       const segs = pathPart.split('/documents/')[1].split('/');
@@ -239,9 +240,9 @@ test('v6.9.2 [2/4]: tingee-webhook awards +1 QR point ONCE per root order across
   };
 
   const nowMs = Date.parse('2026-12-25T13:20:00.000Z');
-  const sendSigned = async (payloadObj) => {
+  const sendSigned = async (payloadObj, tsOverrideMs = nowMs) => {
     const rawBody = JSON.stringify(payloadObj);
-    const ts = String(nowMs);
+    const ts = String(tsOverrideMs);
     const sig = crypto.createHmac('sha512', secret).update(`${ts}:${rawBody}`).digest('hex');
     const req = new Request('https://ctv.timestravel.vn/api/tingee-webhook', {
       method: 'POST',
@@ -253,11 +254,11 @@ test('v6.9.2 [2/4]: tingee-webhook awards +1 QR point ONCE per root order across
       },
       body: rawBody
     });
-    const res = await onRequestPost({ request: req, env, fetcher: mockFetcher, nowMs });
+    const res = await onRequestPost({ request: req, env, fetcher: mockFetcher, nowMs: tsOverrideMs });
     return { status: res.status, json: await res.json() };
   };
 
-  // Payment 1 (2.000đ out of 4.000đ): awards +1 QR point immediately, creates PT, appends 1 row to Sheet!
+  // TEST Payment 1 (2.000đ out of 4.000đ): partial receipt -> remaining=2.000đ, qrPointAwarded: false, Sheet col J = 0!
   const r1 = await sendSigned({
     bank: 'MBB',
     accountNumber: '9991995119999',
@@ -271,14 +272,17 @@ test('v6.9.2 [2/4]: tingee-webhook awards +1 QR point ONCE per root order across
   assert.equal(r1.status, 200);
   assert.equal(r1.json.code, '00');
   assert.equal(r1.json.autoIssuedPt, true);
-  assert.equal(r1.json.qrPointAwarded, true);
+  assert.equal(r1.json.remainingReceivableAfter, 2000);
+  assert.equal(r1.json.isTestData, true);
+  assert.equal(r1.json.qrPointAwarded, false);
+  assert.equal(r1.json.testQrPointAwarded, false);
   assert.equal(r1.json.sheetSync?.ok, true);
   assert.equal(sheetAppends.length, 1);
   assert.equal(sheetAppends[0][2], 'TIMESBK2026');
   assert.equal(sheetAppends[0][3], 'FT2612250001');
   assert.equal(sheetAppends[0][5], 'QR Tingee');
   assert.equal(sheetAppends[0][6], 2000);
-  assert.equal(sheetAppends[0][9], 1);
+  assert.equal(sheetAppends[0][9], 0, 'Partial payment MUST keep Sheet col J = 0');
 
   // Replay exact same webhook 5 times -> code '02' Duplicate, 0 extra PT, 0 extra Sheet rows, 0 extra points!
   for (let i = 0; i < 5; i++) {
@@ -298,7 +302,7 @@ test('v6.9.2 [2/4]: tingee-webhook awards +1 QR point ONCE per root order across
   }
   assert.equal(sheetAppends.length, 1);
 
-  // Payment 2 (second QR transfer on same order, 2.000đ) -> issues PT #2, syncs row #2 to Sheet, STILL MAX 1 QR POINT!
+  // TEST Payment 2 (2.000đ -> 100% paid): TEST order isolated into testQrPaidPoints === 1, real qrPaidPoints === 0!
   const r2 = await sendSigned({
     bank: 'MBB',
     accountNumber: '9991995119999',
@@ -312,13 +316,128 @@ test('v6.9.2 [2/4]: tingee-webhook awards +1 QR point ONCE per root order across
   assert.equal(r2.status, 200);
   assert.equal(r2.json.code, '00');
   assert.equal(r2.json.autoIssuedPt, true);
-  assert.equal(r2.json.qrPointAwarded, false);
+  assert.equal(r2.json.remainingReceivableAfter, 0);
+  assert.equal(r2.json.isTestData, true);
+  assert.equal(r2.json.qrPointAwarded, false, 'TEST order MUST NOT count as real QR point');
+  assert.equal(r2.json.testQrPointAwarded, true);
   assert.equal(sheetAppends.length, 2);
-  assert.equal(sheetAppends[1][9], 0);
+  assert.equal(sheetAppends[1][9], 0, 'TEST order MUST NOT pollute real Sheet col J');
 
-  const summary = fsStore.get(docPath('ops_sales_points_summary', 'NV014'));
-  assert.equal(summary.qrPaidPoints, 1);
-  assert.equal(summary.qrPaidOrdersCount, 1);
+  const summaryAfterTest = fsStore.get(docPath('ops_sales_points_summary', 'NV014'));
+  assert.equal(summaryAfterTest.qrPaidPoints, 0, 'Real qrPaidPoints stays 0 after TEST order');
+  assert.equal(summaryAfterTest.qrPaidOrdersCount, 0);
+  assert.equal(summaryAfterTest.testQrPaidPoints, 1, 'TEST point tracked separately in testQrPaidPoints');
+  assert.equal(summaryAfterTest.testQrPaidOrdersCount, 1);
+
+  // Case (b) REAL order 2027: 2.000.000đ + 2.000.000đ / 4.000.000đ
+  // Enable live auto-receipt for 2027 real order test
+  setDoc('ops_system_config', 'default', {
+    activeDataEnv: 'live',
+    tingeeAutoReceiptLiveEnabled: true,
+    financeLiveConfig: { tingeeAutoReceiptLiveEnabled: true }
+  });
+  setDoc('ops_orders', 'TIMESBK2701', {
+    orderCode: 'TIMESBK2701',
+    dataEnv: 'live',
+    status: 'confirmed',
+    salesEmail: 'sales12@timestravel.vn',
+    salesName: 'Nguyễn Thị Lệ Trinh',
+    branch: 'VP Đà Nẵng',
+    branchCode: 'VPĐN',
+    totalReceivable: 4000000,
+    actualReceived: 0,
+    bookedDate: '2027-01-10'
+  });
+  setDoc('ops_qr_webhook_events', 'TINGEE_INTENT__REAL1', {
+    recordType: 'TINGEE_QR_INTENT',
+    paymentIntentId: 'REAL1',
+    dataEnv: 'live',
+    tingeeEnv: 'live',
+    orderCode: 'TIMESBK2701',
+    amount: 2000000,
+    billId: 'QRREAL1',
+    qrAccount: 'VQRQAORXB8695',
+    status: 'PENDING_PAYMENT',
+    expiresAt: '2027-01-12T00:00:00.000Z'
+  });
+  setDoc('ops_qr_webhook_events', 'TINGEE_INTENT__REAL2', {
+    recordType: 'TINGEE_QR_INTENT',
+    paymentIntentId: 'REAL2',
+    dataEnv: 'live',
+    tingeeEnv: 'live',
+    orderCode: 'TIMESBK2701',
+    amount: 2000000,
+    billId: 'QRREAL2',
+    qrAccount: 'VQRQAORXB8695',
+    status: 'PENDING_PAYMENT',
+    expiresAt: '2027-01-12T00:00:00.000Z'
+  });
+
+  const realNowMs = Date.parse('2027-01-10T10:00:00.000Z');
+  // Real Payment 1 (2.000.000đ / 4.000.000đ): partial -> 0 QR points yet!
+  const real1 = await sendSigned({
+    bank: 'MBB',
+    accountNumber: '9991995119999',
+    vaAccountNumber: 'VQRQAORXB8695',
+    transactionCode: 'FT2701100001',
+    amount: 2000000,
+    content: 'TIMESBK2701 DOT 1',
+    billId: 'QRREAL1',
+    transactionDate: '2027-01-10'
+  }, realNowMs);
+  assert.equal(real1.status, 200);
+  assert.equal(real1.json.code, '00');
+  assert.equal(real1.json.autoIssuedPt, true);
+  assert.equal(real1.json.isTestData, false);
+  assert.equal(real1.json.remainingReceivableAfter, 2000000);
+  assert.equal(real1.json.qrPointAwarded, false, 'Real partial 2M/4M MUST NOT award QR point yet');
+  assert.equal(sheetAppends.length, 3);
+  assert.equal(sheetAppends[2][9], 0);
+  assert.equal(fsStore.get(docPath('ops_sales_points_summary', 'NV014')).qrPaidPoints, 0);
+
+  // Real Payment 2 (2.000.000đ / 4.000.000đ -> 100% paid via dynamic QR): awards +1 real QR point!
+  const real2 = await sendSigned({
+    bank: 'MBB',
+    accountNumber: '9991995119999',
+    vaAccountNumber: 'VQRQAORXB8695',
+    transactionCode: 'FT2701100002',
+    amount: 2000000,
+    content: 'TIMESBK2701 DOT 2',
+    billId: 'QRREAL2',
+    transactionDate: '2027-01-10'
+  }, realNowMs);
+  assert.equal(real2.status, 200);
+  assert.equal(real2.json.code, '00');
+  assert.equal(real2.json.autoIssuedPt, true);
+  assert.equal(real2.json.isTestData, false);
+  assert.equal(real2.json.remainingReceivableAfter, 0);
+  assert.equal(real2.json.qrPointAwarded, true, 'Reaching 100% via dynamic QR awards +1 real QR point');
+  assert.equal(sheetAppends.length, 4);
+  assert.equal(sheetAppends[3][9], 1);
+
+  // Replay Real Payment 2 five times -> still strictly 1 real QR point & 0 extra Sheet row!
+  for (let i = 0; i < 5; i++) {
+    const repReal = await sendSigned({
+      bank: 'MBB',
+      accountNumber: '9991995119999',
+      vaAccountNumber: 'VQRQAORXB8695',
+      transactionCode: 'FT2701100002',
+      amount: 2000000,
+      content: 'TIMESBK2701 DOT 2',
+      billId: 'QRREAL2',
+      transactionDate: '2027-01-10'
+    }, realNowMs);
+    assert.equal(repReal.status, 200);
+    assert.equal(repReal.json.code, '02');
+    assert.equal(repReal.json.qrPointAwarded, false);
+  }
+  assert.equal(sheetAppends.length, 4);
+
+  const summaryFinal = fsStore.get(docPath('ops_sales_points_summary', 'NV014'));
+  assert.equal(summaryFinal.qrPaidPoints, 1, 'Real qrPaidPoints MUST be strictly 1');
+  assert.equal(summaryFinal.qrPaidOrdersCount, 1);
+  assert.equal(summaryFinal.testQrPaidPoints, 1, 'TEST qrPaidPoints remains isolated at 1');
+  assert.equal(summaryFinal.testQrPaidOrdersCount, 1);
 });
 
 test('v6.9.2 [3/4]: Non-acceptance live order stays safely gated with 503 while tingeeAutoReceiptLiveEnabled=false', async () => {

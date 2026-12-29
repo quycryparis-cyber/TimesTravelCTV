@@ -319,7 +319,13 @@ export async function mountOpsPaymentHubView(host, ctx = {}, params = {}) {
       return;
     }
     if (typeof ctx.onNavigate === 'function') {
-      ctx.onNavigate('suppliers', { tab: 'credits', subTab: 'supplier_credits', from: 'payment_hub' });
+      ctx.onNavigate('suppliers', {
+        mode: 'credit_offset',
+        subview: 'supplier_credits',
+        tab: 'credits',
+        subTab: 'supplier_credits',
+        from: 'payment_hub'
+      });
       return;
     }
     openSupplierCreditOffsetPanelModal();

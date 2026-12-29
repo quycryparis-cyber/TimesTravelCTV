@@ -1,23 +1,34 @@
 /**
- * TimesTravelCTV v6.11.15 — 75-Column PHÂN QUYỀN (A:BW) Real-Time Auto-Sync Apps Script
+ * TimesTravelCTV v6.11.46 — 78-Column PHÂN QUYỀN (A:BZ) Real-Time Auto-Sync Apps Script
  * Spreadsheet: THÔNG TIN NHÂN VIÊN TIMES TRAVEL (1juM5OYRNt3qdn-octltaa4UtN1662DtBv_aOslxO7R0)
  *
- * Complies 100% with Global Rule #8 (SwarmPro):
- *  1. Lock Isolation: Uses CacheService lease mutex + <10ms DocumentLock (NEVER competes with ScriptLock).
- *  2. Fast Pre-Filter: Ignores edits outside PHÂN QUYỀN / THÔNG TIN in <20ms with 0 locks.
+ * Complies 100% with Global Rule #8 (SwarmPro) & Laws DB01/DB11:
+ *  1. Lock Isolation: Uses CacheService document lease mutex + DocumentLock (NEVER competes with ScriptLock).
+ *  2. Fast Pre-Filter: Ignores edits outside watched tabs in <20ms with 0 locks; watches all 78 cols A:BZ (incl. BY/BZ).
  *  3. Anti-Queue-Stall: PropertiesService durable queue + 15s debounce + tryLock(25000) + 60s one-shot retry.
  *  4. Version-Agnostic Minimal Triggers: 1 onEdit + 1 onChange + 1 hourly check (installPhanQuyen75Triggers).
- *  5. Read-Back Timestamp: Writes sync timestamp to Column AJ (ĐỒNG BỘ WEB LÚC) ONLY after HTTP 200 OK.
+ *  5. Safe Read-Back Timestamp: Writes sync timestamp ONLY to Column AJ (ĐỒNG BỘ WEB LÚC) after HTTP 200 OK,
+ *     guarded by BOTH ProtectionType.SHEET and ProtectionType.RANGE (canEdit()) + SpreadsheetApp.flush() in try/catch.
+ *  6. Column R Protection: NEVER writes to or modifies Column R (col 18 — AI / Gmail).
  *
  * Script Properties required (Project Settings -> Script Properties):
  *  - TT_BRIDGE_HMAC_SECRET : Shared secret matching Cloudflare Pages TT_BRIDGE_HMAC_SECRET
  *  - TT_OPS_STAFF_URL      : https://ctv.timestravel.vn/api/ops-staff (default)
  */
 
-var PQ75_WATCHED_TABS = { 'PHÂN QUYỀN': true, 'THÔNG TIN': true };
+var PQ75_WATCHED_TABS = {
+  'PHÂN QUYỀN': true,
+  'THÔNG TIN': true,
+  'THÔNG TIN LIÊN HỆ': true,
+  'NHÂN SỰ & PHÂN QUYỀN': true
+};
 var PQ75_QUEUE_KEY = 'PQ75_SYNC_DIRTY_AT';
+var PQ75_LEASE_KEY = 'PQ75_SYNC_LEASE_V78';
 var PQ75_RETRY_HANDLER = 'runPhanQuyen75QueuedSync';
 var PQ75_DEFAULT_ENDPOINT = 'https://ctv.timestravel.vn/api/ops-staff';
+var PQ78_MIN_COLS = 78;
+var PQ78_RANGE_LABEL = 'A:BZ';
+var PQ78_PROTECTED_COL_R = 18; // Column R (AI / Gmail) — strictly read-only, never touched
 
 function pq75FastPreFilter_(e) {
   if (!e) return true;
@@ -76,6 +87,32 @@ function pq75ClearOneShotTriggers_() {
   }
 }
 
+function pq75TryAcquireLease_() {
+  try {
+    var cache = (typeof CacheService !== 'undefined' && CacheService.getDocumentCache)
+      ? CacheService.getDocumentCache()
+      : null;
+    if (!cache) return { acquired: true, cache: null };
+    if (cache.get(PQ75_LEASE_KEY)) {
+      return { acquired: false, cache: cache };
+    }
+    cache.put(PQ75_LEASE_KEY, String(Date.now()), 90);
+    return { acquired: true, cache: cache };
+  } catch (err) {
+    return { acquired: true, cache: null };
+  }
+}
+
+function pq75ReleaseLease_(lease) {
+  try {
+    if (lease && lease.cache && typeof lease.cache.remove === 'function') {
+      lease.cache.remove(PQ75_LEASE_KEY);
+    }
+  } catch (err) {
+    Logger.log('PQ78 lease release warning: ' + err);
+  }
+}
+
 function runPhanQuyen75QueuedSync() {
   pq75ClearOneShotTriggers_();
   var lock = LockService.getDocumentLock();
@@ -84,18 +121,34 @@ function runPhanQuyen75QueuedSync() {
     pq75ScheduleOneShot_(60 * 1000);
     return;
   }
+  var lease = null;
+  var rawQueue = null;
+  var props = PropertiesService.getScriptProperties();
   try {
-    var props = PropertiesService.getScriptProperties();
-    var rawQueue = props.getProperty(PQ75_QUEUE_KEY);
+    rawQueue = props.getProperty(PQ75_QUEUE_KEY);
     if (!rawQueue) return;
+    lease = pq75TryAcquireLease_();
+    if (!lease.acquired) {
+      pq75ScheduleOneShot_(60 * 1000);
+      return;
+    }
     props.deleteProperty(PQ75_QUEUE_KEY);
+  } finally {
+    lock.releaseLock();
+  }
+
+  try {
     var res = syncPhanQuyen75ToLiveWebNow();
     if (!res || !res.ok) {
       props.setProperty(PQ75_QUEUE_KEY, rawQueue);
       pq75ScheduleOneShot_(60 * 1000);
     }
+  } catch (syncErr) {
+    Logger.log('PQ78 queued sync error (re-enqueued): ' + syncErr);
+    props.setProperty(PQ75_QUEUE_KEY, rawQueue);
+    pq75ScheduleOneShot_(60 * 1000);
   } finally {
-    lock.releaseLock();
+    pq75ReleaseLease_(lease);
   }
 }
 
@@ -109,22 +162,40 @@ function syncPhanQuyen75ToLiveWebNow() {
 
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var pqSheet = ss.getSheetByName('PHÂN QUYỀN');
-  var ttSheet = ss.getSheetByName('THÔNG TIN');
+  var ttSheet = ss.getSheetByName('THÔNG TIN')
+    || ss.getSheetByName('THÔNG TIN LIÊN HỆ')
+    || ss.getSheetByName('NHÂN SỰ & PHÂN QUYỀN');
   if (!pqSheet) {
     throw new Error('Sheet PHÂN QUYỀN not found');
   }
 
   var pqLastCol = Math.max(78, pqSheet.getLastColumn());
+  if (typeof pqSheet.getMaxColumns === 'function') {
+    var pqMaxCols = pqSheet.getMaxColumns();
+    if (pqMaxCols > 0 && pqLastCol > pqMaxCols) {
+      pqLastCol = pqMaxCols;
+    }
+  }
   var pqLastRow = Math.min(250, Math.max(40, pqSheet.getLastRow()));
   var pqValues = pqSheet.getRange(1, 1, pqLastRow, pqLastCol).getValues();
-  var ttValues = ttSheet
-    ? ttSheet.getRange(1, 1, Math.min(250, Math.max(45, ttSheet.getLastRow())), Math.min(14, Math.max(10, ttSheet.getLastColumn()))).getValues()
-    : [];
+  var ttValues = [];
+  if (ttSheet) {
+    var ttLastRow = Math.min(250, Math.max(45, ttSheet.getLastRow()));
+    var ttLastCol = Math.min(14, Math.max(10, ttSheet.getLastColumn()));
+    if (typeof ttSheet.getMaxColumns === 'function') {
+      var ttMaxCols = ttSheet.getMaxColumns();
+      if (ttMaxCols > 0 && ttLastCol > ttMaxCols) ttLastCol = ttMaxCols;
+    }
+    ttValues = ttSheet.getRange(1, 1, ttLastRow, ttLastCol).getValues();
+  }
 
   var payload = {
     action: 'sync_phan_quyen_75',
     targetEnv: 'live',
     source: 'gas_phan_quyen_75_trigger',
+    schemaVersion: 'phan_quyen_78col_a_bz',
+    range: PQ78_RANGE_LABEL,
+    columnCount: pqLastCol,
     sheetId: ss.getId(),
     sheetValues: pqValues,
     thongTinValues: ttValues
@@ -148,7 +219,7 @@ function syncPhanQuyen75ToLiveWebNow() {
     parsed = { ok: false, error: 'INVALID_JSON', status: code };
   }
 
-  // Write timestamp to Column AJ (col 36) ONLY when HTTP 200 read-back succeeds
+  // Write timestamp ONLY to Column AJ (col 36) after HTTP 200 OK — NEVER touch Column R (col 18)!
   if (code === 200 && parsed && parsed.ok === true) {
     var stamp = Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'dd/MM/yyyy HH:mm');
     var colAj = 36;
@@ -157,17 +228,20 @@ function syncPhanQuyen75ToLiveWebNow() {
       var candidateRow = pqValues[rIdx] || [];
       for (var c = 0; c < candidateRow.length; c++) {
         var h = String(candidateRow[c] || '').toUpperCase();
-        if (h.indexOf('ĐỒNG BỘ WEB LÚC') >= 0) {
+        if (h.indexOf('ĐỒNG BỘ WEB LÚC') >= 0 && (c + 1) !== PQ78_PROTECTED_COL_R) {
           colAj = c + 1;
           headerRowIdx = rIdx;
           break;
         }
       }
     }
+    if (colAj === PQ78_PROTECTED_COL_R) {
+      colAj = 36;
+    }
     var countSynced = Number(parsed.syncedAdmins || 0);
-    Logger.log('PQ75 Live Sync HTTP 200 OK | syncedAdmins=' + countSynced + ' | dirCount=' + Number(parsed.directoryCount || 0) + ' | missingThongTin=' + JSON.stringify(parsed.missingThongTinContactStaffIds || []));
-    var canWriteAj = pq75CanWriteCell_(pqSheet, 2, colAj);
-    if (canWriteAj) {
+    Logger.log('PQ78 Live Sync HTTP 200 OK | cols=' + pqLastCol + ' | syncedAdmins=' + countSynced + ' | dirCount=' + Number(parsed.directoryCount || 0) + ' | conflicts=' + Number(parsed.crossTabStatusConflictCount || 0) + ' | missingThongTin=' + JSON.stringify(parsed.missingThongTinContactStaffIds || []));
+    var canWriteAjHeader = pq75CanWriteCell_(pqSheet, 2, colAj);
+    if (canWriteAjHeader && colAj !== PQ78_PROTECTED_COL_R) {
       try {
         pqSheet.getRange(2, colAj).setValue('Live OK ' + stamp + ' (' + countSynced + ' TK)');
         // Also stamp active employee rows in Column AJ so Founder sees exact sync time per row
@@ -184,27 +258,29 @@ function syncPhanQuyen75ToLiveWebNow() {
             rowStamps.push([rowVals[colAj - 1] || '']);
           }
         }
-        if (rowStamps.length > 0 && pq75CanWriteCell_(pqSheet, startRow1, colAj)) {
+        if (rowStamps.length > 0 && pq75CanWriteRange_(pqSheet, startRow1, colAj, rowStamps.length)) {
           pqSheet.getRange(startRow1, colAj, rowStamps.length, 1).setValues(rowStamps);
         }
         SpreadsheetApp.flush();
       } catch (writeErr) {
-        Logger.log('PQ75 AJ write skipped (protected range): ' + writeErr);
+        Logger.log('PQ78 AJ write skipped (protected range/sheet): ' + writeErr);
       }
     } else {
-      Logger.log('PQ75 AJ2 write skipped (protected range)');
+      Logger.log('PQ78 AJ2 write skipped (protected range/sheet)');
     }
   } else {
-    Logger.log('PQ75 Live Sync FAILED | HTTP ' + code + ' | body=' + JSON.stringify(parsed));
+    Logger.log('PQ78 Live Sync FAILED | HTTP ' + code + ' | body=' + JSON.stringify(parsed));
   }
   return parsed;
 }
 
 function pq75CanWriteCell_(sheet, row, col) {
+  if (col === PQ78_PROTECTED_COL_R) return false; // Hard guard: NEVER write to Column R (AI / Gmail)
   try {
-    var protections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];
-    for (var i = 0; i < protections.length; i++) {
-      var p = protections[i];
+    // 1. Check Sheet-level protections (ProtectionType.SHEET)
+    var sheetProtections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];
+    for (var i = 0; i < sheetProtections.length; i++) {
+      var p = sheetProtections[i];
       if (p.canEdit && p.canEdit()) continue;
       var unprotected = (p.getUnprotectedRanges && p.getUnprotectedRanges()) || [];
       var isUnprotected = false;
@@ -217,10 +293,37 @@ function pq75CanWriteCell_(sheet, row, col) {
       }
       if (!isUnprotected) return false;
     }
+
+    // 2. Check Range-level protections (ProtectionType.RANGE) — Law DB01/DB11
+    var rangeProtections = sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE) || [];
+    for (var j = 0; j < rangeProtections.length; j++) {
+      var rp = rangeProtections[j];
+      if (rp.canEdit && rp.canEdit()) continue;
+      var protectedRange = rp.getRange && rp.getRange();
+      if (!protectedRange) continue;
+      if (
+        row >= protectedRange.getRow()
+        && row <= protectedRange.getLastRow()
+        && col >= protectedRange.getColumn()
+        && col <= protectedRange.getLastColumn()
+      ) {
+        return false;
+      }
+    }
     return true;
   } catch (err) {
     return false;
   }
+}
+
+function pq75CanWriteRange_(sheet, startRow, col, numRows) {
+  if (col === PQ78_PROTECTED_COL_R || numRows <= 0) return false;
+  for (var offset = 0; offset < numRows; offset++) {
+    if (!pq75CanWriteCell_(sheet, startRow + offset, col)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function runHourlyPhanQuyen75Reconcile() {
