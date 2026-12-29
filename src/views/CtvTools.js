@@ -4291,13 +4291,83 @@ export function openClientQuoteModal({
   if (!dlg.open) dlg.showModal();
 }
 
-/* ===== 2. FACEBOOK POST GENERATOR (4 Ready-to-Post Templates + Album Selector) ===== */
+/* ===== 2. FACEBOOK POST GENERATOR (6 Ready-to-Post Templates + Album Selector) ===== */
 export const FB_TEMPLATES = Object.freeze([
   { id: 'luxury', label: 'Nghỉ dưỡng sang trọng' },
-  { id: 'family', label: 'Gia đình & Trẻ em' },
+  { id: 'family', label: 'Gia đình & trẻ em' },
   { id: 'deal', label: 'Săn deal cuối tuần' },
-  { id: 'short', label: 'Ngắn gọn chèn giá' }
+  { id: 'short', label: 'Ngắn gọn chèn giá' },
+  { id: 'hot_trend', label: 'Hot Trend' },
+  { id: 'shock_price', label: 'Giá Shock' }
 ]);
+
+function formatFbHotelHeading(hotel) {
+  const rawName = normalizeHotelPromoTextNfc(hotel?.fullHotelName || hotel?.hotelName || 'Khách sạn nghỉ dưỡng').trim();
+  const starNum = Number(hotel?.stars);
+  if (!Number.isInteger(starNum) || starNum < 1 || starNum > 5) return rawName;
+  if (/(?:\b[1-5]\s*(?:\*|sao|star)|\u2605)/i.test(rawName)) return rawName;
+  return `${rawName} ${starNum}\u2605`;
+}
+
+function toFbHashtagToken(raw) {
+  const cleaned = String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, (ch) => (ch === 'Đ' ? 'D' : 'd'))
+    .replace(/\b[1-5]\s*(?:\*|sao|stars?)\b/gi, ' ')
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  const words = cleaned.split(/\s+/).filter(Boolean).slice(0, 6);
+  const camel = words.map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join('');
+  return camel.length >= 2 ? `#${camel}` : '';
+}
+
+function buildFbHashtags(hotel) {
+  const tags = [];
+  const seen = new Set();
+  const add = (tok) => {
+    if (!tok) return;
+    const key = tok.toLowerCase();
+    if (seen.has(key) || tags.length >= 3) return;
+    seen.add(key);
+    tags.push(tok);
+  };
+  add(toFbHashtagToken(hotel?.hotelName || hotel?.fullHotelName || ''));
+  add(toFbHashtagToken(hotel?.province || ''));
+  if (tags.length < 2) add(toFbHashtagToken(hotel?.area || ''));
+  if (!seen.has('#timestravel')) tags.push('#TimesTravel');
+  if (tags.length < 2) tags.unshift('#NghiDuong');
+  return tags.slice(0, 4);
+}
+
+function extractFbStayPeriod(prog, hotel, cleanFn) {
+  const candidates = [
+    prog?.stayPeriod,
+    prog?.period,
+    prog?.applyDates,
+    hotel?.stayPeriod,
+    hotel?.period,
+    hotel?.applyDates
+  ];
+  for (const c of candidates) {
+    if (!c) continue;
+    if (typeof c === 'string') {
+      const cleaned = scrubCustomerNetWord(cleanFn(lineText(c)));
+      if (cleaned) return cleaned;
+    } else if (typeof c === 'object') {
+      const from = c.from || c.start || '';
+      const to = c.to || c.end || '';
+      if (from && to) {
+        const cleaned = scrubCustomerNetWord(cleanFn(`${viDate(from)} \u2013 ${viDate(to)}`.trim()));
+        if (cleaned) return cleaned;
+      }
+      const txt = scrubCustomerNetWord(cleanFn(lineText(c.text || c.label || '')));
+      if (txt) return txt;
+    }
+  }
+  return '';
+}
 
 export function buildFbPostText({ hotel, detail, templateId = 'luxury', markup = 0, ctvSignature = '' }) {
   const name = hotel?.fullHotelName || hotel?.hotelName || 'Khách sạn nghỉ dưỡng';
@@ -4322,6 +4392,87 @@ export function buildFbPostText({ hotel, detail, templateId = 'luxury', markup =
   const sign = ctvSignature ? `\n${String(ctvSignature).replace(/\*\*/g, '').trim()}` : '\nNhắn tin hoặc để lại bình luận để em giữ phòng đẹp và báo giá chi tiết theo ngày nhé.';
 
   const finalizePost = (parts) => parts.filter((x) => x !== null && x !== undefined && x !== '').join('\n').replace(/\n{3,}/g, '\n\n').trim();
+
+  if (templateId === 'hot_trend' || templateId === 'shock_price') {
+    const hotelHeading = formatFbHotelHeading(hotel);
+    const hasSpecificPlace = Boolean(hotel?.province || hotel?.area);
+    const realMinP = Number.isSafeInteger(hotel?.minPrice) && hotel.minPrice > 0 ? hotel.minPrice + markup : null;
+    const cleanNewList = (arr, limit) => {
+      const seen = new Set();
+      const out = [];
+      for (const item of (Array.isArray(arr) ? arr : [])) {
+        const t = scrubCustomerNetWord(cleanFbDetail(stripLeadingBullets(lineText(item))));
+        if (!t) continue;
+        const k = normFold(t);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push(t);
+        if (out.length >= limit) break;
+      }
+      return out;
+    };
+    const sourcedIncs = cleanNewList(prog?.includes, 3);
+    const stayPeriod = extractFbStayPeriod(prog, hotel, cleanFbDetail);
+    const sourcedGala = cleanNewList(
+      (prog?.surcharges || []).filter((x) => typeof PricingMod.isGalaMealSurcharge === 'function' && PricingMod.isGalaMealSurcharge(lineText(x))),
+      2
+    );
+    const cleanSig = String(ctvSignature || '').replace(/\*\*/g, '').trim();
+    const hashtags = buildFbHashtags(hotel);
+
+    if (templateId === 'hot_trend') {
+      const placeUpper = place.toLocaleUpperCase('vi-VN');
+      const hotHeadline = hasSpecificPlace
+        ? `TẠM GÁC BỘN BỀ, HẸN NHAU TẠI ${placeUpper}!`
+        : 'TẠM GÁC BỘN BỀ, TỰ THƯỞNG MỘT KỲ NGHỈ THẬT CHẬM!';
+      const hotLead = hasSpecificPlace
+        ? `Giữa nhịp sống bận rộn, đôi khi chỉ cần một kỳ nghỉ thật chậm để tận hưởng không gian thư thái tại ${place}.`
+        : 'Giữa nhịp sống bận rộn, đôi khi chỉ cần một kỳ nghỉ thật chậm để tái tạo năng lượng bên những người thân yêu.';
+      const hotClosing = hasSpecificPlace
+        ? `Hẹn bạn một kỳ nghỉ thật đẹp tại ${place}!`
+        : 'Hẹn bạn một kỳ nghỉ thật đẹp và trọn vẹn!';
+
+      return finalizePost([
+        hotHeadline,
+        hotLead,
+        '',
+        hotelHeading,
+        sourcedIncs.length ? sourcedIncs.map((x) => `\u2022 ${x}`).join('\n') : '',
+        stayPeriod ? `Kỳ áp dụng: ${stayPeriod}` : '',
+        sourcedGala.length ? `Lưu ý bữa tối Gala (chưa cộng vào giá phòng):\n${sourcedGala.map((x) => `\u2022 ${x}`).join('\n')}` : '',
+        '',
+        realMinP ? `Giá tham khảo từ ${money(realMinP)}/${unit}.` : 'Giá tham khảo linh hoạt theo ngày lưu trú.',
+        hotClosing,
+        cleanSig || '',
+        hashtags.join(' ')
+      ]);
+    }
+
+    const sourcedConds = cleanNewList(prog?.conditions, 2);
+    const shockHeadline = realMinP
+      ? `${hotelHeading} | ${money(realMinP)}/${unit}`
+      : `${hotelHeading} | Giá ưu đãi theo ngày`;
+    const shockLead = hasSpecificPlace
+      ? `Lưu trú ${stars} tại ${place} với mức giá tốt, áp dụng linh hoạt nhiều khung ngày nhận phòng.`
+      : `Lưu trú ${stars} với mức giá tốt, áp dụng linh hoạt nhiều khung ngày nhận phòng.`;
+    const shockClosing = hasSpecificPlace
+      ? `Lên lịch khám phá ${place} cùng Times Travel nhé!`
+      : 'Lên lịch cho chuyến đi tiếp theo cùng Times Travel nhé!';
+
+    return finalizePost([
+      shockHeadline,
+      shockLead,
+      '',
+      sourcedIncs.length ? `Quyền lợi gồm:\n${sourcedIncs.map((x) => `\u2022 ${x}`).join('\n')}` : '',
+      stayPeriod ? `Kỳ áp dụng: ${stayPeriod}` : '',
+      sourcedConds.length ? `Điều kiện áp dụng:\n${sourcedConds.map((x) => `\u2022 ${x}`).join('\n')}` : '',
+      sourcedGala.length ? `Lưu ý bữa tối Gala (chưa cộng vào giá phòng):\n${sourcedGala.map((x) => `\u2022 ${x}`).join('\n')}` : '',
+      '',
+      shockClosing,
+      cleanSig || '',
+      hashtags.join(' ')
+    ]);
+  }
 
   if (templateId === 'family') {
     return finalizePost([
@@ -4375,7 +4526,22 @@ export function openFbPostModal({ hotel, detail, photos = [], markup = 0, onCopy
   const titleEl = document.getElementById('tt-fb-post-title');
   if (!dlg || !body || !hotel) return;
 
-  if (titleEl) titleEl.textContent = `Tạo bài đăng Facebook · ${hotel.hotelName}`;
+  const hotelSubText = formatFbHotelHeading(hotel);
+  if (titleEl) {
+    titleEl.textContent = 'Tạo bài đăng Facebook';
+    let titleGroup = dlg.querySelector('.tt-fb-title-group');
+    if (!titleGroup && titleEl.parentNode) {
+      titleGroup = el('div', undefined, 'tt-fb-title-group');
+      titleEl.parentNode.insertBefore(titleGroup, titleEl);
+      titleGroup.append(titleEl);
+    }
+    let subEl = dlg.querySelector('.tt-fb-modal-hotel-sub');
+    if (!subEl && titleGroup) {
+      subEl = el('p', '', 'tt-fb-modal-hotel-sub');
+      titleGroup.append(subEl);
+    }
+    if (subEl) subEl.textContent = hotelSubText;
+  }
   body.replaceChildren();
 
   let activeTpl = 'luxury';
@@ -4383,71 +4549,145 @@ export function openFbPostModal({ hotel, detail, photos = [], markup = 0, onCopy
   let signature = '';
   try { signature = localStorage.getItem('tt_ctv_fb_signature') || ''; } catch (_) {}
 
-  const tplBar = el('div', undefined, 'p4controls');
+  const layout = el('div', undefined, 'tt-fb-layout');
+
+  // 1. Style selector section (Desktop: top-left 3x2, Mobile: #1 2x3)
+  const stylesSec = el('section', undefined, 'tt-fb-section tt-fb-section-styles');
+  const stylesHead = el('div', undefined, 'tt-fb-sec-head');
+  stylesHead.append(
+    el('span', 'Chọn phong cách', 'tt-fb-sec-title'),
+    el('span', `${FB_TEMPLATES.length} mẫu`, 'tt-fb-sec-meta')
+  );
+  const styleGrid = el('div', undefined, 'tt-fb-style-grid');
+  styleGrid.setAttribute('role', 'group');
+  styleGrid.setAttribute('aria-label', 'Chọn phong cách bài đăng Facebook');
   const tplBtns = [];
-  const ta = el('textarea'); ta.rows = 11;
-  const stat = el('p', '', 'p4note'); stat.setAttribute('role', 'status');
+
+  const ta = el('textarea', undefined, 'tt-fb-textarea');
+  ta.id = 'tt-fb-post-textarea';
+  ta.rows = 12;
+  const stat = el('p', '', 'tt-fb-status');
+  stat.setAttribute('role', 'status');
 
   const refreshPost = () => {
-    tplBtns.forEach((b) => { b.className = b.dataset.id === activeTpl ? 'action p4primary' : 'action soft'; });
+    tplBtns.forEach((b) => {
+      const isActive = b.dataset.id === activeTpl;
+      b.className = isActive ? 'tt-fb-style-btn is-active' : 'tt-fb-style-btn';
+      b.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    });
     ta.value = buildFbPostText({ hotel, detail, templateId: activeTpl, markup: curMarkup, ctvSignature: signature });
   };
 
   for (const t of FB_TEMPLATES) {
-    const b = btn(t.label, () => { activeTpl = t.id; refreshPost(); }, 'action soft');
+    const b = btn(t.label, () => {
+      activeTpl = t.id;
+      stat.textContent = '';
+      refreshPost();
+    }, 'tt-fb-style-btn');
     b.dataset.id = t.id;
+    b.setAttribute('aria-pressed', t.id === activeTpl ? 'true' : 'false');
     tplBtns.push(b);
-    tplBar.append(b);
+    styleGrid.append(b);
   }
+  stylesSec.append(stylesHead, styleGrid);
 
-  const sigLabel = el('label', 'Chữ ký / SĐT liên hệ của bạn ở cuối bài (tự nhớ cho lần sau)');
-  const sigInput = el('input');
-  sigInput.placeholder = 'VD: Inbox hoặc gọi Zalo 09xx.xxx.xxx để em giữ phòng đẹp nhé!';
+  // 2. Signature / phone section (Desktop: top-right, Mobile: #2)
+  const sigSec = el('section', undefined, 'tt-fb-section tt-fb-section-sig');
+  const sigHead = el('div', undefined, 'tt-fb-sec-head');
+  const sigLbl = el('label', 'Chữ ký / SĐT liên hệ', 'tt-fb-sec-title');
+  sigLbl.setAttribute('for', 'tt-fb-sig-input');
+  sigHead.append(sigLbl);
+  const sigInput = el('input', undefined, 'tt-fb-sig-input');
+  sigInput.id = 'tt-fb-sig-input';
+  sigInput.type = 'text';
+  sigInput.placeholder = 'VD: Linh \u00B7 Zalo 09xx.xxx.xxx';
   sigInput.value = signature;
   sigInput.oninput = () => {
     signature = sigInput.value;
     try { localStorage.setItem('tt_ctv_fb_signature', signature); } catch (_) {}
     refreshPost();
   };
-  sigLabel.append(sigInput);
+  const sigHint = el('p', 'Tự nhớ cho lần sau, chèn cuối bài.', 'tt-fb-sig-hint');
+  sigSec.append(sigHead, sigInput, sigHint);
 
-  const postLabel = el('label', 'Nội dung bài đăng Facebook');
-  postLabel.append(ta);
+  // 3. Editable Facebook post content section (Desktop: bottom-left, Mobile: #3)
+  const contentSec = el('section', undefined, 'tt-fb-section tt-fb-section-content');
+  const contentHead = el('div', undefined, 'tt-fb-sec-head');
+  const contentLbl = el('label', 'Nội dung bài đăng Facebook', 'tt-fb-sec-title');
+  contentLbl.setAttribute('for', 'tt-fb-post-textarea');
+  contentHead.append(
+    contentLbl,
+    el('span', 'Có thể chỉnh sửa', 'tt-fb-sec-meta')
+  );
+  contentSec.append(contentHead, ta);
 
-  const photoWrap = el('div', undefined, 'tt-fb-photos');
+  // 4. Suggested photos section (Desktop: bottom-right, Mobile: #4)
+  const photoSec = el('section', undefined, 'tt-fb-section tt-fb-section-photos');
   const cleanPhotos = (photos || []).map((p) => ({
     url: normalizeMediaUrl(p.url || p),
     thumb: normalizeMediaUrl(p.thumb || p.url || p),
-    name: p.name || hotel.hotelName
+    name: p.name || hotel.hotelName || 'Ảnh khách sạn'
   })).filter((p) => p.url).slice(0, 6);
+
+  const photoHead = el('div', undefined, 'tt-fb-sec-head');
+  photoHead.append(
+    el('span', 'Ảnh đính kèm gợi ý', 'tt-fb-sec-title'),
+    el('span', `${cleanPhotos.length} ảnh`, 'tt-fb-sec-meta')
+  );
+  photoSec.append(photoHead);
+
   if (cleanPhotos.length) {
-    photoWrap.append(el('p', `Ảnh đính kèm gợi ý (${cleanPhotos.length} ảnh — bấm ảnh để mở bản nét cao lưu về máy đăng FB):`, 'p4note'));
-    const photoGrid = el('div', undefined, 'tt-fb-photo-grid');
-    for (const ph of cleanPhotos) {
+    const photoGrid = el('div', undefined, cleanPhotos.length === 1 ? 'tt-fb-photo-grid is-single' : 'tt-fb-photo-grid');
+    for (let i = 0; i < cleanPhotos.length; i++) {
+      const ph = cleanPhotos[i];
       const a = el('a', undefined, 'tt-fb-photo-tile');
-      a.href = ph.url; a.target = '_blank'; a.rel = 'noopener';
-      const im = el('img'); im.src = ph.thumb || ph.url; im.alt = ph.name; im.loading = 'lazy';
-      a.append(im);
+      a.href = ph.url;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      const thumbBox = el('span', undefined, 'tt-fb-photo-thumb');
+      const im = el('img');
+      im.src = ph.thumb || ph.url;
+      im.alt = ph.name;
+      im.loading = 'lazy';
+      thumbBox.append(im);
+      const caption = el('span', undefined, 'tt-fb-photo-caption');
+      caption.append(
+        el('span', cleanPhotos.length === 1 ? 'Ảnh khách sạn' : `Ảnh ${i + 1}`, 'tt-fb-photo-name'),
+        el('span', 'Mở ảnh nét cao \u203A', 'tt-fb-photo-link')
+      );
+      a.append(thumbBox, caption);
       photoGrid.append(a);
     }
-    photoWrap.append(photoGrid);
+    photoSec.append(
+      photoGrid,
+      el('p', 'Giữ nguyên ảnh từ album hiện có. Bấm ảnh để mở bản nét cao lưu về máy.', 'tt-fb-photo-hint')
+    );
+  } else {
+    photoSec.append(el('p', 'Chưa có ảnh gợi ý trong album hiện có.', 'tt-fb-photo-empty'));
   }
 
-  const acts = el('div', undefined, 'p4controls');
-  acts.append(
-    btn('Sao chép bài đăng Facebook', async () => {
-      await onCopy?.(ta.value);
-      stat.textContent = 'Đã sao chép bài đăng Facebook. Dán lên Facebook kèm ảnh phía trên nhé.';
-    }, 'action p4primary'),
-    btn('Mở AI viết biến thể mới (0đ)', async () => {
-      const aiPrompt = `Hãy viết lại bài đăng Facebook bán phòng khách sạn dưới đây theo phong cách tự nhiên, tinh tế, dễ chốt đơn hơn (giữ nguyên đúng số giá và thông tin, không bịa thêm quyền lợi):\n\n${ta.value}`;
-      await onCopy?.(aiPrompt);
-      stat.textContent = 'Đã sao chép câu lệnh! Mở Gemini rồi dán (Ctrl+V) để nhận bài mới.';
-      window.open('https://gemini.google.com/app', '_blank', 'noopener');
-    }, 'action soft')
-  );
+  layout.append(stylesSec, sigSec, contentSec, photoSec);
 
-  body.append(tplBar, sigLabel, postLabel, photoWrap, acts, stat);
+  // 5. Footer action bar (Copy edited textarea verbatim + subtle AI helper + status)
+  const footer = el('footer', undefined, 'tt-fb-footer');
+  const copyBtn = btn('Sao chép bài đăng Facebook', async () => {
+    await onCopy?.(ta.value);
+    stat.textContent = 'Đã sao chép bài đăng Facebook. Dán lên Facebook kèm ảnh phía trên nhé.';
+  }, 'tt-fb-copy-btn');
+  copyBtn.setAttribute('data-tt-fb-copy', '1');
+
+  const aiBtn = btn('Mở AI viết biến thể mới (0đ)', async () => {
+    const aiPrompt = `Hãy viết lại bài đăng Facebook bán phòng khách sạn dưới đây theo phong cách tự nhiên, tinh tế, dễ chốt đơn hơn (giữ nguyên đúng số giá và thông tin, không bịa thêm quyền lợi):\n\n${ta.value}`;
+    await onCopy?.(aiPrompt);
+    stat.textContent = 'Đã sao chép câu lệnh! Mở Gemini rồi dán (Ctrl+V) để nhận bài mới.';
+    window.open('https://gemini.google.com/app', '_blank', 'noopener');
+  }, 'tt-fb-ai-btn');
+
+  const footerMeta = el('div', undefined, 'tt-fb-footer-meta');
+  footerMeta.append(aiBtn, stat);
+  footer.append(footerMeta, copyBtn);
+
+  body.append(layout, footer);
   refreshPost();
   if (!dlg.open) dlg.showModal();
 }
