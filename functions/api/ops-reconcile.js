@@ -1667,7 +1667,10 @@ async function fetchReconcile2027SheetHeaderAndFormulaSamples(env, sheetId, tabN
   const json = await res.json().catch(() => ({}));
   const valueRanges = Array.isArray(json?.valueRanges) ? json.valueRanges : [];
   const headerRows = Array.isArray(valueRanges[0]?.values) ? valueRanges[0].values : [];
-  const formulaSampleRows = Array.isArray(valueRanges[1]?.values) ? valueRanges[1].values : [];
+  const hasFormulaRange = valueRanges.length >= 2 && valueRanges[1] && typeof valueRanges[1] === 'object';
+  const formulaSampleRows = hasFormulaRange
+    ? (Array.isArray(valueRanges[1].values) ? valueRanges[1].values : [])
+    : null;
   return { ok: true, headerRows, formulaSampleRows };
 }
 
@@ -8763,7 +8766,24 @@ async function handleProbeReconcile2027Headers(env, saToken, actor, config, body
         headerCheck.columns.webSyncStatusCol
       ].filter(Boolean);
 
-  const formulaCheck = guardReconcile2027FormulaCells(formulaSampleRows || [], targetCols, {
+  if (formulaSampleRows === null) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SHEET_FORMULA_SAMPLE_UNAVAILABLE',
+        tabName: tabMeta.sheetTab,
+        sourceGroup: tabMeta.id,
+        headerCheck,
+        columns: headerCheck.columns,
+        safeToWrite: false,
+        message: `Khong co du lieu mau cong thuc (formulaSampleRows) tren tab "${tabMeta.sheetTab}" — chan ghi Fail-Closed de bao ve cong thuc bang tinh.`
+      },
+      409,
+      corsHeaders
+    );
+  }
+
+  const formulaCheck = guardReconcile2027FormulaCells(formulaSampleRows, targetCols, {
     tabName: tabMeta.sheetTab
   });
   if (!formulaCheck.ok) {
@@ -8857,12 +8877,13 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     );
   }
 
-  // v6.10.7 (T25-M04): 3-Step Fail-Closed Header Handshake + Formula-Cell Guard
+  // v6.10.7 (T25-M04) & v6.11.51 (08.2): 3-Step Fail-Closed Header Handshake + Formula-Cell Guard
   const hasExplicitHeaderRows = body?.headerRows !== undefined;
   const hasExplicitFormulaSamples = body?.formulaSampleRows !== undefined;
+  const explicitFormulaSamplesInvalid = hasExplicitFormulaSamples && !Array.isArray(body.formulaSampleRows);
   const shouldFetchLiveHandshake = body?.verifyLiveHeaders === true || body?.probeHeaders === true;
   let headerRows = hasExplicitHeaderRows ? (Array.isArray(body.headerRows) ? body.headerRows : []) : null;
-  let formulaSampleRows = hasExplicitFormulaSamples ? (Array.isArray(body.formulaSampleRows) ? body.formulaSampleRows : []) : null;
+  let formulaSampleRows = Array.isArray(body?.formulaSampleRows) ? body.formulaSampleRows : null;
 
   if (shouldFetchLiveHandshake && headerRows === null) {
     const fetched = await fetchReconcile2027SheetHeaderAndFormulaSamples(env, sheetId, tabMeta.sheetTab, fetcher);
@@ -8908,6 +8929,16 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     dynamicColumns = headerCheck.columns;
     for (const k of ['confirmCol', 'categoryCol', 'noteCol', 'webVoucherCodeCol', 'webSyncStatusCol']) {
       if (dynamicColumns[k]) dynamicWritableCols.add(dynamicColumns[k]);
+    }
+    if (tabMeta.columnLayout === 'PL' && (!dynamicColumns.webVoucherCodeCol || !dynamicColumns.webSyncStatusCol)) {
+      const hRow0 = Array.isArray(headerRows?.[0]) ? headerRows[0] : [];
+      const hRow1 = Array.isArray(headerRows?.[1]) ? headerRows[1] : [];
+      const acHdr = `${String(hRow0[28] ?? '').trim()} ${String(hRow1[28] ?? '').trim()}`.trim();
+      const adHdr = `${String(hRow0[29] ?? '').trim()} ${String(hRow1[29] ?? '').trim()}`.trim();
+      if (!acHdr && !adHdr) {
+        dynamicWritableCols.add('AC');
+        dynamicWritableCols.add('AD');
+      }
     }
     dynamicWritableCols.add('AI');
     dynamicWritableCols.add('AJ');
@@ -9070,10 +9101,36 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     );
   }
 
-  // Step 3 Formula-Cell Guard: NEVER overwrite any target column containing a formula ('=...')
+  // Step 3 Formula-Cell Guard (Fail-Closed 08.2): NEVER overwrite any target column when formulaSampleRows is missing/null
+  // or contains any formula cell ('=...').
+  const targetWriteCols = Array.from(cellsToWrite.keys());
+  const writesVoucherTargetCols = targetWriteCols.some((c) => c === 'U' || c === 'V' || c === 'AC' || c === 'AD');
+  const mustEnforceFormulaSamples = Boolean(
+    explicitFormulaSamplesInvalid
+    || headerRows !== null
+    || shouldFetchLiveHandshake
+    || body?.requireFormulaGuard === true
+    || (!dryRun && writesVoucherTargetCols)
+  );
   let formulaCheck = null;
-  if (formulaSampleRows !== null) {
-    formulaCheck = guardReconcile2027FormulaCells(formulaSampleRows, Array.from(cellsToWrite.keys()), {
+  if (formulaSampleRows === null) {
+    if (mustEnforceFormulaSamples) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'SHEET_FORMULA_SAMPLE_UNAVAILABLE',
+          tabName: tabMeta.sheetTab,
+          sourceGroup: tabMeta.id,
+          targetColumns: targetWriteCols,
+          headerCheck,
+          message: `Khong co du lieu mau cong thuc (formulaSampleRows) de kiem chung cot ghi (${targetWriteCols.join(', ')}) tren tab "${tabMeta.sheetTab}" — chan ghi Fail-Closed.`
+        },
+        409,
+        corsHeaders
+      );
+    }
+  } else {
+    formulaCheck = guardReconcile2027FormulaCells(formulaSampleRows, targetWriteCols, {
       tabName: tabMeta.sheetTab
     });
     if (!formulaCheck.ok) {
@@ -9224,6 +9281,457 @@ async function handleSyncReconcile2027SheetRow(env, saToken, actor, config, body
     ...(dynamicColumns ? { resolvedColumns: dynamicColumns } : {}),
     ...(headerCheck ? { headerCheck } : {}),
     ...(formulaCheck ? { formulaCheck } : {}),
+    batchUpdatePayload,
+    sheetsResponse
+  }, 200, corsHeaders);
+}
+
+const CANONICAL_WEB_VOUCHER_HEADER = 'MÃ PHIẾU (WEB)';
+const CANONICAL_WEB_STATUS_HEADER = 'TRẠNG THÁI PHIẾU (WEB)';
+const NORMALIZE_2027_PRESERVED_COLS = Object.freeze(['L', 'W', 'M', 'X', 'AA', 'AE', 'U_PL', 'V_PL']);
+
+function foldReconcile2027HeaderCell(raw) {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'D')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function inspectReconcile2027RangeCells(rows = [], { startRowIdx = 1, endRowIdx = 49, colIndices = [] } = {}) {
+  const formulaCells = [];
+  const nonEmptyCells = [];
+  const maxR = Math.min(Array.isArray(rows) ? rows.length : 0, endRowIdx + 1);
+  for (let r = startRowIdx; r < maxR; r += 1) {
+    const row = Array.isArray(rows[r]) ? rows[r] : [];
+    for (const c of colIndices) {
+      const val = String(row[c] ?? '').trim();
+      if (!val) continue;
+      const colLetter = c === 20 ? 'U' : (c === 21 ? 'V' : (c === 28 ? 'AC' : (c === 29 ? 'AD' : String(c))));
+      if (val.startsWith('=')) {
+        formulaCells.push({ col: colLetter, row: r + 1, formulaPreview: val.slice(0, 60) });
+      } else {
+        nonEmptyCells.push({ col: colLetter, row: r + 1, valuePreview: val.slice(0, 60) });
+      }
+    }
+  }
+  return { formulaCells, nonEmptyCells };
+}
+
+/**
+ * Thẻ 33 (08.2): Explicit administrative action to normalize Reconcile 2027 headers safely:
+ * - Only Founder / SuperAdmin (blocks Pilot Persona, Sales, Manager, Tax/Payment/General non-admin)
+ * - dryRun defaults to true
+ * - TK công ty (gid=1503): U1 -> 'MÃ PHIẾU (WEB)' (only when U1 is empty / 'MA PHIEU THU' / 'MA PHIEU WEB', and U2:V50 has 0 formulas)
+ * - TK PL (gid=1504): AC1 -> 'MÃ PHIẾU (WEB)', AD1 -> 'TRẠNG THÁI PHIẾU (WEB)' (strictly verifies AC2:AD50 is 100% empty & 0 formulas)
+ * - Strictly preserves L/W, M/X, amount columns, AA, AE, and TK PL U/V; writes full before/after audit log on apply.
+ */
+async function handleNormalizeReconcile2027Headers(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
+  if (isPilotPersonaReadOnly(actor)) {
+    return assertNotReadOnlyPersona(actor, corsHeaders, {
+      errorCode: 'PERSONA_PREVIEW_READ_ONLY',
+      message: 'Chế độ xem thử vai trò (Persona) không được phép chuẩn hóa tiêu đề Sheet ĐỐI SOÁT 2027.'
+    });
+  }
+  if (actor?.isSuperAdmin !== true) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'ADMIN_ONLY_ACTION',
+        message: 'Chỉ Founder / SuperAdmin mới được chạy chuẩn hóa tiêu đề Sheet ĐỐI SOÁT 2027.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const dryRun = body?.dryRun !== false;
+
+  if (!dryRun) {
+    const rawCfgDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null);
+    const rawCfg = rawCfgDoc?.data && typeof rawCfgDoc.data === 'object' ? rawCfgDoc.data : {};
+    const finCfg = config?.financeLiveConfig && typeof config.financeLiveConfig === 'object' ? config.financeLiveConfig : {};
+    const ksCheck = assertFinanceWriteAllowed({
+      ...finCfg,
+      ...rawCfg,
+      killSwitchFinanceWrite: rawCfg.killSwitchFinanceWrite === true || finCfg.killSwitchFinanceWrite === true
+    });
+    if (!ksCheck.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: ksCheck.error,
+          message: ksCheck.message,
+          killSwitch: 'killSwitchFinanceWrite'
+        },
+        ksCheck.status || 423,
+        corsHeaders
+      );
+    }
+  }
+
+  const expectedEnvSheetId = resolveReconcile2027SheetId(env, config);
+  const requestedSheetId = sanitizeOpsText(body?.sheetId || '', 128);
+  const rawSheetId = requestedSheetId || expectedEnvSheetId;
+  if (!rawSheetId) {
+    return jsonResponse(
+      { ok: false, error: 'MISSING_RECONCILE_2027_SHEET_ID', message: 'Chưa cấu hình RECONCILE_2027_SHEET_ID.' },
+      400,
+      corsHeaders
+    );
+  }
+  const sheetId = assertNotForbiddenTemplateSheet(rawSheetId, env);
+  if (expectedEnvSheetId && requestedSheetId && requestedSheetId !== expectedEnvSheetId) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'UNAUTHORIZED_RECONCILE_SHEET_ID',
+        message: 'sheetId không khớp với RECONCILE_2027_SHEET_ID đã cấu hình.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const COMPANY_TAB = 'TK công ty';
+  const PL_TAB = 'TK PL';
+  const COMPANY_GID = 1503;
+  const PL_GID = 1504;
+
+  let companyRows = null;
+  let plRows = null;
+  if (body?.tabSnapshots && typeof body.tabSnapshots === 'object') {
+    companyRows = Array.isArray(body.tabSnapshots[COMPANY_TAB])
+      ? body.tabSnapshots[COMPANY_TAB]
+      : (Array.isArray(body.tabSnapshots.COMPANY_BANK) ? body.tabSnapshots.COMPANY_BANK : null);
+    plRows = Array.isArray(body.tabSnapshots[PL_TAB])
+      ? body.tabSnapshots[PL_TAB]
+      : (Array.isArray(body.tabSnapshots.PL_ACCOUNT) ? body.tabSnapshots.PL_ACCOUNT : null);
+  } else {
+    if (!String(env?.FB_SA_CLIENT_EMAIL || '').trim() || !String(env?.FB_SA_PRIVATE_KEY || '').trim()) {
+      return jsonResponse(
+        { ok: false, error: 'MISSING_SA_CREDENTIALS', message: 'Chưa cấu hình FB_SA_CLIENT_EMAIL / FB_SA_PRIVATE_KEY cho Google Sheets API.' },
+        503,
+        corsHeaders
+      );
+    }
+    const sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+    const rCompany = encodeURIComponent(`'${COMPANY_TAB}'!A1:AE50`);
+    const rPl = encodeURIComponent(`'${PL_TAB}'!A1:AE50`);
+    const getUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?ranges=${rCompany}&ranges=${rPl}&valueRenderOption=FORMULA`;
+    const getRes = await fetcher(getUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${sheetsToken}` }
+    });
+    if (!getRes.ok) {
+      const detail = await getRes.text().catch(() => '');
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'SHEET_FORMULA_SAMPLE_UNAVAILABLE',
+          upstreamStatus: getRes.status,
+          detail: detail.slice(0, 300),
+          message: 'Không đọc được dữ liệu A1:AE50 từ Google Sheets ĐỐI SOÁT 2027 — chặn Fail-Closed.'
+        },
+        409,
+        corsHeaders
+      );
+    }
+    const getJson = await getRes.json().catch(() => ({}));
+    const vRanges = Array.isArray(getJson?.valueRanges) ? getJson.valueRanges : [];
+    companyRows = Array.isArray(vRanges[0]?.values) ? vRanges[0].values : null;
+    plRows = Array.isArray(vRanges[1]?.values) ? vRanges[1].values : null;
+  }
+
+  if (!Array.isArray(companyRows) || companyRows.length === 0 || !Array.isArray(plRows) || plRows.length === 0) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SHEET_FORMULA_SAMPLE_UNAVAILABLE',
+        message: 'Thiếu dữ liệu hàng tiêu đề/mẫu của TK công ty hoặc TK PL — chặn chuẩn hóa Fail-Closed.'
+      },
+      409,
+      corsHeaders
+    );
+  }
+
+  const plannedUpdates = [];
+  const beforeSnapshot = {};
+  const afterSnapshot = {};
+
+  // 1. Validate TK công ty (gid=1503): U1 -> MÃ PHIẾU (WEB), 0 formulas in U2:V50
+  const companyRow1 = Array.isArray(companyRows[0]) ? companyRows[0] : [];
+  const u1Raw = String(companyRow1[20] ?? '').trim();
+  const v1Raw = String(companyRow1[21] ?? '').trim();
+  const u1Fold = foldReconcile2027HeaderCell(u1Raw);
+  const companyDataInspect = inspectReconcile2027RangeCells(companyRows, {
+    startRowIdx: 1,
+    endRowIdx: 49,
+    colIndices: [20, 21]
+  });
+  if (u1Raw.startsWith('=') || v1Raw.startsWith('=') || companyDataInspect.formulaCells.length > 0) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SHEET_FORMULA_CELL_PROTECTED',
+        tabName: COMPANY_TAB,
+        gid: COMPANY_GID,
+        blockedColumns: companyDataInspect.formulaCells.length > 0
+          ? companyDataInspect.formulaCells
+          : [{ col: u1Raw.startsWith('=') ? 'U' : 'V', row: 1, formulaPreview: (u1Raw.startsWith('=') ? u1Raw : v1Raw).slice(0, 60) }],
+        message: 'Phát hiện ô công thức trong cột U/V của tab TK công ty — chặn chuẩn hóa Fail-Closed.'
+      },
+      409,
+      corsHeaders
+    );
+  }
+  const allowedCompanyU1 = new Set(['', 'MA PHIEU THU', 'MA PHIEU WEB', 'MA PHIEU (WEB)']);
+  if (!allowedCompanyU1.has(u1Fold)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SHEET_HEADER_DRIFT_BLOCKED',
+        tabName: COMPANY_TAB,
+        gid: COMPANY_GID,
+        cell: 'U1',
+        currentValue: u1Raw,
+        message: `Ô U1 của tab TK công ty đang chứa tiêu đề lạ ("${u1Raw}") — chặn ghi đè Fail-Closed.`
+      },
+      409,
+      corsHeaders
+    );
+  }
+  beforeSnapshot[`'${COMPANY_TAB}'!U1`] = u1Raw;
+  afterSnapshot[`'${COMPANY_TAB}'!U1`] = CANONICAL_WEB_VOUCHER_HEADER;
+  if (u1Raw !== CANONICAL_WEB_VOUCHER_HEADER) {
+    plannedUpdates.push({
+      tabName: COMPANY_TAB,
+      gid: COMPANY_GID,
+      cell: 'U1',
+      range: `'${COMPANY_TAB}'!U1`,
+      before: u1Raw,
+      after: CANONICAL_WEB_VOUCHER_HEADER
+    });
+  }
+
+  // 2. Validate TK PL (gid=1504): AC1 -> MÃ PHIẾU (WEB), AD1 -> TRẠNG THÁI PHIẾU (WEB), AC2:AD50 MUST be empty & 0 formulas
+  const plRow1 = Array.isArray(plRows[0]) ? plRows[0] : [];
+  const ac1Raw = String(plRow1[28] ?? '').trim();
+  const ad1Raw = String(plRow1[29] ?? '').trim();
+  const ac1Fold = foldReconcile2027HeaderCell(ac1Raw);
+  const ad1Fold = foldReconcile2027HeaderCell(ad1Raw);
+  const plDataInspect = inspectReconcile2027RangeCells(plRows, {
+    startRowIdx: 1,
+    endRowIdx: 49,
+    colIndices: [28, 29]
+  });
+  if (ac1Raw.startsWith('=') || ad1Raw.startsWith('=') || plDataInspect.formulaCells.length > 0) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SHEET_FORMULA_CELL_PROTECTED',
+        tabName: PL_TAB,
+        gid: PL_GID,
+        blockedColumns: plDataInspect.formulaCells.length > 0
+          ? plDataInspect.formulaCells
+          : [{ col: ac1Raw.startsWith('=') ? 'AC' : 'AD', row: 1, formulaPreview: (ac1Raw.startsWith('=') ? ac1Raw : ad1Raw).slice(0, 60) }],
+        message: 'Phát hiện ô công thức trong cột AC/AD của tab TK PL — chặn chuẩn hóa Fail-Closed.'
+      },
+      409,
+      corsHeaders
+    );
+  }
+  const allowedPlAc1 = new Set(['', 'MA PHIEU WEB', 'MA PHIEU (WEB)']);
+  const allowedPlAd1 = new Set(['', 'TRANG THAI PHIEU WEB', 'TRANG THAI PHIEU (WEB)']);
+  if (!allowedPlAc1.has(ac1Fold) || !allowedPlAd1.has(ad1Fold)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'SHEET_HEADER_DRIFT_BLOCKED',
+        tabName: PL_TAB,
+        gid: PL_GID,
+        currentValues: { AC1: ac1Raw, AD1: ad1Raw },
+        message: `Ô AC1/AD1 của tab TK PL đang chứa tiêu đề lạ ("${ac1Raw}" / "${ad1Raw}") — chặn ghi đè Fail-Closed.`
+      },
+      409,
+      corsHeaders
+    );
+  }
+  const plAlreadyNormalized = ac1Raw === CANONICAL_WEB_VOUCHER_HEADER && ad1Raw === CANONICAL_WEB_STATUS_HEADER;
+  if (!plAlreadyNormalized && plDataInspect.nonEmptyCells.length > 0) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'RECONCILE_PL_TARGET_RANGE_NOT_EMPTY',
+        tabName: PL_TAB,
+        gid: PL_GID,
+        nonEmptyCells: plDataInspect.nonEmptyCells.slice(0, 20),
+        message: `Phát hiện ${plDataInspect.nonEmptyCells.length} ô đang có dữ liệu trong vùng AC2:AD50 của tab TK PL — chặn ghi AC1/AD1 để bảo vệ dữ liệu.`
+      },
+      409,
+      corsHeaders
+    );
+  }
+  beforeSnapshot[`'${PL_TAB}'!AC1`] = ac1Raw;
+  beforeSnapshot[`'${PL_TAB}'!AD1`] = ad1Raw;
+  afterSnapshot[`'${PL_TAB}'!AC1`] = CANONICAL_WEB_VOUCHER_HEADER;
+  afterSnapshot[`'${PL_TAB}'!AD1`] = CANONICAL_WEB_STATUS_HEADER;
+  if (ac1Raw !== CANONICAL_WEB_VOUCHER_HEADER) {
+    plannedUpdates.push({
+      tabName: PL_TAB,
+      gid: PL_GID,
+      cell: 'AC1',
+      range: `'${PL_TAB}'!AC1`,
+      before: ac1Raw,
+      after: CANONICAL_WEB_VOUCHER_HEADER
+    });
+  }
+  if (ad1Raw !== CANONICAL_WEB_STATUS_HEADER) {
+    plannedUpdates.push({
+      tabName: PL_TAB,
+      gid: PL_GID,
+      cell: 'AD1',
+      range: `'${PL_TAB}'!AD1`,
+      before: ad1Raw,
+      after: CANONICAL_WEB_STATUS_HEADER
+    });
+  }
+
+  const tabsReport = [
+    {
+      tabName: COMPANY_TAB,
+      gid: COMPANY_GID,
+      currentU1: u1Raw,
+      targetU1: CANONICAL_WEB_VOUCHER_HEADER,
+      needsUpdate: u1Raw !== CANONICAL_WEB_VOUCHER_HEADER,
+      formulaCountCheckedRange: 0,
+      preservedAnchors: {
+        L1: String(companyRow1[11] ?? '').trim(),
+        M1: String(companyRow1[12] ?? '').trim(),
+        AA1: String(companyRow1[26] ?? '').trim(),
+        AE1: String(companyRow1[30] ?? '').trim()
+      }
+    },
+    {
+      tabName: PL_TAB,
+      gid: PL_GID,
+      currentAC1: ac1Raw,
+      currentAD1: ad1Raw,
+      targetAC1: CANONICAL_WEB_VOUCHER_HEADER,
+      targetAD1: CANONICAL_WEB_STATUS_HEADER,
+      ac2Ad50Empty: plDataInspect.nonEmptyCells.length === 0,
+      needsUpdate: !plAlreadyNormalized,
+      formulaCountCheckedRange: 0,
+      preservedAnchors: {
+        W1: String(plRow1[22] ?? '').trim(),
+        X1: String(plRow1[23] ?? '').trim(),
+        AA1: String(plRow1[26] ?? '').trim(),
+        AE1: String(plRow1[30] ?? '').trim()
+      }
+    }
+  ];
+
+  const batchUpdatePayload = plannedUpdates.length > 0
+    ? {
+        valueInputOption: 'RAW',
+        data: plannedUpdates.map((u) => ({
+          range: u.range,
+          majorDimension: 'ROWS',
+          values: [[u.after]]
+        }))
+      }
+    : null;
+
+  if (dryRun) {
+    return jsonResponse({
+      ok: true,
+      dryRun: true,
+      pushed: false,
+      alreadyNormalized: plannedUpdates.length === 0,
+      dataEnv: targetEnv,
+      sheetId,
+      tabs: tabsReport,
+      plannedUpdates,
+      preservedColumns: NORMALIZE_2027_PRESERVED_COLS,
+      batchUpdatePayload
+    }, 200, corsHeaders);
+  }
+
+  let sheetsResponse = null;
+  if (batchUpdatePayload) {
+    if (!String(env?.FB_SA_CLIENT_EMAIL || '').trim() || !String(env?.FB_SA_PRIVATE_KEY || '').trim()) {
+      return jsonResponse(
+        { ok: false, error: 'MISSING_SA_CREDENTIALS', message: 'Chưa cấu hình FB_SA_CLIENT_EMAIL / FB_SA_PRIVATE_KEY cho Google Sheets API.' },
+        503,
+        corsHeaders
+      );
+    }
+    const sheetsToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+    const postUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`;
+    const postRes = await fetcher(postUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${sheetsToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(batchUpdatePayload)
+    });
+    if (!postRes.ok) {
+      const detail = await postRes.text().catch(() => '');
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'SHEETS_API_WRITE_FAILED',
+          upstreamStatus: postRes.status,
+          detail: detail.slice(0, 300),
+          sheetId,
+          batchUpdatePayload
+        },
+        postRes.status >= 400 && postRes.status < 500 ? postRes.status : 502,
+        corsHeaders
+      );
+    }
+    sheetsResponse = await postRes.json().catch(() => ({}));
+  }
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'normalize_reconcile_2027_headers',
+      entityType: 'reconcile_2027_sheet',
+      entityId: cleanOpsDocId(`HEADERS_${sheetId.slice(0, 24)}`, 64),
+      dataEnv: targetEnv,
+      detail: {
+        sheetId,
+        dryRun: false,
+        pushed: Boolean(batchUpdatePayload),
+        plannedUpdates,
+        beforeSnapshot,
+        afterSnapshot,
+        preservedColumns: NORMALIZE_2027_PRESERVED_COLS,
+        normalizedAt: nowIso
+      }
+    });
+  }, { fetcher });
+
+  return jsonResponse({
+    ok: true,
+    dryRun: false,
+    pushed: Boolean(batchUpdatePayload),
+    alreadyNormalized: !batchUpdatePayload,
+    auditLogged: true,
+    dataEnv: targetEnv,
+    sheetId,
+    tabs: tabsReport,
+    plannedUpdates,
+    beforeSnapshot,
+    afterSnapshot,
+    preservedColumns: NORMALIZE_2027_PRESERVED_COLS,
     batchUpdatePayload,
     sheetsResponse
   }, 200, corsHeaders);
@@ -11146,6 +11654,24 @@ export async function onRequestPost(context) {
     try {
       const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
       return await handleProbeReconcile2027Headers(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders);
+    } catch (err) {
+      const status = Number(err?.status) || 500;
+      const extra = (err?.payload && typeof err.payload === 'object') ? err.payload : {};
+      return jsonResponse(
+        { ok: false, error: err?.code || err?.message || 'INTERNAL_ERROR', message: err?.message || 'INTERNAL_ERROR', ...extra },
+        status >= 400 && status < 600 ? status : 500,
+        corsHeaders
+      );
+    }
+  }
+
+  // v6.11.51 (Thẻ 33 — 08.2): Explicit Founder/Admin action to normalize Reconcile 2027 U1 & AC1/AD1 headers
+  if (action === 'normalize_reconcile_2027_headers') {
+    const normNowMs = Number(context.nowMs || Date.now());
+    const normNowIso = new Date(normNowMs).toISOString();
+    try {
+      const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
+      return await handleNormalizeReconcile2027Headers(env, auth.saToken, auth.actor, config, body, normNowIso, fetcher, corsHeaders);
     } catch (err) {
       const status = Number(err?.status) || 500;
       const extra = (err?.payload && typeof err.payload === 'object') ? err.payload : {};

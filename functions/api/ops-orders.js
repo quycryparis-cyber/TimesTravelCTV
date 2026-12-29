@@ -103,8 +103,13 @@ import {
   EXTENDED_VOUCHER_TYPES,
   normalizeAccountGroup,
   normalizeVoucherType,
-  resolveAccountingSubrole
+  resolveAccountingSubrole,
+  deepStripRestrictedFieldsForTaxAccountant
 } from '../_lib/opsFinanceSchema.js';
+import {
+  projectTaxSafeOrderRow,
+  resolveVatOpenQueueBucket
+} from '../_lib/opsTaxReportCore.js';
 import {
   SUPER_ADMIN_EMAIL,
   resolveOpsActor,
@@ -469,19 +474,135 @@ function isBranchScopedManager(actor) {
   );
 }
 
+const TAX_EXTRA_RESTRICTED_KEY_RE = /^(?:commission.*|.*creditoffset.*|supplierpay.*|supplierpayment.*|nextpaymentdue.*|hascompletenet|netmissingcount|groupcommission.*|paymentschedules|uncreminders|fundledgers|crmcustomer|disbursementrequests|paymentvouchers|rawbanktransactions|bankstatement|totalnet|unitnet|netcost|actualpaid|totalpayable|supplierpaid|orderprofit|remainingpayable|salescommissionamount|companyretainedamount)$/i;
+
 function isActorTaxAccountantRole(actor) {
-  if (!actor || typeof actor !== 'object' || actor.isSuperAdmin === true) return false;
+  if (!actor || typeof actor !== 'object' || actor.isSuperAdmin === true || actor.isFounderViewer === true) return false;
   const sub = resolveAccountingSubrole(actor);
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
-  const sid = String(actor.staffId || '').trim().toUpperCase();
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  const isGenOrPay = Boolean(
+    actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
+    || actor.isPaymentAccountant === true
+    || sub === ACCOUNTING_SUBROLES.GENERAL
+    || sub === ACCOUNTING_SUBROLES.PAYMENT
+  );
+  const hasTaxCheckboxOnly = Boolean(
+    !isGenOrPay
+    && (perms.col_BK === true || actor.canManageVatInvoice === true || actor.canIssueVat === true)
+    && perms.col_AS !== true
+    && actor.canExportReports !== true
+  );
   return Boolean(
     actor.isTaxAccountant === true
     || sub === ACCOUNTING_SUBROLES.TAX
     || role === 'accountant_tax'
     || role === 'ops_vat_only'
     || role === 'vat_accountant'
-    || sid === TAX_ACCOUNTANT_STAFF_ID
+    || hasTaxCheckboxOnly
   );
+}
+
+function stripTaxRestrictedDeep(payload, actor) {
+  if (!payload || typeof payload !== 'object' || !isActorTaxAccountantRole(actor)) return payload;
+  const baseStripped = deepStripRestrictedFieldsForTaxAccountant(payload, actor);
+  const active = new WeakSet();
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return node;
+    if (node instanceof Date) return new Date(node.getTime());
+    if (active.has(node)) return undefined;
+    active.add(node);
+    try {
+      if (Array.isArray(node)) {
+        const arr = [];
+        for (let i = 0; i < node.length; i += 1) {
+          const item = walk(node[i]);
+          if (item !== undefined) arr.push(item);
+        }
+        return arr;
+      }
+      const out = {};
+      for (const [k, v] of Object.entries(node)) {
+        if (TAX_EXTRA_RESTRICTED_KEY_RE.test(k)) continue;
+        const nextVal = walk(v);
+        if (nextVal !== undefined) out[k] = nextVal;
+      }
+      return out;
+    } finally {
+      active.delete(node);
+    }
+  };
+  return walk(baseStripped) || {};
+}
+
+function canActorExportOrders(actor) {
+  if (!actor || typeof actor !== 'object') return { allowed: false, mode: 'none' };
+  if (actor.isSuperAdmin === true || actor.isFounderViewer === true) {
+    return { allowed: true, mode: 'full' };
+  }
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  if (isActorTaxAccountantRole(actor)) {
+    const hasVatGate = Boolean(
+      perms.col_BK === true
+      || actor.canManageVatInvoice === true
+      || actor.canIssueVat === true
+      || actor.isTaxAccountant === true
+      || resolveAccountingSubrole(actor) === ACCOUNTING_SUBROLES.TAX
+    );
+    return { allowed: hasVatGate, mode: 'tax_safe' };
+  }
+  if (isCheckboxRbacSource(actor.rbacSource)) {
+    const allowed = Boolean(
+      actor.canExportReports === true
+      || perms.col_AS === true
+      || actor.isGeneralAccountant === true
+    );
+    return { allowed, mode: 'full' };
+  }
+  if (actor.canExportReports === false) {
+    return { allowed: false, mode: 'none' };
+  }
+  return { allowed: true, mode: 'full' };
+}
+
+function filterConfirmedReceiptsForTaxProjection(receipts = []) {
+  const out = [];
+  for (const r of (Array.isArray(receipts) ? receipts : [])) {
+    if (!r || typeof r !== 'object') continue;
+    const classified = classifyConfirmedReceiptForFilter(r);
+    if (!classified.eligible) continue;
+    out.push(r);
+  }
+  return out;
+}
+
+function buildTaxSafeOrderProjection(order, { vatRequest = null, confirmedReceipts = [], actor = null } = {}) {
+  const verifiedReceipts = filterConfirmedReceiptsForTaxProjection(confirmedReceipts);
+  const projected = projectTaxSafeOrderRow(order, {
+    vatRequest,
+    confirmedReceipts: verifiedReceipts
+  });
+  const safeCombined = {
+    ...projected,
+    orderType: order.orderType || '',
+    status: order.status || '',
+    guestRepName: sanitizeOpsText(order.guestRepName || order.customerName || '', 120),
+    customerType: normalizeCustomerTypeV6812(order.customerType || ''),
+    actualReceived: Math.max(0, Math.round(Number(order.actualReceived) || 0)),
+    voucherDiscountVnd: Math.max(0, Math.round(Number(order.voucherDiscountVnd) || 0)),
+    needsInvoice: Boolean(projected.hasVatRequest || order.needsInvoice === true),
+    invoiceRequestId: sanitizeOpsText(vatRequest?.requestId || vatRequest?.id || order.invoiceRequestId || '', 80),
+    branch: sanitizeOpsText(order.branch || projected.branchCode || '', 60),
+    salesEmail: normalizeEmail(order.salesEmail || order.createdBy || ''),
+    salesName: sanitizeOpsText(order.salesName || order.salesStaffName || projected.createdByName || '', 120),
+    salesStaffId: sanitizeOpsText(order.salesStaffId || '', 16).toUpperCase(),
+    primaryServiceName: sanitizeOpsText(order.primaryServiceName || projected.serviceSummary || '', 160),
+    createdAt: String(order.createdAt || ''),
+    updatedAt: String(order.updatedAt || ''),
+    updatedAtEpoch: Number(order.updatedAtEpoch) || 0
+  };
+  return stripTaxRestrictedDeep(safeCombined, actor);
 }
 
 function sanitizeOrderForActor(order, actor) {
@@ -497,27 +618,7 @@ function sanitizeOrderForActor(order, actor) {
     : sanitizeOrderPayloadForActor(stripActualPaidForActor(order, actor), actor);
   if (!base || typeof base !== 'object') return base;
   if (isActorTaxAccountantRole(actor)) {
-    const clean = { ...base };
-    for (const k of [
-      'commissionStatus',
-      'supplierPayStatus',
-      'supplierCreditOffsetApprovedVnd',
-      'supplierCreditOffsetVnd',
-      'hasCompleteNet',
-      'netMissingCount',
-      'totalNet',
-      'totalPayable',
-      'actualPaid',
-      'remainingPayable',
-      'orderProfit',
-      'groupCommissionCostVnd',
-      'hasPendingCreditOffset',
-      'pendingCreditOffsetCount',
-      'pendingCreditOffsetTotalVnd'
-    ]) {
-      if (Object.prototype.hasOwnProperty.call(clean, k)) delete clean[k];
-    }
-    return clean;
+    return stripTaxRestrictedDeep(base, actor);
   }
   let clean = base;
   const ensureClone = () => {
@@ -1231,7 +1332,7 @@ function validateItemsRoomsCountOrError(items = [], corsHeaders = {}) {
     const it = list[idx];
     if (!it || typeof it !== 'object') continue;
     const svcType = normalizeServiceType(it.serviceType, 'hotel');
-    if (it.roomsCount !== undefined && it.roomsCount !== null && it.roomsCount !== '') {
+    if (svcType === 'hotel' && it.roomsCount !== undefined && it.roomsCount !== null && it.roomsCount !== '') {
       const n = Number(it.roomsCount);
       if (!Number.isInteger(n) || n <= 0) {
         return jsonResponse(
@@ -1665,9 +1766,24 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
     checkOut,
     nights,
     flightDate: raw.flightDate !== undefined ? normalizeIsoDate(raw.flightDate) : String(prev.flightDate || ''),
+    serviceDate: raw.serviceDate !== undefined ? normalizeIsoDate(raw.serviceDate) : String(prev.serviceDate || ''),
     routeLabel: raw.routeLabel !== undefined ? sanitizeOpsText(raw.routeLabel, 120) : String(prev.routeLabel || ''),
     roomSummary: raw.roomSummary !== undefined ? sanitizeOpsText(raw.roomSummary, 200) : String(prev.roomSummary || ''),
-    roomsCount: raw.roomsCount !== undefined ? Math.max(0, Math.floor(Number(raw.roomsCount) || 0)) : Number(prev.roomsCount || 0),
+    roomsCount: serviceType === 'hotel'
+      ? (raw.roomsCount !== undefined ? Math.max(0, Math.floor(Number(raw.roomsCount) || 0)) : Number(prev.roomsCount || 0))
+      : 0,
+    ...(raw.ticketQty !== undefined || prev.ticketQty !== undefined
+      ? { ticketQty: Math.max(0, Math.floor(Number(raw.ticketQty ?? prev.ticketQty ?? 0) || 0)) }
+      : {}),
+    ...(raw.quantity !== undefined || prev.quantity !== undefined
+      ? { quantity: Math.max(0, Math.floor(Number(raw.quantity ?? prev.quantity ?? 0) || 0)) }
+      : {}),
+    ...(raw.qty !== undefined || prev.qty !== undefined
+      ? { qty: Math.max(0, Math.floor(Number(raw.qty ?? prev.qty ?? 0) || 0)) }
+      : {}),
+    ...(raw.unitLabel !== undefined || prev.unitLabel !== undefined
+      ? { unitLabel: sanitizeOpsText(raw.unitLabel ?? prev.unitLabel ?? '', 32) }
+      : {}),
     adults: raw.adults !== undefined ? Math.max(0, Math.floor(Number(raw.adults) || 0)) : Number(prev.adults || 0),
     children: raw.children !== undefined ? Math.max(0, Math.floor(Number(raw.children) || 0)) : Number(prev.children || 0),
     infants: raw.infants !== undefined ? Math.max(0, Math.floor(Number(raw.infants) || 0)) : Number(prev.infants || 0),
@@ -1841,6 +1957,10 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
     ...(createdDateVn ? { createdDateVn } : {}),
     itemIds: items.map((it) => it.itemId).filter(Boolean),
     itemCount: items.length,
+    serviceType: String(primaryItem?.serviceType || orderBase.serviceType || '').trim().toLowerCase(),
+    roomSummary: sanitizeOpsText(primaryItem?.roomSummary || orderBase.roomSummary || '', 200),
+    ...(primaryItem?.ticketQty !== undefined ? { ticketQty: Math.max(0, Math.floor(Number(primaryItem.ticketQty) || 0)) } : {}),
+    ...(primaryItem?.quantity !== undefined ? { quantity: Math.max(0, Math.floor(Number(primaryItem.quantity) || 0)) } : {}),
     primaryServiceName: sanitizeOpsText(
       primaryItem?.supplierName || primaryItem?.title || orderBase.primaryServiceName || '',
       120
@@ -2030,7 +2150,7 @@ function normalizePaymentSourceV2Key(raw) {
   if (tok === 'nts' || tok === 'nts_account' || tok === 'tk_nts') {
     return 'nts';
   }
-  if (tok === 'other' || tok === 'other_source' || tok === 'nguon_khac' || tok === 'khac') {
+  if (tok === 'other' || tok === 'other_source' || tok === 'nguon_khac' || tok === 'khac' || tok === 'tien_mat' || tok === 'cash') {
     return 'other';
   }
   return '';
@@ -2316,17 +2436,46 @@ export function normalizeOrderFilterV2(rawBody = {}, actor = null) {
   const orderType = body.orderType && String(body.orderType).toUpperCase() !== 'ALL'
     ? normalizeOrderType(body.orderType)
     : '';
-  const statusList = Array.isArray(body.status)
-    ? body.status.map((s) => String(s || '').trim().toLowerCase()).filter((s) => s && s !== 'all')
-    : (body.status && String(body.status).trim().toUpperCase() !== 'ALL'
-      ? [String(body.status).trim().toLowerCase()]
+  const rawStatusInput = body.orderStatus !== undefined ? body.orderStatus : body.status;
+  const statusList = Array.isArray(rawStatusInput)
+    ? rawStatusInput.map((s) => String(s || '').trim().toLowerCase()).filter((s) => s && s !== 'all')
+    : (rawStatusInput && String(rawStatusInput).trim().toUpperCase() !== 'ALL'
+      ? [String(rawStatusInput).trim().toLowerCase()]
       : []);
   const isFilteringCancelled = statusList.includes('cancelled');
   const excludeCancelled = body.excludeCancelled === true;
 
-  const qRaw = String(body.q || '').trim();
+  const qRaw = String(body.q ?? body.search ?? '').trim();
   const qFold = foldVi(qRaw);
   const qDigits = normalizeVnPhone(qRaw).replace(/\D/g, '');
+
+  const rawCustomerType = sanitizeOpsText(body.customerType || '', 40);
+  const customerType = rawCustomerType && rawCustomerType.toUpperCase() !== 'ALL'
+    ? normalizeCustomerTypeV6812(rawCustomerType)
+    : '';
+  const rawServiceType = sanitizeOpsText(body.serviceType || '', 40).toLowerCase();
+  const serviceType = rawServiceType && rawServiceType !== 'all' ? rawServiceType : '';
+
+  const rawHasVat = body.hasVatRequest;
+  let hasVatRequest = '';
+  if (rawHasVat === true || ['yes', 'co', 'true', '1'].includes(normalizeFilterToken(rawHasVat))) {
+    hasVatRequest = 'yes';
+  } else if (rawHasVat === false || ['no', 'khong', 'false', '0'].includes(normalizeFilterToken(rawHasVat))) {
+    hasVatRequest = 'no';
+  }
+  const rawVatStatus = normalizeFilterToken(body.vatStatus || '');
+  const vatStatus = rawVatStatus && rawVatStatus !== 'all' && rawVatStatus !== 'tat_ca' ? rawVatStatus : '';
+
+  const rawAmountField = String(body.amountField || body.amountMode || 'totalReceivable').trim();
+  const amountField = rawAmountField === 'requestedInvoiceAmount' ? 'requestedInvoiceAmount' : 'totalReceivable';
+  const rawMinAmt = body.amountMin !== undefined ? body.amountMin : body.minAmount;
+  const rawMaxAmt = body.amountMax !== undefined ? body.amountMax : body.maxAmount;
+  const amountMin = (rawMinAmt !== undefined && rawMinAmt !== null && String(rawMinAmt).trim() !== '' && Number.isFinite(Number(rawMinAmt)))
+    ? Number(rawMinAmt)
+    : null;
+  const amountMax = (rawMaxAmt !== undefined && rawMaxAmt !== null && String(rawMaxAmt).trim() !== '' && Number.isFinite(Number(rawMaxAmt)))
+    ? Number(rawMaxAmt)
+    : null;
 
   const monthYm = normalizeMonthYm(body.month || body.periodMonth || '');
   const orderDateFrom = normalizeIsoDate(body.orderDateFrom || body.bookedFrom || '');
@@ -2484,6 +2633,13 @@ export function normalizeOrderFilterV2(rawBody = {}, actor = null) {
     customerPayStatus,
     supplierPayStatus,
     vatFilter,
+    hasVatRequest,
+    vatStatus,
+    customerType,
+    serviceType,
+    amountField,
+    amountMin,
+    amountMax,
     paymentSources,
     collectionMethod,
     legacyAccountGroups,
@@ -2885,11 +3041,53 @@ export function matchesOrderFilterV2(order = {}, filterV2 = {}, opts = {}) {
     if (classifyOrderSupplierPayStatus(order) !== f.supplierPayStatus) return false;
   }
 
-  // Filter: VAT (required / not_required)
+  // Filter: VAT (required / not_required) & extended hasVatRequest / vatStatus
   if (f.vatFilter) {
     const hasVat = hasOrderVatRequirement(order);
     if (f.vatFilter === 'required' && !hasVat) return false;
     if (f.vatFilter === 'not_required' && hasVat) return false;
+  }
+  if (f.hasVatRequest === 'yes' || f.hasVatRequest === 'no') {
+    const hasVat = order.hasVatRequest !== undefined ? Boolean(order.hasVatRequest) : hasOrderVatRequirement(order);
+    if (f.hasVatRequest === 'yes' && !hasVat) return false;
+    if (f.hasVatRequest === 'no' && hasVat) return false;
+  }
+  if (f.vatStatus) {
+    const bucketInfo = order.vatBucket && typeof order.vatBucket === 'object'
+      ? order.vatBucket
+      : resolveVatOpenQueueBucket(order._vatRequest || null, order);
+    const ordVatSt = String(order.vatStatus || '').trim().toLowerCase()
+      || (bucketInfo.bucket === 'issued' ? 'issued'
+        : (bucketInfo.bucket === 'processing' ? 'processing'
+          : (bucketInfo.bucket === 'waiting_sales' ? 'returned'
+            : (bucketInfo.bucket === 'unaccepted' || bucketInfo.bucket === 'sales_updated' ? 'requested' : 'none'))));
+    if (ordVatSt !== f.vatStatus && String(bucketInfo.bucket || '').toLowerCase() !== f.vatStatus) {
+      return false;
+    }
+  }
+
+  // Filter: customerType & serviceType
+  if (f.customerType) {
+    const ordCusType = normalizeCustomerTypeV6812(order.customerType || '');
+    if (ordCusType !== f.customerType) return false;
+  }
+  if (f.serviceType) {
+    const firstIt = Array.isArray(order.items) && order.items[0] ? order.items[0] : null;
+    const ordSvcType = String(order.serviceType || firstIt?.serviceType || '').trim().toLowerCase();
+    if (ordSvcType !== f.serviceType) return false;
+  }
+
+  // Filter: amountField ('totalReceivable' | 'requestedInvoiceAmount') + amountMin / amountMax
+  if (f.amountMin !== null || f.amountMax !== null) {
+    const rawTargetAmt = f.amountField === 'requestedInvoiceAmount'
+      ? (order.requestedInvoiceAmount ?? order._vatRequest?.requestedAmount ?? order._vatRequest?.invoiceAmount ?? order._vatRequest?.totalAmount ?? null)
+      : order.totalReceivable;
+    const numericAmt = (rawTargetAmt !== null && rawTargetAmt !== undefined && String(rawTargetAmt).trim() !== '' && Number.isFinite(Number(rawTargetAmt)))
+      ? Number(rawTargetAmt)
+      : null;
+    if (numericAmt === null) return false;
+    if (f.amountMin !== null && numericAmt < f.amountMin) return false;
+    if (f.amountMax !== null && numericAmt > f.amountMax) return false;
   }
 
   // Filter: V2 Payment Sources + Collection Method (strict confirmed receipts, zero row duplication)
@@ -2921,13 +3119,26 @@ export function matchesOrderFilterV2(order = {}, filterV2 = {}, opts = {}) {
     }
   }
 
-  // Search query
+  // Search query (supports orderCode, companyName, MST/taxCode, invoiceNumber, guestRepName, payerNames)
   if (f.qFold) {
     const hay = foldVi([
       order.orderCode,
       order.primarySupplierCodeRef,
       order.primaryServiceName,
+      order.serviceSummary,
       order.guestRepName,
+      order.customerOrCompanyName,
+      order.companyName,
+      order.buyerName,
+      order.taxCode,
+      order.mst,
+      order.invoiceNumber,
+      order.payerNamesLabel,
+      order._vatRequest?.companyName,
+      order._vatRequest?.buyerName,
+      order._vatRequest?.taxCode,
+      order._vatRequest?.mst,
+      order._vatRequest?.invoiceNumber,
       order.ctvName,
       order.salesStaffName,
       order.salesName,
@@ -2947,7 +3158,7 @@ export function matchesOrderFilterV2(order = {}, filterV2 = {}, opts = {}) {
 
 /* ==================== ACTION HANDLERS ==================== */
 
-async function handleListOrders(env, saToken, actor, body, config, fetcher, corsHeaders, { isExport = false } = {}) {
+async function handleListOrders(env, saToken, actor, body, config, fetcher, corsHeaders, { isExport = false, exportScope = '' } = {}) {
   const dataEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
@@ -2981,6 +3192,12 @@ async function handleListOrders(env, saToken, actor, body, config, fetcher, cors
     || Boolean(filterV2.supplierPayStatus)
     || Boolean(filterV2.commissionStatus)
     || Boolean(filterV2.vatFilter)
+    || Boolean(filterV2.hasVatRequest)
+    || Boolean(filterV2.vatStatus)
+    || Boolean(filterV2.customerType)
+    || Boolean(filterV2.serviceType)
+    || filterV2.amountMin !== null
+    || filterV2.amountMax !== null
     || Boolean(filterV2.staffId)
     || hasHistoricalStatus
   );
@@ -3056,7 +3273,7 @@ async function handleListOrders(env, saToken, actor, body, config, fetcher, cors
     ]);
     const combined = new Map([...firstMap.entries(), ...shardMap.entries()]);
     indexDocNames = [...activeNames, ...shardNames.slice(0, 40)];
-    return await finishListFilter(combined, indexDocNames, actor, body, dataEnv, corsHeaders, staffDirectory, { env, saToken, fetcher, filterV2, isExport });
+    return await finishListFilter(combined, indexDocNames, actor, body, dataEnv, corsHeaders, staffDirectory, { env, saToken, fetcher, filterV2, isExport, exportScope });
   }
 
   // Fast default path: 1 single batchGet reading 4 active bucket docs ({env}_active_0..3)
@@ -3067,7 +3284,7 @@ async function handleListOrders(env, saToken, actor, body, config, fetcher, cors
     fsBatchGetDocs(env, saToken, indexDocNames, null, fetcher),
     staffDirectoryPromise
   ]);
-  return await finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHeaders, staffDirectory, { env, saToken, fetcher, filterV2, isExport });
+  return await finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, corsHeaders, staffDirectory, { env, saToken, fetcher, filterV2, isExport, exportScope });
 }
 
 function isOrderMissingNetForList(o) {
@@ -3170,6 +3387,16 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
           || d.totalReceivable === null;
         return {
           ...o,
+          ...(d.serviceType ? { serviceType: String(d.serviceType).trim().toLowerCase() } : {}),
+          ...(d.serviceSummary ? { serviceSummary: sanitizeOpsText(d.serviceSummary, 240) } : {}),
+          ...(d.roomSummary ? { roomSummary: sanitizeOpsText(d.roomSummary, 240) } : {}),
+          ...(d.roomsCount !== undefined ? { roomsCount: Math.max(0, Math.floor(Number(d.roomsCount) || 0)) } : {}),
+          ...(d.customerType ? { customerType: normalizeCustomerTypeV6812(d.customerType) } : {}),
+          ...(d.taxCode ? { taxCode: sanitizeOpsText(d.taxCode, 32) } : {}),
+          ...(d.companyName ? { companyName: sanitizeOpsText(d.companyName, 200) } : {}),
+          ...(d.vatConfirmedAt ? { vatConfirmedAt: String(d.vatConfirmedAt) } : {}),
+          ...(d.vatConfirmedByName ? { vatConfirmedByName: sanitizeOpsText(d.vatConfirmedByName, 120) } : {}),
+          ...(d.note !== undefined ? { note: sanitizeOpsText(d.note, 400) } : {}),
           ...(d.bookedDate || d.bookingDate ? { bookedDate: normalizeIsoDate(d.bookedDate || d.bookingDate) || o.bookedDate } : {}),
           ...(d.salesStaffId ? { salesStaffId: sanitizeOpsText(d.salesStaffId, 16).toUpperCase() } : {}),
           ...(d.cancelRequestStatus ? { cancelRequestStatus: d.cancelRequestStatus } : {}),
@@ -3266,6 +3493,77 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
     }
   }
 
+  const isTaxAccountant = isActorTaxAccountantRole(actor);
+  const exportScope = String(hydrateCtx?.exportScope || '').trim();
+  const needsVatRequestLookup = Boolean(
+    isTaxAccountant
+    || filterV2.hasVatRequest
+    || filterV2.vatStatus
+    || filterV2.amountField === 'requestedInvoiceAmount'
+    || Boolean(filterV2.qFold)
+  );
+  const vatRequestByOrder = new Map();
+  if (needsVatRequestLookup && hydrateCtx?.env && hydrateCtx?.saToken && candidateOrders.length > 0) {
+    try {
+      const candidateCodes = candidateOrders.map((o) => o.orderCode).filter(Boolean);
+      const vatRes = await fsRunQuery(
+        hydrateCtx.env,
+        hydrateCtx.saToken,
+        OPS_COLLECTIONS.INVOICE_REQUESTS,
+        { fieldPath: 'orderCode', op: 'IN', values: candidateCodes, limit: 1000, fallbackToBounded: true, maxFallbackDocs: 1000 },
+        hydrateCtx.fetcher
+      ).catch(() => ({ docs: [] }));
+      const rankVatReq = (req) => {
+        const st = String(req?.status || '').trim().toLowerCase();
+        if (st === 'issued') return 5;
+        if (st === 'processing' || st === 'verified') return 4;
+        if (st === 'requested' || st === 'pending') return 3;
+        if (st === 'returned') return 2;
+        return 1;
+      };
+      for (const row of (vatRes?.docs || [])) {
+        const d = row?.data || {};
+        const rEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+        if (d.dataEnv && rEnv !== dataEnv) continue;
+        const oc = cleanOpsDocId(d.orderCode || '', 48).toUpperCase();
+        if (!oc) continue;
+        const reqObj = { requestId: row.id || d.requestId || '', ...d };
+        const prev = vatRequestByOrder.get(oc);
+        if (!prev || rankVatReq(reqObj) > rankVatReq(prev)
+          || (rankVatReq(reqObj) === rankVatReq(prev) && String(reqObj.updatedAt || reqObj.createdAt || '') >= String(prev.updatedAt || prev.createdAt || ''))) {
+          vatRequestByOrder.set(oc, reqObj);
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  if (vatRequestByOrder.size > 0) {
+    candidateOrders = candidateOrders.map((o) => {
+      const req = vatRequestByOrder.get(o.orderCode) || null;
+      if (!req) return o;
+      const vatBucket = resolveVatOpenQueueBucket(req, o);
+      const reqSt = String(req.status || req.vatStatus || '').trim().toLowerCase();
+      const hasVatReq = Boolean(req.requestedBySales !== false && !['withdrawn', 'rejected', 'cancelled', 'canceled', 'voided', 'deleted'].includes(reqSt));
+      const rawReqAmt = hasVatReq ? (req.requestedAmount ?? req.invoiceAmount ?? req.totalAmount ?? req.amount) : null;
+      const requestedInvoiceAmount = (rawReqAmt !== null && rawReqAmt !== undefined && String(rawReqAmt).trim() !== '' && Number.isFinite(Number(rawReqAmt)))
+        ? Math.max(0, Math.round(Number(rawReqAmt)))
+        : null;
+      return {
+        ...o,
+        _vatRequest: req,
+        hasVatRequest: hasVatReq,
+        requestedInvoiceAmount,
+        vatBucket,
+        ...(req.companyName ? { companyName: sanitizeOpsText(req.companyName, 200) } : {}),
+        ...(req.buyerName ? { buyerName: sanitizeOpsText(req.buyerName, 200) } : {}),
+        ...(req.taxCode || req.mst ? { taxCode: sanitizeOpsText(req.taxCode || req.mst, 32) } : {}),
+        ...(req.invoiceNumber ? { invoiceNumber: sanitizeOpsText(req.invoiceNumber, 64) } : {})
+      };
+    });
+  }
+
   // Stage 1: Cheap non-payment visibility & scalar/date filters (AND)
   const filterWithoutPayment = { ...filterV2, paymentSources: [], collectionMethod: '' };
   let orders = candidateOrders.filter((o) => {
@@ -3273,10 +3571,11 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
     return matchesOrderFilterV2(o, filterWithoutPayment, { staffDirectory });
   });
 
-  // Stage 2: Strict confirmed-receipt filtering ONLY when paymentSources or collectionMethod is active
-  const needsReceiptLookup = filterV2.paymentSources.length > 0 || Boolean(filterV2.collectionMethod);
+  // Stage 2: Strict confirmed-receipt lookup (for payment filters OR Tax Accountant projection of verified paymentSources & payerNames)
+  const needsPaymentFilter = filterV2.paymentSources.length > 0 || Boolean(filterV2.collectionMethod);
+  const needsReceiptLookup = needsPaymentFilter || isTaxAccountant;
+  const receiptsByOrder = new Map();
   if (needsReceiptLookup && orders.length > 0) {
-    const receiptsByOrder = new Map();
     let vouchersLoadedCount = 0;
     let vouchersQuerySucceeded = false;
     if (hydrateCtx?.env && hydrateCtx?.saToken) {
@@ -3305,16 +3604,32 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
         vouchersQuerySucceeded = false;
       }
     }
-    const authoritativeAll = Boolean(vouchersQuerySucceeded && vouchersLoadedCount > 0);
-    orders = orders.filter((o) => {
-      const recs = receiptsByOrder.get(o.orderCode) || [];
-      return matchesOrderPaymentFilterV2(o, recs, filterV2, {
-        receiptsAuthoritative: authoritativeAll || receiptsByOrder.has(o.orderCode)
+    if (needsPaymentFilter) {
+      const authoritativeAll = Boolean(vouchersQuerySucceeded && vouchersLoadedCount > 0);
+      orders = orders.filter((o) => {
+        const recs = receiptsByOrder.get(o.orderCode) || [];
+        return matchesOrderPaymentFilterV2(o, recs, filterV2, {
+          receiptsAuthoritative: authoritativeAll || receiptsByOrder.has(o.orderCode)
+        });
       });
-    });
+    }
   }
 
-  orders = orders.map((o) => sanitizeOrderForActor(o, actor));
+  if (isTaxAccountant) {
+    orders = orders.map((o) => {
+      const vatRequest = vatRequestByOrder.get(o.orderCode) || o._vatRequest || null;
+      const confirmedReceipts = receiptsByOrder.has(o.orderCode)
+        ? receiptsByOrder.get(o.orderCode)
+        : (Array.isArray(o.confirmedReceipts) ? o.confirmedReceipts : (Array.isArray(o.receipts) ? o.receipts : []));
+      return buildTaxSafeOrderProjection(o, { vatRequest, confirmedReceipts, actor });
+    });
+  } else {
+    orders = orders.map((o) => {
+      const clean = { ...o };
+      if (Object.prototype.hasOwnProperty.call(clean, '_vatRequest')) delete clean._vatRequest;
+      return sanitizeOrderForActor(clean, actor);
+    });
+  }
   orders.sort((a, b) => (b.updatedAtEpoch || 0) - (a.updatedAtEpoch || 0) || b.orderCode.localeCompare(a.orderCode));
 
   const total = orders.length;
@@ -3324,15 +3639,22 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
   const limit = Math.min(maxLimit, Math.max(1, Math.floor(Number(body?.limit) || defaultLimit)));
   orders = orders.slice(offset, offset + limit);
 
-  return jsonResponse({
+  const responsePayload = {
     ok: true,
     dataEnv,
     orders,
     total,
     indexDocsRead,
     ...(isExport ? { exported: true } : {}),
+    ...(isExport && exportScope ? { exportScope } : {}),
+    ...(isTaxAccountant ? { taxSafeProjection: true } : {}),
     ...(filterV2.rbacStrippedFilters.length > 0 ? { rbacStrippedFilters: filterV2.rbacStrippedFilters } : {})
-  }, 200, corsHeaders);
+  };
+  return jsonResponse(
+    isTaxAccountant ? stripTaxRestrictedDeep(responsePayload, actor) : responsePayload,
+    200,
+    corsHeaders
+  );
 }
 
 async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders) {
@@ -3359,6 +3681,64 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
     return jsonResponse({ ok: false, error: 'FORBIDDEN', message: 'Ban khong co quyen xem don hang nay.' }, 403, corsHeaders);
   }
 
+  const isTaxAccountant = isActorTaxAccountantRole(actor);
+  const orderDataEnv = rawOrder.dataEnv === 'live' ? 'live' : 'pilot';
+
+  // FM1 (Thẻ 33 M05): Tax Accountant NEVER queries FUND_LEDGERS and NEVER receives root paymentSchedules /
+  // creditOffsetProposals / pendingCreditOffsets / uncReminders or any NET / supplier / profit / commission / CRM field.
+  if (isTaxAccountant) {
+    const [items, staffDirectory, vatReqRes, receiptsRes] = await Promise.all([
+      loadOrderItemsFromSnap(env, saToken, rawOrder, fetcher, null),
+      staffDirectoryPromise,
+      fsRunQuery(
+        env,
+        saToken,
+        OPS_COLLECTIONS.INVOICE_REQUESTS,
+        { fieldPath: 'orderCode', op: 'EQUAL', value: orderCode, limit: 10, fallbackToBounded: true, maxFallbackDocs: 200 },
+        fetcher
+      ).catch(() => ({ docs: [] })),
+      fsRunQuery(
+        env,
+        saToken,
+        OPS_COLLECTIONS.VOUCHERS_CASH,
+        { fieldPath: 'orderCode', op: 'EQUAL', value: orderCode, limit: 100, fallbackToBounded: true, maxFallbackDocs: 300 },
+        fetcher
+      ).catch(() => ({ docs: [] }))
+    ]);
+
+    const vatDocs = (vatReqRes?.docs || [])
+      .map((r) => ({ requestId: r.id, ...(r.data || {}) }))
+      .filter((d) => !d.dataEnv || (d.dataEnv === 'live' ? 'live' : 'pilot') === orderDataEnv);
+    const vatRequest = vatDocs[0] || null;
+
+    const rawReceipts = (receiptsRes?.docs || [])
+      .map((r) => ({ voucherId: r.id, ...(r.data || {}) }))
+      .filter((v) => (v.dataEnv === 'live' ? 'live' : 'pilot') === orderDataEnv);
+    const confirmedReceipts = rawReceipts.length > 0
+      ? rawReceipts
+      : (Array.isArray(rawOrder.confirmedReceipts) ? rawOrder.confirmedReceipts : []);
+
+    const hydratedRaw = hydrateOrderStaffFields({ ...rawOrder, items }, staffDirectory);
+    const taxProjectedOrder = buildTaxSafeOrderProjection(hydratedRaw, { vatRequest, confirmedReceipts, actor });
+    const sanitizedFull = sanitizeOrderForActor(hydratedRaw, actor);
+    const safeOrder = stripTaxRestrictedDeep({
+      ...sanitizedFull,
+      ...taxProjectedOrder
+    }, actor);
+    const safeItems = stripTaxRestrictedDeep(sanitizeOrderPayloadForActor(items, actor), actor);
+
+    return jsonResponse(
+      stripTaxRestrictedDeep({
+        ok: true,
+        order: safeOrder,
+        items: safeItems,
+        taxSafeProjection: true
+      }, actor),
+      200,
+      corsHeaders
+    );
+  }
+
   const [items, staffDirectory, creditOffsetRes] = await Promise.all([
     loadOrderItemsFromSnap(env, saToken, rawOrder, fetcher, null),
     staffDirectoryPromise,
@@ -3370,7 +3750,6 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
       fetcher
     ).catch(() => ({ docs: [] }))
   ]);
-  const orderDataEnv = rawOrder.dataEnv === 'live' ? 'live' : 'pilot';
   const creditOffsetProposals = (creditOffsetRes?.docs || [])
     .map((r) => ({ id: r.id, ...(r.data || {}) }))
     .filter((d) => String(d.recordKind || '').toUpperCase() === 'SUPPLIER_CREDIT_OFFSET_PROPOSAL'
@@ -3492,21 +3871,19 @@ async function handleLookupOrderOrQuote(env, saToken, actor, body, config, fetch
         );
       }
       const items = await loadOrderItemsFromSnap(env, saToken, targetOrder, fetcher);
-      return jsonResponse(
-        {
-          ok: true,
-          found: true,
-          kind: 'quote_already_ordered',
-          alreadyOrdered: true,
-          quoteCode,
-          orderCode: linkedOrderCode,
-          existingOrderCode: linkedOrderCode,
-          order: sanitizeOrderForActor(targetOrder, actor),
-          items: sanitizeOrderPayloadForActor(items, actor)
-        },
-        200,
-        corsHeaders
-      );
+      const isTax = isActorTaxAccountantRole(actor);
+      const payload = {
+        ok: true,
+        found: true,
+        kind: 'quote_already_ordered',
+        alreadyOrdered: true,
+        quoteCode,
+        orderCode: linkedOrderCode,
+        existingOrderCode: linkedOrderCode,
+        order: sanitizeOrderForActor(targetOrder, actor),
+        items: sanitizeOrderPayloadForActor(items, actor)
+      };
+      return jsonResponse(isTax ? stripTaxRestrictedDeep(payload, actor) : payload, 200, corsHeaders);
     }
   }
 
@@ -3520,20 +3897,18 @@ async function handleLookupOrderOrQuote(env, saToken, actor, body, config, fetch
       );
     }
     const items = await loadOrderItemsFromSnap(env, saToken, existingOrder, fetcher);
-    return jsonResponse(
-      {
-        ok: true,
-        found: true,
-        kind: 'order',
-        alreadyOrdered: false,
-        orderCode,
-        quoteCode: quoteCode || String(existingOrder.sourceQuoteCode || ''),
-        order: sanitizeOrderForActor(existingOrder, actor),
-        items: sanitizeOrderPayloadForActor(items, actor)
-      },
-      200,
-      corsHeaders
-    );
+    const isTax = isActorTaxAccountantRole(actor);
+    const payload = {
+      ok: true,
+      found: true,
+      kind: 'order',
+      alreadyOrdered: false,
+      orderCode,
+      quoteCode: quoteCode || String(existingOrder.sourceQuoteCode || ''),
+      order: sanitizeOrderForActor(existingOrder, actor),
+      items: sanitizeOrderPayloadForActor(items, actor)
+    };
+    return jsonResponse(isTax ? stripTaxRestrictedDeep(payload, actor) : payload, 200, corsHeaders);
   }
 
   // Case 3: Quote found (not yet converted to an order)
@@ -11693,7 +12068,22 @@ export async function onRequestPost(context) {
       return await handleListOrders(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, { isExport: false });
     }
     if (action === 'export' || action === 'export_orders') {
-      return await handleListOrders(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, { isExport: true });
+      const expGate = canActorExportOrders(auth.actor);
+      if (!expGate.allowed) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'EXPORT_ORDERS_FORBIDDEN',
+            message: 'Bạn chưa được cấp quyền xuất danh sách đơn hàng.'
+          },
+          403,
+          corsHeaders
+        );
+      }
+      return await handleListOrders(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, {
+        isExport: true,
+        exportScope: expGate.mode === 'tax_safe' ? 'tax_vat_safe' : 'standard'
+      });
     }
     if (action === 'detail') {
       return await handleOrderDetail(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
