@@ -78,7 +78,7 @@ test('T31-M04 [1/5] CTV Header 2 buttons (Góc làm việc + Đơn hàng) & 5 ho
   assert.match(html, /id="tt-hdr-orders-btn"[^>]*>Đơn hàng<\/button>/);
   assert.match(p4, /tt-hdr-workspace-btn/);
   assert.match(p4, /syncCtvHeaderActive/);
-  assert.doesNotMatch(css, /#tt-hdr-orders-btn[\s\S]{0,80}display:\s*none/i, 'Mobile header MUST keep Đơn hàng visible per IMG_04');
+  assert.match(css, /#tt-hdr-workspace-btn[\s\S]{0,80}#tt-hdr-orders-btn[\s\S]{0,40}display:\s*none/i, 'Mobile header hides Góc làm việc & Đơn hàng so brand wordmark & slogan stay on 1 line; both remain in Menu drawer & Desktop header');
 
   const ctvHub = await importEsm('src', 'views', 'CtvHub.js');
   await withDom('https://ctv.timestravel.vn/#hub', 1280, 900, async ({ win, host }) => {

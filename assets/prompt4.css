@@ -2727,10 +2727,14 @@ body.tt-header-collapsed .tt-company-strip{
 
 @media (max-width:768px){
   .tt-brand-meta-ql{display:none !important}
-  .tt-wordmark-light{font-size:1.35rem !important}
-  .tt-wordmark-slogan{font-size:.58rem !important;letter-spacing:.09em !important}
+  .tt-mast-ql .wrap.mast-inner{gap:.4rem !important;padding-left:10px !important;padding-right:10px !important}
+  .tt-mast-ql .brand-home{flex:0 0 auto;min-width:0;max-width:none}
+  .tt-wordmark-wrap{gap:.08rem;min-width:0;flex:0 0 auto}
+  .tt-wordmark-light{font-size:1.3rem !important;line-height:1.02 !important;white-space:nowrap !important}
+  .tt-wordmark-slogan{font-size:.5rem !important;letter-spacing:.06em !important;line-height:1.12 !important;white-space:nowrap !important}
+  .tt-mast-compact{gap:.28rem !important;flex:0 0 auto}
   .tt-bt-label{display:none}
-  .tt-icon-btn{padding:.3rem .56rem;min-height:34px}
+  .tt-icon-btn{padding:.28rem .46rem;min-height:32px;font-size:.76rem;gap:.24rem}
   .tt-sticky-backbar{top:52px !important}
   .tt-quick-compact > .action{flex:1 1 auto;text-align:center}
   .tt-more-menu{left:0;right:auto}
@@ -5010,20 +5014,22 @@ body.tt-quiet-luxury .tt-slide.tt-slide-hyatt .tt-slide-overlay,
 }
 @media (max-width:768px){
   .tt-drawer-desktop-only{display:none !important}
-  #tt-hdr-points-btn{
+  #tt-hdr-points-btn,
+  #tt-hdr-workspace-btn,
+  #tt-hdr-orders-btn{
     display:none !important;
   }
   .tt-ctv-header-bar{
     flex-wrap:nowrap;
     border-radius:12px;
-    padding:.18rem .26rem;
-    gap:.26rem;
+    padding:0;
+    gap:.24rem;
     background:transparent;
     border:0;
   }
   .tt-hdr-chip{
     font-size:.74rem;
-    padding:.22rem .52rem;
+    padding:.22rem .46rem;
     min-height:32px;
   }
   .tt-hdr-ws-btn svg,
