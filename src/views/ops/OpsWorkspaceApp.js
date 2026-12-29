@@ -23,6 +23,7 @@ import {
   setPilotTestMode,
   resolveHotelRoomTypeOptions
 } from '../../utils/OpsClient.js';
+import { isTaxAccountantActorUi } from '../../utils/OpsVatShared.js';
 import { renderOpsQuickOrderView } from './OpsQuickOrderView.js';
 import { renderOpsDetailedOrderView } from './OpsDetailedOrderView.js';
 import { renderOpsEmailPreviewView } from './OpsEmailPreviewView.js';
@@ -279,6 +280,14 @@ export const PRIMARY_NAV_SPECS = Object.freeze([
   { route: 'finance', label: 'Tài chính', mobileLabel: 'Tài chính', icon: 'finance' }
 ]);
 
+// v6.11.51 (Thẻ 33 — M05): Dedicated 3-item primary navigation for Tax Accountant (Desktop & Mobile)
+// Keeps PRIMARY_NAV_SPECS untouched (length === 5) for all other roles and backward-compatible tests.
+export const TAX_ACCOUNTANT_PRIMARY_NAV_SPECS = Object.freeze([
+  { route: 'dashboard', label: 'Dashboard', mobileLabel: 'Dashboard', icon: 'dashboard' },
+  { route: 'orders', label: 'Danh sách đơn', mobileLabel: 'Danh sách đơn', icon: 'orders' },
+  { route: 'invoices', label: 'Hóa đơn VAT', mobileLabel: 'Hóa đơn VAT', icon: 'finance' }
+]);
+
 // v6.9.6 (T23-M11.12): Role-tailored KLV Operations Guide (plain Vietnamese, 0 tech jargon, 0 secrets)
 export const OPS_ROLE_GUIDES_V696 = Object.freeze({
   founder_manager: Object.freeze({
@@ -302,13 +311,13 @@ export const OPS_ROLE_GUIDES_V696 = Object.freeze({
     ]
   }),
   accountant_tax: Object.freeze({
-    roleLabel: 'Kế toán Thuế (NV006)',
-    intro: 'Xác minh MST, phát hành hóa đơn đầu ra, theo dõi hóa đơn NCC đầu vào và xuất báo cáo thuế 2 tab.',
+    roleLabel: 'Kế toán Thuế',
+    intro: 'Điều phối yêu cầu xuất VAT, xác nhận phát hành hóa đơn đầu ra, quản lý hóa đơn NCC đầu vào và xuất báo cáo thuế 4 tab.',
     steps: [
-      'Mở Dashboard Kế toán Thuế với 4 lối tắt: Yêu cầu VAT, HĐ đầu ra, HĐ đầu vào và Báo cáo thuế.',
-      'Vào Yêu cầu VAT để kiểm tra MST, nội dung hóa đơn, số tiền đề nghị xuất và bấm Xác minh / Xuất HĐ hoặc Từ chối.',
-      'Theo dõi tiến độ Đầu ra đã có HĐ và các hồ sơ HĐ NCC chưa nhận để nhắc Sales/NCC bổ sung chứng từ.',
-      'Xuất file Excel thuế 2 tab (Đầu ra & Đầu vào) tại khu Hóa đơn VAT khi tổng hợp kỳ.'
+      'Mở Dashboard để theo dõi 4 chỉ số VAT (VAT còn mở mọi kỳ, Quá hạn, Đến hạn hôm nay, Sales đã bổ sung), danh sách Ưu tiên hôm nay và khối Đối chiếu đơn hàng.',
+      'Bấm nút Báo cáo thuế ngay trong Dashboard để chọn kỳ và xuất tệp Excel 4 tab (Tình trạng đơn, Tổng hợp, Đầu vào, Đầu ra).',
+      'Vào Danh sách đơn để rà soát đơn chưa yêu cầu VAT, lọc theo nguồn thu đã đối soát và xuất Excel 1 tab Tình trạng đơn.',
+      'Vào Hóa đơn VAT để tiếp nhận yêu cầu, điều chỉnh hạn nội bộ, kiểm tra lý do chênh lệch, xác nhận đã xuất VAT 1 chạm và quản lý HĐ đầu ra / HĐ đầu vào.'
     ]
   }),
   accountant_general: Object.freeze({
@@ -361,7 +370,14 @@ export function resolveHeaderRolePillLabel(actor) {
   return 'Quản lý';
 }
 
+function isTaxAccountantShellActor(actor) {
+  return isTaxAccountantActorUi(actor) || resolveUiAccountingSubrole(actor) === 'accountant_tax';
+}
+
 export function resolveBottomNavVisibleRoutes(actor) {
+  if (isTaxAccountantShellActor(actor)) {
+    return TAX_ACCOUNTANT_PRIMARY_NAV_SPECS.map((item) => item.route);
+  }
   return PRIMARY_NAV_SPECS.filter((item) => canAccessOpsRoute(item.route, actor)).map((item) => item.route);
 }
 
@@ -737,15 +753,7 @@ export function resolveUiAccountingSubrole(actor) {
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
 
-  if (
-    actor.isTaxAccountant === true
-    || role === 'accountant_tax'
-    || role === 'ops_vat_only'
-    || role === 'vat_accountant'
-    || perms.ops_vat_only === true
-    || perms.col_BK === true
-    || perms.vat_only === true
-  ) {
+  if (isTaxAccountantActorUi(actor)) {
     return 'accountant_tax';
   }
   if (
@@ -1272,6 +1280,19 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
   const r = String(route || '').toLowerCase();
   if (r === 'customers') {
     return resolveCrmAccessUi(actor, sysConfig).allowed;
+  }
+  // v6.11.51 (Thẻ 33 — M05): Strictly isolate Tax Accountant (col_BK && !col_AS / accountant_tax) to 3 primary areas
+  // (Dashboard, Danh sách đơn / Chi tiết đơn, Hóa đơn VAT) and block NCC (suppliers), CRM, Báo cáo chung, Tạo đơn.
+  if (isTaxAccountantShellActor(actor)) {
+    return (
+      r === 'dashboard'
+      || r === 'orders'
+      || r === 'order-detail'
+      || r === 'invoices'
+      || r === 'vat'
+      || r === 'finance'
+      || r === 'email-signature'
+    );
   }
   if (actor && isCheckboxRbacSourceUi(actor.rbacSource) && !actor.pilotPersonaActive) {
     if (r === 'dashboard') return true;
@@ -2038,16 +2059,7 @@ export async function openOpsWorkspace({
   desktopNav.setAttribute('aria-label', 'Điều hướng Khu làm việc');
 
   const desktopNavBtns = new Map();
-  for (const item of PRIMARY_NAV_SPECS) {
-    const b = doc.createElement('button');
-    b.type = 'button';
-    b.className = `ops-nav-btn${item.extraClass ? ` ${item.extraClass}` : ''}`;
-    b.setAttribute('data-nav-route', item.route);
-    b.textContent = item.label;
-    b.addEventListener('click', () => navigate(item.route, {}));
-    desktopNavBtns.set(item.route, b);
-    desktopNav.appendChild(b);
-  }
+  let activePrimaryNavMode = '';
 
   const topbarRight = doc.createElement('div');
   topbarRight.className = 'ops-topbar-right';
@@ -2233,26 +2245,55 @@ export async function openOpsWorkspace({
   viewHost.className = 'ops-view-host';
   mainEl.appendChild(viewHost);
 
-  // 4. Uniform 5-item Mobile Bottom Navigation (keeps exactly 1 "Tai chinh" button on Mobile <= 768px)
+  // 4. Primary Mobile Bottom Navigation (5 items standard / 4 for KTTH & KTTT / 3 dedicated for Tax Accountant)
   const bottomNav = doc.createElement('nav');
   bottomNav.className = 'ops-bottom-nav ops-bottom-nav-5';
   bottomNav.setAttribute('aria-label', 'Điều hướng nhanh trên điện thoại');
 
   const bottomNavBtns = new Map();
-  for (const item of PRIMARY_NAV_SPECS) {
-    const b = doc.createElement('button');
-    b.type = 'button';
-    b.className = `ops-bnav-btn${item.extraClass ? ` ${item.extraClass}` : ''}`;
-    b.setAttribute('data-bnav-route', item.route);
-    b.appendChild(createNavIconSvg(doc, item.icon));
-    const lbl = doc.createElement('span');
-    lbl.className = 'ops-bnav-lbl';
-    lbl.textContent = item.mobileLabel || item.label;
-    b.appendChild(lbl);
-    b.addEventListener('click', () => navigate(item.route, {}));
-    bottomNavBtns.set(item.route, b);
-    bottomNav.appendChild(b);
+
+  function syncPrimaryNavSpecs() {
+    const isTaxNav = isTaxAccountantShellActor(effectiveActor);
+    const desiredMode = isTaxNav ? 'tax_3' : 'standard_5';
+    if (activePrimaryNavMode === desiredMode && desktopNavBtns.size > 0 && bottomNavBtns.size > 0) {
+      return;
+    }
+    activePrimaryNavMode = desiredMode;
+    const specs = isTaxNav ? TAX_ACCOUNTANT_PRIMARY_NAV_SPECS : PRIMARY_NAV_SPECS;
+
+    desktopNav.innerHTML = '';
+    desktopNavBtns.clear();
+    desktopNav.setAttribute('data-nav-mode', desiredMode);
+    for (const item of specs) {
+      const b = doc.createElement('button');
+      b.type = 'button';
+      b.className = `ops-nav-btn${item.extraClass ? ` ${item.extraClass}` : ''}`;
+      b.setAttribute('data-nav-route', item.route);
+      b.textContent = item.label;
+      b.addEventListener('click', () => navigate(item.route, {}));
+      desktopNavBtns.set(item.route, b);
+      desktopNav.appendChild(b);
+    }
+
+    bottomNav.innerHTML = '';
+    bottomNavBtns.clear();
+    bottomNav.setAttribute('data-nav-mode', desiredMode);
+    for (const item of specs) {
+      const b = doc.createElement('button');
+      b.type = 'button';
+      b.className = `ops-bnav-btn${item.extraClass ? ` ${item.extraClass}` : ''}`;
+      b.setAttribute('data-bnav-route', item.route);
+      b.appendChild(createNavIconSvg(doc, item.icon));
+      const lbl = doc.createElement('span');
+      lbl.className = 'ops-bnav-lbl';
+      lbl.textContent = item.mobileLabel || item.label;
+      b.appendChild(lbl);
+      b.addEventListener('click', () => navigate(item.route, {}));
+      bottomNavBtns.set(item.route, b);
+      bottomNav.appendChild(b);
+    }
   }
+  syncPrimaryNavSpecs();
 
   // 5. Toast stack
   const toastStack = doc.createElement('div');
@@ -3089,6 +3130,7 @@ export async function openOpsWorkspace({
 
     syncManagementMenu();
     syncPilotPersonaBar();
+    syncPrimaryNavSpecs();
     ensureBottomNavIntegrity();
 
     let visibleBottomCount = 0;
@@ -3100,9 +3142,16 @@ export async function openOpsWorkspace({
       btn.hidden = !allowed;
       if (allowed) visibleBottomCount += 1;
     }
-    bottomNav.classList.toggle('ops-bottom-nav-4', visibleBottomCount <= 4);
+    bottomNav.classList.toggle('ops-bottom-nav-3', visibleBottomCount === 3);
+    bottomNav.classList.toggle('ops-bottom-nav-4', visibleBottomCount === 4);
     bottomNav.classList.toggle('ops-bottom-nav-5', visibleBottomCount >= 5);
+    if (visibleBottomCount === 3) {
+      bottomNav.style.gridTemplateColumns = 'repeat(3, minmax(0, 1fr))';
+    } else {
+      bottomNav.style.removeProperty('grid-template-columns');
+    }
     bottomNav.setAttribute('data-bnav-count', String(visibleBottomCount));
+    updateActiveNav(currentRoute);
     const accSubNav = resolveUiAccountingSubrole(effectiveActor);
     ctvReqQuickBtn.hidden = isCheckboxRbacSourceUi(effectiveActor?.rbacSource) && !effectiveActor?.pilotPersonaActive
       ? (effectiveActor?.isSuperAdmin !== true && effectiveActor?.canReceiveCtvRequestsCskh !== true)
@@ -3160,8 +3209,10 @@ export async function openOpsWorkspace({
   }
 
   function updateActiveNav(route) {
+    const isTaxNav = isTaxAccountantShellActor(effectiveActor);
     let highlightRoute = route;
     if (route === 'order-detail' || route === 'email-preview' || route === 'create-order') highlightRoute = 'orders';
+    else if (isTaxNav && (route === 'finance' || route === 'invoices' || route === 'vat' || FINANCE_ROUTE_HIGHLIGHT_SET.has(route))) highlightRoute = 'invoices';
     else if (FINANCE_ROUTE_HIGHLIGHT_SET.has(route)) highlightRoute = 'finance';
 
     for (const [r, btn] of desktopNavBtns.entries()) {
@@ -3520,12 +3571,43 @@ export async function openOpsWorkspace({
     updateActiveNav(currentRoute);
 
     if (currentRoute === 'finance') {
+      const isTaxNav = isTaxAccountantShellActor(effectiveActor);
       const accSub = resolveUiAccountingSubrole(effectiveActor);
+      const reqSub = String(currentRouteParams.subTab || '').trim().toLowerCase();
+      const reqSec = String(currentRouteParams.section || '').trim().toLowerCase();
       const isPaymentUncDefault = (accSub === 'accountant_payment' || effectiveActor?.canManagePaymentUnc === true)
         && effectiveActor?.canCreateReceiptVoucher !== true
         && effectiveActor?.canCollectReconcile !== true;
-      if (accSub === 'accountant_tax' && !currentRouteParams.subTab && !currentRouteParams.section) {
-        currentRouteParams = { ...currentRouteParams, section: 'reconcile', subTab: 'vat' };
+      if (isTaxNav) {
+        const isAllowedTaxFin = (
+          (!reqSub && !reqSec)
+          || reqSub === 'vat'
+          || reqSub === 'invoices'
+          || reqSub === 'vat_invoices'
+          || reqSec === 'vat'
+          || reqSec === 'invoices'
+          || (reqSec === 'reconcile' && (reqSub === 'vat' || reqSub === 'invoices'))
+        );
+        if (!isAllowedTaxFin) {
+          viewHost.removeAttribute('data-ops-finance-section');
+          viewHost.removeAttribute('data-ops-finance-subtab');
+          viewHost.innerHTML = '';
+          const deny = doc.createElement('div');
+          deny.className = 'ops-alert ops-alert-red';
+          deny.setAttribute('data-ops-access-denied', reqSub || reqSec || 'finance');
+          deny.textContent = 'Tài khoản Kế toán Thuế chỉ được truy cập Dashboard, Danh sách đơn và Hóa đơn VAT.';
+          const backDashBtn = doc.createElement('button');
+          backDashBtn.type = 'button';
+          backDashBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+          backDashBtn.setAttribute('data-action', 'tax-denied-back-dashboard');
+          backDashBtn.style.marginTop = '10px';
+          backDashBtn.textContent = 'Quay về Dashboard';
+          backDashBtn.addEventListener('click', () => navigate('dashboard', {}, { replaceHistory: true }));
+          viewHost.append(deny, backDashBtn);
+          return;
+        }
+        currentRoute = 'invoices';
+        updateActiveNav('invoices');
       } else if (isPaymentUncDefault && !currentRouteParams.subTab && !currentRouteParams.section) {
         currentRouteParams = { ...currentRouteParams, section: 'vouchers', subTab: 'vouchers' };
       }
@@ -3584,12 +3666,12 @@ export async function openOpsWorkspace({
           ? 'Tài khoản của bạn không có quyền truy cập KPI & Hoa hồng.'
           : 'Tài khoản của bạn không có quyền truy cập phân hệ này.');
       viewHost.appendChild(deny);
-      if (currentRoute === 'staff') {
+      if (currentRoute === 'staff' || isTaxAccountantShellActor(effectiveActor)) {
         const backDashBtn = doc.createElement('button');
         backDashBtn.type = 'button';
         backDashBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
-        backDashBtn.setAttribute('data-action', 'staff-denied-back-dashboard');
-        backDashBtn.textContent = 'Quay về Tổng quan';
+        backDashBtn.setAttribute('data-action', currentRoute === 'staff' ? 'staff-denied-back-dashboard' : 'tax-denied-back-dashboard');
+        backDashBtn.textContent = currentRoute === 'staff' ? 'Quay về Tổng quan' : 'Quay về Dashboard';
         backDashBtn.addEventListener('click', () => navigate('dashboard', {}, { replaceHistory: true }));
         viewHost.appendChild(backDashBtn);
       }
@@ -3661,6 +3743,15 @@ export async function openOpsWorkspace({
       if (routeParams.tab === 'ctv_requests' || routeParams.orderType === 'CTV_REQUESTS') {
         ctx.__opsOrderListState.orderType = 'CTV_REQUESTS';
       }
+      if (typeof routeParams.q === 'string') ctx.__opsOrderListState.q = routeParams.q;
+      if (typeof routeParams.vatFilter === 'string') ctx.__opsOrderListState.vatFilter = routeParams.vatFilter;
+      if (typeof routeParams.hasVatRequest === 'string') {
+        const hvr = routeParams.hasVatRequest.trim().toLowerCase();
+        if (hvr === 'no' || hvr === 'false' || hvr === 'not_requested') ctx.__opsOrderListState.vatFilter = 'not_requested';
+        else if (hvr === 'yes' || hvr === 'true' || hvr === 'requested') ctx.__opsOrderListState.vatFilter = 'requested';
+      }
+      if (typeof routeParams.vatStatus === 'string') ctx.__opsOrderListState.vatStatus = routeParams.vatStatus;
+      if (Array.isArray(routeParams.paymentSources)) ctx.__opsOrderListState.paymentSources = [...routeParams.paymentSources];
       if (typeof routeParams.needFixOnly === 'boolean') ctx.__opsOrderListState.needFixOnly = routeParams.needFixOnly;
       sharedUiState.ordersFilter = { ...ctx.__opsOrderListState };
     }
@@ -3695,6 +3786,10 @@ export async function openOpsWorkspace({
         const mod = await import('./OpsSuppliersView.js');
         if (seq !== routeSeq || isClosed) return;
         maybeCleanup = await mod.renderOpsSuppliersView(viewHost, ctx, { ...currentRouteParams });
+      } else if ((currentRoute === 'invoices' || currentRoute === 'vat') && isTaxAccountantShellActor(effectiveActor)) {
+        const mod = await import('./OpsInvoiceView.js');
+        if (seq !== routeSeq || isClosed) return;
+        maybeCleanup = await mod.renderOpsInvoiceView(viewHost, ctx, { ...currentRouteParams });
       } else if (financeDeepLink) {
         if (financeDeepLink.kind === 'standalone_subview') {
           maybeCleanup = await mountFinanceSubView(financeDeepLink.subTab, financeDeepLink.params, seq);

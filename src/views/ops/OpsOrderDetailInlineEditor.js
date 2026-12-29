@@ -17,6 +17,8 @@
  *  - Hygiene: Zero Unicode Emoji, Zero external CDN URLs.
  */
 
+import { isTaxAccountantActorUi } from '../../utils/OpsVatShared.js';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const INLINE_STYLE_ID = 'tt-ops-inline-editor-v61134-style';
 
@@ -136,20 +138,44 @@ export function isCeoRoleClient(actor = {}) {
 
 export function isTaxAccountantRoleClient(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
+  if (isTaxAccountantActorUi(actor)) return true;
   if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return false;
-  const sub = String(actor.accountingSubrole || '').trim().toLowerCase();
-  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
-  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
   const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
-  return Boolean(
-    actor.isTaxAccountant === true
-    || sub === 'accountant_tax'
-    || role === 'accountant_tax'
-    || role === 'ops_vat_only'
-    || persona === 'accountant_tax'
-    || perms.ops_vat_only === true
-    || (perms.col_BK === true && !isGeneralAccountantRoleClient(actor))
-  );
+  return Boolean(perms.col_BK === true && !isGeneralAccountantRoleClient(actor));
+}
+
+const TICKET_SERVICE_TYPE_SET = new Set(['ticket', 'tickets', 've', 'vé', 'amusement_ticket', 'attraction_ticket']);
+
+export function isTicketServiceItem(item = {}, order = {}) {
+  const svc = String(item?.serviceType || order?.serviceType || '').trim().toLowerCase();
+  if (TICKET_SERVICE_TYPE_SET.has(svc)) return true;
+  if (Array.isArray(item?.ticketLines) && item.ticketLines.length > 0) return true;
+  const ordType = String(order?.orderType || '').trim().toUpperCase();
+  if (ordType === 'RETAIL_SERVICE' && (Number(item?.ticketCount) > 0 || Number(item?.ticketQuantity) > 0)) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveTicketItemQty(item = {}) {
+  if (!item || typeof item !== 'object') return 1;
+  const direct = [item.ticketCount, item.ticketQuantity, item.quantity, item.qty]
+    .map((v) => Number(v))
+    .find((n) => Number.isFinite(n) && n > 0);
+  if (direct) return Math.round(direct);
+  const tLines = Array.isArray(item.ticketLines) && item.ticketLines.length > 0
+    ? item.ticketLines
+    : (Array.isArray(item.roomLines) ? item.roomLines : []);
+  if (tLines.length > 0) {
+    const sum = tLines.reduce((acc, ln) => {
+      const q = Number(ln?.qty ?? ln?.quantity ?? 0);
+      return acc + (Number.isFinite(q) && q > 0 ? Math.round(q) : 0);
+    }, 0);
+    if (sum > 0) return sum;
+  }
+  const paxSum = (Number(item.adults) || 0) + (Number(item.children) || 0);
+  if (paxSum > 0) return Math.round(paxSum);
+  return Math.max(1, Math.round(Number(item.roomsCount ?? item.rooms ?? 1) || 1));
 }
 
 /**
@@ -1052,8 +1078,11 @@ export function computeInlineOrderFinance(order = {}, items = []) {
   const itemMetrics = [];
 
   for (const it of activeItems) {
-    const nights = Math.max(1, Number(it.nights) || diffNights(it.checkIn, it.checkOut) || 1);
-    const rooms = Math.max(1, Number(it.roomsCount ?? it.rooms ?? 1) || 1);
+    const isTicket = isTicketServiceItem(it, order);
+    const nights = isTicket ? 1 : Math.max(1, Number(it.nights) || diffNights(it.checkIn, it.checkOut) || 1);
+    const rooms = isTicket
+      ? resolveTicketItemQty(it)
+      : Math.max(1, Number(it.roomsCount ?? it.rooms ?? 1) || 1);
     const roomLines = Array.isArray(it.roomLines) ? it.roomLines : [];
     const surcharges = Array.isArray(it.surcharges) ? it.surcharges : [];
 
@@ -1124,6 +1153,8 @@ export function computeInlineOrderFinance(order = {}, items = []) {
     totalNetSum += itemNet;
     itemMetrics.push({
       itemId: it.itemId || '',
+      isTicket,
+      quantity: rooms,
       nights,
       rooms,
       itemSell,
@@ -1343,23 +1374,29 @@ async function copyTextSafe(doc, text) {
 
 function normalizeInitialItems(order = {}, rawItems = [], ctvRequest = null) {
   if (Array.isArray(rawItems) && rawItems.length > 0) {
-    return rawItems.map((it, idx) => ({
-      ...it,
-      itemId: it.itemId || it.id || `item_${String(idx + 1).padStart(2, '0')}`,
-      serviceType: String(it.serviceType || 'hotel').toLowerCase(),
-      supplierName: String(it.supplierName || it.hotelName || it.title || 'Khách sạn').trim(),
-      checkIn: String(it.checkIn || '').slice(0, 10),
-      checkOut: String(it.checkOut || '').slice(0, 10),
-      nights: Math.max(1, Number(it.nights) || diffNights(it.checkIn, it.checkOut) || 1),
-      roomsCount: Math.max(1, Number(it.roomsCount ?? it.rooms ?? 1) || 1),
-      roomTypeName: String(it.roomTypeName || it.roomSummary || it.roomLines?.[0]?.roomName || '').trim(),
-      bedType: String(it.bedType || it.roomLines?.[0]?.bedType || 'Double').trim(),
-      paxSummary: String(it.paxSummary || `${Math.max(1, Number(it.adults) || 2)} người lớn`).trim(),
-      supplierCodeRef: String(it.supplierCodeRef || (Array.isArray(it.supplierCodes) ? it.supplierCodes.join(', ') : '') || '').trim(),
-      sellPricePerNight: it.sellPricePerNight !== undefined ? it.sellPricePerNight : (it.roomLines?.[0]?.unitSell ?? null),
-      netPricePerNight: it.netPricePerNight !== undefined ? it.netPricePerNight : (it.roomLines?.[0]?.unitNet !== undefined ? it.roomLines[0].unitNet : undefined),
-      netAmount: it.netAmount !== undefined ? it.netAmount : undefined
-    }));
+    return rawItems.map((it, idx) => {
+      const isTicket = isTicketServiceItem(it, order);
+      const ticketQty = isTicket ? resolveTicketItemQty(it) : null;
+      return {
+        ...it,
+        itemId: it.itemId || it.id || `item_${String(idx + 1).padStart(2, '0')}`,
+        serviceType: String(it.serviceType || 'hotel').toLowerCase(),
+        supplierName: String(it.supplierName || it.hotelName || it.title || (isTicket ? 'Vé vui chơi' : 'Khách sạn')).trim(),
+        serviceDate: String(it.serviceDate || it.useDate || it.checkIn || '').slice(0, 10),
+        checkIn: String(it.checkIn || '').slice(0, 10),
+        checkOut: String(it.checkOut || '').slice(0, 10),
+        nights: isTicket ? 1 : Math.max(1, Number(it.nights) || diffNights(it.checkIn, it.checkOut) || 1),
+        roomsCount: isTicket ? ticketQty : Math.max(1, Number(it.roomsCount ?? it.rooms ?? 1) || 1),
+        ...(isTicket ? { quantity: ticketQty, ticketCount: ticketQty } : {}),
+        roomTypeName: String(it.roomTypeName || it.ticketName || it.productName || it.roomSummary || it.roomLines?.[0]?.roomName || '').trim(),
+        bedType: String(it.bedType || it.roomLines?.[0]?.bedType || (isTicket ? '' : 'Double')).trim(),
+        paxSummary: String(it.paxSummary || (isTicket ? `${ticketQty} vé` : `${Math.max(1, Number(it.adults) || 2)} người lớn`)).trim(),
+        supplierCodeRef: String(it.supplierCodeRef || (Array.isArray(it.supplierCodes) ? it.supplierCodes.join(', ') : '') || '').trim(),
+        sellPricePerNight: it.sellPricePerNight !== undefined ? it.sellPricePerNight : (it.unitSell ?? it.roomLines?.[0]?.unitSell ?? null),
+        netPricePerNight: it.netPricePerNight !== undefined ? it.netPricePerNight : (it.unitNet !== undefined ? it.unitNet : (it.roomLines?.[0]?.unitNet !== undefined ? it.roomLines[0].unitNet : undefined)),
+        netAmount: it.netAmount !== undefined ? it.netAmount : undefined
+      };
+    });
   }
   if (ctvRequest && typeof ctvRequest === 'object') {
     const checkIn = String(ctvRequest.checkIn || order.checkIn || '').slice(0, 10);
@@ -1525,10 +1562,17 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       const it = state.items.find((x) => x.itemId === m.itemId);
       const fmEl = liveRefs.itemFormulaById.get(m.itemId);
       if (fmEl && it) {
-        const pNight = parseNullableNonNegativeInt(it.sellPricePerNight);
-        fmEl.textContent = pNight !== null
-          ? `${formatNumberInputDots(pNight)} \u00d7 ${m.rooms} phòng \u00d7 ${m.nights} đêm`
-          : `${m.rooms} phòng \u00d7 ${m.nights} đêm`;
+        const pUnit = parseNullableNonNegativeInt(it.sellPricePerNight ?? it.unitSell);
+        if (m.isTicket || isTicketServiceItem(it, state.order)) {
+          const qty = resolveTicketItemQty(it);
+          fmEl.textContent = pUnit !== null
+            ? `${formatNumberInputDots(pUnit)} \u00d7 ${qty} vé`
+            : `${qty} vé`;
+        } else {
+          fmEl.textContent = pUnit !== null
+            ? `${formatNumberInputDots(pUnit)} \u00d7 ${m.rooms} phòng \u00d7 ${m.nights} đêm`
+            : `${m.rooms} phòng \u00d7 ${m.nights} đêm`;
+        }
       }
     }
     return fin;
@@ -1743,8 +1787,10 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       return;
     }
     try {
+      const existingReqId = String(vatDraft.requestId || state.order.invoiceRequestId || '').trim();
       const res = await reqFn({
         orderCode: state.order.orderCode,
+        ...(existingReqId ? { requestId: existingReqId, reqId: existingReqId } : {}),
         taxCode: vatDraft.taxCode.trim(),
         companyName: vatDraft.companyName.trim(),
         companyAddress: vatDraft.companyAddress.trim(),
@@ -1754,6 +1800,11 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       });
       if (destroyed) return;
       const savedReq = res?.request || res?.invoiceRequest || {};
+      const resolvedReqId = String(savedReq.requestId || savedReq.reqId || existingReqId).trim();
+      if (resolvedReqId) {
+        vatDraft.requestId = resolvedReqId;
+        state.order.invoiceRequestId = resolvedReqId;
+      }
       vatDraft.status = String(savedReq.status || 'pending').toLowerCase();
       vatDraft.lockVersion = Math.max(0, Math.floor(Number(savedReq.lockVersion ?? (vatDraft.lockVersion + 1)) || 0));
       state.order.invoiceStatus = vatDraft.status;
@@ -1816,16 +1867,18 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
 
     const orderHasCode = hasOrderCode();
     const isPreSaveCreate = mode === 'create_from_ctv_request' && !orderHasCode;
+    const isTaxAcc = isTaxAccountantRoleClient(actor);
     const isOrderReadOnly = Boolean(
-      state.order.isLocked === true
+      isTaxAcc
+      || state.order.isLocked === true
       || isLockedConflict()
       || actor.isPersonaReadOnly === true
       || isPaymentAccountantRestrictedOnOrder(actor, state.order)
     );
-    const showNet = canActorViewNetAndProfit(actor, state.order);
-    const showActualPaid = canActorSeeActualPaid(actor);
+    const showNet = !isTaxAcc && canActorViewNetAndProfit(actor, state.order);
+    const showActualPaid = !isTaxAcc && canActorSeeActualPaid(actor);
     const canRequestVat = canActorRequestVat(actor, state.order);
-    const canEditNote = canActorEditAccountingNote(actor, state.order) && !isLockedConflict();
+    const canEditNote = !isTaxAcc && canActorEditAccountingNote(actor, state.order) && !isLockedConflict();
     const fin = computeInlineOrderFinance(state.order, state.items);
 
     const root = doc.createElement('div');
@@ -2063,10 +2116,13 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
 
     // === BLOCK 2..N: SERVICE CARDS ===
     state.items.forEach((it, idx) => {
+      const isTicket = isTicketServiceItem(it, state.order);
+      const ticketQty = isTicket ? resolveTicketItemQty(it) : 0;
       const isSvcEditing = editingServiceIds.has(it.itemId) && !isOrderReadOnly;
       const svcCard = doc.createElement('section');
       svcCard.className = 'tt-m01-card';
       svcCard.setAttribute('data-m01-service-card', it.itemId);
+      svcCard.setAttribute('data-service-type', isTicket ? 'ticket' : String(it.serviceType || 'hotel'));
       svcCard.setAttribute('data-inline-editing', isSvcEditing ? 'true' : 'false');
 
       const sHead = doc.createElement('div');
@@ -2074,7 +2130,7 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       const sHeadLeft = doc.createElement('div');
       const eyebrow = doc.createElement('div');
       eyebrow.className = 'tt-m01-lbl';
-      eyebrow.textContent = `${String(idx + 1).padStart(2, '0')} / ${String(it.serviceType || 'hotel').toUpperCase() === 'HOTEL' ? 'KHÁCH SẠN' : 'DỊCH VỤ'}`;
+      eyebrow.textContent = `${String(idx + 1).padStart(2, '0')} / ${isTicket ? 'VÉ VUI CHƠI' : (String(it.serviceType || 'hotel').toUpperCase() === 'HOTEL' ? 'KHÁCH SẠN' : 'DỊCH VỤ')}`;
       sHeadLeft.appendChild(eyebrow);
 
       if (isSvcEditing) {
@@ -2138,6 +2194,12 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
           inp.value = String(it[fieldKey] ?? '');
           inp.addEventListener('input', () => {
             it[fieldKey] = inputType === 'number' ? Math.max(1, Number(inp.value) || 1) : inp.value;
+            if (isTicket && (fieldKey === 'quantity' || fieldKey === 'ticketCount' || fieldKey === 'roomsCount')) {
+              const qVal = Math.max(1, Number(inp.value) || 1);
+              it.quantity = qVal;
+              it.ticketCount = qVal;
+              it.roomsCount = qVal;
+            }
             if (fieldKey === 'checkIn' || fieldKey === 'checkOut') {
               it.nights = diffNights(it.checkIn, it.checkOut);
             }
@@ -2155,12 +2217,20 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
         return box;
       };
 
-      const nightsCount = Math.max(1, Number(it.nights) || diffNights(it.checkIn, it.checkOut) || 1);
-      r1.append(
-        mkSvcCell('Nhận phòng', formatDateVi(it.checkIn) || '—', 'checkIn', 'date'),
-        mkSvcCell(`Trả phòng · ${nightsCount} đêm`, formatDateVi(it.checkOut) || '—', 'checkOut', 'date'),
-        mkSvcCell('Số khách', it.paxSummary || '2 người lớn', 'paxSummary', 'text')
-      );
+      const nightsCount = isTicket ? 1 : Math.max(1, Number(it.nights) || diffNights(it.checkIn, it.checkOut) || 1);
+      if (isTicket) {
+        r1.append(
+          mkSvcCell('Ngày sử dụng', formatDateVi(it.serviceDate || it.checkIn) || '—', 'serviceDate', 'date'),
+          mkSvcCell('Số lượng vé', `${ticketQty} vé`, 'quantity', 'number'),
+          mkSvcCell('Số khách', it.paxSummary || `${ticketQty} vé`, 'paxSummary', 'text')
+        );
+      } else {
+        r1.append(
+          mkSvcCell('Nhận phòng', formatDateVi(it.checkIn) || '—', 'checkIn', 'date'),
+          mkSvcCell(`Trả phòng · ${nightsCount} đêm`, formatDateVi(it.checkOut) || '—', 'checkOut', 'date'),
+          mkSvcCell('Số khách', it.paxSummary || '2 người lớn', 'paxSummary', 'text')
+        );
+      }
 
       // CODE inline input (60 FPS local state update, no re-render)
       const codeBox = doc.createElement('div');
@@ -2185,21 +2255,30 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       r1.appendChild(codeBox);
       sBody.appendChild(r1);
 
-      // Row 2: Hạng phòng | Phòng | Giường | Giá bán / đêm | NET / đêm
+      // Row 2: Hotel (Hạng phòng | Phòng | Giường | Giá bán / đêm | NET / đêm) vs Ticket (Loại vé | Số vé | Giá bán / vé | NET / vé)
       const r2 = doc.createElement('div');
       r2.className = 'tt-m01-svc-r2';
-      r2.append(
-        mkSvcCell('Hạng phòng', it.roomTypeName || '—', 'roomTypeName', 'text'),
-        mkSvcCell('Phòng', String(it.roomsCount || 1), 'roomsCount', 'number'),
-        mkSvcCell('Giường', it.bedType || 'Double', 'bedType', 'text')
-      );
+      if (isTicket) {
+        const qtyCell = mkSvcCell('Số vé', `${ticketQty} vé`, 'quantity', 'number');
+        qtyCell.setAttribute('data-ticket-qty-cell', 'true');
+        r2.append(
+          mkSvcCell('Loại vé', it.roomTypeName || it.ticketName || it.productName || '—', 'roomTypeName', 'text'),
+          qtyCell
+        );
+      } else {
+        r2.append(
+          mkSvcCell('Hạng phòng', it.roomTypeName || '—', 'roomTypeName', 'text'),
+          mkSvcCell('Phòng', String(it.roomsCount || 1), 'roomsCount', 'number'),
+          mkSvcCell('Giường', it.bedType || 'Double', 'bedType', 'text')
+        );
+      }
 
-      // Giá bán / đêm (60 FPS local DOM update only!)
+      // Giá bán / đêm (hoặc / vé) (60 FPS local DOM update only!)
       const sellBox = doc.createElement('div');
       sellBox.className = 'tt-m01-field';
       const sellLbl = doc.createElement('span');
       sellLbl.className = 'tt-m01-lbl';
-      sellLbl.textContent = 'Giá bán / đêm';
+      sellLbl.textContent = isTicket ? 'Giá bán / vé' : 'Giá bán / đêm';
       const sellInp = doc.createElement('input');
       sellInp.type = 'text';
       sellInp.inputMode = 'numeric';
@@ -2220,13 +2299,13 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       sellBox.append(sellLbl, sellInp);
       r2.appendChild(sellBox);
 
-      // NET / đêm (60 FPS local DOM update only; hidden when !showNet)
+      // NET / đêm (hoặc / vé) (60 FPS local DOM update only; hidden when !showNet or isTaxAcc)
       if (showNet) {
         const netBox = doc.createElement('div');
         netBox.className = 'tt-m01-field';
         const netLbl = doc.createElement('span');
         netLbl.className = 'tt-m01-lbl';
-        netLbl.textContent = 'NET / đêm';
+        netLbl.textContent = isTicket ? 'NET / vé' : 'NET / đêm';
         const netInp = doc.createElement('input');
         netInp.type = 'text';
         netInp.inputMode = 'numeric';
@@ -2240,7 +2319,8 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
         netInp.addEventListener('input', () => {
           const parsed = parseNullableNonNegativeInt(netInp.value);
           it.netPricePerNight = parsed;
-          it.netAmount = parsed === null ? null : Math.round(parsed * (Math.max(1, Number(it.roomsCount) || 1)) * (Math.max(1, Number(it.nights) || 1)));
+          const mult = isTicket ? resolveTicketItemQty(it) : ((Math.max(1, Number(it.roomsCount) || 1)) * (Math.max(1, Number(it.nights) || 1)));
+          it.netAmount = parsed === null ? null : Math.round(parsed * mult);
           it.netStatus = parsed === null ? 'missing' : 'entered';
           dirty = true;
           updateLiveFinanceDom();
@@ -2269,19 +2349,22 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       sfLeft.className = 'tt-m01-svc-foot-left';
 
       if (!isOrderReadOnly) {
-        const addRoomBtn = doc.createElement('button');
-        addRoomBtn.type = 'button';
-        addRoomBtn.className = 'tt-m01-link-btn';
-        addRoomBtn.setAttribute('data-action', 'add-room-line');
-        addRoomBtn.setAttribute('data-item-id', it.itemId);
-        addRoomBtn.textContent = '+ Thêm hạng phòng';
-        addRoomBtn.addEventListener('click', () => {
-          if (!Array.isArray(it.roomLines)) it.roomLines = [];
-          it.roomLines.push({ roomName: 'Hạng phòng mới', qty: 1, nights: nightsCount, unitSell: null, unitNet: null, netStatus: 'missing' });
-          dirty = true;
-          updateLiveFinanceDom();
-          onToast('Đã thêm hạng phòng mới.', 'info');
-        });
+        if (!isTicket) {
+          const addRoomBtn = doc.createElement('button');
+          addRoomBtn.type = 'button';
+          addRoomBtn.className = 'tt-m01-link-btn';
+          addRoomBtn.setAttribute('data-action', 'add-room-line');
+          addRoomBtn.setAttribute('data-item-id', it.itemId);
+          addRoomBtn.textContent = '+ Thêm hạng phòng';
+          addRoomBtn.addEventListener('click', () => {
+            if (!Array.isArray(it.roomLines)) it.roomLines = [];
+            it.roomLines.push({ roomName: 'Hạng phòng mới', qty: 1, nights: nightsCount, unitSell: null, unitNet: null, netStatus: 'missing' });
+            dirty = true;
+            updateLiveFinanceDom();
+            onToast('Đã thêm hạng phòng mới.', 'info');
+          });
+          sfLeft.appendChild(addRoomBtn);
+        }
 
         const addSurBtn = doc.createElement('button');
         addSurBtn.type = 'button';
@@ -2296,41 +2379,43 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
           updateLiveFinanceDom();
           onToast('Đã thêm dòng phụ thu.', 'info');
         });
-        sfLeft.append(addRoomBtn, addSurBtn);
+        sfLeft.appendChild(addSurBtn);
       }
 
       const sfRight = doc.createElement('div');
       sfRight.className = 'tt-m01-svc-foot-right';
 
-      const sendSupBtn = doc.createElement('button');
-      sendSupBtn.type = 'button';
-      sendSupBtn.className = 'tt-m01-outline-btn';
-      sendSupBtn.setAttribute('data-action', 'send-supplier');
-      sendSupBtn.setAttribute('data-requires-order-code', 'email_supplier');
-      sendSupBtn.disabled = !orderHasCode;
-      sendSupBtn.title = orderHasCode ? 'Gửi email đặt phòng cho NCC' : 'Lưu đơn để cấp mã TIMESBK trước khi Gửi NCC';
-      sendSupBtn.append(createIconSvg(doc, 'mail', 14), doc.createTextNode('Gửi NCC'));
-      sendSupBtn.addEventListener('click', () => {
-        if (!orderHasCode) return;
-        if (onSendSupplier) onSendSupplier({ orderCode: state.order.orderCode, item: it });
-        else if (onActionNavigate) onActionNavigate('email_supplier', { orderCode: state.order.orderCode, itemId: it.itemId });
-      });
+      if (!isTaxAcc) {
+        const sendSupBtn = doc.createElement('button');
+        sendSupBtn.type = 'button';
+        sendSupBtn.className = 'tt-m01-outline-btn';
+        sendSupBtn.setAttribute('data-action', 'send-supplier');
+        sendSupBtn.setAttribute('data-requires-order-code', 'email_supplier');
+        sendSupBtn.disabled = !orderHasCode;
+        sendSupBtn.title = orderHasCode ? 'Gửi email đặt phòng cho NCC' : 'Lưu đơn để cấp mã TIMESBK trước khi Gửi NCC';
+        sendSupBtn.append(createIconSvg(doc, 'mail', 14), doc.createTextNode('Gửi NCC'));
+        sendSupBtn.addEventListener('click', () => {
+          if (!orderHasCode) return;
+          if (onSendSupplier) onSendSupplier({ orderCode: state.order.orderCode, item: it });
+          else if (onActionNavigate) onActionNavigate('email_supplier', { orderCode: state.order.orderCode, itemId: it.itemId });
+        });
 
-      const sendCustBtn = doc.createElement('button');
-      sendCustBtn.type = 'button';
-      sendCustBtn.className = 'tt-m01-outline-btn';
-      sendCustBtn.setAttribute('data-action', 'send-customer');
-      sendCustBtn.setAttribute('data-requires-order-code', 'email_customer');
-      sendCustBtn.disabled = !orderHasCode;
-      sendCustBtn.title = orderHasCode ? 'Gửi email xác nhận cho khách' : 'Lưu đơn để cấp mã TIMESBK trước khi Gửi khách';
-      sendCustBtn.append(createIconSvg(doc, 'send', 14), doc.createTextNode('Gửi khách'));
-      sendCustBtn.addEventListener('click', () => {
-        if (!orderHasCode) return;
-        if (onSendCustomer) onSendCustomer({ orderCode: state.order.orderCode, item: it });
-        else if (onActionNavigate) onActionNavigate('email_customer', { orderCode: state.order.orderCode, itemId: it.itemId });
-      });
+        const sendCustBtn = doc.createElement('button');
+        sendCustBtn.type = 'button';
+        sendCustBtn.className = 'tt-m01-outline-btn';
+        sendCustBtn.setAttribute('data-action', 'send-customer');
+        sendCustBtn.setAttribute('data-requires-order-code', 'email_customer');
+        sendCustBtn.disabled = !orderHasCode;
+        sendCustBtn.title = orderHasCode ? 'Gửi email xác nhận cho khách' : 'Lưu đơn để cấp mã TIMESBK trước khi Gửi khách';
+        sendCustBtn.append(createIconSvg(doc, 'send', 14), doc.createTextNode('Gửi khách'));
+        sendCustBtn.addEventListener('click', () => {
+          if (!orderHasCode) return;
+          if (onSendCustomer) onSendCustomer({ orderCode: state.order.orderCode, item: it });
+          else if (onActionNavigate) onActionNavigate('email_customer', { orderCode: state.order.orderCode, itemId: it.itemId });
+        });
 
-      sfRight.append(sendSupBtn, sendCustBtn);
+        sfRight.append(sendSupBtn, sendCustBtn);
+      }
       svcFoot.append(sfLeft, sfRight);
       sBody.appendChild(svcFoot);
       svcCard.appendChild(sBody);
@@ -2448,12 +2533,12 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       return v;
     };
 
-    // Row 1 & 2: Tổng phải thu, Đã thu
-    liveRefs.totalReceivableEl = addFinRow('total_receivable', 'Tổng phải thu', formatVndDots(fin.totalReceivable));
+    // Row 1 & 2: Tổng phải thu (hoặc Tổng thu khách cho KT Thuế), Đã thu
+    liveRefs.totalReceivableEl = addFinRow('total_receivable', isTaxAcc ? 'Tổng thu khách' : 'Tổng phải thu', formatVndDots(fin.totalReceivable));
     liveRefs.actualReceivedEl = addFinRow('actual_received', 'Đã thu', formatVndDots(fin.actualReceived));
 
-    // Row 3: Còn phải thu + Tạo QR (Desktop ONLY inside card; Mobile puts it on sticky bottom bar without duplicating!)
-    if (!isMobile) {
+    // Row 3: Còn phải thu + Tạo QR (Desktop ONLY inside card; Mobile puts it on sticky bottom bar without duplicating! Tax Accountant hides Tạo QR)
+    if (!isMobile || isTaxAcc) {
       const remBox = doc.createElement('div');
       remBox.className = 'tt-m01-rem-box';
       remBox.setAttribute('data-fin-row', 'remaining_receivable');
@@ -2467,35 +2552,40 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       remVal.textContent = formatVndDots(fin.remainingReceivable);
       liveRefs.remainingReceivableEl = remVal;
       remLeft.append(remLbl, remVal);
+      remBox.appendChild(remLeft);
 
-      const qrBtn = doc.createElement('button');
-      qrBtn.type = 'button';
-      qrBtn.className = 'tt-m01-outline-btn';
-      qrBtn.setAttribute('data-action', 'create-qr');
-      qrBtn.setAttribute('data-requires-order-code', 'qr');
-      qrBtn.disabled = !orderHasCode;
-      qrBtn.title = orderHasCode ? 'Tạo QR thanh toán' : 'Lưu đơn để cấp mã TIMESBK trước khi Tạo QR';
-      qrBtn.append(createIconSvg(doc, 'qr', 14), doc.createTextNode('Tạo QR'));
-      qrBtn.addEventListener('click', () => {
-        if (!orderHasCode) return;
-        if (onCreateQr) onCreateQr(state.order);
-        else if (onActionNavigate) onActionNavigate('qr', { orderCode: state.order.orderCode });
-      });
-      remBox.append(remLeft, qrBtn);
+      if (!isTaxAcc) {
+        const qrBtn = doc.createElement('button');
+        qrBtn.type = 'button';
+        qrBtn.className = 'tt-m01-outline-btn';
+        qrBtn.setAttribute('data-action', 'create-qr');
+        qrBtn.setAttribute('data-requires-order-code', 'qr');
+        qrBtn.disabled = !orderHasCode;
+        qrBtn.title = orderHasCode ? 'Tạo QR thanh toán' : 'Lưu đơn để cấp mã TIMESBK trước khi Tạo QR';
+        qrBtn.append(createIconSvg(doc, 'qr', 14), doc.createTextNode('Tạo QR'));
+        qrBtn.addEventListener('click', () => {
+          if (!orderHasCode) return;
+          if (onCreateQr) onCreateQr(state.order);
+          else if (onActionNavigate) onActionNavigate('qr', { orderCode: state.order.orderCode });
+        });
+        remBox.appendChild(qrBtn);
+      }
       finBody.appendChild(remBox);
     }
 
-    // Row 4, 5, 6 (+2 optional rows for Founder/KTTH/KTTT): Tổng NET, Tổng phải chi, [Đã chi, Còn phải chi], Lợi nhuận
-    if (showNet) {
-      liveRefs.totalNetEl = addFinRow('total_net', 'Tổng NET', fin.hasCompleteNet ? formatVndDots(fin.totalNet) : 'Chờ NET', fin.hasCompleteNet ? 'is-val' : 'is-wait');
-    }
-    liveRefs.totalPayableEl = addFinRow('total_payable', 'Tổng phải chi', fin.hasCompleteNet ? formatVndDots(fin.totalPayable) : 'Chờ NET', fin.hasCompleteNet ? 'is-brand' : 'is-wait');
-    if (showActualPaid) {
-      liveRefs.actualPaidEl = addFinRow('actual_paid', 'Đã chi (thực chi)', formatVndDots(fin.actualPaid));
-      liveRefs.remainingPayableEl = addFinRow('remaining_payable', 'Còn phải chi', fin.hasCompleteNet ? formatVndDots(fin.remainingPayable) : 'Chờ NET');
-    }
-    if (showNet) {
-      liveRefs.profitEl = addFinRow('order_profit', 'Lợi nhuận', fin.hasCompleteNet ? formatVndDots(fin.orderProfit) : 'Chờ NET', fin.hasCompleteNet ? 'is-brand' : 'is-wait');
+    // Row 4, 5, 6 (+2 optional rows for Founder/KTTH/KTTT): STRICTLY HIDDEN for Tax Accountant (0 DOM nodes!)
+    if (!isTaxAcc) {
+      if (showNet) {
+        liveRefs.totalNetEl = addFinRow('total_net', 'Tổng NET', fin.hasCompleteNet ? formatVndDots(fin.totalNet) : 'Chờ NET', fin.hasCompleteNet ? 'is-val' : 'is-wait');
+      }
+      liveRefs.totalPayableEl = addFinRow('total_payable', 'Tổng phải chi', fin.hasCompleteNet ? formatVndDots(fin.totalPayable) : 'Chờ NET', fin.hasCompleteNet ? 'is-brand' : 'is-wait');
+      if (showActualPaid) {
+        liveRefs.actualPaidEl = addFinRow('actual_paid', 'Đã chi (thực chi)', formatVndDots(fin.actualPaid));
+        liveRefs.remainingPayableEl = addFinRow('remaining_payable', 'Còn phải chi', fin.hasCompleteNet ? formatVndDots(fin.remainingPayable) : 'Chờ NET');
+      }
+      if (showNet) {
+        liveRefs.profitEl = addFinRow('order_profit', 'Lợi nhuận', fin.hasCompleteNet ? formatVndDots(fin.orderProfit) : 'Chờ NET', fin.hasCompleteNet ? 'is-brand' : 'is-wait');
+      }
     }
 
     finBody.appendChild(doc.createElement('div')).className = 'tt-m01-divider';
@@ -2509,7 +2599,28 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
     vatRow.appendChild(vatLbl);
 
     const vatStatusLabel = VAT_STATUS_LABELS_VI[vatDraft.status] || '';
-    if (canRequestVat) {
+    const openSingleVatRecord = () => {
+      if (!orderHasCode || !onActionNavigate) return;
+      const reqId = String(vatDraft.requestId || state.order.invoiceRequestId || '').trim();
+      onActionNavigate('vat', {
+        orderCode: state.order.orderCode,
+        ...(reqId ? { requestId: reqId } : {}),
+        ...(isTaxAcc
+          ? { initialSubTab: 'requests', mode: 'tax_queue' }
+          : { mode: 'sales_form', forceSalesForm: true })
+      });
+    };
+    if (isTaxAcc) {
+      const openVatBtn = doc.createElement('button');
+      openVatBtn.type = 'button';
+      openVatBtn.className = 'tt-m01-edit-btn';
+      openVatBtn.setAttribute('data-action', 'open-vat-page');
+      openVatBtn.setAttribute('data-requires-order-code', 'vat');
+      openVatBtn.disabled = !orderHasCode;
+      openVatBtn.textContent = vatStatusLabel ? `Hồ sơ VAT: ${vatStatusLabel}` : 'Mở hồ sơ VAT';
+      openVatBtn.addEventListener('click', openSingleVatRecord);
+      vatRow.appendChild(openVatBtn);
+    } else if (canRequestVat) {
       const vatTrigger = doc.createElement('button');
       vatTrigger.type = 'button';
       vatTrigger.className = 'tt-m01-edit-btn';
@@ -2518,7 +2629,7 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       vatTrigger.disabled = !orderHasCode;
       vatTrigger.title = orderHasCode ? 'Mở form yêu cầu xuất hóa đơn VAT' : 'Lưu đơn để cấp mã TIMESBK trước khi Yêu cầu VAT';
       vatTrigger.append(
-        doc.createTextNode(vatStatusLabel ? `VAT: ${vatStatusLabel}` : 'Yêu cầu VAT'),
+        doc.createTextNode(vatStatusLabel ? `VAT: ${vatStatusLabel}` : 'Yêu cầu xuất VAT'),
         createIconSvg(doc, 'chevron', 13)
       );
       vatTrigger.addEventListener('click', () => {
@@ -2535,7 +2646,7 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
     }
     finBody.appendChild(vatRow);
 
-    if (vatOpen && canRequestVat && orderHasCode) {
+    if (!isTaxAcc && vatOpen && canRequestVat && orderHasCode) {
       const vatBox = doc.createElement('div');
       vatBox.className = 'tt-m01-vat-form';
       vatBox.setAttribute('data-inline-vat-form', 'true');
@@ -2589,71 +2700,82 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
         vatSubmit.addEventListener('click', handleSubmitInlineVat);
         vatBox.appendChild(vatSubmit);
       }
+      if (onActionNavigate) {
+        const openFullVatBtn = doc.createElement('button');
+        openFullVatBtn.type = 'button';
+        openFullVatBtn.className = 'tt-m01-outline-btn';
+        openFullVatBtn.setAttribute('data-action', 'open-vat-page');
+        openFullVatBtn.textContent = 'Mở hồ sơ VAT đầy đủ';
+        openFullVatBtn.addEventListener('click', openSingleVatRecord);
+        vatBox.appendChild(openFullVatBtn);
+      }
       finBody.appendChild(vatBox);
     }
 
-    // === DÒNG THANH TOÁN NCC (Xổ nghiệp vụ theo đúng quyền) ===
-    const payRow = doc.createElement('div');
-    payRow.className = 'tt-m01-fin-row';
-    payRow.setAttribute('data-fin-row', 'supplier_payment');
-    const payLbl = doc.createElement('span');
-    payLbl.textContent = 'Thanh toán NCC';
-    const payBtn = doc.createElement('button');
-    payBtn.type = 'button';
-    payBtn.className = 'tt-m01-edit-btn';
-    payBtn.style.color = '#4B5563';
-    payBtn.setAttribute('data-action', 'toggle-supplier-payment');
-    const dueTxt = state.order.nextPaymentDueDate
-      ? formatDateVi(state.order.nextPaymentDueDate)
-      : (state.order.proposedPaymentDueDate ? `Đề xuất ${formatDateVi(state.order.proposedPaymentDueDate)}` : 'Chưa có hạn');
-    payBtn.append(doc.createTextNode(dueTxt), createIconSvg(doc, 'chevron', 13));
-    payBtn.addEventListener('click', () => {
-      payPanelOpen = !payPanelOpen;
-      render();
-    });
-    payRow.append(payLbl, payBtn);
-    finBody.appendChild(payRow);
+    // === DÒNG THANH TOÁN NCC (Xổ nghiệp vụ theo đúng quyền — ẨN HOÀN TOÀN với Kế toán Thuế) ===
+    if (!isTaxAcc) {
+      const payRow = doc.createElement('div');
+      payRow.className = 'tt-m01-fin-row';
+      payRow.setAttribute('data-fin-row', 'supplier_payment');
+      const payLbl = doc.createElement('span');
+      payLbl.textContent = 'Thanh toán NCC';
+      const payBtn = doc.createElement('button');
+      payBtn.type = 'button';
+      payBtn.className = 'tt-m01-edit-btn';
+      payBtn.style.color = '#4B5563';
+      payBtn.setAttribute('data-action', 'toggle-supplier-payment');
+      const dueTxt = state.order.nextPaymentDueDate
+        ? formatDateVi(state.order.nextPaymentDueDate)
+        : (state.order.proposedPaymentDueDate ? `Đề xuất ${formatDateVi(state.order.proposedPaymentDueDate)}` : 'Chưa có hạn');
+      payBtn.append(doc.createTextNode(dueTxt), createIconSvg(doc, 'chevron', 13));
+      payBtn.addEventListener('click', () => {
+        payPanelOpen = !payPanelOpen;
+        render();
+      });
+      payRow.append(payLbl, payBtn);
+      finBody.appendChild(payRow);
 
-    if (payPanelOpen && orderHasCode) {
-      const payBox = doc.createElement('div');
-      payBox.className = 'tt-m01-pay-panel';
-      payBox.setAttribute('data-supplier-payment-panel', 'true');
-      if (showActualPaid) {
-        const hint = doc.createElement('div');
-        hint.className = 'tt-m01-lbl';
-        hint.textContent = 'Nghiệp vụ chi NCC theo quyền Kế toán / Founder.';
-        payBox.appendChild(hint);
-        const btnOpenFin = doc.createElement('button');
-        btnOpenFin.type = 'button';
-        btnOpenFin.className = 'tt-m01-outline-btn';
-        btnOpenFin.setAttribute('data-action', 'open-disbursement-hub');
-        btnOpenFin.textContent = 'Mở Lịch thanh toán / Phiếu chi NCC';
-        btnOpenFin.addEventListener('click', () => {
-          if (onActionNavigate) onActionNavigate('disbursement', { orderCode: state.order.orderCode });
-        });
-        payBox.appendChild(btnOpenFin);
-      } else {
-        // Sales can ONLY propose payment due date — NEVER approve disbursement or create PC
-        const dueLbl = doc.createElement('span');
-        dueLbl.className = 'tt-m01-lbl';
-        dueLbl.textContent = 'Đề xuất hạn thanh toán NCC (Sales chỉ đề xuất, không tự duyệt chi)';
-        const dueInp = doc.createElement('input');
-        dueInp.type = 'date';
-        dueInp.className = 'tt-m01-input';
-        dueInp.setAttribute('data-field', 'proposedPaymentDueDate');
-        dueInp.value = payProposalDraft.dueDate;
-        dueInp.readOnly = isOrderReadOnly;
-        dueInp.addEventListener('input', () => { payProposalDraft.dueDate = dueInp.value; });
-        const propBtn = doc.createElement('button');
-        propBtn.type = 'button';
-        propBtn.className = 'tt-m01-outline-btn';
-        propBtn.setAttribute('data-action', 'submit-propose-due-date');
-        propBtn.disabled = isOrderReadOnly;
-        propBtn.textContent = 'Gửi đề xuất hạn thanh toán';
-        propBtn.addEventListener('click', handleProposeDueDate);
-        payBox.append(dueLbl, dueInp, propBtn);
+      if (payPanelOpen && orderHasCode) {
+        const payBox = doc.createElement('div');
+        payBox.className = 'tt-m01-pay-panel';
+        payBox.setAttribute('data-supplier-payment-panel', 'true');
+        if (showActualPaid) {
+          const hint = doc.createElement('div');
+          hint.className = 'tt-m01-lbl';
+          hint.textContent = 'Nghiệp vụ chi NCC theo quyền Kế toán / Founder.';
+          payBox.appendChild(hint);
+          const btnOpenFin = doc.createElement('button');
+          btnOpenFin.type = 'button';
+          btnOpenFin.className = 'tt-m01-outline-btn';
+          btnOpenFin.setAttribute('data-action', 'open-disbursement-hub');
+          btnOpenFin.textContent = 'Mở Lịch thanh toán / Phiếu chi NCC';
+          btnOpenFin.addEventListener('click', () => {
+            if (onActionNavigate) onActionNavigate('disbursement', { orderCode: state.order.orderCode });
+          });
+          payBox.appendChild(btnOpenFin);
+        } else {
+          // Sales can ONLY propose payment due date — NEVER approve disbursement or create PC
+          const dueLbl = doc.createElement('span');
+          dueLbl.className = 'tt-m01-lbl';
+          dueLbl.textContent = 'Đề xuất hạn thanh toán NCC (Sales chỉ đề xuất, không tự duyệt chi)';
+          const dueInp = doc.createElement('input');
+          dueInp.type = 'date';
+          dueInp.className = 'tt-m01-input';
+          dueInp.setAttribute('data-field', 'proposedPaymentDueDate');
+          dueInp.value = payProposalDraft.dueDate;
+          dueInp.readOnly = isOrderReadOnly;
+          dueInp.addEventListener('input', () => { payProposalDraft.dueDate = dueInp.value; });
+          const propBtn = doc.createElement('button');
+          propBtn.type = 'button';
+          propBtn.className = 'tt-m01-outline-btn';
+          propBtn.setAttribute('data-action', 'submit-propose-due-date');
+          propBtn.disabled = isOrderReadOnly;
+          propBtn.textContent = 'Gửi đề xuất hạn thanh toán';
+          propBtn.addEventListener('click', handleProposeDueDate);
+          payBox.append(dueLbl, dueInp, propBtn);
+        }
+        finBody.appendChild(payBox);
       }
-      finBody.appendChild(payBox);
     }
 
     finCard.appendChild(finBody);
@@ -2675,8 +2797,8 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
     grid.append(colLeft, colRight);
     root.appendChild(grid);
 
-    // Mobile Sticky Bottom Bar (IMG_02: Còn phải thu + Tạo QR + Lưu thay đổi)
-    if (isMobile) {
+    // Mobile Sticky Bottom Bar (IMG_02: Còn phải thu + Tạo QR + Lưu thay đổi — hidden for read-only Tax Accountant)
+    if (isMobile && !isTaxAcc) {
       const sticky = doc.createElement('div');
       sticky.className = 'tt-m01-sticky-bar';
       sticky.setAttribute('data-m01-mobile-sticky-bar', 'true');

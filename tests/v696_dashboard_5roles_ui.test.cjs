@@ -267,32 +267,65 @@ test('v6.9.6 [1/8] Founder & Manager Dashboard: palette, 4 shortcuts, 4 filters,
   cleanMgr();
 }));
 
-test('v6.9.6 [2/8] Tax Accountant NV006 ([1.2]): exact 4 VAT shortcuts, honest 0/real invoice counts, progress bar, ZERO NET/Profit/Commission/DirectorDebt leak', withDom(async (win, doc) => {
+test('v6.9.6 [2/8] Tax Accountant (Thẻ 33 IMG_12/13): 4 KPI cards, Ưu tiên hôm nay, Đối chiếu đơn hàng, inline Báo cáo thuế 4 tab & ZERO NET/Profit/Commission/DirectorDebt leak', withDom(async (win, doc) => {
   const { renderOpsDashboardView } = await importEsm('src', 'views', 'ops', 'OpsDashboardView.js');
+  const navCalls = [];
   const host = doc.createElement('div');
   doc.body.appendChild(host);
 
   const cleanup = await renderOpsDashboardView(host, {
     doc,
-    actor: { email: 'thue@timestravel.vn', staffId: 'NV006', staffRole: 'accountant_tax', isTaxAccountant: true, accountingSubrole: 'accountant_tax' },
+    actor: { email: 'thue@timestravel.vn', staffRole: 'accountant_tax', isTaxAccountant: true, accountingSubrole: 'accountant_tax', permissions: { col_BK: true, col_AS: false } },
     client: {
       getRoleDashboardV696: async () => ({
         ok: true,
         roleKey: 'accountant_tax',
         ym: '2026-12',
-        invoiceOverview: {
-          pendingVatRequests: 8,
-          issuedInvoices: 36,
-          missingSupplierInvoices: 6,
-          receivedSupplierInvoices: 28,
-          missingVatInfoOrders: 3,
-          pendingDocChecks: 4,
-          outputCoverageNumerator: 36,
-          outputCoverageDenominator: 44
+        kpiCards: {
+          openAllPeriodsCount: 11,
+          overdueCount: 2,
+          dueTodayCount: 3,
+          salesUpdatedCount: 4
         },
-        actionQueue: {
-          missingCustomerInfo: 3,
-          reconcileSupplierInvoices: 6
+        priorityToday: [
+          {
+            orderCode: 'TIMESBK8001',
+            requestId: 'vat_8001',
+            companyName: 'Công ty Du lịch Ánh Dương',
+            branchCode: 'VPĐN',
+            salesName: 'Nguyễn An',
+            requestedInvoiceAmount: 12_000_000,
+            internalDeadline: '2026-12-20',
+            dueState: 'overdue',
+            vatBucket: { bucket: 'unaccepted', labelVi: 'Chờ tiếp nhận' }
+          },
+          {
+            orderCode: 'TIMESBK8002',
+            requestId: 'vat_8002',
+            companyName: 'Công ty Sao Mai',
+            branchCode: 'VPHN',
+            salesName: 'Trần Bình',
+            requestedInvoiceAmount: 8_500_000,
+            internalDeadline: '2026-12-29',
+            dueState: 'due_today',
+            vatBucket: { bucket: 'sales_updated', labelVi: 'Sales đã bổ sung' }
+          }
+        ],
+        orderReconciliation: {
+          totalOrdersInPeriod: 20,
+          companyBankUnrequestedCount: 5,
+          companyBankUnissuedCount: 7,
+          pendingDiffCheckCount: 1,
+          items: [
+            {
+              orderCode: 'TIMESBK8010',
+              customerOrCompanyName: 'Khách Đoàn ABC',
+              paymentSourcesLabel: 'TK Công ty',
+              totalReceivable: 18_000_000,
+              branchCode: 'VPĐN',
+              salesName: 'Nguyễn An'
+            }
+          ]
         },
         // Attempted hostile leak fields MUST be completely ignored by UI
         totalNet: 999_000_000,
@@ -301,32 +334,39 @@ test('v6.9.6 [2/8] Tax Accountant NV006 ([1.2]): exact 4 VAT shortcuts, honest 0
         directorDebt: { balanceVnd: 55_000_000 }
       })
     },
-    onNavigate: () => {}
+    onNavigate: (r, p) => navCalls.push({ route: r, params: p })
   });
   await tick(50);
 
-  const taxBtns = Array.from(host.querySelectorAll('[data-tax-shortcut]'));
-  assert.equal(taxBtns.length, 4, 'NV006 MUST have exactly 4 circular VAT shortcut buttons');
+  const kpiCards = Array.from(host.querySelectorAll('[data-tax-kpi]'));
+  assert.equal(kpiCards.length, 4, 'Tax Accountant Dashboard MUST render 4 KPI cards');
   assert.deepEqual(
-    taxBtns.map((b) => b.textContent.trim()),
-    ['Yêu cầu VAT', 'HĐ đầu ra', 'HĐ đầu vào', 'Báo cáo thuế']
+    kpiCards.map((c) => c.getAttribute('data-tax-kpi')),
+    ['open_all', 'overdue', 'due_today', 'sales_updated']
   );
 
   for (const expected of [
-    'Kế toán thuế', 'Kỳ hóa đơn', 'Tổng quan hóa đơn',
-    'Yêu cầu VAT chờ xử lý', '8 đơn', 'Đã xuất hóa đơn', '36 đơn',
-    'HĐ NCC chưa nhận', '6 hồ sơ', 'HĐ NCC đã nhận', '28 hồ sơ',
-    'Thiếu thông tin xuất VAT', '3 đơn', 'Chờ kiểm tra chứng từ', '4 hồ sơ',
-    'Tình hình chứng từ', 'Đầu ra đã có HĐ', '36 / 44',
-    'Bổ sung thông tin khách hàng', 'Đối chiếu hóa đơn NCC'
+    'Kế toán thuế', 'Báo cáo thuế',
+    'VAT còn mở (mọi kỳ)', '11', 'Quá hạn', '2', 'Đến hạn hôm nay', '3', 'Sales đã bổ sung', '4',
+    'Ưu tiên hôm nay', 'Xem tất cả', 'TIMESBK8001', 'Công ty Du lịch Ánh Dương',
+    'Đối chiếu đơn hàng', 'Rà soát đơn', 'Xem đơn', 'TIMESBK8010', 'Thu TK công ty chưa yêu cầu VAT'
   ]) {
-    assert.ok(host.textContent.includes(expected), `NV006 missing: ${expected}`);
+    assert.ok(host.textContent.includes(expected), `Tax Dashboard missing: ${expected}`);
   }
+
+  // Click KPI card & Rà soát đơn navigate with exact filters
+  host.querySelector('[data-tax-kpi="overdue"]').click();
+  assert.equal(navCalls[navCalls.length - 1].route, 'invoices');
+  assert.equal(navCalls[navCalls.length - 1].params.filterOverdue, true);
+
+  host.querySelector('[data-action="tax-reconcile-review-orders"]').click();
+  assert.equal(navCalls[navCalls.length - 1].route, 'orders');
+  assert.equal(navCalls[navCalls.length - 1].params.hasVatRequest, 'no');
 
   // Strict zero-leak check on DOM
   const text = host.textContent;
   for (const forbidden of ['NET', 'Lợi nhuận', 'Hoa hồng', 'Công nợ Giám đốc', 'Top Sales', '999.000.000', '888.000.000', '77.000.000', '55.000.000']) {
-    assert.equal(text.includes(forbidden), false, `NV006 DOM MUST NOT leak forbidden string: ${forbidden}`);
+    assert.equal(text.includes(forbidden), false, `Tax Accountant DOM MUST NOT leak forbidden string: ${forbidden}`);
   }
   cleanup();
 
@@ -335,24 +375,20 @@ test('v6.9.6 [2/8] Tax Accountant NV006 ([1.2]): exact 4 VAT shortcuts, honest 0
   doc.body.appendChild(zeroHost);
   const cleanZero = await renderOpsDashboardView(zeroHost, {
     doc,
-    actor: { email: 'thue@timestravel.vn', staffId: 'NV006', accountingSubrole: 'accountant_tax' },
+    actor: { email: 'thue@timestravel.vn', accountingSubrole: 'accountant_tax' },
     client: {
       getRoleDashboardV696: async () => ({
         ok: true,
         roleKey: 'accountant_tax',
-        invoiceOverview: {
-          pendingVatRequests: 0, issuedInvoices: 0, missingSupplierInvoices: 0,
-          receivedSupplierInvoices: 0, missingVatInfoOrders: 0, pendingDocChecks: 0,
-          outputCoverageNumerator: 0, outputCoverageDenominator: 0
-        },
-        actionQueue: { missingCustomerInfo: 0, reconcileSupplierInvoices: 0 }
+        kpiCards: { openAllPeriodsCount: 0, overdueCount: 0, dueTodayCount: 0, salesUpdatedCount: 0 },
+        priorityToday: [],
+        orderReconciliation: { companyBankUnrequestedCount: 0, companyBankUnissuedCount: 0, pendingDiffCheckCount: 0, items: [] }
       })
     }
   });
   await tick(50);
-  assert.ok(zeroHost.textContent.includes('0 / 0'));
-  assert.ok(zeroHost.textContent.includes('0 đơn'));
-  assert.ok(zeroHost.textContent.includes('0 hồ sơ'));
+  assert.equal(zeroHost.querySelector('[data-tax-kpi="open_all"] .ops-tax-kpi-num').textContent.trim(), '0');
+  assert.ok(zeroHost.textContent.includes('Hiện không có hồ sơ VAT nào cần ưu tiên xử lý.'));
   cleanZero();
 }));
 
@@ -659,11 +695,16 @@ test('v6.9.6 [7/8] Wave 0 OpsWorkspaceApp + ops-workspace.css: iPhone header TIM
   assert.equal(resolveBottomNavVisibleRoutes(salesActor).length, 5);
   assert.ok(resolveBottomNavVisibleRoutes(salesActor).includes('quick-order'));
 
-  for (const acc of [nv005Actor, nv006Actor, nv007Actor]) {
+  for (const acc of [nv005Actor, nv007Actor]) {
     const routes = resolveBottomNavVisibleRoutes(acc);
     assert.equal(routes.length, 4, `${acc.staffId} MUST have 4 bottom-nav items`);
     assert.equal(routes.includes('quick-order'), false, `${acc.staffId} MUST omit Tạo nhanh from bottom nav`);
   }
+  // Thẻ 33: Tax Accountant has dedicated 3-item primary navigation (Dashboard | Danh sách đơn | Hóa đơn VAT)
+  assert.deepEqual(
+    resolveBottomNavVisibleRoutes(nv006Actor),
+    ['dashboard', 'orders', 'invoices']
+  );
 
   // Verify M11.12 guide keys for all 5 roles
   assert.equal(resolveRoleGuideKey(founderActor), 'founder_manager');
@@ -692,15 +733,16 @@ test('v6.9.6 [7/8] Wave 0 OpsWorkspaceApp + ops-workspace.css: iPhone header TIM
     client: makeClient(nv006Actor, {
       ok: true,
       roleKey: 'accountant_tax',
-      invoiceOverview: { pendingVatRequests: 2, issuedInvoices: 5, missingSupplierInvoices: 1, receivedSupplierInvoices: 3, missingVatInfoOrders: 0, pendingDocChecks: 1, outputCoverageNumerator: 5, outputCoverageDenominator: 7 },
-      actionQueue: { missingCustomerInfo: 0, reconcileSupplierInvoices: 1 }
+      kpiCards: { openAllPeriodsCount: 2, overdueCount: 1, dueTodayCount: 1, salesUpdatedCount: 0 },
+      priorityToday: [],
+      orderReconciliation: { companyBankUnrequestedCount: 1, companyBankUnissuedCount: 1, pendingDiffCheckCount: 0, items: [] }
     })
   });
   await tick(70);
 
   const bnavTax = taxHandle.rootEl.querySelector('.ops-bottom-nav');
-  assert.equal(bnavTax.getAttribute('data-bnav-count'), '4');
-  assert.ok(bnavTax.classList.contains('ops-bottom-nav-4'));
+  assert.equal(bnavTax.getAttribute('data-bnav-count'), '3');
+  assert.ok(bnavTax.classList.contains('ops-bottom-nav-3'));
   assert.equal(taxHandle.rootEl.querySelector('.ops-ctv-req-nav-btn').hidden, true);
   assert.ok(taxHandle.rootEl.querySelector('.ops-brand-mark').textContent.includes('TIMES TRAVEL'));
   assert.equal(taxHandle.rootEl.querySelector('.ops-exit-lbl-mobile').textContent.trim(), 'Quay lại');
@@ -712,8 +754,8 @@ test('v6.9.6 [7/8] Wave 0 OpsWorkspaceApp + ops-workspace.css: iPhone header TIM
   await tick(20);
   const guideModal = taxHandle.rootEl.querySelector('[data-ops-role-guide-modal="1"]');
   assert.ok(guideModal, 'M11.12 Role Guide modal opens cleanly');
-  assert.ok(guideModal.textContent.includes('Kế toán Thuế (NV006)'));
-  assert.ok(guideModal.textContent.includes('Yêu cầu VAT'));
+  assert.ok(guideModal.textContent.includes('Kế toán Thuế'));
+  assert.ok(guideModal.textContent.includes('Báo cáo thuế'));
   taxHandle.close();
 
   // Founder mount gets 5 bottom-nav items & Founder role guide
