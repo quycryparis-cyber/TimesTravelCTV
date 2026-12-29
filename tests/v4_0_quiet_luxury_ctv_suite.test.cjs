@@ -89,8 +89,8 @@ test('v4.0 CTV Tools: Client Quote hides CTV price, 4 Facebook Templates, Push B
   assert.match(quote, /15\.000\.000\s?đ/);
   assert.ok(!quote.includes('12.800.000') && !quote.includes('3.200.000'), 'Customer quote MUST NOT leak CTV base price');
 
-  // 4 Facebook templates
-  assert.equal(FB_TEMPLATES.length, 4);
+  // 6 Facebook templates (v6.11.52 M34.01: +Hot Trend, +Giá Shock)
+  assert.equal(FB_TEMPLATES.length, 6);
   for (const t of FB_TEMPLATES) {
     const post = buildFbPostText({ hotel, detail, templateId: t.id, markup: 300000, ctvSignature: 'Zalo 0912.345.678' });
     assert.match(post, /SHILLA MONOGRAM/);

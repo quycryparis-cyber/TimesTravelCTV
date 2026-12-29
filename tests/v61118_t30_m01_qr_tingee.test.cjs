@@ -267,12 +267,16 @@ test('v6.11.18 [T30-M01 2/7] OpsVietQr modal: unified "Tạo QR" label + #A3164B
     assert.equal(copyBtnB.disabled, false);
     assert.equal(dlBtnB.disabled, false);
 
-    // Copy PNG -> single-MIME image/png Promise<Blob> & ONLY internal orderCode for Order B (NEVER Order A; v6.11.48 F5)
+    // Copy PNG -> single-MIME image/png Promise<Blob> & 3-line footer with internal orderCode for Order B (NEVER Order A; v6.11.52 M07.5)
     drawnTexts.length = 0;
     copyBtnB.click();
     await sleep(40);
     assert.equal(clipWrites.length, 1);
-    assert.deepEqual(drawnTexts, ['TIMESBK_ORDER_B']);
+    assert.deepEqual(drawnTexts, [
+      'Số tiền: 3.500.000đ | Nội dung CK: TIMESBK_ORDER_B',
+      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
+      'TIMESBK_ORDER_B'
+    ]);
     assert.equal(drawnTexts.some((t) => t.includes('TIMESBK_ORDER_A')), false);
 
     // Change amount -> immediately clears QR & disables BOTH Copy and Download PNG
