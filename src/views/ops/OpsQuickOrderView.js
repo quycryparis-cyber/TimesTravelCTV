@@ -3158,17 +3158,19 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
           rowBtn.type = 'button';
           rowBtn.setAttribute('data-net-dd-option', tk.ticketId);
           rowBtn.setAttribute('data-ticket-option-name', tk.name);
-          const ctvAria = tk.totalCtvVnd !== null ? `${formatVndNumberDots(tk.totalCtvVnd)}đ` : 'Chờ giá';
-          const netAria = tk.totalNetVnd !== null ? `${formatVndNumberDots(tk.totalNetVnd)}đ` : 'Chờ NET';
+          const hasTkCtv = tk.totalCtvVnd !== null && tk.totalCtvVnd !== undefined && Number(tk.totalCtvVnd) > 0;
+          const hasTkNet = tk.totalNetVnd !== null && tk.totalNetVnd !== undefined && Number(tk.totalNetVnd) > 0;
+          const ctvAria = hasTkCtv ? `${formatVndNumberDots(tk.totalCtvVnd)}đ` : 'Chờ NET';
+          const netAria = hasTkNet ? `${formatVndNumberDots(tk.totalNetVnd)}đ` : 'Chờ NET';
           rowBtn.setAttribute('aria-label', `${tk.name}, Giá CTV ${ctvAria}, Giá NET ${netAria}`);
 
           if (isMob) {
             const leftCol = mkEl('div', 'tt-net-inline-dd-name-col');
             leftCol.appendChild(mkEl('div', 'tt-net-inline-dd-name', tk.name));
             const rightStack = mkEl('div', 'tt-net-inline-dd-prices-stack');
-            const topP = mkEl('div', `tt-net-inline-dd-ctv${tk.totalCtvVnd === null ? ' tt-net-inline-dd-pending' : ''}`, tk.totalCtvVnd !== null ? formatVndNumberDots(tk.totalCtvVnd) : 'Chờ giá');
+            const topP = mkEl('div', `tt-net-inline-dd-ctv${!hasTkCtv ? ' tt-net-inline-dd-pending' : ''}`, hasTkCtv ? formatVndNumberDots(tk.totalCtvVnd) : 'Chờ NET');
             topP.setAttribute('data-mobile-price', 'ctv');
-            const botP = mkEl('div', `tt-net-inline-dd-net${tk.totalNetVnd === null ? ' tt-net-inline-dd-pending' : ''}`, tk.totalNetVnd !== null ? formatVndNumberDots(tk.totalNetVnd) : 'Chờ NET');
+            const botP = mkEl('div', `tt-net-inline-dd-net${!hasTkNet ? ' tt-net-inline-dd-pending' : ''}`, hasTkNet ? formatVndNumberDots(tk.totalNetVnd) : 'Chờ NET');
             botP.setAttribute('data-mobile-price', 'net');
             rightStack.append(topP, botP);
             rowBtn.append(leftCol, rightStack);
@@ -3177,8 +3179,9 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
             nameCol.appendChild(mkEl('div', 'tt-net-inline-dd-name', tk.name));
             if (tk.ruleSummary) nameCol.appendChild(mkEl('div', 'tt-net-inline-dd-sub', tk.ruleSummary));
 
-            const ctvParts = tk.audiences.map((a) => (a.ctvUnitVnd !== null ? `${a.shortCode} ${formatVndNumberDots(a.ctvUnitVnd)}` : `${a.shortCode} Chờ giá bán`));
-            const ctvCol = mkEl('div', 'tt-net-inline-dd-ctv', ctvParts.length ? ctvParts.join(' \u00b7 ') : (tk.totalCtvVnd !== null ? formatVndNumberDots(tk.totalCtvVnd) : 'Chờ giá bán'));
+            const ctvParts = tk.audiences.map((a) => (a.ctvUnitVnd !== null && Number(a.ctvUnitVnd) > 0 ? `${a.shortCode} ${formatVndNumberDots(a.ctvUnitVnd)}` : `${a.shortCode} Chờ NET`));
+            const anyTkCtvMiss = tk.audiences.length > 0 ? tk.audiences.some((a) => a.ctvUnitVnd === null || Number(a.ctvUnitVnd) <= 0) : !hasTkCtv;
+            const ctvCol = mkEl('div', `tt-net-inline-dd-ctv${anyTkCtvMiss ? ' tt-net-inline-dd-pending' : ''}`, ctvParts.length ? ctvParts.join(' \u00b7 ') : (hasTkCtv ? formatVndNumberDots(tk.totalCtvVnd) : 'Chờ NET'));
 
             const netCol = mkEl('div', 'tt-net-inline-dd-net');
             const allMiss = tk.audiences.length > 0 && tk.audiences.every((a) => a.netUnitVnd === null);
@@ -3266,7 +3269,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         }
         badge.textContent = `${sumQ} vé`;
         ftLeft.textContent = `${parts.join(' + ')} = ${sumQ} vé`;
-        ftRight.textContent = missS ? 'Chờ giá bán' : formatQuickVnd(sumS);
+        ftRight.textContent = missS ? 'Chờ NET' : formatQuickVnd(sumS);
       };
 
       for (const ln of state.ticketLines) {
@@ -3297,7 +3300,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         sI.className = 'ops-input';
         sI.setAttribute('data-ticket-line-field', 'unitSell');
         sI.setAttribute('data-field', 'unitSell');
-        sI.placeholder = 'Chờ giá bán';
+        sI.placeholder = 'Chờ NET';
         sI.value = ln.unitSell !== null && ln.unitSell !== undefined ? formatVndNumberDots(ln.unitSell) : '';
         sI.disabled = isPersonaReadOnly;
         sI.addEventListener('input', () => {
@@ -4169,8 +4172,9 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         roomSearchInp.value = line.roomName;
         roomSearchInp.disabled = isPersonaReadOnly;
 
-        const roomDd = mkEl('div', hasNetHotelRooms ? `tt-net-inline-dd${isMobRoom ? ' is-mobile' : ''}` : 'ops-combo-dropdown');
-        if (hasNetHotelRooms) roomDd.setAttribute('data-net-inline-dd', 'hotel');
+        const useWideNetDd = hasNetHotelRooms || !isMobRoom;
+        const roomDd = mkEl('div', useWideNetDd ? `tt-net-inline-dd${isMobRoom ? ' is-mobile' : ''}` : 'ops-combo-dropdown');
+        if (useWideNetDd) roomDd.setAttribute('data-net-inline-dd', 'hotel');
         roomDd.hidden = true;
 
         let openBreakdownId = '';
@@ -4182,6 +4186,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
           line.isManualRoom = false;
           line.roomName = opt.roomName;
           line.programTitle = opt.programTitle || '';
+          line.isMultiProgramBlended = Boolean(opt.isMultiProgramBlended);
           line.nightlyBreakdown = Array.isArray(opt.nightlyBreakdown) ? opt.nightlyBreakdown : [];
           state.roomName = state.roomLines[0]?.roomName || '';
           const nextScope = lineSellKey(line);
@@ -4213,6 +4218,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
           if (liveNetRooms.length > 0) {
             roomDd.className = `tt-net-inline-dd${isMobRoom ? ' is-mobile' : ''}`;
             roomDd.setAttribute('data-net-inline-dd', 'hotel');
+            roomDd.removeAttribute('data-net-dd-source');
             const nightsCnt = Math.max(1, state.hotelNetLookup?.nights || currentStayNights());
             if (!isMobRoom) {
               const hd = mkEl('div', 'tt-net-inline-dd-head');
@@ -4236,8 +4242,13 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
                 rowBtn.setAttribute('role', 'button');
                 rowBtn.tabIndex = 0;
                 rowBtn.setAttribute('data-net-dd-option', opt.roomName);
-                const ctvAria = opt.totalCtvVnd !== null ? `${formatVndNumberDots(opt.totalCtvVnd)}đ` : 'Chờ giá';
-                const netAria = opt.totalNetVnd !== null ? `${formatVndNumberDots(opt.totalNetVnd)}đ` : 'Chờ NET';
+                if (opt.isMultiProgramBlended) {
+                  rowBtn.setAttribute('data-multi-program-blended', 'true');
+                }
+                const hasOptCtv = opt.totalCtvVnd !== null && opt.totalCtvVnd !== undefined && Number(opt.totalCtvVnd) > 0;
+                const hasOptNet = opt.totalNetVnd !== null && opt.totalNetVnd !== undefined && Number(opt.totalNetVnd) > 0;
+                const ctvAria = hasOptCtv ? `${formatVndNumberDots(opt.totalCtvVnd)}đ` : 'Chờ NET';
+                const netAria = hasOptNet ? `${formatVndNumberDots(opt.totalNetVnd)}đ` : 'Chờ NET';
                 rowBtn.setAttribute('aria-label', `${opt.roomName}, Giá CTV ${ctvAria}, Giá NET ${netAria}`);
 
                 const toggleBd = (ev) => {
@@ -4253,14 +4264,14 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
                   const leftCol = mkEl('div', 'tt-net-inline-dd-name-col');
                   leftCol.appendChild(mkEl('div', 'tt-net-inline-dd-name', opt.roomName));
                   const rightStack = mkEl('div', 'tt-net-inline-dd-prices-stack');
-                  const topP = mkEl('button', `tt-net-inline-dd-price-btn tt-net-inline-dd-ctv${opt.totalCtvVnd === null ? ' tt-net-inline-dd-pending' : ''}`, opt.totalCtvVnd !== null ? formatVndNumberDots(opt.totalCtvVnd) : 'Chờ giá');
+                  const topP = mkEl('button', `tt-net-inline-dd-price-btn tt-net-inline-dd-ctv${!hasOptCtv ? ' tt-net-inline-dd-pending' : ''}`, hasOptCtv ? formatVndNumberDots(opt.totalCtvVnd) : 'Chờ NET');
                   topP.type = 'button';
                   topP.setAttribute('data-mobile-price', 'ctv');
                   topP.setAttribute('data-net-dd-price-trigger', 'true');
                   topP.addEventListener('mousedown', toggleBd);
                   topP.addEventListener('click', toggleBd);
 
-                  const botP = mkEl('button', `tt-net-inline-dd-price-btn tt-net-inline-dd-net${opt.totalNetVnd === null ? ' tt-net-inline-dd-pending' : ''}`, opt.totalNetVnd !== null ? formatVndNumberDots(opt.totalNetVnd) : 'Chờ NET');
+                  const botP = mkEl('button', `tt-net-inline-dd-price-btn tt-net-inline-dd-net${!hasOptNet ? ' tt-net-inline-dd-pending' : ''}`, hasOptNet ? formatVndNumberDots(opt.totalNetVnd) : 'Chờ NET');
                   botP.type = 'button';
                   botP.setAttribute('data-mobile-price', 'net');
                   botP.setAttribute('data-net-dd-price-trigger', 'true');
@@ -4274,13 +4285,13 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
                   nameCol.appendChild(mkEl('div', 'tt-net-inline-dd-name', opt.roomName));
                   if (opt.occupancyLabel) nameCol.appendChild(mkEl('div', 'tt-net-inline-dd-sub', opt.occupancyLabel));
 
-                  const ctvBtn = mkEl('button', `tt-net-inline-dd-price-btn tt-net-inline-dd-ctv${opt.totalCtvVnd === null ? ' tt-net-inline-dd-pending' : ''}`, opt.totalCtvVnd !== null ? formatVndNumberDots(opt.totalCtvVnd) : 'Chờ giá bán');
+                  const ctvBtn = mkEl('button', `tt-net-inline-dd-price-btn tt-net-inline-dd-ctv${!hasOptCtv ? ' tt-net-inline-dd-pending' : ''}`, hasOptCtv ? formatVndNumberDots(opt.totalCtvVnd) : 'Chờ NET');
                   ctvBtn.type = 'button';
                   ctvBtn.setAttribute('data-net-dd-price-trigger', 'true');
                   ctvBtn.addEventListener('mousedown', toggleBd);
                   ctvBtn.addEventListener('click', toggleBd);
 
-                  const netBtn = mkEl('button', `tt-net-inline-dd-price-btn tt-net-inline-dd-net${opt.totalNetVnd === null ? ' tt-net-inline-dd-pending' : ''}`, opt.totalNetVnd !== null ? formatVndNumberDots(opt.totalNetVnd) : 'Chờ NET');
+                  const netBtn = mkEl('button', `tt-net-inline-dd-price-btn tt-net-inline-dd-net${!hasOptNet ? ' tt-net-inline-dd-pending' : ''}`, hasOptNet ? formatVndNumberDots(opt.totalNetVnd) : 'Chờ NET');
                   netBtn.type = 'button';
                   netBtn.setAttribute('data-net-dd-price-trigger', 'true');
                   netBtn.addEventListener('mousedown', toggleBd);
@@ -4306,19 +4317,97 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
                 if (openBreakdownId === opt.roomId && opt.nightlyBreakdown.length > 0) {
                   const bdBox = mkEl('div', 'tt-net-inline-dd-breakdown');
                   bdBox.setAttribute('data-nightly-breakdown-popover', opt.roomName);
+                  if (opt.isMultiProgramBlended) {
+                    bdBox.setAttribute('data-multi-program-blended', 'true');
+                  }
                   for (const ng of opt.nightlyBreakdown) {
                     const br = mkEl('div', 'tt-net-inline-dd-breakdown-row');
                     const rPrices = mkEl('span', 'tt-net-inline-dd-breakdown-prices');
-                    const cSp = mkEl('strong', '', ng.ctvVnd !== null ? formatVndNumberDots(ng.ctvVnd) : 'Chờ giá');
-                    cSp.style.color = '#0D5A4D';
-                    const nSp = mkEl('span', ng.netVnd === null ? 'tt-net-inline-dd-pending' : '', ng.netVnd !== null ? formatVndNumberDots(ng.netVnd) : 'Chờ NET');
+                    const hasNightCtv = ng.ctvVnd !== null && ng.ctvVnd !== undefined && Number(ng.ctvVnd) > 0;
+                    const hasNightNet = ng.netVnd !== null && ng.netVnd !== undefined && Number(ng.netVnd) > 0;
+                    const cSp = mkEl('strong', hasNightCtv ? '' : 'tt-net-inline-dd-pending', hasNightCtv ? formatVndNumberDots(ng.ctvVnd) : 'Chờ NET');
+                    if (hasNightCtv) cSp.style.color = '#0D5A4D';
+                    const nSp = mkEl('span', hasNightNet ? '' : 'tt-net-inline-dd-pending', hasNightNet ? formatVndNumberDots(ng.netVnd) : 'Chờ NET');
                     rPrices.append(cSp, nSp);
-                    br.append(mkEl('span', '', [formatQuickDateVi(ng.date) || ng.date, ng.dayType].filter(Boolean).join(' \u00b7 ')), rPrices);
+                    const datePart = formatQuickDateVi(ng.date) || ng.date;
+                    const progPart = opt.isMultiProgramBlended && ng.programName ? String(ng.programName).trim() : '';
+                    const lblEl = mkEl('span', '', [datePart, ng.dayType, progPart].filter(Boolean).join(' \u00b7 '));
+                    if (progPart) lblEl.setAttribute('data-night-program', progPart);
+                    br.append(lblEl, rPrices);
                     bdBox.appendChild(br);
                   }
                   rowWrap.appendChild(bdBox);
                 }
                 listEl.appendChild(rowWrap);
+              }
+            }
+            roomDd.appendChild(listEl);
+            const manOptBtn = mkEl('button', 'tt-net-inline-dd-manual', 'Nhập tay hạng phòng khác');
+            manOptBtn.type = 'button';
+            manOptBtn.addEventListener('mousedown', (ev) => {
+              ev.preventDefault();
+              line.isManualRoom = true;
+              roomDd.hidden = true;
+              renderHotelRoomLines();
+              resetSubmissionKey();
+            });
+            roomDd.appendChild(manOptBtn);
+            roomDd.hidden = false;
+            return;
+          }
+
+          if (!isMobRoom) {
+            // Desktop (NET-05): ALWAYS keep wide 3-column .tt-net-inline-dd even before NET v4 loads (never collapse to narrow .ops-combo-dropdown)
+            roomDd.className = 'tt-net-inline-dd';
+            roomDd.setAttribute('data-net-inline-dd', 'hotel');
+            roomDd.setAttribute('data-net-dd-source', 'catalog');
+            const nightsCnt = Math.max(1, currentStayNights());
+            const hd = mkEl('div', 'tt-net-inline-dd-head');
+            hd.setAttribute('data-net-dd-header', 'hotel');
+            hd.append(
+              mkEl('span', '', 'Hạng phòng'),
+              mkEl('span', '', `Giá CTV / ${nightsCnt} đêm`),
+              mkEl('span', '', `NET / ${nightsCnt} đêm`),
+              mkEl('span', '', '')
+            );
+            roomDd.appendChild(hd);
+            const listEl = mkEl('div', 'tt-net-inline-dd-list');
+            const matched = qF ? options.filter((o) => foldQuickVi(o).includes(qF)) : options;
+            if (!matched.length) {
+              listEl.appendChild(mkEl('div', 'tt-net-inline-dd-empty', 'Không có hạng phòng khớp từ khóa.'));
+            } else {
+              for (const optName of matched.slice(0, 40)) {
+                const rowBtn = mkEl('div', `tt-net-inline-dd-item${foldQuickVi(optName) === foldQuickVi(line.roomName) ? ' is-active' : ''}`);
+                rowBtn.setAttribute('role', 'button');
+                rowBtn.tabIndex = 0;
+                rowBtn.setAttribute('data-net-dd-option', optName);
+                rowBtn.setAttribute('data-catalog-fallback-option', 'true');
+                rowBtn.setAttribute('aria-label', `${optName}, Giá CTV Chờ NET, Giá NET Chờ NET`);
+
+                const nameCol = mkEl('div', 'tt-net-inline-dd-name-col');
+                nameCol.appendChild(mkEl('div', 'tt-net-inline-dd-name', optName));
+                const ctvCol = mkEl('div', 'tt-net-inline-dd-ctv tt-net-inline-dd-pending', 'Chờ NET');
+                const netCol = mkEl('div', 'tt-net-inline-dd-net tt-net-inline-dd-pending', 'Chờ NET');
+                const chev = mkEl('span', 'tt-net-inline-dd-chev');
+                chev.appendChild(makeQuickChevronSvg());
+                rowBtn.append(nameCol, ctvCol, netCol, chev);
+
+                const pickCatalogOpt = (ev) => {
+                  ev.preventDefault();
+                  line.isManualRoom = false;
+                  line.roomName = optName;
+                  line.stayTotalCtvPerRoom = null;
+                  line.stayTotalNetPerRoom = null;
+                  line.netManualOverride = false;
+                  state.roomName = state.roomLines[0]?.roomName || '';
+                  roomSearchInp.value = optName;
+                  roomDd.hidden = true;
+                  resetSubmissionKey();
+                  schedulePriceLookup();
+                };
+                rowBtn.addEventListener('mousedown', pickCatalogOpt);
+                rowBtn.addEventListener('click', pickCatalogOpt);
+                listEl.appendChild(rowBtn);
               }
             }
             roomDd.appendChild(listEl);
@@ -5496,6 +5585,45 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     applyResolvedOptions(syncOpts, false);
   }
 
+  function enrichQuickHotelNetLookup(norm, rawRes) {
+    if (!norm || !Array.isArray(norm.rooms) || norm.rooms.length === 0) return norm;
+    const rawList = Array.isArray(rawRes?.rooms)
+      ? rawRes.rooms
+      : (Array.isArray(rawRes?.roomOptions) ? rawRes.roomOptions : (Array.isArray(rawRes?.items) ? rawRes.items : []));
+    const byId = new Map();
+    const byFoldName = new Map();
+    for (const raw of rawList) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rName = String(raw.roomName || raw.name || raw.title || '').trim();
+      const rId = String(raw.roomId || raw.roomKey || raw.productId || raw.rateLineId || rName).trim();
+      if (rId && !byId.has(rId)) byId.set(rId, raw);
+      const folded = foldQuickVi(rName);
+      if (folded && !byFoldName.has(folded)) byFoldName.set(folded, raw);
+    }
+    for (const rm of norm.rooms) {
+      const rawRm = byId.get(rm.roomId) || byFoldName.get(foldQuickVi(rm.roomName)) || null;
+      const rawBd = Array.isArray(rawRm?.nightlyBreakdown)
+        ? rawRm.nightlyBreakdown
+        : (Array.isArray(rawRm?.nightsBreakdown) ? rawRm.nightsBreakdown : (Array.isArray(rawRm?.breakdown) ? rawRm.breakdown : []));
+      const progNames = new Set();
+      if (Array.isArray(rm.nightlyBreakdown)) {
+        rm.nightlyBreakdown = rm.nightlyBreakdown.map((ng, idx) => {
+          const rawNg = rawBd[idx] || rawBd.find((x) => String(x?.date || x?.nightDate || '').trim() === ng.date) || null;
+          const pName = String(rawNg?.programName || rawNg?.program || ng.programName || '').trim();
+          if (pName) progNames.add(pName);
+          return {
+            ...ng,
+            programName: pName
+          };
+        });
+      }
+      rm.isMultiProgramBlended = typeof rawRm?.isMultiProgramBlended === 'boolean'
+        ? rawRm.isMultiProgramBlended
+        : progNames.size >= 2;
+    }
+    return norm;
+  }
+
   async function loadQuickHotelNetPricing({ rerender = true } = {}) {
     if (!isQuickHotelMode()) {
       state.hotelNetLookup = null;
@@ -5522,7 +5650,10 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         children: state.children
       });
       if (destroyed || seq !== hotelNetLookupSeq) return null;
-      const norm = normalizeOrderHotelPricingResponse(res, { nights });
+      const norm = enrichQuickHotelNetLookup(
+        normalizeOrderHotelPricingResponse(res, { nights }),
+        res
+      );
       state.hotelNetLookup = norm;
       state.hotelNetLookupLoading = false;
       for (const ln of state.roomLines) {
@@ -5534,6 +5665,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
           ln.stayTotalCtvPerRoom = matched.totalCtvVnd;
           ln.unitSell = matched.unitCtvPerNight;
           ln.programTitle = matched.programTitle;
+          ln.isMultiProgramBlended = Boolean(matched.isMultiProgramBlended);
           ln.nightlyBreakdown = matched.nightlyBreakdown;
         }
         reconcileLineNetWithMaster(ln, matched.unitNetPerNight, rmScope, { isOrderLocked: isPersonaReadOnly });
