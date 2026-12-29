@@ -6731,8 +6731,8 @@ body.tt-ops-modal-open,
 :where(#tt-ops-root) .ops-vat-sales-card {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 18px;
+  gap: 12px;
+  padding: 16px;
   border-radius: 16px;
   border: 1px solid #E3E8E5;
   background: #FFFFFF;
@@ -6742,7 +6742,7 @@ body.tt-ops-modal-open,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
   padding: 12px 14px;
   border-radius: 12px;
@@ -6755,7 +6755,7 @@ body.tt-ops-modal-open,
   flex-direction: column;
   gap: 4px;
   min-width: 0;
-  flex: 1 1 280px;
+  flex: 1 1 auto;
 }
 
 :where(#tt-ops-root) .ops-vat-order-select-row {
@@ -6778,9 +6778,9 @@ body.tt-ops-modal-open,
 }
 
 :where(#tt-ops-root) .ops-vat-order-select {
-  min-width: 220px;
+  min-width: 0;
   max-width: 100%;
-  flex: 1 1 220px;
+  flex: 1 1 auto;
 }
 
 :where(#tt-ops-root) .ops-vat-order-strip-sub {
@@ -6818,21 +6818,21 @@ body.tt-ops-modal-open,
 :where(#tt-ops-root) .ops-vat-sales-form-el {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 :where(#tt-ops-root) .ops-vat-sales-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.38fr) minmax(300px, 0.92fr);
-  gap: 16px;
+  gap: 14px;
   align-items: start;
 }
 
 :where(#tt-ops-root) .ops-vat-sales-col {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px;
+  gap: 10px;
+  padding: 14px;
   border-radius: 14px;
   border: 1px solid #E4EBE7;
   background: #FFFFFF;
@@ -6914,27 +6914,60 @@ body.tt-ops-modal-open,
 }
 
 :where(#tt-ops-root) .ops-vat-mst-feedback {
-  margin: 6px 0 0;
   display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+  min-height: 0;
+  height: auto;
+  padding: 8px 12px;
+  margin: 6px 0 0;
+  line-height: 1.4;
+}
+
+:where(#tt-ops-root) .ops-vat-mst-source-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  background: rgba(23, 72, 62, 0.12);
+  color: #17483E;
+  flex-shrink: 0;
 }
 
 :where(#tt-ops-root) .ops-vat-mst-feedback-text {
-  flex: 1 1 200px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 :where(#tt-ops-root) .ops-vat-company-box {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 8px;
+  padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid #E4EBE7;
   background: #FBFCFB;
+}
+
+:where(#tt-ops-root) .ops-vat-wrap-textarea {
+  resize: vertical;
+  min-height: 40px;
+  height: auto;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 :where(#tt-ops-root) .ops-vat-company-box.is-verified {
@@ -6979,7 +7012,7 @@ body.tt-ops-modal-open,
 :where(#tt-ops-root) .ops-vat-field-row-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
 }
 
 :where(#tt-ops-root) .ops-vat-amount-input {
@@ -6989,6 +7022,10 @@ body.tt-ops-modal-open,
 
 :where(#tt-ops-root) .ops-vat-amount-warn {
   margin: 6px 0 0;
+  padding: 8px 10px;
+  min-height: 0;
+  height: auto;
+  line-height: 1.4;
   font-size: 12.5px;
 }
 
@@ -7124,9 +7161,9 @@ body.tt-ops-modal-open,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  padding-top: 12px;
+  padding-top: 10px;
   border-top: 1px solid #E8EEEC;
 }
 
@@ -7134,7 +7171,8 @@ body.tt-ops-modal-open,
   margin: 0;
   font-size: 12.5px;
   color: #526B64;
-  flex: 1 1 280px;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 :where(#tt-ops-root) .ops-vat-sales-actions {
@@ -7199,21 +7237,52 @@ body.tt-ops-modal-open,
 
 @media (max-width: 900px) {
   :where(#tt-ops-root) .ops-vat-sales-card {
-    padding: 14px;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  :where(#tt-ops-root) .ops-vat-order-strip {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  :where(#tt-ops-root) .ops-vat-order-strip-left {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+
+  :where(#tt-ops-root) .ops-vat-order-strip-right {
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  :where(#tt-ops-root) .ops-vat-sales-form-el {
+    gap: 10px;
   }
 
   :where(#tt-ops-root) .ops-vat-sales-grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
+    gap: 10px;
+  }
+
+  :where(#tt-ops-root) .ops-vat-sales-col {
+    gap: 10px;
+    padding: 12px;
   }
 
   :where(#tt-ops-root) .ops-vat-sales-col-services {
     order: -1;
-    padding: 12px 14px;
+    padding: 10px 12px;
   }
 
   :where(#tt-ops-root) .ops-vat-sales-col-form {
-    padding: 12px 14px;
+    padding: 12px;
+  }
+
+  :where(#tt-ops-root) .ops-vat-company-box {
+    gap: 8px;
+    padding: 10px 12px;
   }
 
   :where(#tt-ops-root) .ops-vat-sync-pill {
@@ -7247,11 +7316,19 @@ body.tt-ops-modal-open,
 
   :where(#tt-ops-root) .ops-vat-field-row-2 {
     grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
   }
 
   :where(#tt-ops-root) .ops-vat-sales-footer {
     flex-direction: column;
     align-items: stretch;
+    gap: 10px;
+    padding-top: 10px;
+  }
+
+  :where(#tt-ops-root) .ops-vat-lock-note {
+    flex: 0 0 auto;
+    width: 100%;
   }
 
   :where(#tt-ops-root) .ops-vat-sales-actions {
@@ -7261,10 +7338,16 @@ body.tt-ops-modal-open,
 
   :where(#tt-ops-root) .ops-vat-sales-actions > .ops-btn {
     flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  :where(#tt-ops-root) .ops-vat-sales-actions > .ops-btn-primary {
+    flex: 1 0 100%;
   }
 
   :where(#tt-ops-root) .ops-vat-steps-bar {
     grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
+    gap: 6px;
+    padding: 8px 10px;
   }
 }

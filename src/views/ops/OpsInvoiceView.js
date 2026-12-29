@@ -200,6 +200,38 @@ function normalizeStatus(raw) {
   return 'requested';
 }
 
+function resolveMstLookupSourceMeta(source) {
+  if (source === 'cache') {
+    return {
+      code: 'cache',
+      badgeLabel: 'Bộ nhớ đệm',
+      boxLabel: 'Kết quả tra cứu · Bộ nhớ đệm (đã xác thực GDT)'
+    };
+  }
+  if (source === 'fallback') {
+    return {
+      code: 'fallback',
+      badgeLabel: 'Nguồn dự phòng',
+      boxLabel: 'Kết quả tra cứu · Nguồn dự phòng'
+    };
+  }
+  if (source === 'direct') {
+    return {
+      code: 'direct',
+      badgeLabel: 'Đã xác thực GDT',
+      boxLabel: 'Kết quả tra cứu đã xác thực GDT'
+    };
+  }
+  if (source === 'saved') {
+    return {
+      code: 'saved',
+      badgeLabel: 'Công ty đã lưu',
+      boxLabel: 'Kết quả tra cứu đã xác thực GDT'
+    };
+  }
+  return null;
+}
+
 export function isInvoiceAccountant(actor = {}) {
   if (!actor || typeof actor !== 'object') return false;
   const subrole = resolveClientAccountingSubrole(actor);
@@ -343,6 +375,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     inputInvoiceReceivedAt: '',
     verificationStatus: '', // '' | 'verified_gdt' | 'unverified_manual' | 'failed'
     lookupStatus: '', // '' | 'found' | 'not_found' | 'busy' | 'manual' | 'loading' | 'failed'
+    lookupSource: '', // '' | 'cache' | 'fallback' | 'direct' | 'saved'
     lookupReason: '',
     lookupMessage: '',
     manualCompanyMode: false
@@ -533,6 +566,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     formState.inputInvoiceSupplierName = String(existing.inputInvoiceSupplierName || '').trim();
     formState.inputInvoiceReceivedAt = String(existing.inputInvoiceReceivedAt || '').slice(0, 10);
     formState.verificationStatus = String(existing.verificationStatus || 'unverified_manual').trim();
+    formState.lookupSource = '';
     formState.manualCompanyMode = formState.verificationStatus !== 'verified_gdt';
   }
 
@@ -1632,6 +1666,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       formState.note = '';
       formState.verificationStatus = '';
       formState.lookupStatus = '';
+      formState.lookupSource = '';
       formState.lookupReason = '';
       formState.lookupMessage = '';
       formState.manualCompanyMode = false;
@@ -1777,6 +1812,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         formState.buyerEmail = picked.buyerEmail || '';
         formState.verificationStatus = 'verified_gdt';
         formState.lookupStatus = 'found';
+        formState.lookupSource = 'saved';
         formState.lookupReason = 'saved_verified';
         formState.lookupMessage = 'Đã điền thông tin từ danh sách công ty đã xác thực GDT.';
         formState.manualCompanyMode = false;
@@ -1821,6 +1857,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       if (!strictCheck.ok) {
         formState.verificationStatus = 'failed';
         formState.lookupStatus = 'failed';
+        formState.lookupSource = '';
         formState.lookupReason = strictCheck.errorCode || 'INVALID_TAX_CODE_FORMAT';
         formState.lookupMessage = `${strictCheck.message} (Mã lỗi: ${strictCheck.errorCode})`;
         render();
@@ -1829,12 +1866,14 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       if (!ctx.client || typeof ctx.client.lookupTaxCode !== 'function') {
         formState.verificationStatus = 'unverified_manual';
         formState.lookupStatus = 'busy';
+        formState.lookupSource = '';
         formState.lookupReason = 'service_unavailable';
         formState.lookupMessage = 'Dịch vụ tra cứu MST chưa khả dụng. Thông tin bạn đang nhập vẫn được giữ nguyên — bạn có thể bấm Nhập thủ công.';
         render();
         return;
       }
       formState.lookupStatus = 'loading';
+      formState.lookupSource = '';
       formState.lookupReason = 'loading';
       formState.lookupMessage = 'Đang tra cứu thông tin doanh nghiệp theo MST...';
       render();
@@ -1845,25 +1884,34 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         const foundName = String(company.companyName || company.name || '').trim();
         const foundAddr = String(company.companyAddress || company.address || '').trim();
         const resReason = String(res?.reason || res?.error || '').trim();
+        const reasonUpper = resReason.toUpperCase();
         const isVerified = res?.found === true && Boolean(foundName) && (res?.verificationStatus === 'verified_gdt' || res?.verifiedGdt !== false);
 
         if (res?.found !== false && foundName) {
+          const fromCache = res?.fromCache === true || reasonUpper === 'CACHE_HIT';
+          const fallbackUsed = !fromCache && (res?.fallbackUsed === true || reasonUpper === 'FOUND_FALLBACK');
+          const resolvedSource = fromCache ? 'cache' : (fallbackUsed ? 'fallback' : (isVerified ? 'direct' : ''));
           formState.taxCode = strictCheck.normalized;
           formState.companyName = foundName;
           if (foundAddr) formState.companyAddress = foundAddr;
           formState.verificationStatus = isVerified ? 'verified_gdt' : 'unverified_manual';
           formState.lookupStatus = isVerified ? 'found' : 'manual';
-          formState.lookupReason = resReason || (isVerified ? 'verified_gdt' : 'unverified');
-          formState.lookupMessage = res?.message || (
-            isVerified
-              ? 'Đã xác thực GDT: Tự động điền Tên công ty & Địa chỉ từ MST. Vui lòng kiểm tra lại trước khi gửi.'
-              : 'Chưa xác thực GDT: Vui lòng kiểm tra kỹ Tên công ty và Địa chỉ trước khi gửi.'
-          );
+          formState.lookupSource = resolvedSource;
+          formState.lookupReason = resReason || (fromCache ? 'CACHE_HIT' : (fallbackUsed ? 'FOUND_FALLBACK' : (isVerified ? 'verified_gdt' : 'unverified')));
+          let defaultFoundMsg = 'Chưa xác thực GDT: Vui lòng kiểm tra kỹ Tên công ty và Địa chỉ trước khi gửi.';
+          if (fromCache) {
+            defaultFoundMsg = 'Đã nạp thông tin doanh nghiệp đã xác thực từ bộ nhớ đệm. Vui lòng kiểm tra lại trước khi gửi.';
+          } else if (fallbackUsed) {
+            defaultFoundMsg = 'Đã tra cứu thông tin doanh nghiệp thành công qua nguồn dự phòng. Vui lòng kiểm tra lại trước khi gửi.';
+          } else if (isVerified) {
+            defaultFoundMsg = 'Đã xác thực GDT: Tự động điền Tên công ty & Địa chỉ từ MST. Vui lòng kiểm tra lại trước khi gửi.';
+          }
+          formState.lookupMessage = res?.message || defaultFoundMsg;
           formState.manualCompanyMode = !isVerified;
           toast('Tra cứu MST thành công.', 'success');
         } else {
           // NEVER auto-fill, NEVER mark verified, NEVER wipe user-entered companyName/companyAddress!
-          const reasonUpper = resReason.toUpperCase();
+          formState.lookupSource = '';
           if (
             reasonUpper === 'FAKE_TAX_CODE_REJECTED'
             || reasonUpper === 'INVALID_TAX_CODE_CHECKSUM'
@@ -1888,6 +1936,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         }
       } catch (err) {
         if (destroyed) return;
+        formState.lookupSource = '';
         const errCode = String(err?.code || err?.payload?.error || err?.payload?.reason || '').trim();
         const errUpper = errCode.toUpperCase();
         const errMsg = String(err?.payload?.message || err?.message || '').trim();
@@ -1920,6 +1969,8 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     mstBar.append(mstInput, lookupBtn);
     fMst.appendChild(mstBar);
 
+    const lookupSourceMeta = resolveMstLookupSourceMeta(formState.lookupSource);
+
     // Inline MST lookup feedback box right next to MST input
     if (formState.lookupMessage) {
       let alertCls = 'ops-alert-amber';
@@ -1935,6 +1986,12 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       statusAlert.setAttribute('data-mst-state', formState.lookupStatus || 'manual');
       if (formState.lookupReason) {
         statusAlert.setAttribute('data-mst-reason', formState.lookupReason);
+      }
+      if (lookupSourceMeta && (formState.lookupStatus === 'found' || formState.lookupStatus === 'manual')) {
+        statusAlert.setAttribute('data-mst-source', lookupSourceMeta.code);
+        const sourceTag = el(doc, 'span', 'ops-vat-mst-source-tag', lookupSourceMeta.badgeLabel);
+        sourceTag.setAttribute('data-mst-source-badge', lookupSourceMeta.code);
+        statusAlert.appendChild(sourceTag);
       }
       statusAlert.appendChild(el(doc, 'span', 'ops-vat-mst-feedback-text', formState.lookupMessage));
       if (!isReadOnlyIssued && (formState.lookupStatus === 'not_found' || formState.lookupStatus === 'busy' || formState.lookupStatus === 'failed')) {
@@ -1953,7 +2010,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     }
     leftCol.appendChild(fMst);
 
-    // 3. Company info box (verified result box with "Nhập thủ công" toggle + editable inputs)
+    // 3. Company info box (verified result box with "Nhập thủ công" toggle + editable wrap-enabled textareas)
     const isVerifiedBox = formState.verificationStatus === 'verified_gdt' && !formState.manualCompanyMode;
     const companyBox = el(doc, 'div', `ops-vat-company-box${isVerifiedBox ? ' is-verified' : ''}`);
     companyBox.setAttribute('data-vat-company-box', isVerifiedBox ? 'verified' : 'manual');
@@ -1963,7 +2020,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       doc,
       'span',
       isVerifiedBox ? 'ops-vat-verified-label' : 'ops-vat-manual-label',
-      isVerifiedBox ? 'Kết quả tra cứu đã xác thực GDT' : 'Thông tin đơn vị xuất hóa đơn'
+      isVerifiedBox ? (lookupSourceMeta?.boxLabel || 'Kết quả tra cứu đã xác thực GDT') : 'Thông tin đơn vị xuất hóa đơn'
     ));
     if (!isReadOnlyIssued) {
       const manualBtn = el(doc, 'button', 'ops-vat-manual-link', 'Nhập thủ công');
@@ -1981,9 +2038,9 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
 
     const fName = el(doc, 'label', 'ops-field');
     fName.appendChild(el(doc, 'span', 'ops-label', 'Tên công ty xuất hóa đơn *'));
-    const nameInput = doc.createElement('input');
-    nameInput.type = 'text';
-    nameInput.className = 'ops-input';
+    const nameInput = doc.createElement('textarea');
+    nameInput.rows = 2;
+    nameInput.className = 'ops-input ops-vat-wrap-textarea';
     nameInput.setAttribute('data-field', 'companyName');
     nameInput.readOnly = isReadOnlyIssued;
     nameInput.value = formState.companyName;
@@ -1996,9 +2053,9 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
 
     const fAddr = el(doc, 'label', 'ops-field');
     fAddr.appendChild(el(doc, 'span', 'ops-label', 'Địa chỉ công ty *'));
-    const addrInput = doc.createElement('input');
-    addrInput.type = 'text';
-    addrInput.className = 'ops-input';
+    const addrInput = doc.createElement('textarea');
+    addrInput.rows = 2;
+    addrInput.className = 'ops-input ops-vat-wrap-textarea';
     addrInput.setAttribute('data-field', 'companyAddress');
     addrInput.readOnly = isReadOnlyIssued;
     addrInput.value = formState.companyAddress;
@@ -2248,6 +2305,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       formState.note = '';
       formState.verificationStatus = '';
       formState.lookupStatus = '';
+      formState.lookupSource = '';
       formState.lookupReason = '';
       formState.lookupMessage = '';
       formState.manualCompanyMode = false;
