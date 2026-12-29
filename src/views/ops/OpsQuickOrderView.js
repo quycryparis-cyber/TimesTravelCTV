@@ -672,6 +672,44 @@ const V10_STYLE_TEXT = `
   color: #0F5E4D;
   background: #ECF7F2;
 }
+.ops-sup-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.ops-sup-input-wrap > input {
+  width: 100%;
+  padding-right: 34px;
+}
+.ops-sup-clear-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 999px;
+  background: #E5E7EB;
+  color: #374151;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  z-index: 2;
+}
+.ops-sup-clear-btn:hover {
+  background: #D1D5DB;
+  color: #111827;
+}
+.ops-sup-clear-btn[hidden] {
+  display: none !important;
+}
 `;
 
 function normalizeQuickBedType(raw) {
@@ -1184,6 +1222,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     quoteLinkedOrderCode: String(params.quoteLinkedOrderCode || '').trim().toUpperCase(),
     quoteIsStale: params.quoteIsStale === true,
     allowReuseQuoteCode: false,
+    supplierId: String(params.supplierId || params.supplier?.supplierId || params.supplier?.id || ''),
     supplierCode: String(params.supplierCode || params.supplier?.supplierCode || ''),
     supplierCodeRef: String(params.supplierCodeRef || '').trim().toUpperCase(),
     supplierFacilityId: String(params.facilityId || params.hotelId || params.supplier?.catalogHotelId || params.supplier?.facilityId || params.supplier?.hotelId || ''),
@@ -1284,6 +1323,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   let ticketLookupSeq = 0;
   let hotelNetLookupSeq = 0;
   let supplierSwitchSeq = 0;
+  let supBlurTimer = null;
   state._supplierSwitchSeq = 0;
   const priceSeq = createLookupSequencer();
   const lineSellUi = new WeakMap();
@@ -2657,6 +2697,11 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
 
   const supField = mkEl('div', 'ops-field ops-combo-wrap');
   const supLabel = mkEl('label', 'ops-label', 'Nhà cung cấp');
+  const supInputWrap = mkEl('div', 'ops-sup-input-wrap');
+  supInputWrap.style.position = 'relative';
+  supInputWrap.style.display = 'flex';
+  supInputWrap.style.alignItems = 'center';
+  supInputWrap.style.width = '100%';
   const supInput = doc.createElement('input');
   supInput.type = 'text';
   supInput.className = 'ops-input';
@@ -2664,12 +2709,43 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   supInput.autocomplete = 'off';
   supInput.placeholder = 'Tìm tên, địa phương hoặc mã NCC...';
   supInput.value = state.supplierName;
+  supInput.style.width = '100%';
+  supInput.style.paddingRight = '34px';
+  supInput.disabled = isPersonaReadOnly;
+  const supClearBtn = doc.createElement('button');
+  supClearBtn.type = 'button';
+  supClearBtn.className = 'ops-sup-clear-btn';
+  supClearBtn.setAttribute('data-action', 'clear-supplier');
+  supClearBtn.setAttribute('aria-label', 'Xóa nhà cung cấp đã chọn');
+  supClearBtn.title = 'Xóa nhà cung cấp đã chọn';
+  supClearBtn.textContent = '\u00d7';
+  supClearBtn.style.position = 'absolute';
+  supClearBtn.style.right = '8px';
+  supClearBtn.style.top = '50%';
+  supClearBtn.style.transform = 'translateY(-50%)';
+  supClearBtn.style.width = '24px';
+  supClearBtn.style.height = '24px';
+  supClearBtn.style.border = '0';
+  supClearBtn.style.borderRadius = '999px';
+  supClearBtn.style.background = '#E5E7EB';
+  supClearBtn.style.color = '#374151';
+  supClearBtn.style.fontSize = '15px';
+  supClearBtn.style.fontWeight = '700';
+  supClearBtn.style.lineHeight = '1';
+  supClearBtn.style.alignItems = 'center';
+  supClearBtn.style.justifyContent = 'center';
+  supClearBtn.style.padding = '0';
+  supClearBtn.style.cursor = 'pointer';
+  supClearBtn.style.zIndex = '2';
+  supClearBtn.hidden = true;
+  supClearBtn.style.display = 'none';
+  supInputWrap.append(supInput, supClearBtn);
   const supMetaLine = mkEl('div', 'ops-help');
   supMetaLine.setAttribute('data-supplier-picker-meta', 'true');
   const supDropdown = mkEl('div', 'ops-combo-dropdown');
   supDropdown.setAttribute('data-supplier-picker-menu', 'true');
   supDropdown.hidden = true;
-  supField.append(supLabel, supInput, supMetaLine, supDropdown);
+  supField.append(supLabel, supInputWrap, supMetaLine, supDropdown);
   supplierRow.appendChild(supField);
 
   // Hàng 3: Nhận phòng → Trả phòng / Ngày sử dụng
@@ -5702,6 +5778,9 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     roomLoadSeq += 1;
     productLoadSeq += 1;
     voucherLoadSeq += 1;
+    ticketLookupSeq += 1;
+    hotelNetLookupSeq += 1;
+    priceSeq.invalidate();
     state.receivableLocked = false;
     state.receivableBase = 0;
     state.bedSplitNotice = '';
@@ -5724,16 +5803,80 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     state.voucherPanelOpen = false;
     voucherPanel.hidden = true;
     state.catalogProducts = [];
+    state.ticketAttractionId = '';
+    state.ticketAttractionName = '';
     state.selectedTicketId = '';
     state.selectedTicketName = '';
     state.ticketScopeKey = '';
     state.ticketSearchQuery = '';
     state.ticketLines = [];
     state.ticketLookup = null;
+    state.ticketLookupLoading = false;
+    state.ticketDropdownOpen = false;
     state.hotelNetLookup = null;
+    state.hotelNetLookupLoading = false;
     renderAttachedVouchersBar();
     renderCatalogProductsSuggestions();
     syncInlineActionsBar();
+  }
+
+  function syncSupplierClearBtn() {
+    const isLocked = Boolean(isPersonaReadOnly || state.isOrderLocked === true || supInput.disabled || supInput.readOnly);
+    const hasValue = Boolean(
+      String(supInput.value || '').trim()
+      || state.selectedSupplier
+      || String(state.supplierId || '').trim()
+      || String(state.supplierCode || '').trim()
+      || String(state.supplierFacilityId || '').trim()
+      || String(state.supplierName || '').trim()
+    );
+    const show = !isLocked && hasValue;
+    supClearBtn.hidden = !show;
+    supClearBtn.disabled = !show;
+    supClearBtn.style.display = show ? 'inline-flex' : 'none';
+  }
+
+  function clearSelectedSupplier({ focusAndOpen = true } = {}) {
+    if (isPersonaReadOnly || state.isOrderLocked === true || supInput.disabled || supInput.readOnly) return;
+    if (supBlurTimer) {
+      clearTimeout(supBlurTimer);
+      supBlurTimer = null;
+    }
+    clearRoomsAndEmailsOnSupplierChange();
+    state.selectedSupplier = null;
+    state.supplierId = '';
+    state.supplierCode = '';
+    state.supplierFacilityId = '';
+    state.supplierName = '';
+    state.supplierCodeRef = '';
+    codInput.value = '';
+    supInput.value = '';
+    state.nonHotelSell = 0;
+    state.nonHotelSellInvalid = false;
+    nonHotelSellInput.value = '';
+    nonHotelSellError.hidden = true;
+    nonHotelSellError.textContent = '';
+    state.nonHotelNet = null;
+    state.nonHotelNetInvalid = false;
+    nonHotelNetInput.value = '';
+    nonHotelNetError.hidden = true;
+    nonHotelNetError.textContent = '';
+    nonHotelDescInput.value = '';
+    updateSupplierMetaLine();
+    updateEmailHint();
+    renderHotelRoomLines();
+    renderQuickTicketSection();
+    syncFinancialUi();
+    syncActionUi();
+    syncSupplierClearBtn();
+    resetSubmissionKey();
+    if (focusAndOpen) {
+      supInput.focus();
+      renderSupplierDropdown();
+      ensureSuppliersLoaded().then(() => {
+        if (!destroyed && !supDropdown.hidden) renderSupplierDropdown();
+      });
+    }
   }
 
   function updateSupplierMetaLine() {
@@ -5769,6 +5912,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     }
     clearRoomsAndEmailsOnSupplierChange();
     state.selectedSupplier = sup;
+    state.supplierId = String(sup.supplierId || sup.id || sup.supplierCode || sup.code || '').trim();
     state.supplierCode = String(sup.supplierCode || sup.code || '').trim().toUpperCase();
     state.supplierFacilityId = String(sup.catalogHotelId || sup.facilityId || sup.hotelId || '');
     state.supplierName = String(sup.name || sup.supplierName || '');
@@ -5786,6 +5930,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     emailInput.value = state.bookingEmail;
     supplierCcInput.value = state.supplierCcText;
     updateSupplierMetaLine();
+    syncSupplierClearBtn();
     updateEmailHint();
     loadHotelRoomTypes(sup, { clearStale: true });
     loadQuickHotelNetPricing();
@@ -5831,9 +5976,22 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     supDropdown.hidden = false;
   }
 
+  supClearBtn.addEventListener('mousedown', (ev) => {
+    ev.preventDefault();
+  });
+  supClearBtn.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    clearSelectedSupplier({ focusAndOpen: true });
+  });
+
   supInput.addEventListener('focus', () => {
+    if (supBlurTimer) {
+      clearTimeout(supBlurTimer);
+      supBlurTimer = null;
+    }
     ensureSuppliersLoaded().then(() => {
-      if (!destroyed) renderSupplierDropdown();
+      if (!destroyed && !supDropdown.hidden) renderSupplierDropdown();
     });
     renderSupplierDropdown();
   });
@@ -5842,6 +6000,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     if (state.selectedSupplier && foldQuickVi(val) !== foldQuickVi(state.selectedSupplier.name || state.selectedSupplier.supplierName || '')) {
       clearRoomsAndEmailsOnSupplierChange();
       state.selectedSupplier = null;
+      state.supplierId = '';
       state.supplierCode = '';
       state.supplierFacilityId = '';
       state.supplierName = val;
@@ -5852,6 +6011,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     } else if (!val) {
       if (state.selectedSupplier || state.supplierCode) clearRoomsAndEmailsOnSupplierChange();
       state.selectedSupplier = null;
+      state.supplierId = '';
       state.supplierCode = '';
       state.supplierFacilityId = '';
       state.supplierName = '';
@@ -5863,10 +6023,17 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       state.supplierName = val;
     }
     updateSupplierMetaLine();
+    syncSupplierClearBtn();
     renderSupplierDropdown();
     resetSubmissionKey();
   });
-  supInput.addEventListener('blur', () => setTimeout(() => { supDropdown.hidden = true; }, 150));
+  supInput.addEventListener('blur', () => {
+    if (supBlurTimer) clearTimeout(supBlurTimer);
+    supBlurTimer = setTimeout(() => {
+      supBlurTimer = null;
+      supDropdown.hidden = true;
+    }, 150);
+  });
 
   // ---------------------------------------------------------------------------
   // 6. Right Column Card 1: Email nhà cung cấp
@@ -6532,6 +6699,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
           emailInput.value = '';
           supplierCcInput.value = '';
           state.selectedSupplier = matchedSup;
+          state.supplierId = String(matchedSup.supplierId || matchedSup.id || matchedSup.supplierCode || matchedSup.code || '').trim();
           state.supplierCode = String(matchedSup.supplierCode || matchedSup.code || '').trim().toUpperCase();
           state.supplierFacilityId = String(matchedSup.catalogHotelId || matchedSup.facilityId || matchedSup.hotelId || hotelId);
           state.supplierName = String(matchedSup.name || matchedSup.supplierName || hotelName);
@@ -6547,6 +6715,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
           }
           updateEmailHint();
           updateSupplierMetaLine();
+          syncSupplierClearBtn();
           renderAttachedVouchersBar();
           loadHotelRoomTypes(matchedSup, { clearStale: false });
           loadSupplierCatalogProducts(matchedSup);
@@ -6558,6 +6727,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
           productLoadSeq += 1;
           voucherLoadSeq += 1;
           state.selectedSupplier = null;
+          state.supplierId = '';
           state.supplierCode = '';
           state.verifiedSupplierEmail = '';
           state.verifiedSupplierCc = [];
@@ -6573,6 +6743,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
           supInput.value = hotelName;
           updateEmailHint();
           updateSupplierMetaLine();
+          syncSupplierClearBtn();
           renderAttachedVouchersBar();
           loadHotelRoomTypes({ supplierName: hotelName, name: hotelName, facilityId: hotelId, catalogHotelId: hotelId }, { clearStale: false });
         }
@@ -7135,6 +7306,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       nonHotelDescInput.placeholder = state.serviceType === 'flight' ? 'VD: HAN – DAD · Khứ hồi (chỉ lưu trên đơn)' : 'VD: Xe 16 chỗ đón sân bay (chỉ lưu trên đơn)';
     }
     updateSupplierMetaLine();
+    syncSupplierClearBtn();
     renderHotelRoomLines();
     renderQuickTicketSection();
     syncInlineActionsBar();
@@ -7762,6 +7934,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     clearTimeout(partnerSearchTimer);
     clearTimeout(existSearchTimer);
     clearTimeout(priceTimer);
+    clearTimeout(supBlurTimer);
     priceSeq.invalidate();
     if (activeConfirmEl) activeConfirmEl.cancel();
     doc.removeEventListener('click', onOutsideClick);

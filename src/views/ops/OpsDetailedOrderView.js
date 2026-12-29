@@ -607,6 +607,7 @@ export function normalizeDetailedSupplierCcSemicolon(rawCc, primaryTo = '') {
 export function buildCleanDetailedSupplierSwitchPatch(supplier = null, emailInfo = null) {
   const base = {
     selectedSupplier: null,
+    supplierId: '',
     supplierCode: '',
     supplierName: '',
     destination: '',
@@ -630,6 +631,7 @@ export function buildCleanDetailedSupplierSwitchPatch(supplier = null, emailInfo
   return {
     ...base,
     selectedSupplier: supplier,
+    supplierId: String(supplier.supplierId || supplier.id || supplier.supplierCode || supplier.code || '').trim(),
     supplierCode: String(supplier.supplierCode || supplier.code || '').trim().toUpperCase(),
     supplierName: String(supplier.name || supplier.supplierName || '').trim(),
     destination: String(
@@ -752,6 +754,11 @@ function ensureDetailedV10Styles(doc) {
     '.ops-do-svc-picker-opt{display:flex;align-items:center;justify-content:space-between;gap:6px;border:1px solid #E2E8F0;background:#F8FAFC;color:#0F172A;font-size:13px;font-weight:700;padding:9px 11px;border-radius:10px;cursor:pointer;text-align:left}',
     '.ops-do-svc-picker-opt:hover{border-color:#0F766E;background:#ECFDF5;color:#0F5132}',
     '.ops-do-svc-card[data-requires-catalog-supplier="true"] .ops-sup-picker-temp{display:none!important}',
+    '.ops-sup-input-wrap{position:relative;display:flex;align-items:center;width:100%}',
+    '.ops-sup-input-wrap>input{width:100%;padding-right:34px}',
+    '.ops-sup-clear-btn{position:absolute;right:8px;top:50%;transform:translateY(-50%);width:24px;height:24px;border:0;border-radius:999px;background:#E5E7EB;color:#374151;font-size:15px;font-weight:700;line-height:1;display:inline-flex;align-items:center;justify-content:center;padding:0;cursor:pointer;z-index:2}',
+    '.ops-sup-clear-btn:hover{background:#D1D5DB;color:#111827}',
+    '.ops-sup-clear-btn[hidden]{display:none!important}',
     '.ops-do-m09-sup-group{display:flex!important;flex-direction:column!important;gap:10px!important;width:100%}',
     '.ops-do-type-code-row{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:10px;align-items:start}',
     '.ops-do-supplier-full-row{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}',
@@ -1204,6 +1211,7 @@ function createServiceDraft(overrides = {}) {
   return {
     uid: nextUid('svc'),
     serviceType,
+    supplierId: String(overrides.supplierId || overrides.selectedSupplier?.supplierId || overrides.selectedSupplier?.id || ''),
     supplierCode: String(overrides.supplierCode || ''),
     supplierName: String(overrides.supplierName || ''),
     supplierCodeRef: String(overrides.supplierCodeRef || overrides.cod || '').trim(),
@@ -5315,6 +5323,9 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         const supPickerHost = doc.createElement('div');
         supPickerField.append(supPickerLbl, supPickerHost);
 
+        const isSvcLocked = Boolean(readOnly || svc.isOrderLocked === true);
+        let syncSupClearBtn = () => {};
+
         const pickerHandle = mountOpsSupplierPicker(supPickerHost, {
           doc,
           getSuppliers: () => filterOrderCreateSuppliersList(suppliersCache),
@@ -5361,6 +5372,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             syncAutoOrderName();
             resetSubmissionKey();
             updateServiceLiveUi(svc);
+            syncSupClearBtn();
             for (const rmLine of svc.roomLines) onRoomPriceContextChanged(svc, rmLine, 'supplier');
             loadSupplierVouchersForService(svc);
             loadSupplierProductsForService(svc, sup);
@@ -5382,6 +5394,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
               svc.voucherLoadSeq += 1;
               Object.assign(svc, buildCleanDetailedSupplierSwitchPatch(null));
               pickerHandle.setSupplier(null);
+              syncSupClearBtn();
               return;
             }
             svc._supplierSwitchSeq = (svc._supplierSwitchSeq || 0) + 1;
@@ -5401,6 +5414,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             }
             syncAutoOrderName();
             resetSubmissionKey();
+            syncSupClearBtn();
             for (const rmLine of svc.roomLines) onRoomPriceContextChanged(svc, rmLine, 'supplier');
             renderServices();
           },
@@ -5419,10 +5433,127 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             syncAutoOrderName();
             resetSubmissionKey();
             updateServiceLiveUi(svc);
+            syncSupClearBtn();
             for (const rmLine of svc.roomLines) onRoomPriceContextChanged(svc, rmLine, 'supplier');
           }
         });
         serviceWidgetCleanups.push(() => pickerHandle.destroy());
+
+        // Wrap supplier input with inline quick-clear "×" button (Điểm #5)
+        const supInputEl = pickerHandle.input;
+        supInputEl.setAttribute('data-field', 'supplierName');
+        supInputEl.style.width = '100%';
+        supInputEl.style.paddingRight = '34px';
+        if (isSvcLocked) supInputEl.disabled = true;
+
+        const supInputWrap = doc.createElement('div');
+        supInputWrap.className = 'ops-sup-input-wrap';
+        supInputWrap.style.position = 'relative';
+        supInputWrap.style.display = 'flex';
+        supInputWrap.style.alignItems = 'center';
+        supInputWrap.style.width = '100%';
+        pickerHandle.element.insertBefore(supInputWrap, supInputEl);
+
+        const supClearBtn = doc.createElement('button');
+        supClearBtn.type = 'button';
+        supClearBtn.className = 'ops-sup-clear-btn';
+        supClearBtn.setAttribute('data-action', 'clear-supplier');
+        supClearBtn.setAttribute('aria-label', 'Xóa nhà cung cấp đã chọn');
+        supClearBtn.title = 'Xóa nhà cung cấp đã chọn';
+        supClearBtn.textContent = '\u00d7';
+        supClearBtn.style.position = 'absolute';
+        supClearBtn.style.right = '8px';
+        supClearBtn.style.top = '50%';
+        supClearBtn.style.transform = 'translateY(-50%)';
+        supClearBtn.style.width = '24px';
+        supClearBtn.style.height = '24px';
+        supClearBtn.style.border = '0';
+        supClearBtn.style.borderRadius = '999px';
+        supClearBtn.style.background = '#E5E7EB';
+        supClearBtn.style.color = '#374151';
+        supClearBtn.style.fontSize = '15px';
+        supClearBtn.style.fontWeight = '700';
+        supClearBtn.style.lineHeight = '1';
+        supClearBtn.style.alignItems = 'center';
+        supClearBtn.style.justifyContent = 'center';
+        supClearBtn.style.padding = '0';
+        supClearBtn.style.cursor = 'pointer';
+        supClearBtn.style.zIndex = '2';
+        supInputWrap.append(supInputEl, supClearBtn);
+
+        syncSupClearBtn = () => {
+          const lockedNow = Boolean(readOnly || svc.isOrderLocked === true || supInputEl.disabled || supInputEl.readOnly);
+          const hasVal = Boolean(
+            String(supInputEl.value || '').trim()
+            || svc.selectedSupplier
+            || String(svc.supplierId || '').trim()
+            || String(svc.supplierCode || '').trim()
+            || String(svc.supplierName || '').trim()
+            || String(svc.tempSupplierName || '').trim()
+          );
+          const show = !lockedNow && hasVal;
+          supClearBtn.hidden = !show;
+          supClearBtn.disabled = !show;
+          supClearBtn.style.display = show ? 'inline-flex' : 'none';
+        };
+
+        supInputEl.addEventListener('input', syncSupClearBtn);
+        supClearBtn.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+        });
+        supClearBtn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (readOnly || svc.isOrderLocked === true || supInputEl.disabled || supInputEl.readOnly) return;
+          svc._supplierSwitchSeq = (svc._supplierSwitchSeq || 0) + 1;
+          svc.roomLoadSeq += 1;
+          svc.productLoadSeq += 1;
+          svc.voucherLoadSeq += 1;
+          svc.ticketLookupSeq += 1;
+          svc.hotelNetLookupSeq += 1;
+          for (const rm of svc.roomLines) {
+            if (rm?.lookupSeq && typeof rm.lookupSeq.invalidate === 'function') rm.lookupSeq.invalidate();
+          }
+          Object.assign(svc, buildCleanDetailedSupplierSwitchPatch(null));
+          svc.supplierId = '';
+          svc.supplierCodeRef = '';
+          svc.loadingRooms = false;
+          svc.roomLoadError = false;
+          svc.loadingProducts = false;
+          svc.loadingVouchers = false;
+          svc.voucherSearchQuery = '';
+          svc.bedSplitNotice = '';
+          svc.selectedTicketId = '';
+          svc.selectedTicketName = '';
+          svc.ticketAttractionId = '';
+          svc.ticketAttractionName = '';
+          svc.ticketScopeKey = '';
+          svc.ticketSearchQuery = '';
+          svc.ticketLookup = null;
+          svc.ticketLookupLoading = false;
+          svc.ticketDropdownOpen = false;
+          svc.hotelNetLookup = null;
+          svc.hotelNetLookupLoading = false;
+          svc.hotelNetLookupKey = '';
+          svc.roomLines = [createRoomLine({})];
+          syncAutoOrderName();
+          resetSubmissionKey();
+          renderServices();
+          updateTotalsUi();
+          const nextRefs = serviceDomRefs.get(svc.uid);
+          if (nextRefs && nextRefs.supInput) {
+            nextRefs.supInput.focus();
+            if (!nextRefs.supDropdown || nextRefs.supDropdown.hidden) {
+              const EvtCtor = doc.defaultView?.Event || Event;
+              nextRefs.supInput.dispatchEvent(new EvtCtor('focus'));
+            }
+          }
+        });
+
+        svcDomEntry.supInput = supInputEl;
+        svcDomEntry.supDropdown = pickerHandle.element.querySelector('.ops-sup-picker-menu');
+        svcDomEntry.supClearBtn = supClearBtn;
+        syncSupClearBtn();
 
         supplierFullRow.appendChild(supPickerField);
         supRow.append(typeCodeRow, supplierFullRow);
