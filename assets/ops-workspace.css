@@ -7351,3 +7351,313 @@ body.tt-ops-modal-open,
     padding: 8px 10px;
   }
 }
+
+/* ============================================================================
+ * v6.11.53 — Order Detail UX Polish (#2 Menu ⋯, #3 Direct Edit, #4 Vouchers,
+ *            #5 Shared Supplier Quick Clear, #7 Payment Schedule Modal)
+ * ============================================================================ */
+
+:where(#tt-ops-root) .ops-od-v32-svc-card {
+  position: relative;
+  z-index: 1;
+  overflow: visible;
+}
+
+:where(#tt-ops-root) .ops-od-v32-svc-card.is-menu-open {
+  position: relative;
+  z-index: 1200 !important;
+  isolation: auto;
+}
+
+:where(#tt-ops-root) .ops-od-v32-svc-head {
+  position: relative;
+  overflow: visible;
+}
+
+:where(#tt-ops-root) .ops-od-v32-svc-head.is-menu-open {
+  position: relative;
+  z-index: 1200 !important;
+  isolation: auto;
+}
+
+:where(#tt-ops-root) .ops-od-v32-more-wrap,
+:where(#tt-ops-root) .ops-od-v32-svc-card .tt-ol-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+:where(#tt-ops-root) .ops-od-v32-more-wrap.is-menu-open,
+:where(#tt-ops-root) .ops-od-v32-svc-card .tt-ol-more-wrap.is-menu-open {
+  z-index: 1250 !important;
+}
+
+:where(#tt-ops-root) .ops-od-v32-svc-menu,
+:where(#tt-ops-root) .ops-od-v32-svc-card .tt-ol-action-menu,
+:where(#tt-ops-root) .ops-od-v32-header .tt-ol-action-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  left: auto;
+  z-index: 2500 !important;
+  min-width: 204px;
+  max-width: calc(100vw - 24px);
+  padding: 6px;
+  border-radius: 12px;
+  background: #FFFFFF !important;
+  background-color: #FFFFFF !important;
+  opacity: 1 !important;
+  backdrop-filter: none !important;
+  border: 1px solid #CBD5E1;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+:where(#tt-ops-root) .ops-od-v32-svc-menu .tt-ol-action-item,
+:where(#tt-ops-root) .ops-od-v32-svc-card .tt-ol-action-menu .tt-ol-action-item,
+:where(#tt-ops-root) .ops-od-v32-header .tt-ol-action-menu .tt-ol-action-item {
+  width: 100%;
+  min-height: 40px;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: #FFFFFF;
+  color: #111827;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-od-v32-svc-menu .tt-ol-action-item:hover:not(:disabled),
+:where(#tt-ops-root) .ops-od-v32-svc-card .tt-ol-action-menu .tt-ol-action-item:hover:not(:disabled),
+:where(#tt-ops-root) .ops-od-v32-header .tt-ol-action-menu .tt-ol-action-item:hover:not(:disabled) {
+  background: #F1F5F9;
+}
+
+:where(#tt-ops-root) .ops-od-v32-svc-menu .tt-ol-action-item.is-danger,
+:where(#tt-ops-root) .ops-od-v32-svc-card .tt-ol-action-menu .tt-ol-action-item.is-danger,
+:where(#tt-ops-root) .ops-od-v32-header .tt-ol-action-menu .tt-ol-action-item.is-danger {
+  color: #B91C1C;
+}
+
+:where(#tt-ops-root) .ops-od-v32-svc-menu .tt-ol-action-item.is-danger:hover:not(:disabled),
+:where(#tt-ops-root) .ops-od-v32-svc-card .tt-ol-action-menu .tt-ol-action-item.is-danger:hover:not(:disabled),
+:where(#tt-ops-root) .ops-od-v32-header .tt-ol-action-menu .tt-ol-action-item.is-danger:hover:not(:disabled) {
+  background: #FEF2F2;
+}
+
+:where(#tt-ops-root) .ops-od-v32-svc-menu .tt-ol-action-item:disabled,
+:where(#tt-ops-root) .ops-od-v32-svc-card .tt-ol-action-menu .tt-ol-action-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* #3 Direct-edit service card row & warm missing-NET input */
+:where(#tt-ops-root) .ops-od-v32-svc-r1.is-direct-edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(170px, 1fr);
+  gap: 10px 14px;
+  align-items: end;
+}
+
+:where(#tt-ops-root) .ops-od-v32-svc-body .ops-line-num-input.is-warm {
+  background: #FDF8EB;
+  border-color: #E5C07B;
+  color: #9A5B13;
+}
+
+:where(#tt-ops-root) .ops-od-v32-svc-body .ops-line-num-input.is-warm::placeholder {
+  color: #B07825;
+}
+
+/* #4 Chứng từ của đơn compact spacing & zero wasted whitespace */
+:where(#tt-ops-root) .ops-od-v32-layout .ops-linked-vouchers-card {
+  margin-bottom: 0;
+  gap: 10px;
+  min-height: 0;
+}
+
+:where(#tt-ops-root) .ops-od-v32-layout .ops-linked-vouchers-slot:empty {
+  display: none;
+}
+
+/* #5 Shared Supplier Picker Quick Clear (OpsQuickOrderView / OpsDetailedOrderView / OpsOrderDetailView) */
+:where(#tt-ops-root) .ops-sup-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+:where(#tt-ops-root) .ops-sup-input-wrap > input,
+:where(#tt-ops-root) .ops-sup-input-wrap > .ops-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding-right: 36px;
+}
+
+:where(#tt-ops-root) .ops-sup-clear-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #64748B;
+  font-size: 18px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 2;
+}
+
+:where(#tt-ops-root) .ops-sup-clear-btn:hover {
+  background: #F1F5F9;
+  color: #111827;
+}
+
+:where(#tt-ops-root) .ops-sup-clear-btn[hidden] {
+  display: none !important;
+}
+
+/* #7 Payment Schedule Modal (Desktop 1-row / Mobile 2-row compact, sticky footer, scrollable list) */
+:where(#tt-ops-root) .ops-modal.ops-pay-sched-modal {
+  max-width: 680px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+
+:where(#tt-ops-root) .ops-pay-sched-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+:where(#tt-ops-root) .ops-pay-sched-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  max-height: min(48dvh, 340px);
+  padding-right: 2px;
+  -webkit-overflow-scrolling: touch;
+}
+
+:where(#tt-ops-root) .ops-pay-sched-row {
+  display: grid;
+  grid-template-columns: 86px 142px 132px minmax(120px, 1fr) 36px;
+  gap: 8px;
+  align-items: center;
+}
+
+:where(#tt-ops-root) .ops-pay-sched-line1,
+:where(#tt-ops-root) .ops-pay-sched-line2 {
+  display: contents;
+}
+
+:where(#tt-ops-root) .ops-pay-sched-row .ops-input {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+:where(#tt-ops-root) .ops-pay-sched-rm {
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  line-height: 1;
+}
+
+:where(#tt-ops-root) .ops-pay-sched-add-btn {
+  width: 100%;
+  flex-shrink: 0;
+}
+
+:where(#tt-ops-root) .ops-pay-sched-footer {
+  position: sticky;
+  bottom: 0;
+  background: #FFFFFF;
+  padding-top: 10px;
+  border-top: 1px solid #E5E7EB;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 768px) {
+  :where(#tt-ops-root) .ops-od-v32-svc-r1.is-direct-edit {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  :where(#tt-ops-root) .ops-od-v32-card-body,
+  :where(#tt-ops-root) .ops-od-v32-svc-body {
+    padding: 12px 13px;
+    gap: 10px;
+  }
+
+  :where(#tt-ops-root) .ops-modal.ops-pay-sched-modal {
+    max-width: 100%;
+    padding: 16px 14px;
+    gap: 10px;
+  }
+
+  :where(#tt-ops-root) .ops-pay-sched-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border: 1px solid #E5E7EB;
+    border-radius: 10px;
+    background: #F9FAFB;
+  }
+
+  :where(#tt-ops-root) .ops-pay-sched-line1 {
+    display: grid;
+    grid-template-columns: 62px minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: 6px;
+    align-items: center;
+  }
+
+  :where(#tt-ops-root) .ops-pay-sched-line2 {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 36px;
+    gap: 6px;
+    align-items: center;
+  }
+
+  :where(#tt-ops-root) .ops-pay-sched-row .ops-input {
+    padding: 7px 8px;
+    font-size: 13px;
+    min-height: 36px;
+  }
+
+  :where(#tt-ops-root) .ops-pay-sched-footer {
+    justify-content: flex-end;
+    padding-top: 8px;
+  }
+}

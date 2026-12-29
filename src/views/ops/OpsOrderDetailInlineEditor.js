@@ -1451,8 +1451,7 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
   let destroyed = false;
   let dirty = false;
   let saving = false;
-  let customerEditing = false;
-  const editingServiceIds = new Set();
+  const dirtyServiceIds = new Set();
   let vatOpen = false;
   let payPanelOpen = false;
   let conflictState = null; // { code, message, scope: 'order' | 'vat' }
@@ -1717,8 +1716,7 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
           }
           mode = 'edit_existing';
           dirty = false;
-          customerEditing = false;
-          editingServiceIds.clear();
+          dirtyServiceIds.clear();
           onToast(`Đã lưu đơn thành công và cấp mã ${createdCode}. Bạn có thể bấm Gửi NCC hoặc Gửi khách.`, 'success');
           render();
           onSaved({ ...res, orderCode: createdCode, order: state.order, items: state.items });
@@ -1744,14 +1742,16 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
           ? (oc, it) => client.upsertOrderItem(oc, it)
           : (typeof client.updateOrderItem === 'function' ? (oc, it) => client.updateOrderItem(oc, it) : null);
         if (saveItemFn) {
-          for (const it of orderDraftPayload.items) {
+          const itemsToSave = dirtyServiceIds.size > 0
+            ? orderDraftPayload.items.filter((it) => dirtyServiceIds.has(it.itemId))
+            : orderDraftPayload.items;
+          for (const it of itemsToSave) {
             await saveItemFn(code, it);
           }
         }
         if (destroyed) return;
         dirty = false;
-        customerEditing = false;
-        editingServiceIds.clear();
+        dirtyServiceIds.clear();
         onToast(`Đã lưu thay đổi đơn ${code}.`, 'success');
         render();
         onSaved({ ok: true, orderCode: code, order: state.order, items: state.items });
@@ -1973,25 +1973,12 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
     custTitle.className = 'tt-m01-card-title';
     custTitle.append(createIconSvg(doc, 'user', 15), doc.createTextNode('Khách hàng'));
     custHead.appendChild(custTitle);
-
-    if (!isOrderReadOnly) {
-      const editCustBtn = doc.createElement('button');
-      editCustBtn.type = 'button';
-      editCustBtn.className = 'tt-m01-edit-btn';
-      editCustBtn.setAttribute('data-action', 'toggle-edit-customer');
-      editCustBtn.append(createIconSvg(doc, 'edit', 13), doc.createTextNode(customerEditing ? 'Xong' : 'Chỉnh sửa'));
-      editCustBtn.addEventListener('click', () => {
-        customerEditing = !customerEditing;
-        render();
-      });
-      custHead.appendChild(editCustBtn);
-    }
     custCard.appendChild(custHead);
 
     const custBody = doc.createElement('div');
     custBody.className = 'tt-m01-card-body';
 
-    if (customerEditing && !isOrderReadOnly) {
+    if (!isOrderReadOnly) {
       const edCustDraft = initCustomerDraftFromOrderM02(state.order);
 
       // 1/5: Tên đơn hàng + nút xóa nhanh
@@ -2118,12 +2105,12 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
     state.items.forEach((it, idx) => {
       const isTicket = isTicketServiceItem(it, state.order);
       const ticketQty = isTicket ? resolveTicketItemQty(it) : 0;
-      const isSvcEditing = editingServiceIds.has(it.itemId) && !isOrderReadOnly;
+      const isDirectEdit = !isOrderReadOnly;
       const svcCard = doc.createElement('section');
       svcCard.className = 'tt-m01-card';
       svcCard.setAttribute('data-m01-service-card', it.itemId);
       svcCard.setAttribute('data-service-type', isTicket ? 'ticket' : String(it.serviceType || 'hotel'));
-      svcCard.setAttribute('data-inline-editing', isSvcEditing ? 'true' : 'false');
+      svcCard.setAttribute('data-inline-editing', isDirectEdit ? 'true' : 'false');
 
       const sHead = doc.createElement('div');
       sHead.className = 'tt-m01-card-head is-mint';
@@ -2133,16 +2120,18 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       eyebrow.textContent = `${String(idx + 1).padStart(2, '0')} / ${isTicket ? 'VÉ VUI CHƠI' : (String(it.serviceType || 'hotel').toUpperCase() === 'HOTEL' ? 'KHÁCH SẠN' : 'DỊCH VỤ')}`;
       sHeadLeft.appendChild(eyebrow);
 
-      if (isSvcEditing) {
+      if (isDirectEdit) {
         const nameInp = doc.createElement('input');
         nameInp.type = 'text';
         nameInp.className = 'tt-m01-input';
         nameInp.setAttribute('data-service-field', 'supplierName');
         nameInp.setAttribute('data-item-id', it.itemId);
+        nameInp.setAttribute('data-service-hotel-name', it.itemId);
         nameInp.value = it.supplierName || '';
         nameInp.addEventListener('input', () => {
           it.supplierName = nameInp.value;
           dirty = true;
+          dirtyServiceIds.add(it.itemId);
         });
         liveRefs.allOrderInputs.push(nameInp);
         sHeadLeft.appendChild(nameInp);
@@ -2154,38 +2143,23 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
         sHeadLeft.appendChild(svcName);
       }
       sHead.appendChild(sHeadLeft);
-
-      if (!isOrderReadOnly) {
-        const editSvcBtn = doc.createElement('button');
-        editSvcBtn.type = 'button';
-        editSvcBtn.className = 'tt-m01-edit-btn';
-        editSvcBtn.setAttribute('data-action', 'toggle-edit-service');
-        editSvcBtn.setAttribute('data-item-id', it.itemId);
-        editSvcBtn.append(createIconSvg(doc, 'edit', 13), doc.createTextNode(isSvcEditing ? 'Xong' : 'Chỉnh sửa'));
-        editSvcBtn.addEventListener('click', () => {
-          if (editingServiceIds.has(it.itemId)) editingServiceIds.delete(it.itemId);
-          else editingServiceIds.add(it.itemId);
-          render();
-        });
-        sHead.appendChild(editSvcBtn);
-      }
       svcCard.appendChild(sHead);
 
       const sBody = doc.createElement('div');
       sBody.className = 'tt-m01-card-body';
 
-      // Row 1: Nhận phòng | Trả phòng · N đêm | Số khách | CODE (inline input always)
+      // Row 1: Nhận phòng | Trả phòng · N đêm | Số khách | CODE (always directly editable when unlocked)
       const r1 = doc.createElement('div');
       r1.className = 'tt-m01-svc-r1';
 
-      const mkSvcCell = (labelText, valueText, fieldKey, inputType = 'text') => {
+      const mkSvcCell = (labelText, valueText, fieldKey, inputType = 'text', unitSuffix = '') => {
         const box = doc.createElement('div');
         box.className = 'tt-m01-field';
         const l = doc.createElement('span');
         l.className = 'tt-m01-lbl';
         l.textContent = labelText;
         box.appendChild(l);
-        if (isSvcEditing && fieldKey) {
+        if (isDirectEdit && fieldKey) {
           const inp = doc.createElement('input');
           inp.type = inputType;
           inp.className = 'tt-m01-input';
@@ -2204,10 +2178,21 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
               it.nights = diffNights(it.checkIn, it.checkOut);
             }
             dirty = true;
+            dirtyServiceIds.add(it.itemId);
             updateLiveFinanceDom();
           });
           liveRefs.allOrderInputs.push(inp);
-          box.appendChild(inp);
+          if (unitSuffix) {
+            const rowWrap = doc.createElement('div');
+            rowWrap.style.cssText = 'display:flex;align-items:center;gap:6px';
+            const uEl = doc.createElement('span');
+            uEl.className = 'tt-m01-lbl';
+            uEl.textContent = unitSuffix;
+            rowWrap.append(inp, uEl);
+            box.appendChild(rowWrap);
+          } else {
+            box.appendChild(inp);
+          }
         } else {
           const v = doc.createElement('span');
           v.className = 'tt-m01-val';
@@ -2221,7 +2206,7 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       if (isTicket) {
         r1.append(
           mkSvcCell('Ngày sử dụng', formatDateVi(it.serviceDate || it.checkIn) || '—', 'serviceDate', 'date'),
-          mkSvcCell('Số lượng vé', `${ticketQty} vé`, 'quantity', 'number'),
+          mkSvcCell('Số lượng vé', `${ticketQty} vé`, 'quantity', 'number', 'vé'),
           mkSvcCell('Số khách', it.paxSummary || `${ticketQty} vé`, 'paxSummary', 'text')
         );
       } else {
@@ -2249,6 +2234,7 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       codeInp.addEventListener('input', () => {
         it.supplierCodeRef = codeInp.value.trim();
         dirty = true;
+        dirtyServiceIds.add(it.itemId);
       });
       liveRefs.allOrderInputs.push(codeInp);
       codeBox.append(codeLbl, codeInp);
@@ -2259,7 +2245,7 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       const r2 = doc.createElement('div');
       r2.className = 'tt-m01-svc-r2';
       if (isTicket) {
-        const qtyCell = mkSvcCell('Số vé', `${ticketQty} vé`, 'quantity', 'number');
+        const qtyCell = mkSvcCell('Số vé', `${ticketQty} vé`, 'quantity', 'number', 'vé');
         qtyCell.setAttribute('data-ticket-qty-cell', 'true');
         r2.append(
           mkSvcCell('Loại vé', it.roomTypeName || it.ticketName || it.productName || '—', 'roomTypeName', 'text'),
@@ -2293,6 +2279,7 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       sellInp.addEventListener('input', () => {
         it.sellPricePerNight = parseNullableNonNegativeInt(sellInp.value);
         dirty = true;
+        dirtyServiceIds.add(it.itemId);
         updateLiveFinanceDom();
       });
       liveRefs.allOrderInputs.push(sellInp);
@@ -2323,6 +2310,7 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
           it.netAmount = parsed === null ? null : Math.round(parsed * mult);
           it.netStatus = parsed === null ? 'missing' : 'entered';
           dirty = true;
+          dirtyServiceIds.add(it.itemId);
           updateLiveFinanceDom();
         });
         liveRefs.allOrderInputs.push(netInp);
@@ -2360,6 +2348,7 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
             if (!Array.isArray(it.roomLines)) it.roomLines = [];
             it.roomLines.push({ roomName: 'Hạng phòng mới', qty: 1, nights: nightsCount, unitSell: null, unitNet: null, netStatus: 'missing' });
             dirty = true;
+            dirtyServiceIds.add(it.itemId);
             updateLiveFinanceDom();
             onToast('Đã thêm hạng phòng mới.', 'info');
           });
@@ -2376,6 +2365,7 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
           if (!Array.isArray(it.surcharges)) it.surcharges = [];
           it.surcharges.push({ label: 'Phụ thu mới', qty: 1, nights: 1, unitSell: null, unitNet: null, netStatus: 'missing' });
           dirty = true;
+          dirtyServiceIds.add(it.itemId);
           updateLiveFinanceDom();
           onToast('Đã thêm dòng phụ thu.', 'info');
         });
@@ -2431,8 +2421,9 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
       addSvcBtn.textContent = '+ Thêm dịch vụ';
       addSvcBtn.addEventListener('click', () => {
         const nextIdx = state.items.length + 1;
+        const newItemId = `item_${String(nextIdx).padStart(2, '0')}_${Date.now()}`;
         state.items.push({
-          itemId: `item_${String(nextIdx).padStart(2, '0')}_${Date.now()}`,
+          itemId: newItemId,
           serviceType: 'hotel',
           supplierName: 'Dịch vụ mới',
           checkIn: state.order.checkIn || '',
@@ -2449,6 +2440,7 @@ export function mountOpsOrderDetailInlineEditor(hostEl, props = {}) {
           netStatus: 'missing'
         });
         dirty = true;
+        dirtyServiceIds.add(newItemId);
         render();
       });
       colLeft.appendChild(addSvcBtn);
