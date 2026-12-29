@@ -1521,28 +1521,130 @@ export function renderCtvVoucherVaultPanel(container, {
     redeemDetails.push(offNote);
   }
 
-  const tierGrid = mkNode('div', undefined, 'tt-redeem-tiers');
+  const legacyRedeemWrap = mkNode('div', undefined, 'tt-loy-m10-redeem-main');
+  const tierGrid = mkNode('div', undefined, 'tt-redeem-tiers tt-loy-m10-redeem-grid');
   tierGrid.style.cssText = 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px';
-  for (const tier of tiers) {
-    const pts = Math.max(1, Number(tier.points) || 50);
-    const vnd = Math.max(1000, Number(tier.valueVnd) || pts * 1000);
-    const canRedeem = redeemEnabled && !redeemLockedByDebt && usablePoints >= pts;
-    const tBtn = mkBtn(
-      `${pts} điểm -> ${formatVndDot(vnd)}`,
-      () => { if (canRedeem) onRedeemVoucher?.({ points: pts, valueVnd: vnd }); },
-      canRedeem ? 'action p4primary tt-redeem-tier-btn' : 'action soft tt-redeem-tier-btn'
-    );
-    tBtn.disabled = !canRedeem;
-    tBtn.setAttribute('data-redeem-tier-points', String(pts));
-    tBtn.setAttribute('data-redeem-tier-vnd', String(vnd));
-    if (redeemLockedByDebt) tBtn.setAttribute('data-redeem-locked', 'debt');
-    tierGrid.append(tBtn);
+  const legacyFooter = mkNode('div', undefined, 'tt-loy-m10-redeem-footer');
+  legacyFooter.setAttribute('data-ctv-redeem-footer', '1');
+
+  const legacyState = {
+    selectedPoints: null,
+    confirmOpen: false
+  };
+  const firstLegacyEligible = redeemEnabled && !redeemLockedByDebt
+    ? tiers.find((t) => usablePoints >= Math.max(1, Number(t.points) || 50))
+    : null;
+  if (firstLegacyEligible) {
+    legacyState.selectedPoints = Math.max(1, Number(firstLegacyEligible.points) || 50);
   }
+
+  const renderLegacyRedeemTiers = () => {
+    tierGrid.replaceChildren();
+    legacyFooter.replaceChildren();
+    for (const tier of tiers) {
+      const pts = Math.max(1, Number(tier.points) || 50);
+      const vnd = Math.max(1000, Number(tier.valueVnd) || pts * pointValue);
+      const isEligible = redeemEnabled && !redeemLockedByDebt && usablePoints >= pts;
+      const isSelected = legacyState.selectedPoints !== null && Number(legacyState.selectedPoints) === pts;
+      const tBtn = mkNode(
+        'button',
+        undefined,
+        `tt-loy-m10-redeem-tile tt-redeem-tier-btn${isEligible ? ' is-eligible' : ' is-insufficient'}${isSelected ? ' is-selected' : ''}`
+      );
+      tBtn.type = 'button';
+      tBtn.setAttribute('data-redeem-tier-points', String(pts));
+      tBtn.setAttribute('data-redeem-tier-vnd', String(vnd));
+      tBtn.setAttribute('data-redeem-eligible', isEligible ? 'true' : 'false');
+      tBtn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+      if (!redeemEnabled || redeemLockedByDebt) {
+        tBtn.disabled = true;
+      }
+      if (redeemLockedByDebt) tBtn.setAttribute('data-redeem-locked', 'debt');
+      tBtn.append(
+        mkNode('strong', formatVndDot(vnd), 'tt-loy-m10-tile-vnd'),
+        mkNode('span', `${formatPointsDotVi(pts)} điểm`, 'tt-loy-m10-tile-pts')
+      );
+      tBtn.onclick = () => {
+        if (!redeemEnabled || redeemLockedByDebt) return;
+        legacyState.selectedPoints = pts;
+        legacyState.confirmOpen = false;
+        renderLegacyRedeemTiers();
+      };
+      tierGrid.append(tBtn);
+    }
+
+    if (!redeemEnabled || redeemLockedByDebt) return;
+
+    const selTier = tiers.find(
+      (t) => legacyState.selectedPoints !== null && Number(t.points) === Number(legacyState.selectedPoints)
+    ) || tiers[0];
+    const selPts = Math.max(1, Number(selTier?.points) || 50);
+    const selVnd = Math.max(1000, Number(selTier?.valueVnd) || selPts * pointValue);
+
+    if (usablePoints < selPts) {
+      const missingPts = selPts - usablePoints;
+      const shortEl = mkNode('p', undefined, 'tt-loy-m10-shortfall');
+      shortEl.setAttribute('data-ctv-redeem-shortfall', '1');
+      shortEl.append(
+        d.createTextNode('Bạn cần thêm '),
+        mkNode('strong', `${formatPointsDotVi(missingPts)} điểm`, 'tt-loy-m10-shortfall-num'),
+        d.createTextNode(` để đổi voucher ${formatVndDot(selVnd)}.`)
+      );
+      legacyFooter.append(shortEl);
+      return;
+    }
+
+    if (!legacyState.confirmOpen) {
+      const actBar = mkNode('div', undefined, 'tt-loy-m10-redeem-cta-bar');
+      const eligHint = mkNode(
+        'p',
+        `Đủ điểm đổi · Trừ ${formatPointsDotVi(selPts)} điểm khả dụng (điểm xếp hạng vẫn giữ nguyên).`,
+        'tt-loy-m10-elig-hint'
+      );
+      const triggerBtn = mkBtn(`Đổi voucher ${formatVndDot(selVnd)}`, () => {
+        legacyState.confirmOpen = true;
+        renderLegacyRedeemTiers();
+      }, 'action tt-loy-m10-redeem-btn');
+      triggerBtn.setAttribute('data-ctv-redeem-trigger-btn', '1');
+      actBar.append(eligHint, triggerBtn);
+      legacyFooter.append(actBar);
+    } else {
+      const confirmBox = mkNode('div', undefined, 'tt-loy-m10-confirm-box');
+      confirmBox.setAttribute('data-ctv-redeem-confirm-box', '1');
+      confirmBox.setAttribute('role', 'region');
+      confirmBox.append(
+        mkNode('strong', `Xác nhận đổi voucher ${formatVndDot(selVnd)}`, 'tt-loy-m10-confirm-title'),
+        mkNode(
+          'p',
+          `Trừ ${formatPointsDotVi(selPts)} điểm khả dụng để nhận voucher ${formatVndDot(selVnd)} (hạn dùng ${Number(redeemCfg.expiryDays || 180)} ngày khi đặt trên Web). Điểm xếp hạng không bị giảm.`,
+          'tt-loy-m10-confirm-desc'
+        )
+      );
+      const confirmActs = mkNode('div', undefined, 'tt-loy-m10-confirm-acts');
+      const confirmBtn = mkBtn('Xác nhận đổi', () => {
+        if (usablePoints < selPts) return;
+        legacyState.confirmOpen = false;
+        onRedeemVoucher?.({ points: selPts, valueVnd: selVnd });
+      }, 'action tt-loy-m10-redeem-btn');
+      confirmBtn.setAttribute('data-ctv-redeem-confirm-btn', '1');
+      const cancelBtn = mkBtn('Hủy', () => {
+        legacyState.confirmOpen = false;
+        renderLegacyRedeemTiers();
+      }, 'action soft tt-loy-m10-cancel-btn');
+      cancelBtn.setAttribute('data-ctv-redeem-cancel-btn', '1');
+      confirmActs.append(confirmBtn, cancelBtn);
+      confirmBox.append(confirmActs);
+      legacyFooter.append(confirmBox);
+    }
+  };
+  renderLegacyRedeemTiers();
+  legacyRedeemWrap.append(tierGrid, legacyFooter);
+
   const redeemActions = [];
   if (redeemEnabled) {
-    redeemActions.push(tierGrid);
+    redeemActions.push(legacyRedeemWrap);
   } else {
-    redeemDetails.push(tierGrid);
+    redeemDetails.push(legacyRedeemWrap);
   }
   const redeemCard = buildCompactProgramCard({
     sourceKey: 'POINT_REDEEM',
@@ -3106,12 +3208,14 @@ export function renderCtvCorner(host, {
           }
 
           rewardsUiState.usablePoints = Math.max(0, rewardsUiState.usablePoints - cost);
-          const stillHasEligible = redeemTiers.some(
+          const firstRemainingEligible = redeemTiers.find(
             (t) => rewardsUiState.usablePoints >= Math.max(1, Number(t.points) || 50)
           );
-          if (!stillHasEligible) {
+          if (!firstRemainingEligible) {
             rewardsUiState.selectedRedeemPoints = null;
             rewardsUiState.userSelectedRedeem = false;
+          } else if (rewardsUiState.selectedRedeemPoints !== null && rewardsUiState.usablePoints < Number(rewardsUiState.selectedRedeemPoints)) {
+            rewardsUiState.selectedRedeemPoints = Math.max(1, Number(firstRemainingEligible.points) || 50);
           }
           const issuedCode = String(apiRes?.voucherCode || apiRes?.voucher?.voucherCode || '').trim();
           if (apiRes?.voucher && typeof apiRes.voucher === 'object') {
