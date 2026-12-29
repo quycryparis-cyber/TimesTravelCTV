@@ -24,7 +24,15 @@ import { computeSafeMinRoomPrice, computeActiveMinRoomPrice, resolveEffectiveFro
 import { compressImageFile, packImageBatches } from '../utils/ImageCompressor.js';
 import { compressAndUploadMedia, importDriveImageToMedia, deleteUploadedR2Media, localizeMediaError } from '../utils/MediaUploader.js';
 import { enhanceDomTableAutoFit } from '../utils/tableAutoFit.js';
-import { normalizeSheetMirrorPayload, renderSheetMirrorTable, applyMarkupToMirrorContainer, cleanMultiline, renderMirrorTextBlock } from '../utils/sheetMirrorRenderer.js';
+import {
+  normalizeSheetMirrorPayload,
+  renderSheetMirrorTable,
+  applyMarkupToMirrorContainer,
+  cleanMultiline,
+  renderMirrorTextBlock,
+  resolveReadableFg,
+  resolveMirrorFontFamily
+} from '../utils/sheetMirrorRenderer.js';
 import { loadSortable } from '../utils/lazyVendor.js';
 import { mountLandtourDocViewer } from './LandtourDocViewer.js';
 import {
@@ -7684,15 +7692,84 @@ export function createBenchmarkHub(host, opts) {
       const mirrorWrap = el('div', undefined, 'tt-sheet-mirror-wrap');
       let curTitle = hotel.hotelName || 'Bảng giá';
       let mirrorAnchorIdx = 0;
+      const mirrorBlocks = Array.isArray(mirrorPayload.blocks) ? mirrorPayload.blocks : [];
+      const MIRROR_POLICY_HDR_RE = /\b(?:CHINH\s*SACH|PHU\s*THU|SURCHARGE|GIA\s*BAO\s*GOM|BAO\s*GOM|INCLUSION|KHONG\s*BAO\s*GOM|TRE\s*EM|CHILD|GIUONG\s*PHU|EXTRA\s*BED|BUA\s*AN|HOAN\s*HUY|HUY\s*PHONG|CANCEL|DIEU\s*KIEN|QUY\s*DINH|LUU\s*Y|GHI\s*CHU|POLICY|UU\s*DAI|OFFER)\b/i;
 
-      for (const blk of mirrorPayload.blocks) {
+      const applySheetBannerStyle = (boxEl, blkObj, textEl = null) => {
+        if (!boxEl || !blkObj || typeof blkObj !== 'object') return;
+        const txtTarget = textEl || boxEl;
+        boxEl.setAttribute('data-tt-mirror-exact', '1');
+        if (txtTarget.style) txtTarget.style.textTransform = 'none';
+        const rawBg = typeof blkObj.bg === 'string' ? blkObj.bg.trim() : '';
+        const hasBg = /^#[0-9a-fA-F]{3,6}$/.test(rawBg) && rawBg.toLowerCase() !== '#ffffff';
+        const rawFg = typeof blkObj.fg === 'string' ? blkObj.fg.trim() : '';
+        const hasFg = /^#[0-9a-fA-F]{3,6}$/.test(rawFg);
+        if (hasBg && boxEl.style) {
+          boxEl.style.backgroundColor = rawBg;
+          boxEl.style.borderColor = 'rgba(15, 23, 42, 0.14)';
+        }
+        if ((hasFg || hasBg) && txtTarget.style) {
+          const effBg = hasBg ? rawBg : '#ffffff';
+          txtTarget.style.color = resolveReadableFg(effBg, hasFg ? rawFg : '#1E293B');
+        }
+        const rawA = String(blkObj.a || '').trim().toLowerCase();
+        if (rawA === 'l' || rawA === 'left') boxEl.style.textAlign = 'left';
+        else if (rawA === 'c' || rawA === 'center') boxEl.style.textAlign = 'center';
+        else if (rawA === 'r' || rawA === 'right') boxEl.style.textAlign = 'right';
+        const fsNum = Number(blkObj.fs);
+        if (Number.isFinite(fsNum) && fsNum > 0 && txtTarget.style) {
+          txtTarget.style.fontSize = `${fsNum}pt`;
+        }
+        const mappedFont = resolveMirrorFontFamily(blkObj.ff || blkObj.fontFamily);
+        if (mappedFont && txtTarget.style) {
+          txtTarget.style.fontFamily = mappedFont;
+        }
+        if (blkObj.i && txtTarget.style) txtTarget.style.fontStyle = 'italic';
+        if (blkObj.b === 0 || blkObj.b === false) txtTarget.style.fontWeight = '400';
+        else if (blkObj.b === 1 || blkObj.b === true) txtTarget.style.fontWeight = '700';
+      };
+
+      const hasFollowingRoomRateTableInProgram = (startIdx) => {
+        for (let k = startIdx + 1; k < mirrorBlocks.length; k++) {
+          const nxt = mirrorBlocks[k];
+          if (!nxt || !nxt.type) continue;
+          if (nxt.type === 'program_banner' || nxt.type === 'text_block') return false;
+          if (nxt.type === 'section_header') {
+            const folded = normalize(nxt.text || '');
+            if (MIRROR_POLICY_HDR_RE.test(folded)) return false;
+            continue;
+          }
+          if (nxt.type === 'table') {
+            return Boolean(nxt.isRoomRateTable);
+          }
+        }
+        return false;
+      };
+
+      const pendingProgramUnits = new Set();
+      const flushProgramUnitFootnote = () => {
+        if (!pendingProgramUnits.size) return;
+        const fnBox = el('div', undefined, 'tt-table-footnote');
+        const baseUnitTxt = `Đơn vị tính: ${[...pendingProgramUnits].join(' / ')}`;
+        const pUnit = el('p', state.markup > 0 ? `${baseUnitTxt} · Đã cộng ${shortMoney(state.markup)}đ/đêm` : baseUnitTxt, 'tt-tf-unit');
+        pUnit.setAttribute('data-unit-base', baseUnitTxt);
+        fnBox.append(pUnit);
+        mirrorWrap.append(fnBox);
+        pendingProgramUnits.clear();
+      };
+
+      for (let bi = 0; bi < mirrorBlocks.length; bi++) {
+        const blk = mirrorBlocks[bi];
         if (!blk || !blk.type) continue;
         if (blk.type === 'program_banner') {
+          flushProgramUnitFootnote();
           const banner = el('div', undefined, 'tt-sheet-prog-banner tt-mirror-prog-banner');
           const secId = `tt-mirror-prog-${hotel.id.slice(0, 8)}-${mirrorAnchorIdx++}`;
           banner.id = secId;
           const bannerTxt = cleanMultiline(blk.text);
-          banner.append(el('h2', bannerTxt));
+          const h2 = el('h2', bannerTxt);
+          banner.append(h2);
+          applySheetBannerStyle(banner, blk, h2);
           mirrorWrap.append(banner);
           const singleTitle = cleanUi(blk.text);
           curTitle = singleTitle || curTitle;
@@ -7704,6 +7781,7 @@ export function createBenchmarkHub(host, opts) {
           const hdrTxt = cleanMultiline(blk.text);
           const bar = el('div', hdrTxt, barCls);
           if (/\b(?:ƯU ĐÃI|UU DAI|OFFER|LONG STAY|EARLY BIRD)\b/i.test(hdrTxt)) bar.classList.add('tt-sheet-offer-bar');
+          applySheetBannerStyle(bar, blk);
           mirrorWrap.append(bar);
           curTitle = cleanUi(blk.text) || curTitle;
         } else if (blk.type === 'table') {
@@ -7715,16 +7793,13 @@ export function createBenchmarkHub(host, opts) {
           detachImg.push(rendered.destroy);
           if (blk.isRoomRateTable) {
             const units = [...new Set((blk.rows || []).flatMap(r => (r || []).map(c => c?.u ? unitLabel(c.u) : '')).filter(Boolean))];
-            if (units.length) {
-              const fnBox = el('div', undefined, 'tt-table-footnote');
-              const baseUnitTxt = `Đơn vị tính: ${units.join(' / ')}`;
-              const pUnit = el('p', state.markup > 0 ? `${baseUnitTxt} · Đã cộng ${shortMoney(state.markup)}đ/đêm` : baseUnitTxt, 'tt-tf-unit');
-              pUnit.setAttribute('data-unit-base', baseUnitTxt);
-              fnBox.append(pUnit);
-              mirrorWrap.append(fnBox);
+            for (const u of units) pendingProgramUnits.add(u);
+            if (!hasFollowingRoomRateTableInProgram(bi)) {
+              flushProgramUnitFootnote();
             }
           }
         } else if (blk.type === 'text_block' && Array.isArray(blk.lines) && blk.lines.length) {
+          flushProgramUnitFootnote();
           const tbBox = renderMirrorTextBlock(document, blk.lines, {
             className: !firstPolicyAnchorSet ? 'tt-policies-anchor tt-mirror-text-block' : 'tt-mirror-text-block'
           });
@@ -7732,6 +7807,7 @@ export function createBenchmarkHub(host, opts) {
           mirrorWrap.append(tbBox);
         }
       }
+      flushProgramUnitFootnote();
       sheetFrame.append(mirrorWrap);
       onMarkupFastUpdate = () => {
         applyMarkupToMirrorContainer(mirrorWrap, state.markup);

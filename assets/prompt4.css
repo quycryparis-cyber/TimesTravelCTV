@@ -1674,7 +1674,7 @@ body.prompt4.auth-locked > main{display:none!important}
 }
 .tt-sheet-prog-banner h2{
   margin:0;
-  font-family:'Be Vietnam Pro',var(--tt-sans),system-ui,sans-serif !important;
+  font-family:'Be Vietnam Pro',var(--tt-sans),system-ui,sans-serif;
   font-size:.96rem;
   font-weight:700;
   font-synthesis-weight:none;
@@ -1682,6 +1682,9 @@ body.prompt4.auth-locked > main{display:none!important}
   text-transform:uppercase;
   letter-spacing:.01em;
   line-height:1.35;
+}
+.tt-mirror-prog-banner h2{
+  text-transform:none;
 }
 .tt-sheet-table-wrap{
   margin:0!important;
@@ -1755,7 +1758,7 @@ body.prompt4.auth-locked > main{display:none!important}
 .tt-sheet-sec-bar{
   background:#D9EAD3;
   color:#1E3A1E;
-  font-family:'Be Vietnam Pro',var(--tt-sans),system-ui,sans-serif !important;
+  font-family:'Be Vietnam Pro',var(--tt-sans),system-ui,sans-serif;
   font-weight:700;
   font-synthesis-weight:none;
   font-size:.82rem;
@@ -1764,6 +1767,9 @@ body.prompt4.auth-locked > main{display:none!important}
   padding:.36rem .7rem;
   border-top:1px solid #C3D9BC;
   border-bottom:1px solid #C3D9BC;
+}
+.tt-mirror-sec-bar{
+  text-transform:none;
 }
 .tt-sheet-prog-policy-bar{
   background:#E2EFDA;
@@ -6625,14 +6631,14 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
 .tt-sheet-table,
 .tt-sheet-table td,
 .tt-sheet-table th{
-  font-family:'Be Vietnam Pro',var(--tt-sans),system-ui,sans-serif !important;
+  font-family:'Be Vietnam Pro',var(--tt-sans),system-ui,sans-serif;
   font-synthesis-weight:none;
 }
 body.tt-quiet-luxury .tt-sheet-prog-banner h2,
 .tt-sheet-prog-banner h2,
 .tt-sheet-sec-bar{
-  font-weight:700 !important;
-  letter-spacing:0.01em !important;
+  font-weight:700;
+  letter-spacing:0.01em;
 }
 .tt-sheet-table td:not(.tt-m1-price),
 .tt-sheet-table th:not(.tt-m1-price){
@@ -8709,7 +8715,7 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
   border-right:1px solid #CBD5E1;
   box-shadow:2px 0 6px -2px rgba(15,23,42,.18);
   background-clip:padding-box;
-  white-space:normal !important;
+  white-space:pre-wrap !important;
   overflow-wrap:break-word;
   word-break:normal;
   box-sizing:border-box;
@@ -8721,11 +8727,13 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
 }
 /* v6.10.1 Option 2: Compact native typography for ultra-wide 8+ col tables on Mobile (replaces 1.39x scale blow-up
  * without CSS transform so iOS Safari position:sticky stays silky smooth & VND numbers never jam together) */
-.tt-sticky-room-table.tt-sticky-compact,
+.tt-sticky-room-table.tt-sticky-compact{
+  font-size:10.5px;
+  line-height:1.28;
+}
 .tt-sticky-room-table.tt-sticky-compact td,
 .tt-sticky-room-table.tt-sticky-compact th{
-  font-size:10.5px !important;
-  line-height:1.28 !important;
+  line-height:1.28;
   box-sizing:border-box;
 }
 .tt-sticky-room-table.tt-sticky-compact td,
@@ -10792,19 +10800,20 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
 }
 .tt-loy-m10-redeem-tile.is-insufficient{
   background:#F8F9F7;
-  border-color:#E4E8E5;
-  opacity:.72;
+  border:1px solid #E4E8E5;
+  opacity:.68;
 }
 .tt-loy-m10-redeem-tile.is-insufficient .tt-loy-m10-tile-vnd{
-  color:#2F4B42;
+  color:#52635D;
 }
 .tt-loy-m10-redeem-tile.is-insufficient .tt-loy-m10-tile-pts{
-  color:#6D7E77;
+  color:#7A8A84;
 }
 .tt-loy-m10-redeem-tile.is-insufficient.is-selected{
-  opacity:1;
-  background:#F2F8F5;
-  border:1.5px solid #1E614E;
+  opacity:.72;
+  background:#F8F9F7;
+  border:1px dashed #94A3B8;
+  box-shadow:none;
 }
 .tt-loy-m10-redeem-tile.is-eligible{
   opacity:1;

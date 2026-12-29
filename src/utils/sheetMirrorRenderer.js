@@ -912,6 +912,260 @@ export function computeMirrorScale(naturalWidth, containerWidth) {
   return { scale: 1, scaledWidth: natW, scrollable: true };
 }
 
+const SUB_AREA_DISALLOW_RE = /\b(?:CHUONG\s*TRINH|CTKM|HOP\s*DONG|CONTRACT|PROMOTION|PROMO|FLASH\s*SALE|COMMIT|VOUCHER|TOP\s*ACCOUNT|BANG\s*GIA|COMBO|PACKAGE|GOI\s*UU\s*DAI|UU\s*DAI|OFFER|EARLY\s*BIRD|LONG\s*STAY|CHINH\s*SACH|PHU\s*THU|SURCHARGE|GIA\s*BAO\s*GOM|BAO\s*GOM|INCLUSION|KHONG\s*BAO\s*GOM|EXCLUSION|TRE\s*EM|CHILD|GIUONG\s*PHU|EXTRA\s*BED|BUA\s*AN|AN\s*TOI|AN\s*TRUA|DINNER|LUNCH|GALA|HOAN\s*HUY|HUY\s*PHONG|CANCEL|DIEU\s*KIEN|QUY\s*DINH|LUU\s*Y|GHI\s*CHU|NOTE|REMARK|POLICY|TERMS|THOI\s*GIAN\s*AP\s*DUNG|NHAN\s*PHONG|TRA\s*PHONG|CHECK\s*IN|CHECK\s*OUT|DON\s*TIEN|XE\s*DUA\s*DON|SHUTTLE|THU\s*CUNG|PET|HOI\s*NGHI|MEETING|SPA|DICH\s*VU\s*KHAC|TIEN\s*ICH)\b/i;
+const POLICY_TABLE_HDR_RE = /\b(?:PHU\s*THU|SURCHARGE|TRE\s*EM|CHILD|DO\s*TUOI|GIUONG\s*PHU|EXTRA\s*BED|BUA\s*AN|HOAN\s*HUY|HUY\s*PHONG|CANCEL|DICH\s*VU|DOI\s*TUONG)\b/i;
+const ROOM_TABLE_HDR_RE = /\b(?:HANG\s*PHONG|LOAI\s*PHONG|ROOM\s*TYPE|ROOM\s*CATEGORY|VILLA|BUNGALOW)\b/i;
+const NON_PRICE_COL_HDR_RE = /\b(?:SO\s*KHACH|SUC\s*CHUA|PAX|DIEN\s*TICH|M2|PHU\s*THU|TRE\s*EM|GIUONG\s*PHU|EXTRA\s*BED|GHI\s*CHU|NOTE|MO\s*TA|TIEN\s*ICH|LOAI\s*GIUONG|BED)\b/i;
+const CLEAN_ROOM_VND_RE = /^\s*(\d{1,3}(?:[.,]\d{3})+)\s*((?:đ|vnđ|vnd)?)\s*$/i;
+
+function foldAsciiMirror(raw) {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+function parseCleanRoomPriceVnd(rawText) {
+  const m = CLEAN_ROOM_VND_RE.exec(String(rawText ?? ''));
+  if (!m) return null;
+  const n = Number(m[1].replace(/[.,]/g, ''));
+  if (!Number.isSafeInteger(n) || n < 250000 || n > 500000000) return null;
+  return { n, sf: m[2] ? m[2] : '' };
+}
+
+function isRoomSubAreaHeaderBlock(blk) {
+  if (!blk || (blk.type !== 'section_header' && blk.type !== 'program_banner')) return false;
+  const rawTxt = cleanSingleLine(blk.text || '');
+  if (!rawTxt || rawTxt.length > 90) return false;
+  if (rawTxt.includes('\n')) return false;
+  const folded = foldAsciiMirror(rawTxt);
+  if (!folded) return false;
+  if (SUB_AREA_DISALLOW_RE.test(folded)) return false;
+  return true;
+}
+
+function tableHasRoomPrices(blk) {
+  if (!blk || blk.type !== 'table' || !Array.isArray(blk.rows)) return false;
+  for (const row of blk.rows) {
+    for (const cell of (row || [])) {
+      if (!cell || typeof cell !== 'object') continue;
+      if (cell.m === 1 && Number.isSafeInteger(cell.n) && cell.n >= 250000) return true;
+      if (parseCleanRoomPriceVnd(cell.t)) return true;
+    }
+  }
+  return false;
+}
+
+function isLikelyRoomRateTableBlock(blk) {
+  if (!blk || blk.type !== 'table' || !Array.isArray(blk.rows) || !blk.rows.length) return false;
+  if (blk.isRoomRateTable === true) return true;
+  if (blk.isRoomRateTable === false) return false;
+  const hr = Math.max(0, Number(blk.hr ?? blk.headerRows ?? 0));
+  const hdrText = foldAsciiMirror(
+    blk.rows.slice(0, Math.max(1, hr)).flat().map((c) => c?.t || '').join(' ')
+  );
+  if (POLICY_TABLE_HDR_RE.test(hdrText) && !ROOM_TABLE_HDR_RE.test(hdrText)) return false;
+  return tableHasRoomPrices(blk);
+}
+
+function collectRoomPriceColContext(tableBlk) {
+  const { placedRows, colCount } = placeRowCellsWithColIndex(tableBlk.rows || []);
+  const hr = Math.max(0, Number(tableBlk.hr ?? tableBlk.headerRows ?? 0));
+  const priceColIndices = new Set();
+  const nonPriceColIndices = new Set([0]);
+  let defaultUnit = '';
+
+  for (let ri = 0; ri < Math.min(hr, placedRows.length); ri++) {
+    for (const cell of (placedRows[ri] || [])) {
+      const folded = foldAsciiMirror(cell.t);
+      if (NON_PRICE_COL_HDR_RE.test(folded) && (cell.cs || 1) === 1) {
+        nonPriceColIndices.add(cell.c);
+      }
+    }
+  }
+  for (let ri = hr; ri < placedRows.length; ri++) {
+    for (const cell of (placedRows[ri] || [])) {
+      if (cell.m === 1 && Number.isSafeInteger(cell.n)) {
+        if (!defaultUnit && cell.u) defaultUnit = cell.u;
+        const cs = Math.max(1, Number(cell.cs || 1));
+        for (let k = 0; k < cs; k++) priceColIndices.add(cell.c + k);
+      }
+    }
+  }
+  if (!defaultUnit && tableBlk.isRoomRateTable) defaultUnit = 'VND/room/night';
+  return { colCount, hr, priceColIndices, nonPriceColIndices, defaultUnit };
+}
+
+function canCoalesceNextRoomTable(prevTbl, nextTbl, prevCtx) {
+  if (!nextTbl || nextTbl.type !== 'table' || !Array.isArray(nextTbl.rows) || !nextTbl.rows.length) return false;
+  const nextHr = Math.max(0, Number(nextTbl.hr ?? nextTbl.headerRows ?? 0));
+  if (nextHr > 1) return false;
+  if (nextHr === 1) {
+    const hdrText = foldAsciiMirror((nextTbl.rows[0] || []).map((c) => c?.t || '').join(' '));
+    if (POLICY_TABLE_HDR_RE.test(hdrText) && !ROOM_TABLE_HDR_RE.test(hdrText)) return false;
+  }
+  const { colCount: nextCols } = placeRowCellsWithColIndex(nextTbl.rows);
+  if (nextCols < 2 || prevCtx.colCount < 2) return false;
+  const hasPrices = tableHasRoomPrices(nextTbl);
+  const sameCols = nextCols === prevCtx.colCount || Math.abs(nextCols - prevCtx.colCount) <= 1;
+  return hasPrices && (sameCols || nextTbl.isRoomRateTable === true);
+}
+
+function restoreMarkupOnMergedRows(rows, nextHr, prevCtx, prevFirstHeaderText) {
+  const { placedRows } = placeRowCellsWithColIndex(rows);
+  const outRows = [];
+  for (let ri = 0; ri < placedRows.length; ri++) {
+    const row = placedRows[ri] || [];
+    const isHdrRow = ri < nextHr;
+    if (isHdrRow) {
+      const rowText = foldAsciiMirror(row.map((c) => c?.t || '').join(' '));
+      if (prevFirstHeaderText && rowText === prevFirstHeaderText) {
+        continue; // Drop exact duplicate column header row
+      }
+      outRows.push(row.map((c) => ({ ...c })));
+      continue;
+    }
+    const nextRow = row.map((cell) => {
+      if (cell.m === 1 && Number.isSafeInteger(cell.n)) {
+        return (!cell.u && prevCtx.defaultUnit) ? { ...cell, u: prevCtx.defaultUnit } : { ...cell };
+      }
+      const cIdx = Number(cell.c || 0);
+      const cs = Math.max(1, Number(cell.cs || 1));
+      if (cIdx === 0 && cs === 1) return { ...cell };
+      let overlapsPriceCol = prevCtx.priceColIndices.size === 0;
+      let isExplicitNonPrice = true;
+      for (let k = 0; k < cs; k++) {
+        if (prevCtx.priceColIndices.has(cIdx + k)) overlapsPriceCol = true;
+        if (!prevCtx.nonPriceColIndices.has(cIdx + k)) isExplicitNonPrice = false;
+      }
+      if (!overlapsPriceCol || isExplicitNonPrice) return { ...cell };
+      const parsed = parseCleanRoomPriceVnd(cell.t);
+      if (!parsed) return { ...cell };
+      return {
+        ...cell,
+        m: 1,
+        n: parsed.n,
+        ...(prevCtx.defaultUnit && !cell.u ? { u: prevCtx.defaultUnit } : {}),
+        ...(parsed.sf && !cell.sf ? { sf: parsed.sf } : {})
+      };
+    });
+    outRows.push(nextRow);
+  }
+  return outRows;
+}
+
+function internPaletteStyleObj(palette, styleObj) {
+  const clean = {};
+  if (styleObj.bg && styleObj.bg.toLowerCase() !== '#ffffff') clean.bg = styleObj.bg;
+  if (styleObj.fg && styleObj.fg.toLowerCase() !== '#000000' && styleObj.fg.toLowerCase() !== '#111827') clean.fg = styleObj.fg;
+  if (styleObj.b) clean.b = 1;
+  if (styleObj.i) clean.i = 1;
+  const rawA = String(styleObj.a || '').trim().toLowerCase();
+  if (rawA === 'l' || rawA === 'left') clean.a = 'l';
+  else if (rawA === 'c' || rawA === 'center') clean.a = 'c';
+  else if (rawA === 'r' || rawA === 'right') clean.a = 'r';
+  if (styleObj.v === 't' || styleObj.v === 'b') clean.v = styleObj.v;
+  const fsNum = Number(styleObj.fs);
+  if (Number.isFinite(fsNum) && fsNum > 0) clean.fs = fsNum;
+  const ffStr = String(styleObj.ff || styleObj.fontFamily || '').trim();
+  if (ffStr) clean.ff = ffStr;
+  if (styleObj.bd) clean.bd = styleObj.bd;
+  const key = JSON.stringify(clean);
+  for (let i = 0; i < palette.length; i++) {
+    if (JSON.stringify(palette[i] || {}) === key) return i;
+  }
+  palette.push(clean);
+  return palette.length - 1;
+}
+
+/**
+ * Client-Side Mirror Coalescer (v6.11.48 F8):
+ * Merges split room-rate tables like `[table(isRoomRateTable), subAreaHeader(BẢN THUNG/BẢN AN), table(hr<=1)]`
+ * into 1 continuous table, converting the sub-area banner into a full-colspan sub-header row (preserving
+ * bg/fg/b/i/fs/ff/a) AND restoring `m: 1` markup metadata on room prices in the lower table.
+ */
+function coalesceSplitRoomRateBlocks(rawBlocks, palette) {
+  if (!Array.isArray(rawBlocks) || rawBlocks.length < 2) return rawBlocks;
+  const out = [];
+  let i = 0;
+
+  while (i < rawBlocks.length) {
+    const cur = rawBlocks[i];
+    if (!cur || cur.type !== 'table' || !isLikelyRoomRateTableBlock(cur)) {
+      out.push(cur);
+      i++;
+      continue;
+    }
+
+    let merged = {
+      ...cur,
+      isRoomRateTable: true,
+      rows: (cur.rows || []).map((r) => (Array.isArray(r) ? r.map((c) => ({ ...c })) : []))
+    };
+    let prevCtx = collectRoomPriceColContext(merged);
+    const prevFirstHeaderText = prevCtx.hr > 0
+      ? foldAsciiMirror((merged.rows[0] || []).map((c) => c?.t || '').join(' '))
+      : '';
+    let j = i + 1;
+
+    while (j < rawBlocks.length) {
+      const b1 = rawBlocks[j];
+      const b2 = rawBlocks[j + 1];
+
+      // Pattern 1: [roomTable] + [sub-area section_header/program_banner] + [continuation table]
+      if (isRoomSubAreaHeaderBlock(b1) && canCoalesceNextRoomTable(merged, b2, prevCtx)) {
+        const nextCols = placeRowCellsWithColIndex(b2.rows).colCount;
+        const spanCols = Math.max(prevCtx.colCount, nextCols);
+        const subStyleIdx = internPaletteStyleObj(palette, {
+          bg: b1.bg || '',
+          fg: b1.fg || '',
+          b: b1.b !== undefined ? (b1.b ? 1 : 0) : 1,
+          i: b1.i ? 1 : 0,
+          a: b1.a || 'l',
+          fs: b1.fs,
+          ff: b1.ff || b1.fontFamily || '',
+          bd: 15
+        });
+        merged.rows.push([
+          {
+            c: 0,
+            t: cleanMultiline(b1.text || ''),
+            cs: spanCols,
+            rs: 1,
+            s: subStyleIdx,
+            _subAreaHeader: 1
+          }
+        ]);
+        const nextHr = Math.max(0, Number(b2.hr ?? b2.headerRows ?? 0));
+        const restored = restoreMarkupOnMergedRows(b2.rows, nextHr, prevCtx, prevFirstHeaderText);
+        merged.rows.push(...restored);
+        prevCtx = collectRoomPriceColContext(merged);
+        j += 2;
+        continue;
+      }
+
+      // Pattern 2: [roomTable] + [continuation table with hr === 0] (split only by a blank row)
+      if (b1 && b1.type === 'table' && Number(b1.hr ?? b1.headerRows ?? 0) === 0 && canCoalesceNextRoomTable(merged, b1, prevCtx)) {
+        const restored = restoreMarkupOnMergedRows(b1.rows, 0, prevCtx, prevFirstHeaderText);
+        merged.rows.push(...restored);
+        prevCtx = collectRoomPriceColContext(merged);
+        j += 1;
+        continue;
+      }
+
+      break;
+    }
+
+    out.push(merged);
+    i = j;
+  }
+
+  return out;
+}
+
 /**
  * Normalizes both mv:2 (`{ mv: 2, sp, blocks }`) and legacy mv:1 (`Array<block>`) into unified `{ mv, sp, blocks }`.
  */
@@ -921,10 +1175,11 @@ export function normalizeSheetMirrorPayload(sheetMirror) {
     const sp = Array.isArray(sheetMirror.sp) && sheetMirror.sp.length
       ? sheetMirror.sp.map((st) => (st && typeof st === 'object' ? { ...st } : {}))
       : [{}];
+    const coalescedBlocks = coalesceSplitRoomRateBlocks(sheetMirror.blocks, sp);
     return {
       mv: 2,
       sp,
-      blocks: sheetMirror.blocks
+      blocks: coalescedBlocks
     };
   }
   // Legacy mv:1 array -> adapt cleanly in memory with immediate phantom-column collapse & style extraction
@@ -1001,7 +1256,8 @@ export function normalizeSheetMirrorPayload(sheetMirror) {
     };
   });
 
-  return { mv: 1, sp: palette, blocks };
+  const coalescedBlocks = coalesceSplitRoomRateBlocks(blocks, palette);
+  return { mv: 1, sp: palette, blocks: coalescedBlocks };
 }
 
 function applyCellStyle(td, styleObj, resolvedFg, cellCtx = {}) {
@@ -1012,30 +1268,26 @@ function applyCellStyle(td, styleObj, resolvedFg, cellCtx = {}) {
   if (st.b) td.style.fontWeight = '700';
   if (st.i) td.style.fontStyle = 'italic';
 
-  // v6.8.11 strict 4-state alignment contract ('l'|'c'|'r'|'' DEFAULT):
+  // v6.11.48 strict 1:1 alignment contract ('l'|'c'|'r'|'' DEFAULT):
   // Always honor explicit Sheet alignment ('l' -> left, 'c' -> center, 'r' -> right);
-  // for DEFAULT (''), center headers, prices & short dates/values <= 22 chars; left-align col 0 rooms & long text.
+  // for DEFAULT (''), center only headers & prices; preserve left-alignment on body text cells.
   const align = String(st.a || '').trim().toLowerCase();
-  if (align === 'l') td.style.textAlign = 'left';
-  else if (align === 'c') td.style.textAlign = 'center';
-  else if (align === 'r') td.style.textAlign = 'right';
+  if (align === 'l' || align === 'left') td.style.textAlign = 'left';
+  else if (align === 'c' || align === 'center') td.style.textAlign = 'center';
+  else if (align === 'r' || align === 'right') td.style.textAlign = 'right';
   else {
-    const txt = String(cellCtx.text || '').trim();
     const isHdr = Boolean(cellCtx.isHeader);
     const isPrice = Boolean(cellCtx.isPrice);
-    const isCol0Body = !isHdr && Number(cellCtx.colIdx || 0) === 0;
-    const isShortMeta = !isCol0Body && txt.length > 0 && txt.length <= 22;
-    if (isHdr || isPrice || isShortMeta) td.style.textAlign = 'center';
+    if (isHdr || isPrice) td.style.textAlign = 'center';
     else td.style.textAlign = 'left';
   }
 
-  // Preserve 100% of leading/consecutive spaces and line breaks from Google Sheets on text cells;
-  // for header cells (especially date headers on narrow mobile columns), enforce safe wrapping & overflow containment
-  // so 4-digit years (e.g. 2026) wrap cleanly inside the cell and never paint over adjacent columns.
+  // Preserve 100% of leading/consecutive spaces and line breaks from Google Sheets on ALL text cells,
+  // including header cells (use white-space: pre-wrap + overflow-wrap: break-word + <wbr> so \n is never lost).
   if (!cellCtx.isPrice) {
     const isHdr = Boolean(cellCtx.isHeader);
     const hasHdrDate = isHdr && DATE_TOKEN_TEST_RE.test(String(cellCtx.text || ''));
-    td.style.whiteSpace = hasHdrDate ? 'normal' : 'pre-wrap';
+    td.style.whiteSpace = 'pre-wrap';
     td.style.overflowWrap = 'break-word';
     td.style.wordBreak = 'normal';
     if (isHdr) {
@@ -1341,6 +1593,23 @@ export function renderMirrorTextBlock(doc, lines = [], opts = {}) {
     pNode.style.overflowWrap = 'break-word';
     pNode.style.wordBreak = 'normal';
     if (lnObj && typeof lnObj === 'object') {
+      const hasBg = typeof lnObj.bg === 'string' && /^#[0-9a-fA-F]{3,6}$/.test(lnObj.bg.trim())
+        && lnObj.bg.trim().toLowerCase() !== '#ffffff';
+      const hasFg = typeof lnObj.fg === 'string' && /^#[0-9a-fA-F]{3,6}$/.test(lnObj.fg.trim());
+      const bgHex = hasBg ? lnObj.bg.trim() : '#ffffff';
+      if (hasBg) {
+        pNode.style.backgroundColor = bgHex;
+        pNode.style.padding = '3px 6px';
+        pNode.style.borderRadius = '4px';
+      }
+      if (hasFg || hasBg) {
+        pNode.style.color = resolveReadableFg(bgHex, hasFg ? lnObj.fg.trim() : '#111827');
+      }
+      const rawA = String(lnObj.a || '').trim().toLowerCase();
+      if (rawA === 'l' || rawA === 'left') pNode.style.textAlign = 'left';
+      else if (rawA === 'c' || rawA === 'center') pNode.style.textAlign = 'center';
+      else if (rawA === 'r' || rawA === 'right') pNode.style.textAlign = 'right';
+      if (lnObj.b) pNode.style.fontWeight = '700';
       if (lnObj.i) pNode.style.fontStyle = 'italic';
       const fsNum = Number(lnObj.fs);
       if (Number.isFinite(fsNum) && fsNum > 0) pNode.style.fontSize = `${fsNum}pt`;
@@ -1390,11 +1659,14 @@ export function renderMirrorTextBlock(doc, lines = [], opts = {}) {
       continue;
     }
 
+    const hasExplicitBold = Boolean(ln && typeof ln === 'object' && ln.b);
     if (inConditionBlock) {
       cls.push('tt-mt-cond-item');
+      if (hasExplicitBold) cls.push('tt-mt-bold');
       p.className = cls.join(' ');
       applyInlineFontMeta(p, ln);
-      if (p.style) {
+      // v6.11.48 F8: Honor explicit Sheet bold (ln.b === 1) on lines/headings below "Điều kiện áp dụng:"!
+      if (p.style && !hasExplicitBold) {
         p.style.fontWeight = '400';
       }
       p.textContent = cleaned;
@@ -1402,7 +1674,7 @@ export function renderMirrorTextBlock(doc, lines = [], opts = {}) {
       continue;
     }
 
-    if (ln && typeof ln === 'object' && ln.b) cls.push('tt-mt-bold');
+    if (hasExplicitBold) cls.push('tt-mt-bold');
     p.className = cls.join(' ');
     applyInlineFontMeta(p, ln);
     p.textContent = cleaned;
