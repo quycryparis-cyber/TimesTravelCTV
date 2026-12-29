@@ -51,7 +51,7 @@ export const SUPPLIER_NET_V4_LOGS_COLLECTION = 'ops_supplier_net_v4_logs';
 export const SUPPLIER_NET_V4_EXPORTS_COLLECTION = 'ops_supplier_net_v4_exports';
 
 export const NET_V4_WAITING_LABEL = 'Chờ NET';
-export const NET_V4_WAITING_CTV_LABEL = 'Chờ giá bán';
+export const NET_V4_WAITING_CTV_LABEL = 'Chờ NET';
 export const NET_V4_NEEDS_DATE_LABEL = 'Chọn ngày để xem giá';
 
 export const NET_IMPORT_V4_COLUMNS = Object.freeze([
@@ -550,6 +550,12 @@ export function expandHotelCatalogToNetV4Lines(hotelInput = {}, {
       dayTypeLabel: dayLabel,
       weekendDays: Array.isArray(r.weekendDays) ? r.weekendDays.map(Number) : null,
       holidayDates: Array.isArray(r.holidayDates) ? r.holidayDates.map((d) => normalizeIsoDateStrict(d)).filter(Boolean) : [],
+      blackoutDates: Array.isArray(r.blackoutDates) ? r.blackoutDates : (Array.isArray(r.excludedDates) ? r.excludedDates : []),
+      minNights: Math.max(1, Math.floor(Number(r.minNights ?? r.minStayNights ?? r.minimumNights ?? r.minStay ?? 1) || 1)),
+      ...(r.holidaySurchargeCtvVnd !== undefined ? { holidaySurchargeCtvVnd: parseOptionalIntVnd(r.holidaySurchargeCtvVnd) } : {}),
+      ...(r.holidaySurchargeNetVnd !== undefined ? { holidaySurchargeNetVnd: parseOptionalIntVnd(r.holidaySurchargeNetVnd) } : {}),
+      ...(r.holidaySurchargeVnd !== undefined ? { holidaySurchargeVnd: parseOptionalIntVnd(r.holidaySurchargeVnd) } : {}),
+      ...(r.allowOnHoliday !== undefined ? { allowOnHoliday: Boolean(r.allowOnHoliday) } : {}),
       audienceVariant,
       marketCondition,
       netValidFrom: validFrom,
@@ -640,6 +646,8 @@ export function extractHotelRateLinesFromProductJson(productObj = null, {
     const progFrom = parseViDateTokenToIsoSimple(p.stayFrom || p.validFrom || p.fromDate || '');
     const progTo = parseViDateTokenToIsoSimple(p.stayTo || p.validTo || p.toDate || '');
     const progSpan = (!progFrom && !progTo) ? extractSimpleDateRangeFromLabel(p.stayPeriod || progTitle, progFallbackYear) : { from: progFrom, to: progTo };
+    const progBlackoutDates = Array.isArray(p.blackoutDates) ? p.blackoutDates : [];
+    const progMinNights = Math.max(1, Math.floor(Number(p.minNights ?? p.minStayNights ?? p.minimumNights ?? 1) || 1));
 
     const matrices = Array.isArray(p.prices) ? p.prices : [];
     for (let mi = 0; mi < matrices.length; mi += 1) {
@@ -687,6 +695,8 @@ export function extractHotelRateLinesFromProductJson(productObj = null, {
               dayType,
               validFrom,
               validTo,
+              blackoutDates: Array.isArray(row.blackoutDates) && row.blackoutDates.length ? row.blackoutDates : progBlackoutDates,
+              minNights: Math.max(1, Math.floor(Number(row.minNights ?? r.minNights ?? progMinNights) || 1)),
               ctvPriceVnd: amt,
               netVnd: null
             });
@@ -723,6 +733,8 @@ export function extractHotelRateLinesFromProductJson(productObj = null, {
             dayType,
             validFrom,
             validTo,
+            blackoutDates: Array.isArray(row.blackoutDates) && row.blackoutDates.length ? row.blackoutDates : progBlackoutDates,
+            minNights: Math.max(1, Math.floor(Number(row.minNights ?? progMinNights) || 1)),
             ctvPriceVnd: amt,
             netVnd: null
           });
@@ -1571,7 +1583,7 @@ export function validateNetV4ImportPayload({
       const ctvErr = {
         code: 'CTV_PRICE_MODIFIED',
         col: 'D',
-        message: `Cột Giá CTV (D) bị sửa lệch giá nguồn (${master?.ctvPriceVnd === null ? 'Chờ giá bán' : formatVndPlain(master.ctvPriceVnd)}).`
+        message: `Cột Giá CTV (D) bị sửa lệch giá nguồn (${master?.ctvPriceVnd === null ? NET_V4_WAITING_CTV_LABEL : formatVndPlain(master.ctvPriceVnd)}).`
       };
       rowErrors.push(ctvErr);
       if (rowErrors.length > 1) {
@@ -2123,6 +2135,295 @@ function matchesMarketFilter(lineMarket, requestedMarket) {
   return lm === req || lm.includes(req) || req.includes(lm);
 }
 
+function normalizePositiveVndOrNull(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.round(n);
+}
+
+function resolveLineMinNights(line = {}) {
+  const raw = line.minNights ?? line.minStayNights ?? line.minimumNights ?? line.minStay ?? 1;
+  const n = Math.floor(Number(raw) || 1);
+  return n >= 1 ? n : 1;
+}
+
+function isDateInBlackout(line = {}, isoDate = '') {
+  const cleanDate = normalizeIsoDateStrict(isoDate);
+  if (!cleanDate) return false;
+  const rawList = line.blackoutDates ?? line.excludedDates ?? line.blackouts ?? null;
+  const entries = Array.isArray(rawList)
+    ? rawList
+    : (typeof rawList === 'string' && rawList.trim() ? rawList.split(/[,;\n]+/) : []);
+  for (const item of entries) {
+    if (!item) continue;
+    if (typeof item === 'string') {
+      const s = item.trim();
+      if (!s) continue;
+      const singleIso = normalizeIsoDateStrict(s) || parseViDateTokenToIsoSimple(s);
+      if (singleIso && singleIso === cleanDate && !/(?:\.\.|–|~|\s-\s|đến|den|\bto\b)/i.test(s)) {
+        return true;
+      }
+      const rangeParts = s.split(/\s*(?:\.\.|–|~|đến|den|\bto\b|\s-\s)\s*/i);
+      if (rangeParts.length === 2) {
+        const from = normalizeIsoDateStrict(rangeParts[0]) || parseViDateTokenToIsoSimple(rangeParts[0]);
+        const to = normalizeIsoDateStrict(rangeParts[1]) || parseViDateTokenToIsoSimple(rangeParts[1]);
+        if (from && to && cleanDate >= from && cleanDate <= to) return true;
+      } else if (singleIso && singleIso === cleanDate) {
+        return true;
+      }
+    } else if (typeof item === 'object') {
+      const exact = normalizeIsoDateStrict(item.date || item.iso || '') || parseViDateTokenToIsoSimple(item.date || '');
+      if (exact && exact === cleanDate) return true;
+      const from = normalizeIsoDateStrict(item.from || item.start || item.validFrom || '') || parseViDateTokenToIsoSimple(item.from || item.start || '');
+      const to = normalizeIsoDateStrict(item.to || item.end || item.validTo || '') || parseViDateTokenToIsoSimple(item.to || item.end || '');
+      if (from && to && cleanDate >= from && cleanDate <= to) return true;
+    }
+  }
+  return false;
+}
+
+function isHolidaySurchargeLine(line = {}) {
+  if (!line || typeof line !== 'object') return false;
+  if (isGalaLine(line)) return false;
+  const kind = foldVi(line.lineKind || line.itemType || line.category || '');
+  if (line.isHolidaySurcharge === true || kind === 'holiday_surcharge' || kind === 'peak_surcharge') {
+    return true;
+  }
+  if (!isSurchargeLine(line)) return false;
+  const hay = foldVi(`${line.productName || ''} ${line.productDisplay || ''} ${line.roomName || ''} ${line.label || ''}`);
+  if (hay.includes('giuong phu') || hay.includes('extra bed') || hay.includes('tre em') || hay.includes('child')) {
+    return false;
+  }
+  return hay.includes('phu thu le') || hay.includes('phu thu tet') || hay.includes('holiday surcharge') || hay.includes('peak surcharge');
+}
+
+function isPromotionProgramName(programName = '') {
+  const f = foldVi(programName);
+  if (!f) return false;
+  if (f.includes('hop dong') || /^hd\b/.test(f) || f.includes('contract')) return false;
+  return /\b(?:promo|promotion|khuyen mai|uu dai|flash sale|early bird|spring|summer|autumn|winter|tet promo)\b/.test(f);
+}
+
+function findMatchingRoomHolidaySurcharge(holidaySurchargeLines, dateIso, roomMeta = {}) {
+  const targetRoom = foldVi(roomMeta.roomName || '');
+  const targetPid = cleanOpsDocId(roomMeta.productId || '', 64);
+  for (const sc of holidaySurchargeLines) {
+    if (!matchesDateWindow(sc, dateIso)) continue;
+    if (isDateInBlackout(sc, dateIso)) continue;
+    if (Array.isArray(sc.holidayDates) && sc.holidayDates.length > 0 && !sc.holidayDates.includes(dateIso)) {
+      continue;
+    }
+    const scUnit = foldVi(sc.unit || '');
+    if (scUnit && (scUnit.includes('khach') || scUnit.includes('nguoi') || scUnit.includes('tre'))) {
+      continue;
+    }
+    const scRoom = foldVi(sc.roomName || '');
+    const scTargetPid = cleanOpsDocId(sc.targetProductId || '', 64);
+    if (scTargetPid && targetPid && scTargetPid !== targetPid) continue;
+    if (scRoom && targetRoom && !scRoom.includes('phu thu') && scRoom !== targetRoom) continue;
+    return sc;
+  }
+  return null;
+}
+
+function selectBestHotelLineForNight(candidateLines, dateIso, roomHolidayDates, holidaySurchargeLines, roomMeta = {}) {
+  const isRoomHolidayNight = roomHolidayDates.has(dateIso);
+  let best = null;
+
+  for (const line of candidateLines) {
+    if (!matchesDateWindow(line, dateIso)) continue;
+    if (isDateInBlackout(line, dateIso)) continue;
+
+    const lineDayType = normalizeDayType(line.dayType || '');
+    const lineHolidayDates = Array.isArray(line.holidayDates) ? line.holidayDates : [];
+    const lineMarksHoliday = lineHolidayDates.includes(dateIso);
+    const nightTypeRaw = classifyNightDayType(dateIso, line.weekendDays, lineHolidayDates);
+    const matchesHolidayWindow = lineDayType === 'holiday'
+      && (lineHolidayDates.length === 0 || lineMarksHoliday);
+
+    let matchScore = 0;
+    let effectiveDayType = nightTypeRaw;
+    let surchargeCtv = 0;
+    let surchargeNet = 0;
+    let surchargeMissingNet = false;
+
+    if (isRoomHolidayNight || lineMarksHoliday) {
+      if (matchesHolidayWindow || (lineDayType === 'holiday' && nightTypeRaw === 'holiday')) {
+        matchScore = 30;
+        effectiveDayType = 'holiday';
+      } else {
+        const inlineSurchargeCtv = parseOptionalIntVnd(line.holidaySurchargeCtvVnd ?? line.holidaySurchargeVnd);
+        const hasInlineNetField = line.holidaySurchargeNetVnd !== undefined;
+        const inlineSurchargeNet = hasInlineNetField ? parseOptionalIntVnd(line.holidaySurchargeNetVnd) : null;
+
+        if (inlineSurchargeCtv !== null && inlineSurchargeCtv > 0) {
+          matchScore = 25;
+          effectiveDayType = 'holiday';
+          surchargeCtv = inlineSurchargeCtv;
+          if (inlineSurchargeNet !== null && inlineSurchargeNet >= 0) {
+            surchargeNet = inlineSurchargeNet;
+          } else {
+            // NEVER copy CTV holiday surcharge into NET!
+            surchargeMissingNet = true;
+          }
+        } else {
+          const roomHolidaySc = (!isPromotionProgramName(line.programName) || line.allowOnHoliday === true)
+            ? findMatchingRoomHolidaySurcharge(holidaySurchargeLines, dateIso, roomMeta)
+            : null;
+          if (roomHolidaySc) {
+            const scCtv = parseOptionalIntVnd(roomHolidaySc.ctvPriceVnd);
+            const scNet = parseOptionalIntVnd(roomHolidaySc.netVnd);
+            matchScore = 24;
+            effectiveDayType = 'holiday';
+            surchargeCtv = scCtv !== null && scCtv > 0 ? scCtv : 0;
+            if (scNet !== null && scNet >= 0) {
+              surchargeNet = scNet;
+            } else if (surchargeCtv > 0) {
+              surchargeMissingNet = true;
+            }
+          } else if (line.allowOnHoliday === true && (lineDayType === 'all' || lineDayType === nightTypeRaw)) {
+            matchScore = 15;
+            effectiveDayType = 'holiday';
+          } else {
+            continue;
+          }
+        }
+      }
+    } else {
+      if (matchesHolidayWindow || (lineDayType === 'holiday' && nightTypeRaw === 'holiday')) {
+        matchScore = 30;
+        effectiveDayType = 'holiday';
+      } else if (lineDayType === nightTypeRaw && (nightTypeRaw === 'weekend' || nightTypeRaw === 'weekday')) {
+        matchScore = 20;
+        effectiveDayType = nightTypeRaw;
+      } else if (lineDayType === 'all') {
+        matchScore = 10;
+        effectiveDayType = nightTypeRaw;
+      } else {
+        continue;
+      }
+    }
+
+    const baseCtv = normalizePositiveVndOrNull(line.ctvPriceVnd);
+    const baseNet = normalizePositiveVndOrNull(line.netVnd);
+    const ctvUnitVnd = baseCtv !== null ? (baseCtv + surchargeCtv) : null;
+    const netUnitVnd = (baseNet !== null && !surchargeMissingNet) ? (baseNet + surchargeNet) : null;
+
+    const cand = {
+      line,
+      matchScore,
+      effectiveDayType,
+      ctvUnitVnd,
+      netUnitVnd,
+      minNights: resolveLineMinNights(line)
+    };
+
+    if (!best) {
+      best = cand;
+    } else if (cand.matchScore > best.matchScore) {
+      best = cand;
+    } else if (cand.matchScore === best.matchScore) {
+      const candCtv = cand.ctvUnitVnd ?? Number.MAX_SAFE_INTEGER;
+      const bestCtv = best.ctvUnitVnd ?? Number.MAX_SAFE_INTEGER;
+      if (candCtv < bestCtv) {
+        best = cand;
+      } else if (candCtv === bestCtv) {
+        const candNet = cand.netUnitVnd ?? Number.MAX_SAFE_INTEGER;
+        const bestNet = best.netUnitVnd ?? Number.MAX_SAFE_INTEGER;
+        if (candNet < bestNet) best = cand;
+      }
+    }
+  }
+
+  return best;
+}
+
+function buildHotelRoomCandidate({
+  roomMeta,
+  programName,
+  isMultiProgramBlended,
+  nights,
+  rooms,
+  baseGalaNotes,
+  nightlySelections
+}) {
+  const nightlyBreakdown = [];
+  let perRoomCtvTotal = 0;
+  let perRoomNetTotal = 0;
+  let waitingCtv = false;
+  let waitingNet = false;
+  const roomGalaNotes = [...baseGalaNotes];
+
+  for (const sel of nightlySelections) {
+    const { dateIso, best, programLabel } = sel;
+    if (best.line.galaNote && !roomGalaNotes.includes(best.line.galaNote)) {
+      roomGalaNotes.push(best.line.galaNote);
+    }
+
+    const ctvVal = best.ctvUnitVnd;
+    const netVal = best.netUnitVnd;
+
+    if (ctvVal === null) waitingCtv = true;
+    else perRoomCtvTotal += ctvVal;
+
+    if (netVal === null) waitingNet = true;
+    else perRoomNetTotal += netVal;
+
+    nightlyBreakdown.push({
+      date: dateIso,
+      dateVi: formatViDateShort(dateIso),
+      dayOfWeek: getIsoDayOfWeekUtc(dateIso),
+      dayType: best.effectiveDayType,
+      dayTypeLabel: dayTypeLabelVi(best.effectiveDayType),
+      seasonLabel: best.line.seasonLabel || '',
+      programName: programLabel,
+      rateLineId: best.line.rateLineId,
+      ctvUnitVnd: ctvVal,
+      netUnitVnd: netVal,
+      ctvLabel: ctvVal === null ? NET_V4_WAITING_CTV_LABEL : formatVndPlain(ctvVal),
+      netLabel: netVal === null ? NET_V4_WAITING_LABEL : formatVndPlain(netVal),
+      waitingCtv: ctvVal === null,
+      waitingNet: netVal === null
+    });
+  }
+
+  const perRoomCtvFinal = waitingCtv ? null : perRoomCtvTotal;
+  const perRoomNetFinal = waitingNet ? null : perRoomNetTotal;
+  const totalCtvVnd = perRoomCtvFinal !== null ? perRoomCtvFinal * rooms : null;
+  const totalNetVnd = perRoomNetFinal !== null ? perRoomNetFinal * rooms : null;
+  const unitCtvPerNight = perRoomCtvFinal !== null && nights > 0 ? Math.round(perRoomCtvFinal / nights) : null;
+  const unitNetPerNight = perRoomNetFinal !== null && nights > 0 ? Math.round(perRoomNetFinal / nights) : null;
+  const profitVnd = (totalCtvVnd !== null && totalNetVnd !== null) ? (totalCtvVnd - totalNetVnd) : null;
+
+  return {
+    roomKey: roomMeta.roomKey,
+    productId: roomMeta.productId,
+    roomName: roomMeta.roomName,
+    bedConfig: roomMeta.bedConfig,
+    standardGuests: roomMeta.standardGuests,
+    roomDisplayName: roomMeta.bedConfig ? `${roomMeta.roomName} (${roomMeta.bedConfig})` : roomMeta.roomName,
+    programName,
+    isMultiProgramBlended: Boolean(isMultiProgramBlended),
+    nights,
+    roomsCount: rooms,
+    perRoomCtvTotalVnd: perRoomCtvFinal,
+    perRoomNetTotalVnd: perRoomNetFinal,
+    totalCtvVnd,
+    totalNetVnd,
+    unitCtvPerNight,
+    unitNetPerNight,
+    profitVnd,
+    waitingCtv,
+    waitingNet,
+    ctvStatusLabel: perRoomCtvFinal === null ? NET_V4_WAITING_CTV_LABEL : formatVndPlain(perRoomCtvFinal),
+    netStatusLabel: perRoomNetFinal === null ? NET_V4_WAITING_LABEL : formatVndPlain(perRoomNetFinal),
+    galaNote: roomGalaNotes.join(' | '),
+    galaNotes: roomGalaNotes,
+    nightlyBreakdown
+  };
+}
+
 function normalizeTicketGuestCounts(guestCounts = {}) {
   const src = guestCounts && typeof guestCounts === 'object' ? guestCounts : {};
   const toNonNegInt = (v) => Math.max(0, Math.floor(Number(v) || 0));
@@ -2369,6 +2670,7 @@ export function lookupOrderHotelPricingNet({
   // Separate room lines vs surcharges; exclude Gala from room rates
   const roomLines = [];
   const surcharges = [];
+  const holidaySurchargeLines = [];
   const galaNotes = [];
 
   for (const raw of (Array.isArray(lines) ? lines : [])) {
@@ -2382,9 +2684,12 @@ export function lookupOrderHotelPricingNet({
       continue;
     }
     if (!matchesMarketFilter(line.marketCondition, market)) continue;
-    if (isSurchargeLine(line)) {
+    if (isSurchargeLine(line) || isHolidaySurchargeLine(line)) {
       // Keep surcharges active on at least one stay date
-      if (stayDates.some((d) => matchesDateWindow(line, d))) {
+      if (stayDates.some((d) => matchesDateWindow(line, d) && !isDateInBlackout(line, d))) {
+        if (isHolidaySurchargeLine(line)) {
+          holidaySurchargeLines.push(line);
+        }
         surcharges.push({
           rateLineId: line.rateLineId,
           productId: line.productId,
@@ -2401,139 +2706,248 @@ export function lookupOrderHotelPricingNet({
     roomLines.push(line);
   }
 
-  // Group candidate room lines by (roomKey, programKey)
-  const byRoomAndProgram = new Map();
+  // Group candidate room lines by roomKey -> programKey
+  const roomsIndex = new Map();
   for (const line of roomLines) {
     const roomName = sanitizeOpsText(line.roomName || line.productDisplay || line.productId, 140);
     const bedConfig = sanitizeOpsText(line.bedConfig || '', 40);
     const roomKey = `${foldVi(roomName)}||${foldVi(bedConfig)}`;
     const programName = sanitizeOpsText(line.programName || 'HĐ', 80) || 'HĐ';
     const progKey = foldVi(programName);
-    const composite = `${roomKey}:::${progKey}`;
-    if (!byRoomAndProgram.has(composite)) {
-      byRoomAndProgram.set(composite, {
+
+    if (!roomsIndex.has(roomKey)) {
+      roomsIndex.set(roomKey, {
         roomKey,
         roomName,
         bedConfig,
         standardGuests: sanitizeOpsText(line.standardGuests || '', 40),
         productId: line.productId,
+        allLines: [],
+        programs: new Map()
+      });
+    }
+    const roomBucket = roomsIndex.get(roomKey);
+    roomBucket.allLines.push(line);
+    if (!roomBucket.programs.has(progKey)) {
+      roomBucket.programs.set(progKey, {
+        progKey,
         programName,
         lines: []
       });
     }
-    byRoomAndProgram.get(composite).lines.push(line);
+    roomBucket.programs.get(progKey).lines.push(line);
   }
 
-  // Evaluate each (room, program) night-by-night; require 100% stay coverage
+  // Evaluate each room: (1) Single-program candidates + (2) Cross-program night-by-night blended candidate
   const eligibleByRoom = new Map();
 
-  for (const bucket of byRoomAndProgram.values()) {
-    const nightlyBreakdown = [];
-    let fullStayCovered = true;
-    let perRoomCtvTotal = 0;
-    let perRoomNetTotal = 0;
-    let waitingCtv = false;
-    let waitingNet = false;
-    const roomGalaNotes = [...galaNotes];
+  for (const roomBucket of roomsIndex.values()) {
+    const roomMeta = {
+      roomKey: roomBucket.roomKey,
+      productId: roomBucket.productId,
+      roomName: roomBucket.roomName,
+      bedConfig: roomBucket.bedConfig,
+      standardGuests: roomBucket.standardGuests
+    };
 
+    // Determine stay dates that are recognized holiday dates for this room
+    const roomHolidayDates = new Set();
     for (const dateIso of stayDates) {
-      let bestLine = null;
-      let bestScore = -1;
+      for (const line of roomBucket.allLines) {
+        if (Array.isArray(line.holidayDates) && line.holidayDates.includes(dateIso)) {
+          roomHolidayDates.add(dateIso);
+        }
+        if (
+          normalizeDayType(line.dayType || '') === 'holiday'
+          && matchesDateWindow(line, dateIso)
+          && !isDateInBlackout(line, dateIso)
+          && (!Array.isArray(line.holidayDates) || line.holidayDates.length === 0 || line.holidayDates.includes(dateIso))
+        ) {
+          roomHolidayDates.add(dateIso);
+        }
+      }
+      if (findMatchingRoomHolidaySurcharge(holidaySurchargeLines, dateIso, roomMeta)) {
+        roomHolidayDates.add(dateIso);
+      }
+    }
 
-      for (const line of bucket.lines) {
-        if (!matchesDateWindow(line, dateIso)) continue;
-        const nightType = classifyNightDayType(dateIso, line.weekendDays, line.holidayDates);
-        const lineDayType = normalizeDayType(line.dayType || '');
-        const matchesHolidayWindow = lineDayType === 'holiday'
-          && (!Array.isArray(line.holidayDates) || line.holidayDates.length === 0 || line.holidayDates.includes(dateIso));
+    // Precompute best eligible line per (programKey, nightIndex)
+    const perProgNightBest = new Map();
+    const fullStayProgKeys = new Set();
+    const roomCandidates = [];
 
-        let matchScore = 0;
-        if (matchesHolidayWindow || (lineDayType === 'holiday' && nightType === 'holiday')) matchScore = 30;
-        else if (lineDayType === nightType && (nightType === 'weekend' || nightType === 'weekday')) matchScore = 20;
-        else if (lineDayType === 'all') matchScore = 10;
-        else continue;
+    for (const progBucket of roomBucket.programs.values()) {
+      const nightBestArr = [];
+      let coversAllNights = true;
+      let maxMinNightsUsed = 1;
 
-        if (matchScore > bestScore || (matchScore === bestScore && bestLine && (line.ctvPriceVnd ?? Infinity) < (bestLine.ctvPriceVnd ?? Infinity))) {
-          bestScore = matchScore;
-          bestLine = line;
+      for (const dateIso of stayDates) {
+        const best = selectBestHotelLineForNight(
+          progBucket.lines,
+          dateIso,
+          roomHolidayDates,
+          holidaySurchargeLines,
+          roomMeta
+        );
+        nightBestArr.push(best);
+        if (!best) {
+          coversAllNights = false;
+        } else if (best.minNights > maxMinNightsUsed) {
+          maxMinNightsUsed = best.minNights;
         }
       }
 
-      if (!bestLine) {
-        fullStayCovered = false;
-        break;
-      }
-
-      if (bestLine.galaNote && !roomGalaNotes.includes(bestLine.galaNote)) {
-        roomGalaNotes.push(bestLine.galaNote);
-      }
-
-      const bestDayType = normalizeDayType(bestLine.dayType || '');
-      const nightType = bestDayType === 'holiday'
-        ? 'holiday'
-        : classifyNightDayType(dateIso, bestLine.weekendDays, bestLine.holidayDates);
-      const ctvVal = bestLine.ctvPriceVnd;
-      const netVal = bestLine.netVnd;
-
-      if (ctvVal === null) waitingCtv = true;
-      else perRoomCtvTotal += ctvVal;
-
-      if (netVal === null) waitingNet = true;
-      else perRoomNetTotal += netVal;
-
-      nightlyBreakdown.push({
-        date: dateIso,
-        dateVi: formatViDateShort(dateIso),
-        dayOfWeek: getIsoDayOfWeekUtc(dateIso),
-        dayType: nightType,
-        dayTypeLabel: dayTypeLabelVi(nightType),
-        seasonLabel: bestLine.seasonLabel || '',
-        programName: bucket.programName,
-        rateLineId: bestLine.rateLineId,
-        ctvUnitVnd: ctvVal,
-        netUnitVnd: netVal,
-        ctvLabel: ctvVal === null ? NET_V4_WAITING_CTV_LABEL : formatVndPlain(ctvVal),
-        netLabel: netVal === null ? NET_V4_WAITING_LABEL : formatVndPlain(netVal),
-        waitingCtv: ctvVal === null,
-        waitingNet: netVal === null
+      perProgNightBest.set(progBucket.progKey, {
+        progBucket,
+        nightBestArr
       });
+
+      // Single-program full-stay candidate (must satisfy minNights <= nights)
+      if (coversAllNights && nights >= maxMinNightsUsed) {
+        fullStayProgKeys.add(progBucket.progKey);
+        const nightlySelections = stayDates.map((dateIso, idx) => ({
+          dateIso,
+          best: nightBestArr[idx],
+          programLabel: progBucket.programName
+        }));
+        roomCandidates.push(buildHotelRoomCandidate({
+          roomMeta,
+          programName: progBucket.programName,
+          isMultiProgramBlended: false,
+          nights,
+          rooms,
+          baseGalaNotes: galaNotes,
+          nightlySelections
+        }));
+      }
     }
 
-    if (!fullStayCovered) continue;
+    // Cross-program night-by-night blending for stays straddling >= 2 periods/programs:
+    // - Strictly validates matchesDateWindow, matchesMarketFilter, !blackoutDates, holiday rule,
+    //   and minNights per participating program (assigned nights for program P >= maxMinNights(P)).
+    // - Only blends when at least 1 participating program does NOT cover 100% of stayDates
+    //   (true seasonal/validity boundary handoff, preserving single full-stay program integrity).
+    if (nights >= 2 && roomBucket.programs.size >= 2) {
+      const activeProgKeys = Array.from(perProgNightBest.entries())
+        .filter(([, info]) => info.nightBestArr.some(Boolean))
+        .map(([pk]) => pk);
 
-    const perRoomCtvFinal = waitingCtv ? null : perRoomCtvTotal;
-    const perRoomNetFinal = waitingNet ? null : perRoomNetTotal;
-    const totalCtvVnd = perRoomCtvFinal !== null ? perRoomCtvFinal * rooms : null;
-    const totalNetVnd = perRoomNetFinal !== null ? perRoomNetFinal * rooms : null;
-    const profitVnd = (totalCtvVnd !== null && totalNetVnd !== null) ? (totalCtvVnd - totalNetVnd) : null;
+      if (activeProgKeys.length >= 2) {
+        const allowedSet = new Set(activeProgKeys);
+        let blendedSelections = null;
+        let blendedProgNamesOrder = [];
 
-    const candidate = {
-      roomKey: bucket.roomKey,
-      productId: bucket.productId,
-      roomName: bucket.roomName,
-      bedConfig: bucket.bedConfig,
-      standardGuests: bucket.standardGuests,
-      roomDisplayName: bucket.bedConfig ? `${bucket.roomName} (${bucket.bedConfig})` : bucket.roomName,
-      programName: bucket.programName,
-      nights,
-      roomsCount: rooms,
-      perRoomCtvTotalVnd: perRoomCtvFinal,
-      perRoomNetTotalVnd: perRoomNetFinal,
-      totalCtvVnd,
-      totalNetVnd,
-      profitVnd,
-      waitingCtv,
-      waitingNet,
-      ctvStatusLabel: perRoomCtvFinal === null ? NET_V4_WAITING_CTV_LABEL : formatVndPlain(perRoomCtvFinal),
-      netStatusLabel: perRoomNetFinal === null ? NET_V4_WAITING_LABEL : formatVndPlain(perRoomNetFinal),
-      galaNote: roomGalaNotes.join(' | '),
-      nightlyBreakdown
-    };
+        for (let iter = 0; iter < activeProgKeys.length; iter += 1) {
+          const pickedPerNight = [];
+          let allCovered = true;
 
-    if (!eligibleByRoom.has(bucket.roomKey)) {
-      eligibleByRoom.set(bucket.roomKey, []);
+          for (let ni = 0; ni < stayDates.length; ni += 1) {
+            let bestChoice = null;
+            for (const pk of allowedSet) {
+              const info = perProgNightBest.get(pk);
+              const nightBest = info.nightBestArr[ni];
+              if (!nightBest) continue;
+              const choice = {
+                progKey: pk,
+                programLabel: info.progBucket.programName,
+                best: nightBest
+              };
+              if (!bestChoice) {
+                bestChoice = choice;
+              } else {
+                const cCtv = choice.best.ctvUnitVnd ?? Number.MAX_SAFE_INTEGER;
+                const bCtv = bestChoice.best.ctvUnitVnd ?? Number.MAX_SAFE_INTEGER;
+                if (cCtv < bCtv) {
+                  bestChoice = choice;
+                } else if (cCtv === bCtv) {
+                  const cNet = choice.best.netUnitVnd ?? Number.MAX_SAFE_INTEGER;
+                  const bNet = bestChoice.best.netUnitVnd ?? Number.MAX_SAFE_INTEGER;
+                  if (cNet < bNet) {
+                    bestChoice = choice;
+                  } else if (cNet === bNet && choice.best.matchScore > bestChoice.best.matchScore) {
+                    bestChoice = choice;
+                  } else if (
+                    cNet === bNet
+                    && choice.best.matchScore === bestChoice.best.matchScore
+                    && String(choice.programLabel).localeCompare(String(bestChoice.programLabel), 'vi') < 0
+                  ) {
+                    bestChoice = choice;
+                  }
+                }
+              }
+            }
+            if (!bestChoice) {
+              allCovered = false;
+              break;
+            }
+            pickedPerNight.push(bestChoice);
+          }
+
+          if (!allCovered) {
+            blendedSelections = null;
+            break;
+          }
+
+          // Enforce minNights per participating program
+          const countByProg = new Map();
+          const reqMinByProg = new Map();
+          for (const ch of pickedPerNight) {
+            countByProg.set(ch.progKey, (countByProg.get(ch.progKey) || 0) + 1);
+            const prevReq = reqMinByProg.get(ch.progKey) || 1;
+            if (ch.best.minNights > prevReq) reqMinByProg.set(ch.progKey, ch.best.minNights);
+          }
+
+          const violatingProgs = [];
+          for (const [pk, cnt] of countByProg.entries()) {
+            const reqMin = reqMinByProg.get(pk) || 1;
+            if (cnt < reqMin) violatingProgs.push(pk);
+          }
+
+          if (violatingProgs.length > 0) {
+            for (const vp of violatingProgs) allowedSet.delete(vp);
+            if (allowedSet.size < 2) {
+              blendedSelections = null;
+              break;
+            }
+            continue;
+          }
+
+          // Valid minNights across all chosen programs -> verify >= 2 distinct programs & boundary straddle
+          const usedProgKeys = Array.from(countByProg.keys());
+          const hasPartialStayBoundary = usedProgKeys.some((pk) => !fullStayProgKeys.has(pk));
+          if (usedProgKeys.length >= 2 && hasPartialStayBoundary) {
+            blendedSelections = stayDates.map((dateIso, idx) => ({
+              dateIso,
+              best: pickedPerNight[idx].best,
+              programLabel: pickedPerNight[idx].programLabel
+            }));
+            blendedProgNamesOrder = [];
+            for (const ch of pickedPerNight) {
+              if (!blendedProgNamesOrder.includes(ch.programLabel)) {
+                blendedProgNamesOrder.push(ch.programLabel);
+              }
+            }
+          }
+          break;
+        }
+
+        if (blendedSelections && blendedProgNamesOrder.length >= 2) {
+          roomCandidates.push(buildHotelRoomCandidate({
+            roomMeta,
+            programName: blendedProgNamesOrder.join(' + '),
+            isMultiProgramBlended: true,
+            nights,
+            rooms,
+            baseGalaNotes: galaNotes,
+            nightlySelections: blendedSelections
+          }));
+        }
+      }
     }
-    eligibleByRoom.get(bucket.roomKey).push(candidate);
+
+    if (roomCandidates.length > 0) {
+      eligibleByRoom.set(roomBucket.roomKey, roomCandidates);
+    }
   }
 
   // Pick lowest eligible program per room type; attach others in `alternativePrograms`
@@ -2546,16 +2960,22 @@ export function lookupOrderHotelPricingNet({
       const aNet = a.perRoomNetTotalVnd === null ? Number.MAX_SAFE_INTEGER : a.perRoomNetTotalVnd;
       const bNet = b.perRoomNetTotalVnd === null ? Number.MAX_SAFE_INTEGER : b.perRoomNetTotalVnd;
       if (aNet !== bNet) return aNet - bNet;
+      if (Boolean(a.isMultiProgramBlended) !== Boolean(b.isMultiProgramBlended)) {
+        return a.isMultiProgramBlended ? 1 : -1;
+      }
       return String(a.programName).localeCompare(String(b.programName), 'vi');
     });
 
     const primary = candidates[0];
     const alternativePrograms = candidates.slice(1).map((alt) => ({
       programName: alt.programName,
+      isMultiProgramBlended: Boolean(alt.isMultiProgramBlended),
       perRoomCtvTotalVnd: alt.perRoomCtvTotalVnd,
       perRoomNetTotalVnd: alt.perRoomNetTotalVnd,
       totalCtvVnd: alt.totalCtvVnd,
       totalNetVnd: alt.totalNetVnd,
+      unitCtvPerNight: alt.unitCtvPerNight,
+      unitNetPerNight: alt.unitNetPerNight,
       profitVnd: alt.profitVnd,
       waitingCtv: alt.waitingCtv,
       waitingNet: alt.waitingNet,
