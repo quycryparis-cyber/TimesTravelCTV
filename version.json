@@ -1,6 +1,6 @@
 {
-  "version": "6.11.50",
-  "releasedAt": "2026-12-29T18:48:00+07:00",
-  "updatedAt": "2026-12-29T11:48:00Z",
-  "notes": "v6.11.50: Xoa dong Thong tin luu tru sinh nhan tao o bang dau trang chi tiet khach san (khop 1:1 Sheet chuan hoa cho tat ca 332+ KS)"
+  "version": "6.11.51",
+  "releasedAt": "2026-12-29T20:58:00+07:00",
+  "updatedAt": "2026-12-29T13:58:00Z",
+  "notes": "v6.11.51: Hoan tat tron ven The 33 (8/8 hang muc #1..#8: M01 Mobile '>' only, M02 NCC Desktop 7 cot + menu ..., M03/M04/M05 VAT & Ke toan Thue NV006 + Bao cao 4 tab Excel, 08.2 Fail-Closed Doi soat 2027, M06 Ve vui choi khu lap ghi chu, 07.1-07.5 KPI 6 NV Da Nang + CtvHub voucher + ALBA ghep dem & 100% Cho NET, 08.3 Sa Pa 2 ve)"
 }
