@@ -2566,7 +2566,19 @@ body.tt-header-collapsed .tt-company-strip{
   border-color:#DC2626;
 }
 
-/* 5. Single-Row Horizontal Scrollable Primary Nav (Zero 6-row wrapping on mobile!) */
+/* 5. Single-Row Horizontal Scrollable Primary Nav (Zero 6-row wrapping on mobile, crisp arrows & scrollbar on Desktop!) */
+.tt-nav-scroll-shell{
+  position:relative;
+  display:flex;
+  align-items:center;
+  width:100%;
+  min-width:0;
+  margin:.45rem 0 .65rem;
+}
+.tt-nav-scroll-shell[hidden],
+.tt-nav-scroll-shell:has(#p4nav[hidden]){
+  display:none !important;
+}
 .prompt4 .p4nav.tt-single-nav{
   display:flex !important;
   flex-wrap:nowrap !important;
@@ -2574,10 +2586,94 @@ body.tt-header-collapsed .tt-company-strip{
   -webkit-overflow-scrolling:touch;
   scrollbar-width:none;
   gap:.38rem !important;
-  margin:.45rem 0 .65rem !important;
+  margin:0 !important;
   padding:.32rem !important;
+  width:100%;
+  min-width:0;
+  box-sizing:border-box;
+  scroll-behavior:smooth;
 }
 .prompt4 .p4nav.tt-single-nav::-webkit-scrollbar{display:none}
+.tt-nav-scroll-btn{
+  display:none;
+}
+@media (min-width:769px){
+  .prompt4 .p4nav.tt-single-nav{
+    gap:.32rem !important;
+    padding:.3rem .36rem !important;
+    scrollbar-width:thin;
+    scrollbar-color:rgba(19,60,49,.28) transparent;
+  }
+  .prompt4 .p4nav.tt-single-nav::-webkit-scrollbar{
+    display:block;
+    height:5px;
+  }
+  .prompt4 .p4nav.tt-single-nav::-webkit-scrollbar-track{
+    background:transparent;
+  }
+  .prompt4 .p4nav.tt-single-nav::-webkit-scrollbar-thumb{
+    background:rgba(19,60,49,.24);
+    border-radius:999px;
+  }
+  .prompt4 .p4nav.tt-single-nav::-webkit-scrollbar-thumb:hover{
+    background:rgba(19,60,49,.42);
+  }
+  .prompt4 .p4nav.tt-single-nav .action{
+    padding:.3rem .58rem !important;
+    font-size:.81rem !important;
+  }
+  .tt-nav-scroll-shell.has-overflow-right::after,
+  .tt-nav-scroll-shell.has-overflow-left::before{
+    content:"";
+    position:absolute;
+    top:2px;
+    bottom:7px;
+    width:38px;
+    pointer-events:none;
+    z-index:2;
+  }
+  .tt-nav-scroll-shell.has-overflow-right::after{
+    right:0;
+    background:linear-gradient(to left, rgba(246,244,239,.96), rgba(246,244,239,0));
+    border-radius:0 12px 12px 0;
+  }
+  .tt-nav-scroll-shell.has-overflow-left::before{
+    left:0;
+    background:linear-gradient(to right, rgba(246,244,239,.96), rgba(246,244,239,0));
+    border-radius:12px 0 0 12px;
+  }
+  .tt-nav-scroll-btn{
+    position:absolute;
+    top:calc(50% - 2px);
+    transform:translateY(-50%);
+    z-index:3;
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    width:30px;
+    height:30px;
+    border-radius:999px;
+    border:1.2px solid #B7C9BF;
+    background:#FFFFFF;
+    color:#133C31;
+    box-shadow:0 3px 10px rgba(19,60,49,.16);
+    cursor:pointer;
+    transition:background .15s ease,border-color .15s ease,transform .15s ease;
+  }
+  .tt-nav-scroll-btn[hidden]{display:none !important}
+  .tt-nav-scroll-btn.is-prev{left:4px}
+  .tt-nav-scroll-btn.is-next{right:4px}
+  .tt-nav-scroll-btn:hover{
+    background:#133C31;
+    color:#FFFFFF;
+    border-color:#133C31;
+  }
+}
+@media (max-width:768px){
+  .tt-nav-scroll-shell{
+    margin:.25rem 0 .4rem;
+  }
+}
 .prompt4 .p4nav.tt-single-nav .action{
   flex:0 0 auto !important;
   white-space:nowrap !important;

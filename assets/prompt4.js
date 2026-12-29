@@ -2030,6 +2030,7 @@ function show(name) {
  $('p4-quote').hidden=name!=='stay';
  syncStayRouteChromeCompact(name==='stay');
  $('p4nav').hidden=!name;
+ if(typeof syncP4NavScrollControls==='function')syncP4NavScrollControls();
  for(const a of $('p4nav').querySelectorAll('a')){const active=a.dataset.route===name;a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
  if(name!=='hub')syncHubNavPills(null);
  if(name==='hub'){
@@ -2145,6 +2146,85 @@ for(const b of document.querySelectorAll('#p4nav [data-hub-tab]'))b.addEventList
  if(benchmarkHub)benchmarkHub.setTab(tab);
  syncHubNavPills(tab);
 });
+let syncP4NavScrollControls=null;
+(function initP4NavDesktopScroll(){
+ const nav=$('p4nav');
+ if(!nav||!nav.parentElement)return;
+ let shell=nav.parentElement.classList?.contains('tt-nav-scroll-shell')?nav.parentElement:null;
+ if(!shell){
+  shell=document.createElement('div');
+  shell.className='tt-nav-scroll-shell';
+  nav.parentElement.insertBefore(shell,nav);
+  shell.appendChild(nav);
+ }
+ const mkArrow=(dir,label,dPath)=>{
+  const btn=document.createElement('button');
+  btn.type='button';
+  btn.className=`tt-nav-scroll-btn is-${dir}`;
+  btn.setAttribute('aria-label',label);
+  btn.title=label;
+  btn.hidden=true;
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('width','16');
+  svg.setAttribute('height','16');
+  svg.setAttribute('fill','none');
+  svg.setAttribute('stroke','currentColor');
+  svg.setAttribute('stroke-width','2.4');
+  svg.setAttribute('stroke-linecap','round');
+  svg.setAttribute('stroke-linejoin','round');
+  svg.setAttribute('aria-hidden','true');
+  const poly=document.createElementNS('http://www.w3.org/2000/svg','polyline');
+  poly.setAttribute('points',dPath);
+  svg.appendChild(poly);
+  btn.appendChild(svg);
+  return btn;
+ };
+ const prevBtn=mkArrow('prev','Cuộn menu sang trái','15 18 9 12 15 6');
+ const nextBtn=mkArrow('next','Cuộn menu sang phải','9 18 15 12 9 6');
+ shell.insertBefore(prevBtn,nav);
+ shell.appendChild(nextBtn);
+ const update=()=>{
+  shell.hidden=Boolean(nav.hidden);
+  if(nav.hidden){
+   prevBtn.hidden=true;
+   nextBtn.hidden=true;
+   shell.classList.remove('has-overflow-left','has-overflow-right');
+   return;
+  }
+  const maxScroll=Math.max(0,nav.scrollWidth-nav.clientWidth);
+  const hasLeft=maxScroll>4&&nav.scrollLeft>2;
+  const hasRight=maxScroll>4&&nav.scrollLeft<maxScroll-2;
+  prevBtn.hidden=!hasLeft;
+  nextBtn.hidden=!hasRight;
+  shell.classList.toggle('has-overflow-left',hasLeft);
+  shell.classList.toggle('has-overflow-right',hasRight);
+ };
+ prevBtn.addEventListener('click',()=>{nav.scrollBy({left:-260,behavior:'smooth'});setTimeout(update,260);});
+ nextBtn.addEventListener('click',()=>{nav.scrollBy({left:260,behavior:'smooth'});setTimeout(update,260);});
+ nav.addEventListener('scroll',update,{passive:true});
+ nav.addEventListener('wheel',(e)=>{
+  if(nav.scrollWidth<=nav.clientWidth+2)return;
+  if(!e.shiftKey&&Math.abs(e.deltaY)>Math.abs(e.deltaX)){
+   const prev=nav.scrollLeft;
+   nav.scrollLeft+=e.deltaY;
+   if(nav.scrollLeft!==prev){
+    e.preventDefault();
+    update();
+   }
+  }
+ },{passive:false});
+ window.addEventListener('resize',update,{passive:true});
+ if(typeof window.ResizeObserver==='function'){
+  try{
+   const ro=new window.ResizeObserver(update);
+   ro.observe(nav);
+   ro.observe(shell);
+  }catch(_){}
+ }
+ syncP4NavScrollControls=()=>requestAnimationFrame(update);
+ requestAnimationFrame(update);
+})();
 async function syncCtvProfileCloud(){
  if(!fbUserState.logged||!fbUserState.email)return;
  try{
