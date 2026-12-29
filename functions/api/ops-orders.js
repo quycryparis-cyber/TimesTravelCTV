@@ -439,6 +439,18 @@ export function normalizeRoomLinesInput(rawLines, serviceType = 'hotel', prevRoo
     if (src.unitSelling !== undefined && src.unitSelling !== null && src.unitSelling !== '') {
       normalized.unitSelling = Math.max(0, Math.round(Number(src.unitSelling) || 0));
     }
+    if (src.unitSell !== undefined && src.unitSell !== null && src.unitSell !== '') {
+      normalized.unitSell = Math.max(0, Math.round(Number(src.unitSell) || 0));
+    }
+    if (src.sellPricePerNight !== undefined && src.sellPricePerNight !== null && src.sellPricePerNight !== '') {
+      normalized.sellPricePerNight = Math.max(0, Math.round(Number(src.sellPricePerNight) || 0));
+    }
+    if (src.totalSellVnd !== undefined && src.totalSellVnd !== null && src.totalSellVnd !== '') {
+      normalized.totalSellVnd = Math.max(0, Math.round(Number(src.totalSellVnd) || 0));
+    }
+    if (src.sellTotal !== undefined && src.sellTotal !== null && src.sellTotal !== '') {
+      normalized.sellTotal = Math.max(0, Math.round(Number(src.sellTotal) || 0));
+    }
     return normalized;
   });
 }
@@ -1706,11 +1718,33 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
   const childAgesText = childLayers.childAgesText;
 
   const isGroupCommission = isGroupCommissionServiceType(serviceType);
+  const rawSellProbe = {
+    ...prev,
+    ...raw,
+    serviceType,
+    nights,
+    checkIn,
+    checkOut,
+    roomLines,
+    surcharges,
+    roomsCount: serviceType === 'hotel'
+      ? (raw.roomsCount !== undefined ? Math.max(0, Math.floor(Number(raw.roomsCount) || 0)) : Number(prev.roomsCount || 0))
+      : 0
+  };
+  const explicitRawSell = raw.sellingAmount !== undefined && raw.sellingAmount !== null && String(raw.sellingAmount).trim() !== ''
+    ? Math.max(0, Math.round(Number(raw.sellingAmount) || 0))
+    : null;
+  const lineLevelSellCalc = computeItemSellPriceSummary(rawSellProbe, { lineLevelOnly: true });
+  const fullItemSellCalc = computeItemSellPriceSummary(rawSellProbe);
   const sellingAmount = isGroupCommission
     ? 0
-    : (raw.sellingAmount !== undefined
-      ? Math.max(0, Math.round(Number(raw.sellingAmount) || 0))
-      : Math.max(0, Math.round(Number(prev.sellingAmount) || 0)));
+    : (lineLevelSellCalc.hasSell
+      ? lineLevelSellCalc.sellTotal
+      : (explicitRawSell !== null
+        ? explicitRawSell
+        : (fullItemSellCalc.hasSell
+          ? fullItemSellCalc.sellTotal
+          : Math.max(0, Math.round(Number(prev.sellingAmount) || 0)))));
 
   const resolvedNetAmount = raw.netAmount !== undefined
     ? raw.netAmount
@@ -1821,8 +1855,148 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
   return base;
 }
 
-function buildOrderWithSummary(orderBase, rawItems = []) {
-  const fin = computeOrderNetAndProfit(orderBase, rawItems);
+function parsePositiveSellVnd(raw) {
+  if (raw === null || raw === undefined) return 0;
+  if (typeof raw === 'string' && raw.trim() === '') return 0;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
+
+export function computeItemSellPriceSummary(item = {}, { lineLevelOnly = false } = {}) {
+  if (!item || typeof item !== 'object' || item.isDeleted === true) {
+    return { hasSell: false, sellTotal: 0 };
+  }
+  const st = String(item.itemStatus || item.status || '').trim().toLowerCase();
+  if (st === OPS_ITEM_STATUSES.CANCELLED || st === 'deleted') {
+    return { hasSell: false, sellTotal: 0 };
+  }
+  const serviceType = String(item.serviceType || 'hotel').trim().toLowerCase();
+  if (isGroupCommissionServiceType(serviceType)) {
+    return { hasSell: false, sellTotal: 0 };
+  }
+  const isHotel = serviceType === 'hotel';
+  const defaultNights = Math.max(1, Number(item.nights) || diffIsoNights(item.checkIn, item.checkOut) || 1);
+
+  let linesSum = 0;
+  let hasLineSell = false;
+  const roomLines = Array.isArray(item.roomLines) ? item.roomLines : [];
+  for (const rl of roomLines) {
+    if (!rl || typeof rl !== 'object') continue;
+    const qty = Math.max(0, Number(rl.qty ?? rl.rooms ?? 1) || 0);
+    const lineNights = isHotel
+      ? Math.max(1, Number(rl.nights) || diffIsoNights(rl.checkIn || item.checkIn, rl.checkOut || item.checkOut) || defaultNights)
+      : Math.max(1, Number(rl.nights ?? rl.days ?? 1) || 1);
+    const unitSell = parsePositiveSellVnd(
+      rl.sellPricePerNight ?? rl.unitSell ?? rl.unitSelling ?? rl.sellingPrice ?? rl.sellPrice
+    );
+    if (unitSell > 0 && qty > 0) {
+      hasLineSell = true;
+      linesSum += Math.round(unitSell * qty * lineNights);
+      continue;
+    }
+    const lineTotal = parsePositiveSellVnd(rl.totalSellVnd ?? rl.lineSellTotal ?? rl.sellTotal);
+    if (lineTotal > 0) {
+      hasLineSell = true;
+      linesSum += lineTotal;
+    }
+  }
+
+  let surchargeSum = 0;
+  let hasSurchargeSell = false;
+  const surcharges = Array.isArray(item.surcharges) ? item.surcharges : [];
+  for (const sc of surcharges) {
+    if (!sc || typeof sc !== 'object') continue;
+    const qty = Math.max(0, Number(sc.qty ?? 1) || 0);
+    const scNights = Math.max(1, Number(sc.nights ?? sc.days ?? 1) || 1);
+    const unitSell = parsePositiveSellVnd(
+      sc.unitSell ?? sc.unitSelling ?? sc.sellingPrice ?? sc.sellPrice ?? sc.unitPrice
+    );
+    if (unitSell > 0 && qty > 0) {
+      hasSurchargeSell = true;
+      surchargeSum += Math.round(unitSell * qty * scNights);
+      continue;
+    }
+    const scTotal = parsePositiveSellVnd(sc.totalSellVnd ?? sc.lineSellTotal ?? sc.sellTotal);
+    if (scTotal > 0) {
+      hasSurchargeSell = true;
+      surchargeSum += scTotal;
+    }
+  }
+
+  if (hasLineSell || hasSurchargeSell) {
+    return { hasSell: true, sellTotal: linesSum + surchargeSum };
+  }
+  if (lineLevelOnly) {
+    return { hasSell: false, sellTotal: 0 };
+  }
+
+  const perNightItemSell = parsePositiveSellVnd(item.sellPricePerNight);
+  if (perNightItemSell > 0) {
+    const roomsFromLines = roomLines.reduce((s, r) => s + Math.max(0, Number(r?.qty ?? r?.rooms ?? 0) || 0), 0);
+    const rooms = Math.max(1, Number(item.roomsCount) || roomsFromLines || 1);
+    return { hasSell: true, sellTotal: Math.round(perNightItemSell * rooms * defaultNights) };
+  }
+
+  const directSell = parsePositiveSellVnd(
+    item.totalSellVnd
+      ?? item.lineSellTotal
+      ?? item.sellTotal
+      ?? item.sellingAmount
+      ?? item.sellAmount
+      ?? item.unitSell
+      ?? item.unitSelling
+      ?? item.sellingPrice
+      ?? item.sellPrice
+  );
+  if (directSell > 0) {
+    return { hasSell: true, sellTotal: directSell };
+  }
+  return { hasSell: false, sellTotal: 0 };
+}
+
+export function computeOrderItemsSellSummary(items = []) {
+  let activeSellableCount = 0;
+  let activePricedCount = 0;
+  let missingSellCount = 0;
+  let itemsSellTotal = 0;
+  for (const it of (Array.isArray(items) ? items : [])) {
+    if (!it || typeof it !== 'object' || it.isDeleted === true) continue;
+    const st = String(it.itemStatus || it.status || '').trim().toLowerCase();
+    if (st === OPS_ITEM_STATUSES.CANCELLED || st === 'deleted') continue;
+    if (isGroupCommissionServiceType(it.serviceType)) continue;
+    activeSellableCount += 1;
+    const res = computeItemSellPriceSummary(it);
+    if (res.hasSell && res.sellTotal > 0) {
+      activePricedCount += 1;
+      itemsSellTotal += res.sellTotal;
+    } else {
+      missingSellCount += 1;
+    }
+  }
+  return {
+    activeSellableCount,
+    activePricedCount,
+    missingSellCount,
+    itemsSellTotal
+  };
+}
+
+export function recalculateOrderTotals(orderBase = {}, rawItems = [], opts = {}) {
+  return buildOrderWithSummary(orderBase, rawItems, opts);
+}
+
+function buildOrderWithSummary(orderBase, rawItems = [], opts = {}) {
+  const allowItemSellFallback = opts?.allowItemSellFallback !== false;
+  const sellSummary = computeOrderItemsSellSummary(rawItems);
+  const hasExplicitPositiveHeaderRec = hasValidSellPrice(orderBase);
+  const effectiveInputReceivable = hasExplicitPositiveHeaderRec
+    ? Math.round(Number(orderBase.totalReceivable))
+    : (allowItemSellFallback && sellSummary.itemsSellTotal > 0 ? sellSummary.itemsSellTotal : null);
+
+  const fin = computeOrderNetAndProfit(
+    { ...orderBase, totalReceivable: effectiveInputReceivable ?? 0 },
+    rawItems
+  );
   const items = fin.computedItems;
   const activeItems = items.filter((it) => it && it.itemStatus !== OPS_ITEM_STATUSES.CANCELLED);
   const primaryItem = activeItems[0] || items[0] || null;
@@ -1923,20 +2097,14 @@ function buildOrderWithSummary(orderBase, rawItems = []) {
     prevOrder: orderBase
   });
 
-  // v6.8.41 (T22-M04): Preserve totalReceivable: null when sell price is missing (NEVER coerce null -> 0).
-  const isExplicitNullReceivable = orderBase.totalReceivable === null;
-  const pricingStatus = computeOrderPricingStatus(
-    {
-      ...orderBase,
-      totalReceivable: isExplicitNullReceivable ? null : orderBase.totalReceivable,
-      netMissingCount: fin.netMissingCount,
-      hasCompleteNet: fin.hasCompleteNet
-    },
-    items
-  );
-  const isPendingPrice = pricingStatus === ORDER_PRICING_STATUSES.PENDING_PRICE
-    && !hasValidSellPrice(orderBase)
-    && (isExplicitNullReceivable || orderBase.totalReceivable === undefined || orderBase.totalReceivable === '');
+  // v6.11.53 (#6): Sell price pricingStatus depends strictly on sell price, NEVER kept as PENDING_PRICE / Chờ giá bán
+  // solely because NET cost is missing (missing NET is tracked independently by hasCompleteNet / netMissingCount).
+  // Preserve totalReceivable: null + pricingStatus: 'PENDING_PRICE' when sell price is genuinely missing (NEVER fake 0đ).
+  const hasValidOrderSell = effectiveInputReceivable !== null && effectiveInputReceivable > 0;
+  const pricingStatus = hasValidOrderSell
+    ? ORDER_PRICING_STATUSES.COMPLETE
+    : ORDER_PRICING_STATUSES.PENDING_PRICE;
+  const isPendingPrice = !hasValidOrderSell;
   // Thẻ 31 M01: If ANY active service is missing NET -> hasCompleteNet = false and orderProfit = null!
   const effectiveHasCompleteNet = Boolean(
     fin.hasCompleteNet && (items.length === 0 || computeOrderHasCompleteNet(orderBase, items))
@@ -3383,8 +3551,13 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
         const snap = fullMap.get(fsDocName(hydrateCtx.env, OPS_COLLECTIONS.ORDERS, o.orderCode));
         if (!snap?.exists || !snap.data) return o;
         const d = snap.data;
-        const isPendingPriceDoc = String(d.pricingStatus || '').trim().toUpperCase() === ORDER_PRICING_STATUSES.PENDING_PRICE
-          || d.totalReceivable === null;
+        const hasPosDocRec = hasValidSellPrice(d);
+        const isPendingPriceDoc = !hasPosDocRec
+          && (String(d.pricingStatus || '').trim().toUpperCase() === ORDER_PRICING_STATUSES.PENDING_PRICE
+            || d.totalReceivable === null);
+        const resolvedDocPricingStatus = hasPosDocRec
+          ? ORDER_PRICING_STATUSES.COMPLETE
+          : (d.pricingStatus || (isPendingPriceDoc ? ORDER_PRICING_STATUSES.PENDING_PRICE : ''));
         return {
           ...o,
           ...(d.serviceType ? { serviceType: String(d.serviceType).trim().toLowerCase() } : {}),
@@ -3402,7 +3575,7 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
           ...(d.cancelRequestStatus ? { cancelRequestStatus: d.cancelRequestStatus } : {}),
           ...(d.hasPendingCancelRequest !== undefined ? { hasPendingCancelRequest: Boolean(d.hasPendingCancelRequest) } : {}),
           ...(d.pendingCancelRequest ? { pendingCancelRequest: d.pendingCancelRequest } : {}),
-          ...(d.pricingStatus ? { pricingStatus: d.pricingStatus } : {}),
+          ...(resolvedDocPricingStatus ? { pricingStatus: resolvedDocPricingStatus } : {}),
           ...(isPendingPriceDoc
             ? { totalReceivable: null }
             : (d.totalReceivable !== undefined ? { totalReceivable: Math.max(0, Math.round(Number(d.totalReceivable) || 0)) } : {})),
@@ -3757,8 +3930,34 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
     .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   const pendingCreditOffsets = creditOffsetProposals.filter((p) => String(p.status || '').toLowerCase() === 'pending_approval');
   const computedDue = computeNextPaymentDueDate(rawOrder);
+  const detailSellSummary = computeOrderItemsSellSummary(items);
+  const rawHasPosRec = hasValidSellPrice(rawOrder);
+  const reconciledDetailTotalRec = rawHasPosRec
+    ? Math.round(Number(rawOrder.totalReceivable))
+    : (rawOrder.isLocked !== true && detailSellSummary.itemsSellTotal > 0 ? detailSellSummary.itemsSellTotal : null);
+  const reconciledDetailPricingStatus = reconciledDetailTotalRec !== null && reconciledDetailTotalRec > 0
+    ? ORDER_PRICING_STATUSES.COMPLETE
+    : ORDER_PRICING_STATUSES.PENDING_PRICE;
+  const detailActualReceived = Math.max(0, Math.round(Number(rawOrder.actualReceived) || 0));
+  const detailRefundPaid = Math.max(0, Math.round(Number(rawOrder.customerRefundPaid) || 0));
+  const detailNetReceived = Math.max(0, detailActualReceived - detailRefundPaid);
+  const detailRemainingRec = reconciledDetailTotalRec !== null && reconciledDetailTotalRec > 0
+    ? Math.max(0, reconciledDetailTotalRec - detailNetReceived)
+    : 0;
+  const detailHasCompleteNet = rawOrder.hasCompleteNet !== undefined
+    ? (rawOrder.hasCompleteNet === true && Number(rawOrder.netMissingCount || 0) === 0)
+    : (rawOrder.orderProfit !== null && rawOrder.orderProfit !== undefined && Number(rawOrder.netMissingCount || 0) === 0);
+  const detailOrderProfit = reconciledDetailTotalRec !== null && reconciledDetailTotalRec > 0 && detailHasCompleteNet
+    ? (rawHasPosRec && rawOrder.hasCompleteNet === undefined && rawOrder.orderProfit !== undefined
+      ? rawOrder.orderProfit
+      : (reconciledDetailTotalRec - Math.max(0, Math.round(Number(rawOrder.totalNet) || 0))))
+    : null;
   const enrichedRawOrder = {
     ...rawOrder,
+    totalReceivable: reconciledDetailTotalRec,
+    pricingStatus: reconciledDetailPricingStatus,
+    remainingReceivable: detailRemainingRec,
+    orderProfit: detailOrderProfit,
     paymentSchedules: Array.isArray(rawOrder.paymentSchedules) ? rawOrder.paymentSchedules : [],
     nextPaymentDueDate: computedDue || String(rawOrder.nextPaymentDueDate || ''),
     creditOffsetProposals,
@@ -4071,27 +4270,10 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
     && body?.totalReceivable !== null
     && String(body.totalReceivable).trim() !== '';
   const parsedExplicitRec = hasExplicitRecInput ? Math.round(Number(body.totalReceivable)) : NaN;
-  const itemsSellSum = rawItemsInput.reduce((sum, it) => {
-    if (!it || typeof it !== 'object') return sum;
-    if (isGroupCommissionServiceType(it.serviceType)) return sum;
-    const direct = Number(it.sellingAmount);
-    if (Number.isFinite(direct) && direct > 0) return sum + Math.round(direct);
-    if (Array.isArray(it.roomLines) && it.roomLines.length) {
-      const rlSum = it.roomLines.reduce((s, r) => {
-        const lineSell = Number(r?.lineSellTotal ?? r?.sellTotal);
-        if (Number.isFinite(lineSell) && lineSell > 0) return s + Math.round(lineSell);
-        const unitSell = Number(r?.unitSell);
-        const qty = Math.max(1, Number(r?.qty) || 1);
-        const nights = Math.max(1, Number(r?.nights) || Number(it.nights) || diffIsoNights(it.checkIn, it.checkOut) || 1);
-        return Number.isFinite(unitSell) && unitSell > 0 ? s + Math.round(unitSell * qty * nights) : s;
-      }, 0);
-      if (rlSum > 0) return sum + rlSum;
-    }
-    return sum;
-  }, 0);
+  const itemsSellSummary = computeOrderItemsSellSummary(rawItemsInput);
   const resolvedInputReceivable = Number.isFinite(parsedExplicitRec) && parsedExplicitRec > 0
     ? parsedExplicitRec
-    : (itemsSellSum > 0 ? itemsSellSum : null);
+    : (itemsSellSummary.itemsSellTotal > 0 ? itemsSellSummary.itemsSellTotal : null);
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
     const supplierCodes = Array.from(new Set(
@@ -4722,17 +4904,14 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       nowIso
     });
 
-    const servicesSellingTotal = normalizedItems.reduce(
-      (sum, it) => (isGroupCommissionServiceType(it.serviceType)
-        ? sum
-        : sum + Math.max(0, Math.round(Number(it.sellingAmount) || 0))),
-      0
-    );
+    const detailedSellSummary = computeOrderItemsSellSummary(normalizedItems);
+    const servicesSellingTotal = detailedSellSummary.itemsSellTotal;
     const discountAmount = Math.round(Number(header.discountAmount ?? 0) || 0);
     const adjustmentAmount = Math.round(Number(header.adjustmentAmount ?? 0) || 0);
     const hasExplicitReceivable = header.totalReceivable !== undefined
       && header.totalReceivable !== null
-      && header.totalReceivable !== '';
+      && String(header.totalReceivable).trim() !== '';
+    const parsedHeaderReceivable = hasExplicitReceivable ? Math.round(Number(header.totalReceivable) || 0) : 0;
     const derivedReceivable = Math.max(
       0,
       servicesSellingTotal
@@ -4740,8 +4919,8 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
         + (header.adjustmentAmount !== undefined && header.discountAmount === undefined ? adjustmentAmount : 0)
     );
     const totalReceivable = hasExplicitReceivable
-      ? Math.max(0, Math.round(Number(header.totalReceivable) || 0))
-      : derivedReceivable;
+      ? (parsedHeaderReceivable > 0 ? parsedHeaderReceivable : null)
+      : (derivedReceivable > 0 ? derivedReceivable : null);
 
     const detCustomerType = resolveOrderCustomerTypeM02(
       header.customerType,
@@ -5021,12 +5200,15 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
       const bi = String(patch.bookingIntent || '').trim().toLowerCase();
       if (bi === 'room_inquiry' || bi === 'confirm_booking') nextBase.bookingIntent = bi;
     }
+    let explicitClearedReceivable = false;
     if (patch.totalReceivable !== undefined) {
       if (patch.totalReceivable === null || String(patch.totalReceivable).trim() === '') {
         nextBase.totalReceivable = null;
+        explicitClearedReceivable = true;
       } else {
         const nextRec = Math.round(Number(patch.totalReceivable) || 0);
         nextBase.totalReceivable = nextRec > 0 ? nextRec : null;
+        if (nextRec <= 0) explicitClearedReceivable = true;
       }
     }
     if (patch.actualReceived !== undefined && !actor.isTaxAccountant && !isActorCeoRole(actor) && (actor.isSuperAdmin || actor.isAccountant || actor.isManager)) {
@@ -5054,7 +5236,9 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
     // OrderCode is strictly immutable across edits (including stay date changes)
     nextBase.orderCode = orderCode;
     nextBase.updatedBy = actor.email;
-    const { order: computedOrder, items: computedItems } = buildOrderWithSummary(nextBase, items);
+    const { order: computedOrder, items: computedItems } = buildOrderWithSummary(nextBase, items, {
+      allowItemSellFallback: !explicitClearedReceivable
+    });
     const finalOrder = await syncOrderAndIndexInTx(tx, env, computedOrder, { isNew: false });
 
     const autoDiffComment = await appendAutoDiffCommentInTx(tx, env, {
@@ -5161,8 +5345,39 @@ async function handleUpsertItem(env, saToken, actor, body, fetcher, corsHeaders)
       nextItems.push(normalized);
     }
 
+    const prevSellSummary = computeOrderItemsSellSummary(items);
+    const nextSellSummary = computeOrderItemsSellSummary(nextItems);
+    const curTotalRec = hasValidSellPrice(cur) ? Math.round(Number(cur.totalReceivable)) : 0;
+    const hasManualReceivableOverride = Boolean(
+      Number(cur.adjustmentAmount || 0) !== 0
+      || Number(cur.discountAmount || 0) !== 0
+      || Number(cur.receivableAdjustmentVnd || 0) !== 0
+      || (prevSellSummary.itemsSellTotal > 0 && curTotalRec > 0 && curTotalRec !== prevSellSummary.itemsSellTotal)
+    );
+    const nextOrderBase = { ...cur, updatedBy: actor.email };
+    if (body?.totalReceivable !== undefined) {
+      if (body.totalReceivable === null || String(body.totalReceivable).trim() === '') {
+        nextOrderBase.totalReceivable = null;
+      } else {
+        const reqRec = Math.round(Number(body.totalReceivable) || 0);
+        nextOrderBase.totalReceivable = reqRec > 0 ? reqRec : null;
+      }
+    } else if (curTotalRec <= 0 && nextSellSummary.itemsSellTotal > 0) {
+      nextOrderBase.totalReceivable = nextSellSummary.itemsSellTotal;
+    } else if (
+      curTotalRec > 0
+      && prevSellSummary.itemsSellTotal > 0
+      && nextSellSummary.itemsSellTotal > 0
+      && nextSellSummary.itemsSellTotal !== prevSellSummary.itemsSellTotal
+      && !hasManualReceivableOverride
+    ) {
+      nextOrderBase.totalReceivable = nextSellSummary.itemsSellTotal;
+    } else if (curTotalRec <= 0 && nextSellSummary.itemsSellTotal === 0) {
+      nextOrderBase.totalReceivable = null;
+    }
+
     const { order: computedOrder, items: computedItems } = buildOrderWithSummary(
-      { ...cur, updatedBy: actor.email },
+      nextOrderBase,
       nextItems
     );
     const savedItem = computedItems.find((it) => it.itemId === itemId) || normalized;
