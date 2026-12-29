@@ -126,8 +126,10 @@ import {
   FUND_ACCOUNT_GROUP_FILTER_VALUES,
   normalizeFundAccountGroupFilter,
   resolveStatementTxDateIso,
-  isVerifiedBankCashVoucher
+  isVerifiedBankCashVoucher,
+  deepStripRestrictedFieldsForTaxAccountant
 } from '../_lib/opsFinanceSchema.js';
+import { buildTaxDashboardOverview } from '../_lib/opsTaxReportCore.js';
 import {
   CASHFLOW_2026_2027_SHEET_ID,
   CASHFLOW_KPI_TAB_GID,
@@ -8937,6 +8939,18 @@ export function resolveRoleDashboardV696RoleKey(actor = null) {
   if (subrole === ACCOUNTING_SUBROLES.TAX) return 'accountant_tax';
   if (subrole === ACCOUNTING_SUBROLES.PAYMENT) return 'accountant_payment';
   if (subrole === ACCOUNTING_SUBROLES.GENERAL) return 'accountant_general';
+  if (
+    actor.canManageVatInvoice === true
+    && actor.permissions?.col_AS !== true
+    && !actor.isSuperAdmin
+    && !actor.isFounderViewer
+    && !actor.isFounder
+    && !actor.isGeneralAccountant
+    && !actor.isStrictAccountant
+    && !actor.isAccountant
+  ) {
+    return 'accountant_tax';
+  }
 
   const staffId = String(actor.staffId || '').trim().toUpperCase();
   const email = String(actor.email || '').trim().toLowerCase();
@@ -9683,24 +9697,64 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
     }
 
     const missingVatInfoOrders = missingVatInfoOrderSet.size;
+    const activeOrdersForTaxOverview = Array.from(activeOrdersByCode.values());
+    const envInvoicesForTaxOverview = [];
+    for (const row of invoiceRows) {
+      const inv = row?.data || {};
+      if ((inv.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) continue;
+      if (inv.isDeleted === true) continue;
+      envInvoicesForTaxOverview.push({ ...inv, requestId: inv.requestId || row.id });
+    }
+    const syntheticCompanyReceipts = [];
+    for (const o of activeOrdersForTaxOverview) {
+      if (o.hasCompanyBankReceipt === true) {
+        syntheticCompanyReceipts.push({
+          orderCode: o.orderCode,
+          voucherType: VOUCHER_TYPES.RECEIPT,
+          status: 'confirmed',
+          isVerified: true,
+          fundAccountGroup: 'COMPANY_BANK',
+          payerName: sanitizeOpsText(o.lastPayerName || '', 140)
+        });
+      }
+    }
+    const taxOverviewFilters = {
+      ...(filters.branch ? { branchCode: filters.branch } : {}),
+      ...(filters.period !== 'all' && filters.ym ? { ym: filters.ym } : {}),
+      ...(body?.q ? { q: String(body.q) } : {})
+    };
+    const taxOverview = buildTaxDashboardOverview({
+      orders: activeOrdersForTaxOverview,
+      invoiceRequests: envInvoicesForTaxOverview,
+      confirmedVouchers: syntheticCompanyReceipts,
+      filters: taxOverviewFilters,
+      vnTodayIso: getVnDateParts(nowMs).isoDate
+    });
+
     const taxPayload = deepStripKeysV696(
-      {
-        ...baseEnvelope(),
-        invoiceOverview: {
-          pendingVatRequests,
-          issuedInvoices,
-          missingSupplierInvoices,
-          receivedSupplierInvoices,
-          missingVatInfoOrders,
-          pendingDocChecks,
-          outputCoverageNumerator: outputIssuedOrderSet.size,
-          outputCoverageDenominator: outputRequiredOrderSet.size
+      deepStripRestrictedFieldsForTaxAccountant(
+        {
+          ...baseEnvelope(),
+          invoiceOverview: {
+            pendingVatRequests,
+            issuedInvoices,
+            missingSupplierInvoices,
+            receivedSupplierInvoices,
+            missingVatInfoOrders,
+            pendingDocChecks,
+            outputCoverageNumerator: outputIssuedOrderSet.size,
+            outputCoverageDenominator: outputRequiredOrderSet.size
+          },
+          actionQueue: {
+            missingCustomerInfo: missingVatInfoOrders,
+            reconcileSupplierInvoices: missingSupplierInvoices
+          },
+          kpiCards: taxOverview.kpiCards,
+          priorityToday: taxOverview.priorityToday,
+          orderReconciliation: taxOverview.orderReconciliation
         },
-        actionQueue: {
-          missingCustomerInfo: missingVatInfoOrders,
-          reconcileSupplierInvoices: missingSupplierInvoices
-        }
-      },
+        null
+      ),
       V696_TAX_FORBIDDEN_KEYS
     );
     return jsonResponse(taxPayload, 200, corsHeaders);
@@ -10938,6 +10992,92 @@ async function handleReserveFund2027(env, saToken, actor, body, config, fetcher,
   );
 }
 
+/* ==================== M05: DEDICATED TAX DASHBOARD OVERVIEW (buildTaxDashboardOverview + 0 SENSITIVE FIELDS) ==================== */
+
+async function handleTaxDashboardOverview(env, saToken, actor, body, config, fetcher, getSubrequestsUsed, corsHeaders) {
+  const subrole = resolveAccountingSubrole(actor);
+  const role = String(actor?.staffRole || actor?.role || '').trim().toLowerCase();
+  const hasTaxPerm = Boolean(
+    actor?.isSuperAdmin === true
+    || actor?.isFounderViewer === true
+    || actor?.isFounder === true
+    || role === 'founder'
+    || subrole === ACCOUNTING_SUBROLES.TAX
+    || subrole === ACCOUNTING_SUBROLES.GENERAL
+    || actor?.canManageVatInvoice === true
+    || actor?.permissions?.canManageVatInvoice === true
+    || actor?.permissions?.col_BK === true
+  );
+  if (!hasTaxPerm || subrole === ACCOUNTING_SUBROLES.PAYMENT) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'TAX_DASHBOARD_FORBIDDEN',
+        message: 'Chỉ Kế toán Thuế (BK), Kế toán Tổng hợp hoặc Founder mới được xem Dashboard Thuế.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const nowMs = Number.isFinite(Number(body?.nowMs)) ? Number(body.nowMs) : Date.now();
+  const vnTodayIso = getVnDateParts(nowMs).isoDate;
+  const rawFilters = body?.filters && typeof body.filters === 'object' ? body.filters : {};
+  const filters = {
+    ...rawFilters,
+    ...(body?.branchCode || body?.branch ? { branchCode: formatCanonicalBranchCode(body.branchCode || body.branch) } : {}),
+    ...(body?.ym && /^\d{4}-\d{2}$/.test(String(body.ym).trim()) ? { ym: String(body.ym).trim() } : {}),
+    ...(body?.q ? { q: String(body.q) } : {})
+  };
+
+  const [orderRows, invRows, voucherRows] = await Promise.all([
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.ORDERS, fetcher, 2, 400).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher, 2, 400).catch(() => []),
+    listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher, 2, 400).catch(() => [])
+  ]);
+
+  const orders = orderRows
+    .map((r) => ({ ...(r?.data || {}), orderCode: cleanOpsDocId(r?.data?.orderCode || r?.id || '', 40).toUpperCase() }))
+    .filter((o) => (o.dataEnv === 'live' ? 'live' : 'pilot') === targetEnv);
+  const invoiceRequests = invRows
+    .map((r) => ({ ...(r?.data || {}), requestId: r?.data?.requestId || r?.id || '' }))
+    .filter((r) => (r.dataEnv === 'live' ? 'live' : 'pilot') === targetEnv);
+  const confirmedVouchers = voucherRows
+    .map((r) => ({ ...(r?.data || {}), id: r?.id || '' }))
+    .filter((v) => (v.dataEnv === 'live' ? 'live' : 'pilot') === targetEnv);
+
+  const overview = buildTaxDashboardOverview({
+    orders,
+    invoiceRequests,
+    confirmedVouchers,
+    filters,
+    vnTodayIso
+  });
+
+  const payload = deepStripKeysV696(
+    deepStripRestrictedFieldsForTaxAccountant(
+      {
+        ok: true,
+        action: 'tax_dashboard_overview',
+        dataEnv: targetEnv,
+        roleKey: resolveRoleDashboardV696RoleKey(actor),
+        vnTodayIso,
+        subrequestsUsed: getSubrequestsUsed(),
+        filters,
+        kpiCards: overview.kpiCards,
+        priorityToday: overview.priorityToday,
+        orderReconciliation: overview.orderReconciliation
+      },
+      null
+    ),
+    V696_TAX_FORBIDDEN_KEYS
+  );
+  return jsonResponse(payload, 200, corsHeaders);
+}
+
 /* ==================== ENTRYPOINT ==================== */
 
 export async function onRequestPost(context) {
@@ -10998,7 +11138,14 @@ export async function onRequestPost(context) {
 
   // v6.8.43 (3-Role Accounting Isolation): Block NV006 (Tax) & NV007 (Payment) from P&L / general finance / KPI read / 7-group reports & exports
   // (save_kpi_targets & dry_run_kpi_sheet_sync enforce stricter 7-role Default-Deny RBAC inside their handlers)
-  if (action !== 'accounting_3role_summary' && action !== 'role_dashboard_v696' && action !== 'save_kpi_targets' && action !== 'dry_run_kpi_sheet_sync') {
+  if (
+    action !== 'accounting_3role_summary'
+    && action !== 'role_dashboard_v696'
+    && action !== 'tax_dashboard_overview'
+    && action !== 'tax_dashboard'
+    && action !== 'save_kpi_targets'
+    && action !== 'dry_run_kpi_sheet_sync'
+  ) {
     const subroleDeny = assertAccountingSubroleAllowed(auth.actor, [ACCOUNTING_SUBROLES.GENERAL], effectiveHeaders);
     if (subroleDeny) return subroleDeny;
   }
@@ -11007,6 +11154,18 @@ export async function onRequestPost(context) {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
     if (action === 'role_dashboard_v696') {
       return await handleRoleDashboardV696(
+        env,
+        auth.saToken,
+        auth.actor,
+        body,
+        config,
+        fetcher,
+        () => firestoreSubrequests,
+        corsHeaders
+      );
+    }
+    if (action === 'tax_dashboard_overview' || action === 'tax_dashboard') {
+      return await handleTaxDashboardOverview(
         env,
         auth.saToken,
         auth.actor,
