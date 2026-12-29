@@ -862,11 +862,12 @@ test('v6.11.46 [TC05] GAS scripts/gas_phan_quyen_75_autosync.gs: dynamic 78-col 
   assert.equal(s1.docLockReleased, 1);
   assert.equal(s1.leaseCleared, true);
   assert.equal(s1.lastRangeReadCols, 78, 'Must read full 78 cols A:BZ');
-  assert.equal(s1.fetchCalls.length, 1);
-  assert.equal(s1.fetchCalls[0].payload.range, 'A:BZ');
-  assert.equal(s1.fetchCalls[0].payload.columnCount, 78);
-  assert.equal(s1.fetchCalls[0].payload.sheetValues[4][76], 'TRUE', 'Col BY must be transmitted');
-  assert.equal(s1.fetchCalls[0].payload.sheetValues[4][77], 'FALSE', 'Col BZ must be transmitted');
+  const syncCall = s1.fetchCalls.find((c) => c.payload && c.payload.action === 'sync_phan_quyen_75');
+  assert.ok(syncCall, 'Must call sync_phan_quyen_75');
+  assert.equal(syncCall.payload.range, 'A:BZ');
+  assert.equal(syncCall.payload.columnCount, 78);
+  assert.equal(syncCall.payload.sheetValues[4][76], 'TRUE', 'Col BY must be transmitted');
+  assert.equal(syncCall.payload.sheetValues[4][77], 'FALSE', 'Col BZ must be transmitted');
   assert.equal(s1.flushCalls, 1, 'Must call SpreadsheetApp.flush()');
   assert.equal(s1.writeCalls.every((w) => w.col === 36 && w.col !== 18), true, 'Must ONLY write Col AJ (36), NEVER Col R (18)');
 

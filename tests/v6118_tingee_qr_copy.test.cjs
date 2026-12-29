@@ -399,10 +399,10 @@ test('v6.11.8 [2/6] OpsVietQr.js: buildTransferCopyText matches exact [8.1] temp
     'NON_COMPANY_ACCOUNT_FORBIDDEN'
   );
 
-  // [9.1] Exact 2 footer lines
+  // [9.1 -> v6.11.48 F5] Single-line PNG footer: ONLY internal orderCode (superseded 2-line footer per client 16:40 rule)
   const lines = qrMod.buildQrFooterLines({ amount: 1500000, orderCode: 'timesbk2126' });
-  assert.equal(lines.line1, 'Số tiền: 1.500.000đ | Nội dung CK: TIMESBK2126');
-  assert.equal(lines.line2, 'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.');
+  assert.equal(lines.line1, 'TIMESBK2126');
+  assert.equal(lines.line2, '');
 });
 
 test('v6.11.8 [3/6] OpsVietQr.js: mountInlineOrderPaymentQr with opsClient NEVER draws static QR, copies PNG via globalThis.ClipboardItem + Promise<Blob>, clears/disables on amount change, and singleton modal replaces previous order', async () => {
@@ -542,14 +542,13 @@ test('v6.11.8 [3/6] OpsVietQr.js: mountInlineOrderPaymentQr with opsClient NEVER
     assert.ok(host.querySelector('[data-qr-info-line="1"]').textContent.includes('Số tiền: 5.000.000đ | Nội dung CK: TIMESBK2126'));
     assert.ok(host.querySelector('[data-qr-info-line="1"]').textContent.includes('Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.'));
 
-    // Click Sao chép QR CODE -> writes Promise<Blob> via globalThis.ClipboardItem + draws exact [9.1] lines on PNG canvas
+    // Click Sao chép QR CODE -> writes Promise<Blob> via globalThis.ClipboardItem + draws ONLY internal orderCode on PNG canvas (v6.11.48 F5)
     drawnTexts.length = 0;
     copyQrBtn.click();
     await sleep(40);
     assert.equal(clipWrites.length, 1);
     assert.ok(clipWrites[0][0] instanceof MockClipboardItem);
-    assert.ok(drawnTexts.includes('Số tiền: 5.000.000đ | Nội dung CK: TIMESBK2126'));
-    assert.ok(drawnTexts.includes('Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.'));
+    assert.deepEqual(drawnTexts, ['TIMESBK2126']);
 
     // Change amount -> immediately clears QR, goes back to READY_NO_QR, disables Sao chép QR CODE
     amtInput.value = '2000000';
