@@ -980,8 +980,8 @@ function syncQuickLineBedFields(line) {
 function makeRoomLine(init = {}) {
   const initSell = toPositiveVnd(init.unitSell ?? init.ctvUnitPrice ?? init.baseUnitSell);
   const initNetRaw = init.unitNet;
-  const initNet = initNetRaw !== undefined && initNetRaw !== null && initNetRaw !== '' && Number.isSafeInteger(Number(initNetRaw)) && Number(initNetRaw) >= 0
-    ? Number(initNetRaw)
+  const initNet = initNetRaw !== undefined && initNetRaw !== null && initNetRaw !== '' && Number.isSafeInteger(Number(initNetRaw)) && (Number(initNetRaw) > 0 || init.netManualOverride === true)
+    ? Math.max(0, Number(initNetRaw))
     : null;
   const qtyParsed = init.qty === undefined
     ? { ok: true, value: 1, error: '' }
@@ -1009,14 +1009,14 @@ function makeRoomLine(init = {}) {
     netInvalid: false,
     netManualOverride: init.netManualOverride === true,
     netScopeKey: String(init.netScopeKey || ''),
-    masterNetVnd: init.masterNetVnd !== undefined && init.masterNetVnd !== null && init.masterNetVnd !== '' && Number.isFinite(Number(init.masterNetVnd))
-      ? Math.max(0, Math.round(Number(init.masterNetVnd)))
+    masterNetVnd: init.masterNetVnd !== undefined && init.masterNetVnd !== null && init.masterNetVnd !== '' && Number.isFinite(Number(init.masterNetVnd)) && Number(init.masterNetVnd) > 0
+      ? Math.round(Number(init.masterNetVnd))
       : null,
-    stayTotalCtvPerRoom: init.stayTotalCtvPerRoom !== undefined && init.stayTotalCtvPerRoom !== null && init.stayTotalCtvPerRoom !== '' && Number.isFinite(Number(init.stayTotalCtvPerRoom))
-      ? Math.max(0, Math.round(Number(init.stayTotalCtvPerRoom)))
+    stayTotalCtvPerRoom: init.stayTotalCtvPerRoom !== undefined && init.stayTotalCtvPerRoom !== null && init.stayTotalCtvPerRoom !== '' && Number.isFinite(Number(init.stayTotalCtvPerRoom)) && Number(init.stayTotalCtvPerRoom) > 0
+      ? Math.round(Number(init.stayTotalCtvPerRoom))
       : null,
-    stayTotalNetPerRoom: init.stayTotalNetPerRoom !== undefined && init.stayTotalNetPerRoom !== null && init.stayTotalNetPerRoom !== '' && Number.isFinite(Number(init.stayTotalNetPerRoom))
-      ? Math.max(0, Math.round(Number(init.stayTotalNetPerRoom)))
+    stayTotalNetPerRoom: init.stayTotalNetPerRoom !== undefined && init.stayTotalNetPerRoom !== null && init.stayTotalNetPerRoom !== '' && Number.isFinite(Number(init.stayTotalNetPerRoom)) && Number(init.stayTotalNetPerRoom) > 0
+      ? Math.round(Number(init.stayTotalNetPerRoom))
       : null,
     nightlyBreakdown: Array.isArray(init.nightlyBreakdown) ? init.nightlyBreakdown : [],
     programTitle: String(init.programTitle || ''),
@@ -4137,7 +4137,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         const noHotelBox = mkEl('div', 'ops-help', 'Chọn nhà cung cấp khách sạn trước');
         noHotelBox.setAttribute('data-room-picker-state', 'no_hotel');
         roomNameCol.appendChild(noHotelBox);
-      } else if (state.roomOptionsLoading) {
+      } else if (state.roomOptionsLoading && !hasNetHotelRooms) {
         const ldBox = mkEl('div', 'ops-help', 'Đang tải danh mục hạng phòng...');
         ldBox.setAttribute('data-room-picker-state', 'loading');
         roomNameCol.appendChild(ldBox);
@@ -4768,7 +4768,9 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       netInput.className = 'ops-input tt-net-inline-input';
       netInput.setAttribute('data-field', 'unitNet');
       netInput.placeholder = 'Chờ NET';
-      netInput.value = line.unitNet !== null && line.unitNet !== undefined ? formatVndNumberDots(line.unitNet) : '';
+      netInput.value = line.unitNet !== null && line.unitNet !== undefined && (line.unitNet > 0 || line.netManualOverride === true)
+        ? formatVndNumberDots(line.unitNet)
+        : '';
       netInput.disabled = isPersonaReadOnly;
       netCol.append(netLbl, netInput);
       priceGrid.append(sellCol, netCol);
@@ -4970,7 +4972,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     if (!line || line.qtyInvalid === true) return null;
     const qty = Number(line.qty);
     if (!Number.isSafeInteger(qty) || qty <= 0) return null;
-    if (line.sellSource !== 'manual' && line.stayTotalCtvPerRoom !== null && line.stayTotalCtvPerRoom !== undefined && Number.isFinite(Number(line.stayTotalCtvPerRoom))) {
+    if (line.sellSource !== 'manual' && line.stayTotalCtvPerRoom !== null && line.stayTotalCtvPerRoom !== undefined && Number.isFinite(Number(line.stayTotalCtvPerRoom)) && Number(line.stayTotalCtvPerRoom) > 0) {
       return Math.round(Number(line.stayTotalCtvPerRoom) * qty);
     }
     const meta = lineSellMeta.get(line);
@@ -4984,7 +4986,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     if (!line || line.qtyInvalid === true || line.netInvalid === true) return null;
     const qty = Number(line.qty);
     if (!Number.isSafeInteger(qty) || qty <= 0) return null;
-    if (!line.netManualOverride && line.stayTotalNetPerRoom !== null && line.stayTotalNetPerRoom !== undefined && Number.isFinite(Number(line.stayTotalNetPerRoom))) {
+    if (!line.netManualOverride && line.stayTotalNetPerRoom !== null && line.stayTotalNetPerRoom !== undefined && Number.isFinite(Number(line.stayTotalNetPerRoom)) && Number(line.stayTotalNetPerRoom) > 0) {
       return Math.round(Number(line.stayTotalNetPerRoom) * qty);
     }
     if (line.unitNet === null || line.unitNet === undefined) return null;
