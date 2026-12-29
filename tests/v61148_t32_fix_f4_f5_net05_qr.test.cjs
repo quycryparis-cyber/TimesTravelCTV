@@ -14,10 +14,12 @@
  *         - Missing / 0 NET shows "Chờ NET" (amber .tt-net-inline-dd-pending) & keeps NET input empty (never "0")
  *         - Selecting room fills exact per-night & stay totals without double-multiplication when qty > 1
  *         - Mobile 390px .is-mobile compact 2-col layout preserved 100%
- *   TC04: F5 OpsVietQr PNG Copy & Download:
- *         - buildQrFooterLines & renderOrderQrPngCanvas draw STRICTLY 1 centered line = current orderCode (e.g. TIMESBK2326)
- *         - ZERO "Tham chiếu", ZERO "Số tiền: ... | Nội dung CK: ...", ZERO 2nd reminder line
- *         - Order A -> Order B isolation + ignores mismatched res.memo (always prints open order's orderCode)
+ *   TC04: F5 -> v6.11.52 M07.5 OpsVietQr PNG Copy & Download:
+ *         - buildQrFooterLines & renderOrderQrPngCanvas draw 3 centered lines:
+ *           1) Số tiền: ... | Nội dung CK: ...
+ *           2) Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.
+ *           3) Pure current orderCode (e.g. TIMESBK2326) with ZERO "Tham chiếu"
+ *         - Order A -> Order B isolation + line3 always prints open order's internal orderCode (ignores decorated res.memo)
  *         - Preserves EMVCo QR payload (amount + memo + CRC) & buildTransferCopyText intact
  */
 
@@ -439,15 +441,16 @@ test('v6.11.48 [F4 TC03] Quick Order Desktop 1366px: NET-05 dropdown, Chờ NET 
 });
 
 // ============================================================================
-// TC04: F5 OpsVietQr PNG Footer ONLY Current OrderCode + Zero Cache Leakage
+// TC04: F5 -> v6.11.52 M07.5 OpsVietQr PNG 3-Line Footer + Zero Cache Leakage
 // ============================================================================
-test('v6.11.48 [F5 TC04] OpsVietQr PNG Copy & Download draws STRICTLY 1 centered line = current orderCode (0 "Tham chiếu", 0 extra lines, 0 stale cache from previous order)', async () => {
+test('v6.11.48 [F5 TC04] OpsVietQr PNG Copy & Download draws 3-line footer (Amount+Memo, reminder, pure current orderCode; 0 "Tham chiếu", 0 stale cache)', async () => {
   const qrMod = await importEsm('src', 'utils', 'OpsVietQr.js');
 
-  // 1) buildQrFooterLines unit contract
+  // 1) buildQrFooterLines unit contract (3 lines per M07.5)
   const footer = qrMod.buildQrFooterLines({ amount: 4900000, orderCode: ' timesbk2326 ' });
-  assert.equal(footer.line1, 'TIMESBK2326');
-  assert.equal(footer.line2, '');
+  assert.equal(footer.line1, 'Số tiền: 4.900.000đ | Nội dung CK: TIMESBK2326');
+  assert.equal(footer.line2, 'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.');
+  assert.equal(footer.line3, 'TIMESBK2326');
 
   // 2) Direct renderOrderQrPngCanvas check (non-pilot)
   const win = new Window({ url: 'https://ctv.timestravel.vn/' });
@@ -473,10 +476,14 @@ test('v6.11.48 [F5 TC04] OpsVietQr PNG Copy & Download draws STRICTLY 1 centered
     doc
   });
   assert.ok(directCanvas);
-  assert.deepEqual(drawnCalls.map((d) => d.text), ['TIMESBK2326'], 'PNG canvas MUST draw strictly 1 line = TIMESBK2326');
-  assert.equal(drawnCalls.some((d) => /tham\s*chiếu|số\s*tiền|nội\s*dung|vui\s*lòng/i.test(d.text)), false);
+  assert.deepEqual(drawnCalls.map((d) => d.text), [
+    'Số tiền: 4.900.000đ | Nội dung CK: TIMESBK2326',
+    'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
+    'TIMESBK2326'
+  ], 'PNG canvas MUST draw exact 3-line footer ending with TIMESBK2326');
+  assert.equal(drawnCalls.some((d) => /tham\s*chiếu/i.test(d.text)), false);
 
-  // 3) Modal Order A -> Order B switch + Tingee returns different res.memo -> PNG still uses open order's orderCode ONLY!
+  // 3) Modal Order A -> Order B switch + Tingee returns different res.memo -> PNG line3 still uses open order's orderCode ONLY!
   const origClipboardItem = globalThis.ClipboardItem;
   const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const clipWrites = [];
@@ -543,9 +550,13 @@ test('v6.11.48 [F5 TC04] OpsVietQr PNG Copy & Download draws STRICTLY 1 centered
     drawnCalls.length = 0;
     doc.querySelector('[data-qr-copy-image="1"]').click();
     await tick(40);
-    assert.deepEqual(drawnCalls.map((d) => d.text), ['TIMESBK1111'], 'Order A PNG must draw strictly TIMESBK1111');
+    assert.deepEqual(drawnCalls.map((d) => d.text), [
+      'Số tiền: 2.000.000đ | Nội dung CK: TT-TIMESBK1111-EXTRA',
+      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
+      'TIMESBK1111'
+    ], 'Order A PNG must draw 3 lines with pure TIMESBK1111 on line 3');
 
-    // Open Order B (TIMESBK2326) -> replaces Order A modal; copy & download MUST draw strictly TIMESBK2326 (no Order A cache, no res.memo prefix)
+    // Open Order B (TIMESBK2326) -> replaces Order A modal; copy & download MUST draw line 3 = TIMESBK2326 (no Order A cache, no res.memo on line 3)
     const modalB = qrMod.openOrderPaymentQrModal({
       order: { orderCode: 'TIMESBK2326', totalReceivable: 3500000, actualReceived: 0, remainingReceivable: 3500000 },
       dataEnv: 'live',
@@ -560,16 +571,24 @@ test('v6.11.48 [F5 TC04] OpsVietQr PNG Copy & Download draws STRICTLY 1 centered
     doc.querySelector('[data-qr-copy-image="1"]').click();
     await tick(40);
     assert.equal(clipWrites.length, 2);
-    assert.deepEqual(drawnCalls.map((d) => d.text), ['TIMESBK2326'], 'Order B Copy PNG must draw ONLY TIMESBK2326');
+    assert.deepEqual(drawnCalls.map((d) => d.text), [
+      'Số tiền: 3.500.000đ | Nội dung CK: TT-TIMESBK2326-EXTRA',
+      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
+      'TIMESBK2326'
+    ], 'Order B Copy PNG must draw 3 lines with pure TIMESBK2326 on line 3');
     assert.equal(drawnCalls.some((d) => d.text.includes('TIMESBK1111')), false, 'Zero stale Order A code');
-    assert.equal(drawnCalls.some((d) => d.text.includes('TT-TIMESBK2326-EXTRA')), false, 'Must use open orderCode, NOT decorated res.memo');
-    assert.equal(drawnCalls.some((d) => /tham\s*chiếu|số\s*tiền|nội\s*dung/i.test(d.text)), false);
+    assert.equal(drawnCalls[2].text, 'TIMESBK2326', 'Line 3 must be strictly open orderCode, NOT decorated res.memo');
+    assert.equal(drawnCalls.some((d) => /tham\s*chiếu/i.test(d.text)), false);
 
     // Download PNG check
     drawnCalls.length = 0;
     doc.querySelector('[data-qr-download-png="1"]').click();
     await tick(25);
-    assert.deepEqual(drawnCalls.map((d) => d.text), ['TIMESBK2326'], 'Order B Download PNG must draw ONLY TIMESBK2326');
+    assert.deepEqual(drawnCalls.map((d) => d.text), [
+      'Số tiền: 3.500.000đ | Nội dung CK: TT-TIMESBK2326-EXTRA',
+      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
+      'TIMESBK2326'
+    ], 'Order B Download PNG must draw 3 lines with pure TIMESBK2326 on line 3');
 
     // Copy transfer text button STILL intact with exact amount + orderCode
     doc.querySelector('[data-qr-copy-memo="1"]').click();
