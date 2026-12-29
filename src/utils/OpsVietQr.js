@@ -1242,6 +1242,12 @@ export function mountInlineOrderPaymentQr({
   copyQrBtn.dataset.qrCopyImage = '1';
   copyQrBtn.textContent = 'Sao chép QR CODE';
   copyQrBtn.disabled = true;
+  const copyOrderCodeBtn = doc.createElement('button');
+  copyOrderCodeBtn.type = 'button';
+  copyOrderCodeBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+  copyOrderCodeBtn.dataset.qrCopyOrderCode = '1';
+  copyOrderCodeBtn.textContent = 'Sao chép mã đơn';
+  copyOrderCodeBtn.disabled = !orderCode;
   const copyMemoBtn = doc.createElement('button');
   copyMemoBtn.type = 'button';
   copyMemoBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
@@ -1254,9 +1260,9 @@ export function mountInlineOrderPaymentQr({
   dlPngBtn.textContent = 'Tải ảnh QR (PNG)';
   dlPngBtn.disabled = true;
   if (hasServerQrClient) {
-    actions.append(issueTingeeBtn, copyQrBtn, copyMemoBtn, dlPngBtn);
+    actions.append(issueTingeeBtn, copyQrBtn, copyOrderCodeBtn, copyMemoBtn, dlPngBtn);
   } else {
-    actions.append(copyQrBtn, copyMemoBtn, dlPngBtn);
+    actions.append(copyQrBtn, copyOrderCodeBtn, copyMemoBtn, dlPngBtn);
   }
 
   const note = doc.createElement('div');
@@ -1271,6 +1277,7 @@ export function mountInlineOrderPaymentQr({
   let activeTingeeIntent = null;
   let activeQrSnapshot = null;
   let activeReqSeq = 0;
+  let copyOrderCodeTimer = null;
 
   const invalidateActiveQrState = () => {
     activeReqSeq += 1;
@@ -1597,7 +1604,7 @@ export function mountInlineOrderPaymentQr({
           return singleWrite
             .then(() => {
               if (destroyed) return;
-              onToast?.(`Đã sao chép ảnh QR CODE (${formatVndDot(snap.amount)} · ${currentOrderCode}). Dán trực tiếp vào Zalo để gửi khách.`, 'success');
+              onToast?.(`Đã sao chép ảnh QR CODE (${formatVndDot(snap.amount)} · ${currentOrderCode}) — Dán ảnh vào Zalo, rồi bấm "Sao chép mã đơn" để dán vào ô chú thích trước khi gửi.`, 'success');
             })
             .catch(() => {
               if (destroyed) return;
@@ -1624,7 +1631,7 @@ export function mountInlineOrderPaymentQr({
         dualWrite
           .then(() => {
             if (destroyed) return;
-            onToast?.(`Đã sao chép ảnh QR CODE kèm mã đơn ${currentOrderCode} (${formatVndDot(snap.amount)}). Dán trực tiếp vào Zalo để gửi khách.`, 'success');
+            onToast?.(`Đã sao chép ảnh QR CODE (${formatVndDot(snap.amount)} · ${currentOrderCode}) — Dán ảnh vào Zalo, rồi bấm "Sao chép mã đơn" để dán vào ô chú thích trước khi gửi.`, 'success');
           })
           .catch(() => {
             if (destroyed) return;
@@ -1639,6 +1646,62 @@ export function mountInlineOrderPaymentQr({
       }
     } catch (_) {
       onToast?.('Không thể sao chép ảnh QR CODE trên trình duyệt này.', 'error');
+    }
+  });
+
+  // [v6.11.54 M07.5 Opt-A] Copy pure internal orderCode for Zalo image caption
+  copyOrderCodeBtn.addEventListener('click', async () => {
+    const currentOrderCode = String(orderCode || '').trim().toUpperCase();
+    if (!currentOrderCode) {
+      copyOrderCodeBtn.disabled = true;
+      onToast?.('Chưa có mã đơn nội bộ hợp lệ để sao chép.', 'error');
+      return;
+    }
+    let copied = false;
+    if (globalThis.navigator?.clipboard && typeof globalThis.navigator.clipboard.writeText === 'function') {
+      try {
+        await globalThis.navigator.clipboard.writeText(currentOrderCode);
+        copied = true;
+      } catch (_) {
+        copied = false;
+      }
+    }
+    if (!copied) {
+      let ta = null;
+      try {
+        if (doc.body && typeof doc.execCommand === 'function') {
+          ta = doc.createElement('textarea');
+          ta.value = currentOrderCode;
+          ta.setAttribute('readonly', '');
+          ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;left:-9999px;top:0;';
+          doc.body.appendChild(ta);
+          ta.focus?.();
+          ta.select();
+          if (typeof ta.setSelectionRange === 'function') {
+            ta.setSelectionRange(0, currentOrderCode.length);
+          }
+          copied = doc.execCommand('copy') !== false;
+        }
+      } catch (_) {
+        copied = false;
+      } finally {
+        try { ta?.remove?.(); } catch (_) {}
+      }
+    }
+    if (destroyed) return;
+    if (copied) {
+      if (copyOrderCodeTimer) {
+        clearTimeout(copyOrderCodeTimer);
+        copyOrderCodeTimer = null;
+      }
+      copyOrderCodeBtn.textContent = 'Đã chép mã đơn';
+      copyOrderCodeTimer = setTimeout(() => {
+        copyOrderCodeTimer = null;
+        if (!destroyed) copyOrderCodeBtn.textContent = 'Sao chép mã đơn';
+      }, 1800);
+      onToast?.(`Đã sao chép mã đơn ${currentOrderCode}. Dán vào ô chú thích ảnh QR trên Zalo trước khi gửi.`, 'success');
+    } else {
+      onToast?.('Không thể sao chép mã đơn tự động trên trình duyệt này.', 'error');
     }
   });
 
@@ -1703,6 +1766,10 @@ export function mountInlineOrderPaymentQr({
     renderQr,
     destroy: () => {
       destroyed = true;
+      if (copyOrderCodeTimer) {
+        clearTimeout(copyOrderCodeTimer);
+        copyOrderCodeTimer = null;
+      }
       invalidateActiveQrState();
       vndCtrl.destroy();
       root.remove();
