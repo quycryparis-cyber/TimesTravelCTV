@@ -1263,6 +1263,110 @@ export function resolvePcMau4AutoReconcileState(voucher = {}, matchedTx = null, 
   };
 }
 
+const RECONCILE_BRANCH_OPTIONS = Object.freeze([
+  { value: '', label: 'Tất cả văn phòng' },
+  { value: 'HQ', label: 'Trụ sở' },
+  { value: 'VPHN', label: 'Hà Nội' },
+  { value: 'VPĐN', label: 'Đà Nẵng' },
+  { value: 'VPPT', label: 'Phú Thọ' },
+  { value: 'ONLINE', label: 'Online' }
+]);
+
+const VALID_THUCHI_TABS = new Set([
+  'PTC', 'PT', 'PC', 'RECONCILE_2027', 'UNALLOCATED', 'CQ', 'FUND_LEDGER', 'REVIEW_QUEUE', 'IMPORT_SHEET', 'QR_STAFF_POINTS'
+]);
+
+const THUCHI_TAB_ALIASES = Object.freeze({
+  PENDING_RECEIPT: 'PTC',
+  RECEIPT: 'PT',
+  PAYMENT: 'PC'
+});
+
+function normalizeReconcileBranchCode(raw) {
+  const code = String(raw || '').trim();
+  if (!code) return '';
+  const folded = code
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/Đ/g, 'D')
+    .replace(/[^A-Z0-9]/g, '');
+  if (!folded || folded === 'ALL' || folded === 'TATCA') return '';
+  if (folded === 'HQ' || folded === 'HO' || folded === 'HEADOFFICE' || folded.includes('TRUSO')) return 'HQ';
+  if (folded === 'VPHN' || folded === 'HN' || folded.includes('HANOI')) return 'VPHN';
+  if (folded === 'VPDN' || folded === 'DN' || folded.includes('DANANG')) return 'VPĐN';
+  if (folded === 'VPPT' || folded === 'PT' || folded.includes('PHUTHO')) return 'VPPT';
+  if (folded === 'ONLINE' || folded === 'OL') return 'ONLINE';
+  return code.toUpperCase();
+}
+
+function formatReconcileBranchLabel(code) {
+  const norm = normalizeReconcileBranchCode(code);
+  const found = RECONCILE_BRANCH_OPTIONS.find((b) => b.value === norm);
+  return found ? found.label : (norm || 'Tất cả văn phòng');
+}
+
+function resolveInitialThuChiTab(params = {}, canSeeActualPaid = true) {
+  const p = params && typeof params === 'object' ? params : {};
+  const pickValid = (val) => {
+    const u = String(val || '').trim().toUpperCase();
+    const mapped = THUCHI_TAB_ALIASES[u] || u;
+    return VALID_THUCHI_TABS.has(mapped) ? mapped : '';
+  };
+  const dirLow = String(p.direction || '').trim().toLowerCase();
+  const dirFallback = dirLow === 'in' ? 'PT' : (dirLow === 'out' ? 'PC' : '');
+  const resolved = pickValid(p.tab)
+    || pickValid(p.voucherType)
+    || dirFallback
+    || (p.qrAutoOnly === true || String(p.voucherFilter || '').toLowerCase() === 'qr_auto_receipt' ? 'PT' : 'PTC');
+  if (!canSeeActualPaid && resolved === 'PC') return 'PTC';
+  return resolved;
+}
+
+function resolveInitialDebtTab(params = {}, canSeeActualPaid = true) {
+  const p = params && typeof params === 'object' ? params : {};
+  const rawDebtTab = String(p.debtTab || '').trim().toUpperCase();
+  const rawDebtSide = String(p.debtSide || '').trim().toLowerCase();
+  const rawDebtType = String(p.debtType || '').trim().toLowerCase();
+  const wantsCustomer = (
+    rawDebtTab === 'RECEIVABLE'
+    || rawDebtTab === 'CUSTOMER'
+    || rawDebtSide === 'customer'
+    || rawDebtSide === 'receivable'
+    || rawDebtType === 'customer_receivable'
+    || rawDebtType === 'receivable'
+    || p.onlyRemainingPositive === true
+  );
+  if (wantsCustomer) return 'RECEIVABLE';
+  const wantsSupplier = (
+    rawDebtTab === 'PAYABLE'
+    || rawDebtTab === 'SUPPLIER'
+    || rawDebtSide === 'supplier'
+    || rawDebtSide === 'payable'
+    || rawDebtType === 'supplier_payable'
+    || rawDebtType === 'payable'
+  );
+  if (wantsSupplier && canSeeActualPaid) return 'PAYABLE';
+  return canSeeActualPaid ? 'PAYABLE' : 'RECEIVABLE';
+}
+
+function shiftYmReconcile(ymStr, deltaMonths) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(ymStr || ''));
+  const baseIso = todayIso();
+  let y = m ? Number(m[1]) : Number(baseIso.slice(0, 4));
+  let mo = m ? Number(m[2]) : Number(baseIso.slice(5, 7));
+  mo += deltaMonths;
+  while (mo <= 0) {
+    mo += 12;
+    y -= 1;
+  }
+  while (mo > 12) {
+    mo -= 12;
+    y += 1;
+  }
+  return `${y}-${String(mo).padStart(2, '0')}`;
+}
+
 /**
  * Render Thu/Chi (Mẫu 2) & Công nợ (Mẫu 3) + Bank Reconciliation N-N screen.
  * @param {HTMLElement} hostEl
@@ -1302,20 +1406,17 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   let activeModalBackdrop = null;
 
   // Top mode: 'thuchi' (Mẫu 2) | 'congno' (Mẫu 3)
-  let activeMode = String(params?.mode || '').toLowerCase() === 'congno' ? 'congno' : 'thuchi';
+  const rawModeParam = String(params?.mode || '').trim().toLowerCase();
+  const rawSectionParam = String(params?.section || params?.zone || '').trim().toLowerCase();
+  let activeMode = (
+    rawModeParam === 'congno'
+    || rawModeParam === 'debts'
+    || (!rawModeParam && (rawSectionParam === 'debts' || rawSectionParam === 'congno'))
+  ) ? 'congno' : 'thuchi';
 
   // Thu/Chi primary tabs: 'PTC' (pending_receipt) | 'PT' (receipt) | 'PC' (payment) + extended tools
-  const rawInitTab = String(params?.tab || params?.voucherType || '').trim().toUpperCase();
-  const tabAliasMap = {
-    PENDING_RECEIPT: 'PTC',
-    RECEIPT: 'PT',
-    PAYMENT: 'PC'
-  };
-  const initTab = tabAliasMap[rawInitTab] || rawInitTab;
-  let thuchiTab = ['PTC', 'PT', 'PC', 'RECONCILE_2027', 'UNALLOCATED', 'CQ', 'FUND_LEDGER', 'REVIEW_QUEUE', 'IMPORT_SHEET', 'QR_STAFF_POINTS'].includes(initTab)
-    ? initTab
-    : (params?.qrAutoOnly === true || String(params?.voucherFilter || '').toLowerCase() === 'qr_auto_receipt' ? 'PT' : 'PTC');
-  if (!canSeeActualPaid && thuchiTab === 'PC') thuchiTab = 'PTC';
+  // Accepts params.tab, params.voucherType AND fallback params.direction ('in' -> 'PT', 'out' -> 'PC')
+  let thuchiTab = resolveInitialThuChiTab(params, canSeeActualPaid);
 
   // v6.8.36 Reconcile 2027 Mục 23.1 workspace state (Server pagination + Multi-code preview + Closed-period adjustments)
   let serverPageState = {
@@ -1352,9 +1453,8 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   let openingBalances2027Cache = null;
 
   // Công nợ tabs: 'RECEIVABLE' | 'PAYABLE'
-  let debtTab = String(params?.debtTab || '').toUpperCase() === 'RECEIVABLE'
-    ? 'RECEIVABLE'
-    : (canSeeActualPaid ? 'PAYABLE' : 'RECEIVABLE');
+  let debtTab = resolveInitialDebtTab(params, canSeeActualPaid);
+  let onlyRemainingPositive = params?.onlyRemainingPositive === true;
 
   // Data stores
   let vouchers = [];
@@ -1383,9 +1483,33 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   let reconcile2027GuideOpen = false;
   let voucherFilter = String(params?.voucherFilter || (params?.qrAutoOnly === true ? 'qr_auto_receipt' : 'ALL')).trim().toLowerCase();
   if (!['all', 'qr_auto_receipt'].includes(voucherFilter)) voucherFilter = 'all';
-  let accountGroupFilter = String(params?.accountGroup || params?.fundAccountGroup || 'ALL').trim().toUpperCase() || 'ALL';
+  // Strictly NEVER apply bank account filter to customer debt mode
+  let accountGroupFilter = (activeMode === 'congno' && (debtTab === 'RECEIVABLE' || onlyRemainingPositive))
+    ? 'ALL'
+    : (String(params?.accountGroup || params?.fundAccountGroup || params?.fundSource || 'ALL').trim().toUpperCase() || 'ALL');
   let pcStatusFilter = String(params?.pcStatus || 'ALL').trim().toUpperCase() || 'ALL';
-  let monthFilter = '';
+  let branchFilter = normalizeReconcileBranchCode(params?.branch || params?.branchCode || '');
+  let periodFilter = String(params?.period || '').trim().toLowerCase();
+  const rawDateFrom = String(params?.dateFrom || params?.fromIso || '').trim();
+  const rawDateTo = String(params?.dateTo || params?.toIso || '').trim();
+  let dateFromFilter = /^\d{4}-\d{2}-\d{2}$/.test(rawDateFrom) ? rawDateFrom : '';
+  let dateToFilter = /^\d{4}-\d{2}-\d{2}$/.test(rawDateTo) ? rawDateTo : '';
+  const rawYmParam = String(params?.ym || params?.month || '').trim();
+  const validYmParam = /^\d{4}-\d{2}$/.test(rawYmParam) ? rawYmParam : '';
+  let monthFilter = (validYmParam && periodFilter !== 'this_year' && periodFilter !== 'custom' && periodFilter !== 'today')
+    ? validYmParam
+    : '';
+  if (periodFilter === 'this_year' && !dateFromFilter && !dateToFilter) {
+    const yr = (validYmParam || todayIso()).slice(0, 4);
+    dateFromFilter = `${yr}-01-01`;
+    dateToFilter = `${yr}-12-31`;
+  } else if (periodFilter === 'today' && !dateFromFilter && !dateToFilter) {
+    const td = todayIso();
+    dateFromFilter = td;
+    dateToFilter = td;
+  } else if (periodFilter === 'last_month' && !monthFilter && !dateFromFilter && !dateToFilter) {
+    monthFilter = shiftYmReconcile(todayIso().slice(0, 7), -1);
+  }
   let debtFilter = ['ALL', 'OVERDUE', 'DUE_SOON', 'REFUND'].includes(String(params?.debtFilter || '').toUpperCase())
     ? String(params.debtFilter).toUpperCase()
     : 'ALL'; // 'ALL' | 'OVERDUE' | 'DUE_SOON' | 'REFUND'
@@ -5844,8 +5968,74 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     return card;
   }
 
+  function buildOrderByCodeMap() {
+    const map = new Map();
+    for (const o of orders) {
+      const code = String(o?.orderCode || '').trim().toUpperCase();
+      if (code) map.set(code, o);
+    }
+    return map;
+  }
+
+  function matchesBranchFilter(item, orderByCodeMap = null) {
+    if (!branchFilter) return true;
+    const directBranch = item?.branch || item?.branchCode || item?.officeCode || item?.office || '';
+    let resolvedRaw = directBranch;
+    if (!resolvedRaw && orderByCodeMap && item?.orderCode) {
+      const linked = orderByCodeMap.get(String(item.orderCode).trim().toUpperCase());
+      if (linked) resolvedRaw = linked.branchCode || linked.branch || linked.officeCode || '';
+    }
+    return normalizeReconcileBranchCode(resolvedRaw) === branchFilter;
+  }
+
+  function matchesPeriodAndDateFilter(rawDateVal) {
+    if (!dateFromFilter && !dateToFilter && !monthFilter) return true;
+    const s = String(rawDateVal || '').trim();
+    if (!s) return true;
+    const isoMatch = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+    const ymMatch = /^(\d{4}-\d{2})/.exec(s);
+    const dtIso = isoMatch ? isoMatch[1] : '';
+    const dtYm = ymMatch ? ymMatch[1] : '';
+    if (!dtIso && !dtYm) return true;
+    if (dateFromFilter || dateToFilter) {
+      if (dtIso) {
+        if (dateFromFilter && dtIso < dateFromFilter) return false;
+        if (dateToFilter && dtIso > dateToFilter) return false;
+        return true;
+      }
+      if (dtYm) {
+        if (dateFromFilter && dtYm < dateFromFilter.slice(0, 7)) return false;
+        if (dateToFilter && dtYm > dateToFilter.slice(0, 7)) return false;
+        return true;
+      }
+    }
+    if (monthFilter && dtYm && dtYm !== monthFilter) return false;
+    return true;
+  }
+
+  function formatActiveDateFilterLabel() {
+    if (periodFilter === 'this_year' && dateFromFilter) {
+      return `Năm ${dateFromFilter.slice(0, 4)}`;
+    }
+    if (periodFilter === 'custom' && dateFromFilter && dateToFilter) {
+      return `Kỳ ${formatIsoDisplayDdMmYyyy(dateFromFilter)} - ${formatIsoDisplayDdMmYyyy(dateToFilter)}`;
+    }
+    if (periodFilter === 'today' && dateFromFilter) {
+      return `Hôm nay (${formatIsoDisplayDdMmYyyy(dateFromFilter)})`;
+    }
+    if (monthFilter) {
+      const [y, m] = monthFilter.split('-');
+      return `Tháng ${m}/${y}`;
+    }
+    if (dateFromFilter || dateToFilter) {
+      return `${dateFromFilter ? formatIsoDisplayDdMmYyyy(dateFromFilter) : '...'} - ${dateToFilter ? formatIsoDisplayDdMmYyyy(dateToFilter) : '...'}`;
+    }
+    return '';
+  }
+
   function renderThuChiMode() {
     const q = searchQuery.trim().toLowerCase();
+    const orderByCodeMap = buildOrderByCodeMap();
     const matchesCommonFilters = (item) => {
       if (accountGroupFilter !== 'ALL') {
         const rawFilter = String(accountGroupFilter || '').toUpperCase();
@@ -5859,10 +6049,9 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
           return false;
         }
       }
-      if (monthFilter) {
-        const dt = String(item?.voucherDate || item?.txDate || item?.createdAt || '').slice(0, 7);
-        if (dt && dt !== monthFilter) return false;
-      }
+      if (!matchesBranchFilter(item, orderByCodeMap)) return false;
+      const rawDt = item?.voucherDate || item?.statementDate || item?.txDate || item?.createdAt || '';
+      if (!matchesPeriodAndDateFilter(rawDt)) return false;
       if (q) {
         const hay = `${item?.voucherNo || ''} ${item?.gdCode || ''} ${item?.txRef || ''} ${item?.orderCode || ''} ${item?.partyName || ''} ${item?.payerName || ''} ${item?.receiverName || ''} ${item?.description || ''} ${item?.reason || ''} ${item?.salesName || ''} ${item?.qrRef || ''} ${item?.bankRef || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -6296,6 +6485,38 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     fundGrpRow.appendChild(offsetFilterBtn);
     container.appendChild(fundGrpRow);
 
+    const activeDateLbl = formatActiveDateFilterLabel();
+    if (activeDateLbl || branchFilter) {
+      const activeStrip = el(doc, 'div', 'ops-fin-pill-row');
+      activeStrip.setAttribute('data-reconcile-active-filters', 'true');
+      if (activeDateLbl) {
+        const dChip = el(doc, 'button', 'ops-fin-pill-btn is-active', `${activeDateLbl} \u00d7`);
+        dChip.type = 'button';
+        dChip.setAttribute('data-active-filter-chip', 'period');
+        dChip.addEventListener('click', () => {
+          monthFilter = '';
+          periodFilter = '';
+          dateFromFilter = '';
+          dateToFilter = '';
+          resetAllVisibleLimits();
+          render();
+        });
+        activeStrip.appendChild(dChip);
+      }
+      if (branchFilter) {
+        const bChip = el(doc, 'button', 'ops-fin-pill-btn is-active', `VP: ${formatReconcileBranchLabel(branchFilter)} \u00d7`);
+        bChip.type = 'button';
+        bChip.setAttribute('data-active-filter-chip', 'branch');
+        bChip.addEventListener('click', () => {
+          branchFilter = '';
+          resetAllVisibleLimits();
+          render();
+        });
+        activeStrip.appendChild(bChip);
+      }
+      container.appendChild(activeStrip);
+    }
+
     // 5. Search + Filter Bar (Mẫu 2)
     const searchBar = el(doc, 'div', 'ops-fin-search-row');
     const searchBox = el(doc, 'div', 'ops-fin-search-wrap');
@@ -6341,11 +6562,38 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       const moInp = doc.createElement('input');
       moInp.type = 'month';
       moInp.className = 'ops-input';
+      moInp.setAttribute('data-reconcile-filter', 'month');
       moInp.value = monthFilter;
-      moInp.addEventListener('change', () => { monthFilter = moInp.value; resetAllVisibleLimits(); render(); });
+      moInp.addEventListener('change', () => {
+        monthFilter = moInp.value;
+        periodFilter = '';
+        dateFromFilter = '';
+        dateToFilter = '';
+        resetAllVisibleLimits();
+        render();
+      });
       fMo.appendChild(moInp);
 
-      fPanel.append(fAg, fMo);
+      const fBr = el(doc, 'label', 'ops-field');
+      fBr.appendChild(el(doc, 'span', 'ops-label', 'Văn phòng'));
+      const brSel = doc.createElement('select');
+      brSel.className = 'ops-select';
+      brSel.setAttribute('data-reconcile-filter', 'branch');
+      for (const opt of RECONCILE_BRANCH_OPTIONS) {
+        const o = doc.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (branchFilter === opt.value) o.selected = true;
+        brSel.appendChild(o);
+      }
+      brSel.addEventListener('change', () => {
+        branchFilter = normalizeReconcileBranchCode(brSel.value);
+        resetAllVisibleLimits();
+        render();
+      });
+      fBr.appendChild(brSel);
+
+      fPanel.append(fAg, fMo, fBr);
       container.appendChild(fPanel);
     }
 
@@ -7080,7 +7328,14 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     const nowMs = Number.isFinite(Number(ctx.nowMs)) ? Number(ctx.nowMs) : Date.now();
     const canSee24hReminder = canActorReceivePaymentDueReminder(ctx.actor);
 
-    const activeOrders = orders.filter((o) => o && o.isDeleted !== true && o.status !== 'deleted');
+    // Strictly filter Công nợ by period/ym & branch ONLY (NEVER by bank account / fundAccountGroup)
+    const activeOrders = orders.filter((o) => {
+      if (!o || o.isDeleted === true || o.status === 'deleted') return false;
+      if (!matchesBranchFilter(o)) return false;
+      const ordDt = o.bookedDate || o.orderDate || o.bookingDate || o.serviceDate || o.checkIn || o.createdAt || o.ym || '';
+      if (!matchesPeriodAndDateFilter(ordDt)) return false;
+      return true;
+    });
 
     // Compute receivable & customer refund items
     const receivableItems = [];
@@ -7092,7 +7347,9 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       const ar = Math.max(0, Math.round(Number(o.actualReceived) || 0));
       const refundPaid = Math.max(0, Math.round(Number(o.customerRefundPaid) || 0));
       const netReceived = Math.max(0, ar - refundPaid);
-      const remRecv = Math.max(0, tr - netReceived);
+      const remRecv = (o.totalReceivable === undefined && o.remainingReceivable !== undefined)
+        ? Math.max(0, Math.round(Number(o.remainingReceivable) || 0))
+        : Math.max(0, tr - netReceived);
       const refundReq = o.customerRefundRequired !== undefined
         ? Math.max(0, Math.round(Number(o.customerRefundRequired) || 0))
         : Math.max(0, ar - tr - refundPaid);
@@ -7106,7 +7363,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
       const isOverdue = dueInfo.status === 'overdue';
       const isDueSoon = dueInfo.status === 'due_soon';
 
-      if (remRecv > 0 || refundReq > 0 || refundPaid > 0) {
+      const includeReceivable = onlyRemainingPositive
+        ? (remRecv > 0 && o.status !== 'cancelled')
+        : (remRecv > 0 || refundReq > 0 || refundPaid > 0);
+      if (includeReceivable) {
         receivableItems.push({
           order: o,
           totalReceivable: tr,
@@ -7225,6 +7485,49 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     }
     container.appendChild(kpi2);
 
+    const debtDateLbl = formatActiveDateFilterLabel();
+    if (debtDateLbl || branchFilter || (debtTab === 'RECEIVABLE' && onlyRemainingPositive)) {
+      const debtActiveStrip = el(doc, 'div', 'ops-fin-pill-row');
+      debtActiveStrip.setAttribute('data-debt-active-filters', 'true');
+      if (debtDateLbl) {
+        const dChip = el(doc, 'button', 'ops-fin-pill-btn is-active', `${debtDateLbl} \u00d7`);
+        dChip.type = 'button';
+        dChip.setAttribute('data-active-filter-chip', 'period');
+        dChip.addEventListener('click', () => {
+          monthFilter = '';
+          periodFilter = '';
+          dateFromFilter = '';
+          dateToFilter = '';
+          resetAllVisibleLimits();
+          render();
+        });
+        debtActiveStrip.appendChild(dChip);
+      }
+      if (branchFilter) {
+        const bChip = el(doc, 'button', 'ops-fin-pill-btn is-active', `VP: ${formatReconcileBranchLabel(branchFilter)} \u00d7`);
+        bChip.type = 'button';
+        bChip.setAttribute('data-active-filter-chip', 'branch');
+        bChip.addEventListener('click', () => {
+          branchFilter = '';
+          resetAllVisibleLimits();
+          render();
+        });
+        debtActiveStrip.appendChild(bChip);
+      }
+      if (debtTab === 'RECEIVABLE' && onlyRemainingPositive) {
+        const remChip = el(doc, 'button', 'ops-fin-pill-btn is-active', 'Chỉ còn phải thu > 0 \u00d7');
+        remChip.type = 'button';
+        remChip.setAttribute('data-active-filter-chip', 'onlyRemainingPositive');
+        remChip.addEventListener('click', () => {
+          onlyRemainingPositive = false;
+          resetAllVisibleLimits();
+          render();
+        });
+        debtActiveStrip.appendChild(remChip);
+      }
+      container.appendChild(debtActiveStrip);
+    }
+
     // 4. Search + Filter Bar (Mẫu 3)
     const searchBar = el(doc, 'div', 'ops-fin-search-row');
     const searchBox = el(doc, 'div', 'ops-fin-search-wrap');
@@ -7264,6 +7567,22 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
         b.addEventListener('click', () => { debtFilter = f.key; resetAllVisibleLimits(); render(); });
         fRow.appendChild(b);
       });
+      if (debtTab === 'RECEIVABLE') {
+        const remToggle = el(
+          doc,
+          'button',
+          `ops-fin-pill-btn${onlyRemainingPositive ? ' is-active' : ''}`,
+          'Chỉ còn phải thu > 0'
+        );
+        remToggle.type = 'button';
+        remToggle.setAttribute('data-debt-filter-toggle', 'onlyRemainingPositive');
+        remToggle.addEventListener('click', () => {
+          onlyRemainingPositive = !onlyRemainingPositive;
+          resetAllVisibleLimits();
+          render();
+        });
+        fRow.appendChild(remToggle);
+      }
       container.appendChild(fRow);
     }
 
@@ -7503,6 +7822,15 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
     if (destroyed) return;
     container.innerHTML = '';
     container.setAttribute('data-ops-reconcile-mode', activeMode);
+    container.setAttribute('data-active-thuchi-tab', thuchiTab);
+    container.setAttribute('data-active-debt-tab', debtTab);
+    container.setAttribute('data-filter-ym', monthFilter);
+    container.setAttribute('data-filter-period', periodFilter);
+    container.setAttribute('data-filter-date-from', dateFromFilter);
+    container.setAttribute('data-filter-date-to', dateToFilter);
+    container.setAttribute('data-filter-branch', branchFilter);
+    container.setAttribute('data-filter-fund-group', activeMode === 'congno' ? '' : accountGroupFilter);
+    container.setAttribute('data-filter-only-remaining-positive', onlyRemainingPositive ? 'true' : 'false');
 
     // Quick mode switcher when NOT mounted via Finance Hub breadcrumb
     if (!ctx.onBackToFinanceHub) {

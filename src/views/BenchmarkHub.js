@@ -20,7 +20,7 @@ import {
   extractAllotmentOccasions,
   filterCtvSellableAllotment
 } from '../AllotmentEngine.js';
-import { computeSafeMinRoomPrice, computeActiveMinRoomPrice, normalizeRoomKey, resolveRoomRatesForStay } from '../PricingEngine.js';
+import { computeSafeMinRoomPrice, computeActiveMinRoomPrice, resolveEffectiveFromPriceForCard as resolveEffectiveFromPriceForCardEngine, normalizeRoomKey, resolveRoomRatesForStay } from '../PricingEngine.js';
 import { compressImageFile, packImageBatches } from '../utils/ImageCompressor.js';
 import { compressAndUploadMedia, importDriveImageToMedia, deleteUploadedR2Media, localizeMediaError } from '../utils/MediaUploader.js';
 import { enhanceDomTableAutoFit } from '../utils/tableAutoFit.js';
@@ -936,14 +936,25 @@ function filterProgramsByBookTo(hotelObj, todayIso) {
   return { ...hotelObj, programs: activeProgs, _hadBookToExpired: true };
 }
 
+export function formatCardMinNightsLabel(priceEval) {
+  if (!priceEval || typeof priceEval !== 'object') return '';
+  const mn = Number(priceEval.fromPriceMinNights ?? priceEval.minNights ?? 0);
+  if (Number.isSafeInteger(mn) && mn >= 2) {
+    return String(priceEval.minNightsLabel || `Tối thiểu ${mn} đêm`).trim();
+  }
+  return '';
+}
+
 /**
- * The 19 (#18 P1): Unified O(N) memoized hotel card/detail price resolver.
- * Priority: detailCache/programs -> effectiveRateWindows -> legacy pw/minPrice.
- * Filters out expired windows where bookTo < todayIso or stayTo < todayIso so
- * Catalog, Recommended Products, Favorites, Voucher, and Detail match identically from first render.
+ * The 19 (#18 P1) + The 32 (#12 M12): Unified O(N) memoized hotel card/detail price resolver.
+ * Delegates to PricingEngine.resolveEffectiveFromPriceForCard across programs / effectiveRateWindows / pw / minPrice
+ * so Catalog, Recommended Products, Favorites, Voucher, and Detail match identically (all open periods including future 2027,
+ * Min-Nights Rule A, and FIT domestic exclusions).
  */
 export function computeUnifiedCardPrice(hotel, todayIsoArg = '', { detailCache = null, skipMemo = false } = {}) {
-  if (!hotel || typeof hotel !== 'object') return { price: null, amount: null, status: 'CONTACT', kind: null };
+  if (!hotel || typeof hotel !== 'object') {
+    return { price: null, amount: null, status: 'CONTACT', kind: null, fromPriceMinNights: null, minNights: null, minNightsLabel: '' };
+  }
   const todayIso = ISO_DAY_RX.test(String(todayIsoArg || '').slice(0, 10))
     ? String(todayIsoArg).slice(0, 10)
     : getDefaultVnTodayIso();
@@ -970,46 +981,15 @@ export function computeUnifiedCardPrice(hotel, todayIsoArg = '', { detailCache =
     if (filtered.programs.length > 0) {
       res = computeActiveMinRoomPrice(filtered, todayIso);
     } else if (filtered._hadBookToExpired) {
-      res = { price: null, amount: null, status: 'EXPIRED', kind: null };
+      res = { price: null, amount: null, status: 'EXPIRED', kind: null, fromPriceMinNights: null, minNights: null, minNightsLabel: '' };
     }
   }
 
   if (!res) {
-    const windows = erwArr || (Array.isArray(target.pw) && target.pw.length ? target.pw : null);
-    if (windows && windows.length) {
-      const priced = [];
-      const active = [];
-      for (const w of windows) {
-        if (!w || typeof w !== 'object') continue;
-        const p = Math.round(Number(w.p ?? w.minPrice ?? w.price));
-        if (!Number.isSafeInteger(p) || p < 150000 || p > UNIFIED_PRICE_LIMIT) continue;
-        const f = String(w.f || w.stayFrom || w.validFrom || w.from || '').slice(0, 10);
-        const t = String(w.t || w.stayTo || w.validTo || w.to || '').slice(0, 10);
-        const b = String(w.b || w.bookTo || w.bookingTo || '').slice(0, 10);
-        const item = { p, f: ISO_DAY_RX.test(f) ? f : '', t: ISO_DAY_RX.test(t) ? t : '', b: ISO_DAY_RX.test(b) ? b : '', k: w.k || 'contract' };
-        priced.push(item);
-        if ((!item.b || item.b >= todayIso) && (!item.t || item.t >= todayIso)) {
-          active.push(item);
-        }
-      }
-      if (active.length) {
-        const current = active.filter((w) => !w.f || w.f <= todayIso);
-        const pool = current.length ? current : active;
-        let best = pool[0];
-        for (let i = 1; i < pool.length; i++) {
-          if (pool[i].p < best.p) best = pool[i];
-        }
-        res = { price: best.p, amount: best.p, status: 'ACTIVE', kind: best.k || 'contract' };
-      } else if (priced.length) {
-        res = erwArr
-          ? { price: null, amount: null, status: 'EXPIRED', kind: null }
-          : computeActiveMinRoomPrice(target, todayIso);
-      }
-    }
-  }
-
-  if (!res) {
-    res = computeActiveMinRoomPrice(target, todayIso);
+    const summaryObj = erwArr && !Array.isArray(target.effectiveRateWindows)
+      ? { ...target, effectiveRateWindows: erwArr }
+      : target;
+    res = resolveEffectiveFromPriceForCardEngine(summaryObj, todayIso);
   }
   if (!skipMemo) {
     UNIFIED_CARD_PRICE_MEMO.set(hotel, { key: memoKey, val: res });
@@ -1920,7 +1900,8 @@ export function buildCustomerPostText(hotel, detail, markupPerNight = 0) {
   } else {
     const unified = computeUnifiedCardPrice(hotel);
     if (unified.status === 'ACTIVE' && Number.isSafeInteger(unified.amount)) {
-      lines.push(`Giá tham khảo từ ${formatPrice(unified.amount + markupPerNight)}/phòng/đêm`);
+      const mnLbl = formatCardMinNightsLabel(unified);
+      lines.push(`Giá tham khảo từ ${formatPrice(unified.amount + markupPerNight)}/phòng/đêm${mnLbl ? ` (${mnLbl})` : ''}`);
     } else {
       lines.push('Nhắn em ngày nhận/trả phòng và số khách để em kiểm quỹ & báo giá tốt nhất ạ.');
     }
@@ -2876,8 +2857,9 @@ export function createBenchmarkHub(host, opts) {
         for (const fh of favHotels) {
           const unread = opts.ctvStore?.hasUnreadUpdate?.(fh.id);
           const fhEval = computeUnifiedCardPrice(fh, todayVnIsoHub(), { detailCache: state.detailCache });
+          const fhMnLbl = formatCardMinNightsLabel(fhEval);
           const fhPriceTxt = (fhEval.status === 'ACTIVE' && Number.isSafeInteger(fhEval.amount))
-            ? 'từ ' + shortMoney(fhEval.amount) + 'đ'
+            ? `từ ${shortMoney(fhEval.amount)}đ${fhMnLbl ? ` (${fhMnLbl})` : ''}`
             : (fhEval.status === 'EXPIRED' ? 'Hết hạn' : null);
           const chip = tagSlot(btn('', () => { opts.ctvStore?.markHotelRead?.(fh); selectHotel(fh.id); }, 'tt-home-fav-chip'), 'fav-chip', fh.id);
           chip.append(
@@ -4043,7 +4025,8 @@ export function createBenchmarkHub(host, opts) {
       } else {
         const ev = computeUnifiedCardPrice(h, todayIso, { detailCache: state.detailCache });
         if (ev?.status === 'ACTIVE' && Number.isSafeInteger(ev.amount)) {
-          statusLbl = `Từ ${shortMoney(ev.amount)}đ`;
+          const mnLbl = formatCardMinNightsLabel(ev);
+          statusLbl = mnLbl ? `Từ ${shortMoney(ev.amount)}đ · ${mnLbl}` : `Từ ${shortMoney(ev.amount)}đ`;
           statusCls = 'tt-vc-stat ok';
         } else if (ev?.status === 'EXPIRED') {
           statusLbl = 'Giá cũ đã hết hạn';
@@ -5847,14 +5830,18 @@ export function createBenchmarkHub(host, opts) {
     const formatStartLabel = (ev) => {
       if (!ev) return 'Đang kiểm tra giá…';
       if (ev.status === 'ACTIVE' && Number.isSafeInteger(ev.amount)) {
-        return `Giá CTV từ ${shortMoney(ev.amount + state.markup)} ${startUnit}${state.markup > 0 ? ' (đã cộng ' + shortMoney(state.markup) + 'đ)' : ''}`;
+        const mnLbl = formatCardMinNightsLabel(ev);
+        return `Giá CTV từ ${shortMoney(ev.amount + state.markup)} ${startUnit}${mnLbl ? ` · ${mnLbl}` : ''}${state.markup > 0 ? ' (đã cộng ' + shortMoney(state.markup) + 'đ)' : ''}`;
       }
       if (ev.status === 'EXPIRED') return 'Giá cũ đã hết hạn · Liên hệ Sales';
       return 'Liên hệ Sales kiểm giá';
     };
     const formatShortStart = (ev) => {
       if (!ev) return 'Đang kiểm tra…';
-      if (ev.status === 'ACTIVE' && Number.isSafeInteger(ev.amount)) return `${shortMoney(ev.amount + state.markup)} ${startUnit}`;
+      if (ev.status === 'ACTIVE' && Number.isSafeInteger(ev.amount)) {
+        const mnLbl = formatCardMinNightsLabel(ev);
+        return `${shortMoney(ev.amount + state.markup)} ${startUnit}${mnLbl ? ` · ${mnLbl}` : ''}`;
+      }
       if (ev.status === 'EXPIRED') return 'Giá cũ đã hết hạn';
       return 'Liên hệ Sales';
     };
@@ -8304,6 +8291,12 @@ export function createBenchmarkHub(host, opts) {
         const cardPriceEval = computeUnifiedCardPrice(h, todayIso, { detailCache: state.detailCache });
         if (cardPriceEval.status === 'ACTIVE' && Number.isSafeInteger(cardPriceEval.amount)) {
           priceCol.append(guardPrice(el('small', 'từ')), guardPrice(el('strong', shortMoney(cardPriceEval.amount))));
+          const mnLbl = formatCardMinNightsLabel(cardPriceEval);
+          if (mnLbl) {
+            const mnEl = el('small', mnLbl, 'tt-lc-min-nights');
+            mnEl.setAttribute('data-tt-min-nights', String(cardPriceEval.fromPriceMinNights || cardPriceEval.minNights || ''));
+            priceCol.append(guardPrice(mnEl));
+          }
         } else if (cardPriceEval.status === 'EXPIRED') {
           priceCol.append(guardPrice(el('small', 'Hết hạn', 'tt-lc-expired')));
         } else {

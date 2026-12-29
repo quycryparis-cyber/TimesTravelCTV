@@ -783,9 +783,10 @@ export function parseRateColumnCondition(colLabel) {
     const hasBookingCue = /\b(?:DAT|TRUOC|SOM|EARLY|ADVANCE|CHECK[\s-]*IN|NGAY\s*DEN|ARRIVAL)\b/.test(s);
     const mLeadUnder = hasBookingCue ? /(?:DAT(?:\s*TRUOC)?\s*(?:DUOI|<)|TRUOC\s*(?:DUOI|<)|(?:DUOI|<))\s*(\d{1,3})\s*(?:NGAY|DAYS?)\b/.exec(s) : null;
     const mLeadMax = /(?:TRONG\s*VONG|TOI\s*DA|<=)\s*(\d{1,3})\s*(?:NGAY|DAYS?)\s*(?:TRUOC|BEFORE)\b/.exec(s);
-    const mLeadMin1 = /(?:DAT\s*(?:SOM\s*)?(?:DAT\s*)?TRUOC(?:\s*(?:IT\s*NHAT|TOI\s*THIEU|TU|>=))?|EARLY\s*BIRD(?:\s*TRUOC)?|TRUOC\s*(?:IT\s*NHAT|TOI\s*THIEU|TU|>=))\s*(\d{1,3})\s*(?:NGAY|DAYS?)\b/.exec(s);
+    const mLeadMin1 = /(?:DAT\s*(?:SOM\s*)?(?:DAT\s*)?TRUOC(?:\s*(?:IT\s*NHAT|TOI\s*THIEU|TU|>=))?|DAT\s*SOM(?:\s*(?:IT\s*NHAT|TOI\s*THIEU|TU|>=))?|EARLY\s*BIRD(?:\s*(?:TRUOC|IT\s*NHAT|TOI\s*THIEU|TU|>=))?|TRUOC\s*(?:IT\s*NHAT|TOI\s*THIEU|TU|>=))\s*(\d{1,3})\s*(?:NGAY|DAYS?)\b/.exec(s);
     const mLeadMin2 = /(?:IT\s*NHAT|TOI\s*THIEU|TU|AT\s*LEAST|>=)\s*(\d{1,3})\s*(?:NGAY|DAYS?)\s*(?:TRUOC|BEFORE)\b/.exec(s);
     const mLeadMin3 = /\bTRUOC\s*(\d{1,3})\s*(?:NGAY|DAYS?)(?:\s*TRO\s*LEN)?\b/.exec(s);
+    const mLeadEb = /\bEB\s*[-–—]?\s*(\d{1,3})(?:\s*(?:NGAY|DAYS?|N|D))?\b/.exec(s);
     if (mLeadUnder) {
       minLeadDays = 0;
       maxLeadDays = Math.max(0, Number(mLeadUnder[1]) - 1);
@@ -796,6 +797,7 @@ export function parseRateColumnCondition(colLabel) {
     if (mLeadMin1) minLeadDays = Number(mLeadMin1[1]);
     else if (mLeadMin2) minLeadDays = Number(mLeadMin2[1]);
     else if (mLeadMin3 && !mLeadUnder && !mLeadMax) minLeadDays = Number(mLeadMin3[1]);
+    else if (mLeadEb && !mLeadUnder && !mLeadMax) minLeadDays = Number(mLeadEb[1]);
   }
 
   const hasRoom = minRooms !== null || maxRooms !== null;
@@ -909,18 +911,26 @@ function filterHitsByStayNights(hits, stayLen) {
   return { hits: [], unspecifiedLongStay: false, maxSpecifiedNights: null, minStayNotMet: false, requiredMinNights: null };
 }
 
+function stripMarketExclusionTail(text) {
+  return String(text ?? '')
+    .replace(/(?:ngoại\s*trừ|ngoai\s*tru|trừ\s*(?:thị\s*trường|khách)?|tru\s*(?:thi\s*truong|khach)?|except(?:\s*for)?|excluding)\b[^.\n;]*/giu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function detectMarketFromText(text) {
-  const s = normFold(text || '');
+  const s = normFold(stripMarketExclusionTail(text || ''));
   if (!s) return '';
+  if (/\b(?:ALL\s*MARKETS?|TAT\s*CA\s*(?:CAC\s*)?THI\s*TRUONG|THI\s*TRUONG\s*CHUNG|TAT\s*CA\s*(?:CAC\s*)?QUOC\s*TICH|CHAU\s*A)\b/.test(s)) return '';
   const hasDom = /\b(?:NOI\s*DIA|VIET\s*NAM|QUOC\s*TICH\s*VIET\s*NAM|KHACH\s*VIET|DOMESTIC|LOCAL\s*MARKET)\b/.test(s);
-  const hasInb = /\b(?:CAC\s*THI\s*TRUONG\s*KHAC|THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?|ALL\s*OTHER\s*MARKETS?|QUOC\s*TE|NUOC\s*NGOAI|INBOUND|FOREIGN(?:ER)?|INTERNATIONAL|EXPATS?|KOREAN?|CHINESE|TAIWAN(?:ESE)?|JAPANESE|INDIAN?|HAN\s*QUOC|TRUNG\s*QUOC|DAI\s*LOAN|NHAT\s*BAN|AN\s*DO)\b/.test(s);
+  const hasInb = /\b(?:CAC\s*THI\s*TRUONG\s*KHAC|THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?|ALL\s*OTHER\s*MARKETS?|QUOC\s*TE|NUOC\s*NGOAI|INBOUND|FOREIGN(?:ER)?|INTERNATIONAL|EXPATS?|KOREAN?|CHINESE|CHINA\s*MAINLAND|TIENG\s*TRUNG|HONG\s*KONG|HONGKONG|MACAU|TAIWAN(?:ESE)?|JAPANESE|INDIAN?|HAN\s*QUOC|TRUNG\s*QUOC|DAI\s*LOAN|NHAT\s*BAN|AN\s*DO|CIS|POLAND|BA\s*LAN|RUSSIA|RUS|NGA|MONGOLIA(?:N)?|MONG\s*CO)\b/.test(s);
   if (hasDom && !hasInb) return 'domestic';
   if (hasInb && !hasDom) return 'inbound';
   return '';
 }
 
 export function extractRawMarketInfo(text) {
-  const raw = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const raw = stripMarketExclusionTail(String(text ?? '').replace(/\s+/g, ' ').trim());
   if (!raw) return { market: '', marketCode: '', rawMarketLabel: '', marketLabel: '' };
   const segments = raw
     .split(/\s*[·•|–—\n]\s*|\s+-\s+/)
@@ -928,8 +938,9 @@ export function extractRawMarketInfo(text) {
     .filter(Boolean);
   const candidates = segments.length ? [...segments, raw] : [raw];
   const rules = [
+    { code: 'cis_rus', coarse: 'inbound', rx: /(?:thị\s*trường\s*)?(?:khách\s*)?(?:\bCIS\b|\bPOLAND\b|\bBA\s*LAN\b|\bRUSSIA\b|\bRUS\b|\bNGA\b|\bMONGOLIA(?:N)?\b|\bMONG\s*CO\b)/iu },
     { code: 'korea', coarse: 'inbound', rx: /(?:thị\s*trường\s*)?(?:khách\s*)?(?:hàn\s*quốc|korean?(?:\s*market)?)/iu },
-    { code: 'china', coarse: 'inbound', rx: /(?:thị\s*trường\s*)?(?:khách\s*)?(?:trung\s*quốc|chinese(?:\s*market)?)/iu },
+    { code: 'china', coarse: 'inbound', rx: /(?:thị\s*trường\s*)?(?:khách\s*)?(?:nói\s*tiếng\s*trung|tiếng\s*trung|trung\s*quốc|chinese(?:\s*market)?|china\s*mainland|hong\s*kong|hongkong|macau)/iu },
     { code: 'taiwan', coarse: 'inbound', rx: /(?:thị\s*trường\s*)?(?:khách\s*)?(?:đài\s*loan|taiwan(?:ese)?(?:\s*market)?)/iu },
     { code: 'japan', coarse: 'inbound', rx: /(?:thị\s*trường\s*)?(?:khách\s*)?(?:nhật\s*bản|japanese(?:\s*market)?)/iu },
     { code: 'india', coarse: 'inbound', rx: /(?:thị\s*trường\s*)?(?:khách\s*)?(?:ấn\s*độ|indian?(?:\s*market)?)/iu },
@@ -939,8 +950,9 @@ export function extractRawMarketInfo(text) {
   ];
   for (const seg of candidates) {
     const folded = normFold(seg);
+    if (/\b(?:ALL\s*MARKETS?|TAT\s*CA\s*(?:CAC\s*)?THI\s*TRUONG|THI\s*TRUONG\s*CHUNG|TAT\s*CA\s*(?:CAC\s*)?QUOC\s*TICH|CHAU\s*A)\b/.test(folded)) continue;
     const hasDom = /\b(?:NOI\s*DIA|VIET\s*NAM|QUOC\s*TICH\s*VIET\s*NAM|KHACH\s*VIET|DOMESTIC|LOCAL\s*MARKET)\b/.test(folded);
-    const hasInb = /\b(?:CAC\s*THI\s*TRUONG\s*KHAC|THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?|ALL\s*OTHER\s*MARKETS?|QUOC\s*TE|NUOC\s*NGOAI|INBOUND|FOREIGN(?:ER)?|INTERNATIONAL|EXPATS?|KOREAN?|CHINESE|TAIWAN(?:ESE)?|JAPANESE|INDIAN?|HAN\s*QUOC|TRUNG\s*QUOC|DAI\s*LOAN|NHAT\s*BAN|AN\s*DO)\b/.test(folded);
+    const hasInb = /\b(?:CAC\s*THI\s*TRUONG\s*KHAC|THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?|ALL\s*OTHER\s*MARKETS?|QUOC\s*TE|NUOC\s*NGOAI|INBOUND|FOREIGN(?:ER)?|INTERNATIONAL|EXPATS?|KOREAN?|CHINESE|CHINA\s*MAINLAND|TIENG\s*TRUNG|HONG\s*KONG|HONGKONG|MACAU|TAIWAN(?:ESE)?|JAPANESE|INDIAN?|HAN\s*QUOC|TRUNG\s*QUOC|DAI\s*LOAN|NHAT\s*BAN|AN\s*DO|CIS|POLAND|BA\s*LAN|RUSSIA|RUS|NGA|MONGOLIA(?:N)?|MONG\s*CO)\b/.test(folded);
     if (hasDom && hasInb) continue;
     for (const rule of rules) {
       const m = rule.rx.exec(seg);
@@ -1693,7 +1705,10 @@ function resolveRatePeriodWithFallback(rate, fallbackProgYear, stayWindows = nul
     && basePeriods.length > 0
     && !colExplicitYears.length
     && !inferredFromLabel.length
-    && effStayWindows.some(w => w?.to && Number(String(w.to).slice(0, 4)) >= 2027 && basePeriods.every(bp => bp?.to && bp.to < w.to))
+    && effStayWindows.some(w => {
+      const wYear = Number(String(w?.to || '').slice(0, 4));
+      return wYear >= 2027 && basePeriods.every(bp => bp?.to && Number(String(bp.to).slice(0, 4)) < wYear);
+    })
   );
   // Dedicated holiday column with NO explicit dates in header MUST NEVER inherit a full-year (>= 180 day) span!
   const holidayHasCorruptBroadBase = Boolean(
@@ -2488,22 +2503,323 @@ function fmtVndCompact(n) {
   return new Intl.NumberFormat('vi-VN').format(Math.round(Number(n) || 0)) + 'đ';
 }
 
-function extractProgramBookingEndIso(program, fallbackYear = null) {
-  const direct = String(program?.bookTo ?? program?.bookingTo ?? program?.book_end ?? program?.bookEnd ?? '').trim().slice(0, 10);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(direct)) return direct;
-  const texts = [];
-  if (program?.bookingPeriod) texts.push(String(program.bookingPeriod));
-  const bookRe = /(?:thời\s*gian\s*đặt|hạn\s*đặt|booking\s*(?:period|window|date)|đặt\s*phòng\s*(?:từ|đến|trước))/iu;
+const UNCLEAR_BOOKING_WINDOW_RE = /\b(?:TUY\s*CHUONG\s*TRINH|THEO\s*(?:TUNG\s*)?CHUONG\s*TRINH|DANG\s*CAP\s*NHAT|CHO\s*XAC\s*NHAN(?:\s*HIEU\s*LUC)?|KIEM\s*TRA\s*HIEU\s*LUC|LIEN\s*HE\s*SALES|TBA)\b/;
+const BOOKING_OPEN_NOW_RE = /\b(?:TU\s*NAY|NAY|HIEN\s*TAI|NOW|DEN\s*(?:HET\s*)?(?:NGAY\s*)?\d{1,2}[/.]\d{1,2}|UNTIL|THROUGH|KHI\s*CO\s*THONG\s*BAO\s*MOI)\b/;
+
+function isoDayToIndex(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ''))) return null;
+  return Math.floor(Date.parse(`${iso}T00:00:00Z`) / DAY);
+}
+
+function normalizeIsoIntervals(spans = [], minFromIso = '') {
+  const minIdx = minFromIso ? isoDayToIndex(minFromIso) : null;
+  const raw = [];
+  for (const sp of (Array.isArray(spans) ? spans : [])) {
+    if (!sp || sp.conflict) continue;
+    const f = isoDayToIndex(sp.from ?? sp.fromDate);
+    const t = isoDayToIndex(sp.to ?? sp.toDate);
+    if (f === null || t === null || t < f) continue;
+    const ef = minIdx !== null && f < minIdx ? minIdx : f;
+    if (ef <= t) raw.push([ef, t]);
+  }
+  if (!raw.length) return [];
+  raw.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+  const merged = [raw[0]];
+  for (let i = 1; i < raw.length; i++) {
+    const prev = merged[merged.length - 1];
+    if (raw[i][0] <= prev[1] + 1) {
+      if (raw[i][1] > prev[1]) prev[1] = raw[i][1];
+    } else {
+      merged.push(raw[i]);
+    }
+  }
+  return merged;
+}
+
+function subtractDayIntervals(baseIntervals, subIntervals) {
+  if (!baseIntervals.length || !subIntervals.length) return baseIntervals;
+  let cur = baseIntervals.map(([a, b]) => [a, b]);
+  for (const [sa, sb] of subIntervals) {
+    const next = [];
+    for (const [a, b] of cur) {
+      if (sb < a || sa > b) {
+        next.push([a, b]);
+      } else {
+        if (sa > a) next.push([a, sa - 1]);
+        if (sb < b) next.push([sb + 1, b]);
+      }
+    }
+    cur = next;
+    if (!cur.length) break;
+  }
+  return cur;
+}
+
+function extractTableLevelStayNightsRuleForCard(preHeaderRows) {
+  if (!Array.isArray(preHeaderRows) || !preHeaderRows.length) return null;
+  let bestMin = 0;
+  for (const rawRow of preHeaderRows) {
+    for (const clause of String(rawRow || '').split(/\r?\n|(?<=[.!?;])\s+/)) {
+      const trimmed = clause.trim();
+      if (!trimmed) continue;
+      const folded = normFold(trimmed);
+      if (/\b(?:LE\s*\/?\s*TET|NGAY\s*LE|CUOI\s*TUAN|WEEKEND|PHAO\s*HOA|DIFF|GALA|CHI\s*AP\s*DUNG|VOI\s*GIAI\s*DOAN\s*LE|TRONG\s*(?:DIP|CAC\s*GIAI\s*DOAN)\s*(?:CUOI\s*TUAN|LE))\b/.test(folded)) {
+        continue;
+      }
+      const rule = parseStayNightsRule(trimmed);
+      if (rule?.kind === 'min' && rule.minNights >= 2 && rule.minNights > bestMin) {
+        bestMin = rule.minNights;
+      }
+    }
+  }
+  return bestMin >= 2 ? { kind: 'min', minNights: bestMin } : null;
+}
+
+function extractRateOwnMinNights(rate, table = null) {
+  let mn = 0;
+  const direct = Number(rate?.minNights ?? rate?.min_nights ?? 0);
+  if (Number.isFinite(direct) && direct >= 2) mn = Math.max(mn, Math.round(direct));
+  const snr = normalizeStayNightsRuleObj(rate);
+  if (snr?.kind === 'min' && snr.minNights >= 2) mn = Math.max(mn, snr.minNights);
+  if (snr?.kind === 'exact' && snr.nights >= 2) mn = Math.max(mn, snr.nights);
+  const tblRule = table?.tableStayNightsRule || extractTableLevelStayNightsRuleForCard(table?.preHeaderRows);
+  if (tblRule?.kind === 'min' && tblRule.minNights >= 2) mn = Math.max(mn, tblRule.minNights);
+  const lbl = normFold(rate?.colLabel || '');
+  if (lbl) {
+    const mPkgNd = /\b(\d{1,2})\s*N\s*(\d{1,2})\s*D\b/.exec(lbl);
+    if (mPkgNd && Number(mPkgNd[2]) >= 2) mn = Math.max(mn, Number(mPkgNd[2]));
+    const mPkgSlash = /(?:PHONG|VILLA|GOI)\s*\/\s*(\d{1,2})\s*(?:DEM|NIGHTS?)\b/.exec(lbl);
+    if (mPkgSlash && Number(mPkgSlash[1]) >= 2) mn = Math.max(mn, Number(mPkgSlash[1]));
+  }
+  return mn >= 2 ? mn : 0;
+}
+
+function extractDateScopedMinNightsRules(program, fallbackYear = null, stayWins = null) {
+  const rules = [];
+  const condList = Array.isArray(program?.conditions) ? program.conditions : [];
+  const noteList = Array.isArray(program?.notes) ? program.notes : [];
+  const allLines = [...condList, ...noteList].map(item => (typeof item === 'string' ? item : item?.text)).filter(Boolean);
+  for (const rawBlock of allLines) {
+    for (const rawLine of String(rawBlock).split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      const folded = normFold(trimmed);
+      // Structured 5-col ĐIỀU KIỆN ÁP DỤNG row: "Min nights · Đỉnh điểm · 5 · 24/12/2026–06/01/2027 ..."
+      // or "Lưu trú tối thiểu · Lễ/Tết · 2 · 31/12/2026 ..."
+      const parts = trimmed.split(/\s*[·|]\s*/).map(x => x.trim()).filter(Boolean);
+      let minNights = 0;
+      let scopeText = '';
+      let datePart = '';
+      if (parts.length >= 4 && /\b(?:MIN\s*NIGHTS?|LUU\s*TRU\s*TOI\s*THIEU|TOI\s*THIEU|SO\s*DEM)\b/.test(normFold(parts[0]))) {
+        const nVal = Number(parts[2]);
+        if (integer(nVal, 2, 31)) {
+          minNights = nVal;
+          scopeText = parts[1] || '';
+          datePart = parts[3] || '';
+        }
+      } else if (/\b(?:TOI\s*THIEU|IT\s*NHAT|MIN\s*NIGHTS?|MIN\s*\d)\b/.test(folded)
+        && !/\b(?:UU\s*DAI|GIAM\s*\d+%|LONG\s*STAY|MIEN\s*PHI|TANG\s*\d|EARLY\s*BIRD|DOAN|PHONG|KHACH)\b/.test(folded)) {
+        // Bullet line like "• 29/04–03/05/2027: tất cả hạng villa tối thiểu 2 đêm."
+        const mAll = /(?:TOI\s*THIEU|IT\s*NHAT|MIN(?:\s*STAY)?)\s*0?(\d{1,2})\s*(?:DEM|NIGHTS?)\b/.exec(folded);
+        if (mAll && integer(Number(mAll[1]), 2, 31)) {
+          // If line gives different minimums for specific rooms vs "các hạng còn lại", take the minimum mentioned on the line
+          const allMins = [...folded.matchAll(/(?:TOI\s*THIEU|IT\s*NHAT|MIN(?:\s*STAY)?)\s*0?(\d{1,2})\s*(?:DEM|NIGHTS?)\b|(\d{1,2})\s*(?:DEM|NIGHTS?)\s*CHO\s*CAC\s*HANG\s*CON\s*LAI\b/g)]
+            .map(m => Number(m[1] || m[2]))
+            .filter(n => integer(n, 2, 31));
+          minNights = allMins.length ? Math.min(...allMins) : Number(mAll[1]);
+          datePart = trimmed;
+          scopeText = trimmed;
+        }
+      }
+      if (minNights < 2 || !datePart) continue;
+      const spans = parseFlexibleDateSpans(datePart, { fallbackYear, stayWindows: stayWins }).filter(sp => sp && !sp.conflict && sp.from && sp.to);
+      if (!spans.length) continue;
+      rules.push({ minNights, scopeNorm: normFold(scopeText), intervals: normalizeIsoIntervals(spans) });
+    }
+  }
+  return rules;
+}
+
+function computeEffectiveIntervalMinNights(activeIntervals, ownMinNights, dateScopedRules) {
+  if (!activeIntervals.length || !Array.isArray(dateScopedRules) || !dateScopedRules.length) {
+    return ownMinNights;
+  }
+  const allRuleIntervals = normalizeIsoIntervals(
+    dateScopedRules.flatMap(r => r.intervals.map(([a, b]) => ({ from: new Date(a * DAY).toISOString().slice(0, 10), to: new Date(b * DAY).toISOString().slice(0, 10) })))
+  );
+  const uncovered = subtractDayIntervals(activeIntervals, allRuleIntervals);
+  if (uncovered.length > 0) {
+    // At least one active day in this window has NO date-scoped min-night rule
+    return ownMinNights;
+  }
+  // 100% of active days are covered by date-scoped min-night rules -> find strictest covering rule per overlapping group, min across groups
+  let minRequiredAcrossActive = Infinity;
+  for (const r of dateScopedRules) {
+    const overlaps = activeIntervals.some(([a, b]) => r.intervals.some(([ra, rb]) => ra <= b && rb >= a));
+    if (overlaps && r.minNights < minRequiredAcrossActive) {
+      minRequiredAcrossActive = r.minNights;
+    }
+  }
+  const dateScopedMin = Number.isFinite(minRequiredAcrossActive) ? minRequiredAcrossActive : 0;
+  return Math.max(ownMinNights, dateScopedMin);
+}
+
+function collectRoomStopSaleIntervals(stopSales, programId, roomName) {
+  if (!Array.isArray(stopSales) || !stopSales.length) return [];
+  const roomNorm = normFold(roomName || '').replace(/[^A-Z0-9]+/g, ' ').trim().toLowerCase();
+  const isVilla = /\b(?:villa|biet\s*thu)\b/.test(roomNorm);
+  const spans = [];
+  for (const ss of stopSales) {
+    if (!ss || !ss.fromDate || !ss.toDate) continue;
+    if (ss.programId && programId && String(ss.programId) !== String(programId)) continue;
+    if (ss.scope === 'room') {
+      if (ss.roomTypeScope === 'villa') {
+        if (!isVilla) continue;
+      } else if (Array.isArray(ss.roomPatterns) && ss.roomPatterns.length) {
+        const matched = ss.roomPatterns.some(pat => pat && roomNorm.includes(String(pat).toLowerCase()));
+        if (!matched) continue;
+      }
+    }
+    spans.push({ from: ss.fromDate, to: ss.toDate });
+  }
+  return normalizeIsoIntervals(spans);
+}
+
+function extractBookingClauseText(rawText) {
+  const s = String(rawText || '').trim();
+  if (!s) return '';
+  const clauses = [];
+  for (const line of s.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    // Direct "Đặt và ở: ..." or "Ngày đặt và ở: ..."
+    const mBoth = /(?:ngày\s*)?đặt\s*(?:và|&)\s*(?:ở|lưu\s*trú)\s*[:：]?\s*([^|·•\n]+)/iu.exec(trimmed);
+    if (mBoth) {
+      clauses.push(mBoth[0]);
+      continue;
+    }
+    // Booking-only clause before stay delimiter
+    const mBook = /(?:thời\s*gian\s*đặt(?:\s*phòng)?|hạn\s*đặt(?:\s*phòng)?|booking\s*(?:period|window|date)|chỉ\s*áp\s*dụng\s*cho\s*đơn\s*đặt|(?<=^|[|·•;.\s])đặt(?:\s*phòng)?\s*(?:[:：]|từ|đến|\d{1,2}[/.–—-]))\s*([^|·•;\n]+)/iu.exec(trimmed);
+    if (mBook) {
+      const cleaned = mBook[0].split(/(?:thời\s*gian\s*(?:lưu\s*trú|ở)|lưu\s*trú\s*[:：]|\bở\s*[:：]|\bở\s+\d{1,2}[/.])/iu)[0].trim();
+      if (cleaned) clauses.push(cleaned);
+    }
+  }
+  return clauses.join('\n');
+}
+
+function pickHotelBookingClauseForProgram(hotelBookingPeriod, pFallbackYear) {
+  const raw = String(hotelBookingPeriod || '').trim();
+  if (!raw) return '';
+  // Split multi-program B6 strings like "Bảng 2026: 20/07–31/12/2026\nFIT 2027: 01/01–31/12/2027, chờ xác nhận"
+  // or "2026: 01/09–31/12/2026; Tactical 2027: 01/11–31/12/2026"
+  const parts = raw
+    .split(/\r?\n|;\s*(?=[A-Za-zÀ-ỹ0-9\s]{1,28}:)/)
+    .map(x => x.trim())
+    .filter(Boolean);
+  if (parts.length > 1 && pFallbackYear) {
+    const yearRx = new RegExp(`\\b${pFallbackYear}\\b`);
+    const tagged = parts.filter(pt => /^[^:]{1,32}:/.test(pt));
+    if (tagged.length >= 2) {
+      const match = tagged.find(pt => yearRx.test(pt.split(':')[0]));
+      if (match) return match.slice(match.indexOf(':') + 1).trim();
+    }
+  }
+  return raw;
+}
+
+function evaluateBookingClauseText(clauseText, fallbackYear, todayIso) {
+  const raw = String(clauseText || '').trim();
+  if (!raw) return { hasDates: false, bookStart: '', bookEnd: '', openNowCue: false, unclearCue: false, status: 'UNKNOWN' };
+  const folded = normFold(raw);
+  const unclearCue = UNCLEAR_BOOKING_WINDOW_RE.test(folded);
+  const openNowCue = BOOKING_OPEN_NOW_RE.test(folded);
+  const spans = parseFlexibleDateSpans(raw, { fallbackYear }).filter(sp => sp && !sp.conflict && sp.to);
+  if (!spans.length) {
+    if (unclearCue) return { hasDates: false, bookStart: '', bookEnd: '', openNowCue, unclearCue: true, status: 'UNVERIFIED' };
+    if (openNowCue) return { hasDates: true, bookStart: '', bookEnd: '', openNowCue: true, unclearCue: false, status: 'OPEN' };
+    return { hasDates: false, bookStart: '', bookEnd: '', openNowCue: false, unclearCue: false, status: 'UNKNOWN' };
+  }
+  const bookEnd = spans.reduce((max, sp) => (sp.to > max ? sp.to : max), '');
+  const rawMinStart = spans.reduce((min, sp) => (!min || (sp.from && sp.from < min) ? sp.from : min), '');
+  const bookStart = openNowCue ? '' : rawMinStart;
+  if (bookEnd && bookEnd < todayIso) {
+    return { hasDates: true, bookStart, bookEnd, openNowCue, unclearCue, status: 'EXPIRED' };
+  }
+  if (unclearCue && /\b(?:CHO\s*XAC\s*NHAN(?:\s*HIEU\s*LUC)?|KIEM\s*TRA\s*HIEU\s*LUC)\b/.test(folded)) {
+    return { hasDates: true, bookStart, bookEnd, openNowCue, unclearCue: true, status: 'UNVERIFIED' };
+  }
+  if (bookStart && bookStart > todayIso) {
+    return { hasDates: true, bookStart, bookEnd, openNowCue, unclearCue, status: 'NOT_YET_OPEN' };
+  }
+  return { hasDates: true, bookStart, bookEnd, openNowCue, unclearCue, status: 'OPEN' };
+}
+
+function extractProgramBookingWindowInfo(program, hotel, pTitle, pFallbackYear, todayIso, earliestStayFrom = '') {
+  if (program?.bookingWindowUnverified === true || program?.booking_window_unverified === true) {
+    return { status: 'UNVERIFIED_BOOKING_WINDOW', bookStart: '', bookEnd: '', reason: 'Chưa rõ ngày mở đặt · Cần kiểm tra Sales' };
+  }
+  const directEnd = String(program?.bookTo ?? program?.bookingTo ?? program?.book_end ?? program?.bookEnd ?? '').trim().slice(0, 10);
+  const directStart = String(program?.bookFrom ?? program?.bookingFrom ?? program?.bookStart ?? program?.book_start ?? '').trim().slice(0, 10);
+  const hasDirectEnd = /^\d{4}-\d{2}-\d{2}$/.test(directEnd);
+  const hasDirectStart = /^\d{4}-\d{2}-\d{2}$/.test(directStart);
+  if (hasDirectEnd || hasDirectStart) {
+    if (hasDirectEnd && directEnd < todayIso) return { status: 'EXPIRED', bookStart: hasDirectStart ? directStart : '', bookEnd: directEnd, reason: 'Hết hạn đặt' };
+    if (hasDirectStart && directStart > todayIso) return { status: 'NOT_YET_OPEN', bookStart: directStart, bookEnd: hasDirectEnd ? directEnd : '', reason: `Mở đặt từ ${directStart.slice(8, 10)}/${directStart.slice(5, 7)}/${directStart.slice(0, 4)}` };
+    return { status: 'OPEN', bookStart: hasDirectStart ? directStart : '', bookEnd: hasDirectEnd ? directEnd : '', reason: '' };
+  }
+
+  // 1. Check program-level booking clauses (bookingPeriod, title, conditions, notes, table preHeaderRows)
+  const progSources = [];
+  if (program?.bookingPeriod) progSources.push(String(program.bookingPeriod));
+  const titleClause = extractBookingClauseText(pTitle);
+  if (titleClause) progSources.push(titleClause);
   for (const list of [program?.conditions, program?.notes]) {
     for (const item of (Array.isArray(list) ? list : [])) {
       const t = typeof item === 'string' ? item : item?.text;
-      if (t && bookRe.test(t)) texts.push(t);
+      const cl = extractBookingClauseText(t);
+      if (cl) progSources.push(cl);
     }
   }
-  if (!texts.length) return '';
-  const spans = parseFlexibleDateSpans(texts.join('\n'), { fallbackYear }).filter(sp => sp && sp.to);
-  if (!spans.length) return '';
-  return spans.reduce((max, sp) => (sp.to > max ? sp.to : max), '');
+  for (const tbl of (Array.isArray(program?.prices) ? program.prices : [])) {
+    for (const pre of (Array.isArray(tbl?.preHeaderRows) ? tbl.preHeaderRows : [])) {
+      const cl = extractBookingClauseText(pre);
+      if (cl) progSources.push(cl);
+    }
+  }
+  if (progSources.length) {
+    const evalProg = evaluateBookingClauseText(progSources.join('\n'), pFallbackYear, todayIso);
+    if (evalProg.status === 'EXPIRED') return { status: 'EXPIRED', bookStart: evalProg.bookStart, bookEnd: evalProg.bookEnd, reason: 'Hết hạn đặt' };
+    if (evalProg.status === 'NOT_YET_OPEN') {
+      const d = evalProg.bookStart;
+      return { status: 'NOT_YET_OPEN', bookStart: d, bookEnd: evalProg.bookEnd, reason: `Mở đặt từ ${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` };
+    }
+    if (evalProg.status === 'OPEN') return { status: 'OPEN', bookStart: evalProg.bookStart, bookEnd: evalProg.bookEnd, reason: '' };
+    if (evalProg.status === 'UNVERIFIED' && (!earliestStayFrom || earliestStayFrom > todayIso)) {
+      return { status: 'UNVERIFIED_BOOKING_WINDOW', bookStart: '', bookEnd: '', reason: 'Chưa rõ ngày mở đặt · Cần kiểm tra Sales' };
+    }
+  }
+
+  // 2. Fallback to hotel-level bookingPeriod (B6)
+  const hotelBookRaw = pickHotelBookingClauseForProgram(hotel?.bookingPeriod || '', pFallbackYear);
+  if (hotelBookRaw) {
+    const evalHotel = evaluateBookingClauseText(hotelBookRaw, pFallbackYear, todayIso);
+    if (evalHotel.status === 'EXPIRED') return { status: 'EXPIRED', bookStart: evalHotel.bookStart, bookEnd: evalHotel.bookEnd, reason: 'Hết hạn đặt' };
+    if (evalHotel.status === 'NOT_YET_OPEN') {
+      const d = evalHotel.bookStart;
+      return { status: 'NOT_YET_OPEN', bookStart: d, bookEnd: evalHotel.bookEnd, reason: `Mở đặt từ ${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` };
+    }
+    if (evalHotel.status === 'UNVERIFIED') {
+      // If the program has already entered its active stay period (earliestStayFrom <= todayIso), it is already open (e.g. Wyndham 20/12/2026..31/10/2027, Regent HĐ 2026)
+      if (earliestStayFrom && earliestStayFrom <= todayIso) {
+        return { status: 'OPEN', bookStart: '', bookEnd: '', reason: '' };
+      }
+      return { status: 'UNVERIFIED_BOOKING_WINDOW', bookStart: '', bookEnd: '', reason: 'Chưa rõ ngày mở đặt · Cần kiểm tra Sales' };
+    }
+    if (evalHotel.status === 'OPEN') return { status: 'OPEN', bookStart: evalHotel.bookStart, bookEnd: evalHotel.bookEnd, reason: '' };
+  }
+
+  return { status: 'OPEN', bookStart: '', bookEnd: '', reason: '' };
 }
 
 function isProgramStoppedForSale(p, pTitle = '') {
@@ -2515,27 +2831,28 @@ function isProgramStoppedForSale(p, pTitle = '') {
   return /\b(?:DUNG\s*BAN|NGUNG\s*BAN|KHONG\s*CON\s*BAN|STOP\s*SALE|STOP\s*SELL)\b/.test(f);
 }
 
-function isDomesticOrAllMarketEligible({ program = null, row = null, rate = null, tableTitle = '', pTitle = '' } = {}) {
-  const combinedText = [pTitle, tableTitle, row?.room, rate?.colLabel, program?.market, program?.marketLabel, row?.market, rate?.market].filter(Boolean).join(' ');
-  const f = normFold(combinedText);
-  if (/\b(?:ALL\s*MARKETS?|TAT\s*CA\s*THI\s*TRUONG|MOI\s*THI\s*TRUONG|NOI\s*DIA\s*(?:&|VA)\s*(?:QUOC\s*TE|INBOUND))\b/.test(f)) {
+function isDomesticOrAllMarketEligible({ program = null, row = null, rate = null, tableTitle = '', pTitle = '', preHeaderText = '' } = {}) {
+  const combinedRaw = [pTitle, tableTitle, preHeaderText, row?.room, rate?.colLabel, program?.market, program?.marketLabel, row?.market, rate?.market].filter(Boolean).join(' ');
+  const combinedStripped = stripMarketExclusionTail(combinedRaw);
+  const f = normFold(combinedStripped);
+  const colMarket = extractRawMarketInfo(String(rate?.colLabel || ''));
+  if (colMarket?.market === 'inbound') return false;
+  const progMarket = extractRawMarketInfo(`${pTitle} ${tableTitle} ${preHeaderText}`);
+  if (progMarket?.market === 'inbound') return false;
+  if (/\b(?:ALL\s*MARKETS?|TAT\s*CA\s*(?:CAC\s*)?THI\s*TRUONG|THI\s*TRUONG\s*CHUNG|MOI\s*THI\s*TRUONG|TAT\s*CA\s*(?:CAC\s*)?QUOC\s*TICH|NOI\s*DIA\s*(?:&|VA)\s*(?:QUOC\s*TE|INBOUND)|CHAU\s*A)\b/.test(f)) {
     return true;
   }
   const detected = detectRowOrProgramMarket({ program, row, tableTitle });
-  if (detected?.market === 'inbound') return false;
-  const progMarket = extractRawMarketInfo(`${pTitle} ${tableTitle}`);
-  if (progMarket?.market === 'inbound') return false;
-  const colMarket = extractRawMarketInfo(String(rate?.colLabel || ''));
-  if (colMarket?.market === 'inbound') return false;
+  if (detected === 'inbound') return false;
   return true;
 }
 
-function classifyRateCardEligibility({ program = null, row = null, rate = null, tableTitle = '', pTitle = '' } = {}) {
+function classifyRateCardEligibility({ program = null, row = null, rate = null, tableTitle = '', pTitle = '', preHeaderText = '' } = {}) {
   const colCond = parseRateColumnCondition(rate?.colLabel || '');
   const titleCond = parseRateColumnCondition(`${pTitle} ${tableTitle}`);
-  const minRooms = rate?.minRooms ?? colCond.minRooms ?? titleCond.minRooms ?? null;
+  const minRooms = rate?.minRooms ?? rate?.min_rooms ?? rate?.condition?.minRooms ?? colCond.minRooms ?? titleCond.minRooms ?? null;
   const minLeadDays = Math.max(
-    Number(rate?.minLeadDays ?? rate?.min_lead_days ?? 0) || 0,
+    Number(rate?.minLeadDays ?? rate?.min_lead_days ?? rate?.condition?.minLeadDays ?? 0) || 0,
     Number(colCond.minLeadDays ?? 0) || 0,
     Number(titleCond.minLeadDays ?? 0) || 0,
     Number(program?.minLeadDays ?? program?.min_lead_days ?? 0) || 0
@@ -2546,19 +2863,21 @@ function classifyRateCardEligibility({ program = null, row = null, rate = null, 
     || (minRooms !== null && minRooms >= 5)
     || /\b(?:GIT|KHACH\s*DOAN|DOAN\s*KHACH|GROUP\s*RATE)\b/.test(normFold(`${pTitle} ${tableTitle} ${rate?.colLabel || ''}`))
   );
+  const hasMinRooms = Number.isFinite(Number(minRooms)) && Number(minRooms) >= 2;
   const colNormForEb = normFold(rate?.colLabel || '');
   const isExplicitNormalRateCol = /\b(?:GIA\s*THUONG|GIA\s*CO\s*BAN|STANDARD\s*RATE|BASE\s*RATE|NORMAL\s*RATE)\b/.test(colNormForEb)
     && !colCond.minLeadDays
-    && !/\b(?:EARLY\s*BIRD|DAT\s*SOM)\b/.test(colNormForEb);
+    && !/\b(?:EARLY\s*BIRD|DAT\s*SOM|\bEB\s*\d)\b/.test(colNormForEb);
   const isEarlyBird = !isExplicitNormalRateCol && Boolean(
     minLeadDays > 0
     || rate?.earlyBird === true
+    || rate?.early_bird === true
     || program?.earlyBird === true
-    || /\b(?:EARLY\s*BIRD|DAT\s*SOM)\b/.test(normFold(`${pTitle} ${tableTitle} ${rate?.colLabel || ''}`))
+    || /\b(?:EARLY\s*BIRD|DAT\s*SOM|EB\s*[-–—]?\s*\d{1,3})\b/.test(normFold(`${pTitle} ${tableTitle} ${rate?.colLabel || ''}`))
   );
-  const isDomesticOk = isDomesticOrAllMarketEligible({ program, row, rate, tableTitle, pTitle });
+  const isDomesticOk = isDomesticOrAllMarketEligible({ program, row, rate, tableTitle, pTitle, preHeaderText });
   const isInboundOnly = !isDomesticOk;
-  const isConditional = isGit || isEarlyBird || isInboundOnly;
+  const isConditional = isGit || hasMinRooms || isEarlyBird || isInboundOnly;
   let conditionLabel = '';
   if (isConditional) {
     const parts = [];
@@ -2570,37 +2889,97 @@ function classifyRateCardEligibility({ program = null, row = null, rate = null, 
     }
     if (isGit) {
       parts.push(minRooms && minRooms >= 5 ? `Khách đoàn từ ${minRooms} phòng` : 'Khách đoàn GIT');
+    } else if (hasMinRooms) {
+      parts.push(`Từ ${minRooms} phòng`);
     }
     if (isInboundOnly) {
       parts.push('Thị trường Inbound');
     }
     conditionLabel = parts.join(' · ');
   }
-  return { isConditional, isGit, isEarlyBird, isInboundOnly, minLeadDays, minRooms, conditionLabel };
+  return { isConditional, isGit, hasMinRooms, isEarlyBird, isInboundOnly, minLeadDays, minRooms, conditionLabel };
+}
+
+function pickBestFromPoolWithMinNightsRuleA(pool) {
+  if (!Array.isArray(pool) || !pool.length) return null;
+  const noMinNights = pool.filter(w => !(Number(w.minNights || 0) >= 2));
+  const targetPool = noMinNights.length ? noMinNights : pool;
+  const best = targetPool.reduce((a, b) => {
+    if (b.p !== a.p) return b.p < a.p ? b : a;
+    return (Number(b.minNights || 0) < Number(a.minNights || 0)) ? b : a;
+  });
+  const effMinNights = noMinNights.length ? null : (Number(best.minNights || 0) >= 2 ? Math.round(Number(best.minNights)) : null);
+  return {
+    best,
+    fromPriceMinNights: effMinNights,
+    minNightsLabel: effMinNights ? `Tối thiểu ${effMinNights} đêm` : ''
+  };
 }
 
 export function computeActiveMinRoomPrice(hotel, todayIsoArg) {
-  if (!hotel || typeof hotel !== 'object') return { price: null, amount: null, status: 'CONTACT', kind: null };
+  if (!hotel || typeof hotel !== 'object') {
+    return {
+      price: null,
+      amount: null,
+      status: 'CONTACT',
+      kind: null,
+      fromPriceMinNights: null,
+      minNights: null,
+      minNightsLabel: '',
+      needsBookingWindowVerification: false,
+      bookingWindowUnverified: false,
+      bookingVerificationWarning: ''
+    };
+  }
   const todayIso = todayIsoArg || getVietnamTodayIso();
   const healedHotel = (Array.isArray(hotel.programs) || hotel.sheetMirror) ? healHotelProgramsV68(hotel) : hotel;
   const progs = Array.isArray(healedHotel.programs) ? healedHotel.programs : [];
   if (progs.length) {
-    const activeWin = [], conditionalWin = [], expiredWin = [];
+    const activeWin = [], conditionalWin = [], unverifiedBookingWin = [], expiredWin = [];
     const hotelStayWins = extractExplicitWindows(String(healedHotel.stayPeriod || '') + '\n' + String(healedHotel.bookingPeriod || ''));
+    const hotelStopSales = Array.isArray(healedHotel.stopSales) ? healedHotel.stopSales : [];
     for (const p of progs) {
       if (!p || p.expired === true || isNonRoomProgram(p)) continue;
       const pTitle = String(p.title ?? p.label ?? '');
       if (isProgramStoppedForSale(p, pTitle)) continue;
       const pYears = extractYearsFromText(pTitle);
       const pFallbackYear = pYears.length === 1 ? pYears[0] : null;
-      const bookEndIso = extractProgramBookingEndIso(p, pFallbackYear);
-      const bookingExpired = Boolean(bookEndIso && bookEndIso < todayIso);
       const pTitleWins = extractExplicitWindows(pTitle);
       const pCondWins = extractProgramValidityWindows(p, pFallbackYear);
       const filteredHotelWins = filterStayWindowsForProgramYear(hotelStayWins, pFallbackYear);
       const stayWins = pTitleWins.length ? pTitleWins : (pCondWins.length ? pCondWins : filteredHotelWins);
       const progBo = extractProgramSemanticBlackouts(p, pTitle, String(healedHotel.stayPeriod || ''), '', pFallbackYear, stayWins);
+      const progStopSales = [...hotelStopSales, ...(Array.isArray(p.stopSales) ? p.stopSales : [])];
+      const dateScopedMinRules = extractDateScopedMinNightsRules(p, pFallbackYear, stayWins);
       const healedTables = (p.prices || []).map(tbl => ({ ...tbl, rows: mergeSplitWeekdayRoomRows(tbl?.rows || []) }));
+
+      // Determine earliest stay-from across all valid rate periods in this program so we know if it is already in its active stay season
+      let progEarliestStayFrom = '';
+      for (const tbl of healedTables) {
+        for (const row of (tbl.rows || [])) {
+          if (isNonRoomRowName(row?.room)) continue;
+          for (const r of (row?.rates || [])) {
+            if (!r || isSurchargeColumn(r.colLabel, r) || !integer(r.amount, 150000, limit)) continue;
+            const hp = resolveRatePeriodWithFallback(r, pFallbackYear, stayWins, progBo);
+            for (const sp of (Array.isArray(hp?.periods) ? hp.periods : [])) {
+              if (sp?.from && (!progEarliestStayFrom || sp.from < progEarliestStayFrom)) {
+                progEarliestStayFrom = sp.from;
+              }
+            }
+          }
+        }
+      }
+      if (!progEarliestStayFrom && stayWins.length) {
+        for (const sw of stayWins) {
+          if (sw?.from && (!progEarliestStayFrom || sw.from < progEarliestStayFrom)) {
+            progEarliestStayFrom = sw.from;
+          }
+        }
+      }
+
+      const bookInfo = extractProgramBookingWindowInfo(p, healedHotel, pTitle, pFallbackYear, todayIso, progEarliestStayFrom);
+      const bookingExpired = bookInfo.status === 'EXPIRED';
+      const bookingUnverifiedOrFuture = bookInfo.status === 'UNVERIFIED_BOOKING_WINDOW' || bookInfo.status === 'NOT_YET_OPEN';
 
       let progMax = 0;
       for (const tbl of healedTables) {
@@ -2612,6 +2991,7 @@ export function computeActiveMinRoomPrice(hotel, todayIsoArg) {
         }
       }
       for (const tbl of healedTables) {
+        const preHeaderText = Array.isArray(tbl.preHeaderRows) ? tbl.preHeaderRows.join(' ') : '';
         const tblRates = (tbl.rows || []).filter(row => !isNonRoomRowName(row?.room)).flatMap(row => (row?.rates || []).filter(r => r && !isSurchargeColumn(r.colLabel, r) && integer(r.amount, 150000, limit)));
         if (!tblRates.length) continue;
         const tblMax = tblRates.reduce((m, r) => Math.max(m, r.amount), 0);
@@ -2621,6 +3001,7 @@ export function computeActiveMinRoomPrice(hotel, todayIsoArg) {
           if (isNonRoomRowName(row?.room)) continue;
           const validRowRates = (row?.rates || []).filter(r => r && !isSurchargeColumn(r.colLabel, r) && integer(r.amount, 150000, limit));
           const maxRowAmt = validRowRates.reduce((m, r) => Math.max(m, r.amount), 0);
+          const roomStopIntervals = collectRoomStopSaleIntervals(progStopSales, p.id || '', row?.room || '');
           for (const r of validRowRates) {
             if (r.stopSale === true || r.cellStatus === 'STOP_SELL') continue;
             const colN = normFold(r.colLabel);
@@ -2629,31 +3010,90 @@ export function computeActiveMinRoomPrice(hotel, todayIsoArg) {
             const healedPeriod = resolveRatePeriodWithFallback(r, pFallbackYear, stayWins, progBo);
             const periods = Array.isArray(healedPeriod?.periods) ? healedPeriod.periods.filter(sp => sp && sp.to) : [];
             const needAllot = classifyProgramAllotmentNeed(pTitle, p.kind);
-            const elig = classifyRateCardEligibility({ program: p, row, rate: r, tableTitle: tbl.title || '', pTitle });
+            const elig = classifyRateCardEligibility({ program: p, row, rate: r, tableTitle: tbl.title || '', pTitle, preHeaderText });
             if (bookingExpired) {
               expiredWin.push({ p: r.amount, k: p.kind || 'contract' });
               continue;
             }
-            const targetBucket = elig.isConditional ? conditionalWin : activeWin;
+            const ownMinNights = extractRateOwnMinNights(r, tbl);
+            const buildEntry = (fromIso, toIso, effMinNights) => ({
+              p: r.amount,
+              f: fromIso || null,
+              t: toIso || null,
+              k: p.kind || 'contract',
+              allot: needAllot,
+              conditionLabel: elig.conditionLabel,
+              minNights: effMinNights,
+              bookingStatus: bookInfo.status,
+              bookingReason: bookInfo.reason,
+              meta: {
+                programTitle: pTitle,
+                room: String(row?.room || '').trim(),
+                colLabel: String(r.colLabel || '').replace(/\s+/g, ' ').trim(),
+                sourceCell: r.source || '',
+                stayFrom: fromIso || '',
+                stayTo: toIso || '',
+                minNights: effMinNights,
+                minRooms: elig.minRooms,
+                minLeadDays: elig.minLeadDays,
+                marketTag: elig.isInboundOnly ? 'Inbound' : 'FIT nội địa / All'
+              }
+            });
+
             if (!periods.length) {
-              targetBucket.push({ p: r.amount, f: null, t: null, k: p.kind || 'contract', allot: needAllot, conditionLabel: elig.conditionLabel });
+              const entry = buildEntry(null, null, ownMinNights);
+              if (elig.isConditional) conditionalWin.push(entry);
+              else if (bookingUnverifiedOrFuture) unverifiedBookingWin.push(entry);
+              else activeWin.push(entry);
             } else {
               const validSp = periods.filter(sp => sp.to >= todayIso);
-              if (validSp.length) {
-                const curSp = validSp.find(sp => !sp.from || sp.from <= todayIso) || validSp[0];
-                targetBucket.push({ p: r.amount, f: curSp.from || null, t: curSp.to, k: p.kind || 'contract', allot: needAllot, conditionLabel: elig.conditionLabel });
-              } else {
+              if (!validSp.length) {
                 expiredWin.push({ p: r.amount, k: p.kind || 'contract' });
+                continue;
               }
+              const blackoutIntervals = normalizeIsoIntervals(healedPeriod?.blackouts || []);
+              const blockedIntervals = normalizeIsoIntervals([
+                ...blackoutIntervals.map(([a, b]) => ({ from: new Date(a * DAY).toISOString().slice(0, 10), to: new Date(b * DAY).toISOString().slice(0, 10) })),
+                ...roomStopIntervals.map(([a, b]) => ({ from: new Date(a * DAY).toISOString().slice(0, 10), to: new Date(b * DAY).toISOString().slice(0, 10) }))
+              ]);
+              const activeIntervals = subtractDayIntervals(normalizeIsoIntervals(validSp, todayIso), blockedIntervals);
+              if (!activeIntervals.length) {
+                // 100% of remaining stay days are blacked out or stop-sold
+                continue;
+              }
+              const effMinNights = computeEffectiveIntervalMinNights(activeIntervals, ownMinNights, dateScopedMinRules);
+              const firstSp = validSp.reduce((bestSp, sp) => (!bestSp || (sp.from && sp.from < bestSp.from) ? sp : bestSp), null);
+              const latestTo = validSp.reduce((mx, sp) => (sp.to > mx ? sp.to : mx), '');
+              const entry = buildEntry(firstSp?.from || null, latestTo || null, effMinNights);
+              if (elig.isConditional) conditionalWin.push(entry);
+              else if (bookingUnverifiedOrFuture) unverifiedBookingWin.push(entry);
+              else activeWin.push(entry);
             }
           }
         }
       }
     }
+
+    const bestUnverifiedPick = pickBestFromPoolWithMinNightsRuleA(unverifiedBookingWin);
+    const unverifiedMeta = bestUnverifiedPick ? {
+      price: bestUnverifiedPick.best.p,
+      programTitle: bestUnverifiedPick.best.meta?.programTitle || '',
+      room: bestUnverifiedPick.best.meta?.room || '',
+      sourceCell: bestUnverifiedPick.best.meta?.sourceCell || '',
+      minNights: bestUnverifiedPick.fromPriceMinNights,
+      stayFrom: bestUnverifiedPick.best.f || '',
+      stayTo: bestUnverifiedPick.best.t || '',
+      bookingStatus: bestUnverifiedPick.best.bookingStatus,
+      reason: bestUnverifiedPick.best.bookingReason
+    } : null;
+
     if (activeWin.length) {
-      const current = activeWin.filter(w => !w.f || w.f <= todayIso);
-      const pool = current.length ? current : activeWin;
-      const best = pool.reduce((a, b) => (a.p <= b.p ? a : b));
+      const picked = pickBestFromPoolWithMinNightsRuleA(activeWin);
+      const { best, fromPriceMinNights, minNightsLabel } = picked;
+      const hasCheaperOrOtherUnverified = Boolean(unverifiedMeta);
+      const warnText = hasCheaperOrOtherUnverified
+        ? `${unverifiedMeta.programTitle || 'Chương trình tương lai'} (${fmtVndCompact(unverifiedMeta.price)}) ${unverifiedMeta.reason || 'chưa rõ ngày mở đặt — cần SP xác minh'}`
+        : '';
       return {
         price: best.p,
         amount: best.p,
@@ -2661,47 +3101,124 @@ export function computeActiveMinRoomPrice(hotel, todayIsoArg) {
         isConditional: false,
         conditionLabel: '',
         kind: best.k,
+        fromPriceMinNights,
+        minNights: fromPriceMinNights,
+        minNightsLabel,
         needsSalesAllotmentCheck: Boolean(best.allot),
         allotmentStatus: best.allot ? 'NEEDS_SALES_CHECK' : 'STANDARD',
-        allotmentLabel: best.allot ? 'Cần Sales kiểm' : ''
+        allotmentLabel: best.allot ? 'Cần Sales kiểm' : '',
+        needsBookingWindowVerification: hasCheaperOrOtherUnverified,
+        bookingWindowUnverified: false,
+        bookingVerificationWarning: warnText,
+        unverifiedFutureCandidate: unverifiedMeta,
+        selectedMeta: best.meta
+      };
+    }
+    if (unverifiedBookingWin.length) {
+      const { best, fromPriceMinNights, minNightsLabel } = bestUnverifiedPick;
+      const lblParts = [best.bookingReason || 'Chưa rõ ngày mở đặt · Cần kiểm tra Sales', minNightsLabel].filter(Boolean);
+      const condLabel = lblParts.join(' · ');
+      return {
+        price: best.p,
+        amount: best.p,
+        status: 'CONDITIONAL',
+        isConditional: true,
+        conditionLabel: condLabel,
+        displayPrice: `Từ ${fmtVndCompact(best.p)} (${condLabel})`,
+        kind: best.k,
+        fromPriceMinNights,
+        minNights: fromPriceMinNights,
+        minNightsLabel,
+        needsSalesAllotmentCheck: Boolean(best.allot),
+        allotmentStatus: best.allot ? 'NEEDS_SALES_CHECK' : 'STANDARD',
+        allotmentLabel: best.allot ? 'Cần Sales kiểm' : '',
+        needsBookingWindowVerification: true,
+        bookingWindowUnverified: true,
+        bookingVerificationWarning: condLabel,
+        unverifiedFutureCandidate: unverifiedMeta,
+        selectedMeta: best.meta
       };
     }
     if (conditionalWin.length) {
-      const current = conditionalWin.filter(w => !w.f || w.f <= todayIso);
-      const pool = current.length ? current : conditionalWin;
-      const bestCond = pool.reduce((a, b) => (a.p <= b.p ? a : b));
+      const picked = pickBestFromPoolWithMinNightsRuleA(conditionalWin);
+      const { best: bestCond, fromPriceMinNights, minNightsLabel } = picked;
+      const baseCond = bestCond.conditionLabel || 'Áp dụng có điều kiện';
+      const condLabel = minNightsLabel ? `${baseCond} · ${minNightsLabel}` : baseCond;
       return {
         price: bestCond.p,
         amount: bestCond.p,
         status: 'CONDITIONAL',
         isConditional: true,
-        conditionLabel: bestCond.conditionLabel || 'Áp dụng có điều kiện',
-        displayPrice: `Từ ${fmtVndCompact(bestCond.p)} (${bestCond.conditionLabel || 'Áp dụng có điều kiện'})`,
+        conditionLabel: condLabel,
+        displayPrice: `Từ ${fmtVndCompact(bestCond.p)} (${condLabel})`,
         kind: bestCond.k,
+        fromPriceMinNights,
+        minNights: fromPriceMinNights,
+        minNightsLabel,
         needsSalesAllotmentCheck: Boolean(bestCond.allot),
         allotmentStatus: bestCond.allot ? 'NEEDS_SALES_CHECK' : 'STANDARD',
-        allotmentLabel: bestCond.allot ? 'Cần Sales kiểm' : ''
+        allotmentLabel: bestCond.allot ? 'Cần Sales kiểm' : '',
+        needsBookingWindowVerification: false,
+        bookingWindowUnverified: false,
+        bookingVerificationWarning: '',
+        selectedMeta: bestCond.meta
       };
     }
-    if (expiredWin.length) return { price: null, amount: null, status: 'EXPIRED', kind: null };
-    return { price: null, amount: null, status: 'CONTACT', kind: null };
+    if (expiredWin.length) {
+      return {
+        price: null,
+        amount: null,
+        status: 'EXPIRED',
+        kind: null,
+        fromPriceMinNights: null,
+        minNights: null,
+        minNightsLabel: '',
+        needsBookingWindowVerification: false,
+        bookingWindowUnverified: false,
+        bookingVerificationWarning: ''
+      };
+    }
+    return {
+      price: null,
+      amount: null,
+      status: 'CONTACT',
+      kind: null,
+      fromPriceMinNights: null,
+      minNights: null,
+      minNightsLabel: '',
+      needsBookingWindowVerification: false,
+      bookingWindowUnverified: false,
+      bookingVerificationWarning: ''
+    };
   }
   const windows = Array.isArray(hotel.pw) ? hotel.pw : [];
   if (windows.length) {
-    const active = windows.filter(w => w && integer(w.p, 150000, limit) && (!w.t || w.t >= todayIso));
+    const active = windows.filter(w => {
+      if (!w || w.stop === true || w.stopSale === true) return false;
+      if (!integer(w.p, 150000, limit)) return false;
+      const stayOk = !w.t || w.t >= todayIso;
+      const bookEndOk = !w.b || w.b >= todayIso;
+      const bookStartOk = !w.bf || w.bf <= todayIso;
+      return stayOk && bookEndOk && bookStartOk;
+    }).map(w => ({ ...w, minNights: Number(w.mn ?? w.minNights ?? w.min_nights ?? 0) || 0 }));
     if (active.length) {
-      const current = active.filter(w => !w.f || w.f <= todayIso);
-      const pool = current.length ? current : active;
-      const best = pool.reduce((a, b) => (a.p <= b.p ? a : b));
+      const picked = pickBestFromPoolWithMinNightsRuleA(active);
+      const { best, fromPriceMinNights, minNightsLabel } = picked;
       const needAllot = classifyProgramAllotmentNeed('', best.k || '');
       return {
         price: best.p,
         amount: best.p,
         status: 'ACTIVE',
         kind: best.k || 'contract',
+        fromPriceMinNights,
+        minNights: fromPriceMinNights,
+        minNightsLabel,
         needsSalesAllotmentCheck: needAllot,
         allotmentStatus: needAllot ? 'NEEDS_SALES_CHECK' : 'STANDARD',
-        allotmentLabel: needAllot ? 'Cần Sales kiểm' : ''
+        allotmentLabel: needAllot ? 'Cần Sales kiểm' : '',
+        needsBookingWindowVerification: false,
+        bookingWindowUnverified: false,
+        bookingVerificationWarning: ''
       };
     }
     // Defensive check: if cached pw[] was truncated to 2026 while card stayPeriod explicitly runs into >= todayIso (e.g. 2027)
@@ -2720,17 +3237,58 @@ export function computeActiveMinRoomPrice(hotel, todayIsoArg) {
             amount: bestPrice,
             status: 'ACTIVE',
             kind: bestK,
+            fromPriceMinNights: null,
+            minNights: null,
+            minNightsLabel: '',
             needsSalesAllotmentCheck: needAllot,
             allotmentStatus: needAllot ? 'NEEDS_SALES_CHECK' : 'STANDARD',
-            allotmentLabel: needAllot ? 'Cần Sales kiểm' : ''
+            allotmentLabel: needAllot ? 'Cần Sales kiểm' : '',
+            needsBookingWindowVerification: false,
+            bookingWindowUnverified: false,
+            bookingVerificationWarning: ''
           };
         }
       }
     }
-    return { price: null, amount: null, status: 'EXPIRED', kind: null };
+    return {
+      price: null,
+      amount: null,
+      status: 'EXPIRED',
+      kind: null,
+      fromPriceMinNights: null,
+      minNights: null,
+      minNightsLabel: '',
+      needsBookingWindowVerification: false,
+      bookingWindowUnverified: false,
+      bookingVerificationWarning: ''
+    };
   }
-  if (integer(hotel.minPrice, 150000, limit)) return { price: hotel.minPrice, amount: hotel.minPrice, status: 'ACTIVE', kind: 'contract' };
-  return { price: null, amount: null, status: 'CONTACT', kind: null };
+  if (integer(hotel.minPrice, 150000, limit)) {
+    return {
+      price: hotel.minPrice,
+      amount: hotel.minPrice,
+      status: 'ACTIVE',
+      kind: 'contract',
+      fromPriceMinNights: null,
+      minNights: null,
+      minNightsLabel: '',
+      needsBookingWindowVerification: false,
+      bookingWindowUnverified: false,
+      bookingVerificationWarning: ''
+    };
+  }
+  return {
+    price: null,
+    amount: null,
+    status: 'CONTACT',
+    kind: null,
+    fromPriceMinNights: null,
+    minNights: null,
+    minNightsLabel: '',
+    needsBookingWindowVerification: false,
+    bookingWindowUnverified: false,
+    bookingVerificationWarning: ''
+  };
 }
 
 export function computeSafeMinRoomPrice(hotel, todayIsoArg) {
@@ -2739,9 +3297,11 @@ export function computeSafeMinRoomPrice(hotel, todayIsoArg) {
 }
 
 /**
- * The 19 (#18 P1): Unified O(N) card price resolver shared across Catalog, Recommended Products, and Detail.
- * Consumes full `programs[]`, precomputed compact `effectiveRateWindows[]` ({ f, t, b, p, k, m } or
- * { from, to, bookTo, minPrice, kind, marketTag }), or falls back to `computeActiveMinRoomPrice`.
+ * The 19 (#18 P1) + The 32 (#12 M12): Unified O(N) card price resolver shared across Catalog,
+ * Recommended Products, and Detail.
+ * Picks the lowest price across ALL valid open-for-booking windows (including future stay windows),
+ * excluding expired / stop-sale / GIT / minRooms>=2 / Early Bird / Inbound-only / unverified booking-open windows,
+ * and applying Min-Nights Rule A (prefer minNights<=1; label "Tối thiểu X đêm" only when 100% require >=2).
  */
 export function resolveEffectiveFromPriceForCard(hotelSummary, todayIsoArg = null) {
   if (!hotelSummary || typeof hotelSummary !== 'object') {
@@ -2752,9 +3312,15 @@ export function resolveEffectiveFromPriceForCard(hotelSummary, todayIsoArg = nul
       kind: null,
       marketTag: '',
       source: 'none',
+      fromPriceMinNights: null,
+      minNights: null,
+      minNightsLabel: '',
       needsSalesAllotmentCheck: false,
       allotmentStatus: 'STANDARD',
-      allotmentLabel: ''
+      allotmentLabel: '',
+      needsBookingWindowVerification: false,
+      bookingWindowUnverified: false,
+      bookingVerificationWarning: ''
     };
   }
   const todayIso = getVietnamTodayIso(todayIsoArg);
@@ -2766,9 +3332,15 @@ export function resolveEffectiveFromPriceForCard(hotelSummary, todayIsoArg = nul
       ...res,
       marketTag: res.marketTag || '',
       source: 'programs',
+      fromPriceMinNights: res.fromPriceMinNights ?? null,
+      minNights: res.minNights ?? res.fromPriceMinNights ?? null,
+      minNightsLabel: res.minNightsLabel || '',
       needsSalesAllotmentCheck: Boolean(res.needsSalesAllotmentCheck),
       allotmentStatus: res.allotmentStatus || (res.needsSalesAllotmentCheck ? 'NEEDS_SALES_CHECK' : 'STANDARD'),
-      allotmentLabel: res.allotmentLabel || (res.needsSalesAllotmentCheck ? 'Cần Sales kiểm' : '')
+      allotmentLabel: res.allotmentLabel || (res.needsSalesAllotmentCheck ? 'Cần Sales kiểm' : ''),
+      needsBookingWindowVerification: Boolean(res.needsBookingWindowVerification),
+      bookingWindowUnverified: Boolean(res.bookingWindowUnverified),
+      bookingVerificationWarning: res.bookingVerificationWarning || ''
     };
   }
 
@@ -2781,6 +3353,7 @@ export function resolveEffectiveFromPriceForCard(hotelSummary, todayIsoArg = nul
     };
     const priced = [];
     const activeStandard = [];
+    const activeUnverifiedBooking = [];
     const activeConditional = [];
     for (const w of effWindows) {
       if (!w || typeof w !== 'object') continue;
@@ -2789,40 +3362,56 @@ export function resolveEffectiveFromPriceForCard(hotelSummary, todayIsoArg = nul
       if (!integer(p, 150000, limit)) continue;
       const f = normIso(w.f ?? w.from ?? w.stayFrom ?? w.validFrom);
       const t = normIso(w.t ?? w.to ?? w.stayTo ?? w.validTo);
-      const b = normIso(w.b ?? w.bookTo ?? w.bookingTo);
+      const bf = normIso(w.bf ?? w.bookFrom ?? w.bookStart ?? w.bookingFrom);
+      const b = normIso(w.b ?? w.bookTo ?? w.bookingTo ?? w.bookEnd);
       const k = String(w.k ?? w.kind ?? 'contract').trim() || 'contract';
       const m = String(w.m ?? w.marketTag ?? w.market ?? '').trim();
       const seg = normFold(w.seg ?? w.segment ?? 'FIT') || 'FIT';
-      const lead = Number(w.lead ?? w.minLeadDays ?? 0) || 0;
-      const mFold = normFold(m);
-      const isAllMkt = !mFold || /\b(?:ALL|TAT\s*CA|NOI\s*DIA|DOMESTIC|VIET\s*NAM)\b/.test(mFold);
-      const isInboundOnly = !isAllMkt && /\b(?:INBOUND|QUOC\s*TE|NUOC\s*NGOAI|KOREA|CHINA|TAIWAN|JAPAN|INDIA|OTHER|HAN|TRUNG)\b/.test(mFold);
-      const isGit = seg === 'GIT' || w.isGit === true;
+      const lead = Number(w.lead ?? w.minLeadDays ?? w.min_lead_days ?? 0) || 0;
+      const minRooms = Number(w.mr ?? w.minRooms ?? w.min_rooms ?? 0) || 0;
+      const minNights = Number(w.mn ?? w.minNights ?? w.min_nights ?? 0) || 0;
+      const mStripped = stripMarketExclusionTail(m);
+      const mFold = normFold(mStripped);
+      const isAllMkt = !mFold || /\b(?:ALL|TAT\s*CA|THI\s*TRUONG\s*CHUNG|NOI\s*DIA|DOMESTIC|VIET\s*NAM|CHAU\s*A)\b/.test(mFold);
+      const isInboundOnly = !isAllMkt && /\b(?:INBOUND|QUOC\s*TE|NUOC\s*NGOAI|KOREA|CHINA|TIENG\s*TRUNG|TAIWAN|HONG\s*KONG|MACAU|JAPAN|INDIA|OTHER|HAN|TRUNG|CIS|POLAND|BA\s*LAN|RUS|RUSSIA|NGA|MONGOLIA|MONG\s*CO)\b/.test(mFold);
+      const isGit = seg === 'GIT' || w.isGit === true || minRooms >= 5;
+      const hasMinRooms = minRooms >= 2;
       const isEarlyBird = lead > 0 || w.isEarlyBird === true;
-      const isConditional = isGit || isEarlyBird || isInboundOnly;
+      const isConditional = isGit || hasMinRooms || isEarlyBird || isInboundOnly;
+      const isBookingNotYetOpen = Boolean(bf && bf > todayIso);
+      const isBookingUnverified = Boolean(
+        w.bookingWindowUnverified === true
+        || w.unverifiedBooking === true
+        || (w.bookingPeriod && UNCLEAR_BOOKING_WINDOW_RE.test(normFold(w.bookingPeriod)) && (!f || f > todayIso))
+      );
+      const bookingReason = isBookingNotYetOpen
+        ? `Mở đặt từ ${bf.slice(8, 10)}/${bf.slice(5, 7)}/${bf.slice(0, 4)}`
+        : (isBookingUnverified ? (String(w.bookingReason || '').trim() || 'Chưa rõ ngày mở đặt · Cần kiểm tra Sales') : '');
       const condLabel = String(w.cond ?? w.conditionLabel ?? '').trim() || (
         isConditional
           ? [
             isEarlyBird ? (lead > 0 ? `Đặt trước ≥${lead} ngày` : 'Đặt sớm (Early Bird)') : '',
-            isGit ? 'Khách đoàn GIT' : '',
+            isGit ? (minRooms >= 5 ? `Khách đoàn từ ${minRooms} phòng` : 'Khách đoàn GIT') : (hasMinRooms ? `Từ ${minRooms} phòng` : ''),
             isInboundOnly ? 'Thị trường Inbound' : ''
           ].filter(Boolean).join(' · ')
           : ''
       );
-      const rec = { p, f, t, b, k, m, isConditional, condLabel };
+      const rec = { p, f, t, bf, b, k, m, minNights: minNights >= 2 ? Math.round(minNights) : 0, isConditional, condLabel, bookingReason };
       priced.push(rec);
       const stayActive = !t || t >= todayIso;
-      const bookActive = !b || b >= todayIso;
-      if (stayActive && bookActive) {
+      const bookEndActive = !b || b >= todayIso;
+      if (stayActive && bookEndActive) {
         if (isConditional) activeConditional.push(rec);
+        else if (isBookingNotYetOpen || isBookingUnverified) activeUnverifiedBooking.push(rec);
         else activeStandard.push(rec);
       }
     }
+    const bestUnv = pickBestFromPoolWithMinNightsRuleA(activeUnverifiedBooking);
     if (activeStandard.length) {
-      const current = activeStandard.filter((w) => !w.f || w.f <= todayIso);
-      const pool = current.length ? current : activeStandard;
-      const best = pool.reduce((a, b) => (a.p <= b.p ? a : b));
+      const picked = pickBestFromPoolWithMinNightsRuleA(activeStandard);
+      const { best, fromPriceMinNights, minNightsLabel } = picked;
       const needAllot = classifyProgramAllotmentNeed('', best.k);
+      const hasUnv = Boolean(bestUnv);
       return {
         price: best.p,
         amount: best.p,
@@ -2832,29 +3421,67 @@ export function resolveEffectiveFromPriceForCard(hotelSummary, todayIsoArg = nul
         kind: best.k,
         marketTag: resolveMarketTagLabel(best.m) || best.m,
         source: 'effectiveRateWindows',
+        fromPriceMinNights,
+        minNights: fromPriceMinNights,
+        minNightsLabel,
         needsSalesAllotmentCheck: needAllot,
         allotmentStatus: needAllot ? 'NEEDS_SALES_CHECK' : 'STANDARD',
-        allotmentLabel: needAllot ? 'Cần Sales kiểm' : ''
+        allotmentLabel: needAllot ? 'Cần Sales kiểm' : '',
+        needsBookingWindowVerification: hasUnv,
+        bookingWindowUnverified: false,
+        bookingVerificationWarning: hasUnv ? `${fmtVndCompact(bestUnv.best.p)}: ${bestUnv.best.bookingReason}` : ''
       };
     }
-    if (activeConditional.length) {
-      const current = activeConditional.filter((w) => !w.f || w.f <= todayIso);
-      const pool = current.length ? current : activeConditional;
-      const best = pool.reduce((a, b) => (a.p <= b.p ? a : b));
+    if (activeUnverifiedBooking.length) {
+      const { best, fromPriceMinNights, minNightsLabel } = bestUnv;
       const needAllot = classifyProgramAllotmentNeed('', best.k);
+      const condLabel = [best.bookingReason || 'Chưa rõ ngày mở đặt · Cần kiểm tra Sales', minNightsLabel].filter(Boolean).join(' · ');
       return {
         price: best.p,
         amount: best.p,
         status: 'CONDITIONAL',
         isConditional: true,
-        conditionLabel: best.condLabel || 'Áp dụng có điều kiện',
-        displayPrice: `Từ ${fmtVndCompact(best.p)} (${best.condLabel || 'Áp dụng có điều kiện'})`,
+        conditionLabel: condLabel,
+        displayPrice: `Từ ${fmtVndCompact(best.p)} (${condLabel})`,
         kind: best.k,
         marketTag: resolveMarketTagLabel(best.m) || best.m,
         source: 'effectiveRateWindows',
+        fromPriceMinNights,
+        minNights: fromPriceMinNights,
+        minNightsLabel,
         needsSalesAllotmentCheck: needAllot,
         allotmentStatus: needAllot ? 'NEEDS_SALES_CHECK' : 'STANDARD',
-        allotmentLabel: needAllot ? 'Cần Sales kiểm' : ''
+        allotmentLabel: needAllot ? 'Cần Sales kiểm' : '',
+        needsBookingWindowVerification: true,
+        bookingWindowUnverified: true,
+        bookingVerificationWarning: condLabel
+      };
+    }
+    if (activeConditional.length) {
+      const picked = pickBestFromPoolWithMinNightsRuleA(activeConditional);
+      const { best, fromPriceMinNights, minNightsLabel } = picked;
+      const needAllot = classifyProgramAllotmentNeed('', best.k);
+      const baseCond = best.condLabel || 'Áp dụng có điều kiện';
+      const condLabel = minNightsLabel ? `${baseCond} · ${minNightsLabel}` : baseCond;
+      return {
+        price: best.p,
+        amount: best.p,
+        status: 'CONDITIONAL',
+        isConditional: true,
+        conditionLabel: condLabel,
+        displayPrice: `Từ ${fmtVndCompact(best.p)} (${condLabel})`,
+        kind: best.k,
+        marketTag: resolveMarketTagLabel(best.m) || best.m,
+        source: 'effectiveRateWindows',
+        fromPriceMinNights,
+        minNights: fromPriceMinNights,
+        minNightsLabel,
+        needsSalesAllotmentCheck: needAllot,
+        allotmentStatus: needAllot ? 'NEEDS_SALES_CHECK' : 'STANDARD',
+        allotmentLabel: needAllot ? 'Cần Sales kiểm' : '',
+        needsBookingWindowVerification: false,
+        bookingWindowUnverified: false,
+        bookingVerificationWarning: ''
       };
     }
     if (priced.length) {
@@ -2865,9 +3492,15 @@ export function resolveEffectiveFromPriceForCard(hotelSummary, todayIsoArg = nul
         kind: null,
         marketTag: '',
         source: 'effectiveRateWindows',
+        fromPriceMinNights: null,
+        minNights: null,
+        minNightsLabel: '',
         needsSalesAllotmentCheck: false,
         allotmentStatus: 'STANDARD',
-        allotmentLabel: ''
+        allotmentLabel: '',
+        needsBookingWindowVerification: false,
+        bookingWindowUnverified: false,
+        bookingVerificationWarning: ''
       };
     }
   }
@@ -2878,9 +3511,15 @@ export function resolveEffectiveFromPriceForCard(hotelSummary, todayIsoArg = nul
     ...fallback,
     marketTag: fallback.marketTag || '',
     source: Array.isArray(hotelSummary.pw) && hotelSummary.pw.length ? 'pw' : 'minPrice',
+    fromPriceMinNights: fallback.fromPriceMinNights ?? null,
+    minNights: fallback.minNights ?? fallback.fromPriceMinNights ?? null,
+    minNightsLabel: fallback.minNightsLabel || '',
     needsSalesAllotmentCheck: Boolean(fallback.needsSalesAllotmentCheck),
     allotmentStatus: fallback.allotmentStatus || (fallback.needsSalesAllotmentCheck ? 'NEEDS_SALES_CHECK' : 'STANDARD'),
-    allotmentLabel: fallback.allotmentLabel || (fallback.needsSalesAllotmentCheck ? 'Cần Sales kiểm' : '')
+    allotmentLabel: fallback.allotmentLabel || (fallback.needsSalesAllotmentCheck ? 'Cần Sales kiểm' : ''),
+    needsBookingWindowVerification: Boolean(fallback.needsBookingWindowVerification),
+    bookingWindowUnverified: Boolean(fallback.bookingWindowUnverified),
+    bookingVerificationWarning: fallback.bookingVerificationWarning || ''
   };
 }
 

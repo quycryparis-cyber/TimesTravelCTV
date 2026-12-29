@@ -2840,19 +2840,20 @@ export function youtubeEmbedUrl(raw) {
  * Distinguishes standard FIT domestic/All-Markets rates from conditional rates (GIT / Early Bird / Inbound)
  * and skips stopped/discontinued programs.
  */
-export function buildCompactEffectiveRateWindows(hotelDetail = {}) {
+export function buildCompactEffectiveRateWindows(hotelDetail = {}, todayIsoArg = null) {
   const foldUpper = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'D').toUpperCase().trim();
   const normIso = (v) => {
     const s = String(v || '').trim().slice(0, 10);
     return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
   };
+  const todayIso = normIso(todayIsoArg) || new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
   const extractLeadDays = (text, rawLead = 0) => {
     const nRaw = Number(rawLead || 0);
     if (Number.isFinite(nRaw) && nRaw > 0) return Math.round(nRaw);
     const f = foldUpper(text).replace(/≥/g, '>=');
     const m = /(?:DAT\s*(?:SOM\s*)?TRUOC|EARLY\s*BIRD(?:\s*TRUOC)?|TRUOC)(?:\s*(?:IT\s*NHAT|TOI\s*THIEU|TU|>=))?\s*(\d{1,3})\s*(?:[-–—]\s*\d{1,3}\s*)?(?:NGAY|DAYS?)\b/.exec(f);
     if (m) return Number(m[1]);
-    if (/\b(?:EARLY\s*BIRD|DAT\s*SOM)\b/.test(f)) return 1;
+    if (/\b(?:EARLY\s*BIRD|DAT\s*SOM|EB\d{1,3})\b/.test(f)) return 1;
     return 0;
   };
   const detectIsGit = (text, segRaw = '', minRoomsRaw = 0) => {
@@ -2865,10 +2866,12 @@ export function buildCompactEffectiveRateWindows(hotelDetail = {}) {
     return Boolean(mRoom && Number(mRoom[1]) >= 5);
   };
   const detectMarketTag = (text, rawMarket = '') => {
-    const f = foldUpper(`${rawMarket || ''} ${text || ''}`);
-    if (/\b(?:ALL\s*MARKETS?|TAT\s*CA\s*THI\s*TRUONG|NOI\s*DIA\s*(?:&|VA)\s*(?:QUOC\s*TE|INBOUND))\b/.test(f)) return 'all';
-    if (/\b(?:INBOUND|QUOC\s*TE|NUOC\s*NGOAI|KOREA|CHINA|TAIWAN|JAPAN|INDIA|HAN\s*QUOC|TRUNG\s*QUOC|CAC\s*THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?)\b/.test(f)
-      && !/\b(?:NOI\s*DIA|VIET\s*NAM|DOMESTIC)\b/.test(f)) {
+    const stripped = foldUpper(`${rawMarket || ''} ${text || ''}`)
+      .replace(/\b(?:NGOAI\s*TRU|TRU\s*THI\s*TRUONG|KHONG\s*AP\s*DUNG\s*CHO|EXCEPT|EXCLUDING)\b[\s\S]*$/i, '')
+      .trim();
+    if (/\b(?:ALL\s*MARKETS?|TAT\s*CA\s*(?:CAC\s*)?THI\s*TRUONG|THI\s*TRUONG\s*CHUNG|NOI\s*DIA\s*(?:&|VA)\s*(?:QUOC\s*TE|INBOUND)|CHAU\s*A|ASIA)\b/.test(stripped)) return 'all';
+    if (/\b(?:NOI\s*DIA|VIET\s*NAM|VIETNAM|DOMESTIC)\b/.test(stripped)) return 'domestic';
+    if (/\b(?:INBOUND|QUOC\s*TE|NUOC\s*NGOAI|FOREIGNER|NGOAI\s*QUOC|CIS|POLAND|RUS|RUSSIA|MONGOLIAN|KOREA|KOREAN|CHINA|CHINESE|TIENG\s*TRUNG|TRUNG\s*QUOC|TAIWAN|DAI\s*LOAN|HONG\s*KONG|MACAU|JAPAN|JAPANESE|NHAT\s*BAN|INDIA|INDIAN|AN\s*DO|HAN\s*QUOC|CAC\s*THI\s*TRUONG\s*KHAC|OTHER\s*MARKETS?)\b/.test(stripped)) {
       return 'inbound';
     }
     return rawMarket ? String(rawMarket).trim() : '';
@@ -2877,7 +2880,9 @@ export function buildCompactEffectiveRateWindows(hotelDetail = {}) {
   const sourcePrograms = Array.isArray(hotelDetail?.ratePrograms) && hotelDetail.ratePrograms.length
     ? hotelDetail.ratePrograms
     : (Array.isArray(hotelDetail?.programs) ? hotelDetail.programs : []);
-  const out = [];
+  const hotelBookFold = foldUpper(hotelDetail?.bookingPeriod || '');
+  const hotelBookAmbiguous = /\b(?:TUY\s*CHUONG\s*TRINH|DANG\s*CAP\s*NHAT|KIEM\s*TRA\s*HIEU\s*LUC)\b/.test(hotelBookFold);
+  const byKey = new Map();
 
   for (const prog of sourcePrograms) {
     if (!prog || typeof prog !== 'object') continue;
@@ -2887,70 +2892,133 @@ export function buildCompactEffectiveRateWindows(hotelDetail = {}) {
     if (/\b(?:DUNG\s*BAN|NGUNG\s*BAN|KHONG\s*CON\s*BAN|STOP\s*SALE|STOP\s*SELL)\b/.test(foldUpper(pTitle))) continue;
     if (prog.kind === 'addon_service') continue;
 
-    const allRows = Array.isArray(prog.rows)
-      ? prog.rows
-      : (Array.isArray(prog.prices) ? prog.prices.flatMap((tbl) => (Array.isArray(tbl?.rows) ? tbl.rows : [])) : []);
+    const allTables = Array.isArray(prog.prices)
+      ? prog.prices
+      : (Array.isArray(prog.rows) ? [{ rows: prog.rows }] : []);
+    const progStayFrom = normIso(prog.stayFrom ?? prog.validFrom);
+    const progStayTo = normIso(prog.stayTo ?? prog.validTo);
+    const bookFrom = normIso(prog.bookFrom ?? prog.bookingFrom ?? prog.book_start);
+    const bookTo = normIso(prog.bookTo ?? prog.bookingTo ?? prog.book_end);
+    const progBookAmbiguous = Boolean(
+      prog.bookingWindowUnverified === true
+      || (!bookFrom && !bookTo && (/\b(?:TUY\s*CHUONG\s*TRINH|DANG\s*CAP\s*NHAT|KIEM\s*TRA\s*HIEU\s*LUC)\b/.test(foldUpper(prog.bookingPeriod || '')) || hotelBookAmbiguous))
+    );
 
-    let stdMin = Infinity;
-    let condMin = Infinity;
-    let condMeta = null;
+    // Program-level earliest stay-from so already-active multi-season programs stay verified OPEN
+    let progEarliestFrom = progStayFrom || '';
+    for (const tbl of allTables) {
+      for (const row of (Array.isArray(tbl?.rows) ? tbl.rows : [])) {
+        for (const r of (Array.isArray(row?.rates) ? row.rates : [])) {
+          if (!r || r.stopSale === true || r.cellStatus === 'STOP_SELL' || r.isSupplement === true) continue;
+          const amt = Number(r?.amount);
+          if (!Number.isFinite(amt) || amt < 150000) continue;
+          for (const sp of (Array.isArray(r.period?.periods) ? r.period.periods : [])) {
+            const sf = normIso(sp?.from);
+            if (sf && (!progEarliestFrom || sf < progEarliestFrom)) progEarliestFrom = sf;
+          }
+        }
+      }
+    }
+    const unverifiedBooking = Boolean(progBookAmbiguous && (!progEarliestFrom || progEarliestFrom > todayIso));
+    const kind = String(prog.kind || 'contract').trim() || 'contract';
 
-    for (const row of allRows) {
-      const rates = Array.isArray(row?.rates) ? row.rates : [];
-      for (const r of rates) {
-        if (!r || r.stopSale === true || r.cellStatus === 'STOP_SELL' || r.isSupplement === true) continue;
-        const amt = Number(r?.amount);
-        if (!Number.isFinite(amt) || amt < 150000) continue;
-        const ctxText = `${pTitle} ${r.colLabel || ''} ${row?.room || ''}`;
-        const lead = extractLeadDays(ctxText, r.minLeadDays ?? prog.minLeadDays ?? 0);
-        const isGit = detectIsGit(ctxText, r.segment ?? prog.segment ?? '', r.minRooms ?? prog.minRooms ?? 0);
-        const mTag = detectMarketTag(ctxText, r.market ?? prog.market ?? prog.marketTag ?? '');
-        const isInboundOnly = mTag === 'inbound';
-        const isCond = isGit || lead > 0 || isInboundOnly;
-        if (!isCond) {
-          if (amt < stdMin) stdMin = amt;
-        } else if (amt < condMin) {
-          condMin = amt;
-          const parts = [];
-          if (lead > 0) parts.push(`Đặt trước ≥${lead} ngày`);
-          if (isGit) parts.push('Khách đoàn GIT');
-          if (isInboundOnly) parts.push('Thị trường Inbound');
-          condMeta = { seg: isGit ? 'GIT' : 'FIT', lead, m: mTag, cond: parts.join(' · ') };
+    // Date-scoped min-nights from prog.conditions / notes (e.g. Regent PQ Min nights | 5 | 24/12/2026–06/01/2027)
+    const condMinRules = [];
+    for (const rawLine of [...(Array.isArray(prog.conditions) ? prog.conditions : []), ...(Array.isArray(prog.notes) ? prog.notes : [])]) {
+      const lineStr = typeof rawLine === 'string' ? rawLine : String(rawLine?.text || '');
+      if (!lineStr) continue;
+      const fLine = foldUpper(lineStr);
+      let mnFound = 0;
+      const mExp = /(?:TOI\s*THIEU|MIN(?:IMUM)?\s*(?:STAY|NIGHTS?)?|O\s*TOI\s*THIEU)\s*(?:LA\s*)?0?([2-9]|1[0-4])\s*(?:DEM|NIGHTS?)\b/.exec(fLine);
+      if (mExp) mnFound = Number(mExp[1]);
+      else if (/\bMIN\s*NIGHTS?\b/.test(fLine)) {
+        const numPart = lineStr.split(/\s*[·|]\s*/).map(s => s.trim()).find(s => /^0?([2-9]|1[0-4])$/.test(s));
+        if (numPart) mnFound = Number(numPart);
+      }
+      if (mnFound >= 2) {
+        const mRange = /(\d{1,2})[/.](\d{1,2})[/.](20\d{2})\s*[-–—]\s*(\d{1,2})[/.](\d{1,2})[/.](20\d{2})/.exec(lineStr);
+        if (mRange) {
+          const rf = `${mRange[3]}-${mRange[2].padStart(2, '0')}-${mRange[1].padStart(2, '0')}`;
+          const rt = `${mRange[6]}-${mRange[5].padStart(2, '0')}-${mRange[4].padStart(2, '0')}`;
+          condMinRules.push({ minNights: mnFound, from: rf, to: rt });
         }
       }
     }
 
-    const stayFrom = normIso(prog.stayFrom ?? prog.validFrom);
-    const stayTo = normIso(prog.stayTo ?? prog.validTo);
-    const bookTo = normIso(prog.bookTo ?? prog.bookingTo ?? prog.book_end);
-    const kind = String(prog.kind || 'contract').trim() || 'contract';
-    const progMkt = detectMarketTag(pTitle, prog.market ?? prog.marketTag ?? '');
+    for (const tbl of allTables) {
+      for (const row of (Array.isArray(tbl?.rows) ? tbl.rows : [])) {
+        for (const r of (Array.isArray(row?.rates) ? row.rates : [])) {
+          if (!r || r.stopSale === true || r.cellStatus === 'STOP_SELL' || r.isSupplement === true) continue;
+          const amt = Math.round(Number(r?.amount));
+          if (!Number.isFinite(amt) || amt < 150000 || amt > 500000000) continue;
+          const ctxText = `${pTitle} ${r.colLabel || ''} ${row?.room || ''}`;
+          const lead = extractLeadDays(ctxText, r.minLeadDays ?? r.condition?.minLeadDays ?? prog.minLeadDays ?? 0);
+          const minRooms = Number(r.minRooms ?? r.condition?.minRooms ?? prog.minRooms ?? 0) || 0;
+          const tblRule = tbl?.tableStayNightsRule;
+          let baseMinNights = Number(r.stayNightsRule?.minNights ?? r.stayNightsRule?.nights ?? tblRule?.minNights ?? tblRule?.nights ?? r.minNights ?? 0) || 0;
+          const isGit = detectIsGit(ctxText, r.segment ?? prog.segment ?? '', minRooms) || minRooms >= 2;
+          const colMkt = detectMarketTag(`${r.colLabel || ''} ${row?.room || ''}`, r.market ?? '');
+          const mTag = (colMkt === 'inbound' || colMkt === 'domestic')
+            ? colMkt
+            : detectMarketTag(ctxText, r.market ?? prog.market ?? prog.marketTag ?? '');
+          const isInboundOnly = mTag === 'inbound';
+          const isCond = isGit || lead > 0 || isInboundOnly;
+          const periods = (Array.isArray(r.period?.periods) && r.period.periods.length)
+            ? r.period.periods.map(sp => ({ f: normIso(sp?.from), t: normIso(sp?.to) })).filter(sp => sp.f || sp.t)
+            : [{ f: progStayFrom, t: progStayTo }];
+          const condParts = [];
+          if (lead > 0) condParts.push(`Đặt trước ≥${lead} ngày`);
+          if (minRooms >= 2) condParts.push(`Từ ${minRooms} phòng`);
+          else if (isGit) condParts.push('Khách đoàn GIT');
+          if (isInboundOnly) condParts.push('Thị trường Inbound');
+          const condText = condParts.join(' · ');
 
-    if (Number.isFinite(stdMin) && stdMin !== Infinity) {
-      out.push({
-        f: stayFrom,
-        t: stayTo,
-        b: bookTo,
-        p: Math.round(stdMin),
-        k: kind,
-        ...(progMkt ? { m: progMkt } : {}),
-        seg: 'FIT',
-        lead: 0
-      });
-    } else if (Number.isFinite(condMin) && condMin !== Infinity && condMeta) {
-      out.push({
-        f: stayFrom,
-        t: stayTo,
-        b: bookTo,
-        p: Math.round(condMin),
-        k: kind,
-        ...(condMeta.m ? { m: condMeta.m } : {}),
-        seg: condMeta.seg,
-        lead: condMeta.lead,
-        ...(condMeta.cond ? { cond: condMeta.cond } : {})
-      });
+          for (const sp of periods) {
+            let effMn = baseMinNights;
+            if (condMinRules.length && sp.f && sp.t && sp.t >= todayIso) {
+              const effFrom = sp.f < todayIso ? todayIso : sp.f;
+              for (const rule of condMinRules) {
+                if (rule.from <= effFrom && rule.to >= sp.t && rule.minNights > effMn) effMn = rule.minNights;
+              }
+            }
+            const mnBucket = effMn >= 2 ? Math.round(effMn) : 0;
+            const key = `${sp.f}|${sp.t}|${bookFrom}|${bookTo}|${isCond ? 1 : 0}|${mnBucket}|${unverifiedBooking ? 1 : 0}`;
+            const cur = byKey.get(key);
+            if (!cur || amt < cur.p) {
+              byKey.set(key, {
+                f: sp.f,
+                t: sp.t,
+                ...(bookFrom ? { bf: bookFrom } : {}),
+                b: bookTo,
+                p: amt,
+                k: kind,
+                ...(mTag ? { m: mTag } : {}),
+                ...(mnBucket >= 2 ? { mn: mnBucket } : {}),
+                ...(minRooms >= 2 ? { mr: Math.round(minRooms) } : {}),
+                ...(unverifiedBooking ? { bookingWindowUnverified: true } : {}),
+                seg: isGit ? 'GIT' : 'FIT',
+                lead,
+                ...(condText ? { cond: condText } : {})
+              });
+            }
+          }
+        }
+      }
     }
-    if (out.length >= 12) break;
   }
-  return out;
+
+  const all = [...byKey.values()];
+  const rank = (w) => {
+    const expired = (w.t && w.t < todayIso) || (w.b && w.b < todayIso) ? 1 : 0;
+    const isCond = (w.seg === 'GIT' || Number(w.mr || 0) >= 2 || Number(w.lead || 0) > 0 || w.m === 'inbound') ? 1 : 0;
+    const isUnv = (w.bookingWindowUnverified === true || (w.bf && w.bf > todayIso)) ? 1 : 0;
+    const hasMn = Number(w.mn || 0) >= 2 ? 1 : 0;
+    return [expired, isCond, isUnv, hasMn, w.p];
+  };
+  all.sort((a, b) => {
+    const ra = rank(a), rb = rank(b);
+    for (let i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) return ra[i] - rb[i];
+    return 0;
+  });
+  return all.slice(0, 12);
 }

@@ -603,14 +603,13 @@ test('v6.11.41 [TC03] CtvHub M04 Mobile & Cards: Vé Cáp Treo Sapa = 2 vé (0 "
   });
 });
 
-test('v6.11.41 [TC04] CtvHub M05 Mobile: 2 blocks preserved (Hero #FFF contrast + Đặc quyền 2027) & 2 blocks fixed (4 stats 2x2 + Kho ưu đãi single-row ? + Chi tiết)', async () => {
+test('v6.11.41 [TC04] (Updated Thẻ 32 M10 22:20 IMG_28/29) CtvHub Mobile: unified member card + inline Đặc quyền 2027 + Kho ưu đãi cuống vé + 4 mệnh giá', async () => {
   const ctvHub = await importEsm('src', 'views', 'CtvHub.js');
   const css = readSrc('assets', 'prompt4.css');
 
-  // CSS guards: Hero title white specificity, 2x2 stats grid, single-row Kho ưu đãi nowrap
-  assert.match(css, /\.p4block\s+\.tt-loy-hero-card\s+\.tt-loy-hero-title[\s\S]*?color:#FFFFFF;/);
-  assert.match(css, /\.tt-loy-stats-grid-2x2\{[\s\S]*?grid-template-columns:repeat\(2,\s*minmax\(0,\s*1fr\)\);/);
-  assert.match(css, /\.tt-vault-head-row\{[\s\S]*?flex-wrap:nowrap;/);
+  // CSS guards: unified member card + ticket-stub cards (Thẻ 32 M10)
+  assert.match(css, /\.tt-loy-m10-member-card\b/);
+  assert.match(css, /\.tt-loy-m10-ticket\b/);
 
   await withDom('https://ctv.timestravel.vn/#hub', 375, 812, async ({ win, host }) => {
     const store = ctvHub.createCtvStore(win.localStorage);
@@ -625,77 +624,39 @@ test('v6.11.41 [TC04] CtvHub M05 Mobile: 2 blocks preserved (Hero #FFF contrast 
       }
     });
 
-    // Preserved blocks: Hero card & 2027 Đặc quyền thành viên table
-    assert.ok(host.querySelector('.tt-loy-hero-card .tt-loy-hero-title'));
-    assert.equal(host.querySelector('.tt-loy-hero-card .tt-loy-hero-title').textContent.trim(), 'Hạng Bạc');
+    // Unified dark-green member card replaces old 4-tile 2x2 grid
+    const memberCard = host.querySelector('[data-ctv-member-card="1"]');
+    assert.ok(memberCard, 'Unified member card must render');
+    assert.equal(host.querySelector('[data-ctv-stats-grid-2x2="1"]'), null, 'Old 2x2 stats grid removed by Thẻ 32 M10');
+    assert.match(memberCard.textContent, /Điểm khả dụng[\s\S]*Điểm chờ[\s\S]*Hạng hiện tại[\s\S]*Bạc/);
+
+    // Inline Đặc quyền 2027 table opens on clicking Xem quyền lợi >
     const privTable = host.querySelector('[data-ctv-privileges-2027="1"]');
     assert.ok(privTable);
     assert.match(privTable.textContent, /Bạc[\s\S]*0 điểm[\s\S]*5 điểm\/đêm[\s\S]*50\.000đ/);
     assert.match(privTable.textContent, /Vàng[\s\S]*200 điểm[\s\S]*6 điểm\/đêm[\s\S]*100\.000đ/);
     assert.match(privTable.textContent, /Kim cương[\s\S]*1\.000 điểm[\s\S]*7 điểm\/đêm[\s\S]*200\.000đ/);
 
-    // Fixed Block 1: 4 stat tiles in 2x2 grid with ONLY Label + Value (0 long explanation inside tiles!)
-    const statsGrid = host.querySelector('[data-ctv-stats-grid-2x2="1"]');
-    assert.ok(statsGrid, 'Must render 2x2 stats grid');
-    const tiles = [...statsGrid.querySelectorAll('[data-ctv-loyalty-stat]')];
-    assert.equal(tiles.length, 4);
-    assert.deepEqual(
-      tiles.map((t) => [
-        t.querySelector('.tt-loy-stat-lbl').textContent.trim(),
-        t.querySelector('.tt-loy-stat-val').textContent.trim()
-      ]),
-      [
-        ['Điểm khả dụng', '0'],
-        ['Điểm chờ', '0'],
-        ['Điểm xếp hạng', '0'],
-        ['Hạng hiện tại', 'Hạng Bạc']
-      ]
-    );
-    for (const t of tiles) {
-      assert.equal(t.querySelector('small'), null, '4 stat tiles MUST NOT contain long <small> explanations');
-      assert.doesNotMatch(t.textContent, /Cộng sau check-out|Không giảm khi đổi điểm|Sắp ra mắt|Đổi voucher/);
-    }
-
-    // Clicking stats `?` button opens popover containing all 4 explanations
-    const statsHelpBtn = host.querySelector('[data-ctv-stats-help-btn="1"]');
-    const statsHelpPop = host.querySelector('[data-ctv-stats-help-popover="1"]');
-    assert.ok(statsHelpBtn && statsHelpPop);
-    assert.equal(statsHelpPop.hidden, true);
-    statsHelpBtn.click();
-    assert.equal(statsHelpPop.hidden, false);
-    assert.match(statsHelpPop.textContent, /50\.000\/100\.000\/150\.000\/200\.000đ/);
-    assert.match(statsHelpPop.textContent, /Cộng sau check-out/);
-    assert.match(statsHelpPop.textContent, /Không giảm khi đổi điểm/);
-    assert.match(statsHelpPop.textContent, /Platinum: Sắp ra mắt/);
-
-    // Fixed Block 2: Kho ưu đãi CTV header single-row nowrap + 0 repetitive paragraphs outside `?`
+    // Kho ưu đãi & Quy định sử dụng inline
     const vault = host.querySelector('[data-ctv-voucher-vault="1"]');
     assert.ok(vault);
-    const headRow = vault.querySelector('.tt-vault-head-row');
-    assert.equal(headRow.style.flexWrap, 'nowrap');
-    assert.equal(headRow.querySelector('h3').textContent.trim(), 'Kho ưu đãi CTV');
-    assert.ok(headRow.querySelector('[data-ctv-vault-help-btn="1"]'));
+    assert.ok(host.querySelector('[data-ctv-voucher-rules="1"]'), 'Web-only rules exist inside inline Quy định sử dụng panel');
 
-    const vaultPop = vault.querySelector('[data-ctv-vault-help-popover="1"]');
-    assert.equal(vaultPop.hidden, true);
-    // The Web-only rules paragraph lives INSIDE the hidden `?` popover, NOT above the cards!
-    const rulesInPop = vaultPop.querySelector('[data-ctv-voucher-rules="1"]');
-    assert.ok(rulesInPop, 'Web-only rules paragraph must be moved inside `?` popover');
-    assert.equal(vault.querySelector('.tt-vault-head > p'), null, 'No long summary paragraph directly under vault head');
-
-    // Each of the 3 voucher program cards starts collapsed with Chi tiết toggle; clicking Chi tiết expands full conditions
-    for (const srcKey of ['BIRTHDAY', 'WELCOME', 'POINT_REDEEM']) {
+    // Both ticket-stub cards (BIRTHDAY + WELCOME) start collapsed with Chi tiết > toggle
+    for (const srcKey of ['BIRTHDAY', 'WELCOME']) {
       const card = vault.querySelector(`[data-voucher-source="${srcKey}"]`);
       assert.ok(card, `Card ${srcKey} must exist`);
       const toggle = card.querySelector(`[data-voucher-detail-toggle="${srcKey}"]`);
       const body = card.querySelector(`[data-voucher-detail-body="${srcKey}"]`);
       assert.ok(toggle && body, `Card ${srcKey} must have Chi tiết toggle and collapsible detail body`);
-      assert.equal(toggle.textContent.trim(), 'Chi tiết');
       assert.equal(body.hidden, true, `Card ${srcKey} full conditions must be collapsed by default`);
       toggle.click();
       assert.equal(body.hidden, false, `Clicking Chi tiết on ${srcKey} must expand full conditions`);
-      assert.equal(toggle.textContent.trim(), 'Thu gọn');
     }
+
+    // All 4 redeem denominations present
+    const denomBtns = [...host.querySelectorAll('[data-redeem-tier-points]')];
+    assert.equal(denomBtns.length, 4);
   });
 });
 

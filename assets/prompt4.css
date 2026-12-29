@@ -10185,3 +10185,772 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
       "detail detail detail";
   }
 }
+
+/* ============================================================================
+ * Thẻ 32 M10: Điểm & Hạng thống nhất 1:1 (IMG_28 Mobile / IMG_29 Desktop / IMG_27 Đặc quyền)
+ * ============================================================================ */
+.tt-sr-only{
+  position:absolute;
+  width:1px;
+  height:1px;
+  padding:0;
+  margin:-1px;
+  overflow:hidden;
+  clip:rect(0, 0, 0, 0);
+  white-space:nowrap;
+  border:0;
+}
+.tt-loy-m10-shell{
+  display:flex;
+  flex-direction:column;
+  gap:18px;
+}
+.tt-loy-m10-header{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:nowrap;
+}
+.tt-loy-m10-title{
+  margin:0;
+  font-size:1.55rem;
+  font-weight:800;
+  letter-spacing:-.02em;
+  color:#133C31;
+  line-height:1.2;
+}
+.tt-loy-m10-link-btn,
+.tt-loy-m10-terracotta-link,
+.tt-loy-m10-gold-link,
+.tt-loy-m10-close-link{
+  display:inline-flex;
+  align-items:center;
+  gap:3px;
+  border:0;
+  background:transparent;
+  font:inherit;
+  font-size:.88rem;
+  font-weight:700;
+  cursor:pointer;
+  padding:4px 2px;
+  white-space:nowrap;
+  flex-shrink:0;
+}
+.tt-loy-m10-link-btn{
+  color:#133C31;
+}
+.tt-loy-m10-link-btn:hover{
+  color:#0A261E;
+  text-decoration:underline;
+  text-underline-offset:2px;
+}
+.tt-loy-m10-terracotta-link{
+  color:#8B3A26;
+}
+.tt-loy-m10-terracotta-link:hover{
+  color:#6F2B1A;
+  text-decoration:underline;
+  text-underline-offset:2px;
+}
+.tt-loy-m10-gold-link{
+  color:#F3D38C;
+}
+.tt-loy-m10-gold-link:hover{
+  color:#FCE8B2;
+  text-decoration:underline;
+  text-underline-offset:2px;
+}
+.tt-loy-m10-close-link{
+  color:#133C31;
+  font-size:.82rem;
+  text-decoration:underline;
+}
+.tt-loy-m10-link-btn svg,
+.tt-loy-m10-terracotta-link svg,
+.tt-loy-m10-gold-link svg{
+  transition:transform .18s ease;
+}
+.tt-loy-m10-link-btn.is-open svg,
+.tt-loy-m10-terracotta-link.is-open svg,
+.tt-loy-m10-gold-link.is-open svg{
+  transform:rotate(90deg);
+}
+
+/* Inline Collapsible Panels (Cách tính điểm / Xem quyền lợi / Quy định sử dụng) */
+.tt-loy-m10-inline-panel{
+  margin:-4px 0 2px;
+  padding:14px 16px;
+  border-radius:14px;
+  border:1px solid #DCE5E0;
+  background:#FFFFFF;
+  box-shadow:0 4px 14px rgba(19, 60, 49, .05);
+}
+.tt-loy-m10-inline-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  margin-bottom:10px;
+  color:#133C31;
+  font-size:.94rem;
+}
+.tt-loy-m10-guide-pills{
+  display:grid;
+  grid-template-columns:repeat(3, minmax(0, 1fr));
+  gap:8px;
+  margin-bottom:10px;
+}
+.tt-loy-m10-guide-pill{
+  padding:9px 10px;
+  border-radius:10px;
+  background:#F4F8F6;
+  border:1px solid #DFEAE4;
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+}
+.tt-loy-m10-guide-pill strong{
+  font-size:.86rem;
+  color:#133C31;
+}
+.tt-loy-m10-guide-pill span{
+  font-size:.75rem;
+  color:#4B6058;
+}
+.tt-loy-m10-policy-list{
+  margin:0;
+  padding-left:18px;
+  font-size:.84rem;
+  line-height:1.55;
+  color:#263A33;
+}
+.tt-loy-m10-policy-list li + li{
+  margin-top:4px;
+}
+.tt-loy-m10-inline-foot{
+  margin:10px 0 0;
+  padding-top:8px;
+  border-top:1px dashed #DFE6E2;
+  font-size:.8rem;
+}
+.tt-loy-m10-benefits-panel{
+  margin-top:-6px;
+}
+
+/* Unified Membership Card (1 dark-green gradient card with delicate SVG wave background) */
+.tt-loy-m10-member-card{
+  position:relative;
+  overflow:hidden;
+  border-radius:18px;
+  background:linear-gradient(135deg, #0D3A2D 0%, #114738 48%, #0E3B2F 100%);
+  color:#FFFFFF;
+  padding:20px 18px;
+  box-shadow:0 10px 26px rgba(13, 58, 45, .16);
+}
+.tt-loy-m10-wave-bg{
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  pointer-events:none;
+  z-index:0;
+}
+.tt-loy-m10-member-grid{
+  position:relative;
+  z-index:1;
+  display:grid;
+  grid-template-columns:minmax(0, 1fr) minmax(0, 1fr);
+  gap:0;
+  align-items:start;
+}
+.tt-loy-m10-col{
+  min-width:0;
+}
+.tt-loy-m10-col-usable{
+  padding-right:14px;
+}
+.tt-loy-m10-col-pending{
+  padding-left:14px;
+  border-left:1px solid rgba(255, 255, 255, .16);
+}
+.tt-loy-m10-col-tier{
+  grid-column:1 / -1;
+  margin-top:16px;
+  padding-top:16px;
+  border-top:1px solid rgba(255, 255, 255, .14);
+}
+.tt-loy-m10-col-lbl{
+  display:block;
+  font-size:.82rem;
+  font-weight:500;
+  color:rgba(255, 255, 255, .78);
+  line-height:1.3;
+}
+.tt-loy-m10-big-row{
+  display:flex;
+  align-items:baseline;
+  gap:6px;
+  margin-top:6px;
+  flex-wrap:wrap;
+}
+.tt-loy-m10-big-num{
+  font-size:2.55rem;
+  font-weight:800;
+  line-height:1;
+  letter-spacing:-.02em;
+  color:#FFFFFF;
+  font-variant-numeric:tabular-nums;
+}
+.tt-loy-m10-unit{
+  font-size:1.08rem;
+  font-weight:700;
+  color:#FFFFFF;
+}
+.tt-loy-m10-gold-val{
+  margin-top:8px;
+  font-size:.86rem;
+  font-weight:600;
+  color:#F3D38C;
+}
+.tt-loy-m10-rate-sub{
+  margin-top:2px;
+  font-size:.74rem;
+  color:rgba(255, 255, 255, .64);
+}
+.tt-loy-m10-mid-num{
+  display:block;
+  margin-top:6px;
+  font-size:1.45rem;
+  font-weight:800;
+  line-height:1.2;
+  color:#FFFFFF;
+  font-variant-numeric:tabular-nums;
+}
+.tt-loy-m10-pending-desc{
+  margin:8px 0 0;
+  font-size:.8rem;
+  line-height:1.42;
+  color:rgba(255, 255, 255, .78);
+}
+.tt-loy-m10-tier-top{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+}
+.tt-loy-m10-tier-id{
+  display:flex;
+  align-items:center;
+  gap:12px;
+  min-width:0;
+}
+.tt-loy-m10-medal{
+  flex-shrink:0;
+  filter:drop-shadow(0 3px 6px rgba(0, 0, 0, .25));
+}
+.tt-loy-m10-tier-stack{
+  display:flex;
+  flex-direction:column;
+  gap:1px;
+  min-width:0;
+}
+.tt-loy-m10-tier-name{
+  font-size:1.32rem;
+  font-weight:800;
+  line-height:1.2;
+  color:#FFFFFF;
+}
+.tt-loy-m10-prog-box{
+  margin-top:14px;
+}
+.tt-loy-m10-prog-track{
+  position:relative;
+  height:5px;
+  border-radius:999px;
+  background:rgba(255, 255, 255, .2);
+  overflow:visible;
+}
+.tt-loy-m10-prog-fill{
+  height:100%;
+  border-radius:999px;
+  background:linear-gradient(90deg, #E8C677 0%, #F5DA9A 100%);
+  transition:width .25s ease;
+}
+.tt-loy-m10-prog-thumb{
+  position:absolute;
+  top:50%;
+  width:11px;
+  height:11px;
+  border-radius:999px;
+  background:#F3D38C;
+  box-shadow:0 0 0 3px rgba(243, 211, 140, .26);
+  transform:translate(-50%, -50%);
+}
+.tt-loy-m10-prog-ends{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-top:10px;
+  font-size:.82rem;
+  color:rgba(255, 255, 255, .84);
+}
+.tt-loy-m10-prog-need{
+  margin:6px 0 0;
+  font-size:.84rem;
+  line-height:1.4;
+  color:rgba(255, 255, 255, .94);
+}
+.tt-loy-m10-gold-emph{
+  color:#F3D38C;
+  font-weight:800;
+}
+.tt-loy-m10-prog-keep{
+  margin:4px 0 0;
+  font-size:.8rem;
+  line-height:1.4;
+  color:rgba(255, 255, 255, .74);
+}
+.tt-loy-m10-prog-floor{
+  margin:6px 0 0;
+  font-size:.78rem;
+  line-height:1.38;
+  color:#FCE8B2;
+  background:rgba(255, 255, 255, .1);
+  border-radius:8px;
+  padding:5px 9px;
+}
+
+/* Kho ưu đãi Section + 2 Ticket-Stub Voucher Cards */
+.tt-loy-m10-vault{
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+}
+.tt-loy-m10-sec-head{
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:10px;
+}
+.tt-loy-m10-sec-title-col{
+  min-width:0;
+}
+.tt-loy-m10-sec-title{
+  margin:0;
+  font-size:1.32rem;
+  font-weight:800;
+  color:#133C31;
+  line-height:1.2;
+}
+.tt-loy-m10-sec-sub{
+  margin:3px 0 0;
+  font-size:.84rem;
+  color:#556860;
+}
+.tt-loy-m10-ticket-grid{
+  display:grid;
+  grid-template-columns:1fr;
+  gap:12px;
+}
+.tt-loy-m10-ticket-wrap{
+  background:#FFFFFF;
+  border:1px solid #E5E7E2;
+  border-radius:16px;
+  box-shadow:0 2px 8px rgba(19, 60, 49, .04);
+  overflow:hidden;
+}
+.tt-loy-m10-ticket{
+  display:flex;
+  align-items:stretch;
+  min-height:112px;
+  position:relative;
+}
+.tt-loy-m10-ticket-stub{
+  width:92px;
+  flex:0 0 92px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  position:relative;
+  border-right:1.5px dashed #E1DDD6;
+}
+.tt-loy-m10-ticket-stub.is-birthday{
+  background:#FDEEE8;
+}
+.tt-loy-m10-ticket-stub.is-welcome{
+  background:#E4F4EC;
+}
+.tt-loy-m10-ticket-stub::before,
+.tt-loy-m10-ticket-stub::after{
+  content:"";
+  position:absolute;
+  right:-8px;
+  width:15px;
+  height:15px;
+  border-radius:999px;
+  background:#F6F5F0;
+  border:1px solid #E5E7E2;
+  z-index:2;
+}
+.tt-loy-m10-ticket-stub::before{
+  top:-8px;
+}
+.tt-loy-m10-ticket-stub::after{
+  bottom:-8px;
+}
+.tt-loy-m10-ticket-body{
+  flex:1 1 auto;
+  min-width:0;
+  padding:14px 16px;
+  display:flex;
+  flex-direction:column;
+  justify-content:space-between;
+  gap:4px;
+  background:#FFFFFF;
+}
+.tt-loy-m10-ticket-top{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+}
+.tt-loy-m10-ticket-title{
+  font-size:.98rem;
+  font-weight:750;
+  color:#133C31;
+  line-height:1.25;
+  min-width:0;
+}
+.tt-loy-m10-ticket-badge{
+  display:inline-flex;
+  align-items:center;
+  padding:3px 10px;
+  border-radius:999px;
+  font-size:.76rem;
+  font-weight:700;
+  white-space:nowrap;
+  flex-shrink:0;
+}
+.tt-loy-m10-ticket-badge.is-birthday{
+  background:#FCEBE5;
+  color:#9A412C;
+}
+.tt-loy-m10-ticket-badge.is-closed{
+  background:#FBF3E0;
+  color:#8C5E1A;
+}
+.tt-loy-m10-ticket-badge.is-open{
+  background:#E3F3EB;
+  color:#13533F;
+}
+.tt-loy-m10-ticket-amt{
+  font-size:1.58rem;
+  font-weight:850;
+  color:#133C31;
+  letter-spacing:-.02em;
+  line-height:1.15;
+  font-variant-numeric:tabular-nums;
+}
+.tt-loy-m10-ticket-bot{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-top:2px;
+}
+.tt-loy-m10-ticket-meta{
+  font-size:.82rem;
+  color:#586B63;
+  min-width:0;
+}
+.tt-loy-m10-ticket-detail-btn{
+  font-size:.84rem;
+  padding:2px 0;
+}
+.tt-loy-m10-ticket-detail{
+  padding:12px 16px;
+  border-top:1px dashed #E5E7E2;
+  background:#FAFBF9;
+  font-size:.84rem;
+}
+.tt-loy-m10-ticket-detail p{
+  margin:0 0 6px;
+}
+.tt-loy-m10-ticket-detail p:last-child{
+  margin-bottom:0;
+}
+.tt-loy-m10-claim-btn{
+  margin-top:8px;
+}
+
+/* Đổi điểm lấy voucher Card ([10.1] — 4 Denomination Tiles + Shortfall / Eligible CTA + Inline Confirm) */
+.tt-loy-m10-redeem-card{
+  background:#FFFFFF;
+  border:1px solid #E5E7E2;
+  border-radius:16px;
+  padding:18px 18px 16px;
+  box-shadow:0 2px 8px rgba(19, 60, 49, .04);
+}
+.tt-loy-m10-redeem-layout{
+  display:grid;
+  grid-template-columns:1fr;
+  gap:14px;
+}
+.tt-loy-m10-redeem-title{
+  margin:0;
+  font-size:1.08rem;
+  font-weight:800;
+  color:#133C31;
+  line-height:1.25;
+}
+.tt-loy-m10-redeem-sub{
+  margin:4px 0 0;
+  font-size:.84rem;
+  color:#586B63;
+}
+.tt-loy-m10-redeem-main{
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+  min-width:0;
+}
+.tt-loy-m10-redeem-grid{
+  display:grid;
+  grid-template-columns:repeat(2, minmax(0, 1fr));
+  gap:10px;
+}
+.tt-loy-m10-redeem-tile{
+  display:flex;
+  flex-direction:row;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  width:100%;
+  min-height:48px;
+  padding:11px 13px;
+  border-radius:12px;
+  border:1px solid #E1E6E3;
+  background:#F9FAF8;
+  cursor:pointer;
+  font:inherit;
+  text-align:left;
+  transition:border-color .16s ease, background-color .16s ease, box-shadow .16s ease, opacity .16s ease;
+}
+.tt-loy-m10-redeem-tile.is-insufficient{
+  background:#F8F9F7;
+  border-color:#E4E8E5;
+  opacity:.72;
+}
+.tt-loy-m10-redeem-tile.is-insufficient .tt-loy-m10-tile-vnd{
+  color:#2F4B42;
+}
+.tt-loy-m10-redeem-tile.is-insufficient .tt-loy-m10-tile-pts{
+  color:#6D7E77;
+}
+.tt-loy-m10-redeem-tile.is-insufficient.is-selected{
+  opacity:1;
+  background:#F2F8F5;
+  border:1.5px solid #1E614E;
+}
+.tt-loy-m10-redeem-tile.is-eligible{
+  opacity:1;
+  background:#FFFFFF;
+  border:1.5px solid #2A735D;
+  box-shadow:0 2px 6px rgba(19, 60, 49, .06);
+}
+.tt-loy-m10-redeem-tile.is-eligible:hover{
+  background:#F3FAF6;
+  border-color:#133C31;
+}
+.tt-loy-m10-redeem-tile.is-eligible.is-selected{
+  background:#EBF5F0;
+  border:2px solid #133C31;
+  box-shadow:0 0 0 3px rgba(19, 60, 49, .09);
+}
+.tt-loy-m10-redeem-tile:disabled{
+  cursor:not-allowed;
+  opacity:.55;
+}
+.tt-loy-m10-tile-vnd{
+  font-size:.98rem;
+  font-weight:800;
+  color:#133C31;
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+}
+.tt-loy-m10-tile-pts{
+  font-size:.82rem;
+  font-weight:600;
+  color:#4B6058;
+  white-space:nowrap;
+}
+.tt-loy-m10-redeem-footer{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.tt-loy-m10-shortfall{
+  margin:0;
+  font-size:.88rem;
+  color:#344841;
+  line-height:1.4;
+}
+.tt-loy-m10-shortfall-num{
+  color:#133C31;
+  font-weight:800;
+}
+.tt-loy-m10-redeem-cta-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:wrap;
+}
+.tt-loy-m10-elig-hint{
+  margin:0;
+  font-size:.84rem;
+  color:#245243;
+  font-weight:600;
+}
+.tt-loy-m10-redeem-btn{
+  background:#133C31 !important;
+  border:1px solid #133C31 !important;
+  color:#FFFFFF !important;
+  font-weight:750 !important;
+  padding:9px 18px !important;
+  border-radius:10px !important;
+  min-height:40px;
+}
+.tt-loy-m10-redeem-btn:hover:not(:disabled){
+  background:#0D2E25 !important;
+  border-color:#0D2E25 !important;
+}
+.tt-loy-m10-confirm-box{
+  padding:12px 14px;
+  border-radius:12px;
+  border:1px solid #C6DFD3;
+  background:#F4F9F6;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.tt-loy-m10-confirm-title{
+  font-size:.92rem;
+  color:#133C31;
+}
+.tt-loy-m10-confirm-desc{
+  margin:0;
+  font-size:.83rem;
+  color:#2B453C;
+  line-height:1.45;
+}
+.tt-loy-m10-confirm-acts{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.tt-loy-m10-cancel-btn{
+  min-height:40px;
+  border-radius:10px !important;
+}
+.tt-loy-m10-redeem-feedback{
+  margin:0;
+  padding:9px 12px;
+  border-radius:10px;
+  font-size:.84rem;
+  font-weight:650;
+}
+.tt-loy-m10-redeem-feedback.is-success{
+  background:#E7F6EE;
+  border:1px solid #B7E0CB;
+  color:#114B39;
+}
+.tt-loy-m10-redeem-feedback.is-error{
+  background:#FEF2F2;
+  border:1px solid #FECACA;
+  color:#991B1B;
+}
+.tt-loy-m10-owned-list{
+  margin:0;
+}
+
+@media (max-width: 540px){
+  .tt-loy-m10-guide-pills{
+    grid-template-columns:1fr;
+  }
+  .tt-loy-m10-ticket-stub{
+    width:78px;
+    flex:0 0 78px;
+  }
+  .tt-loy-m10-ticket-body{
+    padding:12px 13px;
+  }
+  .tt-loy-m10-ticket-amt{
+    font-size:1.42rem;
+  }
+  .tt-loy-m10-redeem-tile{
+    padding:10px 10px;
+  }
+  .tt-loy-m10-tile-vnd{
+    font-size:.9rem;
+  }
+  .tt-loy-m10-tile-pts{
+    font-size:.76rem;
+  }
+}
+
+/* Desktop M10 Layout (IMG_29: 3-column horizontal member card, 2-column tickets, horizontal 4-tile redeem bar) */
+@media (min-width: 860px){
+  .tt-loy-m10-ticket-grid{
+    grid-template-columns:repeat(2, minmax(0, 1fr));
+    gap:16px;
+  }
+}
+@media (min-width: 960px){
+  .tt-loy-m10-member-card{
+    padding:26px 28px;
+  }
+  .tt-loy-m10-member-grid{
+    grid-template-columns:minmax(185px, 0.9fr) minmax(210px, 1.05fr) minmax(320px, 1.65fr);
+    align-items:center;
+  }
+  .tt-loy-m10-col-usable{
+    padding-right:24px;
+  }
+  .tt-loy-m10-col-pending{
+    padding:0 24px;
+    border-left:1px solid rgba(255, 255, 255, .16);
+  }
+  .tt-loy-m10-col-tier{
+    grid-column:auto;
+    margin-top:0;
+    padding-top:0;
+    padding-left:28px;
+    border-top:0;
+    border-left:1px solid rgba(255, 255, 255, .16);
+  }
+  .tt-loy-m10-redeem-card{
+    padding:20px 24px;
+  }
+  .tt-loy-m10-redeem-layout{
+    grid-template-columns:minmax(215px, 0.72fr) minmax(0, 1.55fr);
+    gap:22px;
+    align-items:start;
+  }
+  .tt-loy-m10-redeem-grid{
+    grid-template-columns:repeat(4, minmax(0, 1fr));
+    gap:10px;
+  }
+  .tt-loy-m10-redeem-tile{
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    text-align:center;
+    gap:3px;
+    padding:12px 10px;
+    min-height:60px;
+  }
+}

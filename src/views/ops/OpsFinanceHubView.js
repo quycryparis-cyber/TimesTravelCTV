@@ -532,6 +532,28 @@ function canActorMutateFinanceVouchers(actor = {}) {
   );
 }
 
+const VALID_RECONCILE_TAB_SET = new Set([
+  'PTC', 'PT', 'PC', 'RECONCILE_2027', 'UNALLOCATED', 'CQ', 'FUND_LEDGER', 'REVIEW_QUEUE', 'IMPORT_SHEET', 'QR_STAFF_POINTS'
+]);
+
+function resolveReconcileTabFromParams(p = {}) {
+  if (!p || typeof p !== 'object') return '';
+  const aliases = { PENDING_RECEIPT: 'PTC', RECEIPT: 'PT', PAYMENT: 'PC' };
+  const norm = (raw) => {
+    const u = String(raw || '').trim().toUpperCase();
+    const mapped = aliases[u] || u;
+    return VALID_RECONCILE_TAB_SET.has(mapped) ? mapped : '';
+  };
+  const byTab = norm(p.tab);
+  if (byTab) return byTab;
+  const byVoucher = norm(p.voucherType);
+  if (byVoucher) return byVoucher;
+  const dir = String(p.direction || '').trim().toLowerCase();
+  if (dir === 'in') return 'PT';
+  if (dir === 'out') return 'PC';
+  return '';
+}
+
 function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}, rawParams = {}) {
   const sec = String(rawSection || '').trim().toLowerCase();
   const sub = String(rawSubTab || '').trim().toLowerCase();
@@ -597,7 +619,7 @@ function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}, rawParams = {})
   }
 
   if (!sec || sec === 'hub' || sec === 'overview' || sec === 'home' || sec === 'finance') {
-    if (sub === 'vouchers' || sub === 'reconcile_2027' || sub === 'pending_receipt' || sub === 'receipt' || sub === 'payment') {
+    if (sub === 'vouchers' || sub === 'reconcile' || sub === 'reconcile_2027' || sub === 'pending_receipt' || sub === 'receipt' || sub === 'payment') {
       return { zone: 'reconcile', subTab: 'reconcile_2027' };
     }
     if (sub === 'vat' || sub === 'vat_invoices' || sub === 'invoices') {
@@ -608,6 +630,9 @@ function resolveZoneAndSubTab(rawSection, rawSubTab, actor = {}, rawParams = {})
     }
     if (sub === 'director_debt') {
       return { zone: 'debts', subTab: allowDirector ? 'director_debt' : 'customer_supplier_debt' };
+    }
+    if (sub === 'debts' || sub === 'congno' || sub === 'customer_supplier_debt') {
+      return { zone: 'debts', subTab: 'customer_supplier_debt' };
     }
     return { zone: 'hub', subTab: '' };
   }
@@ -2401,9 +2426,10 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         } else {
           const mod = await import('./OpsReconcileView.js');
           if (destroyed || seq !== renderSeq) return;
+          const resolvedTab = resolveReconcileTabFromParams(subParams);
           maybeCleanup = await mod.renderOpsReconcileView(subHost, childCtx, {
             ...subParams,
-            tab: subParams.tab || subParams.voucherType || '',
+            ...(resolvedTab ? { tab: resolvedTab, voucherType: subParams.voucherType || resolvedTab } : { tab: '' }),
             mode: 'thuchi'
           });
         }
@@ -2413,10 +2439,22 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         } else {
           const mod = await import('./OpsReconcileView.js');
           if (destroyed || seq !== renderSeq) return;
-          maybeCleanup = await mod.renderOpsReconcileView(subHost, childCtx, {
+          const debtChildParams = {
             ...subParams,
             mode: 'congno'
-          });
+          };
+          const isCustomerDebtFlow = (
+            String(debtChildParams.debtSide || '').trim().toLowerCase() === 'customer'
+            || String(debtChildParams.debtType || '').trim().toLowerCase() === 'customer_receivable'
+            || String(debtChildParams.debtTab || '').trim().toUpperCase() === 'RECEIVABLE'
+            || debtChildParams.onlyRemainingPositive === true
+          );
+          if (isCustomerDebtFlow) {
+            delete debtChildParams.fundAccountGroup;
+            delete debtChildParams.accountGroup;
+            delete debtChildParams.fundSource;
+          }
+          maybeCleanup = await mod.renderOpsReconcileView(subHost, childCtx, debtChildParams);
         }
       } else if (zoneDef.id === 'payroll_commissions') {
         if (effectiveSubTab === 'payroll_multi_period') {

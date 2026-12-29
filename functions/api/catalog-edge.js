@@ -1070,30 +1070,63 @@ export function normalizeIndexItemsWithEffectiveWindows(items = [], todayIso = t
       const f = String(w.f || w.stayFrom || w.validFrom || w.from || '').slice(0, 10);
       const t = String(w.t || w.stayTo || w.validTo || w.to || '').slice(0, 10);
       const b = String(w.b || w.bookTo || w.bookingTo || '').slice(0, 10);
+      const bf = String(w.bf || w.bookFrom || w.bookingFrom || '').slice(0, 10);
       const entry = {
         f: ISO_DATE_RX.test(f) ? f : '',
         t: ISO_DATE_RX.test(t) ? t : '',
         b: ISO_DATE_RX.test(b) ? b : '',
         p
       };
+      if (ISO_DATE_RX.test(bf)) entry.bf = bf;
       if (w.k) entry.k = String(w.k).slice(0, 24);
+      if (w.m || w.market) entry.m = String(w.m || w.market).slice(0, 24);
+      if (w.seg || w.segment) entry.seg = String(w.seg || w.segment).slice(0, 16);
+      const leadNum = Number(w.lead ?? w.minLeadDays ?? 0);
+      if (Number.isFinite(leadNum) && leadNum > 0) entry.lead = Math.round(leadNum);
+      const mrNum = Number(w.mr ?? w.minRooms ?? 0);
+      if (Number.isFinite(mrNum) && mrNum >= 2) entry.mr = Math.round(mrNum);
+      const mnNum = Number(w.mn ?? w.minNights ?? 0);
+      if (Number.isFinite(mnNum) && mnNum >= 2) entry.mn = Math.round(mnNum);
+      if (w.cond) entry.cond = String(w.cond).slice(0, 120);
+      if (w.bookingWindowUnverified === true) entry.bookingWindowUnverified = true;
+      if (w.bookingReason) entry.bookingReason = String(w.bookingReason).slice(0, 120);
       compact.push(entry);
-      if (compact.length >= 12) break;
+      if (compact.length >= 16) break;
     }
     if (!compact.length) return item;
 
     const active = compact.filter((w) => (!w.b || w.b >= today) && (!w.t || w.t >= today));
     if (active.length) {
-      const current = active.filter((w) => !w.f || w.f <= today);
-      const pool = current.length ? current : active;
-      let bestPrice = Infinity;
-      for (const w of pool) {
-        if (w.p < bestPrice) bestPrice = w.p;
+      // Thẻ 32 M12 [12.1] Phương án A: lấy giá thấp nhất mọi kỳ mở bán hợp lệ (bỏ w.f <= today),
+      // loại GIT / minRooms >= 2 / Early Bird / Inbound-only / chưa rõ ngày mở đặt, ưu tiên minNights <= 1.
+      const standardFit = active.filter((w) => {
+        if (w.bookingWindowUnverified === true) return false;
+        if (w.bf && w.bf > today) return false;
+        if (String(w.seg || '').toUpperCase() === 'GIT') return false;
+        if (Number(w.mr || 0) >= 2) return false;
+        if (Number(w.lead || 0) > 0) return false;
+        if (String(w.m || '').toLowerCase() === 'inbound') return false;
+        return true;
+      });
+      if (standardFit.length) {
+        const noMinNights = standardFit.filter((w) => !(Number(w.mn || 0) >= 2));
+        const pool = noMinNights.length ? noMinNights : standardFit;
+        let bestWin = null;
+        for (const w of pool) {
+          if (!bestWin || w.p < bestWin.p) bestWin = w;
+        }
+        const bestMn = bestWin && Number(bestWin.mn || 0) >= 2 ? Number(bestWin.mn) : null;
+        return {
+          ...item,
+          effectiveRateWindows: compact,
+          minPrice: bestWin ? bestWin.p : item.minPrice,
+          ...(bestMn ? { fromPriceMinNights: bestMn, minNightsLabel: `Tối thiểu ${bestMn} đêm` } : {})
+        };
       }
       return {
         ...item,
         effectiveRateWindows: compact,
-        minPrice: Number.isFinite(bestPrice) ? bestPrice : item.minPrice
+        minPrice: null
       };
     }
     const hasExplicitErw = Array.isArray(item.effectiveRateWindows) && item.effectiveRateWindows.length > 0;

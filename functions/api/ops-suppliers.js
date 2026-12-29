@@ -894,35 +894,949 @@ const SERVICE_TYPE_SHEET_LABELS_VI = Object.freeze({
   other: 'Dịch vụ khác'
 });
 
+const KS_TOAN_QUOC_TAB_SPEC = Object.freeze({
+  spreadsheetId: SERVICE_SUPPLIER_MASTER_SHEET_ID,
+  title: 'KS TOÀN QUỐC',
+  gid: 1901000001,
+  headerRow: 5,
+  dataStartRow: 6,
+  readRangeA1: 'A5:T1000',
+  colCount: 20,
+  colIndex: Object.freeze({
+    A: 0,
+    B: 1,
+    C: 2,
+    D: 3,
+    E: 4,
+    F: 5,
+    S: 18,
+    T: 19
+  })
+});
+
+const KS_TOAN_QUOC_NON_HOTEL_CODE_RE = /^(?:VMB|VE|XE|NH|TOUR|DT|TT|MB|LT|KHAC|DV|AG|KK)[-_]?\d/i;
+const KS_TOAN_QUOC_HOTEL_CODE_RE = /^(?:KS|V|NCC)[-_]?\d/i;
+
+function formatOptionalStarRatingInput(raw) {
+  if (raw === undefined || raw === null) return '';
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0 || raw > 6) return '';
+    return `${raw}*`;
+  }
+  const clean = sanitizeOpsText(String(raw), 24);
+  return clean;
+}
+
+function extractRealSupplierMien(supplierDoc = {}) {
+  const raw = supplierDoc?.mien ?? supplierDoc?.macroRegion ?? supplierDoc?.regionGroup ?? '';
+  return sanitizeOpsText(raw, 60);
+}
+
+function extractRealSupplierStarRating(supplierDoc = {}) {
+  const raw = supplierDoc?.starRating ?? supplierDoc?.stars ?? supplierDoc?.hotelStars ?? supplierDoc?.hangSao;
+  return formatOptionalStarRatingInput(raw);
+}
+
 /**
- * Automatic Web -> Sheet 2-tab writeback when creating or editing a supplier on Web:
+ * Strict hotel scope guard for `KS TOÀN QUỐC` (gid=1901000001):
+ * - ONLY `serviceType === 'hotel'` (or valid hotel code when serviceType is omitted)
+ * - HARD-BLOCKS all 7 service supplier prefixes (VMB*, VE*, XE*, NH*, TOUR*, DT*, TT*)
+ *   and any `serviceType !== 'hotel'`, Pilot records, aliases, or inactive records.
+ */
+function classifyKsToanQuocHotelEligibility(supplierDoc = {}) {
+  if (!supplierDoc || typeof supplierDoc !== 'object') {
+    return { eligible: false, reason: 'INVALID_SUPPLIER_DOC' };
+  }
+  const supplierCode = cleanOpsDocId(supplierDoc.supplierCode || supplierDoc.id || '', 40).toUpperCase();
+  if (!supplierCode) {
+    return { eligible: false, reason: 'NO_SUPPLIER_CODE' };
+  }
+  if (supplierDoc.isAliasRedirect === true) {
+    return { eligible: false, reason: 'ALIAS_REDIRECT' };
+  }
+  if (supplierDoc.active === false) {
+    return { eligible: false, reason: 'INACTIVE_SUPPLIER' };
+  }
+  if (isPilotSupplierRecord(supplierDoc)) {
+    return { eligible: false, reason: 'PILOT_EXCLUDED' };
+  }
+  const rawServiceType = String(supplierDoc.serviceType || '').trim().toLowerCase();
+  if (rawServiceType && rawServiceType !== 'hotel') {
+    return { eligible: false, reason: 'NON_HOTEL_SERVICE_TYPE' };
+  }
+  if (KS_TOAN_QUOC_NON_HOTEL_CODE_RE.test(supplierCode)) {
+    return { eligible: false, reason: 'NON_HOTEL_SUPPLIER_CODE_PREFIX' };
+  }
+  if (isTicketServiceSupplierRecord(supplierDoc) || isPaymentServiceOnlySupplier(supplierDoc)) {
+    return { eligible: false, reason: 'SERVICE_SUPPLIER_EXCLUDED' };
+  }
+  if (!rawServiceType && !KS_TOAN_QUOC_HOTEL_CODE_RE.test(supplierCode)) {
+    return { eligible: false, reason: 'NON_HOTEL_SERVICE_TYPE' };
+  }
+  return { eligible: true, reason: 'OK' };
+}
+
+/**
+ * Pure deterministic M11 planner for tab `KS TOÀN QUỐC` (gid=1901000001, A5:T1000).
+ * Sole match key: immutable `ID WEB` in Column T (index 19, `facilityId`).
+ * - Fail-Closed header check on Row 5: S = `MÃ NCC WEB` & T = `ID WEB`.
+ * - Skips every row where BOTH S and T are blank (100% preserves 25 hidden/alias backup rows & blank row R209).
+ * - Case 1 (exactly 1 row matches T):
+ *     - If S conflicts with another row (T !== facilityId): STOP & queue CONFLICT_S_ASSIGNED_TO_OTHER_T.
+ *     - If S === supplierCode: NOOP (0 HTTP writes).
+ *     - If S !== supplierCode: update ONLY single cell `S<row>`, NEVER touching A..R or T.
+ * - Case 2 (0 rows match T):
+ *     - If S already exists on any other row: STOP & queue CONFLICT_S_ALREADY_EXISTS (never merge by name/Tourkit/alias).
+ *     - Otherwise append 1 new row after last row with real content in A..T:
+ *       required B (region), D (name), S (supplierCode), T (facilityId);
+ *       optional ONLY when real Web data exists (else ""): A (mien), C (starRating), F (bookingEmail);
+ *       E and G..R stay empty "".
+ * - Case 3 (>= 2 rows match T, missing facilityId, or S conflict):
+ *     - STOP immediately (0 overwrites), emit SUPPLIER_KS_TOAN_QUOC_CONFLICT for Founder queue.
+ */
+export function planKsToanQuocSync({
+  suppliers = [],
+  ksValues = [],
+  tabTitle = KS_TOAN_QUOC_TAB_SPEC.title
+} = {}) {
+  const safeTabTitle = String(tabTitle || KS_TOAN_QUOC_TAB_SPEC.title).trim() || KS_TOAN_QUOC_TAB_SPEC.title;
+  const escapedTab = safeTabTitle.replace(/'/g, "''");
+  const rows = Array.isArray(ksValues) ? ksValues : [];
+  const headerRow = Array.isArray(rows[0]) ? rows[0] : [];
+  const rawHeaderS = sanitizeOpsText(headerRow[KS_TOAN_QUOC_TAB_SPEC.colIndex.S] || '', 80);
+  const rawHeaderT = sanitizeOpsText(headerRow[KS_TOAN_QUOC_TAB_SPEC.colIndex.T] || '', 80);
+  const foldS = foldVi(rawHeaderS);
+  const foldT = foldVi(rawHeaderT);
+  const headerValid = Boolean(
+    (foldS === 'ma ncc web' || (foldS.includes('ma ncc') && foldS.includes('web')))
+    && (foldT === 'id web' || (foldT.includes('id') && foldT.includes('web')))
+  );
+
+  if (!headerValid) {
+    return {
+      ok: false,
+      error: 'KS_TOAN_QUOC_HEADER_MISMATCH',
+      headerValid: false,
+      headerRowNumber: KS_TOAN_QUOC_TAB_SPEC.headerRow,
+      detectedHeaderS: rawHeaderS,
+      detectedHeaderT: rawHeaderT,
+      tabTitle: safeTabTitle,
+      gid: KS_TOAN_QUOC_TAB_SPEC.gid,
+      plannedUpdates: [],
+      plannedAppends: [],
+      skippedNoops: [],
+      conflicts: [],
+      preservedBlankRows: [],
+      excludedNonHotels: [],
+      batchUpdates: [],
+      lastNonEmptyRowBefore: KS_TOAN_QUOC_TAB_SPEC.headerRow,
+      lastNonEmptyRowAfter: KS_TOAN_QUOC_TAB_SPEC.headerRow,
+      summary: {
+        totalInputSuppliers: Array.isArray(suppliers) ? suppliers.length : 0,
+        eligibleHotelCount: 0,
+        plannedUpdateCount: 0,
+        plannedAppendCount: 0,
+        skippedNoopCount: 0,
+        conflictCount: 0,
+        preservedBlankRowCount: 0,
+        preservedEmptyRowCount: 0,
+        preservedBlankStCount: 0,
+        excludedNonHotelCount: 0
+      }
+    };
+  }
+
+  const rowsByT = new Map();
+  const rowsByS = new Map();
+  const preservedBlankRows = [];
+  let preservedEmptyRowCount = 0;
+  let preservedBlankStCount = 0;
+  let lastNonEmptyRowNumber = KS_TOAN_QUOC_TAB_SPEC.headerRow;
+
+  const pushMapEntry = (map, key, entry) => {
+    if (!key) return;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(entry);
+  };
+
+  for (let i = 1; i < rows.length; i += 1) {
+    const r = Array.isArray(rows[i]) ? rows[i] : [];
+    const rowNumber = KS_TOAN_QUOC_TAB_SPEC.headerRow + i;
+    const hasAnyContent = r.some((cell) => String(cell ?? '').trim() !== '');
+    if (hasAnyContent) {
+      lastNonEmptyRowNumber = rowNumber;
+    }
+
+    const colS = cleanOpsDocId(String(r[KS_TOAN_QUOC_TAB_SPEC.colIndex.S] || '').trim().toUpperCase(), 40).toUpperCase();
+    const colT = cleanOpsDocId(String(r[KS_TOAN_QUOC_TAB_SPEC.colIndex.T] || '').trim(), 96);
+    const hotelName = sanitizeOpsText(r[KS_TOAN_QUOC_TAB_SPEC.colIndex.D] || '', 160);
+
+    // Strictly skip every row where BOTH S and T are blank (preserves 25 hidden/alias rows & blank row R209)
+    if (!colS && !colT) {
+      if (!hasAnyContent) {
+        preservedEmptyRowCount += 1;
+        preservedBlankRows.push({ rowNumber, kind: 'blank_row' });
+      } else {
+        preservedBlankStCount += 1;
+        preservedBlankRows.push({ rowNumber, kind: 'blank_st_preserved_row', hotelName });
+      }
+      continue;
+    }
+
+    const rowEntry = { rowNumber, colS, colT, hotelName };
+    if (colT) pushMapEntry(rowsByT, colT, rowEntry);
+    if (colS) pushMapEntry(rowsByS, colS, rowEntry);
+  }
+
+  const lastNonEmptyRowBefore = lastNonEmptyRowNumber;
+  const plannedUpdates = [];
+  const plannedAppends = [];
+  const skippedNoops = [];
+  const conflicts = [];
+  const excludedNonHotels = [];
+  const batchUpdates = [];
+  const batchAssignedT = new Map();
+  const batchAssignedS = new Map();
+  let eligibleHotelCount = 0;
+
+  const inputList = Array.isArray(suppliers) ? suppliers : [];
+  for (const sup of inputList) {
+    const elig = classifyKsToanQuocHotelEligibility(sup);
+    if (!elig.eligible) {
+      excludedNonHotels.push({
+        supplierCode: cleanOpsDocId(sup?.supplierCode || sup?.id || '', 40).toUpperCase(),
+        facilityId: cleanOpsDocId(sup?.facilityId || sup?.catalogHotelId || sup?.supplierId || '', 96),
+        serviceType: String(sup?.serviceType || '').trim().toLowerCase(),
+        name: sanitizeOpsText(sup?.name || sup?.supplierName || '', 160),
+        reason: elig.reason
+      });
+      continue;
+    }
+
+    eligibleHotelCount += 1;
+    const supplierCode = cleanOpsDocId(sup.supplierCode || sup.id || '', 40).toUpperCase();
+    const facilityId = cleanOpsDocId(sup.facilityId || sup.catalogHotelId || sup.supplierId || '', 96);
+    const hotelName = sanitizeOpsText(sup.name || sup.supplierName || supplierCode, 160);
+
+    // Case 3a: Missing immutable ID WEB (facilityId) -> Fail-Closed STOP & queue for Founder
+    if (!facilityId) {
+      conflicts.push({
+        type: 'SUPPLIER_KS_TOAN_QUOC_CONFLICT',
+        status: 'MISSING_FACILITY_ID',
+        reason: 'MISSING_FACILITY_ID',
+        supplierCode,
+        facilityId: '',
+        hotelName,
+        rowNumbers: [],
+        message: `Khách sạn ${supplierCode} (${hotelName}) thiếu ID WEB (facilityId) — dừng ghi tab KS TOÀN QUỐC, chờ Founder kiểm tra.`
+      });
+      continue;
+    }
+
+    // Intra-batch deduplication / conflict protection
+    if (batchAssignedT.has(facilityId)) {
+      const prevCode = batchAssignedT.get(facilityId);
+      if (prevCode === supplierCode) {
+        const curMatches = rowsByT.get(facilityId) || [];
+        skippedNoops.push({
+          supplierCode,
+          facilityId,
+          rowNumber: curMatches[0]?.rowNumber || 0,
+          reason: 'ALREADY_IN_SYNC'
+        });
+      } else {
+        conflicts.push({
+          type: 'SUPPLIER_KS_TOAN_QUOC_CONFLICT',
+          status: 'DUPLICATE_T_IN_BATCH',
+          reason: 'DUPLICATE_T_IN_BATCH',
+          supplierCode,
+          facilityId,
+          hotelName,
+          rowNumbers: (rowsByT.get(facilityId) || []).map((m) => m.rowNumber),
+          existingCodes: [prevCode],
+          message: `ID WEB ${facilityId} xuất hiện với 2 mã NCC khác nhau trong cùng đợt đồng bộ (${prevCode} và ${supplierCode}) — dừng ghi.`
+        });
+      }
+      continue;
+    }
+
+    const matchesByT = rowsByT.get(facilityId) || [];
+
+    // Case 3b: Duplicate >= 2 rows sharing the same ID WEB (T) -> STOP & queue for Founder
+    if (matchesByT.length >= 2) {
+      conflicts.push({
+        type: 'SUPPLIER_KS_TOAN_QUOC_CONFLICT',
+        status: 'DUPLICATE_T_IN_SHEET',
+        reason: 'DUPLICATE_T_IN_SHEET',
+        supplierCode,
+        facilityId,
+        hotelName,
+        rowNumbers: matchesByT.map((m) => m.rowNumber),
+        existingCodes: matchesByT.map((m) => m.colS),
+        message: `ID WEB ${facilityId} bị trùng ${matchesByT.length} dòng trên tab KS TOÀN QUỐC (hàng ${matchesByT.map((m) => m.rowNumber).join(', ')}) — dừng ghi, chờ Founder xử lý.`
+      });
+      continue;
+    }
+
+    // Case 1: Exactly 1 row matches T === facilityId
+    if (matchesByT.length === 1) {
+      const target = matchesByT[0];
+      const sMatches = rowsByS.get(supplierCode) || [];
+      const otherRowsWithSameS = sMatches.filter((m) => m.rowNumber !== target.rowNumber);
+      const batchOtherT = batchAssignedS.has(supplierCode) && batchAssignedS.get(supplierCode) !== facilityId;
+
+      if (otherRowsWithSameS.length > 0 || batchOtherT) {
+        conflicts.push({
+          type: 'SUPPLIER_KS_TOAN_QUOC_CONFLICT',
+          status: 'CONFLICT_S_ASSIGNED_TO_OTHER_T',
+          reason: 'CONFLICT_S_ASSIGNED_TO_OTHER_T',
+          supplierCode,
+          facilityId,
+          hotelName,
+          targetRowNumber: target.rowNumber,
+          conflictingRows: otherRowsWithSameS.map((m) => ({
+            rowNumber: m.rowNumber,
+            colS: m.colS,
+            colT: m.colT,
+            hotelName: m.hotelName
+          })),
+          rowNumbers: [target.rowNumber, ...otherRowsWithSameS.map((m) => m.rowNumber)],
+          message: `Mã NCC ${supplierCode} đang thuộc dòng khác trên KS TOÀN QUỐC (hàng ${otherRowsWithSameS.map((m) => m.rowNumber).join(', ') || 'cùng đợt'}) — dừng ghi ô S${target.rowNumber}, chờ Founder xử lý.`
+        });
+        continue;
+      }
+
+      if (target.colS === supplierCode) {
+        skippedNoops.push({
+          supplierCode,
+          facilityId,
+          rowNumber: target.rowNumber,
+          reason: 'ALREADY_IN_SYNC'
+        });
+        batchAssignedT.set(facilityId, supplierCode);
+        batchAssignedS.set(supplierCode, facilityId);
+        continue;
+      }
+
+      // Update ONLY single cell S<row> — NEVER touch columns A..R or column T
+      const previousCode = target.colS;
+      const range = `'${escapedTab}'!S${target.rowNumber}`;
+      plannedUpdates.push({
+        action: 'update_col_s',
+        rowNumber: target.rowNumber,
+        range,
+        column: 'S',
+        previousCode,
+        supplierCode,
+        facilityId,
+        hotelName,
+        values: [[supplierCode]]
+      });
+      batchUpdates.push({ range, values: [[supplierCode]] });
+
+      // Update in-memory index so subsequent records in the same batch see the new S
+      if (previousCode && rowsByS.has(previousCode)) {
+        rowsByS.set(
+          previousCode,
+          rowsByS.get(previousCode).filter((m) => m.rowNumber !== target.rowNumber)
+        );
+      }
+      target.colS = supplierCode;
+      pushMapEntry(rowsByS, supplierCode, target);
+      batchAssignedT.set(facilityId, supplierCode);
+      batchAssignedS.set(supplierCode, facilityId);
+      continue;
+    }
+
+    // Case 2: 0 rows match T === facilityId -> check S conflict first, never match by name/Tourkit/alias
+    const sMatches = rowsByS.get(supplierCode) || [];
+    const batchOtherT = batchAssignedS.has(supplierCode) && batchAssignedS.get(supplierCode) !== facilityId;
+    if (sMatches.length > 0 || batchOtherT) {
+      conflicts.push({
+        type: 'SUPPLIER_KS_TOAN_QUOC_CONFLICT',
+        status: 'CONFLICT_S_ALREADY_EXISTS',
+        reason: 'CONFLICT_S_ALREADY_EXISTS',
+        supplierCode,
+        facilityId,
+        hotelName,
+        conflictingRows: sMatches.map((m) => ({
+          rowNumber: m.rowNumber,
+          colS: m.colS,
+          colT: m.colT,
+          hotelName: m.hotelName
+        })),
+        rowNumbers: sMatches.map((m) => m.rowNumber),
+        message: `Mã NCC ${supplierCode} đã tồn tại ở hàng ${sMatches.map((m) => m.rowNumber).join(', ') || 'cùng đợt'} với ID WEB khác/trống — dừng append ID WEB ${facilityId}, không tự ghép tên/Tourkit/alias.`
+      });
+      continue;
+    }
+
+    // Clean append after last row with real content in A..T
+    const colA = extractRealSupplierMien(sup);
+    const colB = sanitizeOpsText(sup.region || sup.area || '', 80);
+    const colC = extractRealSupplierStarRating(sup);
+    const colD = hotelName;
+    const colF = normalizeEmail(sup.bookingEmail || '');
+    const rowValues = [
+      colA, // A (0): Miền (chỉ khi có dữ liệu thật)
+      colB, // B (1): Khu vực (bắt buộc)
+      colC, // C (2): Hạng sao (chỉ khi có dữ liệu thật)
+      colD, // D (3): Tên KS (bắt buộc)
+      '',   // E (4): giữ trống
+      colF, // F (5): Email đặt phòng (chỉ khi có dữ liệu thật)
+      '', '', '', '', '', '', '', '', '', '', '', '', // G..R (6..17): giữ trống
+      supplierCode, // S (18): MÃ NCC WEB (bắt buộc)
+      facilityId    // T (19): ID WEB (bắt buộc)
+    ];
+
+    lastNonEmptyRowNumber = Math.max(lastNonEmptyRowNumber + 1, KS_TOAN_QUOC_TAB_SPEC.dataStartRow);
+    const appendRowNumber = lastNonEmptyRowNumber;
+    const range = `'${escapedTab}'!A${appendRowNumber}:T${appendRowNumber}`;
+
+    plannedAppends.push({
+      action: 'append_row',
+      rowNumber: appendRowNumber,
+      range,
+      supplierCode,
+      facilityId,
+      hotelName: colD,
+      region: colB,
+      optionalFilled: {
+        A_mien: colA,
+        C_starRating: colC,
+        F_bookingEmail: colF
+      },
+      values: [rowValues]
+    });
+    batchUpdates.push({ range, values: [rowValues] });
+
+    const appendedEntry = { rowNumber: appendRowNumber, colS: supplierCode, colT: facilityId, hotelName: colD };
+    pushMapEntry(rowsByT, facilityId, appendedEntry);
+    pushMapEntry(rowsByS, supplierCode, appendedEntry);
+    batchAssignedT.set(facilityId, supplierCode);
+    batchAssignedS.set(supplierCode, facilityId);
+  }
+
+  return {
+    ok: true,
+    headerValid: true,
+    headerRowNumber: KS_TOAN_QUOC_TAB_SPEC.headerRow,
+    detectedHeaderS: rawHeaderS,
+    detectedHeaderT: rawHeaderT,
+    tabTitle: safeTabTitle,
+    gid: KS_TOAN_QUOC_TAB_SPEC.gid,
+    plannedUpdates,
+    plannedAppends,
+    skippedNoops,
+    conflicts,
+    preservedBlankRows,
+    excludedNonHotels,
+    batchUpdates,
+    lastNonEmptyRowBefore,
+    lastNonEmptyRowAfter: lastNonEmptyRowNumber,
+    summary: {
+      totalInputSuppliers: inputList.length,
+      eligibleHotelCount,
+      plannedUpdateCount: plannedUpdates.length,
+      plannedAppendCount: plannedAppends.length,
+      skippedNoopCount: skippedNoops.length,
+      conflictCount: conflicts.length,
+      preservedBlankRowCount: preservedBlankRows.length,
+      preservedEmptyRowCount,
+      preservedBlankStCount,
+      excludedNonHotelCount: excludedNonHotels.length
+    }
+  };
+}
+
+async function recordKsToanQuocConflictsForFounder({
+  env,
+  saToken,
+  actor = null,
+  sheetId = SERVICE_SUPPLIER_MASTER_SHEET_ID,
+  tabTitle = KS_TOAN_QUOC_TAB_SPEC.title,
+  conflicts = [],
+  dryRun = false,
+  fetcher = fetch
+} = {}) {
+  if (dryRun === true || !Array.isArray(conflicts) || conflicts.length === 0) return [];
+  if (!saToken || !env?.FIREBASE_PROJECT_ID) return [];
+
+  const nowIso = new Date().toISOString();
+  const ticketIds = [];
+  const auditActor = actor && typeof actor === 'object'
+    ? actor
+    : { email: 'system:ks_toan_quoc_sync', name: 'KS TOAN QUOC Sync' };
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    for (const c of conflicts) {
+      const keyPart = cleanOpsDocId(
+        `${c.status || 'CONFLICT'}__${c.facilityId || 'NO_T'}__${c.supplierCode || 'NO_S'}`,
+        88
+      );
+      const ticketId = `KS_TQ_${keyPart}`;
+      ticketIds.push(ticketId);
+      tx.set(OPS_COLLECTIONS.RECONCILE_REVIEW_QUEUE, ticketId, {
+        id: ticketId,
+        itemId: ticketId,
+        type: 'SUPPLIER_KS_TOAN_QUOC_CONFLICT',
+        status: 'OPEN',
+        priority: 'HIGH',
+        targetRole: 'founder',
+        sheetId,
+        tabTitle,
+        gid: KS_TOAN_QUOC_TAB_SPEC.gid,
+        conflictStatus: c.status || 'CONFLICT',
+        reason: c.reason || c.status || 'CONFLICT',
+        supplierCode: c.supplierCode || '',
+        facilityId: c.facilityId || '',
+        hotelName: c.hotelName || '',
+        targetRowNumber: Number(c.targetRowNumber) || 0,
+        rowNumbers: Array.isArray(c.rowNumbers) ? c.rowNumbers : [],
+        conflictingRows: Array.isArray(c.conflictingRows) ? c.conflictingRows : [],
+        existingCodes: Array.isArray(c.existingCodes) ? c.existingCodes : [],
+        message: c.message || '',
+        detectedBy: String(auditActor.email || 'system'),
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+    }
+    appendOpsAuditInTx(tx, {
+      actor: auditActor,
+      action: 'SUPPLIER_KS_TOAN_QUOC_CONFLICT',
+      entityType: 'supplier_ks_toan_quoc_sync',
+      entityId: sheetId,
+      dataEnv: 'live',
+      detail: {
+        tabTitle,
+        gid: KS_TOAN_QUOC_TAB_SPEC.gid,
+        conflictCount: conflicts.length,
+        ticketIds,
+        conflicts: conflicts.slice(0, 20).map((c) => ({
+          status: c.status,
+          supplierCode: c.supplierCode,
+          facilityId: c.facilityId,
+          rowNumbers: c.rowNumbers
+        }))
+      }
+    });
+  }, { fetcher });
+
+  return ticketIds;
+}
+
+/**
+ * Sync eligible hotel supplier(s) (`serviceType === 'hotel'` ONLY) to tab `KS TOÀN QUỐC`
+ * (gid=1901000001, A5:T1000) on `NGUỒN HÀNG` using immutable Column T (`ID WEB` = `facilityId`).
+ * Supports `dryRun: true` (0 HTTP writes to Sheets & 0 Firestore writes) and Fail-Closed conflict queuing.
+ */
+export async function syncHotelToKsToanQuocTab({
+  env,
+  saToken,
+  actor = null,
+  suppliers = null,
+  supplierDoc = null,
+  sheetId: explicitSheetId = '',
+  ksValues: preloadedKsValues = null,
+  tabTitle: explicitTabTitle = '',
+  dryRun = false,
+  skipConflictQueueWrite = false,
+  fetcher = fetch
+} = {}) {
+  const supplierList = Array.isArray(suppliers)
+    ? suppliers
+    : (supplierDoc ? [supplierDoc] : []);
+
+  const candidateSheetId = String(
+    explicitSheetId
+    || resolveSupplierMasterSheetId(env, { supplierMasterSheetId: SERVICE_SUPPLIER_MASTER_SHEET_ID })
+    || SERVICE_SUPPLIER_MASTER_SHEET_ID
+  ).trim();
+  if (!candidateSheetId) {
+    return { ok: false, skipped: true, reason: 'NO_SHEET_ID', dryRun: dryRun === true, writeCallsCount: 0 };
+  }
+  if (await isForbiddenTargetSheetId(candidateSheetId)) {
+    throw Object.assign(new Error('Không được phép đồng bộ sang File Chuẩn BÁO GIÁ TOÀN QUỐC.'), {
+      status: 403,
+      code: 'FORBIDDEN_PRICE_SHEET'
+    });
+  }
+  assertNotForbiddenTemplateSheet(candidateSheetId, env);
+
+  // Early exit when no eligible hotels exist and no preloaded sheet snapshot needs inspection
+  const precheckExcluded = [];
+  let hasEligibleHotel = false;
+  for (const s of supplierList) {
+    const elig = classifyKsToanQuocHotelEligibility(s);
+    if (elig.eligible) {
+      hasEligibleHotel = true;
+    } else {
+      precheckExcluded.push({
+        supplierCode: cleanOpsDocId(s?.supplierCode || s?.id || '', 40).toUpperCase(),
+        facilityId: cleanOpsDocId(s?.facilityId || s?.catalogHotelId || s?.supplierId || '', 96),
+        serviceType: String(s?.serviceType || '').trim().toLowerCase(),
+        name: sanitizeOpsText(s?.name || s?.supplierName || '', 160),
+        reason: elig.reason
+      });
+    }
+  }
+  if (!hasEligibleHotel && !Array.isArray(preloadedKsValues)) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'NO_ELIGIBLE_HOTELS',
+      dryRun: dryRun === true,
+      sheetId: candidateSheetId,
+      tabTitle: explicitTabTitle || KS_TOAN_QUOC_TAB_SPEC.title,
+      gid: KS_TOAN_QUOC_TAB_SPEC.gid,
+      headerValid: true,
+      pushed: false,
+      writeCallsCount: 0,
+      writtenRangesCount: 0,
+      plannedUpdates: [],
+      plannedAppends: [],
+      skippedNoops: [],
+      conflicts: [],
+      preservedBlankRows: [],
+      excludedNonHotels: precheckExcluded,
+      queuedConflictTicketIds: [],
+      summary: {
+        totalInputSuppliers: supplierList.length,
+        eligibleHotelCount: 0,
+        plannedUpdateCount: 0,
+        plannedAppendCount: 0,
+        skippedNoopCount: 0,
+        conflictCount: 0,
+        preservedBlankRowCount: 0,
+        preservedEmptyRowCount: 0,
+        preservedBlankStCount: 0,
+        excludedNonHotelCount: precheckExcluded.length
+      }
+    };
+  }
+
+  let tabTitle = String(explicitTabTitle || KS_TOAN_QUOC_TAB_SPEC.title).trim() || KS_TOAN_QUOC_TAB_SPEC.title;
+  let ksValues = Array.isArray(preloadedKsValues) ? preloadedKsValues : null;
+  let token = '';
+
+  if (!ksValues) {
+    token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: dryRun === true });
+    try {
+      const metaRes = await fetcher(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(candidateSheetId)}?fields=sheets.properties(sheetId,title)`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (metaRes?.ok) {
+        const meta = await metaRes.json().catch(() => null);
+        tabTitle = resolveTabTitleByGid(meta, KS_TOAN_QUOC_TAB_SPEC.gid, tabTitle);
+      }
+    } catch {
+      // Fallback to canonical tab title
+    }
+    const safeTab = tabTitle.replace(/'/g, "''");
+    const readRange = `'${safeTab}'!${KS_TOAN_QUOC_TAB_SPEC.readRangeA1}`;
+    const readRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(candidateSheetId)}/values/${encodeURIComponent(readRange)}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!readRes || !readRes.ok) {
+      return {
+        ok: false,
+        dryRun: dryRun === true,
+        error: 'KS_TOAN_QUOC_READ_FAILED',
+        upstreamStatus: readRes?.status || 502,
+        sheetId: candidateSheetId,
+        tabTitle,
+        gid: KS_TOAN_QUOC_TAB_SPEC.gid,
+        pushed: false,
+        writeCallsCount: 0,
+        writtenRangesCount: 0,
+        plannedUpdates: [],
+        plannedAppends: [],
+        skippedNoops: [],
+        conflicts: [],
+        preservedBlankRows: [],
+        excludedNonHotels: precheckExcluded,
+        queuedConflictTicketIds: []
+      };
+    }
+    const readJson = await readRes.json().catch(() => null);
+    ksValues = Array.isArray(readJson?.values) ? readJson.values : [];
+  }
+
+  const plan = planKsToanQuocSync({ suppliers: supplierList, ksValues, tabTitle });
+  if (!plan.ok) {
+    return {
+      ...plan,
+      dryRun: dryRun === true,
+      sheetId: candidateSheetId,
+      pushed: false,
+      writeCallsCount: 0,
+      writtenRangesCount: 0,
+      queuedConflictTicketIds: []
+    };
+  }
+
+  if (dryRun === true) {
+    return {
+      ...plan,
+      ok: true,
+      dryRun: true,
+      sheetId: candidateSheetId,
+      pushed: false,
+      writeCallsCount: 0,
+      writtenRangesCount: 0,
+      queuedConflictTicketIds: []
+    };
+  }
+
+  let queuedConflictTicketIds = [];
+  if (plan.conflicts.length > 0 && !skipConflictQueueWrite) {
+    queuedConflictTicketIds = await recordKsToanQuocConflictsForFounder({
+      env,
+      saToken,
+      actor,
+      sheetId: candidateSheetId,
+      tabTitle: plan.tabTitle,
+      conflicts: plan.conflicts,
+      dryRun: false,
+      fetcher
+    }).catch(() => []);
+  }
+
+  if (plan.batchUpdates.length === 0) {
+    return {
+      ...plan,
+      ok: true,
+      dryRun: false,
+      sheetId: candidateSheetId,
+      pushed: false,
+      writeCallsCount: 0,
+      writtenRangesCount: 0,
+      queuedConflictTicketIds
+    };
+  }
+
+  if (!token) {
+    token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: false });
+  }
+  const wbRes = await fetcher(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(candidateSheetId)}/values:batchUpdate`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: plan.batchUpdates })
+    }
+  );
+  if (!wbRes || !wbRes.ok) {
+    return {
+      ...plan,
+      ok: false,
+      dryRun: false,
+      error: 'KS_TOAN_QUOC_WRITE_FAILED',
+      upstreamStatus: wbRes?.status || 502,
+      sheetId: candidateSheetId,
+      pushed: false,
+      writeCallsCount: 1,
+      writtenRangesCount: 0,
+      queuedConflictTicketIds
+    };
+  }
+
+  return {
+    ...plan,
+    ok: true,
+    dryRun: false,
+    sheetId: candidateSheetId,
+    pushed: true,
+    writeCallsCount: 1,
+    writtenRangesCount: plan.batchUpdates.length,
+    queuedConflictTicketIds
+  };
+}
+
+function canFounderSyncKsToanQuoc(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.active === false || isPilotPersonaReadOnly(actor)) return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (
+    role === 'sales'
+    || role === 'ctv'
+    || role === 'collaborator'
+    || role === 'operator'
+    || role === 'accountant'
+    || role === 'ketoan'
+    || role === 'accountant_general'
+    || role === 'accountant_payment'
+    || role === 'accountant_tax'
+  ) {
+    return false;
+  }
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounder === true
+    || role === 'super_admin'
+    || role === 'founder'
+    || role === 'director'
+    || role === 'agm'
+    || actor.permissions?.ops_ks_toan_quoc_sync === true
+  );
+}
+
+/**
+ * Founder-only API handler for M11 `dry_run_sync_ks_toan_quoc` / `sync_ks_toan_quoc_by_id_web`:
+ * - Strict RBAC (Founder / Director / AGM / explicit `ops_ks_toan_quoc_sync` permission only).
+ * - Blocks FORBIDDEN_PRICE_SHEET (File Chuẩn) and unauthorized target sheetIds.
+ * - `forceDryRun: true` (or `body.dryRun === true`) guarantees 0 HTTP writes to Google Sheets.
+ */
+async function handleSyncKsToanQuocByIdWeb(env, saToken, actor, body, fetcher, corsHeaders, { forceDryRun = false } = {}) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canFounderSyncKsToanQuoc(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'FORBIDDEN_FOUNDER_ONLY',
+        message: 'Chỉ Founder hoặc người được ủy quyền mới được chạy đồng bộ / Dry-run tab KS TOÀN QUỐC.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const requestedSheetId = String(body?.sheetId || body?.spreadsheetId || body?.targetSheetId || '').trim();
+  if (requestedSheetId) {
+    if (await isForbiddenTargetSheetId(requestedSheetId)) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'FORBIDDEN_PRICE_SHEET',
+          message: 'Không được phép đồng bộ sang File Chuẩn BÁO GIÁ TOÀN QUỐC.'
+        },
+        403,
+        corsHeaders
+      );
+    }
+    assertNotForbiddenTemplateSheet(requestedSheetId, env);
+  }
+
+  const configuredSheetId = resolveSupplierMasterSheetId(env, { supplierMasterSheetId: SERVICE_SUPPLIER_MASTER_SHEET_ID });
+  if (requestedSheetId && configuredSheetId && requestedSheetId !== configuredSheetId) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'UNAUTHORIZED_SHEET_ID',
+        message: 'Không được phép đồng bộ sang bảng tính khác với SUPPLIER_MASTER_SHEET_ID đã cấu hình.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+  const sheetId = configuredSheetId || SERVICE_SUPPLIER_MASTER_SHEET_ID;
+  if (await isForbiddenTargetSheetId(sheetId)) {
+    return jsonResponse({ ok: false, error: 'FORBIDDEN_PRICE_SHEET' }, 403, corsHeaders);
+  }
+  assertNotForbiddenTemplateSheet(sheetId, env);
+
+  const dryRun = forceDryRun ? true : body?.dryRun === true;
+
+  let suppliers = null;
+  if (Array.isArray(body?.suppliers)) {
+    suppliers = body.suppliers;
+  } else if (body?.supplierCode) {
+    const reqCode = cleanOpsDocId(body.supplierCode, 40).toUpperCase();
+    const doc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SUPPLIERS, reqCode, fetcher).catch(() => null);
+    if (!doc?.data) {
+      return jsonResponse({ ok: false, error: 'SUPPLIER_NOT_FOUND', supplierCode: reqCode }, 404, corsHeaders);
+    }
+    suppliers = [{ supplierCode: reqCode, ...doc.data }];
+  } else {
+    const allDocs = await fsDrainCollection(
+      env,
+      saToken,
+      OPS_COLLECTIONS.SUPPLIERS,
+      { pageSize: 500, maxDocs: 2000, maxPages: 6 },
+      fetcher
+    );
+    suppliers = (Array.isArray(allDocs) ? allDocs : []).map((d) => ({
+      supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+      ...(d?.data || {})
+    }));
+  }
+
+  const ksValues = Array.isArray(body?.ksToanQuocValues)
+    ? body.ksToanQuocValues
+    : (Array.isArray(body?.ksValues) ? body.ksValues : null);
+
+  const result = await syncHotelToKsToanQuocTab({
+    env,
+    saToken,
+    actor,
+    suppliers,
+    sheetId,
+    ksValues,
+    tabTitle: typeof body?.tabTitle === 'string' ? body.tabTitle : '',
+    dryRun,
+    fetcher
+  });
+
+  if (!result.ok && result.error === 'KS_TOAN_QUOC_HEADER_MISMATCH') {
+    return jsonResponse(result, 409, corsHeaders);
+  }
+  if (!result.ok) {
+    return jsonResponse(result, result.upstreamStatus >= 400 && result.upstreamStatus < 600 ? result.upstreamStatus : 502, corsHeaders);
+  }
+  return jsonResponse(result, 200, corsHeaders);
+}
+
+/**
+ * Automatic Web -> Sheet multi-tab writeback when creating or editing a supplier on Web:
  * - Always syncs to `EMAIL NHÀ CUNG CẤP` (gid=2026122007): A (supplierCode), B (name), C (serviceType), D (region), I (facilityId)
  *   without ever re-issuing codes or overwriting verified email columns E/F/G.
  * - For non-hotel service suppliers (`serviceType !== 'hotel'`), ALSO syncs to `NCC DỊCH VỤ` (gid=2026122731):
  *   A (supplierCode), B (name), C (serviceType), G ('Đã đồng bộ Web'), I (facilityId).
+ * - For eligible hotel suppliers (`serviceType === 'hotel'` ONLY, excluding all 7 non-hotel prefixes),
+ *   ALSO syncs to `KS TOÀN QUỐC` (gid=1901000001, A5:T1000) keyed strictly by immutable Column T (`ID WEB` = `facilityId`):
+ *   updates ONLY cell `S<row>` on exact 1-match, appends 1 clean row on 0-match, and Fail-Closed stops on conflicts.
+ * - Supports `dryRun: true` (0 HTTP writes to Sheets and 0 Firestore conflict writes).
  */
-async function writeSupplierMasterTabsToSheet({
+export async function writeSupplierMasterTabsToSheet({
   env,
   saToken,
+  actor = null,
   supplierDoc,
   isCreate = false,
+  dryRun = false,
+  sheetId: explicitSheetId = '',
   fetcher = fetch
 } = {}) {
   const supplierCode = cleanOpsDocId(supplierDoc?.supplierCode || '', 40).toUpperCase();
   if (!supplierCode) return { ok: false, skipped: true, reason: 'NO_SUPPLIER_CODE' };
-  const facilityId = cleanOpsDocId(supplierDoc?.facilityId || supplierDoc?.supplierId || '', 96);
+  const facilityId = cleanOpsDocId(supplierDoc?.facilityId || supplierDoc?.catalogHotelId || supplierDoc?.supplierId || '', 96);
   const serviceType = String(supplierDoc?.serviceType || 'hotel').trim().toLowerCase();
   const svcLabel = SERVICE_TYPE_SHEET_LABELS_VI[serviceType] || 'Dịch vụ khác';
   const name = sanitizeOpsText(supplierDoc?.name || supplierCode, 160);
   const region = sanitizeOpsText(supplierDoc?.region || '', 80);
   const isServiceTabEligible = serviceType !== 'hotel';
+  const ksEligibility = classifyKsToanQuocHotelEligibility(supplierDoc);
+  const isKsToanQuocEligible = ksEligibility.eligible;
 
-  const sheetId = resolveSupplierMasterSheetId(env, SERVICE_SUPPLIER_MASTER_SHEET_ID);
+  const sheetId = explicitSheetId
+    ? String(explicitSheetId).trim()
+    : resolveSupplierMasterSheetId(env, SERVICE_SUPPLIER_MASTER_SHEET_ID);
   if (!sheetId) return { ok: false, skipped: true, reason: 'NO_SHEET_ID' };
+  if (await isForbiddenTargetSheetId(sheetId)) {
+    throw Object.assign(new Error('Không được phép đồng bộ sang File Chuẩn BÁO GIÁ TOÀN QUỐC.'), {
+      status: 403,
+      code: 'FORBIDDEN_PRICE_SHEET'
+    });
+  }
+  assertNotForbiddenTemplateSheet(sheetId, env);
 
-  const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: false });
+  const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: dryRun === true });
   let emailTabTitle = SERVICE_SUPPLIERS_TAB_SPEC.emailNcc.title;
   let nccTabTitle = SERVICE_SUPPLIERS_TAB_SPEC.nccDichVu.title;
+  let ksTabTitle = KS_TOAN_QUOC_TAB_SPEC.title;
   try {
     const metaRes = await fetcher(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties(sheetId,title)`,
@@ -932,6 +1846,9 @@ async function writeSupplierMasterTabsToSheet({
       const meta = await metaRes.json().catch(() => null);
       emailTabTitle = resolveTabTitleByGid(meta, SERVICE_SUPPLIERS_TAB_SPEC.emailNcc.gid, emailTabTitle);
       nccTabTitle = resolveTabTitleByGid(meta, SERVICE_SUPPLIERS_TAB_SPEC.nccDichVu.gid, nccTabTitle);
+      if (isKsToanQuocEligible) {
+        ksTabTitle = resolveTabTitleByGid(meta, KS_TOAN_QUOC_TAB_SPEC.gid, ksTabTitle);
+      }
     }
   } catch {
     // fallback to canonical titles
@@ -939,8 +1856,18 @@ async function writeSupplierMasterTabsToSheet({
 
   const safeEmailTab = emailTabTitle.replace(/'/g, "''");
   const safeNccTab = nccTabTitle.replace(/'/g, "''");
+  const safeKsTab = ksTabTitle.replace(/'/g, "''");
   const ranges = [`'${safeEmailTab}'!A3:I1200`];
-  if (isServiceTabEligible) ranges.push(`'${safeNccTab}'!A3:I400`);
+  let nccRangeIdx = -1;
+  let ksRangeIdx = -1;
+  if (isServiceTabEligible) {
+    nccRangeIdx = ranges.length;
+    ranges.push(`'${safeNccTab}'!A3:I400`);
+  }
+  if (isKsToanQuocEligible) {
+    ksRangeIdx = ranges.length;
+    ranges.push(`'${safeKsTab}'!${KS_TOAN_QUOC_TAB_SPEC.readRangeA1}`);
+  }
 
   const readParams = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join('&');
   const readRes = await fetcher(
@@ -953,7 +1880,8 @@ async function writeSupplierMasterTabsToSheet({
   const readJson = await readRes.json().catch(() => null);
   const vr = Array.isArray(readJson?.valueRanges) ? readJson.valueRanges : [];
   const emailVals = Array.isArray(vr[0]?.values) ? vr[0].values : [];
-  const nccVals = isServiceTabEligible && Array.isArray(vr[1]?.values) ? vr[1].values : [];
+  const nccVals = nccRangeIdx >= 0 && Array.isArray(vr[nccRangeIdx]?.values) ? vr[nccRangeIdx].values : [];
+  const ksVals = ksRangeIdx >= 0 && Array.isArray(vr[ksRangeIdx]?.values) ? vr[ksRangeIdx].values : [];
 
   const dataBatches = [];
   const nameFold = foldVi(name);
@@ -977,6 +1905,7 @@ async function writeSupplierMasterTabsToSheet({
     }
   }
 
+  const emailBatchStart = dataBatches.length;
   if (emailMatchedRow > 0) {
     dataBatches.push(
       { range: `'${safeEmailTab}'!A${emailMatchedRow}:D${emailMatchedRow}`, values: [[supplierCode, name, svcLabel, region]] }
@@ -994,8 +1923,10 @@ async function writeSupplierMasterTabsToSheet({
       values: [[supplierCode, name, svcLabel, region, toEmail, ccText, emailStatus, '', facilityId]]
     });
   }
+  const emailBatchesCount = dataBatches.length - emailBatchStart;
 
   // 2) NCC DỊCH VỤ (non-hotel service suppliers only; header row 3, data from row 4)
+  const nccBatchStart = dataBatches.length;
   if (isServiceTabEligible) {
     let nccMatchedRow = 0;
     let nccLastRow = 3;
@@ -1040,9 +1971,104 @@ async function writeSupplierMasterTabsToSheet({
       });
     }
   }
+  const nccBatchesCount = dataBatches.length - nccBatchStart;
+
+  // 3) KS TOÀN QUỐC (gid=1901000001; strict serviceType === 'hotel' ONLY; keyed by Column T = ID WEB)
+  let ksToanQuocSync = null;
+  let ksBatchesCount = 0;
+  if (isKsToanQuocEligible) {
+    const ksPlan = planKsToanQuocSync({
+      suppliers: [supplierDoc],
+      ksValues: ksVals,
+      tabTitle: ksTabTitle
+    });
+    let queuedConflictTicketIds = [];
+    if (ksPlan.ok) {
+      if (ksPlan.batchUpdates.length > 0) {
+        for (const item of ksPlan.batchUpdates) dataBatches.push(item);
+        ksBatchesCount = ksPlan.batchUpdates.length;
+      }
+      if (dryRun !== true && ksPlan.conflicts.length > 0) {
+        queuedConflictTicketIds = await recordKsToanQuocConflictsForFounder({
+          env,
+          saToken,
+          actor,
+          sheetId,
+          tabTitle: ksPlan.tabTitle,
+          conflicts: ksPlan.conflicts,
+          dryRun: false,
+          fetcher
+        }).catch(() => []);
+      }
+    }
+    ksToanQuocSync = {
+      ...ksPlan,
+      dryRun: dryRun === true,
+      sheetId,
+      pushed: false,
+      writeCallsCount: 0,
+      queuedConflictTicketIds
+    };
+  } else {
+    ksToanQuocSync = {
+      ok: true,
+      skipped: true,
+      reason: ksEligibility.reason,
+      dryRun: dryRun === true,
+      sheetId,
+      tabTitle: KS_TOAN_QUOC_TAB_SPEC.title,
+      gid: KS_TOAN_QUOC_TAB_SPEC.gid,
+      headerValid: true,
+      pushed: false,
+      writeCallsCount: 0,
+      plannedUpdates: [],
+      plannedAppends: [],
+      skippedNoops: [],
+      conflicts: [],
+      preservedBlankRows: [],
+      excludedNonHotels: [{
+        supplierCode,
+        facilityId,
+        serviceType,
+        name,
+        reason: ksEligibility.reason
+      }],
+      queuedConflictTicketIds: []
+    };
+  }
+
+  if (dryRun === true) {
+    return {
+      ok: true,
+      dryRun: true,
+      pushed: false,
+      writeCallsCount: 0,
+      supplierCode,
+      facilityId,
+      plannedRangesCount: dataBatches.length,
+      plannedBatches: dataBatches,
+      syncedEmailTab: emailBatchesCount > 0,
+      syncedNccDichVuTab: isServiceTabEligible && nccBatchesCount > 0,
+      syncedKsToanQuocTab: ksBatchesCount > 0,
+      ksToanQuocSync
+    };
+  }
 
   if (dataBatches.length === 0) {
-    return { ok: true, skipped: true, reason: 'NO_CHANGES' };
+    return {
+      ok: true,
+      skipped: true,
+      reason: ksToanQuocSync?.conflicts?.length ? 'KS_TOAN_QUOC_CONFLICT' : 'NO_CHANGES',
+      dryRun: false,
+      pushed: false,
+      writeCallsCount: 0,
+      supplierCode,
+      facilityId,
+      syncedEmailTab: false,
+      syncedNccDichVuTab: false,
+      syncedKsToanQuocTab: false,
+      ksToanQuocSync
+    };
   }
 
   const wbRes = await fetcher(
@@ -1054,15 +2080,31 @@ async function writeSupplierMasterTabsToSheet({
     }
   );
   if (!wbRes || !wbRes.ok) {
-    return { ok: false, error: 'MASTER_TABS_WRITE_FAILED', upstreamStatus: wbRes?.status || 502 };
+    return {
+      ok: false,
+      error: 'MASTER_TABS_WRITE_FAILED',
+      upstreamStatus: wbRes?.status || 502,
+      dryRun: false,
+      pushed: false,
+      writeCallsCount: 1,
+      ksToanQuocSync
+    };
+  }
+  if (ksToanQuocSync && ksBatchesCount > 0) {
+    ksToanQuocSync = { ...ksToanQuocSync, pushed: true, writeCallsCount: 1 };
   }
   return {
     ok: true,
+    dryRun: false,
+    pushed: true,
+    writeCallsCount: 1,
     supplierCode,
     facilityId,
     updatedRangesCount: dataBatches.length,
-    syncedEmailTab: true,
-    syncedNccDichVuTab: isServiceTabEligible
+    syncedEmailTab: emailBatchesCount > 0,
+    syncedNccDichVuTab: isServiceTabEligible && nccBatchesCount > 0,
+    syncedKsToanQuocTab: ksBatchesCount > 0,
+    ksToanQuocSync
   };
 }
 
@@ -4650,6 +5692,9 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
         || (seqMatch ? formatShortSupplierCodeV6826(serviceType, Number(seqMatch[2])) : supplierCode));
     const legacyCodes = mergeSupplierLegacyCodes(src?.legacyCodes, derivedShortCode, src?.legacySupplierCode);
 
+    const mien = sanitizeOpsText(src?.mien ?? src?.macroRegion ?? src?.regionGroup ?? '', 60);
+    const starRating = formatOptionalStarRatingInput(src?.starRating ?? src?.stars ?? src?.hotelStars ?? src?.hangSao);
+
     const doc = {
       supplierCode,
       shortSupplierCode: derivedShortCode,
@@ -4661,6 +5706,8 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
       name,
       serviceType,
       region,
+      ...(mien ? { mien } : {}),
+      ...(starRating ? { starRating } : {}),
       bookingEmail,
       bookingCcEmails,
       bookingCcText: normalizeSupplierCcSemicolonT30(bookingCcEmails, bookingEmail),
@@ -4760,8 +5807,10 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     masterSheetWriteback = await writeSupplierMasterTabsToSheet({
       env,
       saToken,
+      actor,
       supplierDoc: txResult.supplier,
       isCreate: true,
+      dryRun: body?.sheetWritebackDryRun === true,
       fetcher
     }).catch((err) => ({ ok: false, error: err?.message || 'MASTER_SHEET_WRITEBACK_ERROR' }));
   }
@@ -4850,6 +5899,12 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     }
     if (patch.serviceType !== undefined) next.serviceType = normalizeServiceType(patch.serviceType, cur.serviceType || 'hotel');
     if (patch.region !== undefined) next.region = sanitizeOpsText(patch.region, 80);
+    if (patch.mien !== undefined || patch.macroRegion !== undefined || patch.regionGroup !== undefined) {
+      next.mien = sanitizeOpsText(patch.mien ?? patch.macroRegion ?? patch.regionGroup ?? '', 60);
+    }
+    if (patch.starRating !== undefined || patch.stars !== undefined || patch.hotelStars !== undefined || patch.hangSao !== undefined) {
+      next.starRating = formatOptionalStarRatingInput(patch.starRating ?? patch.stars ?? patch.hotelStars ?? patch.hangSao);
+    }
     if (patch.phone !== undefined) next.phone = normalizeVnPhone(patch.phone);
     if (patch.contactName !== undefined) next.contactName = sanitizeOpsText(patch.contactName, 120);
     if (patch.bankInfo !== undefined) next.bankInfo = sanitizeOpsText(patch.bankInfo, 300);
@@ -5112,13 +6167,20 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     patch.name !== undefined
     || patch.region !== undefined
     || patch.serviceType !== undefined
+    || patch.catalogHotelId !== undefined
+    || patch.mien !== undefined
+    || patch.macroRegion !== undefined
+    || patch.starRating !== undefined
+    || patch.stars !== undefined
   );
   if (touchedProfileFields && body?.skipSheetWriteback !== true) {
     masterSheetWriteback = await writeSupplierMasterTabsToSheet({
       env,
       saToken,
+      actor,
       supplierDoc: updated,
       isCreate: false,
+      dryRun: body?.sheetWritebackDryRun === true,
       fetcher
     }).catch((err) => ({ ok: false, error: err?.message || 'MASTER_SHEET_WRITEBACK_ERROR' }));
   }
@@ -17004,6 +18066,12 @@ export async function onRequestPost(context) {
     }
     if (action === 'sync_ks_toan_quoc_col_s') {
       return await handleSyncKsToanQuocColS(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'dry_run_sync_ks_toan_quoc') {
+      return await handleSyncKsToanQuocByIdWeb(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, { forceDryRun: true });
+    }
+    if (action === 'sync_ks_toan_quoc_by_id_web' || action === 'sync_ks_toan_quoc_id_web') {
+      return await handleSyncKsToanQuocByIdWeb(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, { forceDryRun: false });
     }
     if (action === 'sync_email_ncc_from_sheet') {
       return await handleSyncEmailNccFromSheet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

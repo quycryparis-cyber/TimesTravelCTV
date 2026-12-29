@@ -324,8 +324,8 @@ test('v6.11.34 [T31-M02-03] OpsQuickOrderView: switch wipes stale links, guest s
     assert.equal(guestInp.value, 'CTV Ngọc Lan');
     assert.equal(phoneInp.value, '0908111222');
 
-    // 3. Create new Retail customer without cross-Sales blocking (backend links verified duplicate phone to root_shared_master_99)
-    host.querySelector('[data-action="quick-create-retail"]').click();
+    // 3. Create new Retail customer via single "+ Tạo khách mới" button (Thẻ 32 M09-E removed duplicate "+ Tạo mới")
+    host.querySelector('[data-action="open-create-customer"]').click();
     const newRetName = host.querySelector('input[data-field="newRetailName"]');
     const newRetPhone = host.querySelector('input[data-field="newRetailPhone"]');
     newRetName.value = 'Anh Minh Sales B';
@@ -515,8 +515,8 @@ test('v6.11.34 [T31-M02-04] OpsDetailedOrderView: exact 2 options, mutual exclus
     assert.equal(partnerPicker.hidden, false);
     assert.equal(partnerInp.disabled, false);
 
-    // Create new Agency via '+ Tạo mới' without cross-Sales block
-    host.querySelector('[data-action="quick-create-partner"]').click();
+    // Create new Agency via single "+ Tạo khách mới" button (Thẻ 32 M09-E removed duplicate "+ Tạo mới")
+    host.querySelector('[data-action="quick-create-customer"]').click();
     const subSel = host.querySelector('select[data-field="newPartnerSubType"]');
     subSel.value = 'AGENCY';
     host.querySelector('input[data-field="newPartnerName"]').value = 'Đại lý Sài Gòn Mới';

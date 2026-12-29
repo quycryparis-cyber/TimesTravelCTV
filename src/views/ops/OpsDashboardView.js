@@ -872,11 +872,12 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       ? String(params.roleView).toLowerCase()
       : resolveSmartRoleView(actor),
     userSwitchedRole: Boolean(params.roleView),
-    mode: (!isInitialReportMode && params.mode) ? params.mode : 'this_month',
+    mode: (!isInitialReportMode && (params.mode || params.period)) ? String(params.mode || params.period) : 'this_month',
+    ym: /^\d{4}-\d{2}$/.test(String(params.ym || '')) ? String(params.ym) : vnNow.ym,
     fromIso: params.fromIso || params.dateFrom || monthStartLocalIso(),
     toIso: params.toIso || params.dateTo || todayLocalIso(),
-    branch: params.branch || (canViewAllBranches ? '' : (actor.branchCode || '')),
-    fundAccountGroup: String(params.fundAccountGroup || '').trim(),
+    branch: params.branch || params.branchCode || (canViewAllBranches ? '' : (actor.branchCode || '')),
+    fundAccountGroup: String(params.fundAccountGroup || params.fundSource || '').trim(),
     chartGranularity: initialChartGran,
     chartPeriods: Math.max(1, Number(params.chartPeriods) || initialGranSpec.defaultPeriods),
     staffSort: 'kpi',
@@ -980,6 +981,70 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
     if (canToggleTestData && state.includeTestData) {
       out.includeTestData = true;
       out.testDataMode = state.testDataMode === 'include_all' ? 'include_all' : 'only_test';
+    }
+    return out;
+  }
+
+  function resolveSmartActiveDateRange() {
+    const period = String(state.mode || 'this_month').trim();
+    const rawYm = String(smartData?.filters?.periodYm || smartData?.ym || dashData?.ym || state.ym || vnNow.ym).trim();
+    const baseYm = /^\d{4}-\d{2}$/.test(rawYm) ? rawYm : vnNow.ym;
+    if (period === 'custom') {
+      const dateFrom = String(state.fromIso || '').trim();
+      const dateTo = String(state.toIso || '').trim();
+      const customYm = /^\d{4}-\d{2}/.test(dateFrom) ? dateFrom.slice(0, 7) : baseYm;
+      return { period, ym: customYm, dateFrom, dateTo };
+    }
+    if (period === 'today') {
+      const td = todayLocalIso();
+      return { period, ym: td.slice(0, 7), dateFrom: td, dateTo: td };
+    }
+    if (period === 'this_year') {
+      const yr = baseYm.slice(0, 4);
+      return { period, ym: baseYm, dateFrom: `${yr}-01-01`, dateTo: `${yr}-12-31` };
+    }
+    let activeYm = baseYm;
+    if (period === 'last_month') {
+      const srvFilterYm = String(smartData?.filters?.periodYm || smartData?.filters?.ym || '').trim();
+      if (/^\d{4}-\d{2}$/.test(srvFilterYm)) {
+        activeYm = srvFilterYm;
+      } else if (activeYm === state.ym) {
+        const [y0, m0] = activeYm.split('-').map(Number);
+        const prevM = m0 === 1 ? 12 : m0 - 1;
+        const prevY = m0 === 1 ? y0 - 1 : y0;
+        activeYm = `${prevY}-${String(prevM).padStart(2, '0')}`;
+      }
+    }
+    const [yy, mm] = activeYm.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+    return {
+      period,
+      ym: activeYm,
+      dateFrom: `${activeYm}-01`,
+      dateTo: `${activeYm}-${String(lastDay).padStart(2, '0')}`
+    };
+  }
+
+  function buildSmartFinanceDrilldown(extra = {}, { includeFundSource = true } = {}) {
+    const range = resolveSmartActiveDateRange();
+    const out = {
+      ym: range.ym,
+      period: range.period,
+      dateFrom: range.dateFrom,
+      dateTo: range.dateTo,
+      excludeCancelled: true,
+      ...extra
+    };
+    if (state.branch) {
+      out.branch = state.branch;
+      out.branchCode = state.branch;
+    }
+    if (includeFundSource && state.fundAccountGroup) {
+      out.fundAccountGroup = state.fundAccountGroup;
+    } else if (!includeFundSource) {
+      delete out.fundAccountGroup;
+      delete out.accountGroup;
+      delete out.fundSource;
     }
     return out;
   }
@@ -1942,7 +2007,14 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
             value: formatVnd(core.actualReceivedVnd),
             sub: 'Khớp sao kê & Phiếu thu',
             action: 'Mở Đối soát thu',
-            nav: ['finance', buildSmartDrilldownFilter({ subTab: 'reconcile', direction: 'in' })]
+            nav: ['finance', buildSmartFinanceDrilldown({
+              section: 'reconcile',
+              subTab: 'reconcile_2027',
+              mode: 'thuchi',
+              tab: 'PT',
+              voucherType: 'PT',
+              direction: 'in'
+            }, { includeFundSource: true })]
           },
           {
             key: 'actual_paid',
@@ -1950,7 +2022,14 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
             value: formatVnd(core.actualPaidVnd),
             sub: 'Đã tách chuyển quỹ nội bộ',
             action: 'Mở Đối soát chi',
-            nav: ['finance', buildSmartDrilldownFilter({ subTab: 'reconcile', direction: 'out' })]
+            nav: ['finance', buildSmartFinanceDrilldown({
+              section: 'reconcile',
+              subTab: 'reconcile_2027',
+              mode: 'thuchi',
+              tab: 'PC',
+              voucherType: 'PC',
+              direction: 'out'
+            }, { includeFundSource: true })]
           },
           {
             key: 'profit',
@@ -2013,7 +2092,14 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
             value: formatVnd(core.actualReceivedVnd),
             sub: `Còn phải thu: ${formatVnd(core.remainingReceivableVnd)}`,
             action: 'Mở Đối soát thu',
-            nav: ['finance', buildSmartDrilldownFilter({ subTab: 'reconcile', direction: 'in' })]
+            nav: ['finance', buildSmartFinanceDrilldown({
+              section: 'reconcile',
+              subTab: 'reconcile_2027',
+              mode: 'thuchi',
+              tab: 'PT',
+              voucherType: 'PT',
+              direction: 'in'
+            }, { includeFundSource: true })]
           },
           {
             key: 'actual_paid',
@@ -2021,7 +2107,14 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
             value: formatVnd(core.actualPaidVnd),
             sub: 'Dòng tiền chi thực tế',
             action: 'Mở Đối soát chi',
-            nav: ['finance', buildSmartDrilldownFilter({ subTab: 'reconcile', direction: 'out' })]
+            nav: ['finance', buildSmartFinanceDrilldown({
+              section: 'reconcile',
+              subTab: 'reconcile_2027',
+              mode: 'thuchi',
+              tab: 'PC',
+              voucherType: 'PC',
+              direction: 'out'
+            }, { includeFundSource: true })]
           },
           {
             key: 'supplier_fund',
@@ -2065,11 +2158,18 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
       },
       onBarClick: ({ periodKey, metricKey }) => {
         if (metricKey === 'actualReceivedVnd' || metricKey === 'actualPaidVnd') {
-          callNavigate('finance', buildSmartDrilldownFilter({
-            subTab: 'reconcile',
+          const isRecv = metricKey === 'actualReceivedVnd';
+          const barYm = /^\d{4}-\d{2}$/.test(String(periodKey || '')) ? String(periodKey) : undefined;
+          callNavigate('finance', buildSmartFinanceDrilldown({
+            section: 'reconcile',
+            subTab: 'reconcile_2027',
+            mode: 'thuchi',
+            tab: isRecv ? 'PT' : 'PC',
+            voucherType: isRecv ? 'PT' : 'PC',
             periodKey,
-            direction: metricKey === 'actualReceivedVnd' ? 'in' : 'out'
-          }));
+            ...(barYm ? { ym: barYm } : {}),
+            direction: isRecv ? 'in' : 'out'
+          }, { includeFundSource: true }));
         } else {
           callNavigate('orders', buildSmartDrilldownFilter({
             periodKey,
@@ -2138,7 +2238,15 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
         action: 'Xem danh sách',
         nav: activeRoleView === SMART_DASHBOARD_ROLES.SALES
           ? ['orders', buildSmartDrilldownFilter({ todoFilter: 'unpaid', scope: 'mine' })]
-          : ['finance', buildSmartDrilldownFilter({ section: 'debts', subTab: 'debts', debtType: 'customer_receivable' })]
+          : ['finance', buildSmartFinanceDrilldown({
+            section: 'debts',
+            subTab: 'debts',
+            mode: 'congno',
+            debtSide: 'customer',
+            debtTab: 'RECEIVABLE',
+            debtType: 'customer_receivable',
+            onlyRemainingPositive: true
+          }, { includeFundSource: false })]
       }
     ];
     if (activeRoleView !== SMART_DASHBOARD_ROLES.SALES) {
@@ -2148,7 +2256,14 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
         scope: 'Đối chiếu dịch vụ NCC',
         amountVnd: businessDebts.supplierPayableVnd,
         action: 'Mở công nợ NCC',
-        nav: ['finance', buildSmartDrilldownFilter({ section: 'debts', subTab: 'debts', debtType: 'supplier_payable' })]
+        nav: ['finance', buildSmartFinanceDrilldown({
+          section: 'debts',
+          subTab: 'debts',
+          mode: 'congno',
+          debtSide: 'supplier',
+          debtTab: 'PAYABLE',
+          debtType: 'supplier_payable'
+        }, { includeFundSource: false })]
       });
     }
     bizRows.push({

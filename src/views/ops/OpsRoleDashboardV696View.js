@@ -1515,6 +1515,69 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     if (typeof fn === 'function') fn(route, navParams);
   }
 
+  function resolveActiveNavDateRange() {
+    const baseYm = /^\d{4}-\d{2}$/.test(String(state.resolvedYm || ''))
+      ? String(state.resolvedYm)
+      : (/^\d{4}-\d{2}$/.test(String(state.ym || '')) ? String(state.ym) : todayInfo.ym);
+    const period = String(state.period || 'this_month').trim();
+    if (period === 'custom') {
+      const dateFrom = String(state.fromIso || '').trim();
+      const dateTo = String(state.toIso || '').trim();
+      const customYm = /^\d{4}-\d{2}/.test(dateFrom) ? dateFrom.slice(0, 7) : baseYm;
+      return { period, ym: customYm, dateFrom, dateTo };
+    }
+    if (period === 'today') {
+      return { period, ym: todayInfo.ym, dateFrom: todayInfo.iso, dateTo: todayInfo.iso };
+    }
+    if (period === 'this_year') {
+      const yearStr = baseYm.slice(0, 4);
+      return {
+        period,
+        ym: baseYm,
+        dateFrom: `${yearStr}-01-01`,
+        dateTo: `${yearStr}-12-31`
+      };
+    }
+    let activeYm = baseYm;
+    if (period === 'last_month') {
+      const srvFilterYm = String(data?.filters?.ym || '').trim();
+      if (/^\d{4}-\d{2}$/.test(srvFilterYm)) {
+        activeYm = srvFilterYm;
+      } else if (activeYm === state.ym) {
+        activeYm = shiftYm(state.ym, -1);
+      }
+    }
+    const [yy, mm] = activeYm.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+    return {
+      period,
+      ym: activeYm,
+      dateFrom: `${activeYm}-01`,
+      dateTo: `${activeYm}-${String(lastDay).padStart(2, '0')}`
+    };
+  }
+
+  function buildFinanceNavParams(extra = {}, { includeFundSource = true } = {}) {
+    const range = resolveActiveNavDateRange();
+    const out = {
+      ym: range.ym,
+      period: range.period,
+      dateFrom: range.dateFrom,
+      dateTo: range.dateTo,
+      branch: state.branch,
+      branchCode: state.branch,
+      ...extra
+    };
+    if (includeFundSource) {
+      out.fundAccountGroup = state.fundSource || '';
+    } else {
+      delete out.fundAccountGroup;
+      delete out.accountGroup;
+      delete out.fundSource;
+    }
+    return out;
+  }
+
   hostEl.innerHTML = '';
   const root = el(doc, 'div', 'ops-r696-page');
   root.setAttribute('data-ops-view', 'dashboard');
@@ -1901,7 +1964,11 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
         label: 'Công nợ',
         icon: 'card',
         tone: 'blue',
-        onClick: () => callNavigate('finance', { section: 'debts', subTab: 'debts', branch: state.branch })
+        onClick: () => callNavigate('finance', buildFinanceNavParams({
+          section: 'debts',
+          subTab: 'customer_supplier_debt',
+          mode: 'congno'
+        }, { includeFundSource: false }))
       },
       {
         key: 'kpi_commissions',
@@ -1973,11 +2040,62 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     const finGrid = el(doc, 'div', 'ops-r696-kpi-grid is-cols-6');
     const finSpecs = [
       { key: 'total_receivable', label: 'Tổng phải thu', value: formatVnd(num(fin.totalReceivable)), onClick: () => callNavigate('orders', { tab: 'all', branch: state.branch }) },
-      { key: 'actual_received', label: 'Đã thu', value: formatVnd(num(fin.actualReceived)), onClick: () => callNavigate('finance', { section: 'reconcile', subTab: 'reconcile_2027', direction: 'in', branch: state.branch }) },
-      { key: 'remaining_receivable', label: 'Còn phải thu', value: formatVnd(num(fin.remainingReceivable)), tone: 'copper', onClick: () => callNavigate('orders', { tab: 'all', todoFilter: 'unpaid', branch: state.branch }) },
+      {
+        key: 'actual_received',
+        label: 'Đã thu',
+        value: formatVnd(num(fin.actualReceived)),
+        onClick: () => callNavigate('finance', buildFinanceNavParams({
+          section: 'reconcile',
+          subTab: 'reconcile_2027',
+          mode: 'thuchi',
+          tab: 'PT',
+          voucherType: 'PT',
+          direction: 'in'
+        }, { includeFundSource: true }))
+      },
+      {
+        key: 'remaining_receivable',
+        label: 'Còn phải thu',
+        value: formatVnd(num(fin.remainingReceivable)),
+        tone: 'copper',
+        onClick: () => callNavigate('finance', buildFinanceNavParams({
+          section: 'debts',
+          subTab: 'customer_supplier_debt',
+          mode: 'congno',
+          debtSide: 'customer',
+          debtTab: 'RECEIVABLE',
+          debtType: 'customer_receivable',
+          onlyRemainingPositive: true
+        }, { includeFundSource: false }))
+      },
       { key: 'total_net', label: 'Tổng NET đơn', value: formatVnd(num(fin.totalNet)), onClick: () => callNavigate('orders', { tab: 'all', branch: state.branch }) },
-      { key: 'actual_paid', label: 'Đã chi NCC', value: formatVnd(num(fin.actualPaid)), onClick: () => callNavigate('finance', { section: 'reconcile', subTab: 'reconcile_2027', direction: 'out', branch: state.branch }) },
-      { key: 'remaining_payable', label: 'Còn phải trả NCC', value: formatVnd(num(fin.remainingPayable)), tone: 'copper', onClick: () => callNavigate('finance', { section: 'debts', subTab: 'debts', debtType: 'supplier_payable', branch: state.branch }) }
+      {
+        key: 'actual_paid',
+        label: 'Đã chi NCC',
+        value: formatVnd(num(fin.actualPaid)),
+        onClick: () => callNavigate('finance', buildFinanceNavParams({
+          section: 'reconcile',
+          subTab: 'reconcile_2027',
+          mode: 'thuchi',
+          tab: 'PC',
+          voucherType: 'PC',
+          direction: 'out'
+        }, { includeFundSource: true }))
+      },
+      {
+        key: 'remaining_payable',
+        label: 'Còn phải trả NCC',
+        value: formatVnd(num(fin.remainingPayable)),
+        tone: 'copper',
+        onClick: () => callNavigate('finance', buildFinanceNavParams({
+          section: 'debts',
+          subTab: 'customer_supplier_debt',
+          mode: 'congno',
+          debtSide: 'supplier',
+          debtTab: 'PAYABLE',
+          debtType: 'supplier_payable'
+        }, { includeFundSource: false }))
+      }
     ];
     for (const sp of finSpecs) finGrid.appendChild(renderKpiCard(sp));
     finSec.appendChild(finGrid);
@@ -2535,9 +2653,9 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
       { key: 'debts', label: 'Công nợ', icon: 'card', tone: 'green', onClick: () => callNavigate('finance', { section: 'debts', subTab: 'debts' }) },
       { key: 'approve_commissions', label: 'Duyệt hoa hồng', icon: 'bars', tone: 'copper', onClick: () => callNavigate('finance', { subTab: 'commissions', screen: 'commission', status: 'pending', ym: state.ym }) },
       { key: 'monthly_report', label: 'Báo cáo tháng', icon: 'doc', tone: 'purple', onClick: () => callNavigate('finance', { section: 'reports', subTab: 'bi_dashboard' }) },
-      { key: 'ptc', label: 'Phiếu thu chờ', icon: 'clock', tone: 'copper', onClick: () => callNavigate('finance', { subTab: 'vouchers', voucherType: 'PTC' }) },
-      { key: 'pt', label: 'Phiếu thu', icon: 'doc', tone: 'green', onClick: () => callNavigate('finance', { subTab: 'vouchers', voucherType: 'PT' }) },
-      { key: 'pc', label: 'Phiếu chi', icon: 'card', tone: 'red', onClick: () => callNavigate('finance', { subTab: 'vouchers', voucherType: 'PC' }) },
+      { key: 'ptc', label: 'Phiếu thu chờ', icon: 'clock', tone: 'copper', onClick: () => callNavigate('finance', buildFinanceNavParams({ section: 'reconcile', subTab: 'reconcile_2027', mode: 'thuchi', tab: 'PTC', voucherType: 'PTC' }, { includeFundSource: true })) },
+      { key: 'pt', label: 'Phiếu thu', icon: 'doc', tone: 'green', onClick: () => callNavigate('finance', buildFinanceNavParams({ section: 'reconcile', subTab: 'reconcile_2027', mode: 'thuchi', tab: 'PT', voucherType: 'PT', direction: 'in' }, { includeFundSource: true })) },
+      { key: 'pc', label: 'Phiếu chi', icon: 'card', tone: 'red', onClick: () => callNavigate('finance', buildFinanceNavParams({ section: 'reconcile', subTab: 'reconcile_2027', mode: 'thuchi', tab: 'PC', voucherType: 'PC', direction: 'out' }, { includeFundSource: true })) },
       { key: 'expenses', label: 'Chi phí', icon: 'bars', tone: 'blue', onClick: () => callNavigate('finance', { section: 'payroll_commissions', subTab: 'payroll_multi_period' }) }
     ]));
 
@@ -2595,9 +2713,48 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
     const realP = num(fo.realizedProfit);
     for (const sp of [
       { key: 'total_receivable', label: 'Tổng phải thu', value: formatVnd(num(fo.totalReceivable)) },
-      { key: 'confirmed_received', label: 'Thực thu đã xác nhận', value: formatVnd(num(fo.confirmedReceived)) },
-      { key: 'remaining_receivable', label: 'Còn phải thu', value: formatVnd(num(fo.remainingReceivable)), tone: 'copper' },
-      { key: 'remaining_payable', label: 'Còn phải trả NCC', value: formatVnd(num(fo.remainingPayable)), tone: 'copper' },
+      {
+        key: 'confirmed_received',
+        label: 'Thực thu đã xác nhận',
+        value: formatVnd(num(fo.confirmedReceived)),
+        onClick: () => callNavigate('finance', buildFinanceNavParams({
+          section: 'reconcile',
+          subTab: 'reconcile_2027',
+          mode: 'thuchi',
+          tab: 'PT',
+          voucherType: 'PT',
+          direction: 'in'
+        }, { includeFundSource: true }))
+      },
+      {
+        key: 'remaining_receivable',
+        label: 'Còn phải thu',
+        value: formatVnd(num(fo.remainingReceivable)),
+        tone: 'copper',
+        onClick: () => callNavigate('finance', buildFinanceNavParams({
+          section: 'debts',
+          subTab: 'customer_supplier_debt',
+          mode: 'congno',
+          debtSide: 'customer',
+          debtTab: 'RECEIVABLE',
+          debtType: 'customer_receivable',
+          onlyRemainingPositive: true
+        }, { includeFundSource: false }))
+      },
+      {
+        key: 'remaining_payable',
+        label: 'Còn phải trả NCC',
+        value: formatVnd(num(fo.remainingPayable)),
+        tone: 'copper',
+        onClick: () => callNavigate('finance', buildFinanceNavParams({
+          section: 'debts',
+          subTab: 'customer_supplier_debt',
+          mode: 'congno',
+          debtSide: 'supplier',
+          debtTab: 'PAYABLE',
+          debtType: 'supplier_payable'
+        }, { includeFundSource: false }))
+      },
       { key: 'projected_profit', label: 'Lợi nhuận dự kiến', value: formatVnd(projP), tone: projP < 0 ? 'red' : 'green' },
       { key: 'realized_profit', label: 'Lợi nhuận thực tế', value: formatVnd(realP), tone: realP < 0 ? 'red' : 'green' }
     ]) {
@@ -2652,13 +2809,28 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
         key: 'customer_receivable',
         label: 'Phải thu khách',
         right: formatVnd(num(debts.customerReceivable)),
-        onClick: () => callNavigate('finance', { section: 'debts', subTab: 'debts', debtType: 'customer_receivable' })
+        onClick: () => callNavigate('finance', buildFinanceNavParams({
+          section: 'debts',
+          subTab: 'customer_supplier_debt',
+          mode: 'congno',
+          debtSide: 'customer',
+          debtTab: 'RECEIVABLE',
+          debtType: 'customer_receivable',
+          onlyRemainingPositive: true
+        }, { includeFundSource: false }))
       },
       {
         key: 'supplier_payable',
         label: 'Phải trả NCC',
         right: formatVnd(num(debts.supplierPayable)),
-        onClick: () => callNavigate('finance', { section: 'debts', subTab: 'debts', debtType: 'supplier_payable' })
+        onClick: () => callNavigate('finance', buildFinanceNavParams({
+          section: 'debts',
+          subTab: 'customer_supplier_debt',
+          mode: 'congno',
+          debtSide: 'supplier',
+          debtTab: 'PAYABLE',
+          debtType: 'supplier_payable'
+        }, { includeFundSource: false }))
       },
       {
         key: 'staff_advance',
@@ -2759,9 +2931,9 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
       { key: 'due_today', label: 'Đến hạn', icon: 'calendar', tone: 'copper', onClick: () => callNavigate('orders', { tab: 'all', todoFilter: 'payment_due_today', branch: state.branch }) },
       { key: 'overdue', label: 'Quá hạn', icon: 'clock', tone: 'red', onClick: () => callNavigate('orders', { tab: 'all', todoFilter: 'payment_overdue', branch: state.branch }) },
       { key: 'supplier_funds', label: 'Quỹ NCC', icon: 'home', tone: 'green', onClick: () => callNavigate('suppliers', { subview: 'fund_voucher', branch: state.branch }) },
-      { key: 'ptc', label: 'Phiếu thu chờ', icon: 'clock', tone: 'copper', onClick: () => callNavigate('finance', { subTab: 'vouchers', voucherType: 'PTC' }) },
-      { key: 'pt', label: 'Phiếu thu', icon: 'doc', tone: 'green', onClick: () => callNavigate('finance', { subTab: 'vouchers', voucherType: 'PT' }) },
-      { key: 'pc', label: 'Phiếu chi', icon: 'card', tone: 'red', onClick: () => callNavigate('finance', { subTab: 'vouchers', voucherType: 'PC' }) },
+      { key: 'ptc', label: 'Phiếu thu chờ', icon: 'clock', tone: 'copper', onClick: () => callNavigate('finance', buildFinanceNavParams({ section: 'reconcile', subTab: 'reconcile_2027', mode: 'thuchi', tab: 'PTC', voucherType: 'PTC' }, { includeFundSource: true })) },
+      { key: 'pt', label: 'Phiếu thu', icon: 'doc', tone: 'green', onClick: () => callNavigate('finance', buildFinanceNavParams({ section: 'reconcile', subTab: 'reconcile_2027', mode: 'thuchi', tab: 'PT', voucherType: 'PT', direction: 'in' }, { includeFundSource: true })) },
+      { key: 'pc', label: 'Phiếu chi', icon: 'card', tone: 'red', onClick: () => callNavigate('finance', buildFinanceNavParams({ section: 'reconcile', subTab: 'reconcile_2027', mode: 'thuchi', tab: 'PC', voucherType: 'PC', direction: 'out' }, { includeFundSource: true })) },
       { key: 'bank_reconcile', label: 'Đối soát NH', icon: 'doc', tone: 'purple', onClick: () => callNavigate('finance', { subTab: 'vouchers', view: 'bank_reconcile' }) }
     ]));
 
@@ -2877,8 +3049,33 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
 
     const cfGrid = el(doc, 'div', 'ops-r696-kpi-grid is-cols-4');
     for (const c of [
-      { key: 'confirmed_received', label: 'Thực thu đã xác nhận', value: formatVnd(num(cf.confirmedReceived)), tone: 'green' },
-      { key: 'confirmed_paid', label: 'Thực chi đã xác nhận', value: formatVnd(num(cf.confirmedPaid)) },
+      {
+        key: 'confirmed_received',
+        label: 'Thực thu đã xác nhận',
+        value: formatVnd(num(cf.confirmedReceived)),
+        tone: 'green',
+        onClick: () => callNavigate('finance', buildFinanceNavParams({
+          section: 'reconcile',
+          subTab: 'reconcile_2027',
+          mode: 'thuchi',
+          tab: 'PT',
+          voucherType: 'PT',
+          direction: 'in'
+        }, { includeFundSource: true }))
+      },
+      {
+        key: 'confirmed_paid',
+        label: 'Thực chi đã xác nhận',
+        value: formatVnd(num(cf.confirmedPaid)),
+        onClick: () => callNavigate('finance', buildFinanceNavParams({
+          section: 'reconcile',
+          subTab: 'reconcile_2027',
+          mode: 'thuchi',
+          tab: 'PC',
+          voucherType: 'PC',
+          direction: 'out'
+        }, { includeFundSource: true }))
+      },
       { key: 'pending_reconcile_cash', label: 'Tiền chờ đối soát', value: formatVnd(num(cf.pendingReconcileCash)), tone: 'copper' },
       { key: 'pending_disbursement', label: 'Phiếu chi chờ xử lý', value: `${Math.max(0, Math.round(num(cf.pendingDisbursementCount)))} phiếu`, tone: 'copper' }
     ]) {

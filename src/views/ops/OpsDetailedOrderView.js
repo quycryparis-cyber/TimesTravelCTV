@@ -712,17 +712,24 @@ function ensureDetailedV10Styles(doc) {
   const st = doc.createElement('style');
   st.setAttribute('data-tt-ops-inline-style', 'ops-detailed-v10');
   st.textContent = [
-    '.ops-do-v10-tabs{display:inline-flex;align-items:center;gap:4px;background:#EEF2F4;padding:4px;border-radius:12px;border:1px solid #E2E8F0}',
-    '.ops-do-v10-tab{border:0;background:transparent;color:#475569;font-size:13px;font-weight:700;padding:7px 14px;border-radius:9px;cursor:pointer;white-space:nowrap}',
-    '.ops-do-v10-tab.is-active{background:#FFFFFF;color:#0F5132;box-shadow:0 1px 3px rgba(15,23,42,.1)}',
-    '.ops-do-v10-code-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
-    '.ops-do-v10-code-row .ops-field{flex:1 1 240px;margin:0}',
-    '.ops-do-meta-card{display:flex;flex-direction:column;gap:10px;padding:14px 16px}',
-    '.ops-do-booking-date-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;color:#475569}',
-    '.ops-do-booking-date-val{display:inline-flex;align-items:center;gap:6px;color:#0F172A;font-weight:700}',
-    '.ops-do-lock-icon{color:#0F766E;flex-shrink:0}',
-    '.ops-do-guest-pax-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}',
-    '.ops-do-age-slots-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;margin-top:6px}',
+    '.ops-do-wrap .ops-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
+    '.ops-do-v10-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:center;gap:4px;background:#ECEAE4;padding:4px;border-radius:12px}',
+    '.ops-do-v10-tab{border:0;background:transparent;color:#475569;font-size:13.5px;font-weight:700;padding:8px 12px;border-radius:9px;cursor:pointer;white-space:nowrap;min-height:38px}',
+    '.ops-do-v10-tab.is-active{background:#0F5E4D;color:#FFFFFF;box-shadow:0 1px 3px rgba(15,94,77,.22)}',
+    '.ops-do-v10-code-row{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;min-width:0;width:100%}',
+    '.ops-do-code-pill{display:flex;align-items:center;gap:6px;flex:1 1 130px;min-width:0}',
+    '.ops-do-code-pill .ops-field{flex:1 1 auto;min-width:0;margin:0}',
+    '.ops-do-meta-card{display:flex;flex-direction:column;gap:8px;padding:12px 14px}',
+    '.ops-do-date-pill{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;background:#F3F4F6;border:1px solid #E5E7EB;color:#1F2937;font-size:12.5px;font-weight:700;white-space:nowrap;flex-shrink:0}',
+    '.ops-do-booking-date-row{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#1F2937}',
+    '.ops-do-booking-date-val{display:inline-flex;align-items:center;gap:4px;color:#111827;font-weight:800}',
+    '.ops-do-lock-icon{color:#475569;flex-shrink:0}',
+    '.ops-do-guest-pax-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-items:end}',
+    '.ops-do-stepper{display:flex;align-items:center;border:1px solid #D1D5DB;border-radius:10px;background:#FFFFFF;overflow:hidden;min-height:38px}',
+    '.ops-do-step-btn{border:0;background:#F9FAFB;color:#374151;width:30px;min-height:36px;font-size:15px;font-weight:700;cursor:pointer;flex:0 0 auto;padding:0}',
+    '.ops-do-step-btn:hover{background:#F3F4F6}',
+    '.ops-do-stepper input{border:0!important;box-shadow:none!important;text-align:center;width:100%;min-width:0;padding:4px 2px!important;min-height:36px;height:36px!important;font-weight:700;background:transparent}',
+    '.ops-do-age-slots-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:6px}',
     '.ops-do-add-svc-wrap{display:flex;flex-direction:column;gap:10px}',
     '.ops-do-add-svc-btn{width:100%;border:1.5px dashed #0F766E;background:#F0FDF9;color:#0F5132;padding:12px 16px;border-radius:12px;font-weight:800;font-size:14px;cursor:pointer}',
     '.ops-do-add-svc-btn:hover{background:#CCFBF1}',
@@ -734,11 +741,21 @@ function ensureDetailedV10Styles(doc) {
     '.ops-do-svc-picker-opt{display:flex;align-items:center;justify-content:space-between;gap:6px;border:1px solid #E2E8F0;background:#F8FAFC;color:#0F172A;font-size:13px;font-weight:700;padding:9px 11px;border-radius:10px;cursor:pointer;text-align:left}',
     '.ops-do-svc-picker-opt:hover{border-color:#0F766E;background:#ECFDF5;color:#0F5132}',
     '.ops-do-svc-card[data-requires-catalog-supplier="true"] .ops-sup-picker-temp{display:none!important}',
-    '.ops-do-sup-cod-row{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(130px,.75fr);gap:10px;align-items:start}',
+    '.ops-do-m09-sup-group{display:flex!important;flex-direction:column!important;gap:10px!important;width:100%}',
+    '.ops-do-type-code-row{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:10px;align-items:start}',
+    '.ops-do-supplier-full-row{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}',
+    '.ops-do-room-calc-pill{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-radius:10px;background:#ECF7F2;border:1px solid #CDE8DD;color:#0F5E4D;font-size:13px;font-weight:700}',
+    '.ops-do-bed-single-row{display:grid;grid-template-columns:minmax(62px,.72fr) minmax(88px,1fr) minmax(116px,1.28fr);gap:6px;align-items:end}',
+    '.ops-do-bed-single-row .ops-input,.ops-do-bed-single-row .ops-select{min-width:0;width:100%;padding-left:8px;padding-right:8px}',
+    '.ops-do-bed-single-row [data-field="roomQty"]{text-align:center}',
+    '.ops-do-bed-multi-total{display:flex;align-items:center;justify-content:space-between;gap:8px}',
     '.ops-do-svc-badges{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}',
     '.ops-do-nights-pill{font-size:11.5px;font-weight:700;color:#0F5132;background:#DCFCE7;padding:2px 8px;border-radius:999px}',
-    '.ops-do-svc-type-pill{font-size:11.5px;font-weight:700;color:#7A1638;background:#FBF0F4;padding:2px 8px;border-radius:999px}',
-    '.ops-do-inline-action-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px}',
+    '.ops-do-svc-type-pill{font-size:15px;font-weight:800;color:#0F172A;background:transparent;padding:0;border-radius:0}',
+    '.ops-do-inline-action-bar{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;margin-top:4px}',
+    '.ops-do-inline-action-left{display:inline-flex;align-items:center;gap:14px;flex-wrap:wrap}',
+    '.ops-do-inline-action-bar .ops-room-mode-btn{background:transparent;border:0;color:#A3164B;padding:2px 0;font-size:13px;font-weight:700;cursor:pointer}',
+    '.ops-do-inline-action-bar .ops-room-mode-btn:hover{text-decoration:underline}',
     '.ops-do-voucher-panel{background:#F8FAFC;border:1px solid #CBD5E1;border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px;margin-top:8px}',
     '.ops-do-voucher-item{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid #E2E8F0;border-radius:9px;background:#FFFFFF;cursor:pointer}',
     '.ops-do-voucher-item.is-selected{border-color:#0F766E;background:#ECFDF5}',
@@ -752,7 +769,7 @@ function ensureDetailedV10Styles(doc) {
     '.ops-do-prod-chip{border:1px solid #CBD5E1;background:#F8FAFC;color:#0F172A;font-size:12px;font-weight:600;padding:5px 9px;border-radius:8px;cursor:pointer}',
     '.ops-do-prod-chip:hover{border-color:#7A1638;background:#FBF0F4;color:#7A1638}',
     '.ops-do-mobile-bar-acts{display:inline-flex;align-items:center;gap:8px}',
-    '@media (max-width:768px){.ops-do-grid{grid-template-columns:1fr}.ops-do-svc-picker-groups{grid-template-columns:1fr}.ops-do-sup-cod-row{grid-template-columns:1fr}.ops-do-sum-toggle{display:inline-flex}.ops-do-sum-details.is-mobile-collapsed{display:none}}'
+    '@media (max-width:1023px){.ops-do-grid{grid-template-columns:1fr}.ops-do-svc-picker-groups{grid-template-columns:1fr}.ops-do-sum-toggle{display:inline-flex}.ops-do-sum-details.is-mobile-collapsed{display:none}}'
   ].join('\n');
   doc.head.appendChild(st);
 }
@@ -764,100 +781,86 @@ function ensureDetailedDesktopT30Styles(doc) {
   st.setAttribute('data-tt-ops-inline-style', 'ops-detailed-desktop-t30');
   st.textContent = [
     '[data-existing-feedback="true"][hidden],[data-quote-lookup-box="true"][hidden],[data-saved-success="true"][hidden],.ops-do-svc-metric-bridge[hidden],[data-customer-picker][hidden]{display:none!important}',
+    '.ops-do-topbar{display:flex;flex-direction:column;align-items:stretch;gap:10px}',
+    '.ops-do-header-top{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%}',
+    '.ops-do-controls-bar{display:flex;flex-direction:column;gap:8px;width:100%}',
+    '.ops-do-topbar .ops-do-internal-code-card{background:transparent;border:0;box-shadow:none;padding:0;margin:0;width:100%}',
+    '.ops-do-topbar .ops-do-internal-code-card>[data-existing-order-box="true"]{background:transparent;border:0;padding:0;gap:6px}',
+    '.ops-do-topbar [data-action="lookup-unified-code"]{margin-top:0!important;height:38px!important;padding:0 12px;border-radius:10px;background:#A91D3A;border-color:#A91D3A;color:#FFFFFF;font-size:12.5px;font-weight:700;white-space:nowrap;flex-shrink:0}',
+    '.ops-do-topbar [data-attach-later-label="true"]{width:auto!important;min-height:36px!important;font-size:12px;color:#1F2937;white-space:nowrap;flex-shrink:0}',
     '.ops-do-guest-row1{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}',
-    '.ops-do-bed-field-lbl{display:none}',
+    '.ops-do-guest-row2{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}',
+    '.ops-do-order-name-field{width:100%;min-width:0}',
+    '.ops-do-guest-title{display:block!important;font-size:16px;font-weight:800;color:#0F172A}',
+    '.ops-do-guest-card:not(.is-collapsed) .ops-do-guest-summary-line{display:none}',
+    '.ops-do-guest-card [data-action="toggle-guest-edit"]{display:none}',
+    '.ops-do-guest-editor{margin-top:10px;padding-top:0;border-top:0;gap:10px}',
     '.ops-do-svc-pax-inline,.ops-do-svc-more-wrap,.ops-do-rooms-total-inline,.ops-do-sc-empty-bar{display:none}',
-    '.ops-do-guest-head-left{display:flex;align-items:center;gap:10px;flex:1 1 auto;min-width:0;flex-wrap:wrap}',
-    '.ops-do-order-name-inline{display:flex;flex-direction:column;gap:4px;width:100%}',
     '.ops-do-svc-more-menu{position:absolute;top:calc(100% + 4px);right:0;z-index:80;min-width:168px;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;box-shadow:0 10px 26px rgba(15,23,42,.14);padding:5px;display:flex;flex-direction:column;gap:2px}',
     '.ops-do-svc-more-menu[hidden]{display:none!important}',
     '.ops-do-svc-more-item{border:0;background:transparent;color:#0F172A;font-size:12.5px;font-weight:700;padding:7px 10px;border-radius:7px;text-align:left;cursor:pointer;white-space:nowrap}',
     '.ops-do-svc-more-item:hover{background:#F8FAFC;color:#A3164B}',
     '.ops-do-svc-more-item.is-danger{color:#B91C1C}',
     '.ops-do-svc-more-item.is-danger:hover{background:#FEF2F2}',
-    '@media (max-width:768px){.ops-do-guest-row1{grid-template-columns:1fr}.ops-do-topbar .ops-do-internal-code-card{width:100%;margin-top:8px}}',
-    '@media (min-width:1025px){',
+    '@media (min-width:1024px){',
     '.ops-do-wrap{max-width:1320px;gap:10px}',
-    '.ops-do-topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:8px 14px}',
     '.ops-do-topbar .ops-eyebrow,.ops-do-topbar .ops-do-quick-btn{display:none!important}',
-    '.ops-do-topbar .ops-do-title{font-size:21px;line-height:1.2;margin:0;white-space:nowrap}',
-    '.ops-do-topbar .ops-do-v10-tabs{padding:3px;border-radius:10px;background:#E9EFEA;border:1px solid #DDE5E0;gap:2px}',
-    '.ops-do-topbar .ops-do-v10-tab{padding:5px 14px;font-size:13px;border-radius:8px;color:#475569}',
-    '.ops-do-topbar .ops-do-v10-tab.is-active{background:#FFFFFF;color:#0F5132;box-shadow:0 1px 2px rgba(15,23,42,.08)}',
-    '.ops-do-topbar .ops-do-internal-code-card{background:transparent;border:0;box-shadow:none;padding:0;margin-left:auto;flex:1 1 auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px 10px}',
+    '.ops-do-topbar .ops-do-title{font-size:22px;line-height:1.2;margin:0;white-space:nowrap}',
+    '.ops-do-controls-bar{flex-direction:row;align-items:center;justify-content:space-between;gap:12px}',
+    '.ops-do-topbar .ops-do-v10-tabs{min-width:300px;flex:0 0 auto;padding:3px;border-radius:10px;gap:3px}',
+    '.ops-do-topbar .ops-do-v10-tab{padding:6px 14px;font-size:13px;min-height:34px;border-radius:8px}',
+    '.ops-do-topbar .ops-do-internal-code-card{flex:1 1 auto;width:auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px 10px}',
     '.ops-do-topbar .ops-do-internal-code-card>[data-existing-order-box="true"]{display:contents}',
-    '.ops-do-topbar .ops-do-v10-code-row{display:inline-flex;align-items:center;gap:10px;flex-wrap:nowrap}',
-    '.ops-do-topbar .ops-do-code-pill{display:inline-flex;align-items:center;gap:8px;background:#FDF2F6;border:1px solid #F3C6D6;border-radius:10px;padding:3px 4px 3px 10px}',
-    '.ops-do-topbar .ops-do-code-pill .ops-field{display:inline-flex;flex-direction:row;align-items:center;gap:8px;flex:0 0 auto;margin:0}',
-    '.ops-do-topbar .ops-do-code-pill .ops-label{margin:0;font-size:12.5px;font-weight:700;color:#A3164B;white-space:nowrap}',
-    '.ops-do-topbar .ops-do-code-pill .ops-input{width:170px;height:30px;min-height:30px;padding:4px 10px;font-size:12.5px;border-radius:7px;background:#FFFFFF;border:1px solid #E5D7DC}',
-    '.ops-do-topbar [data-action="lookup-unified-code"]{margin-top:0!important;height:30px!important;padding:0 14px;border-radius:7px;background:#A3164B;border-color:#A3164B;color:#FFFFFF;font-size:12.5px;font-weight:700;white-space:nowrap}',
-    '.ops-do-topbar [data-action="lookup-unified-code"]:hover:not(:disabled){background:#881337;border-color:#881337}',
-    '.ops-do-topbar [data-attach-later-label="true"]{width:auto!important;min-height:30px!important;font-size:12.5px;color:#475569;white-space:nowrap;flex-shrink:0}',
+    '.ops-do-topbar .ops-do-v10-code-row{width:auto;flex:1 1 auto;justify-content:flex-end;gap:8px}',
+    '.ops-do-topbar .ops-do-code-pill{flex:1 1 220px;max-width:380px}',
+    '.ops-do-topbar .ops-do-code-pill .ops-input{height:34px;min-height:34px;padding:4px 10px;font-size:13px;border-radius:8px}',
+    '.ops-do-topbar [data-action="lookup-unified-code"]{height:34px!important;padding:0 14px;border-radius:8px}',
     '.ops-do-topbar [data-existing-feedback="true"],.ops-do-topbar [data-saved-success="true"],.ops-do-topbar [data-quote-lookup-box="true"]{flex:1 0 100%;width:100%;margin-top:4px!important}',
     '.ops-do-grid{grid-template-columns:minmax(0,1fr) 310px;gap:14px;align-items:start}',
     '.ops-do-main{gap:10px}',
-    '.ops-do-card{padding:11px 14px;border-radius:12px;border-color:#E2E8F0;box-shadow:0 1px 2px rgba(15,23,42,.03)}',
+    '.ops-do-card{padding:12px 14px;border-radius:14px;border-color:#E2E8F0;box-shadow:0 1px 2px rgba(15,23,42,.03)}',
     '.ops-do-sec-head{display:none}',
     '.ops-do-card .ops-field{margin:0;gap:0}',
-    '.ops-do-card .ops-label{font-size:11.5px;font-weight:600;color:#64748B;margin:0 0 3px;line-height:1.25}',
-    '.ops-do-card .ops-input,.ops-do-card .ops-select{height:33px;min-height:33px;padding:4px 10px;font-size:13px;border-radius:8px;border-color:#D8E0E8}',
+    '.ops-do-card .ops-label{font-size:11.5px;font-weight:600;color:#475569;margin:0 0 3px;line-height:1.25}',
+    '.ops-do-card .ops-input,.ops-do-card .ops-select{height:35px;min-height:35px;padding:4px 10px;font-size:13px;border-radius:8px;border-color:#D8E0E8}',
     '.ops-do-guest-summary-row{gap:10px;align-items:center}',
-    '.ops-do-guest-head-left{flex-wrap:nowrap;gap:14px}',
-    '.ops-do-guest-summary-text{flex-direction:row;align-items:center;gap:8px;flex-shrink:0}',
-    '.ops-do-guest-title{font-size:15px;font-weight:800;color:#0F172A;white-space:nowrap}',
-    '.ops-do-guest-card:not(.is-collapsed) .ops-do-guest-summary-line{display:none}',
-    '.ops-do-order-name-inline{flex-direction:row;align-items:center;gap:8px;flex:1 1 280px;max-width:440px;min-width:180px;width:auto}',
-    '.ops-do-order-name-inline .ops-label{margin:0;white-space:nowrap;font-size:12px}',
-    '.ops-do-order-name-inline .ops-do-clearable-input{flex:1 1 auto;min-width:0}',
-    '.ops-do-order-name-inline .ops-input{height:31px;min-height:31px;padding:4px 28px 4px 10px;font-size:13px}',
-    '.ops-do-guest-card [data-action="toggle-guest-edit"]{display:none}',
-    '.ops-do-guest-card [data-action="quick-create-customer"]{color:#A3164B;font-size:12.5px;font-weight:700;padding:2px 4px}',
-    '.ops-do-guest-editor{margin-top:8px;padding-top:0;border-top:0;gap:8px}',
-    '.ops-do-guest-row1{grid-template-columns:0.8fr 1.12fr 1.38fr 0.96fr;gap:10px;align-items:start}',
-    '.ops-do-guest-pax-row{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:end}',
-    '.ops-do-guest-pax-row.is-single-age-slot{grid-template-columns:repeat(4,minmax(0,1fr))}',
-    '.ops-do-guest-pax-row.is-single-age-slot>[data-guest-age-slots="true"]:not([hidden]){display:contents}',
-    '.ops-do-guest-pax-row:not(.is-single-age-slot)>[data-guest-age-slots="true"]:not([hidden]){grid-column:1 / -1;margin-top:2px}',
+    '.ops-do-guest-card [data-action="quick-create-customer"]{color:#A91D3A;font-size:12.5px;font-weight:700;padding:2px 4px}',
+    '.ops-do-guest-editor{margin-top:8px;gap:8px}',
+    '.ops-do-guest-row1{grid-template-columns:0.85fr 1.15fr 1.35fr 0.95fr;gap:10px;align-items:start}',
+    '.ops-do-guest-row2{grid-template-columns:minmax(0,1.25fr) minmax(240px,1.55fr);gap:10px;align-items:end}',
+    '.ops-do-guest-pax-row{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-items:end}',
+    '.ops-do-age-slots-grid{grid-template-columns:repeat(4,minmax(0,1fr))}',
     '.ops-do-svc-card{gap:8px}',
     '.ops-do-svc-head{align-items:center;gap:10px}',
     '.ops-do-svc-head-left{flex-direction:row!important;align-items:center;gap:10px;flex-wrap:wrap}',
-    '.ops-do-svc-type-pill{background:transparent;color:#0F172A;font-size:15px;font-weight:800;padding:0;border-radius:0}',
-    '.ops-do-nights-pill{background:#E6F4EE;color:#0F5132;font-size:12px;font-weight:700;padding:2px 9px;border-radius:999px}',
     '.ops-do-svc-card.is-expanded .ops-do-svc-title-btn{display:none}',
     '.ops-do-svc-pax-inline{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:#475569;white-space:nowrap}',
-    '.ops-do-svc-pax-inline [data-action="toggle-service-pax"]{color:#A3164B;font-size:12.5px;font-weight:700;padding:2px 4px}',
-    '.ops-do-svc-head-acts [data-action="toggle-service-email"]{background:transparent;border:0;color:#A3164B;padding:4px 8px;font-size:12.5px;font-weight:700}',
+    '.ops-do-svc-pax-inline [data-action="toggle-service-pax"]{color:#A91D3A;font-size:12.5px;font-weight:700;padding:2px 4px}',
+    '.ops-do-svc-head-acts [data-action="toggle-service-email"]{background:transparent;border:0;color:#A91D3A;padding:4px 8px;font-size:12.5px;font-weight:700}',
     '.ops-do-svc-head-acts [data-action="toggle-service-email"]:hover{background:#FDF2F6}',
     '.ops-do-svc-head-acts [data-action="toggle-service-edit"],.ops-do-svc-head-acts [data-action="remove-service"]{display:none}',
     '.ops-do-svc-more-wrap{display:inline-flex;position:relative}',
     '.ops-do-svc-more-btn{border:0;background:transparent;color:#475569;font-size:16px;font-weight:800;line-height:1;padding:4px 8px;border-radius:8px;cursor:pointer;letter-spacing:.08em}',
     '.ops-do-svc-more-btn:hover{background:#F1F5F9;color:#0F172A}',
-    '.ops-do-svc-editor{margin-top:0;padding-top:0;border-top:0;display:grid;grid-template-columns:minmax(0,1.46fr) minmax(120px,.72fr) minmax(220px,1.16fr);column-gap:10px;row-gap:8px;align-items:start}',
-    '.ops-do-svc-card:not(.is-type-edit-open) .ops-do-svc-type-field{display:none}',
-    '.ops-do-svc-card:not(.is-type-edit-open) .ops-do-sup-row,.ops-do-svc-card:not(.is-type-edit-open) .ops-do-sup-cod-row,.ops-do-svc-editor>.ops-do-date-pax-row{display:contents}',
-    '.ops-do-svc-card.is-type-edit-open .ops-do-sup-row{grid-column:1 / -1}',
+    '.ops-do-svc-editor{margin-top:0;padding-top:0;border-top:0;display:flex;flex-direction:column;gap:8px}',
     '.ops-do-svc-card:not(.is-pax-override-open) .ops-do-pax-grid{display:none}',
-    '.ops-do-svc-card.is-pax-override-open .ops-do-pax-grid{grid-column:1 / -1;max-width:420px}',
-    '.ops-do-svc-editor>.ops-do-child-age-wrap,.ops-do-svc-editor>.ops-do-subsec,.ops-do-svc-editor>[data-service-email-panel="true"],.ops-do-svc-editor>.ops-do-sc-empty-bar{grid-column:1 / -1}',
+    '.ops-do-svc-card.is-pax-override-open .ops-do-pax-grid{max-width:420px}',
+    '.ops-do-date-pax-row{grid-template-columns:minmax(0,1fr);gap:8px}',
     '.ops-do-svc-card .ops-sup-picker-meta{font-size:11px;margin-top:2px;line-height:1.25}',
-    '.ops-do-svc-card .tt-drp-trigger{min-height:33px;height:33px;padding:4px 10px;font-size:13px;border-radius:8px}',
+    '.ops-do-svc-card .tt-drp-trigger{min-height:35px;height:35px;padding:4px 10px;font-size:13px;border-radius:8px}',
     '.ops-do-rooms-subsec>.ops-do-subsec-head{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}',
     '.ops-do-room-row{background:transparent;border:0;padding:0;border-radius:0;gap:5px}',
     '.ops-do-room-row+.ops-do-room-row{padding-top:8px;border-top:1px dashed #E2E8F0}',
-    '.ops-do-room-row.is-hotel-row.is-single-bed-row{display:grid;grid-template-columns:minmax(175px,2.2fr) 58px minmax(86px,.82fr) minmax(105px,1.04fr) minmax(104px,1fr) minmax(104px,1fr);column-gap:8px;row-gap:4px;align-items:end}',
-    '.ops-do-room-row.is-hotel-row.is-single-bed-row>.ops-do-room-top,.ops-do-room-row.is-hotel-row.is-single-bed-row>[data-bed-config-table="true"],.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-bed-rows-host,.ops-do-room-row.is-hotel-row.is-single-bed-row [data-bed-config-row="0"],.ops-do-room-row.is-hotel-row.is-single-bed-row>.ops-do-price-grid{display:contents!important}',
-    '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-bed-head-row,.ops-do-room-row.is-hotel-row.is-single-bed-row [data-bed-config-row="0"] [data-bed-field="qty"],.ops-do-room-row.is-hotel-row.is-single-bed-row [data-bed-config-row="0"] [data-bed-action="remove-bed-config"],.ops-do-room-row.is-hotel-row.is-single-bed-row [data-action="add-room-surcharge"]{display:none!important}',
-    '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-bed-field-lbl{display:block}',
-    '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-qty-field{display:flex!important;flex-direction:column!important;align-items:stretch!important;gap:0!important}',
-    '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-qty-field [data-field="roomQty"]{width:100%!important;padding:4px 6px!important;text-align:center}',
-    '.ops-do-room-row.is-hotel-row.is-single-bed-row [data-action="add-bed-row"]{grid-column:1 / -1;justify-self:start;color:#A3164B;background:transparent;border:0;padding:2px 0;font-size:12.5px;font-weight:700}',
-    '.ops-do-room-row.is-hotel-row.is-single-bed-row [data-room-price-note],.ops-do-room-row.is-hotel-row.is-single-bed-row [data-room-qty-error],.ops-do-room-row.is-hotel-row.is-single-bed-row [data-bed-configs-error],.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-rm-del-foot{grid-column:1 / -1}',
-    '.ops-do-room-row.is-hotel-row .ops-do-line-sub{display:none}',
-    '.ops-do-inline-action-bar{margin-top:2px;justify-content:space-between;align-items:center;gap:8px 14px}',
-    '.ops-do-inline-action-left{display:inline-flex;align-items:center;gap:14px;flex-wrap:wrap}',
-    '.ops-do-inline-action-bar .ops-room-mode-btn{background:transparent;border:0;color:#A3164B;padding:2px 0;font-size:12.5px;font-weight:700}',
-    '.ops-do-inline-action-bar .ops-room-mode-btn:hover{text-decoration:underline}',
+    '.ops-do-room-row.is-hotel-row.is-single-bed-row{display:grid;grid-template-columns:minmax(170px,2.15fr) 64px minmax(88px,.85fr) minmax(112px,1.05fr) minmax(104px,1fr) minmax(104px,1fr);column-gap:8px;row-gap:4px;align-items:end}',
+    '.ops-do-room-row.is-hotel-row.is-single-bed-row>.ops-do-room-top,.ops-do-room-row.is-hotel-row.is-single-bed-row>[data-bed-config-table="true"],.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-bed-rows-host,.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-bed-single-row,.ops-do-room-row.is-hotel-row.is-single-bed-row>.ops-do-price-grid{display:contents!important}',
+    '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-name-field{grid-column:1}',
+    '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-qty-col{grid-column:2}',
+    '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-bed-type-col{grid-column:3}',
+    '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-extrabed-col{grid-column:4}',
+    '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-sell-col{grid-column:5}',
+    '.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-net-col{grid-column:6}',
+    '.ops-do-room-row.is-hotel-row.is-single-bed-row [data-room-price-note],.ops-do-room-row.is-hotel-row.is-single-bed-row [data-room-qty-error],.ops-do-room-row.is-hotel-row.is-single-bed-row [data-bed-configs-error],.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-rm-del-foot,.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-inline-action-bar,.ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-calc-pill{grid-column:1 / -1}',
+    '.ops-do-room-row.is-hotel-row.is-sole-room-line .ops-do-room-calc-pill,.ops-do-room-row.is-hotel-row .ops-do-line-sub{display:none}',
     '.ops-do-inline-action-bar [data-action="add-surcharge"]{display:none}',
     '.ops-do-rooms-total-inline{display:inline-flex;align-items:center;gap:14px;margin-left:auto;font-size:12.5px;color:#475569;white-space:nowrap}',
     '.ops-do-rooms-total-inline strong{font-size:14px;font-weight:800;color:#0F172A}',
@@ -865,7 +868,7 @@ function ensureDetailedDesktopT30Styles(doc) {
     '[data-surcharges-section="true"]{border-top:1px solid #EEF2F4;padding-top:8px;margin-top:2px;gap:6px}',
     '[data-surcharges-section="true"] .ops-do-subsec-title,.ops-do-sc-empty-title{text-transform:none;letter-spacing:0;font-size:13.5px;font-weight:800;color:#0F172A}',
     '.ops-do-sc-head-left{display:inline-flex;align-items:center;gap:12px}',
-    '.ops-do-sc-head-left [data-action="add-surcharge"]{background:transparent;border:0;color:#A3164B;padding:2px 0;font-size:12.5px;font-weight:700;cursor:pointer}',
+    '.ops-do-sc-head-left [data-action="add-surcharge"]{background:transparent;border:0;color:#A91D3A;padding:2px 0;font-size:12.5px;font-weight:700;cursor:pointer}',
     '.ops-do-sc-total-val{font-size:14px;font-weight:800;color:#0F5132}',
     '.ops-do-sc-row{display:grid;grid-template-columns:minmax(215px,2.3fr) 62px 62px minmax(96px,1fr) minmax(96px,1fr) 32px;column-gap:8px;row-gap:4px;align-items:end;background:transparent;border:0;padding:0}',
     '.ops-do-sc-row>.ops-do-room-top,.ops-do-sc-row>.ops-do-sc-grid{display:contents}',
@@ -874,15 +877,14 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-sc-row .ops-do-sc-nights-f{order:3}',
     '.ops-do-sc-row .ops-do-sc-sell-f{order:4}',
     '.ops-do-sc-row .ops-do-sc-net-f{order:5}',
-    '.ops-do-sc-row .ops-do-del-rm-btn{order:6;margin-top:0;width:32px;height:33px;border:1px solid #D8E0E8;background:#FFFFFF;color:#475569;border-radius:8px;font-size:15px}',
+    '.ops-do-sc-row .ops-do-del-rm-btn{order:6;margin-top:0;width:32px;height:35px;border:1px solid #D8E0E8;background:#FFFFFF;color:#475569;border-radius:8px;font-size:15px}',
     '.ops-do-sc-row .ops-do-del-rm-btn:hover{background:#FEF2F2;border-color:#FECACA;color:#B91C1C}',
     '.ops-do-sc-row .ops-do-line-sub{display:none}',
     '.ops-do-add-svc-btn{width:100%;border:1px solid #9AC2B3;background:#FFFFFF;color:#0F5132;padding:10px 16px;border-radius:12px;font-weight:700;font-size:13.5px}',
     '.ops-do-add-svc-btn:hover{background:#F0FDF9;border-color:#0F766E}',
     '.ops-do-summary-col{gap:10px;top:10px}',
-    '.ops-do-meta-card{padding:11px 14px;gap:8px}',
-    '.ops-do-meta-card [data-action="toggle-internal-note"]{color:#A3164B;border-top:1px solid #F1F5F9;padding:8px 0 0;width:100%;text-align:left;font-size:12.5px}',
-    '.ops-do-booking-date-row{font-size:12.5px}',
+    '.ops-do-meta-card{padding:10px 14px;gap:8px}',
+    '.ops-do-meta-card [data-action="toggle-internal-note"]{color:#A91D3A;padding:0;width:100%;text-align:left;font-size:12.5px}',
     '.ops-do-summary-card{padding:12px 14px}',
     '.ops-do-summary-title{font-size:16px;margin:0 0 8px}',
     '.ops-do-sum-rows{gap:6px}',
@@ -1691,20 +1693,28 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   wrap.className = 'ops-do-wrap';
   wrap.setAttribute('data-ops-view', 'create-order');
 
-  // Header V10 + T30-M02 Clean Flex Topbar: Title + 3 tabs (Booking | Dịch vụ lẻ | Tour) + Mã đơn / Mã báo giá
+  // Header M09-A & M09-C (IMG_16 Mobile & IMG_17 Desktop):
+  // Hàng 1: Tiêu đề "Tạo đơn chi tiết" + pill "Ngày đặt" góc trên phải (kèm SVG lock, 0 Emoji, 0 "KHU LÀM VIỆC", 0 nút "Tạo đơn nhanh")
+  // Hàng 2: Thanh công cụ 1 hàng [Booking | Dịch vụ lẻ | Tour] + [Mã đơn / Mã báo giá | Tìm mã | Đã có mã, điền sau]
   const header = doc.createElement('header');
   header.className = 'ops-do-header ops-do-topbar';
   header.setAttribute('data-topbar', 'true');
 
+  const headerTopRow = doc.createElement('div');
+  headerTopRow.className = 'ops-do-header-top';
+  headerTopRow.setAttribute('data-header-top-row', 'true');
+
   const headerLeft = doc.createElement('div');
   headerLeft.className = 'ops-do-header-left';
-  const eyebrow = doc.createElement('p');
-  eyebrow.className = 'ops-eyebrow';
-  eyebrow.textContent = 'KHU LÀM VIỆC';
   const title = doc.createElement('h1');
   title.className = 'ops-page-title ops-do-title';
   title.textContent = 'Tạo đơn chi tiết';
-  headerLeft.append(eyebrow, title);
+  headerLeft.appendChild(title);
+  headerTopRow.appendChild(headerLeft);
+
+  const controlsBar = doc.createElement('div');
+  controlsBar.className = 'ops-do-controls-bar';
+  controlsBar.setAttribute('data-controls-bar', 'true');
 
   const orderTypeHiddenInput = doc.createElement('input');
   orderTypeHiddenInput.type = 'hidden';
@@ -1741,19 +1751,8 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     orderTypeTabs.appendChild(tBtn);
   }
 
-  const quickSwitchBtn = doc.createElement('button');
-  quickSwitchBtn.type = 'button';
-  quickSwitchBtn.className = 'ops-do-soft-btn ops-do-quick-btn';
-  quickSwitchBtn.setAttribute('data-action', 'switch-quick-order');
-  quickSwitchBtn.textContent = 'Tạo đơn nhanh';
-  quickSwitchBtn.addEventListener('click', () => {
-    if (typeof ctx.navigate === 'function') {
-      ctx.navigate('quick-order', {});
-    } else if (typeof ctx.onOpenQuickOrder === 'function') {
-      ctx.onOpenQuickOrder({});
-    }
-  });
-  header.append(headerLeft, orderTypeHiddenInput, orderTypeTabs, quickSwitchBtn);
+  controlsBar.appendChild(orderTypeTabs);
+  header.append(headerTopRow, orderTypeHiddenInput, controlsBar);
   wrap.appendChild(header);
 
   if (readOnly) {
@@ -1830,25 +1829,38 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   quickCreateCustBtn.className = 'ops-do-link-btn';
   quickCreateCustBtn.setAttribute('data-action', 'quick-create-customer');
   quickCreateCustBtn.textContent = '+ Tạo khách mới';
+  quickCreateCustBtn.disabled = readOnly;
   quickCreateCustBtn.addEventListener('click', () => {
+    if (readOnly) return;
     state.guestEditorOpen = true;
     syncGuestCardUi();
     if (state.customerMode === 'CTV_AGENCY') {
-      state.showCreatePartner = true;
-      createPartnerPanel.hidden = false;
+      state.showCreateRetail = false;
+      createRetailPanel.hidden = true;
+      state.showCreatePartner = !state.showCreatePartner;
+      createPartnerPanel.hidden = !state.showCreatePartner;
       cpDupSlot.hidden = true;
       cpDupSlot.innerHTML = '';
-      cpSubTypeSel.value = state.partnerCustomerType === 'AGENCY' ? 'AGENCY' : 'CTV';
-      cpNameInp.value = state.ctvName || '';
-      cpNameInp.focus();
+      if (state.showCreatePartner) {
+        cpSubTypeSel.value = state.partnerCustomerType === 'AGENCY' ? 'AGENCY' : 'CTV';
+        cpNameInp.value = state.ctvName || '';
+        cpPhoneInp.value = '';
+        cpEmailInp.value = '';
+        cpNameInp.focus();
+      }
     } else {
-      state.showCreateRetail = true;
-      createRetailPanel.hidden = false;
+      state.showCreatePartner = false;
+      createPartnerPanel.hidden = true;
+      state.showCreateRetail = !state.showCreateRetail;
+      createRetailPanel.hidden = !state.showCreateRetail;
       crDupSlot.hidden = true;
       crDupSlot.innerHTML = '';
-      crNameInp.value = state.retailCustomerName || guestRepNameInputRef.value.trim();
-      crPhoneInp.value = state.guestPhone || '';
-      crNameInp.focus();
+      if (state.showCreateRetail) {
+        crNameInp.value = state.retailCustomerName || guestRepNameInputRef.value.trim();
+        crPhoneInp.value = state.guestPhone || '';
+        crEmailInp.value = '';
+        crNameInp.focus();
+      }
     }
   });
 
@@ -1990,7 +2002,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   });
   phoneField.append(phoneLbl, guestPhoneInput);
 
-  // Scoped combobox Khách lẻ (CHỈ hiện khi chọn Khách lẻ; ẩn hoàn toàn & disabled khi chọn Cộng tác viên/Đại lý)
+  // Scoped combobox Khách lẻ (CHỈ hiện khi chọn Khách lẻ; ẩn hoàn toàn & disabled khi chọn CTV/Đại lý — M09-E: 0 nút + Tạo mới trùng)
   const retailField = doc.createElement('div');
   retailField.className = 'ops-field ops-combo-wrap';
   retailField.setAttribute('data-customer-picker', 'retail');
@@ -2012,26 +2024,12 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   retailDropdown.setAttribute('data-retail-crm-dropdown', 'true');
   retailDropdown.hidden = true;
 
-  const retailMetaRow = doc.createElement('div');
-  retailMetaRow.style.display = 'flex';
-  retailMetaRow.style.alignItems = 'center';
-  retailMetaRow.style.justifyContent = 'space-between';
-  retailMetaRow.style.flexWrap = 'wrap';
-  retailMetaRow.style.gap = '6px';
-  retailMetaRow.style.marginTop = '4px';
-
   const retailStatusTxt = doc.createElement('span');
   retailStatusTxt.className = 'ops-help';
   retailStatusTxt.setAttribute('data-retail-chip', 'true');
   retailStatusTxt.style.fontWeight = '600';
-
-  const createRetailBtn = doc.createElement('button');
-  createRetailBtn.type = 'button';
-  createRetailBtn.className = 'ops-room-mode-btn';
-  createRetailBtn.setAttribute('data-action', 'quick-create-retail');
-  createRetailBtn.textContent = '+ Tạo mới';
-  retailMetaRow.append(retailStatusTxt, createRetailBtn);
-  retailField.append(retailLbl, retailInput, retailDropdown, retailMetaRow);
+  retailStatusTxt.hidden = true;
+  retailField.append(retailLbl, retailInput, retailDropdown, retailStatusTxt);
 
   // Full-width inline "+ Tạo mới" Khách lẻ panel
   const createRetailPanel = doc.createElement('div');
@@ -2108,25 +2106,11 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   partnerDropdown.setAttribute('data-partner-crm-dropdown', 'true');
   partnerDropdown.hidden = true;
 
-  const partnerMetaRow = doc.createElement('div');
-  partnerMetaRow.style.display = 'flex';
-  partnerMetaRow.style.alignItems = 'center';
-  partnerMetaRow.style.justifyContent = 'space-between';
-  partnerMetaRow.style.flexWrap = 'wrap';
-  partnerMetaRow.style.gap = '6px';
-  partnerMetaRow.style.marginTop = '4px';
-
   const partnerStatusTxt = doc.createElement('span');
   partnerStatusTxt.className = 'ops-help';
   partnerStatusTxt.setAttribute('data-partner-chip', 'true');
   partnerStatusTxt.style.fontWeight = '600';
-
-  const createPartnerBtn = doc.createElement('button');
-  createPartnerBtn.type = 'button';
-  createPartnerBtn.className = 'ops-room-mode-btn';
-  createPartnerBtn.setAttribute('data-action', 'quick-create-partner');
-  createPartnerBtn.textContent = '+ Tạo mới';
-  partnerMetaRow.append(partnerStatusTxt, createPartnerBtn);
+  partnerStatusTxt.hidden = true;
 
   const createPartnerPanel = doc.createElement('div');
   createPartnerPanel.className = 'ops-inline-panel';
@@ -2292,8 +2276,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       retailField.hidden = false;
       retailField.style.display = '';
       retailInput.disabled = false;
-      retailMetaRow.hidden = false;
-      createRetailBtn.hidden = false;
       if (state.retailCustomerName && !retailInput.value.trim()) {
         retailInput.value = state.retailProfileCode
           ? `${state.retailCustomerName} (${state.retailProfileCode})`
@@ -2302,51 +2284,52 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       if (state.retailCustomerName) {
         retailStatusTxt.textContent = `Khách lẻ${state.retailProfileCode ? ` · ${state.retailProfileCode}` : ''} · ${state.retailCustomerName}`;
         retailStatusTxt.style.color = '#047857';
+        retailStatusTxt.hidden = false;
       } else {
         retailStatusTxt.textContent = '';
+        retailStatusTxt.hidden = true;
       }
 
       payerField.hidden = true;
       payerField.style.display = 'none';
       payerInput.value = '';
       payerInput.disabled = true;
-      partnerMetaRow.hidden = true;
       partnerDropdown.hidden = true;
-      createPartnerBtn.hidden = true;
       createPartnerPanel.hidden = true;
       state.showCreatePartner = false;
       partnerStatusTxt.textContent = '';
+      partnerStatusTxt.hidden = true;
     } else {
       retailField.hidden = true;
       retailField.style.display = 'none';
       retailInput.value = '';
       retailInput.disabled = true;
-      retailMetaRow.hidden = true;
       retailDropdown.hidden = true;
-      createRetailBtn.hidden = true;
       createRetailPanel.hidden = true;
       state.showCreateRetail = false;
       retailStatusTxt.textContent = '';
+      retailStatusTxt.hidden = true;
 
       payerField.hidden = false;
       payerField.style.display = '';
       payerInput.disabled = false;
-      partnerMetaRow.hidden = false;
       payerInput.placeholder = 'Chọn hoặc tìm CTV/Đại lý (tên, SĐT, mã C/D...)';
       if (state.ctvName && !payerInput.value.trim()) {
         payerInput.value = state.ctvProfileCode ? `${state.ctvName} (${state.ctvProfileCode})` : state.ctvName;
       }
-      createPartnerBtn.hidden = false;
       const typeLbl = formatDetailedCustomerTypeLabel(state.partnerCustomerType || 'CTV_AGENCY');
       cpTitle.textContent = 'Tạo mới Cộng tác viên/Đại lý tại chỗ';
       if (state.ctvName) {
         partnerStatusTxt.textContent = `${typeLbl}${state.ctvProfileCode ? ` · ${state.ctvProfileCode}` : ''} · ${state.ctvName}`;
         partnerStatusTxt.style.color = '#047857';
+        partnerStatusTxt.hidden = false;
       } else if (state.ctvUnidentified) {
         partnerStatusTxt.textContent = 'Chưa xác định CTV';
         partnerStatusTxt.style.color = '#B45309';
+        partnerStatusTxt.hidden = false;
       } else {
         partnerStatusTxt.textContent = '';
+        partnerStatusTxt.hidden = true;
       }
     }
   }
@@ -2367,7 +2350,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       if (!rows.length) {
         const empty = doc.createElement('div');
         empty.className = 'ops-combo-item';
-        empty.textContent = q ? 'Không có khách lẻ khớp — bấm "+ Tạo mới".' : 'Chưa có khách lẻ trong danh sách — bấm "+ Tạo mới".';
+        empty.textContent = q ? 'Không có khách lẻ khớp — bấm "+ Tạo khách mới".' : 'Chưa có khách lẻ trong danh sách — bấm "+ Tạo khách mới".';
         retailDropdown.appendChild(empty);
       } else {
         for (const c of rows.slice(0, 12)) {
@@ -2419,19 +2402,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   });
   retailInput.addEventListener('blur', () => {
     setTimeout(() => { retailDropdown.hidden = true; }, 160);
-  });
-
-  createRetailBtn.addEventListener('click', () => {
-    state.showCreateRetail = !state.showCreateRetail;
-    createRetailPanel.hidden = !state.showCreateRetail;
-    crDupSlot.hidden = true;
-    crDupSlot.innerHTML = '';
-    if (state.showCreateRetail) {
-      crNameInp.value = state.retailCustomerName || guestRepNameInputRef.value.trim();
-      crPhoneInp.value = state.guestPhone || '';
-      crEmailInp.value = '';
-      crNameInp.focus();
-    }
   });
 
   crSaveBtn.addEventListener('click', async () => {
@@ -2539,7 +2509,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       if (!rows.length) {
         const empty = doc.createElement('div');
         empty.className = 'ops-combo-item';
-        empty.textContent = q ? 'Không có CTV/Đại lý khớp — bấm "+ Tạo mới" bên dưới.' : 'Chưa có CTV/Đại lý trong danh sách — bấm "+ Tạo mới".';
+        empty.textContent = q ? 'Không có CTV/Đại lý khớp — bấm "+ Tạo khách mới".' : 'Chưa có CTV/Đại lý trong danh sách — bấm "+ Tạo khách mới".';
         partnerDropdown.appendChild(empty);
       } else {
         for (const c of rows.slice(0, 12)) {
@@ -2598,20 +2568,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   });
   payerInput.addEventListener('blur', () => {
     setTimeout(() => { partnerDropdown.hidden = true; }, 160);
-  });
-
-  createPartnerBtn.addEventListener('click', () => {
-    state.showCreatePartner = !state.showCreatePartner;
-    createPartnerPanel.hidden = !state.showCreatePartner;
-    cpDupSlot.hidden = true;
-    cpDupSlot.innerHTML = '';
-    if (state.showCreatePartner) {
-      cpSubTypeSel.value = state.partnerCustomerType === 'AGENCY' ? 'AGENCY' : 'CTV';
-      cpNameInp.value = state.ctvName || '';
-      cpPhoneInp.value = '';
-      cpEmailInp.value = '';
-      cpNameInp.focus();
-    }
   });
 
   cpSaveBtn.addEventListener('click', async () => {
@@ -2707,7 +2663,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     }
   });
 
-  payerField.append(payerLbl, payerInput, partnerDropdown, partnerMetaRow);
+  payerField.append(payerLbl, payerInput, partnerDropdown, partnerStatusTxt);
   gRow1.append(custTypeField, retailField, payerField, guestNameField, phoneField);
 
   custTypeSelect.addEventListener('change', () => {
@@ -2733,10 +2689,10 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   });
   syncPartnerFieldUi();
 
-  // Tên đơn hàng đặt inline ngay cạnh tiêu đề "Khách hàng" (T30-M02 IMG_05); bỏ hẳn ô Loại đơn lặp (dùng orderTypeHiddenInput)
+  // M09-A & M09-C: Tên đơn hàng gọn ở cuối card Khách hàng (full-width trên Mobile IMG_16, cùng hàng với NL/TE/EB trên Desktop IMG_17)
   const orderNameField = doc.createElement('div');
-  orderNameField.className = 'ops-field ops-do-order-name-inline';
-  orderNameField.setAttribute('data-order-name-inline', 'true');
+  orderNameField.className = 'ops-field ops-do-order-name-field';
+  orderNameField.setAttribute('data-order-name-field', 'true');
   const orderNameLbl = doc.createElement('label');
   orderNameLbl.className = 'ops-label';
   orderNameLbl.textContent = 'Tên đơn hàng';
@@ -2747,7 +2703,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   orderNameInputRef.className = 'ops-input';
   orderNameInputRef.setAttribute('data-field', 'orderName');
   orderNameInputRef.setAttribute('data-order-name-locked', state.orderNameLocked ? 'true' : 'false');
-  orderNameInputRef.placeholder = 'Tự gợi ý hoặc nhập tên đơn hàng';
+  orderNameInputRef.placeholder = 'Tự gợi ý hoặc nhập tên đơn';
   orderNameInputRef.value = state.orderName;
   orderNameInputRef.addEventListener('input', () => {
     state.orderName = orderNameInputRef.value;
@@ -2773,7 +2729,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   });
   orderNameWrap.append(orderNameInputRef, clearOrderNameBtn);
   orderNameField.append(orderNameLbl, orderNameWrap);
-  guestHeadLeft.appendChild(orderNameField);
 
   // Optional internal note
   const noteField = doc.createElement('div');
@@ -3174,49 +3129,74 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     const l = doc.createElement('label');
     l.className = 'ops-label';
     l.textContent = labelText;
+    const stepper = doc.createElement('div');
+    stepper.className = 'ops-do-stepper';
+
+    const decBtn = doc.createElement('button');
+    decBtn.type = 'button';
+    decBtn.className = 'ops-do-step-btn';
+    decBtn.setAttribute('aria-label', `Giảm ${labelText}`);
+    decBtn.textContent = '-';
+
     const inp = doc.createElement('input');
     inp.type = 'number';
     inp.min = String(minVal);
     inp.max = '999';
     inp.className = 'ops-input';
     inp.setAttribute('data-field', fieldKey);
+    inp.setAttribute('aria-label', labelText);
     inp.value = String(state[stateKey]);
-    const onPax = () => {
-      const raw = String(inp.value ?? '').trim();
+
+    const incBtn = doc.createElement('button');
+    incBtn.type = 'button';
+    incBtn.className = 'ops-do-step-btn';
+    incBtn.setAttribute('aria-label', `Tăng ${labelText}`);
+    incBtn.textContent = '+';
+
+    const applyPaxVal = (nextRaw) => {
+      const raw = String(nextRaw ?? '').trim();
       const num = raw === '' ? minVal : Number(raw);
-      const val = Number.isFinite(num) ? Math.max(minVal, Math.floor(num)) : minVal;
+      const val = Number.isFinite(num) ? Math.max(minVal, Math.min(999, Math.floor(num))) : minVal;
       state[stateKey] = val;
+      inp.value = String(val);
       renderGuestAgeSlots();
       syncGuestAgeSlotsToServices();
       resetSubmissionKey();
     };
-    inp.addEventListener('input', onPax);
-    inp.addEventListener('change', onPax);
-    f.append(l, inp);
+    decBtn.addEventListener('click', () => applyPaxVal((Number(state[stateKey]) || minVal) - 1));
+    incBtn.addEventListener('click', () => applyPaxVal((Number(state[stateKey]) || minVal) + 1));
+    inp.addEventListener('input', () => applyPaxVal(inp.value));
+    inp.addEventListener('change', () => applyPaxVal(inp.value));
+
+    stepper.append(decBtn, inp, incBtn);
+    f.append(l, stepper);
     return f;
   }
 
   guestPaxRow.append(
     makeGuestPaxField('Người lớn', 'guestAdults', 'guestAdults', 1),
     makeGuestPaxField('Trẻ em', 'guestChildren', 'guestChildren', 0),
-    guestAgeSlotsHost,
     makeGuestPaxField('Em bé', 'guestInfants', 'guestInfants', 0)
   );
-  guestPaxWrap.append(guestPaxRow);
+  const gRow2 = doc.createElement('div');
+  gRow2.className = 'ops-do-guest-row2';
+  gRow2.setAttribute('data-guest-row-2', 'true');
+  gRow2.append(guestPaxRow, orderNameField);
+  guestPaxWrap.append(gRow2, guestAgeSlotsHost);
   renderGuestAgeSlots();
 
   guestEditor.append(gRow1, createRetailPanel, createPartnerPanel, guestPaxWrap);
 
-  // V10 + T30-M02 Clean Flex Topbar section: Unified "Mã đơn / Mã báo giá" + "Tìm mã" + checkbox "Đã có mã, điền sau"
+  // M09-A & M09-C: Thanh mã 1 hàng gọn [Mã đơn / Mã báo giá | Tìm mã | Đã có mã, điền sau] (0 khung nét đứt 3 hàng!)
   const internalCodeCard = doc.createElement('section');
-  internalCodeCard.className = 'ops-do-card ops-do-internal-code-card';
+  internalCodeCard.className = 'ops-do-internal-code-card';
   internalCodeCard.setAttribute('data-section', 'internal-code');
 
   const existBox = doc.createElement('div');
-  existBox.className = 'ops-inline-panel';
   existBox.setAttribute('data-existing-order-box', 'true');
-  existBox.style.padding = '10px 12px';
-  existBox.style.gap = '8px';
+  existBox.style.display = 'flex';
+  existBox.style.flexDirection = 'column';
+  existBox.style.gap = '6px';
 
   const savedBox = doc.createElement('div');
   savedBox.className = 'ops-alert ops-alert-green';
@@ -3233,15 +3213,15 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   const existField = doc.createElement('div');
   existField.className = 'ops-field ops-combo-wrap';
   const existLabel = doc.createElement('label');
-  existLabel.className = 'ops-label';
+  existLabel.className = 'ops-sr-only';
   existLabel.textContent = 'Mã đơn / Mã báo giá';
   const existInput = doc.createElement('input');
   existInput.type = 'text';
   existInput.className = 'ops-input';
   existInput.autocomplete = 'off';
   existInput.setAttribute('data-field', 'existingOrderLookup');
-  existInput.setAttribute('aria-label', 'Mã đơn hoặc mã báo giá (VD: TIMESBK... hoặc BG...)');
-  existInput.placeholder = 'Nhập mã';
+  existInput.setAttribute('aria-label', 'Mã đơn / Mã báo giá');
+  existInput.placeholder = 'Mã đơn / Mã báo giá';
   existInput.value = state.existingLookupText || state.sourceQuoteCode;
   const existDropdown = doc.createElement('div');
   existDropdown.className = 'ops-combo-dropdown';
@@ -3254,8 +3234,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   unifiedLookupBtn.type = 'button';
   unifiedLookupBtn.className = 'ops-btn ops-do-save-btn ops-btn-sm';
   unifiedLookupBtn.setAttribute('data-action', 'lookup-unified-code');
-  unifiedLookupBtn.style.height = '40px';
-  unifiedLookupBtn.style.marginTop = '18px';
   unifiedLookupBtn.textContent = 'Tìm mã';
   unifiedLookupBtn.addEventListener('click', () => {
     const val = existInput.value.trim().toUpperCase();
@@ -3278,15 +3256,14 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
   const attachLabel = doc.createElement('label');
   attachLabel.setAttribute('data-attach-later-label', 'true');
-  attachLabel.style.display = 'flex';
+  attachLabel.style.display = 'inline-flex';
   attachLabel.style.alignItems = 'center';
   attachLabel.style.gap = '6px';
-  attachLabel.style.minHeight = '40px';
-  attachLabel.style.width = '100%';
+  attachLabel.style.minHeight = '36px';
   attachLabel.style.boxSizing = 'border-box';
   attachLabel.style.cursor = 'pointer';
   attachLabel.style.fontWeight = '600';
-  attachLabel.style.fontSize = '13px';
+  attachLabel.style.fontSize = '12.5px';
   const attachCheck = doc.createElement('input');
   attachCheck.type = 'checkbox';
   attachCheck.checked = state.attachLater === true;
@@ -3594,27 +3571,31 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   attachCheck.disabled = readOnly;
 
   internalCodeCard.append(existBox, quoteBar);
-  header.insertBefore(internalCodeCard, quickSwitchBtn);
+  controlsBar.appendChild(internalCodeCard);
 
-  // v6.8.41 (T22-M03) & V10: Ngày đặt gốc bất biến giờ Việt Nam (GMT+7) kèm biểu tượng khóa SVG
+  // M09-A & M09-C (Phương án A — IMG_16 & IMG_17): Pill "Ngày đặt" kèm SVG khóa (0 Emoji) đặt góc trên phải đầu trang
   const bookingDateField = doc.createElement('div');
-  bookingDateField.className = 'ops-field ops-do-booking-date-field';
+  bookingDateField.className = 'ops-do-date-pill ops-do-booking-date-field';
   bookingDateField.setAttribute('data-booking-date-box', 'true');
   bookingDateField.setAttribute('data-booking-date-immutable', 'true');
+  bookingDateField.setAttribute('data-booking-date-readonly', 'true');
+  bookingDateField.setAttribute('aria-readonly', 'true');
 
   const bookingDateSummary = doc.createElement('div');
   bookingDateSummary.className = 'ops-do-booking-date-row';
   bookingDateSummary.setAttribute('data-booking-date-summary', 'true');
 
   const bookingDatePrefix = doc.createElement('span');
-  bookingDatePrefix.textContent = 'Ngày đặt';
+  bookingDatePrefix.textContent = 'Ngày đặt:';
   const bookingDateValWrap = doc.createElement('span');
   bookingDateValWrap.className = 'ops-do-booking-date-val';
   const bookingDateDisplay = doc.createElement('strong');
   bookingDateDisplay.setAttribute('data-booking-date-display', 'true');
-  bookingDateDisplay.textContent = state.bookingDateTimeVn || formatDetailedVnDateTime(Date.now());
-  bookingDateValWrap.append(bookingDateDisplay, createLockSvg(doc));
-  bookingDateSummary.append(bookingDatePrefix, bookingDateValWrap);
+  const bookingDateTzSr = doc.createElement('span');
+  bookingDateTzSr.className = 'ops-sr-only';
+  bookingDateTzSr.textContent = ' (GMT+7)';
+  bookingDateValWrap.append(bookingDateDisplay);
+  bookingDateSummary.append(createLockSvg(doc), bookingDatePrefix, bookingDateValWrap);
 
   const createdDateLine = doc.createElement('div');
   createdDateLine.className = 'ops-help';
@@ -3623,7 +3604,11 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   createdDateLine.hidden = true;
 
   function syncBookingDateUi() {
-    bookingDateDisplay.textContent = state.bookingDateTimeVn || formatDetailedVnDateTime(Date.now());
+    const isoDate = normalizeBookingDateIso(state.bookingDate || getVnTodayIso());
+    const dateLabel = formatIsoDateVi(isoDate) || formatIsoDateVi(getVnTodayIso());
+    bookingDateDisplay.textContent = '';
+    bookingDateDisplay.append(doc.createTextNode(dateLabel), bookingDateTzSr);
+    bookingDateField.setAttribute('data-booking-date-iso', isoDate);
     if (state.createdDateVn) {
       createdDateLine.textContent = `Ngày tạo: ${formatIsoDateVi(state.createdDateVn)}`;
       createdDateLine.hidden = false;
@@ -3634,6 +3619,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
   }
 
   bookingDateField.append(bookingDateSummary, createdDateLine);
+  headerTopRow.appendChild(bookingDateField);
   syncBookingDateUi();
   renderDetailedSavedBox();
   renderExistFeedback();
@@ -3803,7 +3789,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
     toggleNoteBtn.textContent = state.internalNoteOpen ? 'Ẩn ghi chú nội bộ' : '+ Ghi chú nội bộ';
     if (state.internalNoteOpen) noteInput.focus();
   });
-  metaCard.append(bookingDateField, toggleNoteBtn, noteField);
+  metaCard.append(toggleNoteBtn, noteField);
 
   const summaryCard = doc.createElement('div');
   summaryCard.className = 'ops-do-card ops-do-summary-card';
@@ -4063,18 +4049,33 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       refs.netValEl.classList.toggle('is-missing-net', !m.hasCompleteNet);
     }
 
-    // Update individual room/surcharge subtotal badges
+    // Update individual room/surcharge subtotal badges + M09-D mint calculation pill
     const isHotel = svc.serviceType === 'hotel';
     for (const rm of svc.roomLines) {
       const subEl = refs.roomSubtotals.get(rm.uid);
-      if (!subEl) continue;
+      const calcEl = refs.roomCalcPills?.get(rm.uid);
       const mult = isHotel ? (Math.max(1, rm.qty) * m.nights) : Math.max(1, rm.qty);
       const lineSell = computeRoomLineSell(svc, rm, m.nights);
       const sellSub = lineSell.loading
         ? 'Đang tra giá'
         : (lineSell.missing ? 'Chưa có giá' : (lineSell.hasPrice ? formatVnd(lineSell.total) : '0đ'));
       const netSub = rm.unitNet !== null ? formatVnd(rm.unitNet * mult) : 'Chờ NET';
-      subEl.textContent = `Bán: ${sellSub} \u00b7 NET: ${netSub}`;
+      if (subEl) subEl.textContent = `Bán: ${sellSub} \u00b7 NET: ${netSub}`;
+      if (calcEl && isHotel) {
+        const qtyValid = rm.qtyInvalid !== true && Number.isSafeInteger(Number(rm.qty)) && Number(rm.qty) > 0;
+        if (qtyValid && lineSell.hasPrice) {
+          calcEl.hidden = false;
+          calcEl.innerHTML = '';
+          const leftMeta = doc.createElement('span');
+          leftMeta.textContent = `${rm.qty} phòng \u00d7 ${m.nights} đêm`;
+          const rightVal = doc.createElement('strong');
+          rightVal.textContent = formatVnd(lineSell.total);
+          calcEl.append(leftMeta, rightVal);
+        } else {
+          calcEl.hidden = true;
+          calcEl.innerHTML = '';
+        }
+      }
     }
     for (const rm of svc.roomLines) refreshRoomPriceUi(svc, rm);
     for (const sc of svc.surcharges) {
@@ -5050,6 +5051,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
       summaryRow.append(summaryEl);
 
       const roomSubtotals = new Map();
+      const roomCalcPills = new Map();
       const surchargeSubtotals = new Map();
 
       const svcDomEntry = {
@@ -5067,6 +5069,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         syncChildAges: syncChildAgesUi,
         roomPriceUi: new Map(),
         roomSubtotals,
+        roomCalcPills,
         surchargeSubtotals
       };
       serviceDomRefs.set(svc.uid, svcDomEntry);
@@ -5079,6 +5082,60 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         const commEditor = doc.createElement('div');
         commEditor.className = 'ops-do-svc-editor';
         commEditor.setAttribute('data-group-commission-card', 'true');
+
+        // M09-B: Loại dịch vụ + CODE trên cùng 1 hàng (cho phép đổi loại DV an toàn không mất dữ liệu)
+        const commTypeCodeRow = doc.createElement('div');
+        commTypeCodeRow.className = 'ops-do-type-code-row';
+        commTypeCodeRow.setAttribute('data-service-type-code-row', 'true');
+        const commTypeF = doc.createElement('div');
+        commTypeF.className = 'ops-field ops-do-svc-type-field';
+        const commTypeL = doc.createElement('label');
+        commTypeL.className = 'ops-label';
+        commTypeL.textContent = 'Loại dịch vụ';
+        const commTypeSel = doc.createElement('select');
+        commTypeSel.className = 'ops-select';
+        commTypeSel.setAttribute('data-field', 'serviceType');
+        for (const grp of DETAILED_SERVICE_GROUPS_V10) {
+          const og = doc.createElement('optgroup');
+          og.label = grp.label;
+          for (const opt of grp.items) {
+            const o = doc.createElement('option');
+            o.value = opt.value;
+            o.textContent = opt.label;
+            og.appendChild(o);
+          }
+          commTypeSel.appendChild(og);
+        }
+        commTypeSel.value = svc.serviceType;
+        commTypeSel.addEventListener('change', () => {
+          svc.serviceType = commTypeSel.value;
+          svc.roomOptions = [];
+          syncAutoOrderName();
+          resetSubmissionKey();
+          renderServices();
+          updateTotalsUi();
+        });
+        commTypeF.append(commTypeL, commTypeSel);
+
+        const commCodeF = doc.createElement('div');
+        commCodeF.className = 'ops-field';
+        const commCodeL = doc.createElement('label');
+        commCodeL.className = 'ops-label';
+        commCodeL.setAttribute('data-field-label', 'supplierCodeRef');
+        commCodeL.textContent = 'CODE';
+        const commCodeI = doc.createElement('input');
+        commCodeI.type = 'text';
+        commCodeI.className = 'ops-input';
+        commCodeI.setAttribute('data-field', 'supplierCodeRef');
+        commCodeI.placeholder = 'Nhập CODE';
+        commCodeI.value = svc.supplierCodeRef;
+        commCodeI.addEventListener('input', () => {
+          svc.supplierCodeRef = commCodeI.value.trim();
+          resetSubmissionKey();
+        });
+        commCodeF.append(commCodeL, commCodeI);
+        commTypeCodeRow.append(commTypeF, commCodeF);
+        commEditor.appendChild(commTypeCodeRow);
 
         const commNotice = doc.createElement('div');
         commNotice.className = 'ops-do-commission-banner';
@@ -5163,9 +5220,15 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         const editor = doc.createElement('div');
         editor.className = 'ops-do-svc-editor';
 
-        // Row A: Loại dịch vụ (16 loại V10 nhóm 3 khối) + Chọn NCC (bắt buộc NCC thật cho DV chính/đoàn) + ô CODE
+        // M09-B (Cả Mobile & Desktop): Wrapper .ops-do-sup-row chứa:
+        // Hàng 1: Loại dịch vụ (~62%, mặc định Khách sạn khi Booking) + CODE (~38%, nhãn CODE / Nhập CODE)
+        // Hàng 2: Nhà cung cấp full-width 1 hàng riêng ngay bên dưới
         const supRow = doc.createElement('div');
-        supRow.className = 'ops-do-sup-row';
+        supRow.className = 'ops-do-sup-row ops-do-m09-sup-group';
+
+        const typeCodeRow = doc.createElement('div');
+        typeCodeRow.className = 'ops-do-type-code-row';
+        typeCodeRow.setAttribute('data-service-type-code-row', 'true');
 
         const svcTypeField = doc.createElement('div');
         svcTypeField.className = 'ops-field ops-do-svc-type-field';
@@ -5206,21 +5269,8 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         });
         svcTypeField.append(svcTypeLbl, svcTypeSel);
 
-        const supCodWrap = doc.createElement('div');
-        supCodWrap.className = 'ops-do-sup-cod-row';
-
-        const supPickerField = doc.createElement('div');
-        supPickerField.className = 'ops-field';
-        const supPickerLbl = doc.createElement('label');
-        supPickerLbl.className = 'ops-label';
-        supPickerLbl.textContent = svc.serviceType === 'hotel'
-          ? 'Nhà cung cấp'
-          : (requiresCatalog ? 'Nhà cung cấp *' : 'Nhà cung cấp (tùy chọn)');
-        const supPickerHost = doc.createElement('div');
-        supPickerField.append(supPickerLbl, supPickerHost);
-
         const codField = doc.createElement('div');
-        codField.className = 'ops-field';
+        codField.className = 'ops-field ops-do-code-field';
         const codLbl = doc.createElement('label');
         codLbl.className = 'ops-label';
         codLbl.setAttribute('data-field-label', 'supplierCodeRef');
@@ -5236,6 +5286,21 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           resetSubmissionKey();
         });
         codField.append(codLbl, codInput);
+        typeCodeRow.append(svcTypeField, codField);
+
+        const supplierFullRow = doc.createElement('div');
+        supplierFullRow.className = 'ops-do-supplier-full-row';
+        supplierFullRow.setAttribute('data-supplier-full-row', 'true');
+
+        const supPickerField = doc.createElement('div');
+        supPickerField.className = 'ops-field';
+        const supPickerLbl = doc.createElement('label');
+        supPickerLbl.className = 'ops-label';
+        supPickerLbl.textContent = svc.serviceType === 'hotel'
+          ? 'Nhà cung cấp'
+          : (requiresCatalog ? 'Nhà cung cấp *' : 'Nhà cung cấp (tùy chọn)');
+        const supPickerHost = doc.createElement('div');
+        supPickerField.append(supPickerLbl, supPickerHost);
 
         const pickerHandle = mountOpsSupplierPicker(supPickerHost, {
           doc,
@@ -5346,8 +5411,8 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         });
         serviceWidgetCleanups.push(() => pickerHandle.destroy());
 
-        supCodWrap.append(supPickerField, codField);
-        supRow.append(svcTypeField, supCodWrap);
+        supplierFullRow.appendChild(supPickerField);
+        supRow.append(typeCodeRow, supplierFullRow);
         editor.appendChild(supRow);
 
         // Row B: DateRangePicker + Pax (NL / TE / EB)
@@ -5929,14 +5994,18 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         }
 
         const roomLinesToRender = isTicket ? [] : svc.roomLines;
+        const isSoleHotelRoomLine = isHotel && roomLinesToRender.length === 1;
+        let soleRoomAddBedBtn = null;
+        let soleRoomBoxRef = null;
+
         roomLinesToRender.forEach((rm, rmIdx) => {
           if (isHotel) syncDetailedLineBedFields(rm);
 
           const rmBox = doc.createElement('div');
-          rmBox.className = `ops-do-room-row${isHotel ? ` is-hotel-row${rm.bedConfigs.length === 1 ? ' is-single-bed-row' : ' is-multi-bed-row'}` : ''}`;
+          rmBox.className = `ops-do-room-row${isHotel ? ` is-hotel-row${rm.bedConfigs.length === 1 ? ' is-single-bed-row' : ' is-multi-bed-row'}${isSoleHotelRoomLine ? ' is-sole-room-line' : ''}` : ''}`;
           rmBox.setAttribute('data-room-line-index', String(rmIdx));
 
-          // Room line top: Header row (Hạng phòng) + Room picker + Phòng qty sibling
+          // Room line top: Hạng phòng (M09-D: 0 ô Phòng lặp góc phải trên!)
           const rmTop = doc.createElement('div');
           rmTop.className = 'ops-do-room-top';
 
@@ -5993,41 +6062,9 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           }
 
           rmNameLblRow.appendChild(rmLblLeft);
-
-          // For hotel: Phòng qty field (sibling in rmTop -> Col 2 on Desktop 6-col grid, compact beside label on Mobile)
-          let hotelTotalQtyWrap = null;
-          let hotelTotalQtyInp = null;
-          let hotelTotalQtyErr = null;
-          if (isHotel) {
-            hotelTotalQtyWrap = doc.createElement('div');
-            hotelTotalQtyWrap.className = 'ops-field ops-do-room-qty-field';
-            hotelTotalQtyWrap.style.display = 'inline-flex';
-            hotelTotalQtyWrap.style.alignItems = 'center';
-            hotelTotalQtyWrap.style.gap = '6px';
-            const totalLbl = doc.createElement('label');
-            totalLbl.className = 'ops-label';
-            totalLbl.textContent = 'Phòng';
-            hotelTotalQtyInp = doc.createElement('input');
-            hotelTotalQtyInp.type = 'number';
-            hotelTotalQtyInp.min = '1';
-            hotelTotalQtyInp.max = '999';
-            hotelTotalQtyInp.step = '1';
-            hotelTotalQtyInp.className = 'ops-input';
-            hotelTotalQtyInp.setAttribute('data-field', 'roomQty');
-            hotelTotalQtyInp.setAttribute('aria-label', 'Tổng phòng');
-            hotelTotalQtyInp.style.width = '68px';
-            hotelTotalQtyInp.style.textAlign = 'center';
-            hotelTotalQtyInp.style.padding = '5px 8px';
-            hotelTotalQtyInp.value = rm.qtyRaw !== undefined ? String(rm.qtyRaw) : String(rm.qty);
-            if (rm.qtyInvalid) {
-              hotelTotalQtyInp.setAttribute('aria-invalid', 'true');
-              hotelTotalQtyInp.style.borderColor = '#DC2626';
-            }
-            hotelTotalQtyWrap.append(totalLbl, hotelTotalQtyInp);
-          }
-
           rmNameField.appendChild(rmNameLblRow);
 
+          let hotelTotalQtyErr = null;
           if (isHotel) {
             hotelTotalQtyErr = doc.createElement('p');
             hotelTotalQtyErr.className = 'ops-help';
@@ -6038,7 +6075,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             hotelTotalQtyErr.style.margin = '0';
             hotelTotalQtyErr.hidden = !rm.qtyInvalid;
             hotelTotalQtyErr.textContent = rm.qtyInvalid ? (rm.qtyError || 'Số phòng phải lớn hơn 0.') : '';
-            rmNameField.appendChild(hotelTotalQtyErr);
           }
 
           if (isHotel && !hasSupplierSelected) {
@@ -6398,9 +6434,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           }
 
           rmTop.appendChild(rmNameField);
-          if (isHotel && hotelTotalQtyWrap) {
-            rmTop.appendChild(hotelTotalQtyWrap);
-          }
 
           if (!isHotel && svc.roomLines.length > 1) {
             const delRmBtn = doc.createElement('button');
@@ -6418,30 +6451,15 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             rmTop.appendChild(delRmBtn);
           }
           rmBox.appendChild(rmTop);
+          if (isHotel && hotelTotalQtyErr) rmBox.appendChild(hotelTotalQtyErr);
 
-          // For hotel: nested compact 3-col bedConfigs sub-table inside the SINGLE category block
+          // M09-D: Duy nhất 1 ô Số phòng (hàng 3 cột trên Mobile IMG_19, hàng 6 cột trên Desktop IMG_20; tách giường khi >=2 dòng)
           if (isHotel) {
             const bedTableWrap = doc.createElement('div');
             bedTableWrap.setAttribute('data-bed-config-table', 'true');
             bedTableWrap.style.display = 'flex';
             bedTableWrap.style.flexDirection = 'column';
             bedTableWrap.style.gap = '6px';
-            bedTableWrap.style.marginTop = '6px';
-
-            const bedHeadRow = doc.createElement('div');
-            bedHeadRow.className = 'ops-do-bed-head-row';
-            bedHeadRow.style.display = 'grid';
-            bedHeadRow.style.gridTemplateColumns = 'minmax(56px, 0.72fr) minmax(0, 1.15fr) minmax(0, 1fr) 26px';
-            bedHeadRow.style.gap = '6px';
-            bedHeadRow.style.alignItems = 'center';
-            for (const hTxt of ['Số phòng', 'Loại giường', 'Giường phụ', '']) {
-              const hSpan = doc.createElement('span');
-              hSpan.className = 'ops-label';
-              hSpan.style.margin = '0';
-              hSpan.style.fontSize = '11.5px';
-              hSpan.textContent = hTxt;
-              bedHeadRow.appendChild(hSpan);
-            }
 
             const bedRowsHost = doc.createElement('div');
             bedRowsHost.className = 'ops-do-bed-rows-host';
@@ -6483,18 +6501,183 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
               addBedBtn.setAttribute('aria-disabled', canSplit ? 'false' : 'true');
             };
 
+            const applyDetailedTotalRoomQty = (rawVal, inputEl) => {
+              const prevCount = rm.bedConfigs.length;
+              const parsed = parseStrictRoomQty(rawVal);
+              rm.qtyRaw = rawVal;
+              rm.qty = parsed.value;
+              rm.qtyInvalid = !parsed.ok;
+              rm.qtyError = parsed.error;
+              hotelTotalQtyErr.hidden = parsed.ok;
+              hotelTotalQtyErr.textContent = parsed.error;
+              if (!parsed.ok) {
+                if (inputEl) {
+                  inputEl.setAttribute('aria-invalid', 'true');
+                  inputEl.style.borderColor = '#DC2626';
+                }
+              } else {
+                if (inputEl) {
+                  inputEl.removeAttribute('aria-invalid');
+                  inputEl.style.borderColor = '';
+                }
+                const rec = reconcileBedConfigsToTotalRooms(rm, parsed.value);
+                rm.bedConfigs = rec.line.bedConfigs.map((c) => ({ ...c, qtyRaw: String(c.qty) }));
+                syncDetailedLineBedFields(rm);
+                svc.bedSplitNotice = rec.message || '';
+                bedSplitNoticeEl.textContent = svc.bedSplitNotice;
+                bedSplitNoticeEl.hidden = !svc.bedSplitNotice;
+                if (rec.message) ctx.onToast?.(rec.message, 'info');
+              }
+              const structureChanged = prevCount !== rm.bedConfigs.length;
+              if (structureChanged || rm.bedConfigs.length > 1) {
+                renderDetailedBedRows();
+              } else {
+                syncDetailedBedFeedback();
+              }
+              resetSubmissionKey();
+              updateServiceLiveUi(svc);
+              updateTotalsUi();
+              syncSubmittingUi();
+            };
+
             const renderDetailedBedRows = () => {
               bedRowsHost.innerHTML = '';
               syncDetailedLineBedFields(rm);
               const configs = rm.bedConfigs;
-              rmBox.classList.toggle('is-single-bed-row', configs.length === 1);
-              rmBox.classList.toggle('is-multi-bed-row', configs.length > 1);
-              const showRmBtn = configs.length > 1;
+              const single = configs.length === 1;
+              rmBox.classList.toggle('is-single-bed-row', single);
+              rmBox.classList.toggle('is-multi-bed-row', !single);
+
+              if (single) {
+                const cfg = configs[0];
+                const rEl = doc.createElement('div');
+                rEl.className = 'ops-do-bed-single-row';
+                rEl.setAttribute('data-bed-config-row', '0');
+
+                const qtyCol = doc.createElement('div');
+                qtyCol.className = 'ops-field ops-do-room-qty-col';
+                const qtyLbl = doc.createElement('label');
+                qtyLbl.className = 'ops-label';
+                qtyLbl.textContent = 'Số phòng';
+                const qtyInp = doc.createElement('input');
+                qtyInp.type = 'number';
+                qtyInp.min = '1';
+                qtyInp.max = '999';
+                qtyInp.step = '1';
+                qtyInp.className = 'ops-input';
+                qtyInp.setAttribute('data-field', 'roomQty');
+                qtyInp.setAttribute('data-bed-field', 'qty');
+                qtyInp.setAttribute('aria-label', 'Số phòng');
+                qtyInp.value = rm.qtyRaw !== undefined ? String(rm.qtyRaw) : String(rm.qty);
+                if (rm.qtyInvalid) {
+                  qtyInp.setAttribute('aria-invalid', 'true');
+                  qtyInp.style.borderColor = '#DC2626';
+                }
+                const onSingleQty = () => applyDetailedTotalRoomQty(qtyInp.value, qtyInp);
+                qtyInp.addEventListener('input', onSingleQty);
+                qtyInp.addEventListener('change', onSingleQty);
+                qtyCol.append(qtyLbl, qtyInp);
+
+                const subBedWrap = doc.createElement('div');
+                subBedWrap.className = 'ops-field ops-do-bed-type-col';
+                const subBedLbl = doc.createElement('label');
+                subBedLbl.className = 'ops-label';
+                subBedLbl.textContent = 'Loại giường';
+                const subBedSel = doc.createElement('select');
+                subBedSel.className = 'ops-select';
+                subBedSel.setAttribute('data-bed-field', 'bedType');
+                subBedSel.setAttribute('data-field', 'bedType');
+                subBedSel.setAttribute('aria-label', 'Loại giường');
+                for (const bo of BED_TYPE_OPTIONS) {
+                  const o = doc.createElement('option');
+                  o.value = bo.value;
+                  o.textContent = bo.label;
+                  subBedSel.appendChild(o);
+                }
+                subBedSel.value = normalizeDetailedBedType(cfg.bedType);
+                subBedSel.addEventListener('change', () => {
+                  cfg.bedType = normalizeDetailedBedType(subBedSel.value);
+                  syncDetailedLineBedFields(rm);
+                  resetSubmissionKey();
+                  updateServiceLiveUi(svc);
+                });
+                subBedWrap.append(subBedLbl, subBedSel);
+
+                const subEbWrap = doc.createElement('div');
+                subEbWrap.className = 'ops-field ops-do-extrabed-col';
+                const subEbLbl = doc.createElement('label');
+                subEbLbl.className = 'ops-label';
+                subEbLbl.textContent = 'Giường phụ';
+                const subEbSel = doc.createElement('select');
+                subEbSel.className = 'ops-select';
+                subEbSel.setAttribute('data-bed-field', 'extraBed');
+                subEbSel.setAttribute('data-field', 'hasExtraBed');
+                subEbSel.setAttribute('aria-label', 'Giường phụ');
+                subEbSel.innerHTML = '<option value="no">Không thêm</option><option value="yes">Có</option>';
+                subEbSel.value = cfg.extraBed ? 'yes' : 'no';
+                subEbSel.addEventListener('change', () => {
+                  cfg.extraBed = subEbSel.value === 'yes';
+                  syncDetailedLineBedFields(rm);
+                  resetSubmissionKey();
+                });
+                subEbWrap.append(subEbLbl, subEbSel);
+
+                rEl.append(qtyCol, subBedWrap, subEbWrap);
+                bedRowsHost.appendChild(rEl);
+                syncDetailedBedFeedback();
+                return;
+              }
+
+              // Multi-bed split mode (>= 2 dòng giường): thanh Tổng số phòng + bảng tách
+              const multiTotalBar = doc.createElement('div');
+              multiTotalBar.className = 'ops-do-bed-multi-total';
+              const multiTotalLbl = doc.createElement('label');
+              multiTotalLbl.className = 'ops-label';
+              multiTotalLbl.style.margin = '0';
+              multiTotalLbl.textContent = 'Tổng số phòng';
+              const multiTotalInp = doc.createElement('input');
+              multiTotalInp.type = 'number';
+              multiTotalInp.min = '1';
+              multiTotalInp.max = '999';
+              multiTotalInp.step = '1';
+              multiTotalInp.className = 'ops-input';
+              multiTotalInp.setAttribute('data-field', 'roomQty');
+              multiTotalInp.setAttribute('aria-label', 'Tổng số phòng');
+              multiTotalInp.style.width = '72px';
+              multiTotalInp.style.textAlign = 'center';
+              multiTotalInp.style.padding = '5px 8px';
+              multiTotalInp.value = rm.qtyRaw !== undefined ? String(rm.qtyRaw) : String(rm.qty);
+              if (rm.qtyInvalid) {
+                multiTotalInp.setAttribute('aria-invalid', 'true');
+                multiTotalInp.style.borderColor = '#DC2626';
+              }
+              const onMultiTotal = () => applyDetailedTotalRoomQty(multiTotalInp.value, multiTotalInp);
+              multiTotalInp.addEventListener('input', onMultiTotal);
+              multiTotalInp.addEventListener('change', onMultiTotal);
+              multiTotalBar.append(multiTotalLbl, multiTotalInp);
+              bedRowsHost.appendChild(multiTotalBar);
+
+              const bedHeadRow = doc.createElement('div');
+              bedHeadRow.className = 'ops-do-bed-head-row';
+              bedHeadRow.style.display = 'grid';
+              bedHeadRow.style.gridTemplateColumns = 'minmax(58px, 0.7fr) minmax(88px, 1fr) minmax(110px, 1.2fr) 26px';
+              bedHeadRow.style.gap = '6px';
+              bedHeadRow.style.alignItems = 'center';
+              for (const hTxt of ['Số phòng', 'Loại giường', 'Giường phụ', '']) {
+                const hSpan = doc.createElement('span');
+                hSpan.className = 'ops-label';
+                hSpan.style.margin = '0';
+                hSpan.style.fontSize = '11.5px';
+                hSpan.textContent = hTxt;
+                bedHeadRow.appendChild(hSpan);
+              }
+              bedRowsHost.appendChild(bedHeadRow);
+
               configs.forEach((cfg, cIdx) => {
                 const rEl = doc.createElement('div');
                 rEl.setAttribute('data-bed-config-row', String(cIdx));
                 rEl.style.display = 'grid';
-                rEl.style.gridTemplateColumns = 'minmax(56px, 0.72fr) minmax(0, 1.15fr) minmax(0, 1fr) 26px';
+                rEl.style.gridTemplateColumns = 'minmax(58px, 0.7fr) minmax(88px, 1fr) minmax(110px, 1.2fr) 26px';
                 rEl.style.gap = '6px';
                 rEl.style.alignItems = 'center';
 
@@ -6507,6 +6690,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
                 subQtyI.setAttribute('data-bed-field', 'qty');
                 subQtyI.setAttribute('aria-label', `Số phòng dòng giường ${cIdx + 1}`);
                 subQtyI.style.padding = '6px 8px';
+                subQtyI.style.textAlign = 'center';
                 subQtyI.value = cfg.qtyRaw !== undefined ? String(cfg.qtyRaw) : String(cfg.qty);
                 const onSubQtyChanged = () => {
                   cfg.qtyRaw = subQtyI.value;
@@ -6521,11 +6705,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
                 subQtyI.addEventListener('input', onSubQtyChanged);
                 subQtyI.addEventListener('change', onSubQtyChanged);
 
-                const subBedWrap = doc.createElement('div');
-                subBedWrap.className = 'ops-field';
-                const subBedLbl = doc.createElement('label');
-                subBedLbl.className = 'ops-label ops-do-bed-field-lbl';
-                subBedLbl.textContent = 'Giường';
                 const subBedSel = doc.createElement('select');
                 subBedSel.className = 'ops-select';
                 subBedSel.setAttribute('data-bed-field', 'bedType');
@@ -6544,13 +6723,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
                   resetSubmissionKey();
                   updateServiceLiveUi(svc);
                 });
-                subBedWrap.append(subBedLbl, subBedSel);
 
-                const subEbWrap = doc.createElement('div');
-                subEbWrap.className = 'ops-field';
-                const subEbLbl = doc.createElement('label');
-                subEbLbl.className = 'ops-label ops-do-bed-field-lbl';
-                subEbLbl.textContent = 'Giường phụ';
                 const subEbSel = doc.createElement('select');
                 subEbSel.className = 'ops-select';
                 subEbSel.setAttribute('data-bed-field', 'extraBed');
@@ -6563,7 +6736,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
                   syncDetailedLineBedFields(rm);
                   resetSubmissionKey();
                 });
-                subEbWrap.append(subEbLbl, subEbSel);
 
                 const rmSubBtn = doc.createElement('button');
                 rmSubBtn.type = 'button';
@@ -6577,7 +6749,6 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
                 rmSubBtn.style.minWidth = '24px';
                 rmSubBtn.style.textAlign = 'center';
                 rmSubBtn.textContent = '\u00d7';
-                rmSubBtn.hidden = !showRmBtn;
                 rmSubBtn.addEventListener('click', () => {
                   const nextRm = removeBedConfigRowFromLine(rm, cIdx);
                   rm.bedConfigs = nextRm.bedConfigs.map((c) => ({ ...c, qtyRaw: String(c.qty) }));
@@ -6592,7 +6763,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
                   syncSubmittingUi();
                 });
 
-                rEl.append(subQtyI, subBedWrap, subEbWrap, rmSubBtn);
+                rEl.append(subQtyI, subBedSel, subEbSel, rmSubBtn);
                 bedRowsHost.appendChild(rEl);
               });
               syncDetailedBedFeedback();
@@ -6614,56 +6785,15 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
               syncSubmittingUi();
             });
 
-            const onHotelQtyChanged = () => {
-              const parsed = parseStrictRoomQty(hotelTotalQtyInp.value);
-              rm.qtyRaw = hotelTotalQtyInp.value;
-              rm.qty = parsed.value;
-              rm.qtyInvalid = !parsed.ok;
-              rm.qtyError = parsed.error;
-              hotelTotalQtyErr.hidden = parsed.ok;
-              hotelTotalQtyErr.textContent = parsed.error;
-              if (!parsed.ok) {
-                hotelTotalQtyInp.setAttribute('aria-invalid', 'true');
-                hotelTotalQtyInp.style.borderColor = '#DC2626';
-              } else {
-                hotelTotalQtyInp.removeAttribute('aria-invalid');
-                hotelTotalQtyInp.style.borderColor = '';
-                const rec = reconcileBedConfigsToTotalRooms(rm, parsed.value);
-                rm.bedConfigs = rec.line.bedConfigs.map((c) => ({ ...c, qtyRaw: String(c.qty) }));
-                syncDetailedLineBedFields(rm);
-                svc.bedSplitNotice = rec.message || '';
-                bedSplitNoticeEl.textContent = svc.bedSplitNotice;
-                bedSplitNoticeEl.hidden = !svc.bedSplitNotice;
-                if (rec.message) ctx.onToast?.(rec.message, 'info');
-              }
-              renderDetailedBedRows();
-              resetSubmissionKey();
-              updateServiceLiveUi(svc);
-              updateTotalsUi();
-              syncSubmittingUi();
-            };
-            hotelTotalQtyInp.addEventListener('input', onHotelQtyChanged);
-            hotelTotalQtyInp.addEventListener('change', onHotelQtyChanged);
-
             renderDetailedBedRows();
-            bedTableWrap.append(bedHeadRow, bedRowsHost, bedConfigsErrEl, addBedBtn);
+            bedTableWrap.append(bedRowsHost, bedConfigsErrEl);
+            if (isSoleHotelRoomLine) {
+              soleRoomAddBedBtn = addBedBtn;
+              soleRoomBoxRef = rmBox;
+            } else {
+              bedTableWrap.appendChild(addBedBtn);
+            }
             rmBox.appendChild(bedTableWrap);
-
-            // 1 link "+ Thêm dịch vụ / phụ thu hạng này" per category block
-            const addRmSurchargeBtn = doc.createElement('button');
-            addRmSurchargeBtn.type = 'button';
-            addRmSurchargeBtn.className = 'ops-do-link-btn';
-            addRmSurchargeBtn.setAttribute('data-action', 'add-room-surcharge');
-            addRmSurchargeBtn.style.alignSelf = 'flex-start';
-            addRmSurchargeBtn.style.marginTop = '4px';
-            addRmSurchargeBtn.textContent = '+ Thêm dịch vụ / phụ thu hạng này';
-            addRmSurchargeBtn.addEventListener('click', () => {
-              svc.surcharges.push(createSurchargeLine({ nights: svc.nights }));
-              resetSubmissionKey();
-              renderServices();
-              updateTotalsUi();
-            });
-            rmBox.appendChild(addRmSurchargeBtn);
           }
 
           // Price grid: for hotel -> 2-col (Giá bán / đêm + NET / đêm); for non-hotel -> SL + Giá bán + Giá NET
@@ -6725,7 +6855,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
           // Unit Sell (VND dot formatted)
           const sellF = doc.createElement('div');
-          sellF.className = 'ops-field';
+          sellF.className = 'ops-field ops-do-sell-col';
           const sellL = doc.createElement('label');
           sellL.className = 'ops-label';
           sellL.textContent = isHotel ? 'Giá bán / đêm' : 'Giá bán';
@@ -6774,7 +6904,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
 
           // Unit NET (VND dot formatted)
           const netF = doc.createElement('div');
-          netF.className = 'ops-field';
+          netF.className = 'ops-field ops-do-net-col';
           const netL = doc.createElement('label');
           netL.className = 'ops-label';
           netL.textContent = isHotel ? 'NET / đêm' : 'Giá NET';
@@ -6802,6 +6932,12 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           netF.append(netL, netI);
           rmGrid.appendChild(netF);
 
+          const calcPill = doc.createElement('div');
+          calcPill.className = 'ops-do-room-calc-pill';
+          calcPill.setAttribute('data-room-calc-line', 'true');
+          calcPill.hidden = true;
+          if (isHotel) roomCalcPills.set(rm.uid, calcPill);
+
           const subLine = doc.createElement('div');
           subLine.className = 'ops-do-line-sub';
           roomSubtotals.set(rm.uid, subLine);
@@ -6813,7 +6949,8 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           serviceDomRefs.get(svc.uid).roomPriceUi.set(rm.uid, { noteEl: priceNote, sellInput: sellI, sellCtrl });
           renderRoomPriceNote(priceNote, svc, rm);
 
-          rmBox.append(rmGrid, subLine, priceNote);
+          if (isHotel) rmBox.append(rmGrid, calcPill, subLine, priceNote);
+          else rmBox.append(rmGrid, subLine, priceNote);
 
           if (isHotel && svc.roomLines.length > 1) {
             const rmFoot = doc.createElement('div');
@@ -6861,6 +6998,9 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             updateTotalsUi();
           });
           inlineActionLeft.appendChild(addRoomBottomBtn);
+          if (isSoleHotelRoomLine && soleRoomAddBedBtn) {
+            inlineActionLeft.appendChild(soleRoomAddBedBtn);
+          }
         }
 
         const addSurchargeBottomBtn = doc.createElement('button');
@@ -6904,7 +7044,11 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
         svcDomEntry.roomsTotalValEl = roomsTotalValEl;
 
         inlineActionBar.append(inlineActionLeft, roomsTotalInline);
-        roomsSec.appendChild(inlineActionBar);
+        if (isSoleHotelRoomLine && soleRoomBoxRef) {
+          soleRoomBoxRef.appendChild(inlineActionBar);
+        } else {
+          roomsSec.appendChild(inlineActionBar);
+        }
 
         // Attached Supplier Vouchers summary strip (NEVER adds to totalReceivable!)
         if (Array.isArray(svc.selectedVouchers) && svc.selectedVouchers.length > 0) {
