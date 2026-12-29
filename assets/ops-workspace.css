@@ -4556,6 +4556,19 @@ body.tt-ops-modal-open,
   min-width: 0;
 }
 
+#tt-ops-root .tt-net-inline-dd-anchor:focus-within {
+  z-index: 61;
+}
+
+:where(#tt-ops-root) .ops-qv10-card,
+:where(#tt-ops-root) .ops-do-card,
+:where(#tt-ops-root) .ops-qv10-room-box,
+:where(#tt-ops-root) .ops-do-room-row,
+:where(#tt-ops-root) .ops-qv10-room-name-col,
+:where(#tt-ops-root) .ops-do-room-name-field {
+  overflow: visible;
+}
+
 #tt-ops-root .tt-net-inline-dd {
   position: relative;
   width: 100%;
@@ -4568,23 +4581,43 @@ body.tt-ops-modal-open,
   z-index: 25;
 }
 
+/* Desktop (NET-05): Floating 3-col dropdown anchored below Hạng phòng without pushing form below */
+#tt-ops-root .tt-net-inline-dd:not(.is-mobile) {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 4px);
+  margin-top: 0;
+  min-width: 560px;
+  width: max(100%, 580px);
+  max-width: min(660px, calc(100vw - 48px));
+  z-index: 60;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+}
+
 #tt-ops-root .tt-net-inline-dd-head {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) minmax(0, 1.05fr) 16px;
-  gap: 8px;
+  grid-template-columns: minmax(240px, 1.8fr) minmax(120px, 1fr) minmax(115px, 1fr) 18px;
+  gap: 10px;
   align-items: center;
-  padding: 7px 12px;
-  background: #EAF4F0;
+  padding: 8px 14px;
+  background: #EBF5F0;
   border-bottom: 1px solid #D4E6DF;
   font-size: 12px;
   font-weight: 700;
   color: #0D5A4D;
 }
 
+#tt-ops-root .tt-net-inline-dd:not(.is-mobile) .tt-net-inline-dd-head > :nth-child(2),
+#tt-ops-root .tt-net-inline-dd:not(.is-mobile) .tt-net-inline-dd-head > :nth-child(3) {
+  text-align: right;
+  justify-self: end;
+  white-space: nowrap;
+}
+
 #tt-ops-root .tt-net-inline-dd-head-right {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 6px;
   min-width: 0;
 }
@@ -4597,7 +4630,7 @@ body.tt-ops-modal-open,
 }
 
 #tt-ops-root .tt-net-inline-dd-list {
-  max-height: 186px;
+  max-height: 192px;
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
@@ -4606,10 +4639,10 @@ body.tt-ops-modal-open,
 #tt-ops-root .tt-net-inline-dd-item {
   width: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) minmax(0, 1.05fr) 16px;
-  gap: 8px;
+  grid-template-columns: minmax(240px, 1.8fr) minmax(120px, 1fr) minmax(115px, 1fr) 18px;
+  gap: 10px;
   align-items: center;
-  padding: 9px 12px;
+  padding: 10px 14px;
   background: #FFFFFF;
   border: 0;
   border-bottom: 1px solid #EEF2F1;
@@ -4618,6 +4651,18 @@ body.tt-ops-modal-open,
   color: #1F2937;
   font-family: inherit;
   transition: background-color 0.12s ease;
+}
+
+#tt-ops-root .tt-net-inline-dd:not(.is-mobile) .tt-net-inline-dd-ctv,
+#tt-ops-root .tt-net-inline-dd:not(.is-mobile) .tt-net-inline-dd-net {
+  text-align: right;
+  justify-self: end;
+  font-variant-numeric: tabular-nums;
+}
+
+#tt-ops-root .tt-net-inline-dd:not(.is-mobile) .tt-net-inline-dd-price-btn {
+  text-align: right;
+  justify-self: end;
 }
 
 #tt-ops-root .tt-net-inline-dd-item:last-child {
@@ -4873,6 +4918,18 @@ body.tt-ops-modal-open,
 }
 
 @media (max-width: 640px) {
+  #tt-ops-root .tt-net-inline-dd,
+  #tt-ops-root .tt-net-inline-dd:not(.is-mobile) {
+    position: relative;
+    left: auto;
+    top: auto;
+    margin-top: 4px;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    z-index: 25;
+  }
+
   #tt-ops-root .tt-net-inline-dd-head {
     display: none;
   }

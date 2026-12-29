@@ -175,11 +175,15 @@ export function isCompactMobileOrderViewport(doc) {
   return Number.isFinite(w) && w > 0 && w <= 640;
 }
 
-function parseOptionalNonNegVnd(raw) {
+function parseOptionalPositiveVnd(raw) {
   if (raw === null || raw === undefined || raw === '') return null;
   const n = Number(raw);
-  if (!Number.isFinite(n) || n < 0) return null;
+  if (!Number.isFinite(n) || n <= 0) return null;
   return Math.round(n);
+}
+
+function parseOptionalNonNegVnd(raw) {
+  return parseOptionalPositiveVnd(raw);
 }
 
 export function reconcileLineNetWithMaster(line, masterNetVnd, nextScopeKey = '', { isOrderLocked = false } = {}) {
@@ -345,13 +349,17 @@ export function normalizeOrderHotelPricingResponse(res, { nights = 1 } = {}) {
       : (Array.isArray(raw.nightsBreakdown) ? raw.nightsBreakdown : (Array.isArray(raw.breakdown) ? raw.breakdown : []));
     const nightlyBreakdown = rawBreakdown.map((n) => ({
       date: String(n?.date || n?.nightDate || '').trim(),
-      dayType: String(n?.dayType || n?.rateType || n?.seasonLabel || '').trim(),
-      ctvVnd: parseOptionalNonNegVnd(n?.ctvVnd ?? n?.sellVnd ?? n?.ctvPriceVnd ?? n?.amount),
-      netVnd: parseOptionalNonNegVnd(n?.netVnd ?? n?.netPriceVnd)
+      dayType: String(n?.dayTypeLabel || n?.dayType || n?.rateType || n?.seasonLabel || '').trim(),
+      ctvVnd: parseOptionalPositiveVnd(n?.ctvUnitVnd ?? n?.ctvVnd ?? n?.sellVnd ?? n?.ctvPriceVnd ?? n?.amount),
+      netVnd: parseOptionalPositiveVnd(n?.netUnitVnd ?? n?.netVnd ?? n?.netPriceVnd)
     }));
 
-    let totalCtvVnd = parseOptionalNonNegVnd(raw.totalCtvVnd ?? raw.ctvTotalVnd ?? raw.stayTotalCtvVnd ?? raw.totalSellVnd);
-    let totalNetVnd = parseOptionalNonNegVnd(raw.totalNetVnd ?? raw.netTotalVnd ?? raw.stayTotalNetVnd);
+    let totalCtvVnd = parseOptionalPositiveVnd(
+      raw.perRoomCtvTotalVnd ?? raw.totalCtvVnd ?? raw.ctvTotalVnd ?? raw.stayTotalCtvVnd ?? raw.totalSellVnd
+    );
+    let totalNetVnd = parseOptionalPositiveVnd(
+      raw.perRoomNetTotalVnd ?? raw.totalNetVnd ?? raw.netTotalVnd ?? raw.stayTotalNetVnd
+    );
     if (nightlyBreakdown.length > 0) {
       const anyMissingCtv = nightlyBreakdown.some((n) => n.ctvVnd === null);
       const anyMissingNet = nightlyBreakdown.some((n) => n.netVnd === null);
@@ -359,15 +367,18 @@ export function normalizeOrderHotelPricingResponse(res, { nights = 1 } = {}) {
       totalNetVnd = anyMissingNet ? null : nightlyBreakdown.reduce((s, n) => s + n.netVnd, 0);
     }
     if (raw.waitingNet === true) totalNetVnd = null;
+    if (raw.waitingCtv === true) totalCtvVnd = null;
 
-    const programTitle = String(raw.programTitle || raw.contractLabel || raw.program || '').trim();
+    const programTitle = String(raw.programTitle || raw.programName || raw.contractLabel || raw.program || '').trim();
+    const stdGuestsLabel = raw.standardGuestsLabel
+      || (Number(raw.standardGuests) > 0 ? `${Math.round(Number(raw.standardGuests))} NL` : '');
     const occupancyLabel = String(raw.occupancyLabel || raw.metaLabel || '').trim()
-      || [raw.standardGuestsLabel || '', raw.roomsLabel || '', programTitle].filter(Boolean).join(' \u00b7 ');
+      || [stdGuestsLabel, raw.roomsLabel || (stdGuestsLabel || programTitle ? '1 phòng' : ''), programTitle].filter(Boolean).join(' \u00b7 ');
     const unitCtvPerNight = totalCtvVnd !== null ? Math.round(totalCtvVnd / stayNights) : null;
     const unitNetPerNight = totalNetVnd !== null ? Math.round(totalNetVnd / stayNights) : null;
 
     rooms.push({
-      roomId: String(raw.roomId || raw.productId || raw.rateLineId || roomName).trim(),
+      roomId: String(raw.roomId || raw.roomKey || raw.productId || raw.rateLineId || roomName).trim(),
       roomName,
       programTitle,
       occupancyLabel,
@@ -1095,7 +1106,9 @@ function createRoomLine(overrides = {}) {
       ? Math.max(0, Math.round(Number(overrides.unitSell) || 0))
       : null,
     unitNet: overrides.unitNet !== undefined && overrides.unitNet !== null && overrides.unitNet !== ''
-      ? Math.max(0, Math.round(Number(overrides.unitNet) || 0))
+      ? (Number(overrides.unitNet) > 0 || overrides.netManualOverride === true
+        ? Math.max(0, Math.round(Number(overrides.unitNet) || 0))
+        : null)
       : null,
     netManualOverride: overrides.netManualOverride === true,
     netScopeKey: String(overrides.netScopeKey || ''),
@@ -1316,7 +1329,7 @@ function computeServiceMetrics(svc) {
     if (sellRes.missing) missingSellCount += 1;
     if (sellRes.loading) loadingSellCount += 1;
     if (isTicketAud && qty === 0) continue;
-    const hasStayNet = isHotel && !rm.netManualOverride && rm.stayTotalNetPerRoom !== null && rm.stayTotalNetPerRoom !== undefined && Number.isFinite(Number(rm.stayTotalNetPerRoom));
+    const hasStayNet = isHotel && !rm.netManualOverride && rm.stayTotalNetPerRoom !== null && rm.stayTotalNetPerRoom !== undefined && Number.isFinite(Number(rm.stayTotalNetPerRoom)) && Number(rm.stayTotalNetPerRoom) > 0;
     if (hasStayNet) {
       if (qtyValid) netTotal += Math.round(Number(rm.stayTotalNetPerRoom) * qty);
     } else if (rm.unitNet === null || rm.unitNet === undefined || !Number.isFinite(Number(rm.unitNet))) {
@@ -6083,7 +6096,7 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
             noHotelHint.setAttribute('data-room-picker-state', 'no_hotel');
             noHotelHint.textContent = 'Chọn khách sạn trước';
             rmNameField.appendChild(noHotelHint);
-          } else if (isHotel && svc.loadingRooms) {
+          } else if (isHotel && svc.loadingRooms && !hasNetHotelRooms) {
             const ldHint = doc.createElement('div');
             ldHint.className = 'ops-help';
             ldHint.setAttribute('data-room-picker-state', 'loading');
@@ -6913,7 +6926,9 @@ export function renderOpsDetailedOrderView(hostEl, ctx = {}, params = {}) {
           netI.className = 'ops-input tt-net-inline-input';
           netI.setAttribute('data-field', 'unitNet');
           netI.placeholder = 'Chờ NET';
-          netI.value = rm.unitNet !== null ? formatVndNumberDots(rm.unitNet) : '';
+          netI.value = rm.unitNet !== null && rm.unitNet !== undefined && (rm.unitNet > 0 || rm.netManualOverride === true)
+            ? formatVndNumberDots(rm.unitNet)
+            : '';
           netI.disabled = isLockedOrder;
           const netCtrl = bindVndMoneyInput(netI, {
             allowEmpty: true,
