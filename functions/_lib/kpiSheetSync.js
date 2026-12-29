@@ -16,6 +16,7 @@ import {
   MAPPING_CONFLICT_CODES,
   MAPPING_RECORD_STATUS,
   buildDefaultT27HistoricalLockFixtures,
+  isCrossTabStatusConflictNote,
   isLockedHistoricalStaffId,
   isValidCanonicalStaffId,
   normalizeCanonicalStaffId,
@@ -1913,6 +1914,8 @@ const KPI_NON_SALES_ROLES = new Set([
   'ceo',
   'super_admin',
   'admin',
+  'giam_doc',
+  'dieu_hanh',
   'accountant',
   'accountant_general',
   'accountant_tax',
@@ -1920,12 +1923,19 @@ const KPI_NON_SALES_ROLES = new Set([
   'ops_accountant',
   'ops_vat_only',
   'ops_payment_only',
+  'ke_toan',
   'product',
   'ops_product',
   'product_staff',
+  'san_pham',
   'it',
   'hr',
-  'marketing'
+  'hanh_chinh',
+  'marketing',
+  'thiet_ke',
+  'designer',
+  'media',
+  'ctv'
 ]);
 
 const KPI_OPERATOR_ROLES = new Set([
@@ -1975,8 +1985,12 @@ function hasStaffReconcileConflict(staff) {
   if (!staff || typeof staff !== 'object') return false;
   if (staff.crossTabStatusConflict === true || staff.hasStatusConflict === true) return true;
   const errs = staff.reconcileErrors;
-  if (Array.isArray(errs) && errs.some((e) => String(e ?? '').trim() !== '')) return true;
-  if (typeof errs === 'string' && errs.trim() !== '') return true;
+  if (Array.isArray(errs)) {
+    return errs.some((e) => isCrossTabStatusConflictNote(e));
+  }
+  if (typeof errs === 'string' && errs.trim() !== '') {
+    return isCrossTabStatusConflictNote(errs);
+  }
   return false;
 }
 
@@ -2008,7 +2022,10 @@ export function resolveEligibleKpiStaffForPeriod({
   const policiesByStaff = new Map();
   for (const pol of policies) {
     if (!pol || typeof pol !== 'object') continue;
-    const sid = normalizeCanonicalStaffId(pol.staffId || pol.staff_id || '');
+    if (pol.isDeleted === true) continue;
+    const rawPolSid = String(pol.staffId || pol.staff_id || '').trim().toUpperCase();
+    if (!rawPolSid || rawPolSid === 'ALL') continue;
+    const sid = normalizeCanonicalStaffId(rawPolSid);
     if (!sid) continue;
     if (!policiesByStaff.has(sid)) policiesByStaff.set(sid, []);
     policiesByStaff.get(sid).push(pol);
@@ -2088,12 +2105,21 @@ export function resolveEligibleKpiStaffForPeriod({
       || ''
     ).trim().toLowerCase();
     const foldedTitle = foldHeader(rawStaff.title || rawStaff.chucVu || rawStaff.layoutRole || '');
+    const foldedRoleAndTitle = foldHeader([
+      rawRole,
+      rawStaff.title,
+      rawStaff.chucVu,
+      rawStaff.layoutRole
+    ].filter(Boolean).join(' '));
     const isManager = Boolean(
       KPI_MANAGER_ROLES.has(rawRole)
       || activePolicy?.isBranchManager === true
       || rawStaff.isBranchManager === true
       || rawStaff.isManager === true
     );
+    const isOperator = KPI_OPERATOR_ROLES.has(rawRole) || rawStaff.isOperator === true;
+    const isNonKpiTitle = /\b(?:FOUNDER|CEO|GIAM DOC|MARKETING|THIET KE|DESIGNER|MEDIA|IT|HR|NHAN SU|HANH CHINH|KE TOAN|SAN PHAM|PRODUCT)\b/.test(foldedRoleAndTitle)
+      || (!isOperator && /\bDIEU HANH\b/.test(foldedRoleAndTitle));
     const isNonSalesRole = !isManager && (
       KPI_NON_SALES_ROLES.has(rawRole)
       || rawStaff.isSuperAdmin === true
@@ -2105,8 +2131,14 @@ export function resolveEligibleKpiStaffForPeriod({
       || rawStaff.isTaxAccountant === true
       || rawStaff.isPaymentAccountant === true
       || rawStaff.isProduct === true
-      || /\b(?:FOUNDER|CEO|KE TOAN|SAN PHAM|PRODUCT)\b/.test(foldedTitle)
+      || isNonKpiTitle
     );
+
+    // Exclude non-KPI roles cleanly BEFORE Gate 2 so they NEVER pollute excludedConflictStaff
+    if (isNonSalesRole) {
+      excludedStaff.push({ staffId, staffName, gate: 3, reason: 'NON_KPI_ROLE', role: rawRole });
+      continue;
+    }
 
     // Gate 2: Cross-tab conflict, identity mapping & unapproved policy guard
     if (hasStaffReconcileConflict(rawStaff)) {
@@ -2160,14 +2192,21 @@ export function resolveEligibleKpiStaffForPeriod({
         });
         continue;
       }
-    } else if (policies.length > 0 && !isNonSalesRole) {
-      // Has commission policy table loaded, staff is working in PHÂN QUYỀN, not a non-sales role,
-      // yet lacks an active READY policy covering periodYm (e.g. departed/expired in commission tab or unapproved).
+    } else if (policiesByStaff.size > 0 && staffPolicies.length > 0) {
+      // Staff has personal commission policies on record, but none cover periodYm (expired/out-of-period)
       excludedConflictStaff.push({
         staffId,
         staffName,
         gate: 2,
-        reason: staffPolicies.length > 0 ? 'POLICY_EXPIRED_OR_OUT_OF_PERIOD' : 'POLICY_MISSING_FOR_ACTIVE_STAFF'
+        reason: 'POLICY_EXPIRED_OR_OUT_OF_PERIOD'
+      });
+      continue;
+    } else if (policiesByStaff.size > 0 && rawStaff.policyMissing === true) {
+      excludedConflictStaff.push({
+        staffId,
+        staffName,
+        gate: 2,
+        reason: 'POLICY_MISSING_FOR_ACTIVE_STAFF'
       });
       continue;
     }
@@ -2191,12 +2230,7 @@ export function resolveEligibleKpiStaffForPeriod({
       excludedStaff.push({ staffId, staffName, gate: 3, reason: 'PROBATION_STAFF' });
       continue;
     }
-    if (isNonSalesRole) {
-      excludedStaff.push({ staffId, staffName, gate: 3, reason: 'NON_KPI_ROLE', role: rawRole });
-      continue;
-    }
 
-    const isOperator = KPI_OPERATOR_ROLES.has(rawRole) || rawStaff.isOperator === true;
     if (isOperator && !isManager) {
       const hasOfficialKpiGroup = Boolean(
         effectiveKpiGroup
@@ -2219,9 +2253,13 @@ export function resolveEligibleKpiStaffForPeriod({
     }
 
     const compositeKey = buildKpiCompositeKey(staffId, effectiveBranch);
-    const matchedTarget = (kpiTargetsByCompositeKey && kpiTargetsByCompositeKey[compositeKey])
-      || (kpiTargetsByStaff && kpiTargetsByStaff[staffId])
-      || null;
+    const directCompositeTarget = kpiTargetsByCompositeKey && kpiTargetsByCompositeKey[compositeKey];
+    const staffFallbackTarget = kpiTargetsByStaff && kpiTargetsByStaff[staffId];
+    const fallbackBranch = formatCanonicalBranchCode(staffFallbackTarget?.branchCode || staffFallbackTarget?.branch || '');
+    const matchedTarget = directCompositeTarget
+      || (staffFallbackTarget && (!effectiveBranch || !fallbackBranch || fallbackBranch === effectiveBranch)
+        ? staffFallbackTarget
+        : null);
     const kpiTargetVnd = normalizePositiveKpiTarget(
       matchedTarget?.kpiTargetVnd ?? matchedTarget?.targetVnd ?? matchedTarget?.targetProfitVnd
     );

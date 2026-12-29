@@ -1487,7 +1487,10 @@ export async function renderOpsReconcileView(hostEl, ctx = {}, params = {}) {
   let accountGroupFilter = (activeMode === 'congno' && (debtTab === 'RECEIVABLE' || onlyRemainingPositive))
     ? 'ALL'
     : (String(params?.accountGroup || params?.fundAccountGroup || params?.fundSource || 'ALL').trim().toUpperCase() || 'ALL');
-  let pcStatusFilter = String(params?.pcStatus || 'ALL').trim().toUpperCase() || 'ALL';
+  const rawPcStatusParam = String(params?.pcStatus || params?.paymentStatus || 'ALL').trim().toUpperCase();
+  let pcStatusFilter = ['ALL', 'PAID', 'WAITING_TRANSFER', 'PARTIAL_PAID', 'MISMATCH'].includes(rawPcStatusParam)
+    ? rawPcStatusParam
+    : 'ALL';
   let branchFilter = normalizeReconcileBranchCode(params?.branch || params?.branchCode || '');
   let periodFilter = String(params?.period || '').trim().toLowerCase();
   const rawDateFrom = String(params?.dateFrom || params?.fromIso || '').trim();

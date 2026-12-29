@@ -2028,7 +2028,8 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
               mode: 'thuchi',
               tab: 'PC',
               voucherType: 'PC',
-              direction: 'out'
+              direction: 'out',
+              pcStatus: 'PAID'
             }, { includeFundSource: true })]
           },
           {
@@ -2113,7 +2114,8 @@ export async function renderOpsDashboardView(hostEl, ctx, params = {}) {
               mode: 'thuchi',
               tab: 'PC',
               voucherType: 'PC',
-              direction: 'out'
+              direction: 'out',
+              pcStatus: 'PAID'
             }, { includeFundSource: true })]
           },
           {

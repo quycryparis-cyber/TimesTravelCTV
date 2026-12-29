@@ -147,6 +147,7 @@ import {
   reconcileCashflowRow68TwoWay,
   buildCashflowRow68WritebackPayloads
 } from '../_lib/kpiSheetSync.js';
+import { normalizeCanonicalStaffId } from '../_lib/staffIdentityMapping.js';
 import {
   RESERVE_FUND_2027_SHEET_SCOPE,
   computeReserveFund2027Report,
@@ -2843,10 +2844,15 @@ function buildKpiResponseRows(scopedTargets = {}, scopedStaffList = [], ym = '',
 
 const KPI_POLICY_SETTINGS_DOC_TYPES = new Set(['mentorship_config', 'retention_config', 'company_net_profit']);
 
-function buildRawStaffProfilesForKpiEligibility(staffRows = []) {
+function buildRawStaffProfilesForKpiEligibility(staffRows = [], targetEnv = '') {
   const out = [];
   for (const row of (Array.isArray(staffRows) ? staffRows : [])) {
     const d = row?.data || {};
+    if (d.isDeleted === true || String(d.status || '').trim().toLowerCase() === 'deleted') continue;
+    if (targetEnv && d.dataEnv) {
+      const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+      if (recEnv !== targetEnv) continue;
+    }
     const staffId = sanitizeOpsText(d.staffId || d.T || row.id || '', 48).toUpperCase();
     if (!staffId) continue;
     const branchCode = formatCanonicalBranchCode(d.branchCode || d.branch || d.office || d.V || '')
@@ -2915,17 +2921,21 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
 
   let envPolicies = [];
   if (isStaffListReadable && useCashflow2027) {
-    const pickPolicies = (rows) => (Array.isArray(rows) ? rows : [])
+    const pickPerStaffPolicies = (rows) => (Array.isArray(rows) ? rows : [])
       .map((r) => r?.data || {})
       .filter((d) => {
+        if (d.isDeleted === true) return false;
         if (d.dataEnv && (d.dataEnv === 'live' ? 'live' : 'pilot') !== targetEnv) return false;
         const dt = String(d.docType || '').trim().toLowerCase();
-        return !KPI_POLICY_SETTINGS_DOC_TYPES.has(dt);
+        if (KPI_POLICY_SETTINGS_DOC_TYPES.has(dt)) return false;
+        const rawSid = String(d.staffId || d.staff_id || '').trim().toUpperCase();
+        if (!rawSid || rawSid === 'ALL') return false;
+        return Boolean(normalizeCanonicalStaffId(rawSid));
       });
-    envPolicies = pickPolicies(privatePolicyRows);
+    envPolicies = pickPerStaffPolicies(privatePolicyRows);
     if (envPolicies.length === 0) {
       const legacyPolicyRows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.COMMISSION_POLICIES, fetcher, 2, 250).catch(() => []);
-      envPolicies = pickPolicies(legacyPolicyRows);
+      envPolicies = pickPerStaffPolicies(legacyPolicyRows);
     }
   }
   const envIdentityMappings = (Array.isArray(identityMappingRows) ? identityMappingRows : [])
@@ -3080,7 +3090,7 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
   }
 
   // M03: 4-Gate Dynamic Eligibility (0% hardcoded staff IDs/names; removes blind active-staff stuffing!)
-  const rawStaffProfiles = buildRawStaffProfilesForKpiEligibility(staffRows);
+  const rawStaffProfiles = buildRawStaffProfilesForKpiEligibility(staffRows, targetEnv);
   const eligibility = resolveEligibleKpiStaffForPeriod({
     periodYm: ym,
     branchCode: branchFilter,
@@ -7447,6 +7457,8 @@ export function computeCanonicalPeriodMetrics({
   const voucherGroupsByOrder = new Map();
   const voucherInByOrder = new Map();
   const voucherOutByOrder = new Map();
+  const allVoucherInOrders = new Set();
+  const allVoucherOutOrders = new Set();
 
   // First pass on orders to identify ALL cancelled/deleted order codes (so their vouchers are also 100% excluded)
   const cancelledOrderCodes = new Set();
@@ -7486,19 +7498,24 @@ export function computeCanonicalPeriodMetrics({
       const linkedOrder = String(v.orderCode || '').trim().toUpperCase();
       if (linkedOrder && cancelledOrderCodes.has(linkedOrder)) continue;
 
-      const vDate = toVnIsoDate(v.voucherDate || v.txDate || v.entryDate || v.createdAt || '');
+      const vDate = resolveStatementTxDateIso(v) || toVnIsoDate(v.voucherDate || v.txDate || v.entryDate || v.createdAt || '');
       if (!matchesDateRange(vDate)) continue;
 
       const vBranch = formatCanonicalBranchCode(v.branchCode || v.branchOffice || v.branch || '')
         || (linkedOrder ? (orderBranchByCode.get(linkedOrder) || '') : '');
       if (branchFilter && vBranch !== branchFilter) continue;
 
-      const grpKey = resolveReportAccountGroupKey(v);
-      if (fundAccountGroup && grpKey !== fundAccountGroup) continue;
-
       const vt = normalizeVoucherType(v.voucherType);
       const amt = Math.max(0, Math.round(Number(v.amountVnd ?? v.amount) || 0));
       if (amt <= 0) continue;
+
+      if (linkedOrder) {
+        if (vt === VOUCHER_TYPES.RECEIPT) allVoucherInOrders.add(linkedOrder);
+        else if (vt === VOUCHER_TYPES.PAYMENT) allVoucherOutOrders.add(linkedOrder);
+      }
+
+      const grpKey = resolveReportAccountGroupKey(v);
+      if (fundAccountGroup && grpKey !== fundAccountGroup) continue;
 
       validVouchers.push({ ...v, _vt: vt, _amt: amt, _grpKey: grpKey, _linkedOrder: linkedOrder, _branch: vBranch });
       if (linkedOrder) {
@@ -7524,6 +7541,7 @@ export function computeCanonicalPeriodMetrics({
   let customerReceivableVnd = 0;
   let supplierPayableVnd = 0;
   const activeOrders = [];
+  const countedOrderCodes = new Set();
 
   for (const o of rawOrderList) {
     if (!o || typeof o !== 'object') continue;
@@ -7544,16 +7562,32 @@ export function computeCanonicalPeriodMetrics({
       continue;
     }
 
+    const fin = extractSmartOrderActiveFinancials(o, itemsByOrder);
+    const orderActualRec = Math.max(0, Math.round(Number(o.actualReceived) || 0));
+    const customerRefundPaid = Math.max(0, Math.round(Number(o.customerRefundPaid) || 0));
+    const netOrderReceived = Math.max(0, orderActualRec - customerRefundPaid);
+    const orderActualPaid = Math.max(0, Math.round(Number(o.actualPaid) || 0));
+
+    // Customer & Supplier debt obligations depend ONLY on period + branch + balance > 0;
+    // NEVER filter remaining receivable/payable by bank account (fundAccountGroup)!
+    if (!fin.isPendingPrice) {
+      customerReceivableVnd += Math.max(0, fin.revenueVnd - netOrderReceived);
+      if (!isSalesScope) {
+        supplierPayableVnd += Math.max(0, fin.payableVnd - orderActualPaid);
+      }
+    }
+
+    let matchedByExplicit = false;
     if (fundAccountGroup && !isSalesScope) {
       const explicitOrderGrp = (o.fundAccountGroup || o.accountGroup)
         ? resolveReportAccountGroupKey(o)
         : '';
-      const matchedByExplicit = explicitOrderGrp && explicitOrderGrp === fundAccountGroup;
+      matchedByExplicit = Boolean(explicitOrderGrp && explicitOrderGrp === fundAccountGroup);
       const matchedByVoucher = code && voucherGroupsByOrder.has(code) && voucherGroupsByOrder.get(code).has(fundAccountGroup);
       if (!matchedByExplicit && !matchedByVoucher) continue;
     }
 
-    const fin = extractSmartOrderActiveFinancials(o, itemsByOrder);
+    if (code) countedOrderCodes.add(code);
     ordersCount += 1;
     revenueVnd += fin.revenueVnd;
     if (fin.isPendingPrice) {
@@ -7565,29 +7599,21 @@ export function computeCanonicalPeriodMetrics({
       orderProfitVnd += fin.orderProfitVnd;
     }
 
-    const orderActualRec = Math.max(0, Math.round(Number(o.actualReceived) || 0));
-    const customerRefundPaid = Math.max(0, Math.round(Number(o.customerRefundPaid) || 0));
-    const netOrderReceived = Math.max(0, orderActualRec - customerRefundPaid);
-    const orderActualPaid = Math.max(0, Math.round(Number(o.actualPaid) || 0));
     const vIn = code ? (voucherInByOrder.get(code) || 0) : 0;
     const vOut = code ? (voucherOutByOrder.get(code) || 0) : 0;
+    const hasAnyRecVoucher = Boolean(code && allVoucherInOrders.has(code));
+    const hasAnyPayVoucher = Boolean(code && allVoucherOutOrders.has(code));
 
     const effectiveRec = fundAccountGroup && !isSalesScope
-      ? (vIn > 0 ? Math.max(0, vIn - customerRefundPaid) : netOrderReceived)
+      ? (hasAnyRecVoucher ? (vIn > 0 ? Math.max(0, vIn - customerRefundPaid) : 0) : (matchedByExplicit ? netOrderReceived : 0))
       : (orderActualRec > 0 ? netOrderReceived : Math.max(0, vIn - customerRefundPaid));
     const effectivePaid = fundAccountGroup && !isSalesScope
-      ? (vOut > 0 ? vOut : orderActualPaid)
+      ? (hasAnyPayVoucher ? vOut : (matchedByExplicit ? orderActualPaid : 0))
       : (orderActualPaid > 0 ? orderActualPaid : vOut);
 
     actualReceivedVnd += effectiveRec;
     if (!isSalesScope) {
       actualPaidVnd += effectivePaid;
-    }
-    if (!fin.isPendingPrice) {
-      customerReceivableVnd += Math.max(0, fin.revenueVnd - netOrderReceived);
-      if (!isSalesScope) {
-        supplierPayableVnd += Math.max(0, fin.payableVnd - orderActualPaid);
-      }
     }
 
     activeOrders.push({
@@ -7618,7 +7644,7 @@ export function computeCanonicalPeriodMetrics({
       if (isOpex) {
         operatingExpenseVnd += v._amt;
       }
-      if (!v._linkedOrder) {
+      if (!v._linkedOrder || !countedOrderCodes.has(v._linkedOrder)) {
         if (v._vt === VOUCHER_TYPES.RECEIPT) {
           actualReceivedVnd += v._amt;
         } else if (v._vt === VOUCHER_TYPES.PAYMENT) {
@@ -9826,7 +9852,8 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
       const oBranch = formatCanonicalBranchCode(o.branchCode || o.branch || '');
       if (filters.branch && oBranch !== filters.branch) continue;
       if (filters.status && String(o.status || '').toLowerCase() !== filters.status) continue;
-      if (filters.fundSource && o.fundAccountGroup && o.fundAccountGroup !== filters.fundSource) continue;
+      // Supplier debt (remainingPayable & COD priorities) depends ONLY on period + branch + balance > 0;
+      // NEVER filter supplier payable obligations by bank account (filters.fundSource)!
 
       const m = evaluateV696OrderMetrics(o);
       if (m.remainingPayable <= 0) continue;
@@ -9982,6 +10009,9 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
     let pendingReconcileReceipts = 0;
     let unclassifiedExpenses = 0;
     const verifiedReceiptByOrder = new Map();
+    const allVerifiedReceiptByOrder = new Map();
+    const allVerifiedReceiptOrders = new Set();
+    const verifiedPeriodReceiptEntries = [];
     const voucherGroupsByOrder = new Map();
 
     for (const row of voucherRows) {
@@ -9997,12 +10027,25 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
         || (linkedCode ? (orderBranchByCode.get(linkedCode) || '') : '');
       if (filters.branch && vBranch && vBranch !== filters.branch) continue;
 
-      const grpKey = resolveReportAccountGroupKey(v);
-      if (filters.fundSource && grpKey !== filters.fundSource) continue;
-
-      const vDate = toVnIsoDate(v.voucherDate || v.transferredAt || v.txDate || v.createdAt || '');
+      const vDate = resolveStatementTxDateIso(v) || toVnIsoDate(v.voucherDate || v.transferredAt || v.txDate || v.createdAt || '');
       const rk = String(v.recordKind || v.recordType || '').trim().toLowerCase();
       const amt = Math.max(0, Math.round(Number(v.amountVnd ?? v.amount) || 0));
+
+      if (
+        rk !== 'advance_request'
+        && rk !== 'payment_request'
+        && !isPendingReceiptVoucher(v)
+        && normalizeVoucherType(v.voucherType) === VOUCHER_TYPES.RECEIPT
+        && isVerifiedCashVoucher(v)
+        && matchesV696DateRange(vDate, filters.dateFrom, filters.dateTo)
+        && linkedCode
+      ) {
+        allVerifiedReceiptOrders.add(linkedCode);
+        allVerifiedReceiptByOrder.set(linkedCode, (allVerifiedReceiptByOrder.get(linkedCode) || 0) + amt);
+      }
+
+      const grpKey = resolveReportAccountGroupKey(v);
+      if (filters.fundSource && grpKey !== filters.fundSource) continue;
 
       if (rk === 'advance_request') {
         const st = String(v.status || '').trim().toLowerCase();
@@ -10031,6 +10074,7 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
       const vt = normalizeVoucherType(v.voucherType);
       if (vt === VOUCHER_TYPES.RECEIPT) {
         if (isVerifiedCashVoucher(v)) {
+          verifiedPeriodReceiptEntries.push({ linkedCode, amt });
           if (linkedCode) {
             verifiedReceiptByOrder.set(linkedCode, (verifiedReceiptByOrder.get(linkedCode) || 0) + amt);
             if (!voucherGroupsByOrder.has(linkedCode)) voucherGroupsByOrder.set(linkedCode, new Set());
@@ -10117,6 +10161,8 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
     let missingNetOrdersCount = 0;
     let pendingCommissionApproval = 0;
 
+    const periodOrderCodes = new Set();
+
     for (const o of indexOrders) {
       if (isOrderExcludedFromReporting(o)) continue;
       const oBranch = formatCanonicalBranchCode(o.branchCode || o.branch || '');
@@ -10125,31 +10171,48 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
       const refDate = resolveV696OrderDateForMode(o, filters.dateMode);
       if (!matchesV696DateRange(refDate, filters.dateFrom, filters.dateTo)) continue;
 
+      const m = evaluateV696OrderMetrics(o);
+      const totalOrderRec = m.actualReceived > 0
+        ? m.actualReceived
+        : (allVerifiedReceiptByOrder.get(o.orderCode) || 0);
+      const orderRemRec = m.isPendingPrice ? 0 : Math.max(0, m.totalReceivable - totalOrderRec);
+
+      // Debt obligations (remainingReceivable & remainingPayable) depend ONLY on period + branch + balance > 0;
+      // NEVER filter them by bank account (filters.fundSource)!
+      remainingReceivable += orderRemRec;
+      remainingPayable += m.remainingPayable;
+
+      let matchOrderGrp = false;
       if (filters.fundSource) {
-        const matchOrderGrp = o.fundAccountGroup && o.fundAccountGroup === filters.fundSource;
+        matchOrderGrp = Boolean(o.fundAccountGroup && o.fundAccountGroup === filters.fundSource);
         const matchVoucherGrp = voucherGroupsByOrder.get(o.orderCode)?.has(filters.fundSource);
         if (!matchOrderGrp && !matchVoucherGrp) continue;
       }
 
-      const m = evaluateV696OrderMetrics(o);
-      const effectiveRec = m.actualReceived > 0
-        ? m.actualReceived
-        : (verifiedReceiptByOrder.get(o.orderCode) || 0);
-      const effectiveRemRec = m.isPendingPrice ? 0 : Math.max(0, m.totalReceivable - effectiveRec);
+      if (o.orderCode) periodOrderCodes.add(o.orderCode);
+      const effectiveRec = filters.fundSource
+        ? (allVerifiedReceiptOrders.has(o.orderCode)
+          ? (verifiedReceiptByOrder.get(o.orderCode) || 0)
+          : (matchOrderGrp ? m.actualReceived : 0))
+        : totalOrderRec;
 
       totalReceivable += m.totalReceivable;
       confirmedReceived += effectiveRec;
-      remainingReceivable += effectiveRemRec;
-      remainingPayable += m.remainingPayable;
       if (m.hasMissingNet) {
         missingNetOrdersCount += 1;
       } else {
         projectedProfit += m.projectedProfit;
-        const fullyCollected = !m.isPendingPrice && m.totalReceivable > 0 && effectiveRec >= m.totalReceivable;
+        const fullyCollected = !m.isPendingPrice && m.totalReceivable > 0 && totalOrderRec >= m.totalReceivable;
         if (fullyCollected) realizedProfit += m.projectedProfit;
       }
       if (isOrderPendingCommission(o)) {
         pendingCommissionApproval += 1;
+      }
+    }
+
+    for (const entry of verifiedPeriodReceiptEntries) {
+      if (!entry.linkedCode || !periodOrderCodes.has(entry.linkedCode)) {
+        confirmedReceived += entry.amt;
       }
     }
 
@@ -10443,10 +10506,16 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
     branchNetMap.set(unit.branchCode, { branchCode: unit.branchCode, label: unit.label, netProfit: 0 });
   }
 
-  // Process vouchers for OpEx, monthly trend opex, branch opex, fundSource order tags & pending receipts
+  // Process vouchers for OpEx, monthly trend opex, branch opex, fundSource cashflow & pending receipts
   let operatingExpense = 0;
   let pendingReconcileReceipts = 0;
   const voucherGroupsByOrder = new Map();
+  const allVerifiedReceiptOrders = new Set();
+  const allVerifiedPaymentOrders = new Set();
+  const verifiedReceiptByOrder = new Map();
+  const verifiedPaymentByOrder = new Map();
+  const verifiedPeriodReceipts = [];
+  const verifiedPeriodSupplierPayments = [];
 
   for (const row of voucherRows) {
     const v = row?.data || {};
@@ -10462,11 +10531,24 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
     if (isManagerLocked && (!effectiveBranch || vBranch !== effectiveBranch)) continue;
     if (!isManagerLocked && effectiveBranch && vBranch !== effectiveBranch) continue;
 
+    const vDate = resolveStatementTxDateIso(v) || toVnIsoDate(v.voucherDate || v.transferredAt || v.txDate || v.createdAt || '');
+    const rk = String(v.recordKind || v.recordType || '').trim().toLowerCase();
+    const amt = Math.max(0, Math.round(Number(v.amountVnd ?? v.amount) || 0));
+    const vt = normalizeVoucherType(v.voucherType);
+    const isStaffAdv = String(v.businessCategory || '').toUpperCase() === 'STAFF_ADVANCE'
+      || String(v.category30 || '').toUpperCase() === 'TAM_UNG_NHAN_SU';
+    const isCashRecord = rk !== 'payment_request' && rk !== 'advance_request' && !isPendingReceiptVoucher(v);
+
+    if (isCashRecord && linkedCode && isVerifiedCashVoucher(v)) {
+      if (vt === VOUCHER_TYPES.RECEIPT) {
+        allVerifiedReceiptOrders.add(linkedCode);
+      } else if (vt === VOUCHER_TYPES.PAYMENT && !isV696OpexVoucher(v) && !isStaffAdv) {
+        allVerifiedPaymentOrders.add(linkedCode);
+      }
+    }
+
     const grpKey = resolveReportAccountGroupKey(v);
     if (filters.fundSource && grpKey !== filters.fundSource) continue;
-
-    const vDate = toVnIsoDate(v.voucherDate || v.transferredAt || v.txDate || v.createdAt || '');
-    const amt = Math.max(0, Math.round(Number(v.amountVnd ?? v.amount) || 0));
 
     if (isPendingReceiptVoucher(v)) {
       if (matchesV696DateRange(vDate, filters.dateFrom, filters.dateTo)) {
@@ -10475,7 +10557,6 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
       continue;
     }
 
-    const vt = normalizeVoucherType(v.voucherType);
     if (vt === VOUCHER_TYPES.RECEIPT && !isVerifiedCashVoucher(v)) {
       if (matchesV696DateRange(vDate, filters.dateFrom, filters.dateTo)) {
         pendingReconcileReceipts += 1;
@@ -10483,9 +10564,22 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
       continue;
     }
 
-    if (linkedCode && isVerifiedCashVoucher(v)) {
-      if (!voucherGroupsByOrder.has(linkedCode)) voucherGroupsByOrder.set(linkedCode, new Set());
-      voucherGroupsByOrder.get(linkedCode).add(grpKey);
+    if (isCashRecord && isVerifiedCashVoucher(v) && matchesV696DateRange(vDate, filters.dateFrom, filters.dateTo)) {
+      if (linkedCode) {
+        if (!voucherGroupsByOrder.has(linkedCode)) voucherGroupsByOrder.set(linkedCode, new Set());
+        voucherGroupsByOrder.get(linkedCode).add(grpKey);
+      }
+      if (vt === VOUCHER_TYPES.RECEIPT) {
+        verifiedPeriodReceipts.push({ linkedCode, amt });
+        if (linkedCode) {
+          verifiedReceiptByOrder.set(linkedCode, (verifiedReceiptByOrder.get(linkedCode) || 0) + amt);
+        }
+      } else if (vt === VOUCHER_TYPES.PAYMENT && !isV696OpexVoucher(v) && !isStaffAdv) {
+        verifiedPeriodSupplierPayments.push({ linkedCode, amt });
+        if (linkedCode) {
+          verifiedPaymentByOrder.set(linkedCode, (verifiedPaymentByOrder.get(linkedCode) || 0) + amt);
+        }
+      }
     }
 
     if (isV696OpexVoucher(v) && isVerifiedCashVoucher(v)) {
@@ -10519,6 +10613,7 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
   let realizedProfit = 0;
 
   const periodOrders = [];
+  const periodOrderCodes = new Set();
   const calendarOrders = [];
   const salesAggMap = new Map();
 
@@ -10535,16 +10630,25 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
     if (isManagerLocked && (!effectiveBranch || oBranch !== effectiveBranch)) continue;
     if (!isManagerLocked && effectiveBranch && oBranch !== effectiveBranch) continue;
 
+    const m = evaluateV696OrderMetrics(o);
+    const refDate = resolveV696OrderDateForMode(o, filters.dateMode);
+    const inPeriodRange = matchesV696DateRange(refDate, filters.dateFrom, filters.dateTo);
+
+    // Debt obligations (remainingReceivable & remainingPayable) depend ONLY on period + branch + balance > 0;
+    // NEVER filter them by bank account (filters.fundSource)!
+    if (inPeriodRange) {
+      remainingReceivable += m.remainingReceivable;
+      remainingPayable += m.remainingPayable;
+    }
+
+    let matchOrderGrp = false;
     if (filters.fundSource) {
-      const matchOrderGrp = o.fundAccountGroup && o.fundAccountGroup === filters.fundSource;
+      matchOrderGrp = Boolean(o.fundAccountGroup && o.fundAccountGroup === filters.fundSource);
       const matchVoucherGrp = voucherGroupsByOrder.get(o.orderCode)?.has(filters.fundSource);
       if (!matchOrderGrp && !matchVoucherGrp) continue;
     }
 
     calendarOrders.push(o);
-
-    const m = evaluateV696OrderMetrics(o);
-    const refDate = resolveV696OrderDateForMode(o, filters.dateMode);
 
     // 12-month trend T1..T12 for targetYear
     if (refDate && Number(refDate.slice(0, 4)) === filters.targetYear) {
@@ -10558,13 +10662,23 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
       }
     }
 
-    if (!matchesV696DateRange(refDate, filters.dateFrom, filters.dateTo)) continue;
+    if (!inPeriodRange) continue;
+
+    if (o.orderCode) periodOrderCodes.add(o.orderCode);
+    const orderFundRec = filters.fundSource
+      ? (allVerifiedReceiptOrders.has(o.orderCode)
+        ? (verifiedReceiptByOrder.get(o.orderCode) || 0)
+        : (matchOrderGrp ? m.actualReceived : 0))
+      : (m.actualReceived > 0 ? m.actualReceived : (verifiedReceiptByOrder.get(o.orderCode) || 0));
+    const orderFundPaid = filters.fundSource
+      ? (allVerifiedPaymentOrders.has(o.orderCode)
+        ? (verifiedPaymentByOrder.get(o.orderCode) || 0)
+        : (matchOrderGrp ? m.actualPaid : 0))
+      : (m.actualPaid > 0 ? m.actualPaid : (verifiedPaymentByOrder.get(o.orderCode) || 0));
 
     totalReceivable += m.totalReceivable;
-    actualReceived += m.actualReceived;
-    remainingReceivable += m.remainingReceivable;
-    actualPaid += m.actualPaid;
-    remainingPayable += m.remainingPayable;
+    actualReceived += orderFundRec;
+    actualPaid += orderFundPaid;
 
     if (m.hasMissingNet) {
       missingNetOrdersCount += 1;
@@ -10615,6 +10729,17 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
         sRec.realizedProfit += m.realizedProfit;
         sRec.actualProfitVnd += m.realizedProfit;
       }
+    }
+  }
+
+  for (const entry of verifiedPeriodReceipts) {
+    if (!entry.linkedCode || !periodOrderCodes.has(entry.linkedCode)) {
+      actualReceived += entry.amt;
+    }
+  }
+  for (const entry of verifiedPeriodSupplierPayments) {
+    if (!entry.linkedCode || !periodOrderCodes.has(entry.linkedCode)) {
+      actualPaid += entry.amt;
     }
   }
 

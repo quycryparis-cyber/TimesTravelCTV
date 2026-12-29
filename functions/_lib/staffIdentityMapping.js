@@ -1395,7 +1395,39 @@ export function resolveHistorical2026StaffMapping(query, mappings = [], opts = {
   };
 }
 
-const SHEET_COL_AI_CONFLICT_RE = /(?:lech|xung dot|khac|mau thuan|trang thai|da nghi|tam nghi|dang lam|hoa hong|nhan su|chua duyet|chua chot|doi soat)/;
+const SHEET_COL_AI_EXPLICIT_CONFLICT_RE =
+  /(?:\b(?:lech|xung dot|mau thuan|sai lech)\s+(?:trang thai|cheo tab|giua cac tab|voi tab)\b|\b(?:lech|xung dot|mau thuan)\b[^.;|\r\n]{0,40}\b(?:trang thai|cheo tab|da nghi|tam nghi|dang lam|cach tinh hoa hong|phan quyen)\b|\btrang thai\b[^.;|\r\n]{0,30}\b(?:lech|xung dot|mau thuan|khong khop|khac nhau|khac voi)\b|\b(?:cross[\s_-]?tab[\s_-]?status|status[\s_-]?conflict|status[\s_-]?mismatch)\b)/;
+
+const SHEET_COL_AI_NEGATED_RE =
+  /\b(?:khong|ko|chua)\s+(?:co\s+)?(?:loi|lech|xung dot|mau thuan|sai lech)\b/;
+
+const SHEET_COL_AI_CONFLICT_RE = SHEET_COL_AI_EXPLICIT_CONFLICT_RE;
+
+/**
+ * Strict Column AI cross-tab employment status conflict check.
+ * Returns true ONLY for genuine cross-tab working/departed/paused status conflicts
+ * (never for benign notes like "OK", "Đã đối soát", "Không có lỗi", "Thiếu SĐT").
+ */
+export function isCrossTabStatusConflictNote(rawText) {
+  const str = String(rawText ?? '').trim();
+  if (!str) return false;
+  const fullFolded = foldStaffNameNorm(str);
+  if (!fullFolded) return false;
+
+  const hasWorking = /\bdang lam\b/.test(fullFolded);
+  const hasDeparted = /\b(?:da nghi|nghi viec)\b/.test(fullFolded);
+  const hasPaused = /\btam nghi\b/.test(fullFolded);
+  if ((hasWorking && (hasDeparted || hasPaused)) || (hasDeparted && hasPaused)) {
+    return true;
+  }
+
+  const clauses = str.split(/[;\r\n|]+/).map((c) => foldStaffNameNorm(c)).filter(Boolean);
+  for (const clause of clauses) {
+    if (SHEET_COL_AI_NEGATED_RE.test(clause)) continue;
+    if (SHEET_COL_AI_CONFLICT_RE.test(clause)) return true;
+  }
+  return false;
+}
 
 function indexReferenceRowsByCodeAndEmail(rows = []) {
   const byStaffId = new Map();
@@ -1496,9 +1528,9 @@ export function detectCrossTabStatusConflictsForStaff(pqRows = [], referenceSour
     const rowConflicts = [];
     let hasCrossTabConflict = pq.crossTabStatusConflict === true;
 
-    // 1. Check Column AI (reconcileErrors on PHÂN QUYỀN itself)
+    // 1. Check Column AI (reconcileErrors on PHÂN QUYỀN itself — ONLY genuine cross-tab status conflicts)
     for (const errText of errorSet) {
-      if (SHEET_COL_AI_CONFLICT_RE.test(foldStaffNameNorm(errText))) {
+      if (isCrossTabStatusConflictNote(errText)) {
         hasCrossTabConflict = true;
         rowConflicts.push({
           code: 'SHEET_COL_AI_STATUS_CONFLICT',

@@ -2079,7 +2079,8 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
           mode: 'thuchi',
           tab: 'PC',
           voucherType: 'PC',
-          direction: 'out'
+          direction: 'out',
+          pcStatus: 'PAID'
         }, { includeFundSource: true }))
       },
       {
@@ -3073,7 +3074,8 @@ export async function renderOpsRoleDashboardV696View(hostEl, ctx = {}, params = 
           mode: 'thuchi',
           tab: 'PC',
           voucherType: 'PC',
-          direction: 'out'
+          direction: 'out',
+          pcStatus: 'PAID'
         }, { includeFundSource: true }))
       },
       { key: 'pending_reconcile_cash', label: 'Tiền chờ đối soát', value: formatVnd(num(cf.pendingReconcileCash)), tone: 'copper' },
