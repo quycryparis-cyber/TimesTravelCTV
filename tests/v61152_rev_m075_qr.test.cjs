@@ -1,19 +1,21 @@
 'use strict';
 
 /**
- * Times Travel CTV v6.11.52 (M07.5 — Sao chép ảnh QR CODE 3 dòng chuẩn + không dính cache đơn trước)
+ * Times Travel CTV v6.11.53 (M07.5 — Sao chép QR CODE: PNG giữ đúng 2 dòng + Dual-MIME ClipboardItem image/png & text/plain=orderCode + fallback single-MIME iOS Safari)
  * Verification suite:
  *   TC01: Hygiene Gate (0 Unicode Emoji, 0 External CDN) in OpsVietQr.js & test file
- *   TC02: buildQrFooterLines returns exact 3-line structure:
- *         - line1: "Số tiền: 2.000đ | Nội dung CK: TIMESBK2526" (uses memo || orderCode)
+ *   TC02: buildQrFooterLines returns exact 2-line PNG footer (line3 === ''):
+ *         - line1: "Số tiền: 12.000.000đ | Nội dung CK: TIMESBK2326" (uses memo || orderCode)
  *         - line2: "Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản."
- *         - line3: "TIMESBK2526" (pure uppercase orderCode, 0 "Tham chiếu", 0 extra label)
- *   TC03: renderOrderQrPngCanvas draws all 3 centered lines with clean vertical spacing,
- *         preserves EMVCo QR payload/amount/memo, 0 "Tham chiếu", handles pilot & empty orderCode cleanly
- *   TC04: Modal DOM (renderQrFooterUi) + Copy QR PNG + Download PNG E2E:
- *         - Static inline QR & Tingee dynamic QR both render identical 3 lines in modal DOM ([data-qr-order-code-line="1"])
- *         - Switching from TIMESBK2526 -> TIMESBK9999 has ZERO cache leakage across modal DOM, Copy PNG, Download PNG, and Copy memo
- *         - Decorated Tingee res.memo appears in line1 ("Nội dung CK: ...") while line3 stays strictly the open internal orderCode
+ *         - line3: "" (NEVER injects 3rd orderCode line into PNG)
+ *   TC03: renderOrderQrPngCanvas draws strictly 2 centered lines (NO 3rd line in PNG),
+ *         preserves EMVCo QR payload/amount/memo, 0 "Tham chiếu"
+ *   TC04: Modal DOM + Dual-MIME Copy QR (image/png + text/plain=open orderCode) + Order A -> Order B isolation:
+ *         - Static inline QR & Tingee dynamic QR keep 2 lines in PNG and display clean orderCode below in modal DOM
+ *         - Copy QR writes dual-MIME ClipboardItem({ 'image/png': Promise<Blob>, 'text/plain': Promise<Blob(orderCode)> })
+ *         - text/plain contains strictly the open internal orderCode (0 "Tham chiếu", ignores decorated res.memo, 0 stale cache from previous order)
+ *   TC05: Automatic single-MIME image/png fallback when browser / iOS Safari rejects multi-MIME ClipboardItem
+ *         (both async rejection on clip.write and synchronous throw on ClipboardItem constructor)
  */
 
 const test = require('node:test');
@@ -73,21 +75,21 @@ test('v6.11.52 [M07.5 TC01] Hygiene Gate: 0 Unicode Emoji & 0 External CDN', () 
 });
 
 // ============================================================================
-// TC02: buildQrFooterLines exact 3-line contract
+// TC02: buildQrFooterLines exact 2-line PNG contract (line3 === '')
 // ============================================================================
-test('v6.11.52 [M07.5 TC02] buildQrFooterLines trả đúng 3 dòng chuẩn (giữ nguyên 2 dòng cũ + thêm đúng mã đơn nội bộ dưới cùng, 0 chữ Tham chiếu)', async () => {
+test('v6.11.53 [M07.5 TC02] buildQrFooterLines trả đúng 2 dòng chuẩn cho PNG (line3 rỗng, KHÔNG nhét dòng mã đơn thứ 3 vào ảnh)', async () => {
   const qrMod = await importEsm('src', 'utils', 'OpsVietQr.js');
 
-  // Exact customer example: 2.000đ + TIMESBK2526
-  const ex = qrMod.buildQrFooterLines({ amount: 2000, orderCode: ' timesbk2526 ' });
+  // Exact customer example from IMG_4693: 12.000.000đ + TIMESBK2326
+  const ex = qrMod.buildQrFooterLines({ amount: 12000000, orderCode: ' timesbk2326 ' });
   assert.deepEqual(ex, {
-    line1: 'Số tiền: 2.000đ | Nội dung CK: TIMESBK2526',
+    line1: 'Số tiền: 12.000.000đ | Nội dung CK: TIMESBK2326',
     line2: 'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
-    line3: 'TIMESBK2526'
+    line3: ''
   });
   assert.equal(/tham\s*chiếu/i.test(`${ex.line1}\n${ex.line2}\n${ex.line3}`), false);
 
-  // Explicit memo distinct from internal orderCode
+  // Explicit memo distinct from internal orderCode -> line1 uses memo, line3 stays ''
   const withMemo = qrMod.buildQrFooterLines({
     amount: 3500000,
     orderCode: 'timesbk9999',
@@ -96,7 +98,7 @@ test('v6.11.52 [M07.5 TC02] buildQrFooterLines trả đúng 3 dòng chuẩn (gi�
   assert.deepEqual(withMemo, {
     line1: 'Số tiền: 3.500.000đ | Nội dung CK: TT-TIMESBK9999',
     line2: 'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
-    line3: 'TIMESBK9999'
+    line3: ''
   });
 
   // Missing orderCode edge case -> line3 is empty string
@@ -109,9 +111,9 @@ test('v6.11.52 [M07.5 TC02] buildQrFooterLines trả đúng 3 dòng chuẩn (gi�
 });
 
 // ============================================================================
-// TC03: renderOrderQrPngCanvas draws exact 3 centered lines
+// TC03: renderOrderQrPngCanvas draws strictly 2 centered lines (NO 3rd line)
 // ============================================================================
-test('v6.11.52 [M07.5 TC03] renderOrderQrPngCanvas vẽ đủ 3 dòng căn giữa sạch đẹp, không chứa Tham chiếu, giữ nguyên QR payload', async () => {
+test('v6.11.53 [M07.5 TC03] renderOrderQrPngCanvas chỉ vẽ đúng 2 dòng căn giữa trong ảnh PNG (KHÔNG vẽ dòng mã đơn thứ 3), giữ nguyên QR payload', async () => {
   const qrMod = await importEsm('src', 'utils', 'OpsVietQr.js');
   const win = new Window({ url: 'https://ctv.timestravel.vn/' });
   const doc = win.document;
@@ -123,63 +125,58 @@ test('v6.11.52 [M07.5 TC03] renderOrderQrPngCanvas vẽ đủ 3 dòng căn giữ
     const built = qrMod.buildVietQrPayload({
       dataEnv: 'live',
       bankAccount: qrMod.OFFICIAL_COMPANY_MB_ACCOUNT,
-      amount: 2000,
-      orderCode: 'TIMESBK2526',
+      amount: 12000000,
+      orderCode: 'TIMESBK2326',
       allowOverRemaining: true
     });
     assert.equal(built.ok, true);
-    assert.equal(built.amount, 2000);
-    assert.equal(built.memo, 'TIMESBK2526');
+    assert.equal(built.amount, 12000000);
+    assert.equal(built.memo, 'TIMESBK2326');
 
     const canvas = qrMod.renderOrderQrPngCanvas({
       qrPayload: built.qrPayload,
-      amount: 2000,
-      orderCode: 'TIMESBK2526',
+      amount: 12000000,
+      orderCode: 'TIMESBK2326',
       memo: built.memo,
       isPilotMock: false,
       doc
     });
     assert.ok(canvas);
-    assert.equal(drawn.length, 3, 'Non-pilot QR PNG must draw strictly 3 text lines');
+    assert.equal(drawn.length, 2, 'Non-pilot QR PNG must draw strictly 2 text lines (NO 3rd orderCode line)');
     assert.deepEqual(drawn.map((d) => d.text), [
-      'Số tiền: 2.000đ | Nội dung CK: TIMESBK2526',
-      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
-      'TIMESBK2526'
+      'Số tiền: 12.000.000đ | Nội dung CK: TIMESBK2326',
+      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.'
     ]);
 
     // Centered, strictly increasing Y positions, crisp hierarchy styles, zero "Tham chiếu"
     assert.equal(drawn[0].textAlign, 'center');
     assert.equal(drawn[1].textAlign, 'center');
-    assert.equal(drawn[2].textAlign, 'center');
-    assert.ok(drawn[0].y < drawn[1].y && drawn[1].y < drawn[2].y, '3 footer lines must stack vertically from top to bottom');
-    assert.ok(drawn[2].y < canvas.height, 'Bottom orderCode line must fit comfortably inside canvas height');
+    assert.ok(drawn[0].y < drawn[1].y && drawn[1].y < canvas.height, '2 footer lines must stack vertically inside canvas height');
     assert.equal(drawn[0].fillStyle, '#111827');
     assert.equal(drawn[1].fillStyle, '#4B5563');
-    assert.equal(drawn[2].fillStyle, '#111827');
-    assert.match(drawn[2].font, /bold\s+26px/i);
     assert.equal(drawn.some((d) => /tham\s*chiếu/i.test(d.text)), false);
 
-    // Without orderCode -> draws only 2 lines and uses shorter footer height
+    // Canvas height stays identical with or without orderCode (no extra 3rd line space)
     drawn.length = 0;
     const canvasNoCode = qrMod.renderOrderQrPngCanvas({
       qrPayload: built.qrPayload,
-      amount: 2000,
+      amount: 12000000,
       orderCode: '',
-      memo: 'TIMESBK2526',
+      memo: 'TIMESBK2326',
       isPilotMock: false,
       doc
     });
     assert.equal(drawn.length, 2);
-    assert.ok(canvas.height > canvasNoCode.height, 'Canvas with line3 orderCode must have taller footer than without');
+    assert.equal(canvas.height, canvasNoCode.height, 'PNG height must remain fixed 2-line footer regardless of orderCode');
   } finally {
     try { await win.happyDOM.close(); } catch (_) { /* ignore */ }
   }
 });
 
 // ============================================================================
-// TC04: Modal DOM 3 lines + Switching TIMESBK2526 -> TIMESBK9999 (Zero Cache Leakage)
+// TC04: Dual-MIME ClipboardItem (image/png + text/plain=orderCode) & Zero Cache Leakage
 // ============================================================================
-test('v6.11.52 [M07.5 TC04] Modal DOM hiển thị đồng nhất 3 dòng + chuyển đơn TIMESBK2526 -> TIMESBK9999 không dính cache đơn cũ ở DOM, Copy PNG và Download PNG', async () => {
+test('v6.11.53 [M07.5 TC04] Copy QR gửi dual-MIME (image/png 2 dòng + text/plain đúng mã đơn nội bộ), chuyển đơn TIMESBK2126 -> TIMESBK9999 không dính cache', async () => {
   const qrMod = await importEsm('src', 'utils', 'OpsVietQr.js');
   const win = new Window({ url: 'https://ctv.timestravel.vn/' });
   const doc = win.document;
@@ -202,12 +199,15 @@ test('v6.11.52 [M07.5 TC04] Modal DOM hiển thị đồng nhất 3 dòng + chuy
     value: {
       clipboard: {
         write: async (arr) => {
-          clipWrites.push(arr);
+          const entry = [];
           for (const item of arr) {
-            assert.deepEqual(Object.keys(item.items), ['image/png']);
-            const blob = await item.items['image/png'];
-            assert.equal(blob.type, 'image/png');
+            const keys = Object.keys(item.items).sort();
+            const pngBlob = item.items['image/png'] ? await item.items['image/png'] : null;
+            const txtBlob = item.items['text/plain'] ? await item.items['text/plain'] : null;
+            const txtVal = txtBlob ? await txtBlob.text() : null;
+            entry.push({ keys, pngType: pngBlob?.type || '', txtType: txtBlob?.type || '', txtVal });
           }
+          clipWrites.push(entry);
         },
         writeText: async (txt) => { clipTexts.push(txt); }
       }
@@ -215,29 +215,28 @@ test('v6.11.52 [M07.5 TC04] Modal DOM hiển thị đồng nhất 3 dòng + chuy
   });
 
   try {
-    // Part A: Static inline QR (no server opsClient) renders exact 3 lines in DOM
+    // Part A: Static inline QR renders 2 footer lines + clean open orderCode below in modal UI
     const inlineHost = doc.createElement('div');
     doc.body.appendChild(inlineHost);
     const inlineCtrl = qrMod.mountInlineOrderPaymentQr({
       container: inlineHost,
-      order: { orderCode: 'TIMESBK2526', totalReceivable: 2000, actualReceived: 0, remainingReceivable: 2000 },
+      order: { orderCode: 'TIMESBK2126', totalReceivable: 12000000, actualReceived: 0, remainingReceivable: 12000000 },
       dataEnv: 'live',
       doc
     });
     const inlineInfo = inlineHost.querySelector('[data-qr-info-line="1"]');
     assert.ok(inlineInfo);
     const inlineDivs = [...inlineInfo.children];
-    assert.equal(inlineDivs.length, 3, 'Inline QR footer DOM must render 3 lines');
-    assert.equal(inlineDivs[0].textContent, 'Số tiền: 2.000đ | Nội dung CK: TIMESBK2526');
+    assert.equal(inlineDivs.length, 3);
+    assert.equal(inlineDivs[0].textContent, 'Số tiền: 12.000.000đ | Nội dung CK: TIMESBK2126');
     assert.equal(inlineDivs[1].textContent, 'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.');
-    assert.equal(inlineDivs[2].textContent, 'TIMESBK2526');
+    assert.equal(inlineDivs[2].textContent, 'TIMESBK2126');
     assert.equal(inlineDivs[2].getAttribute('data-qr-order-code-line'), '1');
-    assert.equal(inlineDivs[2].style.fontWeight, '800');
     assert.equal(/tham\s*chiếu/i.test(inlineInfo.textContent), false);
     inlineCtrl.destroy();
     inlineHost.remove();
 
-    // Part B: Modal Tingee dynamic QR — Order A (TIMESBK2526, 2.000đ) -> Order B (TIMESBK9999, 1.500.000đ)
+    // Part B: Modal Tingee dynamic QR — Order A (TIMESBK2126, decorated memo) -> Order B (TIMESBK9999)
     const mockOpsClient = {
       createTingeeDynamicQr: async (args) => {
         const built = qrMod.buildVietQrPayload({
@@ -252,7 +251,7 @@ test('v6.11.52 [M07.5 TC04] Modal DOM hiển thị đồng nhất 3 dòng + chuy
           paymentIntentId: `int_${args.orderCode}`,
           billId: `QRD_${args.orderCode}`,
           amount: args.amount,
-          memo: args.orderCode,
+          memo: `TT-${args.orderCode}`,
           qrCode: built.qrPayload,
           qrCodeImage: '',
           tingeeEnv: 'uat',
@@ -263,9 +262,9 @@ test('v6.11.52 [M07.5 TC04] Modal DOM hiển thị đồng nhất 3 dòng + chuy
       }
     };
 
-    // 1) Open TIMESBK2526 (2.000đ)
+    // 1) Open TIMESBK2126 (12.000.000đ)
     const modalA = qrMod.openOrderPaymentQrModal({
-      order: { orderCode: 'TIMESBK2526', totalReceivable: 2000, actualReceived: 0, remainingReceivable: 2000 },
+      order: { orderCode: 'TIMESBK2126', totalReceivable: 12000000, actualReceived: 0, remainingReceivable: 12000000 },
       dataEnv: 'live',
       opsClient: mockOpsClient,
       doc
@@ -273,25 +272,24 @@ test('v6.11.52 [M07.5 TC04] Modal DOM hiển thị đồng nhất 3 dòng + chuy
     doc.querySelector('[data-tingee-create-dynamic-qr="1"]').click();
     await tick(40);
 
-    const domA = [...doc.querySelector('[data-qr-info-line="1"]').children].map((el) => el.textContent);
-    assert.deepEqual(domA, [
-      'Số tiền: 2.000đ | Nội dung CK: TIMESBK2526',
-      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
-      'TIMESBK2526'
-    ]);
-    assert.equal(doc.querySelector('[data-qr-order-code-line="1"]').textContent, 'TIMESBK2526');
+    assert.equal(doc.querySelector('[data-qr-order-code-line="1"]').textContent, 'TIMESBK2126');
 
     drawn.length = 0;
     doc.querySelector('[data-qr-copy-image="1"]').click();
     await tick(40);
     assert.equal(clipWrites.length, 1);
+    assert.deepEqual(clipWrites[0], [{
+      keys: ['image/png', 'text/plain'],
+      pngType: 'image/png',
+      txtType: 'text/plain',
+      txtVal: 'TIMESBK2126'
+    }], 'Dual-MIME ClipboardItem must send image/png + pure open orderCode in text/plain');
     assert.deepEqual(drawn.map((d) => d.text), [
-      'Số tiền: 2.000đ | Nội dung CK: TIMESBK2526',
-      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
-      'TIMESBK2526'
-    ]);
+      'Số tiền: 12.000.000đ | Nội dung CK: TT-TIMESBK2126',
+      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.'
+    ], 'PNG canvas must draw strictly 2 lines');
 
-    // 2) Switch immediately to TIMESBK9999 (1.500.000đ) -> singleton modal replaces TIMESBK2526
+    // 2) Switch immediately to TIMESBK9999 (1.500.000đ) -> singleton modal replaces TIMESBK2126
     const modalB = qrMod.openOrderPaymentQrModal({
       order: { orderCode: 'TIMESBK9999', totalReceivable: 1500000, actualReceived: 0, remainingReceivable: 1500000 },
       dataEnv: 'live',
@@ -303,38 +301,35 @@ test('v6.11.52 [M07.5 TC04] Modal DOM hiển thị đồng nhất 3 dòng + chuy
     doc.querySelector('[data-tingee-create-dynamic-qr="1"]').click();
     await tick(40);
 
-    const domB = [...doc.querySelector('[data-qr-info-line="1"]').children].map((el) => el.textContent);
-    assert.deepEqual(domB, [
-      'Số tiền: 1.500.000đ | Nội dung CK: TIMESBK9999',
-      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
-      'TIMESBK9999'
-    ]);
     assert.equal(doc.querySelector('[data-qr-order-code-line="1"]').textContent, 'TIMESBK9999');
-    assert.equal(doc.body.textContent.includes('TIMESBK2526'), false, 'Modal B DOM must contain ZERO leftover TIMESBK2526');
+    assert.equal(doc.body.textContent.includes('TIMESBK2126'), false, 'Modal B DOM must contain ZERO leftover TIMESBK2126');
 
-    // Copy PNG for TIMESBK9999
+    // Copy QR for TIMESBK9999
     drawn.length = 0;
     doc.querySelector('[data-qr-copy-image="1"]').click();
     await tick(40);
     assert.equal(clipWrites.length, 2);
+    assert.deepEqual(clipWrites[1], [{
+      keys: ['image/png', 'text/plain'],
+      pngType: 'image/png',
+      txtType: 'text/plain',
+      txtVal: 'TIMESBK9999'
+    }], 'Order B text/plain must be strictly TIMESBK9999 with zero cache from TIMESBK2126');
     assert.deepEqual(drawn.map((d) => d.text), [
-      'Số tiền: 1.500.000đ | Nội dung CK: TIMESBK9999',
-      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
-      'TIMESBK9999'
+      'Số tiền: 1.500.000đ | Nội dung CK: TT-TIMESBK9999',
+      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.'
     ]);
-    assert.equal(drawn.some((d) => d.text.includes('TIMESBK2526')), false, 'Copy PNG must NOT leak previous order TIMESBK2526');
+    assert.equal(drawn.some((d) => d.text.includes('TIMESBK2126')), false, 'Copy PNG must NOT leak previous order TIMESBK2126');
     assert.equal(drawn.some((d) => /tham\s*chiếu/i.test(d.text)), false, 'Copy PNG must NEVER contain "Tham chiếu"');
 
-    // Download PNG for TIMESBK9999
+    // Download PNG for TIMESBK9999 (still 2 lines only)
     drawn.length = 0;
     doc.querySelector('[data-qr-download-png="1"]').click();
     await tick(25);
     assert.deepEqual(drawn.map((d) => d.text), [
-      'Số tiền: 1.500.000đ | Nội dung CK: TIMESBK9999',
-      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
-      'TIMESBK9999'
+      'Số tiền: 1.500.000đ | Nội dung CK: TT-TIMESBK9999',
+      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.'
     ]);
-    assert.equal(drawn.some((d) => d.text.includes('TIMESBK2526')), false, 'Download PNG must NOT leak previous order TIMESBK2526');
 
     // Copy transfer text for TIMESBK9999
     doc.querySelector('[data-qr-copy-memo="1"]').click();
@@ -342,10 +337,118 @@ test('v6.11.52 [M07.5 TC04] Modal DOM hiển thị đồng nhất 3 dòng + chuy
     assert.equal(clipTexts.length, 1);
     assert.ok(clipTexts[0].includes('Số tiền: 1.500.000đ'));
     assert.ok(clipTexts[0].includes('Nội dung CK: TIMESBK9999'));
-    assert.equal(clipTexts[0].includes('TIMESBK2526'), false);
+    assert.equal(clipTexts[0].includes('TIMESBK2126'), false);
 
     modalA.close();
     modalB.close();
+  } finally {
+    if (origClipboardItem === undefined) delete globalThis.ClipboardItem;
+    else globalThis.ClipboardItem = origClipboardItem;
+    if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+    try { await win.happyDOM.close(); } catch (_) { /* ignore */ }
+  }
+});
+
+// ============================================================================
+// TC05: Automatic single-MIME image/png fallback when dual-MIME fails (iOS Safari)
+// ============================================================================
+test('v6.11.53 [M07.5 TC05] Tự động fallback sang single-MIME image/png khi trình duyệt / iOS Safari từ chối multi-MIME ClipboardItem', async () => {
+  const qrMod = await importEsm('src', 'utils', 'OpsVietQr.js');
+  const win = new Window({ url: 'https://ctv.timestravel.vn/' });
+  const doc = win.document;
+  patchCanvasForHappyDom(doc, []);
+
+  const origClipboardItem = globalThis.ClipboardItem;
+  const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+  try {
+    // Case A: clip.write rejects multi-MIME asynchronously (iOS Safari / WebKit) -> auto fallback to single-MIME image/png
+    const attemptsA = [];
+    const toastsA = [];
+    class MockClipboardItemA {
+      constructor(items) {
+        this.items = items;
+      }
+    }
+    globalThis.ClipboardItem = MockClipboardItemA;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        clipboard: {
+          write: async (arr) => {
+            const keys = Object.keys(arr[0].items).sort();
+            attemptsA.push(keys);
+            if (keys.length > 1) {
+              throw new Error('NotAllowedError: Multi-MIME ClipboardItem rejected on iOS Safari');
+            }
+            const blob = await arr[0].items['image/png'];
+            assert.equal(blob.type, 'image/png');
+          }
+        }
+      }
+    });
+
+    const hostA = doc.createElement('div');
+    doc.body.appendChild(hostA);
+    const ctrlA = qrMod.mountInlineOrderPaymentQr({
+      container: hostA,
+      order: { orderCode: 'TIMESBK_IOS_A', totalReceivable: 2500000, actualReceived: 0, remainingReceivable: 2500000 },
+      dataEnv: 'live',
+      doc,
+      onToast: (msg, type) => toastsA.push({ msg, type })
+    });
+    hostA.querySelector('[data-qr-copy-image="1"]').click();
+    await tick(40);
+    assert.deepEqual(attemptsA, [
+      ['image/png', 'text/plain'],
+      ['image/png']
+    ], 'Must attempt dual-MIME first, then automatically fall back to single-MIME image/png');
+    assert.ok(toastsA.some((t) => t.type === 'success' && t.msg.includes('TIMESBK_IOS_A')));
+    ctrlA.destroy();
+    hostA.remove();
+
+    // Case B: ClipboardItem constructor throws synchronously on multi-MIME -> sync fallback to single-MIME image/png
+    const attemptsB = [];
+    const toastsB = [];
+    class MockClipboardItemSyncReject {
+      constructor(items) {
+        const keys = Object.keys(items).sort();
+        if (keys.length > 1) {
+          throw new TypeError('Multi-MIME ClipboardItem not supported');
+        }
+        this.items = items;
+      }
+    }
+    globalThis.ClipboardItem = MockClipboardItemSyncReject;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        clipboard: {
+          write: async (arr) => {
+            const keys = Object.keys(arr[0].items).sort();
+            attemptsB.push(keys);
+            const blob = await arr[0].items['image/png'];
+            assert.equal(blob.type, 'image/png');
+          }
+        }
+      }
+    });
+
+    const hostB = doc.createElement('div');
+    doc.body.appendChild(hostB);
+    const ctrlB = qrMod.mountInlineOrderPaymentQr({
+      container: hostB,
+      order: { orderCode: 'TIMESBK_IOS_B', totalReceivable: 3200000, actualReceived: 0, remainingReceivable: 3200000 },
+      dataEnv: 'live',
+      doc,
+      onToast: (msg, type) => toastsB.push({ msg, type })
+    });
+    hostB.querySelector('[data-qr-copy-image="1"]').click();
+    await tick(40);
+    assert.deepEqual(attemptsB, [['image/png']], 'Sync throw on dual-MIME constructor must fall back immediately to single-MIME image/png');
+    assert.ok(toastsB.some((t) => t.type === 'success' && t.msg.includes('TIMESBK_IOS_B')));
+    ctrlB.destroy();
+    hostB.remove();
   } finally {
     if (origClipboardItem === undefined) delete globalThis.ClipboardItem;
     else globalThis.ClipboardItem = origClipboardItem;

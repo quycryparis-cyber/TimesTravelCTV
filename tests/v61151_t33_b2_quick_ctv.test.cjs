@@ -13,7 +13,7 @@
  *         - Thiếu giá CTV hoặc NET (kể cả 0) CHỈ hiện 'Chờ NET' (0 'Chờ giá', 0 'Chờ giá bán', 0 '0đ')
  *         - Desktop LUÔN render khung 3 cột .tt-net-inline-dd kể cả khi NCC chưa có NET v4 (catalog fallback, 0 tụt về .ops-combo-dropdown hẹp)
  *         - Chọn phòng điền đúng giá, ngày, số đêm và các ô cùng hàng; Mobile 390px giữ nguyên 100%
- *   TC05: [07.5] Sao chép QR PNG vẽ đủ 3 dòng (Số tiền | Nội dung CK, lời nhắc CK, và mã đơn nội bộ ở dòng cuối; 0 'Tham chiếu', 0 lẫn cache giữa 2 đơn TEST)
+ *   TC05: [07.5] Sao chép QR PNG giữ đúng 2 dòng (Số tiền | Nội dung CK, lời nhắc CK; line3 rỗng, 0 'Tham chiếu') + dual-MIME text/plain = mã đơn nội bộ, 0 lẫn cache giữa 2 đơn TEST
  */
 
 const test = require('node:test');
@@ -651,20 +651,20 @@ test('v6.11.51 [07.4 TC04] ALBA 01-03/01/2027 ghép từng đêm (HĐ 2026-2027 
 });
 
 // ============================================================================
-// TC05: [07.5] QR PNG 3 dòng (Số tiền | Nội dung CK, lời nhắc, mã đơn nội bộ), 0 'Tham chiếu', 0 lẫn cache
+// TC05: [07.5] QR PNG giữ đúng 2 dòng (line3=''), 0 'Tham chiếu', 0 lẫn cache
 // ============================================================================
-test('v6.11.51 [07.5 TC05] OpsVietQr PNG vẽ đủ 3 dòng footer kèm orderCode hiện tại ở dưới cùng, bỏ "Tham chiếu", 2 đơn TEST khác mã độc lập hoàn toàn', async () => {
+test('v6.11.51 [07.5 TC05] OpsVietQr PNG vẽ đúng 2 dòng footer (line3 rỗng, bỏ "Tham chiếu"), 2 đơn TEST khác mã độc lập hoàn toàn', async () => {
   const qrMod = await importEsm('src', 'utils', 'OpsVietQr.js');
 
   assert.deepEqual(qrMod.buildQrFooterLines({ amount: 5200000, orderCode: 'TIMESBK3301' }), {
     line1: 'Số tiền: 5.200.000đ | Nội dung CK: TIMESBK3301',
     line2: 'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
-    line3: 'TIMESBK3301'
+    line3: ''
   });
   assert.deepEqual(qrMod.buildQrFooterLines({ amount: 8800000, orderCode: ' timesbk3302 ' }), {
     line1: 'Số tiền: 8.800.000đ | Nội dung CK: TIMESBK3302',
     line2: 'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
-    line3: 'TIMESBK3302'
+    line3: ''
   });
 
   await withDom(1280, 860, async (_win, doc) => {
@@ -690,9 +690,8 @@ test('v6.11.51 [07.5 TC05] OpsVietQr PNG vẽ đủ 3 dòng footer kèm orderCod
       });
       assert.deepEqual(drawnCalls.map((d) => d.text), [
         `Số tiền: 5.200.000đ | Nội dung CK: ${code}`,
-        'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
-        code
-      ], `QR PNG MUST draw exact 3-line footer ending with ${code}`);
+        'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.'
+      ], `QR PNG MUST draw strictly 2-line footer for ${code}`);
       assert.equal(drawnCalls.some((d) => /tham\s*chiếu/i.test(d.text)), false, 'QR PNG MUST NEVER draw "Tham chiếu"');
     }
   })();
