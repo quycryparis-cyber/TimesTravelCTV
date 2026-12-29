@@ -115,7 +115,8 @@ export const OPS_STYLESHEET_URLS = Object.freeze([
   './assets/ops-workspace.css',
   './assets/ops-list-suppliers.css',
   './assets/ops-finance.css',
-  './assets/ops-suppliers-commit.css'
+  './assets/ops-suppliers-commit.css',
+  './assets/ops-tax-vat.css'
 ]);
 
 function normHotelMatchKey(raw) {
@@ -1874,5 +1875,123 @@ export class OpsClient {
   }
   saveCashflowClassifyCategory(payload = {}) {
     return this.saveCashflowClassify(payload);
+  }
+
+  // v6.11.51 (Thẻ 33 Đợt 1 — Wave 0 Frozen Client Contracts: VAT 1-Click, Tax Input/Output Invoices, 3 Tax Excel Exports & Reconcile 2027 Headers)
+  confirmVatIssued({ orderCode = '', requestId = '', expectedLockVersion = undefined, ...rest } = {}) {
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: {
+        action: 'confirm_vat_issued',
+        orderCode,
+        requestId,
+        ...(requestId ? { reqId: requestId } : {}),
+        ...(expectedLockVersion !== undefined ? { expectedLockVersion, lockVersion: expectedLockVersion } : {}),
+        ...rest
+      }
+    });
+  }
+  updateVatInternalDeadline({ orderCode = '', requestId = '', internalDeadline = '', expectedLockVersion = undefined, ...rest } = {}) {
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: {
+        action: 'update_internal_deadline',
+        orderCode,
+        requestId,
+        ...(requestId ? { reqId: requestId } : {}),
+        internalDeadline,
+        ...(expectedLockVersion !== undefined ? { expectedLockVersion, lockVersion: expectedLockVersion } : {}),
+        ...rest
+      }
+    });
+  }
+  checkVatDiffReason({ orderCode = '', requestId = '', checked = true, note = '', expectedLockVersion = undefined, ...rest } = {}) {
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: {
+        action: 'check_diff_reason',
+        orderCode,
+        requestId,
+        ...(requestId ? { reqId: requestId } : {}),
+        checked: Boolean(checked),
+        note,
+        ...(expectedLockVersion !== undefined ? { expectedLockVersion, lockVersion: expectedLockVersion } : {}),
+        ...rest
+      }
+    });
+  }
+  remindVatSales({ orderCode = '', requestId = '', message = '', ...rest } = {}) {
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: {
+        action: 'remind_sales',
+        orderCode,
+        requestId,
+        ...(requestId ? { reqId: requestId } : {}),
+        message,
+        ...rest
+      }
+    });
+  }
+  listTaxInputInvoices(filters = {}) {
+    const f = filters && typeof filters === 'object' ? { ...filters } : {};
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: { action: 'list_tax_input_invoices', ...f }
+    });
+  }
+  upsertTaxInputInvoice(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: { action: 'upsert_tax_input_invoice', ...p }
+    });
+  }
+  deleteTaxInputInvoice({ inputInvoiceId = '', ...rest } = {}) {
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: { action: 'delete_tax_input_invoice', inputInvoiceId, ...rest }
+    });
+  }
+  listTaxOutputInvoices(filters = {}) {
+    const f = filters && typeof filters === 'object' ? { ...filters } : {};
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: { action: 'list_tax_output_invoices', ...f }
+    });
+  }
+  upsertTaxOutputInvoice(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: { action: 'upsert_tax_output_invoice', ...p }
+    });
+  }
+  exportTaxOrderStatus1Tab(filters = {}) {
+    const f = filters && typeof filters === 'object' ? { ...filters } : {};
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: { action: 'export_tax_order_status_1tab', ...f }
+    });
+  }
+  exportVatRequests1Tab(filters = {}) {
+    const f = filters && typeof filters === 'object' ? { ...filters } : {};
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: { action: 'export_vat_requests_1tab', ...f }
+    });
+  }
+  exportTaxReport4Tabs(filters = {}) {
+    const f = filters && typeof filters === 'object' ? { ...filters } : {};
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: { action: 'export_tax_report_4tabs', ...f }
+    });
+  }
+  normalizeReconcile2027Headers({ dryRun = true, ...rest } = {}) {
+    return this._request('/api/ops-reconcile', {
+      method: 'POST',
+      body: { action: 'normalize_reconcile_2027_headers', dryRun: dryRun !== false, ...rest }
+    });
   }
 }
