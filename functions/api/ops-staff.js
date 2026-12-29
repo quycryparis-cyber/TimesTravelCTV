@@ -118,6 +118,13 @@ const SHEETS_WRITE_SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
 const PHAN_QUYEN_WEB_WRITEBACK_QUEUE_DOC_ID = 'phan_quyen_web_writeback_queue';
 const PHAN_QUYEN_FORMULA_COLS = new Set(['B', 'C', 'D', 'V', 'AL']);
 const PHAN_QUYEN_FOUNDER_PROTECTED_COLS = new Set(['BK', 'BL']);
+export const PHAN_QUYEN_PROTECTED_NO_WRITE_COLS = new Set(['R', 'BK', 'BL']);
+export const PHAN_QUYEN_WRITABLE_CHECKBOX_COLS = new Set([
+  'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q',
+  'S',
+  'AM', 'AN', 'AO', 'AP', 'AQ', 'AR', 'AS', 'AT', 'AU', 'AV', 'AW', 'AX', 'AY', 'AZ', 'BA', 'BB', 'BC', 'BD',
+  'BM', 'BN', 'BO', 'BP', 'BQ', 'BR', 'BS', 'BT', 'BU', 'BV', 'BW', 'BX', 'BY', 'BZ'
+]);
 
 export const CTV_11_PERM_TO_PHAN_QUYEN_MAP = Object.freeze([
   Object.freeze({ ctvKey: 'design_media', effKey: 'canEditVisualMedia', col: 'AT', groupCol: 'J' }),
@@ -126,7 +133,7 @@ export const CTV_11_PERM_TO_PHAN_QUYEN_MAP = Object.freeze([
   Object.freeze({ ctvKey: 'write_content', effKey: 'canWriteEditTour', col: 'AW', groupCol: 'J' }),
   Object.freeze({ ctvKey: 'edit_hotel_sync', effKey: 'canEditPriceMapping', col: 'AX', groupCol: 'K' }),
   Object.freeze({ ctvKey: 'approve_ctv', effKey: 'canApproveCtvAssignSales', col: 'AY', groupCol: 'M' }),
-  Object.freeze({ ctvKey: 'ai_email_connect', effKey: 'canUseBusinessAiGmail', col: 'AZ', groupCol: 'R' }),
+  Object.freeze({ ctvKey: 'ai_email_connect', effKey: 'canUseBusinessAiGmail', col: 'AZ', groupCol: null }),
   Object.freeze({ ctvKey: 'manage_requests', effKey: 'canReceiveCtvRequestsCskh', col: 'BA', groupCol: 'M' }),
   Object.freeze({ ctvKey: 'manage_sales_duty', effKey: 'canViewDutySchedule', col: 'BB', groupCol: 'M' }),
   Object.freeze({ ctvKey: 'manage_ctv_vouchers', effKey: 'canViewCtvVoucherReport', col: 'BC', groupCol: 'M' }),
@@ -5960,22 +5967,34 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
     createdAt: nowIso
   }, ['id', 'action', 'targetType', 'targetId', 'staffId', 'actorEmail', 'byEmail', 'summary', 'changedKeys', 'at', 'createdAt'], fetcher).catch(() => null);
 
-  // v6.11.47: 2-Way Web -> Google Sheet PHÂN QUYỀN writeback (direct Sheets API v4 + fail-safe GAS queue fallback)
+  // v6.11.48: 2-Way Web -> Google Sheet PHÂN QUYỀN writeback (strict allowlist + hard block R/BK/BL + formula protection)
   let sheetWriteback = { ok: false, skipped: true, reason: 'PILOT_ENV_SKIP' };
   if (dataEnv === 'live' && body?.skipSheetWriteback !== true) {
     const cellPatches = {};
+    const preProtectedColsSkipped = [];
     for (const g of PHAN_QUYEN_75_GROUP_COLS) {
-      if (!PHAN_QUYEN_FORMULA_COLS.has(g.col) && g.col in groupsIn) {
+      if (!(g.col in groupsIn)) continue;
+      if (PHAN_QUYEN_PROTECTED_NO_WRITE_COLS.has(g.col)) {
+        if (!preProtectedColsSkipped.includes(g.col)) preProtectedColsSkipped.push(g.col);
+        continue;
+      }
+      if (!PHAN_QUYEN_FORMULA_COLS.has(g.col) && PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(g.col)) {
         cellPatches[g.col] = Boolean(groupsIn[g.col]);
       }
     }
     for (const c of PHAN_QUYEN_75_CHILD_FLAGS) {
-      if (!PHAN_QUYEN_FORMULA_COLS.has(c.col) && c.col in detailFlagsIn) {
+      if (!(c.col in detailFlagsIn)) continue;
+      if (!PHAN_QUYEN_FORMULA_COLS.has(c.col) && PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(c.col)) {
         cellPatches[c.col] = Boolean(detailFlagsIn[c.col]);
       }
     }
     for (const s of PHAN_QUYEN_75_SPECIAL_FLAGS) {
-      if (!PHAN_QUYEN_FORMULA_COLS.has(s.col) && s.col in specialFlagsIn) {
+      if (!(s.col in specialFlagsIn)) continue;
+      if (PHAN_QUYEN_PROTECTED_NO_WRITE_COLS.has(s.col)) {
+        if (!preProtectedColsSkipped.includes(s.col)) preProtectedColsSkipped.push(s.col);
+        continue;
+      }
+      if (!PHAN_QUYEN_FORMULA_COLS.has(s.col) && PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(s.col)) {
         cellPatches[s.col] = Boolean(specialFlagsIn[s.col]);
       }
     }
@@ -5984,6 +6003,8 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
       klvEmail,
       fullName,
       cellPatches,
+      protectedColsSkipped: preProtectedColsSkipped,
+      effectiveDetailFlags: detailFlagsIn,
       updatedAt: nowIso,
       updatedBy: actor.email
     }, fetcher).catch((wbErr) => ({ ok: false, error: wbErr?.message || 'SHEET_WRITEBACK_ERROR' }));
@@ -6006,7 +6027,155 @@ async function handleSaveFounderStaffRbac(env, saToken, actor, config, body, fet
   }, 200, corsHeaders);
 }
 
+function colLetterToZeroBasedIndex(colLetter) {
+  const s = String(colLetter || '').trim().toUpperCase();
+  if (!/^[A-Z]{1,2}$/.test(s)) return -1;
+  let n = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    n = (n * 26) + (s.charCodeAt(i) - 64);
+  }
+  return n - 1;
+}
+
+function isSheetFormulaCell(rawVal) {
+  return typeof rawVal === 'string' && rawVal.trim().startsWith('=');
+}
+
+function parseSheetCellBoolLoose(rawVal) {
+  if (rawVal === true) return true;
+  if (rawVal === false || rawVal === null || rawVal === undefined) return false;
+  const s = String(rawVal).trim().toLowerCase();
+  if (s.startsWith('=')) return false;
+  return s === 'true' || s === '1' || s === 'yes' || s === 'x' || s === 'co' || s === 'có';
+}
+
+function extractEmailTokensForWritebackMatch(rawCell) {
+  if (isSheetFormulaCell(rawCell)) return [];
+  return String(rawCell ?? '')
+    .split(/[\s,;\/|]+/)
+    .map((x) => x.trim().toLowerCase())
+    .filter((x) => x.includes('@') && x.includes('.'));
+}
+
+function extractStrictStaffIdFromLabelNoHist(rawLabel) {
+  if (isSheetFormulaCell(rawLabel)) return '';
+  const s = String(rawLabel ?? '').trim();
+  if (!s || /HIST:/i.test(s)) return '';
+  const exact = extractCanonicalStaffIdStrict(s);
+  if (exact) return exact;
+  const m = s.match(/(?:^|[\s·•\-–—|(])(NV\d{3,})(?=$|[\s·•\-–—|),])/i);
+  return m ? m[1].toUpperCase() : '';
+}
+
+function isHistoricalPhanQuyenWritebackRow(row, colMap) {
+  const rawAK = String(row[colMap.stableKey] ?? '').trim().toUpperCase();
+  const rawT = String(row[colMap.staffId] ?? '').trim().toUpperCase();
+  const rawB = String(row[colMap.staffLabel] ?? '').trim().toUpperCase();
+  if (/^HIST:/i.test(rawAK) || /^HIST:/i.test(rawT) || /(?:^|[\s·•\-–—|(:])HIST:/i.test(rawB)) {
+    return true;
+  }
+  return false;
+}
+
+export function sanitizePhanQuyenWritebackPatches(rawPatches = {}) {
+  const safePatches = {};
+  const protectedColsSkipped = [];
+  const disallowedColsSkipped = [];
+  if (!rawPatches || typeof rawPatches !== 'object') {
+    return { safePatches, protectedColsSkipped, disallowedColsSkipped };
+  }
+  for (const [colRaw, val] of Object.entries(rawPatches)) {
+    const col = String(colRaw || '').trim().toUpperCase();
+    if (!col) continue;
+    if (PHAN_QUYEN_PROTECTED_NO_WRITE_COLS.has(col) || PHAN_QUYEN_FOUNDER_PROTECTED_COLS.has(col)) {
+      if (!protectedColsSkipped.includes(col)) protectedColsSkipped.push(col);
+      continue;
+    }
+    if (PHAN_QUYEN_FORMULA_COLS.has(col) || !PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(col)) {
+      if (!disallowedColsSkipped.includes(col)) disallowedColsSkipped.push(col);
+      continue;
+    }
+    safePatches[col] = typeof val === 'boolean' ? val : Boolean(val);
+  }
+  return { safePatches, protectedColsSkipped, disallowedColsSkipped };
+}
+
+/**
+ * Dynamic row locator for tab PHÂN QUYỀN (v6.11.48):
+ *  - Scans from Row 3 (rIdx = 2) to include staff sitting above Row 4 header (e.g., NV023)
+ *  - Dynamically detects header row (Row 4) & column indices (staffId, stableKey, staffLabel, klvEmail, loginEmail, title, status)
+ *  - Hard-stops before Row 35+ technical reference table via isPhanQuyenTechnicalStopRow
+ *  - Strictly excludes departed historical rows (HIST:*, e.g. HIST:NV024:29) and enforces exact canonical staffId matching
+ */
+export function findPhanQuyenTargetRow(rows = [], opts = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  const targetSid = extractCanonicalStaffIdStrict(opts.staffId || '');
+  const targetEmail = String(opts.klvEmail || '').trim().toLowerCase();
+  const headerIdx = detectPhanQuyenHeaderRowIndex(list);
+  const headerRow = headerIdx >= 0 && Array.isArray(list[headerIdx]) ? list[headerIdx] : [];
+  const headerMap = headerRow.length ? resolvePhanQuyen75HeaderMap(headerRow) : { byKey: {}, byCol: {} };
+  const byKey = headerMap.byKey || {};
+  const byCol = headerMap.byCol || {};
+  const pickIdx = (key, col, fallback) => (
+    byKey[key] !== undefined ? byKey[key] : (byCol[col] !== undefined ? byCol[col] : fallback)
+  );
+  const colMap = {
+    staffId: pickIdx('staffId', 'T', 19),
+    stableKey: pickIdx('stableKey', 'AK', 36),
+    staffLabel: pickIdx('staffLabelOrId', 'B', 1),
+    klvEmail: pickIdx('klvEmail', 'W', 22),
+    loginEmail: pickIdx('loginEmail', 'D', 3),
+    title: pickIdx('title', 'C', 2),
+    status: pickIdx('status', 'E', 4)
+  };
+
+  let stoppedAtRow = null;
+  for (let rIdx = 2; rIdx < list.length; rIdx += 1) {
+    if (rIdx === headerIdx) continue;
+    const row = Array.isArray(list[rIdx]) ? list[rIdx] : [];
+    if (!row.length || row.every((c) => !String(c ?? '').trim())) continue;
+
+    if ((headerIdx >= 0 ? rIdx > headerIdx : rIdx >= 3) && isPhanQuyenTechnicalStopRow(row)) {
+      stoppedAtRow = rIdx + 1;
+      break;
+    }
+    if (isHistoricalPhanQuyenWritebackRow(row, colMap)) continue;
+
+    const cellT = row[colMap.staffId];
+    const cellAK = row[colMap.stableKey];
+    const cellB = row[colMap.staffLabel];
+    const sidT = isSheetFormulaCell(cellT) ? '' : extractCanonicalStaffIdStrict(cellT || '');
+    const sidAK = isSheetFormulaCell(cellAK) ? '' : extractCanonicalStaffIdStrict(cellAK || '');
+    const sidB = (!sidT && !isSheetFormulaCell(cellB)) ? extractStrictStaffIdFromLabelNoHist(cellB) : '';
+
+    if (targetSid) {
+      if (sidT === targetSid || sidAK === targetSid || (!sidT && sidB === targetSid)) {
+        return { rowNumber: rIdx + 1, rowIndex: rIdx, headerIdx, colMap, stoppedAtRow };
+      }
+      continue;
+    }
+    if (targetEmail) {
+      const emWTokens = extractEmailTokensForWritebackMatch(row[colMap.klvEmail]);
+      const emDTokens = extractEmailTokensForWritebackMatch(row[colMap.loginEmail]);
+      if (emWTokens.includes(targetEmail) || emDTokens.includes(targetEmail)) {
+        return { rowNumber: rIdx + 1, rowIndex: rIdx, headerIdx, colMap, stoppedAtRow };
+      }
+    }
+  }
+  return { rowNumber: 0, rowIndex: -1, headerIdx, colMap, stoppedAtRow };
+}
+
 async function enqueuePhanQuyenWebWriteback(env, saToken, entry, fetcher = fetch) {
+  const sanitizedEntry = sanitizePhanQuyenWritebackPatches(entry?.cellPatches || {});
+  if (!Object.keys(sanitizedEntry.safePatches).length) {
+    return {
+      queued: false,
+      skipped: true,
+      reason: 'NO_WRITABLE_CELL_PATCHES',
+      protectedColsSkipped: sanitizedEntry.protectedColsSkipped,
+      disallowedColsSkipped: sanitizedEntry.disallowedColsSkipped
+    };
+  }
   const existingDoc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, PHAN_QUYEN_WEB_WRITEBACK_QUEUE_DOC_ID, fetcher).catch(() => null);
   let items = [];
   if (existingDoc?.data?.itemsJson && typeof existingDoc.data.itemsJson === 'string') {
@@ -6017,15 +6186,17 @@ async function enqueuePhanQuyenWebWriteback(env, saToken, entry, fetcher = fetch
   }
   const key = String(entry.staffId || entry.klvEmail || '').trim().toUpperCase();
   const prevIdx = items.findIndex((it) => String(it.staffId || it.klvEmail || '').trim().toUpperCase() === key);
+  const prevSafePatches = prevIdx >= 0
+    ? sanitizePhanQuyenWritebackPatches(items[prevIdx]?.cellPatches || {}).safePatches
+    : {};
+  const mergedPatches = { ...prevSafePatches, ...sanitizedEntry.safePatches };
   const nextItem = {
     id: entry.id || `wb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     staffId: String(entry.staffId || '').trim().toUpperCase(),
     klvEmail: String(entry.klvEmail || '').trim().toLowerCase(),
     fullName: sanitizeOpsText(entry.fullName || '', 120),
     rowNumber: Number(entry.rowNumber || 0) || 0,
-    cellPatches: prevIdx >= 0
-      ? { ...(items[prevIdx].cellPatches || {}), ...(entry.cellPatches || {}) }
-      : { ...(entry.cellPatches || {}) },
+    cellPatches: mergedPatches,
     updatedAt: entry.updatedAt || new Date().toISOString(),
     updatedBy: String(entry.updatedBy || '').trim().toLowerCase()
   };
@@ -6042,71 +6213,135 @@ async function enqueuePhanQuyenWebWriteback(env, saToken, entry, fetcher = fetch
 }
 
 /**
- * 2-Way Web -> Google Sheet PHÂN QUYỀN (gid=2026122219) Writeback Engine (v6.11.47):
- *  - Dynamically matches staff row by Primary Key (staffId in Col T / Col AK / Col B, fallback email in Col W / Col D)
- *  - NEVER overwrites formula columns (B, C, D, V, AL)
- *  - Layer 1: Direct Google Sheets REST API v4 values:batchUpdate (instant < 0.8s when SA has Editor)
- *  - Layer 2: Automatic fallback to ops_system_config/phan_quyen_web_writeback_queue if SA gets 403 on protected range,
- *    so Apps Script (running under Founder/Book/IT) drains & writes the exact checkboxes into Sheet before next sync!
+ * 2-Way Web -> Google Sheet PHÂN QUYỀN (gid=2026122219) Writeback Engine (v6.11.48):
+ *  - Hard-blocks protected columns BK, BL, R BEFORE both Layer 1 (Sheets API) and Layer 2 (GAS queue)
+ *  - Enforces strict allowlist PHAN_QUYEN_WRITABLE_CHECKBOX_COLS (F..Q, S, AM..BD, BM..BZ)
+ *  - Reads Sheet with valueRenderOption=FORMULA and NEVER overwrites any cell starting with '='
+ *  - Guards against sibling privilege escalation when flipping a parent group (J/K/L/M) from FALSE -> TRUE
+ *  - Scans from Row 3 (rIdx=2, rescuing NV023), skips Row 4 header, stops before Row 35+ technical table, ignores HIST:* rows
  */
 export async function writePhanQuyenRowBackToSheet(env, saToken, opts = {}, fetcher = fetch) {
   const sheetId = cleanOpsDocId(opts.sheetId || env?.STAFF_MASTER_SHEET_ID || STAFF_SHEET_ID_DEFAULT, 80) || STAFF_SHEET_ID_DEFAULT;
   const staffId = extractCanonicalStaffIdStrict(opts.staffId || '');
   const klvEmail = String(opts.klvEmail || '').trim().toLowerCase();
-  const rawPatches = (opts.cellPatches && typeof opts.cellPatches === 'object') ? opts.cellPatches : {};
-  const safePatches = {};
-  for (const [colRaw, val] of Object.entries(rawPatches)) {
-    const col = String(colRaw || '').trim().toUpperCase();
-    if (!/^[A-Z]{1,2}$/.test(col)) continue;
-    if (PHAN_QUYEN_FORMULA_COLS.has(col)) continue;
-    safePatches[col] = typeof val === 'boolean' ? val : Boolean(val);
-  }
+  const { safePatches, protectedColsSkipped: rawProtectedSkipped, disallowedColsSkipped } = sanitizePhanQuyenWritebackPatches(opts.cellPatches || {});
+  const preProtected = Array.isArray(opts.protectedColsSkipped)
+    ? opts.protectedColsSkipped.map((c) => String(c || '').trim().toUpperCase()).filter(Boolean)
+    : [];
+  const protectedColsSkipped = Array.from(new Set([...preProtected, ...rawProtectedSkipped]));
+
   if (!Object.keys(safePatches).length) {
-    return { ok: true, skipped: true, reason: 'NO_CELL_PATCHES' };
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'NO_WRITABLE_CELL_PATCHES',
+      protectedColsSkipped,
+      skippedProtectedCols: protectedColsSkipped,
+      disallowedColsSkipped,
+      skippedFormulaCols: [],
+      siblingGuardResetCols: []
+    };
   }
 
   let matchedRowNumber = 0;
   let directError = '';
+  let skippedFormulaCols = [];
+  let siblingGuardResetCols = [];
+  let effectivePatches = { ...safePatches };
+
   try {
     const sheetsTok = await getCachedGoogleSaAccessToken(env, SHEETS_WRITE_SCOPE, fetcher);
-    const readRange = `'${PHAN_QUYEN_TAB_NAME}'!A1:BZ60`;
+    const readRange = `'${PHAN_QUYEN_TAB_NAME}'!A1:BZ120`;
     const readRes = await fetcher(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(readRange)}`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(readRange)}?valueRenderOption=FORMULA`,
       { headers: { Authorization: `Bearer ${sheetsTok}` } }
     );
     if (!readRes.ok) {
       directError = `SHEETS_READ_${readRes.status}`;
     } else {
       const readJson = await readRes.json().catch(() => null);
-      const rows = Array.isArray(readJson?.values) ? readJson.values : [];
-      // Locate staff row dynamically by Primary Key (staffId in Col T[19], AK[36], B[1]) or email (Col W[22], D[3])
-      for (let rIdx = 3; rIdx < rows.length; rIdx += 1) {
-        const row = Array.isArray(rows[rIdx]) ? rows[rIdx] : [];
-        const sidT = extractCanonicalStaffIdStrict(row[19] || '');
-        const sidAK = extractCanonicalStaffIdStrict(row[36] || '');
-        const sidB = extractCanonicalStaffIdStrict(row[1] || '');
-        const emW = String(row[22] || '').trim().toLowerCase();
-        const emD = String(row[3] || '').trim().toLowerCase();
-        if (staffId && (sidT === staffId || sidAK === staffId || sidB === staffId)) {
-          matchedRowNumber = rIdx + 1;
-          break;
-        }
-        if (!staffId && klvEmail && (emW === klvEmail || emD.includes(klvEmail))) {
-          matchedRowNumber = rIdx + 1;
-          break;
+      const formulaRows = Array.isArray(readJson?.values) ? readJson.values : [];
+      let matchInfo = findPhanQuyenTargetRow(formulaRows, { staffId, klvEmail });
+      matchedRowNumber = matchInfo.rowNumber;
+
+      // Fallback read with UNFORMATTED_VALUE only if row wasn't matched from FORMULA (e.g. email/label col is a formula)
+      if (!matchedRowNumber) {
+        const displayRes = await fetcher(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(readRange)}?valueRenderOption=UNFORMATTED_VALUE`,
+          { headers: { Authorization: `Bearer ${sheetsTok}` } }
+        ).catch(() => null);
+        if (displayRes && displayRes.ok) {
+          const displayJson = await displayRes.json().catch(() => null);
+          const displayRows = Array.isArray(displayJson?.values) ? displayJson.values : [];
+          matchInfo = findPhanQuyenTargetRow(displayRows, { staffId, klvEmail });
+          matchedRowNumber = matchInfo.rowNumber;
         }
       }
+
       if (!matchedRowNumber) {
         directError = 'STAFF_ROW_NOT_FOUND_IN_SHEET';
       } else {
-        const buildBatchData = (excludeProtected) => Object.entries(safePatches)
-          .filter(([col]) => !excludeProtected || !PHAN_QUYEN_FOUNDER_PROTECTED_COLS.has(col))
-          .map(([col, val]) => ({
+        const formulaRow = Array.isArray(formulaRows[matchedRowNumber - 1]) ? formulaRows[matchedRowNumber - 1] : [];
+        const effDetailIn = (opts.effectiveDetailFlags && typeof opts.effectiveDetailFlags === 'object') ? opts.effectiveDetailFlags : null;
+
+        // Anti-privilege-escalation guard: when flipping a parent group FALSE -> TRUE on Sheet,
+        // ensure no latent TRUE sibling child under that group gets accidentally activated!
+        for (const g of PHAN_QUYEN_75_GROUP_COLS) {
+          if (effectivePatches[g.col] !== true) continue;
+          if (!PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(g.col)) continue;
+          const parentIdx = colLetterToZeroBasedIndex(g.col);
+          const parentWasOnSheet = parentIdx >= 0 ? parseSheetCellBoolLoose(formulaRow[parentIdx]) : false;
+          if (parentWasOnSheet) continue;
+          const groupChildren = PHAN_QUYEN_75_CHILD_FLAGS.filter((c) => c.groupCol === g.col);
+          for (const sib of groupChildren) {
+            if (!PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(sib.col)) continue;
+            if (sib.col in effectivePatches) continue;
+            const sibIdx = colLetterToZeroBasedIndex(sib.col);
+            if (sibIdx >= 0 && isSheetFormulaCell(formulaRow[sibIdx])) continue;
+            const sibOnSheet = sibIdx >= 0 ? parseSheetCellBoolLoose(formulaRow[sibIdx]) : false;
+            const desiredSib = effDetailIn ? Boolean(effDetailIn[sib.col] ?? effDetailIn[sib.key]) : false;
+            if (sibOnSheet && !desiredSib) {
+              effectivePatches[sib.col] = false;
+              siblingGuardResetCols.push(sib.col);
+            }
+          }
+        }
+
+        // Protect 100% of formula cells (any cell starting with '=' on matched row is skipped unconditionally)
+        const batchData = [];
+        for (const [col, val] of Object.entries(effectivePatches)) {
+          if (!PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(col) || PHAN_QUYEN_PROTECTED_NO_WRITE_COLS.has(col)) continue;
+          const cIdx = colLetterToZeroBasedIndex(col);
+          if (cIdx >= 0 && isSheetFormulaCell(formulaRow[cIdx])) {
+            skippedFormulaCols.push(col);
+            continue;
+          }
+          batchData.push({
             range: `'${PHAN_QUYEN_TAB_NAME}'!${col}${matchedRowNumber}`,
             values: [[Boolean(val)]]
-          }));
+          });
+        }
 
-        const doBatchWrite = async (dataArr) => fetcher(
+        if (!batchData.length) {
+          return {
+            ok: true,
+            skipped: true,
+            mode: 'direct_sheets_api',
+            reason: 'ALL_TARGET_CELLS_SKIPPED_FORMULA',
+            sheetId,
+            tabName: PHAN_QUYEN_TAB_NAME,
+            rowNumber: matchedRowNumber,
+            updatedCellsCount: 0,
+            updatedCols: [],
+            protectedColsSkipped,
+            skippedProtectedCols: protectedColsSkipped,
+            disallowedColsSkipped,
+            skippedFormulaCols,
+            siblingGuardResetCols
+          };
+        }
+
+        const writeRes = await fetcher(
           `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`,
           {
             method: 'POST',
@@ -6116,22 +6351,11 @@ export async function writePhanQuyenRowBackToSheet(env, saToken, opts = {}, fetc
             },
             body: JSON.stringify({
               valueInputOption: 'USER_ENTERED',
-              data: dataArr
+              data: batchData
             })
           }
         );
 
-        let batchData = buildBatchData(false);
-        let writeRes = await doBatchWrite(batchData);
-        let skippedProtectedCols = [];
-        if (writeRes.status === 403 || writeRes.status === 400) {
-          const hadProtected = Object.keys(safePatches).some((c) => PHAN_QUYEN_FOUNDER_PROTECTED_COLS.has(c));
-          if (hadProtected) {
-            skippedProtectedCols = Object.keys(safePatches).filter((c) => PHAN_QUYEN_FOUNDER_PROTECTED_COLS.has(c));
-            batchData = buildBatchData(true);
-            if (batchData.length) writeRes = await doBatchWrite(batchData);
-          }
-        }
         if (writeRes.ok) {
           return {
             ok: true,
@@ -6141,7 +6365,11 @@ export async function writePhanQuyenRowBackToSheet(env, saToken, opts = {}, fetc
             rowNumber: matchedRowNumber,
             updatedCellsCount: batchData.length,
             updatedCols: batchData.map((d) => d.range),
-            skippedProtectedCols
+            protectedColsSkipped,
+            skippedProtectedCols: protectedColsSkipped,
+            disallowedColsSkipped,
+            skippedFormulaCols,
+            siblingGuardResetCols
           };
         }
         directError = `SHEETS_WRITE_${writeRes.status}`;
@@ -6151,14 +6379,20 @@ export async function writePhanQuyenRowBackToSheet(env, saToken, opts = {}, fetc
     directError = err?.message || 'SHEETS_WRITE_EXCEPTION';
   }
 
-  // Layer 2 fallback: enqueue in Firestore for Apps Script pull-writeback (runs under Founder/Book/IT editor)
-  if (saToken) {
+  // Layer 2 fallback: enqueue ONLY allowlisted, non-protected, non-formula patches for Apps Script pull-writeback
+  const queuePatches = {};
+  for (const [col, val] of Object.entries(effectivePatches)) {
+    if (skippedFormulaCols.includes(col)) continue;
+    if (!PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(col) || PHAN_QUYEN_PROTECTED_NO_WRITE_COLS.has(col)) continue;
+    queuePatches[col] = Boolean(val);
+  }
+  if (saToken && Object.keys(queuePatches).length > 0) {
     const q = await enqueuePhanQuyenWebWriteback(env, saToken, {
       staffId,
       klvEmail,
       fullName: opts.fullName || '',
       rowNumber: matchedRowNumber,
-      cellPatches: safePatches,
+      cellPatches: queuePatches,
       updatedAt: opts.updatedAt || new Date().toISOString(),
       updatedBy: opts.updatedBy || ''
     }, fetcher).catch(() => null);
@@ -6169,23 +6403,44 @@ export async function writePhanQuyenRowBackToSheet(env, saToken, opts = {}, fetc
         rowNumber: matchedRowNumber,
         queuedItemId: q.itemId,
         pendingCount: q.pendingCount,
-        patchedCols: Object.keys(safePatches),
+        patchedCols: Object.keys(queuePatches),
+        protectedColsSkipped,
+        skippedProtectedCols: protectedColsSkipped,
+        disallowedColsSkipped,
+        skippedFormulaCols,
+        siblingGuardResetCols,
         directError
       };
     }
   }
-  return { ok: false, mode: 'failed', error: directError || 'WRITEBACK_FAILED', rowNumber: matchedRowNumber };
+  return {
+    ok: false,
+    mode: 'failed',
+    error: directError || 'WRITEBACK_FAILED',
+    rowNumber: matchedRowNumber,
+    protectedColsSkipped,
+    skippedProtectedCols: protectedColsSkipped,
+    disallowedColsSkipped,
+    skippedFormulaCols,
+    siblingGuardResetCols
+  };
 }
 
 async function handlePullPendingSheetWriteback(env, saToken, fetcher, corsHeaders) {
   const doc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, PHAN_QUYEN_WEB_WRITEBACK_QUEUE_DOC_ID, fetcher).catch(() => null);
-  let items = [];
+  let rawItems = [];
   if (doc?.data?.itemsJson && typeof doc.data.itemsJson === 'string') {
     try {
       const parsed = JSON.parse(doc.data.itemsJson);
-      if (Array.isArray(parsed)) items = parsed;
+      if (Array.isArray(parsed)) rawItems = parsed;
     } catch {}
   }
+  const items = rawItems
+    .map((it) => {
+      const sanitized = sanitizePhanQuyenWritebackPatches(it?.cellPatches || {});
+      return { ...it, cellPatches: sanitized.safePatches };
+    })
+    .filter((it) => Object.keys(it.cellPatches || {}).length > 0);
   return jsonResponse({
     ok: true,
     pendingCount: items.length,
@@ -6270,13 +6525,23 @@ async function handleSavePortalAdmin11Perms(env, saToken, actor, config, body, f
   const staffId = extractCanonicalStaffIdStrict(existingAdm.staffId || prof.staffId || body?.staffId || '');
   const fullName = sanitizeOpsText(body?.name || existingAdm.name || prof.fullName || email.split('@')[0], 120);
 
-  // Reconstruct full 78-col groups, detailFlags, specialFlags preserving ALL non-CTV flags untouched!
+  // Reconstruct full 78-col groups, detailFlags, specialFlags preserving ALL non-CTV flags & Col S/R untouched!
+  const existingApprovedS = (typeof existingPerms.grp_S === 'boolean')
+    ? existingPerms.grp_S
+    : (typeof existingAdm.chotQuyen === 'boolean'
+      ? existingAdm.chotQuyen
+      : (typeof existingAdm.isApprovedS === 'boolean'
+        ? existingAdm.isApprovedS
+        : (typeof prof.chotQuyen === 'boolean'
+          ? prof.chotQuyen
+          : (typeof prof.isApprovedS === 'boolean' ? prof.isApprovedS : false))));
   const groups = {};
   for (const g of PHAN_QUYEN_75_GROUP_COLS) {
     if (g.col === 'F') groups.F = body?.active !== false && existingAdm.active !== false;
-    else if (g.col === 'S') groups.S = true;
+    else if (g.col === 'S') groups.S = typeof body?.chotQuyen === 'boolean' ? body.chotQuyen : existingApprovedS;
     else groups[g.col] = existingPerms[`grp_${g.col}`] === true;
   }
+  const prevGroups = { ...groups };
   const detailFlags = {};
   for (const c of PHAN_QUYEN_75_CHILD_FLAGS) {
     detailFlags[c.col] = Boolean(existingPerms[c.key] === true || existingPerms[`col_${c.col}`] === true);
@@ -6286,23 +6551,42 @@ async function handleSavePortalAdmin11Perms(env, saToken, actor, config, body, f
     specialFlags[s.col] = Boolean(existingPerms[s.key] === true || existingPerms[`col_${s.col}`] === true);
   }
 
-  // Apply the 11 edited CTV checkboxes onto AT..BD & compute exact Sheet cell patches
+  // Apply the 11 edited CTV checkboxes onto AT..BD & compute exact Sheet cell patches (NEVER touches Col R or forces Col S!)
   const cellPatches = {};
   const touchedGroups = new Set();
+  if (typeof body?.chotQuyen === 'boolean') {
+    cellPatches.S = body.chotQuyen;
+  }
   for (const m of CTV_11_PERM_TO_PHAN_QUYEN_MAP) {
     if (m.ctvKey in permsIn) {
       const val = Boolean(permsIn[m.ctvKey]);
       detailFlags[m.col] = val;
-      cellPatches[m.col] = val;
-      touchedGroups.add(m.groupCol);
+      if (PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(m.col)) {
+        cellPatches[m.col] = val;
+      }
+      if (m.groupCol && !PHAN_QUYEN_PROTECTED_NO_WRITE_COLS.has(m.groupCol) && PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(m.groupCol)) {
+        touchedGroups.add(m.groupCol);
+      }
     }
   }
-  // Smart Parent-Group Sync: enable parent when ANY child in group is ON; turn parent OFF only when ALL children in group are OFF
+  // Smart Parent-Group Sync (J/K/L/M ONLY — NEVER touches Col R!):
+  // When enabling a parent group, explicitly write Boolean(detailFlags[sibling]) for sibling children
+  // so stale latent TRUE checkboxes under a previously FALSE parent can NEVER grant unintended privileges!
   for (const grpCol of touchedGroups) {
+    if (PHAN_QUYEN_PROTECTED_NO_WRITE_COLS.has(grpCol) || !PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(grpCol)) continue;
     const groupChildren = PHAN_QUYEN_75_CHILD_FLAGS.filter((c) => c.groupCol === grpCol);
     const anyChildOn = groupChildren.some((c) => detailFlags[c.col] === true);
+    const wasParentOn = prevGroups[grpCol] === true;
     groups[grpCol] = anyChildOn;
     cellPatches[grpCol] = anyChildOn;
+    if (anyChildOn) {
+      for (const sib of groupChildren) {
+        if (!PHAN_QUYEN_WRITABLE_CHECKBOX_COLS.has(sib.col)) continue;
+        if (!(sib.col in cellPatches) && (!wasParentOn || detailFlags[sib.col] !== true)) {
+          cellPatches[sib.col] = Boolean(detailFlags[sib.col]);
+        }
+      }
+    }
   }
 
   const statusNorm = existingAdm.departed ? 'ĐÃ NGHỈ' : (existingAdm.paused ? 'TẠM NGHỈ' : 'ĐANG LÀM');
@@ -6341,8 +6625,8 @@ async function handleSavePortalAdmin11Perms(env, saToken, actor, config, body, f
     orderScope: String(existingAdm.orderScope || prof.orderScope || 'own'),
     dataScope: normalizePhanQuyenDataScope(existingAdm.dataScope || prof.dataScope || 'own'),
     loginAllowed: perm75.loginAllowed,
-    chotQuyen: true,
-    isApprovedS: true,
+    chotQuyen: perm75.isApprovedS === true,
+    isApprovedS: perm75.isApprovedS === true,
     effectiveGroups: groups,
     effectivePermissions: perm75.effective || {}
   };
@@ -6360,6 +6644,7 @@ async function handleSavePortalAdmin11Perms(env, saToken, actor, config, body, f
       klvEmail: email,
       fullName,
       cellPatches,
+      effectiveDetailFlags: detailFlags,
       updatedAt: nowIso,
       updatedBy: actor.email
     }, fetcher).catch((wbErr) => ({ ok: false, error: wbErr?.message || 'SHEET_WRITEBACK_ERROR' }));

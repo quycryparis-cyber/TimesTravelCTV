@@ -29,6 +29,17 @@ var PQ75_DEFAULT_ENDPOINT = 'https://ctv.timestravel.vn/api/ops-staff';
 var PQ78_MIN_COLS = 78;
 var PQ78_RANGE_LABEL = 'A:BZ';
 var PQ78_PROTECTED_COL_R = 18; // Column R (AI / Gmail) — strictly read-only, never touched
+var PQ78_PROTECTED_COL_BK = 63; // Column BK (Founder protected region) — strictly read-only
+var PQ78_PROTECTED_COL_BL = 64; // Column BL (Founder protected region) — strictly read-only
+var PQ78_PROTECTED_NO_WRITE_COLS = { R: true, BK: true, BL: true };
+var PQ78_WRITABLE_CHECKBOX_COLS = {
+  F: true, G: true, H: true, I: true, J: true, K: true, L: true, M: true, N: true, O: true, P: true, Q: true,
+  S: true,
+  AM: true, AN: true, AO: true, AP: true, AQ: true, AR: true, AS: true, AT: true, AU: true, AV: true,
+  AW: true, AX: true, AY: true, AZ: true, BA: true, BB: true, BC: true, BD: true,
+  BM: true, BN: true, BO: true, BP: true, BQ: true, BR: true, BS: true, BT: true, BU: true, BV: true,
+  BW: true, BX: true, BY: true, BZ: true
+};
 
 function pq75FastPreFilter_(e) {
   if (!e) return true;
@@ -287,8 +298,155 @@ function pq75ColLetterToIndex_(colLetter) {
   return n;
 }
 
+function pq75FoldText_(raw) {
+  var s = String(raw || '');
+  if (typeof s.normalize === 'function') {
+    s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  }
+  return s.replace(/[đĐ]/g, 'd').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function pq75ExtractStrictStaffId_(raw) {
+  var s = String(raw || '').trim().toUpperCase();
+  if (!s || s.charAt(0) === '=') return '';
+  return /^NV\d{3,}$/.test(s) ? s : '';
+}
+
+function pq75ExtractLabelStaffIdNoHist_(raw) {
+  var s = String(raw || '').trim();
+  if (!s || s.charAt(0) === '=' || /HIST:/i.test(s)) return '';
+  var exact = pq75ExtractStrictStaffId_(s);
+  if (exact) return exact;
+  var m = s.match(/(?:^|[\s·•\-–—|(])(NV\d{3,})(?=$|[\s·•\-–—|),])/i);
+  return m ? m[1].toUpperCase() : '';
+}
+
+function pq75ExtractEmailTokens_(raw) {
+  var s = String(raw || '').trim();
+  if (!s || s.charAt(0) === '=') return [];
+  var parts = s.split(/[\s,;\/|]+/);
+  var out = [];
+  for (var i = 0; i < parts.length; i++) {
+    var tok = String(parts[i] || '').trim().toLowerCase();
+    if (tok && tok.indexOf('@') > 0 && tok.indexOf('.') > 0) out.push(tok);
+  }
+  return out;
+}
+
+function pq75IsTechnicalStopRow_(row, colMap) {
+  if (!row || !row.length) return false;
+  var rawB = String(row[colMap.staffLabel] || '').trim();
+  var rawT = String(row[colMap.staffId] || '').trim();
+  var rawAK = String(row[colMap.stableKey] || '').trim().toUpperCase();
+  if (pq75ExtractStrictStaffId_(rawT) || pq75ExtractLabelStaffIdNoHist_(rawB) || rawAK.indexOf('HIST:') === 0) {
+    return false;
+  }
+  var stopRe = /^(?:bang\s*quy\s*uoc|quy\s*uoc|huong\s*dan|giai\s*thich|ghi\s*chu\s*ky\s*thuat|bang\s*ky\s*thuat|bang\s*ma|bang\s*mapping|thong\s*so\s*ky\s*thuat|phan\s*nhom\s*quyen|danh\s*muc\s*quyen|chu\s*thich|legend|technical|cau\s*hinh\s*he\s*thong|tham\s*so|bang\s*tong\s*hop|quy\s*tac\s*phan\s*quyen|mo\s*ta\s*cot|ten\s*cot|ma\s*nhom|bang\s*tra\s*cuu|luu\s*y\s*ky\s*thuat|phan\s*quyen\s*tai\s*khoan\s*va\s*quyen\s*day\s*du|tai\s*khoan\s*va\s*quyen\s*day\s*du)/i;
+  var hasColHdr = false;
+  var hasMeaningHdr = false;
+  var limit = Math.min(row.length, 38);
+  for (var i = 0; i < limit; i++) {
+    var folded = pq75FoldText_(row[i]);
+    if (!folded) continue;
+    if ((i <= 5 || i === colMap.staffId || i === colMap.staffLabel) && stopRe.test(folded)) {
+      return true;
+    }
+    if ((i <= 5 || i === colMap.staffId) && /^(?:cot|ma\s*cot|ky\s*hieu|nhom\s*quyen|ten\s*quyen|ma\s*quyen)$/i.test(folded)) {
+      hasColHdr = true;
+    }
+    if (/^(?:y\s*nghia|mo\s*ta|ghi\s*chu|dien\s*giai|ap\s*dung|mapping)$/i.test(folded)) {
+      hasMeaningHdr = true;
+    }
+  }
+  return hasColHdr && hasMeaningHdr;
+}
+
+function pq75DetectHeaderAndColMap_(scanVals) {
+  var colMap = {
+    headerRowIdx: -1,
+    staffId: 19,
+    stableKey: 36,
+    staffLabel: 1,
+    klvEmail: 22,
+    loginEmail: 3,
+    title: 2,
+    status: 4
+  };
+  var maxScan = Math.min(12, scanVals.length);
+  var bestScore = 0;
+  for (var r = 0; r < maxScan; r++) {
+    var row = scanVals[r] || [];
+    if (!row.length) continue;
+    if (pq75ExtractStrictStaffId_(row[19]) || pq75ExtractLabelStaffIdNoHist_(row[1])) continue;
+    var found = {};
+    var score = 0;
+    for (var c = 0; c < row.length; c++) {
+      var h = pq75FoldText_(row[c]);
+      if (!h) continue;
+      if (h === 'ma nv' || h === 'staff id' || h === 'ma nhan vien') { found.staffId = c; score += 2; }
+      else if (h === 'khoa ho so' || h === 'khoa on dinh' || h === 'stable key') { found.stableKey = c; score += 2; }
+      else if (h === 'nhan vien ma nv' || h === 'nhan vien') { found.staffLabel = c; score += 1; }
+      else if (h === 'email klv') { found.klvEmail = c; score += 2; }
+      else if (h === 'email dang nhap' || h === 'login email') { found.loginEmail = c; score += 2; }
+      else if (h === 'chuc vu' || h === 'title') { found.title = c; score += 1; }
+      else if (h === 'trang thai' || h === 'status') { found.status = c; score += 1; }
+    }
+    if (score >= 4 && score > bestScore) {
+      bestScore = score;
+      colMap.headerRowIdx = r;
+      if (found.staffId !== undefined) colMap.staffId = found.staffId;
+      if (found.stableKey !== undefined) colMap.stableKey = found.stableKey;
+      if (found.staffLabel !== undefined) colMap.staffLabel = found.staffLabel;
+      if (found.klvEmail !== undefined) colMap.klvEmail = found.klvEmail;
+      if (found.loginEmail !== undefined) colMap.loginEmail = found.loginEmail;
+      if (found.title !== undefined) colMap.title = found.title;
+      if (found.status !== undefined) colMap.status = found.status;
+    }
+  }
+  return colMap;
+}
+
+function pq75FindStaffRowNumber_(scanVals, targetSid, targetEmail, colMap) {
+  var strictTargetSid = pq75ExtractStrictStaffId_(targetSid);
+  var normEmail = String(targetEmail || '').trim().toLowerCase();
+  for (var r = 2; r < scanVals.length; r++) {
+    if (r === colMap.headerRowIdx) continue;
+    var rv = scanVals[r] || [];
+    if (!rv.length) continue;
+    if ((colMap.headerRowIdx >= 0 ? r > colMap.headerRowIdx : r >= 3) && pq75IsTechnicalStopRow_(rv, colMap)) {
+      break;
+    }
+    var rawAK = String(rv[colMap.stableKey] || '').trim().toUpperCase();
+    var rawT = String(rv[colMap.staffId] || '').trim().toUpperCase();
+    var rawB = String(rv[colMap.staffLabel] || '').trim().toUpperCase();
+    if (rawAK.indexOf('HIST:') === 0 || rawT.indexOf('HIST:') === 0 || /(?:^|[\s·•\-–—|(:])HIST:/i.test(rawB)) {
+      continue;
+    }
+    var sidT = pq75ExtractStrictStaffId_(rawT);
+    var sidAK = pq75ExtractStrictStaffId_(rawAK);
+    var sidB = !sidT ? pq75ExtractLabelStaffIdNoHist_(rv[colMap.staffLabel]) : '';
+    if (strictTargetSid) {
+      if (sidT === strictTargetSid || sidAK === strictTargetSid || (!sidT && sidB === strictTargetSid)) {
+        return r + 1;
+      }
+      continue;
+    }
+    if (normEmail) {
+      var emW = pq75ExtractEmailTokens_(rv[colMap.klvEmail]);
+      var emD = pq75ExtractEmailTokens_(rv[colMap.loginEmail]);
+      if (emW.indexOf(normEmail) >= 0 || emD.indexOf(normEmail) >= 0) {
+        return r + 1;
+      }
+    }
+  }
+  return 0;
+}
+
 function pq75DrainPendingWebWritebacks_(pqSheet, endpoint, secret) {
   var formulaCols = { B: true, C: true, D: true, V: true, AL: true };
+  var skippedProtected = 0;
+  var skippedDisallowed = 0;
+  var skippedFormulas = 0;
   try {
     var pullResp = UrlFetchApp.fetch(endpoint, {
       method: 'post',
@@ -297,13 +455,16 @@ function pq75DrainPendingWebWritebacks_(pqSheet, endpoint, secret) {
       payload: JSON.stringify({ action: 'pull_pending_sheet_writeback' }),
       muteHttpExceptions: true
     });
-    if (pullResp.getResponseCode() !== 200) return { pulled: 0, applied: 0 };
+    if (pullResp.getResponseCode() !== 200) return { pulled: 0, applied: 0, skippedProtected: 0, skippedDisallowed: 0, skippedFormulas: 0 };
     var pullData = JSON.parse(pullResp.getContentText() || '{}');
     var items = (pullData && pullData.items && pullData.items.length) ? pullData.items : [];
-    if (!items.length) return { pulled: 0, applied: 0 };
+    if (!items.length) return { pulled: 0, applied: 0, skippedProtected: 0, skippedDisallowed: 0, skippedFormulas: 0 };
 
     var lastRow = Math.min(200, Math.max(40, pqSheet.getLastRow()));
-    var scanVals = pqSheet.getRange(1, 1, lastRow, Math.min(37, pqSheet.getMaxColumns())).getValues();
+    var maxCols = (typeof pqSheet.getMaxColumns === 'function') ? pqSheet.getMaxColumns() : 78;
+    var scanCols = Math.min(maxCols, Math.max(37, pqSheet.getLastColumn ? pqSheet.getLastColumn() : 37));
+    var scanVals = pqSheet.getRange(1, 1, lastRow, scanCols).getValues();
+    var colMap = pq75DetectHeaderAndColMap_(scanVals);
     var ackIds = [];
     var appliedCells = 0;
 
@@ -311,23 +472,7 @@ function pq75DrainPendingWebWritebacks_(pqSheet, endpoint, secret) {
       var it = items[idx] || {};
       var targetSid = String(it.staffId || '').trim().toUpperCase();
       var targetEmail = String(it.klvEmail || '').trim().toLowerCase();
-      var rowNum = 0;
-      for (var r = 3; r < scanVals.length; r++) {
-        var rv = scanVals[r] || [];
-        var sidT = String(rv[19] || '').trim().toUpperCase();
-        var sidAK = String(rv[36] || '').trim().toUpperCase();
-        var colB = String(rv[1] || '').toUpperCase();
-        var emW = String(rv[22] || '').trim().toLowerCase();
-        var emD = String(rv[3] || '').trim().toLowerCase();
-        if (targetSid && (sidT === targetSid || sidAK === targetSid || colB.indexOf(targetSid) >= 0)) {
-          rowNum = r + 1;
-          break;
-        }
-        if (!targetSid && targetEmail && (emW === targetEmail || emD.indexOf(targetEmail) >= 0)) {
-          rowNum = r + 1;
-          break;
-        }
-      }
+      var rowNum = pq75FindStaffRowNumber_(scanVals, targetSid, targetEmail, colMap);
       if (!rowNum) {
         if (it.id) ackIds.push(it.id);
         continue;
@@ -336,12 +481,39 @@ function pq75DrainPendingWebWritebacks_(pqSheet, endpoint, secret) {
       var patchKeys = Object.keys(patches);
       for (var k = 0; k < patchKeys.length; k++) {
         var colKey = String(patchKeys[k] || '').trim().toUpperCase();
-        if (formulaCols[colKey]) continue;
+        if (PQ78_PROTECTED_NO_WRITE_COLS[colKey]) {
+          skippedProtected++;
+          continue;
+        }
+        if (formulaCols[colKey] || !PQ78_WRITABLE_CHECKBOX_COLS[colKey]) {
+          skippedDisallowed++;
+          continue;
+        }
         var colIdx = pq75ColLetterToIndex_(colKey);
-        if (colIdx <= 0) continue;
-        if (!pq75CanWriteCell_(pqSheet, rowNum, colIdx, true)) continue;
+        if (colIdx <= 0 || colIdx === PQ78_PROTECTED_COL_R || colIdx === PQ78_PROTECTED_COL_BK || colIdx === PQ78_PROTECTED_COL_BL) {
+          skippedProtected++;
+          continue;
+        }
+        if (!pq75CanWriteCell_(pqSheet, rowNum, colIdx)) continue;
         try {
-          pqSheet.getRange(rowNum, colIdx).setValue(Boolean(patches[colKey]));
+          var targetRange = pqSheet.getRange(rowNum, colIdx);
+          if (typeof targetRange.getFormula === 'function') {
+            var existingFormula = String(targetRange.getFormula() || '').trim();
+            if (existingFormula !== '') {
+              skippedFormulas++;
+              Logger.log('PQ78 writeback skip formula cell ' + colKey + rowNum + ': ' + existingFormula);
+              continue;
+            }
+          }
+          if (typeof targetRange.getValue === 'function') {
+            var existingVal = targetRange.getValue();
+            if (typeof existingVal === 'string' && existingVal.trim().charAt(0) === '=') {
+              skippedFormulas++;
+              Logger.log('PQ78 writeback skip formula value ' + colKey + rowNum);
+              continue;
+            }
+          }
+          targetRange.setValue(Boolean(patches[colKey]));
           appliedCells++;
         } catch (cellErr) {
           Logger.log('PQ78 writeback skip ' + colKey + rowNum + ': ' + cellErr);
@@ -359,16 +531,18 @@ function pq75DrainPendingWebWritebacks_(pqSheet, endpoint, secret) {
         muteHttpExceptions: true
       });
     }
-    Logger.log('PQ78 Web->Sheet Writeback drained: items=' + ackIds.length + ', cells=' + appliedCells);
-    return { pulled: items.length, applied: appliedCells };
+    Logger.log('PQ78 Web->Sheet Writeback drained: items=' + ackIds.length + ', cells=' + appliedCells + ', skippedProtected=' + skippedProtected + ', skippedDisallowed=' + skippedDisallowed + ', skippedFormulas=' + skippedFormulas);
+    return { pulled: items.length, applied: appliedCells, skippedProtected: skippedProtected, skippedDisallowed: skippedDisallowed, skippedFormulas: skippedFormulas };
   } catch (err) {
     Logger.log('PQ78 Web->Sheet Writeback warn: ' + err);
-    return { pulled: 0, applied: 0 };
+    return { pulled: 0, applied: 0, skippedProtected: skippedProtected, skippedDisallowed: skippedDisallowed, skippedFormulas: skippedFormulas };
   }
 }
 
-function pq75CanWriteCell_(sheet, row, col, allowExplicitColR) {
-  if (!allowExplicitColR && col === PQ78_PROTECTED_COL_R) return false; // Hard guard: timestamp NEVER writes Column R (AI / Gmail)
+function pq75CanWriteCell_(sheet, row, col) {
+  if (col === PQ78_PROTECTED_COL_R || col === PQ78_PROTECTED_COL_BK || col === PQ78_PROTECTED_COL_BL) {
+    return false; // Hard guard: NEVER write to Column R (AI / Gmail) or protected Founder columns BK / BL
+  }
   try {
     // 1. Check Sheet-level protections (ProtectionType.SHEET)
     var sheetProtections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];
