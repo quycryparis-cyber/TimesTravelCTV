@@ -1,0 +1,1127 @@
+/* Times Travel CTV v6.11.51 (Thẻ 33) — Tax Accountant Dashboard, 3-Tab VAT Queue & Order VAT Badge Styles
+ * Strictly scoped to #tt-ops-root (0 KB CTV leakage, 0 CDN, 0 Unicode Emoji)
+ * Quiet Luxury Emerald Palette: #17483E (primary), #133C31 (hover), #E8F3EE (soft), #F4F8F5 (surface/zebra)
+ */
+
+#tt-ops-root {
+  --ops-tax-primary: #17483E;
+  --ops-tax-primary-dark: #133C31;
+  --ops-tax-soft: #E8F3EE;
+  --ops-tax-surface: #F4F8F5;
+  --ops-tax-border: #D5E5DD;
+  --ops-tax-ink: #122923;
+  --ops-tax-muted: #526A63;
+  --ops-tax-red: #DC2626;
+  --ops-tax-red-bg: #FEF2F2;
+  --ops-tax-red-border: #FECACA;
+  --ops-tax-amber: #B45309;
+  --ops-tax-amber-bg: #FFFBEB;
+  --ops-tax-amber-border: #FDE68A;
+  --ops-tax-blue: #1D4ED8;
+  --ops-tax-blue-bg: #EFF6FF;
+  --ops-tax-blue-border: #BFDBFE;
+}
+
+/* ==================== UNIFIED ORDER VAT BADGES (OpsOrderListView / OpsInvoiceView / OpsTaxQueueView) ==================== */
+#tt-ops-root .ops-vat-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 2px 7px;
+  min-height: 20px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: 0.03em;
+  vertical-align: middle;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-vat-badge--requested {
+  background: #17483E;
+  color: #FFFFFF;
+  border-color: #133C31;
+}
+
+#tt-ops-root .ops-vat-badge--issued {
+  background: #FEF2F2;
+  color: #DC2626;
+  border-color: #FECACA;
+}
+
+/* ==================== TAX ACCOUNTANT DASHBOARD (IMG_12 / IMG_13 — shared with OpsRoleDashboardV696View) ==================== */
+#tt-ops-root .ops-tax-dash {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+#tt-ops-root .ops-tax-dash-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 16px 18px;
+  background: linear-gradient(135deg, #F4F8F5 0%, #FFFFFF 100%);
+  border: 1px solid var(--ops-tax-border);
+  border-radius: 16px;
+}
+
+#tt-ops-root .ops-tax-dash-head-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-tax-dash-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--ops-tax-ink);
+  line-height: 1.3;
+}
+
+#tt-ops-root .ops-tax-dash-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ops-tax-muted);
+}
+
+#tt-ops-root .ops-tax-dash-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-tax-report-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 15px;
+  min-height: 38px;
+  border-radius: 10px;
+  border: 1px solid #133C31;
+  background: #17483E;
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.16s ease, transform 0.12s ease;
+}
+
+#tt-ops-root .ops-tax-report-btn:hover:not(:disabled) {
+  background: #133C31;
+}
+
+#tt-ops-root .ops-tax-report-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+#tt-ops-root .ops-tax-kpi-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+}
+
+#tt-ops-root .ops-tax-kpi-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 14px 16px;
+  background: #FFFFFF;
+  border: 1px solid var(--ops-tax-border);
+  border-radius: 14px;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--ops-tax-ink);
+  box-shadow: 0 1px 2px rgba(23, 72, 62, 0.05);
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-tax-kpi-card:hover {
+  border-color: #17483E;
+  background: #F4F8F5;
+  box-shadow: 0 4px 12px rgba(23, 72, 62, 0.08);
+}
+
+#tt-ops-root .ops-tax-kpi-card--overdue {
+  border-left: 4px solid #DC2626;
+}
+
+#tt-ops-root .ops-tax-kpi-card--due-today {
+  border-left: 4px solid #B45309;
+}
+
+#tt-ops-root .ops-tax-kpi-card--sales-updated {
+  border-left: 4px solid #1D4ED8;
+}
+
+#tt-ops-root .ops-tax-kpi-card--open {
+  border-left: 4px solid #17483E;
+}
+
+#tt-ops-root .ops-tax-kpi-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ops-tax-muted);
+}
+
+#tt-ops-root .ops-tax-kpi-value {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  color: var(--ops-tax-ink);
+}
+
+#tt-ops-root .ops-tax-kpi-card--overdue .ops-tax-kpi-value {
+  color: #DC2626;
+}
+
+#tt-ops-root .ops-tax-kpi-card--due-today .ops-tax-kpi-value {
+  color: #B45309;
+}
+
+#tt-ops-root .ops-tax-kpi-card--sales-updated .ops-tax-kpi-value {
+  color: #1D4ED8;
+}
+
+#tt-ops-root .ops-tax-kpi-sub {
+  font-size: 11.5px;
+  color: var(--ops-tax-muted);
+}
+
+#tt-ops-root .ops-tax-priority-card,
+#tt-ops-root .ops-tax-reconcile-card {
+  background: #FFFFFF;
+  border: 1px solid var(--ops-tax-border);
+  border-radius: 16px;
+  padding: 16px 18px;
+  box-shadow: 0 1px 3px rgba(23, 72, 62, 0.05);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+#tt-ops-root .ops-tax-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+#tt-ops-root .ops-tax-section-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ops-tax-ink);
+}
+
+/* ==================== TAX QUEUE VIEW (3 SUB-TABS: Yêu cầu VAT | HĐ đầu ra | HĐ đầu vào) ==================== */
+#tt-ops-root .ops-tax-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+#tt-ops-root .ops-tax-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 18px;
+  background: #FFFFFF;
+  border: 1px solid var(--ops-tax-border);
+  border-radius: 16px;
+}
+
+#tt-ops-root .ops-tax-header-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ops-tax-ink);
+}
+
+#tt-ops-root .ops-tax-header-sub {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--ops-tax-muted);
+}
+
+#tt-ops-root .ops-tax-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 3 Sub-tabs Bar */
+#tt-ops-root .ops-tax-subtabs {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px;
+  background: #F4F8F5;
+  border: 1px solid var(--ops-tax-border);
+  border-radius: 12px;
+  width: fit-content;
+  max-width: 100%;
+}
+
+#tt-ops-root .ops-tax-subtab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 14px;
+  min-height: 36px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ops-tax-muted);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+#tt-ops-root .ops-tax-subtab-btn:hover {
+  color: var(--ops-tax-primary);
+  background: rgba(23, 72, 62, 0.06);
+}
+
+#tt-ops-root .ops-tax-subtab-btn.is-active {
+  background: #17483E;
+  color: #FFFFFF;
+  border-color: #133C31;
+  box-shadow: 0 2px 6px rgba(23, 72, 62, 0.18);
+}
+
+#tt-ops-root .ops-tax-subtab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: rgba(23, 72, 62, 0.12);
+  color: #17483E;
+}
+
+#tt-ops-root .ops-tax-subtab-btn.is-active .ops-tax-subtab-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: #FFFFFF;
+}
+
+/* Unified Open Queue Strip + 4 Bucket Counters */
+#tt-ops-root .ops-tax-scope-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+#tt-ops-root .ops-tax-open-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  min-height: 38px;
+  border-radius: 999px;
+  border: 1.5px solid #17483E;
+  background: #E8F3EE;
+  color: #17483E;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-tax-open-pill.is-active {
+  background: #17483E;
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-tax-open-pill-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  background: rgba(255, 255, 255, 0.9);
+  color: #17483E;
+}
+
+#tt-ops-root .ops-tax-quick-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-tax-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  min-height: 32px;
+  border-radius: 999px;
+  border: 1px solid var(--ops-tax-border);
+  background: #FFFFFF;
+  color: var(--ops-tax-ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-tax-chip-btn.is-active {
+  background: #17483E;
+  border-color: #133C31;
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-tax-chip-btn--danger.is-active {
+  background: #DC2626;
+  border-color: #B91C1C;
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-tax-chip-btn--amber.is-active {
+  background: #B45309;
+  border-color: #92400E;
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-tax-queue-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+
+#tt-ops-root .ops-tax-bucket-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  background: #FFFFFF;
+  border: 1.5px solid var(--ops-tax-border);
+  border-radius: 12px;
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--ops-tax-ink);
+  text-align: left;
+  min-width: 0;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#tt-ops-root .ops-tax-bucket-card:hover {
+  border-color: #17483E;
+  background: #F4F8F5;
+}
+
+#tt-ops-root .ops-tax-bucket-card.is-active {
+  background: #E8F3EE;
+  border-color: #17483E;
+  box-shadow: 0 0 0 2px rgba(23, 72, 62, 0.14);
+}
+
+#tt-ops-root .ops-tax-bucket-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ops-tax-ink);
+  line-height: 1.25;
+}
+
+#tt-ops-root .ops-tax-bucket-sub {
+  font-size: 11px;
+  color: var(--ops-tax-muted);
+  margin-top: 2px;
+}
+
+#tt-ops-root .ops-tax-bucket-count {
+  font-size: 22px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #17483E;
+  flex-shrink: 0;
+}
+
+#tt-ops-root .ops-tax-bucket-card[data-bucket="sales_updated"] .ops-tax-bucket-count {
+  color: #1D4ED8;
+}
+
+#tt-ops-root .ops-tax-bucket-card[data-bucket="waiting_sales"] .ops-tax-bucket-count {
+  color: #B45309;
+}
+
+/* Filter Toolbar */
+#tt-ops-root .ops-tax-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 14px;
+  background: #FFFFFF;
+  border: 1px solid var(--ops-tax-border);
+  border-radius: 14px;
+}
+
+#tt-ops-root .ops-tax-search-wrap {
+  position: relative;
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+
+#tt-ops-root .ops-tax-search-input,
+#tt-ops-root .ops-tax-select,
+#tt-ops-root .ops-tax-input,
+#tt-ops-root .ops-tax-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 11px;
+  min-height: 36px;
+  border: 1px solid var(--ops-tax-border);
+  border-radius: 9px;
+  background: #FFFFFF;
+  color: var(--ops-tax-ink);
+  font-family: inherit;
+  font-size: 13.5px;
+  outline: none;
+}
+
+#tt-ops-root .ops-tax-search-input:focus,
+#tt-ops-root .ops-tax-select:focus,
+#tt-ops-root .ops-tax-input:focus,
+#tt-ops-root .ops-tax-textarea:focus {
+  border-color: #17483E;
+  box-shadow: 0 0 0 2px rgba(23, 72, 62, 0.14);
+}
+
+#tt-ops-root .ops-tax-select {
+  width: auto;
+  min-width: 148px;
+}
+
+/* Buttons */
+#tt-ops-root .ops-tax-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 13px;
+  min-height: 36px;
+  border-radius: 9px;
+  border: 1px solid var(--ops-tax-border);
+  background: #FFFFFF;
+  color: var(--ops-tax-ink);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+#tt-ops-root .ops-tax-btn:hover:not(:disabled) {
+  background: #F4F8F5;
+  border-color: #17483E;
+}
+
+#tt-ops-root .ops-tax-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+#tt-ops-root .ops-tax-btn--primary {
+  background: #17483E;
+  border-color: #133C31;
+  color: #FFFFFF;
+}
+
+#tt-ops-root .ops-tax-btn--primary:hover:not(:disabled) {
+  background: #133C31;
+}
+
+#tt-ops-root .ops-tax-btn--soft {
+  background: #E8F3EE;
+  border-color: #C2DDD0;
+  color: #17483E;
+}
+
+#tt-ops-root .ops-tax-btn--warn {
+  background: #FFFBEB;
+  border-color: #FDE68A;
+  color: #92400E;
+}
+
+#tt-ops-root .ops-tax-btn--danger {
+  background: #FEF2F2;
+  border-color: #FECACA;
+  color: #B91C1C;
+}
+
+/* Single 1-Click Confirm Issued VAT Button */
+#tt-ops-root .ops-tax-confirm-issued-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 18px;
+  min-height: 40px;
+  border-radius: 10px;
+  border: 1px solid #133C31;
+  background: #17483E;
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(23, 72, 62, 0.22);
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+#tt-ops-root .ops-tax-confirm-issued-btn:hover:not(:disabled) {
+  background: #133C31;
+}
+
+#tt-ops-root .ops-tax-confirm-issued-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Queue List & Expandable Cards */
+#tt-ops-root .ops-tax-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-tax-item {
+  background: #FFFFFF;
+  border: 1px solid var(--ops-tax-border);
+  border-radius: 14px;
+  overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#tt-ops-root .ops-tax-item.is-expanded {
+  border-color: #17483E;
+  box-shadow: 0 6px 20px rgba(23, 72, 62, 0.09);
+}
+
+#tt-ops-root .ops-tax-item.is-overdue {
+  border-left: 4px solid #DC2626;
+}
+
+#tt-ops-root .ops-tax-item.is-due-today {
+  border-left: 4px solid #B45309;
+}
+
+#tt-ops-root .ops-tax-item-summary {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.15fr) minmax(190px, 1.6fr) minmax(130px, 0.95fr) minmax(130px, 0.95fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  cursor: pointer;
+  background: #FFFFFF;
+}
+
+#tt-ops-root .ops-tax-item:nth-child(even) .ops-tax-item-summary {
+  background: #F4F8F5;
+}
+
+#tt-ops-root .ops-tax-item.is-expanded .ops-tax-item-summary {
+  background: #E8F3EE;
+  border-bottom: 1px solid var(--ops-tax-border);
+}
+
+#tt-ops-root .ops-tax-item-code-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#tt-ops-root .ops-tax-order-code {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ops-tax-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+#tt-ops-root .ops-tax-submeta {
+  font-size: 12px;
+  color: var(--ops-tax-muted);
+  margin-top: 2px;
+  word-break: break-word;
+}
+
+#tt-ops-root .ops-tax-amount {
+  font-size: 13.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ops-tax-ink);
+}
+
+/* Status & Deadline Pills */
+#tt-ops-root .ops-tax-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+#tt-ops-root .ops-tax-pill--unaccepted {
+  background: #F4F8F5;
+  color: #17483E;
+  border-color: #C2DDD0;
+}
+
+#tt-ops-root .ops-tax-pill--sales_updated {
+  background: #EFF6FF;
+  color: #1D4ED8;
+  border-color: #BFDBFE;
+}
+
+#tt-ops-root .ops-tax-pill--processing {
+  background: #E8F3EE;
+  color: #133C31;
+  border-color: #8FC4AE;
+}
+
+#tt-ops-root .ops-tax-pill--waiting_sales {
+  background: #FFFBEB;
+  color: #B45309;
+  border-color: #FDE68A;
+}
+
+#tt-ops-root .ops-tax-pill--issued {
+  background: #FEF2F2;
+  color: #DC2626;
+  border-color: #FECACA;
+}
+
+#tt-ops-root .ops-tax-pill--overdue {
+  background: #FEF2F2;
+  color: #B91C1C;
+  border-color: #FECACA;
+}
+
+#tt-ops-root .ops-tax-pill--due-today {
+  background: #FFFBEB;
+  color: #92400E;
+  border-color: #FDE68A;
+}
+
+#tt-ops-root .ops-tax-pill--neutral {
+  background: #F3F4F6;
+  color: #374151;
+  border-color: #E5E7EB;
+}
+
+/* Detail Panel: 2 Columns Desktop -> 1 Column Mobile */
+#tt-ops-root .ops-tax-detail-panel {
+  padding: 16px;
+  background: #FFFFFF;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+#tt-ops-root .ops-tax-detail-lock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #F4F8F5;
+  border: 1px solid var(--ops-tax-border);
+  font-size: 12.5px;
+  color: var(--ops-tax-ink);
+}
+
+#tt-ops-root .ops-tax-detail-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-tax-detail-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  background: #FAFCFB;
+  border: 1px solid var(--ops-tax-border);
+  border-radius: 12px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-tax-detail-col-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #17483E;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ops-tax-border);
+}
+
+#tt-ops-root .ops-tax-kv-list {
+  display: grid;
+  grid-template-columns: minmax(110px, 140px) minmax(0, 1fr);
+  gap: 7px 10px;
+  font-size: 13px;
+}
+
+#tt-ops-root .ops-tax-kv-label {
+  color: var(--ops-tax-muted);
+  font-weight: 500;
+}
+
+#tt-ops-root .ops-tax-kv-val {
+  color: var(--ops-tax-ink);
+  font-weight: 600;
+  word-break: break-word;
+}
+
+#tt-ops-root .ops-tax-deadline-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--ops-tax-border);
+}
+
+#tt-ops-root .ops-tax-deadline-row input[type="date"] {
+  width: auto;
+  min-width: 155px;
+}
+
+/* Money Difference Box (Neutral Non-Error Check) */
+#tt-ops-root .ops-tax-diff-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: #F4F8F5;
+  border: 1px solid #C2DDD0;
+}
+
+#tt-ops-root .ops-tax-diff-box.has-diff {
+  background: #FFFDF7;
+  border-color: #E7D7B2;
+}
+
+#tt-ops-root .ops-tax-diff-box.is-checked {
+  background: #E8F3EE;
+  border-color: #8FC4AE;
+}
+
+#tt-ops-root .ops-tax-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-tax-diff-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--ops-tax-border);
+}
+
+#tt-ops-root .ops-tax-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ops-tax-ink);
+  cursor: pointer;
+}
+
+#tt-ops-root .ops-tax-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ops-tax-border);
+}
+
+#tt-ops-root .ops-tax-action-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-tax-inline-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: #FFFBEB;
+  border: 1px solid #FDE68A;
+}
+
+/* Output & Input Invoice Tables / Forms (Sub-tabs 2 & 3) */
+#tt-ops-root .ops-tax-form-card {
+  background: #FFFFFF;
+  border: 1.5px solid #17483E;
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+#tt-ops-root .ops-tax-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+#tt-ops-root .ops-tax-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+#tt-ops-root .ops-tax-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ops-tax-muted);
+}
+
+#tt-ops-root .ops-tax-field--span2 {
+  grid-column: span 2;
+}
+
+#tt-ops-root .ops-tax-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  background: #FFFFFF;
+  border: 1px solid var(--ops-tax-border);
+  border-radius: 14px;
+}
+
+#tt-ops-root .ops-tax-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+#tt-ops-root .ops-tax-table th {
+  background: #17483E;
+  color: #FFFFFF;
+  font-weight: 600;
+  text-align: left;
+  padding: 10px 10px;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+
+#tt-ops-root .ops-tax-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid #E8F0EC;
+  color: var(--ops-tax-ink);
+  vertical-align: top;
+}
+
+#tt-ops-root .ops-tax-table tbody tr:nth-child(even) td {
+  background: #F4F8F5;
+}
+
+#tt-ops-root .ops-tax-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-tax-empty {
+  padding: 28px 18px;
+  text-align: center;
+  background: #FFFFFF;
+  border: 1px dashed var(--ops-tax-border);
+  border-radius: 14px;
+  color: var(--ops-tax-muted);
+  font-size: 13.5px;
+}
+
+#tt-ops-root .ops-tax-banner-err {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #FEF2F2;
+  border: 1px solid #FECACA;
+  color: #B91C1C;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+#tt-ops-root .ops-tax-banner-info {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #E8F3EE;
+  border: 1px solid #C2DDD0;
+  color: #17483E;
+  font-size: 13px;
+}
+
+#tt-ops-root .ops-tax-mobile-cards {
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#tt-ops-root .ops-tax-mobile-card {
+  background: #FFFFFF;
+  border: 1px solid var(--ops-tax-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* ==================== RESPONSIVE (NO HORIZONTAL OVERFLOW ON MOBILE <= 768px) ==================== */
+@media (max-width: 960px) {
+  #tt-ops-root .ops-tax-kpi-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #tt-ops-root .ops-tax-queue-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #tt-ops-root .ops-tax-detail-2col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #tt-ops-root .ops-tax-item-summary {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+
+  #tt-ops-root .ops-tax-form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  #tt-ops-root .ops-tax-header,
+  #tt-ops-root .ops-tax-dash-head,
+  #tt-ops-root .ops-tax-priority-card,
+  #tt-ops-root .ops-tax-reconcile-card {
+    padding: 12px 14px;
+  }
+
+  #tt-ops-root .ops-tax-subtabs {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  #tt-ops-root .ops-tax-subtab-btn {
+    padding: 8px 6px;
+    font-size: 12.5px;
+    text-align: center;
+  }
+
+  #tt-ops-root .ops-tax-item-summary {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px;
+  }
+
+  #tt-ops-root .ops-tax-kv-list {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+
+  #tt-ops-root .ops-tax-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #tt-ops-root .ops-tax-field--span2 {
+    grid-column: span 1;
+  }
+
+  #tt-ops-root .ops-tax-action-bar,
+  #tt-ops-root .ops-tax-action-group {
+    width: 100%;
+  }
+
+  #tt-ops-root .ops-tax-confirm-issued-btn {
+    width: 100%;
+  }
+
+  #tt-ops-root .ops-tax-table-wrap--responsive {
+    display: none;
+  }
+
+  #tt-ops-root .ops-tax-mobile-cards {
+    display: flex;
+  }
+}
