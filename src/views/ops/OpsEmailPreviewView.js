@@ -97,6 +97,7 @@ function extractBodyBulletValue(bodyText, prefixRe) {
 }
 
 const ACCOUNTING_NOTE_PREVIEW_LINE_RE = /^\s*(?:[-*•]\s*)?(?:ghi\s*ch[uú]\s*(?:cho\s*)?k[eế]\s*to[aá]n|accounting\s*note|accountingNote|hasAccountingNote)\s*[:：\-]?/iu;
+const CUSTOMER_EMAIL_FORBIDDEN_LINE_RE = /^\s*(?:[-*•]\s*)?(?:ghi\s*ch[uú]\s*(?:cho\s*)?k[eế]\s*to[aá]n|ghi\s*ch[uú]\s*n[oộ]i\s*b[oộ]|accounting\s*note|accountingNote|hasAccountingNote|internalNote|supplierNote|(?:đơn\s*)?gi[aá]\s*net|t[oổ]ng\s*net|gi[aá]\s*v[oố]n|l[oợ]i\s*nhu[aậ]n|phi[eế]u\s*chi|chi\s*ncc|t[oổ]ng\s*ph[aả]i\s*chi|c[oò]n\s*ph[aả]i\s*chi|đ[aã]\s*chi|email\s*ncc|email\s*đ[aặ]t\s*ph[oò]ng|voucher\s*ncc|hoa\s*h[oồ]ng\s*cho\s*đo[aà]n|net\s*kh[aá]ch\s*s[aạ]n)\s*[:：\-]?/iu;
 
 export function stripAccountingNoteFromEmailPreview(rawText, leakedNote = '') {
   let out = String(rawText ?? '');
@@ -111,6 +112,473 @@ export function stripAccountingNoteFromEmailPreview(rawText, leakedNote = '') {
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+function sanitizeCustomerEmailText(rawText, leakedNeedles = []) {
+  let out = String(rawText ?? '');
+  if (!out) return '';
+  for (const rawNeedle of (Array.isArray(leakedNeedles) ? leakedNeedles : [leakedNeedles])) {
+    const needle = String(rawNeedle || '').trim();
+    if (needle && needle.length >= 3) {
+      out = out.split(needle).join('');
+    }
+  }
+  return out
+    .split(/\r?\n/)
+    .filter((ln) => !ACCOUNTING_NOTE_PREVIEW_LINE_RE.test(ln) && !CUSTOMER_EMAIL_FORBIDDEN_LINE_RE.test(ln))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function parsePosMoneyClient(raw) {
+  if (raw === null || raw === undefined) return 0;
+  if (typeof raw === 'string' && raw.trim() === '') return 0;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
+
+function formatIsoDateVn(raw) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(raw || '').trim());
+  if (!m) return '';
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+function diffIsoNightsClient(checkIn, checkOut) {
+  const a = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(checkIn || '').trim());
+  const b = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(checkOut || '').trim());
+  if (!a || !b) return 0;
+  const msA = Date.UTC(Number(a[1]), Number(a[2]) - 1, Number(a[3]));
+  const msB = Date.UTC(Number(b[1]), Number(b[2]) - 1, Number(b[3]));
+  if (msB <= msA) return 0;
+  return Math.round((msB - msA) / 86400000);
+}
+
+function formatBedLabelForCustomer(rl = {}) {
+  if (Array.isArray(rl.bedConfigs) && rl.bedConfigs.length > 0) {
+    const parts = rl.bedConfigs
+      .filter((c) => c && typeof c === 'object')
+      .map((c) => {
+        const q = Math.max(1, Math.floor(Number(c.qty ?? c.rooms ?? 1) || 1));
+        const rawBt = String(c.bedType || c.bedPreference || '').trim().toLowerCase();
+        const bt = rawBt === 'twin' ? 'Twin' : (rawBt === 'double' ? 'Double' : (String(c.bedType || '').trim() || 'Double'));
+        const hasEb = c.extraBed === true || Number(c.extraBedCount || 0) > 0;
+        if (rl.bedConfigs.length === 1) {
+          return `${bt}${hasEb ? ' · +1 giường phụ' : ''}`;
+        }
+        return `${q} ${bt}${hasEb ? ' (có giường phụ)' : ''}`;
+      });
+    if (parts.length) return parts.join(' + ');
+  }
+  const rawBt = String(rl.bedType || rl.bedPreference || '').trim().toLowerCase();
+  let bt = '';
+  if (rawBt === 'twin' || rawBt === '2 giuong' || rawBt === '2 giường') bt = 'Twin';
+  else if (rawBt === 'double' || rawBt === 'dbl' || rawBt === '1 giuong' || rawBt === '1 giường' || rawBt === 'king' || rawBt === 'queen') bt = 'Double';
+  else if (rl.bedType) bt = String(rl.bedType).trim();
+  const ebQty = (rl.hasExtraBed === true || rl.extraBed === true || Number(rl.extraBedQty || 0) > 0)
+    ? Math.max(1, Math.floor(Number(rl.extraBedQty) || 1))
+    : 0;
+  if (bt && ebQty > 0) return `${bt} · +${ebQty} giường phụ`;
+  if (bt) return bt;
+  if (ebQty > 0) return `+${ebQty} giường phụ`;
+  return '';
+}
+
+function formatPaxForCustomer(item = {}) {
+  const adults = Math.max(0, Math.floor(Number(item.adults) || 0));
+  const children = Math.max(0, Math.floor(Number(item.children) || 0));
+  const infants = Math.max(0, Math.floor(Number(item.infants) || 0));
+  const parts = [];
+  if (adults > 0) parts.push(`${adults} người lớn`);
+  if (children > 0) {
+    const childAgesFmt = formatChildAgesForEmail(item.childAgesText ?? item.childAges ?? '')
+      || String(item.childAgesRaw || '').trim();
+    parts.push(childAgesFmt ? `${children} trẻ em (${childAgesFmt})` : `${children} trẻ em`);
+  }
+  if (infants > 0) parts.push(`${infants} em bé`);
+  return parts.join(', ');
+}
+
+function getCustomerServiceTypeLabel(serviceType) {
+  const key = String(serviceType || 'hotel').trim().toLowerCase();
+  const map = {
+    hotel: 'Khách sạn',
+    voucher: 'Voucher',
+    car: 'Xe đưa đón',
+    ticket: 'Vé tham quan',
+    restaurant: 'Nhà hàng',
+    flight: 'Vé máy bay',
+    ticket_series: 'Series vé',
+    landtour: 'Tour / Landtour',
+    tour_guide: 'Hướng dẫn viên',
+    water: 'Nước uống',
+    mc: 'MC',
+    team_building: 'Team Building',
+    gala_dinner: 'Gala Dinner',
+    surcharge: 'Phụ thu',
+    other: 'Dịch vụ'
+  };
+  return map[key] || 'Dịch vụ';
+}
+
+function computeCustomerItemPricing(item = {}) {
+  const serviceType = String(item.serviceType || 'hotel').trim().toLowerCase();
+  const isHotel = serviceType === 'hotel';
+  const checkIn = String(item.checkIn || '').slice(0, 10);
+  const checkOut = String(item.checkOut || '').slice(0, 10);
+  const nights = Math.max(1, Number(item.nights) || diffIsoNightsClient(checkIn, checkOut) || 1);
+  const rawRoomLines = Array.isArray(item.roomLines) ? item.roomLines : [];
+  const rawSurcharges = Array.isArray(item.surcharges) ? item.surcharges : [];
+
+  const roomRows = [];
+  let roomSum = 0;
+  let hasRoomSell = false;
+  for (const rl of rawRoomLines) {
+    if (!rl || typeof rl !== 'object') continue;
+    const roomName = String(rl.roomName || rl.label || item.roomSummary || 'Hạng phòng tiêu chuẩn').trim();
+    const qty = Math.max(1, Math.floor(Number(rl.qty ?? rl.rooms ?? 1) || 1));
+    const lineNights = isHotel
+      ? Math.max(1, Number(rl.nights) || diffIsoNightsClient(rl.checkIn || checkIn, rl.checkOut || checkOut) || nights)
+      : Math.max(1, Number(rl.nights ?? rl.days ?? 1) || 1);
+    const bedLabel = formatBedLabelForCustomer(rl);
+    const unitSell = parsePosMoneyClient(
+      rl.sellPricePerNight ?? rl.unitSell ?? rl.unitSelling ?? rl.sellingPrice ?? rl.sellPrice
+    );
+    const explicitLineTotal = parsePosMoneyClient(rl.totalSellVnd ?? rl.lineSellTotal ?? rl.sellTotal);
+    const lineTotal = unitSell > 0 ? Math.round(unitSell * qty * lineNights) : explicitLineTotal;
+    if (lineTotal > 0) {
+      hasRoomSell = true;
+      roomSum += lineTotal;
+    }
+    roomRows.push({ roomName, qty, nights: lineNights, bedLabel, unitSell, lineTotal });
+  }
+
+  const surchargeRows = [];
+  let surchargeSum = 0;
+  for (const sc of rawSurcharges) {
+    if (!sc || typeof sc !== 'object') continue;
+    const label = String(sc.label || sc.type || 'Phụ thu').trim();
+    const qty = Math.max(1, Math.floor(Number(sc.qty ?? 1) || 1));
+    const scNights = Math.max(1, Math.floor(Number(sc.nights ?? sc.days ?? 1) || 1));
+    const unitLabel = String(sc.unitLabel || 'đêm').trim();
+    const unitSell = parsePosMoneyClient(
+      sc.unitSell ?? sc.unitSelling ?? sc.sellingPrice ?? sc.sellPrice ?? sc.unitPrice
+    );
+    const explicitScTotal = parsePosMoneyClient(sc.totalSellVnd ?? sc.lineSellTotal ?? sc.sellTotal);
+    const scTotal = unitSell > 0 ? Math.round(unitSell * qty * scNights) : explicitScTotal;
+    if (scTotal > 0) {
+      surchargeSum += scTotal;
+      surchargeRows.push({ label, qty, nights: scNights, unitLabel, unitSell, scTotal });
+    }
+  }
+
+  const totalRooms = isHotel
+    ? (roomRows.length
+      ? roomRows.reduce((s, r) => s + r.qty, 0)
+      : Math.max(0, Math.floor(Number(item.roomsCount) || 0)))
+    : 0;
+
+  let itemTotal = 0;
+  let itemUnitSellPerNight = 0;
+  if (hasRoomSell || surchargeSum > 0) {
+    itemTotal = roomSum + surchargeSum;
+  } else {
+    const itemPerNight = parsePosMoneyClient(item.sellPricePerNight);
+    if (itemPerNight > 0) {
+      itemUnitSellPerNight = itemPerNight;
+      itemTotal = Math.round(itemPerNight * Math.max(1, totalRooms || 1) * nights);
+    } else {
+      itemTotal = parsePosMoneyClient(
+        item.totalSellVnd
+          ?? item.lineSellTotal
+          ?? item.sellTotal
+          ?? item.sellingAmount
+          ?? item.sellAmount
+          ?? item.unitSell
+          ?? item.unitSelling
+          ?? item.sellingPrice
+          ?? item.sellPrice
+      );
+    }
+  }
+
+  return {
+    serviceType,
+    isHotel,
+    supplierName: String(item.supplierName || item.title || '').trim(),
+    checkIn,
+    checkOut,
+    serviceDate: String(item.serviceDate || item.flightDate || '').slice(0, 10),
+    nights,
+    totalRooms,
+    roomRows,
+    surchargeRows,
+    roomSum,
+    surchargeSum,
+    itemUnitSellPerNight,
+    itemTotal
+  };
+}
+
+export function buildCustomerEmailContent({ order = {}, items = [], leakedNotes = [] } = {}) {
+  const safeOrder = stripAccountingNoteObject(order && typeof order === 'object' ? order : {});
+  const orderCode = String(safeOrder.orderCode || '').trim().toUpperCase();
+  const rawList = Array.isArray(items) && items.length
+    ? items
+    : (Array.isArray(safeOrder.items) ? safeOrder.items : []);
+
+  const supplierEmailsToScrub = [];
+  const activeItems = [];
+  for (const it of rawList) {
+    if (!it || typeof it !== 'object' || it.isDeleted === true) continue;
+    if (it.verifiedSupplierEmail) supplierEmailsToScrub.push(String(it.verifiedSupplierEmail));
+    if (it.bookingEmailOverride) supplierEmailsToScrub.push(String(it.bookingEmailOverride));
+    if (Array.isArray(it.bookingCcOverride)) supplierEmailsToScrub.push(...it.bookingCcOverride.map(String));
+    if (Array.isArray(it.supplierCc)) supplierEmailsToScrub.push(...it.supplierCc.map(String));
+    const st = String(it.itemStatus || it.status || '').trim().toLowerCase();
+    const svType = String(it.serviceType || 'hotel').trim().toLowerCase();
+    if (st === 'cancelled' || st === 'deleted' || svType === 'group_commission') continue;
+    activeItems.push(it);
+  }
+
+  const scrubNeedles = [
+    order?.accountingNote,
+    order?.internalNote,
+    order?.supplierNote,
+    ...supplierEmailsToScrub,
+    ...(Array.isArray(leakedNotes) ? leakedNotes : [leakedNotes])
+  ].filter((x) => typeof x === 'string' && x.trim().length >= 3);
+
+  const computedItems = activeItems.map((it) => ({
+    raw: it,
+    calc: computeCustomerItemPricing(it)
+  }));
+
+  const primaryServiceName = String(
+    computedItems[0]?.calc?.supplierName
+      || safeOrder.primaryServiceName
+      || ''
+  ).trim();
+  const subjectServicePart = computedItems.length > 1
+    ? `${primaryServiceName || 'Nhiều dịch vụ'} (+${computedItems.length - 1} dịch vụ)`
+    : primaryServiceName;
+  const subjectRaw = ['TIMES TRAVEL', orderCode, subjectServicePart].filter(Boolean).join(' | ');
+
+  const rawGuestName = String(safeOrder.guestRepName || '').trim();
+  const hasNamedGuest = Boolean(rawGuestName && !/^chờ bổ sung$/i.test(rawGuestName));
+
+  const itemsSellSum = computedItems.reduce((sum, entry) => sum + entry.calc.itemTotal, 0);
+  const headerTotalRec = parsePosMoneyClient(safeOrder.totalReceivable);
+  const resolvedTotalReceivable = headerTotalRec > 0
+    ? headerTotalRec
+    : (itemsSellSum > 0 ? itemsSellSum : null);
+  const isPendingPrice = !(resolvedTotalReceivable > 0);
+  const actualReceived = Math.max(0, Math.round(Number(safeOrder.actualReceived) || 0));
+  const customerRefundPaid = Math.max(0, Math.round(Number(safeOrder.customerRefundPaid) || 0));
+  const netReceived = Math.max(0, actualReceived - customerRefundPaid);
+  const remainingReceivable = isPendingPrice
+    ? 0
+    : Math.max(0, resolvedTotalReceivable - netReceived);
+
+  const lines = [
+    hasNamedGuest ? `Kính gửi Anh/Chị ${rawGuestName},` : 'Kính gửi Quý khách,',
+    '',
+    hasNamedGuest
+      ? 'Times Travel gửi Anh/Chị thông tin đơn dịch vụ như sau:'
+      : 'Times Travel gửi Quý khách thông tin đơn dịch vụ như sau:',
+    '',
+    '1. THÔNG TIN DỊCH VỤ',
+    `Mã đơn: ${orderCode}`
+  ];
+
+  const appendServiceDetails = (entry, index, isMulti) => {
+    const it = entry.raw;
+    const c = entry.calc;
+    const name = c.supplierName || (c.isHotel ? 'Khách sạn' : 'Dịch vụ');
+    if (isMulti) {
+      lines.push('');
+      lines.push(`Dịch vụ ${index + 1}: ${name}`);
+    } else {
+      lines.push(`${getCustomerServiceTypeLabel(c.serviceType)}: ${name}`);
+    }
+
+    const ciIso = c.checkIn || (!isMulti ? String(safeOrder.checkIn || '').slice(0, 10) : '');
+    const coIso = c.checkOut || (!isMulti ? String(safeOrder.checkOut || '').slice(0, 10) : '');
+    const ciFmt = formatIsoDateVn(ciIso);
+    const coFmt = formatIsoDateVn(coIso);
+
+    if (c.isHotel) {
+      const effectiveNights = Math.max(1, Number(it.nights) || diffIsoNightsClient(ciIso, coIso) || c.nights || 1);
+      if (ciFmt) lines.push(`Nhận phòng: ${ciFmt}`);
+      if (coFmt) lines.push(`Trả phòng: ${coFmt} (${effectiveNights} đêm)`);
+      else if (effectiveNights > 0) lines.push(`Số đêm: ${effectiveNights} đêm`);
+
+      if (c.roomRows.length === 1) {
+        const r = c.roomRows[0];
+        lines.push(`Hạng phòng: ${r.roomName}`);
+        lines.push(`Số phòng: ${r.qty} phòng${r.bedLabel ? ` · ${r.bedLabel}` : ''}`);
+      } else if (c.roomRows.length > 1) {
+        const summaryDesc = c.roomRows
+          .map((r) => `${r.roomName} (${r.qty} phòng${r.bedLabel ? ` · ${r.bedLabel}` : ''})`)
+          .join('; ');
+        lines.push(`Hạng phòng: ${summaryDesc}`);
+        lines.push(`Số phòng: ${c.totalRooms} phòng`);
+      } else {
+        const fallbackRoom = String(it.roomSummary || safeOrder.roomSummary || '').trim();
+        if (fallbackRoom) lines.push(`Hạng phòng: ${fallbackRoom}`);
+        if (c.totalRooms > 0) lines.push(`Số phòng: ${c.totalRooms} phòng`);
+      }
+    } else {
+      const useDateFmt = formatIsoDateVn(c.serviceDate) || ciFmt;
+      if (ciFmt && coFmt && coFmt !== ciFmt) {
+        lines.push(`Ngày sử dụng: ${ciFmt} - ${coFmt}`);
+      } else if (useDateFmt) {
+        lines.push(`Ngày sử dụng: ${useDateFmt}`);
+      }
+      const desc = String(it.roomSummary || it.routeLabel || it.description || it.catalogProductName || '').trim();
+      if (desc && desc !== name) lines.push(`Chi tiết: ${desc}`);
+      const qty = Math.max(0, Math.floor(Number(it.ticketQty ?? it.quantity ?? it.qty ?? 0) || 0));
+      if (qty > 0) {
+        const defaultUnit = (c.serviceType === 'ticket' || c.serviceType === 'flight' || c.serviceType === 'ticket_series')
+          ? 'vé'
+          : (c.serviceType === 'car' ? 'xe' : (c.serviceType === 'voucher' ? 'voucher' : 'đơn vị'));
+        const unitLabel = String(it.unitLabel || defaultUnit).trim();
+        lines.push(`Số lượng: ${qty} ${unitLabel}`);
+      }
+    }
+
+    const paxStr = formatPaxForCustomer(it);
+    if (paxStr) lines.push(`Số khách: ${paxStr}`);
+  };
+
+  if (computedItems.length > 0) {
+    const isMulti = computedItems.length > 1;
+    computedItems.forEach((entry, idx) => appendServiceDetails(entry, idx, isMulti));
+  } else {
+    if (primaryServiceName) lines.push(`Dịch vụ: ${primaryServiceName}`);
+    const ciFmt = formatIsoDateVn(safeOrder.checkIn);
+    const coFmt = formatIsoDateVn(safeOrder.checkOut);
+    const fallbackNights = diffIsoNightsClient(safeOrder.checkIn, safeOrder.checkOut);
+    if (ciFmt) lines.push(`Nhận phòng: ${ciFmt}`);
+    if (coFmt) lines.push(`Trả phòng: ${coFmt}${fallbackNights > 0 ? ` (${fallbackNights} đêm)` : ''}`);
+    if (safeOrder.roomSummary) lines.push(`Hạng phòng: ${String(safeOrder.roomSummary).trim()}`);
+  }
+
+  lines.push('', '2. CHI PHÍ');
+
+  if (isPendingPrice) {
+    lines.push('TỔNG TIỀN ĐƠN: (Chưa có giá bán — vui lòng cập nhật giá bán trước khi gửi khách)');
+  } else if (computedItems.length <= 1) {
+    const only = computedItems[0]?.calc || null;
+    if (only && only.isHotel) {
+      if (only.roomRows.length === 1 && only.roomRows[0].unitSell > 0) {
+        const r = only.roomRows[0];
+        lines.push(`Đơn giá bán: ${formatVndDot(r.unitSell)}/phòng/đêm`);
+        lines.push(`Thành tiền: ${formatVndDot(r.unitSell)} × ${r.qty} phòng × ${r.nights} đêm = ${formatVndDot(r.lineTotal)}`);
+      } else if (only.roomRows.length > 1 && only.roomSum > 0) {
+        for (const r of only.roomRows) {
+          if (r.unitSell > 0) {
+            lines.push(`${r.roomName}: ${formatVndDot(r.unitSell)} × ${r.qty} phòng × ${r.nights} đêm = ${formatVndDot(r.lineTotal)}`);
+          } else if (r.lineTotal > 0) {
+            lines.push(`${r.roomName}: ${formatVndDot(r.lineTotal)}`);
+          }
+        }
+      } else if (only.itemUnitSellPerNight > 0) {
+        const rooms = Math.max(1, only.totalRooms || 1);
+        lines.push(`Đơn giá bán: ${formatVndDot(only.itemUnitSellPerNight)}/phòng/đêm`);
+        lines.push(`Thành tiền: ${formatVndDot(only.itemUnitSellPerNight)} × ${rooms} phòng × ${only.nights} đêm = ${formatVndDot(only.itemTotal)}`);
+      } else {
+        const baseAmt = only.roomSum > 0 ? only.roomSum : (only.itemTotal > 0 ? Math.max(0, only.itemTotal - only.surchargeSum) : resolvedTotalReceivable);
+        if (baseAmt > 0) lines.push(`Thành tiền: ${formatVndDot(baseAmt)}`);
+      }
+      for (const sc of only.surchargeRows) {
+        if (sc.unitSell > 0 && (sc.qty > 1 || sc.nights > 1)) {
+          lines.push(`Phụ thu (${sc.label}): ${formatVndDot(sc.unitSell)} × ${sc.qty} × ${sc.nights} ${sc.unitLabel} = ${formatVndDot(sc.scTotal)}`);
+        } else {
+          lines.push(`Phụ thu (${sc.label}): ${formatVndDot(sc.scTotal)}`);
+        }
+      }
+    } else if (only) {
+      const baseAmt = only.itemTotal > 0 ? Math.max(0, only.itemTotal - only.surchargeSum) : resolvedTotalReceivable;
+      if (baseAmt > 0) lines.push(`Thành tiền: ${formatVndDot(baseAmt)}`);
+      for (const sc of only.surchargeRows) {
+        if (sc.unitSell > 0 && (sc.qty > 1 || sc.nights > 1)) {
+          lines.push(`Phụ thu (${sc.label}): ${formatVndDot(sc.unitSell)} × ${sc.qty} × ${sc.nights} ${sc.unitLabel} = ${formatVndDot(sc.scTotal)}`);
+        } else {
+          lines.push(`Phụ thu (${sc.label}): ${formatVndDot(sc.scTotal)}`);
+        }
+      }
+    } else {
+      lines.push(`Thành tiền: ${formatVndDot(resolvedTotalReceivable)}`);
+    }
+
+    if (itemsSellSum > 0 && resolvedTotalReceivable !== itemsSellSum) {
+      const diff = resolvedTotalReceivable - itemsSellSum;
+      lines.push(`Điều chỉnh / Ưu đãi: ${diff < 0 ? '-' : '+'}${formatVndDot(Math.abs(diff))}`);
+    }
+    lines.push(`TỔNG TIỀN ĐƠN: ${formatVndDot(resolvedTotalReceivable)}`);
+    if (actualReceived > 0) {
+      lines.push(`Đã thu: ${formatVndDot(netReceived)}`);
+      lines.push(`Còn phải thu: ${formatVndDot(remainingReceivable)}`);
+    }
+  } else {
+    computedItems.forEach((entry, idx) => {
+      const c = entry.calc;
+      const label = `Dịch vụ ${idx + 1} (${c.supplierName || 'Dịch vụ'})`;
+      if (c.isHotel && c.roomRows.length === 1 && c.roomRows[0].unitSell > 0) {
+        const r = c.roomRows[0];
+        lines.push(`${label}: ${formatVndDot(r.unitSell)} × ${r.qty} phòng × ${r.nights} đêm = ${formatVndDot(r.lineTotal)}`);
+      } else if (c.isHotel && c.roomRows.length > 1 && c.roomSum > 0) {
+        lines.push(`${label}: ${formatVndDot(c.roomSum)}`);
+        for (const r of c.roomRows) {
+          if (r.unitSell > 0) {
+            lines.push(`  - ${r.roomName}: ${formatVndDot(r.unitSell)} × ${r.qty} phòng × ${r.nights} đêm = ${formatVndDot(r.lineTotal)}`);
+          } else if (r.lineTotal > 0) {
+            lines.push(`  - ${r.roomName}: ${formatVndDot(r.lineTotal)}`);
+          }
+        }
+      } else if (c.itemTotal > 0) {
+        const svcBase = Math.max(0, c.itemTotal - c.surchargeSum);
+        if (svcBase > 0) lines.push(`${label}: ${formatVndDot(svcBase)}`);
+      } else {
+        lines.push(`${label}: Bao gồm trong tổng đơn`);
+      }
+      for (const sc of c.surchargeRows) {
+        if (sc.unitSell > 0 && (sc.qty > 1 || sc.nights > 1)) {
+          lines.push(`Phụ thu (${sc.label}): ${formatVndDot(sc.unitSell)} × ${sc.qty} × ${sc.nights} ${sc.unitLabel} = ${formatVndDot(sc.scTotal)}`);
+        } else {
+          lines.push(`Phụ thu (${sc.label}): ${formatVndDot(sc.scTotal)}`);
+        }
+      }
+    });
+    if (itemsSellSum > 0 && resolvedTotalReceivable !== itemsSellSum) {
+      const diff = resolvedTotalReceivable - itemsSellSum;
+      lines.push(`Điều chỉnh / Ưu đãi: ${diff < 0 ? '-' : '+'}${formatVndDot(Math.abs(diff))}`);
+    }
+    lines.push(`TỔNG TIỀN ĐƠN: ${formatVndDot(resolvedTotalReceivable)}`);
+    if (actualReceived > 0) {
+      lines.push(`Đã thu: ${formatVndDot(netReceived)}`);
+      lines.push(`Còn phải thu: ${formatVndDot(remainingReceivable)}`);
+    }
+  }
+
+  lines.push(
+    '',
+    'Quý khách vui lòng kiểm tra thông tin và phản hồi nếu cần điều chỉnh.',
+    'Trân trọng cảm ơn!',
+    'Times Travel'
+  );
+
+  return {
+    subject: sanitizeCustomerEmailText(subjectRaw, scrubNeedles),
+    bodyText: sanitizeCustomerEmailText(lines.join('\n'), scrubNeedles),
+    totalReceivable: resolvedTotalReceivable,
+    isPendingPrice,
+    actualReceived,
+    netReceived,
+    remainingReceivable,
+    activeItemsCount: computedItems.length
+  };
 }
 
 function stripAccountingNoteObject(obj) {
@@ -282,10 +750,10 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
 
   async function loadAndRender() {
     const mySeq = ++loadSeq;
-    const itemId = currentItemId || String(orderItems[0]?.itemId || orderItems[0]?.id || '').trim();
+    let itemId = currentItemId || String(orderItems[0]?.itemId || orderItems[0]?.id || '').trim();
     currentItemId = itemId;
 
-    if (!orderCode || !itemId) {
+    if (!orderCode) {
       wrap.innerHTML = '';
       const err = doc.createElement('div');
       err.className = 'ops-alert ops-alert-red';
@@ -300,13 +768,53 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
     }
 
     try {
-      const shouldLoadOrderItems = (orderItems.length < 2 || showQuickOrderQr) && typeof ctx.client?.getOrderDetail === 'function';
-      const [previewRes, threadRes, detailRes] = await Promise.all([
+      let detailRes = null;
+      if (!itemId && typeof ctx.client?.getOrderDetail === 'function') {
+        detailRes = await ctx.client.getOrderDetail(orderCode).catch(() => null);
+        if (destroyed || mySeq !== loadSeq) return;
+        const fetchedCode = String(detailRes?.order?.orderCode || detailRes?.orderCode || '').trim().toUpperCase();
+        if (fetchedCode && fetchedCode !== orderCode.toUpperCase()) {
+          detailRes = null;
+        }
+        const preItems = Array.isArray(detailRes?.items)
+          ? detailRes.items
+          : (Array.isArray(detailRes?.order?.items) ? detailRes.order.items : []);
+        const activePre = preItems.filter((it) => it && String(it.itemStatus || it.status || '').toLowerCase() !== 'cancelled');
+        if (activePre.length > 0) {
+          orderItems = activePre;
+          itemId = String(activePre[0]?.itemId || activePre[0]?.id || '').trim();
+          currentItemId = itemId;
+        }
+      }
+
+      if (!itemId) {
+        wrap.innerHTML = '';
+        const err = doc.createElement('div');
+        err.className = 'ops-alert ops-alert-red';
+        err.textContent = 'Thiếu mã đơn hoặc mã dịch vụ để xem trước email.';
+        const backBtn = doc.createElement('button');
+        backBtn.type = 'button';
+        backBtn.className = 'ops-btn ops-btn-outline';
+        backBtn.textContent = 'Quay lại';
+        backBtn.addEventListener('click', goBack);
+        wrap.append(err, backBtn);
+        return;
+      }
+
+      const shouldFetchDetailNow = !detailRes && typeof ctx.client?.getOrderDetail === 'function';
+      const [previewRes, threadRes, fetchedDetailRes] = await Promise.all([
         ctx.client.previewBookingEmail({ orderCode, itemId, urgent: isUrgentItem(itemId), customNote }),
         isThreadMode ? ctx.client.getEmailThread(orderCode, itemId).catch(() => null) : Promise.resolve(null),
-        shouldLoadOrderItems ? ctx.client.getOrderDetail(orderCode).catch(() => null) : Promise.resolve(null)
+        shouldFetchDetailNow ? ctx.client.getOrderDetail(orderCode).catch(() => null) : Promise.resolve(null)
       ]);
       if (destroyed || mySeq !== loadSeq) return;
+
+      if (fetchedDetailRes) {
+        const fetchedCode = String(fetchedDetailRes?.order?.orderCode || fetchedDetailRes?.orderCode || '').trim().toUpperCase();
+        if (!fetchedCode || fetchedCode === orderCode.toUpperCase()) {
+          detailRes = fetchedDetailRes;
+        }
+      }
 
       if (detailRes) {
         const fetchedItems = Array.isArray(detailRes?.items)
@@ -1167,25 +1675,41 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       const switcherBar = buildSupplierSwitcherBar(itemId);
       card.append(purposeBar, missingGuestBox, alertsWrap, feedbackBox, threadBox, metaGroup, bodyField, divider, actionRow, pilotSimBar, footnote);
 
-      // ==================== TAB 2: GỬI KHÁCH (v9-06-email-khach.png) ====================
+      // ==================== TAB 2: GỬI KHÁCH (v6.11.53 #6 — Full Service & Pricing Breakdown) ====================
       const customerPanel = doc.createElement('div');
       customerPanel.setAttribute('data-email-panel', 'customer');
       customerPanel.style.display = 'flex';
       customerPanel.style.flexDirection = 'column';
       customerPanel.style.gap = '12px';
 
-      const resolvedCustTotalReceivable = detailOrderObj.totalReceivable !== undefined
-        ? detailOrderObj.totalReceivable
-        : params.totalReceivable;
-      const resolvedCustPricingStatus = detailOrderObj.pricingStatus
-        || params.pricingStatus
-        || (resolvedCustTotalReceivable === null ? 'PENDING_PRICE' : '');
+      let latestCustomerOrder = {
+        ...detailOrderObj,
+        orderCode: String(detailOrderObj.orderCode || orderCode).trim().toUpperCase(),
+        guestRepName: detailOrderObj.guestRepName || preview.guestRepName || '',
+        totalReceivable: detailOrderObj.totalReceivable !== undefined ? detailOrderObj.totalReceivable : params.totalReceivable,
+        pricingStatus: detailOrderObj.pricingStatus || params.pricingStatus || '',
+        actualReceived: detailOrderObj.actualReceived ?? params.actualReceived ?? 0,
+        remainingReceivable: detailOrderObj.remainingReceivable !== undefined ? detailOrderObj.remainingReceivable : params.remainingReceivable
+      };
+      let latestCustomerItems = orderItems.slice();
+      let builtCustomerInitial = buildCustomerEmailContent({
+        order: latestCustomerOrder,
+        items: latestCustomerItems,
+        leakedNotes: [leakedAccountingNote, latestCustomerOrder.internalNote, latestCustomerOrder.supplierNote]
+      });
+
+      const resolvedCustTotalReceivable = builtCustomerInitial.isPendingPrice
+        ? null
+        : builtCustomerInitial.totalReceivable;
+      const resolvedCustPricingStatus = builtCustomerInitial.isPendingPrice
+        ? 'PENDING_PRICE'
+        : 'COMPLETE';
       const custOrderMeta = {
         orderCode,
         pricingStatus: resolvedCustPricingStatus,
         totalReceivable: resolvedCustTotalReceivable,
-        actualReceived: detailOrderObj.actualReceived ?? params.actualReceived ?? 0,
-        remainingReceivable: detailOrderObj.remainingReceivable !== undefined ? detailOrderObj.remainingReceivable : params.remainingReceivable
+        actualReceived: builtCustomerInitial.actualReceived,
+        remainingReceivable: builtCustomerInitial.remainingReceivable
       };
       const qrGate = canGenerateOrderPaymentQr(custOrderMeta);
       let custIncludeQr = !isCtvSession && qrGate.allowed;
@@ -1373,7 +1897,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       custSubjInput.className = 'ops-input';
       custSubjInput.setAttribute('data-customer-field', 'subject');
       custSubjInput.disabled = isPersonaReadOnly;
-      custSubjInput.value = `TIMES TRAVEL | ${orderCode}`;
+      custSubjInput.value = builtCustomerInitial.subject;
       custSubjField.append(custSubjLbl, custSubjInput);
 
       const custBodyField = doc.createElement('div');
@@ -1386,7 +1910,10 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       custBodyEditor.className = 'ops-email-editor';
       custBodyEditor.setAttribute('data-customer-field', 'bodyText');
       custBodyEditor.readOnly = isPersonaReadOnly;
-      custBodyEditor.value = `Kính gửi Quý khách,\n\nTimes Travel gửi xác nhận thông tin đơn ${orderCode}.\nTrân trọng cảm ơn!`;
+      custBodyEditor.value = builtCustomerInitial.bodyText;
+      let customerContentManuallyEdited = false;
+      custSubjInput.addEventListener('input', () => { customerContentManuallyEdited = true; });
+      custBodyEditor.addEventListener('input', () => { customerContentManuallyEdited = true; });
       custBodyField.append(custBodyLbl, custBodyEditor);
 
       const custSigNote = doc.createElement('div');
@@ -1431,7 +1958,53 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       customerPanel.append(custPayCard, custMailCard);
 
       let customerPreviewLoaded = false;
-      async function loadCustomerPreviewOnce() {
+      let customerRefreshSeq = 0;
+
+      function applyLatestCustomerContent(nextOrder, nextItems) {
+        latestCustomerOrder = {
+          ...nextOrder,
+          orderCode: String(nextOrder?.orderCode || orderCode).trim().toUpperCase()
+        };
+        latestCustomerItems = Array.isArray(nextItems) ? nextItems : latestCustomerItems;
+        builtCustomerInitial = buildCustomerEmailContent({
+          order: latestCustomerOrder,
+          items: latestCustomerItems,
+          leakedNotes: [
+            leakedAccountingNote,
+            latestCustomerOrder.accountingNote,
+            latestCustomerOrder.internalNote,
+            latestCustomerOrder.supplierNote
+          ]
+        });
+        if (!customerContentManuallyEdited) {
+          custSubjInput.value = builtCustomerInitial.subject;
+          custBodyEditor.value = builtCustomerInitial.bodyText;
+        }
+        const nextTo = String(latestCustomerOrder.customerEmail || latestCustomerOrder.ctvEmail || '').trim().toLowerCase();
+        if (nextTo && !custToInput.value) custToInput.value = nextTo;
+      }
+
+      async function refreshCustomerPreviewData({ forceDetailRefresh = false } = {}) {
+        const myCustSeq = ++customerRefreshSeq;
+        if (forceDetailRefresh && typeof ctx.client?.getOrderDetail === 'function') {
+          try {
+            const freshDetail = await ctx.client.getOrderDetail(orderCode);
+            if (destroyed || mySeq !== loadSeq || myCustSeq !== customerRefreshSeq) return;
+            const freshOrder = freshDetail?.order || (freshDetail && freshDetail.orderCode ? freshDetail : null);
+            const freshCode = String(freshOrder?.orderCode || '').trim().toUpperCase();
+            if (freshOrder && (!freshCode || freshCode === orderCode.toUpperCase())) {
+              const rawFreshItems = Array.isArray(freshDetail?.items)
+                ? freshDetail.items
+                : (Array.isArray(freshOrder.items) ? freshOrder.items : latestCustomerItems);
+              const activeFreshItems = rawFreshItems.filter(
+                (it) => it && String(it.itemStatus || it.status || '').toLowerCase() !== 'cancelled'
+              );
+              applyLatestCustomerContent(freshOrder, activeFreshItems);
+            }
+          } catch (_) {
+            // Keep already-fetched latest detail
+          }
+        }
         if (customerPreviewLoaded || typeof ctx.client?.previewCustomerEmail !== 'function') return;
         customerPreviewLoaded = true;
         try {
@@ -1440,12 +2013,30 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             includeQr: custIncludeQr,
             ...(custIncludeQr && custQrAmount > 0 ? { qrAmount: custQrAmount } : {})
           });
-          if (destroyed || !cRes?.ok) return;
-          if (cRes.to && !custToInput.value) custToInput.value = cRes.to;
-          if (cRes.subject) custSubjInput.value = stripAccountingNoteFromEmailPreview(cRes.subject, leakedAccountingNote);
-          if (cRes.bodyText) custBodyEditor.value = stripAccountingNoteFromEmailPreview(cRes.bodyText, leakedAccountingNote);
+          if (destroyed || mySeq !== loadSeq || !cRes?.ok) return;
+          const respCode = String(cRes.orderCode || '').trim().toUpperCase();
+          if (respCode && respCode !== orderCode.toUpperCase()) return;
+          if (cRes.to && !custToInput.value) custToInput.value = String(cRes.to).trim().toLowerCase();
+          // Keep canonical 1:1 customer email format (do NOT overwrite with legacy sparse server text);
+          // only hydrate missing money metadata if getOrderDetail was unavailable.
+          if (
+            builtCustomerInitial.isPendingPrice
+            && Number(cRes.totalReceivable) > 0
+            && !detailRes
+          ) {
+            applyLatestCustomerContent(
+              {
+                ...latestCustomerOrder,
+                totalReceivable: Number(cRes.totalReceivable),
+                actualReceived: cRes.actualReceived ?? latestCustomerOrder.actualReceived,
+                remainingReceivable: cRes.remainingReceivable ?? latestCustomerOrder.remainingReceivable,
+                pricingStatus: 'COMPLETE'
+              },
+              latestCustomerItems
+            );
+          }
         } catch (_) {
-          // Keep safe client fallback preview
+          // Keep canonical client customer preview built from latest getOrderDetail
         }
       }
 
@@ -1463,11 +2054,17 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         sendCustBtn.disabled = true;
         sendCustBtn.textContent = 'Đang gửi...';
         try {
+          const scrubSendNeedles = [
+            leakedAccountingNote,
+            latestCustomerOrder.accountingNote,
+            latestCustomerOrder.internalNote,
+            latestCustomerOrder.supplierNote
+          ];
           const res = await ctx.client.sendCustomerEmail({
             orderCode,
             to,
-            subject: stripAccountingNoteFromEmailPreview(custSubjInput.value.trim(), leakedAccountingNote),
-            bodyText: stripAccountingNoteFromEmailPreview(custBodyEditor.value.trim(), leakedAccountingNote),
+            subject: sanitizeCustomerEmailText(custSubjInput.value.trim(), scrubSendNeedles),
+            bodyText: sanitizeCustomerEmailText(custBodyEditor.value.trim(), scrubSendNeedles),
             includeQr: custIncludeQr,
             ...(custIncludeQr && custQrAmount > 0 ? { qrAmount: custQrAmount } : {}),
             senderCompanyEmail: senderSelect.value || ''
@@ -1491,7 +2088,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         }
       });
 
-      function syncEmailTabView() {
+      function syncEmailTabView({ fromTabClick = false } = {}) {
         const isSup = activeEmailTab === 'supplier';
         tabSupplierBtn.classList.toggle('is-active', isSup);
         tabSupplierBtn.setAttribute('aria-selected', isSup ? 'true' : 'false');
@@ -1499,7 +2096,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         tabCustomerBtn.setAttribute('aria-selected', !isSup ? 'true' : 'false');
         card.hidden = !isSup;
         customerPanel.hidden = isSup;
-        if (!isSup) loadCustomerPreviewOnce();
+        if (!isSup) refreshCustomerPreviewData({ forceDetailRefresh: fromTabClick });
       }
       tabSupplierBtn.addEventListener('click', () => {
         activeEmailTab = 'supplier';
@@ -1507,9 +2104,9 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       });
       tabCustomerBtn.addEventListener('click', () => {
         activeEmailTab = 'customer';
-        syncEmailTabView();
+        syncEmailTabView({ fromTabClick: true });
       });
-      syncEmailTabView();
+      syncEmailTabView({ fromTabClick: false });
 
       if (switcherBar) wrap.append(head, emailTabsBar, switcherBar, customerPanel, card);
       else wrap.append(head, emailTabsBar, customerPanel, card);
