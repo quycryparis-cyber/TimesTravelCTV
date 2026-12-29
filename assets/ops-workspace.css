@@ -6723,3 +6723,548 @@ body.tt-ops-modal-open,
     width: 100%;
   }
 }
+
+/* ============================================================================
+ * Thẻ 33 M03 & M04 — Sales VAT Request Form (Chốt 10:51 Desktop 2-col / Mobile 1-block)
+ * ============================================================================ */
+
+:where(#tt-ops-root) .ops-vat-sales-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  border-radius: 16px;
+  border: 1px solid #E3E8E5;
+  background: #FFFFFF;
+}
+
+:where(#tt-ops-root) .ops-vat-order-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid #E2ECE7;
+  background: #F4F8F5;
+}
+
+:where(#tt-ops-root) .ops-vat-order-strip-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+:where(#tt-ops-root) .ops-vat-order-select-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+:where(#tt-ops-root) .ops-vat-order-code-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: #17483E;
+  color: #FFFFFF;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+:where(#tt-ops-root) .ops-vat-order-select {
+  min-width: 220px;
+  max-width: 100%;
+  flex: 1 1 220px;
+}
+
+:where(#tt-ops-root) .ops-vat-order-strip-sub {
+  font-size: 12.5px;
+  color: #526B64;
+}
+
+:where(#tt-ops-root) .ops-vat-order-strip-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+:where(#tt-ops-root) .ops-vat-max-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+}
+
+:where(#tt-ops-root) .ops-vat-max-label {
+  font-size: 11.5px;
+  color: #5C6F69;
+  font-weight: 600;
+}
+
+:where(#tt-ops-root) .ops-vat-max-value {
+  font-size: 16px;
+  font-weight: 800;
+  color: #17483E;
+  font-variant-numeric: tabular-nums;
+}
+
+:where(#tt-ops-root) .ops-vat-sales-form-el {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+:where(#tt-ops-root) .ops-vat-sales-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(300px, 0.92fr);
+  gap: 16px;
+  align-items: start;
+}
+
+:where(#tt-ops-root) .ops-vat-sales-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid #E4EBE7;
+  background: #FFFFFF;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-vat-sales-col-services {
+  background: #F9FBFA;
+  border-color: #DCE8E2;
+}
+
+:where(#tt-ops-root) .ops-vat-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+:where(#tt-ops-root) .ops-vat-col-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  color: #17483E;
+}
+
+:where(#tt-ops-root) .ops-vat-services-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+:where(#tt-ops-root) .ops-vat-services-count {
+  font-size: 13px;
+  font-weight: 700;
+  color: #526B64;
+}
+
+:where(#tt-ops-root) .ops-vat-services-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+:where(#tt-ops-root) .ops-vat-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #E8F3EE;
+  color: #17483E;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-vat-mob-detail-btn {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid #C8DDD5;
+  background: #FFFFFF;
+  color: #8E1B3E;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+:where(#tt-ops-root) .ops-vat-mst-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+:where(#tt-ops-root) .ops-vat-mst-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+:where(#tt-ops-root) .ops-vat-mst-feedback {
+  margin: 6px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+:where(#tt-ops-root) .ops-vat-mst-feedback-text {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-vat-company-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid #E4EBE7;
+  background: #FBFCFB;
+}
+
+:where(#tt-ops-root) .ops-vat-company-box.is-verified {
+  border-color: #BFE0D1;
+  background: #F4F8F5;
+}
+
+:where(#tt-ops-root) .ops-vat-company-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+:where(#tt-ops-root) .ops-vat-verified-label {
+  font-size: 12px;
+  font-weight: 800;
+  color: #17483E;
+}
+
+:where(#tt-ops-root) .ops-vat-manual-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #526B64;
+}
+
+:where(#tt-ops-root) .ops-vat-manual-link {
+  border: 0;
+  background: transparent;
+  color: #8E1B3E;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 4px;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-vat-manual-link:hover {
+  text-decoration: underline;
+}
+
+:where(#tt-ops-root) .ops-vat-field-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+:where(#tt-ops-root) .ops-vat-amount-input {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+:where(#tt-ops-root) .ops-vat-amount-warn {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+}
+
+:where(#tt-ops-root) .ops-vat-services-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: #5C6F69;
+}
+
+:where(#tt-ops-root) .ops-vat-services-compact {
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+}
+
+:where(#tt-ops-root) .ops-vat-services-compact-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+:where(#tt-ops-root) .ops-vat-services-compact-name {
+  color: #334155;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-vat-services-compact-amt {
+  color: #17483E;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-vat-service-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+:where(#tt-ops-root) .ops-vat-service-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid #E2ECE7;
+  background: #FFFFFF;
+}
+
+:where(#tt-ops-root) .ops-vat-service-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-vat-service-type {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #E8F3EE;
+  color: #17483E;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+:where(#tt-ops-root) .ops-vat-service-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #111827;
+}
+
+:where(#tt-ops-root) .ops-vat-service-meta,
+:where(#tt-ops-root) .ops-vat-service-date {
+  font-size: 12px;
+  color: #5C6F69;
+}
+
+:where(#tt-ops-root) .ops-vat-service-amt {
+  font-size: 14px;
+  font-weight: 800;
+  color: #17483E;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-vat-service-empty {
+  padding: 12px;
+  border-radius: 10px;
+  background: #FFFFFF;
+  border: 1px dashed #CBD9D2;
+  font-size: 12.5px;
+  color: #5C6F69;
+  text-align: center;
+}
+
+:where(#tt-ops-root) .ops-vat-services-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #D9E5DF;
+}
+
+:where(#tt-ops-root) .ops-vat-services-total-lbl {
+  font-size: 13px;
+  font-weight: 700;
+  color: #1F2937;
+}
+
+:where(#tt-ops-root) .ops-vat-services-total-val {
+  font-size: 16px;
+  font-weight: 800;
+  color: #17483E;
+  font-variant-numeric: tabular-nums;
+}
+
+:where(#tt-ops-root) .ops-vat-services-footnote {
+  margin: 0;
+  font-size: 12px;
+  color: #64748B;
+}
+
+:where(#tt-ops-root) .ops-vat-sales-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid #E8EEEC;
+}
+
+:where(#tt-ops-root) .ops-vat-lock-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: #526B64;
+  flex: 1 1 280px;
+}
+
+:where(#tt-ops-root) .ops-vat-sales-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+:where(#tt-ops-root) .ops-vat-steps-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #F9FBFA;
+  border: 1px solid #E5ECE8;
+}
+
+:where(#tt-ops-root) .ops-vat-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-vat-step-dot {
+  width: 10px;
+  height: 10px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: #CBD5E1;
+  flex-shrink: 0;
+}
+
+:where(#tt-ops-root) .ops-vat-step.is-active .ops-vat-step-dot {
+  background: #D97706;
+}
+
+:where(#tt-ops-root) .ops-vat-step.is-done .ops-vat-step-dot {
+  background: #17483E;
+}
+
+:where(#tt-ops-root) .ops-vat-step-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  font-size: 12px;
+  color: #64748B;
+}
+
+:where(#tt-ops-root) .ops-vat-step-text strong {
+  font-size: 12.5px;
+  color: #1F2937;
+}
+
+:where(#tt-ops-root) .ops-vat-step.is-active .ops-vat-step-text strong {
+  color: #9A3412;
+}
+
+@media (max-width: 900px) {
+  :where(#tt-ops-root) .ops-vat-sales-card {
+    padding: 14px;
+  }
+
+  :where(#tt-ops-root) .ops-vat-sales-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  :where(#tt-ops-root) .ops-vat-sales-col-services {
+    order: -1;
+    padding: 12px 14px;
+  }
+
+  :where(#tt-ops-root) .ops-vat-sales-col-form {
+    padding: 12px 14px;
+  }
+
+  :where(#tt-ops-root) .ops-vat-sync-pill {
+    display: none;
+  }
+
+  :where(#tt-ops-root) .ops-vat-mob-detail-btn {
+    display: inline-flex;
+  }
+
+  :where(#tt-ops-root) .ops-vat-services-sub,
+  :where(#tt-ops-root) .ops-vat-services-footnote {
+    display: none;
+  }
+
+  :where(#tt-ops-root) .ops-vat-services-compact {
+    display: flex;
+  }
+
+  :where(#tt-ops-root) .ops-vat-service-list {
+    display: none;
+  }
+
+  :where(#tt-ops-root) .ops-vat-sales-col-services.is-expanded .ops-vat-services-compact {
+    display: none;
+  }
+
+  :where(#tt-ops-root) .ops-vat-sales-col-services.is-expanded .ops-vat-service-list {
+    display: flex;
+  }
+
+  :where(#tt-ops-root) .ops-vat-field-row-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :where(#tt-ops-root) .ops-vat-sales-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  :where(#tt-ops-root) .ops-vat-sales-actions {
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  :where(#tt-ops-root) .ops-vat-sales-actions > .ops-btn {
+    flex: 1 1 auto;
+  }
+
+  :where(#tt-ops-root) .ops-vat-steps-bar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+}
