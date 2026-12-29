@@ -1,6 +1,6 @@
 {
-  "version": "6.11.52",
-  "releasedAt": "2026-12-29T22:05:00+07:00",
-  "updatedAt": "2026-12-29T15:05:00Z",
-  "notes": "v6.11.52: Xu ly nghiem thu v6.11.51 (M03/M04 het gian khung MST 224px & khoang trang mobile 280px + textarea tu xuong dong, M06 Ba Na Desktop khu lap dau cham phay/hoa-thuong, M07.5 QR PNG/UI du 3 dong kem ma don noi bo duoi cung) + M34.01 Facebook 6 phong cach (Hot Trend & Gia Shock, Desktop 3x2 / Mobile 2x3)"
+  "version": "6.11.53",
+  "releasedAt": "2026-12-29T23:16:00+07:00",
+  "updatedAt": "2026-12-29T16:16:00Z",
+  "notes": "v6.11.53: Xu ly 7 diem nghiem thu v6.11.52 (#1 QR 2 dong + dual-MIME/fallback iOS, #2 menu ... nen dac z-index 2500, #3 sua truc tiep bo nut Chinh sua/Dong + 1 nut Luu thay doi, #4 gon Chung tu cua don, #5 nut X xoa nhanh NCC 3 man, #6 tinh dung Tong phai thu khi thieu NET + mau email gui khach day du, #7 modal Dat lich thanh toan NCC 2 dong Mobile)"
 }
