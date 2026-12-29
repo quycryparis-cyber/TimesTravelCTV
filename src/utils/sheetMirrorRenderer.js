@@ -936,15 +936,63 @@ function parseCleanRoomPriceVnd(rawText) {
   return { n, sf: m[2] ? m[2] : '' };
 }
 
+function extractSubAreaBridgeInfo(blk) {
+  if (!blk || typeof blk !== 'object') return null;
+  if (blk.type === 'section_header' || blk.type === 'program_banner') {
+    const rawTxt = cleanMultiline(blk.text || '');
+    if (!rawTxt || rawTxt.length > 220) return null;
+    const lines = rawTxt.split('\n').map((s) => s.trim()).filter(Boolean);
+    if (!lines.length || lines.length > 2) return null;
+    if (lines[0].length > 90 || /^[-•+*]\s/.test(lines[0])) return null;
+    const folded0 = foldAsciiMirror(lines[0]);
+    const foldedAll = foldAsciiMirror(rawTxt);
+    if (!folded0) return null;
+    if (SUB_AREA_DISALLOW_RE.test(folded0)) return null;
+    if (lines.length === 1 && SUB_AREA_DISALLOW_RE.test(foldedAll)) return null;
+    return {
+      text: rawTxt,
+      bg: blk.bg || '',
+      fg: blk.fg || '',
+      b: blk.b !== undefined ? (blk.b ? 1 : 0) : 1,
+      i: blk.i ? 1 : 0,
+      a: blk.a || (lines.length === 2 ? 'c' : 'l'),
+      fs: blk.fs,
+      ff: blk.ff || blk.fontFamily || ''
+    };
+  }
+  if (blk.type === 'text_block' && Array.isArray(blk.lines) && blk.lines.length >= 1 && blk.lines.length <= 2) {
+    const lineObjs = blk.lines.map((ln) => (typeof ln === 'string' ? { t: ln } : (ln || {})));
+    const combined = cleanMultiline(lineObjs.map((l) => String(l.t || '')).filter(Boolean).join('\n'));
+    if (!combined || combined.length > 220) return null;
+    const lines = combined.split('\n').map((s) => s.trim()).filter(Boolean);
+    if (!lines.length || lines.length > 2) return null;
+    if (lines[0].length > 90 || /^[-•+*]\s/.test(lines[0])) return null;
+    const firstObj = lineObjs[0] || {};
+    const hasHeadingSignal = Boolean(
+      firstObj.b
+      || hasNonWhiteBg(firstObj.bg)
+      || (lines[0] === lines[0].toUpperCase() && /[A-ZÀ-Ỹ]/.test(lines[0]))
+    );
+    if (!hasHeadingSignal) return null;
+    const folded0 = foldAsciiMirror(lines[0]);
+    if (!folded0 || SUB_AREA_DISALLOW_RE.test(folded0)) return null;
+    if (lines.length === 1 && SUB_AREA_DISALLOW_RE.test(foldAsciiMirror(combined))) return null;
+    return {
+      text: combined,
+      bg: firstObj.bg || '',
+      fg: firstObj.fg || '',
+      b: firstObj.b !== undefined ? (firstObj.b ? 1 : 0) : 1,
+      i: firstObj.i ? 1 : 0,
+      a: firstObj.a || (hasNonWhiteBg(firstObj.bg) ? 'c' : 'l'),
+      fs: firstObj.fs,
+      ff: firstObj.ff || firstObj.fontFamily || ''
+    };
+  }
+  return null;
+}
+
 function isRoomSubAreaHeaderBlock(blk) {
-  if (!blk || (blk.type !== 'section_header' && blk.type !== 'program_banner')) return false;
-  const rawTxt = cleanSingleLine(blk.text || '');
-  if (!rawTxt || rawTxt.length > 90) return false;
-  if (rawTxt.includes('\n')) return false;
-  const folded = foldAsciiMirror(rawTxt);
-  if (!folded) return false;
-  if (SUB_AREA_DISALLOW_RE.test(folded)) return false;
-  return true;
+  return Boolean(extractSubAreaBridgeInfo(blk));
 }
 
 function tableHasRoomPrices(blk) {
@@ -1115,24 +1163,25 @@ function coalesceSplitRoomRateBlocks(rawBlocks, palette) {
       const b1 = rawBlocks[j];
       const b2 = rawBlocks[j + 1];
 
-      // Pattern 1: [roomTable] + [sub-area section_header/program_banner] + [continuation table]
-      if (isRoomSubAreaHeaderBlock(b1) && canCoalesceNextRoomTable(merged, b2, prevCtx)) {
+      // Pattern 1: [roomTable] + [sub-area section_header/program_banner/text_block] + [continuation table]
+      const bridgeInfo = extractSubAreaBridgeInfo(b1);
+      if (bridgeInfo && canCoalesceNextRoomTable(merged, b2, prevCtx)) {
         const nextCols = placeRowCellsWithColIndex(b2.rows).colCount;
         const spanCols = Math.max(prevCtx.colCount, nextCols);
         const subStyleIdx = internPaletteStyleObj(palette, {
-          bg: b1.bg || '',
-          fg: b1.fg || '',
-          b: b1.b !== undefined ? (b1.b ? 1 : 0) : 1,
-          i: b1.i ? 1 : 0,
-          a: b1.a || 'l',
-          fs: b1.fs,
-          ff: b1.ff || b1.fontFamily || '',
+          bg: bridgeInfo.bg || '',
+          fg: bridgeInfo.fg || '',
+          b: bridgeInfo.b,
+          i: bridgeInfo.i,
+          a: bridgeInfo.a || 'l',
+          fs: bridgeInfo.fs,
+          ff: bridgeInfo.ff || '',
           bd: 15
         });
         merged.rows.push([
           {
             c: 0,
-            t: cleanMultiline(b1.text || ''),
+            t: cleanMultiline(bridgeInfo.text || ''),
             cs: spanCols,
             rs: 1,
             s: subStyleIdx,

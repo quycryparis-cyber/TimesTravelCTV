@@ -7733,9 +7733,18 @@ export function createBenchmarkHub(host, opts) {
         for (let k = startIdx + 1; k < mirrorBlocks.length; k++) {
           const nxt = mirrorBlocks[k];
           if (!nxt || !nxt.type) continue;
-          if (nxt.type === 'program_banner' || nxt.type === 'text_block') return false;
+          if (nxt.type === 'program_banner') return false;
+          if (nxt.type === 'text_block') {
+            const lines = Array.isArray(nxt.lines) ? nxt.lines : [];
+            const txt0 = typeof lines[0] === 'string' ? lines[0] : String(lines[0]?.t || '');
+            const firstLine = txt0.split('\n')[0].trim();
+            if (lines.length <= 2 && firstLine && firstLine.length <= 85 && !/^[-•+*]\s/.test(firstLine) && !MIRROR_POLICY_HDR_RE.test(normalize(firstLine))) {
+              continue;
+            }
+            return false;
+          }
           if (nxt.type === 'section_header') {
-            const folded = normalize(nxt.text || '');
+            const folded = normalize((nxt.text || '').split('\n')[0] || '');
             if (MIRROR_POLICY_HDR_RE.test(folded)) return false;
             continue;
           }
