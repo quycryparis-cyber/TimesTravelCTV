@@ -292,14 +292,18 @@ export async function fsRunQuery(
         if (d.id && !byId.has(d.id)) byId.set(d.id, d);
       }
     }
-    return { docs: Array.from(byId.values()).slice(0, safeLimit), driver: 'run_query' };
+    const outDocs = Array.from(byId.values()).slice(0, safeLimit);
+    return { docs: outDocs, driver: 'run_query', truncated: byId.size >= safeLimit };
   } catch (err) {
     if (!fallbackToBounded) throw err;
+    const effectiveFallbackMaxDocs = Math.max(safeLimit, Number(maxFallbackDocs) || 1200);
+    const fallbackPageSize = Math.min(500, Math.max(300, Math.ceil(effectiveFallbackMaxDocs / 4)));
+    const fallbackMaxPages = Math.max(4, Math.min(8, Math.ceil(effectiveFallbackMaxDocs / fallbackPageSize) + 1));
     const allDocs = await listCollectionBounded(
       env,
       saToken,
       collection,
-      { maxPages: 4, pageSize: 300, maxDocs: maxFallbackDocs },
+      { maxPages: fallbackMaxPages, pageSize: fallbackPageSize, maxDocs: effectiveFallbackMaxDocs },
       fetcher
     );
     const wantedSet = new Set(targetValues.map((v) => String(v)));
@@ -309,7 +313,12 @@ export async function fsRunQuery(
       if (cleanOp === 'EQUAL') return String(actual ?? '') === String(targetValues[0] ?? '');
       return true;
     });
-    return { docs: matched.slice(0, safeLimit), driver: 'fallback_bounded' };
+    const outDocs = matched.slice(0, safeLimit);
+    return {
+      docs: outDocs,
+      driver: 'fallback_bounded',
+      truncated: matched.length >= safeLimit || allDocs.length >= effectiveFallbackMaxDocs
+    };
   }
 }
 
@@ -637,6 +646,8 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
         canCreateOutsideVoucher: true,
         canApprovePaymentVoucher: false,
         canDisburseApprovedPayment: false,
+        canCreateDisbursementProposal: Boolean(laPerms.col_BY === true || laPerms.canCreateDisbursementProposal === true),
+        canClassifyCashflow: Boolean(laPerms.col_BZ === true || laPerms.canClassifyCashflow === true),
         canLockCtvOrderLoyalty: laPerms.canLockCtvOrderLoyalty !== false,
         canResolveAccountingEditRequest: true,
         canSeeActualPaid: true,
@@ -820,6 +831,16 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     canCreateOutsideVoucher,
     canApprovePaymentVoucher,
     canDisburseApprovedPayment,
+    canCreateDisbursementProposal: Boolean(
+      isSuperAdmin
+      || perms.col_BY === true
+      || perms.canCreateDisbursementProposal === true
+    ),
+    canClassifyCashflow: Boolean(
+      isSuperAdmin
+      || perms.col_BZ === true
+      || perms.canClassifyCashflow === true
+    ),
     canLockCtvOrderLoyalty,
     canResolveAccountingEditRequest: isStrictAccountant,
     canSeeActualPaid,
@@ -990,8 +1011,16 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       canManageVatInvoice: p75.canManageVatInvoice === true,
       canIssueVat: p75.canManageVatInvoice === true,
       canRequestVatInvoice: p75.canRequestVatInvoice === true,
-      canCreateDisbursementProposal: p75.canCreateDisbursementProposal === true,
-      canClassifyCashflow: p75.canClassifyCashflow === true,
+      canCreateDisbursementProposal: Boolean(
+        isSuperAdmin75
+        || p75.canCreateDisbursementProposal === true
+        || p75.col_BY === true
+      ),
+      canClassifyCashflow: Boolean(
+        isSuperAdmin75
+        || p75.canClassifyCashflow === true
+        || p75.col_BZ === true
+      ),
       canManagePaymentUnc: p75.canManagePaymentUnc === true,
       canExecutePayment: p75.canManagePaymentUnc === true,
       canDisbursePayment: p75.canManagePaymentUnc === true,
@@ -1527,9 +1556,43 @@ export function appendOpsAuditInTx(tx, { actor, action, entityType, entityId, da
 /**
  * Allocate next atomic sequential number inside a Firestore transaction.
  */
-export async function nextOpsCounterInTx(tx, env, dataEnv, prefix, { defaultStart = 1001 } = {}) {
-  const batch = await allocateCounterBatchInTx(tx, env, dataEnv, prefix, 1, { defaultStart });
+export async function nextOpsCounterInTx(tx, env, dataEnv, prefix, { defaultStart = 1001, padWidth = 0, formatFn = null } = {}) {
+  const batch = await allocateCounterBatchInTx(tx, env, dataEnv, prefix, 1, { defaultStart, padWidth, formatFn });
   return batch[0];
+}
+
+/**
+ * Unified canonical PC counter allocator (Thẻ 32 M07):
+ *   - Uses single monotonic counter doc `${dataEnv}_${cleanPrefix}` (defaultStart: 1, padWidth: 4, NEVER resets yearly).
+ *   - Formats PC0001..PC9999 -> PC10000 automatically when exceeding 9999.
+ *   - Single tx.batchGet + tx.set for count >= 1 (0 extra subrequests).
+ */
+export async function allocateCanonicalPcBatchInTx(tx, env, dataEnv, prefixPc = 'PC', count = 1) {
+  const cleanPrefix = String(prefixPc || 'PC')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8) || 'PC';
+  const n = Math.max(0, Math.floor(Number(count) || 0));
+  if (n <= 0) return [];
+  if (n === 1) {
+    const single = await nextOpsCounterInTx(tx, env, dataEnv, cleanPrefix, { defaultStart: 1, padWidth: 4 });
+    return [single];
+  }
+  return allocateCounterBatchInTx(tx, env, dataEnv, cleanPrefix, n, { defaultStart: 1, padWidth: 4 });
+}
+
+/**
+ * Unified canonical DNC (Disbursement Proposal) counter allocator (Thẻ 32 M07):
+ *   - Formats DNC0001..DNC9999 -> DNC10000 (defaultStart: 1, padWidth: 4, NEVER resets yearly).
+ */
+export async function allocateCanonicalDncInTx(tx, env, dataEnv, prefixDnc = 'DNC') {
+  const cleanPrefix = String(prefixDnc || 'DNC')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8) || 'DNC';
+  return nextOpsCounterInTx(tx, env, dataEnv, cleanPrefix, { defaultStart: 1, padWidth: 4 });
 }
 
 /**

@@ -1000,6 +1000,206 @@ export function assertOrderLoyaltyLocker(actor, corsHeaders = {}, opts = {}) {
   );
 }
 
+/**
+ * 9. v6.11.46 (Thẻ 32 — Prompt 1/3 Wave 0 Explicit 78-col M07 & M05 Guards)
+ */
+function isReadOnlyPilotActorGuard(actor) {
+  if (!actor || typeof actor !== 'object') return true;
+  if (actor.isPilotInteractiveTest === true && actor.isPersonaReadOnly === false) {
+    return false;
+  }
+  return Boolean(
+    actor.isPersonaReadOnly === true
+    || actor.isPersonaPreview === true
+    || actor.pilotPersonaActive === 'accountant'
+    || actor.pilotPersonaActive === 'accountant_general'
+    || actor.pilotPersonaActive === 'accountant_tax'
+    || actor.pilotPersonaActive === 'accountant_payment'
+    || actor.pilotPersonaActive === 'founder'
+    || actor.pilotPersonaActive === 'ceo'
+  );
+}
+
+function isRealFounderOrSuperAdminGuard(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (isReadOnlyPilotActorGuard(actor)) return false;
+  if (actor.pilotPersonaActive) return false;
+  const email = String(actor.email || '').trim().toLowerCase();
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || role === 'super_admin'
+    || role === 'founder'
+    || email === SUPER_ADMIN_EMAIL
+    || email === 'founder@timestravel.vn'
+  );
+}
+
+/**
+ * M07 BY guard: ONLY real Founder/SuperAdmin OR explicit BY === true (canCreateDisbursementProposal).
+ */
+export function canCreateDisbursementProposalActor(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (isReadOnlyPilotActorGuard(actor)) return false;
+  if (isRealFounderOrSuperAdminGuard(actor)) return true;
+  return Boolean(
+    actor.canCreateDisbursementProposal === true
+    || actor.permissions?.canCreateDisbursementProposal === true
+    || actor.permissions?.col_BY === true
+  );
+}
+
+/**
+ * M07 BT guard: ONLY real Founder/SuperAdmin OR explicit BT === true (canApproveDisbursement).
+ */
+export function canApproveDisbursementActor(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (isReadOnlyPilotActorGuard(actor)) return false;
+  if (isRealFounderOrSuperAdminGuard(actor)) return true;
+  return Boolean(
+    actor.canApproveDisbursement === true
+    || actor.permissions?.canApproveDisbursement === true
+    || actor.permissions?.col_BT === true
+  );
+}
+
+/**
+ * M07 AO guard: ONLY real Founder/SuperAdmin OR explicit AO === true (canCreatePaymentVoucher).
+ * HARD-BLOCKS NV007 / Payment Accountant from issuing or exporting PC vouchers even if misconfigured!
+ */
+export function canIssuePaymentVoucherActor(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (isReadOnlyPilotActorGuard(actor)) return false;
+  if (isRealFounderOrSuperAdminGuard(actor)) return true;
+  const sid = String(actor.staffId || '').trim().toUpperCase();
+  const subrole = resolveAccountingSubrole(actor);
+  if (
+    sid === 'NV007'
+    || actor.isPaymentAccountant === true
+    || subrole === ACCOUNTING_SUBROLES.PAYMENT
+  ) {
+    return false;
+  }
+  return Boolean(
+    actor.canCreatePaymentVoucher === true
+    || actor.permissions?.canCreatePaymentVoucher === true
+    || actor.permissions?.col_AO === true
+  );
+}
+
+/**
+ * M07 BZ guard: ONLY real Founder/SuperAdmin OR explicit BZ === true (canClassifyCashflow).
+ */
+export function canClassifyCashflowActor(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (isReadOnlyPilotActorGuard(actor)) return false;
+  if (isRealFounderOrSuperAdminGuard(actor)) return true;
+  return Boolean(
+    actor.canClassifyCashflow === true
+    || actor.permissions?.canClassifyCashflow === true
+    || actor.permissions?.col_BZ === true
+  );
+}
+
+/**
+ * M05 Test-data flag guard: EXCLUSIVELY real Founder/SuperAdmin (NEVER Pilot Read-Only or Persona).
+ */
+export function canManageTestDataFlagActor(actor) {
+  return isRealFounderOrSuperAdminGuard(actor);
+}
+
+export function assertCanCreateDisbursementProposal(actor, corsHeaders = {}) {
+  if (!actor || typeof actor !== 'object') {
+    return new Response(JSON.stringify({ ok: false, error: 'AUTH_REQUIRED', message: 'Vui lòng đăng nhập để tiếp tục.' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
+    });
+  }
+  if (canCreateDisbursementProposalActor(actor)) return null;
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: 'DISBURSEMENT_PROPOSAL_CREATE_FORBIDDEN',
+      message: 'Tài khoản không có quyền tạo đề nghị chi (cột BY).'
+    }),
+    { status: 403, headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) } }
+  );
+}
+
+export function assertCanApproveDisbursement(actor, corsHeaders = {}) {
+  if (!actor || typeof actor !== 'object') {
+    return new Response(JSON.stringify({ ok: false, error: 'AUTH_REQUIRED', message: 'Vui lòng đăng nhập để tiếp tục.' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
+    });
+  }
+  if (canApproveDisbursementActor(actor)) return null;
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: 'DISBURSEMENT_APPROVAL_FORBIDDEN',
+      message: 'Chỉ Founder hoặc nhân sự có quyền Duyệt chi (cột BT) mới được duyệt hoặc trả lại đề nghị chi.'
+    }),
+    { status: 403, headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) } }
+  );
+}
+
+export function assertCanIssuePaymentVoucher(actor, corsHeaders = {}) {
+  if (!actor || typeof actor !== 'object') {
+    return new Response(JSON.stringify({ ok: false, error: 'AUTH_REQUIRED', message: 'Vui lòng đăng nhập để tiếp tục.' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
+    });
+  }
+  if (canIssuePaymentVoucherActor(actor)) return null;
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: 'PAYMENT_VOUCHER_ISSUE_FORBIDDEN',
+      message: 'Tài khoản không có quyền lập hoặc xuất phiếu chi (cột AO).'
+    }),
+    { status: 403, headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) } }
+  );
+}
+
+export function assertCanClassifyCashflow(actor, corsHeaders = {}) {
+  if (!actor || typeof actor !== 'object') {
+    return new Response(JSON.stringify({ ok: false, error: 'AUTH_REQUIRED', message: 'Vui lòng đăng nhập để tiếp tục.' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
+    });
+  }
+  if (canClassifyCashflowActor(actor)) return null;
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: 'CASHFLOW_CLASSIFY_FORBIDDEN',
+      message: 'Tài khoản không có quyền phân loại thu/chi (cột BZ).'
+    }),
+    { status: 403, headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) } }
+  );
+}
+
+export function assertCanManageTestDataFlag(actor, corsHeaders = {}) {
+  if (!actor || typeof actor !== 'object') {
+    return new Response(JSON.stringify({ ok: false, error: 'AUTH_REQUIRED', message: 'Vui lòng đăng nhập để tiếp tục.' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) }
+    });
+  }
+  if (canManageTestDataFlagActor(actor)) return null;
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: 'TEST_DATA_FLAG_FOUNDER_ONLY',
+      message: 'Chỉ Founder hoặc SuperAdmin thực mới được gắn hoặc gỡ cờ dữ liệu TEST.'
+    }),
+    { status: 403, headers: { 'Content-Type': 'application/json; charset=utf-8', ...(corsHeaders || {}) } }
+  );
+}
+
 export {
   ACCOUNTING_SUBROLES,
   resolveAccountingSubrole,

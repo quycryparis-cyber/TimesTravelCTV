@@ -1799,4 +1799,80 @@ export class OpsClient {
       body: { action: 'backfill_ctv_request_short_codes', ...p }
     });
   }
+
+  // v6.11.46 (Thẻ 32 — Prompt 1/3 Wave 0 Frozen Client Contracts: M05, M07, M08)
+  listDisbursementProposals(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-vouchers', {
+      method: 'POST',
+      body: { action: 'list_disbursement_proposals', ...p }
+    });
+  }
+  saveDisbursementProposal(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `dnc_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-vouchers', {
+      method: 'POST',
+      body: { action: 'save_disbursement_proposal', ...p, clientRequestId }
+    });
+  }
+  submitDisbursementProposal(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `dncsub_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-vouchers', {
+      method: 'POST',
+      body: { action: 'submit_disbursement_proposal', ...p, clientRequestId }
+    });
+  }
+  returnDisbursementProposal(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-vouchers', {
+      method: 'POST',
+      body: { action: 'return_disbursement_proposal', ...p }
+    });
+  }
+  approveDisbursementProposal(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `dncapp_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-vouchers', {
+      method: 'POST',
+      body: { action: 'approve_disbursement_proposal', ...p, clientRequestId }
+    });
+  }
+  issuePcFromDisbursementProposal(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const clientRequestId = p.clientRequestId || `dncpc_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-vouchers', {
+      method: 'POST',
+      body: { action: 'issue_pc_from_disbursement_proposal', ...p, clientRequestId }
+    });
+  }
+  setTestDataFlag(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-vouchers', {
+      method: 'POST',
+      body: { action: 'set_test_data_flag', ...p }
+    });
+  }
+  listCashflowClassify(params = {}) {
+    const p = params && typeof params === 'object' ? { ...params } : {};
+    return this._request('/api/ops-reconcile', {
+      method: 'POST',
+      body: { action: 'list_cashflow_classify', ...p }
+    });
+  }
+  saveCashflowClassify(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-reconcile', {
+      method: 'POST',
+      body: { action: 'save_cashflow_classify', ...p }
+    });
+  }
+  // Backward-friendly aliases matching debate_r2_B naming for Wave 1 UI workers
+  listCashflowClassifyItems(params = {}) {
+    return this.listCashflowClassify(params);
+  }
+  saveCashflowClassifyCategory(payload = {}) {
+    return this.saveCashflowClassify(payload);
+  }
 }

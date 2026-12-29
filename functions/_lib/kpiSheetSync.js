@@ -11,7 +11,7 @@
  *   - Reverse sync to '_WEB_KPI_SYNC_2027' defaults to Fail-Closed Dry-Run (writeEnabled === false) until EXT-03 approval,
  *     and NEVER touches main tabs, columns F/G/H/I, 2026 rows, or formula cells ('=').
  */
-import { formatCanonicalBranchCode, sanitizeOpsText } from './opsSchema.js';
+import { formatBranchDisplayLabel, formatCanonicalBranchCode, sanitizeOpsText } from './opsSchema.js';
 import {
   MAPPING_CONFLICT_CODES,
   MAPPING_RECORD_STATUS,
@@ -25,10 +25,17 @@ import {
 
 export const CASHFLOW_2026_2027_SHEET_ID = '1T5Jkt4nHf5FEMAeOY_zwNDlb5euHdhwfHSzxTG3kuGk';
 export const CASHFLOW_KPI_TAB_GID = '2026102601';
+export const CASHFLOW_KPI_TAB_NAME = 'KPI và hoa hồng';
 export const CASHFLOW_KPI_EFFECTIVE_YM = '2027-01';
+export const CASHFLOW_KPI_ROW68_HEADER_ROW = 68;
+export const CASHFLOW_KPI_ROW68_FIRST_DATA_ROW = 69;
+export const CASHFLOW_KPI_ROW68_READ_RANGE = 'A68:E2500';
 export const WEB_KPI_SYNC_TAB_NAME = '_WEB_KPI_SYNC_2027';
 
-export const FORBIDDEN_CASHFLOW_MUTATION_COLS = Object.freeze(['F', 'G', 'H', 'I']);
+// Locked 21 columns F..Z (Thẻ 32 M03: Web may ONLY mutate col E on rows >= 69 for ym >= 2027-01)
+export const FORBIDDEN_CASHFLOW_MUTATION_COLS = Object.freeze([
+  'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z'
+]);
 
 function foldHeader(raw) {
   return String(raw ?? '')
@@ -42,12 +49,32 @@ function foldHeader(raw) {
 }
 
 export function normalizePeriodYm(raw) {
-  const m = /^(\d{4})-(\d{1,2})/.exec(String(raw || '').trim());
-  if (!m) return '';
-  const yr = Number(m[1]);
-  const mo = Number(m[2]);
-  if (!Number.isFinite(yr) || mo < 1 || mo > 12) return '';
-  return `${yr}-${String(mo).padStart(2, '0')}`;
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const m = /^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?/.exec(s);
+  if (m) {
+    const yr = Number(m[1]);
+    const mo = Number(m[2]);
+    if (Number.isFinite(yr) && mo >= 1 && mo <= 12) {
+      return `${yr}-${String(mo).padStart(2, '0')}`;
+    }
+  }
+  const mMy = /^(?:T)?(\d{1,2})[/-](\d{4})$/i.exec(s);
+  if (mMy) {
+    const mo = Number(mMy[1]);
+    const yr = Number(mMy[2]);
+    if (Number.isFinite(yr) && mo >= 1 && mo <= 12) {
+      return `${yr}-${String(mo).padStart(2, '0')}`;
+    }
+  }
+  return '';
+}
+
+export function buildKpiCompositeKey(staffId = '', branchCode = '') {
+  const sid = sanitizeOpsText(staffId, 32).toUpperCase();
+  if (!sid) return '';
+  const bc = formatCanonicalBranchCode(branchCode) || sanitizeOpsText(branchCode, 24).toUpperCase() || 'ALL';
+  return `${sid}__${bc}`;
 }
 
 /**
@@ -159,11 +186,13 @@ function detectStaffIdFromCell(raw) {
 export function parseCashflowKpiSheetRows(rawRows = [], {
   targetYear = 2027,
   headerHintRow = 68,
+  startRowNumber = 1,
   sheetId = CASHFLOW_2026_2027_SHEET_ID,
   gid = CASHFLOW_KPI_TAB_GID
 } = {}) {
   const rows = Array.isArray(rawRows) ? rawRows : [];
   const yr = Math.max(2027, Math.min(2035, Math.floor(Number(targetYear) || 2027)));
+  const baseStartRow = Math.max(1, Math.floor(Number(startRowNumber) || 1));
   const warnings = [];
   const duplicateStaffIds = [];
 
@@ -171,19 +200,243 @@ export function parseCashflowKpiSheetRows(rawRows = [], {
     return {
       ok: false,
       errorCode: 'KPI_SHEET_EMPTY',
+      tableFormat: 'unknown',
       sheetId,
       gid,
       targetYear: yr,
       headerRowIndex: -1,
       unitIsMillion: false,
       monthsByYm: {},
+      monthsByCompositeKey: {},
+      verticalRows: [],
       staffRecords: [],
       duplicateStaffIds,
+      duplicateCompositeKeys: [],
+      multiBranchSamePeriodStaff: [],
+      skippedPre2027Rows: [],
       warnings: ['KPI_SHEET_EMPTY']
     };
   }
 
-  // Locate header row: score candidate rows by how many month columns + staff columns they contain
+  // Priority 1: Vertical Row-68 Table A..E (A=Kỳ YYYY-MM, B=VP nguồn, C=Mã NV, D=Tên, E=KPI CEO = LN KH)
+  let bestVertRowIdx = -1;
+  let bestVertScore = -1;
+  let bestVertCols = null;
+
+  for (let r = 0; r < rows.length; r++) {
+    const row = Array.isArray(rows[r]) ? rows[r] : [];
+    let periodCol = -1;
+    let branchCol = -1;
+    let staffIdCol = -1;
+    let staffNameCol = -1;
+    let kpiTargetCol = -1;
+    let horizontalMonthHits = 0;
+
+    for (let c = 0; c < Math.min(row.length, 10); c++) {
+      const f = foldHeader(row[c]);
+      if (!f) continue;
+      if (detectMonthIndexFromHeader(f) !== null) {
+        horizontalMonthHits += 1;
+        continue;
+      }
+      if (periodCol < 0 && (/^(?:KY|KY YYYY MM|KY THANG|PERIOD|YM|THANG NAM|KY AP DUNG)$/.test(f) || /^KY\b/.test(f))) {
+        periodCol = c;
+      } else if (branchCol < 0 && /(?:VP NGUON|VAN PHONG|CHI NHANH|BRANCH|KHU VUC|^VP$)/.test(f)) {
+        branchCol = c;
+      } else if (staffIdCol < 0 && /^(?:MA NV|MA NHAN VIEN|STAFF ID|STAFF CODE|ID NV)$/.test(f)) {
+        staffIdCol = c;
+      } else if (staffNameCol < 0 && /^(?:TEN|HO TEN|HO VA TEN|TEN NV|TEN NHAN VIEN|NHAN VIEN|STAFF NAME)$/.test(f)) {
+        staffNameCol = c;
+      } else if (kpiTargetCol < 0 && /(?:KPI CEO|LN KH|CHI TIEU KPI|CHI TIEU|KPI MUC TIEU|KPI TARGET|^KPI$)/.test(f)) {
+        kpiTargetCol = c;
+      }
+    }
+
+    if (horizontalMonthHits === 0 && periodCol >= 0 && staffIdCol >= 0 && kpiTargetCol >= 0) {
+      let score = 50 + (branchCol >= 0 ? 15 : 0) + (staffNameCol >= 0 ? 10 : 0);
+      const sheetRowNum = baseStartRow + r;
+      if (sheetRowNum === headerHintRow) score += 10;
+      else if (Math.abs(sheetRowNum - headerHintRow) <= 5) score += 4;
+      if (score > bestVertScore) {
+        bestVertScore = score;
+        bestVertRowIdx = r;
+        bestVertCols = { periodCol, branchCol, staffIdCol, staffNameCol, kpiTargetCol };
+      }
+    }
+  }
+
+  if (bestVertRowIdx >= 0 && bestVertCols) {
+    let unitIsMillion = false;
+    for (let r = Math.max(0, bestVertRowIdx - 3); r <= bestVertRowIdx; r++) {
+      const line = (Array.isArray(rows[r]) ? rows[r] : []).map((x) => String(x || '')).join(' ');
+      const folded = foldHeader(line);
+      if (/(?:TRD|TRIEU|DON VI.*TR|DVT.*TR)/.test(folded)) {
+        unitIsMillion = true;
+        break;
+      }
+    }
+
+    const monthsByYm = {};
+    const monthsByCompositeKey = {};
+    const verticalRows = [];
+    const staffRecordsMap = new Map();
+    const seenTripletRows = new Map();
+    const seenStaffBranchesByYm = new Map();
+    const duplicateCompositeKeys = [];
+    const skippedPre2027Rows = [];
+    let carriedBranch = '';
+
+    for (let r = bestVertRowIdx + 1; r < rows.length; r++) {
+      const row = Array.isArray(rows[r]) ? rows[r] : [];
+      const nonEmptyCount = row.filter((x) => String(x ?? '').trim() !== '').length;
+      if (nonEmptyCount === 0) continue;
+
+      const sourceRowNumber = baseStartRow + r;
+      const firstFewFolded = row.slice(0, 4).map((x) => foldHeader(x)).join(' ');
+      if (/^(?:TONG|TONG CONG|TOTAL|CONG|LUY KE)\b/.test(firstFewFolded)) {
+        continue;
+      }
+
+      const ym = normalizePeriodYm(row[bestVertCols.periodCol]);
+      if (!ym) continue;
+      if (!shouldUseCashflowKpiSource(ym)) {
+        skippedPre2027Rows.push({ ym, sourceRowNumber });
+        continue;
+      }
+
+      const rawStaffCell = row[bestVertCols.staffIdCol];
+      const staffId = normalizeCanonicalStaffId(rawStaffCell) || detectStaffIdFromCell(rawStaffCell);
+      if (!staffId) continue;
+
+      const rawBranchCell = bestVertCols.branchCol >= 0 ? String(row[bestVertCols.branchCol] ?? '').trim() : '';
+      if (rawBranchCell) carriedBranch = rawBranchCell;
+      const branchRaw = rawBranchCell || carriedBranch;
+      const branchCode = formatCanonicalBranchCode(branchRaw) || sanitizeOpsText(branchRaw, 24).toUpperCase();
+      const staffName = bestVertCols.staffNameCol >= 0
+        ? sanitizeOpsText(String(row[bestVertCols.staffNameCol] ?? '').replace(/\bNV\d{2,4}\b/gi, '').replace(/^[\s\-–:]+/, ''), 80)
+        : '';
+
+      const rawCellEVal = row[bestVertCols.kpiTargetCol];
+      const rawCellE = rawCellEVal === undefined || rawCellEVal === null ? '' : String(rawCellEVal).trim();
+      const hasFormulaOnCellE = rawCellE.startsWith('=');
+      const parsedVal = hasFormulaOnCellE ? null : parseKpiVndCell(rawCellEVal, { unitIsMillion });
+      const kpiTargetVnd = (parsedVal !== null && parsedVal > 0) ? parsedVal : null;
+
+      const compositeKey = buildKpiCompositeKey(staffId, branchCode);
+      const tripletKey = `${ym}::${compositeKey}`;
+
+      if (!seenTripletRows.has(tripletKey)) {
+        seenTripletRows.set(tripletKey, [sourceRowNumber]);
+      } else {
+        const list = seenTripletRows.get(tripletKey);
+        list.push(sourceRowNumber);
+        warnings.push(`DUPLICATE_COMPOSITE_KEY:${ym}:${staffId}:${branchCode}:row_${sourceRowNumber}`);
+        if (!duplicateStaffIds.includes(staffId)) duplicateStaffIds.push(staffId);
+      }
+
+      const ymStaffKey = `${ym}::${staffId}`;
+      if (!seenStaffBranchesByYm.has(ymStaffKey)) {
+        seenStaffBranchesByYm.set(ymStaffKey, new Set());
+      }
+      if (branchCode) seenStaffBranchesByYm.get(ymStaffKey).add(branchCode);
+
+      const entry = {
+        ym,
+        periodYm: ym,
+        staffId,
+        staffName: staffName || staffId,
+        branchCode,
+        branch: branchCode || sanitizeOpsText(branchRaw, 40),
+        compositeKey,
+        kpiTargetVnd,
+        targetVnd: kpiTargetVnd,
+        targetProfitVnd: kpiTargetVnd,
+        hasKpi: kpiTargetVnd !== null,
+        kpiStatusLabel: kpiTargetVnd !== null ? 'Đã giao KPI' : 'Chưa giao KPI',
+        rawCellE,
+        hasFormulaOnCellE,
+        rowExistsOnSheet: true,
+        source: 'cashflow_sheet_2026_2027',
+        sourceSheetId: sheetId,
+        sourceGid: gid,
+        sourceRowNumber
+      };
+
+      verticalRows.push(entry);
+      if (!monthsByYm[ym]) monthsByYm[ym] = {};
+      if (!monthsByCompositeKey[ym]) monthsByCompositeKey[ym] = {};
+      monthsByYm[ym][staffId] = entry;
+      monthsByCompositeKey[ym][compositeKey] = entry;
+
+      if (!staffRecordsMap.has(compositeKey)) {
+        staffRecordsMap.set(compositeKey, {
+          staffId,
+          staffName: staffName || staffId,
+          branchCode,
+          compositeKey,
+          roleLabel: '',
+          sourceRowNumber,
+          monthlyTargets: {}
+        });
+      }
+      const sRec = staffRecordsMap.get(compositeKey);
+      if (kpiTargetVnd !== null) {
+        sRec.monthlyTargets[ym] = kpiTargetVnd;
+      }
+    }
+
+    for (const [tripletKey, rowNumbers] of seenTripletRows.entries()) {
+      if (rowNumbers.length > 1) {
+        const [ymPart, compPart] = tripletKey.split('::');
+        const [sidPart, brPart] = compPart.split('__');
+        duplicateCompositeKeys.push({
+          ym: ymPart,
+          staffId: sidPart,
+          branchCode: brPart,
+          compositeKey: compPart,
+          tripletKey,
+          rowNumbers: [...rowNumbers]
+        });
+      }
+    }
+
+    const multiBranchSamePeriodStaff = [];
+    for (const [ymStaffKey, branchesSet] of seenStaffBranchesByYm.entries()) {
+      if (branchesSet.size > 1) {
+        const [ymPart, sidPart] = ymStaffKey.split('::');
+        multiBranchSamePeriodStaff.push({
+          ym: ymPart,
+          staffId: sidPart,
+          branches: Array.from(branchesSet).sort()
+        });
+        warnings.push(`MULTI_BRANCH_SAME_PERIOD:${ymPart}:${sidPart}:${Array.from(branchesSet).sort().join(',')}`);
+      }
+    }
+
+    return {
+      ok: true,
+      errorCode: '',
+      tableFormat: 'vertical_row68',
+      sheetId,
+      gid,
+      targetYear: yr,
+      headerRowIndex: bestVertRowIdx,
+      headerRowNumber: baseStartRow + bestVertRowIdx,
+      unitIsMillion,
+      columns: bestVertCols,
+      monthsByYm,
+      monthsByCompositeKey,
+      verticalRows,
+      staffRecords: Array.from(staffRecordsMap.values()),
+      duplicateStaffIds,
+      duplicateCompositeKeys,
+      multiBranchSamePeriodStaff,
+      skippedPre2027Rows,
+      warnings
+    };
+  }
+
+  // Priority 2: Legacy horizontal matrix fallback (T1..T12)
   let bestRowIdx = -1;
   let bestScore = -1;
   let bestMonthCols = {};
@@ -221,8 +474,7 @@ export function parseCashflowKpiSheetRows(rawRows = [], {
     const monthCount = Object.keys(monthCols).length;
     if (monthCount < 1) continue;
     let score = monthCount * 10 + (staffIdCol >= 0 ? 15 : 0) + (staffNameCol >= 0 ? 10 : 0) + (branchCol >= 0 ? 5 : 0);
-    // Slight preference near expected row 68 (0-based 67) if scores tie
-    if (Math.abs((r + 1) - headerHintRow) <= 10) score += 4;
+    if (Math.abs((baseStartRow + r) - headerHintRow) <= 10) score += 4;
     if (score > bestScore) {
       bestScore = score;
       bestRowIdx = r;
@@ -238,14 +490,20 @@ export function parseCashflowKpiSheetRows(rawRows = [], {
     return {
       ok: false,
       errorCode: 'KPI_HEADER_NOT_FOUND',
+      tableFormat: 'unknown',
       sheetId,
       gid,
       targetYear: yr,
       headerRowIndex: -1,
       unitIsMillion: false,
       monthsByYm: {},
+      monthsByCompositeKey: {},
+      verticalRows: [],
       staffRecords: [],
       duplicateStaffIds,
+      duplicateCompositeKeys: [],
+      multiBranchSamePeriodStaff: [],
+      skippedPre2027Rows: [],
       warnings: ['KPI_HEADER_NOT_FOUND']
     };
   }
@@ -262,6 +520,7 @@ export function parseCashflowKpiSheetRows(rawRows = [], {
   }
 
   const monthsByYm = {};
+  const monthsByCompositeKey = {};
   const seenStaffIds = new Set();
   const staffRecords = [];
   let carriedBranch = '';
@@ -311,10 +570,11 @@ export function parseCashflowKpiSheetRows(rawRows = [], {
     const branchRaw = bestBranchCol >= 0 ? (String(row[bestBranchCol] ?? '').trim() || carriedBranch) : carriedBranch;
     const branchCode = formatCanonicalBranchCode(branchRaw) || sanitizeOpsText(branchRaw, 24).toUpperCase();
     const roleLabel = bestRoleCol >= 0 ? sanitizeOpsText(row[bestRoleCol] ?? '', 60) : '';
+    const compositeKey = buildKpiCompositeKey(staffId, branchCode);
 
     if (seenStaffIds.has(staffId)) {
       if (!duplicateStaffIds.includes(staffId)) duplicateStaffIds.push(staffId);
-      warnings.push(`DUPLICATE_STAFF_ID:${staffId}:row_${r + 1}`);
+      warnings.push(`DUPLICATE_STAFF_ID:${staffId}:row_${baseStartRow + r}`);
     } else {
       seenStaffIds.add(staffId);
     }
@@ -327,22 +587,27 @@ export function parseCashflowKpiSheetRows(rawRows = [], {
       const ym = `${yr}-${String(mo).padStart(2, '0')}`;
       monthlyTargets[ym] = val;
       if (!monthsByYm[ym]) monthsByYm[ym] = {};
-      monthsByYm[ym][staffId] = {
+      if (!monthsByCompositeKey[ym]) monthsByCompositeKey[ym] = {};
+      const entry = {
         ym,
         periodYm: ym,
         staffId,
         staffName: staffName || staffId,
         branchCode,
         branch: branchCode || sanitizeOpsText(branchRaw, 40),
+        compositeKey,
         roleLabel,
         kpiTargetVnd: val,
         targetVnd: val,
         targetProfitVnd: val,
+        rowExistsOnSheet: true,
         source: 'cashflow_sheet_2026_2027',
         sourceSheetId: sheetId,
         sourceGid: gid,
-        sourceRowNumber: r + 1
+        sourceRowNumber: baseStartRow + r
       };
+      monthsByYm[ym][staffId] = entry;
+      monthsByCompositeKey[ym][compositeKey] = entry;
     }
 
     staffRecords.push({
@@ -350,7 +615,7 @@ export function parseCashflowKpiSheetRows(rawRows = [], {
       staffName: staffName || staffId,
       branchCode,
       roleLabel,
-      sourceRowNumber: r + 1,
+      sourceRowNumber: baseStartRow + r,
       monthlyTargets
     });
   }
@@ -358,16 +623,22 @@ export function parseCashflowKpiSheetRows(rawRows = [], {
   return {
     ok: true,
     errorCode: '',
+    tableFormat: 'horizontal_matrix',
     sheetId,
     gid,
     targetYear: yr,
     headerRowIndex: bestRowIdx,
-    headerRowNumber: bestRowIdx + 1,
+    headerRowNumber: baseStartRow + bestRowIdx,
     unitIsMillion,
     monthColumns: bestMonthCols,
     monthsByYm,
+    monthsByCompositeKey,
+    verticalRows: [],
     staffRecords,
     duplicateStaffIds,
+    duplicateCompositeKeys: [],
+    multiBranchSamePeriodStaff: [],
+    skippedPre2027Rows: [],
     warnings
   };
 }
@@ -513,7 +784,10 @@ export function buildWebKpiSyncDryRunPlan({
     sheetId: CASHFLOW_2026_2027_SHEET_ID,
     targetTabName: cleanTab,
     periodYm: ym,
-    protectedColumns: [...FORBIDDEN_CASHFLOW_MUTATION_COLS],
+    // Keep ['F','G','H','I'] on legacy v6.11.0 dry-run contract (tests/v6110_t26_m03_kpi_reports [TC05]);
+    // full 21-column F..Z guard is exposed via FORBIDDEN_CASHFLOW_MUTATION_COLS & protectedColumnsAll.
+    protectedColumns: ['F', 'G', 'H', 'I'],
+    protectedColumnsAll: [...FORBIDDEN_CASHFLOW_MUTATION_COLS],
     blockedReasons,
     rowCount: normalizedRows.length,
     previewRows: normalizedRows
@@ -1268,7 +1542,10 @@ export function buildIdempotentWebKpiSyncPayload({
     sheetId: CASHFLOW_2026_2027_SHEET_ID,
     targetTabName: cleanTab,
     periodYm: ym,
-    protectedColumns: [...FORBIDDEN_CASHFLOW_MUTATION_COLS],
+    // Keep ['F','G','H','I'] for legacy v6.11.0 dry_run_kpi_sheet_sync contract (tests/v6110_t26_m03_kpi_reports [TC05]);
+    // extractColumnsFromRangeOrList still hard-blocks all 21 columns F..Z via FORBIDDEN_CASHFLOW_MUTATION_COLS.
+    protectedColumns: ['F', 'G', 'H', 'I'],
+    protectedColumnsAll: [...FORBIDDEN_CASHFLOW_MUTATION_COLS],
     blockedReasons,
     rowCount: allRows.length,
     newRowCount: newRows.length,
@@ -1621,5 +1898,1036 @@ export function runCommission2027MockAcceptanceMatrix({
     failedCases,
     cases,
     historicalLockFixtures: fixtures
+  };
+}
+
+/* ============================================================================
+ * v6.11.46 (Thẻ 32 — Prompt 1/3 Wave 0 M03 Dynamic KPI Eligibility & 2-Way Row-68 Sync)
+ *   1. resolveEligibleKpiStaffForPeriod(opts): 4 dynamic gates, 0% hardcoded staff IDs/names
+ *   2. reconcileCashflowRow68TwoWay(localState, sheetRows, periodYm): true 2-way sync + blank-clear + Dual-Key
+ *   3. buildCashflowRow68WritebackPayloads(opts): surgical col-E batchUpdate & A69:E append (locks F..Z & < 2027-01)
+ * ============================================================================ */
+
+const KPI_NON_SALES_ROLES = new Set([
+  'founder',
+  'ceo',
+  'super_admin',
+  'admin',
+  'accountant',
+  'accountant_general',
+  'accountant_tax',
+  'accountant_payment',
+  'ops_accountant',
+  'ops_vat_only',
+  'ops_payment_only',
+  'product',
+  'ops_product',
+  'product_staff',
+  'it',
+  'hr',
+  'marketing'
+]);
+
+const KPI_OPERATOR_ROLES = new Set([
+  'tour_operator',
+  'operator',
+  'ops_operator'
+]);
+
+const KPI_MANAGER_ROLES = new Set([
+  'manager',
+  'ops_manager',
+  'branch_manager',
+  'agm',
+  'team_lead'
+]);
+
+function normalizePositiveKpiTarget(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.round(n);
+}
+
+function resolvePeriodDateBounds(ym) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(ym || ''));
+  if (!m) return { startIso: '', endIso: '' };
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return {
+    startIso: `${m[1]}-${m[2]}-01`,
+    endIso: `${m[1]}-${m[2]}-${String(lastDay).padStart(2, '0')}`
+  };
+}
+
+function isPolicyCoveringPeriod(policy, periodStartIso, periodEndIso) {
+  if (!policy || typeof policy !== 'object') return false;
+  if (!periodStartIso || !periodEndIso) return true;
+  const from = String(policy.effectiveFrom || policy.effective_from || '2027-01-01').trim().slice(0, 10);
+  const to = String(policy.effectiveTo || policy.effective_to || '').trim().slice(0, 10);
+  if (from && from > periodEndIso) return false;
+  if (to && to < periodStartIso) return false;
+  return true;
+}
+
+function hasStaffReconcileConflict(staff) {
+  if (!staff || typeof staff !== 'object') return false;
+  if (staff.crossTabStatusConflict === true || staff.hasStatusConflict === true) return true;
+  const errs = staff.reconcileErrors;
+  if (Array.isArray(errs) && errs.some((e) => String(e ?? '').trim() !== '')) return true;
+  if (typeof errs === 'string' && errs.trim() !== '') return true;
+  return false;
+}
+
+/**
+ * 4-Gate Dynamic KPI Eligibility Resolver (Thẻ 32 M03 — 0% hardcoded staff IDs or names):
+ *   Gate 1 (PHÂN QUYỀN T/E): valid /^NV\d{3,}$/, not frozen HIST:*, active working (excludes paused/departed)
+ *   Gate 2 (Cross-tab / Identity / Unapproved Policy): isolates conflicting staff into excludedConflictStaff[]
+ *   Gate 3 (THONG_SO_HOA_HONG_2027 A/D/E): excludes NO_KPI, probation, Founder/CEO/Accountant/Product/IT;
+ *           tour_operator eligible ONLY with valid official kpiGroup
+ *   Gate 4 (Manager Separation): routes manager / branch manager to managerKpiRows[] (never merged into salesKpiRows[])
+ */
+export function resolveEligibleKpiStaffForPeriod({
+  periodYm = '',
+  branchCode = '',
+  staffProfiles = [],
+  commissionPolicies = [],
+  identityMappings = [],
+  kpiTargetsByStaff = {},
+  kpiTargetsByCompositeKey = {}
+} = {}) {
+  const ym = normalizePeriodYm(periodYm);
+  const targetBranch = formatCanonicalBranchCode(branchCode);
+  const { startIso: periodStartIso, endIso: periodEndIso } = resolvePeriodDateBounds(ym);
+
+  const profiles = Array.isArray(staffProfiles) ? staffProfiles : [];
+  const policies = Array.isArray(commissionPolicies) ? commissionPolicies : [];
+  const mappings = Array.isArray(identityMappings) ? identityMappings : [];
+
+  const policiesByStaff = new Map();
+  for (const pol of policies) {
+    if (!pol || typeof pol !== 'object') continue;
+    const sid = normalizeCanonicalStaffId(pol.staffId || pol.staff_id || '');
+    if (!sid) continue;
+    if (!policiesByStaff.has(sid)) policiesByStaff.set(sid, []);
+    policiesByStaff.get(sid).push(pol);
+  }
+
+  const mappingByStaff = new Map();
+  for (const mp of mappings) {
+    if (!mp || typeof mp !== 'object') continue;
+    const sid = normalizeCanonicalStaffId(mp.staffId || mp.staff_id || '');
+    if (!sid) continue;
+    mappingByStaff.set(sid, mp);
+  }
+
+  const salesKpiRows = [];
+  const managerKpiRows = [];
+  const excludedConflictStaff = [];
+  const excludedStaff = [];
+
+  for (const rawStaff of profiles) {
+    if (!rawStaff || typeof rawStaff !== 'object') continue;
+    const rawId = sanitizeOpsText(rawStaff.staffId || rawStaff.T || rawStaff.maNv || '', 48).toUpperCase();
+    const stableKey = sanitizeOpsText(rawStaff.stableKey || rawStaff.AK || rawId, 80);
+    const staffName = sanitizeOpsText(
+      rawStaff.staffName || rawStaff.fullName || rawStaff.name || rawStaff.U || rawId,
+      80
+    );
+
+    // Gate 1: Canonical ID, historical lock & working status (PHÂN QUYỀN T/E)
+    if (rawStaff.isFrozenHist === true || /^HIST:/i.test(stableKey) || /^HIST:/i.test(rawId)) {
+      excludedStaff.push({ staffId: rawId || stableKey, staffName, gate: 1, reason: 'FROZEN_HISTORICAL_STAFF' });
+      continue;
+    }
+    const staffId = normalizeCanonicalStaffId(rawId);
+    if (!staffId || !isValidCanonicalStaffId(staffId)) {
+      excludedStaff.push({ staffId: rawId, staffName, gate: 1, reason: 'INVALID_STAFF_ID' });
+      continue;
+    }
+
+    const rawStatus = String(rawStaff.status ?? rawStaff.employmentStatus ?? rawStaff.E ?? '').trim();
+    const foldedStatus = foldHeader(rawStatus);
+    const isPaused = rawStaff.isPaused === true || foldedStatus.includes('TAM NGHI') || foldedStatus === 'PAUSED';
+    const isDeparted = rawStaff.isDeparted === true
+      || rawStaff.active === false
+      || foldedStatus.includes('DA NGHI')
+      || foldedStatus.includes('NGHI VIEC')
+      || foldedStatus === 'DEPARTED'
+      || foldedStatus === 'INACTIVE';
+    const explicitWorking = rawStaff.isWorking === true
+      || foldedStatus.includes('DANG LAM')
+      || foldedStatus === 'WORKING'
+      || foldedStatus === 'ACTIVE';
+    const isWorking = rawStaff.isWorking !== undefined
+      ? (rawStaff.isWorking === true && !isPaused && !isDeparted)
+      : (!isPaused && !isDeparted && (explicitWorking || rawStatus === ''));
+
+    if (!isWorking) {
+      const reason = isPaused ? 'PAUSED_STAFF' : 'DEPARTED_OR_INACTIVE_STAFF';
+      excludedStaff.push({ staffId, staffName, gate: 1, reason, status: rawStatus });
+      if (hasStaffReconcileConflict(rawStaff)) {
+        excludedConflictStaff.push({ staffId, staffName, gate: 1, reason: 'CROSS_TAB_STATUS_CONFLICT', status: rawStatus });
+      }
+      continue;
+    }
+
+    // Preliminary role check (before Gate 2 policy lookup, so Founder/CEO/Accountant/Product/IT without commission policy go to excludedStaff cleanly)
+    const staffPolicies = policiesByStaff.get(staffId) || [];
+    const activePolicies = staffPolicies.filter((p) => isPolicyCoveringPeriod(p, periodStartIso, periodEndIso));
+    const activePolicy = activePolicies.find((p) => {
+      const polBr = formatCanonicalBranchCode(p.branchCode || p.branch_code || p.branch || '');
+      return targetBranch ? polBr === targetBranch : true;
+    }) || activePolicies[0] || null;
+
+    const rawRole = String(
+      activePolicy?.role
+      || rawStaff.role
+      || rawStaff.staffRole
+      || ''
+    ).trim().toLowerCase();
+    const foldedTitle = foldHeader(rawStaff.title || rawStaff.chucVu || rawStaff.layoutRole || '');
+    const isManager = Boolean(
+      KPI_MANAGER_ROLES.has(rawRole)
+      || activePolicy?.isBranchManager === true
+      || rawStaff.isBranchManager === true
+      || rawStaff.isManager === true
+    );
+    const isNonSalesRole = !isManager && (
+      KPI_NON_SALES_ROLES.has(rawRole)
+      || rawStaff.isSuperAdmin === true
+      || rawStaff.isFounder === true
+      || rawStaff.isFounderViewer === true
+      || rawStaff.isCeo === true
+      || rawStaff.isAccountant === true
+      || rawStaff.isGeneralAccountant === true
+      || rawStaff.isTaxAccountant === true
+      || rawStaff.isPaymentAccountant === true
+      || rawStaff.isProduct === true
+      || /\b(?:FOUNDER|CEO|KE TOAN|SAN PHAM|PRODUCT)\b/.test(foldedTitle)
+    );
+
+    // Gate 2: Cross-tab conflict, identity mapping & unapproved policy guard
+    if (hasStaffReconcileConflict(rawStaff)) {
+      excludedConflictStaff.push({
+        staffId,
+        staffName,
+        gate: 2,
+        reason: 'CROSS_TAB_STATUS_CONFLICT',
+        reconcileErrors: rawStaff.reconcileErrors || []
+      });
+      continue;
+    }
+
+    const mappingRec = mappingByStaff.get(staffId) || null;
+    const mappingStatus = String(
+      mappingRec?.status || rawStaff.identityMappingStatus || ''
+    ).trim().toUpperCase();
+    if (mappingStatus && mappingStatus !== MAPPING_RECORD_STATUS.ACTIVE_VERIFIED) {
+      excludedConflictStaff.push({
+        staffId,
+        staffName,
+        gate: 2,
+        reason: 'IDENTITY_MAPPING_NOT_VERIFIED',
+        mappingStatus
+      });
+      continue;
+    }
+
+    if (activePolicy) {
+      const exc = String(activePolicy.exceptionCode || activePolicy.exception_code || '').trim().toUpperCase();
+      const ruleSt = String(activePolicy.ruleStatus || activePolicy.status || '').trim().toUpperCase();
+      const polStatus = foldHeader(activePolicy.employmentStatus || activePolicy.statusInCommissionSheet || '');
+      const hasPolicyConflict = Boolean(
+        activePolicy.crossTabStatusConflict === true
+        || activePolicy.approved === false
+        || activePolicy.policyMissing === true
+        || exc === 'PENDING_APPROVAL'
+        || exc === 'UNAPPROVED'
+        || ruleSt === 'PENDING_FORMULA'
+        || ruleSt === 'CONFLICT'
+        || polStatus.includes('DA NGHI')
+        || polStatus === 'DEPARTED'
+      );
+      if (hasPolicyConflict) {
+        excludedConflictStaff.push({
+          staffId,
+          staffName,
+          gate: 2,
+          reason: 'COMMISSION_POLICY_UNAPPROVED_OR_CONFLICT',
+          exceptionCode: exc || ruleSt
+        });
+        continue;
+      }
+    } else if (policies.length > 0 && !isNonSalesRole) {
+      // Has commission policy table loaded, staff is working in PHÂN QUYỀN, not a non-sales role,
+      // yet lacks an active READY policy covering periodYm (e.g. departed/expired in commission tab or unapproved).
+      excludedConflictStaff.push({
+        staffId,
+        staffName,
+        gate: 2,
+        reason: staffPolicies.length > 0 ? 'POLICY_EXPIRED_OR_OUT_OF_PERIOD' : 'POLICY_MISSING_FOR_ACTIVE_STAFF'
+      });
+      continue;
+    }
+
+    // Gate 3: THONG_SO_HOA_HONG_2027 kpiGroup, probation & role eligibility
+    const effectiveKpiGroup = String(
+      activePolicy?.kpiGroup ?? activePolicy?.kpi_group ?? rawStaff.kpiGroup ?? ''
+    ).trim().toUpperCase();
+    const isProbation = Boolean(
+      activePolicy?.isProbation === true
+      || rawStaff.isProbation === true
+      || effectiveKpiGroup === 'PROBATION'
+      || foldedTitle.includes('THU VIEC')
+    );
+
+    if (effectiveKpiGroup === 'NO_KPI') {
+      excludedStaff.push({ staffId, staffName, gate: 3, reason: 'NO_KPI_GROUP' });
+      continue;
+    }
+    if (isProbation) {
+      excludedStaff.push({ staffId, staffName, gate: 3, reason: 'PROBATION_STAFF' });
+      continue;
+    }
+    if (isNonSalesRole) {
+      excludedStaff.push({ staffId, staffName, gate: 3, reason: 'NON_KPI_ROLE', role: rawRole });
+      continue;
+    }
+
+    const isOperator = KPI_OPERATOR_ROLES.has(rawRole) || rawStaff.isOperator === true;
+    if (isOperator && !isManager) {
+      const hasOfficialKpiGroup = Boolean(
+        effectiveKpiGroup
+        && effectiveKpiGroup !== 'NO_KPI'
+        && effectiveKpiGroup !== 'PROBATION'
+        && THONG_SO_2027_VALID_KPI_GROUPS.has(effectiveKpiGroup)
+      );
+      if (!hasOfficialKpiGroup) {
+        excludedStaff.push({ staffId, staffName, gate: 3, reason: 'OPERATOR_WITHOUT_OFFICIAL_KPI_GROUP' });
+        continue;
+      }
+    }
+
+    const effectiveBranch = formatCanonicalBranchCode(
+      activePolicy?.branchCode || activePolicy?.branch_code || activePolicy?.branch
+      || rawStaff.branchCode || rawStaff.branch || rawStaff.office || rawStaff.V || ''
+    );
+    if (targetBranch && effectiveBranch !== targetBranch) {
+      continue;
+    }
+
+    const compositeKey = buildKpiCompositeKey(staffId, effectiveBranch);
+    const matchedTarget = (kpiTargetsByCompositeKey && kpiTargetsByCompositeKey[compositeKey])
+      || (kpiTargetsByStaff && kpiTargetsByStaff[staffId])
+      || null;
+    const kpiTargetVnd = normalizePositiveKpiTarget(
+      matchedTarget?.kpiTargetVnd ?? matchedTarget?.targetVnd ?? matchedTarget?.targetProfitVnd
+    );
+    const hasKpi = kpiTargetVnd !== null;
+
+    const rowOut = {
+      ym,
+      periodYm: ym,
+      staffId,
+      staffName,
+      staffEmail: sanitizeOpsText(rawStaff.staffEmail || rawStaff.klvEmail || rawStaff.email || '', 120).toLowerCase(),
+      branchCode: effectiveBranch,
+      branch: effectiveBranch,
+      compositeKey,
+      role: rawRole || (isManager ? 'manager' : 'sales'),
+      kpiGroup: effectiveKpiGroup || null,
+      isBranchManager: isManager,
+      kpiTargetVnd,
+      targetVnd: kpiTargetVnd,
+      targetProfitVnd: kpiTargetVnd,
+      hasKpi,
+      kpiStatusLabel: hasKpi ? 'Đã giao KPI' : 'Chưa giao KPI',
+      sheetSyncState: matchedTarget?.sheetSyncState || (hasKpi ? 'synced' : 'unassigned'),
+      lastSyncedSheetTargetVnd: matchedTarget && 'lastSyncedSheetTargetVnd' in matchedTarget
+        ? normalizePositiveKpiTarget(matchedTarget.lastSyncedSheetTargetVnd)
+        : null,
+      lastSyncedSheetAt: matchedTarget?.lastSyncedSheetAt || ''
+    };
+
+    // Gate 4: Separate Manager KPI rows from Sales KPI rows
+    if (isManager) {
+      managerKpiRows.push(rowOut);
+    } else {
+      salesKpiRows.push(rowOut);
+    }
+  }
+
+  salesKpiRows.sort((a, b) => String(a.staffId).localeCompare(String(b.staffId)));
+  managerKpiRows.sort((a, b) => String(a.staffId).localeCompare(String(b.staffId)));
+  excludedConflictStaff.sort((a, b) => String(a.staffId).localeCompare(String(b.staffId)));
+
+  return {
+    ok: true,
+    periodYm: ym,
+    branchCode: targetBranch,
+    salesKpiRows,
+    managerKpiRows,
+    excludedConflictStaff,
+    excludedStaff,
+    eligibleSalesCount: salesKpiRows.length,
+    assignedSalesCount: salesKpiRows.filter((r) => r.hasKpi).length,
+    unassignedSalesCount: salesKpiRows.filter((r) => !r.hasKpi).length,
+    managerCount: managerKpiRows.length,
+    conflictCount: excludedConflictStaff.length,
+    missingKpiLabel: 'Chưa giao KPI'
+  };
+}
+
+/**
+ * True 2-way Cashflow Row-68 reconciliation (Thẻ 32 M03):
+ *   - Tracks (lastSyncedSheetTargetVnd, lastSyncedSheetAt, sheetSyncState) instead of locking 1-way forever
+ *   - Dual-Key storage: targetsByCompositeKey["${staffId}__${branchCode}"] + legacy targets[staffId]
+ *   - Supports clearing cell E on Sheet -> null ('Chưa giao KPI', NEVER 0)
+ *   - Detects concurrent edits on both sides -> conflicts[] (HTTP 409) without wiping either side
+ */
+export function reconcileCashflowRow68TwoWay(localState = {}, sheetRows = null, periodYm = '', {
+  nowIso = new Date().toISOString(),
+  forceOverwriteStaffIds = [],
+  skipConflictStaffIds = []
+} = {}) {
+  const ym = normalizePeriodYm(periodYm);
+  if (!ym || !shouldUseCashflowKpiSource(ym)) {
+    return {
+      ok: false,
+      status: 400,
+      errorCode: 'PRE_2027_PERIOD_PROTECTED',
+      periodYm: ym,
+      targets: {},
+      targetsByCompositeKey: {},
+      conflicts: [],
+      updatedFromSheet: [],
+      pendingWebWritebacks: [],
+      duplicateCompositeKeys: []
+    };
+  }
+
+  let parsed = null;
+  if (sheetRows && typeof sheetRows === 'object' && !Array.isArray(sheetRows)) {
+    parsed = sheetRows;
+  } else if (Array.isArray(sheetRows) && sheetRows.length > 0 && Array.isArray(sheetRows[0])) {
+    parsed = parseCashflowKpiSheetRows(sheetRows, { targetYear: Number(ym.slice(0, 4)) || 2027 });
+  }
+
+  const duplicateCompositeKeys = (parsed?.duplicateCompositeKeys || []).filter((d) => d.ym === ym);
+  if (duplicateCompositeKeys.length > 0) {
+    return {
+      ok: false,
+      status: 409,
+      errorCode: 'KPI_SHEET_DUPLICATE_KEY',
+      periodYm: ym,
+      targets: localState?.targets && typeof localState.targets === 'object' ? { ...localState.targets } : {},
+      targetsByCompositeKey: localState?.targetsByCompositeKey && typeof localState.targetsByCompositeKey === 'object'
+        ? { ...localState.targetsByCompositeKey }
+        : {},
+      conflicts: [],
+      updatedFromSheet: [],
+      pendingWebWritebacks: [],
+      duplicateCompositeKeys
+    };
+  }
+
+  const forceSet = new Set(
+    (Array.isArray(forceOverwriteStaffIds) ? forceOverwriteStaffIds : [])
+      .map((x) => String(x || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const skipSet = new Set(
+    (Array.isArray(skipConflictStaffIds) ? skipConflictStaffIds : [])
+      .map((x) => String(x || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+
+  // 1. Hydrate local Dual-Key map
+  const localByKey = new Map();
+  const rawComp = localState?.targetsByCompositeKey && typeof localState.targetsByCompositeKey === 'object'
+    ? localState.targetsByCompositeKey
+    : {};
+  for (const [k, rec] of Object.entries(rawComp)) {
+    if (!rec || typeof rec !== 'object') continue;
+    const sid = sanitizeOpsText(rec.staffId || k.split('__')[0] || '', 32).toUpperCase();
+    const br = formatCanonicalBranchCode(rec.branchCode || rec.branch || k.split('__')[1] || '') || '';
+    const ck = buildKpiCompositeKey(sid, br);
+    if (ck) localByKey.set(ck, { ...rec, staffId: sid, branchCode: br, compositeKey: ck });
+  }
+  const rawLegacy = localState?.targets && typeof localState.targets === 'object'
+    ? localState.targets
+    : (localState?.targetsByStaff && typeof localState.targetsByStaff === 'object' ? localState.targetsByStaff : {});
+  for (const [sidKey, rec] of Object.entries(rawLegacy)) {
+    if (!rec || typeof rec !== 'object') continue;
+    const sid = sanitizeOpsText(rec.staffId || sidKey, 32).toUpperCase();
+    const br = formatCanonicalBranchCode(rec.branchCode || rec.branch || '') || '';
+    const ck = buildKpiCompositeKey(sid, br);
+    if (ck && !localByKey.has(ck)) {
+      localByKey.set(ck, { ...rec, staffId: sid, branchCode: br, compositeKey: ck });
+    }
+  }
+
+  // 2. Hydrate sheet Dual-Key map for periodYm
+  const sheetByKey = new Map();
+  if (parsed?.monthsByCompositeKey?.[ym]) {
+    for (const [ck, rec] of Object.entries(parsed.monthsByCompositeKey[ym])) {
+      if (!rec || typeof rec !== 'object') continue;
+      sheetByKey.set(ck, { ...rec, compositeKey: ck });
+    }
+  } else if (Array.isArray(sheetRows)) {
+    for (const rec of sheetRows) {
+      if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+      const rYm = normalizePeriodYm(rec.ym || rec.periodYm || ym);
+      if (rYm !== ym) continue;
+      const sid = sanitizeOpsText(rec.staffId || '', 32).toUpperCase();
+      if (!sid) continue;
+      const br = formatCanonicalBranchCode(rec.branchCode || rec.branch || '') || '';
+      const ck = buildKpiCompositeKey(sid, br);
+      sheetByKey.set(ck, {
+        ...rec,
+        ym,
+        periodYm: ym,
+        staffId: sid,
+        branchCode: br,
+        compositeKey: ck,
+        rowExistsOnSheet: rec.rowExistsOnSheet !== false
+      });
+    }
+  }
+
+  const allKeys = Array.from(new Set([...localByKey.keys(), ...sheetByKey.keys()])).sort();
+  const targetsByCompositeKey = {};
+  const targets = {};
+  const conflicts = [];
+  const updatedFromSheet = [];
+  const pendingWebWritebacks = [];
+  const branchesByStaff = new Map();
+
+  for (const ck of allKeys) {
+    const localRec = localByKey.get(ck) || null;
+    const sheetRec = sheetByKey.get(ck) || null;
+    const sid = localRec?.staffId || sheetRec?.staffId || ck.split('__')[0];
+    const br = localRec?.branchCode || sheetRec?.branchCode || (ck.split('__')[1] === 'ALL' ? '' : ck.split('__')[1]);
+
+    if (!branchesByStaff.has(sid)) branchesByStaff.set(sid, new Set());
+    if (br) branchesByStaff.get(sid).add(br);
+
+    // Case A: Sheet only -> pull cleanly into Web
+    if (!localRec && sheetRec) {
+      const sheetVal = normalizePositiveKpiTarget(sheetRec.kpiTargetVnd);
+      const entry = {
+        ym,
+        periodYm: ym,
+        staffId: sid,
+        staffName: sanitizeOpsText(sheetRec.staffName || sid, 80),
+        branchCode: br,
+        branch: br,
+        compositeKey: ck,
+        kpiTargetVnd: sheetVal,
+        targetVnd: sheetVal,
+        targetProfitVnd: sheetVal,
+        hasKpi: sheetVal !== null,
+        kpiStatusLabel: sheetVal !== null ? 'Đã giao KPI' : 'Chưa giao KPI',
+        lastSyncedSheetTargetVnd: sheetVal,
+        lastSyncedSheetAt: nowIso,
+        sheetSyncState: 'synced',
+        rowExistsOnSheet: true,
+        sourceRowNumber: sheetRec.sourceRowNumber || null,
+        source: 'cashflow_sheet_2026_2027'
+      };
+      targetsByCompositeKey[ck] = entry;
+      targets[sid] = entry;
+      updatedFromSheet.push({ compositeKey: ck, staffId: sid, branchCode: br, previousValue: null, newValue: sheetVal, action: 'imported_from_sheet' });
+      continue;
+    }
+
+    // Case B: Local only -> preserve Web record for append
+    if (localRec && !sheetRec) {
+      const webVal = normalizePositiveKpiTarget(localRec.kpiTargetVnd ?? localRec.targetVnd ?? localRec.targetProfitVnd);
+      const entry = {
+        ...localRec,
+        ym,
+        periodYm: ym,
+        staffId: sid,
+        branchCode: br,
+        branch: br,
+        compositeKey: ck,
+        kpiTargetVnd: webVal,
+        targetVnd: webVal,
+        targetProfitVnd: webVal,
+        hasKpi: webVal !== null,
+        kpiStatusLabel: webVal !== null ? 'Đã giao KPI' : 'Chưa giao KPI',
+        rowExistsOnSheet: false,
+        sheetSyncState: localRec.sheetSyncState || 'pending_writeback'
+      };
+      targetsByCompositeKey[ck] = entry;
+      targets[sid] = entry;
+      if (entry.sheetSyncState === 'pending_writeback' || entry.sheetSyncState === 'web_dirty') {
+        pendingWebWritebacks.push({ compositeKey: ck, staffId: sid, branchCode: br, webValue: webVal, action: 'append' });
+      }
+      continue;
+    }
+
+    // Case C: Exists on BOTH Web and Sheet
+    const webVal = normalizePositiveKpiTarget(localRec.kpiTargetVnd ?? localRec.targetVnd ?? localRec.targetProfitVnd);
+    const sheetVal = normalizePositiveKpiTarget(sheetRec.kpiTargetVnd);
+    const syncState = String(localRec.sheetSyncState || '').trim().toLowerCase();
+    const hasBaseline = Object.prototype.hasOwnProperty.call(localRec, 'lastSyncedSheetTargetVnd');
+    const lastSynced = hasBaseline
+      ? normalizePositiveKpiTarget(localRec.lastSyncedSheetTargetVnd)
+      : (syncState === 'synced' ? webVal : undefined);
+
+    const webChanged = Boolean(
+      syncState === 'web_dirty'
+      || syncState === 'pending_writeback'
+      || syncState === 'conflict'
+      || (lastSynced !== undefined && webVal !== lastSynced)
+      || (!hasBaseline && localRec.manualOverride === true && webVal !== sheetVal)
+    );
+    const sheetChanged = lastSynced !== undefined ? (sheetVal !== lastSynced) : (sheetVal !== webVal);
+    const staffName = sanitizeOpsText(sheetRec.staffName || localRec.staffName || sid, 80);
+
+    if (webVal === sheetVal) {
+      const entry = {
+        ...localRec,
+        ym,
+        periodYm: ym,
+        staffId: sid,
+        staffName,
+        branchCode: br,
+        branch: br,
+        compositeKey: ck,
+        kpiTargetVnd: sheetVal,
+        targetVnd: sheetVal,
+        targetProfitVnd: sheetVal,
+        hasKpi: sheetVal !== null,
+        kpiStatusLabel: sheetVal !== null ? 'Đã giao KPI' : 'Chưa giao KPI',
+        lastSyncedSheetTargetVnd: sheetVal,
+        lastSyncedSheetAt: nowIso,
+        sheetSyncState: 'synced',
+        rowExistsOnSheet: true,
+        sourceRowNumber: sheetRec.sourceRowNumber || localRec.sourceRowNumber || null
+      };
+      targetsByCompositeKey[ck] = entry;
+      targets[sid] = entry;
+    } else if (!webChanged && sheetChanged) {
+      // Sheet changed (including clearing cell E -> null) while Web stayed synced -> auto-update Web!
+      const entry = {
+        ...localRec,
+        ym,
+        periodYm: ym,
+        staffId: sid,
+        staffName,
+        branchCode: br,
+        branch: br,
+        compositeKey: ck,
+        kpiTargetVnd: sheetVal,
+        targetVnd: sheetVal,
+        targetProfitVnd: sheetVal,
+        hasKpi: sheetVal !== null,
+        kpiStatusLabel: sheetVal !== null ? 'Đã giao KPI' : 'Chưa giao KPI',
+        lastSyncedSheetTargetVnd: sheetVal,
+        lastSyncedSheetAt: nowIso,
+        sheetSyncState: 'synced',
+        manualOverride: false,
+        rowExistsOnSheet: true,
+        sourceRowNumber: sheetRec.sourceRowNumber || localRec.sourceRowNumber || null,
+        source: 'cashflow_sheet_2026_2027'
+      };
+      targetsByCompositeKey[ck] = entry;
+      targets[sid] = entry;
+      updatedFromSheet.push({
+        compositeKey: ck,
+        staffId: sid,
+        branchCode: br,
+        previousValue: webVal,
+        newValue: sheetVal,
+        clearedToNull: sheetVal === null && webVal !== null,
+        action: sheetVal === null ? 'cleared_from_sheet' : 'updated_from_sheet'
+      });
+    } else if (webChanged && !sheetChanged) {
+      const entry = {
+        ...localRec,
+        ym,
+        periodYm: ym,
+        staffId: sid,
+        staffName,
+        branchCode: br,
+        branch: br,
+        compositeKey: ck,
+        kpiTargetVnd: webVal,
+        targetVnd: webVal,
+        targetProfitVnd: webVal,
+        hasKpi: webVal !== null,
+        kpiStatusLabel: webVal !== null ? 'Đã giao KPI' : 'Chưa giao KPI',
+        lastSyncedSheetTargetVnd: lastSynced !== undefined ? lastSynced : sheetVal,
+        sheetSyncState: syncState === 'pending_writeback' ? 'pending_writeback' : 'web_dirty',
+        rowExistsOnSheet: true,
+        sourceRowNumber: sheetRec.sourceRowNumber || localRec.sourceRowNumber || null
+      };
+      targetsByCompositeKey[ck] = entry;
+      targets[sid] = entry;
+      pendingWebWritebacks.push({
+        compositeKey: ck,
+        staffId: sid,
+        branchCode: br,
+        webValue: webVal,
+        sheetValue: sheetVal,
+        sourceRowNumber: entry.sourceRowNumber,
+        action: 'update_col_e'
+      });
+    } else {
+      // Both Web and Sheet changed concurrently -> resolve via explicit overrides or flag conflict
+      const isForced = forceSet.has(sid) || forceSet.has(ck.toUpperCase());
+      const isSkipped = skipSet.has(sid) || skipSet.has(ck.toUpperCase());
+      if (isForced) {
+        const entry = {
+          ...localRec,
+          ym,
+          periodYm: ym,
+          staffId: sid,
+          staffName,
+          branchCode: br,
+          branch: br,
+          compositeKey: ck,
+          kpiTargetVnd: webVal,
+          targetVnd: webVal,
+          targetProfitVnd: webVal,
+          hasKpi: webVal !== null,
+          kpiStatusLabel: webVal !== null ? 'Đã giao KPI' : 'Chưa giao KPI',
+          lastSyncedSheetTargetVnd: sheetVal,
+          sheetSyncState: 'pending_writeback',
+          rowExistsOnSheet: true,
+          sourceRowNumber: sheetRec.sourceRowNumber || localRec.sourceRowNumber || null
+        };
+        targetsByCompositeKey[ck] = entry;
+        targets[sid] = entry;
+        pendingWebWritebacks.push({
+          compositeKey: ck,
+          staffId: sid,
+          branchCode: br,
+          webValue: webVal,
+          sheetValue: sheetVal,
+          sourceRowNumber: entry.sourceRowNumber,
+          action: 'force_update_col_e'
+        });
+      } else if (isSkipped) {
+        const entry = {
+          ...localRec,
+          ym,
+          periodYm: ym,
+          staffId: sid,
+          staffName,
+          branchCode: br,
+          branch: br,
+          compositeKey: ck,
+          kpiTargetVnd: sheetVal,
+          targetVnd: sheetVal,
+          targetProfitVnd: sheetVal,
+          hasKpi: sheetVal !== null,
+          kpiStatusLabel: sheetVal !== null ? 'Đã giao KPI' : 'Chưa giao KPI',
+          lastSyncedSheetTargetVnd: sheetVal,
+          lastSyncedSheetAt: nowIso,
+          sheetSyncState: 'synced',
+          rowExistsOnSheet: true,
+          sourceRowNumber: sheetRec.sourceRowNumber || localRec.sourceRowNumber || null
+        };
+        targetsByCompositeKey[ck] = entry;
+        targets[sid] = entry;
+        updatedFromSheet.push({
+          compositeKey: ck,
+          staffId: sid,
+          branchCode: br,
+          previousValue: webVal,
+          newValue: sheetVal,
+          action: 'kept_sheet_on_conflict'
+        });
+      } else {
+        const entry = {
+          ...localRec,
+          ym,
+          periodYm: ym,
+          staffId: sid,
+          staffName,
+          branchCode: br,
+          branch: br,
+          compositeKey: ck,
+          kpiTargetVnd: webVal,
+          targetVnd: webVal,
+          targetProfitVnd: webVal,
+          hasKpi: webVal !== null,
+          kpiStatusLabel: webVal !== null ? 'Đã giao KPI' : 'Chưa giao KPI',
+          lastSyncedSheetTargetVnd: lastSynced !== undefined ? lastSynced : null,
+          conflictSheetTargetVnd: sheetVal,
+          sheetSyncState: 'conflict',
+          rowExistsOnSheet: true,
+          sourceRowNumber: sheetRec.sourceRowNumber || localRec.sourceRowNumber || null
+        };
+        targetsByCompositeKey[ck] = entry;
+        targets[sid] = entry;
+        conflicts.push({
+          ym,
+          staffId: sid,
+          staffName,
+          branchCode: br,
+          compositeKey: ck,
+          sourceRowNumber: entry.sourceRowNumber,
+          webValue: webVal,
+          sheetValue: sheetVal,
+          lastSyncedSheetTargetVnd: lastSynced !== undefined ? lastSynced : null,
+          reason: 'BOTH_WEB_AND_SHEET_CHANGED'
+        });
+      }
+    }
+  }
+
+  const multiBranchSamePeriodStaff = [];
+  for (const [sid, brSet] of branchesByStaff.entries()) {
+    if (brSet.size > 1) {
+      multiBranchSamePeriodStaff.push({ ym, staffId: sid, branches: Array.from(brSet).sort() });
+    }
+  }
+
+  return {
+    ok: conflicts.length === 0,
+    status: conflicts.length > 0 ? 409 : 200,
+    errorCode: conflicts.length > 0 ? 'KPI_SHEET_CONFLICT' : '',
+    periodYm: ym,
+    targets,
+    targetsByCompositeKey,
+    conflicts,
+    updatedFromSheet,
+    pendingWebWritebacks,
+    multiBranchSamePeriodStaff,
+    duplicateCompositeKeys: [],
+    missingKpiLabel: 'Chưa giao KPI'
+  };
+}
+
+/**
+ * Build surgical Google Sheets writeback payloads for Cashflow Row-68 table (Thẻ 32 M03):
+ *   - values:batchUpdate mutates EXCLUSIVELY column E on rows >= 69 for ym >= 2027-01
+ *   - :append targets EXCLUSIVELY range A69:E (5 columns, NEVER touches F..Z)
+ *   - Hard-blocks formula cells ('='), rows < 69, pre-2027 periods, duplicate sheet keys, and optimistic lock conflicts
+ */
+export function buildCashflowRow68WritebackPayloads({
+  periodYm = '',
+  entries = [],
+  existingSheetParsed = null,
+  tabName = CASHFLOW_KPI_TAB_NAME,
+  forceOverwriteStaffIds = [],
+  skipConflictStaffIds = []
+} = {}) {
+  const ym = normalizePeriodYm(periodYm);
+  const cleanTab = sanitizeOpsText(tabName || CASHFLOW_KPI_TAB_NAME, 80) || CASHFLOW_KPI_TAB_NAME;
+  const escapedTab = cleanTab.replace(/'/g, "''");
+
+  if (!ym || !shouldUseCashflowKpiSource(ym)) {
+    return {
+      ok: false,
+      status: 400,
+      errorCode: 'PRE_2027_PERIOD_PROTECTED',
+      sheetId: CASHFLOW_2026_2027_SHEET_ID,
+      gid: CASHFLOW_KPI_TAB_GID,
+      tabName: cleanTab,
+      periodYm: ym,
+      protectedColumns: [...FORBIDDEN_CASHFLOW_MUTATION_COLS],
+      blockedReasons: ['PRE_2027_PERIOD_PROTECTED'],
+      conflicts: [],
+      batchUpdateData: [],
+      batchUpdatePayload: null,
+      appendRange: `'${escapedTab}'!A69:E`,
+      appendValues: [],
+      appendPayload: null
+    };
+  }
+
+  const dupKeys = (existingSheetParsed?.duplicateCompositeKeys || []).filter((d) => d.ym === ym);
+  if (dupKeys.length > 0) {
+    return {
+      ok: false,
+      status: 409,
+      errorCode: 'KPI_SHEET_DUPLICATE_KEY',
+      sheetId: CASHFLOW_2026_2027_SHEET_ID,
+      gid: CASHFLOW_KPI_TAB_GID,
+      tabName: cleanTab,
+      periodYm: ym,
+      protectedColumns: [...FORBIDDEN_CASHFLOW_MUTATION_COLS],
+      blockedReasons: ['KPI_SHEET_DUPLICATE_KEY'],
+      duplicateCompositeKeys: dupKeys,
+      conflicts: [],
+      batchUpdateData: [],
+      batchUpdatePayload: null,
+      appendRange: `'${escapedTab}'!A69:E`,
+      appendValues: [],
+      appendPayload: null
+    };
+  }
+
+  const liveByKey = new Map();
+  const parsedMap = existingSheetParsed?.monthsByCompositeKey?.[ym];
+  if (parsedMap && typeof parsedMap === 'object') {
+    for (const [ck, rec] of Object.entries(parsedMap)) {
+      if (rec && typeof rec === 'object') liveByKey.set(ck, rec);
+    }
+  } else if (Array.isArray(existingSheetParsed?.verticalRows)) {
+    for (const rec of existingSheetParsed.verticalRows) {
+      if (!rec || rec.ym !== ym) continue;
+      const ck = rec.compositeKey || buildKpiCompositeKey(rec.staffId, rec.branchCode);
+      if (ck) liveByKey.set(ck, rec);
+    }
+  }
+
+  const forceSet = new Set(
+    (Array.isArray(forceOverwriteStaffIds) ? forceOverwriteStaffIds : [])
+      .map((x) => String(x || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const skipSet = new Set(
+    (Array.isArray(skipConflictStaffIds) ? skipConflictStaffIds : [])
+      .map((x) => String(x || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+
+  const batchUpdateData = [];
+  const appendValues = [];
+  const conflicts = [];
+  const blockedReasons = [];
+
+  for (const item of (Array.isArray(entries) ? entries : [])) {
+    if (!item || typeof item !== 'object') continue;
+    const staffId = sanitizeOpsText(item.staffId || '', 32).toUpperCase();
+    if (!staffId) continue;
+    const branchCode = formatCanonicalBranchCode(item.branchCode || item.branch || '') || sanitizeOpsText(item.branch || '', 24).toUpperCase();
+    const compositeKey = buildKpiCompositeKey(staffId, branchCode);
+    const staffName = sanitizeOpsText(item.staffName || staffId, 80);
+
+    // Block formula injection in outgoing payload
+    const rawOutgoing = item.rawValue !== undefined ? item.rawValue : item.kpiTargetVnd;
+    if (
+      (typeof rawOutgoing === 'string' && rawOutgoing.trim().startsWith('='))
+      || (typeof staffName === 'string' && staffName.trim().startsWith('='))
+    ) {
+      blockedReasons.push(`FORMULA_IN_PAYLOAD_FORBIDDEN:${staffId}`);
+      continue;
+    }
+
+    const kpiTargetVnd = normalizePositiveKpiTarget(
+      item.kpiTargetVnd !== undefined ? item.kpiTargetVnd : (item.targetVnd ?? item.targetProfitVnd)
+    );
+    const cellEVal = kpiTargetVnd === null ? '' : kpiTargetVnd;
+    const liveRow = liveByKey.get(compositeKey) || null;
+
+    if (liveRow) {
+      const rowNum = Number(liveRow.sourceRowNumber);
+      if (!Number.isInteger(rowNum) || rowNum < CASHFLOW_KPI_ROW68_FIRST_DATA_ROW) {
+        blockedReasons.push(`FORBIDDEN_ROW_BELOW_69:${staffId}:row_${rowNum}`);
+        continue;
+      }
+      if (liveRow.hasFormulaOnCellE === true || String(liveRow.rawCellE || '').trim().startsWith('=')) {
+        blockedReasons.push(`FORMULA_CELL_PROTECTED:E${rowNum}`);
+        continue;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(item, 'expectedLastSyncedSheetTargetVnd')) {
+        const expectedVal = normalizePositiveKpiTarget(item.expectedLastSyncedSheetTargetVnd);
+        const liveVal = normalizePositiveKpiTarget(liveRow.kpiTargetVnd);
+        if (liveVal !== expectedVal && !forceSet.has(staffId) && !forceSet.has(compositeKey.toUpperCase())) {
+          if (skipSet.has(staffId) || skipSet.has(compositeKey.toUpperCase())) {
+            continue;
+          }
+          conflicts.push({
+            ym,
+            staffId,
+            staffName,
+            branchCode,
+            compositeKey,
+            sourceRowNumber: rowNum,
+            webValue: kpiTargetVnd,
+            sheetValue: liveVal,
+            expectedLastSyncedSheetTargetVnd: expectedVal,
+            reason: 'SHEET_CELL_E_CHANGED_SINCE_LAST_SYNC'
+          });
+          continue;
+        }
+      }
+
+      batchUpdateData.push({
+        range: `'${escapedTab}'!E${rowNum}`,
+        majorDimension: 'ROWS',
+        values: [[cellEVal]]
+      });
+    } else {
+      const branchLabel = sanitizeOpsText(
+        item.branchLabel || formatBranchDisplayLabel(branchCode) || branchCode,
+        40
+      );
+      appendValues.push([ym, branchLabel, staffId, staffName, cellEVal]);
+    }
+  }
+
+  if (conflicts.length > 0) {
+    return {
+      ok: false,
+      status: 409,
+      errorCode: 'KPI_SHEET_CONFLICT',
+      sheetId: CASHFLOW_2026_2027_SHEET_ID,
+      gid: CASHFLOW_KPI_TAB_GID,
+      tabName: cleanTab,
+      periodYm: ym,
+      protectedColumns: [...FORBIDDEN_CASHFLOW_MUTATION_COLS],
+      blockedReasons: ['KPI_SHEET_CONFLICT'],
+      conflicts,
+      batchUpdateData: [],
+      batchUpdatePayload: null,
+      appendRange: `'${escapedTab}'!A69:E`,
+      appendValues: [],
+      appendPayload: null
+    };
+  }
+
+  if (blockedReasons.length > 0) {
+    return {
+      ok: false,
+      status: 409,
+      errorCode: blockedReasons[0],
+      sheetId: CASHFLOW_2026_2027_SHEET_ID,
+      gid: CASHFLOW_KPI_TAB_GID,
+      tabName: cleanTab,
+      periodYm: ym,
+      protectedColumns: [...FORBIDDEN_CASHFLOW_MUTATION_COLS],
+      blockedReasons,
+      conflicts: [],
+      batchUpdateData: [],
+      batchUpdatePayload: null,
+      appendRange: `'${escapedTab}'!A69:E`,
+      appendValues: [],
+      appendPayload: null
+    };
+  }
+
+  const appendRange = `'${escapedTab}'!A69:E`;
+  return {
+    ok: true,
+    status: 200,
+    errorCode: '',
+    sheetId: CASHFLOW_2026_2027_SHEET_ID,
+    gid: CASHFLOW_KPI_TAB_GID,
+    tabName: cleanTab,
+    periodYm: ym,
+    protectedColumns: [...FORBIDDEN_CASHFLOW_MUTATION_COLS],
+    blockedReasons: [],
+    conflicts: [],
+    batchUpdateData,
+    batchUpdatePayload: batchUpdateData.length > 0
+      ? { valueInputOption: 'USER_ENTERED', data: batchUpdateData }
+      : null,
+    appendRange,
+    appendValues,
+    appendPayload: appendValues.length > 0
+      ? { range: appendRange, majorDimension: 'ROWS', values: appendValues }
+      : null
   };
 }

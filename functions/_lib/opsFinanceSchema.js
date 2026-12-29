@@ -6,10 +6,13 @@ import {
   OPS_LOYALTY_STATES,
   formatCanonicalBranchCode,
   getVnDateParts,
+  isRecordTestData,
   parseIsoDateParts,
   sanitizeOpsText,
   splitRoomNightsByMonth
 } from './opsSchema.js';
+
+export { isRecordTestData };
 
 export const VOUCHER_TYPES = Object.freeze({
   RECEIPT: 'PT',
@@ -207,12 +210,14 @@ export function sanitizeExcelCellValue(raw, maxLen = 400) {
 
 export function normalizeVoucherType(raw) {
   const u = String(raw || '').trim().toUpperCase();
+  if (!u) return '';
   if (u === 'PTC' || u === 'PENDING_RECEIPT') return EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT;
   if (u === 'CQ' || u === 'FUND_TRANSFER') return EXTENDED_VOUCHER_TYPES.FUND_TRANSFER;
   if (u === 'PT' || u === 'RECEIPT') return VOUCHER_TYPES.RECEIPT;
   if (u === 'PC' || u === 'PAYMENT') return VOUCHER_TYPES.PAYMENT;
   if (u === 'ADJ' || u === 'ADJUSTMENT') return VOUCHER_TYPES.ADJUSTMENT;
-  return VOUCHER_TYPES.RECEIPT;
+  if (u === 'DNC' || u === 'DISBURSEMENT_PROPOSAL' || u === 'DE_NGHI_CHI') return 'DNC';
+  return '';
 }
 
 export function normalizeAccountGroup(raw) {
@@ -4999,4 +5004,264 @@ export function computeCommission2027Engine(input = {}) {
     nextBookingMonthLedger,
     summary
   };
+}
+
+/* ============================================================================
+ * v6.11.46 (Thẻ 32 — Prompt 1/3 Wave 0 Helpers: M05, M07, M08)
+ *   - normalizeFundAccountGroupFilter: ALL | COMPANY_BANK | PL_ACCOUNT | NTS_ACCOUNT | OTHER_SOURCE
+ *   - resolveStatementTxDateIso: statementDate || bankTxDate || txDate || reconciledAt (NEVER checkIn/bookedDate)
+ *   - isVerifiedBankCashVoucher: strict real bank cashflow filter excluding PTC/CQ/OFFSET/DNC/requests/pending/test
+ * ============================================================================ */
+
+export const FUND_ACCOUNT_GROUP_FILTER_VALUES = Object.freeze([
+  'ALL',
+  'COMPANY_BANK',
+  'PL_ACCOUNT',
+  'NTS_ACCOUNT',
+  'OTHER_SOURCE'
+]);
+
+export function normalizeFundAccountGroupFilter(raw) {
+  const s = String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s/-]+/g, '_')
+    .replace(/[^A-Z0-9_*]/g, '');
+  if (!s || s === 'ALL' || s === 'ALL_SOURCES' || s === 'TAT_CA' || s === 'TAT_CA_NGUON' || s === '*') {
+    return 'ALL';
+  }
+  if (
+    s === 'COMPANY_BANK'
+    || s === 'COMPANY_ACCOUNT'
+    || s === 'COMPANY'
+    || s === 'TK_CONG_TY'
+    || s === 'CONG_TY'
+    || s === 'CONGTY'
+  ) {
+    return 'COMPANY_BANK';
+  }
+  if (s === 'PL_ACCOUNT' || s === 'TK_PL' || s === 'PL') {
+    return 'PL_ACCOUNT';
+  }
+  if (s === 'NTS_ACCOUNT' || s === 'TK_NTS' || s === 'NTS') {
+    return 'NTS_ACCOUNT';
+  }
+  if (
+    s === 'OTHER_SOURCE'
+    || s === 'NGUON_KHAC'
+    || s === 'OTHER'
+    || s === 'CASH'
+    || s === 'TIEN_MAT'
+  ) {
+    return 'OTHER_SOURCE';
+  }
+  return 'ALL';
+}
+
+function parseSingleDateTokenToVnIso(rawVal) {
+  if (rawVal === null || rawVal === undefined) return '';
+  if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 0) {
+    return getVnDateParts(rawVal).isoDate;
+  }
+  const s = String(rawVal).trim();
+  if (!s) return '';
+
+  // Pure ISO date YYYY-MM-DD (keep exact calendar date without timezone shift)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const p = parseIsoDateParts(s);
+    return p ? p.iso : '';
+  }
+
+  // ISO timestamp with time/timezone (e.g. 2027-01-15T18:30:00Z -> VN GMT+7 date)
+  if (/^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}/.test(s)) {
+    const ts = Date.parse(s);
+    if (Number.isFinite(ts)) return getVnDateParts(ts).isoDate;
+    const p = parseIsoDateParts(s.slice(0, 10));
+    return p ? p.iso : '';
+  }
+
+  // Vietnamese DD/MM/YYYY (optionally followed by time)
+  const dm = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b/.exec(s);
+  if (dm) {
+    const dd = String(Number(dm[1])).padStart(2, '0');
+    const mm = String(Number(dm[2])).padStart(2, '0');
+    const yyyy = dm[3];
+    const p = parseIsoDateParts(`${yyyy}-${mm}-${dd}`);
+    return p ? p.iso : '';
+  }
+
+  return '';
+}
+
+/**
+ * Resolve real cashflow transaction date (Vietnam ISO YYYY-MM-DD) for actual receipts/payments:
+ * Priority: statementDate || bankTxDate || txDate || transactionDate || reconciledAt.
+ * NEVER falls back to checkIn, checkOut, bookedDate, or bookingDate!
+ */
+export function resolveStatementTxDateIso(rec, { allowVoucherDateFallback = false } = {}) {
+  if (!rec || typeof rec !== 'object') return '';
+  const candidates = [
+    rec.statementDate,
+    rec.bankTxDate,
+    rec.txDate,
+    rec.transactionDate,
+    rec.reconciledAt
+  ];
+  if (allowVoucherDateFallback === true) {
+    candidates.push(rec.voucherDate, rec.date);
+  }
+  for (const cand of candidates) {
+    const iso = parseSingleDateTokenToVnIso(cand);
+    if (iso) return iso;
+  }
+  return '';
+}
+
+const NON_BANK_CASH_RECORD_KINDS = new Set([
+  'payment_request',
+  'advance_request',
+  'disbursement_proposal',
+  'dnc',
+  'supplier_credit_offset',
+  'fund_transfer',
+  'pending_receipt',
+  'period_adjustment'
+]);
+
+const NON_BANK_CASH_STATUSES = new Set([
+  'void',
+  'voided',
+  'cancelled',
+  'canceled',
+  'deleted',
+  'pending',
+  'pending_verify',
+  'pending_confirm',
+  'pending_approval',
+  'unverified',
+  'draft',
+  'returned',
+  'rejected',
+  'approved_pending_transfer',
+  'approved_waiting_payment',
+  'waiting_statement',
+  'transferred_waiting_statement'
+]);
+
+const NON_BANK_DISBURSEMENT_STATUSES = new Set([
+  'unpaid',
+  'pending_approval',
+  'returned',
+  'approved_pending_transfer',
+  'approved_waiting_payment',
+  'waiting_statement',
+  'transferred_waiting_statement',
+  'cancelled',
+  'canceled',
+  'rejected',
+  'voided'
+]);
+
+const NON_BANK_OFFSET_TOKENS = new Set([
+  'SUPPLIER_FUND_OFFSET',
+  'BU_TRU_QUY',
+  'BU_TRU_CONG_NO_QUY',
+  'SUPPLIER_FUND',
+  'SUPPLIER_VOUCHER',
+  'VOUCHER_NCC',
+  'OFFSET_NCC'
+]);
+
+const NON_BANK_INTERNAL_CATEGORIES = new Set([
+  'INTERNAL_FUND_MOVE',
+  'PERSONAL_COLLECTION_REMIT',
+  'PERSONAL_ADVANCE_REIMBURSE'
+]);
+
+/**
+ * Strict real bank/cashflow voucher guard for Báo cáo Mẫu 6 & Cashflow 2027 (Thẻ 32 M05/M07/M08).
+ * Excludes: PTC, CQ, DNC, ADJ, SUPPLIER_FUND_OFFSET, payment_request, advance_request,
+ * voided, cancelled, pending, waitingBankStatement === true, and isRecordTestData(v).
+ */
+export function isVerifiedBankCashVoucher(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  if (isRecordTestData(raw)) return false;
+
+  const { v, outerBlocked } = unwrapVoucherRecord(raw);
+  if (!v || typeof v !== 'object' || outerBlocked) return false;
+  if (isRecordTestData(v)) return false;
+  if (
+    v.isDeleted === true
+    || v.isVerified === false
+    || v.waitingBankStatement === true
+    || v.isFundTransfer === true
+  ) {
+    return false;
+  }
+
+  const recordKind = String(v.recordKind || v.recordType || v.docKind || v.kind || '').trim().toLowerCase();
+  if (recordKind && NON_BANK_CASH_RECORD_KINDS.has(recordKind)) return false;
+
+  const voucherNo = String(v.voucherNo || v.voucherId || '').trim().toUpperCase();
+  if (/^(?:PTC|CQ|DNC|PAYREQ|ADV)/i.test(voucherNo)) return false;
+
+  const vt = normalizeVoucherType(v.voucherType);
+  if (vt !== VOUCHER_TYPES.RECEIPT && vt !== VOUCHER_TYPES.PAYMENT) return false;
+
+  const statusLower = String(v.status || '').trim().toLowerCase();
+  if (statusLower && NON_BANK_CASH_STATUSES.has(statusLower)) return false;
+
+  const approvalLower = String(v.approvalStatus || '').trim().toLowerCase();
+  if (approvalLower && NON_BANK_CASH_STATUSES.has(approvalLower)) return false;
+
+  const verifyLower = String(v.verificationStatus || '').trim().toLowerCase();
+  if (verifyLower && NON_BANK_CASH_STATUSES.has(verifyLower)) return false;
+
+  const disbLower = String(v.disbursementStatus || '').trim().toLowerCase();
+  if (disbLower && NON_BANK_DISBURSEMENT_STATUSES.has(disbLower)) return false;
+
+  const acctNorm = String(v.fundAccountGroup || v.accountGroup || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s/-]+/g, '_');
+  if (acctNorm && NON_BANK_OFFSET_TOKENS.has(acctNorm)) return false;
+
+  const pmNorm = String(v.paymentMethod || '').trim().toUpperCase().replace(/[\s/-]+/g, '_');
+  if (pmNorm && NON_BANK_OFFSET_TOKENS.has(pmNorm)) return false;
+
+  const dmNorm = String(v.disbursementMethod || '').trim().toUpperCase().replace(/[\s/-]+/g, '_');
+  if (dmNorm && NON_BANK_OFFSET_TOKENS.has(dmNorm)) return false;
+
+  const catNorm = String(v.businessCategory || '').trim().toUpperCase();
+  if (catNorm && NON_BANK_INTERNAL_CATEGORIES.has(catNorm)) return false;
+
+  if (vt === VOUCHER_TYPES.RECEIPT) {
+    return isVerifiedCashVoucher(v);
+  }
+
+  // Payment voucher (PC): must have real bank reconciliation proof or verified/paid cash status
+  if (v.appliedToOrderCash === false && Boolean(String(v.orderCode || '').trim())) {
+    return false;
+  }
+
+  const isCashPayment = pmNorm === 'CASH' || pmNorm === 'TIEN_MAT';
+  const hasBankProof = Boolean(
+    v.bankTxId
+    || v.linkedBankTxId
+    || v.reconciledBankTxId
+    || v.reconcileTxId
+    || v.reconcileIdemKey
+    || resolveStatementTxDateIso(v)
+    || disbLower === 'matched_paid'
+    || disbLower === 'paid'
+    || statusLower === 'paid'
+    || statusLower === 'confirmed'
+    || v.isVerified === true
+    || (isCashPayment && (statusLower === 'active' || statusLower === 'approved' || approvalLower === 'approved'))
+  );
+
+  return hasBankProof;
 }

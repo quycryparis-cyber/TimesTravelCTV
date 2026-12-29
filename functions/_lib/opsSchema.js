@@ -30,6 +30,7 @@ export const OPS_COLLECTIONS = Object.freeze({
   BANK_TRANSACTIONS: 'ops_bank_transactions',
   PAYMENT_ALLOCATIONS: 'ops_payment_allocations',
   VOUCHERS_CASH: 'ops_vouchers_cash',
+  DISBURSEMENT_PROPOSALS: 'ops_disbursement_proposals',
   INVOICE_REQUESTS: 'ops_invoice_requests',
   COMMISSIONS: 'ops_commissions',
   ORDER_INDEX: 'ops_order_index',
@@ -2329,12 +2330,14 @@ export const PHAN_QUYEN_EXTRA_FLAGS_BK_BN = Object.freeze([
   Object.freeze({ col: 'BN', key: 'canManageSupplierCreditOffset', label: 'Cấn trừ NCC', groupCol: 'O' })
 ]);
 
-// v6.11.34 (Thẻ 31 — M03/M07): 76-column PHÂN QUYỀN (A:BX) including BX (#76 canRequestVatInvoice).
-// Keeps PHAN_QUYEN_75_* export names for 100% backward compatibility + explicit PHAN_QUYEN_76_* aliases.
+// v6.11.34 / v6.11.46 (Thẻ 31 & Thẻ 32 — M07): 78-column PHÂN QUYỀN (A:BZ) including BX (#76), BY (#77), BZ (#78).
+// Keeps PHAN_QUYEN_75_* and PHAN_QUYEN_76_* export names for 100% backward compatibility + explicit PHAN_QUYEN_78_* constants.
 export const PHAN_QUYEN_75_RANGE = 'A:BZ';
 export const PHAN_QUYEN_75_COL_COUNT = 78;
 export const PHAN_QUYEN_76_RANGE = 'A:BX';
 export const PHAN_QUYEN_76_COL_COUNT = 76;
+export const PHAN_QUYEN_78_RANGE = 'A:BZ';
+export const PHAN_QUYEN_78_COL_COUNT = 78;
 export const PHAN_QUYEN_CHECKBOX_RBAC_SOURCES = Object.freeze([
   'phan_quyen_75col_a_bw',
   'phan_quyen_76col_a_bx',
@@ -2343,7 +2346,10 @@ export const PHAN_QUYEN_CHECKBOX_RBAC_SOURCES = Object.freeze([
 
 export function isCheckboxRbacSource(src) {
   const s = String(src || '').trim().toLowerCase();
-  return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx' || s === 'phan_quyen_78col_a_bz';
+  if (!s) return false;
+  if (PHAN_QUYEN_CHECKBOX_RBAC_SOURCES.includes(s)) return true;
+  if (s === 'phan_quyen_66col_a_bn' || s.includes('legacy')) return false;
+  return s.startsWith('phan_quyen_');
 }
 export const IT_TECHNICAL_ACTOR_EMAILS = Object.freeze(['quycryparis@gmail.com']);
 
@@ -6458,3 +6464,228 @@ export const OPS_INLINE_EDITOR_CONTRACT = Object.freeze({
   returnMethods: Object.freeze(['destroy', 'getDirtyState', 'setOrder']),
   conflictErrorCodes: Object.freeze(['ORDER_LOCKED', 'VAT_LOCKED_PROCESSING', 'VAT_STALE_VERSION'])
 });
+
+/* ============================================================================
+ * v6.11.46 (Thẻ 32 — Prompt 1/3 Wave 0 Contracts: M05, M07, M08)
+ *   - 78-col PHÂN QUYỀN alias (PHAN_QUYEN_78_COLUMNS)
+ *   - Disbursement Proposals (DNC0001 / PC0001, statuses, kinds, copy helper)
+ *   - Exact 4-tab coordinate map for ĐỐI SOÁT 2027 (RECONCILE_2027_4TAB_COLS)
+ *   - Explicit test-data flag predicate (isRecordTestData)
+ * ============================================================================ */
+
+export const PHAN_QUYEN_78_COLUMNS = PHAN_QUYEN_75_COLUMNS;
+
+export const DISBURSEMENT_PROPOSAL_STATUSES = Object.freeze({
+  DRAFT: 'draft',
+  PENDING_APPROVAL: 'pending_approval',
+  RETURNED: 'returned',
+  APPROVED_PENDING_TRANSFER: 'approved_pending_transfer',
+  PARTIAL_PAID: 'partial_paid',
+  PAID: 'paid',
+  CANCELLED: 'cancelled'
+});
+
+export const DISBURSEMENT_PROPOSAL_STATUS_VALUES = Object.freeze(
+  Object.values(DISBURSEMENT_PROPOSAL_STATUSES)
+);
+
+export const DISBURSEMENT_PROPOSAL_STATUS_LABELS = Object.freeze({
+  draft: 'Nháp',
+  pending_approval: 'Chờ duyệt',
+  returned: 'Bị trả lại',
+  approved_pending_transfer: 'Chờ chuyển',
+  partial_paid: 'Chi một phần',
+  paid: 'Đã chi',
+  cancelled: 'Đã hủy'
+});
+
+export const DISBURSEMENT_KINDS = Object.freeze({
+  ORDER: 'order',
+  OUTSIDE_ORDER: 'outside_order'
+});
+
+export const DISBURSEMENT_PROPOSAL_PREFIX = 'DNC';
+export const DISBURSEMENT_PC_PREFIX = 'PC';
+
+export const DISBURSEMENT_CODE_COUNTER_SPECS = Object.freeze({
+  DNC: Object.freeze({
+    prefix: 'DNC',
+    defaultStart: 1,
+    padWidth: 4,
+    resetYearly: false
+  }),
+  PC: Object.freeze({
+    prefix: 'PC',
+    defaultStart: 1,
+    padWidth: 4,
+    resetYearly: false
+  })
+});
+
+export function formatDisbursementProposalCode(seq) {
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  return `${DISBURSEMENT_PROPOSAL_PREFIX}${String(n).padStart(4, '0')}`;
+}
+
+export function formatCanonicalPaymentVoucherCode(seq, prefix = DISBURSEMENT_PC_PREFIX) {
+  const cleanPfx = String(prefix || DISBURSEMENT_PC_PREFIX)
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8) || DISBURSEMENT_PC_PREFIX;
+  const n = Math.max(1, Math.floor(Number(seq) || 1));
+  return `${cleanPfx}${String(n).padStart(4, '0')}`;
+}
+
+export function formatDisbursementTransferCopyText(pcVoucherNo, orderCode = '') {
+  const pc = String(pcVoucherNo || '').trim().toUpperCase();
+  const ord = String(orderCode || '').trim().toUpperCase();
+  if (!pc) return '';
+  return ord ? `${pc} ${ord}` : pc;
+}
+
+const RECONCILE_2027_TAB_COMPANY_BANK = Object.freeze({
+  fundAccountGroup: 'COMPANY_BANK',
+  sheetTab: 'TK công ty',
+  gid: 1503,
+  layout: 'STANDARD',
+  txDateCol: 'C',
+  debitCol: 'E',
+  creditCol: 'F',
+  contentCol: 'I',
+  txCodeCol: 'J',
+  confirmedOrderCol: 'L',
+  suggestedOrderCol: 'M',
+  categoryCol: 'N',
+  noteCol: 'O',
+  voucherCodeCol: 'U',
+  voucherStatusCol: 'V',
+  rowIdCol: 'AC',
+  protectedBankCols: Object.freeze([])
+});
+
+const RECONCILE_2027_TAB_PL_ACCOUNT = Object.freeze({
+  fundAccountGroup: 'PL_ACCOUNT',
+  sheetTab: 'TK PL',
+  gid: 1504,
+  layout: 'PL',
+  txDateCol: 'D',
+  txCodeCol: 'F',
+  debitCol: 'I',
+  creditCol: 'J',
+  contentCol: 'K',
+  partnerCol: 'O',
+  confirmedOrderCol: 'W',
+  suggestedOrderCol: 'X',
+  categoryCol: 'Y',
+  noteCol: 'Z',
+  voucherCodeCol: 'AC',
+  voucherStatusCol: 'AD',
+  protectedBankCols: Object.freeze(['U', 'V', 'W', 'X'])
+});
+
+const RECONCILE_2027_TAB_NTS_ACCOUNT = Object.freeze({
+  fundAccountGroup: 'NTS_ACCOUNT',
+  sheetTab: 'TK NTS',
+  gid: 2026122301,
+  layout: 'STANDARD',
+  txDateCol: 'C',
+  debitCol: 'E',
+  creditCol: 'F',
+  contentCol: 'I',
+  txCodeCol: 'J',
+  confirmedOrderCol: 'L',
+  suggestedOrderCol: 'M',
+  categoryCol: 'N',
+  noteCol: 'O',
+  voucherCodeCol: 'U',
+  voucherStatusCol: 'V',
+  rowIdCol: 'AC',
+  protectedBankCols: Object.freeze([])
+});
+
+const RECONCILE_2027_TAB_OTHER_SOURCE = Object.freeze({
+  fundAccountGroup: 'OTHER_SOURCE',
+  sheetTab: 'Nguồn khác',
+  gid: 2026122302,
+  layout: 'STANDARD',
+  txDateCol: 'C',
+  debitCol: 'E',
+  creditCol: 'F',
+  contentCol: 'I',
+  txCodeCol: 'J',
+  confirmedOrderCol: 'L',
+  suggestedOrderCol: 'M',
+  categoryCol: 'N',
+  noteCol: 'O',
+  voucherCodeCol: 'U',
+  voucherStatusCol: 'V',
+  rowIdCol: 'AC',
+  protectedBankCols: Object.freeze([])
+});
+
+export const RECONCILE_2027_4TAB_COLS = Object.freeze({
+  COMPANY_BANK: RECONCILE_2027_TAB_COMPANY_BANK,
+  PL_ACCOUNT: RECONCILE_2027_TAB_PL_ACCOUNT,
+  NTS_ACCOUNT: RECONCILE_2027_TAB_NTS_ACCOUNT,
+  OTHER_SOURCE: RECONCILE_2027_TAB_OTHER_SOURCE
+});
+
+export const RECONCILE_2027_4TAB_COLS_BY_NAME = Object.freeze({
+  'TK công ty': RECONCILE_2027_TAB_COMPANY_BANK,
+  'TK PL': RECONCILE_2027_TAB_PL_ACCOUNT,
+  'TK NTS': RECONCILE_2027_TAB_NTS_ACCOUNT,
+  'Nguồn khác': RECONCILE_2027_TAB_OTHER_SOURCE
+});
+
+export const RECONCILE_2027_4TAB_COLS_BY_GID = Object.freeze({
+  1503: RECONCILE_2027_TAB_COMPANY_BANK,
+  1504: RECONCILE_2027_TAB_PL_ACCOUNT,
+  2026122301: RECONCILE_2027_TAB_NTS_ACCOUNT,
+  2026122302: RECONCILE_2027_TAB_OTHER_SOURCE
+});
+
+export function resolveReconcile2027TabCols(tabOrGroupOrGid) {
+  if (tabOrGroupOrGid === null || tabOrGroupOrGid === undefined) return null;
+  if (typeof tabOrGroupOrGid === 'number' && RECONCILE_2027_4TAB_COLS_BY_GID[tabOrGroupOrGid]) {
+    return RECONCILE_2027_4TAB_COLS_BY_GID[tabOrGroupOrGid];
+  }
+  const raw = String(tabOrGroupOrGid).trim();
+  if (!raw) return null;
+  if (/^\d+$/.test(raw) && RECONCILE_2027_4TAB_COLS_BY_GID[Number(raw)]) {
+    return RECONCILE_2027_4TAB_COLS_BY_GID[Number(raw)];
+  }
+  if (RECONCILE_2027_4TAB_COLS_BY_NAME[raw]) {
+    return RECONCILE_2027_4TAB_COLS_BY_NAME[raw];
+  }
+  const folded = raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toUpperCase()
+    .replace(/[\s/-]+/g, '_')
+    .replace(/[^A-Z0-9_]/g, '');
+  if (RECONCILE_2027_4TAB_COLS[folded]) return RECONCILE_2027_4TAB_COLS[folded];
+  if (folded === 'TK_CONG_TY' || folded === 'CONG_TY' || folded === 'COMPANY_ACCOUNT' || folded === 'COMPANY') {
+    return RECONCILE_2027_TAB_COMPANY_BANK;
+  }
+  if (folded === 'TK_PL' || folded === 'PL') return RECONCILE_2027_TAB_PL_ACCOUNT;
+  if (folded === 'TK_NTS' || folded === 'NTS') return RECONCILE_2027_TAB_NTS_ACCOUNT;
+  if (folded === 'NGUON_KHAC' || folded === 'OTHER') return RECONCILE_2027_TAB_OTHER_SOURCE;
+  return null;
+}
+
+export function isProtectedReconcile2027BankCol(tabOrGroupOrGid, colLetter) {
+  const spec = resolveReconcile2027TabCols(tabOrGroupOrGid);
+  const col = String(colLetter || '').trim().toUpperCase().replace(/[^A-Z]/g, '');
+  if (!spec || !col) return false;
+  return Array.isArray(spec.protectedBankCols) && spec.protectedBankCols.includes(col);
+}
+
+/**
+ * Explicit test-data flag predicate (Thẻ 32 M05):
+ * ONLY matches explicitly flagged test/acceptance records (NEVER infers by date < 2027-01-01!).
+ */
+export function isRecordTestData(rec) {
+  return Boolean(rec && typeof rec === 'object' && (rec.isTestData === true || rec.isAcceptanceTest === true));
+}
