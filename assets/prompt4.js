@@ -3483,11 +3483,6 @@ function showDetail(h, restore={}){
   $('p4-edit-hotel').hidden=!canEditHotel();
   $('p4-edit-hotel').onclick=()=>openHotelEditDialog(h);
  }
- if(Array.isArray(h.stayInfo)&&h.stayInfo.length){
-  const si=node('div',undefined,'tt-stayinfo-bar');
-  si.append(node('strong','Thông tin lưu trú: '),node('span',h.stayInfo.join(' · ')));
-  box.append(si);
- }
  const p=(h.programs||[]).filter(x=>x&&publicText(x.title)&&x.expired!==true).map((x,i)=>({x,i})).sort((a,b)=>Number(a.x.kind==='contract')-Number(b.x.kind==='contract')||a.i-b.i);
  if(!p.length)box.append(node('p','Chưa có bảng giá đã duyệt cho khách sạn này.','p4block'));
  const fromVoucher=history.state?.from==='voucher';
