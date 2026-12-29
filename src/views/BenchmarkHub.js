@@ -7538,10 +7538,6 @@ export function createBenchmarkHub(host, opts) {
     const updDisplay = full.sheetUpdatedDate || (full.updatedAt ? (/^\d{4}-\d{2}-\d{2}/.test(String(full.updatedAt)) ? viDate(String(full.updatedAt).slice(0, 10)) : String(full.updatedAt)) : '');
     if (updDisplay) metaRows.push({ lbl: 'Ngày cập nhật', val: updDisplay });
     if (full.targetAudience) metaRows.push({ lbl: 'Đối tượng áp dụng', val: full.targetAudience });
-    const stayInfoItems = normalizeStayInfoItems(full.stayInfo);
-    if (stayInfoItems.length) {
-      metaRows.push({ lbl: 'Thông tin lưu trú', items: stayInfoItems });
-    }
     if (metaRows.length) {
       const metaTbl = el('table', undefined, 'tt-sheet-meta-table');
       const mtb = el('tbody');
@@ -7549,34 +7545,16 @@ export function createBenchmarkHub(host, opts) {
         const tr = el('tr');
         const th = el('th', String(mr.lbl ?? '').normalize('NFC')); th.scope = 'row';
         const td = el('td');
-        if (Array.isArray(mr.items) && mr.items.length) {
-          const ul = el('ul', undefined, 'tt-stay-info-list');
-          ul.style.margin = '0';
-          ul.style.paddingLeft = '1.15rem';
-          ul.style.listStyleType = 'disc';
-          ul.style.display = 'flex';
-          ul.style.flexDirection = 'column';
-          ul.style.gap = '0.25rem';
-          for (const item of mr.items) {
-            const li = el('li', String(item ?? '').normalize('NFC'), 'tt-stay-info-item');
-            li.style.whiteSpace = 'pre-line';
-            li.style.overflowWrap = 'break-word';
-            li.style.wordBreak = 'normal';
-            ul.append(li);
-          }
-          td.append(ul);
+        const safeVal = String(mr.val ?? '').normalize('NFC');
+        if (mr.onClick) {
+          const lb = btn(safeVal, mr.onClick, 'tt-sheet-link-btn');
+          td.append(lb);
+        } else if (mr.href) {
+          const a = el('a', safeVal); a.href = mr.href;
+          if (mr.ext) { a.target = '_blank'; a.rel = 'noopener'; }
+          td.append(a);
         } else {
-          const safeVal = String(mr.val ?? '').normalize('NFC');
-          if (mr.onClick) {
-            const lb = btn(safeVal, mr.onClick, 'tt-sheet-link-btn');
-            td.append(lb);
-          } else if (mr.href) {
-            const a = el('a', safeVal); a.href = mr.href;
-            if (mr.ext) { a.target = '_blank'; a.rel = 'noopener'; }
-            td.append(a);
-          } else {
-            td.textContent = safeVal;
-          }
+          td.textContent = safeVal;
         }
         tr.append(th, td);
         mtb.append(tr);
@@ -7954,22 +7932,6 @@ export function createBenchmarkHub(host, opts) {
       }
     } else {
       jumpBar.remove();
-    }
-
-    // Bottom Stay Info block (chỉ hiện ở fallback nếu chưa có sheetMirror và chưa trùng với Thông tin lưu trú ở metadata trên)
-    if (!hasSheetMirror && stayInfoItems.length && !metaRows.some(m => m.lbl === 'Thông tin lưu trú')) {
-      const staySec = el('div', undefined, 'tt-sheet-policies');
-      staySec.append(el('div', 'THÔNG TIN LƯU TRÚ', 'tt-sheet-sec-bar'));
-      const sul = el('ul', undefined, 'tt-sheet-sec-rows tt-policy-list tt-stay-info-list');
-      for (const s of stayInfoItems) {
-        const li = el('li', s, 'tt-stay-info-item');
-        li.style.whiteSpace = 'pre-line';
-        li.style.overflowWrap = 'break-word';
-        li.style.wordBreak = 'normal';
-        sul.append(li);
-      }
-      staySec.append(sul);
-      sheetFrame.append(staySec);
     }
 
     sheetFrame.setAttribute('data-tt-sheet-locked', hotel.id);

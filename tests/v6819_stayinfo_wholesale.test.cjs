@@ -234,13 +234,13 @@ test('v6.8.19 #11 [2/6] MergedCode.gs: THÔNG TIN LƯU TRÚ placed outside/befor
 });
 
 // ============================================================================
-// 2. #11 — Frontend BenchmarkHub.js & sheetMirrorRenderer.js rendering
+// 2. #11 + v6.11.50 — Frontend BenchmarkHub.js, prompt4.js & sheetMirrorRenderer.js
 // ============================================================================
-test('v6.8.19 #11 [3/6] BenchmarkHub.js & sheetMirrorRenderer.js: renders stayInfo as clean <ul><li> items (no join(" · "), no doubled bullets, mobile+desktop wrap)', async () => {
+test('v6.8.19 #11 + v6.11.50 [3/6] BenchmarkHub.js & sheetMirrorRenderer.js: omits synthetic "Thông tin lưu trú" in top meta table & fallback outside sheetMirror (375px + 1280px), while keeping normalizeStayInfoItems export & 1:1 sheetMirror', async () => {
   const { normalizeStayInfoItems } = await import(__pUrl('src', 'views', 'BenchmarkHub.js'));
   const { cleanMultiline, renderMirrorTextBlock } = await import(__pUrl('src', 'utils', 'sheetMirrorRenderer.js'));
 
-  // Unit check: strips single/doubled bullets cleanly, splits internal \n, preserves exact order
+  // Backward-compatible export check: normalizeStayInfoItems stays exported & cleans bullets / splits \n
   const items = normalizeStayInfoItems([
     '• Giờ nhận phòng: 14:00',
     '- Giờ trả phòng: 12:00',
@@ -261,6 +261,11 @@ test('v6.8.19 #11 [3/6] BenchmarkHub.js & sheetMirrorRenderer.js: renders stayIn
     'Nhận phòng sớm:\nTrước 06:00: 100%\n06:00 - 14:00: 50%'
   );
 
+  // Verify fallback detail flow in assets/prompt4.js no longer renders tt-stayinfo-bar / "Thông tin lưu trú:"
+  const prompt4Src = fs.readFileSync(__pRepo('assets', 'prompt4.js'), 'utf8');
+  assert.doesNotMatch(prompt4Src, /tt-stayinfo-bar/, 'assets/prompt4.js must not render synthetic tt-stayinfo-bar');
+  assert.doesNotMatch(prompt4Src, /Thông tin lưu trú:/, 'assets/prompt4.js must not render synthetic "Thông tin lưu trú:" row');
+
   // Render full hotel detail on BOTH Mobile (375px) & Desktop (1280px)
   for (const width of [375, 1280]) {
     await withDomWindow('https://ctv.timestravel.vn/', async (win) => {
@@ -269,12 +274,20 @@ test('v6.8.19 #11 [3/6] BenchmarkHub.js & sheetMirrorRenderer.js: renders stayIn
       const host = win.document.createElement('section');
       win.document.body.appendChild(host);
 
-      const silkPathFull = {
+      const silkPathBase = {
         id: 'h-silk-hue',
         hotelName: 'Silk Path Grand Hue Hotel & Spa',
         province: 'Huế',
         area: 'Miền Trung',
         stars: 5,
+        address: '02 Lê Lợi, TP Huế',
+        hotline: '0234 397 5555',
+        website: 'https://silkpathhotel.com',
+        bookingPeriod: '01/01/2026 - 31/12/2026',
+        stayPeriod: '01/01/2026 - 31/12/2026',
+        updatedAt: '2026-12-21',
+        targetAudience: 'Khách lẻ FIT',
+        // Legacy Firestore stayInfo data MUST NOT synthesize top meta row or bottom fallback block
         stayInfo: [
           'Giờ nhận phòng: 14:00',
           'Giờ trả phòng: 12:00',
@@ -285,7 +298,11 @@ test('v6.8.19 #11 [3/6] BenchmarkHub.js & sheetMirrorRenderer.js: renders stayIn
           title: 'Hợp đồng 2026',
           kind: 'contract',
           prices: [{ rows: [{ room: 'Deluxe', occupancy: '2 NL', rates: [{ amount: 2150000, unit: 'VND/room/night', colLabel: '01/01 - 31/12/2026' }] }] }]
-        }],
+        }]
+      };
+
+      const silkPathWithMirror = {
+        ...silkPathBase,
         sheetMirror: {
           mv: 2,
           sp: [{}],
@@ -303,35 +320,65 @@ test('v6.8.19 #11 [3/6] BenchmarkHub.js & sheetMirrorRenderer.js: renders stayIn
         }
       };
 
+      const silkPathNoMirror = {
+        ...silkPathBase,
+        id: 'h-silk-no-mirror',
+        sheetMirror: null
+      };
+
+      // Case A: Hotel WITH sheetMirror + legacy full.stayInfo
       const hub = createBenchmarkHub(host, {
-        loadDetail: async () => silkPathFull
+        loadDetail: async (id) => (id === 'h-silk-no-mirror' ? silkPathNoMirror : silkPathWithMirror)
       });
       hub.setData({
-        hotels: [{ id: 'h-silk-hue', hotelName: silkPathFull.hotelName, province: 'Huế', area: 'Miền Trung', stars: 5, minPrice: 2150000 }],
+        hotels: [
+          { id: 'h-silk-hue', hotelName: silkPathBase.hotelName, province: 'Huế', area: 'Miền Trung', stars: 5, minPrice: 2150000 },
+          { id: 'h-silk-no-mirror', hotelName: 'Silk Path No Mirror', province: 'Huế', area: 'Miền Trung', stars: 5, minPrice: 2150000 }
+        ],
         siteContent: { design: {}, deals: [], inventory: [], landtours: [], tickets: [] }
       });
       hub.openHotel('h-silk-hue');
       await new Promise((r) => setTimeout(r, 30));
 
-      const metaList = host.querySelector('.tt-sheet-meta-table .tt-stay-info-list');
-      assert.ok(metaList, `width=${width}: Thông tin lưu trú must render as <ul class="tt-stay-info-list">`);
-      const lis = [...metaList.querySelectorAll('li.tt-stay-info-item')];
-      assert.equal(lis.length, 5, `width=${width}: must split into 5 separate <li> items (14:00, 12:00, 2 early check-in points, late check-out)`);
-      assert.equal(lis[0].textContent, 'Giờ nhận phòng: 14:00');
-      assert.equal(lis[1].textContent, 'Giờ trả phòng: 12:00');
-      assert.equal(lis[2].textContent, 'Nhận phòng sớm trước 06:00: phụ thu 100% giá phòng');
-      assert.equal(lis[3].textContent, 'Nhận phòng sớm từ 06:00 - 14:00: phụ thu 50% giá phòng');
-      assert.equal(lis[4].textContent, 'Trả phòng muộn sau 18:00: phụ thu 100% giá phòng');
-      // Verify no join(' · ') anywhere inside stay info cell and no leading bullets
-      assert.doesNotMatch(metaList.textContent, / · /);
-      for (const li of lis) {
-        assert.doesNotMatch(li.textContent, /^[-•*+]\s/, 'Leading bullet must be stripped cleanly to avoid doubled bullets');
-        assert.equal(li.style.whiteSpace, 'pre-line');
-        assert.equal(li.style.overflowWrap, 'break-word');
-      }
+      const metaTable = host.querySelector('.tt-sheet-meta-table');
+      assert.ok(metaTable, `width=${width}: top metadata table must render`);
+      const metaHeaders = [...metaTable.querySelectorAll('th')].map((th) => th.textContent.trim());
+      assert.deepEqual(metaHeaders, [
+        'Địa chỉ',
+        'Hotline KS',
+        'Website',
+        'Thời gian đặt',
+        'Thời gian lưu trú',
+        'Ngày cập nhật',
+        'Đối tượng áp dụng'
+      ], `width=${width}: top metadata table must keep all 7 standard fields and NEVER include "Thông tin lưu trú"`);
+      assert.equal(metaTable.querySelector('.tt-stay-info-list'), null, `width=${width}: must not render .tt-stay-info-list in .tt-sheet-meta-table`);
+      assert.equal(metaTable.querySelector('.tt-stay-info-item'), null, `width=${width}: must not render .tt-stay-info-item in .tt-sheet-meta-table`);
+      assert.doesNotMatch(metaTable.textContent, /Thông tin lưu trú/i, `width=${width}: meta table must not contain "Thông tin lưu trú"`);
+
+      // Original 1:1 sheetMirror THÔNG TIN LƯU TRÚ section remains intact below
+      const mirrorSec = host.querySelector('.tt-sheet-mirror-wrap');
+      assert.ok(mirrorSec, `width=${width}: sheetMirror must still render`);
+      assert.match(mirrorSec.textContent, /THÔNG TIN LƯU TRÚ/);
+      assert.match(mirrorSec.textContent, /Giờ nhận phòng: 14:00/);
+      assert.equal(host.querySelector('.tt-sheet-policies .tt-stay-info-list'), null, `width=${width}: must not render fallback .tt-stay-info-list outside sheetMirror`);
+
+      // Case B: Hotel WITHOUT sheetMirror + legacy full.stayInfo -> ZERO "Thông tin lưu trú" anywhere
+      hub.openHotel('h-silk-no-mirror');
+      await new Promise((r) => setTimeout(r, 30));
+
+      const metaTableB = host.querySelector('.tt-sheet-meta-table');
+      assert.ok(metaTableB, `width=${width} (no mirror): top metadata table must render`);
+      const metaHeadersB = [...metaTableB.querySelectorAll('th')].map((th) => th.textContent.trim());
+      assert.equal(metaHeadersB.includes('Thông tin lưu trú'), false, `width=${width} (no mirror): must not render "Thông tin lưu trú" row in .tt-sheet-meta-table`);
+      assert.equal(host.querySelector('.tt-stay-info-list'), null, `width=${width} (no mirror): must not render fallback .tt-stay-info-list`);
+      assert.equal(host.querySelector('.tt-stay-info-item'), null, `width=${width} (no mirror): must not render fallback .tt-stay-info-item`);
+      const fallbackBars = [...host.querySelectorAll('.tt-sheet-policies .tt-sheet-sec-bar')].map((el) => el.textContent.trim());
+      assert.equal(fallbackBars.some((t) => /THÔNG TIN LƯU TRÚ/i.test(t)), false, `width=${width} (no mirror): must not render fallback THÔNG TIN LƯU TRÚ block outside sheetMirror`);
+      assert.doesNotMatch(host.textContent, /Thông tin lưu trú/i, `width=${width} (no mirror): hotel detail without sheetMirror must not synthesize "Thông tin lưu trú"`);
 
       // Also verify renderMirrorTextBlock preserves \n in mirror block
-      const mirrorBox = renderMirrorTextBlock(win.document, silkPathFull.sheetMirror.blocks[1].lines);
+      const mirrorBox = renderMirrorTextBlock(win.document, silkPathWithMirror.sheetMirror.blocks[1].lines);
       const paras = [...mirrorBox.querySelectorAll('p')];
       assert.equal(paras.length, 3);
       assert.equal(paras[2].textContent, 'Phụ thu nhận phòng sớm:\n- Trước 06:00: 100%\n- Từ 06:00 - 14:00: 50%');
