@@ -228,6 +228,149 @@ function stripDiacritics(raw) {
     .toLowerCase();
 }
 
+const TICKET_PER_ROW_STATUS_GARBAGE_RE = /^(?:het\s*han(?:\s*[·•\-–—:|/].*)?|chua\s*ro\s*ky\s*[·•\-–—:|/]\s*hoi\s*sales)$/i;
+
+function isTicketPerRowStatusGarbageLine(raw) {
+  const norm = stripDiacritics(raw);
+  if (!norm) return false;
+  return TICKET_PER_ROW_STATUS_GARBAGE_RE.test(norm);
+}
+
+function normalizeNoteLineForContain(raw) {
+  return stripDiacritics(raw).replace(/^[-•*+–—·\s]+/, '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Pure, 100% idempotent multiline note deduplicator (v6.11.48 F7):
+ * - Preserves explicit `\n` line breaks via `normalizeTicketMultilineText` (NEVER flattens `\n`).
+ * - Strips per-row status garbage lines (e.g. "HẾT HẠN", "HẾT HẠN · Giá chung", "Chưa rõ kỳ · Hỏi Sales").
+ * - Collapses consecutive duplicate single lines (k=1) and consecutive repeated multi-line blocks (k=2..6),
+ *   fixing 5/5 Sun World parks where merged cells caused 16-line (2x8) repetition.
+ */
+export function dedupeMultilineNoteText(raw) {
+  const rawStr = typeof raw === 'string'
+    ? raw
+    : (raw && typeof raw === 'object' ? (raw.t ?? raw.text ?? '') : String(raw ?? ''));
+  const normalized = normalizeTicketMultilineText(rawStr);
+  if (!normalized) return '';
+
+  const cleanBlankLines = (arr) => {
+    const out = [];
+    for (const ln of arr) {
+      if (!ln) {
+        if (out.length > 0 && out[out.length - 1] !== '') out.push('');
+      } else {
+        out.push(ln);
+      }
+    }
+    while (out.length && out[out.length - 1] === '') out.pop();
+    return out;
+  };
+
+  let lines = cleanBlankLines(
+    normalized.split('\n').filter((ln) => !isTicketPerRowStatusGarbageLine(ln))
+  );
+  if (!lines.length) return '';
+
+  const lineKey = (ln) => stripDiacritics(ln);
+
+  let changed = true;
+  let guard = 0;
+  while (changed && guard < 12) {
+    changed = false;
+    guard++;
+    for (let k = 1; k <= 6; k++) {
+      if (lines.length < k * 2) continue;
+      const next = [];
+      let i = 0;
+      while (i < lines.length) {
+        if (i + k <= lines.length && lines[i] !== '' && lines[i + k - 1] !== '') {
+          const blockKeys = [];
+          for (let m = 0; m < k; m++) blockKeys.push(lineKey(lines[i + m]));
+          let cursor = i + k;
+          let skippedAny = false;
+          while (cursor < lines.length) {
+            let probe = cursor;
+            if (lines[probe] === '') probe++;
+            if (probe + k > lines.length) break;
+            let allMatch = true;
+            for (let m = 0; m < k; m++) {
+              if (lineKey(lines[probe + m]) !== blockKeys[m]) {
+                allMatch = false;
+                break;
+              }
+            }
+            if (!allMatch) break;
+            cursor = probe + k;
+            skippedAny = true;
+          }
+          if (skippedAny) {
+            for (let m = 0; m < k; m++) next.push(lines[i + m]);
+            i = cursor;
+            changed = true;
+            continue;
+          }
+        }
+        next.push(lines[i]);
+        i++;
+      }
+      lines = cleanBlankLines(next);
+    }
+  }
+
+  return lines.join('\n').trim();
+}
+
+/**
+ * Pure, 100% idempotent park-level note list deduplicator (v6.11.48 F7):
+ * - Runs `dedupeMultilineNoteText` on every note (preserving `\n`, removing 8x repeats & status garbage).
+ * - Removes exact duplicates and shorter notes completely contained inside a fuller note of the same park.
+ */
+export function dedupeTicketNotesList(rawNotes = []) {
+  if (!Array.isArray(rawNotes) || !rawNotes.length) return [];
+  const cleanedList = [];
+  const exactSeen = new Set();
+
+  for (const item of rawNotes) {
+    const cleaned = dedupeMultilineNoteText(item);
+    if (!cleaned) continue;
+    if (isBoilerplateNote(cleaned) || isPurePriceCellValue(cleaned) || isTicketHeaderRowTitle(cleaned)) continue;
+    const key = stripDiacritics(cleaned);
+    if (!key || exactSeen.has(key)) continue;
+    exactSeen.add(key);
+    cleanedList.push(cleaned);
+  }
+
+  if (cleanedList.length <= 1) return cleanedList;
+
+  const meta = cleanedList.map((text) => {
+    const lines = text.split('\n').map(normalizeNoteLineForContain).filter(Boolean);
+    const joined = lines.join(' ');
+    return { text, lines, lineSet: new Set(lines), joined };
+  });
+
+  const kept = [];
+  for (let i = 0; i < meta.length; i++) {
+    const a = meta[i];
+    if (!a.joined) continue;
+    let isContainedInFuller = false;
+    for (let j = 0; j < meta.length; j++) {
+      if (i === j) continue;
+      const b = meta[j];
+      if (b.joined.length <= a.joined.length) continue;
+      const allLinesInB = a.lines.length > 0 && a.lines.every((ln) => (
+        b.lineSet.has(ln) || (ln.length >= 12 && b.joined.includes(ln))
+      ));
+      if (allLinesInB || (a.joined.length >= 15 && b.joined.includes(a.joined))) {
+        isContainedInFuller = true;
+        break;
+      }
+    }
+    if (!isContainedInFuller) kept.push(a.text);
+  }
+  return kept;
+}
+
 export function stripDateTokensBeforePriceParse(raw) {
   let s = String(raw || '');
   if (!s) return '';
@@ -806,17 +949,17 @@ function extractCleanNotesFromRaw(raw) {
   const rawNotes = [];
   if (Array.isArray(raw.notes)) {
     for (const n of raw.notes) {
-      const s = normalizeTicketDisplayText(n);
+      const s = dedupeMultilineNoteText(n);
       if (s && !isBoilerplateNote(s) && !isPurePriceCellValue(s)) rawNotes.push(s);
     }
   }
   if (Array.isArray(raw.conditions)) {
     for (const c of raw.conditions) {
-      const s = normalizeTicketDisplayText(c);
+      const s = dedupeMultilineNoteText(c);
       if (s && !isBoilerplateNote(s) && !isPurePriceCellValue(s)) rawNotes.push(s);
     }
   }
-  return rawNotes;
+  return dedupeTicketNotesList(rawNotes);
 }
 
 function appendPricesAndNotesToBucket(bucket, cleanPrices, rawNotes, extraConditions = []) {
@@ -947,7 +1090,7 @@ export function normalizeTicketsCatalogV68(rawTickets = []) {
     if (raw.requiresUseDate === true) bucket.requiresUseDate = true;
 
     const existingConds = Array.isArray(raw.conditions)
-      ? raw.conditions.map((c) => normalizeTicketDisplayText(c)).filter((c) => c && !isBoilerplateNote(c) && !isPurePriceCellValue(c))
+      ? dedupeTicketNotesList(raw.conditions)
       : [];
     appendPricesAndNotesToBucket(bucket, cleanPrices, rawNotes, [...existingConds, ...collectedConds]);
 
@@ -979,6 +1122,8 @@ export function normalizeTicketsCatalogV68(rawTickets = []) {
     // Preserve mirror-backed canonical park entries that load rows lazily from mirrorDocId.
     if (isTicketHeaderRowTitle(bucket.title)) continue;
     if (bucket.prices.length === 0 && !bucket.mirrorDocId) continue;
+    bucket.notes = dedupeTicketNotesList(bucket.notes);
+    bucket.conditions = dedupeTicketNotesList(bucket.conditions);
     bucket.cardFromPrice = pickTicketCardFromPrice(bucket);
     bucket.requiresUseDate = bucket.requiresUseDate || detectTicketRequiresUseDate(bucket);
     out.push(bucket);
@@ -992,34 +1137,47 @@ export function normalizeTicketsCatalogV68(rawTickets = []) {
  */
 export function extractParkQuickNotes(ticket, mirrorNorm = null) {
   if (!ticket || typeof ticket !== 'object') return { quickSummary: [], fullNotes: [] };
-  const fullNotes = [];
-  const seen = new Set();
-  const pushNote = (raw) => {
-    const cleaned = normalizeTicketMultilineText(raw);
-    if (!cleaned || isBoilerplateNote(cleaned) || isPurePriceCellValue(cleaned) || isTicketHeaderRowTitle(cleaned)) return;
-    const key = stripDiacritics(cleaned);
-    if (!key || seen.has(key)) return;
-    seen.add(key);
-    fullNotes.push(cleaned);
+  const rawCollected = [];
+  const collect = (raw) => {
+    const txt = typeof raw === 'string'
+      ? raw
+      : (raw && typeof raw === 'object' ? (raw.t ?? raw.text ?? '') : '');
+    if (txt) rawCollected.push(txt);
   };
 
-  if (ticket.shortDesc) pushNote(ticket.shortDesc);
-  if (Array.isArray(ticket.conditions)) ticket.conditions.forEach(pushNote);
-  if (Array.isArray(ticket.notes)) ticket.notes.forEach(pushNote);
-  if (Array.isArray(ticket.generalNotes)) ticket.generalNotes.forEach(pushNote);
+  if (ticket.shortDesc) collect(ticket.shortDesc);
+  if (Array.isArray(ticket.conditions)) ticket.conditions.forEach(collect);
+  if (Array.isArray(ticket.notes)) ticket.notes.forEach(collect);
+  if (Array.isArray(ticket.generalNotes)) ticket.generalNotes.forEach(collect);
   if (Array.isArray(mirrorNorm?.blocks)) {
     for (const blk of mirrorNorm.blocks) {
       if (blk && blk.type === 'text_block' && Array.isArray(blk.lines)) {
-        for (const ln of blk.lines) pushNote(ln);
+        const blkLines = [];
+        for (const ln of blk.lines) {
+          const txt = typeof ln === 'string'
+            ? ln
+            : (ln && typeof ln === 'object' ? (ln.t ?? ln.text ?? '') : '');
+          if (txt) blkLines.push(txt);
+        }
+        if (blkLines.length) collect(blkLines.join('\n'));
       }
     }
   }
 
+  const fullNotes = dedupeTicketNotesList(rawCollected);
+
   const quickSummary = [];
+  const quickSeen = new Set();
   for (const n of fullNotes) {
-    const firstLine = n.split('\n')[0].trim();
-    if (!firstLine) continue;
-    quickSummary.push(firstLine.length > 140 ? `${firstLine.slice(0, 137)}…` : firstLine);
+    for (const rawLine of n.split('\n')) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const k = stripDiacritics(line);
+      if (!k || quickSeen.has(k)) continue;
+      quickSeen.add(k);
+      quickSummary.push(line.length > 140 ? `${line.slice(0, 137)}…` : line);
+      if (quickSummary.length >= 2) break;
+    }
     if (quickSummary.length >= 2) break;
   }
 

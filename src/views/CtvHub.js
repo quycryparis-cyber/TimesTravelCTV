@@ -2078,7 +2078,8 @@ export function renderCtvCorner(host, {
     usageRulesOpen: false,
     bdayDetailOpen: false,
     welcomeDetailOpen: false,
-    selectedRedeemPoints: 50,
+    selectedRedeemPoints: null,
+    userSelectedRedeem: false,
     confirmOpen: false,
     isRedeeming: false,
     redeemFeedback: null
@@ -3047,8 +3048,21 @@ export function renderCtvCorner(host, {
       const redeemFooter = el('div', undefined, 'tt-loy-m10-redeem-footer');
       redeemFooter.setAttribute('data-ctv-redeem-footer', '1');
 
-      const validSelectedTier = redeemTiers.find((t) => Number(t.points) === Number(rewardsUiState.selectedRedeemPoints)) || redeemTiers[0];
-      rewardsUiState.selectedRedeemPoints = Number(validSelectedTier?.points || 50);
+      const curUsableInit = Math.max(0, Number(rewardsUiState.usablePoints ?? 0));
+      const hasAnyEligibleInit = !redeemLockedByDebt && !redeemExplicitlyDisabled
+        && redeemTiers.some((t) => curUsableInit >= Math.max(1, Number(t.points) || 50));
+      const validSelectedTier = redeemTiers.find(
+        (t) => rewardsUiState.selectedRedeemPoints !== null
+          && Number(t.points) === Number(rewardsUiState.selectedRedeemPoints)
+      ) || null;
+      if (hasAnyEligibleInit) {
+        if (!validSelectedTier) {
+          const firstEligible = redeemTiers.find((t) => curUsableInit >= Math.max(1, Number(t.points) || 50));
+          rewardsUiState.selectedRedeemPoints = Number(firstEligible?.points || 50);
+        }
+      } else if (!rewardsUiState.userSelectedRedeem) {
+        rewardsUiState.selectedRedeemPoints = null;
+      }
 
       const executePointRedeem = async (tierObj) => {
         const cost = Math.max(1, Number(tierObj.points) || 50);
@@ -3092,6 +3106,13 @@ export function renderCtvCorner(host, {
           }
 
           rewardsUiState.usablePoints = Math.max(0, rewardsUiState.usablePoints - cost);
+          const stillHasEligible = redeemTiers.some(
+            (t) => rewardsUiState.usablePoints >= Math.max(1, Number(t.points) || 50)
+          );
+          if (!stillHasEligible) {
+            rewardsUiState.selectedRedeemPoints = null;
+            rewardsUiState.userSelectedRedeem = false;
+          }
           const issuedCode = String(apiRes?.voucherCode || apiRes?.voucher?.voucherCode || '').trim();
           if (apiRes?.voucher && typeof apiRes.voucher === 'object') {
             rewardsUiState.vouchers.unshift({
@@ -3147,7 +3168,8 @@ export function renderCtvCorner(host, {
           const pts = Math.max(1, Number(tier.points) || 50);
           const vnd = Math.max(1000, Number(tier.valueVnd) || pts * pointValue);
           const isEligible = !redeemLockedByDebt && !redeemExplicitlyDisabled && curUsable >= pts;
-          const isSelected = Number(rewardsUiState.selectedRedeemPoints) === pts;
+          const isSelected = rewardsUiState.selectedRedeemPoints !== null
+            && Number(rewardsUiState.selectedRedeemPoints) === pts;
           const tileBtn = el(
             'button',
             undefined,
@@ -3173,6 +3195,7 @@ export function renderCtvCorner(host, {
           tileBtn.onclick = () => {
             if (redeemLockedByDebt || redeemExplicitlyDisabled || rewardsUiState.isRedeeming) return;
             rewardsUiState.selectedRedeemPoints = pts;
+            rewardsUiState.userSelectedRedeem = true;
             rewardsUiState.confirmOpen = false;
             rewardsUiState.redeemFeedback = null;
             renderRedeemSection();
@@ -3204,7 +3227,10 @@ export function renderCtvCorner(host, {
           return;
         }
 
-        const selTier = redeemTiers.find((t) => Number(t.points) === Number(rewardsUiState.selectedRedeemPoints)) || redeemTiers[0];
+        const selTier = redeemTiers.find(
+          (t) => rewardsUiState.selectedRedeemPoints !== null
+            && Number(t.points) === Number(rewardsUiState.selectedRedeemPoints)
+        ) || redeemTiers[0];
         const selPts = Math.max(1, Number(selTier?.points) || 50);
         const selVnd = Math.max(1000, Number(selTier?.valueVnd) || selPts * pointValue);
 

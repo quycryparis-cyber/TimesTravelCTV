@@ -28,6 +28,8 @@ import {
   extractAudienceThreshold,
   isTicketHeaderRowTitle,
   extractParkQuickNotes,
+  dedupeMultilineNoteText,
+  dedupeTicketNotesList,
   resolveTicketRowDetailNote,
   classifyTicketChipGroup,
   computeTicketChipCounts
@@ -1561,10 +1563,43 @@ export function renderTicketsViewV25(rightPane, ctx) {
     // Park-level "Điều kiện / Ghi chú chung" at bottom (strictly scoped to this park, never mixed with row GHI CHÚ)
     const cachedMirror = state.ticketMirrorCache.get(tk.id);
     const mirrorNorm = cachedMirror ? normalizeSheetMirrorPayload(cachedMirror?.sheetMirror || cachedMirror) : null;
-    const { quickSummary, fullNotes } = extractParkQuickNotes(tk, mirrorNorm);
-    const mirrorTextBlocks = Array.isArray(mirrorNorm?.blocks)
+    const rawMirrorTextBlocks = Array.isArray(mirrorNorm?.blocks)
       ? mirrorNorm.blocks.filter((b) => b && b.type === 'text_block' && Array.isArray(b.lines) && b.lines.length)
       : [];
+    // Deduplicate lines inside mirror text_blocks (guards against raw 8x repeated GAS mirror docs)
+    const mirrorTextBlocks = [];
+    const seenMirrorBlockKeys = new Set();
+    const mirrorRenderedTexts = [];
+    for (const blk of rawMirrorTextBlocks) {
+      const cleanedLines = [];
+      const seenBlkLine = new Set();
+      for (const ln of blk.lines) {
+        const rawT = typeof ln === 'string' ? ln : (ln && typeof ln === 'object' ? (ln.t ?? ln.text ?? '') : '');
+        const dedupedT = dedupeMultilineNoteText(rawT);
+        if (!dedupedT) continue;
+        const lk = normalize(dedupedT);
+        if (!lk || seenBlkLine.has(lk)) continue;
+        seenBlkLine.add(lk);
+        cleanedLines.push(typeof ln === 'object' && ln !== null ? { ...ln, t: dedupedT } : dedupedT);
+      }
+      if (!cleanedLines.length) continue;
+      const joinedText = cleanedLines.map((l) => (typeof l === 'string' ? l : l.t)).join('\n');
+      const bk = normalize(joinedText);
+      if (!bk || seenMirrorBlockKeys.has(bk)) continue;
+      seenMirrorBlockKeys.add(bk);
+      mirrorTextBlocks.push({ ...blk, lines: cleanedLines });
+      mirrorRenderedTexts.push(joinedText);
+    }
+
+    const { quickSummary, fullNotes } = extractParkQuickNotes(tk, mirrorNorm);
+    const tkOnlyNotes = mirrorTextBlocks.length
+      ? extractParkQuickNotes(tk, null).fullNotes
+      : fullNotes;
+    const extraNonMirrorNotes = mirrorTextBlocks.length
+      ? dedupeTicketNotesList([...mirrorRenderedTexts, ...tkOnlyNotes]).filter(
+        (n) => !mirrorRenderedTexts.some((mt) => normalize(mt) === normalize(n) || normalize(mt).includes(normalize(n)))
+      )
+      : fullNotes;
 
     const parkNotesKey = String(tk.id || tk.parkGroupKey || tk.title || 'park');
     const notesExpanded = ticketState.expandedQuickNotes.has(parkNotesKey);
@@ -1586,26 +1621,49 @@ export function renderTicketsViewV25(rightPane, ctx) {
     const fullBox = el('div', undefined, 'tt-tkv2-quick-notes-full tt-tkv25-general-notes-body');
     fullBox.setAttribute('data-tt-tkv2-park-notes-full', parkNotesKey);
     fullBox.hidden = !notesExpanded;
-    if (fullNotes.length) {
+    if (mirrorTextBlocks.length) {
+      for (const blk of mirrorTextBlocks) {
+        fullBox.append(renderMirrorTextBlock(doc, blk.lines));
+      }
+      if (extraNonMirrorNotes.length) {
+        const ul = el('ul', undefined, 'tt-policy-list');
+        for (const ln of extraNonMirrorNotes) {
+          const li = el('li', ln);
+          li.style.whiteSpace = 'pre-line';
+          li.style.lineHeight = '1.55';
+          ul.append(li);
+        }
+        fullBox.append(ul);
+      }
+    } else if (fullNotes.length) {
       const ul = el('ul', undefined, 'tt-policy-list');
       for (const ln of fullNotes) {
         const li = el('li', ln);
         li.style.whiteSpace = 'pre-line';
+        li.style.lineHeight = '1.55';
         ul.append(li);
       }
       fullBox.append(ul);
-    }
-    for (const blk of mirrorTextBlocks) {
-      fullBox.append(renderMirrorTextBlock(doc, blk.lines));
-    }
-    if (!fullNotes.length && !mirrorTextBlocks.length) {
+    } else {
       fullBox.append(el('p', 'Chưa có điều kiện chung riêng cho khu vui chơi này. Vui lòng liên hệ Sales khi cần xác nhận thêm.', 'p4note'));
+    }
+
+    let previewBox = null;
+    if (quickSummary.length) {
+      previewBox = el('div', undefined, 'tt-tkv2-quick-notes-preview tt-tkv25-general-notes-preview');
+      previewBox.setAttribute('data-tt-tkv2-park-notes-preview', parkNotesKey);
+      previewBox.hidden = notesExpanded;
+      for (const sLine of quickSummary) {
+        previewBox.append(el('p', sLine, 'tt-tkv2-quick-notes-line'));
+      }
+      notesCard.append(previewBox);
     }
 
     const setParkNotesOpen = (nextOpen) => {
       if (nextOpen) ticketState.expandedQuickNotes.add(parkNotesKey);
       else ticketState.expandedQuickNotes.delete(parkNotesKey);
       fullBox.hidden = !nextOpen;
+      if (previewBox) previewBox.hidden = nextOpen;
       toggleParkNotesBtn.setAttribute('aria-expanded', String(nextOpen));
       nLbl.textContent = nextOpen ? 'Thu gọn' : 'Chi tiết';
       nArrow.textContent = nextOpen ? '▴' : '›';
@@ -1618,15 +1676,6 @@ export function renderTicketsViewV25(rightPane, ctx) {
     openParkGeneralNotesFn = () => {
       setParkNotesOpen(true);
     };
-
-    if (quickSummary.length) {
-      const previewBox = el('div', undefined, 'tt-tkv2-quick-notes-preview tt-tkv25-general-notes-preview');
-      previewBox.setAttribute('data-tt-tkv2-park-notes-preview', parkNotesKey);
-      for (const sLine of quickSummary) {
-        previewBox.append(el('p', sLine, 'tt-tkv2-quick-notes-line'));
-      }
-      notesCard.append(previewBox);
-    }
 
     notesCard.append(fullBox);
     container.append(notesCard);

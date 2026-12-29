@@ -31,8 +31,11 @@ import { dedupeLandtoursById as baseDedupeLandtoursById } from '../../src/Firest
 import {
   evaluateTicketRowAvailability,
   isTicketHeaderRowTitle,
-  parseTicketValidityWindow
+  parseTicketValidityWindow,
+  dedupeTicketNotesList
 } from '../../src/utils/TicketCatalogNormalizer.js';
+
+export { dedupeTicketNotesList };
 
 /**
  * T23-M18 (v6.9.3): Consistent Landtour deduplication at Edge layer, backed by Wave 0
@@ -749,12 +752,19 @@ export function normalizeKkdayCtvTicketPricing(rawTickets, opts = {}) {
       const productId = String(cleanPark.productId || cleanPark.id || cleanPark.ticketId || '').trim();
       const ticketId = String(cleanPark.ticketId || cleanPark.id || cleanPark.productId || '').trim();
 
+      const cleanedNotesFields = {
+        ...(Array.isArray(cleanPark.notes) ? { notes: dedupeTicketNotesList(cleanPark.notes) } : {}),
+        ...(Array.isArray(cleanPark.conditions) ? { conditions: dedupeTicketNotesList(cleanPark.conditions) } : {}),
+        ...(Array.isArray(cleanPark.generalNotes) ? { generalNotes: dedupeTicketNotesList(cleanPark.generalNotes) } : {})
+      };
+
       const rawPrices = Array.isArray(cleanPark.prices)
         ? cleanPark.prices
         : (hasWideAgencyColumns(cleanPark) ? [cleanPark] : null);
       if (!rawPrices) {
         outParks.push({
           ...cleanPark,
+          ...cleanedNotesFields,
           ...(parkId ? { id: parkId } : {}),
           ...(productId ? { productId } : {}),
           ...(ticketId ? { ticketId } : {}),
@@ -844,6 +854,7 @@ export function normalizeKkdayCtvTicketPricing(rawTickets, opts = {}) {
         .map((r) => r.ctvPrice);
       const nextPark = {
         ...cleanPark,
+        ...cleanedNotesFields,
         ...(parkId ? { id: parkId } : {}),
         ...(productId ? { productId } : {}),
         ...(ticketId ? { ticketId } : {}),
