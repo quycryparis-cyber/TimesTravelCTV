@@ -32,3 +32,4 @@ emulator-data/
 bug-reports/
 
 .agents/swarm_state/
+.agents/visual_probe/
