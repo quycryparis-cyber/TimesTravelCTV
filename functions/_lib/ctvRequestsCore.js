@@ -442,33 +442,90 @@ export async function resolveUnifiedRequestDocInTx(tx, env, dataEnv, requestId) 
   return { exists: true, sourceCollection: 'portal_support_requests', docData: d };
 }
 
+function resolveCtvItemServiceType(src = {}, ctvReq = {}) {
+  const raw = String(
+    src?.serviceType
+    || ctvReq?.serviceType
+    || ctvReq?.itemServiceType
+    || ctvReq?.productType
+    || ''
+  ).trim().toLowerCase();
+  if (raw) {
+    if (['ticket', 've', 'vé', 've_vui_choi', 'amusement_ticket', 'cable_car', 'cap_treo', 'attraction'].includes(raw)) {
+      return 'ticket';
+    }
+    if (['tour', 'landtour', 'land_tour'].includes(raw)) return 'tour';
+    if (['car', 'xe', 'transfer', 'shuttle'].includes(raw)) return 'car';
+    if (['flight', 've_may_bay', 'air'].includes(raw)) return 'flight';
+    if (['combo'].includes(raw)) return 'combo';
+    if (['hotel', 'khach_san', 'resort', 'villa', 'homestay'].includes(raw)) return 'hotel';
+    return raw;
+  }
+  const hasExplicitTicketFields = Boolean(
+    src?.ticketQty !== undefined
+    || ctvReq?.ticketQty !== undefined
+    || (Array.isArray(ctvReq?.tickets) && ctvReq.tickets.length > 0)
+    || (Array.isArray(ctvReq?.ticketItems) && ctvReq.ticketItems.length > 0)
+    || String(ctvReq?.ticketName || src?.ticketName || '').trim()
+  );
+  if (hasExplicitTicketFields) return 'ticket';
+  return 'hotel';
+}
+
+function resolveCtvTicketQty(src = {}, ctvReq = {}) {
+  const raw = src?.ticketQty
+    ?? src?.quantity
+    ?? src?.qty
+    ?? ctvReq?.ticketQty
+    ?? ctvReq?.quantity
+    ?? ctvReq?.qty;
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '' && Number.isFinite(Number(raw))) {
+    return Math.max(1, Math.floor(Number(raw)));
+  }
+  const paxSum = (Number(src?.adults ?? ctvReq?.adults ?? 0) || 0) + (Number(src?.children ?? ctvReq?.children ?? 0) || 0);
+  return Math.max(1, Math.floor(paxSum || 1));
+}
+
 function defaultNormalizeItemInput(raw = {}, { orderCode = '', itemId = '', nowIso = new Date().toISOString() } = {}) {
-  const checkIn = normalizeIsoDate(raw.checkIn || raw.fromDate || '');
+  const serviceType = resolveCtvItemServiceType(raw, {});
+  const isHotel = serviceType === 'hotel';
+  const checkIn = normalizeIsoDate(raw.checkIn || raw.fromDate || raw.serviceDate || '');
   const checkOut = normalizeIsoDate(raw.checkOut || raw.toDate || '');
-  const nights = Math.max(1, Number(raw.nights) || diffIsoNights(checkIn, checkOut) || 1);
-  const roomsCount = Math.max(1, Math.floor(Number(raw.roomsCount ?? raw.rooms ?? 1) || 1));
-  const roomLines = Array.isArray(raw.roomLines) && raw.roomLines.length > 0
-    ? raw.roomLines
-    : [{
-        roomName: sanitizeOpsText(raw.roomName || raw.roomSummary || 'Theo yêu cầu', 120),
-        qty: roomsCount,
-        nights,
-        bedType: raw.bedType || DEFAULT_ROOM_BED_TYPE,
-        unitNet: raw.unitNet ?? null
-      }];
+  const nights = isHotel ? Math.max(1, Number(raw.nights) || diffIsoNights(checkIn, checkOut) || 1) : Math.max(1, Number(raw.nights) || 1);
+  const roomsCount = isHotel ? Math.max(1, Math.floor(Number(raw.roomsCount ?? raw.rooms ?? 1) || 1)) : 0;
+  const ticketQty = !isHotel ? resolveCtvTicketQty(raw, {}) : 0;
+  const roomLines = isHotel
+    ? (Array.isArray(raw.roomLines) && raw.roomLines.length > 0
+      ? raw.roomLines
+      : [{
+          roomName: sanitizeOpsText(raw.roomName || raw.roomSummary || 'Theo yêu cầu', 120),
+          qty: roomsCount,
+          nights,
+          bedType: raw.bedType || DEFAULT_ROOM_BED_TYPE,
+          unitNet: raw.unitNet ?? null
+        }])
+    : (Array.isArray(raw.roomLines) ? raw.roomLines : []);
+  const defaultSummary = serviceType === 'ticket' ? `${ticketQty} vé` : '';
   return {
     ...raw,
     orderCode,
     itemId,
-    serviceType: String(raw.serviceType || 'hotel').trim().toLowerCase(),
+    serviceType,
     supplierCode: cleanOpsDocId(raw.supplierCode || '', 40).toUpperCase(),
-    supplierName: sanitizeOpsText(raw.supplierName || raw.hotelName || raw.title || 'Khách sạn', 160),
-    title: sanitizeOpsText(raw.title || raw.hotelName || raw.supplierName || 'Dịch vụ', 160),
+    supplierName: sanitizeOpsText(raw.supplierName || raw.ticketName || raw.hotelName || raw.title || (serviceType === 'ticket' ? 'Vé vui chơi' : 'Khách sạn'), 160),
+    title: sanitizeOpsText(raw.title || raw.ticketName || raw.hotelName || raw.supplierName || 'Dịch vụ', 160),
     checkIn,
     checkOut,
+    serviceDate: normalizeIsoDate(raw.serviceDate || checkIn || ''),
     nights,
     roomsCount,
-    adults: Math.max(0, Number(raw.adults ?? 2) || 0),
+    ...(isHotel ? {} : {
+      ticketQty,
+      quantity: ticketQty,
+      qty: ticketQty,
+      roomSummary: sanitizeOpsText(raw.roomSummary || defaultSummary, 160)
+    }),
+    adults: Math.max(0, Number(raw.adults ?? (isHotel ? 2 : 0)) || 0),
     children: Math.max(0, Number(raw.children ?? 0) || 0),
     roomLines,
     surcharges: Array.isArray(raw.surcharges) ? raw.surcharges : [],
@@ -488,6 +545,10 @@ function defaultBuildOrderWithSummary(baseOrder = {}, items = []) {
       status,
       itemIds: (fin.computedItems || items).map((it) => it.itemId).filter(Boolean),
       itemCount: (fin.computedItems || items).length,
+      serviceType: String(first.serviceType || baseOrder.serviceType || '').trim().toLowerCase(),
+      roomSummary: sanitizeOpsText(first.roomSummary || baseOrder.roomSummary || '', 200),
+      ...(first.ticketQty !== undefined ? { ticketQty: Math.max(0, Math.floor(Number(first.ticketQty) || 0)) } : {}),
+      ...(first.quantity !== undefined ? { quantity: Math.max(0, Math.floor(Number(first.quantity) || 0)) } : {}),
       primaryServiceName: sanitizeOpsText(baseOrder.primaryServiceName || first.supplierName || first.title || '', 120),
       primarySupplierCode: cleanOpsDocId(baseOrder.primarySupplierCode || first.supplierCode || '', 40).toUpperCase(),
       totalReceivable: fin.totalReceivable,
@@ -589,10 +650,69 @@ export function buildDefaultItemsFromCtvRequest(ctvReq = {}, bodyOrDraft = {}) {
   if (Array.isArray(src.items) && src.items.length > 0) return src.items;
   if (src.item && typeof src.item === 'object') return [src.item];
   if (Array.isArray(ctvReq.items) && ctvReq.items.length > 0) return ctvReq.items;
+
+  const rawTicketsList = Array.isArray(ctvReq.tickets) && ctvReq.tickets.length > 0
+    ? ctvReq.tickets
+    : (Array.isArray(ctvReq.ticketItems) && ctvReq.ticketItems.length > 0 ? ctvReq.ticketItems : null);
+  if (rawTicketsList) {
+    return rawTicketsList.map((t) => {
+      const qty = resolveCtvTicketQty(t, ctvReq);
+      const serviceDate = normalizeIsoDate(t?.serviceDate || t?.useDate || t?.checkIn || ctvReq.serviceDate || ctvReq.checkIn || ctvReq.fromDate || '');
+      return {
+        serviceType: 'ticket',
+        supplierCode: t?.supplierCode || ctvReq.supplierCode || '',
+        facilityId: t?.facilityId || t?.ticketId || ctvReq.facilityId || '',
+        supplierName: t?.supplierName || t?.parkName || t?.ticketName || ctvReq.supplierName || ctvReq.ticketName || 'Vé vui chơi',
+        title: t?.title || t?.ticketName || t?.productTitle || ctvReq.ticketName || ctvReq.productTitle || 'Vé vui chơi',
+        checkIn: serviceDate,
+        checkOut: '',
+        serviceDate,
+        nights: 1,
+        roomsCount: 0,
+        ticketQty: qty,
+        quantity: qty,
+        qty,
+        unitLabel: 'vé',
+        roomSummary: sanitizeOpsText(t?.roomSummary || `${qty} vé`, 160),
+        adults: Number(t?.adults ?? ctvReq.adults ?? 0) || 0,
+        children: Number(t?.children ?? ctvReq.children ?? 0) || 0,
+        roomLines: [],
+        sellingAmount: Math.max(0, Math.round(Number(t?.sellingAmount ?? t?.totalVnd ?? t?.amount ?? 0) || 0)),
+        supplierNote: t?.supplierNote || ctvReq.summary || ctvReq.note || ''
+      };
+    });
+  }
+
   if (Array.isArray(ctvReq.hotels) && ctvReq.hotels.length > 0) {
     return ctvReq.hotels.map((h) => {
+      const itemSvcType = resolveCtvItemServiceType(h, ctvReq);
       const checkIn = normalizeIsoDate(h?.checkIn || h?.fromDate || ctvReq.checkIn || ctvReq.fromDate || '');
       const checkOut = normalizeIsoDate(h?.checkOut || h?.toDate || ctvReq.checkOut || ctvReq.toDate || '');
+      if (itemSvcType !== 'hotel') {
+        const qty = resolveCtvTicketQty(h, ctvReq);
+        const serviceDate = normalizeIsoDate(h?.serviceDate || checkIn || '');
+        return {
+          serviceType: itemSvcType,
+          supplierCode: h?.supplierCode || '',
+          facilityId: h?.facilityId || h?.hotelId || '',
+          supplierName: h?.supplierName || h?.ticketName || h?.hotelName || (itemSvcType === 'ticket' ? 'Vé vui chơi' : 'Dịch vụ'),
+          title: h?.title || h?.ticketName || h?.hotelName || 'Dịch vụ từ yêu cầu CTV',
+          checkIn: serviceDate,
+          checkOut: '',
+          serviceDate,
+          nights: 1,
+          roomsCount: 0,
+          ticketQty: qty,
+          quantity: qty,
+          qty,
+          unitLabel: itemSvcType === 'ticket' ? 'vé' : '',
+          roomSummary: sanitizeOpsText(h?.roomSummary || (itemSvcType === 'ticket' ? `${qty} vé` : ''), 160),
+          adults: Number(h?.adults ?? ctvReq.adults ?? 0) || 0,
+          children: Number(h?.children ?? ctvReq.children ?? 0) || 0,
+          roomLines: [],
+          supplierNote: h?.supplierNote || ctvReq.summary || ctvReq.note || ''
+        };
+      }
       const nights = Math.max(1, Number(h?.nights) || diffIsoNights(checkIn, checkOut) || 1);
       const rawRooms = Array.isArray(h?.roomLines) && h.roomLines.length > 0
         ? h.roomLines
@@ -603,7 +723,7 @@ export function buildDefaultItemsFromCtvRequest(ctvReq = {}, bodyOrDraft = {}) {
             bedType: DEFAULT_ROOM_BED_TYPE
           }];
       return {
-        serviceType: h?.serviceType || 'hotel',
+        serviceType: 'hotel',
         supplierCode: h?.supplierCode || '',
         facilityId: h?.facilityId || h?.hotelId || '',
         supplierName: h?.supplierName || h?.hotelName || 'Khách sạn',
@@ -620,8 +740,47 @@ export function buildDefaultItemsFromCtvRequest(ctvReq = {}, bodyOrDraft = {}) {
     });
   }
 
-  const checkIn = normalizeIsoDate(src.checkIn || ctvReq.checkIn || ctvReq.fromDate || '');
+  const resolvedServiceType = resolveCtvItemServiceType(src, ctvReq);
+  const checkIn = normalizeIsoDate(src.checkIn || ctvReq.checkIn || ctvReq.fromDate || src.serviceDate || ctvReq.serviceDate || '');
   const checkOut = normalizeIsoDate(src.checkOut || ctvReq.checkOut || ctvReq.toDate || '');
+
+  // Thẻ 33 (08.3): Respect ticket / non-hotel serviceType (e.g. 2 vé cáp treo Sa Pa 1.328.000đ -> roomsCount=0, qty=2, NEVER '1 phòng'!)
+  if (resolvedServiceType !== 'hotel') {
+    const ticketQty = resolveCtvTicketQty(src, ctvReq);
+    const serviceDate = normalizeIsoDate(src.serviceDate || ctvReq.serviceDate || checkIn || '');
+    const defaultLabel = resolvedServiceType === 'ticket' ? `${ticketQty} vé` : '';
+    const sellingAmount = Math.max(
+      0,
+      Math.round(Number(src.sellingAmount ?? ctvReq.sellingAmount ?? ctvReq.baseCtvTotal ?? ctvReq.totalReceivable ?? 0) || 0)
+    );
+    return [{
+      serviceType: resolvedServiceType,
+      supplierCode: src.supplierCode || ctvReq.supplierCode || '',
+      facilityId: src.facilityId || ctvReq.facilityId || ctvReq.ticketId || ctvReq.hotelId || '',
+      supplierName: src.supplierName || ctvReq.supplierName || ctvReq.ticketName || ctvReq.productTitle || ctvReq.hotelName || (resolvedServiceType === 'ticket' ? 'Vé vui chơi' : 'Dịch vụ'),
+      title: src.title || ctvReq.title || ctvReq.ticketName || ctvReq.productTitle || ctvReq.hotelName || 'Dịch vụ từ yêu cầu CTV',
+      checkIn: serviceDate,
+      checkOut: resolvedServiceType === 'ticket' ? '' : checkOut,
+      serviceDate,
+      nights: 1,
+      roomsCount: 0,
+      ticketQty,
+      quantity: ticketQty,
+      qty: ticketQty,
+      unitLabel: resolvedServiceType === 'ticket' ? 'vé' : '',
+      roomSummary: sanitizeOpsText(src.roomSummary || ctvReq.roomSummary || defaultLabel, 160),
+      adults: Number(src.adults ?? ctvReq.adults ?? 0) || 0,
+      children: Number(src.children ?? ctvReq.children ?? 0) || 0,
+      roomLines: [],
+      surcharges: src.surcharges,
+      sellingAmount,
+      netAmount: src.netAmount,
+      unitNet: src.unitNet,
+      bookingEmailOverride: src.bookingEmailOverride || '',
+      supplierNote: src.supplierNote || ctvReq.summary || ctvReq.note || ''
+    }];
+  }
+
   const nights = Math.max(1, Number(src.nights || ctvReq.nights) || diffIsoNights(checkIn, checkOut) || 1);
   const roomsQty = Math.max(1, Number(src.roomsCount || ctvReq.roomsCount || ctvReq.rooms || 1) || 1);
   const roomLines = Array.isArray(src.roomLines) && src.roomLines.length > 0
@@ -636,7 +795,7 @@ export function buildDefaultItemsFromCtvRequest(ctvReq = {}, bodyOrDraft = {}) {
         }]);
 
   return [{
-    serviceType: src.serviceType || 'hotel',
+    serviceType: 'hotel',
     supplierCode: src.supplierCode || ctvReq.supplierCode || '',
     facilityId: src.facilityId || ctvReq.facilityId || ctvReq.hotelId || '',
     supplierName: src.supplierName || ctvReq.hotelName || 'Khách sạn',
@@ -856,11 +1015,13 @@ export async function handleListCtvRequests(env, saToken, actor, body, config, f
       overdueMinutes: lifecycle.overdueMinutes,
       quoteCode: cleanOpsDocId(d.quoteCode || d.sourceQuoteCode || '', 32).toUpperCase(),
       relatedOrderCode: cleanOpsDocId(d.relatedOrderCode || linkedOpsOrderCode || '', 40).toUpperCase(),
-      hotelName: sanitizeOpsText(d.hotelName || d.productTitle || '', 160),
-      roomName: sanitizeOpsText(d.roomName || d.roomSummary || '', 160),
-      checkIn: normalizeIsoDate(d.checkIn || d.fromDate || ''),
+      hotelName: sanitizeOpsText(d.hotelName || d.ticketName || d.productTitle || '', 160),
+      serviceType: resolveCtvItemServiceType({}, d),
+      roomName: sanitizeOpsText(d.roomName || d.roomSummary || (resolveCtvItemServiceType({}, d) === 'ticket' ? `${resolveCtvTicketQty({}, d)} vé` : ''), 160),
+      checkIn: normalizeIsoDate(d.checkIn || d.fromDate || d.serviceDate || ''),
       checkOut: normalizeIsoDate(d.checkOut || d.toDate || ''),
-      roomsCount: Math.max(1, Number(d.roomsCount || d.rooms || 1) || 1),
+      roomsCount: resolveCtvItemServiceType({}, d) === 'hotel' ? Math.max(1, Number(d.roomsCount || d.rooms || 1) || 1) : 0,
+      ...(resolveCtvItemServiceType({}, d) === 'ticket' ? { ticketQty: resolveCtvTicketQty({}, d), quantity: resolveCtvTicketQty({}, d) } : {}),
       adults: Math.max(0, Number(d.adults ?? 2) || 0),
       children: Math.max(0, Number(d.children ?? 0) || 0),
       guestRepName: sanitizeOpsText(d.guestRepName || d.guestName || d.customerName || '', 120),
@@ -1643,6 +1804,16 @@ export async function handleClaimCtvRequest(
     const preservedCheckOut = normalizeIsoDate(body?.checkOut || ctvReq.checkOut || ctvReq.toDate || normalizedItems[0]?.checkOut || '');
     const totalReceivable = Math.max(0, Math.round(Number(body?.totalReceivable ?? ctvReq.baseCtvTotal ?? ctvReq.totalReceivable ?? 0) || 0));
     const claimCtvUid = cleanOpsDocId(body?.ctvUid || ctvReq.ctvUid || '', 128);
+    const claimCtvId = cleanOpsDocId(body?.ctvId || ctvReq.ctvId || ctvReq.ctvProfileCode || claimCtvUid || '', 64);
+    const claimOwnerStaffId = sanitizeOpsText(
+      body?.ownerStaffId || ctvReq.ownerStaffId || ctvReq.assignedSalesStaffId || actor.staffId || '',
+      16
+    ).toUpperCase();
+    const claimCreatedBy = normalizeEmail(body?.createdBy || ctvReq.createdBy || '') || actor.email;
+    const claimCreatedByName = sanitizeOpsText(
+      body?.createdByName || ctvReq.createdByName || (claimCreatedBy === actor.email ? actor.name : (ctvReq.ctvName || claimCreatedBy)),
+      120
+    );
     const claimLoyaltySnap = await resolveOrderLoyaltySnapshotFn(tx, env, {
       dataEnv,
       ctvUid: claimCtvUid,
@@ -1661,6 +1832,7 @@ export async function handleClaimCtvRequest(
       guestPhone: normalizeVnPhone(body?.guestPhone || ctvReq.guestPhone || ''),
       customerId: cleanOpsDocId(body?.customerId || '', 64),
       customerType: 'CTV',
+      ctvId: claimCtvId,
       ctvUid: claimCtvUid,
       ctvName: sanitizeOpsText(body?.ctvName || ctvReq.ctvName || '', 120),
       ctvEmail: normalizeEmail(body?.ctvEmail || ctvReq.ctvEmail || ''),
@@ -1668,6 +1840,7 @@ export async function handleClaimCtvRequest(
       salesEmail: actor.email,
       salesName: actor.name,
       salesStaffId: sanitizeOpsText(actor.staffId || '', 16).toUpperCase(),
+      ownerStaffId: claimOwnerStaffId,
       branch,
       branchCode,
       checkIn: preservedCheckIn,
@@ -1694,8 +1867,10 @@ export async function handleClaimCtvRequest(
       isDeleted: false,
       cancelHistory: [],
       hasPendingCancelRequest: false,
-      createdBy: actor.email,
-      createdByName: actor.name,
+      createdBy: claimCreatedBy,
+      createdByName: claimCreatedByName,
+      convertedBy: actor.email,
+      convertedByName: actor.name,
       createdAt: nowIso,
       updatedAt: nowIso
     };
@@ -2436,6 +2611,20 @@ export async function handleConvertCtvRequest(
     const preservedCheckOut = normalizeIsoDate(draft?.checkOut || ctvReq.checkOut || ctvReq.toDate || normalizedItems[0]?.checkOut || '');
 
     const convCtvUid = cleanOpsDocId(draft?.ctvUid || ctvReq.ctvUid || '', 128);
+    const convCtvId = cleanOpsDocId(draft?.ctvId || ctvReq.ctvId || ctvReq.ctvProfileCode || convCtvUid || '', 64);
+    const convSalesStaffId = sanitizeOpsText(
+      draft?.salesStaffId || draft?.ownerStaffId || ctvReq.ownerStaffId || ctvReq.assignedSalesStaffId || (salesEmail === actor.email ? actor.staffId : ''),
+      16
+    ).toUpperCase();
+    const convOwnerStaffId = sanitizeOpsText(
+      draft?.ownerStaffId || ctvReq.ownerStaffId || ctvReq.assignedSalesStaffId || convSalesStaffId || actor.staffId || '',
+      16
+    ).toUpperCase();
+    const convCreatedBy = normalizeEmail(draft?.createdBy || ctvReq.createdBy || '') || actor.email;
+    const convCreatedByName = sanitizeOpsText(
+      draft?.createdByName || ctvReq.createdByName || (convCreatedBy === actor.email ? actor.name : (ctvReq.ctvName || convCreatedBy)),
+      120
+    );
     const convLoyaltySnap = await resolveOrderLoyaltySnapshotFn(tx, env, {
       dataEnv,
       ctvUid: convCtvUid,
@@ -2455,13 +2644,15 @@ export async function handleConvertCtvRequest(
       guestPhone: normalizeVnPhone(draft?.guestPhone || ctvReq.guestPhone || ''),
       customerId: cleanOpsDocId(draft?.customerId || ctvReq.customerId || '', 64),
       customerType: 'CTV',
+      ctvId: convCtvId,
       ctvUid: convCtvUid,
       ctvName: sanitizeOpsText(draft?.ctvName || ctvReq.ctvName || '', 120),
       ctvEmail: normalizeEmail(draft?.ctvEmail || ctvReq.ctvEmail || ''),
       ctvPhone: normalizeVnPhone(draft?.ctvPhone || ctvReq.ctvPhone || ''),
       salesEmail,
       salesName,
-      salesStaffId: sanitizeOpsText(draft?.salesStaffId || (salesEmail === actor.email ? actor.staffId : ''), 16).toUpperCase(),
+      salesStaffId: convSalesStaffId,
+      ownerStaffId: convOwnerStaffId,
       branch,
       branchCode,
       checkIn: preservedCheckIn,
@@ -2501,8 +2692,10 @@ export async function handleConvertCtvRequest(
           liveVoucherTouched: false
         }
       } : {}),
-      createdBy: actor.email,
-      createdByName: actor.name,
+      createdBy: convCreatedBy,
+      createdByName: convCreatedByName,
+      convertedBy: actor.email,
+      convertedByName: actor.name,
       createdAt: nowIso,
       createdDateVn: getVnDateParts(Date.parse(nowIso) || Date.now()).isoDate,
       updatedAt: nowIso
