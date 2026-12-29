@@ -1,17 +1,18 @@
 /**
- * Times Travel CTV v6.8.43 — VAT Invoice Hub, 2-Queue Split, Strict Vietnam MST Validation,
- * Payer Mismatch Warning, Input Invoice (HĐ đầu vào) Tracker, 2-Way VAT Comments,
- * 2-Tab Excel Export & NV006 Tax Accountant Isolation (src/views/ops/OpsInvoiceView.js)
- *  - 2 clean queues:
- *      * Queue 1: Có yêu cầu VAT (with Chờ xử lý | Đã xuất + Đủ thông tin | Thiếu thông tin)
- *      * Queue 2: TK Công ty chưa yêu cầu VAT (bookings with COMPANY_ACCOUNT receipt and no VAT request yet)
- *  - Strict Vietnam MST feedback: clearly separates Đã xác thực GDT vs Chưa xác thực GDT vs MST không hợp lệ
- *    (NEVER green check for 0000000000 or unverified manual entries)
- *  - Payer-vs-guest mismatch warning banner with "Đề xuất hoàn & thu lại đúng TK"
- *  - Optional Input Invoice (HĐ đầu vào) tracker inputs & 2-way VAT comment thread
- *  - "Xuất Excel VAT 2 tab" button calling opsClient.exportVatExcel2Tabs(...) with OpsXlsxBuilder / CSV fallback
- *  - Hard RBAC & NV006 Tax Isolation: hides forbidden financial metrics for accountant_tax; blocks NV007 Payment from issuing VAT
- *  - Zero Emoji Unicode, Zero external CDN, returns cleanup function.
+ * Times Travel CTV v6.11.51 (Thẻ 33 — M03 Tra cứu MST & M04 Form Sales VAT chốt 10:51)
+ * VAT Invoice Hub & Sales VAT Request Form (src/views/ops/OpsInvoiceView.js)
+ *  - Delegates Tax Accountant 3-tab queue to OpsTaxQueueView.js (renderOpsTaxQueueView)
+ *    when actor is Tax Accountant (isTaxAccountantActorUi) and not in Sales form mode.
+ *  - M03 MST lookup: supports 10 digits & 10-3 branch using OpsVatShared validator & valid placeholder,
+ *    clearly displays per-state feedback next to MST input (invalid format / not found / service busy),
+ *    never auto-fills or marks verified on error, never wipes user-entered fields, keeps manual entry flow.
+ *  - M04 Sales VAT form (10:51 Desktop 2-col & Mobile 1-col):
+ *      * Desktop 2 columns: Left "Thông tin xuất hóa đơn" | Right read-only "Dịch vụ trong đơn" ("Tự đồng bộ")
+ *      * Mobile 1 vertical block with inline "Chi tiết" toggle expanding services in-place
+ *      * Auto-fills current order Total Receivable formatted with dots (5.000.000), saves integer VND,
+ *        direct inline edit with amountDirtyByUser guard & live over-limit warning/block
+ *      * Lock policy: locks only VAT request after Tax Accountant clicks Tiếp nhận; unlocks on Trả lại
+ *  - Zero Emoji Unicode, Zero external CDN, Zero hardcoded staff IDs, returns cleanup function.
  */
 
 import {
@@ -19,6 +20,20 @@ import {
   renderOpsPageSizeBar,
   renderOpsLoadMoreButton
 } from '../../utils/OpsPaginationBar.js';
+import {
+  VALID_MST_PLACEHOLDER,
+  validateVietnamTaxCodeStrictClient,
+  formatVndDots,
+  parseVndDots,
+  isTaxAccountantActorUi
+} from '../../utils/OpsVatShared.js';
+
+export {
+  VALID_MST_PLACEHOLDER,
+  validateVietnamTaxCodeStrictClient,
+  formatVndDots,
+  parseVndDots
+};
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -38,76 +53,42 @@ function isCheckboxRbacSource(rbacSource) {
   return s === 'phan_quyen_75col_a_bw' || s === 'phan_quyen_76col_a_bx' || s === 'phan_quyen_78col_a_bz';
 }
 
-const FAKE_MST_SEQUENCES = new Set([
-  '0123456789',
-  '1234567890',
-  '9876543210',
-  '0987654321'
-]);
+async function loadTaxQueueViewRenderer(ctx) {
+  if (typeof ctx?.renderOpsTaxQueueView === 'function') {
+    return ctx.renderOpsTaxQueueView;
+  }
+  try {
+    const mod = await import('./OpsTaxQueueView.js');
+    if (typeof mod?.renderOpsTaxQueueView === 'function') {
+      return mod.renderOpsTaxQueueView;
+    }
+  } catch (err) {
+    if (err && err.code !== 'ERR_MODULE_NOT_FOUND') {
+      throw err;
+    }
+  }
+  return null;
+}
 
-/**
- * Browser-safe mirror of functions/_lib/opsFinanceSchema.js validateVietnamTaxCodeStrict.
- * Rejects 0000000000 / repeated / sequential MSTs and enforces official Vietnam GDT checksum.
- */
-export function validateVietnamTaxCodeStrictClient(rawMst) {
-  const normalized = String(rawMst ?? '').trim().replace(/\s+/g, '');
-  if (!normalized) {
-    return { ok: false, normalized: '', errorCode: 'EMPTY_TAX_CODE', message: 'Vui lòng nhập Mã số thuế.' };
-  }
-  const m = /^(\d{10})(?:-(\d{3}))?$/.exec(normalized);
-  if (!m) {
-    return {
-      ok: false,
-      normalized,
-      errorCode: 'INVALID_TAX_CODE_FORMAT',
-      message: 'Mã số thuế phải gồm 10 chữ số (hoặc 10 số + gạch ngang + 3 số chi nhánh, VD: 0101234567-001).'
-    };
-  }
-  const base10 = m[1];
-  const branch3 = m[2] || '';
-  if (/^(\d)\1{9}$/.test(base10) || FAKE_MST_SEQUENCES.has(base10)) {
-    return {
-      ok: false,
-      normalized,
-      errorCode: 'FAKE_TAX_CODE_REJECTED',
-      message: 'Mã số thuế giả/trùng ký tự (như 0000000000) bị chặn cứng.'
-    };
-  }
-  if (branch3 && branch3 === '000') {
-    return {
-      ok: false,
-      normalized,
-      errorCode: 'INVALID_TAX_BRANCH_CODE',
-      message: 'Mã chi nhánh MST (-000) không hợp lệ.'
-    };
-  }
-  const weights = [31, 29, 23, 19, 17, 13, 7, 5, 3];
-  let sum = 0;
-  for (let i = 0; i < 9; i++) {
-    sum += Number(base10[i]) * weights[i];
-  }
-  const expectedDigit = 10 - (sum % 11);
-  const actualDigit = Number(base10[9]);
-  if (expectedDigit < 0 || expectedDigit > 9 || actualDigit !== expectedDigit) {
-    return {
-      ok: false,
-      normalized,
-      errorCode: 'INVALID_TAX_CODE_CHECKSUM',
-      message: 'Mã số thuế sai chữ số kiểm tra theo chuẩn Tổng cục Thuế (GDT).'
-    };
-  }
-  return {
-    ok: true,
-    normalized: branch3 ? `${base10}-${branch3}` : base10,
-    base10,
-    branch3,
-    errorCode: '',
-    message: ''
-  };
+function shouldDelegateToTaxQueueView(actor, ctx = {}, params = {}) {
+  if (!isTaxAccountantActorUi(actor)) return false;
+  if (params?.forceSalesForm === true || params?.mode === 'sales_form') return false;
+  return Boolean(
+    typeof ctx?.renderOpsTaxQueueView === 'function'
+    || typeof ctx?.client?.confirmVatIssued === 'function'
+    || typeof ctx?.client?.listTaxInputInvoices === 'function'
+    || typeof ctx?.client?.listTaxOutputInvoices === 'function'
+    || typeof ctx?.client?.exportVatRequests1Tab === 'function'
+    || Boolean(params?.initialSubTab)
+    || Boolean(params?.initialBucket)
+    || params?.filterOverdue === true
+    || params?.filterDueToday === true
+  );
 }
 
 function resolveClientAccountingSubrole(actor = {}) {
   if (!actor || typeof actor !== 'object') return '';
+  if (isTaxAccountantActorUi(actor)) return 'accountant_tax';
   const explicit = String(actor.accountingSubrole || '').trim().toLowerCase();
   if (explicit === 'accountant_general' || explicit === 'accountant_tax' || explicit === 'accountant_payment') {
     return explicit;
@@ -117,18 +98,7 @@ function resolveClientAccountingSubrole(actor = {}) {
   if (persona === 'accountant') return 'accountant_general';
   if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return '';
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
-  const staffId = String(actor.staffId || '').trim().toUpperCase();
   const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
-  if (
-    actor.isTaxAccountant === true
-    || role === 'accountant_tax'
-    || role === 'ops_vat_only'
-    || staffId === 'NV006'
-    || perms.ops_vat_only === true
-    || perms.col_BK === true
-  ) {
-    return 'accountant_tax';
-  }
   if (
     actor.isPaymentAccountant === true
     || role === 'accountant_payment'
@@ -151,8 +121,8 @@ function resolveClientAccountingSubrole(actor = {}) {
     || role === 'accountant'
     || role === 'ops_accountant'
     || role === 'accountant_general'
-    || staffId === 'NV005'
     || perms.ops_finance === true
+    || perms.col_AS === true
   ) {
     return 'accountant_general';
   }
@@ -313,6 +283,15 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
   const toast = typeof ctx.onToast === 'function' ? ctx.onToast : () => {};
   const rootEl = doc.getElementById('tt-ops-root') || doc.body;
   const actor = ctx?.bootstrap?.actor || ctx?.actor || {};
+
+  // Delegate Tax Accountant 3-tab queue to OpsTaxQueueView.js per Wave 1 contract 2.5
+  if (shouldDelegateToTaxQueueView(actor, ctx, params)) {
+    const taxQueueRenderer = await loadTaxQueueViewRenderer(ctx);
+    if (typeof taxQueueRenderer === 'function') {
+      return taxQueueRenderer(hostEl, ctx, params);
+    }
+  }
+
   const accountingSubrole = resolveClientAccountingSubrole(actor);
   const isTaxAccountant = accountingSubrole === 'accountant_tax';
   const isPaymentAccountant = accountingSubrole === 'accountant_payment';
@@ -326,11 +305,13 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
   let unrequestedCompanyQueue = [];
   let orders = [];
   let savedCompanies = [];
+  const orderDetailsByCode = new Map();
   let loading = true;
   let loadError = '';
   let busy = false;
   let exportingExcel = false;
   let formConflictState = null; // { code, message }
+  let mobileServicesExpanded = false;
   const openCommentOrderCodes = new Set();
   const commentDraftByOrder = new Map();
 
@@ -340,7 +321,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
   let mainTab = 'PENDING'; // 'PENDING' | 'ISSUED'
   let subFilter = 'ALL'; // 'ALL' | 'READY' | 'MISSING' | 'REJECTED'
   let filterOpen = false;
-  let formExpanded = Boolean(params.orderCode);
+  let formExpanded = Boolean(params.orderCode || params.forceSalesForm === true || params.mode === 'sales_form');
   let searchQuery = '';
   const pageState = createOpsPageSizeState({ defaultSize: '10', batchSize: 100 });
 
@@ -352,6 +333,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     companyAddress: '',
     buyerEmail: '',
     requestedInvoiceAmount: '',
+    amountDirtyByUser: false,
     invoiceContent: '',
     note: '',
     inputInvoiceNumber: '',
@@ -360,13 +342,28 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     inputInvoiceSupplierName: '',
     inputInvoiceReceivedAt: '',
     verificationStatus: '', // '' | 'verified_gdt' | 'unverified_manual' | 'failed'
-    lookupStatus: '', // '' | 'found' | 'manual' | 'loading' | 'failed'
-    lookupMessage: ''
+    lookupStatus: '', // '' | 'found' | 'not_found' | 'busy' | 'manual' | 'loading' | 'failed'
+    lookupReason: '',
+    lookupMessage: '',
+    manualCompanyMode: false
   };
+
+  function getSelectedOrderRecord(code) {
+    const clean = String(code || '').trim().toUpperCase();
+    if (!clean) return null;
+    const detailRec = orderDetailsByCode.get(clean);
+    const listRec = orders.find((o) => String(o?.orderCode || '').trim().toUpperCase() === clean) || null;
+    if (detailRec?.order && listRec) return { ...listRec, ...detailRec.order };
+    return detailRec?.order || listRec;
+  }
 
   function getOrderTotalReceivable(code) {
     const clean = String(code || '').trim().toUpperCase();
     if (!clean) return 0;
+    const detailRec = orderDetailsByCode.get(clean);
+    if (detailRec?.order && Number.isFinite(Number(detailRec.order.totalReceivable))) {
+      return Math.max(0, Math.round(Number(detailRec.order.totalReceivable)));
+    }
     const ord = orders.find((o) => String(o?.orderCode || '').trim().toUpperCase() === clean);
     if (ord && Number.isFinite(Number(ord.totalReceivable))) {
       return Math.max(0, Math.round(Number(ord.totalReceivable)));
@@ -382,6 +379,118 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     return 0;
   }
 
+  function resolveServiceTypeBadgeLabel(rawType) {
+    const t = String(rawType || '').trim().toLowerCase();
+    if (t === 'hotel' || t === 'room' || t === 'resort' || t === 'villa') return 'KHÁCH SẠN';
+    if (t === 'ticket' || t === 'tickets' || t === 've') return 'VÉ VUI CHƠI';
+    if (t === 'landtour' || t === 'tour' || t === 'combo') return 'LANDTOUR';
+    return 'DỊCH VỤ LẺ';
+  }
+
+  function resolveServiceItemSellAmount(item = {}) {
+    const directCandidates = [
+      item.totalSellVnd,
+      item.totalSell,
+      item.sellTotalVnd,
+      item.sellAmount,
+      item.totalReceivable,
+      item.amountVnd,
+      item.totalPrice
+    ];
+    for (const c of directCandidates) {
+      if (c !== null && c !== undefined && c !== '' && Number.isFinite(Number(c))) {
+        return Math.max(0, Math.round(Number(c)));
+      }
+    }
+    const rooms = Math.max(1, Number(item.roomsCount || item.qty || 1));
+    const nights = Math.max(1, Number(item.nights || 1));
+    if (Number.isFinite(Number(item.sellPricePerNight)) && Number(item.sellPricePerNight) > 0) {
+      return Math.round(Number(item.sellPricePerNight) * rooms * nights);
+    }
+    if (Number.isFinite(Number(item.unitSellPrice)) && Number(item.unitSellPrice) > 0) {
+      return Math.round(Number(item.unitSellPrice) * Math.max(1, Number(item.qty || 1)));
+    }
+    return 0;
+  }
+
+  function resolveOrderServiceDisplayItems(code) {
+    const clean = String(code || '').trim().toUpperCase();
+    if (!clean) return [];
+    const detailRec = orderDetailsByCode.get(clean);
+    const ord = getSelectedOrderRecord(clean);
+    const rawItems = Array.isArray(detailRec?.items) && detailRec.items.length
+      ? detailRec.items
+      : (Array.isArray(ord?.items) && ord.items.length ? ord.items : []);
+
+    if (rawItems.length) {
+      return rawItems.map((it, idx) => {
+        const sType = String(it?.serviceType || '').trim().toLowerCase();
+        const typeLabel = resolveServiceTypeBadgeLabel(sType);
+        const title = String(it?.supplierName || it?.serviceName || it?.hotelName || it?.title || `Dịch vụ ${idx + 1}`).trim();
+        const detailParts = [];
+        if (it?.roomTypeName) detailParts.push(String(it.roomTypeName).trim());
+        if (sType === 'ticket' || sType === 'tickets' || sType === 've') {
+          const qty = Math.max(1, Number(it?.qty || it?.ticketQty || 1));
+          detailParts.push(`${qty} vé`);
+        } else if (sType === 'hotel' || sType === 'room' || sType === 'resort' || sType === 'villa') {
+          const rCnt = Math.max(1, Number(it?.roomsCount || it?.qty || 1));
+          const nCnt = Math.max(1, Number(it?.nights || 1));
+          detailParts.push(`${rCnt} phòng x ${nCnt} đêm`);
+        } else if (Number(it?.qty) > 0) {
+          detailParts.push(`${Math.round(Number(it.qty))} lượt`);
+        }
+        const datePart = it?.checkIn && it?.checkOut
+          ? `${formatDateVi(it.checkIn)} -> ${formatDateVi(it.checkOut)}`
+          : (it?.serviceDate ? formatDateVi(it.serviceDate) : (it?.checkIn ? formatDateVi(it.checkIn) : ''));
+        return {
+          typeLabel,
+          title,
+          metaLine: detailParts.join(' · '),
+          dateLine: datePart,
+          amountVnd: resolveServiceItemSellAmount(it)
+        };
+      });
+    }
+
+    if (ord) {
+      const title = String(ord.primaryServiceName || ord.serviceSummary || ord.orderName || `Đơn ${clean}`).trim();
+      const datePart = ord.checkIn && ord.checkOut
+        ? `${formatDateVi(ord.checkIn)} -> ${formatDateVi(ord.checkOut)}`
+        : (ord.serviceDate ? formatDateVi(ord.serviceDate) : '');
+      return [{
+        typeLabel: resolveServiceTypeBadgeLabel(ord.serviceType || 'hotel'),
+        title,
+        metaLine: ord.roomSummary || '',
+        dateLine: datePart,
+        amountVnd: getOrderTotalReceivable(clean)
+      }];
+    }
+    return [];
+  }
+
+  async function loadOrderDetailForForm(code) {
+    const clean = String(code || '').trim().toUpperCase();
+    if (!clean || !ctx.client || typeof ctx.client.getOrderDetail !== 'function') return;
+    try {
+      const res = await ctx.client.getOrderDetail(clean);
+      if (destroyed) return;
+      if (res && (res.order || Array.isArray(res.items))) {
+        orderDetailsByCode.set(clean, {
+          order: res.order || null,
+          items: Array.isArray(res.items) ? res.items : []
+        });
+        if (formState.orderCode === clean) {
+          const existing = findExistingVatForOrder(clean);
+          const freshTotal = getOrderTotalReceivable(clean);
+          if (!formState.amountDirtyByUser && !existing && freshTotal > 0) {
+            formState.requestedInvoiceAmount = String(freshTotal);
+          }
+          render();
+        }
+      }
+    } catch {}
+  }
+
   function findExistingVatForOrder(code) {
     const clean = String(code || '').trim().toUpperCase();
     if (!clean) return null;
@@ -392,19 +501,30 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     )) || null;
   }
 
-  function hydrateFormFromOrderVat(code) {
+  function hydrateFormFromOrderVat(code, { preserveDirtyAmount = false } = {}) {
     const existing = findExistingVatForOrder(code);
     const totalRec = getOrderTotalReceivable(code);
     if (!existing) {
-      formState.requestedInvoiceAmount = totalRec > 0 ? String(totalRec) : '';
+      if (!(preserveDirtyAmount && formState.amountDirtyByUser)) {
+        formState.requestedInvoiceAmount = totalRec > 0 ? String(totalRec) : '';
+        formState.amountDirtyByUser = false;
+      }
       return;
     }
     formState.taxCode = String(existing.taxCode || '').trim();
     formState.companyName = String(existing.companyName || '').trim();
     formState.companyAddress = String(existing.companyAddress || '').trim();
     formState.buyerEmail = String(existing.buyerEmail || '').trim();
-    const amt = Number(existing.requestedInvoiceAmount ?? existing.totalAmount ?? existing.totalReceivable ?? totalRec);
-    formState.requestedInvoiceAmount = Number.isFinite(amt) && amt > 0 ? String(Math.round(amt)) : (totalRec > 0 ? String(totalRec) : '');
+    const rawSavedAmt = existing.requestedInvoiceAmount ?? existing.totalAmount;
+    const hasSavedAmt = rawSavedAmt !== null && rawSavedAmt !== undefined && rawSavedAmt !== '' && Number(rawSavedAmt) > 0;
+    if (!(preserveDirtyAmount && formState.amountDirtyByUser)) {
+      const amt = Number(hasSavedAmt ? rawSavedAmt : (existing.totalReceivable ?? totalRec));
+      formState.requestedInvoiceAmount = Number.isFinite(amt) && amt > 0
+        ? String(Math.round(amt))
+        : (totalRec > 0 ? String(totalRec) : '');
+      // Opening an existing saved VAT request marks amountDirtyByUser=true so sync never resets saved partial amount
+      formState.amountDirtyByUser = Boolean(hasSavedAmt);
+    }
     formState.invoiceContent = String(existing.invoiceContent || '').trim();
     formState.note = String(existing.note || '').trim();
     formState.inputInvoiceNumber = String(existing.inputInvoiceNumber || '').trim();
@@ -413,6 +533,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     formState.inputInvoiceSupplierName = String(existing.inputInvoiceSupplierName || '').trim();
     formState.inputInvoiceReceivedAt = String(existing.inputInvoiceReceivedAt || '').slice(0, 10);
     formState.verificationStatus = String(existing.verificationStatus || 'unverified_manual').trim();
+    formState.manualCompanyMode = formState.verificationStatus !== 'verified_gdt';
   }
 
   function closeModal() {
@@ -539,11 +660,29 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       orders = Array.isArray(ordRes?.orders)
         ? ordRes.orders
         : (Array.isArray(ordRes?.items) ? ordRes.items : []);
+      orderDetailsByCode.clear();
 
       const extraSaved = Array.isArray(invRes?.savedCompanies) ? invRes.savedCompanies : [];
       savedCompanies = collectSavedCompanies(requests, extraSaved);
-      if (formState.orderCode && !formState.taxCode && !formState.companyName) {
-        hydrateFormFromOrderVat(formState.orderCode);
+      if (formState.orderCode) {
+        if (typeof ctx.client.getOrderDetail === 'function') {
+          try {
+            const det = await ctx.client.getOrderDetail(formState.orderCode);
+            if (!destroyed && det && (det.order || Array.isArray(det.items))) {
+              orderDetailsByCode.set(formState.orderCode, {
+                order: det.order || null,
+                items: Array.isArray(det.items) ? det.items : []
+              });
+            }
+          } catch {}
+        }
+        if (destroyed) return;
+        if (!formState.taxCode && !formState.companyName) {
+          hydrateFormFromOrderVat(formState.orderCode, { preserveDirtyAmount: true });
+        } else if (!formState.amountDirtyByUser && !findExistingVatForOrder(formState.orderCode)) {
+          const freshTotal = getOrderTotalReceivable(formState.orderCode);
+          if (freshTotal > 0) formState.requestedInvoiceAmount = String(freshTotal);
+        }
       }
     } catch (err) {
       if (destroyed) return;
@@ -1195,14 +1334,14 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     const rawAmtStr = String(formState.requestedInvoiceAmount ?? '').trim();
     let requestedInvoiceAmount = orderTotal;
     if (rawAmtStr !== '') {
-      const parsedAmt = Number(rawAmtStr);
-      if (!Number.isFinite(parsedAmt) || !Number.isInteger(parsedAmt) || parsedAmt <= 0) {
+      const parsedAmt = parseVndDots(rawAmtStr);
+      if (parsedAmt === null || !Number.isFinite(parsedAmt) || !Number.isInteger(parsedAmt) || parsedAmt <= 0) {
         return { ok: false, message: 'Số tiền yêu cầu xuất hóa đơn phải là số nguyên dương lớn hơn 0đ.' };
       }
       if (orderTotal > 0 && parsedAmt > orderTotal) {
         return {
           ok: false,
-          message: `Số tiền yêu cầu xuất (${formatVnd(parsedAmt)}) không được vượt quá tổng phải thu của đơn (${formatVnd(orderTotal)}).`
+          message: `Số tiền yêu cầu xuất VAT (${formatVnd(parsedAmt)}) vượt quá Tổng thu khách hiện hành (${formatVnd(orderTotal)}). Vui lòng điều chỉnh trước khi gửi.`
         };
       }
       requestedInvoiceAmount = parsedAmt;
@@ -1436,11 +1575,8 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
   }
 
   function buildRequestFormCard() {
-    const card = el(doc, 'section', 'ops-card');
-    card.appendChild(el(doc, 'h2', 'ops-section-title', 'Yêu cầu xuất Hóa đơn VAT (1-1) & Tra cứu MST'));
-    const sub = el(doc, 'p', 'ops-help', 'Mỗi đơn hàng gắn đúng 1 hồ sơ VAT-<MãĐơn> dùng chung giữa Danh sách đơn và Chi tiết đơn. Khóa hoa hồng không chặn yêu cầu VAT; chỉ khóa Sales sửa sau khi Kế toán đã phát hành.');
-    sub.style.marginBottom = '12px';
-    card.appendChild(sub);
+    const card = el(doc, 'section', 'ops-card ops-vat-sales-card');
+    card.setAttribute('data-vat-sales-form', 'true');
 
     const existingReq = findExistingVatForOrder(formState.orderCode);
     const existingStatus = existingReq ? normalizeStatus(existingReq.status) : '';
@@ -1448,6 +1584,104 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       formConflictState
       || (existingReq && (existingStatus === 'issued' || existingStatus === 'processing') && !isAccountant)
     );
+    const selectedOrder = getSelectedOrderRecord(formState.orderCode);
+    const selectedOrderTotal = getOrderTotalReceivable(formState.orderCode);
+    const serviceItems = resolveOrderServiceDisplayItems(formState.orderCode);
+
+    // Top order summary strip (no repeated outer "Thông tin xuất hóa đơn" heading)
+    const orderStrip = el(doc, 'div', 'ops-vat-order-strip');
+    const stripLeft = el(doc, 'div', 'ops-vat-order-strip-left');
+    const orderSelectRow = el(doc, 'div', 'ops-vat-order-select-row');
+
+    const orderSelect = doc.createElement('select');
+    orderSelect.className = 'ops-select ops-vat-order-select';
+    orderSelect.setAttribute('data-field', 'orderCode');
+    orderSelect.setAttribute('aria-label', 'Chọn hoặc đổi đơn hàng xuất VAT');
+    const defOpt = doc.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = '-- Chọn đơn hàng --';
+    orderSelect.appendChild(defOpt);
+
+    // Locked orders remain 100% eligible for VAT requests; exclude only cancelled/deleted orders
+    const openOrders = orders.filter((o) => o && o.status !== 'cancelled' && o.status !== 'deleted' && o.isDeleted !== true);
+    for (const o of openOrders) {
+      const opt = doc.createElement('option');
+      opt.value = o.orderCode;
+      // Tax Isolation: NEVER render NET/Profit/Payable in dropdown options
+      opt.textContent = `${o.orderCode} · ${o.guestRepName || 'Khách'} · ${formatVnd(o.totalReceivable)}`;
+      if (o.orderCode === formState.orderCode) opt.selected = true;
+      orderSelect.appendChild(opt);
+    }
+    if (formState.orderCode && !openOrders.some((o) => o.orderCode === formState.orderCode)) {
+      const customOpt = doc.createElement('option');
+      customOpt.value = formState.orderCode;
+      customOpt.textContent = formState.orderCode;
+      customOpt.selected = true;
+      orderSelect.appendChild(customOpt);
+    }
+    orderSelect.addEventListener('change', () => {
+      formConflictState = null;
+      formState.orderCode = orderSelect.value;
+      formState.taxCode = '';
+      formState.companyName = '';
+      formState.companyAddress = '';
+      formState.buyerEmail = '';
+      formState.requestedInvoiceAmount = '';
+      formState.amountDirtyByUser = false;
+      formState.invoiceContent = '';
+      formState.note = '';
+      formState.verificationStatus = '';
+      formState.lookupStatus = '';
+      formState.lookupReason = '';
+      formState.lookupMessage = '';
+      formState.manualCompanyMode = false;
+      mobileServicesExpanded = false;
+      if (formState.orderCode) {
+        hydrateFormFromOrderVat(formState.orderCode);
+        loadOrderDetailForForm(formState.orderCode);
+        loadCustomerCompaniesForOrder(formState.orderCode);
+      }
+      render();
+    });
+
+    if (formState.orderCode) {
+      const codePill = el(doc, 'span', 'ops-vat-order-code-pill', formState.orderCode);
+      codePill.setAttribute('data-vat-selected-order', formState.orderCode);
+      orderSelectRow.appendChild(codePill);
+    }
+    orderSelectRow.appendChild(orderSelect);
+
+    const stripSubParts = [];
+    if (selectedOrder?.guestRepName) stripSubParts.push(selectedOrder.guestRepName);
+    if (serviceItems.length) stripSubParts.push(`${serviceItems.length} dịch vụ`);
+    const stripSub = el(
+      doc,
+      'div',
+      'ops-vat-order-strip-sub',
+      stripSubParts.length ? stripSubParts.join(' · ') : 'Chọn đơn hàng để tự động đồng bộ Tổng thu khách và dịch vụ đối chiếu'
+    );
+    stripLeft.append(orderSelectRow, stripSub);
+
+    const stripRight = el(doc, 'div', 'ops-vat-order-strip-right');
+    const stPillLabel = existingReq
+      ? (STATUS_META[existingStatus]?.label || 'Chờ tiếp nhận')
+      : 'Chưa gửi';
+    const stPillTone = existingStatus === 'issued'
+      ? 'is-mint'
+      : (existingStatus === 'returned' || existingStatus === 'rejected' ? 'is-peach' : 'is-amber');
+    const statusPill = el(doc, 'span', `ops-fin-pill-tag ${stPillTone}`, stPillLabel);
+    statusPill.setAttribute('data-vat-form-status', existingStatus || 'unsent');
+
+    const maxBox = el(doc, 'div', 'ops-vat-max-box');
+    maxBox.append(
+      el(doc, 'span', 'ops-vat-max-label', 'Tối đa xuất VAT'),
+      el(doc, 'strong', 'ops-vat-max-value', selectedOrderTotal > 0 ? formatVnd(selectedOrderTotal) : '—')
+    );
+    maxBox.setAttribute('data-vat-max-amount', String(selectedOrderTotal));
+    stripRight.append(statusPill, maxBox);
+
+    orderStrip.append(stripLeft, stripRight);
+    card.appendChild(orderStrip);
 
     if (formConflictState) {
       const conflictBox = el(doc, 'div', 'ops-alert ops-alert-red');
@@ -1483,89 +1717,48 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       const vatBannerCls = existingStatus === 'issued'
         ? 'ops-alert-green'
         : (existingStatus === 'returned' ? 'ops-alert-amber' : 'ops-alert-blue');
-      const bannerParts = [`Hồ sơ 1-1: VAT-${formState.orderCode}`, `Trạng thái: ${stMeta.label}`];
+      const bannerParts = [`Hồ sơ VAT-${formState.orderCode}`, `Trạng thái: ${stMeta.label}`];
       if (existingReq.invoiceNumber) bannerParts.push(`Số HĐ: ${existingReq.invoiceNumber}`);
       if (existingReq.issuedDate || existingReq.issuedAt) {
         bannerParts.push(`Phát hành: ${formatDateVi(existingReq.issuedDate || existingReq.issuedAt)}`);
       }
       if (existingStatus === 'processing' && !isAccountant) {
-        bannerParts.push('Kế toán thuế đang xử lý — Sales chỉ xem cho tới khi được Trả lại yêu cầu.');
+        bannerParts.push('Kế toán thuế đã tiếp nhận xử lý — khóa sửa riêng yêu cầu VAT cho đến khi được trả lại bổ sung.');
       } else if (existingStatus === 'issued' && !isAccountant) {
-        bannerParts.push('Hóa đơn đã phát hành — Sales chỉ xem, vui lòng liên hệ Kế toán nếu cần điều chỉnh.');
+        bannerParts.push('Hóa đơn đã phát hành — Sales chỉ xem, vui lòng liên hệ Kế toán thuế nếu cần điều chỉnh.');
       } else if (existingStatus === 'returned') {
-        bannerParts.push('Yêu cầu đã được Kế toán trả lại — Sales có thể chỉnh sửa và gửi lại.');
+        bannerParts.push('Kế toán thuế đã trả lại bổ sung — Sales có thể chỉnh sửa và gửi lại.');
       }
       const vatBanner = el(doc, 'div', `ops-alert ${vatBannerCls}`, bannerParts.join(' \u00b7 '));
       vatBanner.setAttribute('data-vat-record-id', `VAT-${formState.orderCode}`);
       card.appendChild(vatBanner);
     }
 
-    const form = el(doc, 'form', 'ops-form-stack');
+    const form = el(doc, 'form', 'ops-vat-sales-form-el');
 
-    // Row 1: OrderCode selector + Saved Company quick selector
-    const row1 = el(doc, 'div', 'ops-grid-2');
+    // Main 2-column Desktop / 1-block Mobile layout (chốt 10:51 — NO 1/2 numbering, NO repeated titles)
+    const twoColGrid = el(doc, 'div', 'ops-vat-sales-grid');
+    twoColGrid.setAttribute('data-vat-layout', '2col-desktop-1col-mobile');
 
-    const fOrder = el(doc, 'label', 'ops-field');
-    fOrder.appendChild(el(doc, 'span', 'ops-label', 'Mã đơn hàng nội bộ (orderCode) *'));
-    const orderInputWrap = el(doc, 'div', '');
-    orderInputWrap.style.display = 'flex';
-    orderInputWrap.style.gap = '6px';
+    // === LEFT COLUMN: Thông tin xuất hóa đơn ===
+    const leftCol = el(doc, 'div', 'ops-vat-sales-col ops-vat-sales-col-form');
+    leftCol.setAttribute('data-vat-col', 'form');
+    const leftHead = el(doc, 'div', 'ops-vat-col-head');
+    leftHead.appendChild(el(doc, 'h3', 'ops-vat-col-title', 'Thông tin xuất hóa đơn'));
+    leftCol.appendChild(leftHead);
 
-    const orderSelect = doc.createElement('select');
-    orderSelect.className = 'ops-select';
-    const defOpt = doc.createElement('option');
-    defOpt.value = '';
-    defOpt.textContent = '-- Chọn đơn hàng --';
-    orderSelect.appendChild(defOpt);
-
-    // Locked orders remain 100% eligible for VAT requests; exclude only cancelled/deleted orders
-    const openOrders = orders.filter((o) => o && o.status !== 'cancelled' && o.status !== 'deleted' && o.isDeleted !== true);
-    for (const o of openOrders) {
-      const opt = doc.createElement('option');
-      opt.value = o.orderCode;
-      // NV006 Tax Isolation: NEVER render NET/Profit/Payable in dropdown options
-      opt.textContent = `${o.orderCode} · ${o.guestRepName || 'Khách'} · ${formatVnd(o.totalReceivable)}`;
-      if (o.orderCode === formState.orderCode) opt.selected = true;
-      orderSelect.appendChild(opt);
-    }
-    if (formState.orderCode && !openOrders.some((o) => o.orderCode === formState.orderCode)) {
-      const customOpt = doc.createElement('option');
-      customOpt.value = formState.orderCode;
-      customOpt.textContent = formState.orderCode;
-      customOpt.selected = true;
-      orderSelect.appendChild(customOpt);
-    }
-    orderSelect.addEventListener('change', () => {
-      formState.orderCode = orderSelect.value;
-      formState.taxCode = '';
-      formState.companyName = '';
-      formState.companyAddress = '';
-      formState.buyerEmail = '';
-      formState.requestedInvoiceAmount = '';
-      formState.invoiceContent = '';
-      formState.note = '';
-      formState.verificationStatus = '';
-      formState.lookupStatus = '';
-      formState.lookupMessage = '';
-      if (formState.orderCode) {
-        hydrateFormFromOrderVat(formState.orderCode);
-        loadCustomerCompaniesForOrder(formState.orderCode);
-      }
-      render();
-    });
-    orderInputWrap.appendChild(orderSelect);
-    fOrder.appendChild(orderInputWrap);
-
+    // 1. Saved company selector
     const fSaved = el(doc, 'label', 'ops-field');
-    fSaved.appendChild(el(doc, 'span', 'ops-label', 'Chọn công ty đã xác thực (tự điền nhanh)'));
+    fSaved.appendChild(el(doc, 'span', 'ops-label', 'Chọn công ty đã lưu (nếu có)'));
     const savedSel = doc.createElement('select');
     savedSel.className = 'ops-select';
+    savedSel.setAttribute('data-field', 'savedCompany');
     savedSel.disabled = isReadOnlyIssued;
     const sDef = doc.createElement('option');
     sDef.value = '';
     sDef.textContent = savedCompanies.length
-      ? `-- Chọn từ ${savedCompanies.length} công ty đã xác thực --`
-      : 'Chưa có công ty đã xác thực GDT';
+      ? `Chọn công ty đã xác thực (${savedCompanies.length}) hoặc nhập MST mới`
+      : 'Chọn công ty đã xác thực hoặc nhập MST mới';
     savedSel.appendChild(sDef);
 
     savedCompanies.forEach((c, idx) => {
@@ -1584,23 +1777,19 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         formState.buyerEmail = picked.buyerEmail || '';
         formState.verificationStatus = 'verified_gdt';
         formState.lookupStatus = 'found';
+        formState.lookupReason = 'saved_verified';
         formState.lookupMessage = 'Đã điền thông tin từ danh sách công ty đã xác thực GDT.';
+        formState.manualCompanyMode = false;
         render();
       }
     });
     fSaved.appendChild(savedSel);
+    leftCol.appendChild(fSaved);
 
-    row1.append(fOrder, fSaved);
-    form.appendChild(row1);
-
-    // Row 2: MST + Tra cứu MST button + Email nhận hóa đơn
-    const row2 = el(doc, 'div', 'ops-grid-2');
-
-    const fMst = el(doc, 'div', 'ops-field');
-    fMst.appendChild(el(doc, 'span', 'ops-label', 'Mã số thuế doanh nghiệp (MST) *'));
-    const mstBar = el(doc, 'div', '');
-    mstBar.style.display = 'flex';
-    mstBar.style.gap = '8px';
+    // 2. MST + Tra cứu MST button + inline status feedback right next to MST input
+    const fMst = el(doc, 'div', 'ops-field ops-vat-mst-field');
+    fMst.appendChild(el(doc, 'span', 'ops-label', 'Mã số thuế (MST) *'));
+    const mstBar = el(doc, 'div', 'ops-vat-mst-bar');
 
     const mstInput = doc.createElement('input');
     mstInput.type = 'text';
@@ -1608,13 +1797,20 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     mstInput.setAttribute('data-field', 'taxCode');
     mstInput.readOnly = isReadOnlyIssued;
     mstInput.value = formState.taxCode;
-    mstInput.placeholder = 'VD: 0109876554 hoặc 0109876554-001';
+    mstInput.placeholder = VALID_MST_PLACEHOLDER;
     mstInput.addEventListener('input', () => {
       formState.taxCode = mstInput.value;
-      formState.verificationStatus = 'unverified_manual';
+      if (formState.verificationStatus === 'verified_gdt') {
+        formState.verificationStatus = 'unverified_manual';
+      }
     });
 
-    const lookupBtn = el(doc, 'button', 'ops-btn ops-btn-outline ops-btn-sm', formState.lookupStatus === 'loading' ? 'Đang tra...' : 'Tra cứu MST');
+    const lookupBtn = el(
+      doc,
+      'button',
+      'ops-btn ops-btn-outline ops-btn-sm ops-vat-mst-btn',
+      formState.lookupStatus === 'loading' ? 'Đang tra...' : 'Tra cứu MST'
+    );
     lookupBtn.type = 'button';
     lookupBtn.setAttribute('data-action', 'lookup-mst');
     lookupBtn.disabled = busy || isReadOnlyIssued || formState.lookupStatus === 'loading';
@@ -1625,18 +1821,21 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       if (!strictCheck.ok) {
         formState.verificationStatus = 'failed';
         formState.lookupStatus = 'failed';
+        formState.lookupReason = strictCheck.errorCode || 'INVALID_TAX_CODE_FORMAT';
         formState.lookupMessage = `${strictCheck.message} (Mã lỗi: ${strictCheck.errorCode})`;
         render();
         return;
       }
       if (!ctx.client || typeof ctx.client.lookupTaxCode !== 'function') {
         formState.verificationStatus = 'unverified_manual';
-        formState.lookupStatus = 'manual';
-        formState.lookupMessage = 'Chưa xác thực GDT — cổng tra cứu MST chưa bật, vui lòng nhập tay thông tin công ty.';
+        formState.lookupStatus = 'busy';
+        formState.lookupReason = 'service_unavailable';
+        formState.lookupMessage = 'Dịch vụ tra cứu MST chưa khả dụng. Thông tin bạn đang nhập vẫn được giữ nguyên — bạn có thể bấm Nhập thủ công.';
         render();
         return;
       }
       formState.lookupStatus = 'loading';
+      formState.lookupReason = 'loading';
       formState.lookupMessage = 'Đang tra cứu thông tin doanh nghiệp theo MST...';
       render();
       try {
@@ -1645,32 +1844,74 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         const company = res?.company || res?.data || res || {};
         const foundName = String(company.companyName || company.name || '').trim();
         const foundAddr = String(company.companyAddress || company.address || '').trim();
-        const isVerified = res?.verificationStatus === 'verified_gdt' || (res?.found === true && res?.verifiedGdt !== false && Boolean(foundName));
+        const resReason = String(res?.reason || res?.error || '').trim();
+        const isVerified = res?.found === true && Boolean(foundName) && (res?.verificationStatus === 'verified_gdt' || res?.verifiedGdt !== false);
+
         if (res?.found !== false && foundName) {
+          formState.taxCode = strictCheck.normalized;
           formState.companyName = foundName;
           if (foundAddr) formState.companyAddress = foundAddr;
           formState.verificationStatus = isVerified ? 'verified_gdt' : 'unverified_manual';
           formState.lookupStatus = isVerified ? 'found' : 'manual';
-          formState.lookupMessage = isVerified
-            ? 'Đã xác thực GDT: Tự động điền Tên công ty & Địa chỉ từ MST. Vui lòng kiểm tra lại trước khi gửi.'
-            : 'Chưa xác thực GDT: Vui lòng kiểm tra kỹ Tên công ty và Địa chỉ trước khi gửi.';
+          formState.lookupReason = resReason || (isVerified ? 'verified_gdt' : 'unverified');
+          formState.lookupMessage = res?.message || (
+            isVerified
+              ? 'Đã xác thực GDT: Tự động điền Tên công ty & Địa chỉ từ MST. Vui lòng kiểm tra lại trước khi gửi.'
+              : 'Chưa xác thực GDT: Vui lòng kiểm tra kỹ Tên công ty và Địa chỉ trước khi gửi.'
+          );
+          formState.manualCompanyMode = !isVerified;
           toast('Tra cứu MST thành công.', 'success');
         } else {
-          formState.verificationStatus = 'unverified_manual';
-          formState.lookupStatus = 'manual';
-          formState.lookupMessage = res?.message || 'Chưa xác thực GDT — không tìm thấy tự động MST này, vui lòng nhập tay Tên công ty và Địa chỉ bên dưới.';
+          // NEVER auto-fill, NEVER mark verified, NEVER wipe user-entered companyName/companyAddress!
+          const reasonUpper = resReason.toUpperCase();
+          if (
+            reasonUpper === 'FAKE_TAX_CODE_REJECTED'
+            || reasonUpper === 'INVALID_TAX_CODE_CHECKSUM'
+            || reasonUpper === 'INVALID_TAX_CODE_FORMAT'
+            || reasonUpper === 'INVALID_TAX_BRANCH_CODE'
+          ) {
+            formState.verificationStatus = 'failed';
+            formState.lookupStatus = 'failed';
+            formState.lookupReason = resReason;
+            formState.lookupMessage = res?.message || 'Mã số thuế sai định dạng hoặc sai chữ số kiểm tra theo chuẩn Tổng cục Thuế.';
+          } else if (reasonUpper === 'NOT_FOUND' || reasonUpper === 'MST_NOT_FOUND' || reasonUpper === 'COMPANY_NOT_FOUND') {
+            formState.verificationStatus = 'unverified_manual';
+            formState.lookupStatus = 'not_found';
+            formState.lookupReason = resReason || 'not_found';
+            formState.lookupMessage = res?.message || 'Không tìm thấy doanh nghiệp với MST này. Dữ liệu bạn đang nhập vẫn được giữ nguyên — bạn có thể nhập thủ công bên dưới.';
+          } else {
+            formState.verificationStatus = 'unverified_manual';
+            formState.lookupStatus = 'busy';
+            formState.lookupReason = resReason || 'upstream_unavailable';
+            formState.lookupMessage = res?.message || 'Dịch vụ tra cứu MST tạm bận hoặc quá thời gian phản hồi. Dữ liệu bạn đang nhập vẫn được giữ nguyên — bạn có thể thử lại hoặc nhập thủ công.';
+          }
         }
       } catch (err) {
         if (destroyed) return;
-        const errCode = String(err?.code || err?.payload?.error || '');
-        if (errCode === 'FAKE_TAX_CODE_REJECTED' || errCode === 'INVALID_TAX_CODE_CHECKSUM' || errCode === 'INVALID_TAX_CODE_FORMAT') {
+        const errCode = String(err?.code || err?.payload?.error || err?.payload?.reason || '').trim();
+        const errUpper = errCode.toUpperCase();
+        const errMsg = String(err?.payload?.message || err?.message || '').trim();
+        if (
+          errUpper === 'FAKE_TAX_CODE_REJECTED'
+          || errUpper === 'INVALID_TAX_CODE_CHECKSUM'
+          || errUpper === 'INVALID_TAX_CODE_FORMAT'
+          || errUpper === 'INVALID_TAX_BRANCH_CODE'
+        ) {
           formState.verificationStatus = 'failed';
           formState.lookupStatus = 'failed';
-          formState.lookupMessage = err?.message || 'Mã số thuế không hợp lệ theo chuẩn GDT.';
+          formState.lookupReason = errCode;
+          formState.lookupMessage = errMsg || 'Mã số thuế không hợp lệ theo chuẩn GDT.';
+        } else if (errUpper === 'NOT_FOUND' || errUpper === 'MST_NOT_FOUND') {
+          formState.verificationStatus = 'unverified_manual';
+          formState.lookupStatus = 'not_found';
+          formState.lookupReason = errCode || 'not_found';
+          formState.lookupMessage = errMsg || 'Không tìm thấy doanh nghiệp với MST này. Dữ liệu bạn đang nhập vẫn được giữ nguyên — bạn có thể nhập thủ công.';
         } else {
           formState.verificationStatus = 'unverified_manual';
-          formState.lookupStatus = 'manual';
-          formState.lookupMessage = 'Chưa xác thực GDT — cổng tra cứu MST tạm không phản hồi, bạn có thể nhập tay Tên công ty và Địa chỉ.';
+          formState.lookupStatus = 'busy';
+          formState.lookupReason = errCode || 'timeout';
+          formState.lookupMessage = (errMsg && !/^network timeout$/i.test(errMsg) ? errMsg : '')
+            || 'Dịch vụ tra cứu MST tạm bận hoặc không phản hồi. Dữ liệu bạn đang nhập vẫn được giữ nguyên — bạn có thể thử lại hoặc nhập thủ công.';
         }
       }
       render();
@@ -1679,22 +1920,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     mstBar.append(mstInput, lookupBtn);
     fMst.appendChild(mstBar);
 
-    const fEmail = el(doc, 'label', 'ops-field');
-    fEmail.appendChild(el(doc, 'span', 'ops-label', 'Email nhận hóa đơn điện tử'));
-    const emailInput = doc.createElement('input');
-    emailInput.type = 'email';
-    emailInput.className = 'ops-input';
-    emailInput.readOnly = isReadOnlyIssued;
-    emailInput.value = formState.buyerEmail;
-    emailInput.placeholder = 'ketoan@congtykhach.vn';
-    emailInput.addEventListener('input', () => {
-      formState.buyerEmail = emailInput.value;
-    });
-    fEmail.appendChild(emailInput);
-
-    row2.append(fMst, fEmail);
-    form.appendChild(row2);
-
+    // Inline MST lookup feedback box right next to MST input
     if (formState.lookupMessage) {
       let alertCls = 'ops-alert-amber';
       if (formState.lookupStatus === 'found' && formState.verificationStatus === 'verified_gdt') {
@@ -1704,13 +1930,55 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       } else if (formState.lookupStatus === 'failed' || formState.verificationStatus === 'failed') {
         alertCls = 'ops-alert-red';
       }
-      const statusAlert = el(doc, 'div', `ops-alert ${alertCls}`, formState.lookupMessage);
+      const statusAlert = el(doc, 'div', `ops-alert ${alertCls} ops-vat-mst-feedback`);
       statusAlert.setAttribute('data-mst-feedback', formState.verificationStatus || formState.lookupStatus || 'manual');
-      statusAlert.style.marginBottom = '0';
-      form.appendChild(statusAlert);
+      statusAlert.setAttribute('data-mst-state', formState.lookupStatus || 'manual');
+      if (formState.lookupReason) {
+        statusAlert.setAttribute('data-mst-reason', formState.lookupReason);
+      }
+      statusAlert.appendChild(el(doc, 'span', 'ops-vat-mst-feedback-text', formState.lookupMessage));
+      if (!isReadOnlyIssued && (formState.lookupStatus === 'not_found' || formState.lookupStatus === 'busy' || formState.lookupStatus === 'failed')) {
+        const inlineManualBtn = el(doc, 'button', 'ops-vat-manual-link', 'Nhập thủ công');
+        inlineManualBtn.type = 'button';
+        inlineManualBtn.setAttribute('data-action', 'manual-company-entry');
+        inlineManualBtn.addEventListener('click', () => {
+          formState.manualCompanyMode = true;
+          render();
+          const target = card.querySelector('[data-field="companyName"]');
+          if (target && typeof target.focus === 'function') target.focus();
+        });
+        statusAlert.appendChild(inlineManualBtn);
+      }
+      fMst.appendChild(statusAlert);
     }
+    leftCol.appendChild(fMst);
 
-    // Row 3: Company Name, Address, Requested Invoice Amount, Invoice Content & Private Note
+    // 3. Company info box (verified result box with "Nhập thủ công" toggle + editable inputs)
+    const isVerifiedBox = formState.verificationStatus === 'verified_gdt' && !formState.manualCompanyMode;
+    const companyBox = el(doc, 'div', `ops-vat-company-box${isVerifiedBox ? ' is-verified' : ''}`);
+    companyBox.setAttribute('data-vat-company-box', isVerifiedBox ? 'verified' : 'manual');
+
+    const compBoxHead = el(doc, 'div', 'ops-vat-company-box-head');
+    compBoxHead.appendChild(el(
+      doc,
+      'span',
+      isVerifiedBox ? 'ops-vat-verified-label' : 'ops-vat-manual-label',
+      isVerifiedBox ? 'Kết quả tra cứu đã xác thực GDT' : 'Thông tin đơn vị xuất hóa đơn'
+    ));
+    if (!isReadOnlyIssued) {
+      const manualBtn = el(doc, 'button', 'ops-vat-manual-link', 'Nhập thủ công');
+      manualBtn.type = 'button';
+      manualBtn.setAttribute('data-action', 'manual-company-entry');
+      manualBtn.addEventListener('click', () => {
+        formState.manualCompanyMode = true;
+        render();
+        const target = card.querySelector('[data-field="companyName"]');
+        if (target && typeof target.focus === 'function') target.focus();
+      });
+      compBoxHead.appendChild(manualBtn);
+    }
+    companyBox.appendChild(compBoxHead);
+
     const fName = el(doc, 'label', 'ops-field');
     fName.appendChild(el(doc, 'span', 'ops-label', 'Tên công ty xuất hóa đơn *'));
     const nameInput = doc.createElement('input');
@@ -1722,6 +1990,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     nameInput.placeholder = 'CÔNG TY TNHH ...';
     nameInput.addEventListener('input', () => {
       formState.companyName = nameInput.value;
+      formState.manualCompanyMode = true;
     });
     fName.appendChild(nameInput);
 
@@ -1736,37 +2005,111 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     addrInput.placeholder = 'Số nhà, đường, phường/xã, quận/huyện, tỉnh/thành phố';
     addrInput.addEventListener('input', () => {
       formState.companyAddress = addrInput.value;
+      formState.manualCompanyMode = true;
     });
     fAddr.appendChild(addrInput);
 
-    const selectedOrderTotal = getOrderTotalReceivable(formState.orderCode);
-    const rowAmtContent = el(doc, 'div', 'ops-grid-2');
+    companyBox.append(fName, fAddr);
+    leftCol.appendChild(companyBox);
+
+    // 4. Amount (formatted with dots, direct inline edit, amountDirtyByUser) + Email
+    const rowAmtEmail = el(doc, 'div', 'ops-vat-field-row-2');
 
     const fReqAmt = el(doc, 'label', 'ops-field');
-    fReqAmt.appendChild(el(
-      doc,
-      'span',
-      'ops-label',
-      selectedOrderTotal > 0
-        ? `Số tiền yêu cầu xuất VAT (VND · Tối đa ${formatVnd(selectedOrderTotal)})`
-        : 'Số tiền yêu cầu xuất VAT (VND)'
-    ));
+    fReqAmt.appendChild(el(doc, 'span', 'ops-label', 'Số tiền yêu cầu xuất VAT *'));
     const reqAmtInput = doc.createElement('input');
-    reqAmtInput.type = 'number';
-    reqAmtInput.min = '1';
-    if (selectedOrderTotal > 0) reqAmtInput.max = String(selectedOrderTotal);
-    reqAmtInput.step = '1000';
-    reqAmtInput.className = 'ops-input';
+    reqAmtInput.type = 'text';
+    reqAmtInput.setAttribute('inputmode', 'numeric');
+    reqAmtInput.className = 'ops-input ops-vat-amount-input';
     reqAmtInput.setAttribute('data-field', 'requestedInvoiceAmount');
+    reqAmtInput.setAttribute('data-amount-dirty', formState.amountDirtyByUser ? 'true' : 'false');
     reqAmtInput.readOnly = isReadOnlyIssued;
-    reqAmtInput.value = formState.requestedInvoiceAmount;
+    const initParsedAmt = parseVndDots(formState.requestedInvoiceAmount);
+    reqAmtInput.value = initParsedAmt !== null
+      ? formatVndDots(initParsedAmt)
+      : String(formState.requestedInvoiceAmount || '');
     reqAmtInput.placeholder = selectedOrderTotal > 0
-      ? `Mặc định ${selectedOrderTotal} (VD: đơn 5tr chỉ xuất 3tr)`
-      : 'Nhập số tiền cần xuất hóa đơn (VND)';
+      ? formatVndDots(selectedOrderTotal)
+      : 'Nhập số tiền cần xuất hóa đơn';
+
+    const amtWarnBox = el(doc, 'div', 'ops-alert ops-alert-red ops-vat-amount-warn');
+    amtWarnBox.hidden = true;
+
+    let submitBtnRef = null;
+    function syncAmountWarningUi() {
+      const rawVal = String(formState.requestedInvoiceAmount ?? '').trim();
+      const parsed = rawVal !== '' ? parseVndDots(rawVal) : selectedOrderTotal;
+      const isExceeds = Boolean(selectedOrderTotal > 0 && parsed !== null && parsed > selectedOrderTotal);
+      const isInvalid = Boolean(rawVal !== '' && (parsed === null || parsed <= 0));
+      if (isExceeds) {
+        amtWarnBox.setAttribute('data-vat-amount-warning', 'exceeds');
+        amtWarnBox.textContent = `Số tiền yêu cầu xuất VAT (${formatVnd(parsed)}) vượt quá Tổng thu khách hiện hành (${formatVnd(selectedOrderTotal)}). Vui lòng giảm xuống tối đa ${formatVnd(selectedOrderTotal)}.`;
+        amtWarnBox.hidden = false;
+      } else if (isInvalid) {
+        amtWarnBox.setAttribute('data-vat-amount-warning', 'invalid');
+        amtWarnBox.textContent = 'Số tiền yêu cầu xuất VAT phải là số nguyên dương lớn hơn 0đ.';
+        amtWarnBox.hidden = false;
+      } else {
+        amtWarnBox.removeAttribute('data-vat-amount-warning');
+        amtWarnBox.textContent = '';
+        amtWarnBox.hidden = true;
+      }
+      if (submitBtnRef && !isReadOnlyIssued && !busy) {
+        submitBtnRef.disabled = isExceeds || isInvalid;
+      }
+    }
+
     reqAmtInput.addEventListener('input', () => {
-      formState.requestedInvoiceAmount = reqAmtInput.value;
+      formState.amountDirtyByUser = true;
+      reqAmtInput.setAttribute('data-amount-dirty', 'true');
+      const raw = reqAmtInput.value;
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        formState.requestedInvoiceAmount = '';
+        syncAmountWarningUi();
+        return;
+      }
+      const parsed = parseVndDots(trimmed);
+      if (parsed !== null && parsed >= 0) {
+        formState.requestedInvoiceAmount = String(parsed);
+        const formatted = formatVndDots(parsed);
+        if (reqAmtInput.value !== formatted) {
+          reqAmtInput.value = formatted;
+        }
+      } else {
+        formState.requestedInvoiceAmount = trimmed;
+      }
+      syncAmountWarningUi();
     });
-    fReqAmt.appendChild(reqAmtInput);
+    reqAmtInput.addEventListener('blur', () => {
+      const parsed = parseVndDots(formState.requestedInvoiceAmount);
+      if (parsed !== null && parsed > 0) {
+        reqAmtInput.value = formatVndDots(parsed);
+      }
+      syncAmountWarningUi();
+    });
+
+    fReqAmt.append(reqAmtInput, amtWarnBox);
+
+    const fEmail = el(doc, 'label', 'ops-field');
+    fEmail.appendChild(el(doc, 'span', 'ops-label', 'Email nhận hóa đơn'));
+    const emailInput = doc.createElement('input');
+    emailInput.type = 'email';
+    emailInput.className = 'ops-input';
+    emailInput.setAttribute('data-field', 'buyerEmail');
+    emailInput.readOnly = isReadOnlyIssued;
+    emailInput.value = formState.buyerEmail;
+    emailInput.placeholder = 'ketoan@congtykhach.vn';
+    emailInput.addEventListener('input', () => {
+      formState.buyerEmail = emailInput.value;
+    });
+    fEmail.appendChild(emailInput);
+
+    rowAmtEmail.append(fReqAmt, fEmail);
+    leftCol.appendChild(rowAmtEmail);
+
+    // 5. Nội dung hóa đơn + Ghi chú Kế toán (tùy chọn)
+    const rowContentNote = el(doc, 'div', 'ops-vat-field-row-2');
 
     const fContent = el(doc, 'label', 'ops-field');
     fContent.appendChild(el(doc, 'span', 'ops-label', 'Nội dung hóa đơn'));
@@ -1781,43 +2124,133 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       formState.invoiceContent = contentInput.value;
     });
     fContent.appendChild(contentInput);
-    rowAmtContent.append(fReqAmt, fContent);
 
     const fNote = el(doc, 'label', 'ops-field');
-    fNote.appendChild(el(doc, 'span', 'ops-label', 'Ghi chú riêng cho Kế toán (tùy chọn)'));
+    fNote.appendChild(el(doc, 'span', 'ops-label', 'Ghi chú Kế toán (tùy chọn)'));
     const noteInput = doc.createElement('input');
     noteInput.type = 'text';
     noteInput.className = 'ops-input';
     noteInput.setAttribute('data-field', 'note');
     noteInput.readOnly = isReadOnlyIssued;
     noteInput.value = formState.note;
-    noteInput.placeholder = 'VD: Xuất đúng ngày check-out, gửi bản nháp trước khi phát hành...';
+    noteInput.placeholder = 'VD: Gửi bản nháp trước khi phát hành...';
     noteInput.addEventListener('input', () => {
       formState.note = noteInput.value;
     });
     fNote.appendChild(noteInput);
 
-    form.append(fName, fAddr, rowAmtContent, fNote);
+    rowContentNote.append(fContent, fNote);
+    leftCol.appendChild(rowContentNote);
 
-    const submitRow = el(doc, 'div', '');
-    submitRow.style.display = 'flex';
-    submitRow.style.justifyContent = 'flex-end';
-    submitRow.style.flexWrap = 'wrap';
-    submitRow.style.gap = '8px';
+    // === RIGHT COLUMN: Dịch vụ trong đơn (Read-only, Tự đồng bộ, Mobile Chi tiết toggle in-place) ===
+    const rightCol = el(doc, 'aside', `ops-vat-sales-col ops-vat-sales-col-services${mobileServicesExpanded ? ' is-expanded' : ''}`);
+    rightCol.setAttribute('data-vat-col', 'services');
+    rightCol.setAttribute('data-vat-services-panel', 'true');
+    rightCol.setAttribute('data-services-expanded', mobileServicesExpanded ? 'true' : 'false');
+
+    const rightHead = el(doc, 'div', 'ops-vat-col-head ops-vat-services-head');
+    const rightTitleWrap = el(doc, 'div', 'ops-vat-services-title-wrap');
+    rightTitleWrap.appendChild(el(doc, 'h3', 'ops-vat-col-title', 'Dịch vụ trong đơn'));
+    if (serviceItems.length) {
+      rightTitleWrap.appendChild(el(doc, 'span', 'ops-vat-services-count', `(${serviceItems.length})`));
+    }
+    const rightHeadActions = el(doc, 'div', 'ops-vat-services-head-right');
+    const syncPill = el(doc, 'span', 'ops-vat-sync-pill', 'Tự đồng bộ');
+    syncPill.setAttribute('data-vat-auto-sync-pill', 'true');
+    const mobDetailBtn = el(doc, 'button', 'ops-vat-mob-detail-btn', mobileServicesExpanded ? 'Thu gọn' : 'Chi tiết');
+    mobDetailBtn.type = 'button';
+    mobDetailBtn.setAttribute('data-action', 'toggle-mobile-services');
+    mobDetailBtn.setAttribute('aria-expanded', mobileServicesExpanded ? 'true' : 'false');
+    mobDetailBtn.addEventListener('click', () => {
+      mobileServicesExpanded = !mobileServicesExpanded;
+      rightCol.classList.toggle('is-expanded', mobileServicesExpanded);
+      rightCol.setAttribute('data-services-expanded', mobileServicesExpanded ? 'true' : 'false');
+      mobDetailBtn.setAttribute('aria-expanded', mobileServicesExpanded ? 'true' : 'false');
+      mobDetailBtn.textContent = mobileServicesExpanded ? 'Thu gọn' : 'Chi tiết';
+    });
+    rightHeadActions.append(syncPill, mobDetailBtn);
+    rightHead.append(rightTitleWrap, rightHeadActions);
+    rightCol.appendChild(rightHead);
+
+    rightCol.appendChild(el(doc, 'p', 'ops-vat-services-sub', 'Đối chiếu dịch vụ và giá trị bán từ đơn hiện tại.'));
+
+    // Compact mobile preview lines (visible when collapsed on mobile, matches IMG_07)
+    const compactPreview = el(doc, 'div', 'ops-vat-services-compact');
+    if (serviceItems.length) {
+      for (const s of serviceItems) {
+        const line = el(doc, 'div', 'ops-vat-services-compact-row');
+        line.append(
+          el(doc, 'span', 'ops-vat-services-compact-name', s.metaLine ? `${s.title} · ${s.metaLine}` : s.title),
+          el(doc, 'strong', 'ops-vat-services-compact-amt', s.amountVnd > 0 ? formatVnd(s.amountVnd) : '—')
+        );
+        compactPreview.appendChild(line);
+      }
+    } else {
+      compactPreview.appendChild(el(doc, 'div', 'ops-help', 'Chọn đơn hàng để hiển thị dịch vụ đối chiếu.'));
+    }
+    rightCol.appendChild(compactPreview);
+
+    // Full read-only service cards (always visible on Desktop; expands in-place on Mobile via Chi tiết)
+    const cardsList = el(doc, 'div', 'ops-vat-service-list');
+    cardsList.setAttribute('data-vat-service-cards', 'true');
+    if (serviceItems.length) {
+      for (const s of serviceItems) {
+        const sCard = el(doc, 'div', 'ops-vat-service-card');
+        const sCardMain = el(doc, 'div', 'ops-vat-service-card-main');
+        sCardMain.appendChild(el(doc, 'span', 'ops-vat-service-type', s.typeLabel));
+        sCardMain.appendChild(el(doc, 'div', 'ops-vat-service-name', s.title));
+        if (s.metaLine) sCardMain.appendChild(el(doc, 'div', 'ops-vat-service-meta', s.metaLine));
+        if (s.dateLine) sCardMain.appendChild(el(doc, 'div', 'ops-vat-service-date', s.dateLine));
+        const sCardAmt = el(doc, 'div', 'ops-vat-service-amt', s.amountVnd > 0 ? formatVnd(s.amountVnd) : '—');
+        sCard.append(sCardMain, sCardAmt);
+        cardsList.appendChild(sCard);
+      }
+    } else {
+      cardsList.appendChild(el(doc, 'div', 'ops-vat-service-empty', 'Chưa có đơn hàng được chọn.'));
+    }
+    rightCol.appendChild(cardsList);
+
+    const totalBar = el(doc, 'div', 'ops-vat-services-total');
+    totalBar.append(
+      el(doc, 'span', 'ops-vat-services-total-lbl', 'Tổng đơn'),
+      el(doc, 'strong', 'ops-vat-services-total-val', selectedOrderTotal > 0 ? formatVnd(selectedOrderTotal) : '0đ')
+    );
+    totalBar.setAttribute('data-vat-services-total', String(selectedOrderTotal));
+    rightCol.appendChild(totalBar);
+    rightCol.appendChild(el(doc, 'p', 'ops-vat-services-footnote', 'Chỉ để đối chiếu; không cần nhập lại dịch vụ.'));
+
+    twoColGrid.append(leftCol, rightCol);
+    form.appendChild(twoColGrid);
+
+    // Footer bar: lock policy note + action buttons
+    const footerBar = el(doc, 'div', 'ops-vat-sales-footer');
+    const lockNote = el(
+      doc,
+      'p',
+      'ops-vat-lock-note',
+      'Sales được sửa yêu cầu VAT cho đến khi Kế toán thuế bấm Tiếp nhận (trước đó hoặc khi được trả lại bổ sung thì Sales vẫn được sửa).'
+    );
+    lockNote.setAttribute('data-vat-lock-policy', 'true');
+
+    const submitRow = el(doc, 'div', 'ops-vat-sales-actions');
 
     const clearBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Xóa form');
     clearBtn.type = 'button';
+    clearBtn.disabled = busy || isReadOnlyIssued;
     clearBtn.addEventListener('click', () => {
       formState.taxCode = '';
       formState.companyName = '';
       formState.companyAddress = '';
       formState.buyerEmail = '';
       formState.requestedInvoiceAmount = selectedOrderTotal > 0 ? String(selectedOrderTotal) : '';
+      formState.amountDirtyByUser = false;
       formState.invoiceContent = '';
       formState.note = '';
       formState.verificationStatus = '';
       formState.lookupStatus = '';
+      formState.lookupReason = '';
       formState.lookupMessage = '';
+      formState.manualCompanyMode = false;
       render();
     });
 
@@ -1835,7 +2268,12 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       openVatPreviewModal(checked, existingReq);
     });
 
-    const canWithdrawInForm = Boolean(existingReq && existingStatus !== 'issued' && existingStatus !== 'withdrawn');
+    const canWithdrawInForm = Boolean(
+      existingReq
+      && existingStatus !== 'issued'
+      && existingStatus !== 'withdrawn'
+      && !(existingStatus === 'processing' && !isAccountant)
+    );
     if (canWithdrawInForm) {
       const withdrawFormBtn = el(doc, 'button', 'ops-btn ops-btn-danger-soft ops-btn-sm', 'Rút yêu cầu');
       withdrawFormBtn.type = 'button';
@@ -1845,18 +2283,23 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       submitRow.appendChild(withdrawFormBtn);
     }
 
-    const submitBtn = el(
-      doc,
-      'button',
-      'ops-btn ops-btn-primary ops-btn-sm',
-      isReadOnlyIssued
-        ? 'Đã phát hành (Chỉ xem)'
-        : (existingReq && existingStatus !== 'withdrawn' ? 'Cập nhật yêu cầu VAT' : 'Gửi yêu cầu xuất VAT')
-    );
+    let submitBtnLabel = existingReq && existingStatus !== 'withdrawn' ? 'Cập nhật yêu cầu VAT' : 'Gửi yêu cầu xuất VAT';
+    if (isReadOnlyIssued) {
+      submitBtnLabel = existingStatus === 'issued'
+        ? 'Đã xuất VAT (Chỉ xem)'
+        : (existingStatus === 'processing' ? 'Đang xử lý (Chỉ xem)' : 'Đã bị khóa (Chỉ xem)');
+    }
+    const submitBtn = el(doc, 'button', 'ops-btn ops-btn-primary ops-btn-sm', submitBtnLabel);
     submitBtn.type = 'submit';
     submitBtn.disabled = busy || isReadOnlyIssued;
+    submitBtnRef = submitBtn;
+
     submitRow.append(clearBtn, previewBtn, submitBtn);
-    form.appendChild(submitRow);
+    footerBar.append(lockNote, submitRow);
+    form.appendChild(footerBar);
+
+    // Initial check for over-limit amount (e.g. if order total dropped after Sales previously entered amount)
+    syncAmountWarningUi();
 
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
@@ -1864,6 +2307,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       const checked = validateRequestFormDraft();
       if (!checked.ok) {
         toast(checked.message, 'error');
+        syncAmountWarningUi();
         if (checked.rerender) render();
         return;
       }
@@ -1871,6 +2315,30 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     });
 
     card.appendChild(form);
+
+    // 3-step lifecycle indicator (clean dots, no conflicting section numbers)
+    const stepsBar = el(doc, 'div', 'ops-vat-steps-bar');
+    const activeStepIdx = existingStatus === 'issued'
+      ? 2
+      : (existingStatus === 'processing' || existingStatus === 'verified' ? 1 : 0);
+    [
+      { title: 'Chờ tiếp nhận', desc: existingStatus === 'returned' ? 'Trả lại bổ sung · Sales được sửa' : 'Sales được sửa' },
+      { title: 'Đang xử lý', desc: 'Kế toán tiếp nhận · Sales chỉ xem' },
+      { title: 'Đã xuất VAT', desc: 'Khóa thông tin đã phát hành' }
+    ].forEach((step, idx) => {
+      const stepEl = el(doc, 'div', `ops-vat-step${idx === activeStepIdx ? ' is-active' : ''}${idx < activeStepIdx ? ' is-done' : ''}`);
+      stepEl.append(
+        el(doc, 'span', 'ops-vat-step-dot', ''),
+        (() => {
+          const txt = el(doc, 'div', 'ops-vat-step-text');
+          txt.append(el(doc, 'strong', '', step.title), el(doc, 'span', '', step.desc));
+          return txt;
+        })()
+      );
+      stepsBar.appendChild(stepEl);
+    });
+    card.appendChild(stepsBar);
+
     return card;
   }
 
@@ -1965,12 +2433,16 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         formState.companyAddress = '';
         formState.buyerEmail = '';
         formState.requestedInvoiceAmount = Number(item.totalReceivable) > 0 ? String(Math.round(Number(item.totalReceivable))) : '';
+        formState.amountDirtyByUser = false;
         formState.invoiceContent = '';
         formState.note = '';
         formState.verificationStatus = '';
         formState.lookupStatus = '';
+        formState.lookupReason = '';
         formState.lookupMessage = '';
+        formState.manualCompanyMode = false;
         formExpanded = true;
+        loadOrderDetailForForm(formState.orderCode);
         render();
       });
       foot.appendChild(createBtn);
@@ -2238,7 +2710,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
             : `Đã điền tên công ty, MST${req.buyerEmail ? ' và email nhận' : ''} · ${req.companyName || ''}`);
       item.appendChild(el(doc, 'div', 'ops-fin-m-meta', descText));
 
-      // Safe financial summary (ONLY totalReceivable & requestedInvoiceAmount — NEVER NET/profit/commission/payable/actualPaid for NV006!)
+      // Safe financial summary (ONLY totalReceivable & requestedInvoiceAmount — NEVER NET/profit/commission/payable/actualPaid for Tax Accountant!)
       const reqAmtVal = Math.max(0, Math.round(Number(req.requestedInvoiceAmount ?? req.totalAmount) || 0));
       const recVal = Math.max(0, Math.round(Number(req.totalReceivable) || 0));
       if (recVal > 0 || reqAmtVal > 0) {
@@ -2305,6 +2777,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         formState.orderCode = String(req.orderCode || '').toUpperCase();
         hydrateFormFromOrderVat(formState.orderCode);
         formExpanded = true;
+        loadOrderDetailForForm(formState.orderCode);
         render();
       });
       actWrap.appendChild(openBtn);
@@ -2428,8 +2901,8 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     // Bottom mint note card (Mẫu 4)
     const mintBox = el(doc, 'div', 'ops-fin-mint-note');
     mintBox.append(
-      el(doc, 'div', 'ops-fin-mint-note-title', 'Kế toán phát hành'),
-      el(doc, 'div', 'ops-fin-mint-note-desc', 'Hóa đơn đã xuất: Sales chỉ xem, không sửa dữ liệu.')
+      el(doc, 'div', 'ops-fin-mint-note-title', 'Quyền chỉnh sửa yêu cầu VAT'),
+      el(doc, 'div', 'ops-fin-mint-note-desc', 'Khóa sửa riêng yêu cầu VAT sau khi Kế toán thuế bấm Tiếp nhận; trước đó hoặc khi trả lại bổ sung thì Sales được sửa.')
     );
     wrap.appendChild(mintBox);
     return wrap;
@@ -2460,7 +2933,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       titleCol.append(
         el(doc, 'h1', 'ops-fin-m1-title', 'Hóa đơn (VAT)'),
         el(doc, 'p', 'ops-fin-m1-sub', isTaxAccountant
-          ? 'Kế toán Thuế (NV006) — Quản lý xuất hóa đơn VAT & đối chiếu TK Công ty (cô lập NET/Lợi nhuận)'
+          ? 'Kế toán Thuế — Quản lý xuất hóa đơn VAT & đối chiếu TK Công ty (cô lập NET/Lợi nhuận)'
           : 'Một hồ sơ của mỗi đơn, dù mở từ hai vị trí')
       );
     }
@@ -2504,7 +2977,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     if (isPaymentAccountant) {
       const roPay = el(doc, 'div', 'ops-fin-readonly-strip');
       roPay.setAttribute('data-readonly-finance', 'true');
-      roPay.append(createInvIconSvg(doc, 'lock'), el(doc, 'span', '', 'Kế toán Thanh toán (NV007) không có quyền phát hành hóa đơn VAT'));
+      roPay.append(createInvIconSvg(doc, 'lock'), el(doc, 'span', '', 'Kế toán Thanh toán không có quyền phát hành hóa đơn VAT'));
       container.appendChild(roPay);
     } else if (!isAccountant && (actor?.isSuperAdmin || actor?.isFounderViewer || actor?.isManager)) {
       const ro = el(doc, 'div', 'ops-fin-readonly-strip');
@@ -2538,6 +3011,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
   render();
   await loadAllData();
   if (formState.orderCode) {
+    loadOrderDetailForForm(formState.orderCode);
     loadCustomerCompaniesForOrder(formState.orderCode);
   }
   return cleanup;
