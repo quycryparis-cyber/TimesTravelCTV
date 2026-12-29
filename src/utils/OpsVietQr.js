@@ -906,11 +906,15 @@ export function buildTransferCopyText({
   return { ok: true, text, amount: intAmount, orderCode: cleanCode };
 }
 
-export function buildQrFooterLines({ orderCode = '' } = {}) {
+export function buildQrFooterLines({ amount = 0, orderCode = '', memo = '' } = {}) {
+  const intAmount = Math.max(0, Math.round(Number(amount) || 0));
   const cleanCode = String(orderCode || '').trim().toUpperCase();
+  const cleanMemo = String(memo || '').trim();
+  const cleanMemoOrCode = cleanMemo || cleanCode;
   return {
-    line1: cleanCode,
-    line2: ''
+    line1: `Số tiền: ${formatVndDot(intAmount)} | Nội dung CK: ${cleanMemoOrCode}`,
+    line2: 'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
+    line3: cleanCode
   };
 }
 
@@ -918,6 +922,7 @@ export function renderOrderQrPngCanvas({
   qrPayload = '',
   amount = 0,
   orderCode = '',
+  memo = '',
   isPilotMock = false,
   canvasWidth = 760,
   doc = globalThis.document
@@ -932,9 +937,9 @@ export function renderOrderQrPngCanvas({
   const qrPx = totalModules * scale;
   const bannerH = isPilotMock ? 52 : 0;
   const topPad = 28;
-  const lines = buildQrFooterLines({ amount, orderCode });
-  const cleanOrderCode = String(lines.line1 || '').trim().toUpperCase();
-  const footerH = cleanOrderCode ? 76 : 28;
+  const lines = buildQrFooterLines({ amount, orderCode, memo });
+  const cleanOrderCode = String(lines.line3 || '').trim().toUpperCase();
+  const footerH = cleanOrderCode ? 148 : 112;
   canvas.width = Math.max(width, qrPx + 80);
   canvas.height = bannerH + topPad + qrPx + footerH;
 
@@ -963,11 +968,20 @@ export function renderOrderQrPngCanvas({
     }
   }
 
+  const maxTextW = canvas.width - 48;
+  ctx2d.textAlign = 'center';
+  ctx2d.fillStyle = '#111827';
+  ctx2d.font = 'bold 22px sans-serif';
+  ctx2d.fillText(lines.line1, canvas.width / 2, yOff + qrPx + 34, maxTextW);
+
+  ctx2d.fillStyle = '#4B5563';
+  ctx2d.font = '16px sans-serif';
+  ctx2d.fillText(lines.line2, canvas.width / 2, yOff + qrPx + 66, maxTextW);
+
   if (cleanOrderCode) {
     ctx2d.fillStyle = '#111827';
-    ctx2d.font = 'bold 30px sans-serif';
-    ctx2d.textAlign = 'center';
-    ctx2d.fillText(cleanOrderCode, canvas.width / 2, yOff + qrPx + 46, canvas.width - 48);
+    ctx2d.font = 'bold 26px sans-serif';
+    ctx2d.fillText(cleanOrderCode, canvas.width / 2, yOff + qrPx + 114, maxTextW);
   }
 
   return canvas;
@@ -1293,16 +1307,27 @@ export function mountInlineOrderPaymentQr({
   };
 
   const renderQrFooterUi = (amountVal, codeStr) => {
-    const cleanCode = String(codeStr || orderCode || '').trim().toUpperCase();
-    const amountStr = formatVndDot(Math.max(0, Math.round(Number(amountVal) || 0)));
+    const currentOrderCode = String(orderCode || '').trim().toUpperCase();
+    const lines = buildQrFooterLines({
+      amount: amountVal,
+      orderCode: currentOrderCode,
+      memo: codeStr
+    });
     qrInfo.replaceChildren();
     const l1 = doc.createElement('div');
-    l1.style.fontWeight = '700';
-    l1.textContent = `Số tiền: ${amountStr} | Nội dung CK: ${cleanCode}`;
+    l1.style.cssText = 'font-weight:700;color:#111827;';
+    l1.textContent = lines.line1;
     const l2 = doc.createElement('div');
     l2.style.cssText = 'font-size:12px;color:#4B5563;margin-top:2px;';
-    l2.textContent = 'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.';
+    l2.textContent = lines.line2;
     qrInfo.append(l1, l2);
+    if (lines.line3) {
+      const l3 = doc.createElement('div');
+      l3.dataset.qrOrderCodeLine = '1';
+      l3.style.cssText = 'font-size:15px;font-weight:800;color:#111827;margin-top:6px;letter-spacing:0.02em;';
+      l3.textContent = lines.line3;
+      qrInfo.appendChild(l3);
+    }
   };
 
   const renderQr = (val) => {
@@ -1521,6 +1546,7 @@ export function mountInlineOrderPaymentQr({
       qrPayload: snap.qrPayload,
       amount: snap.amount,
       orderCode: currentOrderCode,
+      memo: snap.memo,
       isPilotMock: snap.isPilotMock === true,
       doc
     });
@@ -1535,7 +1561,7 @@ export function mountInlineOrderPaymentQr({
     return true;
   };
 
-  // [9.1 / v6.11.48 F5] Copy QR CODE PNG (single centered current orderCode line underneath) synchronously into single-MIME ClipboardItem for iOS Safari & Desktop
+  // [9.1 / v6.11.52 M07.5] Copy QR CODE PNG (3-line footer: Amount+Memo, reminder, and pure current orderCode on bottom) synchronously into single-MIME ClipboardItem for iOS Safari & Desktop
   copyQrBtn.addEventListener('click', () => {
     const snap = getValidatedSnapshot();
     const currentOrderCode = String(orderCode || '').trim().toUpperCase();
@@ -1553,6 +1579,7 @@ export function mountInlineOrderPaymentQr({
         qrPayload: snap.qrPayload,
         amount: snap.amount,
         orderCode: currentOrderCode,
+        memo: snap.memo,
         isPilotMock: snap.isPilotMock === true,
         doc
       });
