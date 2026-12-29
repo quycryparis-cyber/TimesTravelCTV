@@ -302,16 +302,10 @@ test('v6.11.41 [TC02] M02 Customer inline edit: no raw RETAIL, 2 choices (Khách
   }, { orderCode: 'TIMESBK2526' });
   await tick(70);
 
-  // Read-only customer block MUST NOT display raw "RETAIL"
-  const custBlockBefore = env.host.querySelector('[data-m01-block="customer"]');
-  assert.equal(custBlockBefore.textContent.includes('RETAIL'), false, 'Read-only customer block must NEVER display raw RETAIL');
-
-  // Click Khách hàng -> Chỉnh sửa
-  custBlockBefore.querySelector('[data-action="edit-customer-inline"]').click();
-  await tick(60);
-
-  // Re-query live DOM after renderAll()
+  // v6.11.53 Point #3: Customer block is directly editable inline (no Chỉnh sửa toggle button)
   const custBlock = env.host.querySelector('[data-m01-block="customer"]');
+  assert.equal(custBlock.textContent.includes('RETAIL'), false, 'Customer block must NEVER display raw RETAIL');
+  assert.equal(custBlock.querySelector('[data-action="edit-customer-inline"]'), null);
 
   // Must NOT render any <input type="text"> with value "RETAIL" and must NOT display raw RETAIL
   const textInputs = Array.from(custBlock.querySelectorAll('input[type="text"], input:not([type])'));
@@ -373,8 +367,8 @@ test('v6.11.41 [TC02] M02 Customer inline edit: no raw RETAIL, 2 choices (Khách
   assert.equal(guestNameInp.value, 'Lê Quốc Bảo', 'Selecting CTV must NOT overwrite guestRepName');
   assert.equal(guestPhoneInp.value, '0935999888', 'Selecting CTV must NOT overwrite guestPhone');
 
-  // Save inline customer changes
-  custBlock.querySelector('[data-action="save-customer-inline"]').click();
+  // Save via single order-wide "Lưu thay đổi" button (v6.11.53 Point #3)
+  env.host.querySelector('[data-action="save-order-changes"]').click();
   await tick(60);
 
   assert.equal(updateHeaderCalls.length, 1);
@@ -399,14 +393,7 @@ test('v6.11.41 [TC02] M02 Customer inline edit: no raw RETAIL, 2 choices (Khách
   }, { orderCode: 'TIMESBK2526' });
   await tick(70);
 
-  const reopenedCustBlockBefore = env.host.querySelector('[data-m01-block="customer"]');
-  assert.ok(reopenedCustBlockBefore.textContent.includes('Cộng tác viên / Đại lý'));
-  assert.ok(reopenedCustBlockBefore.textContent.includes('An Travel'));
-  reopenedCustBlockBefore.querySelector('[data-action="edit-customer-inline"]').click();
-  await tick(70);
-
   const reopenedCustBlock = env.host.querySelector('[data-m01-block="customer"]');
-
   const reopenedTypeSel = reopenedCustBlock.querySelector('select[data-field="customerType"]');
   assert.equal(reopenedTypeSel.value, 'CTV', 'Reopened order must stay in CTV mode');
   const reopenedPartnerChip = reopenedCustBlock.querySelector('[data-partner-chip="true"]');
@@ -420,7 +407,7 @@ test('v6.11.41 [TC02] M02 Customer inline edit: no raw RETAIL, 2 choices (Khách
   await tick(60);
   reopenedCustBlock.querySelector('[data-customer-option-id="cus_retail_02"]').click();
   await tick(30);
-  reopenedCustBlock.querySelector('[data-action="save-customer-inline"]').click();
+  env.host.querySelector('[data-action="save-order-changes"]').click();
   await tick(60);
 
   assert.equal(updateHeaderCalls.length, 2);
@@ -466,8 +453,7 @@ test('v6.11.41 [TC03] M02 + M14 parity: legacy Sửa thông tin đơn modal remo
   await tick(70);
 
   assert.equal(envInline.host.querySelector('[data-action="edit-order-info"]'), null, 'Legacy Sửa thông tin đơn modal button must be removed');
-  envInline.host.querySelector('[data-action="edit-customer-inline"]').click();
-  await tick(50);
+  assert.equal(envInline.host.querySelector('[data-action="edit-customer-inline"]'), null, 'v6.11.53 Point #3 removes Chỉnh sửa toggle');
 
   const editForm = envInline.host.querySelector('[data-customer-inline-editor="true"]');
   assert.ok(editForm, 'Inline customer editor must open directly inside Khách hàng card');
@@ -488,7 +474,7 @@ test('v6.11.41 [TC03] M02 + M14 parity: legacy Sửa thông tin đơn modal remo
   await tick(60);
   editForm.querySelector('[data-customer-option-id="cus_agency_02"]').click();
   await tick(30);
-  editForm.querySelector('[data-action="save-customer-inline"]').click();
+  envInline.host.querySelector('[data-action="save-order-changes"]').click();
   await tick(70);
 
   assert.equal(inlinePatches.length, 1);
@@ -518,9 +504,9 @@ test('v6.11.41 [TC03] M02 + M14 parity: legacy Sửa thông tin đơn modal remo
     }
   });
 
-  // Prominent orderCode & full VN date+time in inline editor
+  // Prominent orderCode & full VN date+time in inline editor (directly editable per v6.11.53 Point #3)
   assert.ok(envEd.host.querySelector('[data-m01-order-datetime="true"]').textContent.includes('28/12/2026 · 14:35'));
-  envEd.host.querySelector('[data-action="toggle-edit-customer"]').click();
+  assert.equal(envEd.host.querySelector('[data-action="toggle-edit-customer"]'), null);
   await tick(50);
 
   const edCustBlock = envEd.host.querySelector('[data-m01-block="customer"]');

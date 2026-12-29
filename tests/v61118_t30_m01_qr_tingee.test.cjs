@@ -718,10 +718,10 @@ test('v6.11.18 [T30-M01 6/7] Anti-race-condition supplier switch + CC "; " norma
     }, { orderCode: 'TIMESBK_SW_1' });
     await sleep(80);
 
-    // Open item editor -> triggers slow room fetch for KS_A, then switch to KS_B
-    const editBtn = dHost.querySelector('[data-action="edit-service"]');
-    assert.ok(editBtn, 'Item Sửa button exists');
-    editBtn.click();
+    // Open service ⋯ menu (v6.11.53 Point #3 direct edit removed edit-service toggle) -> switch to KS_B
+    const menuBtn = dHost.querySelector('[data-action="service-menu"]');
+    assert.ok(menuBtn, 'Item ⋯ menu button exists');
+    menuBtn.click();
     await sleep(30);
 
     const switchSupBtn = dHost.querySelector('[data-action="edit-item-supplier"]');

@@ -270,14 +270,7 @@ test('v6.11.46 [TC02] M14/M13 Khách hàng: Desktop 5-col & Mobile 2-col+meta, 5
 
   const custDesk = envDesk.host.querySelector('[data-m01-block="customer"]');
   assert.equal(custDesk.textContent.includes('RETAIL'), false, 'Desktop Khách hàng view must contain 0 raw RETAIL');
-  assert.ok(custDesk.querySelector('.ops-od-v32-cust-grid'), 'Desktop must render 5-col customer grid');
-  assert.ok(custDesk.textContent.includes('Khách lẻ'));
-  assert.ok(custDesk.textContent.includes('Đà Nẵng'));
-  assert.ok(custDesk.textContent.includes('Sales mẫu'));
-
-  // Open inline edit directly inside card (no modal!)
-  custDesk.querySelector('[data-action="edit-customer-inline"]').click();
-  await tick(50);
+  assert.equal(custDesk.querySelector('[data-action="edit-customer-inline"]'), null, 'v6.11.53 Point #3 removes Chỉnh sửa toggle');
   assert.equal(envDesk.doc.querySelector('.ops-modal'), null, 'Editing customer must stay inline (NO modal popup)');
 
   const editor = envDesk.host.querySelector('[data-customer-inline-editor="true"]');
@@ -313,8 +306,8 @@ test('v6.11.46 [TC02] M14/M13 Khách hàng: Desktop 5-col & Mobile 2-col+meta, 5
   f5GuestPhone.value = '0909555666';
   f5GuestPhone.dispatchEvent(new envDesk.win.Event('input', { bubbles: true }));
 
-  // Save via "Lưu khách hàng" inside card -> saves via updateOrderHeader ONLY (0 item calls, 0 mutation of orderCode/createdAt/bookingDate)
-  editor.querySelector('[data-action="save-customer-inline"]').click();
+  // Save via single order-wide "Lưu thay đổi" button (v6.11.53 Point #3 -> updateOrderHeader ONLY when only customer edited)
+  envDesk.host.querySelector('[data-action="save-order-changes"]').click();
   await tick(60);
 
   assert.equal(headerCalls.length, 1);
@@ -351,9 +344,8 @@ test('v6.11.46 [TC02] M14/M13 Khách hàng: Desktop 5-col & Mobile 2-col+meta, 5
   await tick(70);
 
   const custMob = envMob.host.querySelector('[data-m01-block="customer"]');
-  assert.ok(custMob.querySelector('.ops-od-v32-cust-mob-grid'), 'Mobile must render 2-col Tên khách | Điện thoại');
-  const mobMeta = custMob.querySelector('.ops-od-v32-cust-mob-meta');
-  assert.ok(mobMeta && mobMeta.textContent.includes('Cộng tác viên / Đại lý') && mobMeta.textContent.includes('Đà Nẵng'));
+  assert.ok(custMob.querySelector('[data-customer-inline-editor="true"]'), 'Mobile renders direct inline customer editor per v6.11.53 Point #3');
+  assert.ok(custMob.querySelector('[data-customer-inline-field="guestRepName"]') && custMob.querySelector('[data-customer-inline-field="guestPhone"]'));
   assert.equal(custMob.textContent.includes('RETAIL'), false);
 
   cleanMob();
@@ -501,11 +493,11 @@ test('v6.11.46 [TC03] M14 2-Service TEST Order: direct CODE/Sell/NET inputs (0 f
   assert.equal(savedHeadersLog[0].patch.accountingNote, 'KT theo dõi thanh toán Shilla');
   assert.equal(savedHeadersLog[0].patch.bookingDate, undefined);
 
-  // Clicking "+ Thêm hạng phòng" on Service 2 opens full inline editor ONLY for Service 2 (Service 1 stays compact!)
+  // v6.11.53 Point #3: Services are directly editable inline; clicking "+ Thêm hạng phòng" adds a room line on Service 2 cleanly
+  const prevLines2 = env.host.querySelectorAll('[data-item-editor="item_02"] [data-field="lineQty"]').length;
   env.host.querySelector('[data-action="quick-add-room-line"][data-item-id="item_02"]').click();
   await tick(50);
-  assert.equal(env.host.querySelector('[data-m01-service-card="item_02"]').getAttribute('data-editing'), 'true');
-  assert.equal(env.host.querySelector('[data-m01-service-card="item_01"]').getAttribute('data-editing'), 'false');
+  assert.equal(env.host.querySelectorAll('[data-item-editor="item_02"] [data-field="lineQty"]').length, prevLines2 + 1);
   assert.ok(env.host.querySelector('[data-item-editor="item_02"] [data-item-date-picker="item_02"]'));
 
   cleanup();
@@ -899,25 +891,19 @@ test('v6.11.46 [TC07] QA Round 2: Full-edit unitSell -> main Lưu thay đổi sy
   }, { orderCode: 'TIMESBK2626' });
   await tick(90);
 
-  // Verify quickAddRoom -> Hủy sửa cleanly reverts added blank room line!
+  // v6.11.53 Point #3: Service 2 is directly editable inline; quickAddRoom adds 2nd room line & delete button removes it cleanly!
   envA.host.querySelector('[data-action="quick-add-room-line"][data-item-id="item_02"]').click();
   await tick(60);
-  const qtyInputsAfterAdd = envA.host.querySelectorAll('[data-item-editor="item_02"] [data-field="lineQty"]');
-  assert.equal(qtyInputsAfterAdd.length, 2, 'quick-add-room-line adds a 2nd room line inside editor');
-  const cancelBtn = [...envA.host.querySelectorAll('[data-item-editor="item_02"] button')].find((b) => b.textContent.trim() === 'Hủy sửa');
-  assert.ok(cancelBtn, 'Hủy sửa button must exist');
-  cancelBtn.click();
-  await tick(60);
-
-  // Re-open Chỉnh sửa on Service 2 -> should have ONLY 1 room line (blank line was reverted!)
-  envA.host.querySelector('[data-action="edit-service"][data-item-id="item_02"]').click();
-  await tick(60);
   const editor2 = envA.host.querySelector('[data-item-editor="item_02"]');
-  assert.ok(editor2, 'Service 2 inline editor must open');
-  assert.equal(editor2.querySelectorAll('[data-field="lineQty"]').length, 1, 'Hủy sửa reverted quick-added blank room line');
-
-  // Validation check: entering qty = 0 and clicking main green "Lưu thay đổi" MUST block save!
-  const qtyInp = editor2.querySelector('[data-field="lineQty"]');
+  assert.ok(editor2, 'Service 2 inline editor is directly rendered');
+  assert.equal(editor2.querySelectorAll('[data-field="lineQty"]').length, 2, 'quick-add-room-line adds a 2nd room line inside editor');
+  const rmRoomBtns = [...editor2.querySelectorAll('button')].filter((b) => ['×', 'Xóa'].includes(b.textContent.trim()));
+  assert.ok(rmRoomBtns.length > 0, 'Remove button for added room line exists');
+  rmRoomBtns[rmRoomBtns.length - 1].click();
+  await tick(60);
+  assert.equal(envA.host.querySelectorAll('[data-item-editor="item_02"] [data-field="lineQty"]').length, 1, 'Removing blank room line leaves 1 room line');
+  const editor2After = envA.host.querySelector('[data-item-editor="item_02"]');
+  const qtyInp = editor2After.querySelector('[data-field="lineQty"]');
   qtyInp.value = '0';
   qtyInp.dispatchEvent(new envA.win.Event('input', { bubbles: true }));
   envA.host.querySelector('[data-action="save-order-changes"]').click();
@@ -928,7 +914,7 @@ test('v6.11.46 [TC07] QA Round 2: Full-edit unitSell -> main Lưu thay đổi sy
   // Restore qty = 1 and change unitSell 2.0M -> 3.0M inside Chỉnh sửa -> click main green "Lưu thay đổi"
   qtyInp.value = '1';
   qtyInp.dispatchEvent(new envA.win.Event('input', { bubbles: true }));
-  const unitSellInp = editor2.querySelector('[data-field="unitSell"]');
+  const unitSellInp = editor2After.querySelector('[data-field="unitSell"]');
   unitSellInp.value = '3000000';
   unitSellInp.dispatchEvent(new envA.win.Event('input', { bubbles: true }));
   await tick(40);

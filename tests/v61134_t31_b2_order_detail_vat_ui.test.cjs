@@ -109,7 +109,8 @@ test('v6.11.34 [TC01] OpsOrderDetailInlineEditor: 60 FPS local DOM updates, Ch�
 
   // Order code on top, hotel name inside service card
   assert.equal(env.host.querySelector('[data-m01-order-code="TIMESBK2626"]').textContent, 'TIMESBK2626');
-  assert.equal(env.host.querySelector('[data-service-hotel-name="i1"]').textContent, 'Wyndham Hoi An Royal Beachfront Resort & Spa');
+  const hNameEl = env.host.querySelector('[data-service-hotel-name="i1"]');
+  assert.equal(String(hNameEl.value ?? hNameEl.textContent ?? '').trim(), 'Wyndham Hoi An Royal Beachfront Resort & Spa');
 
   // M01 [1.2]: Service 2 missing NET -> ALL 3 show "Chờ NET" (NEVER 0 profit!)
   assert.equal(env.host.querySelector('[data-fin-value="total_net"]').textContent, 'Chờ NET');
@@ -143,13 +144,11 @@ test('v6.11.34 [TC01] OpsOrderDetailInlineEditor: 60 FPS local DOM updates, Ch�
   assert.equal(env.host.querySelector('[data-fin-value="total_payable"]').textContent, '5.000.000đ');
   assert.equal(env.host.querySelector('[data-fin-value="order_profit"]').textContent, '1.500.000đ');
 
-  // Clicking "Chỉnh sửa" on Customer block turns fields into inline inputs right inside the card
-  env.host.querySelector('[data-action="toggle-edit-customer"]').click();
-  assert.ok(env.host.querySelector('[data-customer-field="guestRepName"]'), 'Customer fields must switch to inline inputs');
+  // v6.11.53 Point #3: Customer & Service fields are directly editable inline without Chỉnh sửa toggle buttons
+  assert.equal(env.host.querySelector('[data-action="toggle-edit-customer"]'), null);
+  assert.equal(env.host.querySelector('[data-action="toggle-edit-service"]'), null);
+  assert.ok(env.host.querySelector('[data-customer-field="guestRepName"]'), 'Customer fields must be directly editable inline inputs');
   assert.ok(env.host.querySelector('[data-customer-field="guestPhone"]'));
-
-  // Clicking "Chỉnh sửa" on Service 1 switches hotel/date/room fields into inline inputs
-  env.host.querySelector('[data-action="toggle-edit-service"][data-item-id="i1"]').click();
   assert.ok(env.host.querySelector('[data-service-field="supplierName"][data-item-id="i1"]'));
   assert.ok(env.host.querySelector('[data-service-field="roomTypeName"][data-item-id="i1"]'));
 
