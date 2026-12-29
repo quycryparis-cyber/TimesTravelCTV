@@ -16,7 +16,7 @@ import { normalize, viDate, CLOSING } from '../PortalData.js';
 import { normalizeMediaUrl } from '../FirestoreCatalog.js';
 import { formatVndDot, MARKUP_PRESETS_TICKET, mountCurrencyMarkupInput } from '../utils/CurrencyMarkupInput.js';
 import { buildCanonicalProductUrl } from '../utils/ProductShareLinks.js';
-import { normalizeSheetMirrorPayload, renderMirrorTextBlock } from '../utils/sheetMirrorRenderer.js';
+import { normalizeSheetMirrorPayload } from '../utils/sheetMirrorRenderer.js';
 import { foldViName, normalizeDirectoryStaffList } from '../utils/StaffDirectoryRules.js';
 import {
   getTodayIsoVn,
@@ -28,8 +28,7 @@ import {
   extractAudienceThreshold,
   isTicketHeaderRowTitle,
   extractParkQuickNotes,
-  dedupeMultilineNoteText,
-  dedupeTicketNotesList,
+  groupTicketNotesForDisplay,
   resolveTicketRowDetailNote,
   classifyTicketChipGroup,
   computeTicketChipCounts
@@ -1561,45 +1560,14 @@ export function renderTicketsViewV25(rightPane, ctx) {
     container.append(listBox);
 
     // Park-level "Điều kiện / Ghi chú chung" at bottom (strictly scoped to this park, never mixed with row GHI CHÚ)
+    // T33-M06: Park-wide arbitrary-length & line-level dedup + grouped line-by-line bullet display for ALL ticket parks
     const cachedMirror = state.ticketMirrorCache.get(tk.id);
     const mirrorNorm = cachedMirror ? normalizeSheetMirrorPayload(cachedMirror?.sheetMirror || cachedMirror) : null;
-    const rawMirrorTextBlocks = Array.isArray(mirrorNorm?.blocks)
-      ? mirrorNorm.blocks.filter((b) => b && b.type === 'text_block' && Array.isArray(b.lines) && b.lines.length)
-      : [];
-    // Deduplicate lines inside mirror text_blocks (guards against raw 8x repeated GAS mirror docs)
-    const mirrorTextBlocks = [];
-    const seenMirrorBlockKeys = new Set();
-    const mirrorRenderedTexts = [];
-    for (const blk of rawMirrorTextBlocks) {
-      const cleanedLines = [];
-      const seenBlkLine = new Set();
-      for (const ln of blk.lines) {
-        const rawT = typeof ln === 'string' ? ln : (ln && typeof ln === 'object' ? (ln.t ?? ln.text ?? '') : '');
-        const dedupedT = dedupeMultilineNoteText(rawT);
-        if (!dedupedT) continue;
-        const lk = normalize(dedupedT);
-        if (!lk || seenBlkLine.has(lk)) continue;
-        seenBlkLine.add(lk);
-        cleanedLines.push(typeof ln === 'object' && ln !== null ? { ...ln, t: dedupedT } : dedupedT);
-      }
-      if (!cleanedLines.length) continue;
-      const joinedText = cleanedLines.map((l) => (typeof l === 'string' ? l : l.t)).join('\n');
-      const bk = normalize(joinedText);
-      if (!bk || seenMirrorBlockKeys.has(bk)) continue;
-      seenMirrorBlockKeys.add(bk);
-      mirrorTextBlocks.push({ ...blk, lines: cleanedLines });
-      mirrorRenderedTexts.push(joinedText);
-    }
+    const hasMirrorTextBlocks = Array.isArray(mirrorNorm?.blocks)
+      && mirrorNorm.blocks.some((b) => b && b.type === 'text_block' && Array.isArray(b.lines) && b.lines.length > 0);
 
     const { quickSummary, fullNotes } = extractParkQuickNotes(tk, mirrorNorm);
-    const tkOnlyNotes = mirrorTextBlocks.length
-      ? extractParkQuickNotes(tk, null).fullNotes
-      : fullNotes;
-    const extraNonMirrorNotes = mirrorTextBlocks.length
-      ? dedupeTicketNotesList([...mirrorRenderedTexts, ...tkOnlyNotes]).filter(
-        (n) => !mirrorRenderedTexts.some((mt) => normalize(mt) === normalize(n) || normalize(mt).includes(normalize(n)))
-      )
-      : fullNotes;
+    const groupedNotes = groupTicketNotesForDisplay(fullNotes);
 
     const parkNotesKey = String(tk.id || tk.parkGroupKey || tk.title || 'park');
     const notesExpanded = ticketState.expandedQuickNotes.has(parkNotesKey);
@@ -1621,29 +1589,26 @@ export function renderTicketsViewV25(rightPane, ctx) {
     const fullBox = el('div', undefined, 'tt-tkv2-quick-notes-full tt-tkv25-general-notes-body');
     fullBox.setAttribute('data-tt-tkv2-park-notes-full', parkNotesKey);
     fullBox.hidden = !notesExpanded;
-    if (mirrorTextBlocks.length) {
-      for (const blk of mirrorTextBlocks) {
-        fullBox.append(renderMirrorTextBlock(doc, blk.lines));
-      }
-      if (extraNonMirrorNotes.length) {
-        const ul = el('ul', undefined, 'tt-policy-list');
-        for (const ln of extraNonMirrorNotes) {
-          const li = el('li', ln);
-          li.style.whiteSpace = 'pre-line';
-          li.style.lineHeight = '1.55';
+    if (groupedNotes.length) {
+      const groupedWrap = el(
+        'div',
+        undefined,
+        hasMirrorTextBlocks ? 'tt-mirror-text-block tt-tkv25-notes-grouped' : 'tt-tkv25-notes-grouped'
+      );
+      groupedWrap.setAttribute('data-tt-tkv25-notes-grouped', '1');
+      for (const grp of groupedNotes) {
+        const grpSec = el('section', undefined, 'tt-tkv25-note-group');
+        grpSec.setAttribute('data-tt-tkv25-note-group', grp.key);
+        grpSec.append(el('h5', grp.title, 'tt-tkv25-note-group-title'));
+        const ul = el('ul', undefined, 'tt-tkv25-note-bullets');
+        for (const itemText of grp.items) {
+          const li = el('li', itemText, 'tt-tkv25-note-bullet');
           ul.append(li);
         }
-        fullBox.append(ul);
+        grpSec.append(ul);
+        groupedWrap.append(grpSec);
       }
-    } else if (fullNotes.length) {
-      const ul = el('ul', undefined, 'tt-policy-list');
-      for (const ln of fullNotes) {
-        const li = el('li', ln);
-        li.style.whiteSpace = 'pre-line';
-        li.style.lineHeight = '1.55';
-        ul.append(li);
-      }
-      fullBox.append(ul);
+      fullBox.append(groupedWrap);
     } else {
       fullBox.append(el('p', 'Chưa có điều kiện chung riêng cho khu vui chơi này. Vui lòng liên hệ Sales khi cần xác nhận thêm.', 'p4note'));
     }

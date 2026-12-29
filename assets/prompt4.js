@@ -2156,6 +2156,16 @@ let syncP4NavScrollControls=null;
   nav.parentElement.insertBefore(shell,nav);
   shell.appendChild(nav);
  }
+ const isMobileNav=()=>{
+  if(typeof window==='undefined')return false;
+  if(typeof window.matchMedia==='function'){
+   try{
+    const mq=window.matchMedia('(max-width: 768px)');
+    if(mq&&typeof mq.matches==='boolean')return mq.matches;
+   }catch(_){}
+  }
+  return Number(window.innerWidth||0)<=768;
+ };
  const mkArrow=(dir,label,dPath)=>{
   const btn=document.createElement('button');
   btn.type='button';
@@ -2187,21 +2197,58 @@ let syncP4NavScrollControls=null;
   shell.hidden=Boolean(nav.hidden);
   if(nav.hidden){
    prevBtn.hidden=true;
+   prevBtn.disabled=true;
+   prevBtn.setAttribute('aria-hidden','true');
    nextBtn.hidden=true;
+   nextBtn.disabled=true;
+   nextBtn.setAttribute('aria-hidden','true');
    shell.classList.remove('has-overflow-left','has-overflow-right');
    return;
   }
+  const mobile=isMobileNav();
   const maxScroll=Math.max(0,nav.scrollWidth-nav.clientWidth);
-  const hasLeft=maxScroll>4&&nav.scrollLeft>2;
+  const hasLeft=!mobile&&maxScroll>4&&nav.scrollLeft>2;
   const hasRight=maxScroll>4&&nav.scrollLeft<maxScroll-2;
   prevBtn.hidden=!hasLeft;
+  prevBtn.disabled=!hasLeft;
+  prevBtn.setAttribute('aria-hidden',String(!hasLeft));
   nextBtn.hidden=!hasRight;
+  nextBtn.disabled=!hasRight;
+  nextBtn.setAttribute('aria-hidden',String(!hasRight));
   shell.classList.toggle('has-overflow-left',hasLeft);
   shell.classList.toggle('has-overflow-right',hasRight);
  };
- prevBtn.addEventListener('click',()=>{nav.scrollBy({left:-260,behavior:'smooth'});setTimeout(update,260);});
- nextBtn.addEventListener('click',()=>{nav.scrollBy({left:260,behavior:'smooth'});setTimeout(update,260);});
+ const scrollNavBy=(dir)=>{
+  const maxScroll=Math.max(0,nav.scrollWidth-nav.clientWidth);
+  if(maxScroll<=4)return;
+  const step=isMobileNav()?Math.max(160,Math.round((nav.clientWidth||260)*0.72)):260;
+  const target=Math.max(0,Math.min(maxScroll,nav.scrollLeft+dir*step));
+  if(typeof nav.scrollTo==='function'){
+   try{nav.scrollTo({left:target,behavior:'smooth'});}
+   catch(_){nav.scrollLeft=target;}
+  }else if(typeof nav.scrollBy==='function'){
+   try{nav.scrollBy({left:dir*step,behavior:'smooth'});}
+   catch(_){nav.scrollLeft=target;}
+  }else{
+   nav.scrollLeft=target;
+  }
+  setTimeout(update,260);
+  setTimeout(update,520);
+ };
+ prevBtn.addEventListener('click',(e)=>{
+  e.preventDefault();
+  e.stopPropagation();
+  if(prevBtn.hidden||prevBtn.disabled)return;
+  scrollNavBy(-1);
+ });
+ nextBtn.addEventListener('click',(e)=>{
+  e.preventDefault();
+  e.stopPropagation();
+  if(nextBtn.hidden||nextBtn.disabled)return;
+  scrollNavBy(1);
+ });
  nav.addEventListener('scroll',update,{passive:true});
+ nav.addEventListener('scrollend',update,{passive:true});
  nav.addEventListener('wheel',(e)=>{
   if(nav.scrollWidth<=nav.clientWidth+2)return;
   if(!e.shiftKey&&Math.abs(e.deltaY)>Math.abs(e.deltaX)){
@@ -2220,6 +2267,15 @@ let syncP4NavScrollControls=null;
    ro.observe(nav);
    ro.observe(shell);
   }catch(_){}
+ }
+ if(typeof window.MutationObserver==='function'){
+  try{
+   const mo=new window.MutationObserver(()=>requestAnimationFrame(update));
+   mo.observe(nav,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','class','style']});
+  }catch(_){}
+ }
+ if(document.fonts&&document.fonts.ready&&typeof document.fonts.ready.then==='function'){
+  document.fonts.ready.then(()=>requestAnimationFrame(update)).catch(()=>{});
  }
  syncP4NavScrollControls=()=>requestAnimationFrame(update);
  requestAnimationFrame(update);

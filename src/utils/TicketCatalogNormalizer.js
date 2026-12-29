@@ -16,6 +16,23 @@ const HARDCODED_BOILERPLATE_RE = [
 ];
 
 export const SUNWORLD_SENIOR_THRESHOLD_LABEL = 'NCT: theo quy định SunWorld (cần Sales xác nhận)';
+export const SUNWORLD_TICKETS_SHEET_GID = '1577846474';
+
+/**
+ * Safely matches the Sun World tickets tab ('VÉ SUNWORLD ' with trailing space or gid=1577846474).
+ */
+export function isSunWorldSourceTab(tabOrTicket) {
+  if (!tabOrTicket) return false;
+  if (typeof tabOrTicket === 'object') {
+    const gid = String(tabOrTicket.sourceGid || tabOrTicket.gid || '').trim();
+    if (gid === SUNWORLD_TICKETS_SHEET_GID) return true;
+    const tab = String(tabOrTicket.sourceTab || tabOrTicket.tabName || '').trim();
+    return /^ve\s*sun\s*world$/i.test(stripDiacritics(tab));
+  }
+  const s = String(tabOrTicket).trim();
+  if (s === SUNWORLD_TICKETS_SHEET_GID) return true;
+  return /^ve\s*sun\s*world$/i.test(stripDiacritics(s));
+}
 
 /**
  * Returns today's ISO date (YYYY-MM-DD) in Vietnam timezone (UTC+7).
@@ -237,15 +254,40 @@ function isTicketPerRowStatusGarbageLine(raw) {
 }
 
 function normalizeNoteLineForContain(raw) {
-  return stripDiacritics(raw).replace(/^[-•*+–—·\s]+/, '').replace(/\s+/g, ' ').trim();
+  return stripDiacritics(raw).replace(/^[-•*+–—·\u2023\u25AA\u25B8\u27A4\s]+/, '').replace(/\s+/g, ' ').trim();
+}
+
+const INLINE_HEADING_BREAK_RE = /([.!?;)])\s+((?:GHI\s*CHÚ|LƯU\s*Ý|ĐIỀU\s*KIỆN\s*SỬ\s*DỤNG|ĐIỀU\s*KIỆN\s*ÁP\s*DỤNG|QUY\s*ĐỊNH|BAO\s*GỒM|KHÔNG\s*BAO\s*GỒM)(?:\s+[^:\n]{0,32})?:)/g;
+
+/**
+ * Splits inline bullet clauses and inline section headings onto separate lines so
+ * flattened single-paragraph notes can be accurately deduplicated and rendered
+ * line-by-line. Preserves already-multiline text untouched.
+ */
+function expandInlineNoteClauses(normalized) {
+  if (!normalized) return '';
+  return normalized
+    .replace(INLINE_HEADING_BREAK_RE, '$1\n$2')
+    .replace(/(:)[ \t]*([•\u2023\u25AA\u25B8\u27A4])[ \t]+/g, '$1\n$2 ')
+    .replace(/([^\n])[ \t]+([•\u2023\u25AA\u25B8\u27A4])[ \t]+/g, '$1\n$2 ');
+}
+
+const PURE_NOTE_SECTION_HEADING_RE = /^(?:ghi\s*chu|luu\s*y|dieu\s*kien(?:\s*(?:su\s*dung|ap\s*dung|chung))?|quy\s*dinh(?:\s*chung)?|chinh\s*sach(?:\s*(?:chieu\s*cao|do\s*tuoi|tre\s*em|chung))?|chieu\s*cao\s*[/&-]\s*do\s*tuoi|bao\s*gom(?:\s*[/&]\s*khong\s*bao\s*gom)?|khong\s*bao\s*gom|goi\s*rieng)(?:\s+[^:]{0,40})?:\s*$/i;
+
+function isPureNoteSectionHeading(rawLine) {
+  const norm = stripDiacritics(rawLine).replace(/^[-•*+–—·\u2023\u25AA\u25B8\u27A4\s]+/, '').trim();
+  if (!norm) return false;
+  return PURE_NOTE_SECTION_HEADING_RE.test(norm);
 }
 
 /**
- * Pure, 100% idempotent multiline note deduplicator (v6.11.48 F7):
+ * Pure, 100% idempotent multiline note deduplicator (v6.11.51 T33-M06):
  * - Preserves explicit `\n` line breaks via `normalizeTicketMultilineText` (NEVER flattens `\n`).
+ * - Splits flattened inline bullet clauses (`• ... • ...`) onto separate lines before deduplication.
  * - Strips per-row status garbage lines (e.g. "HẾT HẠN", "HẾT HẠN · Giá chung", "Chưa rõ kỳ · Hỏi Sales").
- * - Collapses consecutive duplicate single lines (k=1) and consecutive repeated multi-line blocks (k=2..6),
- *   fixing 5/5 Sun World parks where merged cells caused 16-line (2x8) repetition.
+ * - Collapses consecutive repeated blocks of ANY length (`k = 1..Math.floor(lines.length / 2)`),
+ *   removing the legacy 6-line cap, AND runs a line-level seen-set pass (NFC + bullet-stripped)
+ *   so every regulation appears at most once per park across all ticket parks.
  */
 export function dedupeMultilineNoteText(raw) {
   const rawStr = typeof raw === 'string'
@@ -253,6 +295,8 @@ export function dedupeMultilineNoteText(raw) {
     : (raw && typeof raw === 'object' ? (raw.t ?? raw.text ?? '') : String(raw ?? ''));
   const normalized = normalizeTicketMultilineText(rawStr);
   if (!normalized) return '';
+
+  const expanded = expandInlineNoteClauses(normalized);
 
   const cleanBlankLines = (arr) => {
     const out = [];
@@ -268,18 +312,22 @@ export function dedupeMultilineNoteText(raw) {
   };
 
   let lines = cleanBlankLines(
-    normalized.split('\n').filter((ln) => !isTicketPerRowStatusGarbageLine(ln))
+    expanded
+      .split('\n')
+      .map((ln) => ln.replace(/[ \t]+/g, ' ').trim())
+      .filter((ln) => !isTicketPerRowStatusGarbageLine(ln))
   );
   if (!lines.length) return '';
 
-  const lineKey = (ln) => stripDiacritics(ln);
+  const lineKey = (ln) => normalizeNoteLineForContain(ln);
 
   let changed = true;
   let guard = 0;
-  while (changed && guard < 12) {
+  while (changed && guard < 16) {
     changed = false;
     guard++;
-    for (let k = 1; k <= 6; k++) {
+    const maxK = Math.floor(lines.length / 2);
+    for (let k = 1; k <= maxK; k++) {
       if (lines.length < k * 2) continue;
       const next = [];
       let i = 0;
@@ -318,13 +366,31 @@ export function dedupeMultilineNoteText(raw) {
     }
   }
 
-  return lines.join('\n').trim();
+  // Line-level seen-set pass (removes non-consecutive repeated clauses within the same note)
+  const seenLineKeys = new Set();
+  const uniqueLines = [];
+  for (const ln of lines) {
+    if (!ln) {
+      uniqueLines.push('');
+      continue;
+    }
+    const lk = lineKey(ln);
+    if (!lk) continue;
+    if (seenLineKeys.has(lk)) continue;
+    seenLineKeys.add(lk);
+    uniqueLines.push(ln);
+  }
+
+  return cleanBlankLines(uniqueLines).join('\n').trim();
 }
 
 /**
- * Pure, 100% idempotent park-level note list deduplicator (v6.11.48 F7):
- * - Runs `dedupeMultilineNoteText` on every note (preserving `\n`, removing 8x repeats & status garbage).
+ * Pure, 100% idempotent park-level note list deduplicator (v6.11.51 T33-M06):
+ * - Runs `dedupeMultilineNoteText` on every note (preserving `\n`, splitting inline bullets,
+ *   removing arbitrary-length block repeats & status garbage).
  * - Removes exact duplicates and shorter notes completely contained inside a fuller note of the same park.
+ * - Runs a park-wide line-level seen-set (NFC + bullet-stripped) across remaining notes so each
+ *   common condition/regulation renders EXACTLY ONCE per park across all ticket parks.
  */
 export function dedupeTicketNotesList(rawNotes = []) {
   if (!Array.isArray(rawNotes) || !rawNotes.length) return [];
@@ -349,7 +415,7 @@ export function dedupeTicketNotesList(rawNotes = []) {
     return { text, lines, lineSet: new Set(lines), joined };
   });
 
-  const kept = [];
+  const containedFiltered = [];
   for (let i = 0; i < meta.length; i++) {
     const a = meta[i];
     if (!a.joined) continue;
@@ -366,9 +432,98 @@ export function dedupeTicketNotesList(rawNotes = []) {
         break;
       }
     }
-    if (!isContainedInFuller) kept.push(a.text);
+    if (!isContainedInFuller) containedFiltered.push(a.text);
+  }
+
+  // Park-wide line-level seen-set deduplication (preserves fuller notes while eliminating partial overlap)
+  const parkSeenLines = new Set();
+  const kept = [];
+  for (const text of containedFiltered) {
+    const outLines = [];
+    let hasContentLine = false;
+    for (const rawLine of text.split('\n')) {
+      const ln = rawLine.trim();
+      if (!ln) {
+        if (outLines.length > 0 && outLines[outLines.length - 1] !== '') outLines.push('');
+        continue;
+      }
+      const lk = normalizeNoteLineForContain(ln);
+      if (!lk || parkSeenLines.has(lk)) continue;
+      parkSeenLines.add(lk);
+      outLines.push(ln);
+      if (!isPureNoteSectionHeading(ln)) hasContentLine = true;
+    }
+    while (outLines.length && outLines[outLines.length - 1] === '') outLines.pop();
+    if (outLines.length && hasContentLine) {
+      kept.push(outLines.join('\n').trim());
+    }
   }
   return kept;
+}
+
+export const TICKET_NOTE_GROUP_SPECS = Object.freeze([
+  { key: 'height_age', title: 'Chiều cao / độ tuổi' },
+  { key: 'usage_conditions', title: 'Điều kiện sử dụng' },
+  { key: 'inclusions', title: 'Bao gồm / không bao gồm' },
+  { key: 'packages', title: 'Gói riêng' }
+]);
+
+const NOTE_GROUP_HEIGHT_AGE_RE = /\b(?:chieu\s*cao|do\s*tuoi|duoi\s*1\s*m|tren\s*1\s*m|1\s*m\s*[-–~]\s*1\s*m\s*[34]|100\s*[-–~]\s*140\s*cm|>=?\s*1\s*m\s*4|nguoi\s*(?:cao|lon)\s*tuoi|khach\s*cao\s*tuoi|\bnct\b|nguoi\s*lon\s*\(nl\)|tre\s*em\s*\(te\)|tu\s*\d+\s*tuoi|tren\s*\d+\s*tuoi|moc\s*nct|nam\s*sinh|giay\s*to\s*tuy\s*than|cccd|can\s*cuoc|giay\s*khai\s*sinh)\b/;
+const NOTE_GROUP_INCLUSIONS_RE = /\b(?:bao\s*gom|khong\s*bao\s*gom|da\s*bao\s*gom|chua\s*bao\s*gom|qua\s*tang|tang\s*kem|uu\s*tien\s*xem|khong\s*gioi\s*han\s*so\s*luot|gioi\s*han\s*so\s*lan|tru\s*dich\s*vu|bao\s*tang\s*sap|ham\s*ruou)\b/;
+const NOTE_GROUP_PACKAGES_RE = /\b(?:combo|wowpass|wow\s*pass|fast\s*pass|fastpass|buggy|buffet|voucher\s*am\s*thuc|f&b|tau\s*hoa|muong\s*hoa|xe\s*truot|mang\s*truot|leo\s*nui|gia\s*gop|goi\s*rieng|after\s*glow|kiss\s*of\s*the\s*sea|safari|aquatopia|exotica|shuttle)\b/;
+
+function inferHeadingGroupKey(normHeading) {
+  if (/chieu\s*cao|do\s*tuoi|tre\s*em|nguoi\s*cao\s*tuoi/.test(normHeading)) return 'height_age';
+  if (/bao\s*gom|khong\s*bao\s*gom/.test(normHeading)) return 'inclusions';
+  if (/goi\s*rieng|combo|wowpass/.test(normHeading)) return 'packages';
+  return 'usage_conditions';
+}
+
+function classifyTicketNoteLine(lineText, activeHeadingGroup = '') {
+  const norm = normalizeNoteLineForContain(lineText);
+  if (!norm) return 'usage_conditions';
+  if (NOTE_GROUP_HEIGHT_AGE_RE.test(norm)) return 'height_age';
+  if (NOTE_GROUP_INCLUSIONS_RE.test(norm)) return 'inclusions';
+  if (NOTE_GROUP_PACKAGES_RE.test(norm)) return 'packages';
+  if (activeHeadingGroup) return activeHeadingGroup;
+  return 'usage_conditions';
+}
+
+/**
+ * Splits deduplicated park-level notes into clean, line-by-line bullet groups
+ * keyed by source topic headings (Chiều cao / độ tuổi, Điều kiện sử dụng,
+ * Bao gồm / không bao gồm, Gói riêng).
+ * Strictly preserves 100% verbatim source wording (never alters NCT 70 age thresholds).
+ */
+export function groupTicketNotesForDisplay(rawNotes = []) {
+  const dedupedBlocks = dedupeTicketNotesList(rawNotes);
+  if (!dedupedBlocks.length) return [];
+
+  const buckets = new Map(TICKET_NOTE_GROUP_SPECS.map((sp) => [sp.key, []]));
+  const emittedKeys = new Set();
+
+  for (const block of dedupedBlocks) {
+    let activeHeadingGroup = '';
+    for (const rawLine of block.split('\n')) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      if (isPureNoteSectionHeading(trimmed)) {
+        activeHeadingGroup = inferHeadingGroupKey(normalizeNoteLineForContain(trimmed));
+        continue;
+      }
+      const displayLine = trimmed.replace(/^[•\-*+\u2023\u25AA\u25B8\u27A4]\s+/, '').trim();
+      if (!displayLine) continue;
+      const dedupeKey = normalizeNoteLineForContain(displayLine);
+      if (!dedupeKey || emittedKeys.has(dedupeKey)) continue;
+      emittedKeys.add(dedupeKey);
+      const grpKey = classifyTicketNoteLine(displayLine, activeHeadingGroup);
+      buckets.get(grpKey).push(displayLine);
+    }
+  }
+
+  return TICKET_NOTE_GROUP_SPECS
+    .map((sp) => ({ key: sp.key, title: sp.title, items: buckets.get(sp.key) || [] }))
+    .filter((g) => g.items.length > 0);
 }
 
 export function stripDateTokensBeforePriceParse(raw) {
@@ -1066,6 +1221,7 @@ export function normalizeTicketsCatalogV68(rawTickets = []) {
         thumbnail: String(raw.thumbnail || '').trim(),
         mirrorDocId: String(raw.mirrorDocId || '').trim(),
         sourceTab: String(raw.sourceTab || '').trim(),
+        ...(raw.sourceGid || raw.gid ? { sourceGid: String(raw.sourceGid || raw.gid).trim() } : {}),
         contactName: String(raw.contactName || '').trim(),
         contactPhone: String(raw.contactPhone || '').trim(),
         prices: [],
@@ -1083,6 +1239,7 @@ export function normalizeTicketsCatalogV68(rawTickets = []) {
     const bucket = grouped.get(groupKey);
     if (!bucket.thumbnail && raw.thumbnail) bucket.thumbnail = String(raw.thumbnail).trim();
     if (!bucket.mirrorDocId && raw.mirrorDocId) bucket.mirrorDocId = String(raw.mirrorDocId).trim();
+    if (!bucket.sourceGid && (raw.sourceGid || raw.gid)) bucket.sourceGid = String(raw.sourceGid || raw.gid).trim();
     if (!bucket.shortDesc && cleanShort) bucket.shortDesc = cleanShort;
     if (!bucket.contactName && raw.contactName) bucket.contactName = String(raw.contactName).trim();
     if (!bucket.contactPhone && raw.contactPhone) bucket.contactPhone = String(raw.contactPhone).trim();

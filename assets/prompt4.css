@@ -2678,6 +2678,54 @@ body.tt-header-collapsed .tt-company-strip{
 @media (max-width:768px){
   .tt-nav-scroll-shell{
     margin:.25rem 0 .4rem;
+    overflow-x:clip;
+  }
+  .tt-nav-scroll-shell.has-overflow-right::after{
+    content:"";
+    position:absolute;
+    top:2px;
+    bottom:2px;
+    right:1px;
+    width:36px;
+    pointer-events:none;
+    z-index:2;
+    background:linear-gradient(to left, rgba(255,255,255,.96) 35%, rgba(255,255,255,0));
+    border-radius:0 12px 12px 0;
+  }
+  .tt-nav-scroll-shell.has-overflow-left::before{
+    display:none !important;
+  }
+  .tt-nav-scroll-btn.is-prev{
+    display:none !important;
+  }
+  .tt-nav-scroll-btn.is-next{
+    position:absolute;
+    top:50%;
+    right:4px;
+    transform:translateY(-50%);
+    z-index:3;
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    width:28px;
+    height:28px;
+    padding:0;
+    border-radius:999px;
+    border:1.2px solid #B7C9BF;
+    background:rgba(255,255,255,.96);
+    color:#133C31;
+    box-shadow:0 2px 8px rgba(19,60,49,.16);
+    cursor:pointer;
+    touch-action:manipulation;
+    transition:background .15s ease,border-color .15s ease,opacity .15s ease;
+  }
+  .tt-nav-scroll-btn.is-next[hidden]{
+    display:none !important;
+  }
+  .tt-nav-scroll-btn.is-next:active{
+    background:#133C31;
+    color:#FFFFFF;
+    border-color:#133C31;
   }
 }
 .prompt4 .p4nav.tt-single-nav .action{
@@ -10116,6 +10164,42 @@ body.tt-quiet-luxury .tt-sheet-prog-banner h2,
 }
 .tt-tkv25-general-notes-preview{
   display:none;
+}
+.tt-tkv25-notes-grouped{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+}
+.tt-tkv25-note-group{
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+}
+.tt-tkv25-note-group + .tt-tkv25-note-group{
+  padding-top:8px;
+  border-top:1px dashed #DCE6E1;
+}
+.tt-tkv25-note-group-title{
+  margin:0;
+  font-size:.78rem;
+  font-weight:800;
+  color:#133C31;
+  letter-spacing:.01em;
+}
+.tt-tkv25-note-bullets{
+  margin:0;
+  padding-left:1.15rem;
+  display:flex;
+  flex-direction:column;
+  gap:5px;
+  list-style-type:disc;
+}
+.tt-tkv25-note-bullet{
+  font-size:.82rem;
+  line-height:1.5;
+  color:#334155;
+  white-space:pre-line;
+  overflow-wrap:break-word;
 }
 .tt-tkv25-park-acts{
   display:grid;
