@@ -5,7 +5,7 @@
  * Comprehensive verification suite for T30-M01 & anti-race-condition supplier switch:
  *   1. Unified 'Tạo QR' button label + guaranteed #A3164B fallback style across all QR touchpoints
  *   2. Order A -> Order B singleton modal (activeQrModalCloser) + in-flight request cancellation + Order-Bound Snapshot Guard
- *   3. Single-MIME ClipboardItem({'image/png': Promise<Blob>}), exact 2 footer lines, disable Copy & Download PNG on amount change
+ *   3. Dual-MIME ClipboardItem({'image/png': Promise<Blob>, 'text/plain': Promise<Blob(orderCode)>}) with single-MIME fallback, exact 2 PNG footer lines, disable Copy & Download PNG on amount change
  *   4. QR_V10_M_MAX_BYTES (213B) payload guard reports clear error without crashing
  *   5. canOpenOrderPaymentQrUi: missing NET cost NEVER blocks QR; PENDING_PRICE / totalReceivable<=0 / already paid / cancelled blocked
  *   6. OpsEmailPreviewView: preserves allowOverRemaining:true, blocks PENDING_PRICE & totalReceivable<=0, 0 QR in supplier email
@@ -125,7 +125,7 @@ test('v6.11.18 [T30-M01 1/7] canOpenOrderPaymentQrUi: missing NET never blocks Q
   assert.equal(attachRes.error, 'ORDER_CODE_REQUIRED');
 });
 
-test('v6.11.18 [T30-M01 2/7] OpsVietQr modal: unified "Tạo QR" label + #A3164B fallback, Order A->B cancels in-flight & isolates snapshot, single-MIME ClipboardItem, amount change disables Copy & Download, 213B guard', async () => {
+test('v6.11.18 [T30-M01 2/7] OpsVietQr modal: unified "Tạo QR" label + #A3164B fallback, Order A->B cancels in-flight & isolates snapshot, dual-MIME ClipboardItem + 2-line PNG, amount change disables Copy & Download, 213B guard', async () => {
   const qrMod = await loadEsm('src', 'utils', 'OpsVietQr.js');
   const win = new Window({ url: 'https://ctv.timestravel.vn/' });
   const doc = win.document;
@@ -148,11 +148,16 @@ test('v6.11.18 [T30-M01 2/7] OpsVietQr modal: unified "Tạo QR" label + #A3164B
         write: async (arr) => {
           clipWrites.push(arr);
           for (const item of arr) {
-            assert.deepEqual(Object.keys(item.items), ['image/png'], 'ClipboardItem MUST be single-MIME image/png only');
+            assert.deepEqual(Object.keys(item.items).sort(), ['image/png', 'text/plain'], 'ClipboardItem MUST send dual-MIME image/png + text/plain');
             const p = item.items['image/png'];
             assert.ok(p && typeof p.then === 'function', 'ClipboardItem must receive Promise<Blob>');
             const blob = await p;
             assert.equal(blob.type, 'image/png');
+            const tp = item.items['text/plain'];
+            assert.ok(tp && typeof tp.then === 'function', 'ClipboardItem text/plain must be Promise<Blob>');
+            const textBlob = await tp;
+            assert.equal(textBlob.type, 'text/plain');
+            assert.equal(await textBlob.text(), 'TIMESBK_ORDER_B');
           }
         },
         writeText: async () => {}
@@ -267,15 +272,14 @@ test('v6.11.18 [T30-M01 2/7] OpsVietQr modal: unified "Tạo QR" label + #A3164B
     assert.equal(copyBtnB.disabled, false);
     assert.equal(dlBtnB.disabled, false);
 
-    // Copy PNG -> single-MIME image/png Promise<Blob> & 3-line footer with internal orderCode for Order B (NEVER Order A; v6.11.52 M07.5)
+    // Copy PNG -> dual-MIME image/png + text/plain=TIMESBK_ORDER_B & strictly 2-line PNG footer for Order B (NEVER Order A; v6.11.53 M07.5)
     drawnTexts.length = 0;
     copyBtnB.click();
     await sleep(40);
     assert.equal(clipWrites.length, 1);
     assert.deepEqual(drawnTexts, [
       'Số tiền: 3.500.000đ | Nội dung CK: TIMESBK_ORDER_B',
-      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
-      'TIMESBK_ORDER_B'
+      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.'
     ]);
     assert.equal(drawnTexts.some((t) => t.includes('TIMESBK_ORDER_A')), false);
 

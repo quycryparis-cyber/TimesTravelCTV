@@ -399,11 +399,11 @@ test('v6.11.8 [2/6] OpsVietQr.js: buildTransferCopyText matches exact [8.1] temp
     'NON_COMPANY_ACCOUNT_FORBIDDEN'
   );
 
-  // [9.1 -> v6.11.52 M07.5] 3-line PNG footer: Amount|Memo + reminder + standalone internal orderCode (0 "Tham chiếu")
+  // [9.1 -> v6.11.53 M07.5] 2-line PNG footer: Amount|Memo + reminder (line3 === '', orderCode passed via dual-MIME text/plain)
   const lines = qrMod.buildQrFooterLines({ amount: 1500000, orderCode: 'timesbk2126' });
   assert.equal(lines.line1, 'Số tiền: 1.500.000đ | Nội dung CK: TIMESBK2126');
   assert.equal(lines.line2, 'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.');
-  assert.equal(lines.line3, 'TIMESBK2126');
+  assert.equal(lines.line3, '');
 });
 
 test('v6.11.8 [3/6] OpsVietQr.js: mountInlineOrderPaymentQr with opsClient NEVER draws static QR, copies PNG via globalThis.ClipboardItem + Promise<Blob>, clears/disables on amount change, and singleton modal replaces previous order', async () => {
@@ -455,6 +455,11 @@ test('v6.11.8 [3/6] OpsVietQr.js: mountInlineOrderPaymentQr with opsClient NEVER
             const blob = await p;
             assert.equal(blob.type, 'image/png');
             assert.ok(blob.size > 0);
+            const tp = item?.items?.['text/plain'];
+            assert.ok(tp && typeof tp.then === 'function', 'Dual-MIME ClipboardItem must include text/plain Promise<Blob>');
+            const tBlob = await tp;
+            assert.equal(tBlob.type, 'text/plain');
+            assert.equal(await tBlob.text(), 'TIMESBK2126');
           }
         },
         writeText: async (txt) => { clipTextWrites.push(txt); }
@@ -543,7 +548,7 @@ test('v6.11.8 [3/6] OpsVietQr.js: mountInlineOrderPaymentQr with opsClient NEVER
     assert.ok(host.querySelector('[data-qr-info-line="1"]').textContent.includes('Số tiền: 5.000.000đ | Nội dung CK: TIMESBK2126'));
     assert.ok(host.querySelector('[data-qr-info-line="1"]').textContent.includes('Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.'));
 
-    // Click Sao chép QR CODE -> writes Promise<Blob> via globalThis.ClipboardItem + draws ONLY internal orderCode on PNG canvas (v6.11.48 F5)
+    // Click Sao chép QR CODE -> writes dual-MIME Promise<Blob> via globalThis.ClipboardItem + draws strictly 2 lines on PNG canvas (v6.11.53 M07.5)
     drawnTexts.length = 0;
     copyQrBtn.click();
     await sleep(40);
@@ -551,8 +556,7 @@ test('v6.11.8 [3/6] OpsVietQr.js: mountInlineOrderPaymentQr with opsClient NEVER
     assert.ok(clipWrites[0][0] instanceof MockClipboardItem);
     assert.deepEqual(drawnTexts, [
       'Số tiền: 5.000.000đ | Nội dung CK: TIMESBK2126',
-      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
-      'TIMESBK2126'
+      'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.'
     ]);
 
     // Change amount -> immediately clears QR, goes back to READY_NO_QR, disables Sao chép QR CODE

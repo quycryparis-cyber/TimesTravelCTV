@@ -914,7 +914,7 @@ export function buildQrFooterLines({ amount = 0, orderCode = '', memo = '' } = {
   return {
     line1: `Số tiền: ${formatVndDot(intAmount)} | Nội dung CK: ${cleanMemoOrCode}`,
     line2: 'Vui lòng chuyển khoản theo mã QR, không tự ý thay đổi nội dung chuyển khoản.',
-    line3: cleanCode
+    line3: ''
   };
 }
 
@@ -938,8 +938,7 @@ export function renderOrderQrPngCanvas({
   const bannerH = isPilotMock ? 52 : 0;
   const topPad = 28;
   const lines = buildQrFooterLines({ amount, orderCode, memo });
-  const cleanOrderCode = String(lines.line3 || '').trim().toUpperCase();
-  const footerH = cleanOrderCode ? 148 : 112;
+  const footerH = 112;
   canvas.width = Math.max(width, qrPx + 80);
   canvas.height = bannerH + topPad + qrPx + footerH;
 
@@ -977,12 +976,6 @@ export function renderOrderQrPngCanvas({
   ctx2d.fillStyle = '#4B5563';
   ctx2d.font = '16px sans-serif';
   ctx2d.fillText(lines.line2, canvas.width / 2, yOff + qrPx + 66, maxTextW);
-
-  if (cleanOrderCode) {
-    ctx2d.fillStyle = '#111827';
-    ctx2d.font = 'bold 26px sans-serif';
-    ctx2d.fillText(cleanOrderCode, canvas.width / 2, yOff + qrPx + 114, maxTextW);
-  }
 
   return canvas;
 }
@@ -1321,11 +1314,11 @@ export function mountInlineOrderPaymentQr({
     l2.style.cssText = 'font-size:12px;color:#4B5563;margin-top:2px;';
     l2.textContent = lines.line2;
     qrInfo.append(l1, l2);
-    if (lines.line3) {
+    if (currentOrderCode) {
       const l3 = doc.createElement('div');
       l3.dataset.qrOrderCodeLine = '1';
-      l3.style.cssText = 'font-size:15px;font-weight:800;color:#111827;margin-top:6px;letter-spacing:0.02em;';
-      l3.textContent = lines.line3;
+      l3.style.cssText = 'font-size:14px;font-weight:800;color:#111827;margin-top:6px;letter-spacing:0.02em;';
+      l3.textContent = currentOrderCode;
       qrInfo.appendChild(l3);
     }
   };
@@ -1561,7 +1554,7 @@ export function mountInlineOrderPaymentQr({
     return true;
   };
 
-  // [9.1 / v6.11.52 M07.5] Copy QR CODE PNG (3-line footer: Amount+Memo, reminder, and pure current orderCode on bottom) synchronously into single-MIME ClipboardItem for iOS Safari & Desktop
+  // [9.1 / v6.11.53 M07.5] Copy 2-line QR PNG + plain-text current orderCode via dual-MIME ClipboardItem, with automatic single-MIME image/png fallback for iOS Safari
   copyQrBtn.addEventListener('click', () => {
     const snap = getValidatedSnapshot();
     const currentOrderCode = String(orderCode || '').trim().toUpperCase();
@@ -1586,24 +1579,56 @@ export function mountInlineOrderPaymentQr({
       const CItem = globalThis.ClipboardItem;
       const clip = globalThis.navigator?.clipboard;
       if (canvas && CItem && clip && typeof clip.write === 'function' && typeof canvas.toBlob === 'function') {
-        const blobPromise = new Promise((resolve, reject) => {
+        const pngBlobPromise = new Promise((resolve, reject) => {
           canvas.toBlob((blob) => {
             if (blob) resolve(blob);
             else reject(new Error('CANVAS_TO_BLOB_EMPTY'));
           }, 'image/png');
         });
-        Promise.resolve(clip.write([new CItem({ 'image/png': blobPromise })]))
+        const textBlobPromise = Promise.resolve(new Blob([currentOrderCode], { type: 'text/plain' }));
+
+        const fallbackSingleMime = () => {
+          let singleWrite;
+          try {
+            singleWrite = Promise.resolve(clip.write([new CItem({ 'image/png': pngBlobPromise })]));
+          } catch (singleErr) {
+            singleWrite = Promise.reject(singleErr);
+          }
+          return singleWrite
+            .then(() => {
+              if (destroyed) return;
+              onToast?.(`Đã sao chép ảnh QR CODE (${formatVndDot(snap.amount)} · ${currentOrderCode}). Dán trực tiếp vào Zalo để gửi khách.`, 'success');
+            })
+            .catch(() => {
+              if (destroyed) return;
+              if (triggerPngDownload(snap)) {
+                onToast?.('Trình duyệt không cho sao chép ảnh trực tiếp — đã tự tải ảnh QR (PNG) để bạn gửi khách.', 'info');
+              } else {
+                onToast?.('Không thể sao chép ảnh QR trên trình duyệt này.', 'error');
+              }
+            });
+        };
+
+        let dualWrite;
+        try {
+          dualWrite = Promise.resolve(clip.write([
+            new CItem({
+              'image/png': pngBlobPromise,
+              'text/plain': textBlobPromise
+            })
+          ]));
+        } catch (_) {
+          fallbackSingleMime();
+          return;
+        }
+        dualWrite
           .then(() => {
             if (destroyed) return;
-            onToast?.(`Đã sao chép ảnh QR CODE (${formatVndDot(snap.amount)} · ${currentOrderCode}). Dán trực tiếp vào Zalo để gửi khách.`, 'success');
+            onToast?.(`Đã sao chép ảnh QR CODE kèm mã đơn ${currentOrderCode} (${formatVndDot(snap.amount)}). Dán trực tiếp vào Zalo để gửi khách.`, 'success');
           })
           .catch(() => {
             if (destroyed) return;
-            if (triggerPngDownload(snap)) {
-              onToast?.('Trình duyệt không cho sao chép ảnh trực tiếp — đã tự tải ảnh QR (PNG) để bạn gửi khách.', 'info');
-            } else {
-              onToast?.('Không thể sao chép ảnh QR trên trình duyệt này.', 'error');
-            }
+            fallbackSingleMime();
           });
         return;
       }
