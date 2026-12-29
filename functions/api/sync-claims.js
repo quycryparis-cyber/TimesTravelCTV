@@ -21,8 +21,10 @@ import {
   buildSessionCookieHeader,
   jsonResponse
 } from '../_lib/edgeAuth.js';
+import { isCheckboxRbacSource } from '../_lib/opsSchema.js';
+import { hasCheckboxPermission78 } from '../_lib/opsPolicyGuards.js';
 
-const SUPER_ADMINS = new Set(['book.timestravel@gmail.com']);
+const SUPER_ADMINS = new Set(['book.timestravel@gmail.com', 'founder@timestravel.vn']);
 const REVOKED_STAFF_CODES_LOCAL = new Set(['DDOMICE', 'DDOMICEH']);
 const ROLEPLAY_CTV_UID = 'ctv_roleplay_admin';
 const ROLEPLAY_CTV_EMAIL = 'ctvadmin@timestravel.vn';
@@ -192,8 +194,15 @@ export async function onRequestPost(context) {
     ...(isTestCtvAdmin ? { isTestCtvAdmin: true } : {})
   };
 
+  const useCheckbox1to1 = isCheckboxRbacSource(adminRec?.rbacSource);
   for (const key of ADMIN_PERMISSION_KEYS) {
-    const granted = isSuper || Boolean(activeAdmin && (adminRec?.permissions?.[key] === true || adminRec?.[`perm_${key}`] === true));
+    const granted = isSuper || Boolean(
+      activeAdmin && (
+        useCheckbox1to1
+          ? hasCheckboxPermission78(adminRec, key)
+          : (adminRec?.permissions?.[key] === true || adminRec?.[`perm_${key}`] === true)
+      )
+    );
     claims[`perm_${key}`] = granted;
   }
 

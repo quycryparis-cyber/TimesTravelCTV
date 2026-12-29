@@ -17,6 +17,8 @@ import {
   DEFAULT_CORS_ALLOW_HEADERS
 } from '../_lib/edgeAuth.js';
 import { invalidatePublicEdgeCaches } from './catalog-edge.js';
+import { isCheckboxRbacSource } from '../_lib/opsSchema.js';
+import { hasCheckboxPermission78 } from '../_lib/opsPolicyGuards.js';
 import {
   DEAL_HOT_DEFAULT_TEMPLATES,
   VOUCHER_PROGRAM_DEFAULTS,
@@ -158,6 +160,9 @@ function getDefaultEdgeCache(context) {
 
 function hasManageVoucherCatalogPerm(adminDoc) {
   if (!adminDoc || typeof adminDoc !== 'object') return false;
+  if (isCheckboxRbacSource(adminDoc.rbacSource)) {
+    return hasCheckboxPermission78(adminDoc, 'manage_voucher_catalog');
+  }
   return Boolean(
     adminDoc.permissions?.manage_voucher_catalog === true
     || adminDoc.perm_manage_voucher_catalog === true
@@ -378,13 +383,16 @@ export async function onRequestPost(context) {
     }
 
     const adminDoc = parseFirestoreDoc(await adminRes.json().catch(() => null));
-    const staffRole = String(adminDoc?.staffRole || adminDoc?.role || '').trim();
+    const staffRole = String(adminDoc?.staffRole || adminDoc?.role || '').trim().toLowerCase();
+    const useCheckbox1to1 = isCheckboxRbacSource(adminDoc?.rbacSource);
     const isAuthorized = Boolean(
       adminDoc
       && adminDoc.active === true
+      && adminDoc.loginLocked !== true
       && (
         staffRole === 'super_admin'
-        || (ALLOWED_DELEGATED_ROLES.has(staffRole) && hasManageVoucherCatalogPerm(adminDoc))
+        || staffRole === 'founder'
+        || (useCheckbox1to1 ? hasManageVoucherCatalogPerm(adminDoc) : (ALLOWED_DELEGATED_ROLES.has(staffRole) && hasManageVoucherCatalogPerm(adminDoc)))
       )
     );
     if (!isAuthorized) {

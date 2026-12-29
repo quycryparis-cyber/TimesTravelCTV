@@ -19,6 +19,8 @@ import {
   jsonResponse
 } from '../_lib/edgeAuth.js';
 import { invalidatePublicEdgeCaches } from './catalog-edge.js';
+import { isCheckboxRbacSource } from '../_lib/opsSchema.js';
+import { hasCheckboxPermission78 } from '../_lib/opsPolicyGuards.js';
 
 const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 const MAX_HOTEL_DRIVE_PHOTOS = 400;
@@ -272,9 +274,12 @@ function buildDriveR2Url(env, driveId) {
 }
 
 function hasMediaMigratePerm(adminDoc) {
-  if (!adminDoc || typeof adminDoc !== 'object' || adminDoc.active !== true) return false;
-  const role = String(adminDoc.staffRole || adminDoc.role || '').trim();
-  if (role === 'super_admin') return true;
+  if (!adminDoc || typeof adminDoc !== 'object' || adminDoc.active !== true || adminDoc.loginLocked === true) return false;
+  const role = String(adminDoc.staffRole || adminDoc.role || '').trim().toLowerCase();
+  if (role === 'super_admin' || role === 'founder') return true;
+  if (isCheckboxRbacSource(adminDoc.rbacSource)) {
+    return hasCheckboxPermission78(adminDoc, 'design_media') || hasCheckboxPermission78(adminDoc, 'edit_hotel_sync');
+  }
   return Boolean(
     adminDoc.permissions?.design_media === true
     || adminDoc.perm_design_media === true

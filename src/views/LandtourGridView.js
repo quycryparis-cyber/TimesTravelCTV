@@ -59,6 +59,11 @@ export function canEditLandtourCover(options = {}) {
   const persona = readActivePilotPersona(options);
   if (persona && BLOCKED_COVER_ROLES.has(persona)) return false;
 
+  // v6.11.47: 1:1 PHÂN QUYỀN (J=TRUE && AT=TRUE -> design_media) allows editing cover photos for any active staffRole
+  if (options.user?.permissions?.design_media === true || options.user?.permissions?.write_content === true) {
+    return true;
+  }
+
   const roleCandidates = [
     options.role,
     options.staffRole,

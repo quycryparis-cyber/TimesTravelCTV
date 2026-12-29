@@ -169,6 +169,9 @@ function syncPhanQuyen75ToLiveWebNow() {
     throw new Error('Sheet PHÂN QUYỀN not found');
   }
 
+  // v6.11.47: Drain any pending 2-way Web -> Sheet checkbox edits FIRST so Sheet NEVER overwrites newer Web edits!
+  pq75DrainPendingWebWritebacks_(pqSheet, endpoint, secret);
+
   var pqLastCol = Math.max(78, pqSheet.getLastColumn());
   if (typeof pqSheet.getMaxColumns === 'function') {
     var pqMaxCols = pqSheet.getMaxColumns();
@@ -274,8 +277,98 @@ function syncPhanQuyen75ToLiveWebNow() {
   return parsed;
 }
 
-function pq75CanWriteCell_(sheet, row, col) {
-  if (col === PQ78_PROTECTED_COL_R) return false; // Hard guard: NEVER write to Column R (AI / Gmail)
+function pq75ColLetterToIndex_(colLetter) {
+  var s = String(colLetter || '').trim().toUpperCase();
+  if (!/^[A-Z]{1,2}$/.test(s)) return 0;
+  var n = 0;
+  for (var i = 0; i < s.length; i++) {
+    n = n * 26 + (s.charCodeAt(i) - 64);
+  }
+  return n;
+}
+
+function pq75DrainPendingWebWritebacks_(pqSheet, endpoint, secret) {
+  var formulaCols = { B: true, C: true, D: true, V: true, AL: true };
+  try {
+    var pullResp = UrlFetchApp.fetch(endpoint, {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { 'X-TT-Bridge-Secret': secret },
+      payload: JSON.stringify({ action: 'pull_pending_sheet_writeback' }),
+      muteHttpExceptions: true
+    });
+    if (pullResp.getResponseCode() !== 200) return { pulled: 0, applied: 0 };
+    var pullData = JSON.parse(pullResp.getContentText() || '{}');
+    var items = (pullData && pullData.items && pullData.items.length) ? pullData.items : [];
+    if (!items.length) return { pulled: 0, applied: 0 };
+
+    var lastRow = Math.min(200, Math.max(40, pqSheet.getLastRow()));
+    var scanVals = pqSheet.getRange(1, 1, lastRow, Math.min(37, pqSheet.getMaxColumns())).getValues();
+    var ackIds = [];
+    var appliedCells = 0;
+
+    for (var idx = 0; idx < items.length; idx++) {
+      var it = items[idx] || {};
+      var targetSid = String(it.staffId || '').trim().toUpperCase();
+      var targetEmail = String(it.klvEmail || '').trim().toLowerCase();
+      var rowNum = 0;
+      for (var r = 3; r < scanVals.length; r++) {
+        var rv = scanVals[r] || [];
+        var sidT = String(rv[19] || '').trim().toUpperCase();
+        var sidAK = String(rv[36] || '').trim().toUpperCase();
+        var colB = String(rv[1] || '').toUpperCase();
+        var emW = String(rv[22] || '').trim().toLowerCase();
+        var emD = String(rv[3] || '').trim().toLowerCase();
+        if (targetSid && (sidT === targetSid || sidAK === targetSid || colB.indexOf(targetSid) >= 0)) {
+          rowNum = r + 1;
+          break;
+        }
+        if (!targetSid && targetEmail && (emW === targetEmail || emD.indexOf(targetEmail) >= 0)) {
+          rowNum = r + 1;
+          break;
+        }
+      }
+      if (!rowNum) {
+        if (it.id) ackIds.push(it.id);
+        continue;
+      }
+      var patches = it.cellPatches || {};
+      var patchKeys = Object.keys(patches);
+      for (var k = 0; k < patchKeys.length; k++) {
+        var colKey = String(patchKeys[k] || '').trim().toUpperCase();
+        if (formulaCols[colKey]) continue;
+        var colIdx = pq75ColLetterToIndex_(colKey);
+        if (colIdx <= 0) continue;
+        if (!pq75CanWriteCell_(pqSheet, rowNum, colIdx, true)) continue;
+        try {
+          pqSheet.getRange(rowNum, colIdx).setValue(Boolean(patches[colKey]));
+          appliedCells++;
+        } catch (cellErr) {
+          Logger.log('PQ78 writeback skip ' + colKey + rowNum + ': ' + cellErr);
+        }
+      }
+      if (it.id) ackIds.push(it.id);
+    }
+    try { SpreadsheetApp.flush(); } catch (flushErr) { Logger.log('PQ78 writeback flush warn: ' + flushErr); }
+    if (ackIds.length > 0) {
+      UrlFetchApp.fetch(endpoint, {
+        method: 'post',
+        contentType: 'application/json',
+        headers: { 'X-TT-Bridge-Secret': secret },
+        payload: JSON.stringify({ action: 'ack_sheet_writeback', itemIds: ackIds }),
+        muteHttpExceptions: true
+      });
+    }
+    Logger.log('PQ78 Web->Sheet Writeback drained: items=' + ackIds.length + ', cells=' + appliedCells);
+    return { pulled: items.length, applied: appliedCells };
+  } catch (err) {
+    Logger.log('PQ78 Web->Sheet Writeback warn: ' + err);
+    return { pulled: 0, applied: 0 };
+  }
+}
+
+function pq75CanWriteCell_(sheet, row, col, allowExplicitColR) {
+  if (!allowExplicitColR && col === PQ78_PROTECTED_COL_R) return false; // Hard guard: timestamp NEVER writes Column R (AI / Gmail)
   try {
     // 1. Check Sheet-level protections (ProtectionType.SHEET)
     var sheetProtections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];

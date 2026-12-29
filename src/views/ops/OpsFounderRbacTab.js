@@ -312,8 +312,14 @@ export function mountOpsFounderRbacTab(hostEl, ctx = {}) {
         ...draft
       });
       if (destroyed) return;
+      const wbMode = res?.sheetWriteback?.mode || '';
+      const wbSuffix = wbMode === 'direct_sheets_api'
+        ? ' · Đã ghi 2 chiều vào Sheet PHÂN QUYỀN.'
+        : (wbMode === 'queued_for_gas_writeback'
+          ? ' · Đã xếp hàng Apps Script ghi ngược vào Sheet PHÂN QUYỀN.'
+          : '');
       ctx.onToast?.(
-        `Đã lưu & áp dụng Live ngay cho ${res.staffId} (${draft.fullName}) · ${Number(res.grantedCount || 0)} quyền hiệu lực · Danh bạ Web: ${Number(res.directoryCount || 0)} người.`,
+        `Đã lưu & áp dụng Live ngay cho ${res.staffId} (${draft.fullName}) · ${Number(res.grantedCount || 0)} quyền hiệu lực · Danh bạ Web: ${Number(res.directoryCount || 0)} người${wbSuffix}`,
         'success'
       );
       await loadMatrix(res.staffId || draft.staffId);

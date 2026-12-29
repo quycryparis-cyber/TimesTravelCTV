@@ -1518,6 +1518,11 @@ export function renderDesignStudio(container, ctx) {
         const roleRow = el('label', 'Vai trò nhân sự');
         const roleSel = el('select');
         for (const r of STAFF_ROLES) { const o = el('option', r.label); o.value = r.key; roleSel.append(o); }
+        if (editRole && !STAFF_ROLES.some(r => r.key === editRole)) {
+          const customOpt = el('option', adm.title || STAFF_ROLE_LABELS[editRole] || editRole);
+          customOpt.value = editRole;
+          roleSel.append(customOpt);
+        }
         roleSel.value = editRole;
         roleRow.append(roleSel);
         card.append(roleRow);
@@ -1542,13 +1547,26 @@ export function renderDesignStudio(container, ctx) {
         const rowAct = el('div', undefined, 'p4controls');
         rowAct.append(
           btn('Lưu quyền', async () => {
-            setStatus('Đang cập nhật quyền cho ' + adm.email + '…');
+            setStatus('Đang đồng bộ quyền 2 chiều Web ⇄ Google Sheet cho ' + adm.email + '…');
             try {
               const tok = await ctx.getAdminToken();
-              const updated = await ctx.firestore.saveAdminRecord({ email: adm.email, name: adm.name, staffRole: editRole, active: true, permissions: editPerms }, tok);
+              const updated = await ctx.firestore.saveAdminRecord({
+                email: adm.email,
+                name: adm.name,
+                staffId: adm.staffId || '',
+                staffRole: editRole,
+                active: true,
+                permissions: editPerms
+              }, tok);
               adm.staffRole = updated.staffRole;
               adm.permissions = updated.permissions;
-              setStatus('Đã cập nhật quyền cho ' + adm.email + '.');
+              const wbMode = updated?.sheetWriteback?.mode || '';
+              const wbHint = wbMode === 'direct_sheets_api'
+                ? ' (đã ghi trực tiếp vào Sheet PHÂN QUYỀN).'
+                : (wbMode === 'queued_for_gas_writeback'
+                  ? ' (đã áp dụng ngay trên Web & xếp hàng Apps Script ghi ngược về Sheet PHÂN QUYỀN).'
+                  : '.');
+              setStatus('Đã đồng bộ 1:1 quyền cho ' + adm.email + wbHint);
               draw();
             } catch (err) { setStatus('Lỗi cập nhật: ' + (err?.message || '')); }
           }, 'action p4primary'),

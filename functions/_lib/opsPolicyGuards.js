@@ -38,8 +38,35 @@ import {
   canActorCreateOutsideVoucher,
   canActorApproveOutsidePaymentVoucher,
   canActorDisburseApprovedPc,
-  canActorLockCtvOrderLoyalty
+  canActorLockCtvOrderLoyalty,
+  isCheckboxRbacSource
 } from './opsSchema.js';
+
+const CTV_PERM_TO_78COL_SPEC = Object.freeze({
+  design_media: Object.freeze({ effKey: 'canEditVisualMedia', col: 'AT', groupCol: 'J' }),
+  deals_stopsales: Object.freeze({ effKey: 'canManagePromoStopSales', col: 'AU', groupCol: 'K' }),
+  inventory_flights: Object.freeze({ effKey: 'canManageRoomFundLandtour', col: 'AV', groupCol: 'L' }),
+  write_content: Object.freeze({ effKey: 'canWriteEditTour', col: 'AW', groupCol: 'J' }),
+  edit_hotel_sync: Object.freeze({ effKey: 'canEditPriceMapping', col: 'AX', groupCol: 'K' }),
+  approve_ctv: Object.freeze({ effKey: 'canApproveCtvAssignSales', col: 'AY', groupCol: 'M' }),
+  ai_email_connect: Object.freeze({ effKey: 'canUseBusinessAiGmail', col: 'AZ', groupCol: 'R' }),
+  manage_requests: Object.freeze({ effKey: 'canReceiveCtvRequestsCskh', col: 'BA', groupCol: 'M' }),
+  manage_sales_duty: Object.freeze({ effKey: 'canViewDutySchedule', col: 'BB', groupCol: 'M' }),
+  manage_ctv_vouchers: Object.freeze({ effKey: 'canViewCtvVoucherReport', col: 'BC', groupCol: 'M' }),
+  manage_voucher_catalog: Object.freeze({ effKey: 'canManageCommitCatalog', col: 'BD', groupCol: 'L' })
+});
+
+export function hasCheckboxPermission78(adminDoc, permKey) {
+  if (!adminDoc || typeof adminDoc !== 'object') return false;
+  const p = (adminDoc.permissions && typeof adminDoc.permissions === 'object') ? adminDoc.permissions : {};
+  const spec = CTV_PERM_TO_78COL_SPEC[permKey];
+  if (spec) {
+    if (p[`grp_${spec.groupCol}`] === false) return false;
+    if (p[spec.effKey] === true || p[`col_${spec.col}`] === true) return true;
+    if (p[spec.effKey] === false || p[`col_${spec.col}`] === false) return false;
+  }
+  return p[permKey] === true;
+}
 
 export const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 const DEFAULT_IMAGE_MIMES = new Set(['image/webp', 'image/jpeg', 'image/png', 'image/gif']);
@@ -180,7 +207,9 @@ export async function assertMediaWriteAuthorized(request, env = {}, optsOrFetche
   }
 
   const email = auth.email;
-  const isSuperAdmin = auth.verified.isSuperAdmin === true || email === SUPER_ADMIN_EMAIL;
+  const isSuperAdmin = auth.verified.isSuperAdmin === true
+    || email === SUPER_ADMIN_EMAIL
+    || email === 'founder@timestravel.vn';
   if (isSuperAdmin) {
     return {
       ok: true,
@@ -262,7 +291,7 @@ export async function assertMediaWriteAuthorized(request, env = {}, optsOrFetche
     }
   }
 
-  if (!adminDoc || typeof adminDoc !== 'object' || adminDoc.active === false) {
+  if (!adminDoc || typeof adminDoc !== 'object' || adminDoc.active === false || adminDoc.loginLocked === true) {
     return {
       ok: false,
       status: 403,
@@ -272,22 +301,30 @@ export async function assertMediaWriteAuthorized(request, env = {}, optsOrFetche
   }
 
   const role = String(adminDoc.staffRole || adminDoc.role || '').trim().toLowerCase();
-  const hasExplicitPerm = requiredPermissions.some((k) => Boolean(
-    adminDoc.permissions?.[k] === true
-    || adminDoc[`perm_${k}`] === true
-    || adminDoc[k] === true
-  ));
-
-  const isAuthorized = role === 'super_admin'
-    || role === 'admin'
-    || ((role === 'product_staff' || role === 'ops_product' || role === 'product') && hasExplicitPerm);
+  const useCheckbox1to1 = isCheckboxRbacSource(adminDoc.rbacSource);
+  let isAuthorized = false;
+  if (role === 'super_admin' || role === 'founder') {
+    isAuthorized = true;
+  } else if (useCheckbox1to1) {
+    // 1:1 PHÂN QUYỀN (A:BZ) checkbox authority: J=TRUE && AT=TRUE grants design_media for ANY active role
+    // (including NV024 Thu Hiền Sales, NV009 Ngọc Bích OP, NV011 Trúc Quỳnh OP) without auto-granting AW/AX!
+    isAuthorized = requiredPermissions.some((k) => hasCheckboxPermission78(adminDoc, k));
+  } else {
+    const hasExplicitPerm = requiredPermissions.some((k) => Boolean(
+      adminDoc.permissions?.[k] === true
+      || adminDoc[`perm_${k}`] === true
+      || adminDoc[k] === true
+    ));
+    isAuthorized = role === 'admin'
+      || ((role === 'product_staff' || role === 'ops_product' || role === 'product') && hasExplicitPerm);
+  }
 
   if (!isAuthorized) {
     return {
       ok: false,
       status: 403,
       error: 'FORBIDDEN',
-      message: 'Chỉ Quản trị viên hoặc nhân sự Sản phẩm được cấp quyền mới được sửa/tải ảnh.'
+      message: 'Tài khoản chưa được cấp quyền sửa/tải ảnh trên bảng Phân quyền (J + AT).'
     };
   }
 

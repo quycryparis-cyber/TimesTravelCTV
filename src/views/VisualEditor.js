@@ -117,6 +117,15 @@ export function canEditBannerMedia(ctx = {}) {
   }
   if (persona && BLOCKED_BANNER_EDIT_ROLES.has(persona)) return false;
 
+  // v6.11.47: 1:1 PHÂN QUYỀN (J=TRUE && AT=TRUE -> design_media) allows Sales/OP staff (e.g. NV024 Thu Hien)
+  // to edit/upload visual & banner media without being blocked by legacy staffRole === 'sales'.
+  const hasExplicitDesignPerm = Boolean(
+    ctx.user?.permissions?.design_media === true
+    || ctx.permissions?.design_media === true
+    || (typeof ctx.canEditVisual === 'function' && Boolean(ctx.canEditVisual()))
+  );
+  if (hasExplicitDesignPerm) return true;
+
   const roles = [ctx.role, ctx.staffRole, ctx.user?.staffRole, ctx.user?.role]
     .map((r) => String(r || '').trim().toLowerCase())
     .filter(Boolean);

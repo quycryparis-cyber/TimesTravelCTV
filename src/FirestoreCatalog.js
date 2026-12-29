@@ -978,11 +978,11 @@ const VOUCHER_PUBLIC_ID_RE = /^[a-z0-9_-]{1,80}$/i;
 
 export function canManageVoucherCatalog(authState) {
   if (!authState || typeof authState !== 'object') return false;
-  const role = String(authState.staffRole || authState.role || '').trim();
-  if (authState.isSuperAdmin === true || role === 'super_admin') return true;
-  if (!['admin', 'product_staff'].includes(role)) return false;
+  const role = String(authState.staffRole || authState.role || '').trim().toLowerCase();
+  if (authState.isSuperAdmin === true || role === 'super_admin' || role === 'founder') return true;
   const perms = authState.permissions || authState.adminPermissions || {};
-  return perms.manage_voucher_catalog === true;
+  if (perms.manage_voucher_catalog === true) return true;
+  return false;
 }
 
 export function normalizeVoucherCatalogConfig(raw) {
@@ -1011,10 +1011,48 @@ export function normalizeVoucherCatalogConfig(raw) {
   };
 }
 
+const CTV_11_TO_78COL_CLIENT_MAP = Object.freeze({
+  design_media: Object.freeze({ effKey: 'canEditVisualMedia', col: 'AT', groupCol: 'J' }),
+  deals_stopsales: Object.freeze({ effKey: 'canManagePromoStopSales', col: 'AU', groupCol: 'K' }),
+  inventory_flights: Object.freeze({ effKey: 'canManageRoomFundLandtour', col: 'AV', groupCol: 'L' }),
+  write_content: Object.freeze({ effKey: 'canWriteEditTour', col: 'AW', groupCol: 'J' }),
+  edit_hotel_sync: Object.freeze({ effKey: 'canEditPriceMapping', col: 'AX', groupCol: 'K' }),
+  approve_ctv: Object.freeze({ effKey: 'canApproveCtvAssignSales', col: 'AY', groupCol: 'M' }),
+  ai_email_connect: Object.freeze({ effKey: 'canUseBusinessAiGmail', col: 'AZ', groupCol: 'R' }),
+  manage_requests: Object.freeze({ effKey: 'canReceiveCtvRequestsCskh', col: 'BA', groupCol: 'M' }),
+  manage_sales_duty: Object.freeze({ effKey: 'canViewDutySchedule', col: 'BB', groupCol: 'M' }),
+  manage_ctv_vouchers: Object.freeze({ effKey: 'canViewCtvVoucherReport', col: 'BC', groupCol: 'M' }),
+  manage_voucher_catalog: Object.freeze({ effKey: 'canManageCommitCatalog', col: 'BD', groupCol: 'L' })
+});
+
 export function normalizeAdminPermissions(raw) {
   const out = {};
+  const nested = (raw && typeof raw === 'object' && raw.permissions && typeof raw.permissions === 'object')
+    ? raw.permissions
+    : null;
+  const rbacSrc = String(raw?.rbacSource || '').trim().toLowerCase();
+  const isSynced78 = Boolean(
+    rbacSrc.startsWith('phan_quyen_')
+    || (nested && ('canEditVisualMedia' in nested || 'col_AT' in nested))
+  );
   for (const p of ADMIN_PERMISSIONS) {
+    const spec = CTV_11_TO_78COL_CLIENT_MAP[p.key];
+    if (isSynced78 && nested) {
+      if (spec && nested[`grp_${spec.groupCol}`] === false) {
+        out[p.key] = false;
+      } else if (spec && spec.effKey in nested) {
+        out[p.key] = Boolean(nested[spec.effKey]);
+      } else if (spec && (`col_${spec.col}`) in nested) {
+        out[p.key] = Boolean(nested[`col_${spec.col}`]);
+      } else if (p.key in nested) {
+        out[p.key] = Boolean(nested[p.key]);
+      } else {
+        out[p.key] = false;
+      }
+      continue;
+    }
     if (raw && typeof raw === 'object' && p.key in raw) out[p.key] = Boolean(raw[p.key]);
+    else if (nested && p.key in nested) out[p.key] = Boolean(nested[p.key]);
     else if (raw && typeof raw === 'object' && ('perm_' + p.key) in raw) out[p.key] = Boolean(raw['perm_' + p.key]);
     else out[p.key] = false;
   }
@@ -1385,17 +1423,21 @@ export class FirestoreCatalog {
   async getAdminRecord(email, idToken) {
     const norm = String(email || '').trim().toLowerCase();
     if (!norm || !idToken) return null;
-    if (norm === SUPER_ADMIN_EMAIL) {
+    if (norm === SUPER_ADMIN_EMAIL || norm === 'founder@timestravel.vn') {
       return { email: norm, name: 'Quản trị viên tối cao', staffRole: 'super_admin', isSuperAdmin: true, active: true, permissions: defaultAdminPermissions() };
     }
     const doc = await this._getDoc(`portal_admins/${encodeURIComponent(norm)}`, idToken);
-    if (!doc || doc.active !== true) return null;
-    const staffRole = ['admin', 'product_staff', 'sales'].includes(doc.staffRole) ? doc.staffRole : 'admin';
+    if (!doc || doc.active !== true || doc.loginLocked === true) return null;
+    const rawRole = String(doc.staffRole || doc.role || '').trim().toLowerCase();
+    const staffRole = rawRole || 'admin';
     return {
       email: norm,
       name: String(doc.name || norm),
+      staffId: String(doc.staffId || ''),
+      title: String(doc.title || ''),
+      rbacSource: String(doc.rbacSource || ''),
       staffRole,
-      isSuperAdmin: false,
+      isSuperAdmin: staffRole === 'super_admin' || staffRole === 'founder',
       active: true,
       addedBy: doc.addedBy || SUPER_ADMIN_EMAIL,
       addedAt: doc.addedAt || null,
@@ -1420,27 +1462,63 @@ export class FirestoreCatalog {
     return (data.documents || []).map(d => {
       const f = parseDocFields(d);
       const email = String(f.email || String(d.name || '').split('/').pop() || '').trim().toLowerCase();
-      const staffRole = ['admin', 'product_staff', 'sales'].includes(f.staffRole) ? f.staffRole : 'admin';
+      const rawRole = String(f.staffRole || f.role || '').trim().toLowerCase();
+      const staffRole = rawRole || 'admin';
       return {
         email,
         name: String(f.name || email),
+        staffId: String(f.staffId || ''),
+        title: String(f.title || ''),
+        rbacSource: String(f.rbacSource || ''),
+        sheetOrder: Number(f.sheetOrder || 0) || 999999,
         staffRole,
-        active: f.active !== false,
+        active: f.active !== false && f.loginLocked !== true,
         addedBy: f.addedBy || SUPER_ADMIN_EMAIL,
         addedAt: f.addedAt || null,
         updatedAt: f.updatedAt || null,
         permissions: normalizeAdminPermissions(f)
       };
-    }).filter(x => x.email && x.email !== SUPER_ADMIN_EMAIL).sort((a, b) => a.email.localeCompare(b.email));
+    }).filter(x => x.email && x.email !== SUPER_ADMIN_EMAIL && x.active !== false).sort((a, b) => {
+      if (a.sheetOrder !== b.sheetOrder) return a.sheetOrder - b.sheetOrder;
+      return a.email.localeCompare(b.email);
+    });
   }
 
-  async saveAdminRecord({ email, name = '', staffRole = 'admin', active = true, permissions = defaultAdminPermissions() }, idToken) {
+  async saveAdminRecord({ email, name = '', staffId = '', staffRole = 'admin', active = true, permissions = defaultAdminPermissions() }, idToken) {
     const norm = String(email || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(norm)) throw Error('INVALID_EMAIL');
     if (norm === SUPER_ADMIN_EMAIL) throw Error('SUPER_ADMIN_IMMUTABLE');
+    const cleanPerms = normalizeAdminPermissions(permissions);
+    // v6.11.47: Route through Edge /api/ops-staff (save_portal_admin_11_perms) for 1:1 78-col + 2-way Google Sheet PHÂN QUYỀN sync!
+    if (this.edgeBase && !this._edgeUnavailable && idToken) {
+      try {
+        const edgeRes = await this._postEdgeJson('/api/ops-staff', {
+          action: 'save_portal_admin_11_perms',
+          email: norm,
+          name: String(name || '').trim(),
+          staffId: String(staffId || '').trim(),
+          staffRole: String(staffRole || '').trim(),
+          active: active !== false,
+          permissions: cleanPerms
+        }, idToken, { requireAuth: true });
+        if (edgeRes?.ok) {
+          return {
+            email: norm,
+            name: String(edgeRes.name || name || norm.split('@')[0]),
+            staffId: String(edgeRes.staffId || staffId || ''),
+            staffRole: String(edgeRes.staffRole || staffRole || 'admin'),
+            active: edgeRes.active !== false,
+            updatedAt: String(edgeRes.updatedAt || new Date().toISOString()),
+            permissions: normalizeAdminPermissions(edgeRes.permissions || cleanPerms),
+            sheetWriteback: edgeRes.sheetWriteback || null
+          };
+        }
+      } catch (err) {
+        if (err?.status && err.status !== 404 && err.status !== 503) throw err;
+      }
+    }
     const now = new Date().toISOString();
     const cleanRole = ['admin', 'product_staff', 'sales'].includes(staffRole) ? staffRole : 'admin';
-    const cleanPerms = normalizeAdminPermissions(permissions);
     const payload = {
       email: norm,
       name: String(name || '').trim() || norm.split('@')[0],
@@ -2566,6 +2644,20 @@ export class FirestoreCatalog {
 
   async patchDesignSection(sectionKey, partialValue, idToken) {
     if (!sectionKey || !idToken) throw Object.assign(Error('AUTH_REQUIRED'), { status: 401 });
+    if (this.edgeBase && !this._edgeUnavailable) {
+      try {
+        const edgePayload = (sectionKey && typeof sectionKey === 'object')
+          ? { action: 'patch_design_section', patch: sectionKey }
+          : { action: 'patch_design_section', sectionKey: String(sectionKey), partialValue };
+        const edgeRes = await this._postEdgeJson('/api/catalog-writeback', edgePayload, idToken, { requireAuth: true });
+        if (edgeRes?.ok && edgeRes.design) {
+          this._unifiedStampCache = null;
+          return edgeRes.design;
+        }
+      } catch (err) {
+        if (err?.status && err.status !== 404 && err.status !== 503) throw err;
+      }
+    }
     const base = await this._readCurrentDesignSafe(idToken);
     const next = { ...base };
     if (sectionKey && typeof sectionKey === 'object') {
@@ -2704,6 +2796,20 @@ export class FirestoreCatalog {
       designRev: Math.max(1, Number(design?.designRev || 0)),
       updatedAt: new Date().toISOString()
     };
+    if (this.edgeBase && !this._edgeUnavailable && idToken) {
+      try {
+        const edgeRes = await this._postEdgeJson('/api/catalog-writeback', {
+          action: 'save_visual_design',
+          design: stamped
+        }, idToken, { requireAuth: true });
+        if (edgeRes?.ok && edgeRes.design) {
+          this._unifiedStampCache = null;
+          return edgeRes.design;
+        }
+      } catch (err) {
+        if (err?.status && err.status !== 404 && err.status !== 503) throw err;
+      }
+    }
     await this._patchDoc('portal_public/design', { updatedAt: stamped.updatedAt, json: JSON.stringify(stamped) }, idToken);
     await this.bumpPublicStamp(idToken, 'design');
     return stamped;

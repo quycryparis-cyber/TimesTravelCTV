@@ -1556,6 +1556,101 @@ export async function onRequestPost(context) {
     return jsonResponse({ ok: true, action, cachePurged: true, photoCount: resolvedPhotoCount, ...purged, sheetWriteback: wb }, 200, corsHeaders);
   }
 
+  // Action 3f (v6.11.47): Server-side Visual Design / Banner Save (strict J=TRUE && AT=TRUE design_media gate)
+  // Allows staff with J+AT=TRUE (e.g. NV024 Thu Hien) to save banners/hero/visual blocks reliably via Edge SA
+  // without ever granting AW (write_content) or AX (edit_hotel_sync) or failing client Firestore rules.
+  if (action === 'save_visual_design' || action === 'patch_design_section') {
+    const mediaAuthz = await assertMediaWriteAuthorized(request, env, {
+      fetcher,
+      verifyFn: context.verifyFn,
+      loadAdminFn: context.loadAdminFn,
+      requiredPermissions: ['design_media']
+    });
+    if (!mediaAuthz.ok) {
+      const extraHeaders = mediaAuthz.clearCookieHeader
+        ? { ...corsHeaders, 'Set-Cookie': mediaAuthz.clearCookieHeader }
+        : corsHeaders;
+      return jsonResponse(
+        { ok: false, error: mediaAuthz.error || 'FORBIDDEN', message: mediaAuthz.message || 'Cần quyền Thiết kế giao diện & Ảnh/Video (J + AT).' },
+        mediaAuthz.status || 403,
+        extraHeaders
+      );
+    }
+    if (!saToken) {
+      return jsonResponse({ ok: false, error: 'EDGE_SA_NOT_CONFIGURED' }, 503, corsHeaders);
+    }
+    const projectId = String(env?.FIREBASE_PROJECT_ID || env?.FB_PROJECT_ID || 'timestravelctv');
+    const fsBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
+    const curRes = await fetcher(`${fsBase}/portal_public/design`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${saToken}` }
+    });
+    if (!curRes.ok && curRes.status !== 404) {
+      return jsonResponse({ ok: false, error: 'DESIGN_READ_FAILED', upstreamStatus: curRes.status }, 503, corsHeaders);
+    }
+    const rawDoc = curRes.status === 404 ? null : parseFirestoreDoc(await curRes.json().catch(() => null));
+    let baseDesign = {};
+    if (rawDoc && typeof rawDoc.json === 'string' && rawDoc.json.trim()) {
+      try {
+        baseDesign = JSON.parse(rawDoc.json);
+      } catch {
+        return jsonResponse({ ok: false, error: 'CORRUPT_DESIGN_JSON' }, 500, corsHeaders);
+      }
+    }
+    const nowIso = new Date().toISOString();
+    let nextDesign = null;
+    if (action === 'save_visual_design') {
+      if (!body?.design || typeof body.design !== 'object' || Array.isArray(body.design)) {
+        return jsonResponse({ ok: false, error: 'INVALID_DESIGN_PAYLOAD' }, 400, corsHeaders);
+      }
+      nextDesign = {
+        ...baseDesign,
+        ...body.design,
+        designRev: Math.max(1, Number(body.design.designRev || baseDesign.designRev || 0)),
+        updatedAt: nowIso,
+        updatedBy: actorEmail
+      };
+    } else {
+      const patchObj = (body?.patch && typeof body.patch === 'object' && !Array.isArray(body.patch))
+        ? body.patch
+        : (body?.sectionKey ? { [String(body.sectionKey)]: body.partialValue } : null);
+      if (!patchObj || !Object.keys(patchObj).length) {
+        return jsonResponse({ ok: false, error: 'INVALID_DESIGN_PATCH' }, 400, corsHeaders);
+      }
+      nextDesign = {
+        ...baseDesign,
+        ...patchObj,
+        designRev: Math.max(1, Number(baseDesign.designRev || 0)) + 1,
+        updatedAt: nowIso,
+        updatedBy: actorEmail
+      };
+    }
+    const patchUrl = `${fsBase}/portal_public/design?updateMask.fieldPaths=updatedAt&updateMask.fieldPaths=json`;
+    const writeRes = await fetcher(patchUrl, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fields: {
+          updatedAt: toFirestoreValue(nowIso),
+          json: toFirestoreValue(JSON.stringify(nextDesign))
+        }
+      })
+    });
+    if (!writeRes.ok) {
+      return jsonResponse({ ok: false, error: 'DESIGN_WRITE_FAILED', upstreamStatus: writeRes.status }, 502, corsHeaders);
+    }
+    const purged = await purgeAllPublicCaches(context, env, saToken, 'design', fetcher);
+    return jsonResponse({
+      ok: true,
+      action,
+      design: nextDesign,
+      designRev: nextDesign.designRev,
+      updatedAt: nowIso,
+      cachePurged: true,
+      ...purged
+    }, 200, corsHeaders);
+  }
+
   // Action 4: 2-Way Supplier Email (To + CC + Verified) Writeback -> NGUON HANG TIMES TRAVEL
   if (action === 'sync_supplier_email_to_sheet') {
     const wb = await writeSupplierEmailToNguonHangSheet({

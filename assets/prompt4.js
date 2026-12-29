@@ -344,8 +344,7 @@ const canManagePhotos=()=>Boolean(
  isEffectiveAdminSession()
  &&(
   fbUserState.isSuperAdmin
-  ||(fbUserState.isAdmin&&fbUserState.staffRole!=='sales'&&(fbUserState.staffRole==='admin'||fbUserState.permissions?.design_media||fbUserState.permissions?.edit_hotel_sync))
-  ||(fbUserState.staffRole==='product_staff'&&(fbUserState.permissions?.design_media||fbUserState.permissions?.edit_hotel_sync))
+  ||(fbUserState.isAdmin&&Boolean(fbUserState.permissions?.design_media||fbUserState.permissions?.edit_hotel_sync))
  )
 );
 const canViewStaffAllotment=()=>{
