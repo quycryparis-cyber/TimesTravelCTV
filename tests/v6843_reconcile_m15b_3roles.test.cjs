@@ -866,9 +866,9 @@ test('v6.8.43 [TC06] OpsWorkspaceApp exposes accountant_tax & accountant_payment
   const payActor = { staffId: 'NV007', staffRole: 'accountant_payment', isAccountant: true, isPaymentAccountant: true, email: 'nv007@timestravel.vn' };
   const genActor = { staffId: 'NV005', staffRole: 'ops_accountant', isAccountant: true, isGeneralAccountant: true, email: 'nv005@timestravel.vn' };
 
-  // NV006 Tax (v6.9.6 T23-M01 img_04): 4-item nav (Dashboard VAT, Suppliers, Orders, Finance -> VAT); NO Quick-Order, Commissions, Reconcile, Reports, AI/Gmail
+  // NV006 Tax (Thẻ 33 M05): 3-item nav (Dashboard, Orders, Finance -> VAT); NO Suppliers, Quick-Order, Commissions, Reconcile, Reports, AI/Gmail
   assert.equal(wsMod.canAccessOpsRoute('dashboard', taxActor), true);
-  assert.equal(wsMod.canAccessOpsRoute('suppliers', taxActor), true);
+  assert.equal(wsMod.canAccessOpsRoute('suppliers', taxActor), false);
   assert.equal(wsMod.canAccessOpsRoute('orders', taxActor), true);
   assert.equal(wsMod.canAccessOpsRoute('finance', taxActor), true);
   assert.equal(wsMod.canAccessFinanceSubTab('invoices', taxActor), true);
