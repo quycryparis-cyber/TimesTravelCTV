@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Times Travel CTV v6.11.53 (M07.5 — Sao chép QR CODE: PNG giữ đúng 2 dòng + Dual-MIME ClipboardItem image/png & text/plain=orderCode + fallback single-MIME iOS Safari)
+ * Times Travel CTV v6.11.53 -> v6.11.54 (M07.5 Opt-A — Sao chép QR CODE: PNG giữ đúng 2 dòng + Dual-MIME ClipboardItem + nút "Sao chép mã đơn" cạnh phải)
  * Verification suite:
  *   TC01: Hygiene Gate (0 Unicode Emoji, 0 External CDN) in OpsVietQr.js & test file
  *   TC02: buildQrFooterLines returns exact 2-line PNG footer (line3 === ''):
@@ -16,6 +16,12 @@
  *         - text/plain contains strictly the open internal orderCode (0 "Tham chiếu", ignores decorated res.memo, 0 stale cache from previous order)
  *   TC05: Automatic single-MIME image/png fallback when browser / iOS Safari rejects multi-MIME ClipboardItem
  *         (both async rejection on clip.write and synchronous throw on ClipboardItem constructor)
+ *   TC06: v6.11.54 Opt-A button "Sao chép mã đơn" ([data-qr-copy-order-code="1"]):
+ *         - Placed immediately after "Sao chép QR CODE" in BOTH Modal Tingee (hasServerQrClient) and Static Inline modes
+ *         - Copies strictly open internal orderCode (TIMESBK2126 -> TIMESBK9999, 0 "TT-", 0 "Tham chiếu", 0 stale cache)
+ *         - Always enabled before/after "Tạo QR" when orderCode is valid; disabled/blocked when orderCode is empty
+ *         - Falls back cleanly to hidden textarea + doc.execCommand('copy') when writeText is missing or rejects
+ *         - Switches label to "Đã chép mã đơn" for 1800ms, restores label, and clears timer cleanly on destroy()
  */
 
 const test = require('node:test');
@@ -450,6 +456,316 @@ test('v6.11.53 [M07.5 TC05] Tự động fallback sang single-MIME image/png khi
     ctrlB.destroy();
     hostB.remove();
   } finally {
+    if (origClipboardItem === undefined) delete globalThis.ClipboardItem;
+    else globalThis.ClipboardItem = origClipboardItem;
+    if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+    try { await win.happyDOM.close(); } catch (_) { /* ignore */ }
+  }
+});
+
+// ============================================================================
+// TC06: v6.11.54 Opt-A — Nút "Sao chép mã đơn" cạnh phải "Sao chép QR CODE"
+// ============================================================================
+test('v6.11.54 [M07.5 TC06] Nút "Sao chép mã đơn" đặt ngay sau "Sao chép QR CODE" (Tingee + Static), chép thuần mã đơn A -> B, fallback execCommand, guard rỗng & clearTimeout khi destroy', async () => {
+  const qrMod = await importEsm('src', 'utils', 'OpsVietQr.js');
+  const win = new Window({ url: 'https://ctv.timestravel.vn/' });
+  const doc = win.document;
+  patchCanvasForHappyDom(doc, []);
+
+  const origClipboardItem = globalThis.ClipboardItem;
+  const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+
+  class MockClipboardItem {
+    constructor(items) {
+      this.items = items;
+    }
+  }
+  globalThis.ClipboardItem = MockClipboardItem;
+
+  const mockOpsClient = {
+    createTingeeDynamicQr: async (args) => {
+      const built = qrMod.buildVietQrPayload({
+        dataEnv: 'live',
+        bankAccount: qrMod.OFFICIAL_COMPANY_MB_ACCOUNT,
+        amount: args.amount,
+        orderCode: args.orderCode,
+        allowOverRemaining: true
+      });
+      return {
+        ok: true,
+        paymentIntentId: `int_${args.orderCode}`,
+        billId: `QRD_${args.orderCode}`,
+        amount: args.amount,
+        memo: `TT-${args.orderCode}`,
+        qrCode: built.qrPayload,
+        qrCodeImage: '',
+        tingeeEnv: 'uat',
+        simulatedUat: true,
+        status: 'PENDING_PAYMENT',
+        companyAccount: qrMod.OFFICIAL_COMPANY_MB_ACCOUNT
+      };
+    }
+  };
+
+  try {
+    const clipTexts = [];
+    const clipWrites = [];
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        clipboard: {
+          write: async (arr) => {
+            clipWrites.push(arr);
+            for (const item of arr) {
+              if (item.items['image/png']) await item.items['image/png'];
+              if (item.items['text/plain']) await item.items['text/plain'];
+            }
+          },
+          writeText: async (txt) => { clipTexts.push(txt); }
+        }
+      }
+    });
+
+    // 1) Static inline mode (hasServerQrClient = false): exact button order & attributes
+    const staticHost = doc.createElement('div');
+    doc.body.appendChild(staticHost);
+    const staticToasts = [];
+    const staticCtrl = qrMod.mountInlineOrderPaymentQr({
+      container: staticHost,
+      order: { orderCode: ' timesbk2126 ', totalReceivable: 12000000, actualReceived: 0, remainingReceivable: 12000000 },
+      dataEnv: 'live',
+      doc,
+      onToast: (msg, type) => staticToasts.push({ msg, type })
+    });
+    const staticCopyQrBtn = staticHost.querySelector('[data-qr-copy-image="1"]');
+    const staticCopyCodeBtn = staticHost.querySelector('[data-qr-copy-order-code="1"]');
+    assert.ok(staticCopyQrBtn && staticCopyCodeBtn);
+    assert.equal(staticCopyCodeBtn.type, 'button');
+    assert.equal(staticCopyCodeBtn.className, 'ops-btn ops-btn-outline ops-btn-sm');
+    assert.equal(staticCopyCodeBtn.textContent, 'Sao chép mã đơn');
+    assert.equal(staticCopyCodeBtn.disabled, false);
+    assert.equal(staticCopyQrBtn.nextElementSibling, staticCopyCodeBtn, 'Static Inline: Sao chép mã đơn must be immediately after Sao chép QR CODE');
+    const staticOrder = [...staticCopyQrBtn.parentElement.children].map((b) => b.textContent);
+    assert.deepEqual(staticOrder, [
+      'Sao chép QR CODE',
+      'Sao chép mã đơn',
+      'Sao chép nội dung CK',
+      'Tải ảnh QR (PNG)'
+    ]);
+
+    // Verify Sao chép QR CODE toast mentions "Sao chép mã đơn" + orderCode + type: success
+    staticCopyQrBtn.click();
+    await tick(35);
+    assert.equal(clipWrites.length, 1);
+    assert.ok(
+      staticToasts.some((t) => t.type === 'success' && t.msg.includes('TIMESBK2126') && t.msg.includes('Sao chép mã đơn')),
+      'Copy QR toast must suggest clicking "Sao chép mã đơn" while keeping orderCode and type=success'
+    );
+    staticCtrl.destroy();
+    staticHost.remove();
+
+    // 2) Modal Tingee mode (hasServerQrClient = true): button order, enabled before & after Tạo QR, A -> B isolation
+    const modalToasts = [];
+    const modalA = qrMod.openOrderPaymentQrModal({
+      order: { orderCode: 'TIMESBK2126', totalReceivable: 12000000, actualReceived: 0, remainingReceivable: 12000000 },
+      dataEnv: 'live',
+      opsClient: mockOpsClient,
+      doc,
+      onToast: (msg, type) => modalToasts.push({ msg, type })
+    });
+    const tingeeCopyQrA = doc.querySelector('[data-qr-copy-image="1"]');
+    const tingeeCopyCodeA = doc.querySelector('[data-qr-copy-order-code="1"]');
+    assert.ok(tingeeCopyQrA && tingeeCopyCodeA);
+    assert.equal(tingeeCopyQrA.nextElementSibling, tingeeCopyCodeA, 'Modal Tingee: Sao chép mã đơn must be immediately after Sao chép QR CODE');
+    const tingeeOrder = [...tingeeCopyQrA.parentElement.children].map((b) => b.textContent);
+    assert.deepEqual(tingeeOrder, [
+      'Tạo QR',
+      'Sao chép QR CODE',
+      'Sao chép mã đơn',
+      'Sao chép nội dung CK',
+      'Tải ảnh QR (PNG)'
+    ]);
+
+    // Before clicking Tạo QR: copyQr is disabled, but copyOrderCode is ALREADY enabled and copies pure TIMESBK2126
+    assert.equal(tingeeCopyQrA.disabled, true);
+    assert.equal(tingeeCopyCodeA.disabled, false);
+    tingeeCopyCodeA.click();
+    await tick(25);
+    assert.deepEqual(clipTexts, ['TIMESBK2126']);
+    assert.equal(tingeeCopyCodeA.textContent, 'Đã chép mã đơn');
+    assert.ok(modalToasts.some((t) => t.type === 'success' && t.msg === 'Đã sao chép mã đơn TIMESBK2126. Dán vào ô chú thích ảnh QR trên Zalo trước khi gửi.'));
+
+    // Generate Tingee QR (returns decorated res.memo = TT-TIMESBK2126) -> copyOrderCode STILL copies pure TIMESBK2126
+    doc.querySelector('[data-tingee-create-dynamic-qr="1"]').click();
+    await tick(40);
+    tingeeCopyCodeA.click();
+    await tick(25);
+    assert.deepEqual(clipTexts, ['TIMESBK2126', 'TIMESBK2126']);
+    assert.equal(clipTexts.some((s) => s.includes('TT-') || /tham\s*chiếu/i.test(s)), false);
+
+    // Switch immediately to Order B (TIMESBK9999 with res.memo = TT-TIMESBK9999)
+    const modalB = qrMod.openOrderPaymentQrModal({
+      order: { orderCode: 'TIMESBK9999', totalReceivable: 1500000, actualReceived: 0, remainingReceivable: 1500000 },
+      dataEnv: 'live',
+      opsClient: mockOpsClient,
+      doc,
+      onToast: (msg, type) => modalToasts.push({ msg, type })
+    });
+    doc.querySelector('[data-tingee-create-dynamic-qr="1"]').click();
+    await tick(40);
+    const tingeeCopyCodeB = doc.querySelector('[data-qr-copy-order-code="1"]');
+    assert.equal(tingeeCopyCodeB.disabled, false);
+    tingeeCopyCodeB.click();
+    await tick(25);
+    assert.equal(clipTexts[clipTexts.length - 1], 'TIMESBK9999', 'Order B must copy strictly TIMESBK9999 without TT- or stale TIMESBK2126');
+    assert.equal(tingeeCopyCodeB.textContent, 'Đã chép mã đơn');
+    assert.ok(modalToasts.some((t) => t.type === 'success' && t.msg === 'Đã sao chép mã đơn TIMESBK9999. Dán vào ô chú thích ảnh QR trên Zalo trước khi gửi.'));
+    modalA.close();
+    modalB.close();
+
+    // 3) Fallback doc.execCommand('copy') when writeText is missing AND when writeText rejects
+    const origExecCommand = doc.execCommand;
+    const execCaptured = [];
+    doc.execCommand = (cmd) => {
+      if (cmd === 'copy') {
+        const activeTa = doc.querySelector('textarea');
+        execCaptured.push(activeTa ? activeTa.value : null);
+        return true;
+      }
+      return false;
+    };
+
+    try {
+      // Case 3a: navigator.clipboard.writeText missing
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { clipboard: {} }
+      });
+      const fbHostA = doc.createElement('div');
+      doc.body.appendChild(fbHostA);
+      const fbToastsA = [];
+      const fbCtrlA = qrMod.mountInlineOrderPaymentQr({
+        container: fbHostA,
+        order: { orderCode: 'TIMESBK_FB_MISSING', totalReceivable: 2000000, actualReceived: 0, remainingReceivable: 2000000 },
+        dataEnv: 'live',
+        doc,
+        onToast: (msg, type) => fbToastsA.push({ msg, type })
+      });
+      const fbBtnA = fbHostA.querySelector('[data-qr-copy-order-code="1"]');
+      fbBtnA.click();
+      await tick(25);
+      assert.deepEqual(execCaptured, ['TIMESBK_FB_MISSING'], 'Fallback execCommand must copy exact orderCode when writeText is missing');
+      assert.equal(doc.querySelectorAll('textarea').length, 0, 'Hidden textarea must be removed immediately after execCommand');
+      assert.equal(fbBtnA.textContent, 'Đã chép mã đơn');
+      assert.ok(fbToastsA.some((t) => t.type === 'success' && t.msg.includes('TIMESBK_FB_MISSING')));
+      fbCtrlA.destroy();
+      fbHostA.remove();
+
+      // Case 3b: navigator.clipboard.writeText rejects asynchronously
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: {
+          clipboard: {
+            writeText: async () => { throw new Error('NotAllowedError: Clipboard denied'); }
+          }
+        }
+      });
+      const fbHostB = doc.createElement('div');
+      doc.body.appendChild(fbHostB);
+      const fbToastsB = [];
+      const fbCtrlB = qrMod.mountInlineOrderPaymentQr({
+        container: fbHostB,
+        order: { orderCode: 'TIMESBK_FB_REJECT', totalReceivable: 2500000, actualReceived: 0, remainingReceivable: 2500000 },
+        dataEnv: 'live',
+        doc,
+        onToast: (msg, type) => fbToastsB.push({ msg, type })
+      });
+      const fbBtnB = fbHostB.querySelector('[data-qr-copy-order-code="1"]');
+      fbBtnB.click();
+      await tick(25);
+      assert.deepEqual(execCaptured, ['TIMESBK_FB_MISSING', 'TIMESBK_FB_REJECT'], 'Fallback execCommand must run when writeText rejects');
+      assert.equal(doc.querySelectorAll('textarea').length, 0, 'Hidden textarea must be removed immediately after fallback');
+      assert.equal(fbBtnB.textContent, 'Đã chép mã đơn');
+      assert.ok(fbToastsB.some((t) => t.type === 'success' && t.msg.includes('TIMESBK_FB_REJECT')));
+      fbCtrlB.destroy();
+      fbHostB.remove();
+    } finally {
+      if (origExecCommand === undefined) delete doc.execCommand;
+      else doc.execCommand = origExecCommand;
+    }
+
+    // 4) Empty orderCode guard (blocks via BLOCKED_PENDING_ATTACH + disabled = !orderCode contract)
+    const emptyHost = doc.createElement('div');
+    doc.body.appendChild(emptyHost);
+    const emptyCtrl = qrMod.mountInlineOrderPaymentQr({
+      container: emptyHost,
+      order: { orderCode: '   ', totalReceivable: 1000000, actualReceived: 0, remainingReceivable: 1000000 },
+      dataEnv: 'live',
+      doc
+    });
+    assert.equal(emptyCtrl.root.dataset.qrState, 'BLOCKED_PENDING_ATTACH');
+    const emptyCopyBtn = emptyHost.querySelector('[data-qr-copy-order-code="1"]');
+    assert.ok(emptyCopyBtn === null || emptyCopyBtn.disabled === true, 'Empty orderCode must never expose an enabled Sao chép mã đơn button');
+    assert.ok(read('src/utils/OpsVietQr.js').includes('copyOrderCodeBtn.disabled = !orderCode;'), 'Button must explicitly bind disabled = !orderCode');
+    emptyCtrl.destroy();
+    emptyHost.remove();
+
+    // 5) Timer lifecycle: 1800ms restore label + clearTimeout(copyOrderCodeTimer) on destroy()
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { clipboard: { writeText: async () => {} } }
+    });
+    const scheduled = [];
+    const cleared = [];
+    let nextTimerId = 9001;
+    globalThis.setTimeout = (fn, ms) => {
+      if (ms === 1800) {
+        const id = nextTimerId++;
+        scheduled.push({ id, fn, ms });
+        return id;
+      }
+      return origSetTimeout(fn, ms);
+    };
+    globalThis.clearTimeout = (id) => {
+      if (typeof id === 'number' && id >= 9001) {
+        cleared.push(id);
+        return;
+      }
+      return origClearTimeout(id);
+    };
+
+    const timerHost = doc.createElement('div');
+    doc.body.appendChild(timerHost);
+    const timerCtrl = qrMod.mountInlineOrderPaymentQr({
+      container: timerHost,
+      order: { orderCode: 'TIMESBK_TIMER', totalReceivable: 1800000, actualReceived: 0, remainingReceivable: 1800000 },
+      dataEnv: 'live',
+      doc
+    });
+    const timerBtn = timerHost.querySelector('[data-qr-copy-order-code="1"]');
+
+    // Click #1 -> schedules 1800ms timer, label becomes "Đã chép mã đơn", firing callback restores "Sao chép mã đơn"
+    timerBtn.click();
+    await tick(20);
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0].ms, 1800);
+    assert.equal(timerBtn.textContent, 'Đã chép mã đơn');
+    scheduled[0].fn();
+    assert.equal(timerBtn.textContent, 'Sao chép mã đơn');
+
+    // Click #2 -> schedules new 1800ms timer, then destroy() immediately -> clearTimeout must cancel it
+    timerBtn.click();
+    await tick(20);
+    assert.equal(scheduled.length, 2);
+    assert.equal(timerBtn.textContent, 'Đã chép mã đơn');
+    timerCtrl.destroy();
+    assert.ok(cleared.includes(scheduled[1].id), 'destroy() MUST call clearTimeout(copyOrderCodeTimer) to prevent timer leak');
+    timerHost.remove();
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
     if (origClipboardItem === undefined) delete globalThis.ClipboardItem;
     else globalThis.ClipboardItem = origClipboardItem;
     if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
