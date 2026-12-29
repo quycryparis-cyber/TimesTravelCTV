@@ -1,6 +1,6 @@
 {
-  "version": "6.11.49",
-  "releasedAt": "2026-12-29T18:35:00+07:00",
-  "updatedAt": "2026-12-29T11:35:00Z",
-  "notes": "v6.11.49: Fix 2-line sub-area coalescer (LE CHAMP TU LE 4* BAN THUNG), real program banners & accurate 332+ hotel mirror audit"
+  "version": "6.11.50",
+  "releasedAt": "2026-12-29T18:48:00+07:00",
+  "updatedAt": "2026-12-29T11:48:00Z",
+  "notes": "v6.11.50: Xoa dong Thong tin luu tru sinh nhan tao o bang dau trang chi tiet khach san (khop 1:1 Sheet chuan hoa cho tat ca 332+ KS)"
 }
