@@ -34,6 +34,7 @@ import {
   buildSupplierVoucherEmailLine,
   buildGasWatchIndexDocId,
   buildSenderHistoryDocId,
+  canonicalizeSupplierEmailStatus,
   cleanOpsDocId,
   deriveOrderStatusFromItems,
   diffIsoNights,
@@ -42,6 +43,8 @@ import {
   formatCanonicalBranchCode,
   formatVndOps,
   hasValidSellPrice,
+  isAutoFillEligibleSupplierEmailStatus,
+  isDisallowedSupplierBookingEmail,
   MAX_CLEAN_SIGNATURE_HTML_CHARS,
   MAX_RAW_SIGNATURE_HTML_CHARS,
   normalizeBedType,
@@ -49,6 +52,7 @@ import {
   sanitizeEmailSignatureHtml,
   sanitizeEmailSignatureHtmlWithMeta,
   sanitizeOpsText,
+  sanitizeSupplierBookingToAndCc,
   validateImageMagicBytes
 } from '../_lib/opsSchema.js';
 import {
@@ -667,13 +671,14 @@ function normalizeValidEmail(raw) {
 function extractSupplierCcEmails(rawList, primaryTo = '') {
   const toNorm = normalizeValidEmail(primaryTo);
   const parts = Array.isArray(rawList)
-    ? rawList.flatMap((x) => String(x ?? '').split(/[;,]/))
-    : String(rawList ?? '').split(/[;,]/);
+    ? rawList.flatMap((x) => String(x ?? '').split(/[;,\r\n]+/))
+    : String(rawList ?? '').split(/[;,\r\n]+/);
   const out = [];
   const seen = new Set();
   for (const part of parts) {
     const email = normalizeValidEmail(part);
     if (!email) continue;
+    if (isDisallowedSupplierBookingEmail(email)) continue;
     if (toNorm && email === toNorm) continue;
     if (MANDATORY_CC_SET.has(email)) continue;
     if (seen.has(email)) continue;
@@ -701,28 +706,44 @@ async function resolveCanonicalSupplier(env, saToken, rawCode, fetcher) {
 
 function evaluateVerifiedSupplierRecipient(supplier) {
   if (!supplier || typeof supplier !== 'object') {
-    return { verified: false, to: '', supplierCc: [], status: 'Chưa có email' };
+    return {
+      verified: false,
+      to: '',
+      supplierCc: [],
+      status: 'Chưa có email',
+      emailVerifiedStatus: 'Chưa có email'
+    };
   }
   const rawStatus = sanitizeOpsText(supplier.emailVerifiedStatus || supplier.emailStatus || '', 60);
   const hasExplicitStatus = Boolean(rawStatus);
+  const sanitized = sanitizeSupplierBookingToAndCc(
+    supplier.bookingEmail || '',
+    supplier.bookingCcEmails ?? supplier.bookingCc ?? supplier.bookingCcText ?? []
+  );
+  const validTo = sanitized.to;
   const statusVerified = hasExplicitStatus
-    ? (foldVi(rawStatus) === 'da xac minh' || rawStatus.toLowerCase() === 'verified')
+    ? isAutoFillEligibleSupplierEmailStatus(rawStatus)
     : supplier.emailVerified === true;
-  const validTo = normalizeValidEmail(supplier.bookingEmail);
   if (statusVerified && validTo) {
-    const supplierCc = extractSupplierCcEmails(supplier.bookingCcEmails ?? supplier.bookingCc ?? [], validTo);
+    const supplierCc = sanitized.ccList.filter((addr) => !MANDATORY_CC_SET.has(addr));
+    const canonicalStatus = hasExplicitStatus
+      ? canonicalizeSupplierEmailStatus(rawStatus, validTo)
+      : 'Đã xác minh';
     return {
       verified: true,
       to: validTo,
       supplierCc,
-      status: rawStatus || 'Đã xác minh'
+      status: canonicalStatus,
+      emailVerifiedStatus: canonicalStatus
     };
   }
+  const unverifiedStatus = canonicalizeSupplierEmailStatus(rawStatus, validTo);
   return {
     verified: false,
     to: '',
     supplierCc: [],
-    status: rawStatus || (validTo ? 'Chờ xác minh' : 'Chưa có email')
+    status: unverifiedStatus,
+    emailVerifiedStatus: unverifiedStatus
   };
 }
 

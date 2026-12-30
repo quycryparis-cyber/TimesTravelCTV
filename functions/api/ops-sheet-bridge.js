@@ -39,10 +39,12 @@ import {
   STAFF_ID_CANONICAL_RE,
   SUPPLIER_FUND_GROUP_KEYS,
   buildCleanWorkDirectoryEntry,
+  canonicalizeSupplierEmailStatus,
   cleanOpsDocId,
   detectOfficeSectionHeader,
   filterActiveHiddenRowsExcludingGroups,
   formatCanonicalBranchCode,
+  isAutoFillEligibleSupplierEmailStatus,
   isCanonicalStaffId,
   isLegacyOrCanonicalSupplierCode,
   isProtectedReconcile2027BankCol,
@@ -56,7 +58,8 @@ import {
   parseNullableCommitNumber,
   resolveEffectivePhanQuyenPermissions,
   resolveReconcile2027TabCols,
-  sanitizeOpsText
+  sanitizeOpsText,
+  sanitizeSupplierBookingToAndCc
 } from '../_lib/opsSchema.js';
 import {
   RECONCILE_2027_V23_1_MAPPING,
@@ -151,8 +154,7 @@ function normalizeEmail(raw) {
 }
 
 function isVerifiedStatusText(rawStatus) {
-  const f = foldVi(rawStatus || '');
-  return f === 'da xac minh' || f === 'verified';
+  return isAutoFillEligibleSupplierEmailStatus(rawStatus);
 }
 
 export function buildBridgeCanonicalString({ timestamp, nonce, domain, workbookId, bodySha256 }) {
@@ -469,18 +471,19 @@ async function processSupplierEmailsDomain({ env, saToken, body, workbookId, non
     const existingFacId = cleanOpsDocId(doc.facilityId || '', 96);
     const rowFacId = row.facilityId;
 
-    const validTo = normalizeEmail(row.rawTo);
+    const sanitized = sanitizeSupplierBookingToAndCc(row.rawTo, row.rawCc);
+    const validTo = sanitized.to;
     if (row.rawTo && !validTo) {
       warnings.push({ rowNumber: row.rowNumber, supplierCode: canonicalCode, code: 'INVALID_TO_EMAIL', value: row.rawTo });
     }
-    const { ccList, warnings: ccWarns } = normalizeSupplierCcList(row.rawCc, validTo);
+    const { warnings: ccWarns } = normalizeSupplierCcList(row.rawCc, validTo);
     for (const w of ccWarns) warnings.push({ rowNumber: row.rowNumber, supplierCode: canonicalCode, ...w });
+    const ccList = sanitized.ccList;
+    const ccText = sanitized.ccText;
 
-    const wantsVerified = isVerifiedStatusText(row.emailVerifiedStatus);
+    const wantsVerified = isAutoFillEligibleSupplierEmailStatus(row.emailVerifiedStatus);
     const emailVerified = Boolean(wantsVerified && validTo);
-    const emailVerifiedStatus = emailVerified
-      ? 'Đã xác minh'
-      : (row.emailVerifiedStatus && !wantsVerified ? row.emailVerifiedStatus : (validTo ? 'Chờ xác minh' : 'Chưa có email'));
+    const emailVerifiedStatus = canonicalizeSupplierEmailStatus(row.emailVerifiedStatus, validTo);
 
     const finalFacId = rowFacId || existingFacId;
     const finalTtksId = row.ttksId || doc.ttksId || '';
@@ -500,6 +503,8 @@ async function processSupplierEmailsDomain({ env, saToken, body, workbookId, non
       facilityId: finalFacId,
       ttksId: finalTtksId,
       bookingEmail: validTo,
+      bookingCc: ccText,
+      bookingCcText: ccText,
       bookingCcEmails: ccList,
       emailVerified,
       emailVerifiedStatus,
@@ -527,6 +532,8 @@ async function processSupplierEmailsDomain({ env, saToken, body, workbookId, non
       for (const item of chunk) {
         tx.set(OPS_COLLECTIONS.SUPPLIERS, item.supplierCode, {
           bookingEmail: item.bookingEmail,
+          bookingCc: item.bookingCc,
+          bookingCcText: item.bookingCcText,
           bookingCcEmails: item.bookingCcEmails,
           emailVerified: item.emailVerified,
           emailVerifiedStatus: item.emailVerifiedStatus,
@@ -539,6 +546,8 @@ async function processSupplierEmailsDomain({ env, saToken, body, workbookId, non
         }, {
           updateMask: [
             'bookingEmail',
+            'bookingCc',
+            'bookingCcText',
             'bookingCcEmails',
             'emailVerified',
             'emailVerifiedStatus',

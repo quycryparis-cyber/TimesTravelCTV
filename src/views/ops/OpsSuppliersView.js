@@ -13,6 +13,11 @@ import {
   renderOpsPageSizeBar,
   renderOpsLoadMoreButton
 } from '../../utils/OpsPaginationBar.js';
+import {
+  canonicalizeSupplierEmailStatus,
+  isAutoFillEligibleSupplierEmailStatus,
+  sanitizeSupplierBookingToAndCc
+} from '../../utils/OpsSupplierPicker.js';
 import { renderOpsCommit2027View } from './OpsCommit2027View.js';
 
 export const OPS_SUPPLIERS_CONTRACT_VER = OPS_UI_CONTRACT_VER;
@@ -107,8 +112,19 @@ const COMMIT_UNIT_LABELS = Object.freeze({
 const VERIFY_FILTERS = Object.freeze([
   { value: 'all', label: 'Tất cả trạng thái email' },
   { value: 'verified', label: 'Đã xác minh email' },
+  { value: 'sales_approved', label: 'Chốt theo Sales' },
+  { value: 'eligible', label: 'Đủ điều kiện tự điền (Xác minh + Sales)' },
   { value: 'no_email', label: 'Chưa có email' },
-  { value: 'unverified', label: 'Có email · Chờ xác minh' }
+  { value: 'unverified', label: 'Có email · Chờ xác minh / Cần rà' }
+]);
+
+const SUPPLIER_EMAIL_STATUS_OPTIONS = Object.freeze([
+  { value: 'Đã xác minh', label: 'Đã xác minh (tự động điền TO/CC)' },
+  { value: 'Chốt theo Sales', label: 'Chốt theo Sales (tự động điền TO/CC)' },
+  { value: 'Chờ xác minh', label: 'Chờ xác minh (không tự điền)' },
+  { value: 'Cần rà email', label: 'Cần rà email (không tự điền)' },
+  { value: 'Chỉ xin giá', label: 'Chỉ xin giá (không tự điền)' },
+  { value: 'Chưa có email', label: 'Chưa có email' }
 ]);
 
 const FUND_GROUP_KEYS = Object.freeze(['commit', 'voucher', 'top_account', 'quy_om']);
@@ -1289,6 +1305,11 @@ export function computeSupplierReviewPendingCount(list = [], ambiguousList = [])
 }
 
 const SUPPLIERS_6GRID_SCOPED_CSS = `
+.tt-ops-ls-wrap.tt-sup-root .tt-ol-badge.st-sales_approved {
+  background: #E0F2FE;
+  color: #0369A1;
+  border: 1px solid #7DD3FC;
+}
 .tt-ops-ls-wrap.tt-sup-root .tt-sup-head-v2 {
   display: flex;
   align-items: center;
@@ -2331,12 +2352,30 @@ export function buildLocalPricingEmailAuditFallback(list = [], { ctvCatalogCount
 
     const email = item.bookingEmail;
     const isInternal = Boolean(email && /@timestravel\.vn$/i.test(email));
-    if (!email || isInternal) {
-      missingTo.push({ ...item, reason: isInternal ? 'INTERNAL_SALES_EMAIL_IN_TO' : 'MISSING_BOOKING_TO_EMAIL' });
-    } else if (s.emailVerified === true || normalizeFold(s.emailVerifiedStatus || '') === 'da xac minh') {
-      verifiedTo.push(item);
+    const sanitizedEmail = sanitizeSupplierBookingToAndCc(
+      isInternal ? '' : email,
+      s.bookingCcEmails ?? s.bookingCcText ?? ''
+    );
+    const rawStatus = String(s.emailVerifiedStatus || s.emailStatus || '').trim();
+    const validTo = sanitizedEmail.to;
+    if (!validTo || isInternal) {
+      missingTo.push({
+        ...item,
+        emailVerifiedStatus: canonicalizeSupplierEmailStatus(rawStatus, ''),
+        reason: isInternal ? 'INTERNAL_SALES_EMAIL_IN_TO' : 'MISSING_BOOKING_TO_EMAIL'
+      });
     } else {
-      unverifiedTo.push(item);
+      const isEligible = rawStatus
+        ? isAutoFillEligibleSupplierEmailStatus(rawStatus)
+        : s.emailVerified === true;
+      const canonicalStatus = rawStatus
+        ? canonicalizeSupplierEmailStatus(rawStatus, validTo)
+        : (isEligible ? 'Đã xác minh' : 'Chờ xác minh');
+      if (isEligible) {
+        verifiedTo.push({ ...item, bookingEmail: validTo, emailVerified: true, emailVerifiedStatus: canonicalStatus });
+      } else {
+        unverifiedTo.push({ ...item, bookingEmail: validTo, emailVerified: false, emailVerifiedStatus: canonicalStatus });
+      }
     }
   }
 
@@ -2413,12 +2452,15 @@ export function isPilotSupplierClient(sup = {}) {
 
 export function classifyClientSupplierEmailGroup(sup = {}) {
   if (!sup || typeof sup !== 'object') return 'missing_to';
-  const toEmail = String(sup.bookingEmail || '').trim().toLowerCase();
-  if (!toEmail || !STRICT_CLIENT_EMAIL_RE.test(toEmail)) return 'missing_to';
-  const statusFold = normalizeFold(sup.emailVerifiedStatus || sup.emailStatus || '');
-  const isVerified = statusFold === 'da xac minh'
-    || statusFold === 'verified'
-    || (sup.emailVerified === true && !statusFold.includes('can ra') && !statusFold.includes('cho xac minh'));
+  const sanitized = sanitizeSupplierBookingToAndCc(
+    sup.bookingEmail || '',
+    sup.bookingCcEmails ?? sup.bookingCcText ?? ''
+  );
+  if (!sanitized.to) return 'missing_to';
+  const rawStatus = String(sup.emailVerifiedStatus || sup.emailStatus || '').trim();
+  const isVerified = rawStatus
+    ? isAutoFillEligibleSupplierEmailStatus(rawStatus)
+    : sup.emailVerified === true;
   return isVerified ? 'verified' : 'needs_review';
 }
 
@@ -2662,11 +2704,11 @@ function normalizeSupplier(raw = {}) {
   const facilityLinkStatus = raw.facilityLinkStatus === 'unlinked'
     ? 'unlinked'
     : ((facilityId || catalogHotelId) ? 'linked' : 'unlinked');
-  const emailVerifiedStatus = String(
-    raw.emailVerifiedStatus
-    || raw.emailStatus
-    || (bookingEmail && raw.emailVerified === true ? 'Đã xác minh' : (bookingEmail ? 'Chờ xác minh' : 'Chưa có email'))
-  ).trim();
+  const rawEmailStatus = String(raw.emailVerifiedStatus || raw.emailStatus || '').trim();
+  const sanitizedEmail = sanitizeSupplierBookingToAndCc(bookingEmail, bookingCcEmails);
+  const emailVerifiedStatus = rawEmailStatus
+    ? canonicalizeSupplierEmailStatus(rawEmailStatus, sanitizedEmail.to || bookingEmail)
+    : (sanitizedEmail.to && raw.emailVerified === true ? 'Đã xác minh' : (bookingEmail ? 'Chờ xác minh' : 'Chưa có email'));
 
   const priceSheetInfo = resolveClientPriceSheetStatus(raw);
   const shortSupplierCode = String(raw.shortSupplierCode || '').trim().toUpperCase().replace(/[\s-]+/g, '');
@@ -2687,7 +2729,12 @@ function normalizeSupplier(raw = {}) {
     bookingEmail,
     bookingCcEmails,
     emailVerifiedStatus,
-    emailVerified: Boolean(bookingEmail && (raw.emailVerified === true || normalizeFold(emailVerifiedStatus) === 'da xac minh')),
+    emailVerified: Boolean(
+      sanitizedEmail.to
+      && (rawEmailStatus
+        ? isAutoFillEligibleSupplierEmailStatus(emailVerifiedStatus)
+        : raw.emailVerified === true)
+    ),
     noPriceNeeded: raw.noPriceNeeded === true || priceSheetInfo.status === SUPPLIER_PRICE_SHEET_STATUSES.NO_PRICE_NEEDED,
     priceSheetStatus: priceSheetInfo.status,
     priceSheetLabel: priceSheetInfo.label,
@@ -2753,14 +2800,47 @@ function detectCatalogHotels(ctx, params) {
   return [];
 }
 
-function getVerificationStatus(sup) {
-  if (!sup.bookingEmail) {
-    return { key: 'no_email', label: 'Chưa có email', cls: 'st-draft_unsent' };
+export function getVerificationStatus(sup = {}) {
+  const rawEmail = String(sup?.bookingEmail || '').trim().toLowerCase();
+  const rawStatus = String(sup?.emailVerifiedStatus || sup?.emailStatus || '').trim();
+  if (!rawEmail) {
+    return {
+      key: 'no_email',
+      label: canonicalizeSupplierEmailStatus(rawStatus, ''),
+      cls: 'st-draft_unsent',
+      autoFillEligible: false
+    };
   }
-  if (sup.emailVerified) {
-    return { key: 'verified', label: 'Đã xác minh', cls: 'st-confirmed' };
+  const sanitized = sanitizeSupplierBookingToAndCc(rawEmail, sup?.bookingCcEmails ?? sup?.bookingCcText ?? '');
+  const canonicalStatus = rawStatus
+    ? canonicalizeSupplierEmailStatus(rawStatus, sanitized.to || rawEmail)
+    : (sup?.emailVerified === true ? 'Đã xác minh' : 'Chờ xác minh');
+  const isEligible = Boolean(
+    sanitized.to
+    && (rawStatus ? isAutoFillEligibleSupplierEmailStatus(canonicalStatus) : sup?.emailVerified === true)
+  );
+  if (isEligible) {
+    if (canonicalStatus === 'Chốt theo Sales') {
+      return {
+        key: 'sales_approved',
+        label: 'Chốt theo Sales',
+        cls: 'st-sales_approved',
+        autoFillEligible: true
+      };
+    }
+    return {
+      key: 'verified',
+      label: 'Đã xác minh',
+      cls: 'st-confirmed',
+      autoFillEligible: true
+    };
   }
-  return { key: 'unverified', label: 'Chờ xác minh', cls: 'st-waiting_supplier' };
+  return {
+    key: 'unverified',
+    label: canonicalStatus || 'Chờ xác minh',
+    cls: 'st-waiting_supplier',
+    autoFillEligible: false
+  };
 }
 
 export function canManageSuppliers(actor = {}) {
@@ -4056,8 +4136,14 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         });
         if (!matchesFund) return false;
       }
-      const v = getVerificationStatus(sup).key;
-      if (state.verifyFilter !== 'all' && v !== state.verifyFilter) return false;
+      const verInfo = getVerificationStatus(sup);
+      if (state.verifyFilter !== 'all') {
+        if (state.verifyFilter === 'eligible') {
+          if (!verInfo.autoFillEligible) return false;
+        } else if (verInfo.key !== state.verifyFilter) {
+          return false;
+        }
+      }
       const ps = sup.priceSheetInfo?.status || resolveClientPriceSheetStatus(sup).status;
       if (state.priceSheetFilter !== 'all' && ps !== state.priceSheetFilter) return false;
       if (qFold) {
@@ -5179,8 +5265,12 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
   async function quickToggleVerify(sup) {
     if (!canEdit || !client || !sup.bookingEmail) return;
     const nextVal = !sup.emailVerified;
+    const nextStatus = nextVal ? 'Đã xác minh' : 'Chờ xác minh';
     try {
-      await client.updateSupplier(sup.supplierCode, { emailVerified: nextVal });
+      await client.updateSupplier(sup.supplierCode, {
+        emailVerified: nextVal,
+        emailVerifiedStatus: nextStatus
+      });
       toast(
         nextVal
           ? `Đã xác minh email cho ${sup.supplierCode}.`
@@ -14436,21 +14526,68 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     };
     svcSel.addEventListener('change', syncDynamicEmailLabels);
 
+    const initialStatusSeed = canonicalizeSupplierEmailStatus(
+      seed.emailVerifiedStatus || seed.emailStatus || (seed.bookingEmail && seed.emailVerified ? 'Đã xác minh' : ''),
+      seed.bookingEmail || ''
+    );
+    const emailStatusSel = doc.createElement('select');
+    emailStatusSel.className = 'tt-ol-select';
+    emailStatusSel.setAttribute('data-sup-field', 'emailVerifiedStatus');
+    const knownStatusValues = new Set(SUPPLIER_EMAIL_STATUS_OPTIONS.map((o) => o.value));
+    const statusOptionsList = knownStatusValues.has(initialStatusSeed)
+      ? SUPPLIER_EMAIL_STATUS_OPTIONS
+      : [...SUPPLIER_EMAIL_STATUS_OPTIONS, { value: initialStatusSeed, label: initialStatusSeed }];
+    for (const opt of statusOptionsList) {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if (opt.value === initialStatusSeed) o.selected = true;
+      emailStatusSel.appendChild(o);
+    }
+    mkField('Trạng thái xác minh email', emailStatusSel);
+
     const verifyRow = el(doc, 'label', 'tt-ol-checkbox-row');
     const verifyCb = doc.createElement('input');
     verifyCb.type = 'checkbox';
-    verifyCb.checked = Boolean(seed.bookingEmail && seed.emailVerified);
+    verifyCb.checked = Boolean(seed.bookingEmail && isAutoFillEligibleSupplierEmailStatus(initialStatusSeed));
     verifyCb.disabled = !emailInput.value.trim();
     verifyRow.appendChild(verifyCb);
     verifyRow.appendChild(
-      el(doc, 'span', '', 'Đánh dấu email đã xác minh (tự động điền khi Sales tạo đơn)')
+      el(doc, 'span', '', 'Đủ điều kiện tự động điền TO/CC khi Sales tạo đơn (Đã xác minh hoặc Chốt theo Sales)')
     );
     mBody.appendChild(verifyRow);
+
+    emailStatusSel.addEventListener('change', () => {
+      const hasEmail = Boolean(emailInput.value.trim());
+      verifyCb.checked = Boolean(hasEmail && isAutoFillEligibleSupplierEmailStatus(emailStatusSel.value));
+    });
+
+    verifyCb.addEventListener('change', () => {
+      const hasEmail = Boolean(emailInput.value.trim());
+      if (verifyCb.checked && hasEmail) {
+        if (!isAutoFillEligibleSupplierEmailStatus(emailStatusSel.value)) {
+          emailStatusSel.value = isAutoFillEligibleSupplierEmailStatus(initialStatusSeed)
+            ? initialStatusSeed
+            : 'Đã xác minh';
+        }
+      } else if (!verifyCb.checked) {
+        if (isAutoFillEligibleSupplierEmailStatus(emailStatusSel.value)) {
+          emailStatusSel.value = hasEmail ? 'Chờ xác minh' : 'Chưa có email';
+        }
+      }
+    });
 
     emailInput.addEventListener('input', () => {
       const hasEmail = Boolean(emailInput.value.trim());
       verifyCb.disabled = !hasEmail;
-      if (!hasEmail) verifyCb.checked = false;
+      if (!hasEmail) {
+        verifyCb.checked = false;
+        if (emailStatusSel.value !== 'Cần rà email') {
+          emailStatusSel.value = 'Chưa có email';
+        }
+      } else if (emailStatusSel.value === 'Chưa có email') {
+        emailStatusSel.value = 'Chờ xác minh';
+      }
     });
 
     const noPriceRow = el(doc, 'label', 'tt-ol-checkbox-row');
@@ -14590,6 +14727,14 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       const selectedFunds = isHotel
         ? FUND_GROUP_KEYS.filter((k) => Boolean(fundCheckboxes[k]?.checked))
         : [];
+      let resolvedStatusInput = emailStatusSel.value;
+      if (verifyCb.checked && !isAutoFillEligibleSupplierEmailStatus(resolvedStatusInput)) {
+        resolvedStatusInput = isAutoFillEligibleSupplierEmailStatus(initialStatusSeed) ? initialStatusSeed : 'Đã xác minh';
+      } else if (!verifyCb.checked && resolvedStatusInput === initialStatusSeed && isAutoFillEligibleSupplierEmailStatus(resolvedStatusInput)) {
+        resolvedStatusInput = cleanEmail ? 'Chờ xác minh' : 'Chưa có email';
+      }
+      const finalEmailStatus = canonicalizeSupplierEmailStatus(resolvedStatusInput, cleanEmail);
+      const finalEmailVerified = Boolean(cleanEmail && isAutoFillEligibleSupplierEmailStatus(finalEmailStatus));
 
       saveBtn.disabled = true;
       try {
@@ -14600,7 +14745,8 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
             region: locInput.value.trim(),
             bookingEmail: cleanEmail,
             bookingCcEmails: ccCheck.ccList,
-            emailVerified: Boolean(cleanEmail && verifyCb.checked),
+            emailVerified: finalEmailVerified,
+            emailVerifiedStatus: finalEmailStatus,
             fundGroups: selectedFunds,
             fundGroupsExplicit: true,
             hasCommit: selectedFunds.includes('commit'),
@@ -14624,7 +14770,8 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
             catalogHotelName: isHotel ? selectedCatalogHotelName : '',
             bookingEmail: cleanEmail,
             bookingCcEmails: ccCheck.ccList,
-            emailVerified: Boolean(cleanEmail && verifyCb.checked),
+            emailVerified: finalEmailVerified,
+            emailVerifiedStatus: finalEmailStatus,
             fundGroups: selectedFunds,
             noPriceNeeded: Boolean(noPriceCb.checked),
             notes: notesArea.value.trim(),

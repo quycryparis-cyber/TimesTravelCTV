@@ -25,6 +25,10 @@ import { assertMediaWriteAuthorized, verifyStrictFirebaseBearer, SUPER_ADMIN_EMA
 import { invalidatePublicEdgeCaches } from './catalog-edge.js';
 import { buildAllotmentVisibilityDocId } from '../../src/AllotmentEngine.js';
 import { dedupeLandtoursById as baseDedupeLandtoursById } from '../../src/FirestoreCatalog.js';
+import {
+  canonicalizeSupplierEmailStatus,
+  sanitizeSupplierBookingToAndCc
+} from '../_lib/opsSchema.js';
 
 /**
  * T23-M18 (v6.9.3): Consistent Landtour deduplication at Writeback layer, backed by Wave 0
@@ -632,15 +636,18 @@ export async function writeSupplierEmailToNguonHangSheet({
   bookingEmail = '',
   bookingEmailCc = [],
   emailVerified = false,
+  emailVerifiedStatus = '',
   fetcher = fetch
 } = {}) {
   const cleanCode = cleanCellText(supplierCode, 48).toUpperCase();
   const cleanFac = cleanCellText(facilityId, 96);
-  const cleanTo = cleanCellText(bookingEmail, 200).toLowerCase();
-  const cleanCc = Array.isArray(bookingEmailCc)
-    ? bookingEmailCc.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean).join('; ')
-    : cleanCellText(bookingEmailCc, 500);
-  const verifiedLabel = emailVerified ? 'Đã xác minh' : (cleanTo ? 'Chờ xác minh' : 'Chưa có email');
+  const sanitized = sanitizeSupplierBookingToAndCc(bookingEmail, bookingEmailCc);
+  const cleanTo = sanitized.to || cleanCellText(bookingEmail, 200).toLowerCase();
+  const cleanCc = sanitized.ccText;
+  const rawStatus = cleanCellText(emailVerifiedStatus, 80);
+  const verifiedLabel = rawStatus
+    ? canonicalizeSupplierEmailStatus(rawStatus, cleanTo)
+    : (emailVerified ? 'Đã xác minh' : (cleanTo ? 'Chờ xác minh' : 'Chưa có email'));
   if (!cleanCode && !cleanFac) {
     return { ok: false, skipped: true, reason: 'MISSING_SUPPLIER_KEY' };
   }
@@ -1660,6 +1667,7 @@ export async function onRequestPost(context) {
       bookingEmail: body?.bookingEmail,
       bookingEmailCc: body?.bookingEmailCc,
       emailVerified: body?.emailVerified === true,
+      emailVerifiedStatus: body?.emailVerifiedStatus || body?.emailStatus || '',
       fetcher
     });
     if (!wb.ok && !wb.skipped) {

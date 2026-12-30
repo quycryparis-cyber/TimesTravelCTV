@@ -74,7 +74,9 @@ import {
   normalizeSupplierCodesList,
   formatSupplierCodesDisplay,
   isCatalogSupplierRequiredForServiceType,
+  isAutoFillEligibleSupplierEmailStatus,
   isGroupCommissionServiceType,
+  sanitizeSupplierBookingToAndCc,
   buildSupplierVoucherEmailLine
 } from '../_lib/opsSchema.js';
 import {
@@ -1686,9 +1688,19 @@ function normalizeItemInput(raw = {}, { orderCode, itemId, existing = null, supp
   const bookingCcOverride = raw.bookingCcOverride !== undefined
     ? normalizeEmailListField(raw.bookingCcOverride)
     : normalizeEmailListField(prev.bookingCcOverride || []);
+  const resolveEligibleSupplierBookingEmail = (supplierRec) => {
+    if (!supplierRec || typeof supplierRec !== 'object') return '';
+    const sanitized = sanitizeSupplierBookingToAndCc(supplierRec.bookingEmail || '', '');
+    if (!sanitized.to) return '';
+    const rawStatus = sanitizeOpsText(supplierRec.emailVerifiedStatus || supplierRec.emailStatus || '', 80);
+    const eligible = rawStatus
+      ? isAutoFillEligibleSupplierEmailStatus(rawStatus)
+      : supplierRec.emailVerified === true;
+    return eligible ? sanitized.to : '';
+  };
   const verifiedSupplierEmail = raw.verifiedSupplierEmail !== undefined
-    ? normalizeEmail(raw.verifiedSupplierEmail)
-    : (String(prev.verifiedSupplierEmail || '') || normalizeEmail(sup?.bookingEmail || ''));
+    ? sanitizeSupplierBookingToAndCc(raw.verifiedSupplierEmail, '').to
+    : (sanitizeSupplierBookingToAndCc(prev.verifiedSupplierEmail || '', '').to || resolveEligibleSupplierBookingEmail(sup));
 
   const facilityId = raw.facilityId !== undefined
     ? cleanOpsDocId(raw.facilityId, 96)
