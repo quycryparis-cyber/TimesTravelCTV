@@ -360,9 +360,9 @@ test('v6.11.55 [TC02] 1:1 Mockup Structure (Mobile & Desktop): 0 duplicate SL/S�
     assert.equal(paxGrid.querySelectorAll('input[type="number"]').length, 3);
     assert.equal(card.querySelector('[data-item-child-ages="item_alc_01"]').hidden, true);
 
-    // 6. Room line: ZERO .ops-lines-header, ZERO duplicate SL table on 1 room, ZERO manual Số đêm (lineNights) input!
+    // 6. Room line: ZERO .ops-lines-header, ZERO duplicate SL table on 1 room, per-room-line Số đêm (v6.11.58) present!
     assert.equal(card.querySelector('.ops-lines-header'), null, 'Legacy .ops-lines-header must be deleted');
-    assert.equal(card.querySelector('[data-field="lineNights"]'), null, 'Manual Số đêm input on hotel room line must be deleted');
+    assert.ok(card.querySelector('[data-field="lineNights"]'), 'Per-room-line Số đêm input present per v6.11.58');
     const roomBlock = card.querySelector('[data-room-line-block="0"]');
     assert.ok(roomBlock);
     assert.equal(roomBlock.querySelectorAll('[data-field="lineQty"]').length, 1, 'Must have strictly ONE Số phòng input');
@@ -387,10 +387,10 @@ test('v6.11.55 [TC02] 1:1 Mockup Structure (Mobile & Desktop): 0 duplicate SL/S�
     assert.equal(roomBlock.querySelector('[data-bed-config-table="true"]').hidden, false);
     assert.equal(roomBlock.querySelectorAll('[data-bed-config-row]').length, 2);
 
-    // 7. Collapsible Email đặt phòng (To / CC) closed by default, opens inline on toggle, preserves Gửi NCC & Gửi khách
+    // 7. Email đặt phòng (To / CC) open directly by default (v6.11.58), preserves Gửi NCC & Gửi khách
     const emailCollapse = card.querySelector('details.ops-od-v32-email-collapse[data-item-email-collapse="item_alc_01"]');
     assert.ok(emailCollapse, 'Email To/CC must be wrapped in <details class="ops-od-v32-email-collapse">');
-    assert.equal(emailCollapse.open, false, 'Email To/CC must be closed by default');
+    assert.equal(emailCollapse.open, true, 'Email To/CC must be open directly by default per v6.11.58');
     assert.ok(emailCollapse.querySelector('[data-item-email-fields="item_alc_01"]'), 'Email inputs remain in DOM for compatibility');
     emailCollapse.open = true;
     emailCollapse.dispatchEvent(new env.win.Event('toggle'));

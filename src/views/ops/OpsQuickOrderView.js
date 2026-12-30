@@ -357,12 +357,13 @@ const V10_STYLE_TEXT = `
   border: 0;
   background: #F9FAFB;
   color: #374151;
-  width: 34px;
+  width: 28px;
   min-height: 38px;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   cursor: pointer;
   flex: 0 0 auto;
+  padding: 0;
 }
 .ops-qv10-step-btn:hover { background: #F3F4F6; }
 .ops-qv10-stepper input {
@@ -371,8 +372,9 @@ const V10_STYLE_TEXT = `
   text-align: center;
   width: 100%;
   min-width: 0;
-  padding: 6px 4px !important;
+  padding: 4px 2px !important;
   min-height: 38px;
+  font-size: 14px;
   font-weight: 700;
   background: transparent;
 }
@@ -1025,13 +1027,13 @@ const V10_STYLE_TEXT = `
   .ops-qv10-shell.ops-v58-quick .ops-v58-svc-meta > .ops-qv10-date-row {
     display: contents !important;
   }
-  .ops-qv10-shell.ops-v58-quick .ops-v58-svc-meta .ops-qv10-type-field { grid-column: 1; }
-  .ops-qv10-shell.ops-v58-quick .ops-v58-svc-meta .ops-v58-sup-field { grid-column: 2; }
-  .ops-qv10-shell.ops-v58-quick .ops-v58-svc-meta .ops-v58-date-field { grid-column: 3; }
-  .ops-qv10-shell.ops-v58-quick .ops-v58-svc-meta .ops-qv10-code-field { grid-column: 4; }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-svc-meta .ops-qv10-type-field { grid-column: 1; grid-row: 1; }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-svc-meta .ops-v58-sup-field { grid-column: 2; grid-row: 1; }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-svc-meta .ops-v58-date-field { grid-column: 3; grid-row: 1; }
+  .ops-qv10-shell.ops-v58-quick .ops-v58-svc-meta .ops-qv10-code-field { grid-column: 4; grid-row: 1; }
   .ops-qv10-shell.ops-v58-quick .ops-v58-room-head {
     display: grid;
-    grid-template-columns: minmax(170px, 2.15fr) 62px 66px minmax(92px, 0.9fr) minmax(112px, 1.05fr) minmax(108px, 1.05fr) minmax(104px, 1.05fr) minmax(100px, 0.95fr) 28px;
+    grid-template-columns: minmax(165px, 2.1fr) 78px 72px minmax(92px, 0.9fr) minmax(112px, 1.05fr) minmax(108px, 1.05fr) minmax(104px, 1.05fr) minmax(100px, 0.95fr) 28px;
     gap: 8px;
     padding: 0 2px 6px;
     border-bottom: 1px solid #ECEAE4;
@@ -1040,6 +1042,7 @@ const V10_STYLE_TEXT = `
     font-weight: 700;
     color: #475569;
     align-items: center;
+    white-space: nowrap;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-room-head .ops-v58-rh-right {
     text-align: right;
@@ -1049,7 +1052,7 @@ const V10_STYLE_TEXT = `
   }
   .ops-qv10-shell.ops-v58-quick .ops-qv10-room-box.is-single-bed-row {
     display: grid;
-    grid-template-columns: minmax(170px, 2.15fr) 62px 66px minmax(92px, 0.9fr) minmax(112px, 1.05fr) minmax(108px, 1.05fr) minmax(104px, 1.05fr) minmax(100px, 0.95fr) 28px;
+    grid-template-columns: minmax(165px, 2.1fr) 78px 72px minmax(92px, 0.9fr) minmax(112px, 1.05fr) minmax(108px, 1.05fr) minmax(104px, 1.05fr) minmax(100px, 0.95fr) 28px;
     column-gap: 8px;
     row-gap: 6px;
     align-items: center;

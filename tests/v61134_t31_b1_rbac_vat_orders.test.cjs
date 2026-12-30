@@ -802,11 +802,10 @@ test('B1 [4/8] ops-invoices.js: VAT 4-state + lockVersion + 409 VAT_LOCKED_PROCE
   });
   assert.equal(reqSales1.status, 201);
 
-  // 2. NV007 (BX=TRUE) reads 200 across all 4 read handlers, scoped ONLY to own order!
+  // 2. NV007 (BX=TRUE, dataScope=all per v6.11.58 PDF) reads 200 across all 4 read handlers within assigned scope (never gets BK issue rights!)
   const listRes = await callInv(nv007Jwt, { action: 'list' });
   assert.equal(listRes.status, 200);
-  assert.equal(listRes.data.requests.length, 1);
-  assert.equal(listRes.data.requests[0].orderCode, 'TIMESBK7701');
+  assert.equal(listRes.data.requests.length, 2);
 
   const getRes = await callInv(nv007Jwt, { action: 'get_invoice', requestId: 'VAT-TIMESBK7701' });
   assert.equal(getRes.status, 200);
@@ -817,11 +816,11 @@ test('B1 [4/8] ops-invoices.js: VAT 4-state + lockVersion + 409 VAT_LOCKED_PROCE
   assert.equal(getByOrdRes.data.request.orderCode, 'TIMESBK7701');
 
   const getOtherByOrd = await callInv(nv007Jwt, { action: 'get_invoice_by_order', orderCode: 'TIMESBK7702' });
-  assert.equal(getOtherByOrd.status, 403, 'NV007 must not read another Sales VAT request');
+  assert.equal(getOtherByOrd.status, 200, 'NV007 with BX=TRUE and dataScope=all can view/request VAT on assigned-scope order (v6.11.58)');
 
   const sumRes = await callInv(nv007Jwt, { action: 'summary' });
   assert.equal(sumRes.status, 200);
-  assert.equal(sumRes.data.pendingVatCount, 1);
+  assert.equal(sumRes.data.pendingVatCount, 2);
 
   // 3. Sales / NV007 blocked 403 from accept / return / verify_or_issue
   const salesAccept = await callInv(sales1Jwt, {

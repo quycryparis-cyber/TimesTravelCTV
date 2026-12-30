@@ -1,6 +1,6 @@
 {
-  "version": "6.11.57",
-  "releasedAt": "2026-12-30T11:36:00+07:00",
-  "updatedAt": "2026-12-30T04:36:00Z",
-  "notes": "v6.11.57: Fix triet de loi chi Founder ket noi duoc Gmail (mo quyen ket noi hop thu @timestravel.vn cho toan bo nhan su co quyen Gui email NCC / Tao don / AI Gmail, go sticky login_hint) + bo sung chon hop thu gui mac dinh 1 cham (founder/sales08/...) dong bo ca Trang Ket noi Gmail, Gui NCC va Gui khach"
+  "version": "6.11.58",
+  "releasedAt": "2026-12-30T12:06:00+07:00",
+  "updatedAt": "2026-12-30T05:06:00Z",
+  "notes": "v6.11.58: Mo quyen tao yeu cau VAT cho Phuong Linh NV007 (BX26=TRUE doc lap BK26=FALSE + o So tien yeu cau xuat VAT), bo sung nut + Them dich vu inline cho Sales, bo cuc ngang 1:1 Desktop va o So dem tung hang phong Mobile+Desktop cho Tao nhanh & Tao don chi tiet, hien truc tiep Email NCC To/CC sach khi doi NCC, bao loi OAuth tieng Viet ro rang"
 }

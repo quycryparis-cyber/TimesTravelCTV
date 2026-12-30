@@ -725,7 +725,7 @@ test('v6.11.34 [TC05] M07 Own vs Other Order for Payment Accountant (0 NV007 har
   await tick(60);
   assert.equal(envOther.host.querySelector('[data-action="add-service"]'), null, 'KTTT on OTHER order must NOT see + Thêm dịch vụ');
   assert.equal(envOther.host.querySelector('[data-m01-fin-row="order_profit"]'), null, 'KTTT on OTHER order must NOT see Lợi nhuận');
-  assert.equal(envOther.host.querySelector('[data-action="request-vat"]'), null, 'KTTT on OTHER order must NOT see Yêu cầu VAT');
+  assert.ok(envOther.host.querySelector('[data-action="request-vat"]'), 'KTTT with BX=TRUE (v6.11.58) sees Yêu cầu xuất VAT on assigned-scope order without unlocking other fields');
   assert.equal(envOther.host.querySelector('[data-field="accountingNote"]').readOnly, true, 'KTTT on OTHER order must have readOnly accountingNote');
   cOther();
   await envOther.win.happyDOM.close();
