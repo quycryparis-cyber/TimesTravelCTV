@@ -3011,6 +3011,15 @@ body.tt-ops-modal-open,
   gap: 10px;
 }
 
+.ops-do-wrap .ops-label,
+.ops-do-shell .ops-label,
+:where(#tt-ops-root) .ops-do-wrap .ops-label,
+:where(#tt-ops-root) .ops-do-shell .ops-label,
+:where(#tt-ops-root) .ops-v58-quick .ops-label {
+  justify-content: flex-start !important;
+  gap: 4px;
+}
+
 .ops-do-svc-head {
   display: flex;
   align-items: center;
@@ -3561,11 +3570,12 @@ body.tt-ops-modal-open,
   }
 
   .ops-do-mobile-bar {
-    position: fixed;
-    left: 12px;
-    right: 12px;
-    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
-    z-index: 9991;
+    position: sticky;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    margin-top: 12px;
+    z-index: 40;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -3575,6 +3585,22 @@ body.tt-ops-modal-open,
     border-radius: 14px;
     padding: 10px 14px;
     box-shadow: 0 8px 24px rgba(17, 24, 39, 0.14);
+  }
+  .ops-do-wrap .ops-label,
+.ops-do-shell .ops-label,
+:where(#tt-ops-root) .ops-do-wrap .ops-label,
+:where(#tt-ops-root) .ops-do-shell .ops-label,
+:where(#tt-ops-root) .ops-v58-quick .ops-label {
+  justify-content: flex-start !important;
+  gap: 4px;
+}
+
+.ops-do-svc-head {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .ops-do-svc-title-btn {
+    white-space: nowrap;
   }
 
   .ops-do-mobile-bar-left {
@@ -8820,13 +8846,15 @@ body.tt-ops-modal-open,
   }
 
   :where(#tt-ops-root) .ops-do-email-field {
+    display: flex;
     flex-direction: row;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
   }
 
   :where(#tt-ops-root) .ops-do-email-field .ops-label {
     margin: 0;
+    min-width: 24px;
     white-space: nowrap;
     flex-shrink: 0;
   }

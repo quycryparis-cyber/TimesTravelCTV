@@ -734,10 +734,16 @@ const V10_STYLE_TEXT = `
   font-weight: 600;
   white-space: nowrap;
 }
+.ops-qv10-shell.ops-v58-quick .ops-label {
+  justify-content: flex-start !important;
+  gap: 4px;
+}
 .ops-qv10-shell.ops-v58-quick .ops-qv10-layout {
-  display: flex;
+  display: flex !important;
   flex-direction: column;
+  align-items: stretch !important;
   gap: 12px;
+  width: 100%;
 }
 .ops-qv10-shell.ops-v58-quick .ops-v58-services-list {
   display: flex;
@@ -1084,13 +1090,15 @@ const V10_STYLE_TEXT = `
     align-items: center;
   }
   .ops-qv10-shell.ops-v58-quick .ops-qv10-room-box.is-single-bed-row .ops-qv10-room-name-col > div:first-child,
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-room-box.is-single-bed-row .ops-qv10-room-name-col > label,
+  .ops-qv10-shell.ops-v58-quick .ops-qv10-room-box.is-single-bed-row .ops-qv10-room-name-col > .ops-label,
   .ops-qv10-shell.ops-v58-quick .ops-qv10-room-box.is-single-bed-row .ops-qv10-room-qty-col > label,
   .ops-qv10-shell.ops-v58-quick .ops-qv10-room-box.is-single-bed-row .ops-v58-room-nights-col > label,
   .ops-qv10-shell.ops-v58-quick .ops-qv10-room-box.is-single-bed-row .ops-qv10-bed-type-col > label,
   .ops-qv10-shell.ops-v58-quick .ops-qv10-room-box.is-single-bed-row .ops-qv10-extrabed-col > label,
   .ops-qv10-shell.ops-v58-quick .ops-qv10-room-box.is-single-bed-row .ops-qv10-sell-col > label,
   .ops-qv10-shell.ops-v58-quick .ops-qv10-room-box.is-single-bed-row .ops-qv10-net-col > label {
-    display: none;
+    display: none !important;
   }
   .ops-qv10-shell.ops-v58-quick .ops-qv10-room-box.is-single-bed-row [data-room-calc-line="true"],
   .ops-qv10-shell.ops-v58-quick .ops-qv10-room-box.is-single-bed-row [data-sell-breakdown="true"],
@@ -1112,8 +1120,9 @@ const V10_STYLE_TEXT = `
     color: #111827;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-email-note-row {
+    width: 100%;
     grid-template-columns: minmax(0, 2.2fr) minmax(260px, 1fr);
-    align-items: stretch;
+    align-items: start;
   }
   .ops-qv10-shell.ops-v58-quick .ops-v58-email-grid {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -6114,7 +6123,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     if (loading) ui.sellInput.placeholder = 'Đang tra giá...';
     else if (lookup && lookup.ok && !lookup.isUniformRate && line.sellSource === 'auto') ui.sellInput.placeholder = 'Giá theo từng đêm';
     else if (lookup && !lookup.ok && !locked) ui.sellInput.placeholder = 'Chưa có giá';
-    else ui.sellInput.placeholder = 'Nhập giá bán hoặc tự tra bảng giá';
+    else ui.sellInput.placeholder = 'VD: 3.000.000';
 
     // V10 + M09-D Mint Multiplication Pill: "2 phòng × 2 đêm" (left) | "14.800.000đ" (right)
     if (qtyValid && nightsValid && total !== null) {
