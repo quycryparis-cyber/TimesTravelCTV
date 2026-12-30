@@ -1084,3 +1084,84 @@ test('v6.11.59 M34.01 [TC06]: Policy hygiene — Zero Unicode Emoji, Zero Extern
     }
   }
 });
+
+test('v6.11.59 M34.01 [TC07]: projectPublicTrackSafeRequest returns both authorRole & senderType (guest/customer/ctv/staff) and ctv_list_my_requests preserves Pilot confirm/replies/source fields', async () => {
+  const edgeAuth = await importEsm('functions', '_lib', 'edgeAuth.js');
+  const gmailAdapter = await importEsm('functions', '_lib', 'opsGmailAdapter.js');
+  const core = await importEsm('functions', '_lib', 'ctvRequestsCore.js');
+  edgeAuth.clearEdgeAuthCachesForTest();
+
+  const projected = core.projectPublicTrackSafeRequest({
+    requestId: 'req_proj_01',
+    shortCode: 'GIA0950',
+    sourceType: 'RETAIL',
+    hotelName: 'Six Senses Ninh Van Bay',
+    status: 'Đã báo giá',
+    publicReplies: [
+      { replyId: 'r1', body: 'Sales báo giá', authorRole: 'staff', senderType: 'staff', authorName: 'Sales Hoa', createdAt: '2026-12-30T08:00:00Z' },
+      { replyId: 'r2', body: 'Khách lẻ hỏi thêm', authorRole: 'guest', senderType: 'customer', authorName: 'Khách A', createdAt: '2026-12-30T08:05:00Z' },
+      { replyId: 'r3', body: 'CTV chốt đơn', authorRole: 'ctv', senderType: 'ctv', authorName: 'CTV B', createdAt: '2026-12-30T08:10:00Z' },
+      { replyId: 'r4', body: 'Ghi chú nội bộ ẩn', internalOnly: true, authorRole: 'staff' }
+    ]
+  }, 'req_proj_01');
+
+  assert.equal(projected.publicReplies.length, 3, 'Internal reply must be filtered out');
+  assert.deepEqual(
+    projected.publicReplies.map((r) => ({ authorRole: r.authorRole, senderType: r.senderType })),
+    [
+      { authorRole: 'staff', senderType: 'staff' },
+      { authorRole: 'guest', senderType: 'customer' },
+      { authorRole: 'ctv', senderType: 'ctv' }
+    ]
+  );
+
+  // Verify handleCtvMyRequests (Pilot listMyPilotRequests) preserves publicReplies, customerConfirmed, customerConfirmedAt, sourceType, sourceLabel
+  const db = makeFullMockPlatform(edgeAuth);
+  await seedSystemMailboxAndDevices(db, gmailAdapter, { dataEnv: 'pilot' });
+  db.setDoc('ops_pilot_ctv_requests/REQ_PILOT_RELOAD_1', {
+    requestId: 'REQ_PILOT_RELOAD_1',
+    shortCode: 'GIA0951',
+    requestCode: 'GIA0951',
+    dataEnv: 'pilot',
+    isPilotTest: true,
+    ctvUid: 'uid-ctv-pilot-1',
+    ctvEmail: 'ctv-pilot@example.com',
+    hotelName: '[TEST] Pilot Resort',
+    status: 'Khách đã chốt — chờ Sales xử lý',
+    sourceType: 'CTV',
+    sourceLabel: 'CTV',
+    customerConfirmed: true,
+    customerConfirmedAt: '2026-12-30T09:12:00Z',
+    publicReplies: [
+      { replyId: 'pr1', body: 'Sales xác nhận còn phòng', authorRole: 'staff', senderType: 'staff', authorName: 'Sales Hoa', createdAt: '2026-12-30T09:00:00Z' },
+      { replyId: 'pr2', body: 'CTV chốt đơn nhé', authorRole: 'ctv', senderType: 'ctv', authorName: 'CTV Pilot', createdAt: '2026-12-30T09:12:00Z' }
+    ],
+    internalNotes: [{ noteId: 'in1', body: 'SECRET_PILOT_NET', internalOnly: true }],
+    createdAt: '2026-12-30T08:30:00Z'
+  });
+
+  const ctvJwt = await mintJwt(edgeAuth, { uid: 'uid-ctv-pilot-1', email: 'ctv-pilot@example.com', name: 'CTV Pilot', role: 'ctv' });
+  const myReqRes = await core.handleCtvSelfReadRequests(
+    new Request('https://ctv.timestravel.vn/api/ops-orders', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ctvJwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'ctv_list_my_requests' })
+    }),
+    db.env,
+    { action: 'ctv_list_my_requests' },
+    'ctv_list_my_requests',
+    db.fetcher,
+    {}
+  );
+  assert.equal(myReqRes.status, 200);
+  const myReqJson = await myReqRes.json();
+  assert.equal(myReqJson.ok, true);
+  assert.equal(myReqJson.requests.length, 1);
+  const item = myReqJson.requests[0];
+  assert.equal(item.customerConfirmed, true);
+  assert.equal(item.customerConfirmedAt, '2026-12-30T09:12:00Z');
+  assert.equal(item.sourceType, 'CTV');
+  assert.equal(item.sourceLabel, 'CTV');
+  assert.equal(item.publicReplies.length, 2);
+  assert.equal(JSON.stringify(item).includes('SECRET_PILOT_NET'), false, 'Internal notes must never leak');
+});

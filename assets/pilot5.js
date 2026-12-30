@@ -10,6 +10,7 @@ import {
 import {FirestoreCatalog,SUPER_ADMIN_EMAIL,STAFF_ROLE_LABELS,AUTH_APPROVAL_STATUS,isCtvAccountApproved,canUnlockCtvVault,defaultAdminPermissions,DEFAULT_COMPANY_DIRECTORY,computeRoomNights} from '../src/FirestoreCatalog.js';
 import {normalizeDirectoryStaffList} from '../src/utils/StaffDirectoryRules.js';
 import {renderCtvDashboard} from '../src/views/CtvDashboard.js';
+import {parsePublicTrackQuery,renderPublicTrackRequestView} from '../src/views/CtvHub.js';
 import {renderSalesDashboard} from '../src/views/SalesDashboard.js';
 import {renderAdminDashboard} from '../src/views/AdminDashboard.js';
 import {renderRequestDetailActions} from '../src/views/RequestDetailActions.js';
@@ -258,8 +259,11 @@ export function persistReferralStaffCodeFromUrl(locOverride=null,storage=globalT
 
 export function readPublicTrackParams(locOverride=null){
  try{
-  const loc=locOverride||globalThis.location;
-  const sp=new URLSearchParams(String(loc?.search||''));
+  const rawSearch=typeof locOverride==='string'
+   ?locOverride
+   :String((locOverride||globalThis.location)?.search||'');
+  if(!rawSearch)return null;
+  const sp=new URLSearchParams(rawSearch);
   const track=String(sp.get('track')||'').trim();
   const token=String(sp.get('t')||'').trim();
   if(/^[A-Za-z0-9_-]{3,64}$/.test(track)&&/^[A-Za-z0-9_=-]{8,256}$/.test(token)){
@@ -273,6 +277,87 @@ export function readPublicTrackParams(locOverride=null){
 
 export function isPublicTrackRoute(locOverride=null){
  return Boolean(readPublicTrackParams(locOverride));
+}
+
+export async function mountPublicTrackOverlayIfNeeded({
+ locOverride=null,
+ doc=globalThis.document,
+ transport=null,
+ apiBaseUrl='',
+ onBackToPortal=null
+}={}){
+ const parsed=parsePublicTrackQuery(locOverride);
+ if(!parsed||!doc?.body)return null;
+ const gate=doc.getElementById('tt-auth-gate');
+ if(gate)gate.hidden=true;
+ try{doc.body.classList.remove('auth-locked');}catch(_){}
+ let overlay=doc.getElementById('tt-public-track-overlay');
+ if(!overlay){
+  overlay=doc.createElement('section');
+  overlay.id='tt-public-track-overlay';
+  overlay.className='tt-public-track-overlay';
+  overlay.setAttribute('data-public-track-overlay','1');
+  overlay.setAttribute('role','dialog');
+  overlay.setAttribute('aria-modal','true');
+  overlay.setAttribute('aria-label','Theo dõi hồ sơ Times Travel');
+  overlay.style.cssText='position:fixed;inset:0;z-index:9990;overflow-y:auto;background:rgba(15,23,42,0.55);padding:20px 12px;box-sizing:border-box';
+  doc.body.appendChild(overlay);
+ }
+ overlay.hidden=false;
+ const closeOverlay=()=>{
+  overlay.hidden=true;
+  try{overlay.remove();}catch(_){}
+  try{
+   const loc=locOverride&&typeof locOverride==='object'?locOverride:globalThis.location;
+   if(loc&&typeof globalThis.history?.replaceState==='function'){
+    const sp=new URLSearchParams(String(loc.search||''));
+    sp.delete('track');
+    sp.delete('t');
+    const qStr=sp.toString();
+    const nextUrl=String(loc.pathname||'/')+(qStr?'?'+qStr:'')+String(loc.hash||'');
+    globalThis.history.replaceState(globalThis.history.state,'',nextUrl);
+   }
+  }catch(_){}
+  if(typeof onBackToPortal==='function'){
+   try{onBackToPortal();}catch(_){}
+  }
+ };
+ const inner=doc.createElement('div');
+ inner.className='tt-public-track-overlay-inner';
+ inner.style.cssText='max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:8px';
+ const topBar=doc.createElement('div');
+ topBar.className='tt-public-track-overlay-bar';
+ topBar.style.cssText='display:flex;justify-content:flex-end';
+ const closeBtn=doc.createElement('button');
+ closeBtn.type='button';
+ closeBtn.className='action soft tt-public-track-close-btn';
+ closeBtn.setAttribute('data-public-track-close','1');
+ closeBtn.textContent='Đóng / Xem bảng giá';
+ closeBtn.onclick=closeOverlay;
+ topBar.appendChild(closeBtn);
+ const hostEl=doc.createElement('div');
+ hostEl.id='tt-public-track-host';
+ inner.append(topBar,hostEl);
+ overlay.replaceChildren(inner);
+ const effectiveTransport=typeof transport==='function'
+  ?transport
+  :(typeof initOpts?.fetcher==='function'?initOpts.fetcher:globalThis.fetch);
+ const viewHandle=await renderPublicTrackRequestView(hostEl,{
+  requestCode:parsed.requestCode,
+  trackToken:parsed.trackToken,
+  transport:effectiveTransport,
+  apiBaseUrl,
+  onBackToPortal:closeOverlay,
+  doc
+ });
+ return {
+  overlay,
+  host:hostEl,
+  requestCode:parsed.requestCode,
+  trackToken:parsed.trackToken,
+  close:closeOverlay,
+  viewHandle
+ };
 }
 
 export async function unsubscribeLocalPushSubscriptionSafe({nav=globalThis.navigator,timeoutMs=1500}={}){
@@ -2019,6 +2104,7 @@ async function dashboard(input={range:'today'}){
   const inputRange=input;
   const update=(a,body)=>activeRpc(a,body,{guest:false}).then(async r=>{await dashboard(inputRange);return r;}).catch(e=>{throw Error(errorText(e));});
   const actions={
+   getToken:()=>(typeof client?.auth?.currentUser?.getIdToken==='function'?client.auth.currentUser.getIdToken():Promise.resolve('')),
    openRequest:id=>openOrder(id,true),
    openPrices:()=>{if($('p5-account').open)$('p5-account').close();closeWorkspace();document.querySelector('[data-route=catalog]')?.click();},
    refresh:q=>dashboard(q),
@@ -2273,6 +2359,12 @@ export async function initP5(opts={}){
     globalThis.history.replaceState(globalThis.history.state,'','/KLV'+(qStr?'?'+qStr:''));
    }
   }catch(_){}
+ }
+ if(!isKlvEntryRoute()&&isPublicTrackRoute()){
+  mountPublicTrackOverlayIfNeeded({
+   transport:typeof opts.fetcher==='function'?opts.fetcher:undefined,
+   onBackToPortal:()=>{try{state();}catch(_){}}
+  }).catch(()=>{});
  }
 
  const getPilotDraftScope=()=>{

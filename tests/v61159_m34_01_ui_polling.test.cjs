@@ -678,7 +678,7 @@ test('v6.11.59 [7/8] OpsWorkspaceApp: KLV Push button (+ iOS guide + denied Fail
   handle.close();
 }));
 
-test('v6.11.59 [8/8] Policy Hygiene: ZERO Unicode Emoji & ZERO external CDN across all 7 owned files', () => {
+test('v6.11.59 [8/12] Policy Hygiene: ZERO Unicode Emoji & ZERO external CDN across all 7 owned files', () => {
   const ownedFiles = [
     'src/utils/OpsClient.js',
     'src/views/SharedBookingRequestModal.js',
@@ -696,3 +696,357 @@ test('v6.11.59 [8/8] Policy Hygiene: ZERO Unicode Emoji & ZERO external CDN acro
     assert.equal(cdnHit, null, `Forbidden external CDN in ${rel}: ${cdnHit ? cdnHit[0] : ''}`);
   }
 });
+
+test('v6.11.59 [9/12] Bearer Auth integration: CtvHub user.getToken fallback & pilot5.js -> CtvDashboard actions.getToken', withDom(async (win, doc) => {
+  const { renderCtvCorner, createCtvStore } = await importEsm('src', 'views', 'CtvHub.js');
+  const { renderCtvDashboard } = await importEsm('src', 'views', 'CtvDashboard.js');
+
+  // 1) CtvHub omits getAuthToken -> MUST fallback to user.getToken() and send Authorization: Bearer
+  const hubNetCalls = [];
+  const hostHub = doc.createElement('div');
+  doc.body.appendChild(hostHub);
+  renderCtvCorner(hostHub, {
+    store: createCtvStore(),
+    initialTab: 'orders',
+    user: {
+      uid: 'uid_ctv_bearer_1',
+      name: 'CTV Bearer',
+      email: 'ctv-bearer@example.com',
+      getToken: async () => 'ctv-id-token-from-user-fn'
+    },
+    remoteRequests: [
+      {
+        requestId: 'req_bearer_01',
+        shortCode: 'GIA0301',
+        hotelName: 'Hyatt Regency Danang',
+        status: 'Đã báo giá',
+        createdAt: '2026-12-30T08:00:00Z'
+      }
+    ],
+    transport: async (url, init) => {
+      hubNetCalls.push({ url, headers: init.headers, body: JSON.parse(init.body || '{}') });
+      return new Response(JSON.stringify({ ok: true, status: 'Khách đã chốt — chờ Sales xử lý', createdAt: '2026-12-30T09:30:00Z' }), { status: 200 });
+    }
+  });
+
+  hostHub.querySelector('[data-ctv-order-toggle="1"]').click();
+  await tick(20);
+  hostHub.querySelector('[data-ctv-action="confirm-request"]').click();
+  await waitFor(() => hubNetCalls.length === 1, { label: 'CtvHub confirm network call' });
+  assert.equal(hubNetCalls[0].url, '/api/submit-ticket');
+  assert.equal(hubNetCalls[0].headers.Authorization, 'Bearer ctv-id-token-from-user-fn');
+  assert.equal(hubNetCalls[0].body.action, 'ctv_confirm_request');
+
+  const ta = hostHub.querySelector('[data-ctv-reply-input="1"]');
+  ta.value = 'Gửi mình mã QR đặt cọc nhé.';
+  ta.dispatchEvent(new win.Event('input', { bubbles: true }));
+  hostHub.querySelector('[data-ctv-action="send-reply"]').click();
+  await waitFor(() => hubNetCalls.length === 2, { label: 'CtvHub reply network call' });
+  assert.equal(hubNetCalls[1].headers.Authorization, 'Bearer ctv-id-token-from-user-fn');
+  assert.equal(hubNetCalls[1].body.action, 'ctv_reply_request');
+
+  // 2) CtvDashboard default transport uses actions.getToken() AND pilot5.js passes getToken in dashboard()
+  const pilot5Src = read('assets/pilot5.js');
+  assert.match(
+    pilot5Src,
+    /getToken:\s*\(\)\s*=>\s*\(typeof client\?\.auth\?\.currentUser\?\.getIdToken\s*===\s*'function'\s*\?\s*client\.auth\.currentUser\.getIdToken\(\)\s*:\s*Promise\.resolve\(''\)\)/,
+    'assets/pilot5.js dashboard() must wire getToken into actions for CtvDashboard'
+  );
+
+  const dashNetCalls = [];
+  const hostDash = doc.createElement('div');
+  doc.body.appendChild(hostDash);
+  renderCtvDashboard(hostDash, {
+    data: {
+      role: 'ctv',
+      user: { uid: 'uid_ctv_bearer_2', email: 'ctv2@example.com' },
+      requests: [
+        {
+          requestId: 'req_dash_bearer_02',
+          shortCode: 'GIA0302',
+          hotelName: 'Naman Retreat',
+          status: 'Đã báo giá',
+          createdAt: '2026-12-30T08:15:00Z'
+        }
+      ],
+      vouchers: []
+    },
+    actions: {
+      getToken: async () => 'dash-id-token-xyz',
+      transport: async (url, init) => {
+        dashNetCalls.push({ url, headers: init.headers, body: JSON.parse(init.body || '{}') });
+        return new Response(JSON.stringify({ ok: true, status: 'Khách đã chốt — chờ Sales xử lý', createdAt: '2026-12-30T09:35:00Z' }), { status: 200 });
+      }
+    }
+  });
+
+  hostDash.querySelector('[data-ctv-action="confirm-request"]').click();
+  await waitFor(() => dashNetCalls.length === 1, { label: 'CtvDashboard confirm call' });
+  assert.equal(dashNetCalls[0].headers.Authorization, 'Bearer dash-id-token-xyz');
+  assert.equal(dashNetCalls[0].body.action, 'ctv_confirm_request');
+
+  const dTa = hostDash.querySelector('[data-ctv-reply-input="1"]');
+  dTa.value = 'Nhờ kiểm tra giúp nhận phòng sớm.';
+  hostDash.querySelector('[data-ctv-action="send-reply"]').click();
+  await waitFor(() => dashNetCalls.length === 2, { label: 'CtvDashboard reply call' });
+  assert.equal(dashNetCalls[1].headers.Authorization, 'Bearer dash-id-token-xyz');
+  assert.equal(dashNetCalls[1].body.action, 'ctv_reply_request');
+}));
+
+test('v6.11.59 [10/12] Auto-boot ?track=&t= overlay via pilot5.js mounts immediately without login & closes cleanly', withDom('https://ctv.timestravel.vn/?track=GIA0777&t=GuestSecureToken9876', async (win, doc) => {
+  const { parsePublicTrackQuery } = await importEsm('src', 'views', 'CtvHub.js');
+  const pilot5 = await importEsm('assets', 'pilot5.js');
+
+  // parsePublicTrackQuery accepts BOTH Location object AND location.search string
+  assert.deepEqual(parsePublicTrackQuery(win.location.search), {
+    requestCode: 'GIA0777',
+    trackToken: 'GuestSecureToken9876'
+  });
+  assert.equal(pilot5.isPublicTrackRoute(win.location), true);
+  assert.equal(pilot5.isPublicTrackRoute(win.location.search), true);
+
+  // Seed a visible auth gate to verify public track hides it automatically
+  const gate = doc.createElement('section');
+  gate.id = 'tt-auth-gate';
+  gate.hidden = false;
+  doc.body.classList.add('auth-locked');
+  doc.body.appendChild(gate);
+
+  let closedCallbackCalled = 0;
+  const mounted = await pilot5.mountPublicTrackOverlayIfNeeded({
+    locOverride: win.location,
+    doc,
+    onBackToPortal: () => { closedCallbackCalled += 1; },
+    transport: async (url, init) => {
+      const body = JSON.parse(init.body || '{}');
+      assert.equal(body.action, 'get_public_track_request');
+      assert.equal(body.requestCode, 'GIA0777');
+      assert.equal(body.trackToken, 'GuestSecureToken9876');
+      return new Response(JSON.stringify({
+        ok: true,
+        request: {
+          requestId: 'req_ret_777',
+          shortCode: 'GIA0777',
+          sourceType: 'RETAIL',
+          sourceLabel: 'Khách lẻ',
+          hotelName: 'Sheraton Grand Danang',
+          status: 'Đã báo giá',
+          publicReplies: []
+        }
+      }), { status: 200 });
+    }
+  });
+
+  assert.ok(mounted, 'mountPublicTrackOverlayIfNeeded must return mounted handle');
+  assert.equal(gate.hidden, true, 'Auth gate must be hidden on public track route');
+  assert.equal(doc.body.classList.contains('auth-locked'), false, 'auth-locked must be removed');
+  assert.ok(doc.querySelector('[data-public-track-overlay="1"]'));
+  assert.ok(doc.querySelector('[data-public-track-view="1"]'));
+  assert.match(doc.querySelector('[data-public-track-overlay="1"]').textContent, /Sheraton Grand Danang/);
+  assert.ok(doc.querySelector('[data-ctv-action="confirm-request"]'), 'Must show Chốt đơn button immediately');
+  assert.ok(doc.querySelector('[data-ctv-action="send-reply"]'), 'Must show Gửi phản hồi button immediately');
+
+  const closeBtn = doc.querySelector('[data-public-track-close="1"]');
+  assert.ok(closeBtn, 'Must show Đóng / Xem bảng giá button');
+  closeBtn.click();
+  assert.equal(closedCallbackCalled, 1);
+  assert.equal(doc.querySelector('[data-public-track-overlay="1"]'), null, 'Overlay must be removed on close');
+
+  // Verify initP5 invokes mountPublicTrackOverlayIfNeeded on public track route
+  const pilot5Src = read('assets/pilot5.js');
+  assert.match(pilot5Src, /if\(!isKlvEntryRoute\(\)&&isPublicTrackRoute\(\)\)[\s\S]*?mountPublicTrackOverlayIfNeeded\(/);
+}));
+
+test('v6.11.59 [11/12] publicReplies contract parity: projectPublicTrackSafeRequest -> CtvHub / CtvDashboard / OpsCtvRequestsView recognize guest/customer/senderType bubbles', withDom(async (win, doc) => {
+  const core = await importEsm('functions', '_lib', 'ctvRequestsCore.js');
+  const { renderPublicTrackRequestView, renderCtvCorner, createCtvStore } = await importEsm('src', 'views', 'CtvHub.js');
+  const { renderCtvDashboard } = await importEsm('src', 'views', 'CtvDashboard.js');
+  const { renderOpsCtvRequestsView } = await importEsm('src', 'views', 'ops', 'OpsCtvRequestsView.js');
+
+  const projected = core.projectPublicTrackSafeRequest({
+    requestId: 'req_parity_1',
+    shortCode: 'GIA0808',
+    sourceType: 'RETAIL',
+    hotelName: 'Banyan Tree Lang Co',
+    status: 'Đã báo giá',
+    publicReplies: [
+      { replyId: 'r_staff', authorRole: 'staff', senderType: 'staff', authorName: 'Sales Hoa', body: 'Phòng còn trống nhé anh/chị.', createdAt: '2026-12-30T08:00:00Z' },
+      { replyId: 'r_guest', authorRole: 'guest', senderType: 'customer', authorName: 'Anh Nam', body: 'Mình muốn giữ 1 căn villa.', createdAt: '2026-12-30T08:10:00Z' },
+      { replyId: 'r_sender_only', senderType: 'customer', authorName: 'Chị Lan', body: 'Cho mình xin thêm ảnh phòng.', createdAt: '2026-12-30T08:15:00Z' },
+      { replyId: 'r_ctv', authorRole: 'ctv', senderType: 'ctv', authorName: 'CTV Minh', body: 'CTV xác nhận giữ chỗ.', createdAt: '2026-12-30T08:20:00Z' }
+    ]
+  }, 'req_parity_1');
+
+  assert.equal(projected.publicReplies.length, 4);
+  assert.equal(projected.publicReplies[0].authorRole, 'staff');
+  assert.equal(projected.publicReplies[0].senderType, 'staff');
+  assert.equal(projected.publicReplies[1].authorRole, 'guest');
+  assert.equal(projected.publicReplies[1].senderType, 'customer');
+  assert.equal(projected.publicReplies[2].authorRole, 'customer');
+  assert.equal(projected.publicReplies[2].senderType, 'customer');
+  assert.equal(projected.publicReplies[3].authorRole, 'ctv');
+  assert.equal(projected.publicReplies[3].senderType, 'ctv');
+
+  // 1) renderPublicTrackRequestView consumes projected payload directly
+  const trackHost = doc.createElement('div');
+  doc.body.appendChild(trackHost);
+  await renderPublicTrackRequestView(trackHost, {
+    requestCode: 'GIA0808',
+    trackToken: 'ValidToken12345678',
+    fetchTrackRequest: async () => ({ ok: true, request: projected })
+  });
+  const trackBubbles = [...trackHost.querySelectorAll('[data-public-track-replies="1"] .tt-req-reply')];
+  assert.equal(trackBubbles.length, 4);
+  assert.equal(trackBubbles[0].getAttribute('data-reply-role'), 'staff');
+  assert.equal(trackBubbles[1].getAttribute('data-reply-role'), 'customer');
+  assert.equal(trackBubbles[2].getAttribute('data-reply-role'), 'customer');
+  assert.equal(trackBubbles[3].getAttribute('data-reply-role'), 'customer');
+
+  // 2) CtvHub (renderCtvCorner) renders guest / senderType / client replies as is-ctv
+  const hubHost = doc.createElement('div');
+  doc.body.appendChild(hubHost);
+  renderCtvCorner(hubHost, {
+    store: createCtvStore(),
+    initialTab: 'orders',
+    user: { uid: 'uid_ctv_p', name: 'CTV P' },
+    remoteRequests: [
+      {
+        requestId: 'req_parity_hub',
+        shortCode: 'GIA0809',
+        hotelName: 'Banyan Tree Lang Co',
+        status: 'Đã báo giá',
+        publicReplies: [
+          { id: 'g1', authorRole: 'guest', authorName: 'Khách', body: 'Phản hồi vai guest' },
+          { id: 's1', senderType: 'customer', authorName: 'Khách 2', body: 'Phản hồi senderType customer' },
+          { id: 'c1', role: 'client', authorName: 'Khách 3', body: 'Phản hồi role client' }
+        ]
+      }
+    ]
+  });
+  hubHost.querySelector('[data-ctv-order-toggle="1"]').click();
+  await tick(20);
+  const hubBubbles = [...hubHost.querySelectorAll('[data-ctv-public-replies="1"] .tt-req-reply')];
+  assert.equal(hubBubbles.length, 3);
+  for (const b of hubBubbles) assert.equal(b.getAttribute('data-reply-role'), 'ctv');
+
+  // 3) CtvDashboard renders guest / senderType / client replies as is-ctv
+  const dashHost = doc.createElement('div');
+  doc.body.appendChild(dashHost);
+  renderCtvDashboard(dashHost, {
+    data: {
+      role: 'ctv',
+      user: { uid: 'uid_ctv_p' },
+      requests: [
+        {
+          requestId: 'req_parity_dash',
+          shortCode: 'GIA0810',
+          hotelName: 'Banyan Tree Lang Co',
+          status: 'Đã báo giá',
+          publicReplies: [
+            { id: 'g1', authorRole: 'guest', authorName: 'Khách', body: 'Guest reply on dashboard' },
+            { id: 's1', senderType: 'customer', authorName: 'Khách 2', body: 'SenderType reply on dashboard' }
+          ]
+        }
+      ],
+      vouchers: []
+    },
+    actions: {}
+  });
+  const dashBubbles = [...dashHost.querySelectorAll('[data-ctv-public-replies="1"] .tt-req-reply')];
+  assert.equal(dashBubbles.length, 2);
+  for (const b of dashBubbles) assert.equal(b.getAttribute('data-reply-role'), 'ctv');
+
+  // 4) OpsCtvRequestsView renders senderType-only & client replies as inbound
+  const opsHost = doc.createElement('div');
+  doc.body.appendChild(opsHost);
+  const opsHandle = renderOpsCtvRequestsView(opsHost, {
+    doc,
+    actor: { email: 'sales08@timestravel.vn', name: 'Ngọc Hoa', isSales: true },
+    statusFilter: 'all',
+    requests: [
+      {
+        requestId: 'req_parity_ops',
+        shortCode: 'GIA0811',
+        sourceType: 'RETAIL',
+        hotelName: 'Banyan Tree Lang Co',
+        status: 'Đã báo giá',
+        publicReplies: [
+          { replyId: 'p1', senderType: 'customer', authorName: 'Anh Nam', body: 'Khách nhắn qua senderType' },
+          { replyId: 'p2', authorRole: 'client', authorName: 'Chị Mai', body: 'Khách nhắn qua client' },
+          { replyId: 'p3', authorRole: 'staff', senderType: 'staff', authorName: 'Ngọc Hoa', body: 'Sales trả lời' }
+        ],
+        createdAt: '2026-12-30T08:00:00Z'
+      }
+    ]
+  });
+  opsHost.querySelector('[data-action="toggle-expand-detail"][data-request-id="req_parity_ops"]').click();
+  await tick(20);
+  const opsBubbles = [...opsHost.querySelectorAll('[data-ctv-expand-detail="req_parity_ops"] .tt-ctvr-bubble')];
+  assert.equal(opsBubbles.length, 3);
+  assert.equal(opsBubbles[0].getAttribute('data-reply-direction'), 'inbound');
+  assert.equal(opsBubbles[1].getAttribute('data-reply-direction'), 'inbound');
+  assert.equal(opsBubbles[2].getAttribute('data-reply-direction'), 'outbound');
+  opsHandle.destroy();
+}));
+
+test('v6.11.59 [12/12] assets/prompt4.js mappedPilotReqs preserves publicReplies, customerConfirmed, customerConfirmedAt, sourceType & sourceLabel on Pilot reload', withDom(async (win, doc) => {
+  const prompt4Src = read('assets/prompt4.js');
+  const mapIdx = prompt4Src.indexOf('const mappedPilotReqs=');
+  assert.ok(mapIdx > 0, 'mappedPilotReqs must exist in assets/prompt4.js');
+  const mapBlock = prompt4Src.slice(mapIdx, mapIdx + 2400);
+  assert.match(mapBlock, /publicReplies:\s*Array\.isArray\(pr\.publicReplies\)\s*\?\s*pr\.publicReplies\s*:\s*\[\]/);
+  assert.match(mapBlock, /customerConfirmed:\s*Boolean\(pr\.customerConfirmed\s*\|\|\s*pr\.customerConfirmedAt\)/);
+  assert.match(mapBlock, /customerConfirmedAt:\s*pr\.customerConfirmedAt\s*\|\|\s*''/);
+  assert.match(mapBlock, /sourceType:\s*pr\.sourceType\s*\|\|\s*'CTV'/);
+  assert.match(mapBlock, /sourceLabel:\s*pr\.sourceLabel/);
+
+  // Simulate exact Pilot reload payload feeding into mergeCtvUnifiedOrdersAndRequests + renderCtvCorner
+  const { renderCtvCorner, createCtvStore } = await importEsm('src', 'views', 'CtvHub.js');
+  const pr = {
+    requestId: 'req_pilot_reload_1',
+    shortCode: 'GIA0912',
+    hotelName: '[TEST] Pilot InterCon',
+    status: 'Khách đã chốt — chờ Sales xử lý',
+    customerConfirmed: true,
+    customerConfirmedAt: '2026-12-30T09:20:00Z',
+    sourceType: 'CTV',
+    sourceLabel: 'CTV',
+    publicReplies: [
+      { replyId: 'pr1', authorRole: 'staff', senderType: 'staff', authorName: 'Sales Pilot', body: 'Phòng Pilot còn trống.' },
+      { replyId: 'pr2', authorRole: 'ctv', senderType: 'ctv', authorName: 'CTV Pilot', body: 'Chị chốt luôn nhé.' }
+    ],
+    createdAt: '2026-12-30T08:00:00Z'
+  };
+  const mappedItem = {
+    id: pr.requestId,
+    requestId: pr.requestId,
+    shortCode: pr.shortCode,
+    requestCode: pr.shortCode,
+    hotelName: pr.hotelName,
+    status: pr.status,
+    publicReplies: Array.isArray(pr.publicReplies) ? pr.publicReplies : [],
+    customerConfirmed: Boolean(pr.customerConfirmed || pr.customerConfirmedAt),
+    customerConfirmedAt: pr.customerConfirmedAt || '',
+    sourceType: pr.sourceType || 'CTV',
+    sourceLabel: pr.sourceLabel || 'CTV',
+    createdAt: pr.createdAt,
+    isPilotTest: true,
+    dataEnv: 'pilot'
+  };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  renderCtvCorner(host, {
+    store: createCtvStore(),
+    initialTab: 'orders',
+    user: { uid: 'uid_pilot_ctv', name: 'CTV Pilot' },
+    remoteRequests: [mappedItem]
+  });
+  host.querySelector('[data-ctv-order-toggle="1"]').click();
+  await tick(20);
+  assert.ok(host.querySelector('[data-ctv-confirmed-badge="1"]'), 'Reloaded Pilot request must keep confirmed badge');
+  assert.equal(host.querySelector('[data-ctv-action="confirm-request"]'), null, 'Confirmed Pilot request must not re-show Chốt đơn');
+  const replyBubbles = [...host.querySelectorAll('[data-ctv-public-replies="1"] .tt-req-reply')];
+  assert.equal(replyBubbles.length, 2, 'Reloaded Pilot request must keep all 2-way publicReplies');
+  assert.equal(replyBubbles[0].getAttribute('data-reply-role'), 'staff');
+  assert.equal(replyBubbles[1].getAttribute('data-reply-role'), 'ctv');
+}));

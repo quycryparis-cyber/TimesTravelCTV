@@ -912,8 +912,8 @@ function buildDeliveryLogStrip(doc, req) {
 
 function isCustomerSideReply(rep) {
   if (!rep || typeof rep !== 'object') return false;
-  const role = String(rep.authorRole || rep.senderRole || rep.role || '').trim().toLowerCase();
-  if (role === 'ctv' || role === 'retail' || role === 'customer' || role === 'guest') return true;
+  const role = String(rep.authorRole || rep.senderType || rep.senderRole || rep.role || '').trim().toLowerCase();
+  if (role === 'guest' || role === 'ctv' || role === 'customer' || role === 'retail' || role === 'client') return true;
   return String(rep.direction || '').trim().toLowerCase() === 'inbound';
 }
 

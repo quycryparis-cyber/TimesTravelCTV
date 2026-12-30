@@ -3621,7 +3621,14 @@ export async function handleCtvSelfReadRequests(request, env, body, action, fetc
       requestType: resolveCtvRequestType3(d, primaryCollection),
       dataEnv
     });
-    if (safe) safeList.push(safe);
+    if (safe) {
+      const rawSrcType = String(d.sourceType || (d.ctvUid ? 'CTV' : 'RETAIL')).trim().toUpperCase();
+      safe.sourceType = rawSrcType === 'RETAIL' ? 'RETAIL' : 'CTV';
+      safe.sourceLabel = sanitizeOpsText(d.sourceLabel || (safe.sourceType === 'RETAIL' ? 'Khách lẻ' : 'CTV'), 40);
+      safe.customerConfirmed = Boolean(d.customerConfirmed === true || d.customerConfirmedAt || d.status === CTV_CUSTOMER_CONFIRMED_STATUS);
+      safe.customerConfirmedAt = String(d.customerConfirmedAt || '');
+      safeList.push(safe);
+    }
   }
   for (const doc of (Array.isArray(listedSupport?.docs) ? listedSupport.docs : [])) {
     const d = doc?.data && typeof doc.data === 'object' ? doc.data : {};
@@ -3638,7 +3645,14 @@ export async function handleCtvSelfReadRequests(request, env, body, action, fetc
       requestType: resolveCtvRequestType3(d, 'portal_support_requests'),
       dataEnv: normalizeSupportRequestEnv(d)
     });
-    if (safe) safeList.push(safe);
+    if (safe) {
+      const rawSrcType = String(d.sourceType || (d.ctvUid ? 'CTV' : 'RETAIL')).trim().toUpperCase();
+      safe.sourceType = rawSrcType === 'RETAIL' ? 'RETAIL' : 'CTV';
+      safe.sourceLabel = sanitizeOpsText(d.sourceLabel || (safe.sourceType === 'RETAIL' ? 'Khách lẻ' : 'CTV'), 40);
+      safe.customerConfirmed = Boolean(d.customerConfirmed === true || d.customerConfirmedAt || d.status === CTV_CUSTOMER_CONFIRMED_STATUS);
+      safe.customerConfirmedAt = String(d.customerConfirmedAt || '');
+      safeList.push(safe);
+    }
   }
 
   safeList.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || String(b.requestId || '').localeCompare(String(a.requestId || '')));
@@ -3901,15 +3915,34 @@ function projectPublicTrackSafeRequest(rawDoc = {}, requestId = '') {
   const sourceType = rawSourceType === 'RETAIL' ? 'RETAIL' : 'CTV';
   const sourceLabel = sanitizeOpsText(rawDoc.sourceLabel || (sourceType === 'RETAIL' ? 'Khách lẻ' : 'CTV'), 40);
   const rawReplies = Array.isArray(rawDoc.publicReplies) ? rawDoc.publicReplies : [];
+  const allowedReplyRoles = new Set(['ctv', 'customer', 'guest', 'staff']);
   const safeReplies = rawReplies
     .filter((entry) => entry && typeof entry === 'object' && entry.internalOnly !== true && entry.isInternal !== true && entry.visibleToCtv !== false)
-    .map((entry) => ({
-      replyId: sanitizeOpsText(entry.replyId || '', 64),
-      body: sanitizeOpsText(entry.body || entry.message || '', 2000),
-      senderType: sanitizeOpsText(entry.senderType || (entry.authorRole === 'ctv' || entry.authorRole === 'guest' ? entry.authorRole : 'staff'), 24),
-      authorName: sanitizeOpsText(entry.authorName || (entry.senderType === 'customer' ? 'Khách hàng' : 'Times Travel'), 80),
-      createdAt: String(entry.createdAt || '')
-    }));
+    .map((entry) => {
+      const rawAuthorRole = String(entry.authorRole || '').trim().toLowerCase();
+      const rawSenderType = String(entry.senderType || entry.senderRole || entry.role || '').trim().toLowerCase();
+      const authorRole = allowedReplyRoles.has(rawAuthorRole)
+        ? rawAuthorRole
+        : (rawAuthorRole === 'retail' || rawAuthorRole === 'client'
+          ? 'guest'
+          : (allowedReplyRoles.has(rawSenderType)
+            ? rawSenderType
+            : (rawSenderType === 'retail' || rawSenderType === 'client' ? 'guest' : 'staff')));
+      const senderType = allowedReplyRoles.has(rawSenderType)
+        ? rawSenderType
+        : (rawSenderType === 'retail' || rawSenderType === 'client'
+          ? 'customer'
+          : authorRole);
+      const isCustomerSide = authorRole !== 'staff' || senderType !== 'staff';
+      return {
+        replyId: sanitizeOpsText(entry.replyId || '', 64),
+        body: sanitizeOpsText(entry.body || entry.message || '', 2000),
+        authorRole: sanitizeOpsText(authorRole, 24),
+        senderType: sanitizeOpsText(senderType, 24),
+        authorName: sanitizeOpsText(entry.authorName || (isCustomerSide ? 'Khách hàng' : 'Times Travel'), 80),
+        createdAt: String(entry.createdAt || '')
+      };
+    });
   const statusStr = sanitizeOpsText(rawDoc.status || rawDoc.statusLabel || 'Mới nhận', 80);
   const linkedCode = cleanOpsDocId(rawDoc.linkedOrderCode || rawDoc.linkedOpsOrderCode || '', 48).toUpperCase();
   const isClosed = Boolean(
@@ -4613,4 +4646,4 @@ export async function dispatchCtvRequestAction(action, {
   return null;
 }
 
-export { resolveCtvRequestAssignee };
+export { resolveCtvRequestAssignee, projectPublicTrackSafeRequest };
