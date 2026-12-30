@@ -360,8 +360,11 @@ const TimesSheet = (() => {
   }
 
   const isPolicyStatementHeading = (rawText) => {
-    const s = norm(rawText || '').replace(/\s+/g, ' ').trim();
+    const s = norm(rawText || '').replace(/^[^A-Z0-9]+/, '').replace(/\s+/g, ' ').trim();
     if (!s) return false;
+    if (/^(?:CHUONG\s+TRINH\s+)?(?:KHUYEN\s+MAI|UU\s+DAI|PROMO(?:TION)?)\s+(?:KHONG\s+AP\s+DUNG|KHONG\s+DONG\s+THOI|KHONG\s+CONG\s+DON|KHONG\s+KET\s+HOP|CHI\s+AP\s+DUNG)\b/.test(s)) {
+      return true;
+    }
     if (/^(?:CHUONG\s+TRINH\s+DICH\s+VU\s+BAO\s+GOM|CHUONG\s+TRINH\s+(?:BAO\s+GOM|CHINH\s+SACH|UU\s+DAI\s+VA\s+CHINH\s+SACH)|DICH\s+VU\s+BAO\s+GOM(?:\s+VA\s+CHINH\s+SACH)?|GIA\s+BAO\s+GOM|DIEU\s+KIEN\s+AP\s+DUNG|CHINH\s+SACH\s+DOAN|THONG\s+TIN\s+LUU\s+TRU|GHI\s+CHU|CHINH\s+SACH(?:\s+NHU\s+HD|\s+NHU\s+HOP\s+DONG|\s+BAO\s+GOM|\s+AP\s+DUNG|\s+CHUNG|\s+HUY|\s+TRE\s+EM|\s+PHU\s+THU|\s+HOAN\s+HUY))\b/.test(s)) {
       return true;
     }
@@ -411,6 +414,7 @@ const TimesSheet = (() => {
     if (isPolicyStatementHeading(s)) {
       if (/^THONG\s+TIN\s+LUU\s+TRU\b/.test(s)) return 'checkin';
       if (/^CHINH\s+SACH\s+DOAN\b/.test(s)) return 'market';
+      if (/^(?:CHUONG\s+TRINH\s+)?(?:KHUYEN\s+MAI|UU\s+DAI|PROMO(?:TION)?)\s+(?:KHONG\s+AP\s+DUNG|KHONG\s+DONG\s+THOI|KHONG\s+CONG\s+DON|KHONG\s+KET\s+HOP|CHI\s+AP\s+DUNG)\b/.test(s)) return 'terms';
       if (/^UU\s+DAI\b/.test(s)) return 'early';
       if (/^GHI\s+CHU\b/.test(s)) return 'notes';
       return /\b(?:BAO\s+GOM|DICH\s+VU\s+BAO\s+GOM)\b/.test(s) ? 'includes' : 'terms';

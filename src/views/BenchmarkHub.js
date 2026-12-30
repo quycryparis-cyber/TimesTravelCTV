@@ -2033,6 +2033,188 @@ export function buildRateTables(part) {
   });
 }
 
+const PROGRAM_JUMP_EXCLUDE_RE = /\b(?:khong\s+ap\s+dung|ap\s+dung\s+dong\s+thoi|khong\s+cong\s+don|khong\s+ket\s+hop|luu\s+y|ghi\s+chu|dieu\s+kien\s+ap\s+dung|chinh\s+sach|hoan\s+huy)\b/i;
+const PROGRAM_JUMP_SUB_HINT_RE = /\d|\b(?:update|cap\s+nhat|ap\s+dung|hieu\s+luc|tu\s+ngay|giai\s+doan)\b/i;
+
+function isProgramBannerTitleCandidate(blk) {
+  if (!blk || blk.type !== 'program_banner') return false;
+  const raw = String(blk.text ?? '').trim();
+  if (!raw) return false;
+  if (/^[-•+*]\s/.test(raw)) return false;
+  const singleLine = raw.replace(/\s+/g, ' ').trim();
+  if (!singleLine || singleLine.length > 90) return false;
+  const folded = normalize(singleLine);
+  if (!folded || PROGRAM_JUMP_EXCLUDE_RE.test(folded)) return false;
+  return true;
+}
+
+function isRateDataTableBlock(blk) {
+  if (!blk || blk.type !== 'table') return false;
+  if (blk.isRoomRateTable === true) return true;
+  if (blk.isRoomRateTable === false) return false;
+  const rows = Array.isArray(blk.rows) ? blk.rows : [];
+  const hr = Number.isInteger(blk.hr) && blk.hr >= 0 ? blk.hr : 1;
+  if (rows.length <= hr) return false;
+  for (let r = hr; r < rows.length; r++) {
+    const row = rows[r];
+    if (!Array.isArray(row)) continue;
+    for (const cell of row) {
+      if (!cell) continue;
+      if (cell.m === 1) return true;
+      if (typeof cell.n === 'number' && Number.isFinite(cell.n) && cell.n >= 100000) return true;
+      if (/\b\d{1,3}(?:[.,]\d{3}){2,}\b/.test(String(cell.t || ''))) return true;
+    }
+  }
+  return false;
+}
+
+export function isRealProgramBannerForJumpBar(mirrorBlocks, bi) {
+  if (!Array.isArray(mirrorBlocks) || !Number.isInteger(bi) || bi < 0 || bi >= mirrorBlocks.length) {
+    return false;
+  }
+  if (!isProgramBannerTitleCandidate(mirrorBlocks[bi])) return false;
+  for (let k = bi + 1; k < mirrorBlocks.length; k++) {
+    const nxt = mirrorBlocks[k];
+    if (!nxt || !nxt.type) continue;
+    if (nxt.type === 'program_banner') {
+      if (isProgramBannerTitleCandidate(nxt)) return false;
+      continue;
+    }
+    if (nxt.type === 'table' && isRateDataTableBlock(nxt)) return true;
+  }
+  return false;
+}
+
+export function splitProgramJumpLabel(rawText) {
+  const cleanRaw = String(rawText ?? '').normalize('NFC').replace(/\r/g, '').trim();
+  if (!cleanRaw) return { main: '', sub: '' };
+
+  const lines = cleanRaw.split('\n').map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  if (lines.length === 2 && lines[0].length >= 4 && lines[0].length <= 56) {
+    const subCand = lines[1].replace(/^\((.+)\)$/, '$1').trim();
+    if (subCand.length >= 3 && subCand.length <= 42 && PROGRAM_JUMP_SUB_HINT_RE.test(normalize(subCand))) {
+      return { main: lines[0], sub: subCand };
+    }
+  }
+
+  const single = lines.join(' ').trim();
+  const parenMatch = /^(.+?)\s*\(([^()]{2,42})\)\s*$/.exec(single);
+  if (parenMatch) {
+    const main = parenMatch[1].trim();
+    const sub = parenMatch[2].trim();
+    if (main.length >= 4 && PROGRAM_JUMP_SUB_HINT_RE.test(normalize(sub))) {
+      return { main, sub };
+    }
+  }
+
+  const sepMatch = /^(.+?)\s*(?:[·•—–|]| - )\s*(.+)$/.exec(single);
+  if (sepMatch) {
+    const main = sepMatch[1].trim();
+    const sub = sepMatch[2].trim();
+    if (main.length >= 4 && sub.length >= 3 && sub.length <= 42 && PROGRAM_JUMP_SUB_HINT_RE.test(normalize(sub))) {
+      return { main, sub };
+    }
+  }
+
+  return { main: single, sub: '' };
+}
+
+export function measureFixedHeaderOffset(doc = globalThis.document, win = globalThis.window) {
+  let maxStickyBottom = 0;
+  let fallbackHeightSum = 0;
+  if (doc && typeof doc.querySelectorAll === 'function') {
+    const bars = doc.querySelectorAll(
+      '.tt-roleplay-banner:not([hidden]), .prompt4 .mast, header.mast, .tt-mast-ql, header.tt-mast-ql, .tt-sticky-backbar, .tt-topbar, [data-tt-sticky-header="1"]'
+    );
+    for (const node of bars) {
+      if (!node || node.hidden || node.getAttribute?.('aria-hidden') === 'true') continue;
+      const style = win && typeof win.getComputedStyle === 'function'
+        ? win.getComputedStyle(node)
+        : null;
+      if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+      const pos = String(style?.position || '').trim().toLowerCase();
+      if (pos && pos !== 'sticky' && pos !== 'fixed') continue;
+      const rect = typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null;
+      const rectH = rect && Number.isFinite(rect.height) ? rect.height : 0;
+      const offsetH = Number(node.offsetHeight || 0);
+      const h = rectH > 0 ? rectH : offsetH;
+      if (h <= 0 || h > 240) continue;
+      if (rect && rectH > 0) {
+        if (Number.isFinite(rect.top) && Number.isFinite(rect.bottom) && rect.top >= -4 && rect.bottom > 0 && rect.bottom <= 260) {
+          maxStickyBottom = Math.max(maxStickyBottom, rect.bottom);
+        }
+      } else {
+        fallbackHeightSum += h;
+      }
+    }
+  }
+  const headerHeight = maxStickyBottom > 0 ? maxStickyBottom : fallbackHeightSum;
+  return Math.round(headerHeight + 12);
+}
+
+export function scrollToProgramTarget(targetEl, scrollHost = null, { doc = globalThis.document, win = globalThis.window } = {}) {
+  if (!targetEl) return;
+  const offset = measureFixedHeaderOffset(doc, win);
+
+  let scrolledHost = false;
+  try {
+    if (
+      scrollHost &&
+      scrollHost.scrollHeight > scrollHost.clientHeight + 8 &&
+      typeof scrollHost.getBoundingClientRect === 'function' &&
+      typeof targetEl.getBoundingClientRect === 'function'
+    ) {
+      const hostStyle = win && typeof win.getComputedStyle === 'function'
+        ? win.getComputedStyle(scrollHost)
+        : null;
+      const ovY = String(hostStyle?.overflowY || scrollHost.style?.overflowY || '').trim().toLowerCase();
+      if (!hostStyle || ovY === 'auto' || ovY === 'scroll') {
+        const hostRect = scrollHost.getBoundingClientRect();
+        const targetRect = targetEl.getBoundingClientRect();
+        const padInsideHost = Math.max(12, offset - Math.max(0, hostRect.top));
+        const relTop = Math.max(
+          0,
+          Math.round((Number(scrollHost.scrollTop) || 0) + (targetRect.top - hostRect.top) - padInsideHost)
+        );
+        if (typeof scrollHost.scrollTo === 'function') {
+          scrollHost.scrollTo({ top: relTop, behavior: 'smooth' });
+        } else {
+          scrollHost.scrollTop = relTop;
+        }
+        scrolledHost = true;
+      }
+    }
+  } catch (_) {
+    scrolledHost = false;
+  }
+
+  let scrolledByWindow = false;
+  try {
+    if (
+      !scrolledHost &&
+      win &&
+      typeof win.scrollTo === 'function' &&
+      typeof targetEl.getBoundingClientRect === 'function'
+    ) {
+      const rect = targetEl.getBoundingClientRect();
+      const currentY = Number(win.scrollY ?? win.pageYOffset ?? doc?.documentElement?.scrollTop ?? 0) || 0;
+      const targetTop = Math.max(0, Math.round(rect.top + currentY - offset));
+      win.scrollTo({ top: targetTop, behavior: 'smooth' });
+      scrolledByWindow = true;
+    }
+  } catch (_) {
+    scrolledByWindow = false;
+  }
+
+  if (!scrolledHost && !scrolledByWindow && typeof targetEl.scrollIntoView === 'function') {
+    try {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (_) {
+      try { targetEl.scrollIntoView(true); } catch (_) {}
+    }
+  }
+}
+
 export function createBenchmarkHub(host, opts) {
   const resolveHubSalesContext = () => {
     const u = (typeof opts.getUser === 'function' ? opts.getUser() : null) || {};
@@ -5702,29 +5884,6 @@ export function createBenchmarkHub(host, opts) {
     }
   }
 
-  function measureFixedHeaderOffset() {
-    let headerHeight = 0;
-    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
-      const bars = document.querySelectorAll('header.mast, header.tt-mast-ql, .tt-sticky-backbar, .tt-topbar, [data-tt-sticky-header="1"]');
-      for (const node of bars) {
-        if (!node || node.hidden) continue;
-        const style = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
-          ? window.getComputedStyle(node)
-          : null;
-        if (style && style.display === 'none') continue;
-        const rect = typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null;
-        const h = rect && Number.isFinite(rect.height) && rect.height > 0 ? rect.height : Number(node.offsetHeight || 0);
-        if (h <= 0 || h > 220) continue;
-        if (rect && Number.isFinite(rect.bottom) && rect.top >= -2 && rect.bottom > 0 && rect.bottom <= 220) {
-          headerHeight = Math.max(headerHeight, rect.bottom);
-        } else {
-          headerHeight += h;
-        }
-      }
-    }
-    return Math.round(headerHeight + 12);
-  }
-
   function scrollToHotelRatesAnchor(detailBody, scrollHost = null) {
     const runScroll = () => {
       const anchor = (detailBody && typeof detailBody.querySelector === 'function'
@@ -7760,8 +7919,17 @@ export function createBenchmarkHub(host, opts) {
           mirrorWrap.append(banner);
           const singleTitle = cleanUi(blk.text);
           curTitle = singleTitle || curTitle;
-          const shortLbl = curTitle.length > 26 ? curTitle.slice(0, 26).trim() + '…' : curTitle;
-          progAnchors.push({ sec: banner, secId, kindKey: 'mirror', label: shortLbl, title: curTitle });
+          if (isRealProgramBannerForJumpBar(mirrorBlocks, bi)) {
+            const labelParts = splitProgramJumpLabel(bannerTxt || singleTitle || curTitle);
+            progAnchors.push({
+              sec: banner,
+              secId,
+              kindKey: 'mirror',
+              label: labelParts.main || singleTitle || curTitle,
+              subLabel: labelParts.sub || '',
+              title: singleTitle || curTitle
+            });
+          }
         } else if (blk.type === 'section_header') {
           const barCls = !firstPolicyAnchorSet ? 'tt-policies-anchor tt-sheet-sec-bar tt-mirror-sec-bar' : 'tt-sheet-sec-bar tt-mirror-sec-bar';
           firstPolicyAnchorSet = true;
@@ -7834,8 +8002,19 @@ export function createBenchmarkHub(host, opts) {
         sec.id = secId;
         if (tables.length) {
           const kindKey = String(p.kind || 'other').toLowerCase();
-          const shortLbl = progKindLabels[kindKey] || 'Bảng giá';
-          progAnchors.push({ sec, secId, kindKey, label: shortLbl, title: cleanUi(p.title) });
+          const cleanTitle = cleanUi(p.title);
+          const baseTitle = cleanTitle || progKindLabels[kindKey] || 'Bảng giá';
+          if (!PROGRAM_JUMP_EXCLUDE_RE.test(normalize(baseTitle))) {
+            const labelParts = splitProgramJumpLabel(baseTitle);
+            progAnchors.push({
+              sec,
+              secId,
+              kindKey,
+              label: labelParts.main || baseTitle,
+              subLabel: labelParts.sub || '',
+              title: baseTitle
+            });
+          }
         }
 
         if (tables.length) {
@@ -7917,19 +8096,35 @@ export function createBenchmarkHub(host, opts) {
     }
 
     if (progAnchors.length >= 2) {
+      jumpBar.setAttribute('role', 'region');
+      jumpBar.setAttribute('aria-label', 'Chọn chương trình');
+      const jumpTitle = el('div', 'CHỌN CHƯƠNG TRÌNH', 'tt-prog-jump-title');
+      const jumpList = el('div', undefined, 'tt-prog-jump-list');
+      jumpBar.append(jumpTitle, jumpList);
+
       const seenLabels = new Map();
-      for (const a of progAnchors) {
-        const cnt = (seenLabels.get(a.label) || 0) + 1;
-        seenLabels.set(a.label, cnt);
-        const btnText = cnt > 1 ? `${a.label} (${cnt})` : a.label;
-        const jb = btn(btnText, () => {
-          jumpBar.querySelectorAll('.tt-prog-jump-btn').forEach(b => b.classList.remove('active'));
+      progAnchors.forEach((a, idx) => {
+        const dedupeKey = `${a.label}||${a.subLabel || ''}`;
+        const cnt = (seenLabels.get(dedupeKey) || 0) + 1;
+        seenLabels.set(dedupeKey, cnt);
+        const mainText = cnt > 1 ? `${a.label} (${cnt})` : a.label;
+        const jb = btn(undefined, () => {
+          jumpList.querySelectorAll('.tt-prog-jump-btn').forEach(b => {
+            b.classList.remove('active');
+            b.setAttribute('aria-pressed', 'false');
+          });
           jb.classList.add('active');
-          a.sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }, 'tt-prog-jump-btn');
+          jb.setAttribute('aria-pressed', 'true');
+          scrollToProgramTarget(a.sec, rightPane);
+        }, idx === 0 ? 'tt-prog-jump-btn active' : 'tt-prog-jump-btn');
+        jb.setAttribute('aria-pressed', idx === 0 ? 'true' : 'false');
         jb.title = a.title;
-        jumpBar.append(jb);
-      }
+        jb.append(el('span', mainText, 'tt-prog-jump-main'));
+        if (a.subLabel) {
+          jb.append(el('span', a.subLabel, 'tt-prog-jump-sub'));
+        }
+        jumpList.append(jb);
+      });
     } else {
       jumpBar.remove();
     }
