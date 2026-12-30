@@ -1,6 +1,6 @@
 {
-  "version": "6.11.60",
-  "releasedAt": "2026-12-30T18:45:00+07:00",
-  "updatedAt": "2026-12-30T11:45:00.000Z",
-  "notes": "v6.11.60 (Nghiệm thu Thẻ 34 + M35.05 + M35.06 + Chọn chương trình): M35.05 đồng bộ & tự điền TO/CC NCC cho cả Đã xác minh và Chốt theo Sales (giữ nguyên nhãn, lọc sạch nội bộ/tài chính/đại lý/trùng TO); Khối Chọn chương trình Cổng CTV Desktop/Mobile lọc ghi chú, không cụt tên/năm, bù sticky header; M35.06 dời nút Gửi email Mobile xuống dưới TO/CC, 2 tab Gửi NCC | Gửi khách không rò QR, khung Tạo QR inline xổ tại chỗ (chốt 17:17) khóa cứng STK 9991995119999; Cập nhật mẫu Push 5 sự kiện Sales (chốt 17:34)."
+  "version": "6.11.61",
+  "releasedAt": "2026-12-30T20:15:00+07:00",
+  "updatedAt": "2026-12-30T13:15:00.000Z",
+  "notes": "v6.11.61 (Phòng thử nghiệm TEST cô lập Pilot Sandbox & Vá tràn ngang Mobile 390px): Bổ sung Phòng thử nghiệm TEST cô lập 6 ca + Dọn sạch 1 chạm trong Quản lý -> Cài đặt & Go-Live (0 giao dịch thật, 0 email khách thật, 100% dữ liệu cô lập Pilot, bắn thử Push thật ra điện thoại Sales mục tiêu cho đủ 5 sự kiện + kiểm chứng phiếu thu QR, CK thường sau đối soát, cộng điểm QR và QR cũ REPLACED -> PTC); vá badge Đã bàn giao CODE, header Hướng dẫn Dashboard và thanh cuộn ngang/padding đáy trang chi tiết khách sạn trên Mobile 390x844."
 }
