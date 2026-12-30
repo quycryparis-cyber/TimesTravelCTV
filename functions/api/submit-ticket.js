@@ -41,6 +41,7 @@ import {
   resolveCtvRequestShortPrefix,
   formatCtvRequestShortCode,
   resolveCtvRequestAssignee,
+  normalizeCanonicalStaffId,
   normalizeUnicodeNfc,
   cleanOpsDocId,
   sanitizeOpsText
@@ -195,9 +196,18 @@ function normalizeChannel(raw) {
 
 function isDepartedOrInactiveAdmin(rec) {
   if (!rec || typeof rec !== 'object') return false;
-  if (rec.active === false || rec.departed === true) return true;
-  const st = String(rec.status || '').trim().toUpperCase();
-  return st === 'INACTIVE' || st === 'DEPARTED' || st === 'REVOKED' || st === 'LEFT';
+  if (
+    rec.active === false
+    || rec.departed === true
+    || rec.isDeleted === true
+    || rec.isHistoricalDeparted === true
+    || rec.readOnlyHistory === true
+  ) return true;
+  const st = String(rec.status || rec.trangThai || rec.employmentStatus || '').trim().toUpperCase();
+  return [
+    'INACTIVE', 'DEPARTED', 'REVOKED', 'LEFT', 'PAUSED', 'RESIGNED', 'LOCKED',
+    'ĐÃ NGHỈ', 'DA NGHI', 'NGHỈ VIỆC', 'NGHI VIEC', 'TẠM NGHỈ', 'TAM NGHI'
+  ].includes(st);
 }
 
 async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) {
@@ -206,36 +216,122 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
     160
   ).toLowerCase();
   let candidateName = sanitizeNfcNoNetText(body?.assignedSalesName || body?.supporterName || '', 100);
+  let candidateStaffId = normalizeCanonicalStaffId(
+    body?.assignedSalesStaffId || body?.referredBySalesStaffId || body?.salesStaffId || ''
+  );
   let branchCode = '';
 
   const explicitAdminQueue = body?.routeToAdminQueue === true || candidateEmail === '__admin_queue__';
   if (explicitAdminQueue) {
     candidateEmail = '';
     candidateName = '';
+    candidateStaffId = '';
   }
 
-  if (!candidateEmail && ctvUid && !explicitAdminQueue) {
+  if ((!candidateEmail || !candidateStaffId) && ctvUid && !explicitAdminQueue) {
     const userDoc = await fsGetDoc(env, saToken, 'portal_users', ctvUid, fetcher).catch(() => null);
-    const userSupporter = sanitizeOpsText(
-      userDoc?.data?.assignedSalesEmail || userDoc?.data?.supporterEmail || userDoc?.data?.supportSalesEmail || '',
-      160
-    ).toLowerCase();
-    if (userSupporter) {
-      candidateEmail = userSupporter;
-      if (!candidateName && (userDoc?.data?.assignedSalesName || userDoc?.data?.supporterName)) {
-        candidateName = sanitizeNfcNoNetText(userDoc.data.assignedSalesName || userDoc.data.supporterName, 100);
+    if (userDoc?.data) {
+      if (!candidateEmail) {
+        candidateEmail = sanitizeOpsText(
+          userDoc.data.assignedSalesEmail
+          || userDoc.data.supporterEmail
+          || userDoc.data.supportSalesEmail
+          || userDoc.data.referredBySalesEmail
+          || userDoc.data.referredByEmail
+          || '',
+          160
+        ).toLowerCase();
       }
-    } else {
+      if (!candidateName && (userDoc.data.assignedSalesName || userDoc.data.supporterName || userDoc.data.referredBySalesName)) {
+        candidateName = sanitizeNfcNoNetText(
+          userDoc.data.assignedSalesName || userDoc.data.supporterName || userDoc.data.referredBySalesName,
+          100
+        );
+      }
+      if (!candidateStaffId) {
+        candidateStaffId = normalizeCanonicalStaffId(
+          userDoc.data.assignedSalesStaffId
+          || userDoc.data.referredBySalesStaffId
+          || userDoc.data.salesStaffId
+          || ''
+        );
+      }
+    }
+    if (!candidateEmail || !candidateStaffId) {
       const ctvDoc = await fsGetDoc(env, saToken, 'portal_ctv_accounts', ctvUid, fetcher).catch(() => null);
-      const ctvSupporter = sanitizeOpsText(
-        ctvDoc?.data?.assignedSalesEmail || ctvDoc?.data?.supporterEmail || ctvDoc?.data?.supportSalesEmail || '',
+      if (ctvDoc?.data) {
+        if (!candidateEmail) {
+          candidateEmail = sanitizeOpsText(
+            ctvDoc.data.assignedSalesEmail
+            || ctvDoc.data.supporterEmail
+            || ctvDoc.data.supportSalesEmail
+            || ctvDoc.data.referredBySalesEmail
+            || ctvDoc.data.referredByEmail
+            || '',
+            160
+          ).toLowerCase();
+        }
+        if (!candidateName && (ctvDoc.data.assignedSalesName || ctvDoc.data.supporterName || ctvDoc.data.referredBySalesName)) {
+          candidateName = sanitizeNfcNoNetText(
+            ctvDoc.data.assignedSalesName || ctvDoc.data.supporterName || ctvDoc.data.referredBySalesName,
+            100
+          );
+        }
+        if (!candidateStaffId) {
+          candidateStaffId = normalizeCanonicalStaffId(
+            ctvDoc.data.assignedSalesStaffId
+            || ctvDoc.data.referredBySalesStaffId
+            || ctvDoc.data.salesStaffId
+            || ''
+          );
+        }
+      }
+    }
+  }
+
+  // If CTV is bound to fixed staff ID (NVxxx), hydrate latest active email/name from ops_staff_profiles/{NVxxx}
+  if (candidateStaffId) {
+    const staffProf = await fsGetDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, candidateStaffId, fetcher).catch(() => null);
+    if (staffProf?.data) {
+      if (isDepartedOrInactiveAdmin(staffProf.data)) {
+        const founderRoute = resolveCtvRequestAssignee(null, { founderEmail: SUPER_ADMIN_EMAIL });
+        return {
+          assignedSalesEmail: '',
+          assignedSalesName: founderRoute.ownerLabel,
+          assignedSalesStaffId: '',
+          assignmentStatus: 'UNASSIGNED',
+          salesOverrideMode: 'SALES_DEPARTED_FOUNDER_REASSIGN',
+          ownerTeam: 'founder',
+          ownerLabel: founderRoute.ownerLabel,
+          routedToFounder: true,
+          targetEmail: founderRoute.assignedOwnerEmail,
+          targetRole: 'founder',
+          emailTarget: founderRoute.assignedOwnerEmail,
+          branchCode: sanitizeOpsText(staffProf.data.branchCode || '', 16)
+        };
+      }
+      const latestEmail = sanitizeOpsText(
+        staffProf.data.klvEmail
+        || staffProf.data.loginEmail
+        || staffProf.data.email
+        || staffProf.data.workEmail
+        || staffProf.data.companyEmail
+        || staffProf.data.verifiedWorkEmail
+        || '',
         160
       ).toLowerCase();
-      if (ctvSupporter) {
-        candidateEmail = ctvSupporter;
-        if (!candidateName && (ctvDoc?.data?.assignedSalesName || ctvDoc?.data?.supporterName)) {
-          candidateName = sanitizeNfcNoNetText(ctvDoc.data.assignedSalesName || ctvDoc.data.supporterName, 100);
-        }
+      if (latestEmail && latestEmail.includes('@')) {
+        candidateEmail = latestEmail;
+      }
+      const latestName = sanitizeNfcNoNetText(
+        staffProf.data.fullName || staffProf.data.name || staffProf.data.displayName || '',
+        100
+      );
+      if (latestName) {
+        candidateName = latestName;
+      }
+      if (staffProf.data.branchCode) {
+        branchCode = sanitizeOpsText(staffProf.data.branchCode, 16);
       }
     }
   }
@@ -248,6 +344,7 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
         return {
           assignedSalesEmail: '',
           assignedSalesName: founderRoute.ownerLabel,
+          assignedSalesStaffId: '',
           assignmentStatus: 'UNASSIGNED',
           salesOverrideMode: 'SALES_DEPARTED_FOUNDER_REASSIGN',
           ownerTeam: 'founder',
@@ -259,14 +356,20 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
           branchCode: sanitizeOpsText(adminDoc.data.branchCode || '', 16)
         };
       }
-      branchCode = sanitizeOpsText(adminDoc.data.branchCode || '', 16);
+      if (!branchCode) {
+        branchCode = sanitizeOpsText(adminDoc.data.branchCode || '', 16);
+      }
       if (!candidateName) {
         candidateName = sanitizeNfcNoNetText(adminDoc.data.name || adminDoc.data.displayName || candidateEmail, 100);
+      }
+      if (!candidateStaffId) {
+        candidateStaffId = normalizeCanonicalStaffId(adminDoc.data.staffId || '');
       }
     }
     return {
       assignedSalesEmail: candidateEmail,
       assignedSalesName: candidateName || candidateEmail,
+      assignedSalesStaffId: candidateStaffId,
       assignmentStatus: 'ASSIGNED',
       salesOverrideMode: 'ASSIGNED',
       ownerTeam: 'sales',
@@ -279,11 +382,29 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
     };
   }
 
+  if (candidateStaffId) {
+    return {
+      assignedSalesEmail: '',
+      assignedSalesName: candidateName || candidateStaffId,
+      assignedSalesStaffId: candidateStaffId,
+      assignmentStatus: 'ASSIGNED',
+      salesOverrideMode: 'ASSIGNED',
+      ownerTeam: 'sales',
+      ownerLabel: 'Người hỗ trợ CTV',
+      routedToFounder: false,
+      targetEmail: '',
+      targetRole: '',
+      emailTarget: SUPER_ADMIN_EMAIL,
+      branchCode
+    };
+  }
+
   // Thẻ 31 M04.3 [4.4]: Unassigned CTV requests ALWAYS default to Founder (0 auto-route IT/Product/Manager)
   const founderRoute = resolveCtvRequestAssignee(null, { founderEmail: SUPER_ADMIN_EMAIL });
   return {
     assignedSalesEmail: '',
     assignedSalesName: founderRoute.ownerLabel,
+    assignedSalesStaffId: '',
     assignmentStatus: 'UNASSIGNED',
     salesOverrideMode: 'DEFAULT_FOUNDER_ASSIGN',
     ownerTeam: 'founder',
@@ -709,6 +830,7 @@ export async function onRequestPost(context) {
       routedToFounder: routing.routedToFounder,
       assignedSalesEmail: routing.assignedSalesEmail,
       assignedSalesName: routing.assignedSalesName,
+      assignedSalesStaffId: routing.assignedSalesStaffId || '',
       assignmentStatus: routing.assignmentStatus,
       salesOverrideMode: routing.salesOverrideMode,
       branchCode: routing.branchCode || '',
@@ -780,7 +902,8 @@ export async function onRequestPost(context) {
           tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notificationId, {
             ...capturedPilotNotif,
             shortCode: allocatedCode,
-            requestCode: allocatedCode
+            requestCode: allocatedCode,
+            assignedSalesStaffId: routing.assignedSalesStaffId || ''
           });
         }
       }, { fetcher });
@@ -812,6 +935,7 @@ export async function onRequestPost(context) {
           message: `${ctvName} gửi yêu cầu mẫu Pilot (${allocatedCode})${routing.assignedSalesEmail ? ` tới ${routing.assignedSalesName}` : ' (Mặc định Founder)'} · ${priceDisplay}.`,
           targetEmail: routing.targetEmail,
           targetRole,
+          assignedSalesStaffId: routing.assignedSalesStaffId || '',
           branchCode: routing.branchCode || '',
           actorEmail: ctvEmail,
           actorName: ctvName,
@@ -848,6 +972,7 @@ export async function onRequestPost(context) {
       routedToFounder: routing.routedToFounder,
       assignedSalesEmail: routing.assignedSalesEmail,
       assignedSalesName: routing.assignedSalesName,
+      assignedSalesStaffId: routing.assignedSalesStaffId || '',
       assignmentStatus: routing.assignmentStatus,
       notificationId,
       bellNotified: true,
@@ -901,37 +1026,24 @@ export async function onRequestPost(context) {
     const dataEnv = sysCfg?.activeDataEnv === 'live' ? 'live' : 'pilot';
     const nowIso = new Date(nowMs).toISOString();
 
-    let ctvAssignedSales = sanitizeOpsText(
-      body?.assignedSalesEmail || body?.supporterEmail || body?.supportSalesEmail || '',
-      160
-    ).toLowerCase();
-    if (!ctvAssignedSales && ctvUid) {
-      const uDoc = await fsGetDoc(env, saToken, 'portal_users', ctvUid, fetcher).catch(() => null);
-      ctvAssignedSales = sanitizeOpsText(
-        uDoc?.data?.assignedSalesEmail || uDoc?.data?.supporterEmail || uDoc?.data?.supportSalesEmail || '',
-        160
-      ).toLowerCase();
-      if (!ctvAssignedSales) {
-        const cDoc = await fsGetDoc(env, saToken, 'portal_ctv_accounts', ctvUid, fetcher).catch(() => null);
-        ctvAssignedSales = sanitizeOpsText(
-          cDoc?.data?.assignedSalesEmail || cDoc?.data?.supporterEmail || cDoc?.data?.supportSalesEmail || '',
-          160
-        ).toLowerCase();
-      }
-    }
-    if (ctvAssignedSales) {
-      const adm = await fsGetDoc(env, saToken, 'portal_admins', ctvAssignedSales, fetcher).catch(() => null);
-      if (adm?.data && isDepartedOrInactiveAdmin(adm.data)) {
-        ctvAssignedSales = '';
-      }
-    }
+    const supRouting = await resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher);
+    const ctvAssignedSalesInput = !supRouting.routedToFounder
+      ? {
+          assignedSalesEmail: supRouting.assignedSalesEmail,
+          assignedSalesName: supRouting.assignedSalesName,
+          assignedSalesStaffId: supRouting.assignedSalesStaffId
+        }
+      : '';
 
     const rawTypeInput = String(body?.typeId || body?.supportType || body?.topic || 'other_support').trim().toLowerCase();
     const rawTypeId = rawTypeInput === 'best_price'
       ? 'better_price'
       : (rawTypeInput === 'web_bug' ? 'report_bug' : (rawTypeInput === 'other' ? 'other_support' : rawTypeInput));
     // M04.3 [4.4]: Strictly route to CTV's assigned supporter if present, else Founder (0 auto-route IT/Product!)
-    const slaPlan = resolveSupportSlaAndOwner(rawTypeId, ctvAssignedSales, nowMs);
+    const slaPlan = resolveSupportSlaAndOwner(rawTypeId, ctvAssignedSalesInput, nowMs);
+    const resolvedSupportStaffId = slaPlan.ownerTeam === 'sales'
+      ? (slaPlan.assignedSalesStaffId || supRouting.assignedSalesStaffId || '')
+      : '';
     const { requestType: supportRequestType, priority: supportPriority } = resolveSupportRequestTypeFromBody(body, rawTypeId);
     // M04.1: 3 independent short prefixes (better_price -> GIA, add_price -> BS, urgent_support / feedback / bug / support -> HT)
     const shortPrefix = resolveCtvRequestShortPrefix({
@@ -1008,6 +1120,7 @@ export async function onRequestPost(context) {
         routedToFounder,
         assignedOwnerEmail: slaPlan.assignedOwnerEmail,
         assignedSalesEmail: slaPlan.ownerTeam === 'sales' ? slaPlan.assignedOwnerEmail : '',
+        assignedSalesStaffId: resolvedSupportStaffId,
         targetRole: slaPlan.targetRole,
         recipientKey: slaPlan.recipientKey,
         slaMinutes: slaPlan.slaMinutes,
@@ -1071,7 +1184,8 @@ export async function onRequestPost(context) {
         }
 
         // Strictly ONE bell notification to ONE single owner (CTV supporter if assigned, else Founder)
-        writeDeterministicNotificationInTx(tx, {
+        let capturedSupNotif = null;
+        writeDeterministicNotificationInTx({ set: (_c, _id, doc) => { capturedSupNotif = doc; } }, {
           dataEnv,
           eventId: docId,
           recipientKey: slaPlan.recipientKey,
@@ -1088,6 +1202,14 @@ export async function onRequestPost(context) {
           actor: { email: ctvEmail, name: senderName },
           nowIso
         });
+        if (capturedSupNotif) {
+          tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notificationId, {
+            ...capturedSupNotif,
+            shortCode: allocatedShortCode,
+            requestCode: allocatedShortCode,
+            assignedSalesStaffId: resolvedSupportStaffId
+          });
+        }
       }, { fetcher });
     } catch (txErr) {
       if (txErr?.status === 404 && String(txErr?.message || '').startsWith('FS_BEGIN_TX_FAILED')) {
@@ -1134,6 +1256,7 @@ export async function onRequestPost(context) {
             message: sanitizeNfcNoNetText(`${senderName || 'CTV'}: ${title || messageText}`, 240),
             targetEmail: slaPlan.assignedOwnerEmail,
             targetRole: routedToFounder ? 'founder' : '',
+            assignedSalesStaffId: resolvedSupportStaffId,
             actorEmail: ctvEmail,
             actorName: senderName,
             isRead: false,
@@ -1169,6 +1292,7 @@ export async function onRequestPost(context) {
       ownerLabel: slaPlan.ownerLabel,
       routedToFounder,
       assignedOwnerEmail: slaPlan.assignedOwnerEmail,
+      assignedSalesStaffId: resolvedSupportStaffId,
       targetRole: slaPlan.targetRole,
       slaMinutes: slaPlan.slaMinutes,
       slaDueAt: slaPlan.slaDueAt,
@@ -1408,6 +1532,7 @@ export async function onRequestPost(context) {
         routedToFounder: routing.routedToFounder,
         assignedSalesEmail: routing.assignedSalesEmail,
         assignedSalesName: routing.assignedSalesName,
+        assignedSalesStaffId: routing.assignedSalesStaffId || '',
         assignmentStatus: routing.assignmentStatus,
         salesOverrideMode: routing.salesOverrideMode,
         zaloDeliveryStatus,
@@ -1429,6 +1554,7 @@ export async function onRequestPost(context) {
         entryPoint,
         quoteCode: orderDoc.quoteCode,
         ctvId,
+        assignedSalesStaffId: routing.assignedSalesStaffId || '',
         channelsUsed,
         manualEditDiverged,
         isRead: prevNotif?.isRead === true,
@@ -1571,6 +1697,7 @@ export async function onRequestPost(context) {
         ctvPhone: phone,
         assignmentStatus: routing.assignmentStatus,
         assignedSalesEmail: routing.assignedSalesEmail,
+        assignedSalesStaffId: routing.assignedSalesStaffId || '',
         subject: `[TimesTravel] Yêu cầu đặt dịch vụ${quoteCode ? ` ${quoteCode}` : ''} - ${hotelName || entryPoint}`,
         textBody: cleanSummary || buildNotifMessage(channelsUsed)
       }, fetcher);
@@ -1617,6 +1744,7 @@ export async function onRequestPost(context) {
       routedToFounder: routing.routedToFounder,
       assignedSalesEmail: routing.assignedSalesEmail,
       assignedSalesName: routing.assignedSalesName,
+      assignedSalesStaffId: routing.assignedSalesStaffId || '',
       assignmentStatus: routing.assignmentStatus,
       notificationId,
       bellNotified: true,
@@ -1658,7 +1786,10 @@ export async function onRequestPost(context) {
   });
   const legacyAlloc = await allocateShortCodeFallback(env, saToken, activeDataEnv, legacyShortPrefix, nowIso, fetcher);
   const legacyRouting = resolveCtvRequestAssignee(
-    body?.assignedSalesEmail || body?.supporterEmail || '',
+    {
+      assignedSalesEmail: body?.assignedSalesEmail || body?.supporterEmail || '',
+      assignedSalesStaffId: body?.assignedSalesStaffId || body?.referredBySalesStaffId || ''
+    },
     { founderEmail: SUPER_ADMIN_EMAIL }
   );
 
@@ -1681,6 +1812,7 @@ export async function onRequestPost(context) {
     routedToFounder: legacyRouting.routedToFounder,
     assignedOwnerEmail: legacyRouting.assignedOwnerEmail,
     assignedSalesEmail: legacyRouting.ownerTeam === 'sales' ? legacyRouting.assignedOwnerEmail : '',
+    assignedSalesStaffId: legacyRouting.ownerTeam === 'sales' ? (legacyRouting.assignedSalesStaffId || '') : '',
     name: contactName,
     ctvName: contactName,
     phone,
@@ -1730,6 +1862,7 @@ export async function onRequestPost(context) {
     requestCode: legacyAlloc.shortCode,
     ownerTeam: legacyRouting.ownerTeam,
     routedToFounder: legacyRouting.routedToFounder,
+    assignedSalesStaffId: legacyRouting.ownerTeam === 'sales' ? (legacyRouting.assignedSalesStaffId || '') : '',
     dataEnv: activeDataEnv,
     request: projectCtvSafeRequestRecord(record),
     createdAt: nowIso

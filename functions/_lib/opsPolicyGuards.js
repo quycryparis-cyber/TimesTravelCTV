@@ -39,7 +39,8 @@ import {
   canActorApproveOutsidePaymentVoucher,
   canActorDisburseApprovedPc,
   canActorLockCtvOrderLoyalty,
-  isCheckboxRbacSource
+  isCheckboxRbacSource,
+  normalizeCanonicalStaffId
 } from './opsSchema.js';
 
 const CTV_PERM_TO_78COL_SPEC = Object.freeze({
@@ -606,16 +607,34 @@ export function isCtvRequestVisibleToSales(reqDoc, actor) {
   }
 
   const actorEmail = String(actor.email || '').trim().toLowerCase();
-  if (!actorEmail) return false;
+  const actorStaffId = normalizeCanonicalStaffId(actor.staffId || '');
+  if (!actorEmail && !actorStaffId) return false;
 
   const claimedEmail = String(reqDoc.claimedBySalesEmail || '').trim().toLowerCase();
-  if (claimedEmail) {
-    return claimedEmail === actorEmail;
+  const claimedStaffId = normalizeCanonicalStaffId(reqDoc.claimedBySalesStaffId || '');
+  if (claimedEmail || claimedStaffId) {
+    if (claimedStaffId && actorStaffId) {
+      return claimedStaffId === actorStaffId;
+    }
+    if (claimedEmail && actorEmail && claimedEmail === actorEmail) {
+      return true;
+    }
+    return false;
   }
 
+  const assignedStaffId = normalizeCanonicalStaffId(
+    reqDoc.assignedSalesStaffId || reqDoc.ownerStaffId || ''
+  );
   const assignedEmail = String(reqDoc.assignedSalesEmail || '').trim().toLowerCase();
-  if (!assignedEmail) return false;
-  return assignedEmail === actorEmail;
+  if (!assignedStaffId && !assignedEmail) return false;
+
+  if (assignedStaffId && actorStaffId && assignedStaffId === actorStaffId) {
+    return true;
+  }
+  if (assignedEmail && actorEmail && assignedEmail === actorEmail) {
+    return true;
+  }
+  return false;
 }
 
 /**

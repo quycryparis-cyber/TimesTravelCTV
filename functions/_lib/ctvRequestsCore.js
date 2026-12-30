@@ -42,7 +42,8 @@ import {
   formatCtvRequestShortCode,
   sanitizeCtvReplyTemplate,
   resolveCtvRequestAssignee,
-  canActorActAsFounder
+  canActorActAsFounder,
+  normalizeCanonicalStaffId
 } from './opsSchema.js';
 import {
   verifyStrictFirebaseBearer,
@@ -350,12 +351,19 @@ function isSupportVisibleToActor(doc, actor) {
   if (isFounderOrAllRequestsViewer(actor)) return true;
   if (actor.isManager || actor.isOperator || actor.canViewAllBranches) return true;
   const actorEmail = normalizeEmail(actor.email || '');
-  if (!actorEmail) return false;
+  const actorStaffId = normalizeCanonicalStaffId(actor.staffId || '');
+  if (!actorEmail && !actorStaffId) return false;
   const assignedOwnerEmail = normalizeEmail(doc.assignedOwnerEmail || doc.assignedSalesEmail || '');
   const claimedByEmail = normalizeEmail(doc.claimedByEmail || doc.claimedBySalesEmail || '');
+  const assignedStaffId = normalizeCanonicalStaffId(doc.assignedSalesStaffId || doc.ownerStaffId || '');
+  const claimedStaffId = normalizeCanonicalStaffId(doc.claimedBySalesStaffId || '');
+  if (claimedByEmail || claimedStaffId) {
+    if (claimedStaffId && actorStaffId) return claimedStaffId === actorStaffId;
+    return Boolean(claimedByEmail && actorEmail && claimedByEmail === actorEmail);
+  }
   return Boolean(
-    (assignedOwnerEmail && assignedOwnerEmail === actorEmail)
-    || (claimedByEmail && claimedByEmail === actorEmail)
+    (assignedStaffId && actorStaffId && assignedStaffId === actorStaffId)
+    || (assignedOwnerEmail && actorEmail && assignedOwnerEmail === actorEmail)
   );
 }
 
@@ -945,10 +953,18 @@ export async function handleListCtvRequests(env, saToken, actor, body, config, f
     );
 
     const assignedSalesEmail = normalizeEmail(claimOv?.assignedSalesEmail || d.assignedSalesEmail || d.salesEmail || '');
+    const assignedSalesStaffId = normalizeCanonicalStaffId(
+      claimOv?.assignedSalesStaffId || d.assignedSalesStaffId || d.ownerStaffId || ''
+    );
+    const claimedBySalesStaffId = normalizeCanonicalStaffId(
+      claimOv?.claimedBySalesStaffId || d.claimedBySalesStaffId || ''
+    );
     const visibilityDoc = {
       ...d,
       assignedSalesEmail,
+      assignedSalesStaffId,
       claimedBySalesEmail,
+      claimedBySalesStaffId,
       branchCode: d.branchCode || d.branch || ''
     };
     // M04.3 [4.4]: Founder ALWAYS sees all requests; Sales sees ONLY assigned/claimed requests
@@ -1034,6 +1050,7 @@ export async function handleListCtvRequests(env, saToken, actor, body, config, f
       ctvZalo,
       assignedSalesEmail,
       assignedSalesName: sanitizeOpsText(claimOv?.assignedSalesName || d.assignedSalesName || '', 80),
+      assignedSalesStaffId,
       baseCtvTotal: Math.max(0, Math.round(Number(d.baseCtvTotal ?? d.totalReceivable ?? d.totalVnd ?? 0) || 0)),
       clientSellingTotal: Math.max(0, Math.round(Number(d.clientSellingTotal ?? d.quotedClientSellingTotal ?? 0) || 0)),
       summary: sanitizeOpsText(d.summary || d.note || d.notes || '', 600),
@@ -1043,6 +1060,7 @@ export async function handleListCtvRequests(env, saToken, actor, body, config, f
       claimedByName: claimedBySalesName,
       claimedBySalesEmail,
       claimedBySalesName,
+      claimedBySalesStaffId,
       claimedAt,
       availabilityOutcome: sanitizeOpsText(replyOv?.availabilityOutcome || d.availabilityOutcome || '', 32),
       replyTemplateKey: sanitizeOpsText(replyOv?.replyTemplateKey || d.replyTemplateKey || '', 40),
@@ -1374,11 +1392,13 @@ export async function handleClaimCtvRequest(
         markedDone: initialMarkDone || ctvReq.markedDone === true,
         claimedByEmail: actor.email,
         claimedBySalesEmail: actor.email,
+        claimedBySalesStaffId: normalizeCanonicalStaffId(actor.staffId || ''),
         claimedByName: actor.name || actor.email,
         claimedBySalesName: actor.name || actor.email,
         claimedAt: nextClaimedAt,
         assignedOwnerEmail: actor.email,
         assignedSalesEmail: actor.email,
+        assignedSalesStaffId: normalizeCanonicalStaffId(actor.staffId || '') || normalizeCanonicalStaffId(ctvReq.assignedSalesStaffId || ''),
         assignedSalesName: actor.name || actor.email,
         publicReplies,
         internalNotes,
@@ -1585,11 +1605,13 @@ export async function handleClaimCtvRequest(
           ...ctvReq,
           claimedByEmail: actor.email,
           claimedBySalesEmail: actor.email,
+          claimedBySalesStaffId: normalizeCanonicalStaffId(actor.staffId || ''),
           claimedByName: actor.name || actor.email,
           claimedBySalesName: actor.name || actor.email,
           claimedAt: nextClaimedAt,
           claimedVia: isClaimAndReply ? 'claim_and_reply' : 'claim_only',
           assignedSalesEmail: actor.email,
+          assignedSalesStaffId: normalizeCanonicalStaffId(actor.staffId || '') || normalizeCanonicalStaffId(ctvReq.assignedSalesStaffId || ''),
           assignedSalesName: actor.name || actor.email,
           assignmentStatus: 'ASSIGNED',
           status: nextStatus,
@@ -1612,11 +1634,13 @@ export async function handleClaimCtvRequest(
         const livePatch = {
           claimedByEmail: actor.email,
           claimedBySalesEmail: actor.email,
+          claimedBySalesStaffId: normalizeCanonicalStaffId(actor.staffId || ''),
           claimedByName: actor.name || actor.email,
           claimedBySalesName: actor.name || actor.email,
           claimedAt: nextClaimedAt,
           claimedVia: isClaimAndReply ? 'claim_and_reply' : 'claim_only',
           assignedSalesEmail: actor.email,
+          assignedSalesStaffId: normalizeCanonicalStaffId(actor.staffId || '') || normalizeCanonicalStaffId(ctvReq.assignedSalesStaffId || ''),
           assignedSalesName: actor.name || actor.email,
           assignmentStatus: 'ASSIGNED',
           status: nextStatus,
@@ -1645,10 +1669,12 @@ export async function handleClaimCtvRequest(
           claimedVia: isClaimAndReply ? 'claim_and_reply' : 'claim_only',
           claimedByEmail: actor.email,
           claimedBySalesEmail: actor.email,
+          claimedBySalesStaffId: normalizeCanonicalStaffId(actor.staffId || ''),
           claimedByName: actor.name || actor.email,
           claimedBySalesName: actor.name || actor.email,
           claimedAt: nextClaimedAt,
           assignedSalesEmail: actor.email,
+          assignedSalesStaffId: normalizeCanonicalStaffId(actor.staffId || '') || normalizeCanonicalStaffId(ctvReq.assignedSalesStaffId || ''),
           assignedSalesName: actor.name || actor.email,
           status: nextStatus,
           createdAt: pilotLockData?.createdAt || nowIso,
@@ -1839,7 +1865,9 @@ export async function handleClaimCtvRequest(
       ctvPhone: normalizeVnPhone(body?.ctvPhone || ctvReq.ctvPhone || ''),
       salesEmail: actor.email,
       salesName: actor.name,
-      salesStaffId: sanitizeOpsText(actor.staffId || '', 16).toUpperCase(),
+      salesStaffId: normalizeCanonicalStaffId(
+        body?.salesStaffId || ctvReq.assignedSalesStaffId || ctvReq.ownerStaffId || actor.staffId || ''
+      ) || sanitizeOpsText(actor.staffId || '', 16).toUpperCase(),
       ownerStaffId: claimOwnerStaffId,
       branch,
       branchCode,
@@ -2486,8 +2514,17 @@ export async function handleConvertCtvRequest(
     ).trim();
     const claimedVia = String(pilotLockData?.claimedVia || ctvReq.claimedVia || '');
 
+    const lockedClaimedStaffId = normalizeCanonicalStaffId(
+      pilotLockData?.claimedBySalesStaffId || ctvReq.claimedBySalesStaffId || ''
+    );
+    const actorStaffIdNorm = normalizeCanonicalStaffId(actor.staffId || '');
+    const isClaimedBySameActor = Boolean(
+      (lockedClaimedStaffId && actorStaffIdNorm && lockedClaimedStaffId === actorStaffIdNorm)
+      || (lockedClaimedBy && lockedClaimedBy === actor.email)
+    );
+
     if (lockedOrderCode || hasConvertingLock) {
-      if (claimedVia === 'claim_ctv_request' && lockedClaimedBy && lockedClaimedBy !== actor.email) {
+      if (claimedVia === 'claim_ctv_request' && (lockedClaimedBy || lockedClaimedStaffId) && !isClaimedBySameActor) {
         throw Object.assign(
           new Error(`Yêu cầu đã được ${lockedClaimedName} tiếp nhận${lockedOrderCode ? ` (${lockedOrderCode})` : ''}.`),
           {
@@ -2521,7 +2558,7 @@ export async function handleConvertCtvRequest(
       );
     }
 
-    if (lockedClaimedBy && lockedClaimedBy !== actor.email) {
+    if ((lockedClaimedBy || lockedClaimedStaffId) && !isClaimedBySameActor) {
       throw Object.assign(
         new Error(`Yêu cầu đã được ${lockedClaimedName} tiếp nhận.`),
         {
@@ -2612,14 +2649,15 @@ export async function handleConvertCtvRequest(
 
     const convCtvUid = cleanOpsDocId(draft?.ctvUid || ctvReq.ctvUid || '', 128);
     const convCtvId = cleanOpsDocId(draft?.ctvId || ctvReq.ctvId || ctvReq.ctvProfileCode || convCtvUid || '', 64);
-    const convSalesStaffId = sanitizeOpsText(
-      draft?.salesStaffId || draft?.ownerStaffId || ctvReq.ownerStaffId || ctvReq.assignedSalesStaffId || (salesEmail === actor.email ? actor.staffId : ''),
+    const convSalesStaffId = normalizeCanonicalStaffId(
+      draft?.salesStaffId || ctvReq.assignedSalesStaffId || ctvReq.ownerStaffId || draft?.ownerStaffId || actor.staffId || ''
+    ) || sanitizeOpsText(
+      draft?.salesStaffId || ctvReq.assignedSalesStaffId || ctvReq.ownerStaffId || draft?.ownerStaffId || actor.staffId || '',
       16
     ).toUpperCase();
-    const convOwnerStaffId = sanitizeOpsText(
-      draft?.ownerStaffId || ctvReq.ownerStaffId || ctvReq.assignedSalesStaffId || convSalesStaffId || actor.staffId || '',
-      16
-    ).toUpperCase();
+    const convOwnerStaffId = normalizeCanonicalStaffId(
+      draft?.ownerStaffId || ctvReq.ownerStaffId || ctvReq.assignedSalesStaffId || convSalesStaffId || actor.staffId || ''
+    ) || convSalesStaffId;
     const convCreatedBy = normalizeEmail(draft?.createdBy || ctvReq.createdBy || '') || actor.email;
     const convCreatedByName = sanitizeOpsText(
       draft?.createdByName || ctvReq.createdByName || (convCreatedBy === actor.email ? actor.name : (ctvReq.ctvName || convCreatedBy)),
