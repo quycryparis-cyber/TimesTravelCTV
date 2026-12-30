@@ -559,9 +559,19 @@ function formatItemSubtotalDisplay(item) {
 
   if (roomLines.length > 0 || surcharges.length > 0) {
     const parts = [];
-    if (roomLines.length > 0) parts.push(`${roomLines.length} hạng phòng`);
+    if (roomLines.length > 0) {
+      const totalRooms = roomLines.reduce((acc, ln) => acc + Math.max(1, Number(ln.qty ?? 1) || 1), 0);
+      const totalRoomNights = roomLines.reduce(
+        (acc, ln) => acc + Math.max(1, Number(ln.qty ?? 1) || 1) * (isHotel ? Math.max(1, Number(ln.nights) || defaultNights) : Math.max(1, Number(ln.nights ?? 1) || 1)),
+        0
+      );
+      if (isHotel) {
+        parts.push(`${totalRooms} phòng · ${totalRoomNights} đêm phòng`);
+      } else {
+        parts.push(`${roomLines.length} hạng mục`);
+      }
+    }
     if (surcharges.length > 0) parts.push(`${surcharges.length} phụ thu`);
-    if (isHotel) parts.push(`${defaultNights} đêm`);
     return {
       formulaText: parts.join(' · ') || 'Chi tiết dịch vụ',
       totalVndText: sellInfo.hasSellingData ? formatVnd(sellInfo.sellingTotal) : '—',
@@ -1777,7 +1787,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   const openUncItemIds = new Set();
   const openCodeEditorIds = new Set();
   const openSurchargePickerIds = new Set();
-  const openEmailFieldsItemIds = new Set();
+  const closedEmailFieldsItemIds = new Set();
   let customerMoreDetailsOpen = false;
   let stickySaveStatusEl = null;
   let stickySaveDotEl = null;
@@ -1837,6 +1847,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     companyName: '',
     companyAddress: '',
     buyerEmail: '',
+    requestedAmount: '',
+    requestedAmountDirty: false,
     note: '',
     invoiceNumber: ''
   };
@@ -2671,7 +2683,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         `Khách hàng: ${customerInlineDraft.guestRepName || order?.guestRepName || ''} (${customerInlineDraft.guestPhone || order?.guestPhone || ''})`,
         accountingNoteDraft ? `Ghi chú cho kế toán: ${accountingNoteDraft}` : '',
         inlineVatState.taxCode || inlineVatState.companyName
-          ? `VAT: MST=${inlineVatState.taxCode} | Đơn vị=${inlineVatState.companyName} | Địa chỉ=${inlineVatState.companyAddress} | Email=${inlineVatState.buyerEmail} | Ghi chú=${inlineVatState.note}`
+          ? `VAT: MST=${inlineVatState.taxCode} | Đơn vị=${inlineVatState.companyName} | Địa chỉ=${inlineVatState.companyAddress} | Email=${inlineVatState.buyerEmail}${inlineVatState.requestedAmount ? ` | Số tiền=${inlineVatState.requestedAmount}` : ''} | Ghi chú=${inlineVatState.note}`
           : ''
       ].filter(Boolean).join('\n');
       await copyOrderCodeToClipboard(doc, parts);
@@ -2744,6 +2756,13 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         inlineVatState.companyName = String(existing.companyName || '').trim();
         inlineVatState.companyAddress = String(existing.companyAddress || '').trim();
         inlineVatState.buyerEmail = String(existing.buyerEmail || '').trim();
+        const rawSavedVatAmt = existing.requestedAmount ?? existing.requestedInvoiceAmount ?? existing.totalAmount;
+        if (rawSavedVatAmt !== null && rawSavedVatAmt !== undefined && rawSavedVatAmt !== '' && Number.isFinite(Number(rawSavedVatAmt)) && Number(rawSavedVatAmt) > 0) {
+          inlineVatState.requestedAmount = String(Math.round(Number(rawSavedVatAmt)));
+          inlineVatState.requestedAmountDirty = true;
+        } else if (!inlineVatState.requestedAmountDirty) {
+          inlineVatState.requestedAmount = '';
+        }
         inlineVatState.note = String(existing.note || '').trim();
         inlineVatState.invoiceNumber = String(existing.invoiceNumber || order.invoiceNumber || '').trim();
       } else {
@@ -2767,6 +2786,27 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       ctx.onToast?.('Vui lòng nhập đầy đủ MST và Tên đơn vị xuất hóa đơn VAT.', 'warn');
       return;
     }
+    const calcNow = computeOrderLive(order, items);
+    const maxReceivable = calcNow.isPendingPrice
+      ? Math.max(0, Math.round(Number(order.totalReceivable) || 0))
+      : Math.max(0, Math.round(Number(calcNow.totalReceivable) || 0));
+    const rawAmtStr = String(inlineVatState.requestedAmount ?? '').trim();
+    let requestedAmount = maxReceivable;
+    if (rawAmtStr !== '') {
+      const parsedAmt = parseStrictVndInput(rawAmtStr, { allowEmpty: false, allowNegative: false });
+      if (!parsedAmt.ok || parsedAmt.value === null || parsedAmt.value <= 0) {
+        ctx.onToast?.('Số tiền yêu cầu xuất VAT phải là số nguyên dương lớn hơn 0đ.', 'warn');
+        return;
+      }
+      if (maxReceivable > 0 && parsedAmt.value > maxReceivable) {
+        ctx.onToast?.(`Số tiền yêu cầu xuất VAT (${formatVnd(parsedAmt.value)}) không được vượt quá Tổng phải thu (${formatVnd(maxReceivable)}).`, 'warn');
+        return;
+      }
+      requestedAmount = parsedAmt.value;
+    } else if (maxReceivable <= 0) {
+      ctx.onToast?.('Vui lòng nhập Số tiền yêu cầu xuất VAT lớn hơn 0đ.', 'warn');
+      return;
+    }
     const submitFn = typeof ctx.client?.requestVatInvoice === 'function'
       ? (p) => ctx.client.requestVatInvoice(p)
       : (typeof ctx.client?.upsertVatRequest === 'function'
@@ -2784,6 +2824,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         companyName: inlineVatState.companyName.trim(),
         companyAddress: inlineVatState.companyAddress.trim(),
         buyerEmail: inlineVatState.buyerEmail.trim(),
+        requestedAmount,
+        requestedInvoiceAmount: requestedAmount,
         note: inlineVatState.note.trim(),
         expectedLockVersion: inlineVatState.lockVersion
       });
@@ -2791,6 +2833,11 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const saved = res?.request || res?.invoiceRequest || {};
       inlineVatState.status = String(saved.status || 'pending').toLowerCase();
       inlineVatState.lockVersion = Math.max(0, Math.floor(Number(saved.lockVersion ?? (inlineVatState.lockVersion + 1)) || 0));
+      const savedAmt = saved.requestedAmount ?? saved.requestedInvoiceAmount ?? requestedAmount;
+      if (Number.isFinite(Number(savedAmt)) && Number(savedAmt) > 0) {
+        inlineVatState.requestedAmount = String(Math.round(Number(savedAmt)));
+        inlineVatState.requestedAmountDirty = true;
+      }
       order.invoiceStatus = inlineVatState.status;
       order.vatStatus = inlineVatState.status;
       if (conflictBannerState?.scope === 'vat') conflictBannerState = null;
@@ -2889,7 +2936,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           : (hasEb ? Math.max(1, Math.min(20, Math.floor(Number(rl.extraBedQty) || 1))) : 0);
         const unitSell = parseOptionalSellingPrice(rl.unitSell ?? rl.unitSelling ?? rl.sellingPrice);
         const rQty = Math.max(1, Number(rl.qty ?? 1) || 1);
-        const rNights = isHotel ? nights : Math.max(1, Number(rl.nights ?? 1) || 1);
+        const rNights = isHotel
+          ? Math.max(1, Number(rl.nights) || nights)
+          : Math.max(1, Number(rl.nights ?? 1) || 1);
         const nextRl = {
           ...rl,
           roomName: String(rl.roomName || rl.label || '').trim() || 'Hạng phòng tiêu chuẩn',
@@ -5628,8 +5677,16 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     });
     m01MainCol.appendChild(svcList);
 
-    // Dashed "+ Thêm dịch vụ" button directly below service list (IMG_30 & IMG_31; hidden on locked/read-only order)
-    if (!isReadOnly) {
+    // Dashed "+ Thêm dịch vụ" button directly below service list (always visible for Sales with canCreateEditOrder on unlocked orders; hidden on locked/read-only/restricted KTTT)
+    const curActorForAddSvc = ctx.actor || ctx.bootstrap?.actor || {};
+    const actorCanCreateEditOrder = Boolean(
+      curActorForAddSvc.canCreateEditOrder === true
+      || curActorForAddSvc.permissions?.canCreateEditOrder === true
+    );
+    const canShowAddServiceBtn = !isLocked
+      && !isPersonaReadOnlyActor()
+      && (!isRestrictedPayAcc || (actorCanCreateEditOrder && !isPaymentAccountantActor()));
+    if (canShowAddServiceBtn) {
       const addSvcBtn = doc.createElement('button');
       addSvcBtn.type = 'button';
       addSvcBtn.className = 'ops-od-m01-add-svc-dashed';
@@ -5887,7 +5944,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         doc.createTextNode(
           curVatStatus === 'issued'
             ? `Đã xuất VAT${inlineVatState.invoiceNumber || order.invoiceNumber ? ` (${inlineVatState.invoiceNumber || order.invoiceNumber})` : ''}`
-            : (curVatLabel ? `VAT: ${curVatLabel}` : 'Yêu cầu VAT')
+            : (curVatLabel ? `VAT: ${curVatLabel}` : 'Yêu cầu xuất VAT')
         ),
         createDetailSvgIcon(doc, 'chevron')
       );
@@ -5914,6 +5971,12 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const isVatLocked = curVatStatus === 'processing'
         || curVatStatus === 'issued'
         || Boolean(conflictBannerState && conflictBannerState.scope === 'vat');
+      const liveTotalReceivable = calc.isPendingPrice
+        ? Math.max(0, Math.round(Number(order.totalReceivable) || 0))
+        : Math.max(0, Math.round(Number(calc.totalReceivable) || 0));
+      if (!inlineVatState.requestedAmountDirty && !String(inlineVatState.requestedAmount || '').trim() && liveTotalReceivable > 0) {
+        inlineVatState.requestedAmount = String(liveTotalReceivable);
+      }
 
       const vatHeadNote = doc.createElement('div');
       vatHeadNote.className = 'ops-od-net-perm-hint';
@@ -5927,8 +5990,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         { key: 'taxCode', label: 'MST', placeholder: 'Nhập Mã số thuế' },
         { key: 'companyName', label: 'Tên đơn vị', placeholder: 'Tên công ty xuất hóa đơn' },
         { key: 'companyAddress', label: 'Địa chỉ', placeholder: 'Địa chỉ đăng ký kinh doanh' },
-        { key: 'buyerEmail', label: 'Email nhận hóa đơn', placeholder: 'email@congty.vn' },
-        { key: 'note', label: 'Ghi chú VAT', placeholder: 'Ghi chú thêm cho Kế toán thuế' }
+        { key: 'buyerEmail', label: 'Email nhận hóa đơn', placeholder: 'email@congty.vn' }
       ];
       for (const vf of vatFieldsSpec) {
         const fld = doc.createElement('label');
@@ -5951,6 +6013,119 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         vatFormBox.appendChild(fld);
       }
 
+      // v6.11.58: Editable Số tiền yêu cầu xuất VAT (defaults to Tổng phải thu, validated > 0 and <= Tổng phải thu)
+      const amtFld = doc.createElement('label');
+      amtFld.style.cssText = 'display:flex;flex-direction:column;gap:3px;font-size:12px;';
+      const amtSp = doc.createElement('span');
+      amtSp.textContent = 'Số tiền yêu cầu xuất VAT';
+      const amtInp = doc.createElement('input');
+      amtInp.type = 'text';
+      amtInp.inputMode = 'numeric';
+      amtInp.className = 'ops-input';
+      amtInp.placeholder = liveTotalReceivable > 0 ? formatVndNumberDots(liveTotalReceivable) : 'Nhập số tiền xuất VAT';
+      amtInp.setAttribute('data-vat-field', 'requestedAmount');
+      const initAmtParsed = parseStrictVndInput(inlineVatState.requestedAmount, { allowEmpty: true, allowNegative: false });
+      amtInp.value = (initAmtParsed.ok && !initAmtParsed.isEmpty && initAmtParsed.value !== null)
+        ? formatVndNumberDots(initAmtParsed.value)
+        : String(inlineVatState.requestedAmount || '');
+      amtInp.readOnly = isVatLocked;
+      const amtWarn = doc.createElement('div');
+      amtWarn.className = 'ops-help';
+      amtWarn.style.color = '#DC2626';
+      amtWarn.setAttribute('role', 'alert');
+      amtWarn.hidden = true;
+
+      let vatSubmitBtnRef = null;
+      const syncInlineVatAmountWarn = () => {
+        const rawStr = String(inlineVatState.requestedAmount ?? '').trim();
+        if (!rawStr) {
+          if (liveTotalReceivable <= 0) {
+            amtWarn.setAttribute('data-vat-amount-warning', 'invalid');
+            amtWarn.textContent = 'Số tiền yêu cầu xuất VAT phải lớn hơn 0đ.';
+            amtWarn.hidden = false;
+            if (vatSubmitBtnRef && !inlineVatBusy) vatSubmitBtnRef.disabled = true;
+            return;
+          }
+          amtWarn.removeAttribute('data-vat-amount-warning');
+          amtWarn.textContent = '';
+          amtWarn.hidden = true;
+          if (vatSubmitBtnRef && !inlineVatBusy) vatSubmitBtnRef.disabled = false;
+          return;
+        }
+        const parsed = parseStrictVndInput(rawStr, { allowEmpty: false, allowNegative: false });
+        if (!parsed.ok || parsed.value === null || parsed.value <= 0) {
+          amtWarn.setAttribute('data-vat-amount-warning', 'invalid');
+          amtWarn.textContent = 'Số tiền yêu cầu xuất VAT phải là số nguyên dương lớn hơn 0đ.';
+          amtWarn.hidden = false;
+          if (vatSubmitBtnRef && !inlineVatBusy) vatSubmitBtnRef.disabled = true;
+        } else if (liveTotalReceivable > 0 && parsed.value > liveTotalReceivable) {
+          amtWarn.setAttribute('data-vat-amount-warning', 'exceeds');
+          amtWarn.textContent = `Số tiền yêu cầu xuất VAT (${formatVnd(parsed.value)}) không được vượt quá Tổng phải thu (${formatVnd(liveTotalReceivable)}).`;
+          amtWarn.hidden = false;
+          if (vatSubmitBtnRef && !inlineVatBusy) vatSubmitBtnRef.disabled = true;
+        } else {
+          amtWarn.removeAttribute('data-vat-amount-warning');
+          amtWarn.textContent = '';
+          amtWarn.hidden = true;
+          if (vatSubmitBtnRef && !inlineVatBusy) vatSubmitBtnRef.disabled = false;
+        }
+      };
+
+      amtInp.addEventListener('input', () => {
+        if (isVatLocked) return;
+        inlineVatState.requestedAmountDirty = true;
+        const raw = amtInp.value.trim();
+        if (!raw) {
+          inlineVatState.requestedAmount = '';
+          syncInlineVatAmountWarn();
+          return;
+        }
+        const digitsOnly = raw.replace(/[.,\sđ₫]/gi, '');
+        if (/^\d+$/.test(digitsOnly)) {
+          const n = Number(digitsOnly);
+          if (Number.isSafeInteger(n)) {
+            inlineVatState.requestedAmount = String(n);
+            const formatted = formatVndNumberDots(n);
+            if (amtInp.value !== formatted) amtInp.value = formatted;
+          } else {
+            inlineVatState.requestedAmount = raw;
+          }
+        } else {
+          inlineVatState.requestedAmount = raw;
+        }
+        syncInlineVatAmountWarn();
+      });
+      amtInp.addEventListener('blur', () => {
+        if (isVatLocked) return;
+        const parsed = parseStrictVndInput(inlineVatState.requestedAmount, { allowEmpty: true, allowNegative: false });
+        if (parsed.ok && !parsed.isEmpty && parsed.value !== null && parsed.value > 0) {
+          amtInp.value = formatVndNumberDots(parsed.value);
+        }
+        syncInlineVatAmountWarn();
+      });
+      inlineVatInputsRef.push(amtInp);
+      amtFld.append(amtSp, amtInp, amtWarn);
+      vatFormBox.appendChild(amtFld);
+
+      const noteFld = doc.createElement('label');
+      noteFld.style.cssText = 'display:flex;flex-direction:column;gap:3px;font-size:12px;';
+      const noteSp = doc.createElement('span');
+      noteSp.textContent = 'Ghi chú VAT';
+      const noteInp = doc.createElement('input');
+      noteInp.type = 'text';
+      noteInp.className = 'ops-input';
+      noteInp.placeholder = 'Ghi chú thêm cho Kế toán thuế';
+      noteInp.setAttribute('data-vat-field', 'note');
+      noteInp.value = inlineVatState.note || '';
+      noteInp.readOnly = isVatLocked;
+      noteInp.addEventListener('input', () => {
+        if (isVatLocked) return;
+        inlineVatState.note = noteInp.value;
+      });
+      inlineVatInputsRef.push(noteInp);
+      noteFld.append(noteSp, noteInp);
+      vatFormBox.appendChild(noteFld);
+
       if (!isVatLocked) {
         const vatSubmitBtn = doc.createElement('button');
         vatSubmitBtn.type = 'button';
@@ -5959,8 +6134,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         vatSubmitBtn.disabled = inlineVatBusy;
         vatSubmitBtn.textContent = curVatStatus ? 'Cập nhật yêu cầu VAT' : 'Gửi yêu cầu VAT';
         vatSubmitBtn.addEventListener('click', handleSubmitInlineVatRequest);
+        vatSubmitBtnRef = vatSubmitBtn;
         vatFormBox.appendChild(vatSubmitBtn);
       }
+      syncInlineVatAmountWarn();
       m01FinCard.appendChild(vatFormBox);
     }
 
@@ -6805,10 +6982,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const emailDetails = doc.createElement('details');
       emailDetails.className = 'ops-od-v32-email-collapse';
       emailDetails.setAttribute('data-item-email-collapse', item.itemId);
-      emailDetails.open = openEmailFieldsItemIds.has(item.itemId);
+      emailDetails.open = !closedEmailFieldsItemIds.has(item.itemId);
       emailDetails.addEventListener('toggle', () => {
-        if (emailDetails.open) openEmailFieldsItemIds.add(item.itemId);
-        else openEmailFieldsItemIds.delete(item.itemId);
+        if (emailDetails.open) closedEmailFieldsItemIds.delete(item.itemId);
+        else closedEmailFieldsItemIds.add(item.itemId);
       });
 
       const emailSummary = doc.createElement('summary');
@@ -7231,7 +7408,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           titleValue: displayTitle,
           qtyVal: rQty,
           qtyLabel: isHotel ? 'phòng' : (ln.unitLabel || 'đơn vị'),
-          bedText: isHotel ? (bedSummaryText || 'Double') : (ln.unitLabel || 'đơn vị'),
+          bedText: isHotel
+            ? `${bedSummaryText || 'Double'}${(roomLinesArr.length > 1 || rNights !== nights) ? ` · ${rNights} đêm` : ''}`
+            : (ln.unitLabel || 'đơn vị'),
           sellLabel: isHotel ? 'Giá bán / đêm' : 'Đơn giá bán',
           sellInitVal: initSellVal,
           netLabel: isHotel ? 'NET / đêm' : 'Đơn giá NET',
@@ -7331,6 +7510,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         fromDate: item.checkIn || '',
         toDate: isRangeDateService ? (item.checkOut || '') : (item.checkIn || ''),
         onChange: (r) => {
+          const prevNights = Math.max(1, Number(item.nights) || diffCalendarNights(item.checkIn, item.checkOut) || 1);
           const nextCi = String(r.fromDate || '').trim();
           const nextCo = isRangeDateService ? String(r.toDate || '').trim() : nextCi;
           item.checkIn = nextCi;
@@ -7341,7 +7521,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           item.nights = nextNights;
           if (isRangeDateService && Array.isArray(item.roomLines)) {
             for (const rl of item.roomLines) {
-              rl.nights = nextNights;
+              if (!rl.nightsDirty && (!(Number(rl.nights) > 0) || Number(rl.nights) === prevNights)) {
+                rl.nights = nextNights;
+              }
             }
           }
           markDirty(item.itemId);
@@ -7520,7 +7702,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         if (!Array.isArray(item.surcharges)) item.surcharges = [];
         if (isHotel) {
           for (const rl of item.roomLines) {
-            rl.nights = nights;
+            if (!(Number(rl.nights) > 0)) rl.nights = nights;
           }
         }
 
@@ -8263,7 +8445,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           line.unitSelling = isEmpty ? null : val;
           const rQtyNow = Math.max(0, Number(line.qty ?? 1) || 0);
           const rNightsNow = isRoom && isHotel
-            ? Math.max(1, Number(item?.nights) || diffCalendarNights(item?.checkIn, item?.checkOut) || Number(line.nights) || 1)
+            ? Math.max(1, Number(line.nights) || Number(item?.nights) || diffCalendarNights(item?.checkIn, item?.checkOut) || 1)
             : Math.max(1, Number(line.nights ?? 1) || 1);
           line.sellTotal = isEmpty ? null : Math.round(val * rQtyNow * rNightsNow);
           if (item) {
@@ -8375,6 +8557,52 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       let syncSplitBedUi = () => {};
 
       if (isHotel) {
+        // Col 1b: Số đêm (per-room-line editable nights; defaults to service nights)
+        const lineNightsCell = doc.createElement('div');
+        lineNightsCell.className = 'ops-od-v32-field';
+        const lineNightsLbl = doc.createElement('label');
+        lineNightsLbl.className = 'ops-od-v32-lbl';
+        lineNightsLbl.textContent = 'Số đêm';
+        const lineNightsInp = doc.createElement('input');
+        lineNightsInp.type = 'number';
+        lineNightsInp.min = '1';
+        lineNightsInp.max = '365';
+        lineNightsInp.step = '1';
+        lineNightsInp.className = 'ops-od-v32-input';
+        lineNightsInp.setAttribute('data-field', 'lineNights');
+        lineNightsInp.setAttribute('data-room-line-nights', 'true');
+        if (item?.itemId) lineNightsInp.setAttribute('data-item-id', item.itemId);
+        lineNightsInp.setAttribute('data-line-index', String(lineIndex));
+        lineNightsInp.disabled = isLocked;
+        const defaultLineNights = Math.max(
+          1,
+          Number(line.nights) || Number(item?.nights) || diffCalendarNights(item?.checkIn, item?.checkOut) || 1
+        );
+        line.nights = defaultLineNights;
+        lineNightsInp.value = String(defaultLineNights);
+        const onLineNightsChange = () => {
+          const parsedNights = Math.floor(Number(lineNightsInp.value));
+          const safeNights = Number.isFinite(parsedNights) && parsedNights >= 1 ? Math.min(365, parsedNights) : 1;
+          line.nights = safeNights;
+          line.nightsDirty = true;
+          const uSellNow = parseOptionalSellingPrice(line.unitSell ?? line.unitSelling ?? line.sellingPrice);
+          const qNow = Math.max(0, Number(line.qty ?? 1) || 0);
+          if (uSellNow !== null) {
+            line.sellTotal = Math.round(uSellNow * qNow * safeNights);
+          }
+          if (item) {
+            const itemSellCalc = computeItemSellingTotal(item);
+            if (itemSellCalc.hasSellingData) item.sellingAmount = itemSellCalc.sellingTotal;
+          }
+          onDirty();
+          syncOrderReceivableFromItemsLive();
+          refreshLiveNumbers();
+        };
+        lineNightsInp.addEventListener('input', onLineNightsChange);
+        lineNightsInp.addEventListener('change', onLineNightsChange);
+        lineNightsCell.append(lineNightsLbl, lineNightsInp);
+        paramsGroup.appendChild(lineNightsCell);
+
         // Col 2: Loại giường
         const bedCell = doc.createElement('div');
         bedCell.className = 'ops-od-v32-field';
@@ -10531,6 +10759,11 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
             : it.roomLines
           ).map((l) => {
             const isHotIt = String(it.serviceType || 'hotel').toLowerCase() === 'hotel';
+            const serviceDefaultNights = Math.max(1, Number(it.nights) || diffCalendarNights(it.checkIn, it.checkOut) || 1);
+            const rawLineNights = Number(l.nights);
+            const lineNightsVal = Number.isFinite(rawLineNights) && rawLineNights >= 1
+              ? Math.floor(rawLineNights)
+              : (isHotIt ? serviceDefaultNights : 1);
             const cleanConfigs = isHotIt
               ? normalizeBedConfigsForRoomLine(l).map((c) => ({ qty: c.qty, bedType: c.bedType, extraBed: Boolean(c.extraBed) }))
               : null;
@@ -10542,6 +10775,8 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
               : (hasEb ? Math.max(1, Math.min(20, Math.floor(Number(l.extraBedQty) || 1))) : 0);
             return {
               ...l,
+              nights: lineNightsVal,
+              ...(isHotIt && lineNightsVal !== serviceDefaultNights ? { nightsDirty: true } : {}),
               bedType: cleanConfigs?.[0]?.bedType || normalizeDetailBedType(l.bedType || l.bedPreference || ''),
               ...(cleanConfigs ? { bedConfigs: cleanConfigs, extraBed: hasEb } : {}),
               hasExtraBed: hasEb,
@@ -10581,6 +10816,11 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         inlineVatState.companyName = String(vr.companyName || '').trim();
         inlineVatState.companyAddress = String(vr.companyAddress || '').trim();
         inlineVatState.buyerEmail = String(vr.buyerEmail || '').trim();
+        const rawVrAmt = vr.requestedAmount ?? vr.requestedInvoiceAmount ?? vr.totalAmount;
+        if (rawVrAmt !== null && rawVrAmt !== undefined && rawVrAmt !== '' && Number.isFinite(Number(rawVrAmt)) && Number(rawVrAmt) > 0) {
+          inlineVatState.requestedAmount = String(Math.round(Number(rawVrAmt)));
+          inlineVatState.requestedAmountDirty = true;
+        }
         inlineVatState.note = String(vr.note || '').trim();
         inlineVatState.invoiceNumber = String(vr.invoiceNumber || order.invoiceNumber || '').trim();
         inlineVatLoaded = true;

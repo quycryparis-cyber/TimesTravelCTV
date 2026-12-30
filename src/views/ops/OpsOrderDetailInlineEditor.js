@@ -240,15 +240,19 @@ export function canActorViewNetAndProfit(actor = {}, order = {}) {
 
 export function canActorRequestVat(actor = {}, order = {}) {
   if (!actor || typeof actor !== 'object') return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  const persona = String(actor.pilotPersonaActive || '').trim().toLowerCase();
+  if (role === 'ctv' || persona === 'ctv' || actor.isCtv === true) return false;
+  if (actor.isPersonaReadOnly === true || actor.isPilotPersonaReadOnly === true) return false;
   const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
   if (actor.isSuperAdmin === true || actor.isFounderViewer === true) return true;
-  if (actor.canManageVatInvoice === true || perms.canManageVatInvoice === true) return true;
-  if (isPaymentAccountantRoleClient(actor) && !isOwnOrderForActorClient(actor, order)) return false;
-  if (actor.canRequestVatInvoice === false || perms.canRequestVatInvoice === false) return false;
-  if (actor.canRequestVatInvoice === true || perms.canRequestVatInvoice === true) return true;
+  if (actor.canManageVatInvoice === true || perms.canManageVatInvoice === true || perms.col_BK === true) return true;
+  if (actor.canRequestVatInvoice === false || perms.canRequestVatInvoice === false || perms.col_BX === false) return false;
+  if (actor.canRequestVatInvoice === true || perms.canRequestVatInvoice === true || perms.col_BX === true) return true;
   if (isCheckboxRbacSourceClient(actor.rbacSource) && !actor.pilotPersonaActive) {
     return false;
   }
+  if (isPaymentAccountantRoleClient(actor) && !isOwnOrderForActorClient(actor, order)) return false;
   return !isPaymentAccountantRestrictedOnOrder(actor, order);
 }
 
