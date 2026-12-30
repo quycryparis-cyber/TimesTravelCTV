@@ -22,12 +22,15 @@ import {
   isAllowedOrigin,
   getClientIp,
   sha256HexEdge,
+  b64uEncodeBytes,
   checkRateLimit,
   recordRateLimitHit,
   verifyTurnstile,
   getGoogleSaAccessToken,
   toFirestoreValue,
   normalizeVnPhone,
+  normalizeStaffCodeInput,
+  resolveStaffCodeAssignments,
   jsonResponse
 } from '../_lib/edgeAuth.js';
 import {
@@ -51,6 +54,7 @@ import {
   fsDocName,
   fsDrainCollection,
   fsGetDoc,
+  fsListCollection,
   fsPatchDoc,
   loadOpsSystemConfig,
   runFirestoreTransaction,
@@ -65,9 +69,167 @@ import {
   isSupportRequestInEnv,
   projectCtvSafeRequestRecord
 } from '../_lib/ctvRequestSanitizer.js';
+import {
+  encryptSecretPayload,
+  decryptSecretPayloadWithMeta
+} from '../_lib/opsGmailAdapter.js';
+import {
+  dispatchCtvRequest3ChannelNotification,
+  hashTrackToken,
+  buildPublicTrackUrl
+} from '../_lib/opsCtvNotificationBridge.js';
+import {
+  handleCtvConfirmRequest,
+  handleCtvReplyRequest,
+  handleGetPublicTrackRequest
+} from '../_lib/ctvRequestsCore.js';
 
 const MAX_TICKET_BYTES = 8192;
 const MAX_CART_TICKET_BYTES = 24576;
+const TRACK_REPLAY_TTL_MS = 300_000;
+const TRACK_REPLAY_TTL_SEC = 300;
+const TRACK_REPLAY_RAM_MAX = 200;
+const TRACK_REPLAY_RAM_MAP = new Map();
+const DISPATCH_3CH_WAIT_TIMEOUT_MS = 6000;
+
+export function clearTrackReplayCacheForTest() {
+  TRACK_REPLAY_RAM_MAP.clear();
+}
+
+function generateRawPublicTrackToken() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return b64uEncodeBytes(bytes);
+}
+
+async function buildTrackReplayKvKey(orderId, clientRequestId) {
+  const h = await sha256HexEdge(`${String(orderId || '').trim()}:${String(clientRequestId || '').trim()}`);
+  return `track_replay:${h.slice(0, 32)}`;
+}
+
+function pruneTrackReplayRam(nowMs) {
+  for (const [k, v] of TRACK_REPLAY_RAM_MAP.entries()) {
+    if (!v || nowMs > v.expiresAtMs) TRACK_REPLAY_RAM_MAP.delete(k);
+  }
+  while (TRACK_REPLAY_RAM_MAP.size > TRACK_REPLAY_RAM_MAX) {
+    const firstKey = TRACK_REPLAY_RAM_MAP.keys().next().value;
+    if (firstKey === undefined) break;
+    TRACK_REPLAY_RAM_MAP.delete(firstKey);
+  }
+}
+
+async function storeTrackReplayToken(env, { orderId, clientRequestId, rawToken, requestCode, nowMs = Date.now() }) {
+  const cleanCid = String(clientRequestId || '').trim();
+  if (!rawToken || cleanCid.length < 16) return;
+  const kvKey = await buildTrackReplayKvKey(orderId, cleanCid);
+  const payload = {
+    trackToken: rawToken,
+    requestCode: String(requestCode || ''),
+    createdAtMs: nowMs
+  };
+  pruneTrackReplayRam(nowMs);
+  TRACK_REPLAY_RAM_MAP.set(kvKey, { ...payload, expiresAtMs: nowMs + TRACK_REPLAY_TTL_MS });
+  if (env?.TT_SEC_KV && typeof env.TT_SEC_KV.put === 'function' && String(env?.OPS_OAUTH_MASTER_KEY || '').trim()) {
+    try {
+      const encrypted = await encryptSecretPayload(payload, env);
+      await env.TT_SEC_KV.put(kvKey, encrypted, { expirationTtl: TRACK_REPLAY_TTL_SEC });
+    } catch (_) {
+      // Fail-closed: RAM fallback already populated in this isolate
+    }
+  }
+}
+
+async function loadTrackReplayToken(env, { orderId, clientRequestId, expectedHash, createdAtIso = '', nowMs = Date.now() }) {
+  const cleanCid = String(clientRequestId || '').trim();
+  if (cleanCid.length < 16 || !expectedHash) {
+    return { hit: false, reason: 'REPLAY_INELIGIBLE' };
+  }
+  const createdAtParsed = Date.parse(String(createdAtIso || ''));
+  if (Number.isFinite(createdAtParsed) && (nowMs - createdAtParsed) > TRACK_REPLAY_TTL_MS) {
+    return { hit: false, reason: 'REPLAY_EXPIRED' };
+  }
+  const kvKey = await buildTrackReplayKvKey(orderId, cleanCid);
+  let recovered = null;
+
+  if (env?.TT_SEC_KV && typeof env.TT_SEC_KV.get === 'function' && String(env?.OPS_OAUTH_MASTER_KEY || '').trim()) {
+    try {
+      const rawEnc = await env.TT_SEC_KV.get(kvKey);
+      if (rawEnc) {
+        const dec = await decryptSecretPayloadWithMeta(rawEnc, env);
+        if (dec?.payload && typeof dec.payload === 'object') {
+          recovered = dec.payload;
+        }
+      }
+    } catch (_) {
+      recovered = null;
+    }
+  }
+
+  if (!recovered) {
+    pruneTrackReplayRam(nowMs);
+    const ramHit = TRACK_REPLAY_RAM_MAP.get(kvKey);
+    if (ramHit && nowMs <= ramHit.expiresAtMs) {
+      recovered = ramHit;
+    }
+  }
+
+  if (!recovered || !recovered.trackToken) {
+    return { hit: false, reason: 'REPLAY_NOT_FOUND' };
+  }
+  const recCreated = Number(recovered.createdAtMs || 0);
+  if (Number.isFinite(recCreated) && recCreated > 0 && (nowMs - recCreated) > TRACK_REPLAY_TTL_MS) {
+    return { hit: false, reason: 'REPLAY_EXPIRED' };
+  }
+  const computedHash = await hashTrackToken(recovered.trackToken);
+  if (!computedHash || computedHash !== String(expectedHash).trim().toLowerCase()) {
+    return { hit: false, reason: 'REPLAY_HASH_MISMATCH' };
+  }
+  return {
+    hit: true,
+    trackToken: String(recovered.trackToken),
+    requestCode: String(recovered.requestCode || '')
+  };
+}
+
+function resolveRequestSourceType(body = {}, { hasAuthenticatedCtv = false } = {}) {
+  const rawSrc = String(body?.sourceType || body?.customerSourceType || '').trim().toUpperCase();
+  if (rawSrc === 'RETAIL' || rawSrc === 'GUEST' || rawSrc === 'KHACH_LE' || rawSrc === 'QUOTE_SHARE') {
+    return { sourceType: 'RETAIL', sourceLabel: 'Khách lẻ' };
+  }
+  if (rawSrc === 'CTV') {
+    return { sourceType: 'CTV', sourceLabel: 'CTV' };
+  }
+  if (hasAuthenticatedCtv) {
+    return { sourceType: 'CTV', sourceLabel: 'CTV' };
+  }
+  return { sourceType: 'RETAIL', sourceLabel: 'Khách lẻ' };
+}
+
+async function runBounded3ChannelDispatch(dispatchPromise, waitUntil = null, timeoutMs = DISPATCH_3CH_WAIT_TIMEOUT_MS) {
+  if (typeof waitUntil === 'function') {
+    try { waitUntil(dispatchPromise); } catch (_) {}
+  }
+  let timer = null;
+  const timeoutRes = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      resolve({
+        ok: true,
+        timedOut: true,
+        deliveryLog: {
+          email: { channel: 'email', status: 'dispatched_async', sent: false },
+          bell: { channel: 'bell', status: 'written', written: true },
+          webPush: { channel: 'webPush', status: 'dispatched_async', sentCount: 0 },
+          stamp: { channel: 'stamp', status: 'dispatched_async', rev: 0 }
+        }
+      });
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([dispatchPromise, timeoutRes]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 function sanitizeCartLinesArray(rawLines) {
   if (!Array.isArray(rawLines)) return [];
@@ -210,7 +372,188 @@ function isDepartedOrInactiveAdmin(rec) {
   ].includes(st);
 }
 
-async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) {
+async function lookupQuoteShareOwnerServerSide(env, saToken, rawQuoteToken, fetcher) {
+  const token = cleanOpsDocId(rawQuoteToken || '', 96);
+  if (!token || token.length < 16) return { found: false, isCustomBrand: false };
+  const doc = await fsGetDoc(env, saToken, 'portal_shared_quotes', token, fetcher).catch(() => null);
+  const d = doc?.data;
+  if (!d || typeof d !== 'object') return { found: false, isCustomBrand: false };
+  const statusLower = String(d.status || 'active').trim().toLowerCase();
+  if (statusLower === 'disabled') return { found: false, isCustomBrand: false };
+  const expMs = Date.parse(String(d.expiresAt || ''));
+  if (Number.isFinite(expMs) && expMs < Date.now()) return { found: false, isCustomBrand: false };
+  const isCustomBrand = String(d.snapshot?.brandMode || '').trim().toLowerCase() === 'custom';
+  if (isCustomBrand) {
+    return { found: true, isCustomBrand: true, quoteCode: cleanOpsDocId(d.quoteCode || '', 32).toUpperCase() };
+  }
+  const meta = d.internalMeta && typeof d.internalMeta === 'object' ? d.internalMeta : {};
+  const ownerEmail = sanitizeOpsText(
+    meta.assignedSalesEmail || meta.salesEmail || d.ownerEmail || '',
+    160
+  ).toLowerCase();
+  const ownerStaffId = normalizeCanonicalStaffId(
+    meta.assignedSalesStaffId || meta.salesStaffId || d.ownerStaffId || ''
+  );
+  const ownerName = sanitizeNfcNoNetText(
+    meta.assignedSalesName || meta.salesName || d.ownerName || '',
+    100
+  );
+  const ownerUid = cleanOpsDocId(d.ownerUid || '', 128);
+  return {
+    found: true,
+    isCustomBrand: false,
+    shareToken: token,
+    quoteCode: cleanOpsDocId(d.quoteCode || '', 32).toUpperCase(),
+    ownerEmail,
+    ownerStaffId,
+    ownerName,
+    ownerUid
+  };
+}
+
+async function lookupSalesByReferralStaffCode(env, saToken, rawRefCode, fetcher) {
+  const normCode = normalizeStaffCodeInput(rawRefCode || '');
+  if (!normCode || normCode.length < 2) return null;
+  const canonicalIdGuess = normalizeCanonicalStaffId(normCode);
+
+  const [staffRes, adminsRes] = await Promise.all([
+    fsListCollection(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 300 }, fetcher).catch(() => ({ docs: [] })),
+    fsListCollection(env, saToken, 'portal_admins', { pageSize: 300 }, fetcher).catch(() => ({ docs: [] }))
+  ]);
+
+  const rawRecords = [];
+  for (const doc of (staffRes?.docs || [])) {
+    const d = doc?.data;
+    if (!d || typeof d !== 'object') continue;
+    rawRecords.push({
+      ...d,
+      staffId: normalizeCanonicalStaffId(d.staffId || doc.id || ''),
+      email: sanitizeOpsText(d.klvEmail || d.loginEmail || d.email || d.workEmail || d.companyEmail || '', 160).toLowerCase()
+    });
+  }
+  for (const doc of (adminsRes?.docs || [])) {
+    const d = doc?.data;
+    if (!d || typeof d !== 'object') continue;
+    const em = sanitizeOpsText(d.email || (String(doc.id || '').includes('@') ? doc.id : ''), 160).toLowerCase();
+    rawRecords.push({
+      ...d,
+      staffId: normalizeCanonicalStaffId(d.staffId || ''),
+      email: em
+    });
+  }
+  if (!rawRecords.length) return null;
+
+  const assigned = resolveStaffCodeAssignments(rawRecords);
+  for (let i = 0; i < assigned.length; i += 1) {
+    const rec = assigned[i];
+    const src = rawRecords[i];
+    const codeMatch = (
+      (rec.staffCode && normalizeStaffCodeInput(rec.staffCode) === normCode)
+      || (Array.isArray(rec.legacyStaffCodes) && rec.legacyStaffCodes.some((c) => normalizeStaffCodeInput(c) === normCode))
+      || (Array.isArray(src.staffCodeAliases) && src.staffCodeAliases.some((c) => normalizeStaffCodeInput(c) === normCode))
+      || (src.referralCode && normalizeStaffCodeInput(src.referralCode) === normCode)
+      || (src.staffCodeOverride && normalizeStaffCodeInput(src.staffCodeOverride) === normCode)
+      || (canonicalIdGuess && src.staffId && src.staffId === canonicalIdGuess)
+    );
+    if (!codeMatch) continue;
+    if (isDepartedOrInactiveAdmin(src)) {
+      return { departed: true, staffId: src.staffId || '', email: src.email || '', name: src.fullName || src.name || '' };
+    }
+    return {
+      departed: false,
+      email: sanitizeOpsText(src.klvEmail || src.loginEmail || src.email || src.workEmail || '', 160).toLowerCase(),
+      name: sanitizeNfcNoNetText(src.fullName || src.name || src.displayName || src.email || '', 100),
+      staffId: normalizeCanonicalStaffId(src.staffId || ''),
+      uid: String(src.uid || (Array.isArray(src.linkedUids) ? src.linkedUids[0] : '') || '').trim(),
+      branchCode: sanitizeOpsText(src.branchCode || src.branch || '', 16)
+    };
+  }
+  return null;
+}
+
+async function lookupSalesOwnerFromOpsCustomers(env, saToken, { dataEnv = 'pilot', phone = '', email = '' } = {}, fetcher) {
+  const normPhoneDigits = normalizeVnPhone(phone || '').replace(/\D/g, '');
+  const normEmail = sanitizeOpsText(email || '', 160).toLowerCase();
+  if (normPhoneDigits.length < 8 && (!normEmail || !normEmail.includes('@'))) return null;
+
+  const custRes = await fsListCollection(env, saToken, OPS_COLLECTIONS.CUSTOMERS, { pageSize: 300 }, fetcher)
+    .catch(() => ({ docs: [] }));
+  const matchedCustomers = [];
+  for (const doc of (custRes?.docs || [])) {
+    const c = doc?.data;
+    if (!c || typeof c !== 'object' || c.isDeleted === true) continue;
+    if (c.dataEnv && String(c.dataEnv).toLowerCase() !== dataEnv) continue;
+
+    let isMatch = false;
+    if (normPhoneDigits.length >= 8) {
+      const phoneCandidates = [c.phone, c.primaryPhone, c.guestPhone, c.zaloPhone];
+      if (Array.isArray(c.phones)) {
+        for (const p of c.phones) {
+          phoneCandidates.push(typeof p === 'string' ? p : (p?.phone || p?.number || p?.digits || ''));
+        }
+      }
+      if (phoneCandidates.some((cand) => normalizeVnPhone(cand || '').replace(/\D/g, '') === normPhoneDigits)) {
+        isMatch = true;
+      }
+    }
+    if (!isMatch && normEmail && normEmail.includes('@')) {
+      const emailCandidates = [c.email, c.primaryEmail, c.guestEmail];
+      if (emailCandidates.some((em) => String(em || '').trim().toLowerCase() === normEmail)) {
+        isMatch = true;
+      }
+    }
+    if (isMatch) {
+      matchedCustomers.push({ id: doc.id, data: c });
+    }
+  }
+
+  if (!matchedCustomers.length) return null;
+  matchedCustomers.sort((a, b) => String(b.data?.updatedAt || b.data?.createdAt || '').localeCompare(String(a.data?.updatedAt || a.data?.createdAt || '')));
+  const best = matchedCustomers[0];
+  const cd = best.data;
+  let salesEmail = sanitizeOpsText(
+    cd.ownerSalesEmail || cd.assignedSalesEmail || cd.salesEmail || cd.primarySalesEmail || '',
+    160
+  ).toLowerCase();
+  let salesStaffId = normalizeCanonicalStaffId(
+    cd.ownerSalesStaffId || cd.assignedSalesStaffId || cd.salesStaffId || ''
+  );
+  let salesName = sanitizeNfcNoNetText(cd.ownerSalesName || cd.assignedSalesName || cd.salesName || '', 100);
+
+  if (!salesEmail && !salesStaffId) {
+    const linksRes = await fsListCollection(env, saToken, OPS_COLLECTIONS.CUSTOMER_SALES_LINKS, { pageSize: 300 }, fetcher)
+      .catch(() => ({ docs: [] }));
+    const custLinks = [];
+    for (const row of (linksRes?.docs || [])) {
+      const l = row?.data;
+      if (!l || typeof l !== 'object' || l.isDeleted === true) continue;
+      if (l.dataEnv && String(l.dataEnv).toLowerCase() !== dataEnv) continue;
+      if (String(l.customerId || '').trim() !== String(best.id || '').trim()) continue;
+      if (l.salesEmail || l.salesStaffId) custLinks.push(l);
+    }
+    custLinks.sort((a, b) => String(b.lastOrderAt || b.updatedAt || b.createdAt || '').localeCompare(String(a.lastOrderAt || a.updatedAt || a.createdAt || '')));
+    if (custLinks.length > 0) {
+      salesEmail = sanitizeOpsText(custLinks[0].salesEmail || '', 160).toLowerCase();
+      salesStaffId = normalizeCanonicalStaffId(custLinks[0].salesStaffId || '');
+      salesName = sanitizeNfcNoNetText(custLinks[0].salesName || '', 100);
+    }
+  }
+
+  if (!salesEmail && !salesStaffId) return null;
+  return {
+    email: salesEmail,
+    staffId: salesStaffId,
+    name: salesName,
+    customerId: best.id
+  };
+}
+
+async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher, opts = {}) {
+  const quoteShareMeta = opts.quoteShareMeta || null;
+  const dataEnv = opts.dataEnv === 'live' ? 'live' : 'pilot';
+  const lookupPhone = opts.phone || body?.phone || body?.ctvPhone || '';
+  const lookupEmail = opts.customerEmail || body?.customerEmail || body?.guestEmail || body?.email || body?.ctvEmail || '';
+
   let candidateEmail = sanitizeOpsText(
     body?.assignedSalesEmail || body?.supporterEmail || body?.supportSalesEmail || '',
     160
@@ -219,13 +562,27 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
   let candidateStaffId = normalizeCanonicalStaffId(
     body?.assignedSalesStaffId || body?.referredBySalesStaffId || body?.salesStaffId || ''
   );
+  let candidateUid = '';
   let branchCode = '';
+  let routingSource = candidateEmail || candidateStaffId ? 'explicit' : '';
 
   const explicitAdminQueue = body?.routeToAdminQueue === true || candidateEmail === '__admin_queue__';
   if (explicitAdminQueue) {
     candidateEmail = '';
     candidateName = '';
     candidateStaffId = '';
+    routingSource = 'admin_queue';
+  }
+
+  // Server-side truth from /q/<token> (anti-spoofing: overrides any unauthenticated client-supplied Sales email!)
+  if (!explicitAdminQueue && quoteShareMeta?.found && !quoteShareMeta.isCustomBrand) {
+    if (quoteShareMeta.ownerEmail || quoteShareMeta.ownerStaffId) {
+      candidateEmail = quoteShareMeta.ownerEmail || '';
+      candidateStaffId = quoteShareMeta.ownerStaffId || '';
+      candidateName = quoteShareMeta.ownerName || candidateName;
+      candidateUid = quoteShareMeta.ownerUid || '';
+      routingSource = 'quote_share';
+    }
   }
 
   if ((!candidateEmail || !candidateStaffId) && ctvUid && !explicitAdminQueue) {
@@ -256,6 +613,7 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
           || ''
         );
       }
+      if ((candidateEmail || candidateStaffId) && !routingSource) routingSource = 'ctv_profile';
     }
     if (!candidateEmail || !candidateStaffId) {
       const ctvDoc = await fsGetDoc(env, saToken, 'portal_ctv_accounts', ctvUid, fetcher).catch(() => null);
@@ -285,11 +643,64 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
             || ''
           );
         }
+        if ((candidateEmail || candidateStaffId) && !routingSource) routingSource = 'ctv_account';
       }
     }
   }
 
-  // If CTV is bound to fixed staff ID (NVxxx), hydrate latest active email/name from ops_staff_profiles/{NVxxx}
+  // M34.01: Referral staff code (?ref= / referralStaffCode) lookup for retail / quick-access guests
+  const rawRefCode = sanitizeOpsText(
+    body?.referralStaffCode || body?.refCode || body?.ref || body?.staffReferralCode || '',
+    48
+  );
+  if (!candidateEmail && !candidateStaffId && !explicitAdminQueue && rawRefCode) {
+    const refHit = await lookupSalesByReferralStaffCode(env, saToken, rawRefCode, fetcher);
+    if (refHit?.departed) {
+      const founderRoute = resolveCtvRequestAssignee(null, { founderEmail: SUPER_ADMIN_EMAIL });
+      return {
+        assignedSalesEmail: '',
+        assignedSalesName: founderRoute.ownerLabel,
+        assignedSalesStaffId: '',
+        assignedSalesUid: '',
+        assignmentStatus: 'UNASSIGNED',
+        salesOverrideMode: 'SALES_DEPARTED_FOUNDER_REASSIGN',
+        ownerTeam: 'founder',
+        ownerLabel: founderRoute.ownerLabel,
+        routedToFounder: true,
+        targetEmail: founderRoute.assignedOwnerEmail,
+        targetRole: 'founder',
+        emailTarget: founderRoute.assignedOwnerEmail,
+        branchCode: '',
+        routingSource: 'referral_code_departed'
+      };
+    }
+    if (refHit && (refHit.email || refHit.staffId)) {
+      candidateEmail = refHit.email || '';
+      candidateStaffId = refHit.staffId || '';
+      candidateName = refHit.name || candidateName;
+      candidateUid = refHit.uid || '';
+      branchCode = refHit.branchCode || branchCode;
+      routingSource = 'referral_code';
+    }
+  }
+
+  // M34.01: CRM ops_customers ownership lookup by phone / email for retail / unattached requests
+  if (!candidateEmail && !candidateStaffId && !explicitAdminQueue) {
+    const custOwner = await lookupSalesOwnerFromOpsCustomers(
+      env,
+      saToken,
+      { dataEnv, phone: lookupPhone, email: lookupEmail },
+      fetcher
+    );
+    if (custOwner && (custOwner.email || custOwner.staffId)) {
+      candidateEmail = custOwner.email || '';
+      candidateStaffId = custOwner.staffId || '';
+      candidateName = custOwner.name || candidateName;
+      routingSource = 'ops_customers';
+    }
+  }
+
+  // If bound to fixed staff ID (NVxxx), hydrate latest active email/name from ops_staff_profiles/{NVxxx}
   if (candidateStaffId) {
     const staffProf = await fsGetDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, candidateStaffId, fetcher).catch(() => null);
     if (staffProf?.data) {
@@ -299,6 +710,7 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
           assignedSalesEmail: '',
           assignedSalesName: founderRoute.ownerLabel,
           assignedSalesStaffId: '',
+          assignedSalesUid: '',
           assignmentStatus: 'UNASSIGNED',
           salesOverrideMode: 'SALES_DEPARTED_FOUNDER_REASSIGN',
           ownerTeam: 'founder',
@@ -307,7 +719,8 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
           targetEmail: founderRoute.assignedOwnerEmail,
           targetRole: 'founder',
           emailTarget: founderRoute.assignedOwnerEmail,
-          branchCode: sanitizeOpsText(staffProf.data.branchCode || '', 16)
+          branchCode: sanitizeOpsText(staffProf.data.branchCode || '', 16),
+          routingSource: routingSource || 'staff_profile_departed'
         };
       }
       const latestEmail = sanitizeOpsText(
@@ -330,6 +743,9 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
       if (latestName) {
         candidateName = latestName;
       }
+      if (!candidateUid) {
+        candidateUid = String(staffProf.data.uid || (Array.isArray(staffProf.data.linkedUids) ? staffProf.data.linkedUids[0] : '') || '').trim();
+      }
       if (staffProf.data.branchCode) {
         branchCode = sanitizeOpsText(staffProf.data.branchCode, 16);
       }
@@ -345,6 +761,7 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
           assignedSalesEmail: '',
           assignedSalesName: founderRoute.ownerLabel,
           assignedSalesStaffId: '',
+          assignedSalesUid: '',
           assignmentStatus: 'UNASSIGNED',
           salesOverrideMode: 'SALES_DEPARTED_FOUNDER_REASSIGN',
           ownerTeam: 'founder',
@@ -353,7 +770,8 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
           targetEmail: founderRoute.assignedOwnerEmail,
           targetRole: 'founder',
           emailTarget: founderRoute.assignedOwnerEmail,
-          branchCode: sanitizeOpsText(adminDoc.data.branchCode || '', 16)
+          branchCode: sanitizeOpsText(adminDoc.data.branchCode || '', 16),
+          routingSource: routingSource || 'admin_departed'
         };
       }
       if (!branchCode) {
@@ -365,11 +783,15 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
       if (!candidateStaffId) {
         candidateStaffId = normalizeCanonicalStaffId(adminDoc.data.staffId || '');
       }
+      if (!candidateUid && adminDoc.data.uid) {
+        candidateUid = String(adminDoc.data.uid || '').trim();
+      }
     }
     return {
       assignedSalesEmail: candidateEmail,
       assignedSalesName: candidateName || candidateEmail,
       assignedSalesStaffId: candidateStaffId,
+      assignedSalesUid: candidateUid,
       assignmentStatus: 'ASSIGNED',
       salesOverrideMode: 'ASSIGNED',
       ownerTeam: 'sales',
@@ -378,7 +800,8 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
       targetEmail: candidateEmail,
       targetRole: '',
       emailTarget: candidateEmail,
-      branchCode
+      branchCode,
+      routingSource: routingSource || 'assigned'
     };
   }
 
@@ -387,6 +810,7 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
       assignedSalesEmail: '',
       assignedSalesName: candidateName || candidateStaffId,
       assignedSalesStaffId: candidateStaffId,
+      assignedSalesUid: candidateUid,
       assignmentStatus: 'ASSIGNED',
       salesOverrideMode: 'ASSIGNED',
       ownerTeam: 'sales',
@@ -395,16 +819,18 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
       targetEmail: '',
       targetRole: '',
       emailTarget: SUPER_ADMIN_EMAIL,
-      branchCode
+      branchCode,
+      routingSource: routingSource || 'assigned_staff_id'
     };
   }
 
-  // Thẻ 31 M04.3 [4.4]: Unassigned CTV requests ALWAYS default to Founder (0 auto-route IT/Product/Manager)
+  // Thẻ 31 M04.3 [4.4] + M34.01: Unassigned requests ALWAYS route to Founder queue (0 broadcast to all Sales)
   const founderRoute = resolveCtvRequestAssignee(null, { founderEmail: SUPER_ADMIN_EMAIL });
   return {
     assignedSalesEmail: '',
     assignedSalesName: founderRoute.ownerLabel,
     assignedSalesStaffId: '',
+    assignedSalesUid: '',
     assignmentStatus: 'UNASSIGNED',
     salesOverrideMode: 'DEFAULT_FOUNDER_ASSIGN',
     ownerTeam: 'founder',
@@ -413,7 +839,8 @@ async function resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher) 
     targetEmail: founderRoute.assignedOwnerEmail,
     targetRole: 'founder',
     emailTarget: founderRoute.assignedOwnerEmail,
-    branchCode: ''
+    branchCode: '',
+    routingSource: 'unassigned_founder_queue'
   };
 }
 
@@ -579,6 +1006,32 @@ export async function onRequestPost(context) {
   }
 
   const action = String(body?.action || '').trim().toLowerCase();
+  const waitUntil = typeof context?.waitUntil === 'function' ? context.waitUntil.bind(context) : null;
+
+  // M34.01: Dual-Auth public tracking / confirm / 2-way reply routes (own rate-limits, before rl:ticket)
+  if (action === 'get_public_track_request' || action === 'ctv_confirm_request' || action === 'ctv_reply_request') {
+    try {
+      if (action === 'get_public_track_request') {
+        return await handleGetPublicTrackRequest(request, env, body, fetcher, corsHeaders, { nowMs });
+      }
+      if (action === 'ctv_confirm_request') {
+        return await handleCtvConfirmRequest(request, env, body, fetcher, corsHeaders, { nowMs, waitUntil });
+      }
+      return await handleCtvReplyRequest(request, env, body, fetcher, corsHeaders, { nowMs, waitUntil });
+    } catch (err) {
+      const status = Number(err?.status) || 500;
+      return jsonResponse(
+        {
+          ok: false,
+          error: err?.code || err?.message || 'INTERNAL_ERROR',
+          message: err?.message || 'INTERNAL_ERROR'
+        },
+        status >= 400 && status < 600 ? status : 500,
+        corsHeaders
+      );
+    }
+  }
+
   const isPilotReadAction = action === 'list_my_pilot_requests';
   const isCtvReadAction = isPilotReadAction || action === 'list_my_requests' || action === 'get_my_request_detail';
   const isPilotSampleAction = action === 'create_pilot_sample_request' || body?.isPilotTest === true;
@@ -953,6 +1406,55 @@ export async function onRequestPost(context) {
       await recordRateLimitHit(env.TT_SEC_KV, rlKey, { windowSec: 600 });
     }
 
+    let pilotDeliveryLog = null;
+    if (!pilotReplay) {
+      const dispatchRes = await runBounded3ChannelDispatch(
+        dispatchCtvRequest3ChannelNotification(
+          env,
+          saToken,
+          {
+            dataEnv: 'pilot',
+            config: sysCfg,
+            eventKind: 'created',
+            eventId: requestId,
+            requestId,
+            shortCode: pilotDoc.shortCode,
+            sourceType: 'ctv',
+            serviceTitle: hotelName,
+            summaryText,
+            linkedOrderCode: '',
+            recipient: {
+              uid: routing.assignedSalesUid || '',
+              email: routing.targetEmail || '',
+              staffId: routing.assignedSalesStaffId || '',
+              name: routing.assignedSalesName || '',
+              branchCode: routing.branchCode || ''
+            },
+            includeFounderRole: routing.routedToFounder === true,
+            actorEmail: ctvEmail,
+            actorName: ctvName,
+            nowIso,
+            skipBellWrite: true
+          },
+          { fetcher }
+        ),
+        waitUntil
+      );
+      pilotDeliveryLog = {
+        ...(dispatchRes?.deliveryLog || {}),
+        bell: { channel: 'bell', status: 'written', written: true, idempotent: false, notificationId, at: nowIso }
+      };
+      await fsPatchDoc(
+        env,
+        saToken,
+        OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS,
+        requestId,
+        { deliveryLog: pilotDeliveryLog, lastDeliveryLog: pilotDeliveryLog, sourceType: 'CTV', sourceLabel: 'CTV' },
+        ['deliveryLog', 'lastDeliveryLog', 'sourceType', 'sourceLabel'],
+        fetcher
+      ).catch(() => null);
+    }
+
     return jsonResponse({
       ok: true,
       id: requestId,
@@ -965,6 +1467,8 @@ export async function onRequestPost(context) {
       dataEnv: 'pilot',
       collection: OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS,
       isPilotTest: true,
+      sourceType: 'CTV',
+      sourceLabel: 'CTV',
       requestKind: intentVal,
       requestCategory: category,
       status: pilotDoc.status,
@@ -976,6 +1480,7 @@ export async function onRequestPost(context) {
       assignmentStatus: routing.assignmentStatus,
       notificationId,
       bellNotified: true,
+      ...(pilotDeliveryLog ? { deliveryLog: pilotDeliveryLog } : {}),
       linkUrl,
       request: sanitizePilotRequestForCtv(pilotDoc),
       createdAt: pilotDoc.createdAt || nowIso
@@ -1274,6 +1779,56 @@ export async function onRequestPost(context) {
       await recordRateLimitHit(env.TT_SEC_KV, rlKey, { windowSec: 600 });
     }
 
+    const supSource = resolveRequestSourceType(body, { hasAuthenticatedCtv: Boolean(verifiedUser) });
+    let supDeliveryLog = null;
+    if (!idempotentReplay) {
+      const dispatchRes = await runBounded3ChannelDispatch(
+        dispatchCtvRequest3ChannelNotification(
+          env,
+          saToken,
+          {
+            dataEnv,
+            config: sysCfg,
+            eventKind: 'created',
+            eventId: docId,
+            requestId: docId,
+            shortCode: allocatedShortCode,
+            sourceType: supSource.sourceType === 'RETAIL' ? 'guest' : 'ctv',
+            serviceTitle: title || `Yêu cầu hỗ trợ (${slaPlan.typeId})`,
+            summaryText: messageText,
+            linkedOrderCode: cleanOpsDocId(body?.relatedOrderCode || body?.orderCode || '', 40).toUpperCase(),
+            recipient: {
+              uid: supRouting.assignedSalesUid || '',
+              email: slaPlan.assignedOwnerEmail || '',
+              staffId: resolvedSupportStaffId,
+              name: slaPlan.ownerLabel || '',
+              branchCode: supRouting.branchCode || ''
+            },
+            includeFounderRole: routedToFounder,
+            actorEmail: ctvEmail,
+            actorName: senderName,
+            nowIso,
+            skipBellWrite: true
+          },
+          { fetcher }
+        ),
+        waitUntil
+      );
+      supDeliveryLog = {
+        ...(dispatchRes?.deliveryLog || {}),
+        bell: { channel: 'bell', status: 'written', written: true, idempotent: false, notificationId, at: nowIso }
+      };
+      await fsPatchDoc(
+        env,
+        saToken,
+        'portal_support_requests',
+        docId,
+        { deliveryLog: supDeliveryLog, lastDeliveryLog: supDeliveryLog, sourceType: supSource.sourceType, sourceLabel: supSource.sourceLabel },
+        ['deliveryLog', 'lastDeliveryLog', 'sourceType', 'sourceLabel'],
+        fetcher
+      ).catch(() => null);
+    }
+
     return jsonResponse({
       ok: true,
       id: docId,
@@ -1283,6 +1838,8 @@ export async function onRequestPost(context) {
       shortPrefix,
       requestCode: allocatedShortCode,
       idempotentReplay,
+      sourceType: supSource.sourceType,
+      sourceLabel: supSource.sourceLabel,
       requestCategory: shortPrefix === 'GIA' ? 'BOOKING' : 'SUPPORT',
       requestType: shortPrefix === 'GIA' ? 'booking_inquiry' : supportRequestType,
       category,
@@ -1298,19 +1855,36 @@ export async function onRequestPost(context) {
       slaDueAt: slaPlan.slaDueAt,
       notificationId,
       bellNotified: true,
+      ...(supDeliveryLog ? { deliveryLog: supDeliveryLog } : {}),
       linkUrl,
       request: projectCtvSafeRequestRecord(savedSupportDoc || {}),
       createdAt: savedSupportDoc?.createdAt || nowIso
     }, idempotentReplay ? 200 : 201, corsHeaders);
   }
 
-  // 2. Verify Turnstile unless caller presents a valid Bearer ID token (and block locked accounts immediately)
+  // 2. Verify Turnstile unless caller presents a valid Bearer ID token (or valid active quoteShareToken verified below)
   const authHdr = request.headers.get('Authorization') || '';
+  const rawQuoteShareToken = cleanOpsDocId(body?.quoteShareToken || body?.quoteToken || '', 96);
   let jwtPayload = null;
+  let preVerifiedQuoteSaToken = '';
+  let quoteShareMeta = null;
+
   if (!authHdr.startsWith('Bearer ')) {
-    const ts = await verifyTurnstile(body?.turnstileToken, ip, env.TURNSTILE_SECRET_KEY, fetcher);
-    if (!ts.ok) {
-      return jsonResponse({ ok: false, error: 'TURNSTILE_FAILED' }, 403, corsHeaders);
+    let bypassTurnstileViaQuote = false;
+    if (rawQuoteShareToken && rawQuoteShareToken.length >= 16 && env?.TURNSTILE_SECRET_KEY) {
+      try {
+        preVerifiedQuoteSaToken = await getGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+        quoteShareMeta = await lookupQuoteShareOwnerServerSide(env, preVerifiedQuoteSaToken, rawQuoteShareToken, fetcher);
+        if (quoteShareMeta?.found && !quoteShareMeta.isCustomBrand) {
+          bypassTurnstileViaQuote = true;
+        }
+      } catch (_) {}
+    }
+    if (!bypassTurnstileViaQuote) {
+      const ts = await verifyTurnstile(body?.turnstileToken, ip, env.TURNSTILE_SECRET_KEY, fetcher);
+      if (!ts.ok) {
+        return jsonResponse({ ok: false, error: 'TURNSTILE_FAILED' }, 403, corsHeaders);
+      }
     }
   } else {
     const bearer = authHdr.slice(7).trim();
@@ -1338,7 +1912,6 @@ export async function onRequestPost(context) {
 
   if (intent === 'ROOM_INQUIRY' || intent === 'CONFIRM_BOOKING') {
     const entryPoint = normalizeEntryPoint(body?.entryPoint);
-    const explicitChannel = typeof body?.channel === 'string' && body.channel.trim().length > 0;
     const channel = normalizeChannel(body?.channel);
     const hotelName = sanitizeNfcNoNetText(body?.hotelName || body?.productTitle || body?.title || '', 160);
     const guestName = sanitizeNfcNoNetText(body?.guestName || '', 120);
@@ -1359,15 +1932,22 @@ export async function onRequestPost(context) {
       );
     }
 
-    const saToken = await getGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+    const saToken = preVerifiedQuoteSaToken || await getGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
     const sysCfg = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
     const dataEnv = sysCfg?.activeDataEnv === 'live' ? 'live' : 'pilot';
 
-    const nowIso = new Date().toISOString();
-    const ctvUid = cleanOpsDocId(body?.ctvUid || jwtPayload?.sub || '', 128);
+    if (rawQuoteShareToken && !quoteShareMeta) {
+      quoteShareMeta = await lookupQuoteShareOwnerServerSide(env, saToken, rawQuoteShareToken, fetcher);
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    const ctvUid = cleanOpsDocId(body?.ctvUid || jwtPayload?.uid || jwtPayload?.sub || '', 128);
     const ctvEmail = sanitizeOpsText(body?.ctvEmail || body?.email || jwtPayload?.email || '', 160).toLowerCase();
     const ctvName = sanitizeNfcNoNetText(body?.ctvName || contactName || ctvEmail, 100);
-    const rawBg = cleanOpsDocId(body?.quoteCode || body?.sourceQuoteCode || '', 32).toUpperCase();
+    const hasAuthenticatedCtv = Boolean(hasBearer || jwtPayload?.uid || jwtPayload?.sub || ctvUid);
+    const { sourceType, sourceLabel } = resolveRequestSourceType(body, { hasAuthenticatedCtv });
+
+    const rawBg = cleanOpsDocId(body?.quoteCode || body?.sourceQuoteCode || quoteShareMeta?.quoteCode || '', 32).toUpperCase();
     const quoteCode = /^BG\d{6,}$/.test(rawBg) ? rawBg : '';
     const sourceQuoteCode = cleanOpsDocId(body?.sourceQuoteCode || quoteCode || '', 48).toUpperCase();
     const quoteVersion = Math.max(1, Math.floor(Number(body?.quoteVersion || 1) || 1));
@@ -1386,7 +1966,7 @@ export async function onRequestPost(context) {
             senderKey: ctvUid || ctvEmail || phone || ipHash,
             itemKey: body?.hotelPublicId || body?.hotelId || hotelName || entryPoint
           })
-        : `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+        : `req_${nowMs}_${Math.random().toString(36).slice(2, 8)}`
     );
 
     const roomName = sanitizeNfcNoNetText(body?.roomName || '', 160);
@@ -1416,7 +1996,13 @@ export async function onRequestPost(context) {
     const cleanQuoteText = sanitizeNfcNoNetText(body?.quoteText || body?.bodyText || '', 3000);
     const ctvCodeVal = sanitizeOpsText(body?.ctvCode || '', 32).toUpperCase();
 
-    const routing = await resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher);
+    const routing = await resolveAssignedSalesRouting(env, saToken, body, ctvUid, fetcher, {
+      dataEnv,
+      phone,
+      customerEmail: ctvEmail || body?.customerEmail || body?.guestEmail || '',
+      quoteShareMeta,
+      hasAuthenticatedCtv
+    });
     const rawStdText = sanitizeNfcNoNetText(body?.standardBodyText || '', 3500);
     const standardBodyText = rawStdText || buildCtvRequestStandardText({
       bodyText: cleanSummary || hotelName || 'Yêu cầu dịch vụ',
@@ -1441,15 +2027,20 @@ export async function onRequestPost(context) {
       entryPoint
     });
 
+    // M34.01: Secure publicTrackToken for RETAIL guests (ONLY SHA-256 hash persisted in Firestore!)
+    const freshRawTrackToken = sourceType === 'RETAIL' ? generateRawPublicTrackToken() : '';
+    const freshTrackTokenHash = freshRawTrackToken ? await hashTrackToken(freshRawTrackToken) : '';
+
     const notifTitle = isInquiry
       ? `Hỏi phòng Sales · ${hotelName || 'Dịch vụ'}`
       : `Yêu cầu đặt dịch vụ${quoteCode ? ` · ${quoteCode}` : ''}${hotelName ? ` · ${hotelName}` : ''}`;
 
     const buildNotifMessage = (channelsArr) => {
       const chLabel = channelsArr.map((c) => c.toUpperCase()).join('/');
+      const senderTag = sourceType === 'RETAIL' ? (contactName || 'Khách lẻ') : (ctvName || 'CTV');
       return isInquiry
-        ? `${ctvName || 'CTV'} hỏi quỹ phòng ${hotelName || ''}${roomName ? ` (${roomName})` : ''}${checkIn && checkOut ? ` · ${checkIn} - ${checkOut}` : ''} [${chLabel}].`
-        : `${ctvName || 'CTV'} gửi yêu cầu (${entryPoint}) qua ${chLabel}${quoteCode ? ` · mã ${quoteCode}` : ''}${hotelName ? ` · ${hotelName}` : ''} · ${priceDisplay}.`;
+        ? `${senderTag} hỏi quỹ phòng ${hotelName || ''}${roomName ? ` (${roomName})` : ''}${checkIn && checkOut ? ` · ${checkIn} - ${checkOut}` : ''} [${chLabel}].`
+        : `${senderTag} gửi yêu cầu (${entryPoint}) qua ${chLabel}${quoteCode ? ` · mã ${quoteCode}` : ''}${hotelName ? ` · ${hotelName}` : ''} · ${priceDisplay}.`;
     };
 
     let existingOrder = null;
@@ -1468,6 +2059,7 @@ export async function onRequestPost(context) {
         : (prevOrder?.zaloDeliveryStatus || '');
       const resolvedRequestCode = reqCode || prevOrder?.shortCode || prevOrder?.requestCode || orderId;
       allocatedRequestCode = resolvedRequestCode;
+      const persistedTrackTokenHash = prevOrder?.publicTrackTokenHash || freshTrackTokenHash || '';
 
       const orderDoc = {
         ...(prevOrder && typeof prevOrder === 'object' ? prevOrder : {}),
@@ -1479,6 +2071,14 @@ export async function onRequestPost(context) {
         requestCode: resolvedRequestCode,
         clientRequestId: providedClientId || orderId,
         idempotencyKey: orderId,
+        sourceType: prevOrder?.sourceType || sourceType,
+        sourceLabel: prevOrder?.sourceLabel || sourceLabel,
+        referralStaffCode: sanitizeOpsText(body?.referralStaffCode || body?.refCode || body?.ref || prevOrder?.referralStaffCode || '', 48),
+        quoteShareToken: (quoteShareMeta?.found && !quoteShareMeta.isCustomBrand)
+          ? quoteShareMeta.shareToken
+          : (prevOrder?.quoteShareToken || ''),
+        routingSource: routing.routingSource || prevOrder?.routingSource || '',
+        ...(persistedTrackTokenHash ? { publicTrackTokenHash: persistedTrackTokenHash } : {}),
         requestKind: intent,
         intent,
         entryPoint,
@@ -1495,7 +2095,7 @@ export async function onRequestPost(context) {
         orderCode: prevOrder?.orderCode || '',
         linkedOpsOrderCode: prevOrder?.linkedOpsOrderCode || '',
         linkedOrderCode: prevOrder?.linkedOrderCode || prevOrder?.linkedOpsOrderCode || '',
-        ctvType: ctvUid ? 'REGISTERED' : 'ACCESS_CODE',
+        ctvType: sourceType === 'RETAIL' ? 'RETAIL_GUEST' : (ctvUid ? 'REGISTERED' : 'ACCESS_CODE'),
         ctvId,
         ctvUid,
         ctvEmail,
@@ -1533,8 +2133,10 @@ export async function onRequestPost(context) {
         assignedSalesEmail: routing.assignedSalesEmail,
         assignedSalesName: routing.assignedSalesName,
         assignedSalesStaffId: routing.assignedSalesStaffId || '',
+        assignedSalesUid: routing.assignedSalesUid || '',
         assignmentStatus: routing.assignmentStatus,
         salesOverrideMode: routing.salesOverrideMode,
+        branchCode: routing.branchCode || prevOrder?.branchCode || '',
         zaloDeliveryStatus,
         publicReplies: Array.isArray(prevOrder?.publicReplies) ? prevOrder.publicReplies : [],
         internalNotes: Array.isArray(prevOrder?.internalNotes) ? prevOrder.internalNotes : [],
@@ -1550,11 +2152,15 @@ export async function onRequestPost(context) {
       const notifExtra = {
         shortCode: resolvedRequestCode,
         requestCode: resolvedRequestCode,
+        sourceType: orderDoc.sourceType,
+        sourceLabel: orderDoc.sourceLabel,
+        eventKind: 'created',
         requestKind: intent,
         entryPoint,
         quoteCode: orderDoc.quoteCode,
         ctvId,
         assignedSalesStaffId: routing.assignedSalesStaffId || '',
+        targetStaffId: routing.assignedSalesStaffId || '',
         channelsUsed,
         manualEditDiverged,
         isRead: prevNotif?.isRead === true,
@@ -1661,16 +2267,114 @@ export async function onRequestPost(context) {
     }
 
     const idempotentReplay = Boolean(existingOrder);
+    const finalShortCode = allocatedRequestCode || existingOrder?.shortCode || existingOrder?.requestCode || orderId;
     if (!idempotentReplay) {
       await recordRateLimitHit(env.TT_SEC_KV, rlKey, { windowSec: 600 });
     }
 
-    // Channel delivery rules:
-    // - channel === 'email': ALWAYS attempt email to assigned Sales work email (never fake success)
-    // - channel === 'zalo': NEVER send email, ALWAYS report zaloDeliveryStatus='opened_client_handoff' (never 'sent_verified')
-    // - channel === 'web': bell notification only when channel explicitly set; legacy callers omitting channel with CONFIRM_BOOKING preserve optional email
-    let emailDelivery = { sent: false, reason: '' };
-    if (channel === 'email' || (!explicitChannel && !isInquiry)) {
+    // M34.01: Resolve stable publicTrackUrl for RETAIL guests (300s encrypted replay in TT_SEC_KV, 0 plaintext in Firestore!)
+    let publicTrackUrl = '';
+    let trackLinkAlreadyIssued = false;
+    const effectiveSourceType = existingOrder?.sourceType || sourceType;
+    const effectiveSourceLabel = existingOrder?.sourceLabel || sourceLabel;
+    if (effectiveSourceType === 'RETAIL') {
+      if (!idempotentReplay && freshRawTrackToken) {
+        publicTrackUrl = buildPublicTrackUrl(finalShortCode, freshRawTrackToken);
+        await storeTrackReplayToken(env, {
+          orderId,
+          clientRequestId: providedClientId || orderId,
+          rawToken: freshRawTrackToken,
+          requestCode: finalShortCode,
+          nowMs
+        });
+      } else if (idempotentReplay && existingOrder?.publicTrackTokenHash) {
+        const replayed = await loadTrackReplayToken(env, {
+          orderId,
+          clientRequestId: providedClientId,
+          expectedHash: existingOrder.publicTrackTokenHash,
+          createdAtIso: persistedCreatedAt,
+          nowMs
+        });
+        if (replayed.hit && replayed.trackToken) {
+          publicTrackUrl = buildPublicTrackUrl(finalShortCode, replayed.trackToken);
+          trackLinkAlreadyIssued = false;
+        } else {
+          publicTrackUrl = '';
+          trackLinkAlreadyIssued = true;
+        }
+      }
+    }
+
+    // M34.01: ALWAYS dispatch 3-channel notification (Email 0-Cc + Bell/Stamp + 0-PII Web Push)
+    // for ALL new requests including channel === 'web' and ROOM_INQUIRY (removed CHANNEL_WEB_BELL_ONLY / ROOM_INQUIRY_NO_EMAIL skips!)
+    const bridgeSourceType = (quoteShareMeta?.found && !quoteShareMeta.isCustomBrand)
+      ? 'quote_share'
+      : (effectiveSourceType === 'RETAIL' ? 'guest' : 'ctv');
+    let deliveryLog = existingOrder?.deliveryLog || null;
+    if (!idempotentReplay) {
+      const dispatchRes = await runBounded3ChannelDispatch(
+        dispatchCtvRequest3ChannelNotification(
+          env,
+          saToken,
+          {
+            dataEnv,
+            config: sysCfg,
+            eventKind: 'created',
+            eventId: orderId,
+            requestId: orderId,
+            shortCode: finalShortCode,
+            sourceType: bridgeSourceType,
+            serviceTitle: hotelName || roomName || 'Yêu cầu dịch vụ',
+            summaryText: cleanSummary || buildNotifMessage(channelsUsed),
+            linkedOrderCode: existingOrder?.linkedOrderCode || '',
+            recipient: {
+              uid: routing.assignedSalesUid || '',
+              email: routing.targetEmail || '',
+              staffId: routing.assignedSalesStaffId || '',
+              name: routing.assignedSalesName || '',
+              branchCode: routing.branchCode || ''
+            },
+            includeFounderRole: routing.routedToFounder === true,
+            actorEmail: ctvEmail,
+            actorName: ctvName || contactName,
+            nowIso,
+            skipBellWrite: true
+          },
+          { fetcher }
+        ),
+        waitUntil
+      );
+      deliveryLog = {
+        ...(dispatchRes?.deliveryLog || {}),
+        bell: {
+          channel: 'bell',
+          status: 'written',
+          written: true,
+          idempotent: false,
+          notificationId,
+          at: nowIso
+        }
+      };
+      await fsPatchDoc(
+        env,
+        saToken,
+        'portal_orders',
+        orderId,
+        { deliveryLog, lastDeliveryLog: deliveryLog, updatedAt: nowIso },
+        ['deliveryLog', 'lastDeliveryLog', 'updatedAt'],
+        fetcher
+      ).catch(() => null);
+    }
+
+    let emailDelivery = {
+      sent: Boolean(deliveryLog?.email?.sent),
+      reason: deliveryLog?.email?.sent ? '' : String(deliveryLog?.email?.status || 'EMAIL_NOT_CONFIGURED'),
+      target: deliveryLog?.email?.sent ? String(deliveryLog?.email?.to || routing.emailTarget || '') : ''
+    };
+
+    // Preserve legacy GAS/webhook email dispatch fallback ONLY when caller explicitly uses channel='email'
+    // and Gmail bridge did not send (e.g., webhook-only test harness)
+    if (!emailDelivery.sent && channel === 'email' && resolveConfirmEmailWebhookUrl(env)) {
       const emailRes = await dispatchConfirmBookingEmail(env, {
         to: routing.emailTarget,
         requestId: orderId,
@@ -1706,15 +2410,8 @@ export async function onRequestPost(context) {
         reason: emailRes.reason || '',
         target: emailRes.sent ? routing.emailTarget : ''
       };
-    } else if (isInquiry) {
-      emailDelivery = { sent: false, reason: 'ROOM_INQUIRY_NO_EMAIL', target: '' };
-    } else if (channel === 'zalo') {
-      emailDelivery = { sent: false, reason: 'CHANNEL_ZALO_BELL_ONLY', target: '' };
-    } else {
-      emailDelivery = { sent: false, reason: 'CHANNEL_WEB_BELL_ONLY', target: '' };
     }
 
-    const finalShortCode = allocatedRequestCode || existingOrder?.shortCode || existingOrder?.requestCode || orderId;
     return jsonResponse({
       ok: true,
       id: orderId,
@@ -1725,6 +2422,14 @@ export async function onRequestPost(context) {
       requestCode: finalShortCode,
       idempotencyKey: orderId,
       idempotentReplay,
+      sourceType: effectiveSourceType,
+      sourceLabel: effectiveSourceLabel,
+      routingSource: routing.routingSource || '',
+      ...(effectiveSourceType === 'RETAIL' ? {
+        publicTrackUrl,
+        trackUrl: publicTrackUrl,
+        trackLinkAlreadyIssued
+      } : {}),
       requestKind: intent,
       entryPoint,
       channel,
@@ -1748,6 +2453,7 @@ export async function onRequestPost(context) {
       assignmentStatus: routing.assignmentStatus,
       notificationId,
       bellNotified: true,
+      deliveryLog,
       linkUrl,
       emailDelivery,
       emailSent: emailDelivery.sent,
@@ -1820,7 +2526,7 @@ export async function onRequestPost(context) {
     zalo: String(body?.zalo || '').trim().slice(0, 24),
     email: String(body?.email || '').trim().slice(0, 160),
     ctvEmail: String(body?.email || jwtPayload?.email || '').trim().toLowerCase().slice(0, 160),
-    ctvUid: cleanOpsDocId(jwtPayload?.sub || '', 128),
+    ctvUid: cleanOpsDocId(jwtPayload?.uid || jwtPayload?.sub || '', 128),
     hotelPublicId: String(body?.hotelPublicId || '').trim().slice(0, 80),
     hotelName: sanitizeNfcNoNetText(body?.hotelName || '', 160),
     roomName: sanitizeNfcNoNetText(body?.roomName || '', 160),

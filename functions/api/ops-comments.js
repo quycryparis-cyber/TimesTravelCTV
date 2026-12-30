@@ -35,6 +35,7 @@ import {
   sanitizeOpsText
 } from '../_lib/opsSchema.js';
 import {
+  SUPER_ADMIN_EMAIL,
   getProjectId,
   getSaToken,
   resolveOpsActor,
@@ -56,6 +57,14 @@ import {
   canAccountantPersonaCommentOnPilotOrder,
   assertPilotCommentPersonaMutationAllowed
 } from '../_lib/opsPolicyGuards.js';
+import {
+  readActorNotifStamp
+} from '../_lib/opsCtvNotificationBridge.js';
+import {
+  handleCtvConfirmRequest,
+  handleCtvReplyRequest,
+  handleGetPublicTrackRequest
+} from '../_lib/ctvRequestsCore.js';
 
 const COMMENT_MUTATION_ACTIONS = new Set([
   'add',
@@ -493,8 +502,13 @@ export function isNotificationTargetedToActor(notif, actor, dataEnv, opts = {}) 
     return false;
   }
 
-  // 5. Direct email target (after all hard exclusions above)
+  // 5. Direct email / staffId target (after all hard exclusions above)
   if (targetEmail && targetEmail === actorEmail) return true;
+  const actorStaffIdForDirect = normalizeCanonicalStaffId(actor.staffId || '');
+  const targetStaffIdForDirect = normalizeCanonicalStaffId(notif.targetStaffId || notif.assignedSalesStaffId || '');
+  if (!targetEmail && targetStaffIdForDirect && actorStaffIdForDirect && targetStaffIdForDirect === actorStaffIdForDirect) {
+    return true;
+  }
 
   // 6. Suppress self-echo only on user-authored comment/edit-request events
   if (SELF_ECHO_SUPPRESSED_TYPES.has(type) && notifActor && notifActor === actorEmail) {
@@ -502,6 +516,20 @@ export function isNotificationTargetedToActor(notif, actor, dataEnv, opts = {}) 
   }
 
   // 7. Role-based queues
+  if (targetRole === 'founder') {
+    const founderEmailSet = new Set([
+      String(SUPER_ADMIN_EMAIL || 'book.timestravel@gmail.com').toLowerCase(),
+      'founder@timestravel.vn',
+      'book.timestravel@gmail.com'
+    ]);
+    return Boolean(
+      actor.isSuperAdmin === true
+      || actor.isFounderViewer === true
+      || actorRole === 'super_admin'
+      || actorRole === 'founder'
+      || (actorEmail && founderEmailSet.has(actorEmail))
+    );
+  }
   if (targetRole === 'payment_accountant') {
     return canReceiveDepositReminder(actor);
   }
@@ -1478,6 +1506,38 @@ async function handleRunThresholdSweep(env, saToken, actor, body, config, fetche
   }, 200, corsHeaders);
 }
 
+async function handleCheckNotifStamp(env, saToken, actor, body, config, fetcher, corsHeaders, opts = {}) {
+  const dataEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+  const stamp = await readActorNotifStamp(
+    env,
+    saToken,
+    {
+      dataEnv,
+      actor,
+      nowMs,
+      bypassCache: body?.bypassCache === true
+    },
+    fetcher
+  );
+  const actorRev = Math.max(0, Number(stamp?.actorRev || 0) || 0);
+  const stampedAt = String(stamp?.updatedAt || '');
+  return jsonResponse({
+    ok: true,
+    dataEnv: stamp?.dataEnv || dataEnv,
+    rev: actorRev,
+    actorRev,
+    globalRev: Math.max(0, Number(stamp?.rev || 0) || 0),
+    broadcastRev: Math.max(0, Number(stamp?.broadcastRev || 0) || 0),
+    unreadHint: actorRev > 0,
+    stampedAt,
+    updatedAt: stampedAt,
+    fromCache: Boolean(stamp?.fromCache)
+  }, 200, corsHeaders);
+}
+
 async function resolveCtvOrOpsActor(request, env, fetcher) {
   const opsAuth = await resolveOpsActor(request, env, fetcher);
   if (opsAuth.ok) return opsAuth;
@@ -1529,6 +1589,32 @@ export async function onRequestPost(context) {
   }
 
   const action = String(body?.action || '').trim().toLowerCase();
+
+  // M34.01: Dual-Auth public tracking / confirm / 2-way reply routes (also supported on /api/submit-ticket)
+  if (action === 'get_public_track_request' || action === 'ctv_confirm_request' || action === 'ctv_reply_request') {
+    const waitUntil = typeof context?.waitUntil === 'function' ? context.waitUntil.bind(context) : null;
+    try {
+      if (action === 'get_public_track_request') {
+        return await handleGetPublicTrackRequest(request, env, body, fetcher, corsHeaders, { nowMs: context.nowMs });
+      }
+      if (action === 'ctv_confirm_request') {
+        return await handleCtvConfirmRequest(request, env, body, fetcher, corsHeaders, { nowMs: context.nowMs, waitUntil });
+      }
+      return await handleCtvReplyRequest(request, env, body, fetcher, corsHeaders, { nowMs: context.nowMs, waitUntil });
+    } catch (err) {
+      const status = Number(err?.status) || 500;
+      return jsonResponse(
+        {
+          ok: false,
+          error: err?.code || err?.message || 'INTERNAL_ERROR',
+          message: err?.message || 'INTERNAL_ERROR'
+        },
+        status >= 400 && status < 600 ? status : 500,
+        corsHeaders
+      );
+    }
+  }
+
   const isCtvSafeAction = (
     action === 'list_ctv_notifications'
     || action === 'mark_ctv_notifications_read'
@@ -1593,6 +1679,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'update_edit_request') {
       return await handleUpdateEditRequest(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'check_notif_stamp') {
+      return await handleCheckNotifStamp(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, { nowMs: context.nowMs });
     }
     if (action === 'list_notifications') {
       return await handleListNotifications(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, { nowMs: context.nowMs });

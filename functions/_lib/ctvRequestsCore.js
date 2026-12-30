@@ -12,8 +12,17 @@
 import {
   getGoogleSaAccessToken,
   normalizeVnPhone,
-  jsonResponse
+  jsonResponse,
+  sha256HexEdge,
+  timingSafeEqualStr,
+  getClientIp,
+  checkRateLimit,
+  recordRateLimitHit
 } from './edgeAuth.js';
+import {
+  dispatchCtvRequest3ChannelNotification,
+  hashTrackToken
+} from './opsCtvNotificationBridge.js';
 import {
   OPS_COLLECTIONS,
   OPS_ITEM_STATUSES,
@@ -96,6 +105,14 @@ export const CTV_SELF_READ_ACTIONS = new Set([
   'ctv_request_detail',
   'get_my_ctv_request'
 ]);
+
+export const CTV_PUBLIC_REQUEST_ACTIONS = new Set([
+  'ctv_confirm_request',
+  'ctv_reply_request',
+  'get_public_track_request'
+]);
+
+export const CTV_CUSTOMER_CONFIRMED_STATUS = 'Khách đã chốt — chờ Sales xử lý';
 
 export const CTV_REQUEST_CORE_ACTIONS = new Set([
   'list_ctv_requests',
@@ -1051,6 +1068,11 @@ export async function handleListCtvRequests(env, saToken, actor, body, config, f
       assignedSalesEmail,
       assignedSalesName: sanitizeOpsText(claimOv?.assignedSalesName || d.assignedSalesName || '', 80),
       assignedSalesStaffId,
+      sourceType: String(d.sourceType || (d.ctvUid ? 'CTV' : 'RETAIL')).toUpperCase() === 'RETAIL' ? 'RETAIL' : 'CTV',
+      sourceLabel: String(d.sourceLabel || (String(d.sourceType || (d.ctvUid ? 'CTV' : 'RETAIL')).toUpperCase() === 'RETAIL' ? 'Khách lẻ' : 'CTV')),
+      customerConfirmed: Boolean(replyOv?.customerConfirmed === true || d.customerConfirmed === true),
+      customerConfirmedAt: String(replyOv?.customerConfirmedAt || d.customerConfirmedAt || ''),
+      deliveryLog: replyOv?.lastDeliveryLog || d.lastDeliveryLog || d.deliveryLog || null,
       baseCtvTotal: Math.max(0, Math.round(Number(d.baseCtvTotal ?? d.totalReceivable ?? d.totalVnd ?? 0) || 0)),
       clientSellingTotal: Math.max(0, Math.round(Number(d.clientSellingTotal ?? d.quotedClientSellingTotal ?? 0) || 0)),
       summary: sanitizeOpsText(d.summary || d.note || d.notes || '', 600),
@@ -1161,6 +1183,11 @@ export async function handleListCtvRequests(env, saToken, actor, body, config, f
         assignedOwnerEmail,
         assignedSalesEmail: assignedOwnerEmail,
         assignedSalesName: sanitizeOpsText(d.assignedSalesName || d.ownerLabel || '', 80),
+        sourceType: String(d.sourceType || (d.ctvUid ? 'CTV' : 'RETAIL')).toUpperCase() === 'RETAIL' ? 'RETAIL' : 'CTV',
+        sourceLabel: String(d.sourceLabel || (String(d.sourceType || (d.ctvUid ? 'CTV' : 'RETAIL')).toUpperCase() === 'RETAIL' ? 'Khách lẻ' : 'CTV')),
+        customerConfirmed: Boolean(d.customerConfirmed === true),
+        customerConfirmedAt: String(d.customerConfirmedAt || ''),
+        deliveryLog: d.lastDeliveryLog || d.deliveryLog || null,
         claimedByEmail,
         claimedBySalesEmail: claimedByEmail,
         claimedByName: sanitizeOpsText(d.claimedByName || d.claimedBySalesName || '', 80),
@@ -2289,7 +2316,7 @@ export async function handleRespondCtvRequest(
 }
 
 /* ==================== 4. UPDATE CTV REQUEST META ==================== */
-export async function handleUpdateCtvRequestMeta(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now()) {
+export async function handleUpdateCtvRequestMeta(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs = Date.now(), { waitUntil = null } = {}) {
   const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
   const rawRequestId = cleanOpsDocId(body?.requestId || body?.requestCode || '', 128);
   if (!rawRequestId) {
@@ -2297,12 +2324,35 @@ export async function handleUpdateCtvRequestMeta(env, saToken, actor, body, conf
   }
   const requestId = await resolveRequestIdByCodeIfNeeded(env, saToken, dataEnv, rawRequestId, fetcher);
   const canReassign = Boolean(actor.isSuperAdmin || actor.isManager || actor.isFounderViewer || actor.isOperator || actor.canViewAllBranches);
-  const nextAssigneeEmail = body?.assignedSalesEmail !== undefined ? normalizeEmail(body.assignedSalesEmail) : undefined;
-  const nextAssigneeName = body?.assignedSalesName !== undefined ? sanitizeOpsText(body.assignedSalesName, 80) : undefined;
+  let nextAssigneeEmail = body?.assignedSalesEmail !== undefined ? normalizeEmail(body.assignedSalesEmail) : undefined;
+  let nextAssigneeName = body?.assignedSalesName !== undefined ? sanitizeOpsText(body.assignedSalesName, 80) : undefined;
+  let nextAssigneeStaffId = body?.assignedSalesStaffId !== undefined ? normalizeCanonicalStaffId(body.assignedSalesStaffId) : undefined;
   const nextStatus = body?.status !== undefined ? sanitizeOpsText(body.status, 60) : undefined;
-  if (nextAssigneeEmail !== undefined && !canReassign) {
+  if ((nextAssigneeEmail !== undefined || nextAssigneeStaffId !== undefined) && !canReassign) {
     return jsonResponse({ ok: false, error: 'FORBIDDEN', message: 'Chỉ Quản lý hoặc Admin mới được phân công lại người phụ trách.' }, 403, corsHeaders);
   }
+
+  // Hydrate staff profile if assigned by staffId without email (or vice-versa)
+  let hydratedAssigneeUid = '';
+  let hydratedBranchCode = '';
+  if (nextAssigneeStaffId && !nextAssigneeEmail) {
+    const sp = await fsGetDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, nextAssigneeStaffId, fetcher).catch(() => null);
+    if (sp?.data) {
+      nextAssigneeEmail = normalizeEmail(sp.data.klvEmail || sp.data.loginEmail || sp.data.email || sp.data.workEmail || '');
+      if (!nextAssigneeName) nextAssigneeName = sanitizeOpsText(sp.data.fullName || sp.data.name || '', 80);
+      hydratedAssigneeUid = String(sp.data.uid || (Array.isArray(sp.data.linkedUids) ? sp.data.linkedUids[0] : '') || '').trim();
+      hydratedBranchCode = sanitizeOpsText(sp.data.branchCode || sp.data.branch || '', 24);
+    }
+  } else if (nextAssigneeEmail && !nextAssigneeStaffId) {
+    const adm = await fsGetDoc(env, saToken, 'portal_admins', nextAssigneeEmail, fetcher).catch(() => null);
+    if (adm?.data) {
+      nextAssigneeStaffId = normalizeCanonicalStaffId(adm.data.staffId || '');
+      if (!nextAssigneeName) nextAssigneeName = sanitizeOpsText(adm.data.name || adm.data.displayName || '', 80);
+      hydratedAssigneeUid = String(adm.data.uid || '').trim();
+      hydratedBranchCode = sanitizeOpsText(adm.data.branchCode || adm.data.branch || '', 24);
+    }
+  }
+
   const nowIso = new Date(nowMs).toISOString();
 
   const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
@@ -2318,12 +2368,21 @@ export async function handleUpdateCtvRequestMeta(env, saToken, actor, body, conf
         throw Object.assign(new Error('FORBIDDEN'), { status: 403, code: 'FORBIDDEN' });
       }
     }
+    const prevAssigneeEmail = normalizeEmail(cur.assignedSalesEmail || cur.assignedOwnerEmail || '');
+    const prevAssigneeStaffId = normalizeCanonicalStaffId(cur.assignedSalesStaffId || '');
+
     const patch = { updatedAt: nowIso, updatedBy: actor.email };
-    if (nextAssigneeEmail !== undefined) {
-      patch.assignedSalesEmail = nextAssigneeEmail;
-      patch.assignedSalesName = nextAssigneeName || (nextAssigneeEmail ? nextAssigneeEmail : 'Chưa phân công');
-      patch.assignmentStatus = nextAssigneeEmail ? 'ASSIGNED' : 'UNASSIGNED';
-      if (isSupport) patch.assignedOwnerEmail = nextAssigneeEmail;
+    const isReassignRequested = nextAssigneeEmail !== undefined || nextAssigneeStaffId !== undefined;
+    if (isReassignRequested) {
+      const effEmail = nextAssigneeEmail !== undefined ? nextAssigneeEmail : '';
+      const effStaffId = nextAssigneeStaffId !== undefined ? nextAssigneeStaffId : '';
+      patch.assignedSalesEmail = effEmail;
+      patch.assignedSalesName = nextAssigneeName || (effEmail ? effEmail : (effStaffId || 'Chưa phân công'));
+      patch.assignedSalesStaffId = effStaffId;
+      patch.assignmentStatus = (effEmail || effStaffId) ? 'ASSIGNED' : 'UNASSIGNED';
+      patch.routedToFounder = !(effEmail || effStaffId);
+      patch.ownerTeam = (effEmail || effStaffId) ? 'sales' : 'founder';
+      if (isSupport) patch.assignedOwnerEmail = effEmail;
     }
     if (nextStatus !== undefined && nextStatus) {
       patch.status = nextStatus;
@@ -2333,11 +2392,14 @@ export async function handleUpdateCtvRequestMeta(env, saToken, actor, body, conf
       }
     }
 
+    const isPilotDocInPortalOrders = resolvedReq.sourceCollection === 'portal_orders'
+      && (cur.dataEnv === 'pilot' || cur.isPilotTest === true);
+
     if (resolvedReq.sourceCollection === 'portal_support_requests') {
       tx.set('portal_support_requests', requestId, { ...cur, ...patch });
     } else if (resolvedReq.sourceCollection === OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS) {
       tx.set(OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId, { ...cur, ...patch });
-    } else if (dataEnv === 'live') {
+    } else if (dataEnv === 'live' || isPilotDocInPortalOrders) {
       tx.set('portal_orders', requestId, patch, { updateMask: Object.keys(patch) });
     } else {
       const pilotReplyDocId = buildPilotReplyOverlayDocId(requestId);
@@ -2362,10 +2424,74 @@ export async function handleUpdateCtvRequestMeta(env, saToken, actor, body, conf
       detail: patch
     });
 
-    return { dataEnv, requestId, ...patch };
+    const newEmail = isReassignRequested ? (patch.assignedSalesEmail || '') : '';
+    const newStaffId = isReassignRequested ? (patch.assignedSalesStaffId || '') : '';
+    const assigneeChangedToNewSales = Boolean(
+      isReassignRequested
+      && (newEmail || newStaffId)
+      && (
+        (newEmail && newEmail !== prevAssigneeEmail)
+        || (newStaffId && newStaffId !== prevAssigneeStaffId)
+      )
+    );
+
+    return {
+      dataEnv,
+      requestId,
+      requestCode: sanitizeOpsText(cur.shortCode || cur.requestCode || requestId, 48),
+      sourceType: String(cur.sourceType || (cur.ctvUid ? 'CTV' : 'RETAIL')).toUpperCase(),
+      serviceTitle: sanitizeOpsText(cur.hotelName || cur.title || cur.productTitle || 'Yêu cầu khách hàng', 160),
+      summaryText: sanitizeOpsText(cur.summary || cur.notes || cur.message || '', 300),
+      linkedOrderCode: sanitizeOpsText(cur.linkedOrderCode || cur.linkedOpsOrderCode || '', 48),
+      branchCode: sanitizeOpsText(hydratedBranchCode || cur.branchCode || '', 24),
+      assigneeChangedToNewSales,
+      ...patch
+    };
   }, { fetcher });
 
-  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+  let reassignmentDeliveryLog = null;
+  if (txOut.assigneeChangedToNewSales) {
+    const recHash = (await sha256HexEdge(txOut.assignedSalesEmail || txOut.assignedSalesStaffId || 'sales')).slice(0, 8);
+    const assignEventId = cleanOpsDocId(`${requestId}_assign_${txOut.assignedSalesStaffId || recHash}_${Math.floor(nowMs / 1000)}`, 64);
+    const bridgeSource = txOut.sourceType === 'RETAIL' ? 'guest' : 'ctv';
+    const dispatchRes = await dispatchCtvRequest3ChannelNotification(
+      env,
+      saToken,
+      {
+        dataEnv,
+        config,
+        eventKind: 'created',
+        eventId: assignEventId,
+        requestId,
+        shortCode: txOut.requestCode,
+        sourceType: bridgeSource,
+        serviceTitle: txOut.serviceTitle,
+        summaryText: `Phân công xử lý bởi ${actor.name || actor.email}${txOut.summaryText ? ` · ${txOut.summaryText}` : ''}`,
+        linkedOrderCode: txOut.linkedOrderCode,
+        recipient: {
+          uid: hydratedAssigneeUid,
+          email: txOut.assignedSalesEmail || '',
+          staffId: txOut.assignedSalesStaffId || '',
+          name: txOut.assignedSalesName || '',
+          branchCode: txOut.branchCode || ''
+        },
+        includeFounderRole: false,
+        actorEmail: actor.email,
+        actorName: actor.name || actor.email,
+        nowIso
+      },
+      { fetcher, waitUntil }
+    ).catch(() => null);
+    reassignmentDeliveryLog = dispatchRes?.deliveryLog || null;
+  }
+
+  const { assigneeChangedToNewSales, serviceTitle, summaryText, linkedOrderCode, branchCode, ...publicOut } = txOut;
+  return jsonResponse({
+    ok: true,
+    ...publicOut,
+    reassignmentNotified: Boolean(assigneeChangedToNewSales),
+    ...(reassignmentDeliveryLog ? { deliveryLog: reassignmentDeliveryLog, reassignmentDeliveryLog } : {})
+  }, 200, corsHeaders);
 }
 
 /* ==================== 5. CONVERT CTV REQUEST -> BOOKING (M04.2 orderDraft) ==================== */
@@ -3762,6 +3888,668 @@ export async function handleBackfillCtvRequestShortCodes(env, saToken, actor, bo
   }, 200, corsHeaders);
 }
 
+/* ==================== 12. M34.01 PUBLIC TRACK, CONFIRM & 2-WAY REPLY ==================== */
+
+function projectPublicTrackSafeRequest(rawDoc = {}, requestId = '') {
+  const base = projectCtvSafeRequestRecord({
+    ...rawDoc,
+    id: requestId || rawDoc.id || rawDoc.requestId || '',
+    requestId: rawDoc.requestId || requestId || rawDoc.id || '',
+    requestCode: rawDoc.shortCode || rawDoc.requestCode || requestId || rawDoc.id || ''
+  }) || {};
+  const rawSourceType = String(rawDoc.sourceType || (rawDoc.ctvUid ? 'CTV' : 'RETAIL')).trim().toUpperCase();
+  const sourceType = rawSourceType === 'RETAIL' ? 'RETAIL' : 'CTV';
+  const sourceLabel = sanitizeOpsText(rawDoc.sourceLabel || (sourceType === 'RETAIL' ? 'Khách lẻ' : 'CTV'), 40);
+  const rawReplies = Array.isArray(rawDoc.publicReplies) ? rawDoc.publicReplies : [];
+  const safeReplies = rawReplies
+    .filter((entry) => entry && typeof entry === 'object' && entry.internalOnly !== true && entry.isInternal !== true && entry.visibleToCtv !== false)
+    .map((entry) => ({
+      replyId: sanitizeOpsText(entry.replyId || '', 64),
+      body: sanitizeOpsText(entry.body || entry.message || '', 2000),
+      senderType: sanitizeOpsText(entry.senderType || (entry.authorRole === 'ctv' || entry.authorRole === 'guest' ? entry.authorRole : 'staff'), 24),
+      authorName: sanitizeOpsText(entry.authorName || (entry.senderType === 'customer' ? 'Khách hàng' : 'Times Travel'), 80),
+      createdAt: String(entry.createdAt || '')
+    }));
+  const statusStr = sanitizeOpsText(rawDoc.status || rawDoc.statusLabel || 'Mới nhận', 80);
+  const linkedCode = cleanOpsDocId(rawDoc.linkedOrderCode || rawDoc.linkedOpsOrderCode || '', 48).toUpperCase();
+  const isClosed = Boolean(
+    rawDoc.markedDone === true
+    || linkedCode
+    || /^(?:đã hủy|hoàn thành|đã xử lý|cancelled|closed|resolved|done)$/i.test(statusStr)
+  );
+  const isAlreadyConfirmed = Boolean(
+    rawDoc.customerConfirmed === true
+    || statusStr === CTV_CUSTOMER_CONFIRMED_STATUS
+  );
+  return {
+    ...base,
+    id: requestId || rawDoc.id || rawDoc.requestId || '',
+    requestId: rawDoc.requestId || requestId || rawDoc.id || '',
+    requestCode: sanitizeOpsText(rawDoc.shortCode || rawDoc.requestCode || requestId || rawDoc.id || '', 48),
+    status: statusStr,
+    statusLabel: sanitizeOpsText(rawDoc.statusLabel || statusStr, 80),
+    sourceType,
+    sourceLabel,
+    hotelName: sanitizeOpsText(rawDoc.hotelName || rawDoc.productTitle || rawDoc.title || '', 160),
+    productTitle: sanitizeOpsText(rawDoc.productTitle || rawDoc.hotelName || rawDoc.title || '', 160),
+    roomName: sanitizeOpsText(rawDoc.roomName || rawDoc.roomSummary || '', 160),
+    checkIn: sanitizeOpsText(rawDoc.checkIn || rawDoc.fromDate || '', 24),
+    checkOut: sanitizeOpsText(rawDoc.checkOut || rawDoc.toDate || '', 24),
+    useDate: sanitizeOpsText(rawDoc.useDate || '', 32),
+    stayDates: sanitizeOpsText(rawDoc.stayDates || '', 64),
+    roomsCount: Math.max(0, Math.floor(Number(rawDoc.roomsCount || rawDoc.rooms || 0) || 0)),
+    adults: Math.max(0, Math.floor(Number(rawDoc.adults || 0) || 0)),
+    children: Math.max(0, Math.floor(Number(rawDoc.children || 0) || 0)),
+    totalVnd: Number.isFinite(Number(rawDoc.totalVnd)) && Number(rawDoc.totalVnd) > 0 ? Math.round(Number(rawDoc.totalVnd)) : null,
+    priceDisplay: sanitizeOpsText(rawDoc.priceDisplay || '', 60),
+    quoteCode: cleanOpsDocId(rawDoc.quoteCode || rawDoc.sourceQuoteCode || '', 48).toUpperCase(),
+    summary: sanitizeOpsText(rawDoc.summary || rawDoc.notes || rawDoc.message || '', 1000),
+    assignedSalesName: sanitizeOpsText(rawDoc.assignedSalesName || rawDoc.ownerLabel || 'Times Travel', 80),
+    publicReplies: safeReplies,
+    customerConfirmed: isAlreadyConfirmed,
+    customerConfirmedAt: String(rawDoc.customerConfirmedAt || ''),
+    canConfirm: !isClosed && !isAlreadyConfirmed,
+    createdAt: String(rawDoc.createdAt || ''),
+    updatedAt: String(rawDoc.updatedAt || '')
+  };
+}
+
+function resolveNotificationRecipientFromRequestDoc(docData = {}) {
+  const claimedEmail = normalizeEmail(docData.claimedBySalesEmail || docData.claimedByEmail || '');
+  const assignedEmail = normalizeEmail(docData.assignedSalesEmail || docData.assignedOwnerEmail || docData.salesEmail || '');
+  const targetEmail = claimedEmail || assignedEmail;
+  const targetStaffId = normalizeCanonicalStaffId(
+    (claimedEmail ? docData.claimedBySalesStaffId : '')
+    || docData.assignedSalesStaffId
+    || docData.ownerStaffId
+    || ''
+  );
+  const targetUid = String(docData.assignedSalesUid || docData.claimedBySalesUid || '').trim();
+  const targetName = sanitizeOpsText(
+    (claimedEmail ? (docData.claimedBySalesName || docData.claimedByName) : '')
+    || docData.assignedSalesName
+    || docData.ownerLabel
+    || '',
+    80
+  );
+  const unassigned = !targetEmail && !targetStaffId && !targetUid;
+  return {
+    recipient: {
+      uid: targetUid,
+      email: unassigned ? SUPER_ADMIN_EMAIL : targetEmail,
+      staffId: targetStaffId,
+      name: targetName || (unassigned ? 'Founder' : targetEmail),
+      branchCode: sanitizeOpsText(docData.branchCode || '', 24)
+    },
+    includeFounderRole: unassigned || docData.routedToFounder === true
+  };
+}
+
+async function resolvePublicOrCtvCallerAuth(request, env, body, { fetcher = fetch, requireRateLimitKind = 'read' } = {}) {
+  const ip = getClientIp(request);
+  const ipHash = (await sha256HexEdge(ip)).slice(0, 24);
+  const rlKey = requireRateLimitKind === 'write'
+    ? `rl:pub_track_w:${ipHash}`
+    : `rl:pub_track_r:${ipHash}`;
+  const rl = await checkRateLimit(env?.TT_SEC_KV, rlKey, {
+    maxAttempts: requireRateLimitKind === 'write' ? 20 : 30,
+    windowSec: 600
+  });
+  if (!rl.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      error: 'RATE_LIMITED',
+      message: 'Bạn thao tác quá nhanh. Vui lòng thử lại sau ít phút.',
+      retryAfter: '600'
+    };
+  }
+
+  const rawTrackToken = String(body?.trackToken ?? body?.t ?? body?.token ?? '').trim();
+  const authHdr = request?.headers?.get?.('Authorization') || '';
+
+  if (rawTrackToken) {
+    const tokenHash = await hashTrackToken(rawTrackToken);
+    return {
+      ok: true,
+      mode: 'track_token',
+      tokenHash,
+      uid: '',
+      email: '',
+      name: sanitizeOpsText(body?.customerName || body?.guestName || body?.name || 'Khách hàng', 80),
+      rlKey
+    };
+  }
+
+  if (authHdr.startsWith('Bearer ')) {
+    const auth = await verifyStrictFirebaseBearer(request, env, { fetcher, bypassLockCache: true });
+    if (!auth.ok) {
+      return {
+        ok: false,
+        status: auth.status || 401,
+        error: auth.error || 'AUTH_REQUIRED',
+        message: auth.message || 'Phiên đăng nhập không hợp lệ.',
+        clearCookieHeader: auth.clearCookieHeader
+      };
+    }
+    return {
+      ok: true,
+      mode: 'ctv_bearer',
+      tokenHash: '',
+      uid: String(auth.uid || '').trim(),
+      email: normalizeEmail(auth.email || ''),
+      name: sanitizeOpsText(auth.verified?.name || auth.email || 'CTV', 80),
+      rlKey
+    };
+  }
+
+  return {
+    ok: false,
+    status: 403,
+    error: 'INVALID_TRACK_TOKEN',
+    message: 'Thiếu mã xác thực theo dõi hồ sơ hoặc phiên đăng nhập.'
+  };
+}
+
+function authorizeCallerAgainstRequestDoc(caller, docData) {
+  if (!caller?.ok || !docData || typeof docData !== 'object') {
+    return { ok: false, status: 403, error: 'INVALID_TRACK_TOKEN' };
+  }
+  if (caller.mode === 'track_token') {
+    const storedHash = String(docData.publicTrackTokenHash || '').trim().toLowerCase();
+    if (!storedHash || !caller.tokenHash || !timingSafeEqualStr(caller.tokenHash.toLowerCase(), storedHash)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'INVALID_TRACK_TOKEN',
+        message: 'Đường dẫn theo dõi không hợp lệ hoặc đã hết hạn.'
+      };
+    }
+    return { ok: true };
+  }
+  const docUid = String(docData.ctvUid || '').trim();
+  const docEmail = normalizeEmail(docData.ctvEmail || docData.email || '');
+  const uidMatch = Boolean(caller.uid && docUid && caller.uid === docUid);
+  const emailMatch = Boolean(caller.email && docEmail && caller.email === docEmail);
+  if (!uidMatch && !emailMatch) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'FORBIDDEN',
+      message: 'Bạn không có quyền thao tác trên hồ sơ của người khác.'
+    };
+  }
+  return { ok: true };
+}
+
+async function resolvePublicRequestIdAndCollection(env, saToken, dataEnv, rawIdOrCode, fetcher) {
+  const cleanRaw = cleanOpsDocId(rawIdOrCode || '', 128);
+  if (!cleanRaw) return '';
+  // First check direct lookups across pilot/live collections
+  const colsToTry = dataEnv === 'pilot'
+    ? [OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, 'portal_orders', 'portal_support_requests']
+    : ['portal_orders', 'portal_support_requests'];
+  for (const col of colsToTry) {
+    const direct = await fsGetDoc(env, saToken, col, cleanRaw, fetcher).catch(() => null);
+    if (direct?.data) return cleanRaw;
+  }
+  // Scan by shortCode / requestCode across active collections
+  const targetUpper = cleanRaw.toUpperCase();
+  const targetNorm = parseUnifiedRequestCode(cleanRaw).normalized;
+  const listedAll = await Promise.all(
+    colsToTry.map((col) => fsListCollection(env, saToken, col, { pageSize: 300 }, fetcher).catch(() => ({ docs: [] })))
+  );
+  for (const res of listedAll) {
+    for (const d of (res?.docs || [])) {
+      const data = d?.data || {};
+      const sc = String(data.shortCode || '').trim().toUpperCase();
+      const rc = String(data.requestCode || '').trim().toUpperCase();
+      if (sc === targetUpper || rc === targetUpper || String(d.id || '').toUpperCase() === targetUpper) {
+        return cleanOpsDocId(d.id, 128);
+      }
+      if (targetNorm && parseUnifiedRequestCode(rc || d.id || '').normalized === targetNorm) {
+        return cleanOpsDocId(d.id, 128);
+      }
+    }
+  }
+  return cleanRaw;
+}
+
+/**
+ * M34.01: Secure guest/CTV read-only tracking endpoint (?track=<requestCode>&t=<rawToken>).
+ * Zero internal leak (no NET, no internalNotes, no accountingNote, no publicTrackTokenHash).
+ */
+export async function handleGetPublicTrackRequest(request, env, body, fetcher = fetch, corsHeaders = {}, { nowMs = Date.now() } = {}) {
+  const caller = await resolvePublicOrCtvCallerAuth(request, env, body, { fetcher, requireRateLimitKind: 'read' });
+  if (!caller.ok) {
+    const errHeaders = {
+      ...corsHeaders,
+      ...(caller.clearCookieHeader ? { 'Set-Cookie': caller.clearCookieHeader } : {}),
+      ...(caller.retryAfter ? { 'Retry-After': caller.retryAfter } : {})
+    };
+    return jsonResponse({ ok: false, error: caller.error, message: caller.message || caller.error }, caller.status, errHeaders);
+  }
+  await recordRateLimitHit(env?.TT_SEC_KV, caller.rlKey, { windowSec: 600 }).catch(() => {});
+
+  const rawId = cleanOpsDocId(body?.requestId || body?.requestCode || body?.track || '', 128);
+  if (!rawId) {
+    return jsonResponse({ ok: false, error: 'REQUEST_CODE_REQUIRED', message: 'Thiếu mã hồ sơ cần tra cứu.' }, 400, corsHeaders);
+  }
+
+  const saToken = await getGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+  const config = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
+  const dataEnv = config?.activeDataEnv === 'live' ? 'live' : 'pilot';
+  const requestId = await resolvePublicRequestIdAndCollection(env, saToken, dataEnv, rawId, fetcher);
+
+  let foundDoc = null;
+  const colsToTry = dataEnv === 'pilot'
+    ? [OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, 'portal_orders', 'portal_support_requests']
+    : ['portal_orders', 'portal_support_requests'];
+  for (const col of colsToTry) {
+    const snap = await fsGetDoc(env, saToken, col, requestId, fetcher).catch(() => null);
+    if (snap?.data) {
+      if (col === 'portal_orders') {
+        if (dataEnv === 'live' && (snap.data.dataEnv === 'pilot' || snap.data.isPilotTest === true)) continue;
+        if (dataEnv === 'pilot' && String(snap.data.dataEnv || '').toLowerCase() === 'live') continue;
+      }
+      if (col === 'portal_support_requests' && !isSupportRequestInEnv(snap.data, dataEnv)) continue;
+      foundDoc = snap.data;
+      break;
+    }
+  }
+
+  if (!foundDoc || foundDoc.isDeleted === true) {
+    const errCode = caller.mode === 'track_token' ? 'INVALID_TRACK_TOKEN' : 'CTV_REQUEST_NOT_FOUND';
+    const errStatus = caller.mode === 'track_token' ? 403 : 404;
+    return jsonResponse({ ok: false, error: errCode, message: 'Không tìm thấy hồ sơ hoặc đường dẫn theo dõi không hợp lệ.' }, errStatus, corsHeaders);
+  }
+
+  const authz = authorizeCallerAgainstRequestDoc(caller, foundDoc);
+  if (!authz.ok) {
+    return jsonResponse({ ok: false, error: authz.error, message: authz.message || authz.error }, authz.status, corsHeaders);
+  }
+
+  const safeReq = projectPublicTrackSafeRequest(foundDoc, requestId);
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    checkedAt: new Date(nowMs).toISOString(),
+    request: safeReq
+  }, 200, corsHeaders);
+}
+
+/**
+ * M34.01: Customer/CTV confirms booking on EXISTING request (NEVER creates new request, NEVER auto-creates TIMESBK).
+ * Idempotent by clientRequestId / alreadyConfirmed; fires 3-channel "KHÁCH CHỐT ĐƠN" | [Mã hồ sơ].
+ */
+export async function handleCtvConfirmRequest(
+  request,
+  env,
+  body,
+  fetcher = fetch,
+  corsHeaders = {},
+  { nowMs = Date.now(), waitUntil = null } = {}
+) {
+  const caller = await resolvePublicOrCtvCallerAuth(request, env, body, { fetcher, requireRateLimitKind: 'write' });
+  if (!caller.ok) {
+    const errHeaders = {
+      ...corsHeaders,
+      ...(caller.clearCookieHeader ? { 'Set-Cookie': caller.clearCookieHeader } : {}),
+      ...(caller.retryAfter ? { 'Retry-After': caller.retryAfter } : {})
+    };
+    return jsonResponse({ ok: false, error: caller.error, message: caller.message || caller.error }, caller.status, errHeaders);
+  }
+  await recordRateLimitHit(env?.TT_SEC_KV, caller.rlKey, { windowSec: 600 }).catch(() => {});
+
+  const rawId = cleanOpsDocId(body?.requestId || body?.requestCode || body?.track || '', 128);
+  if (!rawId) {
+    return jsonResponse({ ok: false, error: 'REQUEST_ID_REQUIRED', message: 'Thiếu mã hồ sơ cần chốt đơn.' }, 400, corsHeaders);
+  }
+  const clientRequestId = cleanOpsDocId(body?.clientRequestId || body?.idempotencyKey || '', 80);
+  const confirmNote = sanitizeOpsText(body?.note ?? body?.message ?? '', 1000);
+  const nowIso = new Date(nowMs).toISOString();
+
+  const saToken = await getGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+  const config = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
+  const dataEnv = config?.activeDataEnv === 'live' ? 'live' : 'pilot';
+  const requestId = await resolvePublicRequestIdAndCollection(env, saToken, dataEnv, rawId, fetcher);
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const resolvedReq = await resolveUnifiedRequestDocInTx(tx, env, dataEnv, requestId);
+    if (!resolvedReq.exists || !resolvedReq.docData || resolvedReq.docData.isDeleted === true) {
+      const code = caller.mode === 'track_token' ? 'INVALID_TRACK_TOKEN' : 'CTV_REQUEST_NOT_FOUND';
+      throw Object.assign(new Error(code), { status: caller.mode === 'track_token' ? 403 : 404, code });
+    }
+    const cur = resolvedReq.docData;
+    const authz = authorizeCallerAgainstRequestDoc(caller, cur);
+    if (!authz.ok) {
+      throw Object.assign(new Error(authz.message || authz.error), { status: authz.status, code: authz.error });
+    }
+
+    const reqCode = sanitizeOpsText(cur.shortCode || cur.requestCode || requestId, 48);
+    const prevConfirmKeys = Array.isArray(cur.confirmIdempotencyKeys) ? cur.confirmIdempotencyKeys : [];
+    const alreadyConfirmed = Boolean(
+      (clientRequestId && prevConfirmKeys.includes(clientRequestId))
+      || cur.customerConfirmed === true
+      || String(cur.status || '').trim() === CTV_CUSTOMER_CONFIRMED_STATUS
+    );
+    if (alreadyConfirmed) {
+      return {
+        idempotentReplay: true,
+        alreadyConfirmed: true,
+        requestId,
+        requestCode: reqCode,
+        sourceCollection: resolvedReq.sourceCollection,
+        docAfter: cur
+      };
+    }
+
+    const nextConfirmKeys = clientRequestId
+      ? Array.from(new Set([...prevConfirmKeys.slice(-19), clientRequestId]))
+      : prevConfirmKeys;
+    const publicReplies = Array.isArray(cur.publicReplies) ? cur.publicReplies.slice() : [];
+    if (confirmNote) {
+      publicReplies.push({
+        replyId: `cust_confirm_${publicReplies.length + 1}`,
+        body: confirmNote,
+        senderType: caller.mode === 'ctv_bearer' ? 'ctv' : 'customer',
+        authorEmail: caller.email || '',
+        authorName: caller.name || cur.ctvName || cur.name || 'Khách hàng',
+        authorRole: caller.mode === 'ctv_bearer' ? 'ctv' : 'guest',
+        kind: 'customer_confirm',
+        ...(clientRequestId ? { clientRequestId } : {}),
+        visibleToCtv: true,
+        createdAt: nowIso
+      });
+    }
+
+    const patch = {
+      status: CTV_CUSTOMER_CONFIRMED_STATUS,
+      statusLabel: CTV_CUSTOMER_CONFIRMED_STATUS,
+      customerConfirmed: true,
+      customerConfirmedAt: nowIso,
+      customerConfirmedBy: caller.email || caller.name || 'guest_track_token',
+      confirmIdempotencyKeys: nextConfirmKeys,
+      publicReplies,
+      updatedAt: nowIso
+    };
+    const nextDoc = { ...cur, ...patch };
+    const isPilotDocInPortalOrders = resolvedReq.sourceCollection === 'portal_orders'
+      && (cur.dataEnv === 'pilot' || cur.isPilotTest === true);
+
+    if (resolvedReq.sourceCollection === 'portal_support_requests') {
+      tx.set('portal_support_requests', requestId, nextDoc);
+    } else if (resolvedReq.sourceCollection === OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS) {
+      tx.set(OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId, nextDoc);
+    } else if (dataEnv === 'live' || isPilotDocInPortalOrders) {
+      tx.set('portal_orders', requestId, patch, { updateMask: Object.keys(patch) });
+    } else {
+      const pilotReplyDocId = buildPilotReplyOverlayDocId(requestId);
+      const ovName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, pilotReplyDocId);
+      const ovMap = await tx.batchGet([ovName]);
+      const existingOv = ovMap.get(ovName)?.exists ? ovMap.get(ovName).data : {};
+      tx.set(OPS_COLLECTIONS.IDEMPOTENCY, pilotReplyDocId, {
+        ...existingOv,
+        overlayId: pilotReplyDocId,
+        requestId,
+        dataEnv: 'pilot',
+        ...patch
+      });
+    }
+
+    return {
+      idempotentReplay: false,
+      alreadyConfirmed: false,
+      requestId,
+      requestCode: reqCode,
+      sourceCollection: resolvedReq.sourceCollection,
+      docAfter: nextDoc
+    };
+  }, { fetcher });
+
+  let deliveryLog = null;
+  if (!txOut.idempotentReplay) {
+    const docAfter = txOut.docAfter || {};
+    const { recipient, includeFounderRole } = resolveNotificationRecipientFromRequestDoc(docAfter);
+    const rawSourceType = String(docAfter.sourceType || (docAfter.ctvUid ? 'CTV' : 'RETAIL')).toUpperCase();
+    const bridgeSource = docAfter.quoteShareToken ? 'quote_share' : (rawSourceType === 'RETAIL' ? 'guest' : 'ctv');
+    const confirmEventId = cleanOpsDocId(`${requestId}_confirm`, 64);
+    const dispatchRes = await dispatchCtvRequest3ChannelNotification(
+      env,
+      saToken,
+      {
+        dataEnv,
+        config,
+        eventKind: 'confirmed',
+        eventId: confirmEventId,
+        requestId,
+        shortCode: txOut.requestCode,
+        sourceType: bridgeSource,
+        serviceTitle: sanitizeOpsText(docAfter.hotelName || docAfter.productTitle || docAfter.title || 'Yêu cầu dịch vụ', 160),
+        summaryText: confirmNote || `${caller.name || docAfter.ctvName || 'Khách hàng'} xác nhận chốt đơn — chờ Sales xử lý.`,
+        linkedOrderCode: sanitizeOpsText(docAfter.linkedOrderCode || docAfter.linkedOpsOrderCode || '', 48),
+        recipient,
+        includeFounderRole,
+        actorEmail: caller.email || '',
+        actorName: caller.name || docAfter.ctvName || docAfter.name || 'Khách hàng',
+        nowIso
+      },
+      { fetcher, waitUntil }
+    ).catch(() => null);
+    deliveryLog = dispatchRes?.deliveryLog || null;
+    if (deliveryLog) {
+      const targetCol = txOut.sourceCollection;
+      const canPatchDirectly = targetCol === OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS
+        || targetCol === 'portal_support_requests'
+        || (targetCol === 'portal_orders' && (dataEnv === 'live' || docAfter.dataEnv === 'pilot' || docAfter.isPilotTest === true));
+      if (canPatchDirectly) {
+        await fsPatchDoc(env, saToken, targetCol, requestId, { lastDeliveryLog: deliveryLog, updatedAt: nowIso }, ['lastDeliveryLog', 'updatedAt'], fetcher).catch(() => null);
+      }
+    }
+  }
+
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    idempotentReplay: txOut.idempotentReplay,
+    alreadyConfirmed: txOut.alreadyConfirmed,
+    requestId,
+    requestCode: txOut.requestCode,
+    status: CTV_CUSTOMER_CONFIRMED_STATUS,
+    statusLabel: CTV_CUSTOMER_CONFIRMED_STATUS,
+    orderCodeCreated: false,
+    linkedOrderCode: cleanOpsDocId(txOut.docAfter?.linkedOrderCode || txOut.docAfter?.linkedOpsOrderCode || '', 48).toUpperCase(),
+    notified: !txOut.idempotentReplay,
+    ...(deliveryLog ? { deliveryLog } : {}),
+    request: projectPublicTrackSafeRequest(txOut.docAfter, requestId)
+  }, 200, corsHeaders);
+}
+
+/**
+ * M34.01: Customer/CTV appends a 2-way reply onto EXISTING request.
+ * Idempotent by clientRequestId, while EVERY genuinely new reply fires 3-channel "PHẢN HỒI MỚI" | [Mã hồ sơ]!
+ */
+export async function handleCtvReplyRequest(
+  request,
+  env,
+  body,
+  fetcher = fetch,
+  corsHeaders = {},
+  { nowMs = Date.now(), waitUntil = null } = {}
+) {
+  const caller = await resolvePublicOrCtvCallerAuth(request, env, body, { fetcher, requireRateLimitKind: 'write' });
+  if (!caller.ok) {
+    const errHeaders = {
+      ...corsHeaders,
+      ...(caller.clearCookieHeader ? { 'Set-Cookie': caller.clearCookieHeader } : {}),
+      ...(caller.retryAfter ? { 'Retry-After': caller.retryAfter } : {})
+    };
+    return jsonResponse({ ok: false, error: caller.error, message: caller.message || caller.error }, caller.status, errHeaders);
+  }
+  await recordRateLimitHit(env?.TT_SEC_KV, caller.rlKey, { windowSec: 600 }).catch(() => {});
+
+  const rawId = cleanOpsDocId(body?.requestId || body?.requestCode || body?.track || '', 128);
+  if (!rawId) {
+    return jsonResponse({ ok: false, error: 'REQUEST_ID_REQUIRED', message: 'Thiếu mã hồ sơ cần phản hồi.' }, 400, corsHeaders);
+  }
+  const messageText = sanitizeOpsText(body?.message ?? body?.replyText ?? body?.body ?? body?.text ?? '', 2000);
+  if (!messageText) {
+    return jsonResponse({ ok: false, error: 'REPLY_CONTENT_REQUIRED', message: 'Vui lòng nhập nội dung phản hồi.' }, 400, corsHeaders);
+  }
+  const clientRequestId = cleanOpsDocId(body?.clientRequestId || body?.idempotencyKey || '', 80);
+  const nowIso = new Date(nowMs).toISOString();
+
+  const saToken = await getGoogleSaAccessToken(env, 'https://www.googleapis.com/auth/datastore', fetcher);
+  const config = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'pilot' }));
+  const dataEnv = config?.activeDataEnv === 'live' ? 'live' : 'pilot';
+  const requestId = await resolvePublicRequestIdAndCollection(env, saToken, dataEnv, rawId, fetcher);
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const resolvedReq = await resolveUnifiedRequestDocInTx(tx, env, dataEnv, requestId);
+    if (!resolvedReq.exists || !resolvedReq.docData || resolvedReq.docData.isDeleted === true) {
+      const code = caller.mode === 'track_token' ? 'INVALID_TRACK_TOKEN' : 'CTV_REQUEST_NOT_FOUND';
+      throw Object.assign(new Error(code), { status: caller.mode === 'track_token' ? 403 : 404, code });
+    }
+    const cur = resolvedReq.docData;
+    const authz = authorizeCallerAgainstRequestDoc(caller, cur);
+    if (!authz.ok) {
+      throw Object.assign(new Error(authz.message || authz.error), { status: authz.status, code: authz.error });
+    }
+
+    const reqCode = sanitizeOpsText(cur.shortCode || cur.requestCode || requestId, 48);
+    const isPilotDocInPortalOrders = resolvedReq.sourceCollection === 'portal_orders'
+      && (cur.dataEnv === 'pilot' || cur.isPilotTest === true);
+
+    let pilotOverlay = null;
+    const pilotReplyDocId = buildPilotReplyOverlayDocId(requestId);
+    if (dataEnv === 'pilot' && resolvedReq.sourceCollection === 'portal_orders' && !isPilotDocInPortalOrders) {
+      const ovName = fsDocName(env, OPS_COLLECTIONS.IDEMPOTENCY, pilotReplyDocId);
+      const ovMap = await tx.batchGet([ovName]);
+      pilotOverlay = ovMap.get(ovName)?.exists ? ovMap.get(ovName).data : null;
+    }
+
+    const baseReplies = Array.isArray(pilotOverlay?.publicReplies)
+      ? pilotOverlay.publicReplies
+      : (Array.isArray(cur.publicReplies) ? cur.publicReplies : []);
+
+    if (clientRequestId) {
+      const existingDup = baseReplies.find((r) => r && r.clientRequestId === clientRequestId);
+      if (existingDup) {
+        return {
+          idempotentReplay: true,
+          requestId,
+          requestCode: reqCode,
+          reply: existingDup,
+          sourceCollection: resolvedReq.sourceCollection,
+          docAfter: { ...cur, publicReplies: baseReplies }
+        };
+      }
+    }
+
+    const replyId = `cust_rep_${baseReplies.length + 1}`;
+    const newReply = {
+      replyId,
+      body: messageText,
+      senderType: caller.mode === 'ctv_bearer' ? 'ctv' : 'customer',
+      authorEmail: caller.email || '',
+      authorName: caller.name || cur.ctvName || cur.name || 'Khách hàng',
+      authorRole: caller.mode === 'ctv_bearer' ? 'ctv' : 'guest',
+      ...(clientRequestId ? { clientRequestId } : {}),
+      visibleToCtv: true,
+      createdAt: nowIso
+    };
+    const publicReplies = [...baseReplies, newReply];
+    const patch = {
+      publicReplies,
+      latestCustomerReply: messageText,
+      latestCustomerReplyAt: nowIso,
+      updatedAt: nowIso
+    };
+    const nextDoc = { ...cur, ...patch };
+
+    if (resolvedReq.sourceCollection === 'portal_support_requests') {
+      tx.set('portal_support_requests', requestId, nextDoc);
+    } else if (resolvedReq.sourceCollection === OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS) {
+      tx.set(OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS, requestId, nextDoc);
+    } else if (dataEnv === 'live' || isPilotDocInPortalOrders) {
+      tx.set('portal_orders', requestId, patch, { updateMask: Object.keys(patch) });
+    } else {
+      tx.set(OPS_COLLECTIONS.IDEMPOTENCY, pilotReplyDocId, {
+        ...(pilotOverlay && typeof pilotOverlay === 'object' ? pilotOverlay : {}),
+        overlayId: pilotReplyDocId,
+        requestId,
+        dataEnv: 'pilot',
+        ...patch
+      });
+    }
+
+    return {
+      idempotentReplay: false,
+      requestId,
+      requestCode: reqCode,
+      reply: newReply,
+      sourceCollection: resolvedReq.sourceCollection,
+      docAfter: nextDoc
+    };
+  }, { fetcher });
+
+  let deliveryLog = null;
+  if (!txOut.idempotentReplay) {
+    const docAfter = txOut.docAfter || {};
+    const { recipient, includeFounderRole } = resolveNotificationRecipientFromRequestDoc(docAfter);
+    const rawSourceType = String(docAfter.sourceType || (docAfter.ctvUid ? 'CTV' : 'RETAIL')).toUpperCase();
+    const bridgeSource = docAfter.quoteShareToken ? 'quote_share' : (rawSourceType === 'RETAIL' ? 'guest' : 'ctv');
+    // Unique eventId per genuine reply so repeat replies on the SAME requestCode ALWAYS notify 3 channels!
+    const replyEventId = cleanOpsDocId(`${requestId}_${txOut.reply.replyId}`, 64);
+    const dispatchRes = await dispatchCtvRequest3ChannelNotification(
+      env,
+      saToken,
+      {
+        dataEnv,
+        config,
+        eventKind: 'replied',
+        eventId: replyEventId,
+        requestId,
+        shortCode: txOut.requestCode,
+        sourceType: bridgeSource,
+        serviceTitle: sanitizeOpsText(docAfter.hotelName || docAfter.productTitle || docAfter.title || 'Yêu cầu dịch vụ', 160),
+        summaryText: `${txOut.reply.authorName}: ${messageText}`,
+        linkedOrderCode: sanitizeOpsText(docAfter.linkedOrderCode || docAfter.linkedOpsOrderCode || '', 48),
+        recipient,
+        includeFounderRole,
+        actorEmail: caller.email || '',
+        actorName: txOut.reply.authorName,
+        nowIso
+      },
+      { fetcher, waitUntil }
+    ).catch(() => null);
+    deliveryLog = dispatchRes?.deliveryLog || null;
+    if (deliveryLog) {
+      const targetCol = txOut.sourceCollection;
+      const canPatchDirectly = targetCol === OPS_COLLECTIONS.OPS_PILOT_CTV_REQUESTS
+        || targetCol === 'portal_support_requests'
+        || (targetCol === 'portal_orders' && (dataEnv === 'live' || docAfter.dataEnv === 'pilot' || docAfter.isPilotTest === true));
+      if (canPatchDirectly) {
+        await fsPatchDoc(env, saToken, targetCol, requestId, { lastDeliveryLog: deliveryLog, updatedAt: nowIso }, ['lastDeliveryLog', 'updatedAt'], fetcher).catch(() => null);
+      }
+    }
+  }
+
+  const safeReq = projectPublicTrackSafeRequest(txOut.docAfter, requestId);
+  return jsonResponse({
+    ok: true,
+    dataEnv,
+    idempotentReplay: txOut.idempotentReplay,
+    requestId,
+    requestCode: txOut.requestCode,
+    reply: txOut.reply,
+    publicReplies: safeReq.publicReplies,
+    notified: !txOut.idempotentReplay,
+    ...(deliveryLog ? { deliveryLog } : {}),
+    request: safeReq
+  }, 200, corsHeaders);
+}
+
 /**
  * Thin dispatcher helper for `functions/api/ops-orders.js` (0% route breakage).
  */
@@ -3774,7 +4562,8 @@ export async function dispatchCtvRequestAction(action, {
   fetcher = fetch,
   corsHeaders = {},
   nowMs = Date.now(),
-  deps = {}
+  deps = {},
+  waitUntil = null
 } = {}) {
   const act = String(action || '').trim().toLowerCase();
   if (act === 'list_ctv_requests') {
@@ -3792,7 +4581,7 @@ export async function dispatchCtvRequestAction(action, {
     });
   }
   if (act === 'assign_ctv_request' || act === 'update_ctv_request_status' || act === 'update_ctv_request_meta') {
-    return handleUpdateCtvRequestMeta(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs);
+    return handleUpdateCtvRequestMeta(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs, { waitUntil });
   }
   if (act === 'convert_ctv_request' || act === 'convert_ctv_request_to_order') {
     return handleConvertCtvRequest(env, saToken, actor, body, config, fetcher, corsHeaders, nowMs, deps);
