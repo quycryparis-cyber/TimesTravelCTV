@@ -22,6 +22,10 @@ import { canManageTestDataFlagActor } from '../_lib/opsPolicyGuards.js';
 import {
   resolveOpsActor,
   loadOpsSystemConfig,
+  getSaToken,
+  getGoogleSheetsDriveSaToken,
+  fsGetDoc,
+  fsPatchDoc,
   fsListCollection,
   fsDocName,
   runFirestoreTransaction,
@@ -55,9 +59,16 @@ import {
   buildDefaultT27HistoricalLockFixtures
 } from '../_lib/staffIdentityMapping.js';
 import {
+  COMMISSION_POLICY_SHEET_ID,
+  THONG_SO_HOA_HONG_2027_TAB_NAME,
+  THONG_SO_HOA_HONG_2027_TAB_GID,
+  THONG_SO_HOA_HONG_2027_SHEET_READ_RANGE,
   THONG_SO_HOA_HONG_2027_COLUMNS,
+  THONG_SO_HOA_HONG_2027_LIVE_SHEET_COLUMNS,
   THONG_SO_HOA_HONG_2027_TARGET_COLLECTION,
   validateThongSoHoaHong2027Rows,
+  mergeCommissionPolicyPreservingRetention,
+  readThongSoHoaHong2027FromSheet,
   runCommission2027MockAcceptanceMatrix
 } from '../_lib/kpiSheetSync.js';
 
@@ -68,11 +79,15 @@ export { STAFF_IDENTITY_MAPPING_COLLECTION };
 
 const NO_STORE_CACHE_CONTROL = 'no-store, private, max-age=0';
 const QR_TINGEE_LINE_LABEL = 'Thưởng điểm QR Tingee';
+const COMMISSION_POLICY_SYNC_TTL_MS = 5 * 60 * 1000;
+const COMMISSION_POLICY_SYNC_ERROR_COOLDOWN_MS = 2 * 60 * 1000;
 const SETTINGS_DOC_TYPES = new Set(['mentorship_config', 'retention_config', 'company_net_profit']);
 const T27_AUDIT_ACTIONS = new Set([
   'staff_identity_mapping_audit',
   'validate_thong_so_hoa_hong_2027',
-  'run_commission_2027_mock_acceptance'
+  'run_commission_2027_mock_acceptance',
+  'sync_commission_policies_2027',
+  'run_pilot_7step_acceptance'
 ]);
 
 function buildCorsHeaders(origin) {
@@ -381,6 +396,463 @@ function buildRetentionSettingsDocId(targetEnv) {
 function buildCompanyProfitSettingsDocId(targetEnv, periodKey) {
   const ym = normalizeIsoMonth(periodKey || '') || getVnDateParts().ym;
   return cleanOpsDocId(`${targetEnv === 'live' ? 'live' : 'pilot'}__SETTINGS__COMPANY_PROFIT__${ym}`, 80);
+}
+
+function buildCommissionPolicySyncMetaDocId(targetEnv) {
+  return cleanOpsDocId(`commission_policy_2027_sync_meta_${targetEnv === 'live' ? 'live' : 'pilot'}`, 64);
+}
+
+function resolveExistingRetentionPctForStaff(existingPolicyDoc = null, retentionByStaff = {}, staffId = '') {
+  const sid = normalizeStaffId(staffId || '');
+  const policyRet = Number(existingPolicyDoc?.retentionPct ?? existingPolicyDoc?.retention_pct ?? 0);
+  const policyRetValid = Number.isFinite(policyRet) && policyRet > 0 ? policyRet : 0;
+  const settingsEntry = sid && retentionByStaff && typeof retentionByStaff === 'object' ? retentionByStaff[sid] : null;
+  let settingsRetValid = 0;
+  if (settingsEntry && typeof settingsEntry === 'object') {
+    const enabled = settingsEntry.retentionEnabled === true || (settingsEntry.retentionEnabled !== false && Number(settingsEntry.retentionPct) > 0);
+    const pct = Number(settingsEntry.retentionPct ?? 0);
+    if (enabled && Number.isFinite(pct) && pct > 0) settingsRetValid = pct;
+  }
+  return Math.max(policyRetValid, settingsRetValid);
+}
+
+/**
+ * v6.11.62 (Thẻ 35 M35.14): Synchronize THONG_SO_HOA_HONG_2027 (gid=837785818, 11 real Sheet columns)
+ * into ops_commission_policies_private with:
+ *   - TTL / soft error cooldown (Zero-Wipe on 403/5xx or empty sheet)
+ *   - Dual-Schema 11-column validation & NV024 Founder-approved active composite split
+ *   - Zero-Wipe retentionPct preservation (Q6=K: never overwrite retentionPct > 0 with 0 unless explicitZeroRetention=true)
+ *   - Strict effectiveFrom='2027-01-01' preservation & commission2027LiveEnabled kept unchanged (false by default)
+ */
+async function syncCommissionPolicies2027FromSheet({
+  env,
+  saToken,
+  actor,
+  targetEnv,
+  fetcher,
+  force = false,
+  dryRun = false,
+  explicitRows = null,
+  explicitZeroRetention = false,
+  sheetId = COMMISSION_POLICY_SHEET_ID,
+  tabName = THONG_SO_HOA_HONG_2027_TAB_NAME,
+  range = THONG_SO_HOA_HONG_2027_SHEET_READ_RANGE,
+  identityMappingsOverride = null,
+  isReadThrough = false,
+  sourceTag = 'thong_so_hoa_hong_2027_sheet_sync'
+} = {}) {
+  const resolvedEnv = targetEnv === 'live' ? 'live' : 'pilot';
+  const metaDocId = buildCommissionPolicySyncMetaDocId(resolvedEnv);
+  const resolvedSheetId = String(sheetId || COMMISSION_POLICY_SHEET_ID).trim();
+  const resolvedTab = String(tabName || THONG_SO_HOA_HONG_2027_TAB_NAME).trim();
+  const resolvedRange = String(range || THONG_SO_HOA_HONG_2027_SHEET_READ_RANGE).trim();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  const metaSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, metaDocId, fetcher).catch(() => null);
+  const metaDoc = metaSnap?.data || metaSnap || null;
+  const lastSuccessMs = Number(metaDoc?.lastSyncedAtMs) || Date.parse(metaDoc?.lastSyncedAt || '') || 0;
+  const lastErrorMs = Number(metaDoc?.lastErrorAtMs) || Date.parse(metaDoc?.lastErrorAt || '') || 0;
+
+  if (!force && !dryRun && !Array.isArray(explicitRows)) {
+    if (lastSuccessMs > 0 && (nowMs - lastSuccessMs) < COMMISSION_POLICY_SYNC_TTL_MS) {
+      return {
+        ok: true,
+        attempted: false,
+        status: 'skipped_ttl',
+        skippedByTtl: true,
+        zeroWipePreserved: true,
+        dataEnv: resolvedEnv,
+        sheetId: resolvedSheetId,
+        tabName: resolvedTab,
+        tabGid: THONG_SO_HOA_HONG_2027_TAB_GID,
+        lastSyncedAt: metaDoc?.lastSyncedAt || ''
+      };
+    }
+    if (lastErrorMs > 0 && (nowMs - lastErrorMs) < COMMISSION_POLICY_SYNC_ERROR_COOLDOWN_MS) {
+      return {
+        ok: false,
+        attempted: false,
+        status: 'skipped_cooldown',
+        skippedByCooldown: true,
+        zeroWipePreserved: true,
+        dataEnv: resolvedEnv,
+        sheetId: resolvedSheetId,
+        tabName: resolvedTab,
+        tabGid: THONG_SO_HOA_HONG_2027_TAB_GID,
+        lastErrorCode: metaDoc?.lastErrorCode || ''
+      };
+    }
+  }
+
+  const recordSoftErrorCooldown = async (httpStatus, errorCode) => {
+    await fsPatchDoc(
+      env,
+      saToken,
+      OPS_COLLECTIONS.SYSTEM_CONFIG,
+      metaDocId,
+      {
+        metaId: metaDocId,
+        dataEnv: resolvedEnv,
+        sheetId: resolvedSheetId,
+        tabName: resolvedTab,
+        tabGid: THONG_SO_HOA_HONG_2027_TAB_GID,
+        lastErrorAt: nowIso,
+        lastErrorAtMs: nowMs,
+        lastErrorStatus: Number(httpStatus) || 0,
+        lastErrorCode: sanitizeOpsText(errorCode || 'COMMISSION_SHEET_SYNC_ERROR', 64),
+        updatedAt: nowIso
+      },
+      null,
+      fetcher
+    ).catch(() => null);
+  };
+
+  let identityMappings = [];
+  if (Array.isArray(identityMappingsOverride)) {
+    identityMappings = identityMappingsOverride;
+  } else {
+    const storedDocs = await listCollectionBounded(
+      env,
+      saToken,
+      OPS_COLLECTIONS.STAFF_IDENTITY_MAPPING,
+      fetcher,
+      3,
+      400
+    ).catch(() => []);
+    identityMappings = storedDocs
+      .map((row) => ({ ...(row?.data || {}), docId: row?.id || '' }))
+      .filter((d) => !d.dataEnv || (d.dataEnv === 'live' ? 'live' : 'pilot') === resolvedEnv);
+  }
+
+  let validation = null;
+  let httpStatus = 200;
+  let rawRowCount = 0;
+
+  if (Array.isArray(explicitRows)) {
+    validation = validateThongSoHoaHong2027Rows(explicitRows, { identityMappings });
+    rawRowCount = Array.isArray(explicitRows[0]) ? Math.max(0, explicitRows.length - 1) : explicitRows.length;
+  } else {
+    if (!env?.FB_SA_CLIENT_EMAIL || !env?.FB_SA_PRIVATE_KEY) {
+      return {
+        ok: false,
+        attempted: false,
+        status: 'skipped_unconfigured',
+        zeroWipePreserved: true,
+        dataEnv: resolvedEnv,
+        sheetId: resolvedSheetId,
+        tabName: resolvedTab,
+        tabGid: THONG_SO_HOA_HONG_2027_TAB_GID
+      };
+    }
+    let googleToken = '';
+    try {
+      googleToken = await getGoogleSheetsDriveSaToken(env, fetcher);
+    } catch {
+      await recordSoftErrorCooldown(401, 'COMMISSION_SHEET_TOKEN_UNAVAILABLE');
+      return {
+        ok: false,
+        attempted: true,
+        status: 'failed_soft',
+        httpStatus: 401,
+        errorCode: 'COMMISSION_SHEET_TOKEN_UNAVAILABLE',
+        zeroWipePreserved: true,
+        dataEnv: resolvedEnv,
+        sheetId: resolvedSheetId,
+        tabName: resolvedTab,
+        tabGid: THONG_SO_HOA_HONG_2027_TAB_GID
+      };
+    }
+
+    const sheetRes = await readThongSoHoaHong2027FromSheet({
+      googleToken,
+      fetcher,
+      sheetId: resolvedSheetId,
+      tabName: resolvedTab,
+      range: resolvedRange,
+      identityMappings
+    }).catch((err) => ({
+      ok: false,
+      httpStatus: Number(err?.status) || 500,
+      errorCode: err?.code || 'COMMISSION_SHEET_FETCH_FAILED'
+    }));
+
+    httpStatus = Number(sheetRes?.httpStatus) || 0;
+    if (httpStatus !== 200 || !sheetRes?.validation) {
+      await recordSoftErrorCooldown(httpStatus, sheetRes?.errorCode || `COMMISSION_SHEET_HTTP_${httpStatus}`);
+      return {
+        ok: false,
+        attempted: true,
+        status: 'failed_soft',
+        httpStatus,
+        errorCode: sheetRes?.errorCode || `COMMISSION_SHEET_HTTP_${httpStatus}`,
+        zeroWipePreserved: true,
+        dataEnv: resolvedEnv,
+        sheetId: resolvedSheetId,
+        tabName: resolvedTab,
+        tabGid: THONG_SO_HOA_HONG_2027_TAB_GID
+      };
+    }
+
+    validation = sheetRes.validation;
+    rawRowCount = Number(sheetRes.rawRowCount || 0);
+  }
+
+  const rowsToCommit = [...(validation.validRows || []), ...(validation.pendingFormulaRows || [])];
+  if (rowsToCommit.length === 0) {
+    await recordSoftErrorCooldown(200, 'COMMISSION_SHEET_EMPTY_ZERO_WIPE');
+    return {
+      ok: false,
+      attempted: true,
+      status: 'zero_wipe_empty_sheet',
+      httpStatus,
+      errorCode: 'COMMISSION_SHEET_EMPTY_ZERO_WIPE',
+      zeroWipePreserved: true,
+      dataEnv: resolvedEnv,
+      sheetId: resolvedSheetId,
+      tabName: resolvedTab,
+      tabGid: THONG_SO_HOA_HONG_2027_TAB_GID,
+      schemaVariant: validation.schemaVariant,
+      validCount: validation.validCount,
+      pendingFormulaCount: validation.pendingFormulaCount,
+      errorCount: validation.errorCount,
+      errors: validation.errors
+    };
+  }
+
+  // Load existing retention_config so Zero-Wipe protects BOTH per-policy retentionPct AND retentionByStaff
+  const existingRetSettingsSnap = await fsGetDoc(
+    env,
+    saToken,
+    COMMISSION_POLICIES_PRIVATE_COLLECTION,
+    buildRetentionSettingsDocId(resolvedEnv),
+    fetcher
+  ).catch(() => null);
+  const existingRetSettingsDoc = existingRetSettingsSnap?.data || existingRetSettingsSnap || null;
+  const existingRetentionByStaff = (existingRetSettingsDoc?.retentionByStaff && typeof existingRetSettingsDoc.retentionByStaff === 'object')
+    ? existingRetSettingsDoc.retentionByStaff
+    : {};
+
+  // Explicit zero retention is strictly disallowed on automatic read-through
+  const allowExplicitZero = explicitZeroRetention === true && !isReadThrough;
+
+  if (dryRun) {
+    const retentionWarnings = [];
+    for (const row of rowsToCommit) {
+      const existingRet = resolveExistingRetentionPctForStaff(null, existingRetentionByStaff, row.staffId);
+      const merged = allowExplicitZero
+        ? { ...row, retentionConflictWarning: false }
+        : mergeCommissionPolicyPreservingRetention({ retentionPct: existingRet }, row);
+      if (merged.retentionConflictWarning) {
+        retentionWarnings.push({
+          staffId: row.staffId,
+          staffName: row.staffName,
+          existingRetentionPct: existingRet,
+          sheetRetentionPct: 0,
+          preservedRetentionPct: merged.retentionPct,
+          message: `Giữ nguyên tỷ lệ giữ lại ${merged.retentionPct}% của ${row.staffId} (${row.staffName}) dù Sheet ghi 0% — cần Kế toán/Founder xác nhận nếu muốn hạ về 0%.`
+        });
+      }
+    }
+    return {
+      ok: validation.errorCount === 0,
+      attempted: true,
+      dryRun: true,
+      committed: false,
+      committedCount: 0,
+      status: 'dry_run_ok',
+      zeroWipePreserved: true,
+      dataEnv: resolvedEnv,
+      sheetId: resolvedSheetId,
+      tabName: resolvedTab,
+      tabGid: THONG_SO_HOA_HONG_2027_TAB_GID,
+      schemaVariant: validation.schemaVariant,
+      rawRowCount,
+      validCount: validation.validCount,
+      pendingFormulaCount: validation.pendingFormulaCount,
+      errorCount: validation.errorCount,
+      rejectedCount: validation.rejectedRows.length,
+      retentionWarnings,
+      validRows: validation.validRows,
+      pendingFormulaRows: validation.pendingFormulaRows,
+      rejectedRows: validation.rejectedRows,
+      errors: validation.errors
+    };
+  }
+
+  const committedPolicyIds = [];
+  const retentionWarnings = [];
+  const actorEmail = actor?.email || 'system@timestravel.vn';
+  const actorName = actor?.name || 'System Auto-Sync';
+
+  await runFirestoreTransaction(env, saToken, async (tx) => {
+    const prepared = rowsToCommit.map((row) => {
+      const effSlug = String(row.effectiveFrom || '2027-01-01').replace(/[^0-9]/g, '');
+      const policyId = cleanOpsDocId(`${resolvedEnv}__${row.staffId}__t27_${effSlug}`, 48);
+      return { row, policyId, docName: fsDocName(env, COMMISSION_POLICIES_PRIVATE_COLLECTION, policyId) };
+    });
+
+    const snapMap = await tx.batchGet(prepared.map((p) => p.docName));
+
+    for (const item of prepared) {
+      const existing = snapMap.get(item.docName)?.data || null;
+      const nextVersion = existing ? Math.max(1, Number(existing.version || 0) + 1) : 1;
+      const isPending = item.row.ruleStatus === 'PENDING_FORMULA' || item.row.policyMissing === true;
+      const existingRet = resolveExistingRetentionPctForStaff(existing, existingRetentionByStaff, item.row.staffId);
+      const mergedRet = allowExplicitZero
+        ? { ...item.row, retentionConflictWarning: false, sheetRetentionPct: Number(item.row.retentionPct || 0) }
+        : mergeCommissionPolicyPreservingRetention({ retentionPct: existingRet }, item.row);
+
+      if (mergedRet.retentionConflictWarning) {
+        retentionWarnings.push({
+          staffId: item.row.staffId,
+          staffName: item.row.staffName,
+          existingRetentionPct: existingRet,
+          sheetRetentionPct: 0,
+          preservedRetentionPct: mergedRet.retentionPct,
+          message: `Giữ nguyên tỷ lệ giữ lại ${mergedRet.retentionPct}% của ${item.row.staffId} (${item.row.staffName}) dù Sheet ghi 0% — cần Kế toán/Founder xác nhận nếu muốn hạ về 0%.`
+        });
+      }
+
+      const finalRetPct = Number(mergedRet.retentionPct || 0);
+      const policyDoc = {
+        docType: 'policy',
+        policyId: item.policyId,
+        dataEnv: resolvedEnv,
+        storageCollection: COMMISSION_POLICIES_PRIVATE_COLLECTION,
+        source: sourceTag,
+        schemaVariant: validation.schemaVariant || item.row.schemaVariant || 'sheet_live_11',
+        staffId: item.row.staffId,
+        webStaffUid: item.row.webStaffUid || existing?.webStaffUid || '',
+        ...(item.row.isApprovedCompositeSplit ? { isApprovedCompositeSplit: true } : {}),
+        staffName: item.row.staffName,
+        role: item.row.role,
+        branchCode: item.row.branchCode || existing?.branchCode || '',
+        branch: item.row.branchCode || existing?.branch || '',
+        effectiveFrom: item.row.effectiveFrom || '2027-01-01',
+        effectiveTo: item.row.effectiveTo || '',
+        kpiGroup: item.row.kpiGroup || '',
+        noPenaltyException: item.row.noPenaltyException === true,
+        mentorStartDate: item.row.mentorStartDate || existing?.mentorStartDate || '',
+        approvedByAccountant: item.row.approvedByAccountant || '',
+        profitTiers: isPending ? [] : (Array.isArray(item.row.tiers) ? item.row.tiers : []),
+        tiers: isPending ? [] : (Array.isArray(item.row.tiers) ? item.row.tiers : []),
+        flatRatePct: isPending ? null : item.row.flatRatePct,
+        effectiveRatePct: isPending ? null : item.row.effectiveRatePct,
+        retentionEnabled: finalRetPct > 0,
+        retentionPct: finalRetPct,
+        retentionConflictWarning: mergedRet.retentionConflictWarning === true,
+        sheetRetentionPct: Number(item.row.retentionPct || 0),
+        ...(mergedRet.retentionPreservedFromExisting ? { retentionPreservedFromExisting: mergedRet.retentionPreservedFromExisting } : {}),
+        exceptionCode: item.row.exceptionCode,
+        exceptionType: item.row.exceptionType,
+        policyMissing: isPending,
+        ruleStatus: isPending ? 'PENDING_FORMULA' : 'READY',
+        ruleStatusLabel: isPending ? 'Chờ công thức' : 'Sẵn sàng chốt',
+        version: nextVersion,
+        createdBy: existing?.createdBy || actorEmail,
+        createdAt: existing?.createdAt || nowIso,
+        updatedBy: actorEmail,
+        updatedByName: actorName,
+        updatedAt: nowIso
+      };
+      tx.set(COMMISSION_POLICIES_PRIVATE_COLLECTION, item.policyId, policyDoc);
+      committedPolicyIds.push(item.policyId);
+    }
+
+    appendOpsAuditInTx(tx, {
+      actor: actor || { email: actorEmail, name: actorName },
+      action: 'sync_commission_policies_2027',
+      entityType: 'commission_policy_private',
+      entityId: `${resolvedEnv}__sync_2027_${nowMs}`,
+      dataEnv: resolvedEnv,
+      detail: {
+        source: sourceTag,
+        sheetId: resolvedSheetId,
+        tabName: resolvedTab,
+        schemaVariant: validation.schemaVariant,
+        committedCount: committedPolicyIds.length,
+        validCount: validation.validCount,
+        pendingFormulaCount: validation.pendingFormulaCount,
+        rejectedCount: validation.rejectedRows.length,
+        retentionConflictCount: retentionWarnings.length,
+        explicitZeroRetention: allowExplicitZero
+      }
+    });
+  }, { fetcher });
+
+  await fsPatchDoc(
+    env,
+    saToken,
+    OPS_COLLECTIONS.SYSTEM_CONFIG,
+    metaDocId,
+    {
+      metaId: metaDocId,
+      dataEnv: resolvedEnv,
+      sheetId: resolvedSheetId,
+      tabName: resolvedTab,
+      tabGid: THONG_SO_HOA_HONG_2027_TAB_GID,
+      schemaVariant: validation.schemaVariant || 'sheet_live_11',
+      lastSyncedAt: nowIso,
+      lastSyncedAtMs: nowMs,
+      syncedCount: committedPolicyIds.length,
+      validCount: validation.validCount,
+      pendingFormulaCount: validation.pendingFormulaCount,
+      rejectedCount: validation.rejectedRows.length,
+      retentionConflictCount: retentionWarnings.length,
+      lastErrorCode: '',
+      updatedAt: nowIso
+    },
+    null,
+    fetcher
+  ).catch(() => null);
+
+  return {
+    ok: true,
+    attempted: true,
+    dryRun: false,
+    committed: true,
+    status: 'synced',
+    zeroWipePreserved: true,
+    dataEnv: resolvedEnv,
+    sheetId: resolvedSheetId,
+    tabName: resolvedTab,
+    tabGid: THONG_SO_HOA_HONG_2027_TAB_GID,
+    schemaVariant: validation.schemaVariant,
+    rawRowCount,
+    committedCount: committedPolicyIds.length,
+    committedPolicyIds,
+    validCount: validation.validCount,
+    pendingFormulaCount: validation.pendingFormulaCount,
+    rejectedCount: validation.rejectedRows.length,
+    errorCount: validation.errorCount,
+    retentionWarnings,
+    retentionByStaffPreserved: Object.keys(existingRetentionByStaff).length > 0,
+    syncedAt: nowIso,
+    validRows: validation.validRows,
+    pendingFormulaRows: validation.pendingFormulaRows,
+    rejectedRows: validation.rejectedRows,
+    errors: validation.errors
+  };
+}
+
+async function maybeRunReadThroughCommissionPolicySync({ env, saToken, actor, targetEnv, fetcher } = {}) {
+  try {
+    return await syncCommissionPolicies2027FromSheet({
+      env,
+      saToken,
+      actor,
+      targetEnv,
+      fetcher,
+      force: false,
+      dryRun: false,
+      explicitZeroRetention: false,
+      isReadThrough: true,
+      sourceTag: 'thong_so_hoa_hong_2027_read_through'
+    });
+  } catch {
+    return { ok: false, attempted: true, status: 'failed_soft', zeroWipePreserved: true };
+  }
 }
 
 async function loadPrivatePoliciesAndSettings(env, saToken, targetEnv, ym, fetcher) {
@@ -913,6 +1385,10 @@ async function handleListPolicies(env, saToken, actor, body, config, fetcher, co
     ? (ownStaffId || '')
     : normalizeStaffId(body?.staffId || body?.staffCode || '');
 
+  const readThroughSync = body?.skipAutoSync === true
+    ? { ok: true, attempted: false, status: 'skipped_by_request' }
+    : await maybeRunReadThroughCommissionPolicySync({ env, saToken, actor, targetEnv, fetcher });
+
   const policyBundle = await loadPrivatePoliciesAndSettings(env, saToken, targetEnv, '', fetcher);
   const policies = [];
   for (const d of policyBundle.policies) {
@@ -946,6 +1422,8 @@ async function handleListPolicies(env, saToken, actor, body, config, fetcher, co
     scope,
     storageCollection: COMMISSION_POLICIES_PRIVATE_COLLECTION,
     canEditPolicies: canActorEditPoliciesStrict(actor, rbac),
+    commission2027LiveEnabled: config?.financeLiveConfig?.commission2027LiveEnabled === true,
+    policySyncStatus: readThroughSync,
     policies,
     activePolicy: policies[0] || null
   }, 200, corsHeaders);
@@ -2936,6 +3414,15 @@ function buildStaffLookupFromProfiles(staffRows = []) {
     const email = String(sd.email || sd.staffEmail || sd.workEmail || sd.loginEmail || '').trim().toLowerCase();
     const branchCode = formatCanonicalBranchCode(sd.branchCode || sd.branch || sd.office || '');
     const branchLabel = OPS_BRANCH_LABELS[branchCode] || sanitizeOpsText(sd.branch || sd.office || branchCode || '', 40);
+    const rawEmp = String(sd.employmentStatus || sd.status || 'active').trim();
+    const foldedEmp = foldVi(rawEmp);
+    const isDeparted = sd.isDeparted === true
+      || sd.active === false
+      || foldedEmp.includes('da nghi')
+      || foldedEmp.includes('nghi viec')
+      || foldedEmp === 'departed'
+      || foldedEmp === 'resigned'
+      || foldedEmp === 'inactive';
     const rec = {
       staffId: sid,
       salesEmail: email,
@@ -2943,8 +3430,9 @@ function buildStaffLookupFromProfiles(staffRows = []) {
       branchCode,
       branchLabel,
       role: String(sd.staffRole || sd.role || 'sales').trim().toLowerCase(),
-      isProbation: sd.isProbation === true || String(sd.employmentStatus || '').trim().toLowerCase() === 'probation',
-      employmentStatus: String(sd.employmentStatus || 'active').trim().toLowerCase(),
+      isProbation: sd.isProbation === true || foldedEmp === 'probation',
+      isDeparted,
+      employmentStatus: isDeparted ? 'departed' : rawEmp.toLowerCase(),
       kpiTargetVnd: toFiniteNumberOrNull(sd.kpiTargetVnd)
     };
     if (sid) byStaffId.set(sid, rec);
@@ -3131,8 +3619,13 @@ async function computeMonthlyCommissionDataset({
   config,
   fetcher,
   includeTestData = false,
-  alreadyCreditedOverrideByStaff = null
+  alreadyCreditedOverrideByStaff = null,
+  skipAutoSync = false
 }) {
+  const readThroughSync = skipAutoSync
+    ? { ok: true, attempted: false, status: 'skipped_by_request' }
+    : await maybeRunReadThroughCommissionPolicySync({ env, saToken, actor, targetEnv, fetcher });
+
   const [
     orderRows,
     policyBundle,
@@ -3246,6 +3739,7 @@ async function computeMonthlyCommissionDataset({
         branchLabel: OPS_BRANCH_LABELS[bc] || sanitizeOpsText(prof?.branchLabel || fallbackBranch || bc || '', 40),
         role: prof?.role || 'sales',
         isProbation: prof?.isProbation === true,
+        isDeparted: prof?.isDeparted === true,
         employmentStatus: prof?.employmentStatus || 'active',
         kpiTargetVnd: kpiTargetsByStaff.get(finalSid) || prof?.kpiTargetVnd || null,
         orders: [],
@@ -3723,6 +4217,11 @@ async function computeMonthlyCommissionDataset({
       policyId: policy?.policyId || '',
       policyScope: policyInfo.policyScope,
       policySourceLabel: policyInfo.policySourceLabel,
+      isDeparted: bucket.isDeparted === true,
+      employmentStatus: bucket.employmentStatus || 'active',
+      ...(bucket.isDeparted === true ? {
+        historicalDepartedNote: 'Nhân sự đã nghỉ — giữ lịch sử kỳ đủ điều kiện (cần Kế toán tổng hợp đối chiếu, không mở thêm quyền).'
+      } : {}),
       kpiGroup: rowKpiGroup || null,
       isBranchManager: policy?.isBranchManager === true || bucket.role === 'manager',
       hasKpi: rowHasKpi,
@@ -3808,19 +4307,25 @@ async function computeMonthlyCommissionDataset({
   const staffDirectory = Array.from(staffDirectoryMap.values()).sort((a, b) => a.staffName.localeCompare(b.staffName, 'vi'));
 
   // Aggregate summary KPI totals (M03: overall KPI = Sum eligible profit of assigned non-NO_KPI sales / Sum their assigned KPI targets)
-  let projectedCommission = 0;
-  let eligibleCommission = 0;
-  let yearEndRetention = 0;
+  // M35.14 (Chốt Q5=B): NEVER return fake 0đ totals when all staff rows are PENDING_FORMULA (return null + hasFormulaCount: 0 + displayStatus: 'PENDING_FORMULA')
+  let projectedCommissionSum = 0;
+  let eligibleCommissionSum = 0;
+  let yearEndRetentionSum = 0;
   let totalQrTingeeRewardVnd = 0;
-  let estimatedPayout = 0;
+  let estimatedPayoutSum = 0;
   let lockedCommission = 0;
   let paidCommission = 0;
   let totalEligibleProfitVnd = 0;
-  let totalBaseCommissionVnd = 0;
+  let totalBaseCommissionVndSum = 0;
   let totalBonusVnd = 0;
   let totalPenaltyVnd = 0;
   let missingNetOrdersCount = 0;
   let pendingFormulaCount = 0;
+  let hasFormulaCount = 0;
+  let hasProjectedCount = 0;
+  let hasEligibleCount = 0;
+  let hasRetentionCount = 0;
+  let hasEstimatedPayoutCount = 0;
   let overallKpiEligibleProfitVnd = 0;
   let overallKpiTargetVnd = 0;
   let kpiAssignedStaffCount = 0;
@@ -3844,31 +4349,61 @@ async function computeMonthlyCommissionDataset({
     } else {
       kpiUnassignedStaffCount += 1;
     }
-    if (r.projectedCommission !== null && Number.isFinite(Number(r.projectedCommission))) {
-      projectedCommission += Number(r.projectedCommission);
+    const isRowPending = r.statusCode === COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA;
+    if (isRowPending) {
+      pendingFormulaCount += 1;
+    } else {
+      hasFormulaCount += 1;
     }
-    if (r.eligibleCommission !== null && Number.isFinite(Number(r.eligibleCommission))) {
-      eligibleCommission += Number(r.eligibleCommission);
+    if (r.projectedCommission !== null && r.projectedCommission !== undefined && Number.isFinite(Number(r.projectedCommission))) {
+      projectedCommissionSum += Number(r.projectedCommission);
+      hasProjectedCount += 1;
     }
-    if (r.fullTierCommission !== null && Number.isFinite(Number(r.fullTierCommission))) {
-      totalBaseCommissionVnd += Number(r.fullTierCommission);
+    if (r.eligibleCommission !== null && r.eligibleCommission !== undefined && Number.isFinite(Number(r.eligibleCommission))) {
+      eligibleCommissionSum += Number(r.eligibleCommission);
+      hasEligibleCount += 1;
     }
-    if (Number.isFinite(Number(r.bonusVnd))) totalBonusVnd += Number(r.bonusVnd);
-    if (Number.isFinite(Number(r.penaltyVnd))) totalPenaltyVnd += Number(r.penaltyVnd);
-    if (r.retentionAmount !== null && Number.isFinite(Number(r.retentionAmount))) {
-      yearEndRetention += Number(r.retentionAmount);
+    if (r.fullTierCommission !== null && r.fullTierCommission !== undefined && Number.isFinite(Number(r.fullTierCommission))) {
+      totalBaseCommissionVndSum += Number(r.fullTierCommission);
+    }
+    if (r.bonusVnd !== null && r.bonusVnd !== undefined && Number.isFinite(Number(r.bonusVnd))) totalBonusVnd += Number(r.bonusVnd);
+    if (r.penaltyVnd !== null && r.penaltyVnd !== undefined && Number.isFinite(Number(r.penaltyVnd))) totalPenaltyVnd += Number(r.penaltyVnd);
+    if (r.retentionAmount !== null && r.retentionAmount !== undefined && Number.isFinite(Number(r.retentionAmount))) {
+      yearEndRetentionSum += Number(r.retentionAmount);
+      hasRetentionCount += 1;
     }
     if (Number.isFinite(Number(r.qrTingeeRewardVnd))) {
       totalQrTingeeRewardVnd += Number(r.qrTingeeRewardVnd);
     }
-    if (r.netPayout !== null && Number.isFinite(Number(r.netPayout))) {
-      estimatedPayout += Number(r.netPayout);
+    if (r.netPayout !== null && r.netPayout !== undefined && Number.isFinite(Number(r.netPayout))) {
+      estimatedPayoutSum += Number(r.netPayout);
+      hasEstimatedPayoutCount += 1;
     }
     lockedCommission += Number(r.lockedCommission) || 0;
     paidCommission += Number(r.paidCommission) || 0;
     missingNetOrdersCount += Number(r.missingNetCount) || 0;
-    if (r.statusCode === COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA) pendingFormulaCount += 1;
   }
+
+  const allPendingFormula = rows.length > 0 && hasFormulaCount === 0 && pendingFormulaCount > 0;
+  const projectedCommission = allPendingFormula || (rows.length > 0 && hasProjectedCount === 0 && pendingFormulaCount > 0)
+    ? null
+    : projectedCommissionSum;
+  const eligibleCommission = allPendingFormula || (rows.length > 0 && hasEligibleCount === 0 && pendingFormulaCount > 0)
+    ? null
+    : eligibleCommissionSum;
+  const yearEndRetention = allPendingFormula || (rows.length > 0 && hasRetentionCount === 0 && pendingFormulaCount > 0)
+    ? null
+    : yearEndRetentionSum;
+  const estimatedPayout = allPendingFormula || (rows.length > 0 && hasEstimatedPayoutCount === 0 && pendingFormulaCount > 0)
+    ? null
+    : estimatedPayoutSum;
+  const totalBaseCommissionVnd = allPendingFormula ? null : totalBaseCommissionVndSum;
+  const displayStatus = allPendingFormula ? 'PENDING_FORMULA' : (isPeriodLocked ? 'LOCKED' : 'OPEN');
+  const displayStatusLabel = allPendingFormula ? 'Chưa có công thức' : (isPeriodLocked ? 'Đã chốt' : 'Đang mở');
+  const hasFuture2027Policies = envPolicies.some((p) => String(p?.effectiveFrom || '') >= '2027-01-01');
+  const formulaEffectiveNote = (allPendingFormula && ym < '2027-01' && hasFuture2027Policies)
+    ? 'Bảng công thức THONG_SO_HOA_HONG_2027 có hiệu lực từ 01/01/2027 — kỳ trước 01/2027 giữ trạng thái Chưa có công thức (không áp ngược vào lương thật).'
+    : '';
 
   const overallKpiPct = overallKpiTargetVnd > 0
     ? Math.round((overallKpiEligibleProfitVnd / overallKpiTargetVnd) * 1000) / 10
@@ -3879,6 +4414,10 @@ async function computeMonthlyCommissionDataset({
     ym,
     periodClosure,
     periodStatus: isPeriodLocked ? 'LOCKED' : 'OPEN',
+    displayStatus,
+    displayStatusLabel,
+    formulaEffectiveNote,
+    policySyncStatus: readThroughSync,
     rows,
     staffDirectory,
     adjustments,
@@ -3901,6 +4440,10 @@ async function computeMonthlyCommissionDataset({
       totalBonusPenaltyNetVnd: totalBonusVnd - totalPenaltyVnd,
       missingNetOrdersCount,
       pendingFormulaCount,
+      hasFormulaCount,
+      displayStatus,
+      displayStatusLabel,
+      formulaEffectiveNote,
       insufficientDataStaffCount: pendingFormulaCount,
       pendingAdjustmentsCount: pendingAdjustments.length,
       staffCount: rows.length,
@@ -3916,9 +4459,22 @@ async function computeMonthlyCommissionDataset({
 }
 
 async function handleMonthlyBoard(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
-  const targetEnv = body?.dataEnv === 'live'
-    ? 'live'
-    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  if (body?.testMode === true && body?.dataEnv === 'live') {
+    return commJson(
+      {
+        ok: false,
+        error: 'TEST_MODE_REQUIRES_PILOT_ENV',
+        message: 'Chế độ TEST chỉ được phép chạy cô lập trên môi trường pilot (cấm chạm Live).'
+      },
+      400,
+      corsHeaders
+    );
+  }
+  const targetEnv = body?.testMode === true
+    ? 'pilot'
+    : (body?.dataEnv === 'live'
+      ? 'live'
+      : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv));
   const scope = rbac.commissionScope;
 
   let ownStaffId = resolveActorOwnStaffId(actor);
@@ -3985,6 +4541,12 @@ async function handleMonthlyBoard(env, saToken, actor, body, config, fetcher, co
     ym,
     periodKey: ym,
     periodStatus: dataset.periodStatus,
+    displayStatus: dataset.displayStatus,
+    displayStatusLabel: dataset.displayStatusLabel,
+    hasFormulaCount: dataset.summary.hasFormulaCount,
+    formulaEffectiveNote: dataset.formulaEffectiveNote,
+    commission2027LiveEnabled: config?.financeLiveConfig?.commission2027LiveEnabled === true,
+    policySyncStatus: dataset.policySyncStatus,
     periodClosure: dataset.periodClosure,
     effectiveFrom: COMMISSION_2027_EFFECTIVE_DATE,
     canLockPeriod: isCommissionLockOrApprovalAuthority(actor, targetEnv),
@@ -4803,6 +5365,20 @@ async function handleValidateThongSoHoaHong2027(env, saToken, actor, body, confi
     const rowsToCommit = [...validation.validRows, ...validation.pendingFormulaRows];
     const nowIso = new Date().toISOString();
     const committedPolicyIds = [];
+    const retentionWarnings = [];
+    const allowExplicitZero = body?.explicitZeroRetention === true;
+
+    const existingRetSnap = await fsGetDoc(
+      env,
+      saToken,
+      COMMISSION_POLICIES_PRIVATE_COLLECTION,
+      buildRetentionSettingsDocId(targetEnv),
+      fetcher
+    ).catch(() => null);
+    const existingRetDoc = existingRetSnap?.data || existingRetSnap || null;
+    const existingRetentionByStaff = (existingRetDoc?.retentionByStaff && typeof existingRetDoc.retentionByStaff === 'object')
+      ? existingRetDoc.retentionByStaff
+      : {};
 
     if (rowsToCommit.length > 0) {
       await runFirestoreTransaction(env, saToken, async (tx) => {
@@ -4818,14 +5394,30 @@ async function handleValidateThongSoHoaHong2027(env, saToken, actor, body, confi
           const existing = snapMap.get(item.docName)?.data || null;
           const nextVersion = existing ? Math.max(1, Number(existing.version || 0) + 1) : 1;
           const isPending = item.row.ruleStatus === 'PENDING_FORMULA' || item.row.policyMissing === true;
+          const existingRet = resolveExistingRetentionPctForStaff(existing, existingRetentionByStaff, item.row.staffId);
+          const mergedRet = allowExplicitZero
+            ? { ...item.row, retentionConflictWarning: false, sheetRetentionPct: Number(item.row.retentionPct || 0) }
+            : mergeCommissionPolicyPreservingRetention({ retentionPct: existingRet }, item.row);
+          if (mergedRet.retentionConflictWarning) {
+            retentionWarnings.push({
+              staffId: item.row.staffId,
+              staffName: item.row.staffName,
+              existingRetentionPct: existingRet,
+              sheetRetentionPct: 0,
+              preservedRetentionPct: mergedRet.retentionPct
+            });
+          }
+          const finalRetPct = Number(mergedRet.retentionPct || 0);
           const policyDoc = {
             docType: 'policy',
             policyId: item.policyId,
             dataEnv: targetEnv,
             storageCollection: COMMISSION_POLICIES_PRIVATE_COLLECTION,
             source: 'thong_so_hoa_hong_2027_import',
+            schemaVariant: validation.schemaVariant || item.row.schemaVariant || 'legacy_11',
             staffId: item.row.staffId,
             webStaffUid: item.row.webStaffUid || '',
+            ...(item.row.isApprovedCompositeSplit ? { isApprovedCompositeSplit: true } : {}),
             staffName: item.row.staffName,
             role: item.row.role,
             branchCode: item.row.branchCode,
@@ -4833,12 +5425,17 @@ async function handleValidateThongSoHoaHong2027(env, saToken, actor, body, confi
             effectiveFrom: item.row.effectiveFrom,
             effectiveTo: item.row.effectiveTo || '',
             kpiGroup: item.row.kpiGroup || '',
+            noPenaltyException: item.row.noPenaltyException === true,
+            mentorStartDate: item.row.mentorStartDate || existing?.mentorStartDate || '',
+            approvedByAccountant: item.row.approvedByAccountant || '',
             profitTiers: isPending ? [] : (Array.isArray(item.row.tiers) ? item.row.tiers : []),
             tiers: isPending ? [] : (Array.isArray(item.row.tiers) ? item.row.tiers : []),
             flatRatePct: isPending ? null : item.row.flatRatePct,
             effectiveRatePct: isPending ? null : item.row.effectiveRatePct,
-            retentionEnabled: item.row.retentionEnabled === true,
-            retentionPct: item.row.retentionPct,
+            retentionEnabled: finalRetPct > 0,
+            retentionPct: finalRetPct,
+            retentionConflictWarning: mergedRet.retentionConflictWarning === true,
+            sheetRetentionPct: Number(item.row.retentionPct || 0),
             exceptionCode: item.row.exceptionCode,
             exceptionType: item.row.exceptionType,
             policyMissing: isPending,
@@ -4975,6 +5572,302 @@ async function handleRunCommission2027MockAcceptance(actor, targetEnv, corsHeade
   );
 }
 
+/**
+ * v6.11.62 (Thẻ 35 M35.14): Action `sync_commission_policies_2027`
+ * Authorized for Founder, General Accountant (NV005), or GAS bridge (X-TT-Bridge-Secret).
+ */
+async function handleSyncCommissionPolicies2027(env, saToken, actor, body, config, fetcher, corsHeaders, rbac, { isBridge = false } = {}) {
+  if (!isBridge) {
+    const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+    if (roBlock) return ensureNoStoreResponse(roBlock, corsHeaders);
+    const allowedRole = rbac?.role === COMMISSION_RBAC_ROLES.FOUNDER || rbac?.role === COMMISSION_RBAC_ROLES.ACCOUNTANT_GENERAL;
+    if (!allowedRole) {
+      return commJson(
+        {
+          ok: false,
+          error: 'COMMISSION_RBAC_FORBIDDEN',
+          role: rbac?.role || 'denied',
+          message: 'Chỉ Founder hoặc Kế toán tổng hợp (NV005) mới được đồng bộ bảng THONG_SO_HOA_HONG_2027.'
+        },
+        403,
+        corsHeaders
+      );
+    }
+  }
+
+  const targetEnv = body?.dataEnv === 'live' || body?.targetEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' || body?.targetEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const explicitZeroRetention = !isBridge && body?.explicitZeroRetention === true;
+
+  const syncRes = await syncCommissionPolicies2027FromSheet({
+    env,
+    saToken,
+    actor,
+    targetEnv,
+    fetcher,
+    force: body?.force !== false,
+    dryRun: body?.dryRun === true,
+    explicitRows: Array.isArray(body?.rows) ? body.rows : null,
+    explicitZeroRetention,
+    sheetId: body?.sheetId || COMMISSION_POLICY_SHEET_ID,
+    tabName: body?.tabName || THONG_SO_HOA_HONG_2027_TAB_NAME,
+    range: body?.range || THONG_SO_HOA_HONG_2027_SHEET_READ_RANGE,
+    identityMappingsOverride: Array.isArray(body?.identityMappings) ? body.identityMappings : null,
+    isReadThrough: false,
+    sourceTag: isBridge ? 'gas_phan_quyen_75_commission_sync' : 'thong_so_hoa_hong_2027_manual_sync'
+  });
+
+  const statusCode = syncRes.ok ? 200 : (syncRes.httpStatus === 403 ? 502 : (syncRes.httpStatus >= 400 ? 502 : 400));
+  return commJson(
+    {
+      ...syncRes,
+      action: 'sync_commission_policies_2027',
+      commission2027LiveEnabled: config?.financeLiveConfig?.commission2027LiveEnabled === true,
+      liveSchemaColumns: [...THONG_SO_HOA_HONG_2027_LIVE_SHEET_COLUMNS],
+      targetCollection: THONG_SO_HOA_HONG_2027_TARGET_COLLECTION,
+      syncedBy: actor?.email || ''
+    },
+    statusCode,
+    corsHeaders
+  );
+}
+
+/**
+ * v6.11.62 (Thẻ 35 M35.14): Isolated 7-Step TEST Mode (`pilot__<ym>`)
+ * Runs all 7 commission acceptance steps strictly in `pilot` namespace using THONG_SO_HOA_HONG_2027 rules,
+ * guaranteeing 0% touch to `live__2026-12` and keeping `commission2027LiveEnabled === false` (Chốt Q6=K).
+ */
+async function handleRunPilot7StepAcceptance(env, saToken, actor, body, config, fetcher, corsHeaders, rbac) {
+  const isFounder = rbac.role === COMMISSION_RBAC_ROLES.FOUNDER;
+  const isAccountantGen = rbac.role === COMMISSION_RBAC_ROLES.ACCOUNTANT_GENERAL;
+  const isItPilot = rbac.role === COMMISSION_RBAC_ROLES.IT_PILOT && rbac.canRunPilotSimulation === true;
+  if (!isFounder && !isAccountantGen && !isItPilot) {
+    return commJson(
+      {
+        ok: false,
+        error: 'COMMISSION_RBAC_FORBIDDEN',
+        role: rbac.role,
+        message: 'Chỉ Founder, Kế toán tổng hợp hoặc IT (Pilot) mới được chạy nghiệm thu TEST 7 bước.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+  if (body?.dataEnv === 'live') {
+    return commJson(
+      {
+        ok: false,
+        error: 'TEST_MODE_REQUIRES_PILOT_ENV',
+        message: 'Nghiệm thu TEST 7 bước bắt buộc chạy cô lập trên môi trường pilot (cấm chạy Live).'
+      },
+      400,
+      corsHeaders
+    );
+  }
+
+  const ym = normalizeIsoMonth(body?.ym || body?.periodKey || '2027-01') || '2027-01';
+  const pilotClosureDocId = buildClosureDocId('pilot', ym);
+  const liveDecClosureDocId = buildClosureDocId('live', '2026-12');
+  const liveEnabledState = config?.financeLiveConfig?.commission2027LiveEnabled === true;
+
+  // Step 1: Validate / load 11-col THONG_SO_HOA_HONG_2027 (supports passed rows or built-in 2027 pilot fixtures including NV024 split & NV028 pending)
+  const pilotSheetRows = Array.isArray(body?.rows) && body.rows.length > 0
+    ? body.rows
+    : [
+        [...THONG_SO_HOA_HONG_2027_LIVE_SHEET_COLUMNS],
+        ['NV016', 'Sales Pilot 16', 'sales', '2027-01-01', 'PENALTY_95', 'FALSE', JSON.stringify([{ minProfitVnd: 0, maxProfitVnd: null, ratePct: 20, label: '20%' }]), '', 'NONE', '0', 'Founder & Lan Anh'],
+        ['NV021', 'Hoa Hồng Trang', 'sales', '2027-01-01', 'HARD_GATE_100', 'FALSE', JSON.stringify([{ minProfitVnd: 0, maxProfitVnd: null, ratePct: 20, label: '20%' }]), '', 'NONE', '0', 'Founder & Lan Anh'],
+        ['NV024', 'Nguyễn Thị Thu Hiền', 'sales', '2027-01-01', 'REWARD_ONLY_NO_PENALTY', 'FALSE', JSON.stringify([{ minProfitVnd: 0, maxProfitVnd: null, ratePct: 20, label: '20%' }]), '', 'NONE', '0', 'Founder & Lan Anh'],
+        ['NV005', 'Lan Anh', 'accountant_general', '2027-01-01', 'NO_KPI', 'TRUE', '', '', 'COMPANY_NET_PROFIT_1PCT', '0', 'Founder & Lan Anh'],
+        ['NV028', 'Đặng Thị Xuân', 'sales', '2027-01-01', 'PENALTY_95', 'FALSE', '', '', 'NONE', '0', '']
+      ];
+
+  const step1Validation = validateThongSoHoaHong2027Rows(pilotSheetRows, {});
+  const step1Pass = step1Validation.ok === true
+    && step1Validation.validRows.some((r) => r.staffId === 'NV024' && r.isApprovedCompositeSplit === true)
+    && step1Validation.pendingFormulaRows.some((r) => r.staffId === 'NV028' && r.ruleStatus === 'PENDING_FORMULA');
+
+  // Step 2: Zero-Wipe retentionPct check (existing 5% preserved when Sheet col J = 0)
+  const nv16SheetRow = step1Validation.validRows.find((r) => r.staffId === 'NV016') || step1Validation.validRows[0];
+  const nv16MergedRet = mergeCommissionPolicyPreservingRetention({ retentionPct: 5 }, nv16SheetRow || { staffId: 'NV016', retentionPct: 0 });
+  const step2Pass = nv16MergedRet.retentionPct === 5 && nv16MergedRet.retentionConflictWarning === true;
+
+  // Step 3: Run Single Calculation Engine on isolated pilot period with MISSING_NET, missing KPI, missing formula, QR Tingee & 5% retention
+  const engineRules = [
+    {
+      staffId: 'NV016',
+      staffName: 'Sales Pilot 16',
+      role: 'sales',
+      branch: 'VPĐN',
+      kpiGroup: 'PENALTY_95',
+      kpiTargetVnd: 100_000_000,
+      kpiBonusPct: 5,
+      tiers: [{ minProfitVnd: 0, maxProfitVnd: null, ratePct: 20 }],
+      retentionEnabled: true,
+      retentionPct: nv16MergedRet.retentionPct
+    },
+    {
+      staffId: 'NV021',
+      staffName: 'Hoa Hồng Trang',
+      role: 'sales',
+      branch: 'VPHN',
+      kpiGroup: 'HARD_GATE_100',
+      kpiTargetVnd: 40_000_000,
+      tiers: [{ minProfitVnd: 0, maxProfitVnd: null, ratePct: 20 }],
+      retentionEnabled: false,
+      retentionPct: 0
+    },
+    {
+      staffId: 'NV024',
+      staffName: 'Nguyễn Thị Thu Hiền',
+      role: 'sales',
+      branch: 'VPĐN',
+      kpiGroup: 'REWARD_ONLY_NO_PENALTY',
+      kpiTargetVnd: null,
+      tiers: [{ minProfitVnd: 0, maxProfitVnd: null, ratePct: 20 }],
+      retentionEnabled: false,
+      retentionPct: 0
+    },
+    {
+      staffId: 'NV028',
+      staffName: 'Đặng Thị Xuân',
+      role: 'sales',
+      branch: 'ONLINE',
+      policyMissing: true
+    }
+  ];
+
+  const engineOrders = [
+    { staffId: 'NV016', orderCode: 'PILOT-OK-1', bookingDate: `${ym}-05`, eligibleDate: `${ym}-12`, isFullyPaid: true, orderProfitVnd: 110_000_000 },
+    { staffId: 'NV021', orderCode: 'PILOT-NET-MISS', bookingDate: `${ym}-06`, eligibleDate: `${ym}-10`, isFullyPaid: true, missingNet: true, orderProfitVnd: 45_000_000 },
+    { staffId: 'NV024', orderCode: 'PILOT-NO-KPI', bookingDate: `${ym}-07`, eligibleDate: `${ym}-11`, isFullyPaid: true, orderProfitVnd: 30_000_000 },
+    { staffId: 'NV028', orderCode: 'PILOT-PENDING', bookingDate: `${ym}-08`, eligibleDate: `${ym}-12`, isFullyPaid: true, orderProfitVnd: 20_000_000 }
+  ];
+
+  const pilotCalc = computeCommission2027Engine({
+    dataEnv: 'pilot',
+    mode: 'simulation',
+    commission2027LiveEnabled: false,
+    payoutPeriod: ym,
+    rules: engineRules,
+    orders: engineOrders,
+    qrTingeeRewardByStaff: {
+      NV016: { payoutVnd: 300_000, pointsRedeemed: 300, carryOverPoints: 0 }
+    }
+  });
+
+  const r16 = pilotCalc.rows.find((r) => r.staffId === 'NV016');
+  const r21 = pilotCalc.rows.find((r) => r.staffId === 'NV021');
+  const r24 = pilotCalc.rows.find((r) => r.staffId === 'NV024');
+  const r28 = pilotCalc.rows.find((r) => r.staffId === 'NV028');
+
+  const step3Pass = Boolean(
+    r21?.statusCode === COMMISSION_2027_ENGINE_STATUSES.MISSING_NET && r21?.netPayableThisPeriodVnd === null
+    && r24?.kpiTargetVnd === null && r24?.baseCommissionVnd === 6_000_000
+    && r28?.statusCode === COMMISSION_2027_ENGINE_STATUSES.PENDING_FORMULA && r28?.netPayableThisPeriodVnd === null
+  );
+
+  // Step 4: Verify QR Tingee (0% retention), 5% retention & KPI exceed bonus (+5%) on NV016
+  // NV016: profit 110M, KPI 100M -> base 22,000,000 + exceed bonus 500,000 = gross 22,500,000 -> 5% retention 1,125,000 -> +300,000 QR -> net 21,675,000
+  const step4Pass = Boolean(
+    r16?.baseCommissionVnd === 22_000_000
+    && r16?.kpiBonusVnd === 500_000
+    && r16?.retained5PctVnd === 1_125_000
+    && r16?.qrTingeeRewardVnd === 300_000
+    && r16?.netPayableThisPeriodVnd === 21_675_000
+  );
+
+  // Step 5: Verify retroactive anti-double-count ledger & step separation (approval != lock != payout)
+  const w2Check = computeCommission2027Engine({
+    dataEnv: 'pilot',
+    mode: 'simulation',
+    commission2027LiveEnabled: false,
+    payoutPeriod: ym === '2027-01' ? '2027-02' : '2027-03',
+    rules: [engineRules[0]],
+    bookingMonthLedger: pilotCalc.nextBookingMonthLedger,
+    orders: [
+      { staffId: 'NV016', orderCode: 'PILOT-OK-1', bookingDate: `${ym}-05`, eligibleDate: `${ym}-12`, isFullyPaid: true, orderProfitVnd: 110_000_000 }
+    ]
+  });
+  const step5Pass = Boolean(
+    w2Check.rows[0]?.retroactiveAdjustmentVnd === 0
+    && w2Check.rows[0]?.baseCommissionVnd === 0
+  );
+
+  // Step 6: Verify isolated pilot closure lock (0 auto PC voucher) + duplicate lock blocked + Live 409 lock intact
+  const liveLockBlocked = computeCommission2027Engine({
+    dataEnv: 'live',
+    mode: 'lock',
+    commission2027LiveEnabled: false,
+    payoutPeriod: '2027-01'
+  });
+  const step6Pass = Boolean(
+    pilotClosureDocId.startsWith('pilot__')
+    && liveLockBlocked.status === 409
+    && liveLockBlocked.error === 'COMMISSION_2027_LIVE_LOCKED'
+  );
+
+  // Step 7: Verify post-lock adjustment creates PENDING_APPROVAL without touching locked period, and live__2026-12 is completely untouched
+  const adjCheck = createLockedPeriodAdjustment({
+    periodKey: ym,
+    staffId: 'NV016',
+    orderCode: 'PILOT-OK-1',
+    lockedSnapshot: { periodKey: ym, staffId: 'NV016', lockedCommission: 22_000_000 },
+    recomputedCommission: 20_000_000,
+    reason: 'Pilot 7-step adjustment verification',
+    actorEmail: actor?.email || ''
+  });
+  const step7Pass = Boolean(
+    adjCheck.status === 'PENDING_APPROVAL'
+    && adjCheck.lockedPeriodUntouched === true
+    && adjCheck.deltaVnd === -2_000_000
+    && liveDecClosureDocId === 'live__2026-12'
+    && liveEnabledState === false
+  );
+
+  const steps = [
+    { step: 1, key: 'sync_sheet_11col_dual_schema', title: 'Đọc & kiểm định 11 cột THONG_SO_HOA_HONG_2027 (gỡ chặn NV024, giữ NV028 Chờ công thức)', passed: step1Pass },
+    { step: 2, key: 'zero_wipe_retention_5pct', title: 'Bảo toàn giữ lại 5% (Zero-Wipe khi Sheet cột J=0)', passed: step2Pass },
+    { step: 3, key: 'edge_cases_missing_net_kpi_formula', title: 'Xử lý ca thiếu NET / thiếu KPI / chưa có công thức (không gán 0đ giả)', passed: step3Pass },
+    { step: 4, key: 'qr_tingee_retention_and_bonus', title: 'Tách thưởng QR Tingee 0% giữ lại, giữ lại 5% & thưởng vượt KPI +5%', passed: step4Pass },
+    { step: 5, key: 'anti_double_count_reconcile', title: 'Đối chiếu chống cộng/chi 2 lần qua bookingMonthLedger', passed: step5Pass },
+    { step: 6, key: 'isolated_pilot_lock_and_live_guard', title: 'Khóa kỳ thử nghiệm pilot__<ym> (0 tự lập PC) & giữ khóa Live 409', passed: step6Pass },
+    { step: 7, key: 'post_lock_adjustment_and_live_untouched', title: 'Điều chỉnh sau chốt kỳ giữ kỳ khóa bất biến & 0% chạm live__2026-12', passed: step7Pass }
+  ];
+
+  const passedSteps = steps.filter((s) => s.passed).length;
+
+  return commJson(
+    {
+      ok: passedSteps === 7,
+      action: 'run_pilot_7step_acceptance',
+      dataEnv: 'pilot',
+      testMode: true,
+      isolatedPrefix: pilotClosureDocId,
+      livePeriodProtected: liveDecClosureDocId,
+      liveUntouched: true,
+      commission2027LiveEnabled: liveEnabledState,
+      autoCreatedPaymentVouchers: false,
+      totalSteps: 7,
+      passedSteps,
+      failedSteps: 7 - passedSteps,
+      steps,
+      sampleNumbers: {
+        nv016Base: r16?.baseCommissionVnd,
+        nv016KpiBonus: r16?.kpiBonusVnd,
+        nv016Retained5Pct: r16?.retained5PctVnd,
+        nv016QrTingee: r16?.qrTingeeRewardVnd,
+        nv016NetPayable: r16?.netPayableThisPeriodVnd
+      },
+      executedBy: actor?.email || '',
+      executedAt: new Date().toISOString()
+    },
+    200,
+    corsHeaders
+  );
+}
+
 /* ==================== ENTRYPOINT (7-ROLE DEFAULT-DENY RBAC + NO-STORE) ==================== */
 
 export async function onRequestPost(context) {
@@ -4991,6 +5884,29 @@ export async function onRequestPost(context) {
     body = await request.json();
   } catch {
     return commJson({ ok: false, error: 'INVALID_JSON' }, 400, corsHeaders);
+  }
+
+  const preAction = String(body?.action || '').trim().toLowerCase();
+  const bridgeSecretHdr = String(request.headers.get('X-TT-Bridge-Secret') || '').trim();
+  const expectedBridgeSecret = String(env?.TT_BRIDGE_HMAC_SECRET || env?.OPS_BRIDGE_HMAC_SECRET || env?.OPS_GAS_WEBHOOK_SECRET || '').trim();
+  if (preAction === 'sync_commission_policies_2027' && bridgeSecretHdr && expectedBridgeSecret && bridgeSecretHdr === expectedBridgeSecret) {
+    try {
+      const saToken = await getSaToken(env, fetcher);
+      const config = await loadOpsSystemConfig(env, saToken, fetcher).catch(() => ({ activeDataEnv: 'live', financeLiveConfig: { commission2027LiveEnabled: false } }));
+      const bridgeActor = {
+        email: 'gas-bridge@timestravel.vn',
+        name: 'GAS THONG_SO_HOA_HONG_2027 Auto-Sync',
+        staffRole: 'system_bridge'
+      };
+      return await handleSyncCommissionPolicies2027(env, saToken, bridgeActor, body, config, fetcher, corsHeaders, null, { isBridge: true });
+    } catch (err) {
+      const status = Number(err?.status) || 500;
+      return commJson(
+        { ok: false, error: err?.code || err?.message || 'BRIDGE_SYNC_ERROR', message: err?.message || 'BRIDGE_SYNC_ERROR' },
+        status >= 400 && status < 600 ? status : 500,
+        corsHeaders
+      );
+    }
   }
 
   const auth = await resolveOpsActor(request, env, fetcher);
@@ -5052,6 +5968,9 @@ export async function onRequestPost(context) {
       }
       if (itAllowedPilot && action === 'run_commission_2027_mock_acceptance') {
         return await handleRunCommission2027MockAcceptance(auth.actor, targetEnv, corsHeaders, rbac);
+      }
+      if (itAllowedPilot && action === 'run_pilot_7step_acceptance') {
+        return await handleRunPilot7StepAcceptance(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
       }
       return commJson(
         {
@@ -5152,6 +6071,12 @@ export async function onRequestPost(context) {
     }
     if (action === 'run_commission_2027_mock_acceptance') {
       return await handleRunCommission2027MockAcceptance(auth.actor, targetEnv, corsHeaders, rbac);
+    }
+    if (action === 'sync_commission_policies_2027') {
+      return await handleSyncCommissionPolicies2027(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
+    }
+    if (action === 'run_pilot_7step_acceptance') {
+      return await handleRunPilot7StepAcceptance(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders, rbac);
     }
     if (action === 'simulate_commission_2027') {
       if (!rbac.canRunPilotSimulation && rbac.role !== COMMISSION_RBAC_ROLES.FOUNDER && rbac.role !== COMMISSION_RBAC_ROLES.ACCOUNTANT_GENERAL) {

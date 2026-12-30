@@ -681,6 +681,8 @@ function buildFallbackMonthlyFromLegacyBoard(boardRes, ym, ruleConfigured) {
   let estimatedPayout = 0;
   let totalEligibleProfitVnd = 0;
   let missingNetOrdersCount = 0;
+  let hasFormulaCount = 0;
+  let pendingFormulaCount = 0;
 
   for (const grp of groups) {
     const activeOrders = (grp.orders || []).filter((o) => {
@@ -734,6 +736,11 @@ function buildFallbackMonthlyFromLegacyBoard(boardRes, ym, ruleConfigured) {
     }
 
     const rowComm = hasRule && hasAnyValid ? staffComm : null;
+    if (statusCode === 'PENDING_FORMULA') {
+      pendingFormulaCount += 1;
+    } else {
+      hasFormulaCount += 1;
+    }
     if (hasAnyValid) totalEligibleProfitVnd += staffProfit;
     if (rowComm !== null) {
       projectedCommission += rowComm;
@@ -781,28 +788,39 @@ function buildFallbackMonthlyFromLegacyBoard(boardRes, ym, ruleConfigured) {
     });
   }
 
+  const allPendingFormula = rows.length > 0 && hasFormulaCount === 0 && pendingFormulaCount > 0;
+  const outProjected = allPendingFormula ? null : projectedCommission;
+  const outEligible = allPendingFormula ? null : eligibleCommission;
+  const outRetention = allPendingFormula ? null : yearEndRetention;
+  const outEstimated = allPendingFormula ? null : estimatedPayout;
+
   return {
     ok: true,
     ym,
     periodKey: ym,
     periodStatus: 'OPEN',
-    projectedCommission,
-    eligibleCommission,
-    yearEndRetention,
-    estimatedPayout,
+    displayStatus: allPendingFormula ? 'PENDING_FORMULA' : 'OPEN',
+    hasFormulaCount,
+    projectedCommission: outProjected,
+    eligibleCommission: outEligible,
+    yearEndRetention: outRetention,
+    estimatedPayout: outEstimated,
     summary: {
-      projectedCommission,
-      eligibleCommission,
-      yearEndRetention,
-      estimatedPayout,
+      projectedCommission: outProjected,
+      eligibleCommission: outEligible,
+      yearEndRetention: outRetention,
+      estimatedPayout: outEstimated,
       lockedCommission: 0,
       paidCommission: 0,
       totalEligibleProfitVnd,
-      totalBaseCommissionVnd: eligibleCommission,
+      totalBaseCommissionVnd: outEligible,
       totalBonusVnd: 0,
       totalPenaltyVnd: 0,
       totalBonusPenaltyNetVnd: 0,
       missingNetOrdersCount,
+      pendingFormulaCount,
+      hasFormulaCount,
+      displayStatus: allPendingFormula ? 'PENDING_FORMULA' : 'OPEN',
       staffCount: rows.length
     },
     rows,
@@ -1238,6 +1256,10 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
   let previewingPolicy = false;
   let migratingPrivate = false;
   let migratePrivateResult = null;
+  let syncingPoliciesSheet = false;
+  let syncPoliciesSheetResult = null;
+  let runningPilot7Step = false;
+  let pilot7StepResult = null;
   let policyHistoryOpen = false;
   let policiesList = [];
   let selectedPolicyStaffId = 'ALL';
@@ -2062,10 +2084,10 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
         branchLabel: r.branchLabel || r.branchCode || '',
         eligibleProfitVnd: r.eligibleProfitVnd ?? '',
         kpiPct: r.kpiPct !== null && r.kpiPct !== undefined ? `${r.kpiPct}%` : '—',
-        fullTierCommission: isRowPendingFormula(r) ? 'Chờ công thức' : (r.fullTierCommission ?? ''),
+        fullTierCommission: isRowPendingFormula(r) ? 'Chưa có công thức' : (r.fullTierCommission ?? ''),
         qrTingeeRewardVnd: Number(r.qrTingeeRewardVnd || 0),
         retentionAmount: isRowPendingFormula(r) ? '' : (r.retained5PctVnd ?? r.retentionAmount ?? ''),
-        netPayout: isRowPendingFormula(r) ? 'Chờ công thức' : (r.netPayableThisPeriodVnd ?? r.netPayout ?? ''),
+        netPayout: isRowPendingFormula(r) ? 'Chưa có công thức' : (r.netPayableThisPeriodVnd ?? r.netPayout ?? ''),
         statusLabel: getRowDisplayStatusLabel(r)
       }));
       const kpiExportRows = kpiRows.map((r) => ({
@@ -2104,10 +2126,10 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
               { key: 'branchLabel', header: 'Văn phòng', type: 'string', width: 16 },
               { key: 'eligibleProfitVnd', header: 'LN đủ ĐK', type: 'number', width: 16 },
               { key: 'kpiPct', header: 'KPI', type: 'string', width: 10 },
-              { key: 'fullTierCommission', header: 'Hoa hồng', type: 'string', width: 16 },
+              { key: 'fullTierCommission', header: 'Hoa hồng', type: 'number', width: 16 },
               { key: 'qrTingeeRewardVnd', header: 'Thưởng điểm QR Tingee', type: 'number', width: 18 },
-              { key: 'retentionAmount', header: 'Giữ lại 5%', type: 'string', width: 14 },
-              { key: 'netPayout', header: 'Thực nhận', type: 'string', width: 16 },
+              { key: 'retentionAmount', header: 'Giữ lại 5%', type: 'number', width: 14 },
+              { key: 'netPayout', header: 'Thực nhận', type: 'number', width: 16 },
               { key: 'statusLabel', header: 'Trạng thái', type: 'string', width: 18 }
             ],
             rows: staffRows
@@ -2660,6 +2682,72 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       ctx.onToast?.(`Di trú kho quy chế thất bại: ${err?.message || 'Lỗi máy chủ'}`, 'error');
     } finally {
       migratingPrivate = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleSyncCommissionPolicies2027() {
+    if (!isCompanyViewer || actor.isPersonaReadOnly === true || syncingPoliciesSheet) return;
+    syncingPoliciesSheet = true;
+    render();
+    try {
+      const res = await callApi('syncCommissionPolicies2027', '/api/ops-commissions', {
+        action: 'sync_commission_policies_2027',
+        force: true,
+        ...(activeDataEnv ? { dataEnv: activeDataEnv } : {})
+      });
+      if (destroyed) return;
+      syncPoliciesSheetResult = res || { ok: false, error: 'SYNC_EMPTY_RESPONSE' };
+      const committed = Number(res?.committedCount ?? res?.validCount ?? 0);
+      const retWarnCount = Array.isArray(res?.retentionWarnings) ? res.retentionWarnings.length : 0;
+      if (res && res.ok) {
+        ctx.onToast?.(
+          retWarnCount > 0
+            ? `Đã đồng bộ ${committed} quy chế THONG_SO_HOA_HONG_2027 (${retWarnCount} cảnh báo giữ nguyên giữ lại 5%).`
+            : `Đã đồng bộ ${committed} quy chế THONG_SO_HOA_HONG_2027 từ Sheet.`,
+          retWarnCount > 0 ? 'warn' : 'success'
+        );
+        await loadBoard();
+        if (isFounder && policiesLoaded) await loadPolicies();
+      } else {
+        ctx.onToast?.(`Đồng bộ công thức từ Sheet chưa thành công: ${res?.errorCode || res?.error || 'Kiểm tra quyền Sheet'}`, 'warn');
+      }
+    } catch (err) {
+      if (destroyed) return;
+      syncPoliciesSheetResult = { ok: false, error: err?.message || 'Không thể đồng bộ công thức từ Sheet.' };
+      ctx.onToast?.(syncPoliciesSheetResult.error, 'error');
+    } finally {
+      syncingPoliciesSheet = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleRunPilot7StepAcceptance() {
+    if ((!isCompanyViewer && !isItPilot) || runningPilot7Step) return;
+    runningPilot7Step = true;
+    render();
+    try {
+      const pilotYm = filters.month && filters.month >= '2027-01' ? filters.month : '2027-01';
+      const res = await callApi('runPilot7StepAcceptance', '/api/ops-commissions', {
+        action: 'run_pilot_7step_acceptance',
+        dataEnv: 'pilot',
+        testMode: true,
+        ym: pilotYm
+      });
+      if (destroyed) return;
+      pilot7StepResult = res || null;
+      const passed = Number(res?.passedSteps ?? 0);
+      const total = Number(res?.totalSteps ?? 7);
+      ctx.onToast?.(
+        `Nghiệm thu TEST 7 bước cô lập (${res?.isolatedPrefix || `pilot__${pilotYm}`}): ${passed}/${total} bước đạt (0% chạm Live).`,
+        passed === total ? 'success' : 'warn'
+      );
+    } catch (err) {
+      if (destroyed) return;
+      pilot7StepResult = { ok: false, error: err?.message || 'Không thể chạy nghiệm thu TEST 7 bước.' };
+      ctx.onToast?.(pilot7StepResult.error, 'error');
+    } finally {
+      runningPilot7Step = false;
       if (!destroyed) render();
     }
   }
@@ -3425,17 +3513,21 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     const conflictWarn = buildExcludedConflictStaffWarning(excludedConflictStaff);
     if (conflictWarn) sec.appendChild(conflictWarn);
 
-    // Desktop 4 KPI summary cards (M03-02)
+    // Desktop 4 KPI summary cards (M03-02 & M35.13)
     const desk4 = el(doc, 'div', 'ops-comm-kpi-grid-4 is-kpi-desktop-4');
     desk4.setAttribute('data-kpi-summary-desktop', 'true');
-    const mkBox = (key, lbl, val, cls = '') => {
+    const mkBox = (key, lbl, val, cls = '', sub = '') => {
       const box = el(doc, 'div', 'ops-comm-kpi-box');
       box.setAttribute('data-kpi-summary-card', key);
       box.append(el(doc, 'div', 'ops-comm-kpi-label', lbl), el(doc, 'div', `ops-comm-kpi-val${cls ? ` ${cls}` : ''}`, val));
+      if (sub) box.appendChild(el(doc, 'div', 'ops-comm-kpi-sub', sub));
       return box;
     };
+    const targetSub = totalTargetVnd > 0
+      ? `${assignedRows.length} chỉ tiêu · ${formatVnd(totalTargetVnd)}`
+      : 'Chưa có chỉ tiêu kỳ này';
     desk4.append(
-      mkBox('target', 'Chỉ tiêu KPI', totalTargetVnd > 0 ? formatMillionVi(totalTargetVnd) : 'Chưa giao KPI'),
+      mkBox('target', 'Chỉ tiêu KPI', totalTargetVnd > 0 ? formatMillionVi(totalTargetVnd) : 'Chưa giao KPI', '', targetSub),
       mkBox('eligible', 'LN đủ điều kiện', formatMillionVi(totalEligibleVnd)),
       mkBox('pct', 'Hoàn thành', overallPct !== null ? formatPctVi(overallPct) : 'Chưa giao KPI'),
       mkBox('shortfall', 'Còn thiếu', totalTargetVnd > 0 ? formatMillionVi(overallShortfallVnd) : '—', overallShortfallVnd > 0 ? 'is-amber' : '')
@@ -3896,26 +3988,53 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     filterStrip.appendChild(iSearch);
     sec.appendChild(filterStrip);
 
-    // 4 KPI Summary Cards (M03-05)
+    // 4 KPI Summary Cards (M03-05 & M35.14: NEVER render fake 0đ when projectedCommission/eligibleCommission is null or all rows PENDING_FORMULA!)
+    const allRowsList = Array.isArray(monthlyData.rows) ? monthlyData.rows : [];
+    const allPendingFormula = Boolean(
+      monthlyData.displayStatus === 'PENDING_FORMULA'
+      || summary.displayStatus === 'PENDING_FORMULA'
+      || (allRowsList.length > 0 && allRowsList.every((r) => isRowPendingFormula(r)))
+    );
+    const resolveSummaryVal = (topVal, sumVal) => (topVal !== undefined ? topVal : sumVal);
+    const rawProjected = resolveSummaryVal(monthlyData.projectedCommission, summary.projectedCommission);
+    const rawEligible = resolveSummaryVal(monthlyData.eligibleCommission, summary.eligibleCommission);
+    const rawRetention = resolveSummaryVal(monthlyData.yearEndRetention, summary.yearEndRetention);
+    const rawEstimated = resolveSummaryVal(monthlyData.estimatedPayout, summary.estimatedPayout);
+
     const kpi4 = el(doc, 'div', 'ops-comm-kpi-grid-4');
     kpi4.setAttribute('data-monthly-kpi-4', 'true');
+    if (allPendingFormula) kpi4.setAttribute('data-all-pending-formula', 'true');
     const makeKpi = (key, title, val, sub, isMint = false) => {
+      const isPendingVal = allPendingFormula || val === null;
       const c = el(doc, 'div', `ops-comm-kpi-box${isMint ? ' is-mint' : ''}`);
       c.setAttribute('data-kpi-card', key);
+      if (isPendingVal) c.setAttribute('data-pending-formula', 'true');
+      const displayText = isPendingVal
+        ? 'Chưa có công thức'
+        : (val === undefined ? '—' : formatVnd(val));
+      const valEl = el(doc, 'div', `ops-comm-kpi-val${isPendingVal ? ' is-amber' : ''}`, displayText);
       c.append(
         el(doc, 'div', 'ops-comm-kpi-label', title),
-        el(doc, 'div', 'ops-comm-kpi-val', val === null || val === undefined ? '—' : formatVnd(val)),
-        el(doc, 'div', 'ops-comm-kpi-sub', sub)
+        valEl,
+        el(doc, 'div', 'ops-comm-kpi-sub', isPendingVal ? 'Chưa có công thức áp dụng cho kỳ này' : sub)
       );
       return c;
     };
     kpi4.append(
-      makeKpi('projectedCommission', 'Dự kiến', monthlyData.projectedCommission ?? summary.projectedCommission ?? 0, 'Bao gồm đơn chưa đủ điều kiện', false),
-      makeKpi('eligibleCommission', 'Đủ điều kiện', monthlyData.eligibleCommission ?? summary.eligibleCommission ?? 0, isLockedPeriod ? 'Đã chốt kỳ' : 'Chờ chốt kỳ', false),
-      makeKpi('yearEndRetention', 'Giữ lại', monthlyData.yearEndRetention ?? summary.yearEndRetention ?? 0, 'Theo quy chế từng nhân sự', false),
-      makeKpi('estimatedPayout', 'Dự kiến chi', monthlyData.estimatedPayout ?? summary.estimatedPayout ?? 0, 'Sau giữ lại & gồm QR Tingee', true)
+      makeKpi('projectedCommission', 'Dự kiến', rawProjected, 'Bao gồm đơn chưa đủ điều kiện', false),
+      makeKpi('eligibleCommission', 'Đủ điều kiện', rawEligible, isLockedPeriod ? 'Đã chốt kỳ' : 'Chờ chốt kỳ', false),
+      makeKpi('yearEndRetention', 'Giữ lại', rawRetention, 'Theo quy chế từng nhân sự', false),
+      makeKpi('estimatedPayout', 'Dự kiến chi', rawEstimated, 'Sau giữ lại & gồm QR Tingee', true)
     );
     sec.appendChild(kpi4);
+
+    if (allPendingFormula || monthlyData.formulaEffectiveNote) {
+      const effText = monthlyData.formulaEffectiveNote
+        || 'Kỳ này chưa có công thức hoa hồng áp dụng. Bảng THONG_SO_HOA_HONG_2027 có hiệu lực từ 01/01/2027 — không áp ngược vào kỳ lương thật trước 01/2027 và không hiển thị 0đ giả.';
+      const effBar = el(doc, 'div', 'ops-comm-amber-bar', effText);
+      effBar.setAttribute('data-formula-effective-notice', 'true');
+      sec.appendChild(effBar);
+    }
 
     // Status filter pills (M03-05)
     const statusPills = el(doc, 'div', 'ops-comm-status-pills');
@@ -4065,10 +4184,10 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       el(doc, 'td', '', 'TỔNG'),
       el(doc, 'td', 'ops-comm-num', formatNumberPlain(sumProfit)),
       el(doc, 'td', 'ops-comm-num', ''),
-      el(doc, 'td', 'ops-comm-num', formatNumberPlain(sumComm)),
+      el(doc, 'td', 'ops-comm-num', allPendingFormula ? 'Chưa có công thức' : formatNumberPlain(sumComm)),
       el(doc, 'td', 'ops-comm-num', formatNumberPlain(sumQr)),
-      el(doc, 'td', 'ops-comm-num', formatNumberPlain(sumRet)),
-      el(doc, 'td', 'ops-comm-num', formatNumberPlain(sumNet)),
+      el(doc, 'td', 'ops-comm-num', allPendingFormula ? '—' : formatNumberPlain(sumRet)),
+      el(doc, 'td', 'ops-comm-num', allPendingFormula ? 'Chưa có công thức' : formatNumberPlain(sumNet)),
       el(doc, 'td', '', ''),
       el(doc, 'td', '', '')
     );
@@ -4105,7 +4224,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     }
     sec.appendChild(mobileList);
 
-    // Bottom CTA button: Kiểm tra & chốt kỳ (M03-05)
+    // Bottom CTA bar: Kiểm tra & chốt kỳ + Đồng bộ công thức từ Sheet + Nghiệm thu TEST 7 bước (Pilot)
     const footerActions = el(doc, 'div', 'ops-comm-hero-actions');
     const lockBtn = el(doc, 'button', 'ops-comm-btn is-burgundy', isLockedPeriod ? 'Kỳ đã chốt' : 'Kiểm tra & chốt kỳ');
     lockBtn.type = 'button';
@@ -4113,6 +4232,32 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     lockBtn.disabled = isLockedPeriod || !canLockPeriod || busyLockPeriod;
     lockBtn.addEventListener('click', () => openLockPeriodModal(monthlyData));
     footerActions.appendChild(lockBtn);
+
+    if (isCompanyViewer && actor.isPersonaReadOnly !== true) {
+      const syncSheetBtn = el(
+        doc,
+        'button',
+        'ops-comm-btn is-forest is-sm',
+        syncingPoliciesSheet ? 'Đang đồng bộ Sheet...' : 'Đồng bộ công thức từ Sheet'
+      );
+      syncSheetBtn.type = 'button';
+      syncSheetBtn.setAttribute('data-action', 'sync-commission-policies-2027');
+      syncSheetBtn.disabled = syncingPoliciesSheet;
+      syncSheetBtn.addEventListener('click', () => handleSyncCommissionPolicies2027());
+      footerActions.appendChild(syncSheetBtn);
+
+      const test7Btn = el(
+        doc,
+        'button',
+        'ops-comm-btn is-sm',
+        runningPilot7Step ? 'Đang chạy TEST 7 bước...' : 'Nghiệm thu TEST 7 bước (Pilot)'
+      );
+      test7Btn.type = 'button';
+      test7Btn.setAttribute('data-action', 'run-pilot-7step-acceptance');
+      test7Btn.disabled = runningPilot7Step;
+      test7Btn.addEventListener('click', () => handleRunPilot7StepAcceptance());
+      footerActions.appendChild(test7Btn);
+    }
 
     // Preserve Lương & bảo hiểm navigation link cleanly
     if (typeof ctx.onOpenFinanceSection === 'function') {
@@ -4123,6 +4268,41 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       footerActions.appendChild(payrollBtn);
     }
     sec.appendChild(footerActions);
+
+    if (syncPoliciesSheetResult) {
+      const retWarns = Array.isArray(syncPoliciesSheetResult.retentionWarnings) ? syncPoliciesSheetResult.retentionWarnings : [];
+      const syncMsg = syncPoliciesSheetResult.ok
+        ? `Đồng bộ THONG_SO_HOA_HONG_2027: ${syncPoliciesSheetResult.committedCount ?? 0} quy chế (${syncPoliciesSheetResult.validCount ?? 0} hợp lệ · ${syncPoliciesSheetResult.pendingFormulaCount ?? 0} Chờ công thức${retWarns.length > 0 ? ` · ${retWarns.length} cảnh báo giữ nguyên giữ lại 5%` : ''}).`
+        : `Đồng bộ THONG_SO_HOA_HONG_2027 chưa hoàn tất: ${syncPoliciesSheetResult.errorCode || syncPoliciesSheetResult.error || 'Lỗi đọc Sheet'} (Zero-Wipe giữ nguyên dữ liệu cũ).`;
+      const sBar = el(doc, 'div', syncPoliciesSheetResult.ok ? 'ops-comm-preview-bar' : 'ops-alert ops-alert-amber', syncMsg);
+      sBar.setAttribute('data-sync-commission-sheet-result', 'true');
+      sec.appendChild(sBar);
+    }
+
+    if (pilot7StepResult) {
+      const pCard = el(doc, 'section', 'ops-card ops-form-stack');
+      pCard.setAttribute('data-pilot-7step-result', 'true');
+      const pPassed = Number(pilot7StepResult.passedSteps ?? 0);
+      const pTotal = Number(pilot7StepResult.totalSteps ?? 7);
+      pCard.appendChild(el(
+        doc,
+        'strong',
+        '',
+        pilot7StepResult.ok
+          ? `Nghiệm thu TEST 7 bước cô lập (${pilot7StepResult.isolatedPrefix || 'pilot__2027-01'}): ${pPassed}/${pTotal} bước ĐẠT · live__2026-12 an toàn 100% · Live đang khóa`
+          : `Nghiệm thu TEST 7 bước: ${pilot7StepResult.error || `${pPassed}/${pTotal} bước đạt`}`
+      ));
+      if (Array.isArray(pilot7StepResult.steps)) {
+        const ul = doc.createElement('ul');
+        ul.style.margin = '4px 0 0';
+        ul.style.paddingLeft = '18px';
+        for (const st of pilot7StepResult.steps) {
+          ul.appendChild(el(doc, 'li', '', `[${st.passed ? 'DAT' : 'LOI'}] Bước ${st.step}: ${st.title}`));
+        }
+        pCard.appendChild(ul);
+      }
+      sec.appendChild(pCard);
+    }
 
     const amberWarn = el(
       doc,
@@ -4753,7 +4933,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
 
     const totalRow = el(doc, 'div', 'ops-comm-breakdown-row is-total');
     totalRow.style.color = '#113B2B';
-    const totalValEl = el(doc, 'strong', '', `${String(Math.round(totalMillion * 100) / 100).replace('.', ',')} trđ`);
+    const totalValEl = el(doc, 'strong', '', totalMillion > 0 ? `${String(Math.round(totalMillion * 100) / 100).replace('.', ',')} trđ` : 'Chưa giao KPI');
     totalValEl.setAttribute('data-kpi-targets-total', 'true');
     totalRow.append(el(doc, 'span', '', 'Tổng chỉ tiêu Sales'), totalValEl);
     card.appendChild(totalRow);
@@ -4802,7 +4982,7 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
       const syncLeft = el(doc, 'div', '');
       syncLeft.append(
         el(doc, 'strong', '', 'Khu kỹ thuật · Nguồn File Dòng tiền 2026-2027 (gid=2026102601)'),
-        el(doc, 'div', 'ops-help', 'Từ 01/2027 chỉ đọc chỉ tiêu KPI từ File Dòng tiền 2026-2027 (chặn ghi đè từ file cũ, bảo toàn 100% lịch sử 2026 & bản sửa tay của Founder). Ghi ngược sang tab riêng _WEB_KPI_SYNC_2027 mặc định khóa Dry-Run.')
+        el(doc, 'div', 'ops-help', 'Từ 12/2026 đọc chỉ tiêu KPI từ File Dòng tiền 2026-2027 (hàng 68 cột E; kỳ 2026-12 dùng mã NV chuẩn cột ẩn AY, từ 01/2027 dùng cột C; bảo toàn 100% kỳ <= 11/2026 & bản sửa tay của Founder). Ghi ngược sang tab riêng _WEB_KPI_SYNC_2027 mặc định khóa Dry-Run.')
       );
       const syncBtn = el(doc, 'button', 'ops-comm-btn is-forest is-sm', dryRunningSheetSync ? 'Đang chạy Dry-Run...' : 'Dry-Run đồng bộ _WEB_KPI_SYNC_2027');
       syncBtn.type = 'button';
@@ -4875,8 +5055,24 @@ export async function renderOpsCommissionView(hostEl, ctx, params = {}) {
     migBtn.disabled = !canEditPolicies || migratingPrivate;
     migBtn.addEventListener('click', () => handleMigratePoliciesToPrivate());
 
-    topActions.append(histBtn, prevBtn, migBtn);
+    const sheetSyncBtn = el(doc, 'button', 'ops-comm-btn is-forest is-sm', syncingPoliciesSheet ? 'Đang đồng bộ Sheet...' : 'Đồng bộ công thức từ Sheet');
+    sheetSyncBtn.type = 'button';
+    sheetSyncBtn.setAttribute('data-action', 'sync-commission-policies-2027');
+    sheetSyncBtn.disabled = !canEditPolicies || syncingPoliciesSheet;
+    sheetSyncBtn.addEventListener('click', () => handleSyncCommissionPolicies2027());
+
+    topActions.append(histBtn, prevBtn, sheetSyncBtn, migBtn);
     wrap.appendChild(topActions);
+
+    if (syncPoliciesSheetResult) {
+      const retWarns = Array.isArray(syncPoliciesSheetResult.retentionWarnings) ? syncPoliciesSheetResult.retentionWarnings : [];
+      const syncMsg = syncPoliciesSheetResult.ok
+        ? `Đồng bộ THONG_SO_HOA_HONG_2027: ${syncPoliciesSheetResult.committedCount ?? 0} quy chế (${syncPoliciesSheetResult.validCount ?? 0} hợp lệ · ${syncPoliciesSheetResult.pendingFormulaCount ?? 0} Chờ công thức${retWarns.length > 0 ? ` · ${retWarns.length} cảnh báo giữ nguyên giữ lại 5%` : ''}).`
+        : `Đồng bộ THONG_SO_HOA_HONG_2027 thất bại: ${syncPoliciesSheetResult.errorCode || syncPoliciesSheetResult.error || 'Lỗi đọc Sheet'}.`;
+      const sBar = el(doc, 'div', syncPoliciesSheetResult.ok ? 'ops-comm-preview-bar' : 'ops-alert ops-alert-amber', syncMsg);
+      sBar.setAttribute('data-sync-commission-sheet-result', 'true');
+      wrap.appendChild(sBar);
+    }
 
     if (migratePrivateResult) {
       wrap.appendChild(el(doc, 'div', 'ops-comm-preview-bar', `Kho quy chế riêng tư ops_commission_policies_private đã đồng bộ (${migratePrivateResult.migratedCount ?? 0} bản ghi).`));
