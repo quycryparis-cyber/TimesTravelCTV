@@ -10293,3 +10293,278 @@ body.tt-ops-modal-open,
     box-sizing: border-box;
   }
 }
+
+/* ============================================================================
+ * v6.11.62 (Thẻ 35 — M35.10):
+ *   1. Desktop 1366x768+ Topbar No-Clip & Zero Overlap (clean brand lockup,
+ *      non-shrinking nav tabs so "Tài chính" never clips and "KHU LÀM VIỆC"
+ *      never collides with "Dashboard").
+ *   2. "Quản lý -> Thông báo điện thoại" opt-in control inside .ops-manage-pop
+ *      for both Sales & Quản trị (Mobile layout outside this menu untouched).
+ * ============================================================================ */
+#tt-ops-root .ops-manage-pop {
+  min-width: 248px;
+  max-width: min(304px, calc(100vw - 24px));
+}
+
+#tt-ops-root .ops-manage-push-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 2px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+}
+
+#tt-ops-root .ops-manage-push-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#tt-ops-root .ops-manage-push-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ops-ink);
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-manage-push-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+#tt-ops-root .ops-manage-push-status.is-on {
+  background: #ECFDF5;
+  border: 1px solid #A7F3D0;
+  color: #065F46;
+}
+
+#tt-ops-root .ops-manage-push-status.is-off {
+  background: #F1F5F9;
+  border: 1px solid #CBD5E1;
+  color: #475569;
+}
+
+#tt-ops-root .ops-manage-push-status.is-warn {
+  background: #FEF3C7;
+  border: 1px solid #FCD34D;
+  color: #92400E;
+}
+
+#tt-ops-root .ops-manage-push-action {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ops-brand);
+  background: var(--ops-brand);
+  color: #FFFFFF;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-align: center;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+#tt-ops-root .ops-manage-push-action:hover:not(:disabled) {
+  background: var(--ops-brand-hover);
+  border-color: var(--ops-brand-hover);
+}
+
+#tt-ops-root .ops-manage-push-action.is-enabled {
+  background: #ECFDF5;
+  border-color: #A7F3D0;
+  color: #065F46;
+  opacity: 1;
+}
+
+#tt-ops-root .ops-manage-push-action.is-warn {
+  background: #FEF3C7;
+  border-color: #F59E0B;
+  color: #92400E;
+}
+
+#tt-ops-root .ops-manage-push-action.is-warn:hover:not(:disabled) {
+  background: #FDE68A;
+  border-color: #D97706;
+}
+
+#tt-ops-root .ops-manage-push-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: #475569;
+  overflow-wrap: break-word;
+}
+
+@media (min-width: 1024px) {
+  #tt-ops-root .ops-topbar {
+    padding: 0 14px;
+    gap: 10px;
+  }
+
+  #tt-ops-root .ops-topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+    flex-shrink: 0;
+  }
+
+  #tt-ops-root .ops-brand-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 1px;
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    overflow: visible;
+  }
+
+  #tt-ops-root .ops-brand-mark {
+    font-size: 14.5px;
+    line-height: 1.1;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  #tt-ops-root .ops-brand-sub {
+    font-size: 9.5px;
+    line-height: 1.1;
+    letter-spacing: 0.06em;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  #tt-ops-root .ops-desktop-nav {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+    flex-shrink: 0;
+  }
+
+  #tt-ops-root .ops-desktop-nav .ops-nav-btn {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    padding: 7px 10px;
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  #tt-ops-root .ops-topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 1 auto;
+    min-width: 0;
+    justify-content: flex-end;
+  }
+
+  #tt-ops-root .ops-ctv-req-nav-btn {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    padding: 7px 10px;
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  #tt-ops-root .ops-noti-wrap,
+  #tt-ops-root .ops-manage-wrap,
+  #tt-ops-root .ops-exit-btn {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+  }
+
+  #tt-ops-root .ops-noti-btn {
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+  }
+
+  #tt-ops-root .ops-manage-btn {
+    padding: 6px 10px;
+    font-size: 12.5px;
+    flex-shrink: 0;
+  }
+
+  #tt-ops-root .ops-exit-btn {
+    padding: 6px 10px;
+    font-size: 12.5px;
+    flex-shrink: 0;
+  }
+
+  #tt-ops-root .ops-actor-chip {
+    display: none;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 145px;
+    padding: 4px 9px;
+    font-size: 11.5px;
+  }
+}
+
+@media (min-width: 1220px) {
+  #tt-ops-root .ops-actor-chip {
+    display: inline-flex;
+    max-width: 145px;
+  }
+}
+
+@media (min-width: 1440px) {
+  #tt-ops-root .ops-topbar {
+    padding: 0 18px;
+    gap: 14px;
+  }
+
+  #tt-ops-root .ops-brand-wrap {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  #tt-ops-root .ops-brand-mark {
+    font-size: 15.5px;
+  }
+
+  #tt-ops-root .ops-brand-sub {
+    font-size: 10.5px;
+  }
+
+  #tt-ops-root .ops-desktop-nav {
+    gap: 4px;
+  }
+
+  #tt-ops-root .ops-desktop-nav .ops-nav-btn,
+  #tt-ops-root .ops-ctv-req-nav-btn {
+    padding: 8px 12px;
+    font-size: 13.5px;
+  }
+
+  #tt-ops-root .ops-actor-chip {
+    max-width: 210px;
+    font-size: 12px;
+  }
+
+  #tt-ops-root .ops-exit-btn {
+    padding: 7px 12px;
+    font-size: 13px;
+  }
+}

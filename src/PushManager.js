@@ -3,7 +3,8 @@
 // call /api/ops-push and /api/ops-config directly via fetch() with Bearer ID token.
 const DEFAULT_SDK = 'https://www.gstatic.com/firebasejs/11.10.0/firebase-messaging.js';
 export const PUSH_TOKEN_STORAGE_KEY = 'tt_ops_push_token_v1';
-const iosMessage = 'Trên iPhone/iPad (iOS 16.4+), bấm Chia sẻ → Thêm vào MH chính, mở App Times Travel từ màn hình chính rồi bấm Bật thông báo.';
+export const PUSH_BOUND_UID_STORAGE_KEY = 'tt_push_bound_uid_v1';
+const iosMessage = 'Trên iPhone/iPad (iOS 16.4+), bấm Chia sẻ -> Thêm vào MH chính, mở App Times Travel từ màn hình chính rồi vào Quản lý -> Thông báo điện thoại để bật.';
 const isIosDevice = (n) => /iPhone|iPad|iPod/.test(n?.userAgent ?? '')
   || (/Mac/.test(n?.platform ?? '') && Number(n?.maxTouchPoints || 0) > 1);
 
@@ -40,7 +41,7 @@ export async function fetchWebPushConfig({
   fetcher = globalThis.fetch,
   endpoint = '/api/ops-config'
 } = {}) {
-  const fallback = { enabled: false, vapidPublicKey: '', mode: 'not_configured' };
+  const fallback = { enabled: false, vapidPublicKey: '', mode: 'not_configured', reachable: false };
   if (!idToken || typeof fetcher !== 'function') return fallback;
   try {
     const res = await fetcher(endpoint, {
@@ -57,15 +58,91 @@ export async function fetchWebPushConfig({
     const data = await res.json().catch(() => null);
     const wp = data?.webPush || data?.config?.webPush || null;
     const key = typeof wp?.vapidPublicKey === 'string' ? wp.vapidPublicKey.trim() : '';
-    if (!key) return fallback;
+    if (!key) {
+      return {
+        enabled: false,
+        vapidPublicKey: '',
+        mode: wp?.mode || 'not_configured',
+        reachable: true
+      };
+    }
     return {
       enabled: Boolean(wp?.enabled && key),
       vapidPublicKey: key,
-      mode: wp?.mode || 'configured'
+      mode: wp?.mode || 'configured',
+      reachable: true
     };
   } catch (_) {
     return fallback;
   }
+}
+
+export async function fetchOpsPushDeviceStatus({
+  idToken = '',
+  fetcher = globalThis.fetch,
+  endpoint = '/api/ops-push'
+} = {}) {
+  const fallback = {
+    ok: false,
+    reachable: false,
+    webPushConfigured: false,
+    activeDeviceCount: 0,
+    maxDevicesPerUid: 0,
+    devices: []
+  };
+  if (!idToken || typeof fetcher !== 'function') return fallback;
+  try {
+    const res = await fetcher(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json'
+      },
+      credentials: 'omit',
+      cache: 'no-store',
+      body: JSON.stringify({ action: 'device_status' })
+    });
+    if (!res?.ok) return fallback;
+    const data = await res.json().catch(() => null);
+    if (!data || data.ok !== true) return { ...fallback, reachable: true };
+    return {
+      ok: true,
+      reachable: true,
+      webPushConfigured: data.webPushConfigured === true,
+      activeDeviceCount: Math.max(0, Number(data.activeDeviceCount) || 0),
+      maxDevicesPerUid: Math.max(0, Number(data.maxDevicesPerUid) || 0),
+      devices: Array.isArray(data.devices) ? data.devices : []
+    };
+  } catch (_) {
+    return fallback;
+  }
+}
+
+export function getLocalPushDeviceSnapshot({
+  nav = globalThis.navigator,
+  win = globalThis.window,
+  notifications = globalThis.Notification,
+  storage = globalThis.localStorage,
+  expectedUid = ''
+} = {}) {
+  const support = supportPush({ nav, win, notifications });
+  const storedToken = safeStorageGet(storage, PUSH_TOKEN_STORAGE_KEY);
+  const storedBoundUid = safeStorageGet(storage, PUSH_BOUND_UID_STORAGE_KEY);
+  const cleanExpectedUid = String(expectedUid || '').trim();
+  const uidMatches = !cleanExpectedUid || !storedBoundUid || storedBoundUid === cleanExpectedUid;
+  const enabledOnThisDevice = Boolean(
+    support.ok
+    && support.permission === 'granted'
+    && storedToken
+    && uidMatches
+  );
+  return {
+    support,
+    hasStoredToken: Boolean(storedToken),
+    boundUid: storedBoundUid,
+    enabledOnThisDevice,
+    statusLabel: enabledOnThisDevice ? 'Đã bật' : 'Chưa bật'
+  };
 }
 
 export async function registerOpsPushDevice({
@@ -142,6 +219,7 @@ export async function unregisterOpsPushDevice({
     await disablePush({ firebaseApp, messagingSdk }).catch(() => false);
   }
   safeStorageSet(storage, PUSH_TOKEN_STORAGE_KEY, '');
+  safeStorageSet(storage, PUSH_BOUND_UID_STORAGE_KEY, '');
   return { ok: true, unregistered, hadToken: Boolean(effectiveToken) };
 }
 
@@ -150,6 +228,7 @@ async function enableAfterPermission({
   vapidKey,
   register,
   deviceName,
+  boundUid,
   nav,
   win,
   notifications,
@@ -174,6 +253,7 @@ async function enableAfterPermission({
   const result = await register({ token, platform: supported.platform, deviceName });
   if (result?.ok !== true) throw Error('PUSH_REGISTER_FAILED');
   safeStorageSet(storage, PUSH_TOKEN_STORAGE_KEY, token);
+  if (boundUid) safeStorageSet(storage, PUSH_BOUND_UID_STORAGE_KEY, boundUid);
   return { ok: true, platform: supported.platform, message: 'Đã bật thông báo trên thiết bị này.', token };
 }
 
@@ -182,6 +262,7 @@ export function enablePush({
   vapidKey,
   register,
   idToken = '',
+  boundUid = '',
   deviceName = 'Times Travel App',
   nav = globalThis.navigator,
   win = globalThis.window,
@@ -198,7 +279,7 @@ export function enablePush({
     return Promise.resolve({
       ok: false,
       reason: 'PUSH_NOT_CONFIGURED',
-      message: 'Thông báo đẩy đang chờ cấu hình VAPID Key trên máy chủ.'
+      message: 'Máy chủ chưa cấu hình khóa thông báo đẩy (FCM_WEB_PUSH_VAPID_KEY). Chuông Web và email vẫn hoạt động độc lập.'
     });
   }
   return enableAfterPermission({
@@ -206,6 +287,7 @@ export function enablePush({
     vapidKey,
     register: effectiveRegister,
     deviceName,
+    boundUid: String(boundUid || '').trim(),
     nav,
     win,
     notifications,

@@ -46,7 +46,7 @@ export const OPS_NOTIF_POLL_IDLE_MS = 60000;
 export const OPS_NOTIF_IDLE_THRESHOLD_MS = 120000;
 const OPS_KLV_PENDING_TARGET_KEY = 'tt_klv_pending_target_v1';
 const OPS_PUSH_BOUND_UID_KEY = 'tt_push_bound_uid_v1';
-const OPS_IOS_PUSH_GUIDE_VI = 'Trên iPhone/iPad (iOS 16.4+), bấm Chia sẻ -> Thêm vào MH chính, mở App Times Travel từ màn hình chính rồi bấm Bật thông báo đẩy.';
+const OPS_IOS_PUSH_GUIDE_VI = 'Trên iPhone/iPad (iOS 16.4+), bấm Chia sẻ -> Thêm vào MH chính, mở App Times Travel từ màn hình chính rồi vào Quản lý -> Thông báo điện thoại để bật.';
 
 const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 const IT_ADMIN_EMAILS = Object.freeze(['book.timestravel@gmail.com', 'quycryparis@gmail.com']);
@@ -93,24 +93,6 @@ const OPS_LIVE_PILL_CSS = `
   padding: 3px 9px; margin-bottom: 8px;
 }
 .ops-live-pill-pop-desc { margin: 0; color: #334155; font-size: 12.5px; }
-.ops-push-chip-btn {
-  display: inline-flex; align-items: center; gap: 6px;
-  height: 32px; padding: 0 11px; border-radius: 999px;
-  border: 1px solid #CBD5E1; background: #FFFFFF; color: #1E293B;
-  font-family: inherit; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
-}
-.ops-push-chip-btn:hover:not(:disabled) { background: #F1F5F9; border-color: #94A3B8; }
-.ops-push-chip-btn.is-enabled { background: #ECFDF5; border-color: #A7F3D0; color: #065F46; }
-.ops-push-chip-btn.is-warn { background: #FEF3C7; border-color: #FCD34D; color: #92400E; }
-.ops-push-panel {
-  display: flex; flex-direction: column; gap: 6px;
-  margin: 8px 0; padding: 9px 11px; border-radius: 10px;
-  background: #F8FAFC; border: 1px solid #E2E8F0; font-size: 12px; color: #334155;
-}
-.ops-push-panel-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-}
-.ops-push-panel-note { margin: 0; font-size: 11.5px; color: #475569; line-height: 1.45; }
 `;
 
 function ensureOpsLivePillStyles(doc) {
@@ -2228,34 +2210,39 @@ export async function openOpsWorkspace({
   notiOverdueBanner.style.gap = '8px';
   notiOverdueBanner.hidden = true;
 
-  // M34.01: Web Push opt-in chip (topbar) + status/iOS guide strip inside bell popover
-  const pushChipBtn = doc.createElement('button');
-  pushChipBtn.type = 'button';
-  pushChipBtn.className = 'ops-push-chip-btn';
-  pushChipBtn.setAttribute('data-ops-push-btn', '1');
-  pushChipBtn.setAttribute('data-push-state', 'default');
-  pushChipBtn.setAttribute('aria-label', 'Bật thông báo đẩy');
-  pushChipBtn.textContent = 'Bật thông báo đẩy';
+  // M35.10: Web Push opt-in lives inside "Quản lý -> Thông báo điện thoại" (for BOTH Sales & Quản trị),
+  // NEVER as a wide chip on the topbar. Preserves [data-ops-push-btn="1"] and [data-ops-push-note="1"] contracts.
+  const managePushBox = doc.createElement('div');
+  managePushBox.className = 'ops-manage-push-box';
+  managePushBox.setAttribute('data-ops-manage-push', '1');
+  managePushBox.setAttribute('data-push-state', 'default');
 
-  const notiPushPanel = doc.createElement('div');
-  notiPushPanel.className = 'ops-push-panel';
-  notiPushPanel.setAttribute('data-ops-push-panel', '1');
-  const notiPushRow = doc.createElement('div');
-  notiPushRow.className = 'ops-push-panel-row';
-  const notiPushStatusLbl = doc.createElement('strong');
-  notiPushStatusLbl.setAttribute('data-ops-push-status-label', '1');
-  notiPushStatusLbl.textContent = 'Thông báo đẩy: Chưa bật';
-  const notiPushActionBtn = doc.createElement('button');
-  notiPushActionBtn.type = 'button';
-  notiPushActionBtn.className = 'ops-push-chip-btn';
-  notiPushActionBtn.setAttribute('data-ops-push-panel-btn', '1');
-  notiPushActionBtn.textContent = 'Bật thông báo đẩy';
-  notiPushRow.append(notiPushStatusLbl, notiPushActionBtn);
-  const notiPushNote = doc.createElement('p');
-  notiPushNote.className = 'ops-push-panel-note';
-  notiPushNote.setAttribute('data-ops-push-note', '1');
-  notiPushNote.textContent = 'Bật để nhận cảnh báo yêu cầu & phiếu thu ngay cả khi đóng tab. Email & Chuông Web luôn hoạt động song song.';
-  notiPushPanel.append(notiPushRow, notiPushNote);
+  const managePushHead = doc.createElement('div');
+  managePushHead.className = 'ops-manage-push-head';
+  const managePushTitle = doc.createElement('span');
+  managePushTitle.className = 'ops-manage-push-title';
+  managePushTitle.textContent = 'Thông báo điện thoại';
+  const managePushStatusBadge = doc.createElement('span');
+  managePushStatusBadge.className = 'ops-manage-push-status is-off';
+  managePushStatusBadge.setAttribute('data-ops-push-status-badge', '1');
+  managePushStatusBadge.textContent = 'Chưa bật';
+  managePushHead.append(managePushTitle, managePushStatusBadge);
+
+  const managePushActionBtn = doc.createElement('button');
+  managePushActionBtn.type = 'button';
+  managePushActionBtn.setAttribute('role', 'menuitem');
+  managePushActionBtn.className = 'ops-manage-push-action';
+  managePushActionBtn.setAttribute('data-ops-push-btn', '1');
+  managePushActionBtn.setAttribute('data-push-state', 'default');
+  managePushActionBtn.setAttribute('aria-label', 'Thông báo điện thoại');
+  managePushActionBtn.textContent = 'Bật thông báo điện thoại';
+
+  const managePushNote = doc.createElement('p');
+  managePushNote.className = 'ops-manage-push-note';
+  managePushNote.setAttribute('data-ops-push-note', '1');
+  managePushNote.textContent = 'Bật 1 lần trên từng thiết bị để nhận cảnh báo khi đóng ứng dụng. Chuông Web và email vẫn hoạt động độc lập.';
+
+  managePushBox.append(managePushHead, managePushActionBtn, managePushNote);
 
   const notiList = doc.createElement('div');
   notiList.className = 'ops-noti-list';
@@ -2275,7 +2262,7 @@ export async function openOpsWorkspace({
   notiClearAllBtn.textContent = 'Xóa tất cả';
   notiFoot.append(notiViewAllBtn, notiClearAllBtn);
 
-  notiPop.append(notiHead, notiPushPanel, notiOverdueBanner, notiList, notiFoot);
+  notiPop.append(notiHead, notiOverdueBanner, notiList, notiFoot);
   notiWrap.append(notiBtn, notiPop);
 
   // Issue #6: Topbar "Quan ly" dropdown menu (Chi tieu KPI, Cai dat & Go-Live, Nhan vien)
@@ -2324,7 +2311,7 @@ export async function openOpsWorkspace({
   exitBtn.append(exitLbl, exitMobileLbl);
   exitBtn.addEventListener('click', () => closeWorkspace());
 
-  topbarRight.append(ctvReqQuickBtn, overdue30mBtn, pushChipBtn, notiWrap, manageWrap, actorChip, exitBtn);
+  topbarRight.append(ctvReqQuickBtn, overdue30mBtn, notiWrap, manageWrap, actorChip, exitBtn);
   topbar.append(topbarLeft, desktopNav, topbarRight);
 
   // 2. Pilot / Preview Banner (hidden in pre-2027 LIVE mode where compact pill replaces it)
@@ -2742,50 +2729,44 @@ export async function openOpsWorkspace({
 
   function renderPushUiState() {
     const st = pushUiState.state;
-    pushChipBtn.setAttribute('data-push-state', st);
-    notiPushPanel.setAttribute('data-push-state', st);
-    pushChipBtn.classList.toggle('is-enabled', st === 'enabled');
-    pushChipBtn.classList.toggle('is-warn', st === 'ios_guide' || st === 'denied');
-    notiPushActionBtn.classList.toggle('is-enabled', st === 'enabled');
-    pushChipBtn.disabled = pushUiState.busy || st === 'enabled';
-    notiPushActionBtn.disabled = pushUiState.busy || st === 'enabled';
+    managePushBox.setAttribute('data-push-state', st);
+    managePushActionBtn.setAttribute('data-push-state', st);
+    managePushActionBtn.classList.toggle('is-enabled', st === 'enabled');
+    managePushActionBtn.classList.toggle('is-warn', st === 'ios_guide' || st === 'denied' || st === 'not_configured');
+    managePushStatusBadge.classList.toggle('is-on', st === 'enabled');
+    managePushStatusBadge.classList.toggle('is-warn', st === 'ios_guide' || st === 'denied' || st === 'not_configured');
+    managePushStatusBadge.classList.toggle('is-off', st === 'default' || st === 'unsupported');
+    managePushActionBtn.disabled = pushUiState.busy || st === 'enabled' || st === 'unsupported';
 
     if (pushUiState.busy) {
-      pushChipBtn.textContent = 'Đang bật thông báo...';
-      notiPushActionBtn.textContent = 'Đang bật...';
+      managePushStatusBadge.textContent = 'Đang bật...';
+      managePushActionBtn.textContent = 'Đang bật thông báo...';
       return;
     }
     if (st === 'enabled') {
-      pushChipBtn.textContent = 'Đã bật thông báo';
-      notiPushStatusLbl.textContent = 'Thông báo đẩy: Đã bật';
-      notiPushActionBtn.textContent = 'Đã bật';
-      notiPushNote.textContent = pushUiState.message || 'Thiết bị này sẽ nhận thông báo đẩy, đồng thời Email công ty & Chuông Web vẫn hoạt động bình thường.';
+      managePushStatusBadge.textContent = 'Đã bật';
+      managePushActionBtn.textContent = 'Đã bật thông báo';
+      managePushNote.textContent = pushUiState.message || 'Thiết bị này đã bật thông báo điện thoại. Chuông Web và email vẫn hoạt động độc lập.';
     } else if (st === 'ios_guide') {
-      pushChipBtn.textContent = 'Bật thông báo (iPhone)';
-      notiPushStatusLbl.textContent = 'Thông báo đẩy: Cần Thêm vào MH chính';
-      notiPushActionBtn.textContent = 'Xem hướng dẫn iPhone';
-      notiPushNote.textContent = pushUiState.message || OPS_IOS_PUSH_GUIDE_VI;
+      managePushStatusBadge.textContent = 'Chưa bật';
+      managePushActionBtn.textContent = 'Xem hướng dẫn iPhone';
+      managePushNote.textContent = pushUiState.message || OPS_IOS_PUSH_GUIDE_VI;
     } else if (st === 'denied') {
-      pushChipBtn.textContent = 'Thông báo đẩy đang tắt';
-      notiPushStatusLbl.textContent = 'Thông báo đẩy: Đã từ chối';
-      notiPushActionBtn.textContent = 'Hướng dẫn bật lại';
-      notiPushNote.textContent = pushUiState.message || 'Thông báo đẩy đang bị tắt trên trình duyệt. Email công ty & Chuông Web vẫn hoạt động bình thường.';
+      managePushStatusBadge.textContent = 'Đang tắt';
+      managePushActionBtn.textContent = 'Hướng dẫn bật lại';
+      managePushNote.textContent = pushUiState.message || 'Thông báo đang bị tắt trên trình duyệt/thiết bị. Mở cài đặt để cấp lại quyền. Chuông Web và email vẫn hoạt động độc lập.';
     } else if (st === 'not_configured') {
-      pushChipBtn.textContent = 'Bật thông báo đẩy';
-      notiPushStatusLbl.textContent = 'Thông báo đẩy: Chờ cấu hình máy chủ';
-      notiPushActionBtn.textContent = 'Thử lại';
-      notiPushNote.textContent = pushUiState.message || 'Thông báo đẩy đang chờ IT cấu hình khóa VAPID. Email công ty & Chuông Web vẫn hoạt động bình thường.';
+      managePushStatusBadge.textContent = 'Chưa cấu hình';
+      managePushActionBtn.textContent = 'Kiểm tra lại cấu hình';
+      managePushNote.textContent = pushUiState.message || 'Máy chủ chưa cấu hình khóa thông báo đẩy (FCM_WEB_PUSH_VAPID_KEY). Chuông Web và email vẫn hoạt động độc lập.';
     } else if (st === 'unsupported') {
-      pushChipBtn.textContent = 'Thông báo đẩy (không hỗ trợ)';
-      notiPushStatusLbl.textContent = 'Thông báo đẩy: Thiết bị chưa hỗ trợ';
-      notiPushActionBtn.hidden = true;
-      notiPushNote.textContent = pushUiState.message || 'Trình duyệt hiện tại chưa hỗ trợ Web Push. Email công ty & Chuông Web vẫn hoạt động bình thường.';
+      managePushStatusBadge.textContent = 'Chưa hỗ trợ';
+      managePushActionBtn.textContent = 'Trình duyệt chưa hỗ trợ';
+      managePushNote.textContent = pushUiState.message || 'Trình duyệt hiện tại chưa hỗ trợ thông báo đẩy. Chuông Web và email vẫn hoạt động độc lập.';
     } else {
-      notiPushActionBtn.hidden = false;
-      pushChipBtn.textContent = 'Bật thông báo đẩy';
-      notiPushStatusLbl.textContent = 'Thông báo đẩy: Chưa bật';
-      notiPushActionBtn.textContent = 'Bật thông báo đẩy';
-      notiPushNote.textContent = pushUiState.message || 'Bật để nhận cảnh báo yêu cầu & phiếu thu ngay cả khi đóng tab. Email & Chuông Web luôn hoạt động song song.';
+      managePushStatusBadge.textContent = 'Chưa bật';
+      managePushActionBtn.textContent = 'Bật thông báo điện thoại';
+      managePushNote.textContent = pushUiState.message || 'Bật 1 lần trên từng thiết bị để nhận cảnh báo khi đóng ứng dụng. Chuông Web và email vẫn hoạt động độc lập.';
     }
   }
 
@@ -2803,39 +2784,87 @@ export async function openOpsWorkspace({
       if (sup?.reason === 'IOS_HOME_SCREEN_REQUIRED') {
         pushUiState = { state: 'ios_guide', busy: false, message: sup.message || OPS_IOS_PUSH_GUIDE_VI };
       } else if (sup?.reason === 'PERMISSION_DENIED') {
-        pushUiState = { state: 'denied', busy: false, message: 'Thông báo đẩy đang bị chặn trên trình duyệt. Email công ty & Chuông Web vẫn hoạt động bình thường.' };
+        pushUiState = { state: 'denied', busy: false, message: 'Thông báo đang bị tắt trên trình duyệt/thiết bị. Chuông Web và email vẫn hoạt động độc lập.' };
       } else {
-        pushUiState = { state: 'unsupported', busy: false, message: sup?.message || 'Trình duyệt chưa hỗ trợ Web Push. Email & Chuông Web vẫn hoạt động bình thường.' };
+        pushUiState = { state: 'unsupported', busy: false, message: sup?.message || 'Trình duyệt hiện tại chưa hỗ trợ thông báo đẩy. Chuông Web và email vẫn hoạt động độc lập.' };
       }
       renderPushUiState();
       return;
     }
+
+    const explicitWebPush = bootstrapData?.webPush || bootstrapData?.config?.webPush || null;
+    if (explicitWebPush && typeof explicitWebPush === 'object') {
+      const explicitKey = String(explicitWebPush.vapidPublicKey || '').trim();
+      const explicitEnabled = explicitWebPush.enabled === true && Boolean(explicitKey);
+      if (!explicitEnabled || explicitWebPush.mode === 'not_configured') {
+        pushUiState = {
+          state: 'not_configured',
+          busy: false,
+          message: 'Máy chủ chưa cấu hình khóa thông báo đẩy (FCM_WEB_PUSH_VAPID_KEY). Chuông Web và email vẫn hoạt động độc lập.'
+        };
+        renderPushUiState();
+        return;
+      }
+    }
+
     const storedTok = (() => {
       try { return String(globalThis.localStorage?.getItem?.(mod?.PUSH_TOKEN_STORAGE_KEY || 'tt_ops_push_token_v1') || '').trim(); } catch (_) { return ''; }
     })();
-    if (sup.permission === 'granted' && storedTok) {
-      pushUiState = { state: 'enabled', busy: false, message: 'Đã bật thông báo đẩy trên thiết bị này.' };
-    } else {
-      pushUiState = { state: 'default', busy: false, message: '' };
+    const storedBoundUid = (() => {
+      try { return String(globalThis.localStorage?.getItem?.(mod?.PUSH_BOUND_UID_STORAGE_KEY || OPS_PUSH_BOUND_UID_KEY) || '').trim(); } catch (_) { return ''; }
+    })();
+    const currentUid = String(effectiveActor?.uid || '').trim();
+    const uidMatches = !currentUid || !storedBoundUid || storedBoundUid === currentUid;
+
+    if (sup.permission === 'granted' && storedTok && uidMatches) {
+      pushUiState = { state: 'enabled', busy: false, message: 'Thiết bị này đã bật thông báo điện thoại. Chuông Web và email vẫn hoạt động độc lập.' };
+      renderPushUiState();
+      return;
     }
-    renderPushUiState();
+
+    if (!explicitWebPush && typeof mod?.fetchWebPushConfig === 'function') {
+      const idToken = typeof getToken === 'function'
+        ? String(await getToken().catch(() => '') || '')
+        : (typeof client?.getToken === 'function' ? String(await client.getToken().catch(() => '') || '') : '');
+      if (idToken && !isClosed) {
+        const cfg = await mod.fetchWebPushConfig({ idToken }).catch(() => null);
+        if (!isClosed && cfg && cfg.reachable === true && (!cfg.enabled || !String(cfg.vapidPublicKey || '').trim())) {
+          pushUiState = {
+            state: 'not_configured',
+            busy: false,
+            message: 'Máy chủ chưa cấu hình khóa thông báo đẩy (FCM_WEB_PUSH_VAPID_KEY). Chuông Web và email vẫn hoạt động độc lập.'
+          };
+          renderPushUiState();
+          return;
+        }
+      }
+    }
+
+    if (!isClosed) {
+      pushUiState = { state: 'default', busy: false, message: '' };
+      renderPushUiState();
+    }
   }
 
   async function handleEnablePushClick() {
     if (isClosed || pushUiState.busy) return;
     if (pushUiState.state === 'ios_guide') {
-      notiPop.hidden = false;
-      notiBtn.setAttribute('aria-expanded', 'true');
+      managePop.hidden = false;
+      manageBtn.setAttribute('aria-expanded', 'true');
       showToast(OPS_IOS_PUSH_GUIDE_VI, 'info', { durationMs: 6500 });
       return;
     }
     if (pushUiState.state === 'denied') {
-      showToast('Thông báo đẩy đang bị tắt trong cài đặt trình duyệt. Email & Chuông Web vẫn hoạt động bình thường.', 'warn', { durationMs: 5500 });
+      showToast('Thông báo điện thoại đang bị tắt trong cài đặt trình duyệt. Chuông Web và email vẫn hoạt động độc lập.', 'warn', { durationMs: 5500 });
+      return;
+    }
+    if (pushUiState.state === 'unsupported') {
+      showToast('Trình duyệt hiện tại chưa hỗ trợ thông báo đẩy. Chuông Web và email vẫn hoạt động độc lập.', 'info', { durationMs: 5000 });
       return;
     }
     const mod = await loadPushManagerMod();
     if (!mod || typeof mod.enablePush !== 'function') {
-      pushUiState = { state: 'unsupported', busy: false, message: 'Không thể tải trình quản lý thông báo đẩy. Email & Chuông Web vẫn hoạt động bình thường.' };
+      pushUiState = { state: 'unsupported', busy: false, message: 'Không thể tải trình quản lý thông báo điện thoại. Chuông Web và email vẫn hoạt động độc lập.' };
       renderPushUiState();
       return;
     }
@@ -2853,10 +2882,12 @@ export async function openOpsWorkspace({
         const cfg = await mod.fetchWebPushConfig({ idToken }).catch(() => null);
         vapidKey = String(cfg?.vapidPublicKey || '').trim();
       }
+      const boundUid = String(effectiveActor?.uid || '').trim();
       const res = await mod.enablePush({
         firebaseApp: firebaseApp || globalThis.__TT_FIREBASE_APP__ || null,
         vapidKey,
         idToken,
+        boundUid,
         register: typeof client?.registerPushDevice === 'function'
           ? (dev) => client.registerPushDevice(dev)
           : undefined,
@@ -2866,28 +2897,27 @@ export async function openOpsWorkspace({
       });
       if (isClosed) return;
       if (res?.ok === true) {
-        const boundUid = String(effectiveActor?.uid || '').trim();
         if (boundUid) {
           try { globalThis.localStorage?.setItem?.(OPS_PUSH_BOUND_UID_KEY, boundUid); } catch (_) {}
         }
-        pushUiState = { state: 'enabled', busy: false, message: res.message || 'Đã bật thông báo đẩy trên thiết bị này.' };
-        showToast('Đã bật thông báo đẩy thành công.', 'success');
+        pushUiState = { state: 'enabled', busy: false, message: res.message || 'Thiết bị này đã bật thông báo điện thoại. Chuông Web và email vẫn hoạt động độc lập.' };
+        showToast('Đã bật thông báo điện thoại thành công.', 'success');
       } else if (res?.reason === 'IOS_HOME_SCREEN_REQUIRED') {
         pushUiState = { state: 'ios_guide', busy: false, message: res.message || OPS_IOS_PUSH_GUIDE_VI };
         showToast(pushUiState.message, 'info', { durationMs: 6500 });
       } else if (res?.reason === 'PERMISSION_DENIED' || res?.reason === 'PERMISSION_NOT_GRANTED') {
-        pushUiState = { state: 'denied', busy: false, message: 'Bạn chưa cấp quyền thông báo đẩy. Email công ty & Chuông Web vẫn hoạt động bình thường.' };
+        pushUiState = { state: 'denied', busy: false, message: 'Bạn chưa cấp quyền thông báo điện thoại. Chuông Web và email vẫn hoạt động độc lập.' };
         showToast(pushUiState.message, 'warn', { durationMs: 5000 });
       } else if (res?.reason === 'PUSH_NOT_CONFIGURED') {
-        pushUiState = { state: 'not_configured', busy: false, message: 'Thông báo đẩy đang chờ cấu hình khóa VAPID trên máy chủ. Email & Chuông Web vẫn hoạt động bình thường.' };
+        pushUiState = { state: 'not_configured', busy: false, message: 'Máy chủ chưa cấu hình khóa thông báo đẩy (FCM_WEB_PUSH_VAPID_KEY). Chuông Web và email vẫn hoạt động độc lập.' };
         showToast(pushUiState.message, 'info', { durationMs: 5000 });
       } else {
-        pushUiState = { state: 'default', busy: false, message: res?.message || 'Chưa bật được thông báo đẩy. Email & Chuông Web vẫn hoạt động bình thường.' };
+        pushUiState = { state: 'default', busy: false, message: res?.message || 'Chưa bật được thông báo điện thoại. Chuông Web và email vẫn hoạt động độc lập.' };
         showToast(pushUiState.message, 'warn');
       }
     } catch (_) {
       if (!isClosed) {
-        pushUiState = { state: 'default', busy: false, message: 'Chưa bật được thông báo đẩy. Email & Chuông Web vẫn hoạt động bình thường.' };
+        pushUiState = { state: 'default', busy: false, message: 'Chưa bật được thông báo điện thoại. Chuông Web và email vẫn hoạt động độc lập.' };
         showToast(pushUiState.message, 'warn');
       }
     } finally {
@@ -2898,11 +2928,7 @@ export async function openOpsWorkspace({
     }
   }
 
-  pushChipBtn.addEventListener('click', (ev) => {
-    ev.stopPropagation();
-    handleEnablePushClick();
-  });
-  notiPushActionBtn.addEventListener('click', (ev) => {
+  managePushActionBtn.addEventListener('click', (ev) => {
     ev.stopPropagation();
     handleEnablePushClick();
   });
@@ -3330,7 +3356,9 @@ export async function openOpsWorkspace({
     manageLbl.textContent = resolveHeaderRolePillLabel(effectiveActor);
     const allowedItems = MANAGEMENT_MENU_SPECS.filter((spec) => canAccessManagementRoute(spec.route, effectiveActor, bootstrapData?.config));
     const isCtvPersona = String(effectiveActor?.pilotPersonaActive || '').trim().toLowerCase() === 'ctv';
-    manageWrap.hidden = isCtvPersona && allowedItems.length === 0;
+    // M35.10: Always keep the Quản lý menu visible for all internal roles (Sales, Quản trị, Kế toán, ...)
+    // so "Quản lý -> Thông báo điện thoại" is always reachable without granting extra admin permissions to Sales.
+    manageWrap.hidden = isCtvPersona;
     if (manageWrap.hidden) {
       managePop.hidden = true;
       manageBtn.setAttribute('aria-expanded', 'false');
@@ -3364,6 +3392,16 @@ export async function openOpsWorkspace({
       managePop.appendChild(itemBtn);
     }
     if (!isCtvPersona) {
+      if (lastGroup !== 'Cài đặt cá nhân') {
+        const personalGrp = doc.createElement('div');
+        personalGrp.className = 'ops-manage-group-lbl';
+        personalGrp.setAttribute('data-manage-group', 'Cài đặt cá nhân');
+        personalGrp.textContent = 'Cài đặt cá nhân';
+        managePop.appendChild(personalGrp);
+      }
+      managePop.appendChild(managePushBox);
+      renderPushUiState();
+
       const guideGrp = doc.createElement('div');
       guideGrp.className = 'ops-manage-group-lbl';
       guideGrp.textContent = 'Trợ giúp theo vai trò';
@@ -3718,6 +3756,7 @@ export async function openOpsWorkspace({
     ctx.actor = effectiveActor;
     syncOpsDraftContextGlobals();
     updateHeaderAndBanner();
+    syncPushUiCapability();
     return bootstrapData;
   }
 
