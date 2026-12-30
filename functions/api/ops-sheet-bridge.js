@@ -62,6 +62,7 @@ import {
   sanitizeSupplierBookingToAndCc
 } from '../_lib/opsSchema.js';
 import {
+  RECONCILE_2027_ROW_COLORS,
   RECONCILE_2027_V23_1_MAPPING,
   buildCanonicalTxFingerprints,
   computeFundLedgerDelta,
@@ -70,6 +71,7 @@ import {
   normalizeReconcile2027Category,
   normalizeReserveFundCode,
   parseMultiOrderAllocationCell,
+  parseReconcile2027AllocationCell,
   validateReconcile2027CategoryDirection
 } from '../_lib/opsFinanceSchema.js';
 import {
@@ -1612,6 +1614,29 @@ function resolveReconcile2027BridgeTab(rawTabOrSource) {
   return null;
 }
 
+function parseBridgeReconcileDateIso(rawVal) {
+  const s = String(rawVal ?? '').trim();
+  if (!s) return '';
+  // Reject corrupted huge numeric serials like "4,630,039,647" (test row 3)
+  if (/^\d{1,3}(?:[.,]\d{3})+$/.test(s) || /^\d{6,}$/.test(s)) return '';
+  const isoM = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoM) {
+    const y = Number(isoM[1]);
+    if (y >= 2020 && y <= 2099) return `${isoM[1]}-${isoM[2]}-${isoM[3]}`;
+    return '';
+  }
+  const vnM = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+  if (vnM) {
+    const d = Number(vnM[1]);
+    const mo = Number(vnM[2]);
+    const y = Number(vnM[3]);
+    if (y >= 2020 && y <= 2099 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+  return '';
+}
+
 export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
   const r = rawRow && typeof rawRow === 'object' ? rawRow : {};
   const tabMeta = resolveReconcile2027BridgeTab(
@@ -1622,8 +1647,8 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
   }
   const tabCols = tabMeta.tabCols || resolveReconcile2027TabCols(tabMeta.id);
   const isPl = tabMeta.columnLayout === 'PL';
-  const amount = Math.max(0, Math.round(Number(r.amountVnd ?? r.amount ?? 0) || 0));
-  const txDate = String(r.txDate || r.txDateIso || r.date || '').trim().slice(0, 10);
+  const amount = Math.max(0, Math.round(Number(r.amountVnd ?? r.amount ?? (Number(r.credit || 0) > 0 ? r.credit : r.debit) ?? 0) || 0));
+  const txDate = parseBridgeReconcileDateIso(r.txDate || r.txDateIso || r.date || '');
   if (!amount || !/^\d{4}-\d{2}-\d{2}$/.test(txDate)) {
     return { ok: false, error: 'INVALID_AMOUNT_OR_DATE' };
   }
@@ -1656,8 +1681,8 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     500
   );
   // Strict 4-tab Web voucher code & status columns:
-  //   - TK công ty / TK NTS / Nguồn khác: U (voucherCode) & V (voucherStatus)
-  //   - TK PL: AC (voucherCode) & AD (voucherStatus) — NEVER read TK PL col U (partner bank) as voucherCode!
+  //   - TK công ty / TK NTS / Nguồn khác: U (voucherCode), V (voucherStatus), W (voucherAmount)
+  //   - TK PL: AC (voucherCode) & AD (voucherStatus), AE (allocatedAmount read-only) — NEVER read/write TK PL U/V/W!
   const webVoucherCode = sanitizeOpsText(
     isPl
       ? (r.AC ?? r.colAC ?? r.webVoucherCode ?? '')
@@ -1670,13 +1695,22 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
       : (r.V ?? r.colV ?? r.webSyncStatus ?? ''),
     80
   );
+  const webVoucherAmount = !isPl
+    ? Math.max(0, Math.round(Number(String(r.W ?? r.colW ?? r.webVoucherAmount ?? '').replace(/[.,\sđvnd]/gi, '')) || 0))
+    : 0;
+  const allocatedAmountAE = sanitizeOpsText(r.AE ?? r.colAE ?? '', 64);
   const partnerBankColU = isPl ? sanitizeOpsText(r.U ?? r.colU ?? '', 120) : '';
   const reviewStatusAF = sanitizeOpsText(r.AF ?? r.colAF ?? r.reviewStatus ?? '', 120);
   const allocationControlAG = sanitizeOpsText(r.AG ?? r.colAG ?? r.allocationControl ?? '', 120);
   const directorPartyAI = sanitizeOpsText(r.AI ?? r.colAI ?? r.directorParty ?? '', 120);
   const rawReserveAJ = sanitizeOpsText(r.AJ ?? r.colAJ ?? r.reserveFundCode ?? '', 64);
-  const reserveFundCodeAJ = normalizeReserveFundCode(rawReserveAJ);
+  const reserveFundCodeAJ = normalizeReserveFundCode(rawReserveAJ, { allowDynamic: true });
   const sheetRowIndex = Math.max(0, Math.floor(Number(r.sheetRowIndex ?? r.rowIndex ?? 0) || 0));
+  const bankTxRef = sanitizeOpsText(r.bankTxRef || r.txRef || '', 120);
+  const missingTxRef = !bankTxRef;
+  if (r.requireTxRef === true && missingTxRef) {
+    return { ok: false, error: 'MISSING_TX_REF' };
+  }
 
   const legacyDirectorMatch = foldVi(rawCategory30) === 'cong no linh huy'
     || foldVi(rawCategory30) === 'cong_no_linh_huy'
@@ -1689,9 +1723,12 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
 
   let allocParse = null;
   if (confirmedCodeCell) {
-    const bareMatch = /^TIMES(?:BK|TD|DVL)[A-Z0-9]+$/i.test(confirmedCodeCell);
-    const cellForParse = bareMatch ? `${confirmedCodeCell.toUpperCase()}: ${amount}` : confirmedCodeCell;
-    allocParse = parseMultiOrderAllocationCell(cellForParse, { expectedAmount: amount, allowPartialSurplus: true });
+    allocParse = parseReconcile2027AllocationCell(confirmedCodeCell, {
+      expectedAmount: amount,
+      allowPartialSurplus: true,
+      allowSingleCodeImplicit: true,
+      ...(r.orderRemainingVnd !== undefined ? { orderRemainingVnd: r.orderRemainingVnd } : {})
+    });
   }
 
   let rowColorState = 'white';
@@ -1700,6 +1737,9 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
   } else if (allocParse?.isPartialSurplus) {
     rowColorState = 'green_partial_surplus';
   }
+  const rowColorHex = rowColorState === 'red' || rowColorState === 'green_partial_surplus'
+    ? RECONCILE_2027_ROW_COLORS.RED
+    : (rowColorState === 'green' ? RECONCILE_2027_ROW_COLORS.GREEN : RECONCILE_2027_ROW_COLORS.WHITE);
 
   const suggestionOnlyNoConfirm = Boolean(suggestedCodeReadOnly && !confirmedCodeCell);
 
@@ -1715,6 +1755,7 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     categoryCol: tabCols?.categoryCol || (isPl ? 'Y' : 'N'),
     voucherCodeCol: tabCols?.voucherCodeCol || (isPl ? 'AC' : 'U'),
     voucherStatusCol: tabCols?.voucherStatusCol || (isPl ? 'AD' : 'V'),
+    voucherAmountCol: isPl ? 'AE' : 'W',
     fundAccountGroup: effectiveSourceGroup,
     effectiveSourceGroup,
     bankTabSourceGroup: tabMeta.id,
@@ -1722,7 +1763,8 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     txDate,
     direction,
     amount,
-    bankTxRef: sanitizeOpsText(r.bankTxRef || r.txRef || '', 120),
+    bankTxRef,
+    missingTxRef,
     bankAccount: sanitizeOpsText(r.bankAccount || tabMeta.label, 160),
     description: sanitizeOpsText(r.description || r.memo || '', 500),
     confirmedCodeCell,
@@ -1730,6 +1772,8 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     suggestionOnlyNoConfirm,
     webVoucherCode,
     webSyncStatus,
+    webVoucherAmount,
+    allocatedAmountAE,
     partnerBankColU,
     plProtectedColsLocked: isPl ? isProtectedReconcile2027BankCol('PL_ACCOUNT', 'U') && isProtectedReconcile2027BankCol('PL_ACCOUNT', 'W') : false,
     rawCategory30,
@@ -1743,8 +1787,11 @@ export function parseReconcile2027V23BridgeRow(rawRow = {}, defaults = {}) {
     allocationControlAG,
     directorParty: directorPartyAI,
     reserveFundCode: reserveFundCodeAJ,
+    singleCodeImplicit: Boolean(allocParse?.singleCodeImplicit),
+    allocErrorCode: allocParse && !allocParse.ok ? (allocParse.errorCode || '') : '',
     parsedOrderCodes: allocParse?.ok ? allocParse.allocations.map((a) => a.orderCode) : [],
     rowColorState,
+    rowColorHex,
     autoReceiptIssued: false
   };
 }

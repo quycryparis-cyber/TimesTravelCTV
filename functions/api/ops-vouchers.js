@@ -77,6 +77,7 @@ import {
   normalizeAccountGroup,
   normalizeAccountingImpact,
   normalizeReconcile2027Category,
+  matchesVoucherCategoryFilter,
   validateReconcile2027CategoryDirection,
   computeDirectorDebtBalance,
   formatDirectorLoanCode,
@@ -991,9 +992,14 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
   const filterScope = String(body?.voucherScope || '').trim().toLowerCase();
   const filterOpexGroup = String(body?.opexGroup || '').trim().toUpperCase();
   const filterCategory = String(body?.businessCategory || '').trim().toUpperCase();
-  const filterCategory30Raw = body?.category30 || '';
-  const filterCategory30Obj = filterCategory30Raw ? normalizeReconcile2027Category(filterCategory30Raw) : null;
-  const filterCategory30Id = filterCategory30Obj ? filterCategory30Obj.id : String(filterCategory30Raw || '').trim().toUpperCase();
+  const filterCategory30Raw = body?.categoryFilter ?? body?.voucherCategory ?? body?.category30 ?? '';
+  const isAllCategoryFilter = !filterCategory30Raw
+    || String(filterCategory30Raw).trim().toUpperCase() === 'ALL'
+    || foldVi(filterCategory30Raw) === 'tat ca';
+  const effectiveCategoryFilterRaw = isAllCategoryFilter ? '' : String(filterCategory30Raw).trim();
+  const effectiveDirectionTab = isReceiptTabQuery || filterType === VOUCHER_TYPES.RECEIPT
+    ? 'PT'
+    : (filterType === VOUCHER_TYPES.PAYMENT ? 'PC' : '');
   const filterBranchOffice = normalizeBranchOffice2027(body?.branchOffice || '');
   const rawAccountGroupFilter = String(body?.fundAccountGroup || body?.accountGroup || '').trim().toUpperCase();
   const filterVoucherPreset = String(body?.voucherFilter || '').trim().toLowerCase();
@@ -1090,9 +1096,18 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
       ? (String(v.disbursementStatus || '').trim().toLowerCase() || OUTSIDE_PC_DISBURSEMENT_STATUSES.UNPAID)
       : String(v.disbursementStatus || '').trim().toLowerCase();
     const normStatementDate = String(v.statementDate || '').trim();
+    const rawCat30Norm = normalizeReconcile2027Category(
+      v.category30 || v.category30Id || v.reconcileCategory30 || v.category30Label || v.categoryLabel || ''
+    );
     const enriched = {
       ...v,
       voucherType: vt,
+      direction: v.direction || (vt === VOUCHER_TYPES.PAYMENT ? 'OUT' : (vt === VOUCHER_TYPES.RECEIPT || vt === EXTENDED_VOUCHER_TYPES.PENDING_RECEIPT ? 'IN' : '')),
+      ...(rawCat30Norm ? {
+        category30: rawCat30Norm.id,
+        category30Id: rawCat30Norm.id,
+        category30Label: rawCat30Norm.label
+      } : {}),
       voucherScope: effectiveScope,
       fundAccountGroup,
       paymentMethodLabel: formatPaymentMethodVi(v.paymentMethod || '', fundAccountGroup, v.bankAccount || ''),
@@ -1130,7 +1145,7 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
     if (filterScope && effectiveScope !== filterScope) continue;
     if (filterOpexGroup && String(enriched.opexGroup || '').toUpperCase() !== filterOpexGroup) continue;
     if (filterCategory && String(enriched.businessCategory || '').toUpperCase() !== filterCategory) continue;
-    if (filterCategory30Id && String(enriched.category30 || '').toUpperCase() !== filterCategory30Id) continue;
+    if (effectiveCategoryFilterRaw && !matchesVoucherCategoryFilter(enriched, effectiveCategoryFilterRaw, effectiveDirectionTab)) continue;
     if (filterBranchOffice && normalizeBranchOffice2027(enriched.branchOffice || enriched.branch || '') !== filterBranchOffice) continue;
     if (rawAccountGroupFilter && !matchesAccountGroupFilter(enriched, rawAccountGroupFilter)) continue;
     if (filterStatus && String(enriched.status || 'active').toLowerCase() !== filterStatus) continue;
