@@ -329,7 +329,8 @@ test('M34.04 Source 1 — Tingee QR webhook: Route B PT resolves owner via STAFF
 
   assert.equal(harness.fcmCalls.length, 1);
   assert.equal(harness.fcmCalls[0].body.message.token, 'fcm_token_sales_41_m3404_abcdef');
-  assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã nhận tiền');
+  assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã thu tiền QR');
+  assert.equal(harness.fcmCalls[0].body.message.data.body, 'TIMESBK340401 · 4.000.000đ');
   assertZeroPii(harness.fcmCalls[0].body, ['Khach Bi Mat Tingee', '0901112223', '9991995119999']);
 
   const stampDoc = harness.store.get('ops_system_config/notif_stamp_pilot');
@@ -451,8 +452,8 @@ test('M34.04 Source 2 — MB VietQR webhook: Route B PT emits Bell + Push + bump
   assert.equal(listBellDocs(harness.store)[0].ptNo, ptRes.json.voucherNo);
   assert.equal(harness.fcmCalls.length, 1);
   assert.equal(harness.fcmCalls[0].body.message.token, 'fcm_mb_sales_a_token_123456');
-  assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã thanh toán đủ');
-  assert.equal(harness.fcmCalls[0].body.message.data.body, 'TIMESBK340402: +5.000.000đ\nCòn phải thu: 0đ');
+  assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã thu tiền QR');
+  assert.equal(harness.fcmCalls[0].body.message.data.body, 'TIMESBK340402 · 5.000.000đ');
   assertZeroPii(harness.fcmCalls[0].body, ['Khach MB Bi Mat', '0912345678', '9991995119999']);
 
   const stampDoc = harness.store.get('ops_system_config/notif_stamp_pilot');
@@ -600,8 +601,8 @@ test('M34.04 Source 3 — ops-vouchers.js: create_receipt PT emits Bell+Push+Sta
   assert.equal(listBellDocs(harness.store)[0].targetUid, 'uid_vch_sales');
   assert.equal(harness.fcmCalls.length, 1, 'Create real PT MUST emit 1 push');
   assert.equal(harness.fcmCalls[0].body.message.token, 'fcm_vch_sales_token_abc123');
-  assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã nhận tiền');
-  assert.equal(harness.fcmCalls[0].body.message.data.body, 'TIMESBK340403: +3.000.000đ\nCòn phải thu: 6.000.000đ');
+  assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã thu tiền chuyển khoản');
+  assert.equal(harness.fcmCalls[0].body.message.data.body, 'TIMESBK340403 · 3.000.000đ · Đã đối soát');
   assertZeroPii(harness.fcmCalls[0].body, ['Khach Voucher Bi Mat', '0933344455']);
 
   const stampAfterCreate = harness.store.get('ops_system_config/notif_stamp_pilot');
@@ -876,7 +877,8 @@ test('M34.04 Source 4b — ops-reconcile reconcile_confirm_yellow_cell: IN PT em
   assert.equal(listBellDocs(harness.store)[0].targetUid, 'uid_yel_a');
   assert.equal(harness.fcmCalls.length, 1, 'Only the PT emits 1 push (surplus PTC emits 0)');
   assert.equal(harness.fcmCalls[0].body.message.token, 'fcm_yellow_sales_a_token');
-  assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã thanh toán đủ');
+  assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã thu tiền chuyển khoản');
+  assert.equal(harness.fcmCalls[0].body.message.data.body, 'TIMESBK340421 · 3.000.000đ · Đã đối soát');
   assertZeroPii(harness.fcmCalls[0].body, ['Khach O Vang Bi Mat', '0955566677']);
   assert.ok(harness.store.get('ops_system_config/notif_stamp_pilot')?.rev > 0);
 

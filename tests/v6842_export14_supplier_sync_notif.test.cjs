@@ -669,7 +669,7 @@ test('v6.8.42 [M18B-2]: ops-sheet-bridge supplier_emails & ops-suppliers sync_su
 
   const db = makeMockPlatform(edgeAuth, SHARED_RSA.pubJwk, {
     sheetReadValuesByRange: {
-      "'EMAIL NHÀ CUNG CẤP'!A4:I400": sheetValuesA4ToI
+      "'EMAIL NHÀ CUNG CẤP'!A4:I2000": sheetValuesA4ToI
     }
   });
   const env = makeBaseEnv({
@@ -781,7 +781,7 @@ test('v6.8.42 [M18B-2]: ops-sheet-bridge supplier_emails & ops-suppliers sync_su
 
   // 5. Graceful writeback fallback when SA lacks Sheets write permission (403) -> Firestore sync STILL succeeds!
   const dbReadOnlySheet = makeMockPlatform(edgeAuth, SHARED_RSA.pubJwk, {
-    sheetReadValuesByRange: { "'EMAIL NHÀ CUNG CẤP'!A4:I400": sheetValuesA4ToI },
+    sheetReadValuesByRange: { "'EMAIL NHÀ CUNG CẤP'!A4:I2000": sheetValuesA4ToI },
     failSheetsWriteStatus: 403
   });
   dbReadOnlySheet.setDoc('ops_system_config/default', { activeDataEnv: 'live', supplierMasterSheetId: LIVE_SUPPLIER_MASTER_SHEET_ID });

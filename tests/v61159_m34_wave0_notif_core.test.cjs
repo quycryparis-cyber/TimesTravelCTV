@@ -549,8 +549,8 @@ test('W0-06: sendOpsCtvRequestWebPush enforces 0 PII, atomic idempotency, Fail-C
 
   const fcmData = h.fcmCalls[0].body.message.data;
   assert.equal(fcmData.ttView, 'ctv_request');
-  assert.equal(fcmData.title, 'TIMES TRAVEL');
-  assert.equal(fcmData.body, 'Khách chốt đơn | Bấm để xem.');
+  assert.equal(fcmData.title, 'Khách đã chốt đơn');
+  assert.equal(fcmData.body, 'GIA0099');
   assert.equal(fcmData.url, '/KLV?tab=ctv_requests&requestId=req_secret_99');
   assert.equal(JSON.stringify(fcmData).includes('salesa@timestravel.vn'), false, '0 email PII in FCM payload');
 
@@ -665,11 +665,12 @@ test('W0-07: dispatchCtvRequest3ChannelNotification dispatches Email (0 Cc) + Be
   assert.equal(/^cc:/im.test(hdrPart), false, '3-channel email MUST have 0 Cc header');
   assert.equal(decodedMime.includes('github.io'), false, 'MUST NEVER use legacy github.io domain');
 
-  // Verify FCM push has 0 PII (0 guest phone, 0 serviceTitle, 0 summaryText)
+  // Verify FCM push follows 17:34 format (0 guest phone, 0 summaryText; includes safe requestCode & hotel)
   const fcmBodyStr = JSON.stringify(h.fcmCalls[0].body);
   assert.equal(fcmBodyStr.includes('0912345678'), false);
-  assert.equal(fcmBodyStr.includes('InterContinental'), false);
-  assert.equal(h.fcmCalls[0].body.message.data.body, 'Phản hồi mới | Bấm để xem.');
+  assert.equal(fcmBodyStr.includes('giường phụ'), false);
+  assert.equal(h.fcmCalls[0].body.message.data.title, 'Có phản hồi mới');
+  assert.equal(h.fcmCalls[0].body.message.data.body, 'GIA0077 · InterContinental Đà Nẵng');
 
   // Partial channel failure (Gmail 500 error) -> MUST NOT throw, bell + stamp + push still succeed!
   const hFailGmail = createMockFirestoreAndNet(
@@ -811,8 +812,9 @@ test('W0-08: sw.js handles ctv_request safe 0-PII copy whitelist, TT_PUSH_ARRIVE
   });
   await Promise.all(p1);
   assert.equal(shown.length, 1);
-  assert.equal(shown[0].title, 'TIMES TRAVEL');
-  assert.equal(shown[0].opts.body, 'Khách chốt đơn | Bấm để xem.', 'PII body injection MUST be replaced by whitelisted safe copy');
+  assert.equal(shown[0].title, 'Khách đã chốt đơn');
+  assert.equal(shown[0].opts.body.includes('0988888888'), false, 'Phone PII MUST be scrubbed by sw.js');
+  assert.equal(/NET/i.test(shown[0].opts.body), false, 'NET pricing MUST be scrubbed by sw.js');
   assert.equal(shown[0].opts.data.url, '/KLV?tab=ctv_requests&requestId=req_m34_101');
   assert.equal(posted.some((m) => m.type === 'TT_PUSH_ARRIVED' && m.ttView === 'ctv_request' && m.requestId === 'req_m34_101'), true);
 

@@ -478,8 +478,8 @@ test('T29-M01 Ca (b): Sales A vs B isolation, shared-device tokenHash overwrite,
   assert.ok(!fcmJsonStr.includes('Nguyen Van Khach Bi Mat'), 'MUST NOT leak customer name');
   assert.ok(!fcmJsonStr.includes('0987654321'), 'MUST NOT leak customer phone');
   assert.ok(!fcmJsonStr.includes('9991995119999'), 'MUST NOT leak MB account or balance');
-  assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã nhận tiền');
-  assert.equal(harness.fcmCalls[0].body.message.data.body, 'TIMESBK000801: +2.000.000đ\nCòn phải thu: 6.000.000đ');
+  assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã thu tiền QR');
+  assert.equal(harness.fcmCalls[0].body.message.data.body, 'TIMESBK000801 · 2.000.000đ');
 
   // 3) Bell notification group='payment' isolation: Sales A sees it; Sales B sees 0!
   const bellA = await (await callJsonApi(commentsApi, '/api/ops-comments', salesAJwt, {
@@ -637,8 +637,8 @@ test('T29-M01 Ca (c) & (d): Deposit 5tr/8tr -> +5tr còn 3tr, next 3tr -> Đã t
   assert.equal(dep1.json.autoIssuedPt, true);
   assert.equal(dep1.json.qrPointAwarded, false, 'Thẻ 32 M08 [8.2] A: partial payment does NOT award QR point yet');
   assert.equal(harness.fcmCalls.length, 1);
-  assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã nhận tiền');
-  assert.equal(harness.fcmCalls[0].body.message.data.body, 'TIMESBK000901: +5.000.000đ\nCòn phải thu: 3.000.000đ');
+  assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã thu tiền QR');
+  assert.equal(harness.fcmCalls[0].body.message.data.body, 'TIMESBK000901 · 5.000.000đ');
 
   // Ca (d): Duplicate callback with same transactionCode -> 0 duplicate PT, 0 duplicate point, 0 duplicate push, 0 duplicate bell!
   const dup1 = await fireWebhook({
@@ -671,8 +671,8 @@ test('T29-M01 Ca (c) & (d): Deposit 5tr/8tr -> +5tr còn 3tr, next 3tr -> Đã t
   assert.equal(bal2.json.remainingReceivableAfter, 0);
   assert.equal(bal2.json.qrPointAwarded, true, 'Thẻ 32 M08 [8.2] A: awards +1 QR point once 100% paid via dynamic QR');
   assert.equal(harness.fcmCalls.length, 2);
-  assert.equal(harness.fcmCalls[1].body.message.data.title, 'Đã thanh toán đủ');
-  assert.equal(harness.fcmCalls[1].body.message.data.body, 'TIMESBK000901: +3.000.000đ\nCòn phải thu: 0đ');
+  assert.equal(harness.fcmCalls[1].body.message.data.title, 'Đã thu tiền QR');
+  assert.equal(harness.fcmCalls[1].body.message.data.body, 'TIMESBK000901 · 3.000.000đ');
   assert.equal(harness.store.get('ops_sales_points_summary/NV010').qrPaidPoints, 1);
 });
 
@@ -762,8 +762,8 @@ test('T29-M01 Ca (e): Non-QR callback -> PTC (0 push, 0 QR point); Lan Anh (NV00
   await Promise.all(convWaits);
 
   assert.equal(harness.fcmCalls.length, 1, 'Lan Anh PTC allocation MUST emit exactly 1 Web Push');
-  assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã nhận tiền');
-  assert.equal(harness.fcmCalls[0].body.message.data.body, 'TIMESBK000905: +2.500.000đ\nCòn phải thu: 3.500.000đ');
+  assert.equal(harness.fcmCalls[0].body.message.data.title, 'Đã thu tiền chuyển khoản');
+  assert.equal(harness.fcmCalls[0].body.message.data.body, 'TIMESBK000905 · 2.500.000đ · Đã đối soát');
   assert.equal([...harness.store.keys()].filter((k) => k.startsWith('ops_notifications/')).length, 1);
   assert.equal([...harness.store.keys()].filter((k) => k.startsWith('ops_sales_points_ledger/')).length, 0, 'PTC without QR proof MUST still earn 0 QR points');
 });
