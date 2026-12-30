@@ -20,6 +20,56 @@ import {
   OFFICIAL_COMPANY_MB_ACCOUNT
 } from '../../utils/OpsVietQr.js';
 import { formatVndDot } from '../../utils/CurrencyMarkupInput.js';
+import { sanitizeEmailSignatureHtml } from '../../utils/EmailSignatureSanitizer.js';
+
+function isPreviewSigImgReferenced(html, img) {
+  if (!html || !img) return false;
+  const hay = String(html);
+  if (img.previewUrl && hay.includes(img.previewUrl)) return true;
+  if (img.cid && hay.includes(img.cid)) return true;
+  if (img.r2Key) {
+    if (hay.includes(img.r2Key)) return true;
+    const encoded = encodeURIComponent(img.r2Key);
+    if (encoded && hay.includes(encoded)) return true;
+  }
+  return false;
+}
+
+function populateSalesSignatureNotice(doc, containerEl, {
+  hasSignature = false,
+  signatureHtml = '',
+  signatureImages = [],
+  configuredCaption = 'Chữ ký Sales tự gắn theo cấu hình cá nhân (tự đính kèm khi gửi, đúng 1 lần theo tài khoản đăng nhập).',
+  emptyCaption = 'Chữ ký Sales tự gắn theo cấu hình cá nhân (chưa thiết lập — cấu hình tại Menu → Cài đặt cá nhân → Chữ ký email).'
+} = {}) {
+  containerEl.innerHTML = '';
+  const cleanHtml = sanitizeEmailSignatureHtml(signatureHtml || '');
+  const active = Boolean(hasSignature || cleanHtml);
+  const headLine = doc.createElement('div');
+  const strongEl = doc.createElement('strong');
+  strongEl.textContent = 'Chữ ký Sales tự gắn theo cấu hình cá nhân';
+  const rest = active ? configuredCaption.replace(/^Chữ ký Sales tự gắn theo cấu hình cá nhân\s*/i, '') : emptyCaption.replace(/^Chữ ký Sales tự gắn theo cấu hình cá nhân\s*/i, '');
+  headLine.append(strongEl, doc.createTextNode(rest ? ` ${rest}` : ''));
+  containerEl.appendChild(headLine);
+
+  if (cleanHtml) {
+    let rendered = cleanHtml;
+    const imgs = Array.isArray(signatureImages) ? signatureImages : [];
+    for (const img of imgs) {
+      if (img?.cid && img?.previewUrl && rendered.includes(`cid:${img.cid}`)) {
+        rendered = rendered.split(`cid:${img.cid}`).join(img.previewUrl);
+      }
+      if (img?.previewUrl && !isPreviewSigImgReferenced(rendered, img)) {
+        rendered += `<div style="margin-top:6px;"><img src="${img.previewUrl}" alt="${String(img.alt || 'Logo').replace(/["<>]/g, '')}" style="max-width:200px;height:auto;display:block;"></div>`;
+      }
+    }
+    const previewBox = doc.createElement('div');
+    previewBox.className = 'ops-sig-preview-frame ops-emv9-sig-preview';
+    previewBox.setAttribute('data-sales-sig-preview', 'true');
+    previewBox.innerHTML = rendered;
+    containerEl.appendChild(previewBox);
+  }
+}
 
 function ensureQuickV9CssForEmail(doc) {
   const head = doc?.head;
@@ -1428,9 +1478,11 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       const sigNotice = doc.createElement('div');
       sigNotice.className = 'ops-emv9-sig-notice';
       sigNotice.setAttribute('data-sales-sig-notice', 'true');
-      sigNotice.innerHTML = preview.hasSalesSignature
-        ? '<strong>Chữ ký Sales tự gắn theo cấu hình cá nhân</strong> (tự đính kèm khi gửi, đúng 1 lần theo tài khoản đăng nhập).'
-        : '<strong>Chữ ký Sales tự gắn theo cấu hình cá nhân</strong> (chưa thiết lập — cấu hình tại Menu → Cài đặt cá nhân → Chữ ký email).';
+      populateSalesSignatureNotice(doc, sigNotice, {
+        hasSignature: Boolean(preview.hasSalesSignature),
+        signatureHtml: preview.salesSignatureHtml || '',
+        signatureImages: Array.isArray(preview.salesSignatureImages) ? preview.salesSignatureImages : []
+      });
 
       const noQrSupplierNote = doc.createElement('p');
       noQrSupplierNote.className = 'ops-qv9-hint-green';
@@ -2030,7 +2082,14 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
 
       const custSigNote = doc.createElement('div');
       custSigNote.className = 'ops-emv9-sig-notice';
-      custSigNote.textContent = 'Chữ ký Sales tự gắn theo cấu hình riêng (đính kèm ảnh logo & mã QR PNG CID trực tiếp từ máy chủ).';
+      custSigNote.setAttribute('data-customer-sig-notice', 'true');
+      populateSalesSignatureNotice(doc, custSigNote, {
+        hasSignature: Boolean(preview.hasSalesSignature),
+        signatureHtml: preview.salesSignatureHtml || '',
+        signatureImages: Array.isArray(preview.salesSignatureImages) ? preview.salesSignatureImages : [],
+        configuredCaption: 'Chữ ký Sales tự gắn theo cấu hình riêng (đính kèm ảnh logo & mã QR PNG CID trực tiếp từ máy chủ).',
+        emptyCaption: 'Chữ ký Sales tự gắn theo cấu hình riêng (chưa thiết lập — cấu hình tại Menu → Cài đặt cá nhân → Chữ ký email).'
+      });
 
       const custActionsRow = doc.createElement('div');
       custActionsRow.className = 'ops-action-row';
@@ -2133,6 +2192,17 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
           const respCode = String(cRes.orderCode || '').trim().toUpperCase();
           if (respCode && respCode !== orderCode.toUpperCase()) return;
           if (cRes.to && !custToInput.value) custToInput.value = String(cRes.to).trim().toLowerCase();
+          if (cRes.salesSignatureHtml || cRes.hasSalesSignature !== undefined) {
+            populateSalesSignatureNotice(doc, custSigNote, {
+              hasSignature: Boolean(cRes.hasSalesSignature),
+              signatureHtml: cRes.salesSignatureHtml || preview.salesSignatureHtml || '',
+              signatureImages: Array.isArray(cRes.salesSignatureImages)
+                ? cRes.salesSignatureImages
+                : (Array.isArray(preview.salesSignatureImages) ? preview.salesSignatureImages : []),
+              configuredCaption: 'Chữ ký Sales tự gắn theo cấu hình riêng (đính kèm ảnh logo & mã QR PNG CID trực tiếp từ máy chủ).',
+              emptyCaption: 'Chữ ký Sales tự gắn theo cấu hình riêng (chưa thiết lập — cấu hình tại Menu → Cài đặt cá nhân → Chữ ký email).'
+            });
+          }
           // Keep canonical 1:1 customer email format (do NOT overwrite with legacy sparse server text);
           // only hydrate missing money metadata if getOrderDetail was unavailable.
           if (

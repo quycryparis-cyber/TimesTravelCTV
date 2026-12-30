@@ -498,6 +498,8 @@
   font-size: 14px;
   line-height: 1.5;
   outline: none;
+  overflow-x: auto;
+  word-break: break-word;
 }
 
 .ops-sig-editor:focus {
@@ -510,6 +512,8 @@
   background: #ffffff;
   padding: 14px;
   margin-top: 10px;
+  overflow-x: auto;
+  word-break: break-word;
   transition: max-width 0.18s ease;
 }
 
@@ -517,6 +521,53 @@
   max-width: 360px;
   margin-left: auto;
   margin-right: auto;
+}
+
+.ops-sig-editor table,
+.ops-sig-preview-frame table {
+  border-collapse: collapse;
+  max-width: 100%;
+}
+
+.ops-sig-editor a,
+.ops-sig-preview-frame a {
+  text-decoration: underline;
+}
+
+.ops-sig-editor img,
+.ops-sig-preview-frame img {
+  max-width: 100%;
+  height: auto;
+}
+
+.ops-emv9-sig-preview {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.ops-sig-html-box {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.ops-sig-html-textarea {
+  width: 100%;
+  min-height: 120px;
+  box-sizing: border-box;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-family: Consolas, Monaco, monospace;
+  font-size: 12px;
+  color: #0f172a;
+  background: #ffffff;
+  resize: vertical;
 }
 
 .ops-sig-slots {

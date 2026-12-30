@@ -42,9 +42,12 @@ import {
   formatCanonicalBranchCode,
   formatVndOps,
   hasValidSellPrice,
+  MAX_CLEAN_SIGNATURE_HTML_CHARS,
+  MAX_RAW_SIGNATURE_HTML_CHARS,
   normalizeBedType,
   normalizeChildAgesText,
   sanitizeEmailSignatureHtml,
+  sanitizeEmailSignatureHtmlWithMeta,
   sanitizeOpsText,
   validateImageMagicBytes
 } from '../_lib/opsSchema.js';
@@ -400,12 +403,26 @@ async function composeEmailWithSalesSignature({ env, saToken, actor, bodyText = 
     inlineImages.push(r2Img);
     const imgMeta = (sig.images || []).find((m) => Number(m.slot) === r2Img.slot);
     if (imgMeta?.r2Key) {
-      const encoded = encodeURIComponent(imgMeta.r2Key);
-      const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const mediaUrlRe = new RegExp(`/api/media-img\\?(?:k|key)=(?:${esc(encoded)}|${esc(imgMeta.r2Key)})(?:&(?:amp;)?v=[^"'\\s<>]*)?`, 'g');
-      sigHtml = sigHtml
-        .replace(mediaUrlRe, `cid:${r2Img.cid}`)
-        .split(imgMeta.r2Key).join(`cid:${r2Img.cid}`);
+      const targetKey = imgMeta.r2Key;
+      sigHtml = sigHtml.replace(/(\bsrc\s*=\s*)(["'])([^"']+)\2/gi, (full, prefix, quote, rawUrl) => {
+        const unescaped = String(rawUrl || '').replace(/&amp;/gi, '&').trim();
+        if (!/(?:^|\/)api\/media-img\?/i.test(unescaped)) return full;
+        try {
+          const parsed = new URL(unescaped, 'https://ctv.timestravel.vn');
+          if (!parsed.pathname.endsWith('/api/media-img')) return full;
+          const kVal = parsed.searchParams.get('k') || parsed.searchParams.get('key') || '';
+          if (kVal === targetKey) {
+            return `${prefix}${quote}cid:${r2Img.cid}${quote}`;
+          }
+        } catch {
+          const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const fallbackRe = new RegExp(`(?:^|[?&])(?:k|key)=(?:${esc(encodeURIComponent(targetKey))}|${esc(targetKey)})(?:&|$)`, 'i');
+          if (fallbackRe.test(unescaped)) {
+            return `${prefix}${quote}cid:${r2Img.cid}${quote}`;
+          }
+        }
+        return full;
+      });
     }
     if (!sigHtml.includes(`cid:${r2Img.cid}`)) {
       const wAttr = imgMeta?.width ? ` width="${imgMeta.width}"` : '';
@@ -413,7 +430,7 @@ async function composeEmailWithSalesSignature({ env, saToken, actor, bodyText = 
     }
   }
 
-  const finalHtml = `${baseHtml}<div data-tt-sig="v1" style="margin-top:16px;padding-top:12px;border-top:1px solid #e2e8f0;">${SIGNATURE_EMBED_MARKER}${sigHtml}</div>`;
+  const finalHtml = `${baseHtml}<div data-tt-sig="v1" style="margin-top:16px;">${SIGNATURE_EMBED_MARKER}${sigHtml}</div>`;
   const plainSig = sig.plainText || stripHtmlToPlainText(sigHtml);
   const finalText = plainSig && !String(bodyText || '').includes(plainSig)
     ? `${String(bodyText || '').trimEnd()}\n\n--\n${plainSig}`
@@ -1047,6 +1064,7 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
     missingConfirmFields,
     hasSalesSignature: Boolean(sigRec?.signature?.enabled && sigRec?.signature?.html),
     salesSignatureHtml: sigRec?.signature?.enabled ? sigRec.signature.html : '',
+    salesSignatureImages: sigRec?.signature?.enabled ? (sigRec.signature.images || []) : [],
     templateApproved: built.templateApproved,
     guestRepName: built.guestRepName,
     preferredMailboxEmail: mailboxPreview.preferredMailboxEmail,
@@ -4016,6 +4034,7 @@ async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, f
     qrBankAccount: { ...OFFICIAL_COMPANY_PAYMENT_ACCOUNT },
     hasSalesSignature: Boolean(sigRec?.signature?.enabled && sigRec?.signature?.html),
     salesSignatureHtml: sigRec?.signature?.enabled ? sigRec.signature.html : '',
+    salesSignatureImages: sigRec?.signature?.enabled ? (sigRec.signature.images || []) : [],
     preferredMailboxEmail: mailboxPreview.preferredMailboxEmail,
     senderMailboxes: mailboxPreview.senderMailboxes,
     gmailSendMode: config.gmailSendMode
@@ -4369,10 +4388,22 @@ async function handleSaveEmailSignature({ env, saToken, actor, body, fetcher, co
   }
 
   const rawHtml = String(body.html || '');
-  if (rawHtml.length > 24000) {
-    return jsonResponse({ ok: false, error: 'SIGNATURE_HTML_TOO_LONG', message: 'Nội dung chữ ký HTML vượt quá giới hạn cho phép.' }, 400, corsHeaders);
+  if (rawHtml.length > MAX_RAW_SIGNATURE_HTML_CHARS) {
+    return jsonResponse({
+      ok: false,
+      error: 'SIGNATURE_HTML_TOO_LONG',
+      message: `Nội dung chữ ký HTML gốc vượt quá giới hạn cho phép (${MAX_RAW_SIGNATURE_HTML_CHARS.toLocaleString('en-US')} ký tự).`
+    }, 400, corsHeaders);
   }
-  const cleanHtml = sanitizeEmailSignatureHtml(rawHtml);
+  const cleanMeta = sanitizeEmailSignatureHtmlWithMeta(rawHtml);
+  if (cleanMeta.truncated || cleanMeta.html.length > MAX_CLEAN_SIGNATURE_HTML_CHARS) {
+    return jsonResponse({
+      ok: false,
+      error: 'SIGNATURE_HTML_TOO_LONG',
+      message: `Nội dung chữ ký HTML sau khi làm sạch vượt quá giới hạn cho phép (${MAX_CLEAN_SIGNATURE_HTML_CHARS.toLocaleString('en-US')} ký tự).`
+    }, 400, corsHeaders);
+  }
+  const cleanHtml = cleanMeta.html;
   const plainText = sanitizeOpsText(body.plainText || stripHtmlToPlainText(cleanHtml), 1200);
   const enabled = body.enabled !== false;
 
