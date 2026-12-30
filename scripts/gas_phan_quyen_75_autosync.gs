@@ -21,9 +21,16 @@ var PQ75_WATCHED_TABS = {
   'THÔNG TIN': true,
   'THÔNG TIN LIÊN HỆ': true,
   'NHÂN SỰ & PHÂN QUYỀN': true,
-  'MÃ GIỚI THIỆU': true
+  'MÃ GIỚI THIỆU': true,
+  'THONG_SO_HOA_HONG_2027': true
 };
 var PQ75_MGT_TAB_NAME = 'MÃ GIỚI THIỆU';
+var PQ75_COMMISSION_TAB_NAME = 'THONG_SO_HOA_HONG_2027';
+var PQ75_COMMISSION_QUEUE_KEY = 'PQ75_COMM_2027_SYNC_DIRTY_AT';
+var PQ75_COMMISSION_LEASE_KEY = 'PQ75_COMM_2027_SYNC_LEASE_V1';
+var PQ75_COMMISSION_RETRY_HANDLER = 'runCommissionPolicies2027QueuedSync';
+var PQ75_DEFAULT_COMMISSIONS_ENDPOINT = 'https://ctv.timestravel.vn/api/ops-commissions';
+var PQ75_COMMISSION_COLS = 11;
 var PQ75_QUEUE_KEY = 'PQ75_SYNC_DIRTY_AT';
 var PQ75_LEASE_KEY = 'PQ75_SYNC_LEASE_V78';
 var PQ75_RETRY_HANDLER = 'runPhanQuyen75QueuedSync';
@@ -63,12 +70,21 @@ function pq75FastPreFilter_(e) {
 
 function onPhanQuyen75Edit(e) {
   if (!pq75FastPreFilter_(e)) return;
+  var editedSheet = (e && e.range && typeof e.range.getSheet === 'function')
+    ? String(e.range.getSheet().getName() || '').trim()
+    : '';
+  if (editedSheet === PQ75_COMMISSION_TAB_NAME) {
+    pq75EnqueueCommission2027Sync_('onEdit:' + PQ75_COMMISSION_TAB_NAME);
+    return;
+  }
   pq75EnqueueSync_('onEdit');
 }
 
 function onPhanQuyen75Change(e) {
   if (!pq75FastPreFilter_(e)) return;
-  pq75EnqueueSync_('onChange:' + (e && e.changeType ? e.changeType : 'UNKNOWN'));
+  var reason = 'onChange:' + (e && e.changeType ? e.changeType : 'UNKNOWN');
+  pq75EnqueueSync_(reason);
+  pq75EnqueueCommission2027Sync_(reason);
 }
 
 function pq75EnqueueSync_(reason) {
@@ -762,8 +778,164 @@ function pq75CanWriteRange_(sheet, startRow, col, numRows) {
   return true;
 }
 
+function pq75EnqueueCommission2027Sync_(reason) {
+  var props = PropertiesService.getScriptProperties();
+  props.setProperty(PQ75_COMMISSION_QUEUE_KEY, JSON.stringify({
+    queuedAt: Date.now(),
+    reason: String(reason || 'manual')
+  }));
+  // Schedule 15s coalesced debounce trigger (deduplicated)
+  pq75ScheduleCommissionOneShot_(15 * 1000);
+}
+
+function pq75ScheduleCommissionOneShot_(delayMs) {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === PQ75_COMMISSION_RETRY_HANDLER && triggers[i].getEventType() === ScriptApp.EventType.CLOCK) {
+      return; // Already scheduled
+    }
+  }
+  ScriptApp.newTrigger(PQ75_COMMISSION_RETRY_HANDLER).timeBased().after(delayMs).create();
+}
+
+function pq75ClearCommissionOneShotTriggers_() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === PQ75_COMMISSION_RETRY_HANDLER && triggers[i].getEventType() === ScriptApp.EventType.CLOCK) {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+}
+
+function pq75TryAcquireCommissionLease_() {
+  try {
+    var cache = (typeof CacheService !== 'undefined' && CacheService.getDocumentCache)
+      ? CacheService.getDocumentCache()
+      : null;
+    if (!cache) return { acquired: true, cache: null };
+    if (cache.get(PQ75_COMMISSION_LEASE_KEY)) {
+      return { acquired: false, cache: cache };
+    }
+    cache.put(PQ75_COMMISSION_LEASE_KEY, String(Date.now()), 90);
+    return { acquired: true, cache: cache };
+  } catch (err) {
+    return { acquired: true, cache: null };
+  }
+}
+
+function pq75ReleaseCommissionLease_(lease) {
+  try {
+    if (lease && lease.cache && typeof lease.cache.remove === 'function') {
+      lease.cache.remove(PQ75_COMMISSION_LEASE_KEY);
+    }
+  } catch (err) {
+    Logger.log('PQ78 commission lease release warning: ' + err);
+  }
+}
+
+function runCommissionPolicies2027QueuedSync() {
+  pq75ClearCommissionOneShotTriggers_();
+  var lock = LockService.getDocumentLock();
+  if (!lock.tryLock(25000)) {
+    // Busy -> schedule 60s auto-retry (NEVER drop!)
+    pq75ScheduleCommissionOneShot_(60 * 1000);
+    return;
+  }
+  var lease = null;
+  var rawQueue = null;
+  var props = PropertiesService.getScriptProperties();
+  try {
+    rawQueue = props.getProperty(PQ75_COMMISSION_QUEUE_KEY);
+    if (!rawQueue) return;
+    lease = pq75TryAcquireCommissionLease_();
+    if (!lease.acquired) {
+      pq75ScheduleCommissionOneShot_(60 * 1000);
+      return;
+    }
+    props.deleteProperty(PQ75_COMMISSION_QUEUE_KEY);
+  } finally {
+    lock.releaseLock();
+  }
+
+  try {
+    var res = syncCommissionPolicies2027ToLiveWebNow();
+    if (!res || !res.ok) {
+      props.setProperty(PQ75_COMMISSION_QUEUE_KEY, rawQueue);
+      pq75ScheduleCommissionOneShot_(60 * 1000);
+    }
+  } catch (syncErr) {
+    Logger.log('PQ78 commission 2027 queued sync error (re-enqueued): ' + syncErr);
+    props.setProperty(PQ75_COMMISSION_QUEUE_KEY, rawQueue);
+    pq75ScheduleCommissionOneShot_(60 * 1000);
+  } finally {
+    pq75ReleaseCommissionLease_(lease);
+  }
+}
+
+function syncCommissionPolicies2027ToLiveWebNow() {
+  var props = PropertiesService.getScriptProperties();
+  var secret = String(props.getProperty('TT_BRIDGE_HMAC_SECRET') || '').trim();
+  var endpoint = String(props.getProperty('TT_OPS_COMMISSIONS_URL') || PQ75_DEFAULT_COMMISSIONS_ENDPOINT).trim();
+  if (!secret) {
+    throw new Error('Missing Script Property TT_BRIDGE_HMAC_SECRET');
+  }
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var commSheet = ss.getSheetByName(PQ75_COMMISSION_TAB_NAME);
+  if (!commSheet) {
+    Logger.log('PQ78 commission 2027 sync skipped: tab ' + PQ75_COMMISSION_TAB_NAME + ' not found');
+    return { ok: true, skipped: true, reason: 'TAB_NOT_FOUND' };
+  }
+
+  var lastRow = Math.min(200, Math.max(2, commSheet.getLastRow()));
+  var lastCol = PQ75_COMMISSION_COLS;
+  if (typeof commSheet.getMaxColumns === 'function') {
+    var maxCols = commSheet.getMaxColumns();
+    if (maxCols > 0 && lastCol > maxCols) lastCol = maxCols;
+  }
+  var commValues = commSheet.getRange(1, 1, lastRow, lastCol).getValues();
+
+  var payload = {
+    action: 'sync_commission_policies_2027',
+    dataEnv: 'live',
+    targetEnv: 'live',
+    source: 'gas_phan_quyen_75_commission_trigger',
+    sheetId: ss.getId(),
+    tabName: PQ75_COMMISSION_TAB_NAME,
+    explicitZeroRetention: false,
+    force: true,
+    rows: commValues
+  };
+
+  var resp = UrlFetchApp.fetch(endpoint, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      'X-TT-Bridge-Secret': secret
+    },
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true
+  });
+
+  var code = resp.getResponseCode();
+  var parsed = {};
+  try {
+    parsed = JSON.parse(resp.getContentText() || '{}');
+  } catch (err) {
+    parsed = { ok: false, error: 'INVALID_JSON', status: code };
+  }
+
+  if (code === 200 && parsed && parsed.ok === true) {
+    Logger.log('PQ78 THONG_SO_HOA_HONG_2027 Sync HTTP 200 OK | committed=' + Number(parsed.committedCount || 0) + ' | valid=' + Number(parsed.validCount || 0) + ' | pending=' + Number(parsed.pendingFormulaCount || 0) + ' | retentionWarnings=' + (parsed.retentionWarnings ? parsed.retentionWarnings.length : 0));
+  } else {
+    Logger.log('PQ78 THONG_SO_HOA_HONG_2027 Sync FAILED | HTTP ' + code + ' | body=' + JSON.stringify(parsed));
+  }
+  return parsed;
+}
+
 function runHourlyPhanQuyen75Reconcile() {
   pq75EnqueueSync_('hourly_reconcile');
+  pq75EnqueueCommission2027Sync_('hourly_reconcile');
 }
 
 function installPhanQuyen75Triggers() {
@@ -771,7 +943,7 @@ function installPhanQuyen75Triggers() {
   var triggers = ScriptApp.getProjectTriggers();
   for (var i = 0; i < triggers.length; i++) {
     var fn = triggers[i].getHandlerFunction();
-    if (fn === 'onPhanQuyen75Edit' || fn === 'onPhanQuyen75Change' || fn === 'runHourlyPhanQuyen75Reconcile' || fn === PQ75_RETRY_HANDLER) {
+    if (fn === 'onPhanQuyen75Edit' || fn === 'onPhanQuyen75Change' || fn === 'runHourlyPhanQuyen75Reconcile' || fn === PQ75_RETRY_HANDLER || fn === PQ75_COMMISSION_RETRY_HANDLER) {
       ScriptApp.deleteTrigger(triggers[i]);
     }
   }
