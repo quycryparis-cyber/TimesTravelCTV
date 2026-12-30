@@ -72,6 +72,49 @@ export const OUTSIDE_VOUCHER_CATEGORIES_30 = Object.freeze([
   Object.freeze({ id: 'THANH_TOAN_LOI_NHUAN_DOI_TAC', label: 'Thanh toán lợi nhuận đối tác', directions: Object.freeze(['OUT']) })
 ]);
 
+export const DEFAULT_RESERVE_FUNDS_UI = Object.freeze([
+  Object.freeze({ code: 'DP-DULICH', label: 'Du lịch nhân sự' }),
+  Object.freeze({ code: 'DP-YEP', label: 'YEP / Tổng kết năm' }),
+  Object.freeze({ code: 'DP-THUONG', label: 'Thưởng dự kiến' }),
+  Object.freeze({ code: 'DP-PHUCLOI', label: 'Phúc lợi nhân sự' }),
+  Object.freeze({ code: 'DP-KHAC', label: 'Dự phòng khác' })
+]);
+
+export function normalizeDynamicReserveFundsList(rawItems = []) {
+  const byCode = new Map();
+  for (const def of DEFAULT_RESERVE_FUNDS_UI) {
+    byCode.set(def.code, { code: def.code, label: def.label });
+  }
+  const src = Array.isArray(rawItems) ? rawItems : [];
+  for (const it of src) {
+    if (!it || typeof it !== 'object') continue;
+    const rawCode = String(it.code || it.fundCode || it.reserveFundCode || '').trim().toUpperCase();
+    if (!rawCode || !/^DP-[A-Z0-9_-]{2,40}$/.test(rawCode)) continue;
+    const label = String(it.label || it.name || byCode.get(rawCode)?.label || rawCode).trim();
+    byCode.set(rawCode, { code: rawCode, label: label || rawCode });
+  }
+  return Array.from(byCode.values());
+}
+
+export async function fetchDynamicReserveFunds(client, { year = 2027, month = 6 } = {}) {
+  const fallback = normalizeDynamicReserveFundsList([]);
+  if (!client || typeof client !== 'object') return fallback;
+  try {
+    let res = null;
+    if (typeof client.getReserveFund2027 === 'function') {
+      res = await client.getReserveFund2027({ year, month });
+    } else if (typeof client.listReserveFunds === 'function') {
+      res = await client.listReserveFunds({ year, month });
+    }
+    const items = Array.isArray(res?.summary?.items)
+      ? res.summary.items
+      : (Array.isArray(res?.items) ? res.items : []);
+    return normalizeDynamicReserveFundsList(items);
+  } catch (_) {
+    return fallback;
+  }
+}
+
 export const OUTSIDE_PC_APPROVAL_STATUS_LABELS = Object.freeze({
   pending_approval: 'Chờ Founder duyệt',
   approved_waiting_payment: 'Chờ thanh toán',
@@ -543,6 +586,7 @@ export function buildOutsideVoucherFormHtml({
   voucherType = 'PT',
   accountGroups = OUTSIDE_VOUCHER_ACCOUNT_GROUPS,
   categories = OUTSIDE_VOUCHER_CATEGORIES_30,
+  reserveFunds = DEFAULT_RESERVE_FUNDS_UI,
   voucherDate = getVnTodayIso(),
   selectedAccountGroup = 'COMPANY_BANK',
   prefill = {}
@@ -550,8 +594,11 @@ export function buildOutsideVoucherFormHtml({
   const vt = String(voucherType || 'PT').trim().toUpperCase() === 'PC' ? 'PC' : 'PT';
   const groups = Array.isArray(accountGroups) && accountGroups.length ? accountGroups : OUTSIDE_VOUCHER_ACCOUNT_GROUPS;
   const filteredCats = filterOutsideCategoriesByVoucherType(vt, categories);
+  const rfList = normalizeDynamicReserveFundsList(reserveFunds);
   const partyLabel = vt === 'PC' ? 'Người nhận / Đối tượng *' : 'Người nộp / Đối tượng *';
   const isOffset = selectedAccountGroup === 'SUPPLIER_FUND_OFFSET';
+  const isReserveCategory = String(prefill.category30 || '').trim().toUpperCase() === 'QUY_DU_PHONG';
+  const selectedReserveCode = String(prefill.reserveFundCode || '').trim().toUpperCase();
 
   const groupOptsHtml = groups.map((g) => (
     `<option value="${escapeHtml(g.value)}"${g.value === selectedAccountGroup ? ' selected' : ''}>${escapeHtml(g.label)}</option>`
@@ -561,6 +608,13 @@ export function buildOutsideVoucherFormHtml({
     `<option value="">-- Chọn Mục Thu/Chi 2027 (${vt === 'PC' ? 'Chi' : 'Thu'}) --</option>`,
     ...filteredCats.map((c) => (
       `<option value="${escapeHtml(c.id)}"${prefill.category30 === c.id ? ' selected' : ''}>${escapeHtml(c.label)}</option>`
+    ))
+  ].join('');
+
+  const rfOptsHtml = [
+    '<option value="">-- Chọn Quỹ dự phòng --</option>',
+    ...rfList.map((rf) => (
+      `<option value="${escapeHtml(rf.code)}"${selectedReserveCode === rf.code ? ' selected' : ''}>${escapeHtml(rf.label)}</option>`
     ))
   ].join('');
 
@@ -586,6 +640,10 @@ export function buildOutsideVoucherFormHtml({
     `<select class="ops-ov-select" name="category30" data-field="category30">${catOptsHtml}</select></label>`,
     '</div>',
     `<div class="ops-ov-note is-amber" data-offset-source-note="true"${isOffset ? '' : ' hidden'}>${escapeHtml(OFFSET_SOURCE_NOTE)}</div>`,
+    `<label class="ops-ov-field" data-reserve-fund-field-wrap="true"${isReserveCategory ? '' : ' hidden'}>`,
+    '<span class="ops-ov-label">Quỹ dự phòng (nạp động) *</span>',
+    `<select class="ops-ov-select" name="reserveFundCode" data-field="reserveFundCode">${rfOptsHtml}</select>`,
+    '</label>',
     '<label class="ops-ov-field">',
     `<span class="ops-ov-label" data-party-label="true">${escapeHtml(partyLabel)}</span>`,
     `<input type="text" class="ops-ov-input" name="partyName" data-field="partyName" value="${escapeHtml(prefill.partyName || '')}" placeholder="Nhập tên đối tượng hoặc người nộp/nhận" />`,
@@ -704,6 +762,7 @@ export function openOutsideVoucherModal({
   onClose = null,
   accountGroups = OUTSIDE_VOUCHER_ACCOUNT_GROUPS,
   categories = OUTSIDE_VOUCHER_CATEGORIES_30,
+  reserveFunds = null,
   doc = globalThis.document,
   hostEl = null,
   toast = null,
@@ -773,6 +832,7 @@ export function openOutsideVoucherModal({
     voucherType: currentType,
     accountGroups: groupsList,
     categories: categoriesList,
+    reserveFunds: Array.isArray(reserveFunds) && reserveFunds.length ? reserveFunds : DEFAULT_RESERVE_FUNDS_UI,
     voucherDate: prefill.voucherDate || getVnTodayIso(),
     selectedAccountGroup: prefill.accountGroup || 'COMPANY_BANK',
     prefill
@@ -807,6 +867,8 @@ export function openOutsideVoucherModal({
   const amtErrEl = formEl.querySelector('[data-amount-error="true"]');
   const accSel = formEl.querySelector('[data-field="accountGroup"]');
   const catSel = formEl.querySelector('[data-field="category30"]');
+  const rfWrap = formEl.querySelector('[data-reserve-fund-field-wrap="true"]');
+  const rfSel = formEl.querySelector('[data-field="reserveFundCode"]');
   const partyInp = formEl.querySelector('[data-field="partyName"]');
   const partyLblEl = formEl.querySelector('[data-party-label="true"]');
   const dateInp = formEl.querySelector('[data-field="voucherDate"]');
@@ -858,15 +920,50 @@ export function openOutsideVoucherModal({
     }
   }
 
+  let dynamicReserveFundsLoaded = Array.isArray(reserveFunds) && reserveFunds.length > 0;
+  function repopulateReserveFundOptions(list) {
+    if (!rfSel) return;
+    const prevVal = String(rfSel.value || prefill.reserveFundCode || '').trim().toUpperCase();
+    rfSel.innerHTML = '';
+    const blank = targetDoc.createElement('option');
+    blank.value = '';
+    blank.textContent = '-- Chọn Quỹ dự phòng --';
+    rfSel.appendChild(blank);
+    for (const rf of normalizeDynamicReserveFundsList(list)) {
+      const o = targetDoc.createElement('option');
+      o.value = rf.code;
+      o.textContent = rf.label;
+      if (rf.code === prevVal) o.selected = true;
+      rfSel.appendChild(o);
+    }
+  }
+  async function ensureDynamicReserveFundsLoaded() {
+    if (dynamicReserveFundsLoaded || !client) return;
+    dynamicReserveFundsLoaded = true;
+    const list = await fetchDynamicReserveFunds(client, {});
+    if (!closed) repopulateReserveFundOptions(list);
+  }
+  function syncReserveFundField() {
+    if (!rfWrap) return;
+    const isRf = String(catSel?.value || '').trim().toUpperCase() === 'QUY_DU_PHONG';
+    rfWrap.hidden = !isRf;
+    if (isRf) ensureDynamicReserveFundsLoaded();
+  }
+
   function syncOffsetNote() {
     if (!offsetNoteEl) return;
     offsetNoteEl.hidden = accSel.value !== 'SUPPLIER_FUND_OFFSET';
   }
 
-  typeSel.addEventListener('change', syncTypeUi);
+  typeSel.addEventListener('change', () => {
+    syncTypeUi();
+    syncReserveFundField();
+  });
   accSel.addEventListener('change', syncOffsetNote);
+  catSel.addEventListener('change', syncReserveFundField);
   cancelBtn.addEventListener('click', closeModal);
   syncOffsetNote();
+  syncReserveFundField();
 
   function renderSavedState(savedInfo) {
     titleEl.textContent = savedInfo.voucherType === 'PC'
@@ -910,12 +1007,18 @@ export function openOutsideVoucherModal({
     const amount = parsedAmt.value;
     const accountGroup = accSel.value || 'COMPANY_BANK';
     const category30 = String(catSel.value || '').trim();
+    const reserveFundCode = category30 === 'QUY_DU_PHONG' ? String(rfSel?.value || '').trim().toUpperCase() : '';
     const partyName = String(partyInp.value || '').trim();
     const voucherDate = String(dateInp.value || '').trim() || getVnTodayIso();
     const reason = String(reasonInp.value || '').trim();
 
     if (!category30) {
       errBox.textContent = 'Vui lòng chọn Mục thu/chi trong 30 danh mục 2027.';
+      errBox.hidden = false;
+      return;
+    }
+    if (category30 === 'QUY_DU_PHONG' && !reserveFundCode) {
+      errBox.textContent = 'Vui lòng chọn Quỹ dự phòng tương ứng.';
       errBox.hidden = false;
       return;
     }
@@ -949,6 +1052,7 @@ export function openOutsideVoucherModal({
       isCostAllocationOnly: isOffset,
       createsBankCashflow: !isOffset,
       category30,
+      ...(reserveFundCode ? { reserveFundCode, dpCode: reserveFundCode } : {}),
       partyName,
       payerName: currentType === 'PT' ? partyName : '',
       receiverName: currentType === 'PC' ? partyName : '',
@@ -2896,6 +3000,8 @@ export async function mountOpsCashflowClassifySection(hostEl, ctx = {}) {
   }));
   let selectedItemKey = '';
   let formCategory = '';
+  let formReserveFundCode = '';
+  let dynamicReserveFunds = normalizeDynamicReserveFundsList([]);
   let formNote = '';
   let saving = false;
   let saveError = '';
@@ -2932,6 +3038,7 @@ export async function mountOpsCashflowClassifySection(hostEl, ctx = {}) {
       statementDate: String(it.statementDate || it.txDate || '').trim(),
       category: catId,
       categoryLabel: catLabel,
+      reserveFundCode: String(it.reserveFundCode || it.dpCode || '').trim().toUpperCase(),
       expectedSheetCategory: sheetCatVal,
       note: String(it.note || it.classifyNote || '').trim(),
       classified: Boolean(it.isClassified === true || it.classified === true || Boolean(catId) || Boolean(catLabel))
@@ -2948,11 +3055,13 @@ export async function mountOpsCashflowClassifySection(hostEl, ctx = {}) {
     if (!it) {
       selectedItemKey = '';
       formCategory = '';
+      formReserveFundCode = '';
       formNote = '';
       return;
     }
     selectedItemKey = it.key;
     formCategory = it.category || (sheetCategories[0]?.id || '');
+    formReserveFundCode = it.reserveFundCode || '';
     formNote = it.note || '';
     saveError = '';
     saveNotice = '';
@@ -2966,10 +3075,18 @@ export async function mountOpsCashflowClassifySection(hostEl, ctx = {}) {
     render();
     try {
       const fn = client?.listCashflowClassify || client?.listCashflowClassifyItems;
-      const res = typeof fn === 'function'
-        ? await fn.call(client, { status: 'all' })
-        : { ok: true, items: [] };
+      const [res, rfLoaded] = await Promise.all([
+        typeof fn === 'function'
+          ? fn.call(client, { status: 'all' })
+          : Promise.resolve({ ok: true, items: [] }),
+        fetchDynamicReserveFunds(client, {})
+      ]);
       if (destroyed) return;
+      if (Array.isArray(res?.reserveFunds) && res.reserveFunds.length > 0) {
+        dynamicReserveFunds = normalizeDynamicReserveFundsList(res.reserveFunds);
+      } else if (Array.isArray(rfLoaded) && rfLoaded.length > 0) {
+        dynamicReserveFunds = normalizeDynamicReserveFundsList(rfLoaded);
+      }
 
       const rawCats = Array.isArray(res?.outCategories) && res.outCategories.length > 0
         ? res.outCategories
@@ -3037,6 +3154,7 @@ export async function mountOpsCashflowClassifySection(hostEl, ctx = {}) {
         category: chosenCat,
         category30: chosenCat,
         categoryLabel: catObj ? catObj.label : chosenCat,
+        ...(chosenCat === 'QUY_DU_PHONG' && formReserveFundCode ? { reserveFundCode: formReserveFundCode, dpCode: formReserveFundCode } : {}),
         note: String(formNote || '').trim(),
         expectedSheetCategory: item.expectedSheetCategory,
         ...(resolution ? { resolution, conflictResolution: resolution } : {}),
@@ -3311,8 +3429,33 @@ export async function mountOpsCashflowClassifySection(hostEl, ctx = {}) {
         if (formCategory === c.id || formCategory === c.label) o.selected = true;
         catSel.appendChild(o);
       }
-      catSel.addEventListener('change', () => { formCategory = catSel.value; });
+      catSel.addEventListener('change', () => {
+        formCategory = catSel.value;
+        if (formCategory !== 'QUY_DU_PHONG') formReserveFundCode = '';
+        render();
+      });
       fCat.appendChild(catSel);
+
+      const fRf = m07El(doc, 'label', 'ops-m07-field');
+      fRf.setAttribute('data-cf-reserve-fund-wrap', 'true');
+      fRf.hidden = formCategory !== 'QUY_DU_PHONG';
+      fRf.appendChild(m07El(doc, 'span', 'ops-m07-label', 'Chọn quỹ dự phòng (nạp động)'));
+      const rfSelCf = doc.createElement('select');
+      rfSelCf.className = 'ops-m07-select';
+      rfSelCf.setAttribute('data-cf-field', 'reserveFundCode');
+      const rfBlank = doc.createElement('option');
+      rfBlank.value = '';
+      rfBlank.textContent = '-- Chọn Quỹ dự phòng --';
+      rfSelCf.appendChild(rfBlank);
+      for (const rf of dynamicReserveFunds) {
+        const o = doc.createElement('option');
+        o.value = rf.code;
+        o.textContent = rf.label;
+        if (formReserveFundCode === rf.code) o.selected = true;
+        rfSelCf.appendChild(o);
+      }
+      rfSelCf.addEventListener('change', () => { formReserveFundCode = rfSelCf.value; });
+      fRf.appendChild(rfSelCf);
 
       const fNote = m07El(doc, 'label', 'ops-m07-field');
       fNote.appendChild(m07El(doc, 'span', 'ops-m07-label', 'Ghi chú (nếu cần)'));
@@ -3325,7 +3468,7 @@ export async function mountOpsCashflowClassifySection(hostEl, ctx = {}) {
       noteInp.addEventListener('input', () => { formNote = noteInp.value; });
       fNote.appendChild(noteInp);
 
-      form.append(fCat, fNote);
+      form.append(fCat, fRf, fNote);
 
       if (saveError) {
         form.appendChild(m07El(doc, 'div', 'ops-m07-alert is-danger', saveError));

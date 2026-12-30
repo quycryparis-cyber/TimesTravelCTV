@@ -12,6 +12,7 @@
  */
 import {
   buildOpsWorkbookXlsx,
+  coerceAccountingNumberCell,
   sanitizeXlsxFormulaString,
   triggerXlsxDownload
 } from '../../utils/OpsXlsxBuilder.js';
@@ -77,8 +78,8 @@ const EMAIL_PATTERN_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
 const VN_PHONE_OR_ID_RE = /(?:\+?84|0)(?:[\s.-]?\d){8,10}\b|\b\d{9,12}\b/g;
 
 function toFiniteNumber(val) {
-  const n = Number(val);
-  return Number.isFinite(n) ? Math.round(n) : 0;
+  const coerced = coerceAccountingNumberCell(val);
+  return coerced !== null ? coerced : 0;
 }
 
 function normalizeCustomerTypeCode(raw) {

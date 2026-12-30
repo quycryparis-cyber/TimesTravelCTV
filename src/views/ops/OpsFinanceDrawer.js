@@ -83,6 +83,66 @@ export function filterDrawerCategories30ByDirection(direction = 'ALL') {
   return DRAWER_CATEGORIES_30.filter((c) => c.directions.includes(dir));
 }
 
+const DEFAULT_DRAWER_RESERVE_FUNDS = Object.freeze([
+  Object.freeze({ code: 'DP-DULICH', label: 'Du lịch nhân sự' }),
+  Object.freeze({ code: 'DP-YEP', label: 'YEP / Tổng kết năm' }),
+  Object.freeze({ code: 'DP-THUONG', label: 'Thưởng dự kiến' }),
+  Object.freeze({ code: 'DP-PHUCLOI', label: 'Phúc lợi nhân sự' }),
+  Object.freeze({ code: 'DP-KHAC', label: 'Dự phòng khác' })
+]);
+
+export function normalizeDrawerReserveFundsCatalog(rawItems = []) {
+  const byCode = new Map();
+  for (const def of DEFAULT_DRAWER_RESERVE_FUNDS) {
+    byCode.set(def.code, { code: def.code, label: def.label });
+  }
+  const src = Array.isArray(rawItems) ? rawItems : [];
+  for (const it of src) {
+    if (!it || typeof it !== 'object') continue;
+    const code = String(it.code || it.fundCode || it.reserveFundCode || '').trim().toUpperCase();
+    if (!code || !/^DP-[A-Z0-9_-]{2,40}$/.test(code)) continue;
+    const label = String(it.label || it.name || byCode.get(code)?.label || code).trim();
+    byCode.set(code, { code, label: label || code });
+  }
+  return Array.from(byCode.values());
+}
+
+export async function loadDynamicReserveFundsCatalog(client, { year = 2027, month = 6 } = {}) {
+  const fallback = normalizeDrawerReserveFundsCatalog([]);
+  if (!client || typeof client !== 'object') return fallback;
+  try {
+    let res = null;
+    if (typeof client.getReserveFund2027 === 'function') {
+      res = await client.getReserveFund2027({ year, month });
+    } else if (typeof client.listReserveFunds === 'function') {
+      res = await client.listReserveFunds({ year, month });
+    }
+    const items = Array.isArray(res?.summary?.items)
+      ? res.summary.items
+      : (Array.isArray(res?.items) ? res.items : []);
+    return normalizeDrawerReserveFundsCatalog(items);
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function populateReserveFundSelect(doc, selectEl, list = DEFAULT_DRAWER_RESERVE_FUNDS) {
+  if (!selectEl) return;
+  const prev = String(selectEl.value || '').trim().toUpperCase();
+  selectEl.innerHTML = '';
+  const blank = doc.createElement('option');
+  blank.value = '';
+  blank.textContent = '-- Chọn Quỹ dự phòng --';
+  selectEl.appendChild(blank);
+  for (const rf of normalizeDrawerReserveFundsCatalog(list)) {
+    const o = doc.createElement('option');
+    o.value = rf.code;
+    o.textContent = rf.label;
+    if (rf.code === prev) o.selected = true;
+    selectEl.appendChild(o);
+  }
+}
+
 const OFFICE_CODE_OPTIONS = Object.freeze([
   { value: 'VPPT', label: 'VPPT' },
   { value: 'VPDN', label: 'VPĐN' },
@@ -669,6 +729,7 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
     let accountSelect = null;
     let categorySelect = null;
     let category30Select = null;
+    let reserveFundCodeSelect = null;
     let accountGroupSelect = null;
     let qrCtvLockChk = null;
     let documentDateInput = null;
@@ -766,6 +827,30 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
       }
       fCat30.appendChild(category30Select);
       panel.appendChild(fCat30);
+
+      const fReserveFund = el(doc, 'label', 'ops-field');
+      fReserveFund.setAttribute('data-reserve-fund-field-wrap', 'true');
+      fReserveFund.hidden = true;
+      fReserveFund.appendChild(el(doc, 'span', 'ops-label', 'Quỹ dự phòng (nạp động) *'));
+      reserveFundCodeSelect = doc.createElement('select');
+      reserveFundCodeSelect.className = 'ops-select';
+      reserveFundCodeSelect.setAttribute('data-field', 'reserve-fund-code');
+      populateReserveFundSelect(doc, reserveFundCodeSelect, DEFAULT_DRAWER_RESERVE_FUNDS);
+      fReserveFund.appendChild(reserveFundCodeSelect);
+      panel.appendChild(fReserveFund);
+
+      let drawerReserveFundsLoaded = false;
+      const syncDrawerReserveFundField = () => {
+        const isRf = String(category30Select.value || '').trim().toUpperCase() === 'QUY_DU_PHONG';
+        fReserveFund.hidden = !isRf;
+        if (isRf && !drawerReserveFundsLoaded) {
+          drawerReserveFundsLoaded = true;
+          loadDynamicReserveFundsCatalog(ctx.client, {}).then((list) => {
+            if (!closed) populateReserveFundSelect(doc, reserveFundCodeSelect, list);
+          }).catch(() => { drawerReserveFundsLoaded = false; });
+        }
+      };
+      category30Select.addEventListener('change', syncDrawerReserveFundField);
 
       if (mode === 'PC') {
         // v6.8.38 (#2): 3-Method Disbursement Selector for Payment Voucher (PC)
@@ -1326,13 +1411,24 @@ export function openOpsFinanceDrawer(orderSummary, ctx = {}, rootElOverride = nu
           ? 'supplier_voucher'
           : (chosenSource === 'SUPPLIER_FUND_OFFSET' ? 'supplier_fund' : methodSelect.value);
 
+        const chosenCat30 = category30Select ? category30Select.value : '';
+        const chosenReserveFundCode = chosenCat30 === 'QUY_DU_PHONG'
+          ? String(reserveFundCodeSelect?.value || '').trim().toUpperCase()
+          : '';
+        if (chosenCat30 === 'QUY_DU_PHONG' && !chosenReserveFundCode) {
+          errBox.textContent = 'Vui lòng chọn Quỹ dự phòng tương ứng.';
+          errBox.hidden = false;
+          return;
+        }
+
         await submitVoucherToApi({
           orderCode,
           voucherType: mode,
           voucherScope: 'order_payment',
           ...(mode === 'PT' ? { requireBankProof: true } : {}),
           businessCategory: categorySelect ? categorySelect.value : (mode === 'PC' ? 'ORDER_SUPPLIER_PAYMENT' : 'ORDER_RECEIPT'),
-          category30: category30Select ? category30Select.value : '',
+          category30: chosenCat30,
+          ...(chosenReserveFundCode ? { reserveFundCode: chosenReserveFundCode, dpCode: chosenReserveFundCode } : {}),
           accountGroup: chosenSource,
           fundAccountGroup: chosenSource,
           ...(mode === 'PC'
@@ -1867,6 +1963,31 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
     grid2c.append(fCat30Opex, fPeriods, fStartMo);
     form.appendChild(grid2c);
 
+    const fOpexReserveFund = el(doc, 'label', 'ops-field');
+    fOpexReserveFund.setAttribute('data-reserve-fund-field-wrap', 'true');
+    fOpexReserveFund.hidden = true;
+    fOpexReserveFund.appendChild(el(doc, 'span', 'ops-label', 'Quỹ dự phòng (nạp động) *'));
+    const opexReserveFundSel = doc.createElement('select');
+    opexReserveFundSel.className = 'ops-select';
+    opexReserveFundSel.setAttribute('data-field', 'reserve-fund-code');
+    populateReserveFundSelect(doc, opexReserveFundSel, DEFAULT_DRAWER_RESERVE_FUNDS);
+    fOpexReserveFund.appendChild(opexReserveFundSel);
+    form.appendChild(fOpexReserveFund);
+
+    let opexReserveFundsLoaded = false;
+    const syncOpexReserveFundField = () => {
+      const isRf = String(cat30OpexSel.value || '').trim().toUpperCase() === 'QUY_DU_PHONG';
+      fOpexReserveFund.hidden = !isRf;
+      if (isRf && !opexReserveFundsLoaded) {
+        opexReserveFundsLoaded = true;
+        loadDynamicReserveFundsCatalog(ctx.client, {}).then((list) => {
+          if (!destroyed) populateReserveFundSelect(doc, opexReserveFundSel, list);
+        }).catch(() => { opexReserveFundsLoaded = false; });
+      }
+    };
+    cat30OpexSel.addEventListener('change', syncOpexReserveFundField);
+    syncOpexReserveFundField();
+
     const allocHint = el(doc, 'div', 'ops-help', 'Phân bổ 1 kỳ (ghi nhận toàn bộ vào Tháng hưởng).');
     allocHint.setAttribute('data-allocation-preview', 'true');
     const refreshOpexAllocHint = () => {
@@ -1971,6 +2092,15 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
         errBox.hidden = false;
         return;
       }
+      const chosenOpexCat30 = String(cat30OpexSel.value || '').trim();
+      const chosenOpexRfCode = chosenOpexCat30 === 'QUY_DU_PHONG'
+        ? String(opexReserveFundSel.value || '').trim().toUpperCase()
+        : '';
+      if (chosenOpexCat30 === 'QUY_DU_PHONG' && !chosenOpexRfCode) {
+        errBox.textContent = 'Vui lòng chọn Quỹ dự phòng tương ứng.';
+        errBox.hidden = false;
+        return;
+      }
       busy = true;
       saveBtn.disabled = true;
       try {
@@ -1979,7 +2109,8 @@ export async function renderOpsFinanceVouchersView(hostEl, ctx, params = {}) {
           voucherScope: 'operating_expense',
           businessCategory: grpSel.value,
           opexGroup: grpSel.value,
-          category30: cat30OpexSel.value,
+          category30: chosenOpexCat30,
+          ...(chosenOpexRfCode ? { reserveFundCode: chosenOpexRfCode, dpCode: chosenOpexRfCode } : {}),
           accountGroup: accGrpSel.value,
           fundAccountGroup: accGrpSel.value,
           orderCode: '',

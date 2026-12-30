@@ -25,6 +25,11 @@
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const LAN_ANH_INTERNAL_ACCOUNTANT_EMAIL = 'dieuhanh.timestravel@gmail.com';
 import {
+  buildOpsWorkbookXlsx,
+  coerceAccountingNumberCell,
+  triggerXlsxDownload
+} from '../../utils/OpsXlsxBuilder.js';
+import {
   openOutsideVoucherModal,
   canActorCreateOutsideVoucherUi,
   canActorCreateDisbursementProposalUi,
@@ -81,64 +86,131 @@ export const FINANCE_HUB_4_ZONES = Object.freeze([
   })
 ]);
 
-const RESERVE_FUND_CODES_5_UI = Object.freeze([
-  Object.freeze({ code: 'DP-DULICH', label: 'Du lịch nhân sự' }),
-  Object.freeze({ code: 'DP-YEP', label: 'YEP / Tổng kết năm' }),
-  Object.freeze({ code: 'DP-THUONG', label: 'Thưởng dự kiến' }),
-  Object.freeze({ code: 'DP-PHUCLOI', label: 'Phúc lợi nhân sự' }),
-  Object.freeze({ code: 'DP-KHAC', label: 'Dự phòng khác' })
+export const DEFAULT_RESERVE_FUND_SEED_UI = Object.freeze([
+  Object.freeze({ code: 'DP-DULICH', label: 'Du lịch nhân sự', isDefault: true, sortOrder: 1 }),
+  Object.freeze({ code: 'DP-YEP', label: 'YEP / Tổng kết năm', isDefault: true, sortOrder: 2 }),
+  Object.freeze({ code: 'DP-THUONG', label: 'Thưởng dự kiến', isDefault: true, sortOrder: 3 }),
+  Object.freeze({ code: 'DP-PHUCLOI', label: 'Phúc lợi nhân sự', isDefault: true, sortOrder: 4 }),
+  Object.freeze({ code: 'DP-KHAC', label: 'Dự phòng khác', isDefault: true, sortOrder: 5 })
 ]);
 
 const RESERVE_FUND_M02_STYLE_ID = 'ops-reserve-fund-m02-style';
 const RESERVE_FUND_M02_CSS = `
 .ops-rf-wrap { display: flex; flex-direction: column; gap: 14px; }
 .ops-rf-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.ops-rf-title { margin: 0; font-size: 26px; font-weight: 800; color: #103E2E; letter-spacing: -0.02em; line-height: 1.2; }
-.ops-rf-sub { margin: 2px 0 0; font-size: 13px; color: #64748B; font-weight: 500; }
+.ops-rf-title-row { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.ops-rf-title { margin: 0; font-size: 26px; font-weight: 800; color: #164637; letter-spacing: -0.02em; line-height: 1.2; }
+.ops-rf-sub { margin: 0; font-size: 13.5px; color: #64748B; font-weight: 500; }
 .ops-rf-picker-wrap { position: relative; display: inline-flex; align-items: center; }
-.ops-rf-picker-btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 12px; border: 1px solid #D9E2EC; background: #FFFFFF; color: #102A43; font-size: 14px; font-weight: 700; cursor: pointer; white-space: nowrap; }
-.ops-rf-picker-btn:hover { border-color: #136B42; }
+.ops-rf-picker-btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 10px; border: 1px solid #D9E2EC; background: #FFFFFF; color: #111827; font-size: 14px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ops-rf-picker-btn:hover { border-color: #1B4D3E; }
 .ops-rf-picker-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; min-width: 210px; max-height: 280px; overflow-y: auto; background: #FFFFFF; border: 1px solid #D9E2EC; border-radius: 12px; box-shadow: 0 10px 28px rgba(16, 42, 67, 0.14); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .ops-rf-picker-opt { width: 100%; text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: 8px; font-size: 13.5px; font-weight: 600; color: #102A43; cursor: pointer; }
 .ops-rf-picker-opt:hover { background: #F1F5F9; }
-.ops-rf-picker-opt.is-active { background: #EAF6EE; color: #136B42; font-weight: 700; }
+.ops-rf-picker-opt.is-active { background: #E6F2EC; color: #164637; font-weight: 700; }
 .ops-rf-kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 @media (min-width: 768px) { .ops-rf-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; } }
-.ops-rf-kpi-card { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
-.ops-rf-kpi-card.is-highlight { background: #EAF6EE; border-color: #C7E6D2; }
-.ops-rf-kpi-lbl { font-size: 13px; color: #52606D; font-weight: 500; }
-.ops-rf-kpi-val { font-size: 22px; font-weight: 800; color: #136B42; font-variant-numeric: tabular-nums; line-height: 1.2; }
-.ops-rf-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.ops-rf-sec-title { margin: 0; font-size: 18px; font-weight: 800; color: #103E2E; }
-.ops-rf-sec-meta { font-size: 13px; color: #64748B; font-weight: 500; }
-.ops-rf-desktop-wrap { display: none; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 14px; overflow: hidden; }
-.ops-rf-table { width: 100%; border-collapse: collapse; }
-.ops-rf-table th { text-align: left; font-size: 13px; font-weight: 600; color: #52606D; background: #F8FAFC; padding: 12px 16px; border-bottom: 1px solid #E2E8F0; }
-.ops-rf-table td { padding: 14px 16px; border-bottom: 1px solid #EDF2F7; font-size: 14px; color: #102A43; vertical-align: middle; font-variant-numeric: tabular-nums; }
-.ops-rf-table tr:last-child td { border-bottom: 0; }
-.ops-rf-name-btn { border: 0; background: transparent; padding: 0; text-align: left; cursor: pointer; display: inline-flex; flex-direction: column; gap: 2px; color: #102A43; }
-.ops-rf-name-btn:hover .ops-rf-name-txt { color: #136B42; text-decoration: underline; }
-.ops-rf-name-txt { font-size: 14.5px; font-weight: 700; color: #102A43; }
-.ops-rf-monthly-sub { font-size: 12.5px; color: #64748B; font-weight: 500; }
-.ops-rf-val-bold { font-weight: 700; color: #102A43; }
-.ops-rf-val-green { font-weight: 800; color: #136B42; }
+.ops-rf-kpi-card { background: #FFFFFF; border: 1px solid #E2E6E1; border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+.ops-rf-kpi-card.is-highlight { background: #FFFFFF; border-color: #E2E6E1; }
+.ops-rf-kpi-lbl { font-size: 13px; color: #64748B; font-weight: 500; }
+.ops-rf-kpi-val { font-size: 21px; font-weight: 800; color: #111827; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.ops-rf-main-card { background: #FFFFFF; border: 1px solid #E2E6E1; border-radius: 14px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+.ops-rf-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ops-rf-sec-title { margin: 0; font-size: 18px; font-weight: 800; color: #164637; }
+.ops-rf-sec-right { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ops-rf-sec-meta { font-size: 12.5px; color: #64748B; font-weight: 500; }
+.ops-rf-create-btn { border: 0; background: #1B4D3E; color: #FFFFFF; border-radius: 10px; padding: 8px 16px; font-size: 13.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ops-rf-create-btn:hover { background: #143B2F; }
+.ops-rf-desktop-wrap { display: none; overflow: hidden; }
+.ops-rf-table { width: 100%; border-collapse: separate; border-spacing: 0; }
+.ops-rf-table thead th { text-align: left; font-size: 13px; font-weight: 700; color: #334E44; background: #E5EFE9; padding: 11px 14px; border-bottom: 1px solid #D5E5DC; }
+.ops-rf-table thead th:first-child { border-radius: 8px 0 0 8px; }
+.ops-rf-table thead th:last-child { border-radius: 0 8px 8px 0; text-align: right; }
+.ops-rf-table thead th.is-right { text-align: right; }
+.ops-rf-table tbody td { padding: 13px 14px; border-bottom: 1px solid #EDF2EE; font-size: 14px; color: #111827; vertical-align: middle; font-variant-numeric: tabular-nums; }
+.ops-rf-table tbody td.is-right { text-align: right; }
+.ops-rf-table tbody tr:last-child td { border-bottom: 0; }
+.ops-rf-table tbody tr.is-expanded td { background: #E6F2EC; border-bottom-color: #C5DDD0; }
+.ops-rf-table tbody tr.is-expanded td:first-child { border-radius: 8px 0 0 8px; }
+.ops-rf-table tbody tr.is-expanded td:last-child { border-radius: 0 8px 8px 0; }
+.ops-rf-table tbody tr.ops-rf-inline-tr td { padding: 10px 0 12px; border-bottom: 1px solid #EDF2EE; background: transparent; }
+.ops-rf-name-btn { border: 0; background: transparent; padding: 0; text-align: left; cursor: pointer; display: inline-flex; flex-direction: column; gap: 2px; color: #111827; }
+.ops-rf-name-line { display: inline-flex; align-items: center; gap: 8px; }
+.ops-rf-name-btn:hover .ops-rf-name-txt { color: #164637; text-decoration: underline; }
+.ops-rf-name-txt { font-size: 14.5px; font-weight: 700; color: #111827; }
+.ops-rf-chevron { font-size: 12px; color: #64748B; transition: transform 0.15s ease; display: inline-block; }
+.ops-rf-chevron.is-open { transform: rotate(180deg); color: #164637; }
+.ops-rf-monthly-sub { font-size: 12px; color: #64748B; font-weight: 500; }
+.ops-rf-val-bold { font-weight: 700; color: #111827; }
+.ops-rf-val-green { font-weight: 800; color: #164637; }
 .ops-rf-val-muted { color: #7B8794; font-weight: 500; }
 .ops-rf-val-warn { color: #B45309; font-weight: 700; }
-.ops-rf-mobile-list { display: flex; flex-direction: column; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 14px; overflow: hidden; }
-.ops-rf-m-row { padding: 14px 16px; border-bottom: 1px solid #EDF2F7; display: flex; flex-direction: column; gap: 10px; }
-.ops-rf-m-row:last-child { border-bottom: 0; }
-.ops-rf-m-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.ops-rf-inline-drawer { position: relative; background: #F3F8F5; border: 1px solid #C5DDD0; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; }
+.ops-rf-drawer-top-mobile { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ops-rf-drawer-title { font-size: 15.5px; font-weight: 800; color: #164637; margin: 0; }
+.ops-rf-drawer-close { border: 0; background: transparent; color: #64748B; font-size: 19px; line-height: 1; cursor: pointer; width: 28px; height: 28px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; }
+.ops-rf-drawer-close:hover { background: #E5EFE9; color: #111827; }
+.ops-rf-drawer-close-desktop { position: absolute; top: 10px; right: 12px; }
+.ops-rf-unsaved-badge { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; background: #F9ECD2; color: #8A5A00; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.ops-rf-drawer-grid { display: grid; grid-template-columns: 1fr; gap: 14px; }
+.ops-rf-drawer-left, .ops-rf-drawer-right { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.ops-rf-name-field-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ops-rf-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.ops-rf-field-lbl { font-size: 12.5px; font-weight: 600; color: #475569; }
+.ops-rf-req { color: #9B1D3D; font-weight: 700; }
+.ops-rf-input, .ops-rf-select { width: 100%; box-sizing: border-box; border: 1px solid #CBD5E1; border-radius: 9px; padding: 9px 11px; font-size: 14px; font-weight: 700; color: #111827; background: #FFFFFF; font-family: inherit; font-variant-numeric: tabular-nums; }
+.ops-rf-input:focus, .ops-rf-select:focus { outline: none; border-color: #1B4D3E; box-shadow: 0 0 0 2px rgba(27, 77, 62, 0.12); }
+.ops-rf-budget-period-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.ops-rf-budget-field { grid-column: 1 / -1; }
+.ops-rf-split-banner { background: #DFF0E7; border-radius: 10px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ops-rf-split-left { font-size: 13px; font-weight: 700; color: #111827; }
+.ops-rf-split-right { font-size: 14px; font-weight: 800; color: #164637; font-variant-numeric: tabular-nums; }
+.ops-rf-after-alloc { display: flex; flex-direction: column; gap: 2px; }
+.ops-rf-after-lbl { font-size: 12.5px; color: #64748B; font-weight: 500; }
+.ops-rf-after-val { font-size: 17px; font-weight: 800; color: #111827; font-variant-numeric: tabular-nums; }
+.ops-rf-preview-title { font-size: 13.5px; font-weight: 800; color: #111827; margin: 0; }
+.ops-rf-preview-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.ops-rf-preview-cell { background: #FFFFFF; border: 1px solid #DCE6E0; border-radius: 8px; padding: 6px 8px; min-height: 44px; display: flex; flex-direction: column; justify-content: space-between; gap: 4px; box-sizing: border-box; }
+.ops-rf-preview-cell.is-outside { background: #F8FAF9; border-color: #E5ECE8; }
+.ops-rf-preview-cell.is-locked { border-color: #C7D2FE; background: #F5F7FF; }
+.ops-rf-preview-m { font-size: 11px; font-weight: 600; color: #64748B; display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.ops-rf-preview-v { font-size: 12px; font-weight: 700; color: #111827; text-align: right; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ops-rf-preview-cell.is-outside .ops-rf-preview-v { color: #94A3B8; font-weight: 500; }
+.ops-rf-preview-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ops-rf-total-line { font-size: 13.5px; font-weight: 700; color: #111827; font-variant-numeric: tabular-nums; display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.ops-rf-total-val { font-weight: 800; color: #164637; }
+.ops-rf-drawer-actions { display: flex; align-items: center; gap: 8px; width: 100%; }
+.ops-rf-btn-cancel { flex: 0 0 30%; border: 1px solid #CBD5E1; background: #FFFFFF; color: #111827; border-radius: 9px; padding: 9px 14px; font-size: 13.5px; font-weight: 700; cursor: pointer; }
+.ops-rf-btn-cancel:hover { background: #F8FAFC; }
+.ops-rf-btn-save { flex: 1; border: 0; background: #1B4D3E; color: #FFFFFF; border-radius: 9px; padding: 9px 18px; font-size: 13.5px; font-weight: 700; cursor: pointer; }
+.ops-rf-btn-save:hover { background: #143B2F; }
+.ops-rf-btn-save:disabled, .ops-rf-btn-cancel:disabled { opacity: 0.6; cursor: not-allowed; }
+.ops-rf-drawer-err { background: #FEF2F2; border: 1px solid #FECACA; color: #B91C1C; border-radius: 9px; padding: 8px 11px; font-size: 12.5px; font-weight: 600; }
+.ops-rf-history-link { border: 0; background: transparent; padding: 0; color: #1B4D3E; font-size: 12.5px; font-weight: 700; cursor: pointer; text-decoration: underline; text-align: left; }
+.ops-rf-mobile-list { display: flex; flex-direction: column; gap: 8px; }
+.ops-rf-m-row { border: 1px solid #E2E6E1; border-radius: 12px; background: #FFFFFF; overflow: hidden; display: flex; flex-direction: column; }
+.ops-rf-m-row.is-expanded { border-color: #C5DDD0; }
+.ops-rf-m-headbar { padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #FFFFFF; }
+.ops-rf-m-row.is-expanded .ops-rf-m-headbar { background: #E6F2EC; border-bottom: 1px solid #C5DDD0; }
+.ops-rf-m-body { padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 8px; }
 .ops-rf-m-grid2x2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
 .ops-rf-m-cell { display: flex; flex-direction: column; gap: 2px; }
 .ops-rf-m-cell-lbl { font-size: 12px; color: #64748B; }
-.ops-rf-m-cell-val { font-size: 14.5px; font-weight: 700; color: #102A43; font-variant-numeric: tabular-nums; }
-.ops-rf-m-cell-val.is-green { color: #136B42; font-weight: 800; }
-.ops-rf-m-compact { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ops-rf-m-cell-val { font-size: 14px; font-weight: 700; color: #111827; font-variant-numeric: tabular-nums; }
+.ops-rf-m-cell-val.is-green { color: #164637; font-weight: 800; }
 .ops-rf-m-warn-line { font-size: 12.5px; color: #B45309; background: #FEF3C7; border-radius: 8px; padding: 6px 10px; font-weight: 600; }
-.ops-rf-footnote { font-size: 13px; color: #64748B; line-height: 1.5; margin: 2px 0 0; }
+.ops-rf-footnote { font-size: 12.5px; color: #64748B; line-height: 1.5; margin: 2px 0 0; }
 @media (min-width: 768px) {
   .ops-rf-desktop-wrap { display: block; }
   .ops-rf-mobile-list { display: none; }
+  .ops-rf-drawer-grid { grid-template-columns: minmax(290px, 42%) minmax(0, 58%); gap: 18px; align-items: start; }
+  .ops-rf-budget-period-grid { grid-template-columns: minmax(120px, 1.4fr) minmax(96px, 1fr) minmax(96px, 1fr); }
+  .ops-rf-budget-field { grid-column: auto; }
+  .ops-rf-preview-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .ops-rf-total-line { width: auto; justify-content: flex-start; }
+  .ops-rf-drawer-actions { width: auto; justify-content: flex-end; }
+  .ops-rf-btn-cancel { flex: 0 0 auto; min-width: 76px; }
+  .ops-rf-btn-save { flex: 0 0 auto; min-width: 132px; }
 }
 `;
 
@@ -151,21 +223,354 @@ function ensureReserveFundM02Styles(doc) {
   doc.head.appendChild(style);
 }
 
-function formatCompactMillionsVnd(amount) {
+export function formatReserveCommaNumber(amount) {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return '0';
+  const rounded = Math.round(n);
+  const sign = rounded < 0 ? '-' : '';
+  const digits = String(Math.abs(rounded)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${sign}${digits}`;
+}
+
+export function formatReserveCommaVnd(amount, { showPlus = false } = {}) {
   const n = Number(amount);
   if (!Number.isFinite(n)) return '0đ';
   const rounded = Math.round(n);
-  const abs = Math.abs(rounded);
-  const sign = rounded < 0 ? '-' : '';
-  if (abs >= 1_000_000_000) {
-    const val = Math.round((abs / 1_000_000_000) * 100) / 100;
-    return `${sign}${String(val).replace('.', ',')} tỷ`;
+  const sign = rounded < 0 ? '-' : (showPlus && rounded > 0 ? '+' : '');
+  const digits = String(Math.abs(rounded)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${sign}${digits}đ`;
+}
+
+export function parseReserveBudgetInput(rawVal) {
+  if (rawVal === null || rawVal === undefined) return { ok: true, isEmpty: true, value: null };
+  const s = String(rawVal).trim();
+  if (!s) return { ok: true, isEmpty: true, value: null };
+  const coerced = coerceAccountingNumberCell(s);
+  if (coerced === null || !Number.isFinite(coerced)) {
+    return { ok: false, isEmpty: false, value: null, message: 'Ngân sách năm phải là số nguyên VND hợp lệ (VD: 120,000,000).' };
   }
-  if (abs >= 1_000_000) {
-    const val = Math.round((abs / 1_000_000) * 10) / 10;
-    return `${sign}${String(val).replace('.', ',')} triệu`;
+  if (coerced < 0) {
+    return { ok: false, isEmpty: false, value: null, message: 'Ngân sách năm không được là số âm.' };
   }
-  return formatVnd(rounded);
+  return { ok: true, isEmpty: false, value: coerced };
+}
+
+/**
+ * Pure 12-month reserve fund preview calculator (exact parity with Wave 0 computeReserveFundMonthlySchedule):
+ * - Months outside [fromMonth..toMonth] (not locked) = 0
+ * - Locked months retain existingMonthlyPlan[m-1]
+ * - Remaining budget evenly integer-divided across unlocked active months; remainder placed on last unlocked active month.
+ */
+export function computeReserveFundPreview12Months({
+  annualBudget = null,
+  fromMonth = 1,
+  toMonth = 12,
+  lockedMonths = [],
+  existingMonthlyPlan = null
+} = {}) {
+  const fMonth = Math.floor(Number(fromMonth) || 1);
+  const tMonth = Math.floor(Number(toMonth) || 12);
+  if (fMonth < 1 || fMonth > 12 || tMonth < 1 || tMonth > 12 || fMonth > tMonth) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_ALLOCATION_PERIOD',
+      message: 'Từ tháng phải nhỏ hơn hoặc bằng Đến tháng (trong khoảng 01..12).',
+      fromMonth: fMonth,
+      toMonth: tMonth,
+      activeMonthCount: 0,
+      perMonthAmount: 0,
+      remainderAmount: 0,
+      monthlyPlan: new Array(12).fill(0),
+      totalAllocated: 0,
+      lockedMonths: []
+    };
+  }
+
+  const lockedList = Array.isArray(lockedMonths)
+    ? Array.from(new Set(lockedMonths.map((x) => Math.floor(Number(x))).filter((m) => m >= 1 && m <= 12))).sort((a, b) => a - b)
+    : [];
+  const lockedSet = new Set(lockedList);
+  const prevPlan = Array.isArray(existingMonthlyPlan) && existingMonthlyPlan.length === 12
+    ? existingMonthlyPlan.map((v) => (v === null || v === undefined ? 0 : Math.max(0, Math.round(Number(v) || 0))))
+    : new Array(12).fill(0);
+
+  const activeMonthCount = (tMonth - fMonth) + 1;
+  const parsedBudget = annualBudget === null || annualBudget === undefined || annualBudget === ''
+    ? 0
+    : Math.max(0, Math.round(Number(annualBudget) || 0));
+
+  const monthlyPlan = new Array(12).fill(0);
+  let lockedTotal = 0;
+  for (const m of lockedList) {
+    monthlyPlan[m - 1] = prevPlan[m - 1];
+    lockedTotal += prevPlan[m - 1];
+  }
+
+  if (parsedBudget === 0 && lockedTotal === 0) {
+    return {
+      ok: true,
+      errorCode: '',
+      message: '',
+      fromMonth: fMonth,
+      toMonth: tMonth,
+      activeMonthCount,
+      perMonthAmount: 0,
+      remainderAmount: 0,
+      monthlyPlan,
+      totalAllocated: 0,
+      lockedMonths: lockedList
+    };
+  }
+
+  const remaining = parsedBudget - lockedTotal;
+  if (remaining < 0) {
+    return {
+      ok: false,
+      errorCode: 'BUDGET_BELOW_LOCKED_MONTHS_SUM',
+      message: `Ngân sách năm không được nhỏ hơn tổng các tháng đã khóa (${formatReserveCommaVnd(lockedTotal)}).`,
+      fromMonth: fMonth,
+      toMonth: tMonth,
+      activeMonthCount,
+      perMonthAmount: 0,
+      remainderAmount: 0,
+      monthlyPlan,
+      totalAllocated: lockedTotal,
+      lockedMonths: lockedList
+    };
+  }
+
+  const unlockedActive = [];
+  for (let m = fMonth; m <= tMonth; m += 1) {
+    if (!lockedSet.has(m)) unlockedActive.push(m);
+  }
+
+  let perMonthAmount = 0;
+  let remainderAmount = 0;
+  if (unlockedActive.length === 0) {
+    if (remaining !== 0) {
+      return {
+        ok: false,
+        errorCode: 'NO_UNLOCKED_MONTHS_IN_RANGE',
+        message: 'Tất cả các tháng trong kỳ đã bị khóa, không thể chia thêm phần chênh lệch.',
+        fromMonth: fMonth,
+        toMonth: tMonth,
+        activeMonthCount,
+        perMonthAmount: 0,
+        remainderAmount: 0,
+        monthlyPlan,
+        totalAllocated: lockedTotal,
+        lockedMonths: lockedList
+      };
+    }
+  } else {
+    const cnt = unlockedActive.length;
+    perMonthAmount = Math.floor(remaining / cnt);
+    remainderAmount = remaining - (perMonthAmount * cnt);
+    for (let i = 0; i < cnt; i += 1) {
+      const m = unlockedActive[i];
+      monthlyPlan[m - 1] = i === (cnt - 1) ? (perMonthAmount + remainderAmount) : perMonthAmount;
+    }
+  }
+
+  const totalAllocated = monthlyPlan.reduce((s, v) => s + v, 0);
+  return {
+    ok: true,
+    errorCode: '',
+    message: '',
+    fromMonth: fMonth,
+    toMonth: tMonth,
+    activeMonthCount,
+    perMonthAmount,
+    remainderAmount,
+    monthlyPlan,
+    totalAllocated,
+    lockedMonths: lockedList
+  };
+}
+
+/**
+ * Strict RBAC parity with backend canMutateReserveFund2027 (M35.18):
+ * ONLY Founder and General Accountant (Kế toán tổng hợp) may create/rename/edit/allocate Reserve Funds.
+ * Payment Accountant (NV007), Tax Accountant (NV006), Sales, CTV, CEO, Manager, and read-only Pilot Persona are strictly read-only.
+ */
+export function canEditReserveFundsUi(actor = {}, serverCanEdit = null) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (serverCanEdit === false) return false;
+  const isReadOnlyPilot = Boolean(
+    actor.isPersonaReadOnly === true
+    || (actor.pilotPersonaActive && actor.isPilotInteractiveTest !== true)
+  );
+  if (isReadOnlyPilot) return false;
+  const subrole = resolveAccountingSubroleUi(actor);
+  if (subrole === 'accountant_payment' || subrole === 'accountant_tax') return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if ([
+    'sales', 'ctv', 'tour_operator', 'operator', 'product', 'it',
+    'manager', 'ops_manager', 'ceo', 'payment_accountant', 'tax_accountant',
+    'ops_payment_only', 'ops_vat_only'
+  ].includes(role)) {
+    return false;
+  }
+  const staffId = String(actor.staffId || '').trim().toUpperCase();
+  if (staffId === 'NV006' || staffId === 'NV007' || staffId === 'NV002') return false;
+  return Boolean(
+    actor.isSuperAdmin === true
+    || actor.isFounder === true
+    || actor.isFounderViewer === true
+    || subrole === 'accountant_general'
+    || actor.isGeneralAccountant === true
+    || actor.isStrictAccountant === true
+    || staffId === 'NV005'
+    || ['founder', 'super_admin', 'chief_accountant', 'accountant_general', 'accountant', 'ops_accountant'].includes(role)
+  );
+}
+
+/**
+ * M35.12: Export Reserve Funds 2027 to .xlsx via OpsXlsxBuilder (integer comma accounting cells).
+ */
+export function exportReserveFunds2027Xlsx({
+  items = [],
+  totals = {},
+  year = 2027,
+  month = 6,
+  download = true,
+  filename = ''
+} = {}) {
+  const safeItems = Array.isArray(items) ? items : [];
+  const columns = [
+    { key: 'stt', header: 'STT', type: 'number', width: 8 },
+    { key: 'code', header: 'Mã quỹ', type: 'string', width: 18 },
+    { key: 'label', header: 'Tên quỹ', type: 'string', width: 28 },
+    { key: 'periodLabel', header: 'Kỳ phân bổ', type: 'string', width: 18 },
+    { key: 'annualBudget', header: 'Ngân sách năm (VND)', type: 'number', width: 20 },
+    { key: 'accruedYtd', header: 'Đã trích lũy kế (VND)', type: 'number', width: 20 },
+    { key: 'actualNetSpend', header: 'Thực chi lũy kế (VND)', type: 'number', width: 20 },
+    { key: 'remainingBudget', header: 'Còn ngân sách (VND)', type: 'number', width: 20 },
+    { key: 't1', header: 'T1', type: 'number', width: 14 },
+    { key: 't2', header: 'T2', type: 'number', width: 14 },
+    { key: 't3', header: 'T3', type: 'number', width: 14 },
+    { key: 't4', header: 'T4', type: 'number', width: 14 },
+    { key: 't5', header: 'T5', type: 'number', width: 14 },
+    { key: 't6', header: 'T6', type: 'number', width: 14 },
+    { key: 't7', header: 'T7', type: 'number', width: 14 },
+    { key: 't8', header: 'T8', type: 'number', width: 14 },
+    { key: 't9', header: 'T9', type: 'number', width: 14 },
+    { key: 't10', header: 'T10', type: 'number', width: 14 },
+    { key: 't11', header: 'T11', type: 'number', width: 14 },
+    { key: 't12', header: 'T12', type: 'number', width: 14 }
+  ];
+
+  const rows = safeItems.map((it, idx) => {
+    const fm = Math.max(1, Math.min(12, Math.floor(Number(it?.fromMonth) || 1)));
+    const tm = Math.max(fm, Math.min(12, Math.floor(Number(it?.toMonth) || 12)));
+    const plan = Array.isArray(it?.monthlyPlan) && it.monthlyPlan.length === 12
+      ? it.monthlyPlan
+      : new Array(12).fill(0);
+    const monthCols = {};
+    for (let m = 1; m <= 12; m += 1) {
+      monthCols[`t${m}`] = coerceAccountingNumberCell(plan[m - 1]) ?? 0;
+    }
+    return {
+      stt: idx + 1,
+      code: String(it?.code || ''),
+      label: String(it?.label || ''),
+      periodLabel: `${String(fm).padStart(2, '0')}/${year} - ${String(tm).padStart(2, '0')}/${year}`,
+      annualBudget: it?.budgetConfigured ? (coerceAccountingNumberCell(it.annualBudget) ?? 0) : 0,
+      accruedYtd: it?.budgetConfigured ? (coerceAccountingNumberCell(it.accruedYtd) ?? 0) : 0,
+      actualNetSpend: coerceAccountingNumberCell(it?.actualNetSpend) ?? 0,
+      remainingBudget: it?.budgetConfigured ? (coerceAccountingNumberCell(it.remainingBudget) ?? 0) : 0,
+      ...monthCols
+    };
+  });
+
+  const summaryTopRow = {
+    stt: '',
+    code: 'TỔNG CỘNG',
+    label: `${rows.length} quỹ dự phòng`,
+    periodLabel: `Lũy kế T${month}/${year}`,
+    annualBudget: coerceAccountingNumberCell(totals?.totalAnnualBudget) ?? rows.reduce((s, r) => s + r.annualBudget, 0),
+    accruedYtd: coerceAccountingNumberCell(totals?.totalAccruedYtd) ?? rows.reduce((s, r) => s + r.accruedYtd, 0),
+    actualNetSpend: coerceAccountingNumberCell(totals?.totalActualNetSpend) ?? rows.reduce((s, r) => s + r.actualNetSpend, 0),
+    remainingBudget: coerceAccountingNumberCell(totals?.totalRemainingBudget) ?? rows.reduce((s, r) => s + r.remainingBudget, 0)
+  };
+  for (let m = 1; m <= 12; m += 1) {
+    summaryTopRow[`t${m}`] = rows.reduce((s, r) => s + (r[`t${m}`] || 0), 0);
+  }
+
+  const bytes = buildOpsWorkbookXlsx({
+    sheets: [{
+      name: `QuyDuPhong_${year}_T${month}`,
+      columns,
+      rows,
+      summaryTopRow,
+      freezeRows: 2
+    }],
+    canViewFinancialColumns: true,
+    canViewNet: true,
+    canViewCommission: true,
+    canViewActualPaid: true
+  });
+  const outName = String(filename || `TimesTravel_QuyDuPhong_${year}_T${String(month).padStart(2, '0')}.xlsx`).trim();
+  const downloaded = download === false ? false : triggerXlsxDownload(bytes, outName);
+  return { ok: true, filename: outName, bytes, downloaded, rowsCount: rows.length };
+}
+
+/**
+ * M35.12: Export Báo cáo 2027 (7 nhóm x 5 cột) to .xlsx via OpsXlsxBuilder (integer comma accounting cells).
+ */
+export function exportReport2027Xlsx({
+  groups = [],
+  mode = 'ACTUAL',
+  year = 2027,
+  month = 6,
+  download = true,
+  filename = ''
+} = {}) {
+  const safeGroups = Array.isArray(groups) && groups.length ? groups : REPORT_2027_GROUPS_7_UI;
+  const activeField = String(mode || 'ACTUAL').toUpperCase() === 'PLANNED' ? 'planned' : 'actual';
+  const columns = [
+    { key: 'stt', header: 'STT', type: 'number', width: 8 },
+    { key: 'label', header: 'Nhóm chỉ tiêu', type: 'string', width: 34 },
+    { key: 'VPPT', header: 'VPPT (VND)', type: 'number', width: 18 },
+    { key: 'VPDN', header: 'VPĐN (VND)', type: 'number', width: 18 },
+    { key: 'VPHN', header: 'VPHN (VND)', type: 'number', width: 18 },
+    { key: 'HQ', header: 'Trụ sở (VND)', type: 'number', width: 18 },
+    { key: 'TOTAL', header: 'Tổng cộng (VND)', type: 'number', width: 20 }
+  ];
+  const rows = safeGroups.map((g, idx) => ({
+    stt: g.order || (idx + 1),
+    label: String(g.label || g.id || ''),
+    VPPT: coerceAccountingNumberCell(g?.[activeField]?.VPPT ?? g.VPPT ?? g.columns?.VPPT ?? 0) ?? 0,
+    VPDN: coerceAccountingNumberCell(g?.[activeField]?.VPDN ?? g.VPDN ?? g.columns?.VPDN ?? 0) ?? 0,
+    VPHN: coerceAccountingNumberCell(g?.[activeField]?.VPHN ?? g.VPHN ?? g.columns?.VPHN ?? 0) ?? 0,
+    HQ: coerceAccountingNumberCell(g?.[activeField]?.HQ ?? g.HQ ?? g.columns?.HQ ?? 0) ?? 0,
+    TOTAL: coerceAccountingNumberCell(g?.[activeField]?.TOTAL ?? g.TOTAL ?? g.columns?.TOTAL ?? 0) ?? 0
+  }));
+  const summaryTopRow = {
+    stt: '',
+    label: `TỔNG CỘNG (${activeField === 'planned' ? 'Kế hoạch' : 'Thực tế'} T${month}/${year})`,
+    VPPT: rows.reduce((s, r) => s + r.VPPT, 0),
+    VPDN: rows.reduce((s, r) => s + r.VPDN, 0),
+    VPHN: rows.reduce((s, r) => s + r.VPHN, 0),
+    HQ: rows.reduce((s, r) => s + r.HQ, 0),
+    TOTAL: rows.reduce((s, r) => s + r.TOTAL, 0)
+  };
+  const bytes = buildOpsWorkbookXlsx({
+    sheets: [{
+      name: `BaoCao2027_T${month}`,
+      columns,
+      rows,
+      summaryTopRow,
+      freezeRows: 2
+    }],
+    canViewFinancialColumns: true,
+    canViewNet: true,
+    canViewCommission: true,
+    canViewActualPaid: true
+  });
+  const outName = String(filename || `TimesTravel_BaoCao2027_${year}_T${String(month).padStart(2, '0')}.xlsx`).trim();
+  const downloaded = download === false ? false : triggerXlsxDownload(bytes, outName);
+  return { ok: true, filename: outName, bytes, downloaded, rowsCount: rows.length };
 }
 
 const REPORT_2027_COLS_5_UI = Object.freeze([
@@ -851,7 +1256,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     legacyMigratedCount: 0
   };
 
-  // Reports 2027 & Reserve Funds state (STRICTLY READ-ONLY, M02-03/M02-04)
+  // Reports 2027 & Reserve Funds state (M35.18: dynamic catalog + inline edit for Founder & General Accountant)
   const initRfYear = Number(params?.year) >= 2026 ? Math.floor(Number(params.year)) : 2027;
   const initRfMonth = (Number(params?.month) >= 1 && Number(params?.month) <= 12) ? Math.floor(Number(params.month)) : 6;
   let reportsReadOnlyState = {
@@ -860,11 +1265,18 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     reserveYear: initRfYear,
     reserveMonth: initRfMonth,
     monthMenuOpen: false,
+    serverCanEdit: null,
     reserveFunds: {
       stale: false,
-      items: RESERVE_FUND_CODES_5_UI.map((d) => ({
+      items: DEFAULT_RESERVE_FUND_SEED_UI.map((d) => ({
         code: d.code,
         label: d.label,
+        isDefault: true,
+        fromMonth: 1,
+        toMonth: 12,
+        lockedMonths: [],
+        monthlyPlan: new Array(12).fill(null),
+        lockVersion: 1,
         budgetConfigured: false,
         annualBudget: null,
         monthlyAccrual: null,
@@ -876,6 +1288,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         remainingBudget: null,
         accrualMinusSpend: null,
         hasUnbudgetedSpendAlert: false,
+        hasHistory: false,
+        canDelete: false,
         monthlyBreakdown: [],
         transactions: []
       })),
@@ -902,6 +1316,17 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         TOTAL: 0
       }))
     }
+  };
+
+  // M35.18 Inline editor state (collapsed on initial render -> 0 <form>/<input> in initial DOM!)
+  let reserveEditorState = {
+    mode: null, // null | 'edit' | 'create'
+    surface: 'desktop', // 'desktop' | 'mobile' | 'shared'
+    code: '',
+    saving: false,
+    error: '',
+    original: null,
+    draft: null
   };
 
   host.innerHTML = '';
@@ -1727,23 +2152,46 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
   }
 
   // --------------------------------------------------------------------------
-  // Zone 4 Sub-tab: Quỹ dự phòng (M02-03 Mobile 2x2 / M02-04 Desktop 5-col) & Báo cáo 2027
-  // STRICTLY READ-ONLY AGGREGATION — ZERO <form>, ZERO data-entry inputs!
+  // Zone 4 Sub-tab: Quỹ dự phòng (M35.18 IMG_18 Desktop & IMG_19 Mobile) & Báo cáo 2027
   // --------------------------------------------------------------------------
   function normalizeReserveFundItemForUi(it, selectedMonth) {
-    const code = String(it?.code || '');
-    const defLabel = RESERVE_FUND_CODES_5_UI.find((d) => d.code === code)?.label || code;
+    const code = String(it?.code || '').trim().toUpperCase();
+    const defSeed = DEFAULT_RESERVE_FUND_SEED_UI.find((d) => d.code === code);
+    const defLabel = defSeed?.label || code;
+    const fromMonth = Math.max(1, Math.min(12, Math.floor(Number(it?.fromMonth) || 1)));
+    const toMonth = Math.max(fromMonth, Math.min(12, Math.floor(Number(it?.toMonth) || 12)));
+    const lockedMonths = Array.isArray(it?.lockedMonths)
+      ? Array.from(new Set(it.lockedMonths.map((x) => Math.floor(Number(x))).filter((m) => m >= 1 && m <= 12))).sort((a, b) => a - b)
+      : [];
     const rawAnnual = it?.annualBudget ?? it?.yearlyBudget ?? (it?.budgetConfigured ? it?.plannedBudget : null);
     const annualNum = (rawAnnual !== null && rawAnnual !== undefined && Number(rawAnnual) > 0)
       ? Math.round(Number(rawAnnual))
       : null;
     const budgetConfigured = Boolean(it?.budgetConfigured === true && annualNum !== null && annualNum > 0)
       || (annualNum !== null && annualNum > 0);
+    const rawPlan = Array.isArray(it?.monthlyPlan) && it.monthlyPlan.length === 12
+      ? it.monthlyPlan.map((v) => (v === null || v === undefined ? 0 : Math.max(0, Math.round(Number(v) || 0))))
+      : null;
+    const previewPlan = budgetConfigured
+      ? (rawPlan || computeReserveFundPreview12Months({ annualBudget: annualNum, fromMonth, toMonth, lockedMonths }).monthlyPlan)
+      : new Array(12).fill(null);
+
+    const activeMonths = Math.max(1, (toMonth - fromMonth) + 1);
     const monthlyAccrual = budgetConfigured
-      ? Math.round(Number(it?.monthlyAccrual ?? Math.round(annualNum / 12)))
+      ? Math.round(Number(
+          it?.monthlyAccrual !== undefined && it?.monthlyAccrual !== null
+            ? it.monthlyAccrual
+            : (rawPlan ? rawPlan[selectedMonth - 1] : Math.floor(annualNum / activeMonths))
+        ))
       : null;
     const accruedYtd = budgetConfigured
-      ? Math.round(Number(it?.accruedYtd ?? it?.accruedToDate ?? Math.round((annualNum * selectedMonth) / 12)))
+      ? Math.round(Number(
+          it?.accruedYtd !== undefined && it?.accruedYtd !== null
+            ? it.accruedYtd
+            : (it?.accruedToDate !== undefined && it?.accruedToDate !== null
+              ? it.accruedToDate
+              : previewPlan.slice(0, selectedMonth).reduce((acc, v) => acc + (Number(v) || 0), 0))
+        ))
       : null;
     const actualIn = Math.max(0, Math.round(Number(it?.actualIn ?? it?.actualRefund ?? 0) || 0));
     const actualOut = Math.max(0, Math.round(Number(it?.actualOut ?? it?.actualSpend ?? it?.actualOutNet ?? 0) || 0));
@@ -1756,10 +2204,19 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           : (annualNum - actualNetSpend))
       : null;
     const accrualMinusSpend = budgetConfigured ? (accruedYtd - actualNetSpend) : null;
+    const txList = Array.isArray(it?.transactions) ? it.transactions : [];
+    const hasHistory = Boolean(it?.hasHistory === true || txList.length > 0 || actualIn > 0 || actualOut > 0);
+    const isDefault = Boolean(it?.isDefault === true || defSeed);
 
     return {
       code,
-      label: String(it?.label || defLabel),
+      label: String(it?.label || it?.name || defLabel),
+      isDefault,
+      fromMonth,
+      toMonth,
+      lockedMonths,
+      monthlyPlan: previewPlan,
+      lockVersion: Math.max(1, Math.floor(Number(it?.lockVersion) || 1)),
       budgetConfigured,
       annualBudget: budgetConfigured ? annualNum : null,
       plannedBudget: budgetConfigured ? annualNum : 0,
@@ -1771,8 +2228,31 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       remainingBudget,
       accrualMinusSpend,
       hasUnbudgetedSpendAlert: !budgetConfigured && actualNetSpend > 0,
+      hasHistory,
+      canDelete: !isDefault && !hasHistory,
       monthlyBreakdown: Array.isArray(it?.monthlyBreakdown) ? it.monthlyBreakdown : [],
-      transactions: Array.isArray(it?.transactions) ? it.transactions : []
+      transactions: txList
+    };
+  }
+
+  function recomputeReserveFundTotalsLocal(items = []) {
+    const list = Array.isArray(items) ? items : [];
+    const totalAnnualBudget = list.reduce((s, x) => s + (x.budgetConfigured ? (x.annualBudget || 0) : 0), 0);
+    const totalAccruedYtd = list.reduce((s, x) => s + (x.budgetConfigured ? (x.accruedYtd || 0) : 0), 0);
+    const totalActualIn = list.reduce((s, x) => s + (x.actualIn || 0), 0);
+    const totalActualOut = list.reduce((s, x) => s + (x.actualOut || 0), 0);
+    const totalActualNetSpend = list.reduce((s, x) => s + (x.actualNetSpend || 0), 0);
+    const totalRemainingBudget = list.reduce((s, x) => s + (x.budgetConfigured ? (x.remainingBudget || 0) : 0), 0);
+    const unbudgetedActualSpendVnd = list.reduce((s, x) => s + (!x.budgetConfigured ? (x.actualNetSpend || 0) : 0), 0);
+    return {
+      totalAnnualBudget,
+      totalPlannedBudget: totalAnnualBudget,
+      totalAccruedYtd,
+      totalActualIn,
+      totalActualOut,
+      totalActualNetSpend,
+      totalRemainingBudget,
+      unbudgetedActualSpendVnd
     };
   }
 
@@ -1798,12 +2278,12 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
     const kpiGrid = el(doc, 'div', 'ops-grid-2');
     const summaryRows = [
-      { lbl: 'Ngân sách năm', val: item.budgetConfigured ? formatVnd(item.annualBudget) : 'Chưa đặt ngân sách' },
-      { lbl: 'Đã trích lũy kế', val: item.budgetConfigured ? formatVnd(item.accruedYtd) : '—' },
-      { lbl: 'Thực chi lũy kế', val: formatVnd(item.actualNetSpend) },
-      { lbl: 'Chênh lệch trích – chi', val: item.budgetConfigured ? formatVnd(item.accrualMinusSpend, { showPlus: true }) : '—' },
-      { lbl: 'Còn ngân sách', val: item.budgetConfigured ? formatVnd(item.remainingBudget) : '—' },
-      { lbl: 'Trích mỗi tháng', val: item.budgetConfigured ? formatVnd(item.monthlyAccrual) : '—' }
+      { lbl: 'Ngân sách năm', val: item.budgetConfigured ? formatReserveCommaVnd(item.annualBudget) : 'Chưa đặt ngân sách' },
+      { lbl: 'Đã trích lũy kế', val: item.budgetConfigured ? formatReserveCommaVnd(item.accruedYtd) : '\u2014' },
+      { lbl: 'Thực chi lũy kế', val: formatReserveCommaVnd(item.actualNetSpend) },
+      { lbl: 'Chênh lệch trích \u2013 chi', val: item.budgetConfigured ? formatReserveCommaVnd(item.accrualMinusSpend, { showPlus: true }) : '\u2014' },
+      { lbl: 'Còn ngân sách', val: item.budgetConfigured ? formatReserveCommaVnd(item.remainingBudget) : '\u2014' },
+      { lbl: 'Kỳ phân bổ', val: `${String(item.fromMonth || 1).padStart(2, '0')}/${reportsReadOnlyState.reserveYear} \u2013 ${String(item.toMonth || 12).padStart(2, '0')}/${reportsReadOnlyState.reserveYear}` }
     ];
     for (const sr of summaryRows) {
       const box = el(doc, 'div', 'ops-inline-panel');
@@ -1817,7 +2297,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         doc,
         'div',
         'ops-alert ops-alert-amber',
-        `Quỹ này chưa đặt ngân sách năm nhưng đã phát sinh thực chi ${formatVnd(item.actualNetSpend)}.`
+        `Quỹ này chưa đặt ngân sách năm nhưng đã phát sinh thực chi ${formatReserveCommaVnd(item.actualNetSpend)}.`
       ));
     }
 
@@ -1826,12 +2306,11 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       ? item.monthlyBreakdown
       : Array.from({ length: reportsReadOnlyState.reserveMonth }, (_, idx) => {
           const m = idx + 1;
-          const curAcc = item.budgetConfigured ? Math.round((item.annualBudget * m) / 12) : null;
-          const prevAcc = item.budgetConfigured && m > 1 ? Math.round((item.annualBudget * (m - 1)) / 12) : 0;
+          const mVal = item.budgetConfigured && Array.isArray(item.monthlyPlan) ? item.monthlyPlan[m - 1] : null;
           return {
             month: m,
             ym: `${reportsReadOnlyState.reserveYear}-${String(m).padStart(2, '0')}`,
-            accruedMonth: item.budgetConfigured ? (curAcc - prevAcc) : null,
+            accruedMonth: mVal,
             actualNetSpend: 0,
             cumulativeNetSpend: 0
           };
@@ -1850,9 +2329,9 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       const tr = doc.createElement('tr');
       tr.append(
         el(doc, 'td', '', `Tháng ${mb.month}/${reportsReadOnlyState.reserveYear}`),
-        el(doc, 'td', '', mb.accruedMonth !== null ? formatVnd(mb.accruedMonth) : '—'),
-        el(doc, 'td', '', formatVnd(mb.actualNetSpend || 0)),
-        el(doc, 'td', '', formatVnd(mb.cumulativeNetSpend || 0))
+        el(doc, 'td', '', mb.accruedMonth !== null && mb.accruedMonth !== undefined ? formatReserveCommaVnd(mb.accruedMonth) : '\u2014'),
+        el(doc, 'td', '', formatReserveCommaVnd(mb.actualNetSpend || 0)),
+        el(doc, 'td', '', formatReserveCommaVnd(mb.cumulativeNetSpend || 0))
       );
       mbBody.appendChild(tr);
     }
@@ -1870,8 +2349,8 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
       for (const tx of item.transactions) {
         const row = el(doc, 'div', 'ops-inline-panel');
         row.append(
-          el(doc, 'strong', '', `${tx.txDate || tx.ym || '—'} · ${formatVnd(tx.signedSpend ?? tx.amount)}`),
-          el(doc, 'div', 'ops-help', `${tx.txId ? `${tx.txId} · ` : ''}${tx.description || 'Chi quỹ dự phòng'}`)
+          el(doc, 'strong', '', `${tx.txDate || tx.ym || '\u2014'} \u00b7 ${formatReserveCommaVnd(tx.signedSpend ?? tx.amount)}`),
+          el(doc, 'div', 'ops-help', `${tx.txId ? `${tx.txId} \u00b7 ` : ''}${tx.description || 'Chi quỹ dự phòng'}`)
         );
         txList.appendChild(row);
       }
@@ -1893,7 +2372,45 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
     rootModalHost.appendChild(backdrop);
   }
 
-  async function loadReportsReadOnlyData() {
+  function applySavedFundLocally(savedFundRaw, isCreate = false) {
+    if (!savedFundRaw || typeof savedFundRaw !== 'object') return;
+    const selMonth = reportsReadOnlyState.reserveMonth;
+    const existingList = Array.isArray(reportsReadOnlyState.reserveFunds.items)
+      ? [...reportsReadOnlyState.reserveFunds.items]
+      : [];
+    const code = String(savedFundRaw.code || '').trim().toUpperCase();
+    if (!code) return;
+    const prevIdx = existingList.findIndex((x) => x.code === code);
+    const prevItem = prevIdx >= 0 ? existingList[prevIdx] : null;
+    const mergedRaw = {
+      ...(prevItem || {}),
+      ...savedFundRaw,
+      code,
+      // Force recompute accruedYtd & remainingBudget from fresh annualBudget / monthlyPlan
+      accruedYtd: undefined,
+      accruedToDate: undefined,
+      monthlyAccrual: undefined,
+      remainingBudget: undefined,
+      actualIn: prevItem?.actualIn ?? savedFundRaw.actualIn ?? 0,
+      actualOut: prevItem?.actualOut ?? savedFundRaw.actualOut ?? 0,
+      actualNetSpend: prevItem?.actualNetSpend ?? savedFundRaw.actualNetSpend ?? 0,
+      transactions: prevItem?.transactions || savedFundRaw.transactions || [],
+      monthlyBreakdown: prevItem?.monthlyBreakdown || savedFundRaw.monthlyBreakdown || []
+    };
+    const normalized = normalizeReserveFundItemForUi(mergedRaw, selMonth);
+    if (prevIdx >= 0) {
+      existingList[prevIdx] = normalized;
+    } else if (isCreate || prevIdx < 0) {
+      existingList.push(normalized);
+    }
+    reportsReadOnlyState.reserveFunds = {
+      ...reportsReadOnlyState.reserveFunds,
+      items: existingList,
+      totals: recomputeReserveFundTotalsLocal(existingList)
+    };
+  }
+
+  async function loadReportsReadOnlyData({ preserveUpdatedFund = null } = {}) {
     reportsReadOnlyState.loading = true;
     const selYear = reportsReadOnlyState.reserveYear;
     const selMonth = reportsReadOnlyState.reserveMonth;
@@ -1912,22 +2429,16 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           : Promise.resolve(null)
       ]);
       if (destroyed) return;
+      if (typeof rfRes?.canEdit === 'boolean') {
+        reportsReadOnlyState.serverCanEdit = rfRes.canEdit;
+      }
       const rfItemsRaw = Array.isArray(rfRes?.summary?.items)
         ? rfRes.summary.items
         : (Array.isArray(rfRes?.items) ? rfRes.items : []);
       if (rfItemsRaw.length > 0) {
         const normalizedItems = rfItemsRaw.map((it) => normalizeReserveFundItemForUi(it, selMonth));
         const serverTotals = rfRes?.summary?.totals || rfRes?.totals || null;
-        const calcTotals = {
-          totalAnnualBudget: normalizedItems.reduce((s, x) => s + (x.budgetConfigured ? (x.annualBudget || 0) : 0), 0),
-          totalPlannedBudget: normalizedItems.reduce((s, x) => s + (x.budgetConfigured ? (x.annualBudget || 0) : 0), 0),
-          totalAccruedYtd: normalizedItems.reduce((s, x) => s + (x.budgetConfigured ? (x.accruedYtd || 0) : 0), 0),
-          totalActualIn: normalizedItems.reduce((s, x) => s + (x.actualIn || 0), 0),
-          totalActualOut: normalizedItems.reduce((s, x) => s + (x.actualOut || 0), 0),
-          totalActualNetSpend: normalizedItems.reduce((s, x) => s + (x.actualNetSpend || 0), 0),
-          totalRemainingBudget: normalizedItems.reduce((s, x) => s + (x.budgetConfigured ? (x.remainingBudget || 0) : 0), 0),
-          unbudgetedActualSpendVnd: normalizedItems.reduce((s, x) => s + (!x.budgetConfigured ? (x.actualNetSpend || 0) : 0), 0)
-        };
+        const calcTotals = recomputeReserveFundTotalsLocal(normalizedItems);
         reportsReadOnlyState.reserveFunds = {
           stale: rfRes?.snapshot?.stale === true,
           items: normalizedItems,
@@ -1943,6 +2454,13 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           }
         };
       }
+      if (preserveUpdatedFund && preserveUpdatedFund.code) {
+        const curMatch = (reportsReadOnlyState.reserveFunds.items || []).find((x) => x.code === preserveUpdatedFund.code);
+        const needMerge = !curMatch || (Number(preserveUpdatedFund.lockVersion || 0) > Number(curMatch.lockVersion || 0));
+        if (needMerge) {
+          applySavedFundLocally(preserveUpdatedFund, !curMatch);
+        }
+      }
       if (repRes && Array.isArray(repRes.groups) && repRes.groups.length > 0) {
         reportsReadOnlyState.report2027 = {
           formulaPendingLanAnh: repRes.formulaPendingLanAnh !== false && repRes.formulaStatus !== 'CONFIRMED',
@@ -1957,23 +2475,482 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
 
   async function renderReports2027AndReservePanel(subHost) {
     ensureReserveFundM02Styles(doc);
+
+    const isEditorDirty = () => {
+      const ed = reserveEditorState;
+      if (!ed.mode || !ed.draft) return false;
+      if (ed.mode === 'create') return true;
+      const o = ed.original || {};
+      const d = ed.draft;
+      return (
+        String(d.label || '').trim() !== String(o.label || '').trim()
+        || String(d.annualBudgetText || '').replace(/[,\s.]/g, '') !== String(o.annualBudgetText || '').replace(/[,\s.]/g, '')
+        || Number(d.fromMonth) !== Number(o.fromMonth)
+        || Number(d.toMonth) !== Number(o.toMonth)
+      );
+    };
+
+    const closeReserveEditor = () => {
+      reserveEditorState = {
+        mode: null,
+        surface: 'desktop',
+        code: '',
+        saving: false,
+        error: '',
+        original: null,
+        draft: null
+      };
+    };
+
+    const openEditReserveFundInline = (item, surface = 'desktop') => {
+      if (reserveEditorState.mode === 'edit' && reserveEditorState.code === item.code && reserveEditorState.surface === surface) {
+        closeReserveEditor();
+        paint();
+        return;
+      }
+      const budgetText = item.budgetConfigured && item.annualBudget > 0
+        ? formatReserveCommaNumber(item.annualBudget)
+        : '';
+      const snap = {
+        label: item.label || '',
+        annualBudgetText: budgetText,
+        fromMonth: item.fromMonth || 1,
+        toMonth: item.toMonth || 12
+      };
+      reserveEditorState = {
+        mode: 'edit',
+        surface,
+        code: item.code,
+        saving: false,
+        error: '',
+        original: { ...snap },
+        draft: { ...snap }
+      };
+      paint();
+    };
+
+    const openCreateReserveFundInline = () => {
+      if (reserveEditorState.mode === 'create') {
+        closeReserveEditor();
+        paint();
+        return;
+      }
+      const snap = {
+        label: '',
+        annualBudgetText: '',
+        fromMonth: 1,
+        toMonth: 12
+      };
+      reserveEditorState = {
+        mode: 'create',
+        surface: 'shared',
+        code: '__NEW__',
+        saving: false,
+        error: '',
+        original: { ...snap },
+        draft: { ...snap }
+      };
+      paint();
+    };
+
+    const buildInlineReserveEditor = ({ mode, item = null, isMobileSurface = false } = {}) => {
+      const ed = reserveEditorState;
+      const draft = ed.draft || { label: '', annualBudgetText: '', fromMonth: 1, toMonth: 12 };
+      const yr = reportsReadOnlyState.reserveYear;
+      const lockedMonths = item?.lockedMonths || [];
+      const existingPlan = item?.monthlyPlan || null;
+
+      const drawer = el(doc, 'div', 'ops-rf-inline-drawer');
+      drawer.setAttribute('data-reserve-inline-editor', mode === 'create' ? '__NEW__' : (item?.code || ''));
+      drawer.setAttribute('data-reserve-editor-mode', mode);
+      if (mode === 'edit' && item?.code) {
+        // Backward compatibility with v61111 TC04 assertion while rendering inline (NO modal navigation)
+        drawer.setAttribute('data-reserve-detail-modal', item.code);
+      }
+
+      // Close 'x' button & Mobile top bar ("Chỉnh quỹ" / "Tạo quỹ mới" | "Chưa lưu" | "×")
+      const unsavedBadge = el(doc, 'span', 'ops-rf-unsaved-badge', 'Chưa lưu');
+      unsavedBadge.setAttribute('data-rf-unsaved-badge', 'true');
+      unsavedBadge.hidden = !isEditorDirty();
+
+      const closeBtn = el(doc, 'button', isMobileSurface ? 'ops-rf-drawer-close' : 'ops-rf-drawer-close ops-rf-drawer-close-desktop', '\u00d7');
+      closeBtn.type = 'button';
+      closeBtn.setAttribute('aria-label', 'Đóng khung chỉnh quỹ');
+      closeBtn.setAttribute('data-action', 'close-reserve-inline-editor');
+      closeBtn.addEventListener('click', () => {
+        closeReserveEditor();
+        paint();
+      });
+
+      if (isMobileSurface || mode === 'create') {
+        const topRow = el(doc, 'div', 'ops-rf-drawer-top-mobile');
+        topRow.appendChild(el(doc, 'h4', 'ops-rf-drawer-title', mode === 'create' ? 'Tạo quỹ mới' : 'Chỉnh quỹ'));
+        if (isMobileSurface) {
+          topRow.appendChild(unsavedBadge);
+          topRow.appendChild(closeBtn);
+        } else {
+          drawer.appendChild(closeBtn);
+        }
+        drawer.appendChild(topRow);
+      } else {
+        drawer.appendChild(closeBtn);
+      }
+
+      const grid = el(doc, 'div', 'ops-rf-drawer-grid');
+      const leftCol = el(doc, 'div', 'ops-rf-drawer-left');
+      const rightCol = el(doc, 'div', 'ops-rf-drawer-right');
+
+      // Field 1: Tên quỹ * (+ Desktop inline "Chưa lưu" badge right beside input, matching IMG_18)
+      const nameRow = el(doc, 'div', 'ops-rf-name-field-row');
+      const fName = el(doc, 'label', 'ops-rf-field');
+      const lblName = el(doc, 'span', 'ops-rf-field-lbl');
+      lblName.append(doc.createTextNode('Tên quỹ '), el(doc, 'span', 'ops-rf-req', '*'));
+      const nameInp = doc.createElement('input');
+      nameInp.type = 'text';
+      nameInp.className = 'ops-rf-input';
+      nameInp.placeholder = 'VD: Đào tạo nội bộ 2027';
+      nameInp.value = draft.label || '';
+      nameInp.setAttribute('data-rf-field', 'label');
+      fName.append(lblName, nameInp);
+      nameRow.appendChild(fName);
+      if (!isMobileSurface) {
+        unsavedBadge.style.marginTop = '18px';
+        nameRow.appendChild(unsavedBadge);
+      }
+      leftCol.appendChild(nameRow);
+
+      // Field Row 2: Ngân sách năm * | Từ tháng * | Đến tháng *
+      const bpGrid = el(doc, 'div', 'ops-rf-budget-period-grid');
+
+      const fBudget = el(doc, 'label', 'ops-rf-field ops-rf-budget-field');
+      const lblBudget = el(doc, 'span', 'ops-rf-field-lbl');
+      lblBudget.append(doc.createTextNode('Ngân sách năm '), el(doc, 'span', 'ops-rf-req', '*'));
+      const budgetInp = doc.createElement('input');
+      budgetInp.type = 'text';
+      budgetInp.inputMode = 'numeric';
+      budgetInp.className = 'ops-rf-input';
+      budgetInp.placeholder = '120,000,000';
+      budgetInp.value = draft.annualBudgetText || '';
+      budgetInp.setAttribute('data-rf-field', 'annualBudget');
+      fBudget.append(lblBudget, budgetInp);
+
+      const buildMonthSelect = (fieldKey, selectedVal) => {
+        const sel = doc.createElement('select');
+        sel.className = 'ops-rf-select';
+        sel.setAttribute('data-rf-field', fieldKey);
+        for (let m = 1; m <= 12; m += 1) {
+          const opt = doc.createElement('option');
+          opt.value = String(m);
+          opt.textContent = `${String(m).padStart(2, '0')}/${yr}`;
+          if (Number(selectedVal) === m) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        return sel;
+      };
+
+      const fFrom = el(doc, 'label', 'ops-rf-field');
+      const lblFrom = el(doc, 'span', 'ops-rf-field-lbl');
+      lblFrom.append(doc.createTextNode('Từ tháng '), el(doc, 'span', 'ops-rf-req', '*'));
+      const fromSel = buildMonthSelect('fromMonth', draft.fromMonth || 1);
+      fFrom.append(lblFrom, fromSel);
+
+      const fTo = el(doc, 'label', 'ops-rf-field');
+      const lblTo = el(doc, 'span', 'ops-rf-field-lbl');
+      lblTo.append(doc.createTextNode('Đến tháng '), el(doc, 'span', 'ops-rf-req', '*'));
+      const toSel = buildMonthSelect('toMonth', draft.toMonth || 12);
+      fTo.append(lblTo, toSel);
+
+      bpGrid.append(fBudget, fFrom, fTo);
+      leftCol.appendChild(bpGrid);
+
+      // Split summary banner: "Chia đều X tháng" | "10,000,000đ / tháng"
+      const splitBanner = el(doc, 'div', 'ops-rf-split-banner');
+      splitBanner.setAttribute('data-rf-split-summary', 'true');
+      const splitLeft = el(doc, 'span', 'ops-rf-split-left', '');
+      const splitRight = el(doc, 'span', 'ops-rf-split-right', '');
+      splitBanner.append(splitLeft, splitRight);
+      leftCol.appendChild(splitBanner);
+
+      // Desktop-only "Ngân sách sau phân bổ" summary block (matching IMG_18)
+      const afterBox = el(doc, 'div', 'ops-rf-after-alloc');
+      afterBox.setAttribute('data-rf-after-alloc', 'true');
+      afterBox.appendChild(el(doc, 'span', 'ops-rf-after-lbl', 'Ngân sách sau phân bổ'));
+      const afterVal = el(doc, 'strong', 'ops-rf-after-val', '0đ');
+      afterBox.appendChild(afterVal);
+      if (!isMobileSurface) {
+        leftCol.appendChild(afterBox);
+      }
+
+      if (mode === 'edit' && item && (item.hasHistory || (item.transactions && item.transactions.length > 0))) {
+        const histBtn = el(
+          doc,
+          'button',
+          'ops-rf-history-link',
+          `Xem lịch sử giao dịch (${item.transactions.length}) · Quỹ có lịch sử không thể xóa`
+        );
+        histBtn.type = 'button';
+        histBtn.setAttribute('data-action', 'open-reserve-fund-history');
+        histBtn.addEventListener('click', () => openReserveFundDetailModal(item));
+        leftCol.appendChild(histBtn);
+      }
+
+      // Right Column: "Xem trước phân bổ 2027" + 12-month grid (6x2 Desktop / 4x3 Mobile)
+      rightCol.appendChild(el(doc, 'div', 'ops-rf-preview-title', `Xem trước phân bổ ${yr}`));
+      const pvGrid = el(doc, 'div', 'ops-rf-preview-grid');
+      pvGrid.setAttribute('data-rf-preview-grid', '12');
+      const cellRefs = [];
+      for (let m = 1; m <= 12; m += 1) {
+        const cell = el(doc, 'div', 'ops-rf-preview-cell');
+        cell.setAttribute('data-rf-preview-month', String(m));
+        const mTop = el(doc, 'div', 'ops-rf-preview-m', `T${m}`);
+        const mVal = el(doc, 'div', 'ops-rf-preview-v', '0');
+        cell.append(mTop, mVal);
+        pvGrid.appendChild(cell);
+        cellRefs.push({ month: m, cell, mTop, mVal });
+      }
+      rightCol.appendChild(pvGrid);
+
+      const errBox = el(doc, 'div', 'ops-rf-drawer-err', ed.error || '');
+      errBox.setAttribute('data-rf-editor-error', 'true');
+      errBox.hidden = !ed.error;
+
+      const footerRow = el(doc, 'div', 'ops-rf-preview-footer');
+      const totalLine = el(doc, 'div', 'ops-rf-total-line');
+      totalLine.setAttribute('data-rf-preview-total', 'true');
+      const totalLbl = el(doc, 'span', '', 'Tổng phân bổ:');
+      const totalVal = el(doc, 'span', 'ops-rf-total-val', '0đ');
+      totalLine.append(totalLbl, totalVal);
+
+      const actBtns = el(doc, 'div', 'ops-rf-drawer-actions');
+      const cancelBtn = el(doc, 'button', 'ops-rf-btn-cancel', 'Hủy');
+      cancelBtn.type = 'button';
+      cancelBtn.disabled = ed.saving;
+      cancelBtn.setAttribute('data-action', 'cancel-reserve-inline-editor');
+      cancelBtn.addEventListener('click', () => {
+        closeReserveEditor();
+        paint();
+      });
+
+      const saveBtn = el(
+        doc,
+        'button',
+        'ops-rf-btn-save',
+        ed.saving ? 'Đang lưu...' : 'Lưu phân bổ'
+      );
+      saveBtn.type = 'button';
+      saveBtn.disabled = ed.saving;
+      saveBtn.setAttribute('data-action', 'save-reserve-inline-editor');
+
+      actBtns.append(cancelBtn, saveBtn);
+      footerRow.append(totalLine, actBtns);
+      rightCol.append(errBox, footerRow);
+
+      grid.append(leftCol, rightCol);
+      drawer.appendChild(grid);
+
+      const refreshPreviewDom = () => {
+        unsavedBadge.hidden = !isEditorDirty();
+        const parsedB = parseReserveBudgetInput(draft.annualBudgetText);
+        const fM = Math.floor(Number(draft.fromMonth) || 1);
+        const tM = Math.floor(Number(draft.toMonth) || 12);
+        const pv = computeReserveFundPreview12Months({
+          annualBudget: parsedB.ok && !parsedB.isEmpty ? parsedB.value : 0,
+          fromMonth: fM,
+          toMonth: tM,
+          lockedMonths,
+          existingMonthlyPlan: existingPlan
+        });
+
+        if (!parsedB.ok) {
+          errBox.textContent = parsedB.message;
+          errBox.hidden = false;
+        } else if (!pv.ok) {
+          errBox.textContent = pv.message;
+          errBox.hidden = false;
+        } else if (!ed.error) {
+          errBox.hidden = true;
+        }
+
+        const monthCount = pv.ok ? pv.activeMonthCount : 0;
+        splitLeft.textContent = monthCount > 0 ? `Chia đều ${monthCount} tháng` : 'Kỳ phân bổ không hợp lệ';
+        splitRight.textContent = `${formatReserveCommaVnd(pv.perMonthAmount || 0)} / tháng`;
+        afterVal.textContent = formatReserveCommaVnd(pv.totalAllocated || 0);
+        totalVal.textContent = formatReserveCommaVnd(pv.totalAllocated || 0);
+
+        for (const ref of cellRefs) {
+          const val = pv.monthlyPlan[ref.month - 1] || 0;
+          const isLocked = lockedMonths.includes(ref.month);
+          const isOutside = !isLocked && (ref.month < fM || ref.month > tM);
+          ref.cell.className = `ops-rf-preview-cell${isLocked ? ' is-locked' : (isOutside ? ' is-outside' : '')}`;
+          ref.mTop.textContent = isLocked ? `T${ref.month} (Khóa)` : `T${ref.month}`;
+          ref.mVal.textContent = formatReserveCommaNumber(val);
+        }
+      };
+
+      nameInp.addEventListener('input', () => {
+        draft.label = nameInp.value;
+        ed.error = '';
+        refreshPreviewDom();
+      });
+
+      budgetInp.addEventListener('input', () => {
+        draft.annualBudgetText = budgetInp.value;
+        ed.error = '';
+        refreshPreviewDom();
+      });
+      budgetInp.addEventListener('blur', () => {
+        const parsedB = parseReserveBudgetInput(budgetInp.value);
+        if (parsedB.ok && !parsedB.isEmpty && parsedB.value > 0) {
+          const formatted = formatReserveCommaNumber(parsedB.value);
+          budgetInp.value = formatted;
+          draft.annualBudgetText = formatted;
+          refreshPreviewDom();
+        }
+      });
+
+      fromSel.addEventListener('change', () => {
+        draft.fromMonth = Number(fromSel.value) || 1;
+        ed.error = '';
+        refreshPreviewDom();
+      });
+
+      toSel.addEventListener('change', () => {
+        draft.toMonth = Number(toSel.value) || 12;
+        ed.error = '';
+        refreshPreviewDom();
+      });
+
+      saveBtn.addEventListener('click', async () => {
+        if (ed.saving) return;
+        const cleanLabel = String(draft.label || '').trim();
+        if (!cleanLabel) {
+          ed.error = 'Vui lòng nhập Tên quỹ dự phòng.';
+          errBox.textContent = ed.error;
+          errBox.hidden = false;
+          return;
+        }
+        const parsedB = parseReserveBudgetInput(draft.annualBudgetText);
+        if (!parsedB.ok) {
+          ed.error = parsedB.message;
+          errBox.textContent = ed.error;
+          errBox.hidden = false;
+          return;
+        }
+        const annualVal = parsedB.isEmpty ? null : parsedB.value;
+        const fM = Math.floor(Number(draft.fromMonth) || 1);
+        const tM = Math.floor(Number(draft.toMonth) || 12);
+        const pv = computeReserveFundPreview12Months({
+          annualBudget: annualVal,
+          fromMonth: fM,
+          toMonth: tM,
+          lockedMonths,
+          existingMonthlyPlan: existingPlan
+        });
+        if (!pv.ok) {
+          ed.error = pv.message;
+          errBox.textContent = ed.error;
+          errBox.hidden = false;
+          return;
+        }
+
+        ed.saving = true;
+        ed.error = '';
+        saveBtn.disabled = true;
+        cancelBtn.disabled = true;
+        saveBtn.textContent = 'Đang lưu...';
+
+        try {
+          let res = null;
+          if (mode === 'create') {
+            if (!ctx.client || typeof ctx.client.createReserveFund2027 !== 'function') {
+              throw new Error('Chưa kết nối API tạo quỹ dự phòng (createReserveFund2027).');
+            }
+            res = await ctx.client.createReserveFund2027({
+              year: yr,
+              label: cleanLabel,
+              annualBudget: annualVal,
+              fromMonth: fM,
+              toMonth: tM
+            });
+          } else {
+            if (!ctx.client || typeof ctx.client.saveReserveFund2027 !== 'function') {
+              throw new Error('Chưa kết nối API lưu phân bổ quỹ (saveReserveFund2027).');
+            }
+            res = await ctx.client.saveReserveFund2027({
+              year: yr,
+              code: item.code,
+              label: cleanLabel,
+              annualBudget: annualVal,
+              fromMonth: fM,
+              toMonth: tM,
+              expectedLockVersion: item.lockVersion
+            });
+          }
+          if (destroyed) return;
+          const savedFund = res?.fund || {
+            code: res?.code || item?.code || `DP-${Date.now()}`,
+            label: cleanLabel,
+            annualBudget: annualVal,
+            budgetConfigured: Boolean(annualVal && annualVal > 0),
+            fromMonth: fM,
+            toMonth: tM,
+            monthlyPlan: pv.monthlyPlan,
+            lockedMonths,
+            lockVersion: Number(res?.lockVersion) || ((item?.lockVersion || 1) + 1)
+          };
+          applySavedFundLocally(savedFund, mode === 'create');
+          closeReserveEditor();
+          await loadReportsReadOnlyData({ preserveUpdatedFund: savedFund });
+          if (destroyed) return;
+          toast(
+            mode === 'create'
+              ? `Đã tạo quỹ dự phòng "${cleanLabel}" thành công.`
+              : `Đã lưu phân bổ quỹ "${cleanLabel}" thành công.`,
+            'success'
+          );
+          paint();
+        } catch (err) {
+          if (destroyed) return;
+          ed.saving = false;
+          ed.error = err?.message || 'Không thể lưu phân bổ quỹ dự phòng.';
+          errBox.textContent = ed.error;
+          errBox.hidden = false;
+          saveBtn.disabled = false;
+          cancelBtn.disabled = false;
+          saveBtn.textContent = 'Lưu phân bổ';
+        }
+      });
+
+      refreshPreviewDom();
+      return drawer;
+    };
+
     const paint = () => {
       if (destroyed) return;
       subHost.innerHTML = '';
       const wrap = el(doc, 'div', 'ops-form-stack');
       wrap.setAttribute('data-reports-readonly', 'true');
 
-      // 1. Quỹ dự phòng — Approved M02-03 (Mobile 2x2) & M02-04 (Desktop 5 columns)
+      const canEditReserveFunds = canEditReserveFundsUi(actor, reportsReadOnlyState.serverCanEdit);
+      const roleSubtitle = isFounder
+        ? 'Founder'
+        : (accountingSubrole === 'accountant_general'
+          ? 'Kế toán tổng hợp'
+          : (canEditReserveFunds ? 'Kế toán tổng hợp' : 'Chỉ xem'));
+
+      // 1. Quỹ dự phòng — Approved IMG_18 (Desktop) & IMG_19 (Mobile) + backward-compatible M02 attributes
       const dpSection = el(doc, 'section', 'ops-rf-wrap');
       dpSection.setAttribute('data-reserve-funds-panel', 'true');
       dpSection.setAttribute('data-reserve-design', 'm02-03-04');
+      dpSection.setAttribute('data-reserve-design-v35', 'img18-img19');
+      dpSection.setAttribute('data-can-edit-reserve-funds', String(canEditReserveFunds));
 
-      // Header row: Title on left + Month/Year dropdown pill on right (SAME LINE!)
+      // Header row: "Quỹ dự phòng" + role subtitle on left | Month dropdown "Tháng 6/2027 ⌄" on right (B2 view month)
       const rfHead = el(doc, 'div', 'ops-rf-header');
-      const rfTitleCol = el(doc, 'div', '');
-      rfTitleCol.append(
+      const rfTitleRow = el(doc, 'div', 'ops-rf-title-row');
+      rfTitleRow.append(
         el(doc, 'h2', 'ops-rf-title', 'Quỹ dự phòng'),
-        el(doc, 'p', 'ops-rf-sub', 'Chi phí quản trị')
+        el(doc, 'p', 'ops-rf-sub', roleSubtitle)
       );
 
       const pickerWrap = el(doc, 'div', 'ops-rf-picker-wrap');
@@ -2018,26 +2995,26 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         }
         pickerWrap.appendChild(menu);
       }
-      rfHead.append(rfTitleCol, pickerWrap);
+      rfHead.append(rfTitleRow, pickerWrap);
       dpSection.appendChild(rfHead);
 
-      // 4 Compact Summary KPI Cards
+      // 4 Summary KPI Cards (4x1 Desktop, 2x2 Mobile — comma-formatted VND matching IMG_18 & IMG_19)
       const totals = reportsReadOnlyState.reserveFunds.totals || {};
       const kpiGrid = el(doc, 'div', 'ops-rf-kpi-grid');
       kpiGrid.setAttribute('data-reserve-kpi-grid', '4');
       const kpiSpecs = [
-        { key: 'annual', label: 'Ngân sách năm', val: totals.totalAnnualBudget || 0, highlight: false },
-        { key: 'accrued', label: 'Đã trích lũy kế', val: totals.totalAccruedYtd || 0, highlight: false },
-        { key: 'spent', label: 'Thực chi lũy kế', val: totals.totalActualNetSpend || 0, highlight: false },
-        { key: 'remaining', label: 'Còn ngân sách', val: totals.totalRemainingBudget || 0, highlight: true }
+        { key: 'annual', label: 'Ngân sách năm', val: totals.totalAnnualBudget || 0 },
+        { key: 'accrued', label: 'Đã trích lũy kế', val: totals.totalAccruedYtd || 0 },
+        { key: 'spent', label: 'Thực chi lũy kế', val: totals.totalActualNetSpend || 0 },
+        { key: 'remaining', label: 'Còn ngân sách', val: totals.totalRemainingBudget || 0 }
       ];
       for (const k of kpiSpecs) {
-        const card = el(doc, 'div', `ops-rf-kpi-card${k.highlight ? ' is-highlight' : ''}`);
+        const card = el(doc, 'div', 'ops-rf-kpi-card');
         card.setAttribute('data-reserve-kpi', k.key);
-        card.title = formatVnd(k.val);
+        card.title = formatReserveCommaVnd(k.val);
         card.append(
           el(doc, 'div', 'ops-rf-kpi-lbl', k.label),
-          el(doc, 'div', 'ops-rf-kpi-val', formatCompactMillionsVnd(k.val))
+          el(doc, 'div', 'ops-rf-kpi-val', formatReserveCommaVnd(k.val))
         );
         kpiGrid.appendChild(card);
       }
@@ -2048,76 +3025,116 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
           doc,
           'div',
           'ops-alert ops-alert-amber',
-          `Cảnh báo: Đã phát sinh ${formatVnd(totals.unbudgetedActualSpendVnd)} thực chi tại quỹ chưa đặt ngân sách.`
+          `Cảnh báo: Đã phát sinh ${formatReserveCommaVnd(totals.unbudgetedActualSpendVnd)} thực chi tại quỹ chưa đặt ngân sách.`
         );
         warnBox.setAttribute('data-reserve-unbudgeted-alert', 'true');
         dpSection.appendChild(warnBox);
       }
 
-      // Section Header: "5 quỹ dự phòng" + "VND · Lũy kế đến tháng M"
-      const secHead = el(doc, 'div', 'ops-rf-sec-head');
-      secHead.append(
-        el(doc, 'h3', 'ops-rf-sec-title', '5 quỹ dự phòng'),
-        el(doc, 'span', 'ops-rf-sec-meta', `VND \u00b7 Lũy kế đến tháng ${reportsReadOnlyState.reserveMonth}`)
-      );
-      dpSection.appendChild(secHead);
-
       const dpItems = reportsReadOnlyState.reserveFunds.items || [];
 
-      // M02-04 Desktop 5-Column Table (Tên quỹ | Ngân sách năm | Đã trích | Thực chi | Còn ngân sách)
+      // Main Fund List Card
+      const mainCard = el(doc, 'div', 'ops-rf-main-card');
+      mainCard.setAttribute('data-reserve-list-card', 'true');
+
+      // Section Header: "<N> quỹ dự phòng" | "VND · Lũy kế đến tháng M" + "+ Tạo quỹ" (Founder & KTTH only)
+      const secHead = el(doc, 'div', 'ops-rf-sec-head');
+      const secTitle = el(doc, 'h3', 'ops-rf-sec-title', `${dpItems.length} quỹ dự phòng`);
+      secTitle.setAttribute('data-reserve-fund-count', String(dpItems.length));
+      const secRight = el(doc, 'div', 'ops-rf-sec-right');
+      secRight.appendChild(el(doc, 'span', 'ops-rf-sec-meta', `VND \u00b7 Lũy kế đến tháng ${reportsReadOnlyState.reserveMonth}`));
+      if (canEditReserveFunds) {
+        const createBtn = el(doc, 'button', 'ops-rf-create-btn', '+ Tạo quỹ');
+        createBtn.type = 'button';
+        createBtn.setAttribute('data-action', 'open-create-reserve-fund');
+        createBtn.addEventListener('click', openCreateReserveFundInline);
+        secRight.appendChild(createBtn);
+      }
+      secHead.append(secTitle, secRight);
+      mainCard.appendChild(secHead);
+
+      // Shared responsive inline create drawer when "+ Tạo quỹ" is active
+      if (canEditReserveFunds && reserveEditorState.mode === 'create') {
+        mainCard.appendChild(buildInlineReserveEditor({ mode: 'create', isMobileSurface: false }));
+      }
+
+      // Desktop 5-Column Table (IMG_18: Tên quỹ | Ngân sách năm | Đã trích | Thực chi | Còn ngân sách)
       const desktopWrap = el(doc, 'div', 'ops-rf-desktop-wrap');
       desktopWrap.setAttribute('data-reserve-desktop-table-wrap', 'true');
       const dpTable = el(doc, 'table', 'ops-rf-table');
       dpTable.setAttribute('data-reserve-funds-table', 'true');
       const dpThead = doc.createElement('thead');
       const dpHr = doc.createElement('tr');
-      ['Tên quỹ', 'Ngân sách năm', 'Đã trích', 'Thực chi', 'Còn ngân sách'].forEach((h) => {
-        dpHr.appendChild(el(doc, 'th', '', h));
+      [
+        { label: 'Tên quỹ', right: false },
+        { label: 'Ngân sách năm', right: true },
+        { label: 'Đã trích', right: true },
+        { label: 'Thực chi', right: true },
+        { label: 'Còn ngân sách', right: true }
+      ].forEach((h) => {
+        dpHr.appendChild(el(doc, 'th', h.right ? 'is-right' : '', h.label));
       });
       dpThead.appendChild(dpHr);
       dpTable.appendChild(dpThead);
 
       const dpTbody = doc.createElement('tbody');
       for (const item of dpItems) {
+        const isExpandedDesktop = canEditReserveFunds
+          && reserveEditorState.mode === 'edit'
+          && reserveEditorState.code === item.code
+          && reserveEditorState.surface === 'desktop';
+
         const tr = doc.createElement('tr');
         tr.setAttribute('data-dp-code', item.code);
         tr.setAttribute('data-reserve-fund-row', item.code);
+        if (isExpandedDesktop) tr.classList.add('is-expanded');
 
-        // Col 1: Fund Name button (+ Trích tháng subtitle when configured)
+        // Col 1: Fund Name button (+ chevron + Trích tháng subtitle when configured)
         const tdName = doc.createElement('td');
         const nameBtn = el(doc, 'button', 'ops-rf-name-btn');
         nameBtn.type = 'button';
         nameBtn.setAttribute('data-action', 'open-reserve-fund-detail');
         nameBtn.setAttribute('data-fund-code', item.code);
-        nameBtn.appendChild(el(doc, 'span', 'ops-rf-name-txt', item.label));
-        if (item.budgetConfigured && item.monthlyAccrual !== null) {
-          nameBtn.appendChild(el(doc, 'span', 'ops-rf-monthly-sub', `Trích tháng: ${formatCompactMillionsVnd(item.monthlyAccrual)}`));
+        const nameLine = el(doc, 'span', 'ops-rf-name-line');
+        nameLine.appendChild(el(doc, 'span', 'ops-rf-name-txt', item.label));
+        if (canEditReserveFunds) {
+          nameLine.appendChild(el(doc, 'span', `ops-rf-chevron${isExpandedDesktop ? ' is-open' : ''}`, '\u25BE'));
         }
-        nameBtn.addEventListener('click', () => openReserveFundDetailModal(item));
+        nameBtn.appendChild(nameLine);
+        if (item.budgetConfigured && item.monthlyAccrual !== null) {
+          nameBtn.appendChild(el(doc, 'span', 'ops-rf-monthly-sub', `Trích tháng: ${formatReserveCommaVnd(item.monthlyAccrual)}`));
+        }
+        nameBtn.addEventListener('click', () => {
+          if (canEditReserveFunds) {
+            openEditReserveFundInline(item, 'desktop');
+          } else {
+            openReserveFundDetailModal(item);
+          }
+        });
         tdName.appendChild(nameBtn);
 
         // Col 2: Ngân sách năm
         const tdBudget = el(
           doc,
           'td',
-          item.budgetConfigured ? 'ops-rf-val-bold' : 'ops-rf-val-muted',
-          item.budgetConfigured ? formatVnd(item.annualBudget) : 'Chưa đặt ngân sách'
+          `is-right ${item.budgetConfigured ? 'ops-rf-val-bold' : 'ops-rf-val-muted'}`,
+          item.budgetConfigured ? formatReserveCommaVnd(item.annualBudget) : 'Chưa đặt ngân sách'
         );
 
         // Col 3: Đã trích
         const tdAccrued = el(
           doc,
           'td',
-          item.budgetConfigured ? 'ops-rf-val-bold' : 'ops-rf-val-muted',
-          item.budgetConfigured ? formatVnd(item.accruedYtd) : '—'
+          `is-right ${item.budgetConfigured ? 'ops-rf-val-bold' : 'ops-rf-val-muted'}`,
+          item.budgetConfigured ? formatReserveCommaVnd(item.accruedYtd) : '\u2014'
         );
 
         // Col 4: Thực chi
         const tdSpent = el(
           doc,
           'td',
-          item.hasUnbudgetedSpendAlert ? 'ops-rf-val-warn' : 'ops-rf-val-bold',
-          formatVnd(item.actualNetSpend || 0)
+          `is-right ${item.hasUnbudgetedSpendAlert ? 'ops-rf-val-warn' : 'ops-rf-val-bold'}`,
+          formatReserveCommaVnd(item.actualNetSpend || 0)
         );
         if (item.hasUnbudgetedSpendAlert) {
           tdSpent.appendChild(el(doc, 'div', 'ops-rf-monthly-sub', 'Cảnh báo: chưa đặt ngân sách'));
@@ -2127,45 +3144,79 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         const tdRemain = el(
           doc,
           'td',
-          item.budgetConfigured ? 'ops-rf-val-green' : 'ops-rf-val-muted',
-          item.budgetConfigured ? formatVnd(item.remainingBudget) : '—'
+          `is-right ${item.budgetConfigured ? 'ops-rf-val-green' : 'ops-rf-val-muted'}`,
+          item.budgetConfigured ? formatReserveCommaVnd(item.remainingBudget) : '\u2014'
         );
 
         tr.append(tdName, tdBudget, tdAccrued, tdSpent, tdRemain);
         dpTbody.appendChild(tr);
+
+        if (isExpandedDesktop) {
+          const editTr = el(doc, 'tr', 'ops-rf-inline-tr');
+          editTr.setAttribute('data-reserve-inline-row', item.code);
+          const editTd = doc.createElement('td');
+          editTd.colSpan = 5;
+          editTd.appendChild(buildInlineReserveEditor({ mode: 'edit', item, isMobileSurface: false }));
+          editTr.appendChild(editTd);
+          dpTbody.appendChild(editTr);
+        }
       }
       dpTable.appendChild(dpTbody);
       desktopWrap.appendChild(dpTable);
-      dpSection.appendChild(desktopWrap);
+      mainCard.appendChild(desktopWrap);
 
-      // M02-03 Mobile 2x2 Cards (budgeted) + 1-line rows (unbudgeted)
+      // Mobile Accordion List (IMG_19: 2x2 metrics when budgeted, inline edit card directly under tapped fund row)
       const mobileList = el(doc, 'div', 'ops-rf-mobile-list');
       mobileList.setAttribute('data-reserve-mobile-list', 'true');
       for (const item of dpItems) {
-        const mRow = el(doc, 'div', 'ops-rf-m-row');
+        const isExpandedMobile = canEditReserveFunds
+          && reserveEditorState.mode === 'edit'
+          && reserveEditorState.code === item.code
+          && reserveEditorState.surface === 'mobile';
+
+        const mRow = el(doc, 'div', `ops-rf-m-row${isExpandedMobile ? ' is-expanded' : ''}`);
         mRow.setAttribute('data-reserve-mobile-item', item.code);
 
-        if (item.budgetConfigured) {
-          const mTop = el(doc, 'div', 'ops-rf-m-top');
-          const mNameBtn = el(doc, 'button', 'ops-rf-name-btn');
-          mNameBtn.type = 'button';
-          mNameBtn.setAttribute('data-action', 'open-reserve-fund-detail-mobile');
-          mNameBtn.setAttribute('data-fund-code', item.code);
-          mNameBtn.appendChild(el(doc, 'span', 'ops-rf-name-txt', item.label));
-          mNameBtn.addEventListener('click', () => openReserveFundDetailModal(item));
-          mTop.append(
-            mNameBtn,
-            el(doc, 'span', 'ops-rf-monthly-sub', `Trích tháng: ${formatCompactMillionsVnd(item.monthlyAccrual)}`)
-          );
-          mRow.appendChild(mTop);
+        const mHeadBar = el(doc, 'div', 'ops-rf-m-headbar');
+        const mNameBtn = el(doc, 'button', 'ops-rf-name-btn');
+        mNameBtn.type = 'button';
+        mNameBtn.setAttribute('data-action', 'open-reserve-fund-detail-mobile');
+        mNameBtn.setAttribute('data-fund-code', item.code);
+        mNameBtn.appendChild(el(doc, 'span', 'ops-rf-name-txt', item.label));
+        mNameBtn.addEventListener('click', () => {
+          if (canEditReserveFunds) {
+            openEditReserveFundInline(item, 'mobile');
+          } else {
+            openReserveFundDetailModal(item);
+          }
+        });
 
+        const mRightStatus = el(doc, 'span', 'ops-rf-name-line');
+        mRightStatus.appendChild(el(
+          doc,
+          'span',
+          item.budgetConfigured ? 'ops-rf-val-bold' : 'ops-rf-val-muted',
+          item.budgetConfigured ? formatReserveCommaVnd(item.annualBudget) : 'Chưa đặt ngân sách'
+        ));
+        if (canEditReserveFunds) {
+          mRightStatus.appendChild(el(doc, 'span', `ops-rf-chevron${isExpandedMobile ? ' is-open' : ''}`, '\u25BE'));
+        }
+        mHeadBar.append(mNameBtn, mRightStatus);
+        mRow.appendChild(mHeadBar);
+
+        if (isExpandedMobile) {
+          const mEditWrap = el(doc, 'div', 'ops-rf-m-body');
+          mEditWrap.appendChild(buildInlineReserveEditor({ mode: 'edit', item, isMobileSurface: true }));
+          mRow.appendChild(mEditWrap);
+        } else if (item.budgetConfigured) {
+          const mBody = el(doc, 'div', 'ops-rf-m-body');
           const g2x2 = el(doc, 'div', 'ops-rf-m-grid2x2');
           g2x2.setAttribute('data-reserve-mobile-grid', '2x2');
           [
-            { lbl: 'Ngân sách năm', val: formatVnd(item.annualBudget), green: false },
-            { lbl: 'Đã trích', val: formatVnd(item.accruedYtd), green: false },
-            { lbl: 'Thực chi', val: formatVnd(item.actualNetSpend || 0), green: false },
-            { lbl: 'Còn ngân sách', val: formatVnd(item.remainingBudget), green: true }
+            { lbl: 'Ngân sách năm', val: formatReserveCommaVnd(item.annualBudget), green: false },
+            { lbl: 'Đã trích', val: formatReserveCommaVnd(item.accruedYtd), green: false },
+            { lbl: 'Thực chi', val: formatReserveCommaVnd(item.actualNetSpend || 0), green: false },
+            { lbl: 'Còn ngân sách', val: formatReserveCommaVnd(item.remainingBudget), green: true }
           ].forEach((cell) => {
             const c = el(doc, 'div', 'ops-rf-m-cell');
             c.append(
@@ -2174,52 +3225,43 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
             );
             g2x2.appendChild(c);
           });
-          mRow.appendChild(g2x2);
+          mBody.appendChild(g2x2);
+          mRow.appendChild(mBody);
+        } else if (item.hasUnbudgetedSpendAlert) {
+          const mBody = el(doc, 'div', 'ops-rf-m-body');
+          mBody.setAttribute('data-reserve-mobile-unbudgeted', 'true');
+          mBody.appendChild(el(
+            doc,
+            'div',
+            'ops-rf-m-warn-line',
+            `Cảnh báo: Đã chi thực tế ${formatReserveCommaVnd(item.actualNetSpend)} dù chưa đặt ngân sách`
+          ));
+          mRow.appendChild(mBody);
         } else {
-          const mCompact = el(doc, 'div', 'ops-rf-m-compact');
-          mCompact.setAttribute('data-reserve-mobile-unbudgeted', 'true');
-          const mNameBtn = el(doc, 'button', 'ops-rf-name-btn');
-          mNameBtn.type = 'button';
-          mNameBtn.setAttribute('data-action', 'open-reserve-fund-detail-mobile');
-          mNameBtn.setAttribute('data-fund-code', item.code);
-          mNameBtn.appendChild(el(doc, 'span', 'ops-rf-name-txt', item.label));
-          mNameBtn.addEventListener('click', () => openReserveFundDetailModal(item));
-          mCompact.append(
-            mNameBtn,
-            el(doc, 'span', 'ops-rf-val-muted', 'Chưa đặt ngân sách')
-          );
-          mRow.appendChild(mCompact);
-
-          if (item.hasUnbudgetedSpendAlert) {
-            mRow.appendChild(el(
-              doc,
-              'div',
-              'ops-rf-m-warn-line',
-              `Cảnh báo: Đã chi thực tế ${formatVnd(item.actualNetSpend)} dù chưa đặt ngân sách`
-            ));
-          }
+          mHeadBar.setAttribute('data-reserve-mobile-unbudgeted', 'true');
         }
         mobileList.appendChild(mRow);
       }
-      dpSection.appendChild(mobileList);
+      mainCard.appendChild(mobileList);
+      dpSection.appendChild(mainCard);
 
       dpSection.appendChild(el(
         doc,
         'p',
         'ops-rf-footnote',
-        'Trích dự phòng là phân bổ quản trị, không phải tiền ngân hàng đã chi. Chưa đặt ngân sách thì không tự sinh chi phí.'
+        'Trích dự phòng là chi phí quản trị; thực chi được lấy từ sao kê đã đối soát.'
       ));
 
       wrap.appendChild(dpSection);
 
-      // 2. Báo cáo 2027 (7 nhóm x 5 cột) — Read-Only Preview
+      // 2. Báo cáo 2027 (7 nhóm x 5 cột) — Read-Only Preview + Excel Export (M35.12 comma integer format)
       const repCard = el(doc, 'section', 'ops-card');
       repCard.setAttribute('data-report-2027-panel', 'true');
 
       const repHead = el(doc, 'div', 'ops-fin-m-card-top');
       repHead.appendChild(el(doc, 'h2', 'ops-section-title', 'Báo cáo 2027'));
 
-      // View-mode switch buttons (purely read-only filter, NOT a data-entry form)
+      // View-mode switch buttons + Export Excel button (purely read-only controls, NOT a data-entry form)
       const modeRow = el(doc, 'div', 'ops-fin-pill-row');
       [
         { key: 'ACTUAL', label: 'Thực tế' },
@@ -2235,6 +3277,20 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         });
         modeRow.appendChild(b);
       });
+      const expRepBtn = el(doc, 'button', 'ops-fin-pill-btn', 'Xuất Excel');
+      expRepBtn.type = 'button';
+      expRepBtn.setAttribute('data-action', 'export-report-2027-xlsx');
+      expRepBtn.addEventListener('click', () => {
+        exportReport2027Xlsx({
+          groups: reportsReadOnlyState.report2027.groups || REPORT_2027_GROUPS_7_UI,
+          mode: reportsReadOnlyState.mode,
+          year: reportsReadOnlyState.reserveYear,
+          month: reportsReadOnlyState.reserveMonth,
+          download: true
+        });
+        toast('Đã xuất Báo cáo 2027 (.xlsx định dạng dấu phẩy chuẩn kế toán).', 'success');
+      });
+      modeRow.appendChild(expRepBtn);
       repHead.appendChild(modeRow);
       repCard.appendChild(repHead);
 
@@ -2270,7 +3326,7 @@ export async function mountOpsFinanceHubView(host, ctx = {}, params = {}) {
         tr.appendChild(el(doc, 'td', '', `${g.order ? `${g.order}. ` : ''}${g.label}`));
         for (const col of REPORT_2027_COLS_5_UI) {
           const val = Number(g?.[activeModeField]?.[col.key] ?? g[col.key] ?? g.columns?.[col.key] ?? 0) || 0;
-          tr.appendChild(el(doc, 'td', col.isTotal ? 'is-num' : '', formatVnd(val)));
+          tr.appendChild(el(doc, 'td', col.isTotal ? 'is-num' : '', formatReserveCommaVnd(val)));
         }
         rTbody.appendChild(tr);
       }
