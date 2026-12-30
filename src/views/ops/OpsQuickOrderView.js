@@ -33,9 +33,12 @@ import {
   selectEligibleProgram,
   createLookupSequencer
 } from '../../utils/OpsRoomPriceLookup.js';
-import { extractVerifiedSupplierEmails } from '../../utils/OpsSupplierPicker.js';
+import {
+  extractVerifiedSupplierEmails,
+  normalizeSupplierCcText
+} from '../../utils/OpsSupplierPicker.js';
 import { parseStrictVndInput, formatVndNumberDots } from '../../utils/CurrencyMarkupInput.js';
-import { canOpenOrderPaymentQrUi, openOrderPaymentQrModal } from '../../utils/OpsVietQr.js';
+import { canOpenOrderPaymentQrUi, mountInlineOrderPaymentQr } from '../../utils/OpsVietQr.js';
 import {
   normalizeBedConfigsForRoomLine,
   collapseLegacyFlatRoomLinesToCategoryBlocks,
@@ -1271,24 +1274,8 @@ function formatQuickVnd(amount) {
   return `${sign}${digits}đ`;
 }
 
-const STRICT_QUICK_EMAIL_RE_T30 = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-
 export function normalizeSupplierCcSemicolonT30(rawCc, primaryTo = '') {
-  const toNorm = String(primaryTo || '').trim().toLowerCase();
-  const parts = Array.isArray(rawCc)
-    ? rawCc.flatMap((v) => String(v ?? '').split(/[;,\r\n]+/))
-    : String(rawCc ?? '').split(/[;,\r\n]+/);
-  const seen = new Set();
-  const valid = [];
-  for (const part of parts) {
-    const clean = String(part || '').trim().toLowerCase();
-    if (!clean || !STRICT_QUICK_EMAIL_RE_T30.test(clean)) continue;
-    if (toNorm && clean === toNorm) continue;
-    if (seen.has(clean)) continue;
-    seen.add(clean);
-    valid.push(clean);
-  }
-  return valid.join('; ');
+  return normalizeSupplierCcText(rawCc, primaryTo);
 }
 
 function parseQuickSupplierCc(raw, primaryTo = '') {
@@ -6749,7 +6736,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       if (emailInfo.verified) {
         const badge = mkEl('span', 'ops-v58-verified-meta');
         badge.setAttribute('data-supplier-verified-badge', 'true');
-        badge.append(makeVerifiedCheckSvg(doc), doc.createTextNode('NCC đã xác minh'));
+        const badgeText = emailInfo.statusLabel === 'Chốt theo Sales' ? 'Chốt theo Sales' : 'NCC đã xác minh';
+        badge.append(makeVerifiedCheckSvg(doc), doc.createTextNode(badgeText));
         supMetaLine.appendChild(badge);
         supMetaLine.style.color = '#0F5E4D';
       } else {
@@ -6779,12 +6767,14 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     const emailInfo = resolveVerifiedSupplierEmailsV58(sup);
     if (emailInfo.verified) {
       state.verifiedSupplierEmail = emailInfo.to;
+      state.verifiedSupplierEmailStatusLabel = emailInfo.statusLabel || 'Đã xác minh';
       state.bookingEmail = emailInfo.to;
       const ccText = normalizeSupplierCcSemicolonT30(emailInfo.ccList, emailInfo.to);
       state.verifiedSupplierCc = parseQuickSupplierCc(ccText, emailInfo.to);
       state.supplierCcText = state.verifiedSupplierCc.join('; ');
     } else {
       state.verifiedSupplierEmail = '';
+      state.verifiedSupplierEmailStatusLabel = '';
       state.bookingEmail = '';
       state.verifiedSupplierCc = [];
       state.supplierCcText = '';
@@ -6831,7 +6821,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         const emailInfo = resolveVerifiedSupplierEmailsV58(s);
         btn.append(
           mkEl('span', 'ops-combo-title', s.name || s.supplierName || code),
-          mkEl('span', 'ops-combo-meta', [loc, code, emailInfo.verified ? 'Email đã xác minh' : emailInfo.statusLabel].filter(Boolean).join(' · '))
+          mkEl('span', 'ops-combo-meta', [loc, code, emailInfo.statusLabel].filter(Boolean).join(' · '))
         );
         btn.addEventListener('mousedown', (ev) => {
           ev.preventDefault();
@@ -7143,7 +7133,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
     syncQuickEmailActionsVisibility();
     if (state.verifiedSupplierEmail && state.bookingEmail.toLowerCase() === state.verifiedSupplierEmail.toLowerCase()) {
       const ccNote = state.verifiedSupplierCc.length ? ` (+${state.verifiedSupplierCc.length} CC)` : '';
-      emailStatusTag.textContent = `Đã xác minh${ccNote}`;
+      const verifiedStatusLbl = state.verifiedSupplierEmailStatusLabel || 'Đã xác minh';
+      emailStatusTag.textContent = `${verifiedStatusLbl}${ccNote}`;
       emailStatusTag.style.color = '#0F5E4D';
     } else if (state.bookingEmail) {
       emailStatusTag.textContent = 'Nhập tay cho đơn này';
@@ -7355,7 +7346,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
           if (ei.verified) {
             const b = mkEl('span', 'ops-v58-verified-meta');
             b.setAttribute('data-supplier-verified-badge', 'true');
-            b.append(makeVerifiedCheckSvg(doc), doc.createTextNode('NCC đã xác minh'));
+            const badgeText = ei.statusLabel === 'Chốt theo Sales' ? 'Chốt theo Sales' : 'NCC đã xác minh';
+            b.append(makeVerifiedCheckSvg(doc), doc.createTextNode(badgeText));
             sSupMeta.appendChild(b);
           } else {
             sSupMeta.textContent = [svc.supplierCode, ei.statusLabel].filter(Boolean).join(' \u00b7 ');
@@ -7427,7 +7419,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
             const ei = resolveVerifiedSupplierEmailsV58(s);
             b.append(
               mkEl('span', 'ops-combo-title', s.name || s.supplierName || s.supplierCode || ''),
-              mkEl('span', 'ops-combo-meta', [s.region || s.location || '', s.supplierCode || '', ei.verified ? 'Email đã xác minh' : ei.statusLabel].filter(Boolean).join(' \u00b7 '))
+              mkEl('span', 'ops-combo-meta', [s.region || s.location || '', s.supplierCode || '', ei.statusLabel].filter(Boolean).join(' \u00b7 '))
             );
             b.addEventListener('mousedown', (ev) => {
               ev.preventDefault();
@@ -7921,7 +7913,17 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   const mAdjustment = mkMetric('Giảm giá / điều chỉnh', 'data-summary-adjustment-total', '0đ');
 
   const mReceivable = mkMetric('Tổng phải thu', 'data-receivable-value', 'Chưa đủ giá', 'ops-v58-metric-crimson');
+  mReceivable.col.classList.add('ops-v58-metric-receivable-qr');
   const receivableValue = mReceivable.val;
+
+  const quickInlineQrTriggerBtn = mkEl('button', 'ops-qv10-inline-qr-trigger', 'Tạo QR');
+  quickInlineQrTriggerBtn.type = 'button';
+  quickInlineQrTriggerBtn.setAttribute('data-action', 'toggle-quick-inline-qr');
+  quickInlineQrTriggerBtn.setAttribute('aria-expanded', 'false');
+  quickInlineQrTriggerBtn.disabled = isPersonaReadOnly;
+  const quickInlineQrTriggerWrap = mkEl('div', 'ops-qv10-inline-qr-trigger-row');
+  quickInlineQrTriggerWrap.appendChild(quickInlineQrTriggerBtn);
+  mReceivable.col.appendChild(quickInlineQrTriggerWrap);
 
   const mPayable = mkMetric('Tổng phải chi', 'data-summary-payable-total', 'Chờ NET');
   const payableTotalVal = mPayable.val;
@@ -7976,7 +7978,103 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
 
   actionsStack.append(cancelBtn, saveOnlyBtn, saveAndEmailBtn);
   summaryFooter.append(footerNoteWrap, actionsStack);
-  summaryCard.append(summaryMetricsGrid, summaryFooter);
+  const quickInlineQrSlot = mkEl('div', 'ops-qv10-inline-qr-slot');
+  quickInlineQrSlot.setAttribute('data-quick-inline-qr-slot', 'true');
+  quickInlineQrSlot.hidden = true;
+
+  let quickInlineQrCtrl = null;
+  let quickInlineQrOpen = false;
+  let quickInlineQrBusy = false;
+
+  function collapseQuickInlineQr() {
+    quickInlineQrOpen = false;
+    if (quickInlineQrCtrl) {
+      try { quickInlineQrCtrl.destroy(); } catch (_) {}
+      quickInlineQrCtrl = null;
+    }
+    quickInlineQrSlot.innerHTML = '';
+    quickInlineQrSlot.hidden = true;
+    quickInlineQrTriggerBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  async function openOrToggleQuickInlineQr({ forceOpen = false } = {}) {
+    if (destroyed || isPersonaReadOnly || quickInlineQrBusy) return;
+    if (quickInlineQrOpen && !forceOpen) {
+      collapseQuickInlineQr();
+      return;
+    }
+    const finNow = computeFinancialSummary();
+    if (!finNow.complete || Math.round(Number(finNow.receivable) || 0) <= 0) {
+      const msg = 'Vui lòng nhập đầy đủ giá bán (> 0đ) trước khi tạo mã QR.';
+      showError(msg);
+      ctx.onToast?.(msg, 'warn');
+      return;
+    }
+
+    quickInlineQrBusy = true;
+    quickInlineQrTriggerBtn.disabled = true;
+    try {
+      if (!state.savedSuccess?.orderCode) {
+        const saveRes = await submitOrder({ openEmailAfter: false, stayForInlineQr: true });
+        if (destroyed || !saveRes?.ok || !state.savedSuccess?.orderCode) return;
+      }
+      const sv = state.savedSuccess;
+      const rawTotal = sv.totalReceivable === null || sv.totalReceivable === undefined
+        ? null
+        : Math.max(0, Math.round(Number(sv.totalReceivable) || 0));
+      const actualReceived = sv.actualReceived !== undefined && sv.actualReceived !== null
+        ? Math.max(0, Math.round(Number(sv.actualReceived) || 0))
+        : (rawTotal === null ? 0 : Math.max(0, rawTotal - (Number(sv.remainingReceivable) || 0)));
+      const qrOrder = {
+        orderCode: sv.orderCode,
+        pricingStatus: sv.pricingStatus || (rawTotal === null ? 'PENDING_PRICE' : ''),
+        totalReceivable: rawTotal,
+        actualReceived,
+        remainingReceivable: rawTotal === null ? 0 : Math.max(0, Math.round(Number(sv.remainingReceivable) || 0)),
+        customerType: resolveQuickPayloadCustomerType()
+      };
+      const qrElig = canOpenOrderPaymentQrUi(qrOrder, { allowOverRemaining: false });
+      if (!qrElig.ok) {
+        ctx.onToast?.(qrElig.message, 'warn');
+        return;
+      }
+      collapseQuickInlineQr();
+      const dataEnv = String(ctx?.bootstrap?.config?.activeDataEnv || 'pilot').toLowerCase();
+      const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
+        || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
+        || [];
+      quickInlineQrSlot.hidden = false;
+      quickInlineQrCtrl = mountInlineOrderPaymentQr({
+        container: quickInlineQrSlot,
+        order: qrOrder,
+        dataEnv,
+        bankAccounts,
+        allowOverRemaining: false,
+        autoGenerate: true,
+        opsClient: ctx.client,
+        payerType: state.customerMode === 'CTV_AGENCY' ? 'CTV' : 'CUSTOMER',
+        touchpoint: 'quick_order',
+        doc,
+        onToast: ctx.onToast,
+        onCollapse: collapseQuickInlineQr
+      });
+      quickInlineQrOpen = true;
+      quickInlineQrTriggerBtn.setAttribute('aria-expanded', 'true');
+    } catch (err) {
+      if (!destroyed) ctx.onToast?.(err?.message || 'Không thể mở khung QR thanh toán.', 'error');
+    } finally {
+      if (!destroyed) {
+        quickInlineQrBusy = false;
+        quickInlineQrTriggerBtn.disabled = isPersonaReadOnly || state.submitting;
+      }
+    }
+  }
+
+  quickInlineQrTriggerBtn.addEventListener('click', () => {
+    openOrToggleQuickInlineQr({ forceOpen: false });
+  });
+
+  summaryCard.append(summaryMetricsGrid, quickInlineQrSlot, summaryFooter);
 
   function syncFinancialUi() {
     const fin = computeFinancialSummary();
@@ -8861,44 +8959,12 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       if (destroyed) return;
       ctx.onToast?.(ok ? `Đã sao chép mã ${sv.orderCode}.` : 'Không sao chép được, vui lòng chép thủ công.', ok ? 'success' : 'warn');
     });
-    qrBtn.addEventListener('click', async () => {
+    qrBtn.addEventListener('click', () => {
       if (!svQrElig.ok) {
         ctx.onToast?.(svQrElig.message, 'warn');
         return;
       }
-      try {
-        if (destroyed) return;
-        const dataEnv = String(ctx?.bootstrap?.config?.activeDataEnv || 'pilot').toLowerCase();
-        const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
-          || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
-          || [];
-        const rawTotal = sv.totalReceivable === null || sv.totalReceivable === undefined
-          ? null
-          : Math.max(0, Math.round(Number(sv.totalReceivable) || 0));
-        const actualReceived = sv.actualReceived !== undefined && sv.actualReceived !== null
-          ? Math.max(0, Math.round(Number(sv.actualReceived) || 0))
-          : (rawTotal === null ? 0 : Math.max(0, rawTotal - (Number(sv.remainingReceivable) || 0)));
-        openOrderPaymentQrModal({
-          order: {
-            orderCode: sv.orderCode,
-            pricingStatus: sv.pricingStatus || (rawTotal === null ? 'PENDING_PRICE' : ''),
-            totalReceivable: rawTotal,
-            actualReceived,
-            remainingReceivable: rawTotal === null ? 0 : sv.remainingReceivable,
-            customerType: resolveQuickPayloadCustomerType()
-          },
-          dataEnv,
-          bankAccounts,
-          allowOverRemaining: false,
-          opsClient: ctx.client,
-          payerType: state.customerMode === 'CTV_AGENCY' ? 'CTV' : 'CUSTOMER',
-          touchpoint: 'quick_order',
-          doc,
-          onToast: ctx.onToast
-        });
-      } catch (err) {
-        ctx.onToast?.(err?.message || 'Không thể mở hộp thoại Tạo QR.', 'error');
-      }
+      openOrToggleQuickInlineQr({ forceOpen: false });
     });
     openBtn.addEventListener('click', () => {
       if (typeof ctx.onOpenOrderDetail === 'function') ctx.onOpenOrderDetail(sv.orderCode);
@@ -9087,8 +9153,8 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
   // ---------------------------------------------------------------------------
   // 11. Submit Order (with [6.1] Strict Catalog Supplier & [6.2] Supplier Vouchers)
   // ---------------------------------------------------------------------------
-  async function submitOrder({ openEmailAfter }) {
-    if (state.submitting) return;
+  async function submitOrder({ openEmailAfter, stayForInlineQr = false }) {
+    if (state.submitting) return { ok: false };
     showError('');
 
     const linkMode = getLinkMode();
@@ -9640,6 +9706,11 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       };
       renderSavedSuccess();
 
+      if (stayForInlineQr) {
+        ctx.onToast?.(`Đã lưu đơn ${orderCode} (Chưa gửi email). Đang mở mã QR thanh toán...`, 'success');
+        return { ok: true, orderCode, savedSuccess: state.savedSuccess };
+      }
+
       if (openEmailAfter) {
         ctx.onToast?.(`Đã tạo đơn ${orderCode}. Mở bản xem trước email.`, 'success');
         ctx.onOpenEmailPreview?.({
@@ -9660,6 +9731,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
       } else {
         ctx.onToast?.(`Đã lưu đơn ${orderCode} (Chưa gửi email).`, 'success');
       }
+      return { ok: true, orderCode, savedSuccess: state.savedSuccess };
     } catch (err) {
       if (!destroyed) {
         const errCode = String(err?.code || err?.payload?.error || '');
@@ -9669,6 +9741,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
         }
         showError(err?.message || 'Không thể lưu đơn. Vui lòng thử lại.');
       }
+      return { ok: false };
     } finally {
       if (!destroyed) {
         state.submitting = false;
@@ -9730,6 +9803,7 @@ function mountQuickOrderInstance(hostEl, ctx, params = {}, hooks = {}) {
 
   return () => {
     destroyed = true;
+    collapseQuickInlineQr();
     clearTimeout(customerSearchTimer);
     clearTimeout(retailSearchTimer);
     clearTimeout(partnerSearchTimer);

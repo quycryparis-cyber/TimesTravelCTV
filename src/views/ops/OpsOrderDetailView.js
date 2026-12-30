@@ -14,7 +14,9 @@ import {
 } from '../../utils/OpsClient.js';
 import {
   mountOpsSupplierPicker,
-  extractVerifiedSupplierEmails
+  extractVerifiedSupplierEmails,
+  getSupplierEmailStatusBadgeLabel,
+  normalizeSupplierCcText
 } from '../../utils/OpsSupplierPicker.js';
 import { bindVndMoneyInput, parseStrictVndInput, formatVndNumberDots } from '../../utils/CurrencyMarkupInput.js';
 import {
@@ -25,7 +27,7 @@ import {
 import { isVoucherPdfExportable } from './OpsVoucherPdf.js';
 import {
   canOpenOrderPaymentQrUi,
-  openOrderPaymentQrModal
+  mountInlineOrderPaymentQr
 } from '../../utils/OpsVietQr.js';
 import {
   SALES_OFFER_HELP_TEXT_MUC_E,
@@ -86,24 +88,8 @@ export function getSupplierEmailFieldLabels(serviceType = '') {
   };
 }
 
-const STRICT_DETAIL_EMAIL_RE_T30 = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-
 export function normalizeSupplierCcSemicolonT30(rawCc, primaryTo = '') {
-  const toNorm = String(primaryTo || '').trim().toLowerCase();
-  const parts = Array.isArray(rawCc)
-    ? rawCc.flatMap((v) => String(v ?? '').split(/[;,\r\n]+/))
-    : String(rawCc ?? '').split(/[;,\r\n]+/);
-  const seen = new Set();
-  const valid = [];
-  for (const part of parts) {
-    const clean = String(part || '').trim().toLowerCase();
-    if (!clean || !STRICT_DETAIL_EMAIL_RE_T30.test(clean)) continue;
-    if (toNorm && clean === toNorm) continue;
-    if (seen.has(clean)) continue;
-    seen.add(clean);
-    valid.push(clean);
-  }
-  return valid.join('; ');
+  return normalizeSupplierCcText(rawCc, primaryTo);
 }
 
 function parseDetailSupplierCc(raw, primaryTo = '') {
@@ -1839,6 +1825,14 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
   let accountingNoteDirty = false;
   let accountingNoteTextareaRef = null;
   let inlineVatOpen = false;
+  let inlineQrOpen = false;
+  let activeInlineQrCtrl = null;
+  function destroyActiveInlineQr() {
+    if (activeInlineQrCtrl) {
+      try { activeInlineQrCtrl.destroy(); } catch (_) {}
+      activeInlineQrCtrl = null;
+    }
+  }
   let inlineVatLoaded = false;
   let inlineVatBusy = false;
   const inlineVatState = {
@@ -4673,6 +4667,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     ensureOrderDetailV688Styles(doc);
     destroyVndControllers(vndControllers);
     destroyInlineDrps();
+    destroyActiveInlineQr();
     if (activeCustomerPickerHandle) {
       try { activeCustomerPickerHandle.destroy(); } catch (_) {}
       activeCustomerPickerHandle = null;
@@ -5650,6 +5645,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       btn.className = btnClass;
       btn.setAttribute('data-action', 'open-payment-qr');
       btn.setAttribute('data-m01-qr-btn', 'true');
+      btn.setAttribute('aria-expanded', inlineQrOpen ? 'true' : 'false');
       if (withIcon) btn.appendChild(createDetailSvgIcon(doc, 'qr'));
       btn.appendChild(doc.createTextNode('Tạo QR'));
       btn.disabled = !initQrElig.ok;
@@ -5657,6 +5653,13 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
         : initQrElig.message;
       btn.addEventListener('click', () => {
+        if (destroyed) return;
+        if (inlineQrOpen) {
+          inlineQrOpen = false;
+          destroyActiveInlineQr();
+          renderAll();
+          return;
+        }
         const curCalc = computeOrderLive(order, items);
         const curRem = curCalc.isPendingPrice ? 0 : computeOrderRemainingReceivable(order, curCalc.totalReceivable);
         if (!curCalc.isPendingPrice && curRem <= 0) {
@@ -5675,28 +5678,50 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           ctx.onToast?.(curQrElig.message, curQrElig.error === 'ORDER_ALREADY_PAID' ? 'info' : 'warn');
           return;
         }
-        try {
-          if (destroyed) return;
-          const dataEnv = String(ctx?.bootstrap?.config?.activeDataEnv || order.dataEnv || 'pilot').toLowerCase();
-          const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
-            || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
-            || [];
-          openOrderPaymentQrModal({
-            order: curQrOrder,
-            dataEnv,
-            bankAccounts,
-            allowOverRemaining: false,
-            opsClient: ctx.client,
-            payerType: normalizeCustomerModeM02(order.customerType) === 'CTV_AGENCY' ? 'CTV' : 'CUSTOMER',
-            touchpoint: 'order_detail',
-            doc,
-            onToast: ctx.onToast
-          });
-        } catch (err) {
-          ctx.onToast?.(err?.message || 'Không thể mở hộp thoại Tạo QR.', 'error');
-        }
+        inlineQrOpen = true;
+        finDetailsExpanded = true;
+        renderAll();
       });
       return btn;
+    }
+
+    function buildInlineOrderPaymentQrSlotEl() {
+      if (!inlineQrOpen || !canShowPaymentQr()) return null;
+      const curCalc = computeOrderLive(order, items);
+      const curRem = curCalc.isPendingPrice ? 0 : computeOrderRemainingReceivable(order, curCalc.totalReceivable);
+      const curQrOrder = {
+        ...order,
+        pricingStatus: curCalc.isPendingPrice ? 'PENDING_PRICE' : 'COMPLETE',
+        totalReceivable: curCalc.isPendingPrice ? null : curCalc.totalReceivable,
+        actualReceived: Math.max(0, Math.round(Number(order.actualReceived) || 0)),
+        remainingReceivable: curRem
+      };
+      const slot = doc.createElement('div');
+      slot.className = 'ops-od-v60-inline-qr-slot';
+      slot.setAttribute('data-order-detail-inline-qr-slot', 'true');
+      const dataEnv = String(ctx?.bootstrap?.config?.activeDataEnv || order.dataEnv || 'pilot').toLowerCase();
+      const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
+        || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
+        || [];
+      activeInlineQrCtrl = mountInlineOrderPaymentQr({
+        container: slot,
+        order: curQrOrder,
+        dataEnv,
+        bankAccounts,
+        allowOverRemaining: false,
+        autoGenerate: true,
+        opsClient: ctx.client,
+        payerType: normalizeCustomerModeM02(order.customerType) === 'CTV_AGENCY' ? 'CTV' : 'CUSTOMER',
+        touchpoint: 'order_detail',
+        doc,
+        onToast: ctx.onToast,
+        onCollapse: () => {
+          inlineQrOpen = false;
+          destroyActiveInlineQr();
+          renderAll();
+        }
+      });
+      return slot;
     }
 
     // === BLOCK 2..N: DỊCH VỤ CARDS (1:1 IMG_30 & IMG_31) + DASHED "+ Thêm dịch vụ" ===
@@ -6302,6 +6327,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       deskStrip.appendChild(actCluster);
       m01FinCard.appendChild(deskStrip);
 
+      const deskInlineQrEl = buildInlineOrderPaymentQrSlotEl();
+      if (deskInlineQrEl) m01FinCard.appendChild(deskInlineQrEl);
+
       // Collapsible Chi tiết thu/chi tray (keeps Đã thu, Tổng NET, & authorized Đã chi / Còn phải chi live in DOM!)
       const deskDetailsBody = doc.createElement('div');
       deskDetailsBody.className = 'ops-od-v59-fin-details-grid';
@@ -6344,7 +6372,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const mobFinDetails = doc.createElement('details');
       mobFinDetails.className = 'ops-od-v59-mob-fin-card';
       mobFinDetails.setAttribute('data-fin-details-drawer', 'true');
-      mobFinDetails.open = Boolean(finDetailsExpanded || inlineVatOpen || supplierPayPanelOpen || editingReceivable);
+      mobFinDetails.open = Boolean(finDetailsExpanded || inlineVatOpen || supplierPayPanelOpen || editingReceivable || inlineQrOpen);
       mobFinDetails.addEventListener('toggle', () => {
         finDetailsExpanded = mobFinDetails.open;
       });
@@ -6430,6 +6458,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       m01QrBtn = buildSingleOrderPaymentQrButton('ops-od-v32-qr-btn', true);
       if (m01QrBtn) remHl.appendChild(m01QrBtn);
       mobFinBody.appendChild(remHl);
+
+      const mobInlineQrEl = buildInlineOrderPaymentQrSlotEl();
+      if (mobInlineQrEl) mobFinBody.appendChild(mobInlineQrEl);
 
       if (showNet) {
         m01TotalNetVal = addM01RowTo(
@@ -7332,7 +7363,14 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       emailSummary.className = 'ops-od-v32-email-summary';
       emailSummary.setAttribute('data-item-email-toggle', item.itemId);
       const sumLbl = doc.createElement('span');
-      sumLbl.textContent = 'Email nhà cung cấp (To / CC)';
+      const matchedSupForEmail = findSupplierForItem(item);
+      const itemEmailStatusLabel = matchedSupForEmail
+        ? getSupplierEmailStatusBadgeLabel(matchedSupForEmail)
+        : String(item.emailStatusLabel || '').trim();
+      sumLbl.textContent = itemEmailStatusLabel
+        ? `Email nhà cung cấp (To / CC) · ${itemEmailStatusLabel}`
+        : 'Email nhà cung cấp (To / CC)';
+      if (itemEmailStatusLabel) sumLbl.setAttribute('data-item-email-status', itemEmailStatusLabel);
       emailSummary.append(sumLbl, createDetailSvgIcon(doc, 'chevron'));
       emailDetails.appendChild(emailSummary);
 
@@ -10268,11 +10306,13 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         item.bookingEmailOverride = '';
         if (pickedSup && pickedEmailInfo?.verified) {
           item.verifiedSupplierEmail = pickedEmailInfo.to;
+          item.emailStatusLabel = pickedEmailInfo.statusLabel || getSupplierEmailStatusBadgeLabel(pickedSup);
           const cleanCcList = parseDetailSupplierCc(normalizeSupplierCcSemicolonT30(pickedEmailInfo.ccList, pickedEmailInfo.to), pickedEmailInfo.to);
           item.bookingCcOverride = cleanCcList.slice();
           item.supplierCc = cleanCcList.slice();
         } else {
           item.verifiedSupplierEmail = '';
+          item.emailStatusLabel = pickedEmailInfo?.statusLabel || '';
           item.bookingCcOverride = [];
           item.supplierCc = [];
         }
@@ -11255,6 +11295,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     destroyed = true;
     destroyVndControllers(vndControllers);
     destroyInlineDrps();
+    destroyActiveInlineQr();
     if (activeCustomerPickerHandle) {
       try { activeCustomerPickerHandle.destroy(); } catch (_) {}
       activeCustomerPickerHandle = null;

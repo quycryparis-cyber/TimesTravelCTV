@@ -9689,3 +9689,468 @@ body.tt-ops-modal-open,
     gap: 6px;
   }
 }
+
+/* ==================== v6.11.60 (M35.06) Mobile Email Button + Unified Inline QR Frame ==================== */
+:where(#tt-ops-root) .ops-do-email-mobile-act-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+:where(#tt-ops-root) .ops-do-email-mobile-btn {
+  background: #FDF2F6;
+  border: 1px solid #E5B4C5;
+  color: #9B1C41;
+  border-radius: 10px;
+  padding: 7px 18px;
+  font-size: 13.5px;
+  font-weight: 700;
+  min-height: 36px;
+  cursor: pointer;
+}
+
+:where(#tt-ops-root) .ops-do-email-mobile-btn:hover:not(:disabled) {
+  background: #FCE7F0;
+  border-color: #D68FA9;
+}
+
+:where(#tt-ops-root) .ops-do-email-mobile-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (min-width: 1024px) {
+  :where(#tt-ops-root) .ops-do-email-mobile-act-row {
+    display: none !important;
+  }
+}
+
+@media (max-width: 1023px) {
+  :where(#tt-ops-root) .ops-do-svc-head-acts [data-action="toggle-service-email"] {
+    display: none !important;
+  }
+}
+
+/* Quick Order & Detailed Order Inline Tạo QR Green Box */
+:where(#tt-ops-root) .ops-v58-metric-receivable-qr {
+  background: #E8F6EE;
+  border: 1px solid #B7E4CC;
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+:where(#tt-ops-root) .ops-qv10-inline-qr-trigger-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+:where(#tt-ops-root) .ops-qv10-inline-qr-trigger,
+:where(#tt-ops-root) .ops-do-inline-qr-trigger,
+:where(#tt-ops-root) .ops-emv60-qr-toggle-btn {
+  background: #FFFFFF;
+  border: 1px solid #76B89A;
+  color: #0F4F3C;
+  border-radius: 10px;
+  padding: 6px 15px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+:where(#tt-ops-root) .ops-qv10-inline-qr-trigger:hover:not(:disabled),
+:where(#tt-ops-root) .ops-do-inline-qr-trigger:hover:not(:disabled),
+:where(#tt-ops-root) .ops-emv60-qr-toggle-btn:hover:not(:disabled) {
+  background: #F2FBF6;
+  border-color: #0F4F3C;
+}
+
+:where(#tt-ops-root) .ops-qv10-inline-qr-trigger:disabled,
+:where(#tt-ops-root) .ops-do-inline-qr-trigger:disabled,
+:where(#tt-ops-root) .ops-emv60-qr-toggle-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+:where(#tt-ops-root) .ops-qv10-inline-qr-slot,
+:where(#tt-ops-root) .ops-do-inline-qr-slot,
+:where(#tt-ops-root) .ops-od-v60-inline-qr-slot {
+  margin: 10px 0 6px;
+}
+
+/* Email Preview Tab Gửi khách Soft Green QR Card (Image 3) */
+:where(#tt-ops-root) .ops-emv60-qr-card {
+  background: #EBF7F0;
+  border: 1px solid #B7E4CC;
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+:where(#tt-ops-root) .ops-emv60-qr-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+:where(#tt-ops-root) .ops-emv60-qr-card-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-emv60-qr-card-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  color: #0F4F3C;
+}
+
+:where(#tt-ops-root) .ops-emv60-qr-card-rem {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0F4F3C;
+}
+
+:where(#tt-ops-root) .ops-emv60-qr-attach-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0F4F3C;
+  cursor: pointer;
+  user-select: none;
+}
+
+:where(#tt-ops-root) .ops-emv60-qr-attach-row input {
+  width: 16px;
+  height: 16px;
+  accent-color: #154033;
+  margin: 0;
+}
+
+:where(#tt-ops-root) .ops-emv60-qr-lock-hint {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #9F1239;
+  background: #FFF1F2;
+  border: 1px solid #FECDD3;
+  border-radius: 9px;
+  padding: 7px 10px;
+}
+
+/* Shared Inline QR Payment Frame (Images 6-7 + chốt 17:17) */
+:where(#tt-ops-root) .tt-ops-qr-inline-v60 {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: #FFFFFF;
+  border: 1px solid #E5DFD7;
+  border-radius: 16px;
+  padding: 16px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 800;
+  color: #0F4F3C;
+  line-height: 1.25;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-rem-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-rem-lbl {
+  font-size: 14px;
+  font-weight: 500;
+  color: #52606D;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-rem-val {
+  font-size: 18px;
+  font-weight: 800;
+  color: #111827;
+  font-variant-numeric: tabular-nums;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: #FFFFFF;
+  border: 1px solid #E5DFD7;
+  border-radius: 14px;
+  padding: 14px;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-amt-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-amt-lbl {
+  font-size: 14px;
+  font-weight: 700;
+  color: #1E293B;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-amt-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #FDF2F6;
+  border: 1.5px solid #D66589;
+  border-radius: 12px;
+  padding: 6px 8px 6px 14px;
+  min-height: 52px;
+  box-sizing: border-box;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-amt-box:focus-within {
+  border-color: #A3164B;
+  box-shadow: 0 0 0 3px rgba(163, 22, 75, 0.12);
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-amt-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: #9B1C41;
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.2;
+  outline: none;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 0;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-amt-unit {
+  font-size: 18px;
+  font-weight: 700;
+  color: #475569;
+  flex-shrink: 0;
+  padding-right: 4px;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-update-btn {
+  background: #154033;
+  color: #FFFFFF;
+  border: 1px solid #154033;
+  border-radius: 10px;
+  padding: 9px 14px;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-update-btn:hover:not(:disabled) {
+  background: #0F352A;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-update-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-hint {
+  font-size: 13px;
+  color: #52606D;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-hint.is-dirty {
+  color: #334155;
+  font-weight: 600;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-error {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #DC2626;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-qr-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-qr-frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 224px;
+  min-height: 224px;
+  padding: 10px;
+  background: #FFFFFF;
+  border: 1px solid #E2DDD5;
+  border-radius: 14px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-qr-visual {
+  line-height: 0;
+  transition: filter 0.16s ease, opacity 0.16s ease;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-qr-visual.is-stale {
+  filter: blur(4px);
+  opacity: 0.35;
+  pointer-events: none;
+  user-select: none;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-stale-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(255, 255, 255, 0.72);
+  text-align: center;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-stale-overlay[hidden] {
+  display: none !important;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-stale-title,
+:where(#tt-ops-root) .tt-ops-qr-v60-stale-sub {
+  display: block;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-stale-title {
+  background: #FFFFFF;
+  border: 1px solid #94B7A8;
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  padding: 8px 14px 2px;
+  font-size: 13px;
+  font-weight: 800;
+  color: #0F4F3C;
+  letter-spacing: 0.02em;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-stale-sub {
+  background: #FFFFFF;
+  border: 1px solid #94B7A8;
+  border-top: 0;
+  border-radius: 0 0 10px 10px;
+  padding: 2px 14px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #475569;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-order-code {
+  font-size: 18px;
+  font-weight: 800;
+  color: #1E293B;
+  letter-spacing: 0.02em;
+  text-align: center;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-status-line {
+  text-align: center;
+  font-size: 12px;
+  color: #0F766E;
+  font-weight: 600;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-btn-copy-qr {
+  background: #154033;
+  color: #FFFFFF;
+  border: 1px solid #154033;
+  border-radius: 12px;
+  min-height: 46px;
+  padding: 10px 12px;
+  font-size: 14.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-btn-copy-qr:hover:not(:disabled) {
+  background: #0F352A;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-btn-copy-qr:disabled {
+  background: #CBD5D0;
+  border-color: #CBD5D0;
+  color: #6B7B74;
+  cursor: not-allowed;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-btn-copy-memo {
+  background: #FFFFFF;
+  color: #154033;
+  border: 1.5px solid #8CB8A6;
+  border-radius: 12px;
+  min-height: 46px;
+  padding: 10px 12px;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-btn-copy-memo:hover:not(:disabled) {
+  background: #F2FBF6;
+  border-color: #154033;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-btn-copy-memo:disabled {
+  background: #F8FAF9;
+  border-color: #D5E0DB;
+  color: #8A9992;
+  cursor: not-allowed;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-collapse-btn {
+  width: 100%;
+  background: #FFFFFF;
+  color: #154033;
+  border: 1.5px solid #B7D4C7;
+  border-radius: 12px;
+  min-height: 46px;
+  padding: 10px 16px;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+:where(#tt-ops-root) .tt-ops-qr-v60-collapse-btn:hover {
+  background: #F2FBF6;
+  border-color: #154033;
+}

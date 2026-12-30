@@ -14,10 +14,7 @@ import { formatChildAgesForEmail } from '../../utils/OpsClient.js';
 import {
   mountInlineOrderPaymentQr,
   canOpenOrderPaymentQrUi,
-  canGenerateOrderPaymentQr,
-  buildVietQrPayload,
-  renderVietQrSvg,
-  OFFICIAL_COMPANY_MB_ACCOUNT
+  canGenerateOrderPaymentQr
 } from '../../utils/OpsVietQr.js';
 import { formatVndDot } from '../../utils/CurrencyMarkupInput.js';
 import { sanitizeEmailSignatureHtml } from '../../utils/EmailSignatureSanitizer.js';
@@ -702,7 +699,13 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
   const urgentByItemId = Object.create(null);
   const urgentKey = (id) => `${orderCode}::${String(id || '').trim()}`;
   const isUrgentItem = (id) => urgentByItemId[urgentKey(id)] === true;
-  const showQuickOrderQr = params.fromQuickOrder === true || params.allowOverRemainingQr === true;
+  let activeCustomerQrCtrl = null;
+  function destroyActiveCustomerQrCtrl() {
+    if (activeCustomerQrCtrl) {
+      try { activeCustomerQrCtrl.destroy(); } catch (_) {}
+      activeCustomerQrCtrl = null;
+    }
+  }
   {
     const seedId = String(params.itemId || '').trim()
       || String((orderItems[0] && (orderItems[0].itemId || orderItems[0].id)) || '').trim();
@@ -827,6 +830,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
     currentItemId = itemId;
 
     if (!orderCode) {
+      destroyActiveCustomerQrCtrl();
       wrap.innerHTML = '';
       const err = doc.createElement('div');
       err.className = 'ops-alert ops-alert-red';
@@ -861,7 +865,8 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       }
 
       if (!itemId) {
-        wrap.innerHTML = '';
+        destroyActiveCustomerQrCtrl();
+      wrap.innerHTML = '';
         const err = doc.createElement('div');
         err.className = 'ops-alert ops-alert-red';
         err.textContent = 'Thiếu mã đơn hoặc mã dịch vụ để xem trước email.';
@@ -938,6 +943,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       );
       let cachedLastRecipient = preview.lastSenderRecipient || null;
 
+      destroyActiveCustomerQrCtrl();
       wrap.innerHTML = '';
 
       // Header matching v9-05..06 + Img 02
@@ -1218,7 +1224,12 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         toHelp.textContent = 'Đang trả lời trong luồng cũ: hệ thống giữ nguyên người nhận của luồng thư trước đó.';
       } else if (preview.supplierEmailVerified === true && initialTo) {
         const ccCountTxt = initialSupplierCc.length ? ` và ${initialSupplierCc.length} CC phía NCC` : '';
-        toHelp.textContent = `Ưu tiên email đã xác minh mới nhất từ Danh mục NCC (${initialTo}${ccCountTxt}).`;
+        const rawVerStatus = String(preview.emailVerifiedStatus || '').trim();
+        const verStatusLabel = rawVerStatus
+          ? (/^ch[oố]t\s+theo\s+sales$/i.test(rawVerStatus) ? 'Chốt theo Sales' : rawVerStatus)
+          : 'Đã xác minh';
+        toHelp.setAttribute('data-supplier-email-verified-status', verStatusLabel);
+        toHelp.textContent = `Ưu tiên email (${verStatusLabel}) mới nhất từ Danh mục NCC (${initialTo}${ccCountTxt}).`;
       } else {
         toHelp.textContent = 'Chưa có email xác minh từ Danh mục NCC — để trống cho Sales nhập tay hoặc bấm "Dùng email lần trước".';
       }
@@ -1682,8 +1693,9 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         }
       }
 
+      let isSendingSupplier = false;
       sendBtn.addEventListener('click', async () => {
-        if (isPersonaReadOnly) return;
+        if (isPersonaReadOnly || isSendingSupplier) return;
         feedbackBox.hidden = true;
         const to = toInput.value.trim().toLowerCase();
         const subject = applyUrgentToSubject(subjInput.value, isUrgentItem(itemId));
@@ -1708,6 +1720,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         const cc = [...MANDATORY_CC, ...supplierCc];
         const senderCompanyEmail = senderSelect.value || '';
 
+        isSendingSupplier = true;
         sendBtn.disabled = true;
         backBtn.disabled = true;
         sendBtn.textContent = 'Đang gửi...';
@@ -1797,6 +1810,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             showFeedback('red', err?.message || 'Gửi email thất bại. Mã đơn và trạng thái các dịch vụ khác không bị ảnh hưởng.');
           }
         } finally {
+          isSendingSupplier = false;
           if (!destroyed) {
             sendBtn.disabled = isPersonaReadOnly;
             backBtn.disabled = false;
@@ -1839,154 +1853,80 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
         : 'COMPLETE';
       const custOrderMeta = {
         orderCode,
+        status: detailOrderObj.status || params.status || 'confirmed',
+        isDeleted: detailOrderObj.isDeleted === true,
         pricingStatus: resolvedCustPricingStatus,
         totalReceivable: resolvedCustTotalReceivable,
         actualReceived: builtCustomerInitial.actualReceived,
-        remainingReceivable: builtCustomerInitial.remainingReceivable
+        remainingReceivable: builtCustomerInitial.remainingReceivable,
+        pendingAttach: params.pendingAttach === true || detailOrderObj.pendingAttach === true
       };
-      const qrGate = canGenerateOrderPaymentQr(custOrderMeta);
-      let custIncludeQr = !isCtvSession && qrGate.allowed;
-      let custQrAmount = qrGate.allowed ? qrGate.amount : 0;
+      const qrGate = canOpenOrderPaymentQrUi(custOrderMeta, { allowOverRemaining: false });
+      const qrGateAllowed = Boolean(qrGate.ok && qrGate.allowed && canGenerateOrderPaymentQr(custOrderMeta).allowed);
+      let custIncludeQr = !isCtvSession && qrGateAllowed;
+      let custQrAmount = qrGateAllowed ? qrGate.amount : 0;
+      let custQrPanelExpanded = true;
+      let isSendingCustomer = false;
+      let custQrState = {
+        canCopy: false,
+        isDirty: false,
+        isUpdating: false,
+        hasConfirmedQr: false,
+        confirmedAmount: qrGateAllowed ? qrGate.amount : 0,
+        draftAmount: qrGateAllowed ? qrGate.amount : 0,
+        error: qrGateAllowed ? '' : (qrGate.error || '')
+      };
 
-      // Block 1: Thanh toán (tùy chọn) + QR (hidden completely for CTV)
+      // Block 1: QR thanh toán card (shared mountInlineOrderPaymentQr, hidden completely for CTV)
       const custPayCard = doc.createElement('div');
-      custPayCard.className = 'ops-qv9-card';
+      custPayCard.className = 'ops-qv9-card ops-emv60-qr-card';
       custPayCard.setAttribute('data-customer-payment-box', 'true');
       custPayCard.hidden = isCtvSession;
 
+      const custPayHead = doc.createElement('div');
+      custPayHead.className = 'ops-emv60-qr-card-head';
+      const custPayHeadLeft = doc.createElement('div');
+      custPayHeadLeft.className = 'ops-emv60-qr-card-head-left';
       const custPayTitle = doc.createElement('h2');
-      custPayTitle.className = 'ops-qv9-card-title';
-      custPayTitle.textContent = 'Thanh toán (tùy chọn)';
-      custPayCard.appendChild(custPayTitle);
+      custPayTitle.className = 'ops-qv9-card-title ops-emv60-qr-card-title';
+      custPayTitle.textContent = 'QR thanh toán';
+      const custPayRemLine = doc.createElement('div');
+      custPayRemLine.className = 'ops-emv60-qr-card-rem';
+      custPayRemLine.textContent = qrGateAllowed
+        ? `Còn phải thu: ${formatVndDot(qrGate.remainingReceivable)}`
+        : (qrGate.message || 'Chưa có số tiền hợp lệ để tạo QR.');
+      custPayHeadLeft.append(custPayTitle, custPayRemLine);
 
-      const custQrFeedback = doc.createElement('div');
-      custQrFeedback.className = 'ops-help';
-      custQrFeedback.style.marginTop = '6px';
+      const custToggleQrBtn = doc.createElement('button');
+      custToggleQrBtn.type = 'button';
+      custToggleQrBtn.className = 'ops-emv60-qr-toggle-btn';
+      custToggleQrBtn.setAttribute('data-customer-action', 'toggle-qr-panel');
+      custToggleQrBtn.textContent = custQrPanelExpanded ? 'Thu gọn khung' : 'Tạo QR';
+      custToggleQrBtn.disabled = isPersonaReadOnly || !qrGateAllowed;
+      custPayHead.append(custPayHeadLeft, custToggleQrBtn);
 
-      const custQrAmountInput = doc.createElement('input');
-      custQrAmountInput.type = 'text';
-      custQrAmountInput.inputMode = 'numeric';
-      custQrAmountInput.className = 'ops-input';
-      custQrAmountInput.setAttribute('data-customer-field', 'qrAmount');
-      custQrAmountInput.disabled = isPersonaReadOnly || !qrGate.allowed;
-      custQrAmountInput.value = custQrAmount > 0 ? formatVndDot(custQrAmount) : '';
+      const custAttachRow = doc.createElement('label');
+      custAttachRow.className = 'ops-emv60-qr-attach-row';
+      const custIncludeQrChk = doc.createElement('input');
+      custIncludeQrChk.type = 'checkbox';
+      custIncludeQrChk.setAttribute('data-customer-field', 'includeQr');
+      custIncludeQrChk.checked = custIncludeQr;
+      custIncludeQrChk.disabled = isPersonaReadOnly || !qrGateAllowed;
+      const custIncludeQrTxt = doc.createElement('span');
+      custIncludeQrTxt.textContent = 'Đính kèm QR khi gửi';
+      custAttachRow.append(custIncludeQrChk, custIncludeQrTxt);
 
-      const custQrPreviewHost = doc.createElement('div');
-      custQrPreviewHost.className = 'ops-emv9-qr-preview';
-      custQrPreviewHost.setAttribute('data-customer-qr-preview', 'true');
+      const custQrLockHint = doc.createElement('div');
+      custQrLockHint.className = 'ops-emv60-qr-lock-hint';
+      custQrLockHint.setAttribute('data-customer-qr-lock-hint', 'true');
+      custQrLockHint.hidden = true;
 
-      const custUpdateQrBtn = doc.createElement('button');
-      custUpdateQrBtn.type = 'button';
-      custUpdateQrBtn.className = 'ops-btn ops-btn-primary';
-      custUpdateQrBtn.setAttribute('data-customer-action', 'update-qr');
-      custUpdateQrBtn.textContent = 'Cập nhật QR';
-      custUpdateQrBtn.disabled = isPersonaReadOnly || !qrGate.allowed;
+      const custQrInlineHost = doc.createElement('div');
+      custQrInlineHost.className = 'ops-emv60-qr-inline-host';
+      custQrInlineHost.setAttribute('data-customer-qr-inline-host', 'true');
+      custQrInlineHost.hidden = !custQrPanelExpanded;
 
-      const custRemoveQrBtn = doc.createElement('button');
-      custRemoveQrBtn.type = 'button';
-      custRemoveQrBtn.className = 'ops-btn ops-btn-outline';
-      custRemoveQrBtn.setAttribute('data-customer-action', 'remove-qr');
-      custRemoveQrBtn.textContent = 'Bỏ QR';
-      custRemoveQrBtn.disabled = isPersonaReadOnly || !qrGate.allowed;
-
-      function renderCustomerQrPreview() {
-        custQrPreviewHost.innerHTML = '';
-        if (!qrGate.allowed) {
-          custQrFeedback.textContent = qrGate.message || 'Đơn chưa có tiền phải thu nên chưa tạo mã QR.';
-          const emptyTxt = doc.createElement('div');
-          emptyTxt.className = 'ops-help';
-          emptyTxt.style.textAlign = 'center';
-          emptyTxt.textContent = 'Chưa tạo QR';
-          custQrPreviewHost.appendChild(emptyTxt);
-          return;
-        }
-        if (!custIncludeQr) {
-          custQrFeedback.textContent = `Còn phải thu: ${formatVndDot(qrGate.remainingReceivable)} · Đang ẩn QR (bấm "Cập nhật QR" để đính kèm lại).`;
-          const offTxt = doc.createElement('div');
-          offTxt.className = 'ops-help';
-          offTxt.style.textAlign = 'center';
-          offTxt.textContent = 'Đã bỏ QR khỏi email';
-          custQrPreviewHost.appendChild(offTxt);
-          return;
-        }
-        const builtQr = buildVietQrPayload({
-          dataEnv,
-          orderCode,
-          amount: custQrAmount,
-          remainingReceivable: qrGate.remainingReceivable,
-          order: custOrderMeta
-        });
-        if (!builtQr.ok) {
-          custQrFeedback.textContent = builtQr.message || 'Số tiền QR chưa hợp lệ.';
-          custQrPreviewHost.textContent = 'QR chưa hợp lệ';
-          return;
-        }
-        custQrFeedback.textContent = `Còn phải thu: ${formatVndDot(qrGate.remainingReceivable)} · ${OFFICIAL_COMPANY_MB_ACCOUNT.bankName} · STK ${OFFICIAL_COMPANY_MB_ACCOUNT.accountNumber}`;
-        const svgWrap = doc.createElement('div');
-        svgWrap.innerHTML = renderVietQrSvg(builtQr.qrPayload, { sizePx: 132 });
-        custQrPreviewHost.appendChild(svgWrap);
-        if (builtQr.isPilotMock) {
-          const pTag = doc.createElement('div');
-          pTag.style.fontSize = '10px';
-          pTag.style.fontWeight = '700';
-          pTag.style.color = '#B91C1C';
-          pTag.style.marginTop = '4px';
-          pTag.style.textAlign = 'center';
-          pTag.textContent = 'MẪU TEST PILOT';
-          custQrPreviewHost.appendChild(pTag);
-        }
-      }
-
-      if (qrGate.allowed) {
-        const remLine = doc.createElement('div');
-        remLine.style.fontWeight = '700';
-        remLine.style.fontSize = '14px';
-        remLine.style.marginTop = '6px';
-        remLine.textContent = `Còn phải thu: ${formatVndDot(qrGate.remainingReceivable)}`;
-
-        const amtField = doc.createElement('div');
-        amtField.className = 'ops-field';
-        amtField.style.marginTop = '8px';
-        const amtLbl = doc.createElement('label');
-        amtLbl.className = 'ops-label';
-        amtLbl.textContent = 'Số tiền QR (tự điền, sửa được)';
-        const amtHint = doc.createElement('p');
-        amtHint.className = 'ops-help';
-        amtHint.textContent = 'Có thể sửa số tiền (> 0đ), không vượt quá còn phải thu.';
-        amtField.append(amtLbl, custQrAmountInput, amtHint);
-
-        const qrGrid = doc.createElement('div');
-        qrGrid.className = 'ops-emv9-qr-grid';
-        const qrBtnsCol = doc.createElement('div');
-        qrBtnsCol.style.display = 'flex';
-        qrBtnsCol.style.flexDirection = 'column';
-        qrBtnsCol.style.gap = '8px';
-        qrBtnsCol.append(custUpdateQrBtn, custRemoveQrBtn);
-        qrGrid.append(custQrPreviewHost, qrBtnsCol);
-
-        custPayCard.append(remLine, amtField, qrGrid, custQrFeedback);
-      } else {
-        custPayCard.append(custQrFeedback, custQrPreviewHost);
-      }
-      renderCustomerQrPreview();
-
-      custUpdateQrBtn.addEventListener('click', () => {
-        const parsed = Math.round(Number(String(custQrAmountInput.value || '').replace(/[^\d]/g, '')) || 0);
-        const check = canGenerateOrderPaymentQr(custOrderMeta, { amount: parsed });
-        if (!check.allowed) {
-          custQrFeedback.textContent = check.message;
-          ctx.onToast?.(check.message, 'warn');
-          return;
-        }
-        custIncludeQr = true;
-        custQrAmount = check.amount;
-        custQrAmountInput.value = formatVndDot(custQrAmount);
-        renderCustomerQrPreview();
-      });
-      custRemoveQrBtn.addEventListener('click', () => {
-        custIncludeQr = false;
-        renderCustomerQrPreview();
-      });
+      custPayCard.append(custPayHead, custAttachRow, custQrLockHint, custQrInlineHost);
 
       // Block 2: Email gửi khách card
       const custMailCard = doc.createElement('div');
@@ -2113,7 +2053,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       sendCustBtn.type = 'button';
       sendCustBtn.className = 'ops-btn ops-btn-primary';
       sendCustBtn.setAttribute('data-customer-action', 'send-customer');
-      sendCustBtn.textContent = 'Gửi mail khách';
+      sendCustBtn.textContent = 'Gửi khách';
       sendCustBtn.disabled = isPersonaReadOnly || isCtvSession;
 
       const backDetailBtn = doc.createElement('button');
@@ -2121,16 +2061,100 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       backDetailBtn.className = 'ops-btn ops-btn-outline';
       backDetailBtn.style.marginTop = '8px';
       backDetailBtn.style.width = '100%';
-      backDetailBtn.textContent = 'Về chi tiết đơn';
+      backDetailBtn.textContent = 'Quay lại';
       backDetailBtn.addEventListener('click', goBack);
+
+      function syncCustQrPanelUi() {
+        custQrInlineHost.hidden = !custQrPanelExpanded;
+        custToggleQrBtn.textContent = custQrPanelExpanded ? 'Thu gọn khung' : 'Tạo QR';
+        custToggleQrBtn.setAttribute('aria-expanded', custQrPanelExpanded ? 'true' : 'false');
+      }
+
+      function syncCustomerSendGuard() {
+        const qrNeedsUpdate = Boolean(
+          custQrState.isDirty
+          || custQrState.isUpdating
+          || !custQrState.hasConfirmedQr
+        );
+        const lockAttachToggle = Boolean(
+          isPersonaReadOnly
+          || isCtvSession
+          || !qrGateAllowed
+          || custQrState.isDirty
+          || custQrState.isUpdating
+        );
+        custIncludeQrChk.disabled = lockAttachToggle;
+        const blockedByQr = Boolean(custIncludeQr && qrNeedsUpdate);
+        sendCustBtn.disabled = Boolean(isPersonaReadOnly || isCtvSession || isSendingCustomer || blockedByQr);
+        if (blockedByQr) {
+          const msg = custQrState.isUpdating
+            ? 'Đang cập nhật mã QR thanh toán — vui lòng chờ hoàn tất trước khi gửi khách.'
+            : 'Vui lòng bấm "Cập nhật QR" để xác nhận số tiền mới trước khi gửi khách.';
+          sendCustBtn.title = msg;
+          custQrLockHint.textContent = msg;
+          custQrLockHint.hidden = false;
+        } else {
+          sendCustBtn.title = '';
+          custQrLockHint.textContent = '';
+          custQrLockHint.hidden = true;
+        }
+      }
+
+      custToggleQrBtn.addEventListener('click', () => {
+        if (!qrGateAllowed) return;
+        custQrPanelExpanded = !custQrPanelExpanded;
+        syncCustQrPanelUi();
+      });
+
+      custIncludeQrChk.addEventListener('change', () => {
+        if (custIncludeQrChk.disabled) return;
+        custIncludeQr = Boolean(custIncludeQrChk.checked);
+        syncCustomerSendGuard();
+      });
+
+      if (!isCtvSession) {
+        const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
+          || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
+          || [];
+        activeCustomerQrCtrl = mountInlineOrderPaymentQr({
+          container: custQrInlineHost,
+          order: custOrderMeta,
+          dataEnv,
+          bankAccounts: Array.isArray(bankAccounts) ? bankAccounts : [],
+          allowOverRemaining: false,
+          autoGenerate: true,
+          hideHeader: true,
+          opsClient: ctx.client,
+          payerType: String(detailOrderObj.customerType || '').trim().toUpperCase() === 'CTV' ? 'CTV' : 'CUSTOMER',
+          touchpoint: 'customer_email_preview',
+          doc,
+          onToast: typeof ctx.onToast === 'function' ? ctx.onToast : null,
+          onCollapse: () => {
+            custQrPanelExpanded = false;
+            syncCustQrPanelUi();
+          },
+          onStateChange: (nextQrState) => {
+            custQrState = { ...custQrState, ...nextQrState };
+            if (nextQrState.hasConfirmedQr && Number(nextQrState.confirmedAmount) > 0) {
+              custQrAmount = Math.round(Number(nextQrState.confirmedAmount));
+            }
+            syncCustomerSendGuard();
+          }
+        });
+      }
+      syncCustQrPanelUi();
+      syncCustomerSendGuard();
 
       custActionsRow.append(copyCustBtn, sendCustBtn);
       if (custSenderField) {
-        custMailCard.append(custMailTitle, custFeedbackBox, custSenderField, custToField, custCcNote, custSubjField, custBodyField, custSigNote, custActionsRow, backDetailBtn);
+        custMailCard.append(custMailTitle, custFeedbackBox, custSenderField, custToField, custCcNote, custSubjField, custBodyField, custSigNote);
       } else {
-        custMailCard.append(custMailTitle, custFeedbackBox, custToField, custCcNote, custSubjField, custBodyField, custSigNote, custActionsRow, backDetailBtn);
+        custMailCard.append(custMailTitle, custFeedbackBox, custToField, custCcNote, custSubjField, custBodyField, custSigNote);
       }
-      customerPanel.append(custPayCard, custMailCard);
+      const custFooterCard = doc.createElement('div');
+      custFooterCard.className = 'ops-qv9-card';
+      custFooterCard.append(custActionsRow, backDetailBtn);
+      customerPanel.append(custMailCard, custPayCard, custFooterCard);
 
       let customerPreviewLoaded = false;
       let customerRefreshSeq = 0;
@@ -2227,7 +2251,14 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
       }
 
       sendCustBtn.addEventListener('click', async () => {
-        if (isPersonaReadOnly || isCtvSession) return;
+        if (isPersonaReadOnly || isCtvSession || isSendingCustomer) return;
+        if (custIncludeQr && (custQrState.isDirty || custQrState.isUpdating || !custQrState.hasConfirmedQr)) {
+          custFeedbackBox.hidden = false;
+          custFeedbackBox.className = 'ops-alert ops-alert-amber';
+          custFeedbackBox.textContent = 'Vui lòng bấm "Cập nhật QR" để xác nhận số tiền mới trước khi gửi email khách.';
+          syncCustomerSendGuard();
+          return;
+        }
         custFeedbackBox.hidden = true;
         const to = custToInput.value.trim().toLowerCase();
         if (!to || !to.includes('@')) {
@@ -2237,6 +2268,7 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
           custToInput.focus();
           return;
         }
+        isSendingCustomer = true;
         sendCustBtn.disabled = true;
         sendCustBtn.textContent = 'Đang gửi...';
         try {
@@ -2246,13 +2278,16 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             latestCustomerOrder.internalNote,
             latestCustomerOrder.supplierNote
           ];
+          const confirmedAmtToSend = custIncludeQr
+            ? Math.round(Number(custQrState.confirmedAmount || custQrAmount) || 0)
+            : 0;
           const res = await ctx.client.sendCustomerEmail({
             orderCode,
             to,
             subject: sanitizeCustomerEmailText(custSubjInput.value.trim(), scrubSendNeedles),
             bodyText: sanitizeCustomerEmailText(custBodyEditor.value.trim(), scrubSendNeedles),
             includeQr: custIncludeQr,
-            ...(custIncludeQr && custQrAmount > 0 ? { qrAmount: custQrAmount } : {}),
+            ...(custIncludeQr && confirmedAmtToSend > 0 ? { qrAmount: confirmedAmtToSend } : {}),
             senderCompanyEmail: senderSelect.value || ''
           });
           if (destroyed) return;
@@ -2267,9 +2302,10 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
             custFeedbackBox.textContent = err?.message || 'Gửi email khách hàng thất bại.';
           }
         } finally {
+          isSendingCustomer = false;
           if (!destroyed) {
-            sendCustBtn.disabled = isPersonaReadOnly || isCtvSession;
-            sendCustBtn.textContent = 'Gửi mail khách';
+            sendCustBtn.textContent = 'Gửi khách';
+            syncCustomerSendGuard();
           }
         }
       });
@@ -2296,72 +2332,9 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
 
       if (switcherBar) wrap.append(head, emailTabsBar, switcherBar, customerPanel, card);
       else wrap.append(head, emailTabsBar, customerPanel, card);
-
-      // v6.8.20 (#10): inline customer-payment QR directly BELOW the supplier email preview (Quick Order only).
-      // NEVER attached to the supplier email body/files; no jump button at the top of the screen.
-      if (showQuickOrderQr) {
-        const qrHost = doc.createElement('div');
-        qrHost.setAttribute('data-quick-order-qr-host', 'true');
-        wrap.appendChild(qrHost);
-        try {
-          const detailOrder = detailRes?.order || (detailRes && detailRes.orderCode ? detailRes : null) || params.order || {};
-          const qrOrderCode = String(detailOrder.orderCode || orderCode || '').trim().toUpperCase();
-          const rawTotalReceivable = detailOrder.totalReceivable !== undefined
-            ? detailOrder.totalReceivable
-            : params.totalReceivable;
-          const rawPricingStatus = String(detailOrder.pricingStatus || params.pricingStatus || '').trim().toUpperCase();
-          const totalReceivable = rawTotalReceivable === null || rawPricingStatus === 'PENDING_PRICE'
-            ? null
-            : (rawTotalReceivable === undefined || rawTotalReceivable === ''
-              ? 0
-              : Math.max(0, Math.round(Number(rawTotalReceivable) || 0)));
-          const pricingStatus = rawPricingStatus || (totalReceivable === null ? 'PENDING_PRICE' : '');
-          const actualReceived = Math.max(0, Math.round(Number(detailOrder.actualReceived ?? params.actualReceived ?? 0) || 0));
-          const rawRemaining = detailOrder.remainingReceivable !== undefined
-            ? detailOrder.remainingReceivable
-            : params.remainingReceivable;
-          const remainingReceivable = totalReceivable === null
-            ? 0
-            : Math.max(0, Math.round(Number(rawRemaining !== undefined && rawRemaining !== null ? rawRemaining : (totalReceivable - actualReceived)) || 0));
-          const bankAccounts = ctx?.bootstrap?.config?.financeLiveConfig?.bankAccounts
-            || ctx?.bootstrap?.financeLiveConfig?.bankAccounts
-            || [];
-          const qrOrderPayload = {
-            orderCode: qrOrderCode,
-            status: detailOrder.status || params.status || 'confirmed',
-            isDeleted: detailOrder.isDeleted === true,
-            pricingStatus,
-            totalReceivable,
-            actualReceived,
-            voucherDiscountVnd: detailOrder.voucherDiscountVnd ?? params.voucherDiscountVnd ?? 0,
-            customerRefundPaid: detailOrder.customerRefundPaid ?? params.customerRefundPaid ?? 0,
-            remainingReceivable,
-            pendingAttach: params.pendingAttach === true || detailOrder.pendingAttach === true
-          };
-          const qrEligibility = canOpenOrderPaymentQrUi(qrOrderPayload, {
-            allowOverRemaining: true,
-            pendingAttach: qrOrderPayload.pendingAttach || !qrOrderCode || /^PENDING/i.test(qrOrderCode)
-          });
-          qrHost.setAttribute('data-qr-eligible', qrEligibility.ok ? '1' : '0');
-          mountInlineOrderPaymentQr({
-            container: qrHost,
-            order: qrOrderPayload,
-            dataEnv,
-            bankAccounts: Array.isArray(bankAccounts) ? bankAccounts : [],
-            allowOverRemaining: true,
-            pendingAttach: params.pendingAttach === true || detailOrder.pendingAttach === true || !qrOrderCode || /^PENDING/i.test(qrOrderCode),
-            opsClient: ctx.client,
-            payerType: String(detailOrder.customerType || '').trim().toUpperCase() === 'CTV' ? 'CTV' : 'CUSTOMER',
-            touchpoint: 'quick_order_email_preview',
-            doc,
-            onToast: typeof ctx.onToast === 'function' ? ctx.onToast : null
-          });
-        } catch (qrErr) {
-          qrHost.textContent = 'Không thể hiển thị khối QR thu tiền khách. Vẫn có thể gửi email nhà cung cấp bình thường.';
-        }
-      }
     } catch (err) {
       if (destroyed) return;
+      destroyActiveCustomerQrCtrl();
       wrap.innerHTML = '';
       const errBox = doc.createElement('div');
       errBox.className = 'ops-alert ops-alert-red';
@@ -2379,5 +2352,6 @@ export function renderOpsEmailPreviewView(hostEl, ctx, params = {}) {
 
   return () => {
     destroyed = true;
+    destroyActiveCustomerQrCtrl();
   };
 }
