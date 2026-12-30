@@ -252,8 +252,9 @@ test('v6.11.41 [TC01] M01 TIMESBK2526: single finance block (8 rows Founder / 6 
   await tick(70);
 
   const mobQrBtns = countQrButtons(envMob.host);
-  assert.equal(mobQrBtns.length, 1, 'Mobile must also render EXACTLY 1 Tạo QR button (in sticky bar only)');
-  assert.ok(envMob.host.querySelector('[data-m01-mobile-sticky-bar="true"] [data-action="open-payment-qr"]'));
+  assert.equal(mobQrBtns.length, 1, 'Mobile must also render EXACTLY 1 Tạo QR button (inside Tổng đơn card)');
+  assert.ok(envMob.host.querySelector('[data-m01-finance-card="true"] [data-action="open-payment-qr"]'));
+  assert.ok(envMob.host.querySelector('[data-m01-mobile-sticky-bar="true"] [data-action="save-order-changes"]'));
   assert.equal(envMob.host.querySelector('[data-m01-fin-row="actual_paid"]'), null, 'Sales sees 6 rows');
   assert.equal(envMob.host.querySelector('[data-m01-fin-row="remaining_payable"]'), null, 'Sales sees 6 rows');
 
