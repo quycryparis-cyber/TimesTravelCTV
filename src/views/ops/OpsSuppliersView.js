@@ -2666,6 +2666,34 @@ function createSvgIcon(doc, kind) {
   return svg;
 }
 
+function extractDialablePhonesUi(rawText = '') {
+  const clean = String(rawText || '').trim();
+  if (!clean) return [];
+  const matches = clean.match(/(?:\+84|0)(?:[\s.-]?\d){7,12}/g) || [];
+  const out = [];
+  const seen = new Set();
+  for (const m of matches) {
+    const display = m.trim().replace(/[.-]+$/, '');
+    const tel = display.replace(/[\s.-]+/g, '');
+    const digitsOnly = tel.replace(/\D/g, '');
+    if (digitsOnly.length < 8 || digitsOnly.length > 15) continue;
+    if (seen.has(tel)) continue;
+    seen.add(tel);
+    out.push({ display, tel });
+  }
+  return out;
+}
+
+function getContentOwnerFilterKeyUi(sup = {}) {
+  const st = String(sup?.contentOwnerStatus || '').trim();
+  if (st === 'unassigned' || (!st && !sup?.contentOwnerRaw)) return '__unassigned__';
+  if (st === 'pending_verification') return '__pending_verification__';
+  const sid = String(sup?.contentOwnerStaffId || '').trim().toUpperCase();
+  if (sid) return `staff:${sid}`;
+  const rawName = normalizeFold(sup?.contentOwnerName || sup?.contentOwnerRaw || '');
+  return rawName ? `name:${rawName}` : '__unassigned__';
+}
+
 function normalizeSupplier(raw = {}) {
   const serviceTypeRaw = String(raw.serviceType || 'hotel').toLowerCase().trim();
   const serviceType = SERVICE_TYPE_MAP[serviceTypeRaw] ? serviceTypeRaw : 'other';
@@ -2712,6 +2740,25 @@ function normalizeSupplier(raw = {}) {
 
   const priceSheetInfo = resolveClientPriceSheetStatus(raw);
   const shortSupplierCode = String(raw.shortSupplierCode || '').trim().toUpperCase().replace(/[\s-]+/g, '');
+  const phoneRawText = String(raw.phoneRawText ?? raw.phone ?? '').trim();
+  const commitContactPhone = String(raw.commitContactPhone || '').trim();
+  const secondaryContactPhone = String(raw.secondaryContactPhone || '').trim();
+  const contentOwnerRaw = String(raw.contentOwnerRaw || '').trim();
+  const contentOwnerStaffId = String(raw.contentOwnerStaffId || '').trim().toUpperCase();
+  const contentOwnerName = String(raw.contentOwnerName || '').trim();
+  const contentOwnerStatus = String(
+    raw.contentOwnerStatus || (contentOwnerRaw ? 'pending_verification' : 'unassigned')
+  ).trim();
+  const contentOwnerStaffStatus = String(raw.contentOwnerStaffStatus || '').trim();
+  const contentOwnerWarning = String(raw.contentOwnerWarning || '').trim();
+  const contentOwnerLabel = String(
+    raw.contentOwnerLabel
+    || (contentOwnerStatus === 'unassigned'
+      ? 'Chưa phân công'
+      : (contentOwnerStatus === 'pending_verification'
+        ? 'Chờ đối chiếu'
+        : (contentOwnerName || contentOwnerRaw || 'Chưa phân công')))
+  ).trim();
 
   return {
     ...raw,
@@ -2726,6 +2773,20 @@ function normalizeSupplier(raw = {}) {
     name: String(raw.name || raw.supplierName || raw.facilityName || '').trim(),
     serviceType,
     location: String(raw.region || raw.location || raw.province || raw.area || raw.address || '').trim(),
+    phone: phoneRawText,
+    phoneRawText,
+    commitContactPhone,
+    secondaryContactPhone,
+    phoneNeedsReview: Boolean(raw.phoneNeedsReview === true),
+    phoneReviewReason: String(raw.phoneReviewReason || '').trim(),
+    phoneSource: String(raw.phoneSource || '').trim(),
+    contentOwnerRaw,
+    contentOwnerStaffId,
+    contentOwnerName,
+    contentOwnerStatus,
+    contentOwnerStaffStatus,
+    contentOwnerLabel,
+    contentOwnerWarning,
     bookingEmail,
     bookingCcEmails,
     emailVerifiedStatus,
@@ -2993,6 +3054,12 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       || ['super_admin', 'admin', 'founder', 'director', 'agm', 'product', 'ops_product'].includes(actorRoleLower)
     )
   );
+  const canViewSupplierPhoneInternal = Boolean(
+    actor.isCtv !== true
+    && actorRoleLower !== 'ctv'
+    && actorRoleLower !== 'collaborator'
+    && actor.pilotPersonaActive !== 'ctv'
+  );
   const accountingSubrole = resolveClientAccountingSubrole(actor);
   const isCheckbox76 = isCheckboxRbacSourceUi(actor.rbacSource) && !actor.pilotPersonaActive;
   const isPaymentAccountant = accountingSubrole === 'accountant_payment';
@@ -3071,6 +3138,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     serviceType: String(params?.serviceType || 'all'),
     verifyFilter: String(params?.verifyFilter || 'all'),
     priceSheetFilter: String(params?.priceSheetFilter || 'all'),
+    contentOwnerFilter: String(params?.contentOwnerFilter || 'all'),
     fundGroups: parseInitialFundGroups(params?.fundGroup ?? params?.fundGroups),
     commitTopAccFilter: 'all',
     unpricedSubTab: 'expired_price',
@@ -3991,6 +4059,39 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       syncEmailBtn.setAttribute('data-action', 'sync-supplier-emails-sheet');
       syncEmailBtn.addEventListener('click', () => runSyncSupplierEmailsFromSheet());
       btnRow.appendChild(syncEmailBtn);
+
+      if (typeof client?.syncSupplierPhonesFromSheet === 'function') {
+        const syncPhoneBtn = el(
+          doc,
+          'button',
+          'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm',
+          'Đồng bộ SĐT NCC từ Sheet'
+        );
+        syncPhoneBtn.type = 'button';
+        syncPhoneBtn.setAttribute('data-action', 'sync-supplier-phones-sheet');
+        syncPhoneBtn.addEventListener('click', async () => {
+          syncPhoneBtn.disabled = true;
+          syncPhoneBtn.textContent = 'Đang đồng bộ SĐT...';
+          try {
+            const res = await client.syncSupplierPhonesFromSheet({ dryRun: false });
+            if (!res || res.ok === false) {
+              throw new Error(res?.message || res?.error || 'Đồng bộ SĐT NCC thất bại.');
+            }
+            const s = res.summary || {};
+            toast(
+              `Đã đồng bộ SĐT NCC: cập nhật ${Number(s.updatedCount || 0)} cơ sở, giữ nguyên ${Number(s.preservedWebPhoneCount || 0)} số Web cần rà.`,
+              'success'
+            );
+            await loadSuppliers();
+          } catch (err) {
+            toast(err?.message || 'Không thể đồng bộ SĐT NCC từ Sheet.', 'error');
+          } finally {
+            syncPhoneBtn.disabled = false;
+            syncPhoneBtn.textContent = 'Đồng bộ SĐT NCC từ Sheet';
+          }
+        });
+        btnRow.appendChild(syncPhoneBtn);
+      }
     }
     topRow.appendChild(btnRow);
     sync4TabSlot.appendChild(topRow);
@@ -4146,6 +4247,18 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       }
       const ps = sup.priceSheetInfo?.status || resolveClientPriceSheetStatus(sup).status;
       if (state.priceSheetFilter !== 'all' && ps !== state.priceSheetFilter) return false;
+      if (state.contentOwnerFilter && state.contentOwnerFilter !== 'all') {
+        const coSt = String(sup.contentOwnerStatus || 'unassigned');
+        if (state.contentOwnerFilter === '__unassigned__') {
+          if (coSt !== 'unassigned') return false;
+        } else if (state.contentOwnerFilter === '__pending_verification__') {
+          if (coSt !== 'pending_verification') return false;
+        } else if (state.contentOwnerFilter === '__staff_inactive__') {
+          if (coSt !== 'staff_inactive_warning') return false;
+        } else if (getContentOwnerFilterKeyUi(sup) !== state.contentOwnerFilter) {
+          return false;
+        }
+      }
       if (qFold) {
         const hay = normalizeFold([
           sup.shortSupplierCode,
@@ -4154,6 +4267,11 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           sup.name,
           sup.ttksId,
           sup.location,
+          sup.phoneRawText,
+          sup.commitContactPhone,
+          sup.contentOwnerName,
+          sup.contentOwnerRaw,
+          sup.contentOwnerStaffId,
           sup.bookingEmail,
           Array.isArray(sup.bookingCcEmails) ? sup.bookingCcEmails.join(' ') : '',
           SERVICE_TYPE_MAP[sup.serviceType] || '',
@@ -4882,8 +5000,34 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     if (state.serviceType !== 'all') count += 1;
     if (state.verifyFilter !== 'all') count += 1;
     if (state.priceSheetFilter !== 'all') count += 1;
+    if (state.contentOwnerFilter && state.contentOwnerFilter !== 'all') count += 1;
     if (state.fundGroups.length > 0) count += state.fundGroups.length;
     return count;
+  }
+
+  function buildContentOwnerFilterOptions() {
+    const opts = [
+      { value: 'all', label: 'Tất cả người phụ trách content' },
+      { value: '__unassigned__', label: 'Chưa phân công' },
+      { value: '__pending_verification__', label: 'Chờ đối chiếu' },
+      { value: '__staff_inactive__', label: 'NV đã nghỉ / tạm nghỉ' }
+    ];
+    const staffMap = new Map();
+    for (const s of suppliers) {
+      const st = String(s.contentOwnerStatus || 'unassigned');
+      if (st !== 'matched' && st !== 'staff_inactive_warning') continue;
+      const key = getContentOwnerFilterKeyUi(s);
+      if (!key || key.startsWith('__') || staffMap.has(key)) continue;
+      const displayName = s.contentOwnerName || s.contentOwnerRaw || s.contentOwnerStaffId;
+      const suffix = st === 'staff_inactive_warning' && s.contentOwnerWarning ? ` (${s.contentOwnerWarning})` : '';
+      const prefix = s.contentOwnerStaffId ? `${s.contentOwnerStaffId} - ` : '';
+      staffMap.set(key, `${prefix}${displayName}${suffix}`);
+    }
+    const sortedStaff = Array.from(staffMap.entries()).sort((a, b) => a[1].localeCompare(b[1], 'vi'));
+    for (const [val, lbl] of sortedStaff) {
+      opts.push({ value: val, label: lbl });
+    }
+    return opts;
   }
 
   function renderDirectoryFilters() {
@@ -5040,6 +5184,10 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       if (state.priceSheetFilter !== 'all') {
         addChip(`Bảng giá: ${SUPPLIER_PRICE_SHEET_LABELS[state.priceSheetFilter] || state.priceSheetFilter}`, () => { state.priceSheetFilter = 'all'; });
       }
+      if (state.contentOwnerFilter && state.contentOwnerFilter !== 'all') {
+        const coOpt = buildContentOwnerFilterOptions().find((o) => o.value === state.contentOwnerFilter);
+        addChip(`Phụ trách content: ${coOpt?.label || state.contentOwnerFilter}`, () => { state.contentOwnerFilter = 'all'; });
+      }
       for (const fg of state.fundGroups) {
         addChip(`Quỹ: ${FUND_GROUP_LABELS[fg] || fg}`, () => {
           state.fundGroups = state.fundGroups.filter((g) => g !== fg);
@@ -5051,6 +5199,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
         state.serviceType = 'all';
         state.verifyFilter = 'all';
         state.priceSheetFilter = 'all';
+        state.contentOwnerFilter = 'all';
         state.fundGroups = [];
         pageState.resetVisibleLimit();
         renderDirectoryFilters();
@@ -5131,6 +5280,26 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       renderDirectoryList();
     });
     panelGrid.appendChild(priceSel);
+
+    // M35.03: Filter by Người phụ trách content (staff name, Chưa phân công, Chờ đối chiếu, NV đã/tạm nghỉ)
+    const ownerSel = doc.createElement('select');
+    ownerSel.className = 'tt-ol-select';
+    ownerSel.setAttribute('aria-label', 'Lọc theo Người phụ trách content');
+    ownerSel.setAttribute('data-content-owner-filter', 'true');
+    for (const opt of buildContentOwnerFilterOptions()) {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if (state.contentOwnerFilter === opt.value) o.selected = true;
+      ownerSel.appendChild(o);
+    }
+    ownerSel.addEventListener('change', () => {
+      state.contentOwnerFilter = ownerSel.value;
+      pageState.resetVisibleLimit();
+      renderDirectoryFilters();
+      renderDirectoryList();
+    });
+    panelGrid.appendChild(ownerSel);
     filterPanel.appendChild(panelGrid);
 
     const quickRow = el(doc, 'div', 'tt-ol-head-actions');
@@ -11291,6 +11460,102 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       el(doc, 'span', sup.bookingEmail ? 'tt-sup-v2-email-val' : 'tt-sup-email-empty', emailValue)
     );
     headInfo.appendChild(emailLine);
+
+    // M35.01: Internal Supplier Phone Contact Block (verbatim text + clickable tel: links + Sao chép button; NEVER shown to CTV!)
+    if (canViewSupplierPhoneInternal) {
+      const buildPhoneLine = (labelText, rawPhoneStr, { needsReview = false, testAttr = 'primary' } = {}) => {
+        const line = el(doc, 'div', 'tt-sup-v2-email-line');
+        line.setAttribute('data-sup-detail-phone-line', testAttr);
+        line.style.display = 'flex';
+        line.style.flexWrap = 'wrap';
+        line.style.alignItems = 'center';
+        line.style.gap = '6px';
+        line.appendChild(el(doc, 'span', 'tt-sup-v2-email-lbl', `${labelText}:`));
+        if (rawPhoneStr) {
+          const valSpan = el(doc, 'span', 'tt-sup-v2-email-val', rawPhoneStr);
+          valSpan.setAttribute('data-sup-phone-raw', rawPhoneStr);
+          line.appendChild(valSpan);
+          const dialables = extractDialablePhonesUi(rawPhoneStr);
+          for (const dItem of dialables) {
+            const telLink = el(doc, 'a', 'tt-price-link', `Gọi ${dItem.display}`);
+            telLink.href = `tel:${dItem.tel}`;
+            telLink.setAttribute('data-sup-phone-tel', dItem.tel);
+            line.appendChild(telLink);
+          }
+          const copyBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Sao chép');
+          copyBtn.type = 'button';
+          copyBtn.setAttribute('data-sup-phone-copy', testAttr);
+          copyBtn.addEventListener('click', async () => {
+            try {
+              const clip = doc.defaultView?.navigator?.clipboard || globalThis.navigator?.clipboard;
+              if (clip && typeof clip.writeText === 'function') {
+                await clip.writeText(rawPhoneStr);
+              }
+              toast(`Đã sao chép SĐT: ${rawPhoneStr}`, 'success');
+            } catch (_) {
+              toast(`SĐT: ${rawPhoneStr}`, 'info');
+            }
+          });
+          line.appendChild(copyBtn);
+        } else {
+          line.appendChild(el(doc, 'span', 'tt-sup-email-empty', 'Chưa có SĐT'));
+        }
+        if (needsReview) {
+          const revBadge = el(doc, 'span', 'tt-ol-badge st-waiting_supplier', 'Cần rà SĐT');
+          revBadge.setAttribute('data-sup-phone-needs-review', 'true');
+          line.appendChild(revBadge);
+        }
+        return line;
+      };
+      const primaryPhone = String(sup.phoneRawText || sup.phone || '').trim();
+      const commitPhone = String(sup.commitContactPhone || '').trim();
+      headInfo.appendChild(
+        buildPhoneLine('SĐT liên hệ', primaryPhone, { needsReview: sup.phoneNeedsReview === true, testAttr: 'primary' })
+      );
+      if (commitPhone && commitPhone !== primaryPhone) {
+        headInfo.appendChild(
+          buildPhoneLine('SĐT đầu mối Commit', commitPhone, { needsReview: false, testAttr: 'commit' })
+        );
+      }
+    }
+
+    // M35.03: Người phụ trách content (from COMMIT Col H, Q1=A & Q2=A — ZERO Unicode Emoji)
+    const ownerLine = el(doc, 'div', 'tt-sup-v2-email-line');
+    ownerLine.setAttribute('data-sup-content-owner-line', 'true');
+    ownerLine.style.display = 'flex';
+    ownerLine.style.flexWrap = 'wrap';
+    ownerLine.style.alignItems = 'center';
+    ownerLine.style.gap = '6px';
+    ownerLine.appendChild(el(doc, 'span', 'tt-sup-v2-email-lbl', 'Người phụ trách content:'));
+    const coSt = String(sup.contentOwnerStatus || 'unassigned');
+    if (coSt === 'matched') {
+      const displayLabel = sup.contentOwnerStaffId
+        ? `${sup.contentOwnerName || sup.contentOwnerRaw} (${sup.contentOwnerStaffId})`
+        : (sup.contentOwnerName || sup.contentOwnerRaw || 'Chưa phân công');
+      const ownerVal = el(doc, 'span', 'tt-sup-v2-email-val', displayLabel);
+      ownerVal.setAttribute('data-content-owner-status', 'matched');
+      ownerLine.appendChild(ownerVal);
+    } else if (coSt === 'staff_inactive_warning') {
+      const ownerVal = el(doc, 'span', 'tt-sup-v2-email-val', sup.contentOwnerRaw || sup.contentOwnerName || '');
+      ownerVal.setAttribute('data-content-owner-status', 'staff_inactive_warning');
+      ownerLine.appendChild(ownerVal);
+      const warnLabel = sup.contentOwnerWarning || (sup.contentOwnerStaffStatus === 'on_leave' ? 'Nhân viên tạm nghỉ' : 'Nhân viên đã nghỉ');
+      const warnBadge = el(doc, 'span', 'tt-ol-badge st-waiting_supplier', warnLabel);
+      warnBadge.setAttribute('data-content-owner-warning', sup.contentOwnerStaffStatus || 'resigned');
+      ownerLine.appendChild(warnBadge);
+    } else if (coSt === 'pending_verification') {
+      if (sup.contentOwnerRaw) {
+        ownerLine.appendChild(el(doc, 'span', 'tt-sup-v2-email-val', sup.contentOwnerRaw));
+      }
+      const pendBadge = el(doc, 'span', 'tt-ol-badge st-waiting_supplier', 'Chờ đối chiếu');
+      pendBadge.setAttribute('data-content-owner-status', 'pending_verification');
+      ownerLine.appendChild(pendBadge);
+    } else {
+      const emptyOwner = el(doc, 'span', 'tt-sup-email-empty', 'Chưa phân công');
+      emptyOwner.setAttribute('data-content-owner-status', 'unassigned');
+      ownerLine.appendChild(emptyOwner);
+    }
+    headInfo.appendChild(ownerLine);
     headTop.appendChild(headInfo);
 
     if (canCreateSupplier) {
@@ -14497,6 +14762,73 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
     locInput.value = seed.location || '';
     mkField('Địa điểm / Khu vực', locInput);
 
+    // M35.01 + M35.02: Verbatim text-preserving Phone field (preserves leading 0, +84, spaces, multi-numbers & Sales notes)
+    const phoneInput = doc.createElement('input');
+    phoneInput.type = 'text';
+    phoneInput.className = 'tt-ol-input';
+    phoneInput.placeholder = 'VD: 0236 3886 999 / +84 905 123 456 (Ms. Hoa Sales) — giữ nguyên định dạng chuỗi';
+    phoneInput.value = seed.phoneRawText || seed.phone || '';
+    phoneInput.setAttribute('data-sup-field', 'phoneRawText');
+    mkField('SĐT / Liên hệ NCC (giữ nguyên chuỗi text)', phoneInput);
+
+    // M35.02 Phase-2 Sheet uncoded row picker (optional when creating a hotel)
+    let selectedAttachKsSheetRow = 0;
+    if (!isEdit && typeof client?.findKsToanQuocUncodedMatches === 'function') {
+      const sheetMatchBox = el(doc, 'div', 'tt-ol-field');
+      sheetMatchBox.setAttribute('data-sup-ks-uncoded-box', 'true');
+      const checkBtn = el(doc, 'button', 'tt-ol-btn tt-ol-btn-soft tt-ol-btn-sm', 'Kiểm tra dòng KS TOÀN QUỐC chưa gắn mã');
+      checkBtn.type = 'button';
+      checkBtn.setAttribute('data-sup-action', 'check-uncoded-ks-sheet');
+      const sheetMatchOut = el(doc, 'div', 'tt-ol-meta-hint');
+      sheetMatchOut.style.marginTop = '4px';
+      checkBtn.addEventListener('click', async () => {
+        if (svcSel.value !== 'hotel') {
+          toast('Chỉ áp dụng ghép dòng KS TOÀN QUỐC cho loại Khách sạn.', 'info');
+          return;
+        }
+        checkBtn.disabled = true;
+        sheetMatchOut.textContent = 'Đang tìm dòng chưa gắn mã trên KS TOÀN QUỐC...';
+        try {
+          const res = await client.findKsToanQuocUncodedMatches({
+            name: nameInput.value.trim(),
+            region: locInput.value.trim()
+          });
+          const cands = Array.isArray(res?.candidates) ? res.candidates : [];
+          sheetMatchOut.innerHTML = '';
+          if (cands.length === 0) {
+            selectedAttachKsSheetRow = 0;
+            sheetMatchOut.textContent = 'Không tìm thấy dòng chưa gắn mã trùng tên — lưu sẽ tự thêm 1 dòng mới sạch trên KS TOÀN QUỐC.';
+          } else {
+            sheetMatchOut.appendChild(el(doc, 'div', '', `Tìm thấy ${cands.length} dòng chưa gắn S/T trên KS TOÀN QUỐC (chọn để ghép, chống tạo dòng trùng):`));
+            for (const c of cands.slice(0, 5)) {
+              const pickBtn = el(
+                doc,
+                'button',
+                'tt-ol-btn tt-ol-btn-sm',
+                `Hàng ${c.rowNumber}: ${c.hotelName}${c.region ? ` (${c.region})` : ''}${c.phoneRawText ? ` · SĐT: ${c.phoneRawText}` : ''}`
+              );
+              pickBtn.type = 'button';
+              pickBtn.style.marginTop = '4px';
+              pickBtn.setAttribute('data-ks-uncoded-row', String(c.rowNumber));
+              pickBtn.addEventListener('click', () => {
+                selectedAttachKsSheetRow = Number(c.rowNumber) || 0;
+                if (!phoneInput.value.trim() && c.phoneRawText) phoneInput.value = c.phoneRawText;
+                if (!locInput.value.trim() && c.region) locInput.value = c.region;
+                sheetMatchOut.textContent = `Đã chọn ghép vào hàng ${selectedAttachKsSheetRow} trên KS TOÀN QUỐC (sẽ chỉ gắn S/T, giữ nguyên cột Sản phẩm).`;
+              });
+              sheetMatchOut.appendChild(pickBtn);
+            }
+          }
+        } catch (err) {
+          sheetMatchOut.textContent = err?.message || 'Không thể tra cứu dòng KS TOÀN QUỐC chưa gắn mã.';
+        } finally {
+          checkBtn.disabled = false;
+        }
+      });
+      sheetMatchBox.append(checkBtn, sheetMatchOut);
+      mBody.appendChild(sheetMatchBox);
+    }
+
     // #5 + M11.09: Two separate email inputs with dynamic labels (Email đặt phòng vs Email đặt dịch vụ)
     const initialEmailLabels = getSupplierEmailFieldLabels(svcSel.value);
     const emailInput = doc.createElement('input');
@@ -14739,10 +15071,13 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
       saveBtn.disabled = true;
       try {
         if (isEdit) {
+          const cleanPhoneText = phoneInput.value.trim();
           await client.updateSupplier(existing.supplierCode, {
             name: cleanName,
             serviceType: svcSel.value,
             region: locInput.value.trim(),
+            phone: cleanPhoneText,
+            phoneRawText: cleanPhoneText,
             bookingEmail: cleanEmail,
             bookingCcEmails: ccCheck.ccList,
             emailVerified: finalEmailVerified,
@@ -14760,11 +15095,15 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
           toast(`Đã cập nhật NCC ${existing.supplierCode}.`, 'success');
         } else {
           const manualCodeVal = customCodeInput ? customCodeInput.value.trim().toUpperCase() : '';
+          const cleanPhoneText = phoneInput.value.trim();
           const payload = {
             name: cleanName,
             serviceType: svcSel.value,
             region: locInput.value.trim(),
+            phone: cleanPhoneText,
+            phoneRawText: cleanPhoneText,
             ...(manualCodeVal ? { supplierCode: manualCodeVal } : { codeFormat: 't30' }),
+            ...(isHotel && selectedAttachKsSheetRow > 0 ? { attachKsSheetRowNumber: selectedAttachKsSheetRow } : {}),
             facilityId: isHotel ? selectedFacilityId : '',
             catalogHotelId: isHotel ? selectedCatalogHotelId : '',
             catalogHotelName: isHotel ? selectedCatalogHotelName : '',
@@ -14777,7 +15116,7 @@ export async function renderOpsSuppliersView(hostEl, ctx = {}, params = {}) {
             notes: notesArea.value.trim(),
             idempotencyKey: createIdempotencyKey
           };
-          const res = await client.createSupplier({ ...payload, codeFormat: 't30' });
+          const res = await client.createSupplier(payload);
           const createdCode = res?.supplier?.supplierCode || res?.supplierCode || 'mới';
           toast(`Đã tạo thành công NCC ${createdCode}.`, 'success');
         }

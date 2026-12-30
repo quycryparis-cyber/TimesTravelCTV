@@ -1599,6 +1599,20 @@ export class OpsClient {
       body: { action: 'sync_email_ncc_from_sheet', ...p }
     });
   }
+  syncSupplierPhonesFromSheet(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'sync_supplier_phones_from_sheet', ...p }
+    });
+  }
+  findKsToanQuocUncodedMatches(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-suppliers', {
+      method: 'POST',
+      body: { action: 'find_ks_toan_quoc_uncoded_matches', ...p }
+    });
+  }
   previewCommit2027OpeningSnapshot(payload = {}) {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-suppliers', {
