@@ -3931,6 +3931,7 @@ export function resolveSupportSlaAndOwner(typeId, ctvAssignedSales = null, nowMs
     shortPrefix,
     ownerTeam: assignee.ownerTeam,
     assignedOwnerEmail: assignee.assignedOwnerEmail,
+    assignedSalesStaffId: assignee.assignedSalesStaffId || '',
     targetRole: assignee.targetRole,
     recipientKey: assignee.recipientKey,
     ownerLabel: assignee.ownerLabel,
@@ -6426,16 +6427,28 @@ export function resolveCtvRequestAssignee(ctvAssignedSales = null, { founderEmai
   const assignedName = typeof ctvAssignedSales === 'object' && ctvAssignedSales
     ? sanitizeOpsText(ctvAssignedSales.assignedSalesName || ctvAssignedSales.salesName || ctvAssignedSales.name || '', 80)
     : '';
+  const assignedSalesStaffId = typeof ctvAssignedSales === 'object' && ctvAssignedSales
+    ? normalizeCanonicalStaffId(
+      ctvAssignedSales.assignedSalesStaffId
+      || ctvAssignedSales.referredBySalesStaffId
+      || ctvAssignedSales.salesStaffId
+      || ctvAssignedSales.staffId
+      || ''
+    )
+    : '';
   const cleanFounder = String(founderEmail || FOUNDER_SUPER_ADMIN_EMAIL).trim().toLowerCase();
 
-  if (assignedEmail) {
+  if (assignedEmail || assignedSalesStaffId) {
+    const resolvedEmail = assignedEmail || '';
+    const recipientKey = resolvedEmail || assignedSalesStaffId;
     return {
-      assignedOwnerEmail: assignedEmail,
-      assignedSalesEmail: assignedEmail,
-      assignedSalesName: assignedName || assignedEmail,
+      assignedOwnerEmail: resolvedEmail,
+      assignedSalesEmail: resolvedEmail,
+      assignedSalesName: assignedName || resolvedEmail || assignedSalesStaffId,
+      assignedSalesStaffId,
       ownerTeam: 'sales',
       targetRole: 'sales',
-      recipientKey: assignedEmail,
+      recipientKey,
       ownerLabel: 'Người hỗ trợ CTV',
       routedToFounder: false
     };
@@ -6444,6 +6457,7 @@ export function resolveCtvRequestAssignee(ctvAssignedSales = null, { founderEmai
     assignedOwnerEmail: cleanFounder,
     assignedSalesEmail: cleanFounder,
     assignedSalesName: 'Founder',
+    assignedSalesStaffId: '',
     ownerTeam: 'founder',
     targetRole: 'founder',
     recipientKey: cleanFounder,

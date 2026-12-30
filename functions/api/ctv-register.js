@@ -44,6 +44,7 @@ import {
 import {
   OPS_COLLECTIONS,
   cleanOpsDocId,
+  normalizeCanonicalStaffId,
   normalizeCustomerTypeV6812
 } from '../_lib/opsSchema.js';
 import {
@@ -138,6 +139,8 @@ async function reconcileCrmUnverifiedOnOtpEdge({
   normalizedPhone,
   resolvedCtvCode,
   legacyCustomerCodes,
+  referredBySalesStaffId = '',
+  assignedSalesStaffId = '',
   willApprove,
   crmDataEnv,
   nowIso,
@@ -289,6 +292,8 @@ async function reconcileCrmUnverifiedOnOtpEdge({
           })
         : [{ digits: phoneDigits, raw: normalizedPhone, verified: true, addedAt: nowIso }];
 
+      const custRefStaffId = normalizeCanonicalStaffId(curCust.referredBySalesStaffId || '') || normalizeCanonicalStaffId(referredBySalesStaffId || '');
+      const custAssignedStaffId = normalizeCanonicalStaffId(curCust.assignedSalesStaffId || '') || normalizeCanonicalStaffId(assignedSalesStaffId || '') || custRefStaffId;
       const updatedCust = {
         ...curCust,
         customerId: targetCid,
@@ -299,6 +304,8 @@ async function reconcileCrmUnverifiedOnOtpEdge({
         email: curCust.email || email,
         phone: normalizedPhone,
         phones: curPhones,
+        ...(custRefStaffId ? { referredBySalesStaffId: custRefStaffId } : {}),
+        ...(custAssignedStaffId ? { assignedSalesStaffId: custAssignedStaffId } : {}),
         verified: true,
         activationStatus: targetActivation,
         updatedAt: nowIso
@@ -451,6 +458,8 @@ async function reconcileCrmUnverifiedOnOtpEdge({
     const snap = await tx.batchGet([verCustName, v2Name, ...unclNames]);
     const prevVer = snap.get(verCustName)?.data || null;
 
+    const verRefStaffId = normalizeCanonicalStaffId(prevVer?.referredBySalesStaffId || '') || normalizeCanonicalStaffId(referredBySalesStaffId || '');
+    const verAssignedStaffId = normalizeCanonicalStaffId(prevVer?.assignedSalesStaffId || '') || normalizeCanonicalStaffId(assignedSalesStaffId || '') || verRefStaffId;
     const officialVerifiedDoc = {
       ...(prevVer || {}),
       customerId: verifiedSelfId,
@@ -466,6 +475,8 @@ async function reconcileCrmUnverifiedOnOtpEdge({
       phone: normalizedPhone,
       phones: [{ digits: phoneDigits, raw: normalizedPhone, verified: true, addedBySalesEmail: 'system:otp', addedAt: nowIso }],
       email,
+      ...(verRefStaffId ? { referredBySalesStaffId: verRefStaffId } : {}),
+      ...(verAssignedStaffId ? { assignedSalesStaffId: verAssignedStaffId } : {}),
       verified: true,
       activationStatus: targetActivation,
       active: true,
@@ -737,24 +748,33 @@ export async function onRequestPost(context) {
   const matchedStaff = staffLookup.staff || null;
   const hasValidStaff = Boolean(staffLookup.code && (staffLookup.kind === 'STAFF_CODE' || staffLookup.kind === 'PERSONAL_INVITE'));
 
-  // Never overwrite existing referredBy* fields of an existing CTV!
+  // Never overwrite existing referredBy* / assignedSales* fields (including fixed NVxxx staffId) of an existing CTV!
   const existingRefCode = String(existingAccount?.referredByStaffCode || existingAccount?.referredBySalesCode || '').trim();
   const existingRefEmail = String(existingAccount?.referredByEmail || existingAccount?.referredBySalesEmail || '').trim().toLowerCase();
   const existingRefName = String(existingAccount?.referredBySalesName || '').trim();
+  const existingRefStaffId = normalizeCanonicalStaffId(
+    existingAccount?.referredBySalesStaffId || existingAccount?.referredByStaffId || ''
+  );
   const existingAssignedEmail = String(existingAccount?.assignedSalesEmail || '').trim().toLowerCase();
   const existingAssignedName = String(existingAccount?.assignedSalesName || '').trim();
   const existingAssignedCode = String(existingAccount?.assignedSalesCode || '').trim();
+  const existingAssignedStaffId = normalizeCanonicalStaffId(
+    existingAccount?.assignedSalesStaffId || existingAccount?.salesStaffId || ''
+  );
 
   const resolvedRefCode = existingRefCode || (hasValidStaff ? staffLookup.code : '');
   const resolvedRefEmail = existingRefEmail || (matchedStaff?.email ? String(matchedStaff.email).toLowerCase() : '');
   const resolvedRefName = existingRefName || (matchedStaff?.name || '');
+  let resolvedRefStaffId = existingRefStaffId || normalizeCanonicalStaffId(
+    matchedStaff?.staffId || staffLookup.assignedSalesStaffId || ''
+  );
   const resolvedAssignedCode = existingAssignedCode || resolvedRefCode;
   const resolvedAssignedEmail = existingAssignedEmail || resolvedRefEmail;
   const resolvedAssignedName = existingAssignedName || resolvedRefName;
 
-  // 4b. Q3 Anti-Fraud Guard: Block self-referral when CTV email or phone matches referring staff's email/phone
-  if (hasValidStaff && resolvedRefEmail) {
-    let staffAdminDoc = null;
+  // 4b. Q3 Anti-Fraud Guard + hydrate staffId from portal_admins/{resolvedRefEmail} when matchedStaff lacks staffId
+  let staffAdminDoc = null;
+  if ((hasValidStaff || !resolvedRefStaffId) && resolvedRefEmail) {
     try {
       const stRes = await fetcher(`${fsBase}/portal_admins/${encodeURIComponent(resolvedRefEmail)}`, {
         method: 'GET',
@@ -766,31 +786,37 @@ export async function onRequestPost(context) {
     } catch {
       staffAdminDoc = null;
     }
-    const staffPhoneCandidates = [
-      matchedStaff?.phone,
-      staffAdminDoc?.phone,
-      staffAdminDoc?.phoneNumber,
-      staffAdminDoc?.mobile,
-      staffAdminDoc?.zaloPhone
-    ]
-      .map((p) => normalizeVnPhone(p || ''))
-      .filter((p) => isValidVnPhone(p));
-    const isSelfRefEmail = Boolean(email && resolvedRefEmail && email === resolvedRefEmail);
-    const isSelfRefPhone = Boolean(phone && staffPhoneCandidates.includes(phone));
-    if (isSelfRefEmail || isSelfRefPhone) {
-      const q3Eval = evaluateLoyaltyAntiFraudQ1ToQ7({ isSelfReferral: true });
-      return jsonResponse(
-        {
-          ok: false,
-          error: 'Q3_SELF_REFERRAL_BLOCKED',
-          violations: q3Eval.violations,
-          referralEligibleForSalesPoint: false,
-          message: 'Không thể tự giới thiệu bằng email hoặc số điện thoại của chính nhân viên.'
-        },
-        403
-      );
+    if (!resolvedRefStaffId && staffAdminDoc) {
+      resolvedRefStaffId = normalizeCanonicalStaffId(staffAdminDoc.staffId || '');
+    }
+    if (hasValidStaff) {
+      const staffPhoneCandidates = [
+        matchedStaff?.phone,
+        staffAdminDoc?.phone,
+        staffAdminDoc?.phoneNumber,
+        staffAdminDoc?.mobile,
+        staffAdminDoc?.zaloPhone
+      ]
+        .map((p) => normalizeVnPhone(p || ''))
+        .filter((p) => isValidVnPhone(p));
+      const isSelfRefEmail = Boolean(email && resolvedRefEmail && email === resolvedRefEmail);
+      const isSelfRefPhone = Boolean(phone && staffPhoneCandidates.includes(phone));
+      if (isSelfRefEmail || isSelfRefPhone) {
+        const q3Eval = evaluateLoyaltyAntiFraudQ1ToQ7({ isSelfReferral: true });
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'Q3_SELF_REFERRAL_BLOCKED',
+            violations: q3Eval.violations,
+            referralEligibleForSalesPoint: false,
+            message: 'Không thể tự giới thiệu bằng email hoặc số điện thoại của chính nhân viên.'
+          },
+          403
+        );
+      }
     }
   }
+  const resolvedAssignedStaffId = existingAssignedStaffId || resolvedRefStaffId;
 
   // 4c. Q1 Anti-Fraud Guard: Unique verified phone via ops_lookup_index/phone__{normalizedPhone}
   const normalizedPhone = normalizeVnPhone(existingAccount?.phone || phone);
@@ -972,9 +998,11 @@ export async function onRequestPost(context) {
     referredBySalesCode: resolvedRefCode,
     referredBySalesEmail: resolvedRefEmail,
     referredBySalesName: resolvedRefName,
+    referredBySalesStaffId: resolvedRefStaffId,
     assignedSalesCode: resolvedAssignedCode,
     assignedSalesEmail: resolvedAssignedEmail,
     assignedSalesName: resolvedAssignedName,
+    assignedSalesStaffId: resolvedAssignedStaffId,
     referralEligibleForSalesPoint,
     otpVerified: isPhoneVerified,
     otpChannel: String(existingAccount?.otpChannel || proof.channel || 'zalo'),
@@ -1115,9 +1143,12 @@ export async function onRequestPost(context) {
         referredBySalesCode: resolvedRefCode,
         referredBySalesEmail: resolvedRefEmail,
         referredBySalesName: resolvedRefName,
+        referredBySalesStaffId: resolvedRefStaffId,
         assignedSalesEmail: resolvedAssignedEmail,
         assignedSalesName: resolvedAssignedName,
+        assignedSalesStaffId: resolvedAssignedStaffId,
         salesEmail: resolvedRefEmail,
+        salesStaffId: resolvedRefStaffId,
         beneficiarySalesEmail: resolvedRefEmail,
         beneficiarySalesName: resolvedRefName,
         amountVnd: 0,
@@ -1174,6 +1205,8 @@ export async function onRequestPost(context) {
         normalizedPhone,
         resolvedCtvCode,
         legacyCustomerCodes,
+        referredBySalesStaffId: resolvedRefStaffId,
+        assignedSalesStaffId: resolvedAssignedStaffId,
         willApprove,
         crmDataEnv,
         nowIso,
@@ -1278,8 +1311,10 @@ export async function onRequestPost(context) {
       referredBySalesCode: resolvedRefCode,
       referredBySalesEmail: resolvedRefEmail,
       referredBySalesName: resolvedRefName,
+      referredBySalesStaffId: resolvedRefStaffId,
       assignedSalesEmail: resolvedAssignedEmail,
       assignedSalesName: resolvedAssignedName,
+      assignedSalesStaffId: resolvedAssignedStaffId,
       rewardsInitialized,
       salesActivationRewardId,
       ...(crmClaimResult.customerId ? { customerId: crmClaimResult.customerId } : {}),
