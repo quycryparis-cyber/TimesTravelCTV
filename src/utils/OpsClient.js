@@ -21,7 +21,10 @@ export const OPS_INLINE_EDITOR_CONTRACT = Object.freeze({
 export const OPS_UI_EVENTS = Object.freeze({
   COMMENTS_UPDATED: 'tt-ops-comments-updated',
   NOTIFICATIONS_SYNC: 'tt-ops-notifications-sync',
-  PILOT_PERSONA_CHANGED: 'tt-ops-pilot-persona-changed'
+  PILOT_PERSONA_CHANGED: 'tt-ops-pilot-persona-changed',
+  NOTIF_STAMP_CHANGED: 'tt:notif-stamp-changed',
+  PUSH_ARRIVED: 'tt:push-arrived',
+  OPEN_CTV_REQUEST: 'tt:open-ctv-request'
 });
 
 const PILOT_PERSONA_STORAGE_KEY = 'tt_ops_pilot_persona';
@@ -1994,6 +1997,156 @@ export class OpsClient {
       body: { action: 'export_tax_report_4tabs', ...f }
     });
   }
+  async _requestPublicOrAuth(path, { method = 'POST', body = null, query = null, allowAnonymous = false } = {}) {
+    let token = null;
+    try {
+      token = await this.getToken();
+    } catch (_) {
+      token = null;
+    }
+    if (!token && !allowAnonymous) {
+      throw Object.assign(new Error('AUTH_REQUIRED'), { status: 401 });
+    }
+    let url = `${this.baseUrl}${path}`;
+    if (query && typeof query === 'object') {
+      const qs = new URLSearchParams();
+      for (const [k, v] of Object.entries(query)) {
+        if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+      }
+      const qStr = qs.toString();
+      if (qStr) url += `?${qStr}`;
+    }
+    const baseHeaders = token ? { Authorization: `Bearer ${token}` } : {};
+    const headers = attachPilotHeaders(baseHeaders);
+    const init = { method, headers, credentials: 'omit', cache: 'no-store' };
+    if (body !== null && method !== 'GET') {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    const res = await this.transport(url, init);
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      const errCode = data?.error || data?.code || `HTTP_${res.status}`;
+      throw Object.assign(new Error(data?.message || data?.error || `HTTP_${res.status}`), {
+        status: res.status,
+        code: errCode,
+        payload: data
+      });
+    }
+    return data;
+  }
+
+  // v6.11.59 (Thẻ 34 — M34.01: Adaptive Notification Stamp + CTV/Retail Confirm, Reply & Public Track)
+  async checkNotifStamp(opts = {}) {
+    const p = opts && typeof opts === 'object' ? { ...opts } : {};
+    const throwOnError = p.throwOnError === true;
+    delete p.throwOnError;
+    try {
+      const res = await this._request('/api/ops-comments', {
+        method: 'POST',
+        body: { action: 'check_notif_stamp', ...p }
+      });
+      const rev = Number(res?.actorRev ?? res?.rev ?? 0) || 0;
+      const stampedAt = String(res?.stampedAt || res?.updatedAt || '');
+      return {
+        ...res,
+        ok: true,
+        rev,
+        actorRev: rev,
+        broadcastRev: Number(res?.broadcastRev ?? 0) || 0,
+        stampedAt
+      };
+    } catch (err) {
+      if (throwOnError) throw err;
+      return {
+        ok: false,
+        rev: 0,
+        actorRev: 0,
+        broadcastRev: 0,
+        stampedAt: '',
+        fallback: true,
+        error: err?.code || err?.message || 'NOTIF_STAMP_UNAVAILABLE'
+      };
+    }
+  }
+  ctvConfirmRequest({
+    requestId = '',
+    requestCode = '',
+    note = '',
+    trackToken = '',
+    clientRequestId = '',
+    ...rest
+  } = {}) {
+    const cleanReqId = String(requestId || '').trim();
+    const cleanCode = String(requestCode || '').trim();
+    const cleanTrackToken = String(trackToken || '').trim();
+    const reqKey = String(clientRequestId || '').trim()
+      || `ctvcfm_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._requestPublicOrAuth('/api/submit-ticket', {
+      method: 'POST',
+      allowAnonymous: Boolean(cleanTrackToken),
+      body: {
+        action: 'ctv_confirm_request',
+        requestId: cleanReqId,
+        requestCode: cleanCode,
+        note: String(note || '').trim(),
+        ...(cleanTrackToken ? { trackToken: cleanTrackToken } : {}),
+        clientRequestId: reqKey,
+        idempotencyKey: reqKey,
+        ...rest
+      }
+    });
+  }
+  ctvReplyRequest({
+    requestId = '',
+    requestCode = '',
+    message = '',
+    trackToken = '',
+    clientRequestId = '',
+    ...rest
+  } = {}) {
+    const cleanReqId = String(requestId || '').trim();
+    const cleanCode = String(requestCode || '').trim();
+    const cleanMsg = String(message || '').trim();
+    const cleanTrackToken = String(trackToken || '').trim();
+    const reqKey = String(clientRequestId || '').trim()
+      || `ctvrep_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._requestPublicOrAuth('/api/submit-ticket', {
+      method: 'POST',
+      allowAnonymous: Boolean(cleanTrackToken),
+      body: {
+        action: 'ctv_reply_request',
+        requestId: cleanReqId,
+        requestCode: cleanCode,
+        message: cleanMsg,
+        replyText: cleanMsg,
+        text: cleanMsg,
+        ...(cleanTrackToken ? { trackToken: cleanTrackToken } : {}),
+        clientRequestId: reqKey,
+        idempotencyKey: reqKey,
+        ...rest
+      }
+    });
+  }
+  getPublicTrackRequest({
+    requestCode = '',
+    trackToken = '',
+    requestId = '',
+    ...rest
+  } = {}) {
+    return this._requestPublicOrAuth('/api/submit-ticket', {
+      method: 'POST',
+      allowAnonymous: true,
+      body: {
+        action: 'get_public_track_request',
+        requestCode: String(requestCode || '').trim(),
+        requestId: String(requestId || '').trim(),
+        trackToken: String(trackToken || '').trim(),
+        ...rest
+      }
+    });
+  }
+
   normalizeReconcile2027Headers({ dryRun = true, ...rest } = {}) {
     return this._request('/api/ops-reconcile', {
       method: 'POST',

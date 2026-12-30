@@ -41,6 +41,13 @@ import {
 
 export { OPS_UI_CONTRACT_VER };
 
+export const OPS_NOTIF_POLL_ACTIVE_MS = 15000;
+export const OPS_NOTIF_POLL_IDLE_MS = 60000;
+export const OPS_NOTIF_IDLE_THRESHOLD_MS = 120000;
+const OPS_KLV_PENDING_TARGET_KEY = 'tt_klv_pending_target_v1';
+const OPS_PUSH_BOUND_UID_KEY = 'tt_push_bound_uid_v1';
+const OPS_IOS_PUSH_GUIDE_VI = 'Trên iPhone/iPad (iOS 16.4+), bấm Chia sẻ -> Thêm vào MH chính, mở App Times Travel từ màn hình chính rồi bấm Bật thông báo đẩy.';
+
 const SUPER_ADMIN_EMAIL = 'book.timestravel@gmail.com';
 const IT_ADMIN_EMAILS = Object.freeze(['book.timestravel@gmail.com', 'quycryparis@gmail.com']);
 const PILOT_ENV_STORAGE_KEY = 'tt_ops_pilot_env';
@@ -86,6 +93,24 @@ const OPS_LIVE_PILL_CSS = `
   padding: 3px 9px; margin-bottom: 8px;
 }
 .ops-live-pill-pop-desc { margin: 0; color: #334155; font-size: 12.5px; }
+.ops-push-chip-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 32px; padding: 0 11px; border-radius: 999px;
+  border: 1px solid #CBD5E1; background: #FFFFFF; color: #1E293B;
+  font-family: inherit; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
+}
+.ops-push-chip-btn:hover:not(:disabled) { background: #F1F5F9; border-color: #94A3B8; }
+.ops-push-chip-btn.is-enabled { background: #ECFDF5; border-color: #A7F3D0; color: #065F46; }
+.ops-push-chip-btn.is-warn { background: #FEF3C7; border-color: #FCD34D; color: #92400E; }
+.ops-push-panel {
+  display: flex; flex-direction: column; gap: 6px;
+  margin: 8px 0; padding: 9px 11px; border-radius: 10px;
+  background: #F8FAFC; border: 1px solid #E2E8F0; font-size: 12px; color: #334155;
+}
+.ops-push-panel-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.ops-push-panel-note { margin: 0; font-size: 11.5px; color: #475569; line-height: 1.45; }
 `;
 
 function ensureOpsLivePillStyles(doc) {
@@ -1608,8 +1633,11 @@ function getOpsNotificationTagMeta(kind) {
   if (k === 'edit_request_resolved' || k.includes('resolved')) return { label: 'Đã xử lý', cls: '' };
   if (k === 'deposit_reminder' || k === 'payment_reminder') return { label: 'Hạn cọc / TT', cls: ' is-edit' };
   if (k === 'unassigned_request_escalation') return { label: 'Quá hạn nhận', cls: ' is-edit' };
-  if (k === 'ctv_booking_request') return { label: 'Yêu cầu CTV', cls: ' is-recheck' };
+  if (k === 'ctv_request_confirmed') return { label: 'Khách chốt đơn', cls: ' is-recheck' };
+  if (k === 'ctv_request_replied') return { label: 'Phản hồi mới', cls: ' is-recheck' };
+  if (k === 'ctv_booking_request' || k === 'ctv_request_created') return { label: 'Yêu cầu CTV', cls: ' is-recheck' };
   if (k === 'qr_auto_match' || k === 'qr_confirmed') return { label: 'Khớp QR', cls: '' };
+  if (k === 'tingee_payment_received' || k === 'receipt_created') return { label: 'Phiếu thu', cls: '' };
   if (k === 'code_verification') return { label: 'Xác nhận CODE', cls: '' };
   if (k === 'points_credited') return { label: 'Điểm thưởng', cls: '' };
   return { label: 'Bình luận', cls: '' };
@@ -1825,12 +1853,18 @@ export async function openOpsWorkspace({
   client: providedClient = null,
   doc: providedDoc = null,
   preloadedBootstrap = null,
-  klvEntryMode = false
+  klvEntryMode = false,
+  pollActiveMs = OPS_NOTIF_POLL_ACTIVE_MS,
+  pollIdleMs = OPS_NOTIF_POLL_IDLE_MS,
+  idleThresholdMs = OPS_NOTIF_IDLE_THRESHOLD_MS,
+  pushApi = null,
+  firebaseApp = null
 } = {}) {
   const doc = providedDoc || globalThis.document;
   if (!doc || !doc.body) throw new Error('OPS_WORKSPACE_DOM_REQUIRED');
 
   ensureOpsStylesheets(doc);
+  ensureOpsLivePillStyles(doc);
 
   // If already open, reuse existing session and navigate directly
   if (activeWorkspaceHandle && doc.getElementById('tt-ops-root')) {
@@ -2194,6 +2228,35 @@ export async function openOpsWorkspace({
   notiOverdueBanner.style.gap = '8px';
   notiOverdueBanner.hidden = true;
 
+  // M34.01: Web Push opt-in chip (topbar) + status/iOS guide strip inside bell popover
+  const pushChipBtn = doc.createElement('button');
+  pushChipBtn.type = 'button';
+  pushChipBtn.className = 'ops-push-chip-btn';
+  pushChipBtn.setAttribute('data-ops-push-btn', '1');
+  pushChipBtn.setAttribute('data-push-state', 'default');
+  pushChipBtn.setAttribute('aria-label', 'Bật thông báo đẩy');
+  pushChipBtn.textContent = 'Bật thông báo đẩy';
+
+  const notiPushPanel = doc.createElement('div');
+  notiPushPanel.className = 'ops-push-panel';
+  notiPushPanel.setAttribute('data-ops-push-panel', '1');
+  const notiPushRow = doc.createElement('div');
+  notiPushRow.className = 'ops-push-panel-row';
+  const notiPushStatusLbl = doc.createElement('strong');
+  notiPushStatusLbl.setAttribute('data-ops-push-status-label', '1');
+  notiPushStatusLbl.textContent = 'Thông báo đẩy: Chưa bật';
+  const notiPushActionBtn = doc.createElement('button');
+  notiPushActionBtn.type = 'button';
+  notiPushActionBtn.className = 'ops-push-chip-btn';
+  notiPushActionBtn.setAttribute('data-ops-push-panel-btn', '1');
+  notiPushActionBtn.textContent = 'Bật thông báo đẩy';
+  notiPushRow.append(notiPushStatusLbl, notiPushActionBtn);
+  const notiPushNote = doc.createElement('p');
+  notiPushNote.className = 'ops-push-panel-note';
+  notiPushNote.setAttribute('data-ops-push-note', '1');
+  notiPushNote.textContent = 'Bật để nhận cảnh báo yêu cầu & phiếu thu ngay cả khi đóng tab. Email & Chuông Web luôn hoạt động song song.';
+  notiPushPanel.append(notiPushRow, notiPushNote);
+
   const notiList = doc.createElement('div');
   notiList.className = 'ops-noti-list';
 
@@ -2212,7 +2275,7 @@ export async function openOpsWorkspace({
   notiClearAllBtn.textContent = 'Xóa tất cả';
   notiFoot.append(notiViewAllBtn, notiClearAllBtn);
 
-  notiPop.append(notiHead, notiOverdueBanner, notiList, notiFoot);
+  notiPop.append(notiHead, notiPushPanel, notiOverdueBanner, notiList, notiFoot);
   notiWrap.append(notiBtn, notiPop);
 
   // Issue #6: Topbar "Quan ly" dropdown menu (Chi tieu KPI, Cai dat & Go-Live, Nhan vien)
@@ -2261,7 +2324,7 @@ export async function openOpsWorkspace({
   exitBtn.append(exitLbl, exitMobileLbl);
   exitBtn.addEventListener('click', () => closeWorkspace());
 
-  topbarRight.append(ctvReqQuickBtn, overdue30mBtn, notiWrap, manageWrap, actorChip, exitBtn);
+  topbarRight.append(ctvReqQuickBtn, overdue30mBtn, pushChipBtn, notiWrap, manageWrap, actorChip, exitBtn);
   topbar.append(topbarLeft, desktopNav, topbarRight);
 
   // 2. Pilot / Preview Banner (hidden in pre-2027 LIVE mode where compact pill replaces it)
@@ -2658,6 +2721,373 @@ export async function openOpsWorkspace({
       renderUnifiedCtvReqBadgeUi();
     }
   }
+
+  // M34.01: Web Push state & opt-in helper connected to src/PushManager.js (Fail-Closed)
+  let cachedPushMod = pushApi || null;
+  let pushUiState = {
+    state: 'default', // 'enabled' | 'default' | 'ios_guide' | 'denied' | 'not_configured' | 'unsupported'
+    busy: false,
+    message: ''
+  };
+
+  async function loadPushManagerMod() {
+    if (cachedPushMod) return cachedPushMod;
+    try {
+      cachedPushMod = await import('../../PushManager.js');
+      return cachedPushMod;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function renderPushUiState() {
+    const st = pushUiState.state;
+    pushChipBtn.setAttribute('data-push-state', st);
+    notiPushPanel.setAttribute('data-push-state', st);
+    pushChipBtn.classList.toggle('is-enabled', st === 'enabled');
+    pushChipBtn.classList.toggle('is-warn', st === 'ios_guide' || st === 'denied');
+    notiPushActionBtn.classList.toggle('is-enabled', st === 'enabled');
+    pushChipBtn.disabled = pushUiState.busy || st === 'enabled';
+    notiPushActionBtn.disabled = pushUiState.busy || st === 'enabled';
+
+    if (pushUiState.busy) {
+      pushChipBtn.textContent = 'Đang bật thông báo...';
+      notiPushActionBtn.textContent = 'Đang bật...';
+      return;
+    }
+    if (st === 'enabled') {
+      pushChipBtn.textContent = 'Đã bật thông báo';
+      notiPushStatusLbl.textContent = 'Thông báo đẩy: Đã bật';
+      notiPushActionBtn.textContent = 'Đã bật';
+      notiPushNote.textContent = pushUiState.message || 'Thiết bị này sẽ nhận thông báo đẩy, đồng thời Email công ty & Chuông Web vẫn hoạt động bình thường.';
+    } else if (st === 'ios_guide') {
+      pushChipBtn.textContent = 'Bật thông báo (iPhone)';
+      notiPushStatusLbl.textContent = 'Thông báo đẩy: Cần Thêm vào MH chính';
+      notiPushActionBtn.textContent = 'Xem hướng dẫn iPhone';
+      notiPushNote.textContent = pushUiState.message || OPS_IOS_PUSH_GUIDE_VI;
+    } else if (st === 'denied') {
+      pushChipBtn.textContent = 'Thông báo đẩy đang tắt';
+      notiPushStatusLbl.textContent = 'Thông báo đẩy: Đã từ chối';
+      notiPushActionBtn.textContent = 'Hướng dẫn bật lại';
+      notiPushNote.textContent = pushUiState.message || 'Thông báo đẩy đang bị tắt trên trình duyệt. Email công ty & Chuông Web vẫn hoạt động bình thường.';
+    } else if (st === 'not_configured') {
+      pushChipBtn.textContent = 'Bật thông báo đẩy';
+      notiPushStatusLbl.textContent = 'Thông báo đẩy: Chờ cấu hình máy chủ';
+      notiPushActionBtn.textContent = 'Thử lại';
+      notiPushNote.textContent = pushUiState.message || 'Thông báo đẩy đang chờ IT cấu hình khóa VAPID. Email công ty & Chuông Web vẫn hoạt động bình thường.';
+    } else if (st === 'unsupported') {
+      pushChipBtn.textContent = 'Thông báo đẩy (không hỗ trợ)';
+      notiPushStatusLbl.textContent = 'Thông báo đẩy: Thiết bị chưa hỗ trợ';
+      notiPushActionBtn.hidden = true;
+      notiPushNote.textContent = pushUiState.message || 'Trình duyệt hiện tại chưa hỗ trợ Web Push. Email công ty & Chuông Web vẫn hoạt động bình thường.';
+    } else {
+      notiPushActionBtn.hidden = false;
+      pushChipBtn.textContent = 'Bật thông báo đẩy';
+      notiPushStatusLbl.textContent = 'Thông báo đẩy: Chưa bật';
+      notiPushActionBtn.textContent = 'Bật thông báo đẩy';
+      notiPushNote.textContent = pushUiState.message || 'Bật để nhận cảnh báo yêu cầu & phiếu thu ngay cả khi đóng tab. Email & Chuông Web luôn hoạt động song song.';
+    }
+  }
+
+  async function syncPushUiCapability() {
+    if (isClosed) return;
+    const mod = await loadPushManagerMod();
+    if (isClosed) return;
+    const winRef = doc.defaultView || globalThis.window;
+    const navRef = winRef?.navigator || globalThis.navigator;
+    const notifRef = winRef?.Notification || globalThis.Notification;
+    const sup = typeof mod?.supportPush === 'function'
+      ? mod.supportPush({ nav: navRef, win: winRef, notifications: notifRef })
+      : { ok: false, reason: 'UNSUPPORTED' };
+    if (!sup?.ok) {
+      if (sup?.reason === 'IOS_HOME_SCREEN_REQUIRED') {
+        pushUiState = { state: 'ios_guide', busy: false, message: sup.message || OPS_IOS_PUSH_GUIDE_VI };
+      } else if (sup?.reason === 'PERMISSION_DENIED') {
+        pushUiState = { state: 'denied', busy: false, message: 'Thông báo đẩy đang bị chặn trên trình duyệt. Email công ty & Chuông Web vẫn hoạt động bình thường.' };
+      } else {
+        pushUiState = { state: 'unsupported', busy: false, message: sup?.message || 'Trình duyệt chưa hỗ trợ Web Push. Email & Chuông Web vẫn hoạt động bình thường.' };
+      }
+      renderPushUiState();
+      return;
+    }
+    const storedTok = (() => {
+      try { return String(globalThis.localStorage?.getItem?.(mod?.PUSH_TOKEN_STORAGE_KEY || 'tt_ops_push_token_v1') || '').trim(); } catch (_) { return ''; }
+    })();
+    if (sup.permission === 'granted' && storedTok) {
+      pushUiState = { state: 'enabled', busy: false, message: 'Đã bật thông báo đẩy trên thiết bị này.' };
+    } else {
+      pushUiState = { state: 'default', busy: false, message: '' };
+    }
+    renderPushUiState();
+  }
+
+  async function handleEnablePushClick() {
+    if (isClosed || pushUiState.busy) return;
+    if (pushUiState.state === 'ios_guide') {
+      notiPop.hidden = false;
+      notiBtn.setAttribute('aria-expanded', 'true');
+      showToast(OPS_IOS_PUSH_GUIDE_VI, 'info', { durationMs: 6500 });
+      return;
+    }
+    if (pushUiState.state === 'denied') {
+      showToast('Thông báo đẩy đang bị tắt trong cài đặt trình duyệt. Email & Chuông Web vẫn hoạt động bình thường.', 'warn', { durationMs: 5500 });
+      return;
+    }
+    const mod = await loadPushManagerMod();
+    if (!mod || typeof mod.enablePush !== 'function') {
+      pushUiState = { state: 'unsupported', busy: false, message: 'Không thể tải trình quản lý thông báo đẩy. Email & Chuông Web vẫn hoạt động bình thường.' };
+      renderPushUiState();
+      return;
+    }
+    pushUiState.busy = true;
+    renderPushUiState();
+    try {
+      const winRef = doc.defaultView || globalThis.window;
+      const navRef = winRef?.navigator || globalThis.navigator;
+      const notifRef = winRef?.Notification || globalThis.Notification;
+      const idToken = typeof getToken === 'function'
+        ? String(await getToken().catch(() => '') || '')
+        : (typeof client?.getToken === 'function' ? String(await client.getToken().catch(() => '') || '') : '');
+      let vapidKey = String(bootstrapData?.webPush?.vapidPublicKey || bootstrapData?.config?.webPush?.vapidPublicKey || '').trim();
+      if (!vapidKey && typeof mod.fetchWebPushConfig === 'function' && idToken) {
+        const cfg = await mod.fetchWebPushConfig({ idToken }).catch(() => null);
+        vapidKey = String(cfg?.vapidPublicKey || '').trim();
+      }
+      const res = await mod.enablePush({
+        firebaseApp: firebaseApp || globalThis.__TT_FIREBASE_APP__ || null,
+        vapidKey,
+        idToken,
+        register: typeof client?.registerPushDevice === 'function'
+          ? (dev) => client.registerPushDevice(dev)
+          : undefined,
+        nav: navRef,
+        win: winRef,
+        notifications: notifRef
+      });
+      if (isClosed) return;
+      if (res?.ok === true) {
+        const boundUid = String(effectiveActor?.uid || '').trim();
+        if (boundUid) {
+          try { globalThis.localStorage?.setItem?.(OPS_PUSH_BOUND_UID_KEY, boundUid); } catch (_) {}
+        }
+        pushUiState = { state: 'enabled', busy: false, message: res.message || 'Đã bật thông báo đẩy trên thiết bị này.' };
+        showToast('Đã bật thông báo đẩy thành công.', 'success');
+      } else if (res?.reason === 'IOS_HOME_SCREEN_REQUIRED') {
+        pushUiState = { state: 'ios_guide', busy: false, message: res.message || OPS_IOS_PUSH_GUIDE_VI };
+        showToast(pushUiState.message, 'info', { durationMs: 6500 });
+      } else if (res?.reason === 'PERMISSION_DENIED' || res?.reason === 'PERMISSION_NOT_GRANTED') {
+        pushUiState = { state: 'denied', busy: false, message: 'Bạn chưa cấp quyền thông báo đẩy. Email công ty & Chuông Web vẫn hoạt động bình thường.' };
+        showToast(pushUiState.message, 'warn', { durationMs: 5000 });
+      } else if (res?.reason === 'PUSH_NOT_CONFIGURED') {
+        pushUiState = { state: 'not_configured', busy: false, message: 'Thông báo đẩy đang chờ cấu hình khóa VAPID trên máy chủ. Email & Chuông Web vẫn hoạt động bình thường.' };
+        showToast(pushUiState.message, 'info', { durationMs: 5000 });
+      } else {
+        pushUiState = { state: 'default', busy: false, message: res?.message || 'Chưa bật được thông báo đẩy. Email & Chuông Web vẫn hoạt động bình thường.' };
+        showToast(pushUiState.message, 'warn');
+      }
+    } catch (_) {
+      if (!isClosed) {
+        pushUiState = { state: 'default', busy: false, message: 'Chưa bật được thông báo đẩy. Email & Chuông Web vẫn hoạt động bình thường.' };
+        showToast(pushUiState.message, 'warn');
+      }
+    } finally {
+      if (!isClosed) {
+        pushUiState.busy = false;
+        renderPushUiState();
+      }
+    }
+  }
+
+  pushChipBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    handleEnablePushClick();
+  });
+  notiPushActionBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    handleEnablePushClick();
+  });
+
+  // M34.01: Adaptive Stamp Polling (15s active / 60s idle / STOPPED when document.hidden === true)
+  const effectivePollActiveMs = Math.max(10, Number(pollActiveMs) || OPS_NOTIF_POLL_ACTIVE_MS);
+  const effectivePollIdleMs = Math.max(effectivePollActiveMs, Number(pollIdleMs) || OPS_NOTIF_POLL_IDLE_MS);
+  const effectiveIdleThresholdMs = Math.max(10, Number(idleThresholdMs) || OPS_NOTIF_IDLE_THRESHOLD_MS);
+  let lastSeenStampRev = 0;
+  let lastActivityAt = Date.now();
+  let stampPollIntervalId = null;
+  let currentPollCadenceMs = 0;
+  let stampCheckInFlight = false;
+
+  function stopNotifStampPolling() {
+    if (stampPollIntervalId !== null) {
+      clearInterval(stampPollIntervalId);
+      stampPollIntervalId = null;
+    }
+    currentPollCadenceMs = 0;
+  }
+
+  function dispatchNotifStampChanged(detail = {}) {
+    try {
+      const winRef = doc.defaultView || globalThis.window;
+      const EvCtor = winRef?.CustomEvent || globalThis.CustomEvent;
+      if (winRef && typeof winRef.dispatchEvent === 'function' && typeof EvCtor === 'function') {
+        winRef.dispatchEvent(new EvCtor(OPS_UI_EVENTS.NOTIF_STAMP_CHANGED, { detail }));
+      }
+    } catch (_) {}
+  }
+
+  function resolveDesiredPollCadenceMs() {
+    if (isClosed || doc.hidden === true || getPilotPersona() === 'ctv') return 0;
+    const idleFor = Date.now() - lastActivityAt;
+    return idleFor >= effectiveIdleThresholdMs ? effectivePollIdleMs : effectivePollActiveMs;
+  }
+
+  function syncNotifStampPollingSchedule() {
+    const desiredMs = resolveDesiredPollCadenceMs();
+    if (desiredMs <= 0) {
+      stopNotifStampPolling();
+      return;
+    }
+    if (stampPollIntervalId !== null && currentPollCadenceMs === desiredMs) {
+      return;
+    }
+    stopNotifStampPolling();
+    currentPollCadenceMs = desiredMs;
+    stampPollIntervalId = setInterval(() => {
+      runNotifStampCheck({ source: 'adaptive_poll' });
+    }, desiredMs);
+  }
+
+  async function runNotifStampCheck({ forceReload = false, source = 'adaptive_poll' } = {}) {
+    if (isClosed || getPilotPersona() === 'ctv') return { checked: false, reloaded: false };
+    if (!forceReload && doc.hidden === true) {
+      stopNotifStampPolling();
+      return { checked: false, reloaded: false, hidden: true };
+    }
+    if (!forceReload) {
+      syncNotifStampPollingSchedule();
+    }
+    if (stampCheckInFlight) return { checked: false, reloaded: false, busy: true };
+
+    if (typeof client.checkNotifStamp !== 'function') {
+      if (forceReload) {
+        await refreshOpsNotifications();
+        refreshUnifiedCtvReqBadge();
+        dispatchNotifStampChanged({ rev: lastSeenStampRev, source });
+        return { checked: true, reloaded: true, fallback: true };
+      }
+      return { checked: false, reloaded: false, fallback: true };
+    }
+
+    stampCheckInFlight = true;
+    try {
+      const res = await client.checkNotifStamp({});
+      if (isClosed) return { checked: false, reloaded: false };
+      if (!res || res.ok === false) {
+        if (forceReload) {
+          await refreshOpsNotifications();
+          refreshUnifiedCtvReqBadge();
+          dispatchNotifStampChanged({ rev: lastSeenStampRev, source });
+          return { checked: true, reloaded: true, fallback: true };
+        }
+        return { checked: true, reloaded: false, fallback: true };
+      }
+      const nextRev = Number(res.actorRev ?? res.rev ?? 0) || 0;
+      const changed = nextRev > lastSeenStampRev;
+      if (changed || forceReload) {
+        lastSeenStampRev = Math.max(lastSeenStampRev, nextRev);
+        await refreshOpsNotifications();
+        refreshUnifiedCtvReqBadge();
+        dispatchNotifStampChanged({
+          rev: lastSeenStampRev,
+          stampedAt: String(res.stampedAt || res.updatedAt || ''),
+          source
+        });
+        return { checked: true, reloaded: true, rev: lastSeenStampRev };
+      }
+      return { checked: true, reloaded: false, rev: lastSeenStampRev };
+    } catch (_) {
+      return { checked: true, reloaded: false, fallback: true };
+    } finally {
+      stampCheckInFlight = false;
+    }
+  }
+
+  function openCtvRequestDeepLinkIfAllowed(rawRequestId = '') {
+    if (isClosed) return false;
+    const cleanId = String(rawRequestId || '').trim();
+    const safeId = /^[A-Za-z0-9_-]{1,128}$/.test(cleanId) ? cleanId : '';
+    if (getPilotPersona() === 'ctv' || !canAccessOpsRoute('orders', effectiveActor, bootstrapData?.config)) {
+      showToast('Tài khoản hiện tại không có quyền mở danh sách Yêu cầu CTV nội bộ.', 'warn');
+      return false;
+    }
+    navigate('orders', {
+      tab: 'ctv_requests',
+      orderType: 'CTV_REQUESTS',
+      ...(safeId ? { requestId: safeId, openCtvRequestId: safeId } : {})
+    });
+    return true;
+  }
+
+  function consumePendingKlvCtvRequestTarget() {
+    try {
+      const raw = globalThis.sessionStorage?.getItem?.(OPS_KLV_PENDING_TARGET_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      if (String(parsed.tab || '').trim().toLowerCase() !== 'ctv_requests') return null;
+      const reqId = String(parsed.requestId || '').trim();
+      globalThis.sessionStorage.removeItem(OPS_KLV_PENDING_TARGET_KEY);
+      return {
+        tab: 'ctv_requests',
+        requestId: /^[A-Za-z0-9_-]{1,128}$/.test(reqId) ? reqId : ''
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  const onVisibilityChange = () => {
+    if (isClosed) return;
+    if (doc.hidden === true) {
+      stopNotifStampPolling();
+    } else {
+      lastActivityAt = Date.now();
+      syncNotifStampPollingSchedule();
+      runNotifStampCheck({ source: 'visibility_resume' });
+    }
+  };
+  const onUserActivity = () => {
+    lastActivityAt = Date.now();
+    if (!isClosed && doc.hidden !== true && currentPollCadenceMs > effectivePollActiveMs) {
+      syncNotifStampPollingSchedule();
+    }
+  };
+  const onPushArrivedEvent = (ev) => {
+    if (isClosed || getPilotPersona() === 'ctv') return;
+    const det = ev?.detail || {};
+    refreshOpsNotifications();
+    refreshUnifiedCtvReqBadge();
+    dispatchNotifStampChanged({
+      rev: lastSeenStampRev,
+      source: 'push_arrived',
+      ttView: String(det.ttView || ''),
+      requestId: String(det.requestId || ''),
+      orderCode: String(det.orderCode || '')
+    });
+  };
+  const onOpenCtvRequestEvent = (ev) => {
+    const det = ev?.detail || {};
+    openCtvRequestDeepLinkIfAllowed(det.requestId || det.requestCode || '');
+  };
+  const onSwMessage = (ev) => {
+    const data = ev?.data;
+    if (!data || typeof data !== 'object') return;
+    if (data.type === 'TT_PUSH_OPEN_CTV_REQUEST') {
+      openCtvRequestDeepLinkIfAllowed(data.requestId || data.requestCode || '');
+    } else if (data.type === 'TT_PUSH_ARRIVED') {
+      onPushArrivedEvent({ detail: data });
+    }
+  };
 
   async function refreshOpsNotifications({ limit } = {}) {
     if (isClosed) return;
@@ -4074,20 +4504,30 @@ export async function openOpsWorkspace({
   doc.addEventListener('keydown', onKeyDown);
   doc.addEventListener('click', onDocClick);
   doc.addEventListener('times-request-logout-code', onOpsForceLogoutCleanup);
+  doc.addEventListener('visibilitychange', onVisibilityChange);
+  doc.addEventListener('pointerdown', onUserActivity, { passive: true });
+  doc.addEventListener('keydown', onUserActivity, { passive: true });
   if (globalThis.window && typeof globalThis.window.addEventListener === 'function') {
     globalThis.window.addEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, onCommentsUpdated);
     globalThis.window.addEventListener(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, onExternalNotiSync);
     globalThis.window.addEventListener('tt-ops-ctv-req-counts-sync', onUnifiedCtvCountsSync);
     globalThis.window.addEventListener('tt-ctv-requests-count-sync', onUnifiedCtvCountsSync);
+    globalThis.window.addEventListener(OPS_UI_EVENTS.PUSH_ARRIVED, onPushArrivedEvent);
+    globalThis.window.addEventListener(OPS_UI_EVENTS.OPEN_CTV_REQUEST, onOpenCtvRequestEvent);
     globalThis.window.addEventListener('times-account-locked', onOpsForceLogoutCleanup);
     globalThis.window.addEventListener('resize', onViewportChange);
     globalThis.window.addEventListener('orientationchange', onViewportChange);
     globalThis.window.addEventListener('hashchange', onHashChange);
   }
+  const swContainer = (doc.defaultView?.navigator || globalThis.navigator)?.serviceWorker;
+  if (swContainer && typeof swContainer.addEventListener === 'function') {
+    swContainer.addEventListener('message', onSwMessage);
+  }
 
   function closeWorkspace() {
     if (isClosed) return;
     isClosed = true;
+    stopNotifStampPolling();
     if (typeof unregisterOpsDraftProvider === 'function') {
       try { unregisterOpsDraftProvider(); } catch (_) {}
       unregisterOpsDraftProvider = null;
@@ -4101,15 +4541,23 @@ export async function openOpsWorkspace({
     doc.removeEventListener('keydown', onKeyDown);
     doc.removeEventListener('click', onDocClick);
     doc.removeEventListener('times-request-logout-code', onOpsForceLogoutCleanup);
+    doc.removeEventListener('visibilitychange', onVisibilityChange);
+    doc.removeEventListener('pointerdown', onUserActivity);
+    doc.removeEventListener('keydown', onUserActivity);
     if (globalThis.window && typeof globalThis.window.removeEventListener === 'function') {
       globalThis.window.removeEventListener(OPS_UI_EVENTS.COMMENTS_UPDATED, onCommentsUpdated);
       globalThis.window.removeEventListener(OPS_UI_EVENTS.NOTIFICATIONS_SYNC, onExternalNotiSync);
       globalThis.window.removeEventListener('tt-ops-ctv-req-counts-sync', onUnifiedCtvCountsSync);
       globalThis.window.removeEventListener('tt-ctv-requests-count-sync', onUnifiedCtvCountsSync);
+      globalThis.window.removeEventListener(OPS_UI_EVENTS.PUSH_ARRIVED, onPushArrivedEvent);
+      globalThis.window.removeEventListener(OPS_UI_EVENTS.OPEN_CTV_REQUEST, onOpenCtvRequestEvent);
       globalThis.window.removeEventListener('times-account-locked', onOpsForceLogoutCleanup);
       globalThis.window.removeEventListener('resize', onViewportChange);
       globalThis.window.removeEventListener('orientationchange', onViewportChange);
       globalThis.window.removeEventListener('hashchange', onHashChange);
+    }
+    if (swContainer && typeof swContainer.removeEventListener === 'function') {
+      swContainer.removeEventListener('message', onSwMessage);
     }
     if (rootEl.parentNode) rootEl.parentNode.removeChild(rootEl);
     doc.body.style.overflow = prevBodyOverflow;
@@ -4257,7 +4705,10 @@ export async function openOpsWorkspace({
     getNavHistoryLength: () => navHistoryStack.length,
     close: closeWorkspace,
     refreshNotifications: refreshOpsNotifications,
-    refreshUnifiedCtvReqBadge
+    refreshUnifiedCtvReqBadge,
+    runNotifStampCheck,
+    getPushUiState: () => ({ ...pushUiState }),
+    getCurrentPollCadenceMs: () => currentPollCadenceMs
   };
   activeWorkspaceHandle = handle;
 
@@ -4274,14 +4725,37 @@ export async function openOpsWorkspace({
       refreshOpsNotifications();
       refreshUnifiedCtvReqBadge();
       ensureCatalogHotelsLoaded();
+      syncPushUiCapability();
+      syncNotifStampPollingSchedule();
       const restored = await tryRestoreOpsPwaSnapshot();
       if (!restored && !isClosed) {
-        const rawInitialHash = String(globalThis?.window?.location?.hash || '').trim();
-        const hashTarget = rawInitialHash ? normalizeRoute(rawInitialHash) : '';
-        const resolvedInitialRoute = (normalizeRoute(initialRoute) === 'dashboard' && (hashTarget === 'staff' || hashTarget === 'customers'))
-          ? hashTarget
-          : initialRoute;
-        await navigate(resolvedInitialRoute, params);
+        const pendingCtvReq = consumePendingKlvCtvRequestTarget();
+        const urlSp = (() => {
+          try { return new URLSearchParams(String((doc.defaultView?.location || globalThis.location)?.search || '')); } catch (_) { return null; }
+        })();
+        const urlTab = String(urlSp?.get('tab') || '').trim().toLowerCase();
+        const urlReqId = String(urlSp?.get('requestId') || '').trim();
+        const wantsPendingCtvReq = Boolean(
+          pendingCtvReq
+          || (urlTab === 'ctv_requests' && normalizeRoute(initialRoute) === 'dashboard')
+          || (String(params?.tab || '').trim().toLowerCase() === 'ctv_requests')
+        );
+        if (wantsPendingCtvReq && getPilotPersona() !== 'ctv' && canAccessOpsRoute('orders', effectiveActor, bootstrapData?.config)) {
+          const targetReqId = String(params?.requestId || pendingCtvReq?.requestId || urlReqId || '').trim();
+          await navigate('orders', {
+            ...params,
+            tab: 'ctv_requests',
+            orderType: 'CTV_REQUESTS',
+            ...(targetReqId ? { requestId: targetReqId, openCtvRequestId: targetReqId } : {})
+          });
+        } else {
+          const rawInitialHash = String(globalThis?.window?.location?.hash || '').trim();
+          const hashTarget = rawInitialHash ? normalizeRoute(rawInitialHash) : '';
+          const resolvedInitialRoute = (normalizeRoute(initialRoute) === 'dashboard' && (hashTarget === 'staff' || hashTarget === 'customers'))
+            ? hashTarget
+            : initialRoute;
+          await navigate(resolvedInitialRoute, params);
+        }
       }
     }
   } catch (err) {

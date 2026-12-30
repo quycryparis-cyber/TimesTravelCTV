@@ -624,6 +624,26 @@ export function normalizeCtvRequestItem(raw = {}, nowMs = Date.now()) {
   );
   const isPendingUnclaimed = !isResolved && !isInProgress && !claimedByEmail;
   const isUnassigned = Boolean(!claimedByEmail && !assignedSalesEmail && !assignedOwnerEmail);
+  const rawSourceType = String(raw.sourceType || raw.requestSourceType || '').trim().toUpperCase();
+  const sourceType = (rawSourceType === 'RETAIL' || rawSourceType === 'KHACH_LE' || rawSourceType === 'GUEST')
+    ? 'RETAIL'
+    : (rawSourceType === 'CTV'
+      ? 'CTV'
+      : ((raw.ctvUid || raw.ctvId || raw.ctvProfileCode || raw.ctvCode)
+        ? 'CTV'
+        : ((raw.isRetail === true || raw.publicTrackTokenHash) ? 'RETAIL' : 'CTV')));
+  const sourceLabel = sourceType === 'RETAIL' ? 'Khách lẻ' : 'CTV';
+  const customerConfirmedAt = String(raw.customerConfirmedAt || '').trim();
+  const isCustomerConfirmed = !isResolved && !linkedOrderCode && Boolean(
+    customerConfirmedAt
+    || raw.customerConfirmed === true
+    || /khach da chot|customer_confirmed/i.test(normalizeFold(statusText))
+  );
+  const confirmNote = String(raw.confirmNote || '').trim();
+  const rawDeliveryLog = raw.deliveryLog || raw.notificationDeliveryLog || null;
+  const deliveryLog = Array.isArray(rawDeliveryLog)
+    ? (rawDeliveryLog.length ? rawDeliveryLog[rawDeliveryLog.length - 1] : null)
+    : (rawDeliveryLog && typeof rawDeliveryLog === 'object' ? rawDeliveryLog : null);
 
   // Overdue 30m is ALWAYS computed from real CTV send time `createdAt` (NEVER claim time) while unclaimed/pending
   let isOverdue30m = false;
@@ -676,6 +696,13 @@ export function normalizeCtvRequestItem(raw = {}, nowMs = Date.now()) {
     isSupportFeedback,
     requestCategory: shortPrefix === 'GIA' ? 'BOOKING' : 'SUPPORT',
     requestKind,
+    sourceType,
+    sourceLabel,
+    isCustomerConfirmed,
+    customerConfirmedAt,
+    confirmNote,
+    deliveryLog,
+    notificationDeliveryLog: Array.isArray(rawDeliveryLog) ? rawDeliveryLog : (deliveryLog ? [deliveryLog] : []),
     priority: String(raw.priority || (requestType === CTV_REQUEST_TYPES.URGENT_SUPPORT ? 'urgent' : 'normal')).trim().toLowerCase(),
     channel: rawChannel,
     isWebChannel,
@@ -826,6 +853,9 @@ function getStatusBadgeMeta(req) {
   if (req.isResolved) {
     return { label: 'Đã xong', cls: 'is-done' };
   }
+  if (req.isCustomerConfirmed && !req.linkedOrderCode) {
+    return { label: 'Khách đã chốt — chờ Sales xử lý', cls: 'is-confirmed', customerConfirmed: true };
+  }
   if (req.isOverdue30m && req.isPendingUnclaimed) {
     return { label: 'Quá 30 phút', cls: 'is-overdue', overdue: true };
   }
@@ -833,6 +863,58 @@ function getStatusBadgeMeta(req) {
     return { label: 'Đang xử lý', cls: 'is-progress' };
   }
   return { label: 'Chờ xử lý', cls: 'is-pending' };
+}
+
+function formatDeliveryChannelStatus(channel, entry) {
+  if (!entry || typeof entry !== 'object') return { text: 'Chưa rõ', cls: 'is-skip' };
+  const st = String(entry.status || entry.reason || '').trim().toLowerCase();
+  if (entry.sent === true || entry.ok === true || entry.written === true || Number(entry.sentCount || 0) > 0 || st === 'sent' || st === 'written' || st === 'ok') {
+    return { text: channel === 'bell' ? 'Đã bật' : 'Đã gửi', cls: 'is-ok' };
+  }
+  if (entry.skipped === true || st.includes('skip') || st.includes('pilot') || st.includes('not_configured') || st.includes('no_device') || st.includes('no_mailbox') || st.includes('kill_switch')) {
+    if (st.includes('pilot')) return { text: 'Chặn Pilot', cls: 'is-skip' };
+    if (st.includes('not_configured') || st.includes('vapid')) return { text: 'Chờ VAPID', cls: 'is-skip' };
+    if (st.includes('no_device')) return { text: 'Chưa bật Push', cls: 'is-skip' };
+    if (st.includes('no_mailbox')) return { text: 'Thiếu hộp thư', cls: 'is-skip' };
+    return { text: 'Bỏ qua', cls: 'is-skip' };
+  }
+  if (entry.error || st.includes('fail') || st.includes('err')) {
+    return { text: 'Lỗi gửi', cls: 'is-err' };
+  }
+  return { text: st ? st.slice(0, 24) : 'Chờ xử lý', cls: 'is-skip' };
+}
+
+function buildDeliveryLogStrip(doc, req) {
+  const log = req?.deliveryLog;
+  if (!log || typeof log !== 'object') return null;
+  const emailInfo = log.email || log.emailDelivery || null;
+  const bellInfo = log.bell || log.bellDelivery || null;
+  const pushInfo = log.webPush || log.push || log.pushDelivery || null;
+  if (!emailInfo && !bellInfo && !pushInfo) return null;
+
+  const strip = el(doc, 'div', 'tt-ctvr-delivery-strip');
+  strip.setAttribute('data-ctv-delivery-log', '1');
+  strip.appendChild(el(doc, 'span', 'tt-ctvr-info-lbl', 'Trạng thái 3 kênh:'));
+
+  const defs = [
+    { key: 'email', label: 'Email', info: emailInfo },
+    { key: 'bell', label: 'Chuông', info: bellInfo },
+    { key: 'push', label: 'Push', info: pushInfo }
+  ];
+  for (const d of defs) {
+    const meta = formatDeliveryChannelStatus(d.key, d.info);
+    const chip = el(doc, 'span', `tt-ctvr-delivery-chip ${meta.cls}`, `${d.label}: ${meta.text}`);
+    chip.setAttribute('data-delivery-channel', d.key);
+    strip.appendChild(chip);
+  }
+  return strip;
+}
+
+function isCustomerSideReply(rep) {
+  if (!rep || typeof rep !== 'object') return false;
+  const role = String(rep.authorRole || rep.senderRole || rep.role || '').trim().toLowerCase();
+  if (role === 'ctv' || role === 'retail' || role === 'customer' || role === 'guest') return true;
+  return String(rep.direction || '').trim().toLowerCase() === 'inbound';
 }
 
 function ensureCtvRequestsStyles(doc) {
@@ -886,7 +968,18 @@ function ensureCtvRequestsStyles(doc) {
 .tt-ctvr-status-pill.is-overdue { background: #FEF2F2; color: #B91C1C; }
 .tt-ctvr-status-pill.is-progress { background: #E6F4EA; color: #1B4332; }
 .tt-ctvr-status-pill.is-pending { background: #FEF3C7; color: #92400E; }
+.tt-ctvr-status-pill.is-confirmed { background: #DBEAFE; color: #1E40AF; border: 1px solid #93C5FD; white-space: normal; line-height: 1.25; }
 .tt-ctvr-status-pill.is-done { background: #F3F4F6; color: #374151; }
+.tt-ctvr-code-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tt-ctvr-source-badge { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 800; line-height: 1.3; letter-spacing: 0.01em; }
+.tt-ctvr-source-badge.is-ctv { background: #EDF6F0; color: #1B4332; border: 1px solid #C5DFCE; }
+.tt-ctvr-source-badge.is-retail { background: #FEF3C7; color: #92400E; border: 1px solid #FCD34D; }
+.tt-ctvr-confirmed-banner { padding: 8px 12px; border-radius: 10px; background: #EFF6FF; border: 1px solid #BFDBFE; color: #1E3A8A; font-size: 12.5px; font-weight: 700; line-height: 1.4; }
+.tt-ctvr-delivery-strip { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 10px; border-radius: 10px; background: #F8FAFC; border: 1px solid #E2E8F0; font-size: 11.5px; }
+.tt-ctvr-delivery-chip { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700; }
+.tt-ctvr-delivery-chip.is-ok { background: #DCFCE7; color: #166534; }
+.tt-ctvr-delivery-chip.is-skip { background: #F1F5F9; color: #475569; }
+.tt-ctvr-delivery-chip.is-err { background: #FEE2E2; color: #991B1B; }
 .tt-ctvr-col-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: nowrap; }
 .tt-ctvr-mobile-close { display: none; border: 0; background: transparent; color: #9F1239; font-size: 20px; font-weight: 800; cursor: pointer; padding: 2px 6px; line-height: 1; }
 .tt-ctvr-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 6px 13px; border-radius: 10px; border: 1px solid #D1D5DB; background: #FFFFFF; color: #1F2937; font-size: 13px; font-weight: 700; cursor: pointer; transition: background .12s, border-color .12s; white-space: nowrap; }
@@ -2201,19 +2294,37 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
 
     const qCard = el(doc, 'div', 'tt-ctvr-quote-card');
     qCard.append(
-      el(doc, 'span', 'tt-ctvr-quote-title', 'Yêu cầu của CTV'),
+      el(doc, 'span', 'tt-ctvr-quote-title', req.sourceType === 'RETAIL' ? 'Yêu cầu của Khách lẻ' : 'Yêu cầu của CTV'),
       el(doc, 'div', 'tt-ctvr-quote-body', req.note || 'Chưa có mô tả chi tiết.')
     );
     box.appendChild(qCard);
 
+    if (req.isCustomerConfirmed && !req.linkedOrderCode) {
+      const confBanner = el(
+        doc,
+        'div',
+        'tt-ctvr-confirmed-banner',
+        `Khách đã chốt — chờ Sales xử lý (chưa tạo đơn TIMESBK chính thức)${req.confirmNote ? ` · Ghi chú: ${req.confirmNote}` : ''}`
+      );
+      confBanner.setAttribute('data-ctv-customer-confirmed-banner', '1');
+      box.appendChild(confBanner);
+    }
+
+    const delivStrip = buildDeliveryLogStrip(doc, req);
+    if (delivStrip) box.appendChild(delivStrip);
+
     if (req.publicReplies.length > 0) {
       const chat = el(doc, 'div', 'tt-ctvr-chat');
+      chat.setAttribute('data-ctv-public-replies', '1');
       for (const rep of req.publicReplies) {
-        const bodyTxt = typeof rep === 'string' ? rep : String(rep?.body || rep?.text || '');
+        const bodyTxt = typeof rep === 'string' ? rep : String(rep?.body || rep?.text || rep?.message || '');
         if (!bodyTxt) continue;
-        const bbl = el(doc, 'div', 'tt-ctvr-bubble is-staff');
+        const fromCustomer = isCustomerSideReply(rep);
+        const bbl = el(doc, 'div', `tt-ctvr-bubble ${fromCustomer ? 'is-ctv' : 'is-staff'}`);
+        bbl.setAttribute('data-reply-direction', fromCustomer ? 'inbound' : 'outbound');
         const bh = el(doc, 'div', 'tt-ctvr-bubble-head');
-        bh.append(el(doc, 'span', '', rep?.authorName || 'Sales'), el(doc, 'span', '', formatShortTime(rep?.createdAt)));
+        const fallbackAuthor = fromCustomer ? (req.sourceType === 'RETAIL' ? 'Khách lẻ' : 'CTV') : 'Sales';
+        bh.append(el(doc, 'span', '', rep?.authorName || fallbackAuthor), el(doc, 'span', '', formatShortTime(rep?.createdAt)));
         bbl.append(bh, el(doc, 'div', '', bodyTxt));
         chat.appendChild(bbl);
       }
@@ -2238,7 +2349,7 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
 
     const quoteCard = el(doc, 'div', 'tt-ctvr-quote-card');
     quoteCard.append(
-      el(doc, 'span', 'tt-ctvr-quote-title', 'Yêu cầu của CTV'),
+      el(doc, 'span', 'tt-ctvr-quote-title', req.sourceType === 'RETAIL' ? 'Yêu cầu của Khách lẻ' : 'Yêu cầu của CTV'),
       el(doc, 'div', 'tt-ctvr-quote-body', req.note || req.hotelName || 'Chưa có nội dung chi tiết.')
     );
     const metaLines = [];
@@ -2247,20 +2358,38 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     if (dt) metaLines.push(`Ngày ở: ${dt}`);
     const pax = formatGuestsVi(req);
     if (pax) metaLines.push(`Số khách: ${pax}`);
-    if (req.ctvName || req.ctvPhone) metaLines.push(`CTV: ${[req.ctvName, req.ctvPhone].filter(Boolean).join(' · ')}`);
+    if (req.ctvName || req.ctvPhone) metaLines.push(`${req.sourceType === 'RETAIL' ? 'Khách' : 'CTV'}: ${[req.ctvName, req.ctvPhone].filter(Boolean).join(' · ')}`);
     if (metaLines.length > 0) {
       quoteCard.appendChild(el(doc, 'div', 'tt-ctvr-row-sub', metaLines.join(' · ')));
     }
     leftCol.appendChild(quoteCard);
 
+    if (req.isCustomerConfirmed && !req.linkedOrderCode) {
+      const confBanner = el(
+        doc,
+        'div',
+        'tt-ctvr-confirmed-banner',
+        `Khách đã chốt — chờ Sales xử lý (chưa tạo đơn TIMESBK chính thức)${req.confirmNote ? ` · Ghi chú: ${req.confirmNote}` : ''}`
+      );
+      confBanner.setAttribute('data-ctv-customer-confirmed-banner', '1');
+      leftCol.appendChild(confBanner);
+    }
+
+    const delivStrip = buildDeliveryLogStrip(doc, req);
+    if (delivStrip) leftCol.appendChild(delivStrip);
+
     if (req.publicReplies.length > 0) {
       const chat = el(doc, 'div', 'tt-ctvr-chat');
+      chat.setAttribute('data-ctv-public-replies', '1');
       for (const rep of req.publicReplies) {
-        const bodyTxt = typeof rep === 'string' ? rep : String(rep?.body || rep?.text || '');
+        const bodyTxt = typeof rep === 'string' ? rep : String(rep?.body || rep?.text || rep?.message || '');
         if (!bodyTxt) continue;
-        const bbl = el(doc, 'div', 'tt-ctvr-bubble is-staff');
+        const fromCustomer = isCustomerSideReply(rep);
+        const bbl = el(doc, 'div', `tt-ctvr-bubble ${fromCustomer ? 'is-ctv' : 'is-staff'}`);
+        bbl.setAttribute('data-reply-direction', fromCustomer ? 'inbound' : 'outbound');
         const bh = el(doc, 'div', 'tt-ctvr-bubble-head');
-        bh.append(el(doc, 'span', '', rep?.authorName || 'Sales'), el(doc, 'span', '', formatShortTime(rep?.createdAt)));
+        const fallbackAuthor = fromCustomer ? (req.sourceType === 'RETAIL' ? 'Khách lẻ' : 'CTV') : 'Sales';
+        bh.append(el(doc, 'span', '', rep?.authorName || fallbackAuthor), el(doc, 'span', '', formatShortTime(rep?.createdAt)));
         bbl.append(bh, el(doc, 'div', '', bodyTxt));
         chat.appendChild(bbl);
       }
@@ -2473,18 +2602,28 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
       wrap.setAttribute('data-ctv-short-prefix', req.shortPrefix);
       wrap.setAttribute('data-ctv-request-type', req.requestType);
       wrap.setAttribute('data-ctv-code-kind', req.codeKind);
+      wrap.setAttribute('data-ctv-source-type', req.sourceType);
 
       const row = el(doc, 'article', 'tt-ctvr-row');
       const isReplyOpen = openReplyRowId === req.requestId;
       const isDetailExpanded = expandedDetailId === req.requestId && !isReplyOpen;
       const isBusy = busyReqIds.has(req.requestId);
 
-      // Col 1: Yêu cầu (Short code + Group label)
+      // Col 1: Yêu cầu (Short code + Source Badge CTV/Khách lẻ + Group label — visible on Desktop & Mobile)
       const colReq = el(doc, 'div', 'tt-ctvr-col-req');
+      const codeRow = el(doc, 'div', 'tt-ctvr-code-row');
       const codeSpan = el(doc, 'span', 'tt-ctvr-code', req.displayCode);
       codeSpan.setAttribute('data-ctv-display-code', req.displayCode);
+      const srcBadge = el(
+        doc,
+        'span',
+        `tt-ctvr-source-badge ${req.sourceType === 'RETAIL' ? 'is-retail' : 'is-ctv'}`,
+        req.sourceType === 'RETAIL' ? 'Khách lẻ' : 'CTV'
+      );
+      srcBadge.setAttribute('data-ctv-source-badge', req.sourceType);
+      codeRow.append(codeSpan, srcBadge);
       const grpSub = el(doc, 'span', 'tt-ctvr-group-sub', CTV_SHORT_PREFIX_LABELS[req.shortPrefix] || 'Hỏi giá / Booking');
-      colReq.append(codeSpan, grpSub);
+      colReq.append(codeRow, grpSub);
 
       // Col 2: Nội dung
       const colContent = el(doc, 'div', 'tt-ctvr-col-content');
@@ -2753,6 +2892,33 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
 
   renderCurrentMode();
 
+  // M34.01: Real-time auto-refresh when adaptive notif stamp changes or Web Push arrives (zero manual reload)
+  let liveReloadInFlight = false;
+  let liveReloadQueued = false;
+  const handleLiveNotifRefresh = async () => {
+    if (destroyed) return;
+    if (liveReloadInFlight) {
+      liveReloadQueued = true;
+      return;
+    }
+    liveReloadInFlight = true;
+    try {
+      do {
+        liveReloadQueued = false;
+        await reloadAfterMutation();
+        if (!destroyed) renderCurrentMode();
+      } while (liveReloadQueued && !destroyed);
+    } catch (_) {
+    } finally {
+      liveReloadInFlight = false;
+    }
+  };
+  const winRef = doc.defaultView || globalThis.window;
+  if (winRef && typeof winRef.addEventListener === 'function') {
+    winRef.addEventListener('tt:notif-stamp-changed', handleLiveNotifRefresh);
+    winRef.addEventListener('tt:push-arrived', handleLiveNotifRefresh);
+  }
+
   return {
     update(nextOpts = {}) {
       if (destroyed) return;
@@ -2773,6 +2939,10 @@ export function renderOpsCtvRequestsView(hostEl, options = {}) {
     backToList,
     destroy() {
       destroyed = true;
+      if (winRef && typeof winRef.removeEventListener === 'function') {
+        winRef.removeEventListener('tt:notif-stamp-changed', handleLiveNotifRefresh);
+        winRef.removeEventListener('tt:push-arrived', handleLiveNotifRefresh);
+      }
       destroyInlineBookingEditor();
       hostEl.innerHTML = '';
     }
