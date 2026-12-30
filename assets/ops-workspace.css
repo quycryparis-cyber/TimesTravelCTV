@@ -8275,3 +8275,683 @@ body.tt-ops-modal-open,
     display: contents;
   }
 }
+
+/* ==================== v6.11.58: DETAILED ORDER & QUICK ORDER HORIZONTAL LAYOUT + PER-LINE SO DEM + EMAIL TO/CC ==================== */
+:where(#tt-ops-root) .ops-do-wrap {
+  overflow-x: clip;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-req-star {
+  color: #C81E4B;
+  font-weight: 700;
+}
+
+:where(#tt-ops-root) .ops-do-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+:where(#tt-ops-root) .ops-do-req-legend {
+  font-size: 12px;
+  color: #64748B;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-do-title {
+  color: #0F3D2E;
+}
+
+:where(#tt-ops-root) .ops-do-guest-title,
+:where(#tt-ops-root) .ops-do-svc-type-pill,
+:where(#tt-ops-root) .ops-do-util-title {
+  color: #0F3D2E;
+}
+
+:where(#tt-ops-root) .ops-do-nights-pill {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0F5132;
+  background: #E6F4EC;
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+
+/* Highlighted mint Số đêm * input (Desktop & Mobile — shared across Detailed, Quick & Order Detail) */
+:where(#tt-ops-root) .ops-room-nights-input,
+:where(#tt-ops-root) input[data-room-line-nights="true"] {
+  background: #EDF8F2;
+  border: 1px solid #9AD7B8;
+  color: #0F5132;
+  font-weight: 800;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+:where(#tt-ops-root) .ops-room-nights-input:focus,
+:where(#tt-ops-root) input[data-room-line-nights="true"]:focus {
+  background: #E6F6EE;
+  border-color: #0F766E;
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
+}
+
+/* Full-width soft mint "+ Thêm dịch vụ" inline button */
+:where(#tt-ops-root) .ops-do-add-svc-wrap {
+  width: 100%;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-do-add-svc-btn,
+:where(#tt-ops-root) .ops-qv10-add-svc-btn {
+  width: 100%;
+  border: 1px solid #B7E4C7;
+  background: #EDF8F2;
+  color: #0F5132;
+  padding: 11px 16px;
+  border-radius: 12px;
+  font-weight: 700;
+  font-size: 14px;
+  text-align: center;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+:where(#tt-ops-root) .ops-do-add-svc-btn:hover:not(:disabled),
+:where(#tt-ops-root) .ops-qv10-add-svc-btn:hover:not(:disabled) {
+  background: #DFF3E8;
+  border-color: #86EFAC;
+  color: #0B3D26;
+}
+
+/* 4-column Mobile room row: Số phòng * | Số đêm * | Loại giường | Giường phụ */
+:where(#tt-ops-root) .ops-do-bed-single-row,
+:where(#tt-ops-root) .ops-qv10-bed-single-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.72fr) minmax(0, 0.78fr) minmax(0, 1fr) minmax(0, 1.24fr);
+  gap: 6px;
+  align-items: end;
+  width: 100%;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-do-bed-single-row .ops-input,
+:where(#tt-ops-root) .ops-do-bed-single-row .ops-select,
+:where(#tt-ops-root) .ops-qv10-bed-single-row .ops-input,
+:where(#tt-ops-root) .ops-qv10-bed-single-row .ops-select {
+  min-width: 0;
+  width: 100%;
+  padding-left: 6px;
+  padding-right: 6px;
+  font-size: 13px;
+}
+
+/* Direct visible Email NCC (To / CC / Gấp) section */
+:where(#tt-ops-root) .ops-do-email-inline-bar {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid #ECE7DF;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-do-email-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+:where(#tt-ops-root) .ops-do-email-title-desktop {
+  display: none;
+  font-size: 13px;
+  font-weight: 800;
+  color: #0F3D2E;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-do-email-title-mobile {
+  display: inline;
+  font-size: 16px;
+  font-weight: 800;
+  color: #0F3D2E;
+}
+
+:where(#tt-ops-root) .ops-do-email-fields-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-do-email-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-do-email-urgent-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #A3164B;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+
+:where(#tt-ops-root) .ops-do-email-urgent-lbl input {
+  accent-color: #A3164B;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+
+/* Service footer summary (Mobile & Desktop) */
+:where(#tt-ops-root) .ops-do-rooms-total-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: #52606D;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-do-rooms-total-inline strong {
+  font-size: 16px;
+  font-weight: 800;
+  color: #0F5132;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Collapsed service summary bar ("02 / Vé tham quan ... Mở chi tiết") */
+:where(#tt-ops-root) .ops-do-svc-collapsed-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+
+:where(#tt-ops-root) .ops-do-svc-collapsed-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+:where(#tt-ops-root) .ops-do-svc-collapsed-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-do-svc-collapsed-lbl {
+  font-size: 11.5px;
+  color: #64748B;
+  font-weight: 500;
+}
+
+:where(#tt-ops-root) .ops-do-svc-collapsed-val {
+  font-size: 13px;
+  color: #0F172A;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+:where(#tt-ops-root) .ops-do-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid #D6CEC4;
+  background: #FAF8F5;
+  color: #1E293B;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 7px 14px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-do-expand-btn:hover {
+  background: #F1ECE4;
+  border-color: #B8AFA4;
+}
+
+/* Utility row (Lịch thanh toán NCC + Ghi chú nội bộ) & Bottom Footer */
+:where(#tt-ops-root) .ops-do-utility-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+:where(#tt-ops-root) .ops-do-util-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+:where(#tt-ops-root) .ops-do-bottom-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 4px 2px;
+}
+
+/* Mobile <= 768px zero-overflow & exact mockup alignment (390px) */
+@media (max-width: 768px) {
+  :where(#tt-ops-root) .ops-do-svc-meta-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  :where(#tt-ops-root) .ops-do-type-code-row {
+    grid-template-columns: minmax(0, 60fr) minmax(0, 40fr);
+    gap: 8px;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-row.is-hotel-row {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    border-radius: 0;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-row.is-hotel-row + .ops-do-room-row.is-hotel-row {
+    padding-top: 10px;
+    border-top: 1px dashed #E5DFD7;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-row.is-hotel-row.is-sole-room-line .ops-do-room-calc-pill {
+    display: none;
+  }
+
+  :where(#tt-ops-root) .ops-do-bed-single-row .ops-label {
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  :where(#tt-ops-root) .ops-do-price-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  :where(#tt-ops-root) .ops-do-inline-action-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  :where(#tt-ops-root) .ops-do-rooms-total-inline {
+    width: 100%;
+    padding-top: 2px;
+  }
+
+  :where(#tt-ops-root) .ops-do-rooms-total-inline strong {
+    font-size: 18px;
+    color: #0F5132;
+  }
+
+  :where(#tt-ops-root) .ops-do-email-inline-bar {
+    margin-top: 10px;
+    padding: 14px;
+    border: 1px solid #E5DFD7;
+    border-radius: 14px;
+    background: #FFFFFF;
+  }
+
+  :where(#tt-ops-root) .ops-do-bottom-footer {
+    display: none;
+  }
+}
+
+/* Desktop >= 1024px exact 1:1 horizontal layout (1440px, zero horizontal overflow) */
+@media (min-width: 1024px) {
+  :where(#tt-ops-root) .ops-do-wrap {
+    max-width: 1360px;
+    gap: 10px;
+  }
+
+  :where(#tt-ops-root) .ops-do-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    align-items: stretch;
+  }
+
+  :where(#tt-ops-root) .ops-do-card {
+    padding: 12px 16px;
+    border-radius: 14px;
+    border-color: #E5DFD7;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  }
+
+  :where(#tt-ops-root) .ops-do-guest-desktop-row {
+    display: grid;
+    grid-template-columns: minmax(98px, 0.88fr) minmax(126px, 1.22fr) minmax(134px, 1.34fr) minmax(102px, 0.95fr) 62px 58px 58px minmax(185px, 2.2fr);
+    gap: 8px;
+    align-items: end;
+  }
+
+  :where(#tt-ops-root) .ops-do-guest-desktop-row > .ops-do-guest-row1,
+  :where(#tt-ops-root) .ops-do-guest-desktop-row > .ops-do-guest-row2,
+  :where(#tt-ops-root) .ops-do-guest-desktop-row .ops-do-guest-pax-row {
+    display: contents;
+  }
+
+  :where(#tt-ops-root) .ops-do-guest-desktop-row .ops-do-stepper {
+    min-height: 36px;
+    height: 36px;
+    border-color: #DDD7CE;
+    background: #F5F2EE;
+    border-radius: 9px;
+  }
+
+  :where(#tt-ops-root) .ops-do-guest-desktop-row .ops-do-step-btn {
+    display: none;
+  }
+
+  :where(#tt-ops-root) .ops-do-svc-meta-grid {
+    display: grid;
+    grid-template-columns: minmax(122px, 0.88fr) minmax(240px, 2.35fr) minmax(210px, 1.65fr) minmax(130px, 1.05fr);
+    grid-template-areas: "type supplier dates code";
+    gap: 10px;
+    align-items: start;
+  }
+
+  :where(#tt-ops-root) .ops-do-svc-meta-grid > .ops-do-m09-sup-group,
+  :where(#tt-ops-root) .ops-do-svc-meta-grid .ops-do-type-code-row,
+  :where(#tt-ops-root) .ops-do-svc-meta-grid .ops-do-supplier-full-row,
+  :where(#tt-ops-root) .ops-do-svc-meta-grid > .ops-do-date-pax-row {
+    display: contents !important;
+  }
+
+  :where(#tt-ops-root) .ops-do-svc-meta-grid .ops-do-svc-type-field {
+    grid-area: type;
+  }
+
+  :where(#tt-ops-root) .ops-do-svc-meta-grid .ops-do-sup-field {
+    grid-area: supplier;
+  }
+
+  :where(#tt-ops-root) .ops-do-svc-meta-grid .ops-do-date-field {
+    grid-area: dates;
+  }
+
+  :where(#tt-ops-root) .ops-do-svc-meta-grid .ops-do-code-field {
+    grid-area: code;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-table-head {
+    display: grid;
+    grid-template-columns: minmax(185px, 2.25fr) 70px 70px minmax(92px, 0.95fr) minmax(112px, 1.15fr) minmax(105px, 1.05fr) minmax(105px, 1.05fr) minmax(98px, 0.95fr) 28px;
+    column-gap: 8px;
+    align-items: center;
+    padding: 5px 8px;
+    background: #F6F3EE;
+    border-radius: 8px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #475569;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-table-head .is-right {
+    text-align: right;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-row.is-hotel-row.is-single-bed-row {
+    display: grid;
+    grid-template-columns: minmax(185px, 2.25fr) 70px 70px minmax(92px, 0.95fr) minmax(112px, 1.15fr) minmax(105px, 1.05fr) minmax(105px, 1.05fr) minmax(98px, 0.95fr) 28px;
+    column-gap: 8px;
+    row-gap: 4px;
+    align-items: center;
+    background: transparent;
+    border: 0;
+    padding: 0;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-name-field {
+    grid-column: 1;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-qty-col {
+    grid-column: 2;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-nights-col {
+    grid-column: 3;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-bed-type-col {
+    grid-column: 4;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-extrabed-col {
+    grid-column: 5;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-sell-col {
+    grid-column: 6;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-net-col {
+    grid-column: 7;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-total-col {
+    display: flex;
+    grid-column: 8;
+    justify-content: flex-end;
+    align-items: center;
+    font-size: 13.5px;
+    font-weight: 800;
+    color: #0F172A;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-del-col {
+    display: inline-flex;
+    grid-column: 9;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 32px;
+    border: 0;
+    background: transparent;
+    color: #64748B;
+    font-size: 16px;
+    font-weight: 700;
+    border-radius: 7px;
+    padding: 0;
+  }
+
+  :where(#tt-ops-root) .ops-do-room-row.is-hotel-row.is-single-bed-row .ops-do-room-del-col:hover:not(:disabled) {
+    background: #FEF2F2;
+    color: #B91C1C;
+  }
+
+  :where(#tt-ops-root) .ops-do-email-inline-bar {
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+    padding-top: 10px;
+    margin-top: 4px;
+  }
+
+  :where(#tt-ops-root) .ops-do-email-head-row {
+    display: contents;
+  }
+
+  :where(#tt-ops-root) .ops-do-email-title-desktop {
+    display: inline-flex;
+    align-items: center;
+    order: 1;
+    min-width: 74px;
+  }
+
+  :where(#tt-ops-root) .ops-do-email-title-mobile,
+  :where(#tt-ops-root) .ops-do-email-to-sub {
+    display: none;
+  }
+
+  :where(#tt-ops-root) .ops-do-email-fields-grid {
+    order: 2;
+    flex: 1 1 auto;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    align-items: center;
+  }
+
+  :where(#tt-ops-root) .ops-do-email-field {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+
+  :where(#tt-ops-root) .ops-do-email-field .ops-label {
+    margin: 0;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  :where(#tt-ops-root) .ops-do-email-urgent-lbl {
+    order: 3;
+    flex-shrink: 0;
+    margin-left: 4px;
+  }
+
+  :where(#tt-ops-root) .ops-do-svc-collapsed-bar {
+    grid-template-columns: minmax(180px, 1.5fr) minmax(0, 3.2fr) auto;
+    gap: 16px;
+  }
+
+  :where(#tt-ops-root) .ops-do-svc-collapsed-meta {
+    grid-template-columns: minmax(140px, 1.35fr) minmax(105px, 1fr) minmax(82px, 0.75fr) minmax(110px, 1fr);
+    gap: 12px;
+    align-items: center;
+  }
+
+  :where(#tt-ops-root) .ops-do-utility-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  :where(#tt-ops-root) .ops-do-summary-col {
+    position: static;
+    gap: 10px;
+  }
+
+  :where(#tt-ops-root) .ops-do-summary-card .ops-do-sum-head,
+  :where(#tt-ops-root) .ops-do-summary-card .ops-do-sum-divider {
+    display: none;
+  }
+
+  :where(#tt-ops-root) .ops-do-summary-card .ops-do-sum-rows {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 10px;
+    align-items: center;
+  }
+
+  :where(#tt-ops-root) .ops-do-summary-card .ops-do-sum-details {
+    display: contents;
+  }
+
+  :where(#tt-ops-root) .ops-do-summary-card .ops-do-sum-row {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  :where(#tt-ops-root) .ops-do-summary-card .ops-do-sum-lbl {
+    font-size: 11.5px;
+    color: #64748B;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  :where(#tt-ops-root) .ops-do-summary-card .ops-do-sum-val {
+    font-size: 15.5px;
+    font-weight: 800;
+    color: #0F172A;
+    text-align: left;
+  }
+
+  :where(#tt-ops-root) .ops-do-summary-card [data-summary-row="total-receivable"] .ops-do-sum-val,
+  :where(#tt-ops-root) .ops-do-summary-card [data-summary-row="remaining-receivable"] .ops-do-sum-val {
+    color: #A3164B;
+    font-size: 16px;
+  }
+
+  :where(#tt-ops-root) .ops-do-summary-card .ops-do-profit-box {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    margin: 0;
+  }
+
+  :where(#tt-ops-root) .ops-do-summary-card .ops-do-profit-box .ops-do-sum-lbl {
+    color: #64748B;
+    font-weight: 500;
+    font-size: 11.5px;
+  }
+
+  :where(#tt-ops-root) .ops-do-summary-card .ops-do-profit-box .ops-do-sum-val {
+    color: #0F5132;
+    font-size: 16px;
+  }
+
+  :where(#tt-ops-root) .ops-do-act-row {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+  }
+
+  :where(#tt-ops-root) .ops-do-act-row .ops-do-save-btn {
+    width: auto;
+    min-width: 128px;
+    background: #0F5132;
+    border-color: #0F5132;
+    color: #FFFFFF;
+    padding: 10px 22px;
+    border-radius: 10px;
+    font-weight: 800;
+  }
+
+  :where(#tt-ops-root) .ops-do-act-row .ops-do-save-btn:hover:not(:disabled) {
+    background: #0B3D26;
+    border-color: #0B3D26;
+  }
+
+  :where(#tt-ops-root) .ops-do-act-row .ops-do-cancel-btn {
+    width: auto;
+    min-width: 92px;
+    background: #FFFFFF;
+    border: 1px solid #D1D5DB;
+    color: #1E293B;
+    padding: 10px 18px;
+    border-radius: 10px;
+    font-weight: 700;
+  }
+}
