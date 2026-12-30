@@ -10167,3 +10167,129 @@ body.tt-ops-modal-open,
   background: #F2FBF6;
   border-color: #154033;
 }
+
+/* ============================================================================
+ * v6.11.61 — Mobile (390x844) Overflow Polish:
+ *   1. Order Detail .ops-od-code-pill wrap safely inside service & code-return headers
+ *   2. Dashboard header (.ops-r696-header / .ops-dash-compact-bar) wrap so "Huong dan" never clips on 390px
+ * Desktop layouts remain 100% untouched.
+ * ============================================================================ */
+#tt-ops-root .ops-od-svc-head,
+#tt-ops-root .ops-od-cr-head,
+#tt-ops-root .ops-od-v32-svc-head-top,
+#tt-ops-root .ops-od-v32-svc-title-row,
+#tt-ops-root .ops-od-svc-bar,
+#tt-ops-root .ops-od-svc-bar-left,
+#tt-ops-root [data-ops-code-return-box] > div:first-child {
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+#tt-ops-root .ops-od-v32-svc-head,
+#tt-ops-root .ops-od-v32-svc-card,
+#tt-ops-root .ops-od-svc-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+#tt-ops-root .ops-od-v32-svc-title-row {
+  flex: 1 1 200px;
+}
+
+#tt-ops-root .ops-od-code-pill {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.35;
+  text-align: left;
+  box-sizing: border-box;
+}
+
+@media (max-width: 767px) {
+  #tt-ops-root .ops-od-v32-main-col,
+  #tt-ops-root .ops-od-v32-side-col {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  #tt-ops-root .ops-od-v32-svc-head-top {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  #tt-ops-root .ops-od-v32-svc-title-row {
+    flex: 1 1 180px;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  #tt-ops-root .ops-od-code-pill {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    line-height: 1.35;
+    text-align: left;
+    box-sizing: border-box;
+  }
+
+  #tt-ops-root .ops-r696-page {
+    max-width: 100%;
+    overflow-x: clip;
+    box-sizing: border-box;
+  }
+
+  #tt-ops-root .ops-r696-header {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px 10px;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
+  #tt-ops-root .ops-r696-header > div:first-child {
+    flex: 1 1 150px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  #tt-ops-root .ops-r696-title,
+  #tt-ops-root .ops-r696-subtitle {
+    overflow-wrap: break-word;
+    max-width: 100%;
+  }
+
+  #tt-ops-root .ops-r696-header-right {
+    flex-wrap: wrap;
+    flex-shrink: 1;
+    justify-content: flex-end;
+    gap: 6px 8px;
+    max-width: 100%;
+    min-width: 0;
+    margin-left: auto;
+    box-sizing: border-box;
+  }
+
+  #tt-ops-root .ops-r696-guide-btn {
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  #tt-ops-root .ops-dash-compact-bar,
+  #tt-ops-root .ops-dash-compact-left,
+  #tt-ops-root .ops-dash-compact-right {
+    flex-wrap: wrap;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+}
