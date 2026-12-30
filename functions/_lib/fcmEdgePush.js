@@ -25,12 +25,188 @@ import {
   fsGetDoc,
   getProjectId,
   listCollectionBounded,
-  runFirestoreTransaction
+  runFirestoreTransaction,
+  SUPER_ADMIN_EMAIL
 } from './opsFirestore.js';
+import { bumpNotifStamp } from './opsCtvNotificationBridge.js';
 
 export const FCM_MESSAGING_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
 export const FCM_SEND_TIMEOUT_MS = 4000;
 export const TINGEE_PAYMENT_NOTIFICATION_TYPE = 'tingee_payment_received';
+export const CTV_REQUEST_PUSH_EVENT_KINDS = Object.freeze(['created', 'confirmed', 'replied']);
+export const CTV_REQUEST_NOTIFICATION_GROUP = 'ctv_requests';
+
+const CTV_REQUEST_SAFE_PUSH_TITLE = 'TIMES TRAVEL';
+const CTV_REQUEST_SAFE_PUSH_BODIES = Object.freeze({
+  created: 'Yêu cầu đơn mới | Bấm để xem.',
+  confirmed: 'Khách chốt đơn | Bấm để xem.',
+  replied: 'Phản hồi mới | Bấm để xem.'
+});
+const CTV_REQUEST_BELL_PREFIXES = Object.freeze({
+  created: 'YÊU CẦU ĐƠN MỚI',
+  confirmed: 'KHÁCH CHỐT ĐƠN',
+  replied: 'PHẢN HỒI MỚI'
+});
+const FOUNDER_PUSH_EMAILS = new Set([SUPER_ADMIN_EMAIL, 'founder@timestravel.vn']);
+
+export function normalizeCtvRequestPushEventKind(rawKind = '') {
+  const norm = String(rawKind || '').trim().toLowerCase();
+  if (norm === 'confirmed' || norm === 'confirm' || norm === 'confirm_booking' || norm === 'ctv_request_confirmed') {
+    return 'confirmed';
+  }
+  if (norm === 'replied' || norm === 'reply' || norm === 'ctv_request_replied') {
+    return 'replied';
+  }
+  return 'created';
+}
+
+export function buildCtvRequestPushCopy(eventKind = 'created') {
+  const normKind = normalizeCtvRequestPushEventKind(eventKind);
+  return {
+    eventKind: normKind,
+    title: CTV_REQUEST_SAFE_PUSH_TITLE,
+    body: CTV_REQUEST_SAFE_PUSH_BODIES[normKind] || CTV_REQUEST_SAFE_PUSH_BODIES.created
+  };
+}
+
+/**
+ * Resolve Sales owner identity for push/bell dispatch.
+ * Fast-path: 0 Firestore reads when ownerUid is already known!
+ * Fallback: lookup STAFF_PROFILES/{staffId} or bounded email scan when only staffId/email is available.
+ */
+export async function resolveSalesOwnerIdentity(
+  env,
+  saToken,
+  {
+    order = null,
+    ownerUid = '',
+    ownerEmail = '',
+    ownerStaffId = '',
+    ownerName = '',
+    branchCode = '',
+    matchedStaff = null
+  } = {},
+  fetcher = fetch
+) {
+  let uid = String(
+    ownerUid
+    || order?.salesUid
+    || order?.ownerUid
+    || matchedStaff?.uid
+    || (Array.isArray(matchedStaff?.linkedUids) ? matchedStaff.linkedUids[0] : '')
+    || ''
+  ).trim();
+  let email = String(
+    ownerEmail
+    || order?.salesEmail
+    || order?.ownerEmail
+    || matchedStaff?.email
+    || ''
+  ).trim().toLowerCase();
+  let staffId = normalizeCanonicalStaffId(
+    ownerStaffId
+    || order?.salesStaffId
+    || order?.ownerStaffId
+    || matchedStaff?.staffId
+    || ''
+  );
+  let name = sanitizeOpsText(
+    ownerName
+    || order?.salesName
+    || matchedStaff?.fullName
+    || matchedStaff?.name
+    || '',
+    80
+  );
+  let branch = sanitizeOpsText(
+    branchCode
+    || order?.branchCode
+    || order?.branch
+    || matchedStaff?.branchCode
+    || matchedStaff?.branch
+    || '',
+    24
+  );
+
+  // Fast-path 0-read when ownerUid is already present!
+  if (uid) {
+    return {
+      ownerUid: uid,
+      ownerEmail: email,
+      ownerStaffId: staffId,
+      ownerName: name,
+      branchCode: branch
+    };
+  }
+
+  if (!env || !saToken || (!staffId && !email)) {
+    return {
+      ownerUid: '',
+      ownerEmail: email,
+      ownerStaffId: staffId,
+      ownerName: name,
+      branchCode: branch
+    };
+  }
+
+  try {
+    if (staffId) {
+      const staffSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, staffId, fetcher).catch(() => null);
+      const sd = staffSnap?.data || null;
+      if (sd && typeof sd === 'object') {
+        const linkedUid = Array.isArray(sd.linkedUids) ? String(sd.linkedUids[0] || '').trim() : '';
+        uid = String(sd.uid || linkedUid || '').trim();
+        if (!email) email = String(sd.email || (Array.isArray(sd.linkedEmails) ? sd.linkedEmails[0] : '') || '').trim().toLowerCase();
+        if (!name) name = sanitizeOpsText(sd.fullName || sd.name || '', 80);
+        if (!branch) branch = sanitizeOpsText(sd.branchCode || sd.branch || '', 24);
+        if (uid) {
+          return {
+            ownerUid: uid,
+            ownerEmail: email,
+            ownerStaffId: staffId,
+            ownerName: name,
+            branchCode: branch
+          };
+        }
+      }
+    }
+
+    if (email) {
+      const allStaff = await listCollectionBounded(
+        env,
+        saToken,
+        OPS_COLLECTIONS.STAFF_PROFILES,
+        { pageSize: 200, maxPages: 2, maxDocs: 400 },
+        fetcher
+      ).catch(() => []);
+      for (const row of allStaff) {
+        const sd = row?.data || {};
+        const primaryEmail = String(sd.email || '').trim().toLowerCase();
+        const linkedEmails = Array.isArray(sd.linkedEmails)
+          ? sd.linkedEmails.map((x) => String(x || '').trim().toLowerCase())
+          : [];
+        if (primaryEmail === email || linkedEmails.includes(email)) {
+          const linkedUid = Array.isArray(sd.linkedUids) ? String(sd.linkedUids[0] || '').trim() : '';
+          uid = String(sd.uid || linkedUid || '').trim();
+          if (!staffId) staffId = normalizeCanonicalStaffId(sd.staffId || row.id || '');
+          if (!name) name = sanitizeOpsText(sd.fullName || sd.name || '', 80);
+          if (!branch) branch = sanitizeOpsText(sd.branchCode || sd.branch || '', 24);
+          break;
+        }
+      }
+    }
+  } catch (_) {
+    // Non-fatal fallback; never crash notification dispatch
+  }
+
+  return {
+    ownerUid: uid,
+    ownerEmail: email,
+    ownerStaffId: staffId,
+    ownerName: name,
+    branchCode: branch
+  };
+}
 
 export function isFcmWebPushConfigured(env = {}) {
   const rawKey = typeof env?.FCM_WEB_PUSH_VAPID_KEY === 'string'
@@ -576,4 +752,561 @@ export async function sendTingeePaymentWebPush(
       copy
     };
   }
+}
+
+export function buildPushCtvRequestDeliveryId(eventKind = 'created', eventId = '', recipientKey = '') {
+  const normKind = normalizeCtvRequestPushEventKind(eventKind);
+  const cleanEvent = cleanOpsDocId(String(eventId || '').trim(), 56) || 'EVT_UNKNOWN';
+  const cleanRec = cleanOpsDocId(String(recipientKey || '').trim(), 48) || 'REC_UNKNOWN';
+  return cleanOpsDocId(`PUSH_CTVREQ__${normKind}__${cleanEvent}__${cleanRec}`, 128);
+}
+
+/**
+ * Build deterministic ops_notifications bell document for CTV/Guest request events.
+ */
+export function buildOpsCtvRequestNotificationDoc({
+  dataEnv = 'pilot',
+  eventKind = '',
+  eventType = '',
+  eventId = '',
+  requestId = '',
+  shortCode = '',
+  requestCode = '',
+  sourceType = '',
+  serviceTitle = '',
+  summaryText = '',
+  linkedOrderCode = '',
+  recipientUid = '',
+  recipientEmail = '',
+  recipientStaffId = '',
+  targetRole = '',
+  includeFounderRole = false,
+  branchCode = '',
+  actorEmail = '',
+  actorName = '',
+  nowIso = new Date().toISOString()
+} = {}) {
+  const normEnv = dataEnv === 'live' ? 'live' : 'pilot';
+  const normKind = normalizeCtvRequestPushEventKind(eventKind || eventType);
+  const cleanRequestId = cleanOpsDocId(String(requestId || '').trim(), 120);
+  const cleanShortCode = cleanOpsDocId(String(shortCode || requestCode || cleanRequestId).trim().toUpperCase(), 48);
+  const cleanOrderCode = cleanOpsDocId(String(linkedOrderCode || '').trim().toUpperCase(), 48);
+  const cleanEventId = cleanOpsDocId(String(eventId || cleanRequestId || cleanShortCode || 'evt').trim(), 64);
+  const cleanUid = String(recipientUid || '').trim();
+  const cleanEmail = String(recipientEmail || '').trim().toLowerCase();
+  const cleanStaffId = normalizeCanonicalStaffId(recipientStaffId || '');
+  const cleanTargetRole = includeFounderRole
+    ? 'founder'
+    : String(targetRole || '').trim().toLowerCase();
+  const recipientKey = cleanUid || cleanStaffId || cleanEmail || (includeFounderRole ? 'role_founder' : 'unknown');
+  const notificationId = buildPushCtvRequestDeliveryId(normKind, cleanEventId, recipientKey);
+  const prefix = CTV_REQUEST_BELL_PREFIXES[normKind] || CTV_REQUEST_BELL_PREFIXES.created;
+  const title = cleanShortCode ? `${prefix} | ${cleanShortCode}` : prefix;
+  const msgParts = [
+    sanitizeOpsText(serviceTitle || '', 120),
+    sanitizeOpsText(summaryText || '', 180)
+  ].filter(Boolean);
+  const message = sanitizeOpsText(msgParts.join(' — ') || buildCtvRequestPushCopy(normKind).body, 320);
+  const klvLinkUrl = cleanRequestId
+    ? `/KLV?tab=ctv_requests&requestId=${encodeURIComponent(cleanRequestId)}`
+    : '/KLV?tab=ctv_requests';
+
+  return {
+    notificationId,
+    dataEnv: normEnv,
+    eventId: cleanEventId,
+    eventKind: normKind,
+    eventType: normKind,
+    type: `ctv_request_${normKind}`,
+    kind: `ctv_request_${normKind}`,
+    group: CTV_REQUEST_NOTIFICATION_GROUP,
+    groupLabel: 'Yêu cầu CTV',
+    audience: 'internal',
+    internalOnly: true,
+    requestId: cleanRequestId,
+    requestCode: cleanShortCode,
+    shortCode: cleanShortCode,
+    orderCode: cleanOrderCode,
+    sourceType: sanitizeOpsText(sourceType || '', 32),
+    title,
+    message,
+    targetUid: cleanUid,
+    targetEmail: cleanEmail,
+    targetStaffId: cleanStaffId,
+    targetRole: cleanTargetRole,
+    branchCode: sanitizeOpsText(branchCode || '', 24),
+    actorEmail: String(actorEmail || 'system:ctv_request').trim().toLowerCase(),
+    actorName: sanitizeOpsText(actorName || 'Cổng CTV', 80),
+    isRead: false,
+    readBy: [],
+    linkUrl: klvLinkUrl,
+    klvLinkUrl,
+    createdAt: nowIso
+  };
+}
+
+function isFounderPushDevice(deviceDoc = {}) {
+  const devEmail = String(deviceDoc.email || '').trim().toLowerCase();
+  const devRole = String(deviceDoc.staffRole || deviceDoc.role || '').trim().toLowerCase();
+  const devStaffId = normalizeCanonicalStaffId(deviceDoc.staffId || '');
+  return Boolean(
+    deviceDoc.isSuperAdmin === true
+    || deviceDoc.isFounderViewer === true
+    || devRole === 'super_admin'
+    || devRole === 'founder'
+    || devStaffId === 'NV001'
+    || (devEmail && FOUNDER_PUSH_EMAILS.has(devEmail))
+  );
+}
+
+/**
+ * Send ZERO-PII FCM HTTP v1 Web Push for CTV/Guest request events (created | confirmed | replied).
+ * - Strictly 0 guest name, 0 phone, 0 email, 0 price, 0 NET on lock screen.
+ * - Atomic idempotency at ops_push_deliveries/PUSH_CTVREQ__<eventKind>__<eventId>__<recipientKey>.
+ * - Fail-Closed (returns PUSH_NOT_CONFIGURED when FCM_WEB_PUSH_VAPID_KEY missing, never throws).
+ * - Respects account_locks and Pilot Firewall device isolation.
+ */
+export async function sendOpsCtvRequestWebPush(
+  env,
+  saToken,
+  {
+    dataEnv = 'pilot',
+    eventKind = '',
+    eventType = '',
+    eventId = '',
+    requestId = '',
+    shortCode = '',
+    requestCode = '',
+    recipientUid = '',
+    recipientEmail = '',
+    recipientStaffId = '',
+    includeFounderRole = false
+  } = {},
+  {
+    fetcher = fetch,
+    nowIso = new Date().toISOString(),
+    timeoutMs = FCM_SEND_TIMEOUT_MS,
+    forceAllowUnconfigured = false
+  } = {}
+) {
+  const normEnv = dataEnv === 'live' ? 'live' : 'pilot';
+  const copy = buildCtvRequestPushCopy(eventKind || eventType);
+  const cleanRequestId = cleanOpsDocId(String(requestId || '').trim(), 120);
+  const cleanShortCode = cleanOpsDocId(String(shortCode || requestCode || '').trim().toUpperCase(), 48);
+  const cleanEventId = cleanOpsDocId(String(eventId || cleanRequestId || cleanShortCode || 'evt').trim(), 56);
+  const cleanUid = String(recipientUid || '').trim();
+  const cleanEmail = String(recipientEmail || '').trim().toLowerCase();
+  const cleanStaffId = normalizeCanonicalStaffId(recipientStaffId || '');
+  const emailHashKey = cleanEmail ? `e_${(await sha256HexEdge(cleanEmail)).slice(0, 12)}` : '';
+  const recipientKey = cleanUid || cleanStaffId || emailHashKey || (includeFounderRole ? 'role_founder' : 'unknown');
+  const deliveryId = buildPushCtvRequestDeliveryId(copy.eventKind, cleanEventId, recipientKey);
+
+  try {
+    // 1. Fail-Closed when VAPID key is not configured
+    if (!forceAllowUnconfigured && !isFcmWebPushConfigured(env)) {
+      console.warn('[fcmEdgePush] PUSH_NOT_CONFIGURED', { deliveryId, eventKind: copy.eventKind, dataEnv: normEnv });
+      return {
+        ok: false,
+        skipped: true,
+        idempotent: false,
+        reason: 'PUSH_NOT_CONFIGURED',
+        deliveryId,
+        sentCount: 0,
+        failedCount: 0,
+        cleanedInvalidCount: 0,
+        copy
+      };
+    }
+
+    if (!cleanUid && !cleanEmail && !cleanStaffId && !includeFounderRole) {
+      return {
+        ok: true,
+        skipped: true,
+        idempotent: false,
+        reason: 'MISSING_RECIPIENT_IDENTITY',
+        deliveryId,
+        sentCount: 0,
+        failedCount: 0,
+        cleanedInvalidCount: 0,
+        copy
+      };
+    }
+
+    // 2. Atomic Idempotency Claim in ops_push_deliveries/{deliveryId}
+    const claim = await runFirestoreTransaction(env, saToken, async (tx) => {
+      const delName = fsDocName(env, OPS_COLLECTIONS.PUSH_DELIVERIES, deliveryId);
+      const snapMap = await tx.batchGet([delName]);
+      const existing = snapMap.get(delName);
+      if (existing?.exists && existing.data) {
+        return { alreadyExists: true, record: existing.data };
+      }
+      tx.set(OPS_COLLECTIONS.PUSH_DELIVERIES, deliveryId, {
+        deliveryId,
+        dataEnv: normEnv,
+        ttView: 'ctv_request',
+        eventKind: copy.eventKind,
+        eventId: cleanEventId,
+        requestId: cleanRequestId,
+        requestCode: cleanShortCode,
+        recipientUid: cleanUid,
+        recipientStaffId: cleanStaffId,
+        includeFounderRole: Boolean(includeFounderRole),
+        title: copy.title,
+        status: 'in_progress',
+        sentCount: 0,
+        failedCount: 0,
+        cleanedInvalidCount: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+      return { alreadyExists: false, record: null };
+    }, { fetcher });
+
+    if (claim.alreadyExists) {
+      return {
+        ok: true,
+        skipped: true,
+        idempotent: true,
+        reason: 'ALREADY_DELIVERED',
+        deliveryId,
+        sentCount: 0,
+        failedCount: 0,
+        cleanedInvalidCount: 0,
+        copy
+      };
+    }
+
+    // 3. Respect account login lock for direct recipient (when not founder-role-only)
+    if (cleanUid || cleanEmail) {
+      const locked = await isOwnerAccountLocked(env, saToken, { dataEnv: normEnv, uid: cleanUid, email: cleanEmail }, fetcher);
+      if (locked && !includeFounderRole) {
+        await runFirestoreTransaction(env, saToken, async (tx) => {
+          tx.set(OPS_COLLECTIONS.PUSH_DELIVERIES, deliveryId, {
+            status: 'skipped_locked',
+            updatedAt: nowIso
+          }, { updateMask: ['status', 'updatedAt'] });
+        }, { fetcher }).catch(() => {});
+        return {
+          ok: true,
+          skipped: true,
+          idempotent: false,
+          reason: 'ACCOUNT_LOCKED',
+          deliveryId,
+          sentCount: 0,
+          failedCount: 0,
+          cleanedInvalidCount: 0,
+          copy
+        };
+      }
+    }
+
+    // 4. Load active push devices matching recipient and/or Founder role, honoring Pilot Firewall & locks
+    const allDeviceDocs = await listCollectionBounded(
+      env,
+      saToken,
+      OPS_COLLECTIONS.PUSH_DEVICES,
+      { pageSize: 200, maxPages: 3, maxDocs: 600 },
+      fetcher
+    );
+    const lockCache = new Map();
+    const checkDeviceOwnerLocked = async (devUid, devEmail) => {
+      const key = `${devUid}|${devEmail}`;
+      if (lockCache.has(key)) return lockCache.get(key);
+      const isLocked = await isOwnerAccountLocked(env, saToken, { dataEnv: normEnv, uid: devUid, email: devEmail }, fetcher);
+      lockCache.set(key, isLocked);
+      return isLocked;
+    };
+
+    const matchedDevices = [];
+    const seenDocIds = new Set();
+    for (const row of allDeviceDocs) {
+      const d = row?.data || {};
+      if (!row?.id || seenDocIds.has(row.id)) continue;
+      if (!d.token || d.active === false || d.revoked === true) continue;
+      // Pilot Firewall isolation: never cross-deliver to a device pinned to the opposite environment
+      if (d.dataEnv && d.dataEnv !== normEnv) continue;
+
+      const devUid = String(d.uid || '').trim();
+      const devEmail = String(d.email || '').trim().toLowerCase();
+      const devStaffId = normalizeCanonicalStaffId(d.staffId || '');
+
+      let isDirectMatch = false;
+      if (cleanUid) {
+        isDirectMatch = devUid === cleanUid;
+      } else if (cleanEmail) {
+        isDirectMatch = devEmail === cleanEmail;
+      } else if (cleanStaffId) {
+        isDirectMatch = devStaffId === cleanStaffId;
+      }
+
+      const isFounderMatch = Boolean(includeFounderRole && isFounderPushDevice(d));
+      if (!isDirectMatch && !isFounderMatch) continue;
+
+      if (await checkDeviceOwnerLocked(devUid, devEmail)) continue;
+      seenDocIds.add(row.id);
+      matchedDevices.push({ docId: row.id, ...d });
+    }
+
+    if (!matchedDevices.length) {
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        tx.set(OPS_COLLECTIONS.PUSH_DELIVERIES, deliveryId, {
+          status: 'no_devices',
+          deviceCount: 0,
+          updatedAt: nowIso
+        }, { updateMask: ['status', 'deviceCount', 'updatedAt'] });
+      }, { fetcher }).catch(() => {});
+      return {
+        ok: true,
+        skipped: true,
+        idempotent: false,
+        reason: 'NO_REGISTERED_DEVICES',
+        deliveryId,
+        deviceCount: 0,
+        sentCount: 0,
+        failedCount: 0,
+        cleanedInvalidCount: 0,
+        copy
+      };
+    }
+
+    // 5. Acquire FCM OAuth token & construct STRICT 0-PII data payload
+    const fcmAccessToken = await getCachedGoogleSaAccessToken(env, FCM_MESSAGING_SCOPE, fetcher);
+    const projectId = getProjectId(env);
+    const noticeId = await sha256HexEdge(deliveryId);
+    const deepLinkUrl = cleanRequestId
+      ? `/KLV?tab=ctv_requests&requestId=${encodeURIComponent(cleanRequestId)}`
+      : '/KLV?tab=ctv_requests';
+    const fcmData = {
+      ttPush: '1',
+      ttView: 'ctv_request',
+      eventKind: copy.eventKind,
+      eventType: copy.eventKind,
+      noticeId,
+      deliveryId,
+      requestId: cleanRequestId,
+      requestCode: cleanShortCode,
+      shortCode: cleanShortCode,
+      title: copy.title,
+      body: copy.body,
+      url: deepLinkUrl
+    };
+
+    // 6. Fan-out FCM HTTP v1 with per-device timeout
+    const results = await Promise.all(
+      matchedDevices.map(async (dev) => {
+        const res = await sendSingleFcmMessage({
+          projectId,
+          fcmAccessToken,
+          deviceToken: dev.token,
+          fcmData,
+          deepLinkUrl,
+          timeoutMs,
+          fetcher
+        });
+        return { dev, res };
+      })
+    );
+
+    let sentCount = 0;
+    let failedCount = 0;
+    const invalidDocIds = [];
+    const errors = [];
+    for (const { dev, res } of results) {
+      if (res.ok) {
+        sentCount += 1;
+      } else {
+        failedCount += 1;
+        errors.push({ docId: dev.docId, error: res.error, status: res.status });
+        if (res.invalidToken && dev.docId) {
+          invalidDocIds.push(dev.docId);
+        }
+      }
+    }
+
+    // 7. Auto-clean invalid FCM tokens
+    if (invalidDocIds.length > 0) {
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        for (const docId of invalidDocIds) {
+          tx.delete(OPS_COLLECTIONS.PUSH_DEVICES, docId);
+        }
+      }, { fetcher }).catch(() => {});
+    }
+
+    // 8. Finalize delivery ledger
+    const finalStatus = sentCount > 0 ? 'sent' : 'failed';
+    await runFirestoreTransaction(env, saToken, async (tx) => {
+      tx.set(OPS_COLLECTIONS.PUSH_DELIVERIES, deliveryId, {
+        status: finalStatus,
+        deviceCount: matchedDevices.length,
+        sentCount,
+        failedCount,
+        cleanedInvalidCount: invalidDocIds.length,
+        updatedAt: nowIso
+      }, { updateMask: ['status', 'deviceCount', 'sentCount', 'failedCount', 'cleanedInvalidCount', 'updatedAt'] });
+    }, { fetcher }).catch(() => {});
+
+    return {
+      ok: sentCount > 0 || invalidDocIds.length > 0,
+      skipped: false,
+      idempotent: false,
+      reason: sentCount > 0 ? 'SENT' : 'FCM_SEND_FAILED',
+      deliveryId,
+      deviceCount: matchedDevices.length,
+      sentCount,
+      failedCount,
+      cleanedInvalidCount: invalidDocIds.length,
+      cleanedDocIds: invalidDocIds,
+      errors,
+      copy
+    };
+  } catch (err) {
+    console.warn('[fcmEdgePush] CTV_PUSH_SEND_ERROR', { deliveryId, eventKind: copy.eventKind, error: err?.message || 'UNKNOWN' });
+    return {
+      ok: false,
+      skipped: false,
+      idempotent: false,
+      reason: 'PUSH_SEND_ERROR',
+      error: 'PUSH_SEND_ERROR',
+      message: String(err?.message || 'PUSH_SEND_ERROR').slice(0, 200),
+      deliveryId,
+      sentCount: 0,
+      failedCount: 0,
+      cleanedInvalidCount: 0,
+      copy
+    };
+  }
+}
+
+/**
+ * One-touch Fail-Closed helper for M34.04 receipt endpoints (tingee-webhook, mb-vietqr-webhook,
+ * ops-vouchers, ops-reconcile) after committing a real PT receipt:
+ *   1) Resolves Sales owner identity (0-read fast-path when ownerUid is already present)
+ *   2) Optionally writes idempotent payment bell doc (when writeBellDoc === true)
+ *   3) Sends Web Push via sendTingeePaymentWebPush
+ *   4) Bumps per-recipient notif_stamp (unless skipStampBump === true for batch callers)
+ * Guaranteed Fail-Closed: NEVER throws and supports Cloudflare waitUntil().
+ */
+export function dispatchReceiptNotificationAfterCommit(
+  env,
+  saToken,
+  payload = {},
+  {
+    fetcher = fetch,
+    nowIso = new Date().toISOString(),
+    waitUntil = null,
+    timeoutMs = FCM_SEND_TIMEOUT_MS,
+    forceAllowUnconfigured = false
+  } = {}
+) {
+  const run = async () => {
+    const normEnv = payload.dataEnv === 'live' ? 'live' : 'pilot';
+    const effectivePtNo = String(payload.ptNo || payload.voucherNo || payload.dedupKey || '').trim().toUpperCase();
+    const orderCode = String(payload.orderCode || payload.order?.orderCode || '').trim().toUpperCase();
+
+    const owner = await resolveSalesOwnerIdentity(
+      env,
+      saToken,
+      {
+        order: payload.order || null,
+        ownerUid: payload.ownerUid || '',
+        ownerEmail: payload.ownerEmail || '',
+        ownerStaffId: payload.ownerStaffId || '',
+        ownerName: payload.ownerName || '',
+        branchCode: payload.branchCode || '',
+        matchedStaff: payload.matchedStaff || null
+      },
+      fetcher
+    );
+
+    let bellResult = { skipped: true, reason: 'SKIP_BELL_WRITE' };
+    if (payload.writeBellDoc === true && (owner.ownerUid || owner.ownerEmail || owner.ownerStaffId)) {
+      try {
+        const bellDoc = buildTingeePushNotificationDoc({
+          dataEnv: normEnv,
+          ptNo: effectivePtNo,
+          orderCode,
+          ownerUid: owner.ownerUid,
+          ownerEmail: owner.ownerEmail,
+          ownerStaffId: owner.ownerStaffId,
+          branchCode: owner.branchCode,
+          amountReceived: payload.amountReceived,
+          remainingReceivable: payload.remainingReceivable,
+          paidFull: payload.paidFull,
+          source: payload.source || 'receipt_commit',
+          txCode: payload.txCode || '',
+          actorEmail: payload.actorEmail || '',
+          actorName: payload.actorName || '',
+          nowIso
+        });
+        const writeRes = await runFirestoreTransaction(env, saToken, async (tx) => {
+          const docName = fsDocName(env, OPS_COLLECTIONS.NOTIFICATIONS, bellDoc.notificationId);
+          const snap = await tx.batchGet([docName]);
+          if (snap.get(docName)?.exists) {
+            return { ok: true, idempotent: true, notificationId: bellDoc.notificationId };
+          }
+          tx.set(OPS_COLLECTIONS.NOTIFICATIONS, bellDoc.notificationId, bellDoc);
+          return { ok: true, idempotent: false, notificationId: bellDoc.notificationId };
+        }, { fetcher });
+        bellResult = { skipped: false, ...writeRes };
+      } catch (err) {
+        bellResult = { ok: false, skipped: false, error: String(err?.message || 'BELL_WRITE_ERROR').slice(0, 160) };
+      }
+    }
+
+    const webPush = await sendTingeePaymentWebPush(
+      env,
+      saToken,
+      {
+        dataEnv: normEnv,
+        ptNo: effectivePtNo,
+        orderCode,
+        ownerUid: owner.ownerUid,
+        ownerEmail: owner.ownerEmail,
+        ownerStaffId: owner.ownerStaffId,
+        amountReceived: payload.amountReceived,
+        remainingReceivable: payload.remainingReceivable,
+        paidFull: payload.paidFull,
+        source: payload.source || 'receipt_commit'
+      },
+      { fetcher, nowIso, timeoutMs, forceAllowUnconfigured }
+    );
+
+    let stamp = { skipped: true, reason: 'SKIP_STAMP_BUMP' };
+    if (payload.skipStampBump !== true && (owner.ownerUid || owner.ownerEmail || owner.ownerStaffId)) {
+      stamp = await bumpNotifStamp(
+        env,
+        saToken,
+        {
+          dataEnv: normEnv,
+          recipientIdentities: [{
+            uid: owner.ownerUid,
+            email: owner.ownerEmail,
+            staffId: owner.ownerStaffId
+          }],
+          eventType: TINGEE_PAYMENT_NOTIFICATION_TYPE
+        },
+        fetcher
+      );
+    }
+
+    return {
+      ok: true,
+      dataEnv: normEnv,
+      ptNo: effectivePtNo,
+      orderCode,
+      owner,
+      bell: bellResult,
+      webPush,
+      stamp
+    };
+  };
+
+  const task = run().catch((err) => ({
+    ok: false,
+    error: String(err?.message || 'RECEIPT_NOTIFICATION_ERROR').slice(0, 200)
+  }));
+  if (typeof waitUntil === 'function') {
+    try { waitUntil(task); } catch (_) {}
+  }
+  return task;
 }

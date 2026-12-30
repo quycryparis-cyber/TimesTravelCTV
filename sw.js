@@ -102,6 +102,35 @@ const sanitizePushText=(raw,fallback,maxLen=160)=>{
   return s.length>maxLen?s.slice(0,maxLen):s;
 };
 const ALLOWED_OPS_PUSH_TITLES=new Set(['Đã nhận tiền','Đã thanh toán đủ']);
+const CTV_REQ_PUSH_TITLE='TIMES TRAVEL';
+const ALLOWED_CTV_REQ_PUSH_BODIES=new Set([
+  'Yêu cầu đơn mới | Bấm để xem.',
+  'Khách chốt đơn | Bấm để xem.',
+  'Phản hồi mới | Bấm để xem.'
+]);
+const CTV_REQ_EVENT_DEFAULT_BODIES={
+  created:'Yêu cầu đơn mới | Bấm để xem.',
+  assigned:'Yêu cầu đơn mới | Bấm để xem.',
+  confirmed:'Khách chốt đơn | Bấm để xem.',
+  replied:'Phản hồi mới | Bấm để xem.'
+};
+const broadcastPushArrived=async(payload,{requireWindowMeta=false}={})=>{
+  try{
+    if(!self.clients||typeof self.clients.matchAll!=='function')return;
+    const clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});
+    for(const c of clients){
+      try{
+        if(requireWindowMeta&&c.visibilityState===undefined&&c.focused===undefined&&c.id===undefined&&c.type===undefined){
+          continue;
+        }
+        const u=new URL(c.url);
+        if(u.origin===SCOPE.origin&&u.pathname.startsWith(SCOPE.pathname)&&typeof c.postMessage==='function'){
+          c.postMessage({type:'TT_PUSH_ARRIVED',...payload});
+        }
+      }catch(_){}
+    }
+  }catch(_){}
+};
 self.addEventListener('push',event=>{
   const iconUrl=new URL('icons/icon-192.png',SCOPE).href;
   let p=null;
@@ -113,20 +142,61 @@ self.addEventListener('push',event=>{
     const title=ALLOWED_OPS_PUSH_TITLES.has(rawTitle)?rawTitle:'Đã nhận tiền';
     const body=sanitizePushText(d.body,`${orderCode}: Đã ghi nhận thanh toán mới`,160);
     const tag=sanitizePushText(d.deliveryId||d.noticeId||`ops_order_${orderCode}`,`ops_order_${orderCode}`,128);
-    event.waitUntil(self.registration.showNotification(title,{
-      body,
-      tag,
-      renotify:false,
-      icon:iconUrl,
-      badge:iconUrl,
-      data:{
-        ttView:'ops_order',
-        orderCode,
-        noticeId:isNoticeId(d.noticeId)?d.noticeId:'',
-        deliveryId:sanitizePushText(d.deliveryId||'', '', 128),
-        url:`/#ops/order/${encodeURIComponent(orderCode)}`
-      }
-    }));
+    event.waitUntil(Promise.all([
+      self.registration.showNotification(title,{
+        body,
+        tag,
+        renotify:false,
+        icon:iconUrl,
+        badge:iconUrl,
+        data:{
+          ttView:'ops_order',
+          orderCode,
+          noticeId:isNoticeId(d.noticeId)?d.noticeId:'',
+          deliveryId:sanitizePushText(d.deliveryId||'', '', 128),
+          url:`/#ops/order/${encodeURIComponent(orderCode)}`
+        }
+      }),
+      broadcastPushArrived({ttView:'ops_order',orderCode,requestId:''},{requireWindowMeta:true})
+    ]));
+    return;
+  }
+  if(d?.ttPush==='1'&&d?.ttView==='ctv_request'){
+    const requestId=isRequestId(d?.requestId)?String(d.requestId).trim():'';
+    const rawCode=String(d?.requestCode||d?.shortCode||'').trim().toUpperCase();
+    const requestCode=isRequestId(rawCode)?rawCode:'';
+    const eventType=String(d?.eventType||d?.eventKind||'created').trim().toLowerCase();
+    const rawBody=sanitizePushText(d?.body,'',160);
+    const body=ALLOWED_CTV_REQ_PUSH_BODIES.has(rawBody)
+      ?rawBody
+      :(CTV_REQ_EVENT_DEFAULT_BODIES[eventType]||'Yêu cầu đơn mới | Bấm để xem.');
+    const targetUrl=requestId
+      ?`/KLV?tab=ctv_requests&requestId=${encodeURIComponent(requestId)}`
+      :'/KLV?tab=ctv_requests';
+    const tag=sanitizePushText(
+      d.deliveryId||d.noticeId||(requestId?`ctv_request_${requestId}`:'ctv_request'),
+      'ctv_request',
+      128
+    );
+    event.waitUntil(Promise.all([
+      self.registration.showNotification(CTV_REQ_PUSH_TITLE,{
+        body,
+        tag,
+        renotify:false,
+        icon:iconUrl,
+        badge:iconUrl,
+        data:{
+          ttView:'ctv_request',
+          eventType,
+          requestId,
+          requestCode,
+          noticeId:isNoticeId(d.noticeId)?d.noticeId:'',
+          deliveryId:sanitizePushText(d.deliveryId||'','',128),
+          url:targetUrl
+        }
+      }),
+      broadcastPushArrived({ttView:'ctv_request',eventType,requestId,requestCode,orderCode:''})
+    ]));
     return;
   }
   if(d?.ttPush==='1'&&(d.ttView==='vouchers'||isRequestId(d.requestId))&&isNoticeId(d.noticeId)){
@@ -158,6 +228,10 @@ self.addEventListener('notificationclick',event=>{
     const orderCode=String(d.orderCode).trim().toUpperCase();
     url=new URL('./',SCOPE);
     url.hash=`#ops/order/${encodeURIComponent(orderCode)}`;
+  }else if(d.ttView==='ctv_request'){
+    url=new URL('./KLV',SCOPE);
+    url.searchParams.set('tab','ctv_requests');
+    if(isRequestId(d.requestId))url.searchParams.set('requestId',String(d.requestId).trim());
   }else if(isNoticeId(d?.noticeId)&&(d.ttView==='vouchers'||isRequestId(d?.requestId))){
     url=new URL('./',SCOPE);
     url.searchParams.set('view',d.ttView==='vouchers'?'vouchers':'request');
@@ -175,6 +249,12 @@ self.addEventListener('notificationclick',event=>{
       try{
         if(d.ttView==='ops_order'&&isOpsOrderCode(d.orderCode)&&typeof current.postMessage==='function'){
           current.postMessage({type:'TT_PUSH_OPEN_OPS_ORDER',orderCode:String(d.orderCode).trim().toUpperCase()});
+        }else if(d.ttView==='ctv_request'&&typeof current.postMessage==='function'){
+          current.postMessage({
+            type:'TT_PUSH_OPEN_CTV_REQUEST',
+            requestId:isRequestId(d.requestId)?String(d.requestId).trim():'',
+            requestCode:isRequestId(d.requestCode)?String(d.requestCode).trim().toUpperCase():''
+          });
         }
       }catch(_){}
       if(typeof current.navigate==='function'){
