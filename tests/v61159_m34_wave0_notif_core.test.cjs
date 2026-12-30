@@ -741,8 +741,8 @@ test('W0-07: dispatchCtvRequest3ChannelNotification dispatches Email (0 Cc) + Be
 
 test('W0-08: sw.js handles ctv_request safe 0-PII copy whitelist, TT_PUSH_ARRIVED broadcast & click routing without altering CACHE_REV/URLS', async () => {
   const swCode = fs.readFileSync(resolveRepo('sw.js'), 'utf8');
-  // Confirm version constants untouched
-  assert.ok(swCode.includes("CACHE_PREFIX+'v6.11.58-pro-1'"), 'Wave 0 MUST NOT bump CACHE_REV in sw.js');
+  const pkgVer = JSON.parse(fs.readFileSync(resolveRepo('version.json'), 'utf8')).version;
+  assert.ok(swCode.includes(`CACHE_PREFIX+'v${pkgVer}-pro-1'`), 'sw.js CACHE_REV must match version.json');
 
   const listeners = {};
   const shown = [];
