@@ -1,6 +1,6 @@
 {
-  "version": "6.11.59",
-  "releasedAt": "2026-12-30T12:06:00+07:00",
-  "updatedAt": "2026-12-30T09:42:21.632Z",
-  "notes": "v6.11.59 (Thẻ 34): M34.01 Thông báo 3 sự kiện (Gửi yêu cầu, Chốt đơn hồ sơ cũ, Phản hồi mới) qua 3 kênh (Email công ty 0-Cc, Chuông Web cập nhật tức thì stamp-polling, Web Push 0 PII iPhone/Android) cho CTV & Khách lẻ; M34.02 Chữ ký email giữ nguyên đường kẻ dọc/ngang & bố cục HTML gốc; M34.04 Thông báo Phiếu thu QR & chuyển khoản thường sau đối soát; M34.05 Sửa đơn Desktop/Mobile 1:1 ảnh mẫu chốt & ẩn Nhân viên phụ trách/Thực chi với Sales; M34.03 giữ nguyên khối Thông tin lưu trú cuối bảng theo Sheet chuẩn"
+  "version": "6.11.60",
+  "releasedAt": "2026-12-30T18:45:00+07:00",
+  "updatedAt": "2026-12-30T11:45:00.000Z",
+  "notes": "v6.11.60 (Nghiệm thu Thẻ 34 + M35.05 + M35.06 + Chọn chương trình): M35.05 đồng bộ & tự điền TO/CC NCC cho cả Đã xác minh và Chốt theo Sales (giữ nguyên nhãn, lọc sạch nội bộ/tài chính/đại lý/trùng TO); Khối Chọn chương trình Cổng CTV Desktop/Mobile lọc ghi chú, không cụt tên/năm, bù sticky header; M35.06 dời nút Gửi email Mobile xuống dưới TO/CC, 2 tab Gửi NCC | Gửi khách không rò QR, khung Tạo QR inline xổ tại chỗ (chốt 17:17) khóa cứng STK 9991995119999; Cập nhật mẫu Push 5 sự kiện Sales (chốt 17:34)."
 }

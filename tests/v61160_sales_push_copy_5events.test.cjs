@@ -784,9 +784,10 @@ test('v6.11.60 [TC03]: Events 4 (QR: Tingee + MB VietQR) & 5 (Bank transfer: ops
   assertNoSensitivePushLeak(db.fcmCalls[3]);
 });
 
-test('v6.11.60 [TC04]: sw.js supports all 5 new push titles + legacy compat, scrubs SĐT/NET/lợi nhuận/số dư, blocks spoofed titles & deep-links cleanly without bumping CACHE_REV', async () => {
+test('v61160 [TC04]: sw.js supports all 5 new push titles + legacy compat, scrubs SĐT/NET/lợi nhuận/số dư, blocks spoofed titles & deep-links cleanly with synced CACHE_REV', async () => {
   const swCode = fs.readFileSync(resolveRepo('sw.js'), 'utf8');
-  assert.ok(swCode.includes("CACHE_PREFIX+'v6.11.59-pro-1'"), 'Wave 1 MUST NOT bump sw.js CACHE_REV (reserved for Coordinator Pha 7)');
+  const pkgVer = JSON.parse(fs.readFileSync(resolveRepo('version.json'), 'utf8')).version;
+  assert.ok(swCode.includes(`CACHE_PREFIX+'v${pkgVer}-pro-1'`), 'sw.js CACHE_REV must match version.json');
 
   const listeners = {};
   const shown = [];
