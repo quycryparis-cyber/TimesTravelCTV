@@ -45,6 +45,9 @@ import {
 } from './OpsBedSplitHelper.js';
 import {
   VAT_STATUS_LABELS_VI,
+  OPS_CUSTOMER_SOURCES_6,
+  normalizeOrderCustomerSourceKey,
+  getOrderCustomerSourceLabel,
   canActorSeeActualPaid,
   canActorViewSalesAssignee,
   canActorRequestVat,
@@ -63,6 +66,27 @@ import {
   buildCustomerHeaderPatchM02,
   mountScopedCustomerPickerM02
 } from './OpsOrderDetailInlineEditor.js';
+import {
+  VAT_BUYER_TYPES,
+  normalizeVatBuyerType,
+  getVatBuyerFieldLabels,
+  performVatMstLookup,
+  renderVatBuyerTypeToggle,
+  validateVietnamTaxCodeStrictClient,
+  formatDateDdMmYyyy as formatScheduleDateDdMmYyyy,
+  parseDateDdMmYyyyToIso,
+  validatePaymentScheduleAgainstRemaining,
+  parseVndDots
+} from '../../utils/OpsVatShared.js';
+
+function appendReqStar(doc, parentEl) {
+  if (!doc || !parentEl) return;
+  const star = doc.createElement('span');
+  star.className = 'ops-req-star';
+  star.setAttribute('aria-hidden', 'true');
+  star.textContent = '*';
+  parentEl.appendChild(star);
+}
 
 const BED_TYPE_OPTIONS = [
   { value: 'Double', label: 'Double' },
@@ -1756,6 +1780,263 @@ function ensureOrderDetailV688Styles(doc) {
         padding-bottom: 8px;
       }
     }
+    /* v6.11.62 — Thẻ 35 Đợt 4: M35.17 Desktop/Mobile Order Edit + Modal + Tạo khách mới + M35.08 Schedule + M35.09 VAT */
+    :where(#tt-ops-root) .ops-req-star {
+      color: #C81E4E;
+      font-weight: 700;
+      margin-left: 2px;
+    }
+    :where(#tt-ops-root) .ops-od-v62-cust-head-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-left: auto;
+    }
+    :where(#tt-ops-root) .ops-od-v62-create-cust-link {
+      border: 0;
+      background: transparent;
+      color: #9B1D3D;
+      font-size: 13px;
+      font-weight: 700;
+      padding: 2px 4px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    :where(#tt-ops-root) .ops-od-v62-create-cust-link:hover {
+      text-decoration: underline;
+    }
+    :where(#tt-ops-root) .ops-od-v62-cust-grid.is-desktop {
+      display: grid;
+      grid-template-columns: minmax(115px, 0.9fr) minmax(150px, 1.25fr) minmax(150px, 1.25fr) minmax(115px, 0.95fr) minmax(150px, 1.15fr);
+      gap: 10px 12px;
+      align-items: start;
+    }
+    :where(#tt-ops-root) .ops-od-v62-cust-grid.is-desktop.is-has-assignee {
+      grid-template-columns: minmax(110px, 0.85fr) minmax(140px, 1.15fr) minmax(140px, 1.15fr) minmax(108px, 0.85fr) minmax(142px, 1.1fr) minmax(142px, 1.1fr);
+    }
+    :where(#tt-ops-root) .ops-od-v62-cust-grid.is-mobile {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 8px 10px;
+      align-items: start;
+    }
+    :where(#tt-ops-root) .ops-od-v62-cust-grid.is-mobile .ops-od-v62-cell-type { grid-column: span 5; }
+    :where(#tt-ops-root) .ops-od-v62-cust-grid.is-mobile .ops-od-v62-cell-customer { grid-column: span 7; }
+    :where(#tt-ops-root) .ops-od-v62-cust-grid.is-mobile .ops-od-v62-cell-guest { grid-column: 1 / -1; }
+    :where(#tt-ops-root) .ops-od-v62-cust-grid.is-mobile .ops-od-v62-cell-phone { grid-column: span 6; }
+    :where(#tt-ops-root) .ops-od-v62-cust-grid.is-mobile .ops-od-v62-cell-source { grid-column: span 6; }
+    :where(#tt-ops-root) .ops-od-v62-cust-grid.is-mobile .ops-od-v62-cell-assignee { grid-column: 1 / -1; }
+    :where(#tt-ops-root) .ops-od-v62-cust-picker-cell {
+      min-width: 0;
+    }
+    :where(#tt-ops-root) .ops-od-v62-cust-picker-cell .tt-m02-chip {
+      display: none;
+    }
+    :where(#tt-ops-root) .ops-od-v62-source-select {
+      background: #E6F4EC;
+      border-color: #8EBCA7;
+      color: #134E3A;
+      font-weight: 700;
+    }
+    :where(#tt-ops-root) .ops-od-v62-source-select.is-empty {
+      background: #FFFFFF;
+      border-color: #D1D5DB;
+      color: #6B7280;
+      font-weight: 500;
+    }
+    :where(#tt-ops-root) .ops-od-v62-qr-forest-btn {
+      background: #134E3A;
+      border-color: #134E3A;
+      color: #FFFFFF;
+      font-weight: 700;
+    }
+    :where(#tt-ops-root) .ops-od-v62-qr-forest-btn:hover:not(:disabled) {
+      background: #0F3E2E;
+      border-color: #0F3E2E;
+      color: #FFFFFF;
+    }
+    :where(#tt-ops-root) .ops-od-v62-mob-rem-sum {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 14px;
+      list-style: none;
+      cursor: pointer;
+    }
+    :where(#tt-ops-root) .ops-od-v62-mob-rem-sum::-webkit-details-marker { display: none; }
+    :where(#tt-ops-root) .ops-od-v62-mob-rem-left {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    :where(#tt-ops-root) .ops-od-v62-mob-rem-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    :where(#tt-ops-root) .ops-od-v62-create-cust-modal {
+      max-width: 560px;
+      width: 100%;
+    }
+    :where(#tt-ops-root) .ops-od-v62-cc-grid {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 10px 12px;
+    }
+    :where(#tt-ops-root) .ops-od-v62-cc-type { grid-column: span 5; }
+    :where(#tt-ops-root) .ops-od-v62-cc-name { grid-column: span 7; }
+    :where(#tt-ops-root) .ops-od-v62-cc-phone { grid-column: span 6; }
+    :where(#tt-ops-root) .ops-od-v62-cc-source { grid-column: span 6; }
+    :where(#tt-ops-root) .ops-od-v62-cc-email { grid-column: span 6; }
+    :where(#tt-ops-root) .ops-od-v62-cc-dob { grid-column: span 6; }
+    @media (max-width: 767px) {
+      :where(#tt-ops-root) .ops-od-v62-cc-type { grid-column: 1 / -1; }
+      :where(#tt-ops-root) .ops-od-v62-cc-name { grid-column: 1 / -1; }
+      :where(#tt-ops-root) .ops-od-v62-cc-phone { grid-column: span 6; }
+      :where(#tt-ops-root) .ops-od-v62-cc-source { grid-column: span 6; }
+      :where(#tt-ops-root) .ops-od-v62-cc-email { grid-column: span 6; }
+      :where(#tt-ops-root) .ops-od-v62-cc-dob { grid-column: span 6; }
+    }
+    :where(#tt-ops-root) .ops-od-v62-cc-submit-btn {
+      background: #1B4D3E;
+      border-color: #1B4D3E;
+      color: #FFFFFF;
+      font-weight: 700;
+    }
+    :where(#tt-ops-root) .ops-pay-sched-col-head {
+      display: grid;
+      grid-template-columns: minmax(76px, 0.72fr) minmax(132px, 1.15fr) minmax(126px, 1.1fr) minmax(140px, 1.45fr) 34px;
+      gap: 8px;
+      padding: 6px 8px;
+      background: #EEF4F1;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      color: #134E3A;
+    }
+    :where(#tt-ops-root) .ops-pay-sched-grid-row {
+      display: grid;
+      grid-template-columns: minmax(76px, 0.72fr) minmax(132px, 1.15fr) minmax(126px, 1.1fr) minmax(140px, 1.45fr) 34px;
+      gap: 8px;
+      align-items: center;
+    }
+    :where(#tt-ops-root) .ops-pay-sched-grid-row .ops-pay-sched-line1,
+    :where(#tt-ops-root) .ops-pay-sched-grid-row .ops-pay-sched-line2 {
+      display: contents;
+    }
+    @media (max-width: 767px) {
+      :where(#tt-ops-root) .ops-pay-sched-col-head { display: none; }
+      :where(#tt-ops-root) .ops-pay-sched-grid-row {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px;
+        border: 1px solid #E5E7EB;
+        border-radius: 10px;
+      }
+      :where(#tt-ops-root) .ops-pay-sched-grid-row .ops-pay-sched-line1 {
+        display: grid;
+        grid-template-columns: minmax(68px, 0.7fr) minmax(110px, 1fr) minmax(105px, 1fr);
+        gap: 6px;
+      }
+      :where(#tt-ops-root) .ops-pay-sched-grid-row .ops-pay-sched-line2 {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 34px;
+        gap: 6px;
+      }
+    }
+    :where(#tt-ops-root) .ops-pay-sched-summary-bar {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #F4F8F6;
+      border: 1px solid #D2E3DA;
+    }
+    :where(#tt-ops-root) .ops-pay-sched-summary-bar.is-over-limit {
+      background: #FEF2F2;
+      border-color: #FCA5A5;
+    }
+    :where(#tt-ops-root) .ops-pay-sched-sum-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    :where(#tt-ops-root) .ops-pay-sched-sum-lbl {
+      font-size: 11.5px;
+      color: #4B5563;
+      font-weight: 600;
+    }
+    :where(#tt-ops-root) .ops-pay-sched-sum-val {
+      font-size: 14px;
+      font-weight: 800;
+      color: #134E3A;
+    }
+    :where(#tt-ops-root) .ops-pay-sched-summary-bar.is-over-limit .ops-pay-sched-sum-val.is-danger {
+      color: #B91C1C;
+    }
+    :where(#tt-ops-root) .ops-vat-buyer-type-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-bottom: 4px;
+    }
+    :where(#tt-ops-root) .ops-vat-buyer-type-group {
+      display: inline-flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    :where(#tt-ops-root) .ops-vat-buyer-type-btn {
+      border: 1px solid #D1D5DB;
+      background: #FFFFFF;
+      color: #374151;
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    :where(#tt-ops-root) .ops-vat-buyer-type-btn.is-active {
+      background: #134E3A;
+      border-color: #134E3A;
+      color: #FFFFFF;
+    }
+    :where(#tt-ops-root) .ops-vat-mst-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    :where(#tt-ops-root) .ops-vat-mst-row .ops-input {
+      flex: 1;
+      min-width: 0;
+    }
+    :where(#tt-ops-root) .ops-vat-mst-feedback {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 8px;
+      border-radius: 8px;
+      margin-top: 4px;
+    }
+    :where(#tt-ops-root) .ops-vat-mst-feedback.is-found {
+      background: #ECFDF5;
+      color: #065F46;
+      border: 1px solid #A7F3D0;
+    }
+    :where(#tt-ops-root) .ops-vat-mst-feedback.is-warn {
+      background: #FFFBEB;
+      color: #92400E;
+      border: 1px solid #FDE68A;
+    }
+    :where(#tt-ops-root) .ops-vat-mst-feedback.is-error {
+      background: #FEF2F2;
+      color: #B91C1C;
+      border: 1px solid #FECACA;
+    }
   `;
   doc.head.appendChild(st);
 }
@@ -1839,6 +2120,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     requestId: '',
     status: '',
     lockVersion: 0,
+    buyerType: VAT_BUYER_TYPES.BUSINESS,
     taxCode: '',
     companyName: '',
     companyAddress: '',
@@ -1846,7 +2128,11 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     requestedAmount: '',
     requestedAmountDirty: false,
     note: '',
-    invoiceNumber: ''
+    invoiceNumber: '',
+    mstLookupBusy: false,
+    mstLookupState: '',
+    mstLookupMessage: '',
+    lastLookedUpMst: ''
   };
   let inlineVatInputsRef = [];
   let supplierPayPanelOpen = false;
@@ -2753,8 +3039,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         inlineVatState.requestId = String(existing.requestId || existing.reqId || existing.id || '').trim();
         inlineVatState.status = String(existing.status || existing.vatStatus || order.invoiceStatus || '').trim().toLowerCase();
         inlineVatState.lockVersion = Math.max(0, Math.floor(Number(existing.lockVersion) || 0));
+        inlineVatState.buyerType = normalizeVatBuyerType(existing.buyerType || order.invoiceBuyerType);
         inlineVatState.taxCode = String(existing.taxCode || '').trim();
-        inlineVatState.companyName = String(existing.companyName || '').trim();
+        inlineVatState.companyName = String(existing.companyName || existing.buyerName || '').trim();
         inlineVatState.companyAddress = String(existing.companyAddress || '').trim();
         inlineVatState.buyerEmail = String(existing.buyerEmail || '').trim();
         const rawSavedVatAmt = existing.requestedAmount ?? existing.requestedInvoiceAmount ?? existing.totalAmount;
@@ -2767,6 +3054,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         inlineVatState.note = String(existing.note || '').trim();
         inlineVatState.invoiceNumber = String(existing.invoiceNumber || order.invoiceNumber || '').trim();
       } else {
+        inlineVatState.buyerType = normalizeVatBuyerType(order.invoiceBuyerType);
         inlineVatState.status = String(order.invoiceStatus || order.vatStatus || '').trim().toLowerCase();
         inlineVatState.invoiceNumber = String(order.invoiceNumber || '').trim();
       }
@@ -2777,13 +3065,54 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     }
   }
 
+  async function runInlineVatMstLookup({ silentEmpty = false } = {}) {
+    if (!order?.orderCode || inlineVatState.mstLookupBusy) return;
+    const stNorm = String(inlineVatState.status || '').toLowerCase();
+    if (stNorm === 'processing' || stNorm === 'issued' || (conflictBannerState && conflictBannerState.scope === 'vat')) {
+      return;
+    }
+    const rawMst = String(inlineVatState.taxCode || '').trim();
+    if (!rawMst) {
+      if (!silentEmpty) {
+        inlineVatState.mstLookupState = 'failed';
+        inlineVatState.mstLookupMessage = 'Vui lòng nhập Mã số thuế trước khi tra cứu.';
+        renderAll();
+      }
+      return;
+    }
+    inlineVatState.mstLookupBusy = true;
+    inlineVatState.mstLookupState = 'loading';
+    inlineVatState.mstLookupMessage = 'Đang tra cứu thông tin doanh nghiệp từ MST...';
+    renderAll();
+    const res = await performVatMstLookup({ client: ctx.client, taxCode: rawMst });
+    if (destroyed) return;
+    inlineVatState.mstLookupBusy = false;
+    inlineVatState.mstLookupState = res.state || (res.found ? 'found' : 'not_found');
+    inlineVatState.mstLookupMessage = res.message || '';
+    if (res.taxCode) inlineVatState.taxCode = res.taxCode;
+    inlineVatState.lastLookedUpMst = res.taxCode || rawMst;
+    if (res.found) {
+      if (res.companyName) inlineVatState.companyName = res.companyName;
+      if (res.companyAddress) inlineVatState.companyAddress = res.companyAddress;
+    }
+    renderAll();
+  }
+
   async function handleSubmitInlineVatRequest() {
     if (!order?.orderCode || inlineVatBusy) return;
     const stNorm = String(inlineVatState.status || '').toLowerCase();
     if (stNorm === 'processing' || stNorm === 'issued' || (conflictBannerState && conflictBannerState.scope === 'vat')) {
       return;
     }
-    if (!inlineVatState.taxCode.trim() || !inlineVatState.companyName.trim()) {
+    const buyerType = normalizeVatBuyerType(inlineVatState.buyerType);
+    const cleanTax = String(inlineVatState.taxCode || '').trim();
+    const cleanName = String(inlineVatState.companyName || '').trim();
+    if (buyerType === VAT_BUYER_TYPES.INDIVIDUAL) {
+      if (!cleanName) {
+        ctx.onToast?.('Vui lòng nhập Tên người mua xuất hóa đơn VAT.', 'warn');
+        return;
+      }
+    } else if (!cleanTax || !cleanName) {
       ctx.onToast?.('Vui lòng nhập đầy đủ MST và Tên đơn vị xuất hóa đơn VAT.', 'warn');
       return;
     }
@@ -2821,8 +3150,10 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     try {
       const res = await submitFn({
         orderCode: order.orderCode,
-        taxCode: inlineVatState.taxCode.trim(),
-        companyName: inlineVatState.companyName.trim(),
+        buyerType,
+        taxCode: cleanTax,
+        buyerName: cleanName,
+        companyName: cleanName,
         companyAddress: inlineVatState.companyAddress.trim(),
         buyerEmail: inlineVatState.buyerEmail.trim(),
         requestedAmount,
@@ -2833,12 +3164,14 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       if (destroyed) return;
       const saved = res?.request || res?.invoiceRequest || {};
       inlineVatState.status = String(saved.status || 'pending').toLowerCase();
+      inlineVatState.buyerType = normalizeVatBuyerType(saved.buyerType || buyerType);
       inlineVatState.lockVersion = Math.max(0, Math.floor(Number(saved.lockVersion ?? (inlineVatState.lockVersion + 1)) || 0));
       const savedAmt = saved.requestedAmount ?? saved.requestedInvoiceAmount ?? requestedAmount;
       if (Number.isFinite(Number(savedAmt)) && Number(savedAmt) > 0) {
         inlineVatState.requestedAmount = String(Math.round(Number(savedAmt)));
         inlineVatState.requestedAmountDirty = true;
       }
+      order.invoiceBuyerType = inlineVatState.buyerType;
       order.invoiceStatus = inlineVatState.status;
       order.vatStatus = inlineVatState.status;
       if (conflictBannerState?.scope === 'vat') conflictBannerState = null;
@@ -3829,6 +4162,14 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
 
   function openDetailPaymentScheduleModal() {
     if (!order || !canManagePaymentScheduleActor()) return;
+    const liveCalcNow = computeOrderLive(order, items);
+    const basePayable = liveCalcNow.hasCompleteNet
+      ? Math.max(0, Math.round(Number(liveCalcNow.totalNet) || 0))
+      : Math.max(0, Math.round(Number(order.totalPayable) || 0));
+    const actualPaidNow = Math.max(0, Math.round(Number(order.actualPaid) || 0));
+    const approvedOffsetNow = Math.max(0, Math.round(Number(order.supplierCreditOffsetApprovedVnd ?? order.supplierCreditOffsetVnd) || 0));
+    const remainingPayable = Math.max(0, basePayable - actualPaidNow - approvedOffsetNow);
+
     showModal((modal, close) => {
       modal.classList.add('ops-pay-sched-modal');
       const head = doc.createElement('div');
@@ -3848,103 +4189,71 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       form.setAttribute('data-detail-payment-schedule-modal', 'true');
 
       const draftRows = (Array.isArray(paymentSchedules) && paymentSchedules.length > 0
-        ? paymentSchedules.map((s, idx) => ({
-            id: s.id || `ps_${idx + 1}`,
-            label: s.label || `Đợt ${idx + 1}`,
-            dueDate: String(s.dueDate || '').slice(0, 10),
-            amountVnd: Math.max(0, Math.round(Number(s.amountVnd ?? s.amount) || 0)),
-            note: String(s.note || '')
-          }))
-        : [{ id: 'ps_1', label: 'Đợt 1', dueDate: String(order.nextPaymentDueDate || order.supplierPaymentDueDate || '').slice(0, 10), amountVnd: Math.max(0, Math.round(Number(order.totalPayable) || 0)), note: '' }]
+        ? paymentSchedules.map((s, idx) => {
+            const iso = String(s.dueDate || '').slice(0, 10);
+            const amt = Math.max(0, Math.round(Number(s.amountVnd ?? s.amount) || 0));
+            return {
+              id: s.id || `ps_${idx + 1}`,
+              label: s.label || `Đợt ${idx + 1}`,
+              dueDate: iso,
+              dueDateText: formatScheduleDateDdMmYyyy(iso),
+              amountVnd: amt,
+              amountRaw: amt > 0 ? formatVndNumberDots(amt) : '',
+              note: String(s.note || '')
+            };
+          })
+        : [{
+            id: 'ps_1',
+            label: 'Đợt 1',
+            dueDate: String(order.nextPaymentDueDate || order.supplierPaymentDueDate || '').slice(0, 10),
+            dueDateText: formatScheduleDateDdMmYyyy(String(order.nextPaymentDueDate || order.supplierPaymentDueDate || '').slice(0, 10)),
+            amountVnd: remainingPayable,
+            amountRaw: remainingPayable > 0 ? formatVndNumberDots(remainingPayable) : '',
+            note: ''
+          }]
       );
+
+      // Column headers (M35.08): Đợt | Ngày thanh toán (dd/mm/yyyy) | Số tiền | Ghi chú | (xóa)
+      const colHead = doc.createElement('div');
+      colHead.className = 'ops-pay-sched-col-head';
+      colHead.setAttribute('data-schedule-column-headers', 'true');
+      for (const hTxt of ['Đợt', 'Ngày thanh toán (dd/mm/yyyy)', 'Số tiền', 'Ghi chú', '']) {
+        const sp = doc.createElement('span');
+        sp.textContent = hTxt;
+        colHead.appendChild(sp);
+      }
 
       const rowsHost = doc.createElement('div');
       rowsHost.className = 'ops-pay-sched-list';
       rowsHost.setAttribute('data-schedule-draft-list', 'true');
 
-      const renderDraftRows = () => {
-        rowsHost.innerHTML = '';
-        draftRows.forEach((r, idx) => {
-          const row = doc.createElement('div');
-          row.className = 'ops-pay-sched-row';
-          row.setAttribute('data-schedule-draft-row', String(idx));
+      // Real-time 3-metric summary bar (M35.08): Còn phải chi | Tổng lịch dự kiến | Còn chưa lên lịch
+      const summaryBar = doc.createElement('div');
+      summaryBar.className = 'ops-pay-sched-summary-bar';
+      summaryBar.setAttribute('data-schedule-summary-bar', 'true');
 
-          const line1 = doc.createElement('div');
-          line1.className = 'ops-pay-sched-line1';
-          const line2 = doc.createElement('div');
-          line2.className = 'ops-pay-sched-line2';
-
-          const lblInp = doc.createElement('input');
-          lblInp.type = 'text';
-          lblInp.className = 'ops-input ops-pay-sched-label';
-          lblInp.setAttribute('data-field', 'schedule-label');
-          lblInp.placeholder = `Đợt ${idx + 1}`;
-          lblInp.value = r.label || `Đợt ${idx + 1}`;
-          lblInp.addEventListener('input', () => { r.label = lblInp.value; });
-
-          const dateInp = doc.createElement('input');
-          dateInp.type = 'date';
-          dateInp.className = 'ops-input ops-pay-sched-date';
-          dateInp.setAttribute('data-field', 'schedule-due-date');
-          dateInp.value = r.dueDate || '';
-          dateInp.addEventListener('input', () => { r.dueDate = dateInp.value; });
-
-          const amtInp = doc.createElement('input');
-          amtInp.type = 'number';
-          amtInp.min = '0';
-          amtInp.className = 'ops-input ops-pay-sched-amount';
-          amtInp.setAttribute('data-field', 'schedule-amount');
-          amtInp.placeholder = 'Số tiền (đ)';
-          amtInp.value = r.amountVnd > 0 ? String(r.amountVnd) : '';
-          amtInp.addEventListener('input', () => { r.amountVnd = Math.max(0, Math.round(Number(amtInp.value) || 0)); });
-
-          const noteInp = doc.createElement('input');
-          noteInp.type = 'text';
-          noteInp.className = 'ops-input ops-pay-sched-note';
-          noteInp.setAttribute('data-field', 'schedule-note');
-          noteInp.placeholder = 'Ghi chú đợt';
-          noteInp.value = r.note || '';
-          noteInp.addEventListener('input', () => { r.note = noteInp.value; });
-
-          const rmBtn = doc.createElement('button');
-          rmBtn.type = 'button';
-          rmBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm ops-pay-sched-rm';
-          rmBtn.setAttribute('data-action', 'remove-schedule-installment');
-          rmBtn.setAttribute('aria-label', `Xóa đợt ${idx + 1}`);
-          rmBtn.textContent = '\u00d7';
-          rmBtn.disabled = draftRows.length <= 1;
-          rmBtn.addEventListener('click', () => {
-            if (draftRows.length <= 1) return;
-            draftRows.splice(idx, 1);
-            renderDraftRows();
-          });
-
-          line1.append(lblInp, dateInp, amtInp);
-          line2.append(noteInp, rmBtn);
-          row.append(line1, line2);
-          rowsHost.appendChild(row);
-        });
+      const mkSumCell = (key, lblText) => {
+        const cell = doc.createElement('div');
+        cell.className = 'ops-pay-sched-sum-cell';
+        const lbl = doc.createElement('span');
+        lbl.className = 'ops-pay-sched-sum-lbl';
+        lbl.textContent = lblText;
+        const val = doc.createElement('strong');
+        val.className = 'ops-pay-sched-sum-val';
+        val.setAttribute('data-schedule-summary', key);
+        cell.append(lbl, val);
+        summaryBar.appendChild(cell);
+        return val;
       };
-      renderDraftRows();
+      const remPayValEl = mkSumCell('remaining-payable', 'Còn phải chi');
+      const schedTotalValEl = mkSumCell('scheduled-total', 'Tổng lịch dự kiến');
+      const unschedValEl = mkSumCell('unscheduled-remaining', 'Còn chưa lên lịch');
 
-      const addRowBtn = doc.createElement('button');
-      addRowBtn.type = 'button';
-      addRowBtn.className = 'ops-btn ops-btn-outline ops-btn-sm ops-pay-sched-add-btn';
-      addRowBtn.setAttribute('data-action', 'add-schedule-installment');
-      addRowBtn.textContent = '+ Thêm đợt thanh toán';
-      addRowBtn.addEventListener('click', () => {
-        draftRows.push({
-          id: `ps_${draftRows.length + 1}`,
-          label: `Đợt ${draftRows.length + 1}`,
-          dueDate: '',
-          amountVnd: 0,
-          note: ''
-        });
-        renderDraftRows();
-        if (typeof rowsHost.scrollTop === 'number') {
-          rowsHost.scrollTop = rowsHost.scrollHeight || 0;
-        }
-      });
+      const overWarnBox = doc.createElement('div');
+      overWarnBox.className = 'ops-alert ops-alert-red ops-pay-sched-over-alert';
+      overWarnBox.setAttribute('role', 'alert');
+      overWarnBox.setAttribute('data-schedule-over-limit-warning', 'true');
+      overWarnBox.hidden = true;
 
       const errBox = doc.createElement('div');
       errBox.className = 'ops-alert ops-alert-red';
@@ -3964,22 +4273,222 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       saveBtn.textContent = 'Lưu lịch thanh toán';
       actions.append(cancelBtn, saveBtn);
 
-      form.append(rowsHost, addRowBtn, errBox, actions);
+      let scheduleSaving = false;
+
+      const syncScheduleSummary = () => {
+        const evalRes = validatePaymentScheduleAgainstRemaining({
+          schedules: draftRows.map((r) => ({ amount: r.amountVnd })),
+          remainingPayable
+        });
+        remPayValEl.textContent = formatVnd(evalRes.remainingPayable);
+        schedTotalValEl.textContent = formatVnd(evalRes.scheduledTotal);
+        schedTotalValEl.classList.toggle('is-danger', evalRes.isOverLimit);
+        unschedValEl.textContent = evalRes.isOverLimit
+          ? `Vượt ${formatVnd(evalRes.overAmount)}`
+          : formatVnd(Math.max(0, evalRes.unscheduledRemaining));
+        unschedValEl.classList.toggle('is-danger', evalRes.isOverLimit);
+        summaryBar.classList.toggle('is-over-limit', evalRes.isOverLimit);
+        if (evalRes.isOverLimit) {
+          overWarnBox.textContent = evalRes.warningMessage;
+          overWarnBox.hidden = false;
+        } else {
+          overWarnBox.textContent = '';
+          overWarnBox.hidden = true;
+        }
+        saveBtn.disabled = Boolean(scheduleSaving || evalRes.isOverLimit || !evalRes.canSave);
+        return evalRes;
+      };
+
+      const renderDraftRows = () => {
+        rowsHost.innerHTML = '';
+        draftRows.forEach((r, idx) => {
+          const row = doc.createElement('div');
+          row.className = 'ops-pay-sched-row ops-pay-sched-grid-row';
+          row.setAttribute('data-schedule-draft-row', String(idx));
+
+          const lblInp = doc.createElement('input');
+          lblInp.type = 'text';
+          lblInp.className = 'ops-input ops-pay-sched-label';
+          lblInp.setAttribute('data-field', 'schedule-label');
+          lblInp.setAttribute('aria-label', `Đợt ${idx + 1}`);
+          lblInp.placeholder = `Đợt ${idx + 1}`;
+          lblInp.value = r.label || `Đợt ${idx + 1}`;
+          lblInp.addEventListener('input', () => { r.label = lblInp.value; });
+
+          const dateInp = doc.createElement('input');
+          dateInp.type = 'text';
+          dateInp.inputMode = 'numeric';
+          dateInp.className = 'ops-input ops-pay-sched-date';
+          dateInp.setAttribute('data-field', 'schedule-due-date');
+          dateInp.setAttribute('aria-label', 'Ngày thanh toán (dd/mm/yyyy)');
+          dateInp.placeholder = 'dd/mm/yyyy';
+          dateInp.value = r.dueDateText || formatScheduleDateDdMmYyyy(r.dueDate || '');
+          const syncDateVal = () => {
+            r.dueDateText = dateInp.value;
+            const parsedIso = parseDateDdMmYyyyToIso(dateInp.value);
+            r.dueDate = parsedIso;
+          };
+          dateInp.addEventListener('input', syncDateVal);
+          dateInp.addEventListener('blur', () => {
+            syncDateVal();
+            if (r.dueDate) {
+              const formatted = formatScheduleDateDdMmYyyy(r.dueDate);
+              r.dueDateText = formatted;
+              dateInp.value = formatted;
+            }
+          });
+
+          const amtInp = doc.createElement('input');
+          amtInp.type = 'text';
+          amtInp.inputMode = 'numeric';
+          amtInp.className = 'ops-input ops-pay-sched-amount';
+          amtInp.setAttribute('data-field', 'schedule-amount');
+          amtInp.setAttribute('aria-label', 'Số tiền');
+          amtInp.placeholder = '0';
+          amtInp.value = r.amountRaw !== undefined
+            ? r.amountRaw
+            : (r.amountVnd > 0 ? formatVndNumberDots(r.amountVnd) : '');
+          amtInp.addEventListener('input', () => {
+            const rawStr = amtInp.value;
+            r.amountRaw = rawStr;
+            const parsed = parseVndDots(rawStr);
+            if (parsed !== null && parsed >= 0) {
+              r.amountVnd = parsed;
+              const formatted = parsed > 0 ? formatVndNumberDots(parsed) : (rawStr.trim() === '0' ? '0' : '');
+              if (formatted && amtInp.value !== formatted) {
+                amtInp.value = formatted;
+                r.amountRaw = formatted;
+              }
+            } else if (!rawStr.trim()) {
+              r.amountVnd = 0;
+            }
+            syncScheduleSummary();
+          });
+          amtInp.addEventListener('blur', () => {
+            const parsed = parseVndDots(amtInp.value);
+            if (parsed !== null && parsed > 0) {
+              r.amountVnd = parsed;
+              r.amountRaw = formatVndNumberDots(parsed);
+              amtInp.value = r.amountRaw;
+            } else {
+              r.amountVnd = 0;
+              r.amountRaw = '';
+              amtInp.value = '';
+            }
+            syncScheduleSummary();
+          });
+
+          const noteInp = doc.createElement('input');
+          noteInp.type = 'text';
+          noteInp.className = 'ops-input ops-pay-sched-note';
+          noteInp.setAttribute('data-field', 'schedule-note');
+          noteInp.setAttribute('aria-label', 'Ghi chú');
+          noteInp.placeholder = 'Ghi chú đợt';
+          noteInp.value = r.note || '';
+          noteInp.addEventListener('input', () => { r.note = noteInp.value; });
+
+          const rmBtn = doc.createElement('button');
+          rmBtn.type = 'button';
+          rmBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm ops-pay-sched-rm';
+          rmBtn.setAttribute('data-action', 'remove-schedule-installment');
+          rmBtn.setAttribute('aria-label', `Xóa đợt ${idx + 1}`);
+          rmBtn.textContent = '\u00d7';
+          rmBtn.disabled = draftRows.length <= 1;
+          rmBtn.addEventListener('click', () => {
+            if (draftRows.length <= 1) return;
+            draftRows.splice(idx, 1);
+            renderDraftRows();
+            syncScheduleSummary();
+          });
+
+          const line1 = doc.createElement('div');
+          line1.className = 'ops-pay-sched-line1';
+          const line2 = doc.createElement('div');
+          line2.className = 'ops-pay-sched-line2';
+          line1.append(lblInp, dateInp, amtInp);
+          line2.append(noteInp, rmBtn);
+          row.append(line1, line2);
+          rowsHost.appendChild(row);
+        });
+      };
+      renderDraftRows();
+      syncScheduleSummary();
+
+      const addRowBtn = doc.createElement('button');
+      addRowBtn.type = 'button';
+      addRowBtn.className = 'ops-btn ops-btn-outline ops-btn-sm ops-pay-sched-add-btn';
+      addRowBtn.setAttribute('data-action', 'add-schedule-installment');
+      addRowBtn.textContent = '+ Thêm đợt thanh toán';
+      addRowBtn.addEventListener('click', () => {
+        draftRows.push({
+          id: `ps_${draftRows.length + 1}`,
+          label: `Đợt ${draftRows.length + 1}`,
+          dueDate: '',
+          dueDateText: '',
+          amountVnd: 0,
+          amountRaw: '',
+          note: ''
+        });
+        renderDraftRows();
+        syncScheduleSummary();
+        if (typeof rowsHost.scrollTop === 'number') {
+          rowsHost.scrollTop = rowsHost.scrollHeight || 0;
+        }
+      });
+
+      form.append(colHead, rowsHost, addRowBtn, summaryBar, overWarnBox, errBox, actions);
       form.addEventListener('submit', async (ev) => {
         ev.preventDefault();
         errBox.hidden = true;
-        const clean = draftRows.filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(String(r.dueDate || '').trim()));
-        if (!clean.length) {
-          errBox.textContent = 'Vui lòng nhập ít nhất 1 đợt có ngày hạn hợp lệ.';
+        const evalRes = syncScheduleSummary();
+        if (evalRes.isOverLimit) {
+          errBox.textContent = evalRes.warningMessage;
           errBox.hidden = false;
           return;
         }
+        const clean = [];
+        for (let i = 0; i < draftRows.length; i += 1) {
+          const r = draftRows[i];
+          const iso = parseDateDdMmYyyyToIso(r.dueDateText || r.dueDate || '');
+          if (!iso) {
+            if (r.amountVnd > 0 || String(r.dueDateText || '').trim()) {
+              errBox.textContent = `Đợt ${i + 1}: Ngày thanh toán phải đúng định dạng dd/mm/yyyy (VD: 30/12/2026).`;
+              errBox.hidden = false;
+              return;
+            }
+            continue;
+          }
+          clean.push({
+            id: r.id || `ps_${i + 1}`,
+            label: String(r.label || `Đợt ${i + 1}`).trim(),
+            dueDate: iso,
+            amountVnd: Math.max(0, Math.round(Number(r.amountVnd) || 0)),
+            note: String(r.note || '').trim()
+          });
+        }
+        if (!clean.length) {
+          errBox.textContent = 'Vui lòng nhập ít nhất 1 đợt có ngày thanh toán hợp lệ (dd/mm/yyyy).';
+          errBox.hidden = false;
+          return;
+        }
+        const finalCheck = validatePaymentScheduleAgainstRemaining({
+          schedules: clean.map((r) => ({ amount: r.amountVnd })),
+          remainingPayable
+        });
+        if (finalCheck.isOverLimit) {
+          syncScheduleSummary();
+          return;
+        }
+        scheduleSaving = true;
         saveBtn.disabled = true;
         try {
           if (typeof ctx.client?.savePaymentSchedule !== 'function') {
             throw new Error('Chưa kết nối API lưu lịch thanh toán.');
           }
-          const res = await ctx.client.savePaymentSchedule(order.orderCode, { schedules: clean });
+          const res = await ctx.client.savePaymentSchedule(order.orderCode, {
+            schedules: clean,
+            paymentScheduleBasis: 'remaining_payable'
+          });
           paymentSchedules = Array.isArray(res?.paymentSchedules) ? res.paymentSchedules : clean;
           order.paymentSchedules = paymentSchedules;
           order.nextPaymentDueDate = String(res?.nextPaymentDueDate || '');
@@ -3989,7 +4498,349 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         } catch (err) {
           errBox.textContent = err?.message || 'Không thể lưu lịch thanh toán.';
           errBox.hidden = false;
-          saveBtn.disabled = false;
+          scheduleSaving = false;
+          syncScheduleSummary();
+        }
+      });
+
+      modal.append(head, form);
+    });
+  }
+
+  function openCreateCustomerModal() {
+    if (!order || isPersonaReadOnlyActor() || isPaymentAccountantRestricted() || order.isLocked === true) return;
+    showModal((modal, close) => {
+      modal.classList.add('ops-od-v62-create-cust-modal');
+      modal.setAttribute('data-create-customer-modal', 'true');
+
+      const head = doc.createElement('div');
+      head.className = 'ops-modal-head';
+      const title = doc.createElement('h3');
+      title.className = 'ops-modal-title';
+      title.style.color = '#134E3A';
+      title.textContent = 'Tạo khách mới';
+      const closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'ops-modal-close';
+      closeBtn.setAttribute('aria-label', 'Đóng');
+      closeBtn.textContent = '\u00d7';
+      closeBtn.addEventListener('click', close);
+      head.append(title, closeBtn);
+
+      const form = doc.createElement('form');
+      form.className = 'ops-form-stack';
+      form.setAttribute('data-create-customer-form', 'true');
+
+      const grid = doc.createElement('div');
+      grid.className = 'ops-od-v62-cc-grid';
+
+      const mkField = (cls, labelText, required = false) => {
+        const box = doc.createElement('label');
+        box.className = `ops-field ${cls}`;
+        const lbl = doc.createElement('span');
+        lbl.className = 'ops-label';
+        lbl.textContent = labelText;
+        if (required) appendReqStar(doc, lbl);
+        box.appendChild(lbl);
+        return box;
+      };
+
+      // 1. Loại khách *
+      const fType = mkField('ops-od-v62-cc-type', 'Loại khách', true);
+      const selType = doc.createElement('select');
+      selType.className = 'ops-select';
+      selType.setAttribute('data-cc-field', 'customerType');
+      const oRet = doc.createElement('option');
+      oRet.value = 'RETAIL';
+      oRet.textContent = 'Khách lẻ';
+      const oCtv = doc.createElement('option');
+      oCtv.value = 'CTV';
+      oCtv.textContent = 'CTV/Đại lý';
+      selType.append(oRet, oCtv);
+      selType.value = customerInlineDraft.customerMode === 'CTV_AGENCY' ? 'CTV' : 'RETAIL';
+      fType.appendChild(selType);
+
+      // 2. Tên khách *
+      const fName = mkField('ops-od-v62-cc-name', 'Tên khách', true);
+      const inpName = doc.createElement('input');
+      inpName.type = 'text';
+      inpName.className = 'ops-input';
+      inpName.setAttribute('data-cc-field', 'name');
+      inpName.placeholder = 'Nguyễn Minh Anh';
+      fName.appendChild(inpName);
+
+      // 3. Điện thoại *
+      const fPhone = mkField('ops-od-v62-cc-phone', 'Điện thoại', true);
+      const inpPhone = doc.createElement('input');
+      inpPhone.type = 'tel';
+      inpPhone.className = 'ops-input';
+      inpPhone.setAttribute('data-cc-field', 'phone');
+      inpPhone.placeholder = 'Nhập SĐT';
+      fPhone.appendChild(inpPhone);
+
+      // 4. Nguồn khách * (6 canonical sources, NO 'Tất cả')
+      const fSrc = mkField('ops-od-v62-cc-source', 'Nguồn khách', true);
+      const selSrc = doc.createElement('select');
+      selSrc.className = 'ops-select ops-od-v62-source-select';
+      selSrc.setAttribute('data-cc-field', 'customerSource');
+      const optBlank = doc.createElement('option');
+      optBlank.value = '';
+      optBlank.textContent = 'Chọn nguồn khách';
+      selSrc.appendChild(optBlank);
+      for (const s of OPS_CUSTOMER_SOURCES_6) {
+        const opt = doc.createElement('option');
+        opt.value = s.key;
+        opt.textContent = s.label;
+        selSrc.appendChild(opt);
+      }
+      selSrc.value = normalizeOrderCustomerSourceKey(customerInlineDraft.customerSource) || 'company';
+      selSrc.classList.toggle('is-empty', !selSrc.value);
+      selSrc.addEventListener('change', () => {
+        selSrc.classList.toggle('is-empty', !selSrc.value);
+      });
+      fSrc.appendChild(selSrc);
+
+      // 5. Email (optional)
+      const fEmail = mkField('ops-od-v62-cc-email', 'Email', false);
+      const inpEmail = doc.createElement('input');
+      inpEmail.type = 'email';
+      inpEmail.className = 'ops-input';
+      inpEmail.setAttribute('data-cc-field', 'email');
+      inpEmail.placeholder = 'Nhập email';
+      fEmail.appendChild(inpEmail);
+
+      // 6. Ngày sinh (optional, dd/mm/yyyy)
+      const fDob = mkField('ops-od-v62-cc-dob', 'Ngày sinh', false);
+      const inpDob = doc.createElement('input');
+      inpDob.type = 'text';
+      inpDob.className = 'ops-input';
+      inpDob.setAttribute('data-cc-field', 'birthDate');
+      inpDob.placeholder = 'dd/mm/yyyy';
+      fDob.appendChild(inpDob);
+
+      grid.append(fType, fName, fPhone, fSrc, fEmail, fDob);
+
+      const reqHint = doc.createElement('div');
+      reqHint.style.cssText = 'font-size:12px;color:#9B1D3D;font-weight:600;margin-top:2px;';
+      reqHint.textContent = '* Thông tin bắt buộc';
+
+      const dupHint = doc.createElement('div');
+      dupHint.className = 'ops-help';
+      dupHint.style.marginTop = '0';
+      dupHint.textContent = 'Kiểm tra trùng hồ sơ theo số điện thoại trước khi tạo.';
+
+      const dupBox = doc.createElement('div');
+      dupBox.className = 'ops-alert ops-alert-amber';
+      dupBox.setAttribute('data-cc-duplicate-box', 'true');
+      dupBox.hidden = true;
+
+      const errBox = doc.createElement('div');
+      errBox.className = 'ops-alert ops-alert-red';
+      errBox.setAttribute('data-cc-error-box', 'true');
+      errBox.hidden = true;
+
+      const applySelectedCustomerToOrder = (custObj) => {
+        if (!custObj || typeof custObj !== 'object') return;
+        const nextMode = normalizeCustomerModeM02(custObj.customerType || custObj.type || selType.value);
+        const cId = String(custObj.customerId || custObj.id || custObj.ctvId || '').trim();
+        const cName = String(custObj.aliasName || custObj.displayName || custObj.officialName || custObj.name || custObj.ctvName || inpName.value).trim();
+        const cPhone = String(custObj.phone || inpPhone.value).trim();
+        const cCode = String(custObj.profileCode || custObj.customerCode || '').trim();
+        const cSrc = normalizeOrderCustomerSourceKey(custObj.customerSource || custObj.sourceChannel || custObj.sourceLabel || selSrc.value);
+
+        customerInlineDraft.customerMode = nextMode;
+        customerInlineDraft.customerType = nextMode === 'CTV_AGENCY' ? 'CTV' : 'RETAIL';
+        if (nextMode === 'CTV_AGENCY') {
+          customerInlineDraft.retailCustomerId = '';
+          customerInlineDraft.retailCustomerName = '';
+          customerInlineDraft.retailProfileCode = '';
+          customerInlineDraft.partnerCustomerId = cId;
+          customerInlineDraft.customerId = cId;
+          customerInlineDraft.ctvId = String(custObj.ctvId || cId).trim();
+          customerInlineDraft.ctvName = cName;
+          customerInlineDraft.ctvProfileCode = cCode;
+        } else {
+          customerInlineDraft.partnerCustomerId = '';
+          customerInlineDraft.agencyId = '';
+          customerInlineDraft.ctvId = '';
+          customerInlineDraft.ctvUid = '';
+          customerInlineDraft.ctvName = '';
+          customerInlineDraft.ctvProfileCode = '';
+          customerInlineDraft.retailCustomerId = cId;
+          customerInlineDraft.customerId = cId;
+          customerInlineDraft.retailCustomerName = cName;
+          customerInlineDraft.retailProfileCode = cCode;
+          customerInlineDraft.guestRepName = cName;
+        }
+        if (cPhone) customerInlineDraft.guestPhone = cPhone;
+        if (cSrc) {
+          customerInlineDraft.customerSource = cSrc;
+          customerInlineDraft.customerSourceTouched = true;
+        }
+        customerInlineDirty = true;
+        close();
+        renderAll();
+      };
+
+      const showDuplicateMatch = (existingCust) => {
+        dupBox.innerHTML = '';
+        const exName = String(existingCust.aliasName || existingCust.displayName || existingCust.officialName || existingCust.name || existingCust.ctvName || 'Khách đã có').trim();
+        const exCode = String(existingCust.profileCode || existingCust.customerCode || '').trim();
+        const exPhone = String(existingCust.phone || inpPhone.value).trim();
+        const msg = doc.createElement('div');
+        msg.textContent = `Số điện thoại ${exPhone} đã tồn tại hồ sơ: ${exName}${exCode ? ` (${exCode})` : ''}. Không tạo trùng hồ sơ.`;
+        const useBtn = doc.createElement('button');
+        useBtn.type = 'button';
+        useBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        useBtn.style.marginTop = '6px';
+        useBtn.setAttribute('data-action', 'use-existing-duplicate-customer');
+        useBtn.textContent = 'Dùng hồ sơ khách đã có';
+        useBtn.addEventListener('click', () => {
+          applySelectedCustomerToOrder(existingCust);
+          ctx.onToast?.(`Đã chọn hồ sơ khách "${exName}" vào đơn.`, 'success');
+        });
+        dupBox.append(msg, useBtn);
+        dupBox.hidden = false;
+      };
+
+      const actions = doc.createElement('div');
+      actions.className = 'ops-fin-modal-actions';
+      const cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+      cancelBtn.textContent = 'Hủy';
+      cancelBtn.addEventListener('click', close);
+      const submitBtn = doc.createElement('button');
+      submitBtn.type = 'submit';
+      submitBtn.className = 'ops-btn ops-btn-primary ops-btn-sm ops-od-v62-cc-submit-btn';
+      submitBtn.setAttribute('data-action', 'submit-create-customer');
+      submitBtn.textContent = 'Tạo khách';
+      actions.append(cancelBtn, submitBtn);
+
+      form.append(grid, reqHint, dupHint, dupBox, errBox, actions);
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        errBox.hidden = true;
+        dupBox.hidden = true;
+
+        const cType = String(selType.value || '').trim();
+        const cName = String(inpName.value || '').trim();
+        const cPhone = String(inpPhone.value || '').trim();
+        const phoneDigits = cPhone.replace(/\D+/g, '');
+        const cSrcKey = normalizeOrderCustomerSourceKey(selSrc.value);
+        const cEmail = String(inpEmail.value || '').trim();
+        const cDobRaw = String(inpDob.value || '').trim();
+        const cDobIso = cDobRaw ? parseDateDdMmYyyyToIso(cDobRaw) : '';
+
+        if (!cType) {
+          errBox.textContent = 'Vui lòng chọn Loại khách hàng.';
+          errBox.hidden = false;
+          return;
+        }
+        if (!cName) {
+          errBox.textContent = 'Vui lòng nhập Tên khách hàng.';
+          errBox.hidden = false;
+          return;
+        }
+        if (phoneDigits.length < 8) {
+          errBox.textContent = 'Vui lòng nhập Số điện thoại hợp lệ (tối thiểu 8 chữ số).';
+          errBox.hidden = false;
+          return;
+        }
+        if (!cSrcKey) {
+          errBox.textContent = 'Vui lòng chọn Nguồn khách hàng (1 trong 6 nguồn chuẩn).';
+          errBox.hidden = false;
+          return;
+        }
+        if (cDobRaw && !cDobIso) {
+          errBox.textContent = 'Ngày sinh phải đúng định dạng dd/mm/yyyy.';
+          errBox.hidden = false;
+          return;
+        }
+
+        submitBtn.disabled = true;
+        try {
+          // 1. Pre-check duplicate phone in CRM
+          const checkDupFn = typeof ctx.client?.searchCustomers === 'function'
+            ? () => ctx.client.searchCustomers(phoneDigits, { limit: 20 })
+            : (typeof ctx.client?.listCustomers === 'function'
+              ? () => ctx.client.listCustomers({ q: phoneDigits, limit: 20 })
+              : null);
+          if (checkDupFn) {
+            const dupRes = await checkDupFn();
+            const dupRows = Array.isArray(dupRes)
+              ? dupRes
+              : (Array.isArray(dupRes?.customers) ? dupRes.customers : (Array.isArray(dupRes?.items) ? dupRes.items : []));
+            const normTail = phoneDigits.length >= 9 ? phoneDigits.slice(-9) : phoneDigits;
+            const hit = dupRows.find((row) => {
+              if (!row || typeof row !== 'object') return false;
+              const phones = [
+                String(row.phone || ''),
+                ...(Array.isArray(row.phones) ? row.phones.map((p) => (typeof p === 'string' ? p : `${p?.raw || ''} ${p?.digits || ''}`)) : [])
+              ];
+              return phones.some((ph) => {
+                const d = String(ph || '').replace(/\D+/g, '');
+                return d.length >= 8 && (d === phoneDigits || (normTail.length >= 9 && d.endsWith(normTail)));
+              });
+            });
+            if (hit) {
+              showDuplicateMatch(hit);
+              submitBtn.disabled = false;
+              return;
+            }
+          }
+
+          // 2. Create customer via API
+          const createFn = typeof ctx.client?.createCrmCustomer === 'function'
+            ? (p) => ctx.client.createCrmCustomer(p)
+            : (typeof ctx.client?.createCustomer === 'function'
+              ? (p) => ctx.client.createCustomer(p)
+              : null);
+          if (!createFn) {
+            throw new Error('Chưa kết nối API tạo khách hàng mới.');
+          }
+          const srcLabel = getOrderCustomerSourceLabel(cSrcKey);
+          const payload = {
+            strictRequired: true,
+            customerType: cType,
+            name: cName,
+            aliasName: cName,
+            officialName: cName,
+            phone: cPhone,
+            customerSource: cSrcKey,
+            sourceChannel: cSrcKey,
+            sourceLabel: srcLabel,
+            ...(cEmail ? { email: cEmail } : {}),
+            ...(cDobIso ? { birthDate: cDobIso } : {})
+          };
+          const res = await createFn(payload);
+          if (destroyed) return;
+          if (res?.duplicate === true && res?.existingCustomer) {
+            showDuplicateMatch(res.existingCustomer);
+            submitBtn.disabled = false;
+            return;
+          }
+          const created = res?.customer || res?.profile || {
+            ...payload,
+            customerId: res?.customerId || `cus_${Date.now()}`
+          };
+          applySelectedCustomerToOrder(created);
+          ctx.onToast?.(`Đã tạo khách mới "${cName}" và chọn vào đơn.`, 'success');
+        } catch (err) {
+          if (destroyed) return;
+          const dupCust = err?.payload?.existingCustomer || err?.existingCustomer || null;
+          if (dupCust || String(err?.code || err?.payload?.error || '').toUpperCase().includes('DUPLICATE')) {
+            if (dupCust) {
+              showDuplicateMatch(dupCust);
+            } else {
+              errBox.textContent = err?.message || 'Số điện thoại đã tồn tại trong danh sách khách hàng.';
+              errBox.hidden = false;
+            }
+          } else {
+            errBox.textContent = err?.message || 'Không thể tạo khách hàng mới.';
+            errBox.hidden = false;
+          }
+          submitBtn.disabled = false;
         }
       });
 
@@ -5179,6 +6030,19 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     custTitle.className = 'ops-od-v32-card-title';
     custTitle.append(createDetailSvgIcon(doc, 'user'), doc.createTextNode('Khách hàng'));
     custHead.appendChild(custTitle);
+
+    const custHeadRight = doc.createElement('div');
+    custHeadRight.className = 'ops-od-v62-cust-head-right';
+    if (!isReadOnly) {
+      const createCustBtn = doc.createElement('button');
+      createCustBtn.type = 'button';
+      createCustBtn.className = 'ops-od-v62-create-cust-link';
+      createCustBtn.setAttribute('data-action', 'open-create-customer-modal');
+      createCustBtn.textContent = '+ Tạo khách mới';
+      createCustBtn.addEventListener('click', () => openCreateCustomerModal());
+      custHeadRight.appendChild(createCustBtn);
+    }
+    custHead.appendChild(custHeadRight);
     custCard.appendChild(custHead);
 
     const custBody = doc.createElement('div');
@@ -5231,27 +6095,91 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const partnerBox = pickerEl.querySelector('[data-customer-picker="partner"]');
 
       if (guestNameBox && guestPhoneBox) {
+        if (typeBox) {
+          typeBox.classList.add('ops-od-v62-cell-type');
+          const tLbl = typeBox.querySelector('label');
+          if (tLbl) {
+            tLbl.className = 'ops-od-v32-lbl';
+            tLbl.textContent = 'Loại khách';
+            appendReqStar(doc, tLbl);
+          }
+        }
+        const customerPickerCell = doc.createElement('div');
+        customerPickerCell.className = 'ops-od-v62-cust-picker-cell ops-od-v62-cell-customer';
+        if (retailBox) {
+          const rLbl = retailBox.querySelector('label');
+          if (rLbl) {
+            rLbl.className = 'ops-od-v32-lbl';
+            rLbl.textContent = 'Khách hàng';
+          }
+          customerPickerCell.appendChild(retailBox);
+        }
+        if (partnerBox) {
+          const pLbl = partnerBox.querySelector('label');
+          if (pLbl) {
+            pLbl.className = 'ops-od-v32-lbl';
+            pLbl.textContent = 'Khách hàng';
+            appendReqStar(doc, pLbl);
+          }
+          customerPickerCell.appendChild(partnerBox);
+        }
+
+        guestNameBox.classList.add('ops-od-v62-cell-guest');
         const gNameLbl = guestNameBox.querySelector('label');
         if (gNameLbl) {
           gNameLbl.className = 'ops-od-v32-lbl';
           gNameLbl.textContent = 'Tên khách';
+          appendReqStar(doc, gNameLbl);
         }
         if (guestNameInpEl) guestNameInpEl.placeholder = 'Tên khách';
+
+        guestPhoneBox.classList.add('ops-od-v62-cell-phone');
         const gPhoneLbl = guestPhoneBox.querySelector('label');
         if (gPhoneLbl) {
           gPhoneLbl.className = 'ops-od-v32-lbl';
           gPhoneLbl.textContent = 'Điện thoại';
         }
-        if (guestPhoneInpEl) guestPhoneInpEl.placeholder = 'Nhập số điện thoại';
+        if (guestPhoneInpEl) guestPhoneInpEl.placeholder = 'Nhập SĐT';
+
+        // Field: Nguồn khách * (6 exact sources, preserves '' for legacy empty orders, never reset on customerType change)
+        const sourceBox = doc.createElement('div');
+        sourceBox.className = 'ops-od-v32-field ops-od-v62-cell-source';
+        const sourceLbl = doc.createElement('label');
+        sourceLbl.className = 'ops-od-v32-lbl';
+        sourceLbl.textContent = 'Nguồn khách';
+        appendReqStar(doc, sourceLbl);
+        const sourceSel = doc.createElement('select');
+        sourceSel.className = 'ops-od-v32-input ops-od-v55-select ops-od-v62-source-select';
+        sourceSel.setAttribute('data-field', 'customerSource');
+        sourceSel.setAttribute('data-customer-inline-field', 'customerSource');
+        sourceSel.disabled = isReadOnly;
+        const optEmptySrc = doc.createElement('option');
+        optEmptySrc.value = '';
+        optEmptySrc.textContent = 'Chọn nguồn khách';
+        sourceSel.appendChild(optEmptySrc);
+        for (const sDef of OPS_CUSTOMER_SOURCES_6) {
+          const opt = doc.createElement('option');
+          opt.value = sDef.key;
+          opt.textContent = sDef.label;
+          sourceSel.appendChild(opt);
+        }
+        const curSrcKey = normalizeOrderCustomerSourceKey(customerInlineDraft.customerSource || '');
+        sourceSel.value = curSrcKey;
+        sourceSel.classList.toggle('is-empty', !curSrcKey);
+        sourceSel.addEventListener('change', () => {
+          const nextKey = normalizeOrderCustomerSourceKey(sourceSel.value);
+          customerInlineDraft.customerSource = nextKey;
+          customerInlineDraft.customerSourceTouched = true;
+          sourceSel.classList.toggle('is-empty', !nextKey);
+          customerInlineDirty = true;
+          refreshDirtySaveBar();
+        });
+        sourceBox.append(sourceLbl, sourceSel);
 
         const cleanCtvSum = sanitizeCustomerDisplayTextM02(customerInlineDraft.ctvName || order.ctvName, '');
         const hasPartnerSum = Boolean(customerInlineDraft.customerMode === 'CTV_AGENCY' || cleanCtvSum);
         const typeSumLabel = formatCustomerTypeLabelM02(customerInlineDraft.customerType || order.customerType, hasPartnerSum);
         const branchDispSummary = formatBranchShortDisplay(order);
-        const typeBranchText = [
-          cleanCtvSum ? `${typeSumLabel}: ${cleanCtvSum}` : typeSumLabel,
-          branchDispSummary
-        ].filter((x) => x && x !== '—').join(' · ') || 'Thông tin đơn & hồ sơ khách';
         const sumParts = [
           cleanCtvSum ? `${typeSumLabel}: ${cleanCtvSum}` : typeSumLabel,
           branchDispSummary,
@@ -5259,65 +6187,51 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         ].filter((x) => x && x !== '—');
 
         const topCustRow = doc.createElement('div');
-        topCustRow.className = `ops-od-v55-cust-top-grid${showSalesAssignee ? ' is-has-assignee' : ' is-no-assignee'}`;
+        topCustRow.className = `ops-od-v55-cust-top-grid ops-od-v62-cust-grid ${isMobileLayout ? 'is-mobile' : 'is-desktop'}${showSalesAssignee ? ' is-has-assignee' : ' is-no-assignee'}`;
         topCustRow.setAttribute('data-customer-primary-row', 'true');
-        topCustRow.append(guestNameBox, guestPhoneBox);
+        if (typeBox) topCustRow.appendChild(typeBox);
+        topCustRow.append(customerPickerCell, guestNameBox, guestPhoneBox, sourceBox);
 
-        // Build extra CRM details (collapsed by default for clean 1:1 mockup height, 100% live in DOM)
-        const custMoreDetails = doc.createElement('details');
-        custMoreDetails.className = 'ops-od-v55-cust-more';
-        custMoreDetails.setAttribute('data-customer-more-details', 'true');
-        custMoreDetails.open = customerMoreDetailsOpen;
-        custMoreDetails.addEventListener('toggle', () => {
-          customerMoreDetailsOpen = custMoreDetails.open;
-        });
-
-        // Desktop Col 3: Loại khách · Văn phòng compact trigger (matches Sua-don-Desktop-chot.png)
-        const deskTypeBranchBox = doc.createElement('div');
-        deskTypeBranchBox.className = 'ops-od-v32-field ops-od-v59-cust-desk-col';
-        const deskTbLbl = doc.createElement('span');
-        deskTbLbl.className = 'ops-od-v32-lbl';
-        deskTbLbl.textContent = 'Loại khách · Văn phòng';
-        const deskTbBtn = doc.createElement('button');
-        deskTbBtn.type = 'button';
-        deskTbBtn.className = 'ops-od-v32-input ops-od-v59-cust-select-trigger';
-        deskTbBtn.setAttribute('data-action', 'toggle-customer-more');
-        const deskTbSpan = doc.createElement('span');
-        deskTbSpan.textContent = typeBranchText;
-        deskTbBtn.append(deskTbSpan, createDetailSvgIcon(doc, 'chevron'));
-        deskTbBtn.addEventListener('click', () => {
-          custMoreDetails.open = !custMoreDetails.open;
-          customerMoreDetailsOpen = custMoreDetails.open;
-        });
-        deskTypeBranchBox.append(deskTbLbl, deskTbBtn);
-        topCustRow.appendChild(deskTypeBranchBox);
-
-        // Desktop Col 4: Nhân viên phụ trách — STRICTLY ONLY for non-Sales authorized roles (ZERO DOM for Sales!)
+        // Nhân viên phụ trách — STRICTLY ONLY for non-Sales authorized roles (ZERO DOM for Sales!)
         if (showSalesAssignee) {
           const deskAssigneeBox = doc.createElement('div');
-          deskAssigneeBox.className = 'ops-od-v32-field ops-od-v59-cust-desk-col';
+          deskAssigneeBox.className = 'ops-od-v32-field ops-od-v59-cust-desk-col ops-od-v62-cell-assignee';
           deskAssigneeBox.setAttribute('data-order-info-field', 'assignee');
           const deskAssLbl = doc.createElement('span');
           deskAssLbl.className = 'ops-od-v32-lbl';
           deskAssLbl.textContent = 'Nhân viên phụ trách';
           const deskAssVal = doc.createElement('div');
           deskAssVal.className = 'ops-od-v32-input ops-od-v59-cust-readonly-pill';
-          deskAssVal.textContent = formatSalesStaffOnly(order);
+          const staffStr = formatSalesStaffOnly(order);
+          const vpStr = formatBranchShortDisplay(order);
+          deskAssVal.textContent = (vpStr && vpStr !== '—' && !staffStr.includes(vpStr))
+            ? `${staffStr} · ${vpStr}`
+            : staffStr;
           deskAssigneeBox.append(deskAssLbl, deskAssVal);
           topCustRow.appendChild(deskAssigneeBox);
         }
 
+        // Secondary optional metadata (collapsed by default — keeps IMG_10 & IMG_11 100% clean, preserves legacy orderName/branch/note fields)
+        const custMoreDetails = doc.createElement('details');
+        custMoreDetails.className = 'ops-od-v55-cust-more';
+        custMoreDetails.setAttribute('data-customer-more-details', 'true');
+        custMoreDetails.open = customerMoreDetailsOpen;
+        custMoreDetails.hidden = !customerMoreDetailsOpen;
+        custMoreDetails.addEventListener('toggle', () => {
+          customerMoreDetailsOpen = custMoreDetails.open;
+        });
+
         const custMoreSum = doc.createElement('summary');
         custMoreSum.className = 'ops-od-v55-cust-more-sum';
         const sumTextSpan = doc.createElement('span');
-        sumTextSpan.textContent = sumParts.length ? sumParts.join(' · ') : 'Thông tin đơn & hồ sơ khách';
+        sumTextSpan.textContent = sumParts.length ? sumParts.join(' · ') : 'Thông tin mở rộng';
         custMoreSum.append(sumTextSpan, createDetailSvgIcon(doc, 'chevron'));
         custMoreDetails.appendChild(custMoreSum);
 
         const custMoreBody = doc.createElement('div');
         custMoreBody.className = 'ops-od-v55-cust-more-body';
 
-        // Field 1/5: Tên đơn hàng + nút xóa nhanh
+        // Legacy optional Tên đơn hàng (only inside collapsed details — never shown on main Sửa đơn row per M35.17!)
         const orderNameField = doc.createElement('div');
         orderNameField.className = 'ops-od-v32-field';
         const orderNameLbl = doc.createElement('label');
@@ -5356,13 +6270,6 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         orderNameRow.append(orderNameInp, clearOrderNameBtn);
         orderNameField.append(orderNameLbl, orderNameRow);
         custMoreBody.appendChild(orderNameField);
-
-        const crmScopeRow = doc.createElement('div');
-        crmScopeRow.className = 'ops-od-v55-cust-crm-row';
-        if (typeBox) crmScopeRow.appendChild(typeBox);
-        if (retailBox) crmScopeRow.appendChild(retailBox);
-        if (partnerBox) crmScopeRow.appendChild(partnerBox);
-        custMoreBody.appendChild(crmScopeRow);
 
         // Compact Ghi chú đơn + Role-locked Văn phòng (ZERO Sales phụ trách text for regular Sales!)
         const extraRow = doc.createElement('div');
@@ -5441,6 +6348,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         : `${custTypeDisp}${cleanRetailName && cleanRetailName !== cleanGuestRep ? ` · ${cleanRetailName}` : ''}`;
       const guestNameDisp = cleanGuestRep || cleanRetailName || cleanCtvName || '—';
       const phoneDisp = String(order.guestPhone || order.ctvPhone || '').trim() || '—';
+      const srcDisp = getOrderCustomerSourceLabel(order.customerSource || order.customerSourceLabel || '') || '—';
       const branchDisp = formatBranchShortDisplay(order);
       const salesDisp = formatSalesStaffOnly(order);
 
@@ -5456,7 +6364,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         const mobMeta = doc.createElement('div');
         mobMeta.className = 'ops-od-v32-cust-mob-meta';
         mobMeta.setAttribute('data-order-info-field', 'customerType');
-        mobMeta.textContent = [custLabel, branchDisp, ...(showSalesAssignee ? [salesDisp] : [])].filter((x) => x && x !== '—').join('  ·  ');
+        mobMeta.textContent = [custLabel, srcDisp !== '—' ? srcDisp : '', branchDisp, ...(showSalesAssignee ? [salesDisp] : [])].filter((x) => x && x !== '—').join('  ·  ');
         custBody.appendChild(mobMeta);
       } else {
         const deskGrid = doc.createElement('div');
@@ -5465,7 +6373,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
           mkCustCell('Tên khách', guestNameDisp, 'guestRepName'),
           mkCustCell('Điện thoại', phoneDisp, 'guestPhone'),
           mkCustCell('Loại khách', custLabel, 'customerType'),
-          mkCustCell('Văn phòng', branchDisp, 'branch')
+          mkCustCell('Nguồn khách', srcDisp, 'customerSource')
         );
         if (showSalesAssignee) {
           deskGrid.appendChild(mkCustCell('Nhân viên phụ trách', salesDisp, 'assignee'));
@@ -5622,7 +6530,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     offerStrip.append(offerRow, offerHelpPop);
     if (!isMobileLayout) {
       offerStrip.classList.add('is-inline-head');
-      custHead.appendChild(offerStrip);
+      custHeadRight.appendChild(offerStrip);
     } else {
       custBody.appendChild(offerStrip);
     }
@@ -5652,7 +6560,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       btn.title = initQrElig.ok
         ? `Tạo mã QR thanh toán cho đơn ${order.orderCode}`
         : initQrElig.message;
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
         if (destroyed) return;
         if (inlineQrOpen) {
           inlineQrOpen = false;
@@ -5823,10 +6733,91 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         : 'Điền thông tin xuất hóa đơn VAT cho đơn hàng này:';
       vatFormBox.appendChild(vatHeadNote);
 
+      // M35.09: Bộ chọn Loại hóa đơn (Doanh nghiệp / Cá nhân)
+      const activeBuyerType = normalizeVatBuyerType(inlineVatState.buyerType);
+      const buyerLabels = getVatBuyerFieldLabels(activeBuyerType);
+      const buyerTypeToggle = renderVatBuyerTypeToggle({
+        doc,
+        value: activeBuyerType,
+        disabled: isVatLocked,
+        onChange: (nextType) => {
+          inlineVatState.buyerType = normalizeVatBuyerType(nextType);
+          if (inlineVatState.buyerType === VAT_BUYER_TYPES.INDIVIDUAL && inlineVatState.mstLookupState === 'failed' && !String(inlineVatState.taxCode || '').trim()) {
+            inlineVatState.mstLookupState = '';
+            inlineVatState.mstLookupMessage = '';
+          }
+          renderAll();
+        }
+      });
+      vatFormBox.appendChild(buyerTypeToggle);
+
+      // M35.09: Ô MST + nút Tra cứu MST ngay bên cạnh + tự động tra khi blur nếu hợp lệ 10/13 số
+      const mstFld = doc.createElement('div');
+      mstFld.style.cssText = 'display:flex;flex-direction:column;gap:3px;font-size:12px;';
+      const mstSp = doc.createElement('span');
+      mstSp.textContent = activeBuyerType === VAT_BUYER_TYPES.INDIVIDUAL
+        ? 'Mã số thuế cá nhân (tùy chọn)'
+        : 'MST *';
+      const mstRow = doc.createElement('div');
+      mstRow.className = 'ops-vat-mst-row';
+      const mstInp = doc.createElement('input');
+      mstInp.type = 'text';
+      mstInp.className = 'ops-input';
+      mstInp.placeholder = activeBuyerType === VAT_BUYER_TYPES.INDIVIDUAL
+        ? 'Nhập MST cá nhân nếu có'
+        : 'Nhập Mã số thuế (10 hoặc 13 số)';
+      mstInp.setAttribute('data-vat-field', 'taxCode');
+      mstInp.value = inlineVatState.taxCode || '';
+      mstInp.readOnly = isVatLocked;
+      mstInp.addEventListener('input', () => {
+        if (isVatLocked) return;
+        inlineVatState.taxCode = mstInp.value;
+        if (inlineVatState.mstLookupMessage) {
+          inlineVatState.mstLookupMessage = '';
+          inlineVatState.mstLookupState = '';
+        }
+      });
+      mstInp.addEventListener('blur', () => {
+        if (isVatLocked) return;
+        const val = String(mstInp.value || '').trim();
+        if (!val || val === inlineVatState.lastLookedUpMst) return;
+        if (validateVietnamTaxCodeStrictClient(val).ok) {
+          runInlineVatMstLookup({ silentEmpty: true });
+        }
+      });
+      inlineVatInputsRef.push(mstInp);
+
+      const lookupBtn = doc.createElement('button');
+      lookupBtn.type = 'button';
+      lookupBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+      lookupBtn.setAttribute('data-action', 'lookup-inline-vat-mst');
+      lookupBtn.disabled = isVatLocked || inlineVatState.mstLookupBusy;
+      lookupBtn.textContent = inlineVatState.mstLookupBusy ? 'Đang tra...' : 'Tra cứu MST';
+      lookupBtn.addEventListener('click', () => runInlineVatMstLookup({ silentEmpty: false }));
+
+      mstRow.append(mstInp, lookupBtn);
+      mstFld.append(mstSp, mstRow);
+
+      if (inlineVatState.mstLookupMessage) {
+        const mstFb = doc.createElement('div');
+        const fbTone = inlineVatState.mstLookupState === 'found'
+          ? 'is-found'
+          : (inlineVatState.mstLookupState === 'failed' ? 'is-error' : 'is-warn');
+        mstFb.className = `ops-vat-mst-feedback ${fbTone}`;
+        mstFb.setAttribute('data-inline-vat-mst-status', inlineVatState.mstLookupState || 'info');
+        mstFb.setAttribute('role', 'status');
+        mstFb.textContent = inlineVatState.mstLookupMessage;
+        mstFld.appendChild(mstFb);
+      }
+      vatFormBox.appendChild(mstFld);
+
       const vatFieldsSpec = [
-        { key: 'taxCode', label: 'MST', placeholder: 'Nhập Mã số thuế' },
-        { key: 'companyName', label: 'Tên đơn vị', placeholder: 'Tên công ty xuất hóa đơn' },
-        { key: 'companyAddress', label: 'Địa chỉ', placeholder: 'Địa chỉ đăng ký kinh doanh' },
+        {
+          key: 'companyName',
+          label: activeBuyerType === VAT_BUYER_TYPES.INDIVIDUAL ? 'Tên người mua *' : 'Tên đơn vị *',
+          placeholder: buyerLabels.namePlaceholder
+        },
+        { key: 'companyAddress', label: buyerLabels.addressLabel, placeholder: buyerLabels.addressPlaceholder },
         { key: 'buyerEmail', label: 'Email nhận hóa đơn', placeholder: 'email@congty.vn' }
       ];
       for (const vf of vatFieldsSpec) {
@@ -6271,11 +7262,11 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         m01ProfitVal = profBox.val;
       }
 
-      // Action buttons cluster on right of Tổng đơn strip: Tạo QR | Yêu cầu xuất VAT | Đặt lịch NCC
+      // Action buttons cluster on right of Tổng đơn strip: Tạo QR (xanh rêu) | Yêu cầu xuất VAT | Đặt lịch NCC
       const actCluster = doc.createElement('div');
       actCluster.className = 'ops-od-v59-fin-actions';
 
-      m01QrBtn = buildSingleOrderPaymentQrButton('ops-od-v59-fin-act-btn ops-od-v32-qr-btn', false);
+      m01QrBtn = buildSingleOrderPaymentQrButton('ops-od-v59-fin-act-btn ops-od-v32-qr-btn ops-od-v62-qr-forest-btn', false);
       if (m01QrBtn) actCluster.appendChild(m01QrBtn);
 
       const vatWrap = doc.createElement('div');
@@ -6368,7 +7359,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const supPayPanelEl = buildSupplierPayPanelEl();
       if (supPayPanelEl) m01FinCard.appendChild(supPayPanelEl);
     } else {
-      // === MOBILE 1:1 Sua-don-Mobile-chot.png: 2 prominent cards (Tổng phải thu v + Lợi nhuận #E6F4EA) ===
+      // === MOBILE 1:1 IMG_11 (Sửa đơn Mobile): Thanh Còn phải thu + Tạo QR xanh rêu nổi bật ngay bên cạnh + dải Lợi nhuận xanh mint ===
       const mobFinDetails = doc.createElement('details');
       mobFinDetails.className = 'ops-od-v59-mob-fin-card';
       mobFinDetails.setAttribute('data-fin-details-drawer', 'true');
@@ -6378,31 +7369,45 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       });
 
       const mobRecSum = doc.createElement('summary');
-      mobRecSum.className = 'ops-od-v59-mob-rec-sum';
-      mobRecSum.setAttribute('data-m01-fin-row', 'total_receivable');
-      const mobRecLblWrap = doc.createElement('span');
-      mobRecLblWrap.className = 'ops-od-v59-mob-rec-lbl';
-      mobRecLblWrap.textContent = 'Tổng phải thu';
-      const mobRecRight = doc.createElement('span');
-      mobRecRight.className = 'ops-od-v59-mob-rec-right';
-      m01TotalRecVal = doc.createElement('span');
-      m01TotalRecVal.className = 'ops-od-m01-fin-val ops-od-v59-mob-big-val';
-      m01TotalRecVal.setAttribute('data-m01-fin-val', 'total_receivable');
-      if (calc.isPendingPrice) {
-        const ppBadge = doc.createElement('span');
-        ppBadge.className = 'ops-pending-price-badge';
-        ppBadge.setAttribute('data-pricing-status', 'PENDING_PRICE');
-        ppBadge.textContent = 'Chờ giá bán';
-        m01TotalRecVal.appendChild(ppBadge);
-      } else {
-        m01TotalRecVal.textContent = formatVnd(calc.totalReceivable);
+      mobRecSum.className = 'ops-od-v59-mob-rec-sum ops-od-v62-mob-rem-sum';
+      mobRecSum.setAttribute('data-m01-fin-row', 'remaining_receivable');
+
+      const mobRemLeft = doc.createElement('div');
+      mobRemLeft.className = 'ops-od-v62-mob-rem-left';
+      const mobRemLbl = doc.createElement('span');
+      mobRemLbl.className = 'ops-od-v59-mob-rec-lbl';
+      mobRemLbl.textContent = 'Còn phải thu';
+      m01RemRecVal = doc.createElement('span');
+      m01RemRecVal.className = noReceivablePriceInit
+        ? 'ops-od-m01-fin-val ops-od-v59-mob-big-val'
+        : `ops-od-m01-fin-val ops-od-v59-mob-big-val is-brand ${remainingInit > 0 ? 'is-due' : 'is-settled'}`;
+      m01RemRecVal.setAttribute('data-m01-fin-val', 'remaining_receivable');
+      m01RemRecVal.setAttribute('data-ops-remaining-receivable', 'true');
+      m01RemRecVal.textContent = noReceivablePriceInit ? 'Chờ bổ sung giá' : formatVnd(remainingInit);
+      mobRemLeft.append(mobRemLbl, m01RemRecVal);
+      if (Number(order.customerRefundRemaining) > 0) {
+        const refBadge = doc.createElement('span');
+        refBadge.className = 'ops-kpi-rec-refund';
+        refBadge.textContent = `Cần hoàn khách: ${formatVnd(order.customerRefundRemaining)}`;
+        mobRemLeft.appendChild(refBadge);
       }
-      mobRecRight.append(m01TotalRecVal, createDetailSvgIcon(doc, 'chevron'));
-      mobRecSum.append(mobRecLblWrap, mobRecRight);
+
+      const mobRecRight = doc.createElement('div');
+      mobRecRight.className = 'ops-od-v62-mob-rem-right';
+      mobRecRight.appendChild(createDetailSvgIcon(doc, 'chevron'));
+      m01QrBtn = buildSingleOrderPaymentQrButton('ops-od-v32-qr-btn ops-od-v62-qr-forest-btn', false);
+      if (m01QrBtn) {
+        mobRecRight.appendChild(m01QrBtn);
+      }
+
+      mobRecSum.append(mobRemLeft, mobRecRight);
       mobFinDetails.appendChild(mobRecSum);
 
       const mobFinBody = doc.createElement('div');
       mobFinBody.className = 'ops-od-v59-mob-fin-body';
+
+      const mobInlineQrEl = buildInlineOrderPaymentQrSlotEl();
+      if (mobInlineQrEl) mobFinBody.appendChild(mobInlineQrEl);
 
       const mobHeadBar = doc.createElement('div');
       mobHeadBar.className = 'ops-od-v59-mob-fin-meta-bar';
@@ -6425,42 +7430,28 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       }
       mobFinBody.appendChild(mobHeadBar);
 
+      // Tổng phải thu row inside collapsible drawer (preserves [data-m01-fin-val="total_receivable"] inside .ops-od-v59-mob-fin-card)
+      const mobTotalRecRow = addM01RowTo(
+        mobFinBody,
+        'total_receivable',
+        'Tổng phải thu',
+        calc.isPendingPrice ? '' : formatVnd(calc.totalReceivable)
+      );
+      m01TotalRecVal = mobTotalRecRow.valEl;
+      if (calc.isPendingPrice) {
+        const ppBadge = doc.createElement('span');
+        ppBadge.className = 'ops-pending-price-badge';
+        ppBadge.setAttribute('data-pricing-status', 'PENDING_PRICE');
+        ppBadge.textContent = 'Chờ giá bán';
+        m01TotalRecVal.appendChild(ppBadge);
+      }
+
       const adjEl = buildAdjEl();
       if (adjEl) mobFinBody.appendChild(adjEl);
       const recEditEl = buildRecEditRowEl();
       if (recEditEl) mobFinBody.appendChild(recEditEl);
 
       addM01RowTo(mobFinBody, 'actual_received', 'Đã thu', formatVnd(actualReceivedInit));
-
-      const remHl = doc.createElement('div');
-      remHl.className = 'ops-od-m01-rem-highlight';
-      remHl.setAttribute('data-m01-fin-row', 'remaining_receivable');
-      const remL = doc.createElement('div');
-      const remL1 = doc.createElement('div');
-      remL1.className = 'ops-od-net-perm-hint';
-      remL1.textContent = 'Còn phải thu';
-      m01RemRecVal = doc.createElement('div');
-      m01RemRecVal.className = noReceivablePriceInit
-        ? 'ops-od-m01-fin-val'
-        : `ops-od-m01-fin-val is-brand ${remainingInit > 0 ? 'is-due' : 'is-settled'}`;
-      m01RemRecVal.style.fontSize = '18px';
-      m01RemRecVal.setAttribute('data-m01-fin-val', 'remaining_receivable');
-      m01RemRecVal.setAttribute('data-ops-remaining-receivable', 'true');
-      m01RemRecVal.textContent = noReceivablePriceInit ? 'Chờ bổ sung giá' : formatVnd(remainingInit);
-      remL.append(remL1, m01RemRecVal);
-      if (Number(order.customerRefundRemaining) > 0) {
-        const refBadge = doc.createElement('span');
-        refBadge.className = 'ops-kpi-rec-refund';
-        refBadge.textContent = `Cần hoàn khách: ${formatVnd(order.customerRefundRemaining)}`;
-        remL.appendChild(refBadge);
-      }
-      remHl.appendChild(remL);
-      m01QrBtn = buildSingleOrderPaymentQrButton('ops-od-v32-qr-btn', true);
-      if (m01QrBtn) remHl.appendChild(m01QrBtn);
-      mobFinBody.appendChild(remHl);
-
-      const mobInlineQrEl = buildInlineOrderPaymentQrSlotEl();
-      if (mobInlineQrEl) mobFinBody.appendChild(mobInlineQrEl);
 
       if (showNet) {
         m01TotalNetVal = addM01RowTo(
@@ -6852,6 +7843,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     titleEl.setAttribute('data-service-hotel-name', item.itemId);
     titleEl.textContent = item.supplierName || item.title || getServiceTypeLabel(serviceType);
     titleRowSvc.appendChild(titleEl);
+    appendReqStar(doc, titleRowSvc);
 
     if (st === 'cancelled' || st === 'send_error') {
       const stBadge = doc.createElement('span');
@@ -7904,6 +8896,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const drpLbl = doc.createElement('label');
       drpLbl.className = 'ops-od-v32-lbl';
       drpLbl.textContent = isRangeDateService ? 'Nhận – trả phòng' : 'Ngày sử dụng';
+      appendReqStar(doc, drpLbl);
       const drpHost = doc.createElement('div');
       drpBox.append(drpLbl, drpHost);
 
@@ -8638,6 +9631,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
     const topLbl = doc.createElement('label');
     topLbl.className = 'ops-od-v32-lbl';
     topLbl.textContent = isRoom ? 'Hạng phòng' : 'Phụ thu';
+    if (isRoom) appendReqStar(doc, topLbl);
 
     const nameFlexRow = doc.createElement('div');
     nameFlexRow.className = 'ops-od-v55-room-name-row';
@@ -8946,6 +9940,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
       const qtyLbl = doc.createElement('label');
       qtyLbl.className = 'ops-od-v32-lbl';
       qtyLbl.textContent = 'Số phòng';
+      appendReqStar(doc, qtyLbl);
       const qtyInp = doc.createElement('input');
       qtyInp.type = 'number';
       qtyInp.min = '1';
@@ -8977,6 +9972,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         const lineNightsLbl = doc.createElement('label');
         lineNightsLbl.className = 'ops-od-v32-lbl';
         lineNightsLbl.textContent = 'Số đêm';
+        appendReqStar(doc, lineNightsLbl);
         const lineNightsInp = doc.createElement('input');
         lineNightsInp.type = 'number';
         lineNightsInp.min = '1';
@@ -11234,8 +12230,9 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         inlineVatState.requestId = String(vr.requestId || vr.reqId || vr.id || '').trim();
         inlineVatState.status = String(vr.status || vr.vatStatus || order.invoiceStatus || '').trim().toLowerCase();
         inlineVatState.lockVersion = Math.max(0, Math.floor(Number(vr.lockVersion) || 0));
+        inlineVatState.buyerType = normalizeVatBuyerType(vr.buyerType || order.invoiceBuyerType);
         inlineVatState.taxCode = String(vr.taxCode || '').trim();
-        inlineVatState.companyName = String(vr.companyName || '').trim();
+        inlineVatState.companyName = String(vr.companyName || vr.buyerName || '').trim();
         inlineVatState.companyAddress = String(vr.companyAddress || '').trim();
         inlineVatState.buyerEmail = String(vr.buyerEmail || '').trim();
         const rawVrAmt = vr.requestedAmount ?? vr.requestedInvoiceAmount ?? vr.totalAmount;
@@ -11247,6 +12244,7 @@ export function renderOpsOrderDetailView(hostEl, ctx, params = {}) {
         inlineVatState.invoiceNumber = String(vr.invoiceNumber || order.invoiceNumber || '').trim();
         inlineVatLoaded = true;
       } else {
+        inlineVatState.buyerType = normalizeVatBuyerType(order.invoiceBuyerType);
         inlineVatState.status = String(order.invoiceStatus || order.vatStatus || '').trim().toLowerCase();
         inlineVatState.invoiceNumber = String(order.invoiceNumber || '').trim();
       }
