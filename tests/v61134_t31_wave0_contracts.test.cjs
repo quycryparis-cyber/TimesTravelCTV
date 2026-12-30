@@ -183,7 +183,7 @@ test('W0 [1/8] opsSchema.js: 76-col A:BX constants, isCheckboxRbacSource, Vietna
   assert.equal(opsSchema.formatOrderStatusVi('pending_payment'), 'Chờ thanh toán');
   assert.equal(opsSchema.formatOrderStatusVi('paid'), 'Đã thanh toán');
 
-  // Exact 7 CRM customer sources & ban 'outside_web' from CRM
+  // Exact 7 CRM customer sources & ban 'outside_web' from CRM (Superseded by The 35 M35.15/M35.17: 'Nguồn Fanpage', 'Nguồn Zalo OA')
   assert.equal(opsSchema.CRM_CUSTOMER_SOURCES_T31.length, 7);
   assert.deepEqual(
     opsSchema.CRM_CUSTOMER_SOURCES_T31.map((s) => s.label),
@@ -193,16 +193,16 @@ test('W0 [1/8] opsSchema.js: 76-col A:BX constants, isCheckboxRbacSource, Vietna
       'Nguồn cá nhân',
       'Nguồn online (từ Web)',
       'Nguồn TikTok',
-      'Nguồn FanPage',
-      'Zalo OA'
+      'Nguồn Fanpage',
+      'Nguồn Zalo OA'
     ]
   );
   assert.equal(opsSchema.normalizeCrmCustomerSource('outside_web'), 'Nguồn cá nhân');
   assert.equal(opsSchema.normalizeCrmCustomerSource('outside_web', { returnKey: true }), 'personal');
   assert.equal(opsSchema.normalizeCrmCustomerSource('web'), 'Nguồn online (từ Web)');
   assert.equal(opsSchema.normalizeCrmCustomerSource('tiktok'), 'Nguồn TikTok');
-  assert.equal(opsSchema.normalizeCrmCustomerSource('facebook'), 'Nguồn FanPage');
-  assert.equal(opsSchema.normalizeCrmCustomerSource('zalo_oa'), 'Zalo OA');
+  assert.equal(opsSchema.normalizeCrmCustomerSource('facebook'), 'Nguồn Fanpage');
+  assert.equal(opsSchema.normalizeCrmCustomerSource('zalo_oa'), 'Nguồn Zalo OA');
   assert.equal(opsSchema.normalizeCrmCustomerSource('company'), 'Nguồn công ty');
 
   // Index stores boolean hasAccountingNote ONLY (NEVER raw accountingNote text) + VAT processing/returned roundtrip

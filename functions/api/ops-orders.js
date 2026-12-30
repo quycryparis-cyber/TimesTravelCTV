@@ -77,7 +77,10 @@ import {
   isAutoFillEligibleSupplierEmailStatus,
   isGroupCommissionServiceType,
   sanitizeSupplierBookingToAndCc,
-  buildSupplierVoucherEmailLine
+  buildSupplierVoucherEmailLine,
+  CRM_CUSTOMER_SOURCE_LABELS,
+  getStrictOrderCustomerSourceKey,
+  normalizeOrderCustomerSourcePreserveEmpty
 } from '../_lib/opsSchema.js';
 import {
   attachSupplierVouchersInTx,
@@ -215,6 +218,114 @@ function enforceOrderCustomerFieldsM02(orderObj = {}) {
     ...orderObj,
     customerType: cType,
     customerMode: 'CTV_AGENCY'
+  };
+}
+
+/**
+ * M35.15 / M35.17: Resolve & validate customerSource on order creation.
+ * - From CTV/Web request -> auto 'online_web'
+ * - Explicit input -> must be one of the 6 canonical sources (else 400 INVALID_CUSTOMER_SOURCE)
+ * - Empty + strictCustomerSource: true -> 400 CUSTOMER_SOURCE_REQUIRED
+ * - Empty + legacy compat (no strict flag) -> '' (NEVER fake-assigns 'personal'!)
+ */
+function resolveOrderCustomerSourceOnCreate(rawBody = {}, headerObj = {}, sourceCtvRequestId = '') {
+  const hasHeaderField = headerObj && Object.prototype.hasOwnProperty.call(headerObj, 'customerSource');
+  const rawInput = hasHeaderField ? headerObj.customerSource : rawBody?.customerSource;
+  const hasExplicitInput = rawInput !== undefined && rawInput !== null && String(rawInput).trim() !== '';
+  const strictFlag = Boolean(
+    rawBody?.strictCustomerSource === true
+    || headerObj?.strictCustomerSource === true
+  );
+  if (hasExplicitInput) {
+    const normKey = getStrictOrderCustomerSourceKey(rawInput);
+    if (!normKey) {
+      return {
+        ok: false,
+        error: 'INVALID_CUSTOMER_SOURCE',
+        message: 'Nguồn khách hàng không hợp lệ. Vui lòng chọn 1 trong 6 nguồn chuẩn.'
+      };
+    }
+    return {
+      ok: true,
+      customerSource: normKey,
+      customerSourceLabel: CRM_CUSTOMER_SOURCE_LABELS[normKey] || ''
+    };
+  }
+  const rawChannel = String(headerObj?.sourceChannel || rawBody?.sourceChannel || '').trim().toLowerCase();
+  if (sourceCtvRequestId || rawChannel === 'web' || rawChannel === 'online_web') {
+    return {
+      ok: true,
+      customerSource: 'online_web',
+      customerSourceLabel: CRM_CUSTOMER_SOURCE_LABELS.online_web
+    };
+  }
+  if (strictFlag) {
+    return {
+      ok: false,
+      error: 'CUSTOMER_SOURCE_REQUIRED',
+      message: 'Vui lòng chọn Nguồn khách hàng (bắt buộc).'
+    };
+  }
+  return {
+    ok: true,
+    customerSource: '',
+    customerSourceLabel: ''
+  };
+}
+
+/**
+ * M35.16: Build compact read-only VAT summary for order list rows.
+ * STRICT: NEVER falls back to order.guestRepName!
+ */
+function buildCompactVatSummaryForOrder(req, order = {}) {
+  const hasReqDoc = Boolean(req && typeof req === 'object');
+  const rawStatus = String(
+    req?.status
+    || req?.vatStatus
+    || order?.vatStatus
+    || order?.invoiceStatus
+    || ''
+  ).trim().toLowerCase();
+  const inactive = new Set(['rejected', 'withdrawn', 'voided', 'cancelled', 'canceled', 'deleted']);
+  const hasVat = hasReqDoc
+    ? (req.requestedBySales !== false && !inactive.has(rawStatus))
+    : Boolean(
+        !inactive.has(rawStatus)
+        && (
+          order?.needsInvoice === true
+          || order?.vatRequired === true
+          || order?.hasVatRequest === true
+          || Boolean(order?.invoiceRequestId)
+          || Boolean(rawStatus && rawStatus !== 'none' && rawStatus !== 'unrequested')
+        )
+      );
+  if (!hasVat) return null;
+  const status = rawStatus || 'requested';
+  const rawBt = String(req?.buyerType || order?.invoiceBuyerType || 'business').trim().toLowerCase();
+  const buyerType = (rawBt === 'individual' || rawBt === 'ca_nhan' || rawBt === 'personal') ? 'individual' : 'business';
+  const recipientName = sanitizeOpsText(
+    req?.companyName || req?.buyerName || order?.invoiceCompanyName || order?.companyName || '',
+    200
+  );
+  const rawAmt = req?.requestedInvoiceAmount
+    ?? req?.requestedAmount
+    ?? req?.invoiceAmount
+    ?? req?.totalAmount
+    ?? order?.requestedInvoiceAmount;
+  const requestedInvoiceAmount = (rawAmt !== null && rawAmt !== undefined && String(rawAmt).trim() !== '' && Number.isFinite(Number(rawAmt)))
+    ? Math.max(0, Math.round(Number(rawAmt)))
+    : null;
+  return {
+    status,
+    vatStatus: status,
+    requestedInvoiceAmount,
+    buyerType,
+    buyerName: recipientName,
+    companyName: recipientName,
+    recipientName,
+    taxCode: sanitizeOpsText(req?.taxCode || req?.mst || order?.invoiceTaxCode || order?.taxCode || '', 32),
+    invoiceContent: sanitizeOpsText(req?.invoiceContent || '', 260),
+    invoiceNumber: sanitizeOpsText(req?.invoiceNumber || order?.invoiceNumber || '', 64)
   };
 }
 
@@ -607,12 +718,17 @@ function buildTaxSafeOrderProjection(order, { vatRequest = null, confirmedReceip
     vatRequest,
     confirmedReceipts: verifiedReceipts
   });
+  const taxOrdSrcKey = getStrictOrderCustomerSourceKey(order.customerSource || '');
+  const taxVatSummary = buildCompactVatSummaryForOrder(vatRequest, order);
   const safeCombined = {
     ...projected,
     orderType: order.orderType || '',
     status: order.status || '',
     guestRepName: sanitizeOpsText(order.guestRepName || order.customerName || '', 120),
     customerType: normalizeCustomerTypeV6812(order.customerType || ''),
+    customerSource: taxOrdSrcKey,
+    customerSourceLabel: taxOrdSrcKey ? (CRM_CUSTOMER_SOURCE_LABELS[taxOrdSrcKey] || '') : '',
+    ...(taxVatSummary ? { vatSummary: taxVatSummary } : {}),
     actualReceived: Math.max(0, Math.round(Number(order.actualReceived) || 0)),
     voucherDiscountVnd: Math.max(0, Math.round(Number(order.voucherDiscountVnd) || 0)),
     needsInvoice: Boolean(projected.hasVatRequest || order.needsInvoice === true),
@@ -2643,6 +2759,11 @@ export function normalizeOrderFilterV2(rawBody = {}, actor = null) {
   const customerType = rawCustomerType && rawCustomerType.toUpperCase() !== 'ALL'
     ? normalizeCustomerTypeV6812(rawCustomerType)
     : '';
+  const rawCustomerSource = sanitizeOpsText(body.customerSource || '', 60);
+  const rawCustomerSourceFold = foldVi(rawCustomerSource);
+  const customerSource = rawCustomerSource && rawCustomerSourceFold !== 'all' && rawCustomerSourceFold !== 'tat ca'
+    ? getStrictOrderCustomerSourceKey(rawCustomerSource)
+    : '';
   const rawServiceType = sanitizeOpsText(body.serviceType || '', 40).toLowerCase();
   const serviceType = rawServiceType && rawServiceType !== 'all' ? rawServiceType : '';
 
@@ -2826,6 +2947,7 @@ export function normalizeOrderFilterV2(rawBody = {}, actor = null) {
     hasVatRequest,
     vatStatus,
     customerType,
+    customerSource,
     serviceType,
     amountField,
     amountMin,
@@ -3256,10 +3378,14 @@ export function matchesOrderFilterV2(order = {}, filterV2 = {}, opts = {}) {
     }
   }
 
-  // Filter: customerType & serviceType
+  // Filter: customerType, customerSource & serviceType
   if (f.customerType) {
     const ordCusType = normalizeCustomerTypeV6812(order.customerType || '');
     if (ordCusType !== f.customerType) return false;
+  }
+  if (f.customerSource) {
+    const ordSrcKey = getStrictOrderCustomerSourceKey(order.customerSource || '');
+    if (ordSrcKey !== f.customerSource) return false;
   }
   if (f.serviceType) {
     const firstIt = Array.isArray(order.items) && order.items[0] ? order.items[0] : null;
@@ -3385,6 +3511,7 @@ async function handleListOrders(env, saToken, actor, body, config, fetcher, cors
     || Boolean(filterV2.hasVatRequest)
     || Boolean(filterV2.vatStatus)
     || Boolean(filterV2.customerType)
+    || Boolean(filterV2.customerSource)
     || Boolean(filterV2.serviceType)
     || filterV2.amountMin !== null
     || filterV2.amountMax !== null
@@ -3587,6 +3714,16 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
           ...(d.roomSummary ? { roomSummary: sanitizeOpsText(d.roomSummary, 240) } : {}),
           ...(d.roomsCount !== undefined ? { roomsCount: Math.max(0, Math.floor(Number(d.roomsCount) || 0)) } : {}),
           ...(d.customerType ? { customerType: normalizeCustomerTypeV6812(d.customerType) } : {}),
+          ...(() => {
+            const ordSrcKey = getStrictOrderCustomerSourceKey(d.customerSource || '');
+            return {
+              customerSource: ordSrcKey,
+              customerSourceLabel: ordSrcKey ? (CRM_CUSTOMER_SOURCE_LABELS[ordSrcKey] || '') : ''
+            };
+          })(),
+          ...(d.invoiceBuyerType ? { invoiceBuyerType: sanitizeOpsText(d.invoiceBuyerType, 32) } : {}),
+          ...(d.invoiceCompanyName ? { invoiceCompanyName: sanitizeOpsText(d.invoiceCompanyName, 200) } : {}),
+          ...(d.invoiceTaxCode ? { invoiceTaxCode: sanitizeOpsText(d.invoiceTaxCode, 32) } : {}),
           ...(d.taxCode ? { taxCode: sanitizeOpsText(d.taxCode, 32) } : {}),
           ...(d.companyName ? { companyName: sanitizeOpsText(d.companyName, 200) } : {}),
           ...(d.vatConfirmedAt ? { vatConfirmedAt: String(d.vatConfirmedAt) } : {}),
@@ -3690,17 +3827,40 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
 
   const isTaxAccountant = isActorTaxAccountantRole(actor);
   const exportScope = String(hydrateCtx?.exportScope || '').trim();
+  const vatFlaggedOrderCodes = candidateOrders
+    .filter((o) => {
+      const st = String(o.vatStatus || o.invoiceStatus || '').trim().toLowerCase();
+      return Boolean(
+        o.needsInvoice === true
+        || o.vatRequired === true
+        || o.hasVatRequest === true
+        || Boolean(o.invoiceRequestId)
+        || (st && !['none', 'unrequested', 'rejected', 'withdrawn', 'voided', 'cancelled', 'canceled', 'deleted'].includes(st))
+      );
+    })
+    .map((o) => o.orderCode)
+    .filter(Boolean);
   const needsVatRequestLookup = Boolean(
     isTaxAccountant
     || filterV2.hasVatRequest
     || filterV2.vatStatus
     || filterV2.amountField === 'requestedInvoiceAmount'
     || Boolean(filterV2.qFold)
+    || vatFlaggedOrderCodes.length > 0
   );
   const vatRequestByOrder = new Map();
   if (needsVatRequestLookup && hydrateCtx?.env && hydrateCtx?.saToken && candidateOrders.length > 0) {
     try {
-      const candidateCodes = candidateOrders.map((o) => o.orderCode).filter(Boolean);
+      const lookupAllCandidates = Boolean(
+        isTaxAccountant
+        || filterV2.hasVatRequest
+        || filterV2.vatStatus
+        || filterV2.amountField === 'requestedInvoiceAmount'
+        || Boolean(filterV2.qFold)
+      );
+      const candidateCodes = (lookupAllCandidates
+        ? candidateOrders.map((o) => o.orderCode).filter(Boolean)
+        : vatFlaggedOrderCodes);
       const vatRes = await fsRunQuery(
         hydrateCtx.env,
         hydrateCtx.saToken,
@@ -3745,12 +3905,14 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
       const requestedInvoiceAmount = (rawReqAmt !== null && rawReqAmt !== undefined && String(rawReqAmt).trim() !== '' && Number.isFinite(Number(rawReqAmt)))
         ? Math.max(0, Math.round(Number(rawReqAmt)))
         : null;
+      const vatSummary = buildCompactVatSummaryForOrder(req, o);
       return {
         ...o,
         _vatRequest: req,
         hasVatRequest: hasVatReq,
         requestedInvoiceAmount,
         vatBucket,
+        ...(vatSummary ? { vatSummary } : {}),
         ...(req.companyName ? { companyName: sanitizeOpsText(req.companyName, 200) } : {}),
         ...(req.buyerName ? { buyerName: sanitizeOpsText(req.buyerName, 200) } : {}),
         ...(req.taxCode || req.mst ? { taxCode: sanitizeOpsText(req.taxCode || req.mst, 32) } : {}),
@@ -3758,6 +3920,19 @@ async function finishListFilter(snapMap, indexDocNames, actor, body, dataEnv, co
       };
     });
   }
+
+  // Ensure every row preserves strict customerSource ('' for legacy empty orders) and compact vatSummary if VAT exists
+  candidateOrders = candidateOrders.map((o) => {
+    const ordSrcKey = getStrictOrderCustomerSourceKey(o.customerSource || '');
+    const ordSrcLabel = ordSrcKey ? (CRM_CUSTOMER_SOURCE_LABELS[ordSrcKey] || '') : '';
+    const existingSummary = o.vatSummary || buildCompactVatSummaryForOrder(o._vatRequest || null, o);
+    return {
+      ...o,
+      customerSource: ordSrcKey,
+      customerSourceLabel: ordSrcLabel,
+      ...(existingSummary ? { vatSummary: existingSummary } : {})
+    };
+  });
 
   // Stage 1: Cheap non-payment visibility & scalar/date filters (AND)
   const filterWithoutPayment = { ...filterV2, paymentSources: [], collectionMethod: '' };
@@ -3974,8 +4149,11 @@ async function handleOrderDetail(env, saToken, actor, body, fetcher, corsHeaders
       ? rawOrder.orderProfit
       : (reconciledDetailTotalRec - Math.max(0, Math.round(Number(rawOrder.totalNet) || 0))))
     : null;
+  const detailCustomerSource = getStrictOrderCustomerSourceKey(rawOrder.customerSource || '');
   const enrichedRawOrder = {
     ...rawOrder,
+    customerSource: detailCustomerSource,
+    customerSourceLabel: detailCustomerSource ? (CRM_CUSTOMER_SOURCE_LABELS[detailCustomerSource] || '') : '',
     totalReceivable: reconciledDetailTotalRec,
     pricingStatus: reconciledDetailPricingStatus,
     remainingReceivable: detailRemainingRec,
@@ -4275,6 +4453,16 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
   const roomsErr = validateItemsRoomsCountOrError(rawItemsInput, corsHeaders);
   if (roomsErr) return roomsErr;
 
+  const quickSourceReqIdPreview = cleanOpsDocId(body?.sourceCtvRequestId || '', 128);
+  const quickCustomerSourceRes = resolveOrderCustomerSourceOnCreate(body, body, quickSourceReqIdPreview);
+  if (!quickCustomerSourceRes.ok) {
+    return jsonResponse(
+      { ok: false, error: quickCustomerSourceRes.error, message: quickCustomerSourceRes.message },
+      400,
+      corsHeaders
+    );
+  }
+
   const orderType = normalizeOrderType(body?.orderType, rawItemsInput);
   const cleanIdemKey = cleanOpsDocId(body?.idempotencyKey || body?.quickSessionIdemKey || '', 96);
   const idemDocId = cleanIdemKey ? cleanOpsDocId(`${dataEnv}_${cleanIdemKey}`, 120) : '';
@@ -4460,6 +4648,9 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       const draftAccountingNote = body?.accountingNote !== undefined
         ? normalizeAccountingNote(body.accountingNote)
         : normalizeAccountingNote(prevDraft.accountingNote || '');
+      const draftCustomerSource = body?.customerSource !== undefined
+        ? getStrictOrderCustomerSourceKey(body.customerSource)
+        : getStrictOrderCustomerSourceKey(prevDraft.customerSource || '');
       const updatedBase = enforceOrderCustomerFieldsM02({
         ...prevDraft,
         orderCode: draftOrderCode,
@@ -4468,6 +4659,8 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
         bookingIntent,
         guestPhone: normalizeVnPhone(body?.guestPhone ?? prevDraft.guestPhone ?? ''),
         customerType: draftCustomerType,
+        customerSource: draftCustomerSource,
+        customerSourceLabel: draftCustomerSource ? (CRM_CUSTOMER_SOURCE_LABELS[draftCustomerSource] || '') : '',
         ctvUid: cleanOpsDocId(body?.ctvUid ?? prevDraft.ctvUid ?? '', 128),
         ctvName: sanitizeOpsText(body?.ctvName ?? prevDraft.ctvName ?? '', 120),
         ctvProfileCode: ctvProfileCode || prevDraft.ctvProfileCode || '',
@@ -4604,6 +4797,8 @@ async function handleCreateQuick(env, saToken, actor, body, config, fetcher, cor
       guestPhone: normalizeVnPhone(body?.guestPhone || ''),
       customerId: cleanOpsDocId(body?.customerId || '', 64),
       customerType: quickCustomerType,
+      customerSource: quickCustomerSourceRes.customerSource,
+      customerSourceLabel: quickCustomerSourceRes.customerSourceLabel,
       ctvUid: quickCtvUid,
       ctvName: sanitizeOpsText(body?.ctvName || '', 120),
       ctvProfileCode,
@@ -4780,6 +4975,16 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
 
   const roomsErr = validateItemsRoomsCountOrError(rawItemsInput, corsHeaders);
   if (roomsErr) return roomsErr;
+
+  const detSourceReqIdPreview = cleanOpsDocId(header.sourceCtvRequestId || '', 128);
+  const detCustomerSourceRes = resolveOrderCustomerSourceOnCreate(body, header, detSourceReqIdPreview);
+  if (!detCustomerSourceRes.ok) {
+    return jsonResponse(
+      { ok: false, error: detCustomerSourceRes.error, message: detCustomerSourceRes.message },
+      400,
+      corsHeaders
+    );
+  }
 
   const requestedCode = header.orderCode ? cleanOpsDocId(header.orderCode, 32).toUpperCase() : '';
   if (requestedCode && !isValidInternalOrderCode(requestedCode)) {
@@ -4972,6 +5177,8 @@ async function handleCreateDetailed(env, saToken, actor, body, config, fetcher, 
       guestPhone: normalizeVnPhone(header.guestPhone || ''),
       customerId: cleanOpsDocId(header.customerId || '', 64),
       customerType: detCustomerType,
+      customerSource: detCustomerSourceRes.customerSource,
+      customerSourceLabel: detCustomerSourceRes.customerSourceLabel,
       ctvUid: detCtvUid,
       ctvName: sanitizeOpsText(header.ctvName || '', 120),
       ctvProfileCode,
@@ -5187,6 +5394,29 @@ async function handleUpdateHeader(env, saToken, actor, body, fetcher, corsHeader
     if (patch.agencyId !== undefined) nextBase.agencyId = cleanOpsDocId(patch.agencyId, 64);
     if (patch.customerType !== undefined) {
       nextBase = enforceOrderCustomerFieldsM02(nextBase);
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'customerSource')) {
+      const rawPatchSrc = patch.customerSource;
+      if (rawPatchSrc === '' || rawPatchSrc === null || rawPatchSrc === undefined) {
+        if (body?.strictCustomerSource === true || patch.strictCustomerSource === true) {
+          throw Object.assign(
+            new Error('Vui lòng chọn Nguồn khách hàng (bắt buộc).'),
+            { status: 400, code: 'CUSTOMER_SOURCE_REQUIRED' }
+          );
+        }
+        nextBase.customerSource = '';
+        nextBase.customerSourceLabel = '';
+      } else {
+        const normSrcKey = getStrictOrderCustomerSourceKey(rawPatchSrc);
+        if (!normSrcKey) {
+          throw Object.assign(
+            new Error('Nguồn khách hàng không hợp lệ. Vui lòng chọn 1 trong 6 nguồn chuẩn.'),
+            { status: 400, code: 'INVALID_CUSTOMER_SOURCE' }
+          );
+        }
+        nextBase.customerSource = normSrcKey;
+        nextBase.customerSourceLabel = CRM_CUSTOMER_SOURCE_LABELS[normSrcKey] || '';
+      }
     }
     if (patch.accountingNote !== undefined) {
       const cleanedAccNote = normalizeAccountingNote(patch.accountingNote);
@@ -6783,8 +7013,12 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
 
       // Full item cancellation (either all items or subset of items)
       recordNightsFromItem(it);
+      const prevItemSt = String(it.itemStatus || '').trim().toLowerCase();
       const updated = {
         ...it,
+        ...(prevItemSt && prevItemSt !== OPS_ITEM_STATUSES.CANCELLED && !it.previousStatusBeforeCancel
+          ? { previousStatusBeforeCancel: prevItemSt }
+          : {}),
         itemStatus: OPS_ITEM_STATUSES.CANCELLED,
         cancelRequested: false,
         cancelRequestStatus: 'approved',
@@ -6978,6 +7212,9 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
         }
       : null;
 
+    if (!wasAlreadyCancelled && finalStatus === OPS_ITEM_STATUSES.CANCELLED && !cur.previousStatusBeforeCancel) {
+      computedOrder.previousStatusBeforeCancel = String(cur.status || '').trim().toLowerCase() || 'pending';
+    }
     computedOrder.status = finalStatus;
     computedOrder.cancelRequestStatus = 'approved';
     computedOrder.pendingCancelRequest = null;
@@ -7140,6 +7377,468 @@ async function handleConfirmCancel(env, saToken, actor, body, fetcher, corsHeade
       voucherRefundTransition,
       supplierVoucherCancelTransition,
       autoDiffComment
+    };
+  }, { fetcher });
+
+  return jsonResponse({ ok: true, ...txOut }, 200, corsHeaders);
+}
+
+function canActorUncancelOrder(actor) {
+  if (!actor || typeof actor !== 'object' || isPilotPersonaReadOnly(actor)) return false;
+  if (actor.isSuperAdmin === true) return true;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (role === 'founder' || role === 'super_admin') return true;
+  if (isActorCeoRole(actor)) return false;
+  if (isActorTaxAccountantRole(actor) || isActorPaymentAccountantRole(actor)) return false;
+  if (actor.isOperator === true && actor.isGeneralAccountant !== true) return false;
+  const sub = resolveAccountingSubrole(actor);
+  if (actor.isGeneralAccountant === true || sub === ACCOUNTING_SUBROLES.GENERAL || role === 'accountant_general') {
+    return true;
+  }
+  if (
+    actor.isStrictAccountant === true
+    && (actor.canApproveCancel === true || actor.permissions?.canApproveCancel === true)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isActiveCustomerRefundVoucherForUncancel(v = {}) {
+  if (!v || typeof v !== 'object') return false;
+  const st = String(v.status || '').trim().toLowerCase();
+  if (['cancelled', 'canceled', 'voided', 'deleted', 'rejected', 'draft'].includes(st)) return false;
+  const vt = String(v.voucherType || v.type || '').trim().toUpperCase();
+  const dir = String(v.direction || '').trim().toUpperCase();
+  const isOutOrRefund = vt === 'PC' || vt === 'REFUND' || dir === 'OUT' || v.isCustomerRefund === true;
+  if (!isOutOrRefund) return false;
+  const hay = foldVi([
+    v.businessCategory,
+    v.category30,
+    v.category,
+    v.voucherCategory,
+    v.subType,
+    v.type,
+    v.reason,
+    v.description
+  ].join(' '));
+  return Boolean(
+    v.isCustomerRefund === true
+    || vt === 'REFUND'
+    || hay.includes('customer_refund')
+    || hay.includes('hoan_tien_khach')
+    || hay.includes('hoan tien khach')
+    || hay.includes('hoan khach')
+    || hay.includes('refund')
+  );
+}
+
+/**
+ * M35.15: Uncancel a cancelled order (Founder / KTTH ONLY).
+ * 5 Hard-Blocks:
+ *   1) 403 UNCANCEL_ORDER_FORBIDDEN (not Founder / KTTH)
+ *   2) 409 ORDER_NOT_CANCELLED (status !== 'cancelled' or isDeleted)
+ *   3) 409 ORDER_LOCKED_UNLOCK_FIRST (isLocked === true)
+ *   4) 409 PERIOD_CLOSED_UNCANCEL_FORBIDDEN (ops_commission_closures locked/closed for order month)
+ *   5) 409 UNCANCEL_BLOCKED_REFUND_DISBURSED (active customer refund PC voucher or customerRefundPaid > 0)
+ * 3 Soft-Warnings (requires acknowledgeWarnings: true + reason >= 5 chars when present):
+ *   (a) Commit / Allotment / room released
+ *   (b) Existing PT/PC vouchers or VAT request
+ *   (c) Supplier/CTV voucher refund review
+ * STRICT ZERO SIDE EFFECTS: NEVER mutates vouchers/money, NEVER credits/reverses loyalty points, NEVER sends emails.
+ */
+async function handleUncancelOrder(env, saToken, actor, body, fetcher, corsHeaders, nowMs = Date.now()) {
+  if (!canActorUncancelOrder(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'UNCANCEL_ORDER_FORBIDDEN',
+        message: 'Chỉ Founder hoặc Kế toán tổng hợp mới có quyền hoàn hủy đơn hàng.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  if (!orderCode) {
+    return jsonResponse({ ok: false, error: 'ORDER_CODE_REQUIRED' }, 400, corsHeaders);
+  }
+
+  const orderSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDERS, orderCode, fetcher);
+  if (!orderSnap || !orderSnap.data) {
+    return jsonResponse({ ok: false, error: 'ORDER_NOT_FOUND' }, 404, corsHeaders);
+  }
+  const preOrder = { orderCode, ...orderSnap.data };
+  const preStatus = String(preOrder.status || '').trim().toLowerCase();
+  if (preOrder.isDeleted === true || preStatus === 'deleted' || preStatus !== OPS_ITEM_STATUSES.CANCELLED) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'ORDER_NOT_CANCELLED',
+        message: 'Chỉ có thể hoàn hủy đơn hàng đang ở trạng thái Đã hủy.'
+      },
+      409,
+      corsHeaders
+    );
+  }
+  if (preOrder.isLocked === true) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'ORDER_LOCKED_UNLOCK_FIRST',
+        message: 'Đơn hàng đang bị khóa. Vui lòng Mở khóa đơn trước khi hoàn hủy.'
+      },
+      409,
+      corsHeaders
+    );
+  }
+
+  const orderDataEnv = preOrder.dataEnv === 'live' ? 'live' : 'pilot';
+  const refDateStr = String(
+    preOrder.checkOut
+    || preOrder.checkIn
+    || preOrder.bookedDate
+    || preOrder.bookingDate
+    || preOrder.createdDateVn
+    || preOrder.createdAt
+    || ''
+  ).trim();
+  const refYm = /^\d{4}-\d{2}/.test(refDateStr) ? refDateStr.slice(0, 7) : '';
+
+  const [vouchersRes, vatRes, closureSnapEnv, closureSnapPlain, closuresQueryRes] = await Promise.all([
+    fsRunQuery(
+      env,
+      saToken,
+      OPS_COLLECTIONS.VOUCHERS_CASH,
+      { fieldPath: 'orderCode', op: 'EQUAL', value: orderCode, limit: 200, fallbackToBounded: true, maxFallbackDocs: 300 },
+      fetcher
+    ).catch(() => ({ docs: [] })),
+    fsRunQuery(
+      env,
+      saToken,
+      OPS_COLLECTIONS.INVOICE_REQUESTS,
+      { fieldPath: 'orderCode', op: 'EQUAL', value: orderCode, limit: 20, fallbackToBounded: true, maxFallbackDocs: 100 },
+      fetcher
+    ).catch(() => ({ docs: [] })),
+    refYm ? fsGetDoc(env, saToken, OPS_COLLECTIONS.COMMISSION_CLOSURES, `${orderDataEnv}__${refYm}`, fetcher).catch(() => null) : Promise.resolve(null),
+    refYm ? fsGetDoc(env, saToken, OPS_COLLECTIONS.COMMISSION_CLOSURES, refYm, fetcher).catch(() => null) : Promise.resolve(null),
+    refYm
+      ? fsRunQuery(
+          env,
+          saToken,
+          OPS_COLLECTIONS.COMMISSION_CLOSURES,
+          { fieldPath: 'periodYm', op: 'EQUAL', value: refYm, limit: 20, fallbackToBounded: true, maxFallbackDocs: 100 },
+          fetcher
+        ).catch(() => ({ docs: [] }))
+      : Promise.resolve({ docs: [] })
+  ]);
+
+  const closureCandidates = [];
+  if (closureSnapEnv?.data) closureCandidates.push({ id: `${orderDataEnv}__${refYm}`, ...closureSnapEnv.data });
+  if (closureSnapPlain?.data) closureCandidates.push({ id: refYm, ...closureSnapPlain.data });
+  for (const row of (closuresQueryRes?.docs || [])) {
+    if (row?.data) closureCandidates.push({ id: row.id || '', ...row.data });
+  }
+  const closedClosure = closureCandidates.find((cd) => {
+    const cEnv = cd.dataEnv === 'live' ? 'live' : (cd.dataEnv === 'pilot' ? 'pilot' : orderDataEnv);
+    if (cEnv !== orderDataEnv) return false;
+    const cYm = String(cd.periodYm || cd.month || cd.ym || '').slice(0, 7);
+    if (refYm && cYm && cYm !== refYm) return false;
+    const st = String(cd.status || '').trim().toLowerCase();
+    return Boolean(cd.isLocked === true || ['locked', 'closed', 'finalized', 'paid', 'approved'].includes(st));
+  });
+  if (closedClosure) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'PERIOD_CLOSED_UNCANCEL_FORBIDDEN',
+        message: `Kỳ kế toán/hoa hồng tháng ${refYm} đã chốt khóa — không được phép hoàn hủy đơn hàng này.`,
+        periodYm: refYm,
+        closureId: closedClosure.closureId || closedClosure.id || ''
+      },
+      409,
+      corsHeaders
+    );
+  }
+
+  const orderVouchers = (vouchersRes?.docs || [])
+    .map((r) => ({ voucherId: r.id || '', ...(r.data || {}) }))
+    .filter((v) => {
+      const vEnv = v.dataEnv === 'live' ? 'live' : (v.dataEnv === 'pilot' ? 'pilot' : orderDataEnv);
+      if (vEnv !== orderDataEnv) return false;
+      const st = String(v.status || '').trim().toLowerCase();
+      return !['cancelled', 'canceled', 'voided', 'deleted', 'rejected'].includes(st);
+    });
+
+  const activeRefundVouchers = orderVouchers.filter((v) => isActiveCustomerRefundVoucherForUncancel(v));
+  const customerRefundPaid = Math.max(0, Math.round(Number(preOrder.customerRefundPaid) || 0));
+  if (activeRefundVouchers.length > 0 || customerRefundPaid > 0) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'UNCANCEL_BLOCKED_REFUND_DISBURSED',
+        aliasError: 'ACTIVE_REFUND_VOUCHER_EXISTS',
+        message: 'Đơn hàng đã có phiếu chi hoàn tiền khách đang hiệu lực. Kế toán bắt buộc xử lý/hủy chứng từ hoàn tiền trước khi hoàn hủy đơn.',
+        customerRefundPaid,
+        refundVouchers: activeRefundVouchers.map((v) => ({
+          voucherId: v.voucherId || '',
+          voucherNo: v.voucherNo || v.voucherId || '',
+          amount: Math.max(0, Math.round(Number(v.amount ?? v.amountVnd) || 0)),
+          status: v.status || ''
+        }))
+      },
+      409,
+      corsHeaders
+    );
+  }
+
+  const activeReceipts = orderVouchers.filter((v) => {
+    const vt = String(v.voucherType || v.type || '').trim().toUpperCase();
+    const dir = String(v.direction || '').trim().toUpperCase();
+    return vt === 'PT' || vt === 'RECEIPT' || dir === 'IN';
+  });
+  const activePayments = orderVouchers.filter((v) => {
+    const vt = String(v.voucherType || v.type || '').trim().toUpperCase();
+    const dir = String(v.direction || '').trim().toUpperCase();
+    return (vt === 'PC' || vt === 'PAYMENT' || dir === 'OUT') && !isActiveCustomerRefundVoucherForUncancel(v);
+  });
+  const activeVatDocs = (vatRes?.docs || [])
+    .map((r) => ({ requestId: r.id || '', ...(r.data || {}) }))
+    .filter((d) => {
+      const vEnv = d.dataEnv === 'live' ? 'live' : (d.dataEnv === 'pilot' ? 'pilot' : orderDataEnv);
+      if (vEnv !== orderDataEnv) return false;
+      const st = String(d.status || d.vatStatus || '').trim().toLowerCase();
+      return !['rejected', 'withdrawn', 'cancelled', 'canceled', 'voided', 'deleted'].includes(st);
+    });
+  const hasVatRequest = Boolean(
+    activeVatDocs.length > 0
+    || preOrder.needsInvoice === true
+    || (preOrder.vatStatus && !['none', 'unrequested', 'rejected', 'withdrawn', 'cancelled'].includes(String(preOrder.vatStatus).toLowerCase()))
+  );
+
+  const voucherAudit = {
+    activeReceiptsCount: activeReceipts.length,
+    activePaymentsCount: activePayments.length,
+    activeRefundCount: 0,
+    totalReceiptVnd: activeReceipts.reduce((s, v) => s + Math.max(0, Math.round(Number(v.amount ?? v.amountVnd) || 0)), 0),
+    totalPaymentVnd: activePayments.reduce((s, v) => s + Math.max(0, Math.round(Number(v.amount ?? v.amountVnd) || 0)), 0),
+    voucherNos: orderVouchers.map((v) => v.voucherNo || v.voucherId).filter(Boolean),
+    hasVatRequest,
+    actualReceived: Math.max(0, Math.round(Number(preOrder.actualReceived) || 0)),
+    actualPaid: Math.max(0, Math.round(Number(preOrder.actualPaid) || 0))
+  };
+
+  const warnings = [];
+  const hasRoomOrCommitSignal = Boolean(
+    preOrder.supplierRoomReleased === true
+    || preOrder.allotmentReleased === true
+    || preOrder.inventoryReleaseMeta?.supplierRoomReleased === true
+    || Boolean(String(preOrder.allotmentTag || '').trim())
+    || preOrder.commitDeducted === true
+    || preOrder.hasCommitDeduction === true
+    || Boolean(preOrder.commitDeductionId)
+  );
+  if (hasRoomOrCommitSignal) {
+    warnings.push({
+      code: 'CHECK_ROOM_AND_COMMIT_FUND',
+      severity: 'warning',
+      message: 'Đơn thuộc quỹ phòng Commit/Allotment hoặc từng nhả phòng khi hủy — vui lòng kiểm tra lại quỹ phòng thực tế với NCC.'
+    });
+  }
+  if (
+    voucherAudit.activeReceiptsCount > 0
+    || voucherAudit.activePaymentsCount > 0
+    || voucherAudit.actualReceived > 0
+    || voucherAudit.actualPaid > 0
+    || hasVatRequest
+  ) {
+    warnings.push({
+      code: 'CHECK_EXISTING_VOUCHERS_AND_VAT',
+      severity: 'warning',
+      message: 'Đơn có chứng từ thu/chi hoặc yêu cầu hóa đơn VAT hiện hữu — hệ thống KHÔNG tự đảo tiền, vui lòng tự rà soát chứng từ & VAT.'
+    });
+  }
+  const hasAttachedVoucherReview = Boolean(
+    preOrder.supplierVoucherRefundReviewStatus
+    || (Array.isArray(preOrder.supplierVoucherCancelledKeys) && preOrder.supplierVoucherCancelledKeys.length > 0)
+    || preOrder.voucherRefundReviewStatus
+    || String(preOrder.ctvVoucherStatus || '').toUpperCase() === 'PENDING_REFUND_REVIEW'
+  );
+  if (hasAttachedVoucherReview) {
+    warnings.push({
+      code: 'CHECK_ATTACHED_VOUCHERS',
+      severity: 'warning',
+      message: 'Đơn có Voucher NCC/CTV từng chuyển trạng thái hủy/chờ hoàn — vui lòng kiểm tra lại hiệu lực voucher thủ công.'
+    });
+  }
+
+  const acknowledgeWarnings = Boolean(body?.acknowledgeWarnings === true || body?.confirmWarnings === true);
+  const reason = sanitizeOpsText(body?.reason ?? body?.note ?? '', 600);
+
+  if (warnings.length > 0 && !acknowledgeWarnings) {
+    return jsonResponse(
+      {
+        ok: false,
+        requiresConfirmation: true,
+        orderCode,
+        warnings,
+        voucherAudit,
+        message: 'Vui lòng xác nhận kiểm tra lại quỹ phòng và chứng từ trước khi hoàn hủy. Hệ thống KHÔNG tự đảo tiền, KHÔNG tự cộng điểm, KHÔNG tự gửi lại email.'
+      },
+      200,
+      corsHeaders
+    );
+  }
+  if (warnings.length > 0 && acknowledgeWarnings && reason.length < 5) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'UNCANCEL_REASON_TOO_SHORT',
+        message: 'Vui lòng nhập lý do hoàn hủy tối thiểu 5 ký tự.'
+      },
+      400,
+      corsHeaders
+    );
+  }
+
+  const effectiveNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const nowIso = new Date(effectiveNowMs).toISOString();
+  const validPrevStatuses = new Set([
+    'draft_unsent',
+    'pending',
+    'waiting_supplier',
+    'confirmed',
+    'completed',
+    'partially_cancelled',
+    'send_error'
+  ]);
+
+  const txOut = await runFirestoreTransaction(env, saToken, async (tx) => {
+    const orderName = fsDocName(env, OPS_COLLECTIONS.ORDERS, orderCode);
+    const snapMap = await tx.batchGet([orderName]);
+    const existing = snapMap.get(orderName);
+    if (!existing?.exists || !existing.data) {
+      throw Object.assign(new Error('ORDER_NOT_FOUND'), { status: 404, code: 'ORDER_NOT_FOUND' });
+    }
+    const cur = { orderCode, ...existing.data };
+    const curSt = String(cur.status || '').trim().toLowerCase();
+    if (cur.isDeleted === true || curSt === 'deleted' || curSt !== OPS_ITEM_STATUSES.CANCELLED) {
+      throw Object.assign(new Error('Chỉ có thể hoàn hủy đơn đang ở trạng thái Đã hủy.'), {
+        status: 409,
+        code: 'ORDER_NOT_CANCELLED'
+      });
+    }
+    if (cur.isLocked === true) {
+      throw Object.assign(new Error('Đơn hàng đang bị khóa. Vui lòng Mở khóa đơn trước khi hoàn hủy.'), {
+        status: 409,
+        code: 'ORDER_LOCKED_UNLOCK_FIRST'
+      });
+    }
+
+    const items = await loadOrderItemsFromSnap(env, saToken, cur, fetcher, tx);
+    const restoredItems = items.map((it) => {
+      if (!it || String(it.itemStatus || '').trim().toLowerCase() !== OPS_ITEM_STATUSES.CANCELLED) return it;
+      const prevItSt = String(it.previousStatusBeforeCancel || '').trim().toLowerCase();
+      const nextItSt = validPrevStatuses.has(prevItSt)
+        ? prevItSt
+        : (String(it.supplierCodeRef || '').trim() || it.supplierCodeConfirmed === true
+          ? OPS_ITEM_STATUSES.CONFIRMED
+          : OPS_ITEM_STATUSES.WAITING_SUPPLIER);
+      const updatedIt = {
+        ...it,
+        itemStatus: nextItSt,
+        cancelRequested: false,
+        cancelRequestStatus: '',
+        uncancelledAt: nowIso,
+        uncancelledBy: actor.email,
+        updatedAt: nowIso
+      };
+      tx.set(OPS_COLLECTIONS.ORDER_ITEMS, updatedIt.itemId, updatedIt);
+      return updatedIt;
+    });
+
+    const rawPrevOrderSt = String(cur.previousStatusBeforeCancel || cur.statusBeforeCancel || '').trim().toLowerCase();
+    const restoredStatus = validPrevStatuses.has(rawPrevOrderSt)
+      ? rawPrevOrderSt
+      : (hasAnySupplierConfirmCode(cur, restoredItems) ? OPS_ITEM_STATUSES.CONFIRMED : 'pending');
+
+    const uncancelRecord = {
+      requestId: `hoanhuy_${effectiveNowMs}_${Math.random().toString(36).slice(2, 6)}`,
+      action: 'uncancel_order',
+      tag: '#HOAN_HUY',
+      reason,
+      restoredFromStatus: 'cancelled',
+      restoredToStatus: restoredStatus,
+      warningsAcknowledged: warnings.map((w) => w.code),
+      uncancelledBy: actor.email,
+      uncancelledByName: actor.name,
+      uncancelledAt: nowIso
+    };
+    const nextCancelHistory = [...(Array.isArray(cur.cancelHistory) ? cur.cancelHistory : []), uncancelRecord];
+
+    // STRICT ZERO SIDE EFFECTS: preserve actualReceived, actualPaid, customerRefundPaid, loyaltySyncState, loyaltyCycle untouched!
+    const nextOrder = {
+      ...cur,
+      orderCode,
+      status: restoredStatus,
+      cancelRequestStatus: '',
+      hasPendingCancelRequest: false,
+      pendingCancelRequest: null,
+      cancelHistory: nextCancelHistory,
+      uncancelledAt: nowIso,
+      uncancelledBy: actor.email,
+      uncancelledByName: actor.name,
+      uncancelReason: reason,
+      uncancelAudit: {
+        uncancelledAt: nowIso,
+        uncancelledBy: actor.email,
+        uncancelledByName: actor.name,
+        reason,
+        restoredFromStatus: 'cancelled',
+        restoredToStatus: restoredStatus,
+        warningsAcknowledged: warnings.map((w) => w.code),
+        voucherAudit
+      },
+      updatedBy: actor.email,
+      updatedAt: nowIso
+    };
+
+    const finalOrder = await syncOrderAndIndexInTx(tx, env, nextOrder, { isNew: false });
+
+    appendOpsAuditInTx(tx, {
+      actor,
+      action: 'uncancel_order',
+      entityType: 'order',
+      entityId: orderCode,
+      dataEnv: finalOrder.dataEnv === 'live' ? 'live' : 'pilot',
+      detail: {
+        orderCode,
+        restoredFromStatus: 'cancelled',
+        restoredToStatus: restoredStatus,
+        reason,
+        warningsAcknowledged: warnings.map((w) => w.code),
+        voucherAudit,
+        sideEffects: {
+          vouchersMutated: false,
+          loyaltyMutated: false,
+          emailSent: false
+        }
+      }
+    });
+
+    return {
+      orderCode,
+      previousStatus: 'cancelled',
+      restoredStatus,
+      warnings,
+      voucherAudit,
+      sideEffects: {
+        vouchersMutated: false,
+        loyaltyMutated: false,
+        emailSent: false
+      },
+      order: sanitizeOrderForActor(finalOrder, actor),
+      items: restoredItems
     };
   }, { fetcher });
 
@@ -11836,36 +12535,64 @@ async function handleSavePaymentSchedule(env, saToken, actor, body, fetcher, cor
       );
     }
 
+    const rawTotalPayable = cur.totalPayable !== undefined && cur.totalPayable !== null
+      ? cur.totalPayable
+      : cur.totalNet;
+    const totalPayable = Math.max(0, Math.round(Number(rawTotalPayable) || 0));
     const actualPaid = Math.max(0, Math.round(Number(cur.actualPaid) || 0));
     const creditOffset = Math.max(
       0,
       Math.round(Number(cur.supplierCreditOffsetApprovedVnd ?? cur.supplierCreditOffsetVnd) || 0)
     );
-    let paidPool = actualPaid + creditOffset;
+    const totalPaidOut = actualPaid + creditOffset;
+    const remainingPayable = Math.max(0, totalPayable - totalPaidOut);
+
+    // M35.08: Hard server-side guard blocking total scheduled installments exceeding remainingPayable
+    const scheduledTotal = normalizedSchedules.reduce(
+      (sum, row) => sum + ((row.status === 'cancelled' || row.status === 'voided') ? 0 : Math.max(0, Number(row.amountVnd) || 0)),
+      0
+    );
+    if (scheduledTotal > remainingPayable) {
+      const excessAmount = scheduledTotal - remainingPayable;
+      throw Object.assign(
+        new Error(
+          `Tổng lịch thanh toán dự kiến (${formatVndOps(scheduledTotal)}) vượt số tiền còn phải chi NCC (${formatVndOps(remainingPayable)}) là ${formatVndOps(excessAmount)}. Vui lòng giảm số tiền các đợt trước khi lưu.`
+        ),
+        {
+          status: 400,
+          code: 'SCHEDULE_EXCEEDS_REMAINING_PAYABLE',
+          extra: {
+            remainingPayable,
+            scheduledTotal,
+            excessAmount,
+            totalPayable,
+            totalPaidOut
+          }
+        }
+      );
+    }
+
     const fifoSchedules = normalizedSchedules.map((row, idx) => {
       const base = { ...row, installmentNo: idx + 1 };
       if (base.status === 'cancelled' || base.status === 'voided') {
         return { ...base, paidAppliedVnd: 0, remainingVnd: 0 };
       }
       if (base.status === 'paid' || base.status === 'completed') {
-        const applied = base.amountVnd;
-        paidPool = Math.max(0, paidPool - applied);
-        return { ...base, status: 'paid', paidAppliedVnd: applied, remainingVnd: 0 };
+        return { ...base, status: 'paid', paidAppliedVnd: base.amountVnd, remainingVnd: 0 };
       }
-      if (base.amountVnd > 0) {
-        const applied = Math.min(paidPool, base.amountVnd);
-        paidPool = Math.max(0, paidPool - applied);
-        const rem = Math.max(0, base.amountVnd - applied);
-        const st = rem === 0 ? 'paid' : (applied > 0 ? 'partial' : 'pending');
-        return { ...base, status: st, paidAppliedVnd: applied, remainingVnd: rem };
-      }
-      return { ...base, paidAppliedVnd: 0, remainingVnd: 0 };
+      return {
+        ...base,
+        status: 'pending',
+        paidAppliedVnd: 0,
+        remainingVnd: base.amountVnd
+      };
     });
 
     const nextBase = {
       ...cur,
       orderCode,
       paymentSchedules: fifoSchedules,
+      paymentScheduleBasis: 'remaining_payable',
       paymentScheduleUpdatedBy: actor.email,
       paymentScheduleUpdatedAt: nowIso,
       updatedBy: actor.email,
@@ -11885,6 +12612,8 @@ async function handleSavePaymentSchedule(env, saToken, actor, body, fetcher, cor
       dataEnv: finalOrder.dataEnv === 'live' ? 'live' : 'pilot',
       detail: {
         installmentsCount: fifoSchedules.length,
+        scheduledTotal,
+        remainingPayable,
         nextPaymentDueDate,
         pd: nextPaymentDueDate ? nextPaymentDueDate.replace(/-/g, '') : ''
       }
@@ -11895,6 +12624,9 @@ async function handleSavePaymentSchedule(env, saToken, actor, body, fetcher, cor
       paymentSchedules: fifoSchedules,
       nextPaymentDueDate,
       pd: nextPaymentDueDate ? nextPaymentDueDate.replace(/-/g, '') : '',
+      remainingPayable,
+      scheduledTotal,
+      unscheduledRemaining: Math.max(0, remainingPayable - scheduledTotal),
       order: sanitizeOrderForActor(finalOrder, actor)
     };
   }, { fetcher });
@@ -12231,6 +12963,8 @@ const ORDER_MUTATION_ACTIONS = new Set([
   'request_cancel',
   'withdraw_cancel',
   'confirm_cancel',
+  'uncancel_order',
+  'restore_cancelled_order',
   'convert_ctv_request',
   'convert_ctv_request_to_order',
   'convert_ctv_request_to_booking',
@@ -12375,6 +13109,9 @@ export async function onRequestPost(context) {
     }
     if (action === 'confirm_cancel' || action === 'approve_cancel') {
       return await handleConfirmCancel(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, nowMs);
+    }
+    if (action === 'uncancel_order' || action === 'restore_cancelled_order') {
+      return await handleUncancelOrder(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, nowMs);
     }
     if (action === 'lock_order') {
       return await handleLockOrder(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);

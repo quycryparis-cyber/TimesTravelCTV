@@ -482,9 +482,10 @@ test('TC01: M08 7 Nguon khach chot & 0 outside_web in CRM', async () => {
 
   const allList = await (await callCust(tokens.salesA, { action: 'crm_list', limit: 'all' }, tNow)).json();
   assert.equal(allList.sourceOptions.length, 7);
+  // Superseded by The 35 M35.15/M35.17: 'Nguồn Fanpage', 'Nguồn Zalo OA'
   assert.deepEqual(
     allList.sourceOptions.map((s) => s.label),
-    ['Tất cả', 'Nguồn công ty', 'Nguồn cá nhân', 'Nguồn online (từ Web)', 'Nguồn TikTok', 'Nguồn FanPage', 'Zalo OA']
+    ['Tất cả', 'Nguồn công ty', 'Nguồn cá nhân', 'Nguồn online (từ Web)', 'Nguồn TikTok', 'Nguồn Fanpage', 'Nguồn Zalo OA']
   );
   assert.equal(JSON.stringify(allList).includes('outside_web'), false);
 

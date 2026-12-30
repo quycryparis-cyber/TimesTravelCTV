@@ -2234,4 +2234,34 @@ export class OpsClient {
       body: { action: 'sync_reconcile_2027_sheet', ...p }
     });
   }
+
+  // v6.11.62 (Thẻ 35 Đợt 4 Wave 0): M35.15 Uncancel Order & M35.16 Read-Only Order VAT Summary
+  uncancelOrder(orderCodeOrPayload, payload = {}) {
+    if (orderCodeOrPayload && typeof orderCodeOrPayload === 'object') {
+      const p = { ...orderCodeOrPayload };
+      return this._request('/api/ops-orders', {
+        method: 'POST',
+        body: { action: 'uncancel_order', ...p }
+      });
+    }
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-orders', {
+      method: 'POST',
+      body: { action: 'uncancel_order', orderCode: String(orderCodeOrPayload || '').trim(), ...p }
+    });
+  }
+  getOrderVatSummary(orderCodeOrPayload, opts = {}) {
+    if (orderCodeOrPayload && typeof orderCodeOrPayload === 'object') {
+      const p = { ...orderCodeOrPayload };
+      return this._request('/api/ops-invoices', {
+        method: 'POST',
+        body: { action: 'get_order_vat_summary', ...p }
+      });
+    }
+    const p = opts && typeof opts === 'object' ? { ...opts } : {};
+    return this._request('/api/ops-invoices', {
+      method: 'POST',
+      body: { action: 'get_order_vat_summary', orderCode: String(orderCodeOrPayload || '').trim(), ...p }
+    });
+  }
 }

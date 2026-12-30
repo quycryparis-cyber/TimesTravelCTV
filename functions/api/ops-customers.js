@@ -25,6 +25,8 @@ import {
 import {
   OPS_COLLECTIONS,
   CRM_CUSTOMER_SOURCES_T31,
+  CRM_CUSTOMER_SOURCES_6_T35,
+  CRM_CUSTOMER_SOURCE_LABELS,
   CTV_LOCKED_MESSAGE_VI,
   buildLookupIndexDocId,
   buildCtvAccountLockDocId,
@@ -35,6 +37,7 @@ import {
   formatOrderStatusVi,
   formatVndOps,
   getCrmCustomerSourceKey,
+  getStrictOrderCustomerSourceKey,
   getVnDateParts,
   normalizeCrmCustomerSource,
   normalizeCustomerTypeV6812,
@@ -439,7 +442,10 @@ function sanitizeCustomerProfileForOutput(doc = {}, { scope = 'self', actorEmail
   const customerType = normalizeCustomerType(doc.customerType);
   const activationStatus = resolveActivationStatus({ ...doc, customerType });
   const activationStatusLabel = CRM_ACTIVATION_LABELS_VI[activationStatus] || '';
-  const srcNorm = normalizeCrmSourceFields(link?.sourceChannel || doc.sourceChannel || doc.sourceLabel || '', doc.sourceLabel || '');
+  const srcNorm = normalizeCrmSourceFields(
+    link?.customerSource || link?.sourceChannel || doc.customerSource || doc.sourceChannel || doc.sourceLabel || '',
+    doc.sourceLabel || ''
+  );
   const primaryPhone = scope === 'all'
     ? (phones[0]?.raw || doc.phone || '')
     : (phones[0]?.raw || '');
@@ -472,6 +478,8 @@ function sanitizeCustomerProfileForOutput(doc = {}, { scope = 'self', actorEmail
     sourceLabel: srcNorm.label,
     sourceChannel: srcNorm.key,
     sourceChannelLabel: srcNorm.label,
+    customerSource: srcNorm.key,
+    customerSourceLabel: srcNorm.label,
     companyName: doc.companyName || '',
     taxCode: doc.taxCode || '',
     notes: scope === 'all' ? (doc.notes || '') : (doc.createdBy === actorEmail ? (doc.notes || '') : ''),
@@ -854,7 +862,16 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
   const roBlock = await assertCrmWritable(actor, crmAccess, corsHeaders);
   if (roBlock) return roBlock;
   const src = (body?.customer && typeof body.customer === 'object') ? body.customer : body;
-  const customerType = normalizeCustomerType(src?.customerType);
+  const strictRequired = Boolean(body?.strictRequired === true || src?.strictRequired === true);
+  const rawCustomerType = sanitizeOpsText(src?.customerType ?? '', 40);
+  if (strictRequired && !rawCustomerType) {
+    return crmJson(
+      { ok: false, error: 'CUSTOMER_TYPE_REQUIRED', message: 'Vui lòng chọn Loại khách hàng.' },
+      400,
+      corsHeaders
+    );
+  }
+  const customerType = normalizeCustomerType(rawCustomerType);
   const aliasInput = sanitizeOpsText(src?.aliasName || src?.defaultGuestRepName || src?.name || '', 120);
   const officialInput = sanitizeOpsText(src?.officialName || src?.defaultGuestRepName || src?.name || src?.ctvName || aliasInput, 120);
   const ctvName = sanitizeOpsText(src?.ctvName || '', 120);
@@ -862,7 +879,46 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
   const phone = normalizeVnPhone(src?.phone || '');
   const phoneDigits = extractPhoneDigits(phone);
   const birthDate = sanitizeBirthDate(src?.birthDate || src?.dob || '');
-  const normSrc = normalizeCrmSourceFields(src?.sourceChannel || src?.sourceLabel || '', '');
+  const rawSourceInput = src?.customerSource ?? src?.sourceChannel ?? src?.sourceLabel ?? body?.customerSource ?? '';
+
+  if (strictRequired) {
+    if (!aliasInput && !officialInput && !ctvName) {
+      return crmJson(
+        { ok: false, error: 'CUSTOMER_NAME_REQUIRED', message: 'Vui lòng nhập tên khách hàng.' },
+        400,
+        corsHeaders
+      );
+    }
+    if (phoneDigits.length < 8) {
+      return crmJson(
+        { ok: false, error: 'CUSTOMER_PHONE_REQUIRED', message: 'Vui lòng nhập số điện thoại hợp lệ (tối thiểu 8 chữ số).' },
+        400,
+        corsHeaders
+      );
+    }
+    if (!String(rawSourceInput || '').trim()) {
+      return crmJson(
+        { ok: false, error: 'CUSTOMER_SOURCE_REQUIRED', message: 'Vui lòng chọn Nguồn khách hàng (bắt buộc).' },
+        400,
+        corsHeaders
+      );
+    }
+    const strictSrcKey = getStrictOrderCustomerSourceKey(rawSourceInput);
+    if (!strictSrcKey) {
+      return crmJson(
+        { ok: false, error: 'INVALID_CUSTOMER_SOURCE', message: 'Nguồn khách hàng không hợp lệ. Vui lòng chọn 1 trong 6 nguồn chuẩn.' },
+        400,
+        corsHeaders
+      );
+    }
+  }
+
+  const normSrc = strictRequired
+    ? (() => {
+        const k = getStrictOrderCustomerSourceKey(rawSourceInput);
+        return { key: k, label: CRM_CUSTOMER_SOURCE_LABELS[k] || normalizeCrmCustomerSource(k) };
+      })()
+    : normalizeCrmSourceFields(rawSourceInput, '');
   const sourceLabel = normSrc.label;
   const sourceChannel = normSrc.key;
 
@@ -1062,6 +1118,8 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
         sourceLabel,
         sourceChannel,
         sourceChannelLabel: sourceLabel,
+        customerSource: sourceChannel,
+        customerSourceLabel: sourceLabel,
         dataEnv,
         createdAt: nowIso,
         updatedAt: nowIso
@@ -1105,6 +1163,8 @@ async function handleCreate(env, saToken, actor, crmAccess, body, dataEnv, fetch
       activationStatus,
       sourceChannel,
       sourceLabel,
+      customerSource: sourceChannel,
+      customerSourceLabel: sourceLabel,
       companyName: sanitizeOpsText(src?.companyName || '', 160),
       taxCode: sanitizeOpsText(src?.taxCode || '', 32),
       notes: sanitizeOpsText(src?.notes || '', 1000),
@@ -1638,6 +1698,7 @@ async function handleCrmList(env, saToken, actor, crmAccess, body, dataEnv, fetc
     dataEnv,
     scope: crmAccess.scope,
     sourceOptions: CRM_CUSTOMER_SOURCES_T31,
+    customerSourceOptions6: CRM_CUSTOMER_SOURCES_6_T35,
     activationOptions: CRM_ACTIVATION_OPTIONS_J02,
     customers: items,
     total,
@@ -2590,10 +2651,15 @@ async function handleUpdate(env, saToken, actor, crmAccess, body, dataEnv, fetch
       next.defaultGuestRepName = cleanName;
     }
     if (patch.birthDate !== undefined) next.birthDate = sanitizeBirthDate(patch.birthDate);
-    if (patch.sourceLabel !== undefined || patch.sourceChannel !== undefined) {
-      const normSrc = normalizeCrmSourceFields(patch.sourceChannel || patch.sourceLabel || '', cur.sourceChannel || '');
+    if (patch.sourceLabel !== undefined || patch.sourceChannel !== undefined || patch.customerSource !== undefined) {
+      const normSrc = normalizeCrmSourceFields(
+        patch.customerSource || patch.sourceChannel || patch.sourceLabel || '',
+        cur.customerSource || cur.sourceChannel || ''
+      );
       next.sourceChannel = normSrc.key;
       next.sourceLabel = normSrc.label;
+      next.customerSource = normSrc.key;
+      next.customerSourceLabel = normSrc.label;
     }
     if (patch.phone !== undefined && (crmAccess.scope === 'all' || !isVerifiedCtv)) {
       const normP = normalizeVnPhone(patch.phone);

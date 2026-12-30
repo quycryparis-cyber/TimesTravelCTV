@@ -1400,6 +1400,22 @@ const INV_SHORT_REV = Object.freeze({
   J: 'rejected',
   W: 'withdrawn'
 });
+const CUSTOMER_SOURCE_SHORT_MAP = Object.freeze({
+  company: 'c',
+  personal: 'p',
+  online_web: 'w',
+  tiktok: 't',
+  fanpage: 'f',
+  zalo_oa: 'z'
+});
+const CUSTOMER_SOURCE_SHORT_REV = Object.freeze({
+  c: 'company',
+  p: 'personal',
+  w: 'online_web',
+  t: 'tiktok',
+  f: 'fanpage',
+  z: 'zalo_oa'
+});
 const COMMENT_EDIT_SHORT_MAP = Object.freeze({ open: 'O', submitted_recheck: 'S', resolved: 'R' });
 const COMMENT_EDIT_SHORT_REV = Object.freeze({ O: 'open', S: 'submitted_recheck', R: 'resolved' });
 const INDEX_UTF8_ENC = new TextEncoder();
@@ -1496,7 +1512,9 @@ export function computeNextPaymentDueDate(order = {}) {
       .filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s.dueDate) && s.status !== 'cancelled' && s.status !== 'voided')
       .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 
-    let paidPool = coveredPaid;
+    let paidPool = String(order.paymentScheduleBasis || '').trim().toLowerCase() === 'remaining_payable'
+      ? 0
+      : coveredPaid;
     for (const s of activeRows) {
       if (s.status === 'paid' || s.status === 'completed') {
         if (s.amountVnd > 0) paidPool = Math.max(0, paidPool - s.amountVnd);
@@ -1623,6 +1641,12 @@ export function encodeOrderIndexEntry(order = {}) {
   const pdCompact = pdIso ? pdIso.replace(/-/g, '') : '';
   if (/^\d{8}$/.test(pdCompact)) entry.pd = pdCompact;
 
+  // M35.15 / M35.17: Sparse 1-char order customerSource (NEVER emits for legacy empty orders)
+  const ordSrcKey = getStrictOrderCustomerSourceKey(order.customerSource || '');
+  if (ordSrcKey && CUSTOMER_SOURCE_SHORT_MAP[ordSrcKey]) {
+    entry.sr = CUSTOMER_SOURCE_SHORT_MAP[ordSrcKey];
+  }
+
   // Hard UTF-8 <= 335B cap guard (trims non-key display text gracefully on worst-case multi-byte Vietnamese)
   let serialized = JSON.stringify(entry);
   if (INDEX_UTF8_ENC.encode(serialized).length > 335) {
@@ -1689,6 +1713,8 @@ export function decodeOrderIndexEntry(raw) {
   const cancelledHotelCheckIns = e.xd
     ? decodeHotelCheckInDeltas(checkInIso, e.xd).filter((d, idx) => !(checkInIso && idx === 0 && !String(e.xd).split(',').includes('0')))
     : [];
+  const customerSource = CUSTOMER_SOURCE_SHORT_REV[e.sr] || '';
+  const customerSourceLabel = customerSource ? (CRM_CUSTOMER_SOURCE_LABELS[customerSource] || '') : '';
   return {
     orderCode: e.c,
     orderType: typeMap[e.t] || OPS_ORDER_TYPES.BOOKING,
@@ -1697,6 +1723,8 @@ export function decodeOrderIndexEntry(raw) {
     guestRepName: e.g || '',
     guestPhone: e.ph || '',
     ctvName: e.ctv || '',
+    customerSource,
+    customerSourceLabel,
     salesEmail: e.s || '',
     salesName: e.sn || '',
     salesStaffId: e.sid || '',
@@ -5949,16 +5977,30 @@ export function formatOrderStatusVi(status) {
   return sanitizeOpsText(raw, 60);
 }
 
-// 2. Canonical 7 CRM Customer Sources (M08 — strips 'outside_web' from CRM; Loyalty outside_web untouched)
+// 2. Canonical 7 CRM Customer Sources (T31 M08, labels standardized in T35 M35.15/M35.17 — strips 'outside_web' from CRM)
 export const CRM_CUSTOMER_SOURCES_T31 = Object.freeze([
   Object.freeze({ key: 'all', label: 'Tất cả' }),
   Object.freeze({ key: 'company', label: 'Nguồn công ty' }),
   Object.freeze({ key: 'personal', label: 'Nguồn cá nhân' }),
   Object.freeze({ key: 'online_web', label: 'Nguồn online (từ Web)' }),
   Object.freeze({ key: 'tiktok', label: 'Nguồn TikTok' }),
-  Object.freeze({ key: 'fanpage', label: 'Nguồn FanPage' }),
-  Object.freeze({ key: 'zalo_oa', label: 'Zalo OA' })
+  Object.freeze({ key: 'fanpage', label: 'Nguồn Fanpage' }),
+  Object.freeze({ key: 'zalo_oa', label: 'Nguồn Zalo OA' })
 ]);
+
+// Canonical 6 Customer Sources (NO 'all') for Order Create/Edit & Customer Create modals (T35 M35.15/M35.17)
+export const CRM_CUSTOMER_SOURCES_6_T35 = Object.freeze([
+  Object.freeze({ key: 'company', label: 'Nguồn công ty' }),
+  Object.freeze({ key: 'personal', label: 'Nguồn cá nhân' }),
+  Object.freeze({ key: 'online_web', label: 'Nguồn online (từ Web)' }),
+  Object.freeze({ key: 'tiktok', label: 'Nguồn TikTok' }),
+  Object.freeze({ key: 'fanpage', label: 'Nguồn Fanpage' }),
+  Object.freeze({ key: 'zalo_oa', label: 'Nguồn Zalo OA' })
+]);
+
+export const VALID_ORDER_CUSTOMER_SOURCE_KEYS = Object.freeze(
+  CRM_CUSTOMER_SOURCES_6_T35.map((s) => s.key)
+);
 
 export const CRM_CUSTOMER_SOURCE_LABELS = Object.freeze({
   all: 'Tất cả',
@@ -5966,8 +6008,8 @@ export const CRM_CUSTOMER_SOURCE_LABELS = Object.freeze({
   personal: 'Nguồn cá nhân',
   online_web: 'Nguồn online (từ Web)',
   tiktok: 'Nguồn TikTok',
-  fanpage: 'Nguồn FanPage',
-  zalo_oa: 'Zalo OA'
+  fanpage: 'Nguồn Fanpage',
+  zalo_oa: 'Nguồn Zalo OA'
 });
 
 function foldCrmSourceToken(raw) {
@@ -6027,6 +6069,29 @@ export function normalizeCrmCustomerSource(raw, { returnKey = false, defaultKey 
   const key = getCrmCustomerSourceKey(raw, defaultKey);
   if (returnKey) return key;
   return CRM_CUSTOMER_SOURCE_LABELS[key] || CRM_CUSTOMER_SOURCE_LABELS.personal;
+}
+
+/**
+ * M35.15 / M35.17: Strict Order Customer Source key resolver.
+ * NEVER auto-assigns 'personal' to empty/null/undefined/legacy 'outside_web'/'all' values!
+ * Returns one of the 6 canonical keys or ''.
+ */
+export function getStrictOrderCustomerSourceKey(raw) {
+  const f = foldCrmSourceToken(raw);
+  if (!f || f === 'all' || f === 'tat ca' || f === 'outside web' || f === 'ngoai web') return '';
+  const key = getCrmCustomerSourceKey(raw, '');
+  if (!key || key === 'all') return '';
+  return VALID_ORDER_CUSTOMER_SOURCE_KEYS.includes(key) ? key : '';
+}
+
+/**
+ * M35.15 / M35.17: Preserves '' for legacy orders without customerSource.
+ * Pass { returnKey: true } to get canonical key (or ''), default returns Vietnamese label (or '').
+ */
+export function normalizeOrderCustomerSourcePreserveEmpty(raw, { returnKey = false } = {}) {
+  const key = getStrictOrderCustomerSourceKey(raw);
+  if (returnKey) return key;
+  return key ? (CRM_CUSTOMER_SOURCE_LABELS[key] || '') : '';
 }
 
 // 3. M01 & M09 Single Source of Truth: Complete NET + CRM Order Contribution + Aggregator
