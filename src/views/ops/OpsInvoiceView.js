@@ -1391,7 +1391,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
         companyName,
         companyAddress,
         buyerEmail,
-        ...(requestedInvoiceAmount > 0 ? { requestedInvoiceAmount } : {}),
+        ...(requestedInvoiceAmount > 0 ? { requestedInvoiceAmount, requestedAmount: requestedInvoiceAmount } : {}),
         invoiceContent,
         note,
         verificationStatus: formState.verificationStatus === 'verified_gdt' ? 'verified_gdt' : 'unverified_manual',
@@ -3010,9 +3010,24 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
       exportBtn.addEventListener('click', handleExportVatExcel2Tabs);
       actionsCol.appendChild(exportBtn);
     }
+    const invPerms = actor?.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+    const hasExplicitVatRequestPerm = Boolean(
+      actor?.canRequestVatInvoice === true
+      || invPerms.canRequestVatInvoice === true
+      || invPerms.col_BX === true
+      || actor?.canManageVatInvoice === true
+      || invPerms.canManageVatInvoice === true
+      || invPerms.col_BK === true
+    );
+    const explicitlyDeniedVatRequest = Boolean(
+      !isAccountant
+      && !actor?.isSuperAdmin
+      && !actor?.isFounderViewer
+      && (actor?.canRequestVatInvoice === false || invPerms.canRequestVatInvoice === false || invPerms.col_BX === false)
+    );
     const canRequestVat75 = (isCheckboxRbacSource(actor?.rbacSource) && !actor?.pilotPersonaActive)
-      ? Boolean(actor.canRequestVatInvoice === true || actor.canManageVatInvoice === true)
-      : true;
+      ? hasExplicitVatRequestPerm
+      : (isPaymentAccountant ? hasExplicitVatRequestPerm : !explicitlyDeniedVatRequest);
     const refreshBtn = el(doc, 'button', 'ops-btn ops-btn-neutral ops-btn-sm', 'Làm mới');
     refreshBtn.type = 'button';
     refreshBtn.disabled = loading || busy;
@@ -3020,6 +3035,7 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     if (canRequestVat75) {
       const toggleFormBtn = el(doc, 'button', 'ops-btn ops-fin-btn-terracotta ops-btn-sm', formExpanded ? 'Thu gọn form VAT' : '+ Yêu cầu xuất VAT');
       toggleFormBtn.type = 'button';
+      toggleFormBtn.setAttribute('data-action', 'toggle-vat-request-form');
       toggleFormBtn.addEventListener('click', () => {
         formExpanded = !formExpanded;
         render();
@@ -3035,7 +3051,17 @@ export async function renderOpsInvoiceView(hostEl, ctx = {}, params = {}) {
     if (isPaymentAccountant) {
       const roPay = el(doc, 'div', 'ops-fin-readonly-strip');
       roPay.setAttribute('data-readonly-finance', 'true');
-      roPay.append(createInvIconSvg(doc, 'lock'), el(doc, 'span', '', 'Kế toán Thanh toán không có quyền phát hành hóa đơn VAT'));
+      roPay.append(
+        createInvIconSvg(doc, 'lock'),
+        el(
+          doc,
+          'span',
+          '',
+          canRequestVat75
+            ? 'Kế toán Thanh toán được gửi và chỉnh sửa yêu cầu xuất VAT (không có quyền phát hành hóa đơn VAT)'
+            : 'Kế toán Thanh toán không có quyền phát hành hóa đơn VAT'
+        )
+      );
       container.appendChild(roPay);
     } else if (!isAccountant && (actor?.isSuperAdmin || actor?.isFounderViewer || actor?.isManager)) {
       const ro = el(doc, 'div', 'ops-fin-readonly-strip');

@@ -1070,10 +1070,30 @@ function isProductOrCtvActor(actor) {
   );
 }
 
+function hasVatRequestPermissionUi(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  return Boolean(
+    actor.canRequestVatInvoice === true
+    || perms.canRequestVatInvoice === true
+    || perms.col_BX === true
+  );
+}
+
+function hasVatManagePermissionUi(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  const perms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+  return Boolean(
+    actor.canManageVatInvoice === true
+    || perms.canManageVatInvoice === true
+    || perms.col_BK === true
+  );
+}
+
 export function canAccessFinanceSubTab(subTab, actor) {
   const k = String(subTab || '').toLowerCase();
   if (actor && isCheckboxRbacSourceUi(actor.rbacSource) && !actor.pilotPersonaActive) {
-    if (k === 'invoices' || k === 'vat') return Boolean(actor.canManageVatInvoice === true || actor.canRequestVatInvoice === true);
+    if (k === 'invoices' || k === 'vat') return Boolean(hasVatManagePermissionUi(actor) || hasVatRequestPermissionUi(actor));
     if (k === 'reconcile') return Boolean(actor.canCollectReconcile === true || actor.canClassifyCashflow === true);
     if (k === 'commission_payouts') return actor.canManagePaymentUnc === true;
     if (k === 'commissions') return Boolean(actor.canApproveCommission === true || actor.canCreateEditOrder === true || actor.canViewPersonalReports === true);
@@ -1113,7 +1133,7 @@ export function canAccessFinanceSubTab(subTab, actor) {
     return k === 'invoices' || k === 'vat';
   }
   if (accSubrole === 'accountant_payment') {
-    if (k === 'invoices' || k === 'vat') return Boolean(actor?.canRequestVatInvoice === true || actor?.canManageVatInvoice === true);
+    if (k === 'invoices' || k === 'vat') return Boolean(hasVatRequestPermissionUi(actor) || hasVatManagePermissionUi(actor));
     if (k === 'commissions') return Boolean(actor?.canCreateEditOrder === true || actor?.canViewPersonalReports === true);
     return k === 'vouchers' || k === 'congno' || k === 'debts' || k === 'commission_payouts';
   }
@@ -1324,7 +1344,8 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
         || actor.canSendSupplierEmail === true
         || actor.canManagePaymentUnc === true
         || actor.canManageVatInvoice === true
-        || actor.canRequestVatInvoice === true
+        || hasVatRequestPermissionUi(actor)
+        || hasVatManagePermissionUi(actor)
         || actor.canCreateReceiptVoucher === true
         || actor.canCreatePaymentVoucher === true
         || actor.canCollectReconcile === true
@@ -1354,8 +1375,8 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
         || actor.canClassifyCashflow === true
         || actor.canCollectReconcile === true
         || actor.canManagePaymentUnc === true
-        || actor.canManageVatInvoice === true
-        || actor.canRequestVatInvoice === true
+        || hasVatManagePermissionUi(actor)
+        || hasVatRequestPermissionUi(actor)
         || actor.canApproveDisbursement === true
         || actor.canManageSupplierFundDeposit === true
         || actor.canManageSupplierVouchers === true
@@ -1389,7 +1410,7 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
     if ((r === 'quick-order' || r === 'create-order') && actor?.canCreateEditOrder === true) return true;
     if (r === 'email-preview' && (actor?.canSendSupplierEmail === true || actor?.canCreateEditOrder === true)) return true;
     if (r === 'gmail-connect' && (actor?.canSendSupplierEmail === true || actor?.canUseAiGmail === true)) return true;
-    if ((r === 'invoices' || r === 'vat') && (actor?.canRequestVatInvoice === true || actor?.canManageVatInvoice === true)) return true;
+    if ((r === 'invoices' || r === 'vat') && (hasVatRequestPermissionUi(actor) || hasVatManagePermissionUi(actor))) return true;
     return (
       r === 'dashboard'
       || r === 'orders'
