@@ -452,7 +452,8 @@ test('v6.11.34 [TC03] OpsOrderDetailView: 6 rows (Sales/Manager/CEO) vs 8 rows (
   assert.equal(envMob.host.querySelector('[data-field="accountingNote"]').readOnly, true, 'Locked order MUST make accountingNote readOnly');
   const mobFin = envMob.host.querySelector('[data-m01-finance-card="true"]');
   assert.ok(mobFin.querySelector('[data-m01-status-pill="mobile-finance-card"]'));
-  assert.equal(mobFin.querySelector('[data-m01-fin-row="remaining_receivable"]'), null, 'Mobile Finance card must NOT duplicate Còn phải thu');
+  assert.equal(envMob.host.querySelectorAll('[data-m01-fin-row="remaining_receivable"]').length, 1, 'Mobile order detail must NOT duplicate Còn phải thu');
+  assert.ok(mobFin.querySelector('[data-m01-fin-row="remaining_receivable"]'), 'Mobile Tổng đơn card renders single Còn phải thu');
   assert.ok(envMob.host.querySelector('[data-m01-mobile-sticky-bar="true"]'));
   cleanupMob();
   await envMob.win.happyDOM.close();

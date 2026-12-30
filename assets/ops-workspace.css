@@ -6159,14 +6159,14 @@ body.tt-ops-modal-open,
 
 :where(#tt-ops-root) .ops-od-v32-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 336px;
+  grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr);
   gap: 18px;
   align-items: start;
 }
 
 :where(#tt-ops-root) .ops-od-v32-layout.is-mobile {
   grid-template-columns: minmax(0, 1fr);
-  padding-bottom: 88px;
+  padding-bottom: 8px;
 }
 
 :where(#tt-ops-root) .ops-od-v32-main-col,
@@ -6498,16 +6498,16 @@ body.tt-ops-modal-open,
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  background: #F2F5F3;
+  background: #EEF6F1;
   border-radius: 10px;
   padding: 10px 14px;
   font-size: 13.5px;
-  color: #52606D;
+  color: #3F594F;
   font-variant-numeric: tabular-nums;
 }
 
 :where(#tt-ops-root) .ops-od-v32-subtotal-val {
-  color: #111827;
+  color: #133A2E;
   font-size: 15px;
   font-weight: 800;
   white-space: nowrap;
@@ -6677,8 +6677,7 @@ body.tt-ops-modal-open,
 
 @media (min-width: 1024px) {
   :where(#tt-ops-root) .ops-od-v32-side-col {
-    position: sticky;
-    top: 16px;
+    position: static;
   }
 }
 
@@ -7609,11 +7608,6 @@ body.tt-ops-modal-open,
 }
 
 @media (max-width: 768px) {
-  :where(#tt-ops-root) .ops-od-v32-svc-r1.is-direct-edit {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-  }
-
   :where(#tt-ops-root) .ops-od-v32-card-body,
   :where(#tt-ops-root) .ops-od-v32-svc-body {
     padding: 12px 13px;
@@ -7659,5 +7653,469 @@ body.tt-ops-modal-open,
   :where(#tt-ops-root) .ops-pay-sched-footer {
     justify-content: flex-end;
     padding-top: 8px;
+  }
+}
+
+/* ============================================================================
+ * v6.11.55 — Order Detail 1:1 Mockup (Mobile & Desktop) + Unified Sticky Save Bar
+ * ============================================================================ */
+
+:where(#tt-ops-root) .ops-od-m01-sticky-bar,
+:where(#tt-ops-root) .ops-od-v32-sticky-bar {
+  position: sticky;
+  bottom: -24px;
+  z-index: 120;
+  margin: 16px -14px -24px;
+  padding: 10px 14px;
+  background: #FFFFFF;
+  border-top: 1px solid #E5E7EB;
+  box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+:where(#tt-ops-root) .ops-od-m01-sticky-bar[hidden] {
+  display: none !important;
+}
+
+:where(#tt-ops-root) .ops-od-v55-dirty-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+:where(#tt-ops-root) .ops-od-v55-dirty-status.is-dirty {
+  color: #B45309;
+}
+
+:where(#tt-ops-root) .ops-od-v55-dirty-status.is-clean {
+  color: #047857;
+}
+
+:where(#tt-ops-root) .ops-od-v55-dirty-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+:where(#tt-ops-root) .ops-od-v55-dirty-dot.is-dirty {
+  background: #D97706;
+}
+
+:where(#tt-ops-root) .ops-od-v55-dirty-dot.is-clean {
+  background: #10B981;
+}
+
+:where(#tt-ops-root) .ops-od-v55-save-btn {
+  background: #A3164B;
+  color: #FFFFFF;
+  min-height: 44px;
+  border-radius: 10px;
+  font-size: 14.5px;
+  font-weight: 800;
+  width: auto;
+  min-width: 180px;
+  padding: 10px 26px;
+}
+
+:where(#tt-ops-root) .ops-od-v55-save-btn:hover:not(:disabled) {
+  background: #88123E;
+}
+
+:where(#tt-ops-root) .ops-od-v55-save-btn.is-mobile {
+  flex: 1 1 auto;
+  max-width: 260px;
+  min-width: 150px;
+  min-height: 44px;
+  padding: 10px 18px;
+}
+
+:where(#tt-ops-root) .ops-od-v55-locked-bar {
+  width: 100%;
+}
+
+/* Customer card 2-col top row (Tên khách | Điện thoại) + compact collapsible CRM details */
+:where(#tt-ops-root) .ops-od-v55-cust-picker-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+:where(#tt-ops-root) .ops-od-v55-cust-top-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+:where(#tt-ops-root) .ops-od-v55-cust-more {
+  border-top: 1px dashed #E5ECE8;
+  padding-top: 6px;
+}
+
+:where(#tt-ops-root) .ops-od-v55-cust-more-sum {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #52606D;
+  cursor: pointer;
+  list-style: none;
+}
+
+:where(#tt-ops-root) .ops-od-v55-cust-more-sum::-webkit-details-marker {
+  display: none;
+}
+
+:where(#tt-ops-root) .ops-od-v55-cust-more[open] > .ops-od-v55-cust-more-sum svg {
+  transform: rotate(180deg);
+}
+
+:where(#tt-ops-root) .ops-od-v55-cust-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+}
+
+:where(#tt-ops-root) .ops-od-v55-cust-crm-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* Service header nights pill */
+:where(#tt-ops-root) .ops-od-v55-nights-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #E2F2EA;
+  color: #135D43;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Service Row 1: Date + CODE (+ Desktop ReadOnly Số đêm) */
+:where(#tt-ops-root) .ops-od-v55-drp-compact .tt-drp {
+  width: 100%;
+}
+
+:where(#tt-ops-root) .ops-od-v55-drp-compact .tt-drp-trigger {
+  width: 100%;
+  min-height: 38px;
+  border: 1px solid #D4DDD8;
+  border-radius: 10px;
+  padding: 7px 10px;
+  background: #F6F7F6;
+  color: #111827;
+  font-size: 13.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:where(#tt-ops-root) .ops-od-v55-drp-compact .tt-drp-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-od-v55-computed-nights {
+  background: #F4F6F5;
+  color: #1F2937;
+  font-weight: 700;
+}
+
+:where(#tt-ops-root) .ops-od-v55-pax-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* Room line & Surcharge blocks */
+:where(#tt-ops-root) .ops-od-v55-lines-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+:where(#tt-ops-root) .ops-od-v55-room-block,
+:where(#tt-ops-root) .ops-od-v55-surcharge-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+:where(#tt-ops-root) .ops-od-v55-room-block + .ops-od-v55-room-block,
+:where(#tt-ops-root) .ops-od-v55-room-block + .ops-od-v55-surcharge-block,
+:where(#tt-ops-root) .ops-od-v55-surcharge-block + .ops-od-v55-surcharge-block {
+  padding-top: 12px;
+  border-top: 1px dashed #E3EAE6;
+}
+
+:where(#tt-ops-root) .ops-od-v55-room-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+:where(#tt-ops-root) .ops-od-v55-room-name-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-od-v55-manual-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+:where(#tt-ops-root) .ops-od-v55-line-rm-btn {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #64748B;
+  font-size: 20px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+:where(#tt-ops-root) .ops-od-v55-line-rm-btn:hover {
+  background: #FEF2F2;
+  color: #B91C1C;
+}
+
+:where(#tt-ops-root) .ops-od-v55-select {
+  appearance: auto;
+  padding-right: 8px;
+}
+
+:where(#tt-ops-root) .ops-od-v55-room-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+:where(#tt-ops-root) .ops-od-v55-room-params {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+}
+
+:where(#tt-ops-root) .ops-od-v55-room-grid.is-non-hotel .ops-od-v55-room-params {
+  grid-template-columns: 72px;
+}
+
+:where(#tt-ops-root) .ops-od-v55-room-prices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+:where(#tt-ops-root) .ops-od-v55-room-prices.is-no-net {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:where(#tt-ops-root) .ops-od-v55-surcharge-grid {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+:where(#tt-ops-root) .ops-od-v55-surcharge-grid.is-no-net {
+  grid-template-columns: 76px minmax(0, 1fr);
+}
+
+:where(#tt-ops-root) .ops-od-v55-bed-split-host {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+:where(#tt-ops-root) .ops-od-v55-bed-split-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #F8FAF9;
+  border: 1px solid #E3EAE6;
+}
+
+:where(#tt-ops-root) .ops-od-v55-bed-split-head,
+:where(#tt-ops-root) .ops-od-v55-bed-split-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) minmax(0, 1fr) 32px;
+  gap: 6px;
+  align-items: center;
+}
+
+:where(#tt-ops-root) .ops-od-v55-bed-split-head {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #64748B;
+}
+
+:where(#tt-ops-root) .ops-od-v55-split-bed-btn {
+  align-self: flex-start;
+  font-size: 12px;
+}
+
+/* Add links row + Collapsible Email To/CC + Footer actions */
+:where(#tt-ops-root) .ops-od-v55-add-links-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+:where(#tt-ops-root) .ops-od-v55-svc-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #EDF2EF;
+}
+
+:where(#tt-ops-root) .ops-od-v32-email-collapse {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-od-v32-email-collapse[open] {
+  flex: 1 1 100%;
+}
+
+:where(#tt-ops-root) .ops-od-v32-email-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #52606D;
+  cursor: pointer;
+  list-style: none;
+  padding: 4px 0;
+}
+
+:where(#tt-ops-root) .ops-od-v32-email-summary::-webkit-details-marker {
+  display: none;
+}
+
+:where(#tt-ops-root) .ops-od-v32-email-collapse[open] > .ops-od-v32-email-summary svg {
+  transform: rotate(180deg);
+}
+
+:where(#tt-ops-root) .ops-od-v55-email-grid {
+  padding-top: 8px;
+}
+
+/* Mobile <= 767px exact mockup layout */
+@media (max-width: 767px) {
+  :where(#tt-ops-root) .ops-od-v32-svc-r1.is-direct-edit {
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  :where(#tt-ops-root) .ops-od-v55-nights-col {
+    display: none;
+  }
+
+  :where(#tt-ops-root) .ops-od-v55-cust-crm-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :where(#tt-ops-root) .ops-od-v55-svc-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  :where(#tt-ops-root) .ops-od-v32-email-collapse {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  :where(#tt-ops-root) .ops-od-v32-email-summary {
+    display: flex;
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+
+/* Desktop >= 768px exact mockup layout */
+@media (min-width: 768px) {
+  :where(#tt-ops-root) .ops-od-m01-sticky-bar,
+  :where(#tt-ops-root) .ops-od-v32-sticky-bar {
+    bottom: -36px;
+    margin: 18px -24px -36px;
+    padding: 12px 24px;
+  }
+
+  :where(#tt-ops-root) .ops-od-v32-svc-r1.is-direct-edit.is-range-service {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.15fr) minmax(88px, 0.7fr);
+    gap: 12px;
+  }
+
+  :where(#tt-ops-root) .ops-od-v32-svc-r1.is-direct-edit.is-single-date {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  :where(#tt-ops-root) .ops-od-v55-nights-col {
+    display: flex;
+  }
+
+  :where(#tt-ops-root) .ops-od-v55-room-grid {
+    display: grid;
+    grid-template-columns: 76px minmax(96px, 1fr) minmax(90px, 0.9fr) minmax(120px, 1.15fr) minmax(120px, 1.15fr);
+    gap: 10px;
+    align-items: start;
+  }
+
+  :where(#tt-ops-root) .ops-od-v55-room-grid.is-no-net {
+    grid-template-columns: 76px minmax(96px, 1fr) minmax(90px, 0.9fr) minmax(140px, 1.25fr);
+  }
+
+  :where(#tt-ops-root) .ops-od-v55-room-grid.is-non-hotel {
+    grid-template-columns: 76px minmax(120px, 1fr) minmax(120px, 1fr);
+  }
+
+  :where(#tt-ops-root) .ops-od-v55-room-grid.is-non-hotel.is-no-net {
+    grid-template-columns: 76px minmax(140px, 1fr);
+  }
+
+  :where(#tt-ops-root) .ops-od-v55-room-params,
+  :where(#tt-ops-root) .ops-od-v55-room-prices {
+    display: contents;
   }
 }
