@@ -816,13 +816,20 @@ export function detectLandtourPriceSchema(tour) {
  * - totalPax: total headcount INCLUDING free infants (e.g., 2 NL + 1 TE + 1 EB = 4).
  * - breakdownLines: concise human-readable breakdown for every row with qty > 0.
  */
-export function computeLandtourOrderTotals({ selections = [], markup = 0 } = {}) {
+export function computeLandtourOrderTotals({
+  selections = [],
+  markup = 0,
+  useDate = '',
+  tour = null,
+  tetSurchargeAlreadyApplied = false
+} = {}) {
   const safeMarkup = Math.max(0, Math.round(Number(markup) || 0));
   const list = Array.isArray(selections) ? selections : [];
 
   let ctvNetAcc = 0;
   let customerAcc = 0;
   let totalPax = 0;
+  let paidPaxCount = 0;
   let hasPriced = false;
   let hasUnpriced = false;
   const breakdownLines = [];
@@ -860,6 +867,7 @@ export function computeLandtourOrderTotals({ selections = [], markup = 0 } = {})
       continue;
     }
 
+    paidPaxCount += qty;
     const effAgency = (agencyParsed.amount !== null && agencyParsed.amount > 0)
       ? agencyParsed.amount
       : ((retailParsed.amount !== null && retailParsed.amount > 0) ? retailParsed.amount : null);
@@ -900,16 +908,46 @@ export function computeLandtourOrderTotals({ selections = [], markup = 0 } = {})
   }
 
   const canTotal = totalPax > 0 && hasPriced && !hasUnpriced;
+  const tetEval = (useDate || tour)
+    ? evaluateLandtourDateAndTetPricing({
+        tour,
+        useDate,
+        selections: list,
+        paidPaxCount,
+        baseTotalVnd: canTotal ? ctvNetAcc : null,
+        tetSurchargeAlreadyApplied
+      })
+    : null;
+
+  const isBlocked = Boolean(tetEval && tetEval.blocked);
+  const tetDelta = (tetEval && tetEval.isTetSurcharge && canTotal && !isBlocked)
+    ? tetEval.tetSurchargeAppliedDeltaVnd
+    : 0;
+  const finalCtvNet = (!isBlocked && canTotal) ? (ctvNetAcc + tetDelta) : null;
+  const finalCustomerQuote = (!isBlocked && canTotal) ? (customerAcc + tetDelta) : null;
 
   return {
-    ctvNetTotal: canTotal ? ctvNetAcc : null,
-    customerQuoteTotal: canTotal ? customerAcc : null,
+    ctvNetTotal: finalCtvNet,
+    customerQuoteTotal: finalCustomerQuote,
+    baseCtvNetTotal: canTotal ? ctvNetAcc : null,
+    baseCustomerQuoteTotal: canTotal ? customerAcc : null,
     markupAppliedToCtv: 0,
     markupPerPax: safeMarkup,
     totalPax,
+    paidPaxCount,
     breakdownLines,
     breakdownItems,
-    hasUnpricedSelection: hasUnpriced
+    hasUnpricedSelection: hasUnpriced,
+    discontinued: Boolean(tetEval?.discontinued),
+    tetBlocked: Boolean(tetEval?.isTetBlackout),
+    blocked: isBlocked,
+    tetErrorCode: tetEval?.errorCode || '',
+    tetMessage: tetEval?.message || '',
+    tetSurchargeApplied: Boolean(tetEval?.isTetSurcharge && (tetDelta > 0 || tetSurchargeAlreadyApplied)),
+    tetSurchargePerPaxVnd: tetEval?.surchargePerPaxVnd || 0,
+    tetChargeablePax: tetEval?.isTetSurcharge ? (tetEval.chargeablePax || 0) : 0,
+    tetSurchargeTotalVnd: tetEval?.tetSurchargeTotalVnd || 0,
+    tetSurchargeNotice: tetEval?.surchargeNotice || ''
   };
 }
 
@@ -1106,4 +1144,613 @@ export function normalizeCanonicalLandtourBlocks(lt) {
     childPolicy: splitCleanLandtourBlockLines(rec.childPolicy),
     surcharges: splitCleanLandtourBlockLines(rec.surcharges)
   };
+}
+
+/* ============================================================================
+ * v6.11.62 (Thẻ 35 — M35.04): Single Source of Truth for 2027 Da Nang Landtours
+ * - Tet 2027 blackout dates: 2027-02-05 & 2027-02-06 (hard block booking)
+ * - Tet 2027 surcharge dates: 2027-02-07 & 2027-02-08 (+50,000 VND / paid pax NL & TE, 0 VND free infants, 0 double-apply)
+ * - Discontinued tour detection (HẾT HIỆU LỰC – NGỪNG BÁN, active === false, INACTIVE) keeping 7/7 canonical history
+ * - Canonical 2027 parser for Sheet tab 'LAND TOUR ĐÀ NẴNG' (gid=878309545, A5:D120) & _WEB_LANDTOUR_SYNC row builder
+ * ============================================================================ */
+
+export const LANDTOUR_TET_2027_BLACKOUT_DATES = Object.freeze(['2027-02-05', '2027-02-06']);
+export const LANDTOUR_TET_2027_SURCHARGE_DATES = Object.freeze(['2027-02-07', '2027-02-08']);
+export const LANDTOUR_TET_2027_SURCHARGE_PER_PAX_VND = 50000;
+export const LANDTOUR_TET_2027_BLACKOUT_MESSAGE = 'Không nhận khách ngày 05–06/02/2027 (nghỉ Tết)';
+export const LANDTOUR_TET_2027_SURCHARGE_LABEL = 'Phụ thu Tết 07–08/02/2027 (+50.000đ/khách NL & TE)';
+export const LANDTOUR_DISCONTINUED_MESSAGE = 'Chương trình tour đã hết hiệu lực – ngừng bán mới (chỉ lưu lịch sử).';
+export const LANDTOUR_DISCONTINUED_IDS = Object.freeze(['lt-59259559f13a']);
+
+export const DISCONTINUED_LANDTOUR_MARKER_RE =
+  /h[ếe]t\s*hi[ệe]u\s*l[ựự]c\s*[-–—:,·\s]*ng[ừu]ng\s*b[áa]n|ng[ừu]ng\s*b[áa]n\s*m[ớo]i|kh[ôo]ng\s*nh[ậa]n\s*kh[áa]ch\s*v[àa]\s*kh[ôo]ng\s*hi[ểe]n\s*th[ịi]/iu;
+
+const ISO_CALENDAR_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DMY_CALENDAR_RE = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/;
+
+function isValidCalendarYmd(y, m, d) {
+  if (y < 2000 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+export function normalizeLandtourIsoDate(raw) {
+  const s = String(raw || '').normalize('NFC').trim();
+  if (!s) return '';
+  const isoM = ISO_CALENDAR_RE.exec(s.slice(0, 10));
+  if (isoM) {
+    const y = Number(isoM[1]);
+    const m = Number(isoM[2]);
+    const d = Number(isoM[3]);
+    return isValidCalendarYmd(y, m, d) ? `${isoM[1]}-${isoM[2]}-${isoM[3]}` : '';
+  }
+  const dmyM = DMY_CALENDAR_RE.exec(s);
+  if (dmyM) {
+    const d = Number(dmyM[1]);
+    const m = Number(dmyM[2]);
+    const y = Number(dmyM[3]);
+    return isValidCalendarYmd(y, m, d)
+      ? `${String(y)}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+      : '';
+  }
+  return '';
+}
+
+export function extractLandtourIsoDatesFromText(raw) {
+  const s = String(raw || '').normalize('NFC').trim();
+  if (!s) return [];
+  const out = [];
+  const push = (iso) => {
+    if (iso && !out.includes(iso)) out.push(iso);
+  };
+  const direct = normalizeLandtourIsoDate(s);
+  if (direct) push(direct);
+  for (const m of s.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) {
+    push(normalizeLandtourIsoDate(m[0]));
+  }
+  for (const m of s.matchAll(/\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})\b/g)) {
+    push(normalizeLandtourIsoDate(m[0]));
+  }
+  return out;
+}
+
+export function isLandtourDiscontinued(tour) {
+  if (!tour || typeof tour !== 'object') return false;
+  if (tour.active === false || tour.discontinued === true || tour.sellable === false) return true;
+  const st = String(tour.status || '').normalize('NFC').trim().toUpperCase();
+  if (st === 'INACTIVE' || st === 'DISCONTINUED' || st === 'ARCHIVED' || st === 'DELETED_ON_WEB') return true;
+  const notesJoined = [
+    Array.isArray(tour.notes) ? tour.notes.join('\n') : String(tour.notes || ''),
+    String(tour.statusNote || ''),
+    String(tour.discontinuedReason || ''),
+    String(tour.validPeriod || '')
+  ].filter(Boolean).join('\n');
+  if (notesJoined && DISCONTINUED_LANDTOUR_MARKER_RE.test(notesJoined)) return true;
+  return false;
+}
+
+export function getDefaultLandtourTet2027Rules() {
+  return {
+    blackoutDates: [...LANDTOUR_TET_2027_BLACKOUT_DATES],
+    surchargeDates: [...LANDTOUR_TET_2027_SURCHARGE_DATES],
+    surchargePerPaxVnd: LANDTOUR_TET_2027_SURCHARGE_PER_PAX_VND,
+    appliesTo: ['adult', 'child'],
+    excludeFreeInfants: true,
+    blackoutMessage: LANDTOUR_TET_2027_BLACKOUT_MESSAGE
+  };
+}
+
+export function parseLandtourTetRulesFromNotes(rawNotes, { fallbackDefaults = true } = {}) {
+  const text = Array.isArray(rawNotes) ? rawNotes.join('\n') : String(rawNotes || '');
+  const norm = text.normalize('NFC');
+  const hasTetBlackoutText = /kh[ôo]ng\s*nh[ậa]n\s*kh[áa]ch[^\n]*0?5\s*[-–—]\s*0?6\s*[/.-]\s*0?2\s*[/.-]\s*2027/iu.test(norm);
+  const hasTetSurchargeText = /ph[ụu]\s*thu[^\n]*50[.,]?000[^\n]*0?7\s*[-–—]\s*0?8\s*[/.-]\s*0?2\s*[/.-]\s*2027|0?7\s*[-–—]\s*0?8\s*[/.-]\s*0?2\s*[/.-]\s*2027[^\n]*50[.,]?000/iu.test(norm);
+  if (hasTetBlackoutText || hasTetSurchargeText || fallbackDefaults) {
+    return getDefaultLandtourTet2027Rules();
+  }
+  return null;
+}
+
+/**
+ * Single Source of Truth for Landtour 2027 Tet blackout, Tet surcharge & discontinued enforcement.
+ * - Blocks 2027-02-05 & 2027-02-06 with errorCode='TET_BLACKOUT_DATE'.
+ * - Blocks discontinued/INACTIVE tours with errorCode='LANDTOUR_DISCONTINUED'.
+ * - Applies +50,000 VND/pax for Adults & Children (excluding free infants) on 2027-02-07 & 2027-02-08.
+ * - Idempotent: when `tetSurchargeAlreadyApplied === true`, `tetSurchargeAppliedDeltaVnd === 0` (NEVER double-charged).
+ */
+export function evaluateLandtourDateAndTetPricing({
+  tour = null,
+  useDate = '',
+  selections = null,
+  adultCount = null,
+  childCount = null,
+  infantCount = null,
+  paidPaxCount = null,
+  baseTotalVnd = null,
+  tetSurchargeAlreadyApplied = false
+} = {}) {
+  void infantCount;
+  const discontinued = Boolean(tour && isLandtourDiscontinued(tour));
+  const candidates = extractLandtourIsoDatesFromText(useDate);
+  const isoDate = candidates[0] || '';
+
+  const rules = (tour && tour.tetRules === null)
+    ? null
+    : (tour && tour.tetRules && typeof tour.tetRules === 'object'
+      ? {
+          blackoutDates: Array.isArray(tour.tetRules.blackoutDates)
+            ? tour.tetRules.blackoutDates.map(normalizeLandtourIsoDate).filter(Boolean)
+            : [...LANDTOUR_TET_2027_BLACKOUT_DATES],
+          surchargeDates: Array.isArray(tour.tetRules.surchargeDates)
+            ? tour.tetRules.surchargeDates.map(normalizeLandtourIsoDate).filter(Boolean)
+            : [...LANDTOUR_TET_2027_SURCHARGE_DATES],
+          surchargePerPaxVnd: Number.isFinite(Number(tour.tetRules.surchargePerPaxVnd))
+            ? Math.max(0, Math.round(Number(tour.tetRules.surchargePerPaxVnd)))
+            : LANDTOUR_TET_2027_SURCHARGE_PER_PAX_VND,
+          blackoutMessage: String(tour.tetRules.blackoutMessage || LANDTOUR_TET_2027_BLACKOUT_MESSAGE)
+        }
+      : getDefaultLandtourTet2027Rules());
+
+  let chargeablePax = 0;
+  if (Array.isArray(selections) && selections.length > 0) {
+    for (const row of selections) {
+      if (!row || typeof row !== 'object') continue;
+      const qty = Math.max(0, Math.floor(Number(row.qty || 0)));
+      if (qty <= 0) continue;
+      if (isExplicitFreeLandtourPrice(row)) continue;
+      chargeablePax += qty;
+    }
+  } else if (paidPaxCount !== null && paidPaxCount !== undefined && paidPaxCount !== '') {
+    chargeablePax = Math.max(0, Math.floor(Number(paidPaxCount) || 0));
+  } else if (adultCount !== null || childCount !== null) {
+    chargeablePax = Math.max(0, Math.floor(Number(adultCount || 0)))
+      + Math.max(0, Math.floor(Number(childCount || 0)));
+  }
+
+  const parsedBase = (baseTotalVnd !== null && baseTotalVnd !== undefined && baseTotalVnd !== '' && Number.isFinite(Number(baseTotalVnd)) && Number(baseTotalVnd) > 0)
+    ? Math.round(Number(baseTotalVnd))
+    : null;
+
+  if (discontinued) {
+    return {
+      ok: false,
+      blocked: true,
+      discontinued: true,
+      isoDate,
+      isTetBlackout: false,
+      isTetSurcharge: false,
+      surchargePerPaxVnd: 0,
+      chargeablePax,
+      tetSurchargeTotalVnd: 0,
+      tetSurchargeAppliedDeltaVnd: 0,
+      tetSurchargeAlreadyApplied: false,
+      baseTotalVnd: parsedBase,
+      finalTotalVnd: null,
+      errorCode: 'LANDTOUR_DISCONTINUED',
+      message: LANDTOUR_DISCONTINUED_MESSAGE,
+      surchargeNotice: ''
+    };
+  }
+
+  const blackoutHit = rules && candidates.find((d) => rules.blackoutDates.includes(d));
+  if (blackoutHit) {
+    return {
+      ok: false,
+      blocked: true,
+      discontinued: false,
+      isoDate: blackoutHit,
+      isTetBlackout: true,
+      isTetSurcharge: false,
+      surchargePerPaxVnd: 0,
+      chargeablePax,
+      tetSurchargeTotalVnd: 0,
+      tetSurchargeAppliedDeltaVnd: 0,
+      tetSurchargeAlreadyApplied: false,
+      baseTotalVnd: parsedBase,
+      finalTotalVnd: null,
+      errorCode: 'TET_BLACKOUT_DATE',
+      message: rules.blackoutMessage || LANDTOUR_TET_2027_BLACKOUT_MESSAGE,
+      surchargeNotice: ''
+    };
+  }
+
+  const surchargeHit = rules && candidates.find((d) => rules.surchargeDates.includes(d));
+  if (surchargeHit && rules.surchargePerPaxVnd > 0) {
+    const perPax = rules.surchargePerPaxVnd;
+    const surchargeTotal = chargeablePax * perPax;
+    const already = Boolean(tetSurchargeAlreadyApplied);
+    const delta = already ? 0 : surchargeTotal;
+    const finalTotal = parsedBase !== null ? parsedBase + delta : null;
+    const notice = chargeablePax > 0
+      ? `Phụ thu Tết (07–08/02/2027): +${formatPrice(perPax)}/khách NL & TE (em bé miễn phí không tính phụ thu) — tổng phụ thu: +${formatPrice(surchargeTotal)} (${chargeablePax} khách tính phí).`
+      : `Phụ thu Tết (07–08/02/2027): +${formatPrice(perPax)}/khách cho Người lớn & Trẻ em (em bé miễn phí không tính phụ thu).`;
+    return {
+      ok: true,
+      blocked: false,
+      discontinued: false,
+      isoDate: surchargeHit,
+      isTetBlackout: false,
+      isTetSurcharge: true,
+      surchargePerPaxVnd: perPax,
+      chargeablePax,
+      tetSurchargeTotalVnd: surchargeTotal,
+      tetSurchargeAppliedDeltaVnd: delta,
+      tetSurchargeAlreadyApplied: already,
+      baseTotalVnd: parsedBase,
+      finalTotalVnd: finalTotal,
+      errorCode: '',
+      message: '',
+      surchargeNotice: notice
+    };
+  }
+
+  return {
+    ok: true,
+    blocked: false,
+    discontinued: false,
+    isoDate,
+    isTetBlackout: false,
+    isTetSurcharge: false,
+    surchargePerPaxVnd: 0,
+    chargeablePax,
+    tetSurchargeTotalVnd: 0,
+    tetSurchargeAppliedDeltaVnd: 0,
+    tetSurchargeAlreadyApplied: false,
+    baseTotalVnd: parsedBase,
+    finalTotalVnd: parsedBase,
+    errorCode: '',
+    message: '',
+    surchargeNotice: ''
+  };
+}
+
+const CANONICAL_DN_PARSER_DEFS = Object.freeze([
+  { id: 'lt-53e9fce8a4ed', canonicalTitle: 'ĐÀ NẴNG – BÀ NÀ HILLS', freeInfantCondition: 'Dưới 1m', ensureFreeInfantRow: true, rx: /\bBA\s*NA\b/ },
+  { id: 'lt-59259559f13a', canonicalTitle: 'NGŨ HÀNH SƠN – RỪNG DỪA BẢY MẪU – PHỐ CỔ HỘI AN', freeInfantCondition: 'Dưới 1 tuổi', ensureFreeInfantRow: false, rx: /\bRUNG\s*DUA\b/ },
+  { id: 'lt-73ed46823fd7', canonicalTitle: 'LINH ỨNG – NGŨ HÀNH SƠN – HỘI AN', freeInfantCondition: '1–4 tuổi', ensureFreeInfantRow: false, rx: /\bLINH\s*UNG\b/ },
+  { id: 'lt-db1b04d7c908', canonicalTitle: 'ĐÀ NẴNG – SUỐI KHOÁNG THẦN TÀI', freeInfantCondition: 'Dưới 1m', ensureFreeInfantRow: true, rx: /\bTHAN\s*TAI\b/ },
+  { id: 'lt-95c77a8b5d80', canonicalTitle: 'ĐÀ NẴNG – CÙ LAO CHÀM', freeInfantCondition: 'Dưới 1 tuổi', ensureFreeInfantRow: false, rx: /\bCU\s*LAO\s*CHAM\b/ },
+  { id: 'lt-edd626bd7a73', canonicalTitle: 'ĐÀ NẴNG – NGŨ HÀNH SƠN – HỘI AN', freeInfantCondition: '1–4 tuổi', ensureFreeInfantRow: false, rx: /\bNGU\s*HANH\s*SON\b/ },
+  { id: 'lt-c323a92b6ee2', canonicalTitle: 'ĐÀ NẴNG – HUẾ', freeInfantCondition: '1–4 tuổi', ensureFreeInfantRow: false, rx: /\bHUE\b/ }
+]);
+
+function parseCanonicalValidSpanJs(raw) {
+  const s = String(raw || '').trim();
+  const m = s.match(/(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2,4}))?\s*[–—-]\s*(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})/);
+  if (!m) return { validFrom: '', validTo: '' };
+  const toYear = (y) => {
+    const n = Number(y);
+    return n < 100 ? 2000 + n : n;
+  };
+  const pad = (n) => String(Number(n)).padStart(2, '0');
+  const yTo = toYear(m[6]);
+  const yFrom = m[3] ? toYear(m[3]) : yTo;
+  return {
+    validFrom: `${yFrom}-${pad(m[2])}-${pad(m[1])}`,
+    validTo: `${yTo}-${pad(m[5])}-${pad(m[4])}`
+  };
+}
+
+function matchCanonicalDnTourHeader(rawTitle, row) {
+  const t = String(rawTitle || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  if (!t || t.length > 95) return null;
+  if (/^[•\-*\u2022\u25AA\u25CF+]/.test(t)) return null;
+  const otherColsNonEmpty = (row || []).slice(1, 4).some((c) => String(c || '').trim() !== '');
+  if (otherColsNonEmpty) return null;
+  if (t !== t.toUpperCase()) return null;
+  const f = foldAscii(t);
+  if (!f || /^(?:TIMES TRAVEL|BANG GIA|HIEU LUC|DA CHOT|DOI TUONG|ANH LICH TRINH|TOUR BAO GOM|GIA BAO GOM|BAO GOM|KHONG BAO GOM|GHI CHU|HET HIEU LUC)/.test(f)) {
+    return null;
+  }
+  for (const def of CANONICAL_DN_PARSER_DEFS) {
+    if (def.rx.test(f)) return def;
+  }
+  return null;
+}
+
+function cleanCanonicalNoteLine(rawLine) {
+  const cleaned = String(rawLine || '')
+    .normalize('NFC')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2606}-\u{27BF}\uFE0F]/gu, '')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  if (/(?:^|\W)net(?:t)?(?:\W|$)|gi[áa]\s*(?:v[ốo]n|nh[ậa]p)|wholesale|m[ậa]t\s*kh[ẩa]u|ng[âa]n\s*h[àa]ng|s[ốo]\s*t[àa]i\s*kho[ảa]n/iu.test(cleaned)) {
+    return '';
+  }
+  return cleaned.slice(0, 4000);
+}
+
+/**
+ * Pure parser for Google Sheet tab 'LAND TOUR ĐÀ NẴNG' (gid=878309545, A1:D150) — 2027 Canonical Schema.
+ * - Preserves 7/7 canonical IDs (including INACTIVE Rừng Dừa lt-59259559f13a with 'HẾT HIỆU LỰC – NGỪNG BÁN').
+ * - NEVER adds +100,000đ a second time to international prices (uses exact numeric values from Sheet columns C & D).
+ * - Preserves existing coverUrl / scheduleImageUrl from _WEB_LANDTOUR_SYNC (G/H) or Firestore index.
+ * - NEVER reads prices from _LANDTOUR_TOUR_DB.
+ */
+export function parseCanonicalLandtourDnValues(values, {
+  sourceTab = 'LAND TOUR ĐÀ NẴNG',
+  sourceGid = String(CANONICAL_LANDTOUR_DN_TAB_GID),
+  existingById = null,
+  syncTabById = null,
+  nowIso = new Date().toISOString()
+} = {}) {
+  const rows = Array.isArray(values) ? values : [];
+  let globalValidPeriod = '01/01/2027 – 18/04/2027';
+  for (let r = 0; r < Math.min(6, rows.length); r++) {
+    const line = String(rows[r]?.[0] || '').normalize('NFC').trim();
+    const vm = line.match(/Hi[ệe]u\s*l[ựự]c(?:\s*ngu[ồo]n)?\s*[:]\s*(.+)$/iu);
+    if (vm && vm[1].trim()) {
+      globalValidPeriod = vm[1].trim();
+      break;
+    }
+  }
+
+  const getLookup = (mapOrObj, id) => {
+    if (!mapOrObj || !id) return null;
+    if (mapOrObj instanceof Map) return mapOrObj.get(id) || mapOrObj.get(id.toLowerCase()) || null;
+    return mapOrObj[id] || mapOrObj[id.toLowerCase()] || null;
+  };
+
+  const parsedById = new Map();
+  let cur = null;
+  let sec = '';
+
+  const finalizeTour = (t) => {
+    if (!t) return;
+    if (t.def.ensureFreeInfantRow) {
+      const hasFree = t.prices.some((p) => p.isFree === true || /em\s*b[ée]|d[ưu][ớo]i\s*1\s*m/iu.test(`${p.label || ''} ${p.condition || ''}`));
+      if (!hasFree) {
+        t.prices.push({
+          label: 'Em bé',
+          condition: t.def.freeInfantCondition || 'Dưới 1m',
+          retailPrice: 0,
+          agencyPrice: 0,
+          isFree: true,
+          unit: 'khách'
+        });
+      }
+    }
+
+    const prevFs = getLookup(existingById, t.def.id) || {};
+    const prevSync = getLookup(syncTabById, t.def.id) || {};
+    const validPeriod = t.validPeriod || globalValidPeriod;
+    const span = parseCanonicalValidSpanJs(validPeriod);
+
+    const sheetImg = isValidLandtourItineraryImageUrl(t.scheduleImageUrl) ? t.scheduleImageUrl : '';
+    const syncCover = isValidLandtourItineraryImageUrl(prevSync.coverUrl) ? prevSync.coverUrl : '';
+    const syncSched = isValidLandtourItineraryImageUrl(prevSync.scheduleImageUrl) ? prevSync.scheduleImageUrl : '';
+    const fsCover = isValidLandtourItineraryImageUrl(prevFs.coverUrl) ? prevFs.coverUrl : '';
+    const fsThumb = isValidLandtourItineraryImageUrl(prevFs.thumbnail) ? prevFs.thumbnail : '';
+    const fsSched = isValidLandtourItineraryImageUrl(prevFs.scheduleImageUrl) ? prevFs.scheduleImageUrl : '';
+
+    const finalScheduleUrl = sheetImg || syncSched || fsSched || '';
+    const imgStatus = finalScheduleUrl ? 'READY' : 'PENDING_UPDATE';
+    const finalCoverUrl = imgStatus === 'READY' ? (syncCover || fsCover || finalScheduleUrl) : '';
+    const finalThumb = imgStatus === 'READY' ? (syncCover || fsThumb || fsCover || finalScheduleUrl) : '';
+
+    const includesText = t.includesLines.join('\n');
+    const cleanExcludesLines = [];
+    const mergedNoteLines = [...t.noteLines];
+    const seenNormNotes = new Set(mergedNoteLines.map((ln) => foldAscii(ln)));
+
+    for (const ln of t.excludesLines) {
+      if (isUnconfirmedLandtourPlaceholder(ln)) continue;
+      if (isLandtourPickupSurchargeLine(ln)) {
+        const key = foldAscii(ln);
+        if (key && !seenNormNotes.has(key)) {
+          seenNormNotes.add(key);
+          mergedNoteLines.push(ln);
+        }
+        continue;
+      }
+      cleanExcludesLines.push(ln);
+    }
+
+    const excludesText = cleanExcludesLines.join('\n');
+    const notesText = mergedNoteLines.join('\n');
+    const isDiscontinued = Boolean(
+      t.hasDiscontinuedMarker
+      || DISCONTINUED_LANDTOUR_MARKER_RE.test(notesText)
+    );
+    const tetRules = isDiscontinued
+      ? null
+      : parseLandtourTetRulesFromNotes(notesText, { fallbackDefaults: true });
+
+    parsedById.set(t.def.id, {
+      id: t.def.id,
+      kind: 'landtour',
+      title: t.rawTitle || t.def.canonicalTitle,
+      name: t.rawTitle || t.def.canonicalTitle,
+      sourceTab,
+      sourceGid: String(sourceGid || CANONICAL_LANDTOUR_DN_TAB_GID),
+      canonicalSource: 'LANDTOUR_DN_CHUAN_MOI',
+      priceVerified: true,
+      regionLabel: 'Đà Nẵng',
+      destination: 'Đà Nẵng',
+      keywords: prevFs.keywords || '',
+      departure: t.departure || '',
+      validPeriod,
+      validFrom: span.validFrom || (isDiscontinued ? '2026-09-20' : '2027-01-01'),
+      validTo: span.validTo || (isDiscontinued ? '2026-12-31' : '2027-04-18'),
+      shortDesc: '',
+      docUrl: imgStatus === 'READY' ? (prevFs.docUrl || '') : '',
+      docSource: imgStatus === 'READY' ? (prevFs.docSource || null) : null,
+      coverUrl: finalCoverUrl,
+      thumbnail: finalThumb,
+      scheduleImageUrl: finalScheduleUrl,
+      itineraryImageStatus: imgStatus,
+      itineraryImageRaw: t.itineraryImageRaw || '',
+      prices: t.prices,
+      includes: includesText,
+      excludes: excludesText,
+      childPolicy: '',
+      surcharges: '',
+      notes: notesText,
+      tetRules,
+      active: !isDiscontinued,
+      status: isDiscontinued ? 'INACTIVE' : 'ACTIVE',
+      discontinued: isDiscontinued,
+      sellable: !isDiscontinued,
+      ...(isDiscontinued ? { discontinuedReason: 'Hết hiệu lực – Ngừng bán' } : {}),
+      updatedAt: nowIso
+    });
+  };
+
+  for (let r = 0; r < rows.length; r++) {
+    const row = Array.isArray(rows[r]) ? rows[r] : [];
+    const c0 = String(row[0] ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    const c1 = String(row[1] ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    const c2 = String(row[2] ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    const c3 = String(row[3] ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    if (!c0 && !c1 && !c2 && !c3) continue;
+
+    const matchedDef = matchCanonicalDnTourHeader(c0, row);
+    if (matchedDef) {
+      finalizeTour(cur);
+      cur = {
+        def: matchedDef,
+        rawTitle: c0,
+        departure: '',
+        validPeriod: '',
+        scheduleImageUrl: '',
+        itineraryImageRaw: '',
+        prices: [],
+        includesLines: [],
+        excludesLines: [],
+        noteLines: [],
+        hasDiscontinuedMarker: false
+      };
+      sec = 'META';
+      continue;
+    }
+    if (!cur) continue;
+
+    const rowJoined = [c0, c1, c2, c3].filter(Boolean).join(' ');
+    if (DISCONTINUED_LANDTOUR_MARKER_RE.test(rowJoined)) {
+      cur.hasDiscontinuedMarker = true;
+    }
+
+    const c0Norm = foldAscii(c0);
+    if (/^GIO\s*KHOI\s*HANH\b/.test(c0Norm)) {
+      if (c1) cur.departure = c1;
+      if (c3) cur.validPeriod = c3;
+      continue;
+    }
+    if (/^DOI\s*TUONG\b/.test(c0Norm) && /GIA\s*KHACH\s*LE|GIA\s*DAI\s*LY|DIEU\s*KIEN/.test(foldAscii(`${c1} ${c2} ${c3}`))) {
+      sec = 'PRICES';
+      continue;
+    }
+    if (/^ANH\s*LICH\s*TRINH\b/.test(c0Norm)) {
+      cur.itineraryImageRaw = c1;
+      const urlMatch = c1.match(/https:\/\/[^\s"'<>]+/i);
+      cur.scheduleImageUrl = urlMatch ? urlMatch[0].trim() : '';
+      sec = 'AFTER_IMG';
+      continue;
+    }
+    if (/^KHONG\s*BAO\s*GOM\b/.test(c0Norm)) { sec = 'EXCLUDES'; continue; }
+    if (/^(?:TOUR|GIA)?\s*BAO\s*GOM\b/.test(c0Norm)) { sec = 'INCLUDES'; continue; }
+    if (/^GHI\s*CHU\b/.test(c0Norm)) { sec = 'NOTES'; continue; }
+
+    if (sec === 'PRICES') {
+      if (!c0) continue;
+      const ret = parseLandtourPriceValue(row[2]);
+      const ag = parseLandtourPriceValue(row[3]);
+      const hasPos = (ret.amount !== null && ret.amount > 0) || (ag.amount !== null && ag.amount > 0);
+      const isFree = !hasPos && (ret.isFree || ag.isFree);
+      if (!isFree && ret.isMissing && ag.isMissing) continue;
+      const rowObj = {
+        label: c0,
+        retailPrice: isFree ? 0 : ret.amount,
+        agencyPrice: isFree ? 0 : ag.amount,
+        isFree,
+        unit: 'khách'
+      };
+      if (c1) rowObj.condition = c1;
+      cur.prices.push(rowObj);
+      continue;
+    }
+
+    const rawMultiline = String(row[0] || row[1] || '').normalize('NFC').replace(/\r\n?/g, '\n');
+    const subLines = rawMultiline
+      .split('\n')
+      .flatMap((ln) => String(ln || '').split(/\s+[\u2022\u25AA\u25CF]\s+/u))
+      .map(cleanCanonicalNoteLine)
+      .filter(Boolean);
+    if (!subLines.length) continue;
+    if (sec === 'INCLUDES') cur.includesLines.push(...subLines);
+    else if (sec === 'EXCLUDES') cur.excludesLines.push(...subLines);
+    else if (sec === 'NOTES' || DISCONTINUED_LANDTOUR_MARKER_RE.test(rawMultiline)) {
+      cur.noteLines.push(...subLines);
+    }
+  }
+  finalizeTour(cur);
+  return Array.from(parsedById.values());
+}
+
+/**
+ * Formats a canonical Landtour object into a 17-column row (A..Q) for tab '_WEB_LANDTOUR_SYNC' (gid=1927516478),
+ * preserving 100% of existing Col G (coverUrl) and Col H (scheduleImageUrl) when present.
+ */
+export function buildWebLandtourSyncRow(tour, {
+  existingSyncRow = null,
+  nowIso = new Date().toISOString(),
+  actorEmail = 'edge-sync@timestravel.vn'
+} = {}) {
+  const t = tour && typeof tour === 'object' ? tour : {};
+  const existingG = String(existingSyncRow?.[6] || '').trim();
+  const existingH = String(existingSyncRow?.[7] || '').trim();
+  const existingJ = String(existingSyncRow?.[9] || '').trim();
+
+  const preserveG = isValidLandtourItineraryImageUrl(existingG)
+    ? existingG
+    : (t.coverUrl || t.thumbnail || t.scheduleImageUrl || '');
+  const preserveH = isValidLandtourItineraryImageUrl(existingH)
+    ? existingH
+    : (t.scheduleImageUrl || '');
+
+  const pricesSummary = (Array.isArray(t.prices) ? t.prices : [])
+    .map((r) => {
+      if (!r || typeof r !== 'object') return '';
+      const lbl = String(r.label || 'Tiêu chuẩn').trim();
+      const cond = String(r.condition || '').trim();
+      const head = cond ? `${lbl} (${cond})` : lbl;
+      const unit = String(r.unit || 'khách').trim();
+      if (r.isFree === true || (r.agencyPrice === 0 && r.retailPrice === 0)) {
+        return `${head}: Miễn phí (${unit})`;
+      }
+      const ag = Number(r.agencyPrice || 0);
+      const rt = Number(r.retailPrice || 0);
+      return `${head}: ĐL ${ag.toLocaleString('en-US')} / Lẻ ${rt.toLocaleString('en-US')} (${unit})`;
+    })
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 1500);
+
+  const noteLines = splitCleanLandtourBlockLines(t.notes);
+  const childLinesFromNotes = noteLines.filter((ln) => /tr[ẻe]\s*em|em\s*b[ée]|d[ưu][ớo]i\s*1/iu.test(ln));
+  const surchargeLinesFromNotes = noteLines.filter((ln) => /ph[ụu]\s*thu|kh[ôo]ng\s*nh[ậa]n\s*kh[áa]ch|t[ếe]t/iu.test(ln));
+  const childPolicyCol = String(t.childPolicy || '').trim() || childLinesFromNotes.join('\n');
+  const surchargesCol = String(t.surcharges || '').trim() || surchargeLinesFromNotes.join('\n');
+  const statusCol = isLandtourDiscontinued(t) ? 'INACTIVE' : 'ACTIVE';
+
+  return [
+    String(t.id || '').trim().slice(0, 120),
+    t.kind === 'package' ? 'Tour trọn gói' : 'Landtour',
+    String(t.title || t.name || '').trim().slice(0, 250),
+    String(t.destination || 'Đà Nẵng').trim().slice(0, 120),
+    String(t.departure || '').trim().slice(0, 200),
+    String(t.validPeriod || '').trim().slice(0, 120),
+    String(preserveG || '').trim().slice(0, 500),
+    String(preserveH || '').trim().slice(0, 500),
+    pricesSummary,
+    String(existingJ || t.shortDesc || '').trim().slice(0, 600),
+    String(t.includes || '').trim().slice(0, 1200),
+    String(childPolicyCol || '').trim().slice(0, 1000),
+    String(surchargesCol || '').trim().slice(0, 1000),
+    String(t.notes || '').trim().slice(0, 1200),
+    statusCol,
+    String(nowIso || new Date().toISOString()).slice(0, 40),
+    String(actorEmail || '').trim().slice(0, 120)
+  ];
 }

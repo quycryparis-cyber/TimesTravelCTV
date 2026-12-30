@@ -83,6 +83,147 @@ import {
   handleCtvReplyRequest,
   handleGetPublicTrackRequest
 } from '../_lib/ctvRequestsCore.js';
+import {
+  evaluateLandtourDateAndTetPricing,
+  isLandtourDiscontinued,
+  LANDTOUR_DISCONTINUED_IDS,
+  LANDTOUR_DISCONTINUED_MESSAGE,
+  LANDTOUR_TET_2027_BLACKOUT_MESSAGE
+} from '../../src/utils/LandtourPricingSchema.js';
+
+export function validateLandtourBookingServerGuard({
+  body = {},
+  entryPoint = '',
+  cartLines = [],
+  landtoursIndex = null
+} = {}) {
+  const isLtEntry = String(entryPoint || body?.entryPoint || '').trim().toLowerCase() === 'landtour';
+  const ltLines = Array.isArray(cartLines)
+    ? cartLines.filter((l) => String(l?.serviceType || '').trim().toLowerCase() === 'landtour')
+    : [];
+  if (!isLtEntry && !ltLines.length) {
+    return { ok: true, isLandtour: false };
+  }
+
+  const indexById = new Map();
+  if (Array.isArray(landtoursIndex)) {
+    for (const item of landtoursIndex) {
+      if (!item || typeof item !== 'object') continue;
+      const k = String(item.id || item.tourId || '').trim().toLowerCase();
+      if (k) indexById.set(k, item);
+    }
+  }
+
+  // 1) Discontinued tour hard block (400 LANDTOUR_DISCONTINUED)
+  const candidateIds = new Set();
+  const pushId = (raw) => {
+    const k = String(raw || '').trim().toLowerCase();
+    if (k) candidateIds.add(k);
+  };
+  if (isLtEntry) {
+    pushId(body?.tourId);
+    pushId(body?.productId);
+    pushId(body?.id);
+    pushId(body?.hotelId);
+    pushId(body?.hotelPublicId);
+    pushId(body?.structuredSnapshot?.tourId);
+    pushId(body?.structuredSnapshot?.productId);
+  }
+  for (const ln of ltLines) {
+    pushId(ln?.productId);
+    pushId(ln?.tourId);
+  }
+
+  if (
+    body?.discontinued === true
+    || body?.active === false
+    || String(body?.status || '').trim().toUpperCase() === 'INACTIVE'
+    || ltLines.some((ln) => isLandtourDiscontinued(ln))
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'LANDTOUR_DISCONTINUED',
+      message: LANDTOUR_DISCONTINUED_MESSAGE,
+      tourId: [...candidateIds][0] || ''
+    };
+  }
+
+  let matchedTour = null;
+  for (const cid of candidateIds) {
+    const found = indexById.get(cid);
+    if (found) {
+      if (isLandtourDiscontinued(found)) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'LANDTOUR_DISCONTINUED',
+          message: LANDTOUR_DISCONTINUED_MESSAGE,
+          tourId: cid
+        };
+      }
+      if (!matchedTour) matchedTour = found;
+    } else if (LANDTOUR_DISCONTINUED_IDS.includes(cid)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'LANDTOUR_DISCONTINUED',
+        message: LANDTOUR_DISCONTINUED_MESSAGE,
+        tourId: cid
+      };
+    }
+  }
+
+  // 2) Tet 2027 blackout dates hard block (400 TET_BLACKOUT_DATE)
+  const dateProbes = [];
+  if (isLtEntry) {
+    dateProbes.push(
+      body?.useDate,
+      body?.departureDate,
+      body?.checkIn,
+      body?.fromDate,
+      body?.stayDates,
+      body?.structuredSnapshot?.useDate,
+      body?.structuredSnapshot?.stayDates
+    );
+  }
+  for (const ln of ltLines) {
+    dateProbes.push(ln?.useDate, ln?.checkIn);
+  }
+
+  let tetSurchargeEval = null;
+  for (const probe of dateProbes) {
+    if (!probe) continue;
+    const ev = evaluateLandtourDateAndTetPricing({
+      tour: matchedTour,
+      useDate: String(probe),
+      adultCount: body?.adults !== undefined ? Number(body.adults) : null,
+      childCount: body?.children !== undefined ? Number(body.children) : null,
+      paidPaxCount: body?.tetChargeablePax !== undefined ? Number(body.tetChargeablePax) : null,
+      baseTotalVnd: Number(body?.totalVnd) > 0 ? Number(body.totalVnd) : null,
+      tetSurchargeAlreadyApplied: Boolean(body?.tetSurchargeApplied === true)
+    });
+    if (ev.blocked) {
+      return {
+        ok: false,
+        status: 400,
+        error: ev.errorCode || 'TET_BLACKOUT_DATE',
+        message: ev.message || LANDTOUR_TET_2027_BLACKOUT_MESSAGE,
+        blockedDate: ev.isoDate || ''
+      };
+    }
+    if (ev.isTetSurcharge && !tetSurchargeEval) {
+      tetSurchargeEval = ev;
+    }
+  }
+
+  return {
+    ok: true,
+    isLandtour: true,
+    matchedTourId: matchedTour?.id || [...candidateIds][0] || '',
+    tetSurcharge: tetSurchargeEval
+  };
+}
 
 const MAX_TICKET_BYTES = 8192;
 const MAX_CART_TICKET_BYTES = 24576;
@@ -246,8 +387,12 @@ function sanitizeCartLinesArray(rawLines) {
       productId: cleanOpsDocId(cleanObj?.productId || '', 96),
       productName: sanitizeNfcNoNetText(cleanObj?.productName || 'Dịch vụ', 200),
       roomOrVariant: sanitizeNfcNoNetText(cleanObj?.roomOrVariant || '', 200),
+      useDate: sanitizeNfcNoNetText(cleanObj?.useDate || cleanObj?.checkIn || '', 24),
       checkIn: sanitizeNfcNoNetText(cleanObj?.checkIn || '', 24),
       checkOut: sanitizeNfcNoNetText(cleanObj?.checkOut || '', 24),
+      ...(cleanObj?.discontinued === true ? { discontinued: true } : {}),
+      ...(cleanObj?.active === false ? { active: false } : {}),
+      ...(cleanObj?.status ? { status: sanitizeOpsText(cleanObj.status, 32) } : {}),
       nights: Math.max(0, Math.min(90, Math.floor(Number(cleanObj?.nights) || 0))),
       qty: Math.max(1, Math.min(99, Math.floor(Number(cleanObj?.qty) || 1))),
       paxSummary: sanitizeNfcNoNetText(cleanObj?.paxSummary || '', 160),
@@ -1978,6 +2123,39 @@ export async function onRequestPost(context) {
     const sourceQuoteCode = cleanOpsDocId(body?.sourceQuoteCode || quoteCode || '', 48).toUpperCase();
     const quoteVersion = Math.max(1, Math.floor(Number(body?.quoteVersion || 1) || 1));
     const cartLines = sanitizeCartLinesArray(body?.cartLines);
+    const isLandtourRequest = entryPoint === 'landtour'
+      || cartLines.some((l) => String(l?.serviceType || '').toLowerCase() === 'landtour');
+    if (isLandtourRequest) {
+      let landtoursIndex = null;
+      const ltIndexDoc = await fsGetDoc(env, saToken, 'portal_public', 'landtours_index', fetcher).catch(() => null);
+      if (ltIndexDoc?.data && typeof ltIndexDoc.data.json === 'string') {
+        try {
+          const parsedLt = JSON.parse(ltIndexDoc.data.json);
+          if (Array.isArray(parsedLt)) landtoursIndex = parsedLt;
+        } catch {
+          landtoursIndex = null;
+        }
+      }
+      const ltGuard = validateLandtourBookingServerGuard({
+        body,
+        entryPoint,
+        cartLines,
+        landtoursIndex
+      });
+      if (!ltGuard.ok) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: ltGuard.error,
+            message: ltGuard.message,
+            ...(ltGuard.tourId ? { tourId: ltGuard.tourId } : {}),
+            ...(ltGuard.blockedDate ? { blockedDate: ltGuard.blockedDate } : {})
+          },
+          ltGuard.status || 400,
+          corsHeaders
+        );
+      }
+    }
     const serviceCount = Math.max(
       cartLines.length,
       Math.min(40, Math.floor(Number(body?.serviceCount ?? (cartLines.length || (hotelName ? 1 : 0))) || 0))

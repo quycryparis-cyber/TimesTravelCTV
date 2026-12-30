@@ -14,7 +14,9 @@ import {
   computeLandtourOrderTotals,
   formatLandtourCellPrice,
   isValidLandtourItineraryImageUrl,
-  detectLandtourFreeInfantPolicy
+  detectLandtourFreeInfantPolicy,
+  isLandtourDiscontinued,
+  LANDTOUR_TET_2027_BLACKOUT_MESSAGE
 } from '../utils/LandtourPricingSchema.js';
 import {
   openSharedBookingRequestModal,
@@ -1214,6 +1216,25 @@ function resolveLandtourDraftKey(lt) {
  * - Backward-compatible proxy inputs for legacy selectors ([data-tt-lt-book-date/pickup/pax/price-group/cta]).
  */
 function buildLandtourBookingBar(lt, opts = {}) {
+  const isDiscontinued = isLandtourDiscontinued(lt);
+  if (isDiscontinued) {
+    const archiveWrap = el('div', undefined, 'tt-lt-doc-book-bar tt-lt-doc-discontinued');
+    archiveWrap.setAttribute('data-tt-lt-discontinued-banner', '1');
+    archiveWrap.setAttribute('data-tt-lt-tour-id', resolveLandtourDraftKey(lt));
+    archiveWrap.setAttribute('role', 'status');
+    archiveWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:12px 14px;margin:10px 0;background:#FEF2F2;border:1px solid #FECACA;border-radius:12px;color:#991B1B;';
+    const badge = el('strong', 'Hết hiệu lực – Ngừng bán', 'tt-lt-discontinued-title');
+    badge.style.cssText = 'font-size:13.5px;font-weight:800;color:#991B1B;';
+    const desc = el(
+      'p',
+      'Chương trình tour này đã hết hiệu lực và ngừng bán mới. Thông tin, hình ảnh và bảng giá lịch sử được giữ lại chỉ để tra cứu đối chiếu (không nhận đặt mới).',
+      'tt-lt-discontinued-desc'
+    );
+    desc.style.cssText = 'margin:0;font-size:12.5px;line-height:1.45;color:#7F1D1D;';
+    archiveWrap.append(badge, desc);
+    return archiveWrap;
+  }
+
   const schema = detectLandtourPriceSchema(lt);
   const draftKey = resolveLandtourDraftKey(lt);
   const savedDraft = landtourBookingDraftStore.get(draftKey) || null;
@@ -1328,6 +1349,7 @@ function buildLandtourBookingBar(lt, opts = {}) {
   const onDateUpdate = () => {
     draft.date = String(dateIn.value || '').trim();
     persistDraft();
+    refreshSummary();
   };
   dateIn.oninput = onDateUpdate;
   dateIn.onchange = onDateUpdate;
@@ -1348,6 +1370,11 @@ function buildLandtourBookingBar(lt, opts = {}) {
 
   topRow.append(mkField('Ngày đi', dateIn), mkField('Điểm đón', pickupIn));
   wrap.append(topRow);
+
+  const tetNoticeEl = el('div', '', 'tt-lt-book-tet-notice');
+  tetNoticeEl.setAttribute('data-tt-lt-tet-notice', '1');
+  tetNoticeEl.hidden = true;
+  wrap.append(tetNoticeEl);
 
   // Legacy proxy controls (visible for single-price tours; hidden synced proxies for 2-axis stepper UI)
   const paxIn = el('input');
@@ -1497,7 +1524,12 @@ function buildLandtourBookingBar(lt, opts = {}) {
     return {
       activeCounters,
       selections,
-      totals: computeLandtourOrderTotals({ selections, markup: safeMarkup })
+      totals: computeLandtourOrderTotals({
+        selections,
+        markup: safeMarkup,
+        useDate: draft.date,
+        tour: lt
+      })
     };
   };
 
@@ -1537,31 +1569,66 @@ function buildLandtourBookingBar(lt, opts = {}) {
     const { activeCounters, totals } = computeCurrentTotals();
     syncLegacyProxies(activeCounters, totals);
 
-    if (totals.ctvNetTotal !== null) {
-      totalAmountEl.textContent = `${formatPrice(totals.ctvNetTotal)} (${totals.totalPax} khách)`;
-    } else if (totals.totalPax > 0) {
-      totalAmountEl.textContent = `Liên hệ Sales (${totals.totalPax} khách)`;
+    if (totals.tetBlocked) {
+      tetNoticeEl.hidden = false;
+      tetNoticeEl.setAttribute('role', 'alert');
+      tetNoticeEl.setAttribute('data-tt-lt-tet-blackout', '1');
+      tetNoticeEl.removeAttribute('data-tt-lt-tet-surcharge');
+      tetNoticeEl.style.cssText = 'padding:8px 10px;border-radius:8px;border:1px solid #FCA5A5;background:#FEE2E2;color:#991B1B;font-size:12px;font-weight:700;line-height:1.4;';
+      tetNoticeEl.textContent = totals.tetMessage || LANDTOUR_TET_2027_BLACKOUT_MESSAGE;
+      totalAmountEl.textContent = totals.tetMessage || LANDTOUR_TET_2027_BLACKOUT_MESSAGE;
+      bookBtn.disabled = true;
+      bookBtn.setAttribute('data-tt-lt-tet-blocked', '1');
+    } else if (totals.tetSurchargeApplied) {
+      tetNoticeEl.hidden = false;
+      tetNoticeEl.setAttribute('role', 'status');
+      tetNoticeEl.removeAttribute('data-tt-lt-tet-blackout');
+      tetNoticeEl.setAttribute('data-tt-lt-tet-surcharge', '1');
+      tetNoticeEl.style.cssText = 'padding:8px 10px;border-radius:8px;border:1px solid #FCD34D;background:#FFFBEB;color:#92400E;font-size:12px;font-weight:650;line-height:1.4;';
+      tetNoticeEl.textContent = totals.tetSurchargeNotice;
+      bookBtn.removeAttribute('data-tt-lt-tet-blocked');
+      if (totals.ctvNetTotal !== null) {
+        totalAmountEl.textContent = `${formatPrice(totals.ctvNetTotal)} (${totals.totalPax} khách)`;
+      } else if (totals.totalPax > 0) {
+        totalAmountEl.textContent = `Liên hệ Sales (${totals.totalPax} khách)`;
+      } else {
+        totalAmountEl.textContent = 'Chọn số khách';
+      }
+      bookBtn.disabled = totals.totalPax <= 0;
     } else {
-      totalAmountEl.textContent = 'Chọn số khách';
+      tetNoticeEl.hidden = true;
+      tetNoticeEl.textContent = '';
+      tetNoticeEl.removeAttribute('data-tt-lt-tet-blackout');
+      tetNoticeEl.removeAttribute('data-tt-lt-tet-surcharge');
+      bookBtn.removeAttribute('data-tt-lt-tet-blocked');
+      if (totals.ctvNetTotal !== null) {
+        totalAmountEl.textContent = `${formatPrice(totals.ctvNetTotal)} (${totals.totalPax} khách)`;
+      } else if (totals.totalPax > 0) {
+        totalAmountEl.textContent = `Liên hệ Sales (${totals.totalPax} khách)`;
+      } else {
+        totalAmountEl.textContent = 'Chọn số khách';
+      }
+      bookBtn.disabled = totals.totalPax <= 0;
     }
 
     if (totals.breakdownLines.length) {
-      breakdownEl.textContent = totals.breakdownLines.join(' · ');
+      const tetTag = (totals.tetSurchargeApplied && totals.tetSurchargeTotalVnd > 0)
+        ? ` · Phụ thu Tết +${formatPrice(totals.tetSurchargeTotalVnd)}`
+        : '';
+      breakdownEl.textContent = `${totals.breakdownLines.join(' · ')}${tetTag}`;
       breakdownEl.hidden = false;
     } else {
       breakdownEl.textContent = '';
       breakdownEl.hidden = true;
     }
 
-    if (safeMarkup > 0 && totals.customerQuoteTotal !== null && totals.totalPax > 0) {
+    if (!totals.tetBlocked && safeMarkup > 0 && totals.customerQuoteTotal !== null && totals.totalPax > 0) {
       retailRefEl.textContent = `Báo khách lẻ tham khảo (+${formatPrice(safeMarkup)}/khách tính phí): ${formatPrice(totals.customerQuoteTotal)} (không cộng vào đơn gửi Sales)`;
       retailRefEl.hidden = false;
     } else {
       retailRefEl.textContent = '';
       retailRefEl.hidden = true;
     }
-
-    bookBtn.disabled = totals.totalPax <= 0;
   };
 
   const renderVariantControls = () => {
@@ -1834,14 +1901,24 @@ function buildLandtourBookingBar(lt, opts = {}) {
   bookBtn.onclick = () => {
     reconcileLegacyProxyOverrides();
     const selectedDate = String(dateIn.value || '').trim();
+    draft.date = selectedDate;
     const pickup = normalizeBookingTextNfc(pickupIn.value || '').trim();
     const { activeCounters, totals } = computeCurrentTotals();
+    if (totals.blocked || totals.tetBlocked || totals.discontinued) {
+      refreshSummary();
+      return {
+        ok: false,
+        blocked: true,
+        error: totals.tetErrorCode || 'TET_BLACKOUT_DATE',
+        message: totals.tetMessage || LANDTOUR_TET_2027_BLACKOUT_MESSAGE
+      };
+    }
     const activeVariantObj = schema.variantAxis.options.find((o) => o.key === draft.variantKey) || null;
     const activePickupObj = hasPickupAxis
       ? (schema.pickupAxis.options.find((o) => o.key === draft.pickupKey) || null)
       : null;
 
-    // Rule [5.2 A]: Sales booking total is ALWAYS ctvNetTotal (agencyPrice only, markup = 0, free = 0đ)
+    // Rule [5.2 A]: Sales booking total is ALWAYS ctvNetTotal (agencyPrice only, markup = 0, free = 0đ, + single Tet surcharge on 07-08/02/2027)
     const totalVnd = totals.ctvNetTotal;
     const productTitle = normalizeBookingTextNfc(`[Tour] ${lt?.title || lt?.name || 'Landtour'}`).trim();
 
@@ -1870,6 +1947,9 @@ function buildLandtourBookingBar(lt, opts = {}) {
       variantLine,
       `Số khách: ${totals.totalPax} khách`,
       totals.breakdownLines.length ? `Chi tiết khách: ${totals.breakdownLines.join(', ')}` : '',
+      totals.tetSurchargeApplied && totals.tetSurchargeTotalVnd > 0
+        ? `Phụ thu Tết (07–08/02/2027): +${formatPrice(totals.tetSurchargeTotalVnd)} (${totals.tetChargeablePax} khách NL & TE)`
+        : '',
       totalVnd !== null ? `Tổng tiền CTV gửi Sales: ${formatPrice(totalVnd)}` : ''
     ].filter(Boolean);
     const extraBody = extraLines.join('\n');
@@ -1881,6 +1961,8 @@ function buildLandtourBookingBar(lt, opts = {}) {
     const fallbackPayload = {
       entryPoint: 'landtour',
       id: lt?.id || '',
+      tourId: lt?.id || '',
+      productId: lt?.id || '',
       hotelName: productTitle,
       province: lt?.destination || '',
       departureDate: selectedDate,
@@ -1890,18 +1972,27 @@ function buildLandtourBookingBar(lt, opts = {}) {
       priceGroupLabel: singleGroupLabel,
       breakdownLines: totals.breakdownLines,
       ctvNetTotal: totalVnd,
+      tetSurchargeApplied: Boolean(totals.tetSurchargeApplied),
+      tetSurchargeTotalVnd: totals.tetSurchargeTotalVnd || 0,
+      tetChargeablePax: totals.tetChargeablePax || 0,
       totalVnd,
       extraBody
     };
 
     return modalOpener({
       entryPoint: 'landtour',
+      tour: lt,
+      tourId: lt?.id || '',
+      productId: lt?.id || '',
       quoteCode: String(opts.quoteCode || '').trim(),
       productTitle,
       stayDates: selectedDate || normalizeBookingTextNfc(lt?.departure || ''),
       useDate: selectedDate,
       paxSummary,
       totalVnd,
+      tetSurchargeApplied: Boolean(totals.tetSurchargeApplied),
+      tetSurchargeTotalVnd: totals.tetSurchargeTotalVnd || 0,
+      tetChargeablePax: totals.tetChargeablePax || 0,
       assignedSalesEmail: String(opts.assignedSalesEmail || '').trim(),
       activeSalesList: Array.isArray(opts.activeSalesList) ? opts.activeSalesList : [],
       extraBody,

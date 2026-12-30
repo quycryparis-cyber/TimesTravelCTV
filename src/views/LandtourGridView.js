@@ -16,7 +16,10 @@ import {
   normalizeLandtourPriceRow,
   filterDuplicateLandtourRows,
   isValidLandtourItineraryImageUrl,
-  normalizeCanonicalLandtourBlocks
+  normalizeCanonicalLandtourBlocks,
+  isLandtourDiscontinued,
+  evaluateLandtourDateAndTetPricing,
+  LANDTOUR_TET_2027_BLACKOUT_DATES
 } from '../utils/LandtourPricingSchema.js';
 import {
   resolveLandtourItineraryKey,
@@ -580,6 +583,7 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
   const todayIso = String(opts.todayIso || new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10)).slice(0, 10);
   const validToIso = /^\d{4}-\d{2}-\d{2}$/.test(String(lt.validTo || '').trim()) ? String(lt.validTo).trim() : '';
   const isExpired = Boolean(lt.isExpired === true || (validToIso && todayIso && validToIso < todayIso));
+  const discontinued = isLandtourDiscontinued(lt);
 
   return {
     ...lt,
@@ -613,8 +617,11 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
     priceDisplayWithGuest: (minAgencyPrice && minAgencyPrice > 0 && minAgencyPriceGuestLabel)
       ? `${priceDisplay} (${minAgencyPriceGuestLabel})`
       : priceDisplay,
-    canBookDirect: isExpired ? false : canBookDirect,
+    canBookDirect: (isExpired || discontinued) ? false : canBookDirect,
     isExpired,
+    discontinued,
+    active: !discontinued && lt.active !== false,
+    status: discontinued ? 'INACTIVE' : (lt.status || 'ACTIVE'),
     childPolicyLines,
     noteLines
   };
@@ -623,10 +630,23 @@ export function normalizeLandtourItemV2(lt, opts = {}) {
 export function openLandtourBookingRequest(item, bookingCtx = {}, opts = {}) {
   const norm = item && typeof item === 'object' ? item : {};
   const ctx = bookingCtx && typeof bookingCtx === 'object' ? bookingCtx : {};
+  const departureDate = normalizeBookingTextNfc(ctx.departureDate || ctx.useDate || ctx.stayDates || '').trim();
+  const guardEval = evaluateLandtourDateAndTetPricing({
+    tour: norm,
+    useDate: departureDate,
+    paidPaxCount: Math.max(1, Math.floor(Number(ctx.pax || 1)))
+  });
+  if (guardEval.blocked) {
+    return {
+      ok: false,
+      blocked: true,
+      error: guardEval.errorCode,
+      message: guardEval.message
+    };
+  }
   const modalOpener = typeof opts.openBookingModal === 'function'
     ? opts.openBookingModal
     : openSharedBookingRequestModal;
-  const departureDate = normalizeBookingTextNfc(ctx.departureDate || ctx.useDate || ctx.stayDates || '').trim();
   const pickup = normalizeBookingTextNfc(ctx.pickup || '').trim();
   const pax = Math.max(1, Math.floor(Number(ctx.pax || 1)));
   const priceGroupLabel = normalizeBookingTextNfc(ctx.priceGroupLabel || '').trim();
@@ -635,9 +655,14 @@ export function openLandtourBookingRequest(item, bookingCtx = {}, opts = {}) {
     : (norm.canBookDirect !== false && Number.isFinite(Number(norm.minAgencyPrice)) && Number(norm.minAgencyPrice) > 0
       ? Math.round(Number(norm.minAgencyPrice))
       : null);
-  const totalVnd = Number.isFinite(Number(ctx.totalVnd)) && Number(ctx.totalVnd) > 0
+  const rawBaseTotal = Number.isFinite(Number(ctx.totalVnd)) && Number(ctx.totalVnd) > 0
     ? Math.round(Number(ctx.totalVnd))
     : (unitPrice !== null ? unitPrice * pax : null);
+  const tetSurchargeAlreadyApplied = Boolean(ctx.tetSurchargeApplied === true);
+  const tetDelta = (!tetSurchargeAlreadyApplied && guardEval.isTetSurcharge && rawBaseTotal !== null)
+    ? guardEval.tetSurchargeTotalVnd
+    : 0;
+  const totalVnd = rawBaseTotal !== null ? rawBaseTotal + tetDelta : null;
   const productTitle = normalizeBookingTextNfc(`[Tour] ${norm.title || norm.name || 'Landtour'}`).trim();
   const extraLines = [
     norm.destination ? `Điểm đến: ${normalizeBookingTextNfc(norm.destination)}` : '',
@@ -645,29 +670,43 @@ export function openLandtourBookingRequest(item, bookingCtx = {}, opts = {}) {
     departureDate ? `Ngày đi: ${departureDate}` : '',
     pickup ? `Điểm đón: ${pickup}` : '',
     `Số khách: ${pax} khách`,
-    priceGroupLabel ? `Nhóm giá: ${priceGroupLabel}` : ''
+    priceGroupLabel ? `Nhóm giá: ${priceGroupLabel}` : '',
+    guardEval.isTetSurcharge && guardEval.tetSurchargeTotalVnd > 0
+      ? `Phụ thu Tết (07–08/02/2027): +${formatPrice(guardEval.tetSurchargeTotalVnd)} (${guardEval.chargeablePax} khách NL & TE)`
+      : ''
   ].filter(Boolean);
   const extraBody = extraLines.join('\n');
   const fallbackPayload = {
     entryPoint: 'landtour',
     id: norm.id || '',
+    tourId: norm.id || '',
+    productId: norm.id || '',
     hotelName: productTitle,
     province: norm.destination || '',
     departureDate,
     pickup,
     pax,
     priceGroupLabel,
+    tetSurchargeApplied: Boolean(tetSurchargeAlreadyApplied || guardEval.isTetSurcharge),
+    tetSurchargeTotalVnd: guardEval.isTetSurcharge ? guardEval.tetSurchargeTotalVnd : 0,
+    tetChargeablePax: guardEval.isTetSurcharge ? guardEval.chargeablePax : 0,
     totalVnd,
     extraBody
   };
   return modalOpener({
     entryPoint: 'landtour',
+    tour: norm,
+    tourId: norm.id || '',
+    productId: norm.id || '',
     quoteCode: String(ctx.quoteCode || opts.quoteCode || '').trim(),
     productTitle,
     stayDates: departureDate || normalizeBookingTextNfc(norm.departure || ''),
     useDate: departureDate,
     paxSummary: `${pax} khách${priceGroupLabel ? ` · ${priceGroupLabel}` : ''}`,
     totalVnd,
+    tetSurchargeApplied: Boolean(tetSurchargeAlreadyApplied || guardEval.isTetSurcharge),
+    tetSurchargeTotalVnd: guardEval.isTetSurcharge ? guardEval.tetSurchargeTotalVnd : 0,
+    tetChargeablePax: guardEval.isTetSurcharge ? guardEval.chargeablePax : 0,
     assignedSalesEmail: String(opts.assignedSalesEmail || '').trim(),
     activeSalesList: Array.isArray(opts.activeSalesList) ? opts.activeSalesList : [],
     extraBody,
@@ -752,8 +791,9 @@ export function renderLandtourGridV2(container, items, opts = {}) {
   }
 
   for (const rawItem of safeList) {
-    if (!rawItem || rawItem.active === false) continue;
+    if (!rawItem || rawItem.active === false || isLandtourDiscontinued(rawItem)) continue;
     const item = normalizeLandtourItemV2(rawItem, options);
+    if (item.discontinued) continue;
 
     const card = el('article', undefined, 'tt-ltv2-card tt-lt-card');
     card.setAttribute('data-tt-slot', 'card');
@@ -871,6 +911,7 @@ export function renderLandtourGridV2(container, items, opts = {}) {
     addCartBtn.setAttribute('data-tt-landtour-cart', item.id || item.tourKey || '1');
     addCartBtn.onclick = (ev) => {
       ev.stopPropagation();
+      if (item.discontinued || item.active === false) return;
       const firstGroup = Array.isArray(item.priceGroups) && item.priceGroups.length
         ? (item.priceGroups.find((g) => !g.isFree && Number(g.minAgencyPrice || 0) > 0) || item.priceGroups[0])
         : null;
@@ -888,7 +929,13 @@ export function renderLandtourGridV2(container, items, opts = {}) {
         productId: item.id || item.tourKey || '',
         productName: item.title,
         roomOrVariant: defaultGroupLabel || item.departure || '',
+        validFrom: item.validFrom || '',
+        validTo: item.validTo || '',
+        stopSaleDates: [...LANDTOUR_TET_2027_BLACKOUT_DATES],
         qty: 1,
+        adults: 1,
+        children: 0,
+        infants: 0,
         paxSummary: '1 khách',
         unitPriceVnd: hasPrice ? Math.round(Number(defaultUnitPrice)) : null,
         totalVnd: hasPrice ? Math.round(Number(defaultUnitPrice)) : null,

@@ -21,6 +21,122 @@ import {
   openSharedBookingRequestModal,
   normalizeBookingTextNfc
 } from './SharedBookingRequestModal.js';
+import {
+  evaluateLandtourDateAndTetPricing,
+  isLandtourDiscontinued,
+  LANDTOUR_DISCONTINUED_IDS,
+  LANDTOUR_DISCONTINUED_MESSAGE,
+  LANDTOUR_TET_2027_BLACKOUT_MESSAGE
+} from '../utils/LandtourPricingSchema.js';
+
+const landtourCartBasePriceCache = new Map();
+
+function isDiscontinuedLandtourCartLine(line) {
+  if (!line || typeof line !== 'object') return false;
+  if (String(line.serviceType || '').toLowerCase() !== 'landtour') return false;
+  if (isLandtourDiscontinued(line)) return true;
+  const pid = String(line.productId || line.tourId || '').trim().toLowerCase();
+  if (pid && LANDTOUR_DISCONTINUED_IDS.includes(pid) && line.active !== true) return true;
+  return false;
+}
+
+function getLandtourCartChargeablePax(line) {
+  const adults = Math.max(0, Math.floor(Number(line?.adults || 0)));
+  const children = Math.max(0, Math.floor(Number(line?.children || 0)));
+  if (adults + children > 0) return adults + children;
+  if (Number.isFinite(Number(line?.tetChargeablePax)) && Number(line.tetChargeablePax) > 0) {
+    return Math.floor(Number(line.tetChargeablePax));
+  }
+  return Math.max(1, Math.floor(Number(line?.qty || 1)));
+}
+
+function rememberLandtourUnsurchargedBase(line) {
+  if (!line || String(line.serviceType || '').toLowerCase() !== 'landtour') return null;
+  const id = String(line.cartLineId || '').trim();
+  if (!id) return null;
+  if (landtourCartBasePriceCache.has(id)) return landtourCartBasePriceCache.get(id);
+  const rawTotal = Number(line.baseTotalVnd ?? line.totalVnd);
+  const rawUnit = Number(line.baseUnitPriceVnd ?? line.unitPriceVnd);
+  const pax = getLandtourCartChargeablePax(line);
+  if (!Number.isFinite(rawTotal) || rawTotal <= 0) return null;
+  // If line was first loaded while already on a Tet surcharge date (07-08/02/2027) and explicitly marked applied, derive clean base
+  const curEval = evaluateLandtourDateAndTetPricing({
+    useDate: line.useDate || line.checkIn || '',
+    paidPaxCount: pax
+  });
+  let cleanTotal = Math.round(rawTotal);
+  if (curEval.isTetSurcharge && line.tetSurchargeApplied === true && cleanTotal > curEval.tetSurchargeTotalVnd) {
+    cleanTotal = cleanTotal - curEval.tetSurchargeTotalVnd;
+  }
+  const cleanUnit = (Number.isFinite(rawUnit) && rawUnit > 0)
+    ? Math.round(rawUnit)
+    : Math.round(cleanTotal / Math.max(1, Math.floor(Number(line.qty || 1))));
+  const rec = { baseTotalVnd: cleanTotal, baseUnitPriceVnd: cleanUnit, chargeablePax: pax };
+  landtourCartBasePriceCache.set(id, rec);
+  return rec;
+}
+
+export function evaluateLandtourCartLineGuard(line, nextDate = undefined) {
+  if (!line || typeof line !== 'object') return null;
+  if (String(line.serviceType || '').toLowerCase() !== 'landtour') return null;
+  if (isDiscontinuedLandtourCartLine(line)) {
+    return {
+      blocked: true,
+      stopSale: true,
+      status: 'stop_sale',
+      errorCode: 'LANDTOUR_DISCONTINUED',
+      priceStatusLabel: 'Ngừng bán mới',
+      message: LANDTOUR_DISCONTINUED_MESSAGE
+    };
+  }
+  const targetDate = nextDate !== undefined ? nextDate : (line.useDate || line.checkIn || '');
+  const pax = getLandtourCartChargeablePax(line);
+  const cachedBase = rememberLandtourUnsurchargedBase(line);
+  const baseTotal = cachedBase?.baseTotalVnd ?? (Number.isFinite(Number(line.totalVnd)) && Number(line.totalVnd) > 0 ? Math.round(Number(line.totalVnd)) : null);
+  const tetEval = evaluateLandtourDateAndTetPricing({
+    useDate: targetDate,
+    paidPaxCount: pax,
+    baseTotalVnd: baseTotal,
+    tetSurchargeAlreadyApplied: false
+  });
+  if (tetEval.isTetBlackout) {
+    return {
+      blocked: true,
+      stopSale: true,
+      status: 'stop_sale',
+      errorCode: 'TET_BLACKOUT_DATE',
+      priceStatusLabel: 'Nghỉ Tết 05–06/02/2027',
+      message: tetEval.message || LANDTOUR_TET_2027_BLACKOUT_MESSAGE
+    };
+  }
+  if (tetEval.isTetSurcharge && tetEval.finalTotalVnd !== null) {
+    return {
+      blocked: false,
+      status: 'ok',
+      isTetSurcharge: true,
+      tetSurchargeTotalVnd: tetEval.tetSurchargeTotalVnd,
+      tetChargeablePax: tetEval.chargeablePax,
+      unitPriceVnd: cachedBase?.baseUnitPriceVnd ?? line.unitPriceVnd ?? null,
+      totalVnd: tetEval.finalTotalVnd,
+      priceStatusLabel: '',
+      message: tetEval.surchargeNotice
+    };
+  }
+  if (baseTotal !== null && targetDate) {
+    return {
+      blocked: false,
+      status: 'ok',
+      isTetSurcharge: false,
+      tetSurchargeTotalVnd: 0,
+      tetChargeablePax: 0,
+      unitPriceVnd: cachedBase?.baseUnitPriceVnd ?? line.unitPriceVnd ?? null,
+      totalVnd: baseTotal,
+      priceStatusLabel: '',
+      message: ''
+    };
+  }
+  return null;
+}
 
 export const SERVICE_CART_EVENT = 'tt-service-cart-updated';
 const DRAWER_ID = 'tt-service-cart-drawer';
@@ -542,8 +658,54 @@ function broadcastCartUpdated(snap) {
 }
 
 export function addServiceToSharedCart(rawLine, { scopeKey = '', cart = null } = {}) {
+  if (isDiscontinuedLandtourCartLine(rawLine)) {
+    return {
+      ok: false,
+      blocked: true,
+      error: 'LANDTOUR_DISCONTINUED',
+      message: LANDTOUR_DISCONTINUED_MESSAGE
+    };
+  }
+  let lineInput = rawLine && typeof rawLine === 'object' ? { ...rawLine } : rawLine;
+  if (lineInput && String(lineInput.serviceType || '').toLowerCase() === 'landtour') {
+    const ltGuard = evaluateLandtourCartLineGuard(lineInput);
+    if (ltGuard?.blocked) {
+      return {
+        ok: false,
+        blocked: true,
+        error: ltGuard.errorCode || 'TET_BLACKOUT_DATE',
+        message: ltGuard.message
+      };
+    }
+    if (ltGuard?.isTetSurcharge && ltGuard.totalVnd && !lineInput.tetSurchargeApplied) {
+      lineInput = {
+        ...lineInput,
+        baseTotalVnd: lineInput.baseTotalVnd ?? lineInput.totalVnd,
+        totalVnd: ltGuard.totalVnd
+      };
+    }
+  }
   const store = cart || getSharedServiceCart(scopeKey || resolveServiceCartScopeKey());
-  const added = store.addLine(rawLine);
+  const added = store.addLine(lineInput);
+  if (added && String(added.serviceType || '').toLowerCase() === 'landtour') {
+    const rawBaseTotal = Number(rawLine?.baseTotalVnd ?? rawLine?.totalVnd);
+    const rawBaseUnit = Number(rawLine?.baseUnitPriceVnd ?? rawLine?.unitPriceVnd);
+    if (Number.isFinite(rawBaseTotal) && rawBaseTotal > 0) {
+      const pax = getLandtourCartChargeablePax(rawLine);
+      const curEval = evaluateLandtourDateAndTetPricing({
+        useDate: rawLine?.useDate || rawLine?.checkIn || '',
+        paidPaxCount: pax
+      });
+      const trueBase = (curEval.isTetSurcharge && rawLine?.tetSurchargeApplied === true && rawBaseTotal > curEval.tetSurchargeTotalVnd)
+        ? Math.round(rawBaseTotal - curEval.tetSurchargeTotalVnd)
+        : Math.round(rawBaseTotal);
+      landtourCartBasePriceCache.set(added.cartLineId, {
+        baseTotalVnd: trueBase,
+        baseUnitPriceVnd: Number.isFinite(rawBaseUnit) && rawBaseUnit > 0 ? Math.round(rawBaseUnit) : Math.round(trueBase / Math.max(1, Math.floor(Number(added.qty || 1)))),
+        chargeablePax: pax
+      });
+    }
+  }
   broadcastCartUpdated(store.getSnapshot());
   return added;
 }
@@ -616,6 +778,24 @@ export function openServiceCartDrawer({
     return true;
   };
 
+  const effectiveCheckDateStatus = (nextDate, line) => {
+    const ltGuard = evaluateLandtourCartLineGuard(line, nextDate);
+    if (ltGuard?.blocked) return ltGuard;
+    if (typeof checkDateStatus === 'function') {
+      const customRes = checkDateStatus(nextDate, line);
+      if (customRes && typeof customRes === 'object') return customRes;
+    }
+    if (ltGuard) return ltGuard;
+    return null;
+  };
+
+  const isLineEffectivelyBlocked = (ln) => {
+    if (isCartLineCheckoutBlocked(ln)) return true;
+    const ltGuard = evaluateLandtourCartLineGuard(ln);
+    if (ltGuard?.blocked) return true;
+    return false;
+  };
+
   const triggerSendSelected = () => {
     const snap = store.getSnapshot();
     const selectedLines = currentView === 'full' ? snap.selectedLines : snap.lines;
@@ -625,11 +805,11 @@ export function openServiceCartDrawer({
       return null;
     }
     const blockedLines = selectedLines.filter((ln) => {
-      if (isCartLineCheckoutBlocked(ln)) return true;
-      if (typeof checkDateStatus === 'function' && (ln.useDate || ln.checkIn)) {
+      if (isLineEffectivelyBlocked(ln)) return true;
+      if (ln.useDate || ln.checkIn) {
         const ev = evaluateCartLineDateStatus(ln, {
           useDate: ln.useDate || ln.checkIn,
-          checkDateStatus,
+          checkDateStatus: effectiveCheckDateStatus,
           requireValidPrice: true
         });
         if (ev.blocked) return true;
@@ -637,7 +817,9 @@ export function openServiceCartDrawer({
       return false;
     });
     if (blockedLines.length > 0) {
-      statusMessage = `Không thể chốt/gửi Sales: có ${blockedLines.length} mục đang hết hạn, Stop Sales hoặc thiếu giá (0đ). Vui lòng đổi ngày sử dụng hợp lệ, bỏ chọn hoặc xóa mục bị cảnh báo đỏ.`;
+      const firstLtGuard = blockedLines.map((ln) => evaluateLandtourCartLineGuard(ln)).find((g) => g?.blocked);
+      statusMessage = firstLtGuard?.message
+        || `Không thể chốt/gửi Sales: có ${blockedLines.length} mục đang hết hạn, Stop Sales hoặc thiếu giá (0đ). Vui lòng đổi ngày sử dụng hợp lệ, bỏ chọn hoặc xóa mục bị cảnh báo đỏ.`;
       render();
       return null;
     }
@@ -771,12 +953,14 @@ export function openServiceCartDrawer({
       listWrap.appendChild(mk('div', 'Giỏ dịch vụ đang trống. Hãy chọn Khách sạn, Combo, Landtour, Vé vui chơi hoặc Quỹ phòng để thêm vào giỏ.', 'tt-scart-empty'));
     } else {
       for (const line of snap.lines) {
-        const isBlocked = isCartLineCheckoutBlocked(line);
+        rememberLandtourUnsurchargedBase(line);
+        const ltGuard = evaluateLandtourCartLineGuard(line);
+        const isBlocked = isLineEffectivelyBlocked(line);
         const card = mk('article', undefined, `tt-scart-item${isBlocked ? ' is-blocked' : ''}`);
         card.setAttribute('data-cart-line-id', line.cartLineId);
         card.setAttribute('data-cart-service-type', line.serviceType);
         card.setAttribute('data-cart-line-blocked', isBlocked ? '1' : '0');
-        card.setAttribute('data-cart-date-status', String(line.dateCheckStatus || 'ok'));
+        card.setAttribute('data-cart-date-status', String(ltGuard?.blocked ? ltGuard.status : (line.dateCheckStatus || 'ok')));
 
         const top = mk('div', undefined, 'tt-scart-item-top');
         const left = mk('div', undefined, 'tt-scart-item-main');
@@ -828,7 +1012,7 @@ export function openServiceCartDrawer({
         dateIn.onchange = () => {
           const nextDate = String(dateIn.value || '').trim();
           store.updateLineUseDate(line.cartLineId, nextDate, {
-            checkDateStatus: typeof checkDateStatus === 'function' ? checkDateStatus : null
+            checkDateStatus: effectiveCheckDateStatus
           });
           statusMessage = '';
           broadcastCartUpdated(store.getSnapshot());
@@ -839,12 +1023,16 @@ export function openServiceCartDrawer({
         if (isBlocked) {
           const alertBox = mk(
             'div',
-            line.dateCheckMessage || 'Dòng dịch vụ hết hạn, rơi Stop Sales hoặc thiếu giá (0đ) — không thể chốt theo giá cũ. Vui lòng đổi ngày hoặc xóa.',
+            (ltGuard?.blocked ? ltGuard.message : '') || line.dateCheckMessage || 'Dòng dịch vụ hết hạn, rơi Stop Sales hoặc thiếu giá (0đ) — không thể chốt theo giá cũ. Vui lòng đổi ngày hoặc xóa.',
             'tt-scart-date-alert'
           );
           alertBox.setAttribute('role', 'alert');
           alertBox.setAttribute('data-cart-date-alert', line.cartLineId);
           card.appendChild(alertBox);
+        } else if (ltGuard?.isTetSurcharge && ltGuard.message) {
+          const tetInfoBox = mk('div', ltGuard.message, 'tt-scart-item-meta');
+          tetInfoBox.setAttribute('data-cart-tet-surcharge', line.cartLineId);
+          card.appendChild(tetInfoBox);
         }
 
         // Quick edit / remove actions per line
@@ -910,7 +1098,7 @@ export function openServiceCartDrawer({
     const foot = mk('div', undefined, 'tt-scart-foot');
     const activeLines = isFull ? snap.selectedLines : snap.lines;
     const activeTotals = isFull ? snap.selectedTotals : snap.totals;
-    const blockedActiveCount = activeLines.filter(isCartLineCheckoutBlocked).length;
+    const blockedActiveCount = activeLines.filter(isLineEffectivelyBlocked).length;
     const totRow = mk('div', undefined, 'tt-scart-totals-row');
     const totLabel = isFull
       ? `Đã chọn ${activeTotals.lineCount} mục:`

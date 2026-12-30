@@ -26,6 +26,16 @@ import { invalidatePublicEdgeCaches } from './catalog-edge.js';
 import { buildAllotmentVisibilityDocId } from '../../src/AllotmentEngine.js';
 import { dedupeLandtoursById as baseDedupeLandtoursById } from '../../src/FirestoreCatalog.js';
 import {
+  CANONICAL_LANDTOUR_DN_TAB_GID,
+  CANONICAL_LANDTOUR_DN_7_TOURS,
+  parseCanonicalLandtourDnValues,
+  buildWebLandtourSyncRow,
+  isLandtourDiscontinued,
+  isValidLandtourItineraryImageUrl
+} from '../../src/utils/LandtourPricingSchema.js';
+
+export { parseCanonicalLandtourDnValues, buildWebLandtourSyncRow };
+import {
   canonicalizeSupplierEmailStatus,
   sanitizeSupplierBookingToAndCc
 } from '../_lib/opsSchema.js';
@@ -1272,6 +1282,246 @@ export async function onRequestPost(context) {
       removedCount,
       duplicateIds,
       keptItems: dedupedList.map((x) => ({ id: String(x?.id || ''), title: String(x?.title || '') })),
+      cachePurged: true,
+      ...purged
+    }, 200, corsHeaders);
+  }
+
+  // Action 0C (M35.04 — Edge-First Canonical 2027 Da Nang Landtour Sync):
+  // Reads directly from tab 'LAND TOUR ĐÀ NẴNG' (gid=878309545, A1:D150) via Service Account,
+  // preserves 7/7 canonical records (marking Rừng Dừa lt-59259559f13a INACTIVE/discontinued without losing ID/history),
+  // preserves 100% existing Col G/H image URLs from _WEB_LANDTOUR_SYNC (NEVER reads prices from _LANDTOUR_TOUR_DB),
+  // and atomically updates BOTH Firestore portal_public/landtours_index AND _WEB_LANDTOUR_SYNC (gid=1927516478).
+  if (action === 'sync_landtour_dn_canonical_2027' || action === 'sync_landtour_from_sheet_2027') {
+    if (!canActorEditLandtourValidPeriod(authz.actor)) {
+      return jsonResponse({
+        ok: false,
+        error: 'FORBIDDEN',
+        message: 'Chỉ Founder hoặc Phòng Sản phẩm / Quản trị có quyền đồng bộ Landtour từ Sheet.'
+      }, 403, corsHeaders);
+    }
+
+    const dryRun = body?.dryRun === true;
+    if (!dryRun && !saToken) {
+      return jsonResponse({ ok: false, error: 'FIRESTORE_SA_NOT_CONFIGURED' }, 503, corsHeaders);
+    }
+
+    let sheetsToken = '';
+    try {
+      sheetsToken = await resolveScopeToken('https://www.googleapis.com/auth/spreadsheets');
+    } catch {
+      sheetsToken = '';
+    }
+    if (!sheetsToken) {
+      return jsonResponse({
+        ok: false,
+        error: 'SHEETS_SA_NOT_CONFIGURED',
+        serviceAccountEmail: saEmailHint
+      }, 503, corsHeaders);
+    }
+
+    const sheetId = String(env?.PRICE_MASTER_SHEET_ID || PRICE_MASTER_SHEET_ID).trim();
+    const targetGid = String(body?.sourceGid || CANONICAL_LANDTOUR_DN_TAB_GID).trim();
+
+    // 1. Discover exact tab title for gid=878309545 (handles both 'LAND TOUR ĐÀ NẴNG' & 'LANDTOUR ĐÀ NẴNG – CHUẨN MỚI')
+    const metaRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties(sheetId,title,hidden)`,
+      { method: 'GET', headers: { Authorization: `Bearer ${sheetsToken}` } }
+    );
+    if (!metaRes.ok) {
+      return jsonResponse({
+        ok: false,
+        error: metaRes.status === 403 ? 'SHEET_PERMISSION_403' : `SHEETS_META_${metaRes.status}`,
+        status: metaRes.status
+      }, metaRes.status === 403 ? 502 : 502, corsHeaders);
+    }
+    const metaJson = await metaRes.json().catch(() => ({}));
+    const sheetEntries = Array.isArray(metaJson?.sheets) ? metaJson.sheets : [];
+    const canonicalTabEntry = sheetEntries.find((s) => String(s?.properties?.sheetId ?? '') === targetGid)
+      || sheetEntries.find((s) => !s?.properties?.hidden && /^LAND\s*TOUR\s+ĐÀ\s+NẴNG/i.test(String(s?.properties?.title || '').trim()));
+    if (!canonicalTabEntry?.properties?.title) {
+      return jsonResponse({
+        ok: false,
+        error: 'CANONICAL_LANDTOUR_TAB_NOT_FOUND',
+        targetGid
+      }, 404, corsHeaders);
+    }
+    const sourceTabTitle = String(canonicalTabEntry.properties.title);
+    const escSourceTab = sourceTabTitle.replace(/'/g, "''");
+    const escSyncTab = LANDTOUR_SYNC_TAB.replace(/'/g, "''");
+    const hasSyncTab = sheetEntries.some((s) => String(s?.properties?.title || '') === LANDTOUR_SYNC_TAB);
+
+    // 2. Read canonical source tab A1:D150, existing _WEB_LANDTOUR_SYNC A1:Q200 (for G/H image preservation), and Firestore index
+    const [srcValRes, syncValRes, fsIndexRes] = await Promise.all([
+      fetcher(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${escSourceTab}'!A1:D150`)}`,
+        { method: 'GET', headers: { Authorization: `Bearer ${sheetsToken}` } }
+      ),
+      hasSyncTab
+        ? fetcher(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${escSyncTab}'!A1:Q200`)}`,
+            { method: 'GET', headers: { Authorization: `Bearer ${sheetsToken}` } }
+          ).catch(() => null)
+        : Promise.resolve(null),
+      saToken
+        ? readFirestoreDocRaw(fsBase, 'portal_public/landtours_index', saToken, fetcher).catch(() => ({ ok: false, found: false, doc: null }))
+        : Promise.resolve({ ok: false, found: false, doc: null })
+    ]);
+
+    if (!srcValRes.ok) {
+      return jsonResponse({
+        ok: false,
+        error: srcValRes.status === 403 ? 'SHEET_PERMISSION_403' : `SHEETS_READ_${srcValRes.status}`
+      }, 502, corsHeaders);
+    }
+    const srcJson = await srcValRes.json().catch(() => ({}));
+    const sourceValues = Array.isArray(srcJson?.values) ? srcJson.values : [];
+
+    const syncRowsRaw = (syncValRes && syncValRes.ok)
+      ? ((await syncValRes.json().catch(() => ({})))?.values || [])
+      : [];
+    const syncRowById = new Map();
+    const syncTabById = new Map();
+    for (let i = 1; i < syncRowsRaw.length; i++) {
+      const r = Array.isArray(syncRowsRaw[i]) ? syncRowsRaw[i] : [];
+      const rid = String(r[0] || '').trim().toLowerCase();
+      if (!rid) continue;
+      syncRowById.set(rid, r);
+      syncTabById.set(rid, {
+        coverUrl: String(r[6] || '').trim(),
+        scheduleImageUrl: String(r[7] || '').trim(),
+        shortDesc: String(r[9] || '').trim()
+      });
+    }
+
+    let prevFsList = [];
+    if (fsIndexRes?.found && typeof fsIndexRes.doc?.json === 'string') {
+      try {
+        const parsed = JSON.parse(fsIndexRes.doc.json);
+        if (Array.isArray(parsed)) prevFsList = dedupeLandtoursById(parsed);
+      } catch {
+        prevFsList = [];
+      }
+    }
+    const existingById = new Map();
+    for (const p of prevFsList) {
+      if (!p || typeof p !== 'object') continue;
+      const pid = String(p.id || p.tourId || '').trim().toLowerCase();
+      if (pid) existingById.set(pid, p);
+    }
+
+    const nowIso = new Date().toISOString();
+    const parsedCanonical = parseCanonicalLandtourDnValues(sourceValues, {
+      sourceTab: sourceTabTitle,
+      sourceGid: String(canonicalTabEntry.properties.sheetId ?? targetGid),
+      existingById,
+      syncTabById,
+      nowIso
+    });
+
+    // 3. Zero-Wipe Canonical 7-Tour Guard (ZERO_WIPE_LANDTOURS_CANONICAL_LT_7)
+    const expectedIds = CANONICAL_LANDTOUR_DN_7_TOURS.map((t) => t.id);
+    const parsedById = new Map(parsedCanonical.map((t) => [String(t.id || '').toLowerCase(), t]));
+    const guardErrors = [];
+    if (parsedCanonical.length < 7) guardErrors.push(`ZERO_WIPE_LANDTOURS_CANONICAL_LT_7:${parsedCanonical.length}`);
+    const missingIds = expectedIds.filter((id) => !parsedById.has(id));
+    if (missingIds.length) guardErrors.push(`MISSING_CANONICAL_IDS:${missingIds.join(',')}`);
+    for (const id of expectedIds) {
+      const it = parsedById.get(id);
+      if (!it) continue;
+      if (!String(it.includes || '').trim()) guardErrors.push(`EMPTY_INCLUDES:${id}`);
+      if (!Array.isArray(it.prices) || it.prices.length === 0) guardErrors.push(`EMPTY_PRICES:${id}`);
+      const img = String(it.scheduleImageUrl || '').trim();
+      const allowedPendingNhs = id === 'lt-edd626bd7a73' && it.itineraryImageStatus === 'PENDING_UPDATE' && !img;
+      if (!allowedPendingNhs && !isValidLandtourItineraryImageUrl(img)) {
+        guardErrors.push(`MISSING_OR_INVALID_IMAGE:${id}`);
+      }
+    }
+    if (guardErrors.length) {
+      return jsonResponse({
+        ok: false,
+        error: 'ZERO_WIPE_LANDTOURS_CANONICAL_LT_7',
+        guardErrors,
+        parsedCount: parsedCanonical.length
+      }, 422, corsHeaders);
+    }
+
+    // Preserve any non-DN Landtour records already in Firestore index
+    const canonicalIdSet = new Set(expectedIds);
+    const nonDnPrev = prevFsList.filter((p) => {
+      const pid = String(p?.id || '').trim().toLowerCase();
+      if (!pid || canonicalIdSet.has(pid)) return false;
+      if (pid === 'lt-52edc5d47395') return false;
+      return true;
+    });
+    const finalList = dedupeLandtoursById([...parsedCanonical, ...nonDnPrev]);
+
+    const syncTableRows = finalList.map((tour) => {
+      const tid = String(tour?.id || '').trim().toLowerCase();
+      return buildWebLandtourSyncRow(tour, {
+        existingSyncRow: syncRowById.get(tid) || null,
+        nowIso,
+        actorEmail: actorEmail || 'edge-sync@timestravel.vn'
+      });
+    });
+
+    const activeCount = parsedCanonical.filter((t) => !isLandtourDiscontinued(t)).length;
+    const discontinuedIds = parsedCanonical.filter((t) => isLandtourDiscontinued(t)).map((t) => t.id);
+
+    if (dryRun) {
+      return jsonResponse({
+        ok: true,
+        action,
+        dryRun: true,
+        sourceTab: sourceTabTitle,
+        sourceGid: String(canonicalTabEntry.properties.sheetId ?? targetGid),
+        totalTours: finalList.length,
+        canonicalCount: parsedCanonical.length,
+        activeCount,
+        inactiveCount: discontinuedIds.length,
+        discontinuedIds,
+        syncTableRowCount: syncTableRows.length,
+        tours: parsedCanonical,
+        syncTableRows
+      }, 200, corsHeaders);
+    }
+
+    // 4. Write Firestore portal_public/landtours_index
+    const fsWrite = await patchFirestoreDocFields(
+      fsBase,
+      'portal_public/landtours_index',
+      { updatedAt: nowIso, json: JSON.stringify(finalList) },
+      saToken,
+      fetcher
+    );
+    if (!fsWrite.ok) {
+      return jsonResponse({ ok: false, error: fsWrite.error || 'FIRESTORE_WRITE_FAILED' }, 502, corsHeaders);
+    }
+
+    // 5. Write _WEB_LANDTOUR_SYNC (gid=1927516478) preserving G/H images
+    const sheetWriteback = await replaceSheetTableRows({
+      sheetId,
+      tabName: LANDTOUR_SYNC_TAB,
+      headers: LANDTOUR_SYNC_HEADERS,
+      rows: syncTableRows,
+      sheetsToken,
+      fetcher
+    });
+
+    // 6. Purge Edge caches
+    const purged = await purgeAllPublicCaches(context, env, saToken, 'landtours', fetcher);
+    return jsonResponse({
+      ok: true,
+      action,
+      sourceTab: sourceTabTitle,
+      sourceGid: String(canonicalTabEntry.properties.sheetId ?? targetGid),
+      totalTours: finalList.length,
+      canonicalCount: parsedCanonical.length,
+      activeCount,
+      inactiveCount: discontinuedIds.length,
+      discontinuedIds,
+      syncRowsWritten: sheetWriteback.ok ? syncTableRows.length : 0,
+      sheetWriteback,
       cachePurged: true,
       ...purged
     }, 200, corsHeaders);

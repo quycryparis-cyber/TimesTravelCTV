@@ -26,6 +26,62 @@ import {
   CTV_OFFER_HELP_TEXT_MUC_E,
   LOYALTY_RULES_LINK_LABEL
 } from '../FirestoreCatalog.js';
+import {
+  evaluateLandtourDateAndTetPricing,
+  isLandtourDiscontinued,
+  LANDTOUR_DISCONTINUED_IDS
+} from '../utils/LandtourPricingSchema.js';
+
+export function evaluateSharedModalLandtourGuard(opts = {}, draft = {}, extraBodyText = '') {
+  const isLtEntry = String(draft?.entryPoint || opts?.entryPoint || '').trim().toLowerCase() === 'landtour';
+  const cartLines = Array.isArray(draft?.cartLines) ? draft.cartLines : (Array.isArray(opts?.cartLines) ? opts.cartLines : []);
+  const ltLines = cartLines.filter((l) => String(l?.serviceType || '').trim().toLowerCase() === 'landtour');
+  if (!isLtEntry && !ltLines.length) {
+    return { blocked: false, errorCode: '', message: '' };
+  }
+
+  // 1) Check discontinued on direct tour or any landtour cart line
+  const tourObj = opts?.tour && typeof opts.tour === 'object' ? opts.tour : null;
+  const directTourId = String(opts?.tourId || opts?.productId || opts?.id || tourObj?.id || '').trim().toLowerCase();
+  const directDiscontinued = Boolean(
+    opts?.discontinued === true
+    || opts?.active === false
+    || (tourObj && isLandtourDiscontinued(tourObj))
+    || (directTourId && LANDTOUR_DISCONTINUED_IDS.includes(directTourId) && tourObj?.active !== true && opts?.active !== true)
+  );
+  if (directDiscontinued) {
+    const res = evaluateLandtourDateAndTetPricing({ tour: { discontinued: true, active: false } });
+    return { blocked: true, errorCode: res.errorCode, message: res.message };
+  }
+  for (const ln of ltLines) {
+    const pid = String(ln?.productId || ln?.tourId || '').trim().toLowerCase();
+    if (isLandtourDiscontinued(ln) || (pid && LANDTOUR_DISCONTINUED_IDS.includes(pid) && ln?.active !== true)) {
+      const res = evaluateLandtourDateAndTetPricing({ tour: { discontinued: true, active: false } });
+      return { blocked: true, errorCode: res.errorCode, message: res.message };
+    }
+  }
+
+  // 2) Check Tet 2027 blackout dates (05-06/02/2027) on direct booking, cart lines, or edited text
+  const dateProbes = [];
+  if (isLtEntry) {
+    dateProbes.push(opts?.useDate, opts?.departureDate, opts?.checkIn, opts?.stayDates, draft?.useDate, draft?.stayDates, extraBodyText);
+  }
+  for (const ln of ltLines) {
+    dateProbes.push(ln?.useDate, ln?.checkIn);
+  }
+  for (const probe of dateProbes) {
+    if (!probe) continue;
+    const ev = evaluateLandtourDateAndTetPricing({
+      tour: tourObj,
+      useDate: String(probe)
+    });
+    if (ev.blocked) {
+      return { blocked: true, errorCode: ev.errorCode, message: ev.message };
+    }
+  }
+
+  return { blocked: false, errorCode: '', message: '' };
+}
 
 export const SHARED_BOOKING_ENTRY_POINTS = Object.freeze([
   'hotel',
@@ -2215,8 +2271,13 @@ export function openSharedBookingRequestModal(options = {}) {
       quoteVersion: Number(opts.quoteVersion || 1) || 1,
       cartLines: Array.isArray(draft.cartLines) ? draft.cartLines.map((l) => ({ ...l })) : [],
       serviceCount: draft.cartLines?.length || (draft.productTitle ? 1 : 0),
-      hotelId: String(opts.hotelId || opts.hotelPublicId || '').trim(),
-      hotelPublicId: String(opts.hotelPublicId || opts.hotelId || '').trim(),
+      hotelId: String(opts.hotelId || opts.hotelPublicId || opts.tourId || opts.productId || '').trim(),
+      hotelPublicId: String(opts.hotelPublicId || opts.hotelId || opts.tourId || opts.productId || '').trim(),
+      tourId: String(opts.tourId || opts.productId || opts.tour?.id || '').trim(),
+      productId: String(opts.productId || opts.tourId || opts.tour?.id || '').trim(),
+      tetSurchargeApplied: Boolean(opts.tetSurchargeApplied === true),
+      tetSurchargeTotalVnd: Math.max(0, Math.round(Number(opts.tetSurchargeTotalVnd || 0) || 0)),
+      tetChargeablePax: Math.max(0, Math.floor(Number(opts.tetChargeablePax || 0) || 0)),
       hotelName: draft.productTitle,
       productTitle: draft.productTitle,
       roomName: draft.roomName,
@@ -2273,6 +2334,11 @@ export function openSharedBookingRequestModal(options = {}) {
 
   const submitChannel = async (channel) => {
     if (!SHARED_BOOKING_CHANNELS.includes(channel) || state.submitting) return null;
+    const ltGuard = evaluateSharedModalLandtourGuard(opts, draft, textarea.value);
+    if (ltGuard.blocked) {
+      showStatus(ltGuard.message, 'error');
+      return { ok: false, error: ltGuard.errorCode, message: ltGuard.message };
+    }
     if (isEmptyOrGreetingOnlyRequestText(textarea.value)) {
       showStatus('Vui lòng nhập nội dung yêu cầu cụ thể trước khi gửi Sales.', 'error');
       return { ok: false, error: 'EMPTY_REQUEST_BODY' };
@@ -2487,6 +2553,13 @@ export function openSharedBookingRequestModal(options = {}) {
     ev.preventDefault();
     close();
   });
+
+  const initialLtGuard = evaluateSharedModalLandtourGuard(opts, draft, textarea.value);
+  if (initialLtGuard.blocked) {
+    showStatus(initialLtGuard.message, 'error');
+    setButtonsDisabled(true);
+    dialog.dataset.landtourBlocked = initialLtGuard.errorCode || '1';
+  }
 
   const mountHost = opts.mountHost || doc.body;
   if (mountHost) mountHost.appendChild(dialog);

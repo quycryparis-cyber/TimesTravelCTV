@@ -28,6 +28,7 @@ import {
 } from '../../src/AllotmentEngine.js';
 import { normalizeDirectoryStaffList } from '../../src/utils/StaffDirectoryRules.js';
 import { dedupeLandtoursById as baseDedupeLandtoursById } from '../../src/FirestoreCatalog.js';
+import { isLandtourDiscontinued } from '../../src/utils/LandtourPricingSchema.js';
 import {
   evaluateTicketRowAvailability,
   isTicketHeaderRowTitle,
@@ -55,13 +56,23 @@ export function dedupeLandtoursById(list = []) {
   return winners.map((w) => {
     const key = String(w?.id || w?.tourId || '').trim().toLowerCase();
     const sibs = key ? (siblingsById.get(key) || []) : [];
-    if (sibs.length <= 1) return w;
     const merged = { ...w };
-    for (const s of sibs) {
-      if (!merged.coverUrl && s.coverUrl) merged.coverUrl = s.coverUrl;
-      if (!merged.thumbnail && s.thumbnail) merged.thumbnail = s.thumbnail;
-      if (!merged.scheduleImageUrl && s.scheduleImageUrl) merged.scheduleImageUrl = s.scheduleImageUrl;
-      if (!merged.docSource && s.docSource) merged.docSource = s.docSource;
+    if (sibs.length > 1) {
+      for (const s of sibs) {
+        if (!merged.coverUrl && s.coverUrl) merged.coverUrl = s.coverUrl;
+        if (!merged.thumbnail && s.thumbnail) merged.thumbnail = s.thumbnail;
+        if (!merged.scheduleImageUrl && s.scheduleImageUrl) merged.scheduleImageUrl = s.scheduleImageUrl;
+        if (!merged.docSource && s.docSource) merged.docSource = s.docSource;
+      }
+    }
+    if (isLandtourDiscontinued(merged)) {
+      merged.active = false;
+      merged.status = 'INACTIVE';
+      merged.discontinued = true;
+      merged.sellable = false;
+      if (!merged.discontinuedReason) {
+        merged.discontinuedReason = 'Hết hiệu lực – Ngừng bán';
+      }
     }
     return merged;
   });
