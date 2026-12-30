@@ -999,6 +999,8 @@ function ensureDetailedDesktopT30Styles(doc) {
     '.ops-do-summary-card .ops-do-profit-box .ops-do-sum-val{color:#0F5132;font-size:16px}',
     '.ops-do-summary-card .ops-do-sum-discount-wrap{width:100%;max-width:110px;padding:1px 6px;height:26px;background:#F5F2EE;border-color:#DDD7CE}',
     '.ops-do-summary-card .ops-do-sum-discount-input{text-align:left;font-size:14px;font-weight:800}',
+    '.ops-do-summary-card .ops-do-inline-qr-slot{grid-column:1 / -1;order:99;max-width:460px;width:100%}',
+    '.ops-do-inline-qr-slot[hidden]{display:none!important}',
     '.ops-do-act-row{display:inline-flex;flex-direction:row;align-items:center;gap:10px}',
     '.ops-do-act-row .ops-do-save-btn{width:auto;min-width:128px;background:#0F5132;border-color:#0F5132;color:#FFFFFF;padding:10px 22px;border-radius:10px;font-size:14px;font-weight:800;order:2}',
     '.ops-do-act-row .ops-do-save-btn:hover:not(:disabled){background:#0B3D26;border-color:#0B3D26}',

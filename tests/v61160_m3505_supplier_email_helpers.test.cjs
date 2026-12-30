@@ -523,14 +523,14 @@ test('M35.05 [5/6]: 5 Sales push copy templates (created, confirmed, replied, re
 
 /* ==================== 6. Defensive Phone / NET / Lợi Nhuận Scrubbing ==================== */
 
-test('M35.05 [6/6]: Push copy builders scrub leaked phone numbers, NET cost & lợi nhuận from every field', async () => {
+test('M35.05 [6/6]: Push copy builders scrub leaked phone numbers, NET cost, lợi nhuận & số dư tài khoản from every field', async () => {
   const { buildSalesCtvEventPushCopy, buildSalesReceiptPushCopy } = await loadEsm('functions', '_lib', 'opsSchema.js');
 
   const scrubbed = buildSalesCtvEventPushCopy({
     eventKind: 'created',
     actorName: 'Nguyễn Lan (+84 905 123 456)',
     sourceType: 'ctv',
-    hotelName: 'KOI Đà Nẵng - NET 1.850.000đ - lợi nhuận 350k - 0901.234.567',
+    hotelName: 'KOI Đà Nẵng - NET 1.850.000đ - lợi nhuận 350k - Số dư tài khoản 50tr - 0901.234.567',
     dateRange: '02–04/01',
     roomCount: 2
   });
@@ -541,10 +541,22 @@ test('M35.05 [6/6]: Push copy builders scrub leaked phone numbers, NET cost & l�
   assert.equal(/(?:\+?84|0)\s*[\d.\-\s]{8,12}/.test(combined), false, `Phone leaked: ${combined}`);
   assert.equal(/\bnet\b/i.test(combined), false, `NET leaked: ${combined}`);
   assert.equal(/lợi\s*nhuận/i.test(combined), false, `Profit leaked: ${combined}`);
+  assert.equal(/s[ốo]\s*d[ưuu]|50tr/i.test(combined), false, `Account balance leaked: ${combined}`);
 
-  // Receipt push copy also scrubs accidental phone/NET in orderCode
+  // Standalone balance text is scrubbed 100% on backend (parity with sw.js)
+  const balanceOnly = buildSalesCtvEventPushCopy({
+    eventKind: 'replied',
+    actorName: 'Minh Anh',
+    orderCode: 'TIMESBK3826',
+    hotelName: 'Số dư tài khoản 50tr'
+  });
+  assert.equal(balanceOnly.title, 'Có phản hồi mới');
+  assert.equal(balanceOnly.body, 'Minh Anh · TIMESBK3826');
+  assert.equal(/s[ốo]\s*d[ưuu]|t[àa]i\s*kho[ảa]n|50tr/i.test(`${balanceOnly.title} ${balanceOnly.body}`), false);
+
+  // Receipt push copy also scrubs accidental phone/NET/số dư in orderCode
   const receiptScrubbed = buildSalesReceiptPushCopy({
-    orderCode: 'TIMESBK3826 0987-654-321 NET 2tr',
+    orderCode: 'TIMESBK3826 0987-654-321 NET 2tr Số dư tài khoản 50tr',
     amountReceived: 2_500_000,
     receiptSource: 'bank_transfer'
   });

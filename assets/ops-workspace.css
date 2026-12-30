@@ -9780,6 +9780,19 @@ body.tt-ops-modal-open,
   margin: 10px 0 6px;
 }
 
+@media (min-width: 1024px) {
+  :where(#tt-ops-root) .ops-do-summary-card .ops-do-inline-qr-slot {
+    grid-column: 1 / -1;
+    order: 99;
+    max-width: 460px;
+    width: 100%;
+  }
+
+  :where(#tt-ops-root) .ops-do-inline-qr-slot[hidden] {
+    display: none !important;
+  }
+}
+
 /* Email Preview Tab Gửi khách Soft Green QR Card (Image 3) */
 :where(#tt-ops-root) .ops-emv60-qr-card {
   background: #EBF7F0;
