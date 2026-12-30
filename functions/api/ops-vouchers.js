@@ -2148,6 +2148,7 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
             amountReceived: amount,
             remainingReceivable: remainingAfter,
             paidFull: remainingAfter === 0 && amount > 0,
+            receiptSource: 'bank_transfer',
             source: 'voucher_create_pt',
             txCode: String(raw.bankTxRef || bankTxId || ''),
             actorEmail: actor.email,
@@ -2168,6 +2169,7 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
           amountReceived: amount,
           remainingReceivable: remainingAfter,
           paidFull: remainingAfter === 0 && amount > 0,
+          receiptSource: 'bank_transfer',
           source: 'voucher_create_pt',
           txCode: String(raw.bankTxRef || bankTxId || ''),
           actorEmail: actor.email,
@@ -2666,6 +2668,7 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
           amountReceived: amount,
           remainingReceivable: remainingAfter,
           paidFull: remainingAfter === 0 && amount > 0,
+          receiptSource: 'bank_transfer',
           source: 'ptc_allocation',
           txCode: String(ptc.bankRef || bankTxRef || ''),
           actorEmail: actor.email,
@@ -2683,6 +2686,7 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
           amountReceived: amount,
           remainingReceivable: remainingAfter,
           paidFull: remainingAfter === 0 && amount > 0,
+          receiptSource: 'bank_transfer',
           source: 'ptc_allocation'
         };
       }
@@ -3224,6 +3228,7 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
           amountReceived: alloc.amount,
           remainingReceivable: remainingAfter,
           paidFull: remainingAfter === 0 && alloc.amount > 0,
+          receiptSource: 'bank_transfer',
           source: 'ptc_allocation',
           txCode: String(ptc.bankRef || ptc.bankTxRef || ''),
           actorEmail: actor.email,
@@ -3241,6 +3246,7 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
           amountReceived: alloc.amount,
           remainingReceivable: remainingAfter,
           paidFull: remainingAfter === 0 && alloc.amount > 0,
+          receiptSource: 'bank_transfer',
           source: 'ptc_allocation'
         });
       }

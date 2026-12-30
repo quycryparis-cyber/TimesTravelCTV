@@ -15,7 +15,8 @@ import {
   OPS_COLLECTIONS,
   PUSH_NOTIFICATION_GROUP_PAYMENT,
   buildPushTingeeNotificationId,
-  buildTingeePushCopy,
+  buildSalesCtvEventPushCopy,
+  buildSalesReceiptPushCopy,
   cleanOpsDocId,
   normalizeCanonicalStaffId,
   sanitizeOpsText
@@ -36,18 +37,66 @@ export const TINGEE_PAYMENT_NOTIFICATION_TYPE = 'tingee_payment_received';
 export const CTV_REQUEST_PUSH_EVENT_KINDS = Object.freeze(['created', 'confirmed', 'replied']);
 export const CTV_REQUEST_NOTIFICATION_GROUP = 'ctv_requests';
 
-const CTV_REQUEST_SAFE_PUSH_TITLE = 'TIMES TRAVEL';
-const CTV_REQUEST_SAFE_PUSH_BODIES = Object.freeze({
-  created: 'Yêu cầu đơn mới | Bấm để xem.',
-  confirmed: 'Khách chốt đơn | Bấm để xem.',
-  replied: 'Phản hồi mới | Bấm để xem.'
-});
 const CTV_REQUEST_BELL_PREFIXES = Object.freeze({
   created: 'YÊU CẦU ĐƠN MỚI',
   confirmed: 'KHÁCH CHỐT ĐƠN',
   replied: 'PHẢN HỒI MỚI'
 });
 const FOUNDER_PUSH_EMAILS = new Set([SUPER_ADMIN_EMAIL, 'founder@timestravel.vn']);
+const SYSTEM_ACTOR_PLACEHOLDERS = new Set(['cong ctv', 'he thong', 'system', 'portal', 'bot']);
+const BANK_TRANSFER_RECEIPT_SOURCES = new Set([
+  'bank_transfer',
+  'receipt_bank_transfer',
+  'bank',
+  'chuyen_khoan',
+  'ck',
+  'manual_reconcile',
+  'reconciled',
+  'ptc_allocation',
+  'voucher_create_pt',
+  'reconcile_sheet_import',
+  'reconcile_allocate',
+  'reconcile_yellow_cell'
+]);
+const DIRECT_PUSH_SOURCE_TOKENS = new Set(['retail', 'guest', 'direct', 'customer', 'khach_le', 'quote_share']);
+
+function foldPushToken(raw = '') {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_')
+    .trim();
+}
+
+function cleanPushActorCandidate(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const folded = foldPushToken(s).replace(/_/g, ' ');
+  if (SYSTEM_ACTOR_PLACEHOLDERS.has(folded)) return '';
+  return s;
+}
+
+export function resolveReceiptPushSource(receiptSource = '', source = '') {
+  const explicitToken = foldPushToken(receiptSource);
+  if (explicitToken) {
+    return BANK_TRANSFER_RECEIPT_SOURCES.has(explicitToken) ? 'bank_transfer' : 'qr';
+  }
+  const sourceToken = foldPushToken(source);
+  if (sourceToken && BANK_TRANSFER_RECEIPT_SOURCES.has(sourceToken)) {
+    return 'bank_transfer';
+  }
+  return 'qr';
+}
+
+function normalizePushSourceType(sourceType = '') {
+  const tok = foldPushToken(sourceType);
+  if (!tok) return '';
+  if (DIRECT_PUSH_SOURCE_TOKENS.has(tok)) return 'guest';
+  if (tok === 'ctv') return 'ctv';
+  return tok;
+}
 
 export function normalizeCtvRequestPushEventKind(rawKind = '') {
   const norm = String(rawKind || '').trim().toLowerCase();
@@ -60,13 +109,45 @@ export function normalizeCtvRequestPushEventKind(rawKind = '') {
   return 'created';
 }
 
-export function buildCtvRequestPushCopy(eventKind = 'created') {
-  const normKind = normalizeCtvRequestPushEventKind(eventKind);
-  return {
+export function buildCtvRequestPushCopy(eventKindOrInput = 'created', meta = {}) {
+  const isObjInput = Boolean(eventKindOrInput && typeof eventKindOrInput === 'object');
+  const rawInput = isObjInput ? eventKindOrInput : (meta && typeof meta === 'object' ? meta : {});
+  const normKind = normalizeCtvRequestPushEventKind(
+    isObjInput ? (rawInput.eventKind || rawInput.eventType || 'created') : eventKindOrInput
+  );
+  const normSource = normalizePushSourceType(rawInput.pushSourceType || rawInput.sourceType || '');
+  const isDirect = normSource === 'guest';
+
+  let resolvedActorName = '';
+  let resolvedGuestName = '';
+  if (normKind === 'confirmed') {
+    resolvedGuestName = cleanPushActorCandidate(rawInput.customerName || rawInput.guestName || '');
+    resolvedActorName = cleanPushActorCandidate(rawInput.customerName || rawInput.guestName || rawInput.actorName || '');
+  } else if (normKind === 'replied') {
+    resolvedActorName = cleanPushActorCandidate(
+      rawInput.actorName || rawInput.ctvName || rawInput.customerName || rawInput.guestName || ''
+    );
+  } else if (isDirect) {
+    resolvedActorName = cleanPushActorCandidate(
+      rawInput.customerName || rawInput.actorName || rawInput.guestName || ''
+    );
+  } else {
+    resolvedActorName = cleanPushActorCandidate(rawInput.ctvName || rawInput.actorName || '');
+  }
+
+  return buildSalesCtvEventPushCopy({
     eventKind: normKind,
-    title: CTV_REQUEST_SAFE_PUSH_TITLE,
-    body: CTV_REQUEST_SAFE_PUSH_BODIES[normKind] || CTV_REQUEST_SAFE_PUSH_BODIES.created
-  };
+    actorName: resolvedActorName,
+    guestName: resolvedGuestName,
+    sourceType: normSource,
+    hotelName: rawInput.hotelName || rawInput.serviceTitle || '',
+    dateRange: rawInput.dateRange || '',
+    checkIn: rawInput.checkIn || '',
+    checkOut: rawInput.checkOut || '',
+    roomCount: rawInput.roomCount ?? rawInput.roomsCount ?? '',
+    orderCode: rawInput.orderCode || rawInput.linkedOrderCode || '',
+    requestCode: rawInput.requestCode || rawInput.shortCode || ''
+  });
 }
 
 /**
@@ -322,18 +403,23 @@ export function buildTingeePushNotificationDoc({
   amountReceived = 0,
   remainingReceivable = 0,
   paidFull,
+  receiptSource = '',
   source = 'tingee_webhook',
   txCode = '',
   actorEmail = '',
   actorName = '',
   nowIso = new Date().toISOString()
 } = {}) {
-  const copy = buildTingeePushCopy({
+  const resolvedReceiptSource = resolveReceiptPushSource(receiptSource, source);
+  const copy = buildSalesReceiptPushCopy({
     orderCode,
     amountReceived,
-    remainingReceivable,
-    paidFull
+    receiptSource: resolvedReceiptSource
   });
+  const remainingReceivableVnd = Math.max(0, Math.round(Number(remainingReceivable) || 0));
+  const isPaidFull = typeof paidFull === 'boolean'
+    ? paidFull
+    : (remainingReceivableVnd === 0 && copy.amountReceivedVnd > 0);
   const cleanUid = String(ownerUid || '').trim();
   const cleanEmail = String(ownerEmail || '').trim().toLowerCase();
   const cleanStaffId = normalizeCanonicalStaffId(ownerStaffId || '');
@@ -347,6 +433,8 @@ export function buildTingeePushNotificationDoc({
     notificationId,
     dataEnv: dataEnv === 'live' ? 'live' : 'pilot',
     eventId: cleanPt || cleanOrder,
+    eventKind: copy.eventKind,
+    receiptSource: copy.receiptSource,
     type: TINGEE_PAYMENT_NOTIFICATION_TYPE,
     kind: TINGEE_PAYMENT_NOTIFICATION_TYPE,
     group: PUSH_NOTIFICATION_GROUP_PAYMENT,
@@ -358,8 +446,8 @@ export function buildTingeePushNotificationDoc({
     txCode: sanitizeOpsText(txCode || '', 80),
     source: sanitizeOpsText(source || 'tingee_webhook', 48),
     amountReceivedVnd: copy.amountReceivedVnd,
-    remainingReceivableVnd: copy.remainingReceivableVnd,
-    paidFull: copy.paidFull,
+    remainingReceivableVnd,
+    paidFull: isPaidFull,
     title: copy.title,
     message: copy.body,
     targetUid: cleanUid,
@@ -367,8 +455,8 @@ export function buildTingeePushNotificationDoc({
     targetStaffId: cleanStaffId,
     targetRole: '',
     branchCode: sanitizeOpsText(branchCode || '', 16),
-    actorEmail: String(actorEmail || (source === 'ptc_allocation' ? '' : 'system:tingee_webhook')).trim().toLowerCase(),
-    actorName: sanitizeOpsText(actorName || (source === 'ptc_allocation' ? 'Kế toán tổng hợp' : 'QR Tingee'), 80),
+    actorEmail: String(actorEmail || (resolvedReceiptSource === 'bank_transfer' ? '' : 'system:tingee_webhook')).trim().toLowerCase(),
+    actorName: sanitizeOpsText(actorName || (resolvedReceiptSource === 'bank_transfer' ? 'Kế toán tổng hợp' : 'QR Tingee'), 80),
     isRead: false,
     readBy: [],
     linkUrl: deepLinkHash,
@@ -485,6 +573,7 @@ export async function sendTingeePaymentWebPush(
     amountReceived = 0,
     remainingReceivable = 0,
     paidFull,
+    receiptSource = '',
     source = 'tingee_webhook'
   } = {},
   {
@@ -499,12 +588,21 @@ export async function sendTingeePaymentWebPush(
   const cleanEmail = String(ownerEmail || '').trim().toLowerCase();
   const cleanStaffId = normalizeCanonicalStaffId(ownerStaffId || '');
   const ownerKey = cleanUid || cleanStaffId || cleanEmail || 'OWNER_UNKNOWN';
-  const copy = buildTingeePushCopy({
+  const resolvedReceiptSource = resolveReceiptPushSource(receiptSource, source);
+  const baseCopy = buildSalesReceiptPushCopy({
     orderCode,
     amountReceived,
-    remainingReceivable,
-    paidFull
+    receiptSource: resolvedReceiptSource
   });
+  const remainingReceivableVnd = Math.max(0, Math.round(Number(remainingReceivable) || 0));
+  const isPaidFull = typeof paidFull === 'boolean'
+    ? paidFull
+    : (remainingReceivableVnd === 0 && baseCopy.amountReceivedVnd > 0);
+  const copy = {
+    ...baseCopy,
+    remainingReceivableVnd,
+    paidFull: isPaidFull
+  };
   const deliveryId = buildPushTingeeNotificationId(ptNo, ownerKey);
 
   try {
@@ -657,6 +755,8 @@ export async function sendTingeePaymentWebPush(
     const fcmData = {
       ttPush: '1',
       ttView: 'ops_order',
+      eventKind: copy.eventKind,
+      receiptSource: copy.receiptSource,
       noticeId,
       deliveryId,
       orderCode: copy.orderCode,
@@ -877,6 +977,21 @@ export async function sendOpsCtvRequestWebPush(
     requestId = '',
     shortCode = '',
     requestCode = '',
+    actorName = '',
+    ctvName = '',
+    customerName = '',
+    guestName = '',
+    sourceType = '',
+    pushSourceType = '',
+    hotelName = '',
+    serviceTitle = '',
+    dateRange = '',
+    checkIn = '',
+    checkOut = '',
+    roomCount = '',
+    roomsCount = '',
+    orderCode = '',
+    linkedOrderCode = '',
     recipientUid = '',
     recipientEmail = '',
     recipientStaffId = '',
@@ -890,9 +1005,23 @@ export async function sendOpsCtvRequestWebPush(
   } = {}
 ) {
   const normEnv = dataEnv === 'live' ? 'live' : 'pilot';
-  const copy = buildCtvRequestPushCopy(eventKind || eventType);
   const cleanRequestId = cleanOpsDocId(String(requestId || '').trim(), 120);
   const cleanShortCode = cleanOpsDocId(String(shortCode || requestCode || '').trim().toUpperCase(), 48);
+  const cleanOrderCode = cleanOpsDocId(String(orderCode || linkedOrderCode || '').trim().toUpperCase(), 48);
+  const copy = buildCtvRequestPushCopy(eventKind || eventType, {
+    actorName,
+    ctvName,
+    customerName,
+    guestName,
+    sourceType: pushSourceType || sourceType,
+    hotelName: hotelName || serviceTitle,
+    dateRange,
+    checkIn,
+    checkOut,
+    roomCount: roomCount !== '' && roomCount !== undefined && roomCount !== null ? roomCount : roomsCount,
+    orderCode: cleanOrderCode,
+    requestCode: cleanShortCode
+  });
   const cleanEventId = cleanOpsDocId(String(eventId || cleanRequestId || cleanShortCode || 'evt').trim(), 56);
   const cleanUid = String(recipientUid || '').trim();
   const cleanEmail = String(recipientEmail || '').trim().toLowerCase();
@@ -1218,6 +1347,8 @@ export function dispatchReceiptNotificationAfterCommit(
       fetcher
     );
 
+    const resolvedReceiptSource = resolveReceiptPushSource(payload.receiptSource, payload.source);
+
     let bellResult = { skipped: true, reason: 'SKIP_BELL_WRITE' };
     if (payload.writeBellDoc === true && (owner.ownerUid || owner.ownerEmail || owner.ownerStaffId)) {
       try {
@@ -1232,6 +1363,7 @@ export function dispatchReceiptNotificationAfterCommit(
           amountReceived: payload.amountReceived,
           remainingReceivable: payload.remainingReceivable,
           paidFull: payload.paidFull,
+          receiptSource: resolvedReceiptSource,
           source: payload.source || 'receipt_commit',
           txCode: payload.txCode || '',
           actorEmail: payload.actorEmail || '',
@@ -1266,6 +1398,7 @@ export function dispatchReceiptNotificationAfterCommit(
         amountReceived: payload.amountReceived,
         remainingReceivable: payload.remainingReceivable,
         paidFull: payload.paidFull,
+        receiptSource: resolvedReceiptSource,
         source: payload.source || 'receipt_commit'
       },
       { fetcher, nowIso, timeoutMs, forceAllowUnconfigured }

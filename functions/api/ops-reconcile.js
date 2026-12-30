@@ -3319,6 +3319,7 @@ async function dispatchReconcileReceiptNotificationsBatch(
         {
           ...item,
           dataEnv: item.dataEnv || dataEnv,
+          receiptSource: item.receiptSource || 'bank_transfer',
           writeBellDoc: item.writeBellDoc !== false,
           skipStampBump: true
         },
@@ -4416,6 +4417,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
               amountReceived: line.amount,
               remainingReceivable: remainingReceivableAfter,
               paidFull: remainingReceivableAfter === 0 && line.amount > 0,
+              receiptSource: 'bank_transfer',
               source: 'reconcile_sheet_import',
               txCode: String(r.bankTxRef || gdCode || ''),
               actorEmail: actor.email,
@@ -6280,6 +6282,7 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
             amountReceived: item.amount,
             remainingReceivable: remainingAfter,
             paidFull: remainingAfter === 0 && item.amount > 0,
+            receiptSource: 'bank_transfer',
             source: 'reconcile_allocate',
             txCode: String(bankTx.txRef || bankTx.bankRef || txId || ''),
             actorEmail: actor.email,
@@ -8226,6 +8229,7 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
             amountReceived: line.amountVnd,
             remainingReceivable: remainingReceivableAfter,
             paidFull: remainingReceivableAfter === 0 && line.amountVnd > 0,
+            receiptSource: 'bank_transfer',
             source: 'reconcile_yellow_cell',
             txCode: String(txRefNormalized || gdCode || ''),
             actorEmail: actor.email,

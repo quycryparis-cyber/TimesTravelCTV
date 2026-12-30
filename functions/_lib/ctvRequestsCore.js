@@ -2435,15 +2435,33 @@ export async function handleUpdateCtvRequestMeta(env, saToken, actor, body, conf
       )
     );
 
+    const curSourceType = String(cur.sourceType || (cur.ctvUid ? 'CTV' : 'RETAIL')).toUpperCase();
+    const curCheckIn = sanitizeOpsText(cur.checkIn || cur.fromDate || cur.useDate || '', 24);
+    const curCheckOut = sanitizeOpsText(cur.checkOut || cur.toDate || '', 24);
+    const curDateRange = (!curCheckIn && !curCheckOut) ? sanitizeOpsText(cur.stayDates || '', 64) : '';
+    const curRoomsCount = cur.roomsCount ?? cur.roomCount ?? '';
+    const curCtvName = curSourceType === 'CTV' ? sanitizeOpsText(cur.ctvName || '', 100) : '';
+    const curCustomerName = curSourceType === 'RETAIL'
+      ? sanitizeOpsText(cur.guestRepName || cur.guestName || cur.name || '', 100)
+      : '';
     return {
       dataEnv,
       requestId,
       requestCode: sanitizeOpsText(cur.shortCode || cur.requestCode || requestId, 48),
-      sourceType: String(cur.sourceType || (cur.ctvUid ? 'CTV' : 'RETAIL')).toUpperCase(),
+      sourceType: curSourceType,
       serviceTitle: sanitizeOpsText(cur.hotelName || cur.title || cur.productTitle || 'Yêu cầu khách hàng', 160),
       summaryText: sanitizeOpsText(cur.summary || cur.notes || cur.message || '', 300),
       linkedOrderCode: sanitizeOpsText(cur.linkedOrderCode || cur.linkedOpsOrderCode || '', 48),
       branchCode: sanitizeOpsText(hydratedBranchCode || cur.branchCode || '', 24),
+      pushMeta: {
+        hotelName: sanitizeOpsText(cur.hotelName || cur.productTitle || cur.title || '', 160),
+        checkIn: curCheckIn,
+        checkOut: curCheckOut,
+        dateRange: curDateRange,
+        roomCount: curRoomsCount,
+        ctvName: curCtvName,
+        customerName: curCustomerName
+      },
       assigneeChangedToNewSales,
       ...patch
     };
@@ -2454,6 +2472,7 @@ export async function handleUpdateCtvRequestMeta(env, saToken, actor, body, conf
     const recHash = (await sha256HexEdge(txOut.assignedSalesEmail || txOut.assignedSalesStaffId || 'sales')).slice(0, 8);
     const assignEventId = cleanOpsDocId(`${requestId}_assign_${txOut.assignedSalesStaffId || recHash}_${Math.floor(nowMs / 1000)}`, 64);
     const bridgeSource = txOut.sourceType === 'RETAIL' ? 'guest' : 'ctv';
+    const pm = txOut.pushMeta || {};
     const dispatchRes = await dispatchCtvRequest3ChannelNotification(
       env,
       saToken,
@@ -2465,7 +2484,13 @@ export async function handleUpdateCtvRequestMeta(env, saToken, actor, body, conf
         requestId,
         shortCode: txOut.requestCode,
         sourceType: bridgeSource,
+        pushSourceType: bridgeSource,
         serviceTitle: txOut.serviceTitle,
+        hotelName: pm.hotelName || '',
+        checkIn: pm.checkIn || '',
+        checkOut: pm.checkOut || '',
+        dateRange: pm.dateRange || '',
+        roomCount: pm.roomCount ?? '',
         summaryText: `Phân công xử lý bởi ${actor.name || actor.email}${txOut.summaryText ? ` · ${txOut.summaryText}` : ''}`,
         linkedOrderCode: txOut.linkedOrderCode,
         recipient: {
@@ -2478,6 +2503,9 @@ export async function handleUpdateCtvRequestMeta(env, saToken, actor, body, conf
         includeFounderRole: false,
         actorEmail: actor.email,
         actorName: actor.name || actor.email,
+        pushActorName: bridgeSource === 'guest' ? (pm.customerName || '') : (pm.ctvName || ''),
+        ctvName: pm.ctvName || '',
+        customerName: pm.customerName || '',
         nowIso
       },
       { fetcher, waitUntil }
@@ -2485,7 +2513,7 @@ export async function handleUpdateCtvRequestMeta(env, saToken, actor, body, conf
     reassignmentDeliveryLog = dispatchRes?.deliveryLog || null;
   }
 
-  const { assigneeChangedToNewSales, serviceTitle, summaryText, linkedOrderCode, branchCode, ...publicOut } = txOut;
+  const { assigneeChangedToNewSales, serviceTitle, summaryText, linkedOrderCode, branchCode, pushMeta: _omitPushMeta, ...publicOut } = txOut;
   return jsonResponse({
     ok: true,
     ...publicOut,
@@ -4347,6 +4375,17 @@ export async function handleCtvConfirmRequest(
     const rawSourceType = String(docAfter.sourceType || (docAfter.ctvUid ? 'CTV' : 'RETAIL')).toUpperCase();
     const bridgeSource = docAfter.quoteShareToken ? 'quote_share' : (rawSourceType === 'RETAIL' ? 'guest' : 'ctv');
     const confirmEventId = cleanOpsDocId(`${requestId}_confirm`, 64);
+    const explicitConfirmCallerName = caller.mode === 'ctv_bearer'
+      ? sanitizeOpsText(caller.name || '', 100)
+      : sanitizeOpsText(body?.customerName || body?.guestName || body?.name || '', 100);
+    const confirmCustomerName = sanitizeOpsText(
+      docAfter.guestRepName || docAfter.guestName || (rawSourceType === 'RETAIL' ? docAfter.name : '') || explicitConfirmCallerName || docAfter.ctvName || '',
+      100
+    );
+    const confirmHotelName = sanitizeOpsText(docAfter.hotelName || docAfter.productTitle || docAfter.title || '', 160);
+    const confirmCheckIn = sanitizeOpsText(docAfter.checkIn || docAfter.fromDate || docAfter.useDate || '', 24);
+    const confirmCheckOut = sanitizeOpsText(docAfter.checkOut || docAfter.toDate || '', 24);
+    const confirmDateRange = (!confirmCheckIn && !confirmCheckOut) ? sanitizeOpsText(docAfter.stayDates || '', 64) : '';
     const dispatchRes = await dispatchCtvRequest3ChannelNotification(
       env,
       saToken,
@@ -4358,13 +4397,21 @@ export async function handleCtvConfirmRequest(
         requestId,
         shortCode: txOut.requestCode,
         sourceType: bridgeSource,
-        serviceTitle: sanitizeOpsText(docAfter.hotelName || docAfter.productTitle || docAfter.title || 'Yêu cầu dịch vụ', 160),
+        pushSourceType: rawSourceType === 'RETAIL' ? 'guest' : 'ctv',
+        serviceTitle: confirmHotelName || 'Yêu cầu dịch vụ',
+        hotelName: confirmHotelName,
+        checkIn: confirmCheckIn,
+        checkOut: confirmCheckOut,
+        dateRange: confirmDateRange,
         summaryText: confirmNote || `${caller.name || docAfter.ctvName || 'Khách hàng'} xác nhận chốt đơn — chờ Sales xử lý.`,
         linkedOrderCode: sanitizeOpsText(docAfter.linkedOrderCode || docAfter.linkedOpsOrderCode || '', 48),
         recipient,
         includeFounderRole,
         actorEmail: caller.email || '',
         actorName: caller.name || docAfter.ctvName || docAfter.name || 'Khách hàng',
+        pushActorName: confirmCustomerName,
+        customerName: confirmCustomerName,
+        guestName: confirmCustomerName,
         nowIso
       },
       { fetcher, waitUntil }
@@ -4534,6 +4581,17 @@ export async function handleCtvReplyRequest(
     const bridgeSource = docAfter.quoteShareToken ? 'quote_share' : (rawSourceType === 'RETAIL' ? 'guest' : 'ctv');
     // Unique eventId per genuine reply so repeat replies on the SAME requestCode ALWAYS notify 3 channels!
     const replyEventId = cleanOpsDocId(`${requestId}_${txOut.reply.replyId}`, 64);
+    const replyHotelName = sanitizeOpsText(docAfter.hotelName || docAfter.productTitle || docAfter.title || '', 160);
+    const explicitReplyCallerName = caller.mode === 'ctv_bearer'
+      ? sanitizeOpsText(caller.name || '', 100)
+      : sanitizeOpsText(body?.customerName || body?.guestName || body?.name || '', 100);
+    const replyActorName = sanitizeOpsText(
+      explicitReplyCallerName
+      || (rawSourceType === 'RETAIL'
+        ? (docAfter.guestRepName || docAfter.guestName || docAfter.name || '')
+        : (docAfter.ctvName || docAfter.name || '')),
+      100
+    );
     const dispatchRes = await dispatchCtvRequest3ChannelNotification(
       env,
       saToken,
@@ -4545,13 +4603,18 @@ export async function handleCtvReplyRequest(
         requestId,
         shortCode: txOut.requestCode,
         sourceType: bridgeSource,
-        serviceTitle: sanitizeOpsText(docAfter.hotelName || docAfter.productTitle || docAfter.title || 'Yêu cầu dịch vụ', 160),
+        pushSourceType: rawSourceType === 'RETAIL' ? 'guest' : 'ctv',
+        serviceTitle: replyHotelName || 'Yêu cầu dịch vụ',
+        hotelName: replyHotelName,
         summaryText: `${txOut.reply.authorName}: ${messageText}`,
         linkedOrderCode: sanitizeOpsText(docAfter.linkedOrderCode || docAfter.linkedOpsOrderCode || '', 48),
         recipient,
         includeFounderRole,
         actorEmail: caller.email || '',
         actorName: txOut.reply.authorName,
+        pushActorName: replyActorName,
+        ctvName: rawSourceType === 'CTV' ? replyActorName : '',
+        customerName: rawSourceType === 'RETAIL' ? replyActorName : '',
         nowIso
       },
       { fetcher, waitUntil }
