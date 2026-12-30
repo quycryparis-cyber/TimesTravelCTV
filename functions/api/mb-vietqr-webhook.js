@@ -37,6 +37,7 @@ import {
   isQrEligibleAccountGroup,
   buildQrBankEventLockKey,
   normalizeCanonicalStaffId,
+  formatCanonicalBranchCode,
   cleanOpsDocId,
   sanitizeOpsText,
   hashOrderCode,
@@ -68,6 +69,10 @@ import {
   buildSalesPointDedupKey
 } from '../_lib/loyaltyCore.js';
 import { appendCrmCashEvent } from '../_lib/crmSyncHelper.js';
+import {
+  buildTingeePushNotificationDoc,
+  dispatchReceiptNotificationAfterCommit
+} from '../_lib/fcmEdgePush.js';
 
 export const MB_WEBHOOK_DEFAULTS = Object.freeze({
   maxTimestampSkewSec: 300,
@@ -1103,10 +1108,16 @@ export async function onRequestPost(context) {
       const rootOrderCode = normalizeRootOrderCode(order.orderCode, order.rootOrderCode);
       const qrDedupKey = buildSalesPointDedupKey('QR_PAID', rootOrderCode);
       const staffId = normalizeCanonicalStaffId(order.salesStaffId || order.staffId || body.staffId || '');
+      const directOwnerUid = String(order.salesUid || order.ownerUid || '').trim();
+      const salesEmailLower = String(order.salesEmail || order.createdBy || '').trim().toLowerCase();
 
       const extraReads = [...idxNames];
       if (qrDedupKey) extraReads.push(fsDocName(env, OPS_COLLECTIONS.SALES_POINTS_LEDGER, qrDedupKey));
       if (staffId) extraReads.push(fsDocName(env, OPS_COLLECTIONS.SALES_POINTS_SUMMARY, staffId));
+      const staffProfileDocName = (!directOwnerUid && staffId)
+        ? fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, staffId)
+        : '';
+      if (staffProfileDocName) extraReads.push(staffProfileDocName);
       const extraSnaps = extraReads.length ? await tx.batchGet(extraReads) : new Map();
 
       const ptCodes = await allocateCounterBatchInTx(tx, env, dataEnv, cfgPrefixPt, 1, { defaultStart: 1001 });
@@ -1370,6 +1381,68 @@ export async function onRequestPost(context) {
       };
       tx.set(OPS_COLLECTIONS.QR_WEBHOOK_EVENTS, baseLockKey, eventDoc);
 
+      const staffProfileDoc = staffProfileDocName ? (extraSnaps.get(staffProfileDocName)?.data || null) : null;
+      const fallbackOwnerUid = String(
+        staffProfileDoc?.uid
+        || (Array.isArray(staffProfileDoc?.linkedUids) ? staffProfileDoc.linkedUids[0] : '')
+        || ''
+      ).trim();
+      const fallbackOwnerEmail = String(
+        staffProfileDoc?.email
+        || (Array.isArray(staffProfileDoc?.linkedEmails) ? staffProfileDoc.linkedEmails[0] : '')
+        || ''
+      ).trim().toLowerCase();
+      const ownerUid = directOwnerUid || fallbackOwnerUid;
+      const ownerEmail = salesEmailLower || fallbackOwnerEmail;
+      const resolvedBranchCode = formatCanonicalBranchCode(
+        order.branchCode || order.branch || staffProfileDoc?.branchCode || staffProfileDoc?.branch || ''
+      );
+
+      let pushNotificationId = '';
+      let pushPayload = null;
+      if (ownerUid || ownerEmail || staffId) {
+        if (ownerUid) {
+          const pushNotifDoc = buildTingeePushNotificationDoc({
+            dataEnv,
+            ptNo,
+            orderCode: order.orderCode,
+            ownerUid,
+            ownerEmail,
+            ownerStaffId: staffId,
+            branchCode: resolvedBranchCode,
+            amountReceived: amount,
+            remainingReceivable: remainingReceivableAfter,
+            paidFull: remainingReceivableAfter === 0 && amount > 0,
+            source: 'mb_vietqr_webhook',
+            txCode: bankRef,
+            actorEmail: SYSTEM_WEBHOOK_ACTOR.email,
+            actorName: SYSTEM_WEBHOOK_ACTOR.name,
+            nowIso
+          });
+          tx.set(OPS_COLLECTIONS.NOTIFICATIONS, pushNotifDoc.notificationId, pushNotifDoc);
+          pushNotificationId = pushNotifDoc.notificationId;
+        }
+        pushPayload = {
+          dataEnv,
+          ptNo,
+          orderCode: order.orderCode,
+          order: syncedOrder,
+          ownerUid,
+          ownerEmail,
+          ownerStaffId: staffId,
+          branchCode: resolvedBranchCode,
+          matchedStaff: staffProfileDoc || null,
+          amountReceived: amount,
+          remainingReceivable: remainingReceivableAfter,
+          paidFull: remainingReceivableAfter === 0 && amount > 0,
+          source: 'mb_vietqr_webhook',
+          txCode: bankRef,
+          actorEmail: SYSTEM_WEBHOOK_ACTOR.email,
+          actorName: SYSTEM_WEBHOOK_ACTOR.name,
+          writeBellDoc: !ownerUid
+        };
+      }
+
       appendOpsAuditInTx(tx, {
         actor: SYSTEM_WEBHOOK_ACTOR,
         action: 'mb_vietqr_webhook_auto_pt',
@@ -1385,7 +1458,8 @@ export async function onRequestPost(context) {
           allReceiptsViaDynamicQr,
           qrPointAwarded,
           qrPointDedupKey: qrDedupKey,
-          staffId
+          staffId,
+          pushNotificationId
         }
       });
 
@@ -1409,15 +1483,37 @@ export async function onRequestPost(context) {
         qrPointEntry,
         voucher: ptDoc,
         order: syncedOrder,
-        event: eventDoc
+        event: eventDoc,
+        pushNotificationId,
+        pushPayload
       };
     }, { fetcher });
 
+    // Web Bell + Web Push + Notif Stamp strictly AFTER PT commit (never on PTC / Reversal / Duplicate replay).
+    // Fail-Closed via context.waitUntil so push errors or missing VAPID NEVER break HTTP 200 to MB Bank!
+    let webPushStatus = { skipped: true };
+    if (txResult && txResult.idempotent !== true && txResult.autoIssuedPt === true && txResult.pushPayload) {
+      const dispatchPromise = dispatchReceiptNotificationAfterCommit(
+        env,
+        saToken,
+        txResult.pushPayload,
+        { fetcher, nowIso, waitUntil: context.waitUntil }
+      );
+      if (typeof context.waitUntil === 'function') {
+        webPushStatus = { queued: true, deliveryId: txResult.pushNotificationId || '' };
+      } else {
+        const dispatchRes = await dispatchPromise;
+        webPushStatus = dispatchRes?.webPush || dispatchRes;
+      }
+    }
+
+    const { pushPayload: _omitPushPayload, ...publicResult } = txResult || {};
     return jsonResponse({
       ok: true,
       dataEnv,
       accountGroups: OPS_FUND_ACCOUNT_GROUPS,
-      ...txResult
+      ...publicResult,
+      webPush: webPushStatus
     }, 200, corsHeaders);
   } catch (err) {
     const status = Number(err?.status) || 500;
