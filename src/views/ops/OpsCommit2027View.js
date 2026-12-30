@@ -1170,6 +1170,7 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
   if (!state.commitGroupFilter) state.commitGroupFilter = 'all';
   if (!state.commitRegionFilter) state.commitRegionFilter = 'all';
   if (!state.commitStatusFilter) state.commitStatusFilter = 'all';
+  if (!state.commitContentOwnerFilter) state.commitContentOwnerFilter = 'all';
   if (state.commitQuery === undefined) state.commitQuery = '';
   if (!state.commitPageSize) state.commitPageSize = getDefaultPageSize(doc);
   if (!state.commitVisibleLimit) {
@@ -1516,9 +1517,67 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
   panel.appendChild(tabRow);
 
   // ==================== FILTERS (NO UNIT FILTER!) ====================
+  const supplierByCodeMap = new Map();
+  for (const s of suppliers) {
+    const c1 = String(s?.supplierCode || '').trim().toUpperCase();
+    const c2 = String(s?.shortSupplierCode || '').trim().toUpperCase();
+    if (c1) supplierByCodeMap.set(c1, s);
+    if (c2 && !supplierByCodeMap.has(c2)) supplierByCodeMap.set(c2, s);
+  }
+
+  const resolveRowContentOwner = (row) => {
+    const rawCode = String(row?.supplierCode || '').trim().toUpperCase();
+    const offCode = getRowOfficialCode(row);
+    const linkedSup = (rawCode && supplierByCodeMap.get(rawCode)) || (offCode && supplierByCodeMap.get(offCode)) || null;
+    const raw = String(row?.contentOwnerRaw ?? linkedSup?.contentOwnerRaw ?? '').trim();
+    const staffId = String(row?.contentOwnerStaffId ?? linkedSup?.contentOwnerStaffId ?? '').trim().toUpperCase();
+    const name = String(row?.contentOwnerName ?? linkedSup?.contentOwnerName ?? '').trim();
+    const status = String(
+      row?.contentOwnerStatus
+      ?? linkedSup?.contentOwnerStatus
+      ?? (raw ? 'pending_verification' : 'unassigned')
+    ).trim();
+    const staffStatus = String(row?.contentOwnerStaffStatus ?? linkedSup?.contentOwnerStaffStatus ?? '').trim();
+    const warning = String(row?.contentOwnerWarning ?? linkedSup?.contentOwnerWarning ?? '').trim();
+    const label = String(
+      row?.contentOwnerLabel
+      ?? linkedSup?.contentOwnerLabel
+      ?? (status === 'unassigned' ? 'Chưa phân công' : (status === 'pending_verification' ? 'Chờ đối chiếu' : (name || raw || 'Chưa phân công')))
+    ).trim();
+    let filterKey = '__unassigned__';
+    if (status === 'pending_verification') filterKey = '__pending_verification__';
+    else if (status === 'matched' || status === 'staff_inactive_warning') {
+      filterKey = staffId ? `staff:${staffId}` : (foldVi(name || raw) ? `name:${foldVi(name || raw)}` : '__unassigned__');
+    }
+    return { raw, staffId, name, status, staffStatus, warning, label, filterKey };
+  };
+
   const uniqueRegions = Array.from(
     new Set(allRows.map((r) => String(r.region || '').trim()).filter(Boolean))
   ).sort((a, b) => a.localeCompare(b, 'vi'));
+
+  const contentOwnerFilterOptions = (() => {
+    const opts = [
+      { value: 'all', label: 'Người phụ trách content' },
+      { value: '__unassigned__', label: 'Chưa phân công' },
+      { value: '__pending_verification__', label: 'Chờ đối chiếu' },
+      { value: '__staff_inactive__', label: 'NV đã nghỉ / tạm nghỉ' }
+    ];
+    const staffMap = new Map();
+    for (const r of allRows) {
+      const co = resolveRowContentOwner(r);
+      if (co.status !== 'matched' && co.status !== 'staff_inactive_warning') continue;
+      if (!co.filterKey || co.filterKey.startsWith('__') || staffMap.has(co.filterKey)) continue;
+      const disp = co.name || co.raw || co.staffId;
+      const suffix = co.status === 'staff_inactive_warning' && co.warning ? ` (${co.warning})` : '';
+      const prefix = co.staffId ? `${co.staffId} - ` : '';
+      staffMap.set(co.filterKey, `${prefix}${disp}${suffix}`);
+    }
+    for (const [val, lbl] of Array.from(staffMap.entries()).sort((a, b) => a[1].localeCompare(b[1], 'vi'))) {
+      opts.push({ value: val, label: lbl });
+    }
+    return opts;
+  })();
 
   const qFold = foldVi(state.commitQuery);
   const matchesFilter = (row) => {
@@ -1537,6 +1596,18 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
       if (state.commitStatusFilter === 'over_target' && !pair.overTarget) return false;
       if (state.commitStatusFilter === 'unmapped' && !pair.unmapped) return false;
     }
+    const co = resolveRowContentOwner(row);
+    if (state.commitContentOwnerFilter && state.commitContentOwnerFilter !== 'all') {
+      if (state.commitContentOwnerFilter === '__unassigned__') {
+        if (co.status !== 'unassigned') return false;
+      } else if (state.commitContentOwnerFilter === '__pending_verification__') {
+        if (co.status !== 'pending_verification') return false;
+      } else if (state.commitContentOwnerFilter === '__staff_inactive__') {
+        if (co.status !== 'staff_inactive_warning') return false;
+      } else if (co.filterKey !== state.commitContentOwnerFilter) {
+        return false;
+      }
+    }
     if (!qFold) return true;
     const hay = foldVi([
       getRowOfficialCode(row),
@@ -1548,7 +1619,10 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
       row.supplierName,
       row.region,
       row.categoryLabel,
-      row.note
+      row.note,
+      co.name,
+      co.raw,
+      co.staffId
     ].join(' '));
     return hay.includes(qFold);
   };
@@ -1682,6 +1756,21 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
     return s;
   };
 
+  const buildContentOwnerSelect = (curVal, attrVal) => {
+    const s = doc.createElement('select');
+    s.className = 'tt-c27-v3-select';
+    s.setAttribute('aria-label', 'Lọc theo Người phụ trách content');
+    s.setAttribute('data-commit2027-filter', attrVal);
+    for (const opt of contentOwnerFilterOptions) {
+      const o = doc.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if (curVal === opt.value) o.selected = true;
+      s.appendChild(o);
+    }
+    return s;
+  };
+
   // DESKTOP 1-ROW FILTER BAR (M03-01)
   const filterDesktop = el(doc, 'div', 'tt-c27-v3-filters-desktop');
   filterDesktop.setAttribute('data-commit2027-filters', 'desktop');
@@ -1726,6 +1815,14 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
   });
   filterDesktop.appendChild(statusDesk);
 
+  const ownerDesk = buildContentOwnerSelect(state.commitContentOwnerFilter, 'content-owner');
+  ownerDesk.addEventListener('change', () => {
+    state.commitContentOwnerFilter = ownerDesk.value;
+    resetVisibleLimit();
+    onStateChange();
+  });
+  filterDesktop.appendChild(ownerDesk);
+
   const exportDeskBtn = el(doc, 'button', 'tt-c27-v3-export-btn');
   exportDeskBtn.type = 'button';
   exportDeskBtn.setAttribute('data-commit2027-action', 'export-excel');
@@ -1760,6 +1857,7 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
   const activeFilterCount = (state.commitGroupFilter !== 'all' ? 1 : 0)
     + (state.commitRegionFilter !== 'all' ? 1 : 0)
     + (state.commitStatusFilter !== 'all' ? 1 : 0)
+    + (state.commitContentOwnerFilter !== 'all' ? 1 : 0)
     + (String(state.commitYear) !== '2027' ? 1 : 0);
   const mobFilterBtn = el(
     doc,
@@ -1802,7 +1900,12 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
     const sPop = buildStatusSelect(state.commitStatusFilter, 'mobile-status');
     sWrap.appendChild(sPop);
 
-    popGrid.append(yWrap, gWrap, rWrap, sWrap);
+    const coWrap = el(doc, 'label', 'tt-c27-v3-mob-popover-field');
+    coWrap.appendChild(el(doc, 'span', '', 'Phụ trách content'));
+    const coPop = buildContentOwnerSelect(state.commitContentOwnerFilter, 'mobile-content-owner');
+    coWrap.appendChild(coPop);
+
+    popGrid.append(yWrap, gWrap, rWrap, sWrap, coWrap);
     pop.appendChild(popGrid);
 
     const popActs = el(doc, 'div', 'tt-c27-v3-mob-popover-acts');
@@ -1815,6 +1918,7 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
       state.commitGroupFilter = 'all';
       state.commitRegionFilter = 'all';
       state.commitStatusFilter = 'all';
+      state.commitContentOwnerFilter = 'all';
       state.commitMobileFilterOpen = false;
       resetVisibleLimit();
       if (yearChanged) onRefresh({ forceRefresh: false, year: 2027 });
@@ -1831,6 +1935,7 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
       state.commitGroupFilter = gPop.value;
       state.commitRegionFilter = rPop.value;
       state.commitStatusFilter = sPop.value;
+      state.commitContentOwnerFilter = coPop.value;
       state.commitMobileFilterOpen = false;
       resetVisibleLimit();
       if (prevYear !== state.commitYear) {
@@ -2508,6 +2613,7 @@ export function renderOpsCommit2027View(containerEl, opts = {}) {
       )) || null;
       renderSupplierDetailModal(doc, panel, {
         row: detailRow,
+        contentOwnerInfo: resolveRowContentOwner(detailRow),
         board,
         year: activeYear,
         state,
@@ -2878,6 +2984,7 @@ function renderMappingPreviewModal(doc, panel, ctx) {
 function renderSupplierDetailModal(doc, panel, ctx) {
   const {
     row,
+    contentOwnerInfo,
     board,
     year,
     state,
@@ -2925,6 +3032,48 @@ function renderSupplierDetailModal(doc, panel, ctx) {
   else if (officialCode) subParts.push(officialCode);
   subParts.push(`Lưu trú ${year}`);
   hLeft.appendChild(el(doc, 'div', 'tt-c27-v3-submeta', subParts.join(' · ')));
+
+  // M35.03: Người phụ trách content in Commit 2027 product detail modal (ZERO Unicode Emoji)
+  const co = contentOwnerInfo || {
+    raw: String(row?.contentOwnerRaw || '').trim(),
+    staffId: String(row?.contentOwnerStaffId || '').trim().toUpperCase(),
+    name: String(row?.contentOwnerName || '').trim(),
+    status: String(row?.contentOwnerStatus || (row?.contentOwnerRaw ? 'pending_verification' : 'unassigned')).trim(),
+    staffStatus: String(row?.contentOwnerStaffStatus || '').trim(),
+    warning: String(row?.contentOwnerWarning || '').trim()
+  };
+  const ownerRow = el(doc, 'div', 'tt-c27-v3-submeta');
+  ownerRow.setAttribute('data-commit2027-content-owner', 'true');
+  ownerRow.style.display = 'flex';
+  ownerRow.style.flexWrap = 'wrap';
+  ownerRow.style.alignItems = 'center';
+  ownerRow.style.gap = '6px';
+  ownerRow.style.marginTop = '4px';
+  ownerRow.appendChild(el(doc, 'span', '', 'Người phụ trách content:'));
+  if (co.status === 'matched') {
+    const lbl = co.staffId ? `${co.name || co.raw} (${co.staffId})` : (co.name || co.raw || 'Chưa phân công');
+    const sp = el(doc, 'strong', '', lbl);
+    sp.setAttribute('data-content-owner-status', 'matched');
+    ownerRow.appendChild(sp);
+  } else if (co.status === 'staff_inactive_warning') {
+    const sp = el(doc, 'strong', '', co.raw || co.name || '');
+    sp.setAttribute('data-content-owner-status', 'staff_inactive_warning');
+    ownerRow.appendChild(sp);
+    const warnLbl = co.warning || (co.staffStatus === 'on_leave' ? 'Nhân viên tạm nghỉ' : 'Nhân viên đã nghỉ');
+    const wPill = el(doc, 'span', 'tt-c27-v3-status-pill is-warn', warnLbl);
+    wPill.setAttribute('data-content-owner-warning', co.staffStatus || 'resigned');
+    ownerRow.appendChild(wPill);
+  } else if (co.status === 'pending_verification') {
+    if (co.raw) ownerRow.appendChild(el(doc, 'strong', '', co.raw));
+    const pPill = el(doc, 'span', 'tt-c27-v3-status-pill is-warn', 'Chờ đối chiếu');
+    pPill.setAttribute('data-content-owner-status', 'pending_verification');
+    ownerRow.appendChild(pPill);
+  } else {
+    const uSpan = el(doc, 'span', '', 'Chưa phân công');
+    uSpan.setAttribute('data-content-owner-status', 'unassigned');
+    ownerRow.appendChild(uSpan);
+  }
+  hLeft.appendChild(ownerRow);
   head.appendChild(hLeft);
 
   const closeBtn = el(doc, 'button', 'tt-c27-v3-export-btn-soft', 'Đóng');

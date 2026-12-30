@@ -6,13 +6,15 @@
  *   1. Tab "EMAIL NHÀ CUNG CẤP" (sửa E To / F CC / G Trạng thái) -> gọi ngay
  *      POST https://ctv.timestravel.vn/api/ops-suppliers { action: "sync_email_ncc_from_sheet", dryRun: false }
  *      (khớp chặt đồng thời cột A Mã NCC + cột I ID cơ sở, 0 ghi đè sai).
- *   2. Tab "KS TOÀN QUỐC" (thêm/sửa dòng KS hoặc link Product cột P) -> gọi ngay
+ *   2. Tab "KS TOÀN QUỐC" (sửa cột G SĐT -> gọi sync_supplier_phones_from_sheet; thêm/sửa dòng KS hoặc link Product cột P) -> gọi ngay
  *      POST https://ctv.timestravel.vn/api/ops-suppliers { action: "sync_ks_toan_quoc_col_s", dryRun: false }
  *      (tự đối chiếu ghép mã NCC Web vào các ô cột S còn trống, 0 tạo trùng).
- *   3. Tab "COMMIT - VOUCHER - TOP ACCOUNT" (tích/bỏ tích cột W/X) -> gọi ngay
+ *   3. Tab "COMMIT - VOUCHER - TOP ACCOUNT" (sửa cột F SĐT -> sync_supplier_phones_from_sheet; sửa cột H PHÂN CÔNG hoặc cột V/W/X) -> gọi ngay
  *      POST https://ctv.timestravel.vn/api/ops-suppliers { action: "sync_commit_sheet_to_web", dryRun: false }.
- *   4. Đối soát tổng định kỳ mỗi 1 giờ (timesNguonHangHourlySync_):
- *      Chạy đủ cả 3 luồng trên + cập nhật tab "NCC CHƯA CÓ GIÁ" (build_unpriced_suppliers_sheet_payload,
+ *   4. Tab "KHÁCH SẠN KHÁC" (sửa cột C Mã NCC Web hoặc cột I SĐT / LIÊN HỆ) -> gọi ngay
+ *      POST https://ctv.timestravel.vn/api/ops-suppliers { action: "sync_supplier_phones_from_sheet", dryRun: false }.
+ *   5. Đối soát tổng định kỳ mỗi 1 giờ (timesNguonHangHourlySync_):
+ *      Chạy đủ cả 5 luồng trên (EMAIL, KS_COL_S, PHONES, COMMIT, UNPRICED — cập nhật tab "NCC CHƯA CÓ GIÁ",
  *      chỉ đẩy KS thật sự chưa có giá, bảo toàn 100% cột G & J, tách riêng hết hạn & lỗi kỹ thuật).
  *
  * Tên 3 Trigger cố định (KHÔNG gắn hậu tố phiên bản, hoạt động xuyên suốt mọi bản nâng cấp):
@@ -128,7 +130,7 @@ function timesNguonHangRetryOnce_() {
     }
   } catch (_) {}
   var lanes = ttNguonHangPopPendingLanes_();
-  if (!lanes.length) lanes = ['EMAIL', 'KS_COL_S'];
+  if (!lanes.length) lanes = ['EMAIL', 'KS_COL_S', 'PHONES', 'COMMIT'];
   var out = {};
   for (var j = 0; j < lanes.length; j++) {
     out[lanes[j]] = ttNguonHangRunLane_(lanes[j], 'retry_once');
@@ -195,6 +197,8 @@ function ttNguonHangRunLane_(laneName, sourceTag) {
       payload = { action: 'sync_email_ncc_from_sheet', dryRun: false, forceUpsert: true, source: sourceTag || 'gas_auto_sync' };
     } else if (lane === 'KS_COL_S') {
       payload = { action: 'sync_ks_toan_quoc_col_s', dryRun: false, forceUpsert: true, source: sourceTag || 'gas_auto_sync' };
+    } else if (lane === 'PHONES') {
+      payload = { action: 'sync_supplier_phones_from_sheet', dryRun: false, forceUpsert: true, source: sourceTag || 'gas_auto_sync' };
     } else if (lane === 'COMMIT') {
       payload = { action: 'sync_commit_sheet_to_web', dryRun: false, forceUpsert: true, source: sourceTag || 'gas_auto_sync' };
     } else if (lane === 'UNPRICED') {
@@ -227,13 +231,33 @@ function timesNguonHangOnEdit_(e) {
       return;
     }
     if (upper.indexOf('KS TOÀN QUỐC') >= 0 || upper.indexOf('KS TOAN QUOC') >= 0) {
-      // Bỏ qua nếu chính Web vừa ghi cột S (col 19) để tránh vòng lặp
-      if (col === 19) return;
+      // Bỏ qua nếu chính Web vừa ghi cột S (col 19) hoặc T (col 20) để tránh vòng lặp
+      if (col === 19 || col === 20) return;
+      // Cột G (col 7) là SĐT / LIÊN HỆ KS -> chạy lane PHONES ngay
+      if (col === 7) {
+        ttNguonHangRunLane_('PHONES', 'onEdit');
+        return;
+      }
       ttNguonHangRunLane_('KS_COL_S', 'onEdit');
       return;
     }
     if (upper.indexOf('COMMIT') >= 0 && upper.indexOf('TOP ACCOUNT') >= 0) {
-      if (col >= 22 && col <= 24) ttNguonHangRunLane_('COMMIT', 'onEdit');
+      // Cột F (col 6) là SĐT đầu mối Commit -> chạy lane PHONES
+      if (col === 6) {
+        ttNguonHangRunLane_('PHONES', 'onEdit');
+        return;
+      }
+      // Cột H (col 8 = PHÂN CÔNG) và V/W/X (col 22..24) -> chạy lane COMMIT (tuyệt đối bỏ qua cột N = col 14)
+      if (col === 8 || (col >= 22 && col <= 24)) {
+        ttNguonHangRunLane_('COMMIT', 'onEdit');
+      }
+      return;
+    }
+    if (upper.indexOf('KHÁCH SẠN KHÁC') >= 0 || upper.indexOf('KHACH SAN KHAC') >= 0) {
+      // Cột C (col 3 = MÃ NCC WEB) hoặc cột I (col 9 = SĐT / LIÊN HỆ) -> chạy lane PHONES
+      if (col === 3 || col === 9) {
+        ttNguonHangRunLane_('PHONES', 'onEdit');
+      }
       return;
     }
   } catch (err) {
@@ -247,6 +271,8 @@ function timesNguonHangOnChange_(e) {
     if (ct && ct !== 'EDIT' && ct !== 'INSERT_ROW' && ct !== 'REMOVE_ROW' && ct !== 'FORMAT' && ct !== 'OTHER') return;
     ttNguonHangRunLane_('EMAIL', 'onChange:' + (ct || 'UNKNOWN'));
     ttNguonHangRunLane_('KS_COL_S', 'onChange:' + (ct || 'UNKNOWN'));
+    ttNguonHangRunLane_('PHONES', 'onChange:' + (ct || 'UNKNOWN'));
+    ttNguonHangRunLane_('COMMIT', 'onChange:' + (ct || 'UNKNOWN'));
   } catch (err) {
     Logger.log('[timesNguonHangOnChange_] error: ' + err);
   }
@@ -256,8 +282,10 @@ function timesNguonHangHourlySync_() {
   try {
     var rEmail = ttNguonHangRunLane_('EMAIL', 'hourly_reconcile');
     var rKs = ttNguonHangRunLane_('KS_COL_S', 'hourly_reconcile');
+    var rPhones = ttNguonHangRunLane_('PHONES', 'hourly_reconcile');
+    var rCommit = ttNguonHangRunLane_('COMMIT', 'hourly_reconcile');
     var rUnpriced = ttNguonHangRunLane_('UNPRICED', 'hourly_reconcile');
-    return { email: rEmail, ksColS: rKs, unpriced: rUnpriced };
+    return { email: rEmail, ksColS: rKs, phones: rPhones, commit: rCommit, unpriced: rUnpriced };
   } catch (err) {
     Logger.log('[timesNguonHangHourlySync_] error: ' + err);
     return { ok: false, error: String(err) };
@@ -299,13 +327,17 @@ function SETUP_NGUON_HANG_AUTOSYNC_TRIGGERS() {
 
   var verifyEmail = ttNguonHangRunLane_('EMAIL', 'manual');
   var verifyKs = ttNguonHangRunLane_('KS_COL_S', 'manual');
+  var verifyPhones = ttNguonHangRunLane_('PHONES', 'manual');
+  var verifyCommit = ttNguonHangRunLane_('COMMIT', 'manual');
   var verifyUnpriced = ttNguonHangRunLane_('UNPRICED', 'manual');
   var summary = {
-    ok: Boolean(verifyEmail.ok && verifyKs.ok && verifyUnpriced.ok),
+    ok: Boolean(verifyEmail.ok && verifyKs.ok && verifyPhones.ok && verifyCommit.ok && verifyUnpriced.ok),
     removed: removed,
     installed: 3,
     emailStatus: verifyEmail.status,
     ksStatus: verifyKs.status,
+    phonesStatus: verifyPhones.status,
+    commitStatus: verifyCommit.status,
     unpricedStatus: verifyUnpriced.status
   };
   Logger.log('[SETUP_NGUON_HANG_AUTOSYNC_TRIGGERS] ' + JSON.stringify(summary));

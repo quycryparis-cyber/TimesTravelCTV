@@ -21,7 +21,6 @@ import {
   getCachedGoogleSaAccessToken,
   isAllowedOrigin,
   isForbiddenTargetSheetId,
-  normalizeVnPhone,
   timingSafeEqualStr,
   jsonResponse
 } from '../_lib/edgeAuth.js';
@@ -274,6 +273,514 @@ function counterIdForPrefix(prefix) {
 function normalizeEmail(raw) {
   const s = sanitizeOpsText(raw || '', 200).toLowerCase();
   return s && STRICT_EMAIL_RE.test(s) ? s : '';
+}
+
+/**
+ * M35.01 Text-preserving phone sanitizer:
+ * Preserves leading '0', '+84', spaces, hyphens, slashes, multiple numbers and Sales notes verbatim.
+ * NEVER uses normalizeVnPhone() which strips formatting / notes / multiple contacts.
+ */
+export function sanitizeSupplierPhoneRawText(raw, maxLen = 240) {
+  if (raw === null || raw === undefined) return '';
+  let s = String(raw);
+  // Strip invisible control chars except newline/tab, collapse newlines into ' / '
+  s = s.replace(/\r\n|\r|\n/g, ' / ');
+  s = s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+  s = s.replace(/\t+/g, ' ').replace(/[ ]{2,}/g, ' ').replace(/(?:\s*\/\s*){2,}/g, ' / ').trim();
+  if (s.length > maxLen) s = s.slice(0, maxLen).trim();
+  return s;
+}
+
+function normalizePhoneCompareKey(rawText = '') {
+  return foldVi(sanitizeSupplierPhoneRawText(rawText, 240)).replace(/[\s.-]+/g, '');
+}
+
+/**
+ * Extract clickable dialable phone numbers (`tel:`) from raw text without mutating display text.
+ */
+export function extractDialablePhonesFromText(rawText = '') {
+  const clean = sanitizeSupplierPhoneRawText(rawText, 240);
+  if (!clean) return [];
+  const matches = clean.match(/(?:\+84|0)(?:[\s.-]?\d){7,12}/g) || [];
+  const out = [];
+  const seen = new Set();
+  for (const m of matches) {
+    const display = m.trim().replace(/[.-]+$/, '');
+    const tel = display.replace(/[\s.-]+/g, '');
+    const digitsOnly = tel.replace(/\D/g, '');
+    if (digitsOnly.length < 8 || digitsOnly.length > 15) continue;
+    if (seen.has(tel)) continue;
+    seen.add(tel);
+    out.push({ display, tel });
+  }
+  return out;
+}
+
+const KHACH_SAN_KHAC_TAB_TITLE = 'KHÁCH SẠN KHÁC';
+const KHACH_SAN_KHAC_GID = 1677000002;
+
+function classifyStaffEmploymentStatus(profile = {}) {
+  const rawSt = String(profile?.statusRaw || profile?.status || profile?.staffStatus || profile?.employmentStatus || '').trim();
+  const stFold = foldVi(rawSt);
+  if (
+    stFold.includes('tam nghi')
+    || stFold === 'on_leave'
+    || stFold === 'paused'
+    || stFold === 'suspended'
+    || stFold === 'leave'
+  ) {
+    return 'on_leave';
+  }
+  const stableKey = String(profile?.stableKey || profile?.colAK || '').trim();
+  if (
+    stFold.includes('da nghi')
+    || stFold.includes('nghi viec')
+    || stFold === 'resigned'
+    || stFold === 'inactive'
+    || stFold === 'terminated'
+    || stFold === 'left'
+    || profile?.active === false
+    || profile?.isHistoricalKey === true
+    || /^HIST:/i.test(stableKey)
+  ) {
+    return 'resigned';
+  }
+  return 'active';
+}
+
+function getFirstLastNameKey(name = '') {
+  const parts = foldVi(name).replace(/[^a-z0-9\s]/g, ' ').trim().split(/\s+/).filter(Boolean);
+  if (parts.length < 2) return '';
+  return `${parts[0]} ${parts[parts.length - 1]}`;
+}
+
+/**
+ * M35.03 (Q1=A & Q2=A) Strict Content Owner resolver from COMMIT Col H against `ops_staff_profiles`:
+ * - Blank Col H -> `unassigned` ('Chưa phân công')
+ * - Q1=A: Exact match ONLY by canonical staffId (`NVxxx`) or exact fullName on `PHÂN QUYỀN`.
+ *   Abbreviated/unverified active names (e.g. 'KIM MINH', 'KIỀU THẢO') -> `pending_verification` ('Chờ đối chiếu'), NEVER auto-assigned, NEVER creates new NV IDs.
+ * - Q2=A: Resigned (`NV027 ĐÃ NGHỈ` / 'VŨ LINH') & on-leave (`NV028 TẠM NGHỈ` / 'ĐẶNG XUÂN') keep Sheet name with warning badge
+ *   ('Nhân viên đã nghỉ' / 'Nhân viên tạm nghỉ'), NEVER auto-deleted or reassigned.
+ */
+export function resolveContentOwnerFromStaffProfiles(rawColH = '', staffProfiles = []) {
+  const rawText = sanitizeOpsText(rawColH || '', 120);
+  if (!rawText) {
+    return {
+      contentOwnerRaw: '',
+      contentOwnerStaffId: '',
+      contentOwnerName: '',
+      contentOwnerStatus: 'unassigned',
+      contentOwnerStaffStatus: '',
+      contentOwnerLabel: 'Chưa phân công',
+      contentOwnerWarning: ''
+    };
+  }
+
+  const list = (Array.isArray(staffProfiles) ? staffProfiles : [])
+    .filter((p) => p && typeof p === 'object' && p.isPilotDummy !== true && p.isDemoSeed !== true)
+    .map((p) => {
+      const rawSid = String(p.staffId || p.canonicalStaffId || p.maNv || p.id || '').trim().toUpperCase();
+      const sidMatch = /(NV\d{2,5})/i.exec(rawSid);
+      const staffId = sidMatch ? sidMatch[1].toUpperCase() : rawSid;
+      const fullName = sanitizeOpsText(p.fullName || p.name || p.hoTen || '', 120);
+      const staffStatus = classifyStaffEmploymentStatus(p);
+      return {
+        staffId,
+        fullName,
+        foldedFullName: foldVi(fullName).replace(/\s+/g, ' ').trim(),
+        firstLastKey: getFirstLastNameKey(fullName),
+        staffStatus
+      };
+    })
+    .filter((p) => p.staffId || p.fullName);
+
+  const buildMatchedResult = (prof, keepSheetRawForInactive = false) => {
+    if (prof.staffStatus === 'resigned') {
+      return {
+        contentOwnerRaw: rawText,
+        contentOwnerStaffId: prof.staffId,
+        contentOwnerName: keepSheetRawForInactive ? rawText : (prof.fullName || rawText),
+        contentOwnerStatus: 'staff_inactive_warning',
+        contentOwnerStaffStatus: 'resigned',
+        contentOwnerLabel: rawText,
+        contentOwnerWarning: 'Nhân viên đã nghỉ'
+      };
+    }
+    if (prof.staffStatus === 'on_leave') {
+      return {
+        contentOwnerRaw: rawText,
+        contentOwnerStaffId: prof.staffId,
+        contentOwnerName: keepSheetRawForInactive ? rawText : (prof.fullName || rawText),
+        contentOwnerStatus: 'staff_inactive_warning',
+        contentOwnerStaffStatus: 'on_leave',
+        contentOwnerLabel: rawText,
+        contentOwnerWarning: 'Nhân viên tạm nghỉ'
+      };
+    }
+    return {
+      contentOwnerRaw: rawText,
+      contentOwnerStaffId: prof.staffId,
+      contentOwnerName: prof.fullName || rawText,
+      contentOwnerStatus: 'matched',
+      contentOwnerStaffStatus: 'active',
+      contentOwnerLabel: prof.fullName || rawText,
+      contentOwnerWarning: ''
+    };
+  };
+
+  // 1) Exact Staff ID match (e.g. "NV027", "NV003", "NV027 - Vũ Linh", "(NV028)")
+  const upperRaw = rawText.toUpperCase();
+  const explicitSidMatch = /^(?:HIST:)?(NV\d{2,5})(?:$|[\s\-–—·:()/])/.exec(upperRaw)
+    || /[\(\[](NV\d{2,5})[\)\]]/.exec(upperRaw);
+  if (explicitSidMatch) {
+    const targetSid = explicitSidMatch[1].toUpperCase();
+    const sidMatches = list.filter((p) => p.staffId === targetSid);
+    if (sidMatches.length === 1) {
+      return buildMatchedResult(sidMatches[0], true);
+    }
+    if (sidMatches.length > 1) {
+      // Prefer active if duplicated with historical record, else first matching
+      const activeOne = sidMatches.find((p) => p.staffStatus === 'active');
+      return buildMatchedResult(activeOne || sidMatches[0], true);
+    }
+  }
+
+  // 2) Exact Full Name match (Q1=A strict rule: full name must match identically, no partial/short-name auto-assign)
+  const foldedRaw = foldVi(rawText).replace(/\s+/g, ' ').trim();
+  const exactNameMatches = list.filter((p) => p.foldedFullName && p.foldedFullName === foldedRaw);
+  if (exactNameMatches.length === 1) {
+    return buildMatchedResult(exactNameMatches[0], true);
+  }
+  if (exactNameMatches.length > 1) {
+    const activeExact = exactNameMatches.filter((p) => p.staffStatus === 'active');
+    if (activeExact.length === 1) {
+      return buildMatchedResult(activeExact[0], true);
+    }
+    return {
+      contentOwnerRaw: rawText,
+      contentOwnerStaffId: '',
+      contentOwnerName: '',
+      contentOwnerStatus: 'pending_verification',
+      contentOwnerStaffStatus: '',
+      contentOwnerLabel: 'Chờ đối chiếu',
+      contentOwnerWarning: 'Trùng tên nhân viên trên bảng PHÂN QUYỀN'
+    };
+  }
+
+  // 3) Q2=A inactive/on-leave warning check ONLY:
+  //    If Sheet name matches uniquely a single resigned/on-leave staff's "Họ + Tên" (e.g. "VŨ LINH" -> NV027 Vũ Thị Linh ĐÃ NGHỈ,
+  //    "ĐẶNG XUÂN" -> NV028 Đặng Thị Xuân TẠM NGHỈ) AND does NOT collide with any active staff's "Họ + Tên",
+  //    keep Sheet name verbatim with the resigned/on-leave warning badge.
+  //    NEVER applies to active staff (so "KIỀU THẢO" vs active NV003 Kiều Phương Thảo stays 'pending_verification' per Q1=A!).
+  const rawFirstLast = getFirstLastNameKey(rawText);
+  const rawWordCount = foldedRaw.split(/\s+/).filter(Boolean).length;
+  if (rawFirstLast && rawWordCount === 2) {
+    const activeFirstLast = list.filter((p) => p.staffStatus === 'active' && p.firstLastKey === rawFirstLast);
+    const inactiveFirstLast = list.filter((p) => p.staffStatus !== 'active' && p.firstLastKey === rawFirstLast);
+    if (activeFirstLast.length === 0 && inactiveFirstLast.length === 1) {
+      return buildMatchedResult(inactiveFirstLast[0], true);
+    }
+  }
+
+  // 4) Q1=A fallback: abbreviated or unknown name -> Chờ đối chiếu (NEVER auto-assign, NEVER create new staffId)
+  return {
+    contentOwnerRaw: rawText,
+    contentOwnerStaffId: '',
+    contentOwnerName: '',
+    contentOwnerStatus: 'pending_verification',
+    contentOwnerStaffStatus: '',
+    contentOwnerLabel: 'Chờ đối chiếu',
+    contentOwnerWarning: 'Tên viết gọn hoặc chưa khớp chính xác trên bảng PHÂN QUYỀN'
+  };
+}
+
+/**
+ * M35.01 Pure 3-Tier Supplier Phone Sync Planner:
+ *  - Tier 1: `KS TOÀN QUỐC` (row 5 header: G=SĐT, S=Mã NCC Web, T=ID Web)
+ *  - Tier 2: `COMMIT - VOUCHER - TOP ACCOUNT` (row 5 header: F=SĐT, V=Mã NCC Web)
+ *      * Fallback if G is blank; if G and F both exist and differ -> keep BOTH separately (`phoneRawText` + `commitContactPhone`)!
+ *  - Tier 3: `KHÁCH SẠN KHÁC` (row 5 header: I=SĐT, C=Mã NCC Web)
+ *      * ONLY rows with valid C matching existing Web supplier; NEVER creates new suppliers from uncoded rows.
+ *  - Blank source cell NEVER erases a verified Web phone -> preserves existing Web phone and sets `phoneNeedsReview: true`.
+ */
+export function planSupplierPhonesThreeTierSync({
+  suppliers = [],
+  ksValues = [],
+  commitValues = [],
+  ksKhacValues = [],
+  nowIso = ''
+} = {}) {
+  const tsIso = String(nowIso || new Date().toISOString());
+
+  const byCode = new Map();
+  const byFacilityId = new Map();
+  const aliasToCanonical = new Map();
+
+  for (const s of (Array.isArray(suppliers) ? suppliers : [])) {
+    if (!s || typeof s !== 'object') continue;
+    const code = cleanOpsDocId(s.supplierCode || s.id || '', 40).toUpperCase();
+    if (!code) continue;
+    if (s.isAliasRedirect === true && s.supersededByCode) {
+      aliasToCanonical.set(code, cleanOpsDocId(s.supersededByCode, 40).toUpperCase());
+      continue;
+    }
+    if (s.isAliasRedirect === true || s.active === false) continue;
+    byCode.set(code, s);
+    if (s.shortSupplierCode) {
+      const sc = cleanOpsDocId(s.shortSupplierCode, 40).toUpperCase();
+      if (sc && !byCode.has(sc)) byCode.set(sc, s);
+    }
+    if (s.legacySupplierCode) {
+      const lc = cleanOpsDocId(s.legacySupplierCode, 40).toUpperCase();
+      if (lc) aliasToCanonical.set(lc, code);
+    }
+    for (const fidCandidate of [s.facilityId, s.catalogHotelId, s.supplierId]) {
+      const fid = cleanOpsDocId(fidCandidate || '', 96);
+      if (fid && !byFacilityId.has(fid)) byFacilityId.set(fid, s);
+    }
+  }
+
+  const resolveWebSupplier = (rawCode, rawFid = '') => {
+    const c = cleanOpsDocId(String(rawCode || '').trim().toUpperCase(), 40).toUpperCase();
+    const fid = cleanOpsDocId(String(rawFid || '').trim(), 96);
+    if (c) {
+      const canon = aliasToCanonical.get(c) || c;
+      if (byCode.has(canon)) return byCode.get(canon);
+    }
+    if (fid && byFacilityId.has(fid)) return byFacilityId.get(fid);
+    return null;
+  };
+
+  // Tier 1: KS TOÀN QUỐC (header row 5, G=6, S=18, T=19)
+  const tier1ByCode = new Map();
+  const ksRows = Array.isArray(ksValues) ? ksValues : [];
+  let ksColG = 6;
+  let ksColS = 18;
+  let ksColT = 19;
+  let ksHdrIdx = 0;
+  for (let i = 0; i < Math.min(ksRows.length, 6); i += 1) {
+    const r = Array.isArray(ksRows[i]) ? ksRows[i] : [];
+    const f = r.map((v) => foldVi(v));
+    const sIdx = f.findIndex((c) => c === 'ma ncc web' || (c.includes('ma ncc') && c.includes('web')));
+    const tIdx = f.findIndex((c) => c === 'id web' || (c.includes('id') && c.includes('web')));
+    if (sIdx >= 0 || tIdx >= 0) {
+      ksHdrIdx = i;
+      if (sIdx >= 0) ksColS = sIdx;
+      if (tIdx >= 0) ksColT = tIdx;
+      const gIdx = f.findIndex((c) => c.includes('sdt') || c.includes('dien thoai') || c.includes('lien he ks'));
+      if (gIdx >= 0) ksColG = gIdx;
+      break;
+    }
+  }
+  for (let i = ksHdrIdx + 1; i < ksRows.length; i += 1) {
+    const r = Array.isArray(ksRows[i]) ? ksRows[i] : [];
+    const colS = cleanOpsDocId(String(r[ksColS] || '').trim().toUpperCase(), 40).toUpperCase();
+    const colT = cleanOpsDocId(String(r[ksColT] || '').trim(), 96);
+    if (!colS && !colT) continue;
+    const sup = resolveWebSupplier(colS, colT);
+    if (!sup) continue;
+    const canonicalCode = cleanOpsDocId(sup.supplierCode || sup.id || '', 40).toUpperCase();
+    const rawG = sanitizeSupplierPhoneRawText(r[ksColG] ?? '');
+    tier1ByCode.set(canonicalCode, { rowNumber: 5 + i, phoneG: rawG, sup });
+  }
+
+  // Tier 2: COMMIT - VOUCHER - TOP ACCOUNT (header row 5, F=5, V=21)
+  const tier2ByCode = new Map();
+  const commitRows = Array.isArray(commitValues) ? commitValues : [];
+  let cColF = 5;
+  let cColV = 21;
+  let cHdrIdx = 0;
+  for (let i = 0; i < Math.min(commitRows.length, 6); i += 1) {
+    const r = Array.isArray(commitRows[i]) ? commitRows[i] : [];
+    const f = r.map((v) => foldVi(v));
+    const vIdx = f.findIndex((c) => c === 'ma ncc web' || c.includes('ma ncc web'));
+    if (vIdx >= 0) {
+      cHdrIdx = i;
+      cColV = vIdx;
+      const fIdx = f.findIndex((c) => c.includes('sdt') || c.includes('dien thoai') || c.includes('lien he ks'));
+      if (fIdx >= 0) cColF = fIdx;
+      break;
+    }
+  }
+  for (let i = cHdrIdx + 1; i < commitRows.length; i += 1) {
+    const r = Array.isArray(commitRows[i]) ? commitRows[i] : [];
+    const colV = cleanOpsDocId(String(r[cColV] || '').trim().toUpperCase(), 40).toUpperCase();
+    if (!colV) continue;
+    const sup = resolveWebSupplier(colV, '');
+    if (!sup) continue;
+    const canonicalCode = cleanOpsDocId(sup.supplierCode || sup.id || '', 40).toUpperCase();
+    const rawF = sanitizeSupplierPhoneRawText(r[cColF] ?? '');
+    tier2ByCode.set(canonicalCode, { rowNumber: 5 + i, phoneF: rawF, sup });
+  }
+
+  // Tier 3: KHÁCH SẠN KHÁC (header row 5, C=2, I=8) — ONLY coded rows matching existing Web supplier!
+  const tier3ByCode = new Map();
+  let ignoredUncodedKsKhacCount = 0;
+  const ksKhacRows = Array.isArray(ksKhacValues) ? ksKhacValues : [];
+  let kColC = 2;
+  let kColI = 8;
+  let kHdrIdx = 0;
+  for (let i = 0; i < Math.min(ksKhacRows.length, 6); i += 1) {
+    const r = Array.isArray(ksKhacRows[i]) ? ksKhacRows[i] : [];
+    const f = r.map((v) => foldVi(v));
+    const cIdx = f.findIndex((c) => c === 'ma ncc web' || c.includes('ma ncc'));
+    const iIdx = f.findIndex((c) => c.includes('sdt') || c.includes('dien thoai') || c.includes('lien he'));
+    if (cIdx >= 0 || iIdx >= 0) {
+      kHdrIdx = i;
+      if (cIdx >= 0) kColC = cIdx;
+      if (iIdx >= 0) kColI = iIdx;
+      break;
+    }
+  }
+  for (let i = kHdrIdx + 1; i < ksKhacRows.length; i += 1) {
+    const r = Array.isArray(ksKhacRows[i]) ? ksKhacRows[i] : [];
+    const hasContent = r.some((cell) => String(cell ?? '').trim() !== '');
+    if (!hasContent) continue;
+    const colC = cleanOpsDocId(String(r[kColC] || '').trim().toUpperCase(), 40).toUpperCase();
+    if (!colC) {
+      ignoredUncodedKsKhacCount += 1;
+      continue;
+    }
+    const sup = resolveWebSupplier(colC, '');
+    if (!sup) {
+      ignoredUncodedKsKhacCount += 1;
+      continue;
+    }
+    const canonicalCode = cleanOpsDocId(sup.supplierCode || sup.id || '', 40).toUpperCase();
+    const rawI = sanitizeSupplierPhoneRawText(r[kColI] ?? '');
+    tier3ByCode.set(canonicalCode, { rowNumber: 5 + i, phoneI: rawI, sup });
+  }
+
+  const allTouchedCodes = new Set([
+    ...tier1ByCode.keys(),
+    ...tier2ByCode.keys(),
+    ...tier3ByCode.keys()
+  ]);
+
+  const updates = [];
+  const preservedWebPhones = [];
+  const needsReviewList = [];
+  const separateCommitPhones = [];
+  let ksKhacFallbackCount = 0;
+
+  for (const code of Array.from(allTouchedCodes).sort()) {
+    const t1 = tier1ByCode.get(code) || null;
+    const t2 = tier2ByCode.get(code) || null;
+    const t3 = tier3ByCode.get(code) || null;
+    const cur = (t1?.sup || t2?.sup || t3?.sup);
+    if (!cur) continue;
+
+    const existingWebPhone = sanitizeSupplierPhoneRawText(cur.phoneRawText ?? cur.phone ?? '');
+    const gVal = t1?.phoneG || '';
+    const fVal = t2?.phoneF || '';
+    const iVal = t3?.phoneI || '';
+
+    let nextPhoneRawText = '';
+    let nextCommitContactPhone = '';
+    let nextSecondaryContactPhone = '';
+    let nextPhoneSource = '';
+    let nextNeedsReview = false;
+    let nextReviewReason = '';
+
+    if (gVal) {
+      nextPhoneRawText = gVal;
+      nextPhoneSource = 'ks_toan_quoc';
+      if (fVal && normalizePhoneCompareKey(fVal) !== normalizePhoneCompareKey(gVal)) {
+        nextCommitContactPhone = fVal;
+        separateCommitPhones.push({ supplierCode: code, ksPhoneG: gVal, commitPhoneF: fVal });
+      }
+      if (iVal && normalizePhoneCompareKey(iVal) !== normalizePhoneCompareKey(gVal)) {
+        nextSecondaryContactPhone = iVal;
+      }
+    } else if (fVal) {
+      nextPhoneRawText = fVal;
+      nextCommitContactPhone = fVal;
+      nextPhoneSource = 'commit_fallback';
+      if (iVal && normalizePhoneCompareKey(iVal) !== normalizePhoneCompareKey(fVal)) {
+        nextSecondaryContactPhone = iVal;
+      }
+    } else if (iVal) {
+      nextPhoneRawText = iVal;
+      nextPhoneSource = 'ks_khac_fallback';
+      ksKhacFallbackCount += 1;
+    } else {
+      // All applicable Sheet phone cells are blank -> NEVER wipe verified Web phone!
+      nextNeedsReview = true;
+      if (existingWebPhone) {
+        nextPhoneRawText = existingWebPhone;
+        nextPhoneSource = 'preserved_web';
+        nextReviewReason = 'BLANK_ON_SHEET_PRESERVED_WEB_PHONE';
+        preservedWebPhones.push({
+          supplierCode: code,
+          preservedPhone: existingWebPhone,
+          ksRowNumber: t1?.rowNumber || 0
+        });
+      } else {
+        nextPhoneRawText = '';
+        nextPhoneSource = cur.phoneSource || '';
+        nextReviewReason = 'MISSING_PHONE_ON_SHEET_AND_WEB';
+      }
+      needsReviewList.push({
+        supplierCode: code,
+        name: cur.name || '',
+        preservedPhone: existingWebPhone,
+        reason: nextReviewReason,
+        ksRowNumber: t1?.rowNumber || 0
+      });
+    }
+
+    const prevRaw = sanitizeSupplierPhoneRawText(cur.phoneRawText ?? cur.phone ?? '');
+    const prevCommitPhone = sanitizeSupplierPhoneRawText(cur.commitContactPhone ?? '');
+    const prevSecondaryPhone = sanitizeSupplierPhoneRawText(cur.secondaryContactPhone ?? '');
+    const prevNeedsReview = cur.phoneNeedsReview === true;
+    const prevReviewReason = String(cur.phoneReviewReason || '');
+    const prevPhoneStr = String(cur.phone ?? '');
+
+    const changed = (
+      prevRaw !== nextPhoneRawText
+      || prevPhoneStr !== nextPhoneRawText
+      || prevCommitPhone !== nextCommitContactPhone
+      || prevSecondaryPhone !== nextSecondaryContactPhone
+      || prevNeedsReview !== nextNeedsReview
+      || prevReviewReason !== nextReviewReason
+    );
+    if (!changed) continue;
+
+    updates.push({
+      supplierCode: code,
+      nextDoc: {
+        ...cur,
+        supplierCode: code,
+        phone: nextPhoneRawText,
+        phoneRawText: nextPhoneRawText,
+        commitContactPhone: nextCommitContactPhone,
+        secondaryContactPhone: nextSecondaryContactPhone,
+        phoneSource: nextPhoneSource,
+        phoneNeedsReview: nextNeedsReview,
+        phoneReviewReason: nextReviewReason,
+        phoneSyncedAt: tsIso
+      }
+    });
+  }
+
+  return {
+    ok: true,
+    updates,
+    preservedWebPhones,
+    needsReviewList,
+    separateCommitPhones,
+    summary: {
+      evaluatedCount: allTouchedCodes.size,
+      updatedCount: updates.length,
+      preservedWebPhoneCount: preservedWebPhones.length,
+      needsReviewCount: needsReviewList.length,
+      separateCommitPhoneCount: separateCommitPhones.length,
+      ksKhacFallbackCount,
+      ignoredUncodedKsKhacCount,
+      createdNewSuppliers: 0
+    },
+    syncedAt: tsIso
+  };
 }
 
 function isVerifiedStatusText(rawStatus) {
@@ -720,13 +1227,16 @@ function parseSheetCheckboxBool(val) {
 
 /**
  * Parse rows from `COMMIT - VOUCHER - TOP ACCOUNT` (A5:X..., header row 5, data from row 6).
- * Reads V (MÃ NCC WEB), W (HIỆN TRÊN CTV), X (NHÓM HIỂN THỊ CTV).
+ * Reads F (SĐT / LIÊN HỆ KS), H (PHÂN CÔNG — strictly NEVER reads N PHỤ TRÁCH NGUỒN),
+ * V (MÃ NCC WEB), W (HIỆN TRÊN CTV), X (NHÓM HIỂN THỊ CTV).
  */
 export function parseCommitVoucherSheetRowsVwx(values = [], { startRowNumber = 5 } = {}) {
   const rows = Array.isArray(values) ? values : [];
-  if (!rows.length) return { checkedRows: [], uncheckedRows: [], headerRowNumber: startRowNumber };
+  if (!rows.length) return { checkedRows: [], uncheckedRows: [], allRows: [], headerRowNumber: startRowNumber };
 
   let hdrIdx = 0;
+  let colF = 5;
+  let colH = 7;
   let colV = 21;
   let colW = 22;
   let colX = 23;
@@ -741,12 +1251,18 @@ export function parseCommitVoucherSheetRowsVwx(values = [], { startRowNumber = 5
       if (vIdx >= 0) colV = vIdx;
       if (wIdx >= 0) colW = wIdx;
       if (xIdx >= 0) colX = xIdx;
+      const fIdx = folded.findIndex((c) => c.includes('sdt') || c.includes('dien thoai') || c.includes('lien he ks'));
+      if (fIdx >= 0) colF = fIdx;
+      // Strictly locate Col H (PHÂN CÔNG / content owner) and NEVER Col N (PHỤ TRÁCH NGUỒN)!
+      const hIdx = folded.findIndex((c) => (c === 'phan cong' || c.includes('phan cong')) && !c.includes('phu trach nguon'));
+      if (hIdx >= 0 && hIdx !== 13) colH = hIdx;
       break;
     }
   }
 
   const checkedRows = [];
   const uncheckedRows = [];
+  const allRows = [];
   const seenCodes = new Set();
 
   for (let i = hdrIdx + 1; i < rows.length; i += 1) {
@@ -757,15 +1273,20 @@ export function parseCommitVoucherSheetRowsVwx(values = [], { startRowNumber = 5
     const rowNumber = startRowNumber + i;
     const showOnCtv = parseSheetCheckboxBool(r[colW]);
     const rawGroupX = sanitizeOpsText(r[colX] || '', 120);
+    const rawPhoneF = sanitizeSupplierPhoneRawText(r[colF] ?? '');
+    const rawContentOwnerH = sanitizeOpsText(r[colH] || '', 120);
     const parsed = parseCommitTabColX(rawGroupX);
     const item = {
       rowNumber,
       supplierCode,
       sheetHotelName: sanitizeOpsText(r[2] || '', 160),
+      rawPhoneF,
+      rawContentOwnerH,
       showOnCtv,
       rawGroupX,
       ...parsed
     };
+    allRows.push(item);
     if (showOnCtv) {
       checkedRows.push(item);
     } else {
@@ -775,32 +1296,59 @@ export function parseCommitVoucherSheetRowsVwx(values = [], { startRowNumber = 5
 
   return {
     headerRowNumber: startRowNumber + hdrIdx,
+    colF,
+    colH,
     colV,
     colW,
     colX,
     checkedRows,
-    uncheckedRows
+    uncheckedRows,
+    allRows
   };
 }
 
 /**
- * Web -> Sheet writeback of ONLY columns W (HIỆN TRÊN CTV) & X (NHÓM HIỂN THỊ CTV)
+ * Web -> Sheet writeback of columns W (HIỆN TRÊN CTV) & X (NHÓM HIỂN THỊ CTV)
  * on tab `COMMIT - VOUCHER - TOP ACCOUNT` (gid=1901000002) matching Column V === supplierCode.
- * NEVER creates new supplier codes, NEVER deletes rows, NEVER modifies columns A..V.
+ * - Strictly blocks non-hotel service suppliers from this hotel Commit tab.
+ * - Existing matched row: updates ONLY W<row>:X<row> (NEVER touches Col A, H, N, prices, funds, or notes!).
+ * - New row (only when classified Commit/Voucher/Top Account): scans A5:X400 for true last non-empty row,
+ *   writes ONLY A/B/C and V/W/X (NEVER touches H, N, prices, funds, or notes!).
+ * - Supports `dryRun: true` (0 HTTP writes to Sheets).
  */
-async function writeSupplierCommitGroupsToSheetWX({
+export async function writeSupplierCommitGroupsToSheetWX({
   env,
   saToken,
   supplierDoc,
+  dryRun = false,
   fetcher = fetch
 } = {}) {
   const supplierCode = cleanOpsDocId(supplierDoc?.supplierCode || '', 40).toUpperCase();
-  if (!supplierCode) return { ok: false, skipped: true, reason: 'NO_SUPPLIER_CODE' };
+  if (!supplierCode) return { ok: false, skipped: true, reason: 'NO_SUPPLIER_CODE', writeCallsCount: 0 };
+
+  const hotelElig = classifyKsToanQuocHotelEligibility(supplierDoc);
+  if (!hotelElig.eligible) {
+    return {
+      ok: true,
+      skipped: true,
+      dryRun: dryRun === true,
+      reason: `NON_HOTEL_BLOCKED_FROM_COMMIT_TAB:${hotelElig.reason}`,
+      supplierCode,
+      writeCallsCount: 0
+    };
+  }
 
   const sheetId = resolveSupplierMasterSheetId(env, SERVICE_SUPPLIER_MASTER_SHEET_ID);
-  if (!sheetId) return { ok: false, skipped: true, reason: 'NO_SHEET_ID' };
+  if (!sheetId) return { ok: false, skipped: true, reason: 'NO_SHEET_ID', writeCallsCount: 0 };
+  if (await isForbiddenTargetSheetId(sheetId)) {
+    throw Object.assign(new Error('Không được phép đồng bộ sang File Chuẩn BÁO GIÁ TOÀN QUỐC.'), {
+      status: 403,
+      code: 'FORBIDDEN_PRICE_SHEET'
+    });
+  }
+  assertNotForbiddenTemplateSheet(sheetId, env);
 
-  const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: false });
+  const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: dryRun === true });
   let tabTitle = COMMIT_VOUCHER_TOP_ACC_TAB_TITLE;
   try {
     const metaRes = await fetcher(
@@ -816,13 +1364,14 @@ async function writeSupplierCommitGroupsToSheetWX({
     // Use canonical title fallback
   }
 
-  const readRange = `'${tabTitle}'!V5:X400`;
+  const safeTab = tabTitle.replace(/'/g, "''");
+  const readRange = `'${safeTab}'!A5:X400`;
   const readRes = await fetcher(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(readRange)}`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!readRes || !readRes.ok) {
-    return { ok: false, error: 'COMMIT_SHEET_READ_FAILED', upstreamStatus: readRes?.status || 502 };
+    return { ok: false, error: 'COMMIT_SHEET_READ_FAILED', upstreamStatus: readRes?.status || 502, writeCallsCount: 0 };
   }
   const readJson = await readRes.json().catch(() => null);
   const vals = Array.isArray(readJson?.values) ? readJson.values : [];
@@ -830,11 +1379,14 @@ async function writeSupplierCommitGroupsToSheetWX({
   let matchedRowNumber = 0;
   let lastNonEmptyRowNumber = 5;
   for (let i = 1; i < vals.length; i += 1) {
-    const rowCode = cleanOpsDocId(String(vals[i]?.[0] || '').trim().toUpperCase(), 40).toUpperCase();
-    if (rowCode) lastNonEmptyRowNumber = 5 + i;
+    const r = Array.isArray(vals[i]) ? vals[i] : [];
+    const hasAnyContent = r.some((cell) => String(cell ?? '').trim() !== '');
+    if (hasAnyContent) lastNonEmptyRowNumber = 5 + i;
+    // Support both A5:X400 (col V at index 21) and legacy mock V5:X400 (col V at index 0 when row length <= 3)
+    const rawV = r.length > 21 ? r[21] : (r.length <= 3 ? r[0] : '');
+    const rowCode = cleanOpsDocId(String(rawV || '').trim().toUpperCase(), 40).toUpperCase();
     if (rowCode === supplierCode) {
       matchedRowNumber = 5 + i;
-      break;
     }
   }
 
@@ -848,7 +1400,22 @@ async function writeSupplierCommitGroupsToSheetWX({
   );
 
   if (matchedRowNumber > 0) {
-    const targetRange = `'${tabTitle}'!W${matchedRowNumber}:X${matchedRowNumber}`;
+    const targetRange = `'${safeTab}'!W${matchedRowNumber}:X${matchedRowNumber}`;
+    const plannedBatches = [{ range: targetRange, values: [[showOnCtv, formattedX]] }];
+    if (dryRun === true) {
+      return {
+        ok: true,
+        dryRun: true,
+        pushed: false,
+        writeCallsCount: 0,
+        action: 'updated_wx',
+        rowNumber: matchedRowNumber,
+        supplierCode,
+        wValue: showOnCtv,
+        xValue: formattedX,
+        plannedBatches
+      };
+    }
     const wbRes = await fetcher(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`,
       {
@@ -856,22 +1423,40 @@ async function writeSupplierCommitGroupsToSheetWX({
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           valueInputOption: 'USER_ENTERED',
-          data: [{ range: targetRange, values: [[showOnCtv, formattedX]] }]
+          data: plannedBatches
         })
       }
     );
     if (!wbRes || !wbRes.ok) {
-      return { ok: false, error: 'COMMIT_SHEET_WRITE_FAILED', upstreamStatus: wbRes?.status || 502 };
+      return { ok: false, error: 'COMMIT_SHEET_WRITE_FAILED', upstreamStatus: wbRes?.status || 502, writeCallsCount: 1 };
     }
-    return { ok: true, action: 'updated_wx', rowNumber: matchedRowNumber, supplierCode, wValue: showOnCtv, xValue: formattedX };
+    return { ok: true, dryRun: false, pushed: true, writeCallsCount: 1, action: 'updated_wx', rowNumber: matchedRowNumber, supplierCode, wValue: showOnCtv, xValue: formattedX };
   }
 
-  // Supplier not yet listed in tab: only add W/X + basic reference row when newly ticked ON
+  // Supplier not yet listed in tab: only add A/B/C + V/W/X when newly classified Commit/Voucher/Top Account
   if (!showOnCtv) {
-    return { ok: true, action: 'noop_not_in_tab', supplierCode, wValue: false, xValue: '' };
+    return { ok: true, dryRun: dryRun === true, pushed: false, writeCallsCount: 0, action: 'noop_not_in_tab', supplierCode, wValue: false, xValue: '' };
   }
 
   const nextRow = lastNonEmptyRowNumber + 1;
+  const plannedBatches = [
+    { range: `'${safeTab}'!A${nextRow}:C${nextRow}`, values: [[formattedX || 'COMMIT', sanitizeOpsText(supplierDoc?.region || '', 80), sanitizeOpsText(supplierDoc?.name || supplierCode, 160)]] },
+    { range: `'${safeTab}'!V${nextRow}:X${nextRow}`, values: [[supplierCode, true, formattedX]] }
+  ];
+  if (dryRun === true) {
+    return {
+      ok: true,
+      dryRun: true,
+      pushed: false,
+      writeCallsCount: 0,
+      action: 'appended_vwx',
+      rowNumber: nextRow,
+      supplierCode,
+      wValue: true,
+      xValue: formattedX,
+      plannedBatches
+    };
+  }
   const wbRes = await fetcher(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`,
     {
@@ -879,17 +1464,14 @@ async function writeSupplierCommitGroupsToSheetWX({
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         valueInputOption: 'USER_ENTERED',
-        data: [
-          { range: `'${tabTitle}'!A${nextRow}:C${nextRow}`, values: [[formattedX || 'COMMIT', sanitizeOpsText(supplierDoc?.region || '', 80), sanitizeOpsText(supplierDoc?.name || supplierCode, 160)]] },
-          { range: `'${tabTitle}'!V${nextRow}:X${nextRow}`, values: [[supplierCode, true, formattedX]] }
-        ]
+        data: plannedBatches
       })
     }
   );
   if (!wbRes || !wbRes.ok) {
-    return { ok: false, error: 'COMMIT_SHEET_APPEND_FAILED', upstreamStatus: wbRes?.status || 502 };
+    return { ok: false, error: 'COMMIT_SHEET_APPEND_FAILED', upstreamStatus: wbRes?.status || 502, writeCallsCount: 1 };
   }
-  return { ok: true, action: 'appended_vwx', rowNumber: nextRow, supplierCode, wValue: true, xValue: formattedX };
+  return { ok: true, dryRun: false, pushed: true, writeCallsCount: 1, action: 'appended_vwx', rowNumber: nextRow, supplierCode, wValue: true, xValue: formattedX };
 }
 
 const SERVICE_TYPE_SHEET_LABELS_VI = Object.freeze({
@@ -921,10 +1503,70 @@ const KS_TOAN_QUOC_TAB_SPEC = Object.freeze({
     D: 3,
     E: 4,
     F: 5,
+    G: 6,
     S: 18,
     T: 19
   })
 });
+
+/**
+ * M35.02 Phase-1 Lookup: find uncoded rows (both Col S & Col T blank) in `KS TOÀN QUỐC`
+ * matching a hotel's name & region so Product can confirm attaching S/T instead of appending duplicates.
+ */
+export function findUncodedKsToanQuocCandidates(ksValues = [], { name = '', region = '' } = {}) {
+  const rows = Array.isArray(ksValues) ? ksValues : [];
+  const targetNameNorm = normalizeCatalogMatchName(name || '');
+  const targetNameFold = foldVi(name || '');
+  const targetRegionFold = foldVi(region || '');
+  const candidates = [];
+
+  for (let i = 1; i < rows.length; i += 1) {
+    const r = Array.isArray(rows[i]) ? rows[i] : [];
+    const rowNumber = KS_TOAN_QUOC_TAB_SPEC.headerRow + i;
+    const colS = cleanOpsDocId(String(r[KS_TOAN_QUOC_TAB_SPEC.colIndex.S] || '').trim().toUpperCase(), 40).toUpperCase();
+    const colT = cleanOpsDocId(String(r[KS_TOAN_QUOC_TAB_SPEC.colIndex.T] || '').trim(), 96);
+    if (colS || colT) continue;
+    const rowName = sanitizeOpsText(r[KS_TOAN_QUOC_TAB_SPEC.colIndex.D] || '', 160);
+    if (!rowName) continue;
+    const rowRegion = sanitizeOpsText(r[KS_TOAN_QUOC_TAB_SPEC.colIndex.B] || '', 80);
+    const rowPhone = sanitizeSupplierPhoneRawText(r[KS_TOAN_QUOC_TAB_SPEC.colIndex.G] ?? '');
+    const rowProductLink = sanitizeOpsText(r[15] || '', 300);
+    const rowNameNorm = normalizeCatalogMatchName(rowName);
+    const rowNameFold = foldVi(rowName);
+    const rowRegionFold = foldVi(rowRegion);
+
+    const exactName = Boolean(targetNameNorm && rowNameNorm && targetNameNorm === rowNameNorm);
+    const partialName = Boolean(
+      !exactName && targetNameFold && targetNameFold.length >= 3
+      && (rowNameFold.includes(targetNameFold) || targetNameFold.includes(rowNameFold))
+    );
+    const exactRegion = Boolean(targetRegionFold && rowRegionFold && targetRegionFold === rowRegionFold);
+    if (!targetNameFold && !targetRegionFold) {
+      candidates.push({
+        rowNumber,
+        region: rowRegion,
+        hotelName: rowName,
+        phoneRawText: rowPhone,
+        hasProductLink: Boolean(rowProductLink),
+        exactNameAndRegion: false,
+        score: 1
+      });
+    } else if (exactName || partialName) {
+      candidates.push({
+        rowNumber,
+        region: rowRegion,
+        hotelName: rowName,
+        phoneRawText: rowPhone,
+        hasProductLink: Boolean(rowProductLink),
+        exactNameAndRegion: Boolean(exactName && exactRegion),
+        score: (exactName ? 10 : 4) + (exactRegion ? 5 : 0)
+      });
+    }
+  }
+
+  candidates.sort((a, b) => (b.score - a.score) || (a.rowNumber - b.rowNumber));
+  return candidates;
+}
 
 const KS_TOAN_QUOC_NON_HOTEL_CODE_RE = /^(?:VMB|VE|XE|NH|TOUR|DT|TT|MB|LT|KHAC|DV|AG|KK)[-_]?\d/i;
 const KS_TOAN_QUOC_HOTEL_CODE_RE = /^(?:KS|V|NCC)[-_]?\d/i;
@@ -1009,7 +1651,9 @@ function classifyKsToanQuocHotelEligibility(supplierDoc = {}) {
 export function planKsToanQuocSync({
   suppliers = [],
   ksValues = [],
-  tabTitle = KS_TOAN_QUOC_TAB_SPEC.title
+  tabTitle = KS_TOAN_QUOC_TAB_SPEC.title,
+  syncProfileColumns = false,
+  allowTwoPhaseAttach = false
 } = {}) {
   const safeTabTitle = String(tabTitle || KS_TOAN_QUOC_TAB_SPEC.title).trim() || KS_TOAN_QUOC_TAB_SPEC.title;
   const escapedTab = safeTabTitle.replace(/'/g, "''");
@@ -1035,6 +1679,7 @@ export function planKsToanQuocSync({
       tabTitle: safeTabTitle,
       gid: KS_TOAN_QUOC_TAB_SPEC.gid,
       plannedUpdates: [],
+      plannedAttachments: [],
       plannedAppends: [],
       skippedNoops: [],
       conflicts: [],
@@ -1047,6 +1692,7 @@ export function planKsToanQuocSync({
         totalInputSuppliers: Array.isArray(suppliers) ? suppliers.length : 0,
         eligibleHotelCount: 0,
         plannedUpdateCount: 0,
+        plannedAttachmentCount: 0,
         plannedAppendCount: 0,
         skippedNoopCount: 0,
         conflictCount: 0,
@@ -1060,6 +1706,8 @@ export function planKsToanQuocSync({
 
   const rowsByT = new Map();
   const rowsByS = new Map();
+  const allRowsByRowNumber = new Map();
+  const uncodedRowsList = [];
   const preservedBlankRows = [];
   let preservedEmptyRowCount = 0;
   let preservedBlankStCount = 0;
@@ -1079,11 +1727,18 @@ export function planKsToanQuocSync({
       lastNonEmptyRowNumber = rowNumber;
     }
 
+    const colB = sanitizeOpsText(r[KS_TOAN_QUOC_TAB_SPEC.colIndex.B] || '', 80);
+    const colD = sanitizeOpsText(r[KS_TOAN_QUOC_TAB_SPEC.colIndex.D] || '', 160);
+    const colG = sanitizeSupplierPhoneRawText(r[KS_TOAN_QUOC_TAB_SPEC.colIndex.G] ?? '');
     const colS = cleanOpsDocId(String(r[KS_TOAN_QUOC_TAB_SPEC.colIndex.S] || '').trim().toUpperCase(), 40).toUpperCase();
     const colT = cleanOpsDocId(String(r[KS_TOAN_QUOC_TAB_SPEC.colIndex.T] || '').trim(), 96);
-    const hotelName = sanitizeOpsText(r[KS_TOAN_QUOC_TAB_SPEC.colIndex.D] || '', 160);
+    const hotelName = colD;
+
+    const rowEntry = { rowNumber, colB, colD, colG, colS, colT, hotelName, hasAnyContent };
+    allRowsByRowNumber.set(rowNumber, rowEntry);
 
     // Strictly skip every row where BOTH S and T are blank (preserves 25 hidden/alias rows & blank row R209)
+    // while indexing uncoded content rows for opt-in 2-phase attachment (M35.02).
     if (!colS && !colT) {
       if (!hasAnyContent) {
         preservedEmptyRowCount += 1;
@@ -1091,17 +1746,18 @@ export function planKsToanQuocSync({
       } else {
         preservedBlankStCount += 1;
         preservedBlankRows.push({ rowNumber, kind: 'blank_st_preserved_row', hotelName });
+        if (hotelName) uncodedRowsList.push(rowEntry);
       }
       continue;
     }
 
-    const rowEntry = { rowNumber, colS, colT, hotelName };
     if (colT) pushMapEntry(rowsByT, colT, rowEntry);
     if (colS) pushMapEntry(rowsByS, colS, rowEntry);
   }
 
   const lastNonEmptyRowBefore = lastNonEmptyRowNumber;
   const plannedUpdates = [];
+  const plannedAttachments = [];
   const plannedAppends = [];
   const skippedNoops = [];
   const conflicts = [];
@@ -1109,6 +1765,7 @@ export function planKsToanQuocSync({
   const batchUpdates = [];
   const batchAssignedT = new Map();
   const batchAssignedS = new Map();
+  const claimedUncodedRows = new Set();
   let eligibleHotelCount = 0;
 
   const inputList = Array.isArray(suppliers) ? suppliers : [];
@@ -1129,6 +1786,8 @@ export function planKsToanQuocSync({
     const supplierCode = cleanOpsDocId(sup.supplierCode || sup.id || '', 40).toUpperCase();
     const facilityId = cleanOpsDocId(sup.facilityId || sup.catalogHotelId || sup.supplierId || '', 96);
     const hotelName = sanitizeOpsText(sup.name || sup.supplierName || supplierCode, 160);
+    const hotelRegion = sanitizeOpsText(sup.region || sup.area || '', 80);
+    const hotelPhone = sanitizeSupplierPhoneRawText(sup.phoneRawText ?? sup.phone ?? '');
 
     // Case 3a: Missing immutable ID WEB (facilityId) -> Fail-Closed STOP & queue for Founder
     if (!facilityId) {
@@ -1218,7 +1877,71 @@ export function planKsToanQuocSync({
         continue;
       }
 
-      if (target.colS === supplierCode) {
+      const cellOps = [];
+      const previousCode = target.colS;
+      if (target.colS !== supplierCode) {
+        cellOps.push({
+          action: 'update_col_s',
+          rowNumber: target.rowNumber,
+          range: `'${escapedTab}'!S${target.rowNumber}`,
+          column: 'S',
+          previousCode,
+          supplierCode,
+          facilityId,
+          hotelName,
+          values: [[supplierCode]]
+        });
+      }
+
+      // M35.02: When explicitly updating profile fields on Web (syncProfileColumns),
+      // update ONLY changed B (region), D (name), G (confirmed non-empty phone) — NEVER touch P, H, N or other Product columns!
+      if (syncProfileColumns) {
+        const allowRegion = syncProfileColumns === true || syncProfileColumns.region === true;
+        const allowName = syncProfileColumns === true || syncProfileColumns.name === true;
+        const allowPhone = syncProfileColumns === true || syncProfileColumns.phone === true;
+        if (allowRegion && hotelRegion && hotelRegion !== target.colB) {
+          cellOps.push({
+            action: 'update_col_b',
+            rowNumber: target.rowNumber,
+            range: `'${escapedTab}'!B${target.rowNumber}`,
+            column: 'B',
+            supplierCode,
+            facilityId,
+            hotelName,
+            values: [[hotelRegion]]
+          });
+          target.colB = hotelRegion;
+        }
+        if (allowName && hotelName && hotelName !== target.colD) {
+          cellOps.push({
+            action: 'update_col_d',
+            rowNumber: target.rowNumber,
+            range: `'${escapedTab}'!D${target.rowNumber}`,
+            column: 'D',
+            supplierCode,
+            facilityId,
+            hotelName,
+            values: [[hotelName]]
+          });
+          target.colD = hotelName;
+          target.hotelName = hotelName;
+        }
+        if (allowPhone && hotelPhone && hotelPhone !== target.colG) {
+          cellOps.push({
+            action: 'update_col_g',
+            rowNumber: target.rowNumber,
+            range: `'${escapedTab}'!G${target.rowNumber}`,
+            column: 'G',
+            supplierCode,
+            facilityId,
+            hotelName,
+            values: [[hotelPhone]]
+          });
+          target.colG = hotelPhone;
+        }
+      }
+
+      if (cellOps.length === 0) {
         skippedNoops.push({
           supplierCode,
           facilityId,
@@ -1230,37 +1953,28 @@ export function planKsToanQuocSync({
         continue;
       }
 
-      // Update ONLY single cell S<row> — NEVER touch columns A..R or column T
-      const previousCode = target.colS;
-      const range = `'${escapedTab}'!S${target.rowNumber}`;
-      plannedUpdates.push({
-        action: 'update_col_s',
-        rowNumber: target.rowNumber,
-        range,
-        column: 'S',
-        previousCode,
-        supplierCode,
-        facilityId,
-        hotelName,
-        values: [[supplierCode]]
-      });
-      batchUpdates.push({ range, values: [[supplierCode]] });
+      for (const op of cellOps) {
+        plannedUpdates.push(op);
+        batchUpdates.push({ range: op.range, values: op.values });
+      }
 
       // Update in-memory index so subsequent records in the same batch see the new S
-      if (previousCode && rowsByS.has(previousCode)) {
-        rowsByS.set(
-          previousCode,
-          rowsByS.get(previousCode).filter((m) => m.rowNumber !== target.rowNumber)
-        );
+      if (target.colS !== supplierCode) {
+        if (previousCode && rowsByS.has(previousCode)) {
+          rowsByS.set(
+            previousCode,
+            rowsByS.get(previousCode).filter((m) => m.rowNumber !== target.rowNumber)
+          );
+        }
+        target.colS = supplierCode;
+        pushMapEntry(rowsByS, supplierCode, target);
       }
-      target.colS = supplierCode;
-      pushMapEntry(rowsByS, supplierCode, target);
       batchAssignedT.set(facilityId, supplierCode);
       batchAssignedS.set(supplierCode, facilityId);
       continue;
     }
 
-    // Case 2: 0 rows match T === facilityId -> check S conflict first, never match by name/Tourkit/alias
+    // Case 2: 0 rows match T === facilityId -> check S conflict first, never match by name/Tourkit/alias unless 2-phase uncoded attach is explicitly enabled
     const sMatches = rowsByS.get(supplierCode) || [];
     const batchOtherT = batchAssignedS.has(supplierCode) && batchAssignedS.get(supplierCode) !== facilityId;
     if (sMatches.length > 0 || batchOtherT) {
@@ -1283,12 +1997,103 @@ export function planKsToanQuocSync({
       continue;
     }
 
+    // M35.02 Two-Phase Attach into existing uncoded Sheet row (both S & T blank):
+    // Prevents creating duplicate rows for the 25 hotels already present on KS TOÀN QUỐC without S/T.
+    const reqAttachRow = Math.floor(Number(sup.attachKsSheetRowNumber) || 0);
+    let targetUncodedRow = null;
+    if (reqAttachRow >= KS_TOAN_QUOC_TAB_SPEC.dataStartRow) {
+      const cand = allRowsByRowNumber.get(reqAttachRow);
+      if (!cand || cand.colS || cand.colT || claimedUncodedRows.has(reqAttachRow)) {
+        conflicts.push({
+          type: 'SUPPLIER_KS_TOAN_QUOC_CONFLICT',
+          status: 'CONFLICT_ATTACH_ROW_OCCUPIED',
+          reason: 'CONFLICT_ATTACH_ROW_OCCUPIED',
+          supplierCode,
+          facilityId,
+          hotelName,
+          rowNumbers: [reqAttachRow],
+          message: `Hàng ${reqAttachRow} trên KS TOÀN QUỐC không tồn tại hoặc đã có Mã S/ID T — dừng ghép 2-phase.`
+        });
+        continue;
+      }
+      targetUncodedRow = cand;
+    } else if (allowTwoPhaseAttach === true) {
+      const normName = normalizeCatalogMatchName(hotelName);
+      const foldReg = foldVi(hotelRegion);
+      if (normName && foldReg) {
+        const matchedUncoded = uncodedRowsList.filter((u) => (
+          !claimedUncodedRows.has(u.rowNumber)
+          && !u.colS
+          && !u.colT
+          && normalizeCatalogMatchName(u.colD) === normName
+          && foldVi(u.colB) === foldReg
+        ));
+        if (matchedUncoded.length === 1) {
+          targetUncodedRow = matchedUncoded[0];
+        } else if (matchedUncoded.length >= 2) {
+          conflicts.push({
+            type: 'SUPPLIER_KS_TOAN_QUOC_CONFLICT',
+            status: 'AMBIGUOUS_UNCODED_SHEET_MATCH',
+            reason: 'AMBIGUOUS_UNCODED_SHEET_MATCH',
+            supplierCode,
+            facilityId,
+            hotelName,
+            rowNumbers: matchedUncoded.map((u) => u.rowNumber),
+            message: `Có ${matchedUncoded.length} dòng chưa gắn mã trên KS TOÀN QUỐC trùng tên & khu vực (${hotelName} / ${hotelRegion}) — cần chọn chính xác số dòng để ghép.`
+          });
+          continue;
+        }
+      }
+    }
+
+    if (targetUncodedRow) {
+      claimedUncodedRows.add(targetUncodedRow.rowNumber);
+      const stRange = `'${escapedTab}'!S${targetUncodedRow.rowNumber}:T${targetUncodedRow.rowNumber}`;
+      batchUpdates.push({ range: stRange, values: [[supplierCode, facilityId]] });
+      const attItem = {
+        action: 'attach_uncoded_row',
+        rowNumber: targetUncodedRow.rowNumber,
+        range: stRange,
+        supplierCode,
+        facilityId,
+        hotelName: targetUncodedRow.colD || hotelName,
+        region: targetUncodedRow.colB || hotelRegion,
+        filledPhoneG: false
+      };
+      // Only fill Col G if currently empty on Sheet and Web has confirmed phone (NEVER overwrite Product cols A..R!)
+      if (!targetUncodedRow.colG && hotelPhone) {
+        const gRange = `'${escapedTab}'!G${targetUncodedRow.rowNumber}`;
+        batchUpdates.push({ range: gRange, values: [[hotelPhone]] });
+        targetUncodedRow.colG = hotelPhone;
+        attItem.filledPhoneG = true;
+      }
+      plannedAttachments.push(attItem);
+      plannedUpdates.push({
+        action: 'attach_uncoded_row',
+        rowNumber: targetUncodedRow.rowNumber,
+        range: stRange,
+        column: 'S:T',
+        supplierCode,
+        facilityId,
+        hotelName: attItem.hotelName,
+        values: [[supplierCode, facilityId]]
+      });
+      targetUncodedRow.colS = supplierCode;
+      targetUncodedRow.colT = facilityId;
+      pushMapEntry(rowsByT, facilityId, targetUncodedRow);
+      pushMapEntry(rowsByS, supplierCode, targetUncodedRow);
+      batchAssignedT.set(facilityId, supplierCode);
+      batchAssignedS.set(supplierCode, facilityId);
+      continue;
+    }
+
     // Clean append after last row with real content in A..T
     const colA = extractRealSupplierMien(sup);
-    const colB = sanitizeOpsText(sup.region || sup.area || '', 80);
+    const colB = hotelRegion;
     const colC = extractRealSupplierStarRating(sup);
     const colD = hotelName;
     const colF = normalizeEmail(sup.bookingEmail || '');
+    const colG = hotelPhone;
     const rowValues = [
       colA, // A (0): Miền (chỉ khi có dữ liệu thật)
       colB, // B (1): Khu vực (bắt buộc)
@@ -1296,7 +2101,8 @@ export function planKsToanQuocSync({
       colD, // D (3): Tên KS (bắt buộc)
       '',   // E (4): giữ trống
       colF, // F (5): Email đặt phòng (chỉ khi có dữ liệu thật)
-      '', '', '', '', '', '', '', '', '', '', '', '', // G..R (6..17): giữ trống
+      colG, // G (6): SĐT đã xác nhận trên Web (giữ nguyên chuỗi text; '' nếu chưa có)
+      '', '', '', '', '', '', '', '', '', '', '', // H..R (7..17): giữ trống để Phòng SP quản lý
       supplierCode, // S (18): MÃ NCC WEB (bắt buộc)
       facilityId    // T (19): ID WEB (bắt buộc)
     ];
@@ -1316,13 +2122,14 @@ export function planKsToanQuocSync({
       optionalFilled: {
         A_mien: colA,
         C_starRating: colC,
-        F_bookingEmail: colF
+        F_bookingEmail: colF,
+        G_phoneRawText: colG
       },
       values: [rowValues]
     });
     batchUpdates.push({ range, values: [rowValues] });
 
-    const appendedEntry = { rowNumber: appendRowNumber, colS: supplierCode, colT: facilityId, hotelName: colD };
+    const appendedEntry = { rowNumber: appendRowNumber, colB, colD, colG, colS: supplierCode, colT: facilityId, hotelName: colD, hasAnyContent: true };
     pushMapEntry(rowsByT, facilityId, appendedEntry);
     pushMapEntry(rowsByS, supplierCode, appendedEntry);
     batchAssignedT.set(facilityId, supplierCode);
@@ -1338,6 +2145,7 @@ export function planKsToanQuocSync({
     tabTitle: safeTabTitle,
     gid: KS_TOAN_QUOC_TAB_SPEC.gid,
     plannedUpdates,
+    plannedAttachments,
     plannedAppends,
     skippedNoops,
     conflicts,
@@ -1350,6 +2158,7 @@ export function planKsToanQuocSync({
       totalInputSuppliers: inputList.length,
       eligibleHotelCount,
       plannedUpdateCount: plannedUpdates.length,
+      plannedAttachmentCount: plannedAttachments.length,
       plannedAppendCount: plannedAppends.length,
       skippedNoopCount: skippedNoops.length,
       conflictCount: conflicts.length,
@@ -1820,6 +2629,9 @@ export async function writeSupplierMasterTabsToSheet({
   isCreate = false,
   dryRun = false,
   sheetId: explicitSheetId = '',
+  syncProfileColumns = false,
+  allowTwoPhaseAttach = false,
+  attachKsSheetRowNumber = 0,
   fetcher = fetch
 } = {}) {
   const supplierCode = cleanOpsDocId(supplierDoc?.supplierCode || '', 40).toUpperCase();
@@ -1989,10 +2801,15 @@ export async function writeSupplierMasterTabsToSheet({
   let ksToanQuocSync = null;
   let ksBatchesCount = 0;
   if (isKsToanQuocEligible) {
+    const ksSupInput = attachKsSheetRowNumber > 0
+      ? { ...supplierDoc, attachKsSheetRowNumber }
+      : supplierDoc;
     const ksPlan = planKsToanQuocSync({
-      suppliers: [supplierDoc],
+      suppliers: [ksSupInput],
       ksValues: ksVals,
-      tabTitle: ksTabTitle
+      tabTitle: ksTabTitle,
+      syncProfileColumns,
+      allowTwoPhaseAttach: allowTwoPhaseAttach === true || isCreate === true
     });
     let queuedConflictTicketIds = [];
     if (ksPlan.ok) {
@@ -2695,10 +3512,17 @@ async function handleSyncCommitVoucherTopAccSheet(env, saToken, actor, body, fet
   const designDocName = fsDocName(env, 'portal_public', 'design');
   const stampDocName = fsDocName(env, 'portal_public', 'stamp');
 
-  const [allSupDocs, pubBatch] = await Promise.all([
+  const [allSupDocs, pubBatch, staffProfileDocs] = await Promise.all([
     fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 500, maxDocs: 2000, maxPages: 6 }, fetcher),
-    fsBatchGetDocs(env, saToken, [memDocName, designDocName, stampDocName], null, fetcher).catch(() => null)
+    fsBatchGetDocs(env, saToken, [memDocName, designDocName, stampDocName], null, fetcher).catch(() => null),
+    Array.isArray(body?.staffProfiles)
+      ? Promise.resolve(body.staffProfiles.map((p) => ({ id: p?.staffId || p?.id || '', data: p })))
+      : listCollectionBounded(env, saToken, OPS_COLLECTIONS.STAFF_PROFILES, { pageSize: 300, maxDocs: 600, maxPages: 3 }, fetcher).catch(() => [])
   ]);
+
+  const staffProfiles = (Array.isArray(staffProfileDocs) ? staffProfileDocs : [])
+    .map((d) => ({ staffId: d?.id || d?.data?.staffId || '', ...(d?.data || {}) }))
+    .filter((p) => p && typeof p === 'object');
 
   const existingByCode = new Map();
   for (const d of (Array.isArray(allSupDocs) ? allSupDocs : [])) {
@@ -2712,6 +3536,28 @@ async function handleSyncCommitVoucherTopAccSheet(env, saToken, actor, body, fet
   const unmatchedCodes = [];
   const hiddenPreservedCodes = [];
   const counts = { commit: 0, voucher: 0, top_account: 0, pending_group: 0 };
+  const contentOwnerSummary = {
+    matchedCount: 0,
+    unassignedCount: 0,
+    pendingVerificationCount: 0,
+    inactiveWarningCount: 0,
+    createdStaffProfiles: 0
+  };
+  const trackContentOwnerStat = (co) => {
+    if (co.contentOwnerStatus === 'matched') contentOwnerSummary.matchedCount += 1;
+    else if (co.contentOwnerStatus === 'staff_inactive_warning') contentOwnerSummary.inactiveWarningCount += 1;
+    else if (co.contentOwnerStatus === 'pending_verification') contentOwnerSummary.pendingVerificationCount += 1;
+    else contentOwnerSummary.unassignedCount += 1;
+  };
+  const hasContentOwnerChanged = (cur, co) => (
+    String(cur.contentOwnerRaw || '') !== String(co.contentOwnerRaw || '')
+    || String(cur.contentOwnerStaffId || '') !== String(co.contentOwnerStaffId || '')
+    || String(cur.contentOwnerName || '') !== String(co.contentOwnerName || '')
+    || String(cur.contentOwnerStatus || '') !== String(co.contentOwnerStatus || '')
+    || String(cur.contentOwnerStaffStatus || '') !== String(co.contentOwnerStaffStatus || '')
+    || String(cur.contentOwnerLabel || '') !== String(co.contentOwnerLabel || '')
+    || String(cur.contentOwnerWarning || '') !== String(co.contentOwnerWarning || '')
+  );
 
   for (const row of parsedSheet.checkedRows) {
     const cur = existingByCode.get(row.supplierCode);
@@ -2719,6 +3565,8 @@ async function handleSyncCommitVoucherTopAccSheet(env, saToken, actor, body, fet
       unmatchedCodes.push({ supplierCode: row.supplierCode, rowNumber: row.rowNumber, name: row.sheetHotelName });
       continue;
     }
+    const contentOwner = resolveContentOwnerFromStaffProfiles(row.rawContentOwnerH || '', staffProfiles);
+    trackContentOwnerStat(contentOwner);
     const keepQuyOm = Boolean(cur.hasQuyOm === true || cur.allotmentEnabled === true || (Array.isArray(cur.fundGroups) && cur.fundGroups.includes('quy_om')));
     const nextFundGroups = [...row.fundGroups, ...(keepQuyOm ? ['quy_om'] : [])];
     const hasPublicAny = row.hasCommit || row.hasVoucher || row.hasTopAccount || row.legacyCommitVoucherPending;
@@ -2734,6 +3582,8 @@ async function handleSyncCommitVoucherTopAccSheet(env, saToken, actor, body, fet
       hasCommitVoucher: hasPublicAny,
       legacyCommitVoucherPending: row.legacyCommitVoucherPending,
       ctvCommitTabVisible: true,
+      ...contentOwner,
+      contentOwnerSyncedAt: nowIso,
       commitSheetSyncedAt: nowIso,
       updatedBy: actor.email || '',
       updatedAt: nowIso
@@ -2749,32 +3599,43 @@ async function handleSyncCommitVoucherTopAccSheet(env, saToken, actor, body, fet
   }
 
   // Also clear public Commit/Voucher/TopAcc flags on existing suppliers explicitly marked W=FALSE on Sheet
+  // and sync Column H (contentOwner) even when W=FALSE if contentOwner changed.
   const clearedSuppliers = [];
+  const contentOwnerOnlySuppliers = [];
   for (const row of parsedSheet.uncheckedRows) {
     const cur = existingByCode.get(row.supplierCode);
     if (!cur) continue;
+    const contentOwner = resolveContentOwnerFromStaffProfiles(row.rawContentOwnerH || '', staffProfiles);
+    trackContentOwnerStat(contentOwner);
     const hadAny = cur.hasCommit === true || cur.hasVoucher === true || cur.hasTopAccount === true || cur.legacyCommitVoucherPending === true;
-    if (!hadAny) continue;
+    const ownerChanged = hasContentOwnerChanged(cur, contentOwner) && Boolean(row.rawContentOwnerH || cur.contentOwnerRaw);
+    if (!hadAny && !ownerChanged) continue;
     const keepQuyOm = Boolean(cur.hasQuyOm === true || cur.allotmentEnabled === true || (Array.isArray(cur.fundGroups) && cur.fundGroups.includes('quy_om')));
-    clearedSuppliers.push({
+    const nextDoc = {
       ...cur,
       supplierCode: row.supplierCode,
-      fundGroups: keepQuyOm ? ['quy_om'] : [],
-      hasCommit: false,
-      hasVoucher: false,
-      hasTopAccount: false,
-      hasQuyOm: keepQuyOm,
-      allotmentEnabled: keepQuyOm,
-      hasCommitVoucher: false,
-      legacyCommitVoucherPending: false,
-      ctvCommitTabVisible: false,
+      ...(hadAny ? {
+        fundGroups: keepQuyOm ? ['quy_om'] : [],
+        hasCommit: false,
+        hasVoucher: false,
+        hasTopAccount: false,
+        hasQuyOm: keepQuyOm,
+        allotmentEnabled: keepQuyOm,
+        hasCommitVoucher: false,
+        legacyCommitVoucherPending: false,
+        ctvCommitTabVisible: false
+      } : {}),
+      ...contentOwner,
+      contentOwnerSyncedAt: nowIso,
       commitSheetSyncedAt: nowIso,
       updatedBy: actor.email || '',
       updatedAt: nowIso
-    });
+    };
+    if (hadAny) clearedSuppliers.push(nextDoc);
+    else contentOwnerOnlySuppliers.push(nextDoc);
   }
 
-  const allMutated = [...updatedSuppliers, ...clearedSuppliers];
+  const allMutated = [...updatedSuppliers, ...clearedSuppliers, ...contentOwnerOnlySuppliers];
 
   if (!dryRun && allMutated.length > 0) {
     let existingMem = (pubBatch instanceof Map && pubBatch.get(memDocName)?.exists)
@@ -2876,14 +3737,204 @@ async function handleSyncCommitVoucherTopAccSheet(env, saToken, actor, body, fet
     uncheckedSheetRows: parsedSheet.uncheckedRows.length,
     updatedCount: updatedSuppliers.length,
     clearedCount: clearedSuppliers.length,
+    contentOwnerOnlyUpdatedCount: contentOwnerOnlySuppliers.length,
     unmatchedCount: unmatchedCodes.length,
     unmatchedCodes,
     hiddenPreservedCount: hiddenPreservedCodes.length,
     hiddenPreservedCodes,
     counts,
+    contentOwnerSummary,
     createdNewSuppliers: 0,
+    createdStaffProfiles: 0,
     deletedContracts: 0,
     syncedAt: nowIso
+  }, 200, corsHeaders);
+}
+
+/**
+ * M35.01 Handler: 3-tier Supplier Phone Sync (Sheet -> Web `ops_suppliers`).
+ * Priority: KS TOÀN QUỐC (Col G) -> COMMIT - VOUCHER - TOP ACCOUNT (Col F, kept separately if differs) -> KHÁCH SẠN KHÁC (Col I, coded C rows ONLY).
+ * - Preserves exact text format (leading 0, +84, spaces, multiple numbers, Sales notes).
+ * - Blank source cells NEVER erase verified Web phones (sets `phoneNeedsReview: true`).
+ * - Never touches `EMAIL NHÀ CUNG CẤP`, never creates new suppliers, never leaks to `portal_public`.
+ */
+async function handleSyncSupplierPhonesFromSheet(env, saToken, actor, body, fetcher, corsHeaders) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (!canManageSuppliers(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Founder / Quản trị / Phòng Sản phẩm mới được đồng bộ SĐT NCC từ Sheet.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const dryRun = body?.dryRun === true;
+  const sheetId = resolveSupplierMasterSheetId(env, body?.sheetId || SERVICE_SUPPLIER_MASTER_SHEET_ID);
+  if (await isForbiddenTargetSheetId(sheetId)) {
+    return jsonResponse({ ok: false, error: 'FORBIDDEN_PRICE_SHEET' }, 403, corsHeaders);
+  }
+  assertNotForbiddenTemplateSheet(sheetId, env);
+
+  let ksValues = Array.isArray(body?.ksValues) ? body.ksValues : null;
+  let commitValues = Array.isArray(body?.commitValues) ? body.commitValues : null;
+  let ksKhacValues = Array.isArray(body?.ksKhacValues) ? body.ksKhacValues : null;
+
+  if (!ksValues || !commitValues || !ksKhacValues) {
+    const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: true });
+    let ksTab = KS_TOAN_QUOC_TAB_SPEC.title;
+    let commitTab = COMMIT_VOUCHER_TOP_ACC_TAB_TITLE;
+    let ksKhacTab = KHACH_SAN_KHAC_TAB_TITLE;
+    try {
+      const metaRes = await fetcher(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties(sheetId,title)`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (metaRes?.ok) {
+        const meta = await metaRes.json().catch(() => null);
+        ksTab = resolveTabTitleByGid(meta, KS_TOAN_QUOC_TAB_SPEC.gid, ksTab);
+        commitTab = resolveTabTitleByGid(meta, COMMIT_VOUCHER_TOP_ACC_GID, commitTab);
+        ksKhacTab = resolveTabTitleByGid(meta, KHACH_SAN_KHAC_GID, ksKhacTab);
+      }
+    } catch {
+      // keep canonical tab names
+    }
+    const safeKs = ksTab.replace(/'/g, "''");
+    const safeCommit = commitTab.replace(/'/g, "''");
+    const safeKsKhac = ksKhacTab.replace(/'/g, "''");
+    const ranges = [
+      `'${safeKs}'!A5:T1000`,
+      `'${safeCommit}'!A5:X400`,
+      `'${safeKsKhac}'!A5:I400`
+    ];
+    const readParams = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join('&');
+    const readRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?${readParams}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!readRes || !readRes.ok) {
+      return jsonResponse(
+        { ok: false, error: 'PHONE_SHEET_READ_FAILED', upstreamStatus: readRes?.status || 502 },
+        502,
+        corsHeaders
+      );
+    }
+    const readJson = await readRes.json().catch(() => null);
+    const vr = Array.isArray(readJson?.valueRanges) ? readJson.valueRanges : [];
+    if (!ksValues) ksValues = Array.isArray(vr[0]?.values) ? vr[0].values : [];
+    if (!commitValues) commitValues = Array.isArray(vr[1]?.values) ? vr[1].values : [];
+    if (!ksKhacValues) ksKhacValues = Array.isArray(vr[2]?.values) ? vr[2].values : [];
+  }
+
+  const allDocs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 500, maxDocs: 2000, maxPages: 6 }, fetcher);
+  const suppliersList = (Array.isArray(allDocs) ? allDocs : []).map((d) => ({
+    supplierCode: cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase(),
+    ...(d?.data || {})
+  }));
+
+  const nowIso = new Date().toISOString();
+  const plan = planSupplierPhonesThreeTierSync({
+    suppliers: suppliersList,
+    ksValues,
+    commitValues,
+    ksKhacValues,
+    nowIso
+  });
+
+  if (!dryRun && plan.updates.length > 0) {
+    for (let start = 0; start < plan.updates.length; start += 400) {
+      const slice = plan.updates.slice(start, start + 400);
+      await runFirestoreTransaction(env, saToken, async (tx) => {
+        for (const u of slice) {
+          tx.set(OPS_COLLECTIONS.SUPPLIERS, u.supplierCode, {
+            ...u.nextDoc,
+            updatedBy: actor.email || '',
+            updatedAt: nowIso
+          });
+        }
+        appendOpsAuditInTx(tx, {
+          actor,
+          action: 'sync_supplier_phones_from_sheet',
+          entityType: 'supplier_phone_sync',
+          entityId: sheetId,
+          dataEnv: 'live',
+          detail: {
+            batchUpdatedCount: slice.length,
+            ...plan.summary
+          }
+        });
+      }, { fetcher });
+    }
+  }
+
+  return jsonResponse({
+    ok: true,
+    dryRun,
+    sheetId,
+    updatedCodes: plan.updates.map((u) => u.supplierCode),
+    preservedWebPhones: plan.preservedWebPhones,
+    needsReviewList: plan.needsReviewList,
+    separateCommitPhones: plan.separateCommitPhones,
+    summary: plan.summary,
+    syncedAt: nowIso
+  }, 200, corsHeaders);
+}
+
+/**
+ * M35.02 Phase-1 Lookup Handler: search uncoded rows (both S & T blank) on `KS TOÀN QUỐC`
+ * so Product staff can confirm attaching an existing Sheet row instead of creating a duplicate.
+ */
+async function handleFindKsToanQuocUncodedMatches(env, saToken, actor, body, fetcher, corsHeaders) {
+  if (!canManageSuppliers(actor)) {
+    return jsonResponse(
+      { ok: false, error: 'FORBIDDEN', message: 'Chỉ Founder / Quản trị / Phòng Sản phẩm mới được tra cứu dòng KS TOÀN QUỐC chưa gắn mã.' },
+      403,
+      corsHeaders
+    );
+  }
+  const sheetId = resolveSupplierMasterSheetId(env, body?.sheetId || SERVICE_SUPPLIER_MASTER_SHEET_ID);
+  if (await isForbiddenTargetSheetId(sheetId)) {
+    return jsonResponse({ ok: false, error: 'FORBIDDEN_PRICE_SHEET' }, 403, corsHeaders);
+  }
+  assertNotForbiddenTemplateSheet(sheetId, env);
+
+  let ksValues = Array.isArray(body?.ksValues) ? body.ksValues : null;
+  if (!ksValues) {
+    const token = await resolveSheetsTokenForRead(env, saToken, fetcher, { readonly: true });
+    let ksTab = KS_TOAN_QUOC_TAB_SPEC.title;
+    try {
+      const metaRes = await fetcher(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties(sheetId,title)`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (metaRes?.ok) {
+        const meta = await metaRes.json().catch(() => null);
+        ksTab = resolveTabTitleByGid(meta, KS_TOAN_QUOC_TAB_SPEC.gid, ksTab);
+      }
+    } catch {
+      // fallback
+    }
+    const safeKs = ksTab.replace(/'/g, "''");
+    const readRes = await fetcher(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${safeKs}'!${KS_TOAN_QUOC_TAB_SPEC.readRangeA1}`)}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!readRes || !readRes.ok) {
+      return jsonResponse({ ok: false, error: 'KS_TOAN_QUOC_READ_FAILED', upstreamStatus: readRes?.status || 502 }, 502, corsHeaders);
+    }
+    const readJson = await readRes.json().catch(() => null);
+    ksValues = Array.isArray(readJson?.values) ? readJson.values : [];
+  }
+
+  const candidates = findUncodedKsToanQuocCandidates(ksValues, {
+    name: sanitizeOpsText(body?.name || '', 160),
+    region: sanitizeOpsText(body?.region || '', 80)
+  });
+
+  return jsonResponse({
+    ok: true,
+    totalCandidates: candidates.length,
+    candidates: candidates.slice(0, 30)
   }, 200, corsHeaders);
 }
 
@@ -5028,6 +6079,27 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
     }, catalogMap, evalNowIso, priceEvalOpts);
     const emailGroup = classifySupplierEmailGroupT30(base);
     const isPilot = isPilotSupplierRecord(base);
+    const rawPhoneText = sanitizeSupplierPhoneRawText(base.phoneRawText ?? base.phone ?? '');
+    const commitContactPhone = sanitizeSupplierPhoneRawText(base.commitContactPhone ?? '');
+    const secondaryContactPhone = sanitizeSupplierPhoneRawText(base.secondaryContactPhone ?? '');
+    const contentOwnerRaw = sanitizeOpsText(base.contentOwnerRaw || '', 120);
+    const contentOwnerStaffId = String(base.contentOwnerStaffId || '').trim().toUpperCase();
+    const contentOwnerName = sanitizeOpsText(base.contentOwnerName || '', 120);
+    const contentOwnerStatus = String(
+      base.contentOwnerStatus
+      || (contentOwnerRaw ? 'pending_verification' : 'unassigned')
+    ).trim();
+    const contentOwnerStaffStatus = String(base.contentOwnerStaffStatus || '').trim();
+    const contentOwnerWarning = sanitizeOpsText(base.contentOwnerWarning || '', 160);
+    const contentOwnerLabel = sanitizeOpsText(
+      base.contentOwnerLabel
+      || (contentOwnerStatus === 'unassigned'
+        ? 'Chưa phân công'
+        : (contentOwnerStatus === 'pending_verification'
+          ? 'Chờ đối chiếu'
+          : (contentOwnerName || contentOwnerRaw || 'Chưa phân công'))),
+      160
+    );
     return {
       ...base,
       shortSupplierCode,
@@ -5036,6 +6108,20 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
       catalogHotelId: cleanCatId,
       catalogHotelName: sanitizeOpsText(base.catalogHotelName || '', 160),
       facilityLinkStatus,
+      phone: rawPhoneText,
+      phoneRawText: rawPhoneText,
+      commitContactPhone,
+      secondaryContactPhone,
+      phoneNeedsReview: base.phoneNeedsReview === true,
+      phoneReviewReason: String(base.phoneReviewReason || ''),
+      phoneSource: String(base.phoneSource || ''),
+      contentOwnerRaw,
+      contentOwnerStaffId,
+      contentOwnerName,
+      contentOwnerStatus,
+      contentOwnerStaffStatus,
+      contentOwnerLabel,
+      contentOwnerWarning,
       bookingCcEmails: Array.isArray(base.bookingCcEmails) ? base.bookingCcEmails : [],
       bookingCcText: normalizeSupplierCcSemicolonT30(base.bookingCcEmails || [], base.bookingEmail || ''),
       emailVerifiedStatus: base.emailVerifiedStatus || base.emailStatus || (emailGroup === 'verified' ? 'Đã xác minh' : (emailGroup === 'needs_review' ? 'Chờ xác minh' : 'Chưa có email')),
@@ -5132,6 +6218,11 @@ async function handleList(env, saToken, body, fetcher, corsHeaders) {
         s.bookingEmail,
         Array.isArray(s.bookingCcEmails) ? s.bookingCcEmails.join(' ') : '',
         s.phone,
+        s.phoneRawText,
+        s.commitContactPhone,
+        s.contentOwnerName,
+        s.contentOwnerRaw,
+        s.contentOwnerStaffId,
         s.contactName,
         s.notes
       ].join(' '));
@@ -5274,6 +6365,7 @@ async function handleSeedFacilities(env, saToken, actor, body, fetcher, corsHead
     if (seenInputIds.has(facilityId)) return;
     seenInputIds.add(facilityId);
     const email = normalizeEmail(raw?.bookingEmail || raw?.email || '');
+    const rawPhoneSeed = sanitizeSupplierPhoneRawText(raw?.phoneRawText ?? raw?.phone ?? '');
     validItems.push({
       facilityId,
       name: name || facilityId,
@@ -5281,7 +6373,8 @@ async function handleSeedFacilities(env, saToken, actor, body, fetcher, corsHead
       serviceType: normalizeServiceType(raw?.serviceType, 'hotel'),
       bookingEmail: email,
       emailVerified: Boolean(raw?.emailVerified === true && email),
-      phone: normalizeVnPhone(raw?.phone || ''),
+      phone: rawPhoneSeed,
+      phoneRawText: rawPhoneSeed,
       contactName: sanitizeOpsText(raw?.contactName || '', 120),
       bankInfo: sanitizeOpsText(raw?.bankInfo || '', 300),
       paymentTerms: sanitizeOpsText(raw?.paymentTerms || '', 200),
@@ -5750,6 +6843,8 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
 
     const mien = sanitizeOpsText(src?.mien ?? src?.macroRegion ?? src?.regionGroup ?? '', 60);
     const starRating = formatOptionalStarRatingInput(src?.starRating ?? src?.stars ?? src?.hotelStars ?? src?.hangSao);
+    const phoneRawText = sanitizeSupplierPhoneRawText(src?.phoneRawText ?? src?.phone ?? '');
+    const commitContactPhone = sanitizeSupplierPhoneRawText(src?.commitContactPhone ?? '');
 
     const doc = {
       supplierCode,
@@ -5772,7 +6867,11 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
       emailStatus: emailVerifiedStatus,
       emailVerifiedBy: emailVerified ? actor.email : '',
       emailVerifiedAt: emailVerified ? nowIso : '',
-      phone: normalizeVnPhone(src?.phone || ''),
+      phone: phoneRawText,
+      phoneRawText,
+      commitContactPhone,
+      phoneNeedsReview: false,
+      phoneSource: phoneRawText ? 'manual_web' : '',
       contactName: sanitizeOpsText(src?.contactName || '', 120),
       bankInfo: sanitizeOpsText(src?.bankInfo || '', 300),
       paymentTerms: sanitizeOpsText(src?.paymentTerms || '', 200),
@@ -5859,6 +6958,8 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
   }
 
   let masterSheetWriteback = null;
+  let commitSheetWriteback = null;
+  const attachKsSheetRowNumber = Math.floor(Number(body?.attachKsSheetRowNumber ?? src?.attachKsSheetRowNumber ?? 0) || 0);
   if (!txResult.idempotentReplay && body?.skipSheetWriteback !== true && txResult.supplier?.supplierCode) {
     masterSheetWriteback = await writeSupplierMasterTabsToSheet({
       env,
@@ -5867,8 +6968,29 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
       supplierDoc: txResult.supplier,
       isCreate: true,
       dryRun: body?.sheetWritebackDryRun === true,
+      allowTwoPhaseAttach: body?.allowTwoPhaseAttach !== false,
+      attachKsSheetRowNumber,
       fetcher
     }).catch((err) => ({ ok: false, error: err?.message || 'MASTER_SHEET_WRITEBACK_ERROR' }));
+
+    // M35.02: Also write to `COMMIT - VOUCHER - TOP ACCOUNT` ONLY when hotel is classified Commit / Voucher / Top Account
+    const hasCommitGroupOnCreate = Boolean(
+      txResult.supplier.serviceType === 'hotel'
+      && (
+        txResult.supplier.hasCommit === true
+        || txResult.supplier.hasVoucher === true
+        || txResult.supplier.hasTopAccount === true
+      )
+    );
+    if (hasCommitGroupOnCreate) {
+      commitSheetWriteback = await writeSupplierCommitGroupsToSheetWX({
+        env,
+        saToken,
+        supplierDoc: txResult.supplier,
+        dryRun: body?.sheetWritebackDryRun === true,
+        fetcher
+      }).catch((err) => ({ ok: false, error: err?.message || 'COMMIT_SHEET_WX_WRITEBACK_ERROR' }));
+    }
   }
 
   return jsonResponse({
@@ -5879,7 +7001,8 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     ccWarnings: ccParsed.warnings,
     ...(portalFundSync ? { portalFundSync } : {}),
     ...(publicMembershipSync ? { publicMembershipSync } : {}),
-    ...(masterSheetWriteback ? { masterSheetWriteback } : {})
+    ...(masterSheetWriteback ? { masterSheetWriteback } : {}),
+    ...(commitSheetWriteback ? { commitSheetWriteback } : {})
   }, txResult.idempotentReplay ? 200 : 201, corsHeaders);
 }
 
@@ -5961,7 +7084,22 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     if (patch.starRating !== undefined || patch.stars !== undefined || patch.hotelStars !== undefined || patch.hangSao !== undefined) {
       next.starRating = formatOptionalStarRatingInput(patch.starRating ?? patch.stars ?? patch.hotelStars ?? patch.hangSao);
     }
-    if (patch.phone !== undefined) next.phone = normalizeVnPhone(patch.phone);
+    if (patch.phone !== undefined || patch.phoneRawText !== undefined) {
+      const nextPhoneText = sanitizeSupplierPhoneRawText(patch.phoneRawText !== undefined ? patch.phoneRawText : patch.phone);
+      next.phone = nextPhoneText;
+      next.phoneRawText = nextPhoneText;
+      if (nextPhoneText) {
+        next.phoneNeedsReview = false;
+        next.phoneReviewReason = '';
+        next.phoneSource = 'manual_web';
+      }
+    }
+    if (patch.commitContactPhone !== undefined) {
+      next.commitContactPhone = sanitizeSupplierPhoneRawText(patch.commitContactPhone);
+    }
+    if (patch.phoneNeedsReview !== undefined) {
+      next.phoneNeedsReview = Boolean(patch.phoneNeedsReview);
+    }
     if (patch.contactName !== undefined) next.contactName = sanitizeOpsText(patch.contactName, 120);
     if (patch.bankInfo !== undefined) next.bankInfo = sanitizeOpsText(patch.bankInfo, 300);
     if (patch.paymentTerms !== undefined) next.paymentTerms = sanitizeOpsText(patch.paymentTerms, 200);
@@ -6262,6 +7400,7 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
       env,
       saToken,
       supplierDoc: updated,
+      dryRun: body?.sheetWritebackDryRun === true,
       fetcher
     }).catch((err) => ({ ok: false, error: err?.message || 'COMMIT_SHEET_WX_WRITEBACK_ERROR' }));
   }
@@ -6270,6 +7409,8 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
   const touchedProfileFields = (
     patch.name !== undefined
     || patch.region !== undefined
+    || patch.phone !== undefined
+    || patch.phoneRawText !== undefined
     || patch.serviceType !== undefined
     || patch.catalogHotelId !== undefined
     || patch.mien !== undefined
@@ -6285,6 +7426,11 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
       supplierDoc: updated,
       isCreate: false,
       dryRun: body?.sheetWritebackDryRun === true,
+      syncProfileColumns: {
+        name: patch.name !== undefined,
+        region: patch.region !== undefined,
+        phone: patch.phone !== undefined || patch.phoneRawText !== undefined
+      },
       fetcher
     }).catch((err) => ({ ok: false, error: err?.message || 'MASTER_SHEET_WRITEBACK_ERROR' }));
   }
@@ -8506,6 +9652,36 @@ async function handleGetCommit2027Board(env, saToken, actor, body, fetcher, cors
     zeroWipeProtected
   });
   vm.commitDeductionEntries = deductionSummary.entries;
+
+  // M35.03: Enrich Commit 2027 rows with synced `contentOwner*` metadata from `ops_suppliers`
+  const attachContentOwnerToRow = (r) => {
+    if (!r || typeof r !== 'object') return r;
+    const rawCode = cleanOpsDocId(r.supplierCode || '', 40).toUpperCase();
+    const canonCode = aliasToCanonical.get(rawCode) || rawCode;
+    const sup = (canonCode && suppliersByCode[canonCode]) || null;
+    if (!sup) return r;
+    const coRaw = sanitizeOpsText(sup.contentOwnerRaw || '', 120);
+    const coStatus = String(sup.contentOwnerStatus || (coRaw ? 'pending_verification' : 'unassigned')).trim();
+    const coName = sanitizeOpsText(sup.contentOwnerName || '', 120);
+    const coLabel = sanitizeOpsText(
+      sup.contentOwnerLabel
+      || (coStatus === 'unassigned' ? 'Chưa phân công' : (coStatus === 'pending_verification' ? 'Chờ đối chiếu' : (coName || coRaw || 'Chưa phân công'))),
+      160
+    );
+    return {
+      ...r,
+      contentOwnerRaw: coRaw,
+      contentOwnerStaffId: String(sup.contentOwnerStaffId || '').trim().toUpperCase(),
+      contentOwnerName: coName,
+      contentOwnerStatus: coStatus,
+      contentOwnerStaffStatus: String(sup.contentOwnerStaffStatus || '').trim(),
+      contentOwnerLabel: coLabel,
+      contentOwnerWarning: sanitizeOpsText(sup.contentOwnerWarning || '', 160)
+    };
+  };
+  if (Array.isArray(vm.rows)) vm.rows = vm.rows.map(attachContentOwnerToRow);
+  if (Array.isArray(vm.mappedItems)) vm.mappedItems = vm.mappedItems.map(attachContentOwnerToRow);
+  if (Array.isArray(vm.unmappedItems)) vm.unmappedItems = vm.unmappedItems.map(attachContentOwnerToRow);
 
   return jsonResponse({
     ok: true,
@@ -17997,10 +19173,12 @@ export async function onRequestPost(context) {
   const BRIDGE_AUTO_SYNC_ACTIONS = new Set([
     'sync_supplier_emails_from_sheet',
     'sync_email_ncc_from_sheet',
+    'sync_supplier_phones_from_sheet',
     'sync_ks_toan_quoc_col_s',
     'build_unpriced_suppliers_sheet_payload',
     'build_unpriced_sheet_payload',
-    'sync_commit_sheet_to_web'
+    'sync_commit_sheet_to_web',
+    'sync_commit_voucher_top_acc_sheet'
   ]);
   const isBridgeAutoSync = Boolean(
     BRIDGE_AUTO_SYNC_ACTIONS.has(action)
@@ -18206,8 +19384,14 @@ export async function onRequestPost(context) {
     if (action === 'sync_service_suppliers_two_way') {
       return await handleServiceSuppliersTwoWaySync(env, auth.saToken, auth.actor, body, fetcher, corsHeaders, { forceDryRun: false });
     }
-    if (action === 'sync_commit_voucher_top_acc_sheet') {
+    if (action === 'sync_commit_voucher_top_acc_sheet' || action === 'sync_commit_sheet_to_web') {
       return await handleSyncCommitVoucherTopAccSheet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'sync_supplier_phones_from_sheet') {
+      return await handleSyncSupplierPhonesFromSheet(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
+    }
+    if (action === 'find_ks_toan_quoc_uncoded_matches') {
+      return await handleFindKsToanQuocUncodedMatches(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
     }
     if (action === 'sync_ks_toan_quoc_col_s') {
       return await handleSyncKsToanQuocColS(env, auth.saToken, auth.actor, body, fetcher, corsHeaders);
