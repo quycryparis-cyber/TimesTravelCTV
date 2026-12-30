@@ -1,8 +1,17 @@
 /**
- * Times Travel CTV v6.8.41 — Staff Personal Email Signature Editor (src/views/ops/OpsEmailSignatureView.js)
+ * Times Travel CTV v6.11.59 — Staff Personal Email Signature Editor (src/views/ops/OpsEmailSignatureView.js)
  * Lazy-loaded from Menu -> Cai dat ca nhan -> Chu ky email (0 KB impact on CTV portal).
- * Zero Emoji, Zero External CDN, 2-layer HTML sanitization, max 2 images <= 300KB/image via R2 -> CID.
+ * Zero Emoji, Zero External CDN, shared 2-layer HTML sanitization, preserves Gmail 2-col table & borders,
+ * max 2 images <= 300KB/image via R2 -> CID.
  */
+
+import {
+  MAX_RAW_SIGNATURE_HTML_CHARS,
+  MAX_CLEAN_SIGNATURE_HTML_CHARS,
+  sanitizeEmailSignatureHtml,
+  sanitizeEmailSignatureHtmlWithMeta,
+  buildTwoColSignatureTemplate
+} from '../../utils/EmailSignatureSanitizer.js';
 
 const MAX_SIGNATURE_IMAGE_BYTES = 300 * 1024;
 const ALLOWED_UPLOAD_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -35,19 +44,11 @@ function ensureQuickV9Stylesheet(doc) {
 }
 
 /**
- * Client-side Layer-1 HTML sanitizer matching server-side sanitizeEmailSignatureHtml.
- * Strips <script>, <svg>, <iframe>, event handlers on*, javascript:, data:, CSS url(), position:.
+ * Client-side Layer-1 HTML sanitizer sharing 1:1 logic with server-side sanitizeEmailSignatureHtml.
+ * Preserves Gmail table layouts, borders, colors, fonts, <hr>; strips XSS, flex/grid, position, url(), data:, svg.
  */
 export function sanitizeSignatureHtmlClient(rawHtml) {
-  let html = String(rawHtml || '');
-  html = html.replace(/<\s*(script|style|iframe|object|embed|svg|math|form|input|textarea|button|link|meta)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '');
-  html = html.replace(/<\s*(script|style|iframe|object|embed|svg|math|form|input|textarea|button|link|meta)[^>]*\/?>/gi, '');
-  html = html.replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-  html = html.replace(/(href|src)\s*=\s*(["'])\s*(?:javascript:|vbscript:|data:)[^"']*\2/gi, '$1=""');
-  html = html.replace(/src\s*=\s*(["'])[^"']*\.svg(?:\?[^"']*)?\1/gi, 'src=""');
-  html = html.replace(/url\s*\([^)]*\)/gi, '');
-  html = html.replace(/position\s*:\s*[^;"']+;?/gi, '');
-  return html.trim();
+  return sanitizeEmailSignatureHtml(rawHtml);
 }
 
 function defaultSignatureHtmlForActor(actor = {}) {
@@ -59,10 +60,37 @@ function defaultSignatureHtmlForActor(actor = {}) {
     `<div style="font-family: Arial, Helvetica, sans-serif; font-size: 14px; color: #0f172a; line-height: 1.5;">`,
     `<div><strong style="color: #9e1b43;">${name}</strong> · <span>${roleLabel}</span></div>`,
     `<div><strong>CÔNG TY TNHH TIMES TRAVEL VIỆT NAM</strong></div>`,
-    email ? `<div>Email: <a href="mailto:${email}" style="color: #9e1b43;">${email}</a>${phone ? ` · Điện thoại: ${phone}` : ''}</div>` : '',
-    `<div>Website: <a href="https://timestravel.vn" target="_blank" style="color: #9e1b43;">https://timestravel.vn</a></div>`,
+    email ? `<div>Email: <a href="mailto:${email}" style="color: #9e1b43; text-decoration: underline;">${email}</a>${phone ? ` · Điện thoại: ${phone}` : ''}</div>` : '',
+    `<div>Website: <a href="https://timestravel.vn" target="_blank" rel="noopener noreferrer" style="color: #9e1b43; text-decoration: underline;">https://timestravel.vn</a></div>`,
     `</div>`
   ].filter(Boolean).join('');
+}
+
+function isSignatureImageReferenced(html, img) {
+  if (!html || !img) return false;
+  const hay = String(html);
+  if (img.previewUrl && hay.includes(img.previewUrl)) return true;
+  if (img.cid && hay.includes(img.cid)) return true;
+  if (img.r2Key) {
+    if (hay.includes(img.r2Key)) return true;
+    const encoded = encodeURIComponent(img.r2Key);
+    if (encoded && hay.includes(encoded)) return true;
+  }
+  return false;
+}
+
+function buildPasteWarningMessage(meta) {
+  const notes = [];
+  if (meta.strippedDataImagesCount > 0) {
+    notes.push(`Đã gỡ ${meta.strippedDataImagesCount} ảnh dạng data: (copy trực tiếp từ Gmail/Word) vì lý do bảo mật — vui lòng tải logo lên ô Ảnh / Logo 1–2 bên dưới để nhúng CID ổn định.`);
+  }
+  if (meta.googleMailImagesCount > 0) {
+    notes.push(`Phát hiện ${meta.googleMailImagesCount} ảnh dùng link nội bộ mail.google.com (có thể bị lỗi hiển thị với người nhận khác) — khuyến nghị tải logo lên ô Ảnh / Logo 1–2 bên dưới.`);
+  }
+  if (meta.truncated) {
+    notes.push(`Nội dung HTML dài vượt giới hạn cho phép (${MAX_CLEAN_SIGNATURE_HTML_CHARS.toLocaleString('en-US')} ký tự sạch) và đã được rút gọn an toàn.`);
+  }
+  return notes.join(' ');
 }
 
 function readFileAsBase64(file) {
@@ -263,7 +291,17 @@ export function mountOpsEmailSignatureView(hostEl, ctx, params = {}) {
   colorInp.value = '#9e1b43';
   colorInp.setAttribute('data-sig-tool', 'foreColor');
   colorInp.setAttribute('aria-label', 'Màu chữ');
+  colorInp.title = 'Màu chữ';
   colorInp.style.cssText = 'width:34px;height:32px;border:1px solid #cbd5e1;border-radius:7px;padding:2px;background:#fff;';
+
+  const accentColorInp = doc.createElement('input');
+  accentColorInp.type = 'color';
+  accentColorInp.value = '#9e1b43';
+  accentColorInp.setAttribute('data-sig-tool', 'accentColor');
+  accentColorInp.setAttribute('aria-label', 'Màu đường kẻ');
+  accentColorInp.title = 'Màu đường kẻ dọc / ngang cho mẫu 2 cột';
+  accentColorInp.disabled = readOnly;
+  accentColorInp.style.cssText = 'width:34px;height:32px;border:1px solid #cbd5e1;border-radius:7px;padding:2px;background:#fff;';
 
   function execCmd(cmd, value = null) {
     if (readOnly) return;
@@ -276,12 +314,66 @@ export function mountOpsEmailSignatureView(hostEl, ctx, params = {}) {
     syncFromEditor();
   }
 
-  fontSel.addEventListener('change', () => execCmd('fontName', fontSel.value));
-  sizeSel.addEventListener('change', () => {
-    editorEl.style.fontSize = sizeSel.value;
+  function applyFontSizeToEditor(nextSize) {
+    if (readOnly || !nextSize) return;
+    let appliedToSelection = false;
+    try {
+      const sel = win?.getSelection?.();
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        if (!range.collapsed && editorEl.contains(range.commonAncestorContainer)) {
+          const span = doc.createElement('span');
+          span.style.fontSize = nextSize;
+          const frag = range.extractContents();
+          span.appendChild(frag);
+          range.insertNode(span);
+          appliedToSelection = true;
+        }
+      }
+    } catch (_) { /* fallback below */ }
+    if (!appliedToSelection) {
+      const children = Array.from(editorEl.children || []);
+      if (children.length === 1 && (children[0].tagName === 'DIV' || children[0].tagName === 'TABLE' || children[0].tagName === 'P')) {
+        children[0].style.fontSize = nextSize;
+      } else if (editorEl.innerHTML.trim()) {
+        editorEl.innerHTML = sanitizeSignatureHtmlClient(`<div style="font-size: ${nextSize};">${editorEl.innerHTML}</div>`);
+      }
+    }
     syncFromEditor();
-  });
+  }
+
+  fontSel.addEventListener('change', () => execCmd('fontName', fontSel.value));
+  sizeSel.addEventListener('change', () => applyFontSizeToEditor(sizeSel.value));
   colorInp.addEventListener('input', () => execCmd('foreColor', colorInp.value));
+  accentColorInp.addEventListener('input', () => {
+    if (readOnly) return;
+    const nextColor = accentColorInp.value;
+    let updatedBorder = false;
+    const borderNodes = editorEl.querySelectorAll('td, th, hr, table, div');
+    for (const node of borderNodes) {
+      if (node.tagName === 'HR') {
+        if (node.getAttribute('color')) node.setAttribute('color', nextColor);
+        if (node.style?.borderTopColor || node.style?.borderColor) {
+          node.style.borderColor = nextColor;
+        }
+        updatedBorder = true;
+        continue;
+      }
+      if (node.style?.borderRightWidth || (node.getAttribute('style') || '').includes('border-right')) {
+        node.style.borderRightColor = nextColor;
+        updatedBorder = true;
+      }
+      if (node.style?.borderLeftWidth || (node.getAttribute('style') || '').includes('border-left')) {
+        node.style.borderLeftColor = nextColor;
+        updatedBorder = true;
+      }
+      if (node.style?.borderBottomWidth || (node.getAttribute('style') || '').includes('border-bottom')) {
+        node.style.borderBottomColor = nextColor;
+        updatedBorder = true;
+      }
+    }
+    if (updatedBorder) syncFromEditor();
+  });
 
   const mkToolBtn = (label, toolId, onClick) => {
     const b = doc.createElement('button');
@@ -327,7 +419,8 @@ export function mountOpsEmailSignatureView(hostEl, ctx, params = {}) {
     }
     const label = (linkTextInp.value.trim() || rawUrl).replace(/[<>&"]/g, '');
     const safeUrl = rawUrl.replace(/"/g, '%22');
-    const anchorHtml = `<a href="${safeUrl}" target="_blank" style="color: #9e1b43;">${label}</a>`;
+    const linkColor = accentColorInp.value || '#9e1b43';
+    const anchorHtml = `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" style="color: ${linkColor}; text-decoration: underline;">${label}</a>`;
     editorEl.innerHTML = sanitizeSignatureHtmlClient(`${editorEl.innerHTML} ${anchorHtml}`);
     linkRow.hidden = true;
     linkTextInp.value = '';
@@ -340,6 +433,23 @@ export function mountOpsEmailSignatureView(hostEl, ctx, params = {}) {
     linkRow.hidden = !linkRow.hidden;
   });
 
+  const applyTwoColBtn = mkToolBtn('Mẫu 2 cột', 'apply-two-col-template', () => {
+    const firstImg = state.images.find((im) => Number(im.slot) === 1) || state.images[0] || null;
+    const tplHtml = buildTwoColSignatureTemplate({
+      name: actor.name || 'Nhân viên Times Travel',
+      title: actor.publicTitle || actor.title || 'Sales Executive',
+      company: 'CÔNG TY TNHH TIMES TRAVEL VIỆT NAM',
+      phone: actor.phone || '',
+      email: actor.email || '',
+      website: 'https://timestravel.vn',
+      accentColor: accentColorInp.value || '#9e1b43',
+      logoSrc: firstImg?.previewUrl || ''
+    });
+    editorEl.innerHTML = sanitizeSignatureHtmlClient(tplHtml);
+    syncFromEditor();
+    showFeedback('blue', 'Đã áp dụng mẫu bảng 2 cột chuẩn Gmail ([LOGO] | [T/E/W/A]). Bạn có thể đổi màu đường kẻ và chỉnh sửa thông tin trước khi Lưu.');
+  });
+
   const applyCompanyTplBtn = mkToolBtn('Dùng mẫu công ty', 'apply-company-template', () => {
     const tplHtml = state.companyTemplate?.html || defaultSignatureHtmlForActor(actor);
     editorEl.innerHTML = sanitizeSignatureHtmlClient(tplHtml);
@@ -347,10 +457,60 @@ export function mountOpsEmailSignatureView(hostEl, ctx, params = {}) {
     showFeedback('blue', 'Đã áp dụng mẫu chữ ký chuẩn Times Travel. Bạn có thể chỉnh sửa tên/SĐT trước khi bấm Lưu.');
   });
 
+  // Raw HTML source panel (paste / inspect original Gmail HTML)
+  const htmlPanel = doc.createElement('div');
+  htmlPanel.className = 'ops-sig-html-box';
+  htmlPanel.setAttribute('data-sig-html-panel', 'true');
+  htmlPanel.hidden = true;
+  const htmlPanelLbl = doc.createElement('div');
+  htmlPanelLbl.className = 'ops-label';
+  htmlPanelLbl.style.marginBottom = '6px';
+  htmlPanelLbl.textContent = 'Mã HTML chữ ký gốc (dán nguyên bảng HTML từ Gmail / trình tạo chữ ký rồi bấm Áp dụng)';
+  const htmlSourceArea = doc.createElement('textarea');
+  htmlSourceArea.className = 'ops-sig-html-textarea';
+  htmlSourceArea.setAttribute('data-sig-html-source', 'true');
+  htmlSourceArea.placeholder = '<table><tr><td style="border-right: 2px solid #E879AD;">...</td><td>...</td></tr></table>';
+  htmlSourceArea.readOnly = readOnly;
+  const htmlPanelActions = doc.createElement('div');
+  htmlPanelActions.style.cssText = 'display:flex;gap:8px;margin-top:8px;';
+  const applyHtmlBtn = doc.createElement('button');
+  applyHtmlBtn.type = 'button';
+  applyHtmlBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+  applyHtmlBtn.setAttribute('data-sig-action', 'apply-html');
+  applyHtmlBtn.textContent = 'Áp dụng HTML';
+  applyHtmlBtn.disabled = readOnly;
+  applyHtmlBtn.addEventListener('click', () => {
+    if (readOnly) return;
+    const meta = sanitizeEmailSignatureHtmlWithMeta(htmlSourceArea.value);
+    editorEl.innerHTML = meta.html;
+    syncFromEditor();
+    const warn = buildPasteWarningMessage(meta);
+    if (warn) {
+      showFeedback('amber', warn);
+    } else {
+      showFeedback('blue', 'Đã nạp mã HTML chữ ký và giữ nguyên bố cục bảng/đường kẻ an toàn.');
+    }
+  });
+  const closeHtmlBtn = doc.createElement('button');
+  closeHtmlBtn.type = 'button';
+  closeHtmlBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+  closeHtmlBtn.textContent = 'Đóng HTML';
+  closeHtmlBtn.addEventListener('click', () => { htmlPanel.hidden = true; });
+  htmlPanelActions.append(applyHtmlBtn, closeHtmlBtn);
+  htmlPanel.append(htmlPanelLbl, htmlSourceArea, htmlPanelActions);
+
+  const toggleHtmlBtn = mkToolBtn('HTML gốc', 'toggle-html', () => {
+    htmlPanel.hidden = !htmlPanel.hidden;
+    if (!htmlPanel.hidden) {
+      htmlSourceArea.value = state.html || sanitizeSignatureHtmlClient(editorEl.innerHTML);
+    }
+  });
+
   toolbar.append(
     fontSel,
     sizeSel,
     colorInp,
+    accentColorInp,
     boldBtn,
     italicBtn,
     underBtn,
@@ -358,7 +518,9 @@ export function mountOpsEmailSignatureView(hostEl, ctx, params = {}) {
     alignCenterBtn,
     alignRightBtn,
     linkToggleBtn,
-    applyCompanyTplBtn
+    applyTwoColBtn,
+    applyCompanyTplBtn,
+    toggleHtmlBtn
   );
 
   // Contenteditable rich-text editor
@@ -422,7 +584,10 @@ export function mountOpsEmailSignatureView(hostEl, ctx, params = {}) {
     const clean = sanitizeSignatureHtmlClient(state.html);
     let previewHtml = clean || '<span style="color:#64748b;">Chưa có nội dung chữ ký.</span>';
     for (const img of state.images) {
-      if (img?.previewUrl && !previewHtml.includes(img.previewUrl) && !previewHtml.includes(img.cid || '')) {
+      if (img?.cid && img?.previewUrl && previewHtml.includes(`cid:${img.cid}`)) {
+        previewHtml = previewHtml.split(`cid:${img.cid}`).join(img.previewUrl);
+      }
+      if (img?.previewUrl && !isSignatureImageReferenced(previewHtml, img)) {
         previewHtml += `<div style="margin-top:6px;"><img src="${img.previewUrl}" alt="${img.alt || 'Logo'}" style="max-width:200px;height:auto;display:block;"></div>`;
       }
     }
@@ -431,9 +596,53 @@ export function mountOpsEmailSignatureView(hostEl, ctx, params = {}) {
 
   function syncFromEditor() {
     state.html = sanitizeSignatureHtmlClient(editorEl.innerHTML);
+    if (!htmlPanel.hidden) {
+      htmlSourceArea.value = state.html;
+    }
     renderPreview();
   }
   editorEl.addEventListener('input', syncFromEditor);
+
+  editorEl.addEventListener('paste', (e) => {
+    if (readOnly) return;
+    const htmlData = e?.clipboardData?.getData?.('text/html') || '';
+    if (!htmlData) return;
+    e.preventDefault();
+    const meta = sanitizeEmailSignatureHtmlWithMeta(htmlData);
+    const clean = meta.html;
+    let inserted = false;
+    try {
+      const sel = win?.getSelection?.();
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        if (editorEl.contains(range.commonAncestorContainer)) {
+          range.deleteContents();
+          if (typeof range.createContextualFragment === 'function') {
+            const frag = range.createContextualFragment(clean);
+            range.insertNode(frag);
+            inserted = true;
+          }
+        }
+      }
+    } catch (_) { /* fallback below */ }
+    if (!inserted) {
+      try {
+        if (typeof doc.execCommand === 'function') {
+          inserted = doc.execCommand('insertHTML', false, clean);
+        }
+      } catch (_) { /* fallback below */ }
+    }
+    if (!inserted) {
+      editorEl.innerHTML = clean;
+    }
+    syncFromEditor();
+    const warn = buildPasteWarningMessage(meta);
+    if (warn) {
+      showFeedback('amber', warn);
+    } else {
+      showFeedback('blue', 'Đã dán chữ ký HTML và giữ nguyên bố cục bảng/đường kẻ.');
+    }
+  });
 
   function renderSlots() {
     slotsGrid.innerHTML = '';
@@ -569,11 +778,21 @@ export function mountOpsEmailSignatureView(hostEl, ctx, params = {}) {
 
   saveBtn.addEventListener('click', async () => {
     if (readOnly || state.saving) return;
+    const rawEditorHtml = String(editorEl.innerHTML || '');
+    if (rawEditorHtml.length > MAX_RAW_SIGNATURE_HTML_CHARS) {
+      showFeedback('red', `Nội dung chữ ký HTML vượt quá ${MAX_RAW_SIGNATURE_HTML_CHARS.toLocaleString('en-US')} ký tự.`);
+      return;
+    }
+    const cleanMeta = sanitizeEmailSignatureHtmlWithMeta(rawEditorHtml);
+    if (cleanMeta.truncated || cleanMeta.html.length > MAX_CLEAN_SIGNATURE_HTML_CHARS) {
+      showFeedback('red', `Nội dung chữ ký HTML sau khi làm sạch vượt quá ${MAX_CLEAN_SIGNATURE_HTML_CHARS.toLocaleString('en-US')} ký tự.`);
+      return;
+    }
     state.saving = true;
     saveBtn.disabled = true;
     saveBtn.textContent = 'Đang lưu...';
     try {
-      const cleanHtml = sanitizeSignatureHtmlClient(editorEl.innerHTML);
+      const cleanHtml = cleanMeta.html;
       const res = await ctx.client.saveEmailSignature({
         staffId: state.staffId,
         enabled: state.enabled,
@@ -583,6 +802,10 @@ export function mountOpsEmailSignatureView(hostEl, ctx, params = {}) {
       if (destroyed) return;
       state.html = res?.signature?.html ?? cleanHtml;
       if (Array.isArray(res?.signature?.images)) state.images = res.signature.images;
+      editorEl.innerHTML = sanitizeSignatureHtmlClient(state.html);
+      if (!htmlPanel.hidden) {
+        htmlSourceArea.value = state.html;
+      }
       renderSlots();
       renderPreview();
       showFeedback('blue', 'Đã lưu chữ ký email cá nhân thành công.');
@@ -655,7 +878,7 @@ export function mountOpsEmailSignatureView(hostEl, ctx, params = {}) {
   testRow.append(testEmailInp, testSendBtn);
   testCard.append(testTitle, testRow);
 
-  card.append(enableRow, toolbar, editorEl, linkRow, slotsSection, saveRow);
+  card.append(enableRow, toolbar, editorEl, htmlPanel, linkRow, slotsSection, saveRow);
   wrap.append(head, feedbackBox, card, previewCard, testCard);
   hostEl.appendChild(wrap);
 
