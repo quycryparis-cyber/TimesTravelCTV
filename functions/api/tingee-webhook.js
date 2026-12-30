@@ -76,7 +76,7 @@ import {
 } from '../_lib/tingeeClient.js';
 import {
   buildTingeePushNotificationDoc,
-  sendTingeePaymentWebPush
+  dispatchReceiptNotificationAfterCommit
 } from '../_lib/fcmEdgePush.js';
 
 const CANONICAL_ORDER_CODE_RE = /\b((?:TIMESBK|TIMESDVL|TIMESTD)\d{3,10})\b/i;
@@ -1122,7 +1122,8 @@ export async function onRequestPost(context) {
       const qrDedupKey = buildSalesPointDedupKey('QR_PAID', rootOrderCode);
       const salesEmailLower = String(order.salesEmail || order.createdBy || '').trim().toLowerCase();
       const matchedStaff = salesEmailLower ? staffMap.get(salesEmailLower) : null;
-      const staffId = normalizeCanonicalStaffId(order.salesStaffId || order.staffId || matchedStaff?.staffId || '')
+      const canonicalOrderStaffId = normalizeCanonicalStaffId(order.salesStaffId || order.staffId || matchedStaff?.staffId || '');
+      const staffId = canonicalOrderStaffId
         || (salesEmailLower ? cleanOpsDocId(`SALES_${salesEmailLower.split('@')[0].toUpperCase()}`, 24) : '');
       const resolvedBranchCode = formatCanonicalBranchCode(order.branchCode || order.branch || matchedStaff?.branchCode || matchedStaff?.branch || '');
       const resolvedBranchLabel = formatBranchDisplayLabel(resolvedBranchCode) || String(order.branch || matchedStaff?.branch || '');
@@ -1130,6 +1131,11 @@ export async function onRequestPost(context) {
       const extraReads = [...idxNames];
       if (qrDedupKey) extraReads.push(fsDocName(env, OPS_COLLECTIONS.SALES_POINTS_LEDGER, qrDedupKey));
       if (staffId) extraReads.push(fsDocName(env, OPS_COLLECTIONS.SALES_POINTS_SUMMARY, staffId));
+      const directOwnerUid = String(order.salesUid || order.ownerUid || matchedStaff?.uid || '').trim();
+      const staffProfileFallbackDocName = (!directOwnerUid && canonicalOrderStaffId)
+        ? fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, canonicalOrderStaffId)
+        : '';
+      if (staffProfileFallbackDocName) extraReads.push(staffProfileFallbackDocName);
       const extraSnaps = extraReads.length ? await tx.batchGet(extraReads) : new Map();
 
       const ptCodes = await allocateCounterBatchInTx(tx, env, dataEnv, cfgPrefixPt, 1, { defaultStart: 1001 });
@@ -1484,15 +1490,30 @@ export async function onRequestPost(context) {
         createdAt: nowIso
       });
 
-      const ownerUid = String(order.salesUid || order.ownerUid || matchedStaff?.uid || '').trim();
+      const fallbackStaffDoc = staffProfileFallbackDocName ? (extraSnaps.get(staffProfileFallbackDocName)?.data || null) : null;
+      const fallbackStaffUid = String(
+        fallbackStaffDoc?.uid
+        || (Array.isArray(fallbackStaffDoc?.linkedUids) ? fallbackStaffDoc.linkedUids[0] : '')
+        || ''
+      ).trim();
+      const fallbackStaffEmail = String(
+        fallbackStaffDoc?.email
+        || (Array.isArray(fallbackStaffDoc?.linkedEmails) ? fallbackStaffDoc.linkedEmails[0] : '')
+        || ''
+      ).trim().toLowerCase();
+      const ownerUid = directOwnerUid || fallbackStaffUid;
+      const resolvedOwnerEmail = salesEmailLower || fallbackStaffEmail;
+      const resolvedOwnerStaffId = canonicalOrderStaffId || normalizeCanonicalStaffId(fallbackStaffDoc?.staffId || '') || staffId;
+      const resolvedBranchCodeFinal = resolvedBranchCode
+        || formatCanonicalBranchCode(fallbackStaffDoc?.branchCode || fallbackStaffDoc?.branch || '');
       const pushNotifDoc = buildTingeePushNotificationDoc({
         dataEnv,
         ptNo,
         orderCode: order.orderCode,
         ownerUid,
-        ownerEmail: salesEmailLower,
-        ownerStaffId: staffId,
-        branchCode: resolvedBranchCode,
+        ownerEmail: resolvedOwnerEmail,
+        ownerStaffId: resolvedOwnerStaffId,
+        branchCode: resolvedBranchCodeFinal,
         amountReceived: amount,
         remainingReceivable: remainingReceivableAfter,
         paidFull: remainingReceivableAfter === 0 && amount > 0,
@@ -1551,13 +1572,18 @@ export async function onRequestPost(context) {
           dataEnv,
           ptNo,
           orderCode: order.orderCode,
+          order,
           ownerUid,
-          ownerEmail: salesEmailLower,
-          ownerStaffId: staffId,
+          ownerEmail: resolvedOwnerEmail,
+          ownerStaffId: resolvedOwnerStaffId,
+          branchCode: resolvedBranchCodeFinal,
+          matchedStaff: matchedStaff || fallbackStaffDoc || null,
           amountReceived: amount,
           remainingReceivable: remainingReceivableAfter,
           paidFull: remainingReceivableAfter === 0 && amount > 0,
-          source: 'tingee_webhook'
+          source: 'tingee_webhook',
+          txCode,
+          writeBellDoc: false
         },
         sheetSyncRowPayload: {
           txDate,
@@ -1606,17 +1632,21 @@ export async function onRequestPost(context) {
       }
     }
 
-    // Web Push notification strictly AFTER PT commit (never on PTC / duplicate code '02' / invalid HMAC).
+    // Web Push + Notif Stamp strictly AFTER PT commit (never on PTC / duplicate code '02' / invalid HMAC).
     // Fail-Closed via context.waitUntil so push errors or missing VAPID NEVER break HTTP 200 to Tingee!
     let webPushStatus = { skipped: true };
     if (txResult && txResult.idempotent !== true && txResult.autoIssuedPt === true && txResult.pushPayload) {
-      const pushPromise = sendTingeePaymentWebPush(env, saToken, txResult.pushPayload, { fetcher, nowIso })
-        .catch((e) => ({ ok: false, error: 'PUSH_SEND_ERROR', message: e?.message || 'PUSH_SEND_ERROR' }));
+      const dispatchPromise = dispatchReceiptNotificationAfterCommit(
+        env,
+        saToken,
+        txResult.pushPayload,
+        { fetcher, nowIso, waitUntil: context.waitUntil }
+      );
       if (typeof context.waitUntil === 'function') {
-        context.waitUntil(pushPromise);
         webPushStatus = { queued: true, deliveryId: txResult.pushNotificationId || '' };
       } else {
-        webPushStatus = await pushPromise;
+        const dispatchRes = await dispatchPromise;
+        webPushStatus = dispatchRes?.webPush || dispatchRes;
       }
     }
 

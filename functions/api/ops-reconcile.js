@@ -26,6 +26,7 @@ import {
   isRecordTestData,
   resolveReconcile2027TabCols,
   normalizeCanonicalStaffId,
+  formatCanonicalBranchCode,
   cleanOpsDocId,
   sanitizeOpsText,
   hashOrderCode,
@@ -37,6 +38,11 @@ import {
   isCheckboxRbacSource
 } from '../_lib/opsSchema.js';
 import { appendCrmCashEvent } from '../_lib/crmSyncHelper.js';
+import {
+  TINGEE_PAYMENT_NOTIFICATION_TYPE,
+  dispatchReceiptNotificationAfterCommit
+} from '../_lib/fcmEdgePush.js';
+import { bumpNotifStamp } from '../_lib/opsCtvNotificationBridge.js';
 import {
   ACCOUNTING_SUBROLES,
   ACCOUNTING_PERIOD_CHECKLIST_ITEMS,
@@ -3283,7 +3289,105 @@ async function handleImportTransactions(env, saToken, actor, config, body, nowIs
  *       FAIL any -> 1 GD (unallocated) + 1 PTC (pending, linkedBankTxId: gdCode, 0 RCQ duplicate -> 0 triple-count in VIEC CUA TOI).
  *   - Direction OUT -> preserves single-order actualPaid allocation, statusColumnLabel fund ledgers (+OUT / -IN) & RCQ fallback.
  */
-async function executeImportReconcileSheetCore(env, saToken, actor, config, body, nowIso, fetcher) {
+function buildDeterministicAllocateDedupKey(txId, orderCode) {
+  const cleanOrder = cleanOpsDocId(String(orderCode || '').trim().toUpperCase(), 32);
+  const cleanTx = cleanOpsDocId(String(txId || '').trim().toUpperCase(), 40);
+  const full = `ALLOC_${cleanTx}_${cleanOrder}`;
+  if (full.length <= 48) return cleanOpsDocId(full, 48);
+  const maxTxLen = Math.max(6, 48 - 7 - cleanOrder.length);
+  return cleanOpsDocId(`ALLOC_${cleanTx.slice(0, maxTxLen)}_${cleanOrder}`, 48);
+}
+
+async function dispatchReconcileReceiptNotificationsBatch(
+  env,
+  saToken,
+  payloads = [],
+  { dataEnv = 'pilot', fetcher = fetch, nowIso = new Date().toISOString(), waitUntil = null } = {}
+) {
+  const list = Array.isArray(payloads) ? payloads.filter(Boolean) : [];
+  if (list.length === 0) return { ok: true, count: 0, skipped: true };
+
+  const runBatch = async () => {
+    const dispatched = [];
+    const recipientIdentities = [];
+    const seenRec = new Set();
+
+    for (const item of list) {
+      const res = await dispatchReceiptNotificationAfterCommit(
+        env,
+        saToken,
+        {
+          ...item,
+          dataEnv: item.dataEnv || dataEnv,
+          writeBellDoc: item.writeBellDoc !== false,
+          skipStampBump: true
+        },
+        { fetcher, nowIso }
+      ).catch((err) => ({
+        ok: false,
+        error: String(err?.message || 'RECEIPT_NOTIF_ERROR').slice(0, 160),
+        owner: {
+          ownerUid: item.ownerUid || '',
+          ownerEmail: item.ownerEmail || '',
+          ownerStaffId: item.ownerStaffId || ''
+        }
+      }));
+      dispatched.push(res);
+
+      const isDuplicateOnly = Boolean(
+        res?.bell?.idempotent === true
+        && (res?.webPush?.idempotent === true || res?.webPush?.reason === 'ALREADY_DELIVERED' || res?.webPush?.reason === 'PUSH_NOT_CONFIGURED' || res?.webPush?.skipped === true)
+      );
+      if (isDuplicateOnly) continue;
+
+      const o = res?.owner || {};
+      const uid = String(o.ownerUid || item.ownerUid || '').trim();
+      const email = String(o.ownerEmail || item.ownerEmail || '').trim().toLowerCase();
+      const staffId = normalizeCanonicalStaffId(o.ownerStaffId || item.ownerStaffId || '');
+      if (uid || email || staffId) {
+        const dedup = `${uid}|${email}|${staffId}`;
+        if (!seenRec.has(dedup)) {
+          seenRec.add(dedup);
+          recipientIdentities.push({ uid, email, staffId });
+        }
+      }
+    }
+
+    let stamp = { skipped: true, reason: 'NO_NEW_RECIPIENTS' };
+    if (recipientIdentities.length > 0) {
+      stamp = await bumpNotifStamp(
+        env,
+        saToken,
+        {
+          dataEnv: list[0]?.dataEnv || dataEnv,
+          recipientIdentities,
+          eventType: TINGEE_PAYMENT_NOTIFICATION_TYPE
+        },
+        fetcher
+      ).catch((err) => ({ ok: false, error: String(err?.message || 'BUMP_STAMP_ERROR').slice(0, 160) }));
+    }
+
+    return {
+      ok: true,
+      count: dispatched.length,
+      dispatched,
+      stamp
+    };
+  };
+
+  const task = runBatch().catch((err) => ({
+    ok: false,
+    count: 0,
+    error: String(err?.message || 'RECEIPT_BATCH_ERROR').slice(0, 200)
+  }));
+  if (typeof waitUntil === 'function') {
+    try { waitUntil(task); } catch (_) {}
+    return { ok: true, queued: true, count: list.length };
+  }
+  return await task;
+}
+
+async function executeImportReconcileSheetCore(env, saToken, actor, config, body, nowIso, fetcher, waitUntil = null) {
   const rawRows = Array.isArray(body?.rows)
     ? body.rows
     : (Array.isArray(body?.transactions) ? body.transactions : []);
@@ -4153,6 +4257,7 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
     const pendingReceipts = [];
     const fundLedgerEntries = [];
     const reviewQueueItems = [];
+    const receiptNotifPayloads = [];
     const updatedOrdersByCode = new Map();
     const stamp = Date.now();
 
@@ -4294,6 +4399,31 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
           const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
           writeOrderState.set(synced.orderCode, synced);
           updatedOrdersByCode.set(synced.orderCode, synced);
+
+          const recOwnerUid = String(synced.salesUid || synced.ownerUid || '').trim();
+          const recOwnerEmail = String(synced.salesEmail || synced.createdBy || '').trim().toLowerCase();
+          const recOwnerStaffId = normalizeCanonicalStaffId(synced.salesStaffId || synced.staffId || '');
+          if (recOwnerUid || recOwnerEmail || recOwnerStaffId) {
+            receiptNotifPayloads.push({
+              dataEnv: targetEnv,
+              ptNo,
+              orderCode: synced.orderCode,
+              order: synced,
+              ownerUid: recOwnerUid,
+              ownerEmail: recOwnerEmail,
+              ownerStaffId: recOwnerStaffId,
+              branchCode: formatCanonicalBranchCode(synced.branchCode || synced.branch || ''),
+              amountReceived: line.amount,
+              remainingReceivable: remainingReceivableAfter,
+              paidFull: remainingReceivableAfter === 0 && line.amount > 0,
+              source: 'reconcile_sheet_import',
+              txCode: String(r.bankTxRef || gdCode || ''),
+              actorEmail: actor.email,
+              actorName: actor.name || 'Kế toán tổng hợp',
+              writeBellDoc: true,
+              skipStampBump: true
+            });
+          }
         }
 
         const bankTxDoc = {
@@ -4964,9 +5094,19 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
       pendingReceipts,
       fundLedgerEntries,
       reviewQueueItems,
+      receiptNotifPayloads,
       orders: Array.from(updatedOrdersByCode.values())
     };
   }, { fetcher });
+
+  if (Array.isArray(txResult.receiptNotifPayloads) && txResult.receiptNotifPayloads.length > 0) {
+    await dispatchReconcileReceiptNotificationsBatch(
+      env,
+      saToken,
+      txResult.receiptNotifPayloads,
+      { dataEnv: targetEnv, fetcher, nowIso, waitUntil }
+    );
+  }
 
   // Firestore-First, Idempotent Sheet-Second: 1 values:batchGet + 1 values:batchUpdate (Zero-Wipe on error!)
   let sheetWriteback = { ok: true, skipped: true, batchGetCalls: 0, batchUpdateCalls: 0 };
@@ -5036,8 +5176,8 @@ async function executeImportReconcileSheetCore(env, saToken, actor, config, body
   };
 }
 
-async function handleImportReconcileSheet(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
-  const res = await executeImportReconcileSheetCore(env, saToken, actor, config, body, nowIso, fetcher);
+async function handleImportReconcileSheet(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders, waitUntil = null) {
+  const res = await executeImportReconcileSheetCore(env, saToken, actor, config, body, nowIso, fetcher, waitUntil);
   return jsonResponse(res.payload, res.status, corsHeaders);
 }
 
@@ -5685,7 +5825,7 @@ async function handleResolveReviewItem(env, saToken, actor, body, nowIso, fetche
   }, 200, corsHeaders);
 }
 
-async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
+async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders, waitUntil = null) {
   const txId = cleanOpsDocId(body?.txId || '', 96);
   if (!txId) {
     return jsonResponse({ ok: false, error: 'MISSING_TX_ID', message: 'Thieu ma giao dich sao ke (txId).' }, 400, corsHeaders);
@@ -6023,6 +6163,7 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
     const createdAllocations = [];
     const syncedOrders = [];
     const loyaltyCandidates = [];
+    const receiptNotifPayloads = [];
     const stamp = Date.now();
 
     for (let i = 0; i < loadedOrders.length; i++) {
@@ -6121,6 +6262,33 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
 
       const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
       syncedOrders.push(synced);
+      if (direction === BANK_TX_DIRECTIONS.IN) {
+        const recOwnerUid = String(synced.salesUid || synced.ownerUid || '').trim();
+        const recOwnerEmail = String(synced.salesEmail || synced.createdBy || '').trim().toLowerCase();
+        const recOwnerStaffId = normalizeCanonicalStaffId(synced.salesStaffId || synced.staffId || '');
+        if (recOwnerUid || recOwnerEmail || recOwnerStaffId) {
+          const remainingAfter = Math.max(0, Math.round(Number(synced.remainingReceivable) || 0));
+          receiptNotifPayloads.push({
+            dataEnv: txEnv,
+            ptNo: buildDeterministicAllocateDedupKey(txId, synced.orderCode),
+            orderCode: synced.orderCode,
+            order: synced,
+            ownerUid: recOwnerUid,
+            ownerEmail: recOwnerEmail,
+            ownerStaffId: recOwnerStaffId,
+            branchCode: formatCanonicalBranchCode(synced.branchCode || synced.branch || ''),
+            amountReceived: item.amount,
+            remainingReceivable: remainingAfter,
+            paidFull: remainingAfter === 0 && item.amount > 0,
+            source: 'reconcile_allocate',
+            txCode: String(bankTx.txRef || bankTx.bankRef || txId || ''),
+            actorEmail: actor.email,
+            actorName: actor.name || 'Kế toán tổng hợp',
+            writeBellDoc: true,
+            skipStampBump: true
+          });
+        }
+      }
     }
 
     const nextAllocated = prevAllocated + batchTotal;
@@ -6245,9 +6413,19 @@ async function handleAllocate(env, saToken, actor, config, body, nowIso, fetcher
       loyaltyCandidates,
       surplusPendingVoucher,
       directorDebtEntry,
-      reversedPriorAllocations
+      reversedPriorAllocations,
+      receiptNotifPayloads
     };
   }, { fetcher });
+
+  if (Array.isArray(phase1.receiptNotifPayloads) && phase1.receiptNotifPayloads.length > 0) {
+    await dispatchReconcileReceiptNotificationsBatch(
+      env,
+      saToken,
+      phase1.receiptNotifPayloads,
+      { dataEnv: phase1.txEnv, fetcher, nowIso, waitUntil }
+    );
+  }
 
   // Phase 2: Bounded inline loyalty credit (MAX_INLINE_CTV_LOYALTY_GROUPS = 4).
   // Live runs always; Pilot runs ONLY for explicitly enabled isolated-loyalty orders (pilot__ prefix, 0 bleed into Live).
@@ -7075,7 +7253,7 @@ async function handleResolveGraceOrder(env, saToken, actor, body, nowIso, fetche
   }, 200, corsHeaders);
 }
 
-async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders) {
+async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso, fetcher, corsHeaders, waitUntil = null) {
   const preCheck = evaluateYellowCellConfirmation(body);
   if (!preCheck.ok) {
     return jsonResponse(
@@ -7875,6 +8053,7 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
     const allocations = [];
     const allocationIds = [];
     const orderAmounts = [];
+    const receiptNotifPayloads = [];
     const updatedOrdersMap = new Map(reversedOrderState);
     const allocatedOrderCodes = [];
 
@@ -8030,6 +8209,32 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
       const synced = await syncOrderAndIndexInTx(tx, env, nextOrder);
       writeOrders.set(synced.orderCode, synced);
       updatedOrdersMap.set(synced.orderCode, synced);
+      if (!isOut) {
+        const recOwnerUid = String(synced.salesUid || synced.ownerUid || '').trim();
+        const recOwnerEmail = String(synced.salesEmail || synced.createdBy || '').trim().toLowerCase();
+        const recOwnerStaffId = normalizeCanonicalStaffId(synced.salesStaffId || synced.staffId || '');
+        if (recOwnerUid || recOwnerEmail || recOwnerStaffId) {
+          receiptNotifPayloads.push({
+            dataEnv: targetEnv,
+            ptNo: vNo,
+            orderCode: synced.orderCode,
+            order: synced,
+            ownerUid: recOwnerUid,
+            ownerEmail: recOwnerEmail,
+            ownerStaffId: recOwnerStaffId,
+            branchCode: formatCanonicalBranchCode(synced.branchCode || synced.branch || ''),
+            amountReceived: line.amountVnd,
+            remainingReceivable: remainingReceivableAfter,
+            paidFull: remainingReceivableAfter === 0 && line.amountVnd > 0,
+            source: 'reconcile_yellow_cell',
+            txCode: String(txRefNormalized || gdCode || ''),
+            actorEmail: actor.email,
+            actorName: actor.name || 'Kế toán tổng hợp',
+            writeBellDoc: true,
+            skipStampBump: true
+          });
+        }
+      }
     }
 
     // Partial surplus holding voucher (never silently dropped when allowPartialSurplus === true)
@@ -8220,6 +8425,7 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
       directorDebtEntry,
       exception215Applied: Boolean(directorDebtEntry),
       reversedDirectorDebtEntry,
+      receiptNotifPayloads,
       partialWrites: 0,
       preservedPriorReceipts: true,
       message: voidedVoucherNos.length > 0
@@ -8228,11 +8434,21 @@ async function handleConfirmYellowCell(env, saToken, actor, config, body, nowIso
     };
   }, { fetcher });
 
+  if (!txResult.reopenedExisting && !txResult.holdPending && Array.isArray(txResult.receiptNotifPayloads) && txResult.receiptNotifPayloads.length > 0) {
+    await dispatchReconcileReceiptNotificationsBatch(
+      env,
+      saToken,
+      txResult.receiptNotifPayloads,
+      { dataEnv: targetEnv, fetcher, nowIso, waitUntil }
+    );
+  }
+
+  const { receiptNotifPayloads: _omitYellowNotifPayloads, ...publicTxResult } = txResult || {};
   return jsonResponse({
     ok: true,
     dataEnv: targetEnv,
     sourceColumn: preCheck.sourceColumn,
-    ...txResult,
+    ...publicTxResult,
     autoVatFromPaymentDate: false,
     autoSendToCustomer: false,
     capacity: preCheck.capacity
@@ -11888,13 +12104,13 @@ export async function onRequestPost(context) {
       return await handleImportTransactions(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
     }
     if (action === 'import_reconcile_sheet') {
-      return await handleImportReconcileSheet(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
+      return await handleImportReconcileSheet(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders, context.waitUntil);
     }
     if (action === 'import_debit_auto_pc') {
       return await handleImportDebitAutoPc(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
     }
     if (action === 'reconcile_confirm_yellow_cell') {
-      return await handleConfirmYellowCell(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
+      return await handleConfirmYellowCell(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders, context.waitUntil);
     }
     if (action === 'simulate_pilot_bank_movement') {
       return await handleSimulatePilotBankMovement(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
@@ -11903,7 +12119,7 @@ export async function onRequestPost(context) {
       return await handleResolveReviewItem(env, auth.saToken, auth.actor, body, nowIso, fetcher, corsHeaders);
     }
     if (action === 'allocate') {
-      return await handleAllocate(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);
+      return await handleAllocate(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders, context.waitUntil);
     }
     if (action === 'drain_pending_loyalty') {
       return await handleDrainPendingLoyalty(env, auth.saToken, auth.actor, config, body, nowIso, fetcher, corsHeaders);

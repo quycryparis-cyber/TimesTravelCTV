@@ -49,9 +49,11 @@ import { normalizeDebitBankSource } from '../_lib/debitAutoPcEngine.js';
 import { SALES_POINTS_RULES } from '../_lib/loyaltyCore.js';
 import { appendCrmCashEvent } from '../_lib/crmSyncHelper.js';
 import {
+  TINGEE_PAYMENT_NOTIFICATION_TYPE,
   buildTingeePushNotificationDoc,
-  sendTingeePaymentWebPush
+  dispatchReceiptNotificationAfterCommit
 } from '../_lib/fcmEdgePush.js';
+import { bumpNotifStamp } from '../_lib/opsCtvNotificationBridge.js';
 import {
   VOUCHER_TYPES,
   EXTENDED_VOUCHER_TYPES,
@@ -1217,7 +1219,7 @@ async function handleListVouchers(env, saToken, actor, config, body, fetcher, co
   }, actor), 200, corsHeaders);
 }
 
-async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, corsHeaders) {
+async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, corsHeaders, waitUntil = null) {
   const raw = (body?.voucher && typeof body.voucher === 'object') ? body.voucher : (body || {});
   const creatorDataEnv = raw.dataEnv === 'live'
     ? 'live'
@@ -2121,6 +2123,60 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       updatedOrder = await syncOrderAndIndexInTx(tx, env, nextOrder);
     }
 
+    let pushPayload = null;
+    if (!isPendingReceipt && !isCustomerRefund && voucherType === VOUCHER_TYPES.RECEIPT && applyToOrderCash && updatedOrder) {
+      const ownerEmail = String(updatedOrder.salesEmail || updatedOrder.createdBy || '').trim().toLowerCase();
+      const ownerStaffId = normalizeCanonicalStaffId(updatedOrder.salesStaffId || updatedOrder.staffId || '');
+      let ownerUid = String(updatedOrder.salesUid || updatedOrder.ownerUid || '').trim();
+      if (!ownerUid && ownerStaffId) {
+        const spName = fsDocName(env, OPS_COLLECTIONS.STAFF_PROFILES, ownerStaffId);
+        const spSnap = (await tx.batchGet([spName]).catch(() => new Map())).get(spName);
+        ownerUid = String(spSnap?.data?.uid || (Array.isArray(spSnap?.data?.linkedUids) ? spSnap.data.linkedUids[0] : '') || '').trim();
+      }
+      if (ownerUid || ownerEmail || ownerStaffId) {
+        const remainingAfter = Math.max(0, Math.round(Number(updatedOrder.remainingReceivable) || 0));
+        const branchCode = formatCanonicalBranchCode(updatedOrder.branchCode || updatedOrder.branch || '');
+        if (ownerUid) {
+          const notifDoc = buildTingeePushNotificationDoc({
+            dataEnv,
+            ptNo: voucherNo,
+            orderCode: updatedOrder.orderCode,
+            ownerUid,
+            ownerEmail,
+            ownerStaffId,
+            branchCode,
+            amountReceived: amount,
+            remainingReceivable: remainingAfter,
+            paidFull: remainingAfter === 0 && amount > 0,
+            source: 'voucher_create_pt',
+            txCode: String(raw.bankTxRef || bankTxId || ''),
+            actorEmail: actor.email,
+            actorName: actor.name || 'Kế toán tổng hợp',
+            nowIso
+          });
+          tx.set(OPS_COLLECTIONS.NOTIFICATIONS, notifDoc.notificationId, notifDoc);
+        }
+        pushPayload = {
+          dataEnv,
+          ptNo: voucherNo,
+          orderCode: updatedOrder.orderCode,
+          order: updatedOrder,
+          ownerUid,
+          ownerEmail,
+          ownerStaffId,
+          branchCode,
+          amountReceived: amount,
+          remainingReceivable: remainingAfter,
+          paidFull: remainingAfter === 0 && amount > 0,
+          source: 'voucher_create_pt',
+          txCode: String(raw.bankTxRef || bankTxId || ''),
+          actorEmail: actor.email,
+          actorName: actor.name || 'Kế toán tổng hợp',
+          writeBellDoc: !ownerUid
+        };
+      }
+    }
+
     const orderSnap = toOrderFinanceSnapshot(updatedOrder, actor);
     if (idem && !idem.alreadyExists) {
       idem.commitClaim({
@@ -2158,8 +2214,20 @@ async function handleCreateVoucher(env, saToken, actor, config, body, fetcher, c
       }
     });
 
-    return { idempotentReplay: false, voucherNo, voucher: voucherDoc, order: updatedOrder, orderSnapshot: orderSnap, fundLedgerEntry, carryForward };
+    return { idempotentReplay: false, voucherNo, voucher: voucherDoc, order: updatedOrder, orderSnapshot: orderSnap, fundLedgerEntry, carryForward, pushPayload };
   }, { fetcher });
+
+  if (!txResult.idempotentReplay && txResult.pushPayload) {
+    const dispatchPromise = dispatchReceiptNotificationAfterCommit(
+      env,
+      saToken,
+      txResult.pushPayload,
+      { fetcher, nowIso, waitUntil }
+    );
+    if (typeof waitUntil !== 'function') {
+      await dispatchPromise;
+    }
+  }
 
   return jsonResponse({
     ok: true,
@@ -2677,12 +2745,14 @@ async function handleApprovePendingReceipt(env, saToken, actor, config, body, fe
   }, { fetcher });
 
   if (!txResult.idempotentReplay && !txResult.holdPending && txResult.pushPayload) {
-    const pushPromise = sendTingeePaymentWebPush(env, saToken, txResult.pushPayload, { fetcher, nowIso })
-      .catch(() => ({ ok: false, error: 'PUSH_SEND_ERROR' }));
-    if (typeof waitUntil === 'function') {
-      waitUntil(pushPromise);
-    } else {
-      await pushPromise;
+    const dispatchPromise = dispatchReceiptNotificationAfterCommit(
+      env,
+      saToken,
+      { ...txResult.pushPayload, writeBellDoc: false },
+      { fetcher, nowIso, waitUntil }
+    );
+    if (typeof waitUntil !== 'function') {
+      await dispatchPromise;
     }
   }
 
@@ -3297,12 +3367,46 @@ async function handleConvertPendingToOrder(env, saToken, actor, config, body, fe
 
   let webPushResults = [];
   if (!txResult.idempotentReplay && Array.isArray(txResult.pushPayloads) && txResult.pushPayloads.length > 0) {
-    const pushPromise = Promise.all(
-      txResult.pushPayloads.map((p) =>
-        sendTingeePaymentWebPush(env, saToken, p, { fetcher, nowIso })
-          .catch(() => ({ ok: false, error: 'PUSH_SEND_ERROR', orderCode: p.orderCode }))
-      )
-    );
+    const pushPromise = (async () => {
+      const dispatched = await Promise.all(
+        txResult.pushPayloads.map((p) =>
+          dispatchReceiptNotificationAfterCommit(
+            env,
+            saToken,
+            { ...p, writeBellDoc: false, skipStampBump: true },
+            { fetcher, nowIso }
+          ).catch(() => ({ ok: false, error: 'PUSH_SEND_ERROR', orderCode: p.orderCode, owner: p }))
+        )
+      );
+      const recipientIdentities = [];
+      const seenRec = new Set();
+      dispatched.forEach((d, idx) => {
+        const o = d?.owner || txResult.pushPayloads[idx] || {};
+        const uid = String(o.ownerUid || '').trim();
+        const email = String(o.ownerEmail || '').trim().toLowerCase();
+        const staffId = normalizeCanonicalStaffId(o.ownerStaffId || '');
+        if (uid || email || staffId) {
+          const key = `${uid}|${email}|${staffId}`;
+          if (!seenRec.has(key)) {
+            seenRec.add(key);
+            recipientIdentities.push({ uid, email, staffId });
+          }
+        }
+      });
+      if (recipientIdentities.length > 0) {
+        await bumpNotifStamp(
+          env,
+          saToken,
+          {
+            dataEnv: txResult.pushPayloads[0]?.dataEnv || config.activeDataEnv,
+            recipientIdentities,
+            eventType: TINGEE_PAYMENT_NOTIFICATION_TYPE
+          },
+          fetcher
+        ).catch(() => {});
+      }
+      return dispatched.map((d) => d?.webPush || d);
+    })();
     if (typeof waitUntil === 'function') {
       waitUntil(pushPromise);
       webPushResults = txResult.pushPayloads.map((p) => ({ queued: true, orderCode: p.orderCode, ptNo: p.ptNo }));
@@ -9511,7 +9615,7 @@ export async function onRequestPost(context) {
       const effectiveBody = action === 'create_receipt'
         ? { ...body, voucher: { ...(body?.voucher || body || {}), voucherType: VOUCHER_TYPES.RECEIPT } }
         : body;
-      return await handleCreateVoucher(env, auth.saToken, auth.actor, config, effectiveBody, fetcher, corsHeaders);
+      return await handleCreateVoucher(env, auth.saToken, auth.actor, config, effectiveBody, fetcher, corsHeaders, context.waitUntil);
     }
     if (action === 'approve_pending_receipt' || action === 'confirm_pending_receipt') {
       return await handleApprovePendingReceipt(env, auth.saToken, auth.actor, config, body, fetcher, corsHeaders, context.waitUntil);
