@@ -1,6 +1,6 @@
 {
-  "version": "6.11.56",
-  "releasedAt": "2026-12-30T09:50:00+07:00",
-  "updatedAt": "2026-12-30T02:50:00Z",
-  "notes": "v6.11.56: Ket noi nguon duy nhat tab MA GIOI THIEU (gid=2026123017) cho ma gioi thieu Sales (bo gioi han 7 ky tu email, cap TTNV023, giu 22 ma cu, tu cap ma NV moi, gan NVxxx xuyen suot CTV OTP -> Yeu cau -> Sales -> Don hang)"
+  "version": "6.11.57",
+  "releasedAt": "2026-12-30T11:36:00+07:00",
+  "updatedAt": "2026-12-30T04:36:00Z",
+  "notes": "v6.11.57: Fix triet de loi chi Founder ket noi duoc Gmail (mo quyen ket noi hop thu @timestravel.vn cho toan bo nhan su co quyen Gui email NCC / Tao don / AI Gmail, go sticky login_hint) + bo sung chon hop thu gui mac dinh 1 cham (founder/sales08/...) dong bo ca Trang Ket noi Gmail, Gui NCC va Gui khach"
 }
