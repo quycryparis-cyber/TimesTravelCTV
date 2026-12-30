@@ -145,6 +145,19 @@ function normalizeTaxCode(raw) {
   return String(raw || '').trim().replace(/\s+/g, '');
 }
 
+const BUYER_TYPES = Object.freeze({
+  BUSINESS: 'business',
+  INDIVIDUAL: 'individual'
+});
+
+export function normalizeBuyerType(raw) {
+  const s = foldVi(raw || '').replace(/[\s-]+/g, '_');
+  if (s === 'individual' || s === 'ca_nhan' || s === 'canhan' || s === 'personal' || s === 'person') {
+    return BUYER_TYPES.INDIVIDUAL;
+  }
+  return BUYER_TYPES.BUSINESS;
+}
+
 function isRealInvoiceNumber(raw) {
   const s = sanitizeOpsText(raw || '', 80);
   if (!s) return false;
@@ -161,11 +174,17 @@ function isTestOrPlaceholderCompanyName(raw) {
 }
 
 function computeFieldsComplete(rec = {}) {
+  const buyerType = normalizeBuyerType(rec.buyerType);
+  const hasName = Boolean(sanitizeOpsText(rec.companyName || rec.buyerName || '', 200));
+  const hasEmail = Boolean(normalizeEmail(rec.buyerEmail || rec.receiverEmail || ''));
+  if (buyerType === BUYER_TYPES.INDIVIDUAL) {
+    return Boolean(hasName && hasEmail);
+  }
   return Boolean(
     normalizeTaxCode(rec.taxCode)
-    && sanitizeOpsText(rec.companyName || '', 200)
+    && hasName
     && sanitizeOpsText(rec.companyAddress || '', 320)
-    && normalizeEmail(rec.buyerEmail || rec.receiverEmail || '')
+    && hasEmail
   );
 }
 
@@ -328,6 +347,73 @@ function canActorViewOrderOrRequest(actor, rec, opts = {}) {
     return canActorViewScopedRecord(actor, normalized, opts);
   }
   return canActorViewScopedRecord(actor, normalized, opts);
+}
+
+/**
+ * M35.16: Read-only order VAT quick-view scope check.
+ * Allows every internal KLV role permitted to view the order (Founder, SuperAdmin, General Accountant,
+ * Tax Accountant, Payment Accountant within assigned dataScope, Operator, Branch Manager within branch,
+ * and assigned Sales for own orders) WITHOUT granting any mutating VAT permission.
+ */
+function canActorViewOrderForVatReadOnly(actor, rec, opts = {}) {
+  if (!actor || !rec) return false;
+  const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
+  if (actor.isCtv === true || role === 'ctv') return false;
+  if (
+    actor.isSuperAdmin === true
+    || actor.isFounderViewer === true
+    || actor.isFounder === true
+    || role === 'founder'
+  ) {
+    return true;
+  }
+  const subrole = resolveAccountingSubrole(actor);
+  if (
+    hasVatManagePermission(actor)
+    || subrole === ACCOUNTING_SUBROLES.TAX
+    || subrole === ACCOUNTING_SUBROLES.GENERAL
+    || actor.isOperator === true
+    || role === 'operator'
+    || role === 'ops_operator'
+  ) {
+    return true;
+  }
+  const normalized = {
+    ...rec,
+    createdByEmail: rec.createdByEmail || rec.requestedBy || rec.createdBy || ''
+  };
+  if (subrole === ACCOUNTING_SUBROLES.PAYMENT || actor.isPaymentAccountant === true) {
+    const actorEmail = normalizeEmail(actor.email || '');
+    const reqBy = normalizeEmail(rec.requestedBy || rec.createdByEmail || rec.createdBy || '');
+    if (isOwnOrderForActor(actor, rec) || (actorEmail && reqBy && actorEmail === reqBy)) {
+      return true;
+    }
+    const scope = String(actor.dataScope || 'all').trim().toLowerCase();
+    if (scope === 'own') return false;
+    if (scope === 'branch') {
+      const actorBranch = formatCanonicalBranchCode(actor.branchCode || actor.branch || '');
+      const ownerEmail = normalizeEmail(rec.salesEmail || rec.ownerEmail || rec.createdByEmail || rec.requestedBy || '');
+      const recBranch = formatCanonicalBranchCode(
+        rec.branchCode
+        || rec.branch
+        || (opts?.staffBranchByEmail && ownerEmail ? opts.staffBranchByEmail[ownerEmail] : '')
+        || ''
+      );
+      return Boolean(actorBranch && recBranch && actorBranch === recBranch);
+    }
+    return true;
+  }
+  return canActorViewScopedRecord(actor, normalized, opts);
+}
+
+function isBranchScopedOrderViewer(actor) {
+  if (isBranchScopedVatActor(actor)) return true;
+  if (!actor || typeof actor !== 'object') return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.PAYMENT || actor.isPaymentAccountant === true) {
+    return String(actor.dataScope || 'all').trim().toLowerCase() === 'branch';
+  }
+  return false;
 }
 
 function canActorVerifyOrIssueInvoice(actor, config = null) {
@@ -699,7 +785,8 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
     if (order?.lastPayerName && !allPayers.includes(order.lastPayerName)) allPayers.push(order.lastPayerName);
 
     const guestRepName = sanitizeOpsText(d.guestRepName || order?.guestRepName || '', 120);
-    const companyName = sanitizeOpsText(d.companyName || '', 200);
+    const buyerType = normalizeBuyerType(d.buyerType);
+    const companyName = sanitizeOpsText(d.companyName || d.buyerName || '', 200);
     const ctvName = sanitizeOpsText(order?.ctvName || '', 120);
     const payerCheck = evaluatePayerMismatch({
       payerNames: allPayers,
@@ -723,6 +810,8 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
       requestId: d.requestId || row.id,
       dataEnv: recEnv,
       orderCode,
+      buyerType,
+      buyerName: companyName,
       status: st,
       vatStatus: st,
       vatBucket,
@@ -884,25 +973,49 @@ async function buildVatQueuesData(env, saToken, actor, body, config, fetcher, no
 /* ==================== ACTION HANDLERS ==================== */
 
 async function handleList(env, saToken, actor, body, config, fetcher, corsHeaders) {
-  const readBlock = assertVatReadAllowed(actor, corsHeaders);
-  if (readBlock) return readBlock;
+  const orderCodeFilter = body?.orderCode ? cleanOpsDocId(body.orderCode, 40).toUpperCase() : '';
   const targetEnv = body?.dataEnv === 'live'
     ? 'live'
     : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
   const statusFilter = body?.status && String(body.status).toUpperCase() !== 'ALL'
     ? String(body.status).trim().toLowerCase()
     : '';
-  const orderCodeFilter = body?.orderCode ? cleanOpsDocId(body.orderCode, 40).toUpperCase() : '';
   const taxCodeFilter = normalizeTaxCode(body?.taxCode || '');
   const qFold = foldVi(body?.q || '');
   const limit = Math.min(300, Math.max(1, Math.floor(Number(body?.limit) || 100)));
 
+  // M35.16: Single-order read-only lookup allows any role permitted to view that order (scoped for Sales/Branch),
+  // while bulk list (no orderCode) preserves strict BX/BK read gating (v6.11.58 contract).
+  let orderScopeDoc = null;
+  let staffBranchByEmail = null;
+  if (orderCodeFilter) {
+    const orderSnap = await fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDERS, orderCodeFilter, fetcher).catch(() => null);
+    if (orderSnap?.data) {
+      const ordEnv = orderSnap.data.dataEnv === 'live' ? 'live' : 'pilot';
+      if (ordEnv === targetEnv && orderSnap.data.isDeleted !== true && orderSnap.data.status !== 'deleted') {
+        orderScopeDoc = { ...orderSnap.data, orderCode: orderCodeFilter, dataEnv: ordEnv };
+      }
+    }
+    if (orderScopeDoc) {
+      if (isBranchScopedOrderViewer(actor) && !formatCanonicalBranchCode(orderScopeDoc.branchCode || orderScopeDoc.branch || '')) {
+        staffBranchByEmail = await loadStaffBranchByEmail(env, saToken, fetcher);
+      }
+      if (!canActorViewOrderForVatReadOnly(actor, orderScopeDoc, { staffBranchByEmail })) {
+        return jsonResponse({ ok: false, error: 'ORDER_FORBIDDEN', message: 'Bạn không có quyền xem thông tin VAT của đơn hàng này.' }, 403, corsHeaders);
+      }
+    }
+  } else {
+    const readBlock = assertVatReadAllowed(actor, corsHeaders);
+    if (readBlock) return readBlock;
+  }
+
   const rows = await listCollectionBounded(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, fetcher);
-  const needsBranchLookup = isBranchScopedVatActor(actor)
+  const needsBranchLookup = !staffBranchByEmail
+    && (orderCodeFilter ? isBranchScopedOrderViewer(actor) : isBranchScopedVatActor(actor))
     && rows.some((r) => !formatCanonicalBranchCode(r?.data?.branchCode || r?.data?.branch || ''));
-  const staffBranchByEmail = needsBranchLookup
-    ? await loadStaffBranchByEmail(env, saToken, fetcher)
-    : null;
+  if (needsBranchLookup) {
+    staffBranchByEmail = await loadStaffBranchByEmail(env, saToken, fetcher);
+  }
   const summary = {
     pending: 0,
     requested: 0,
@@ -914,15 +1027,21 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
     withdrawn: 0
   };
   const matched = [];
+  let forbiddenOrderMatch = false;
 
   for (const row of rows) {
     const d = row?.data || {};
     const recEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
     if (recEnv !== targetEnv) continue;
+    const buyerType = normalizeBuyerType(d.buyerType);
+    const resolvedCompanyName = sanitizeOpsText(d.companyName || d.buyerName || '', 200);
     const reqObj = {
       ...d,
       requestId: d.requestId || row.id,
       dataEnv: recEnv,
+      buyerType,
+      buyerName: resolvedCompanyName,
+      companyName: resolvedCompanyName,
       status: String(d.status || INVOICE_STATUSES.REQUESTED).toLowerCase(),
       vatBucket: resolveVatOpenQueueBucket(d, null),
       resubmittedAfterReturn: d.resubmittedAfterReturn === true,
@@ -932,18 +1051,36 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
       dueState: resolveEffectiveInternalDeadline(d, null).dueState,
       lockVersion: Math.max(0, Math.floor(Number(d.lockVersion) || 0)),
       canEditBySales: canEditVatRequestBySales(d),
-      fieldsComplete: d.fieldsComplete !== undefined ? Boolean(d.fieldsComplete) : computeFieldsComplete(d),
+      fieldsComplete: d.fieldsComplete !== undefined ? Boolean(d.fieldsComplete) : computeFieldsComplete({ ...d, buyerType, companyName: resolvedCompanyName }),
       verificationStatus: d.verificationStatus || VERIFICATION_STATUSES.UNVERIFIED_MANUAL
     };
     if (reqObj.status === 'voided' && body?.includeVoided !== true) continue;
-    if (!canActorViewOrderOrRequest(actor, reqObj, { staffBranchByEmail })) continue;
+
+    if (orderCodeFilter) {
+      if (String(reqObj.orderCode || '').toUpperCase() !== orderCodeFilter) continue;
+      const scopeRec = orderScopeDoc
+        ? {
+          ...reqObj,
+          salesEmail: orderScopeDoc.salesEmail || reqObj.salesEmail || '',
+          ownerEmail: orderScopeDoc.ownerEmail || reqObj.ownerEmail || '',
+          createdByEmail: orderScopeDoc.createdByEmail || reqObj.createdByEmail || reqObj.requestedBy || '',
+          branchCode: orderScopeDoc.branchCode || reqObj.branchCode || '',
+          branch: orderScopeDoc.branch || reqObj.branch || ''
+        }
+        : reqObj;
+      if (!canActorViewOrderForVatReadOnly(actor, scopeRec, { staffBranchByEmail })) {
+        forbiddenOrderMatch = true;
+        continue;
+      }
+    } else if (!canActorViewOrderOrRequest(actor, reqObj, { staffBranchByEmail })) {
+      continue;
+    }
 
     if (reqObj.status in summary) {
       summary[reqObj.status] += 1;
     }
 
     if (statusFilter && reqObj.status !== statusFilter) continue;
-    if (orderCodeFilter && String(reqObj.orderCode || '').toUpperCase() !== orderCodeFilter) continue;
     if (taxCodeFilter && normalizeTaxCode(reqObj.taxCode) !== taxCodeFilter) continue;
     if (qFold) {
       const hay = foldVi([
@@ -961,6 +1098,10 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
     matched.push(reqObj);
   }
 
+  if (orderCodeFilter && forbiddenOrderMatch && matched.length === 0) {
+    return jsonResponse({ ok: false, error: 'ORDER_FORBIDDEN', message: 'Bạn không có quyền xem thông tin VAT của đơn hàng này.' }, 403, corsHeaders);
+  }
+
   matched.sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
 
   const pendingVatCount = summary.pending + summary.requested + summary.processing + summary.returned + summary.verified;
@@ -968,6 +1109,7 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
   const payload = sanitizeResponseForActor({
     ok: true,
     dataEnv: targetEnv,
+    readOnly: Boolean(orderCodeFilter && !hasVatRequestPermission(actor) && !hasVatManagePermission(actor)),
     accountingSubrole: resolveAccountingSubrole(actor),
     canVerifyOrIssue: canActorVerifyOrIssueInvoice(actor, config),
     requests: matched.slice(0, limit),
@@ -979,6 +1121,154 @@ async function handleList(env, saToken, actor, body, config, fetcher, corsHeader
     }
   }, actor);
 
+  return jsonResponse(payload, 200, corsHeaders);
+}
+
+async function handleGetOrderVatSummary(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  const orderCode = cleanOpsDocId(body?.orderCode || '', 40).toUpperCase();
+  if (!orderCode) {
+    return jsonResponse(
+      { ok: false, error: 'ORDER_CODE_REQUIRED', message: 'Vui lòng cung cấp mã đơn hàng để xem thông tin VAT.' },
+      400,
+      corsHeaders
+    );
+  }
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const requestId = buildVatDocId(orderCode);
+
+  // Pure read-only fetches (ZERO writes, ZERO status lock!)
+  const [orderSnap, vatSnap] = await Promise.all([
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.ORDERS, orderCode, fetcher).catch(() => null),
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.INVOICE_REQUESTS, requestId, fetcher).catch(() => null)
+  ]);
+
+  const rawOrder = orderSnap?.data && typeof orderSnap.data === 'object' ? orderSnap.data : null;
+  const orderEnv = rawOrder ? (rawOrder.dataEnv === 'live' ? 'live' : 'pilot') : '';
+  const order = rawOrder && orderEnv === targetEnv && rawOrder.isDeleted !== true && rawOrder.status !== 'deleted'
+    ? { ...rawOrder, orderCode, dataEnv: orderEnv }
+    : null;
+
+  const rawVat = vatSnap?.data && typeof vatSnap.data === 'object' ? vatSnap.data : null;
+  const vatEnv = rawVat ? (rawVat.dataEnv === 'live' ? 'live' : 'pilot') : '';
+  const vatDoc = rawVat && vatEnv === targetEnv && String(rawVat.status || '').toLowerCase() !== 'voided'
+    ? rawVat
+    : null;
+
+  if (!order && !vatDoc) {
+    return jsonResponse(
+      {
+        ok: true,
+        found: false,
+        readOnly: true,
+        orderCode,
+        summary: null,
+        request: null,
+        canVerifyOrIssue: canActorVerifyOrIssueInvoice(actor, config)
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  const scopeRec = {
+    ...(vatDoc || {}),
+    ...(order || {}),
+    orderCode,
+    salesEmail: order?.salesEmail || vatDoc?.salesEmail || '',
+    ownerEmail: order?.ownerEmail || vatDoc?.ownerEmail || '',
+    createdByEmail: order?.createdByEmail || vatDoc?.createdByEmail || vatDoc?.requestedBy || '',
+    branchCode: order?.branchCode || vatDoc?.branchCode || '',
+    branch: order?.branch || vatDoc?.branch || ''
+  };
+  const staffBranchByEmail = isBranchScopedOrderViewer(actor)
+    && !formatCanonicalBranchCode(scopeRec.branchCode || scopeRec.branch || '')
+    ? await loadStaffBranchByEmail(env, saToken, fetcher)
+    : null;
+
+  if (!canActorViewOrderForVatReadOnly(actor, scopeRec, { staffBranchByEmail })) {
+    return jsonResponse(
+      { ok: false, error: 'ORDER_FORBIDDEN', message: 'Bạn không có quyền xem thông tin VAT của đơn hàng này.' },
+      403,
+      corsHeaders
+    );
+  }
+
+  const buyerType = normalizeBuyerType(vatDoc?.buyerType || order?.invoiceBuyerType);
+  // M35.16 STRICT: Recipient name comes ONLY from VAT invoice record (NEVER guestRepName!)
+  const recipientName = sanitizeOpsText(
+    vatDoc?.companyName || vatDoc?.buyerName || order?.invoiceCompanyName || '',
+    200
+  );
+  const effectiveStatus = String(
+    vatDoc?.status
+    || vatDoc?.vatStatus
+    || order?.vatStatus
+    || order?.invoiceStatus
+    || (vatDoc ? INVOICE_STATUSES.REQUESTED : 'unrequested')
+  ).trim().toLowerCase();
+  const requestedAmtRaw = vatDoc?.requestedInvoiceAmount ?? vatDoc?.requestedAmount ?? vatDoc?.totalAmount;
+  const requestedInvoiceAmount = (requestedAmtRaw !== null && requestedAmtRaw !== undefined && requestedAmtRaw !== '' && Number.isFinite(Number(requestedAmtRaw)))
+    ? Math.max(0, Math.round(Number(requestedAmtRaw)))
+    : null;
+  const totalReceivable = Math.max(0, Math.round(Number(order?.totalReceivable ?? vatDoc?.totalReceivable) || 0));
+
+  const summary = {
+    orderCode,
+    requestId: vatDoc?.requestId || requestId,
+    hasRequest: Boolean(vatDoc),
+    status: effectiveStatus,
+    vatStatus: effectiveStatus,
+    statusLabelVi: VAT_STATUS_LABELS_VI[effectiveStatus] || 'Chưa yêu cầu VAT',
+    buyerType,
+    buyerTypeLabelVi: buyerType === BUYER_TYPES.INDIVIDUAL ? 'Cá nhân' : 'Doanh nghiệp',
+    recipientName,
+    companyName: recipientName,
+    buyerName: recipientName,
+    taxCode: normalizeTaxCode(vatDoc?.taxCode || order?.invoiceTaxCode || ''),
+    companyAddress: sanitizeOpsText(vatDoc?.companyAddress || '', 320),
+    buyerEmail: normalizeEmail(vatDoc?.buyerEmail || vatDoc?.receiverEmail || ''),
+    requestedInvoiceAmount,
+    totalReceivable,
+    invoiceContent: sanitizeOpsText(vatDoc?.invoiceContent || '', 260),
+    note: sanitizeOpsText(vatDoc?.note || '', 600),
+    invoiceNumber: sanitizeOpsText(vatDoc?.invoiceNumber || order?.invoiceNumber || '', 80),
+    invoiceSymbol: sanitizeOpsText(vatDoc?.invoiceSymbol || order?.invoiceSymbol || '', 40),
+    issuedDate: normalizeIsoDate(vatDoc?.issuedDate || order?.invoiceIssuedDate || ''),
+    vatConfirmedAt: vatDoc?.vatConfirmedAt || order?.vatConfirmedAt || ''
+  };
+
+  const normalizedRequest = vatDoc
+    ? {
+      ...vatDoc,
+      requestId: vatDoc.requestId || requestId,
+      dataEnv: vatEnv,
+      orderCode,
+      buyerType,
+      buyerName: recipientName,
+      companyName: recipientName,
+      status: effectiveStatus,
+      vatStatus: effectiveStatus,
+      lockVersion: Math.max(0, Math.floor(Number(vatDoc.lockVersion) || 0)),
+      canEditBySales: canEditVatRequestBySales(vatDoc),
+      fieldsComplete: vatDoc.fieldsComplete !== undefined
+        ? Boolean(vatDoc.fieldsComplete)
+        : computeFieldsComplete({ ...vatDoc, buyerType, companyName: recipientName }),
+      verificationStatus: vatDoc.verificationStatus || VERIFICATION_STATUSES.UNVERIFIED_MANUAL
+    }
+    : null;
+
+  const payload = sanitizeResponseForActor({
+    ok: true,
+    found: Boolean(vatDoc),
+    readOnly: true,
+    dataEnv: targetEnv,
+    orderCode,
+    summary,
+    request: normalizedRequest,
+    canVerifyOrIssue: canActorVerifyOrIssueInvoice(actor, config)
+  }, actor);
   return jsonResponse(payload, 200, corsHeaders);
 }
 
@@ -1010,14 +1300,19 @@ async function handleGetInvoice(env, saToken, actor, body, config, fetcher, cors
   if (!canActorViewOrderOrRequest(actor, d, { staffBranchByEmail })) {
     return jsonResponse({ ok: false, error: 'ORDER_FORBIDDEN' }, 403, corsHeaders);
   }
+  const buyerType = normalizeBuyerType(d.buyerType);
+  const resolvedCompanyName = sanitizeOpsText(d.companyName || d.buyerName || '', 200);
   const reqObj = {
     ...d,
     requestId: d.requestId || requestId,
     dataEnv: recEnv,
+    buyerType,
+    buyerName: resolvedCompanyName,
+    companyName: resolvedCompanyName,
     status: String(d.status || INVOICE_STATUSES.REQUESTED).toLowerCase(),
     lockVersion: Math.max(0, Math.floor(Number(d.lockVersion) || 0)),
     canEditBySales: canEditVatRequestBySales(d),
-    fieldsComplete: d.fieldsComplete !== undefined ? Boolean(d.fieldsComplete) : computeFieldsComplete(d),
+    fieldsComplete: d.fieldsComplete !== undefined ? Boolean(d.fieldsComplete) : computeFieldsComplete({ ...d, buyerType, companyName: resolvedCompanyName }),
     verificationStatus: d.verificationStatus || VERIFICATION_STATUSES.UNVERIFIED_MANUAL
   };
   const payload = sanitizeResponseForActor({
@@ -1351,8 +1646,9 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
       )) || null;
     }
 
+    const buyerType = normalizeBuyerType(body?.buyerType ?? body?.invoiceType ?? existingVat?.buyerType);
     const rawTaxCode = normalizeTaxCode(body?.taxCode ?? selectedSaved?.taxCode ?? '');
-    const companyName = sanitizeOpsText(body?.companyName ?? selectedSaved?.companyName ?? '', 200);
+    const companyName = sanitizeOpsText(body?.companyName ?? body?.buyerName ?? selectedSaved?.companyName ?? '', 200);
     const companyAddress = sanitizeOpsText(body?.companyAddress ?? selectedSaved?.companyAddress ?? '', 320);
     const rawBuyerEmail = sanitizeOpsText(body?.buyerEmail ?? selectedSaved?.buyerEmail ?? '', 200).toLowerCase();
     const note = sanitizeOpsText(body?.note || '', 600);
@@ -1393,20 +1689,40 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
       requestedInvoiceAmount = parsedReqAmt;
     }
 
-    if (!rawTaxCode || !companyName) {
-      throw Object.assign(
-        new Error('Vui long nhap Ma so thue va Ten cong ty xuat hoa don.'),
-        { status: 400, code: 'INVOICE_COMPANY_REQUIRED' }
-      );
+    let taxCode = '';
+    if (buyerType === BUYER_TYPES.INDIVIDUAL) {
+      if (!companyName) {
+        throw Object.assign(
+          new Error('Vui lòng nhập Tên người mua xuất hóa đơn cá nhân.'),
+          { status: 400, code: 'INVOICE_COMPANY_REQUIRED' }
+        );
+      }
+      if (rawTaxCode) {
+        const mstCheck = validateVietnamTaxCodeStrict(rawTaxCode);
+        if (!mstCheck.ok) {
+          throw Object.assign(
+            new Error(mstCheck.message),
+            { status: 400, code: mstCheck.errorCode }
+          );
+        }
+        taxCode = mstCheck.normalized;
+      }
+    } else {
+      if (!rawTaxCode || !companyName) {
+        throw Object.assign(
+          new Error('Vui long nhap Ma so thue va Ten cong ty xuat hoa don.'),
+          { status: 400, code: 'INVOICE_COMPANY_REQUIRED' }
+        );
+      }
+      const mstCheck = validateVietnamTaxCodeStrict(rawTaxCode);
+      if (!mstCheck.ok) {
+        throw Object.assign(
+          new Error(mstCheck.message),
+          { status: 400, code: mstCheck.errorCode }
+        );
+      }
+      taxCode = mstCheck.normalized;
     }
-    const mstCheck = validateVietnamTaxCodeStrict(rawTaxCode);
-    if (!mstCheck.ok) {
-      throw Object.assign(
-        new Error(mstCheck.message),
-        { status: 400, code: mstCheck.errorCode }
-      );
-    }
-    const taxCode = mstCheck.normalized;
 
     if (rawBuyerEmail && !rawBuyerEmail.includes('@')) {
       throw Object.assign(
@@ -1416,7 +1732,7 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
     }
     const buyerEmail = normalizeEmail(rawBuyerEmail);
 
-    const fieldsComplete = computeFieldsComplete({ taxCode, companyName, companyAddress, buyerEmail });
+    const fieldsComplete = computeFieldsComplete({ buyerType, taxCode, companyName, companyAddress, buyerEmail });
     const verificationStatus = resolveVerificationStatus({
       rawStatus: body?.verificationStatus || (selectedSaved?.verificationStatus === VERIFICATION_STATUSES.VERIFIED_GDT ? VERIFICATION_STATUSES.VERIFIED_GDT : ''),
       verifiedGdt: body?.verifiedGdt === true || selectedSaved?.verifiedGdt === true,
@@ -1481,6 +1797,8 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
       totalAmount: preserveIssued
         ? Math.max(0, Math.round(Number(existingVat?.totalAmount ?? requestedInvoiceAmount) || 0))
         : requestedInvoiceAmount,
+      buyerType,
+      buyerName: companyName,
       taxCode,
       companyName,
       companyAddress,
@@ -1488,8 +1806,8 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
       invoiceContent,
       note,
       fieldsComplete,
-      verificationStatus,
-      verifiedGdt: verificationStatus === VERIFICATION_STATUSES.VERIFIED_GDT,
+      verificationStatus: taxCode ? verificationStatus : VERIFICATION_STATUSES.UNVERIFIED_MANUAL,
+      verifiedGdt: Boolean(taxCode && verificationStatus === VERIFICATION_STATUSES.VERIFIED_GDT),
       status: preserveIssued ? INVOICE_STATUSES.ISSUED : INVOICE_STATUSES.REQUESTED,
       vatStatus: preserveIssued ? INVOICE_STATUSES.ISSUED : INVOICE_STATUSES.REQUESTED,
       lockVersion: Math.max(0, Math.floor(Number(existingVat?.lockVersion) || 0)) + 1,
@@ -1514,7 +1832,9 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
     // NEVER save unverified or TEST/placeholder company records into verified customer/company directory
     let savedCompanyAdded = false;
     if (
-      customerId
+      buyerType === BUYER_TYPES.BUSINESS
+      && taxCode
+      && customerId
       && customerData
       && verificationStatus === VERIFICATION_STATUSES.VERIFIED_GDT
       && !isTestOrPlaceholderCompanyName(companyName)
@@ -1550,6 +1870,7 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
       invoiceRequestId: requestId,
       invoiceStatus: requestDoc.status,
       vatStatus: requestDoc.status,
+      invoiceBuyerType: buyerType,
       invoiceTaxCode: taxCode,
       invoiceCompanyName: companyName,
       updatedBy: actor.email,
@@ -1566,7 +1887,9 @@ async function handleRequestInvoice(env, saToken, actor, body, config, fetcher, 
       orderCode,
       requestId,
       title: `Yêu cầu hóa đơn VAT · ${orderCode}`,
-      message: `${actor.name || actor.email} gửi yêu cầu VAT (${companyName} · MST ${taxCode}).`,
+      message: taxCode
+        ? `${actor.name || actor.email} gửi yêu cầu VAT (${companyName} · MST ${taxCode}).`
+        : `${actor.name || actor.email} gửi yêu cầu VAT Cá nhân (${companyName}).`,
       branchCode: requestDoc.branchCode,
       actor,
       nowIso
@@ -1806,6 +2129,8 @@ async function handleLookupMst(env, saToken, body, config, fetcher, corsHeaders)
         reason: mstCheck.errorCode,
         message: mstCheck.message,
         taxCode: mstCheck.normalized,
+        companyName: '',
+        companyAddress: '',
         found: false,
         fieldsComplete: false,
         verificationStatus: VERIFICATION_STATUSES.FAILED,
@@ -1840,21 +2165,24 @@ async function handleLookupMst(env, saToken, body, config, fetcher, corsHeaders)
       const expiresAtMs = Number(cached.expiresAtMs) || (cachedAtMs > 0 ? cachedAtMs + MST_CACHE_TTL_MS : 0);
       if (expiresAtMs > nowMs) {
         const cachedProvider = sanitizeOpsText(cached.providerUsed || cached.provider || 'cache', 40) || 'cache';
+        const cachedCompany = {
+          taxCode: normalizeTaxCode(cached.company.taxCode || taxCode) || taxCode,
+          companyName: sanitizeOpsText(cached.company.companyName || '', 200),
+          companyAddress: sanitizeOpsText(cached.company.companyAddress || '', 320),
+          shortName: sanitizeOpsText(cached.company.shortName || '', 160)
+        };
         return jsonResponse({
           ok: true,
           taxCode,
           found: true,
+          companyName: cachedCompany.companyName,
+          companyAddress: cachedCompany.companyAddress,
           fromCache: true,
           manualRequired: false,
           verificationStatus: VERIFICATION_STATUSES.VERIFIED_GDT,
           verifiedGdt: true,
-          fieldsComplete: Boolean(cached.company.companyName && cached.company.companyAddress),
-          company: {
-            taxCode: normalizeTaxCode(cached.company.taxCode || taxCode) || taxCode,
-            companyName: sanitizeOpsText(cached.company.companyName || '', 200),
-            companyAddress: sanitizeOpsText(cached.company.companyAddress || '', 320),
-            shortName: sanitizeOpsText(cached.company.shortName || '', 160)
-          },
+          fieldsComplete: Boolean(cachedCompany.companyName && cachedCompany.companyAddress),
+          company: cachedCompany,
           reason: 'CACHE_HIT',
           message: 'Đã nạp thông tin doanh nghiệp đã xác thực từ bộ nhớ đệm.',
           upstreamStatus: 200,
@@ -1882,6 +2210,8 @@ async function handleLookupMst(env, saToken, body, config, fetcher, corsHeaders)
       ok: true,
       taxCode,
       found: false,
+      companyName: '',
+      companyAddress: '',
       manualRequired: true,
       verificationStatus: VERIFICATION_STATUSES.UNVERIFIED_MANUAL,
       verifiedGdt: false,
@@ -1956,6 +2286,8 @@ async function handleLookupMst(env, saToken, body, config, fetcher, corsHeaders)
       ok: true,
       taxCode,
       found: true,
+      companyName: company.companyName || '',
+      companyAddress: company.companyAddress || '',
       fromCache: false,
       retried,
       fallbackUsed,
@@ -1981,6 +2313,8 @@ async function handleLookupMst(env, saToken, body, config, fetcher, corsHeaders)
     ok: true,
     taxCode,
     found: false,
+    companyName: '',
+    companyAddress: '',
     fromCache: false,
     retried,
     fallbackUsed: Boolean(fallbackUrl && fallbackUrl !== primaryUrl),
@@ -2127,12 +2461,15 @@ async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, c
     const dataEnv = cur.dataEnv === 'live' ? 'live' : (config.activeDataEnv === 'live' ? 'live' : 'pilot');
     const orderCode = cleanOpsDocId(cur.orderCode || '', 40).toUpperCase();
 
-    // Strict Vietnam MST validation on verify / issue (allow rejecting legacy invalid MST)
+    // Strict Vietnam MST validation on verify / issue (individual allows empty MST; validate if provided)
+    const effectiveBuyerType = normalizeBuyerType(body?.buyerType ?? cur.buyerType);
     const effectiveTaxCode = normalizeTaxCode(body?.taxCode ?? cur.taxCode ?? '');
     if (nextStatus !== INVOICE_STATUSES.REJECTED) {
-      const mstCheck = validateVietnamTaxCodeStrict(effectiveTaxCode);
-      if (!mstCheck.ok) {
-        throw Object.assign(new Error(mstCheck.message), { status: 400, code: mstCheck.errorCode });
+      if (effectiveBuyerType === BUYER_TYPES.BUSINESS || effectiveTaxCode) {
+        const mstCheck = validateVietnamTaxCodeStrict(effectiveTaxCode);
+        if (!mstCheck.ok) {
+          throw Object.assign(new Error(mstCheck.message), { status: 400, code: mstCheck.errorCode });
+        }
       }
     }
 
@@ -2197,9 +2534,9 @@ async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, c
       ? appendVatComment(cur.comments, commentText, actor, nowIso)
       : (Array.isArray(cur.comments) ? cur.comments : []);
 
-    const nextCompanyName = body?.companyName !== undefined
-      ? sanitizeOpsText(body.companyName, 200)
-      : sanitizeOpsText(cur.companyName || '', 200);
+    const nextCompanyName = body?.companyName !== undefined || body?.buyerName !== undefined
+      ? sanitizeOpsText(body.companyName ?? body.buyerName, 200)
+      : sanitizeOpsText(cur.companyName || cur.buyerName || '', 200);
     const nextVerificationStatus = body?.verificationStatus
       ? resolveVerificationStatus({
         rawStatus: body.verificationStatus,
@@ -2213,7 +2550,9 @@ async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, c
     const nextReq = {
       ...cur,
       requestId,
-      taxCode: effectiveTaxCode || cur.taxCode || '',
+      buyerType: effectiveBuyerType,
+      buyerName: nextCompanyName,
+      taxCode: effectiveTaxCode || (effectiveBuyerType === BUYER_TYPES.INDIVIDUAL ? '' : (cur.taxCode || '')),
       companyName: nextCompanyName,
       status: nextStatus,
       vatStatus: nextStatus,
@@ -2228,7 +2567,8 @@ async function handleVerifyOrIssue(env, saToken, actor, body, config, fetcher, c
       note: note || cur.note || '',
       fieldsComplete: computeFieldsComplete({
         ...cur,
-        taxCode: effectiveTaxCode || cur.taxCode || '',
+        buyerType: effectiveBuyerType,
+        taxCode: effectiveTaxCode || (effectiveBuyerType === BUYER_TYPES.INDIVIDUAL ? '' : (cur.taxCode || '')),
         companyName: nextCompanyName
       }),
       verificationStatus: nextVerificationStatus,
@@ -4299,8 +4639,11 @@ export async function onRequestPost(context) {
   const action = String(body?.action || '').trim().toLowerCase();
   try {
     const config = await loadOpsSystemConfig(env, auth.saToken, fetcher);
-    if (action === 'list') {
+    if (action === 'list' || action === 'list_invoice_requests') {
       return await handleList(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'get_order_vat_summary') {
+      return await handleGetOrderVatSummary(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     if (action === 'get' || action === 'get_invoice' || action === 'detail') {
       return await handleGetInvoice(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
@@ -4359,7 +4702,7 @@ export async function onRequestPost(context) {
     if (action === 'upsert_tax_output_invoice') {
       return await handleUpsertTaxOutputInvoice(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
-    if (action === 'lookup_mst') {
+    if (action === 'lookup_mst' || action === 'lookup_tax_code') {
       return await handleLookupMst(env, auth.saToken, body, config, fetcher, corsHeaders);
     }
     if (action === 'verify_or_issue' || action === 'issue') {
