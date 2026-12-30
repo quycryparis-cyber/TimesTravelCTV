@@ -1193,7 +1193,16 @@ export function canAccessManagementRoute(route, actor, sysConfig = null) {
   const persona = String(actor?.pilotPersonaActive || '').trim().toLowerCase();
   if (persona === 'ctv') return false;
   if (!persona && isCheckboxRbacSourceUi(actor?.rbacSource)) {
-    if (r === 'gmail-connect') return actor.canUseAiGmail === true;
+    if (r === 'gmail-connect') {
+      return Boolean(
+        actor.isSuperAdmin === true
+        || actor.canUseAiGmail === true
+        || actor.canSendSupplierEmail === true
+        || actor.canCreateEditOrder === true
+        || actor.permissions?.ai_email_connect === true
+        || actor.permissions?.ops_email_send === true
+      );
+    }
     if (r === 'email-signature') return true;
     if (r === 'allotment-rooming') {
       return Boolean(actor.canManageRoomFundLandtour === true || actor.canManageCommitCatalog === true || actor.canCreateEditOrder === true);
@@ -1212,15 +1221,27 @@ export function canAccessManagementRoute(route, actor, sysConfig = null) {
     return false;
   }
   const accSubrole = resolveUiAccountingSubrole(actor);
+  const hasExplicitEmailConnectGrant = Boolean(
+    actor?.isSuperAdmin === true
+    || actor?.canUseAiGmail === true
+    || actor?.canSendSupplierEmail === true
+    || actor?.permissions?.ai_email_connect === true
+    || actor?.permissions?.ops_email_send === true
+  );
   // 3-Role Accounting Isolation: ALL 3 accounting roles have AI/Gmail hidden unless explicitly granted
-  if (r === 'gmail-connect' && (accSubrole || actor?.canUseAiGmail === false)) {
+  if (r === 'gmail-connect' && accSubrole && !hasExplicitEmailConnectGrant) {
+    return false;
+  }
+  if (r === 'gmail-connect' && actor?.canUseAiGmail === false && !hasExplicitEmailConnectGrant) {
     return false;
   }
   if (accSubrole === 'accountant_tax') {
+    if (r === 'gmail-connect' && hasExplicitEmailConnectGrant) return true;
     return r === 'email-signature';
   }
   if (accSubrole === 'accountant_payment') {
     if (r === 'email-signature') return true;
+    if (r === 'gmail-connect' && hasExplicitEmailConnectGrant) return true;
     if (r === 'allotment-rooming') return Boolean(actor?.canCreateEditOrder === true || actor?.canManageRoomFundLandtour === true);
     return false;
   }
@@ -1367,6 +1388,7 @@ export function canAccessOpsRoute(route, actor, sysConfig = null) {
   if (accSubrole === 'accountant_payment') {
     if ((r === 'quick-order' || r === 'create-order') && actor?.canCreateEditOrder === true) return true;
     if (r === 'email-preview' && (actor?.canSendSupplierEmail === true || actor?.canCreateEditOrder === true)) return true;
+    if (r === 'gmail-connect' && (actor?.canSendSupplierEmail === true || actor?.canUseAiGmail === true)) return true;
     if ((r === 'invoices' || r === 'vat') && (actor?.canRequestVatInvoice === true || actor?.canManageVatInvoice === true)) return true;
     return (
       r === 'dashboard'

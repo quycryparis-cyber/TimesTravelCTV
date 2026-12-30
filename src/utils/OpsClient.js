@@ -1157,6 +1157,12 @@ export class OpsClient {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-email', { method: 'POST', body: { action: 'oauth_start', ...p } });
   }
+  setPreferredMailbox(companyEmail) {
+    return this._request('/api/ops-email', {
+      method: 'POST',
+      body: { action: 'set_preferred_mailbox', companyEmail: String(companyEmail || '').trim().toLowerCase() }
+    });
+  }
   syncSupplierEmailsFromSheet(payload = {}) {
     const p = payload && typeof payload === 'object' ? { ...payload } : {};
     return this._request('/api/ops-suppliers', { method: 'POST', body: { action: 'sync_supplier_emails_from_sheet', ...p } });
