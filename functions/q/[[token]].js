@@ -598,16 +598,129 @@ function buildHtmlPage({ title, ogTitle, bodyHtml, isUnavailable = false, brandM
     font-size: 12.5px;
     font-weight: 700;
   }
+  .q-cta-panel {
+    margin-top: 6px;
+    padding: 16px 18px;
+    border-radius: 12px;
+    border: 1px solid #C8DDD4;
+    background: #F7FAF8;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .q-cta-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .q-cta-title {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 800;
+    color: #133C31;
+  }
+  .q-cta-tabs {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .q-cta-tab {
+    min-height: 38px;
+    padding: 7px 14px;
+    border-radius: 8px;
+    border: 1px solid #133C31;
+    background: #FFFFFF;
+    color: #133C31;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .q-cta-tab.is-active {
+    background: #133C31;
+    color: #FFFFFF;
+  }
+  .q-cta-form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .q-cta-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .q-cta-field.is-full {
+    grid-column: 1 / -1;
+  }
+  .q-cta-field label {
+    font-size: 12px;
+    font-weight: 700;
+    color: #263731;
+  }
+  .q-cta-field input,
+  .q-cta-field textarea {
+    width: 100%;
+    padding: 9px 11px;
+    border-radius: 8px;
+    border: 1px solid #CBD5D0;
+    background: #FFFFFF;
+    color: #1A2B25;
+    font-family: inherit;
+    font-size: 13.5px;
+  }
+  .q-cta-submit-row {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .q-cta-status {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    line-height: 1.5;
+    display: none;
+  }
+  .q-cta-status.is-visible { display: block; }
+  .q-cta-status.is-ok { background: #E6F4EA; border: 1px solid #A8DAB5; color: #134E2E; }
+  .q-cta-status.is-err { background: #FEF2F2; border: 1px solid #FECACA; color: #991B1B; }
+  .q-cta-track-box {
+    margin-top: 8px;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .q-cta-track-link {
+    font-weight: 700;
+    color: #133C31;
+    word-break: break-all;
+  }
+  .q-cta-copy-btn {
+    padding: 6px 12px;
+    border-radius: 7px;
+    border: 1px solid #133C31;
+    background: #FFFFFF;
+    color: #133C31;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
   @media (max-width: 600px) {
     .q-page { padding: 20px 16px; }
     .q-meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .q-title { font-size: 21px; }
+    .q-cta-form { grid-template-columns: 1fr; }
   }
   @media print {
     body { background: #FFFFFF; padding: 0; }
     .q-shell { box-shadow: none; border: 0; border-radius: 0; max-width: 100%; }
     .q-page { padding: 28px 34px; }
-    .q-actions, .q-payqr-banks { display: none !important; }
+    .q-actions, .q-payqr-banks, .q-cta-panel { display: none !important; }
   }
 </style>
 </head>
@@ -774,6 +887,192 @@ function buildUpgradeOptionsHtml(upgradeOptions, nights, { isCustomBrand = false
   </section>`;
 }
 
+function buildTimesTravelRetailCtaHtml({ shareToken, quoteCode, quoteType, hotelName, roomName, fromDate, toDate, totalVnd, isCustomBrand }) {
+  // ABSOLUTE WHITE-LABEL GUARD: NEVER inject Times Travel CTA on CTV custom-brand quotes!
+  if (isCustomBrand === true) return '';
+  const safeMeta = JSON.stringify({
+    quoteToken: String(shareToken || ''),
+    quoteShareToken: String(shareToken || ''),
+    quoteCode: String(quoteCode || ''),
+    entryPoint: quoteType === 'combo' ? 'combo' : 'hotel',
+    hotelName: String(hotelName || ''),
+    roomName: String(roomName || ''),
+    checkIn: String(fromDate || ''),
+    checkOut: String(toDate || ''),
+    totalVnd: Number.isFinite(Number(totalVnd)) && Number(totalVnd) > 0 ? Math.round(Number(totalVnd)) : null
+  }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+
+  return `<section class="q-cta-panel" data-quote-retail-cta="1" aria-label="Gửi yêu cầu trực tiếp Times Travel">
+    <div class="q-cta-head">
+      <h2 class="q-cta-title">Xác nhận và gửi yêu cầu tới Times Travel</h2>
+      <div class="q-cta-tabs" role="tablist">
+        <button type="button" class="q-cta-tab is-active" data-q-cta-mode="inquiry">Gửi yêu cầu</button>
+        <button type="button" class="q-cta-tab" data-q-cta-mode="confirm">Chốt đơn</button>
+        <button type="button" class="q-cta-tab" data-q-cta-mode="reply">Phản hồi</button>
+      </div>
+    </div>
+    <form class="q-cta-form" id="tt-quote-cta-form" novalidate>
+      <div class="q-cta-field">
+        <label for="tt-qcta-name">Họ tên Quý khách *</label>
+        <input id="tt-qcta-name" name="name" type="text" maxlength="80" placeholder="Nhập họ tên" required>
+      </div>
+      <div class="q-cta-field">
+        <label for="tt-qcta-phone">Số điện thoại *</label>
+        <input id="tt-qcta-phone" name="phone" type="tel" maxlength="20" placeholder="09xx xxx xxx" required>
+      </div>
+      <div class="q-cta-field is-full">
+        <label for="tt-qcta-notes" id="tt-qcta-notes-lbl">Ghi chú / yêu cầu thêm</label>
+        <textarea id="tt-qcta-notes" name="notes" rows="2" maxlength="1000" placeholder="Nhập yêu cầu hoặc nội dung cần tư vấn"></textarea>
+      </div>
+      <div class="q-cta-submit-row">
+        <button type="submit" class="q-btn" id="tt-qcta-submit" data-quote-cta-submit="1">Gửi yêu cầu ngay</button>
+      </div>
+    </form>
+    <div class="q-cta-status" id="tt-qcta-status" data-quote-cta-status="1" role="status" aria-live="polite"></div>
+    <script>
+      (function(){
+        var META = ${safeMeta};
+        var form = document.getElementById('tt-quote-cta-form');
+        var statusEl = document.getElementById('tt-qcta-status');
+        var submitBtn = document.getElementById('tt-qcta-submit');
+        var notesLbl = document.getElementById('tt-qcta-notes-lbl');
+        var tabs = document.querySelectorAll('[data-q-cta-mode]');
+        if (!form || !statusEl || !submitBtn) return;
+        var mode = 'inquiry';
+        var busy = false;
+        var clientReqId = 'qcta_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+        var createdTrack = null;
+
+        function getRefCode() {
+          try {
+            var sp = new URLSearchParams(window.location.search || '');
+            var qRef = (sp.get('ref') || '').trim();
+            if (qRef) return qRef;
+            return (window.sessionStorage && window.sessionStorage.getItem('tt_ref_staff_code_v1')) || '';
+          } catch (_) { return ''; }
+        }
+        function setMode(next) {
+          mode = next;
+          for (var i = 0; i < tabs.length; i++) {
+            var t = tabs[i];
+            var active = t.getAttribute('data-q-cta-mode') === next;
+            t.classList.toggle('is-active', active);
+          }
+          if (next === 'confirm') {
+            submitBtn.textContent = 'Xác nhận chốt đơn';
+            if (notesLbl) notesLbl.textContent = 'Ghi chú chốt đơn (không bắt buộc)';
+          } else if (next === 'reply') {
+            submitBtn.textContent = 'Gửi phản hồi';
+            if (notesLbl) notesLbl.textContent = 'Nội dung phản hồi *';
+          } else {
+            submitBtn.textContent = 'Gửi yêu cầu ngay';
+            if (notesLbl) notesLbl.textContent = 'Ghi chú / yêu cầu thêm';
+          }
+        }
+        for (var j = 0; j < tabs.length; j++) {
+          tabs[j].addEventListener('click', function(ev) {
+            setMode(ev.currentTarget.getAttribute('data-q-cta-mode') || 'inquiry');
+          });
+        }
+        function showStatus(ok, html) {
+          statusEl.className = 'q-cta-status is-visible ' + (ok ? 'is-ok' : 'is-err');
+          statusEl.innerHTML = html;
+        }
+        function esc(s) {
+          return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+        }
+        form.addEventListener('submit', function(ev) {
+          ev.preventDefault();
+          if (busy) return;
+          var nameVal = (document.getElementById('tt-qcta-name').value || '').trim();
+          var phoneVal = (document.getElementById('tt-qcta-phone').value || '').trim();
+          var notesVal = (document.getElementById('tt-qcta-notes').value || '').trim();
+          if (!createdTrack && (!nameVal || phoneVal.replace(/\\D/g,'').length < 8)) {
+            showStatus(false, 'Vui lòng nhập đầy đủ họ tên và số điện thoại hợp lệ.');
+            return;
+          }
+          if (mode === 'reply' && !notesVal) {
+            showStatus(false, 'Vui lòng nhập nội dung phản hồi trước khi gửi.');
+            return;
+          }
+          busy = true;
+          submitBtn.disabled = true;
+          var payload;
+          if (createdTrack && (mode === 'confirm' || mode === 'reply')) {
+            payload = {
+              action: mode === 'confirm' ? 'ctv_confirm_request' : 'ctv_reply_request',
+              requestCode: createdTrack.requestCode,
+              trackToken: createdTrack.trackToken,
+              note: notesVal,
+              message: notesVal,
+              clientRequestId: clientReqId + '_' + mode + '_' + Date.now()
+            };
+          } else {
+            payload = {
+              sourceType: 'RETAIL',
+              intent: mode === 'confirm' ? 'CONFIRM_BOOKING' : 'ROOM_INQUIRY',
+              channel: 'web',
+              entryPoint: META.entryPoint,
+              quoteToken: META.quoteToken,
+              quoteShareToken: META.quoteShareToken,
+              quoteCode: META.quoteCode,
+              referralStaffCode: getRefCode(),
+              hotelName: META.hotelName,
+              roomName: META.roomName,
+              checkIn: META.checkIn,
+              checkOut: META.checkOut,
+              totalVnd: META.totalVnd,
+              name: nameVal,
+              guestName: nameVal,
+              phone: phoneVal,
+              notes: notesVal,
+              clientRequestId: clientReqId
+            };
+          }
+          fetch('/api/submit-ticket', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          }).then(function(r) { return r.json().then(function(d){ return { ok: r.ok, data: d }; }); })
+          .then(function(res) {
+            busy = false;
+            submitBtn.disabled = false;
+            if (!res.ok || !res.data || !res.data.ok) {
+              showStatus(false, esc((res.data && res.data.message) || 'Không thể gửi yêu cầu lúc này. Vui lòng thử lại.'));
+              return;
+            }
+            var d = res.data;
+            var trackUrl = d.publicTrackUrl || d.trackUrl || '';
+            if (trackUrl && !createdTrack) {
+              try {
+                var u = new URL(trackUrl);
+                createdTrack = { requestCode: d.requestCode || '', trackToken: u.searchParams.get('t') || '' };
+              } catch (_) {}
+            }
+            var outHtml = '<div><strong>Đã tiếp nhận hồ sơ ' + esc(d.requestCode || d.requestId || '') + '</strong> — Trạng thái: ' + esc(d.status || 'Mới nhận') + '</div>';
+            if (trackUrl) {
+              outHtml += '<div class="q-cta-track-box" data-quote-track-box="1"><span>Link theo dõi hồ sơ bảo mật:</span> '
+                + '<a class="q-cta-track-link" data-quote-track-link="1" href="' + esc(trackUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(trackUrl) + '</a>'
+                + '<button type="button" class="q-cta-copy-btn" id="tt-qcta-copy">Sao chép link</button></div>';
+            }
+            showStatus(true, outHtml);
+            var copyBtn = document.getElementById('tt-qcta-copy');
+            if (copyBtn && trackUrl && navigator.clipboard) {
+              copyBtn.addEventListener('click', function() {
+                navigator.clipboard.writeText(trackUrl).then(function() { copyBtn.textContent = 'Đã sao chép'; }).catch(function(){});
+              });
+            }
+          }).catch(function() {
+            busy = false;
+            submitBtn.disabled = false;
+            showStatus(false, 'Kết nối tạm gián đoạn. Vui lòng thử lại sau ít giây.');
+          });
+        });
+      })();
+    </script>
+  </section>`;
+}
+
 export async function onRequestGet(context) {
   const { params, env } = context;
   const fetcher = context.fetcher || fetch;
@@ -912,6 +1211,17 @@ export async function onRequestGet(context) {
       const galaHtml = buildGalaNotesHtml(snap.galaNotes, { isCustomBrand });
       const topQrHtml = buildTopPaymentQrHtml(snap.paymentQr);
       const footerHtml = buildUnifiedFooterHtml(snap);
+      const retailCtaHtml = buildTimesTravelRetailCtaHtml({
+        shareToken: cleanToken,
+        quoteCode: q.quoteCode || '',
+        quoteType: 'combo',
+        hotelName: hotelTitle,
+        roomName: roomsSummary,
+        fromDate: snap.fromDate || '',
+        toDate: snap.toDate || '',
+        totalVnd: snap.grandTotal,
+        isCustomBrand
+      });
 
       const html = buildHtmlPage({
         title: ogTitle,
@@ -934,6 +1244,7 @@ export async function onRequestGet(context) {
           ${upgradeHtml}
           ${galaHtml}
           <p class="q-note">${escapeHtml(comboNote)}${expiryText ? ` · Hiệu lực báo giá đến: ${escapeHtml(expiryText)}` : ''}</p>
+          ${retailCtaHtml}
           ${footerHtml}
           <div class="q-actions">
             <button type="button" class="q-btn" data-action="print-quote-pdf" onclick="window.print()">Tải PDF</button>
@@ -1021,6 +1332,17 @@ export async function onRequestGet(context) {
     const topQrHtml = buildTopPaymentQrHtml(snap.paymentQr);
     const headerHtml = buildUnifiedHeaderHtml({ snap, docKind: 'BÁO GIÁ NGHỈ DƯỠNG', reportDateText, companyBrandLogoDataUrl });
     const footerHtml = buildUnifiedFooterHtml(snap);
+    const retailCtaHtml = buildTimesTravelRetailCtaHtml({
+      shareToken: cleanToken,
+      quoteCode: q.quoteCode || '',
+      quoteType: 'hotel',
+      hotelName: heading,
+      roomName: primaryRoom,
+      fromDate: snap.fromDate || '',
+      toDate: snap.toDate || '',
+      totalVnd: snap.grandTotal,
+      isCustomBrand
+    });
 
     const html = buildHtmlPage({
       title: ogTitle,
@@ -1042,6 +1364,7 @@ export async function onRequestGet(context) {
         ${includesHtml}
         ${galaHtml}
         <p class="q-note">${escapeHtml(scrubPublicLine(snap.disclaimer || '', { isCustomBrand }))}${expiryText ? ` · Hiệu lực báo giá đến: ${escapeHtml(expiryText)}` : ''}</p>
+        ${retailCtaHtml}
         ${footerHtml}
         <div class="q-actions">
           <button type="button" class="q-btn" data-action="print-quote-pdf" onclick="window.print()">Tải PDF</button>
