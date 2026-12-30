@@ -65,6 +65,15 @@ const COMMISSION_2027_SEVEN_STEPS = Object.freeze([
   'Bước 7 (Giữ lại 5% cuối năm & Khóa Live): Giữ 5% nhóm Sales cấu hình (không áp lên QR Tingee), thiếu quy tắc hiển thị "Chờ công thức".'
 ]);
 
+const PILOT_SANDBOX_CASES = Object.freeze([
+  { key: 'ctv_created', label: '1. Yêu cầu mới từ CTV', shortLabel: 'Yêu cầu CTV mới' },
+  { key: 'customer_confirmed', label: '2. Khách chốt đơn', shortLabel: 'Khách chốt đơn' },
+  { key: 'customer_replied', label: '3. Phản hồi mới', shortLabel: 'Phản hồi mới' },
+  { key: 'receipt_qr_verified', label: '4. Thu tiền QR (+1 điểm)', shortLabel: 'Thu tiền QR' },
+  { key: 'receipt_bank_reconciled', label: '5. Thu CK đã đối soát (0 điểm)', shortLabel: 'Thu CK đối soát' },
+  { key: 'replaced_qr_late_payment', label: '6. QR cũ bị thay thế -> PTC (0 Push)', shortLabel: 'QR cũ -> PTC' }
+]);
+
 function canAccessTechTools(actor) {
   if (!actor || typeof actor !== 'object') return false;
   if (actor.pilotPersonaActive || actor.isPersonaReadOnly === true) return false;
@@ -288,6 +297,7 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
     || staffRoleLower === 'admin'
     || staffRoleLower === 'founder'
   );
+  const canUsePilotSandbox = canManageBrandLogo;
   const canSeeTechTools = canAccessTechTools(actor);
 
   let destroyed = false;
@@ -318,6 +328,17 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
   let sim2027Busy = false;
   let sim2027Result = null;
   let sim2027Error = '';
+  let sandboxStatus = null;
+  let sandboxStatusLoading = false;
+  let sandboxSelectedKey = '';
+  let sandboxSendEmail = true;
+  let sandboxUnnamedFallback = false;
+  let sandboxAmountStr = '5000000';
+  let sandboxRunningCase = '';
+  let sandboxCleanupBusy = false;
+  let sandboxResults = [];
+  let sandboxMessage = '';
+  let sandboxError = '';
   const roleChecklistState = {
     ctv_real: false,
     sales: false,
@@ -407,12 +428,22 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       root.innerHTML = '<div class="ops-loading-box">Đang kiểm tra 7 cổng Go-Live & cấu hình tài chính...</div>';
     }
     try {
-      const [statusData, boot] = await Promise.all([
+      const [statusData, boot, sbStatus] = await Promise.all([
         ctx.client.getGoLiveStatus({ allowPreviewOnlyOnGoLive }),
-        ctx.onRefreshBootstrap ? ctx.onRefreshBootstrap() : ctx.client.getBootstrap()
+        ctx.onRefreshBootstrap ? ctx.onRefreshBootstrap() : ctx.client.getBootstrap(),
+        canUsePilotSandbox && typeof ctx.client?.pilotSandboxStatus === 'function'
+          ? ctx.client.pilotSandboxStatus().catch(() => null)
+          : Promise.resolve(null)
       ]);
       if (destroyed) return;
       goLiveRes = statusData || {};
+      if (sbStatus && sbStatus.ok) {
+        sandboxStatus = sbStatus;
+        if (!sandboxSelectedKey && Array.isArray(sbStatus.staffDevices) && sbStatus.staffDevices.length > 0) {
+          const first = sbStatus.staffDevices[0];
+          sandboxSelectedKey = String(first.email || first.uid || '');
+        }
+      }
       const cfg = boot?.config || ctx.bootstrap?.config || statusData?.config || {};
       const brandLogoObj = cfg?.companyBrandLogo || boot?.companyBrandLogo || statusData?.companyBrandLogo || {};
       const serverLogoUrl = String(
@@ -499,6 +530,160 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
       });
     }
     throw new Error('OPS_CONFIG_CLIENT_UNAVAILABLE');
+  }
+
+  function getSelectedSandboxStaff() {
+    const list = Array.isArray(sandboxStatus?.staffDevices) ? sandboxStatus.staffDevices : [];
+    const found = list.find((s) => String(s.email || s.uid || '') === sandboxSelectedKey) || list[0] || null;
+    if (found) return found;
+    return {
+      uid: String(actor.uid || '').trim(),
+      email: String(actor.email || '').trim().toLowerCase(),
+      staffId: String(actor.staffId || '').trim(),
+      name: String(actor.name || actor.email || 'Founder').trim(),
+      deviceCount: 0,
+      platforms: []
+    };
+  }
+
+  async function refreshPilotSandboxStatus({ silent = false } = {}) {
+    if (!canUsePilotSandbox || sandboxStatusLoading) return;
+    if (typeof ctx.client?.pilotSandboxStatus !== 'function') return;
+    sandboxStatusLoading = true;
+    if (!silent) render();
+    try {
+      const res = await ctx.client.pilotSandboxStatus();
+      if (destroyed) return;
+      if (res && res.ok) {
+        sandboxStatus = res;
+        const list = Array.isArray(res.staffDevices) ? res.staffDevices : [];
+        if (list.length > 0 && !list.some((s) => String(s.email || s.uid || '') === sandboxSelectedKey)) {
+          sandboxSelectedKey = String(list[0].email || list[0].uid || '');
+        }
+      }
+    } catch (err) {
+      if (!silent) {
+        sandboxError = err?.message || 'Không tải được danh sách thiết bị Push.';
+      }
+    } finally {
+      sandboxStatusLoading = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function executeSingleSandboxCase(caseKey) {
+    const target = getSelectedSandboxStaff();
+    const amountVal = Math.max(10000, Math.round(Number(sandboxAmountStr) || 5000000));
+    const payload = {
+      testCase: caseKey,
+      targetUid: target.uid || '',
+      targetEmail: target.email || '',
+      targetStaffId: target.staffId || '',
+      targetName: target.name || '',
+      unnamedFallback: Boolean(sandboxUnnamedFallback),
+      amount: amountVal,
+      sendTestEmail: Boolean(sandboxSendEmail)
+    };
+    if (typeof ctx.client?.pilotSandboxRunCase === 'function') {
+      return ctx.client.pilotSandboxRunCase(payload);
+    }
+    if (typeof ctx.client?._request === 'function') {
+      return ctx.client._request('/api/ops-push', {
+        method: 'POST',
+        body: { action: 'pilot_sandbox_run_case', ...payload }
+      });
+    }
+    throw new Error('PILOT_SANDBOX_CLIENT_UNAVAILABLE');
+  }
+
+  async function handleRunPilotSandboxCase(caseKey) {
+    if (!canUsePilotSandbox || sandboxRunningCase || sandboxCleanupBusy) return;
+    sandboxRunningCase = caseKey;
+    sandboxError = '';
+    sandboxMessage = '';
+    render();
+    try {
+      const res = await executeSingleSandboxCase(caseKey);
+      if (destroyed) return;
+      const spec = PILOT_SANDBOX_CASES.find((c) => c.key === caseKey);
+      sandboxResults = [
+        { ...res, caseLabel: spec?.label || caseKey, executedAt: new Date().toISOString() },
+        ...sandboxResults.filter((r) => r.testCase !== caseKey)
+      ];
+      sandboxMessage = `Đã chạy ca "${spec?.shortLabel || caseKey}" thành công trong môi trường Pilot cô lập.`;
+      ctx.onToast?.(sandboxMessage, 'success');
+      await refreshPilotSandboxStatus({ silent: true });
+    } catch (err) {
+      if (destroyed) return;
+      sandboxError = err?.message || `Chạy ca ${caseKey} thất bại.`;
+      ctx.onToast?.(sandboxError, 'error');
+    } finally {
+      sandboxRunningCase = '';
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleRunAllPilotSandboxCases() {
+    if (!canUsePilotSandbox || sandboxRunningCase || sandboxCleanupBusy) return;
+    sandboxRunningCase = '__all__';
+    sandboxError = '';
+    sandboxMessage = '';
+    const batchResults = [];
+    render();
+    try {
+      for (const spec of PILOT_SANDBOX_CASES) {
+        if (destroyed) return;
+        const res = await executeSingleSandboxCase(spec.key);
+        batchResults.push({ ...res, caseLabel: spec.label, executedAt: new Date().toISOString() });
+      }
+      if (destroyed) return;
+      sandboxResults = batchResults;
+      sandboxMessage = `Đã chạy trọn bộ ${batchResults.length}/6 ca TEST trong Pilot cô lập (0 giao dịch thật, 0 email khách thật).`;
+      ctx.onToast?.(sandboxMessage, 'success');
+      await refreshPilotSandboxStatus({ silent: true });
+    } catch (err) {
+      if (destroyed) return;
+      if (batchResults.length > 0) sandboxResults = batchResults;
+      sandboxError = err?.message || 'Chạy trọn bộ 6 ca TEST thất bại giữa chừng.';
+      ctx.onToast?.(sandboxError, 'error');
+    } finally {
+      sandboxRunningCase = '';
+      if (!destroyed) render();
+    }
+  }
+
+  async function handlePilotSandboxCleanup() {
+    if (!canUsePilotSandbox || sandboxRunningCase || sandboxCleanupBusy) return;
+    sandboxCleanupBusy = true;
+    sandboxError = '';
+    sandboxMessage = '';
+    render();
+    try {
+      let res;
+      if (typeof ctx.client?.pilotSandboxCleanup === 'function') {
+        res = await ctx.client.pilotSandboxCleanup();
+      } else if (typeof ctx.client?._request === 'function') {
+        res = await ctx.client._request('/api/ops-push', {
+          method: 'POST',
+          body: { action: 'pilot_sandbox_cleanup' }
+        });
+      } else {
+        throw new Error('PILOT_SANDBOX_CLIENT_UNAVAILABLE');
+      }
+      if (destroyed) return;
+      sandboxResults = [];
+      const totalDel = Number(res?.totalDeleted || 0);
+      sandboxMessage = `Đã dọn sạch ${totalDel} bản ghi TEST trong Pilot (0 chạm bất kỳ bản ghi Live nào).`;
+      ctx.onToast?.(sandboxMessage, 'success');
+      await refreshPilotSandboxStatus({ silent: true });
+    } catch (err) {
+      if (destroyed) return;
+      sandboxError = err?.message || 'Dọn dữ liệu TEST Pilot thất bại.';
+      ctx.onToast?.(sandboxError, 'error');
+    } finally {
+      sandboxCleanupBusy = false;
+      if (!destroyed) render();
+    }
   }
 
   async function handleSaveCompanyBrandLogo({ reset = false } = {}) {
@@ -1110,6 +1295,301 @@ export async function renderOpsGoLiveSettingsView(hostEl, ctx) {
     }
 
     root.appendChild(brandSec);
+
+    // ==================== SECTION 0B: ISOLATED PILOT SANDBOX TEST LAB (FOUNDER / ADMIN ONLY) ====================
+    if (canUsePilotSandbox) {
+      const sbSec = doc.createElement('section');
+      sbSec.className = 'ops-card ops-gl-section';
+      sbSec.setAttribute('data-section', 'pilot-sandbox-lab');
+      sbSec.setAttribute('data-pilot-sandbox-lab', '1');
+
+      const sbHead = doc.createElement('div');
+      sbHead.className = 'ops-gl-sec-head';
+      const sbTitleWrap = doc.createElement('div');
+      const sbTitle = doc.createElement('h2');
+      sbTitle.className = 'ops-section-title';
+      sbTitle.textContent = 'Phòng thử nghiệm TEST cô lập (Pilot Sandbox)';
+      const sbSub = doc.createElement('p');
+      sbSub.className = 'ops-help';
+      sbSub.textContent = 'Kiểm thử thực tế thông báo đẩy điện thoại (FCM), chuông web, email nội bộ, phiếu thu QR/CK, điểm QR (+1) và QR cũ bị thay thế -> PTC mà không cần tắt chế độ Live của toàn công ty.';
+      sbTitleWrap.append(sbTitle, sbSub);
+
+      const sbBadgeWrap = doc.createElement('div');
+      sbBadgeWrap.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
+      const sbEnvBadge = doc.createElement('span');
+      sbEnvBadge.className = 'ops-fin-badge is-green';
+      sbEnvBadge.textContent = 'GHI CÔ LẬP: PILOT';
+      const sbDocTotal = Number(sandboxStatus?.sandboxDocCounts?.total || 0);
+      const sbCountBadge = doc.createElement('span');
+      sbCountBadge.className = `ops-fin-badge ${sbDocTotal > 0 ? 'is-amber' : 'is-green'}`;
+      sbCountBadge.setAttribute('data-sandbox-doc-count', String(sbDocTotal));
+      sbCountBadge.textContent = sbDocTotal > 0 ? `${sbDocTotal} bản ghi TEST Pilot` : '0 bản ghi rác TEST';
+      const sbRefreshBtn = doc.createElement('button');
+      sbRefreshBtn.type = 'button';
+      sbRefreshBtn.className = 'ops-btn ops-btn-neutral ops-btn-sm';
+      sbRefreshBtn.setAttribute('data-action', 'sandbox-refresh-status');
+      sbRefreshBtn.disabled = sandboxStatusLoading || Boolean(sandboxRunningCase) || sandboxCleanupBusy;
+      sbRefreshBtn.textContent = sandboxStatusLoading ? 'Đang tải...' : 'Làm mới thiết bị';
+      sbRefreshBtn.addEventListener('click', () => refreshPilotSandboxStatus());
+      sbBadgeWrap.append(sbEnvBadge, sbCountBadge, sbRefreshBtn);
+      sbHead.append(sbTitleWrap, sbBadgeWrap);
+
+      const sbGreenBanner = doc.createElement('div');
+      sbGreenBanner.setAttribute('data-sandbox-safety-banner', '1');
+      sbGreenBanner.style.cssText = 'padding:12px 14px;margin:12px 0;border-radius:8px;background:#ECFDF5;border:1px solid #10B981;color:#065F46;font-size:13px;font-weight:600;line-height:1.5;';
+      sbGreenBanner.textContent = 'An toàn tuyệt đối: 0 giao dịch thật · 0 email khách thật · 100% dữ liệu cô lập trong Pilot · Dọn sạch 1 chạm.';
+
+      const sbControlsGrid = doc.createElement('div');
+      sbControlsGrid.className = 'ops-grid-2';
+      sbControlsGrid.style.marginBottom = '12px';
+
+      // Staff target dropdown
+      const fTarget = doc.createElement('div');
+      fTarget.className = 'ops-field';
+      const lTarget = doc.createElement('label');
+      lTarget.className = 'ops-label';
+      lTarget.textContent = 'Sales / Tài khoản nhận thử nghiệm (ưu tiên tài khoản đã bật Push điện thoại)';
+      const sTarget = doc.createElement('select');
+      sTarget.className = 'ops-select';
+      sTarget.setAttribute('data-field', 'sandbox-target-staff');
+      sTarget.disabled = Boolean(sandboxRunningCase) || sandboxCleanupBusy;
+
+      const staffList = Array.isArray(sandboxStatus?.staffDevices) && sandboxStatus.staffDevices.length > 0
+        ? sandboxStatus.staffDevices
+        : [{
+            uid: String(actor.uid || ''),
+            email: String(actor.email || ''),
+            staffId: String(actor.staffId || ''),
+            name: String(actor.name || actor.email || 'Founder'),
+            deviceCount: 0,
+            platforms: []
+          }];
+
+      for (const st of staffList) {
+        const opt = doc.createElement('option');
+        const keyVal = String(st.email || st.uid || '');
+        opt.value = keyVal;
+        const devCount = Number(st.deviceCount || 0);
+        const platLabel = Array.isArray(st.platforms) && st.platforms.length ? ` · ${st.platforms.join('/')}` : '';
+        const pushHint = devCount > 0
+          ? `(${devCount} thiết bị Push${platLabel})`
+          : '(Chưa bật Push — hãy mở Web trên điện thoại và bấm Bật thông báo đẩy)';
+        const identityText = st.name && st.email && st.name !== st.email
+          ? `${st.name} (${st.email})`
+          : (st.email || st.name || st.uid);
+        opt.textContent = `${identityText} ${pushHint}`;
+        if (keyVal === sandboxSelectedKey) opt.selected = true;
+        sTarget.appendChild(opt);
+      }
+      if (!sandboxSelectedKey && staffList.length > 0) {
+        sandboxSelectedKey = String(staffList[0].email || staffList[0].uid || '');
+      }
+      sTarget.addEventListener('change', () => {
+        sandboxSelectedKey = sTarget.value;
+      });
+      fTarget.append(lTarget, sTarget);
+
+      // Amount input
+      const fAmt = doc.createElement('div');
+      fAmt.className = 'ops-field';
+      const lAmt = doc.createElement('label');
+      lAmt.className = 'ops-label';
+      lAmt.textContent = 'Số tiền thử nghiệm cho ca Phiếu thu (VND)';
+      const iAmt = doc.createElement('input');
+      iAmt.type = 'number';
+      iAmt.min = '10000';
+      iAmt.step = '100000';
+      iAmt.className = 'ops-input';
+      iAmt.setAttribute('data-field', 'sandbox-amount');
+      iAmt.value = sandboxAmountStr;
+      iAmt.disabled = Boolean(sandboxRunningCase) || sandboxCleanupBusy;
+      iAmt.addEventListener('input', () => {
+        sandboxAmountStr = iAmt.value;
+      });
+      fAmt.append(lAmt, iAmt);
+      sbControlsGrid.append(fTarget, fAmt);
+
+      // Checkboxes
+      const sbCheckRow = doc.createElement('div');
+      sbCheckRow.style.cssText = 'display:flex;gap:18px;flex-wrap:wrap;margin-bottom:14px;';
+
+      const emailChkLbl = doc.createElement('label');
+      emailChkLbl.className = 'ops-gl-checkbox-row';
+      const emailChk = doc.createElement('input');
+      emailChk.type = 'checkbox';
+      emailChk.checked = sandboxSendEmail;
+      emailChk.disabled = Boolean(sandboxRunningCase) || sandboxCleanupBusy;
+      emailChk.setAttribute('data-field', 'sandbox-send-email');
+      emailChk.addEventListener('change', () => {
+        sandboxSendEmail = emailChk.checked;
+      });
+      const emailChkTxt = doc.createElement('span');
+      emailChkTxt.textContent = 'Gửi kèm email nội bộ [TEST] (chỉ gửi hộp thư nội bộ công ty)';
+      emailChkLbl.append(emailChk, emailChkTxt);
+
+      const unnamedChkLbl = doc.createElement('label');
+      unnamedChkLbl.className = 'ops-gl-checkbox-row';
+      const unnamedChk = doc.createElement('input');
+      unnamedChk.type = 'checkbox';
+      unnamedChk.checked = sandboxUnnamedFallback;
+      unnamedChk.disabled = Boolean(sandboxRunningCase) || sandboxCleanupBusy;
+      unnamedChk.setAttribute('data-field', 'sandbox-unnamed-fallback');
+      unnamedChk.addEventListener('change', () => {
+        sandboxUnnamedFallback = unnamedChk.checked;
+      });
+      const unnamedChkTxt = doc.createElement('span');
+      unnamedChkTxt.textContent = 'Thử ca không xác định tên CTV';
+      unnamedChkLbl.append(unnamedChk, unnamedChkTxt);
+
+      sbCheckRow.append(emailChkLbl, unnamedChkLbl);
+
+      // 6 Case Buttons Grid
+      const sbCasesGrid = doc.createElement('div');
+      sbCasesGrid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-bottom:14px;';
+      sbCasesGrid.setAttribute('data-sandbox-cases-grid', '1');
+
+      for (const spec of PILOT_SANDBOX_CASES) {
+        const cBtn = doc.createElement('button');
+        cBtn.type = 'button';
+        cBtn.className = 'ops-btn ops-btn-outline ops-btn-sm';
+        cBtn.setAttribute('data-action', `sandbox-run-${spec.key}`);
+        cBtn.disabled = Boolean(sandboxRunningCase) || sandboxCleanupBusy;
+        cBtn.textContent = sandboxRunningCase === spec.key ? `Đang chạy: ${spec.shortLabel}...` : spec.label;
+        cBtn.addEventListener('click', () => handleRunPilotSandboxCase(spec.key));
+        sbCasesGrid.appendChild(cBtn);
+      }
+
+      // Main Action Bar: Run All 6 + Cleanup 1-Click
+      const sbActionBar = doc.createElement('div');
+      sbActionBar.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;';
+
+      const runAllBtn = doc.createElement('button');
+      runAllBtn.type = 'button';
+      runAllBtn.className = 'ops-btn ops-btn-primary ops-btn-sm';
+      runAllBtn.setAttribute('data-action', 'sandbox-run-all-6');
+      runAllBtn.disabled = Boolean(sandboxRunningCase) || sandboxCleanupBusy;
+      runAllBtn.textContent = sandboxRunningCase === '__all__' ? 'Đang chạy trọn bộ 6 ca TEST...' : 'Chạy trọn bộ 6 ca TEST';
+      runAllBtn.addEventListener('click', () => handleRunAllPilotSandboxCases());
+
+      const cleanBtn = doc.createElement('button');
+      cleanBtn.type = 'button';
+      cleanBtn.className = 'ops-btn ops-btn-danger ops-btn-sm';
+      cleanBtn.setAttribute('data-action', 'sandbox-cleanup');
+      cleanBtn.disabled = Boolean(sandboxRunningCase) || sandboxCleanupBusy;
+      cleanBtn.textContent = sandboxCleanupBusy ? 'Đang dọn dữ liệu TEST Pilot...' : 'Dọn sạch dữ liệu TEST Pilot';
+      cleanBtn.addEventListener('click', () => handlePilotSandboxCleanup());
+
+      sbActionBar.append(runAllBtn, cleanBtn);
+
+      sbSec.append(sbHead, sbGreenBanner, sbControlsGrid, sbCheckRow, sbCasesGrid, sbActionBar);
+
+      if (sandboxError) {
+        const sbErrBox = doc.createElement('div');
+        sbErrBox.className = 'ops-alert ops-alert-red';
+        sbErrBox.style.marginBottom = '10px';
+        sbErrBox.setAttribute('data-sandbox-error', '1');
+        sbErrBox.textContent = sandboxError;
+        sbSec.appendChild(sbErrBox);
+      } else if (sandboxMessage) {
+        const sbMsgBox = doc.createElement('div');
+        sbMsgBox.className = 'ops-alert ops-alert-blue';
+        sbMsgBox.style.marginBottom = '10px';
+        sbMsgBox.setAttribute('data-sandbox-message', '1');
+        sbMsgBox.textContent = sandboxMessage;
+        sbSec.appendChild(sbMsgBox);
+      }
+
+      // Evidence Results Table
+      if (sandboxResults.length > 0) {
+        const tblWrap = doc.createElement('div');
+        tblWrap.className = 'ops-table-wrap';
+        const tbl = doc.createElement('table');
+        tbl.className = 'ops-table';
+        tbl.style.width = '100%';
+        tbl.setAttribute('data-sandbox-results-table', '1');
+
+        const thead = doc.createElement('thead');
+        const htr = doc.createElement('tr');
+        for (const hCol of [
+          'Ca kiểm thử',
+          'Tiêu đề & Nội dung Push',
+          'Email / Chuông / Đẩy ĐT',
+          'Phiếu thu / Điểm QR / Đối soát'
+        ]) {
+          const th = doc.createElement('th');
+          th.textContent = hCol;
+          htr.appendChild(th);
+        }
+        thead.appendChild(htr);
+        tbl.appendChild(thead);
+
+        const tbody = doc.createElement('tbody');
+        for (const r of sandboxResults) {
+          const tr = doc.createElement('tr');
+          tr.setAttribute('data-sandbox-result-row', String(r.testCase || ''));
+
+          const tdCase = doc.createElement('td');
+          const strongC = doc.createElement('strong');
+          strongC.textContent = r.caseLabel || r.testCase || '—';
+          const envSub = doc.createElement('div');
+          envSub.className = 'ops-help';
+          envSub.textContent = `dataEnv: ${r.dataEnv || 'pilot'} · ${r.target?.email || r.target?.uid || ''}`;
+          tdCase.append(strongC, envSub);
+
+          const tdCopy = doc.createElement('td');
+          const copyTitle = doc.createElement('div');
+          copyTitle.style.fontWeight = '600';
+          copyTitle.textContent = r.pushCopy?.title || '—';
+          const copyBody = doc.createElement('div');
+          copyBody.className = 'ops-help';
+          copyBody.textContent = r.pushCopy?.body || '—';
+          const privLine = doc.createElement('div');
+          privLine.className = 'ops-help';
+          privLine.textContent = r.privacyCheck?.ok === false
+            ? 'Cảnh báo: Phát hiện dữ liệu nhạy cảm'
+            : 'Bảo mật Push: 0 SĐT · 0 NET · 0 lợi nhuận · 0 số dư';
+          tdCopy.append(copyTitle, copyBody, privLine);
+
+          const tdChan = doc.createElement('td');
+          const emailSt = r.emailResult?.sent
+            ? `Email: Đã gửi (${r.emailResult.to || ''})`
+            : `Email: ${r.emailResult?.status || 'Không áp dụng'}`;
+          const bellSt = r.bellResult?.written || r.bellResult?.ok
+            ? 'Chuông: Đã ghi Pilot'
+            : `Chuông: ${r.bellResult?.reason || r.bellResult?.status || 'Bỏ qua'}`;
+          const pushSent = Number(r.webPushResult?.sentCount || 0);
+          const pushSt = pushSent > 0
+            ? `Đẩy ĐT: Đã bắn ${pushSent} thiết bị`
+            : `Đẩy ĐT: 0 (${r.webPushResult?.reason || r.webPushResult?.status || 'Chưa có thiết bị'})`;
+          tdChan.textContent = `${emailSt} | ${bellSt} | ${pushSt}`;
+
+          const tdFin = doc.createElement('td');
+          const finParts = [];
+          if (r.voucherNo) finParts.push(`${r.voucherType || 'PT'}: ${r.voucherNo}`);
+          if (r.amountVnd) finParts.push(formatVndVi(r.amountVnd));
+          if (r.testCase === 'receipt_qr_verified') {
+            finParts.push(r.qrPointIdempotent
+              ? 'Điểm QR: +0 (đã cộng trước đó · tối đa 1/đơn)'
+              : `Điểm QR: +${Number(r.qrPointDelta || 0)}`);
+          } else if (r.testCase === 'receipt_bank_reconciled') {
+            finParts.push('Điểm QR: 0 (CK đã đối soát)');
+          } else if (r.testCase === 'replaced_qr_late_payment') {
+            finParts.push(`Định tuyến: ${r.route || 'PTC'} (${r.reasonCode || ''}) · QR cũ: ${r.legacyBillId || ''}`);
+          } else {
+            finParts.push(`Hồ sơ: ${r.shortCode || r.requestId || '—'}`);
+          }
+          tdFin.textContent = finParts.join(' · ');
+
+          tr.append(tdCase, tdCopy, tdChan, tdFin);
+          tbody.appendChild(tr);
+        }
+        tbl.appendChild(tbody);
+        tblWrap.appendChild(tbl);
+        sbSec.appendChild(tblWrap);
+      }
+
+      root.appendChild(sbSec);
+    }
 
     // ==================== SECTION 0: FOUNDER EMERGENCY KILL-SWITCHES ====================
     const ks = goLiveRes?.killSwitches || cfg?.killSwitches || {
