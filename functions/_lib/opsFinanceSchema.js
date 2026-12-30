@@ -1162,10 +1162,27 @@ export function buildMonthlyMyOrdersExportSpec({
 }
 
 /**
- * v6.8.6 (#7): Parse Accountant confirmed multi-order allocation cell (`TIMESBK0127: 3,000,000\nTIMESBK0227: 5,000,000`).
+ * v6.11.62 (Thẻ 35 M35.11): Standard 3-color row palette for Reconcile 2027 4-tab sheets.
+ */
+export const RECONCILE_2027_ROW_COLORS = Object.freeze({
+  WHITE: '#FFFFFF',
+  RED: '#FCE8E6',
+  GREEN: '#E6F4EA'
+});
+
+/**
+ * v6.8.6 (#7) + v6.11.62 (Thẻ 35 M35.11):
+ * Parse Accountant confirmed single-order or multi-order allocation cell:
+ *   - Single bare code (`TIMESBK4126`) -> `singleCodeImplicit: true`; if `orderRemainingVnd` / `singleCodeRemainingVnd` /
+ *     `remainingAmount` is supplied and `expectedAmount > remaining`, HARD BLOCKS with `SINGLE_CODE_EXCEEDS_REMAINING`
+ *     (Q3=A: "không thay tiền và không tự xuất phiếu khi chưa khớp").
+ *   - Multi-code (`TIMESBK0127: 3,000,000\nTIMESBK0227 = 5,000,000; TIMESBK0327 - 1,000,000`) -> supports `:`, `=`, `-`
+ *     and `;` or newline separators.
+ * Preserves 100% legacy behavior for `v6836` contract tests.
  */
 export function parseMultiOrderAllocationCell(rawCell, opts = {}) {
   const allowPartialSurplus = opts && opts.allowPartialSurplus === true;
+  const allowSingleCodeImplicit = !opts || opts.allowSingleCodeImplicit !== false;
   const text = String(rawCell ?? '').trim();
   if (!text) {
     return allowPartialSurplus
@@ -1173,6 +1190,72 @@ export function parseMultiOrderAllocationCell(rawCell, opts = {}) {
       : { ok: false, allocations: [], totalAllocated: 0, hasDuplicateOrder: false, invalidLines: [], errorCode: 'EMPTY_ALLOCATION_CELL' };
   }
   const lines = text.split(/\r?\n|;/).map((l) => l.trim()).filter(Boolean);
+
+  // M35.11: Single bare order code (no explicit `:amount` / `=amount`) -> implicit full tx amount subject to remaining guard
+  if (allowSingleCodeImplicit && lines.length === 1) {
+    const bareMatch = lines[0].match(/^(TIMES(?:BK|TD|DVL)[A-Z0-9]+)$/i);
+    if (bareMatch) {
+      const orderCode = bareMatch[1].toUpperCase();
+      const expectedAmount = Math.round(Number(opts.expectedAmount || 0));
+      const rawRem = opts.orderRemainingVnd ?? opts.singleCodeRemainingVnd ?? opts.remainingAmount;
+      const hasRemaining = rawRem !== undefined && rawRem !== null && rawRem !== '' && Number.isFinite(Number(rawRem));
+
+      if (hasRemaining) {
+        const remainingAmount = Math.max(0, Math.round(Number(rawRem)));
+        if (expectedAmount > remainingAmount || (expectedAmount > 0 && remainingAmount <= 0)) {
+          const baseErr = {
+            ok: false,
+            singleCodeImplicit: true,
+            orderCode,
+            allocations: [],
+            totalAllocated: 0,
+            expectedAmount,
+            remainingAmount,
+            excessAmount: Math.max(0, expectedAmount - remainingAmount),
+            hasDuplicateOrder: false,
+            invalidLines: [],
+            errorCode: 'SINGLE_CODE_EXCEEDS_REMAINING',
+            rowColorState: 'red'
+          };
+          return allowPartialSurplus
+            ? { ...baseErr, isPartialSurplus: false, surplusAmount: 0 }
+            : baseErr;
+        }
+        const matchedAmount = expectedAmount > 0 ? expectedAmount : remainingAmount;
+        const baseOk = {
+          ok: true,
+          singleCodeImplicit: true,
+          orderCode,
+          allocations: [{ orderCode, amount: matchedAmount, rawLine: lines[0], implicitAmount: true }],
+          totalAllocated: matchedAmount,
+          remainingAmount,
+          hasDuplicateOrder: false,
+          invalidLines: [],
+          errorCode: ''
+        };
+        return allowPartialSurplus
+          ? { ...baseOk, isPartialSurplus: false, surplusAmount: 0, rowColorState: 'white' }
+          : baseOk;
+      }
+
+      const implicitAmount = expectedAmount > 0 ? expectedAmount : null;
+      const basePendingRem = {
+        ok: true,
+        singleCodeImplicit: true,
+        needsOrderRemainingCheck: true,
+        orderCode,
+        allocations: [{ orderCode, amount: implicitAmount, rawLine: lines[0], implicitAmount: true }],
+        totalAllocated: implicitAmount || 0,
+        hasDuplicateOrder: false,
+        invalidLines: [],
+        errorCode: ''
+      };
+      return allowPartialSurplus
+        ? { ...basePendingRem, isPartialSurplus: false, surplusAmount: 0, rowColorState: 'white' }
+        : basePendingRem;
+    }
+  }
+
   const allocations = [];
   const invalidLines = [];
   const seen = new Set();
@@ -1267,6 +1350,17 @@ export function parseMultiOrderAllocationCell(rawCell, opts = {}) {
     return { ok: false, allocations, totalAllocated, hasDuplicateOrder, invalidLines, errorCode: 'ALLOCATION_SUM_MISMATCH' };
   }
   return { ok: true, allocations, totalAllocated, hasDuplicateOrder: false, invalidLines: [], errorCode: '' };
+}
+
+/**
+ * Convenience wrapper for Reconcile 2027 2-way sync (always enables singleCodeImplicit & allowPartialSurplus).
+ */
+export function parseReconcile2027AllocationCell(rawCell, opts = {}) {
+  return parseMultiOrderAllocationCell(rawCell, {
+    allowPartialSurplus: true,
+    allowSingleCodeImplicit: true,
+    ...(opts && typeof opts === 'object' ? opts : {})
+  });
 }
 
 /**
@@ -1721,6 +1815,116 @@ export function normalizeReconcile2027Category(raw) {
   return RECONCILE_2027_CATEGORY_LOOKUP.get(norm) || null;
 }
 
+export const VOUCHER_ORDER_RECEIPT_CATEGORY_ID = 'THU_TIEN_DON';
+export const VOUCHER_ORDER_RECEIPT_CATEGORY_LABEL = 'Thu tiền đơn';
+
+/**
+ * v6.11.62 (Thẻ 35 M35.19): Classify any of the 30 Reconcile 2027 categories (plus 'Thu tiền đơn')
+ * into direction bucket: 'IN' (Phiếu thu), 'OUT' (Phiếu chi), 'BOTH' (2 chiều), or ''.
+ */
+export function classifyReconcile2027CategoryDirection(rawCategory) {
+  const normRaw = normalizeAsciiLookupKey(
+    rawCategory && typeof rawCategory === 'object' ? (rawCategory.id || rawCategory.label || '') : rawCategory
+  );
+  if (normRaw === 'thu tien don' || normRaw === 'thu_tien_don' || normRaw === 'order_receipt') {
+    return 'IN';
+  }
+  const cat = normalizeReconcile2027Category(rawCategory);
+  if (!cat || !Array.isArray(cat.directions) || cat.directions.length === 0) return '';
+  const hasIn = cat.directions.includes(BANK_TX_DIRECTIONS.IN);
+  const hasOut = cat.directions.includes(BANK_TX_DIRECTIONS.OUT);
+  if (hasIn && hasOut) return 'BOTH';
+  if (hasIn) return 'IN';
+  if (hasOut) return 'OUT';
+  return '';
+}
+
+/**
+ * v6.11.62 (Thẻ 35 M35.19): Build exact dropdown options for 'Loại thu' (PT) or 'Loại chi' (PC)
+ * preserving the exact 30 original category labels.
+ */
+export function getVoucherCategoryFilterOptions(voucherType = 'PT') {
+  const vt = String(voucherType || '').trim().toUpperCase();
+  const isIn = vt === 'PT' || vt === 'IN' || vt === 'RECEIPT' || vt === 'THU';
+  const isOut = vt === 'PC' || vt === 'OUT' || vt === 'PAYMENT' || vt === 'CHI';
+  const out = [];
+  if (isIn || (!isIn && !isOut)) {
+    out.push({
+      id: VOUCHER_ORDER_RECEIPT_CATEGORY_ID,
+      label: VOUCHER_ORDER_RECEIPT_CATEGORY_LABEL,
+      directionMode: 'IN',
+      directions: ['IN'],
+      isOrderReceipt: true
+    });
+  }
+  for (const cat of RECONCILE_2027_CATEGORIES_30) {
+    const dirMode = classifyReconcile2027CategoryDirection(cat);
+    if (isIn && !cat.directions.includes(BANK_TX_DIRECTIONS.IN)) continue;
+    if (isOut && !cat.directions.includes(BANK_TX_DIRECTIONS.OUT)) continue;
+    out.push({
+      id: cat.id,
+      label: cat.label,
+      directionMode: dirMode,
+      directions: [...cat.directions],
+      isOrderReceipt: false
+    });
+  }
+  return out;
+}
+
+/**
+ * v6.11.62 (Thẻ 35 M35.19): Direction-aware voucher category filter matcher.
+ * Ensures dual-direction categories (BOTH) strictly match IN on PT tab and OUT on PC tab.
+ */
+export function matchesVoucherCategoryFilter(voucher, filterValue, voucherType = '') {
+  const rawFilter = String(filterValue || '').trim();
+  if (!rawFilter || rawFilter.toUpperCase() === 'ALL' || normalizeAsciiLookupKey(rawFilter) === 'tat ca') {
+    return true;
+  }
+  if (!voucher || typeof voucher !== 'object') return false;
+
+  const vType = String(voucher.voucherType || voucher.type || voucherType || '').trim().toUpperCase();
+  const vDir = String(voucher.direction || '').trim().toUpperCase()
+    || (vType === 'PT' || vType === 'PTC' ? 'IN' : (vType === 'PC' ? 'OUT' : ''));
+  const expectedDir = (() => {
+    const vt = String(voucherType || '').trim().toUpperCase();
+    if (vt === 'PT' || vt === 'IN') return 'IN';
+    if (vt === 'PC' || vt === 'OUT') return 'OUT';
+    return '';
+  })();
+  if (expectedDir && vDir && vDir !== expectedDir) return false;
+
+  const normFilter = normalizeAsciiLookupKey(rawFilter);
+  if (normFilter === 'thu tien don' || normFilter === 'thu_tien_don' || rawFilter.toUpperCase() === VOUCHER_ORDER_RECEIPT_CATEGORY_ID) {
+    if (vDir && vDir !== 'IN') return false;
+    const catCandidate = normalizeReconcile2027Category(
+      voucher.reconcileCategory30 || voucher.category30 || voucher.categoryLabel || voucher.category || ''
+    );
+    if (catCandidate) return false;
+    const hasOrder = Boolean(String(voucher.orderCode || '').trim())
+      || (Array.isArray(voucher.orderAllocations) && voucher.orderAllocations.length > 0)
+      || String(voucher.businessCategory || '').trim().toUpperCase() === BUSINESS_CATEGORIES.ORDER_RECEIPT
+      || normalizeAsciiLookupKey(voucher.categoryLabel || voucher.category || '') === 'thu tien don';
+    return hasOrder;
+  }
+
+  const targetCat = normalizeReconcile2027Category(rawFilter);
+  if (!targetCat) return false;
+  if (expectedDir && !targetCat.directions.includes(expectedDir)) return false;
+
+  const voucherCat = normalizeReconcile2027Category(
+    voucher.reconcileCategory30
+    || voucher.category30
+    || voucher.reconcile2027Category
+    || voucher.categoryLabel
+    || voucher.businessCategoryLabel
+    || voucher.category
+    || ''
+  );
+  if (!voucherCat) return false;
+  return voucherCat.id === targetCat.id;
+}
+
 function normalizeReconcileDirection(raw) {
   const u = normalizeAsciiLookupKey(raw).toUpperCase();
   if (u === 'IN' || u === 'THU' || u === 'CREDIT') return BANK_TX_DIRECTIONS.IN;
@@ -1996,16 +2200,71 @@ const RESERVE_FUND_CODE_LOOKUP = (() => {
   return map;
 })();
 
-export function normalizeReserveFundCode(raw) {
+export const DYNAMIC_RESERVE_FUND_CODE_REGEX = /^DP-[A-Z0-9][A-Z0-9_-]{1,39}$/;
+
+export function isValidDynamicReserveFundCode(raw) {
+  const clean = String(raw ?? '').trim().toUpperCase().replace(/\s+/g, '-');
+  return DYNAMIC_RESERVE_FUND_CODE_REGEX.test(clean);
+}
+
+/**
+ * v6.11.62 (Thẻ 35 M35.18): Generate a unique canonical `DP-<SLUG>` code from a Vietnamese/Latin fund name.
+ */
+export function generateReserveFundCodeFromName(name = '', existingCodes = []) {
+  const existingSet = new Set(RESERVE_FUND_CODES_5.map((x) => x.code));
+  for (const c of (Array.isArray(existingCodes) ? existingCodes : [])) {
+    const norm = String(c && typeof c === 'object' ? (c.code || '') : (c || '')).trim().toUpperCase();
+    if (norm) existingSet.add(norm);
+  }
+  let slug = String(name ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/-{2,}/g, '-');
+  if (slug.startsWith('DP-')) slug = slug.slice(3).replace(/^-+/, '');
+  if (!slug || slug.length < 2) slug = 'QUY-MOI';
+  if (slug.length > 28) slug = slug.slice(0, 28).replace(/-+$/, '');
+  const baseCode = `DP-${slug}`;
+  if (!existingSet.has(baseCode)) return baseCode;
+  for (let i = 2; i <= 999; i += 1) {
+    const suffix = `-${i}`;
+    const candidate = `DP-${slug.slice(0, Math.max(2, 34 - suffix.length)).replace(/-+$/, '')}${suffix}`;
+    if (!existingSet.has(candidate)) return candidate;
+  }
+  return `DP-QUY-${Date.now().toString(36).toUpperCase()}`;
+}
+
+/**
+ * Normalize a reserve fund code.
+ * - Default (1-arg legacy mode): strictly matches the 5 built-in codes (`DP-DULICH..DP-KHAC`), preserving 100% v6.8.36 contract.
+ * - Opt-in dynamic mode (`opts.allowDynamic === true` or `Array.isArray(opts.allowedCodes)`):
+ *   also accepts any valid dynamic `DP-[A-Z0-9_-]+` code (M35.18).
+ */
+export function normalizeReserveFundCode(raw, opts = {}) {
   if (raw && typeof raw === 'object') {
-    return normalizeReserveFundCode(raw.code || raw.reserveFundCode || raw.fundCode || raw.label || '');
+    return normalizeReserveFundCode(raw.code || raw.reserveFundCode || raw.fundCode || raw.label || '', opts);
   }
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return '';
   const direct = RESERVE_FUND_CODE_LOOKUP.get(trimmed.toLowerCase());
   if (direct) return direct;
   const norm = normalizeAsciiLookupKey(trimmed);
-  return RESERVE_FUND_CODE_LOOKUP.get(norm) || '';
+  const builtin = RESERVE_FUND_CODE_LOOKUP.get(norm);
+  if (builtin) return builtin;
+
+  const allowDynamic = Boolean(opts && opts.allowDynamic === true);
+  const allowedList = Array.isArray(opts?.allowedCodes) ? opts.allowedCodes : null;
+  if (!allowDynamic && !allowedList) return '';
+
+  const candidate = trimmed.toUpperCase().replace(/\s+/g, '-');
+  const canonicalDynamic = candidate.startsWith('DP_') ? `DP-${candidate.slice(3)}` : candidate;
+  if (!DYNAMIC_RESERVE_FUND_CODE_REGEX.test(canonicalDynamic)) return '';
+  if (allowDynamic) return canonicalDynamic;
+  const allowedSet = new Set(allowedList.map((c) => String(c || '').trim().toUpperCase()));
+  return allowedSet.has(canonicalDynamic) ? canonicalDynamic : '';
 }
 
 function parseTargetMonthParts(targetMonth = '', explicitMonth = null) {
@@ -2033,23 +2292,58 @@ function parseTxYearMonth(rawPeriod = '') {
 
 export function computeReserveFundSummary(budgets = [], actualTxRows = [], targetMonth = '', options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
+  const allowDynamic = opts.allowDynamic === true || (Array.isArray(opts.catalog) && opts.catalog.length > 0);
+  const codeOpts = allowDynamic ? { allowDynamic: true } : {};
   const { cleanTargetMonth, targetYear, selectedMonth } = parseTargetMonthParts(targetMonth, opts.month);
-  const byCode = {};
+  const catalogList = [];
+  const catalogSeen = new Set();
   for (const def of RESERVE_FUND_CODES_5) {
-    byCode[def.code] = {
-      code: def.code,
-      label: def.label,
-      budgetConfigured: false,
-      annualBudget: null,
-      monthlyAccrual: null,
-      accruedYtd: null,
-      accruedToDate: null,
-      plannedBudget: 0,
-      actualIn: 0,
-      actualOut: 0,
-      actualNetSpend: 0,
-      remainingBudget: null
-    };
+    catalogList.push({ code: def.code, label: def.label });
+    catalogSeen.add(def.code);
+  }
+  if (Array.isArray(opts.catalog)) {
+    for (const c of opts.catalog) {
+      if (!c || typeof c !== 'object') continue;
+      const code = normalizeReserveFundCode(c.code || c.fundCode || '', { allowDynamic: true });
+      if (!code) continue;
+      if (catalogSeen.has(code)) {
+        const hit = catalogList.find((x) => x.code === code);
+        if (hit && c.label) hit.label = sanitizeOpsText(c.label, 80);
+      } else {
+        catalogList.push({ code, label: sanitizeOpsText(c.label || code, 80) });
+        catalogSeen.add(code);
+      }
+    }
+  }
+  const byCode = {};
+  const ensureCodeBucket = (code, label = '') => {
+    if (!code) return null;
+    if (!byCode[code]) {
+      const def = catalogList.find((x) => x.code === code);
+      if (!def) {
+        if (!allowDynamic) return null;
+        catalogList.push({ code, label: sanitizeOpsText(label || code, 80) });
+        catalogSeen.add(code);
+      }
+      byCode[code] = {
+        code,
+        label: sanitizeOpsText(label || def?.label || code, 80),
+        budgetConfigured: false,
+        annualBudget: null,
+        monthlyAccrual: null,
+        accruedYtd: null,
+        accruedToDate: null,
+        plannedBudget: 0,
+        actualIn: 0,
+        actualOut: 0,
+        actualNetSpend: 0,
+        remainingBudget: null
+      };
+    }
+    return byCode[code];
+  };
+  for (const def of catalogList) {
+    ensureCodeBucket(def.code, def.label);
   }
 
   let hasAnnualBudgetMode = opts.cumulative === true || opts.ytd === true;
@@ -2061,43 +2355,44 @@ export function computeReserveFundSummary(budgets = [], actualTxRows = [], targe
     return p.slice(0, cleanTargetMonth.length) === cleanTargetMonth;
   };
 
-  const ingestBudgetEntry = (code, rawAnnual, rawPlanned, period = '') => {
-    if (!code || !byCode[code]) return;
+  const ingestBudgetEntry = (code, rawAnnual, rawPlanned, period = '', label = '') => {
+    const bucket = ensureCodeBucket(code, label);
+    if (!bucket) return;
     if (rawAnnual !== null && rawAnnual !== undefined && String(rawAnnual).trim() !== '') {
       const annualAmt = Math.round(Number(rawAnnual) || 0);
       if (annualAmt > 0) {
         hasAnnualBudgetMode = true;
-        byCode[code].budgetConfigured = true;
-        byCode[code].annualBudget = (byCode[code].annualBudget || 0) + annualAmt;
-        byCode[code].plannedBudget += annualAmt;
+        bucket.budgetConfigured = true;
+        bucket.annualBudget = (bucket.annualBudget || 0) + annualAmt;
+        bucket.plannedBudget += annualAmt;
         return;
       }
     }
     if (cleanTargetMonth && period && !matchesExactPeriod(period)) return;
     if (rawPlanned === null || rawPlanned === undefined || String(rawPlanned).trim() === '') return;
     const amt = Math.max(0, Math.round(Number(rawPlanned) || 0));
-    byCode[code].budgetConfigured = true;
-    byCode[code].plannedBudget += amt;
+    bucket.budgetConfigured = true;
+    bucket.plannedBudget += amt;
   };
 
   if (Array.isArray(budgets)) {
     for (const b of budgets) {
       if (!b || typeof b !== 'object') continue;
-      const code = normalizeReserveFundCode(b.code || b.reserveFundCode || b.fundCode || '');
+      const code = normalizeReserveFundCode(b.code || b.reserveFundCode || b.fundCode || '', codeOpts);
       const period = b.ym || b.month || b.period || '';
       const rawAnnual = b.annualBudget ?? b.yearlyBudget ?? b.nganSachNam;
       const rawPlanned = b.plannedBudget ?? b.budgetAmount ?? b.accrualAmount ?? b.monthlyBudget ?? b.amount;
-      ingestBudgetEntry(code, rawAnnual, rawPlanned, period);
+      ingestBudgetEntry(code, rawAnnual, rawPlanned, period, b.label || '');
     }
   } else if (budgets && typeof budgets === 'object') {
     for (const [k, v] of Object.entries(budgets)) {
-      const code = normalizeReserveFundCode(k);
+      const code = normalizeReserveFundCode(k, codeOpts);
       const isObj = Boolean(v && typeof v === 'object');
       const rawAnnual = isObj ? (v.annualBudget ?? v.yearlyBudget ?? v.nganSachNam) : null;
       const rawPlanned = isObj
         ? (v.plannedBudget ?? v.budgetAmount ?? v.accrualAmount ?? v.monthlyBudget ?? v.amount)
         : v;
-      ingestBudgetEntry(code, rawAnnual, rawPlanned, isObj ? (v.ym || v.month || v.period || '') : '');
+      ingestBudgetEntry(code, rawAnnual, rawPlanned, isObj ? (v.ym || v.month || v.period || '') : '', isObj ? (v.label || '') : '');
     }
   }
 
@@ -2122,14 +2417,15 @@ export function computeReserveFundSummary(budgets = [], actualTxRows = [], targe
       ? tx.splits
       : [{ code: tx.reserveFundCode || tx.fundCode || tx.code || '', amount: tx.amountVnd ?? tx.amount ?? 0 }];
     for (const sp of splitList) {
-      const code = normalizeReserveFundCode(sp.code || sp.reserveFundCode || sp.fundCode || '');
-      if (!code || !byCode[code]) continue;
+      const code = normalizeReserveFundCode(sp.code || sp.reserveFundCode || sp.fundCode || '', codeOpts);
+      const bucket = ensureCodeBucket(code);
+      if (!bucket) continue;
       const amt = Math.max(0, Math.round(Number(sp.amountVnd ?? sp.amount) || 0));
       if (amt <= 0) continue;
       if (dir === BANK_TX_DIRECTIONS.IN) {
-        byCode[code].actualIn += amt;
+        bucket.actualIn += amt;
       } else {
-        byCode[code].actualOut += amt;
+        bucket.actualOut += amt;
       }
     }
   }
@@ -2143,7 +2439,7 @@ export function computeReserveFundSummary(budgets = [], actualTxRows = [], targe
   let totalRemainingBudget = 0;
   let unbudgetedActualSpendVnd = 0;
 
-  const items = RESERVE_FUND_CODES_5.map((def) => {
+  const items = catalogList.map((def) => {
     const rec = byCode[def.code];
     rec.actualNetSpend = rec.actualOut - rec.actualIn;
     if (rec.budgetConfigured) {
@@ -2201,7 +2497,7 @@ export function computeReserveFundSummary(budgets = [], actualTxRows = [], targe
   };
 }
 
-export function validateReserveFundSplit(totalAmount, splits = []) {
+export function validateReserveFundSplit(totalAmount, splits = [], options = {}) {
   const expectedTotal = Math.round(Number(totalAmount) || 0);
   if (!Number.isSafeInteger(expectedTotal) || expectedTotal <= 0) {
     return {
@@ -2238,7 +2534,7 @@ export function validateReserveFundSplit(totalAmount, splits = []) {
         splits: normalizedSplits
       };
     }
-    const code = normalizeReserveFundCode(item.code || item.reserveFundCode || item.fundCode || '');
+    const code = normalizeReserveFundCode(item.code || item.reserveFundCode || item.fundCode || '', options);
     if (!code) {
       return {
         ok: false,

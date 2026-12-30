@@ -2176,4 +2176,48 @@ export class OpsClient {
       body: { action: 'pilot_sandbox_cleanup', ...p }
     });
   }
+
+  // v6.11.62 (Thẻ 35 Wave 0): Reserve Fund 2027 2-way CRUD, Commission 2027 Auto-Sync & Reconcile 2027 4-Tab Sync
+  saveReserveFund2027(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const reqKey = String(p.clientRequestId || p.idempotencyKey || '').trim()
+      || `rf27save_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-reports', {
+      method: 'POST',
+      body: {
+        action: 'save_reserve_fund_2027',
+        clientRequestId: reqKey,
+        idempotencyKey: reqKey,
+        ...p
+      }
+    });
+  }
+  createReserveFund2027(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    const reqKey = String(p.clientRequestId || p.idempotencyKey || '').trim()
+      || `rf27new_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return this._request('/api/ops-reports', {
+      method: 'POST',
+      body: {
+        action: 'create_reserve_fund_2027',
+        clientRequestId: reqKey,
+        idempotencyKey: reqKey,
+        ...p
+      }
+    });
+  }
+  syncCommissionPolicies2027(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-commissions', {
+      method: 'POST',
+      body: { action: 'sync_commission_policies_2027', ...p }
+    });
+  }
+  syncReconcile2027Sheet(payload = {}) {
+    const p = payload && typeof payload === 'object' ? { ...payload } : {};
+    return this._request('/api/ops-reconcile', {
+      method: 'POST',
+      body: { action: 'sync_reconcile_2027_sheet', ...p }
+    });
+  }
 }

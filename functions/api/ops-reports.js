@@ -86,6 +86,8 @@ import {
   getGoogleSheetsDriveSaToken,
   acquireOpsLeaseLockInTx,
   FORBIDDEN_TEMPLATE_SHEET_IDS,
+  ALWAYS_FORBIDDEN_SHEET_IDS,
+  RECONCILE_2027_BRIDGE_SHEET_ID,
   assertNotForbiddenTemplateSheet,
   resolveSalesExportRootFolderId
 } from '../_lib/opsFirestore.js';
@@ -127,7 +129,10 @@ import {
   normalizeFundAccountGroupFilter,
   resolveStatementTxDateIso,
   isVerifiedBankCashVoucher,
-  deepStripRestrictedFieldsForTaxAccountant
+  deepStripRestrictedFieldsForTaxAccountant,
+  normalizeReserveFundCode,
+  generateReserveFundCodeFromName,
+  isValidDynamicReserveFundCode
 } from '../_lib/opsFinanceSchema.js';
 import { buildTaxDashboardOverview } from '../_lib/opsTaxReportCore.js';
 import {
@@ -137,10 +142,13 @@ import {
   CASHFLOW_KPI_ROW68_HEADER_ROW,
   CASHFLOW_KPI_ROW68_FIRST_DATA_ROW,
   CASHFLOW_KPI_ROW68_READ_RANGE,
+  CASHFLOW_KPI_ROW68_CANONICAL_AY_RANGE,
+  CASHFLOW_KPI_CACHE_VERSION,
   FORBIDDEN_CASHFLOW_MUTATION_COLS,
   WEB_KPI_SYNC_TAB_NAME,
   buildKpiCompositeKey,
   shouldUseCashflowKpiSource,
+  shouldUseCashflowKpiReadSource,
   isLegacyKpiOverwriteBlocked,
   parseCashflowKpiSheetRows,
   mergeKpiTargetsPreservingFounderEdits,
@@ -151,9 +159,16 @@ import {
 } from '../_lib/kpiSheetSync.js';
 import { normalizeCanonicalStaffId } from '../_lib/staffIdentityMapping.js';
 import {
+  RESERVE_FUND_2027_COLLECTION,
   RESERVE_FUND_2027_SHEET_SCOPE,
+  RESERVE_FUND_2027_SHEET_WRITE_SCOPE,
+  clearReserveFund2027CacheForTest,
   computeReserveFund2027Report,
-  loadReserveFund2027BudgetsReadThrough
+  computeReserveFundMonthlySchedule,
+  isDefaultReserveFundCode,
+  loadReserveFund2027BudgetsReadThrough,
+  resolveReserveFundSheetDrift,
+  syncReserveFund2027ToGoogleSheet
 } from '../_lib/reserveFund2027Engine.js';
 
 const KPI_NO_STORE_HEADERS = Object.freeze({
@@ -342,20 +357,26 @@ async function containsForbiddenPriceSheet(value, depth = 0) {
   return false;
 }
 
-function containsForbiddenTemplateSheet(value, depth = 0) {
+function containsForbiddenTemplateSheet(value, depth = 0, env = null, allowBridgeSheet = false) {
   if (value === null || value === undefined || depth > 6) return false;
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (!trimmed) return false;
-    return FORBIDDEN_TEMPLATE_SHEET_IDS.some((id) => trimmed.includes(id));
+    if (ALWAYS_FORBIDDEN_SHEET_IDS.some((id) => trimmed.includes(id))) return true;
+    const bridgeAllowed = allowBridgeSheet === true
+      && String(env?.RECONCILE_2027_SHEET_ID || '').trim() === RECONCILE_2027_BRIDGE_SHEET_ID;
+    return FORBIDDEN_TEMPLATE_SHEET_IDS.some((id) => {
+      if (bridgeAllowed && id === RECONCILE_2027_BRIDGE_SHEET_ID) return false;
+      return trimmed.includes(id);
+    });
   }
   if (Array.isArray(value)) {
-    return value.some((item) => containsForbiddenTemplateSheet(item, depth + 1));
+    return value.some((item) => containsForbiddenTemplateSheet(item, depth + 1, env, allowBridgeSheet));
   }
   if (typeof value === 'object') {
     for (const [k, v] of Object.entries(value)) {
-      if (containsForbiddenTemplateSheet(k, depth + 1)) return true;
-      if (containsForbiddenTemplateSheet(v, depth + 1)) return true;
+      if (containsForbiddenTemplateSheet(k, depth + 1, env, allowBridgeSheet)) return true;
+      if (containsForbiddenTemplateSheet(v, depth + 1, env, allowBridgeSheet)) return true;
     }
   }
   return false;
@@ -2250,18 +2271,43 @@ async function readCashflowRow68LiveSheet({
   }
 
   const tabTitle = String(targetSheet.properties.title);
-  const readRange = `'${tabTitle.replace(/'/g, "''")}'!${CASHFLOW_KPI_ROW68_READ_RANGE}`;
-  const readUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CASHFLOW_2026_2027_SHEET_ID)}/values/${encodeURIComponent(readRange)}?valueRenderOption=${encodeURIComponent(valueRenderOption)}`;
-  const res = await fetcher(readUrl, {
+  const safeTabPrefix = `'${tabTitle.replace(/'/g, "''")}'`;
+  const readRange = `${safeTabPrefix}!${CASHFLOW_KPI_ROW68_READ_RANGE}`;
+  const ayRange = `${safeTabPrefix}!${CASHFLOW_KPI_ROW68_CANONICAL_AY_RANGE}`;
+
+  // M35.13: Prefer values:batchGet for 6 columns (A68:E2500 + AY68:AY2500), with safe fallback to single-range GET
+  let rawValues = [];
+  let rawAyValues = null;
+  let usedBatchGet = false;
+
+  const batchUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CASHFLOW_2026_2027_SHEET_ID)}/values:batchGet`
+    + `?ranges=${encodeURIComponent(readRange)}&ranges=${encodeURIComponent(ayRange)}&valueRenderOption=${encodeURIComponent(valueRenderOption)}`;
+  const batchRes = await fetcher(batchUrl, {
     method: 'GET',
     headers: { Authorization: `Bearer ${googleToken}` }
   });
-  if (!res.ok) {
-    return { ok: false, httpStatus: res.status, errorCode: `CASHFLOW_READ_${res.status}`, tabTitle };
+  if (batchRes && batchRes.ok) {
+    const batchJson = await batchRes.json().catch(() => ({}));
+    if (Array.isArray(batchJson?.valueRanges)) {
+      usedBatchGet = true;
+      rawValues = Array.isArray(batchJson.valueRanges[0]?.values) ? batchJson.valueRanges[0].values : [];
+      rawAyValues = Array.isArray(batchJson.valueRanges[1]?.values) ? batchJson.valueRanges[1].values : [];
+    }
   }
 
-  const valJson = await res.json().catch(() => ({}));
-  const rawValues = Array.isArray(valJson?.values) ? valJson.values : [];
+  if (!usedBatchGet) {
+    const readUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CASHFLOW_2026_2027_SHEET_ID)}/values/${encodeURIComponent(readRange)}?valueRenderOption=${encodeURIComponent(valueRenderOption)}`;
+    const res = await fetcher(readUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${googleToken}` }
+    });
+    if (!res.ok) {
+      return { ok: false, httpStatus: res.status, errorCode: `CASHFLOW_READ_${res.status}`, tabTitle };
+    }
+    const valJson = await res.json().catch(() => ({}));
+    rawValues = Array.isArray(valJson?.values) ? valJson.values : [];
+  }
+
   const normalizedValues = rawValues.map((row) => {
     if (!Array.isArray(row) || row.length === 0) return row;
     const copy = [...row];
@@ -2274,14 +2320,19 @@ async function readCashflowRow68LiveSheet({
     headerHintRow: CASHFLOW_KPI_ROW68_HEADER_ROW,
     startRowNumber: CASHFLOW_KPI_ROW68_HEADER_ROW,
     sheetId: CASHFLOW_2026_2027_SHEET_ID,
-    gid: CASHFLOW_KPI_TAB_GID
+    gid: CASHFLOW_KPI_TAB_GID,
+    includeDec2026: true,
+    canonicalStaffIdColValues: rawAyValues
   });
 
   return {
     ok: true,
     tabTitle,
     readRange,
+    ayRange,
+    usedBatchGet,
     rawValues,
+    rawAyValues,
     parsed
   };
 }
@@ -2306,7 +2357,7 @@ export async function maybeRunLazyBackgroundKpiSync({
   fetcher,
   sheetIdOverride = ''
 }) {
-  const useCashflow2027 = shouldUseCashflowKpiSource(requestedYm);
+  const useCashflow2027 = shouldUseCashflowKpiReadSource(requestedYm);
   const metaDocId = cleanOpsDocId(
     useCashflow2027 ? `kpi_bg_sync_meta_cf2027_${targetEnv}` : `kpi_bg_sync_meta_${targetEnv}`,
     64
@@ -2322,6 +2373,8 @@ export async function maybeRunLazyBackgroundKpiSync({
     sheetId: kpiSheetId,
     gid: useCashflow2027 ? CASHFLOW_KPI_TAB_GID : '',
     readRange: useCashflow2027 ? CASHFLOW_KPI_ROW68_READ_RANGE : KPI_SHEET_READ_RANGE,
+    canonicalAyRange: useCashflow2027 ? CASHFLOW_KPI_ROW68_CANONICAL_AY_RANGE : '',
+    cacheVersion: useCashflow2027 ? CASHFLOW_KPI_CACHE_VERSION : '',
     syncedMonthsCount: 0,
     rejectedCount: 0,
     blockedLegacy2027Count: 0,
@@ -2356,13 +2409,16 @@ export async function maybeRunLazyBackgroundKpiSync({
   const nowIso = new Date(nowMs).toISOString();
   const lastSuccessMs = Number(metaDoc?.lastSyncedAtMs) || Date.parse(metaDoc?.lastSyncedAt || '') || 0;
   const lastErrorMs = Number(metaDoc?.lastErrorAtMs) || Date.parse(metaDoc?.lastErrorAt || '') || 0;
+  const needsDec2026AyCacheRefresh = useCashflow2027
+    && requestedYm === '2026-12'
+    && String(metaDoc?.cacheVersion || '') !== CASHFLOW_KPI_CACHE_VERSION;
 
-  if (lastSuccessMs > 0 && (nowMs - lastSuccessMs) < KPI_BG_SYNC_TTL_MS) {
+  if (!needsDec2026AyCacheRefresh && lastSuccessMs > 0 && (nowMs - lastSuccessMs) < KPI_BG_SYNC_TTL_MS) {
     bgSync.status = 'skipped_ttl';
     bgSync.skippedByTtl = true;
     return { kpiDoc: initialKpiDoc, bgSync };
   }
-  if (lastErrorMs > 0 && (nowMs - lastErrorMs) < KPI_BG_SYNC_ERROR_COOLDOWN_MS) {
+  if (!needsDec2026AyCacheRefresh && lastErrorMs > 0 && (nowMs - lastErrorMs) < KPI_BG_SYNC_ERROR_COOLDOWN_MS) {
     bgSync.status = 'skipped_cooldown';
     bgSync.skippedByCooldown = true;
     return { kpiDoc: initialKpiDoc, bgSync };
@@ -2395,9 +2451,9 @@ export async function maybeRunLazyBackgroundKpiSync({
   try {
     const googleToken = await getGoogleSheetsDriveSaToken(env, fetcher);
 
-    /* ---------- BRANCH 1: >= 2027-01 CASHFLOW 2026-2027 SHEET (gid=2026102601, A68:E2500, 2-Way Reconcile) ---------- */
+    /* ---------- BRANCH 1: >= 2026-12 CASHFLOW 2026-2027 SHEET (gid=2026102601, A68:E2500 + AY68:AY2500) ---------- */
     if (useCashflow2027) {
-      const targetYear = Math.max(2027, Number(String(requestedYm || '').slice(0, 4)) || 2027);
+      const targetYear = Math.max(2026, Number(String(requestedYm || '').slice(0, 4)) || 2027);
       const liveSheet = await readCashflowRow68LiveSheet({
         googleToken,
         fetcher,
@@ -2413,7 +2469,11 @@ export async function maybeRunLazyBackgroundKpiSync({
       }
 
       const rawValues = liveSheet.rawValues;
-      const contentSha256 = await sha256HexEdge(JSON.stringify(rawValues));
+      const contentSha256 = await sha256HexEdge(JSON.stringify({
+        v: CASHFLOW_KPI_CACHE_VERSION,
+        ae: rawValues,
+        ay: liveSheet.rawAyValues || []
+      }));
 
       if (metaDoc?.lastContentSha256 && metaDoc.lastContentSha256 === contentSha256) {
         await fsPatchDoc(
@@ -2427,6 +2487,7 @@ export async function maybeRunLazyBackgroundKpiSync({
             sheetId: CASHFLOW_2026_2027_SHEET_ID,
             gid: CASHFLOW_KPI_TAB_GID,
             tabTitle: liveSheet.tabTitle,
+            cacheVersion: CASHFLOW_KPI_CACHE_VERSION,
             lastSyncedAt: nowIso,
             lastSyncedAtMs: nowMs,
             lastContentSha256: contentSha256,
@@ -2453,7 +2514,7 @@ export async function maybeRunLazyBackgroundKpiSync({
       const candidateMonthsSet = new Set([
         ...Object.keys(parsed.monthsByYm || {}),
         ...Object.keys(parsed.monthsByCompositeKey || {})
-      ].filter((m) => shouldUseCashflowKpiSource(m)));
+      ].filter((m) => shouldUseCashflowKpiReadSource(m)));
       const candidateMonths = Array.from(candidateMonthsSet).sort();
 
       const existingRawDocsByYm = {};
@@ -2477,7 +2538,7 @@ export async function maybeRunLazyBackgroundKpiSync({
       const skippedPre2027 = (parsed.skippedPre2027Rows || []).map((r) => r.ym);
 
       for (const m of candidateMonths) {
-        if (!shouldUseCashflowKpiSource(m)) continue;
+        if (!shouldUseCashflowKpiReadSource(m)) continue;
         const prevDoc = existingRawDocsByYm[m] || {};
         if (prevDoc.manualOverride === true || prevDoc.editedByFounder === true) {
           skippedManualOverrides.push({ ym: m, staffId: '*', reason: 'MONTH_MANUAL_OVERRIDE' });
@@ -2490,7 +2551,7 @@ export async function maybeRunLazyBackgroundKpiSync({
           { targets: localTargets, targetsByCompositeKey: localTargetsByCompositeKey },
           parsed,
           m,
-          { nowIso }
+          { nowIso, includeDec2026: true }
         );
 
         if (recResult.errorCode === 'KPI_SHEET_DUPLICATE_KEY') {
@@ -2550,6 +2611,7 @@ export async function maybeRunLazyBackgroundKpiSync({
           gid: CASHFLOW_KPI_TAB_GID,
           tabTitle: liveSheet.tabTitle,
           tableFormat: parsed.tableFormat,
+          cacheVersion: CASHFLOW_KPI_CACHE_VERSION,
           lastSyncedAt: nowIso,
           lastSyncedAtMs: nowMs,
           lastContentSha256: contentSha256,
@@ -2895,10 +2957,11 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
   }
 
   const ym = normalizeYm(body?.periodYm || body?.ym || body?.month);
+  const useCashflowRead = shouldUseCashflowKpiReadSource(ym);
   const useCashflow2027 = shouldUseCashflowKpiSource(ym);
   const docId = cleanOpsDocId(`${targetEnv}_${ym}`, 48);
   const metaDocId = cleanOpsDocId(
-    useCashflow2027 ? `kpi_bg_sync_meta_cf2027_${targetEnv}` : `kpi_bg_sync_meta_${targetEnv}`,
+    useCashflowRead ? `kpi_bg_sync_meta_cf2027_${targetEnv}` : `kpi_bg_sync_meta_${targetEnv}`,
     64
   );
   const isCompanyScope = rbac.kpiScope === 'company';
@@ -2968,8 +3031,8 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
   const canDryRunSync = Boolean(
     rbac.role === COMMISSION_RBAC_ROLES.FOUNDER || rbac.role === COMMISSION_RBAC_ROLES.ACCOUNTANT_GENERAL
   );
-  const sourceSheetId = useCashflow2027 ? CASHFLOW_2026_2027_SHEET_ID : DEFAULT_KPI_SHEET_ID;
-  const sourceGid = useCashflow2027 ? CASHFLOW_KPI_TAB_GID : '';
+  const sourceSheetId = useCashflowRead ? CASHFLOW_2026_2027_SHEET_ID : DEFAULT_KPI_SHEET_ID;
+  const sourceGid = useCashflowRead ? CASHFLOW_KPI_TAB_GID : '';
   const docConflicts = Array.isArray(effectiveKpiDoc?.conflicts) ? effectiveKpiDoc.conflicts : [];
   const docPendingWritebacks = Array.isArray(effectiveKpiDoc?.pendingWebWritebacks) ? effectiveKpiDoc.pendingWebWritebacks : [];
   const docSyncState = effectiveKpiDoc?.sheetSyncState
@@ -3142,7 +3205,10 @@ async function handleListKpiTargets(env, saToken, actor, body, config, fetcher, 
   );
   for (const tRow of targetOnlyRows) {
     const sid = String(tRow.staffId || '').trim().toUpperCase();
-    if (!sid || excludedStaffIds.has(sid) || managerStaffIds.has(sid)) continue;
+    // M35.13: For 2026-12 Cashflow targets, preserve assigned Sheet KPI rows (e.g. NV021 Hoa Hong Trang 40tr)
+    // even if the staff departed in 2027; for >= 2027-01 keep strict 4-gate exclusion intact.
+    const keepHistoricalAssigned = useCashflowRead && !useCashflow2027 && tRow.hasKpi === true;
+    if (!sid || (!keepHistoricalAssigned && (excludedStaffIds.has(sid) || managerStaffIds.has(sid)))) continue;
     const ck = tRow.compositeKey || buildKpiCompositeKey(sid, tRow.branchCode);
     if (!salesRowByKey.has(ck)) {
       salesRowByKey.set(ck, {
@@ -5616,102 +5682,111 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
     const rowEnd = Math.max(isSales14 ? 2 : 3, valuesMatrix.length);
     const colEnd = spec.columns.length;
     const thinGrayBorder = { style: 'SOLID', width: 1, color: { red: 0.82, green: 0.835, blue: 0.859 } };
-    const formatRequests = isSales14
-      ? [
-        {
-          updateSheetProperties: {
-            properties: { sheetId: targetSheetId, gridProperties: { frozenRowCount: 1 } },
-            fields: 'gridProperties.frozenRowCount'
-          }
-        },
-        {
-          repeatCell: {
-            range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colEnd },
-            cell: {
-              userEnteredFormat: {
-                backgroundColor: { red: 0.639, green: 0.086, blue: 0.294 },
-                textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } },
-                wrapStrategy: 'WRAP',
-                horizontalAlignment: 'CENTER',
-                verticalAlignment: 'MIDDLE'
-              }
-            },
-            fields: 'userEnteredFormat(backgroundColor,textFormat,wrapStrategy,horizontalAlignment,verticalAlignment)'
-          }
-        },
-        {
-          updateBorders: {
-            range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: rowEnd, startColumnIndex: 0, endColumnIndex: colEnd },
-            top: thinGrayBorder,
-            bottom: thinGrayBorder,
-            left: thinGrayBorder,
-            right: thinGrayBorder,
-            innerHorizontal: thinGrayBorder,
-            innerVertical: thinGrayBorder
-          }
-        },
-        // Hard-clear any legacy columns O..Z so dropped columns never linger on an existing tab
-        {
-          updateCells: {
-            range: {
-              sheetId: targetSheetId,
-              startRowIndex: 0,
-              endRowIndex: Math.max(rowEnd, previousTotalRows + 5),
-              startColumnIndex: colEnd,
-              endColumnIndex: 26
-            },
-            fields: 'userEnteredValue'
-          }
+    const formatRequests = [
+      // M35.12: Enforce en_US spreadsheet locale so comma thousands (1,000,000) display identically across vi_VN/en_US accounts
+      {
+        updateSpreadsheetProperties: {
+          properties: { locale: 'en_US' },
+          fields: 'locale'
         }
-      ]
-      : [
-        {
-          updateSheetProperties: {
-            properties: { sheetId: targetSheetId, gridProperties: { frozenRowCount: 2 } },
-            fields: 'gridProperties.frozenRowCount'
+      },
+      ...(isSales14
+        ? [
+          {
+            updateSheetProperties: {
+              properties: { sheetId: targetSheetId, gridProperties: { frozenRowCount: 1 } },
+              fields: 'gridProperties.frozenRowCount'
+            }
+          },
+          {
+            repeatCell: {
+              range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colEnd },
+              cell: {
+                userEnteredFormat: {
+                  backgroundColor: { red: 0.639, green: 0.086, blue: 0.294 },
+                  textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } },
+                  wrapStrategy: 'WRAP',
+                  horizontalAlignment: 'CENTER',
+                  verticalAlignment: 'MIDDLE'
+                }
+              },
+              fields: 'userEnteredFormat(backgroundColor,textFormat,wrapStrategy,horizontalAlignment,verticalAlignment)'
+            }
+          },
+          {
+            updateBorders: {
+              range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: rowEnd, startColumnIndex: 0, endColumnIndex: colEnd },
+              top: thinGrayBorder,
+              bottom: thinGrayBorder,
+              left: thinGrayBorder,
+              right: thinGrayBorder,
+              innerHorizontal: thinGrayBorder,
+              innerVertical: thinGrayBorder
+            }
+          },
+          // Hard-clear any legacy columns O..Z so dropped columns never linger on an existing tab
+          {
+            updateCells: {
+              range: {
+                sheetId: targetSheetId,
+                startRowIndex: 0,
+                endRowIndex: Math.max(rowEnd, previousTotalRows + 5),
+                startColumnIndex: colEnd,
+                endColumnIndex: 26
+              },
+              fields: 'userEnteredValue'
+            }
           }
-        },
-        {
-          repeatCell: {
-            range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colEnd },
-            cell: {
-              userEnteredFormat: {
-                backgroundColor: { red: 0.996, green: 0.953, blue: 0.78 },
-                textFormat: { bold: true, foregroundColor: { red: 0.067, green: 0.094, blue: 0.153 } },
-                wrapStrategy: 'WRAP',
-                verticalAlignment: 'MIDDLE'
-              }
-            },
-            fields: 'userEnteredFormat(backgroundColor,textFormat,wrapStrategy,verticalAlignment)'
+        ]
+        : [
+          {
+            updateSheetProperties: {
+              properties: { sheetId: targetSheetId, gridProperties: { frozenRowCount: 2 } },
+              fields: 'gridProperties.frozenRowCount'
+            }
+          },
+          {
+            repeatCell: {
+              range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colEnd },
+              cell: {
+                userEnteredFormat: {
+                  backgroundColor: { red: 0.996, green: 0.953, blue: 0.78 },
+                  textFormat: { bold: true, foregroundColor: { red: 0.067, green: 0.094, blue: 0.153 } },
+                  wrapStrategy: 'WRAP',
+                  verticalAlignment: 'MIDDLE'
+                }
+              },
+              fields: 'userEnteredFormat(backgroundColor,textFormat,wrapStrategy,verticalAlignment)'
+            }
+          },
+          {
+            repeatCell: {
+              range: { sheetId: targetSheetId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: colEnd },
+              cell: {
+                userEnteredFormat: {
+                  backgroundColor: { red: 0.639, green: 0.086, blue: 0.294 },
+                  textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } },
+                  wrapStrategy: 'WRAP',
+                  horizontalAlignment: 'CENTER',
+                  verticalAlignment: 'MIDDLE'
+                }
+              },
+              fields: 'userEnteredFormat(backgroundColor,textFormat,wrapStrategy,horizontalAlignment,verticalAlignment)'
+            }
+          },
+          {
+            updateBorders: {
+              range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: rowEnd, startColumnIndex: 0, endColumnIndex: colEnd },
+              top: thinGrayBorder,
+              bottom: thinGrayBorder,
+              left: thinGrayBorder,
+              right: thinGrayBorder,
+              innerHorizontal: thinGrayBorder,
+              innerVertical: thinGrayBorder
+            }
           }
-        },
-        {
-          repeatCell: {
-            range: { sheetId: targetSheetId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: colEnd },
-            cell: {
-              userEnteredFormat: {
-                backgroundColor: { red: 0.639, green: 0.086, blue: 0.294 },
-                textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } },
-                wrapStrategy: 'WRAP',
-                horizontalAlignment: 'CENTER',
-                verticalAlignment: 'MIDDLE'
-              }
-            },
-            fields: 'userEnteredFormat(backgroundColor,textFormat,wrapStrategy,horizontalAlignment,verticalAlignment)'
-          }
-        },
-        {
-          updateBorders: {
-            range: { sheetId: targetSheetId, startRowIndex: 0, endRowIndex: rowEnd, startColumnIndex: 0, endColumnIndex: colEnd },
-            top: thinGrayBorder,
-            bottom: thinGrayBorder,
-            left: thinGrayBorder,
-            right: thinGrayBorder,
-            innerHorizontal: thinGrayBorder,
-            innerVertical: thinGrayBorder
-          }
-        }
-      ];
+        ])
+    ];
 
     const numStartRow = isSales14 ? 1 : 0;
     const dataStartRow = isSales14 ? 1 : 2;
@@ -5728,7 +5803,7 @@ async function syncMonthlyOrdersToGoogleSheetsDriverA({
             },
             cell: {
               userEnteredFormat: {
-                numberFormat: { type: 'NUMBER', pattern: '#,##0' },
+                numberFormat: { type: 'NUMBER', pattern: '[$-409]#,##0;-[$-409]#,##0;0' },
                 horizontalAlignment: 'RIGHT'
               }
             },
@@ -10864,7 +10939,44 @@ async function handleRoleDashboardV696(env, saToken, actor, body, config, fetche
   );
 }
 
-/* ==================== RESERVE FUND 2027 (T29-M02 — READ-THROUGH SNAPSHOT, 0 MUTATE B2) ==================== */
+/* ==================== RESERVE FUND 2027 (T29-M02 + T35 M35.18 2-WAY DYNAMIC CATALOG) ==================== */
+
+function canMutateReserveFund2027(actor) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (isPilotPersonaReadOnly(actor)) return false;
+  const subrole = resolveAccountingSubrole(actor);
+  if (subrole === ACCOUNTING_SUBROLES.PAYMENT || subrole === ACCOUNTING_SUBROLES.TAX) return false;
+  const role = String(actor?.staffRole || actor?.role || '').trim().toLowerCase();
+  if (['sales', 'ctv', 'tour_operator', 'operator', 'product', 'it', 'manager', 'ceo', 'payment_accountant', 'tax_accountant'].includes(role)) {
+    return false;
+  }
+  return Boolean(
+    actor?.isSuperAdmin === true
+    || actor?.isFounder === true
+    || subrole === ACCOUNTING_SUBROLES.GENERAL
+    || actor?.isGeneralAccountant === true
+    || ['founder', 'super_admin', 'chief_accountant', 'accountant_general', 'accountant', 'ops_accountant'].includes(role)
+  );
+}
+
+function buildReserveFundDocId(targetEnv, year, code) {
+  return cleanOpsDocId(`${targetEnv}_${year}_${String(code || '').trim().toUpperCase()}`, 80);
+}
+
+function extractEnvYearReserveFundDocs(rows = [], targetEnv = 'pilot', year = 2027) {
+  const out = [];
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const d = r?.data;
+    if (!d || typeof d !== 'object' || d.isDeleted === true) continue;
+    const dEnv = d.dataEnv === 'live' ? 'live' : 'pilot';
+    if (dEnv !== targetEnv) continue;
+    if (Number(d.year) !== Number(year)) continue;
+    const code = normalizeReserveFundCode(d.code || '', { allowDynamic: true });
+    if (!code) continue;
+    out.push({ ...d, code });
+  }
+  return out;
+}
 
 async function handleReserveFund2027(env, saToken, actor, body, config, fetcher, corsHeaders) {
   const staffId = String(actor?.staffId || '').trim().toUpperCase();
@@ -10881,7 +10993,7 @@ async function handleReserveFund2027(env, saToken, actor, body, config, fetcher,
     || subrole === ACCOUNTING_SUBROLES.GENERAL
     || actor?.isGeneralAccountant === true
     || actor?.isStrictAccountant === true
-    || ['founder', 'super_admin', 'ceo', 'accountant', 'ops_accountant', 'accountant_general'].includes(role)
+    || ['founder', 'super_admin', 'ceo', 'chief_accountant', 'accountant', 'ops_accountant', 'accountant_general'].includes(role)
   );
   if (!canViewReserve || subrole === ACCOUNTING_SUBROLES.TAX || subrole === ACCOUNTING_SUBROLES.PAYMENT) {
     return jsonResponse(
@@ -10902,7 +11014,7 @@ async function handleReserveFund2027(env, saToken, actor, body, config, fetcher,
   const month = Math.max(1, Math.min(12, Math.floor(Number(body?.month || (ymMatch ? ymMatch[2] : vnNow.mm)) || Number(vnNow.mm) || 6)));
 
   const reserveCfgDocId = cleanOpsDocId(`reserve_fund_2027_${targetEnv}`, 64);
-  const [sheetSnap, legacyCfgDoc, bankTxRows, fundLedgerRows, voucherRows] = await Promise.all([
+  const [sheetSnap, legacyCfgDoc, dynamicFundRows, bankTxRows, fundLedgerRows, voucherRows] = await Promise.all([
     loadReserveFund2027BudgetsReadThrough({
       env,
       saToken,
@@ -10917,6 +11029,7 @@ async function handleReserveFund2027(env, saToken, actor, body, config, fetcher,
       fsPatchDocFn: fsPatchDoc
     }),
     fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, reserveCfgDocId, fetcher).catch(() => null),
+    listCollectionBounded(env, saToken, RESERVE_FUND_2027_COLLECTION, fetcher, 1, 200).catch(() => []),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.BANK_TRANSACTIONS, fetcher, 2, 300).catch(() => []),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.FUND_LEDGERS, fetcher, 2, 300).catch(() => []),
     listCollectionBounded(env, saToken, OPS_COLLECTIONS.VOUCHERS_CASH, fetcher, 2, 300).catch(() => [])
@@ -10930,6 +11043,27 @@ async function handleReserveFund2027(env, saToken, actor, body, config, fetcher,
       effectiveBudgets = legacyRaw;
     }
   }
+
+  // Merge Firestore dynamic funds & custom 12-month period allocations using Non-Destructive Drift Resolution
+  const firestoreFunds = extractEnvYearReserveFundDocs(dynamicFundRows, targetEnv, year);
+  const fundsCatalog = firestoreFunds.map((fsFund) => {
+    const sheetBudget = effectiveBudgets[fsFund.code];
+    const hasSheetOverride = sheetBudget !== undefined && sheetBudget !== null && Number(sheetBudget) > 0;
+    if (hasSheetOverride) {
+      const drift = resolveReserveFundSheetDrift({
+        firestoreFund: fsFund,
+        sheetAnnualBudget: sheetBudget
+      });
+      return {
+        ...fsFund,
+        annualBudget: drift.annualBudget,
+        monthlyPlan: drift.monthlyPlan || fsFund.monthlyPlan,
+        driftConflict: drift.driftConflict,
+        driftStatus: drift.status
+      };
+    }
+    return { ...fsFund, driftConflict: false, driftStatus: 'in_sync' };
+  });
 
   // Collect actual reserve fund rows across bank statements, fund ledgers, and verified vouchers (deduplicated by txId/voucherNo)
   const actualTxRows = [];
@@ -10958,6 +11092,7 @@ async function handleReserveFund2027(env, saToken, actor, body, config, fetcher,
 
   const report = computeReserveFund2027Report({
     annualBudgets: effectiveBudgets,
+    fundsCatalog,
     actualTxRows,
     year,
     month
@@ -10971,6 +11106,7 @@ async function handleReserveFund2027(env, saToken, actor, body, config, fetcher,
       year: report.year,
       month: report.month,
       targetMonth: report.targetMonth,
+      canEdit: canMutateReserveFund2027(actor),
       snapshot: {
         source: sheetSnap.source,
         stale: sheetSnap.stale === true,
@@ -10986,6 +11122,344 @@ async function handleReserveFund2027(env, saToken, actor, body, config, fetcher,
       summary: report,
       items: report.items,
       totals: report.totals
+    },
+    200,
+    corsHeaders
+  );
+}
+
+async function handleSaveReserveFund2027(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  if (!canMutateReserveFund2027(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'RESERVE_FUND_WRITE_FORBIDDEN',
+        message: 'Chỉ Founder hoặc Kế toán tổng hợp mới được chỉnh sửa / phân bổ Quỹ dự phòng.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const year = Math.max(2026, Math.min(2099, Math.floor(Number(body?.year) || 2027)));
+  const code = normalizeReserveFundCode(body?.code || body?.fundCode || '', { allowDynamic: true });
+  if (!code) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_RESERVE_FUND_CODE', message: 'Mã quỹ dự phòng không hợp lệ (phải theo dạng DP-*).' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const docId = buildReserveFundDocId(targetEnv, year, code);
+  const [existingSnap, allRows] = await Promise.all([
+    fsGetDoc(env, saToken, RESERVE_FUND_2027_COLLECTION, docId, fetcher).catch(() => null),
+    listCollectionBounded(env, saToken, RESERVE_FUND_2027_COLLECTION, fetcher, 1, 200).catch(() => [])
+  ]);
+  const existing = existingSnap?.data && typeof existingSnap.data === 'object' ? existingSnap.data : null;
+
+  if (!existing && !isDefaultReserveFundCode(code)) {
+    return jsonResponse(
+      { ok: false, error: 'RESERVE_FUND_NOT_FOUND', message: `Không tìm thấy quỹ dự phòng ${code}.` },
+      404,
+      corsHeaders
+    );
+  }
+
+  const currentLockVersion = Math.max(1, Math.floor(Number(existing?.lockVersion) || 1));
+  if (body?.expectedLockVersion !== undefined && body?.expectedLockVersion !== null && body?.expectedLockVersion !== '') {
+    const expected = Math.floor(Number(body.expectedLockVersion));
+    if (Number.isFinite(expected) && expected !== currentLockVersion) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'RESERVE_FUND_VERSION_CONFLICT',
+          currentLockVersion,
+          expectedLockVersion: expected,
+          currentRecord: existing,
+          message: 'Quỹ dự phòng vừa được người khác cập nhật. Vui lòng tải lại trước khi lưu.'
+        },
+        409,
+        corsHeaders
+      );
+    }
+  }
+
+  const defaultDef = RESERVE_FUND_CODES_5.find((x) => x.code === code);
+  const nextLabel = sanitizeOpsText(
+    body?.label ?? body?.name ?? existing?.label ?? defaultDef?.label ?? code,
+    80
+  );
+  if (!nextLabel) {
+    return jsonResponse(
+      { ok: false, error: 'EMPTY_RESERVE_FUND_LABEL', message: 'Tên quỹ dự phòng không được để trống.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const fromMonth = Math.max(1, Math.min(12, Math.floor(Number(body?.fromMonth ?? existing?.fromMonth ?? 1) || 1)));
+  const toMonth = Math.max(1, Math.min(12, Math.floor(Number(body?.toMonth ?? existing?.toMonth ?? 12) || 12)));
+  const lockedMonths = body?.lockedMonths !== undefined ? body.lockedMonths : (existing?.lockedMonths || []);
+  const rawAnnual = body?.annualBudget !== undefined ? body.annualBudget : (existing?.annualBudget ?? null);
+
+  const schedule = computeReserveFundMonthlySchedule({
+    annualBudget: rawAnnual,
+    fromMonth,
+    toMonth,
+    lockedMonths,
+    existingMonthlyPlan: existing?.monthlyPlan || null
+  });
+  if (!schedule.ok) {
+    const status = schedule.errorCode === 'BUDGET_BELOW_LOCKED_MONTHS_SUM' || schedule.errorCode === 'NO_UNLOCKED_MONTHS_IN_RANGE' ? 409 : 400;
+    return jsonResponse({ ok: false, error: schedule.errorCode, ...schedule }, status, corsHeaders);
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextLockVersion = existing ? (currentLockVersion + 1) : 2;
+  const actorLabel = sanitizeOpsText(actor?.email || actor?.staffId || 'unknown', 120);
+  const nextDoc = {
+    docId,
+    dataEnv: targetEnv,
+    year,
+    code,
+    label: nextLabel,
+    isDefault: isDefaultReserveFundCode(code),
+    annualBudget: schedule.annualBudget,
+    budgetConfigured: schedule.budgetConfigured,
+    fromMonth: schedule.fromMonth,
+    toMonth: schedule.toMonth,
+    lockedMonths: schedule.lockedMonths,
+    monthlyPlan: schedule.monthlyPlan,
+    lockVersion: nextLockVersion,
+    sortOrder: Number.isFinite(Number(existing?.sortOrder))
+      ? Number(existing.sortOrder)
+      : (defaultDef ? (RESERVE_FUND_CODES_5.indexOf(defaultDef) + 1) : (extractEnvYearReserveFundDocs(allRows, targetEnv, year).length + 6)),
+    createdAt: existing?.createdAt || nowIso,
+    createdBy: existing?.createdBy || actorLabel,
+    updatedAt: nowIso,
+    updatedBy: actorLabel
+  };
+
+  await fsPatchDoc(env, saToken, RESERVE_FUND_2027_COLLECTION, docId, nextDoc, null, fetcher);
+
+  // Audit trail
+  const auditId = cleanOpsDocId(`audit_rf27_save_${Date.now()}_${code}`, 80);
+  await fsPatchDoc(
+    env,
+    saToken,
+    OPS_COLLECTIONS.AUDIT_LOGS,
+    auditId,
+    {
+      auditId,
+      dataEnv: targetEnv,
+      action: 'save_reserve_fund_2027',
+      entityType: 'reserve_fund_2027',
+      entityId: code,
+      actorEmail: actorLabel,
+      actorStaffId: sanitizeOpsText(actor?.staffId || '', 32),
+      before: existing ? { label: existing.label, annualBudget: existing.annualBudget, fromMonth: existing.fromMonth, toMonth: existing.toMonth, lockVersion: currentLockVersion } : null,
+      after: { label: nextDoc.label, annualBudget: nextDoc.annualBudget, fromMonth: nextDoc.fromMonth, toMonth: nextDoc.toMonth, lockVersion: nextLockVersion },
+      createdAt: nowIso
+    },
+    null,
+    fetcher
+  ).catch(() => null);
+
+  clearReserveFund2027CacheForTest();
+
+  // 2-Way Google Sheet sync (Fail-Closed if env unconfigured or lacking Editor permission)
+  let sheetSync = { ok: false, synced: false, skipped: true, mutatedSheetB2: false, errorCode: 'SHEET_SYNC_SKIPPED' };
+  if (body?.syncSheet !== false) {
+    const mergedFunds = extractEnvYearReserveFundDocs(allRows, targetEnv, year).filter((f) => f.code !== code);
+    mergedFunds.push(nextDoc);
+    sheetSync = await syncReserveFund2027ToGoogleSheet({
+      env,
+      config,
+      sheetId: body?.sheetId || '',
+      funds: mergedFunds,
+      year,
+      isCreateNew: false,
+      fetcher,
+      getWriteToken: (e, f, scope) => getCachedGoogleSaAccessToken(e, scope || RESERVE_FUND_2027_SHEET_WRITE_SCOPE, f)
+    });
+    if (!sheetSync.ok && body?.requireSheetSync === true) {
+      return jsonResponse(
+        { ok: false, error: sheetSync.errorCode, message: sheetSync.message, fund: nextDoc, sheetSync },
+        sheetSync.httpStatus === 403 ? 403 : 502,
+        corsHeaders
+      );
+    }
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      action: 'save_reserve_fund_2027',
+      dataEnv: targetEnv,
+      year,
+      fund: nextDoc,
+      lockVersion: nextLockVersion,
+      mutatedSheetB2: false,
+      sheetSync
+    },
+    200,
+    corsHeaders
+  );
+}
+
+async function handleCreateReserveFund2027(env, saToken, actor, body, config, fetcher, corsHeaders) {
+  if (!canMutateReserveFund2027(actor)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'RESERVE_FUND_WRITE_FORBIDDEN',
+        message: 'Chỉ Founder hoặc Kế toán tổng hợp mới được tạo Quỹ dự phòng mới.'
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  const targetEnv = body?.dataEnv === 'live'
+    ? 'live'
+    : (body?.dataEnv === 'pilot' ? 'pilot' : config.activeDataEnv);
+  const year = Math.max(2026, Math.min(2099, Math.floor(Number(body?.year) || 2027)));
+  const label = sanitizeOpsText(body?.label ?? body?.name ?? '', 80);
+  if (!label) {
+    return jsonResponse(
+      { ok: false, error: 'EMPTY_RESERVE_FUND_LABEL', message: 'Tên quỹ dự phòng không được để trống.' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const allRows = await listCollectionBounded(env, saToken, RESERVE_FUND_2027_COLLECTION, fetcher, 1, 200).catch(() => []);
+  const existingFunds = extractEnvYearReserveFundDocs(allRows, targetEnv, year);
+  const existingCodes = existingFunds.map((f) => f.code);
+  const existingSet = new Set([...RESERVE_FUND_CODES_5.map((x) => x.code), ...existingCodes]);
+
+  let code = '';
+  const rawExplicitCode = String(body?.code || body?.fundCode || '').trim();
+  if (rawExplicitCode) {
+    const normalized = normalizeReserveFundCode(rawExplicitCode, { allowDynamic: true });
+    if (!normalized || !isValidDynamicReserveFundCode(normalized)) {
+      return jsonResponse(
+        { ok: false, error: 'INVALID_RESERVE_FUND_CODE', message: 'Mã quỹ phải bắt đầu bằng DP- và chỉ gồm chữ không dấu, số, dấu gạch ngang.' },
+        400,
+        corsHeaders
+      );
+    }
+    if (existingSet.has(normalized)) {
+      return jsonResponse(
+        { ok: false, error: 'RESERVE_FUND_CODE_EXISTS', code: normalized, message: `Mã quỹ ${normalized} đã tồn tại.` },
+        409,
+        corsHeaders
+      );
+    }
+    code = normalized;
+  } else {
+    code = generateReserveFundCodeFromName(label, existingCodes);
+  }
+
+  const fromMonth = Math.max(1, Math.min(12, Math.floor(Number(body?.fromMonth ?? 1) || 1)));
+  const toMonth = Math.max(1, Math.min(12, Math.floor(Number(body?.toMonth ?? 12) || 12)));
+  const schedule = computeReserveFundMonthlySchedule({
+    annualBudget: body?.annualBudget ?? null,
+    fromMonth,
+    toMonth,
+    lockedMonths: []
+  });
+  if (!schedule.ok) {
+    return jsonResponse({ ok: false, error: schedule.errorCode, ...schedule }, 400, corsHeaders);
+  }
+
+  const nowIso = new Date().toISOString();
+  const actorLabel = sanitizeOpsText(actor?.email || actor?.staffId || 'unknown', 120);
+  const docId = buildReserveFundDocId(targetEnv, year, code);
+  const maxSortOrder = existingFunds.reduce((mx, f) => Math.max(mx, Number(f.sortOrder) || 0), RESERVE_FUND_CODES_5.length);
+  const newDoc = {
+    docId,
+    dataEnv: targetEnv,
+    year,
+    code,
+    label,
+    isDefault: false,
+    annualBudget: schedule.annualBudget,
+    budgetConfigured: schedule.budgetConfigured,
+    fromMonth: schedule.fromMonth,
+    toMonth: schedule.toMonth,
+    lockedMonths: [],
+    monthlyPlan: schedule.monthlyPlan,
+    lockVersion: 1,
+    sortOrder: maxSortOrder + 1,
+    createdAt: nowIso,
+    createdBy: actorLabel,
+    updatedAt: nowIso,
+    updatedBy: actorLabel
+  };
+
+  await fsPatchDoc(env, saToken, RESERVE_FUND_2027_COLLECTION, docId, newDoc, null, fetcher);
+
+  const auditId = cleanOpsDocId(`audit_rf27_create_${Date.now()}_${code}`, 80);
+  await fsPatchDoc(
+    env,
+    saToken,
+    OPS_COLLECTIONS.AUDIT_LOGS,
+    auditId,
+    {
+      auditId,
+      dataEnv: targetEnv,
+      action: 'create_reserve_fund_2027',
+      entityType: 'reserve_fund_2027',
+      entityId: code,
+      actorEmail: actorLabel,
+      actorStaffId: sanitizeOpsText(actor?.staffId || '', 32),
+      after: { code: newDoc.code, label: newDoc.label, annualBudget: newDoc.annualBudget, fromMonth: newDoc.fromMonth, toMonth: newDoc.toMonth },
+      createdAt: nowIso
+    },
+    null,
+    fetcher
+  ).catch(() => null);
+
+  clearReserveFund2027CacheForTest();
+
+  let sheetSync = { ok: false, synced: false, skipped: true, mutatedSheetB2: false, errorCode: 'SHEET_SYNC_SKIPPED' };
+  if (body?.syncSheet !== false) {
+    const mergedFunds = [...existingFunds, newDoc];
+    sheetSync = await syncReserveFund2027ToGoogleSheet({
+      env,
+      config,
+      sheetId: body?.sheetId || '',
+      funds: mergedFunds,
+      year,
+      isCreateNew: true,
+      fetcher,
+      getWriteToken: (e, f, scope) => getCachedGoogleSaAccessToken(e, scope || RESERVE_FUND_2027_SHEET_WRITE_SCOPE, f)
+    });
+    if (!sheetSync.ok && body?.requireSheetSync === true) {
+      return jsonResponse(
+        { ok: false, error: sheetSync.errorCode, message: sheetSync.message, fund: newDoc, sheetSync },
+        sheetSync.httpStatus === 403 ? 403 : 502,
+        corsHeaders
+      );
+    }
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      action: 'create_reserve_fund_2027',
+      dataEnv: targetEnv,
+      year,
+      fund: newDoc,
+      code: newDoc.code,
+      lockVersion: 1,
+      mutatedSheetB2: false,
+      sheetSync
     },
     200,
     corsHeaders
@@ -11124,7 +11598,10 @@ export async function onRequestPost(context) {
       effectiveHeaders
     );
   }
-  if (containsForbiddenTemplateSheet(body)) {
+  const isReserveFundAction = action === 'reserve_fund_2027'
+    || action === 'save_reserve_fund_2027'
+    || action === 'create_reserve_fund_2027';
+  if (containsForbiddenTemplateSheet(body, 0, env, isReserveFundAction)) {
     return jsonResponse(
       {
         ok: false,
@@ -11233,6 +11710,12 @@ export async function onRequestPost(context) {
     }
     if (action === 'reserve_fund_2027') {
       return await handleReserveFund2027(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'save_reserve_fund_2027') {
+      return await handleSaveReserveFund2027(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
+    }
+    if (action === 'create_reserve_fund_2027') {
+      return await handleCreateReserveFund2027(env, auth.saToken, auth.actor, body, config, fetcher, corsHeaders);
     }
     return jsonResponse({ ok: false, error: 'UNKNOWN_ACTION', action }, 400, effectiveHeaders);
   } catch (err) {

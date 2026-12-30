@@ -85,6 +85,60 @@ function isoDateToExcelSerial(raw) {
   return Math.round((utcMs - Date.UTC(1899, 11, 30)) / 86400000);
 }
 
+/**
+ * v6.11.62 (Thẻ 35 M35.12): Explicit US-comma integer accounting format code (`1,000,000`, `-250,000`, `0`).
+ * Preserves substring `#,##0` for v6.8.6 contract compatibility while preventing vi_VN dot fallback in Excel/Sheets.
+ */
+export const ACCOUNTING_NUMBER_FORMAT_CODE = '[$-409]#,##0;-[$-409]#,##0;0';
+
+/**
+ * v6.11.62 (Thẻ 35 M35.12): Coerce any accounting money cell (positive, 0, or negative adjustment like -250000)
+ * into a clean integer number so Excel/Sheets write `<v>...</v>` and support SUM / filter / sort 100%.
+ * Never converts null/undefined/'' into 0.
+ */
+export function coerceAccountingNumberCell(rawVal) {
+  if (rawVal === null || rawVal === undefined) return null;
+  if (typeof rawVal === 'boolean') return null;
+  if (typeof rawVal === 'number') {
+    if (!Number.isFinite(rawVal)) return null;
+    const rounded = Math.round(rawVal);
+    return rounded === 0 ? 0 : rounded;
+  }
+  const s = String(rawVal).trim();
+  if (!s) return null;
+  let negative = false;
+  let work = s.replace(/[đ₫vnd\s]/gi, '');
+  if (work.startsWith('(') && work.endsWith(')')) {
+    negative = true;
+    work = work.slice(1, -1).trim();
+  }
+  if (work.startsWith('-')) {
+    negative = !negative;
+    work = work.slice(1).trim();
+  } else if (work.startsWith('+')) {
+    work = work.slice(1).trim();
+  }
+  if (!work) return null;
+  // Standard integer with comma or dot thousand separators: 1,000,000 or 1.000.000
+  let numericStr = work;
+  if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(work)) {
+    numericStr = work.replace(/,/g, '');
+  } else if (/^\d{1,3}(?:\.\d{3})+(?:,\d+)?$/.test(work)) {
+    numericStr = work.replace(/\./g, '').replace(',', '.');
+  } else if (/^\d+(?:\.\d+)?$/.test(work)) {
+    numericStr = work;
+  } else if (/^\d+(?:,\d+)?$/.test(work)) {
+    numericStr = work.replace(',', '.');
+  } else {
+    return null;
+  }
+  const parsed = Number(numericStr);
+  if (!Number.isFinite(parsed)) return null;
+  const signed = negative ? -parsed : parsed;
+  const rounded = Math.round(signed);
+  return rounded === 0 ? 0 : rounded;
+}
+
 function buildWorksheetXml(columns, rows, summaryTopRow = null, { freezeRows = null, isFirstSheet = true } = {}) {
   const xmlRows = [];
   let nextRowNum = 1;
@@ -96,11 +150,15 @@ function buildWorksheetXml(columns, rows, summaryTopRow = null, { freezeRows = n
       const rawVal = summaryTopRow[col.key];
       if (rawVal && typeof rawVal === 'object' && typeof rawVal.formula === 'string' && /^SUM\([A-Z]+\d+:[A-Z]+\d+\)$/i.test(rawVal.formula.trim())) {
         const safeF = xmlEscape(rawVal.formula.trim().toUpperCase());
-        const cached = Number.isFinite(Number(rawVal.value)) ? `<v>${Number(rawVal.value)}</v>` : '';
+        const coercedCached = coerceAccountingNumberCell(rawVal.value);
+        const cached = coercedCached !== null ? `<v>${coercedCached}</v>` : '';
         return `<c r="${ref}" s="7"><f>${safeF}</f>${cached}</c>`;
       }
-      if (col.type === 'number' && rawVal !== null && rawVal !== undefined && rawVal !== '' && Number.isFinite(Number(rawVal))) {
-        return `<c r="${ref}" s="7"><v>${Number(rawVal)}</v></c>`;
+      if (col.type === 'number') {
+        const coerced = coerceAccountingNumberCell(rawVal);
+        if (coerced !== null) {
+          return `<c r="${ref}" s="7"><v>${coerced}</v></c>`;
+        }
       }
       const safeStr = xmlEscape(sanitizeXlsxFormulaString(rawVal ?? ''));
       return `<c r="${ref}" t="inlineStr" s="6"><is><t>${safeStr}</t></is></c>`;
@@ -119,14 +177,17 @@ function buildWorksheetXml(columns, rows, summaryTopRow = null, { freezeRows = n
   xmlRows.push(`<row r="${headerRowNum}">${hdrCells}</row>`);
   nextRowNum += 1;
 
-  // Data rows (bordered cells; #,##0 numbers; dd/mm/yyyy dates; wrapText for multiline/wrap columns)
+  // Data rows (bordered cells; [$-409]#,##0 numbers; dd/mm/yyyy dates; wrapText for multiline/wrap columns)
   rows.forEach((row, rIdx) => {
     const rowNum = nextRowNum + rIdx;
     const cells = columns.map((col, cIdx) => {
       const ref = `${colIndexToLetter(cIdx)}${rowNum}`;
       const rawVal = row && typeof row === 'object' ? row[col.key] : '';
-      if (col.type === 'number' && rawVal !== null && rawVal !== undefined && rawVal !== '' && Number.isFinite(Number(rawVal))) {
-        return `<c r="${ref}" s="2"><v>${Number(rawVal)}</v></c>`;
+      if (col.type === 'number') {
+        const coerced = coerceAccountingNumberCell(rawVal);
+        if (coerced !== null) {
+          return `<c r="${ref}" s="2"><v>${coerced}</v></c>`;
+        }
       }
       if (col.type === 'date' && rawVal !== null && rawVal !== undefined && rawVal !== '') {
         const serial = isoDateToExcelSerial(rawVal);
@@ -323,7 +384,7 @@ export function buildOpsWorkbookXlsx({
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
     + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
     + `<numFmts count="2">`
-    + `<numFmt numFmtId="164" formatCode="#,##0"/>`
+    + `<numFmt numFmtId="164" formatCode="${ACCOUNTING_NUMBER_FORMAT_CODE}"/>`
     + `<numFmt numFmtId="165" formatCode="dd/mm/yyyy"/>`
     + `</numFmts>`
     + `<fonts count="3">`
@@ -677,7 +738,7 @@ export function buildNetV4WorkbookXlsx({
 
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
     + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
-    + `<numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0"/></numFmts>`
+    + `<numFmts count="1"><numFmt numFmtId="164" formatCode="${ACCOUNTING_NUMBER_FORMAT_CODE}"/></numFmts>`
     + `<fonts count="5">`
     + `<font><sz val="11"/><color rgb="FF111827"/><name val="Calibri"/></font>`
     + `<font><b/><sz val="14"/><color rgb="FF0D5A4D"/><name val="Calibri"/></font>`
@@ -1357,7 +1418,7 @@ function buildTaxStylesXml() {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
     + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
     + `<numFmts count="4">`
-    + `<numFmt numFmtId="164" formatCode="#,##0;(#,##0);0"/>`
+    + `<numFmt numFmtId="164" formatCode="${ACCOUNTING_NUMBER_FORMAT_CODE}"/>`
     + `<numFmt numFmtId="165" formatCode="dd/mm/yy"/>`
     + `<numFmt numFmtId="166" formatCode="dd/mm/yyyy"/>`
     + `<numFmt numFmtId="167" formatCode="0%"/>`

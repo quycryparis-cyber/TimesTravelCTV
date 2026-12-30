@@ -2003,6 +2003,34 @@ export function resolveReconcile2027SheetId(env = {}, config = {}) {
   return candidate;
 }
 
+/**
+ * v6.11.62 (Thẻ 35 M35.11 / M35.18): Fail-Closed preflight check for writing to the Reconcile 2027 Google Sheet.
+ * Requires explicit `env.RECONCILE_2027_SHEET_ID` matching the target sheet and NEVER allows ALWAYS_FORBIDDEN_SHEET_IDS.
+ */
+export function resolveReconcile2027WritableSheetId(env = {}, config = {}, explicitSheetId = '') {
+  const envSheetId = String(env?.RECONCILE_2027_SHEET_ID || '').trim();
+  const candidate = String(explicitSheetId || envSheetId || resolveReconcile2027SheetId(env, config) || '').trim();
+  if (!candidate) {
+    return {
+      ok: false,
+      sheetId: '',
+      errorCode: 'RECONCILE_2027_SHEET_ENV_UNCONFIGURED',
+      message: 'Chua cau hinh bien moi truong RECONCILE_2027_SHEET_ID de dong bo 2 chieu Google Sheet.'
+    };
+  }
+  try {
+    const allowed = assertNotForbiddenTemplateSheet(candidate, env);
+    return { ok: true, sheetId: allowed, errorCode: '', message: '' };
+  } catch (err) {
+    return {
+      ok: false,
+      sheetId: '',
+      errorCode: err?.message || 'FORBIDDEN_TEMPLATE_SHEET_WRITE',
+      message: 'Chua mo chot RECONCILE_2027_SHEET_ID tren moi truong Live hoac ma Google Sheet nam trong danh sach cam ghi.'
+    };
+  }
+}
+
 export function resolveSupplierMasterSheetId(env = {}, config = {}) {
   const candidate = String(
     env?.SUPPLIER_MASTER_SHEET_ID
