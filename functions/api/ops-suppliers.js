@@ -61,6 +61,7 @@ import {
   buildSupplierCodeMappingPreview,
   buildSupplierVoucherKey,
   canAutoReleaseSupplierVoucher,
+  canonicalizeSupplierEmailStatus,
   classifySupplierEmailGroupT30,
   computeCommitPoolCashflowImpact,
   evaluateProgramDateEligibilityT30,
@@ -68,6 +69,8 @@ import {
   formatShortSupplierCodeV6826,
   formatSupplierCodeT30,
   formatSupplierVoucherDisplay,
+  isAutoFillEligibleSupplierEmailStatus,
+  isDisallowedSupplierBookingEmail,
   isPilotSupplierRecord,
   isSupplierVoucherHoldExpired,
   normalizeShortSupplierCode,
@@ -88,6 +91,7 @@ import {
   cleanOpsDocId,
   diffIsoNights,
   sanitizeOpsText,
+  sanitizeSupplierBookingToAndCc,
   validateCommit2027ContractFundId
 } from '../_lib/opsSchema.js';
 import {
@@ -273,8 +277,7 @@ function normalizeEmail(raw) {
 }
 
 function isVerifiedStatusText(rawStatus) {
-  const folded = foldVi(rawStatus || '');
-  return folded === 'da xac minh' || folded === 'verified';
+  return isAutoFillEligibleSupplierEmailStatus(rawStatus);
 }
 
 export function normalizeSupplierCcList(rawCc, primaryTo = '') {
@@ -297,6 +300,15 @@ export function normalizeSupplierCcList(rawCc, primaryTo = '') {
         field: 'bookingCcEmails',
         value: trimmed,
         message: `Email CC không đúng định dạng RFC: ${trimmed}`
+      });
+      continue;
+    }
+    if (isDisallowedSupplierBookingEmail(trimmed)) {
+      warnings.push({
+        code: 'DISALLOWED_CC_EMAIL',
+        field: 'bookingCcEmails',
+        value: trimmed,
+        message: `Email CC nội bộ/tài chính/đại lý không hợp lệ cho NCC, đã tự loại: ${trimmed}`
       });
       continue;
     }
@@ -2490,7 +2502,7 @@ async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, c
     }
     const safeEm = emailTabTitle.replace(/'/g, "''");
     const rRes = await fetcher(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${safeEm}'!A3:I500`)}`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`'${safeEm}'!A3:I2000`)}`,
       { headers: { Authorization: `Bearer ${token}` } }
     );
     if (!rRes || !rRes.ok) {
@@ -2500,56 +2512,82 @@ async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, c
     emailValues = Array.isArray(rJson?.values) ? rJson.values : [];
   }
 
-  const allDocs = await fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 500, maxDocs: 2000, maxPages: 6 }, fetcher);
-  const byCode = new Map();
-  for (const d of (Array.isArray(allDocs) ? allDocs : [])) {
-    const c = cleanOpsDocId(d?.id || d?.data?.supplierCode || '', 40).toUpperCase();
-    if (!c || !d?.data || d.data.isAliasRedirect === true || d.data.active === false) continue;
-    byCode.set(c, d.data);
-  }
+  const [allDocs, facilityDocs] = await Promise.all([
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.SUPPLIERS, { pageSize: 500, maxDocs: 2000, maxPages: 6 }, fetcher),
+    fsDrainCollection(env, saToken, OPS_COLLECTIONS.FACILITIES, { pageSize: 500, maxDocs: 2000, maxPages: 6 }, fetcher).catch(() => [])
+  ]);
+  const { byCode, facilityOwnerById, byUniqueTtksId } = buildSupplierEmailLookupMaps(allDocs, facilityDocs);
 
   const nowIso = new Date().toISOString();
-  const updates = [];
+  const updatesByCode = new Map();
   const skippedMismatch = [];
 
   for (let i = 1; i < emailValues.length; i += 1) {
     const r = Array.isArray(emailValues[i]) ? emailValues[i] : [];
     const code = cleanOpsDocId(String(r[0] || '').trim().toUpperCase(), 40).toUpperCase();
+    const ttksId = sanitizeOpsText(r[7] || '', 64);
     const fid = cleanOpsDocId(String(r[8] || '').trim(), 96);
-    if (!code || !fid) continue;
-    const cur = byCode.get(code);
-    if (!cur) {
-      skippedMismatch.push({ rowNumber: 3 + i, code, fid, reason: 'CODE_NOT_FOUND' });
-      continue;
+    if (!code && !fid) continue;
+
+    let match = resolveSupplierEmailMatch({
+      row: { inputCode: code, facilityId: fid, ttksId },
+      byCode,
+      facilityOwnerById,
+      byUniqueTtksId
+    });
+    if (!match.ok && match.reason === 'UNKNOWN_SUPPLIER_CODE_NO_AUTOCREATE' && fid) {
+      const facFallback = resolveSupplierEmailMatch({
+        row: { inputCode: '', facilityId: fid, ttksId },
+        byCode,
+        facilityOwnerById,
+        byUniqueTtksId
+      });
+      if (facFallback.ok && facFallback.doc) {
+        match = facFallback;
+      }
     }
-    const webFid = cleanOpsDocId(cur.facilityId || cur.catalogHotelId || cur.supplierId || '', 96);
-    if (webFid && webFid !== fid) {
-      skippedMismatch.push({ rowNumber: 3 + i, code, fid, webFid, reason: 'ID_MISMATCH' });
+    if (!match.ok || !match.doc || match.doc.active === false) {
+      skippedMismatch.push({
+        rowNumber: 3 + i,
+        code,
+        fid,
+        ...(match.expectedFacilityId ? { webFid: match.expectedFacilityId } : {}),
+        reason: match.reason === 'FACILITY_ID_MISMATCH' ? 'ID_MISMATCH' : (match.reason || 'CODE_NOT_FOUND')
+      });
       continue;
     }
 
-    const rawTo = String(r[4] || '').trim().toLowerCase();
-    const nextTo = (rawTo && STRICT_EMAIL_RE.test(rawTo)) ? rawTo : '';
-    const ccParsed = normalizeSupplierCcList(r[5] || '', nextTo);
-    const nextCc = ccParsed.ccList;
+    const cur = match.doc;
+    const canonicalCode = cleanOpsDocId(cur.supplierCode || '', 40).toUpperCase();
+    if (!canonicalCode) continue;
+
+    const sanitized = sanitizeSupplierBookingToAndCc(r[4] || '', r[5] || '');
+    const nextTo = sanitized.to;
+    const nextCc = sanitized.ccList;
+    const nextCcText = sanitized.ccText;
     const rawStatus = sanitizeOpsText(r[6] || '', 80);
-    const isVerified = Boolean(nextTo && foldVi(rawStatus) === 'da xac minh');
-    const nextStatus = isVerified ? 'Đã xác minh' : (nextTo ? (rawStatus || 'Cần rà email') : 'Chưa có email');
+    const isVerified = Boolean(nextTo && isAutoFillEligibleSupplierEmailStatus(rawStatus));
+    const nextStatus = canonicalizeSupplierEmailStatus(rawStatus, nextTo);
 
     const curTo = String(cur.bookingEmail || '').trim().toLowerCase();
-    const curCc = Array.isArray(cur.bookingCcEmails) ? cur.bookingCcEmails.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean) : [];
+    const curCc = Array.isArray(cur.bookingCcEmails)
+      ? cur.bookingCcEmails.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
+      : [];
     const sameCc = curCc.length === nextCc.length && curCc.every((v, idx) => v === nextCc[idx]);
+    const sameCcText = String(cur.bookingCc ?? cur.bookingCcText ?? '').trim() === nextCcText;
     const sameStatus = Boolean(cur.emailVerified === isVerified) && String(cur.emailVerifiedStatus || '').trim() === nextStatus;
 
-    if (curTo === nextTo && sameCc && sameStatus) continue;
+    if (curTo === nextTo && sameCc && sameCcText && sameStatus) continue;
 
-    updates.push({
-      supplierCode: code,
+    updatesByCode.set(canonicalCode, {
+      supplierCode: canonicalCode,
       nextDoc: {
         ...cur,
+        supplierCode: canonicalCode,
         bookingEmail: nextTo,
+        bookingCc: nextCcText,
+        bookingCcText: nextCcText,
         bookingCcEmails: nextCc,
-        bookingCcText: normalizeSupplierCcSemicolonT30(nextCc, nextTo),
         emailVerified: isVerified,
         emailVerifiedStatus: nextStatus,
         emailStatus: nextStatus,
@@ -2560,6 +2598,8 @@ async function handleSyncEmailNccFromSheet(env, saToken, actor, body, fetcher, c
       }
     });
   }
+
+  const updates = Array.from(updatesByCode.values());
 
   if (!dryRun && updates.length > 0) {
     // Commit in batches of 400 docs per Firestore transaction
@@ -4393,11 +4433,12 @@ export function parseIntegratedEmailRows(body = {}) {
     body.rows.forEach((r, idx) => {
       if (Array.isArray(r)) {
         // Strictly read indices 0..8 (A..I); index 9+ (Column J and beyond) is NEVER read
+        // Row 3 Sheet header: A=Mã NCC, B=Tên cơ sở, C=Loại NCC, D=Khu vực, E=TO, F=CC, G=Trạng thái email, H=TTKS ID, I=ID cơ sở CTV
         pushRow({
           supplierCode: r[0],
           supplierName: r[1],
-          area: r[2],
-          serviceType: r[3],
+          serviceType: r[2],
+          area: r[3],
           bookingEmail: r[4],
           bookingCcEmails: r[5],
           emailVerifiedStatus: r[6],
@@ -4409,8 +4450,8 @@ export function parseIntegratedEmailRows(body = {}) {
         pushRow({
           supplierCode: r.supplierCode ?? r.code ?? r.maNcc ?? r.ma_ncc ?? r['Mã NCC'] ?? r['Mã NCC Web'] ?? r.colA ?? r.A ?? '',
           supplierName: r.supplierName ?? r.name ?? r.tenCoSo ?? r.facilityName ?? r['Tên cơ sở'] ?? r.colB ?? r.B ?? '',
-          area: r.area ?? r.region ?? r.khuVuc ?? r['Khu vực'] ?? r.colC ?? r.C ?? '',
-          serviceType: r.serviceType ?? r.loaiDichVu ?? r['Loại dịch vụ'] ?? r.colD ?? r.D ?? '',
+          serviceType: r.serviceType ?? r.loaiDichVu ?? r.loaiNcc ?? r['Loại NCC'] ?? r['Loại dịch vụ'] ?? r.colC ?? r.C ?? '',
+          area: r.area ?? r.region ?? r.khuVuc ?? r['Khu vực'] ?? r.colD ?? r.D ?? '',
           bookingEmail: r.bookingEmail ?? r.toEmail ?? r.to ?? r.To ?? r.email ?? r.emailChinh ?? r['Email đặt dịch vụ'] ?? r.colE ?? r.E ?? '',
           bookingCcEmails: r.bookingCcEmails ?? r.ccEmails ?? r.cc ?? r.CC ?? r.emailCc ?? r.colF ?? r.F ?? '',
           emailVerifiedStatus: r.emailVerifiedStatus ?? r.emailStatus ?? r.trangThaiEmail ?? r.status ?? r.Status ?? r['Trạng thái'] ?? r.colG ?? r.G ?? '',
@@ -4436,8 +4477,8 @@ export function parseIntegratedEmailRows(body = {}) {
     pushRow({
       supplierCode: trimmedCols[0] || '',
       supplierName: trimmedCols[1] || '',
-      area: trimmedCols[2] || '',
-      serviceType: trimmedCols[3] || '',
+      serviceType: trimmedCols[2] || '',
+      area: trimmedCols[3] || '',
       bookingEmail: trimmedCols[4] || '',
       bookingCcEmails: trimmedCols[5] || '',
       emailVerifiedStatus: trimmedCols[6] || '',
@@ -4450,7 +4491,7 @@ export function parseIntegratedEmailRows(body = {}) {
 
 /**
  * Build deterministic lookup maps for supplier email sync (T21-M18B):
- *   - byCode: Col A canonical supplierCode & shortSupplierCode
+ *   - byCode: Col A canonical supplierCode, alias redirects, shortSupplierCode, legacySupplierCode & legacyCodes
  *   - facilityOwnerById: Col I facilityId -> canonical supplierCode
  *   - byUniqueTtksId: Col H ttksId -> canonical supplierCode ONLY when unique across ops_suppliers
  * NEVER performs fuzzy name or email domain matching!
@@ -4465,10 +4506,21 @@ export function buildSupplierEmailLookupMaps(supplierDocs = [], facilityDocs = [
     if (!code) continue;
     const record = { ...rawData, supplierCode: code };
     byCode.set(code, record);
+    const dataCode = cleanOpsDocId(rawData.supplierCode || '', 40).toUpperCase();
+    if (dataCode && !byCode.has(dataCode)) byCode.set(dataCode, record);
     const shortCode = normalizeShortSupplierCode(rawData.shortSupplierCode);
     if (shortCode && !byCode.has(shortCode)) byCode.set(shortCode, record);
     if (record.isAliasRedirect !== true) {
       canonicalSuppliers.push(record);
+      const legacyCandidates = [
+        rawData.legacySupplierCode,
+        ...(Array.isArray(rawData.legacyCodes) ? rawData.legacyCodes : []),
+        ...(Array.isArray(rawData.aliasCodes) ? rawData.aliasCodes : [])
+      ];
+      for (const rawLegacy of legacyCandidates) {
+        const lc = cleanOpsDocId(rawLegacy || '', 40).toUpperCase();
+        if (lc && !byCode.has(lc)) byCode.set(lc, record);
+      }
     }
   }
 
@@ -4484,6 +4536,7 @@ export function buildSupplierEmailLookupMaps(supplierDocs = [], facilityDocs = [
     const idCandidates = [
       sup.facilityId,
       sup.catalogHotelId,
+      sup.supplierId,
       sup.hotelId,
       sup.sourceFacilityId,
       sup.sourceHotelId
@@ -5485,8 +5538,11 @@ async function handleCreateSupplier(env, saToken, actor, body, fetcher, corsHead
     );
   }
   const bookingCcEmails = ccParsed.ccList;
-  const emailVerified = Boolean(src?.emailVerified === true && bookingEmail);
-  const emailVerifiedStatus = emailVerified ? 'Đã xác minh' : (bookingEmail ? 'Chờ xác minh' : 'Chưa có email');
+  const rawCreateStatus = sanitizeOpsText(src?.emailVerifiedStatus ?? src?.emailStatus ?? '', 80);
+  const emailVerifiedStatus = rawCreateStatus
+    ? canonicalizeSupplierEmailStatus(rawCreateStatus, bookingEmail)
+    : (src?.emailVerified === true && bookingEmail ? 'Đã xác minh' : (bookingEmail ? 'Chờ xác minh' : 'Chưa có email'));
+  const emailVerified = Boolean(bookingEmail && (rawCreateStatus ? isAutoFillEligibleSupplierEmailStatus(emailVerifiedStatus) : src?.emailVerified === true));
   const roomTypeNames = normalizeRoomTypeNames(src?.roomTypeNames || src?.roomTypes || []);
 
   // 4 independent fund groups ONLY for serviceType === 'hotel' (default unchecked; NEVER auto-creates Commit contract)
@@ -5943,6 +5999,7 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
 
     const emailChanged = patch.bookingEmail !== undefined
       && sanitizeOpsText(patch.bookingEmail, 240).toLowerCase() !== String(cur.bookingEmail || '').toLowerCase();
+    const hasExplicitEmailStatus = patch.emailVerifiedStatus !== undefined || patch.emailStatus !== undefined;
     if (patch.bookingEmail !== undefined) {
       const rawMail = sanitizeOpsText(patch.bookingEmail, 240).toLowerCase();
       if (rawMail && (/[,;\r\n]/.test(rawMail) || !STRICT_EMAIL_RE.test(rawMail))) {
@@ -5954,11 +6011,14 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
       next.bookingEmail = rawMail;
       if (!rawMail) {
         next.emailVerified = false;
-        next.emailVerifiedStatus = 'Chưa có email';
-        next.emailStatus = 'Chưa có email';
+        const emptyStatus = hasExplicitEmailStatus
+          ? canonicalizeSupplierEmailStatus(patch.emailVerifiedStatus ?? patch.emailStatus ?? '', '')
+          : 'Chưa có email';
+        next.emailVerifiedStatus = emptyStatus;
+        next.emailStatus = emptyStatus;
         next.emailVerifiedBy = '';
         next.emailVerifiedAt = '';
-      } else if (emailChanged && patch.emailVerified !== true) {
+      } else if (emailChanged && patch.emailVerified !== true && !hasExplicitEmailStatus) {
         next.emailVerified = false;
         next.emailVerifiedStatus = 'Chờ xác minh';
         next.emailStatus = 'Chờ xác minh';
@@ -5974,10 +6034,43 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
         });
       }
       next.bookingCcEmails = ccParsed.ccList;
+      const ccText = normalizeSupplierCcSemicolonT30(ccParsed.ccList, next.bookingEmail);
+      next.bookingCc = ccText;
+      next.bookingCcText = ccText;
       ccWarnings = ccParsed.warnings;
     }
 
-    if (patch.emailVerified !== undefined) {
+    if (hasExplicitEmailStatus) {
+      const rawReqStatus = sanitizeOpsText(patch.emailVerifiedStatus ?? patch.emailStatus ?? '', 80);
+      const wantsEligible = isAutoFillEligibleSupplierEmailStatus(rawReqStatus);
+      if (wantsEligible && (!next.bookingEmail || !STRICT_EMAIL_RE.test(next.bookingEmail))) {
+        if (patch.emailVerified === true) {
+          throw Object.assign(new Error('BOOKING_EMAIL_REQUIRED_FOR_VERIFY'), {
+            status: 400,
+            code: 'BOOKING_EMAIL_REQUIRED_FOR_VERIFY'
+          });
+        }
+      }
+      let nextStatus = canonicalizeSupplierEmailStatus(rawReqStatus, next.bookingEmail);
+      let nextVerified = Boolean(next.bookingEmail && isAutoFillEligibleSupplierEmailStatus(nextStatus));
+      if (patch.emailVerified === false && nextVerified) {
+        nextVerified = false;
+        nextStatus = next.bookingEmail ? 'Chờ xác minh' : 'Chưa có email';
+      }
+      next.emailVerified = nextVerified;
+      next.emailVerifiedStatus = nextStatus;
+      next.emailStatus = nextStatus;
+      if (nextVerified) {
+        next.emailVerifiedBy = actor.email;
+        next.emailVerifiedAt = nowIso;
+        next.emailVerifiedManual = true;
+        next.emailImportSource = 'manual';
+      } else {
+        next.emailVerifiedBy = '';
+        next.emailVerifiedManual = false;
+        next.emailVerifiedAt = '';
+      }
+    } else if (patch.emailVerified !== undefined) {
       if (patch.emailVerified === true) {
         if (!next.bookingEmail || !STRICT_EMAIL_RE.test(next.bookingEmail)) {
           throw Object.assign(new Error('BOOKING_EMAIL_REQUIRED_FOR_VERIFY'), {
@@ -5985,17 +6078,25 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
             code: 'BOOKING_EMAIL_REQUIRED_FOR_VERIFY'
           });
         }
+        const prevStatus = sanitizeOpsText(cur.emailVerifiedStatus || cur.emailStatus || '', 80);
+        const preservedStatus = (!emailChanged && isAutoFillEligibleSupplierEmailStatus(prevStatus))
+          ? canonicalizeSupplierEmailStatus(prevStatus, next.bookingEmail)
+          : 'Đã xác minh';
         next.emailVerified = true;
-        next.emailVerifiedStatus = 'Đã xác minh';
-        next.emailStatus = 'Đã xác minh';
+        next.emailVerifiedStatus = preservedStatus;
+        next.emailStatus = preservedStatus;
         next.emailVerifiedBy = actor.email;
         next.emailVerifiedAt = nowIso;
         next.emailVerifiedManual = true;
         next.emailImportSource = 'manual';
       } else {
+        const prevStatus = sanitizeOpsText(cur.emailVerifiedStatus || cur.emailStatus || '', 80);
+        const fallbackStatus = (!emailChanged && prevStatus && !isAutoFillEligibleSupplierEmailStatus(prevStatus))
+          ? canonicalizeSupplierEmailStatus(prevStatus, next.bookingEmail)
+          : (next.bookingEmail ? 'Chờ xác minh' : 'Chưa có email');
         next.emailVerified = false;
-        next.emailVerifiedStatus = next.bookingEmail ? 'Chờ xác minh' : 'Chưa có email';
-        next.emailStatus = next.emailVerifiedStatus;
+        next.emailVerifiedStatus = fallbackStatus;
+        next.emailStatus = fallbackStatus;
         next.emailVerifiedBy = '';
         next.emailVerifiedManual = false;
         next.emailVerifiedAt = '';
@@ -6138,6 +6239,8 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
     patch.bookingEmail !== undefined
     || patch.bookingCcEmails !== undefined
     || patch.emailVerified !== undefined
+    || patch.emailVerifiedStatus !== undefined
+    || patch.emailStatus !== undefined
   );
   if (touchedEmailFields) {
     const supplierCode = updated.supplierCode || requestedCode;
@@ -6148,6 +6251,7 @@ async function handleUpdateSupplier(env, saToken, actor, body, fetcher, corsHead
       bookingEmail: updated.bookingEmail || '',
       bookingEmailCc: Array.isArray(updated.bookingCcEmails) ? updated.bookingCcEmails : [],
       emailVerified: updated.emailVerified === true,
+      emailVerifiedStatus: updated.emailVerifiedStatus || updated.emailStatus || '',
       fetcher
     }).catch((err) => ({ ok: false, error: err?.message || 'SHEET_WRITEBACK_ERROR' }));
   }
@@ -7238,7 +7342,8 @@ async function handleImportIntegratedEmails(env, saToken, actor, body, fetcher, 
       continue;
     }
 
-    const validTo = normalizeEmail(row.rawTo);
+    const sanitized = sanitizeSupplierBookingToAndCc(row.rawTo, row.rawCc);
+    const validTo = sanitized.to;
     if (row.rawTo && !validTo) {
       warnings.push({
         rowNumber: row.rowNumber,
@@ -7250,7 +7355,9 @@ async function handleImportIntegratedEmails(env, saToken, actor, body, fetcher, 
       });
     }
 
-    const { ccList, warnings: ccWarnings } = normalizeSupplierCcList(row.rawCc, validTo);
+    const { warnings: ccWarnings } = normalizeSupplierCcList(row.rawCc, validTo);
+    const ccList = sanitized.ccList;
+    const ccText = sanitized.ccText;
     for (const w of ccWarnings) {
       warnings.push({
         rowNumber: row.rowNumber,
@@ -7261,22 +7368,17 @@ async function handleImportIntegratedEmails(env, saToken, actor, body, fetcher, 
     }
 
     const rawStatus = row.emailVerifiedStatus;
-    const wantsVerified = isVerifiedStatusText(rawStatus);
-    let emailVerified = false;
-    let emailVerifiedStatus = rawStatus || (validTo ? 'Chờ xác minh' : 'Chưa có email');
-    if (wantsVerified && validTo) {
-      emailVerified = true;
-      emailVerifiedStatus = 'Đã xác minh';
-    } else if (wantsVerified && !validTo) {
-      emailVerified = false;
-      emailVerifiedStatus = 'Chưa có email';
+    const wantsVerified = isAutoFillEligibleSupplierEmailStatus(rawStatus);
+    const emailVerified = Boolean(wantsVerified && validTo);
+    const emailVerifiedStatus = canonicalizeSupplierEmailStatus(rawStatus, validTo);
+    if (wantsVerified && !validTo) {
       warnings.push({
         rowNumber: row.rowNumber,
         supplierCode: canonicalCode,
         code: 'VERIFIED_STATUS_WITHOUT_VALID_TO',
         field: 'emailVerifiedStatus',
         value: rawStatus,
-        message: `Dòng ${row.rowNumber} (${canonicalCode}): Trạng thái Đã xác minh nhưng thiếu Email chính hợp lệ.`
+        message: `Dòng ${row.rowNumber} (${canonicalCode}): Trạng thái ${rawStatus} nhưng thiếu Email chính hợp lệ.`
       });
     }
 
@@ -7288,6 +7390,8 @@ async function handleImportIntegratedEmails(env, saToken, actor, body, fetcher, 
       facilityId: finalFacilityId,
       ttksId: row.ttksId || doc.ttksId || '',
       bookingEmail: validTo,
+      bookingCc: ccText,
+      bookingCcText: ccText,
       bookingCcEmails: ccList,
       emailVerified,
       emailVerifiedStatus,
@@ -7338,6 +7442,8 @@ async function handleImportIntegratedEmails(env, saToken, actor, body, fetcher, 
           facilityId: r.facilityId,
           ttksId: r.ttksId,
           bookingEmail: r.bookingEmail,
+          bookingCc: r.bookingCc || '',
+          bookingCcText: r.bookingCcText || '',
           bookingCcEmails: r.bookingCcEmails,
           emailVerified: r.emailVerified,
           emailVerifiedStatus: r.emailVerifiedStatus,
@@ -9349,12 +9455,19 @@ async function handleSyncCatalogToSuppliersPilot(env, saToken, actor, body, fetc
   for (const er of (Array.isArray(body?.emailSourceRows) ? body.emailSourceRows : [])) {
     if (!er || typeof er !== 'object') continue;
     const code = cleanOpsDocId(er.supplierCode || er.code || '', 40).toUpperCase();
-    const to = normalizeEmail(er.bookingEmail || er.to || '');
+    const sanitizedEr = sanitizeSupplierBookingToAndCc(er.bookingEmail || er.to || '', er.bookingCcEmails ?? er.cc ?? '');
+    const to = sanitizedEr.to;
     if (!code || !to) continue;
-    const isVer = er.emailVerified === true || isVerifiedStatusText(er.emailVerifiedStatus || er.status || '');
+    const rawErStatus = sanitizeOpsText(er.emailVerifiedStatus || er.status || '', 80);
+    const isVer = rawErStatus
+      ? isAutoFillEligibleSupplierEmailStatus(rawErStatus)
+      : er.emailVerified === true;
     if (!isVer) continue;
-    const { ccList } = normalizeSupplierCcList(er.bookingCcEmails ?? er.cc ?? '', to);
-    verifiedEmailByCode.set(code, { bookingEmail: to, bookingCcEmails: ccList });
+    verifiedEmailByCode.set(code, {
+      bookingEmail: to,
+      bookingCcEmails: sanitizedEr.ccList,
+      emailVerifiedStatus: canonicalizeSupplierEmailStatus(rawErStatus || 'Đã xác minh', to)
+    });
   }
 
   const seenCatalogIds = new Set();
@@ -9420,11 +9533,22 @@ async function handleSyncCatalogToSuppliersPilot(env, saToken, actor, body, fetc
       matchedCount += 1;
       matchedSupCodes.add(existing.supplierCode);
       const srcMail = verifiedEmailByCode.get(existing.supplierCode) || null;
-      const effEmail = normalizeEmail(existing.bookingEmail || srcMail?.bookingEmail || '');
-      const effCc = Array.isArray(existing.bookingCcEmails) && existing.bookingCcEmails.length > 0
-        ? existing.bookingCcEmails
+      const existingSanitized = sanitizeSupplierBookingToAndCc(
+        existing.bookingEmail || '',
+        existing.bookingCcEmails ?? existing.bookingCc ?? ''
+      );
+      const existingRawStatus = sanitizeOpsText(existing.emailVerifiedStatus || existing.emailStatus || '', 80);
+      const existingEligible = Boolean(
+        existingSanitized.to
+        && (existingRawStatus
+          ? isAutoFillEligibleSupplierEmailStatus(existingRawStatus)
+          : existing.emailVerified === true)
+      );
+      const effEmail = existingSanitized.to || srcMail?.bookingEmail || '';
+      const effCc = existingSanitized.ccList.length > 0
+        ? existingSanitized.ccList
         : (srcMail?.bookingCcEmails || []);
-      const effVerified = Boolean((existing.emailVerified === true && normalizeEmail(existing.bookingEmail)) || srcMail);
+      const effVerified = Boolean(existingEligible || srcMail);
 
       const unchanged = (
         existing.catalogSyncHash === diffHash
@@ -13246,7 +13370,7 @@ function canSyncSupplierEmailsFromSheet(actor) {
 }
 
 const SUPPLIER_EMAIL_SYNC_TAB = 'EMAIL NHÀ CUNG CẤP';
-const SUPPLIER_EMAIL_SYNC_RANGE = "'EMAIL NHÀ CUNG CẤP'!A4:I400";
+const SUPPLIER_EMAIL_SYNC_RANGE = "'EMAIL NHÀ CUNG CẤP'!A4:I2000";
 const SUPPLIER_EMAIL_CURSOR_DOC_ID = 'bridge_cursor_supplier_emails';
 
 async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetcher, corsHeaders) {
@@ -13383,7 +13507,8 @@ async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetc
 
     const doc = match.doc;
     const canonicalCode = doc.supplierCode;
-    const validTo = normalizeEmail(row.rawTo);
+    const sanitized = sanitizeSupplierBookingToAndCc(row.rawTo, row.rawCc);
+    const validTo = sanitized.to;
     if (row.rawTo && !validTo) {
       warnings.push({
         rowNumber: row.rowNumber,
@@ -13392,14 +13517,15 @@ async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetc
         value: row.rawTo
       });
     }
-    const { ccList, warnings: ccWarns } = normalizeSupplierCcList(row.rawCc, validTo);
+    const { warnings: ccWarns } = normalizeSupplierCcList(row.rawCc, validTo);
     for (const w of ccWarns) warnings.push({ rowNumber: row.rowNumber, supplierCode: canonicalCode, ...w });
+    const ccList = sanitized.ccList;
+    const ccText = sanitized.ccText;
 
-    const wantsVerified = isVerifiedStatusText(row.emailVerifiedStatus);
+    const rawSheetStatus = sanitizeOpsText(row.emailVerifiedStatus || '', 80);
+    const wantsVerified = isAutoFillEligibleSupplierEmailStatus(rawSheetStatus);
     const emailVerified = Boolean(wantsVerified && validTo);
-    const emailVerifiedStatus = emailVerified
-      ? 'Đã xác minh'
-      : (row.emailVerifiedStatus && !wantsVerified ? row.emailVerifiedStatus : (validTo ? 'Chờ xác minh' : 'Chưa có email'));
+    const emailVerifiedStatus = canonicalizeSupplierEmailStatus(rawSheetStatus, validTo);
 
     const finalFacilityId = row.facilityId || cleanOpsDocId(doc.facilityId || '', 96);
     const finalTtksId = row.ttksId || sanitizeOpsText(doc.ttksId || '', 64);
@@ -13427,14 +13553,21 @@ async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetc
         || (Boolean(doc.emailVerifiedBy) && existingImportSource !== 'sync_supplier_emails_from_sheet')
       )
     );
+    const hasExplicitSheetDowngrade = Boolean(
+      rawSheetStatus && !isAutoFillEligibleSupplierEmailStatus(rawSheetStatus)
+    );
     const preserveManualVerified = Boolean(
       !forceOverwriteManualVerified
       && existingVerifiedEmail
-      && (isExistingManuallyVerified || !emailVerified)
+      && isExistingManuallyVerified
+      && !hasExplicitSheetDowngrade
     );
     if (preserveManualVerified) {
       preservedManualVerifiedCodes.push(canonicalCode);
     }
+
+    const preservedCcList = Array.isArray(doc.bookingCcEmails) ? doc.bookingCcEmails : [];
+    const preservedCcText = normalizeSupplierCcSemicolonT30(preservedCcList, existingVerifiedEmail);
 
     matchedMap.set(canonicalCode, {
       rowNumber: row.rowNumber,
@@ -13445,12 +13578,12 @@ async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetc
       facilityId: finalFacilityId,
       ttksId: finalTtksId,
       bookingEmail: preserveManualVerified ? existingVerifiedEmail : validTo,
-      bookingCcEmails: preserveManualVerified
-        ? (Array.isArray(doc.bookingCcEmails) ? doc.bookingCcEmails : [])
-        : ccList,
+      bookingCc: preserveManualVerified ? preservedCcText : ccText,
+      bookingCcText: preserveManualVerified ? preservedCcText : ccText,
+      bookingCcEmails: preserveManualVerified ? preservedCcList : ccList,
       emailVerified: preserveManualVerified ? true : emailVerified,
       emailVerifiedStatus: preserveManualVerified ? (doc.emailVerifiedStatus || 'Đã xác minh') : emailVerifiedStatus,
-      emailStatus: preserveManualVerified ? (doc.emailStatus || 'Đã xác minh') : emailVerifiedStatus,
+      emailStatus: preserveManualVerified ? (doc.emailStatus || doc.emailVerifiedStatus || 'Đã xác minh') : emailVerifiedStatus,
       preserveManualVerified
     });
   }
@@ -13527,10 +13660,14 @@ async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetc
         }
         tx.set(OPS_COLLECTIONS.SUPPLIERS, item.supplierCode, {
           bookingEmail: item.bookingEmail,
+          bookingCc: item.bookingCc || '',
+          bookingCcText: item.bookingCcText || '',
           bookingCcEmails: item.bookingCcEmails,
           emailVerified: item.emailVerified,
           emailVerifiedStatus: item.emailVerifiedStatus,
           emailStatus: item.emailStatus,
+          emailVerifiedManual: false,
+          ...(item.emailVerified ? {} : { emailVerifiedBy: '', emailVerifiedAt: '' }),
           ttksId: item.ttksId,
           facilityId: item.facilityId,
           emailImportSource: 'sync_supplier_emails_from_sheet',
@@ -13539,10 +13676,14 @@ async function handleSyncSupplierEmailsFromSheet(env, saToken, actor, body, fetc
         }, {
           updateMask: [
             'bookingEmail',
+            'bookingCc',
+            'bookingCcText',
             'bookingCcEmails',
             'emailVerified',
             'emailVerifiedStatus',
             'emailStatus',
+            'emailVerifiedManual',
+            ...(item.emailVerified ? [] : ['emailVerifiedBy', 'emailVerifiedAt']),
             'ttksId',
             'facilityId',
             'emailImportSource',
@@ -15631,20 +15772,24 @@ async function handleServiceSuppliersTwoWaySync(env, saToken, actor, body, fetch
       });
     }
 
-    // Apply verified Email updates (ONLY when I & A matched, email valid, G === 'Đã xác minh')
+    // Apply verified Email updates (ONLY when I & A matched, email valid, G is Đã xác minh or Chốt theo Sales)
     const emailUpdatedItems = [];
     for (const upd of plan.emailUpdatesToWeb) {
       const dName = fsDocName(env, OPS_COLLECTIONS.SUPPLIERS, upd.supplierCode);
       const existing = snapMap.get(dName);
       if (!existing?.exists || !existing.data) continue;
       const cur = existing.data;
+      const nextStatus = canonicalizeSupplierEmailStatus(upd.emailVerifiedStatus || 'Đã xác minh', upd.bookingEmail);
+      const nextCcText = normalizeSupplierCcSemicolonT30(upd.bookingCcEmails, upd.bookingEmail);
       tx.set(OPS_COLLECTIONS.SUPPLIERS, upd.supplierCode, {
         ...cur,
         bookingEmail: upd.bookingEmail,
+        bookingCc: nextCcText,
+        bookingCcText: nextCcText,
         bookingCcEmails: upd.bookingCcEmails,
         emailVerified: true,
-        emailVerifiedStatus: 'Đã xác minh',
-        emailStatus: 'Đã xác minh',
+        emailVerifiedStatus: nextStatus,
+        emailStatus: nextStatus,
         emailVerifiedBy: actor.email || 'sheet_email_sync',
         emailVerifiedAt: nowIso,
         updatedBy: actor.email || '',

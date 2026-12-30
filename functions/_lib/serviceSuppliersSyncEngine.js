@@ -14,11 +14,15 @@
  */
 
 import {
+  canonicalizeSupplierEmailStatus,
   cleanOpsDocId,
   getVnDateParts,
+  isAutoFillEligibleSupplierEmailStatus,
+  isDisallowedSupplierBookingEmail,
   normalizeCatalogMatchName,
   normalizeSupplierFundGroupsV6820,
   sanitizeOpsText,
+  sanitizeSupplierBookingToAndCc,
   SUPPLIER_MASTER_LIVE_SHEET_ID,
   SUPPLIER_PUBLIC_COMMIT_VOUCHER_GROUPS
 } from './opsSchema.js';
@@ -276,8 +280,7 @@ export function isInternalCompanyEmail(email = '') {
 }
 
 export function isExactVerifiedEmailStatus(rawStatus = '') {
-  const f = foldVi(rawStatus);
-  return f === 'da xac minh';
+  return isAutoFillEligibleSupplierEmailStatus(rawStatus);
 }
 
 export function normalizeServiceSupplierType(raw = '', fallback = 'ticket') {
@@ -681,6 +684,7 @@ function parseCcEmailsClean(rawCc = '', primaryTo = '') {
       invalid.push(s);
       continue;
     }
+    if (isDisallowedSupplierBookingEmail(s)) continue;
     if (toNorm && s === toNorm) continue;
     if (seen.has(s)) continue;
     seen.add(s);
@@ -924,19 +928,27 @@ export function planServiceSuppliersTwoWaySync({
       supplierName: row.supplierName
     });
 
-    const validTo = normalizeEmailStrict(row.rawTo);
-    const isInternalTo = isInternalCompanyEmail(validTo);
-    const isVerified = isExactVerifiedEmailStatus(row.emailVerifiedStatus);
-    const { ccList, invalid: invalidCcs } = parseCcEmailsClean(row.rawCc, validTo);
+    const rawToStrict = normalizeEmailStrict(row.rawTo);
+    const isInternalTo = isInternalCompanyEmail(rawToStrict);
+    const sanitized = sanitizeSupplierBookingToAndCc(row.rawTo, row.rawCc);
+    const validTo = sanitized.to;
+    const isDisallowedTo = Boolean(rawToStrict && !isInternalTo && isDisallowedSupplierBookingEmail(rawToStrict));
+    const isVerified = isAutoFillEligibleSupplierEmailStatus(row.emailVerifiedStatus);
+    const { invalid: invalidCcs } = parseCcEmailsClean(row.rawCc, validTo);
+    const ccList = sanitized.ccList;
 
-    if (!validTo || isInternalTo || invalidCcs.length > 0) {
+    if (!validTo || isInternalTo || isDisallowedTo || invalidCcs.length > 0) {
       emailInvalidSkipped.push({
         rowNumber: row.rowNumber,
         supplierCode: sup.supplierCode,
         supplierId: row.supplierId,
         rawTo: row.rawTo,
         invalidCcs,
-        reason: !validTo ? 'MISSING_OR_INVALID_TO_EMAIL' : (isInternalTo ? 'INTERNAL_EMAIL_IN_TO_FORBIDDEN' : 'INVALID_CC_EMAIL')
+        reason: isInternalTo
+          ? 'INTERNAL_EMAIL_IN_TO_FORBIDDEN'
+          : (isDisallowedTo
+            ? 'DISALLOWED_TO_EMAIL'
+            : (!validTo ? 'MISSING_OR_INVALID_TO_EMAIL' : 'INVALID_CC_EMAIL'))
       });
       continue;
     }
@@ -947,19 +959,21 @@ export function planServiceSuppliersTwoWaySync({
         supplierCode: sup.supplierCode,
         supplierId: row.supplierId,
         bookingEmail: validTo,
-        emailVerifiedStatus: row.emailVerifiedStatus || 'Chưa xác minh',
+        emailVerifiedStatus: canonicalizeSupplierEmailStatus(row.emailVerifiedStatus, validTo),
         reason: 'EMAIL_STATUS_NOT_VERIFIED'
       });
       continue;
     }
 
+    const canonicalStatus = canonicalizeSupplierEmailStatus(row.emailVerifiedStatus, validTo);
     const curTo = normalizeEmailStrict(sup.bookingEmail || '');
     const curCc = Array.isArray(sup.bookingCcEmails)
       ? sup.bookingCcEmails.map((x) => normalizeEmailStrict(x)).filter(Boolean).sort()
       : [];
+    const curStatus = sanitizeOpsText(sup.emailVerifiedStatus || sup.emailStatus || '', 80);
     const nextCcSorted = ccList.slice().sort();
     const sameCc = curCc.length === nextCcSorted.length && curCc.every((v, idx) => v === nextCcSorted[idx]);
-    const alreadySynced = curTo === validTo && sameCc && sup.emailVerified === true;
+    const alreadySynced = curTo === validTo && sameCc && sup.emailVerified === true && curStatus === canonicalStatus;
 
     if (alreadySynced) {
       emailMatchedNoChange.push({
@@ -967,7 +981,8 @@ export function planServiceSuppliersTwoWaySync({
         supplierCode: sup.supplierCode,
         supplierId: row.supplierId,
         bookingEmail: validTo,
-        bookingCcEmails: ccList
+        bookingCcEmails: ccList,
+        emailVerifiedStatus: canonicalStatus
       });
     } else {
       emailUpdatesToWeb.push({
@@ -976,8 +991,9 @@ export function planServiceSuppliersTwoWaySync({
         supplierId: row.supplierId,
         bookingEmail: validTo,
         bookingCcEmails: ccList,
+        bookingCc: sanitized.ccText,
         emailVerified: true,
-        emailVerifiedStatus: 'Đã xác minh',
+        emailVerifiedStatus: canonicalStatus,
         previousBookingEmail: curTo,
         previousVerified: sup.emailVerified === true
       });
@@ -1591,11 +1607,16 @@ export function computeSupplierPricingEmailAudit({
 
     // 2. Email bucket (Col E To, Col F CC separate, Col G Status)
     const rawTo = sanitizeOpsText(s.bookingEmail ?? s.toEmail ?? '', 200).toLowerCase();
-    const validTo = normalizeEmailStrict(rawTo);
+    const strictRawTo = normalizeEmailStrict(rawTo);
     const isInternalTo = Boolean(
-      validTo && (isInternalCompanyEmail(validTo) || s.toIsInternalSales === true)
+      strictRawTo && (isInternalCompanyEmail(strictRawTo) || s.toIsInternalSales === true)
     );
-    const { ccList } = parseCcEmailsClean(s.bookingCcEmails ?? s.cc ?? '', isInternalTo ? '' : validTo);
+    const sanitizedEmail = sanitizeSupplierBookingToAndCc(
+      isInternalTo ? '' : rawTo,
+      s.bookingCcEmails ?? s.bookingCcText ?? s.cc ?? ''
+    );
+    const validTo = sanitizedEmail.to;
+    const ccList = sanitizedEmail.ccList;
     if (ccList.length > 0) hasCcCount += 1;
 
     if (!validTo || isInternalTo) {
@@ -1620,9 +1641,9 @@ export function computeSupplierPricingEmailAudit({
     }
 
     const statusText = sanitizeOpsText(s.emailVerifiedStatus || s.emailStatus || '', 80);
-    // Strict verification: NEVER lump all non-empty To into verified!
+    // Strict verification: allow 'Đã xác minh' & 'Chốt theo Sales', NEVER lump unverified/cần rà into verified!
     const isVerified = statusText
-      ? isExactVerifiedEmailStatus(statusText)
+      ? isAutoFillEligibleSupplierEmailStatus(statusText)
       : (s.emailVerified === true);
 
     if (isVerified) {
@@ -1632,7 +1653,7 @@ export function computeSupplierPricingEmailAudit({
         name,
         bookingEmail: validTo,
         ccCount: ccList.length,
-        emailVerifiedStatus: 'Đã xác minh'
+        emailVerifiedStatus: statusText ? canonicalizeSupplierEmailStatus(statusText, validTo) : 'Đã xác minh'
       });
     } else {
       unverifiedTo.push({
@@ -1641,7 +1662,7 @@ export function computeSupplierPricingEmailAudit({
         name,
         bookingEmail: validTo,
         ccCount: ccList.length,
-        emailVerifiedStatus: statusText || 'Chưa xác minh'
+        emailVerifiedStatus: statusText ? canonicalizeSupplierEmailStatus(statusText, validTo) : 'Chưa xác minh'
       });
     }
   }
