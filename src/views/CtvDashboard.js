@@ -260,9 +260,39 @@ function consentBox(r,fn){
   control('Khách đồng ý Times Travel CSKH trực tiếp',ok),control('Mã thỏa thuận booking',ref),btn,st);
  return d;
 }
+async function callCtvDashboardSubmitTicket({action,payload={},actions={}}={}){
+ const transport=typeof actions?.transport==='function'?actions.transport:globalThis.fetch;
+ if(typeof transport!=='function')throw new Error('NO_TRANSPORT');
+ const headers={'Content-Type':'application/json'};
+ if(typeof actions?.getToken==='function'){
+  const tok=await actions.getToken().catch(()=>'');
+  if(tok)headers.Authorization=`Bearer ${tok}`;
+ }
+ const url=`${String(actions?.baseUrl||'').replace(/\/$/,'')}/api/submit-ticket`;
+ const res=await transport(url,{
+  method:'POST',
+  headers,
+  credentials:'omit',
+  cache:'no-store',
+  body:JSON.stringify({
+   action,
+   ...payload,
+   ...(payload.message?{replyText:payload.message,text:payload.message}:{}),
+   ...(payload.clientRequestId?{idempotencyKey:payload.clientRequestId}:{})
+  })
+ });
+ const json=await res.json().catch(()=>null);
+ if(!res.ok||!json?.ok)throw new Error(json?.message||json?.error||`HTTP_${res.status}`);
+ return json;
+}
 function ctvRequest(r,actions){
  const a=requestCard(r,actions);
- if(r.status==='Hủy')a.append(el('p','Yêu cầu đã hủy.','quote-alert'));
+ const reqTargetId=String(r.rawRequestId||r.requestId||r.id||'').trim();
+ const reqTargetCode=String(r.shortRequestCode||r.requestCode||r.code||r.id||'').trim();
+ let isCustomerConfirmed=Boolean(r.isCustomerConfirmed||r.customerConfirmedAt||/khách đã chốt|customer_confirmed/i.test(String(r.status||'')));
+ const isAlreadyOrder=Boolean(r.bookingConfirmed||r.orderCode||r.officialOrderCode||r.linkedOrderCode);
+ const isCancelled=/hủy|cancel/i.test(String(r.status||''));
+ if(isCancelled)a.append(el('p','Yêu cầu đã hủy.','quote-alert'));
  else{
   const prog=el('ol',undefined,'tt-stepper');prog.setAttribute('aria-label','Tiến độ xử lý');
   const idx=steps.indexOf(r.status);
@@ -273,6 +303,127 @@ function ctvRequest(r,actions){
   }
   a.append(prog);
  }
+
+ const confirmedBadge=el('div','Khách đã chốt — chờ Sales xử lý','tt-ctv-ord-confirmed-badge');
+ confirmedBadge.setAttribute('data-ctv-confirmed-badge','1');
+ confirmedBadge.style.cssText='display:inline-flex;align-items:center;padding:5px 11px;border-radius:999px;background:#DBEAFE;color:#1E40AF;font-size:12.5px;font-weight:700;margin:6px 0';
+ confirmedBadge.hidden=!(isCustomerConfirmed&&!isAlreadyOrder&&!isCancelled);
+ a.append(confirmedBadge);
+
+ const repliesList=Array.isArray(r.publicReplies)?r.publicReplies.slice():[];
+ if(r.replyText&&!repliesList.some(x=>String(x?.body||x?.text||x||'')===String(r.replyText))){
+  repliesList.unshift({id:'legacy_reply',body:String(r.replyText),authorName:'Times Travel',authorRole:'staff',createdAt:''});
+ }
+ const repliesHost=el('div',undefined,'tt-ctv-public-replies');
+ repliesHost.setAttribute('data-ctv-public-replies','1');
+ repliesHost.style.cssText='display:flex;flex-direction:column;gap:6px;margin:8px 0';
+ const drawReplies=()=>{
+  repliesHost.replaceChildren();
+  repliesHost.hidden=repliesList.length===0;
+  for(const rep of repliesList){
+   const txt=typeof rep==='string'?rep:String(rep?.body||rep?.text||rep?.message||'').trim();
+   if(!txt)continue;
+   const role=String(rep?.authorRole||rep?.senderRole||'').toLowerCase();
+   const isCust=role==='ctv'||role==='retail'||role==='customer'||rep?.direction==='inbound';
+   const itemEl=el('div',undefined,isCust?'tt-req-reply is-ctv':'tt-req-reply is-staff');
+   itemEl.setAttribute('data-reply-role',isCust?'ctv':'staff');
+   itemEl.style.cssText=isCust
+    ?'padding:8px 10px;border-radius:10px;background:#F8FAFC;border:1px solid #CBD5E1;font-size:13px'
+    :'padding:8px 10px;border-radius:10px;background:#EDF6F0;border:1px solid #C5DFCE;font-size:13px';
+   itemEl.append(el('div',isCust?(rep?.authorName||'Bạn'):(rep?.authorName||'Times Travel'),'p4note'),el('div',txt));
+   repliesHost.append(itemEl);
+  }
+ };
+ drawReplies();
+ a.append(repliesHost);
+
+ if(!isCancelled){
+  const m34Wrap=el('div',undefined,'tt-ctv-ord-actions-m34');
+  m34Wrap.setAttribute('data-ctv-request-actions',reqTargetId);
+  m34Wrap.style.cssText='display:flex;flex-direction:column;gap:8px;margin-top:8px;padding-top:8px;border-top:1px dashed #DCE6E1';
+  const fbLabel=outLabel();
+
+  if(!isAlreadyOrder&&!isCustomerConfirmed){
+   let confirmInFlight=false;
+   const confirmBtn=el('button','Chốt đơn','action p4primary tt-ctv-confirm-btn');
+   confirmBtn.type='button';
+   confirmBtn.setAttribute('data-ctv-action','confirm-request');
+   confirmBtn.setAttribute('data-request-id',reqTargetId);
+   confirmBtn.onclick=async()=>{
+    if(confirmInFlight||isCustomerConfirmed)return;
+    confirmInFlight=true;
+    confirmBtn.disabled=true;
+    confirmBtn.textContent='Đang gửi chốt đơn...';
+    fbLabel.textContent='';
+    const clientRequestId=`ctvcfm_${reqTargetId.replace(/[^A-Za-z0-9_-]/g,'')}_${Date.now()}`;
+    const payload={requestId:reqTargetId,requestCode:reqTargetCode,note:'',clientRequestId};
+    try{
+     const res=typeof actions?.confirmRequest==='function'
+      ?await actions.confirmRequest(payload)
+      :await callCtvDashboardSubmitTicket({action:'ctv_confirm_request',payload,actions});
+     if(res&&res.ok===false)throw new Error(res.message||res.error||'Chưa chốt được yêu cầu.');
+     isCustomerConfirmed=true;
+     confirmedBadge.hidden=false;
+     confirmBtn.hidden=true;
+     fbLabel.textContent='Đã ghi nhận chốt đơn trên hồ sơ cũ — Sales phụ trách sẽ xử lý ngay.';
+    }catch(err){
+     confirmBtn.disabled=false;
+     confirmBtn.textContent='Chốt đơn';
+     fbLabel.textContent=err?.message||'Chưa chốt được yêu cầu. Vui lòng thử lại.';
+    }finally{
+     confirmInFlight=false;
+    }
+   };
+   m34Wrap.append(confirmBtn);
+  }
+
+  let replyInFlight=false;
+  const replyRow=el('div',undefined,'tt-ctv-reply-composer');
+  replyRow.setAttribute('data-ctv-reply-box','1');
+  replyRow.style.cssText='display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap';
+  const replyTa=el('textarea');
+  replyTa.rows=2;
+  replyTa.maxLength=2000;
+  replyTa.placeholder='Nhập phản hồi cho Sales ngay trên hồ sơ này...';
+  replyTa.setAttribute('data-ctv-reply-input','1');
+  replyTa.setAttribute('data-request-id',reqTargetId);
+  replyTa.style.cssText='flex:1 1 200px;min-height:40px;padding:7px 9px;border:1px solid #CBD5E1;border-radius:10px;font:inherit;font-size:13px';
+  const sendReplyBtn=el('button','Gửi phản hồi','action soft tt-ctv-send-reply-btn');
+  sendReplyBtn.type='button';
+  sendReplyBtn.setAttribute('data-ctv-action','send-reply');
+  sendReplyBtn.setAttribute('data-request-id',reqTargetId);
+  sendReplyBtn.onclick=async()=>{
+   if(replyInFlight)return;
+   const msg=String(replyTa.value||'').trim();
+   if(!msg){fbLabel.textContent='Vui lòng nhập nội dung phản hồi trước khi gửi.';return;}
+   replyInFlight=true;
+   sendReplyBtn.disabled=true;
+   sendReplyBtn.textContent='Đang gửi...';
+   fbLabel.textContent='';
+   const clientRequestId=`ctvrep_${reqTargetId.replace(/[^A-Za-z0-9_-]/g,'')}_${Date.now()}_${Math.random().toString(36).slice(2,7)}`;
+   const payload={requestId:reqTargetId,requestCode:reqTargetCode,message:msg,clientRequestId};
+   try{
+    const res=typeof actions?.replyRequest==='function'
+     ?await actions.replyRequest(payload)
+     :await callCtvDashboardSubmitTicket({action:'ctv_reply_request',payload,actions});
+    if(res&&res.ok===false)throw new Error(res.message||res.error||'Chưa gửi được phản hồi.');
+    repliesList.push({id:clientRequestId,body:msg,text:msg,authorName:'CTV',authorRole:'ctv',createdAt:String(res?.createdAt||new Date().toISOString())});
+    replyTa.value='';
+    drawReplies();
+    fbLabel.textContent='Đã gửi phản hồi tới Sales phụ trách.';
+   }catch(err){
+    fbLabel.textContent=err?.message||'Chưa gửi được phản hồi. Vui lòng thử lại.';
+   }finally{
+    replyInFlight=false;
+    sendReplyBtn.disabled=false;
+    sendReplyBtn.textContent='Gửi phản hồi';
+   }
+  };
+  replyRow.append(replyTa,sendReplyBtn);
+  m34Wrap.append(replyRow,fbLabel);
+  a.append(m34Wrap);
+ }
+
  if(r.bookingConfirmed&&typeof actions.support==='function'){
   const st=outLabel();a.append(asyncButton('Gửi yêu cầu hỗ trợ',()=>actions.support(r.id),st),st);
  }
@@ -358,11 +509,18 @@ export function renderCtvDashboard(host,{data,actions={}}={}){
      const card=ctvRequest({
       ...(rawMatch||{}),
       id:item.primaryCode,
+      rawRequestId:item.rawRequestId||rawMatch?.requestId||rawMatch?.id||item.id,
       code:item.primaryCode,
+      shortRequestCode:item.shortRequestCode||'',
       requestCode:item.referenceRequestCode||item.shortRequestCode||'',
       orderCode:item.officialOrderCode||'',
+      officialOrderCode:item.officialOrderCode||'',
       hotelName:item.title,
       status:item.statusLabel,
+      isCustomerConfirmed:item.isCustomerConfirmed,
+      customerConfirmedAt:item.customerConfirmedAt,
+      publicReplies:item.publicReplies,
+      replyText:item.replyText,
       summary:item.summary,
       createdAt:item.createdAt
      },actions);

@@ -149,6 +149,61 @@ export function isEmptyOrGreetingOnlyRequestText(raw) {
 const ADMIN_QUEUE_VALUE = '__ADMIN_QUEUE__';
 const MODAL_STYLE_ID = 'tt-shared-booking-modal-styles';
 const MODAL_DOM_ID = 'tt-shared-booking-request-modal';
+export const REF_STAFF_CODE_STORAGE_KEY = 'tt_ref_staff_code_v1';
+
+export function resolveBookingReferralStaffCode(opts = {}) {
+  const cleanCode = (raw) => {
+    const up = String(raw || '').trim().toUpperCase();
+    return /^[A-Z0-9_-]{2,32}$/.test(up) ? up : '';
+  };
+  const explicit = cleanCode(opts?.referralStaffCode || opts?.refStaffCode || opts?.ref);
+  if (explicit) return explicit;
+  try {
+    const loc = opts?.location || globalThis.location;
+    if (loc) {
+      const sp = new URLSearchParams(String(loc.search || ''));
+      let fromUrl = cleanCode(sp.get('ref'));
+      if (!fromUrl && String(loc.hash || '').includes('?')) {
+        const h = String(loc.hash);
+        fromUrl = cleanCode(new URLSearchParams(h.slice(h.indexOf('?') + 1)).get('ref'));
+      }
+      if (fromUrl) {
+        try { (opts?.sessionStorage || globalThis.sessionStorage)?.setItem?.(REF_STAFF_CODE_STORAGE_KEY, fromUrl); } catch (_) {}
+        return fromUrl;
+      }
+    }
+  } catch (_) {}
+  try {
+    const stored = cleanCode((opts?.sessionStorage || globalThis.sessionStorage)?.getItem?.(REF_STAFF_CODE_STORAGE_KEY));
+    if (stored) return stored;
+  } catch (_) {}
+  return '';
+}
+
+export function resolveBookingSourceType(opts = {}) {
+  const explicit = String(opts?.sourceType || '').trim().toUpperCase();
+  if (explicit === 'CTV' || explicit === 'RETAIL') return explicit;
+  const uid = String(opts?.ctvUid || '').trim();
+  const isQuickCode = Boolean(
+    opts?.isQuickCode === true
+    || opts?.isQuickCodeUser === true
+    || uid.startsWith('ctv_code_')
+  );
+  if (isQuickCode) return 'RETAIL';
+  const rawVouchers = Array.isArray(opts?.availableVouchers)
+    ? opts.availableVouchers
+    : (Array.isArray(opts?.vouchers) ? opts.vouchers : []);
+  const usablePoints = Math.max(0, Math.floor(Number(opts?.usablePoints ?? opts?.loyaltySummary?.usablePoints ?? 0) || 0));
+  const loggedInCtv = Boolean(
+    opts?.isCtvLoggedIn === true
+    || uid
+    || String(opts?.ctvCode || '').trim()
+    || String(opts?.ctvEmail || '').trim()
+    || rawVouchers.length > 0
+    || usablePoints > 0
+  );
+  return loggedInCtv ? 'CTV' : 'RETAIL';
+}
 
 const NET_LINE_PATTERN =
   /(?:^|[\s\-|*;(])(gi[aá]\s*net|net\s*(?:ncc|nh[aà]\s*cung\s*c[aấ]p|price|cost|rate|total|ph[oò]ng|g[oố]c|đ[oơ]n\s*v[iị])|unitnet|itemnettotal|linenettotal|totalnet|net_price|unit_net|item_net|gi[aá]\s*g[oố]c\s*ncc|gi[aá]\s*nh[aậ]p(?:\s*ncc)?|chi\s*ph[ií]\s*ncc|gi[aá]\s*v[oố]n\s*ncc|l[oợ]i\s*nhu[aậ]n\s*n[oộ]i\s*b[oộ]|\bnet\s*[:=]\s*[\d.,]+)/i;
@@ -1125,6 +1180,59 @@ dialog.tt-sbm-dialog::backdrop {
 .tt-sbm-zalo-oa-link {
   color: #0068ff;
 }
+.tt-sbm-track-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid #b9dfcd;
+  background: #f2fbf6;
+  color: #11382e;
+  font-size: 0.84rem;
+}
+.tt-sbm-track-box[hidden] {
+  display: none;
+}
+.tt-sbm-track-title {
+  font-weight: 800;
+  color: #11382e;
+}
+.tt-sbm-track-code {
+  font-size: 0.82rem;
+  color: #2f5549;
+  font-weight: 700;
+}
+.tt-sbm-track-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tt-sbm-track-link {
+  flex: 1 1 200px;
+  font-size: 0.8rem;
+  color: #0f5132;
+  word-break: break-all;
+  text-decoration: underline;
+}
+.tt-sbm-track-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid #14493b;
+  background: #14493b;
+  color: #ffffff;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.tt-sbm-track-copy-btn:hover {
+  background: #0f382d;
+}
 @media (max-width: 600px) {
   .tt-sbm-grid { grid-template-columns: 1fr; }
   dialog.tt-sbm-dialog {
@@ -1389,14 +1497,9 @@ export function openSharedBookingRequestModal(options = {}) {
     : (Array.isArray(opts.vouchers) ? opts.vouchers : []);
   const usablePoints = Math.max(0, Math.floor(Number(opts.usablePoints ?? opts.loyaltySummary?.usablePoints ?? 0) || 0));
   const pointDebt = Math.max(0, Math.floor(Number(opts.pointDebt ?? opts.loyaltySummary?.pointDebt ?? 0) || 0));
-  const isCtvLoggedIn = Boolean(
-    opts.isCtvLoggedIn === true
-    || String(opts.ctvUid || '').trim()
-    || String(opts.ctvCode || '').trim()
-    || String(opts.ctvEmail || '').trim()
-    || rawVouchers.length > 0
-    || usablePoints > 0
-  );
+  const sourceType = resolveBookingSourceType(opts);
+  const referralStaffCode = resolveBookingReferralStaffCode(opts);
+  const isCtvLoggedIn = sourceType === 'CTV';
   const eligibleVouchers = rawVouchers
     .filter((v) => v && typeof v === 'object')
     .map((v) => {
@@ -1428,6 +1531,9 @@ export function openSharedBookingRequestModal(options = {}) {
   const state = {
     requestId: draft.requestId,
     idempotencyKey: draft.idempotencyKey,
+    sourceType,
+    referralStaffCode,
+    publicTrackUrl: '',
     entryPoint: draft.entryPoint,
     quoteCode: draft.quoteCode,
     guestName: draft.guestName,
@@ -1768,6 +1874,37 @@ export function openSharedBookingRequestModal(options = {}) {
   statusBox.setAttribute('role', 'status');
   statusBox.hidden = true;
 
+  // M34.01: Secure Tracking Link Box (for RETAIL / when server returns publicTrackUrl)
+  const trackBox = doc.createElement('div');
+  trackBox.className = 'tt-sbm-track-box';
+  trackBox.dataset.ttSbm = 'public-track-box';
+  trackBox.hidden = true;
+  const trackTitle = doc.createElement('div');
+  trackTitle.className = 'tt-sbm-track-title';
+  trackTitle.textContent = 'Đường link theo dõi hồ sơ bảo mật';
+  const trackCodeEl = doc.createElement('div');
+  trackCodeEl.className = 'tt-sbm-track-code';
+  trackCodeEl.dataset.ttSbm = 'public-track-code';
+  const trackUrlRow = doc.createElement('div');
+  trackUrlRow.className = 'tt-sbm-track-url-row';
+  const trackLinkEl = doc.createElement('a');
+  trackLinkEl.className = 'tt-sbm-track-link';
+  trackLinkEl.dataset.ttSbm = 'public-track-link';
+  trackLinkEl.target = '_blank';
+  trackLinkEl.rel = 'noopener noreferrer';
+  const trackCopyBtn = doc.createElement('button');
+  trackCopyBtn.type = 'button';
+  trackCopyBtn.className = 'tt-sbm-track-copy-btn';
+  trackCopyBtn.dataset.ttSbm = 'btn-copy-track-url';
+  const trackCopyLbl = doc.createElement('span');
+  trackCopyLbl.textContent = 'Sao chép link';
+  trackCopyBtn.append(makeSvgIcon(doc, 'copy', 14), trackCopyLbl);
+  const trackHint = doc.createElement('div');
+  trackHint.className = 'tt-sbm-hint';
+  trackHint.textContent = 'Lưu lại link này để xem tiến độ xử lý, bấm Chốt đơn hoặc Gửi phản hồi trực tiếp mà không cần tạo yêu cầu mới.';
+  trackUrlRow.append(trackLinkEl, trackCopyBtn);
+  trackBox.append(trackTitle, trackCodeEl, trackUrlRow, trackHint);
+
   const getSelectedSalesRecord = () => {
     const val = salesSelect.value;
     if (!val || val === ADMIN_QUEUE_VALUE) {
@@ -1889,7 +2026,7 @@ export function openSharedBookingRequestModal(options = {}) {
     advBody.className = 'tt-sbm-advanced-body';
     advBody.append(salesField, textField);
     advDetails.append(advancedSummaryEl, advBody);
-    body.append(advDetails, warnBox, offerStripNotice, statusBox);
+    body.append(advDetails, warnBox, offerStripNotice, statusBox, trackBox);
   } else {
     // Direct Góc làm việc mode: exact 3 visible inputs (salesSelect, guestInput, textarea)
     const topGrid = doc.createElement('div');
@@ -1902,7 +2039,7 @@ export function openSharedBookingRequestModal(options = {}) {
     infoTitle.dataset.ttSbm = 'info-heading';
     infoTitle.textContent = 'Thông tin gửi Sales';
     infoHead.append(infoTitle, copyBtn);
-    body.append(topGrid, infoHead, textField, warnBox, offerStripNotice, statusBox);
+    body.append(topGrid, infoHead, textField, warnBox, offerStripNotice, statusBox, trackBox);
   }
 
   // Footer: Primary full-width Web CTA + 2-column Email/Zalo row + 1-line Hotline/Zalo OA (IMG_09)
@@ -2066,6 +2203,9 @@ export function openSharedBookingRequestModal(options = {}) {
     return {
       intent: opts.intent || opts.requestKind || 'CONFIRM_BOOKING',
       requestKind: opts.intent || opts.requestKind || 'CONFIRM_BOOKING',
+      sourceType: state.sourceType,
+      sourceLabel: state.sourceType === 'CTV' ? 'CTV' : 'Khách lẻ',
+      ...(state.referralStaffCode ? { referralStaffCode: state.referralStaffCode } : {}),
       entryPoint: draft.entryPoint,
       channel,
       clientRequestId: state.requestId,
@@ -2199,7 +2339,16 @@ export function openSharedBookingRequestModal(options = {}) {
         state.requestId = String(result.requestId);
         state.idempotencyKey = state.requestId;
         dialog.dataset.requestId = state.requestId;
-        reqBadge.textContent = `Mã yêu cầu: ${state.requestId}`;
+        reqBadge.textContent = `Mã yêu cầu: ${result.shortCode || result.requestCode || state.requestId}`;
+      }
+      const returnedTrackUrl = String(result.publicTrackUrl || result.trackUrl || '').trim();
+      if (returnedTrackUrl) {
+        state.publicTrackUrl = returnedTrackUrl;
+        const displayReqCode = String(result.shortCode || result.requestCode || state.requestId).trim();
+        trackCodeEl.textContent = `Mã hồ sơ: ${displayReqCode}`;
+        trackLinkEl.href = returnedTrackUrl;
+        trackLinkEl.textContent = returnedTrackUrl;
+        trackBox.hidden = false;
       }
       if (!state.channelsDispatched.includes(channel)) {
         state.channelsDispatched.push(channel);
@@ -2291,6 +2440,15 @@ export function openSharedBookingRequestModal(options = {}) {
   btnWeb.addEventListener('click', () => { submitChannel('web'); });
   btnEmail.addEventListener('click', () => { submitChannel('email'); });
   btnZalo.addEventListener('click', () => { submitChannel('zalo'); });
+
+  trackCopyBtn.addEventListener('click', async () => {
+    if (!state.publicTrackUrl) return;
+    const ok = await copyTextSafe(state.publicTrackUrl);
+    trackCopyLbl.textContent = ok ? 'Đã sao chép link' : 'Chưa sao chép được';
+    if (ok) {
+      showStatus(`Đã sao chép đường link theo dõi hồ sơ ${state.requestId}.`, 'ok');
+    }
+  });
 
   copyBtn.addEventListener('click', async () => {
     if (isEmptyOrGreetingOnlyRequestText(textarea.value)) {

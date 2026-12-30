@@ -367,6 +367,9 @@ function normalizeCtvStatusLabel(rawStatus, hasOfficialOrder) {
   if (low === 'completed' || low === 'hoan tat') return 'Hoàn tất';
   if (low === 'confirmed' || low === 'da xac nhan') return 'Đã xác nhận';
   if (low === 'in_progress' || low === 'processing' || low === 'dang xu ly') return 'Đang xử lý';
+  if (!hasOfficialOrder && (low === 'customer_confirmed' || low.includes('khach da chot'))) {
+    return 'Khách đã chốt — chờ Sales xử lý';
+  }
   if (low === 'new' || low === 'open' || low === 'pending' || low === 'moi nhan') {
     return hasOfficialOrder ? 'Đã tạo đơn' : 'Mới nhận';
   }
@@ -746,8 +749,40 @@ export function mergeCtvUnifiedOrdersAndRequests({
     const candidateSubtitle = rawSubtitle || stayBits.join(' · ') || (!isSupportReq ? String(raw.typeLabel || '').trim() : '');
     const subtitle = dedupeSubtitleAgainstTitle(title, candidateSubtitle);
     const salesName = String(raw.assignedSalesName || raw.ownerLabel || '').trim();
+    const rawReplies = Array.isArray(raw.publicReplies) ? raw.publicReplies : [];
+    const publicReplies = rawReplies
+      .map((rep, idx) => {
+        if (typeof rep === 'string') {
+          const t = rep.trim();
+          return t ? { id: `rep_${idx}`, body: t, text: t, authorName: 'Times Travel', authorRole: 'staff', createdAt: '' } : null;
+        }
+        if (!rep || typeof rep !== 'object') return null;
+        const bodyTxt = String(rep.body || rep.text || rep.message || '').trim();
+        if (!bodyTxt) return null;
+        const rawRole = String(rep.authorRole || rep.senderRole || rep.role || '').trim().toLowerCase();
+        const isCustomerSide = rawRole === 'ctv' || rawRole === 'retail' || rawRole === 'customer' || rawRole === 'guest' || rep.direction === 'inbound';
+        return {
+          id: String(rep.id || rep.replyId || rep.clientRequestId || `rep_${idx}`),
+          body: bodyTxt,
+          text: bodyTxt,
+          authorName: String(rep.authorName || rep.senderName || (isCustomerSide ? 'Bạn' : 'Sales Times Travel')).trim(),
+          authorRole: isCustomerSide ? (rawRole || 'ctv') : 'staff',
+          createdAt: String(rep.createdAt || rep.sentAt || '').trim()
+        };
+      })
+      .filter(Boolean);
+    const customerConfirmedAt = String(raw.customerConfirmedAt || '').trim();
+    const isCustomerConfirmed = !hasOfficialOrder && Boolean(
+      customerConfirmedAt
+      || raw.customerConfirmed === true
+      || /khach da chot|customer_confirmed/i.test(foldViSearch(raw.status || raw.statusLabel || ''))
+    );
+    const rawSourceType = String(raw.sourceType || '').trim().toUpperCase();
+    const sourceType = rawSourceType === 'RETAIL' ? 'RETAIL' : 'CTV';
+    const rawRequestId = String(raw.requestId || raw.id || raw.orderId || '').trim();
     return {
       id: String(codes.officialOrderCode || codes.shortRequestCode || raw.orderId || raw.requestId || raw.id || raw.idempotencyKey || `ctv-rec-${unified.length + 1}`),
+      rawRequestId,
       primaryCode: codes.primaryCode,
       shortPrefix: codes.shortPrefix,
       officialOrderCode: codes.officialOrderCode,
@@ -757,14 +792,21 @@ export function mergeCtvUnifiedOrdersAndRequests({
       category,
       isCreatedOrder: hasOfficialOrder,
       isCancelled: cancelled,
+      isCustomerConfirmed,
+      customerConfirmedAt,
+      confirmNote: String(raw.confirmNote || '').trim(),
+      sourceType,
       isTicketService,
       statusRaw: String(raw.status || ''),
-      statusLabel: normalizeCtvStatusLabel(raw.status, hasOfficialOrder),
+      statusLabel: isCustomerConfirmed
+        ? 'Khách đã chốt — chờ Sales xử lý'
+        : normalizeCtvStatusLabel(raw.status, hasOfficialOrder),
       title,
       hotelName: String(raw.hotelName || ''),
       subtitle,
       summary: String(raw.summary || raw.content || raw.notes || '').trim(),
       replyText: String(raw.replyText || raw.inquiryReplyText || '').trim(),
+      publicReplies,
       assignedSalesName: salesName && !/hàng chờ/i.test(salesName) ? salesName : 'Chờ phân công',
       amountVnd,
       createdAt: String(raw.createdAt || raw.bookingDate || raw.bookedDate || raw.updatedAt || ''),
@@ -787,9 +829,21 @@ export function mergeCtvUnifiedOrdersAndRequests({
     const primaryCode = mergedOfficial || mergedShort || existing.primaryCode || incoming.primaryCode;
     const referenceRequestCode = mergedOfficial && mergedShort ? mergedShort : (existing.referenceRequestCode || incoming.referenceRequestCode);
     const hiddenSet = new Set([...(existing.hiddenTechnicalIds || []), ...(incoming.hiddenTechnicalIds || [])]);
+    const mergedCustomerConfirmedAt = existing.customerConfirmedAt || incoming.customerConfirmedAt || '';
+    const mergedIsCustomerConfirmed = !hasOfficialOrder && Boolean(existing.isCustomerConfirmed || incoming.isCustomerConfirmed || mergedCustomerConfirmedAt);
+    const replyMap = new Map();
+    for (const r of [...(existing.publicReplies || []), ...(incoming.publicReplies || [])]) {
+      const k = r.id || `${r.createdAt}|${r.body}`;
+      if (!replyMap.has(k)) replyMap.set(k, r);
+    }
+    const mergedReplies = Array.from(replyMap.values());
+    const effectiveStatusRaw = mergedOfficial
+      ? (incoming.officialOrderCode ? incoming.statusRaw : existing.statusRaw)
+      : (existing.statusRaw || incoming.statusRaw);
     return {
       ...existing,
       id: mergedOfficial || mergedShort || existing.id,
+      rawRequestId: existing.rawRequestId || incoming.rawRequestId || '',
       primaryCode,
       officialOrderCode: mergedOfficial,
       shortRequestCode: mergedShort,
@@ -797,17 +851,21 @@ export function mergeCtvUnifiedOrdersAndRequests({
       hiddenTechnicalIds: [...hiddenSet],
       isCreatedOrder: hasOfficialOrder,
       isCancelled: cancelled,
+      isCustomerConfirmed: mergedIsCustomerConfirmed,
+      customerConfirmedAt: mergedCustomerConfirmedAt,
+      confirmNote: existing.confirmNote || incoming.confirmNote || '',
+      sourceType: existing.sourceType || incoming.sourceType || 'CTV',
       category: cancelled ? 'cancelled' : (hasOfficialOrder ? 'created' : 'request'),
-      statusRaw: mergedOfficial ? (incoming.officialOrderCode ? incoming.statusRaw : existing.statusRaw) : (existing.statusRaw || incoming.statusRaw),
-      statusLabel: normalizeCtvStatusLabel(
-        mergedOfficial ? (incoming.officialOrderCode ? incoming.statusRaw : existing.statusRaw) : (existing.statusRaw || incoming.statusRaw),
-        hasOfficialOrder
-      ),
+      statusRaw: effectiveStatusRaw,
+      statusLabel: mergedIsCustomerConfirmed
+        ? 'Khách đã chốt — chờ Sales xử lý'
+        : normalizeCtvStatusLabel(effectiveStatusRaw, hasOfficialOrder),
       title: (existing.title && existing.title !== 'Yêu cầu hỗ trợ' && existing.title !== 'Đơn hàng dịch vụ') ? existing.title : incoming.title,
       hotelName: existing.hotelName || incoming.hotelName,
       subtitle: existing.subtitle || incoming.subtitle,
       summary: existing.summary || incoming.summary,
       replyText: existing.replyText || incoming.replyText,
+      publicReplies: mergedReplies,
       assignedSalesName: existing.assignedSalesName !== 'Chờ phân công' ? existing.assignedSalesName : incoming.assignedSalesName,
       amountVnd: Math.max(existing.amountVnd || 0, incoming.amountVnd || 0),
       createdAt: existing.createdAt || incoming.createdAt,
@@ -2158,9 +2216,32 @@ export function renderCtvCorner(host, {
   onEnablePush,
   onSyncProfile,
   onRedeemVoucher,
-  onClaimWelcome
+  onClaimWelcome,
+  onConfirmRequest = null,
+  onReplyRequest = null,
+  getAuthToken = null,
+  transport = null,
+  apiBaseUrl = '',
+  publicTrack = null,
+  onBackToPortal = null
 }) {
-  if (!host || !store) return;
+  if (!host) return;
+  const resolvedTrack = (publicTrack && publicTrack.requestCode && publicTrack.trackToken)
+    ? publicTrack
+    : (!user?.uid ? parsePublicTrackQuery() : null);
+  if (resolvedTrack) {
+    renderPublicTrackRequestView(host, {
+      requestCode: resolvedTrack.requestCode,
+      trackToken: resolvedTrack.trackToken,
+      transport: typeof transport === 'function' ? transport : globalThis.fetch,
+      apiBaseUrl,
+      onConfirmRequest,
+      onReplyRequest,
+      onBackToPortal
+    });
+    return;
+  }
+  if (!store) return;
   let activeTab = initialTab === 'vouchers'
     ? 'rewards'
     : (initialTab === 'requests' ? 'orders' : (CTV_HUB_NAV_ITEMS.some((t) => t.id === initialTab) ? initialTab : 'orders'));
@@ -2168,6 +2249,10 @@ export function renderCtvCorner(host, {
   let ordersSearch = '';
   let inlineComposerOpen = initialTab === 'requests';
   const expandedOrderIds = new Set();
+  const confirmingIds = new Set();
+  const replyingIds = new Set();
+  const replyDrafts = new Map();
+  const actionFeedback = new Map();
 
   const initRewardsSummary = loyaltyDetail?.summary || loyaltyDetail?.rewards || loyaltyDetail || {};
   const rewardsUiState = {
@@ -2556,17 +2641,203 @@ export function renderCtvCorner(host, {
             const infoBox = el('div', undefined, 'tt-ctv-ord-info-banner');
             infoBox.append(
               createCtvSvgIcon(document, 'clock', 16),
-              el('span', 'Times Travel đã nhận yêu cầu. Mã đơn sẽ hiện tại đây khi Sales tạo đơn.')
+              el(
+                'span',
+                rec.isCustomerConfirmed
+                  ? 'Bạn đã chốt yêu cầu này — Sales phụ trách đang kiểm tra và tạo đơn chính thức.'
+                  : 'Times Travel đã nhận yêu cầu. Mã đơn sẽ hiện tại đây khi Sales tạo đơn.'
+              )
             );
             detailBody.append(infoBox);
+          }
+
+          if (rec.isCustomerConfirmed && !rec.isCreatedOrder && !rec.isCancelled) {
+            const confBadge = el('div', 'Khách đã chốt — chờ Sales xử lý', 'tt-ctv-ord-confirmed-badge');
+            confBadge.setAttribute('data-ctv-confirmed-badge', '1');
+            confBadge.style.cssText = 'display:inline-flex;align-items:center;padding:5px 11px;border-radius:999px;background:#DBEAFE;color:#1E40AF;font-size:12.5px;font-weight:700;margin:6px 0';
+            detailBody.append(confBadge);
           }
 
           if (rec.referenceRequestCode && rec.officialOrderCode) {
             detailBody.append(el('p', `Đơn chính thức ${rec.officialOrderCode} được tạo từ yêu cầu ${rec.referenceRequestCode}.`, 'p4note tt-ctv-ord-link-note'));
           }
 
-          if (rec.replyText) {
-            detailBody.append(el('div', `Phản hồi từ Times Travel: ${rec.replyText}`, 'tt-req-reply'));
+          // M34.01: 2-way replies thread (publicReplies[] + legacy replyText)
+          const replyItems = Array.isArray(rec.publicReplies) ? rec.publicReplies.slice() : [];
+          if (rec.replyText && !replyItems.some((r) => r.body === rec.replyText)) {
+            replyItems.unshift({
+              id: 'legacy_reply',
+              body: rec.replyText,
+              authorName: 'Times Travel',
+              authorRole: 'staff',
+              createdAt: ''
+            });
+          }
+          if (replyItems.length > 0) {
+            const threadBox = el('div', undefined, 'tt-ctv-public-replies');
+            threadBox.setAttribute('data-ctv-public-replies', '1');
+            threadBox.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin:8px 0';
+            for (const rep of replyItems) {
+              const isCustomerSide = rep.authorRole === 'ctv' || rep.authorRole === 'retail' || rep.authorRole === 'customer';
+              const itemEl = el('div', undefined, isCustomerSide ? 'tt-req-reply is-ctv' : 'tt-req-reply is-staff');
+              itemEl.setAttribute('data-reply-role', isCustomerSide ? 'ctv' : 'staff');
+              itemEl.style.cssText = isCustomerSide
+                ? 'padding:8px 10px;border-radius:10px;background:#F8FAFC;border:1px solid #CBD5E1;font-size:13px;color:#0F172A'
+                : 'padding:8px 10px;border-radius:10px;background:#EDF6F0;border:1px solid #C5DFCE;font-size:13px;color:#143326';
+              const headLbl = `${isCustomerSide ? (rep.authorName || 'Bạn') : (rep.authorName || 'Times Travel')}${rep.createdAt ? ` · ${String(rep.createdAt).slice(0, 16).replace('T', ' ')}` : ''}`;
+              itemEl.append(
+                el('div', headLbl, 'tt-ctv-reply-meta'),
+                el('div', rep.body, 'tt-ctv-reply-body')
+              );
+              threadBox.append(itemEl);
+            }
+            detailBody.append(threadBox);
+          }
+
+          // M34.01: "Chốt đơn" button & 2-way "Gửi phản hồi" composer on existing record (0 duplicate request)
+          const reqTargetId = rec.rawRequestId || rec.id;
+          const reqTargetCode = rec.shortRequestCode || rec.primaryCode;
+          if (!rec.isCancelled) {
+            const interactWrap = el('div', undefined, 'tt-ctv-ord-actions-m34');
+            interactWrap.setAttribute('data-ctv-request-actions', reqTargetId);
+            interactWrap.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-top:8px;padding-top:8px;border-top:1px dashed #DCE6E1';
+
+            if (!rec.isCreatedOrder && !rec.officialOrderCode && !rec.isCustomerConfirmed) {
+              const isConfirming = confirmingIds.has(rec.id);
+              const confirmBtn = btn(
+                isConfirming ? 'Đang gửi chốt đơn...' : 'Chốt đơn',
+                async () => {
+                  if (confirmingIds.has(rec.id) || rec.isCustomerConfirmed) return;
+                  confirmingIds.add(rec.id);
+                  actionFeedback.delete(rec.id);
+                  renderOrdersList();
+                  const clientRequestId = `ctvcfm_${String(reqTargetId).replace(/[^A-Za-z0-9_-]/g, '')}_${Date.now()}`;
+                  const payload = {
+                    requestId: reqTargetId,
+                    requestCode: reqTargetCode,
+                    note: '',
+                    clientRequestId
+                  };
+                  try {
+                    const res = typeof onConfirmRequest === 'function'
+                      ? await onConfirmRequest(payload)
+                      : await callSubmitTicketCtvAction({
+                        action: 'ctv_confirm_request',
+                        payload,
+                        transport,
+                        getAuthToken,
+                        apiBaseUrl
+                      });
+                    if (res && res.ok === false) {
+                      throw new Error(res.message || res.error || 'Chưa chốt được yêu cầu.');
+                    }
+                    rec.isCustomerConfirmed = true;
+                    rec.customerConfirmedAt = String(res?.customerConfirmedAt || new Date().toISOString());
+                    rec.statusLabel = 'Khách đã chốt — chờ Sales xử lý';
+                    actionFeedback.set(rec.id, { tone: 'ok', text: 'Đã ghi nhận chốt đơn trên hồ sơ cũ — Sales phụ trách sẽ xử lý ngay.' });
+                  } catch (err) {
+                    actionFeedback.set(rec.id, { tone: 'error', text: err?.message || 'Chưa chốt được yêu cầu. Vui lòng thử lại.' });
+                  } finally {
+                    confirmingIds.delete(rec.id);
+                    renderOrdersList();
+                  }
+                },
+                'action p4primary tt-ctv-confirm-btn'
+              );
+              confirmBtn.disabled = isConfirming;
+              confirmBtn.setAttribute('data-ctv-action', 'confirm-request');
+              confirmBtn.setAttribute('data-request-id', reqTargetId);
+              interactWrap.append(confirmBtn);
+            }
+
+            const replyBox = el('div', undefined, 'tt-ctv-reply-composer');
+            replyBox.setAttribute('data-ctv-reply-box', '1');
+            replyBox.style.cssText = 'display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap';
+
+            const replyTa = document.createElement('textarea');
+            replyTa.className = 'tt-ctv-reply-input';
+            replyTa.rows = 2;
+            replyTa.maxLength = 2000;
+            replyTa.placeholder = 'Nhập phản hồi cho Sales ngay trên hồ sơ này...';
+            replyTa.value = replyDrafts.get(rec.id) || '';
+            replyTa.setAttribute('data-ctv-reply-input', '1');
+            replyTa.setAttribute('data-request-id', reqTargetId);
+            replyTa.style.cssText = 'flex:1 1 220px;min-height:42px;padding:8px 10px;border:1px solid #CBD5E1;border-radius:10px;font:inherit;font-size:13px;resize:vertical';
+            replyTa.oninput = () => { replyDrafts.set(rec.id, replyTa.value); };
+
+            const isReplying = replyingIds.has(rec.id);
+            const sendReplyBtn = btn(
+              isReplying ? 'Đang gửi...' : 'Gửi phản hồi',
+              async () => {
+                if (replyingIds.has(rec.id)) return;
+                const msg = String(replyTa.value || '').trim();
+                if (!msg) {
+                  actionFeedback.set(rec.id, { tone: 'error', text: 'Vui lòng nhập nội dung phản hồi trước khi gửi.' });
+                  renderOrdersList();
+                  return;
+                }
+                replyingIds.add(rec.id);
+                actionFeedback.delete(rec.id);
+                renderOrdersList();
+                const clientRequestId = `ctvrep_${String(reqTargetId).replace(/[^A-Za-z0-9_-]/g, '')}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+                const payload = {
+                  requestId: reqTargetId,
+                  requestCode: reqTargetCode,
+                  message: msg,
+                  clientRequestId
+                };
+                try {
+                  const res = typeof onReplyRequest === 'function'
+                    ? await onReplyRequest(payload)
+                    : await callSubmitTicketCtvAction({
+                      action: 'ctv_reply_request',
+                      payload,
+                      transport,
+                      getAuthToken,
+                      apiBaseUrl
+                    });
+                  if (res && res.ok === false) {
+                    throw new Error(res.message || res.error || 'Chưa gửi được phản hồi.');
+                  }
+                  const nowIso = String(res?.createdAt || new Date().toISOString());
+                  rec.publicReplies = [
+                    ...(Array.isArray(rec.publicReplies) ? rec.publicReplies : []),
+                    {
+                      id: clientRequestId,
+                      body: msg,
+                      text: msg,
+                      authorName: normalizeBookingTextNfc(user?.displayName || user?.name || 'CTV').trim() || 'CTV',
+                      authorRole: 'ctv',
+                      createdAt: nowIso
+                    }
+                  ];
+                  replyDrafts.set(rec.id, '');
+                  actionFeedback.set(rec.id, { tone: 'ok', text: 'Đã gửi phản hồi tới Sales phụ trách.' });
+                } catch (err) {
+                  actionFeedback.set(rec.id, { tone: 'error', text: err?.message || 'Chưa gửi được phản hồi. Vui lòng thử lại.' });
+                } finally {
+                  replyingIds.delete(rec.id);
+                  renderOrdersList();
+                }
+              },
+              'action soft tt-ctv-send-reply-btn'
+            );
+            sendReplyBtn.disabled = isReplying;
+            sendReplyBtn.setAttribute('data-ctv-action', 'send-reply');
+            sendReplyBtn.setAttribute('data-request-id', reqTargetId);
+
+            replyBox.append(replyTa, sendReplyBtn);
+            interactWrap.append(replyBox);
+
+            const fb = actionFeedback.get(rec.id);
+            if (fb && fb.text) {
+              const fbEl = el('p', fb.text, 'p4note tt-ctv-action-feedback');
+              fbEl.setAttribute('data-ctv-action-feedback', fb.tone || 'ok');
+              fbEl.style.color = fb.tone === 'error' ? '#B91C1C' : '#0F5132';
+              interactWrap.append(fbEl);
+            }
+
+            detailBody.append(interactWrap);
           }
 
           // Compute loyalty points hint (keeping outside_web & 2027/2026 non-retroactive parity)
@@ -3624,4 +3895,336 @@ export function renderCtvCorner(host, {
   };
 
   draw();
+}
+
+export function parsePublicTrackQuery(locOverride = null) {
+  try {
+    const loc = locOverride || globalThis.location;
+    if (!loc) return null;
+    const sp = new URLSearchParams(String(loc.search || ''));
+    const requestCode = String(sp.get('track') || '').trim();
+    const trackToken = String(sp.get('t') || '').trim();
+    if (/^[A-Za-z0-9_-]{3,64}$/.test(requestCode) && /^[A-Za-z0-9_=-]{8,256}$/.test(trackToken)) {
+      return { requestCode, trackToken };
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function callSubmitTicketCtvAction({
+  action,
+  payload = {},
+  transport = null,
+  getAuthToken = null,
+  apiBaseUrl = ''
+} = {}) {
+  const fetcher = typeof transport === 'function' ? transport : globalThis.fetch;
+  if (typeof fetcher !== 'function') {
+    throw new Error('Không tìm thấy kết nối mạng để gửi yêu cầu.');
+  }
+  const headers = { 'Content-Type': 'application/json' };
+  if (typeof getAuthToken === 'function') {
+    const tok = await getAuthToken().catch(() => '');
+    if (tok) headers.Authorization = `Bearer ${tok}`;
+  }
+  const url = `${String(apiBaseUrl || '').replace(/\/$/, '')}/api/submit-ticket`;
+  const res = await fetcher(url, {
+    method: 'POST',
+    headers,
+    credentials: 'omit',
+    cache: 'no-store',
+    body: JSON.stringify({
+      action,
+      ...payload,
+      ...(payload.message ? { replyText: payload.message, text: payload.message } : {}),
+      ...(payload.clientRequestId ? { idempotencyKey: payload.clientRequestId } : {})
+    })
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw Object.assign(new Error(data?.message || data?.error || `HTTP_${res.status}`), {
+      status: res.status,
+      code: data?.error || `HTTP_${res.status}`,
+      payload: data
+    });
+  }
+  return data;
+}
+
+/**
+ * M34.01: Secure public tracking view for RETAIL customers (?track=<requestCode>&t=<rawToken>)
+ * Allows viewing status, 2-way replies, clicking "Chốt đơn" and sending replies on the exact existing record without login.
+ */
+export async function renderPublicTrackRequestView(host, {
+  requestCode = '',
+  trackToken = '',
+  transport = null,
+  apiBaseUrl = '',
+  fetchTrackRequest = null,
+  onConfirmRequest = null,
+  onReplyRequest = null,
+  onBackToPortal = null,
+  doc: providedDoc = null
+} = {}) {
+  if (!host) return null;
+  const d = providedDoc || host.ownerDocument || globalThis.document;
+  const mk = (tag, text, cls) => {
+    const n = d.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  };
+
+  const cleanCode = String(requestCode || '').trim();
+  const cleanToken = String(trackToken || '').trim();
+
+  const shell = mk('section', undefined, 'tt-public-track-view p4block');
+  shell.setAttribute('data-public-track-view', '1');
+  shell.setAttribute('data-track-code', cleanCode);
+  shell.style.cssText = 'max-width:680px;margin:16px auto;padding:18px;border:1px solid #DCE6E1;border-radius:16px;background:#FFFFFF;display:flex;flex-direction:column;gap:12px';
+
+  host.replaceChildren(shell);
+
+  if (!cleanCode || !cleanToken) {
+    shell.append(mk('h2', 'Link theo dõi hồ sơ không hợp lệ'), mk('p', 'Đường link theo dõi thiếu mã hồ sơ hoặc mã xác thực bảo mật.', 'p4note'));
+    return { shell, reload: async () => null };
+  }
+
+  let record = null;
+  let confirming = false;
+  let replying = false;
+  let replyDraft = '';
+  let feedback = null;
+
+  const drawRecord = () => {
+    shell.replaceChildren();
+    const headRow = mk('div', undefined, 'tt-public-track-head');
+    headRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap';
+    headRow.append(
+      mk('h2', `Theo dõi hồ sơ ${record.shortCode || record.requestCode || cleanCode}`),
+      mk('span', record.sourceLabel || 'Khách lẻ', 'tt-ctv-ord-pill is-request')
+    );
+    shell.append(headRow);
+
+    const linkedOrderCode = String(record.linkedOrderCode || record.orderCode || '').trim().toUpperCase();
+    const isCancelled = isCancelledStatusText(record.status || record.statusLabel || '');
+    const isCustomerConfirmed = !linkedOrderCode && Boolean(
+      record.customerConfirmedAt
+      || record.customerConfirmed === true
+      || /khach da chot|customer_confirmed/i.test(foldViSearch(record.status || record.statusLabel || ''))
+    );
+    const statusText = linkedOrderCode
+      ? `Đã tạo đơn ${linkedOrderCode}`
+      : (isCustomerConfirmed ? 'Khách đã chốt — chờ Sales xử lý' : normalizeCtvStatusLabel(record.status || record.statusLabel, false));
+
+    const metaBox = mk('div', undefined, 'tt-public-track-meta');
+    metaBox.style.cssText = 'padding:12px 14px;border-radius:12px;background:#F8FAF9;border:1px solid #E5ECE8;display:flex;flex-direction:column;gap:6px';
+    metaBox.append(
+      mk('strong', String(record.hotelName || record.serviceTitle || record.title || 'Yêu cầu dịch vụ Times Travel')),
+      mk('div', `Trạng thái: ${statusText}`, 'p4note')
+    );
+    if (record.stayDates || record.checkIn) {
+      metaBox.append(mk('div', `Thời gian: ${record.stayDates || [record.checkIn, record.checkOut].filter(Boolean).join(' - ')}`, 'p4note'));
+    }
+    if (record.assignedSalesName) {
+      metaBox.append(mk('div', `Sales phụ trách: ${record.assignedSalesName}`, 'p4note'));
+    }
+    if (record.summary) {
+      metaBox.append(mk('p', String(record.summary), 'p4note'));
+    }
+    shell.append(metaBox);
+
+    if (isCustomerConfirmed) {
+      const confBadge = mk('div', 'Khách đã chốt — chờ Sales xử lý', 'tt-ctv-ord-confirmed-badge');
+      confBadge.setAttribute('data-ctv-confirmed-badge', '1');
+      confBadge.style.cssText = 'display:inline-flex;align-items:center;padding:6px 12px;border-radius:999px;background:#DBEAFE;color:#1E40AF;font-size:13px;font-weight:700;width:fit-content';
+      shell.append(confBadge);
+    }
+
+    const replies = Array.isArray(record.publicReplies) ? record.publicReplies : [];
+    const thread = mk('div', undefined, 'tt-public-track-replies');
+    thread.setAttribute('data-public-track-replies', '1');
+    thread.style.cssText = 'display:flex;flex-direction:column;gap:8px';
+    thread.append(mk('strong', `Trao đổi với Times Travel (${replies.length})`));
+    if (!replies.length) {
+      thread.append(mk('p', 'Chưa có phản hồi mới. Bạn có thể gửi câu hỏi hoặc bấm Chốt đơn ngay bên dưới.', 'p4note'));
+    } else {
+      for (const rep of replies) {
+        const bodyTxt = typeof rep === 'string' ? rep : String(rep?.body || rep?.text || rep?.message || '').trim();
+        if (!bodyTxt) continue;
+        const role = String(rep?.authorRole || rep?.senderRole || '').toLowerCase();
+        const isCust = role === 'retail' || role === 'ctv' || role === 'customer' || rep?.direction === 'inbound';
+        const bbl = mk('div', undefined, isCust ? 'tt-req-reply is-ctv' : 'tt-req-reply is-staff');
+        bbl.setAttribute('data-reply-role', isCust ? 'customer' : 'staff');
+        bbl.style.cssText = isCust
+          ? 'padding:8px 12px;border-radius:10px;background:#F8FAFC;border:1px solid #CBD5E1;font-size:13px'
+          : 'padding:8px 12px;border-radius:10px;background:#EDF6F0;border:1px solid #C5DFCE;font-size:13px';
+        bbl.append(
+          mk('div', `${isCust ? (rep?.authorName || 'Khách hàng') : (rep?.authorName || 'Sales Times Travel')}${rep?.createdAt ? ` · ${String(rep.createdAt).slice(0, 16).replace('T', ' ')}` : ''}`, 'p4note'),
+          mk('div', bodyTxt)
+        );
+        thread.append(bbl);
+      }
+    }
+    shell.append(thread);
+
+    if (!isCancelled) {
+      const actBar = mk('div', undefined, 'tt-public-track-actions');
+      actBar.style.cssText = 'display:flex;flex-direction:column;gap:10px;padding-top:8px;border-top:1px dashed #DCE6E1';
+
+      if (!linkedOrderCode && !isCustomerConfirmed) {
+        const confirmBtn = mk('button', confirming ? 'Đang gửi chốt đơn...' : 'Chốt đơn', 'action p4primary');
+        confirmBtn.type = 'button';
+        confirmBtn.disabled = confirming;
+        confirmBtn.setAttribute('data-ctv-action', 'confirm-request');
+        confirmBtn.setAttribute('data-request-id', String(record.requestId || cleanCode));
+        confirmBtn.onclick = async () => {
+          if (confirming || isCustomerConfirmed) return;
+          confirming = true;
+          feedback = null;
+          drawRecord();
+          const clientRequestId = `retcfm_${cleanCode}_${Date.now()}`;
+          const payload = {
+            requestId: String(record.requestId || ''),
+            requestCode: String(record.shortCode || record.requestCode || cleanCode),
+            trackToken: cleanToken,
+            note: '',
+            clientRequestId
+          };
+          try {
+            const res = typeof onConfirmRequest === 'function'
+              ? await onConfirmRequest(payload)
+              : await callSubmitTicketCtvAction({ action: 'ctv_confirm_request', payload, transport, apiBaseUrl });
+            if (res && res.ok === false) throw new Error(res.message || res.error || 'Chưa chốt được đơn.');
+            record = {
+              ...record,
+              customerConfirmedAt: String(res?.customerConfirmedAt || new Date().toISOString()),
+              status: 'Khách đã chốt — chờ Sales xử lý',
+              statusLabel: 'Khách đã chốt — chờ Sales xử lý'
+            };
+            feedback = { tone: 'ok', text: 'Đã ghi nhận chốt đơn trên hồ sơ cũ — Sales Times Travel sẽ xử lý ngay.' };
+          } catch (err) {
+            feedback = { tone: 'error', text: err?.message || 'Chưa chốt được đơn. Vui lòng thử lại.' };
+          } finally {
+            confirming = false;
+            drawRecord();
+          }
+        };
+        actBar.append(confirmBtn);
+      }
+
+      const replyRow = mk('div', undefined, 'tt-ctv-reply-composer');
+      replyRow.setAttribute('data-ctv-reply-box', '1');
+      replyRow.style.cssText = 'display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap';
+      const ta = d.createElement('textarea');
+      ta.rows = 2;
+      ta.maxLength = 2000;
+      ta.placeholder = 'Nhập phản hồi gửi trực tiếp cho Sales phụ trách...';
+      ta.value = replyDraft;
+      ta.setAttribute('data-ctv-reply-input', '1');
+      ta.style.cssText = 'flex:1 1 220px;min-height:44px;padding:8px 10px;border:1px solid #CBD5E1;border-radius:10px;font:inherit;font-size:13px';
+      ta.oninput = () => { replyDraft = ta.value; };
+
+      const sendBtn = mk('button', replying ? 'Đang gửi...' : 'Gửi phản hồi', 'action soft');
+      sendBtn.type = 'button';
+      sendBtn.disabled = replying;
+      sendBtn.setAttribute('data-ctv-action', 'send-reply');
+      sendBtn.onclick = async () => {
+        if (replying) return;
+        const msg = String(ta.value || '').trim();
+        if (!msg) {
+          feedback = { tone: 'error', text: 'Vui lòng nhập nội dung phản hồi trước khi gửi.' };
+          drawRecord();
+          return;
+        }
+        replying = true;
+        feedback = null;
+        drawRecord();
+        const clientRequestId = `retrep_${cleanCode}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const payload = {
+          requestId: String(record.requestId || ''),
+          requestCode: String(record.shortCode || record.requestCode || cleanCode),
+          trackToken: cleanToken,
+          message: msg,
+          clientRequestId
+        };
+        try {
+          const res = typeof onReplyRequest === 'function'
+            ? await onReplyRequest(payload)
+            : await callSubmitTicketCtvAction({ action: 'ctv_reply_request', payload, transport, apiBaseUrl });
+          if (res && res.ok === false) throw new Error(res.message || res.error || 'Chưa gửi được phản hồi.');
+          record = {
+            ...record,
+            publicReplies: [
+              ...(Array.isArray(record.publicReplies) ? record.publicReplies : []),
+              {
+                id: clientRequestId,
+                body: msg,
+                text: msg,
+                authorName: 'Khách hàng',
+                authorRole: 'retail',
+                createdAt: String(res?.createdAt || new Date().toISOString())
+              }
+            ]
+          };
+          replyDraft = '';
+          feedback = { tone: 'ok', text: 'Đã gửi phản hồi tới Sales phụ trách.' };
+        } catch (err) {
+          feedback = { tone: 'error', text: err?.message || 'Chưa gửi được phản hồi. Vui lòng thử lại.' };
+        } finally {
+          replying = false;
+          drawRecord();
+        }
+      };
+      replyRow.append(ta, sendBtn);
+      actBar.append(replyRow);
+
+      if (feedback && feedback.text) {
+        const fbEl = mk('p', feedback.text, 'p4note');
+        fbEl.setAttribute('data-ctv-action-feedback', feedback.tone || 'ok');
+        fbEl.style.color = feedback.tone === 'error' ? '#B91C1C' : '#0F5132';
+        actBar.append(fbEl);
+      }
+      shell.append(actBar);
+    }
+
+    if (typeof onBackToPortal === 'function') {
+      const backBtn = mk('button', 'Về trang bảng giá Times Travel', 'action soft');
+      backBtn.type = 'button';
+      backBtn.onclick = onBackToPortal;
+      shell.append(backBtn);
+    }
+  };
+
+  const load = async () => {
+    shell.replaceChildren(mk('p', 'Đang tải thông tin hồ sơ bảo mật...', 'p4note'));
+    try {
+      const res = typeof fetchTrackRequest === 'function'
+        ? await fetchTrackRequest({ requestCode: cleanCode, trackToken: cleanToken })
+        : await callSubmitTicketCtvAction({
+          action: 'get_public_track_request',
+          payload: { requestCode: cleanCode, trackToken: cleanToken },
+          transport,
+          apiBaseUrl
+        });
+      if (!res || res.ok === false) {
+        throw new Error(res?.message || res?.error || 'Không thể xác thực đường link theo dõi.');
+      }
+      record = res.request || res.record || res.data || res;
+      drawRecord();
+      return record;
+    } catch (err) {
+      shell.replaceChildren(
+        mk('h2', 'Không thể mở hồ sơ theo dõi'),
+        mk('p', err?.message || 'Đường link theo dõi không hợp lệ hoặc đã hết hạn.', 'p4note')
+      );
+      shell.setAttribute('data-public-track-error', '1');
+      return null;
+    }
+  };
+
+  await load();
+  return { shell, reload: load };
 }
