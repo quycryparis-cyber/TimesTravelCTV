@@ -751,7 +751,12 @@ function isMailboxAuthorizedForActor(cred, actor) {
   if (!companyEmail || !companyEmail.endsWith(COMPANY_DOMAIN)) return false;
   const scope = String(cred.mailboxScope || 'personal').trim().toLowerCase();
   if (scope !== 'personal' && scope !== 'shared_desk') return false;
-  if (actor?.permissions?.ops_email_send === false) return false;
+  const explicitlyRevokedEmailSend = actor?.permissions?.ops_email_send === false
+    && actor?.isSuperAdmin !== true
+    && actor?.canSendSupplierEmail !== true
+    && actor?.canUseAiGmail !== true
+    && actor?.permissions?.ai_email_connect !== true;
+  if (explicitlyRevokedEmailSend) return false;
 
   const actorEmail = String(actor?.email || '').trim().toLowerCase();
   if (!actorEmail) return false;
@@ -800,6 +805,36 @@ async function listAuthorizedMailboxes(env, saToken, actor, fetcher) {
   return matched;
 }
 
+async function resolveActorPreferredSenderMailbox(env, saToken, actor, fetcher) {
+  const fromActor = String(actor?.preferredSenderMailbox || '').trim().toLowerCase();
+  if (fromActor && fromActor.endsWith(COMPANY_DOMAIN)) return fromActor;
+  const actorEmail = String(actor?.email || '').trim().toLowerCase();
+  if (!actorEmail) return '';
+  const doc = await fsGetDoc(env, saToken, 'portal_admins', actorEmail, fetcher).catch(() => null);
+  const fromDoc = String(doc?.data?.preferredSenderMailbox || '').trim().toLowerCase();
+  return (fromDoc && fromDoc.endsWith(COMPANY_DOMAIN)) ? fromDoc : '';
+}
+
+function buildSenderMailboxesPreview(authorizedMailboxes, actor, preferred) {
+  const summaries = (authorizedMailboxes || []).map((m) => toSafeMailboxSummary(m, actor));
+  const actorEmail = String(actor?.email || '').trim().toLowerCase();
+  const pref = String(preferred || '').trim().toLowerCase();
+  const selectedCompanyEmail = (
+    (pref && summaries.find((m) => m.companyEmail === pref)?.companyEmail)
+    || summaries.find((m) => m.mailboxScope === 'personal' && m.companyEmail === actorEmail)?.companyEmail
+    || summaries[0]?.companyEmail
+    || ''
+  );
+  const senderMailboxes = summaries.map((m) => ({
+    ...m,
+    isSelected: Boolean(selectedCompanyEmail && m.companyEmail === selectedCompanyEmail)
+  }));
+  return {
+    preferredMailboxEmail: selectedCompanyEmail,
+    senderMailboxes
+  };
+}
+
 async function resolveSenderMailboxCredential(env, saToken, actor, requestedCompanyEmail, fetcher) {
   const target = String(requestedCompanyEmail || '').trim().toLowerCase();
   if (target) {
@@ -810,7 +845,13 @@ async function resolveSenderMailboxCredential(env, saToken, actor, requestedComp
   }
   const all = await listAuthorizedMailboxes(env, saToken, actor, fetcher);
   if (!all.length) return null;
-  const ownPersonal = all.find((c) => c.mailboxScope === 'personal' && String(c.companyEmail).toLowerCase() === actor.email);
+  const preferred = await resolveActorPreferredSenderMailbox(env, saToken, actor, fetcher);
+  if (preferred) {
+    const matchedPreferred = all.find((c) => String(c.companyEmail || '').trim().toLowerCase() === preferred);
+    if (matchedPreferred) return matchedPreferred;
+  }
+  const actorEmail = String(actor?.email || '').trim().toLowerCase();
+  const ownPersonal = all.find((c) => c.mailboxScope === 'personal' && String(c.companyEmail || '').trim().toLowerCase() === actorEmail);
   return ownPersonal || all[0];
 }
 
@@ -890,10 +931,12 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
 
   const dataEnv = order.dataEnv === 'live' ? 'live' : 'pilot';
   const rawSupCode = cleanOpsDocId(targetItem.supplierCode || body.supplierCode || '', 40).toUpperCase();
-  const [supplier, mailboxes] = await Promise.all([
+  const [supplier, mailboxes, preferred] = await Promise.all([
     rawSupCode ? resolveCanonicalSupplier(env, saToken, rawSupCode, fetcher) : Promise.resolve(null),
-    listAuthorizedMailboxes(env, saToken, actor, fetcher)
+    listAuthorizedMailboxes(env, saToken, actor, fetcher),
+    resolveActorPreferredSenderMailbox(env, saToken, actor, fetcher)
   ]);
+  const mailboxPreview = buildSenderMailboxesPreview(mailboxes, actor, preferred);
 
   const canonicalSupplierCode = supplier?.supplierCode || rawSupCode;
   const verifiedRec = evaluateVerifiedSupplierRecipient(supplier);
@@ -1006,7 +1049,8 @@ async function handlePreviewBookingEmail({ env, saToken, actor, config, body, fe
     salesSignatureHtml: sigRec?.signature?.enabled ? sigRec.signature.html : '',
     templateApproved: built.templateApproved,
     guestRepName: built.guestRepName,
-    senderMailboxes: mailboxes.map((m) => toSafeMailboxSummary(m, actor)),
+    preferredMailboxEmail: mailboxPreview.preferredMailboxEmail,
+    senderMailboxes: mailboxPreview.senderMailboxes,
     gmailSendMode: config.gmailSendMode
   });
 }
@@ -1052,12 +1096,18 @@ function canActorConnectMailbox(actor) {
   if (!actor || typeof actor !== 'object') return false;
   if (actor.isPersonaReadOnly === true || actor.isPilotPersonaReadOnly === true) return false;
   if (isCtvOrPilotCtvActor(actor)) return false;
-  if (actor.permissions?.ops_email_send === false) return false;
+  const explicitlyRevokedEmailSend = actor.permissions?.ops_email_send === false
+    && actor.isSuperAdmin !== true
+    && actor.canSendSupplierEmail !== true
+    && actor.canUseAiGmail !== true
+    && actor.permissions?.ai_email_connect !== true;
+  if (explicitlyRevokedEmailSend) return false;
   const role = String(actor.staffRole || actor.role || '').trim().toLowerCase();
   return Boolean(
     actor.isSuperAdmin
     || actor.isManager
     || actor.isOperator
+    || actor.canCreateEditOrder === true
     || actor.canSendSupplierEmail === true
     || actor.canUseAiGmail === true
     || actor.permissions?.ai_email_connect === true
@@ -1146,21 +1196,88 @@ function buildEmailReadiness({ env, config, rawSysCfg, connected, connectedMailb
   };
 }
 
+async function handleSetPreferredMailbox({ env, saToken, actor, body, fetcher, corsHeaders }) {
+  const roBlock = assertNotReadOnlyPersona(actor, corsHeaders);
+  if (roBlock) return roBlock;
+  if (isCtvOrPilotCtvActor(actor)) {
+    return jsonResponse({
+      ok: false,
+      error: 'FORBIDDEN',
+      message: 'Tài khoản CTV không có quyền chọn hộp thư gửi công ty.'
+    }, 403, corsHeaders);
+  }
+
+  const companyEmail = String(body.companyEmail || body.senderCompanyEmail || '').trim().toLowerCase();
+  if (!companyEmail || !companyEmail.endsWith(COMPANY_DOMAIN)) {
+    return jsonResponse({
+      ok: false,
+      error: 'INVALID_COMPANY_MAILBOX',
+      message: 'Chỉ cho phép chọn hộp thư công ty @timestravel.vn.'
+    }, 400, corsHeaders);
+  }
+
+  const doc = await fsGetDoc(env, saToken, OPS_COLLECTIONS.MAIL_CREDENTIALS, companyEmail, fetcher).catch(() => null);
+  const cred = doc?.data ? { companyEmail: doc.id, ...doc.data } : null;
+  if (!cred || !isMailboxAuthorizedForActor(cred, actor)) {
+    return jsonResponse({
+      ok: false,
+      error: 'MAILBOX_NOT_AUTHORIZED',
+      message: 'Bạn chưa được cấp quyền sử dụng hộp thư này.'
+    }, 403, corsHeaders);
+  }
+
+  const nowIso = new Date().toISOString();
+  const actorEmail = String(actor?.email || '').trim().toLowerCase();
+  if (actorEmail) {
+    await fsPatchDoc(
+      env,
+      saToken,
+      'portal_admins',
+      actorEmail,
+      {
+        preferredSenderMailbox: companyEmail,
+        preferredSenderMailboxUpdatedAt: nowIso
+      },
+      ['preferredSenderMailbox', 'preferredSenderMailboxUpdatedAt'],
+      fetcher
+    );
+  }
+
+  return jsonResponse({
+    ok: true,
+    preferredMailboxEmail: companyEmail,
+    primaryMailbox: {
+      ...toSafeMailboxSummary(cred, actor),
+      isSelected: true
+    },
+    message: `Đã chọn hộp thư gửi mặc định: ${companyEmail}`
+  }, 200, corsHeaders);
+}
+
 async function handleGetMailConnectionStatus({ env, saToken, actor, config, fetcher, corsHeaders }) {
-  const [authorizedMailboxes, rawSysCfgDoc] = await Promise.all([
+  const [authorizedMailboxes, rawSysCfgDoc, preferred] = await Promise.all([
     listAuthorizedMailboxes(env, saToken, actor, fetcher),
-    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null)
+    fsGetDoc(env, saToken, OPS_COLLECTIONS.SYSTEM_CONFIG, 'default', fetcher).catch(() => null),
+    resolveActorPreferredSenderMailbox(env, saToken, actor, fetcher)
   ]);
   const rawSysCfg = rawSysCfgDoc?.data && typeof rawSysCfgDoc.data === 'object' ? rawSysCfgDoc.data : {};
-  const mailboxes = authorizedMailboxes.map((cred) => ({
+  const rawMailboxes = authorizedMailboxes.map((cred) => ({
     ...toSafeMailboxSummary(cred, actor),
     connectedAt: String(cred.connectedAt || ''),
     updatedAt: String(cred.updatedAt || '')
   }));
   const actorEmail = String(actor?.email || '').trim().toLowerCase();
-  const primaryMailbox = mailboxes.find((m) => m.mailboxScope === 'personal' && m.companyEmail === actorEmail)
-    || mailboxes[0]
-    || null;
+  const selectedCompanyEmail = (
+    (preferred && rawMailboxes.find((m) => m.companyEmail === preferred)?.companyEmail)
+    || rawMailboxes.find((m) => m.mailboxScope === 'personal' && m.companyEmail === actorEmail)?.companyEmail
+    || rawMailboxes[0]?.companyEmail
+    || ''
+  );
+  const mailboxes = rawMailboxes.map((m) => ({
+    ...m,
+    isSelected: Boolean(selectedCompanyEmail && m.companyEmail === selectedCompanyEmail)
+  }));
+  const primaryMailbox = mailboxes.find((m) => m.isSelected) || null;
   const connected = mailboxes.length > 0;
   const oauthConfigured = Boolean(
     String(env?.GOOGLE_OAUTH_CLIENT_ID || '').trim()
@@ -1184,6 +1301,7 @@ async function handleGetMailConnectionStatus({ env, saToken, actor, config, fetc
     connected,
     mailboxes,
     primaryMailbox,
+    preferredMailboxEmail: primaryMailbox?.companyEmail || '',
     requiredDomain: COMPANY_DOMAIN,
     canConnect,
     canSendEmailNow,
@@ -3864,10 +3982,12 @@ async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, f
     includeQr = false;
   }
 
-  const [mailboxes, sigRec] = await Promise.all([
+  const [mailboxes, sigRec, preferred] = await Promise.all([
     listAuthorizedMailboxes(env, saToken, actor, fetcher),
-    loadStaffEmailSignatureRecord({ env, saToken, staffId: resolveActorStaffId(actor), fetcher }).catch(() => null)
+    loadStaffEmailSignatureRecord({ env, saToken, staffId: resolveActorStaffId(actor), fetcher }).catch(() => null),
+    resolveActorPreferredSenderMailbox(env, saToken, actor, fetcher)
   ]);
+  const mailboxPreview = buildSenderMailboxesPreview(mailboxes, actor, preferred);
 
   const built = buildCustomerEmailTemplate({ order, items, includeQr, qrAmount, remainingReceivable });
   const safeCustomerBody = stripAccountingNoteFromEmailText(
@@ -3896,7 +4016,8 @@ async function handlePreviewCustomerEmail({ env, saToken, actor, config, body, f
     qrBankAccount: { ...OFFICIAL_COMPANY_PAYMENT_ACCOUNT },
     hasSalesSignature: Boolean(sigRec?.signature?.enabled && sigRec?.signature?.html),
     salesSignatureHtml: sigRec?.signature?.enabled ? sigRec.signature.html : '',
-    senderMailboxes: mailboxes.map((m) => toSafeMailboxSummary(m, actor)),
+    preferredMailboxEmail: mailboxPreview.preferredMailboxEmail,
+    senderMailboxes: mailboxPreview.senderMailboxes,
     gmailSendMode: config.gmailSendMode
   }, 200, corsHeaders);
 }
@@ -4465,9 +4586,7 @@ async function handleSendTestSignatureEmail({ env, saToken, actor, config, body,
   const dataEnv = config.activeDataEnv === 'live' ? 'live' : 'pilot';
   const sendMode = config.gmailSendMode;
   const cred = await resolveSenderMailboxCredential(env, saToken, actor, body.senderCompanyEmail, fetcher).catch(() => null);
-  const testReplyTo = String(actor.email || '').trim().toLowerCase().endsWith(COMPANY_DOMAIN)
-    ? actor.email
-    : (cred?.companyEmail || actor.email);
+  const testReplyTo = cred?.companyEmail || actor.email;
   const builtMime = buildRfc2822RawEmail({
     from: cred?.companyEmail || actor.email,
     to: toEmail,
@@ -4665,6 +4784,7 @@ export async function onRequestPost(context) {
     if (action === 'send_test_signature_email') return await handleSendTestSignatureEmail(ctx);
     if (action === 'get_last_sender_recipient') return await handleGetLastSenderRecipient(ctx);
     if (action === 'get_mail_connection_status') return await handleGetMailConnectionStatus(ctx);
+    if (action === 'set_preferred_mailbox') return await handleSetPreferredMailbox(ctx);
     if (action === 'simulate_pilot_send') return await handleSimulatePilotSend(ctx);
     if (action === 'send_item_email') return await handleSendItemEmail(ctx);
     if (action === 'send_cancel_reply_all') return await handleSendCancelReplyAll(ctx);
@@ -4783,6 +4903,22 @@ export async function onRequestGet(context) {
       });
     }, { fetcher });
 
+    const oauthActorEmail = String(statePayload.actorEmail || '').trim().toLowerCase();
+    if (oauthActorEmail) {
+      await fsPatchDoc(
+        env,
+        saToken,
+        'portal_admins',
+        oauthActorEmail,
+        {
+          preferredSenderMailbox: companyEmail,
+          preferredSenderMailboxUpdatedAt: nowIso
+        },
+        ['preferredSenderMailbox', 'preferredSenderMailboxUpdatedAt'],
+        fetcher
+      ).catch(() => null);
+    }
+
     const wantsJson = String(request.headers.get('Accept') || '').includes('application/json');
     if (wantsJson) {
       return jsonResponse({
@@ -4793,10 +4929,14 @@ export async function onRequestGet(context) {
       });
     }
 
+    const safeEmailHtml = String(companyEmail || '').replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+    const safeEmailJs = JSON.stringify(String(companyEmail || '')).replace(/</g, '\\u003c');
     const warnLine = exchanged.tokenHealth?.isTestingModeWarning
       ? '<p style="color:#b45309;font-weight:600;">Cảnh báo: Ứng dụng Google OAuth đang ở chế độ Testing (hết hạn sau ~7 ngày). Hãy chuyển sang Internal hoặc Production.</p>'
       : '';
-    const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Kết nối hộp thư thành công</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#111827;"><h2>Đã kết nối hộp thư ${companyEmail}</h2>${warnLine}<p>Bạn có thể đóng cửa sổ này và quay lại Khu làm việc Times Travel.</p></body></html>`;
+    const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Kết nối hộp thư thành công</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#111827;max-width:560px;margin:0 auto;"><h2>Đã kết nối hộp thư ${safeEmailHtml}</h2>${warnLine}<p>Hộp thư này đã được đặt làm hộp thư gửi mặc định cho tài khoản của bạn. Bạn có thể đóng cửa sổ này và quay lại Khu làm việc Times Travel.</p><p style="margin-top:16px;"><button type="button" onclick="window.close()" style="padding:10px 18px;border:0;border-radius:8px;background:#0f766e;color:#fff;font-size:14px;font-weight:600;cursor:pointer;">Đóng cửa sổ</button></p><script>try{localStorage.setItem('tt_gmail_oauth_connected',JSON.stringify({companyEmail:${safeEmailJs},ts:Date.now()}));}catch(_){}</script></body></html>`;
     return new Response(html, {
       status: 200,
       headers: {

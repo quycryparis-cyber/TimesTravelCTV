@@ -858,9 +858,11 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
     canApproveCancel: isSuperAdmin || isGeneralAccountant || (!isTaxAccountant && !isPaymentAccountant && perms.canApproveCancel === true),
     canRequestCancel: isSuperAdmin || perms.canRequestCancel !== false,
     canSendSupplierEmail: Boolean(
-      (isSuperAdmin || perms.canSendSupplierEmail === true || (perms.canSendSupplierEmail !== false && (isManager || isOperator || staffRole === 'sales')))
-      && (isSuperAdmin || isTimesCompanyDomainEmail(email))
+      isSuperAdmin
+      || perms.canSendSupplierEmail === true
+      || (perms.canSendSupplierEmail !== false && (isManager || isOperator || staffRole === 'sales') && isTimesCompanyDomainEmail(email))
     ),
+    preferredSenderMailbox: String(rec?.preferredSenderMailbox || '').trim().toLowerCase(),
     canManageSuppliers: Boolean(isSuperAdmin || perms.canManageSuppliers === true || (isProduct && perms.canManageSuppliers !== false)),
     canUseAiGmail: Boolean(
       (isRealAccountantStaff || perms.canUseAiGmail === false)
@@ -970,6 +972,7 @@ export async function resolveOpsActor(request, env, fetcher = fetch) {
       canViewAllBranches: scope75 === 'all',
       canCreateEditOrder: p75.canCreateEditOrder === true,
       canSendSupplierEmail: p75.canSendSupplierEmail === true,
+      preferredSenderMailbox: String(rec?.preferredSenderMailbox || actor.preferredSenderMailbox || '').trim().toLowerCase(),
       canCreateReceiptVoucher: p75.canCreateReceiptVoucher === true,
       canCreatePaymentVoucher: p75.canCreatePaymentVoucher === true,
       canCreateOutsideVoucher: Boolean(p75.canCreatePaymentVoucher === true || p75.canCreateReceiptVoucher === true),
