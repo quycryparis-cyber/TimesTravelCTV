@@ -8983,3 +8983,709 @@ body.tt-ops-modal-open,
     font-weight: 700;
   }
 }
+
+/* ============================================================================
+ * v6.11.59 — M34.05 Order Edit 1:1 Desktop & Mobile Mockup Alignment
+ * Strictly scoped under :where(#tt-ops-root) (0 Emoji, 0 CDN, 0 overflow)
+ * ============================================================================ */
+
+:where(#tt-ops-root) .ops-od-m01-layout,
+:where(#tt-ops-root) .ops-od-m01-layout.is-desktop {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+:where(#tt-ops-root) .ops-od-v59-cust-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+:where(#tt-ops-root) .ops-od-offer-strip.is-inline-head {
+  padding-top: 0;
+  border-top: 0;
+  margin-left: auto;
+}
+
+:where(#tt-ops-root) .ops-od-offer-strip.is-inline-head .ops-od-offer-row {
+  font-size: 12px;
+  gap: 6px;
+}
+
+:where(#tt-ops-root) .ops-od-v59-cust-select-trigger,
+:where(#tt-ops-root) .ops-od-v59-cust-readonly-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  text-align: left;
+  background: #FFFFFF;
+  color: #111827;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-od-v59-cust-select-trigger {
+  cursor: pointer;
+}
+
+:where(#tt-ops-root) .ops-od-v59-cust-select-trigger > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-od-v59-cust-readonly-pill {
+  background: #F8FAF9;
+  color: #1F2937;
+}
+
+:where(#tt-ops-root) .ops-od-v32-cust-grid.is-no-assignee {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+/* Mint highlight on per-room-line Số đêm & Subtotal formula strip */
+:where(#tt-ops-root) .ops-od-v32-subtotal-bar {
+  background: #E6F4EA;
+  border: 1px solid #D3EBDA;
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+
+:where(#tt-ops-root) .ops-od-v32-subtotal-formula {
+  color: #1F4A3A;
+  font-weight: 600;
+}
+
+:where(#tt-ops-root) .ops-od-v32-subtotal-val {
+  color: #144033;
+  font-size: 16px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+:where(#tt-ops-root) .ops-od-v55-room-block input[data-room-line-nights="true"] {
+  background: #E6F4EA;
+  border: 1px solid #C3E6CD;
+  color: #144033;
+  font-weight: 700;
+  text-align: left;
+  padding-left: 10px;
+}
+
+/* Separated 2-row TO / CC email section with multi-email auto-wrap */
+:where(#tt-ops-root) .ops-od-v59-email-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-od-v59-email-row {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  width: 100%;
+}
+
+:where(#tt-ops-root) .ops-od-v59-email-row.is-cc {
+  align-items: start;
+}
+
+:where(#tt-ops-root) .ops-od-v59-email-tag {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: #52606D;
+  line-height: 36px;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-od-v59-cc-textarea {
+  min-height: 38px;
+  line-height: 1.45;
+  padding: 8px 10px;
+  resize: none;
+  overflow-y: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: pre-wrap;
+  font-family: inherit;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/* Forest green "#154033" "+ Thêm dịch vụ" button (preserves .ops-od-m01-add-svc-dashed & .ops-do-add-svc-btn selectors) */
+:where(#tt-ops-root) .ops-od-m01-add-svc-dashed.ops-od-v59-add-svc-forest,
+:where(#tt-ops-root) .ops-do-add-svc-btn.ops-od-v59-add-svc-forest {
+  background: #154033;
+  border: 1px solid #154033;
+  color: #FFFFFF;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  padding: 10px 22px;
+  min-height: 42px;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+:where(#tt-ops-root) .ops-od-m01-add-svc-dashed.ops-od-v59-add-svc-forest:hover:not(:disabled),
+:where(#tt-ops-root) .ops-do-add-svc-btn.ops-od-v59-add-svc-forest:hover:not(:disabled) {
+  background: #0F3026;
+  border-color: #0F3026;
+  color: #FFFFFF;
+}
+
+:where(#tt-ops-root) .ops-od-v59-svc-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #EDF2EF;
+}
+
+:where(#tt-ops-root) .ops-od-v59-svc-actions-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+:where(#tt-ops-root) .ops-od-v59-add-svc-desk-slot {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+/* Desktop Tổng đơn horizontal strip & collapsible Chi tiết thu/chi */
+:where(#tt-ops-root) .ops-od-v59-fin-head {
+  padding-bottom: 6px;
+  border-bottom: 0;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-toggle-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: #9E1B43;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-toggle-link[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  gap: 10px;
+  align-items: stretch;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-strip.is-no-net {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-box {
+  border: 1px solid #E5E7EB;
+  border-radius: 10px;
+  padding: 9px 12px;
+  background: #FFFFFF;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-box.is-profit-mint {
+  background: #E6F4EA;
+  border-color: #C3E6CD;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-box-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-box-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  color: #52606D;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-box.is-profit-mint .ops-od-v59-fin-box-lbl {
+  color: #144033;
+  font-weight: 700;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-box-val {
+  text-align: right;
+  font-size: 17px;
+  font-weight: 800;
+  color: #111827;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-box.is-profit-mint .ops-od-v59-fin-box-val {
+  color: #144033;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-actions {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-act-cell {
+  display: flex;
+  align-items: stretch;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-act-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 54px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid #D9DFE3;
+  background: #FFFFFF;
+  color: #144033;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-act-btn:hover:not(:disabled) {
+  background: #F4F8F6;
+  border-color: #154033;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-act-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-act-btn.is-static {
+  cursor: default;
+  color: #6B7280;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-details > .ops-od-v59-fin-details-sum {
+  display: none;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-details[open] {
+  padding-top: 8px;
+  border-top: 1px dashed #E5E7EB;
+}
+
+:where(#tt-ops-root) .ops-od-v59-fin-details-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px 16px;
+}
+
+/* Mobile 2-card Tổng phải thu + Lợi nhuận (#E6F4EA) */
+:where(#tt-ops-root) .ops-od-v59-fin-card.is-mobile {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  gap: 8px;
+}
+
+:where(#tt-ops-root) .ops-od-v59-mob-fin-card {
+  background: #FFFFFF;
+  border: 1px solid #E2E8E5;
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+:where(#tt-ops-root) .ops-od-v59-mob-rec-sum {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  list-style: none;
+  cursor: pointer;
+}
+
+:where(#tt-ops-root) .ops-od-v59-mob-rec-sum::-webkit-details-marker {
+  display: none;
+}
+
+:where(#tt-ops-root) .ops-od-v59-mob-fin-card[open] > .ops-od-v59-mob-rec-sum svg {
+  transform: rotate(180deg);
+}
+
+:where(#tt-ops-root) .ops-od-v59-mob-rec-lbl,
+:where(#tt-ops-root) .ops-od-v59-mob-profit-lbl {
+  font-size: 15px;
+  font-weight: 800;
+  color: #144033;
+}
+
+:where(#tt-ops-root) .ops-od-v59-mob-rec-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #144033;
+}
+
+:where(#tt-ops-root) .ops-od-v59-mob-big-val {
+  font-size: 19px;
+  font-weight: 800;
+  color: #144033;
+  font-variant-numeric: tabular-nums;
+}
+
+:where(#tt-ops-root) .ops-od-v59-mob-fin-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  margin-top: 10px;
+  border-top: 1px solid #EDF2EF;
+}
+
+:where(#tt-ops-root) .ops-od-v59-mob-fin-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+:where(#tt-ops-root) .ops-od-v59-mob-profit-card {
+  background: #E6F4EA;
+  border: 1px solid #C3E6CD;
+  border-radius: 12px;
+  padding: 13px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* Utility strip (Ghi chú kế toán + Chứng từ của đơn) */
+:where(#tt-ops-root) .ops-od-v59-util-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* Mobile <= 767px exact 1:1 Sua-don-Mobile-chot.png */
+@media (max-width: 767px) {
+  :where(#tt-ops-root) .ops-od-v59-cust-desk-col {
+    display: none !important;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-svc-meta-row {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 32px;
+    gap: 10px 6px;
+    align-items: end;
+    min-width: 0;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row.is-locked-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-name-col {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-rm-col {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: end;
+    margin-bottom: 3px;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row > .ops-od-v55-room-grid {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row .ops-od-v55-room-params {
+    display: grid;
+    grid-template-columns: minmax(48px, 0.66fr) minmax(54px, 0.72fr) minmax(84px, 1.04fr) minmax(108px, 1.38fr);
+    gap: 6px;
+    align-items: end;
+    min-width: 0;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row.is-non-hotel .ops-od-v55-room-params {
+    grid-template-columns: 76px;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row .ops-od-v55-room-params .ops-od-v32-lbl {
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row .ops-od-v55-room-params .ops-od-v32-input {
+    padding: 7px 6px;
+    font-size: 13px;
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row .ops-od-v55-room-prices {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    align-items: end;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row .ops-od-v55-room-prices.is-no-net {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-svc-actions-left {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  :where(#tt-ops-root) .ops-od-m01-add-svc-dashed.ops-od-v59-add-svc-forest {
+    width: 100%;
+    min-height: 44px;
+  }
+}
+
+/* Desktop >= 768px exact 1:1 Sua-don-Desktop-chot.png */
+@media (min-width: 768px) {
+  :where(#tt-ops-root) .ops-od-v55-cust-top-grid.is-has-assignee {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.05fr) minmax(0, 1.05fr) minmax(0, 1.15fr);
+    gap: 12px;
+    align-items: end;
+  }
+
+  :where(#tt-ops-root) .ops-od-v55-cust-top-grid.is-no-assignee {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.05fr) minmax(0, 1.15fr);
+    gap: 12px;
+    align-items: end;
+  }
+
+  :where(#tt-ops-root) .ops-od-v55-cust-more {
+    border-top: 0;
+    padding-top: 0;
+  }
+
+  :where(#tt-ops-root) .ops-od-v55-cust-more > .ops-od-v55-cust-more-sum {
+    display: none;
+  }
+
+  :where(#tt-ops-root) .ops-od-v55-cust-more[open] {
+    border-top: 1px dashed #E5ECE8;
+    padding-top: 8px;
+  }
+
+  /* Service Meta Row: Nhận – trả phòng | CODE | Người lớn | Trẻ em | Em bé in 1 single horizontal row */
+  :where(#tt-ops-root) .ops-od-v59-svc-meta-row.has-pax {
+    display: grid;
+    grid-template-columns: minmax(210px, 1.85fr) minmax(130px, 1.15fr) minmax(76px, 0.8fr) minmax(76px, 0.8fr) minmax(76px, 0.8fr);
+    gap: 10px;
+    align-items: end;
+    min-width: 0;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-svc-meta-row.has-pax > .ops-od-v32-svc-r1.is-direct-edit,
+  :where(#tt-ops-root) .ops-od-v59-svc-meta-row.has-pax > .ops-od-v55-pax-grid {
+    display: contents;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-svc-meta-row .ops-od-v55-nights-col {
+    display: none;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-svc-meta-row .ops-pax-box {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    background: transparent;
+    border: 0;
+    padding: 0;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-svc-meta-row .ops-pax-box label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #52606D;
+    white-space: nowrap;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-svc-meta-row .ops-pax-box input {
+    width: 100%;
+    min-height: 38px;
+    border: 1px solid #D4DDD8;
+    border-radius: 10px;
+    padding: 7px 10px;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #111827;
+    background: #FFFFFF;
+    box-sizing: border-box;
+  }
+
+  /* Room Line: ALL 7 fields + x on ONE single horizontal row (0 NET wrapping, 0 truncation) */
+  :where(#tt-ops-root) .ops-od-v59-room-line-row {
+    display: grid;
+    grid-template-columns: minmax(170px, 2.2fr) minmax(62px, 0.65fr) minmax(62px, 0.65fr) minmax(94px, 0.95fr) minmax(114px, 1.15fr) minmax(108px, 1.05fr) minmax(108px, 1.05fr) 28px;
+    gap: 8px;
+    align-items: end;
+    min-width: 0;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row.is-no-net {
+    grid-template-columns: minmax(180px, 2.3fr) minmax(66px, 0.68fr) minmax(66px, 0.68fr) minmax(96px, 0.95fr) minmax(118px, 1.15fr) minmax(120px, 1.15fr) 28px;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row.is-non-hotel {
+    grid-template-columns: minmax(200px, 2.4fr) minmax(72px, 0.7fr) minmax(120px, 1.1fr) minmax(120px, 1.1fr) 28px;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row.is-non-hotel.is-no-net {
+    grid-template-columns: minmax(220px, 2.6fr) minmax(72px, 0.7fr) minmax(140px, 1.2fr) 28px;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row.is-locked-row {
+    grid-template-columns: minmax(170px, 2.2fr) minmax(62px, 0.65fr) minmax(62px, 0.65fr) minmax(94px, 0.95fr) minmax(114px, 1.15fr) minmax(108px, 1.05fr) minmax(108px, 1.05fr);
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row > .ops-od-v55-room-grid,
+  :where(#tt-ops-root) .ops-od-v59-room-line-row .ops-od-v55-room-params,
+  :where(#tt-ops-root) .ops-od-v59-room-line-row .ops-od-v55-room-prices {
+    display: contents;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row .ops-od-v32-field {
+    min-width: 0;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row .ops-od-v32-lbl {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-line-row .ops-od-v32-input {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-room-rm-col {
+    align-self: end;
+    margin-bottom: 3px;
+  }
+
+  /* Desktop TO / CC always directly visible as 2 separate rows */
+  :where(#tt-ops-root) .ops-od-v32-email-collapse > .ops-od-v32-email-summary {
+    display: none;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-add-svc-desk-slot .ops-od-v59-add-svc-forest {
+    width: auto;
+    min-width: 196px;
+    min-height: 36px;
+    padding: 8px 22px;
+    font-size: 13.5px;
+  }
+
+  /* Compact 1-row Ghi chú kế toán + Chứng từ của đơn bar */
+  :where(#tt-ops-root) .ops-od-v59-util-strip.is-desktop {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.35fr);
+    gap: 16px;
+    align-items: center;
+    background: #FFFFFF;
+    border: 1px solid #E5E7EB;
+    border-radius: 12px;
+    padding: 10px 14px;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-util-strip.is-desktop .ops-od-v59-note-card {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    box-shadow: none;
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-util-strip.is-desktop .ops-od-v59-note-card .ops-od-v59-note-sub {
+    display: none;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-util-strip.is-desktop .ops-od-v59-note-card .ops-od-v32-card-title {
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-size: 13.5px;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-util-strip.is-desktop .ops-od-v59-note-card textarea {
+    min-height: 36px;
+    height: 36px;
+    padding: 7px 10px;
+    flex: 1 1 180px;
+    resize: none;
+  }
+
+  :where(#tt-ops-root) .ops-od-v59-util-strip.is-desktop .ops-linked-vouchers-card {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    box-shadow: none;
+    gap: 6px;
+  }
+}
